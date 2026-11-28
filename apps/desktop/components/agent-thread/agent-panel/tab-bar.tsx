@@ -77,11 +77,12 @@ const pillTransition: Transition = {
  * 默认脸）；记录未到/已过期时落回通用机器人图标，与其它标签的静态图标同形。
  */
 const SubagentTabIcon: FC<{ delegationId: string | undefined }> = ({ delegationId }) => {
+  const t = useT();
   const run = useSubagentRun(delegationId);
   const avatar = useSubagentAvatar(run?.agentName);
   return (
     <SubagentAvatar
-      name={run?.agentName || "子智能体"}
+      name={run?.agentName || t("chat.agentPanel.subagentFallback")}
       avatar={avatar}
       fallback="plain"
       className="size-3.5 shrink-0 rounded-full"
@@ -292,7 +293,7 @@ export const NewTabMenu: FC = () => {
                 >
                   <MessageCircleIcon className="text-muted-foreground size-3.5 shrink-0" />
                   <span className="truncate">
-                    {side.name || "辅助会话"}
+                    {side.name || t("chat.agentPanel.auxiliaryFallback")}
                   </span>
                   <span className="text-muted-foreground ml-auto shrink-0 pl-2 text-3xs">
                     {side.modified.slice(5, 16).replace("T", " ")}

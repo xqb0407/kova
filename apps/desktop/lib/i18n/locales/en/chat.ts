@@ -100,6 +100,8 @@ export const enChat: typeof zhChat = {
     openTabs: "Open tabs",
     openTabMenu: "Open a tab",
     closeTab: "Close tab",
+    subagentFallback: "Subagent",
+    auxiliaryFallback: "Auxiliary chat",
     noTabs: "No tabs",
     fullscreen: "Fullscreen panel (hide messages)",
     exitFullscreen: "Exit fullscreen (restore messages)",

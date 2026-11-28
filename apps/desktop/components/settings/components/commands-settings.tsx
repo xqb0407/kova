@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState, type FC } from "react";
+import { useEffect, useMemo, useRef, useState, type FC } from "react";
 import {
   ActivityIcon,
   BookOpenIcon,
@@ -51,6 +51,16 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Segmented } from "@/components/custom-ui/segmented";
 import { DotCloud } from "@/components/custom-ui/dot-cloud";
 import { cn } from "@/lib/utils";
@@ -100,6 +110,19 @@ const SOURCE_BADGE: Record<CustomCommand["source"], string> = {
   global: "settings.commands.global",
   plugin: "settings.commands.plugin",
 };
+
+/** 草稿快照：关闭编辑器前比较，判断是否有未保存修改 */
+const snapshotOf = (draft: Draft): string =>
+  JSON.stringify({
+    name: draft.name,
+    description: draft.description,
+    argumentHint: draft.argumentHint,
+    icon: draft.icon,
+    body: draft.body,
+    scope: draft.scope,
+    cwd: draft.cwd,
+    replaceName: draft.replaceName ?? "",
+  });
 
 const emptyDraft = (scope: "workspace" | "global", cwd = ""): Draft => ({
   name: "",
@@ -164,20 +187,27 @@ export const CommandsSettings: FC<{ embedded?: boolean }> = ({ embedded = false 
     return list;
   }, [items, layer, listQuery]);
 
+  /** 打开编辑器时的初始快照：null = 编辑器未打开 */
+  const draftInitialRef = useRef<string | null>(null);
+  /** 「放弃未保存修改？」确认框 */
+  const [discardOpen, setDiscardOpen] = useState(false);
+
   const startNew = (scope: "workspace" | "global") => {
     setError("");
     const cwd =
       scope === "workspace"
         ? (effectiveCwd ?? projectOptions[0]?.primary ?? "")
         : "";
-    setDraft(emptyDraft(scope, cwd));
+    const next = emptyDraft(scope, cwd);
+    draftInitialRef.current = snapshotOf(next);
+    setDraft(next);
   };
 
   const startEdit = (c: CustomCommand) => {
     setError("");
     // builtin / plugin 都是只读来源：动作 = 复制一份到工作区改
     if (c.source === "builtin" || c.source === "plugin") {
-      setDraft({
+      const next: Draft = {
         name: c.name,
         description: c.description,
         argumentHint: c.argumentHint ?? "",
@@ -185,10 +215,12 @@ export const CommandsSettings: FC<{ embedded?: boolean }> = ({ embedded = false 
         body: c.body ?? "",
         scope: "workspace",
         cwd: effectiveCwd ?? projectDirs[0] ?? "",
-      });
+      };
+      draftInitialRef.current = snapshotOf(next);
+      setDraft(next);
       return;
     }
-    setDraft({
+    const editing: Draft = {
       name: c.name,
       description: c.description,
       argumentHint: c.argumentHint ?? "",
@@ -197,7 +229,9 @@ export const CommandsSettings: FC<{ embedded?: boolean }> = ({ embedded = false 
       scope: c.source,
       cwd: c.source === "workspace" ? (effectiveCwd ?? "") : "",
       replaceName: c.name,
-    });
+    };
+    draftInitialRef.current = snapshotOf(editing);
+    setDraft(editing);
   };
 
   const save = async () => {
@@ -251,9 +285,21 @@ export const CommandsSettings: FC<{ embedded?: boolean }> = ({ embedded = false 
     }
   };
 
-  const closeDraft = () => {
+  /** 真正关闭编辑器（放弃修改确认后调用） */
+  const doCloseDraft = () => {
+    draftInitialRef.current = null;
+    setDiscardOpen(false);
     setDraft(null);
     setError("");
+  };
+
+  /** X / 取消：有未保存修改时先确认，避免误关丢失草稿 */
+  const closeDraft = () => {
+    if (draft && draftInitialRef.current !== snapshotOf(draft)) {
+      setDiscardOpen(true);
+      return;
+    }
+    doCloseDraft();
   };
 
   /** 空态文案与直达动作：按「搜索 / 工作区未选项目 / 工作区 / 全局」分流 */
@@ -562,6 +608,28 @@ export const CommandsSettings: FC<{ embedded?: boolean }> = ({ embedded = false 
               </Button>
             </div>
           </div>
+
+          {/* 未保存修改确认：切走/X/取消前拦截一次，避免草稿静默丢失 */}
+          <AlertDialog open={discardOpen} onOpenChange={setDiscardOpen}>
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>
+                  {t("settings.commands.discardTitle")}
+                </AlertDialogTitle>
+                <AlertDialogDescription>
+                  {t("settings.commands.discardDescription")}
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>
+                  {t("settings.commands.discardKeep")}
+                </AlertDialogCancel>
+                <AlertDialogAction onClick={doCloseDraft}>
+                  {t("settings.commands.discardConfirm")}
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
         </div>
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto">

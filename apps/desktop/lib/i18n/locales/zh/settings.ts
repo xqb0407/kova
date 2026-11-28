@@ -1531,6 +1531,7 @@ export const zhSettings = {
     testConnection: "测试连接",
     testConnectionDesc:
       "验证可达、鉴权与真实写入。",
+    testConnectionDisabled: "先在「通道」里选择 S3 或 WebDAV。",
     sectionBackupNow: "立即备份",
     backupToRemote: "备份到远端",
     backupToRemoteDescOff: "先在上方选择并配置通道。",
@@ -2328,6 +2329,10 @@ export const zhSettings = {
     emptyGlobalHint: "所有项目通用",
     count: "{count} 个命令",
     pickProjectTitle: "选择项目目录",
+    discardTitle: "放弃未保存的修改？",
+    discardDescription: "关闭后本次编辑不会保存。",
+    discardKeep: "继续编辑",
+    discardConfirm: "放弃修改",
   },
   subagents: {
     title: "子智能体",
