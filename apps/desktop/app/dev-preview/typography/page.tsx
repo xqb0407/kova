@@ -56,7 +56,7 @@ function FamilyBlock({
     <div className="bg-muted/40 flex flex-col gap-2 rounded-xl p-3">
       <div className="flex flex-wrap items-baseline gap-2">
         <span className="text-foreground text-sm font-semibold">{label}</span>
-        <code className="text-muted-foreground font-mono text-[11px]">
+        <code className="text-muted-foreground font-mono text-[0.6875rem]">
           {stack}
         </code>
       </div>
@@ -108,7 +108,7 @@ function RuntimeFacts() {
   }, []);
 
   return (
-    <div className="bg-muted/40 grid gap-1 rounded-xl p-3 font-mono text-[12px]">
+    <div className="bg-muted/40 grid gap-1 rounded-xl p-3 font-mono text-[0.75rem]">
       <span>devicePixelRatio: {facts?.dpr ?? "…"}</span>
       <span>--hairline: {facts?.hairline ?? "…"}</span>
       <span>root font-size: {facts?.rootSize ?? "…"}</span>

@@ -131,6 +131,11 @@ type CloneThreadShellProps = {
   actions?: ReactNode | undefined;
 };
 
+/** 窄窗口自动折叠侧栏的断点：56(图标栏) + 292(侧栏) + 500(聊天列最小宽) = 848，
+ *  留一点余量取 900。窗口缩到这里时侧栏让位，避免主区被裁切；不改用户的
+ *  折叠偏好，窗口恢复宽度后侧栏按原状态回来 */
+const NARROW_QUERY = "(max-width: 899px)";
+
 /** 分区是否配了侧栏内容（其余分区侧栏整体收起，主区浮层全圆角占满） */
 function sectionHasSidebar(id: string): boolean {
   return (
@@ -182,6 +187,15 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
     if (!menuControlled) setInternalActiveMenu(value);
     onActiveMenuChange?.(value);
   };
+  // 窄窗口：侧栏自动让位（见 NARROW_QUERY）
+  const [narrow, setNarrow] = useState(false);
+  useEffect(() => {
+    const mq = window.matchMedia(NARROW_QUERY);
+    const sync = () => setNarrow(mq.matches);
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, []);
   // 红绿灯避让只在 macOS 桌面端（Electron）成立：isMacPlatform() 只看 UA，
   // 网页在 mac 浏览器里打开时同样为 true，但无窗口 chrome，不必让位
   const desktop = isDesktop();
@@ -449,6 +463,10 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
       )}
       aria-label={t("chat.sidebar.newChat")}
       onClick={() => {
+        // 搜索是覆盖在主区上的独立一层：不先退出，切完新会话仍被盖住，
+        // 表现就是「点了没反应」（与移动端菜单同一处理）
+        setSearchOpen(false);
+        setActiveMenu("");
         clearLastThread();
         void restoreLastUsedWorkspace().catch(() => {});
       }}
@@ -463,7 +481,8 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
   // 二级侧边栏的显隐：收件箱 / 远程 / 使用统计等分区没有侧栏内容，侧栏
   // 整体收起（宽度 0，与手动折叠同一条动画曲线），主区浮层全圆角占满——
   // 参考实现同款行为：不是每个分区都配侧栏。手动折叠状态只在有内容的分区生效
-  const sidebarShown = sectionHasSidebar(currentMenu) && !sidebarCollapsed;
+  const sidebarShown =
+    sectionHasSidebar(currentMenu) && !sidebarCollapsed && !narrow;
 
   return (
     // 整窗灰底（--shell-veil）：不透明时取 --muted 实色；窗口材质（高斯
@@ -555,12 +574,16 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
 
         {/* 内容浮层：侧栏 + 主区共用同一个圆角裁切容器。父层直接
             rounded-3xl + overflow-hidden，透明窗口/材质模式下圆角也成立 */}
-        <div className="relative flex min-w-0 flex-1 md:overflow-hidden md:rounded-3xl">
+        <div className="relative flex min-w-0 flex-1 md:overflow-hidden md:rounded-xl ring-1 ring-border/60">
           <aside
             ref={asideRef}
             id={railPanelId}
             aria-label={t("chat.sidebar.aria")}
             data-shell-sidebar
+            // 壁纸窗格：与主区卡片同一张底图（background-attachment: fixed），
+            // 两块窗格取同一套视口坐标，接缝处图案连续。IDEA 布局改版时漏了
+            // 这个标记，壁纸只剩主区在铺、侧栏是纯底色
+            data-wallpaper-surface="rail"
             style={
               railW === null
                 ? undefined

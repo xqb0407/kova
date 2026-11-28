@@ -243,7 +243,7 @@ const RefChip: FC<{ r: GitGraphRef }> = ({ r }) => (
     title={r.name}
     className={cn(
       // shrink + min-w-0：refs 多时收缩截断，而不是撑破列宽压住时间/作者/哈希
-      "inline-flex max-w-[9rem] min-w-0 shrink items-center rounded-xs px-2 text-[12px] leading-[1.5] font-medium",
+      "inline-flex max-w-[9rem] min-w-0 shrink items-center rounded-xs px-2 text-[0.75rem] leading-[1.5] font-medium",
       REF_STYLE[r.kind],
     )}
   >
@@ -432,7 +432,7 @@ const GraphRowItem = memo(function GraphRowItem({
               .slice(MAX_VISIBLE_REFS)
               .map((r) => r.name)
               .join("\n")}
-            className="text-muted-foreground bg-muted/70 inline-flex shrink-0 items-center rounded-xs px-1.5 text-[12px] leading-[1.5] font-medium tabular-nums"
+            className="text-muted-foreground bg-muted/70 inline-flex shrink-0 items-center rounded-xs px-1.5 text-[0.75rem] leading-[1.5] font-medium tabular-nums"
           >
             +{row.entry.refs.length - MAX_VISIBLE_REFS}
           </span>
@@ -447,7 +447,7 @@ const GraphRowItem = memo(function GraphRowItem({
       <span className="text-muted-foreground hidden w-[8.5rem] shrink-0 truncate text-ui @md:block">
         {row.entry.author}
       </span>
-      <span className="text-muted-foreground hidden w-[5rem] shrink-0 font-mono text-[12px] @lg:block">
+      <span className="text-muted-foreground hidden w-[5rem] shrink-0 font-mono text-[0.75rem] @lg:block">
         {short(row.entry.hash)}
       </span>
     </button>
@@ -528,7 +528,7 @@ const GraphList: FC<{
       {showHeader ? (
         <div
           onMouseEnter={() => setHovered(null)}
-          className="text-muted-foreground/70 bg-popover sticky top-0 z-10 flex shrink-0 items-center gap-3 px-2 pt-2 pb-2 text-[12px] leading-4"
+          className="text-muted-foreground/70 bg-popover sticky top-0 z-10 flex shrink-0 items-center gap-3 px-2 pt-2 pb-2 text-[0.75rem] leading-4"
         >
           <span className="shrink-0" style={{ width }}>
             图谱
@@ -607,7 +607,7 @@ const DetailField: FC<{
     <span
       className={cn(
         "min-w-0 truncate text-foreground/90",
-        mono && "font-mono text-[12px]",
+        mono && "font-mono text-[0.75rem]",
       )}
     >
       {value}

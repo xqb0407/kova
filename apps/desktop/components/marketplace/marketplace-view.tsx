@@ -40,6 +40,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
+import { MarketEmptyArt } from "@/components/ui/empty-illustrations";
 import { Segmented } from "@/components/custom-ui/segmented";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -964,9 +965,10 @@ export const MarketplaceView: FC<{
                 「已安装」落到已装管理视图（启停/批量/更新），其余两个筛目录 */}
             <div className="mt-5 flex flex-wrap items-center gap-2">
               {/* 与首页「编码/工作」、收件箱页签同一个分段控件：选中段黑底白字，
-                  不再单独维护一套描边 chip 的选中态 */}
+                  不再单独维护一套描边 chip 的选中态。尺寸取默认 md（与技能/连接器
+                  页、设置页一致），lg 只留给欢迎页那种主操作，放在 h-8 的工具行里
+                  会比旁边的搜索框高出一截 */}
               <Segmented
-                size="lg"
                 value={catalogFilter}
                 onChange={setCatalogFilter}
                 options={[
@@ -1142,7 +1144,7 @@ export const MarketplaceView: FC<{
               </div>
             ) : marketplaces.length === 0 ? (
               <EmptyState
-                icon={<PackageOpenIcon className="size-6" />}
+                illustration={<MarketEmptyArt className="w-40" />}
                 title={t("marketplace.view.emptyTitle")}
                 description={t("marketplace.view.emptyDesc")}
                 className="min-h-0 flex-1 pb-16"
@@ -1171,8 +1173,9 @@ export const MarketplaceView: FC<{
                 <div className="mt-3 min-h-0 flex-1 overflow-y-auto pb-8">
                   {activeMarket!.needsRefresh ? (
                     <EmptyState
-                      icon={<PackageOpenIcon className="size-6" />}
+                      illustration={<MarketEmptyArt className="w-40" />}
                       title={t("marketplace.view.catalogNotLoaded")}
+                      description={t("marketplace.view.catalogNotLoadedDesc")}
                       action={
                         <Button
                           variant="outline"
@@ -1191,8 +1194,9 @@ export const MarketplaceView: FC<{
                     />
                   ) : marketEntries.length === 0 ? (
                     <EmptyState
-                      icon={<PackageOpenIcon className="size-6" />}
+                      illustration={<MarketEmptyArt className="w-40" />}
                       title={t("marketplace.view.emptyMarket")}
+                      description={t("marketplace.view.emptyMarketDesc")}
                     />
                   ) : catalogView.length === 0 ? (
                     <EmptyState

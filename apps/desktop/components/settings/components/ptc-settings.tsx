@@ -35,7 +35,7 @@ export const PtcSettings: FC = () => {
     <section className="flex flex-col gap-3">
       <div className="flex items-center gap-2">
         <h2 className="text-base font-semibold">{t("settings.ptc.title")}</h2>
-        <span className="bg-muted text-muted-foreground rounded-full px-2 py-0.5 text-[11px] font-medium">
+        <span className="bg-muted text-muted-foreground rounded-full px-2 py-0.5 text-[0.6875rem] font-medium">
           {t("settings.ptc.beta")}
         </span>
       </div>

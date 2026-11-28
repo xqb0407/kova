@@ -575,6 +575,16 @@ export const Base: FC = () => {
   // onResize 回写开合用：记住上次是否处于折叠，只在状态沿变化时写
   const wasCollapsedRef = useRef(false);
   const compact = useIsCompact();
+  /** 窄视口（<1100）：三列放不下时面板改用浮层，主区单列 */
+  const [narrowViewport, setNarrowViewport] = useState(false);
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 1099px)");
+    const sync = () => setNarrowViewport(mq.matches);
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, []);
+  const overlayPanel = compact || narrowViewport;
   // 水合后（SSR 首帧恒为展开，不代表用户意图）一旦面板处于展开即置位
   useEffect(() => {
     if (panelHydrated && panelOpen) setPanelEverOpened(true);
@@ -693,7 +703,7 @@ export const Base: FC = () => {
   // CodeMirror/diff 这些一进来就要全量测量）。宽度随拖拽落位/记忆同步。
   const [panelContentW, setPanelContentW] = useState<number | null>(null);
   // 动画期间对话正文的排版宽（px，覆写 --chat-width；null = 不覆写）。
-  // 正文块是 min(列宽 - 内边距, 对话宽度上限)，上限是 rem 固定值（默认 60rem），
+  // 正文块是 min(列宽 - 内边距, 对话宽度上限)，上限是 rem 固定值（默认 52.5rem），
   // 也就是**列宽跨过上限后正文才随之折行**。展开方向这笔折行原先落在动画尾段：
   // 列宽 1767 → 818，越过上限时面板已经走了大半行程、动画只剩最后一段——观感就是
   // "先平移、后折行"两段。收起方向天然相反（列宽一涨就立刻越过阈值，折行发生在头
@@ -701,7 +711,7 @@ export const Base: FC = () => {
   // 版，之后的动画只剩纯平移；落位时覆写值与自然值相等，不会再有第二次变化。
   const [chatFreezeMax, setChatFreezeMax] = useState<number | null>(null);
   useEffect(() => {
-    if (!panelHydrated || compact) return;
+    if (!panelHydrated || overlayPanel) return;
     const p = panelRef.current;
     if (!p) return;
     const target = panelTargetWidth();
@@ -812,7 +822,7 @@ export const Base: FC = () => {
   // 浏览器 webview 借 occluded 通道隐藏——与面板开合动画同款零重排手法；
   // 分隔条 0 宽，面板全屏目标宽 = 面板宽 + 聊天列宽
   useEffect(() => {
-    if (!panelHydrated || compact) return;
+    if (!panelHydrated || overlayPanel) return;
     const p = chatRef.current;
     if (!p) return;
     chatAnimRef.current?.stop();
@@ -1148,7 +1158,7 @@ export const Base: FC = () => {
   // 面板停靠为右列（宽屏且视觉上未完全收起，收起动画途中仍算停靠）：
   // 面板顶栏接管收起入口，并为常驻的 Windows 窗口控件留出同槽占位；
   // 窄屏浮层或面板收没时不渲染该占位。
-  const panelDocked = !compact && !panelGone;
+  const panelDocked = !overlayPanel && !panelGone;
 
   // TRAE 式左右两列：Header 只挂在聊天列上方，分割线从窗口顶通到底；
   // 列本身是带描边圆角的卡片，四周留出窗口底色边距（顶缘仍可拖窗）。
@@ -1272,7 +1282,7 @@ export const Base: FC = () => {
             <QuickViewCard threadId={mainThreadId} />
           </ErrorBoundary>
         ) : null}
-        {compact ? (
+        {overlayPanel ? (
           <AnimatePresence>
             {panelShown ? (
               <>
@@ -1293,9 +1303,13 @@ export const Base: FC = () => {
                   transition={{ type: "spring", stiffness: 380, damping: 36 }}
                   className="border-border bg-background absolute inset-y-0 right-0 z-40 flex w-[min(92vw,420px)] rounded-l-lg border-l"
                 >
-                  {/* 面板崩了只塌面板：聊天列照常可用，重试即恢复 */}
+                  {/* 面板崩了只塌面板：聊天列照常可用，重试即恢复。
+                      外层补 w-full：浮层容器是 flex，面板根节点没有宽度约束
+                      时会收缩到 min-content（实报：窄窗口浮层面板内容挤成竖排） */}
                   <ErrorBoundary label="Agent 面板">
-                    <AgentPanelSlot onCollapse={collapsePanel} />
+                    <div className="h-full w-full min-w-0">
+                      <AgentPanelSlot onCollapse={collapsePanel} />
+                    </div>
                   </ErrorBoundary>
                 </motion.div>
               </>
@@ -1364,8 +1378,8 @@ export const Base: FC = () => {
           >
             {/* 终端坞不在这层：它挂在聊天列卡片内（见 chatColumn），右列
                 面板保持贯通全高——坞收放只压缩对话正文，不顶起 Agent 面板 */}
-            {compact ? (
-              // 窄屏：单列聊天 + 面板右缘浮层（浮层只盖内容区，不遮 Header）
+            {overlayPanel ? (
+              // 窄屏/窄视口：单列聊天 + 面板右缘浮层（浮层只盖内容区，不遮 Header）
               chatColumn
             ) : (
               // 宽屏：TRAE 式左右两列贯通全高，右列可拖宽、可折叠

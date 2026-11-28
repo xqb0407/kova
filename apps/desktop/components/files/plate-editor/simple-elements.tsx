@@ -370,7 +370,7 @@ export function ToggleElement(props: PlateElementProps) {
           placeholder={t("library.editor.block.togglePlaceholder")}
           aria-label={t("library.editor.block.toggle")}
           spellCheck={false}
-          className="min-w-0 flex-1 border-none bg-transparent py-0.5 text-ui-lg font-medium outline-none placeholder:text-muted-foreground/50"
+          className="min-w-0 flex-1 border-none bg-transparent py-0.5 text-ui-lg font-medium outline-none placeholder:text-muted-foreground"
         />
       </div>
       <div className={cn("ml-6 min-w-0", !open && "hidden")}>

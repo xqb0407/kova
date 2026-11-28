@@ -333,7 +333,7 @@ function StatusIcon({
 }) {
   const box = size === "md" ? "h-6 w-6" : "h-5 w-5"
   const glyph = size === "md" ? "h-3.5 w-3.5" : "h-3 w-3"
-  const textSize = size === "md" ? "text-ui" : "text-[11px]"
+  const textSize = size === "md" ? "text-ui" : "text-[0.6875rem]"
 
   if (icon !== undefined) {
     return (
@@ -443,7 +443,7 @@ function ToastMessage({
                   aria-expanded={detailOpen}
                   aria-controls={detailId}
                   onClick={() => setDetailOpen((open) => !open)}
-                  className="inline-flex items-center gap-1 text-[11px] font-normal opacity-70 transition-opacity hover:opacity-100"
+                  className="inline-flex items-center gap-1 text-[0.6875rem] font-normal opacity-70 transition-opacity hover:opacity-100"
                 >
                   {t("common.toast.details")}
                   <ChevronDown

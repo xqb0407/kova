@@ -296,7 +296,7 @@ const SideChatsSection: FC<{ threadId: string }> = ({ threadId }) => {
                     <span className="min-w-0 flex-1 truncate">
                       {side.name || "辅助会话"}
                     </span>
-                    <span className="text-muted-foreground/70 shrink-0 text-[11px] tabular-nums">
+                    <span className="text-muted-foreground/70 shrink-0 text-[0.6875rem] tabular-nums">
                       {side.modified.slice(5, 16).replace("T", " ")}
                     </span>
                   </button>
@@ -416,7 +416,7 @@ const QuickSection: FC<{
           {title}
         </span>
         {trailing != null ? (
-          <span className="bg-muted/70 text-muted-foreground ml-auto shrink-0 rounded-full px-1.5 py-px text-[11px] leading-4 tabular-nums">
+          <span className="bg-muted/70 text-muted-foreground ml-auto shrink-0 rounded-full px-1.5 py-px text-[0.6875rem] leading-4 tabular-nums">
             {trailing}
           </span>
         ) : null}
@@ -588,7 +588,7 @@ const GitSection: FC = () => {
             <GitBranchIcon className="text-muted-foreground size-3.5 shrink-0" />
             <span className="min-w-0 flex-1 truncate">{status.branch}</span>
             {dirty > 0 ? (
-              <span className="bg-muted-foreground/15 rounded-full px-1.5 text-[11px] tabular-nums">
+              <span className="bg-muted-foreground/15 rounded-full px-1.5 text-[0.6875rem] tabular-nums">
                 {dirty}
               </span>
             ) : null}

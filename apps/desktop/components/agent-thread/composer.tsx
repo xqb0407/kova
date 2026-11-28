@@ -275,7 +275,7 @@ const ImeEnterGuard: FC<{
   );
 };
 
-export const Composer: FC = () => {
+export const Composer: FC<{ empty?: boolean }> = ({ empty = false }) => {
   // 划词辅助会话：composer 收敛成「输入 + 发送」——workspace/附件入口/模式与
   // 模型等选择器全部让位（模型与目录随创建继承自父会话），见 SideChatScope。
   const sideChat = useSideChatScope() != null;
@@ -420,8 +420,14 @@ export const Composer: FC = () => {
             className={cn(
               // z-10：底栏灰带向上垫到卡片圆角后面（见下方 footer 的 -mt），
               // 卡片必须盖在灰带上，圆角缺口里透出的才是灰而不是被灰盖住
-              "relative z-10 flex w-full cursor-text flex-col rounded-(--composer-radius) transition-[background-color,border-color] shadow-[0_1px_8px_rgb(0_0_0/0.04),0_1px_2px_rgb(0_0_0/0.03)]",
-              "gap-1.5 border border-border/55  bg-(--composer-bg)/85 p-(--composer-padding) backdrop-blur-sm backdrop-saturate-110 data-[dragging=true]:border-ring data-[dragging=true]:border-dashed data-[dragging=true]:bg-[color-mix(in_oklab,var(--color-accent)_25%,var(--color-background))]",
+              "relative z-10 flex w-full cursor-text flex-col rounded-(--composer-radius) transition-[background-color,border-color]",
+              // 两种状态各一层很淡的投影：空会话（欢迎页）只压底影，让整张卡从
+              // 背景上浮起来；进入对话后换成四周环境影（参考主流输入框），
+              // 卡片四周都有极轻的边界感，而不是只在下方拖一条影子
+              empty
+                ? "shadow-[0_2px_12px_rgb(0_0_0/0.06)]"
+                : "shadow-[0_0_8px_rgb(0_0_0/0.05)]",
+              "gap-1.5 border border-border bg-(--composer-bg)/85 p-(--composer-padding) backdrop-blur-sm backdrop-saturate-110 data-[dragging=true]:border-ring data-[dragging=true]:border-dashed data-[dragging=true]:bg-[color-mix(in_oklab,var(--color-accent)_25%,var(--color-background))]",
             )}
           >
             {/* 内层面板：display:contents，盒子不生成，正文照旧归外壳的 flex/gap 排。

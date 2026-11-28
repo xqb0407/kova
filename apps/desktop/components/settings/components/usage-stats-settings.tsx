@@ -67,6 +67,8 @@ export const UsageStatsSettings: FC = () => {
     () => buildTerrainData(stats?.days ?? [], granularity),
     [stats, granularity],
   );
+  /** 全零 = 还没有任何用量：地形图不藏（它是这页的主视觉），只叠一句说明 */
+  const hasUsage = terrain.data.some((v) => v > 0);
 
   return (
     <div className="flex h-full flex-col overflow-y-auto">
@@ -158,17 +160,26 @@ export const UsageStatsSettings: FC = () => {
               }
               bodyClassName="flex flex-col"
             >
-              <ActivityTerrain
-                data={terrain.data}
-                endDate={terrain.endDate}
-                title="Token 活动"
-                showHeader={false}
-                chrome={false}
-                flat={terrainFlat}
-                onFlatChange={setTerrainFlat}
-                tooltip
-                className="w-full"
-              />
+              <div className="relative">
+                <ActivityTerrain
+                  data={terrain.data}
+                  endDate={terrain.endDate}
+                  title="Token 活动"
+                  showHeader={false}
+                  chrome={false}
+                  flat={terrainFlat}
+                  onFlatChange={setTerrainFlat}
+                  tooltip
+                  className="w-full"
+                />
+                {!hasUsage ? (
+                  <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                    <span className="bg-background/80 text-muted-foreground border-border/60 rounded-full border px-3 py-1 text-ui backdrop-blur-sm">
+                      暂无活动记录，开始对话后会出现在这里
+                    </span>
+                  </div>
+                ) : null}
+              </div>
             </PanelCard>
 
             {/* 趋势/占比：时间范围切换收进标题行右侧动作区 */}

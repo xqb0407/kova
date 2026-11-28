@@ -161,11 +161,11 @@ const MessageInputRow: FC<{ run: SubagentRunState }> = ({ run }) => {
           rows={1}
           aria-label="给子智能体发送消息"
           placeholder={running ? "插话给子智能体…" : "继续对话…"}
-          className="placeholder:text-muted-foreground/70 max-h-32 min-h-6 w-full resize-none bg-transparent px-0.5 py-1 text-sm leading-5 outline-none [field-sizing:content] disabled:opacity-50"
+          className="placeholder:text-muted-foreground max-h-32 min-h-6 w-full resize-none bg-transparent px-0.5 py-1 text-sm leading-5 outline-none [field-sizing:content] disabled:opacity-50"
         />
         <div className="mt-1 flex items-center justify-end gap-2">
           {/* <span
-            className="text-muted-foreground/65 min-w-0 truncate text-[11px] leading-4"
+            className="text-muted-foreground/65 min-w-0 truncate text-[0.6875rem] leading-4"
             title={hint}
           >
             {hint}

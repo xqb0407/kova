@@ -11,12 +11,13 @@
  * 同一屏里不要两个元素同时宣告同一件空事（列表栏说了，详情栏就只说明自己会显示什么）。
  */
 import type { FC, ReactNode } from "react";
-import { DotCloud } from "@/components/custom-ui/dot-cloud";
 import { cn } from "@/lib/utils";
 
 export type EmptyStateProps = {
   icon?: ReactNode;
-  title: string;
+  /** 与 icon 二选一：整幅线稿插画（大空态用），尺寸由调用方给 */
+  illustration?: ReactNode;
+  title: ReactNode;
   description?: ReactNode;
   action?: ReactNode;
   size?: "panel" | "compact";
@@ -27,6 +28,7 @@ export type EmptyStateProps = {
 
 export const EmptyState: FC<EmptyStateProps> = ({
   icon,
+  illustration,
   title,
   description,
   action,
@@ -48,17 +50,20 @@ export const EmptyState: FC<EmptyStateProps> = ({
         className,
       )}
     >
-      {dashed ? (
+      {illustration ? (
+        <div className="mb-3 grid place-items-center">
+          <div className="relative">{illustration}</div>
+        </div>
+      ) : dashed ? (
         icon ? (
           <div className="mb-2 grid place-items-center [&_svg]:size-5">{icon}</div>
         ) : null
       ) : (
-        <div className="relative mb-4 grid place-items-center">
-          {panel ? <DotCloud className="h-40 w-60" /> : null}
+        <div className="mb-4 grid place-items-center">
           <span
             className={cn(
               "bg-primary/5 text-primary ring-border/70 grid place-items-center rounded-2xl ring-1 ring-inset",
-              panel ? "absolute size-14" : "size-12",
+              panel ? "size-14" : "size-12",
             )}
           >
             {icon}

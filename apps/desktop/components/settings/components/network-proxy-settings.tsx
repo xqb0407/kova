@@ -321,7 +321,7 @@ export const NetworkProxySettings: FC = () => {
                   onChange={(e) => patch({ url: e.target.value })}
                 />
                 {urlError && (
-                  <p className="text-destructive text-[12px] leading-4 break-all">
+                  <p className="text-destructive text-[0.75rem] leading-4 break-all">
                     {urlError}
                   </p>
                 )}

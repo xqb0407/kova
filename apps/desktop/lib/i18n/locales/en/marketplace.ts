@@ -92,7 +92,10 @@ export const enMarketplace: typeof zhMarketplace = {
     installAria: "Install {name}",
     installedAria: "{name} is installed",
     catalogNotLoaded: "Catalog not loaded yet",
-    emptyMarket: "No plugins in this market.",
+    catalogNotLoadedDesc: "Refresh to browse this market's plugins.",
+    emptyMarket: "No plugins in this market",
+    emptyMarketDesc:
+      "Add or switch to another market source to see installable plugins.",
     cardOpen: "Click to view plugin details",
     cardUninstallHint: "Uninstall this plugin (the market entry stays and can be reinstalled)",
     sourcePath: "Source: {path}",

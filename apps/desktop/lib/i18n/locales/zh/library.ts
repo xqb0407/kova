@@ -154,6 +154,7 @@ export const zhLibrary = {
   },
   viewer: {
     empty: "在左侧选择一个文件，这里显示内容并可编辑",
+    emptyDesc: "从左侧选一个文件开始；也可以新建笔记或导入现有文件。",
     renameAria: "重命名文件",
     renameHint: "点击重命名",
     readFailed: "读取失败（文件可能已被移动或删除）",

@@ -155,7 +155,7 @@ export function resolveTheme(
   const mutedPct = light ? 3.5 : 14.8;
   const cardPct = light ? 0 : 7.1;
   const sidebarPct = light ? 1.75 : 7.1;
-  const mutedFgPct = light ? 52 : 67;
+  const mutedFgPct = light ? 58 : 67;
   const ringPct = light ? 30 : 49;
   const borderPct = light ? 9 : 12;
   const inputPct = light ? 9 : 16;

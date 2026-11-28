@@ -45,7 +45,7 @@ function PillIcon({
 }) {
   const box = size === "md" ? "h-6 w-6" : "h-5 w-5";
   const glyph = size === "md" ? "h-3.5 w-3.5" : "h-3 w-3";
-  const textSize = size === "md" ? "text-ui" : "text-[11px]";
+  const textSize = size === "md" ? "text-ui" : "text-[0.6875rem]";
 
   return (
     <span

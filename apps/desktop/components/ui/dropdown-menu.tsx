@@ -95,7 +95,7 @@ function DropdownMenuSearchInput({
         data-slot="dropdown-menu-search-input"
         placeholder={placeholder}
         className={cn(
-          "placeholder:text-muted-foreground/70 bg-foreground/[0.04] h-8 w-full rounded-lg ps-8 pe-2 text-sm outline-none",
+          "placeholder:text-muted-foreground bg-foreground/[0.04] h-8 w-full rounded-lg ps-8 pe-2 text-sm outline-none",
           className,
         )}
         {...props}

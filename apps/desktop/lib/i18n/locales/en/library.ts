@@ -167,6 +167,8 @@ export const enLibrary: typeof zhLibrary = {
   },
   viewer: {
     empty: "Select a file on the left to view and edit it here",
+    emptyDesc:
+      "Pick a file on the left to start, or create a note / import a file.",
     renameAria: "Rename file",
     renameHint: "Click to rename",
     readFailed:

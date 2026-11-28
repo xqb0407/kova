@@ -6,6 +6,9 @@ export const zhInbox = {
   sidebar: "收件箱",
   title: "收件箱",
   subtitle: "处理当下你需要关注的请求、结果与消息",
+  /** 窄窗详情页的返回（整页替换后回到列表） */
+  back: "返回",
+  sourceLabel: "来源",
   tabs: {
     attention: "待关注",
     history: "历史",

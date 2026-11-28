@@ -461,17 +461,18 @@ export const AutomationsView: FC<{
    *  内容），主区只留详情/新建；没有槽位时留在页内两栏 */
   const [listSlot, setListSlot] = useState<HTMLElement | null>(null);
   useEffect(() => {
-    const mq = window.matchMedia("(min-width: 768px)");
+    const wide = window.matchMedia("(min-width: 900px)");
     const sync = () => {
+      // 窄窗（<900）壳层会自动收起侧栏：此时槽位不可见，回落页内两栏/堆叠
       setListSlot(
-        mq.matches
+        wide.matches
           ? document.querySelector<HTMLElement>('[data-slot="section-sidebar"]')
           : null,
       );
     };
     sync();
-    mq.addEventListener("change", sync);
-    return () => mq.removeEventListener("change", sync);
+    wide.addEventListener("change", sync);
+    return () => wide.removeEventListener("change", sync);
   }, []);
 
   // 每次进入页面主动拉一次：sidecar 可能在会话后台被 LLM 工具改过任务表
@@ -795,7 +796,7 @@ export const AutomationsView: FC<{
               aria-label={t("automation.view.searchAria")}
               spellCheck={false}
               autoComplete="off"
-              className="text-foreground placeholder:text-muted-foreground/60 h-8 w-full bg-transparent pl-6 pr-1 text-xs outline-none"
+              className="text-foreground placeholder:text-muted-foreground h-8 w-full bg-transparent pl-6 pr-1 text-xs outline-none"
             />
           </label>
         </div>

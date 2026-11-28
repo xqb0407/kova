@@ -35,6 +35,7 @@ import {
   type CustomCommand,
 } from "@/lib/pi/pi-commands";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -62,7 +63,6 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Segmented } from "@/components/custom-ui/segmented";
-import { DotCloud } from "@/components/custom-ui/dot-cloud";
 import { cn } from "@/lib/utils";
 import { useT } from "@/lib/i18n";
 
@@ -634,17 +634,14 @@ export const CommandsSettings: FC<{ embedded?: boolean }> = ({ embedded = false 
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto">
           {visible.length === 0 ? (
-            <div className="text-muted-foreground flex flex-col items-center justify-center gap-2 rounded-2xl border border-dashed px-6 py-14 text-center">
-              <div className="relative mb-1 grid place-items-center">
-                <DotCloud />
-                <div className="bg-muted/50 absolute grid size-14 place-items-center rounded-2xl backdrop-blur-sm">
-                  <SquareTerminalIcon className="text-muted-foreground size-6" strokeWidth={1.75} />
-                </div>
-              </div>
-              <p className="text-foreground text-sm font-medium">{empty.title}</p>
-              <p className="max-w-md text-ui leading-5">{empty.hint}</p>
-              {empty.action ? <div className="mt-2">{empty.action}</div> : null}
-            </div>
+            <EmptyState
+              frame="dashed"
+              icon={<SquareTerminalIcon strokeWidth={1.75} />}
+              title={empty.title}
+              description={empty.hint}
+              action={empty.action}
+              className="py-14"
+            />
           ) : (
             <ul className="flex flex-col gap-2">
               {visible.map((c) => {

@@ -25,6 +25,7 @@ import {
   StarIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
 import { Badge } from "@/components/ui/badge";
 import {
   Dialog,
@@ -33,7 +34,6 @@ import {
   DialogFooter,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { DotCloud } from "@/components/custom-ui/dot-cloud";
 import { Segmented } from "@/components/custom-ui/segmented";
 import { SkillDocPreview } from "@/components/marketplace/skill-doc-preview";
 import {
@@ -744,17 +744,15 @@ export const GithubSkillMarket: FC = () => {
             {t("marketplace.github.loadingCatalog")}
           </div>
         ) : filtered.length === 0 ? (
-          <div className="text-muted-foreground flex flex-col items-center justify-center gap-2 py-20 text-sm">
-            <div className="relative mb-1 grid place-items-center">
-              <DotCloud />
-              <div className="absolute grid size-14 place-items-center rounded-2xl backdrop-blur-sm">
-                <PackageOpenIcon className="text-muted-foreground/70 size-6" strokeWidth={1.75} />
-              </div>
-            </div>
-            {query
-              ? t("marketplace.skill.noMatch", { query })
-              : t("marketplace.github.emptyRepo")}
-          </div>
+          <EmptyState
+            icon={<PackageOpenIcon strokeWidth={1.75} />}
+            title={
+              query
+                ? t("marketplace.skill.noMatch", { query })
+                : t("marketplace.github.emptyRepo")
+            }
+            className="py-20"
+          />
         ) : (
           <div className="grid grid-cols-[repeat(auto-fill,minmax(340px,1fr))] gap-x-6 gap-y-1">
             {filtered.map((skill) => (

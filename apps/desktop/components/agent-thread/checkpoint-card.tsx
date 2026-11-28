@@ -733,7 +733,7 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
                   </div>
                 )}
                 {revertNote ? (
-                  <div className="text-muted-foreground flex items-start gap-1.5 border-t border-border/60 px-2 pt-1.5 text-[12px] leading-relaxed">
+                  <div className="text-muted-foreground flex items-start gap-1.5 border-t border-border/60 px-2 pt-1.5 text-[0.75rem] leading-relaxed">
                     <TriangleAlertIcon className="mt-0.5 size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
                     {revertNote}
                   </div>

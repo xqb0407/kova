@@ -33,30 +33,34 @@ type RailItem = {
   id: string;
   icon: ComponentType<{ className?: string }>;
   labelKey: string;
+  /** 用途说明：图标栏只有图标，tooltip 用第二行补「这里是干什么的」，
+   *  降低首用者的试探成本（critique P1） */
+  hintKey: string;
 };
 
 /** 顶部一级分区：id 与 activeMenu 值同空间（"" = 首页/聊天） */
 const RAIL_SECTIONS: RailItem[] = [
-  { id: "", icon: HouseIcon, labelKey: "chat.sidebar.home" },
-  { id: "inbox", icon: InboxIcon, labelKey: "inbox.sidebar" },
-  { id: "connector", icon: BlocksIcon, labelKey: "chat.sidebar.hub" },
-  { id: "files", icon: DatabaseIcon, labelKey: "chat.sidebar.data" },
-  { id: "automation", icon: CalendarClockIcon, labelKey: "chat.sidebar.schedule" },
+  { id: "", icon: HouseIcon, labelKey: "chat.sidebar.home", hintKey: "chat.sidebar.hintHome" },
+  { id: "inbox", icon: InboxIcon, labelKey: "inbox.sidebar", hintKey: "chat.sidebar.hintInbox" },
+  { id: "connector", icon: BlocksIcon, labelKey: "chat.sidebar.hub", hintKey: "chat.sidebar.hintHub" },
+  { id: "files", icon: DatabaseIcon, labelKey: "chat.sidebar.data", hintKey: "chat.sidebar.hintData" },
+  { id: "automation", icon: CalendarClockIcon, labelKey: "chat.sidebar.schedule", hintKey: "chat.sidebar.hintSchedule" },
 ];
 
 /** 底部一级入口：设置是动作（开覆盖层）不是视图，不在列 */
 const RAIL_BOTTOM: RailItem[] = [
-  { id: "remote", icon: MonitorSmartphoneIcon, labelKey: "chat.sidebar.remote" },
-  { id: "usage", icon: ChartColumnIcon, labelKey: "chat.sidebar.usageStats" },
+  { id: "remote", icon: MonitorSmartphoneIcon, labelKey: "chat.sidebar.remote", hintKey: "chat.sidebar.hintRemote" },
+  { id: "usage", icon: ChartColumnIcon, labelKey: "chat.sidebar.usageStats", hintKey: "chat.sidebar.hintUsage" },
 ];
 
 const RailButton: FC<{
   item: RailItem;
   active: boolean;
   label: string;
+  hint?: string;
   badge?: number;
   onSelect: (id: string) => void;
-}> = ({ item, active, label, badge = 0, onSelect }) => {
+}> = ({ item, active, label, hint, badge = 0, onSelect }) => {
   const Icon = item.icon;
   return (
     <Tooltip>
@@ -87,7 +91,14 @@ const RailButton: FC<{
         }
       />
       <TooltipContent side="right" sideOffset={10}>
-        {badge > 0 ? `${label} (${badge > 99 ? "99+" : badge})` : label}
+        <span className="block">
+          {badge > 0 ? `${label} (${badge > 99 ? "99+" : badge})` : label}
+        </span>
+        {hint ? (
+          <span className="text-muted-foreground mt-0.5 block text-2xs">
+            {hint}
+          </span>
+        ) : null}
       </TooltipContent>
     </Tooltip>
   );
@@ -120,6 +131,7 @@ export const NavRail: FC<{
             item={item}
             active={active === item.id}
             label={t(item.labelKey)}
+            hint={t(item.hintKey)}
             badge={item.id === "inbox" ? inboxBadge : 0}
             onSelect={onSelect}
           />
@@ -133,6 +145,7 @@ export const NavRail: FC<{
               item={item}
               active={active === item.id}
               label={t(item.labelKey)}
+            hint={t(item.hintKey)}
               onSelect={onSelect}
             />
           ))}

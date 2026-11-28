@@ -2471,10 +2471,10 @@ export const ThreadListItem: FC = () => {
           // 与库的切换动作合并执行（createActionButton 的 composeEventHandlers）：
           // 点击瞬间高亮先动，真实切换随后按原路径进行
           onClick={() => markPendingThreadSelection(itemId)}
-          // 右侧槽位常驻 pe-14(56px)：容纳用时（如「10月17日」）与挂起徽标，
-          // hover 时右侧还有「更多」按钮，标题截断在任何状态下不跳动
+          // 右侧槽位常驻 pe-[4.75rem](76px)：容纳用时（如「11月21日」最长约 60px）
+          // 与挂起徽标，hover 时右侧还有「更多」按钮，标题截断在任何状态下不跳动
           className={cn(
-            "group focus-visible:ring-ring/50 flex h-full min-w-0 flex-1 items-center rounded-md pe-14 text-start text-sm outline-none focus-visible:ring-1",
+            "group focus-visible:ring-ring/50 flex h-full min-w-0 flex-1 items-center rounded-md pe-[4.75rem] text-start text-sm outline-none focus-visible:ring-1",
             // 行首让出「状态/图钉槽」（w-5）：运行 spinner、未读点、hover 图钉
             // 三者共用，空间常驻——悬浮切换时标题不跳动。槽位本身即缩进主体，
             // 各区只在槽位前保留少量层级（任务 ps-3、项目子树 ps-6）；置顶区
@@ -2595,7 +2595,7 @@ export const ThreadListItem: FC = () => {
       {/* 用时与挂起徽标/置顶/更多共用右侧槽位（end-1.5 绝对定位），选中行也
           显示用时；显隐条件与右侧按钮严格互补（hover / 键盘焦点 / 菜单展开时
           按钮出现，此处隐藏）。双方都瞬时切换、不带透明度过渡，避免交叉淡出
-          期间两个同时可见。trigger 常驻 pe-14 为该槽位留宽，标题截断在任何
+          期间两个同时可见。trigger 常驻 pe-[4.75rem] 为该槽位留宽，标题截断在任何
           状态下不跳动。批量模式下 pin/用时/菜单全部让位勾选流 */}
       {!batchActive && !pendingBadge && elapsed && (
         <span
