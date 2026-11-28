@@ -7,7 +7,8 @@
  * 圆角插画面板；「接入 IM」保持自身的列表/详情两栏。
  */
 
-import { useState, type FC } from "react";
+import { useEffect, useState, type FC } from "react";
+import { createPortal } from "react-dom";
 import { Segmented } from "@/components/custom-ui/segmented";
 import { RemoteSettings } from "@/components/settings/components/remote-settings";
 import { ImChannelsPanel } from "@/components/agent-thread/im-channels-panel";
@@ -16,23 +17,17 @@ import { useT } from "@/lib/i18n";
 export const RemoteView: FC<{ onBackToChat?: () => void }> = () => {
   const t = useT();
   const [tab, setTab] = useState<"remote" | "im">("remote");
+  const [headerSlot, setHeaderSlot] = useState<HTMLElement | null>(null);
+
+  useEffect(() => {
+    setHeaderSlot(
+      document.querySelector<HTMLElement>('[data-slot="page-header-actions"]'),
+    );
+  }, []);
 
   return (
     <div className="flex h-full flex-col overflow-y-auto">
       <div className="mx-auto flex w-full  flex-col px-8 pt-8 pb-10">
-        {/* 远程控制 / 接入 IM：页内分段（原先 portal 到顶栏，位置太隐蔽） */}
-        <div className="mx-auto w-full max-w-322 pb-6">
-          <Segmented<"remote" | "im">
-            value={tab}
-            size="lg"
-            className="w-fit"
-            options={[
-              { value: "remote", label: t("remote.view.tabRemote") },
-              { value: "im", label: t("remote.view.tabIm") },
-            ]}
-            onChange={setTab}
-          />
-        </div>
         {/* 默认 stretch（不写 items-start）：右侧栏需要撑满行高，
             sticky 才有可粘滞的滚动区间；内容区自身靠内容高度 */}
         {tab === "remote" ? (
@@ -86,6 +81,20 @@ export const RemoteView: FC<{ onBackToChat?: () => void }> = () => {
           </div>
         )}
       </div>
+
+      {headerSlot &&
+        createPortal(
+          <Segmented<"remote" | "im">
+            value={tab}
+            className="w-fit"
+            options={[
+              { value: "remote", label: t("remote.view.tabRemote") },
+              { value: "im", label: t("remote.view.tabIm") },
+            ]}
+            onChange={setTab}
+          />,
+          headerSlot,
+        )}
     </div>
   );
 };

@@ -52,7 +52,6 @@ import { useSubagentAvatar } from "@/lib/subagent/subagents";
 import { SubagentAvatar } from "@/components/custom-ui/subagent-avatar";
 import { TAB_META, tabTitle, useVisiblePanelTabTypes } from "./tab-registry";
 import { cn } from "@/lib/utils";
-import { useT } from "@/lib/i18n";
 
 // 与 ui/tabs 指示器同款的 no-overshoot spring（beui 参考曲线）。
 const pillTransition: Transition = {
@@ -77,12 +76,11 @@ const pillTransition: Transition = {
  * 默认脸）；记录未到/已过期时落回通用机器人图标，与其它标签的静态图标同形。
  */
 const SubagentTabIcon: FC<{ delegationId: string | undefined }> = ({ delegationId }) => {
-  const t = useT();
   const run = useSubagentRun(delegationId);
   const avatar = useSubagentAvatar(run?.agentName);
   return (
     <SubagentAvatar
-      name={run?.agentName || t("chat.agentPanel.subagentFallback")}
+      name={run?.agentName || "子智能体"}
       avatar={avatar}
       fallback="plain"
       className="size-3.5 shrink-0 rounded-full"
@@ -98,7 +96,6 @@ const TabChip: FC<{
   count: number;
   pillLayoutId: string;
 }> = ({ tab, active, index, count, pillLayoutId }) => {
-  const t = useT();
   const meta = TAB_META[tab.type];
   const Icon = meta.icon;
   const reduce = useReducedMotion();
@@ -157,7 +154,7 @@ const TabChip: FC<{
             </span>
             <button
               type="button"
-              aria-label={t("chat.agentPanel.closeTab")}
+              aria-label="关闭标签"
               onClick={(e) => {
                 e.stopPropagation();
                 closePanelTab(tab.id);
@@ -208,7 +205,6 @@ const TabChip: FC<{
  * TabBar 与空态顶栏共用——零标签时也有开标签/插件面板的入口。
  */
 export const NewTabMenu: FC = () => {
-  const t = useT();
   const types = useVisiblePanelTabTypes();
   const { panels } = usePluginPanels();
   // 辅助会话找回：当前父会话的隐藏子会话清单（标签被关掉后从这里重开）
@@ -242,8 +238,8 @@ export const NewTabMenu: FC = () => {
         render={
           <button
             type="button"
-            aria-label={t("chat.agentPanel.newTab")}
-            title={t("chat.agentPanel.newTab")}
+            aria-label="新标签"
+            title="新标签"
             className="text-muted-foreground hover:bg-muted hover:text-foreground size-7 shrink-0 rounded-md"
           >
             <PlusIcon className="mx-auto size-4" />
@@ -252,9 +248,7 @@ export const NewTabMenu: FC = () => {
       />
       <DropdownMenuContent align="end" className="min-w-44">
         <DropdownMenuGroup>
-          <DropdownMenuLabel>
-            {t("chat.agentPanel.openTabMenu")}
-          </DropdownMenuLabel>
+          <DropdownMenuLabel>打开标签页</DropdownMenuLabel>
           {types.map((type) => {
             const meta = TAB_META[type];
             const Icon = meta.icon;
@@ -293,7 +287,7 @@ export const NewTabMenu: FC = () => {
                 >
                   <MessageCircleIcon className="text-muted-foreground size-3.5 shrink-0" />
                   <span className="truncate">
-                    {side.name || t("chat.agentPanel.auxiliaryFallback")}
+                    {side.name || "辅助会话"}
                   </span>
                   <span className="text-muted-foreground ml-auto shrink-0 pl-2 text-3xs">
                     {side.modified.slice(5, 16).replace("T", " ")}
@@ -352,7 +346,6 @@ export const TabBar: FC<{
   actions?: ReactNode;
 }> = ({ tabs, activeId, actions }) => {
   const pillLayoutId = useId();
-  const t = useT();
   return (
     <div
       data-drag-region={isDesktop() ? "deep" : undefined}
@@ -363,8 +356,8 @@ export const TabBar: FC<{
           render={
             <button
               type="button"
-              aria-label={t("chat.agentPanel.allTabs")}
-              title={t("chat.agentPanel.allTabs")}
+              aria-label="所有标签"
+              title="所有标签"
               className="text-muted-foreground hover:bg-muted hover:text-foreground size-7 shrink-0 rounded-md"
             >
               <ChevronDownIcon className="mx-auto size-4" />
@@ -373,12 +366,10 @@ export const TabBar: FC<{
         />
         <DropdownMenuContent align="start" className="min-w-44">
           <DropdownMenuGroup>
-            <DropdownMenuLabel>
-              {t("chat.agentPanel.openTabs")}
-            </DropdownMenuLabel>
+            <DropdownMenuLabel>打开的标签</DropdownMenuLabel>
             {tabs.length === 0 ? (
               <div className="text-muted-foreground px-2 py-1.5 text-xs">
-                {t("chat.agentPanel.noTabs")}
+                暂无标签
               </div>
             ) : (
               tabs.map((t) => {
@@ -420,10 +411,7 @@ export const TabBar: FC<{
       <NewTabMenu />
 
       {actions ? (
-        <>
-          <span aria-hidden className="bg-border/70 mx-0.5 h-4 w-px shrink-0" />
-          <div className="flex shrink-0 items-center">{actions}</div>
-        </>
+        <div className="flex shrink-0 items-center">{actions}</div>
       ) : null}
     </div>
   );
