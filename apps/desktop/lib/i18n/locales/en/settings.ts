@@ -561,7 +561,7 @@ export const enSettings: typeof zhSettings = {
     addRemote: "Add remote pet",
     addRemoteDesc:
       "Enter a pet.json URL; it becomes active on add.",
-    remotePlaceholder: "https://…/pet.json (remote pet manifest URL)",
+    remotePlaceholder: "https://…/pet.json",
     add: "Add",
     size: "Display size",
     sizeDesc:
@@ -1261,6 +1261,7 @@ export const enSettings: typeof zhSettings = {
   projects: {
     title: "Projects",
     desc: "Manage all projects: switch, archive, restore or delete.",
+    count: "{count} projects",
     filter_all: "All",
     filter_active: "Active",
     filter_removed: "Removed",

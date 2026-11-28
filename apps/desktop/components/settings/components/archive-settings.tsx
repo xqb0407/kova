@@ -12,6 +12,7 @@ import {
   Trash2Icon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Switch } from "@/components/ui/switch";
 import {
@@ -287,10 +288,11 @@ export const ArchiveSettings: FC = () => {
           </div>
 
           {items.length === 0 ? (
-            <div className="text-muted-foreground flex flex-col items-center justify-center gap-1.5 rounded-2xl border border-dashed p-10 text-sm">
-              <ArchiveIcon className="size-4" />
-              {t("settings.archive.emptyHint")}
-            </div>
+            <EmptyState
+              frame="dashed"
+              icon={<ArchiveIcon />}
+              title={t("settings.archive.emptyHint")}
+            />
           ) : (
             <div className="bg-muted/50 flex max-h-[49vh] flex-col gap-1 overflow-y-auto rounded-2xl p-2">
               {items.map((item) => (

@@ -5,6 +5,7 @@ import { Controller, useWatch, useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
 import { Switch } from "@/components/ui/switch";
 import { Input } from "@/components/ui/input";
 import { FieldError } from "@/components/ui/field";
@@ -482,9 +483,10 @@ export const WebhooksPanel: FC = () => {
 
         {/* 端点列表 */}
         {endpoints.length === 0 ? (
-          <div className="text-muted-foreground rounded-2xl border border-dashed bg-muted/50 p-10 text-center text-sm">
-            {t("settings.webhooks.empty")}
-          </div>
+          <EmptyState
+            frame="dashed"
+            title={t("settings.webhooks.empty")}
+          />
         ) : (
           <div className="bg-muted/50 flex flex-col gap-1 rounded-2xl p-2">
             {endpoints.map((endpoint) => {
@@ -610,9 +612,11 @@ export const WebhooksPanel: FC = () => {
           </DropdownMenu>
         </div>
         {deliveries.length === 0 ? (
-          <div className="text-muted-foreground rounded-2xl border border-dashed bg-muted/50 p-6 text-center text-sm">
-            {t("settings.webhooks.noRecords")}
-          </div>
+          <EmptyState
+            frame="dashed"
+            title={t("settings.webhooks.noRecords")}
+            className="py-6"
+          />
         ) : (
           <div className="bg-muted/50 flex flex-col gap-1 rounded-2xl p-2">
             {deliveries.slice(0, 20).map((d) => (

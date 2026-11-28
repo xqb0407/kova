@@ -15,11 +15,13 @@ import { DotCloud } from "@/components/custom-ui/dot-cloud";
 import { cn } from "@/lib/utils";
 
 export type EmptyStateProps = {
-  icon: ReactNode;
+  icon?: ReactNode;
   title: string;
-  description?: string;
+  description?: ReactNode;
   action?: ReactNode;
   size?: "panel" | "compact";
+  /** dashed = 设置页的「还没有」框：虚线容器 + 无图标底 + 13px 说明 */
+  frame?: "none" | "dashed";
   className?: string;
 };
 
@@ -29,31 +31,50 @@ export const EmptyState: FC<EmptyStateProps> = ({
   description,
   action,
   size = "compact",
+  frame = "none",
   className,
 }) => {
   const panel = size === "panel";
+  const dashed = frame === "dashed";
   return (
     <div
       className={cn(
         "text-muted-foreground flex flex-col items-center justify-center px-6 text-center",
-        panel ? "h-full" : "py-16",
+        dashed
+          ? "rounded-2xl border border-dashed border-border/70 bg-muted/40 py-10"
+          : panel
+            ? "h-full"
+            : "py-16",
         className,
       )}
     >
-      <div className="relative mb-4 grid place-items-center">
-        {panel ? <DotCloud className="h-40 w-60" /> : null}
-        <span
-          className={cn(
-            "bg-primary/5 text-primary ring-border/70 grid place-items-center rounded-2xl ring-1 ring-inset",
-            panel ? "absolute size-14" : "size-12",
-          )}
-        >
-          {icon}
-        </span>
-      </div>
+      {dashed ? (
+        icon ? (
+          <div className="mb-2 grid place-items-center [&_svg]:size-5">{icon}</div>
+        ) : null
+      ) : (
+        <div className="relative mb-4 grid place-items-center">
+          {panel ? <DotCloud className="h-40 w-60" /> : null}
+          <span
+            className={cn(
+              "bg-primary/5 text-primary ring-border/70 grid place-items-center rounded-2xl ring-1 ring-inset",
+              panel ? "absolute size-14" : "size-12",
+            )}
+          >
+            {icon}
+          </span>
+        </div>
+      )}
       <p className="text-foreground/90 text-sm font-medium leading-6">{title}</p>
       {description ? (
-        <p className="mt-1 max-w-sm text-xs leading-5">{description}</p>
+        <p
+          className={cn(
+            "mt-1 max-w-sm leading-5",
+            dashed ? "text-ui" : "text-xs",
+          )}
+        >
+          {description}
+        </p>
       ) : null}
       {action ? (
         <div className="mt-4 flex flex-wrap items-center justify-center gap-2">

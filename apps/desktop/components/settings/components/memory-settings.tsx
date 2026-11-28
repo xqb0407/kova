@@ -176,6 +176,7 @@ const MemoryFileBrowser: FC<{
             onClick={onRefresh}
             disabled={refreshing}
             aria-label={t("settings.memory.refresh")}
+            title={t("settings.memory.refresh")}
           >
             <RefreshCwIcon className={cn("size-4", refreshing && "animate-spin")} />
           </Button>
@@ -478,6 +479,7 @@ export const MemorySettings: FC = () => {
               desc={t("settings.memory.globalDesc")}
             >
               <Switch
+                disabled={!config.enabled}
                 checked={config.global}
                 onCheckedChange={(v) => update({ global: v })}
                 aria-label={t("settings.memory.global")}
@@ -492,7 +494,7 @@ export const MemorySettings: FC = () => {
               }
             >
               <Switch
-                disabled={!workspaceCwd}
+                disabled={!config.enabled || !workspaceCwd}
                 checked={config.workspace}
                 onCheckedChange={(v) => update({ workspace: v })}
                 aria-label={t("settings.memory.workspace")}

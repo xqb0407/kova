@@ -30,6 +30,7 @@ import {
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -628,18 +629,29 @@ export const WorktreesSettings: FC<{
                 {t("settings.sections.worktrees")}
               </h1>
             </div>
-            <Button
-              onClick={openCreate}
-              disabled={repos.length === 0}
+            {/* 禁用态按钮在 Chromium 里不触发 hover 事件，title 挂在外层
+                span 才真的能解释「为什么点不了」 */}
+            <span
               title={
                 repos.length === 0
                   ? t("settings.worktrees.noRepos")
                   : undefined
               }
+              className={repos.length === 0 ? "cursor-not-allowed" : undefined}
             >
-              <PlusIcon className="size-4" />
-              {t("settings.worktrees.add")}
-            </Button>
+              <Button
+                onClick={openCreate}
+                disabled={repos.length === 0}
+                title={
+                  repos.length === 0
+                    ? t("settings.worktrees.noRepos")
+                    : undefined
+                }
+              >
+                <PlusIcon className="size-4" />
+                {t("settings.worktrees.add")}
+              </Button>
+            </span>
           </div>
 
           {error ? (
@@ -786,25 +798,22 @@ export const WorktreesSettings: FC<{
                 ))}
               </div>
             ) : error && rows.length === 0 ? null : active.length === 0 ? (
-              <div className="bg-muted/40 flex flex-col items-center gap-2 rounded-2xl border border-dashed px-6 py-12">
-                <FolderGit2Icon className="text-muted-foreground size-6" />
-                <p className="text-sm font-medium">
-                  {t("settings.worktrees.emptyTitle")}
-                </p>
-                <p className="text-muted-foreground max-w-md text-center text-ui leading-5">
-                  {t("settings.worktrees.emptyDesc")}
-                </p>
-                {repos.length === 0 ? (
-                  <p className="text-muted-foreground max-w-md text-center text-ui leading-5">
-                    {t("settings.worktrees.noRepos")}
-                  </p>
-                ) : (
-                  <Button className="mt-1" onClick={openCreate}>
-                    <PlusIcon className="size-3.5" />
-                    {t("settings.worktrees.add")}
-                  </Button>
-                )}
-              </div>
+              <EmptyState
+                frame="dashed"
+                icon={<FolderGit2Icon />}
+                title={t("settings.worktrees.emptyTitle")}
+                description={
+                  <>
+                    {t("settings.worktrees.emptyDesc")}
+                    {repos.length === 0 ? (
+                      <span className="mt-1 block">
+                        {t("settings.worktrees.noRepos")}
+                      </span>
+                    ) : null}
+                  </>
+                }
+                className="py-12"
+              />
             ) : ageFiltered.length === 0 ? (
               <div className="bg-muted/40 text-muted-foreground rounded-2xl border border-dashed px-6 py-10 text-center text-ui leading-5">
                 {t("settings.worktrees.filteredEmpty")}

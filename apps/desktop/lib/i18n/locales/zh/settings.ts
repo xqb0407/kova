@@ -433,7 +433,7 @@ export const zhSettings = {
     customRules: "自定义规则",
     customRulesDesc:
       "命中「原前缀」的地址替换为「替换前缀」，优先于内置规则。",
-    noRules: "还没有自定义规则。",
+    noRules: "还没有自定义规则",
     deleteRule: "删除这条规则",
     addRule: "添加规则",
     ruleNote:
@@ -554,7 +554,7 @@ export const zhSettings = {
     addRemote: "添加远程宠物",
     addRemoteDesc:
       "填 pet.json 地址，添加后切为当前宠物。",
-    remotePlaceholder: "https://…/pet.json（远程宠物清单地址）",
+    remotePlaceholder: "https://…/pet.json",
     add: "添加",
     size: "显示尺寸",
     sizeDesc:
@@ -1256,6 +1256,7 @@ export const zhSettings = {
   projects: {
     title: "项目",
     desc: "管理全部项目：切换、归档、恢复或彻底删除。",
+    count: "{count} 个项目",
     filter_all: "全部",
     filter_active: "在用",
     filter_removed: "已移除",

@@ -143,7 +143,9 @@ const MarkdownFieldSection: FC<{
       </div>
       <div
         onClick={onEdit}
-        className="bg-muted/50 hover:bg-muted/70 max-h-64 w-full cursor-text overflow-y-auto rounded-2xl p-4 text-left transition-colors"
+        // 预览里的 markdown 标题默认比页面 h1 还大：压到界面层级以内，
+        // 只保留标题与正文的层级差，不让「身份/思维方式」抢页面标题
+        className="bg-muted/50 hover:bg-muted/70 max-h-64 w-full cursor-text overflow-y-auto rounded-2xl p-4 text-left transition-colors [&_h1]:text-lg [&_h1]:font-semibold [&_h2]:text-base [&_h2]:font-semibold [&_h3]:text-sm [&_h3]:font-semibold [&_h4]:text-sm [&_h4]:font-semibold"
       >
         {value.trim() ? (
           <MarkdownView text={value} />

@@ -29,6 +29,7 @@ import {
   SearchXIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
 import { toast } from "@/components/ui/toast";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
@@ -240,10 +241,11 @@ export const ArtifactsSettings: FC = () => {
             {t("library.common.searching")}
           </div>
         ) : cards.length === 0 ? (
-          <div className="text-muted-foreground flex flex-col items-center justify-center gap-1.5 rounded-2xl border border-dashed p-10 text-sm">
-            <PackageIcon className="size-4" />
-            {t("settings.artifacts.empty")}
-          </div>
+          <EmptyState
+            frame="dashed"
+            icon={<PackageIcon />}
+            title={t("settings.artifacts.empty")}
+          />
         ) : (
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
             {/* 打开产物位置（虚线卡，对齐参考图 1 的首张虚线卡） */}

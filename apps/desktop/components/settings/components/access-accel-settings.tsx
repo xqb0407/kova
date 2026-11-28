@@ -3,6 +3,7 @@
 import { useState, type FC, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { PlusIcon, Trash2Icon } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { SettingRow } from "@/components/custom-ui/setting-row";
@@ -90,7 +91,7 @@ export const AccessAccelSettings: FC = () => {
               desc={t("settings.accessAccel.prefixDesc", { default: DEFAULT_GITHUB_PREFIX })}
             >
               <Input
-                className="h-8 w-64 text-sm"
+                className="h-8 w-64 bg-background text-sm"
                 value={prefixValue}
                 placeholder={DEFAULT_GITHUB_PREFIX}
                 spellCheck={false}
@@ -117,13 +118,29 @@ export const AccessAccelSettings: FC = () => {
           <p className="text-muted-foreground text-sm leading-relaxed">
             {t("settings.accessAccel.customRulesDesc")}
           </p>
-          <div className="bg-muted/50 flex flex-col gap-1 rounded-2xl p-2">
-            {rules.length === 0 ? (
-              <div className="text-muted-foreground px-3 py-4 text-ui leading-5">
-                {t("settings.accessAccel.noRules")}
-              </div>
-            ) : (
-              rules.map((rule, index) => (
+          {rules.length === 0 ? (
+            <EmptyState
+              frame="dashed"
+              title={t("settings.accessAccel.noRules")}
+              action={
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() =>
+                    save({
+                      ...config,
+                      customRules: [...rules, { from: "", to: "" }],
+                    })
+                  }
+                >
+                  <PlusIcon className="size-3.5" />
+                  {t("settings.accessAccel.addRule")}
+                </Button>
+              }
+            />
+          ) : (
+            <div className="bg-muted/50 flex flex-col gap-1 rounded-2xl p-2">
+              {rules.map((rule, index) => (
                 <div
                   // 规则没有稳定 id（新增的空行也要能渲染），编辑期间列表不重排，
                   // 位置即身份
@@ -170,8 +187,7 @@ export const AccessAccelSettings: FC = () => {
                     <Trash2Icon className="size-3.5" />
                   </Button>
                 </div>
-              ))
-            )}
+              ))}
             <div className="px-3 py-2">
               <Button
                 variant="outline"
@@ -185,6 +201,7 @@ export const AccessAccelSettings: FC = () => {
               </Button>
             </div>
           </div>
+          )}
           <p className="text-muted-foreground text-ui leading-5">
             {t("settings.accessAccel.ruleNote")}
           </p>

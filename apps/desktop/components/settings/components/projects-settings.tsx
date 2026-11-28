@@ -31,6 +31,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Segmented } from "@/components/custom-ui/segmented";
 import { ProjectBadge } from "@/components/ui/project-badge";
@@ -593,7 +594,7 @@ export const ProjectsSettings: FC<{ onOpen?: () => void }> = ({ onOpen }) => {
               onChange={setFilter}
             />
             <span className="text-muted-foreground ms-auto text-xs tabular-nums">
-              {rows.length}
+              {t("settings.projects.count", { count: rows.length })}
             </span>
             {rows.length > 0 ? (
               selectMode ? (
@@ -667,9 +668,11 @@ export const ProjectsSettings: FC<{ onOpen?: () => void }> = ({ onOpen }) => {
           </div>
 
           {rows.length === 0 ? (
-            <div className="text-muted-foreground bg-muted/50 rounded-2xl px-3 py-8 text-center text-sm">
-              {t("settings.projects.empty")}
-            </div>
+            <EmptyState
+              frame="dashed"
+              title={t("settings.projects.empty")}
+              className="py-8"
+            />
           ) : (
             <div className="bg-muted/50 flex flex-col gap-1 rounded-2xl p-2">
               {rows.map((project) => {
