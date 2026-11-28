@@ -183,6 +183,7 @@ export const zhInbox = {
     retrySync: "重试同步",
     filterPlaceholder: "筛选收件箱",
     viewFilter: "切换视图",
+    selectItem: "选择一条收件箱事项",
     detailIdle: "在左侧选择一条事项查看详情",
     detailEmpty: "这里会显示事项详情",
     total: "共 {count} 项",

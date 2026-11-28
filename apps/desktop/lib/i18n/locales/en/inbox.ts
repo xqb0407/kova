@@ -179,6 +179,7 @@ export const enInbox: typeof zhInbox = {
     retrySync: "Retry sync",
     filterPlaceholder: "Filter inbox",
     viewFilter: "Switch view",
+    selectItem: "Select an inbox item",
     detailIdle: "Select an item on the left to read it",
     detailEmpty: "Item details appear here",
     total: "{count} items",

@@ -42,6 +42,8 @@ export const zhLibrary = {
   },
   /** 一级页：知识库卡片（参考图 1；知识库是一等实体，见 knowledge-bases.ts） */
   landing: {
+    heading: "构建 AI-Native",
+    subheading: "AI 智能体随时调用",
     tagline: "构建 AI-Native 资料库，AI 智能体随时调用",
     globalScope: "全部工作区生效",
     workspaceScope: "仅 {name} 工作区",

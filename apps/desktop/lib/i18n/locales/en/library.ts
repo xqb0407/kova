@@ -45,6 +45,8 @@ export const enLibrary: typeof zhLibrary = {
   },
   /** Level 1: knowledge-base cards (reference image 1; KBs are entities, see knowledge-bases.ts) */
   landing: {
+    heading: "Build an AI-native",
+    subheading: "Ready for AI agents anytime.",
     tagline: "Build an AI-native library your agents can use anytime.",
     globalScope: "All workspaces",
     workspaceScope: "{name} workspace only",
