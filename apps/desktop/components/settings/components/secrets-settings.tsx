@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -425,17 +426,21 @@ export const SecretsSettings: FC = () => {
         )}
 
         {secrets.entries.length === 0 ? (
-          <div className="bg-muted/40 flex flex-col items-center gap-2 rounded-2xl border border-dashed px-6 py-12">
-            <KeyRoundIcon className="text-muted-foreground size-6" />
-            <p className="text-sm font-medium">{t("settings.secrets.emptyTitle")}</p>
-            <p className="text-muted-foreground max-w-md text-center text-ui leading-5">
-              {t("settings.secrets.emptyDescBefore")}{" "}
-              <span className="font-mono">GITHUB_TOKEN</span>
-              {t("settings.secrets.emptyDescMiddle")}{" "}
-              <span className="font-mono">$GITHUB_TOKEN</span>
-              {t("settings.secrets.emptyDescAfter")}
-            </p>
-          </div>
+          <EmptyState
+            frame="dashed"
+            icon={<KeyRoundIcon />}
+            title={t("settings.secrets.emptyTitle")}
+            description={
+              <>
+                {t("settings.secrets.emptyDescBefore")}{" "}
+                <span className="font-mono">GITHUB_TOKEN</span>
+                {t("settings.secrets.emptyDescMiddle")}{" "}
+                <span className="font-mono">$GITHUB_TOKEN</span>
+                {t("settings.secrets.emptyDescAfter")}
+              </>
+            }
+            className="py-12"
+          />
         ) : (
           <div className="flex flex-col gap-2">
             {secrets.entries.map((entry) => (

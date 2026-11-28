@@ -5,6 +5,7 @@ import { Controller, useForm, useWatch } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
 import { Switch } from "@/components/ui/switch";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -452,9 +453,10 @@ export const HooksSettings: FC = () => {
 
         <section>
           {hooks.length === 0 ? (
-            <div className="text-muted-foreground rounded-2xl border border-dashed p-10 text-center text-sm">
-              {t("settings.hooks.empty")}
-            </div>
+            <EmptyState
+              frame="dashed"
+              title={t("settings.hooks.empty")}
+            />
           ) : (
             <div className="bg-muted/50 flex flex-col gap-1 rounded-2xl p-2">
               {hooks.map((hook) => (

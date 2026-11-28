@@ -536,7 +536,9 @@ export const BackupSettings: FC = () => {
               {t("settings.backup.testConnection")}
             </button>
             <span className="text-muted-foreground text-ui leading-5">
-              {t("settings.backup.testConnectionDesc")}
+              {config.provider === "off"
+                ? t("settings.backup.testConnectionDisabled")
+                : t("settings.backup.testConnectionDesc")}
             </span>
           </div>
         </section>

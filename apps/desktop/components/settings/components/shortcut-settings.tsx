@@ -31,7 +31,17 @@ const BindingChips: FC<{ config: ShortcutConfig }> = ({ config }) => {
   return (
     <KbdGroup>
       {formatShortcutParts(config, isMac).map((part, i) => (
-        <Kbd key={`${part}-${i}`}>{part}</Kbd>
+        <Kbd
+          key={`${part}-${i}`}
+          // 标点键（` , . / 等）在无衬线字体里几乎看不见：单独用等宽 + 13px
+          className={
+            part.length === 1 && !/[A-Za-z0-9]/.test(part)
+              ? "font-mono text-ui"
+              : undefined
+          }
+        >
+          {part}
+        </Kbd>
       ))}
     </KbdGroup>
   );
