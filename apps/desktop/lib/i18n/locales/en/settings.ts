@@ -1542,6 +1542,7 @@ export const enSettings: typeof zhSettings = {
     testConnection: "Test connection",
     testConnectionDesc:
       "Checks reachability, auth and a real write.",
+    testConnectionDisabled: "Pick S3 or WebDAV under Channel first.",
     sectionBackupNow: "Back up now",
     backupToRemote: "Back up to remote",
     backupToRemoteDescOff: "Select and configure a channel above first.",
@@ -2362,6 +2363,10 @@ export const enSettings: typeof zhSettings = {
     emptyGlobalHint: "Available in all projects",
     count: "{count} commands",
     pickProjectTitle: "Select project directory",
+    discardTitle: "Discard unsaved changes?",
+    discardDescription: "Your edits will not be saved.",
+    discardKeep: "Keep editing",
+    discardConfirm: "Discard",
   },
   subagents: {
     title: "Subagents",

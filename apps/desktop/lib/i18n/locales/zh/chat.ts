@@ -100,6 +100,8 @@ export const zhChat = {
     openTabs: "打开的标签",
     openTabMenu: "打开标签页",
     closeTab: "关闭标签",
+    subagentFallback: "子智能体",
+    auxiliaryFallback: "辅助会话",
     noTabs: "暂无标签",
     fullscreen: "全屏面板（收起消息列表）",
     exitFullscreen: "退出全屏（恢复消息列表）",
