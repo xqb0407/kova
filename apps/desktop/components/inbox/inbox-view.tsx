@@ -12,7 +12,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { motion } from "framer-motion";
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { EASE_OUT } from "@/lib/motion/ease";
 import { useAui } from "@assistant-ui/react";
 import type {
   InboxExternalChecks,
@@ -24,8 +24,10 @@ import {
   AlertCircleIcon,
   ArchiveIcon,
   ArchiveRestoreIcon,
+  ArrowLeftIcon,
   BotIcon,
   CheckCheckIcon,
+  ChevronDownIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   ClockIcon,
@@ -51,11 +53,14 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
+import { InboxEmptyArt } from "@/components/ui/empty-illustrations";
 import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
@@ -307,11 +312,26 @@ function emptyCopy(
   tab: InboxViewTab,
   t: ReturnType<typeof useT>,
   filtered: boolean,
-): { title: string } {
-  if (filtered) return { title: t("inbox.empty.searchTitle") };
-  if (tab === "archived") return { title: t("inbox.empty.archivedTitle") };
-  if (tab === "history") return { title: t("inbox.empty.historyTitle") };
-  return { title: t("inbox.empty.attentionTitle") };
+): { title: string; description: string } {
+  if (filtered)
+    return {
+      title: t("inbox.empty.searchTitle"),
+      description: t("inbox.empty.searchDescription"),
+    };
+  if (tab === "archived")
+    return {
+      title: t("inbox.empty.archivedTitle"),
+      description: t("inbox.empty.archivedDescription"),
+    };
+  if (tab === "history")
+    return {
+      title: t("inbox.empty.historyTitle"),
+      description: t("inbox.empty.historyDescription"),
+    };
+  return {
+    title: t("inbox.empty.attentionTitle"),
+    description: t("inbox.empty.attentionDescription"),
+  };
 }
 
 /**
@@ -379,6 +399,52 @@ function formatChecksForPrompt(checks: InboxExternalChecks): string {
     .join("\n");
 }
 
+/** 列表列宽度（px）：可拖、双击复位、持久化。默认 300——旧实现写死 380/26vw，
+ *  大屏上列表过宽、标题只用一行，阅读区反被挤 */
+const LIST_DEFAULT_WIDTH = 300;
+const LIST_MIN_WIDTH = 256;
+const LIST_MAX_WIDTH = 520;
+const LIST_WIDTH_KEY = "inbox.listWidth";
+
+const clampListWidth = (value: number) =>
+  Math.min(LIST_MAX_WIDTH, Math.max(LIST_MIN_WIDTH, Math.round(value)));
+
+/** 列表/详情之间的拖拽把手：4px 命中区贴在分隔线上，悬停/聚焦才显形；
+ *  200ms 防抖落盘，拖动过程只改 state */
+function ListResizeHandle({
+  width,
+  onChange,
+}: {
+  width: number;
+  onChange: (next: number) => void;
+}) {
+  const startRef = useRef({ x: 0, w: 0 });
+  return (
+    <div
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="拖动调整列表宽度，双击恢复默认"
+      tabIndex={0}
+      onPointerDown={(event) => {
+        startRef.current = { x: event.clientX, w: width };
+        event.currentTarget.setPointerCapture(event.pointerId);
+      }}
+      onPointerMove={(event) => {
+        if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
+        onChange(clampListWidth(startRef.current.w + event.clientX - startRef.current.x));
+      }}
+      onDoubleClick={() => onChange(LIST_DEFAULT_WIDTH)}
+      onKeyDown={(event) => {
+        if (event.key === "ArrowLeft") onChange(clampListWidth(width - 16));
+        else if (event.key === "ArrowRight") onChange(clampListWidth(width + 16));
+      }}
+      className="group relative z-10 -ml-px w-1 shrink-0 cursor-col-resize outline-none"
+    >
+      <span className="bg-border group-hover:bg-foreground/20 group-focus-visible:bg-ring absolute inset-y-0 left-0 w-px transition-colors" />
+    </div>
+  );
+}
+
 export const InboxView: FC = () => {
   const t = useT();
   const snap = useInbox();
@@ -411,7 +477,6 @@ export const InboxView: FC = () => {
   const [sourceId, setSourceId] = useState("all");
   const [viewTab, setViewTab] = useState<InboxViewTab>("attention");
   const [query, setQuery] = useState(snap.filter.query ?? "");
-  const [sourceEdges, setSourceEdges] = useState({ left: false, right: false });
   const [filterOpen, setFilterOpen] = useState(false);
   const [advanced, setAdvanced] = useState<InboxAdvancedFilters>({
     ...DEFAULT_INBOX_ADVANCED,
@@ -426,12 +491,51 @@ export const InboxView: FC = () => {
   /** 会话列表快照版本：项目/会话映射回填后重算项目筛选 */
   const sessionPrefsVersion = useSessionPrefsVersion();
   const [selectedGroupKey, setSelectedGroupKey] = useState<string | null>(null);
+  /** 窄窗没有侧栏槽位时，标题下拉里切换队列/来源 */
+  const [queueMenuOpen, setQueueMenuOpen] = useState(false);
+  /** 窄窗（<1024）点开一条：整页替换成详情，返回才回到列表 */
+  const [narrowDetail, setNarrowDetail] = useState(false);
+  /** 列表列宽度：可拖拽、双击复位、持久化（px）。默认 300 比旧 380 窄一档，
+   *  长标题两行足够，阅读区拿到更多宽度 */
+  const [listWidth, setListWidth] = useState(LIST_DEFAULT_WIDTH);
+  // 首帧就按当前宽度判断，避免水合后列表先塌一下再撑开
+  const [wideList, setWideList] = useState(
+    () => typeof window !== "undefined" && window.matchMedia("(min-width: 1024px)").matches,
+  );
+
+  // 列表列宽度：读回上次拖拽结果；<1024 列表占满（不写死宽度）
+  useEffect(() => {
+    try {
+      const raw = Number(window.localStorage.getItem(LIST_WIDTH_KEY));
+      if (Number.isFinite(raw) && raw >= LIST_MIN_WIDTH && raw <= LIST_MAX_WIDTH) {
+        setListWidth(raw);
+      }
+    } catch {
+      /* 存储不可用时用默认值 */
+    }
+    const mq = window.matchMedia("(min-width: 1024px)");
+    const sync = () => setWideList(mq.matches);
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, []);
+
+  // 落盘防抖：拖动中每帧写 localStorage 会卡
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      try {
+        window.localStorage.setItem(LIST_WIDTH_KEY, String(listWidth));
+      } catch {
+        /* 存储不可用时仅本次会话生效 */
+      }
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [listWidth]);
   /** 键盘 roving tabindex：只有当前行是 Tab 停靠点，↑/↓ 在行间移动 */
   const [focusGroupKey, setFocusGroupKey] = useState<string | null>(null);
   /** 行被已读/归档移除时，焦点需要落到新的第一行，而不是掉到 body */
   const listHasFocusRef = useRef(false);
   const [sending, setSending] = useState(false);
-  const sourceScrollRef = useRef<HTMLDivElement | null>(null);
   /** 横幅「重试同步」进行中：逐个重推失败来源，避免等退避 */
   const [retryingBroken, setRetryingBroken] = useState(false);
   /** 整页视图的顶栏槽位：把收件箱 header 并进应用 48px 窗口边框条 */
@@ -441,17 +545,18 @@ export const InboxView: FC = () => {
    *  <md 或槽位不存在（移动端抽屉/独立预览）时队列留在页内两栏 */
   const [queueSlot, setQueueSlot] = useState<HTMLElement | null>(null);
   useEffect(() => {
-    const mq = window.matchMedia("(min-width: 768px)");
+    const wide = window.matchMedia("(min-width: 900px)");
     const sync = () => {
+      // 窄窗（<900）壳层会自动收起侧栏：此时槽位不可见，回落页内两栏/堆叠
       setQueueSlot(
-        mq.matches
+        wide.matches
           ? document.querySelector<HTMLElement>('[data-slot="section-sidebar"]')
           : null,
       );
     };
     sync();
-    mq.addEventListener("change", sync);
-    return () => mq.removeEventListener("change", sync);
+    wide.addEventListener("change", sync);
+    return () => wide.removeEventListener("change", sync);
   }, []);
   /** 系统通知点击直达：等数据到了再选中这条事项（inbox:open 可能早于列表加载） */
   const [pendingOpenItemId, setPendingOpenItemId] = useState<string | null>(
@@ -485,49 +590,6 @@ export const InboxView: FC = () => {
     }
     return tabs;
   }, [connectorView.connectors, t]);
-  /** 来源 tabs 横向滚动：只在溢出方向显示箭头 */
-  const updateSourceEdges = () => {
-    const el = sourceScrollRef.current;
-    if (!el) {
-      setSourceEdges((prev) =>
-        prev.left || prev.right ? { left: false, right: false } : prev,
-      );
-      return;
-    }
-    const left = el.scrollLeft > 1;
-    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
-    setSourceEdges((prev) =>
-      prev.left === left && prev.right === right ? prev : { left, right },
-    );
-  };
-
-  useEffect(() => {
-    const el = sourceScrollRef.current;
-    if (!el) return;
-    const frame = requestAnimationFrame(updateSourceEdges);
-    const observer = new ResizeObserver(updateSourceEdges);
-    observer.observe(el);
-    return () => {
-      cancelAnimationFrame(frame);
-      observer.disconnect();
-    };
-  }, [sourceTabs.length]);
-
-  useEffect(() => {
-    sourceScrollRef.current
-      ?.querySelector<HTMLElement>('[aria-current="true"]')
-      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [sourceId]);
-
-  const scrollSources = (direction: -1 | 1) => {
-    const reduceMotion =
-      typeof window !== "undefined" &&
-      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    sourceScrollRef.current?.scrollBy({
-      left: direction * 140,
-      behavior: reduceMotion ? "auto" : "smooth",
-    });
-  };
 
   /** 项目下所有已知会话 id：审批/提问等条目没有 projectId，服务端按会话兜底匹配 */
   const projectSessionIdsFor = (projectId: string): string[] | undefined => {
@@ -1306,6 +1368,12 @@ export const InboxView: FC = () => {
   const filtered =
     Boolean(query.trim()) || sourceId !== "all" || activeAdvancedCount > 0;
   const empty = emptyCopy(viewTab, t, filtered);
+  /** 目录计数：三个队列各多少条（服务端口径，不受当前本地筛选影响） */
+  const queueCounts: Record<InboxViewTab, number> = {
+    attention: snap.counts.attention,
+    history: snap.counts.history,
+    archived: snap.counts.archived,
+  };
   const hasConnectors = connectorView.connectors.length > 0;
   /** 任务 tab 用本地事件的条件；平台 tab 用 issue 的条件；「全部」只保留通用条件 */
   const localTab = sourceId === "task";
@@ -1371,77 +1439,266 @@ export const InboxView: FC = () => {
 
   const snoozedUnread = inboxSnoozedUnreadCount(snap.counts);
 
+  // 空态的唯一主操作：筛选后为空 → 清除筛选；待关注 → 接入/管理来源。
+  // 同一屏只允许这一处实心按钮（One Accent Rule），列表栏只留一句说明
+  const emptyAction = filtered ? (
+    <Button
+      variant="ghost"
+      size="sm"
+      className="text-muted-foreground hover:text-foreground h-7 gap-1 px-2 text-xs"
+      onClick={clearInboxFilters}
+    >
+      <RotateCcwIcon className="size-3.5" />
+      {t("inbox.empty.clearFilters")}
+    </Button>
+  ) : viewTab === "attention" ? (
+    <div className="flex flex-col items-center gap-1">
+      {snoozedUnread > 0 ? (
+        <Button
+          variant="ghost"
+          size="sm"
+          className="text-muted-foreground hover:text-foreground h-7 gap-1 px-2 text-xs"
+          onClick={() => applyAdvanced({ ...advanced, includeSnoozed: true })}
+        >
+          <ClockIcon className="size-3.5" />
+          {t("inbox.empty.snoozedUnread", { count: snoozedUnread })}
+        </Button>
+      ) : null}
+      <Button
+        variant={hasConnectors ? "outline" : "default"}
+        size="sm"
+        className="mt-1 h-8 gap-1.5 px-3 text-xs"
+        onClick={() => requestSettingsSection("inbox-sources")}
+      >
+        <PlusIcon className="size-3.5" />
+        {hasConnectors
+          ? t("inbox.issue.manageSources")
+          : t("inbox.issue.addSource")}
+      </Button>
+    </div>
+  ) : null;
+
+  // 队列/来源/搜索变化 = 换了一批条目：窄窗回到列表，不把上一个筛选的详情留在屏上
+  useEffect(() => {
+    setNarrowDetail(false);
+  }, [listScope]);
+
+  // 队列本身为空（不是被搜索/筛选清空）时：不维持「列表 / 详情」分栏，
+  // 主区只留一处带插画的空态。搜索/筛选筛到零结果不算空队列——列表列
+  // 和搜索框必须留在原地，否则打字打到零结果时整列连同输入框一起消失
+  const soloEmpty = !awaitingGroups && visibleGroups.length === 0 && !filtered;
+
   const headerContent = (
     <div className="flex shrink-0 items-baseline gap-2">
       <h1 className="text-sm font-semibold tracking-tight">
         {t("inbox.title")}
       </h1>
-      <span className="text-muted-foreground text-xs">
-        {t(`inbox.tabs.${viewTab}`)}
-      </span>
     </div>
   );
 
   return (
     <div className="bg-background flex h-full min-h-0 flex-col">
-      {/* 收件箱 header 并进应用窗口边框条：避免整页视图上方出现两条 48px 横条 */}
-      {headerSlot ? (
-        createPortal(headerContent, headerSlot)
-      ) : (
+      {/* 页面身份由侧栏目录头承担，顶条不再重复一遍「收件箱」；
+          没有顶条槽位（移动端/独立预览）时才画页内 header */}
+      {headerSlot ? null : (
         <header className="flex h-12 shrink-0 items-center gap-3 border-b px-4">
           {headerContent}
         </header>
       )}
-      <div className="flex min-h-0 flex-1 max-[1024px]:flex-col">
-      {/* 左栏：队列 —— 桌面端 portal 进壳层共享侧栏（与首页会话列表同一个
-          侧栏槽位），主区只留阅读窗；没有槽位时留在页内（移动端两栏堆叠） */}
+      <div className="flex min-h-0 flex-1">
+      {/* 队列目录 → 壳层共享侧栏（一个侧栏、随菜单换内容）；列表列 → 主区
+          左栏，阅读区吃满剩余宽度。三层各归其位：选队列 / 选一条 / 读一条 */}
       {(() => {
+        const directory = (
+          <div className="flex min-h-0 w-full flex-1 flex-col">
+            {/* 侧栏目录头：这里是收件箱的页面身份（顶条不再重复） */}
+            <div className="flex h-11 shrink-0 items-center px-3">
+              <span className="text-sm font-semibold tracking-tight">
+                {t("inbox.title")}
+              </span>
+            </div>
+            <div className="flex shrink-0 flex-col gap-0.5 px-2">
+              {VIEW_TABS.map((tab) => {
+                const active = viewTab === tab;
+                return (
+                  <button
+                    key={tab}
+                    type="button"
+                    aria-current={active}
+                    onClick={() => changeViewTab(tab)}
+                    className={cn(
+                      "relative flex h-8 items-center gap-2 rounded-lg px-2.5 text-left text-ui transition-colors",
+                      active
+                        ? "text-foreground font-medium"
+                        : "text-muted-foreground hover:bg-hover hover:text-foreground",
+                    )}
+                  >
+                    {/* 选中底随选择滑动：目录行位置固定，用共享 layout 只动背景，
+                        不重排内容；减弱动效由全局 MotionConfig 接管 */}
+                    {active ? (
+                      <motion.span
+                        layoutId="inbox-queue-active"
+                        aria-hidden="true"
+                        className="bg-selected absolute inset-0 rounded-lg"
+                        transition={{ duration: 0.24, ease: EASE_OUT }}
+                      />
+                    ) : null}
+                    <span className="relative min-w-0 flex-1 truncate">
+                      {t(`inbox.tabs.${tab}`)}
+                    </span>
+                    <span className="text-muted-foreground relative text-2xs tabular-nums">
+                      {queueCounts[tab]}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="border-border/60 mx-3 my-3 border-t" />
+
+            <div className="flex min-h-0 flex-1 flex-col px-2">
+              <div className="text-muted-foreground px-2.5 pb-1 text-2xs">
+                {t("inbox.sourceLabel")}
+              </div>
+              <div className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto">
+                {sourceTabs.map((tab) => {
+                  const active = sourceId === tab.id;
+                  const Icon = tab.icon;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      aria-current={active}
+                      onClick={() => changeSource(tab.id)}
+                      className={cn(
+                        "flex h-8 shrink-0 items-center gap-2 rounded-lg px-2.5 text-left text-ui transition-colors",
+                        active
+                          ? "bg-selected text-foreground font-medium"
+                          : "text-muted-foreground hover:bg-hover hover:text-foreground",
+                      )}
+                    >
+                      {tab.provider ? (
+                        <ProviderMark provider={tab.provider} />
+                      ) : Icon ? (
+                        <Icon className="size-3.5 shrink-0" />
+                      ) : null}
+                      <span className="min-w-0 flex-1 truncate">{tab.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* 来源的配置入口固定在目录底部：它不是 triage 的一步，
+                也不该藏在筛选菜单里。空队列时主空态已经有「接入来源」
+                主按钮，这里再放一条就是同一动作两遍 */}
+            {soloEmpty ? null : (
+              <div className="shrink-0 p-2">
+                <button
+                  type="button"
+                  onClick={() => requestSettingsSection("inbox-sources")}
+                  className="text-muted-foreground hover:bg-hover hover:text-foreground flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-ui transition-colors"
+                >
+                  <PlusIcon className="size-3.5" />
+                  {hasConnectors
+                    ? t("inbox.issue.manageSources")
+                    : t("inbox.issue.addSource")}
+                </button>
+              </div>
+            )}
+          </div>
+        );
         const queue = (
       <aside
+        data-inbox-panel=""
+        style={wideList ? { width: listWidth } : undefined}
         className={cn(
-          "border-border/60 flex h-full min-h-0 flex-col border-r max-[1024px]:h-[55%] max-[1024px]:w-full max-[1024px]:border-r-0 max-[1024px]:border-b",
-          queueSlot ? "w-full border-r-0" : "w-[288px] shrink-0",
+          "border-border/60 flex min-h-0 flex-col border-r",
+          // 列表列常驻：任何筛选/搜索状态下都不让位、不塌缩——布局一跳，
+          // 用户正在输入的框就会跟着消失
+          "shrink-0 max-[1023px]:w-full max-[1023px]:border-r-0",
+          // <1024 点开一条 = 整页替换：列表让位给详情
+          narrowDetail && "max-[1023px]:hidden",
         )}
       >
-        {/* 视图：待关注 / 历史 / 已归档——内容切换统一用下划线 Tabs
-            （与设置页的合并分区一致）；筛选/偏好在别处用胶囊 Segmented */}
-        <div className="flex shrink-0 items-center gap-1 px-2 pt-2">
-          <Tabs
-            value={viewTab}
-            onValueChange={(v) => changeViewTab(v as InboxViewTab)}
-            className="min-w-0 flex-1 gap-0"
-          >
-            <TabsList variant="line" className="h-8 w-full gap-3 px-1">
-              {VIEW_TABS.map((tab) => (
-                <TabsTrigger key={tab} value={tab} className="text-ui">
-                  {t(`inbox.tabs.${tab}`)}
-                </TabsTrigger>
-              ))}
-            </TabsList>
-          </Tabs>
-          {viewTab === "attention" &&
-          (inboxBadgeCount(snap.counts) > 0 ||
-            (advanced.includeSnoozed && snap.counts.unread > 0)) ? (
-            <TooltipIconButton
-              tooltip={t("inbox.markAllRead")}
-              side="bottom"
-              className="text-muted-foreground size-7 shrink-0"
-              onClick={() => void markAllRead()}
-            >
-              <CheckCheckIcon className="size-3.5" />
-            </TooltipIconButton>
-          ) : null}
-        </div>
-        {/* 搜索 / 筛选 / 刷新 */}
-        <div className="flex shrink-0 items-center gap-0.5 px-2 pt-1.5">
-          <div className="border-border/60 bg-background relative flex h-8 min-w-0 flex-1 items-center rounded-lg border px-2 transition-colors focus-within:border-ring/60 focus-within:ring-2 focus-within:ring-ring/20">
+        {/* 列表头：搜索常驻 + 筛选/刷新。队列名由侧栏目录承载，这里不再
+            重复；窄窗没有侧栏时才在左侧放队列切换。搜索框不再做展开/收起：
+            展开态会在"筛到零结果"时连同整个列表列一起消失，反而更乱 */}
+        <div className="flex h-11 shrink-0 items-center gap-2 px-3">
+          {queueSlot ? null : (
+            <DropdownMenu open={queueMenuOpen} onOpenChange={setQueueMenuOpen}>
+              <DropdownMenuTrigger
+                render={
+                  <button
+                    type="button"
+                    className="hover:bg-hover -ml-1 flex shrink-0 items-center gap-1 rounded-md px-1 py-0.5"
+                    aria-label={t("inbox.issue.viewFilter")}
+                  />
+                }
+              >
+                <span className="text-sm font-semibold tracking-tight">
+                  {t(`inbox.tabs.${viewTab}`)}
+                </span>
+                <ChevronDownIcon className="text-muted-foreground size-3.5 shrink-0" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" className="w-56 p-1">
+                <DropdownMenuGroup>
+                  <DropdownMenuLabel>
+                    {t("inbox.issue.viewFilter")}
+                  </DropdownMenuLabel>
+                  <DropdownMenuRadioGroup
+                    value={viewTab}
+                    onValueChange={(value) => changeViewTab(value as InboxViewTab)}
+                  >
+                    {VIEW_TABS.map((tab) => (
+                      <DropdownMenuRadioItem key={tab} value={tab}>
+                        {t(`inbox.tabs.${tab}`)}
+                      </DropdownMenuRadioItem>
+                    ))}
+                  </DropdownMenuRadioGroup>
+                </DropdownMenuGroup>
+                <DropdownMenuSeparator />
+                <DropdownMenuGroup>
+                  <DropdownMenuLabel>{t("inbox.sourceLabel")}</DropdownMenuLabel>
+                  <DropdownMenuRadioGroup
+                    value={sourceId}
+                    onValueChange={changeSource}
+                  >
+                    {sourceTabs.map((tab) => (
+                      <DropdownMenuRadioItem key={tab.id} value={tab.id}>
+                        {tab.label}
+                      </DropdownMenuRadioItem>
+                    ))}
+                  </DropdownMenuRadioGroup>
+                </DropdownMenuGroup>
+                <DropdownMenuSeparator />
+                {soloEmpty ? null : (
+                  <DropdownMenuItem
+                    onClick={() => requestSettingsSection("inbox-sources")}
+                  >
+                    <PlusIcon className="size-4" />
+                    {hasConnectors
+                      ? t("inbox.issue.manageSources")
+                      : t("inbox.issue.addSource")}
+                  </DropdownMenuItem>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
+          <div className="border-border/60 bg-background relative flex h-7 min-w-0 flex-1 items-center rounded-lg border px-2 transition-colors duration-150 focus-within:border-ring/60 focus-within:ring-2 focus-within:ring-ring/20">
             <SearchIcon className="text-muted-foreground pointer-events-none absolute left-2 size-3.5" />
             <input
               value={query}
               onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  if (query) setQuery("");
+                  else event.currentTarget.blur();
+                }
+              }}
               placeholder={t("inbox.searchPlaceholder")}
               aria-label={t("inbox.searchPlaceholder")}
-              className="text-foreground placeholder:text-muted-foreground/60 h-8 w-full min-w-0 bg-transparent pr-6 pl-6 text-xs outline-none"
+              className="text-foreground placeholder:text-muted-foreground h-7 w-full min-w-0 bg-transparent pr-6 pl-6 text-xs outline-none"
             />
             {query ? (
               <button
@@ -1454,7 +1711,13 @@ export const InboxView: FC = () => {
               </button>
             ) : null}
           </div>
-          <div className="flex shrink-0 items-center gap-0.5">
+          <div
+            className={cn(
+              "flex shrink-0 items-center gap-0.5",
+              // 真正的空队列（没有任何事项）且不在筛选时，工具没有对象可操作
+              soloEmpty && "hidden",
+            )}
+          >
             <DropdownMenu
               open={filterOpen}
               onOpenChange={(next) => {
@@ -1541,7 +1804,7 @@ export const InboxView: FC = () => {
                             }}
                             placeholder={t("inbox.filterMenu.searchProject")}
                             aria-label={t("inbox.filterMenu.searchProject")}
-                            className="bg-muted/40 placeholder:text-muted-foreground/60 h-7 w-full rounded-md pe-2 ps-7 text-xs"
+                            className="bg-muted/40 placeholder:text-muted-foreground h-7 w-full rounded-md pe-2 ps-7 text-xs"
                           />
                           {projectQuery ? (
                             <button
@@ -1726,7 +1989,7 @@ export const InboxView: FC = () => {
                             }}
                             placeholder={t("inbox.filterMenu.searchTeam")}
                             aria-label={t("inbox.filterMenu.searchTeam")}
-                            className="bg-muted/40 placeholder:text-muted-foreground/60 h-7 w-full rounded-md pe-2 ps-7 text-xs"
+                            className="bg-muted/40 placeholder:text-muted-foreground h-7 w-full rounded-md pe-2 ps-7 text-xs"
                           />
                         </div>
                       </div>
@@ -1763,18 +2026,6 @@ export const InboxView: FC = () => {
                 <RotateCcwIcon className="size-4" />
                 {t("inbox.filterMenu.reset")}
               </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem
-                onClick={() => {
-                  setFilterOpen(false);
-                  requestSettingsSection("inbox-sources");
-                }}
-              >
-                <PlusIcon className="size-4" />
-                {hasConnectors
-                  ? t("inbox.issue.manageSources")
-                  : t("inbox.issue.addSource")}
-              </DropdownMenuItem>
             </DropdownMenuContent>
             </DropdownMenu>
             <TooltipIconButton
@@ -1788,65 +2039,19 @@ export const InboxView: FC = () => {
                 className={cn("size-3.5", refreshing && "animate-spin")}
               />
             </TooltipIconButton>
+            {viewTab === "attention" &&
+            (inboxBadgeCount(snap.counts) > 0 ||
+              (advanced.includeSnoozed && snap.counts.unread > 0)) ? (
+              <TooltipIconButton
+                tooltip={t("inbox.markAllRead")}
+                side="bottom"
+                className="text-muted-foreground size-7"
+                onClick={() => void markAllRead()}
+              >
+                <CheckCheckIcon className="size-3.5" />
+              </TooltipIconButton>
+            ) : null}
           </div>
-        </div>
-
-        {/* 来源切换：chips，溢出时用两侧箭头横向滚动 */}
-        <div className="flex shrink-0 items-center gap-0.5 px-2 pt-1.5 pb-1">
-          {sourceEdges.left ? (
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              className="text-muted-foreground size-6 shrink-0"
-              aria-label={t("inbox.tabs.previousSource")}
-              onClick={() => scrollSources(-1)}
-            >
-              <ChevronLeftIcon className="size-3.5" />
-            </Button>
-          ) : null}
-          <div
-            ref={sourceScrollRef}
-            onScroll={updateSourceEdges}
-            className="scrollbar-none relative flex h-8 min-w-0 flex-1 items-center gap-1 overflow-x-auto"
-          >
-            {sourceTabs.map((tab) => {
-              const active = sourceId === tab.id;
-              const Icon = tab.icon;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  aria-current={active}
-                  aria-label={`${t("inbox.filterMenu.source")}：${tab.label}`}
-                  onClick={() => changeSource(tab.id)}
-                  className={cn(
-                    "flex h-7 shrink-0 items-center justify-center gap-1 rounded-md px-2 text-xs whitespace-nowrap transition-colors",
-                    active
-                      ? "bg-selected text-foreground font-medium"
-                      : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
-                  )}
-                >
-                  {tab.provider ? (
-                    <ProviderMark provider={tab.provider} />
-                  ) : Icon ? (
-                    <Icon className="size-3.5 shrink-0" />
-                  ) : null}
-                  {tab.label}
-                </button>
-              );
-            })}
-          </div>
-          {sourceEdges.right ? (
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              className="text-muted-foreground size-6 shrink-0"
-              aria-label={t("inbox.tabs.nextSource")}
-              onClick={() => scrollSources(1)}
-            >
-              <ChevronRightIcon className="size-3.5" />
-            </Button>
-          ) : null}
         </div>
 
         {/* Token 失效 / 同步失败：一条窄提示 + 重试同步 / 重新连接 */}
@@ -1951,7 +2156,7 @@ export const InboxView: FC = () => {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-            className="min-h-full"
+            className="h-full"
           >
           {awaitingGroups ? (
             !showLoading ? (
@@ -1976,49 +2181,42 @@ export const InboxView: FC = () => {
               </div>
             )
           ) : visibleGroups.length === 0 ? (
-            <div className="flex min-h-full flex-col items-center justify-center px-6 py-10 text-center">
-              <p className="text-foreground/90 max-w-xs text-sm font-medium leading-6">
-                {empty.title}
-              </p>
-              {filtered ? (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="text-muted-foreground hover:text-foreground mt-3 h-7 gap-1 px-2 text-xs"
-                  onClick={clearInboxFilters}
-                >
-                  <RotateCcwIcon className="size-3.5" />
-                  {t("inbox.empty.clearFilters")}
-                </Button>
-              ) : viewTab === "attention" ? (
-                <div className="mt-3 flex flex-col items-center gap-1">
-                  {snoozedUnread > 0 ? (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      className="text-muted-foreground hover:text-foreground h-7 gap-1 px-2 text-xs"
-                      onClick={() =>
-                        applyAdvanced({ ...advanced, includeSnoozed: true })
-                      }
-                    >
-                      <ClockIcon className="size-3.5" />
-                      {t("inbox.empty.snoozedUnread", { count: snoozedUnread })}
-                    </Button>
-                  ) : null}
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="text-muted-foreground hover:text-foreground h-7 gap-1 px-2 text-xs"
-                    onClick={() => requestSettingsSection("inbox-sources")}
-                  >
-                    <PlusIcon className="size-3.5" />
-                    {hasConnectors
-                      ? t("inbox.issue.manageSources")
-                      : t("inbox.issue.addSource")}
-                  </Button>
-                </div>
-              ) : null}
-            </div>
+            // 空队列也不再让位：列表列常驻，这里只放一句安静说明（插画与
+            // 「接入来源」在侧栏底部/详情栏，不在 300px 里重复一遍）
+            filtered ? (
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                transition={{ duration: 0.16, ease: EASE_OUT }}
+                className="flex min-h-full flex-col items-center justify-center gap-1.5 px-4 py-10 text-center"
+              >
+                <p className="text-foreground text-sm font-medium">
+                  {empty.title}
+                </p>
+                <p className="text-muted-foreground text-xs leading-5">
+                  {empty.description}
+                </p>
+                <div className="mt-2">{emptyAction}</div>
+              </motion.div>
+            ) : (
+              // 缺省空态：插画收小放到列表列里（内容该出现的位置），
+              // 主按钮也在这里；右栏只留一句"这里会显示事项详情"
+              <motion.div
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.22, ease: EASE_OUT }}
+                className="flex min-h-full flex-col items-center justify-center gap-2 px-4 py-10 text-center"
+              >
+                <InboxEmptyArt className="mb-1 w-36" />
+                <p className="text-foreground text-sm font-medium">
+                  {empty.title}
+                </p>
+                <p className="text-muted-foreground text-xs leading-5">
+                  {empty.description}
+                </p>
+                <div className="mt-2">{emptyAction}</div>
+              </motion.div>
+            )
           ) : (
             <div
               key={listScope}
@@ -2062,6 +2260,8 @@ export const InboxView: FC = () => {
                           onKeyDown={(event) => moveRowFocus(event, group)}
                           onClick={() => {
                             setSelectedGroupKey(group.key);
+                            // <1024：整页替换成详情（CSS 决定是否生效）
+                            setNarrowDetail(true);
                             markGroupRead(group);
                           }}
                           className={cn(
@@ -2219,28 +2419,59 @@ export const InboxView: FC = () => {
         </div>
       </aside>
         );
-        return queueSlot ? createPortal(queue, queueSlot) : queue;
+        return (
+          <>
+            {queueSlot ? createPortal(directory, queueSlot) : null}
+            {queue}
+            {/* 宽屏才给把手：窄窗列表已经占满，没有可调的列 */}
+            {!soloEmpty && wideList ? (
+              <ListResizeHandle width={listWidth} onChange={setListWidth} />
+            ) : null}
+          </>
+        );
       })()}
-      {/* 右栏：阅读窗 */}
+      {/* 右栏：阅读窗。空队列时整块换成唯一一处空态（不渲染列表列） */}
+      <div
+        className={cn(
+          "flex min-w-0 flex-1 flex-col",
+          // <1024：列表与详情互斥；没有点开条目时详情让位
+          narrowDetail ? "max-[1023px]:flex" : "max-[1023px]:hidden",
+          // 整页替换的方向感：详情从右侧轻推入，只动 transform/opacity
+          narrowDetail &&
+            "max-[1023px]:animate-in max-[1023px]:fade-in-0 max-[1023px]:slide-in-from-right-3 max-[1023px]:duration-200",
+        )}
+      >
+      {/* 窄窗返回条：只在 <1024 且正在看详情时出现 */}
+      <div className="border-border/60 hidden h-11 shrink-0 items-center gap-2 border-b px-3 max-[1023px]:flex">
+        <button
+          type="button"
+          onClick={() => setNarrowDetail(false)}
+          className="text-muted-foreground hover:bg-hover hover:text-foreground -ml-1 flex h-7 items-center gap-1 rounded-md px-1.5 text-ui transition-colors"
+        >
+          <ArrowLeftIcon className="size-4" />
+          {t("inbox.back")}
+        </button>
+      </div>
       <section
         ref={detailScrollRef}
-        className="h-full min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto [scrollbar-gutter:stable] max-[1024px]:h-auto"
+        className="h-full min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto [scrollbar-gutter:stable] max-[1023px]:h-auto"
       >
         {awaitingGroups ? (
           // 切换筛选时别闪一下「选择一条事项」的大空态；数据到了直接选中首条
           <div className="h-full" aria-busy="true" />
         ) : !selectedGroup || !selectedItem ? (
-          // 列表为空时左栏已经在说「没有事项」，右栏只说明自己会显示什么，
-          // 不再重复宣告一次空白
-          <EmptyState
-            size="panel"
-            icon={<InboxIcon className="size-6" strokeWidth={1.75} />}
-            title={
-              visibleGroups.length === 0
-                ? t("inbox.issue.detailEmpty")
-                : t("inbox.issue.detailIdle")
-            }
-          />
+          visibleGroups.length === 0 ? (
+            // 空队列：插画和主按钮都在列表列里，这一栏只报一句位置
+            <div className="text-muted-foreground flex h-full items-center justify-center px-6 text-xs">
+              {t("inbox.issue.detailEmpty")}
+            </div>
+          ) : (
+            <EmptyState
+              size="panel"
+              illustration={<InboxEmptyArt className="w-60" />}
+              title={t("inbox.issue.detailIdle")}
+            />
+          )
         ) : selectedItem.kind === "external" ? (
           <ExternalIssueDetail
             key={selectedItem.id}
@@ -2269,6 +2500,7 @@ export const InboxView: FC = () => {
           />
         )}
       </section>
+      </div>
       </div>
 
       <AlertDialog

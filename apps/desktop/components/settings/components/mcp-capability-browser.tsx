@@ -232,7 +232,7 @@ export const McpCapabilityBrowser: FC<{
                     </span>
                   ) : null}
                 </div>
-                <pre className="max-h-64 overflow-auto px-2.5 py-2 font-mono text-[12px] leading-5 whitespace-pre-wrap">
+                <pre className="max-h-64 overflow-auto px-2.5 py-2 font-mono text-[0.75rem] leading-5 whitespace-pre-wrap">
                   {preview.text}
                 </pre>
               </div>

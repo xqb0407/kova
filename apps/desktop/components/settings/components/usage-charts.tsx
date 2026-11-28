@@ -14,6 +14,7 @@ import {
 import { EASE_OUT } from "@/lib/ease";
 import { usePiModels } from "@/lib/pi/pi-models";
 import { cn } from "@/lib/utils";
+import { EmptyState } from "@/components/ui/empty-state";
 import { NumberTicker } from "@/components/custom-ui/number-ticker";
 import {
   formatTokens,
@@ -243,9 +244,11 @@ const UsageCharts: FC<{
 
   if (total === 0) {
     return (
-      <div className="text-muted-foreground flex h-40 items-center justify-center rounded-2xl text-sm">
-        所选时间范围内暂无用量
-      </div>
+      <EmptyState
+        frame="dashed"
+        title="所选时间范围内暂无用量"
+        description="开始对话后，这里会显示每日 Token 趋势与模型占比。"
+      />
     );
   }
 

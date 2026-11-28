@@ -52,6 +52,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { EmptyState } from "@/components/ui/empty-state";
+import { LibraryEmptyArt } from "@/components/ui/empty-illustrations";
 import {
   Dialog,
   DialogContent,
@@ -406,7 +407,7 @@ export const LibraryLanding: FC<{
           </div>
         ) : kbs.length === 0 ? (
           <EmptyState
-            icon={<LibraryIcon className="size-6" />}
+            illustration={<LibraryEmptyArt className="w-52" />}
             title={t("library.landing.empty")}
             action={
               <Button onClick={() => setCreateOpen(true)}>

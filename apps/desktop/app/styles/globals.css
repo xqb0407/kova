@@ -31,13 +31,15 @@
    命名用 2xs/3xs：cn（tailwind-merge）内置的号型，会与 text-xs/text-sm
    正确合并；自定义 text-mini 会被它误判成文字颜色，进而吃掉
    text-muted-foreground。放在 layer 外：同特异性下压过基类字号。 */
+/* 用 rem 而不是 px：设置里的「界面字号」改的是根 font-size，
+   写死 px 的小字号会整块不跟（大号档位只放大标题，正文纹丝不动）。 */
 .text-2xs {
-  font-size: 12px;
-  line-height: 16px;
+  font-size: 0.75rem; /* 12px @16 */
+  line-height: 1rem;
 }
 .text-3xs {
-  font-size: 11px;
-  line-height: 16px;
+  font-size: 0.6875rem; /* 11px @16 */
+  line-height: 1rem;
 }
 
 /* CodeMirror 自带的占位符颜色是 #888（白底约 3.5:1，达不到 4.5:1），
@@ -167,11 +169,13 @@
 
   /* 界面正文字号：13px 是主力档（此前 534 处写 text-ui），15px 用于
      对话框正文与输入区。命名走 text-ui / text-ui-lg，在 lib/utils.ts 的
-     cn 配置里登记，避免 tailwind-merge 把它们当成文字颜色。 */
-  --text-ui: 13px;
-  --text-ui--line-height: 20px;
-  --text-ui-lg: 15px;
-  --text-ui-lg--line-height: 22px;
+     cn 配置里登记，避免 tailwind-merge 把它们当成文字颜色。
+     一律写 rem（16px 基准）：设置里的「界面字号」只改根 font-size，
+     写死 px 会让最常用的这档文字不跟随，档位切换看起来像没生效。 */
+  --text-ui: 0.8125rem; /* 13px @16 */
+  --text-ui--line-height: 1.25rem; /* 20px @16 */
+  --text-ui-lg: 0.9375rem; /* 15px @16 */
+  --text-ui-lg--line-height: 1.375rem; /* 22px @16 */
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
@@ -421,7 +425,7 @@
   --secondary: oklch(0.97 0 0);
   --secondary-foreground: oklch(0.205 0 0);
   --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
+  --muted-foreground: oklch(0.50 0 0);
   /* 占位符单独一档：muted-foreground 在浅色底上约 3.5:1，输入框占位文案
      达不到 4.5:1；这里压深一档，只给 placeholder 用。 */
   --placeholder: oklch(0.55 0 0);
@@ -974,7 +978,7 @@ html[data-wallpaper] [data-chat-card] {
   border-radius: 8px;
   background: var(--foreground);
   color: var(--background);
-  font-size: 12px;
+  font-size: 0.75rem;
   line-height: 1.4;
   overflow-wrap: anywhere;
   pointer-events: none;

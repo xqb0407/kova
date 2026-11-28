@@ -1115,7 +1115,7 @@ const AskUserQuestions = forwardRef<HTMLDivElement, AskUserQuestionsProps>(
                   {opt.description && (
                     <span
                       className={cn(
-                        compact ? "text-xs" : "text-[12px]",
+                        compact ? "text-xs" : "text-[0.75rem]",
                         "text-muted-foreground leading-snug"
                       )}
                     >
@@ -1277,7 +1277,7 @@ const AskUserQuestions = forwardRef<HTMLDivElement, AskUserQuestionsProps>(
             // their hover background flush against the card edge.
             compact
               ? "px-3.5 sm:px-4 pt-2.5 sm:pt-3 pb-1.5 text-xs"
-              : "px-4 sm:px-5 pt-3.5 sm:pt-4 pb-2 text-[12px]"
+              : "px-4 sm:px-5 pt-3.5 sm:pt-4 pb-2 text-[0.75rem]"
           )}
         >
           <span>
@@ -1540,7 +1540,7 @@ const AskUserQuestions = forwardRef<HTMLDivElement, AskUserQuestionsProps>(
                             ...spring.fast,
                             opacity: { duration: 0.12 },
                           }}
-                          className="min-w-0 px-2 sm:px-3 text-left text-[12px] leading-snug text-destructive"
+                          className="min-w-0 px-2 sm:px-3 text-left text-[0.75rem] leading-snug text-destructive"
                         />
                       }
                     >

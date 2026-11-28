@@ -30,11 +30,12 @@ import {
   PencilIcon,
 } from "lucide-react";
 import { CodeMirrorCode, type CodeMirrorReplace } from "@/components/code/cm-code";
-import { DotCloud } from "@/components/custom-ui/dot-cloud";
 import { BounceSidebar } from "@/components/custom-ui/bounce-sidebar";
 import { Segmented } from "@/components/custom-ui/segmented";
 import { FileTypeIcon } from "@/components/agent-thread/agent-panel/file-type-icon";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
+import { FileEmptyArt } from "@/components/ui/empty-illustrations";
 import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
 import { FileManagerIcon } from "./file-manager-icon";
 import { toast } from "@/components/ui/toast";
@@ -217,26 +218,13 @@ export const FileViewer: FC<{
   const t = useT();
   if (!cwd || rel === null) {
     return (
-      <div
-        className={cn(
-          "flex h-full flex-col items-center justify-center gap-2.5 px-6 text-center",
-          className,
-        )}
-      >
-        {/* 与搜索页空态同一套「点阵云 + 毛玻璃图标」：资料库缺省页不再是一枚孤零零的小图标 */}
-        <div className="relative -mb-1 grid place-items-center">
-          <DotCloud />
-          <div className="absolute grid size-14 place-items-center rounded-2xl backdrop-blur-sm">
-            <EyeIcon className="text-muted-foreground/70 size-6" strokeWidth={1.75} />
-          </div>
-        </div>
-        <p className="text-muted-foreground text-xs select-none">
-          {t("library.viewer.empty")}
-        </p>
-        {emptyActions && (
-          <div className="mt-1 flex items-center gap-2">{emptyActions}</div>
-        )}
-      </div>
+      <EmptyState
+        illustration={<FileEmptyArt className="w-44" />}
+        title={t("library.viewer.empty")}
+        description={t("library.viewer.emptyDesc")}
+        action={emptyActions}
+        className={cn("h-full", className)}
+      />
     );
   }
   return (
@@ -713,7 +701,7 @@ const NoteUsageBadge: FC<{
     <span
       className={cn(
         // 中文文案（「被 N 个任务引用」来自 i18n）：type-floor 守卫对 i18n 行
-        // 抓不到，这里自觉守 12px 下限，不用 text-[11px]
+        // 抓不到，这里自觉守 12px 下限，不用 text-[0.6875rem]
         "text-muted-foreground/70 shrink-0 text-xs",
         className,
       )}

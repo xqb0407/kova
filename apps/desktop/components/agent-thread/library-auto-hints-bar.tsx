@@ -104,7 +104,7 @@ export const LibraryAutoHintsBar: FC<{ hidden?: boolean }> = ({ hidden }) => {
           title={t("library.hints.referenceTitle", { path: hit.rel })}
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => insert(hit)}
-          className="bg-muted/50 text-muted-foreground hover:bg-muted hover:text-foreground inline-flex max-w-full items-center gap-1 rounded-full px-2 py-0.5 text-[11px] transition-colors"
+          className="bg-muted/50 text-muted-foreground hover:bg-muted hover:text-foreground inline-flex max-w-full items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] transition-colors"
         >
           <LibraryIcon className="size-3 shrink-0" />
           <span className="max-w-44 truncate">{hit.title || hit.name}</span>

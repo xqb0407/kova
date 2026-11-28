@@ -21,6 +21,13 @@ export const enChat: typeof zhChat = {
     hub: "Hub",
     data: "Data",
     schedule: "Schedules",
+    hintHome: "Chats and projects",
+    hintInbox: "Cross-session to-dos",
+    hintHub: "Plugins · Skills · MCP",
+    hintData: "Library and knowledge bases",
+    hintSchedule: "Automated tasks",
+    hintRemote: "Phone and browser access",
+    hintUsage: "Token usage and cost",
   },
   mcpTask: {
     title: "MCP tasks running ({count})",

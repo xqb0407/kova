@@ -397,9 +397,11 @@ export const RemoteSettings: FC<{ embedded?: boolean }> = ({ embedded = false })
         <section className="flex flex-col gap-3">
           <div className="flex items-center justify-between">
             <h2 className="text-base font-semibold">{t("remote.settings.publicAccess")}</h2>
+            {/* 公网访问是次级动作：始终 outline，把唯一的主色强调留给
+                「远程网关」的开启（critique P2 一屏一主按钮） */}
             <Button
               size="sm"
-              variant={tunnelActive ? "outline" : "default"}
+              variant="outline"
               disabled={!running || tunnelBusy || !(tunnel?.binaryExists ?? false)}
               onClick={() => void toggleTunnel()}
             >

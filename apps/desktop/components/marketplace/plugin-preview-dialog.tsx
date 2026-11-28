@@ -901,7 +901,7 @@ export const PluginPreviewDialog: FC<{
                             : t("marketplace.preview.depsInstall")}
                         </Button>
                         {depsError && (
-                          <pre className="text-destructive mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-all text-[11px] leading-5">
+                          <pre className="text-destructive mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-all text-[0.6875rem] leading-5">
                             {depsError}
                           </pre>
                         )}

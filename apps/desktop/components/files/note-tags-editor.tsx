@@ -273,7 +273,7 @@ export const NoteTagsEditor: FC<{
               aria-label={t("library.noteTags.addAria")}
               placeholder={t("library.noteTags.placeholder")}
               spellCheck={false}
-              className="text-foreground placeholder:text-muted-foreground/50 w-24 bg-transparent text-xs outline-none"
+              className="text-foreground placeholder:text-muted-foreground w-24 bg-transparent text-xs outline-none"
             />
           </span>
         ) : (

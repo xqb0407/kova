@@ -154,10 +154,10 @@ const ThreadSizeProbe: FC = () => {
  * 槽位组件里，不把整棵 Thread 拖进分享状态的重渲染；卸载即隐藏，草稿在
  * runtime 里，退出选择模式后原样回来。
  */
-const ComposerSlot: FC = () => {
+const ComposerSlot: FC<{ empty?: boolean }> = ({ empty = false }) => {
   const selecting = useShareState().mode === "selecting";
   if (selecting) return null;
-  return <Composer />;
+  return <Composer empty={empty} />;
 };
 
 /**
@@ -228,11 +228,11 @@ export const Thread = memo(function Thread({
       className="aui-root aui-thread-root bg-transparent relative @container flex h-full flex-col"
       style={{
         // 外观设置「对话宽度」由 ui-prefs 内联 --chat-width（rem 上限，100% = 平铺）；
-        // 回退值是设置页的默认档 60rem，改这里即改默认宽度
-        ["--thread-max-width" as string]: "var(--chat-width, 60rem)",
+        // 回退值是设置页的默认档 52.5rem（840px），改这里即改默认宽度
+        ["--thread-max-width" as string]: "var(--chat-width, 52.5rem)",
         ["--composer-bg" as string]:
           "color-mix(in oklab, var(--color-background) 85%, transparent)",
-        ["--composer-radius" as string]: "1.5rem",
+        ["--composer-radius" as string]: "1rem",
         ["--composer-padding" as string]: "12px",
       }}
     >
@@ -339,7 +339,7 @@ export const Thread = memo(function Thread({
           <RetryMarker />
           {/* 分享选择模式：composer 上方的全选/生成分享条（空闲时渲染 null） */}
           <ShareSelectionToolbar />
-          <ComposerSlot />
+          <ComposerSlot empty={isEmpty} />
           {hideWelcome ? null : (
             <AuiIf condition={isNewChatView}>
               {/* 推荐常驻（不随 composer 为空/非空起落）：它是"接下来还能做什么"的

@@ -505,26 +505,6 @@ export const LibraryPane: FC<{
         metaEnabled={Boolean(selected && root)}
         onNoteIconChanged={handleNoteIconChanged}
         onRenamed={selected ? handleViewerRenamed : undefined}
-        emptyActions={
-          <>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => void actions.newNote(prefix)}
-            >
-              <NotebookPenIcon />
-              {t("library.common.newNote")}
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => void actions.pickImport(prefix, false)}
-            >
-              <ImportIcon />
-              {t("library.common.importFile")}
-            </Button>
-          </>
-        }
       />
     </div>
   );

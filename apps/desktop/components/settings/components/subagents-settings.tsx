@@ -29,6 +29,7 @@ import {
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
 import { Switch } from "@/components/ui/switch";
 import {
   ModelSelectorContent,
@@ -503,9 +504,11 @@ export const SubagentsSettings: FC<{
       {/* 列表：与技能/连接器同一套行卡与间距 */}
       <div className="grid grid-cols-[repeat(auto-fill,minmax(340px,1fr))] gap-x-6 gap-y-2">
         {entries.length === 0 ? (
-          <div className="text-muted-foreground col-span-full rounded-xl border border-dashed px-3.5 py-4 text-xs leading-5">
-            {empty ?? t("settings.subagents.empty")}
-          </div>
+          <EmptyState
+            frame="dashed"
+            title={empty ?? t("settings.subagents.empty")}
+            className="col-span-full py-6"
+          />
         ) : (
           entries.map((entry) => (
             <SubagentRow

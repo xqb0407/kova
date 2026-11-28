@@ -74,6 +74,7 @@ import { cn } from "@/lib/utils";
 import { t, useT } from "@/lib/i18n";
 import { toast } from "@/components/ui/toast";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
 import {
   ContextMenu,
@@ -372,36 +373,45 @@ const TreeEmptyState: FC<{
   onImport?: () => void;
 }> = ({ text, onNewFile, onNewFolder, onNewNote, onImport }) => {
   const t = useT();
+  // 与全站空态同一套：图标瓷片 + 一句上下文 + 两个主入口。
+  // 「新建文件 / 新建文件夹」在顶部「+」与右键菜单里都有，空态不重复；
+  // 原「右键空白处…」提示同理去掉，避免窄栏里堆三行小字。
+  const actions =
+    onNewNote || onImport ? (
+      <>
+        {onNewNote ? (
+          <Button variant="outline" size="sm" onClick={onNewNote}>
+            <NotebookPenIcon />
+            {t("library.common.newNote")}
+          </Button>
+        ) : null}
+        {onImport ? (
+          <Button variant="outline" size="sm" onClick={onImport}>
+            <ImportIcon />
+            {t("library.common.importFile")}
+          </Button>
+        ) : null}
+      </>
+    ) : (
+      <>
+        <Button variant="outline" size="sm" onClick={onNewFile}>
+          <FilePlus2Icon />
+          {t("library.common.newFile")}
+        </Button>
+        <Button variant="outline" size="sm" onClick={onNewFolder}>
+          <FolderPlusIcon />
+          {t("library.common.newFolder")}
+        </Button>
+      </>
+    );
+
   return (
-  // 顶部对齐（不再竖直居中）：资料库页左栏是窄而高的一列，居中的空态会
-  // 飘在中间显得空；贴顶更接近浏览器的空目录观感
-  <div className="text-muted-foreground flex flex-col items-center gap-3 px-4 py-10 text-center text-xs select-none">
-    <FolderOpenIcon className="size-6" />
-    <p>{text}</p>
-    <div className="flex flex-wrap items-center justify-center gap-2">
-      {onNewNote && (
-        <Button variant="outline" size="sm" onClick={onNewNote}>
-          <NotebookPenIcon />
-          {t("library.common.newNote")}
-        </Button>
-      )}
-      {onImport && (
-        <Button variant="outline" size="sm" onClick={onImport}>
-          <ImportIcon />
-          {t("library.common.importFile")}
-        </Button>
-      )}
-      <Button variant="outline" size="sm" onClick={onNewFile}>
-        <FilePlus2Icon />
-        {t("library.common.newFile")}
-      </Button>
-      <Button variant="outline" size="sm" onClick={onNewFolder}>
-        <FolderPlusIcon />
-        {t("library.common.newFolder")}
-      </Button>
-    </div>
-    <p className="text-muted-foreground">{t("library.explorer.emptyHint")}</p>
-  </div>
+    <EmptyState
+      icon={<FolderOpenIcon />}
+      title={text}
+      action={actions}
+      className="py-10"
+    />
   );
 };
 

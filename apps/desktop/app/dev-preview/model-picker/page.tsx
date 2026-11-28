@@ -424,7 +424,7 @@ export default function ModelPickerPreview() {
                   if (lv) setLevel(lv);
                 }}
               />
-              <div className="flex items-center justify-between px-0.5 pt-0.5 text-[11px] leading-4">
+              <div className="flex items-center justify-between px-0.5 pt-0.5 text-[0.6875rem] leading-4">
                 {THINKING_DEPTH_LABELS.map((label, i) => (
                   <span
                     key={label}

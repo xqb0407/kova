@@ -5,6 +5,8 @@ export const enInbox: typeof zhInbox = {
   sidebar: "Inbox",
   title: "Inbox",
   subtitle: "Requests, results, and messages that need your attention right now",
+  back: "Back",
+  sourceLabel: "Source",
   tabs: {
     attention: "Attention",
     history: "History",

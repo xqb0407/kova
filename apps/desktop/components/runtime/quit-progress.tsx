@@ -277,7 +277,7 @@ export function QuitProgress() {
         </span>
         {(state.phase === "stopping" || state.phase === "finalizing") &&
         currentLabel ? (
-          <span className="text-muted-foreground max-w-full truncate text-[11px]">
+          <span className="text-muted-foreground max-w-full truncate text-[0.6875rem]">
             {currentLabel}
           </span>
         ) : null}

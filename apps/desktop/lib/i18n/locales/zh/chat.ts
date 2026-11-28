@@ -21,6 +21,13 @@ export const zhChat = {
     hub: "能力中心",
     data: "数据",
     schedule: "定时任务",
+    hintHome: "会话与项目",
+    hintInbox: "跨会话待办与审批",
+    hintHub: "插件 · 技能 · MCP",
+    hintData: "资料库与知识库",
+    hintSchedule: "自动化任务",
+    hintRemote: "手机与浏览器接入",
+    hintUsage: "Token 用量与成本",
   },
   mcpTask: {
     title: "MCP 任务运行中（{count}）",
