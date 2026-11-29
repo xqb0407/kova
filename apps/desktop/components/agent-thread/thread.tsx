@@ -233,7 +233,7 @@ export const Thread = memo(function Thread({
         ["--composer-bg" as string]:
           "color-mix(in oklab, var(--color-background) 85%, transparent)",
         ["--composer-radius" as string]: "1rem",
-        ["--composer-padding" as string]: "12px",
+        ["--composer-padding" as string]: "8px",
       }}
     >
         {/* 注册 data-compaction 渲染器（自身不可见），横幅随对应 assistant 消息出现 */}
@@ -327,8 +327,12 @@ export const Thread = memo(function Thread({
         <ThreadPrimitive.ViewportFooter
           className={cn(
             "aui-thread-viewport-footer relative z-10 mx-auto flex w-full max-w-(--thread-max-width) flex-col gap-4 overflow-visible pb-1 md:pb-1",
+            // 对话页底栏铺实色底：输入卡已改成实心，卡下方到免责声明这段
+            // （gap + 声明行）原来是透明的，消息流滚过去会从卡下沿露出来
+            // （底部穿透）。铺成与卡片同色的 --background，滚到这里的
+            // 消息被整块挡住；顶部区域本来就被卡片盖住，视觉上没有新增边界。
             !isEmpty &&
-              "sticky bottom-0 mt-auto rounded-t-(--composer-radius)",
+              "sticky bottom-0 mt-auto rounded-t-(--composer-radius) bg-background",
           )}
         >
           <ThreadScrollToBottom />

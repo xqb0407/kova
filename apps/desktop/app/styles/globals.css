@@ -42,9 +42,8 @@
   line-height: 1rem;
 }
 
-/* CodeMirror 自带的占位符颜色是 #888（白底约 3.5:1，达不到 4.5:1），
-   选择器是两层类。这里用三层类压过去，只换色值，不动其它占位行为；
-   色值来自 palette 派生的 --placeholder（浅色 60% / 深色 67%）。 */
+/* CodeMirror 自带的占位符颜色是 #888，和正文层次拉不开。这里用三层类压过去，
+   只换色值，不动其它占位行为；色值取 --placeholder（浅色 / 深色各一档）。 */
 .aui-composer-input .cm-editor .cm-placeholder {
   color: var(--placeholder);
 }
@@ -426,9 +425,9 @@
   --secondary-foreground: oklch(0.205 0 0);
   --muted: oklch(0.97 0 0);
   --muted-foreground: oklch(0.50 0 0);
-  /* 占位符单独一档：muted-foreground 在浅色底上约 3.5:1，输入框占位文案
-     达不到 4.5:1；这里压深一档，只给 placeholder 用。 */
-  --placeholder: oklch(0.55 0 0);
+  /* 占位符单独一档：比正文弱、又不至于像禁用态。取 0.66 让浅色底上的
+     提示文案更淡，和输入后的正文拉开层次。 */
+  --placeholder: oklch(0.66 0 0);
   --accent: oklch(0.97 0 0);
   --accent-foreground: oklch(0.205 0 0);
   --destructive: oklch(0.577 0.245 27.325);
@@ -526,7 +525,7 @@
   --secondary-foreground: oklch(0.985 0 0);
   --muted: oklch(0.269 0 0);
   --muted-foreground: oklch(0.708 0 0);
-  --placeholder: oklch(0.76 0 0);
+  --placeholder: oklch(0.82 0 0);
   --accent: oklch(0.269 0 0);
   --accent-foreground: oklch(0.985 0 0);
   --destructive: oklch(0.704 0.191 22.216);
