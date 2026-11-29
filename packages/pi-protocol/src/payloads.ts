@@ -5,6 +5,7 @@
  */
 import { z } from "zod";
 import { externalDirSchema } from "./transcript";
+import { sessionWorktreeSchema } from "./worktrees";
 
 /**
  * 审批级别（「改之前问不问」）的唯一字面量清单。
@@ -178,6 +179,8 @@ export const sessionSummarySchema = z.looseObject({
   goalMaxDuration: z.string().optional(),
   /** 会话归属的项目 id（新模型唯一归属依据）；旧端/旧会话缺省 */
   projectId: z.string().optional(),
+  worktreeId: z.string().optional(),
+  worktree: sessionWorktreeSchema.optional(),
   /** 会话归属的虚拟项目主目录（兼容旧端；新模型由 projectId 解析） */
   projectCwd: z.string().optional(),
   /** 会话类型（加性）：缺省 = 普通任务；"side_chat" = 划词辅助会话。
