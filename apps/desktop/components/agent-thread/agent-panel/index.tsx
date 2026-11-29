@@ -11,6 +11,9 @@ import {
   getCurrentPanelThreadId,
   openPanelTab,
   usePanelTabs,
+  useAllThreadTabs,
+  isBrowserTabLive,
+  getPanelTabsFor,
 } from "@/lib/panels/panel-tabs";
 import { newTerminalTab } from "@/lib/shell";
 import { isDesktop } from "@/lib/desktop-env";
@@ -244,20 +247,8 @@ const PanelShell: FC<{
       </div>
     ) : null;
 
-  // 常驻浏览器 pane：活动标签是浏览器就用它；否则沿用**本会话**标签列表里的
-  // 首个浏览器 tab（`<webview>` guest 只有留在 DOM 里才保留页面，切标签不重载
-  // 靠这层）。**不跨会话回退**：以前为了保住"后台会话也能驱动浏览器"退到过
-  // 其他会话的浏览器标签，结果是别的会话开的浏览器会出现在本会话面板里
-  //（2026-10 用户实测）。会话隔离优先——本会话没有浏览器标签就不挂 pane，
-  // 后台会话的 browser_* 工具按"面板没开"报错（用户切到该会话即恢复）。
-  const browserPaneTab =
-    active?.type === "browser"
-      ? active
-      : (tabs.find((t) => t.type === "browser") ?? null);
-  // 浏览器 pane 按会话重挂载：同一个 <webview> 跨会话复用会把上一会话的页面
-  // 直接交给新会话（还允许新会话的 agent 继续驱动它）。销毁重建后，切回来
-  // 会按标签里持久化的 URL 重新加载，但绝不再共享页面与 guest 属主。
   const panelThreadId = getCurrentPanelThreadId();
+  const threadTabs = useAllThreadTabs();
 
   return (
     // 宽屏 flush：左缘贴住聊天卡片（0 宽分隔条），去掉左描边和左侧圆角，
@@ -311,28 +302,22 @@ const PanelShell: FC<{
           ) : null}
           {/* 常驻浏览器 pane：非活动时绝对覆盖 + visibility 隐藏（不销毁元素，
               guest 页面状态得以保留；切回即原样显示，无需重新加载） */}
-          {browserPaneTab ? (
-            <div
-              className={cn(
-                "h-full",
-                // 非活动态：绝对覆盖 + **pointer-events-none**——包装层本身是
-                // 透明的可命中元素，只藏内层（invisible）不够，整块会用默认
-                // pointer-events 吃掉上层标签内容区的全部点击（启动恢复浏览器
-                // 标签后点不动面板里的按钮，就是这个坑）
-                active?.type !== "browser" &&
-                  "pointer-events-none absolute inset-0",
-              )}
-            >
-              <ErrorBoundary label="浏览器面板">
-                <BrowserView
-                  key={panelThreadId ?? "no-thread"}
-                  tab={browserPaneTab}
-                  hidden={active?.type !== "browser"}
-                  ownerThreadId={panelThreadId}
-                />
-              </ErrorBoundary>
-            </div>
-          ) : null}
+          {threadTabs.slice().sort((a, b) => a.threadId.localeCompare(b.threadId)).flatMap(({ threadId, tabs: ownedTabs }) => {
+            const selected = getPanelTabsFor(threadId).activeId;
+            const browsers = ownedTabs.filter((tab) => tab.type === "browser" && isBrowserTabLive(tab.id));
+            const target = browsers.find((tab) => tab.id === selected) ?? browsers[0];
+            return browsers.map((tab) => {
+              const hidden = threadId !== panelThreadId || active?.id !== tab.id;
+              return (
+                <div key={`${threadId}:${tab.id}`} inert={hidden} className={cn("h-full", hidden && "invisible pointer-events-none absolute inset-0")}>
+                  <ErrorBoundary label="浏览器面板">
+                    <BrowserView tab={tab} hidden={hidden} ownerThreadId={threadId}
+                      selected={target?.id === tab.id} />
+                  </ErrorBoundary>
+                </div>
+              );
+            });
+          })}
           {!active ? <EmptyTabsScreen /> : null}
         </div>
       </div>
