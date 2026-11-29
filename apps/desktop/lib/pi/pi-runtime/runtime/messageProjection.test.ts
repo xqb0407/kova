@@ -99,6 +99,18 @@ describe("messageProjection", () => {
     ]);
   });
 
+  it("confirms identical steered messages by their own request ids", () => {
+    const out = projectPiThreadMessages(input(["a", "b"].map((steerRequestId, timestamp) => ({
+      role: "user" as const,
+      content: "[[queued-steer]] 同一段文字",
+      timestamp,
+      steerRequestId,
+    }))));
+    expect(out.map((message) => message.content[0])).toEqual(["a", "b"].map((requestId) => ({
+      type: "data", name: "steeredNote", data: { requestId },
+    })));
+  });
+
   // 能力收尾提醒哨兵（[[capability-reminder]]）：系统注入、非用户发言——
   // 与 sidecar toUiMessage/thread_snapshot 同口径隐藏，绝不出用户气泡；
   // 跳过不 flush，前后 assistant 并入同组（与 auto-continue 同款语义）

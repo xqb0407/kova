@@ -1288,8 +1288,8 @@ export class PiClientBase implements PiClient {
     void threadId;
   }
 
-  async queueSteer(threadId: string, id: string): Promise<void> {
-    await this.transport.request({ type: "queue_steer", requestId: id });
+  async queueSteer(threadId: string, id: string, expectedTurnId?: string | null): Promise<void> {
+    await this.transport.request({ type: "queue_steer", requestId: id, expectedTurnId });
     void threadId;
   }
 

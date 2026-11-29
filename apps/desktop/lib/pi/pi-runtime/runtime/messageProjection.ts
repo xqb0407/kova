@@ -307,6 +307,7 @@ export const splitLeadingQuoteBlock = (
 const projectUserContent = (
   content: PiUserMessage["content"],
   attachmentIdPrefix?: string,
+  steerRequestId?: string,
 ): {
   parts: ContentPart[];
   attachments: ProjectedAttachment[];
@@ -368,7 +369,7 @@ const projectUserContent = (
     const stripped = first.text.slice(STEER_PREFIX.length);
     if (stripped) parts[0] = { ...first, text: stripped };
     else parts.shift();
-    parts.unshift({ type: "data", name: "steeredNote", data: {} });
+    parts.unshift({ type: "data", name: "steeredNote", data: steerRequestId ? { requestId: steerRequestId } : {} });
   }
 
   // 引用块回投（放在 steer 前缀剥离之后，取第一段文本）：发送端把引用前置在
@@ -890,6 +891,7 @@ const projectFrom = (
         const { parts, attachments, quote } = projectUserContent(
           (message as PiUserMessage).content,
           id,
+          (message as PiUserMessage).steerRequestId,
         );
         emit(
           {
