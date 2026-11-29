@@ -57,6 +57,9 @@ import { sessionPath, tracePath, traceLivePath } from "../../storage/storage";
 import { normalizeProviderId } from "../../model/provider-id";
 import { THINKING_LEVELS } from "../../model/model-catalog";
 import {
+  commitWorktreeSession,
+  failWorktreeSession,
+  prepareWorktreeSession,
   sessionDelete,
   sessionGet,
   sessionInsert,
@@ -139,6 +142,7 @@ import {
   projectById,
   projectFolderDirs,
   projectHasFolder,
+  projectHasExecutionFolder,
   projectRootsForCwd,
   projectsContaining,
   saveProject as saveProjectRecord,
@@ -329,7 +333,7 @@ function sessionSummaryOf(r: SessionRow): SessionSummary {
   // 归属校验：项目已归档或 cwd 已不在 folders 内时不把项目身份下发给前端，
   // 回退 cwd 分组——归档上下文里恢复单条会话不会重新冒出项目卡。
   const boundProject =
-    project && !project.archived && (!r.cwd || projectHasFolder(project, r.cwd))
+    project && !project.archived && (!r.cwd || projectHasExecutionFolder(project, r.cwd, r.worktree))
       ? project
       : null;
   // 新模型：项目主文件夹；旧会话/项目缺失时回退 cwd 唯一归属
@@ -349,6 +353,8 @@ function sessionSummaryOf(r: SessionRow): SessionSummary {
     modified: r.updated_at,
     cwd: r.cwd,
     ...(boundProject ? { projectId: boundProject.id } : {}),
+    ...(r.worktreeId ? { worktreeId: r.worktreeId } : {}),
+    ...(r.worktree ? { worktree: r.worktree } : {}),
     ...(projectCwd ? { projectCwd } : {}),
     archived: r.archived === 1,
     // 归档时刻（旧数据为 null 不下发）：检查点卡 GC 的「归档满 N 天」判据
@@ -758,7 +764,7 @@ export const handlers: Record<string, CommandHandler> = {
       .filter((r) => includeSide || r.kind !== "side_chat")
       .map(sessionSummaryOf)
       .filter(
-        (s) => s.messageCount > 0 || (includeSide && s.kind === "side_chat"),
+        (s) => s.messageCount > 0 || Boolean(s.worktreeId) || (includeSide && s.kind === "side_chat"),
       );
     // 移动端首页作用域：undefined = 全部；null = 无项目目录；字符串 = 该项目。
     // 必须在分页前过滤——客户端只筛已加载页会出现「项目会话第一次显示不全、
@@ -1033,18 +1039,31 @@ export const handlers: Record<string, CommandHandler> = {
             return { provider, modelId };
           })()
         : null;
+    const worktreeRequest = msg.worktree && typeof msg.worktree === "object"
+      ? msg.worktree as import("pi-protocol").WorktreeSessionRequest : undefined;
+    if (worktreeRequest && remote) throw new Error("远程项目暂不支持受管 Worktree");
+    const prepared = worktreeRequest ? await prepareWorktreeSession(worktreeRequest, projectId) : undefined;
     const run = await resolveSession(
       threadId,
-      undefined,
-      cwd,
+      prepared?.existing ? prepared.sessionId : undefined,
+      prepared?.worktree.path ?? cwd,
       remote,
-      projectId,
+      prepared?.projectId ?? projectId,
       requestedModel,
       typeof msg.systemPrompt === "string" && msg.systemPrompt.trim()
         ? msg.systemPrompt
         : null,
-    );
-    send({ id: reqId, type: "session", sessionId: run.sessionId, threadId });
+      prepared,
+    ).catch(async (error) => {
+      if (prepared) await failWorktreeSession(prepared.sessionId).catch(() => undefined);
+      throw error;
+    });
+    if (run.worktreeId) await commitWorktreeSession(run.sessionId);
+    send({ id: reqId, type: "session", sessionId: run.sessionId, threadId,
+      cwd: run.persistedCwd, projectId: run.projectId,
+      ...(run.worktree ? { worktreeId: run.worktreeId, worktree: run.worktree } : {}),
+      ...(prepared?.warnings.length ? { warnings: prepared.warnings } : {}),
+    });
   },
 
   fork_session: async (reqId, msg) => {
@@ -1083,6 +1102,7 @@ export const handlers: Record<string, CommandHandler> = {
     );
     await sessionInsert(copied.newId, src.cwd, {
       projectId: src.projectId ?? null,
+      ...(src.worktreeId ? { worktreeId: src.worktreeId } : {}),
     });
     // 分支继承源会话的模型/思考档位（取源会话当前值；位置分叉也按现状继承）：
     // 转录复制只带消息行——model_change / thinking_level_change 设定行不占 seq，
@@ -1203,6 +1223,7 @@ export const handlers: Record<string, CommandHandler> = {
       kind: "side_chat",
       parentSession: parentId,
       projectId: src.projectId ?? null,
+      ...(src.worktreeId ? { worktreeId: src.worktreeId } : {}),
     });
     // 标题固定「辅助会话」：persist 对 side_chat 不再写标题，避免父会话首条
     // prompt 被继承成副屏标题。计数从 0 起步（继承行不算副屏自己的消息）。
@@ -1542,8 +1563,12 @@ export const handlers: Record<string, CommandHandler> = {
           id: sessionId,
           title: scan.name || repairedRow?.title || undefined,
           workspacePath: repairedRow?.cwd || undefined,
+          projectId: repairedRow?.projectId ?? undefined,
+          worktreeId: repairedRow?.worktreeId,
+          worktree: repairedRow?.worktree,
           archived: repairedRow?.archived === 1,
           status: isRunning ? ("running" as const) : ("idle" as const),
+          activeTurnId: isRunning ? activeRun?.turnId : undefined,
           // 压缩进行中权威值：必须无条件携带——running 且未压缩时若省略 false，
           // 前端会回落到粘住的 state.compaction.active，恰好漏掉要修的主场景
           compactionActive: activeRun?.compactionActive === true,
@@ -1889,7 +1914,7 @@ export const handlers: Record<string, CommandHandler> = {
       const project = projectById(projectId);
       if (!project) throw new Error(`project not found: ${projectId}`);
       // 会话 cwd 必须属于目标项目，避免“移动没生效但归属已改”的半状态
-      if (row.cwd && !projectHasFolder(project, row.cwd)) {
+      if (row.cwd && !projectHasExecutionFolder(project, row.cwd, row.worktree)) {
         throw new Error("Session cwd is not one of the project folders.");
       }
     }
@@ -2099,6 +2124,7 @@ async function unbindSessionsOutsideProject(
   for (const row of await sessionList()) {
     if (row.projectId !== projectId) continue;
     if (row.cwd && keys.has(realOr(row.cwd))) continue;
+    if (folders.length && projectHasExecutionFolder(projectById(projectId), row.cwd, row.worktree)) continue;
     await sessionSetProject(row.id, null);
     unbound.push(row.id);
   }

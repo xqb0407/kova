@@ -70,6 +70,8 @@ import {
   applySessionSummaries,
   piSessionCwdMap,
   piSessionProjectIdMap,
+  piSessionWorktreeMap,
+  piSessionWorktreeIdMap,
 } from "@/lib/pi/pi-thread-adapter";
 import { pruneRunCheckpoints } from "@/lib/pi/pi-checkpoints";
 import {
@@ -364,6 +366,11 @@ export class PiClientBase implements PiClient {
     // 轮次时长缺失、摘要行退回「X 条较早消息」（2026-10-02 修复）。同一份快照
     // 会经 refreshNow→dispatch 再播一次，由等值跳过兜住，无 notify 风暴。
     this.seedHistoryTurnTimings(res.snapshot);
+    const metadata = res.snapshot.metadata;
+    if (metadata.workspacePath) piSessionCwdMap.set(sessionId, metadata.workspacePath);
+    if (metadata.projectId) piSessionProjectIdMap.set(sessionId, metadata.projectId);
+    if (metadata.worktreeId) piSessionWorktreeIdMap.set(sessionId, metadata.worktreeId);
+    if (metadata.worktree) piSessionWorktreeMap.set(sessionId, metadata.worktree);
     return res.snapshot;
   }
 
@@ -1085,11 +1092,12 @@ export class PiClientBase implements PiClient {
 
   async createThread(input?: {
     workspacePath?: string;
+    worktree?: import("pi-protocol").WorktreeSessionRequest;
     model?: { provider: string; modelId: string };
   }): Promise<PiThreadSnapshot> {
     // threadId 形参只是 running 键：真正身份由 sidecar 生成的 sessionId 承担
     const cwd = input?.workspacePath ?? getWorkspace() ?? undefined;
-    const projectId = getProjectId() ?? undefined;
+    const projectId = input?.worktree?.projectId ?? getProjectId() ?? undefined;
     // 远程项目绑定：按 workspace 路径反查远程项目（不依赖临时选中态），
     // 命中即随 new_session 携带 remote 载荷——sidecar 据此把工具执行分流到 SSH。
     // 主机已删除/停用时回落本地语义（target 为 null，远端命令自然报错暴露）
@@ -1121,12 +1129,16 @@ export class PiClientBase implements PiClient {
       ...(input?.model ? { model: input.model } : {}),
       ...(projectId ? { projectId } : {}),
       ...(remote ? { remote } : {}),
-    });
+      ...(input?.worktree ? { worktree: input.worktree } : {}),
+    }, input?.worktree ? 120_000 : undefined);
     // 镜像先登记再返回（对齐阶段 5b 前 piEnsureThreadSession 的语义）：
     // 列表回程（~一次刷新）前新会话的分组归属就已正确；广播一声让
     // usePanelCwd 等按 sessionId 解析产物目录的视图重取兜底 cwd。
-    if (cwd) piSessionCwdMap.set(res.sessionId, cwd);
-    if (projectId) piSessionProjectIdMap.set(res.sessionId, projectId);
+    const created = res as typeof res & { cwd?: string; projectId?: string };
+    const executionCwd = created.cwd ?? cwd;
+    const ownerProjectId = created.projectId ?? projectId;
+    if (executionCwd) piSessionCwdMap.set(res.sessionId, executionCwd);
+    if (ownerProjectId) piSessionProjectIdMap.set(res.sessionId, ownerProjectId);
     window.dispatchEvent(new Event("pi:session-bound"));
     return this.fetchSnapshot(res.sessionId);
   }
@@ -1183,7 +1195,7 @@ export class PiClientBase implements PiClient {
     // 远程项目绑定：与 createThread 同一反查逻辑（按当前 workspace 路径）。
     // prompt 恒携带全局 workspace，这里同步携带 remote——「先开对话、后选
     // 远程项目」的草稿会话才能在 sidecar 侧补绑（createThread 已错过了）
-    const promptWorkspace = getWorkspace() ?? null;
+    const promptWorkspace = piSessionCwdMap.get(threadId) || getWorkspace() || null;
     let promptRemote: RemoteTargetPayload | null = null;
     if (promptWorkspace) {
       const project = findRemoteProjectByPath(promptWorkspace);
