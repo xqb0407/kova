@@ -43,7 +43,10 @@ export function Segmented<T extends string>({
   disabled,
   size = "md",
   stretch = false,
+  tone = "primary",
   className,
+  ariaLabel,
+  remeasureKey,
 }: {
   value: T;
   options: SegmentedOption<T>[];
@@ -53,9 +56,16 @@ export function Segmented<T extends string>({
   size?: "md" | "lg";
   /** true = 整宽等分（各选项 flex-1，指示器随之等宽）；默认按内容宽度排列 */
   stretch?: boolean;
+  /** primary = 跟主题主色（黑白主题下即黑白）；antd = antd 默认的中性轨道 + 白色滑块 */
+  tone?: "primary" | "antd";
   className?: string;
+  /** 分组语义：屏幕阅读器把选项读成同一组互斥选择 */
+  ariaLabel?: string;
+  /** 变化时重新测量滑块：父级动画（缩放/展开）结束、字体或布局稳定后调用 */
+  remeasureKey?: unknown;
 }) {
   const large = size === "lg";
+  const antd = tone === "antd";
   const containerRef = useRef<HTMLDivElement>(null);
   const itemRefs = useRef(new Map<T, HTMLButtonElement>());
   const [vars, setVars] = useState<CSSProperties>({});
@@ -101,7 +111,9 @@ export function Segmented<T extends string>({
       cancelAnimationFrame(second);
       window.removeEventListener("resize", onResize);
     };
-  }, [measure]);
+    // remeasureKey：父级弹层缩放动画结束后再测一次，避免把动画中途的
+    // 缩放后 rect 记成最终滑块位置（transform 不触发 ResizeObserver）
+  }, [measure, remeasureKey]);
 
   // 选项集合签名（消费方常传内联数组，不能用引用相等做依赖）
   const shape = options.map((o) => `${o.value}\0${o.label}`).join("\x01");
@@ -117,8 +129,13 @@ export function Segmented<T extends string>({
   return (
     <div
       ref={containerRef}
+      role="group"
+      aria-label={ariaLabel}
       className={cn(
-        "bg-background/70 relative flex shrink-0 items-center gap-0.5 rounded-full border-[length:var(--hairline)]",
+        "relative flex shrink-0 items-center gap-0.5 border-[length:var(--hairline)]",
+        antd
+          ? "rounded-lg border-transparent bg-muted/70"
+          : "rounded-full bg-background/70",
         large ? "p-[3px]" : "p-0.5",
         stretch && "w-full",
         className,
@@ -129,8 +146,11 @@ export function Segmented<T extends string>({
           aria-hidden
           style={vars}
           className={cn(
-            "bg-primary pointer-events-none absolute left-(--seg-left) top-(--seg-top) h-(--seg-height) w-(--seg-width) rounded-full",
-            "motion-safe:transition-[left,top,width,height] motion-safe:duration-500 motion-safe:ease-[cubic-bezier(0.16,1,0.3,1)]",
+            "pointer-events-none absolute left-(--seg-left) top-(--seg-top) h-(--seg-height) w-(--seg-width)",
+            antd
+              ? "rounded-md bg-background shadow-sm dark:bg-muted"
+              : "rounded-full bg-primary",
+            "motion-safe:transition-[left,top,width,height,border-radius] motion-safe:duration-500 motion-safe:ease-[cubic-bezier(0.16,1,0.3,1)]",
           )}
         />
       ) : null}
@@ -157,11 +177,15 @@ export function Segmented<T extends string>({
                 large ? "h-9 px-3.5 text-sm" : "h-7 px-3 text-xs",
                 "transition-colors",
                 "disabled:cursor-not-allowed",
-                // 指示器负责主色底，按钮自身保持透明，避免底色与滑动胶囊叠出双层圆角；
-                // 未选中段悬浮时仍给淡主色背景提示可点击
+                // 指示器负责选中底，按钮自身保持透明，避免底色与滑动块叠出双层圆角；
+                // primary 档未选中悬浮给淡主色，antd 档只加深文字
                 active
-                  ? "text-primary-foreground"
-                  : "text-muted-foreground hover:bg-primary/10 hover:text-foreground",
+                  ? antd
+                    ? "text-foreground"
+                    : "text-primary-foreground"
+                  : antd
+                    ? "text-muted-foreground hover:text-foreground"
+                    : "text-muted-foreground hover:bg-primary/10 hover:text-foreground",
               )}
             >
               {opt.icon}
