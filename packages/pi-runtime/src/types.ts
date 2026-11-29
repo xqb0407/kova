@@ -471,6 +471,10 @@ export type PiTurnTiming = {
 };
 
 export type PiThreadMetadata = {
+  projectId?: string;
+  worktreeId?: string;
+  worktree?: import("pi-protocol").SessionWorktree;
+  activeTurnId?: string;
   id: string;
   title?: string;
   workspacePath?: string;
@@ -718,6 +722,7 @@ export interface PiClient {
   }): Promise<{ threads: PiThreadMetadata[]; nextOffset?: number }>;
   createThread(input?: {
     workspacePath?: string;
+    worktree?: import("pi-protocol").WorktreeSessionRequest;
     title?: string;
     initialMessage?: PiSendMessageInput;
     /** 界面当前显示/选择的模型：建会话时随 new_session 带过去，sidecar 以它为

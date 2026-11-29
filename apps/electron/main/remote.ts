@@ -508,7 +508,7 @@ async function handleConn(ws: WebSocket): Promise<void> {
 
       // authed：透传 sidecar 协议（桌面专属管理面按请求级错误帧拒绝）
       const reqId = typeof v?.id === "string" ? v.id : null;
-      if (REMOTE_DENIED_TYPES.has(mtype)) {
+      if (REMOTE_DENIED_TYPES.has(mtype) || (mtype === "new_session" && v.worktree)) {
         send(JSON.stringify(deniedFrame(reqId)));
         return;
       }

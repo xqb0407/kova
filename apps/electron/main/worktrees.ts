@@ -31,7 +31,10 @@ import {
 import { randomUUID } from "node:crypto";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { gitRun } from "./git-exec";
-import { appDataDir } from "./paths";
+import { appDataDir, sessionsDir } from "./paths";
+import type { PreparedWorktreeSession, SessionWorktree, WorktreeSessionRequest } from "pi-protocol";
+import type { Db } from "./db";
+import { projectList } from "./projects-db";
 import { isTrustedRepoPath, trustedGitRepoRoots } from "./trusted-repos";
 import { logWarn } from "./logging";
 
@@ -46,7 +49,6 @@ const WORKTREEINCLUDE_FILE = ".worktreeinclude";
 const AUTO_INCLUDE_FILES = ["AGENTS.override.md"];
 const MAX_UNTRACKED_FILES = 500;
 const MAX_INCLUDE_FILE_BYTES = 64 * 1024 * 1024;
-const MAX_SESSIONS_PER_WORKTREE = 20;
 const BRANCH_PREFIX = "kova/";
 
 /* ------------------------------ 设置（kv） ------------------------------ */
@@ -119,6 +121,10 @@ export type WorktreeRecord = {
   includeUncommitted: boolean;
   createdAt: number;
   sessionIds: string[];
+  /** 创建到绑定之间的持久保护；崩溃后可用 requestId 找回。 */
+  creating?: boolean;
+  creationFailed?: boolean;
+  requests?: Record<string, string>;
   status: WorktreeStatus;
   trashPath?: string;
   trashedAt?: number;
@@ -146,9 +152,7 @@ function tryRealpath(p: string): string | null {
 interface StoreLike {
   kvGet(key: string): string | null;
   kvSet(key: string, value: string): void;
-  getDb?: () => {
-    prepare(sql: string): { all(...args: unknown[]): unknown };
-  };
+  getDb?: () => Db;
 }
 
 function store(): StoreLike | null {
@@ -204,9 +208,9 @@ function loadRegistry(): Registry {
         (parsed as { version?: unknown }).version === 1 &&
         Array.isArray((parsed as { worktrees?: unknown }).worktrees)
       ) {
-        const worktrees = (parsed as { worktrees: unknown[] }).worktrees.filter(
-          (raw): raw is WorktreeRecord => normalizeRecord(raw) !== null,
-        );
+        const worktrees = (parsed as { worktrees: unknown[] }).worktrees
+          .map(normalizeRecord)
+          .filter((record): record is WorktreeRecord => record !== null);
         data = { version: 1, worktrees };
       }
     }
@@ -240,9 +244,14 @@ function normalizeRecord(raw: unknown): WorktreeRecord | null {
     includeUncommitted: r.includeUncommitted === true,
     createdAt: typeof r.createdAt === "number" ? r.createdAt : 0,
     sessionIds: Array.isArray(r.sessionIds)
-      ? r.sessionIds.filter((v): v is string => typeof v === "string").slice(0, MAX_SESSIONS_PER_WORKTREE)
+      ? [...new Set(r.sessionIds.filter((v): v is string => typeof v === "string"))]
       : [],
     status,
+    ...(r.creating === true ? { creating: true } : {}),
+    ...(r.creationFailed === true ? { creationFailed: true } : {}),
+    ...(r.requests && typeof r.requests === "object" && !Array.isArray(r.requests)
+      ? { requests: Object.fromEntries(Object.entries(r.requests).filter(([key, value]) => key.length <= 160 && typeof value === "string")) as Record<string, string> }
+      : {}),
     ...(typeof r.trashPath === "string" && isAbsolute(r.trashPath) ? { trashPath: r.trashPath } : {}),
     ...(typeof r.trashedAt === "number" ? { trashedAt: r.trashedAt } : {}),
   };
@@ -250,8 +259,9 @@ function normalizeRecord(raw: unknown): WorktreeRecord | null {
 
 let writeQueue: Promise<void> = Promise.resolve();
 
-function saveRegistry(next: Registry): Promise<void> {
+function saveRegistry(update: (registry: Registry) => Registry): Promise<void> {
   const run = writeQueue.then(() => {
+    const next = update(loadRegistry());
     const root = worktreesRoot();
     mkdirSync(root, { recursive: true });
     const p = registryPath();
@@ -266,7 +276,7 @@ function saveRegistry(next: Registry): Promise<void> {
 
 /** 注册表变更加锁走写队列；fn 同步完成（读-改-写不跨 await） */
 function mutate(fn: (registry: Registry) => Registry): Promise<void> {
-  return saveRegistry(fn(loadRegistry()));
+  return saveRegistry(fn);
 }
 
 /* --------------------------------- 小工具 --------------------------------- */
@@ -295,6 +305,141 @@ function slugify(name: string): string {
     .slice(0, 40)
     .replace(/^-+|-+$/g, "");
   return s.length > 0 ? s : "task";
+}
+
+/** 目录关联只从宿主注册表推导，不信任渲染层自行声明的项目路径。 */
+export function worktreeForSession(cwd: string, id?: string | null): WorktreeRecord | undefined {
+  const path = tryRealpath(cwd) ?? resolve(cwd || ".");
+  const record = loadRegistry().worktrees.find((wt) => id ? wt.id === id : wt.path === path);
+  if (record && record.path !== path) throw new Error("worktree-session-mismatch: 会话目录与 Worktree 不匹配");
+  return record;
+}
+
+export function sessionWorktree(record: WorktreeRecord): SessionWorktree {
+  return {
+    id: record.id, repoRoot: record.repoRoot, path: record.path,
+    base: record.base, baseCommit: record.baseCommit,
+    ...(record.branch ? { branch: record.branch } : {}),
+    status: record.status === "trashed" ? "trashed"
+      : !existsSync(join(record.path, ".git")) ? "missing" : "active",
+  };
+}
+
+export function worktreeProjectId(db: Db, record: WorktreeRecord, requested?: string | null): string | undefined {
+  const projects = projectList(db, true);
+  const contains = (project: typeof projects[number]) => project.folders.some((folder) => {
+    const root = tryRealpath(folder.path) ?? resolve(folder.path);
+    return record.repoRoot === root || dirname(record.repoRoot) === root;
+  });
+  if (requested) {
+    const project = projects.find((p) => p.id === requested);
+    if (!project || !contains(project)) throw new Error("worktree-project-mismatch: Worktree 不属于此项目");
+    return requested;
+  }
+  const matches = projects.filter((p) => !p.archived && contains(p));
+  return matches.length === 1 ? matches[0]!.id : undefined;
+}
+
+/** 列表与恢复共用；旧会话通过精确 cwd 补关联，目录缺失也保留身份。 */
+export function worktreeSessionFields(db: Db, row: { id?: unknown; cwd?: unknown; project_id?: unknown; worktree_id?: unknown }) {
+  const cwd = typeof row.cwd === "string" ? row.cwd : "";
+  const id = typeof row.worktree_id === "string" ? row.worktree_id : undefined;
+  // 坏关联/手工搬移不能让整个会话列表失败：保留身份并按不可用展示。
+  let record: WorktreeRecord | undefined;
+  try {
+    record = worktreeForSession(cwd, id);
+  } catch (err) {
+    warn(`worktree session association invalid: ${String(err)}`);
+  }
+  if (!record) return id ? { worktreeId: id, worktree: {
+    id, path: cwd, repoRoot: "", base: "", baseCommit: "", status: "missing" as const,
+  } } : {};
+  let projectId: string | undefined;
+  try { projectId = worktreeProjectId(db, record, typeof row.project_id === "string" ? row.project_id : undefined); }
+  catch { /* 项目被移除时保留隔离目录与会话，不扩大项目范围。 */ }
+  if (typeof row.id === "string") {
+    if (row.worktree_id !== record.id || row.project_id !== (projectId ?? null)) {
+      db.prepare("UPDATE sessions SET worktree_id=?, project_id=? WHERE id=?").run(record.id, projectId ?? null, row.id);
+    }
+    if (record.status === "active" && !record.sessionIds.includes(row.id)) {
+      void bindSession(record.id, row.id, false).catch((err) => warn(`worktree binding recovery: ${String(err)}`));
+    }
+  }
+  return { worktreeId: record.id, worktree: sessionWorktree(record), projectId: projectId ?? null };
+}
+
+const executionLeases = new Map<string, Set<string>>();
+
+export function leaseWorktreeSession(db: Db, sessionId: string, leaseId: string, acquire: boolean): void {
+  if (!acquire) {
+    executionLeases.get(sessionId)?.delete(leaseId);
+    if (!executionLeases.get(sessionId)?.size) executionLeases.delete(sessionId);
+    return;
+  }
+  const row = db.prepare("SELECT id, cwd, worktree_id FROM sessions WHERE id=?").get(sessionId);
+  if (!row?.worktree_id) return;
+  const wt = worktreeForSession(String(row.cwd), String(row.worktree_id));
+  if (!wt || wt.creating || sessionWorktree(wt).status !== "active") throw new Error("worktree-unavailable: 请先恢复工作目录再继续");
+  const leases = executionLeases.get(sessionId) ?? new Set<string>();
+  leases.add(leaseId);
+  executionLeases.set(sessionId, leases);
+}
+
+export function clearWorktreeExecutionLeases(): void { executionLeases.clear(); }
+
+export async function failWorktreeSession(sessionId: string): Promise<void> {
+  await mutate((reg) => ({ ...reg, worktrees: reg.worktrees.map((wt) => Object.values(wt.requests ?? {}).includes(sessionId)
+    ? { ...wt, creating: false, creationFailed: true } : wt) }));
+}
+
+let prepareChain: Promise<unknown> = Promise.resolve();
+
+export function prepareWorktreeSession(db: Db, request: WorktreeSessionRequest, projectId?: string): Promise<PreparedWorktreeSession> {
+  const run = prepareChain.then(async () => {
+    if (!request || typeof request.requestId !== "string" || !/^[a-zA-Z0-9._-]{1,160}$/.test(request.requestId)) throw new Error("worktree requestId required");
+    let record = loadRegistry().worktrees.find((wt) => wt.requests && Object.hasOwn(wt.requests, request.requestId));
+    if (!record && request.worktreeId) record = loadRegistry().worktrees.find((wt) => wt.id === request.worktreeId);
+    if (request.worktreeId && (!record || record.id !== request.worktreeId)) throw new Error("worktree not found");
+    let sessionId = record?.requests?.[request.requestId];
+    const warnings: string[] = [];
+    if (!record) {
+      const repoRoot = tryRealpath(resolve(request.repoRoot ?? ""));
+      const trustedRoots = [...trustedWorktreeRoots(), ...projectList(db, true).flatMap((project) => project.folders.map((folder) => tryRealpath(folder.path) ?? folder.path))];
+      if (!repoRoot || !isTrustedRepoPath(repoRoot, trustedRoots) || isManagedWorktreePath(repoRoot)) {
+        throw new Error("worktree-create-failed: 请选择受信项目的 Git 仓库");
+      }
+      if (projectId) worktreeProjectId(db, { repoRoot } as WorktreeRecord, projectId);
+      sessionId = randomUUID();
+      const result = await createWorktree({
+        repoRoot, base: request.base ?? "HEAD", includeUncommitted: request.includeUncommitted,
+        name: request.name, requestId: request.requestId, sessionId,
+      });
+      record = result.record;
+      warnings.push(...result.warnings);
+    }
+    if (record.status !== "active" || !existsSync(join(record.path, ".git"))) {
+      throw new Error("worktree-unavailable: 请先恢复此 Worktree 再继续");
+    }
+    if ((request.repoRoot && (tryRealpath(request.repoRoot) ?? resolve(request.repoRoot)) !== record.repoRoot)
+      || (request.base && request.base !== record.base)
+      || (request.includeUncommitted !== undefined && request.includeUncommitted !== record.includeUncommitted)) {
+      throw new Error("worktree-request-mismatch: 重试请求不能更换仓库、基线或复制选项");
+    }
+    const owner = worktreeProjectId(db, record, projectId);
+    sessionId ??= randomUUID();
+    const reservedId = sessionId;
+    const existing = db.prepare("SELECT id, cwd, project_id, worktree_id FROM sessions WHERE id=?").get(sessionId) as
+      { id: string; cwd: string; project_id: string | null; worktree_id: string | null } | undefined;
+    if (existing && (existing.cwd !== record.path || (owner && existing.project_id !== owner))) {
+      throw new Error("worktree-session-mismatch: 重试请求的会话归属已变化");
+    }
+    await mutate((reg) => ({ ...reg, worktrees: reg.worktrees.map((wt) => wt.id === record!.id
+      ? { ...wt, creating: true, creationFailed: false, requests: { ...wt.requests, [request.requestId]: reservedId } } : wt) }));
+    if (existing) await bindSession(record.id, sessionId, false);
+    return { sessionId, existing: Boolean(existing), projectId: owner, worktree: sessionWorktree(record), warnings };
+  });
+  prepareChain = run.catch(() => undefined);
+  return run;
 }
 
 /* --------------------------------- 信任面 --------------------------------- */
@@ -387,6 +532,8 @@ export type CreateWorktreeInput = {
   base: string;
   includeUncommitted?: boolean;
   name?: string;
+  requestId?: string;
+  sessionId?: string;
 };
 
 export type CreateWorktreeResult = {
@@ -559,6 +706,8 @@ async function createWorktreeInner(
     includeUncommitted: input.includeUncommitted === true,
     createdAt: Date.now(),
     sessionIds: [],
+    ...(input.requestId ? { creating: true } : {}),
+    ...(input.requestId && input.sessionId ? { requests: { [input.requestId]: input.sessionId } } : {}),
     status: "active",
   };
 
@@ -579,7 +728,7 @@ async function createWorktreeInner(
   }
 
   await mutate((reg) => ({ ...reg, worktrees: [...reg.worktrees, record] }));
-  void sweepActiveBeyondLimit();
+  void sweepActiveBeyondLimit(record.id);
   return { record, warnings };
 }
 
@@ -593,6 +742,8 @@ export type WorktreeListItem = WorktreeRecord & {
   exists: boolean;
   /** 是否受保护：绑定的会话中至少一个仍存在且未归档（归档/已删除会话不保护） */
   protected: boolean;
+  retentionReason?: "creating" | "initialization_failed" | "session" | "busy" | "unsaved";
+  canRemove?: boolean;
 };
 
 /** 测试缝：注入"仍存活（未归档未删除）的会话 id"；null = 走真实 DB */
@@ -609,9 +760,9 @@ export function __setLiveSessionsForTest(ids: string[] | null): void {
 function liveSessionIdsFor(ids: readonly string[]): Set<string> {
   if (liveSessionsOverride) return liveSessionsOverride;
   if (ids.length === 0) return new Set();
-  const db = store()?.getDb?.();
-  if (!db) return new Set(ids);
   try {
+    const db = store()?.getDb?.();
+    if (!db) return new Set(ids);
     const placeholders = ids.map((_, i) => `?${i + 1}`).join(",");
     const rows = db
       .prepare(`SELECT id FROM sessions WHERE archived = 0 AND id IN (${placeholders})`)
@@ -632,7 +783,7 @@ export function listWorktrees(): WorktreeListItem[] {
   return base.map((wt) => ({
     ...wt,
     exists: wt.status === "active" ? existsSync(join(wt.path, ".git")) : existsSync(wt.trashPath ?? ""),
-    protected: wt.status === "active" && wt.sessionIds.some((id) => live.has(id)),
+    protected: wt.status === "active" && (wt.creating === true || wt.sessionIds.some((id) => live.has(id))),
   }));
 }
 
@@ -649,27 +800,70 @@ export async function createBranch(id: string, name?: string): Promise<WorktreeR
   return wt;
 }
 
-export async function bindSession(id: string, sessionId: string): Promise<WorktreeRecord> {
+export async function bindSession(id: string, sessionId: string, completeCreation = true): Promise<WorktreeRecord> {
   const registry = loadRegistry();
   const wt = registry.worktrees.find((w) => w.id === id && w.status === "active");
   if (!wt) throw new Error(`worktree-bind-failed: not found: ${id}`);
-  if (!wt.sessionIds.includes(sessionId)) {
-    wt.sessionIds = [...wt.sessionIds, sessionId].slice(-MAX_SESSIONS_PER_WORKTREE);
-    await mutate((reg) => ({ ...reg, worktrees: reg.worktrees.map((w) => (w.id === id ? wt : w)) }));
+  if (!sessionId) throw new Error("worktree-bind-failed: sessionId required");
+  await mutate((reg) => ({ ...reg, worktrees: reg.worktrees.map((w) => w.id === id
+    ? { ...w, creating: completeCreation ? false : w.creating, creationFailed: completeCreation ? false : w.creationFailed, sessionIds: [...new Set([...w.sessionIds, sessionId])] } : w) }));
+  return loadRegistry().worktrees.find((w) => w.id === id)!;
+}
+
+async function worktreeBusy(record: WorktreeRecord): Promise<boolean> {
+  const ids = new Set(record.sessionIds);
+  if ([...ids].some((id) => executionLeases.has(id))) return true;
+  try {
+    const { piActiveTurnSessionIds } = await import("./pi-agent");
+    if (piActiveTurnSessionIds().some((id) => ids.has(id))) return true;
+    const { listRunningBgTasks } = await import("./tool-exec");
+    if (listRunningBgTasks().some((task) => ids.has(task.owner))) return true;
+    const { listPtySessions } = await import("./pty");
+    if (listPtySessions().some((terminal) => terminal.cwd && within(tryRealpath(terminal.cwd) ?? resolve(terminal.cwd), record.path))) return true;
+  } catch { /* 无 Electron 的测试环境不持有运行中任务。 */ }
+  for (const id of ids) {
+    if (!/^[a-zA-Z0-9._-]+$/.test(id)) continue;
+    const path = join(sessionsDir(), `${id}.jsonl`);
+    if (!existsSync(path)) continue;
+    try {
+      const pending = new Set<string>();
+      for (const line of readFileSync(path, "utf8").split("\n")) {
+        if (!line.trim()) continue;
+        const row = JSON.parse(line);
+        if (row.type === "pending_interaction" && row.interaction?.interactionId) pending.add(row.interaction.interactionId);
+        if (row.type === "interaction_resolved") pending.delete(row.interactionId);
+      }
+      if (pending.size > 0) return true;
+    } catch { return true; }
   }
-  return wt;
+  return false;
+}
+
+/** 自动删除只处理无改动且 HEAD 已有分支引用的目录；失败时保守保留。 */
+async function hasUnsavedWork(record: WorktreeRecord, path = record.path): Promise<boolean> {
+  if (!existsSync(path)) return false;
+  const status = await gitRun(gitIn(path, ["status", "--porcelain", "--untracked-files=all"]));
+  if (!status.ok || status.stdout.length > 0) return true;
+  const head = await gitRun(gitIn(path, ["rev-parse", "HEAD"]));
+  if (!head.ok) return true;
+  if (head.stdout.toString("utf8").trim() === record.baseCommit) return false;
+  const branches = await gitRun(gitIn(path, ["for-each-ref", "--contains=HEAD", "--format=%(refname)", "refs/heads", "refs/remotes"]));
+  return !branches.ok || branches.stdout.toString("utf8").trim().length === 0;
 }
 
 export async function removeWorktree(id: string): Promise<WorktreeRecord> {
   const registry = loadRegistry();
   const wt = registry.worktrees.find((w) => w.id === id && w.status === "active");
   if (!wt) throw new Error(`worktree-remove-failed: not found: ${id}`);
+  if (wt.creating || await worktreeBusy(wt)) throw new Error("worktree-busy: 请先结束此 Worktree 的任务、后台命令和审批");
   // 目录已被外部删除（用户手动 rm）：不再 rename，仅登记为 trashed，
   // 让设置页的「删除」对死记录也能闭环。
   const trashRoot = join(worktreesRoot(), TRASH_DIR);
   if (existsSync(wt.path)) {
     mkdirSync(trashRoot, { recursive: true });
     const trashPath = join(trashRoot, `${id}-${Date.now()}`);
+    const current = loadRegistry().worktrees.find((entry) => entry.id === id);
+    if (current?.creating || current?.sessionIds.some((sessionId) => executionLeases.has(sessionId))) throw new Error("worktree-busy: 任务正在使用此目录");
     renameSync(wt.path, trashPath);
     wt.trashPath = trashPath;
   }
@@ -701,6 +895,7 @@ export async function purgeWorktree(id: string): Promise<void> {
   const registry = loadRegistry();
   const wt = registry.worktrees.find((w) => w.id === id && w.status === "trashed");
   if (!wt) throw new Error(`worktree-purge-failed: not found: ${id}`);
+  if (await worktreeBusy(wt)) throw new Error("worktree-busy: 请先结束相关任务、终端和审批");
   if (wt.trashPath) rmSyncForce(wt.trashPath);
   // 彻底删除才清主仓库的 worktree 元数据（remove 阶段保留以支持恢复）
   try {
@@ -723,6 +918,7 @@ export async function sweepTrash(retentionMs: number = TRASH_RETENTION_MS): Prom
   );
   let removed = 0;
   for (const wt of expired) {
+    if (await worktreeBusy(wt) || await hasUnsavedWork(wt, wt.trashPath)) continue;
     if (wt.trashPath) {
       try {
         rmSyncForce(wt.trashPath);
@@ -773,9 +969,23 @@ async function sweepOrphanWorktrees(): Promise<number> {
 
 /** 启动清扫（index ready 调用）：清 trash + 剔除死记录 + 孤儿目录 + 数量上限清理 */
 export async function worktreesStartupSweep(): Promise<void> {
+  // 先对账会话再清理：旧版只记 cwd、或绑定落盘中断的任务同样需要保护。
+  try {
+    const db = store()?.getDb?.();
+    if (db) {
+      const rows = db.prepare("SELECT id,cwd,project_id,worktree_id FROM sessions").all();
+      for (const row of rows) {
+        const fields = worktreeSessionFields(db, row);
+        if (fields.worktree?.status === "active") await bindSession(fields.worktree.id, String(row.id));
+      }
+      // 启动时仍标记 creating = 上次在绑定完成前退出：保留目录并提示可重试，
+      // 不当作可自动清理的旧任务。
+      await mutate((reg) => ({ ...reg, worktrees: reg.worktrees.map((wt) => wt.creating ? { ...wt, creating: false, creationFailed: true } : wt) }));
+    }
+  } catch (err) { warn(`worktree startup reconcile skipped: ${String(err)}`); }
   await sweepTrash();
   const registry = loadRegistry();
-  const dead = registry.worktrees.filter((w) => w.status === "active" && !existsSync(w.path));
+  const dead = registry.worktrees.filter((w) => w.status === "active" && !existsSync(w.path) && !w.creating && w.sessionIds.length === 0);
   for (const wt of dead) {
     warn(`worktree missing on disk, dropping record: ${wt.id} (${wt.path})`);
     await mutate((reg) => ({ ...reg, worktrees: reg.worktrees.filter((w) => w.id !== wt.id) }));
@@ -790,7 +1000,7 @@ export async function worktreesStartupSweep(): Promise<void> {
  * 保护口径对齐主流：只有仍存在且未归档的会话保护 worktree；会话归档/删除后
  * 不再阻止清理（进 trash 仍有 7 天恢复窗口）。
  */
-export async function sweepActiveBeyondLimit(): Promise<number> {
+export async function sweepActiveBeyondLimit(excludeId?: string): Promise<number> {
   const settings = getWorktreeSettings();
   if (!settings.autoCleanup) return 0;
   const registry = loadRegistry();
@@ -800,9 +1010,11 @@ export async function sweepActiveBeyondLimit(): Promise<number> {
   const over = activeAll.length - settings.autoCleanupLimit;
   if (over <= 0) return 0;
   const live = liveSessionIdsFor(activeAll.flatMap((w) => w.sessionIds));
-  const cleanable = activeAll.filter((w) => !w.sessionIds.some((id) => live.has(id)));
+  const cleanable = activeAll.filter((w) => w.id !== excludeId && !w.creating && !w.creationFailed && !w.sessionIds.some((id) => live.has(id)));
   let removed = 0;
-  for (const wt of cleanable.slice(0, over)) {
+  for (const wt of cleanable) {
+    if (removed >= over) break;
+    if (await hasUnsavedWork(wt) || await worktreeBusy(wt)) continue;
     try {
       await removeWorktree(wt.id);
       removed += 1;
@@ -818,9 +1030,10 @@ export async function removeAllUnbound(): Promise<number> {
   const registry = loadRegistry();
   const actives = registry.worktrees.filter((w) => w.status === "active" && existsSync(w.path));
   const live = liveSessionIdsFor(actives.flatMap((w) => w.sessionIds));
-  const targets = actives.filter((w) => !w.sessionIds.some((id) => live.has(id)));
+  const targets = actives.filter((w) => !w.creating && !w.creationFailed && !w.sessionIds.some((id) => live.has(id)));
   let removed = 0;
   for (const wt of targets) {
+    if (await hasUnsavedWork(wt) || await worktreeBusy(wt)) continue;
     try {
       await removeWorktree(wt.id);
       removed += 1;
@@ -850,7 +1063,14 @@ export function setupWorktreeCommands(
 
   register("worktree_repos", async () => ({ repos: await listCandidateRepos() }));
 
-  register("worktree_list", async () => ({ worktrees: listWorktrees() }));
+  register("worktree_list", async () => ({ worktrees: await Promise.all(listWorktrees().map(async (wt) => {
+    const busy = await worktreeBusy(wt);
+    const unsaved = await hasUnsavedWork(wt, wt.status === "trashed" ? wt.trashPath : wt.path);
+    const retentionReason: WorktreeListItem["retentionReason"] = wt.creating ? "creating"
+      : busy ? "busy" : wt.creationFailed ? "initialization_failed"
+      : unsaved ? "unsaved" : wt.protected ? "session" : undefined;
+    return { ...wt, protected: Boolean(retentionReason), retentionReason, canRemove: !wt.creating && !busy };
+  })) }));
 
   register("worktree_create", async (a: any) => {
     const repoRoot = requireTrustedRepo(String(a.repoRoot ?? ""));
@@ -910,4 +1130,5 @@ export function resetWorktreesForTest(): void {
   registryCache = null;
   settingsOverride = null;
   liveSessionsOverride = null;
+  executionLeases.clear();
 }

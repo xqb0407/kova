@@ -22,6 +22,7 @@ import {
 import { readNetworkProxyConfig } from "./network-proxy-config";
 import { getDb } from "./store";
 import { dispatchHostQuery } from "./data";
+import { clearWorktreeExecutionLeases } from "./worktrees";
 import { cancelAllTools, cancelTool, cancelToolsByOwner, setBgTaskExitListener } from "./tool-exec";
 import { noteAutomationFrame, noteInboxChanged, resetTrayRunning } from "./tray-status";
 
@@ -331,6 +332,7 @@ export async function ensureSpawned(): Promise<void> {
       emitToWindows("pi-exit", String(code ?? -1));
       child = null;
       activeTurns.clear();
+      clearWorktreeExecutionLeases();
       // 旧进程的在跑轮不会再有结算帧：托盘「运行中」清零
       resetTrayRunning();
       notifySidecarLifecycle("close");
