@@ -48,13 +48,6 @@
 .aui-composer-input .cm-editor .cm-placeholder {
   color: var(--placeholder);
 }
-/* 键盘焦点环：CodeMirror 把 outline 关了，输入卡只靠光标和边框变色区分，
-   浅色背景下不够显眼。用 outline（不占位、不覆盖卡片阴影）补一圈 emphasis；
-   只跟随键盘焦点（:has(:focus-visible)），鼠标点进来不闪 */
-[data-slot="aui_composer-shell"]:has(:focus-visible) {
-  outline: 2px solid color-mix(in oklab, var(--ring) 35%, transparent);
-  outline-offset: 2px;
-}
 @theme inline {
   @keyframes collapsible-down {
     from {
