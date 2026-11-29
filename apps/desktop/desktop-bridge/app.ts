@@ -17,3 +17,16 @@ export async function getAppWindow(): Promise<{ width: number; height: number }>
 export async function getRuntimeVersion(): Promise<string> {
   return invokeBridge<string>("bridge_runtime_version");
 }
+
+/** 退出应用（Windows 自绘标题栏「文件 → 退出」）：走主进程 app.quit，
+ *  不是关窗——Windows 关窗只收进托盘 */
+export async function quitApp(): Promise<void> {
+  await invokeBridge("app_quit");
+}
+
+/** 标题栏「编辑」菜单：主进程 webContents 的原生编辑动作 */
+export type EditAction = "undo" | "redo" | "cut" | "copy" | "paste" | "selectAll";
+
+export async function editCommand(action: EditAction): Promise<void> {
+  await invokeBridge("app_edit", { action });
+}
