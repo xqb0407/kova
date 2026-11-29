@@ -73,6 +73,7 @@ import {
   piSessionProjectIdMap,
   piSessionProjectMap,
   piSessionRegistry,
+  piSessionWorktreeIdMap,
   useSessionPrefsVersion,
 } from "@/lib/pi/pi-thread-adapter";
 import { openMoveSessionDialog } from "@/components/agent-thread/move-session-dialog";
@@ -937,7 +938,8 @@ export const useThreadListGroups = (searchQuery = ""): ThreadListGroups => {
       const remoteGroup = cwd
         ? remoteByPath.get(cwd.replace(/\/+$/, ""))
         : undefined;
-      if (!boundProjectId && !query && !remoteGroup && !imOrigin) continue;
+      const worktreeId = remoteId ? piSessionWorktreeIdMap.get(remoteId) : undefined;
+      if (!boundProjectId && !query && !remoteGroup && !imOrigin && !worktreeId) continue;
       filteredIndices.push(index);
       // 全局置顶是独立于项目置顶的：会话只要本身被置顶就平铺进置顶区，
       // 即使它所属的项目也被置顶（项目卡里不再重复画它）
@@ -2303,6 +2305,8 @@ export const ThreadListItem: FC = () => {
   // 没在跑的会话才不可见
   const isRunning = useAuiState((s) => s.threadListItem.isRunning);
   const remoteId = useAuiState((s) => s.threadListItem.remoteId);
+  useSessionPrefsVersion();
+  const worktreeId = remoteId ? piSessionWorktreeIdMap.get(remoteId) : undefined;
   // 乐观选中（点击即刻高亮）：切会话的真实 mainThreadId 要等新线程 runtime
   // 启动完（含 sidecar 快照来回）才推进，此前先让点中的这一行自亮
   const itemId = useAuiState((s) => s.threadListItem.id);
@@ -2558,6 +2562,7 @@ export const ThreadListItem: FC = () => {
           >
             {liveTitle ?? <ThreadListItemPrimitive.Title fallback={t("common.newChat")} />}
           </HoverScrollText>
+          {worktreeId && <span className="text-muted-foreground ms-1.5 shrink-0 text-2xs" title={t("chat.worktree.ready")}>WT</span>}
           {showRunning && <span className="sr-only">Running</span>}
         </ThreadListItemPrimitive.Trigger>
       )}
