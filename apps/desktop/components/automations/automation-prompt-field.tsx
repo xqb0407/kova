@@ -80,7 +80,7 @@ export const AutomationPromptField: FC<{
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <TextBridge initial={value} onChange={onChange} />
-      <ComposerPrimitive.Unstable_TriggerPopoverRoot>
+      <ComposerPrimitive.TriggerPopoverRoot>
         <ComposerPrimitive.Root
           // 与会话 composer 同一张皮：玻璃卡壳（--composer-bg/85 + 毛玻璃 + 圆角
           // token）。--composer-radius/padding 挂在会话根的内联变量，这里不在
@@ -120,7 +120,7 @@ export const AutomationPromptField: FC<{
             className="mb-0"
           />
         </ComposerPrimitive.Root>
-      </ComposerPrimitive.Unstable_TriggerPopoverRoot>
+      </ComposerPrimitive.TriggerPopoverRoot>
     </AssistantRuntimeProvider>
   );
 };
