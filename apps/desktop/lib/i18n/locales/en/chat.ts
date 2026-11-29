@@ -4,6 +4,16 @@
 import { zhChat } from "../zh/chat";
 
 export const enChat: typeof zhChat = {
+  worktree: {
+    location: "Execution location", local: "Local", isolated: "Worktree", base: "Starting branch",
+    description: "Send to create an isolated checkout within this project.",
+    include: "Include current uncommitted changes", creating: "Creating worktree…",
+    failed: "Creation failed. Send again to retry.", ready: "Running in an isolated checkout",
+    unavailable: "The working directory is unavailable. Restore it to continue.",
+    unavailableShort: "Unavailable", restore: "Restore working directory",
+    review: "Review changes", manage: "Manage worktrees", loading: "Loading branches…",
+    branchFailed: "Couldn't load branches. Try again.", retry: "Retry", mainMissing: "Select a local Git project",
+  },
   sidebar: {
     newChat: "New chat",
     automation: "Automation",

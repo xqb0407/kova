@@ -92,6 +92,8 @@ import {
   XIcon,
 } from "lucide-react";
 import { WorkspaceCreateDialog } from "@/components/agent-thread/workspace-create-dialog";
+import { WorktreeControl } from "./worktree-control";
+import { useWorktreeDraft } from "@/lib/workspace/worktree-draft";
 import {
   ProjectFolderClosedIcon,
   ProjectFolderOpenIcon,
@@ -499,6 +501,7 @@ export const Composer: FC<{ empty?: boolean }> = ({ empty = false }) => {
             )}
           >
             <WorkspacePill />
+            <WorktreeControl />
             <WorkspaceBranchPill />
             {/* 开聊后底栏整条让位（WorkspaceSessionPill 只作备用实现保留） */}
             {/* <WorkspaceSessionPill /> */}
@@ -921,6 +924,8 @@ const WorkspaceBranchPill: FC = () => {
   // 分支属于项目主目录：会话 cwd 在附加目录时，分支胶囊仍读主目录，
   // 避免“工作区显示项目名、分支却按附加目录消失”的不一致。
   const workspace = useProjectWorkspaceDir();
+  const threadId = useAuiState((s) => s.threads.mainThreadId);
+  const worktreeDraft = useWorktreeDraft(threadId);
   const { status } = useGitStatus(workspace);
   const appMode = useCurrentAppMode();
   const aui = useAui();
@@ -950,7 +955,7 @@ const WorkspaceBranchPill: FC = () => {
     };
   }, [open, workspace]);
 
-  if (!isDesktop() || appMode !== "code" || hasMessages || !workspace || !status) return null;
+  if (!isDesktop() || appMode !== "code" || hasMessages || !workspace || !status || worktreeDraft) return null;
 
   const close = () => {
     setOpen(false);

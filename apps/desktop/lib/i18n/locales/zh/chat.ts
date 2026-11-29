@@ -4,6 +4,16 @@
  * 用户消息标记、免责声明等。随迁移批次继续追加。
  */
 export const zhChat = {
+  worktree: {
+    location: "执行位置", local: "本地", isolated: "Worktree", base: "起始分支",
+    description: "发送后创建独立代码目录，任务仍归属当前项目。",
+    include: "携带当前未提交改动", creating: "正在创建 Worktree…",
+    failed: "创建失败，重新发送可重试", ready: "在独立工作目录执行",
+    unavailable: "工作目录不可用，请先恢复再继续。",
+    unavailableShort: "不可用", restore: "恢复工作目录",
+    review: "查看改动", manage: "管理 Worktree", loading: "读取分支…",
+    branchFailed: "无法读取分支，请重试", retry: "重试", mainMissing: "请选择本地 Git 项目",
+  },
   sidebar: {
     newChat: "新对话",
     automation: "自动化",

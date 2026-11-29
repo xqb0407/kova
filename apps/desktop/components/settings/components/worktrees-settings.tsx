@@ -14,6 +14,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type FC,
   type ReactNode,
@@ -92,6 +93,8 @@ type WorktreeRecord = {
   exists: boolean;
   /** 有仍存活（未归档）的会话绑定：不会被自动清理/一键移除 */
   protected?: boolean;
+  retentionReason?: "creating" | "initialization_failed" | "session" | "busy" | "unsaved";
+  canRemove?: boolean;
 };
 
 type WorktreeRepo = {
@@ -210,16 +213,16 @@ const WorktreeRow: FC<{
             {t("settings.worktrees.missing")}
           </span>
         ) : null}
-        {wt.protected && !trashed ? (
+        {wt.protected ? (
           <Tooltip>
             <TooltipTrigger
               render={
                 <span className="text-primary bg-primary/10 shrink-0 rounded-full px-2 py-0.5 text-2xs">
-                  {t("settings.worktrees.protected")}
+                  {t(wt.retentionReason && wt.retentionReason !== "session" ? "settings.worktrees.retained" : "settings.worktrees.protected")}
                 </span>
               }
             />
-            <TooltipContent>{t("settings.worktrees.protectedHint")}</TooltipContent>
+            <TooltipContent>{wt.retentionReason ? t(`settings.worktrees.retention.${wt.retentionReason}`) : t("settings.worktrees.protectedHint")}</TooltipContent>
           </Tooltip>
         ) : null}
         <span className="text-muted-foreground shrink-0 text-xs tabular-nums">
@@ -286,7 +289,7 @@ const WorktreeRow: FC<{
             <IconAction
               label={t("settings.worktrees.delete")}
               icon={<Trash2Icon className="size-4" />}
-              disabled={disabled}
+              disabled={disabled || wt.canRemove === false}
               destructive
               onClick={() => onRemove?.()}
             />
@@ -303,6 +306,7 @@ export const WorktreesSettings: FC<{
 }> = ({ onOpenSession }) => {
   const t = useT();
   const [rows, setRows] = useState<WorktreeRecord[]>([]);
+  const sessionRequests = useRef(new Map<string, string>());
   const [repos, setRepos] = useState<WorktreeRepo[]>([]);
   const [settings, setSettings] = useState<WorktreeSettings>({
     fetchBeforeCreate: false,
@@ -388,6 +392,7 @@ export const WorktreesSettings: FC<{
     setActionId(opts.id ?? "action");
     try {
       const description = await fn();
+      window.dispatchEvent(new Event("kova:worktrees-changed"));
       if (opts.toastTitle) {
         toast.success({
           title: opts.toastTitle,
@@ -470,11 +475,16 @@ export const WorktreesSettings: FC<{
           type: "new_session",
           threadId: `wt-${wt.id}-${Date.now()}`,
           cwd: wt.path,
+          worktree: { requestId: sessionRequests.current.get(wt.id) ?? (() => {
+            const id = crypto.randomUUID();
+            sessionRequests.current.set(wt.id, id);
+            return id;
+          })(), worktreeId: wt.id },
         });
         if (res.type === "error") throw new Error(res.errorText);
         const sessionId = (res as unknown as { sessionId?: string }).sessionId;
         if (!sessionId) throw new Error("new_session 未返回 sessionId");
-        await invoke("worktree_bind_session", { id: wt.id, sessionId });
+        sessionRequests.current.delete(wt.id);
         requestOpenSession(sessionId);
         onOpenSession?.();
       },
