@@ -40,6 +40,16 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Segmented } from "@/components/custom-ui/segmented";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { invoke } from "@/desktop-bridge/core";
 import {
   fetchTriggers,
@@ -167,8 +177,8 @@ const TriggerManager: FC<{
   /** 排期触发器编辑态（trigger id；新建时 null）＋共享排期表单 */
   const [editingSchedule, setEditingSchedule] = useState<string | "new" | null>(null);
   const schedForm = useScheduleForm(null);
-  /** 删除两段式确认（3 秒不点自动回退），避免误删丢掉 webhook 密钥 */
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  /** 删除确认：交给 AlertDialog，避免误删丢掉 webhook 密钥 */
+  const [deleteTarget, setDeleteTarget] = useState<EventTrigger | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -397,6 +407,11 @@ const TriggerManager: FC<{
                       <Trash2Icon className="size-3.5" />
                     </Button>
                   </div>
+                  {d.type === "webhook" ? (
+                    <p className="text-muted-foreground text-2xs">
+                      {t("automation.trigger.webhookHint")}
+                    </p>
+                  ) : null}
                   {d.type === "schedule" && editingSchedule === d.key ? (
                     <div className="flex flex-col gap-2 pt-1">
                       <ScheduleFields
@@ -524,38 +539,11 @@ const TriggerManager: FC<{
                       <Button
                         size="icon"
                         variant="ghost"
-                        className={cn(
-                          "size-7",
-                          confirmDeleteId === trigger.id
-                            ? "text-destructive ring-destructive/40 ring-1"
-                            : "text-muted-foreground hover:text-destructive",
-                        )}
+                        className="text-muted-foreground hover:text-destructive size-7"
                         disabled={busy}
-                        aria-label={
-                          confirmDeleteId === trigger.id
-                            ? t("automation.trigger.deleteConfirm")
-                            : t("automation.trigger.delete")
-                        }
-                        title={
-                          confirmDeleteId === trigger.id
-                            ? t("automation.trigger.deleteConfirm")
-                            : t("automation.trigger.delete")
-                        }
-                        onClick={() => {
-                          if (confirmDeleteId === trigger.id) {
-                            setConfirmDeleteId(null);
-                            void run(async () => {
-                              const next = await deleteTrigger(trigger.id);
-                              void refreshAutomations();
-                              return next;
-                            });
-                            return;
-                          }
-                          setConfirmDeleteId(trigger.id);
-                          setTimeout(() => {
-                            setConfirmDeleteId((cur) => (cur === trigger.id ? null : cur));
-                          }, 3000);
-                        }}
+                        aria-label={t("automation.trigger.delete")}
+                        title={t("automation.trigger.delete")}
+                        onClick={() => setDeleteTarget(trigger)}
                       >
                         <Trash2Icon className="size-3.5" />
                       </Button>
@@ -649,34 +637,11 @@ const TriggerManager: FC<{
                     <Button
                       size="icon"
                       variant="ghost"
-                      className={cn(
-                        "size-7",
-                        confirmDeleteId === trigger.id
-                          ? "text-destructive ring-destructive/40 ring-1"
-                          : "text-muted-foreground hover:text-destructive",
-                      )}
+                      className="text-muted-foreground hover:text-destructive size-7"
                       disabled={busy}
-                      aria-label={
-                        confirmDeleteId === trigger.id
-                          ? t("automation.trigger.deleteConfirm")
-                          : t("automation.trigger.delete")
-                      }
-                      onClick={() => {
-                        if (confirmDeleteId === trigger.id) {
-                          setConfirmDeleteId(null);
-                          void run(() => deleteTrigger(trigger.id));
-                          return;
-                        }
-                        setConfirmDeleteId(trigger.id);
-                        setTimeout(() => {
-                          setConfirmDeleteId((cur) => (cur === trigger.id ? null : cur));
-                        }, 3000);
-                      }}
-                      title={
-                        confirmDeleteId === trigger.id
-                          ? t("automation.trigger.deleteConfirm")
-                          : t("automation.trigger.delete")
-                      }
+                      aria-label={t("automation.trigger.delete")}
+                      title={t("automation.trigger.delete")}
+                      onClick={() => setDeleteTarget(trigger)}
                     >
                       <Trash2Icon className="size-3.5" />
                     </Button>
@@ -793,7 +758,11 @@ const TriggerManager: FC<{
                 }
               />
             </div>
-          ) : newType === "webhook" ? null : null}
+          ) : newType === "webhook" ? (
+            <p className="text-muted-foreground text-2xs">
+              {t("automation.trigger.webhookHint")}
+            </p>
+          ) : null}
           <div className="flex justify-end gap-2">
             <Button variant="ghost" onClick={() => setCreating(false)}>
               {t("automation.trigger.cancel")}
@@ -812,6 +781,43 @@ const TriggerManager: FC<{
           {t("automation.trigger.add")}
         </Button>
       )}
+
+      <AlertDialog
+        open={deleteTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setDeleteTarget(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t("automation.trigger.delete")}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {t("automation.trigger.deleteDesc")}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("common.action.cancel")}</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              onClick={() => {
+                const target = deleteTarget;
+                if (!target) return;
+                setDeleteTarget(null);
+                void run(async () => {
+                  const next = await deleteTrigger(target.id);
+                  // 删掉排期会改动任务的 schedule 镜像，需要刷新清单
+                  if (target.type === "schedule") void refreshAutomations();
+                  return next;
+                });
+              }}
+            >
+              {t("common.action.delete")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 };
