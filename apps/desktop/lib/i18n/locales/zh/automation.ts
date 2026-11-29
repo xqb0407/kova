@@ -333,7 +333,7 @@ export const zhAutomation = {
     enabled: "已启用",
     disabled: "已停用",
     delete: "删除触发器",
-    deleteConfirm: "再次点击确认删除",
+    deleteDesc: "删除后该触发方式立即失效；Webhook 的地址与密钥也会一并作废。",
     copyUrl: "复制 URL",
     copySecret: "复制密钥",
     copied: "已复制",

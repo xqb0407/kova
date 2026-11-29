@@ -347,7 +347,7 @@ const PickerPane: FC<{
   const t = useT();
   return (
     // monocode 的 AutomationPicker 同构：标题随内容滚（不独立页头）、
-    // 2 列网格、min-h-36 高卡、空白卡虚线
+    // 响应式 1/2/3 列网格、min-h-36 高卡、空白卡虚线
     <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-none">
       <div className="mx-auto @container w-full max-w-5xl px-8 pt-5 pb-10">
         <h1 className="text-foreground text-xl font-semibold leading-tight">
@@ -356,7 +356,7 @@ const PickerPane: FC<{
         <p className="text-muted-foreground mt-1.5 text-sm">
           {t("automation.editor.descDefault")}
         </p>
-        <div className="mt-4 grid grid-cols-1 gap-3 @[640px]:grid-cols-2">
+        <div className="mt-4 grid grid-cols-1 gap-3 @[560px]:grid-cols-2 @[880px]:grid-cols-3">
           <CreateCard
             dashed
             icon={<PlusIcon className="size-4" strokeWidth={1.75} />}
