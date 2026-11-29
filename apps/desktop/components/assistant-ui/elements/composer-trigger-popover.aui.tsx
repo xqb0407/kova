@@ -3,10 +3,10 @@
 import { memo, useRef, type ComponentPropsWithoutRef, type FC } from "react";
 import {
   ComposerPrimitive,
-  unstable_defaultDirectiveFormatter,
+  defaultDirectiveFormatter,
   unstable_useTriggerPopoverScopeContext,
-  type Unstable_DirectiveFormatter,
-  type Unstable_TriggerItem,
+  type DirectiveFormatter,
+  type TriggerItem,
 } from "@assistant-ui/react";
 import { ChevronLeftIcon, ChevronRightIcon, SparklesIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -15,22 +15,22 @@ type IconComponent = FC<{ className?: string }>;
 
 type DirectiveBehaviorProps = {
   /** Formatter used to serialize the selected item into composer text. */
-  formatter?: Unstable_DirectiveFormatter | undefined;
+  formatter?: DirectiveFormatter | undefined;
   /** Called after the directive text has been inserted into the composer. */
-  onInserted?: ((item: Unstable_TriggerItem) => void) | undefined;
+  onInserted?: ((item: TriggerItem) => void) | undefined;
 };
 
 type ActionBehaviorProps = {
   /** Formatter used to serialize the audit-trail chip (when `removeOnExecute` is false). */
-  formatter?: Unstable_DirectiveFormatter | undefined;
+  formatter?: DirectiveFormatter | undefined;
   /** Invoked with the selected item at the moment of selection. */
-  onExecute: (item: Unstable_TriggerItem) => void;
+  onExecute: (item: TriggerItem) => void;
   /** If `true`, strip the trigger text from the composer after executing. @default false */
   removeOnExecute?: boolean | undefined;
 };
 
 type ComposerTriggerPopoverBaseProps = Omit<
-  ComponentPropsWithoutRef<typeof ComposerPrimitive.Unstable_TriggerPopover>,
+  ComponentPropsWithoutRef<typeof ComposerPrimitive.TriggerPopover>,
   "children"
 > & {
   /**
@@ -84,7 +84,7 @@ const Categories: FC<CategoriesProps> = ({
   fallbackIcon,
   emptyLabel,
 }) => (
-  <ComposerPrimitive.Unstable_TriggerPopoverCategories>
+  <ComposerPrimitive.TriggerPopoverCategories>
     {(categories) => (
       <div
         data-slot="composer-trigger-popover-categories"
@@ -93,7 +93,7 @@ const Categories: FC<CategoriesProps> = ({
         {categories.map((cat) => {
           const Icon = resolveIcon(cat.id, iconMap, fallbackIcon);
           return (
-            <ComposerPrimitive.Unstable_TriggerPopoverCategoryItem
+            <ComposerPrimitive.TriggerPopoverCategoryItem
               key={cat.id}
               categoryId={cat.id}
               className="hover:bg-accent focus:bg-accent data-[highlighted]:bg-accent flex cursor-pointer items-center justify-between gap-2 px-3 py-2 text-sm transition-colors outline-none"
@@ -103,7 +103,7 @@ const Categories: FC<CategoriesProps> = ({
                 {cat.label}
               </span>
               <ChevronRightIcon className="text-muted-foreground size-4" />
-            </ComposerPrimitive.Unstable_TriggerPopoverCategoryItem>
+            </ComposerPrimitive.TriggerPopoverCategoryItem>
           );
         })}
         {categories.length === 0 && (
@@ -113,7 +113,7 @@ const Categories: FC<CategoriesProps> = ({
         )}
       </div>
     )}
-  </ComposerPrimitive.Unstable_TriggerPopoverCategories>
+  </ComposerPrimitive.TriggerPopoverCategories>
 );
 
 type ItemsProps = {
@@ -133,16 +133,16 @@ const Items: FC<ItemsProps> = ({
 }) => {
   const { isLoading } = unstable_useTriggerPopoverScopeContext();
   return (
-    <ComposerPrimitive.Unstable_TriggerPopoverItems>
+    <ComposerPrimitive.TriggerPopoverItems>
       {(items) => (
         <div
           data-slot="composer-trigger-popover-items"
           className="flex flex-col"
         >
-          <ComposerPrimitive.Unstable_TriggerPopoverBack className="text-muted-foreground hover:bg-accent flex cursor-pointer items-center gap-1.5 border-b px-3 py-2 text-xs tracking-[0.05em] uppercase transition-colors">
+          <ComposerPrimitive.TriggerPopoverBack className="text-muted-foreground hover:bg-accent flex cursor-pointer items-center gap-1.5 border-b px-3 py-2 text-xs tracking-[0.05em] uppercase transition-colors">
             <ChevronLeftIcon className="size-3.5" />
             {backLabel}
-          </ComposerPrimitive.Unstable_TriggerPopoverBack>
+          </ComposerPrimitive.TriggerPopoverBack>
 
           <div className="py-1">
             {items.map((item, index) => {
@@ -152,7 +152,7 @@ const Items: FC<ItemsProps> = ({
                   : undefined;
               const Icon = resolveIcon(iconKey, iconMap, fallbackIcon);
               return (
-                <ComposerPrimitive.Unstable_TriggerPopoverItem
+                <ComposerPrimitive.TriggerPopoverItem
                   key={item.id}
                   item={item}
                   index={index}
@@ -172,7 +172,7 @@ const Items: FC<ItemsProps> = ({
                       {item.description}
                     </span>
                   )}
-                </ComposerPrimitive.Unstable_TriggerPopoverItem>
+                </ComposerPrimitive.TriggerPopoverItem>
               );
             })}
             {items.length === 0 && (
@@ -183,7 +183,7 @@ const Items: FC<ItemsProps> = ({
           </div>
         </div>
       )}
-    </ComposerPrimitive.Unstable_TriggerPopoverItems>
+    </ComposerPrimitive.TriggerPopoverItems>
   );
 };
 
@@ -216,7 +216,7 @@ const ComposerTriggerPopoverImpl: FC<ComposerTriggerPopoverProps> = ({
   }
 
   return (
-    <ComposerPrimitive.Unstable_TriggerPopover
+    <ComposerPrimitive.TriggerPopover
       data-slot="composer-trigger-popover"
       className={cn(
         "aui-composer-trigger-popover bg-popover text-popover-foreground absolute start-0 bottom-full shadow-2xl z-50 mb-2 w-64 overflow-hidden rounded-xl border",
@@ -225,13 +225,13 @@ const ComposerTriggerPopoverImpl: FC<ComposerTriggerPopoverProps> = ({
       {...props}
     >
       {directive ? (
-        <ComposerPrimitive.Unstable_TriggerPopover.Directive
-          formatter={directive.formatter ?? unstable_defaultDirectiveFormatter}
+        <ComposerPrimitive.TriggerPopover.Directive
+          formatter={directive.formatter ?? defaultDirectiveFormatter}
           onInserted={directive.onInserted}
         />
       ) : action ? (
-        <ComposerPrimitive.Unstable_TriggerPopover.Action
-          formatter={action.formatter ?? unstable_defaultDirectiveFormatter}
+        <ComposerPrimitive.TriggerPopover.Action
+          formatter={action.formatter ?? defaultDirectiveFormatter}
           onExecute={action.onExecute}
           removeOnExecute={action.removeOnExecute}
         />
@@ -248,7 +248,7 @@ const ComposerTriggerPopoverImpl: FC<ComposerTriggerPopoverProps> = ({
         emptyLabel={emptyItemsLabel}
         loadingLabel={loadingLabel}
       />
-    </ComposerPrimitive.Unstable_TriggerPopover>
+    </ComposerPrimitive.TriggerPopover>
   );
 };
 ComposerTriggerPopoverImpl.displayName = "ComposerTriggerPopover";

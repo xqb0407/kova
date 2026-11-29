@@ -59,12 +59,12 @@ type GroupedTriggerPopoverProps = {
 } & (
   | {
       /** 插入指令芯片行为（@ 提及） */
-      directive: ComponentPropsWithoutRef<typeof ComposerPrimitive.Unstable_TriggerPopover.Directive>;
+      directive: ComponentPropsWithoutRef<typeof ComposerPrimitive.TriggerPopover.Directive>;
       action?: never;
     }
   | {
       /** 选中回调行为（/ 命令） */
-      action: ComponentPropsWithoutRef<typeof ComposerPrimitive.Unstable_TriggerPopover.Action>;
+      action: ComponentPropsWithoutRef<typeof ComposerPrimitive.TriggerPopover.Action>;
       directive?: never;
     }
 );
@@ -100,7 +100,7 @@ const GroupedItems: FC<{
       ref={scrollRef}
       className="max-h-72 min-h-0 flex-1 overflow-y-auto overscroll-contain"
     >
-      <ComposerPrimitive.Unstable_TriggerPopoverItems>
+      <ComposerPrimitive.TriggerPopoverItems>
         {(flat) => (
           <div className="flex flex-col py-1">
             {GROUP_DEFS.map(({ type, label }) => {
@@ -118,7 +118,7 @@ const GroupedItems: FC<{
                         : undefined;
                     const Icon = resolveIcon(iconKey, iconMap, fallbackIcon);
                     return (
-                      <ComposerPrimitive.Unstable_TriggerPopoverItem
+                      <ComposerPrimitive.TriggerPopoverItem
                         key={item.id}
                         item={item}
                         index={flat.indexOf(item)}
@@ -151,7 +151,7 @@ const GroupedItems: FC<{
                             {item.description}
                           </span>
                         )}
-                      </ComposerPrimitive.Unstable_TriggerPopoverItem>
+                      </ComposerPrimitive.TriggerPopoverItem>
                     );
                   })}
                 </div>
@@ -164,7 +164,7 @@ const GroupedItems: FC<{
             )}
           </div>
         )}
-      </ComposerPrimitive.Unstable_TriggerPopoverItems>
+      </ComposerPrimitive.TriggerPopoverItems>
     </div>
   );
 };
@@ -310,7 +310,7 @@ const GroupedTriggerPopoverImpl: FC<GroupedTriggerPopoverProps> = ({
     dir === "up" ? upMaxHeight : dir === "down" ? downMaxHeight : null;
 
   return (
-    <ComposerPrimitive.Unstable_TriggerPopover
+    <ComposerPrimitive.TriggerPopover
       ref={popoverRef}
       data-slot="composer-grouped-popover"
       char={char}
@@ -329,16 +329,16 @@ const GroupedTriggerPopoverImpl: FC<GroupedTriggerPopoverProps> = ({
     >
       <PopoverOpenProbe onChange={setOpen} />
       {directive ? (
-        <ComposerPrimitive.Unstable_TriggerPopover.Directive {...directive} />
+        <ComposerPrimitive.TriggerPopover.Directive {...directive} />
       ) : action ? (
-        <ComposerPrimitive.Unstable_TriggerPopover.Action {...action} />
+        <ComposerPrimitive.TriggerPopover.Action {...action} />
       ) : null}
       <GroupedItems
         iconMap={iconMap}
         fallbackIcon={fallbackIcon}
         emptyLabel={emptyLabel}
       />
-    </ComposerPrimitive.Unstable_TriggerPopover>
+    </ComposerPrimitive.TriggerPopover>
   );
 };
 
