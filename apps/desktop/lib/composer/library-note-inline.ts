@@ -1,6 +1,6 @@
 "use client";
 
-import { unstable_defaultDirectiveFormatter } from "@assistant-ui/core";
+import { defaultDirectiveFormatter } from "@assistant-ui/core";
 import {
   forgetLibraryNoteBody,
   forgetLibraryNoteTags,
@@ -69,7 +69,7 @@ function collectRefs(
   const seen = new Map<string, CollectedRef>();
   for (const part of parts) {
     if (part.type !== "text" || !part.text?.includes(":library[")) continue;
-    for (const segment of unstable_defaultDirectiveFormatter.parse(part.text)) {
+    for (const segment of defaultDirectiveFormatter.parse(part.text)) {
       if (segment.kind === "text") continue;
       if (segment.type !== LIBRARY_DIRECTIVE_TYPE) continue;
       const ref =

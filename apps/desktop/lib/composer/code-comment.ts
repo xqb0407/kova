@@ -6,7 +6,7 @@
  * `@path (lines N-M)` + 评论正文，模型按行号读文件。
  * 这里做三件容易出错的事：diff 行选择归一成单侧行号、拼芯片、发送前展开。
  */
-import { unstable_defaultDirectiveFormatter } from "@assistant-ui/core";
+import { defaultDirectiveFormatter } from "@assistant-ui/core";
 import {
   formatCodeReference,
   parseCodeDirectiveId,
@@ -129,7 +129,7 @@ export function buildCodeCommentChip(entry: CodeCommentEntry): string {
     .trim()
     .slice(0, 48);
   const label = `${entry.path}:${range}${preview ? ` · ${preview}` : ""}`;
-  return unstable_defaultDirectiveFormatter.serialize({
+  return defaultDirectiveFormatter.serialize({
     type: "comment",
     label,
     id: `comment:${entry.id}`,
@@ -144,7 +144,7 @@ export function buildCodeCommentChip(entry: CodeCommentEntry): string {
 /** 文本里所有评论芯片的 store id（发送成功后清理行下卡片用） */
 export function collectCodeCommentIds(text: string): string[] {
   if (!text.includes(":comment[")) return [];
-  return unstable_defaultDirectiveFormatter
+  return defaultDirectiveFormatter
     .parse(text)
     .flatMap((segment) =>
       segment.kind === "mention" && segment.type === "comment"
@@ -158,7 +158,7 @@ export function expandCodeCommentDirectives(
   lookup: (id: string) => CodeCommentEntry | undefined,
 ): string {
   if (!text.includes(":comment[")) return text;
-  const segments = unstable_defaultDirectiveFormatter.parse(text);
+  const segments = defaultDirectiveFormatter.parse(text);
   let out = "";
   let changed = false;
   for (const segment of segments) {
@@ -188,7 +188,7 @@ export function expandCodeCommentDirectives(
         continue;
       }
     }
-    out += unstable_defaultDirectiveFormatter.serialize({
+    out += defaultDirectiveFormatter.serialize({
       type: segment.type,
       label: segment.label,
       id: segment.id,

@@ -25,7 +25,7 @@
 import { useCallback, useEffect, useMemo, useState, type FC } from "react";
 import { createPortal } from "react-dom";
 import { useAui } from "@assistant-ui/react";
-import { unstable_defaultDirectiveFormatter } from "@assistant-ui/core";
+import { defaultDirectiveFormatter } from "@assistant-ui/core";
 import {
   AlertTriangleIcon,
   ChevronRightIcon,
@@ -352,7 +352,7 @@ export const LibraryView: FC<{
       return false;
     }
     if (!text.includes(":library[")) return false;
-    const segments = unstable_defaultDirectiveFormatter.parse(text);
+    const segments = defaultDirectiveFormatter.parse(text);
     for (const segment of segments) {
       if (segment.kind === "text" || segment.type !== "library") continue;
       const ref =

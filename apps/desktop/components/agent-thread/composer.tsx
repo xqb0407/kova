@@ -386,7 +386,7 @@ export const Composer: FC<{ empty?: boolean }> = ({ empty = false }) => {
   if (interactionSessionId && questions.length > 0) return <QuestionCard />;
 
   return (
-    <ComposerPrimitive.Unstable_TriggerPopoverRoot>
+    <ComposerPrimitive.TriggerPopoverRoot>
       {/* 元素引用详情 Dialog 宿主：浏览器面板「选择元素」插入的芯片被点击时，
           由它弹出元素详情（截图/选择器/HTML，见 lib/element-refs） */}
       <ElementRefDialogHost />
@@ -411,9 +411,8 @@ export const Composer: FC<{ empty?: boolean }> = ({ empty = false }) => {
             视线自然先落在阻塞上 */}
         <GoalStrip />
         <ComposerPrimitive.AttachmentDropzone asChild>
-          {/* 单层玻璃卡（全态同款）：无描边无阴影，只有 --composer-bg/85 + 毛玻璃，
-              欢迎页（空会话）与有消息后不再分两套皮。卡底透出下面的内容才是对的，
-              实心面板/灰壳会把消息流与问候区切出一条硬边。
+          {/* 实心卡：无描边无阴影，只有 --background 底色，不再做毛玻璃。
+              欢迎页（空会话）与有消息后同一套皮。
               拖拽的描边反馈仍落在这张卡上：平时 border-transparent 占位，
               拖拽时换 ring 色，不因描边有无产生 1px 跳动 */}
           <div
@@ -429,7 +428,7 @@ export const Composer: FC<{ empty?: boolean }> = ({ empty = false }) => {
               empty
                 ? "shadow-[0_2px_12px_rgb(0_0_0/0.06)]"
                 : "shadow-[0_0_8px_rgb(0_0_0/0.05)]",
-              "gap-1.5 border border-border bg-(--composer-bg)/85 p-(--composer-padding) backdrop-blur-sm backdrop-saturate-110 data-[dragging=true]:border-ring data-[dragging=true]:border-dashed data-[dragging=true]:bg-[color-mix(in_oklab,var(--color-accent)_25%,var(--color-background))]",
+              "gap-1.5 border border-border bg-background p-(--composer-padding) data-[dragging=true]:border-ring data-[dragging=true]:border-dashed data-[dragging=true]:bg-[color-mix(in_oklab,var(--color-accent)_25%,var(--color-background))]",
             )}
           >
             {/* 内层面板：display:contents，盒子不生成，正文照旧归外壳的 flex/gap 排。
@@ -471,7 +470,7 @@ export const Composer: FC<{ empty?: boolean }> = ({ empty = false }) => {
                     ? t("chat.composer.followUpPlaceholder")
                     : (gate.hint ?? t("chat.composer.mainPlaceholder"))
                 }
-                className={`aui-composer-input relative min-h-12 w-full px-2 py-1 text-base leading-6 [&_.cm-editor]:bg-transparent [&_.cm-editor]:outline-none [&_.cm-editor]:max-h-48 [&_.cm-scroller]:overscroll-contain [&_.cm-scroller]:overflow-y-auto [&_.cm-placeholder]:text-[0.9375rem] [&_.cm-placeholder]:pointer-events-none [&_.cm-placeholder]:truncate ${directiveChipVariants}`}
+                className={`aui-composer-input relative min-h-14 w-full px-2 py-1 text-base leading-6 [&_.cm-editor]:bg-transparent [&_.cm-editor]:outline-none [&_.cm-editor]:max-h-48 [&_.cm-scroller]:overscroll-contain [&_.cm-scroller]:overflow-y-auto [&_.cm-placeholder]:text-[0.9375rem] [&_.cm-placeholder]:pointer-events-none [&_.cm-placeholder]:truncate ${directiveChipVariants}`}
               />
               </ImeEnterGuard>
               <ComposerAction
@@ -526,7 +525,7 @@ export const Composer: FC<{ empty?: boolean }> = ({ empty = false }) => {
           className="w-full"
         />
       </ComposerPrimitive.Root>
-    </ComposerPrimitive.Unstable_TriggerPopoverRoot>
+    </ComposerPrimitive.TriggerPopoverRoot>
   );
 };
 
@@ -1503,7 +1502,7 @@ export const EditComposer: FC = () => {
       data-slot="aui_edit-composer-wrapper"
       className="mx-auto flex w-full max-w-(--thread-max-width) flex-col px-2"
     >
-      <ComposerPrimitive.Unstable_TriggerPopoverRoot>
+      <ComposerPrimitive.TriggerPopoverRoot>
         <ComposerPrimitive.Root className="aui-edit-composer-root border-border/60 dark:border-muted-foreground/15 ml-auto flex w-full max-w-[85%] cursor-text flex-col rounded-(--composer-radius) border bg-(--composer-bg) backdrop-blur-xl">
           <CmComposerInput
             autoFocus
@@ -1526,7 +1525,7 @@ export const EditComposer: FC = () => {
             </ComposerPrimitive.Send>
           </div>
         </ComposerPrimitive.Root>
-      </ComposerPrimitive.Unstable_TriggerPopoverRoot>
+      </ComposerPrimitive.TriggerPopoverRoot>
     </MessagePrimitive.Root>
   );
 };

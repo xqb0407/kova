@@ -10,7 +10,7 @@
  * 两者都不能直接拿整句去 `searchLibrary`：现有索引是子串匹配，整句自然语言
  * 基本命中不了。这里先用 token/bigram 提取关键词，再对最近条目做本地打分。
  */
-import { unstable_defaultDirectiveFormatter } from "@assistant-ui/core";
+import { defaultDirectiveFormatter } from "@assistant-ui/core";
 import type { LibraryIndexEntry } from "@/lib/workspace/library-index";
 import { searchLibrary } from "@/lib/workspace/library-index";
 import { stripLibraryContextBlocks } from "@/lib/pi/prompt-notices";
@@ -26,7 +26,7 @@ const MAX_QUERY_CHARS = 500;
 /** 原文 → 纯文本查询（剥掉芯片/隐藏块；命令与 @ 提及不触发） */
 export function autoHintText(input: string): string {
   if (!input.trim()) return "";
-  const segments = unstable_defaultDirectiveFormatter.parse(input);
+  const segments = defaultDirectiveFormatter.parse(input);
   const plain = stripLibraryContextBlocks(
     segments
       .map((segment) => (segment.kind === "text" ? segment.text : ""))
