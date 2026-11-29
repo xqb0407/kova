@@ -18,7 +18,7 @@
  * 恒用扁平列表。
  */
 
-import { useEffect, useMemo, useState, type FC } from "react";
+import { useCallback, useEffect, useMemo, useState, type FC } from "react";
 import { createPortal } from "react-dom";
 import {
   ArrowLeftIcon,
@@ -29,6 +29,7 @@ import {
   SearchXIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
 import { toast } from "@/components/ui/toast";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
@@ -240,10 +241,11 @@ export const ArtifactsSettings: FC = () => {
             {t("library.common.searching")}
           </div>
         ) : cards.length === 0 ? (
-          <div className="text-muted-foreground flex flex-col items-center justify-center gap-1.5 rounded-2xl border border-dashed p-10 text-sm">
-            <PackageIcon className="size-4" />
-            {t("settings.artifacts.empty")}
-          </div>
+          <EmptyState
+            frame="dashed"
+            icon={<PackageIcon />}
+            title={t("settings.artifacts.empty")}
+          />
         ) : (
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
             {/* 打开产物位置（虚线卡，对齐参考图 1 的首张虚线卡） */}
@@ -323,6 +325,13 @@ const ArtifactsDetail: FC<{
     rel: string;
     name: string;
   } | null>(null);
+  /** 稳定回调：父级重渲染时不弄丢 FileExplorer 的 children memo */
+  const handleSelectedChange = useCallback(
+    (rel: string | null) => {
+      if (rel === null) setSelection(null);
+    },
+    [setSelection],
+  );
   const [searchEntries, setSearchEntries] = useState<LibraryScanEntry[] | null>(
     null,
   );
@@ -454,13 +463,12 @@ const ArtifactsDetail: FC<{
             <div className="min-h-0 flex-1 overflow-y-auto">
               <FileExplorer
                 rootCwd={sessionCwd}
+                multiSelect
                 onOpenFile={(file) =>
                   setSelection({ rel: file.rel, name: file.name })
                 }
                 selected={selection?.rel ?? null}
-                onSelectedChange={(rel) => {
-                  if (rel === null) setSelection(null);
-                }}
+                onSelectedChange={handleSelectedChange}
                 stateKey="settings-artifacts"
                 refreshSignal={refreshSignal}
                 ariaLabel={t("settings.artifacts.treeAria")}

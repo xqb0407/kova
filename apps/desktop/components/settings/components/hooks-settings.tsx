@@ -1,10 +1,11 @@
 "use client";
 
-import { useState, useMemo, type FC } from "react";
+import { useEffect, useState, useMemo, type FC } from "react";
 import { Controller, useForm, useWatch } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
 import { Switch } from "@/components/ui/switch";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -32,6 +33,7 @@ import {
 } from "@/components/ui/select";
 import {
   addHookConfig,
+  initHookConfigs,
   removeHookConfig,
   updateHookConfig,
   useHookConfigs,
@@ -43,7 +45,7 @@ import { PlusIcon, Trash2Icon } from "lucide-react";
 import { useT } from "@/lib/i18n";
 
 // ---------------------------------------------------------------------------
-// 事件清单（与 Claude Code 官方钩子事件 1:1 对齐；执行细节见 sidecar hooks.ts）
+// 事件清单（与 Claude Code 官方钩子事件对齐；执行细节见 sidecar hooks.ts）
 // ---------------------------------------------------------------------------
 
 const HOOK_EVENT_REGISTRY: {
@@ -51,12 +53,21 @@ const HOOK_EVENT_REGISTRY: {
   labelKey: string;
 }[] = [
   { name: "SessionStart", labelKey: "settings.hooks.events.sessionStart" },
+  { name: "SessionEnd", labelKey: "settings.hooks.events.sessionEnd" },
   { name: "UserPromptSubmit", labelKey: "settings.hooks.events.userPromptSubmit" },
+  { name: "PreModelRequest", labelKey: "settings.hooks.events.preModelRequest" },
+  { name: "PostModelRequest", labelKey: "settings.hooks.events.postModelRequest" },
   { name: "PreToolUse", labelKey: "settings.hooks.events.preToolUse" },
   { name: "PermissionRequest", labelKey: "settings.hooks.events.permissionRequest" },
+  { name: "Notification", labelKey: "settings.hooks.events.notification" },
   { name: "PostToolUse", labelKey: "settings.hooks.events.postToolUse" },
   { name: "PostToolUseFailure", labelKey: "settings.hooks.events.postToolUseFailure" },
   { name: "Stop", labelKey: "settings.hooks.events.stop" },
+  { name: "SubagentStart", labelKey: "settings.hooks.events.subagentStart" },
+  { name: "SubagentStop", labelKey: "settings.hooks.events.subagentStop" },
+  { name: "PreCompact", labelKey: "settings.hooks.events.preCompact" },
+  { name: "PostCompact", labelKey: "settings.hooks.events.postCompact" },
+  { name: "Interrupt", labelKey: "settings.hooks.events.interrupt" },
 ];
 
 const hookEventSelectItems = (t: ReturnType<typeof useT>) =>
@@ -94,12 +105,21 @@ const createHookFormSchema = (t: ReturnType<typeof useT>) =>
     argsText: z.string(),
     event: z.enum([
       "SessionStart",
+      "SessionEnd",
       "UserPromptSubmit",
+      "PreModelRequest",
+      "PostModelRequest",
       "PreToolUse",
       "PermissionRequest",
+      "Notification",
       "PostToolUse",
       "PostToolUseFailure",
       "Stop",
+      "SubagentStart",
+      "SubagentStop",
+      "PreCompact",
+      "PostCompact",
+      "Interrupt",
     ]),
     /** 工具名过滤：逗号分隔精确名（"Write, Edit, Bash"）或单个正则；空 = 全部 */
     matcher: z.string().trim(),
@@ -263,7 +283,7 @@ const HookEditorCard: FC<{
                 />
               )}
             />
-            <p className="text-muted-foreground text-[13px] leading-5">
+            <p className="text-muted-foreground text-ui leading-5">
               {t("settings.hooks.matcherHint")}
             </p>
           </Field>
@@ -319,7 +339,7 @@ const HookEditorCard: FC<{
               <Textarea
                 id="hook-args"
                 {...field}
-                className="min-h-16 font-mono text-[13px] leading-5"
+                className="min-h-16 font-mono text-ui leading-5"
                 placeholder={"--verbose\n--tag agent"}
               />
             )}
@@ -336,7 +356,7 @@ const HookEditorCard: FC<{
               <Switch checked={field.value} onCheckedChange={field.onChange} />
               <div>
                 <div className="text-sm font-medium">{t("settings.hooks.backgroundLabel")}</div>
-                <p className="text-muted-foreground text-[13px] leading-5">
+                <p className="text-muted-foreground text-ui leading-5">
                   {t("settings.hooks.backgroundHint")}
                 </p>
               </div>
@@ -363,7 +383,7 @@ const HookEditorCard: FC<{
       </div>
 
       <div className="flex items-center justify-between">
-        <p className="text-muted-foreground text-[13px] leading-5">
+        <p className="text-muted-foreground text-ui leading-5">
           {t("settings.hooks.payloadHint")}
           {event === "PreToolUse" && t("settings.hooks.preToolUseHint")}
           {event === "PermissionRequest" && t("settings.hooks.permissionRequestHint")}
@@ -389,6 +409,12 @@ export const HooksSettings: FC = () => {
   const hooks = useHookConfigs();
   const [editing, setEditing] = useState<HookConfig | "new" | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<HookConfig | null>(null);
+
+  // 模块加载期的首次水合可能撞上 sidecar 启动/重连窗口；打开本页时补一次重试
+  // （已成功则立即返回）。未水合时保存会被拒绝，避免空列表覆盖已有配置。
+  useEffect(() => {
+    void initHookConfigs();
+  }, []);
 
   const handleDelete = async () => {
     if (!confirmDelete) return;
@@ -427,9 +453,10 @@ export const HooksSettings: FC = () => {
 
         <section>
           {hooks.length === 0 ? (
-            <div className="text-muted-foreground rounded-2xl border border-dashed p-10 text-center text-sm">
-              {t("settings.hooks.empty")}
-            </div>
+            <EmptyState
+              frame="dashed"
+              title={t("settings.hooks.empty")}
+            />
           ) : (
             <div className="bg-muted/50 flex flex-col gap-1 rounded-2xl p-2">
               {hooks.map((hook) => (
@@ -440,21 +467,21 @@ export const HooksSettings: FC = () => {
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
                       <span className="text-sm font-medium">{hook.name}</span>
-                      <span className="text-muted-foreground rounded-md bg-background px-1.5 py-0.5 text-[13px] leading-5">
+                      <span className="text-muted-foreground rounded-md bg-background px-1.5 py-0.5 text-ui leading-5">
                         {hookEventLabel(t, hook.event)}
                       </span>
                       {hook.matcher && (
-                        <span className="text-muted-foreground font-mono text-[13px] leading-5">
+                        <span className="text-muted-foreground font-mono text-ui leading-5">
                           {hook.matcher}
                         </span>
                       )}
                       {hook.background && (
-                        <span className="text-muted-foreground rounded-md bg-background px-1.5 py-0.5 text-[13px] leading-5">
+                        <span className="text-muted-foreground rounded-md bg-background px-1.5 py-0.5 text-ui leading-5">
                           {t("settings.hooks.background")}
                         </span>
                       )}
                     </div>
-                    <div className="text-muted-foreground truncate font-mono text-[13px] leading-5">
+                    <div className="text-muted-foreground truncate font-mono text-ui leading-5">
                       {hook.type === "shell"
                         ? [hook.shell ? `${hook.shell} -c` : null, hook.command]
                             .filter(Boolean)

@@ -2,7 +2,7 @@
  * 会话命令：压缩、todo 水合、上下文读数、清单、新建/分支/删除/改名/归档、历史。
  * 会话注册表本体在 sessions/sessions.ts，转录与索引见 sessions/transcript.ts。
  */
-import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { cleanupSessionResources } from "@earendil-works/pi-ai";
 import { send, sendProjectsChanged, sendSessionsChanged } from "../stream";
 import { beginOp, endOp } from "../exit";
@@ -52,10 +52,14 @@ import {
 import { dropSessionInteractions } from "../../sessions/pending-interactions";
 import { setInboxItemsArchivedForSession } from "../../inbox/store";
 import { getQueueStateForThread, isTurnBusy, cancelAllEntriesForSession } from "../../sessions/prompt-queue";
+import { enqueueMgmt } from "../mgmt-queue";
 import { sessionPath, tracePath, traceLivePath } from "../../storage/storage";
 import { normalizeProviderId } from "../../model/provider-id";
 import { THINKING_LEVELS } from "../../model/model-catalog";
 import {
+  commitWorktreeSession,
+  failWorktreeSession,
+  prepareWorktreeSession,
   sessionDelete,
   sessionGet,
   sessionInsert,
@@ -138,6 +142,7 @@ import {
   projectById,
   projectFolderDirs,
   projectHasFolder,
+  projectHasExecutionFolder,
   projectRootsForCwd,
   projectsContaining,
   saveProject as saveProjectRecord,
@@ -328,7 +333,7 @@ function sessionSummaryOf(r: SessionRow): SessionSummary {
   // 归属校验：项目已归档或 cwd 已不在 folders 内时不把项目身份下发给前端，
   // 回退 cwd 分组——归档上下文里恢复单条会话不会重新冒出项目卡。
   const boundProject =
-    project && !project.archived && (!r.cwd || projectHasFolder(project, r.cwd))
+    project && !project.archived && (!r.cwd || projectHasExecutionFolder(project, r.cwd, r.worktree))
       ? project
       : null;
   // 新模型：项目主文件夹；旧会话/项目缺失时回退 cwd 唯一归属
@@ -348,6 +353,8 @@ function sessionSummaryOf(r: SessionRow): SessionSummary {
     modified: r.updated_at,
     cwd: r.cwd,
     ...(boundProject ? { projectId: boundProject.id } : {}),
+    ...(r.worktreeId ? { worktreeId: r.worktreeId } : {}),
+    ...(r.worktree ? { worktree: r.worktree } : {}),
     ...(projectCwd ? { projectCwd } : {}),
     archived: r.archived === 1,
     // 归档时刻（旧数据为 null 不下发）：检查点卡 GC 的「归档满 N 天」判据
@@ -477,27 +484,51 @@ function projectDirsPayload(cwd: string, projectId?: string) {
 
 export const handlers: Record<string, CommandHandler> = {
   compact: async (reqId, msg) => {
-    // 手动压缩上下文：只在空闲回合边界做（prompt 在跑时拒绝），落 checkpoint 行
-    const run = await resolveSession(
-      String(msg.threadId ?? "default"),
-      typeof msg.sessionId === "string" ? msg.sessionId : undefined,
-      // 带上 cwd：会话还没建时（比如先点了面板）也能绑上当前工作目录，
-      // 不至于落到 homedir（见 sessions.ts rebindRunCwd）
-      typeof msg.cwd === "string" ? msg.cwd : undefined,
-    );
-    if (isPromptActive(String(msg.threadId ?? "default"))) {
+    // 手动压缩上下文：只在空闲回合边界做（prompt 在跑时拒绝），落 checkpoint 行。
+    // 该命令在 handleLine 里不进管理队列——provider 摘要请求可能跑几十秒，
+    // 占着队列会把会话列表/设置页请求全部拖到 20s 超时。用 compactionPromise
+    // 让同一会话的新 prompt 等到压缩收尾；再加硬超时，防止 provider 悬挂。
+    const threadId = String(msg.threadId ?? "default");
+    if (isPromptActive(threadId)) {
       throw new Error("session is busy: wait for the current response to finish");
     }
-    const outcome = await runCompaction(run, "manual");
-    if (!outcome.ok) throw new Error(outcome.message);
-    send({
-      id: reqId,
-      type: "compacted",
-      generation: outcome.generation,
-      tokensBefore: outcome.tokensBefore,
-      summarized: outcome.summarized,
-      summary: outcome.summary,
-    });
+    // 会话准备段仍走管理队列：建会话/读凭据与 delete_session、set_model 等
+    // 写命令需要串行；provider 摘要本体在 resolve 后跑在队列外。
+    const run = await enqueueMgmt(() =>
+      resolveSession(
+        threadId,
+        typeof msg.sessionId === "string" ? msg.sessionId : undefined,
+        // 带上 cwd：会话还没建时（比如先点了面板）也能绑上当前工作目录，
+        // 不至于落到 homedir（见 sessions.ts rebindRunCwd）
+        typeof msg.cwd === "string" ? msg.cwd : undefined,
+      ),
+    );
+    if (isPromptActive(threadId)) {
+      throw new Error("session is busy: wait for the current response to finish");
+    }
+    if (run.compactionPromise) {
+      throw new Error("session is busy: compaction already running");
+    }
+    // 硬超时在 runCompaction 内部统一兜底（300s，覆盖自动/手动）。
+    const gate = runCompaction(run, "manual");
+    run.compactionPromise = gate.then(
+      () => undefined,
+      () => undefined,
+    );
+    try {
+      const outcome = await gate;
+      if (!outcome.ok) throw new Error(outcome.message);
+      send({
+        id: reqId,
+        type: "compacted",
+        generation: outcome.generation,
+        tokensBefore: outcome.tokensBefore,
+        summarized: outcome.summarized,
+        summary: outcome.summary,
+      });
+    } finally {
+      run.compactionPromise = undefined;
+    }
   },
 
   get_todo_state: async (reqId, msg) => {
@@ -733,7 +764,7 @@ export const handlers: Record<string, CommandHandler> = {
       .filter((r) => includeSide || r.kind !== "side_chat")
       .map(sessionSummaryOf)
       .filter(
-        (s) => s.messageCount > 0 || (includeSide && s.kind === "side_chat"),
+        (s) => s.messageCount > 0 || Boolean(s.worktreeId) || (includeSide && s.kind === "side_chat"),
       );
     // 移动端首页作用域：undefined = 全部；null = 无项目目录；字符串 = 该项目。
     // 必须在分页前过滤——客户端只筛已加载页会出现「项目会话第一次显示不全、
@@ -1008,15 +1039,31 @@ export const handlers: Record<string, CommandHandler> = {
             return { provider, modelId };
           })()
         : null;
+    const worktreeRequest = msg.worktree && typeof msg.worktree === "object"
+      ? msg.worktree as import("pi-protocol").WorktreeSessionRequest : undefined;
+    if (worktreeRequest && remote) throw new Error("远程项目暂不支持受管 Worktree");
+    const prepared = worktreeRequest ? await prepareWorktreeSession(worktreeRequest, projectId) : undefined;
     const run = await resolveSession(
       threadId,
-      undefined,
-      cwd,
+      prepared?.existing ? prepared.sessionId : undefined,
+      prepared?.worktree.path ?? cwd,
       remote,
-      projectId,
+      prepared?.projectId ?? projectId,
       requestedModel,
-    );
-    send({ id: reqId, type: "session", sessionId: run.sessionId, threadId });
+      typeof msg.systemPrompt === "string" && msg.systemPrompt.trim()
+        ? msg.systemPrompt
+        : null,
+      prepared,
+    ).catch(async (error) => {
+      if (prepared) await failWorktreeSession(prepared.sessionId).catch(() => undefined);
+      throw error;
+    });
+    if (run.worktreeId) await commitWorktreeSession(run.sessionId);
+    send({ id: reqId, type: "session", sessionId: run.sessionId, threadId,
+      cwd: run.persistedCwd, projectId: run.projectId,
+      ...(run.worktree ? { worktreeId: run.worktreeId, worktree: run.worktree } : {}),
+      ...(prepared?.warnings.length ? { warnings: prepared.warnings } : {}),
+    });
   },
 
   fork_session: async (reqId, msg) => {
@@ -1055,6 +1102,7 @@ export const handlers: Record<string, CommandHandler> = {
     );
     await sessionInsert(copied.newId, src.cwd, {
       projectId: src.projectId ?? null,
+      ...(src.worktreeId ? { worktreeId: src.worktreeId } : {}),
     });
     // 分支继承源会话的模型/思考档位（取源会话当前值；位置分叉也按现状继承）：
     // 转录复制只带消息行——model_change / thinking_level_change 设定行不占 seq，
@@ -1175,6 +1223,7 @@ export const handlers: Record<string, CommandHandler> = {
       kind: "side_chat",
       parentSession: parentId,
       projectId: src.projectId ?? null,
+      ...(src.worktreeId ? { worktreeId: src.worktreeId } : {}),
     });
     // 标题固定「辅助会话」：persist 对 side_chat 不再写标题，避免父会话首条
     // prompt 被继承成副屏标题。计数从 0 起步（继承行不算副屏自己的消息）。
@@ -1314,6 +1363,9 @@ export const handlers: Record<string, CommandHandler> = {
 
   thread_snapshot: async (reqId, msg) => {
     // PiClient 契约的快照命令（react-pi 迁移阶段 2）：JSONL 转录 → PiThreadSnapshot。
+    // 慢快照会占住管理队列并造成会话页 20s 超时；超过 2s 落一条体积/耗时日志，
+    // 便于区分「transcript 太大」还是「host 查询/锁等待」。
+    const startedAt = Date.now();
     // 消息 = pi-ai 原生 agent 行直出（前端投影层消费），压缩检查点行按 seq 位置
     // 重建成 compactionSummary 消息；metadata.status 以 activeTurns 为准；
     // seq = per-session 事件水位现读（未盖章过不带 = 冷读）。
@@ -1491,6 +1543,18 @@ export const handlers: Record<string, CommandHandler> = {
         (meta.firstSeq === null || t.anchorSeq >= meta.firstSeq) &&
         (meta.lastSeq === null || t.anchorSeq <= meta.lastSeq),
     );
+    const elapsedMs = Date.now() - startedAt;
+    if (elapsedMs >= 2_000) {
+      let bytes = 0;
+      try {
+        bytes = statSync(sessionPath(sessionId)).size;
+      } catch {
+        /* 文件刚被删除/替换：体积未知不影响快照 */
+      }
+      logErr(
+        `[slow] thread_snapshot ${sessionId}: ${elapsedMs}ms messages=${visibleMessages.length} bytes=${bytes} window=${msgWindow.length}`,
+      );
+    }
     send({
       id: reqId,
       type: "thread_snapshot",
@@ -1499,8 +1563,12 @@ export const handlers: Record<string, CommandHandler> = {
           id: sessionId,
           title: scan.name || repairedRow?.title || undefined,
           workspacePath: repairedRow?.cwd || undefined,
+          projectId: repairedRow?.projectId ?? undefined,
+          worktreeId: repairedRow?.worktreeId,
+          worktree: repairedRow?.worktree,
           archived: repairedRow?.archived === 1,
           status: isRunning ? ("running" as const) : ("idle" as const),
+          activeTurnId: isRunning ? activeRun?.turnId : undefined,
           // 压缩进行中权威值：必须无条件携带——running 且未压缩时若省略 false，
           // 前端会回落到粘住的 state.compaction.active，恰好漏掉要修的主场景
           compactionActive: activeRun?.compactionActive === true,
@@ -1846,7 +1914,7 @@ export const handlers: Record<string, CommandHandler> = {
       const project = projectById(projectId);
       if (!project) throw new Error(`project not found: ${projectId}`);
       // 会话 cwd 必须属于目标项目，避免“移动没生效但归属已改”的半状态
-      if (row.cwd && !projectHasFolder(project, row.cwd)) {
+      if (row.cwd && !projectHasExecutionFolder(project, row.cwd, row.worktree)) {
         throw new Error("Session cwd is not one of the project folders.");
       }
     }
@@ -2056,6 +2124,7 @@ async function unbindSessionsOutsideProject(
   for (const row of await sessionList()) {
     if (row.projectId !== projectId) continue;
     if (row.cwd && keys.has(realOr(row.cwd))) continue;
+    if (folders.length && projectHasExecutionFolder(projectById(projectId), row.cwd, row.worktree)) continue;
     await sessionSetProject(row.id, null);
     unbound.push(row.id);
   }
@@ -2115,6 +2184,8 @@ export function kickGoalLoop(run: Running): void {
   void dispatchPrompt(reqId, {
     threadId: run.threadId,
     sessionId: run.sessionId,
+    // 内部续跑：不是用户提交，UserPromptSubmit 钩子据此跳过
+    internal: true,
     // 必须是用户选的目录（persistedCwd），**不能**传 run.cwd：后者对无目录会话是
     // 运行时兜底的 <task-workspace>/<sessionId>，而 dispatchPrompt 会把请求里的 cwd
     // 当成「用户后来选了目录」持久化进会话行（resolveSession 的补绑分支）——一次

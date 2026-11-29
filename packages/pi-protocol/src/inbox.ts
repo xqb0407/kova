@@ -96,6 +96,10 @@ export const inboxExternalSchema = z.looseObject({
   status: z.string().optional(),
   /** 展示用来源名（repo/项目/团队） */
   sourceName: z.string().optional(),
+  /** 触发原因机器键：assigned / review_requested / mention ... */
+  reason: z.string().optional(),
+  /** provider 内部稳定 id（Linear issue UUID 等），详情接口用 */
+  externalId: z.string().optional(),
 });
 export type InboxExternal = z.infer<typeof inboxExternalSchema>;
 export type InboxDeepLink = z.infer<typeof inboxDeepLinkSchema>;
@@ -139,10 +143,16 @@ export type InboxItem = z.infer<typeof inboxItemSchema>;
 
 export const inboxCountsSchema = z.looseObject({
   needsAction: z.number().int().nonnegative(),
+  /** 全部未读：!readAt && !archived（包含 snooze 未到期条目） */
   unread: z.number().int().nonnegative(),
-  /** 待关注：requiresAction 或未读（不含已归档/未到期 snooze），侧栏徽标用。
-   *  加性字段用 default(0)：旧 sidecar 不带它时仍能通过校验。 */
+  /** 待关注：requiresAction 或未读（不含已归档/未到期 snooze） */
   attention: z.number().int().nonnegative().default(0),
+  /** 「待关注」列表里真正可见的未读：!readAt && !archived && 不在 snooze。
+   *  侧栏/托盘徽标用这个口径，避免出现「有徽标但列表为空」。
+   *  加性字段用 default(0)：旧 sidecar 不带它时仍能通过校验。 */
+  unreadAttention: z.number().int().nonnegative().default(0),
+  /** 历史 Tab 数量：已读、已结束、未归档 */
+  history: z.number().int().nonnegative().default(0),
   open: z.number().int().nonnegative(),
   done: z.number().int().nonnegative(),
   archived: z.number().int().nonnegative(),
@@ -160,7 +170,21 @@ export const inboxFilterSchema = z.looseObject({
   /** 来源过滤：task/automation/subagent/background 或外部 provider（github/jira/...） */
   source: z.string().optional(),
   sessionId: z.string().optional(),
+  /** 项目筛选的会话集合：条目没有 projectId（审批/提问/目标）时按 sessionId 兜底 */
+  sessionIds: z.array(z.string()).optional(),
   projectId: z.string().optional(),
+  /** 只看没有关联项目的条目（与 projectId 互斥，projectId 优先）。
+   *  excludeSessionIds 是已知归属项目的会话：没有 projectId 的条目按会话排除 */
+  noProject: z.boolean().optional(),
+  excludeSessionIds: z.array(z.string()).optional(),
+  /** 时间范围：按 updatedAt（最近活动）计算，服务端本地时区 */
+  time: z.enum(["today", "7d", "30d"]).optional(),
+  /** 开放 / 关闭状态 */
+  status: z.enum(["open", "closed"]).optional(),
+  /** 外部事项的团队 / 仓库名（external.sourceName） */
+  team: z.string().optional(),
+  /** 外部事项类型：issue/工单 或 PR/MR */
+  externalKind: z.enum(["issue", "pr"]).optional(),
   /** 标题/摘要/来源名子串匹配 */
   query: z.string().optional(),
   /** 是否显示 snooze 未到期条目；默认 false */
@@ -257,13 +281,71 @@ export const inboxUpdateResponseSchema = z.looseObject({
 });
 export type InboxUpdateResponse = z.infer<typeof inboxUpdateResponseSchema>;
 
+/* ---------------------------- 外部来源同步 ---------------------------- */
+
+/**
+ * 宿主轮询外部来源（GitHub/GitLab/Jira/Linear）后推送的全量快照。
+ * 事实源在宿主 adapter：sidecar 只负责构建条目、去重与用户状态。
+ *
+ * complete=false 表示分页/筛选未拉全，此时只 upsert，不结算缺失条目，
+ * 避免一次不完整的分页把仍存在的事项误判为已消失。
+ */
+export const inboxExternalSyncItemSchema = z.looseObject({
+  /** 全局唯一键（含 host 等前缀）；缺省回落 key/url/title */
+  idKey: z.string().optional(),
+  /** 展示用编号：repo#123 / JIRA-123 / LIN-123 ... */
+  key: z.string().optional(),
+  /** issue / pull_request / merge_request / ticket ... */
+  type: z.string().optional(),
+  title: z.string(),
+  summary: z.string().optional(),
+  url: z.string().optional(),
+  status: z.string().optional(),
+  sourceName: z.string().optional(),
+  createdAt: z.string().optional(),
+  requiresAction: z.boolean().optional(),
+  priority: inboxPrioritySchema.optional(),
+  /** 触发原因机器键：assigned / review_requested / mention ... */
+  reason: z.string().optional(),
+  /** provider 内部稳定 id（Linear issue UUID 等），详情接口用 */
+  externalId: z.string().optional(),
+});
+export type InboxExternalSyncItem = z.infer<typeof inboxExternalSyncItemSchema>;
+
+export const inboxExternalSyncRequestSchema = z.looseObject({
+  type: z.literal("inbox_external_sync"),
+  provider: z.string().min(1).max(40),
+  /** 连接器实例 id；v1 每个平台一个账号，缺省回落 provider */
+  connectorId: z.string().min(1).max(120).optional(),
+  items: z.array(inboxExternalSyncItemSchema).max(200),
+  /** 缺省 true；false = 本次快照不完整，只 upsert 不结算 */
+  complete: z.boolean().optional(),
+  /** 本端刚写过评论/动作的条目 key：本次同步强制标记已读，避免自己操作顶回未读 */
+  keepReadKeys: z.array(z.string().min(1).max(300)).max(50).optional(),
+});
+export type InboxExternalSyncRequest = z.infer<typeof inboxExternalSyncRequestSchema>;
+
+export const inboxExternalSyncResponseSchema = z.looseObject({
+  type: z.literal("inbox_external_sync_done"),
+  provider: z.string(),
+  upserted: z.number().int().nonnegative(),
+  resolved: z.number().int().nonnegative(),
+  total: z.number().int().nonnegative(),
+});
+export type InboxExternalSyncResponse = z.infer<
+  typeof inboxExternalSyncResponseSchema
+>;
+
 /* -------------------------------- 自发帧 -------------------------------- */
 
 export const inboxChangedFrameSchema = z.looseObject({
   type: z.literal("inbox_changed"),
-  reason: z.enum(["upsert", "resolve", "read", "archive", "expire"]),
+  reason: z.enum(["upsert", "resolve", "read", "archive", "expire", "snooze"]),
   itemId: z.string().optional(),
   counts: inboxCountsSchema,
+  /** upsert 外部条目时的提示元数据（来源静音/分类提示音用） */
+  itemType: z.string().optional(),
+  sourceName: z.string().optional(),
 });
 export type InboxChangedFrame = z.infer<typeof inboxChangedFrameSchema>;
 

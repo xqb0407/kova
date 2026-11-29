@@ -10,11 +10,21 @@ describe("migratePrefs", () => {
 
   test("旧版三档对话宽度迁移为 rem 上限", () => {
     expect(migratePrefs({ chatWidth: "narrow" }).chatWidth).toBe(50);
-    expect(migratePrefs({ chatWidth: "md" }).chatWidth).toBe(60);
+    expect(migratePrefs({ chatWidth: "md" }).chatWidth).toBe(52.5);
     expect(migratePrefs({ chatWidth: "wide" }).chatWidth).toBe(70);
-    expect(migratePrefs({ chatWidth: "nope" }).chatWidth).toBe(60);
+    expect(migratePrefs({ chatWidth: "nope" }).chatWidth).toBe(52.5);
     expect(migratePrefs({ chatWidth: 999 }).chatWidth).toBe(100);
     expect(migratePrefs({ chatWidth: 10 }).chatWidth).toBe(40);
+  });
+
+  test("v1 的旧默认 60rem 一次性迁到新默认 52.5rem", () => {
+    // 老配置没有 layoutVersion：恰好等于旧默认 60 的值跟着新默认走
+    expect(migratePrefs({ chatWidth: 60 }).chatWidth).toBe(52.5);
+    expect(migratePrefs({ chatWidth: 60 }).layoutVersion).toBe(2);
+    // 已经迁过的配置里用户主动选 60 要保留
+    expect(migratePrefs({ chatWidth: 60, layoutVersion: 2 }).chatWidth).toBe(60);
+    // 非默认值不受迁移影响
+    expect(migratePrefs({ chatWidth: 70 }).chatWidth).toBe(70);
   });
 
   test("非法枚举回落到默认", () => {

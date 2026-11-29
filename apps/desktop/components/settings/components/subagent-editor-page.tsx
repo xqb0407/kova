@@ -324,10 +324,10 @@ export const SubagentEditorPage: FC<{
       <div className="min-h-0 flex-1 overflow-y-auto pb-4">
         <Tabs value={tab} onValueChange={(v) => setTab(String(v))}>
           <TabsList className="h-8 rounded-full p-[3px]">
-            <TabsTrigger value="form" className="rounded-full px-3 py-0 text-[13px] leading-5">
+            <TabsTrigger value="form" className="rounded-full px-3 py-0 text-ui leading-5">
                {t("settings.subagents.tabForm")}
             </TabsTrigger>
-            <TabsTrigger value="yaml" className="rounded-full px-3 py-0 text-[13px] leading-5">
+            <TabsTrigger value="yaml" className="rounded-full px-3 py-0 text-ui leading-5">
               {t("settings.subagents.tabYaml")}
             </TabsTrigger>
           </TabsList>
@@ -348,7 +348,7 @@ export const SubagentEditorPage: FC<{
                 />
                 <div className="min-w-0 flex-1">
                   <div className="text-sm font-medium leading-5">{t("settings.subagents.avatar.label")}</div>
-                  <div className="text-muted-foreground text-[13px] leading-5">
+                  <div className="text-muted-foreground text-ui leading-5">
                     {t("settings.subagents.avatarRowHint")}
                   </div>
                 </div>
@@ -356,7 +356,7 @@ export const SubagentEditorPage: FC<{
                   type="button"
                   variant="secondary"
                   size="sm"
-                  className="h-8 shrink-0 gap-1.5 rounded-full px-3 text-[13px] leading-5"
+                  className="h-8 shrink-0 gap-1.5 rounded-full px-3 text-ui leading-5"
                   onClick={randomizeAvatar}
                 >
                   <DicesIcon className="size-3.5" />
@@ -385,50 +385,114 @@ export const SubagentEditorPage: FC<{
             <EditorSection title={t("settings.subagents.executionSection")}>
               {/* 下拉而非手输：provider/modelId 拼错要到委派时才报错，
                   那时代价是一次失败的委派 */}
+              {form.backend !== "uhp" && (
+                <ConfigRow
+                  label={t("settings.subagents.model")}
+                  desc={t("settings.subagents.modelHint")}
+                >
+                  {renderModelControl(
+                    form.model || undefined,
+                    (v) => setField("model", v),
+                  )}
+                </ConfigRow>
+              )}
               <ConfigRow
-                label={t("settings.subagents.model")}
-                desc={t("settings.subagents.modelHint")}
+                label={t("settings.subagents.backend")}
+                desc={t("settings.subagents.backendHint")}
               >
-                {renderModelControl(
-                  form.model || undefined,
-                  (v) => setField("model", v),
-                )}
-              </ConfigRow>
-              <ConfigRow
-                label={t("settings.subagents.maxTurns")}
-                desc={t("settings.subagents.maxTurnsHint")}
-              >
-                <Input
-                  value={form.maxTurns}
-                  onChange={(e) => setField("maxTurns", e.target.value)}
-                  placeholder={t("settings.subagents.maxTurnsPlaceholder")}
-                  inputMode="numeric"
-                  className="h-8 w-28 text-right"
-                />
-              </ConfigRow>
-              <ConfigRow
-                label={t("settings.subagents.memoryField")}
-                desc={
-                  <>
-                    {t("settings.subagents.memoryFieldHint")}
-                    {/* 随档位变化的第二行说明，与右侧 Segmented 实时同步 */}
-                    <span className="block">
-                      {t(MEMORY_HINT[form.memory] ?? MEMORY_HINT.none)}
-                    </span>
-                  </>
-                }
-              >
-                {/* 三档互斥，用仓库的 Segmented 而不是又一套手写胶囊 */}
                 <Segmented
-                  value={form.memory}
-                  onChange={(v) => setField("memory", v)}
-                  options={MEMORY_OPTIONS.map((o) => ({
-                    value: o.value,
-                    label: t(MEMORY_LABEL[o.value] ?? MEMORY_LABEL.none),
-                  }))}
+                  value={form.backend ?? "local"}
+                  onChange={(v) => setField("backend", v as "local" | "uhp")}
+                  options={[
+                    { value: "local", label: t("settings.subagents.backendLocal") },
+                    { value: "uhp", label: t("settings.subagents.backendUhp") },
+                  ]}
                   className="w-fit"
                 />
               </ConfigRow>
+              {form.backend === "uhp" && (
+                <>
+                  <ConfigRow
+                    label={t("settings.subagents.uhpServer")}
+                    desc={t("settings.subagents.uhpServerHint")}
+                  >
+                    <Input
+                      value={form.uhpServer ?? ""}
+                      onChange={(e) => setField("uhpServer", e.target.value)}
+                      placeholder="harnessrouter-local"
+                    />
+                  </ConfigRow>
+                  <ConfigRow
+                    label={t("settings.subagents.uhpHarness")}
+                    desc={t("settings.subagents.uhpHarnessHint")}
+                  >
+                    <Input
+                      value={form.uhpHarness ?? ""}
+                      onChange={(e) => setField("uhpHarness", e.target.value)}
+                      placeholder="chrn_..."
+                    />
+                  </ConfigRow>
+                  <ConfigRow
+                    label={t("settings.subagents.uhpModel")}
+                    desc={t("settings.subagents.uhpModelHint")}
+                  >
+                    <Input
+                      value={form.uhpModel ?? ""}
+                      onChange={(e) => setField("uhpModel", e.target.value)}
+                      placeholder="provider/modelId"
+                    />
+                  </ConfigRow>
+                  <ConfigRow
+                    label={t("settings.subagents.uhpCwd")}
+                    desc={t("settings.subagents.uhpCwdHint")}
+                  >
+                    <Input
+                      value={form.uhpCwd ?? ""}
+                      onChange={(e) => setField("uhpCwd", e.target.value)}
+                      placeholder="/path/to/workspace"
+                    />
+                  </ConfigRow>
+                </>
+              )}
+              {form.backend !== "uhp" && (
+                <>
+                  <ConfigRow
+                    label={t("settings.subagents.maxTurns")}
+                    desc={t("settings.subagents.maxTurnsHint")}
+                  >
+                    <Input
+                      value={form.maxTurns}
+                      onChange={(e) => setField("maxTurns", e.target.value)}
+                      placeholder={t("settings.subagents.maxTurnsPlaceholder")}
+                      inputMode="numeric"
+                      className="h-8 w-28 text-right"
+                    />
+                  </ConfigRow>
+                  <ConfigRow
+                    label={t("settings.subagents.memoryField")}
+                    desc={
+                      <>
+                        {t("settings.subagents.memoryFieldHint")}
+                        {/* 随档位变化的第二行说明，与右侧 Segmented 实时同步 */}
+                        <span className="block">
+                          {t(MEMORY_HINT[form.memory] ?? MEMORY_HINT.none)}
+                        </span>
+                      </>
+                    }
+                  >
+                    {/* 三档互斥，用仓库的 Segmented 而不是又一套手写胶囊 */}
+                    <Segmented
+                      value={form.memory}
+                      onChange={(v) => setField("memory", v)}
+                      options={MEMORY_OPTIONS.map((o) => ({
+                        value: o.value,
+                        label: t(MEMORY_LABEL[o.value] ?? MEMORY_LABEL.none),
+                      }))}
+                      className="w-fit"
+                    />
+                  </ConfigRow>
+                </>
+              )}
             </EditorSection>
 
             <EditorSection
@@ -440,38 +504,41 @@ export const SubagentEditorPage: FC<{
                   value={form.prompt}
                   onChange={(e) => setField("prompt", e.target.value)}
                   rows={7}
-                  className="font-mono text-[13px] leading-5"
+                  className="font-mono text-ui leading-5"
                 />
               </div>
             </EditorSection>
 
-            <EditorSection
-              title={t("settings.subagents.toolsSection")}
-              hint={t("settings.subagents.toolsSectionHint")}
-            >
-              <div className="flex flex-wrap gap-1.5 py-4">
-                {toolOptions.map((tool) => (
-                  <ToggleChip
-                    key={tool}
-                    mono
-                    active={form.tools.includes(tool)}
-                    onClick={() => toggleTool(tool)}
-                  >
-                    {tool}
-                  </ToggleChip>
-                ))}
-              </div>
-              {!webSearchEnabled && toolOptions.includes("WebSearch") ? (
-                <p className="text-amber-600 dark:text-amber-400 pb-3 text-[13px] leading-5">
-                  {t("settings.subagents.webSearchDisabledHint")}
-                </p>
-              ) : null}
-            </EditorSection>
+            {form.backend !== "uhp" && (
+              <EditorSection
+                title={t("settings.subagents.toolsSection")}
+                hint={t("settings.subagents.toolsSectionHint")}
+              >
+                <div className="flex flex-wrap gap-1.5 py-4">
+                  {toolOptions.map((tool) => (
+                    <ToggleChip
+                      key={tool}
+                      mono
+                      active={form.tools.includes(tool)}
+                      onClick={() => toggleTool(tool)}
+                    >
+                      {tool}
+                    </ToggleChip>
+                  ))}
+                </div>
+                {!webSearchEnabled && toolOptions.includes("WebSearch") ? (
+                  <p className="text-amber-600 dark:text-amber-400 pb-3 text-ui leading-5">
+                    {t("settings.subagents.webSearchDisabledHint")}
+                  </p>
+                ) : null}
+              </EditorSection>
+            )}
 
-            <EditorSection
-              title={t("settings.subagents.grantsSection")}
-              hint={t("settings.subagents.grantsSectionHint")}
-            >
+            {form.backend !== "uhp" && (
+              <EditorSection
+                title={t("settings.subagents.grantsSection")}
+                hint={t("settings.subagents.grantsSectionHint")}
+              >
               <FieldRow label={t("settings.subagents.skillLabel")}>
                 <MultiSelectField
                   label={t("settings.subagents.skillLabel")}
@@ -492,14 +559,16 @@ export const SubagentEditorPage: FC<{
                   optionsReady={!mcpSnapshot.loading && !mcpSnapshot.error}
                 />
               </FieldRow>
-            </EditorSection>
+              </EditorSection>
+            )}
 
-            <EditorSection
-              title={t("settings.subagents.knowledgeSection")}
-              hint={t("settings.subagents.knowledgeSectionHint")}
-            >
+            {form.backend !== "uhp" && (
+              <EditorSection
+                title={t("settings.subagents.knowledgeSection")}
+                hint={t("settings.subagents.knowledgeSectionHint")}
+              >
               {form.knowledge.length === 0 && (
-                <div className="text-muted-foreground py-4 text-[13px] leading-5">
+                <div className="text-muted-foreground py-4 text-ui leading-5">
                   {t("settings.subagents.knowledgeEmpty")}
                 </div>
               )}
@@ -510,19 +579,19 @@ export const SubagentEditorPage: FC<{
                       value={k.name}
                       onChange={(e) => patchKnowledge(i, { name: e.target.value })}
                       placeholder={t("settings.subagents.knowledgeNamePlaceholder")}
-                      className="h-9 w-48 shrink-0 text-[13px] leading-5"
+                      className="h-9 w-48 shrink-0 text-ui leading-5"
                     />
                     <Input
                       value={k.path}
                       onChange={(e) => patchKnowledge(i, { path: e.target.value })}
                       placeholder={t("settings.subagents.knowledgePathPlaceholder")}
-                      className="h-9 flex-1 font-mono text-[13px] leading-5"
+                      className="h-9 flex-1 font-mono text-ui leading-5"
                     />
                     <Button
                       type="button"
                       variant="outline"
                       size="sm"
-                      className="h-9 shrink-0 gap-1.5 text-[13px] leading-5"
+                      className="h-9 shrink-0 gap-1.5 text-ui leading-5"
                       onClick={() => void pickKnowledgeDir(i)}
                       title={t("settings.subagents.pickDirTitle")}
                     >
@@ -533,7 +602,7 @@ export const SubagentEditorPage: FC<{
                       type="button"
                       variant="outline"
                       size="sm"
-                      className="h-9 shrink-0 gap-1.5 text-[13px] leading-5"
+                      className="h-9 shrink-0 gap-1.5 text-ui leading-5"
                       onClick={() => void pickKnowledgeFiles(i)}
                       title={t("settings.subagents.pickFilesTitle")}
                     >
@@ -544,7 +613,7 @@ export const SubagentEditorPage: FC<{
                       type="button"
                       variant="ghost"
                       size="sm"
-                      className="text-muted-foreground hover:text-destructive h-9 shrink-0 px-2 text-[13px] leading-5"
+                      className="text-muted-foreground hover:text-destructive h-9 shrink-0 px-2 text-ui leading-5"
                       onClick={() =>
                         setField(
                           "knowledge",
@@ -556,7 +625,7 @@ export const SubagentEditorPage: FC<{
                     </Button>
                   </div>
                   {pickError?.row === i && (
-                    <p className="text-destructive text-[13px] leading-5">{pickError.text}</p>
+                    <p className="text-destructive text-ui leading-5">{pickError.text}</p>
                   )}
                 </div>
               ))}
@@ -574,12 +643,13 @@ export const SubagentEditorPage: FC<{
                   {t("settings.subagents.addKnowledge")}
                 </Button>
                 {missingReadForKnowledge && (
-                  <p className="text-destructive text-[13px] leading-5">
+                  <p className="text-destructive text-ui leading-5">
                     {t("settings.subagents.missingRead")}
                   </p>
                 )}
               </div>
-            </EditorSection>
+              </EditorSection>
+            )}
           </TabsContent>
 
           <TabsContent value="yaml" className="max-w-4xl pt-4">
@@ -587,22 +657,22 @@ export const SubagentEditorPage: FC<{
               value={yaml}
               onChange={(e) => setYaml(e.target.value)}
               rows={24}
-              className="font-mono text-[13px] leading-5"
+              className="font-mono text-ui leading-5"
               spellCheck={false}
             />
-            <p className="text-muted-foreground pt-1 text-[13px] leading-5">
+            <p className="text-muted-foreground pt-1 text-ui leading-5">
               {t("settings.subagents.yamlHint")}
             </p>
           </TabsContent>
         </Tabs>
 
         {error && (
-          <p className="text-destructive mt-3 text-[13px] leading-5" role="alert">
+          <p className="text-destructive mt-3 text-ui leading-5" role="alert">
             {error}
           </p>
         )}
         {scopeNeedsCwd && (
-          <p className="text-muted-foreground mt-3 text-[13px] leading-5">
+          <p className="text-muted-foreground mt-3 text-ui leading-5">
             {t("settings.subagents.editorScopeNeedsCwd")}
           </p>
         )}

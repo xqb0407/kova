@@ -1,24 +1,31 @@
 # UPSTREAM — Kova modifications over the vendored pi source
 
-This package is vendored from earendil-works/pi `v1.6.0` plus the post-release fixes up
-to `e5d93ea0ab3747293dca5d12280361d04142eeb2` (2026-11-20). This file tracks every local
+This package is vendored from earendil-works/pi `v1.7.0` at
+`fb0fe823539f6d04850f6e34748c01f01f212e1f` (2026-11-27). This file tracks every local
 change so a re-vendor can replay them, and so they can be turned into upstream PRs.
 
 ## How to re-vendor a newer upstream version
 
-1. `git -C <pi-checkout> archive <tag-or-commit> -- packages/agent` | extract to a temp dir.
-2. Copy `src/`, `README.md`, `CHANGELOG.md` over this directory (keep this `UPSTREAM.md`,
-   `NOTICE.md`, `LICENSE`, and the Kova-written `package.json`).
-3. Replay every change listed below. `git diff` against the fresh copy is the source of
-   truth: local commits that touch this directory and are not pure re-vendor are Kova
-   changes.
-4. Update the tag/commit in `NOTICE.md`, run `bun install`, and run the sidecar test suite.
+1. Export the recorded upstream commit and the target tag/commit with
+   `git -C <pi-checkout> archive <tag-or-commit> -- packages/agent` into separate temp dirs.
+2. Three-way merge `src/`, `README.md`, and `CHANGELOG.md` against the recorded base.
+   Keep this `UPSTREAM.md`, `NOTICE.md`, `LICENSE`, and the Kova-written `package.json`
+   (source exports and the `workspace:*` pi-ai dependency).
+3. Review the resulting diff against the target upstream tree for every local change,
+   including changes not yet recorded here.
+4. Align versions and pi-schema with the pi-ai upgrade, update the tag/commit in both
+   tracking documents, run `bun install`, sidecar typecheck/tests, workspace typecheck,
+   and `bun run build:sidecar`. Automation-core tests are under the sidecar's
+   `test/automation` directory and included in its test suite.
 
-## Kova changes (1.6.0 base)
+## Kova changes (1.7.0 base)
 
 None yet.
 
-## Upstream fixes Kova depends on (already in 1.6.0)
+## Upstream fixes Kova depends on (included in 1.7.0)
+
+- `streamProxy()` splits only new chunks before reassembling a partial line, avoiding
+  repeated full-line scans for large streaming events (#12224, added in 1.6.1).
 
 - Aborted tool batches answer every tool call (#9986): without it the transcript keeps
   `tool_use` blocks with no `tool_result`, and the next request fails.

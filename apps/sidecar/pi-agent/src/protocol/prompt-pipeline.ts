@@ -10,10 +10,9 @@
  * - mgmtResolveSession：自动化 runner 经管理队列预建会话。
  */
 import { logAt, logErr } from "../log";
-import { configCwdFor } from "../agent/projects";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { Agent, AgentMessage } from "@earendil-works/pi-agent-core";
-import type { ErrorPayload } from "pi-protocol";
+import { CAPABILITY_REMINDER_PREFIX, type ErrorPayload } from "pi-protocol";
 import { classifyAgentError, toWireError } from "../agent/agent-errors";
 import {
   contextInfo,
@@ -22,7 +21,14 @@ import {
   runCompaction,
   type CompactionOutcome,
 } from "../agent/context";
-import { buildHookPayload, fireHookEvent } from "../agent/hooks";
+import {
+  buildHookPayload,
+  fireHookEvent,
+  hookRunOptions,
+  runHooks,
+  runHooksCollect,
+  type HookDecision,
+} from "../agent/hooks";
 import {
   armBgTasksIdle,
   refreshBgTasks,
@@ -61,7 +67,7 @@ import {
   setActiveReqId,
   beginRun,
 } from "./stream";
-import { emitThreadEvent } from "./thread-events";
+import { beginHostTurnEvents, emitThreadEvent, finishHostTurnEvents } from "./thread-events";
 import { withEventSeq } from "./event-seq";
 import {
   broadcastQueueState,
@@ -96,6 +102,8 @@ import {
   knowledgeRefsRecord,
   libraryRootGet,
   sessionTouch,
+  sessionGet,
+  leaseWorktreeSession,
 } from "../storage/hostdb";
 import { delegationResumeText, runningDelegations } from "../subagent/subagent";
 import { enqueueMgmt } from "./mgmt-queue";
@@ -408,6 +416,9 @@ function isAlreadyProcessingError(err: unknown): boolean {
   return text.includes("Agent is already processing");
 }
 
+/** Stop 钩子要求继续工作的最大次数（每轮）：防钩子 block 死循环 */
+const MAX_STOP_HOOK_CONTINUES = 3;
+
 /** turn 结算结果（onOutcome 回传给调用方；错误以 chunk 下发、不抛出，
  *  无人值守 runner 需要程序化判定成败时经此回调观察） */
 export type PromptTurnOutcome = { ok: boolean; errorText?: string };
@@ -433,6 +444,7 @@ export async function steerIntoActiveRun(
 ): Promise<boolean> {
   // turnEnding：收尾段（finally）已开跑，挂起 finish 的补发已执行过——此刻
   // 受理的并入其 finish 永远没人补发（前端「已并入」徽标滞留不消失）
+  const targetTurnId = run.turnId;
   if (run.stopRequested || run.turnEnding) return false;
   try {
     // 与普通 prompt 同一条附件链路：超限图先归一化到当前模型的
@@ -447,7 +459,7 @@ export async function steerIntoActiveRun(
     // 图片归一化可能解码 1-2 秒；等完再看一眼轮状态——收尾已经开始的注入
     // 不能再塞给 agent（finish 已补发、steer 会滞留到下一轮），返回 false
     // 让调用方落回普通排队路径。
-    if (run.stopRequested || run.turnEnding) return false;
+    if (run.stopRequested || run.turnEnding || run.turnId !== targetTurnId) return false;
     // 并入当前轮与普通发送在「这条消息和目标什么关系」上必须是同一套判据：
     // 用户插话就是在接管，目标该让位。少了这一句，steer 是唯一能绕过
     // 「用户输入即接管」的入口，循环会在用户已经开口之后继续自己往下跑
@@ -458,7 +470,7 @@ export async function steerIntoActiveRun(
       attachments.images.length
         ? [{ type: "text", text }, ...attachments.images]
         : text;
-    const userMsg = { role: "user" as const, content, timestamp: Date.now() };
+    const userMsg = { role: "user" as const, content, timestamp: Date.now(), steerRequestId: reqId };
     run.agent.steer(userMsg);
     if (attachments.images.length) {
       logAt(
@@ -482,6 +494,12 @@ export async function steerIntoActiveRun(
       gen: run.compactionGeneration,
     });
     sendChunk(reqId, { type: "start" });
+    // 诊断：并入成功没有自然日志（只有带图才有），队列条消失/气泡不上屏时
+    // 需要在 worker log 里确认这条到底是 steer 还是普通排队。
+    logAt(
+      "event",
+      `prompt steer accepted: thread=${run.threadId} req=${reqId} chars=${String(msg.text ?? "").length}`,
+    );
     // finish 不发：登记后随宿主轮收尾补发（见 runPromptTurn finally）
     let pending = pendingSteeredFinishes.get(run.threadId);
     if (!pending) {
@@ -577,10 +595,23 @@ export function findUnansweredSteers(run: Running): SteerEntry[] {
   return out;
 }
 
+/** 最后一次模型边界之后、宿主轮真正结束之前仍可能受理新的 steer。
+ *  仅续发还在引擎队列里的用户消息；continue() 按 steeringMode 原子取出整批。 */
+export function pendingSteerAtNaturalEnd(run: Running): boolean {
+  const last = run.agent.state.messages.at(-1);
+  if (run.stopRequested || isQueuePaused(run.threadId) || last?.role !== "assistant" ||
+      last.stopReason !== "stop" || !run.steerEntries?.length) return false;
+  const pending = run.agent.peekQueuedMessages();
+  return run.steerEntries.some((entry) => pending.some((message) => message === entry.message));
+}
+
 /** 并入当前轮（steer）的退化流：threadId -> 已注入、待宿主轮收尾时补发 finish
  *  的请求 id。steered 流提前 finish 会把框架共享的 status 置回 ready（见
  *  steerIntoActiveRun 注释），故挂起到宿主轮真正结束 */
 const pendingSteeredFinishes = new Map<string, Set<string>>();
+
+/** 本轮取得的 Worktree 执行占用：reqId → sessionId（线程键漂移后仍能释放）。 */
+const worktreeLeaseSessions = new Map<string, string>();
 
 /** prompt 入口：排队判定后沿所属线程的串行链执行（prompt 长任务依旧不占 mgmtQueue） */
 export async function dispatchPrompt(
@@ -808,6 +839,11 @@ async function runPromptTurn(
     sendErrorChunk(reqId, errorText, toWireError(classifyAgentError(err, { opaqueFallback: "runtime" })));
     sendChunk(reqId, { type: "finish" });
     onOutcome?.({ ok: false, errorText });
+  } finally {
+    // 线程键可能在本轮改绑（草稿 id → sessionId），按取得占用时记录的会话释放。
+    const leasedSession = worktreeLeaseSessions.get(reqId) ?? running.get(threadId)?.sessionId;
+    worktreeLeaseSessions.delete(reqId);
+    if (leasedSession) await leaseWorktreeSession(leasedSession, reqId, false).catch((err) => logErr("worktree lease release:", err));
   }
 }
 
@@ -836,13 +872,28 @@ async function runTurnBody(
   let run;
   try {
     run = await task;
+    if (run.worktreeId) {
+      const row = await sessionGet(run.sessionId);
+      if (!row?.worktree || row.worktree.status !== "active") {
+        throw new Error("Worktree 工作目录已被清理或不可用，请先在任务中恢复目录再继续。");
+      }
+      await leaseWorktreeSession(run.sessionId, reqId, true);
+      worktreeLeaseSessions.set(reqId, run.sessionId);
+      run.worktree = row.worktree;
+    }
   } catch (err) {
     const errorText = err instanceof Error ? err.message : String(err);
     turnError = errorText;
     // 会话准备段（建会话/读凭据）的抛错都是本地路径：含糊串按运行时归因（§8）
     sendErrorChunk(reqId, errorText, toWireError(classifyAgentError(err, { opaqueFallback: "runtime" })));
+    sendChunk(reqId, { type: "finish" });
     onOutcome?.({ ok: false, errorText });
     return;
+  }
+  // 手动压缩在管理队列外跑 provider 请求；同一会话的新 prompt 等它收尾，
+  // 避免压缩写 checkpoint 与新一轮 agent 初始化并发。
+  if (run.compactionPromise) {
+    await run.compactionPromise.catch(() => undefined);
   }
   // 任务工作区目录不在这里落盘：解析阶段不建（启动时草稿线程也会解析，那时无物
   // 可写，建了就是空壳目录），轮初同样不建——本轮只聊天、不碰文件的会话不该留痕。
@@ -866,6 +917,7 @@ async function runTurnBody(
   touchBgTasksIdle(threadId);
   // 本轮计时起点（链节接棒时已定）；锚点由 persist 在首条 user 行落盘时捕获。
   // 放在改绑之后：旧键轮次可能仍在使用同一个 run，提前清空会毁掉它的收尾打点。
+  run.turnId = reqId;
   run.turnStartedAt = turnStartedAt;
   run.turnFirstResponseAt = undefined;
   run.turnAnchorSeq = undefined;
@@ -972,6 +1024,8 @@ async function runTurnBody(
   run.lengthContinues = 0;
   // autoVerify 验证注入预算同款按轮重置
   run.verifyContinues = 0;
+  // Stop 钩子要求继续工作的预算同款按轮重置
+  run.stopHookContinues = 0;
   // 逐工具审批（含 plan_exit 确认）/挂起提问/MCP 审批理论上不会跨 turn 遗留
   // （abort 已结算），兜底清理防挂起：新用户输入时未决的 plan_exit 按拒绝结算
   clearPendingToolApprovals(run);
@@ -1047,10 +1101,41 @@ async function runTurnBody(
     await run.agent.prompt([...reminderMessages(updates), userMessage]);
   };
 
-  const runStep = async (text: string, images: ImageContent[], updates: readonly string[] = []) => {
+  /**
+   * Stop 落在 prompt 真正启动之前：把用户已经发出的这条消息补进 state 并
+   * 落盘，避免刷新后气泡消失。persist 不 await——同步段先写 JSONL，
+   * sessionTouch/标题在后台；earlyUser 防止没有回答就触发智能标题。
+   */
+  const persistStoppedPrompt = (text: string, images: ImageContent[]): void => {
+    if (!text.trim() && images.length === 0) return;
+    run.agent.state.messages.push({
+      role: "user",
+      content: [{ type: "text", text }, ...images],
+      timestamp: Date.now(),
+    } as AgentMessage);
+    void persist(run, { earlyUser: true }).catch((err) => {
+      logErr("persist stopped prompt failed:", err);
+    });
+  };
+
+  const runStep = async (
+    text: string,
+    images: ImageContent[],
+    updates: readonly string[] = [],
+    /** 只有本轮第一条真实用户 prompt 需要补落盘：委派收敛/Stop 钩子续跑
+     *  传的是合成文本，Stop 时不能当成用户消息写进转录。 */
+    persistPromptOnStop = false,
+  ) => {
+    const persistStoppedInitialPrompt = () => {
+      if (persistPromptOnStop) persistStoppedPrompt(text, images);
+    };
     if (stepStarted) sendChunk(reqId, { type: "finish-step" });
     sendChunk(reqId, { type: "start-step" });
     stepStarted = true;
+    if (run.stopRequested) {
+      persistStoppedInitialPrompt();
+      return;
+    }
     // 请求前阈值守卫（PI-Desktop pre-request guard）：上下文（含这条待发文本、
     // 本轮图片，以及同样随请求下发的前置提示词更新）已越过 hardLimit 就先压缩
     // 再发请求；图片/更新不计入的话，接近阈值时会直接越窗走溢出恢复。压缩
@@ -1082,17 +1167,31 @@ async function runTurnBody(
         emitCompaction(cid, { phase: "failed" });
       }
     }
+    if (run.stopRequested) {
+      persistStoppedInitialPrompt();
+      return;
+    }
     beginRun(threadId);
     try {
-      await promptAgent(text, images, updates);
+      const promptPromise = promptAgent(text, images, updates);
+      // Stop 可能恰好落在「检查之后、新 run 创建之前」：新 AbortController
+      // 不会继承上一次 abort，这里补一刀
+      if (run.stopRequested) run.agent.abort();
+      await promptPromise;
     } catch (err) {
       // 线程串行链已消除本线程并发 prompt；此处兜底 abort 收尾等极窄竞态窗口。
       // 守卫抛错时尚未产生任何事件，waitForIdle 后原地重试一次是干净的。
       if (!isAlreadyProcessingError(err)) throw err;
       logErr("agent.prompt hit active-run guard, retrying after idle");
       await run.agent.waitForIdle();
+      if (run.stopRequested) {
+        persistStoppedInitialPrompt();
+        return;
+      }
       beginRun(threadId);
-      await promptAgent(text, images, updates);
+      const retryPromise = promptAgent(text, images, updates);
+      if (run.stopRequested) run.agent.abort();
+      await retryPromise;
     }
   };
 
@@ -1102,8 +1201,13 @@ async function runTurnBody(
     text: string,
     images: ImageContent[],
     updates: readonly string[] = [],
+    persistPromptOnStop = false,
   ) => {
-    await runStep(text, images, updates);
+    await runStep(text, images, updates, persistPromptOnStop);
+    await recoverOverflow(() => runStep(text, images));
+  };
+
+  const recoverOverflow = async (retry: () => Promise<void>) => {
     if (!run.pendingOverflowRecovery) return;
     run.pendingOverflowRecovery = false;
     if (run.stopRequested) return;
@@ -1129,7 +1233,8 @@ async function runTurnBody(
     emitCompaction(cid, compactionChunkData(outcome));
     // 溢出意味着首次请求确实发出过，更新消息已随上下文进入 state；重试不再
     // 重复投递，避免同一段日期/技能更新在历史里出现两份。
-    await runStep(text, images);
+    if (run.stopRequested) return;
+    await retry();
     if (run.pendingOverflowRecovery) {
       run.pendingOverflowRecovery = false;
       turnError = "Context overflow persisted after compaction. Start a new session.";
@@ -1141,18 +1246,22 @@ async function runTurnBody(
     }
   };
 
-  // Claude Code 式 UserPromptSubmit 钩子：turn 实际开跑时触发（排队消息在
-  // 队首就位后），通知式，v1 不阻塞 prompt
-  fireHookEvent(
-    "UserPromptSubmit",
-    buildHookPayload({
-      event: "UserPromptSubmit",
-      sessionId: run.sessionId,
-      threadId,
-      prompt: msg.text,
-    }),
-    { workspace: configCwdFor(run.cwd, run.projectId) },
-  );
+  // Claude Code 式 UserPromptSubmit 钩子：真实用户提交时触发（排队消息在
+  // 队首就位后），通知式，v1 不阻塞 prompt。goal 续跑/automation 的注入文本
+  // 带 internal 标记，不是用户提交，不触发。
+  if (msg.internal !== true) {
+    fireHookEvent(
+      "UserPromptSubmit",
+      buildHookPayload({
+        event: "UserPromptSubmit",
+        sessionId: run.sessionId,
+        threadId,
+        turnId: run.turnId,
+        prompt: msg.text,
+      }),
+      hookRunOptions(run),
+    );
+  }
 
   // 附件（用户图片）：超限图先经 image-normalize 缩放/转码；处理不了的拒收项
   // 折算成说明行追加到文本尾部（模型可读、刷新后可见），合法项组装 ImageContent
@@ -1168,7 +1277,14 @@ async function runTurnBody(
   });
   // 能力前缀与提醒只进用户消息尾部（系统头必须跨轮字节稳定）；默认无能力时
   // 两个字符串都为空，拼接结果与改造前逐字节相同。
+  // UHP per-task guidance. Keep it in the user message, not the system header:
+  // it can change every task and must not invalidate the cached prefix.
+  const taskInstructions =
+    typeof msg.instructions === "string" && msg.instructions.trim()
+      ? `[Task instructions]\n${msg.instructions.trim()}`
+      : "";
   const promptText = [
+    taskInstructions,
     turnCapabilities.userPrefix,
     noticeAppendedText(String(msg.text ?? ""), promptAttachments.noticeLines),
     renderReminders(turnCapabilities.reminders),
@@ -1187,19 +1303,95 @@ async function runTurnBody(
   run.turnCapabilities = turnCapabilities;
   run.capabilityReminders = [];
   try {
-    await runStepWithRecovery(promptText, promptAttachments.images, promptUpdateTexts);
-    // 后台委派收敛循环（ADR 0089）：turn 结束时若还有运行中的子代理，等它们完成，
-    // 把未投递的报告作为恢复 prompt 继续喂给父代理（同一条 reqId 消息流内续跑）。
-    // 用户 Stop（stopRequested）直接退出。
-    while (!run.stopRequested) {
-      const pending = runningDelegations(run);
-      if (pending.length > 0) {
-        await Promise.all(pending.map((d) => d.completion));
-        if (run.stopRequested) break;
+    // 附件处理期间 Stop：不再跑 SessionStart Hook，直接补落盘并走统一收尾
+    if (run.stopRequested) {
+      persistStoppedPrompt(promptText, promptAttachments.images);
+      return;
+    }
+    // SessionStart 放在轮次复位之后：钩子执行期间用户点 Stop 能落到 run 上
+    // （stopRequested 已归零且 activeReqId 已登记），不会被随后的复位吞掉。
+    const sessionStartContext = await fireSessionStartHook(run);
+    if (run.stopRequested) {
+      // 附件处理/Hook 期间 Stop：同样是「已发出、还没真正 prompt」，补落盘
+      persistStoppedPrompt(promptText, promptAttachments.images);
+      return;
+    }
+    beginHostTurnEvents(run);
+    await runStepWithRecovery(
+      promptText,
+      promptAttachments.images,
+      sessionStartContext ? [...promptUpdateTexts, sessionStartContext] : promptUpdateTexts,
+      true,
+    );
+    // 整轮循环：委派收敛 → Stop 钩子（block 可要求继续）→ 直到自然结束。
+    // 用户 Stop（stopRequested）任何时刻都直接退出。
+    for (;;) {
+      if (run.stopRequested) break;
+      // 后台委派收敛循环（ADR 0089）：turn 结束时若还有运行中的子代理，等它们完成，
+      // 把未投递的报告作为恢复 prompt 继续喂给父代理（同一条 reqId 消息流内续跑）。
+      while (!run.stopRequested) {
+        const pending = runningDelegations(run);
+        if (pending.length > 0) {
+          await Promise.all(pending.map((d) => d.completion));
+          if (run.stopRequested) break;
+        }
+        const resume = delegationResumeText(run);
+        if (!resume) break;
+        await runStepWithRecovery(resume, []);
       }
-      const resume = delegationResumeText(run);
-      if (!resume) break;
-      await runStepWithRecovery(resume, []);
+      if (run.stopRequested) break;
+      // Claude Code 式 Stop：整轮工作收尾时执行；decision=block 表示「还没完」，
+      // 把 reason 作为 follow-up 继续干（有预算，防钩子死循环）。
+      // continue:false（stop=true）表示明确结束，不再续跑。
+      const stopDecision = await runStopHooks(run);
+      if (run.stopRequested) break;
+      if (stopDecision?.decision === "block" && !stopDecision.stop) {
+        const continues: number = run.stopHookContinues ?? 0;
+        if (continues < MAX_STOP_HOOK_CONTINUES) {
+          run.stopHookContinues = continues + 1;
+          const reason =
+            stopDecision.reason?.trim() ||
+            "The Stop hook asked you to keep working. Review the task and continue; " +
+              "finish only when the work is genuinely complete.";
+          logAt("event", `Stop hook requested continuation #${run.stopHookContinues}`);
+          // 复用能力提醒哨兵：这是系统给模型的内部指令，不是用户说的话，
+          // 历史投影按前缀隐藏，也不参与标题/轮锚点/草稿判定。
+          await runStepWithRecovery(
+            `${CAPABILITY_REMINDER_PREFIX}<system-reminder>\n${reason}\n</system-reminder>`,
+            [],
+          );
+          continue;
+        }
+        logErr(
+          `Stop hook continuation budget exhausted (${MAX_STOP_HOOK_CONTINUES}); ending turn`,
+        );
+      }
+      if (!turnError && !stopDecision?.stop && pendingSteerAtNaturalEnd(run)) {
+        if (stepStarted) sendChunk(reqId, { type: "finish-step" });
+        sendChunk(reqId, { type: "start-step" });
+        stepStarted = true;
+        beginRun(threadId);
+        const queued = new Set<unknown>(run.agent.peekQueuedMessages());
+        const batch = run.steerEntries!.filter((entry) => queued.has(entry.message));
+        await run.agent.continue();
+        if (run.pendingOverflowRecovery) {
+          // 失败请求的 user 行已落盘。压缩前撤回，重试时保留每条的身份和附件。
+          for (const entry of batch) {
+            withdrawInjectedSteer(run, entry);
+            entry.seq = undefined;
+          }
+          await recoverOverflow(async () => {
+            for (const entry of batch) entry.gen = run.compactionGeneration;
+            sendChunk(reqId, { type: "finish-step" });
+            sendChunk(reqId, { type: "start-step" });
+            beginRun(threadId);
+            await run.agent.prompt(batch.map((entry) => entry.message as AgentMessage));
+          });
+          if (turnError || run.stopRequested) break;
+        }
+        continue;
+      }
+      break;
     }
   } catch (err) {
     turnError = err instanceof Error ? err.message : String(err);
@@ -1214,6 +1406,7 @@ async function runTurnBody(
   } finally {
     // 收尾开始即关闭 steer 受理窗口（见 Running.turnEnding）
     run.turnEnding = true;
+    finishHostTurnEvents(run, turnError);
     // 后台任务状态探测（P1）：模型工作期间自行退出的任务在这里把状态带回来，
     // header 徽标/快速查看不用等下一次 task_output。fire-and-forget，失败静默。
     void refreshBgTasks(threadId).catch(() => {});
@@ -1318,7 +1511,21 @@ export function mgmtResolveSession(
 
 /** 中止单个线程的 run：父代理、后台子代理、挂起审批/提问与压缩请求全部结算 */
 export function abortRun(run: Running, threadId: string): void {
+  const alreadyStopped = run.stopRequested;
   run.stopRequested = true;
+  // Codex Interrupt：用户主动中止（通知式；重复 abort 只触发一次）
+  if (!alreadyStopped) {
+    fireHookEvent(
+      "Interrupt",
+      buildHookPayload({
+        event: "Interrupt",
+        sessionId: run.sessionId,
+        threadId: run.threadId,
+        turnId: run.turnId,
+      }),
+      hookRunOptions(run),
+    );
+  }
   clearPendingToolApprovals(run);
   cancelPendingQuestions(threadId);
   cancelPendingMcpApprovals(threadId);
@@ -1333,4 +1540,53 @@ export function abortRun(run: Running, threadId: string): void {
   // 正在跑的压缩摘要请求也要中止（runCompaction 会因此放弃装填 checkpoint）
   run.compactionAbort?.abort();
   run.agent.abort();
+}
+
+/**
+ * SessionStart 钩子：来源在 resolveSession 物化时记到 run 上，这里在首个真实
+ * 用户回合开跑前消费一次并清空。
+ *
+ * 不直接在 resolveSession 里发：读取主题、目标按钮、手动压缩等管理请求也会
+ * 物化会话，直接发会让外部命令被 UI 操作误触；也不能每个用户回合都发——
+ * SessionStart 的语义是「会话开始/恢复」，不是「每次提问」。
+ */
+export async function fireSessionStartHook(run: Running): Promise<string | undefined> {
+  const source = run.sessionStartSource;
+  if (!source) return undefined;
+  run.sessionStartSource = undefined;
+  const result = await runHooksCollect(
+    "SessionStart",
+    buildHookPayload({
+      event: "SessionStart",
+      sessionId: run.sessionId,
+      threadId: run.threadId,
+      source,
+    }),
+    hookRunOptions(run),
+  );
+  return result.context;
+}
+
+/**
+ * 整轮结束的 Stop 钩子（runTurnBody 的整轮循环里执行）。
+ *
+ * 为什么不在 agent_end / turn_end 触发：
+ * - turn_end 是每个内部 LLM 轮，带工具调用的轮后面还会继续；
+ * - agent_end 在一次用户回复里也可能触发多次（溢出恢复重跑、委派收敛后的
+ *   恢复 prompt 都会再起一轮），此时工作还没真正结束。
+ * 调用方在委派收敛完成后执行；decision=block 表示钩子要求继续工作。
+ * 用户主动 Stop 不触发（与 Claude Code 的 Stop 语义一致）。
+ */
+export async function runStopHooks(run: Running): Promise<HookDecision | undefined> {
+  if (run.stopRequested) return undefined;
+  return runHooks(
+    "Stop",
+    buildHookPayload({
+      event: "Stop",
+      sessionId: run.sessionId,
+      threadId: run.threadId,
+      turnId: run.turnId,
+    }),
+    hookRunOptions(run),
+  );
 }

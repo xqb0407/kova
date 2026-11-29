@@ -43,6 +43,7 @@ import {
   primaryFolder,
   projectById,
   projectHasFolder,
+  projectHasExecutionFolder,
   projectIdForCwd,
   resolveProjectIdForCwd,
   saveProject as saveProjectRecord,
@@ -94,6 +95,7 @@ import {
   isInjectedUserMessage,
   readCompaction,
   readTranscript,
+  readTranscriptHeaderHarnessPrompt,
   readTranscriptHeaderRemote,
   rewriteTranscriptHeaderCwd,
   scanTranscript,
@@ -145,7 +147,7 @@ import {
   sessionSetProject,
   sessionUpdateCwd,
 } from "../storage/hostdb";
-import { buildHookPayload, fireHookEvent, runHooks } from "../agent/hooks";
+import { buildHookPayload, fireHookEvent, hookResultSummary, hookRunOptions } from "../agent/hooks";
 import { getAutomationPolicy } from "../automation/policy";
 import { EFFECT_FREE_TOOL_NAMES, tagDiagnostic } from "../agent/tool-diagnostics";
 import { cleanupRecovered, scanRunningToolCalls } from "../tools/recovery-journal";
@@ -379,6 +381,7 @@ export async function setSessionCwd(sessionId: string, cwd: string): Promise<voi
     if (isPromptActive(owner.run.threadId)) {
       throw new Error("session is busy: wait for the current response to finish");
     }
+    if (owner.run.worktreeId && owner.run.persistedCwd !== cwd) throw new Error("Worktree 会话不能直接换目录，请新建任务");
     // 同目录 no-op：不重建工具/不重排提示词/不广播（前端也会先挡一层）
     if (owner.run.persistedCwd === cwd) return;
     // 挂起的审批/问题带着旧目录的工具参数：先结算再换目录，避免批准后
@@ -397,6 +400,7 @@ export async function setSessionCwd(sessionId: string, cwd: string): Promise<voi
     throw new Error(`session not found: ${sessionId}`);
   }
   if (row.cwd === cwd) return;
+  if (row.worktreeId) throw new Error("Worktree 会话不能直接换目录，请新建任务");
   // 非驻留会话的挂起行只在转录里：扫一遍，别让重建后的审批落到新目录
   if (scanTranscript(sessionId).pending.length > 0) {
     throw new Error(
@@ -1134,10 +1138,14 @@ export async function resolveSession(
   /** 建会话请求携带的界面显示模型（仅新会话生效）：校验可用后作为初始模型
    *  钉进偏好列，保证首轮应答与用户发送前所见一致 */
   requestedModel?: { provider: string; modelId: string } | null,
+  /** UHP 会话级附加系统提示词（仅新会话生效；恢复会话从 header 读回） */
+  harnessSystemPrompt?: string | null,
+  preparedWorktree?: import("pi-protocol").PreparedWorktreeSession,
 ): Promise<Running> {
   const safeCwd = persistableCwd(cwd, sessionId);
   const existing = running.get(threadId);
   if (existing) {
+    if (preparedWorktree && existing.sessionId !== preparedWorktree.sessionId) throw new Error("此对话已绑定其他会话，请新建任务");
     // 会话已存在也要补绑：建会话时未选目录（persistedCwd 空）而这次请求带了
     // cwd —— 典型场景是先开了对话/先点了上下文面板，之后才选工作目录。
     // 闸：仅草稿会话（hasNoUserTurn）——有过对话的旧会话不再被消息里的 cwd 收养。
@@ -1191,6 +1199,8 @@ export async function resolveSession(
   let persistedCwd = safeCwd ?? "";
   /** 远程执行目标：恢复会话从转录 header 读回；新建会话随请求携带 */
   let resolvedRemote: RemoteTarget | null = null;
+  /** UHP harness 附加系统提示词：恢复会话从 header 读回，新建会话用请求值 */
+  let resolvedHarnessPrompt: string | null = null;
   let restoredMessages: import("@earendil-works/pi-ai").Message[] = [];
   /** 未结算挂起交互行（§4）：物化后重放进台账，挂起卡跨重启不丢 */
   let restoredPending: PendingInteraction[] = [];
@@ -1204,6 +1214,7 @@ export async function resolveSession(
   let scanThinking: string | null = null;
   /** 项目归属：恢复行优先；新会话用请求 projectId，未带时只在 cwd 唯一归属时自动绑定 */
   let resolvedProjectId: string | undefined;
+  let resolvedWorktree = preparedWorktree?.worktree;
   /** 新会话初始模型：lastUsed 命中时钉进偏好列；恢复会话/自动化 turn 保持 null */
   let newSessionModel: ResolvedNewSessionModel | null = null;
 
@@ -1212,6 +1223,7 @@ export async function resolveSession(
     if (!row) throw new Error(`session not found: ${sessionId}`);
     restoredRow = row;
     persistedCwd = row.cwd;
+    resolvedWorktree = row.worktree;
     // IM 驱动的旧会话补来源标：升级前的绑定/主进程启动补标失败时兜底。
     // 打上后 list_sessions 会带 origin:"im"，侧栏才肯把「cwd 不是注册项目」
     // 的会话按目录分组展示。side_chat 等其他 kind 不动。
@@ -1238,6 +1250,7 @@ export async function resolveSession(
     }
     // 远程绑定不存在 DB（Rust 宿主表无此列），事实源是转录 header（新建时写入）
     resolvedRemote = readTranscriptHeaderRemote(sessionId);
+    resolvedHarnessPrompt = readTranscriptHeaderHarnessPrompt(sessionId);
     // M2：单遍扫描同取消息行/检查点/未结算交互（替代 readTranscript+readCompaction 两读文件）
     const scan = scanTranscript(sessionId);
     const transcript = scan.messages;
@@ -1316,8 +1329,8 @@ export async function resolveSession(
     jsonlSeq = Math.max(maxSeq + 1, transcriptSeqFloor(sessionId));
   } else {
     // 新会话：建索引行 + JSONL header
-    sessionId = randomUUID();
-    if (remote && projectId) {
+    sessionId = preparedWorktree?.sessionId ?? randomUUID();
+    if (remote && (projectId || preparedWorktree)) {
       throw new Error("Remote sessions cannot belong to a local project.");
     }
     // 项目会话未显式给 cwd：用 primary folder；显式 projectId 时校验 cwd 属于项目
@@ -1326,7 +1339,8 @@ export async function resolveSession(
       if (!project) throw new Error(`project not found: ${projectId}`);
       if (!persistedCwd) persistedCwd = primaryFolder(project);
     }
-    resolvedProjectId = resolveProjectIdForCwd(projectId, persistedCwd);
+    resolvedProjectId = preparedWorktree ? preparedWorktree.projectId : resolveProjectIdForCwd(projectId, persistedCwd);
+    if (preparedWorktree && persistedCwd !== preparedWorktree.worktree.path) throw new Error("worktree session directory mismatch");
     // 新对话唤回项目：用户在原目录重新开聊时，被移除（隐藏）或归档的项目
     // 自动回到侧栏。只恢复项目卡本身——归档会话保持归档（设置 → 归档 仍可
     // 逐条恢复），非归档会话随项目卡自然回到分组里。
@@ -1355,12 +1369,17 @@ export async function resolveSession(
       newSessionModel = await resolveNewSessionModel(threadId, requestedModel);
     }
     const now = new Date().toISOString();
-    await sessionInsert(sessionId, persistedCwd, {
+    const inserted = await sessionInsert(sessionId, persistedCwd, {
       projectId: resolvedProjectId ?? null,
+      ...(resolvedWorktree ? { worktreeId: resolvedWorktree.id } : {}),
       // IM 通道创建的会话打来源标：侧栏据此让「cwd 不是注册项目」的会话
       // 也按目录分组展示（否则 list 里有、侧栏分组时被隐藏，用户完全看不到）
       ...(isImThread(threadId) ? { kind: "im" } : {}),
     });
+    if (inserted?.worktree) {
+      resolvedWorktree = inserted.worktree;
+      resolvedProjectId = inserted.projectId ?? undefined;
+    }
     // 请求携带的显示模型 / 命中 lastUsed 的会话把模型钉进偏好列：这张表的语义
     // 是「本会话用哪个模型」，不钉住的话刷新/恢复后会回落默认模型，与首轮实际
     // 应答的模型分叉。默认模型兜底（source=default）不落列，保持「没选过就
@@ -1406,9 +1425,15 @@ export async function resolveSession(
         // 远程项目会话：绑定随请求写入 header（恢复时读回，DB 无此列）；
         // 密码等秘密绝不落盘
         ...(remote ? { remote: sanitizeRemoteForHeader(remote) } : {}),
+        // UHP harness 附加系统提示词：会话级稳定段，恢复时读回
+        ...(harnessSystemPrompt && harnessSystemPrompt.trim()
+          ? { harnessPrompt: harnessSystemPrompt }
+          : {}),
       }) + "\n",
     );
     resolvedRemote = remote ?? null;
+    resolvedHarnessPrompt =
+      harnessSystemPrompt && harnessSystemPrompt.trim() ? harnessSystemPrompt : null;
   }
 
   // 运行 cwd = 用户目录，或（未选目录时）按会话隔离的任务子目录；均不回写持久化
@@ -1537,7 +1562,7 @@ export async function resolveSession(
 
   // 技能目录预热（签名缓存，命中零 IO）：系统提示词的技能段从这里取数。
   // 项目虚拟目录（多代码工程合并）随 cwd 求值；普通任务会话为空
-  const effectiveDirs = effectiveDirsForProject(resolvedProjectId, resolvedCwd);
+  const effectiveDirs = resolvedWorktree || restoredRow?.worktreeId ? [] : effectiveDirsForProject(resolvedProjectId, resolvedCwd);
   await ensureSkillsLoaded(
     resolvedCwd,
     effectiveDirs.map((dir) => dir.path),
@@ -1584,9 +1609,12 @@ export async function resolveSession(
     sessionKind: restoredRow?.kind ?? "",
     cwd: resolvedCwd,
     persistedCwd,
+    harnessSystemPrompt: resolvedHarnessPrompt,
     remoteTarget: resolvedRemote,
     externalDirs: effectiveDirs,
     projectId: resolvedProjectId ?? null,
+    worktreeId: resolvedWorktree?.id ?? restoredRow?.worktreeId,
+    worktree: resolvedWorktree,
     persistedSeq,
     jsonlSeq,
     compactionGeneration,
@@ -1745,7 +1773,25 @@ export async function resolveSession(
           },
         );
       }
-      return createProviderRetryStream(
+      // Codex Pre/PostModelRequest：每个逻辑模型请求一对（重试在 retry 流内部
+      // 重放，不重复触发；attempt_number 固定 1，保持与请求生成一一对应）。
+      const requestId = randomUUID();
+      fireHookEvent(
+        "PreModelRequest",
+        buildHookPayload({
+          event: "PreModelRequest",
+          sessionId,
+          threadId: run.threadId,
+          turnId: run.turnId,
+        }),
+        hookRunOptions(run, {
+          model: m.id,
+          attemptNumber: 1,
+          requestId,
+          samplingKind: "sampling",
+        }),
+      );
+      const stream = createProviderRetryStream(
         m,
         effectiveContext,
         requestOptions,
@@ -1757,6 +1803,68 @@ export async function resolveSession(
           },
         }),
       );
+      const tokenUsage = (usage: {
+        input?: number;
+        output?: number;
+        cacheRead?: number;
+        cacheWrite?: number;
+        reasoning?: number;
+        totalTokens?: number;
+      }) => ({
+        input_tokens: Number(usage.input ?? 0),
+        output_tokens: Number(usage.output ?? 0),
+        cached_input_tokens: Number(usage.cacheRead ?? 0),
+        cache_write_input_tokens: Number(usage.cacheWrite ?? 0),
+        reasoning_output_tokens: Number(usage.reasoning ?? 0),
+        total_tokens: Number(usage.totalTokens ?? 0),
+      });
+      void stream
+        .result()
+        .then((message) => {
+          const failed = message.stopReason === "error" || Boolean(message.errorMessage);
+          const cancelled = options?.signal?.aborted === true || run.stopRequested;
+          fireHookEvent(
+            "PostModelRequest",
+            buildHookPayload({
+              event: "PostModelRequest",
+              sessionId,
+              threadId: run.threadId,
+              turnId: run.turnId,
+            }),
+            hookRunOptions(run, {
+              model: m.id,
+              attemptNumber: 1,
+              requestId,
+              samplingKind: "sampling",
+              status: cancelled ? "cancelled" : failed ? "failed" : "completed",
+              responseId: message.responseId ?? null,
+              error: message.errorMessage ?? null,
+              tokenUsage: tokenUsage(message.usage),
+            }),
+          );
+        })
+        .catch((err) => {
+          fireHookEvent(
+            "PostModelRequest",
+            buildHookPayload({
+              event: "PostModelRequest",
+              sessionId,
+              threadId: run.threadId,
+              turnId: run.turnId,
+            }),
+            hookRunOptions(run, {
+              model: m.id,
+              attemptNumber: 1,
+              requestId,
+              samplingKind: "sampling",
+              status: run.stopRequested ? "cancelled" : "failed",
+              responseId: null,
+              error: err instanceof Error ? err.message : String(err),
+              tokenUsage: null,
+            }),
+          );
+        });
+      return stream;
     },
     initialState: {
       systemPrompt: composeModeSystemPrompt(
@@ -1767,7 +1875,9 @@ export async function resolveSession(
         initialDesignTheme,
         undefined,
         effectiveDirs,
-        initialCapabilityPlan.systemSuffix,
+        [initialCapabilityPlan.systemSuffix, resolvedHarnessPrompt]
+          .filter((part): part is string => typeof part === "string" && part.trim().length > 0)
+          .join("\n\n"),
         false,
         configCwdFor(resolvedCwd, resolvedProjectId),
       ),
@@ -1777,26 +1887,12 @@ export async function resolveSession(
       tools: baseTools,
       messages: restoredMessages,
     },
-    // Claude Code 式 PreToolUse 钩子：能力策略 → block/approve 决策 → 审批链
+    // 逐工具审批链：能力策略 → gateToolCall（模式/自动化门禁、PreToolUse 钩子、
+    // 审批级别、PermissionRequest 钩子、挂起确认）。PreToolUse 在 gateToolCall
+    // 内部执行，子代理的 toolGate 因此走同一条链。
     beforeToolCall: async (context) => {
       const capabilityDecision = await runToolBeforeHooks(run.turnCapabilities, context);
       if (capabilityDecision?.block) return capabilityDecision;
-      const decision = await runHooks(
-        "PreToolUse",
-        buildHookPayload({
-          event: "PreToolUse",
-          sessionId: sessionId!,
-          threadId,
-          toolName: context.toolCall.name,
-          toolArgs: context.args,
-        }),
-        { workspace: configCwdFor(run.cwd, run.projectId) },
-      );
-      if (decision?.decision === "block") {
-        return { block: true, reason: tagDiagnostic(decision.reason ?? "Blocked by hook", "policy_denied") };
-      }
-      // approve = 跳过审批直接放行（CC 语义），undefined 交回审批链
-      if (decision?.decision === "approve") return undefined;
       return approvalBeforeToolCall(run, context);
     },
     // PostToolUse / PostToolUseFailure（isError 分流）：能力先收敛结果，
@@ -1823,22 +1919,20 @@ export async function resolveSession(
       await recordGoalToolResult(run, effectiveContext).catch((err) =>
         logErr("goal-evidence: record failed:", err),
       );
-      const summary = effectiveContext.result.content
-        .filter((part): part is { type: "text"; text: string } => part.type === "text")
-        .map((part) => part.text)
-        .join("\n");
+      const summary = hookResultSummary(effectiveContext.result.content);
       fireHookEvent(
         effectiveContext.isError ? "PostToolUseFailure" : "PostToolUse",
         buildHookPayload({
           event: effectiveContext.isError ? "PostToolUseFailure" : "PostToolUse",
           sessionId: sessionId!,
           threadId,
+          turnId: run.turnId,
           toolName: context.toolCall.name,
           toolArgs: context.args,
           isError: effectiveContext.isError,
           resultSummary: summary,
         }),
-        { workspace: configCwdFor(run.cwd, run.projectId) },
+        hookRunOptions(run),
       );
       return capabilityOverride;
     },
@@ -1867,17 +1961,11 @@ export async function resolveSession(
   // 挂起交互重放（§4）：转录里的未结算项进台账（陈旧条目，无活 promise），
   // 前端 get_history/list_pending 拉回挂起卡；用户结算落行解禁，会话解禁驱逐
   if (restoredPending.length) restoreUnsettled(sessionId, threadId, restoredPending);
-  // Claude Code 式 SessionStart 钩子：create = 新建会话，resume = 恢复历史
-  fireHookEvent(
-    "SessionStart",
-    buildHookPayload({
-      event: "SessionStart",
-      sessionId: sessionId!,
-      threadId,
-      source: restoredMessages.length > 0 ? "resume" : "create",
-    }),
-    { workspace: configCwdFor(run.cwd, run.projectId) },
-  );
+  // Claude Code 式 SessionStart 钩子：create = 新建会话，resume = 恢复历史。
+  // 不在这里直接触发——主题水合/目标按钮/手动压缩等管理请求同样会物化 run，
+  // 直接发会让外部命令被 UI 操作误触。来源记到 run 上，由首个真实用户回合
+  // 开跑时消费一次（见 prompt-pipeline.fireSessionStartHook）。
+  run.sessionStartSource = restoredMessages.length > 0 ? "resume" : "create";
   // 恢复的历史会话同样补绑：老会话建时未选目录（row.cwd 空）而这次请求带了 cwd。
   // 闸：仅草稿会话——有对话记录的旧会话被恢复时，不再让请求里的 cwd 改写归属
   if (safeCwd && !persistedCwd && hasNoUserTurn(restoredMessages)) {
@@ -1913,7 +2001,7 @@ export async function projectContextInfo(
 
   const resolvedCwd = row.cwd || taskSessionCwd(sessionId);
   // 项目虚拟目录与 resolveSession 同口径（普通任务会话为空）
-  const projectedExternalDirs = effectiveDirsForProject(
+  const projectedExternalDirs = row.worktreeId ? [] : effectiveDirsForProject(
     row.projectId,
     resolvedCwd,
   );
@@ -1980,6 +2068,7 @@ export async function projectContextInfo(
     subagentTools: [],
   } as unknown as Running;
   stub.subagentTools = buildAgentExtensions(stub, baseTools, definitions);
+  const projectedHarnessPrompt = readTranscriptHeaderHarnessPrompt(sessionId);
 
   return contextInfoFrom({
     model,
@@ -1992,7 +2081,9 @@ export async function projectContextInfo(
       projectedTheme,
       undefined,
       projectedExternalDirs,
-      projectedPlan.systemSuffix,
+      [projectedPlan.systemSuffix, projectedHarnessPrompt]
+        .filter((part): part is string => typeof part === "string" && part.trim().length > 0)
+        .join("\n\n"),
       false,
       configCwdFor(resolvedCwd, row.projectId),
     ),

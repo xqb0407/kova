@@ -99,6 +99,18 @@ describe("messageProjection", () => {
     ]);
   });
 
+  it("confirms identical steered messages by their own request ids", () => {
+    const out = projectPiThreadMessages(input(["a", "b"].map((steerRequestId, timestamp) => ({
+      role: "user" as const,
+      content: "[[queued-steer]] 同一段文字",
+      timestamp,
+      steerRequestId,
+    }))));
+    expect(out.map((message) => message.content[0])).toEqual(["a", "b"].map((requestId) => ({
+      type: "data", name: "steeredNote", data: { requestId },
+    })));
+  });
+
   // 能力收尾提醒哨兵（[[capability-reminder]]）：系统注入、非用户发言——
   // 与 sidecar toUiMessage/thread_snapshot 同口径隐藏，绝不出用户气泡；
   // 跳过不 flush，前后 assistant 并入同组（与 auto-continue 同款语义）
@@ -428,6 +440,35 @@ describe("messageProjection", () => {
     expect(contentParts(out[0]!)[0]).toMatchObject({
       type: "tool-call",
       artifact: { ptc },
+    });
+  });
+
+  it("carries MCP App details into artifact for the tool row", () => {
+    const mcpApp = {
+      server: "weather",
+      tool: "get_weather",
+      resourceUri: "ui://weather-server/dashboard",
+      arguments: { location: "SF" },
+      content: [{ type: "text", text: "Sunny" }],
+      structuredContent: { temperature: 72 },
+    };
+    const out = projectPiThreadMessages(
+      input([
+        assistant([toolCall("tc-app", "mcp", { action: "call", tool: "weather__get_weather" })]),
+        {
+          role: "toolResult",
+          toolCallId: "tc-app",
+          toolName: "mcp",
+          content: [{ type: "text", text: "Sunny" }],
+          isError: false,
+          timestamp: 2,
+          details: { mcpApp },
+        },
+      ]),
+    );
+    expect(contentParts(out[0]!)[0]).toMatchObject({
+      type: "tool-call",
+      artifact: { mcpApp },
     });
   });
 

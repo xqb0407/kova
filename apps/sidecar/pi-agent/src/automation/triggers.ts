@@ -1,9 +1,16 @@
 /**
- * 事件触发器（L1）：webhook / file / git / im 触发 → automation 任务。
+ * 事件触发器（L1）+ 排期触发器（schedule，P1 统一模型）：webhook / file /
+ * git / im / connector / schedule 触发 → automation 任务。
  *
  * 职责边界：
  * - triggers.json 是唯一事实源（sidecar 单写者；Electron main 经
- *   hostAutomationRpc / 协议只读，见 trigger-rpc.ts）；
+ *   hostAutomationRpc / 协议只读，见 trigger-rpc.ts）。version 维持 1：
+ *   独立调度器二进制只读本文件且按 v1 校验/过滤未知类型，升版本会把它
+ *   的加载打回空表；schedule 条目在二进制侧被过滤，恰是期望行为（watcher
+ *   /webhook 不需要排期）。
+ * - schedule 触发器与 task.schedule 的双向镜像见 schedule-mirror.ts；
+ * - connector 触发器（收件箱连接器事项）：轮询与匹配都在 Electron main
+ *   （inbox-connectors 轮询 + trigger-connector.ts），这里只存定义；
  * - 触发执行统一走 scheduler.runWithContext（host RPC 或协议入口），
  *   触发不放宽权限：run 走 automation 既有无人值守策略（policy.ts）。
  */
@@ -12,9 +19,25 @@ import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSyn
 import { dirname, join } from "node:path";
 import { logErr } from "../log";
 
-export type TriggerType = "webhook" | "file" | "git" | "im";
+/**
+ * TriggerType 增加schedule：排期降格为一种触发器（P1 统一模型）。
+ * task.schedule 保留为调度引擎的镜像字段（vendored 引擎无感），
+ * 事实源在 triggers.json 的 schedule 触发器上（见 schedule-mirror.ts）。
+ * 每个任务至多一条 schedule 触发器（确定性 id sched-<taskId>）。
+ */
+export type TriggerType = "schedule" | "webhook" | "file" | "git" | "im" | "connector";
+
+/** connector 触发器的收件箱连接器平台（与 pi-protocol InboxConnectorProvider 同集） */
+export type ConnectorTriggerProvider = "jira" | "gitlab" | "github" | "linear";
 
 export type TriggerConfig =
+  | {
+      type: "schedule";
+      /** 与 ScheduledTask.type 同构 */
+      scheduleType: "cron" | "once" | "interval";
+      /** cron 表达式 | ISO 时间（once） | "60m"（interval） */
+      schedule: string;
+    }
   | {
       type: "webhook";
       /** HMAC 签名密钥（创建时生成；UI 可重置）。值不进日志/审计。 */
@@ -44,6 +67,17 @@ export type TriggerConfig =
       chatId?: string;
       /** 消息正则（源文本匹配） */
       pattern?: string;
+    }
+  | {
+      type: "connector";
+      /** 收件箱连接器平台 */
+      provider: ConnectorTriggerProvider;
+      /** 绑定具体连接器（缺省 = 该 provider 任意已配置连接器） */
+      connectorId?: string;
+      /** 限定 repo / 项目 key（大小写不敏感；缺省任意来源） */
+      sourceName?: string;
+      /** 事项类型过滤（issue↔issue/ticket，pr↔pull_request/merge_request；缺省任意） */
+      itemType?: "issue" | "pr";
     };
 
 export type EventTrigger = {
@@ -147,10 +181,30 @@ function normalizeTrigger(raw: unknown): EventTrigger | null {
   const taskId = typeof r.taskId === "string" ? r.taskId.trim().slice(0, 64) : "";
   if (!id || !taskId || !/^[a-zA-Z0-9_-]{1,64}$/.test(id)) return null;
   const type = r.type;
-  if (type !== "webhook" && type !== "file" && type !== "git" && type !== "im") return null;
+  if (
+    type !== "schedule" &&
+    type !== "webhook" &&
+    type !== "file" &&
+    type !== "git" &&
+    type !== "im" &&
+    type !== "connector"
+  ) {
+    return null;
+  }
   const configRaw = (r.config ?? {}) as Record<string, unknown>;
   let config: TriggerConfig;
-  if (type === "webhook") {
+  if (type === "schedule") {
+    const scheduleType = configRaw.scheduleType;
+    if (scheduleType !== "cron" && scheduleType !== "once" && scheduleType !== "interval") {
+      return null;
+    }
+    const schedule =
+      typeof configRaw.schedule === "string" ? configRaw.schedule.trim() : "";
+    // 只做非空校验；表达式合法性由镜像写入 scheduler.update 时
+    // resolveScheduledTaskDefinition 校验（失败仅记日志，不打断触发器 CRUD）
+    if (!schedule) return null;
+    config = { type: "schedule", scheduleType, schedule };
+  } else if (type === "webhook") {
     const secret = typeof configRaw.secret === "string" ? configRaw.secret.trim() : "";
     if (!secret) return null;
     config = { type: "webhook", secret };
@@ -190,7 +244,7 @@ function normalizeTrigger(raw: unknown): EventTrigger | null {
       return null;
     }
     config = { type: "git", cwd, ...(branchRaw ? { branch: branchRaw } : {}) };
-  } else {
+  } else if (type === "im") {
     const platform = typeof configRaw.platform === "string" ? configRaw.platform.trim() : "";
     if (!platform) return null;
     const chatId =
@@ -206,6 +260,31 @@ function normalizeTrigger(raw: unknown): EventTrigger | null {
       }
     }
     config = { type: "im", platform, ...(chatId ? { chatId } : {}), ...(pattern ? { pattern } : {}) };
+  } else {
+    // connector：收件箱连接器事项触发（provider 必填，其余可选过滤条件）
+    const provider = configRaw.provider;
+    if (provider !== "jira" && provider !== "gitlab" && provider !== "github" && provider !== "linear") {
+      return null;
+    }
+    const connectorId =
+      typeof configRaw.connectorId === "string" && configRaw.connectorId.trim()
+        ? configRaw.connectorId.trim().slice(0, 64)
+        : undefined;
+    const sourceName =
+      typeof configRaw.sourceName === "string" && configRaw.sourceName.trim()
+        ? configRaw.sourceName.trim().slice(0, 160)
+        : undefined;
+    const itemTypeRaw = configRaw.itemType;
+    if (itemTypeRaw !== undefined && itemTypeRaw !== "issue" && itemTypeRaw !== "pr") {
+      return null;
+    }
+    config = {
+      type: "connector",
+      provider,
+      ...(connectorId ? { connectorId } : {}),
+      ...(sourceName ? { sourceName } : {}),
+      ...(itemTypeRaw ? { itemType: itemTypeRaw } : {}),
+    };
   }
   return {
     id,
@@ -220,6 +299,11 @@ function normalizeTrigger(raw: unknown): EventTrigger | null {
 /** 生成 webhook HMAC 密钥（32 字节 hex；secret 只经本函数产生） */
 export function generateWebhookSecret(): string {
   return randomUUID().replace(/-/g, "") + randomUUID().replace(/-/g, "");
+}
+
+/** schedule 触发器的确定性 id（每任务至多一条，幂等迁移/反向同步都靠它） */
+export function scheduleTriggerIdForTask(taskId: string): string {
+  return `sched-${taskId}`;
 }
 
 export function listTriggers(): EventTrigger[] {
@@ -257,6 +341,16 @@ export async function saveTrigger(
   }
   const t = normalizeTrigger(candidate);
   if (!t) throw new Error("trigger: invalid trigger shape");
+  if (t.type === "schedule") {
+    // P1 每任务至多一条排期触发器：镜像层按 sched-<taskId> 单条同步，
+    // 出现第二条会让"第一个启用的排期"变得有歧义，直接拒绝
+    const dup = load().triggers.find(
+      (x) => x.type === "schedule" && x.taskId === t.taskId && x.id !== t.id,
+    );
+    if (dup) {
+      throw new Error("trigger: task already has a schedule trigger");
+    }
+  }
   if (t.config.type === "webhook") {
     // webhook secret 只由 generateWebhookSecret 产生：外部传入短 secret 的
     // 新建请求视为篡改（UI 流程是"创建后展示/重置"，不是"用户填写"）

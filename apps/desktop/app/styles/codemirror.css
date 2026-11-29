@@ -51,6 +51,82 @@
   background-color: var(--background);
 }
 
+/* 行号槽评论入口（cm-comment-gutter.ts）：有行号时加号注册为 lineNumbers
+   的 marker，直接替换该行行号；行号关闭时回退到独立窄 gutter。
+   加号使用 primary 配色，按下/拖动时仍由 cm-code-comment-range 给整行淡蓝底。 */
+.aui-cm-code .cm-comment-gutter {
+  width: 22px;
+}
+
+.aui-cm-code .cm-comment-gutter .cm-gutterElement,
+.aui-cm-code .cm-lineNumbers .cm-gutterElement {
+  position: relative;
+}
+
+.cm-comment-gutter-spacer {
+  display: inline-block;
+  width: 16px;
+  height: 1px;
+}
+
+.cm-comment-gutter-plus {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  width: 20px;
+  height: 20px;
+  transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background-color: var(--primary);
+  color: var(--primary-foreground);
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease-out,
+    color 120ms ease-out;
+}
+
+.cm-comment-gutter-plus:hover,
+.cm-comment-gutter-plus:focus-visible {
+  background-color: color-mix(in oklab, var(--primary) 82%, var(--background));
+  color: var(--primary-foreground);
+  outline: none;
+}
+
+.cm-code-comment-range,
+.cm-code-comment-inline {
+  background-color: color-mix(in oklab, oklch(0.62 0.18 255) 12%, transparent);
+}
+
+/* 评论编辑器的选中底色：与所选代码行同色并连成一片 */
+.cm-code-comment-inline {
+  padding: 4px 8px 6px;
+}
+
+/* Git diff 的行下评论编辑器：沿用 diff 库的选区底色，让行与编辑器连成一片 */
+.code-comment-draft-surface {
+  padding: 2px 8px 6px;
+  background-color: var(
+    --diffs-selection-base,
+    color-mix(in oklab, oklch(0.62 0.18 255) 12%, transparent)
+  );
+}
+
+/* 已提交、待发送的评论卡片（block widget） */
+.cm-code-comment-card {
+  padding: 4px 8px 6px;
+}
+
+.dark .cm-code-comment-range,
+.dark .cm-code-comment-inline {
+  background-color: color-mix(in oklab, oklch(0.7 0.15 250) 20%, transparent);
+}
+
 /* 可编辑视图（Markdown 编辑器等）：只读容器隐藏光标，编辑场景恢复 */
 .aui-cm-edit .cm-content {
   caret-color: auto;

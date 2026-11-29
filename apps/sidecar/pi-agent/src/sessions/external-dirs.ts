@@ -10,6 +10,7 @@ import {
   effectiveDirsForProject,
   primaryFolder,
   projectById,
+  projectHasExecutionFolder,
 } from "../agent/projects";
 import { resolveExternalPath } from "../agent/external-dirs";
 import { projectCwdFor } from "../agent/project-dirs";
@@ -55,6 +56,7 @@ export function unbindRunsOutsideProject(
   for (const run of running.values()) {
     if (run.projectId !== projectId) continue;
     if (run.cwd && keys.has(realOr(run.cwd))) continue;
+    if (folders.length && projectHasExecutionFolder(projectById(projectId), run.cwd, run.worktree)) continue;
     run.projectId = null;
     affected.push(run.sessionId);
   }
@@ -75,7 +77,7 @@ export async function applyProjectBindingToRun(
   );
   if (!run) return false;
   run.projectId = projectId;
-  run.externalDirs = effectiveDirsForProject(projectId, run.cwd);
+  run.externalDirs = run.worktreeId ? [] : effectiveDirsForProject(projectId, run.cwd);
   await applyDirsToRun(run);
   return true;
 }
@@ -106,7 +108,7 @@ export async function recomputeRunsForProject(
       runReal === projectCwd ||
       previous.has(runReal);
     if (!isMember) continue;
-    run.externalDirs = effectiveDirsForProject(run.projectId, run.cwd);
+    run.externalDirs = run.worktreeId ? [] : effectiveDirsForProject(run.projectId, run.cwd);
     await applyDirsToRun(run);
     affected.push(run.sessionId);
   }

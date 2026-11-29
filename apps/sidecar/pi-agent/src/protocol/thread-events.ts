@@ -159,6 +159,32 @@ function stripDelta(e: {
   return base;
 }
 
+/** 主代理 agent_end 后是否还有后台委派在跑：决定前端是否保持 running */
+export function hasRunningDelegations(run: Running): boolean {
+  return [...run.delegations.values()].some(
+    (delegation) => delegation.status === "running",
+  );
+}
+
+// 一个宿主轮可含多次 agent.prompt/continue。只对外发布一次开始和最终结束。
+const hostTurns = new WeakMap<Running, { started: boolean; end?: Record<string, unknown> }>();
+
+export function beginHostTurnEvents(run: Running): void {
+  hostTurns.set(run, { started: false });
+}
+
+export function finishHostTurnEvents(run: Running, error?: string): void {
+  const host = hostTurns.get(run);
+  hostTurns.delete(run);
+  if (!host?.started) return;
+  emitThreadEvent(run.sessionId, {
+    type: "agent_end",
+    ...host.end,
+    ...(error ? { stopReason: "error", errorMessage: error } : {}),
+    ...(run.stopRequested ? { stopReason: "aborted" } : {}),
+  });
+}
+
 /** 挂到 run.agent 的事件桥：随会话解析时调用一次（resolve.ts），线程身份=sessionId。
  *  内部自行 agent.subscribe，Agent 生命周期与会话一致，无需退订句柄。 */
 export function wireSessionEvents(run: Running): void {
@@ -171,7 +197,12 @@ export function wireSessionEvents(run: Running): void {
       case "agent_start":
         turnIndex = 0;
         partials.delete(sessionId);
-        emitThreadEvent(sessionId, { type: "agent_start" });
+        {
+          const host = hostTurns.get(run);
+          if (host?.started) break;
+          if (host) host.started = true;
+          emitThreadEvent(sessionId, { type: "agent_start", turnId: run.turnId });
+        }
         break;
       case "agent_end": {
         partials.delete(sessionId);
@@ -181,8 +212,19 @@ export function wireSessionEvents(run: Running): void {
         const last = event.messages?.at(-1) as
           | { stopReason?: string; errorMessage?: string }
           | undefined;
+        // 主代理结束后还在等后台委派收敛（Task 子代理）时，这一轮并没有真正
+        // 结束：带 willRetry 让前端保持 running。否则 runStatus 先翻 idle，
+        // 队列条的「并入」ghost 会按轮收尾宽限被撤掉，注入消息尚未落盘上屏，
+        // 用户看到的就是「队列条消失、消息也没出现」。
+        const host = hostTurns.get(run);
+        if (host) {
+          host.end = { stopReason: last?.stopReason, errorMessage: last?.errorMessage };
+          break;
+        }
+        const delegationsRunning = hasRunningDelegations(run);
         emitThreadEvent(sessionId, {
           type: "agent_end",
+          ...(delegationsRunning ? { willRetry: true } : {}),
           stopReason: last?.stopReason,
           errorMessage: last?.stopReason === "error" ? last.errorMessage : undefined,
         });

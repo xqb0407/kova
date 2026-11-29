@@ -13,15 +13,30 @@ import type {
   InboxUpdateResponse,
 } from "pi-protocol";
 import { getPiChannel } from "@/lib/pi/pi-channel";
+import { playInboxCue } from "@/lib/notify/sounds";
+import { getInboxConnectors } from "./connectors";
 import type { InboxViewTab } from "./inbox-groups";
 
 /**
  * Inbox 应答类型不在全局 PiResponse 联合里：looseObject 的索引签名会让
  * `res.type === "running"` 等既有收窄退化。这里走通道原语并在出口收窄。
  */
+class InboxRequestError extends Error {
+  constructor(
+    message: string,
+    readonly code?: string,
+  ) {
+    super(message);
+    this.name = "InboxRequestError";
+  }
+}
+
 async function inboxRequest<T>(payload: Record<string, unknown>): Promise<T> {
   const response = await getPiChannel().request(payload);
-  if (response.type === "error") throw new Error(response.errorText);
+  if (response.type === "error") {
+    const code = (response as { error?: { code?: string } }).error?.code;
+    throw new InboxRequestError(response.errorText, code);
+  }
   return response as unknown as T;
 }
 
@@ -53,6 +68,8 @@ const EMPTY_COUNTS: InboxCounts = {
   needsAction: 0,
   unread: 0,
   attention: 0,
+  unreadAttention: 0,
+  history: 0,
   open: 0,
   done: 0,
   archived: 0,
@@ -78,11 +95,25 @@ const listeners = new Set<() => void>();
 
 /** 请求世代：丢弃早于最近一次筛选/刷新发单的旧应答 */
 let issueSeq = 0;
+let detailSeq = 0;
 let inflight = 0;
 let refreshTimer: ReturnType<typeof setTimeout> | null = null;
 let subscribed = false;
 let unsubscribeChannel: (() => void) | null = null;
 let unsubscribeRestart: (() => void) | null = null;
+/** 已出现过条目的外部来源：首轮同步不响提示音，之后的新条目才响。 */
+const seenExternalProviders = new Set<string>();
+/** 首次见到来源后短暂静默，避免首轮同步分多批到达时连环响。 */
+const externalCuePrimedAt = new Map<string, number>();
+const EXTERNAL_CUE_PRIME_MS = 10_000;
+
+function rememberProviders(items: readonly InboxItem[]): void {
+  for (const item of items) {
+    if (item.kind === "external" && item.external?.provider) {
+      seenExternalProviders.add(item.external.provider);
+    }
+  }
+}
 
 function emit() {
   for (const listener of listeners) listener();
@@ -128,10 +159,18 @@ export function useInboxCounts(): InboxCounts {
   );
 }
 
-/** 侧栏徽标：「待关注」= 需处理 ∪ 未读；旧 sidecar 无 attention 时回落 */
+/**
+ * 侧栏/托盘徽标只数「待关注」列表里看得见的未读：标已读即清零。
+ * 稍后提醒未到期、已归档的未读不算，否则会出现有徽标但点进列表是空的。
+ * 旧 sidecar 没有 unreadAttention 时退化为 unread。
+ */
 export function inboxBadgeCount(counts: InboxCounts): number {
-  if (typeof counts.attention === "number") return counts.attention;
-  return counts.needsAction > 0 ? counts.needsAction : counts.unread;
+  return counts.unreadAttention ?? counts.unread ?? counts.attention;
+}
+
+/** 「稍后提醒」里还藏着的未读数：列表空但用户想知道消息去哪了 */
+export function inboxSnoozedUnreadCount(counts: InboxCounts): number {
+  return Math.max(0, (counts.unread ?? 0) - inboxBadgeCount(counts));
 }
 
 function errMsg(error: unknown): string {
@@ -149,9 +188,82 @@ function scheduleRefresh(delay = 200): void {
 
 function onInboxChanged(frame: InboxChangedFrame): void {
   // 计数立即生效（徽标不等列表往返）；列表按当前筛选防抖重拉
+  const previous = current.counts;
   current = { ...current, counts: frame.counts };
   emit();
+  maybePlayExternalCue(frame, previous);
   if (current.loaded) scheduleRefresh();
+}
+
+/**
+ * 外部事项到达提示音。
+ *
+ * - 只在「列表已经加载过、该 provider 已有条目」后响：首次同步/刚打开页面
+ *   的一批历史条目不该连环响。
+ * - 只有 attention 计数增加才响：自己评论/PR 动作把条目标已读时不响。
+ * - 已在当前列表里的 itemId 只算更新（评论数/状态变化），不响。
+ * - 真正的静音/聚焦判断在 playInboxCue 内（复用通知偏好）。
+ */
+function maybePlayExternalCue(
+  frame: InboxChangedFrame,
+  previous: InboxCounts,
+): void {
+  if (frame.reason !== "upsert") return;
+  // 自己的评论/PR 动作会把条目更新成已读；attention 没增加时不要响
+  if (frame.counts.attention <= previous.attention) return;
+  const itemId = frame.itemId ?? "";
+  if (!itemId.startsWith("external:")) return;
+  if (current.items.some((item) => item.id === itemId)) return;
+  const provider = itemId.split(":")[1] ?? "";
+  if (!provider) return;
+  if (!seenExternalProviders.has(provider)) {
+    // 该来源第一次出现（含首次同步）：记住并进入短暂静默，不响
+    seenExternalProviders.add(provider);
+    externalCuePrimedAt.set(provider, Date.now());
+    return;
+  }
+  const primedAt = externalCuePrimedAt.get(provider);
+  if (primedAt && Date.now() - primedAt < EXTERNAL_CUE_PRIME_MS) return;
+  if (!externalCueEnabled(provider, frame)) return;
+  playInboxCue();
+}
+
+/** 提示音遵守连接器级开关、来源静音与 Issue/PR 分类。 */
+function externalCueEnabled(
+  provider: string,
+  frame: InboxChangedFrame,
+): boolean {
+  const snapshot = getInboxConnectors();
+  const connector = snapshot.connectors.find((entry) => entry.provider === provider);
+  if (!connector) return true;
+  if (connector.desktopNotifications === false) return false;
+  if (connector.mutedUntil) {
+    const until = Date.parse(connector.mutedUntil);
+    if (Number.isFinite(until) && until > Date.now()) return false;
+  }
+  const source = frame.sourceName?.trim().toLowerCase();
+  if (
+    source &&
+    connector.mutedSources?.some(
+      (entry) => entry.trim().toLowerCase() === source,
+    )
+  ) {
+    return false;
+  }
+  const type = (frame.itemType ?? "").toLowerCase();
+  if (
+    (type === "pull_request" || type === "merge_request") &&
+    connector.notifyPullRequests === false
+  ) {
+    return false;
+  }
+  if (
+    (type === "issue" || type === "ticket") &&
+    connector.notifyIssues === false
+  ) {
+    return false;
+  }
+  return true;
 }
 
 function ensureChannelSubscription(): void {
@@ -175,6 +287,9 @@ function ensureChannelSubscription(): void {
     }
     // sidecar 换代（dev 热重启/崩溃重启）后旧投影可能已过期，重拉一次
     const offRestart = channel.subscribeSidecarRestart?.(() => {
+      // 换代后首次同步会重新推一批历史条目：清掉提示音 priming，避免当成新消息
+      seenExternalProviders.clear();
+      externalCuePrimedAt.clear();
       void refreshInbox().catch(() => {});
     });
     if (offRestart && typeof (offRestart as Promise<() => void>).then === "function") {
@@ -219,6 +334,7 @@ export async function refreshInbox(): Promise<void> {
     });
     inflight = Math.max(0, inflight - 1);
     if (dropStaleResponse(seq)) return;
+    rememberProviders(res.items);
     setSnapshot({
       ...current,
       loaded: true,
@@ -258,6 +374,7 @@ export async function loadMoreInbox(): Promise<void> {
     inflight = Math.max(0, inflight - 1);
     if (dropStaleResponse(seq)) return;
     const seen = new Set(current.items.map((item) => item.id));
+    rememberProviders(res.items);
     setSnapshot({
       ...current,
       loading: inflight > 0,
@@ -297,6 +414,7 @@ export async function setInboxTab(tab: InboxViewTab): Promise<void> {
 }
 
 export async function loadInboxDetail(itemId: string): Promise<void> {
+  const seq = ++detailSeq;
   current = {
     ...current,
     detailItemId: itemId,
@@ -307,20 +425,18 @@ export async function loadInboxDetail(itemId: string): Promise<void> {
   emit();
   try {
     const res = await inboxRequest<InboxItemResponse>({ type: "inbox_item", itemId });
-    if (current.detailItemId !== itemId) return;
+    if (seq !== detailSeq || current.detailItemId !== itemId) return;
     setSnapshot({
       ...current,
       detailLoading: false,
       detail: res.detail ?? null,
       detailError: null,
-      // stale 不是加载失败：详情面板自身会显示「来源已不存在」，
-      // 不要把列表头部的错误条也点亮。
-      error: null,
+
     });
     // 详情带回更新的 item（可能已被另一端结算）
     updateItemInList(res.item);
   } catch (error) {
-    if (current.detailItemId !== itemId) return;
+    if (seq !== detailSeq || current.detailItemId !== itemId) return;
     setSnapshot({
       ...current,
       detailLoading: false,
@@ -381,7 +497,7 @@ export async function updateInboxItems(
     type: "inbox_update",
     itemIds,
     patch,
-    // all=true：服务端按筛选条件跨分页更新（「全部已读」）。itemIds 仍随请求
+    // all=true：服务端按筛选条件跨分页更新（「全部标为已读」）。itemIds 仍随请求
     // 发送，旧 sidecar 不认 all 时至少处理当前已加载的一页（优雅降级）。
     ...(options?.all
       ? { all: true, filter: options.filter ?? current.filter }
@@ -395,28 +511,20 @@ export async function updateInboxItems(
 }
 
 /**
- * 「全部已读」：跨分页生效，且不被来源/搜索筛选切碎——按钮长在 Tab 行，
- * 语义就是清空整个待关注。includeSnoozed 让 snooze 中的未读也一起标记，
- * 否则 counts.unread 永远清不零，按钮会一直亮着却“点了没反应”。
- * archived=true 触发服务端清扫：已结束仍挂着 requiresAction 的失败报告
- * （子代理/后台命令/自动化）标已读后不会自行离开待关注，只标已读会落进
- * 「按钮灰了、列表不空」的死局——清扫把它们收进已归档（可恢复）。未结算
- * 的审批/提问/目标服务端只标已读、绝不归档（不能把等你决定的事藏掉）。
+ * 「全部标为已读」：跨分页生效，且不被来源/搜索筛选切碎——按钮长在 Tab 行，
+ * 语义就是标记全部未读，而不是清空待关注。includeSnoozed 让 snooze 中的
+ * 未读也一起标记，否则 counts.unread 永远清不零。
+ *
+ * 只更新已读，不归档任何条目：失败报告/仍需动作的事项标记已读后继续留在
+ * 待关注，由用户自己决定归档或处理，避免点「全部标为已读」时列表突然被清空。
  */
 export async function markAllInboxRead(): Promise<InboxUpdateResponse> {
   const unread = current.items.filter((item) => !item.readAt && !item.archivedAt);
   const ids = unread.map((item) => item.id);
-  const options: { all: boolean; filter: InboxFilter } = {
+  return updateInboxItems(ids, { read: true }, {
     all: true,
     filter: { tab: "attention", includeSnoozed: true },
-  };
-  try {
-    return await updateInboxItems(ids, { read: true, archived: true }, options);
-  } catch {
-    // 旧 sidecar 不认 all：itemIds 兜底路径对未结算审批应用 archived 会抛
-    // INBOX_ACTION_NOT_ALLOWED——退回只标已读的旧口径（降级成只清已加载页）
-    return updateInboxItems(ids, { read: true }, options);
-  }
+  });
 }
 
 /** 测试缝：清空 store 与订阅 */
@@ -431,7 +539,10 @@ export function resetInboxStoreForTest(): void {
   unsubscribeRestart = null;
   subscribed = false;
   issueSeq += 1;
+  detailSeq += 1;
   inflight = 0;
   current = EMPTY;
+  seenExternalProviders.clear();
+  externalCuePrimedAt.clear();
   listeners.clear();
 }

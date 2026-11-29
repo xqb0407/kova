@@ -38,9 +38,7 @@ import {
 import { createPiThreadState, type PiThreadState } from "./threadState";
 import type { PiClient, PiQueueEntry, PiThreadMetadata } from "../types";
 import { base64ImageFile } from "@/lib/attachments/prompt-attachments";
-import { imageAttachmentBlockedReason } from "@/lib/pi/pi-image-gate";
 import { previewQueueContent } from "@/lib/pi/queue-preview";
-import { toast } from "@/components/ui/toast";
 import {
   responseForToolApproval,
   splitHostUiRequests,
@@ -85,6 +83,7 @@ import { rekeyPanelOpenPref } from "@/lib/panels/panel-open-pref";
 import { purgeThreadTurns } from "@/lib/panels/turn-collapse";
 import { registerPerfProbeSource } from "@/lib/perf-probe";
 import { isDesktop } from "@/lib/desktop-env";
+import { getWorktreeDraft, setWorktreeDraft, setWorktreeDraftStatus } from "@/lib/workspace/worktree-draft";
 import { installRestartReconcile, isPiStateBusy } from "./sidecar-restart-reconcile";
 
 const EMPTY_THREAD_STATE = createPiThreadState("__pending__");
@@ -406,23 +405,9 @@ export const restoreQueueItemsToComposer = async (
     aui.composer.setText(draft.trim().length > 0 ? `${draft}\n\n${restored}` : restored);
   }
   let index = 0;
-  // 纯文本输入模型：回填的图片不进草稿（与粘贴/文件选择同一道闸，见
-  // pi-image-gate；addAttachment 直调不过 validatePromptFile，这里补上）。
-  // 门判定按线程模型，循环外只提示一次防刷屏。
-  let imageGateNotified = false;
-  // 闸门按本 runtime 所在会话判定（主对话/副屏各一个实例；模块级登记会串台）
-  const gateThreadId = aui.threads.getState().mainThreadId;
   for (const item of items) {
     for (const attachment of item.attachments ?? []) {
       if (!attachment.data) continue;
-      const gateError = imageAttachmentBlockedReason(gateThreadId);
-      if (gateError) {
-        if (!imageGateNotified) {
-          toast.error(gateError);
-          imageGateNotified = true;
-        }
-        continue;
-      }
       const file = base64ImageFile(
         attachment.name,
         attachment.mimeType,
@@ -896,7 +881,10 @@ export const usePiRuntime = (options: PiRuntimeOptions): AssistantRuntime => {
       // 解析——缓存缺失/失效时首轮换成默认模型，界面从「最近使用」瞬间回落默认，
       // 偏好回拉后又跳回来（发送后 A→B→A 的根因）
       const draftModel = threadId ? getThreadModelSnapshot(threadId) : null;
+      const worktree = threadId ? getWorktreeDraft(threadId)?.request : undefined;
+      if (worktree && threadId) setWorktreeDraftStatus(threadId, "creating");
       const snapshot = await client.createThread({
+        ...(worktree ? { worktree } : {}),
         ...(workspacePath !== undefined ? { workspacePath } : {}),
         ...(draftModel
           ? {
@@ -906,6 +894,9 @@ export const usePiRuntime = (options: PiRuntimeOptions): AssistantRuntime => {
               },
             }
           : {}),
+      }).catch((error: unknown) => {
+        if (worktree && threadId) setWorktreeDraftStatus(threadId, "failed", error instanceof Error ? error.message : String(error));
+        throw error;
       });
       const remoteId = snapshot.metadata.id;
       // 桌面扩展：登记本地线程 id -> sessionId 绑定（与旧链路 adapter 的
@@ -954,6 +945,7 @@ export const usePiRuntime = (options: PiRuntimeOptions): AssistantRuntime => {
             .catch(() => {});
         }
       }
+      if (worktree && threadId) setWorktreeDraft(threadId, null);
       return {
         remoteId,
         externalId: snapshot.metadata.id,

@@ -105,7 +105,7 @@ export const ChangelogTimeline: FC<{
                     </span>
                   ) : null}
                   {isCurrent ? (
-                    <span className="bg-primary/10 text-primary rounded-full px-2 py-0.5 text-[11px] font-medium">
+                    <span className="bg-primary/10 text-primary rounded-full px-2 py-0.5 text-[0.6875rem] font-medium">
                       {t("settings.changelog.current")}
                     </span>
                   ) : null}

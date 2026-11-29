@@ -1,7 +1,7 @@
 {
   "name": "kova-electron-main",
   "private": true,
-  "version": "1.2.4",
+  "version": "1.2.7",
   "license": "Apache-2.0",
   "type": "module",
   "main": "dist/main.cjs",
@@ -12,6 +12,8 @@
     "typecheck": "tsc --noEmit",
     "test": "bun test",
     "e2e:inbox": "node scripts/e2e-inbox.mjs",
+    "e2e:media": "node scripts/e2e-media-capability.mjs",
+    "e2e:file-tree": "node scripts/e2e-file-tree.mjs",
     "dist": "electron-builder",
     "dist:dev": "electron-builder --config electron-builder.dev.yml"
   },
@@ -19,6 +21,7 @@
     "node-pty": "^1.0.0",
     "automation-core": "workspace:*",
     "pi-protocol": "workspace:*",
+    "uhp-protocol": "workspace:*",
     "pi-sandbox": "workspace:*",
     "pi-edit-match": "workspace:*",
     "ws": "^8.18.0"

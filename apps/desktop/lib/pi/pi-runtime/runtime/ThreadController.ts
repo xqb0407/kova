@@ -50,8 +50,17 @@ import {
   quoteToMarkdownBlock,
 } from "./messageProjection";
 import { expandCodeDirectives } from "@/lib/composer/code-reference";
+import {
+  collectCodeCommentIds,
+  expandCodeCommentDirectives,
+} from "@/lib/composer/code-comment";
+import {
+  clearCodeComments,
+  getCodeComment,
+} from "@/lib/composer/code-comment-store";
 import { expandCommitDirectives } from "@/lib/composer/commit-reference";
 import { buildLibraryContext } from "@/lib/composer/library-reference";
+import { buildInboxContextBlock } from "@/lib/composer/inbox-reference";
 import { prefetchLibraryNoteBodies } from "@/lib/composer/library-note-inline";
 import { prefetchLibraryAutoHints } from "@/lib/composer/library-auto-hints";
 import { projectFolderFor } from "@/lib/workspace/library-save-note";
@@ -64,7 +73,6 @@ import {
   responseForToolApproval,
   type PiInterruptAnswer,
 } from "./hostUi";
-import { maybeWarnUnsupportedImages } from "@/lib/pi/pi-vision-warning";
 import type {
   PiClearedQueue,
   PiClient,
@@ -314,7 +322,14 @@ export const buildPiSendInput = (
     // 芯片、编辑重发拿回芯片），/name 还原与模板展开在 sidecar 请求时完成
     // （transformContext → expandUserCommandMessages）
     const userText = textChunks
-      .map((chunk) => expandCommitDirectives(expandCodeDirectives(chunk)))
+      .map((chunk) =>
+        expandCommitDirectives(
+          expandCodeCommentDirectives(
+            expandCodeDirectives(chunk),
+            getCodeComment,
+          ),
+        ),
+      )
       .join("\n\n");
     const refsLines = buildLibraryContext(userText, (block) =>
       inlineNoteBlocks.push(block),
@@ -327,6 +342,9 @@ export const buildPiSendInput = (
         `[[library-refs:${boundary}]]\n${refsLines}\n[[/library-refs:${boundary}]]`,
       );
     }
+    // 收件箱事项芯片（「交给 Agent」）：上下文快照进隐藏块，见 inbox-reference
+    const inboxBlock = buildInboxContextBlock(userText, boundary);
+    if (inboxBlock) contextBlocks.push(inboxBlock);
     if (inlineNoteBlocks.length > 0) {
       contextBlocks.push(
         `[[library-notes:${boundary}]]\n${inlineNoteBlocks.join("\n")}\n[[/library-notes:${boundary}]]`,
@@ -507,6 +525,12 @@ type OptimisticUserMessage = {
   requestId?: string;
 };
 
+/** 终结帧后乐观镜像的清理宽限。终帧（finish/error）先于强制快照派发，而
+ *  Stop 期间立即落盘的用户行只能随快照回来；若终帧同步撤镜像，用户会先看到
+ *  自己刚发的消息消失、稍后快照回来再重新出现。留一个短窗口让回显/快照接管，
+ *  超时仍无回显才按失败清理。 */
+const PENDING_PROMPT_FINISH_GRACE_MS = 800;
+
 const markStateRunning = (state: PiThreadState): PiThreadState => {
   if (state.runStatus === "running" && state.metadata.status === "running") {
     return state;
@@ -567,6 +591,11 @@ export class PiThreadController implements PiThreadControllerLike {
       /** 发送时状态里的 user 行数：起跑前快照若已带回回显，据此避免重复上屏 */
       baseUserMessages: number;
     }
+  >();
+  /** finish 后等待回显接管的宽限清理计时器（见 PENDING_PROMPT_FINISH_GRACE_MS） */
+  private readonly pendingPromptFinishTimers = new Map<
+    string,
+    ReturnType<typeof setTimeout>
   >();
   private unsubscribeFromEvents: (() => void) | null = null;
   /** prompt 起跑通知退订（见 ensureEventSubscription / dropLocalQueueEntry） */
@@ -679,7 +708,15 @@ export class PiThreadController implements PiThreadControllerLike {
     this.metadataListeners.clear();
     this.messageListeners.clear();
     this.pendingPromptMessages.clear();
+    this.clearPendingPromptFinishTimers();
     this.disconnectFromEvents();
+  }
+
+  private clearPendingPromptFinishTimers() {
+    for (const timer of this.pendingPromptFinishTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.pendingPromptFinishTimers.clear();
   }
 
   /** 是否有消费者（挂载中的 runtime / 连接保留期）：控制器缓存 LRU 淘汰前
@@ -852,6 +889,10 @@ export class PiThreadController implements PiThreadControllerLike {
     // 自动召回与正文预取共用同一份 parts，避免重复拆 message。
     // autoHintedRels：本线程已提示过的笔记不重复注入（长会话降噪）。
     const sendParts = appendMessageParts(message);
+    // 评论芯片随消息发出后，清掉行下待发送卡片（失败分支不清，保留草稿）
+    const commentIds = sendParts.flatMap((part) =>
+      part.type === "text" ? collectCodeCommentIds(part.text) : [],
+    );
     // 自动召回的工作空间优先：会话有项目 cwd 时，命中 `项目/<目录名>/` 的
     // 笔记稳定提前（与 @ 选择器同规则；无目录任务不 boost）
     const sessionCwd = piSessionCwdMap.get(this.threadId);
@@ -873,11 +914,6 @@ export class PiThreadController implements PiThreadControllerLike {
     // 中服务端），起跑/终结通知也按它找回本条消息（见 pendingPromptMessages）
     const requestId = options?.requestId ?? this.newQueueRequestId();
     const input: PiSendMessageInput = { ...built, requestId };
-    // 发图能力提示：当前模型目录元数据标为纯文本输入而本次发送含图时 toast
-    // 提醒——请求侧降级（pi-ai downgradeUnsupportedImages）会把图片替换成占位
-    // 文本，模型看不到但仍可应答；composer 附件入口另有同口径硬闸（见
-    // lib/pi/pi-image-gate.ts）。排队/steer/重生重发同经此汇聚点。
-    maybeWarnUnsupportedImages(this.threadId, (input.attachments?.length ?? 0) > 0);
     this.ensureEventSubscription({ includeSnapshot: false });
 
     // 起跑上屏的登记口径：steer 并入语义本就「无感」（有并入徽标/回显承担
@@ -894,7 +930,9 @@ export class PiThreadController implements PiThreadControllerLike {
 
     if (isQueuedSend) {
       try {
-        return await this.sendQueued(input, behavior ?? "followUp");
+        const result = await this.sendQueued(input, behavior ?? "followUp");
+        clearCodeComments(commentIds);
+        return result;
       } catch (error) {
         // 入队失败（上限/传输异常）：本条不会起跑，撤掉待上屏登记
         this.pendingPromptMessages.delete(requestId);
@@ -915,6 +953,7 @@ export class PiThreadController implements PiThreadControllerLike {
         this.setState({ ...this.state, lastError: errorText(error) });
         throw error;
       }
+      clearCodeComments(commentIds);
       return;
     }
 
@@ -957,6 +996,7 @@ export class PiThreadController implements PiThreadControllerLike {
       });
       throw error;
     }
+    clearCodeComments(commentIds);
   }
 
   /** 重新生成：core 传的 parentId 是「被重生成 assistant 的前一条消息 id」，
@@ -1198,18 +1238,33 @@ export class PiThreadController implements PiThreadControllerLike {
   }
 
   /** 终结兜底：该 reqId 的 finish/error 已到，若镜像还没被回显确认（起跑后
-   *  失败/被停止，消息从未落到转录），撤掉它，避免幽灵气泡留到下次刷新。 */
+   *  失败/被停止，消息从未落到转录），撤掉它，避免幽灵气泡留到下次刷新。
+   *
+   *  终帧与「本轮已结束」的强制快照是先后脚派发的，且 Stop 路径会先把用户行
+   *  立即落盘、快照随后带回。这里不能同步撤镜像——否则已落盘的消息会先消失、
+   *  再随快照重现。宽限 PENDING_PROMPT_FINISH_GRACE_MS，让回显/快照先接管；
+   *  期间 reconcile 确认回显后会自行摘除镜像，计时器找不到目标即退出。 */
   private finishPendingPrompt(requestId: string) {
     const pending = this.pendingPromptMessages.get(requestId);
     if (!pending) return;
     this.pendingPromptMessages.delete(requestId);
     if (!pending.revealed) return;
-    const index = this.optimisticUserMessages.findIndex(
+    const hasMirror = this.optimisticUserMessages.some(
       (entry) => entry.requestId === requestId,
     );
-    if (index === -1) return;
-    this.optimisticUserMessages.splice(index, 1);
-    this.recomputeProjectedMessagesAndNotify();
+    if (!hasMirror) return;
+    const existing = this.pendingPromptFinishTimers.get(requestId);
+    if (existing) clearTimeout(existing);
+    const timer = setTimeout(() => {
+      this.pendingPromptFinishTimers.delete(requestId);
+      const index = this.optimisticUserMessages.findIndex(
+        (entry) => entry.requestId === requestId,
+      );
+      if (index === -1) return;
+      this.optimisticUserMessages.splice(index, 1);
+      this.recomputeProjectedMessagesAndNotify();
+    }, PENDING_PROMPT_FINISH_GRACE_MS);
+    this.pendingPromptFinishTimers.set(requestId, timer);
   }
 
   /** sidecar 换代（pi_restarted）：旧实例的在飞 prompt 不会再收到 finish，
@@ -1224,6 +1279,8 @@ export class PiThreadController implements PiThreadControllerLike {
     }
     const kept = this.optimisticUserMessages.filter((entry) => !entry.requestId);
     if (kept.length === this.optimisticUserMessages.length) return;
+    // 旧实例的 prompt 不会再收终帧，宽限计时器也没有意义
+    this.clearPendingPromptFinishTimers();
     this.optimisticUserMessages.length = 0;
     this.optimisticUserMessages.push(...kept);
     this.recomputeProjectedMessagesAndNotify();
@@ -1337,7 +1394,7 @@ export class PiThreadController implements PiThreadControllerLike {
     // 镜像，而带前缀的回显经哨兵剥离后虽然能匹配（见 userContentKey），
     // 撤销登记可以连那一帧的闪现都省掉
     this.pendingPromptMessages.delete(id);
-    await this.client.queueSteer(this.threadId, id);
+    await this.client.queueSteer(this.threadId, id, this.state.metadata.activeTurnId ?? null);
   }
 
   /** 改动（4a）：弹出队首（接力泵）。客户端不支持时返回 null（视为无孤儿）。 */

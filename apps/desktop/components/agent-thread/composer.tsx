@@ -18,6 +18,7 @@ import { toast } from "@/components/ui/toast";
 import { useT } from "@/lib/i18n";
 import { directiveChipVariants } from "@/components/assistant-ui/elements/directive-text.aui";
 import { ElementRefDialogHost } from "./element-ref-dialog";
+import { CodeCommentDialogHost } from "./code-comment-dialog";
 import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
 import {
   Tooltip,
@@ -28,7 +29,6 @@ import {
   notifyNoModelSelected,
   useModelGate,
 } from "@/lib/pi/pi-model-gate";
-import { useImageSupportGate } from "@/lib/pi/pi-image-gate";
 import { PiModelPicker } from "@/components/agent-thread/model-picker";
 import {
   CapabilityModeChip,
@@ -92,6 +92,8 @@ import {
   XIcon,
 } from "lucide-react";
 import { WorkspaceCreateDialog } from "@/components/agent-thread/workspace-create-dialog";
+import { WorktreeControl } from "./worktree-control";
+import { useWorktreeDraft } from "@/lib/workspace/worktree-draft";
 import {
   ProjectFolderClosedIcon,
   ProjectFolderOpenIcon,
@@ -131,7 +133,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "../ui/input";
-import { cn } from "cn";
+import { cn } from "@/lib/utils";
 import { useGitStatus } from "@/lib/git/git-status";
 import { gitBranches, gitCheckout, type GitBranches } from "@/lib/git/git";
 import { useCurrentAppMode } from "@/lib/pi/pi-session-app-mode";
@@ -275,7 +277,7 @@ const ImeEnterGuard: FC<{
   );
 };
 
-export const Composer: FC = () => {
+export const Composer: FC<{ empty?: boolean }> = ({ empty = false }) => {
   // 划词辅助会话：composer 收敛成「输入 + 发送」——workspace/附件入口/模式与
   // 模型等选择器全部让位（模型与目录随创建继承自父会话），见 SideChatScope。
   const sideChat = useSideChatScope() != null;
@@ -306,9 +308,6 @@ export const Composer: FC = () => {
   // 模型选择器（见 pi-model-gate）
   const gate = useModelGate();
   const noModel = !gate.usable;
-  // 纯文本输入模型：图片附件入口整体关停（多模态降级闭环第③道，见
-  // pi-image-gate）；同步侧 validatePromptFile 同口径拒收粘贴/文件选择
-  const imageGate = useImageSupportGate();
 
   // 提示词优化：当前草稿交给会话模型做独立 one-shot 改写（芯片保护在
   // sidecar 表驱动还原），进行中全锁、结果回填、toast 可撤销（⌘Z 同效）
@@ -391,6 +390,7 @@ export const Composer: FC = () => {
       {/* 元素引用详情 Dialog 宿主：浏览器面板「选择元素」插入的芯片被点击时，
           由它弹出元素详情（截图/选择器/HTML，见 lib/element-refs） */}
       <ElementRefDialogHost />
+      <CodeCommentDialogHost />
       <McpPromptDialog />
       <ComposerPrimitive.Root className="aui-composer-root relative flex w-full flex-col">
         {/* 输入框上方四条悬浮条的间距约定：各自带
@@ -410,10 +410,7 @@ export const Composer: FC = () => {
             审批卡讲的是「这一轮卡在哪等你」，两者同时在场时目标态在更下面一层，
             视线自然先落在阻塞上 */}
         <GoalStrip />
-        <ComposerPrimitive.AttachmentDropzone
-          asChild
-          disabled={!imageGate.canAttachImages}
-        >
+        <ComposerPrimitive.AttachmentDropzone asChild>
           {/* 单层玻璃卡（全态同款）：无描边无阴影，只有 --composer-bg/85 + 毛玻璃，
               欢迎页（空会话）与有消息后不再分两套皮。卡底透出下面的内容才是对的，
               实心面板/灰壳会把消息流与问候区切出一条硬边。
@@ -425,8 +422,14 @@ export const Composer: FC = () => {
             className={cn(
               // z-10：底栏灰带向上垫到卡片圆角后面（见下方 footer 的 -mt），
               // 卡片必须盖在灰带上，圆角缺口里透出的才是灰而不是被灰盖住
-              "relative z-10 flex w-full cursor-text flex-col rounded-(--composer-radius) transition-[background-color,border-color] shadow-[0_1px_8px_rgb(0_0_0/0.04),0_1px_2px_rgb(0_0_0/0.03)]",
-              "gap-1.5 border border-border/55  bg-(--composer-bg)/85 p-(--composer-padding) backdrop-blur-sm backdrop-saturate-110 data-[dragging=true]:border-ring data-[dragging=true]:border-dashed data-[dragging=true]:bg-[color-mix(in_oklab,var(--color-accent)_25%,var(--color-background))]",
+              "relative z-10 flex w-full cursor-text flex-col rounded-(--composer-radius) transition-[background-color,border-color]",
+              // 两种状态各一层很淡的投影：空会话（欢迎页）只压底影，让整张卡从
+              // 背景上浮起来；进入对话后换成四周环境影（参考主流输入框），
+              // 卡片四周都有极轻的边界感，而不是只在下方拖一条影子
+              empty
+                ? "shadow-[0_2px_12px_rgb(0_0_0/0.06)]"
+                : "shadow-[0_0_8px_rgb(0_0_0/0.05)]",
+              "gap-1.5 border border-border bg-(--composer-bg)/85 p-(--composer-padding) backdrop-blur-sm backdrop-saturate-110 data-[dragging=true]:border-ring data-[dragging=true]:border-dashed data-[dragging=true]:bg-[color-mix(in_oklab,var(--color-accent)_25%,var(--color-background))]",
             )}
           >
             {/* 内层面板：display:contents，盒子不生成，正文照旧归外壳的 flex/gap 排。
@@ -468,7 +471,7 @@ export const Composer: FC = () => {
                     ? t("chat.composer.followUpPlaceholder")
                     : (gate.hint ?? t("chat.composer.mainPlaceholder"))
                 }
-                className={`aui-composer-input relative min-h-12 w-full px-2 py-1 text-base leading-6 [&_.cm-editor]:bg-transparent [&_.cm-editor]:outline-none [&_.cm-editor]:max-h-48 [&_.cm-scroller]:overscroll-contain [&_.cm-scroller]:overflow-y-auto [&_.cm-placeholder]:text-[0.9375rem] [&_.cm-placeholder]:text-muted-foreground [&_.cm-placeholder]:pointer-events-none [&_.cm-placeholder]:truncate ${directiveChipVariants}`}
+                className={`aui-composer-input relative min-h-12 w-full px-2 py-1 text-base leading-6 [&_.cm-editor]:bg-transparent [&_.cm-editor]:outline-none [&_.cm-editor]:max-h-48 [&_.cm-scroller]:overscroll-contain [&_.cm-scroller]:overflow-y-auto [&_.cm-placeholder]:text-[0.9375rem] [&_.cm-placeholder]:pointer-events-none [&_.cm-placeholder]:truncate ${directiveChipVariants}`}
               />
               </ImeEnterGuard>
               <ComposerAction
@@ -498,6 +501,7 @@ export const Composer: FC = () => {
             )}
           >
             <WorkspacePill />
+            <WorktreeControl />
             <WorkspaceBranchPill />
             {/* 开聊后底栏整条让位（WorkspaceSessionPill 只作备用实现保留） */}
             {/* <WorkspaceSessionPill /> */}
@@ -920,6 +924,8 @@ const WorkspaceBranchPill: FC = () => {
   // 分支属于项目主目录：会话 cwd 在附加目录时，分支胶囊仍读主目录，
   // 避免“工作区显示项目名、分支却按附加目录消失”的不一致。
   const workspace = useProjectWorkspaceDir();
+  const threadId = useAuiState((s) => s.threads.mainThreadId);
+  const worktreeDraft = useWorktreeDraft(threadId);
   const { status } = useGitStatus(workspace);
   const appMode = useCurrentAppMode();
   const aui = useAui();
@@ -949,7 +955,7 @@ const WorkspaceBranchPill: FC = () => {
     };
   }, [open, workspace]);
 
-  if (!isDesktop() || appMode !== "code" || hasMessages || !workspace || !status) return null;
+  if (!isDesktop() || appMode !== "code" || hasMessages || !workspace || !status || worktreeDraft) return null;
 
   const close = () => {
     setOpen(false);
@@ -1165,10 +1171,11 @@ const AdaptiveSendButton: FC<{ blocked?: boolean }> = ({ blocked = false }) => {
   // 优化进行中（在遮罩之下仍渲染禁用态，透模糊可辨）：任何状态下都不发送
   if (blocked) {
     return (
-      <span tabIndex={-1} className="inline-flex" aria-label={t("chat.composer.optimizingAria")}>
+      <span tabIndex={-1} className="inline-flex">
         <button
           type="button"
           disabled
+          aria-label={t("chat.composer.optimizingAria")}
           className="aui-composer-send inline-flex size-7 items-center justify-center rounded-xl bg-foreground/[0.06]"
         >
           <ArrowUpIcon className="aui-composer-send-icon size-4 text-muted-foreground/70" />
@@ -1256,6 +1263,7 @@ const AdaptiveSendButton: FC<{ blocked?: boolean }> = ({ blocked = false }) => {
               <button
                 type="button"
                 disabled
+                aria-label={gateHint ?? t("chat.composer.send")}
                 className="aui-composer-send inline-flex size-7 items-center justify-center rounded-xl bg-foreground/[0.06]"
               >
                 <ArrowUpIcon className="aui-composer-send-icon size-4 text-muted-foreground/70" />

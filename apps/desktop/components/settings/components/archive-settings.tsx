@@ -12,6 +12,7 @@ import {
   Trash2Icon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Switch } from "@/components/ui/switch";
 import {
@@ -230,7 +231,7 @@ export const ArchiveSettings: FC = () => {
                     <Button
                       variant="ghost"
                       size="sm"
-                      className="text-muted-foreground h-7 px-2 text-[13px] leading-5"
+                      className="text-muted-foreground h-7 px-2 text-ui leading-5"
                       disabled={busy}
                       onClick={toggleAll}
                     >
@@ -241,7 +242,7 @@ export const ArchiveSettings: FC = () => {
                     <Button
                       variant="ghost"
                       size="sm"
-                      className="text-muted-foreground h-7 px-2 text-[13px] leading-5"
+                      className="text-muted-foreground h-7 px-2 text-ui leading-5"
                       disabled={busy}
                       onClick={exitSelectMode}
                     >
@@ -250,7 +251,7 @@ export const ArchiveSettings: FC = () => {
                     <Button
                       variant="ghost"
                       size="sm"
-                      className="text-destructive hover:bg-destructive/10 hover:text-destructive h-7 gap-1.5 px-2 text-[13px] leading-5"
+                      className="text-destructive hover:bg-destructive/10 hover:text-destructive h-7 gap-1.5 px-2 text-ui leading-5"
                       disabled={busy || selectedItems.length === 0}
                       onClick={() => setConfirmOpen(true)}
                     >
@@ -275,7 +276,7 @@ export const ArchiveSettings: FC = () => {
                   <Button
                     variant="ghost"
                     size="sm"
-                    className="text-muted-foreground h-7 gap-1.5 px-2 text-[13px] leading-5"
+                    className="text-muted-foreground h-7 gap-1.5 px-2 text-ui leading-5"
                     onClick={() => setSelectMode(true)}
                   >
                     <ListChecksIcon className="size-3.5" />
@@ -287,10 +288,11 @@ export const ArchiveSettings: FC = () => {
           </div>
 
           {items.length === 0 ? (
-            <div className="text-muted-foreground flex flex-col items-center justify-center gap-1.5 rounded-2xl border border-dashed p-10 text-sm">
-              <ArchiveIcon className="size-4" />
-              {t("settings.archive.emptyHint")}
-            </div>
+            <EmptyState
+              frame="dashed"
+              icon={<ArchiveIcon />}
+              title={t("settings.archive.emptyHint")}
+            />
           ) : (
             <div className="bg-muted/50 flex max-h-[49vh] flex-col gap-1 overflow-y-auto rounded-2xl p-2">
               {items.map((item) => (
@@ -415,20 +417,20 @@ const ArchivedRow: FC<{
             </span>
             {item.cwd ? (
               <span
-                className="text-muted-foreground flex shrink-0 items-center gap-1 rounded-md bg-background px-1.5 py-0.5 text-[13px] leading-5"
+                className="text-muted-foreground flex shrink-0 items-center gap-1 rounded-md bg-background px-1.5 py-0.5 text-ui leading-5"
                 title={item.cwd}
               >
                 <FolderIcon className="size-3 shrink-0" />
                 <span className="max-w-40 truncate">{pathBasename(item.cwd)}</span>
               </span>
             ) : (
-              <span className="text-muted-foreground flex shrink-0 items-center gap-1 rounded-md bg-background px-1.5 py-0.5 text-[13px] leading-5">
+              <span className="text-muted-foreground flex shrink-0 items-center gap-1 rounded-md bg-background px-1.5 py-0.5 text-ui leading-5">
                 <MessageSquareIcon className="size-3 shrink-0" />
                 {t("settings.archive.task")}
               </span>
             )}
           </div>
-          <div className="text-muted-foreground mt-0.5 text-[13px] leading-5 tabular-nums">
+          <div className="text-muted-foreground mt-0.5 text-ui leading-5 tabular-nums">
             {item.lastMessageAt > 0 ? formatTime(item.lastMessageAt) : "—"}
           </div>
         </div>

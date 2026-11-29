@@ -61,7 +61,7 @@ import { initToolProfile } from "./tools/tool-profile";
 import { initAutoVerifyConfig } from "./agent/verify-run";
 import { initMirrorConfig } from "./tools/mirror-config";
 import { initObservability } from "./observability/observability";
-import { initHooks } from "./agent/hooks";
+import { initHooks, setHookSystemMessageSink } from "./agent/hooks";
 import { initCapabilities } from "./agent/assembly";
 import { initAutoReview } from "./permissions/auto-review";
 import { initSandboxConfig } from "./permissions/sandbox-config";
@@ -74,7 +74,7 @@ import { initSkillsState } from "./skills/skills";
 import { initProjects } from "./agent/projects";
 import { initMcpEnabledState } from "./mcp/mcp-config";
 import { initMcpSecretBindings } from "./mcp/mcp-secrets";
-import { initPluginsState, pluginsRootDir } from "./plugins/plugins";
+import { initBuiltinMarketplace, initPluginsState, pluginsRootDir } from "./plugins/plugins";
 import { initPluginConfig } from "./plugins/plugin-config";
 import { initSecretsConfig } from "./secrets/secrets";
 import { syncBuiltinThemes } from "./design-md/builtin-sync";
@@ -252,6 +252,18 @@ async function main() {
     mcpManager.startReaper();
     // 生命周期钩子配置同走 kv（PreToolUse/PermissionRequest 在工具路径同步读取，
     // 必须在闸门放行前就位，保证首批会话即生效）
+    // 钩子 systemMessage → hook_message 自发帧；桌面端订阅后以 toast 展示。
+    // 远程网关不在广播白名单里（钩子文本可能含本机路径/环境信息）。
+    setHookSystemMessageSink((message) =>
+      send({
+        type: "hook_message",
+        sessionId: message.sessionId,
+        ...(message.threadId ? { threadId: message.threadId } : {}),
+        event: message.event,
+        hookName: message.hookName,
+        text: message.text,
+      }),
+    );
     await initHooks();
     // 能力装配层：读开关/参数并安装内置能力；失败只记日志、装配退化为无能力，
     // 不阻断启动（同 hooks 的失败策略）
@@ -263,6 +275,9 @@ async function main() {
     await initSandboxConfig();
     // 插件启用开关同走 kv（插件清单本身带签名扫描；四条合并链的插件层读取它）
     await initPluginsState();
+    // 内置官方插件市场（kova-plugins main）：只登记，不在启动时拉取；用户
+    // 在市场页点刷新时才浅克隆。ACP 模式没有插件市场 UI，不登记。
+    if (!acpMode) initBuiltinMarketplace();
     // 内置插件包机制已移除（插件改由外部市场安装）：一次性清扫老版本残留的
     // cache/builtin/ 物化目录，幂等；kv 里的旧开关键失配后无害，无需清理。
     // 延续原同步链「失败非致命」契约：Windows 上杀毒/索引器占用文件会

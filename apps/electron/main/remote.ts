@@ -69,11 +69,30 @@ const REMOTE_DENIED_TYPES = new Set([
   "write_memory_file",
   "set_memory",
   "set_personalization",
+  // 钩子在宿主机执行任意 shell 命令（配置里还可能内联密钥）：远程端不能
+  // 下发/读取。set_hooks 等于远程代码执行，get_hooks 会把命令串里的凭据带出去。
+  "set_hooks",
+  "get_hooks",
   "add_project_dir",
   "remove_project_dir",
   "update_model",
   "set_provider_filter",
   "set_thinking_maps",
+  // UHP server/client management is desktop-only. The remote web UI must not
+  // toggle the listener, rotate its bearer token, or edit client servers.
+  "uhp_get_settings",
+  "uhp_status",
+  "uhp_start",
+  "uhp_stop",
+  "uhp_set_settings",
+  "uhp_rotate_key",
+  "uhp_list_harnesses",
+  "uhp_save_harness",
+  "uhp_delete_harness",
+  "uhp_client_list_servers",
+  "uhp_client_save_server",
+  "uhp_client_delete_server",
+  "uhp_client_discover",
   "automation_run",
   "automation_save",
   "automation_delete",
@@ -116,6 +135,8 @@ const BROADCAST_TYPES = new Set([
   "plugin_op_result",
   "mcp_auth_result",
   "sessions_changed",
+  // 钩子 systemMessage（用户可见提示；远程端同样 toast）
+  "hook_message",
   "projects_changed",
   "inbox_changed",
   "context_changed",
@@ -487,7 +508,7 @@ async function handleConn(ws: WebSocket): Promise<void> {
 
       // authed：透传 sidecar 协议（桌面专属管理面按请求级错误帧拒绝）
       const reqId = typeof v?.id === "string" ? v.id : null;
-      if (REMOTE_DENIED_TYPES.has(mtype)) {
+      if (REMOTE_DENIED_TYPES.has(mtype) || (mtype === "new_session" && v.worktree)) {
         send(JSON.stringify(deniedFrame(reqId)));
         return;
       }

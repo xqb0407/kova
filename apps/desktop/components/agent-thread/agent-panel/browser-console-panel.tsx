@@ -65,7 +65,7 @@ const FILTER_LABEL: Record<LevelFilter, string> = {
  * 尊重显式操作）。"添加到对话" 走 assistant-ui 的 composer.setText——
  * 只回填不发送（与欢迎建议/排队条回填同款语义），用户可编辑后再发。
  */
-export const BrowserConsolePanel: FC<{ pageUrl: string }> = ({ pageUrl }) => {
+export const BrowserConsolePanel: FC<{ pageUrl: string; tabId: string; threadId: string }> = ({ pageUrl, tabId, threadId }) => {
   const aui = useAui();
   const [entries, setEntries] = useState<ConsoleEntry[]>([]);
   const [collapsed, setCollapsed] = useState(true);
@@ -104,7 +104,7 @@ export const BrowserConsolePanel: FC<{ pageUrl: string }> = ({ pageUrl }) => {
     let unlisten: (() => void) | undefined;
     desktopCore()
       .then(({ invoke }) =>
-        invoke<{ entries: ConsoleEntry[] }>("browser_console_get"),
+        invoke<{ entries: ConsoleEntry[] }>("browser_console_get", { tabId, threadId }),
       )
       .then((r) => {
         if (alive && Array.isArray(r?.entries)) setEntries(r.entries);
@@ -112,7 +112,8 @@ export const BrowserConsolePanel: FC<{ pageUrl: string }> = ({ pageUrl }) => {
       .catch(() => {});
     import("@/desktop-bridge/event")
       .then(({ listen }) =>
-        listen<{ entries: ConsoleEntry[]; reset?: boolean }>("browser:console", (e) => {
+        listen<{ entries: ConsoleEntry[]; reset?: boolean; tabId?: string }>("browser:console", (e) => {
+          if (e.payload.tabId !== tabId) return;
           // 主进程在主框架导航/guest 销毁时清空环缓冲并广播 reset：渲染端
           // 必须同步归零，否则旧页日志会一直挂在面板上。
           if (e.payload?.reset === true) {
@@ -168,7 +169,7 @@ export const BrowserConsolePanel: FC<{ pageUrl: string }> = ({ pageUrl }) => {
     setEntries([]);
     setExpandedId(null);
     desktopCore()
-      .then(({ invoke }) => invoke("browser_console_clear"))
+      .then(({ invoke }) => invoke("browser_console_clear", { tabId, threadId }))
       .catch(() => {});
   };
 
