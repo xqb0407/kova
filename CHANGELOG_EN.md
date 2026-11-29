@@ -7,6 +7,59 @@ are recorded in git tags and GitHub Releases.
 
 Release process: [docs/versioning.md](docs/versioning.md).
 
+## [1.2.7] - 2026-11-29
+
+### Added
+
+- Managed worktrees: new tasks can choose Local or Worktree as the execution location, run in
+  an isolated checkout while still belonging to the original project, and optionally pick the
+  starting branch and carry uncommitted changes. Creation, binding, and cleanup are protected
+  throughout, interrupted runs are recovered by `requestId`, and half-initialized directories
+  are never auto-deleted
+- A Worktree section in quick view shows the checkout path and branch, restores trashed
+  directories, opens the diff, or jumps to settings; Settings → Worktrees reports why a
+  checkout is retained (creating, initialization failed, in use, uncommitted changes) and
+  enables removal accordingly. Isolated sessions are marked WT in the task list, and terminals
+  refuse to open in an unavailable directory
+- Automations use a unified trigger model: schedules become one kind of trigger and tasks can
+  run on events alone; triggers can subscribe to connector items, with source and subscription
+  pickers in the form
+- Built-in official plugin marketplace (`kova-plugins` main)
+- Inbox supports PR/MR review and comment write-back to the source
+- The file tree can show changed files only; note page icons support DiceBear selection and are
+  persisted in metadata
+- Task delegation results render as cards and show the model used
+- Windows and Linux gain a custom title bar and native application menu (edit, quit, and more)
+
+### Changed
+
+- Inbox view switching uses a segmented control, sources move into the filter dropdown, the
+  search row and empty states are unified, and loading transitions are smoother
+- Font scale migrated to text-ui with a general typography sweep
+- Thread list indentation and guide lines refined
+- Upstream pi synced to 1.7.0
+
+### Fixed
+
+- Steered messages are confirmed per request id: repeated identical steers no longer overwrite
+  each other, steers are rejected after a turn switch or during wrap-up, and steers still
+  queued at a natural end are continued in one batch so the queue bar and transcript stay in
+  sync
+- Inbox detail loads discard stale responses in order; switching source or tab no longer flashes
+  the previous list; fixed badge counts, sorting/pagination and filter interactions, one-shot
+  keepRead, visible refresh feedback, and sidebar task selection
+- Sub-agent reports preserve hard line breaks and scroll with the page instead of a fixed-height
+  box
+- The terminal dock renders only on the chat page, so management pages no longer keep an
+  invisible terminal
+- Historic browser tabs are no longer auto-loaded when the panel restores; console, viewport,
+  download, and element picking are isolated per tab
+- UHP settings cards, in-page tab underlines, and content alignment are unified; the command
+  editor warns about unsaved changes
+- Accessibility: minimum font size, landmarks, narrow-window breakpoints, and focus rings fixed;
+  restored missing inbox/library copy keys
+- Fixed SSR hydration mismatch for file icons and duplicate marketplace loading indicators
+
 ## [1.2.6] - 2026-11-26
 
 ### Added
