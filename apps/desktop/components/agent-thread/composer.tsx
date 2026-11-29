@@ -386,7 +386,7 @@ export const Composer: FC<{ empty?: boolean }> = ({ empty = false }) => {
   if (interactionSessionId && questions.length > 0) return <QuestionCard />;
 
   return (
-    <ComposerPrimitive.Unstable_TriggerPopoverRoot>
+    <ComposerPrimitive.TriggerPopoverRoot>
       {/* 元素引用详情 Dialog 宿主：浏览器面板「选择元素」插入的芯片被点击时，
           由它弹出元素详情（截图/选择器/HTML，见 lib/element-refs） */}
       <ElementRefDialogHost />
@@ -525,7 +525,7 @@ export const Composer: FC<{ empty?: boolean }> = ({ empty = false }) => {
           className="w-full"
         />
       </ComposerPrimitive.Root>
-    </ComposerPrimitive.Unstable_TriggerPopoverRoot>
+    </ComposerPrimitive.TriggerPopoverRoot>
   );
 };
 
@@ -1502,7 +1502,7 @@ export const EditComposer: FC = () => {
       data-slot="aui_edit-composer-wrapper"
       className="mx-auto flex w-full max-w-(--thread-max-width) flex-col px-2"
     >
-      <ComposerPrimitive.Unstable_TriggerPopoverRoot>
+      <ComposerPrimitive.TriggerPopoverRoot>
         <ComposerPrimitive.Root className="aui-edit-composer-root border-border/60 dark:border-muted-foreground/15 ml-auto flex w-full max-w-[85%] cursor-text flex-col rounded-(--composer-radius) border bg-(--composer-bg) backdrop-blur-xl">
           <CmComposerInput
             autoFocus
@@ -1525,7 +1525,7 @@ export const EditComposer: FC = () => {
             </ComposerPrimitive.Send>
           </div>
         </ComposerPrimitive.Root>
-      </ComposerPrimitive.Unstable_TriggerPopoverRoot>
+      </ComposerPrimitive.TriggerPopoverRoot>
     </MessagePrimitive.Root>
   );
 };

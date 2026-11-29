@@ -2,8 +2,8 @@
 
 import { memo } from "react";
 import type { TextMessagePartComponent } from "@assistant-ui/react";
-import type { Unstable_DirectiveFormatter } from "@assistant-ui/react";
-import { unstable_defaultDirectiveFormatter } from "@assistant-ui/react";
+import type { DirectiveFormatter } from "@assistant-ui/react";
+import { defaultDirectiveFormatter } from "@assistant-ui/react";
 import {
   FileCodeIcon,
   InboxIcon,
@@ -34,7 +34,7 @@ export const directiveChipVariants =
 
 /** Creates a `Text` message part component that parses directive syntax and renders inline chips. */
 export function createDirectiveText(
-  formatter: Unstable_DirectiveFormatter,
+  formatter: DirectiveFormatter,
   options?: CreateDirectiveTextOptions,
 ): TextMessagePartComponent {
   return createDirectiveTextBase(formatter, options);
@@ -44,7 +44,7 @@ export function createDirectiveText(
  *  资料库/代码引用芯片在消息里也带图标（与输入框内的芯片一致）；其余指令
  *  沿用无图标样式，与历史行为一致。 */
 export const DirectiveText: TextMessagePartComponent = memo(
-  createDirectiveTextBase(unstable_defaultDirectiveFormatter, {
+  createDirectiveTextBase(defaultDirectiveFormatter, {
     iconMap: {
       library: LibraryIcon,
       command: ZapIcon,

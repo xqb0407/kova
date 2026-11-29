@@ -15,7 +15,7 @@
  *
  * 本模块保持纯函数（只依赖 directive formatter），发送链路与测试可直接引用。
  */
-import { unstable_defaultDirectiveFormatter } from "@assistant-ui/core";
+import { defaultDirectiveFormatter } from "@assistant-ui/core";
 
 export const COMMIT_DIRECTIVE_TYPE = "commit";
 
@@ -46,7 +46,7 @@ function labelText(s: string, max: number): string {
 /** 提交 → 芯片文本 */
 export function buildCommitDirective(ref: CommitReference): string {
   const hash = ref.hash.slice(0, SHORT_LEN);
-  return unstable_defaultDirectiveFormatter.serialize({
+  return defaultDirectiveFormatter.serialize({
     type: COMMIT_DIRECTIVE_TYPE,
     label: `${hash} ${labelText(ref.subject, LABEL_SUBJECT_MAX)}`,
     id: [
@@ -87,7 +87,7 @@ export function formatCommitReference(ref: CommitReference): string {
 export function expandCommitDirectives(text: string): string {
   // 快路径：纯文本打字最常见的分支，不跑正则
   if (!text.includes(":commit[")) return text;
-  const segments = unstable_defaultDirectiveFormatter.parse(text);
+  const segments = defaultDirectiveFormatter.parse(text);
   let out = "";
   let changed = false;
   for (const segment of segments) {
@@ -104,7 +104,7 @@ export function expandCommitDirectives(text: string): string {
       }
     }
     // 原样回写（formatter 的序列化与源文本可精确回环）：不吞任何用户输入
-    out += unstable_defaultDirectiveFormatter.serialize({
+    out += defaultDirectiveFormatter.serialize({
       type: segment.type,
       label: segment.label,
       id: segment.id,

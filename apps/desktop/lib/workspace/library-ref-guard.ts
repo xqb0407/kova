@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { listen } from "@/desktop-bridge/event";
-import { unstable_defaultDirectiveFormatter } from "@assistant-ui/core";
+import { defaultDirectiveFormatter } from "@assistant-ui/core";
 import {
   LIBRARY_DIRECTIVE_TYPE,
   parseLibraryDirectiveId,
@@ -100,7 +100,7 @@ function collectLibraryRefs(
   text: string,
 ): { id: string; label: string; ref: ParsedLibraryReference }[] {
   if (!text.includes(":library[")) return [];
-  const segments = unstable_defaultDirectiveFormatter.parse(text);
+  const segments = defaultDirectiveFormatter.parse(text);
   const out: { id: string; label: string; ref: ParsedLibraryReference }[] = [];
   for (const segment of segments) {
     if (segment.kind === "text") continue;

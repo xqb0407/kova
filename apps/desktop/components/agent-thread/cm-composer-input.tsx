@@ -1,7 +1,7 @@
 "use client";
 
 import { INTERNAL, unstable_useComposerInput, unstable_useTriggerPopoverAriaProps, unstable_useTriggerPopoverRootContextOptional, useAui, useAuiState } from "@assistant-ui/react";
-import { unstable_defaultDirectiveFormatter, type Unstable_TriggerItem } from "@assistant-ui/core";
+import { defaultDirectiveFormatter, type TriggerItem } from "@assistant-ui/core";
 import { defaultKeymap, history } from "@codemirror/commands";
 import { Compartment, EditorState, Prec, Transaction } from "@codemirror/state";
 import { EditorView, keymap, placeholder as cmPlaceholder } from "@codemirror/view";
@@ -716,16 +716,16 @@ export const CmComposerInput: FC<CmComposerInputProps> = ({
     const unsubs = new Map<string, () => void>();
     const wire = (trigger: {
       readonly char: string;
-      readonly behavior?: { readonly kind: string; readonly formatter?: typeof unstable_defaultDirectiveFormatter };
-      readonly resource: { registerSelectItemOverride(fn: (item: Unstable_TriggerItem) => boolean): () => void };
+      readonly behavior?: { readonly kind: string; readonly formatter?: typeof defaultDirectiveFormatter };
+      readonly resource: { registerSelectItemOverride(fn: (item: TriggerItem) => boolean): () => void };
     }) => {
       const behavior = trigger.behavior;
       if (!behavior) return;
-      const formatter = behavior.formatter ?? unstable_defaultDirectiveFormatter;
+      const formatter = behavior.formatter ?? defaultDirectiveFormatter;
       const handlesItem =
         behavior.kind === "directive"
           ? () => true
-          : (item: Unstable_TriggerItem) =>
+          : (item: TriggerItem) =>
               item.type !== "command" && item.type !== "mcp-prompt";
       unsubs.set(
         trigger.char,

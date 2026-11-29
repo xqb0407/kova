@@ -6,10 +6,10 @@ import {
   useAuiState,
   type Unstable_IconComponent,
   type Unstable_Mention,
-  type Unstable_TriggerItem,
+  type TriggerItem,
 } from "@assistant-ui/react";
 import type { Unstable_TriggerAdapter } from "@assistant-ui/core";
-import { unstable_defaultDirectiveFormatter } from "@assistant-ui/core";
+import { defaultDirectiveFormatter } from "@assistant-ui/core";
 import {
   buildLibraryDirectiveId,
   joinFsPath,
@@ -244,7 +244,7 @@ const SLASH_COMMANDS: readonly SlashCommandDef[] = [
   },
 ];
 
-function toSkillItem(skill: SkillEntry): Unstable_TriggerItem {
+function toSkillItem(skill: SkillEntry): TriggerItem {
   // 作用域徽标：工作区层与全局层同名时也能一眼看出命中的是哪一份
   const workspaceScoped =
     skill.scope === "workspace" || skill.scope === "compat-workspace";
@@ -266,7 +266,7 @@ function toSkillItem(skill: SkillEntry): Unstable_TriggerItem {
   };
 }
 
-function toToolItem(server: string, tool: McpToolInfo): Unstable_TriggerItem {
+function toToolItem(server: string, tool: McpToolInfo): TriggerItem {
   return {
     id: `tool:${server}:${tool.name}`,
     type: "tool",
@@ -318,7 +318,7 @@ export function useMcpToolsByServer(workspace: string | null) {
   return toolsByServer;
 }
 
-function toPromptItem(server: string, prompt: McpPrompt): Unstable_TriggerItem {
+function toPromptItem(server: string, prompt: McpPrompt): TriggerItem {
   return {
     id: `mcp-prompt:${server}:${prompt.name}`,
     // 独立分组；选中走库的 action 默认路径（去掉触发文本）→ onExecute 打开
@@ -398,7 +398,7 @@ export function useComposerSlashMenu(
   opts: { includeCommands?: boolean } = {},
 ): {
   adapter: Unstable_TriggerAdapter;
-  action: { onExecute: (item: Unstable_TriggerItem) => void; removeOnExecute: true };
+  action: { onExecute: (item: TriggerItem) => void; removeOnExecute: true };
   iconMap: Record<string, FC<{ className?: string }>>;
   fallbackIcon: FC<{ className?: string }>;
 } {
@@ -411,7 +411,7 @@ export function useComposerSlashMenu(
   const promptsByServer = useMcpPromptsByServer(workspace);
   const customCommands = useCustomCommands(workspace);
 
-  const commandItems = useMemo<Unstable_TriggerItem[]>(
+  const commandItems = useMemo<TriggerItem[]>(
     () =>
       includeCommands
         ? [
@@ -458,7 +458,7 @@ export function useComposerSlashMenu(
     [includeCommands, remote, customCommands],
   );
 
-  const skillItems = useMemo<Unstable_TriggerItem[]>(
+  const skillItems = useMemo<TriggerItem[]>(
     () =>
       // 插件技能（pluginSkills）与常规技能同场：芯片凭名定位，模型侧已同链生效
       [...skills.skills, ...skills.pluginSkills]
@@ -467,7 +467,7 @@ export function useComposerSlashMenu(
     [skills.skills, skills.pluginSkills],
   );
 
-  const toolItems = useMemo<Unstable_TriggerItem[]>(
+  const toolItems = useMemo<TriggerItem[]>(
     () =>
       Object.entries(toolsByServer).flatMap(([server, tools]) =>
         tools.map((tool) => toToolItem(server, tool)),
@@ -475,7 +475,7 @@ export function useComposerSlashMenu(
     [toolsByServer],
   );
 
-  const promptItems = useMemo<Unstable_TriggerItem[]>(
+  const promptItems = useMemo<TriggerItem[]>(
     () =>
       Object.entries(promptsByServer).flatMap(([server, prompts]) =>
         prompts.map((prompt) => toPromptItem(server, prompt)),
@@ -505,7 +505,7 @@ export function useComposerSlashMenu(
   // 仅 command 走到这里：skill/tool 的芯片插入由输入框的 selectItemOverride
   // 接管（见 cm-composer-input.tsx——库默认路径的剥离 setText 异步生效，
   // onExecute 里读 getState() 会拿到未剥离的触发文本）
-  const onExecute = (item: Unstable_TriggerItem) => {
+  const onExecute = (item: TriggerItem) => {
     if (item.type !== "command" && item.type !== "mcp-prompt") return;
     // MCP Prompt：不是前端动作命令；打开参数弹窗，取回后由用户确认插入。
     const mcpPrompt = item.metadata?.mcpPrompt as McpPromptRequest | undefined;
@@ -593,7 +593,7 @@ export function useSubagentMention() {
  *  「新笔记 4.md」、「1. OpenHands…」对不上实际文件名的问题。标题放在
  *  metadata.title 里参与过滤，不上屏。 */
 function useLibraryMentionItems(): {
-  items: Unstable_TriggerItem[];
+  items: TriggerItem[];
   loading: boolean;
 } {
   const { entries, loading } = useRecentLibraryEntries();
@@ -608,9 +608,9 @@ function useLibraryMentionItems(): {
     () => rankLibraryEntries(entries, "", { preferPrefix }),
     [entries, preferPrefix],
   );
-  const items = useMemo<Unstable_TriggerItem[]>(() => {
+  const items = useMemo<TriggerItem[]>(() => {
     if (!root) return [];
-    const out: Unstable_TriggerItem[] = [];
+    const out: TriggerItem[] = [];
     for (const entry of ranked) {
       const absPath = joinFsPath(root, entry.rel);
       const isNote = /\.md$/iu.test(entry.rel);
@@ -653,7 +653,7 @@ function dirOfRel(rel: string): string {
  */
 export function useComposerMention(): {
   adapter: Unstable_TriggerAdapter;
-  directive: { formatter: typeof unstable_defaultDirectiveFormatter };
+  directive: { formatter: typeof defaultDirectiveFormatter };
   iconMap: Record<string, FC<{ className?: string }>>;
   fallbackIcon: FC<{ className?: string }>;
   isLoading: boolean;
@@ -661,7 +661,7 @@ export function useComposerMention(): {
   const { items: agentMentions, iconMap: agentIconMap } = useSubagentMentions();
   const { items: libraryItems, loading } = useLibraryMentionItems();
 
-  const agentItems = useMemo<Unstable_TriggerItem[]>(
+  const agentItems = useMemo<TriggerItem[]>(
     () =>
       agentMentions.map((m) => ({
         id: m.id,
@@ -701,7 +701,7 @@ export function useComposerMention(): {
 
   return {
     adapter,
-    directive: { formatter: unstable_defaultDirectiveFormatter },
+    directive: { formatter: defaultDirectiveFormatter },
     iconMap: {
       Bot: BotIcon,
       Library: LibraryIcon,
