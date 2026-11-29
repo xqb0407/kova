@@ -618,7 +618,7 @@ export function ElasticPanelHandle({
           </svg>
           <span
             aria-hidden="true"
-            className="pointer-events-none absolute top-1/2 left-1/2 h-[132px] w-[48px] -translate-x-1/2 -translate-y-1/2 rounded-[18px] border-2 border-[#666] opacity-0 group-focus-visible/handle:opacity-100 dark:border-[#aaa]"
+            className="pointer-events-none absolute top-1/2 left-1/2 h-[132px] w-[48px] -translate-x-1/2 -translate-y-1/2 rounded-[18px] border-2 border-foreground/40 opacity-0 group-focus-visible/handle:opacity-100 dark:border-foreground/70"
           />
         </div>
       ) : null}

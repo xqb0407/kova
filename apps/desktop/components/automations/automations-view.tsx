@@ -881,7 +881,7 @@ export const AutomationsView: FC<{
       </aside>
 
       {/* —— 右栏：详情 / 新建选择页 —— */}
-      <main className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {snap.error && (
           <div className="text-red-500 bg-red-500/5 border-red-500/20 mx-4 mt-3 flex shrink-0 items-center gap-2 rounded-lg border px-3 py-2 text-xs">
             <AlertCircleIcon className="size-3.5 shrink-0" />
@@ -941,7 +941,7 @@ export const AutomationsView: FC<{
             onRequestDelete={editorTask ? () => setAskDeleteTask(editorTask) : undefined}
           />
         )}
-      </main>
+      </div>
 
       {/* 批量操作坞：底部居中的悬浮图标条（Dock 风格）。外层 pointer-events-none
           只让坞本体可点，悬浮不遮两侧内容的滚轮操作；根容器不滚（滚动都在

@@ -66,6 +66,8 @@ import { useT } from "@/lib/i18n";
 import { LibraryIcon } from "../icons/library-icons";
 import { Panel2Icon } from "../icons/panel2-icons";
 import { InboxIcon } from "../icons/inbox-icons";
+import { WindowsTitlebar } from "@/components/shell/windows-titlebar";
+import { quitApp } from "@/desktop-bridge/app";
 
 // 搜索视图懒加载：它带行组件全家桶 + 一批 lucide 图标，不该进首屏 chunk
 //（仓库既有范式同 SettingsPage）。首次 ⌘K 会多一次 chunk 拉取。
@@ -132,6 +134,9 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
   // 网页在 mac 浏览器里打开时同样为 true，但无窗口 chrome，必须走 Logo 分支
   // （与 base.tsx 的 mac 同口径）
   const macDesktop = isDesktop() && isMacPlatform();
+  // Windows/Linux 自绘标题栏（macOS 保留系统标题栏 + 红绿灯）：标题栏里
+  // 收拢导航/搜索/侧栏开合 + 应用菜单 + 窗口三键，侧栏自带的 h-15 头部让位
+  const winDesktop = isDesktop() && !isMacPlatform();
   // 项目分组的展开状态提升到 shell：分区头的「展开全部/收起全部」按钮与
   // 列表共用；移动会话成功后据此自动展开目标组
   const [projOpenDirs, setProjOpenDirs] = useState<Set<string>>(
@@ -262,6 +267,23 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
     setMobileOpen(false);
   };
 
+  // 标题栏菜单的入口与侧栏菜单同语义：先退出搜索覆盖层，再切视图/开新会话
+  const startNewThread = () => {
+    setSearchOpen(false);
+    setActiveMenu("");
+    clearLastThread();
+    void restoreLastUsedWorkspace().catch(() => {});
+    void aui.threads.switchToNewThread();
+  };
+  const openSettingsFromMenu = () => {
+    setSearchOpen(false);
+    onOpenSettings?.();
+  };
+  const openSettingsSection = (id: string) => {
+    // base.tsx 监听此事件并置 view=settings + 跳分区（与 composer 深链同一条通道）
+    window.dispatchEvent(new CustomEvent("kova:open-settings-section", { detail: id }));
+  };
+
   // 侧栏点会话 / 外部通知回焦 / 分叉打开等都会推移 mainThreadId：搜索页随
   // 会话切换一起退场（搜索自己点结果时 openHit 已先关，重复关闭无副作用）
   useEffect(() => {
@@ -386,7 +408,26 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
 
   return (
     // bg-background
-    <div className="relative flex h-full w-full overflow-hidden">
+    <div className="relative flex h-full w-full flex-col overflow-hidden">
+      {winDesktop && (
+        <WindowsTitlebar
+          sidebarCollapsed={sidebarCollapsed}
+          onToggleSidebar={() => setSidebarCollapsed(!sidebarCollapsed)}
+          onSearch={() => setSearchOpen(true)}
+          onNewThread={startNewThread}
+          onSelectMenu={(id) => {
+            setSearchOpen(false);
+            setActiveMenu(id);
+          }}
+          onOpenSettings={openSettingsFromMenu}
+          onOpenSection={openSettingsSection}
+          onQuit={() => {
+            void quitApp().catch(() => {});
+          }}
+        />
+      )}
+      {/* 标题栏之下：侧栏 + 主区横向两列（Win 的标题栏横跨整窗，mac/网页无） */}
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
       <aside
         ref={asideRef}
         id={railPanelId}
@@ -401,7 +442,7 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
           // 静止，只有 aside 的盒宽和合成器上的 transform 在动。
           // 拖动中的可见宽度由 ElasticRailHandle 直接写内联 width；松手
           // 弹簧落定后提交 railW，再把内联值交还给类/变量以便折叠动画。
-          "bg-muted/55 relative hidden h-full shrink-0 flex-col overflow-hidden border-r md:flex",
+          "bg-muted/55 relative hidden h-full shrink-0 flex-col overflow-hidden border-r min-[900px]:flex",
           "transition-[width] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none",
           railClassName,
           sidebarCollapsed ? "w-0" : "w-[var(--rail-w,18.25rem)]",
@@ -420,6 +461,8 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
           data-drag-region={isDesktop() ? "deep" : undefined}
           className={cn(
             "flex h-15 shrink-0 items-center overflow-hidden px-2 gap-2",
+            // Windows：导航/搜索/开合已收进标题栏，侧栏头部整条让位
+            winDesktop && "hidden",
             // macOS 桌面端：内容靠右（左上为悬浮红绿灯位）；Windows/网页：Logo 靠左、操作靠右
             macDesktop ? "justify-end" : "justify-start",
             // 红绿灯在窗口顶部 48px 带内垂直居中（见主进程 window.ts
@@ -491,7 +534,8 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
         </div>
 
         {/* 固定的四个菜单项 */}
-        <div className="shrink-0 px-2 pt-0">
+        <div className={cn("shrink-0 px-2 pt-0", winDesktop && "pt-2")}>
+          <nav aria-label={t("chat.sidebar.aria")}>
           <div
             ref={menuListRef}
             className="relative flex flex-col gap-0.5"
@@ -516,14 +560,14 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
                     <Icon className="size-4 shrink-0" />
                     <span className="whitespace-nowrap">{item.label}</span>
                     {item.id === "inbox" ? (
-                      <span className="border-border/70 text-muted-foreground -ml-1 shrink-0 rounded border px-1 py-px text-[9px] leading-3 font-medium tracking-wide">
+                      <span className="border-border/70 text-muted-foreground -ml-1 shrink-0 rounded border px-1 py-px text-3xs leading-4 font-medium tracking-wide">
                         Beta
                       </span>
                     ) : null}
                   </div>
                 <div className="flex items-center gap-1">
                   {item.id === "inbox" && inboxBadge > 0 ? (
-                    <span className="bg-primary text-primary-foreground rounded-full px-1.5 py-0.5 text-[10px] leading-none tabular-nums">
+                    <span className="bg-primary text-primary-foreground rounded-full px-1.5 py-0.5 text-3xs leading-none tabular-nums">
                       {inboxBadge > 99 ? "99+" : inboxBadge}
                     </span>
                   ) : null}
@@ -551,6 +595,7 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
               );
             })}
           </div>
+          </nav>
         </div>
 
         {/* 会话列表独立边界：列表崩了只塌这一块，菜单/设置按钮照常可用，
@@ -640,7 +685,13 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
 
       <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
         {!mobileControlled && (
-          <div className="absolute top-2 left-2 z-20 md:hidden">
+          <div
+            className={cn(
+              "absolute left-2 z-20 min-[900px]:hidden",
+              // Windows 标题栏占了顶部 48px：抽屉入口下移，避免压住品牌/菜单
+              winDesktop ? "top-14" : "top-2",
+            )}
+          >
             <SheetTrigger
               render={
                 <Button
@@ -662,6 +713,7 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
 
           {/* 移动端的四个菜单 */}
           <div className="shrink-0 px-4 pt-2">
+            <nav aria-label={t("chat.sidebar.aria")}>
             <div
               ref={mobileMenuRef}
               className="relative flex flex-col gap-0.5"
@@ -686,12 +738,12 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
                     <Icon className="size-4 shrink-0" />
                     <span className="whitespace-nowrap">{item.label}</span>
                     {item.id === "inbox" ? (
-                      <span className="border-border/70 text-muted-foreground -ml-1 shrink-0 rounded border px-1 py-px text-[9px] leading-3 font-medium tracking-wide">
+                      <span className="border-border/70 text-muted-foreground -ml-1 shrink-0 rounded border px-1 py-px text-3xs leading-4 font-medium tracking-wide">
                         Beta
                       </span>
                     ) : null}
                     {item.id === "inbox" && inboxBadge > 0 ? (
-                      <span className="bg-primary text-primary-foreground ml-auto rounded-full px-1.5 py-0.5 text-[10px] leading-none tabular-nums">
+                      <span className="bg-primary text-primary-foreground ml-auto rounded-full px-1.5 py-0.5 text-3xs leading-none tabular-nums">
                         {inboxBadge > 99 ? "99+" : inboxBadge}
                       </span>
                     ) : null}
@@ -715,6 +767,7 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
                 );
               })}
             </div>
+            </nav>
           </div>
 
           <ErrorBoundary label="会话列表">
@@ -797,9 +850,9 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
       <div
         className={cn(
           "relative min-w-0 flex-1",
-          // 主内容左缘投影：向左落到侧栏上（侧栏是左兄弟，主内容后绘制，
-          // 阴影因此能被看见；只给可见侧栏的 md+ 画）
-          !collapsed &&
+          // mac：左缘投影（内容浮在侧栏上）；Windows/Linux 不画阴影
+          isMacPlatform() &&
+            !collapsed &&
             "md:shadow-[-6px_0_14px_-6px_rgba(0,0,0,0.04)] md:dark:shadow-[-6px_0_14px_-6px_rgba(0,0,0,0.20)]",
         )}
       >
@@ -851,6 +904,7 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
             onReset={resetRailWidth}
           />
         )}
+      </div>
       </div>
     </div>
   );

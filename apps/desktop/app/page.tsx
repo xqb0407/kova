@@ -9,7 +9,7 @@ import { QuitProgress } from "@/components/runtime/quit-progress";
 
 export default function Page() {
   return (
-    <main className="h-dvh overflow-hidden">
+    <div className="h-dvh overflow-hidden">
       <AppRuntimeProvider>
         {/* 首次启动配置向导的开关 Provider 必须同时罩住主界面与向导：
             设置页的「重新查看引导」和向导的「跳过」通过它通信。 */}
@@ -46,6 +46,6 @@ export default function Page() {
       <ErrorBoundary label="退出进度">
         <QuitProgress />
       </ErrorBoundary>
-    </main>
+    </div>
   );
 }
