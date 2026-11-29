@@ -4,6 +4,48 @@ import type { ChangelogEntry } from "./types";
 
 export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
   {
+    "version": "1.2.7",
+    "date": "2026-11-29",
+    "intro": null,
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "受管 Worktree：新建任务可选择「本地 / Worktree」执行位置，在独立代码副本中运行并仍归属原项目；可选择起始分支与携带未提交改动。创建、绑定与清理全程受保护，崩溃后按 requestId 找回，未完成初始化的目录不会被自动删除",
+          "快速查看新增 Worktree 分区：显示执行目录与分支，可恢复已移入回收站的目录、查看改动或跳到管理页；设置 → Worktree 按保留原因（创建中、初始化失败、使用中、有未提交改动）展示，并据此决定是否允许移除。任务列表用 WT 标记隔离会话，终端拒绝在不可用目录打开",
+          "自动化统一触发模型：排期降为一种触发器，任务也可只由事件触发；触发器支持连接器事项来源，表单可选择来源与可订阅列表",
+          "内置官方插件市场（kova-plugins main）",
+          "收件箱支持 PR/MR 评审与评论写操作，回复可直接回写来源",
+          "文件树支持「只显示变更」；笔记页面图标支持 DiceBear 选择并持久化到元数据",
+          "Task 委派结果改为卡片展示，并带出所用模型",
+          "Windows / Linux 接入自绘标题栏与原生应用菜单（编辑、退出等命令）"
+        ]
+      },
+      {
+        "title": "Changed",
+        "items": [
+          "收件箱视图切换改用分段控件，来源并入筛选下拉，搜索行与空态统一，补充加载过渡",
+          "字号档迁移到 text-ui 并做整体排版清理",
+          "线程列表调整缩进并新增引导线",
+          "上游 pi 同步至 1.7.0"
+        ]
+      },
+      {
+        "title": "Fixed",
+        "items": [
+          "并入当前回复改为按请求 id 逐条确认：相同文案的多次并入不再互相顶替，轮次切换或收尾时拒绝并入；自然结束时仍在队列中的并入同批续发，队列条与消息不再不同步",
+          "收件箱详情加载按序丢弃过期应答；切换来源 / Tab 不再闪回上一份列表；修复徽标口径、排序分页与筛选交互、keepRead 一次性消费、手动刷新转圈反馈与侧栏任务选中态",
+          "子代理报告按硬换行渲染，并随页面滚动，不再挤在固定高度的小框里",
+          "终端坞只在对话页渲染，管理页不再保留一个看不见的终端",
+          "浏览器历史标签不再随面板恢复自动加载；控制台、视口、下载与元素拾取按标签隔离",
+          "设置页 UHP 配置卡片、页内标签下划线与内容列对齐统一；命令编辑器补未保存提醒",
+          "无障碍：修正字号下限、地标、窄窗断点与焦点环；恢复收件箱 / 资料库缺失的文案键",
+          "修复文件图标 SSR 水合不一致，以及插件市场刷新时重复显示全局加载提示"
+        ]
+      }
+    ]
+  },
+  {
     "version": "1.2.6",
     "date": "2026-11-26",
     "intro": null,
@@ -270,6 +312,48 @@ export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
 ];
 
 export const CHANGELOG_ENTRIES_EN: readonly ChangelogEntry[] = [
+  {
+    "version": "1.2.7",
+    "date": "2026-11-29",
+    "intro": null,
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "Managed worktrees: new tasks can choose Local or Worktree as the execution location, run in an isolated checkout while still belonging to the original project, and optionally pick the starting branch and carry uncommitted changes. Creation, binding, and cleanup are protected throughout, interrupted runs are recovered by `requestId`, and half-initialized directories are never auto-deleted",
+          "A Worktree section in quick view shows the checkout path and branch, restores trashed directories, opens the diff, or jumps to settings; Settings → Worktrees reports why a checkout is retained (creating, initialization failed, in use, uncommitted changes) and enables removal accordingly. Isolated sessions are marked WT in the task list, and terminals refuse to open in an unavailable directory",
+          "Automations use a unified trigger model: schedules become one kind of trigger and tasks can run on events alone; triggers can subscribe to connector items, with source and subscription pickers in the form",
+          "Built-in official plugin marketplace (`kova-plugins` main)",
+          "Inbox supports PR/MR review and comment write-back to the source",
+          "The file tree can show changed files only; note page icons support DiceBear selection and are persisted in metadata",
+          "Task delegation results render as cards and show the model used",
+          "Windows and Linux gain a custom title bar and native application menu (edit, quit, and more)"
+        ]
+      },
+      {
+        "title": "Changed",
+        "items": [
+          "Inbox view switching uses a segmented control, sources move into the filter dropdown, the search row and empty states are unified, and loading transitions are smoother",
+          "Font scale migrated to text-ui with a general typography sweep",
+          "Thread list indentation and guide lines refined",
+          "Upstream pi synced to 1.7.0"
+        ]
+      },
+      {
+        "title": "Fixed",
+        "items": [
+          "Steered messages are confirmed per request id: repeated identical steers no longer overwrite each other, steers are rejected after a turn switch or during wrap-up, and steers still queued at a natural end are continued in one batch so the queue bar and transcript stay in sync",
+          "Inbox detail loads discard stale responses in order; switching source or tab no longer flashes the previous list; fixed badge counts, sorting/pagination and filter interactions, one-shot keepRead, visible refresh feedback, and sidebar task selection",
+          "Sub-agent reports preserve hard line breaks and scroll with the page instead of a fixed-height box",
+          "The terminal dock renders only on the chat page, so management pages no longer keep an invisible terminal",
+          "Historic browser tabs are no longer auto-loaded when the panel restores; console, viewport, download, and element picking are isolated per tab",
+          "UHP settings cards, in-page tab underlines, and content alignment are unified; the command editor warns about unsaved changes",
+          "Accessibility: minimum font size, landmarks, narrow-window breakpoints, and focus rings fixed; restored missing inbox/library copy keys",
+          "Fixed SSR hydration mismatch for file icons and duplicate marketplace loading indicators"
+        ]
+      }
+    ]
+  },
   {
     "version": "1.2.6",
     "date": "2026-11-26",
