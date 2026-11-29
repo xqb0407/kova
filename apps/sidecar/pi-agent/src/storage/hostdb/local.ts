@@ -456,6 +456,7 @@ export function initLocalStorage(dbPath: string): void {
     "parent_session TEXT NOT NULL DEFAULT ''",
     // 项目实体归属（NULL = 普通任务/旧会话/远程会话）
     "project_id TEXT",
+    "worktree_id TEXT",
   ]) {
     try {
       localDb.exec(`ALTER TABLE sessions ADD COLUMN ${col}`);
@@ -867,10 +868,11 @@ function localDispatch(
               kind: string | null;
               parent_session: string | null;
               project_id: string | null;
+              worktree_id: string | null;
             },
             [string]
           >(
-            "SELECT cwd, title, mode, approval_level, model_provider, model_id, thinking_level, design_theme, app_mode, goal_max_turns, goal_acceptance_mode, goal_max_duration, kind, parent_session, project_id FROM sessions WHERE id = ?",
+            "SELECT cwd, title, mode, approval_level, model_provider, model_id, thinking_level, design_theme, app_mode, goal_max_turns, goal_acceptance_mode, goal_max_duration, kind, parent_session, project_id, worktree_id FROM sessions WHERE id = ?",
           )
           .get(s("sessionId"));
         return row
@@ -890,10 +892,15 @@ function localDispatch(
               goalAcceptanceMode: row.goal_acceptance_mode,
               goalMaxDuration: row.goal_max_duration,
               projectId: row.project_id ?? null,
+              ...(row.worktree_id ? { worktreeId: row.worktree_id } : {}),
             }
           : null;
       }
+      case "worktree_session_prepare":
+      case "worktree_session_commit":
+        throw new Error("受管 Worktree 需要桌面宿主，请在桌面应用中创建任务");
       case "session_insert": {
+        if (p.worktreeId) throw new Error("受管 Worktree 需要桌面宿主验证");
         const now = s("now");
         db.query(
           "INSERT INTO sessions (id, title, first_message, cwd, created_at, updated_at, message_count, kind, parent_session, project_id) VALUES (?, '', '', ?, ?, ?, 0, ?, ?, ?)",
@@ -1153,10 +1160,11 @@ function localDispatch(
               kind: string | null;
               parent_session: string | null;
               project_id: string | null;
+              worktree_id: string | null;
             },
             []
           >(
-            "SELECT id, title, first_message, cwd, archived, updated_at, COALESCE(message_count, 0) AS message_count, mode, approval_level, model_provider, model_id, thinking_level, design_theme, app_mode, goal_max_turns, goal_acceptance_mode, goal_max_duration, kind, parent_session, project_id FROM sessions ORDER BY updated_at DESC",
+            "SELECT id, title, first_message, cwd, archived, updated_at, COALESCE(message_count, 0) AS message_count, mode, approval_level, model_provider, model_id, thinking_level, design_theme, app_mode, goal_max_turns, goal_acceptance_mode, goal_max_duration, kind, parent_session, project_id, worktree_id FROM sessions ORDER BY updated_at DESC",
           )
           .all()
           .map((r) => ({
@@ -1174,6 +1182,7 @@ function localDispatch(
             goalAcceptanceMode: r.goal_acceptance_mode ?? null,
             goalMaxDuration: r.goal_max_duration ?? null,
             projectId: r.project_id ?? null,
+            ...(r.worktree_id ? { worktreeId: r.worktree_id } : {}),
           }));
       case "session_prefs_set":
         db.query(

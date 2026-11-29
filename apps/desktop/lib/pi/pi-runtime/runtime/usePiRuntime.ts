@@ -83,6 +83,7 @@ import { rekeyPanelOpenPref } from "@/lib/panels/panel-open-pref";
 import { purgeThreadTurns } from "@/lib/panels/turn-collapse";
 import { registerPerfProbeSource } from "@/lib/perf-probe";
 import { isDesktop } from "@/lib/desktop-env";
+import { getWorktreeDraft, setWorktreeDraft, setWorktreeDraftStatus } from "@/lib/workspace/worktree-draft";
 import { installRestartReconcile, isPiStateBusy } from "./sidecar-restart-reconcile";
 
 const EMPTY_THREAD_STATE = createPiThreadState("__pending__");
@@ -880,7 +881,10 @@ export const usePiRuntime = (options: PiRuntimeOptions): AssistantRuntime => {
       // 解析——缓存缺失/失效时首轮换成默认模型，界面从「最近使用」瞬间回落默认，
       // 偏好回拉后又跳回来（发送后 A→B→A 的根因）
       const draftModel = threadId ? getThreadModelSnapshot(threadId) : null;
+      const worktree = threadId ? getWorktreeDraft(threadId)?.request : undefined;
+      if (worktree && threadId) setWorktreeDraftStatus(threadId, "creating");
       const snapshot = await client.createThread({
+        ...(worktree ? { worktree } : {}),
         ...(workspacePath !== undefined ? { workspacePath } : {}),
         ...(draftModel
           ? {
@@ -890,6 +894,9 @@ export const usePiRuntime = (options: PiRuntimeOptions): AssistantRuntime => {
               },
             }
           : {}),
+      }).catch((error: unknown) => {
+        if (worktree && threadId) setWorktreeDraftStatus(threadId, "failed", error instanceof Error ? error.message : String(error));
+        throw error;
       });
       const remoteId = snapshot.metadata.id;
       // 桌面扩展：登记本地线程 id -> sessionId 绑定（与旧链路 adapter 的
@@ -938,6 +945,7 @@ export const usePiRuntime = (options: PiRuntimeOptions): AssistantRuntime => {
             .catch(() => {});
         }
       }
+      if (worktree && threadId) setWorktreeDraft(threadId, null);
       return {
         remoteId,
         externalId: snapshot.metadata.id,

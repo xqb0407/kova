@@ -102,6 +102,8 @@ import {
   knowledgeRefsRecord,
   libraryRootGet,
   sessionTouch,
+  sessionGet,
+  leaseWorktreeSession,
 } from "../storage/hostdb";
 import { delegationResumeText, runningDelegations } from "../subagent/subagent";
 import { enqueueMgmt } from "./mgmt-queue";
@@ -823,6 +825,11 @@ async function runPromptTurn(
     sendErrorChunk(reqId, errorText, toWireError(classifyAgentError(err, { opaqueFallback: "runtime" })));
     sendChunk(reqId, { type: "finish" });
     onOutcome?.({ ok: false, errorText });
+  } finally {
+    // 线程键可能在本轮改绑（草稿 id → sessionId），按取得占用时记录的会话释放。
+    const leasedSession = worktreeLeaseSessions.get(reqId) ?? running.get(threadId)?.sessionId;
+    worktreeLeaseSessions.delete(reqId);
+    if (leasedSession) await leaseWorktreeSession(leasedSession, reqId, false).catch((err) => logErr("worktree lease release:", err));
   }
 }
 
@@ -851,11 +858,21 @@ async function runTurnBody(
   let run;
   try {
     run = await task;
+    if (run.worktreeId) {
+      const row = await sessionGet(run.sessionId);
+      if (!row?.worktree || row.worktree.status !== "active") {
+        throw new Error("Worktree 工作目录已被清理或不可用，请先在任务中恢复目录再继续。");
+      }
+      await leaseWorktreeSession(run.sessionId, reqId, true);
+      worktreeLeaseSessions.set(reqId, run.sessionId);
+      run.worktree = row.worktree;
+    }
   } catch (err) {
     const errorText = err instanceof Error ? err.message : String(err);
     turnError = errorText;
     // 会话准备段（建会话/读凭据）的抛错都是本地路径：含糊串按运行时归因（§8）
     sendErrorChunk(reqId, errorText, toWireError(classifyAgentError(err, { opaqueFallback: "runtime" })));
+    sendChunk(reqId, { type: "finish" });
     onOutcome?.({ ok: false, errorText });
     return;
   }

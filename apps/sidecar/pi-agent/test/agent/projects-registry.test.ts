@@ -11,6 +11,7 @@ import {
   projectById,
   projectCwdFor,
   projectIdForCwd,
+  projectHasExecutionFolder,
   projectsContaining,
   resetProjectsForTest,
   seedProjectsForTest,
@@ -96,6 +97,24 @@ describe("项目注册表：共享目录", () => {
     expect(configCwdFor("/shared/x", "B")).toEqual("/only/b");
     // 无项目归属保持原 cwd
     expect(configCwdFor("/elsewhere")).toEqual("/elsewhere");
+  });
+});
+
+describe("Worktree 项目归属", () => {
+  const worktree = { id: "wt-test", repoRoot: "/repo", path: "/managed/wt-test", base: "main", baseCommit: "abc1234", status: "active" as const };
+  test("执行目录可属于原项目，普通外部目录不能冒充", () => {
+    const owner = project("P", ["/repo"]);
+    expect(projectHasExecutionFolder(owner, worktree.path, worktree)).toBe(true);
+    expect(projectHasExecutionFolder(owner, "/elsewhere", worktree)).toBe(false);
+    expect(projectHasExecutionFolder(owner, worktree.path)).toBe(false);
+    expect(projectHasExecutionFolder(project("Q", ["/other"]), worktree.path, worktree)).toBe(false);
+  });
+  test("项目目录调整保留有效 worktree 会话", () => {
+    seedProjectsForTest([project("P", ["/repo", "/other"])]);
+    const run = { ...fakeRun("s", worktree.path, "P"), worktree, worktreeId: worktree.id };
+    running.set("t", run);
+    expect(unbindRunsOutsideProject("P", ["/repo", "/other"])).toEqual([]);
+    expect(run.projectId).toBe("P");
   });
 });
 

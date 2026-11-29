@@ -7,6 +7,7 @@
  * 统一走「编辑项目」表单的 saveProject，不再从这里写。文件树切根时读取
  * 当前项目的 roots 即可。
  */
+import { piSessionWorktreeMap } from "./pi-thread-adapter";
 import {
   piRequest,
   type PiExternalDir,
@@ -37,6 +38,11 @@ export async function fetchProjectDirs(
   cwd: string,
   projectId?: string,
 ): Promise<ProjectDirsInfo> {
+  const worktree = [...piSessionWorktreeMap.values()].find((entry) => entry.path === cwd);
+  if (worktree) return {
+    main: cwd, roots: [{ path: cwd, label: "Worktree" }], dirs: [],
+    missing: worktree.status === "active" ? [] : [cwd],
+  };
   const res = await piRequest<PiProjectDirsResponse>({
     type: "get_project_dirs",
     cwd,

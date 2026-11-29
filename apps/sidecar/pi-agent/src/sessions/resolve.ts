@@ -43,6 +43,7 @@ import {
   primaryFolder,
   projectById,
   projectHasFolder,
+  projectHasExecutionFolder,
   projectIdForCwd,
   resolveProjectIdForCwd,
   saveProject as saveProjectRecord,
@@ -380,6 +381,7 @@ export async function setSessionCwd(sessionId: string, cwd: string): Promise<voi
     if (isPromptActive(owner.run.threadId)) {
       throw new Error("session is busy: wait for the current response to finish");
     }
+    if (owner.run.worktreeId && owner.run.persistedCwd !== cwd) throw new Error("Worktree 会话不能直接换目录，请新建任务");
     // 同目录 no-op：不重建工具/不重排提示词/不广播（前端也会先挡一层）
     if (owner.run.persistedCwd === cwd) return;
     // 挂起的审批/问题带着旧目录的工具参数：先结算再换目录，避免批准后
@@ -398,6 +400,7 @@ export async function setSessionCwd(sessionId: string, cwd: string): Promise<voi
     throw new Error(`session not found: ${sessionId}`);
   }
   if (row.cwd === cwd) return;
+  if (row.worktreeId) throw new Error("Worktree 会话不能直接换目录，请新建任务");
   // 非驻留会话的挂起行只在转录里：扫一遍，别让重建后的审批落到新目录
   if (scanTranscript(sessionId).pending.length > 0) {
     throw new Error(
@@ -1137,10 +1140,12 @@ export async function resolveSession(
   requestedModel?: { provider: string; modelId: string } | null,
   /** UHP 会话级附加系统提示词（仅新会话生效；恢复会话从 header 读回） */
   harnessSystemPrompt?: string | null,
+  preparedWorktree?: import("pi-protocol").PreparedWorktreeSession,
 ): Promise<Running> {
   const safeCwd = persistableCwd(cwd, sessionId);
   const existing = running.get(threadId);
   if (existing) {
+    if (preparedWorktree && existing.sessionId !== preparedWorktree.sessionId) throw new Error("此对话已绑定其他会话，请新建任务");
     // 会话已存在也要补绑：建会话时未选目录（persistedCwd 空）而这次请求带了
     // cwd —— 典型场景是先开了对话/先点了上下文面板，之后才选工作目录。
     // 闸：仅草稿会话（hasNoUserTurn）——有过对话的旧会话不再被消息里的 cwd 收养。
@@ -1209,6 +1214,7 @@ export async function resolveSession(
   let scanThinking: string | null = null;
   /** 项目归属：恢复行优先；新会话用请求 projectId，未带时只在 cwd 唯一归属时自动绑定 */
   let resolvedProjectId: string | undefined;
+  let resolvedWorktree = preparedWorktree?.worktree;
   /** 新会话初始模型：lastUsed 命中时钉进偏好列；恢复会话/自动化 turn 保持 null */
   let newSessionModel: ResolvedNewSessionModel | null = null;
 
@@ -1217,6 +1223,7 @@ export async function resolveSession(
     if (!row) throw new Error(`session not found: ${sessionId}`);
     restoredRow = row;
     persistedCwd = row.cwd;
+    resolvedWorktree = row.worktree;
     // IM 驱动的旧会话补来源标：升级前的绑定/主进程启动补标失败时兜底。
     // 打上后 list_sessions 会带 origin:"im"，侧栏才肯把「cwd 不是注册项目」
     // 的会话按目录分组展示。side_chat 等其他 kind 不动。
@@ -1322,8 +1329,8 @@ export async function resolveSession(
     jsonlSeq = Math.max(maxSeq + 1, transcriptSeqFloor(sessionId));
   } else {
     // 新会话：建索引行 + JSONL header
-    sessionId = randomUUID();
-    if (remote && projectId) {
+    sessionId = preparedWorktree?.sessionId ?? randomUUID();
+    if (remote && (projectId || preparedWorktree)) {
       throw new Error("Remote sessions cannot belong to a local project.");
     }
     // 项目会话未显式给 cwd：用 primary folder；显式 projectId 时校验 cwd 属于项目
@@ -1332,7 +1339,8 @@ export async function resolveSession(
       if (!project) throw new Error(`project not found: ${projectId}`);
       if (!persistedCwd) persistedCwd = primaryFolder(project);
     }
-    resolvedProjectId = resolveProjectIdForCwd(projectId, persistedCwd);
+    resolvedProjectId = preparedWorktree ? preparedWorktree.projectId : resolveProjectIdForCwd(projectId, persistedCwd);
+    if (preparedWorktree && persistedCwd !== preparedWorktree.worktree.path) throw new Error("worktree session directory mismatch");
     // 新对话唤回项目：用户在原目录重新开聊时，被移除（隐藏）或归档的项目
     // 自动回到侧栏。只恢复项目卡本身——归档会话保持归档（设置 → 归档 仍可
     // 逐条恢复），非归档会话随项目卡自然回到分组里。
@@ -1361,12 +1369,17 @@ export async function resolveSession(
       newSessionModel = await resolveNewSessionModel(threadId, requestedModel);
     }
     const now = new Date().toISOString();
-    await sessionInsert(sessionId, persistedCwd, {
+    const inserted = await sessionInsert(sessionId, persistedCwd, {
       projectId: resolvedProjectId ?? null,
+      ...(resolvedWorktree ? { worktreeId: resolvedWorktree.id } : {}),
       // IM 通道创建的会话打来源标：侧栏据此让「cwd 不是注册项目」的会话
       // 也按目录分组展示（否则 list 里有、侧栏分组时被隐藏，用户完全看不到）
       ...(isImThread(threadId) ? { kind: "im" } : {}),
     });
+    if (inserted?.worktree) {
+      resolvedWorktree = inserted.worktree;
+      resolvedProjectId = inserted.projectId ?? undefined;
+    }
     // 请求携带的显示模型 / 命中 lastUsed 的会话把模型钉进偏好列：这张表的语义
     // 是「本会话用哪个模型」，不钉住的话刷新/恢复后会回落默认模型，与首轮实际
     // 应答的模型分叉。默认模型兜底（source=default）不落列，保持「没选过就
@@ -1549,7 +1562,7 @@ export async function resolveSession(
 
   // 技能目录预热（签名缓存，命中零 IO）：系统提示词的技能段从这里取数。
   // 项目虚拟目录（多代码工程合并）随 cwd 求值；普通任务会话为空
-  const effectiveDirs = effectiveDirsForProject(resolvedProjectId, resolvedCwd);
+  const effectiveDirs = resolvedWorktree || restoredRow?.worktreeId ? [] : effectiveDirsForProject(resolvedProjectId, resolvedCwd);
   await ensureSkillsLoaded(
     resolvedCwd,
     effectiveDirs.map((dir) => dir.path),
@@ -1600,6 +1613,8 @@ export async function resolveSession(
     remoteTarget: resolvedRemote,
     externalDirs: effectiveDirs,
     projectId: resolvedProjectId ?? null,
+    worktreeId: resolvedWorktree?.id ?? restoredRow?.worktreeId,
+    worktree: resolvedWorktree,
     persistedSeq,
     jsonlSeq,
     compactionGeneration,
@@ -1986,7 +2001,7 @@ export async function projectContextInfo(
 
   const resolvedCwd = row.cwd || taskSessionCwd(sessionId);
   // 项目虚拟目录与 resolveSession 同口径（普通任务会话为空）
-  const projectedExternalDirs = effectiveDirsForProject(
+  const projectedExternalDirs = row.worktreeId ? [] : effectiveDirsForProject(
     row.projectId,
     resolvedCwd,
   );
