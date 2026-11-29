@@ -802,6 +802,12 @@ html[data-window-effect] [data-shell-card] {
   background: transparent;
 }
 
+/* Windows 自绘标题栏：右侧「会话按钮槽」为空时（整页视图/搜索页不挂
+   终端/面板按钮），不要在旁边留一条孤零零的分割线 */
+[data-slot="titlebar-actions"]:empty + [data-titlebar-divider] {
+  display: none;
+}
+
 /* AI 免责声明：纯文字，不铺底色（避免在圆角聊天卡/壁纸里切出灰色横带）。 */
 
 /* 窗口材质开启时选中底色改为半透明叠加（浅色黑、深色白），与 --hover/--active
