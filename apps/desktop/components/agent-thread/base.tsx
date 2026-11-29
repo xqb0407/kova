@@ -57,7 +57,7 @@ import { piSessionRegistry } from "@/lib/pi/pi-thread-adapter";
 import { LIBRARY_OPEN_REQUEST_EVENT } from "@/lib/workspace/knowledge-link";
 import { beginResizeSession, endResizeSession } from "@/lib/ui/resize-session";
 import { focusPanelTabFor, getPanelTabsFor, setCurrentPanelThread } from "@/lib/panels/panel-tabs";
-import { toggleTerminalDock } from "@/lib/terminal/dock";
+import { closeTerminalDock, toggleTerminalDock } from "@/lib/terminal/dock";
 import {
   panelResizeContradictsState,
   panelResizeFallbackWantsOpen,
@@ -240,6 +240,12 @@ export const Base: FC = () => {
   // 侧边栏菜单选中项（受控给 CloneThreadShell）："automation" 时主区
   // 整页切到自动化管理视图；点会话行/新对话由 shell 的导航委托清空回到聊天
   const [activeMenu, setActiveMenu] = useState("");
+  // 离开聊天（收件箱/自动化/资料库等管理页）时自动收起终端坞：坞只服务
+  // 对话区，不该悬在管理页底部。只关面板不动标签，PTY 照常活着，回到对话
+  // 再点开关即可原样接回
+  useEffect(() => {
+    if (activeMenu !== "") closeTerminalDock();
+  }, [activeMenu]);
   // 外部来源系统通知点击：主进程 focus 窗口后广播 inbox:open，这里切回收件箱，
   // 并把第一条事项 id 经小总线交给 InboxView 做选中（通知说的是哪条就开哪条）
   useEffect(() => {
@@ -1054,9 +1060,10 @@ export const Base: FC = () => {
         toggleUserPanelOpen();
       } else if (matchesShortcut(event, toggleTerminal)) {
         // 底部终端坞：开合状态在 lib/terminal/dock（全局一套，不分会话）；
-        // 首次展开时 dock 侧自理"空坞给一个终端"
+        // 首次展开时 dock 侧自理"空坞给一个终端"。管理页不接收该快捷键，
+        // 避免在收件箱/自动化页开出一个看不见、回聊天却弹出来的坞
         event.preventDefault();
-        toggleTerminalDock();
+        if (activeMenu === "") toggleTerminalDock();
       } else if (matchesShortcut(event, toggleTheme)) {
         event.preventDefault();
         toggleThemeMode();
@@ -1064,7 +1071,7 @@ export const Base: FC = () => {
     };
     document.addEventListener("keydown", down);
     return () => document.removeEventListener("keydown", down);
-  }, [openSettings, openAutomations, toggleAgentPanel, toggleTerminal, toggleTheme]);
+  }, [openSettings, openAutomations, toggleAgentPanel, toggleTerminal, toggleTheme, activeMenu]);
 
   // 进入设置页时清掉文档里的活动选区：选区还在时 SelectionToolbar 的 quote
   // 气泡（挂 body 的 fixed 浮层）不会自动收起，经快捷键等不经鼠标的入口切
@@ -1292,7 +1299,8 @@ export const Base: FC = () => {
           </div>
         )}
       >
-        <TerminalDockGate />
+        {/* 只在对话页渲染：收件箱/自动化/资料库等管理页不显示终端坞 */}
+        {activeMenu === "" ? <TerminalDockGate /> : null}
       </ErrorBoundary>
     </div>
   );
