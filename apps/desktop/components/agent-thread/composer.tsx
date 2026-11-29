@@ -1166,10 +1166,11 @@ const AdaptiveSendButton: FC<{ blocked?: boolean }> = ({ blocked = false }) => {
   // 优化进行中（在遮罩之下仍渲染禁用态，透模糊可辨）：任何状态下都不发送
   if (blocked) {
     return (
-      <span tabIndex={-1} className="inline-flex" aria-label={t("chat.composer.optimizingAria")}>
+      <span tabIndex={-1} className="inline-flex">
         <button
           type="button"
           disabled
+          aria-label={t("chat.composer.optimizingAria")}
           className="aui-composer-send inline-flex size-7 items-center justify-center rounded-xl bg-foreground/[0.06]"
         >
           <ArrowUpIcon className="aui-composer-send-icon size-4 text-muted-foreground/70" />
@@ -1257,6 +1258,7 @@ const AdaptiveSendButton: FC<{ blocked?: boolean }> = ({ blocked = false }) => {
               <button
                 type="button"
                 disabled
+                aria-label={gateHint ?? t("chat.composer.send")}
                 className="aui-composer-send inline-flex size-7 items-center justify-center rounded-xl bg-foreground/[0.06]"
               >
                 <ArrowUpIcon className="aui-composer-send-icon size-4 text-muted-foreground/70" />

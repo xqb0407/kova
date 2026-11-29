@@ -309,6 +309,9 @@ export const Header: FC<{
   // 标题栏后由 WindowControls 接管，网页端无窗口 chrome）
   const desktop = isDesktop();
   const mac = desktop && isMacPlatform();
+  // Windows/Linux：窗口三键与导航已在自绘标题栏里（components/shell/windows-titlebar），
+  // 内容顶栏不再挂浮层三键，也不再重复折叠态导航
+  const titlebarMode = desktop && !mac;
   // 重命名任务：菜单入口 + dialog 开合；全新未落库会话 rename 会抛错，禁用入口
   const aui = useAui();
   const [renameOpen, setRenameOpen] = useState(false);
@@ -359,7 +362,7 @@ export const Header: FC<{
       <Button
         variant="ghost"
         size="icon"
-        className="size-8 shrink-0 md:hidden"
+        className="size-8 shrink-0 min-[900px]:hidden"
         onClick={onOpenMobileSidebar}
       >
         <MenuIcon className="size-4" />
@@ -379,6 +382,7 @@ export const Header: FC<{
         className={cn(
           "overflow-hidden transition-[width,margin] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] max-md:hidden",
           sidebarCollapsed ? "w-26" : "-ml-2 w-0",
+          titlebarMode && "hidden",
         )}
       >
         <div className="flex items-center gap-1">
@@ -421,11 +425,8 @@ export const Header: FC<{
           className="flex min-w-0 flex-1 items-center"
         />
       ) : null}
-      {/* Windows 自绘三键浮在窗口右上；搜索页的右侧按钮簇已隐藏（与整页视图
-          同款），搜索输入需要让出 100px，否则清空按钮/输入尾部会被窗口三键盖住 */}
-      {searchOpen && desktop && !mac ? (
-        <div aria-hidden className="h-12 w-[100px] shrink-0" />
-      ) : null}
+      {/* Windows 的三键在自绘标题栏里（排流内、贴窗口右缘），本顶栏不再
+          预留 100px 让位；搜索输入可以铺到右缘 */}
       {/* 整页视图不属于任何会话：标题/徽章/重命名/面板开关都让位给页面自身；
           空会话（新对话）同样不显示标题——顶栏留着干净，等有消息了再出现 */}
       {pageMode || isEmptyThread || searchOpen ? null : <ThreadTitle />}
@@ -478,10 +479,10 @@ export const Header: FC<{
           </>
         )}
       </div>
-      {/* 窗口控制浮层常驻（面板顶栏只留同槽占位）；面板作为右列时占位
-          100px 与 gap 一起 300ms 收没，终端按钮随面板动画滑到聊天列右缘。
-          right=16 = 卡片 pr-4（浮层固定 top 0） */}
-      <WindowControls right={16} collapsed={windowControlsCollapsed} />
+      {/* 窗口控制浮层（mac 无；Windows/Linux 归标题栏，见 titlebarMode） */}
+      {titlebarMode ? null : (
+        <WindowControls right={16} collapsed={windowControlsCollapsed} />
+      )}
     </header>
   );
 };

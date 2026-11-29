@@ -137,7 +137,7 @@ export function ConnectScreen({
       {/* 背景：一层从顶部压下来的淡蓝光晕 + 中央点阵。只负责把视线收进卡片，
           不做任何动效——这是连接流程的入口页，不是开屏。 */}
       <div aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden">
-        <div className="absolute -top-40 left-1/2 h-[520px] w-[840px] -translate-x-1/2 rounded-full bg-[#dfe8fc] opacity-60 blur-3xl dark:bg-[#3357c9] dark:opacity-15" />
+        <div className="absolute -top-40 left-1/2 h-[520px] w-[840px] -translate-x-1/2 rounded-full bg-ring/10 opacity-60 blur-3xl dark:bg-ring/25 dark:opacity-40" />
         <div
           className="absolute inset-0 opacity-50 dark:opacity-35"
           style={{
@@ -157,7 +157,7 @@ export function ConnectScreen({
           <section className="relative flex flex-col gap-6 bg-muted/30 p-6 sm:p-8 lg:gap-0 lg:p-10">
             <div
               aria-hidden
-              className="pointer-events-none absolute -top-28 -left-24 size-72 rounded-full bg-[#dfe8fc] opacity-45 blur-3xl dark:bg-[#3357c9] dark:opacity-10"
+              className="pointer-events-none absolute -top-28 -left-24 size-72 rounded-full bg-ring/10 opacity-45 blur-3xl dark:bg-ring/20 dark:opacity-30"
             />
 
             <div className="relative flex items-center gap-2.5">
