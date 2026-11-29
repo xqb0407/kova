@@ -246,6 +246,12 @@ function persist(): void {
   } catch {}
 }
 
+// Runtime-only: restoring saved tabs must not load every historical website on startup.
+const liveBrowserTabs = new Set<string>();
+export function isBrowserTabLive(id: string): boolean {
+  return liveBrowserTabs.has(id);
+}
+
 function rebuildAllSnapshot(): void {
   const next: ThreadTabs[] = [];
   for (const id of order) {
@@ -253,6 +259,15 @@ function rebuildAllSnapshot(): void {
     if (bucket && bucket.tabs.length > 0)
       next.push({ threadId: id, tabs: bucket.tabs });
   }
+  const valid = new Set<string>();
+  for (const bucket of next) {
+    for (const tab of bucket.tabs) {
+      if (tab.type !== "browser") continue;
+      valid.add(tab.id);
+      if (bucket.threadId === currentThreadId && byThread[bucket.threadId]?.activeId === tab.id) liveBrowserTabs.add(tab.id);
+    }
+  }
+  for (const id of liveBrowserTabs) if (!valid.has(id)) liveBrowserTabs.delete(id);
   allSnapshot = next;
 }
 
@@ -311,6 +326,7 @@ function mutateCurrent(next: (state: PanelTabsState) => PanelTabsState): void {
 
 function openTabIn(threadId: string, type: PanelTabType, extra?: PanelTabExtra): string {
   const id = `tab-${crypto.randomUUID()}`;
+  if (type === "browser") liveBrowserTabs.add(id);
   mutateThread(threadId, (s) => ({
     tabs: [...s.tabs, { id, type, ...extra }],
     activeId: id,
@@ -321,6 +337,7 @@ function openTabIn(threadId: string, type: PanelTabType, extra?: PanelTabExtra):
 function focusTabIn(threadId: string, type: PanelTabType, extra?: PanelTabExtra): string {
   const existing = getPanelTabsFor(threadId).tabs.find((t) => t.type === type);
   if (existing) {
+    if (type === "browser") liveBrowserTabs.add(existing.id);
     mutateThread(threadId, (s) => ({
       tabs: s.tabs.map((t) => (t.id === existing.id ? { ...t, ...extra } : t)),
       activeId: existing.id,
