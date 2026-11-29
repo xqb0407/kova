@@ -1,8 +1,14 @@
 import { describe, expect, it } from "bun:test";
 import type { InboxItem } from "pi-protocol";
-import { filterByViewTab, groupInboxItems } from "./inbox-groups";
+import {
+  archivableItemIdsOfGroup,
+  filterByViewTab,
+  groupInboxItems,
+  unreadItemIdsOfGroup,
+} from "./inbox-groups";
 
 function item(overrides: Partial<InboxItem> = {}): InboxItem {
+  const createdAt = overrides.createdAt ?? "2026-11-15T10:00:00.000Z";
   return {
     id: "subagent:d1:1",
     kind: "subagent",
@@ -15,8 +21,10 @@ function item(overrides: Partial<InboxItem> = {}): InboxItem {
     sourceId: "d1",
     sessionId: "s1",
     threadId: "t1",
-    createdAt: "2026-11-15T10:00:00.000Z",
-    updatedAt: "2026-11-15T10:00:00.000Z",
+    createdAt,
+    // 测试里通常只写 createdAt：默认把它当作最近活动时间，
+    // 避免 updatedAt 固定值让排序断言变得不直观
+    updatedAt: overrides.updatedAt ?? createdAt,
     actions: ["open", "mark_read", "archive"],
     hasDetail: true,
     ...overrides,
@@ -101,6 +109,88 @@ describe("inbox 任务聚合", () => {
     expect(groups[0]?.title).toBe("repo#12: Fix login redirect");
   });
 
+  it("打开聚合行结算组内全部未读，不只最新一条", () => {
+    const groups = groupInboxItems(
+      [
+        item({ id: "older", createdAt: "2026-11-15T10:00:00.000Z" }),
+        item({ id: "newer", createdAt: "2026-11-15T11:00:00.000Z" }),
+      ],
+      { tab: "attention" },
+    );
+    expect(groups[0]?.latest.id).toBe("newer");
+    // 列表只展示最新一条；较早的未读没有单独入口，必须一起结算
+    expect(unreadItemIdsOfGroup(groups[0]!)).toEqual(["newer", "older"]);
+  });
+
+  it("已读条目不再进入打开行时的结算", () => {
+    const groups = groupInboxItems(
+      [
+        item({ id: "unread", createdAt: "2026-11-15T10:00:00.000Z" }),
+        item({
+          id: "read-action",
+          createdAt: "2026-11-15T11:00:00.000Z",
+          readAt: "2026-11-15T12:00:00.000Z",
+          requiresAction: true,
+        }),
+      ],
+      { tab: "attention" },
+    );
+    expect(groups[0]?.hasUnread).toBe(true);
+    expect(unreadItemIdsOfGroup(groups[0]!)).toEqual(["unread"]);
+  });
+
+  it("已归档但未读的条目在查看后也能结算", () => {
+    const groups = groupInboxItems(
+      [
+        item({
+          id: "archived-unread",
+          archivedAt: "2026-11-15T12:00:00.000Z",
+        }),
+      ],
+      { tab: "archived" },
+    );
+    expect(groups[0]?.hasUnread).toBe(true);
+    expect(unreadItemIdsOfGroup(groups[0]!)).toEqual(["archived-unread"]);
+  });
+
+  it("行级归档跳过 open 阻塞项，只结算可归档条目", () => {
+    const groups = groupInboxItems(
+      [
+        item({
+          id: "approval",
+          kind: "approval",
+          state: "open",
+          requiresAction: true,
+          actions: ["open", "approve", "deny", "mark_read"],
+          createdAt: "2026-11-15T12:00:00.000Z",
+        }),
+        item({
+          id: "automation",
+          kind: "automation",
+          state: "done",
+          actions: ["open", "mark_read", "archive"],
+          createdAt: "2026-11-15T10:00:00.000Z",
+        }),
+      ],
+      { tab: "attention" },
+    );
+    expect(archivableItemIdsOfGroup(groups[0]!, true)).toEqual(["automation"]);
+  });
+
+  it("行级恢复返回组内全部已归档条目", () => {
+    const groups = groupInboxItems(
+      [
+        item({ id: "a1", archivedAt: "2026-11-15T12:00:00.000Z" }),
+        item({ id: "a2", archivedAt: "2026-11-15T13:00:00.000Z" }),
+      ],
+      { tab: "archived" },
+    );
+    expect(archivableItemIdsOfGroup(groups[0]!, false).sort()).toEqual([
+      "a1",
+      "a2",
+    ]);
+  });
+
   it("需要动作的组排在只有未读更新的组前面", () => {
     const groups = groupInboxItems(
       [
@@ -119,5 +209,48 @@ describe("inbox 任务聚合", () => {
       { tab: "attention" },
     );
     expect(groups.map((g) => g.key)).toEqual(["session:s-action", "session:s-unread"]);
+  });
+
+  it("按最近活动排序：老条目有新更新会上浮", () => {
+    const groups = groupInboxItems(
+      [
+        item({
+          id: "old-but-updated",
+          sessionId: "s-old",
+          createdAt: "2026-11-01T10:00:00.000Z",
+          updatedAt: "2026-11-15T12:00:00.000Z",
+        }),
+        item({
+          id: "new-but-stale",
+          sessionId: "s-new",
+          createdAt: "2026-11-14T10:00:00.000Z",
+          updatedAt: "2026-11-14T10:00:00.000Z",
+        }),
+      ],
+      { tab: "attention" },
+    );
+    expect(groups.map((g) => g.key)).toEqual(["session:s-old", "session:s-new"]);
+  });
+
+  it("未读组之间按最近活动倒序（最新未读在上）", () => {
+    const groups = groupInboxItems(
+      [
+        item({
+          id: "unread-old",
+          sessionId: "s-unread-old",
+          createdAt: "2026-11-15T10:00:00.000Z",
+        }),
+        item({
+          id: "unread-new",
+          sessionId: "s-unread-new",
+          createdAt: "2026-11-15T12:00:00.000Z",
+        }),
+      ],
+      { tab: "attention" },
+    );
+    expect(groups.map((g) => g.key)).toEqual([
+      "session:s-unread-new",
+      "session:s-unread-old",
+    ]);
   });
 });

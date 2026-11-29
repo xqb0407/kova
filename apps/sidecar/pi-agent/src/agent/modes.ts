@@ -22,10 +22,12 @@
  *   计划文件保留）；Stop/新 prompt 清理（settledBy=clear）= 按拒绝结算，文件保留、
  *   不额外 abort
  *
- * 计划文件持久化：首写落盘 `<cwd>/.kova/plans/plan-<标题>-<sessionId>-<时间>.md`
- * （选中了工作区 → <工作区>/.kova/plans/；未选 → run.cwd 兜底为用户主目录）。
+ * 计划文件持久化：首写落盘 `<cwd>/.kova/plans/<YYYY-MM-DD>-plan-<标题>.md`
+ * （选中了工作区 → <工作区>/.kova/plans/；未选 → run.cwd 兜底为用户主目录；
+ * 同日同标题已存在时追加 -2/-3，避免不同会话互相覆盖）。
  * 下一轮 plan_enter 重开时路径重置（新文件）；批准后路径保留，实施阶段可回读。
  */
+import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { configCwdFor, samePath } from "./projects";
@@ -41,7 +43,7 @@ import type {
 import { SYSTEM_PROMPT_CORE, environmentPromptBlock, systemPromptCore } from "../tools/tools";
 import { getRunCodeTool } from "../tools/ptc/run-code-tool";
 import { ptcParentOf } from "../tools/ptc/child-bridge";
-import { fileTimestamp, sanitizeFileName } from "./artifact-naming";
+import { fileDate, sanitizeFileName } from "./artifact-naming";
 import { kvSet, sessionPrefsSet } from "../storage/hostdb";
 import { beginInteraction, settleInteraction } from "../sessions/pending-interactions";
 import { SUBAGENT_MGMT_TOOL_NAMES } from "../subagent/subagent-mgmt-tools";
@@ -75,7 +77,7 @@ import { getSandboxConfig } from "../permissions/sandbox-config";
 import { invalidateSandboxPlans } from "../permissions/sandbox-plan";
 import { setLeadingSystemMessage } from "./context";
 import { logAt, logErr } from "../log";
-import { buildHookPayload, runHooks } from "./hooks";
+import { buildHookPayload, fireHookEvent, hookRunOptions, runHooks } from "./hooks";
 import { personalizationPromptBlock } from "./personalization";
 import { appModePromptBlock, type AppMode } from "./app-mode";
 import { gitPromptBlock } from "./git-prompt";
@@ -415,6 +417,12 @@ export function composeRunPromptParts(
   run: Running,
   model?: PromptModelInfo | null,
 ): SystemPromptParts {
+  // UHP harness systemPrompt is a session-stable suffix. Keeping it next to
+  // capabilitySystemSuffix (before git/environment) preserves the prefix-cache
+  // invariant: it never changes within a session.
+  const stableSuffix = [run.capabilitySystemSuffix, run.harnessSystemPrompt]
+    .filter((part): part is string => typeof part === "string" && part.trim().length > 0)
+    .join("\n\n");
   return composeModeSystemPromptParts(
     run.mode,
     run.cwd,
@@ -423,7 +431,7 @@ export function composeRunPromptParts(
     run.designTheme,
     run.mode === "goal" ? getGoal(run.threadId) : undefined,
     run.externalDirs,
-    run.capabilitySystemSuffix,
+    stableSuffix,
     Boolean(run.remoteTarget),
     configCwdFor(run.cwd, run.projectId),
   );
@@ -713,12 +721,14 @@ function firstHeading(markdown: string): string {
 }
 
 /**
- * 计划文件落盘：首写定名 `<cwd>/.kova/plans/plan-<标题>-<sessionId>-<时间>.md`，
- * 之后每次调用整体覆盖同一路径。run.cwd 由 sessions 解析（未选工作目录时
- * 兜底按会话隔离的任务子目录，见 sessions.ts taskSessionCwd），两种场景统一处理。
- * 失败直接抛出（工具调用失败对模型可见）。
+ * 计划文件落盘：首写定名 `<cwd>/.kova/plans/<YYYY-MM-DD>-plan-<标题>.md`，
+ * 之后每次调用整体覆盖同一路径。同日同标题已存在时追加 -2/-3——旧命名带
+ * sessionId 与秒级时间戳，文件名太长且难读；这里用日期前缀保留排序与唯一性。
+ * run.cwd 由 sessions 解析（未选工作目录时兜底按会话隔离的任务子目录，见
+ * sessions.ts taskSessionCwd），两种场景统一处理。失败直接抛出（工具调用失败
+ * 对模型可见）。
  *
- * 命名函数（sanitizeFileName / fileTimestamp）落在 artifact-naming.ts：
+ * 命名函数（sanitizeFileName / fileDate）落在 artifact-naming.ts：
  * 目标产物要用它们，而从本文件导出会绕成 modes → goal → goal-artifact → modes 的环。
  */
 async function writePlanFile(
@@ -729,13 +739,13 @@ async function writePlanFile(
   if (!run.planFilePath) {
     const title = (titleInput ?? "").trim() || firstHeading(markdown) || "untitled";
     run.planTitle = title;
-    const name = [
-      "plan",
-      sanitizeFileName(title) || "untitled",
-      run.sessionId,
-      fileTimestamp(new Date()),
-    ].join("-");
-    run.planFilePath = join(run.cwd, ".kova", "plans", `${name}.md`);
+    const plansDir = join(run.cwd, ".kova", "plans");
+    const base = `${fileDate(new Date())}-plan-${sanitizeFileName(title) || "untitled"}`;
+    let path = join(plansDir, `${base}.md`);
+    for (let seq = 2; existsSync(path); seq += 1) {
+      path = join(plansDir, `${base}-${seq}.md`);
+    }
+    run.planFilePath = path;
   }
   await mkdir(dirname(run.planFilePath), { recursive: true });
   await writeFile(
@@ -841,6 +851,20 @@ function buildPlanTools(run: Running): AgentTool[] {
         markdown,
         filePath: run.planFilePath,
       };
+      // Claude Code 式 Notification：计划审批同样需要用户注意
+      fireHookEvent(
+        "Notification",
+        {
+          ...buildHookPayload({
+            event: "Notification",
+            sessionId: run.sessionId,
+            threadId: run.threadId,
+            turnId: run.turnId,
+          }),
+          notification: { kind: "permission", message: `${PLAN_TOOL_NAMES.exit} requires approval` },
+        },
+        hookRunOptions(run),
+      );
       // 挂起交互登记落行（§4）：先于推卡，崩溃窗口偏向可恢复一侧；
       // 带 sessionId 的发起帧进事件水印（§3，漏收 → 桌面回拉 list_pending）
       beginInteraction(run.threadId, {
@@ -1150,6 +1174,30 @@ export async function gateToolCall(
   let declaredRoot: string | undefined;
   const gated = modeBeforeToolCall(run, context);
   if (gated) return gated;
+  // Claude Code 式 PreToolUse 钩子：放在结构门控之后、审批之前。这里是主代理
+  // 与子代理共用的判定核心，下沉到此处后子代理的工具调用同样受钩子约束；
+  // block 一律生效，approve 只跳过后续审批，不能绕过模式/自动化门禁。
+  const preToolUseDecision = await runHooks(
+    "PreToolUse",
+    buildHookPayload({
+      event: "PreToolUse",
+      sessionId: run.sessionId,
+      threadId: run.threadId,
+      turnId: run.turnId,
+      toolName: context.toolCall.name,
+      toolArgs: context.args,
+    }),
+    hookRunOptions(run),
+  );
+  if (preToolUseDecision?.decision === "block") {
+    return {
+      block: true,
+      reason: tagDiagnostic(preToolUseDecision.reason ?? "Blocked by hook", "policy_denied"),
+      // Claude continue:false：本批工具后终止循环（单调用批次即立即停）
+      ...(preToolUseDecision.stop ? { terminate: true } : {}),
+    };
+  }
+  const preToolUseApproved = preToolUseDecision?.decision === "approve";
   // 模式门控放行之后才记账：被拦下的调用不算「动过手」。目标模式的这条台账是
   // goal_complete 完成声明的前提（见 goal/goal.ts 的对账硬门）——没有它，模型
   // 可以只靠一段总结就把目标标成完成，而全程没有任何可验证的动作。
@@ -1253,6 +1301,9 @@ export async function gateToolCall(
   ) {
     return undefined;
   }
+  // PreToolUse 钩子 approve = 跳过后续 AI 审查 / PermissionRequest / 人工审批卡，
+  // 但模式与无人值守策略已经在上方判定过，不受影响。
+  if (preToolUseApproved) return undefined;
   // AI 审查档（review）：先认用户记过的常驻授权——命中的免审放行。
   // 与无人值守档同一条原则：那些是"已授权的东西"，不是"这次要放行的东西"，
   // 收回去只会让同一份 allow-list 在两条路径上语义相反；顺带也省一次模型调用。
@@ -1299,13 +1350,18 @@ export async function gateToolCall(
       event: "PermissionRequest",
       sessionId: run.sessionId,
       threadId: run.threadId,
+      turnId: run.turnId,
       toolName: context.toolCall.name,
       toolArgs: context.args,
     }),
-    { workspace: configCwdFor(run.cwd, run.projectId) },
+    hookRunOptions(run),
   );
   if (hookDecision?.decision === "block") {
-    return { block: true, reason: tagDiagnostic(hookDecision.reason ?? "Denied by hook", "policy_denied") };
+    return {
+      block: true,
+      reason: tagDiagnostic(hookDecision.reason ?? "Denied by hook", "policy_denied"),
+      ...(hookDecision.stop ? { terminate: true } : {}),
+    };
   }
   if (hookDecision?.decision === "approve") return undefined;
 
@@ -1407,6 +1463,23 @@ export async function gateToolCall(
           : {}),
       }
     : {};
+  // Claude Code 式 Notification：即将向用户弹审批卡时通知（permission）。
+  fireHookEvent(
+    "Notification",
+    {
+      ...buildHookPayload({
+        event: "Notification",
+        sessionId: run.sessionId,
+        threadId: run.threadId,
+        turnId: run.turnId,
+      }),
+      notification: {
+        kind: "permission",
+        message: `${context.toolCall.name} requires approval`,
+      },
+    },
+    hookRunOptions(run),
+  );
   // 挂起交互登记落行 + 发起帧水印（同 plan_exit 审批，§3/§4）
   beginInteraction(run.threadId, {
     interactionId: approvalId,

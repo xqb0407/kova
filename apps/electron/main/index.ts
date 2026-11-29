@@ -31,10 +31,15 @@ import * as pi from "./pi-agent";
 import * as automation from "./automation-service";
 import * as remote from "./remote";
 import * as quit from "./quit";
+import { autoStartUhpServer } from "./uhp";
 import { startImSubsystem } from "./im/im-commands";
 import { initWebhookKv, startWebhookServer, stopWebhookServer } from "./webhook-server";
 import { startTriggerWatchers } from "./trigger-watchers";
 import { noteInboxChanged } from "./tray-status";
+import {
+  initInboxConnectors,
+  stopInboxConnectors,
+} from "./inbox-connectors";
 import { kvGet, kvSet } from "./store";
 import { reapOrphanBgTasks, setBgOrphanKv } from "./tool-exec";
 
@@ -269,6 +274,9 @@ if (!gotLock) {
     registerStaticProtocol();
     setupIpc();
     registerAllCommands();
+    // 收件箱外部来源：配置就绪后开始轮询；sidecar 未就绪时先缓存快照，
+    // spawn 回调会补推（不会因为侧车晚起而丢条目）。
+    initInboxConnectors();
     // 浏览器面板 partition 的权限闸门必须先于任何 webview 导航装好
     // （Electron 未注册 handler 时会自动批准所有敏感权限）。
     installBrowserSessionGuards();
@@ -304,6 +312,8 @@ if (!gotLock) {
       }
     }
     void pi.ensureSpawned().catch((e) => logError(`[worker] warm start failed: ${e?.message ?? e}`));
+    // UHP server is opt-in; auto-start only when the setting is enabled.
+    void autoStartUhpServer();
     // 托盘初始待处理数：跨会话保留的 inbox 条目不会自发变更帧，启动补拉一次
     // （侧车冷启动慢就让首个 inbox_changed 修正，不阻塞启动）
     void (async () => {

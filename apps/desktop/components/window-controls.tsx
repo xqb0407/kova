@@ -11,6 +11,7 @@ import { createPortal } from "react-dom";
 import { getCurrentWindow } from "@/desktop-bridge/window";
 import { CopyIcon, MinusIcon, SquareIcon, XIcon } from "lucide-react";
 import { isMacPlatform, isDesktop } from "@/lib/desktop-env";
+import { useT } from "@/lib/i18n";
 
 /**
  * 自绘窗口控制按钮（最小化/最大化/关闭），Windows 风格。
@@ -32,11 +33,14 @@ import { isMacPlatform, isDesktop } from "@/lib/desktop-env";
  * 面板/设置实例只留占位，不再做宿主交接。面板作为右列时 Header 传
  * collapsed：占位宽度与宿主的 8px flex gap 一起 300ms 收放，终端按钮
  * 随面板动画滑到聊天列右缘。
+ *
+ * Windows 自绘标题栏改用 inline 变体：三键直接排在标题栏右端（46×32、
+ * 贴右缘），不 portal、不参与浮层选主；此时标题栏本身就是窗口 chrome，
+ * 全屏浮层（看图 / 新手引导 / 对话框）会盖住三键，不再常驻最上层。
  */
 
 /** 按钮簇占宽：3 × size-8(32) + 2 × gap-0.5(2px) = 100px
- *  （导出供 onboarding-flow / image-quick-look 等贴右缘元素换算让位；
- *   search-header 另有同值常量，改动时需同步） */
+ *  （浮层变体的原位占位用；inline 变体不等宽占位，见下方 46×32） */
 export const CLUSTER_W = 100;
 
 /**
@@ -67,8 +71,14 @@ export const WindowControls: FC<{
   /** 宿主右侧空间收没（面板作为右列时由 Header 传入）：占位 100→0，
    *  同时抵消宿主的 8px flex gap，避免终端按钮瞬移 */
   collapsed?: boolean;
-}> = ({ right = 16, collapsed = false }) => {
+  /** floating = 常驻浮层（mac 之外的窗口，浮在任何页面右上角）；
+   *  inline = 直接排在父容器里（Windows 自绘标题栏右端，Win11 尺寸
+   *  46×32、齐右缘）。inline 不参与浮层选主，也不留占位 */
+  variant?: "floating" | "inline";
+}> = ({ right = 16, collapsed = false, variant = "floating" }) => {
   const enabled = isDesktop() && !isMacPlatform();
+  const t = useT();
+  const floating = variant === "floating";
   const selfRef = useRef<symbol | null>(null);
   if (!selfRef.current) selfRef.current = Symbol("window-controls");
   // SSR/预渲染：Portal 只在 document 就绪后挂（首帧无按钮不闪内容，本来就要等判环境）
@@ -76,14 +86,14 @@ export const WindowControls: FC<{
   const [maximized, setMaximized] = useState(false);
   // 选主态走版本号快照：渲染期读模块变量，订阅只认版本自增重渲染
   useSyncExternalStore(subscribeOwner, () => layerVersion, () => 0);
-  const ownsLayer = enabled && mounted && layerOwner === selfRef.current;
+  const ownsLayer = enabled && floating && mounted && layerOwner === selfRef.current;
 
   useEffect(() => {
     setMounted(true);
   }, []);
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled || !floating) return;
     const self = selfRef.current!;
     instances.add(self);
     pickOwner();
@@ -92,7 +102,7 @@ export const WindowControls: FC<{
       if (layerOwner === self) layerOwner = null;
       pickOwner();
     };
-  }, [enabled]);
+  }, [enabled, floating]);
 
   // 跟随窗口尺寸变化同步最大化状态（最大化/还原均有 resize 事件）
   useEffect(() => {
@@ -125,6 +135,45 @@ export const WindowControls: FC<{
   if (!enabled) return null;
 
   const win = getCurrentWindow();
+  // Win11 标题栏三键：贴右缘、等宽 46、铺满标题栏高度；hover 用极浅前景色，
+  // 关闭键 hover 才转红（与系统一致）
+  if (variant === "inline") {
+    const caption =
+      "inline-flex w-[46px] items-center justify-center text-foreground/80 transition-colors duration-100";
+    return (
+      <div className="flex h-full shrink-0 items-stretch" data-slot="window-controls">
+        <button
+          type="button"
+          aria-label={t("common.windowControls.minimize")}
+          className={`${caption} hover:bg-foreground/[0.07]`}
+          onClick={() => void win.minimize()}
+        >
+          <MinusIcon className="size-4" />
+        </button>
+        <button
+          type="button"
+          aria-label={maximized ? t("common.windowControls.restore") : t("common.windowControls.maximize")}
+          className={`${caption} hover:bg-foreground/[0.07]`}
+          onClick={() => void win.toggleMaximize()}
+        >
+          {maximized ? (
+            <CopyIcon className="size-3.5" />
+          ) : (
+            <SquareIcon className="size-3.5" />
+          )}
+        </button>
+        <button
+          type="button"
+          aria-label={t("common.windowControls.close")}
+          className={`${caption} hover:bg-red-600 hover:text-white`}
+          onClick={() => void win.close()}
+        >
+          <XIcon className="size-4" />
+        </button>
+      </div>
+    );
+  }
+
   // 尺寸/圆角/hover 与顶栏其他图标按钮（全屏、收起面板等）同规格：
   // size-8 + rounded-md + hover:bg-muted，避免三键在 h-12 顶栏里显得又宽又方
   const btn =
@@ -150,7 +199,7 @@ export const WindowControls: FC<{
             <div className="flex h-12 items-center gap-0.5">
               <button
                 type="button"
-                aria-label="最小化"
+                aria-label={t("common.windowControls.minimize")}
                 className={`${btn} hover:bg-muted`}
                 onClick={() => void win.minimize()}
               >
@@ -158,7 +207,7 @@ export const WindowControls: FC<{
               </button>
               <button
                 type="button"
-                aria-label={maximized ? "还原" : "最大化"}
+                aria-label={maximized ? t("common.windowControls.restore") : t("common.windowControls.maximize")}
                 className={`${btn} hover:bg-muted`}
                 onClick={() => void win.toggleMaximize()}
               >
@@ -170,7 +219,7 @@ export const WindowControls: FC<{
               </button>
               <button
                 type="button"
-                aria-label="关闭"
+                aria-label={t("common.windowControls.close")}
                 className={`${btn} hover:bg-red-600 hover:text-white`}
                 onClick={() => void win.close()}
               >

@@ -35,7 +35,7 @@ export const PtcSettings: FC = () => {
     <section className="flex flex-col gap-3">
       <div className="flex items-center gap-2">
         <h2 className="text-base font-semibold">{t("settings.ptc.title")}</h2>
-        <span className="bg-muted text-muted-foreground rounded-full px-2 py-0.5 text-[11px] font-medium">
+        <span className="bg-muted text-muted-foreground rounded-full px-2 py-0.5 text-[0.6875rem] font-medium">
           {t("settings.ptc.beta")}
         </span>
       </div>
@@ -43,7 +43,7 @@ export const PtcSettings: FC = () => {
         {t("settings.ptc.desc")}
       </p>
 
-      <div className="bg-muted/50 divide-border/40 mt-1 flex flex-col divide-y rounded-2xl p-2">
+      <div className="bg-muted/50 mt-1 flex flex-col gap-1 rounded-2xl p-2">
         <SettingRow
           label={t("settings.ptc.enabled")}
           desc={t("settings.ptc.enabledDesc")}
@@ -55,7 +55,7 @@ export const PtcSettings: FC = () => {
         </SettingRow>
       </div>
 
-      <p className="text-muted-foreground border-border/50 mt-1 px-1 pt-2 text-[13px] leading-relaxed">
+      <p className="text-muted-foreground border-border/50 mt-1 px-1 pt-2 text-ui leading-relaxed">
         {t("settings.ptc.footer")}
       </p>
     </section>

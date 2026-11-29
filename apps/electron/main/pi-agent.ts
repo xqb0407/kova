@@ -15,8 +15,14 @@ import { libraryRoot } from "./library";
 import { taskWorkspaceRoot } from "./task-workspace-root";
 import { emitChunkBatch, emitToWindows, type ChunkBatchLine } from "./ipc";
 import { logError, logInfo, logWarn, writeSidecarLine } from "./logging";
+import {
+  clearInheritedProxyEnv,
+  resolveSidecarProxy,
+} from "./system-proxy";
+import { readNetworkProxyConfig } from "./network-proxy-config";
 import { getDb } from "./store";
 import { dispatchHostQuery } from "./data";
+import { clearWorktreeExecutionLeases } from "./worktrees";
 import { cancelAllTools, cancelTool, cancelToolsByOwner, setBgTaskExitListener } from "./tool-exec";
 import { noteAutomationFrame, noteInboxChanged, resetTrayRunning } from "./tray-status";
 
@@ -253,10 +259,16 @@ export async function ensureSpawned(): Promise<void> {
   spawning = (async () => {
     const bin = sidecarBinaryPath();
     const dataDir = appDataDir();
+    // Bun fetch 不读系统代理：spawn 前按设置页/环境变量解析一次并通过 env 注入，
+    // 否则海外 provider 会直连，长流容易被重置（socket connection was closed）
+    const proxyPlan = await resolveSidecarProxy(readNetworkProxyConfig());
+    const childEnv: NodeJS.ProcessEnv = { ...process.env };
+    if (proxyPlan.clearInherited) clearInheritedProxyEnv(childEnv);
     const proc = spawn(bin, devWorkerArgs(), {
       cwd: process.env.KOVA_WORKER_CWD || undefined,
       env: {
-        ...process.env,
+        ...childEnv,
+        ...proxyPlan.env,
         PI_DB_PATH: join(dataDir, "state.db"),
         PI_SESSIONS_DIR: sessionsDir(),
         PI_TASK_CWD: taskWorkspaceRoot(),
@@ -320,10 +332,14 @@ export async function ensureSpawned(): Promise<void> {
       emitToWindows("pi-exit", String(code ?? -1));
       child = null;
       activeTurns.clear();
+      clearWorktreeExecutionLeases();
       // 旧进程的在跑轮不会再有结算帧：托盘「运行中」清零
       resetTrayRunning();
+      notifySidecarLifecycle("close");
       logWarn(`[worker] terminated ${code}`);
     });
+    // 新进程已挂好 stdout/stderr 与请求配对：让依赖 sidecar 的旁路模块补推快照
+    notifySidecarLifecycle("spawn");
   })();
   try {
     await spawning;
@@ -356,6 +372,57 @@ export type ImRouterTap = (parsed: Record<string, unknown>) => void;
 let imRouterTap: ImRouterTap | null = null;
 export function setImRouterTap(tap: ImRouterTap | null): void {
   imRouterTap = tap;
+}
+
+/** Generic frame tap for host-side adapters (UHP server, future bridges).
+ *  Taps see every parsed sidecar frame after host_query/host_cancel are handled.
+ *  They must never throw: a broken adapter must not break the renderer stream. */
+export type PiFrameTap = (parsed: Record<string, unknown>) => void;
+const frameTaps = new Set<PiFrameTap>();
+export function addFrameTap(tap: PiFrameTap): () => void {
+  frameTaps.add(tap);
+  return () => {
+    frameTaps.delete(tap);
+  };
+}
+
+function emitFrameToTaps(parsed: Record<string, unknown>): void {
+  for (const tap of frameTaps) {
+    try {
+      tap(parsed);
+    } catch {
+      /* adapter failure is isolated from the main stream */
+    }
+  }
+}
+
+/**
+ * sidecar 生命周期回调（收件箱外部来源用）：进程换代后需要把主进程缓存的
+ * 外部快照重新推给新 sidecar。回调异常只留痕，不能打断 spawn/close 主流程。
+ */
+export type SidecarLifecycleListener = {
+  onSpawn?: () => void;
+  onClose?: () => void;
+};
+let sidecarLifecycle: SidecarLifecycleListener | null = null;
+export function setSidecarLifecycleListener(
+  listener: SidecarLifecycleListener | null,
+): void {
+  sidecarLifecycle = listener;
+}
+function notifySidecarLifecycle(kind: "spawn" | "close"): void {
+  const fn =
+    kind === "spawn" ? sidecarLifecycle?.onSpawn : sidecarLifecycle?.onClose;
+  if (!fn) return;
+  try {
+    fn();
+  } catch (error) {
+    logWarn(
+      `[worker] lifecycle ${kind} hook failed: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+  }
 }
 
 async function handleLine(line: string): Promise<void> {
@@ -398,6 +465,9 @@ async function handleLine(line: string): Promise<void> {
       }
     }
     return;
+  }
+  if (parsed && typeof parsed === "object") {
+    emitFrameToTaps(parsed as Record<string, unknown>);
   }
   const reqId = typeof parsed?.id === "string" ? parsed.id : null;
   if (reqId && pending.has(reqId)) {
@@ -468,6 +538,11 @@ export async function piPrompt(args: {
   goalMaxAutoTurns?: number | null;
   goalAcceptanceMode?: string | null;
   goalMaxDurationMinutes?: number | null;
+  /** UHP adapter: per-task system guidance, budgets. Optional/additive. */
+  instructions?: string | null;
+  maxSteps?: number | null;
+  timeoutSeconds?: number | null;
+  maxOutputTokens?: number | null;
 }): Promise<null> {
   await ensureSpawned();
   const payload = enrichRemotePayload({
@@ -484,6 +559,11 @@ export async function piPrompt(args: {
     // 此前 renderer 传了但这里没转发，sidecar 读不到（goal 建目标偏好静默丢失）
     goalAcceptanceMode: args.goalAcceptanceMode ?? null,
     goalMaxDurationMinutes: args.goalMaxDurationMinutes ?? null,
+    // UHP adapter (additive; old sidecars ignore unknown fields)
+    instructions: args.instructions ?? null,
+    maxSteps: args.maxSteps ?? null,
+    timeoutSeconds: args.timeoutSeconds ?? null,
+    maxOutputTokens: args.maxOutputTokens ?? null,
   });
   await writeLine(JSON.stringify(payload));
   return null;

@@ -722,6 +722,23 @@ describe("DesktopPiClient 检查点卡观察（缺口2）", () => {
   });
 });
 
+describe("DesktopPiClient worktree 执行目录", () => {
+  test("会话绑定目录优先于当前界面选中的其他项目", async () => {
+    const { piSessionCwdMap } = await import("@/lib/pi/pi-thread-adapter");
+    const { setWorkspace, clearWorkspace } = await import("@/lib/workspace/workspace-store");
+    const client = new DesktopPiClient();
+    piSessionCwdMap.set("isolated-session", "/managed/wt-task");
+    setWorkspace("/different-project");
+    try {
+      await client.sendMessage("isolated-session", { content: "continue" });
+      expect(promptArgs?.cwd).toBe("/managed/wt-task");
+    } finally {
+      piSessionCwdMap.delete("isolated-session");
+      clearWorkspace();
+    }
+  });
+});
+
 describe("DesktopPiClient composer file parts 附件透传（迁移缺口修复）", () => {
   type Att = { name: string; mimeType: string; data?: string; path?: string };
   const sentAttachments = (): Att[] =>

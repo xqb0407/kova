@@ -34,7 +34,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { updatePanelTab, type PanelTab } from "@/lib/panels/panel-tabs";
+import { updatePanelTabFor, type PanelTab } from "@/lib/panels/panel-tabs";
 import { isDesktop } from "@/lib/desktop-env";
 import { cn } from "@/lib/utils";
 import type { ElectronWebviewElement } from "@/types/electron-webview";
@@ -170,8 +170,9 @@ export const BrowserView: FC<{
   tab: PanelTab;
   hidden?: boolean;
   /** 面板所属会话（主进程 guest 属主校验；agent 工具必须匹配同一会话） */
-  ownerThreadId?: string | null;
-}> = ({ tab, hidden = false, ownerThreadId = null }) => {
+  ownerThreadId: string;
+  selected: boolean;
+}> = ({ tab, hidden = false, ownerThreadId, selected }) => {
   const initial = tab.url ? normalizeUrl(tab.url) : null;
   const [url, setUrl] = useState<string | null>(initial);
   const [input, setInput] = useState(tab.url ?? "");
@@ -216,9 +217,9 @@ export const BrowserView: FC<{
       if (!/^(https?|file):\/\//.test(u)) return;
       setUrl(u);
       setInput(u);
-      updatePanelTab(tab.id, { url: u, title: hostOf(u) });
+      updatePanelTabFor(ownerThreadId, tab.id, { url: u, title: hostOf(u) });
     },
-    [tab.id],
+    [tab.id, ownerThreadId],
   );
 
   /**
@@ -281,7 +282,7 @@ export const BrowserView: FC<{
             webContentsId: id,
             // 属主随绑定上报：主进程只允许同一会话的 agent 工具驱动这个 guest。
             // 切会话时 ownerThreadId 变化，effect 重跑并刷新属主。
-            threadId: ownerThreadId ?? "",
+            threadId: ownerThreadId, tabId: tab.id, selected, visible: !hidden,
           }),
         )
         .catch(() => {});
@@ -318,7 +319,7 @@ export const BrowserView: FC<{
     };
     const onTitle = (e: Event) => {
       const title = String((e as unknown as { title?: string }).title ?? "");
-      if (title) updatePanelTab(tab.id, { title });
+      if (title) updatePanelTabFor(ownerThreadId, tab.id, { title });
     };
     el.addEventListener("did-attach", onDidAttach);
     el.addEventListener("dom-ready", onDidAttach);
@@ -339,7 +340,7 @@ export const BrowserView: FC<{
       el.removeEventListener("did-navigate-in-page", onNavigate);
       el.removeEventListener("page-title-updated", onTitle);
     };
-  }, [ownerThreadId, record, tab.id]);
+  }, [ownerThreadId, record, tab.id, selected, hidden]);
 
   // 切换浏览器标签：本组件是常驻单实例（跨标签复用同一个 `<webview>`），
   // 换标签必须按新标签重置本地视图状态——**空白新标签要回到空态**，否则
@@ -378,13 +379,13 @@ export const BrowserView: FC<{
   useEffect(() => {
     if (!isDesktop()) return;
     desktopCore()
-      .then(({ invoke }) => invoke<ViewportState>("browser_viewport_get"))
+      .then(({ invoke }) => invoke<ViewportState>("browser_viewport_get", { tabId: tab.id, threadId: ownerThreadId }))
       .then((v) => setVp(v))
       .catch(() => {});
     let unlisten: (() => void) | undefined;
     import("@/desktop-bridge/event")
       .then(({ listen }) =>
-        listen<ViewportState>("browser:viewport", (e) => setVp(e.payload)),
+        listen<ViewportState & { tabId?: string }>("browser:viewport", (e) => { if (e.payload.tabId === tab.id) setVp(e.payload); }),
       )
       .then((fn) => {
         unlisten = fn;
@@ -401,11 +402,11 @@ export const BrowserView: FC<{
     let unlisten: (() => void) | undefined;
     import("@/desktop-bridge/event")
       .then(({ listen }) =>
-        listen<{ name?: string; path?: string; state?: string }>(
+        listen<{ name?: string; path?: string; state?: string; tabId?: string }>(
           "browser:download",
           (e) => {
             const payload = e.payload;
-            if (!payload?.name) return;
+            if (!payload?.name || payload.tabId !== tab.id) return;
             if (payload.state === "started") {
               toast.add({
                 title: `开始下载 ${payload.name}`,
@@ -432,7 +433,7 @@ export const BrowserView: FC<{
   // 被拦截的 webview 挂载（地址栏手输受信根之外的 file:// 等）：主进程
   // preventDefault 后页面只会白屏，这里给一条可见解释。
   useEffect(() => {
-    if (!isDesktop()) return;
+    if (hidden || !isDesktop()) return;
     let alive = true;
     let unlisten: (() => void) | undefined;
     import("@/desktop-bridge/event")
@@ -459,7 +460,7 @@ export const BrowserView: FC<{
       alive = false;
       unlisten?.();
     };
-  }, []);
+  }, [hidden]);
 
   const navigate = (raw: string) => {
     const u = normalizeUrl(raw);
@@ -542,13 +543,13 @@ export const BrowserView: FC<{
   const runDevtoolsCommand = (command: string) => {
     if (!isDesktop()) return;
     desktopCore()
-      .then(({ invoke }) => invoke("browser_devtools_command", { command }))
+      .then(({ invoke }) => invoke("browser_devtools_command", { command, tabId: tab.id, threadId: ownerThreadId }))
       .catch(() => {});
   };
 
   const cancelPick = () => {
     desktopCore()
-      .then(({ invoke }) => invoke("browser_pick_cancel"))
+      .then(({ invoke }) => invoke("browser_pick_cancel", { tabId: tab.id, threadId: ownerThreadId }))
       .catch(() => {});
   };
 
@@ -580,7 +581,7 @@ export const BrowserView: FC<{
     setPicking(true);
     try {
       const { invoke } = await desktopCore();
-      const res = await invoke<PickResult>("browser_pick_element");
+      const res = await invoke<PickResult>("browser_pick_element", { tabId: tab.id, threadId: ownerThreadId });
       if (!res || res.ok !== true) {
         if (res?.timeout) toast.add({ title: "选择元素超时，已取消", type: "warning" });
         return; // 用户取消（Esc）不打扰
@@ -628,7 +629,7 @@ export const BrowserView: FC<{
     if (!isDesktop()) return;
     desktopCore()
       .then(({ invoke }) =>
-        invoke("browser_viewport_set", {
+        invoke("browser_viewport_set", { tabId: tab.id, threadId: ownerThreadId,
           mode: next.mode,
           ...(next.mode === "fixed"
             ? { width: next.width ?? undefined, height: next.height ?? undefined }
@@ -1048,7 +1049,7 @@ export const BrowserView: FC<{
           </div>
         ) : null}
         {/* 网页权限确认气泡：主进程挂起权限回调，用户四态决策（20s 超时拒绝） */}
-        <BrowserPermissionPrompt />
+        {!hidden && <BrowserPermissionPrompt />}
         {/* 拾取中的操作提示条：页面里已有高亮与标签徽标，这里给全局状态与取消入口 */}
         {picking ? (
           <div className="bg-foreground/90 text-background absolute top-2 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1.5 rounded-full px-3 py-1 text-xs shadow-lg">
@@ -1065,7 +1066,7 @@ export const BrowserView: FC<{
         ) : null}
       </div>
       {/* 底部控制台（替代原视口档位条）：日志列表 / 级别过滤 / 清除 / 添加到对话 */}
-      <BrowserConsolePanel pageUrl={pageUrl} />
+      <BrowserConsolePanel pageUrl={pageUrl} tabId={tab.id} threadId={ownerThreadId} />
     </div>
   );
 };

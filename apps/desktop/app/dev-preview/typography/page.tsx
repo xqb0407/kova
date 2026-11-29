@@ -56,7 +56,7 @@ function FamilyBlock({
     <div className="bg-muted/40 flex flex-col gap-2 rounded-xl p-3">
       <div className="flex flex-wrap items-baseline gap-2">
         <span className="text-foreground text-sm font-semibold">{label}</span>
-        <code className="text-muted-foreground font-mono text-[11px]">
+        <code className="text-muted-foreground font-mono text-[0.6875rem]">
           {stack}
         </code>
       </div>
@@ -108,7 +108,7 @@ function RuntimeFacts() {
   }, []);
 
   return (
-    <div className="bg-muted/40 grid gap-1 rounded-xl p-3 font-mono text-[12px]">
+    <div className="bg-muted/40 grid gap-1 rounded-xl p-3 font-mono text-[0.75rem]">
       <span>devicePixelRatio: {facts?.dpr ?? "…"}</span>
       <span>--hairline: {facts?.hairline ?? "…"}</span>
       <span>root font-size: {facts?.rootSize ?? "…"}</span>
@@ -208,11 +208,11 @@ export default function TypographyPreviewPage() {
         note="聊天正文已改为 15px / 24px 整数；对照 15px / 22.5px"
       >
         <div className="flex flex-col gap-3">
-          <p className="text-[15px] leading-6">
+          <p className="text-ui-lg leading-6">
             整数行高：中文正文在 Windows 100% 与 125% 下都应保持均匀行距。The quick
             brown fox jumps over the lazy dog. 0123456789。
           </p>
-          <p className="text-[15px] leading-[22.5px]">
+          <p className="text-ui-lg leading-[22.5px]">
             小数行高对照：这一行刻意使用 22.5px，Windows 上可能出现逐行 22/23px
             的抖动。The quick brown fox jumps over the lazy dog. 0123456789。
           </p>

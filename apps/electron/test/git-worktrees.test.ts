@@ -370,14 +370,14 @@ describe("worktree 边缘场景", () => {
     expect(listWorktrees()[0]?.status).toBe("trashed");
   });
 
-  test("绑定会话数封顶 20（保留最新）", async () => {
+  test("保留全部会话绑定，较早的会话不会丢失保护", async () => {
     const { bindSession } = await import("../main/worktrees");
     const { record } = await createWorktree({ repoRoot: repo, base: "main" });
     for (let i = 0; i < 25; i += 1) await bindSession(record.id, `s-${i}`);
     const wt = listWorktrees().find((w) => w.id === record.id);
-    expect(wt?.sessionIds).toHaveLength(20);
+    expect(wt?.sessionIds).toHaveLength(25);
     expect(wt?.sessionIds.at(-1)).toBe("s-24");
-    expect(wt?.sessionIds.includes("s-0")).toBe(false);
+    expect(wt?.sessionIds.includes("s-0")).toBe(true);
   });
 
   test("注册表坏条目丢弃，好条目保留", async () => {

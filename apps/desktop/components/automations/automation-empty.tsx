@@ -15,7 +15,6 @@
 
 import type { FC, ReactNode } from "react";
 import { CalendarClockIcon, HistoryIcon } from "lucide-react";
-import { DotCloud } from "@/components/custom-ui/dot-cloud";
 import { cn } from "@/lib/utils";
 import { useT } from "@/lib/i18n";
 
@@ -39,13 +38,10 @@ export const AutomationEmptyState: FC<{ action?: ReactNode }> = ({ action }) => 
   const t = useT();
   return (
     <div className="text-muted-foreground mt-4 flex flex-col items-center gap-3 py-8 text-center">
-      {/* 与搜索页同一套「点阵云」：大块空区的缺省页不留一整片白 */}
-      <div className="relative grid place-items-center">
-        <DotCloud />
-        <EmptyTile className="absolute size-14">
-          <CalendarClockIcon className="size-6" />
-        </EmptyTile>
-      </div>
+      {/* 与搜索页同一套「图标瓷片」：大块空区不再铺点阵 */}
+      <EmptyTile className="size-14">
+        <CalendarClockIcon className="size-6" />
+      </EmptyTile>
       <p className="text-foreground text-base font-semibold tracking-[-0.011em]">
         {t("automation.empty.title")}
       </p>

@@ -1,23 +1,63 @@
 "use client";
 
-import { useEffect, useMemo, useState, type FC, type ReactNode } from "react";
-import { AnimatePresence, motion } from "framer-motion";
-import type { InboxItem } from "pi-protocol";
 import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentType,
+  type FC,
+  type KeyboardEvent,
+} from "react";
+import { createPortal } from "react-dom";
+import { useAui } from "@assistant-ui/react";
+import type {
+  InboxExternalChecks,
+  InboxExternalDetail,
+  InboxFilter,
+  InboxItem,
+} from "pi-protocol";
+import {
+  AlertCircleIcon,
+  ArchiveIcon,
+  ArchiveRestoreIcon,
+  BotIcon,
   CheckCheckIcon,
-  CheckIcon,
+  ClockIcon,
+  FilterIcon,
   InboxIcon,
+  ListChecksIcon,
   Loader2Icon,
+  MailIcon,
+  MessageSquareIcon,
+  PlusIcon,
   RefreshCwIcon,
+  RotateCwIcon,
+  RotateCcwIcon,
   SearchIcon,
+  ShieldCheckIcon,
   SlidersHorizontalIcon,
+  TargetIcon,
+  TerminalIcon,
+  Trash2Icon,
+  XIcon,
+  ZapIcon,
+  type LucideIcon,
+  MousePointer2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { EmptyState } from "@/components/ui/empty-state";
+import { InboxEmptyArt } from "@/components/ui/empty-illustrations";
+import { Segmented } from "@/components/custom-ui/segmented";
+import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuSub,
   DropdownMenuSubContent,
@@ -25,9 +65,12 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
-  Dialog,
-  DialogContent,
-} from "@/components/ui/dialog";
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuTrigger,
+} from "@/components/ui/context-menu";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -38,69 +81,491 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { DotCloud } from "@/components/custom-ui/dot-cloud";
-import { toast } from "@/components/ui/toast";
-import { requestOpenSession } from "@/lib/pi/open-session";
-import { openExternal } from "@/lib/external-link";
-import { useThreadItems } from "@/lib/thread-list/thread-items";
 import {
-  clearInboxDetail,
+  PROVIDER_META,
+  ProviderMark,
+} from "@/components/custom-ui/provider-glyph";
+import { toast } from "@/components/ui/toast";
+import { requestSettingsSection } from "@/lib/connector-nav";
+import { openExternal } from "@/lib/external-link";
+import {
+  initInboxConnectors,
+  syncInboxConnector,
+  useInboxConnectors,
+} from "@/lib/inbox/connectors";
+import { relativeTime } from "@/lib/inbox/format";
+import {
+  markSentAgentPending,
+  recordSentAgentThread,
+} from "@/lib/inbox/sent-agent";
+import {
+  requestOpenInboxItem,
+  subscribeOpenInboxItem,
+} from "@/lib/inbox/inbox-events";
+import {
+  buildInboxAgentContext,
+  buildInboxChip,
+  saveInboxAgentContext,
+} from "@/lib/composer/inbox-reference";
+import {
+  archivableItemIdsOfGroup,
+  groupInboxItems,
+  unreadItemIdsOfGroup,
+  type InboxGroup,
+  type InboxViewTab,
+} from "@/lib/inbox/inbox-groups";
+import {
   ensureInboxLoaded,
-  getInboxSnapshot,
+  inboxBadgeCount,
+  inboxSnoozedUnreadCount,
   loadInboxDetail,
   loadMoreInbox,
   markAllInboxRead,
   refreshInbox,
   runInboxAction,
   setInboxFilter,
-  setInboxTab,
   updateInboxItems,
   useInbox,
 } from "@/lib/inbox/inbox-store";
 import {
-  groupInboxItems,
-  type InboxGroup,
-  type InboxViewTab,
-} from "@/lib/inbox/inbox-groups";
-import {
-  matchesInitiator,
-  matchesSource,
-  matchesTime,
-  sourceOptions,
-  type InitiatorFilter,
-  type TimeFilter,
+  buildInboxFilter,
+  countActiveAdvancedFilters,
+  DEFAULT_INBOX_ADVANCED,
+  DEFAULT_SOURCE_ADVANCED,
+  inboxFilterKey,
+  LOCAL_KINDS,
+  matchesAdvancedFilters,
+  type InboxAdvancedFilters,
+  type SourceAdvancedFilters,
 } from "@/lib/inbox/inbox-filters";
-import { SPRING_SWAP } from "@/lib/motion/ease";
-import { cn } from "@/lib/utils";
+import { requestOpenChat } from "@/lib/pi/open-chat";
+import { requestOpenSession } from "@/lib/pi/open-session";
+import {
+  projectDisplayName,
+  projectPrimaryPath,
+  useProjectRegistry,
+  type ProjectRecord,
+} from "@/lib/pi/pi-projects";
+import {
+  piSessionProjectIdMap,
+  useSessionPrefsVersion,
+} from "@/lib/pi/pi-thread-adapter";
+import { useThreadItems } from "@/lib/thread-list/thread-items";
+import { setWorkspace } from "@/lib/workspace/workspace-store";
 import { useT } from "@/lib/i18n";
-import { InboxDetailPanel } from "./inbox-detail";
-import { InboxTaskRow } from "./inbox-task-row";
+import { cn } from "@/lib/utils";
+import { snoozeUntil, type SnoozePreset } from "@/lib/inbox/snooze";
+import {
+  ExternalIssueDetail,
+  type SendToAgentMode,
+} from "./external-issue-detail";
+import { LocalItemDetail } from "./local-item-detail";
+import { Tooltip } from "../ui/tooltip-adapter";
+import { TooltipTrigger } from "../ui/tooltip";
+import { InboxTaskIcon } from "../icons/inbox-task-icons";
 
 /**
- * 「收件箱」页：Qoder 式任务聚合注意力队列。
+ * 收件箱：Linear 式 issue inbox。
  *
- * 一行 = 一个任务（会话/自动化任务/外部工作项），不是一条事件；展开才看本次
- * 更新与动作。后端仍是事件投影，聚合、Tab 与来源/时间/发起人筛选都在纯函数里。
+ * 左栏 = 来源 Tab + 队列（每个 Issue/任务一行，选中即读）；右栏 = 详情阅读窗。
+ * 外部来源的正文/评论按需从 provider 拉取（主进程有 Token），不在 journal 里。
+ * 本地 agent 事件（审批/提问/自动化/子代理/后台任务）复用 InboxDetailPanel。
  */
+
+const VIEW_TABS = ["attention", "history", "archived"] as const;
+/** 稳定的空数组：避免 scope 切换时每次渲染新建 [] 触发选择/焦点 effect */
+const NO_GROUPS: InboxGroup[] = [];
+
+const KIND_ICONS: Record<InboxItem["kind"], LucideIcon> = {
+  approval: ShieldCheckIcon,
+  question: MessageSquareIcon,
+  goal: TargetIcon,
+  automation: ZapIcon,
+  subagent: BotIcon,
+  background_task: TerminalIcon,
+  external: InboxIcon,
+};
+
+type SourceTab = {
+  id: string;
+  label: string;
+  provider?: string;
+  /** lucide 图标或自绘 SVG 都可：这里只按 className 尺寸渲染 */
+  icon?: ComponentType<{ className?: string }>;
+};
+
+const TYPE_KEYS: Record<string, string> = {
+  issue: "issue",
+  pull_request: "pullRequest",
+  merge_request: "mergeRequest",
+  ticket: "ticket",
+  discussion: "discussion",
+  release: "release",
+  commit: "commit",
+};
+
+function externalTypeLabel(
+  type: string | undefined,
+  t: ReturnType<typeof useT>,
+): string {
+  if (!type) return "";
+  const key = TYPE_KEYS[type];
+  if (!key) return type;
+  const full = `inbox.issue.types.${key}`;
+  const text = t(full);
+  return text === full ? type : text;
+}
+
+function externalReasonLabel(
+  item: InboxItem,
+  t: ReturnType<typeof useT>,
+): string | undefined {
+  const reason = item.external?.reason ??
+    (typeof item.meta?.reason === "string" ? item.meta.reason : undefined);
+  if (!reason) return undefined;
+  const full = `inbox.reasons.${reason}`;
+  const text = t(full);
+  return text === full ? reason : text;
+}
+
+function groupLabel(group: InboxGroup, t: ReturnType<typeof useT>): string {
+  if (group.label === "task") return t("inbox.row.task");
+  return t(`inbox.event.${group.label}`);
+}
+
+/** 行首来源线：外部事项给「类型 · 编号」，本地事件给事件类型。 */
+function topLineOf(group: InboxGroup, t: ReturnType<typeof useT>): string {
+  const item = group.latest;
+  if (item.kind === "external") {
+    return [
+      externalTypeLabel(item.external?.type, t) ||
+        PROVIDER_META[item.external?.provider ?? ""]?.label,
+      item.external?.key,
+    ]
+      .filter((part): part is string => Boolean(part))
+      .join(" · ");
+  }
+  return groupLabel(group, t);
+}
+
+/** 行末辅助线：外部事项给触发原因/来源，本地事件给最新结果摘要。 */
+function bottomLineOf(group: InboxGroup, t: ReturnType<typeof useT>): string {
+  const item = group.latest;
+  const updates =
+    group.items.length > 1
+      ? t("inbox.issue.updates", { count: group.items.length })
+      : undefined;
+  if (item.kind === "external") {
+    return [
+      externalReasonLabel(item, t),
+      item.external?.sourceName,
+      updates,
+    ]
+      .filter((part): part is string => Boolean(part))
+      .join(" · ");
+  }
+  return [updates, item.summary]
+    .filter((part): part is string => Boolean(part))
+    .join(" · ");
+}
+
+/** 二级筛选菜单入口：右侧显示当前选中值，不用逐项展开确认 */
+const FilterSubTrigger: FC<{ label: string; value: string }> = ({
+  label,
+  value,
+}) => (
+  <DropdownMenuSubTrigger className="gap-2">
+    <span className="min-w-0 flex-1 truncate">{label}</span>
+    <span className="text-muted-foreground max-w-24 shrink-0 truncate text-2xs">
+      {value}
+    </span>
+  </DropdownMenuSubTrigger>
+);
+
+const FilterChoice: FC<{
+  label: string;
+  value: string;
+}> = ({ label, value }) => (
+  <DropdownMenuRadioItem
+    value={value}
+    // 多条件筛选：选中后保持面板展开，避免每改一项都要重新点开
+    closeOnClick={false}
+    className="justify-between"
+  >
+    <Tooltip
+      side="right"
+      content={label}
+      children={
+        <span className="w-full text-ellipsis line-clamp-1 text-nowrap">
+          {label}
+        </span>
+      }
+    ></Tooltip>
+  </DropdownMenuRadioItem>
+);
+
+function emptyCopy(
+  tab: InboxViewTab,
+  t: ReturnType<typeof useT>,
+  filtered: boolean,
+): { title: string; description: string } {
+  if (filtered) {
+    return {
+      title: t("inbox.empty.searchTitle"),
+      description: t("inbox.empty.searchDescription"),
+    };
+  }
+  if (tab === "archived") {
+    return {
+      title: t("inbox.empty.archivedTitle"),
+      description: t("inbox.empty.archivedDescription"),
+    };
+  }
+  if (tab === "history") {
+    return {
+      title: t("inbox.empty.historyTitle"),
+      description: t("inbox.empty.historyDescription"),
+    };
+  }
+  return {
+    title: t("inbox.empty.attentionTitle"),
+    description: t("inbox.empty.attentionDescription"),
+  };
+}
+
+/**
+ * 「交给 Agent」的输入：一枚收件箱事项芯片 + 一行指令。
+ * 标题/链接/正文/评论在点击时固化进上下文快照（inbox-reference），发送时展开成
+ * 隐藏块——composer 里不再糊一整段 issue 文本。
+ */
+function buildAgentHandoff(
+  item: InboxItem,
+  detail: InboxExternalDetail | null,
+  mode: SendToAgentMode,
+  t: ReturnType<typeof useT>,
+  checks?: InboxExternalChecks,
+): string {
+  const provider =
+    PROVIDER_META[item.external?.provider ?? ""]?.label ??
+    item.external?.provider ??
+    t("inbox.event.external");
+  const type =
+    externalTypeLabel(item.external?.type, t) || t("inbox.event.external");
+  const ctx = buildInboxAgentContext({
+    itemId: item.id,
+    providerLabel: provider,
+    typeLabel: type,
+    key: item.external?.key ?? item.sourceId,
+    title: detail?.title ?? item.title,
+    url: detail?.url ?? item.external?.url ?? item.deepLink?.url,
+    status: detail?.state ?? item.external?.status,
+    assignee: detail?.assignee,
+    body: detail?.body ?? item.summary,
+    comments: detail?.comments,
+  });
+  saveInboxAgentContext(ctx);
+  const chip = buildInboxChip(ctx);
+  const instruction =
+    mode === "repair"
+      ? "下面是这个 PR/MR 当前失败的检查项。请先定位失败原因并给出修复方案；确认前不要改文件。"
+      : mode === "send"
+        ? "请先阅读上面的上下文，复述你对它的理解并给出处理方案；确认前不要改文件。"
+        : "我的问题：\n";
+  const checksText = checks
+    ? `\n\n失败的检查项：\n${formatChecksForPrompt(checks)}`
+    : "";
+  return `${chip}\n\n${instruction}${checksText}`;
+}
+
+/** checks 面板交给 Agent 时的正文：只带失败项 + 截断输出，避免整页日志进模型 */
+function formatChecksForPrompt(checks: InboxExternalChecks): string {
+  const failed = checks.checks.filter((check) => check.state === "fail");
+  const rows = (failed.length > 0 ? failed : checks.checks).slice(0, 10);
+  return rows
+    .map((check, index) => {
+      const workflow = check.workflow ? `（${check.workflow}）` : "";
+      const description = check.description?.trim();
+      const output = check.output?.trim();
+      return [
+        `${index + 1}. ${check.name}${workflow} — ${check.state}`,
+        description ? `   说明：${description.slice(0, 600)}` : "",
+        output ? `   输出：${output.slice(0, 1_200)}` : "",
+        check.detailsUrl ? `   链接：${check.detailsUrl}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
+    })
+    .join("\n");
+}
+
 export const InboxView: FC = () => {
   const t = useT();
   const snap = useInbox();
+  const aui = useAui();
   const threadItems = useThreadItems();
-  const [tab, setTab] = useState<InboxViewTab>("attention");
-  // store 里的 query 可能来自上次进入本页；初始值必须跟它一致，否则输入框空着
-  // 但列表仍被旧查询过滤（用户会以为“条目丢了”）
+  const connectorView = useInboxConnectors();
+
+  /** 手动刷新至少让图标转 ~600ms：接口太快时 spinner 一闪而过，
+   *  按钮看起来像没反应（loading 态本身由 store 正确维护） */
+  const [manualSpin, setManualSpin] = useState(false);
+  const manualSpinTimer = useRef<number | null>(null);
+  const spinRefresh = useCallback(() => {
+    setManualSpin(true);
+    if (manualSpinTimer.current) window.clearTimeout(manualSpinTimer.current);
+    void refreshInbox().finally(() => {
+      manualSpinTimer.current = window.setTimeout(
+        () => setManualSpin(false),
+        600,
+      );
+    });
+  }, []);
+  useEffect(
+    () => () => {
+      if (manualSpinTimer.current) window.clearTimeout(manualSpinTimer.current);
+    },
+    [],
+  );
+  const refreshing = snap.loading || manualSpin;
+
+  const [sourceId, setSourceId] = useState("all");
+  const [viewTab, setViewTab] = useState<InboxViewTab>("attention");
   const [query, setQuery] = useState(snap.filter.query ?? "");
-  const [searchOpen, setSearchOpen] = useState(Boolean(snap.filter.query));
-  const [sourceFilter, setSourceFilter] = useState(snap.filter.source ?? "all");
-  const [timeFilter, setTimeFilter] = useState<TimeFilter>("all");
-  const [initiatorFilter, setInitiatorFilter] = useState<InitiatorFilter>("all");
-  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
-  const [dialogItem, setDialogItem] = useState<InboxItem | null>(null);
-  /** 待确认删除：单条/整组共用；label = 分组标题（批量确认时展示条数） */
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [advanced, setAdvanced] = useState<InboxAdvancedFilters>({
+    ...DEFAULT_INBOX_ADVANCED,
+  });
+  /** 项目筛选的本地搜索词：项目多时不用在一长串单选里翻 */
+  const [projectQuery, setProjectQuery] = useState("");
+  /** 团队/仓库筛选的本地搜索词 */
+  const [teamQuery, setTeamQuery] = useState("");
+  /** 按来源缓存除时间外的筛选条件，切换来源时存一份、取一份 */
+  const advancedBySourceRef = useRef(new Map<string, SourceAdvancedFilters>());
+  const projects = useProjectRegistry();
+  /** 会话列表快照版本：项目/会话映射回填后重算项目筛选 */
+  const sessionPrefsVersion = useSessionPrefsVersion();
+  const [selectedGroupKey, setSelectedGroupKey] = useState<string | null>(null);
+  /** 键盘 roving tabindex：只有当前行是 Tab 停靠点，↑/↓ 在行间移动 */
+  const [focusGroupKey, setFocusGroupKey] = useState<string | null>(null);
+  /** 行被已读/归档移除时，焦点需要落到新的第一行，而不是掉到 body */
+  const listHasFocusRef = useRef(false);
+  const [sending, setSending] = useState(false);
+  /** 横幅「重试同步」进行中：逐个重推失败来源，避免等退避 */
+  const [retryingBroken, setRetryingBroken] = useState(false);
+  /** 整页视图的顶栏槽位：把收件箱 header 并进应用 48px 窗口边框条 */
+  const [headerSlot, setHeaderSlot] = useState<HTMLElement | null>(null);
+  /** 系统通知点击直达：等数据到了再选中这条事项（inbox:open 可能早于列表加载） */
+  const [pendingOpenItemId, setPendingOpenItemId] = useState<string | null>(
+    null,
+  );
   const [deleteRequest, setDeleteRequest] = useState<{
     items: InboxItem[];
     label?: string;
   } | null>(null);
+  const initialFilterApplied = useRef(false);
+  const detailScrollRef = useRef<HTMLElement | null>(null);
+  const listScrollRef = useRef<HTMLDivElement | null>(null);
+  const loadMoreRef = useRef<HTMLDivElement | null>(null);
+  /** 上次自动续拉时的可见行数：客户端筛选可能把整页滤掉，行数不涨就停止空转 */
+  const autoLoadVisibleRef = useRef<number | null>(null);
+
+  const sourceTabs = useMemo<SourceTab[]>(() => {
+    const tabs: SourceTab[] = [
+      { id: "all", label: t("inbox.issue.sources.all"), icon: MousePointer2 },
+      { id: "task", label: t("inbox.issue.sources.task"), icon: InboxTaskIcon },
+    ];
+    const seen = new Set<string>();
+    for (const connector of connectorView.connectors) {
+      if (seen.has(connector.provider)) continue;
+      seen.add(connector.provider);
+      tabs.push({
+        id: connector.provider,
+        label: PROVIDER_META[connector.provider]?.label ?? connector.provider,
+        provider: connector.provider,
+      });
+    }
+    return tabs;
+  }, [connectorView.connectors, t]);
+
+  /** 项目下所有已知会话 id：审批/提问等条目没有 projectId，服务端按会话兜底匹配 */
+  const projectSessionIdsFor = (projectId: string): string[] | undefined => {
+    if (projectId === "all" || projectId === "none") return undefined;
+    const ids: string[] = [];
+    for (const [sessionId, pid] of piSessionProjectIdMap) {
+      if (pid === projectId) ids.push(sessionId);
+    }
+    return ids;
+  };
+  const allProjectSessionIds = (): string[] => [...piSessionProjectIdMap.keys()];
+
+  /**
+   * 当前项目筛选依赖的会话集合指纹。会话列表晚于收件箱到达时，映射会补全；
+   * 这里据此重发一次 list_inbox，避免一直用旧的（可能为空的）会话集合。
+   */
+  const projectSessionKey = useMemo(() => {
+    if (advanced.project === "all") return "";
+    if (advanced.project === "none") {
+      return `none:${[...piSessionProjectIdMap.keys()].sort().join(",")}`;
+    }
+    const ids: string[] = [];
+    for (const [sessionId, projectId] of piSessionProjectIdMap) {
+      if (projectId === advanced.project) ids.push(sessionId);
+    }
+    return `${advanced.project}:${ids.sort().join(",")}`;
+  }, [advanced.project, sessionPrefsVersion, threadItems]);
+
+  const buildFilter = (
+    nextSource = sourceId,
+    nextTab = viewTab,
+    nextQuery = query,
+    nextAdvanced = advanced,
+  ): InboxFilter => {
+    const source = sourceTabs.find((tab) => tab.id === nextSource);
+    const projectActive =
+      nextAdvanced.project !== "all" && nextAdvanced.project !== "none";
+    return buildInboxFilter({
+      tab: nextTab,
+      query: nextQuery,
+      provider: source?.provider,
+      localOnly: nextSource === "task",
+      advanced: nextAdvanced,
+      projectSessionIds: projectActive
+        ? projectSessionIdsFor(nextAdvanced.project)
+        : undefined,
+      projectExcludeSessionIds:
+        nextAdvanced.project === "none" ? allProjectSessionIds() : undefined,
+    });
+  };
+
+  /** 切换来源：先存下当前来源的筛选，再取出目标来源上次的条件（时间全局保留） */
+  const switchAdvancedForSource = (nextSource: string): InboxAdvancedFilters => {
+    const { time, ...sourceScoped } = advanced;
+    advancedBySourceRef.current.set(sourceId, sourceScoped);
+    const restored = advancedBySourceRef.current.get(nextSource);
+    return { ...(restored ?? DEFAULT_SOURCE_ADVANCED), time };
+  };
+
+  /** 高级筛选统一入口：立即下发服务端（分页/空页问题不在前端兜底），并清空选中 */
+  const applyAdvanced = (next: InboxAdvancedFilters) => {
+    setAdvanced(next);
+    setSelectedGroupKey(null);
+    setFocusGroupKey(null);
+    void setInboxFilter(buildFilter(sourceId, viewTab, query, next));
+  };
+
+  // 连接器被移除/禁用后，当前选中的来源 tab 可能已经不存在：回落到「全部」，
+  // 否则筛选会停在已消失的 provider 上，列表会一直等不到数据。
+  useEffect(() => {
+    if (sourceId === "all" || sourceId === "task") return;
+    if (sourceTabs.some((tab) => tab.id === sourceId)) return;
+    const nextAdvanced = switchAdvancedForSource("all");
+    setSourceId("all");
+    setSelectedGroupKey(null);
+    setProjectQuery("");
+    setTeamQuery("");
+    setAdvanced(nextAdvanced);
+    void setInboxFilter(buildFilter("all", viewTab, query, nextAdvanced));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sourceId, sourceTabs, viewTab, query]);
 
   const sessionTitles = useMemo(() => {
     const map = new Map<string, string>();
@@ -110,8 +575,6 @@ export const InboxView: FC = () => {
     return map;
   }, [threadItems]);
 
-  // 会话可能已被删除：收件箱条目仍保留深链，点“查看任务”会静默失败。
-  // 用侧栏同一份 threadItems 做存在性判断；列表尚未加载时不做拦截。
   const knownSessionIds = useMemo(() => {
     const ids = new Set<string>();
     for (const item of threadItems) {
@@ -121,7 +584,374 @@ export const InboxView: FC = () => {
     return ids;
   }, [threadItems]);
 
-  /** 统一打开入口：已删会话给出明确提示，而不是让 switchToThread 静默失败 */
+  /**
+   * 团队/仓库候选：按 provider 累积，避免应用筛选后当前页没有该团队导致选项
+   * 消失，也避免把 GitHub 的仓库混进 Jira 的团队列表。
+   */
+  const teamsByProviderRef = useRef(new Map<string, Set<string>>());
+  const currentProvider = sourceTabs.find((tab) => tab.id === sourceId)?.provider;
+  const teams = useMemo(() => {
+    for (const item of snap.items) {
+      if (item.kind !== "external") continue;
+      const provider =
+        item.external?.provider ||
+        (typeof item.meta?.provider === "string" ? item.meta.provider : "");
+      const team = item.external?.sourceName;
+      if (!provider || !team) continue;
+      const set = teamsByProviderRef.current.get(provider) ?? new Set<string>();
+      set.add(team);
+      teamsByProviderRef.current.set(provider, set);
+    }
+    const set = currentProvider
+      ? teamsByProviderRef.current.get(currentProvider)
+      : undefined;
+    return set ? [...set].sort((a, b) => a.localeCompare(b)) : [];
+  }, [snap.items, currentProvider]);
+
+  /** 项目筛选候选：项目多时列表很长，菜单里带搜索框 */
+  const projectChoices = useMemo(
+    () =>
+      projects
+        .filter((project) => !project.archived)
+        .map((project) => ({
+          id: project.id,
+          label: projectDisplayName(project),
+          hint: projectPrimaryPath(project),
+        }))
+        .sort((a, b) => a.label.localeCompare(b.label, "zh")),
+    [projects],
+  );
+  const visibleProjectChoices = useMemo(() => {
+    const base = [
+      { id: "all", label: t("inbox.filterMenu.allProjects"), hint: "" },
+      { id: "none", label: t("inbox.filterMenu.noProject"), hint: "" },
+      ...projectChoices,
+    ];
+    const needle = projectQuery.trim().toLocaleLowerCase();
+    if (!needle) return base;
+    return base.filter(
+      (choice) =>
+        choice.label.toLocaleLowerCase().includes(needle) ||
+        choice.hint.toLocaleLowerCase().includes(needle),
+    );
+  }, [projectChoices, projectQuery, t]);
+  const visibleTeams = useMemo(() => {
+    const needle = teamQuery.trim().toLocaleLowerCase();
+    if (!needle) return teams;
+    return teams.filter((team) => team.toLocaleLowerCase().includes(needle));
+  }, [teams, teamQuery]);
+
+  const activeAdvancedCount = countActiveAdvancedFilters(advanced, viewTab);
+  /** 视图已挪到左栏顶部的分段切换里，筛选图标只提示额外筛选条件 */
+  const filterActive = activeAdvancedCount > 0;
+  const filterButtonLabel = filterActive
+    ? t("inbox.filterMenu.active", { count: activeAdvancedCount })
+    : t("inbox.filterMenu.title");
+
+  /** 服务端已按同一条件过滤；这里保留客户端兜底，兼容不支持新字段的旧 sidecar */
+  const filteredItems = useMemo(() => {
+    const projectSessionIds =
+      advanced.project === "none"
+        ? allProjectSessionIds()
+        : projectSessionIdsFor(advanced.project);
+    return snap.items.filter((item) =>
+      matchesAdvancedFilters(item, advanced, undefined, projectSessionIds),
+    );
+    // 会话列表快照变化时重新读取会话→项目映射
+  }, [snap.items, advanced, sessionPrefsVersion, threadItems]);
+
+  const groups = useMemo(
+    () => groupInboxItems(filteredItems, { tab: viewTab, sessionTitles }),
+    [filteredItems, viewTab, sessionTitles],
+  );
+  /**
+   * 切换来源/Tab/搜索时 store 会先清空 items 再拉取。上一份分组只在
+   * 「同一个筛选条件」的刷新中复用，避免切完 Tab 还挂着上一个列表的
+   * 内容（看起来像旧数据闪了一下才消失）；跨筛选切换宁可短暂留白/加载态。
+   * 搜索词不放进 scope：输入过程中列表保持原样，防抖发出请求后才进入加载。
+   */
+  const listScope = `${viewTab}\u0000${sourceId}\u0000${advanced.time}\u0000${
+    advanced.status
+  }\u0000${advanced.team}\u0000${advanced.project}\u0000${advanced.kind}\u0000${
+    advanced.externalKind
+  }\u0000${advanced.includeSnoozed ? 1 : 0}\u0000${projectSessionKey}`;
+  // 切换来源/Tab 后回到列表顶部：沿用上一份列表的滚动位置会让新列表
+  // 一开始就停在半截，看起来像旧内容还没退干净。
+  useLayoutEffect(() => {
+    listScrollRef.current?.scrollTo({ top: 0 });
+  }, [listScope]);
+  const expectedFilter = buildFilter(sourceId, viewTab, query);
+  // 搜索词单独防抖：输入过程中不要把列表判成「筛选切换中」，否则会整块置灰。
+  const listScopeSettled =
+    inboxFilterKey({ ...snap.filter, query: "" }) ===
+    inboxFilterKey({ ...expectedFilter, query: "" });
+
+  // 会话→项目映射回填后，用最新的会话集合重发一次项目筛选
+  useEffect(() => {
+    if (!projectSessionKey) return;
+    const nextFilter = buildFilter();
+    if (
+      inboxFilterKey({ ...snap.filter, query: "" }) ===
+      inboxFilterKey({ ...nextFilter, query: "" })
+    ) {
+      return;
+    }
+    void setInboxFilter(nextFilter);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectSessionKey]);
+  const lastGroupsRef = useRef<{
+    scope: string;
+    groups: InboxGroup[];
+  }>({ scope: "", groups: [] });
+  /** 当前 UI 的筛选还没同步到 store（或首次加载）：此时 groups 可能还是上一份筛选的数据 */
+  const filterTransitioning =
+    !listScopeSettled || (!snap.loaded && !snap.error);
+  /** 当前列表在等数据：筛选切换后会清空 items；同筛选刷新则保留 items */
+  const awaitingData =
+    filterTransitioning || (snap.loading && groups.length === 0);
+  useEffect(() => {
+    if (!filterTransitioning && !snap.loading && groups.length > 0) {
+      lastGroupsRef.current = { scope: listScope, groups };
+    }
+  }, [groups, filterTransitioning, snap.loading, listScope]);
+  const cachedGroups = lastGroupsRef.current;
+  const visibleGroups = awaitingData
+    ? cachedGroups.scope === listScope
+      ? cachedGroups.groups
+      : NO_GROUPS
+    : groups;
+  const awaitingGroups = awaitingData && visibleGroups.length === 0;
+  /** 同筛选的列表重拉：保留旧行但置灰，避免列表闪空 */
+  const showingCachedGroups = awaitingData && visibleGroups.length > 0;
+
+  // 列表接近底部时自动续拉下一页（每页 50 条，游标由 store 维护）。
+  // 筛选已下发服务端，正常情况下每页都有内容；仍保留「可见行数不增长就停」
+  // 的护栏，兼容旧 sidecar（不认识新筛选字段时只返回未过滤分页）。
+  useEffect(() => {
+    autoLoadVisibleRef.current = null;
+  }, [listScope]);
+  useEffect(() => {
+    const root = listScrollRef.current;
+    const target = loadMoreRef.current;
+    if (!root || !target || !snap.nextCursor) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((entry) => entry.isIntersecting)) return;
+        const last = autoLoadVisibleRef.current;
+        if (last !== null && visibleGroups.length <= last) return;
+        autoLoadVisibleRef.current = visibleGroups.length;
+        void loadMoreInbox();
+      },
+      { root, rootMargin: "0px 0px 240px 0px" },
+    );
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [snap.nextCursor, snap.loading, visibleGroups.length]);
+
+  /** 骨架屏只用于首次加载：sidecar 列表查询通常几十毫秒，直接挂骨架会在
+   *  切换来源/Tab 时闪一帧，看起来像页面抖了一下。已有数据后的切换不再
+   *  展示骨架，最多在真的等了一会儿后给一个轻量加载提示。 */
+  const loadingWithoutGroups = snap.loading && visibleGroups.length === 0;
+  const [showLoading, setShowLoading] = useState(false);
+  useEffect(() => {
+    if (!loadingWithoutGroups) {
+      setShowLoading(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setShowLoading(true), 200);
+    return () => window.clearTimeout(timer);
+  }, [loadingWithoutGroups]);
+
+  // 选中项/焦点都跟随**当前可见**的行，而不是底层 groups：切换来源/Tab 时
+  // groups 可能还残留上一份数据，跟随它会让右栏闪一下上一个条目。
+  const selectedGroup =
+    visibleGroups.find((group) => group.key === selectedGroupKey) ?? null;
+  // 一组（同一会话/任务）只展示最新事件；组内历史事件不再做二次切换列表，
+  // 避免点击更新行时整块详情重挂载、内容跳动
+  const selectedItem = selectedGroup?.latest ?? null;
+  const readOnly = viewTab === "history" || viewTab === "archived";
+
+  /**
+   * 打开聚合行 = 看过这个任务的更新：把组内未读一起标已读。
+   * 列表只展示每组最新一条，较早的未读事件没有单独入口；只标最新一条会让
+   * 圆点永远清不掉（用户只能归档或「全部标为已读」）。requiresAction 的条目
+   * 即使已读仍留在待关注，不会把等你决定的事藏掉。
+   * 「已归档」Tab 也适用：未读就归档的条目同样有圆点，查看后应当清掉。
+   */
+  const markGroupRead = (group: InboxGroup) => {
+    const ids = unreadItemIdsOfGroup(group);
+    if (ids.length === 0) return;
+    void updateInboxItems(ids, { read: true }).catch(() => {});
+  };
+
+  // 只使用当前事项自己的详情，避免切换时先闪一下上一条的详情
+  const selectedItemDetail =
+    selectedItem && snap.detailItemId === selectedItem.id ? snap.detail : null;
+  const selectedItemDetailLoading =
+    selectedItem !== null &&
+    selectedItem.kind !== "external" &&
+    (snap.detailLoading || snap.detailItemId !== selectedItem.id);
+  const selectedItemDetailError =
+    selectedItem && snap.detailItemId === selectedItem.id
+      ? snap.detailError
+      : null;
+
+  useEffect(() => {
+    void initInboxConnectors();
+  }, []);
+
+  useEffect(() => {
+    setHeaderSlot(
+      document.querySelector<HTMLElement>('[data-slot="page-header-actions"]'),
+    );
+  }, []);
+
+  useEffect(() => {
+    if (initialFilterApplied.current) return;
+    initialFilterApplied.current = true;
+    void setInboxFilter({ tab: "attention" });
+    void ensureInboxLoaded();
+  }, []);
+
+  // 系统通知点击 → 打开对应事项：切回待关注、清掉筛选并重新拉取，
+  // 否则在历史/归档 Tab 下点击通知会等不到条目数据。
+  useEffect(
+    () =>
+      subscribeOpenInboxItem((itemId) => {
+        setViewTab("attention");
+        setQuery("");
+        setSourceId("all");
+        advancedBySourceRef.current.clear();
+        setAdvanced({ ...DEFAULT_INBOX_ADVANCED });
+        setPendingOpenItemId(itemId);
+        void setInboxFilter({ tab: "attention" });
+      }),
+    [],
+  );
+
+  useEffect(() => {
+    if (!pendingOpenItemId) return;
+    const item = snap.items.find((entry) => entry.id === pendingOpenItemId);
+    if (!item) return;
+    // 系统通知点击 = 用户主动查看该条目：和点击聚合行一样结算整组未读，
+    // 避免组内其他未读把圆点继续挂在列表上。
+    const group = groups.find((candidate) =>
+      candidate.items.some((entry) => entry.id === item.id),
+    );
+    if (group) {
+      setSelectedGroupKey(group.key);
+      const ids = unreadItemIdsOfGroup(group);
+      if (ids.length > 0) {
+        void updateInboxItems(ids, { read: true }).catch(() => {});
+      }
+    } else {
+      // 当前筛选/分页里看不到所属组：至少清掉通知对应的这一条
+      const fallback = groupInboxItems([item], {
+        tab: "attention",
+        sessionTitles,
+      })[0];
+      if (fallback) setSelectedGroupKey(fallback.key);
+      if (!item.readAt) {
+        void updateInboxItems([item.id], { read: true }).catch(() => {});
+      }
+    }
+    setPendingOpenItemId(null);
+  }, [pendingOpenItemId, snap.items, sessionTitles, groups]);
+
+  // query 只在输入防抖后下发；source/tab 由点击立即下发。
+  // deps 必须带 sourceId/viewTab：否则输入后 300ms 内切换来源/Tab，旧定时器
+  // 会用旧闭包把 filter 改回上一来源，UI 与列表数据不一致。
+  useEffect(() => {
+    const next = query.trim();
+    if ((snap.filter.query ?? "") === next) return;
+    const timer = setTimeout(() => {
+      void setInboxFilter(buildFilter(sourceId, viewTab, query));
+    }, 300);
+    return () => clearTimeout(timer);
+    // advanced 必须参与：输入防抖期间切换筛选时，旧定时器不能把筛选条件写回去
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [query, sourceId, viewTab, advanced]);
+
+  useEffect(() => {
+    if (visibleGroups.length === 0) {
+      setSelectedGroupKey(null);
+      return;
+    }
+    if (
+      !selectedGroupKey ||
+      !visibleGroups.some((group) => group.key === selectedGroupKey)
+    ) {
+      setSelectedGroupKey(visibleGroups[0].key);
+    }
+  }, [visibleGroups, selectedGroupKey]);
+
+  // 选中变化时把 Tab 停靠点同步到该行；分组刷新后原停靠点不存在则回到首行
+  useEffect(() => {
+    if (selectedGroupKey) setFocusGroupKey(selectedGroupKey);
+  }, [selectedGroupKey]);
+  useEffect(() => {
+    if (
+      !focusGroupKey ||
+      !visibleGroups.some((group) => group.key === focusGroupKey)
+    ) {
+      setFocusGroupKey(visibleGroups[0]?.key ?? null);
+    }
+  }, [visibleGroups, focusGroupKey]);
+
+  // 已读/归档让当前行消失后，焦点会掉到 body；把它接回新的第一行
+  useEffect(() => {
+    if (!listHasFocusRef.current) return;
+    const list = listScrollRef.current;
+    if (!list) return;
+    const active = document.activeElement;
+    if (active && active !== document.body && list.contains(active)) return;
+    const key = selectedGroupKey ?? focusGroupKey ?? visibleGroups[0]?.key;
+    if (!key) return;
+    listHasFocusRef.current = false;
+    requestAnimationFrame(() => {
+      const buttons =
+        list.querySelectorAll<HTMLButtonElement>("[data-inbox-group]");
+      for (const button of buttons) {
+        if (button.dataset.inboxGroup !== key) continue;
+        button.focus();
+        break;
+      }
+    });
+  }, [visibleGroups, selectedGroupKey, focusGroupKey]);
+
+  useEffect(() => {
+    if (!selectedItem || selectedItem.kind === "external") return;
+    if (snap.detailItemId === selectedItem.id) return;
+    void loadInboxDetail(selectedItem.id).catch(() => {});
+  }, [selectedItem?.id, selectedItem?.kind]);
+
+  // 注意：不要在这里对 selectedItem 做「选中即已读」。自动选中首行不是用户
+  // 动作，会把打开页面当成已读；行点击、打开会话、通知打开会显式结算。
+
+  // 切换事项时右栏回到顶部，避免沿用上一条的滚动位置导致页面跳动
+  useLayoutEffect(() => {
+    detailScrollRef.current?.scrollTo({ top: 0 });
+  }, [selectedItem?.id]);
+
+  const changeSource = (next: string) => {
+    if (next === sourceId) return;
+    // 各来源的筛选条件分别记住：切回来时恢复上次的条件，而不是被清空
+    const nextAdvanced = switchAdvancedForSource(next);
+    setSourceId(next);
+    setSelectedGroupKey(null);
+    setProjectQuery("");
+    setTeamQuery("");
+    setAdvanced(nextAdvanced);
+    void setInboxFilter(buildFilter(next, viewTab, query, nextAdvanced));
+  };
+
+  const changeViewTab = (next: InboxViewTab) => {
+    if (next === viewTab) return;
+    setViewTab(next);
+    setSelectedGroupKey(null);
+    void setInboxFilter(buildFilter(sourceId, next, query));
+  };
+
   const openSession = (sessionId: string | undefined) => {
     if (!sessionId) {
       toast.info(t("inbox.error.noSession"));
@@ -131,112 +961,53 @@ export const InboxView: FC = () => {
       toast.info(t("inbox.error.noSession"));
       return;
     }
-    // 收件箱里“查看对话”只是去看内容：已归档的会话保持归档，不因一次查看
-    // 在侧栏里重新冒出来（switchToThread 默认会自动取消归档）
     requestOpenSession(sessionId, { unarchive: false });
   };
 
-  useEffect(() => {
-    // 服务端按 Tab 分页：进入页面固定回「待关注」，避免上一次停留的「历史」
-    // 过滤条件让首屏看起来没有待处理事项
-    const filter = getInboxSnapshot().filter;
-    if (filter.tab !== "attention") {
-      void setInboxFilter({ ...filter, tab: "attention" });
-    } else {
-      void ensureInboxLoaded();
+  /** 阅读窗里的「打开会话」也是查看：先清组内未读再跳转 */
+  const openItemSession = (item: InboxItem) => {
+    if (selectedGroup?.items.some((entry) => entry.id === item.id)) {
+      markGroupRead(selectedGroup);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // 搜索沿用后端子串过滤；输入防抖，清空立即恢复。Tab 由 setInboxTab 维护，
-  // 这里只改 query，不能把 Tab 重置成 all（否则待关注的独立分页失效）
-  useEffect(() => {
-    const next = query.trim();
-    if ((snap.filter.query ?? "") === next) return;
-    const timer = setTimeout(() => {
-      void setInboxFilter({ ...getInboxSnapshot().filter, query: next || undefined });
-    }, 300);
-    return () => clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [query]);
-
-  const sources = useMemo(() => {
-    // 服务端 facets 覆盖全部条目；旧 sidecar 没有 facets 时回落到当前页
-    const options = snap.sources.length > 0 ? [...snap.sources] : sourceOptions(snap.items);
-    // 选中的来源可能因为条目被处理后暂时没有数据；仍保留在菜单里可切回
-    if (sourceFilter !== "all" && !options.includes(sourceFilter)) {
-      options.push(sourceFilter);
-    }
-    return options;
-  }, [snap.sources, snap.items, sourceFilter]);
-
-  const changeSource = (next: string) => {
-    setSourceFilter(next);
-    // 来源交给后端过滤：否则选中第一页没出现的来源会看到空列表
-    void setInboxFilter({
-      ...getInboxSnapshot().filter,
-      source: next === "all" ? undefined : next,
-    });
-  };
-  const activeFilter =
-    sourceFilter !== "all" || timeFilter !== "all" || initiatorFilter !== "all";
-
-  const filteredItems = useMemo(
-    () =>
-      snap.items.filter(
-        (item) =>
-          matchesSource(item, sourceFilter) &&
-          matchesTime(item, timeFilter) &&
-          matchesInitiator(item, initiatorFilter),
-      ),
-    [snap.items, sourceFilter, timeFilter, initiatorFilter],
-  );
-
-  const groups = useMemo(
-    () => groupInboxItems(filteredItems, { tab, sessionTitles }),
-    [filteredItems, tab, sessionTitles],
-  );
-
-  const unreadIds = useMemo(
-    () => snap.items.filter((item) => !item.readAt && !item.archivedAt).map((item) => item.id),
-    [snap.items],
-  );
-
-  const toggleGroup = (group: InboxGroup) => {
-    setExpanded((prev) => {
-      const next = new Set(prev);
-      if (next.has(group.key)) next.delete(group.key);
-      else next.add(group.key);
-      return next;
-    });
+    openSession(item.deepLink?.sessionId ?? item.sessionId);
   };
 
-  const changeTab = (next: InboxViewTab) => {
-    if (next === tab) return;
-    setTab(next);
-    setExpanded(new Set());
-    void setInboxTab(next);
-  };
-
-  const viewTask = (group: InboxGroup) => {
-    const sessionId = group.sessionId;
-    if (!sessionId) {
-      toast.info(t("inbox.error.noSession"));
+  /** 外部详情里的「打开链接 / 交给 Agent」等显式查看动作 */
+  const handleMarkRead = (item: InboxItem) => {
+    if (selectedGroup?.items.some((entry) => entry.id === item.id)) {
+      markGroupRead(selectedGroup);
       return;
     }
-    if (tab !== "history") {
-      void updateInboxItems(
-        group.items.filter((item) => !item.readAt).map((item) => item.id),
-        { read: true },
-      ).catch(() => {});
+    if (!item.readAt) {
+      void updateInboxItems([item.id], { read: true }).catch(() => {});
     }
-    openSession(sessionId);
   };
 
-  const handleAction = async (item: InboxItem, action: string) => {
+  const showError = (error: unknown) => {
+    const raw = error instanceof Error ? error.message : String(error);
+    // 服务端错误是英文内部文案；常见用户动作错误翻成可执行的提示
+    const message =
+      raw.includes("INBOX_ACTION_NOT_ALLOWED") ||
+      /cannot archive an open actionable|action is not valid|unknown action/i.test(
+        raw,
+      )
+        ? t("inbox.error.actionNotAllowed")
+        : raw.includes("INBOX_ALREADY_RESOLVED") ||
+            /no longer actionable|already resolved/i.test(raw)
+          ? t("inbox.error.alreadyResolved")
+          : raw.includes("INBOX_ITEM_NOT_FOUND") || /item not found/i.test(raw)
+            ? t("inbox.error.itemMissing")
+            : raw;
+    toast.error(t("inbox.error.actionFailed", { message }));
+  };
+
+  const handleAction = async (
+    item: InboxItem,
+    action: string,
+    payload?: unknown,
+  ) => {
     if (action === "open") {
-      // 打开即视为看过：外链/会话都先清未读；历史 Tab 只读，不回写
-      if (tab !== "history" && !item.readAt) {
+      if (!readOnly && !item.readAt) {
         void updateInboxItems([item.id], { read: true }).catch(() => {});
       }
       const url = item.deepLink?.url;
@@ -247,51 +1018,162 @@ export const InboxView: FC = () => {
             openExternal(url);
           }
         } catch {
-          // 非法 URL 不交给系统 shell
+          /* ignore invalid url */
         }
         return;
       }
-      const sessionId = item.deepLink?.sessionId ?? item.sessionId;
-      openSession(sessionId);
+      openSession(item.deepLink?.sessionId ?? item.sessionId);
       return;
     }
     if (action === "mark_read" || action === "mark_unread") {
       try {
         await updateInboxItems([item.id], { read: action === "mark_read" });
       } catch (error) {
-        toast.error(
-          t("inbox.error.actionFailed", {
-            message: error instanceof Error ? error.message : String(error),
-          }),
-        );
+        showError(error);
       }
       return;
     }
     try {
-      await runInboxAction(item.id, action);
+      // 审批的「允许并记住」、提问的 answers 都在 payload 里；丢掉它会让
+      // 回答以空数组结算，Agent 收不到用户答案。
+      await runInboxAction(item.id, action, payload);
       if (action === "archive" || action === "unarchive") {
-        // 行/分组可能因为还有兄弟事件不消失，必须给一个“动作成功”的回执，
-        // 否则用户看到任务行还在，会以为归档/删除没生效
         toast.success(t(`inbox.actionDone.${action}`));
       }
-      if (dialogItem?.id === item.id && action !== "mark_read") {
-        setDialogItem(null);
-        clearInboxDetail();
-      }
     } catch (error) {
-      toast.error(
-        t("inbox.error.actionFailed", {
-          message: error instanceof Error ? error.message : String(error),
-        }),
-      );
+      showError(error);
     }
   };
 
-  /** 删除是墓碑：统一先进确认框（单条/详情/整组共用） */
+  const handleArchive = async (item: InboxItem, archived: boolean) => {
+    try {
+      await updateInboxItems([item.id], { archived });
+      toast.success(
+        t(archived ? "inbox.actionDone.archive" : "inbox.actionDone.unarchive"),
+      );
+    } catch (error) {
+      showError(error);
+    }
+  };
+
+  /** 行 = 任务：右键归档/恢复作用于组内所有可归档条目，而不是最新一条 */
+  const handleGroupArchive = async (group: InboxGroup, archived: boolean) => {
+    const ids = archivableItemIdsOfGroup(group, archived);
+    if (ids.length === 0) return;
+    try {
+      await updateInboxItems(ids, { archived });
+      toast.success(
+        t(archived ? "inbox.actionDone.archive" : "inbox.actionDone.unarchive"),
+      );
+    } catch (error) {
+      showError(error);
+    }
+  };
+
+  const handleMarkUnread = async (item: InboxItem) => {
+    try {
+      await updateInboxItems([item.id], { read: false });
+    } catch (error) {
+      showError(error);
+    }
+  };
+
+  /** 稍后提醒：null = 取消；行/详情共用一份写入与提示。 */
+  const applySnooze = async (
+    items: InboxItem[],
+    preset: SnoozePreset | null,
+  ) => {
+    const ids = items.map((item) => item.id);
+    if (ids.length === 0) return;
+    try {
+      await updateInboxItems(ids, {
+        snoozedUntil: preset ? snoozeUntil(preset) : null,
+      });
+      if (preset) {
+        toast.success({
+          title: t("inbox.row.snoozeDone"),
+          action: {
+            label: t("inbox.row.undo"),
+            onClick: (entry) => {
+              toast.dismiss(entry.id);
+              void updateInboxItems(ids, { snoozedUntil: null }).catch(
+                showError,
+              );
+            },
+          },
+        });
+      } else {
+        toast.success(t("inbox.row.unsnoozeDone"));
+      }
+    } catch (error) {
+      showError(error);
+    }
+  };
+
+  /** 清掉搜索/来源/类型等全部条件，回到当前视图的完整列表 */
+  const clearInboxFilters = () => {
+    setQuery("");
+    setSourceId("all");
+    setProjectQuery("");
+    setTeamQuery("");
+    advancedBySourceRef.current.clear();
+    setAdvanced({ ...DEFAULT_INBOX_ADVANCED });
+    setSelectedGroupKey(null);
+    setFocusGroupKey(null);
+    void setInboxFilter({ tab: viewTab });
+  };
+
+  /** ↑/↓/Home/End 在行间移动焦点；Enter/Space 由原生 button 负责打开 */
+  const moveRowFocus = (
+    event: KeyboardEvent<HTMLButtonElement>,
+    group: InboxGroup,
+  ) => {
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.key === "e") {
+      if (readOnly) return;
+      event.preventDefault();
+      // 非只读只剩「待关注」Tab，归档方向固定为 true
+      void handleGroupArchive(group, true);
+      return;
+    }
+    if (event.key === "r") {
+      event.preventDefault();
+      markGroupRead(group);
+      return;
+    }
+    const keys = visibleGroups.map((entry) => entry.key);
+    const index = keys.indexOf(group.key);
+    if (index < 0) return;
+    let nextIndex = index;
+    if (event.key === "ArrowDown" || event.key === "j")
+      nextIndex = Math.min(keys.length - 1, index + 1);
+    else if (event.key === "ArrowUp" || event.key === "k")
+      nextIndex = Math.max(0, index - 1);
+    else if (event.key === "Home") nextIndex = 0;
+    else if (event.key === "End") nextIndex = keys.length - 1;
+    else return;
+    event.preventDefault();
+    const nextKey = keys[nextIndex];
+    if (!nextKey || nextKey === group.key) return;
+    setFocusGroupKey(nextKey);
+    const buttons =
+      listScrollRef.current?.querySelectorAll<HTMLButtonElement>("[data-inbox-group]");
+    for (const button of buttons ?? []) {
+      if (button.dataset.inboxGroup !== nextKey) continue;
+      button.focus();
+      button.scrollIntoView({ block: "nearest" });
+      break;
+    }
+  };
+
   const requestDelete = (items: InboxItem[], label?: string) => {
     const eligible = items.filter((item) => item.state !== "open");
     if (eligible.length === 0) return;
-    setDeleteRequest(label ? { items: eligible, label } : { items: eligible });
+    setDeleteRequest(
+      label && eligible.length > 1
+        ? { items: eligible, label }
+        : { items: eligible },
+    );
   };
 
   const confirmDelete = async () => {
@@ -304,398 +1186,1006 @@ export const InboxView: FC = () => {
         { deleted: true },
       );
       toast.success(t("inbox.actionDone.delete"));
-      if (dialogItem && request.items.some((item) => item.id === dialogItem.id)) {
-        setDialogItem(null);
-        clearInboxDetail();
-      }
     } catch (error) {
-      toast.error(
-        t("inbox.error.actionFailed", {
-          message: error instanceof Error ? error.message : String(error),
-        }),
-      );
+      showError(error);
     }
   };
 
-  /** 分组头批量归档/恢复：只提交符合状态的条目，避免整批被后端拒绝 */
-  const bulkSetArchived = async (group: InboxGroup, archived: boolean) => {
-    const ids = group.items
-      .filter((item) =>
-        archived
-          ? item.state !== "open" && !item.archivedAt && item.actions.includes("archive")
-          : Boolean(item.archivedAt),
-      )
-      .map((item) => item.id);
-    if (ids.length === 0) return;
-    try {
-      await updateInboxItems(ids, { archived });
-      toast.success(
-        t(archived ? "inbox.actionDone.archive" : "inbox.actionDone.unarchive"),
-      );
-    } catch (error) {
-      toast.error(
-        t("inbox.error.actionFailed", {
-          message: error instanceof Error ? error.message : String(error),
-        }),
-      );
-    }
-  };
-
-  const handleBulkAction = (
-    group: InboxGroup,
-    action: "archive" | "unarchive" | "delete",
+  const sendToAgent = async (
+    item: InboxItem,
+    detail: InboxExternalDetail | null,
+    mode: SendToAgentMode,
+    project: ProjectRecord | null,
+    checks?: InboxExternalChecks,
   ) => {
-    if (action === "delete") {
-      requestDelete(group.items, group.title);
-      return;
+    if (sending) return;
+    setSending(true);
+    try {
+      const prompt = buildAgentHandoff(item, detail, mode, t, checks);
+      if (project) {
+        const path = projectPrimaryPath(project);
+        if (path) setWorkspace(path, "user", project.id);
+      }
+      // 挂起回链：能同步拿到新线程 id 就直接记；拿不到再由 Base 在
+      // mainThreadId 变化后补记（详情里可「查看会话」）
+      markSentAgentPending(item.id);
+      await aui.threads.switchToNewThread();
+      const threadId = aui.threads.getState?.().mainThreadId;
+      if (threadId) recordSentAgentThread(item.id, threadId);
+      aui.composer.setText(prompt);
+      if (mode === "send") {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        try {
+          aui.composer.send({ steer: false });
+        } catch {
+          toast.info(t("inbox.issue.fillManually"));
+        }
+      }
+      requestOpenChat();
+      toast.success(
+        t(
+          mode === "send"
+            ? "inbox.issue.sentToAgent"
+            : mode === "repair"
+              ? "inbox.pr.checks.sentToAgent"
+              : "inbox.issue.askReady",
+        ),
+      );
+    } catch (error) {
+      showError(error);
+    } finally {
+      setSending(false);
     }
-    void bulkSetArchived(group, action === "archive");
-  };
-
-  const openDetail = (item: InboxItem) => {
-    setDialogItem(item);
-    // 历史 Tab 只读：打开详情不再回写已读
-    if (tab !== "history" && !item.readAt) {
-      void updateInboxItems([item.id], { read: true }).catch(() => {});
-    }
-    void loadInboxDetail(item.id);
   };
 
   const markAllRead = async () => {
-    if (unreadIds.length === 0 && snap.counts.unread === 0) return;
+    if (snap.counts.unread === 0) return;
     try {
-      // 跨分页清空待关注：只清已加载的一页会让旧未读在“加载更多”后重新出现
       await markAllInboxRead();
+      toast.success(t("inbox.actionDone.markAllRead"));
     } catch (error) {
-      toast.error(
-        t("inbox.error.actionFailed", {
-          message: error instanceof Error ? error.message : String(error),
-        }),
-      );
+      showError(error);
     }
   };
 
-  const empty = emptyCopy(tab, t, Boolean(query.trim()) || activeFilter);
+  /** 失败来源逐个重推一轮：代理抖动这类瞬态错误点一下就能恢复 */
+  const retryBrokenSources = async () => {
+    if (retryingBroken || brokenSources.length === 0) return;
+    setRetryingBroken(true);
+    try {
+      for (const entry of brokenSources) {
+        try {
+          await syncInboxConnector(entry.connector.id);
+        } catch {
+          /* 单个来源失败不挡其它来源重试，横幅会展示最新错误 */
+        }
+      }
+    } finally {
+      setRetryingBroken(false);
+    }
+  };
+
+  const filtered =
+    Boolean(query.trim()) || sourceId !== "all" || activeAdvancedCount > 0;
+  const empty = emptyCopy(viewTab, t, filtered);
+  const hasConnectors = connectorView.connectors.length > 0;
+  /** 任务 tab 用本地事件的条件；平台 tab 用 issue 的条件；「全部」只保留通用条件 */
+  const localTab = sourceId === "task";
+  const externalTab = sourceId !== "all" && sourceId !== "task";
+  /** Token 失效/同步失败的来源：收件箱里直接提示，别让用户翻设置页才发现 */
+  const brokenSources = connectorView.connectors
+    .map((connector) => {
+      const status = connectorView.statuses.find(
+        (item) => item.id === connector.id,
+      );
+      const state = !connector.enabled
+        ? "disabled"
+        : (status?.state ?? "idle");
+      return {
+        connector,
+        status,
+        failed: state === "needs_auth" || state === "error",
+      };
+    })
+    .filter((entry) => entry.failed);
+
+  const selectedProject =
+    advanced.project === "all" || advanced.project === "none"
+      ? undefined
+      : projects.find((entry) => entry.id === advanced.project);
+  const selectedProjectLabel =
+    advanced.project === "all"
+      ? t("inbox.filterMenu.allProjects")
+      : advanced.project === "none"
+        ? t("inbox.filterMenu.noProject")
+        : selectedProject
+          ? projectDisplayName(selectedProject)
+          : advanced.project;
+  const selectedKindLabel =
+    advanced.kind === "all"
+      ? t("inbox.filter.all")
+      : t(`inbox.filter.${advanced.kind}`);
+  const selectedExternalKindLabel =
+    advanced.externalKind === "all"
+      ? t("inbox.filterMenu.externalAll")
+      : t(
+          advanced.externalKind === "issue"
+            ? "inbox.filterMenu.externalIssue"
+            : "inbox.filterMenu.externalPr",
+        );
+  const selectedStatusLabel =
+    advanced.status === "all"
+      ? t("inbox.filterMenu.statusAll")
+      : t(
+          advanced.status === "open"
+            ? "inbox.filterMenu.statusOpen"
+            : "inbox.filterMenu.statusClosed",
+        );
+  const selectedTimeLabel =
+    advanced.time === "all"
+      ? t("inbox.filterMenu.all")
+      : t(`inbox.filterMenu.times.${advanced.time}`);
+  const selectedTeamLabel =
+    advanced.team === "all" ? t("inbox.filterMenu.all") : advanced.team;
+  const selectedSnoozedLabel = advanced.includeSnoozed
+    ? t("inbox.filterMenu.snoozedShow")
+    : t("inbox.filterMenu.snoozedHide");
+  /** 来源已收进筛选菜单：入口右侧显示当前来源名 */
+  const selectedSourceLabel =
+    sourceTabs.find((tab) => tab.id === sourceId)?.label ??
+    t("inbox.filterMenu.all");
+
+  const snoozedUnread = inboxSnoozedUnreadCount(snap.counts);
+
+  const headerContent = (
+    <div className="flex shrink-0 items-baseline gap-2">
+      <h1 className="text-sm font-semibold tracking-tight">
+        {t("inbox.title")}
+      </h1>
+      <span className="text-muted-foreground text-xs">
+        {t(`inbox.tabs.${viewTab}`)}
+      </span>
+    </div>
+  );
 
   return (
-    <div className="h-full overflow-y-auto">
-      <div className="mx-auto w-full max-w-7xl px-8 pt-8 pb-8">
-        <div className="flex items-start justify-between gap-4">
-          <div className="min-w-0">
-            <h1 className="text-2xl font-semibold tracking-tight">{t("inbox.title")}</h1>
+    <div className="bg-background flex h-full min-h-0 flex-col">
+      {/* 收件箱 header 并进应用窗口边框条：避免整页视图上方出现两条 48px 横条 */}
+      {headerSlot ? (
+        createPortal(headerContent, headerSlot)
+      ) : (
+        <header className="flex h-12 shrink-0 items-center gap-3  px-4">
+          {headerContent}
+        </header>
+      )}
+      <div className="flex min-h-0 flex-1 max-[1024px]:flex-col">
+      {/* 左栏：队列 */}
+      <aside className="border-border/60 flex h-full w-[288px] min-h-0 shrink-0 flex-col border-r max-[1024px]:h-[55%] max-[1024px]:w-full max-[1024px]:border-r-0 max-[1024px]:border-b">
+        {/* 视图：待关注 / 历史 / 已归档（统一分段器）+ 全部标为已读 */}
+        <div className="flex h-10 shrink-0 items-center  px-2">
+          <div
+            className="min-w-0 flex-1"
+            role="group"
+            aria-label={t("inbox.issue.viewFilter")}
+          >
+            <Segmented
+              stretch
+              tone="antd"
+              value={viewTab}
+              options={VIEW_TABS.map((tab) => ({
+                value: tab,
+                label: t(`inbox.tabs.${tab}`),
+              }))}
+              onChange={changeViewTab}
+            />
+          </div>
+          {viewTab === "attention" &&
+          (inboxBadgeCount(snap.counts) > 0 ||
+            (advanced.includeSnoozed && snap.counts.unread > 0)) ? (
+            <TooltipIconButton
+              tooltip={t("inbox.markAllRead")}
+              side="bottom"
+              className="text-muted-foreground size-6 shrink-0"
+              onClick={() => void markAllRead()}
+            >
+              <CheckCheckIcon className="size-3.5" />
+            </TooltipIconButton>
+          ) : null}
+        </div>
+        {/* 搜索 / 筛选 / 刷新 */}
+        <div className=" flex h-10 shrink-0 items-center gap-1 px-2 border-b border-border/60">
+          <div className="relative flex h-7 min-w-0 flex-1 items-center">
+            <input
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder={t("inbox.searchPlaceholder")}
+              aria-label={t("inbox.searchPlaceholder")}
+              className="text-foreground placeholder:text-muted-foreground/60 h-7 w-full min-w-0 rounded-md bg-transparent pr-6 pl-2 text-xs outline-none"
+            />
+            {query ? (
+              <button
+                type="button"
+                className="text-muted-foreground hover:text-foreground absolute top-1/2 right-0.5 grid size-5 -translate-y-1/2 place-items-center rounded-full"
+                aria-label={t("inbox.searchClear")}
+                onClick={() => setQuery("")}
+              >
+                <XIcon className="size-3" />
+              </button>
+            ) : null}
           </div>
           <div className="flex shrink-0 items-center gap-0.5">
-            <AnimatePresence initial={false}>
-              {searchOpen ? (
-                <motion.div
-                  key="inbox-search"
-                  initial={{ width: 0, opacity: 0 }}
-                  animate={{ width: 240, opacity: 1 }}
-                  exit={{ width: 0, opacity: 0 }}
-                  transition={SPRING_SWAP}
-                  className="self-center overflow-hidden"
-                >
-                  <Input
-                    autoFocus
-                    value={query}
-                    onChange={(event) => setQuery(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Escape") {
-                        setSearchOpen(false);
-                        if (query) setQuery("");
-                      }
-                    }}
-                    placeholder={t("inbox.searchPlaceholder")}
-                    className="h-7 w-60 text-sm"
-                    aria-label={t("inbox.searchPlaceholder")}
-                  />
-                </motion.div>
-              ) : null}
-            </AnimatePresence>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label={t("inbox.searchPlaceholder")}
-              title={t("inbox.searchPlaceholder")}
-              aria-expanded={searchOpen}
-              onClick={() => {
-                if (searchOpen) {
-                  setSearchOpen(false);
-                  if (query) setQuery("");
-                } else {
-                  setSearchOpen(true);
+            <DropdownMenu
+              open={filterOpen}
+              onOpenChange={(next) => {
+                setFilterOpen(next);
+                if (!next) {
+                  setProjectQuery("");
+                  setTeamQuery("");
                 }
               }}
             >
-              <SearchIcon className="size-4" />
-            </Button>
-            <DropdownMenu>
               <DropdownMenuTrigger
                 render={
                   <Button
                     variant="ghost"
                     size="icon-sm"
-                    aria-label={t("inbox.filterMenu.title")}
-                    title={t("inbox.filterMenu.title")}
-                    className={cn(activeFilter && "text-primary")}
-                  >
-                    <SlidersHorizontalIcon className="size-4" />
-                  </Button>
+                    className={cn(
+                      "text-muted-foreground relative size-6",
+                      filterActive && "text-foreground",
+                    )}
+                    aria-label={filterButtonLabel}
+                    title={filterButtonLabel}
+                  />
                 }
-              />
-              <DropdownMenuContent align="end" className="w-64">
-                <FilterSub
+              >
+                <FilterIcon className="size-3.5" />
+                {filterActive ? (
+                  <span className="bg-primary absolute top-1 right-1 size-1 rounded-full" />
+                ) : null}
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-56 p-1">
+              <DropdownMenuSub>
+                <FilterSubTrigger
                   label={t("inbox.filterMenu.source")}
-                  value={
-                    sourceFilter === "all"
-                      ? t("inbox.filterMenu.all")
-                      : sourceText(sourceFilter, t)
-                  }
-                >
-                  <FilterItem
-                    label={t("inbox.filterMenu.all")}
-                    active={sourceFilter === "all"}
-                    onClick={() => changeSource("all")}
+                  value={selectedSourceLabel}
+                />
+                <DropdownMenuSubContent className="w-48 p-1">
+                  <DropdownMenuRadioGroup
+                    value={sourceId}
+                    onValueChange={(value) => changeSource(value)}
+                  >
+                    {sourceTabs.map((tab) => {
+                      const Icon = tab.icon;
+                      return (
+                        <DropdownMenuRadioItem
+                          key={tab.id}
+                          value={tab.id}
+                          className="gap-2"
+                        >
+                          {tab.provider ? (
+                            <ProviderMark provider={tab.provider} />
+                          ) : Icon ? (
+                            <Icon className="size-4 shrink-0" />
+                          ) : null}
+                          <span className="min-w-0 flex-1 truncate">
+                            {tab.label}
+                          </span>
+                        </DropdownMenuRadioItem>
+                      );
+                    })}
+                  </DropdownMenuRadioGroup>
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+              {viewTab === "attention" ? (
+                <DropdownMenuSub>
+                  <FilterSubTrigger
+                    label={t("inbox.filterMenu.snoozedItems")}
+                    value={selectedSnoozedLabel}
                   />
-                  {sources.map((source) => (
-                    <FilterItem
-                      key={source}
-                      label={sourceText(source, t)}
-                      active={sourceFilter === source}
-                      onClick={() => changeSource(source)}
-                    />
-                  ))}
-                </FilterSub>
-                <FilterSub
+                  <DropdownMenuSubContent className="w-36 p-1">
+                    <DropdownMenuRadioGroup
+                      value={advanced.includeSnoozed ? "show" : "hide"}
+                      onValueChange={(value) =>
+                        applyAdvanced({
+                          ...advanced,
+                          includeSnoozed: value === "show",
+                        })
+                      }
+                    >
+                      <FilterChoice
+                        label={t("inbox.filterMenu.snoozedHide")}
+                        value="hide"
+                      />
+                      <FilterChoice
+                        label={t("inbox.filterMenu.snoozedShow")}
+                        value="show"
+                      />
+                    </DropdownMenuRadioGroup>
+                  </DropdownMenuSubContent>
+                </DropdownMenuSub>
+              ) : null}
+              {(sourceId === "all" || localTab) &&
+              (projectChoices.length > 0 || advanced.project !== "all") ? (
+                <DropdownMenuSub>
+                  <FilterSubTrigger
+                    label={t("inbox.filterMenu.project")}
+                    value={selectedProjectLabel}
+                  />
+                  <DropdownMenuSubContent className="flex max-h-[min(420px,var(--available-height))] w-64 flex-col overflow-y-hidden p-1">
+                    {projectChoices.length > 0 ? (
+                      <div className="px-1 pb-1">
+                        <div className="relative">
+                          <SearchIcon className="text-muted-foreground pointer-events-none absolute start-2 top-1/2 size-3 -translate-y-1/2" />
+                          <input
+                            value={projectQuery}
+                            onChange={(event) =>
+                              setProjectQuery(event.target.value)
+                            }
+                            onKeyDown={(event) => {
+                              // 回车不触发菜单项；其它键留在输入框（Escape 仍关闭菜单）
+                              if (event.key === "Enter") {
+                                event.preventDefault();
+                                event.stopPropagation();
+                              } else if (event.key !== "Escape") {
+                                event.stopPropagation();
+                              }
+                            }}
+                            placeholder={t("inbox.filterMenu.searchProject")}
+                            aria-label={t("inbox.filterMenu.searchProject")}
+                            className="bg-muted/40 placeholder:text-muted-foreground/60 h-7 w-full rounded-md pe-2 ps-7 text-xs outline-none"
+                          />
+                          {projectQuery ? (
+                            <button
+                              type="button"
+                              className="text-muted-foreground hover:text-foreground absolute top-1/2 right-1 grid size-5 -translate-y-1/2 place-items-center rounded-full"
+                              aria-label={t("inbox.searchClear")}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                setProjectQuery("");
+                              }}
+                            >
+                              <XIcon className="size-3" />
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
+                    ) : null}
+                    <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+                      <DropdownMenuRadioGroup
+                        value={advanced.project}
+                        onValueChange={(value) =>
+                          applyAdvanced({ ...advanced, project: value })
+                        }
+                      >
+                        {visibleProjectChoices.map((choice) => (
+                          <FilterChoice
+                            key={choice.id}
+                            label={choice.label}
+                            value={choice.id}
+                          />
+                        ))}
+                      </DropdownMenuRadioGroup>
+                      {visibleProjectChoices.length === 0 ? (
+                        <div className="text-muted-foreground px-2 py-2 text-center text-xs">
+                          {t("inbox.filterMenu.noMatches")}
+                        </div>
+                      ) : null}
+                    </div>
+                  </DropdownMenuSubContent>
+                </DropdownMenuSub>
+              ) : null}
+              {localTab ? (
+                <DropdownMenuSub>
+                  <FilterSubTrigger
+                    label={t("inbox.filterMenu.taskType")}
+                    value={selectedKindLabel}
+                  />
+                  <DropdownMenuSubContent className="w-40 p-1">
+                    <DropdownMenuRadioGroup
+                      value={advanced.kind}
+                      onValueChange={(value) =>
+                        applyAdvanced({
+                          ...advanced,
+                          kind: value as InboxAdvancedFilters["kind"],
+                        })
+                      }
+                    >
+                      <FilterChoice label={t("inbox.filter.all")} value="all" />
+                      {LOCAL_KINDS.map((kind) => (
+                        <FilterChoice
+                          key={kind}
+                          label={t(`inbox.filter.${kind}`)}
+                          value={kind}
+                        />
+                      ))}
+                    </DropdownMenuRadioGroup>
+                  </DropdownMenuSubContent>
+                </DropdownMenuSub>
+              ) : null}
+              {externalTab ? (
+                <DropdownMenuSub>
+                  <FilterSubTrigger
+                    label={t("inbox.filterMenu.externalKind")}
+                    value={selectedExternalKindLabel}
+                  />
+                  <DropdownMenuSubContent className="w-44 p-1">
+                    <DropdownMenuRadioGroup
+                      value={advanced.externalKind}
+                      onValueChange={(value) =>
+                        applyAdvanced({
+                          ...advanced,
+                          externalKind:
+                            value as InboxAdvancedFilters["externalKind"],
+                        })
+                      }
+                    >
+                      <FilterChoice
+                        label={t("inbox.filterMenu.externalAll")}
+                        value="all"
+                      />
+                      <FilterChoice
+                        label={t("inbox.filterMenu.externalIssue")}
+                        value="issue"
+                      />
+                      <FilterChoice
+                        label={t("inbox.filterMenu.externalPr")}
+                        value="pr"
+                      />
+                    </DropdownMenuRadioGroup>
+                  </DropdownMenuSubContent>
+                </DropdownMenuSub>
+              ) : null}
+              {externalTab ? (
+                <DropdownMenuSub>
+                  <FilterSubTrigger
+                    label={t("inbox.filterMenu.status")}
+                    value={selectedStatusLabel}
+                  />
+                  <DropdownMenuSubContent className="w-40 p-1">
+                    <DropdownMenuRadioGroup
+                      value={advanced.status}
+                      onValueChange={(value) =>
+                        applyAdvanced({
+                          ...advanced,
+                          status: value as InboxAdvancedFilters["status"],
+                        })
+                      }
+                    >
+                      <FilterChoice
+                        label={t("inbox.filterMenu.statusAll")}
+                        value="all"
+                      />
+                      <FilterChoice
+                        label={t("inbox.filterMenu.statusOpen")}
+                        value="open"
+                      />
+                      <FilterChoice
+                        label={t("inbox.filterMenu.statusClosed")}
+                        value="closed"
+                      />
+                    </DropdownMenuRadioGroup>
+                  </DropdownMenuSubContent>
+                </DropdownMenuSub>
+              ) : null}
+              <DropdownMenuSub>
+                <FilterSubTrigger
                   label={t("inbox.filterMenu.time")}
-                  value={
-                    timeFilter === "all"
-                      ? t("inbox.filterMenu.all")
-                      : t(`inbox.filterMenu.times.${timeFilter}`)
-                  }
-                >
-                  <FilterItem
-                    label={t("inbox.filterMenu.all")}
-                    active={timeFilter === "all"}
-                    onClick={() => setTimeFilter("all")}
-                  />
-                  {(["today", "7d", "30d"] as const).map((option) => (
-                    <FilterItem
-                      key={option}
-                      label={t(`inbox.filterMenu.times.${option}`)}
-                      active={timeFilter === option}
-                      onClick={() => setTimeFilter(option)}
-                    />
-                  ))}
-                </FilterSub>
-                <FilterSub
-                  label={t("inbox.filterMenu.initiator")}
-                  value={
-                    initiatorFilter === "all"
-                      ? t("inbox.filterMenu.all")
-                      : t(`inbox.filterMenu.initiators.${initiatorFilter}`)
-                  }
-                >
-                  <FilterItem
-                    label={t("inbox.filterMenu.all")}
-                    active={initiatorFilter === "all"}
-                    onClick={() => setInitiatorFilter("all")}
-                  />
-                  {(["human", "agent", "system"] as const).map((option) => (
-                    <FilterItem
-                      key={option}
-                      label={t(`inbox.filterMenu.initiators.${option}`)}
-                      active={initiatorFilter === option}
-                      onClick={() => setInitiatorFilter(option)}
-                    />
-                  ))}
-                </FilterSub>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem
-                  disabled={!activeFilter}
-                  onClick={() => {
-                    const hadSource = sourceFilter !== "all";
-                    setSourceFilter("all");
-                    setTimeFilter("all");
-                    setInitiatorFilter("all");
-                    if (hadSource) {
-                      void setInboxFilter({
-                        ...getInboxSnapshot().filter,
-                        source: undefined,
-                      });
+                  value={selectedTimeLabel}
+                />
+                <DropdownMenuSubContent className="w-40 p-1">
+                  <DropdownMenuRadioGroup
+                    value={advanced.time}
+                    onValueChange={(value) =>
+                      applyAdvanced({
+                        ...advanced,
+                        time: value as InboxAdvancedFilters["time"],
+                      })
                     }
-                  }}
-                >
-                  {t("inbox.filterMenu.reset")}
-                </DropdownMenuItem>
-              </DropdownMenuContent>
+                  >
+                    <FilterChoice label={t("inbox.filterMenu.all")} value="all" />
+                    {(["today", "7d", "30d"] as const).map((time) => (
+                      <FilterChoice
+                        key={time}
+                        label={t(`inbox.filterMenu.times.${time}`)}
+                        value={time}
+                      />
+                    ))}
+                  </DropdownMenuRadioGroup>
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+              {externalTab && teams.length > 0 ? (
+                <DropdownMenuSub>
+                  <FilterSubTrigger
+                    label={t("inbox.filterMenu.team")}
+                    value={selectedTeamLabel}
+                  />
+                  <DropdownMenuSubContent className="flex max-h-[min(420px,var(--available-height))] w-64 flex-col overflow-y-hidden p-1">
+                    {teams.length > 6 ? (
+                      <div className="px-1 pb-1">
+                        <div className="relative">
+                          <SearchIcon className="text-muted-foreground pointer-events-none absolute start-2 top-1/2 size-3 -translate-y-1/2" />
+                          <input
+                            value={teamQuery}
+                            onChange={(event) => setTeamQuery(event.target.value)}
+                            onKeyDown={(event) => {
+                              if (event.key === "Enter") {
+                                event.preventDefault();
+                                event.stopPropagation();
+                              } else if (event.key !== "Escape") {
+                                event.stopPropagation();
+                              }
+                            }}
+                            placeholder={t("inbox.filterMenu.searchTeam")}
+                            aria-label={t("inbox.filterMenu.searchTeam")}
+                            className="bg-muted/40 placeholder:text-muted-foreground/60 h-7 w-full rounded-md pe-2 ps-7 text-xs outline-none"
+                          />
+                        </div>
+                      </div>
+                    ) : null}
+                    <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+                      <DropdownMenuRadioGroup
+                        value={advanced.team}
+                        onValueChange={(value) =>
+                          applyAdvanced({ ...advanced, team: value })
+                        }
+                      >
+                        <FilterChoice label={t("inbox.filterMenu.all")} value="all" />
+                        {visibleTeams.map((team) => (
+                          <FilterChoice key={team} label={team} value={team} />
+                        ))}
+                      </DropdownMenuRadioGroup>
+                      {visibleTeams.length === 0 ? (
+                        <div className="text-muted-foreground px-2 py-2 text-center text-xs">
+                          {t("inbox.filterMenu.noMatches")}
+                        </div>
+                      ) : null}
+                    </div>
+                  </DropdownMenuSubContent>
+                </DropdownMenuSub>
+              ) : null}
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                onClick={() => {
+                  setProjectQuery("");
+                  setTeamQuery("");
+                  applyAdvanced({ ...DEFAULT_INBOX_ADVANCED });
+                }}
+              >
+                <RotateCcwIcon className="size-4" />
+                {t("inbox.filterMenu.reset")}
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                onClick={() => {
+                  setFilterOpen(false);
+                  requestSettingsSection("inbox-sources");
+                }}
+              >
+                <PlusIcon className="size-4" />
+                {hasConnectors
+                  ? t("inbox.issue.manageSources")
+                  : t("inbox.issue.addSource")}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
             </DropdownMenu>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label={t("inbox.refresh")}
-              title={t("inbox.refresh")}
-              disabled={snap.loading}
-              onClick={() => void refreshInbox()}
+            <TooltipIconButton
+              tooltip={t("inbox.refresh")}
+              side="bottom"
+              className="text-muted-foreground size-6"
+              disabled={refreshing}
+              onClick={spinRefresh}
             >
-              <RefreshCwIcon className={cn("size-4", snap.loading && "animate-spin")} />
-            </Button>
+              <RotateCwIcon
+                className={cn("size-3.5", refreshing && "animate-spin")}
+              />
+            </TooltipIconButton>
           </div>
         </div>
 
-        <div className="mt-7 flex items-center gap-5">
-          <TabButton active={tab === "attention"} onClick={() => changeTab("attention")}>
-            {t("inbox.tabs.attention")}
-          </TabButton>
-          <TabButton active={tab === "history"} onClick={() => changeTab("history")}>
-            {t("inbox.tabs.history")}
-          </TabButton>
-          <TabButton active={tab === "archived"} onClick={() => changeTab("archived")}>
-            {t("inbox.tabs.archived")}
-          </TabButton>
-          {tab === "attention" ? (
+      
+
+        {/* Token 失效 / 同步失败：一条窄提示 + 重试同步 / 重新连接 */}
+        {brokenSources.length > 0 ? (
+          <div className="bg-destructive/10 text-destructive-strong mx-2 mt-1.5 flex flex-wrap items-start gap-2 rounded-lg px-2.5 py-2 text-xs leading-5">
+            <AlertCircleIcon className="mt-0.5 size-3.5 shrink-0" />
+            <div className="min-w-0 flex-1 basis-40 space-y-0.5">
+              {brokenSources.map((entry) => {
+                const label =
+                  PROVIDER_META[entry.connector.provider]?.label ??
+                  entry.connector.provider;
+                const rawError =
+                  entry.status?.lastError ??
+                  t("settings.inboxSources.status.error");
+                // 后端错误已带「Jira:」前缀时不再重复拼一次
+                const message =
+                  rawError.startsWith(`${label}:`) ||
+                  rawError.startsWith(`${label}：`)
+                    ? rawError.slice(label.length + 1).trimStart()
+                    : rawError;
+                return (
+                  <p
+                    key={entry.connector.id}
+                    className="line-clamp-2 break-words"
+                    title={`${label}：${message}`}
+                  >
+                    <span className="font-medium">{label}</span>
+                    <span className="opacity-80">：{message}</span>
+                  </p>
+                );
+              })}
+            </div>
+            {/* 网络抖动/代理重启：重试一轮立即恢复，不等退避 */}
+            <div className="ml-auto flex shrink-0 items-center gap-1.5">
+              <Button
+                variant="outline"
+                size="sm"
+                className="bg-background/70 h-7 px-2 text-xs"
+                disabled={retryingBroken}
+                onClick={() => void retryBrokenSources()}
+              >
+                {t("inbox.issue.retrySync")}
+              </Button>
+              {brokenSources.some(
+                (entry) => entry.status?.state === "needs_auth",
+              ) ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="bg-background/70 h-7 px-2 text-xs"
+                  onClick={() => requestSettingsSection("inbox-sources")}
+                >
+                  {t("inbox.issue.reconnect")}
+                </Button>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
+
+        {snap.error ? (
+          <div
+            role="alert"
+            className="border-destructive/20 bg-destructive/5 text-destructive-strong mx-2 mt-1.5 flex items-start gap-2 rounded-lg border px-2.5 py-2 text-xs leading-5"
+          >
+            <AlertCircleIcon className="mt-0.5 size-3.5 shrink-0" />
+            <span className="min-w-0 flex-1 break-words">
+              {t("inbox.error.loadFailed")}：{snap.error}
+            </span>
             <Button
               variant="ghost"
-              className="text-muted-foreground ml-auto gap-1"
-              disabled={snap.counts.unread === 0}
-              onClick={() => void markAllRead()}
+              size="xs"
+              className="shrink-0 gap-1"
+              disabled={refreshing}
+              onClick={spinRefresh}
             >
-              <CheckCheckIcon className="size-3.5" />
-              {t("inbox.markAllRead")}
+              <RefreshCwIcon className={cn("size-3", refreshing && "animate-spin")} />
+              {t("common.action.retry")}
             </Button>
-          ) : null}
-        </div>
+          </div>
+        ) : null}
 
-        {/* 列表区给一个下限高度：骨架/空态/一两条结果的块高不同，切 Tab 时
-            内容高度骤变会让整页滚动静止位置跟着跳；下限盖住三者差异 */}
-        <div className="mt-4 flex min-h-[18rem] flex-col gap-1">
-          {/* 切 Tab/筛选会先清空 items 再拉新页：此时 groups 为空但 loaded 仍
-              是 true。若按「空列表」渲染，会先闪一下高高的空态再变成列表，
-              整页高度来回跳。loading + 无数据一律走骨架，让占位高度稳定。 */}
-          {snap.loading && groups.length === 0 ? (
-            <div className="flex flex-col gap-2">
-              {Array.from({ length: 4 }).map((_, index) => (
-                <div key={index} className="bg-muted/40 h-14 animate-pulse rounded-xl" />
-              ))}
-            </div>
-          ) : snap.error ? (
-            <div className="text-muted-foreground flex flex-col items-center gap-3 py-16 text-center">
-              <p className="text-sm">{t("inbox.error.loadFailed")}</p>
-              <Button variant="outline" size="sm" onClick={() => void refreshInbox()}>
-                {t("inbox.refresh")}
-              </Button>
-            </div>
-          ) : groups.length === 0 ? (
-            <div className="text-muted-foreground flex flex-col items-center gap-3 py-20 text-center">
-              <div className="relative grid place-items-center">
-                <DotCloud />
-                <span className="bg-background text-muted-foreground ring-border/60 absolute grid size-14 place-items-center rounded-2xl ring-1 ring-inset">
-                  <InboxIcon className="size-5" />
-                </span>
+        <div
+          ref={listScrollRef}
+          onFocusCapture={() => {
+            listHasFocusRef.current = true;
+          }}
+          onBlurCapture={(event) => {
+            const next = event.relatedTarget as Node | null;
+            if (next && !event.currentTarget.contains(next)) {
+              listHasFocusRef.current = false;
+            }
+          }}
+          className="bg-background min-h-0 flex-1 overflow-y-auto p-1.5 [scrollbar-gutter:stable]"
+        >
+          {awaitingGroups ? (
+            !showLoading ? (
+              // 延迟期内先留白：数据很快到达时，骨架屏根本不会出现
+              <div className="min-h-full" aria-busy="true" />
+            ) : !snap.loaded ? (
+              <div className="flex flex-col gap-2 p-3" aria-hidden="true">
+                {Array.from({ length: 5 }).map((_, index) => (
+                  <div
+                    key={index}
+                    className="bg-muted/40 h-14 animate-pulse rounded-lg"
+                  />
+                ))}
               </div>
-              <p className="text-foreground mt-2 text-sm font-medium">{empty.title}</p>
-              <p className="max-w-sm text-xs leading-relaxed">{empty.description}</p>
-            </div>
-          ) : (
-            groups.map((group) => (
-              <InboxTaskRow
-                key={group.key}
-                group={group}
-                expanded={expanded.has(group.key)}
-                readOnly={tab === "history"}
-                onToggle={toggleGroup}
-                onViewTask={viewTask}
-                onAction={handleAction}
-                onOpenDetail={openDetail}
-                onRequestDelete={(item) => requestDelete([item])}
-                onBulkAction={handleBulkAction}
-              />
-            ))
-          )}
-
-          {snap.nextCursor ? (
-            <div className="flex justify-center pt-3">
-              <Button
-                variant="ghost"
-                size="sm"
-                disabled={snap.loading}
-                onClick={() => void loadMoreInbox()}
+            ) : (
+              <div
+                className="text-muted-foreground flex min-h-full items-center justify-center gap-2 text-xs"
+                aria-busy="true"
               >
-                {snap.loading ? <Loader2Icon className="size-3.5 animate-spin" /> : null}
-                {t("inbox.loadMore")}
-              </Button>
+                <Loader2Icon className="size-3.5 animate-spin" />
+                {t("inbox.loading")}
+              </div>
+            )
+          ) : visibleGroups.length === 0 ? (
+            <EmptyState
+              illustration={<InboxEmptyArt className="w-40" />}
+              title={null}
+              description={empty.description}
+              className="min-h-full px-6 py-10"
+              action={
+                filtered ? (
+                  <Button
+                    variant="link"
+                    className={"cursor-pointer"}
+                    // className="text-muted-foreground hover:text-foreground h-7 gap-1 px-2 text-xs"
+                    onClick={clearInboxFilters}
+                  >
+                    <RotateCcwIcon className="size-3.5" />
+                    {t("inbox.empty.clearFilters")}
+                  </Button>
+                ) : viewTab === "attention" ? (
+                  <div className="flex flex-col items-center gap-1">
+                    {snoozedUnread > 0 ? (
+                      <Button
+                         variant="link"
+                        onClick={() =>
+                          applyAdvanced({ ...advanced, includeSnoozed: true })
+                        }
+                      >
+                        <ClockIcon className="size-3.5" />
+                        {t("inbox.empty.snoozedUnread", {
+                          count: snoozedUnread,
+                        })}
+                      </Button>
+                    ) : null}
+                    <Button
+                       variant="link"
+                      onClick={() => requestSettingsSection("inbox-sources")}
+                    >
+                      <PlusIcon className="size-3.5" />
+                      {hasConnectors
+                        ? t("inbox.issue.manageSources")
+                        : t("inbox.issue.addSource")}
+                    </Button>
+                  </div>
+                ) : null
+              }
+            />
+          ) : (
+            <div
+              key={listScope}
+              className={cn(
+                "animate-in fade-in-0 slide-in-from-bottom-1 flex flex-col gap-0.5 transition-opacity duration-150 motion-reduce:animate-none",
+                // 旧列表先垫着，新数据到达前不可点，避免误点不属于当前 Tab 的条目
+                showingCachedGroups && "pointer-events-none opacity-60",
+              )}
+            >
+              {visibleGroups.map((group) => {
+                const active = group.key === selectedGroupKey;
+                const focusTarget =
+                  (focusGroupKey ?? selectedGroupKey ?? visibleGroups[0]?.key) ===
+                  group.key;
+                const item = group.latest;
+                const top = topLineOf(group, t);
+                const bottom = bottomLineOf(group, t);
+                const snoozed = group.items.some(
+                  (entry) =>
+                    entry.snoozedUntil &&
+                    Date.parse(entry.snoozedUntil) > Date.now(),
+                );
+                const canArchiveGroup =
+                  archivableItemIdsOfGroup(group, true).length > 0;
+                const canUnarchiveGroup =
+                  archivableItemIdsOfGroup(group, false).length > 0;
+                const canDeleteGroup = group.items.some(
+                  (entry) => entry.state !== "open",
+                );
+                return (
+                  <ContextMenu key={group.key}>
+                    <ContextMenuTrigger
+                      render={
+                        <button
+                          type="button"
+                          data-inbox-group={group.key}
+                          aria-current={active}
+                          tabIndex={showingCachedGroups || !focusTarget ? -1 : 0}
+                          disabled={showingCachedGroups}
+                          onFocus={() => setFocusGroupKey(group.key)}
+                          onKeyDown={(event) => moveRowFocus(event, group)}
+                          onClick={() => {
+                            setSelectedGroupKey(group.key);
+                            markGroupRead(group);
+                          }}
+                          className={cn(
+                            "block w-full rounded-md px-2.5 py-2 text-left transition-colors",
+                            active
+                              ? "bg-selected"
+                              : "hover:bg-muted/50 data-popup-open:bg-selected",
+                          )}
+                        />
+                      }
+                    >
+                    <div className="text-muted-foreground flex items-center gap-1.5 text-2xs leading-4">
+                      {item.kind === "external" ? (
+                        <ProviderMark provider={item.external?.provider ?? ""} />
+                      ) : (
+                        (() => {
+                          const Icon = KIND_ICONS[item.kind] ?? InboxIcon;
+                          return <Icon className="size-3.5 shrink-0" />;
+                        })()
+                      )}
+                      <span className="min-w-0 truncate">{top}</span>
+                      {snoozed ? (
+                        <span
+                          className="text-muted-foreground inline-flex shrink-0 items-center"
+                          title={t("inbox.row.snoozed")}
+                          aria-label={t("inbox.row.snoozed")}
+                        >
+                          <ClockIcon className="size-3" />
+                        </span>
+                      ) : null}
+                      <span className="text-muted-foreground ml-auto shrink-0 pl-1.5 text-2xs tabular-nums">
+                        {relativeTime(group.updatedAt, t)}
+                      </span>
+                    </div>
+                    <div className="mt-1 flex items-start gap-1.5">
+                      <span
+                        className={cn(
+                          "mt-[7px] size-1.5 shrink-0 rounded-full",
+                          group.hasUnread ? "bg-primary" : "bg-transparent",
+                        )}
+                        aria-hidden
+                      />
+                      <span
+                        className={cn(
+                          "line-clamp-2 text-sm leading-5",
+                          group.hasUnread
+                            ? "text-foreground font-semibold"
+                            : "text-foreground/90 font-normal",
+                        )}
+                      >
+                        {group.title}
+                      </span>
+                      {group.hasUnread ? (
+                        <span className="sr-only">{t("inbox.row.unread")}</span>
+                      ) : null}
+                    </div>
+                    {bottom ? (
+                      <div className="text-muted-foreground mt-0.5 truncate pl-3 text-2xs leading-4">
+                        {bottom}
+                      </div>
+                    ) : null}
+                    </ContextMenuTrigger>
+                    <ContextMenuContent>
+                      <ContextMenuItem onClick={() => void handleMarkUnread(item)}>
+                        <MailIcon className="size-4" />
+                        {t("inbox.row.markUnread")}
+                      </ContextMenuItem>
+                      {!readOnly ? (
+                        <>
+                          <ContextMenuSeparator />
+                          <ContextMenuItem
+                            onClick={() => void applySnooze(group.items, "1h")}
+                          >
+                            <ClockIcon className="size-4" />
+                            {t("inbox.row.snooze1h")}
+                          </ContextMenuItem>
+                          <ContextMenuItem
+                            onClick={() =>
+                              void applySnooze(group.items, "tomorrow")
+                            }
+                          >
+                            <ClockIcon className="size-4" />
+                            {t("inbox.row.snoozeTomorrow")}
+                          </ContextMenuItem>
+                          <ContextMenuItem
+                            onClick={() => void applySnooze(group.items, "1w")}
+                          >
+                            <ClockIcon className="size-4" />
+                            {t("inbox.row.snooze1w")}
+                          </ContextMenuItem>
+                          {group.items.some((entry) => entry.snoozedUntil) ? (
+                            <ContextMenuItem
+                              onClick={() => void applySnooze(group.items, null)}
+                            >
+                              <ClockIcon className="size-4" />
+                              {t("inbox.row.unsnooze")}
+                            </ContextMenuItem>
+                          ) : null}
+                          <ContextMenuSeparator />
+                        </>
+                      ) : null}
+                      {canUnarchiveGroup ? (
+                        <ContextMenuItem
+                          onClick={() => void handleGroupArchive(group, false)}
+                        >
+                          <ArchiveRestoreIcon className="size-4" />
+                          {t("inbox.row.unarchive")}
+                        </ContextMenuItem>
+                      ) : null}
+                      {canArchiveGroup ? (
+                        <ContextMenuItem
+                          onClick={() => void handleGroupArchive(group, true)}
+                        >
+                          <ArchiveIcon className="size-4" />
+                          {t("inbox.row.archive")}
+                        </ContextMenuItem>
+                      ) : null}
+                      {canDeleteGroup ? (
+                        <>
+                          <ContextMenuSeparator />
+                          <ContextMenuItem
+                            variant="destructive"
+                            onClick={() => requestDelete(group.items, group.title)}
+                          >
+                            <Trash2Icon className="size-4" />
+                            {t("inbox.row.delete")}
+                          </ContextMenuItem>
+                        </>
+                      ) : null}
+                    </ContextMenuContent>
+                  </ContextMenu>
+                );
+              })}
+            </div>
+          )}
+          {snap.nextCursor ? (
+            <div
+              ref={loadMoreRef}
+              className="flex items-center justify-center py-3"
+            >
+              {snap.loading ? (
+                <span className="border-muted-foreground/30 border-t-foreground size-3.5 animate-spin rounded-full border" />
+              ) : (
+                <button
+                  type="button"
+                  className="text-muted-foreground hover:text-foreground text-xs"
+                  onClick={() => void loadMoreInbox()}
+                >
+                  {t("inbox.loadMore")}
+                </button>
+              )}
             </div>
           ) : null}
         </div>
+      </aside>
+      {/* 右栏：阅读窗 */}
+      <section
+        ref={detailScrollRef}
+        className="h-full min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto [scrollbar-gutter:stable] max-[1024px]:h-auto"
+      >
+        {awaitingGroups ? (
+          // 切换筛选时别闪一下「选择一条事项」的大空态；数据到了直接选中首条
+          <div className="h-full" aria-busy="true" />
+        ) : !selectedGroup || !selectedItem ? (
+          <EmptyState
+            size="panel"
+            illustration={<InboxEmptyArt className="w-56" />}
+            title={t("inbox.issue.selectItem")}
+            description={t("inbox.issue.detailIdle")}
+          />
+        ) : selectedItem.kind === "external" ? (
+          <ExternalIssueDetail
+            key={selectedItem.id}
+            item={selectedItem}
+            readOnly={readOnly}
+            onArchive={handleArchive}
+            onMarkUnread={handleMarkUnread}
+            onMarkRead={handleMarkRead}
+            onRequestDelete={(item) => requestDelete([item])}
+            onSnooze={(item, preset) => void applySnooze([item], preset)}
+            onSendToAgent={sendToAgent}
+          />
+        ) : (
+          <LocalItemDetail
+            key={selectedItem.id}
+            item={selectedItem}
+            detail={selectedItemDetail}
+            loading={selectedItemDetailLoading}
+            error={selectedItemDetailError}
+            readOnly={readOnly}
+            onAction={handleAction}
+            onOpenSession={openItemSession}
+            onArchive={handleArchive}
+            onMarkUnread={handleMarkUnread}
+            onRequestDelete={(item) => requestDelete([item])}
+          />
+        )}
+      </section>
       </div>
 
-      <Dialog
-        open={dialogItem !== null}
-        onOpenChange={(open) => {
-          if (!open) {
-            setDialogItem(null);
-            clearInboxDetail();
-          }
-        }}
-      >
-        {/* 详情弹窗：走 Dialog 标准骨架（p-6 / gap-6 / 右上角关闭），与知识库、
-            自动化等弹窗同一套节奏。宽度必须用带 sm: 前缀的变体——DialogContent
-            自带的 sm:max-w-sm 会盖掉不带前缀的 max-w-*。高度随内容自适应，
-            超视口时只让中段滚动：滚动容器挂在 DialogContent 上时，默认关闭按钮
-            与页脚操作行会随内容一起滚出可视区（见 mcp-settings 同款注释）。 */}
-        <DialogContent className="flex max-h-[calc(100dvh-6rem)] w-full flex-col gap-0 overflow-hidden p-0 sm:max-w-xl">
-          <div className="min-h-0 flex-1 overflow-y-auto p-6">
-            <InboxDetailPanel
-              item={dialogItem}
-              detail={snap.detail}
-              loading={snap.detailLoading}
-              error={snap.detailError}
-              readOnly={tab === "history"}
-              onAction={handleAction}
-              onOpenSession={(item) => {
-                const sessionId = item.deepLink?.sessionId ?? item.sessionId;
-                if (!sessionId) {
-                  toast.info(t("inbox.error.noSession"));
-                  return;
-                }
-                if (tab !== "history" && !item.readAt) {
-                  void updateInboxItems([item.id], { read: true }).catch(() => {});
-                }
-                openSession(sessionId);
-              }}
-              onArchive={async (item, archived) => {
-                try {
-                  // 先等归档落库再关弹窗：失败时条目其实还在，关掉弹窗会让人
-                  // 以为操作成功了（随后刷新又回来，观感像“归档没生效”）
-                  await updateInboxItems([item.id], { archived });
-                  toast.success(
-                    t(archived ? "inbox.actionDone.archive" : "inbox.actionDone.unarchive"),
-                  );
-                } catch (error) {
-                  toast.error(
-                    t("inbox.error.actionFailed", {
-                      message: error instanceof Error ? error.message : String(error),
-                    }),
-                  );
-                  return;
-                }
-                // 归档 → 条目离开当前列表；在「已归档」里恢复也一样离开，
-                // 两种方向都关闭弹窗，避免继续展示已过期的按钮状态
-                if (archived || tab === "archived") {
-                  setDialogItem(null);
-                  clearInboxDetail();
-                }
-              }}
-              onMarkUnread={(item) => {
-                void updateInboxItems([item.id], { read: false }).catch(() => {});
-              }}
-              onRequestDelete={(item) => requestDelete([item])}
-            />
-          </div>
-        </DialogContent>
-      </Dialog>
-
-      {/* 删除确认：单条/详情/整组共用。墓碑不可撤销，所以统一在这里拦一道 */}
       <AlertDialog
         open={deleteRequest !== null}
         onOpenChange={(open) => {
@@ -730,103 +2220,3 @@ export const InboxView: FC = () => {
     </div>
   );
 };
-
-const SOURCE_KEY: Record<string, string> = {
-  task: "task",
-  automation: "automation",
-  subagent: "subagent",
-  background: "background",
-  external: "external",
-  github: "github",
-  jira: "jira",
-  linear: "linear",
-  gitlab: "gitlab",
-  azure_devops: "azure_devops",
-};
-
-/** 已知来源走词典；未来未知 provider 原样显示（数据驱动，不改筛选器） */
-function sourceText(source: string, t: ReturnType<typeof useT>): string {
-  const key = Object.prototype.hasOwnProperty.call(SOURCE_KEY, source)
-    ? SOURCE_KEY[source]
-    : undefined;
-  return key ? t(`inbox.filterMenu.sources.${key}`) : source;
-}
-
-const FilterSub: FC<{ label: string; value: string; children: ReactNode }> = ({
-  label,
-  value,
-  children,
-}) => (
-  <DropdownMenuSub>
-    <DropdownMenuSubTrigger>
-      <span className="flex-1">{label}</span>
-      <span className="text-muted-foreground me-1 max-w-28 truncate text-xs">{value}</span>
-    </DropdownMenuSubTrigger>
-    <DropdownMenuSubContent side="left" className="w-44">
-      {children}
-    </DropdownMenuSubContent>
-  </DropdownMenuSub>
-);
-
-const FilterItem: FC<{ label: string; active: boolean; onClick: () => void }> = ({
-  label,
-  active,
-  onClick,
-}) => (
-  <DropdownMenuItem onClick={onClick} className="justify-between">
-    <span>{label}</span>
-    {active ? <CheckIcon className="size-4" /> : null}
-  </DropdownMenuItem>
-);
-
-const TabButton: FC<{ active: boolean; onClick: () => void; children: ReactNode }> = ({
-  active,
-  onClick,
-  children,
-}) => (
-  <button
-    type="button"
-    aria-pressed={active}
-    onClick={onClick}
-    className={cn(
-      "relative pb-1.5 text-sm transition-colors",
-      active
-        ? "text-foreground font-medium"
-        : "text-muted-foreground hover:text-foreground",
-    )}
-  >
-    {children}
-    {active ? (
-      <span className="bg-foreground absolute right-0 bottom-0 left-0 h-0.5 rounded-full" />
-    ) : null}
-  </button>
-);
-
-function emptyCopy(
-  tab: InboxViewTab,
-  t: ReturnType<typeof useT>,
-  filtered: boolean,
-): { title: string; description: string } {
-  if (filtered) {
-    return {
-      title: t("inbox.empty.searchTitle"),
-      description: t("inbox.empty.searchDescription"),
-    };
-  }
-  if (tab === "archived") {
-    return {
-      title: t("inbox.empty.archivedTitle"),
-      description: t("inbox.empty.archivedDescription"),
-    };
-  }
-  if (tab === "history") {
-    return {
-      title: t("inbox.empty.historyTitle"),
-      description: t("inbox.empty.historyDescription"),
-    };
-  }
-  return {
-    title: t("inbox.empty.attentionTitle"),
-    description: t("inbox.empty.attentionDescription"),
-  };
-}

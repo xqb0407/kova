@@ -96,6 +96,8 @@ export type SessionSummary = {
   goalMaxDuration?: string;
   /** 会话归属的项目 id（新模型唯一归属依据）；旧端/旧会话缺省 */
   projectId?: string;
+  worktreeId?: string;
+  worktree?: import("pi-protocol").SessionWorktree;
   /** 会话归属的虚拟项目主目录（cwd 是附加根时回主目录）；旧端缺省 */
   projectCwd?: string;
   /** 会话类型（加性）：缺省 = 普通任务；"side_chat" = 划词辅助会话 */
@@ -212,6 +214,8 @@ export type DelegationRecord = {
   delegationId: string;
   agentName: string;
   modelId: string;
+  /** UHP backend: last response id, used as previous_response_id on resume. */
+  externalResponseId?: string;
   status: SubagentRunStatus;
   /** Task 的 description 参数：给用户看的一行短描述（消息行与面板 tab 标题） */
   description?: string;
@@ -299,6 +303,8 @@ export type Running = {
   remoteTarget?: RemoteTarget | null;
   /** 持久化 cwd（会话绑定的工作目录；空串 = 建会话时未选目录，允许后续补绑） */
   persistedCwd?: string;
+  /** 外部协议（UHP）配置的会话级附加系统提示词；稳定段，进系统提示词尾部。 */
+  harnessSystemPrompt?: string | null;
   /**
    * 项目虚拟目录（本项目的附加代码工程根目录）：只按绝对路径访问，
    * 提供指令文件、技能与可检索文件。事实源 projects.project_folders；
@@ -307,6 +313,8 @@ export type Running = {
   externalDirs: ExternalDir[];
   /** 项目归属（NULL/缺省 = 普通任务/旧会话/远程会话） */
   projectId?: string | null;
+  worktreeId?: string;
+  worktree?: import("pi-protocol").SessionWorktree;
   persistedSeq: number; // state.messages 中已入账（落盘或压缩合成）的前缀长度
   /** JSONL 行 seq 分配器：消息行与 compaction 行共用，文件内单调（压缩后不撞号） */
   jsonlSeq: number;
@@ -321,6 +329,11 @@ export type Running = {
    * 压缩横幅（事件是增量，快照是权威）。
    */
   compactionActive?: boolean;
+  /**
+   * 手动压缩的完成门闩：compact 在管理队列外跑 provider 请求，同一会话的新
+   * prompt 在轮初等它收尾，避免压缩写 checkpoint 与新一轮初始化并发。
+   */
+  compactionPromise?: Promise<void>;
   /** stream.ts 检测到上下文溢出错误后置位，dispatchPrompt 结算恢复 */
   pendingOverflowRecovery: boolean;
   /** 本轮 provider 请求的重试预算（429/瞬时各自封顶，每个 prompt 轮重置） */
@@ -347,6 +360,8 @@ export type Running = {
   delegations: Map<string, DelegationRecord>;
   /** 用户 Stop 置位：中止后台子代理并退出收敛循环 */
   stopRequested: boolean;
+  /** 当前/最近一轮的 turn id（= prompt reqId）：Codex hooks payload 的 turn_id 来源 */
+  turnId?: string;
   /** 本轮派发时刻（链节真正接棒开跑时记一次）：轮收尾写 turn_timing 行的起点 */
   turnStartedAt?: number;
   /** 本轮首个 assistant 内容到达时刻（首 token/思考/工具块）：前端展示耗时
@@ -364,6 +379,10 @@ export type Running = {
    *  的补发已随收尾执行过，之后再受理的并入其 finish 永远没人补发（前端
    *  「已并入」徽标滞留不消失） */
   turnEnding?: boolean;
+  /** 待发送的 SessionStart 钩子来源：resolveSession 物化会话时置位，首个
+   *  真实用户回合开跑时消费（见 prompt-pipeline.fireSessionStartHook）。
+   *  主题/目标按钮/手动压缩等管理请求也会物化 run，不能直接触发外部命令。 */
+  sessionStartSource?: "create" | "resume";
   /** 本轮 abort 是否保留队列自动派发（promote「立即发送」置位）：Stop 语义
    *  默认在收尾后暂停队列等用户显式恢复（对齐成熟实现），promote 触发的主动
    *  中止则必须让队首继续跑，不能暂停。收尾段读取后复位。 */
@@ -378,6 +397,8 @@ export type Running = {
   lengthContinues?: number;
   /** 本用户 prompt 轮内 autoVerify 已注入的验证 followUp 次数（每轮重置，同 lengthContinues；缺省视为 0） */
   verifyContinues?: number;
+  /** 本用户 prompt 轮内 Stop 钩子要求继续工作的次数（每轮重置；防钩子死循环） */
+  stopHookContinues?: number;
   /** 当前模式（agent = 正常执行；plan = 只读勘察 + 计划编写；ask = 纯问答只读；goal = 完整工具集 + 自治续跑） */
   mode: SessionMode;
   /** 逐工具审批级别（ask = 每次确认；workspace-write = 工作区内免确认；auto-edit = 编辑免确认；review = 模型逐次判风险；auto = 全免） */

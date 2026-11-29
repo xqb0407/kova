@@ -14,6 +14,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type FC,
   type ReactNode,
@@ -30,6 +31,7 @@ import {
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -91,6 +93,8 @@ type WorktreeRecord = {
   exists: boolean;
   /** 有仍存活（未归档）的会话绑定：不会被自动清理/一键移除 */
   protected?: boolean;
+  retentionReason?: "creating" | "initialization_failed" | "session" | "busy" | "unsaved";
+  canRemove?: boolean;
 };
 
 type WorktreeRepo = {
@@ -209,16 +213,16 @@ const WorktreeRow: FC<{
             {t("settings.worktrees.missing")}
           </span>
         ) : null}
-        {wt.protected && !trashed ? (
+        {wt.protected ? (
           <Tooltip>
             <TooltipTrigger
               render={
                 <span className="text-primary bg-primary/10 shrink-0 rounded-full px-2 py-0.5 text-2xs">
-                  {t("settings.worktrees.protected")}
+                  {t(wt.retentionReason && wt.retentionReason !== "session" ? "settings.worktrees.retained" : "settings.worktrees.protected")}
                 </span>
               }
             />
-            <TooltipContent>{t("settings.worktrees.protectedHint")}</TooltipContent>
+            <TooltipContent>{wt.retentionReason ? t(`settings.worktrees.retention.${wt.retentionReason}`) : t("settings.worktrees.protectedHint")}</TooltipContent>
           </Tooltip>
         ) : null}
         <span className="text-muted-foreground shrink-0 text-xs tabular-nums">
@@ -238,7 +242,7 @@ const WorktreeRow: FC<{
             <Button
               size="sm"
               variant="ghost"
-              className="h-8 gap-1.5 px-2 text-[13px] font-normal"
+              className="h-8 gap-1.5 px-2 text-ui font-normal"
               disabled={disabled || !wt.exists}
               onClick={() => onRestore?.()}
             >
@@ -252,7 +256,7 @@ const WorktreeRow: FC<{
             <Button
               size="sm"
               variant="ghost"
-              className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive h-8 gap-1.5 px-2 text-[13px] font-normal"
+              className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive h-8 gap-1.5 px-2 text-ui font-normal"
               disabled={disabled}
               onClick={() => onPurge?.()}
             >
@@ -265,7 +269,7 @@ const WorktreeRow: FC<{
             <Button
               size="sm"
               variant="ghost"
-              className="h-8 gap-1.5 px-2 text-[13px] font-normal"
+              className="h-8 gap-1.5 px-2 text-ui font-normal"
               disabled={disabled || !wt.exists}
               onClick={() => onNewSession?.()}
             >
@@ -285,7 +289,7 @@ const WorktreeRow: FC<{
             <IconAction
               label={t("settings.worktrees.delete")}
               icon={<Trash2Icon className="size-4" />}
-              disabled={disabled}
+              disabled={disabled || wt.canRemove === false}
               destructive
               onClick={() => onRemove?.()}
             />
@@ -302,6 +306,7 @@ export const WorktreesSettings: FC<{
 }> = ({ onOpenSession }) => {
   const t = useT();
   const [rows, setRows] = useState<WorktreeRecord[]>([]);
+  const sessionRequests = useRef(new Map<string, string>());
   const [repos, setRepos] = useState<WorktreeRepo[]>([]);
   const [settings, setSettings] = useState<WorktreeSettings>({
     fetchBeforeCreate: false,
@@ -387,6 +392,7 @@ export const WorktreesSettings: FC<{
     setActionId(opts.id ?? "action");
     try {
       const description = await fn();
+      window.dispatchEvent(new Event("kova:worktrees-changed"));
       if (opts.toastTitle) {
         toast.success({
           title: opts.toastTitle,
@@ -469,11 +475,16 @@ export const WorktreesSettings: FC<{
           type: "new_session",
           threadId: `wt-${wt.id}-${Date.now()}`,
           cwd: wt.path,
+          worktree: { requestId: sessionRequests.current.get(wt.id) ?? (() => {
+            const id = crypto.randomUUID();
+            sessionRequests.current.set(wt.id, id);
+            return id;
+          })(), worktreeId: wt.id },
         });
         if (res.type === "error") throw new Error(res.errorText);
         const sessionId = (res as unknown as { sessionId?: string }).sessionId;
         if (!sessionId) throw new Error("new_session 未返回 sessionId");
-        await invoke("worktree_bind_session", { id: wt.id, sessionId });
+        sessionRequests.current.delete(wt.id);
         requestOpenSession(sessionId);
         onOpenSession?.();
       },
@@ -628,27 +639,38 @@ export const WorktreesSettings: FC<{
                 {t("settings.sections.worktrees")}
               </h1>
             </div>
-            <Button
-              onClick={openCreate}
-              disabled={repos.length === 0}
+            {/* 禁用态按钮在 Chromium 里不触发 hover 事件，title 挂在外层
+                span 才真的能解释「为什么点不了」 */}
+            <span
               title={
                 repos.length === 0
                   ? t("settings.worktrees.noRepos")
                   : undefined
               }
+              className={repos.length === 0 ? "cursor-not-allowed" : undefined}
             >
-              <PlusIcon className="size-4" />
-              {t("settings.worktrees.add")}
-            </Button>
+              <Button
+                onClick={openCreate}
+                disabled={repos.length === 0}
+                title={
+                  repos.length === 0
+                    ? t("settings.worktrees.noRepos")
+                    : undefined
+                }
+              >
+                <PlusIcon className="size-4" />
+                {t("settings.worktrees.add")}
+              </Button>
+            </span>
           </div>
 
           {error ? (
-            <div className="border-destructive/30 bg-destructive/10 text-destructive flex items-start justify-between gap-3 rounded-xl border px-3 py-2 text-[13px] leading-5">
+            <div className="border-destructive/30 bg-destructive/10 text-destructive flex items-start justify-between gap-3 rounded-xl border px-3 py-2 text-ui leading-5">
               <span className="min-w-0 break-words">{error}</span>
               <Button
                 variant="ghost"
                 size="sm"
-                className="text-destructive hover:bg-destructive/10 hover:text-destructive h-7 shrink-0 px-2 text-[13px]"
+                className="text-destructive hover:bg-destructive/10 hover:text-destructive h-7 shrink-0 px-2 text-ui"
                 onClick={() => void load()}
               >
                 {t("settings.worktrees.retry")}
@@ -755,7 +777,7 @@ export const WorktreesSettings: FC<{
                   <Button
                     variant="ghost"
                     size="sm"
-                    className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive h-7 gap-1.5 px-2 text-[13px] leading-5"
+                    className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive h-7 gap-1.5 px-2 text-ui leading-5"
                     disabled={busy || cleanableCount === 0}
                     onClick={() => setBulkConfirmOpen(true)}
                   >
@@ -786,27 +808,24 @@ export const WorktreesSettings: FC<{
                 ))}
               </div>
             ) : error && rows.length === 0 ? null : active.length === 0 ? (
-              <div className="bg-muted/40 flex flex-col items-center gap-2 rounded-2xl border border-dashed px-6 py-12">
-                <FolderGit2Icon className="text-muted-foreground size-6" />
-                <p className="text-sm font-medium">
-                  {t("settings.worktrees.emptyTitle")}
-                </p>
-                <p className="text-muted-foreground max-w-md text-center text-[13px] leading-5">
-                  {t("settings.worktrees.emptyDesc")}
-                </p>
-                {repos.length === 0 ? (
-                  <p className="text-muted-foreground max-w-md text-center text-[13px] leading-5">
-                    {t("settings.worktrees.noRepos")}
-                  </p>
-                ) : (
-                  <Button className="mt-1" onClick={openCreate}>
-                    <PlusIcon className="size-3.5" />
-                    {t("settings.worktrees.add")}
-                  </Button>
-                )}
-              </div>
+              <EmptyState
+                frame="dashed"
+                icon={<FolderGit2Icon />}
+                title={t("settings.worktrees.emptyTitle")}
+                description={
+                  <>
+                    {t("settings.worktrees.emptyDesc")}
+                    {repos.length === 0 ? (
+                      <span className="mt-1 block">
+                        {t("settings.worktrees.noRepos")}
+                      </span>
+                    ) : null}
+                  </>
+                }
+                className="py-12"
+              />
             ) : ageFiltered.length === 0 ? (
-              <div className="bg-muted/40 text-muted-foreground rounded-2xl border border-dashed px-6 py-10 text-center text-[13px] leading-5">
+              <div className="bg-muted/40 text-muted-foreground rounded-2xl border border-dashed px-6 py-10 text-center text-ui leading-5">
                 {t("settings.worktrees.filteredEmpty")}
               </div>
             ) : (
@@ -854,7 +873,7 @@ export const WorktreesSettings: FC<{
                 <span className="text-muted-foreground text-xs tabular-nums">
                   {trashed.length}
                 </span>
-                <p className="text-muted-foreground ml-auto text-[13px] leading-5">
+                <p className="text-muted-foreground ml-auto text-ui leading-5">
                   {t("settings.worktrees.trashDesc")}
                 </p>
               </div>

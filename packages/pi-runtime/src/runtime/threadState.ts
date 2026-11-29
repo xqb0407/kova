@@ -374,7 +374,7 @@ export const reducePiThreadState = (
         ...state,
         runStatus: "running",
         lastError: undefined,
-        metadata: withMetadataStatus(state.metadata, "running"),
+        metadata: { ...withMetadataStatus(state.metadata, "running"), activeTurnId: event.turnId },
       });
 
     case "agent_end": {

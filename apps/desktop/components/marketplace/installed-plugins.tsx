@@ -35,7 +35,8 @@ import {
   Trash2Icon,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { DotCloud } from "@/components/custom-ui/dot-cloud";
+import { EmptyState } from "@/components/ui/empty-state";
+import { MarketEmptyArt } from "@/components/ui/empty-illustrations";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -112,6 +113,8 @@ const MANIFEST_KIND_LABEL_KEY: Record<PluginEntry["manifestKind"], string> = {
   kova: "kova",
   claude: "marketplace.plugins.manifest.claude",
   codex: "marketplace.plugins.manifest.codex",
+  cursor: "marketplace.plugins.manifest.cursor",
+  agent: "marketplace.plugins.manifest.agent",
 };
 
 export const InstalledPlugins: FC = () => {
@@ -254,19 +257,12 @@ export const InstalledPlugins: FC = () => {
 
   if (snap.plugins.length === 0) {
     return (
-      <div className="text-muted-foreground flex h-full flex-col items-center justify-center gap-2">
-        {/* 缺省页与搜索/资料库同一套点阵云 + 图标瓷片 */}
-        <div className="relative mb-1 grid place-items-center">
-          <DotCloud />
-          <div className="bg-muted/50 absolute grid size-14 place-items-center rounded-2xl border backdrop-blur-sm">
-            <PuzzleIcon className="text-muted-foreground size-6" />
-          </div>
-        </div>
-        <p className="text-sm font-medium">
-          {t("marketplace.installed.emptyTitle")}
-        </p>
-        <p className="text-sm">{t("marketplace.installed.emptyDesc")}</p>
-      </div>
+      <EmptyState
+        illustration={<MarketEmptyArt className="w-40" />}
+        title={t("marketplace.installed.emptyTitle")}
+        description={t("marketplace.installed.emptyDesc")}
+        className="h-full"
+      />
     );
   }
 

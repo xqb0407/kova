@@ -4,6 +4,8 @@
  * 「并入当前回复」只多跑一轮，而不是每条各跑一轮。
  */
 import { describe, expect, test } from "bun:test";
+import { findUnansweredSteers, pendingSteerAtNaturalEnd } from "../../src/protocol/prompt-pipeline";
+import type { Running } from "../../src/types";
 import { Agent, type AgentMessage } from "@earendil-works/pi-agent-core";
 import {
   createAssistantMessageEventStream,
@@ -135,6 +137,30 @@ describe("steeringMode 批量并入（真实 Agent loop）", () => {
     // 请求上下文是全量转录：第二次请求 = 第一次 + 两条并入，且只多这一次请求
     expect(requests).toHaveLength(2);
     expect(requests[1]!.userTexts).toEqual(["start", "A", "B"]);
+  });
+
+  test("agent_end 才到达的两条并入同批续发；Stop 保留待回收项", async () => {
+    const { agent, requests } = makeAgent("all");
+    const messages = [user("A"), user("B")];
+    const run = {
+      threadId: "late-steer", agent, compactionGeneration: 0,
+      steerEntries: messages.map((message, i) => ({ reqId: String(i), msg: {}, message, gen: 0 })),
+    } as unknown as Running;
+    const unsubscribe = agent.subscribe((event) => {
+      if (event.type === "agent_end") messages.forEach((message) => agent.steer(message));
+    });
+    await agent.prompt("start");
+    unsubscribe();
+    expect(requests).toHaveLength(1);
+    run.stopRequested = true;
+    expect(pendingSteerAtNaturalEnd(run)).toBe(false);
+    expect(agent.peekQueuedMessages()).toEqual(messages);
+    run.stopRequested = false;
+    expect(pendingSteerAtNaturalEnd(run)).toBe(true);
+    await agent.continue();
+    expect(requests.map((request) => request.userTexts)).toEqual([["start"], ["start", "A", "B"]]);
+    expect(pendingSteerAtNaturalEnd(run)).toBe(false);
+    expect(findUnansweredSteers(run)).toEqual([]);
   });
 
   test("默认 one-at-a-time：每条并入各触发一次请求（对照）", async () => {

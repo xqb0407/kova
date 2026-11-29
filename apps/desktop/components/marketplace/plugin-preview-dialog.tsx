@@ -48,6 +48,7 @@ import {
 import { cn } from "@/lib/utils";
 import {
   getPluginComponentDoc,
+  installPluginDeps,
   type PluginEntry,
   type PiPluginComponentKind,
 } from "@/lib/plugins/plugins";
@@ -101,6 +102,8 @@ export type PluginPreviewData = {
   componentsError?: string;
   /** 未安装条目：清单生态来源与解析诊断 */
   manifestKind?: PluginEntry["manifestKind"];
+  /** Codex policy.authentication：安装时授权 / 使用时授权 */
+  authPolicy?: "on_install" | "on_use";
   diagnostics?: string[];
 };
 
@@ -120,6 +123,8 @@ const MANIFEST_KIND_LABEL_KEY: Record<PluginEntry["manifestKind"], string> = {
   kova: "kova",
   claude: "marketplace.plugins.manifest.claude",
   codex: "marketplace.plugins.manifest.codex",
+  cursor: "marketplace.plugins.manifest.cursor",
+  agent: "marketplace.plugins.manifest.agent",
 };
 
 function formatInstalledAt(iso: string): string {
@@ -176,14 +181,14 @@ const ComponentRow: FC<{
       <span className="min-w-0 flex-1">
         <span
           className={cn(
-            "block truncate text-[15px] leading-6",
+            "block truncate text-ui-lg leading-6",
             disabled && "text-muted-foreground",
           )}
         >
           {name}
         </span>
         {description && (
-          <span className="text-muted-foreground mt-0.5 block text-[13px] leading-5">
+          <span className="text-muted-foreground mt-0.5 block text-ui leading-5">
             {description}
           </span>
         )}
@@ -217,7 +222,7 @@ const DetailField: FC<{ label: string; value: ReactNode; span?: boolean }> = ({
 }) => (
   <div className={cn("min-w-0", span && "col-span-2")}>
     <dt className="text-muted-foreground text-xs">{label}</dt>
-    <dd className="mt-1 text-[15px] leading-6 break-words">{value}</dd>
+    <dd className="mt-1 text-ui-lg leading-6 break-words">{value}</dd>
   </div>
 );
 
@@ -244,9 +249,12 @@ const HOOK_EVENT_LABEL_KEY: Record<string, string> = {
   UserPromptSubmit: "marketplace.preview.hookEvent.UserPromptSubmit",
   PreToolUse: "marketplace.preview.hookEvent.PreToolUse",
   PermissionRequest: "marketplace.preview.hookEvent.PermissionRequest",
+  Notification: "marketplace.preview.hookEvent.Notification",
   PostToolUse: "marketplace.preview.hookEvent.PostToolUse",
   PostToolUseFailure: "marketplace.preview.hookEvent.PostToolUseFailure",
   Stop: "marketplace.preview.hookEvent.Stop",
+  SubagentStop: "marketplace.preview.hookEvent.SubagentStop",
+  PreCompact: "marketplace.preview.hookEvent.PreCompact",
 };
 
 /** 组件正文二级弹窗：按需现取的原文 + 来源路径（懒加载，打开才发请求）。
@@ -392,6 +400,27 @@ export const PluginPreviewDialog: FC<{
   const mcpSnap = useMcpServers(workspace);
   const [authBusyName, setAuthBusyName] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [depsBusy, setDepsBusy] = useState(false);
+  const [depsError, setDepsError] = useState<string | null>(null);
+  const startDepsInstall = useCallback(async () => {
+    if (!installed || depsBusy) return;
+    setDepsBusy(true);
+    setDepsError(null);
+    try {
+      const result = await installPluginDeps(installed.pluginId, workspace);
+      if (result.ok) {
+        toast.success({
+          title: translate("marketplace.preview.depsInstalled"),
+        });
+      } else {
+        setDepsError(result.output || translate("marketplace.preview.depsFailed"));
+      }
+    } catch (err) {
+      setDepsError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDepsBusy(false);
+    }
+  }, [depsBusy, installed, workspace]);
   // 授权结果帧（第二阶段）：收 busy、成功刷清单（帧自带）、失败呈现原因。
   // ⚠️ setMcpAuthHandler 是全局单槽（lib/mcp 既有设计）：本注册在市场页挂载
   // 期间持有，设置页（mcp-settings）挂载时会覆盖回来——两个视图实际不同时
@@ -490,8 +519,18 @@ export const PluginPreviewDialog: FC<{
               </DialogDescription>
               {(installed?.linked ||
                 installed?.sourceMissing ||
-                (installed && !installed.enabled)) && (
+                (installed && !installed.enabled) ||
+                data?.authPolicy) && (
                 <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                  {data?.authPolicy && (
+                    <Badge variant="outline" className="font-normal">
+                      {t(
+                        data.authPolicy === "on_use"
+                          ? "marketplace.preview.authOnUse"
+                          : "marketplace.preview.authOnInstall",
+                      )}
+                    </Badge>
+                  )}
                   {installed?.linked && (
                     <Badge variant="outline" className="font-normal">
                       {t("marketplace.preview.devMode")}
@@ -556,7 +595,7 @@ export const PluginPreviewDialog: FC<{
               只是留白；下 24px 对应 pb-8 的留白，滚到底也看不到文字被切。 */}
           <div className="min-h-0 overflow-y-auto px-6 pt-4 pb-8 [mask-image:linear-gradient(to_bottom,transparent,black_16px,black_calc(100%_-_24px),transparent)] [-webkit-mask-image:linear-gradient(to_bottom,transparent,black_16px,black_calc(100%_-_24px),transparent)]">
             <div className="space-y-7">
-              <p className="text-[15px] leading-7 whitespace-pre-line">
+              <p className="text-ui-lg leading-7 whitespace-pre-line">
                 {data?.description || (
                   <span className="text-muted-foreground">
                     {t("marketplace.preview.noDescription")}
@@ -598,16 +637,16 @@ export const PluginPreviewDialog: FC<{
                   <div className="-mx-3">
                     {components.skills.map((c) => (
                       <ComponentRow
-                        key={c.name}
+                        key={c.qualifiedName ?? c.name}
                         icon={<FileTextIcon />}
-                        name={c.name}
+                        name={c.qualifiedName ?? c.name}
                         disabled={!c.enabled}
                         onClick={
                           installed
                             ? () =>
                                 inspect("skill")({
                                   pluginId: installed.pluginId,
-                                  name: c.name,
+                                  name: c.qualifiedName ?? c.name,
                                 })
                             : null
                         }
@@ -838,9 +877,43 @@ export const PluginPreviewDialog: FC<{
                 </p>
               )}
 
+              {installed?.deps?.missing && (
+                <Section title={t("marketplace.preview.section.dependencies")}>
+                  <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 px-4 py-3">
+                    <div className="flex items-start gap-2">
+                      <TriangleAlertIcon className="mt-0.5 size-3.5 shrink-0 text-amber-600" />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-ui leading-6">
+                          {t("marketplace.preview.depsMissing")}
+                        </p>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="mt-2"
+                          disabled={depsBusy}
+                          onClick={() => void startDepsInstall()}
+                        >
+                          {depsBusy && (
+                            <Loader2Icon className="mr-1.5 size-3.5 animate-spin" />
+                          )}
+                          {depsBusy
+                            ? t("marketplace.preview.depsInstalling")
+                            : t("marketplace.preview.depsInstall")}
+                        </Button>
+                        {depsError && (
+                          <pre className="text-destructive mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-all text-[0.6875rem] leading-5">
+                            {depsError}
+                          </pre>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </Section>
+              )}
+
               {diagnostics.length > 0 && (
                 <Section title={t("marketplace.preview.section.diagnostics")}>
-                  <ul className="text-amber-700 dark:text-amber-500 space-y-1 rounded-2xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-[13px] leading-6">
+                  <ul className="text-amber-700 dark:text-amber-500 space-y-1 rounded-2xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-ui leading-6">
                     {diagnostics.map((d) => (
                       <li key={d} className="flex items-start gap-2">
                         <TriangleAlertIcon className="mt-1 size-3.5 shrink-0" />
@@ -940,7 +1013,7 @@ export const PluginPreviewDialog: FC<{
                   size="lg"
                   variant={activePrimaryAction.variant ?? "default"}
                   className={cn(
-                    "h-11 w-full rounded-xl text-[15px] font-medium",
+                    "h-11 w-full rounded-xl text-ui-lg font-medium",
                     // 状态位（outline + disabled）要读得清：只压低交互感，不再叠一层 50% 透明
                     activePrimaryAction.variant === "outline" &&
                       "disabled:opacity-100",

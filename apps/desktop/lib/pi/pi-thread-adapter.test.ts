@@ -9,6 +9,8 @@ import {
   piSessionCwdMap,
   piSessionOriginMap,
   piSessionProjectMap,
+  piSessionWorktreeMap,
+  piSessionWorktreeIdMap,
 } from "@/lib/pi/pi-thread-adapter";
 import type { PiSessionSummary } from "@/lib/pi/pi-bridge";
 
@@ -27,6 +29,8 @@ afterAll(() => {
   piSessionCwdMap.clear();
   piSessionProjectMap.clear();
   piSessionOriginMap.clear();
+  piSessionWorktreeMap.clear();
+  piSessionWorktreeIdMap.clear();
 });
 
 describe("applySessionSummaries：项目归属镜像", () => {
@@ -53,6 +57,21 @@ describe("applySessionSummaries：项目归属镜像", () => {
     ]);
     expect(piSessionProjectMap.has("s-move")).toBe(false);
     expect(piSessionCwdMap.get("s-move")).toBe("/abs/standalone");
+  });
+});
+
+describe("applySessionSummaries：Worktree 身份", () => {
+  test("原项目与执行目录分开保存，回收和恢复不丢关联", () => {
+    const worktree = { id: "wt-1", repoRoot: "/repo", path: "/managed/wt-1", base: "main", baseCommit: "abc1234", status: "active" as const };
+    const item = summary({ sessionId: "s-wt", cwd: worktree.path, projectId: "project", projectCwd: "/repo", worktreeId: worktree.id, worktree });
+    applySessionSummaries([item]);
+    expect(piSessionCwdMap.get("s-wt")).toBe(worktree.path);
+    expect(piSessionProjectMap.get("s-wt")).toBe("/repo");
+    expect(piSessionWorktreeIdMap.get("s-wt")).toBe(worktree.id);
+    applySessionSummaries([{ ...item, worktree: { ...worktree, status: "trashed" } }]);
+    expect(piSessionWorktreeMap.get("s-wt")?.status).toBe("trashed");
+    applySessionSummaries([item]);
+    expect(piSessionWorktreeMap.get("s-wt")?.status).toBe("active");
   });
 });
 

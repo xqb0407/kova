@@ -41,18 +41,23 @@ import {
 } from "@/lib/connector-nav";
 import { setAutomationFrameSync } from "@/lib/automation/automation-live";
 import { ensureInboxLoaded } from "@/lib/inbox/inbox-store";
+import {
+  consumeSentAgentPending,
+  recordSentAgentThread,
+} from "@/lib/inbox/sent-agent";
 import { setSessionsChangedSync } from "@/lib/pi/pi-sessions-sync";
 import { setProjectsChangedSync } from "@/lib/pi/pi-projects-sync";
 import { refreshRegistry, initProjectRegistry } from "@/lib/pi/pi-projects";
 import { restoreLastUsedWorkspaceAtStartup } from "@/lib/workspace/last-used";
 import { subscribeOpenSession } from "@/lib/pi/open-session";
+import { OPEN_CHAT_EVENT } from "@/lib/pi/open-chat";
 import { clearLastThread } from "@/lib/pi/pi-last-thread";
 import { setThreadNavigateIntent } from "@/lib/pi/pi-thread-navigate";
 import { piSessionRegistry } from "@/lib/pi/pi-thread-adapter";
 import { LIBRARY_OPEN_REQUEST_EVENT } from "@/lib/workspace/knowledge-link";
 import { beginResizeSession, endResizeSession } from "@/lib/ui/resize-session";
 import { focusPanelTabFor, getPanelTabsFor, setCurrentPanelThread } from "@/lib/panels/panel-tabs";
-import { toggleTerminalDock } from "@/lib/terminal/dock";
+import { closeTerminalDock, toggleTerminalDock } from "@/lib/terminal/dock";
 import {
   panelResizeContradictsState,
   panelResizeFallbackWantsOpen,
@@ -219,6 +224,9 @@ export const Base: FC = () => {
   // 也能触发 SettingsPage 的同步 effect；id 校验在 settings-page 模块内做
   //（那边是 dynamic 懒加载 chunk，这里不静态引它的值导出）
   const [settingsJump, setSettingsJump] = useState<{ id: string; seq: number } | null>(null);
+  /** 一次性跳转消费：SettingsPage 应用目标后清空，避免下次正常进入设置时
+   *  仍把上一次的跳转目标（如更新日志）当作初始分区 */
+  const consumeSettingsJump = useCallback(() => setSettingsJump(null), []);
   useEffect(() => {
     const onJump = (e: Event) => {
       const detail = (e as CustomEvent<unknown>).detail;
@@ -232,6 +240,59 @@ export const Base: FC = () => {
   // 侧边栏菜单选中项（受控给 CloneThreadShell）："automation" 时主区
   // 整页切到自动化管理视图；点会话行/新对话由 shell 的导航委托清空回到聊天
   const [activeMenu, setActiveMenu] = useState("");
+  // 离开聊天（收件箱/自动化/资料库等管理页）时自动收起终端坞：坞只服务
+  // 对话区，不该悬在管理页底部。只关面板不动标签，PTY 照常活着，回到对话
+  // 再点开关即可原样接回
+  useEffect(() => {
+    if (activeMenu !== "") closeTerminalDock();
+  }, [activeMenu]);
+  // 外部来源系统通知点击：主进程 focus 窗口后广播 inbox:open，这里切回收件箱，
+  // 并把第一条事项 id 经小总线交给 InboxView 做选中（通知说的是哪条就开哪条）
+  useEffect(() => {
+    if (!isDesktop()) return;
+    let alive = true;
+    let off: (() => void) | null = null;
+    void import("@/desktop-bridge/event")
+      .then(({ listen }) =>
+        listen("inbox:open", (envelope: unknown) => {
+          if (!alive) return;
+          setView("chat");
+          setActiveMenu("inbox");
+          const payload = (envelope as { payload?: { itemIds?: unknown } })
+            ?.payload;
+          const itemIds = payload?.itemIds;
+          const first =
+            Array.isArray(itemIds) && typeof itemIds[0] === "string"
+              ? itemIds[0]
+              : undefined;
+          if (first) {
+            void import("@/lib/inbox/inbox-events").then(
+              ({ requestOpenInboxItem }) => requestOpenInboxItem(first),
+            );
+          }
+        }),
+      )
+      .then((un) => {
+        if (alive) off = un;
+        else un();
+      })
+      .catch(() => {
+        // 事件桥不可用时不影响手动进入收件箱
+      });
+    return () => {
+      alive = false;
+      off?.();
+    };
+  }, []);
+  // 收件箱「交给 Agent」：新会话已建好并填入/发出首条消息，切回聊天视图
+  useEffect(() => {
+    const onOpenChat = () => {
+      setView("chat");
+      setActiveMenu("");
+    };
+    window.addEventListener(OPEN_CHAT_EVENT, onOpenChat);
+    return () => window.removeEventListener(OPEN_CHAT_EVENT, onOpenChat);
+  }, []);
   /** 资料库页当前路由（null=一级 / 卡=二级空间详情）：决定顶栏分割线 */
   const [librarySpace, setLibrarySpace] = useState<LibrarySpaceCard | null>(
     null,
@@ -280,8 +341,9 @@ export const Base: FC = () => {
       }),
     [],
   );
-  // 系统通知点击 → 切回聊天并打开对应会话（Rust notify_show 点击回调经
-  // lib/notify 装配进 open-session 总线）；会话已被删则静默
+  // 系统通知点击 → 切回聊天并打开对应会话（主进程 notify_show 的 click 事件
+  // 通知主窗口 notify:open-session，经 lib/notify 装配进 open-session 总线）；
+  // 会话已被删则静默
   const aui = useAui();
   // 面板标签按会话分桶（lib/panels/panel-tabs）：由常驻的 Base 随
   // mainThreadId 推移当前会话指针——面板未展开时 lib 层的 open/focus
@@ -297,6 +359,13 @@ export const Base: FC = () => {
   useEffect(() => {
     setCurrentPanelThread(panelScopeKey);
   }, [panelScopeKey]);
+  // 收件箱「交给 Agent」挂起的条目：mainThreadId 切到新线程后补记线程 id，
+  // 供条目详情「查看会话」回跳（过期挂起会被丢弃，不会记到错误条目上）
+  useEffect(() => {
+    if (!mainThreadId) return;
+    const itemId = consumeSentAgentPending();
+    if (itemId) recordSentAgentThread(itemId, mainThreadId);
+  }, [mainThreadId]);
   useEffect(
     () =>
       subscribeOpenSession(({ sessionId, seq, query, unarchive }) => {
@@ -991,9 +1060,10 @@ export const Base: FC = () => {
         toggleUserPanelOpen();
       } else if (matchesShortcut(event, toggleTerminal)) {
         // 底部终端坞：开合状态在 lib/terminal/dock（全局一套，不分会话）；
-        // 首次展开时 dock 侧自理"空坞给一个终端"
+        // 首次展开时 dock 侧自理"空坞给一个终端"。管理页不接收该快捷键，
+        // 避免在收件箱/自动化页开出一个看不见、回聊天却弹出来的坞
         event.preventDefault();
-        toggleTerminalDock();
+        if (activeMenu === "") toggleTerminalDock();
       } else if (matchesShortcut(event, toggleTheme)) {
         event.preventDefault();
         toggleThemeMode();
@@ -1001,7 +1071,7 @@ export const Base: FC = () => {
     };
     document.addEventListener("keydown", down);
     return () => document.removeEventListener("keydown", down);
-  }, [openSettings, openAutomations, toggleAgentPanel, toggleTerminal, toggleTheme]);
+  }, [openSettings, openAutomations, toggleAgentPanel, toggleTerminal, toggleTheme, activeMenu]);
 
   // 进入设置页时清掉文档里的活动选区：选区还在时 SelectionToolbar 的 quote
   // 气泡（挂 body 的 fixed 浮层）不会自动收起，经快捷键等不经鼠标的入口切
@@ -1158,8 +1228,13 @@ export const Base: FC = () => {
               : "session"
           }
           // 资料库只有二级页（空间详情，左栏是列表+查看器两栏版式）画顶栏
-          // 分割线，与内容分界；一级页是留白卡片版式，不画
-          pageDivided={activeMenu === "files" && librarySpace !== null}
+          // 分割线，与内容分界；一级页是留白卡片版式，不画。
+          // 自动化/收件箱是双栏工具版式，顶栏注入了页面工具条，同样画线
+          pageDivided={
+            activeMenu === "inbox" ||
+            activeMenu === "automation" ||
+            (activeMenu === "files" && librarySpace !== null)
+          }
         />
         </div>
       </ErrorBoundary>
@@ -1224,7 +1299,8 @@ export const Base: FC = () => {
           </div>
         )}
       >
-        <TerminalDockGate />
+        {/* 只在对话页渲染：收件箱/自动化/资料库等管理页不显示终端坞 */}
+        {activeMenu === "" ? <TerminalDockGate /> : null}
       </ErrorBoundary>
     </div>
   );
@@ -1426,7 +1502,9 @@ export const Base: FC = () => {
                         <ErrorBoundary label="Agent 面板">
                           <AgentPanelSlot
                             onCollapse={exitAndCollapsePanel}
-                            showWindowControls={panelDocked}
+                            // Win 的窗口三键在自绘标题栏里（横跨整窗），面板
+                            // 右缘不再需要同槽占位；mac 仍由 Header 浮层持有
+                            showWindowControls={panelDocked && mac}
                             fullscreen={panelFullscreen}
                             contentFrozenPx={panelDragFrozenPx}
                             onToggleFullscreen={togglePanelFullscreen}
@@ -1458,6 +1536,7 @@ export const Base: FC = () => {
               onOpenSession={() => setView("chat")}
               jumpSection={settingsJump?.id}
               jumpSeq={settingsJump?.seq}
+              onJumpConsumed={consumeSettingsJump}
             />
           </ErrorBoundary>
         </div>

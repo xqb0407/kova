@@ -7,6 +7,297 @@ are recorded in git tags and GitHub Releases.
 
 Release process: [docs/versioning.md](docs/versioning.md).
 
+## [1.2.7] - 2026-11-29
+
+### Added
+
+- Managed worktrees: new tasks can choose Local or Worktree as the execution location, run in
+  an isolated checkout while still belonging to the original project, and optionally pick the
+  starting branch and carry uncommitted changes. Creation, binding, and cleanup are protected
+  throughout, interrupted runs are recovered by `requestId`, and half-initialized directories
+  are never auto-deleted
+- A Worktree section in quick view shows the checkout path and branch, restores trashed
+  directories, opens the diff, or jumps to settings; Settings → Worktrees reports why a
+  checkout is retained (creating, initialization failed, in use, uncommitted changes) and
+  enables removal accordingly. Isolated sessions are marked WT in the task list, and terminals
+  refuse to open in an unavailable directory
+- Automations use a unified trigger model: schedules become one kind of trigger and tasks can
+  run on events alone; triggers can subscribe to connector items, with source and subscription
+  pickers in the form
+- Built-in official plugin marketplace (`kova-plugins` main)
+- Inbox supports PR/MR review and comment write-back to the source
+- The file tree can show changed files only; note page icons support DiceBear selection and are
+  persisted in metadata
+- Task delegation results render as cards and show the model used
+- Windows and Linux gain a custom title bar and native application menu (edit, quit, and more)
+
+### Changed
+
+- Inbox view switching uses a segmented control, sources move into the filter dropdown, the
+  search row and empty states are unified, and loading transitions are smoother
+- Font scale migrated to text-ui with a general typography sweep
+- Thread list indentation and guide lines refined
+- Upstream pi synced to 1.7.0
+
+### Fixed
+
+- Steered messages are confirmed per request id: repeated identical steers no longer overwrite
+  each other, steers are rejected after a turn switch or during wrap-up, and steers still
+  queued at a natural end are continued in one batch so the queue bar and transcript stay in
+  sync
+- Inbox detail loads discard stale responses in order; switching source or tab no longer flashes
+  the previous list; fixed badge counts, sorting/pagination and filter interactions, one-shot
+  keepRead, visible refresh feedback, and sidebar task selection
+- Sub-agent reports preserve hard line breaks and scroll with the page instead of a fixed-height
+  box
+- The terminal dock renders only on the chat page, so management pages no longer keep an
+  invisible terminal
+- Historic browser tabs are no longer auto-loaded when the panel restores; console, viewport,
+  download, and element picking are isolated per tab
+- UHP settings cards, in-page tab underlines, and content alignment are unified; the command
+  editor warns about unsaved changes
+- Accessibility: minimum font size, landmarks, narrow-window breakpoints, and focus rings fixed;
+  restored missing inbox/library copy keys
+- Fixed SSR hydration mismatch for file icons and duplicate marketplace loading indicators
+
+## [1.2.6] - 2026-11-26
+
+### Added
+
+- UHP (Unified Harness Protocol) integration in both directions: an in-process
+  UHP server exposes pi-agent as a `2026-10-19` Core + Extended harness
+  (discovery, SSE tasks, session continuation/cancellation, files/artifacts,
+  session listing); Settings → Agent → UHP can start/stop it, rotate the API
+  key, and configure the workspace/approval level
+- Task sub-agents gain `backend: uhp`: delegate to an external HarnessRouter or
+  compatible UHP server, map SSE events into the sub-agent activity panel, and
+  support Stop cancellation and `previous_response_id` continuation
+- `packages/uhp-protocol`, official conformance wrapper scripts, and
+  [docs/uhp.md](docs/uhp.md) / [docs/uhp-conformance.md](docs/uhp-conformance.md) /
+  [docs/uhp-roadmap.md](docs/uhp-roadmap.md)
+- Inbox external sources: GitHub / GitLab / Jira / Linear connectors with
+  encrypted token storage, per-source proxy sessions, 429 backoff, and
+  401/403 reconnection states; sidecar incremental sync upserts stable IDs,
+  never deletes on partial pagination, keeps tombstones across restarts, and
+  preserves read state when content is unchanged
+- Two-pane inbox and source settings: needs-attention / history / archived
+  segments, per-source filters, on-demand external detail; items can be handed
+  to the agent as chips (hidden context snapshot + session backlink) via an Ask
+  comment or direct send; Settings → Inbox sources groups connect/check/pause/
+  disconnect by provider
+- Settings search and grouped navigation: ⌘K / Ctrl+K searches every settings
+  page and row in English or Chinese and jumps straight to it; Models + Web
+  Search, Access boost + Network proxy + SSH hosts, and Inbox sources + Webhooks
+  are grouped behind one menu entry each with in-page tabs
+- Codex plugin compatibility: support `.codex-plugin` / root Agent Plugins
+  `plugin.json` / `.cursor-plugin` manifests; multi-path arrays for skills,
+  hooks, and commands; inline `mcpServers` and bare server maps; `cwd`,
+  `env_vars`, `http_headers`, `env_http_headers`, `bearer_token_env_var`,
+  timeouts, and tool filters
+- Codex plugin MCP servers default to the plugin root as cwd and support
+  `${PLUGIN_ROOT}` / `${PLUGIN_DATA}`; `node` / `npx` fall back to the bundled
+  runtime when missing from PATH; plugin tool catalogs are warmed after install
+  or enable, and the `mcp` gateway accepts both `server.tool` and `server__tool`
+- Codex personal marketplace sources resolve against the real marketplace root
+  (`./plugins/x` under `$HOME/.agents/plugins` points to `$HOME/plugins/x`);
+  marketplace entry names may differ from source directory names
+- Marketplace sources support Codex `git` / `git-subdir` / `url`: shallow clone
+  by `ref`/`sha` and materialize the repository subdirectory, with a shared
+  install/preview cache that refreshes on update; `npm` sources and
+  `policy.installation=NOT_AVAILABLE` produce explicit diagnostics/hiding
+- Plugin skills are exposed as `plugin:skill` per Codex semantics: same-named
+  skills from different plugins coexist, `use_skill` accepts the full name,
+  falls back to a unique bare name, and reports ambiguity; the system prompt and
+  settings page show the plugin-prefixed name. The skill catalog budget is now
+  16KB and plugin descriptions allow 400 characters, so long plugin skills are
+  less likely to be dropped
+- Codex personal marketplace auto-discovery: when
+  `$HOME/.agents/plugins/marketplace.json` exists, the marketplace page shows a
+  read-only "personal" market without manual registration
+- Plugin details now offer an "Install dependencies" action when `package.json`
+  exists without `node_modules`: explicit npm ci/install with
+  `--omit=dev --ignore-scripts`, falling back to the bundled runtime when npm is
+  unavailable
+- Codex hooks now support `commandWindows`, `onFailure`, `async`,
+  `statusMessage`, plugin-root cwd, `PLUGIN_DATA` injection, and `turn_id` in
+  the payload, with new `SessionEnd` / `PostCompact` / `Interrupt` /
+  `SubagentStart` trigger points; plugin data directories are writable inside
+  the sandbox while plugin install roots stay read-only
+- Plugin skills read Codex `agents/openai.yaml`: `policy.allow_implicit_invocation:false`
+  keeps the skill out of the model catalog, and `dependencies.tools` is surfaced
+  as a diagnostic
+- MCP Apps: `tool._meta.ui` (including the deprecated flat `ui/resourceUri`) is
+  preserved, tools with `visibility:["app"]` stay out of the model catalog and
+  search, and MCP tool results can open their `ui://` interface in a sandboxed
+  iframe with initialize, tool-input/result, tools/call, resources/read,
+  open-link, message, and size-changed bridging
+- Codex hooks now include `PreModelRequest` / `PostModelRequest` and the common
+  payload fields (`model`, `permission_mode`, `transcript_path`,
+  `attempt_number`, `request_id`, `turn_id`, `status`, `token_usage`)
+- Code views now support inline comments: hover a line and click "+" in the file
+  source view or Git diff, comment on one or more selected lines in an inline
+  editor below the code; submitted comments stay as a card under the code (delete
+  also removes the composer chip), the chip opens a source + comment dialog, and
+  sending expands it to a file line reference plus the comment
+- Library notes upgrade to a native `.knote` format (JSON envelope): content is
+  persisted as Plate blocks directly, while Markdown becomes an import/export and
+  AI retrieval cache; new notes and "save as note" write `.knote` by default,
+  and corrupted/unknown-version files open read-only and are never overwritten
+- Notion-style block editor: tables support merging/splitting cells, column
+  resize, row height, cell background and header-row toggle; adds callout,
+  toggle blocks and two-column layout; page icon, cover and tags are editable
+  inline; the content column widens to 64rem
+- One-shot migration: existing `.md` files are fully backed up to
+  `.kova/markdown-backup/` before per-note conversion, with resumable progress;
+  notes incompatible with the rich editor stay as Markdown; old paths are
+  recorded in the `library_note_aliases` table so historical chat references and
+  AI reads resolve to the new file, with title/tag metadata and knowledge_refs
+  migrated along
+- Graceful Markdown export for advanced blocks: callout renders as a quote,
+  toggle expands to title + body, columns flatten in reading order and merged
+  cells merge their content; `.knote` notes can export a Markdown copy to
+  `.kova/exports/`
+
+### Changed
+
+- Inbox toolbar reorganized: sources are now horizontally scrollable tabs with
+  overflow arrows; search stays on its own row; view categories move into the
+  filter popover, along with the source-management entry
+- Inline code comment editor: adds a "Comment on line(s) …" heading, a shared
+  selected-line background behind the code and editor, and moves the submit
+  shortcut into the confirm button
+- User system/workspace MCP definitions now win over same-named plugin servers
+  instead of being overridden; conflicts surface in plugin diagnostics.
+  Installed plugin scans skip materialization staging/backup directories
+
+### Fixed
+
+- Codex plugins installed from a GitHub zip (`<name>-main`) or an official
+  symlinked plugin directory no longer fail because of a directory-name mismatch
+  or `cpSync` `ENOTDIR` on a symlink
+- Codex plugin `.mcp.json` relative `cwd`/`args`, `http_headers`, `env_vars`,
+  `enabled:false`, and timeout settings are no longer silently dropped; plugin
+  details now show MCP parse diagnostics
+- Plugins shipping both `.codex-plugin` and `.claude-plugin` manifests now probe
+  Codex first; ecosystem manifests missing `name` fall back to the directory name
+- Codex MCP fields (plugin-root default cwd, `env_vars`, `http_headers`, etc.)
+  only apply to Codex / Agent Plugins manifests, so Claude/Kova plugins keep
+  their previous MCP behavior
+- Plugins whose `package.json` has no runtime dependencies are no longer shown
+  as missing dependencies, and dependency-install failure/timeout output is
+  redacted consistently
+- Codex plugin runtime diagnostics: missing `.mcp.json` launcher files are
+  reported before install as an incomplete package; MCP handshake failures now
+  include server stderr instead of only `Connection closed`
+- Plugin update/reinstall now disconnects the old MCP connection and clears its
+  tool cache, so an unchanged `.mcp.json` no longer keeps old processes/daemons
+  alive; materialization uses staging + atomic rename and keeps the previous
+  version when an update fails
+- Windows prefers the plugin's `.mcp.windows.json`; hooks fall back to the
+  bundled runtime when `node` is missing from PATH (process and shell forms);
+  Agent Plugins' `extensions["com.openai"].interface` is normalized as display
+  metadata
+- External-source notifications now locate items with the sidecar
+  `external:<provider>:<id>` key, so clicking a notification selects the matching
+  inbox item again
+- Stop is no longer held up by a provider summary request during pre-turn
+  compaction: summarization now races the abort signal and no new agent turn
+  starts after stopping; the already-sent user message is persisted immediately
+  so it survives a reload, while the optimistic bubble waits for the snapshot or
+  echo before being cleaned up
+- Stop during attachment processing skips the SessionStart hook and persists
+  the pending message
+- Session-page loads and settings requests no longer time out at 20s behind a
+  single long task: manual compaction and external-inbox sync run outside the
+  management serial queue; compaction has a 300s hard timeout and gates new
+  prompts on the same session; the manual-compaction client wait is raised to
+  match, and queue-stall logs now name the occupying command
+- Compaction summaries clamp their output budget to the actual input so
+  `input + maxTokens` can no longer exceed the model window and trigger
+  `ContextWindowExceededError`; trimmed retries no longer reuse the pre-trim
+  provider usage to estimate input
+- Read-only commands (thread snapshots/history/trace queries/project dirs, etc.)
+  run outside the management serial queue, so a slow read no longer blocks
+  credential writes or session materialization
+- The queue bar no longer disappears on a fixed timer after "inject into current
+  reply": the ghost stays until the injected message renders or returns to the
+  queue; `runStatus` stays running while sub-agents converge, so the bar and the
+  message no longer vanish together
+- System notifications now switch sessions only when the user clicks the
+  notification card; refocusing the window no longer jumps to another session
+  that is waiting for approval or an answer
+- The built-in browser no longer reuses one `<webview>` across conversations and
+  hands its page to the next conversation's agent; switching conversations
+  recreates the guest and the main process rejects cross-owner guest transfer
+- Tool-result image cards no longer overflow narrow chat columns; they shrink to
+  the message column and clip to their rounded card
+- Opening a grouped inbox row, using "open session" in the reading pane, or opening
+  an item from a system notification now marks every unread update of that task
+  as read; older unread events have no separate entry, so the unread dot no
+  longer requires archiving or "mark all read" to clear (unread items in the
+  Archived tab clear on view too), while items that still need action stay in
+  the Attention tab
+- Inbox interaction fixes: approval/question actions now forward their payload
+  (remember-for-scope and answers are no longer dropped); list load failures show
+  an error bar; client-side filters can no longer dead-end pagination when the
+  first page is filtered empty; notification deep links reset filters and locate
+  the item from History/Archived; the search debounce no longer reverts to an
+  older source; row archive/restore applies to the whole task group; bulk delete
+  confirms with the group name and count; background tasks killed by a signal are
+  treated as failed
+- Inbox UI: visible Attention/History/Archived tabs and "mark all read" are
+  restored, narrow windows and 200% zoom stack the panes vertically, timestamp
+  and error text plus the focus ring meet contrast, rows support ↑/↓/j/k, and the
+  filter menu uses radio semantics and exposes the active-filter count
+
+## [1.2.5] - 2026-11-24
+
+### Added
+
+- Network proxy settings page: follow system / direct / custom proxy, custom
+  bypass list and connectivity test; restart immediately after saving
+- New lifecycle hook events `Notification` / `SubagentStop` / `PreCompact` with
+  matchers; the PreToolUse approval gate now also applies to subagents, and
+  `approve` no longer bypasses structural validation
+- Image input capability is now tri-state (supported / explicitly unsupported /
+  undeclared): custom endpoints with undeclared capability are no longer
+  pre-stripped as text-only and are sent as-is, with endpoint rejection and the
+  400/422 repair path as fallback
+- The model picker now offers an input-capability fix entry, distinguishing
+  "text-only" from "input capability undeclared"
+
+### Changed
+
+- Settings descriptions were condensed by roughly 46%; Projects / Memory /
+  Backup channel controls now use the same segmented control, and Inbox tabs use
+  the shared underline style
+- sidecar and automation now follow the system proxy at startup; fixed long
+  streams to overseas providers being reset because Bun ignores the system
+  proxy, with NO_PROXY defaulting to loopback and RFC1918 ranges
+- Hooks run with the session cwd, timeouts kill the whole process group, matching
+  hooks run in parallel, Claude `hookSpecificOutput` / `continue` /
+  `systemMessage` are supported, `set_hooks` failures surface errors, multiple
+  windows sync `hooks_changed`, and hooks are disabled in remote mode
+- Image downgrade placeholders are now neutral and include attachment identity,
+  numbered per message; the OpenAI-compatible / Responses / Google / Mistral
+  adapters all decide whether to carry images from the same tri-state capability
+- The 400/422 rejection retry and local downgrade now share one explanation,
+  with the same sticky-memory behavior
+
+### Fixed
+
+- Re-entering Settings could land on the previous jump target (such as the
+  changelog) instead of General; jumps are now consumed once and no longer leak
+- Network proxy: IPv6 host tests failed, NO_PROXY did not merge the bypass list,
+  backup restore could keep the old proxy, and non-manual mode could persist
+  invalid or credentialed proxy addresses
+- Hook background timeouts did not take effect and only killed the direct child;
+  the PreToolUse structural gate could be bypassed by `approve`; systemMessage
+  toasts could flood the UI
+- Custom endpoints with undeclared input capability were treated as text-only
+  and their images silently stripped; the composer image gate also disabled the
+  drag-and-drop attachment entry
+
 ## [1.2.4] - 2026-11-23
 
 ### Added
