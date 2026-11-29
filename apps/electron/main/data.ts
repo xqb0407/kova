@@ -12,6 +12,7 @@ import { decrypt, encrypt, getSecretCipherBackend, isEncrypted } from "./secret"
 import { libraryRoot } from "./library";
 import { logWarn } from "./logging";
 import { measureSync } from "./slow-ops";
+import { bindSession, failWorktreeSession, leaseWorktreeSession, prepareWorktreeSession, sessionWorktree, worktreeForSession, worktreeProjectId, worktreeSessionFields } from "./worktrees";
 import {
   initProjectTables,
   projectDelete,
@@ -181,6 +182,7 @@ export function initTables(db: Db): void {
     // 归档时刻：检查点卡 GC 按「归档满 N 天」判断（旧行为用最后活动时间，
     // 刚归档但长期未用的会话会被误清）；旧数据为 NULL，GC 时保守回退
     "ALTER TABLE sessions ADD COLUMN archived_at TEXT;",
+    "ALTER TABLE sessions ADD COLUMN worktree_id TEXT;",
     // 笔记页面图标（emoji 或 dicebear:icons:<name>）：树/顶栏免读正文显示
     "ALTER TABLE library_file_meta ADD COLUMN icon TEXT NOT NULL DEFAULT '';",
   ]) {
@@ -534,7 +536,22 @@ export async function dispatchHostQuery(db: Db, msg: any): Promise<string> {
     if (typeof kind !== "string") throw new Error("missing kind");
     const params = msg?.params ?? null;
     let data: unknown;
-    if (kind === "open_external") {
+    if (kind === "worktree_session_prepare") {
+      data = await prepareWorktreeSession(db, params.request, params.projectId);
+    } else if (kind === "worktree_session_fail") {
+      await failWorktreeSession(params.sessionId);
+      data = {};
+    } else if (kind === "worktree_session_lease") {
+      leaseWorktreeSession(db, params.sessionId, params.leaseId, params.acquire === true);
+      data = {};
+    } else if (kind === "worktree_session_commit") {
+      const row = db.prepare("SELECT id, cwd, worktree_id FROM sessions WHERE id=?").get(params.sessionId) as Row | undefined;
+      if (!row) throw new Error("worktree session not found");
+      const record = worktreeForSession(String(row.cwd), String(row.worktree_id));
+      if (!record) throw new Error("worktree session binding not found");
+      await bindSession(record.id, String(row.id));
+      data = { worktree: sessionWorktree(record) };
+    } else if (kind === "open_external") {
       // 侧车要宿主代开外链（MCP OAuth 授权页）：Electron shell.openExternal 不经
       // cmd.exe——Windows 上 `cmd /c start "" <url>` 会把 URL 里的 & 当命令分隔符
       // 切掉（授权页因此报「链接不完整」）。成败如实回包，侧车据此决定是否让用户
@@ -629,7 +646,7 @@ export function handleHostQuery(db: Db, kind: string, p: any): unknown {
       const id = strParam(p, "sessionId");
       const row = db
         .prepare(
-          "SELECT cwd, title, mode, approval_level, model_provider, model_id, thinking_level, design_theme, app_mode, goal_max_turns, goal_acceptance_mode, goal_max_duration, kind, parent_session, project_id FROM sessions WHERE id = ?1",
+          "SELECT id, cwd, title, mode, approval_level, model_provider, model_id, thinking_level, design_theme, app_mode, goal_max_turns, goal_acceptance_mode, goal_max_duration, kind, parent_session, project_id, worktree_id FROM sessions WHERE id = ?1",
         )
         .get(id) as Row | undefined;
       if (!row) return null;
@@ -649,6 +666,7 @@ export function handleHostQuery(db: Db, kind: string, p: any): unknown {
         goalAcceptanceMode: row.goal_acceptance_mode ?? null,
         goalMaxDuration: row.goal_max_duration ?? null,
         projectId: row.project_id == null ? null : String(row.project_id),
+        ...worktreeSessionFields(db, row),
       };
     }
     case "session_insert": {
@@ -662,10 +680,15 @@ export function handleHostQuery(db: Db, kind: string, p: any): unknown {
         typeof p?.projectId === "string" && p.projectId
           ? String(p.projectId)
           : null;
+      const worktree = worktreeForSession(cwd, typeof p.worktreeId === "string" ? p.worktreeId : undefined);
+      if (p.worktreeId && !worktree) throw new Error("worktree-session-mismatch: Worktree 不存在");
+      if (worktree && sessionWorktree(worktree).status !== "active") throw new Error("worktree-unavailable: 请先恢复工作目录");
+      const owner = worktree ? worktreeProjectId(db, worktree, projectId) ?? null : projectId;
       db.prepare(
-        "INSERT INTO sessions (id, title, first_message, cwd, created_at, updated_at, message_count, kind, parent_session, project_id) VALUES (?, '', '', ?, ?, ?, 0, ?, ?, ?)",
-      ).run(id, cwd, now, now, kind, parentSession, projectId);
-      return {};
+        "INSERT INTO sessions (id, title, first_message, cwd, created_at, updated_at, message_count, kind, parent_session, project_id, worktree_id) VALUES (?, '', '', ?, ?, ?, 0, ?, ?, ?, ?)",
+      ).run(id, cwd, now, now, kind, parentSession, owner, worktree?.id ?? null);
+      if (worktree) void bindSession(worktree.id, id, false).catch((err) => logWarn(`worktree binding: ${String(err)}`));
+      return worktree ? { worktree: sessionWorktree(worktree), projectId: owner } : {};
     }
     case "session_set_project": {
       const id = strParam(p, "sessionId");
@@ -754,7 +777,7 @@ export function handleHostQuery(db: Db, kind: string, p: any): unknown {
     case "session_list": {
       const rows = db
         .prepare(
-          "SELECT id, title, first_message, cwd, archived, archived_at, updated_at, message_count, mode, approval_level, model_provider, model_id, thinking_level, design_theme, app_mode, goal_max_turns, goal_acceptance_mode, goal_max_duration, kind, parent_session, project_id FROM sessions ORDER BY updated_at DESC",
+          "SELECT id, title, first_message, cwd, archived, archived_at, updated_at, message_count, mode, approval_level, model_provider, model_id, thinking_level, design_theme, app_mode, goal_max_turns, goal_acceptance_mode, goal_max_duration, kind, parent_session, project_id, worktree_id FROM sessions ORDER BY updated_at DESC",
         )
         .all() as Row[];
       return rows.map((r) => ({
@@ -779,6 +802,7 @@ export function handleHostQuery(db: Db, kind: string, p: any): unknown {
         goalAcceptanceMode: r.goal_acceptance_mode ?? null,
         goalMaxDuration: r.goal_max_duration ?? null,
         projectId: r.project_id == null ? null : String(r.project_id),
+        ...worktreeSessionFields(db, r),
       }));
     }
     case "session_delete": {

@@ -5,6 +5,8 @@ export const enInbox: typeof zhInbox = {
   sidebar: "Inbox",
   title: "Inbox",
   subtitle: "Requests, results, and messages that need your attention right now",
+  back: "Back",
+  sourceLabel: "Source",
   tabs: {
     attention: "Attention",
     history: "History",
@@ -79,7 +81,7 @@ export const enInbox: typeof zhInbox = {
       system: "System",
     },
   },
-  searchPlaceholder: "Search inbox",
+  searchPlaceholder: "Search inbox…",
   searchClear: "Clear search",
   markAllRead: "Mark all as read",
   refresh: "Refresh",
@@ -178,6 +180,8 @@ export const enInbox: typeof zhInbox = {
     filterPlaceholder: "Filter inbox",
     viewFilter: "Switch view",
     selectItem: "Select an inbox item",
+    detailIdle: "Select an item on the left to read it",
+    detailEmpty: "Item details appear here",
     total: "{count} items",
     updates: "{count} updates",
     types: {

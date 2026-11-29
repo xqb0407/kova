@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState, type FC } from "react";
+import { useEffect, useMemo, useRef, useState, type FC } from "react";
 import {
   ActivityIcon,
   BookOpenIcon,
@@ -35,6 +35,7 @@ import {
   type CustomCommand,
 } from "@/lib/pi/pi-commands";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -51,8 +52,17 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Segmented } from "@/components/custom-ui/segmented";
-import { DotCloud } from "@/components/custom-ui/dot-cloud";
 import { cn } from "@/lib/utils";
 import { useT } from "@/lib/i18n";
 
@@ -100,6 +110,19 @@ const SOURCE_BADGE: Record<CustomCommand["source"], string> = {
   global: "settings.commands.global",
   plugin: "settings.commands.plugin",
 };
+
+/** 草稿快照：关闭编辑器前比较，判断是否有未保存修改 */
+const snapshotOf = (draft: Draft): string =>
+  JSON.stringify({
+    name: draft.name,
+    description: draft.description,
+    argumentHint: draft.argumentHint,
+    icon: draft.icon,
+    body: draft.body,
+    scope: draft.scope,
+    cwd: draft.cwd,
+    replaceName: draft.replaceName ?? "",
+  });
 
 const emptyDraft = (scope: "workspace" | "global", cwd = ""): Draft => ({
   name: "",
@@ -164,20 +187,27 @@ export const CommandsSettings: FC<{ embedded?: boolean }> = ({ embedded = false 
     return list;
   }, [items, layer, listQuery]);
 
+  /** 打开编辑器时的初始快照：null = 编辑器未打开 */
+  const draftInitialRef = useRef<string | null>(null);
+  /** 「放弃未保存修改？」确认框 */
+  const [discardOpen, setDiscardOpen] = useState(false);
+
   const startNew = (scope: "workspace" | "global") => {
     setError("");
     const cwd =
       scope === "workspace"
         ? (effectiveCwd ?? projectOptions[0]?.primary ?? "")
         : "";
-    setDraft(emptyDraft(scope, cwd));
+    const next = emptyDraft(scope, cwd);
+    draftInitialRef.current = snapshotOf(next);
+    setDraft(next);
   };
 
   const startEdit = (c: CustomCommand) => {
     setError("");
     // builtin / plugin 都是只读来源：动作 = 复制一份到工作区改
     if (c.source === "builtin" || c.source === "plugin") {
-      setDraft({
+      const next: Draft = {
         name: c.name,
         description: c.description,
         argumentHint: c.argumentHint ?? "",
@@ -185,10 +215,12 @@ export const CommandsSettings: FC<{ embedded?: boolean }> = ({ embedded = false 
         body: c.body ?? "",
         scope: "workspace",
         cwd: effectiveCwd ?? projectDirs[0] ?? "",
-      });
+      };
+      draftInitialRef.current = snapshotOf(next);
+      setDraft(next);
       return;
     }
-    setDraft({
+    const editing: Draft = {
       name: c.name,
       description: c.description,
       argumentHint: c.argumentHint ?? "",
@@ -197,7 +229,9 @@ export const CommandsSettings: FC<{ embedded?: boolean }> = ({ embedded = false 
       scope: c.source,
       cwd: c.source === "workspace" ? (effectiveCwd ?? "") : "",
       replaceName: c.name,
-    });
+    };
+    draftInitialRef.current = snapshotOf(editing);
+    setDraft(editing);
   };
 
   const save = async () => {
@@ -251,9 +285,21 @@ export const CommandsSettings: FC<{ embedded?: boolean }> = ({ embedded = false 
     }
   };
 
-  const closeDraft = () => {
+  /** 真正关闭编辑器（放弃修改确认后调用） */
+  const doCloseDraft = () => {
+    draftInitialRef.current = null;
+    setDiscardOpen(false);
     setDraft(null);
     setError("");
+  };
+
+  /** X / 取消：有未保存修改时先确认，避免误关丢失草稿 */
+  const closeDraft = () => {
+    if (draft && draftInitialRef.current !== snapshotOf(draft)) {
+      setDiscardOpen(true);
+      return;
+    }
+    doCloseDraft();
   };
 
   /** 空态文案与直达动作：按「搜索 / 工作区未选项目 / 工作区 / 全局」分流 */
@@ -375,8 +421,11 @@ export const CommandsSettings: FC<{ embedded?: boolean }> = ({ embedded = false 
       ) : null}
 
       {draft ? (
-        <div className="min-h-0 flex-1 overflow-y-auto rounded-2xl border">
-          <div className="flex flex-col gap-5 p-5">
+        // 内联编辑器：不再套整块圆角描边框（页面本身已有边距，外框只会
+        // 让表单相对标题/工具栏多缩进一圈）。表单左缘与页面内容对齐，
+        // 底部操作行用一条分隔线与正文分开
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          <div className="flex flex-col gap-5 py-4">
             {/* 表单头：模式 + 落点 + 关闭 */}
             <div className="flex items-start justify-between gap-4">
               <div className="min-w-0">
@@ -385,7 +434,7 @@ export const CommandsSettings: FC<{ embedded?: boolean }> = ({ embedded = false 
                     ? t("settings.commands.edit")
                     : t("settings.commands.newCommand")}
                 </h2>
-                <p className="text-muted-foreground mt-1 truncate text-[13px] leading-5">
+                <p className="text-muted-foreground mt-1 truncate text-ui leading-5">
                   {draft.scope === "workspace"
                     ? t("settings.commands.scopeWorkspaceShared")
                     : t("settings.commands.scopeGlobal")}
@@ -416,6 +465,8 @@ export const CommandsSettings: FC<{ embedded?: boolean }> = ({ embedded = false 
                     onChange={(e) => setDraft({ ...draft, name: e.target.value })}
                     placeholder={t("settings.commands.namePlaceholder")}
                     disabled={Boolean(draft.replaceName)}
+                    spellCheck={false}
+                    autoComplete="off"
                     className="h-9 min-w-0 flex-1 font-mono"
                   />
                 </div>
@@ -446,6 +497,8 @@ export const CommandsSettings: FC<{ embedded?: boolean }> = ({ embedded = false 
                     setDraft({ ...draft, argumentHint: e.target.value })
                   }
                   placeholder={t("settings.commands.argumentsPlaceholder")}
+                  spellCheck={false}
+                  autoComplete="off"
                   className="h-9"
                 />
               </div>
@@ -463,6 +516,7 @@ export const CommandsSettings: FC<{ embedded?: boolean }> = ({ embedded = false 
                         variant={selected ? "secondary" : "ghost"}
                         size="icon-sm"
                         title={key}
+                        aria-label={key}
                         aria-pressed={selected}
                         onClick={() =>
                           setDraft({ ...draft, icon: selected ? "" : key })
@@ -478,15 +532,12 @@ export const CommandsSettings: FC<{ embedded?: boolean }> = ({ embedded = false 
                   })}
                 </div>
               </div>
+              {draft.scope === "workspace" ? (
               <div className="flex flex-col gap-1.5 md:col-span-2">
                 <span className="text-sm font-medium">
                   {t("settings.commands.fieldScope")}
                 </span>
-                {draft.scope === "workspace" ? (
-                  <div className="flex min-w-0 flex-wrap items-center gap-2">
-                    <span className="text-muted-foreground shrink-0 text-sm">
-                      {t("settings.commands.scopeWorkspaceShared")}
-                    </span>
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
                     <Select
                       value={draft.cwd}
                       items={draftDirs.map((dir) => {
@@ -523,12 +574,8 @@ export const CommandsSettings: FC<{ embedded?: boolean }> = ({ embedded = false 
                       </SelectContent>
                     </Select>
                   </div>
-                ) : (
-                  <span className="text-muted-foreground text-sm">
-                    {t("settings.commands.scopeGlobal")}
-                  </span>
-                )}
               </div>
+              ) : null}
               <div className="flex flex-col gap-1.5 md:col-span-2">
                 <span className="text-sm font-medium">
                   {t("settings.commands.fieldBody")}
@@ -538,8 +585,12 @@ export const CommandsSettings: FC<{ embedded?: boolean }> = ({ embedded = false 
                   onChange={(e) => setDraft({ ...draft, body: e.target.value })}
                   rows={10}
                   placeholder={t("settings.commands.bodyPlaceholder")}
+                  spellCheck={false}
                   className="min-h-40 font-mono"
                 />
+                <span className="text-muted-foreground text-xs leading-5">
+                  {t("settings.commands.bodyHint")}
+                </span>
               </div>
             </div>
 
@@ -557,21 +608,40 @@ export const CommandsSettings: FC<{ embedded?: boolean }> = ({ embedded = false 
               </Button>
             </div>
           </div>
+
+          {/* 未保存修改确认：切走/X/取消前拦截一次，避免草稿静默丢失 */}
+          <AlertDialog open={discardOpen} onOpenChange={setDiscardOpen}>
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>
+                  {t("settings.commands.discardTitle")}
+                </AlertDialogTitle>
+                <AlertDialogDescription>
+                  {t("settings.commands.discardDescription")}
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>
+                  {t("settings.commands.discardKeep")}
+                </AlertDialogCancel>
+                <AlertDialogAction onClick={doCloseDraft}>
+                  {t("settings.commands.discardConfirm")}
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
         </div>
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto">
           {visible.length === 0 ? (
-            <div className="text-muted-foreground flex flex-col items-center justify-center gap-2 rounded-2xl border border-dashed px-6 py-14 text-center">
-              <div className="relative mb-1 grid place-items-center">
-                <DotCloud />
-                <div className="bg-muted/50 absolute grid size-14 place-items-center rounded-2xl backdrop-blur-sm">
-                  <SquareTerminalIcon className="text-muted-foreground size-6" strokeWidth={1.75} />
-                </div>
-              </div>
-              <p className="text-foreground text-sm font-medium">{empty.title}</p>
-              <p className="max-w-md text-[13px] leading-5">{empty.hint}</p>
-              {empty.action ? <div className="mt-2">{empty.action}</div> : null}
-            </div>
+            <EmptyState
+              frame="dashed"
+              icon={<SquareTerminalIcon strokeWidth={1.75} />}
+              title={empty.title}
+              description={empty.hint}
+              action={empty.action}
+              className="py-14"
+            />
           ) : (
             <ul className="flex flex-col gap-2">
               {visible.map((c) => {
@@ -634,6 +704,7 @@ export const CommandsSettings: FC<{ embedded?: boolean }> = ({ embedded = false 
                             className="text-muted-foreground"
                             onClick={() => startEdit(c)}
                             title={t("settings.commands.edit")}
+                            aria-label={t("settings.commands.edit")}
                           >
                             <PencilIcon />
                           </Button>
@@ -656,6 +727,7 @@ export const CommandsSettings: FC<{ embedded?: boolean }> = ({ embedded = false 
                               className="text-muted-foreground hover:text-destructive"
                               onClick={() => setConfirmName(`${c.source}:${c.name}`)}
                               title={t("settings.commands.delete")}
+                              aria-label={t("settings.commands.delete")}
                             >
                               <Trash2Icon />
                             </Button>

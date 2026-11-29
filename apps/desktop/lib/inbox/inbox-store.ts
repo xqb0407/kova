@@ -95,6 +95,7 @@ const listeners = new Set<() => void>();
 
 /** 请求世代：丢弃早于最近一次筛选/刷新发单的旧应答 */
 let issueSeq = 0;
+let detailSeq = 0;
 let inflight = 0;
 let refreshTimer: ReturnType<typeof setTimeout> | null = null;
 let subscribed = false;
@@ -413,6 +414,7 @@ export async function setInboxTab(tab: InboxViewTab): Promise<void> {
 }
 
 export async function loadInboxDetail(itemId: string): Promise<void> {
+  const seq = ++detailSeq;
   current = {
     ...current,
     detailItemId: itemId,
@@ -423,20 +425,18 @@ export async function loadInboxDetail(itemId: string): Promise<void> {
   emit();
   try {
     const res = await inboxRequest<InboxItemResponse>({ type: "inbox_item", itemId });
-    if (current.detailItemId !== itemId) return;
+    if (seq !== detailSeq || current.detailItemId !== itemId) return;
     setSnapshot({
       ...current,
       detailLoading: false,
       detail: res.detail ?? null,
       detailError: null,
-      // stale 不是加载失败：详情面板自身会显示「来源已不存在」，
-      // 不要把列表头部的错误条也点亮。
-      error: null,
+
     });
     // 详情带回更新的 item（可能已被另一端结算）
     updateItemInList(res.item);
   } catch (error) {
-    if (current.detailItemId !== itemId) return;
+    if (seq !== detailSeq || current.detailItemId !== itemId) return;
     setSnapshot({
       ...current,
       detailLoading: false,
@@ -539,6 +539,7 @@ export function resetInboxStoreForTest(): void {
   unsubscribeRestart = null;
   subscribed = false;
   issueSeq += 1;
+  detailSeq += 1;
   inflight = 0;
   current = EMPTY;
   seenExternalProviders.clear();

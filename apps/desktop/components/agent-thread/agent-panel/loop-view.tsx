@@ -107,7 +107,7 @@ const StepRow: FC<{
       onClick={onSelect}
       data-selected={selected}
       className={cn(
-        "group hover:bg-muted/60 flex w-full items-center gap-2 rounded px-1.5 py-[3px] text-left text-[12px] leading-[1.35] transition-colors",
+        "group hover:bg-muted/60 flex w-full items-center gap-2 rounded px-1.5 py-[3px] text-left text-[0.75rem] leading-[1.35] transition-colors",
         selected && "bg-muted",
         failed && "bg-red-500/8",
         retried && "bg-amber-500/8",
@@ -228,7 +228,7 @@ const IterationBand: FC<{
         <span className="text-muted-foreground shrink-0 text-xs font-medium tracking-[0.05em] uppercase">
           迭代 {iteration.index}
         </span>
-        <span className="text-foreground min-w-0 flex-1 truncate text-[12px] leading-[1.35]">
+        <span className="text-foreground min-w-0 flex-1 truncate text-[0.75rem] leading-[1.35]">
           {iteration.intent ?? "（模型未给出说明）"}
         </span>
         {ctx != null ? (
@@ -360,7 +360,7 @@ export const RunSpine: FC<{
       {run.outcome ? (
         <div
           className={cn(
-            "mt-1 flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-[12px] leading-[1.35]",
+            "mt-1 flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-[0.75rem] leading-[1.35]",
             meta?.tone === "ok" && "border-emerald-500/25 bg-emerald-500/[0.05]",
             meta?.tone === "warn" && "border-amber-500/25 bg-amber-500/[0.05]",
             meta?.tone === "error" && "border-red-500/25 bg-red-500/[0.05]",
@@ -436,7 +436,7 @@ export const RunRail: FC<{
                           : "bg-red-500",
                   )}
                 />
-                <span className="text-foreground text-[12px] font-medium tabular-nums">
+                <span className="text-foreground text-[0.75rem] font-medium tabular-nums">
                   {fmtClock(run.startMs)}
                 </span>
                 {isLive ? (
@@ -448,7 +448,7 @@ export const RunRail: FC<{
                   {dur != null ? fmtMs(dur) : ""}
                 </span>
               </span>
-              <span className="text-muted-foreground flex items-center gap-1.5 pl-3 text-[12px]">
+              <span className="text-muted-foreground flex items-center gap-1.5 pl-3 text-[0.75rem]">
                 <span className="min-w-0 truncate">{run.model}</span>
                 <span className="shrink-0">· {countIterations(run)} 迭代</span>
                 {countFailures(run) > 0 ? (
@@ -474,7 +474,7 @@ export const RunRail: FC<{
       {/* 会话汇总：跨 run 的模式，单个 run 的瀑布看不出来 */}
       <div className="border-t px-2.5 py-2">
         <div className="text-muted-foreground mb-1.5 text-xs">会话汇总</div>
-        <div className="grid grid-cols-2 gap-x-2 gap-y-1 text-[12px]">
+        <div className="grid grid-cols-2 gap-x-2 gap-y-1 text-[0.75rem]">
           <Stat label="运行" value={runs.length} />
           <Stat label="迭代" value={total.iterations} />
           <Stat label="失败" value={total.failures} tone={total.failures > 0 ? "error" : undefined} />
@@ -544,7 +544,7 @@ export const FilterBar: FC<{
         onClick={() => onChange({ ...filter, onlyProblems: !filter.onlyProblems })}
         data-active={filter.onlyProblems}
         className={cn(
-          "rounded border px-1.5 py-0.5 text-[12px]",
+          "rounded border px-1.5 py-0.5 text-[0.75rem]",
           filter.onlyProblems
             ? "border-red-500/50 bg-red-500/10 text-red-600 dark:text-red-400"
             : "hover:bg-muted/60",
@@ -564,7 +564,7 @@ export const FilterBar: FC<{
             onClick={() => toggleTool(name)}
             data-active={on}
             className={cn(
-              "rounded border px-1.5 py-0.5 font-mono text-[12px]",
+              "rounded border px-1.5 py-0.5 font-mono text-[0.75rem]",
               on
                 ? "border-primary/50 bg-primary/10 text-primary"
                 : "hover:bg-muted/60 text-muted-foreground",
@@ -582,7 +582,7 @@ export const FilterBar: FC<{
         <button
           type="button"
           onClick={() => onChange({ onlyProblems: false, tools: [] })}
-          className="hover:bg-muted/60 text-muted-foreground rounded px-1.5 py-0.5 text-[12px]"
+          className="hover:bg-muted/60 text-muted-foreground rounded px-1.5 py-0.5 text-[0.75rem]"
         >
           清除
         </button>
@@ -603,7 +603,7 @@ const Field: FC<{ label: string; children: React.ReactNode }> = ({ label, childr
 const CodeBlock: FC<{ children: React.ReactNode; tone?: "error" }> = ({ children, tone }) => (
   <pre
     className={cn(
-      "max-h-56 overflow-auto rounded p-2 font-mono text-[12px] leading-[1.45] break-all whitespace-pre-wrap",
+      "max-h-56 overflow-auto rounded p-2 font-mono text-[0.75rem] leading-[1.45] break-all whitespace-pre-wrap",
       tone === "error" ? "bg-red-500/8 text-red-600 dark:text-red-400" : "bg-muted/40",
     )}
   >
@@ -622,7 +622,7 @@ export const StepInspector: FC<{
 }> = ({ step, iteration, run }) => {
   if (!step || !iteration) {
     return (
-      <div className="text-muted-foreground flex h-full items-center justify-center px-4 text-center text-[12px] leading-[1.5]">
+      <div className="text-muted-foreground flex h-full items-center justify-center px-4 text-center text-[0.75rem] leading-[1.5]">
         点左侧任意一步
         <br />
         看它的入参、出参与失败原因
@@ -646,7 +646,7 @@ export const StepInspector: FC<{
       </div>
 
       {/* 状态条 */}
-      <div className="mb-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px]">
+      <div className="mb-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[0.75rem]">
         <span className="text-muted-foreground flex items-center gap-1">
           <ClockIcon className="size-3" />
           {open ? "进行中" : step.durationMs != null ? fmtMs(step.durationMs) : "—"}
@@ -675,7 +675,7 @@ export const StepInspector: FC<{
       {/* 这一轮的意图：模型自己写的 */}
       {iteration.intent ? (
         <Field label="本轮意图（模型原话）">
-          <div className="bg-muted/40 rounded p-2 text-[12px] leading-[1.5]">
+          <div className="bg-muted/40 rounded p-2 text-[0.75rem] leading-[1.5]">
             {iteration.intent}
           </div>
         </Field>
@@ -684,7 +684,7 @@ export const StepInspector: FC<{
       {/* token 明细：input 就是这次请求带入的上下文总量 */}
       {step.usage ? (
         <Field label="token 用量">
-          <div className="bg-muted/40 space-y-1 rounded p-2 text-[12px] leading-[1.5]">
+          <div className="bg-muted/40 space-y-1 rounded p-2 text-[0.75rem] leading-[1.5]">
             <div className="flex gap-2">
               <span className="text-muted-foreground w-20 shrink-0">输入（上下文）</span>
               <span className="tabular-nums">{step.usage.input.toLocaleString()}</span>
@@ -742,7 +742,7 @@ export const StepInspector: FC<{
 
       {step.retry ? (
         <Field label="重试详情">
-          <div className="bg-amber-500/8 space-y-1 rounded p-2 text-[12px] leading-[1.5]">
+          <div className="bg-amber-500/8 space-y-1 rounded p-2 text-[0.75rem] leading-[1.5]">
             <div className="flex gap-2">
               <span className="text-muted-foreground w-16 shrink-0">第几次</span>
               <span className="tabular-nums">第 {step.retry.attempt} 次</span>
@@ -838,14 +838,14 @@ export const LoopExplorer: FC<{
       {toolbar ? (
         <div className="flex h-9 shrink-0 @container items-center gap-2 border-b px-2.5">
           {toolbar}
-          <span className="text-muted-foreground ml-auto shrink-0 text-[12px] tabular-nums">
+          <span className="text-muted-foreground ml-auto shrink-0 text-[0.75rem] tabular-nums">
             {runs.length} 条运行
           </span>
         </div>
       ) : null}
 
       {!selectedRun ? (
-        <div className="text-muted-foreground flex min-h-0 flex-1 items-center justify-center px-6 text-center text-[12px] leading-relaxed">
+        <div className="text-muted-foreground flex min-h-0 flex-1 items-center justify-center px-6 text-center text-[0.75rem] leading-relaxed">
           {empty}
         </div>
       ) : (
@@ -864,7 +864,7 @@ export const LoopExplorer: FC<{
           <ResizablePanel id="loop-spine" minSize={320} className="min-w-0">
             <div className="flex h-full min-h-0 flex-col">
               {/* run 概要 */}
-              <div className="text-muted-foreground flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b px-3 py-2 text-[12px]">
+              <div className="text-muted-foreground flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b px-3 py-2 text-[0.75rem]">
                 <span className="text-foreground font-medium">{selectedRun.model}</span>
                 <span className="tabular-nums">{fmtClock(selectedRun.startMs)}</span>
                 <span className="tabular-nums">{selectedRun.iterations.length} 次迭代</span>

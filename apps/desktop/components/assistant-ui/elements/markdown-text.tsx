@@ -339,7 +339,7 @@ const sharedComponents = {
             event.preventDefault();
             open();
           }}
-          className="mx-0.5 inline-flex max-w-full items-baseline gap-1 rounded-[4px] bg-blue-100 px-1.5 py-0.5 text-[13px] leading-none font-medium text-blue-700 no-underline dark:bg-blue-900/50 dark:text-blue-300"
+          className="mx-0.5 inline-flex max-w-full items-baseline gap-1 rounded-xs bg-blue-100 px-1.5 py-0.5 text-ui leading-none font-medium text-blue-700 no-underline dark:bg-blue-900/50 dark:text-blue-300"
         >
           {knowledge.kind === "library" ? (
             <LibraryIcon className="size-3.5 self-center" />
@@ -568,6 +568,38 @@ const StreamdownPart = ({ plugins }: { plugins: LazyPlugins | null }) => {
     </div>
   );
 };
+
+/**
+ * 子代理报告常带两类「非 Markdown」写法，直接交给渲染器会退化成一整段纯文本：
+ * 1) 用单个换行罗列路径/结论 —— Markdown 折叠成空格；
+ * 2) 外层包 `<files>` / `<answer>` 这类伪 XML 标签 —— 开标签会开启 HTML block，
+ *    直到空行才结束，里面的列表和行内代码全被当成原文。
+ * 这里给普通行补行尾双空格（CommonMark 硬换行），给独立标签行补一个空行
+ * 结束 HTML block；代码围栏内保持原样。
+ */
+export function preserveReportLineBreaks(text: string): string {
+  let inFence = false;
+  const out: string[] = [];
+  for (const line of text.replace(/\r\n?/g, "\n").split("\n")) {
+    if (/^\s*(```|~~~)/.test(line)) {
+      inFence = !inFence;
+      out.push(line);
+      continue;
+    }
+    if (inFence || line.trim() === "") {
+      out.push(line);
+      continue;
+    }
+    // 独立标签行（<files>、</answer> 等）：标签本身会被 sanitize 掉，
+    // 补空行让后续内容重新按 Markdown 解析
+    if (/^<\/?[a-zA-Z][^>]*>$/.test(line.trim())) {
+      out.push(line, "");
+      continue;
+    }
+    out.push(`${line}  `);
+  }
+  return out.join("\n");
+}
 
 const MarkdownTextImpl = ({ text, className }: { text?: string; className?: string }) => {
   const plugins = useMarkdownPlugins();

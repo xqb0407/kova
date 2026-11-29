@@ -6,6 +6,9 @@ export const zhInbox = {
   sidebar: "收件箱",
   title: "收件箱",
   subtitle: "处理当下你需要关注的请求、结果与消息",
+  /** 窄窗详情页的返回（整页替换后回到列表） */
+  back: "返回",
+  sourceLabel: "来源",
   tabs: {
     attention: "待关注",
     history: "历史",
@@ -80,7 +83,7 @@ export const zhInbox = {
       system: "系统",
     },
   },
-  searchPlaceholder: "搜索收件箱",
+  searchPlaceholder: "搜索收件箱…",
   searchClear: "清除搜索",
   markAllRead: "全部标为已读",
   refresh: "刷新",
@@ -181,6 +184,8 @@ export const zhInbox = {
     filterPlaceholder: "筛选收件箱",
     viewFilter: "切换视图",
     selectItem: "选择一条收件箱事项",
+    detailIdle: "在左侧选择一条事项查看详情",
+    detailEmpty: "这里会显示事项详情",
     total: "共 {count} 项",
     updates: "{count} 条更新",
     types: {

@@ -149,7 +149,7 @@ function Field({
       <div className="flex items-baseline gap-2">
         <span className="text-xs font-medium">{label}</span>
         {hint ? (
-          <span className="text-muted-foreground text-[11px]">{hint}</span>
+          <span className="text-muted-foreground text-[0.6875rem]">{hint}</span>
         ) : null}
       </div>
       <div className="flex flex-wrap items-center gap-1.5">{children}</div>
@@ -336,7 +336,7 @@ export default function WorkLinePreviewPage() {
           </h1>
           <p className="text-muted-foreground text-sm">
             dev-preview 专用：正式组件
-            <code className="bg-muted mx-1 rounded px-1 py-0.5 text-[12px]">
+            <code className="bg-muted mx-1 rounded px-1 py-0.5 text-[0.75rem]">
               turn-summary.tsx
             </code>
             已按此方案落地，步骤数暂不展示。本页保留用于对比与回退。
@@ -446,7 +446,7 @@ export default function WorkLinePreviewPage() {
               >
                 <div className="flex flex-col gap-0.5 py-2">
                   <span className="text-xs font-medium">{v.label}</span>
-                  <span className="text-muted-foreground text-[11px] leading-4">
+                  <span className="text-muted-foreground text-[0.6875rem] leading-4">
                     {v.hint}
                   </span>
                 </div>
@@ -484,19 +484,19 @@ export default function WorkLinePreviewPage() {
         <section className="border-border text-muted-foreground flex flex-col gap-2 rounded-xl border border-dashed p-4 text-xs leading-5">
           <p>
             步骤统计（本轮不采用）：口径可以是
-            <code className="bg-muted mx-1 rounded px-1 py-0.5 text-[11px]">
+            <code className="bg-muted mx-1 rounded px-1 py-0.5 text-[0.6875rem]">
               {STEPS_RULE}
             </code>
             ，数据现成；需要时再把开关打开。
           </p>
           <p>
             正式组件已落地：turn-summary.tsx 的两处行容器把
-            <code className="bg-muted mx-1 rounded px-1 py-0.5 text-[11px]">
+            <code className="bg-muted mx-1 rounded px-1 py-0.5 text-[0.6875rem]">
               border-b
             </code>
-            换成绝对定位的 <code className="bg-muted rounded px-1 py-0.5 text-[11px]">TurnRule</code>
+            换成绝对定位的 <code className="bg-muted rounded px-1 py-0.5 text-[0.6875rem]">TurnRule</code>
             （运行 1px + 扫光，结束同重静态线），keyframes 在 globals.css 的
-            <code className="bg-muted mx-1 rounded px-1 py-0.5 text-[11px]">
+            <code className="bg-muted mx-1 rounded px-1 py-0.5 text-[0.6875rem]">
               .aui-turn-rule-*
             </code>
             。行为、间距、折叠开关都不变。
@@ -505,7 +505,7 @@ export default function WorkLinePreviewPage() {
             Windows 适配：动效只用 background + transform，不用 mask / filter /
             backdrop-filter（2px 细线进合成层在高 DPI 下容易发虚）；颜色不用
             color-mix(var())，避免构建期被展平；已补
-            <code className="bg-muted mx-1 rounded px-1 py-0.5 text-[11px]">
+            <code className="bg-muted mx-1 rounded px-1 py-0.5 text-[0.6875rem]">
               forced-colors
             </code>
             （Windows 高对比度）与 reduced-motion 回退。

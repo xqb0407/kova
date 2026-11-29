@@ -60,6 +60,15 @@ export async function runWorktreeSmoke(): Promise<{ ok: boolean; steps: Step[] }
   let wtId = "";
   let wtPath = "";
   let sessionId = "";
+  let projectId = "";
+  const creationRequestId = `smoke-worktree-${Date.now()}`;
+
+  await run("创建原项目", async () => {
+    const line = await piRequestInternal({ payload: { type: "save_project", project: { name: "Worktree smoke", folders: [repo], primaryPath: repo } }, timeoutMs: 30_000 });
+    const response = JSON.parse(line);
+    projectId = response.project?.id;
+    must(projectId, `project creation failed: ${line}`);
+  });
 
   await run("worktree_repos 发现嵌套仓库", async () => {
     const res = await call<{ repos: { path: string }[] }>("worktree_repos");
@@ -88,12 +97,14 @@ export async function runWorktreeSmoke(): Promise<{ ok: boolean; steps: Step[] }
     must(res.branches.length >= 1, "no branches in worktree");
   });
 
-  await run("new_session + worktree_bind_session", async () => {
+  await run("new_session 统一创建绑定（保留原项目）", async () => {
     const line = await piRequestInternal({
       payload: {
         type: "new_session",
         threadId: `smoke-${Date.now()}`,
         cwd: wtPath,
+        projectId,
+        worktree: { requestId: creationRequestId, worktreeId: wtId },
       },
       timeoutMs: 30_000,
     });
@@ -102,7 +113,17 @@ export async function runWorktreeSmoke(): Promise<{ ok: boolean; steps: Step[] }
       throw new Error(parsed.errorText ?? "new_session returned no sessionId");
     }
     sessionId = parsed.sessionId;
-    await call("worktree_bind_session", { id: wtId, sessionId });
+    const summary = JSON.parse(await piRequestInternal({ payload: { type: "session_summary", sessionId }, timeoutMs: 30_000 }));
+    must(summary.summary?.projectId === projectId, `project binding missing: ${JSON.stringify(summary)}`);
+    must(summary.summary?.worktreeId === wtId, "worktree binding missing");
+    must(summary.summary?.cwd === wtPath, "execution directory differs");
+    const retry = JSON.parse(await piRequestInternal({ payload: {
+      type: "new_session", threadId: `smoke-retry-${Date.now()}`, projectId,
+      worktree: { requestId: creationRequestId, worktreeId: wtId },
+    }, timeoutMs: 30_000 }));
+    must(retry.sessionId === sessionId, "retry created another session");
+    const sessions = JSON.parse(await piRequestInternal({ payload: { type: "list_sessions" }, timeoutMs: 30_000 }));
+    must(sessions.sessions.some((row: { sessionId: string }) => row.sessionId === sessionId), "empty worktree task hidden from list");
   });
 
   await run("worktree_list 保护态（存在未归档会话）", async () => {

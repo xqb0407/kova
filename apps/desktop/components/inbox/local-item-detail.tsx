@@ -26,7 +26,10 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { MarkdownText } from "@/components/assistant-ui/elements/markdown-text";
+import {
+  MarkdownText,
+  preserveReportLineBreaks,
+} from "@/components/assistant-ui/elements/markdown-text";
 import { relativeTime } from "@/lib/inbox/format";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
@@ -405,13 +408,13 @@ export const LocalItemDetail: FC<{
                   {detail.record.toolCalls}
                 </KV>
               </div>
-              <div className="bg-muted/20 border-border/50 max-h-72 overflow-auto overscroll-contain rounded-lg border p-4">
+              <div className="bg-muted/20 border-border/50 rounded-lg border p-4">
                 <p className="text-muted-foreground mb-2 text-2xs font-medium">
                   {t("inbox.detail.report")}
                 </p>
                 {detail.report ? (
                   <div className="max-w-[72ch] text-sm leading-7">
-                    <MarkdownText text={detail.report} />
+                    <MarkdownText text={preserveReportLineBreaks(detail.report)} />
                   </div>
                 ) : (
                   <p className="text-muted-foreground text-xs">

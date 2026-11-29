@@ -17,7 +17,10 @@ import {
   XIcon,
 } from "lucide-react";
 import { openExternal } from "@/lib/external-link";
-import { MarkdownText } from "@/components/assistant-ui/elements/markdown-text";
+import {
+  MarkdownText,
+  preserveReportLineBreaks,
+} from "@/components/assistant-ui/elements/markdown-text";
 import {
   AskUserQuestions,
   type AskUserAnswer,
@@ -454,9 +457,9 @@ export const InboxDetailPanel: FC<{
               {detail.report ? (
                 // 报告是子智能体的最终 Markdown 产出（标题/列表/代码块），
                 // 与「子智能体」面板同源渲染；纯文本报告 Streamdown 也照常显示
-                <div className="bg-muted/40 border-border/60 max-h-72 overflow-auto overscroll-contain rounded-lg border p-3">
+                <div className="bg-muted/40 border-border/60 rounded-lg border p-3">
                   <div className="max-w-[72ch] text-sm leading-7">
-                    <MarkdownText text={detail.report} />
+                    <MarkdownText text={preserveReportLineBreaks(detail.report)} />
                   </div>
                 </div>
               ) : (

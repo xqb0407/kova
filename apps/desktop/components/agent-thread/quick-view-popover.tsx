@@ -26,6 +26,8 @@ import {
   MessageCirclePlusIcon,
   PackageIcon,
   PanelTopIcon,
+  RotateCcwIcon,
+  Settings2Icon,
   SquareIcon,
   SquareTerminalIcon,
   XIcon,
@@ -50,7 +52,17 @@ import { useCurrentAppMode } from "@/lib/pi/pi-session-app-mode";
 import { useWorkspace } from "@/lib/workspace/workspace-store";
 import { useGitStatus } from "@/lib/git/git-status";
 import { focusPanelTab } from "@/lib/panels/panel-tabs";
-import { piSessionIdForThread } from "@/lib/pi/pi-thread-adapter";
+import {
+  piSessionIdForThread,
+  piSessionWorktreeMap,
+  refreshSessionPrefs,
+  useSessionPrefsVersion,
+} from "@/lib/pi/pi-thread-adapter";
+import { invoke } from "@/desktop-bridge/core";
+import { refreshGitStatus } from "@/lib/git/git-status";
+import { refreshFileTree } from "@/lib/workspace/file-tree";
+import { requestSettingsSection } from "@/lib/connector-nav";
+import { useT } from "@/lib/i18n";
 import {
   listAuxiliarySessions,
   openNewAuxiliarySession,
@@ -124,6 +136,11 @@ function openAgentPanel(): void {
 export const QuickViewToggleButton: FC = () => {
   const threadId = useAuiState((s) => s.threads.mainThreadId);
   const isEmptyThread = useAuiState((s) => s.thread.messages.length === 0);
+  useSessionPrefsVersion();
+  const sessionId = threadId ? piSessionIdForThread(threadId) : undefined;
+  // 空会话一般没有可查看的进度；但已绑定 Worktree 的任务即使还没发消息，
+  // 也需要能打开快速面板查看执行位置或恢复目录。
+  const hasWorktree = sessionId ? piSessionWorktreeMap.has(sessionId) : false;
   const open = useQuickViewOpen(threadId ?? undefined);
   const runningBg = useRunningBgTaskCount(threadId ?? undefined);
   // 徽标数据源：订阅拉起 + 切线程水合（失败静默，空清单是合法态）
@@ -132,7 +149,7 @@ export const QuickViewToggleButton: FC = () => {
     startBgTasksWatch();
     fetchBgTasks(threadId);
   }, [threadId]);
-  if (!threadId || isEmptyThread) return null;
+  if (!threadId || (isEmptyThread && !hasWorktree)) return null;
   return (
     <TooltipIconButton
       variant="ghost"
@@ -296,7 +313,7 @@ const SideChatsSection: FC<{ threadId: string }> = ({ threadId }) => {
                     <span className="min-w-0 flex-1 truncate">
                       {side.name || "辅助会话"}
                     </span>
-                    <span className="text-muted-foreground/70 shrink-0 text-[11px] tabular-nums">
+                    <span className="text-muted-foreground/70 shrink-0 text-[0.6875rem] tabular-nums">
                       {side.modified.slice(5, 16).replace("T", " ")}
                     </span>
                   </button>
@@ -371,6 +388,7 @@ export const QuickViewCard: FC<{ threadId: string | null }> = ({ threadId }) => 
           {/* 唯一滚动容器（分区不再各自滚）：一条悬浮浮条 + 本层兜底滚动，
               多分区展开时后续分区标题始终可达 */}
           <QuickViewScroller>
+            <WorktreeSection threadId={threadId} />
             <GitSection />
             <TodoSection threadId={threadId} />
             <BgTasksSection threadId={threadId} />
@@ -416,7 +434,7 @@ const QuickSection: FC<{
           {title}
         </span>
         {trailing != null ? (
-          <span className="bg-muted/70 text-muted-foreground ml-auto shrink-0 rounded-full px-1.5 py-px text-[11px] leading-4 tabular-nums">
+          <span className="bg-muted/70 text-muted-foreground ml-auto shrink-0 rounded-full px-1.5 py-px text-[0.6875rem] leading-4 tabular-nums">
             {trailing}
           </span>
         ) : null}
@@ -531,6 +549,133 @@ const TodoStatusGlyph: FC<{ state: "done" | "active" | "pending" }> = ({
   );
 };
 
+/* ------------------------------ Worktree ------------------------------ */
+
+/**
+ * 受管 Worktree 的会话状态：执行目录、分支/基线、查看改动、恢复与管理。
+ * 放在快速面板而非输入框下方：它属于「当前任务在哪跑」的上下文信息，
+ * 不是输入内容；开卡才订阅，收起即卸载。
+ */
+const WorktreeSection: FC<{ threadId: string }> = ({ threadId }) => {
+  const t = useT();
+  useSessionPrefsVersion();
+  const sessionId = piSessionIdForThread(threadId);
+  const worktree = sessionId ? piSessionWorktreeMap.get(sessionId) : undefined;
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  // 会话切换/恢复/管理页操作后刷新关联快照（收起时不挂载，不轮询）
+  useEffect(() => {
+    setError(null);
+    if (sessionId) void refreshSessionPrefs();
+  }, [sessionId]);
+
+  if (!isDesktop() || !worktree) return null;
+  const unavailable = worktree.status !== "active";
+
+  const restore = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await invoke("worktree_restore", { id: worktree.id });
+      await refreshSessionPrefs();
+      refreshGitStatus(worktree.path);
+      refreshFileTree(worktree.path);
+      window.dispatchEvent(new Event("kova:worktrees-changed"));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <QuickSection
+      title="Worktree"
+      icon={GitBranchIcon}
+      trailing={unavailable ? t("chat.worktree.unavailableShort") : undefined}
+    >
+      <div className="flex flex-col gap-0.5">
+        <div
+          className="bg-background/70 mb-0.5 flex h-7 min-w-0 items-center gap-2 rounded-full px-2.5 text-sm"
+          title={`${worktree.path}\n${t("chat.worktree.base")}: ${worktree.base}`}
+        >
+          <GitBranchIcon className="text-muted-foreground size-3.5 shrink-0" />
+          <span className="min-w-0 flex-1 truncate">
+            {worktree.branch ?? worktree.base}
+          </span>
+          {unavailable ? (
+            <span className="text-destructive shrink-0 text-[0.6875rem]">
+              {t("chat.worktree.unavailableShort")}
+            </span>
+          ) : null}
+        </div>
+        <p
+          className="text-muted-foreground px-2 pb-0.5 text-xs break-all"
+          title={worktree.path}
+        >
+          {worktree.path}
+        </p>
+        {unavailable ? (
+          <p className="text-destructive px-2 pb-0.5 text-xs">
+            {t("chat.worktree.unavailable")}
+          </p>
+        ) : null}
+        {worktree.status === "trashed" ? (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void restore()}
+            className="hover:bg-muted/70 flex h-8 w-full min-w-0 items-center gap-2.5 rounded-lg px-2 text-left text-sm text-foreground/90 transition-colors hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            {busy ? (
+              <LoaderCircleIcon className="text-muted-foreground size-4 shrink-0 animate-spin" />
+            ) : (
+              <RotateCcwIcon className="text-muted-foreground size-4 shrink-0" />
+            )}
+            <span className="min-w-0 flex-1 truncate">
+              {t("chat.worktree.restore")}
+            </span>
+          </button>
+        ) : null}
+        {!unavailable ? (
+          <button
+            type="button"
+            onClick={() => {
+              focusPanelTab("review", { cwd: worktree.path });
+              openAgentPanel();
+            }}
+            className="hover:bg-muted/70 flex h-8 w-full min-w-0 items-center gap-2.5 rounded-lg px-2 text-left text-sm text-foreground/90 transition-colors hover:text-foreground"
+          >
+            <FileDiffIcon className="text-muted-foreground size-4 shrink-0" />
+            <span className="min-w-0 flex-1 truncate">
+              {t("chat.worktree.review")}
+            </span>
+          </button>
+        ) : null}
+        <button
+          type="button"
+          onClick={() => {
+            closeQuickView(threadId);
+            requestSettingsSection("worktrees");
+          }}
+          className="hover:bg-muted/70 flex h-8 w-full min-w-0 items-center gap-2.5 rounded-lg px-2 text-left text-sm text-foreground/90 transition-colors hover:text-foreground"
+        >
+          <Settings2Icon className="text-muted-foreground size-4 shrink-0" />
+          <span className="min-w-0 flex-1 truncate">
+            {t("chat.worktree.manage")}
+          </span>
+        </button>
+        {error ? (
+          <p role="alert" className="text-destructive px-2 py-1 text-xs">
+            {error}
+          </p>
+        ) : null}
+      </div>
+    </QuickSection>
+  );
+};
+
 /* ------------------------------ 环境信息 ------------------------------ */
 
 /** Git 环境信息：分支行 + 三个入口（变更 / 提交或推送 / 变更图谱）。
@@ -588,7 +733,7 @@ const GitSection: FC = () => {
             <GitBranchIcon className="text-muted-foreground size-3.5 shrink-0" />
             <span className="min-w-0 flex-1 truncate">{status.branch}</span>
             {dirty > 0 ? (
-              <span className="bg-muted-foreground/15 rounded-full px-1.5 text-[11px] tabular-nums">
+              <span className="bg-muted-foreground/15 rounded-full px-1.5 text-[0.6875rem] tabular-nums">
                 {dirty}
               </span>
             ) : null}

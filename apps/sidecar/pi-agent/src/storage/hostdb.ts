@@ -19,6 +19,7 @@ import {
   type RpcOptions,
 } from "./hostdb/transport";
 import type { SandboxPlan } from "pi-sandbox";
+import type { PreparedWorktreeSession, SessionWorktree, WorktreeSessionRequest } from "pi-protocol";
 
 export { initHostTransport, resolveHostResult, type RpcOptions } from "./hostdb/transport";
 export {
@@ -77,6 +78,8 @@ export type SessionRow = {
   goalMaxDuration: string | null;
   /** 项目归属（NULL = 普通任务/旧会话/远程会话） */
   projectId: string | null;
+  worktreeId?: string;
+  worktree?: SessionWorktree;
 };
 
 export type CustomProviderRow = {
@@ -119,6 +122,8 @@ export type SessionPrefsRow = {
   goalMaxDuration: string | null;
   /** 项目归属（NULL = 普通任务/旧会话/远程会话） */
   projectId: string | null;
+  worktreeId?: string;
+  worktree?: SessionWorktree;
 };
 
 export const sessionGet = (sessionId: string) =>
@@ -156,16 +161,29 @@ export const sessionMetaSet = (
 export const sessionInsert = (
   sessionId: string,
   cwd: string,
-  opts: { kind?: string; parentSession?: string; projectId?: string | null } = {},
+  opts: { kind?: string; parentSession?: string; projectId?: string | null; worktreeId?: string } = {},
 ) =>
-  query("session_insert", {
+  query<{ worktree?: SessionWorktree; projectId?: string | null }>("session_insert", {
     sessionId,
     cwd,
     now: nowIso(),
     ...(opts.kind ? { kind: opts.kind } : {}),
     ...(opts.parentSession ? { parentSession: opts.parentSession } : {}),
     ...(opts.projectId ? { projectId: opts.projectId } : {}),
+    ...(opts.worktreeId ? { worktreeId: opts.worktreeId } : {}),
   });
+
+export const prepareWorktreeSession = (request: WorktreeSessionRequest, projectId?: string) =>
+  query<PreparedWorktreeSession>("worktree_session_prepare", { request, projectId }, { timeoutMs: 90_000 });
+
+export const commitWorktreeSession = (sessionId: string) =>
+  query<{ worktree: SessionWorktree }>("worktree_session_commit", { sessionId });
+
+export const failWorktreeSession = (sessionId: string) =>
+  query<void>("worktree_session_fail", { sessionId });
+
+export const leaseWorktreeSession = (sessionId: string, leaseId: string, acquire: boolean) =>
+  query<void>("worktree_session_lease", { sessionId, leaseId, acquire });
 
 /** 补写会话绑定目录（建会话时未选目录、后来选了：见 sessions.ts rebindRunCwd） */
 export const sessionUpdateCwd = (sessionId: string, cwd: string) =>

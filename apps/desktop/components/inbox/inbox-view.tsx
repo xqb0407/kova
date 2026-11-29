@@ -7,6 +7,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ComponentType,
   type FC,
   type KeyboardEvent,
 } from "react";
@@ -24,8 +25,6 @@ import {
   ArchiveRestoreIcon,
   BotIcon,
   CheckCheckIcon,
-  ChevronLeftIcon,
-  ChevronRightIcon,
   ClockIcon,
   FilterIcon,
   InboxIcon,
@@ -46,9 +45,12 @@ import {
   XIcon,
   ZapIcon,
   type LucideIcon,
+  MousePointer2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { DotCloud } from "@/components/custom-ui/dot-cloud";
+import { EmptyState } from "@/components/ui/empty-state";
+import { InboxEmptyArt } from "@/components/ui/empty-illustrations";
+import { Segmented } from "@/components/custom-ui/segmented";
 import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
 import {
   DropdownMenu,
@@ -160,6 +162,7 @@ import {
 import { LocalItemDetail } from "./local-item-detail";
 import { Tooltip } from "../ui/tooltip-adapter";
 import { TooltipTrigger } from "../ui/tooltip";
+import { InboxTaskIcon } from "../icons/inbox-task-icons";
 
 /**
  * 收件箱：Linear 式 issue inbox。
@@ -187,7 +190,8 @@ type SourceTab = {
   id: string;
   label: string;
   provider?: string;
-  icon?: LucideIcon;
+  /** lucide 图标或自绘 SVG 都可：这里只按 className 尺寸渲染 */
+  icon?: ComponentType<{ className?: string }>;
 };
 
 const TYPE_KEYS: Record<string, string> = {
@@ -426,7 +430,6 @@ export const InboxView: FC = () => {
   const [sourceId, setSourceId] = useState("all");
   const [viewTab, setViewTab] = useState<InboxViewTab>("attention");
   const [query, setQuery] = useState(snap.filter.query ?? "");
-  const [sourceEdges, setSourceEdges] = useState({ left: false, right: false });
   const [filterOpen, setFilterOpen] = useState(false);
   const [advanced, setAdvanced] = useState<InboxAdvancedFilters>({
     ...DEFAULT_INBOX_ADVANCED,
@@ -446,14 +449,6 @@ export const InboxView: FC = () => {
   /** 行被已读/归档移除时，焦点需要落到新的第一行，而不是掉到 body */
   const listHasFocusRef = useRef(false);
   const [sending, setSending] = useState(false);
-  const sourceScrollRef = useRef<HTMLDivElement | null>(null);
-  /** 来源 tab 的按钮引用：下划线按激活按钮的几何定位 */
-  const sourceButtonRefs = useRef(new Map<string, HTMLButtonElement>());
-  /** 下划线相对滚动容器的 left/width；null 表示还没量到，先不渲染避免从 0 滑入 */
-  const [sourceUnderline, setSourceUnderline] = useState<{
-    left: number;
-    width: number;
-  } | null>(null);
   /** 横幅「重试同步」进行中：逐个重推失败来源，避免等退避 */
   const [retryingBroken, setRetryingBroken] = useState(false);
   /** 整页视图的顶栏槽位：把收件箱 header 并进应用 48px 窗口边框条 */
@@ -475,8 +470,8 @@ export const InboxView: FC = () => {
 
   const sourceTabs = useMemo<SourceTab[]>(() => {
     const tabs: SourceTab[] = [
-      { id: "all", label: t("inbox.issue.sources.all"), icon: InboxIcon },
-      { id: "task", label: t("inbox.issue.sources.task"), icon: ListChecksIcon },
+      { id: "all", label: t("inbox.issue.sources.all"), icon: MousePointer2 },
+      { id: "task", label: t("inbox.issue.sources.task"), icon: InboxTaskIcon },
     ];
     const seen = new Set<string>();
     for (const connector of connectorView.connectors) {
@@ -490,74 +485,6 @@ export const InboxView: FC = () => {
     }
     return tabs;
   }, [connectorView.connectors, t]);
-  /** 来源 tabs 横向滚动：只在溢出方向显示箭头 */
-  const updateSourceEdges = () => {
-    const el = sourceScrollRef.current;
-    if (!el) {
-      setSourceEdges((prev) =>
-        prev.left || prev.right ? { left: false, right: false } : prev,
-      );
-      return;
-    }
-    const left = el.scrollLeft > 1;
-    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
-    setSourceEdges((prev) =>
-      prev.left === left && prev.right === right ? prev : { left, right },
-    );
-  };
-
-  useEffect(() => {
-    const el = sourceScrollRef.current;
-    if (!el) return;
-    const frame = requestAnimationFrame(updateSourceEdges);
-    const observer = new ResizeObserver(updateSourceEdges);
-    observer.observe(el);
-    return () => {
-      cancelAnimationFrame(frame);
-      observer.disconnect();
-    };
-  }, [sourceTabs.length]);
-
-  useEffect(() => {
-    sourceScrollRef.current
-      ?.querySelector<HTMLElement>('[aria-current="true"]')
-      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [sourceId]);
-
-  /** 下划线：量激活 tab 在滚动容器内的几何，切换时交给 CSS transition 滑过去 */
-  const measureSourceUnderline = useCallback(() => {
-    const btn = sourceButtonRefs.current.get(sourceId);
-    if (!btn) return;
-    // 左右各收 6px，下划线比按钮稍窄，不贴满整个可点击区
-    setSourceUnderline({
-      left: btn.offsetLeft + 6,
-      width: btn.offsetWidth - 12,
-    });
-  }, [sourceId]);
-
-  useLayoutEffect(() => {
-    measureSourceUnderline();
-  }, [measureSourceUnderline, sourceTabs.length]);
-
-  // 字体就绪 / 连接器增多导致文本宽度变化后重测，避免指示器偏移
-  useEffect(() => {
-    const el = sourceScrollRef.current;
-    if (!el) return;
-    const observer = new ResizeObserver(measureSourceUnderline);
-    observer.observe(el);
-    for (const btn of sourceButtonRefs.current.values()) observer.observe(btn);
-    return () => observer.disconnect();
-  }, [measureSourceUnderline, sourceTabs.length]);
-
-  const scrollSources = (direction: -1 | 1) => {
-    const reduceMotion =
-      typeof window !== "undefined" &&
-      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    sourceScrollRef.current?.scrollBy({
-      left: direction * 140,
-      behavior: reduceMotion ? "auto" : "smooth",
-    });
-  };
 
   /** 项目下所有已知会话 id：审批/提问等条目没有 projectId，服务端按会话兜底匹配 */
   const projectSessionIdsFor = (projectId: string): string[] | undefined => {
@@ -1239,29 +1166,6 @@ export const InboxView: FC = () => {
     }
   };
 
-  const moveViewTab = (
-    event: KeyboardEvent<HTMLButtonElement>,
-    tab: InboxViewTab,
-  ) => {
-    const index = VIEW_TABS.indexOf(tab);
-    let nextIndex = index;
-    if (event.key === "ArrowRight") nextIndex = (index + 1) % VIEW_TABS.length;
-    else if (event.key === "ArrowLeft")
-      nextIndex = (index - 1 + VIEW_TABS.length) % VIEW_TABS.length;
-    else if (event.key === "Home") nextIndex = 0;
-    else if (event.key === "End") nextIndex = VIEW_TABS.length - 1;
-    else return;
-    event.preventDefault();
-    const next = VIEW_TABS[nextIndex];
-    if (!next) return;
-    changeViewTab(next);
-    requestAnimationFrame(() => {
-      document
-        .querySelector<HTMLButtonElement>(`[data-inbox-view-tab="${next}"]`)
-        ?.focus();
-    });
-  };
-
   const requestDelete = (items: InboxItem[], label?: string) => {
     const eligible = items.filter((item) => item.state !== "open");
     if (eligible.length === 0) return;
@@ -1426,6 +1330,10 @@ export const InboxView: FC = () => {
   const selectedSnoozedLabel = advanced.includeSnoozed
     ? t("inbox.filterMenu.snoozedShow")
     : t("inbox.filterMenu.snoozedHide");
+  /** 来源已收进筛选菜单：入口右侧显示当前来源名 */
+  const selectedSourceLabel =
+    sourceTabs.find((tab) => tab.id === sourceId)?.label ??
+    t("inbox.filterMenu.all");
 
   const snoozedUnread = inboxSnoozedUnreadCount(snap.counts);
 
@@ -1446,46 +1354,30 @@ export const InboxView: FC = () => {
       {headerSlot ? (
         createPortal(headerContent, headerSlot)
       ) : (
-        <header className="flex h-12 shrink-0 items-center gap-3 border-b px-4">
+        <header className="flex h-12 shrink-0 items-center gap-3  px-4">
           {headerContent}
         </header>
       )}
       <div className="flex min-h-0 flex-1 max-[1024px]:flex-col">
       {/* 左栏：队列 */}
       <aside className="border-border/60 flex h-full w-[288px] min-h-0 shrink-0 flex-col border-r max-[1024px]:h-[55%] max-[1024px]:w-full max-[1024px]:border-r-0 max-[1024px]:border-b">
-        {/* 视图：待关注 / 历史 / 已归档（下划线切换）+ 全部标为已读 */}
-        <div className="border-border/60 flex h-10 shrink-0 items-center border-b px-2">
+        {/* 视图：待关注 / 历史 / 已归档（统一分段器）+ 全部标为已读 */}
+        <div className="flex h-10 shrink-0 items-center  px-2">
           <div
-            className="flex h-full min-w-0 flex-1 items-stretch gap-1"
-            role="tablist"
+            className="min-w-0 flex-1"
+            role="group"
             aria-label={t("inbox.issue.viewFilter")}
           >
-            {VIEW_TABS.map((tab) => {
-              const active = viewTab === tab;
-              return (
-                <button
-                  key={tab}
-                  type="button"
-                  role="tab"
-                  id={`inbox-view-tab-${tab}`}
-                  data-inbox-view-tab={tab}
-                  aria-selected={active}
-                  aria-controls="inbox-view-panel"
-                  tabIndex={active ? 0 : -1}
-                  onClick={() => changeViewTab(tab)}
-                  onKeyDown={(event) => moveViewTab(event, tab)}
-                  className={cn(
-                    "text-muted-foreground hover:text-foreground relative inline-flex min-w-0 flex-1 items-center justify-center gap-1 px-1.5 text-xs font-medium transition-colors",
-                    active && "text-foreground",
-                  )}
-                >
-                  <span className="block truncate">{t(`inbox.tabs.${tab}`)}</span>
-                  {active ? (
-                    <span className="bg-foreground absolute inset-x-1 bottom-0 h-0.5 rounded-full" />
-                  ) : null}
-                </button>
-              );
-            })}
+            <Segmented
+              stretch
+              tone="antd"
+              value={viewTab}
+              options={VIEW_TABS.map((tab) => ({
+                value: tab,
+                label: t(`inbox.tabs.${tab}`),
+              }))}
+              onChange={changeViewTab}
+            />
           </div>
           {viewTab === "attention" &&
           (inboxBadgeCount(snap.counts) > 0 ||
@@ -1501,15 +1393,14 @@ export const InboxView: FC = () => {
           ) : null}
         </div>
         {/* 搜索 / 筛选 / 刷新 */}
-        <div className="border-border/60 flex h-10 shrink-0 items-center gap-1 border-b px-2">
+        <div className=" flex h-10 shrink-0 items-center gap-1 px-2 border-b border-border/60">
           <div className="relative flex h-7 min-w-0 flex-1 items-center">
-            <SearchIcon className="text-muted-foreground pointer-events-none absolute left-2 size-3.5" />
             <input
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               placeholder={t("inbox.searchPlaceholder")}
               aria-label={t("inbox.searchPlaceholder")}
-              className="text-foreground placeholder:text-muted-foreground/60 h-7 w-full min-w-0 rounded-md bg-transparent pr-6 pl-7 text-xs outline-none"
+              className="text-foreground placeholder:text-muted-foreground/60 h-7 w-full min-w-0 rounded-md bg-transparent pr-6 pl-2 text-xs outline-none"
             />
             {query ? (
               <button
@@ -1553,6 +1444,38 @@ export const InboxView: FC = () => {
                 ) : null}
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-56 p-1">
+              <DropdownMenuSub>
+                <FilterSubTrigger
+                  label={t("inbox.filterMenu.source")}
+                  value={selectedSourceLabel}
+                />
+                <DropdownMenuSubContent className="w-48 p-1">
+                  <DropdownMenuRadioGroup
+                    value={sourceId}
+                    onValueChange={(value) => changeSource(value)}
+                  >
+                    {sourceTabs.map((tab) => {
+                      const Icon = tab.icon;
+                      return (
+                        <DropdownMenuRadioItem
+                          key={tab.id}
+                          value={tab.id}
+                          className="gap-2"
+                        >
+                          {tab.provider ? (
+                            <ProviderMark provider={tab.provider} />
+                          ) : Icon ? (
+                            <Icon className="size-4 shrink-0" />
+                          ) : null}
+                          <span className="min-w-0 flex-1 truncate">
+                            {tab.label}
+                          </span>
+                        </DropdownMenuRadioItem>
+                      );
+                    })}
+                  </DropdownMenuRadioGroup>
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
               {viewTab === "attention" ? (
                 <DropdownMenuSub>
                   <FilterSubTrigger
@@ -1859,77 +1782,7 @@ export const InboxView: FC = () => {
           </div>
         </div>
 
-        {/* 来源切换：下划线 tabs，溢出时用两侧箭头横向滚动 */}
-        <div className="flex shrink-0 items-center gap-0.5 border-b border-border/50 px-2">
-          {sourceEdges.left ? (
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              className="text-muted-foreground size-6 shrink-0"
-              aria-label={t("inbox.tabs.previousSource")}
-              onClick={() => scrollSources(-1)}
-            >
-              <ChevronLeftIcon className="size-3.5" />
-            </Button>
-          ) : null}
-          <div
-            ref={sourceScrollRef}
-            onScroll={updateSourceEdges}
-            className="scrollbar-none relative flex h-8 min-w-0 flex-1 items-stretch overflow-x-auto"
-          >
-            {sourceUnderline ? (
-              <span
-                aria-hidden
-                style={{
-                  left: sourceUnderline.left,
-                  width: sourceUnderline.width,
-                }}
-                className="bg-foreground pointer-events-none absolute bottom-0 h-0.5 rounded-full motion-safe:transition-[left,width] motion-safe:duration-500 motion-safe:ease-[cubic-bezier(0.16,1,0.3,1)]"
-              />
-            ) : null}
-            {sourceTabs.map((tab) => {
-              const active = sourceId === tab.id;
-              const Icon = tab.icon;
-              return (
-                <button
-                  key={tab.id}
-                  ref={(el) => {
-                    if (el) sourceButtonRefs.current.set(tab.id, el);
-                    else sourceButtonRefs.current.delete(tab.id);
-                  }}
-                  type="button"
-                  aria-current={active}
-                  aria-label={`${t("inbox.filterMenu.source")}：${tab.label}`}
-                  onClick={() => changeSource(tab.id)}
-                  className={cn(
-                    "flex shrink-0 items-center justify-center gap-1 px-4 text-xs  whitespace-nowrap transition-colors",
-                    active
-                      ? "text-foreground"
-                      : "text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  {tab.provider ? (
-                    <ProviderMark provider={tab.provider} />
-                  ) : Icon ? (
-                    <Icon className="size-3.5 shrink-0" />
-                  ) : null}
-                  {tab.label}
-                </button>
-              );
-            })}
-          </div>
-          {sourceEdges.right ? (
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              className="text-muted-foreground size-6 shrink-0"
-              aria-label={t("inbox.tabs.nextSource")}
-              onClick={() => scrollSources(1)}
-            >
-              <ChevronRightIcon className="size-3.5" />
-            </Button>
-          ) : null}
-        </div>
+      
 
         {/* Token 失效 / 同步失败：一条窄提示 + 重试同步 / 重新连接 */}
         {brokenSources.length > 0 ? (
@@ -2012,9 +1865,6 @@ export const InboxView: FC = () => {
 
         <div
           ref={listScrollRef}
-          id="inbox-view-panel"
-          role="tabpanel"
-          aria-labelledby={`inbox-view-tab-${viewTab}`}
           onFocusCapture={() => {
             listHasFocusRef.current = true;
           }}
@@ -2049,52 +1899,50 @@ export const InboxView: FC = () => {
               </div>
             )
           ) : visibleGroups.length === 0 ? (
-            <div className="flex min-h-full flex-col items-center justify-center px-6 py-10 text-center">
-              <p className="text-foreground/90 max-w-xs text-sm font-medium leading-6">
-                {empty.title}
-              </p>
-              <p className="text-muted-foreground mt-1.5 max-w-xs text-xs leading-5">
-                {empty.description}
-              </p>
-              {filtered ? (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="text-muted-foreground hover:text-foreground mt-3 h-7 gap-1 px-2 text-xs"
-                  onClick={clearInboxFilters}
-                >
-                  <RotateCcwIcon className="size-3.5" />
-                  {t("inbox.empty.clearFilters")}
-                </Button>
-              ) : viewTab === "attention" ? (
-                <div className="mt-3 flex flex-col items-center gap-1">
-                  {snoozedUnread > 0 ? (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      className="text-muted-foreground hover:text-foreground h-7 gap-1 px-2 text-xs"
-                      onClick={() =>
-                        applyAdvanced({ ...advanced, includeSnoozed: true })
-                      }
-                    >
-                      <ClockIcon className="size-3.5" />
-                      {t("inbox.empty.snoozedUnread", { count: snoozedUnread })}
-                    </Button>
-                  ) : null}
+            <EmptyState
+              illustration={<InboxEmptyArt className="w-40" />}
+              title={null}
+              description={empty.description}
+              className="min-h-full px-6 py-10"
+              action={
+                filtered ? (
                   <Button
-                    variant="ghost"
-                    size="sm"
-                    className="text-muted-foreground hover:text-foreground h-7 gap-1 px-2 text-xs"
-                    onClick={() => requestSettingsSection("inbox-sources")}
+                    variant="link"
+                    className={"cursor-pointer"}
+                    // className="text-muted-foreground hover:text-foreground h-7 gap-1 px-2 text-xs"
+                    onClick={clearInboxFilters}
                   >
-                    <PlusIcon className="size-3.5" />
-                    {hasConnectors
-                      ? t("inbox.issue.manageSources")
-                      : t("inbox.issue.addSource")}
+                    <RotateCcwIcon className="size-3.5" />
+                    {t("inbox.empty.clearFilters")}
                   </Button>
-                </div>
-              ) : null}
-            </div>
+                ) : viewTab === "attention" ? (
+                  <div className="flex flex-col items-center gap-1">
+                    {snoozedUnread > 0 ? (
+                      <Button
+                         variant="link"
+                        onClick={() =>
+                          applyAdvanced({ ...advanced, includeSnoozed: true })
+                        }
+                      >
+                        <ClockIcon className="size-3.5" />
+                        {t("inbox.empty.snoozedUnread", {
+                          count: snoozedUnread,
+                        })}
+                      </Button>
+                    ) : null}
+                    <Button
+                       variant="link"
+                      onClick={() => requestSettingsSection("inbox-sources")}
+                    >
+                      <PlusIcon className="size-3.5" />
+                      {hasConnectors
+                        ? t("inbox.issue.manageSources")
+                        : t("inbox.issue.addSource")}
+                    </Button>
+                  </div>
+                ) : null
+              }
+            />
           ) : (
             <div
               key={listScope}
@@ -2302,15 +2150,12 @@ export const InboxView: FC = () => {
           // 切换筛选时别闪一下「选择一条事项」的大空态；数据到了直接选中首条
           <div className="h-full" aria-busy="true" />
         ) : !selectedGroup || !selectedItem ? (
-          <div className="text-muted-foreground flex h-full flex-col items-center justify-center px-6 text-center text-xs">
-            <div className="relative mb-1 grid place-items-center">
-              <DotCloud className="h-40 w-60" />
-              <span className="bg-primary/5 text-primary ring-border/70 absolute grid size-14 place-items-center rounded-2xl ring-1 ring-inset">
-                <InboxIcon className="size-6" strokeWidth={1.75} />
-              </span>
-            </div>
-            <p>{t("inbox.issue.selectItem")}</p>
-          </div>
+          <EmptyState
+            size="panel"
+            illustration={<InboxEmptyArt className="w-56" />}
+            title={t("inbox.issue.selectItem")}
+            description={t("inbox.issue.detailIdle")}
+          />
         ) : selectedItem.kind === "external" ? (
           <ExternalIssueDetail
             key={selectedItem.id}

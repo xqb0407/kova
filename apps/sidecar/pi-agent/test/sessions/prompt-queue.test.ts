@@ -1,8 +1,10 @@
-import { describe, test, expect, beforeAll, afterAll } from "bun:test";
+import { describe, test, expect, beforeAll, afterAll, spyOn } from "bun:test";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { Agent } from "@earendil-works/pi-agent-core";
+import { wireSessionEvents } from "../../src/protocol/thread-events";
+import * as contextModule from "../../src/agent/context";
+import type { Agent, AgentEvent, AgentMessage } from "@earendil-works/pi-agent-core";
 import { initStorage, sessionPath } from "../../src/storage/storage";
 import {
   cancelAllEntries,
@@ -757,7 +759,12 @@ describe("dispatchPrompt: steer 并入当前轮", () => {
     const pb = dispatchPrompt("sb4", { type: "prompt", text: "B", threadId: "th-st4" });
     expect(queueSnapshot("th-st4").map((q) => q.reqId)).toEqual(["sb4"]);
 
-    await dispatch("cmd-st", { type: "queue_steer", requestId: "sb4" });
+    await expect(dispatch("stale", {
+      type: "queue_steer", requestId: "sb4", expectedTurnId: "previous-turn",
+    })).rejects.toThrow("no active turn");
+    expect(queueSnapshot("th-st4").map((q) => q.reqId)).toEqual(["sb4"]);
+    expect(steeredOf(run.agent)).toHaveLength(0);
+    await dispatch("cmd-st", { type: "queue_steer", requestId: "sb4", expectedTurnId: "sa4" });
     expect(responses("cmd-st").at(-1)?.type).toBe("queue_steered");
 
     // 项已移除；其退化流只发 start（finish 挂到宿主轮收尾）；
@@ -797,6 +804,76 @@ describe("dispatchPrompt: steer 并入当前轮", () => {
     expect(queueSnapshot("th-st4")).toEqual([]);
     expect(isQueuePaused("th-st4")).toBe(false);
     resetQueueForTests();
+  });
+
+  test("轮末双条并入溢出：压缩后同批重试，只结算一次宿主轮", async () => {
+    resetQueueForTests();
+    lines.length = 0;
+    const threadId = "late-steer-overflow";
+    const run = await resolveSession(threadId);
+    const agent = makeFakeAgent(0, 0);
+    run.agent = agent;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => { markStarted = resolve; });
+    const queue: AgentMessage[] = [];
+    const attempts: AgentMessage[][] = [];
+    const reply = (stopReason: string) => ({
+      role: "assistant", content: [{ type: "text", text: "ok" }], stopReason, timestamp: 1,
+    }) as AgentMessage;
+    let listener!: (event: AgentEvent) => void;
+    agent.subscribe = (fn) => { listener = (event) => { void fn(event, new AbortController().signal); }; return () => {}; };
+    agent.steer = (message) => { queue.push(message); };
+    agent.peekQueuedMessages = () => [...queue];
+    agent.prompt = async (input) => {
+      listener({ type: "agent_start" });
+      if (!attempts.length) {
+        markStarted();
+        await gate;
+      } else {
+        expect(Array.isArray(input)).toBe(true);
+        attempts.push(input as AgentMessage[]);
+        agent.state.messages.push(...input as AgentMessage[]);
+      }
+      const answer = reply("stop");
+      agent.state.messages.push(answer);
+      listener({ type: "agent_end", messages: [answer] });
+    };
+    agent.continue = async () => {
+      listener({ type: "agent_start" });
+      attempts.push(queue.splice(0));
+      const error = reply("error");
+      agent.state.messages.push(...attempts[0]!, error);
+      run.pendingOverflowRecovery = true;
+      listener({ type: "agent_end", messages: [error] });
+    };
+    wireSessionEvents(run);
+    const compact = spyOn(contextModule, "runCompaction").mockImplementation(async () => ({
+      ok: true, generation: ++run.compactionGeneration, tokensBefore: 100, summarized: true, summary: "summary",
+    }));
+    try {
+      const main = dispatchPrompt("host", { threadId, text: "start" });
+      await started;
+      const queued = ["A", "B"].map((id) => dispatchPrompt(id, { threadId, text: id }));
+      for (const id of ["A", "B"]) {
+        await dispatch(`merge-${id}`, { type: "queue_steer", requestId: id, expectedTurnId: "host" });
+      }
+      release();
+      await Promise.all([main, ...queued]);
+      expect(compact).toHaveBeenCalledTimes(1);
+      expect(attempts).toHaveLength(2);
+      expect(attempts[1]).toEqual(attempts[0]!);
+      expect(attempts[1]!.map((m) => (m as { steerRequestId?: string }).steerRequestId)).toEqual(["A", "B"]);
+      expect(attempts[1]!).toEqual(agent.state.messages.filter((m) => m.role === "user"));
+      const events = lines.map((line) => JSON.parse(line)).filter((line) => line.type === "thread_event");
+      expect(events.filter((e) => e.event.type === "agent_start")).toHaveLength(1);
+      expect(events.filter((e) => e.event.type === "agent_end").map((e) => e.event.stopReason)).toEqual(["stop"]);
+      expect(queueSnapshot(threadId)).toEqual([]);
+    } finally {
+      release();
+      compact.mockRestore();
+    }
   });
 
   test("queue_steer 无活跃轮/未知项：报错且项原位保留", async () => {

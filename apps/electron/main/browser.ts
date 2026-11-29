@@ -94,8 +94,55 @@ const PANEL_WAIT_MS = 5_000;
 /** 「面板没开」的统一错误口径（工具错误串历史上被模型按字面理解，别改） */
 const PANEL_NOT_OPEN = "browser panel is not open: call browser_navigate first";
 
+type CancelGuardLike = { isCancelled?: () => boolean };
+
 type ViewportMode = { mode: "fill" } | { mode: "fixed"; width: number; height: number };
 
+const PANEL_PARTITION = BROWSER_PARTITION;
+
+/** 清渲染缓存（HTTP 缓存 / Cache Storage / Service Worker），保留 Cookie 与登录态 */
+async function browserClearCache(): Promise<null> {
+  await session.fromPartition(PANEL_PARTITION).clearCache();
+  return null;
+}
+
+/** 清全部站点数据（Cookie / localStorage / IndexedDB …）+ 缓存，不可撤销；
+ *  清完顺手重载面板，让"已退出登录"立刻可见 */
+async function browserClearData(): Promise<null> {
+  const s = session.fromPartition(PANEL_PARTITION);
+  await s.clearStorageData();
+  await s.clearCache();
+  // 站点权限记录与会话数据同生命周期：清数据即回到「每次询问」，避免
+  // 已清空的站点仍凭旧记录继续拿到摄像头/定位。
+  await clearBrowserPermissions();
+  for (const { wc } of pages.values()) {
+    try {
+      wc.reload();
+    } catch {
+      /* 面板未就绪/正在导航：忽略 */
+    }
+  }
+  return null;
+}
+
+/** 程序化打开浏览器面板（e2e 与未来“在面板中打开”入口）：
+ *  渲染端按当前会话开一个浏览器标签；URL 走同一白名单。 */
+function browserOpenPanel(args: { url?: unknown }): null {
+  const raw = typeof args?.url === "string" ? args.url.trim() : "";
+  if (raw.length > 0 && !isAllowedBrowserUrl(raw)) {
+    throw new Error(`browser_open_panel: blocked unsupported url: ${raw}`);
+  }
+  emitToWindow("main", "browser:open-panel", raw.length > 0 ? { url: raw } : {});
+  return null;
+}
+
+function sanitizeDownloadName(raw: string): string {
+  const cleaned = (raw ?? "").replace(/[\\/:*?"<>|\x00-\x1f]/g, "_").trim();
+  return (cleaned.length > 0 ? cleaned : "download").slice(0, 120);
+}
+
+// Each page owns its navigation, console, viewport and in-flight action state.
+function createBrowserPage(notify: (name: string, payload: Record<string, unknown>) => void) {
 const state: { viewport: ViewportMode } = { viewport: { mode: "fill" } };
 
 let guest: WebContents | null = null;
@@ -200,7 +247,7 @@ async function evalAction(js: string, what: string): Promise<any> {
   return v;
 }
 
-type CancelGuardLike = { isCancelled?: () => boolean };
+
 
 function cancelled(guard?: CancelGuardLike): boolean {
   return guard?.isCancelled?.() === true;
@@ -302,34 +349,6 @@ async function waitStable(
 /** 面板 `<webview>` 的持久化分区（渲染端 partition 属性同值）：清除类操作
  *  落在它的 session 上。**不要用删磁盘目录的方式替代**——应用运行时目录
  *  被 session 占着句柄，删不干净、还会留下半截缓存。 */
-const PANEL_PARTITION = BROWSER_PARTITION;
-
-/** 清渲染缓存（HTTP 缓存 / Cache Storage / Service Worker），保留 Cookie 与登录态 */
-export async function browserClearCache(): Promise<null> {
-  await session.fromPartition(PANEL_PARTITION).clearCache();
-  return null;
-}
-
-/** 清全部站点数据（Cookie / localStorage / IndexedDB …）+ 缓存，不可撤销；
- *  清完顺手重载面板，让"已退出登录"立刻可见 */
-export async function browserClearData(): Promise<null> {
-  const s = session.fromPartition(PANEL_PARTITION);
-  await s.clearStorageData();
-  await s.clearCache();
-  // 站点权限记录与会话数据同生命周期：清数据即回到「每次询问」，避免
-  // 已清空的站点仍凭旧记录继续拿到摄像头/定位。
-  await clearBrowserPermissions();
-  const wc = ensureGuest();
-  if (wc) {
-    try {
-      wc.reload();
-    } catch {
-      /* 面板未就绪/正在导航：忽略 */
-    }
-  }
-  return null;
-}
-
 /* ------------------------------ 控制台日志 ------------------------------ */
 
 type ConsoleLevel = "error" | "warning" | "info" | "debug";
@@ -379,7 +398,7 @@ function flushConsole(): void {
   }
   if (consolePending.length === 0) return;
   const batch = consolePending.splice(0, consolePending.length);
-  emitToWindow("main", "browser:console", { entries: batch });
+  notify("browser:console", { entries: batch });
 }
 
 function clearConsole(): void {
@@ -392,7 +411,7 @@ function clearConsole(): void {
   }
   // 主进程清了、渲染端没清会让旧页日志一直挂在面板上（导航/面板重建后
   // 错误计数还是上一页的）。reset 帧让两侧同一时刻归零。
-  emitToWindow("main", "browser:console", { entries: [], reset: true });
+  notify("browser:console", { entries: [], reset: true });
 }
 
 /** 面板内页面统一用应用同款细滚动条：guest 页面默认滚动条是 Chromium 原生
@@ -481,12 +500,12 @@ function wireConsole(wc: WebContents): void {
 }
 
 /** 面板底部控制台：全量拉取（挂载/重连时对齐真相） */
-export function browserConsoleGet(): any {
+function browserConsoleGet(): any {
   return { entries: consoleEntries.slice() };
 }
 
 /** 面板底部控制台：手动清空 */
-export function browserConsoleClear(): null {
+function browserConsoleClear(): null {
   clearConsole();
   return null;
 }
@@ -651,7 +670,7 @@ function holdGuest(wc: WebContents, owner: string | null): WebContents {
 }
 
 /** `<webview>` guest 显式绑定：渲染端（did-attach / dom-ready 后）上报 id 与属主。 */
-export function browserBindGuest(args: {
+function browserBindGuest(args: {
   webContentsId?: number | null;
   threadId?: unknown;
 }): null {
@@ -687,21 +706,6 @@ function assertGuestOwner(owner: string): void {
   }
 }
 
-/** UI 兜底发现：本应用只有浏览器面板一个 `<webview>`。只允许 UI 命令使用；
- *  agent 工具必须走显式绑定（否则后台会话会抢走前台会话的页面）。 */
-function discoverGuestForUi(): WebContents | null {
-  if (guest && !guest.isDestroyed()) return guest;
-  for (const wc of webContents.getAllWebContents()) {
-    if (wc.isDestroyed()) continue;
-    try {
-      if (wc.getType() === "webview") return holdGuest(wc, null);
-    } catch {
-      /* 某些内部 webContents 不支持 getType：跳过 */
-    }
-  }
-  return null;
-}
-
 /** 取 guest：显式绑定优先；工具执行期间禁止兜底发现，并做属主校验。 */
 function ensureGuest(): WebContents | null {
   const wc = guest && !guest.isDestroyed() ? guest : null;
@@ -711,7 +715,7 @@ function ensureGuest(): WebContents | null {
     assertGuestOwner(activeToolOwner);
   }
   if (wc) return wc;
-  return activeToolOwner === null ? discoverGuestForUi() : null;
+  return null;
 }
 
 /** 等 guest 就绪：同一轮里 data-panelOpen 帧与工具调用前后脚到达，渲染端挂载
@@ -752,14 +756,14 @@ function viewportPayload(vp: ViewportMode): any {
  *  并广播，页面重排交给元素尺寸变化（fill=撑满面板 / fixed=居中固定尺寸） */
 function setViewport(vp: ViewportMode): void {
   state.viewport = vp;
-  emitToWindow("main", "browser:viewport", viewportPayload(vp));
+  notify("browser:viewport", viewportPayload(vp));
 }
 
 function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
 }
 
-export function browserViewportSet(args: { mode?: string | null; width?: number | null; height?: number | null }): null {
+function browserViewportSet(args: { mode?: string | null; width?: number | null; height?: number | null }): null {
   const vp: ViewportMode =
     args?.mode === "fixed" && args.width != null && args.height != null
       ? { mode: "fixed", width: clamp(Number(args.width), 200, 4000), height: clamp(Number(args.height), 200, 4000) }
@@ -768,22 +772,11 @@ export function browserViewportSet(args: { mode?: string | null; width?: number 
   return null;
 }
 
-export function browserViewportGet(): any {
+function browserViewportGet(): any {
   return viewportPayload(state.viewport);
 }
 
-/** 程序化打开浏览器面板（e2e 与未来“在面板中打开”入口）：
- *  渲染端按当前会话开一个浏览器标签；URL 走同一白名单。 */
-export function browserOpenPanel(args: { url?: unknown }): null {
-  const raw = typeof args?.url === "string" ? args.url.trim() : "";
-  if (raw.length > 0 && !isAllowedBrowserUrl(raw)) {
-    throw new Error(`browser_open_panel: blocked unsupported url: ${raw}`);
-  }
-  emitToWindow("main", "browser:open-panel", raw.length > 0 ? { url: raw } : {});
-  return null;
-}
-
-export async function browserOpenDevtools(): Promise<null> {
+async function browserOpenDevtools(): Promise<null> {
   const wc = ensureGuest();
   if (!wc) throw new Error("browser panel not open");
   // 同一个 webContents 只能挂一个 debugger：先让出 CDP，DevTools 才能打开。
@@ -886,7 +879,7 @@ const PICK_TIMEOUT_MS = 120_000;
 
 /** 页面元素拾取：返回 {ok:false} 表示用户取消/超时；成功时附元素截图（尽力而为）。
  *  截图走 capturePage + rect 裁剪（CSS 像素 = DIP），面积过大时跳过（base64 太大没意义）。 */
-export async function browserPickElement(): Promise<any> {
+async function browserPickElement(): Promise<any> {
   const wc = ensureGuest();
   if (!wc) throw new Error("browser panel not open");
   const timeout = new Promise<{ ok: false; timeout: true }>((resolve) =>
@@ -928,7 +921,7 @@ export async function browserPickElement(): Promise<any> {
 }
 
 /** 取消进行中的拾取（面板上的"取消"按钮；Esc 也可以，在页面里生效） */
-export async function browserPickCancel(): Promise<null> {
+async function browserPickCancel(): Promise<null> {
   const wc = ensureGuest();
   if (!wc) return null;
   await wc
@@ -944,7 +937,7 @@ export async function browserPickCancel(): Promise<null> {
  *  DevTools 前端是异步加载的：opened 事件 ≠ 前端就绪，发键前留一小段
  *  加载窗口（轮询 dom-ready 拿不到 DevTools 的 WebContents 事件面，
  *  短延时是最稳的近似；按键失败不影响 DevTools 已打开这一事实）。 */
-export async function browserDevtoolsCommand(args: { command?: string | null }): Promise<null> {
+async function browserDevtoolsCommand(args: { command?: string | null }): Promise<null> {
   const wc = ensureGuest();
   if (!wc) throw new Error("browser panel not open");
   const cmd = String(args?.command ?? "open");
@@ -1005,7 +998,7 @@ async function snapshotOutput(): Promise<any> {
   return { output: out, url, title, truncated: formatted.truncated };
 }
 
-export async function currentUrl(): Promise<string> {
+async function currentUrl(): Promise<string> {
   if (!ensureGuest()) throw new Error(PANEL_NOT_OPEN);
   const v = await pageState();
   const url = String(v?.url ?? "").trim();
@@ -1125,6 +1118,7 @@ async function focusGuestForKeyboard(guestWc: WebContents): Promise<boolean> {
         var id = 0;
         try { id = wv.getWebContentsId(); } catch (e) { continue; }
         if (id !== ${guestWc.id}) continue;
+        if (wv.closest("[inert]")) return false;
         try { wv.focus(); } catch (e) { return false; }
         return document.activeElement === wv;
       }
@@ -1539,7 +1533,7 @@ async function reloadPage(guard?: CancelGuardLike): Promise<any> {
  * 无 url 必须在属主上下文里取 URL（currentUrl → ensureGuest 会校验 owner）。
  * 阶段 3 会把无 url 分支换成 CDP 活页面截图。
  */
-export async function captureLive(
+async function captureLive(
   p: any,
   owner: string,
   guard?: CancelGuardLike,
@@ -1570,7 +1564,7 @@ export async function captureLive(
   });
 }
 
-export async function runTool(
+async function runTool(
   name: string,
   p: any,
   owner = "",
@@ -2016,21 +2010,8 @@ function pushDownloadNote(note: string): void {
   while (downloadNotes.length > 20) downloadNotes.shift();
 }
 
-function sanitizeDownloadName(raw: string): string {
-  const cleaned = (raw ?? "").replace(/[\\/:*?"<>|\x00-\x1f]/g, "_").trim();
-  return (cleaned.length > 0 ? cleaned : "download").slice(0, 120);
-}
 
-let downloadsInstalled = false;
-
-/** 面板 guest 的下载：落到 <appData>/browser-downloads，并在动作结果里留旁注。 */
-function installBrowserDownloads(): void {
-  if (downloadsInstalled) return;
-  downloadsInstalled = true;
-  const target = session.fromPartition(PANEL_PARTITION);
-  target.on("will-download", (_event, item, wc) => {
-    // 只接管面板 guest 的下载；隐藏截图窗口的下载不写进浏览器下载目录。
-    if (!guest || wc !== guest) return;
+function download(item: Electron.DownloadItem) {
     const dir = join(appDataDir(), "browser-downloads");
     try {
       mkdirSync(dir, { recursive: true });
@@ -2045,59 +2026,106 @@ function installBrowserDownloads(): void {
       return;
     }
     pushDownloadNote(`下载已开始: ${name} → ${path}`);
-    emitToWindow("main", "browser:download", { name, path, state: "started" });
+    notify("browser:download", { name, path, state: "started" });
     item.once("done", (_e, state) => {
       const label = state === "completed" ? "完成" : state === "cancelled" ? "取消" : "失败";
       pushDownloadNote(`下载${label}: ${name} → ${path}`);
-      emitToWindow("main", "browser:download", { name, path, state });
+      notify("browser:download", { name, path, state });
     });
-  });
+}
+  return { browserBindGuest, browserConsoleGet, browserConsoleClear, browserOpenDevtools,
+    browserPickElement, browserPickCancel, browserDevtoolsCommand, browserViewportGet,
+    browserViewportSet, captureLive, runTool, download };
 }
 
-export function setupBrowserCommands(register: (name: string, fn: (args: any) => any) => void): void {
+type Page = { owner: string; tabId: string; wc: WebContents; selected: boolean; visible: boolean; api: ReturnType<typeof createBrowserPage> };
+const pages = new Map<number, Page>();
+
+function bindPage(args: any, sender?: WebContents) {
+  const wc = webContents.fromId(Number(args.webContentsId));
+  if (!wc || wc.isDestroyed() || wc.getType() !== "webview" || !wc.hostWebContents ||
+      (sender && wc.hostWebContents.id !== sender.id)) throw new Error("Invalid browser guest");
+  const owner = String(args.threadId ?? "");
+  const tabId = String(args.tabId ?? wc.id);
+  let page = pages.get(wc.id);
+  if (page && (page.owner !== owner || page.tabId !== tabId)) throw new Error("Browser guest already bound");
+  if (!page) {
+    const host = wc.hostWebContents;
+    const api = createBrowserPage((event, payload) => {
+      if (!host.isDestroyed()) host.send("kova-event", { event, payload: { ...payload, tabId, threadId: owner } });
+    });
+    api.browserBindGuest(args);
+    page = { wc, tabId, owner, selected: false, visible: false, api };
+    pages.set(wc.id, page);
+    const id = wc.id;
+    wc.once("destroyed", () => pages.delete(id));
+  }
+  page.selected = args.selected !== false;
+  page.visible = args.visible !== false;
+  return null;
+}
+
+function selectedPage(owner: string) {
+  const matches = [...pages.values()].filter((p) => p.owner === owner && p.selected && !p.wc.isDestroyed());
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+export async function runTool(name: string, params: any, owner = "", guard?: CancelGuardLike) {
+  if (!owner) throw new Error("browser tool call has no conversation owner");
+  const deadline = Date.now() + PANEL_WAIT_MS;
+  let page = selectedPage(owner);
+  while (!page && name === "browser_navigate" && Date.now() < deadline && !guard?.isCancelled?.()) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    page = selectedPage(owner);
+  }
+  if (!page) throw new Error(PANEL_NOT_OPEN);
+  return page.api.runTool(name, params, owner, guard);
+}
+
+export async function captureLive(params: any, owner: string, guard?: CancelGuardLike) {
+  if (typeof params?.url === "string" && params.url.trim()) {
+    const shot = await import("./browser-shot");
+    return shot.capture(params.url.trim(), params.maxDim ?? null, params.quality ?? null, guard);
+  }
+  const page = owner && selectedPage(owner);
+  if (!page) throw new Error(PANEL_NOT_OPEN);
+  return page.api.captureLive(params, owner, guard);
+}
+
+export function setupBrowserCommands(register: (name: string, fn: (args: any, ctx: {sender?: WebContents}) => any) => void): void {
   installBrowserDialogHandler();
-  installBrowserDownloads();
-  register("browser_bind_guest", (a) => browserBindGuest(a ?? {}));
-  register("browser_open_devtools", () => browserOpenDevtools());
-  register("browser_devtools_command", (a) => browserDevtoolsCommand(a ?? {}));
-  register("browser_console_get", () => browserConsoleGet());
-  register("browser_console_clear", () => browserConsoleClear());
-  register("browser_clear_cache", () => browserClearCache());
-  register("browser_clear_data", () => browserClearData());
-  register("browser_pick_element", () => browserPickElement());
-  register("browser_pick_cancel", () => browserPickCancel());
-  register("browser_viewport_set", (a) => browserViewportSet(a ?? {}));
-  register("browser_viewport_get", () => browserViewportGet());
-  register("browser_open_panel", (a) => browserOpenPanel(a ?? {}));
+  session.fromPartition(BROWSER_PARTITION).on("will-download", (_event, item, wc) => pages.get(wc.id)?.api.download(item));
+  register("browser_bind_guest", (a, ctx) => bindPage(a, ctx?.sender));
+  register("browser_open_panel", browserOpenPanel);
+  register("browser_clear_cache", browserClearCache);
+  register("browser_clear_data", browserClearData);
   register("browser_permission_resolve", (a) => resolveBrowserPermissionPrompt(a ?? {}));
   register("browser_permission_clear", () => clearBrowserPermissions());
-  // 仅开发构建：e2e 需要绕过 sidecar 直接驱动面板（真实工具链路仍是
-  // sidecar → hostToolCall → runTool）。打包版一律拒绝。
-  register("browser_debug_state", () => {
+  function uiPage(a: any, sender?: WebContents) {
+    return [...pages.values()].find((p) => (!sender || p.wc.hostWebContents?.id === sender.id) &&
+      (a?.tabId ? p.tabId === a.tabId && p.owner === a.threadId : p.visible));
+  }
+  const commands = {
+    browser_console_get: "browserConsoleGet", browser_console_clear: "browserConsoleClear",
+    browser_pick_element: "browserPickElement", browser_pick_cancel: "browserPickCancel",
+    browser_viewport_get: "browserViewportGet", browser_viewport_set: "browserViewportSet",
+    browser_open_devtools: "browserOpenDevtools", browser_devtools_command: "browserDevtoolsCommand",
+  } as const;
+  for (const [name, method] of Object.entries(commands)) {
+    register(name, (a, ctx) => {
+      const page = uiPage(a, ctx?.sender);
+      if (!page) throw new Error(PANEL_NOT_OPEN);
+      return page.api[method](a ?? {});
+    });
+  }
+  register("browser_debug_state", (a, ctx) => {
     if (app.isPackaged) throw new Error("browser_debug_state is dev-only");
-    let url = "";
-    try {
-      if (guest && !guest.isDestroyed()) url = guest.getURL();
-    } catch {
-      /* 销毁竞态：回空 */
-    }
-    return {
-      owner: guestOwner,
-      guestId: guest && !guest.isDestroyed() ? guest.id : null,
-      url,
-    };
+    const page = uiPage(a, ctx?.sender);
+    return { owner: page?.owner ?? null, guestId: page?.wc.id ?? null, url: page?.wc.getURL() ?? "" };
   });
-  register("browser_debug_tool", (a) => {
+  register("browser_debug_tool", (a, ctx) => {
     if (app.isPackaged) throw new Error("browser_debug_tool is dev-only");
-    const name = typeof a?.name === "string" ? a.name : "";
-    const params = a?.params && typeof a.params === "object" ? a.params : {};
-    const owner =
-      typeof a?.threadId === "string" && a.threadId.length > 0
-        ? a.threadId
-        : (guestOwner ?? "");
-    if (name === "browser_shot") {
-      return captureLive(params, owner, { isCancelled: () => false });
-    }
-    return runTool(name, params, owner, { isCancelled: () => false });
+    const owner = a.threadId ?? uiPage(a, ctx?.sender)?.owner ?? "";
+    return a.name === "browser_shot" ? captureLive(a.params, owner) : runTool(a.name, a.params, owner);
   });
 }
