@@ -51,6 +51,40 @@ export function setupBridgeCommands(register: (name: string, fn: (args: any, ctx
     return null;
   });
   register("win_is_maximized", (_a, ctx) => winOf(ctx).isMaximized());
+  /** Windows 自绘标题栏的「退出」菜单项：关窗在 Windows 只是收进托盘，
+   *  真正退出走 app.quit（与托盘菜单同一入口，before-quit 收尾链不变） */
+  register("app_quit", () => {
+    app.quit();
+    return null;
+  });
+  /** 标题栏「编辑」菜单：走 webContents 的原生编辑动作（execCommand
+   *  在 Chromium 里对 paste/undo 已不可靠），焦点控件由渲染进程决定 */
+  register("app_edit", (a: { action?: unknown }, ctx) => {
+    const wc = ctx.sender;
+    switch (a?.action) {
+      case "undo":
+        wc.undo();
+        break;
+      case "redo":
+        wc.redo();
+        break;
+      case "cut":
+        wc.cut();
+        break;
+      case "copy":
+        wc.copy();
+        break;
+      case "paste":
+        wc.paste();
+        break;
+      case "selectAll":
+        wc.selectAll();
+        break;
+      default:
+        break;
+    }
+    return null;
+  });
   /** 拖拽起点快照：位置与窗口态一次取全，避免多次 IPC 之间状态变化 */
   register("win_get_drag_state", (_a, ctx) => {
     const w = winOf(ctx);
