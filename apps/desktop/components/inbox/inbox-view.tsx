@@ -444,6 +444,13 @@ export const InboxView: FC = () => {
   /** 会话列表快照版本：项目/会话映射回填后重算项目筛选 */
   const sessionPrefsVersion = useSessionPrefsVersion();
   const [selectedGroupKey, setSelectedGroupKey] = useState<string | null>(null);
+  /** 「待关注」里点开即标已读：刚点开的那一组先钉在列表原位。否则刷新后
+   *  这一行连同右栏一起消失，页面变空，只能再切到历史里找回来 */
+  const [pinnedGroup, setPinnedGroup] = useState<{
+    key: string;
+    index: number;
+    group: InboxGroup;
+  } | null>(null);
   /** 键盘 roving tabindex：只有当前行是 Tab 停靠点，↑/↓ 在行间移动 */
   const [focusGroupKey, setFocusGroupKey] = useState<string | null>(null);
   /** 行被已读/归档移除时，焦点需要落到新的第一行，而不是掉到 body */
@@ -715,14 +722,40 @@ export const InboxView: FC = () => {
     }
   }, [groups, filterTransitioning, snap.loading, listScope]);
   const cachedGroups = lastGroupsRef.current;
-  const visibleGroups = awaitingData
+  const baseVisibleGroups = awaitingData
     ? cachedGroups.scope === listScope
       ? cachedGroups.groups
       : NO_GROUPS
     : groups;
+  /**
+   * 刚点开的那一组被标已读后，会从「待关注」的服务端结果里消失（attention =
+   * requiresAction || 未读）。把它按点击时的位置补回可见列表，右栏选择才不会
+   * 跟着落空；用户换选其它行或切换 Tab 时自动放开（见下面的清理 effect）。
+   */
+  const visibleGroups = useMemo(() => {
+    if (!pinnedGroup || viewTab !== "attention") return baseVisibleGroups;
+    if (pinnedGroup.key !== selectedGroupKey) return baseVisibleGroups;
+    if (baseVisibleGroups.some((group) => group.key === pinnedGroup.key)) {
+      return baseVisibleGroups;
+    }
+    const at = Math.min(pinnedGroup.index, baseVisibleGroups.length);
+    return [
+      ...baseVisibleGroups.slice(0, at),
+      pinnedGroup.group,
+      ...baseVisibleGroups.slice(at),
+    ];
+  }, [baseVisibleGroups, pinnedGroup, selectedGroupKey, viewTab]);
   const awaitingGroups = awaitingData && visibleGroups.length === 0;
   /** 同筛选的列表重拉：保留旧行但置灰，避免列表闪空 */
   const showingCachedGroups = awaitingData && visibleGroups.length > 0;
+
+  // 换选到别的行、切 Tab（或筛选把选中清空）时释放钉住的旧行
+  useEffect(() => {
+    if (!pinnedGroup) return;
+    if (viewTab !== "attention" || selectedGroupKey !== pinnedGroup.key) {
+      setPinnedGroup(null);
+    }
+  }, [pinnedGroup, selectedGroupKey, viewTab]);
 
   // 列表接近底部时自动续拉下一页（每页 50 条，游标由 store 维护）。
   // 筛选已下发服务端，正常情况下每页都有内容；仍保留「可见行数不增长就停」
@@ -772,6 +805,37 @@ export const InboxView: FC = () => {
   const readOnly = viewTab === "history" || viewTab === "archived";
 
   /**
+   * 阅读中的一组先钉在列表原位：标已读后它会离开「待关注」，但用户正在看，
+   * 不该连行带详情一起消失。这里顺手把展示用的副本标成已读，圆点立即清掉。
+   */
+  const pinGroupWhileReading = (group: InboxGroup) => {
+    if (viewTab !== "attention") return;
+    const readAt = new Date().toISOString();
+    const items = group.items.map((item) =>
+      item.readAt ? item : { ...item, readAt },
+    );
+    const latest =
+      items.find((item) => item.id === group.latest.id) ?? group.latest;
+    const index = visibleGroups.findIndex((entry) => entry.key === group.key);
+    setPinnedGroup({
+      key: group.key,
+      index: index >= 0 ? index : 0,
+      group: { ...group, items, latest, hasUnread: false },
+    });
+  };
+
+  /**
+   * 显式动作（归档/稍后/删除/结算）落到正在阅读的那一行时放开钉住，让这一行
+   * 按动作结果正常离场；动作作用在别的行上则不影响正在阅读的那一行。
+   */
+  const releasePinnedGroup = (itemIds: readonly string[]) => {
+    if (!pinnedGroup) return;
+    if (pinnedGroup.group.items.some((item) => itemIds.includes(item.id))) {
+      setPinnedGroup(null);
+    }
+  };
+
+  /**
    * 打开聚合行 = 看过这个任务的更新：把组内未读一起标已读。
    * 列表只展示每组最新一条，较早的未读事件没有单独入口；只标最新一条会让
    * 圆点永远清不掉（用户只能归档或「全部标为已读」）。requiresAction 的条目
@@ -781,6 +845,7 @@ export const InboxView: FC = () => {
   const markGroupRead = (group: InboxGroup) => {
     const ids = unreadItemIdsOfGroup(group);
     if (ids.length === 0) return;
+    if (group.key === selectedGroupKey) pinGroupWhileReading(group);
     void updateInboxItems(ids, { read: true }).catch(() => {});
   };
 
@@ -840,6 +905,7 @@ export const InboxView: FC = () => {
     );
     if (group) {
       setSelectedGroupKey(group.key);
+      pinGroupWhileReading(group);
       const ids = unreadItemIdsOfGroup(group);
       if (ids.length > 0) {
         void updateInboxItems(ids, { read: true }).catch(() => {});
@@ -850,7 +916,10 @@ export const InboxView: FC = () => {
         tab: "attention",
         sessionTitles,
       })[0];
-      if (fallback) setSelectedGroupKey(fallback.key);
+      if (fallback) {
+        setSelectedGroupKey(fallback.key);
+        pinGroupWhileReading(fallback);
+      }
       if (!item.readAt) {
         void updateInboxItems([item.id], { read: true }).catch(() => {});
       }
@@ -1026,6 +1095,7 @@ export const InboxView: FC = () => {
       return;
     }
     if (action === "mark_read" || action === "mark_unread") {
+      releasePinnedGroup([item.id]);
       try {
         await updateInboxItems([item.id], { read: action === "mark_read" });
       } catch (error) {
@@ -1036,6 +1106,7 @@ export const InboxView: FC = () => {
     try {
       // 审批的「允许并记住」、提问的 answers 都在 payload 里；丢掉它会让
       // 回答以空数组结算，Agent 收不到用户答案。
+      releasePinnedGroup([item.id]);
       await runInboxAction(item.id, action, payload);
       if (action === "archive" || action === "unarchive") {
         toast.success(t(`inbox.actionDone.${action}`));
@@ -1046,6 +1117,7 @@ export const InboxView: FC = () => {
   };
 
   const handleArchive = async (item: InboxItem, archived: boolean) => {
+    releasePinnedGroup([item.id]);
     try {
       await updateInboxItems([item.id], { archived });
       toast.success(
@@ -1060,6 +1132,7 @@ export const InboxView: FC = () => {
   const handleGroupArchive = async (group: InboxGroup, archived: boolean) => {
     const ids = archivableItemIdsOfGroup(group, archived);
     if (ids.length === 0) return;
+    releasePinnedGroup(ids);
     try {
       await updateInboxItems(ids, { archived });
       toast.success(
@@ -1071,6 +1144,7 @@ export const InboxView: FC = () => {
   };
 
   const handleMarkUnread = async (item: InboxItem) => {
+    releasePinnedGroup([item.id]);
     try {
       await updateInboxItems([item.id], { read: false });
     } catch (error) {
@@ -1085,6 +1159,7 @@ export const InboxView: FC = () => {
   ) => {
     const ids = items.map((item) => item.id);
     if (ids.length === 0) return;
+    releasePinnedGroup(ids);
     try {
       await updateInboxItems(ids, {
         snoozedUntil: preset ? snoozeUntil(preset) : null,
@@ -1180,11 +1255,10 @@ export const InboxView: FC = () => {
     const request = deleteRequest;
     setDeleteRequest(null);
     if (!request) return;
+    const ids = request.items.map((item) => item.id);
+    releasePinnedGroup(ids);
     try {
-      await updateInboxItems(
-        request.items.map((item) => item.id),
-        { deleted: true },
-      );
+      await updateInboxItems(ids, { deleted: true });
       toast.success(t("inbox.actionDone.delete"));
     } catch (error) {
       showError(error);
@@ -1985,6 +2059,9 @@ export const InboxView: FC = () => {
                           onFocus={() => setFocusGroupKey(group.key)}
                           onKeyDown={(event) => moveRowFocus(event, group)}
                           onClick={() => {
+                            // 先钉住这一行：markGroupRead 之后它会离开待关注，
+                            // 不能等刷新回来再补，否则中间会空一帧
+                            pinGroupWhileReading(group);
                             setSelectedGroupKey(group.key);
                             markGroupRead(group);
                           }}
