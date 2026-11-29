@@ -90,6 +90,8 @@ export type PiStopReason = "stop" | "length" | "toolUse" | "error" | "aborted";
 // ---------------------------------------------------------------------------
 
 export interface PiUserMessage {
+  /** 已受理的并入请求，供队列行与消息气泡逐条对账。 */
+  steerRequestId?: string;
   role: "user";
   content: string | PiUserContent[];
   timestamp: number;
@@ -598,7 +600,7 @@ export type PiHostUiResponse =
 
 export type PiClientEventBody =
   | { type: "snapshot"; snapshot: PiThreadSnapshot }
-  | { type: "agent_start" }
+  | { type: "agent_start"; turnId?: string }
   // 本地改动（完成提醒缺口3）：sidecar agent_end 随帧带收尾定调字段
   | {
       type: "agent_end";
@@ -768,7 +770,7 @@ export interface PiClient {
    *  队列暂停中调用会隐式恢复（用户要求马上执行）。 */
   queuePromote?(threadId: string, id: string): Promise<void>;
   /** 并入当前轮：排队项注入活跃轮（不中止不排队）。无活跃轮则报错、项原位保留。 */
-  queueSteer?(threadId: string, id: string): Promise<void>;
+  queueSteer?(threadId: string, id: string, expectedTurnId?: string | null): Promise<void>;
   /** 改动（4a）：弹出队首交由前端重发（刷新接力泵用）。sidecar 守卫
    *  暂停位 + isTurnBusy + hasPromptChain 三保险——链节仍在/队列暂停时
    *  返回 null 绝不误弹。 */

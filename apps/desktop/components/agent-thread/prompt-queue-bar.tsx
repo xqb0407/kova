@@ -56,30 +56,6 @@ const STEER_CONFIRM_MS = 1000;
  *  等消息上屏、回队或切线程，绝不按固定时长撤 ghost。 */
 type SteerTimerKind = "confirm" | "none";
 
-/** 线程里已上屏的「并入」user 消息条数（data-steeredNote part）：
- *  并入的 user 消息不在直播侧渲染，要等本轮落盘/快照才出现；队列条按
- *  “点击后新增了几条并入气泡”逐条推进确认，多条并入不再一出现就全部打勾。 */
-function countSteeredMessages(
-  messages: readonly {
-    id?: string;
-    role?: string;
-    content?: unknown;
-  }[],
-): number {
-  let count = 0;
-  for (const message of messages) {
-    if (!message || message.role !== "user" || !Array.isArray(message.content)) {
-      continue;
-    }
-    const steered = message.content.some((part) => {
-      const p = part as { type?: string; name?: string };
-      return p.type === "data" && p.name === "steeredNote";
-    });
-    if (steered) count += 1;
-  }
-  return count;
-}
-
 /** 队列行交互集合：行内只发意图，busy 门闩/状态清理都留在父组件。 */
 type QueueRowActions = {
   move(id: string, toIndex: number): void;
@@ -100,8 +76,6 @@ type SteerFlash = {
   /** 原队列下标：条目被 queue_update 摘掉后，ghost 仍插回原位置显示打勾 */
   index: number;
   phase: "injecting" | "done";
-  /** 点击时已上屏的并入气泡条数：按新增条数逐条推进确认 */
-  baseSteeredCount: number;
   /** 已经看到注入消息上屏（决定打勾何时可以撤） */
   revealed: boolean;
 };
@@ -127,8 +101,8 @@ type SteerFlash = {
  *    里改完重新发送（重发走正常排队车道，排到队尾——位置让位给简单可靠）；
  *    带「询问」引用的条目回填成 composer 的引用预览，而不是裸 `>` 文本
  *  - 并入当前回复（steer）：注入活跃轮，不中止本轮；点击后行内先显示
- *    「并入中」，受理后打勾「已并入 · 等待并入」，等注入的 user 气泡出现
- *    在消息流后再收起（ghost 行保证空窗里 bar 不消失）
+ *    「并入中」，受理后显示「等待并入」，等对应的 user 气泡出现
+ *    在消息流后打勾并收起（ghost 行保证空窗里 bar 不消失）
  *  - 立即发送（promote）：中止当前轮、该项插队马上执行（暂停中隐式恢复）
  *  - 删除（cancel）：取消排队项，不执行不回填（想改内容走编辑）
  *
@@ -180,21 +154,34 @@ export const PromptQueueBar: FC = () => {
    * 并入当前回复的逐条反馈（列表，不是单槽）：连续并入多条时每条都保留
    * 自己的 ghost/打勾，后一条不会覆盖前一条。
    * - injecting：点了并入，正在等 sidecar 注入完成（图片归一化可能 1-2s）；
-   * - done：注入已受理，打勾保留；但注入的 user 消息要等本轮落盘/快照才
-   *   上屏，期间即使 sidecar 已把队列项摘掉，也用 ghost 行把打勾留在原位，
+   * - done：注入已受理，显示等待并入；注入的 user 消息要等本轮落盘/快照才
+   *   上屏，期间即使 sidecar 已把队列项摘掉，也用 ghost 行把等待提示留在原位，
    *   直到该条注入的 steeredNote 消息出现，再停留 STEER_CONFIRM_MS。
    */
   const [steerFlashes, setSteerFlashes] = useState<SteerFlash[]>([]);
-  // primitive 切片：只有“并入”气泡真的上屏时 id 变化，流式 token 不重渲。
-  // 仅在 ghost 真的可见（队列项已摘）且未上屏时扫描：条目还在时真实队列行
-  // 已由 mergeQueueRows 渲染，不需要为它全量遍历消息历史。
-  const hasPendingSteer = steerFlashes.some(
-    (flash) =>
-      !flash.revealed && !items.some((item) => item.id === flash.item.id),
-  );
-  const steeredCount = useAuiState((s) =>
-    hasPendingSteer ? countSteeredMessages(s.thread.messages) : 0,
-  );
+  const inFlightSteers = useRef(new Set<string>());
+  const [deferredIds, setDeferredIds] = useState<string[]>([]);
+  useEffect(() => {
+    setDeferredIds((ids) => {
+      const live = ids.filter((id) => items.some((item) => item.id === id));
+      return live.length === ids.length ? ids : live;
+    });
+  }, [items]);
+  const waitingIds = steerFlashes.filter((flash) => !flash.revealed).map((flash) => flash.item.id);
+  // 返回原始字符串切片：流式 token 更新不触发队列条重渲。
+  const confirmedIds = useAuiState((state) => {
+    if (!waitingIds.length) return "";
+    const ids = new Set<string>();
+    for (const message of state.thread.messages) {
+      if (message.role !== "user") continue;
+      for (const part of message.content) {
+        if (part.type !== "data" || part.name !== "steeredNote") continue;
+        const id = (part.data as { requestId?: string } | null)?.requestId;
+        if (id && waitingIds.includes(id)) ids.add(id);
+      }
+    }
+    return ids.size ? JSON.stringify([...ids]) : "";
+  });
   const steerTimersRef = useRef(new Map<string, number>());
   /** 计时器情形：只有 confirm / none；deadline 只在气泡上屏时排一次 */
   const steerTimerKindsRef = useRef(new Map<string, SteerTimerKind>());
@@ -206,7 +193,7 @@ export const PromptQueueBar: FC = () => {
     steerTimerKindsRef.current.clear();
   }, []);
 
-  /** 队列操作统一 busy 门闩；返回是否成功（并入需要区分失败并提示）。 */
+  /** 排序、清空等整队操作共用门闩；并入请求按条目防重。 */
   const act = async (fn: () => Promise<void>): Promise<boolean> => {
     setBusy(true);
     try {
@@ -220,29 +207,13 @@ export const PromptQueueBar: FC = () => {
     }
   };
 
-  // 并入受理后 sidecar 会立刻把队列项摘掉，但注入的 user 消息要等本轮落盘/
-  // 快照才上屏。打勾/ghost 行要留到消息真的出现在消息流里（steeredNote 条数
-  // 增加）才撤，否则会出现“队列没了、用户消息也还没显示”的空窗。
-  // 逐条推进：同一基线下的第 N 条 flash 等“新增第 N 条并入气泡”才打勾，
-  // 多条并入跨边界时不会第一条气泡就把后面几条一起置为已确认。
   useEffect(() => {
-    if (!hasPendingSteer || steeredCount <= 0) return;
-    setSteerFlashes((current) => {
-      if (!current.some((flash) => !flash.revealed)) return current;
-      const ordinals = new Map<number, number>();
-      let changed = false;
-      const next = current.map((flash) => {
-        const order = (ordinals.get(flash.baseSteeredCount) ?? 0) + 1;
-        ordinals.set(flash.baseSteeredCount, order);
-        if (!flash.revealed && steeredCount - flash.baseSteeredCount >= order) {
-          changed = true;
-          return { ...flash, revealed: true };
-        }
-        return flash;
-      });
-      return changed ? next : current;
-    });
-  }, [hasPendingSteer, steeredCount]);
+    if (!confirmedIds) return;
+    const ids = new Set<string>(JSON.parse(confirmedIds));
+    setSteerFlashes((current) => current.map((flash) =>
+      ids.has(flash.item.id) ? { ...flash, revealed: true } : flash,
+    ));
+  }, [confirmedIds]);
 
   // 逐条计时：只有气泡已经上屏才排确认表（停留 1s 后撤 ghost）。
   // 条目已摘、气泡未上屏时不排任何计时器：等消息上屏或回队，绝不按固定时长
@@ -313,6 +284,7 @@ export const PromptQueueBar: FC = () => {
     }
     if (requeued.length === 0) return;
     for (const id of requeued) seen.delete(id);
+    setDeferredIds((ids) => [...new Set([...ids, ...requeued])]);
     setSteerFlashes((current) =>
       current.filter((flash) => !requeued.includes(flash.item.id)),
     );
@@ -335,13 +307,18 @@ export const PromptQueueBar: FC = () => {
     clearSteerTimers();
     setSteerFlashes([]);
     steerGhostSeenRef.current.clear();
+    inFlightSteers.current = new Set();
+    setDeferredIds([]);
     setDraggingId(null);
     setDropId(null);
     setMarqueeId(null);
   }, [threadId, clearSteerTimers]);
 
   const handleSteer = async (item: PiQueueEntry, index: number) => {
-    if (busy || index < 0) return;
+    const pending = inFlightSteers.current;
+    if (busy || index < 0 || pending.has(item.id)) return;
+    pending.add(item.id);
+    setDeferredIds((ids) => ids.filter((id) => id !== item.id));
     // 同一条目可能「并入→回队→再并入」：旧计时器与旧 kind 一并清掉——
     // 只清 timer 不清 kind 的话，残留的同名 kind 会挡住新 flash 的首次排表
     const staleTimer = steerTimersRef.current.get(item.id);
@@ -353,26 +330,33 @@ export const PromptQueueBar: FC = () => {
     setMarqueeId(null);
     setDraggingId(null);
     setDropId(null);
-    // 基线取点击这一刻的最后一条并入消息 id（不依赖渲染切片，避免历史消息
-    // 被误判成“新消息上屏”）。
     setSteerFlashes((current) => [
       ...current.filter((flash) => flash.item.id !== item.id),
       {
         item,
         index,
         phase: "injecting",
-        baseSteeredCount: countSteeredMessages(aui.thread.getState().messages),
         revealed: false,
       },
     ]);
-    const ok = await act(() => steer(item.id));
-    if (!ok) {
+    try {
+      await steer(item.id);
+    } catch (error) {
+      if (pending !== inFlightSteers.current) return;
       setSteerFlashes((current) =>
         current.filter((flash) => flash.item.id !== item.id),
       );
-      toast.error("并入失败：当前回复可能已经结束");
+      if (String(error).includes("no active turn to steer into") &&
+          controller.getState().queue.followUp.some((entry) => entry.id === item.id)) {
+        setDeferredIds((ids) => [...new Set([...ids, item.id])]);
+      } else {
+        toast.error("未能并入当前回复，请查看排队状态");
+      }
       return;
+    } finally {
+      pending.delete(item.id);
     }
+    if (pending !== inFlightSteers.current) return;
     setSteerFlashes((current) =>
       current.map((flash) =>
         flash.item.id === item.id ? { ...flash, phase: "done" } : flash,
@@ -633,6 +617,7 @@ export const PromptQueueBar: FC = () => {
             <div className="min-h-0 overflow-hidden">
               <div className="flex flex-col gap-0.5 py-1">
                 {rows.map(({ item, ghost }) => {
+                  const flash = steerFlashes.find((entry) => entry.item.id === item.id);
                   const realIndex = ghost
                     ? -1
                     : items.findIndex((entry) => entry.id === item.id);
@@ -643,13 +628,11 @@ export const PromptQueueBar: FC = () => {
                       realIndex={realIndex}
                       itemCount={items.length}
                       paused={paused}
+                      deferred={deferredIds.includes(item.id)}
                       busy={busy}
                       draggingId={draggingId}
                       dropId={dropId}
-                      steerPhase={
-                        steerFlashes.find((flash) => flash.item.id === item.id)
-                          ?.phase ?? null
-                      }
+                      steerPhase={flash?.revealed ? "confirmed" : flash?.phase ?? null}
                       marqueeId={marqueeId}
                       marqueeShift={marqueeShift}
                       marqueeDuration={marqueeDuration}
@@ -678,10 +661,11 @@ const QueueRow: FC<{
   realIndex: number;
   itemCount: number;
   paused: boolean;
+  deferred: boolean;
   busy: boolean;
   draggingId: string | null;
   dropId: string | null;
-  steerPhase: "injecting" | "done" | null;
+  steerPhase: "injecting" | "done" | "confirmed" | null;
   marqueeId: string | null;
   marqueeShift: number;
   marqueeDuration: number;
@@ -693,6 +677,7 @@ const QueueRow: FC<{
   realIndex,
   itemCount,
   paused,
+  deferred,
   busy,
   draggingId,
   dropId,
@@ -800,23 +785,28 @@ const QueueRow: FC<{
       ) : (
         <span className="min-w-0 flex-1" />
       )}
+      {deferred && !showStatus && (
+        <span role="status" className="shrink-0 text-xs text-muted-foreground">
+          {paused ? "等待继续" : "将在本轮结束后发送"}
+        </span>
+      )}
       {showStatus ? (
         <span
           role="status"
           aria-live="polite"
           className={cn(
             "ml-auto inline-flex shrink-0 items-center gap-1 text-xs",
-            steerPhase === "done"
+            steerPhase === "confirmed"
               ? "text-emerald-600 dark:text-emerald-400"
               : "text-muted-foreground",
           )}
         >
-          {steerPhase === "done" ? (
+          {steerPhase === "confirmed" ? (
             <CheckIcon className="size-3.5" />
           ) : (
             <Loader2Icon className="size-3.5 animate-spin" />
           )}
-          {steerPhase === "done" ? "已并入" : "并入中"}
+          {steerPhase === "confirmed" ? "已并入" : steerPhase === "done" ? "等待并入" : "正在提交"}
         </span>
       ) : (
         <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100">

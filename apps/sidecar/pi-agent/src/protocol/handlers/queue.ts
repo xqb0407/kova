@@ -104,7 +104,8 @@ export const handlers: Record<string, CommandHandler> = {
     const requestId = String(msg.requestId ?? "");
     const ok = await steerOutEntry(requestId, async (entry) => {
       const run = running.get(entry.threadId);
-      if (!run || run.stopRequested) return false;
+      if (!run || !isTurnBusy(entry.threadId) || run.stopRequested) return false;
+      if (msg.expectedTurnId !== undefined && msg.expectedTurnId !== run.turnId) return false;
       return steerIntoActiveRun(run, entry.reqId, entry.msg);
     });
     if (!ok) {

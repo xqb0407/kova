@@ -1394,7 +1394,7 @@ export class PiThreadController implements PiThreadControllerLike {
     // 镜像，而带前缀的回显经哨兵剥离后虽然能匹配（见 userContentKey），
     // 撤销登记可以连那一帧的闪现都省掉
     this.pendingPromptMessages.delete(id);
-    await this.client.queueSteer(this.threadId, id);
+    await this.client.queueSteer(this.threadId, id, this.state.metadata.activeTurnId ?? null);
   }
 
   /** 改动（4a）：弹出队首（接力泵）。客户端不支持时返回 null（视为无孤儿）。 */
