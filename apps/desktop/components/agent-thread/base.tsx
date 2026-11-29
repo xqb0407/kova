@@ -1494,7 +1494,9 @@ export const Base: FC = () => {
                         <ErrorBoundary label="Agent 面板">
                           <AgentPanelSlot
                             onCollapse={exitAndCollapsePanel}
-                            showWindowControls={panelDocked}
+                            // Win 的窗口三键在自绘标题栏里（横跨整窗），面板
+                            // 右缘不再需要同槽占位；mac 仍由 Header 浮层持有
+                            showWindowControls={panelDocked && mac}
                             fullscreen={panelFullscreen}
                             contentFrozenPx={panelDragFrozenPx}
                             onToggleFullscreen={togglePanelFullscreen}

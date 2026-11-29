@@ -413,6 +413,7 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
         <WindowsTitlebar
           sidebarCollapsed={sidebarCollapsed}
           onToggleSidebar={() => setSidebarCollapsed(!sidebarCollapsed)}
+          onOpenMobileSidebar={() => setMobileOpen(true)}
           onSearch={() => setSearchOpen(true)}
           onNewThread={startNewThread}
           onSelectMenu={(id) => {
@@ -685,13 +686,7 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
 
       <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
         {!mobileControlled && (
-          <div
-            className={cn(
-              "absolute left-2 z-20 min-[900px]:hidden",
-              // Windows 标题栏占了顶部 48px：抽屉入口下移，避免压住品牌/菜单
-              winDesktop ? "top-14" : "top-2",
-            )}
-          >
+          <div className="absolute top-2 left-2 z-20 min-[900px]:hidden">
             <SheetTrigger
               render={
                 <Button
