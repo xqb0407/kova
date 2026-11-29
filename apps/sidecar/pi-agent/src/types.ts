@@ -96,6 +96,8 @@ export type SessionSummary = {
   goalMaxDuration?: string;
   /** 会话归属的项目 id（新模型唯一归属依据）；旧端/旧会话缺省 */
   projectId?: string;
+  worktreeId?: string;
+  worktree?: import("pi-protocol").SessionWorktree;
   /** 会话归属的虚拟项目主目录（cwd 是附加根时回主目录）；旧端缺省 */
   projectCwd?: string;
   /** 会话类型（加性）：缺省 = 普通任务；"side_chat" = 划词辅助会话 */
@@ -311,6 +313,8 @@ export type Running = {
   externalDirs: ExternalDir[];
   /** 项目归属（NULL/缺省 = 普通任务/旧会话/远程会话） */
   projectId?: string | null;
+  worktreeId?: string;
+  worktree?: import("pi-protocol").SessionWorktree;
   persistedSeq: number; // state.messages 中已入账（落盘或压缩合成）的前缀长度
   /** JSONL 行 seq 分配器：消息行与 compaction 行共用，文件内单调（压缩后不撞号） */
   jsonlSeq: number;

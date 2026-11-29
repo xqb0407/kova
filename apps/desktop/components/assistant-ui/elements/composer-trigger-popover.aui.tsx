@@ -162,7 +162,7 @@ const Items: FC<ItemsProps> = ({
                     <Icon className="text-primary size-3.5" />
                     {item.label}
                     {typeof item.metadata?.badge === "string" ? (
-                      <span className="bg-muted text-muted-foreground ml-auto rounded-full px-1.5 py-px text-[11px] leading-4">
+                      <span className="bg-muted text-muted-foreground ml-auto rounded-full px-1.5 py-px text-[0.6875rem] leading-4">
                         {item.metadata.badge}
                       </span>
                     ) : null}

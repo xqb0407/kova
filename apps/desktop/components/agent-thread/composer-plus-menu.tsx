@@ -910,7 +910,7 @@ function SearchPanel<T extends PanelItem>({
             autoComplete="off"
             autoCorrect="off"
             spellCheck={false}
-            className="placeholder:text-muted-foreground/70 bg-foreground/[0.04] h-8 w-full rounded-lg ps-8 pe-2 text-sm outline-none"
+            className="placeholder:text-muted-foreground bg-foreground/[0.04] h-8 w-full rounded-lg ps-8 pe-2 text-sm outline-none"
           />
         </div>
       </div>

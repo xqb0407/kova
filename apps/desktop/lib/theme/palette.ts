@@ -155,7 +155,7 @@ export function resolveTheme(
   const mutedPct = light ? 3.5 : 14.8;
   const cardPct = light ? 0 : 7.1;
   const sidebarPct = light ? 1.75 : 7.1;
-  const mutedFgPct = light ? 52 : 67;
+  const mutedFgPct = light ? 58 : 67;
   const ringPct = light ? 30 : 49;
   const borderPct = light ? 9 : 12;
   const inputPct = light ? 9 : 16;
@@ -190,6 +190,8 @@ export function resolveTheme(
     "--secondary-foreground": foreground,
     "--muted": mixFg(mutedPct),
     "--muted-foreground": mixFg(mutedFgPct),
+    // 输入框占位文案：比 muted 压深一档，浅色底上 ≥4.5:1（实测 3.54 → 约 4.9）
+    "--placeholder": mixFg(light ? 60 : 67),
     "--accent": mixFg(mutedPct),
     "--accent-foreground": foreground,
     "--destructive": light

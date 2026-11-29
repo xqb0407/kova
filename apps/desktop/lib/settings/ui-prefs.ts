@@ -81,6 +81,8 @@ export type UiPrefs = {
   fontSize: FontSizeName;
   /** 对话内容区最大列宽（rem，40–100）：窗口变窄到不足该宽度时自动铺满；100 = 始终平铺 */
   chatWidth: number;
+  /** 布局默认值的迁移记号（v2：对话宽度默认从 60rem 收到 52.5rem） */
+  layoutVersion: number;
   fontFamily: FontFamilyName;
   codeFontFamily: CodeFontFamilyName;
   codeThemeLight: CodeThemeName;
@@ -117,7 +119,8 @@ export const DEFAULT_PREFS: UiPrefs = {
   contrast: 50,
   radius: null,
   fontSize: "md",
-  chatWidth: 60,
+  chatWidth: 52.5,
+  layoutVersion: 2,
   fontFamily: "default",
   codeFontFamily: "theme",
   codeThemeLight: "default",
@@ -134,31 +137,33 @@ export const DEFAULT_PREFS: UiPrefs = {
   locale: "system",
 };
 
-/** 字号档位 → 根元素 font-size（px）；md 为浏览器默认 16px，rem 体系据此等比缩放整体界面 */
+/** 字号档位 → 根元素 font-size（px）；md 为浏览器默认 16px，rem 体系据此等比缩放整体界面。
+    lg 取 18（+12.5%）而不是 17：16→17 只差 6%，肉眼几乎分辨不出，容易被当成「没生效」；
+    sm 取 15 是下限——再小 13px 主力档会掉到 12px 中文可读线以下。 */
 export const FONT_SIZE_PX: Record<FontSizeName, number> = {
   sm: 15,
   md: 16,
-  lg: 17,
+  lg: 18,
 };
 
 /** 聊天正文字号：跟随字号档位，但保持整数 px（避免 Windows 小数 hinting） */
 export const CHAT_FONT_SIZE_PX: Record<FontSizeName, number> = {
   sm: 14,
   md: 15,
-  lg: 16,
+  lg: 17,
 };
 
-/** 聊天正文行高：与字号一起按档位取整（sm/md/lg = 22/24/26） */
+/** 聊天正文行高：与字号一起按档位取整（sm/md/lg = 22/24/27） */
 export const CHAT_LINE_HEIGHT_PX: Record<FontSizeName, number> = {
   sm: 22,
   md: 24,
-  lg: 26,
+  lg: 27,
 };
 
 /** 旧版三档宽度（rem）→ 当前 rem 上限（升级时一次性迁移） */
 const LEGACY_CHAT_WIDTH: Record<ChatWidthName, number> = {
   narrow: 50,
-  md: 60,
+  md: 52.5,
   wide: 70,
 };
 
@@ -207,10 +212,17 @@ export function migratePrefs(raw: unknown): UiPrefs {
       ? (LEGACY_CHAT_WIDTH[source.chatWidth as ChatWidthName] ??
         DEFAULT_PREFS.chatWidth)
       : undefined;
-  const chatWidth =
+  const storedWidth =
     typeof source.chatWidth === "number"
       ? source.chatWidth
       : (legacyWidth ?? DEFAULT_PREFS.chatWidth);
+  const layoutVersion =
+    typeof source.layoutVersion === "number" ? source.layoutVersion : 1;
+  // v1 的默认档是 60rem（960px）；升到 v2 时把「恰好等于旧默认」的值迁到新的
+  // 52.5rem（840px）。显式选过 60 的用户与默认无法区分，一并迁移一次；
+  // 之后再选 60 会带上 layoutVersion=2，不再被覆盖。
+  const chatWidth =
+    layoutVersion < 2 && storedWidth === 60 ? 52.5 : storedWidth;
   const overrides = isRecord(source.themeOverrides) ? source.themeOverrides : {};
   const fontSize = oneOf<FontSizeName>(["sm", "md", "lg"], source.fontSize, "md");
   const codeTheme = ["default", "vscode", "idea"] as const;
@@ -239,6 +251,7 @@ export function migratePrefs(raw: unknown): UiPrefs {
       typeof source.radius === "number" ? clamp(source.radius, 0, 24) : null,
     fontSize,
     chatWidth: clamp(chatWidth, 40, 100),
+    layoutVersion: DEFAULT_PREFS.layoutVersion,
     fontFamily: oneOf<FontFamilyName>(
       UI_FONT_OPTIONS.map((o) => o.value),
       source.fontFamily,

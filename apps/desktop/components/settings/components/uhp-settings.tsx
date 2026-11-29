@@ -232,7 +232,15 @@ export const UhpSettings: FC = () => {
         <section className="flex flex-col gap-3">
           <div className="flex items-center justify-between">
             <h2 className="text-base font-semibold">{t("settings.uhp.serverTitle")}</h2>
-            <span className="text-muted-foreground text-[13px]">
+            <span className="text-muted-foreground inline-flex items-center gap-1.5 text-ui">
+              <span
+                aria-hidden
+                className={
+                  status?.running
+                    ? "bg-foreground size-1.5 rounded-full"
+                    : "bg-muted-foreground/40 size-1.5 rounded-full"
+                }
+              />
               {status?.running
                 ? `${status.url ?? ""} · ${status.conformanceClass}`
                 : t("settings.uhp.stopped")}
@@ -293,7 +301,7 @@ export const UhpSettings: FC = () => {
                   </div>
                   <DropdownMenuSeparator />
                   {workspaceOptions.length === 0 ? (
-                    <div className="text-muted-foreground px-2 py-1.5 text-[13px] leading-5">
+                    <div className="text-muted-foreground px-2 py-1.5 text-ui leading-5">
                       {t("settings.uhp.workspaceEmpty")}
                     </div>
                   ) : (
@@ -361,7 +369,7 @@ export const UhpSettings: FC = () => {
           </div>
 
           {newKey && (
-            <p className="text-muted-foreground border-border/50 rounded-xl border px-3 py-2 text-[13px] leading-relaxed">
+            <p className="text-muted-foreground border-border/50 rounded-xl border px-3 py-2 text-ui leading-relaxed">
               {t("settings.uhp.keyOnce")}
             </p>
           )}
@@ -377,11 +385,11 @@ export const UhpSettings: FC = () => {
               <div key={harness.id} className="flex items-center justify-between gap-4 px-3 py-2">
                 <div className="min-w-0">
                   <div className="truncate text-sm font-medium">{harness.name}</div>
-                  <div className="text-muted-foreground mt-0.5 font-mono text-[11px]">
+                  <div className="text-muted-foreground mt-0.5 font-mono text-[0.6875rem]">
                     {harness.id} · {harness.base}
                   </div>
                 </div>
-                <div className="text-muted-foreground shrink-0 text-[12px]">
+                <div className="text-muted-foreground shrink-0 text-[0.75rem]">
                   {harness.defaultModel ?? t("settings.uhp.noModel")}
                 </div>
               </div>
@@ -410,7 +418,7 @@ export const UhpSettings: FC = () => {
               <div key={server.id} className="flex items-center justify-between gap-4 px-3 py-2">
                 <div className="min-w-0">
                   <div className="truncate text-sm font-medium">{server.name}</div>
-                  <div className="text-muted-foreground mt-0.5 truncate font-mono text-[11px]">
+                  <div className="text-muted-foreground mt-0.5 truncate font-mono text-[0.6875rem]">
                     {server.baseUrl} · {server.tokenMasked ?? t("settings.uhp.noToken")}
                   </div>
                 </div>
@@ -467,7 +475,7 @@ export const UhpSettings: FC = () => {
                   value={draft.baseUrl}
                   placeholder="http://127.0.0.1:8788"
                   onChange={(event) => setDraft((d) => ({ ...d, baseUrl: event.target.value }))}
-                  className="bg-background h-8 w-72 font-mono text-[12px]"
+                  className="bg-background h-8 w-72 font-mono text-[0.75rem]"
                 />
               </SettingRow>
               <SettingRow label={t("settings.uhp.clientToken")}>
@@ -476,7 +484,7 @@ export const UhpSettings: FC = () => {
                   type="password"
                   placeholder={t("settings.uhp.clientTokenPlaceholder")}
                   onChange={(event) => setDraft((d) => ({ ...d, token: event.target.value }))}
-                  className="bg-background h-8 w-72 font-mono text-[12px]"
+                  className="bg-background h-8 w-72 font-mono text-[0.75rem]"
                 />
               </SettingRow>
               <div className="flex justify-end gap-2 px-3 py-2">

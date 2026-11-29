@@ -8,6 +8,7 @@ import { existsSync, readdirSync } from "node:fs";
 import type { ChannelArg, ChannelPusher } from "./ipc";
 import type { IPty as Pty } from "node-pty";
 import { logError, logWarn } from "./logging";
+import { sessionWorktree, worktreeForSession } from "./worktrees";
 
 interface PtySession {
   pty: Pty;
@@ -67,6 +68,10 @@ export async function ptyOpen(
     shellArgs = shell.args;
     // 本地 cwd 不存在（目录被删/远端路径误传）同样会让 spawn 失败：回落主目录
     const requested = args.cwd?.trim();
+    const worktree = requested ? worktreeForSession(requested) : undefined;
+    if (worktree && sessionWorktree(worktree).status !== "active") {
+      throw new Error("Worktree 工作目录不可用，请先恢复后再打开终端");
+    }
     spawnCwd =
       requested && existsSync(requested) ? requested : requested ? homedir() : undefined;
     if (requested && spawnCwd === homedir()) {

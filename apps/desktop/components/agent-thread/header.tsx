@@ -48,7 +48,8 @@ import { piSessionIdForThread } from "@/lib/pi/pi-thread-adapter";
 import { enterShareMode } from "@/lib/share/share-store";
 import { GitBranchIcon } from "lucide-react";
 import { ProjectFolderOpenIcon } from "@/components/icons/project-folder-icons";
-import { useState, type FC } from "react";
+import { useEffect, useState, type FC } from "react";
+import { createPortal } from "react-dom";
 import { openExternal } from "@/lib/external-link";
 import { FEEDBACK_ISSUES_URL } from "@/lib/feedback";
 import GithubMono from "@lobehub/icons/es/Github/components/Mono";
@@ -305,10 +306,14 @@ export const Header: FC<{
 }) => {
   const t = useT();
   const pageMode = variant === "page";
-  // 桌面端自绘 titlebar：拖拽区所有桌面端生效；红绿灯让位仅 macOS（Windows 隐藏系统
-  // 标题栏后由 WindowControls 接管，网页端无窗口 chrome）
+  // 桌面端自绘 titlebar：拖拽区所有桌面端生效；红绿灯让位仅 macOS。Windows
+  // 的窗口三键/导航在自绘标题栏（windows-titlebar.tsx），本顶栏不再挂
+  // WindowControls；网页端无窗口 chrome
   const desktop = isDesktop();
   const mac = desktop && isMacPlatform();
+  // Windows/Linux：窗口三键与导航已在自绘标题栏里（components/shell/windows-titlebar），
+  // 内容顶栏不再挂浮层三键，也不再重复折叠态导航
+  const titlebarMode = desktop && !mac;
   // 重命名任务：菜单入口 + dialog 开合；全新未落库会话 rename 会抛错，禁用入口
   const aui = useAui();
   const [renameOpen, setRenameOpen] = useState(false);
@@ -329,15 +334,57 @@ export const Header: FC<{
   // 交接要跑一次摘要请求，回复进行中 sidecar 会拒绝；入口直接置灰
   const isRunning = useAuiState((s) => s.thread.isRunning);
   const canHandoff = !!traceSessionId && !isRunning;
+  // Win 下会话级按钮（终端/快速查看/面板）portal 到标题栏右侧；空会话
+  // 没有标题可显示，内容顶栏整条收起——避免标题栏下再叠一条空白 48px
+  const [titlebarSlot, setTitlebarSlot] = useState<HTMLElement | null>(null);
+  useEffect(() => {
+    if (!titlebarMode) return;
+    setTitlebarSlot(
+      document.querySelector<HTMLElement>('[data-slot="titlebar-actions"]'),
+    );
+  }, [titlebarMode]);
+  // 空会话（尚无落库线程 / 线程仍是 new）时整条收起。判「线程条目状态」而
+  // 不判 messages.length：切换会话的瞬间消息快照会短暂为空，按消息数会让
+  // 顶栏收放一次（48px 跳动）
+  const collapseBar =
+    titlebarMode &&
+    !pageMode &&
+    !searchOpen &&
+    (mainThread == null || mainThread.status === "new");
   const openTrace = () => {
     if (!traceSessionId) return;
     openPanelTab("loop", { sessionId: traceSessionId });
     // 面板开合是 Base 的本地态，经事件请求展开（与右侧面板开关同款）
     window.dispatchEvent(new Event("agent-panel:open"));
   };
+  // 会话级按钮簇（终端 + 快速查看 + 面板开关）：Win 下 portal 到标题栏，
+  // 其余平台留在内容顶栏右端。全局搜索/整页视图里这组按钮隐藏。
+  const actionsCluster = (
+    <div
+      className={cn(
+        "flex shrink-0 items-center gap-1",
+        !titlebarSlot && "ml-auto",
+      )}
+    >
+      {pageMode || searchOpen ? null : (
+        <>
+          <TerminalToggleButton />
+          <QuickViewToggleButton />
+          <PanelToggleSlot
+            onToggle={onTogglePanel}
+            shown={showPanelToggle}
+            contained={panelShown}
+          />
+        </>
+      )}
+    </div>
+  );
   return (
     <header
       data-drag-region={desktop ? "deep" : undefined}
+      // Win 下页面里已经有自绘标题栏这个 banner 地标，内容顶栏只是页内工具条：
+      // 去掉 landmark，避免出现两个 banner
+      role={titlebarMode ? "none" : undefined}
       className={cn(
         // 左 padding 随折叠变化（macOS 红绿灯让位），与折叠按钮槽同节拍过渡，
         // 标题被连续挤开而不是瞬间跳位；时长/缓动必须与侧栏 width 收拢
@@ -354,12 +401,18 @@ export const Header: FC<{
           : undefined,
         "pr-4",
         sidebarCollapsed && mac ? "md:pl-24" : "pl-4",
+        // Win 空会话：没有标题/操作可显示，整条收起（会话级按钮已 portal 到标题栏）
+        collapseBar && "hidden",
       )}
     >
       <Button
         variant="ghost"
         size="icon"
-        className="size-8 shrink-0 md:hidden"
+        className={cn(
+          "size-8 shrink-0 min-[900px]:hidden",
+          // Win 的窄窗抽屉入口在标题栏里，避免顶上出现两个菜单键
+          titlebarMode && "hidden",
+        )}
         onClick={onOpenMobileSidebar}
       >
         <MenuIcon className="size-4" />
@@ -379,6 +432,7 @@ export const Header: FC<{
         className={cn(
           "overflow-hidden transition-[width,margin] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] max-md:hidden",
           sidebarCollapsed ? "w-26" : "-ml-2 w-0",
+          titlebarMode && "hidden",
         )}
       >
         <div className="flex items-center gap-1">
@@ -421,11 +475,8 @@ export const Header: FC<{
           className="flex min-w-0 flex-1 items-center"
         />
       ) : null}
-      {/* Windows 自绘三键浮在窗口右上；搜索页的右侧按钮簇已隐藏（与整页视图
-          同款），搜索输入需要让出 100px，否则清空按钮/输入尾部会被窗口三键盖住 */}
-      {searchOpen && desktop && !mac ? (
-        <div aria-hidden className="h-12 w-[100px] shrink-0" />
-      ) : null}
+      {/* Windows 的三键在自绘标题栏里（排流内、贴窗口右缘），本顶栏不再
+          预留 100px 让位；搜索输入可以铺到右缘 */}
       {/* 整页视图不属于任何会话：标题/徽章/重命名/面板开关都让位给页面自身；
           空会话（新对话）同样不显示标题——顶栏留着干净，等有消息了再出现 */}
       {pageMode || isEmptyThread || searchOpen ? null : <ThreadTitle />}
@@ -465,23 +516,13 @@ export const Header: FC<{
           重新展开，按钮簇恢复 [终端] [快速查看] [面板]。
           全局搜索是独立页（面板已按页闸收起）：这组会话级按钮一并隐藏，
           与自动化/资料库页一致，搜索输入可以铺到右缘。 */}
-      <div className="ml-auto flex shrink-0 items-center gap-1">
-        {pageMode || searchOpen ? null : (
-          <>
-            <TerminalToggleButton />
-            <QuickViewToggleButton />
-            <PanelToggleSlot
-              onToggle={onTogglePanel}
-              shown={showPanelToggle}
-              contained={panelShown}
-            />
-          </>
-        )}
-      </div>
-      {/* 窗口控制浮层常驻（面板顶栏只留同槽占位）；面板作为右列时占位
-          100px 与 gap 一起 300ms 收没，终端按钮随面板动画滑到聊天列右缘。
-          right=16 = 卡片 pr-4（浮层固定 top 0） */}
-      <WindowControls right={16} collapsed={windowControlsCollapsed} />
+      {titlebarMode && !pageMode && !searchOpen && titlebarSlot
+        ? createPortal(actionsCluster, titlebarSlot)
+        : actionsCluster}
+      {/* 窗口控制浮层（mac 无；Windows/Linux 归标题栏，见 titlebarMode） */}
+      {titlebarMode ? null : (
+        <WindowControls right={16} collapsed={windowControlsCollapsed} />
+      )}
     </header>
   );
 };

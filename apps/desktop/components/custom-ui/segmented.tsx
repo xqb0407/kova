@@ -13,7 +13,8 @@ import { cn } from "@/lib/utils";
 
 export type SegmentedOption<T extends string> = {
   value: T;
-  label: string;
+  /** 文案或文案 + 计数等行内节点；分段器只负责排版，不解析内容 */
+  label: ReactNode;
   /** 可选前导图标，渲染在文字左侧（纯文字段不受影响） */
   icon?: ReactNode;
   /** 原生 tooltip：分段器里放不下说明文字，需要时挂在按钮上 */
@@ -42,7 +43,10 @@ export function Segmented<T extends string>({
   disabled,
   size = "md",
   stretch = false,
+  tone = "primary",
   className,
+  ariaLabel,
+  remeasureKey,
 }: {
   value: T;
   options: SegmentedOption<T>[];
@@ -52,9 +56,16 @@ export function Segmented<T extends string>({
   size?: "md" | "lg";
   /** true = 整宽等分（各选项 flex-1，指示器随之等宽）；默认按内容宽度排列 */
   stretch?: boolean;
+  /** primary = 跟主题主色（黑白主题下即黑白）；antd = antd 默认的中性轨道 + 白色滑块 */
+  tone?: "primary" | "antd";
   className?: string;
+  /** 分组语义：屏幕阅读器把选项读成同一组互斥选择 */
+  ariaLabel?: string;
+  /** 变化时重新测量滑块：父级动画（缩放/展开）结束、字体或布局稳定后调用 */
+  remeasureKey?: unknown;
 }) {
   const large = size === "lg";
+  const antd = tone === "antd";
   const containerRef = useRef<HTMLDivElement>(null);
   const itemRefs = useRef(new Map<T, HTMLButtonElement>());
   const [vars, setVars] = useState<CSSProperties>({});
@@ -67,6 +78,10 @@ export function Segmented<T extends string>({
     if (!cont || !btn) return;
     const c = cont.getBoundingClientRect();
     const b = btn.getBoundingClientRect();
+    // 挂载过渡里（portal 刚进顶栏槽位 / 祖先还在动画）可能量到零高或负偏移，
+    // 写进去滑块就会停在半空（实报：远程页首次进入时黑胶囊变成顶上一根细条，
+    // 切一次 Tab 才恢复）。不可信的测量直接跳过，等下面的补测。
+    if (b.height < 8 || c.height < 8) return;
     setVars({
       "--seg-left": `${b.left - c.left}px`,
       "--seg-top": `${b.top - c.top}px`,
@@ -78,6 +93,27 @@ export function Segmented<T extends string>({
 
   // value 切换 / 字体异步就绪导致文本宽度变化，都要在绘制前跟上
   useLayoutEffect(measure, [measure]);
+
+  // 首帧补测：useLayoutEffect 那一次可能落在 portal 挂载/字体未就绪的中间帧，
+  // ResizeObserver 又只对"尺寸变化"回调（位置/排版微调不触发），这里在绘制后
+  // 连续两帧、字体就绪、窗口尺寸变化时各补一次，滑块位置自愈
+  useEffect(() => {
+    let second = 0;
+    const first = requestAnimationFrame(() => {
+      measure();
+      second = requestAnimationFrame(measure);
+    });
+    const onResize = () => measure();
+    window.addEventListener("resize", onResize);
+    void document.fonts?.ready.then(() => measure()).catch(() => {});
+    return () => {
+      cancelAnimationFrame(first);
+      cancelAnimationFrame(second);
+      window.removeEventListener("resize", onResize);
+    };
+    // remeasureKey：父级弹层缩放动画结束后再测一次，避免把动画中途的
+    // 缩放后 rect 记成最终滑块位置（transform 不触发 ResizeObserver）
+  }, [measure, remeasureKey]);
 
   // 选项集合签名（消费方常传内联数组，不能用引用相等做依赖）
   const shape = options.map((o) => `${o.value}\0${o.label}`).join("\x01");
@@ -93,8 +129,13 @@ export function Segmented<T extends string>({
   return (
     <div
       ref={containerRef}
+      role="group"
+      aria-label={ariaLabel}
       className={cn(
-        "bg-background/70 relative flex shrink-0 items-center gap-0.5 rounded-full border-[length:var(--hairline)]",
+        "relative flex shrink-0 items-center gap-0.5 border-[length:var(--hairline)]",
+        antd
+          ? "rounded-lg border-transparent bg-muted/70"
+          : "rounded-full bg-background/70",
         large ? "p-[3px]" : "p-0.5",
         stretch && "w-full",
         className,
@@ -105,8 +146,11 @@ export function Segmented<T extends string>({
           aria-hidden
           style={vars}
           className={cn(
-            "bg-primary pointer-events-none absolute left-(--seg-left) top-(--seg-top) h-(--seg-height) w-(--seg-width) rounded-full",
-            "motion-safe:transition-[left,top,width,height] motion-safe:duration-500 motion-safe:ease-[cubic-bezier(0.16,1,0.3,1)]",
+            "pointer-events-none absolute left-(--seg-left) top-(--seg-top) h-(--seg-height) w-(--seg-width)",
+            antd
+              ? "rounded-md bg-background shadow-sm dark:bg-muted"
+              : "rounded-full bg-primary",
+            "motion-safe:transition-[left,top,width,height,border-radius] motion-safe:duration-500 motion-safe:ease-[cubic-bezier(0.16,1,0.3,1)]",
           )}
         />
       ) : null}
@@ -133,11 +177,15 @@ export function Segmented<T extends string>({
                 large ? "h-9 px-3.5 text-sm" : "h-7 px-3 text-xs",
                 "transition-colors",
                 "disabled:cursor-not-allowed",
-                // 指示器负责主色底，按钮自身保持透明，避免底色与滑动胶囊叠出双层圆角；
-                // 未选中段悬浮时仍给淡主色背景提示可点击
+                // 指示器负责选中底，按钮自身保持透明，避免底色与滑动块叠出双层圆角；
+                // primary 档未选中悬浮给淡主色，antd 档只加深文字
                 active
-                  ? "text-primary-foreground"
-                  : "text-muted-foreground hover:bg-primary/10 hover:text-foreground",
+                  ? antd
+                    ? "text-foreground"
+                    : "text-primary-foreground"
+                  : antd
+                    ? "text-muted-foreground hover:text-foreground"
+                    : "text-muted-foreground hover:bg-primary/10 hover:text-foreground",
               )}
             >
               {opt.icon}

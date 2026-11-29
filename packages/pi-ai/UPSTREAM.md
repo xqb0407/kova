@@ -1,26 +1,35 @@
 # UPSTREAM — Kova modifications over the vendored pi source
 
-This package is vendored from earendil-works/pi `v1.6.0` plus the post-release fixes up
-to `e5d93ea0ab3747293dca5d12280361d04142eeb2` (2026-11-20). This file tracks every local
+This package is vendored from earendil-works/pi `v1.7.0` at
+`fb0fe823539f6d04850f6e34748c01f01f212e1f` (2026-11-27). This file tracks every local
 change so a re-vendor can replay them, and so they can be turned into upstream PRs.
 
 ## How to re-vendor a newer upstream version
 
-1. `git -C <pi-checkout> archive <tag-or-commit> -- packages/ai` | extract to a temp dir.
-2. Copy `src/`, `README.md`, `CHANGELOG.md` over this directory (keep this `UPSTREAM.md`,
-   `NOTICE.md`, `LICENSE`, and the Kova-written `package.json`).
-3. Re-extract `src/providers/data/*.json` from the **matching-version npm tarball**
-   (`dist/providers/data/`) — these JSONs are gitignored upstream and not in git.
-   Code is pinned to a commit, but the data can only come from a published tarball: after
-   vendoring HEAD `e5d93ea0` the shipped data is `1.6.0` (2026-11-20), so models added
-   upstream after that release do not appear until a newer tarball exists.
-4. Replay every change listed below. `git diff` against the fresh copy is the source of
-   truth: local commits that touch this directory and are not pure re-vendor are Kova
-   changes.
-5. Update the tag/commit in `NOTICE.md`, run `bun install`, and run the sidecar test
-   suite.
+1. Export both the recorded upstream commit and the target tag/commit with
+   `git -C <pi-checkout> archive <tag-or-commit> -- packages/ai` into separate temp dirs.
+2. Three-way merge `src/`, `README.md`, and `CHANGELOG.md`, using the recorded upstream
+   commit as the base and Kova's current files as the local side. Keep this `UPSTREAM.md`,
+   `NOTICE.md`, `LICENSE`, and the Kova-written `package.json` (source exports).
+3. Re-extract `src/providers/data/` from the **matching-version npm tarball**
+   (`dist/providers/data/`, including `.manifest.json`) after verifying its integrity.
+   These JSONs are gitignored upstream and not in git. The current code and model data
+   both come from `1.7.0`; a checkout's HEAD can contain unreleased fixes with the same
+   package version, so always pin the source commit explicitly.
+4. Compare the merged source against the target upstream tree and review every local
+   difference, including changes not yet recorded below. Preserve the image capability
+   and malformed-content guards; copying upstream over `src/` loses these changes.
+5. Update package versions and upstream runtime dependencies while keeping `workspace:*`
+   links. Keep pi-schema, pi-telemetry, and pi-codemode aligned across the workspace,
+   including automation-core. Update both `NOTICE.md` and `UPSTREAM.md`.
+6. Run `bun install`, sidecar typecheck/tests, workspace typecheck, and
+   `bun run build:sidecar` (includes binary smoke checks). Automation-core regression
+   tests live in `apps/sidecar/pi-agent/test/automation`, included in the sidecar suite;
+   the automation-core package itself has no test files. Sidecar typechecking needs
+   ES2023 library declarations for upstream's `Array.findLast` (Bun supports it).
+   Restart the app to load the rebuilt worker.
 
-## Kova changes (1.6.0 base)
+## Kova changes (1.7.0 base)
 
 ### packages/pi-ai
 
@@ -39,16 +48,28 @@ change so a re-vendor can replay them, and so they can be turned into upstream P
    request and permanently poisoned the session. Marked `// KOVA:`.
    *(Candidate for upstream PR — upstream issue likely nonexistent yet.)*
 
-3. **`src/api/anthropic-messages.ts`** — skip text blocks whose `text` is not a string
-   (`typeof block.text !== "string" || block.text.trim().length === 0`) instead of calling
-   `.trim()` unguarded. Same root cause as above. Marked `// KOVA:`.
+3. **`src/api/anthropic-messages.ts`** — guard text and thinking values before calling
+   `.trim()`, so malformed assistant blocks cannot crash request serialization. Signed
+   thinking blocks retain the upstream replay behavior. Marked `// KOVA:`.
 
-4. **`src/api/openai-completions.ts`** — same guard in the assistant text-part filter
-   (`typeof block.text === "string" && block.text.trim().length > 0`). Marked `// KOVA:`.
+4. **`src/api/openai-completions.ts`** — text/thinking type predicates require string
+   values before assistant or tool-result serialization; thinking and tool-result text
+   checks also retain their defensive guards. Marked `// KOVA:`.
 
-> Re-vendor gotcha: `src/utils/estimate.ts` is **unchanged upstream** through 1.6.0, so a
-> wholesale `src/` copy silently reverts patch 2. Copy the tree, then restore that one
-> file (`git checkout -- packages/pi-ai/src/utils/estimate.ts`).
+5. **`src/types.ts`, `src/api/transform-messages.ts`, `src/api/google-shared.ts`,
+   `src/api/mistral-conversations.ts`, `src/api/openai-completions.ts`, and
+   `src/api/openai-responses-shared.ts`** — `Model.supportsImage` has three states:
+   `true` supports images, `false` explicitly rejects them, and `null` is unknown.
+   An absent field falls back to `model.input`. `resolveImageCapability()` preserves
+   images for unknown custom endpoints; explicitly unsupported images become stable,
+   labeled text placeholders using `MEDIA_OMITTED_NOTE`, only in provider requests.
+   The provider-specific tool-result conversions use the same capability check.
+
+> The local changes span nine source files. `src/utils/estimate.ts` and
+> `src/api/transform-messages.ts` are unchanged upstream between the previous base and
+> 1.7.0, so they must still be preserved even though they are absent from the release diff.
+> Sidecar regression coverage includes `test/api/transform-images.test.ts`,
+> `test/api/malformed-content.test.ts`, and `test/agent/agent-errors.test.ts`.
 
 ### packages/pi-agent-core
 

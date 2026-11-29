@@ -620,7 +620,7 @@ export const PiModelPicker: FC<{ showEffort?: boolean }> = ({
                         />
                         {/* 三档粗粒度提示（参考 ZCode）：精确档位仍在标题右侧，
                             这里只负责让“简单/中度/深度”一眼可读 */}
-                        <div className="flex items-center justify-between px-0.5 pt-0.5 text-[11px] leading-4">
+                        <div className="flex items-center justify-between px-0.5 pt-0.5 text-[0.6875rem] leading-4">
                           {THINKING_DEPTH_LABELS.map((label, i) => (
                             <span
                               key={label}

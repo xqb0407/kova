@@ -9,6 +9,8 @@
  * 迁移失败）时回退旧 pi.projectDirs 路径 map，保证可启动。
  */
 import { realpathSync } from "node:fs";
+import { dirname } from "node:path";
+import type { SessionWorktree } from "pi-protocol";
 import type { HostProject, SaveHostProjectInput } from "../storage/hostdb";
 import {
   kvGet,
@@ -327,6 +329,14 @@ export function projectHasFolder(
 ): boolean {
   if (!project) return false;
   return folderPaths(project).some((folder) => samePath(folder, path));
+}
+
+/** 受管 worktree 归属由宿主验证；允许同一项目的代码副本，不把它注册为附加根。 */
+export function projectHasExecutionFolder(project: Project | null | undefined, cwd: string, worktree?: SessionWorktree): boolean {
+  if (projectHasFolder(project, cwd)) return true;
+  return Boolean(project && worktree && samePath(cwd, worktree.path) && folderPaths(project).some((root) =>
+    samePath(root, worktree.repoRoot) || samePath(root, dirname(worktree.repoRoot)),
+  ));
 }
 
 /** 项目配置根（MCP / Subagent / Skill 设置 / 插件钩子统一作用域）：

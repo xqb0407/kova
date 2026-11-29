@@ -288,7 +288,7 @@ export function NoteTitle({
       aria-label={t("library.editor.titleAria")}
       placeholder={t("library.editor.untitled")}
       spellCheck={false}
-      className="text-foreground placeholder:text-muted-foreground/40 mb-3 w-full min-w-0 border-none bg-transparent text-[34px] leading-[1.2] font-bold tracking-tight outline-none disabled:opacity-100"
+      className="text-foreground placeholder:text-muted-foreground mb-3 w-full min-w-0 border-none bg-transparent text-[34px] leading-[1.2] font-bold tracking-tight outline-none disabled:opacity-100"
     />
   );
 }
@@ -798,7 +798,7 @@ export const PlateMarkdownEditor = forwardRef<
                 ) : null}
                 <PlateContent
                   aria-label={t("library.editor.editorAria")}
-                  className="w-full text-[15px] leading-7 outline-none"
+                  className="w-full text-ui-lg leading-7 outline-none"
                 />
               </div>
             </div>

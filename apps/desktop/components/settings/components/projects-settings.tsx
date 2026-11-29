@@ -31,6 +31,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Segmented } from "@/components/custom-ui/segmented";
 import { ProjectBadge } from "@/components/ui/project-badge";
@@ -174,7 +175,7 @@ const RemoteProjectsSection: FC<{ onOpen?: () => void }> = ({ onOpen }) => {
                   </span>
                 </div>
                 <div
-                  className="text-muted-foreground truncate font-mono text-[13px] leading-5"
+                  className="text-muted-foreground truncate font-mono text-ui leading-5"
                   title={project.remotePath}
                 >
                   {project.remotePath}
@@ -184,7 +185,7 @@ const RemoteProjectsSection: FC<{ onOpen?: () => void }> = ({ onOpen }) => {
                 <Button
                   size="sm"
                   variant="ghost"
-                  className="h-8 gap-1.5 px-2 text-[13px] font-normal"
+                  className="h-8 gap-1.5 px-2 text-ui font-normal"
                   disabled={rowBusy}
                   onClick={() => open(project)}
                 >
@@ -194,7 +195,7 @@ const RemoteProjectsSection: FC<{ onOpen?: () => void }> = ({ onOpen }) => {
                 <Button
                   size="sm"
                   variant="ghost"
-                  className="h-8 gap-1.5 px-2 text-[13px] font-normal"
+                  className="h-8 gap-1.5 px-2 text-ui font-normal"
                   disabled={rowBusy}
                   onClick={() => setEditing(project)}
                 >
@@ -204,7 +205,7 @@ const RemoteProjectsSection: FC<{ onOpen?: () => void }> = ({ onOpen }) => {
                 <Button
                   size="sm"
                   variant="ghost"
-                  className="text-destructive hover:bg-destructive/10 hover:text-destructive h-8 gap-1.5 px-2 text-[13px] font-normal"
+                  className="text-destructive hover:bg-destructive/10 hover:text-destructive h-8 gap-1.5 px-2 text-ui font-normal"
                   disabled={rowBusy}
                   onClick={() => setPending({ open: true, project })}
                 >
@@ -593,7 +594,7 @@ export const ProjectsSettings: FC<{ onOpen?: () => void }> = ({ onOpen }) => {
               onChange={setFilter}
             />
             <span className="text-muted-foreground ms-auto text-xs tabular-nums">
-              {rows.length}
+              {t("settings.projects.count", { count: rows.length })}
             </span>
             {rows.length > 0 ? (
               selectMode ? (
@@ -601,7 +602,7 @@ export const ProjectsSettings: FC<{ onOpen?: () => void }> = ({ onOpen }) => {
                   <Button
                     variant="ghost"
                     size="sm"
-                    className="text-muted-foreground h-7 px-2 text-[13px] leading-5"
+                    className="text-muted-foreground h-7 px-2 text-ui leading-5"
                     disabled={busy}
                     onClick={toggleAll}
                   >
@@ -612,7 +613,7 @@ export const ProjectsSettings: FC<{ onOpen?: () => void }> = ({ onOpen }) => {
                   <Button
                     variant="ghost"
                     size="sm"
-                    className="text-muted-foreground h-7 px-2 text-[13px] leading-5"
+                    className="text-muted-foreground h-7 px-2 text-ui leading-5"
                     disabled={busy}
                     onClick={exitSelectMode}
                   >
@@ -621,7 +622,7 @@ export const ProjectsSettings: FC<{ onOpen?: () => void }> = ({ onOpen }) => {
                   <Button
                     variant="ghost"
                     size="sm"
-                    className="text-muted-foreground h-7 gap-1.5 px-2 text-[13px] leading-5"
+                    className="text-muted-foreground h-7 gap-1.5 px-2 text-ui leading-5"
                     disabled={busy || selectedRows.length === 0}
                     onClick={() => setBatchConfirm("archive")}
                   >
@@ -633,7 +634,7 @@ export const ProjectsSettings: FC<{ onOpen?: () => void }> = ({ onOpen }) => {
                   <Button
                     variant="ghost"
                     size="sm"
-                    className="text-destructive hover:bg-destructive/10 hover:text-destructive h-7 gap-1.5 px-2 text-[13px] leading-5"
+                    className="text-destructive hover:bg-destructive/10 hover:text-destructive h-7 gap-1.5 px-2 text-ui leading-5"
                     disabled={busy || selectedRows.length === 0}
                     onClick={() => setBatchConfirm("purge")}
                   >
@@ -656,7 +657,7 @@ export const ProjectsSettings: FC<{ onOpen?: () => void }> = ({ onOpen }) => {
                 <Button
                   variant="ghost"
                   size="sm"
-                  className="text-muted-foreground h-7 gap-1.5 px-2 text-[13px] leading-5"
+                  className="text-muted-foreground h-7 gap-1.5 px-2 text-ui leading-5"
                   onClick={() => setSelectMode(true)}
                 >
                   <ListChecksIcon className="size-3.5" />
@@ -667,9 +668,11 @@ export const ProjectsSettings: FC<{ onOpen?: () => void }> = ({ onOpen }) => {
           </div>
 
           {rows.length === 0 ? (
-            <div className="text-muted-foreground bg-muted/50 rounded-2xl px-3 py-8 text-center text-sm">
-              {t("settings.projects.empty")}
-            </div>
+            <EmptyState
+              frame="dashed"
+              title={t("settings.projects.empty")}
+              className="py-8"
+            />
           ) : (
             <div className="bg-muted/50 flex flex-col gap-1 rounded-2xl p-2">
               {rows.map((project) => {
@@ -722,7 +725,7 @@ export const ProjectsSettings: FC<{ onOpen?: () => void }> = ({ onOpen }) => {
                         </span>
                       </div>
                       <div
-                        className="text-muted-foreground truncate text-[13px] leading-5"
+                        className="text-muted-foreground truncate text-ui leading-5"
                         title={primary}
                       >
                         {primary}
@@ -733,7 +736,7 @@ export const ProjectsSettings: FC<{ onOpen?: () => void }> = ({ onOpen }) => {
                         <Button
                           size="sm"
                           variant="ghost"
-                          className="h-8 gap-1.5 px-2 text-[13px] font-normal"
+                          className="h-8 gap-1.5 px-2 text-ui font-normal"
                           disabled={busy || selectMode}
                           onClick={() => void showInSidebar(project)}
                           title={t("settings.projects.showInSidebarHint")}
@@ -747,7 +750,7 @@ export const ProjectsSettings: FC<{ onOpen?: () => void }> = ({ onOpen }) => {
                           <Button
                             size="sm"
                             variant="ghost"
-                            className="h-8 gap-1.5 px-2 text-[13px] font-normal"
+                            className="h-8 gap-1.5 px-2 text-ui font-normal"
                             onClick={() => open(project)}
                             disabled={busy || selectMode}
                             title={t("settings.projects.openHint")}
@@ -759,7 +762,7 @@ export const ProjectsSettings: FC<{ onOpen?: () => void }> = ({ onOpen }) => {
                             <Button
                               size="sm"
                               variant="ghost"
-                              className="h-8 gap-1.5 px-2 text-[13px] font-normal"
+                              className="h-8 gap-1.5 px-2 text-ui font-normal"
                               disabled={busy || selectMode}
                               onClick={() => {
                                 setDeleteDataChecked(false);
@@ -778,7 +781,7 @@ export const ProjectsSettings: FC<{ onOpen?: () => void }> = ({ onOpen }) => {
                           <Button
                             size="sm"
                             variant="ghost"
-                            className="h-8 gap-1.5 px-2 text-[13px] font-normal"
+                            className="h-8 gap-1.5 px-2 text-ui font-normal"
                             onClick={() =>
                               setPending({
                                 open: true,
@@ -801,7 +804,7 @@ export const ProjectsSettings: FC<{ onOpen?: () => void }> = ({ onOpen }) => {
                         <Button
                           size="sm"
                           variant="ghost"
-                          className="h-8 gap-1.5 px-2 text-[13px] font-normal"
+                          className="h-8 gap-1.5 px-2 text-ui font-normal"
                           onClick={() => void restore(project)}
                           disabled={busy || selectMode}
                           title={t("settings.projects.restore")}
@@ -817,7 +820,7 @@ export const ProjectsSettings: FC<{ onOpen?: () => void }> = ({ onOpen }) => {
                       <Button
                         size="sm"
                         variant="ghost"
-                        className="text-destructive hover:bg-destructive/10 hover:text-destructive h-8 gap-1.5 px-2 text-[13px] font-normal"
+                        className="text-destructive hover:bg-destructive/10 hover:text-destructive h-8 gap-1.5 px-2 text-ui font-normal"
                         onClick={() => {
                           setDeleteDataChecked(false);
                           setPending({ open: true, kind: "purge", project });
@@ -910,18 +913,18 @@ export const ProjectsSettings: FC<{ onOpen?: () => void }> = ({ onOpen }) => {
                   <div className="text-sm font-medium">
                     {t("settings.projects.deleteDataTitle")}
                   </div>
-                  <div className="text-muted-foreground mt-0.5 text-[13px] leading-5">
+                  <div className="text-muted-foreground mt-0.5 text-ui leading-5">
                     {t("settings.projects.deleteDataDesc")}
                   </div>
                 </div>
               </div>
             ) : null}
             {pending.kind === "remove" ? (
-              <p className="text-muted-foreground px-1 text-[13px] leading-5">
+              <p className="text-muted-foreground px-1 text-ui leading-5">
                 {t("settings.projects.removeRecoverHint")}
               </p>
             ) : pending.kind === "purge" ? (
-              <p className="text-muted-foreground px-1 text-[13px] leading-5">
+              <p className="text-muted-foreground px-1 text-ui leading-5">
                 {t("settings.projects.deleteRecoverHint")}
               </p>
             ) : null}

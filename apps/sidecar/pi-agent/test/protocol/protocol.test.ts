@@ -1402,13 +1402,14 @@ describe("dispatchPrompt", () => {
   test("errors for a missing session id", async () => {
     const ctxBefore = lines.filter((l) => l.includes('"context_changed"')).length;
     await dispatchPrompt("pp2", { type: "prompt", text: "hi", sessionId: "ghost-session" });
-    // 不可用 last()：turn 收尾的 turn_changed 行在 error chunk 之后写出
-    const res = [...lines]
-      .reverse()
+    const chunks = lines
       .map((l) => JSON.parse(l) as { id?: string; chunk?: { type: string; errorText?: string } })
-      .find((l) => l.id === "pp2" && l.chunk)!.chunk!;
-    expect(res.type).toBe("error");
-    expect(res.errorText).toContain("session not found");
+      .filter((l) => l.id === "pp2" && l.chunk)
+      .map((l) => l.chunk!);
+    expect(chunks.find((chunk) => chunk.type === "error")?.errorText).toContain("session not found");
+    // 准备失败也要结束响应，否则界面会一直停在处理中。
+    expect(chunks.at(-1)?.type).toBe("finish");
+    expect(chunks.filter((chunk) => chunk.type === "finish")).toHaveLength(1);
     // §7：resolveSession 失败的轮没有 run，收尾不推上下文帧
     expect(lines.filter((l) => l.includes('"context_changed"')).length).toBe(ctxBefore);
   });

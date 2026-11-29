@@ -73,6 +73,7 @@ import {
   piSessionProjectIdMap,
   piSessionProjectMap,
   piSessionRegistry,
+  piSessionWorktreeIdMap,
   useSessionPrefsVersion,
 } from "@/lib/pi/pi-thread-adapter";
 import { openMoveSessionDialog } from "@/components/agent-thread/move-session-dialog";
@@ -258,8 +259,20 @@ const ProjectChildRowContext = createContext(false);
 /** 置顶卡顶部平铺的会话行：行首画图钉（取代模式图标），与分区头呼应 */
 const PinnedRowContext = createContext(false);
 
-/** 任务区的会话行：行首让出状态/图钉槽（ps-3），不隐藏行首模式图标 */
+/** 任务区的会话行：行首让出状态/图钉槽（ps-2.5），不隐藏行首模式图标 */
 const IndentedRowContext = createContext(false);
+
+/** 两段线在状态槽中心相接，图标出现时上下各退半个槽位。 */
+const TaskRowGuide = ({ occupied = false, hoverPin = false }) => (
+  <span
+    aria-hidden
+    className={cn(
+      "pointer-events-none absolute inset-y-0 start-2.5 flex w-5 flex-col items-center before:w-px before:flex-1 before:bg-border/30 after:w-px after:flex-1 after:bg-border/30",
+      occupied && "gap-5",
+      hoverPin && "group-hover:gap-5 group-has-focus-visible:gap-5",
+    )}
+  />
+);
 
 /**
  * 在 FluidHoverScope 的 children 内组装行槽位：registerItem 从作用域 context
@@ -925,7 +938,8 @@ export const useThreadListGroups = (searchQuery = ""): ThreadListGroups => {
       const remoteGroup = cwd
         ? remoteByPath.get(cwd.replace(/\/+$/, ""))
         : undefined;
-      if (!boundProjectId && !query && !remoteGroup && !imOrigin) continue;
+      const worktreeId = remoteId ? piSessionWorktreeIdMap.get(remoteId) : undefined;
+      if (!boundProjectId && !query && !remoteGroup && !imOrigin && !worktreeId) continue;
       filteredIndices.push(index);
       // 全局置顶是独立于项目置顶的：会话只要本身被置顶就平铺进置顶区，
       // 即使它所属的项目也被置顶（项目卡里不再重复画它）
@@ -1370,10 +1384,11 @@ const ThreadListItemGroupsInner: FC<{
                 >
                   <Button
                     variant="ghost"
-                    // 左缘与任务区会话标题同缘（ps-3 + 状态槽 w-5）
-                    className="h-7 w-full justify-start ps-8 text-sm font-normal text-muted-foreground hover:bg-transparent dark:hover:bg-transparent"
+                    // 去掉按钮的透明边框，让引导线和文字都与上方任务行同缘。
+                    className="relative h-7 w-full justify-start border-0 ps-7.5 text-sm font-normal text-muted-foreground hover:bg-transparent dark:hover:bg-transparent"
                     onClick={() => setTaskVisibleCount((c) => c + TASK_VISIBLE_LIMIT)}
                   >
+                    {!batchActive && <TaskRowGuide />}
                     {`查看更多 (${Math.min(hiddenTaskCount, TASK_VISIBLE_LIMIT)})`}
                   </Button>
                 </FluidHoverRow>
@@ -2176,7 +2191,7 @@ const ProjectGroupsSection: FC<{
                         <button
                           type="button"
                           onClick={() => newChatInProject(group)}
-                          className="text-muted-foreground hover:bg-muted/60 pl-4 hover:text-foreground flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-[13px] leading-5 transition-colors"
+                          className="text-muted-foreground hover:bg-muted/60 pl-4 hover:text-foreground flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-ui leading-5 transition-colors"
                         >
                           <PlusIcon className="size-3.5 shrink-0" />
                           {t("chat.threadList.projectEmptyHint")}
@@ -2290,6 +2305,8 @@ export const ThreadListItem: FC = () => {
   // 没在跑的会话才不可见
   const isRunning = useAuiState((s) => s.threadListItem.isRunning);
   const remoteId = useAuiState((s) => s.threadListItem.remoteId);
+  useSessionPrefsVersion();
+  const worktreeId = remoteId ? piSessionWorktreeIdMap.get(remoteId) : undefined;
   // 乐观选中（点击即刻高亮）：切会话的真实 mainThreadId 要等新线程 runtime
   // 启动完（含 sidecar 快照来回）才推进，此前先让点中的这一行自亮
   const itemId = useAuiState((s) => s.threadListItem.id);
@@ -2353,7 +2370,7 @@ export const ThreadListItem: FC = () => {
   const nestedInProject = useContext(ProjectChildRowContext);
   // 置顶卡顶部平铺的行：行首画图钉，和「置顶」分区头呼应
   const inPinnedSection = useContext(PinnedRowContext);
-  // 任务区行：缩进让出行首状态槽（ps-3），行首模式图标保留
+  // 任务区行：缩进让出行首状态槽（ps-2.5），行首模式图标保留
   const taskIndented = useContext(IndentedRowContext);
   // 拖拽移动到项目：仅项目 tab 提供控制器（任务 tab 无可见落点，不可拖）；
   // 与「移动到项目…」菜单项同口径，桌面端专属
@@ -2414,6 +2431,9 @@ export const ThreadListItem: FC = () => {
         setCtxMenu({ x: e.clientX, y: e.clientY });
       }}
     >
+      {taskIndented && !batchActive && (
+        <TaskRowGuide occupied={showRunning || unread} hoverPin={Boolean(remoteId)} />
+      )}
       {batchActive ? (
         /* 批量模式：行整体是勾选切换（不激活会话）；未落盘会话（无
            remoteId）不可归档，勾选框禁用置灰 */
@@ -2438,7 +2458,7 @@ export const ThreadListItem: FC = () => {
           <span
             aria-hidden
             className={cn(
-              "grid size-4 shrink-0 place-items-center rounded-[4px] border transition-colors",
+              "grid size-4 shrink-0 place-items-center rounded-xs border transition-colors",
               batchSelected
                 ? "border-primary bg-primary text-primary-foreground"
                 : "border-muted-foreground/40",
@@ -2471,16 +2491,16 @@ export const ThreadListItem: FC = () => {
           // 与库的切换动作合并执行（createActionButton 的 composeEventHandlers）：
           // 点击瞬间高亮先动，真实切换随后按原路径进行
           onClick={() => markPendingThreadSelection(itemId)}
-          // 右侧槽位常驻 pe-14(56px)：容纳用时（如「10月17日」）与挂起徽标，
-          // hover 时右侧还有「更多」按钮，标题截断在任何状态下不跳动
+          // 右侧槽位常驻 pe-[4.75rem](76px)：容纳用时（如「11月21日」最长约 60px）
+          // 与挂起徽标，hover 时右侧还有「更多」按钮，标题截断在任何状态下不跳动
           className={cn(
-            "group focus-visible:ring-ring/50 flex h-full min-w-0 flex-1 items-center rounded-md pe-14 text-start text-sm outline-none focus-visible:ring-1",
+            "group focus-visible:ring-ring/50 flex h-full min-w-0 flex-1 items-center rounded-md pe-[4.75rem] text-start text-sm outline-none focus-visible:ring-1",
             // 行首让出「状态/图钉槽」（w-5）：运行 spinner、未读点、hover 图钉
             // 三者共用，空间常驻——悬浮切换时标题不跳动。槽位本身即缩进主体，
-            // 各区只在槽位前保留少量层级（任务 ps-3、项目子树 ps-6）；置顶区
+            // 各区只在槽位前保留少量层级（任务 ps-2.5、项目子树 ps-6）；置顶区
             // 图钉常驻、无状态槽（ps-8）
             "ps-0.5",
-            taskIndented && "ps-3",
+            taskIndented && "ps-2.5",
             nestedInProject && "ps-6",
             inPinnedSection && "ps-8",
           )}
@@ -2542,6 +2562,7 @@ export const ThreadListItem: FC = () => {
           >
             {liveTitle ?? <ThreadListItemPrimitive.Title fallback={t("common.newChat")} />}
           </HoverScrollText>
+          {worktreeId && <span className="text-muted-foreground ms-1.5 shrink-0 text-2xs" title={t("chat.worktree.ready")}>WT</span>}
           {showRunning && <span className="sr-only">Running</span>}
         </ThreadListItemPrimitive.Trigger>
       )}
@@ -2586,7 +2607,7 @@ export const ThreadListItem: FC = () => {
           className={cn(
             "text-muted-foreground hover:bg-muted hover:text-foreground absolute top-1/2 grid size-5 -translate-y-1/2 cursor-pointer place-items-center rounded-md opacity-0 focus-visible:opacity-100 group-hover:opacity-100 group-has-focus-visible:opacity-100",
             // 与行首状态槽同位（覆盖 spinner/未读点的位置）
-            nestedInProject ? "start-6" : taskIndented ? "start-3" : "start-0.5",
+            nestedInProject ? "start-6" : taskIndented ? "start-2.5" : "start-0.5",
           )}
         >
           <PinIcon className="size-3.5" />
@@ -2595,7 +2616,7 @@ export const ThreadListItem: FC = () => {
       {/* 用时与挂起徽标/置顶/更多共用右侧槽位（end-1.5 绝对定位），选中行也
           显示用时；显隐条件与右侧按钮严格互补（hover / 键盘焦点 / 菜单展开时
           按钮出现，此处隐藏）。双方都瞬时切换、不带透明度过渡，避免交叉淡出
-          期间两个同时可见。trigger 常驻 pe-14 为该槽位留宽，标题截断在任何
+          期间两个同时可见。trigger 常驻 pe-[4.75rem] 为该槽位留宽，标题截断在任何
           状态下不跳动。批量模式下 pin/用时/菜单全部让位勾选流 */}
       {!batchActive && !pendingBadge && elapsed && (
         <span

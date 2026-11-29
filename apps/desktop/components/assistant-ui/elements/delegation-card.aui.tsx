@@ -374,7 +374,7 @@ export const DelegationCardView: FC<DelegationCardViewProps> = ({
       </div>
 
       {errorText ? (
-        <div className="mt-2 max-h-40 overflow-auto rounded-md border border-rose-500/20 bg-rose-500/5 px-2.5 py-2 font-mono text-[11px] leading-4 break-words whitespace-pre-wrap text-rose-600 dark:text-rose-400">
+        <div className="mt-2 max-h-40 overflow-auto rounded-md border border-rose-500/20 bg-rose-500/5 px-2.5 py-2 font-mono text-[0.6875rem] leading-4 break-words whitespace-pre-wrap text-rose-600 dark:text-rose-400">
           {errorText}
         </div>
       ) : null}

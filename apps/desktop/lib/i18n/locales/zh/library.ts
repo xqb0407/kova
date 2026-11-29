@@ -22,6 +22,10 @@ export const zhLibrary = {
     searchPlaceholder: "搜索笔记与文件…",
     changeLocation: "更改位置",
     rootUnavailable: "资料库位置不可用（目录可能被移动、删除或未挂载），引用已停用",
+    // 侧边栏（图标栏「数据」分区的二级侧栏）
+    sidebarAll: "全部文档",
+    sidebarKbs: "知识库",
+    sidebarEmpty: "暂无知识库",
     toast: {
       newChatNotReady: "新对话未就绪，未能插入引用",
       newChatFailed: "新建对话失败：{error}",
@@ -40,6 +44,7 @@ export const zhLibrary = {
   landing: {
     heading: "构建 AI-Native",
     subheading: "AI 智能体随时调用",
+    tagline: "构建 AI-Native 资料库，AI 智能体随时调用",
     globalScope: "全部工作区生效",
     workspaceScope: "仅 {name} 工作区",
     workspaceOnly: "仅限指定工作区",
@@ -151,6 +156,7 @@ export const zhLibrary = {
   },
   viewer: {
     empty: "在左侧选择一个文件，这里显示内容并可编辑",
+    emptyDesc: "从左侧选一个文件开始；也可以新建笔记或导入现有文件。",
     renameAria: "重命名文件",
     renameHint: "点击重命名",
     readFailed: "读取失败（文件可能已被移动或删除）",

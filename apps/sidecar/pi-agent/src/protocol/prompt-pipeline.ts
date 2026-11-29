@@ -67,7 +67,7 @@ import {
   setActiveReqId,
   beginRun,
 } from "./stream";
-import { emitThreadEvent } from "./thread-events";
+import { beginHostTurnEvents, emitThreadEvent, finishHostTurnEvents } from "./thread-events";
 import { withEventSeq } from "./event-seq";
 import {
   broadcastQueueState,
@@ -102,6 +102,8 @@ import {
   knowledgeRefsRecord,
   libraryRootGet,
   sessionTouch,
+  sessionGet,
+  leaseWorktreeSession,
 } from "../storage/hostdb";
 import { delegationResumeText, runningDelegations } from "../subagent/subagent";
 import { enqueueMgmt } from "./mgmt-queue";
@@ -442,6 +444,7 @@ export async function steerIntoActiveRun(
 ): Promise<boolean> {
   // turnEnding：收尾段（finally）已开跑，挂起 finish 的补发已执行过——此刻
   // 受理的并入其 finish 永远没人补发（前端「已并入」徽标滞留不消失）
+  const targetTurnId = run.turnId;
   if (run.stopRequested || run.turnEnding) return false;
   try {
     // 与普通 prompt 同一条附件链路：超限图先归一化到当前模型的
@@ -456,7 +459,7 @@ export async function steerIntoActiveRun(
     // 图片归一化可能解码 1-2 秒；等完再看一眼轮状态——收尾已经开始的注入
     // 不能再塞给 agent（finish 已补发、steer 会滞留到下一轮），返回 false
     // 让调用方落回普通排队路径。
-    if (run.stopRequested || run.turnEnding) return false;
+    if (run.stopRequested || run.turnEnding || run.turnId !== targetTurnId) return false;
     // 并入当前轮与普通发送在「这条消息和目标什么关系」上必须是同一套判据：
     // 用户插话就是在接管，目标该让位。少了这一句，steer 是唯一能绕过
     // 「用户输入即接管」的入口，循环会在用户已经开口之后继续自己往下跑
@@ -467,7 +470,7 @@ export async function steerIntoActiveRun(
       attachments.images.length
         ? [{ type: "text", text }, ...attachments.images]
         : text;
-    const userMsg = { role: "user" as const, content, timestamp: Date.now() };
+    const userMsg = { role: "user" as const, content, timestamp: Date.now(), steerRequestId: reqId };
     run.agent.steer(userMsg);
     if (attachments.images.length) {
       logAt(
@@ -592,10 +595,23 @@ export function findUnansweredSteers(run: Running): SteerEntry[] {
   return out;
 }
 
+/** 最后一次模型边界之后、宿主轮真正结束之前仍可能受理新的 steer。
+ *  仅续发还在引擎队列里的用户消息；continue() 按 steeringMode 原子取出整批。 */
+export function pendingSteerAtNaturalEnd(run: Running): boolean {
+  const last = run.agent.state.messages.at(-1);
+  if (run.stopRequested || isQueuePaused(run.threadId) || last?.role !== "assistant" ||
+      last.stopReason !== "stop" || !run.steerEntries?.length) return false;
+  const pending = run.agent.peekQueuedMessages();
+  return run.steerEntries.some((entry) => pending.some((message) => message === entry.message));
+}
+
 /** 并入当前轮（steer）的退化流：threadId -> 已注入、待宿主轮收尾时补发 finish
  *  的请求 id。steered 流提前 finish 会把框架共享的 status 置回 ready（见
  *  steerIntoActiveRun 注释），故挂起到宿主轮真正结束 */
 const pendingSteeredFinishes = new Map<string, Set<string>>();
+
+/** 本轮取得的 Worktree 执行占用：reqId → sessionId（线程键漂移后仍能释放）。 */
+const worktreeLeaseSessions = new Map<string, string>();
 
 /** prompt 入口：排队判定后沿所属线程的串行链执行（prompt 长任务依旧不占 mgmtQueue） */
 export async function dispatchPrompt(
@@ -823,6 +839,11 @@ async function runPromptTurn(
     sendErrorChunk(reqId, errorText, toWireError(classifyAgentError(err, { opaqueFallback: "runtime" })));
     sendChunk(reqId, { type: "finish" });
     onOutcome?.({ ok: false, errorText });
+  } finally {
+    // 线程键可能在本轮改绑（草稿 id → sessionId），按取得占用时记录的会话释放。
+    const leasedSession = worktreeLeaseSessions.get(reqId) ?? running.get(threadId)?.sessionId;
+    worktreeLeaseSessions.delete(reqId);
+    if (leasedSession) await leaseWorktreeSession(leasedSession, reqId, false).catch((err) => logErr("worktree lease release:", err));
   }
 }
 
@@ -851,11 +872,21 @@ async function runTurnBody(
   let run;
   try {
     run = await task;
+    if (run.worktreeId) {
+      const row = await sessionGet(run.sessionId);
+      if (!row?.worktree || row.worktree.status !== "active") {
+        throw new Error("Worktree 工作目录已被清理或不可用，请先在任务中恢复目录再继续。");
+      }
+      await leaseWorktreeSession(run.sessionId, reqId, true);
+      worktreeLeaseSessions.set(reqId, run.sessionId);
+      run.worktree = row.worktree;
+    }
   } catch (err) {
     const errorText = err instanceof Error ? err.message : String(err);
     turnError = errorText;
     // 会话准备段（建会话/读凭据）的抛错都是本地路径：含糊串按运行时归因（§8）
     sendErrorChunk(reqId, errorText, toWireError(classifyAgentError(err, { opaqueFallback: "runtime" })));
+    sendChunk(reqId, { type: "finish" });
     onOutcome?.({ ok: false, errorText });
     return;
   }
@@ -1173,6 +1204,10 @@ async function runTurnBody(
     persistPromptOnStop = false,
   ) => {
     await runStep(text, images, updates, persistPromptOnStop);
+    await recoverOverflow(() => runStep(text, images));
+  };
+
+  const recoverOverflow = async (retry: () => Promise<void>) => {
     if (!run.pendingOverflowRecovery) return;
     run.pendingOverflowRecovery = false;
     if (run.stopRequested) return;
@@ -1198,7 +1233,8 @@ async function runTurnBody(
     emitCompaction(cid, compactionChunkData(outcome));
     // 溢出意味着首次请求确实发出过，更新消息已随上下文进入 state；重试不再
     // 重复投递，避免同一段日期/技能更新在历史里出现两份。
-    await runStep(text, images);
+    if (run.stopRequested) return;
+    await retry();
     if (run.pendingOverflowRecovery) {
       run.pendingOverflowRecovery = false;
       turnError = "Context overflow persisted after compaction. Start a new session.";
@@ -1280,6 +1316,7 @@ async function runTurnBody(
       persistStoppedPrompt(promptText, promptAttachments.images);
       return;
     }
+    beginHostTurnEvents(run);
     await runStepWithRecovery(
       promptText,
       promptAttachments.images,
@@ -1329,6 +1366,31 @@ async function runTurnBody(
           `Stop hook continuation budget exhausted (${MAX_STOP_HOOK_CONTINUES}); ending turn`,
         );
       }
+      if (!turnError && !stopDecision?.stop && pendingSteerAtNaturalEnd(run)) {
+        if (stepStarted) sendChunk(reqId, { type: "finish-step" });
+        sendChunk(reqId, { type: "start-step" });
+        stepStarted = true;
+        beginRun(threadId);
+        const queued = new Set<unknown>(run.agent.peekQueuedMessages());
+        const batch = run.steerEntries!.filter((entry) => queued.has(entry.message));
+        await run.agent.continue();
+        if (run.pendingOverflowRecovery) {
+          // 失败请求的 user 行已落盘。压缩前撤回，重试时保留每条的身份和附件。
+          for (const entry of batch) {
+            withdrawInjectedSteer(run, entry);
+            entry.seq = undefined;
+          }
+          await recoverOverflow(async () => {
+            for (const entry of batch) entry.gen = run.compactionGeneration;
+            sendChunk(reqId, { type: "finish-step" });
+            sendChunk(reqId, { type: "start-step" });
+            beginRun(threadId);
+            await run.agent.prompt(batch.map((entry) => entry.message as AgentMessage));
+          });
+          if (turnError || run.stopRequested) break;
+        }
+        continue;
+      }
       break;
     }
   } catch (err) {
@@ -1344,6 +1406,7 @@ async function runTurnBody(
   } finally {
     // 收尾开始即关闭 steer 受理窗口（见 Running.turnEnding）
     run.turnEnding = true;
+    finishHostTurnEvents(run, turnError);
     // 后台任务状态探测（P1）：模型工作期间自行退出的任务在这里把状态带回来，
     // header 徽标/快速查看不用等下一次 task_output。fire-and-forget，失败静默。
     void refreshBgTasks(threadId).catch(() => {});

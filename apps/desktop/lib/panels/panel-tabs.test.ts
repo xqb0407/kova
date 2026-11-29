@@ -17,6 +17,7 @@ import {
   focusPluginPanelFor,
   getAllThreadTabs,
   getCurrentPanelThreadId,
+  isBrowserTabLive,
   getPanelTabs,
   getPanelTabsFor,
   openOrFocusFileTab,
@@ -30,6 +31,20 @@ import {
   setCurrentPanelThread,
   updatePanelTabFor,
 } from "@/lib/panels/panel-tabs";
+
+test("切会话保留网页，关闭与删除只回收所属页面", () => {
+  setCurrentPanelThread("A");
+  const a = openPanelTab("browser");
+  setCurrentPanelThread("B");
+  const b = focusPanelTabFor("B", "browser");
+  expect(isBrowserTabLive(a)).toBe(true);
+  expect(isBrowserTabLive(b)).toBe(true);
+  closePanelTabFor("A", a);
+  expect(isBrowserTabLive(a)).toBe(false);
+  expect(isBrowserTabLive(b)).toBe(true);
+  purgeThreadPanelTabs("B");
+  expect(isBrowserTabLive(b)).toBe(false);
+});
 
 afterAll(removeFakeWindow);
 

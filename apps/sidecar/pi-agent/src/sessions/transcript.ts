@@ -1026,7 +1026,8 @@ function userUiParts(
     parts.unshift({
       type: "data-steeredNote",
       id: `steered-${seq}`,
-      data: {},
+      data: "steerRequestId" in msg && typeof msg.steerRequestId === "string"
+        ? { requestId: msg.steerRequestId } : {},
     } as UIMessage["parts"][number]);
   }
   return parts.length ? { text, parts } : null;
