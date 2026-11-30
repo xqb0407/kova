@@ -583,7 +583,7 @@ export const ExternalIssueDetail: FC<Props> = ({
                   </button>
                 ) : null}
               </div>
-              <div className="mt-1.5 max-w-[72ch] text-sm leading-6">
+              <div className="mt-1.5 max-w-full text-sm leading-6">
                 <MarkdownText text={emojifyGithubMarkdown(comment.body)} />
               </div>
             </div>
