@@ -23,6 +23,8 @@ export type AppActionId =
   | "issues"
   | "devTools"
   | "resourceManager"
+  | "checkUpdate"
+  | "changelog"
   | "about";
 
 export type AppMenuItem = {
@@ -107,6 +109,8 @@ export const APP_MENUS: AppMenu[] = [
       item("devTools", "chat.menu.devTools"),
       item("resourceManager", "chat.menu.resourceManager"),
       "separator",
+      item("checkUpdate", "chat.menu.checkUpdate"),
+      item("changelog", "chat.menu.changelog"),
       item("about", "chat.menu.about"),
     ],
   },

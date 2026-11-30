@@ -59,6 +59,8 @@ export const zhChat = {
     toggleSidebar: "切换侧边栏",
     devTools: "开发者控制台",
     resourceManager: "资源管理器",
+    checkUpdate: "检查更新",
+    changelog: "更新日志",
     about: "关于 Kova",
   },
   mcpTask: {

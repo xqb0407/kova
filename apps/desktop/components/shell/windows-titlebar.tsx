@@ -18,9 +18,11 @@ import { editCommand, type EditAction } from "@/desktop-bridge/app";
 import { invoke } from "@/desktop-bridge/core";
 import { openResourceManager } from "@/lib/resource/api";
 import { openExternal } from "@/lib/external-link";
+import { checkForUpdatesInteractive } from "@/lib/update";
 import { FEEDBACK_ISSUES_URL } from "@/lib/feedback";
+import { ChangelogDialog } from "@/components/changelog/changelog-dialog";
 import { cn } from "@/lib/utils";
-import { useEffect, useRef, type FC } from "react";
+import { useEffect, useRef, useState, type FC } from "react";
 import { formatShortcutParts, useShortcuts } from "@/lib/shortcuts";
 import { captureEditTarget } from "./edit-target";
 import { APP_MENUS, type AppActionId } from "./app-menu";
@@ -65,6 +67,8 @@ export const WindowsTitlebar: FC<{
   const titlebar = useRef<HTMLElement>(null);
   const editTarget = useRef<ReturnType<typeof captureEditTarget> | null>(null);
   const pendingEdit = useRef<EditAction | null>(null);
+  // 帮助 → 更新日志：完整历史在弹窗里看，不把用户带离当前视图
+  const [changelogOpen, setChangelogOpen] = useState(false);
 
   function rememberTarget(target: EventTarget | null) {
     if (target instanceof HTMLElement && !titlebar.current?.contains(target) && !target.closest('[role="menu"]')) {
@@ -126,6 +130,13 @@ export const WindowsTitlebar: FC<{
         return;
       case "resourceManager":
         void openResourceManager().catch(console.error);
+        return;
+      case "checkUpdate":
+        // 手动检查绕过节流；结果（已最新/可更新/失败）走 toast 反馈
+        void checkForUpdatesInteractive().catch(console.error);
+        return;
+      case "changelog":
+        setChangelogOpen(true);
         return;
       case "undo":
       case "redo":
@@ -267,6 +278,8 @@ export const WindowsTitlebar: FC<{
         className="bg-border/60 mx-1.5 h-4 w-px shrink-0"
       />
       <WindowControls variant="inline" />
+      {/* 帮助 → 更新日志：Dialog 自身 portal 到 body，放在标题栏树里不影响布局 */}
+      <ChangelogDialog open={changelogOpen} onOpenChange={setChangelogOpen} />
     </header>
   );
 };
