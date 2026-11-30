@@ -21,7 +21,7 @@ import {
 } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
 import { isRemoteMode } from "@/lib/remote";
-import { isMacPlatform, isDesktop } from "@/lib/desktop-env";
+import { isMacPlatform, isDesktop, isWindowsPlatform } from "@/lib/desktop-env";
 import { clearLastThread } from "@/lib/pi/pi-last-thread";
 import { projectGroupKey } from "@/lib/pi/pi-projects";
 import { restoreLastUsedWorkspace } from "@/lib/workspace/last-used";
@@ -66,8 +66,6 @@ import { useT } from "@/lib/i18n";
 import { LibraryIcon } from "../icons/library-icons";
 import { Panel2Icon } from "../icons/panel2-icons";
 import { InboxIcon } from "../icons/inbox-icons";
-import { WindowsTitlebar } from "@/components/shell/windows-titlebar";
-import { quitApp } from "@/desktop-bridge/app";
 
 // 搜索视图懒加载：它带行组件全家桶 + 一批 lucide 图标，不该进首屏 chunk
 //（仓库既有范式同 SettingsPage）。首次 ⌘K 会多一次 chunk 拉取。
@@ -267,23 +265,6 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
     setMobileOpen(false);
   };
 
-  // 标题栏菜单的入口与侧栏菜单同语义：先退出搜索覆盖层，再切视图/开新会话
-  const startNewThread = () => {
-    setSearchOpen(false);
-    setActiveMenu("");
-    clearLastThread();
-    void restoreLastUsedWorkspace().catch(() => {});
-    void aui.threads.switchToNewThread();
-  };
-  const openSettingsFromMenu = () => {
-    setSearchOpen(false);
-    onOpenSettings?.();
-  };
-  const openSettingsSection = (id: string) => {
-    // base.tsx 监听此事件并置 view=settings + 跳分区（与 composer 深链同一条通道）
-    window.dispatchEvent(new CustomEvent("kova:open-settings-section", { detail: id }));
-  };
-
   // 侧栏点会话 / 外部通知回焦 / 分叉打开等都会推移 mainThreadId：搜索页随
   // 会话切换一起退场（搜索自己点结果时 openHit 已先关，重复关闭无副作用）
   useEffect(() => {
@@ -409,24 +390,6 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
   return (
     // bg-background
     <div className="relative flex h-full w-full flex-col overflow-hidden">
-      {winDesktop && (
-        <WindowsTitlebar
-          sidebarCollapsed={sidebarCollapsed}
-          onToggleSidebar={() => setSidebarCollapsed(!sidebarCollapsed)}
-          onOpenMobileSidebar={() => setMobileOpen(true)}
-          onSearch={() => setSearchOpen(true)}
-          onNewThread={startNewThread}
-          onSelectMenu={(id) => {
-            setSearchOpen(false);
-            setActiveMenu(id);
-          }}
-          onOpenSettings={openSettingsFromMenu}
-          onOpenSection={openSettingsSection}
-          onQuit={() => {
-            void quitApp().catch(() => {});
-          }}
-        />
-      )}
       {/* 标题栏之下：侧栏 + 主区横向两列（Win 的标题栏横跨整窗，mac/网页无） */}
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
       <aside
@@ -552,7 +515,10 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
                     // hover 反馈交给 FluidHoverHighlight：压掉 ghost 变体
                     // 自带的 hover 底色，避免与高亮叠加
                     "h-8 w-full text-sm  justify-between gap-2 rounded-md px-2.5  font-medium hover:bg-transparent dark:hover:bg-transparent group",
-                    !item.isNew && !searchOpen && currentMenu === item.id ? "bg-selected " : "text-muted-foreground",
+                    // 选中态与会话行一致用 bg-hover（而不是 bg-selected）：
+                    // 窗口材质/透明窗口下 --selected 会变成一块偏实的灰，
+                    // 与对话列表的选中观感不一致（同 thread-list 的选中口径）
+                    !item.isNew && !searchOpen && currentMenu === item.id ? "bg-hover " : "text-muted-foreground",
                   )}
                   onClick={() => handleMenuClick(item)}
                   aria-label={item.label}
@@ -657,7 +623,7 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
                 title={t("chat.sidebar.remote")}
                 className={cn(
                   "shrink-0 font-normal hover:bg-transparent dark:hover:bg-transparent",
-                  currentMenu === "remote" && "bg-selected",
+                  currentMenu === "remote" && "bg-hover",
                 )}
                 onClick={() => setActiveMenu(currentMenu === "remote" ? "" : "remote")}
               >
@@ -672,7 +638,7 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
                 title={t("chat.sidebar.usageStats")}
                 className={cn(
                   "shrink-0 font-normal hover:bg-transparent dark:hover:bg-transparent",
-                  currentMenu === "usage" && "bg-selected",
+                  currentMenu === "usage" && "bg-hover",
                 )}
                 onClick={() => setActiveMenu(currentMenu === "usage" ? "" : "usage")}
               >
@@ -725,7 +691,7 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
                     variant="ghost"
                     className={cn(
                       "h-8 w-full justify-start gap-2 rounded-md px-2.5 text-sm font-normal hover:bg-transparent dark:hover:bg-transparent",
-                      !item.isNew && !searchOpen && currentMenu === item.id && "bg-selected",
+                      !item.isNew && !searchOpen && currentMenu === item.id && "bg-hover",
                     )}
                     onClick={() => handleMenuClick(item)}
                     aria-label={item.label}
@@ -813,7 +779,7 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
                   variant="ghost"
                   className={cn(
                     "h-8 w-full justify-start gap-2 rounded-md px-2.5 text-sm font-normal hover:bg-transparent dark:hover:bg-transparent",
-                    currentMenu === "remote" && "bg-selected",
+                    currentMenu === "remote" && "bg-hover",
                   )}
                   onClick={() => {
                     setSearchOpen(false);
@@ -851,7 +817,23 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
             "md:shadow-[-6px_0_14px_-6px_rgba(0,0,0,0.04)] md:dark:shadow-[-6px_0_14px_-6px_rgba(0,0,0,0.20)]",
         )}
       >
-        <div className="relative h-full w-full overflow-hidden">
+        {/* 内容浮层。Windows 主内容卡片自带圆角描边：卡片只圆自己的
+            背景，圆角缺口（卡片矩形角与圆弧之间）后面必须有一层和
+            标题栏/侧栏同色的窗底，否则会露出 body 的 bg-background
+            （白底）——看起来就是"圆角外还有一块方的"。窗口材质开启时
+            bg-muted/55 同样是纱层，灰环过渡不变。 */}
+        <div
+          // 壁纸模式下这块灰底要让位给整窗壁纸底层（globals.css），否则
+          // 会把内容区整片压灰；不开壁纸时它继续兜住圆角缺口。
+          // winDesktop 下接管内容列的染色层：圆角缺口与卡片内部共用一层
+          // 染色，缺口不会露出未染色的原图（看起来像一圈缝隙）
+          data-content-backdrop
+          data-wallpaper-surface={winDesktop ? "content" : undefined}
+          className={cn(
+            "relative h-full w-full overflow-hidden",
+            isDesktop() && isWindowsPlatform() && "bg-muted/55",
+          )}
+        >
           {children}
           {searchOpen ? (
             // 从 Main Header 下方开始：搜索页沿用与资料库/自动化一致的

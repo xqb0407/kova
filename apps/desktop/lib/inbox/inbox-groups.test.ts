@@ -2,8 +2,10 @@ import { describe, expect, it } from "bun:test";
 import type { InboxItem } from "pi-protocol";
 import {
   archivableItemIdsOfGroup,
+  archivableItemIdsOfGroups,
   filterByViewTab,
   groupInboxItems,
+  itemIdsOfGroups,
   unreadItemIdsOfGroup,
 } from "./inbox-groups";
 
@@ -252,5 +254,35 @@ describe("inbox 任务聚合", () => {
       "session:s-unread-new",
       "session:s-unread-old",
     ]);
+  });
+
+  it("多选批量：跨行展开条目 id，归档/恢复沿用白名单", () => {
+    const readAt = "2026-11-15T12:00:00.000Z";
+    const attention = groupInboxItems(
+      [
+        item({
+          id: "open",
+          sessionId: "s1",
+          kind: "approval",
+          state: "open",
+          requiresAction: true,
+          actions: ["open", "approve", "deny"],
+        }),
+        item({ id: "done", sessionId: "s2" }),
+      ],
+      { tab: "attention" },
+    );
+    expect(itemIdsOfGroups(attention, (entry) => !entry.readAt)).toEqual([
+      "open",
+      "done",
+    ]);
+    // open + requiresAction 是阻塞项，不允许批量归档
+    expect(archivableItemIdsOfGroups(attention, true)).toEqual(["done"]);
+
+    const archived = groupInboxItems(
+      [item({ id: "old", sessionId: "s3", readAt, archivedAt: readAt })],
+      { tab: "archived" },
+    );
+    expect(archivableItemIdsOfGroups(archived, false)).toEqual(["old"]);
   });
 });

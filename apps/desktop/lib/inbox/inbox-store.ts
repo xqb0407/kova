@@ -488,26 +488,42 @@ export async function runInboxAction(
   return res;
 }
 
+/** 协议单次 inbox_update 的 id 上限；多选跨分页时自动分批 */
+const MAX_UPDATE_IDS = 100;
+
 export async function updateInboxItems(
   itemIds: string[],
   patch: { read?: boolean; archived?: boolean; deleted?: boolean; snoozedUntil?: string | null },
   options?: { all?: boolean; filter?: InboxFilter },
 ): Promise<InboxUpdateResponse> {
-  const res = await inboxRequest<InboxUpdateResponse>({
-    type: "inbox_update",
-    itemIds,
-    patch,
-    // all=true：服务端按筛选条件跨分页更新（「全部标为已读」）。itemIds 仍随请求
-    // 发送，旧 sidecar 不认 all 时至少处理当前已加载的一页（优雅降级）。
-    ...(options?.all
-      ? { all: true, filter: options.filter ?? current.filter }
-      : {}),
-  });
+  const ids = [...new Set(itemIds)];
+  const chunks =
+    options?.all || ids.length <= MAX_UPDATE_IDS
+      ? [ids]
+      : Array.from({ length: Math.ceil(ids.length / MAX_UPDATE_IDS) }, (_, index) =>
+          ids.slice(index * MAX_UPDATE_IDS, (index + 1) * MAX_UPDATE_IDS),
+        );
+  const updated: string[] = [];
+  let counts = current.counts;
+  for (const chunk of chunks) {
+    const res = await inboxRequest<InboxUpdateResponse>({
+      type: "inbox_update",
+      itemIds: chunk,
+      patch,
+      // all=true：服务端按筛选条件跨分页更新（「全部标为已读」）。itemIds 仍随请求
+      // 发送，旧 sidecar 不认 all 时至少处理当前已加载的一页（优雅降级）。
+      ...(options?.all
+        ? { all: true, filter: options.filter ?? current.filter }
+        : {}),
+    });
+    updated.push(...res.itemIds);
+    counts = res.counts;
+  }
   // 先用应答 counts 收敛徽标，再重拉列表；重拉失败时徽标至少是对的
-  current = { ...current, counts: res.counts };
+  current = { ...current, counts };
   emit();
   await refreshInbox();
-  return res;
+  return { type: "inbox_updated", itemIds: updated, counts };
 }
 
 /**

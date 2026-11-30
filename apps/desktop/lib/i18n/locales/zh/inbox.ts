@@ -89,6 +89,26 @@ export const zhInbox = {
   refresh: "刷新",
   loadMore: "加载更多",
   loading: "加载中…",
+  /** 多选批量处理（左栏行选中后的动作条） */
+  batch: {
+    select: "批量选择",
+    exit: "退出批量选择",
+    selectAll: "全选",
+    hint: "点击行选择要批量处理的事项",
+    selected: "已选 {count} 项",
+    markRead: "标为已读",
+    markUnread: "标为未读",
+    archive: "归档",
+    unarchive: "恢复",
+    snooze: "稍后提醒",
+    delete: "删除",
+    deleteTitle: "永久删除选中的 {count} 条记录？",
+    doneRead: "已将 {count} 条标为已读",
+    doneUnread: "已将 {count} 条标为未读",
+    doneArchive: "已归档 {count} 条",
+    doneUnarchive: "已恢复 {count} 条",
+    doneDelete: "已删除 {count} 条",
+  },
   /** 写入动作成功后的轻提示（列表/徽标已由服务端应答刷新） */
   actionDone: {
     archive: "已归档",

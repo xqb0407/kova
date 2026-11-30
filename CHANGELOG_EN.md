@@ -7,6 +7,42 @@ are recorded in git tags and GitHub Releases.
 
 Release process: [docs/versioning.md](docs/versioning.md).
 
+## [1.2.8] - 2026-11-30
+
+### Added
+
+- Inbox bulk actions: select multiple rows or all visible rows to mark read/unread,
+  archive, restore, snooze, or delete. Actions follow the active tab, requests over 100
+  items are split automatically, and mixed selection, Esc-to-exit, and focus restoration
+  are supported
+- Automation batch operations move to a top action bar consistent with the inbox: enable,
+  pause, and delete in bulk, with a confirmation dialog for deletion
+- The Help menu gains Check for Updates, Changelog, Developer Console, and Resource Manager
+  entries without opening Settings or About; update checks run silently at startup or on
+  demand, install in place when an update is available, and fall back to the download page
+  on failure
+- Window title bar rework: the chat and settings pages share the app-level title bar, and
+  Windows / Linux panel toggles move into the title bar's top-right corner
+
+### Changed
+
+- Inbox external items now consider source state when deciding whether they still need
+  attention: Jira Done, GitLab merged, Linear completed/canceled, and GitHub merged/closed
+  no longer stay in Attention; read items move straight to History once settled, and status
+  filters recognize localized statuses such as Done, merged, and not done
+- Wallpaper mode visuals unified: content cards and window corners follow the current
+  radius setting, fixing seams around session cards and multi-pane background offsets, and
+  polishing the composer footer glass effect
+- Composer trigger popovers migrated to upstream stable APIs (behavior unchanged)
+
+### Fixed
+
+- Opening an Attention session pins its row so the list no longer flashes empty
+- The AI disclaimer moves outside the scroll viewport, fixing scroll-through under the
+  translucent footer
+- Inbox and automation bulk requests disable repeat submission while in flight, and focus
+  stays usable after mode switches
+
 ## [1.2.7] - 2026-11-29
 
 ### Added

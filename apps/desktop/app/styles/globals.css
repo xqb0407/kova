@@ -857,6 +857,71 @@ html[data-wallpaper] [data-wallpaper-surface]::after {
 html[data-wallpaper] [data-wallpaper-surface="rail"]::after {
   border-right: 1px solid var(--border);
 }
+/* 未开壁纸时整窗底层不渲染（仍然挂着节点，用 display 去掉，避免当空
+   flex 子项参与排版） */
+[data-wallpaper-underlay] {
+  display: none;
+}
+/* Windows 整窗壁纸底层：图片只画一次（含模糊外扩），各窗格只保留染色层。
+   原先每个窗格各自 background-attachment: fixed，标题栏贴着视口顶缘——
+   固定背景在视口外没有图案，模糊结果把整条标题栏洗成窗底灰，与下方内容
+   对不上。整窗底层把画布外扩到窗口之外，顶缘不再缺图；侧栏/内容/标题栏
+   也因此共用同一张连续底图。 */
+html[data-wallpaper] [data-win-wallpaper] > [data-wallpaper-underlay] {
+  display: block;
+  position: absolute;
+  inset: calc(-1 * var(--wallpaper-blur, 0px) - 2px);
+  z-index: -1;
+  background-image: var(--wallpaper-image);
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  filter: blur(var(--wallpaper-blur, 0px));
+  opacity: var(--wallpaper-opacity, 1);
+  pointer-events: none;
+}
+/* 图片由整窗底层提供：关掉各窗格自己的图片层，避免二次绘制与错位；
+   ::after 染色层照旧，各窗格的明暗层次不变 */
+html[data-wallpaper] [data-win-wallpaper] [data-wallpaper-surface]::before {
+  content: none;
+}
+/* 侧栏/标题栏的 bg-muted/55 不能再叠在整窗底图上：图片原先画在窗格自己的
+   背景之上，这层灰底是看不见的；改成整窗底层后它会把侧栏和标题栏压得比
+   会话区更灰，接缝两侧对不上。底色让位给 ::after 染色层，窗格之间保持
+   同一张连续壁纸。 */
+html[data-wallpaper] [data-win-wallpaper] [data-wallpaper-surface="rail"],
+html[data-wallpaper] [data-win-wallpaper] [data-wallpaper-surface="chrome"] {
+  background-color: transparent;
+}
+/* 侧栏 ::after 的 1px 分界线正好压在整窗壁纸的接缝上，会被看成一条
+   "缝"。壁纸模式下两侧已是同一张连续底图 + 同一层染色，这条线没有
+   信息量，去掉后侧栏与内容完全连成一片。 */
+html[data-wallpaper] [data-win-wallpaper] [data-wallpaper-surface="rail"]::after {
+  border-right-width: 0;
+}
+/* 壁纸透出来以后，侧栏里的灰字（会话时间、项目/任务分区头、菜单项等
+   text-muted-foreground）会和底图的中间调糊在一起。这里把它们统一抬到
+   72% 前景色：层级还在（仍弱于标题），但不再"隐身"；hover 时照旧走
+   hover:text-foreground 的完整前景色。 */
+html[data-wallpaper] [data-wallpaper-surface="rail"]
+  .text-muted-foreground:not(:hover) {
+  color: color-mix(in oklab, var(--foreground) 72%, transparent);
+}
+/* 内容列的染色层接管会话卡那层：圆角缺口（内容卡矩形角与圆弧之间）在
+   会话卡外面，原来不归任何染色层管，会露出没染色的原图，看起来像卡片
+   外圈有一道缝隙。把内容列标成壁纸表面后，缺口与卡片内部共用同一层
+   染色；会话卡自己的那层 ::after 关掉，避免叠成两层。 */
+html[data-wallpaper] [data-win-wallpaper] [data-chat-card]::after {
+  content: none;
+}
+/* 内容底卡、会话卡与圆角缺口衬底改为透明，让整窗底层透出来；
+   可读性仍由会话卡/侧栏的 ::after 染色层负责 */
+html[data-wallpaper] [data-win-wallpaper] [data-content-solid],
+html[data-wallpaper] [data-win-wallpaper] [data-chat-card],
+html[data-wallpaper] [data-win-wallpaper] [data-content-main],
+html[data-wallpaper] [data-win-wallpaper] [data-content-backdrop] {
+  background-color: transparent;
+}
 /* 壁纸模式下侧栏与会话窗格是同一张底图：卡片左缘的描边与左圆角会在接缝处
    切出一道 1px 亮线和两个白角。内缘统一成直角并与侧栏齐平（外缘保留卡片
    原有圆角），两块窗格才连成一整块壁纸。 */
