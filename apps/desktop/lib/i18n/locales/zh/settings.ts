@@ -2261,7 +2261,7 @@ export const zhSettings = {
     descriptionHint: "模型据此判断任务何时匹配该技能。",
     contentLabel: "正文",
     contentHint: "模型匹配后按需读取的指令；不占常驻上下文。",
-    disableInvocation: "不出现在模型的技能目录（仅保留手动/工具触发路径）",
+    disableInvocation: "不出现在模型的技能目录（输入框技能菜单中也隐藏）",
     scopeNeedsCwd: "未选择工作区：先关闭弹窗，在「工作区级」分区选择工作区",
     layerWorkspace: "工作区级 · 保存后随仓库共享",
     layerSystem: "系统级 · 保存后本机全局生效",
