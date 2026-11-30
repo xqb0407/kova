@@ -12,6 +12,7 @@ import type {
   InboxExternalDiffFile,
   InboxPullRequestAction,
 } from "pi-protocol";
+import { isClosedExternalStatus } from "pi-protocol";
 import type { ExternalNotification } from "../types";
 import type {
   ConnectorAdapter,
@@ -108,6 +109,10 @@ export function mapGitlabTodo(
   if (!includeAction(action, ctx)) return null;
 
   const projectPath = clampText(todo.project?.path_with_namespace, 160);
+  const status = clampText(todo.target?.state, 60);
+  // todo 还是 pending 不代表目标还开着：MR 合并/Issue 关闭后 GitLab 不会
+  // 自动清理待办，只按 action 判定会让这些条目一直占着待关注。
+  const closed = isClosedExternalStatus(status);
   const host =
     hostOf(todo.target_url) ||
     hostOf(todo.project?.web_url) ||
@@ -140,11 +145,11 @@ export function mapGitlabTodo(
       `${LABEL} 待办`,
     summary: summaryLine(reasonLabel(action), projectPath),
     url,
-    status: clampText(todo.target?.state, 60),
+    status,
     sourceName: projectPath,
     createdAt: isoOrUndefined(todo.created_at),
     requiresAction:
-      action !== "build_failed" && action !== "marked",
+      !closed && action !== "build_failed" && action !== "marked",
     priority: action === "build_failed" ? 2 : 1,
     reason: action,
   };

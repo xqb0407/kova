@@ -31,7 +31,7 @@ import {
 } from "@/components/ui/resizable";
 import { cn } from "@/lib/utils";
 import { ErrorBoundary } from "@/components/ui/error-boundary";
-import { isMacPlatform, isDesktop } from "@/lib/desktop-env";
+import { isMacPlatform, isDesktop, isWindowsPlatform } from "@/lib/desktop-env";
 import { matchesShortcut, useShortcuts } from "@/lib/shortcuts";
 import { toggleThemeMode } from "@/lib/settings/ui-prefs";
 import { subscribeAutomationFocus } from "@/lib/automation/automations";
@@ -48,7 +48,10 @@ import {
 import { setSessionsChangedSync } from "@/lib/pi/pi-sessions-sync";
 import { setProjectsChangedSync } from "@/lib/pi/pi-projects-sync";
 import { refreshRegistry, initProjectRegistry } from "@/lib/pi/pi-projects";
-import { restoreLastUsedWorkspaceAtStartup } from "@/lib/workspace/last-used";
+import {
+  restoreLastUsedWorkspace,
+  restoreLastUsedWorkspaceAtStartup,
+} from "@/lib/workspace/last-used";
 import { subscribeOpenSession } from "@/lib/pi/open-session";
 import { OPEN_CHAT_EVENT } from "@/lib/pi/open-chat";
 import { clearLastThread } from "@/lib/pi/pi-last-thread";
@@ -66,6 +69,8 @@ import {
 } from "@/lib/panels/panel-open-pref";
 import { useOnboardingGate } from "@/components/onboarding/onboarding-provider";
 import type { LibrarySpaceCard } from "@/components/files/library-landing";
+import { quitApp } from "@/desktop-bridge/app";
+import { WindowsTitlebar } from "@/components/shell/windows-titlebar";
 import { CloneThreadShell } from "./clone-thread-shell";
 import { ElasticPanelHandle } from "./elastic-panel-handle";
 import { Header, Logo } from "./header";
@@ -227,16 +232,20 @@ export const Base: FC = () => {
   /** 一次性跳转消费：SettingsPage 应用目标后清空，避免下次正常进入设置时
    *  仍把上一次的跳转目标（如更新日志）当作初始分区 */
   const consumeSettingsJump = useCallback(() => setSettingsJump(null), []);
+  /** 打开设置并跳到指定分区：标题栏「帮助 → 关于」与 composer 深链共用 */
+  const openSettingsSection = useCallback((id: string) => {
+    setView("settings");
+    setSettingsJump((prev) => ({ id, seq: (prev?.seq ?? 0) + 1 }));
+  }, []);
   useEffect(() => {
     const onJump = (e: Event) => {
       const detail = (e as CustomEvent<unknown>).detail;
       if (typeof detail !== "string" || !detail) return;
-      setView("settings");
-      setSettingsJump((prev) => ({ id: detail, seq: (prev?.seq ?? 0) + 1 }));
+      openSettingsSection(detail);
     };
     window.addEventListener("kova:open-settings-section", onJump);
     return () => window.removeEventListener("kova:open-settings-section", onJump);
-  }, []);
+  }, [openSettingsSection]);
   // 侧边栏菜单选中项（受控给 CloneThreadShell）："automation" 时主区
   // 整页切到自动化管理视图；点会话行/新对话由 shell 的导航委托清空回到聊天
   const [activeMenu, setActiveMenu] = useState("");
@@ -564,6 +573,11 @@ export const Base: FC = () => {
   const compact = useIsCompact();
   // 仅 macOS 有悬浮红绿灯，需在侧边栏顶栏让位
   const mac = isDesktop() && isMacPlatform();
+  // Win/Linux 自绘标题栏：应用级窗口 chrome，聊天与设置视图共用（设置页
+  // 不再画自己的 48px 顶栏）。面板开关也常驻标题栏右侧，面板顶栏不再出
+  // 收起入口（展开/收起同一个按钮）；mac 与网页端保持原样
+  const winDesktop = isDesktop() && !mac;
+  const panelToggleInTitlebar = winDesktop;
 
   // 水合后（SSR 首帧恒为展开，不代表用户意图）一旦面板处于展开即置位
   useEffect(() => {
@@ -1130,7 +1144,8 @@ export const Base: FC = () => {
     );
 
   // 面板停靠为右列（宽屏且视觉上未完全收起，收起动画途中仍算停靠）：
-  // 面板顶栏接管收起入口，并为常驻的 Windows 窗口控件留出同槽占位；
+  // mac/网页端面板顶栏接管收起入口，并为常驻的窗口控件留出同槽占位；
+  // Win/Linux 的展开/收起统一在自绘标题栏右上角，面板顶栏不重复收起入口。
   // 窄屏浮层或面板收没时不渲染该占位。
   const panelDocked = !compact && !panelGone;
 
@@ -1144,6 +1159,25 @@ export const Base: FC = () => {
   const openMobileSidebar = useCallback(() => setMobileSidebarOpen(true), []);
   const hideSidebar = useCallback(() => setSidebarCollapsed(true), []);
   const openSettingsView = useCallback(() => setView("settings"), []);
+  // 自绘标题栏的视图动作：设置页是全屏视图，菜单/搜索/新对话要先把 view
+  // 切回聊天再落到目标状态，否则操作只发生在设置遮罩后面的壳里
+  const titlebarSelectMenu = useCallback((id: string) => {
+    setView("chat");
+    setSearchOpen(false);
+    setActiveMenu(id);
+  }, []);
+  const titlebarSearch = useCallback(() => {
+    setView("chat");
+    setSearchOpen(true);
+  }, []);
+  const titlebarNewThread = useCallback(() => {
+    setView("chat");
+    setSearchOpen(false);
+    setActiveMenu("");
+    clearLastThread();
+    void restoreLastUsedWorkspace().catch(() => {});
+    void aui.threads.switchToNewThread();
+  }, [aui]);
   const sidebarHeaderContent = useMemo(
     () => (
       // 展开时显示在侧边栏顶栏；mac 的红绿灯避让（ml-18）由顶栏内组里
@@ -1276,7 +1310,12 @@ export const Base: FC = () => {
                 >
                   {/* 面板崩了只塌面板：聊天列照常可用，重试即恢复 */}
                   <ErrorBoundary label="Agent 面板">
-                    <AgentPanelSlot onCollapse={collapsePanel} />
+                    {/* Win/Linux 的收起入口统一在标题栏右上角，面板顶栏不重复 */}
+                    <AgentPanelSlot
+                      onCollapse={
+                        panelToggleInTitlebar ? undefined : collapsePanel
+                      }
+                    />
                   </ErrorBoundary>
                 </motion.div>
               </>
@@ -1306,7 +1345,34 @@ export const Base: FC = () => {
   );
 
   return (
-    <>
+    <div
+      className="relative isolate flex h-full w-full flex-col overflow-hidden"
+      // Win/Linux：壁纸改由这一层统一提供（见 globals.css 的
+      // [data-wallpaper-underlay]）。各窗格自己的 fixed 背景在视口顶缘没有
+      // 图可采，模糊后会把标题栏整条洗成窗底灰，和下方内容对不上。
+      data-win-wallpaper={winDesktop ? "" : undefined}
+    >
+      {winDesktop ? (
+        <div aria-hidden data-wallpaper-underlay />
+      ) : null}
+      {/* 应用级窗口 chrome：Win/Linux 的自绘标题栏横跨整窗。设置页是全窗口
+          覆盖层（自带顶栏与浮层三键），打开时把标题栏一起盖住 */}
+      {winDesktop && (
+        <WindowsTitlebar
+          sidebarCollapsed={sidebarCollapsed}
+          onToggleSidebar={toggleSidebar}
+          onOpenMobileSidebar={openMobileSidebar}
+          onSearch={titlebarSearch}
+          onNewThread={titlebarNewThread}
+          onSelectMenu={titlebarSelectMenu}
+          onOpenSettings={openSettingsView}
+          onOpenSection={openSettingsSection}
+          onQuit={() => {
+            void quitApp().catch(() => {});
+          }}
+        />
+      )}
+      <div className="relative min-h-0 flex-1">
       <CloneThreadShell
         railClassName="border-r-0"
         collapsed={sidebarCollapsed}
@@ -1325,7 +1391,11 @@ export const Base: FC = () => {
             data-chat-card 规则），关闭时保持不透明底色 */}
         <div
           data-content-solid
-          className="bg-background relative flex h-full flex-col overflow-hidden md:pl-0"
+        className={cn(
+            "bg-background relative flex h-full flex-col overflow-hidden md:pl-0",
+            // Windows 无原生窗框：给主内容区加描边圆角，勾出窗口边界
+            isDesktop() && isWindowsPlatform() && "rounded-md border border-border/60",
+          )}
         >
           {/* 主区四周留边露出窗口底色（muted），两列卡片浮在其上；
               边距条本身是窗口拖拽区（仅命中 padding 自身，不深入子树）。
@@ -1335,6 +1405,9 @@ export const Base: FC = () => {
               刚起步就跳 padding */}
           <main
             data-drag-region={isDesktop() ? "true" : undefined}
+            // 壁纸模式下这层灰纱让位给整窗壁纸底层，否则会话卡透明后
+            // 会透出"muted 灰 + 壁纸"的二次压灰，壁纸明显发闷
+            data-content-main
             className={cn(
               "bg-muted/40 relative flex-1 overflow-hidden ",
               !compact && panelGone && "pr-0", !sidebarCollapsed && "pl-0"
@@ -1501,7 +1574,13 @@ export const Base: FC = () => {
                         {/* 面板崩了只塌面板：左列聊天照常可用 */}
                         <ErrorBoundary label="Agent 面板">
                           <AgentPanelSlot
-                            onCollapse={exitAndCollapsePanel}
+                            // Win/Linux 的收起入口统一在标题栏右上角，
+                            // 面板顶栏不重复；mac 保留面板内收起按钮
+                            onCollapse={
+                              panelToggleInTitlebar
+                                ? undefined
+                                : exitAndCollapsePanel
+                            }
                             // Win 的窗口三键在自绘标题栏里（横跨整窗），面板
                             // 右缘不再需要同槽占位；mac 仍由 Header 浮层持有
                             showWindowControls={panelDocked && mac}
@@ -1541,6 +1620,7 @@ export const Base: FC = () => {
           </ErrorBoundary>
         </div>
       )}
-    </>
+      </div>
+    </div>
   );
 };

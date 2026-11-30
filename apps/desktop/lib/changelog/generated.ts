@@ -4,6 +4,38 @@ import type { ChangelogEntry } from "./types";
 
 export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
   {
+    "version": "1.2.8",
+    "date": "2026-11-30",
+    "intro": null,
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "收件箱支持批量处理：多选 / 全选后可批量标为已读、标为未读、归档、恢复、稍后提醒与删除；动作条按当前 Tab 显示可用动作，超过 100 条自动分批提交，并支持半选状态、Esc 退出与焦点回到列表",
+          "自动化页批量操作统一为顶部动作条：支持批量启用、暂停、删除，删除改为弹窗确认；全选、计数、焦点行为与收件箱保持一致",
+          "帮助菜单新增「检查更新」「更新日志」「开发者控制台」「资源管理器」入口，无需进入设置或关于页；检查更新支持启动后静默检查与手动检查，发现新版本可应用内下载安装，失败时回退到下载页",
+          "窗口标题栏重构：聊天页与设置页共用应用级标题栏，Windows / Linux 的面板开关统一收进标题栏右上角"
+        ]
+      },
+      {
+        "title": "Changed",
+        "items": [
+          "收件箱外部事项按源状态判定是否仍需关注：Jira 已完成、GitLab 已合并、Linear 已完成 / 已取消、GitHub 已合并 / 已关闭的事项不再占用「待关注」；已读条目在状态收口后直接进入历史，不会以未读身份重新出现；状态筛选支持中文状态（已完成 / 已合并 / 未完成等）",
+          "壁纸模式外观统一：内容卡片与窗口圆角跟随当前圆角设置，修复会话卡外圈缝隙与多窗格背景错位，并优化 composer 底部栏的玻璃效果",
+          "组件输入框触发器迁移到上游稳定 API（行为不变）"
+        ]
+      },
+      {
+        "title": "Fixed",
+        "items": [
+          "打开「待关注」会话时钉住当前行，列表刷新不再短暂变空",
+          "对话页免责声明移出滚动视口，修复透明底栏下的消息滚动穿透",
+          "收件箱与自动化的批量请求进行中禁用重复提交，模式切换后焦点保持可用"
+        ]
+      }
+    ]
+  },
+  {
     "version": "1.2.7",
     "date": "2026-11-29",
     "intro": null,
@@ -312,6 +344,38 @@ export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
 ];
 
 export const CHANGELOG_ENTRIES_EN: readonly ChangelogEntry[] = [
+  {
+    "version": "1.2.8",
+    "date": "2026-11-30",
+    "intro": null,
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "Inbox bulk actions: select multiple rows or all visible rows to mark read/unread, archive, restore, snooze, or delete. Actions follow the active tab, requests over 100 items are split automatically, and mixed selection, Esc-to-exit, and focus restoration are supported",
+          "Automation batch operations move to a top action bar consistent with the inbox: enable, pause, and delete in bulk, with a confirmation dialog for deletion",
+          "The Help menu gains Check for Updates, Changelog, Developer Console, and Resource Manager entries without opening Settings or About; update checks run silently at startup or on demand, install in place when an update is available, and fall back to the download page on failure",
+          "Window title bar rework: the chat and settings pages share the app-level title bar, and Windows / Linux panel toggles move into the title bar's top-right corner"
+        ]
+      },
+      {
+        "title": "Changed",
+        "items": [
+          "Inbox external items now consider source state when deciding whether they still need attention: Jira Done, GitLab merged, Linear completed/canceled, and GitHub merged/closed no longer stay in Attention; read items move straight to History once settled, and status filters recognize localized statuses such as Done, merged, and not done",
+          "Wallpaper mode visuals unified: content cards and window corners follow the current radius setting, fixing seams around session cards and multi-pane background offsets, and polishing the composer footer glass effect",
+          "Composer trigger popovers migrated to upstream stable APIs (behavior unchanged)"
+        ]
+      },
+      {
+        "title": "Fixed",
+        "items": [
+          "Opening an Attention session pins its row so the list no longer flashes empty",
+          "The AI disclaimer moves outside the scroll viewport, fixing scroll-through under the translucent footer",
+          "Inbox and automation bulk requests disable repeat submission while in flight, and focus stays usable after mode switches"
+        ]
+      }
+    ]
+  },
   {
     "version": "1.2.7",
     "date": "2026-11-29",

@@ -232,7 +232,9 @@ export const Thread = memo(function Thread({
         ["--thread-max-width" as string]: "var(--chat-width, 52.5rem)",
         ["--composer-bg" as string]:
           "color-mix(in oklab, var(--color-background) 85%, transparent)",
-        ["--composer-radius" as string]: "1rem",
+        // 输入卡圆角跟随全局外观「圆角」设置（--radius → --radius-xl），
+        // 不再写死 1rem；回退值保持旧的 1rem
+        ["--composer-radius" as string]: "var(--radius-xl, 1rem)",
         ["--composer-padding" as string]: "8px",
       }}
     >

@@ -7,6 +7,7 @@
  * - 只读；不做状态流转/评论。
  */
 import type { InboxExternalDetail } from "pi-protocol";
+import { isClosedExternalStatus } from "pi-protocol";
 import type { ExternalNotification } from "../types";
 import type {
   ConnectorAdapter,
@@ -31,7 +32,7 @@ import {
 
 const LABEL = "Jira";
 const DEFAULT_JQL =
-  "assignee = currentUser() AND resolution = Unresolved ORDER BY updated DESC";
+  "assignee = currentUser() AND resolution = Unresolved AND statusCategory != Done ORDER BY updated DESC";
 const FIELDS = [
   "summary",
   "status",
@@ -48,7 +49,10 @@ type JiraIssue = {
   key?: string;
   fields?: {
     summary?: string;
-    status?: { name?: string };
+    status?: {
+      name?: string;
+      statusCategory?: { key?: string; name?: string };
+    };
     priority?: { name?: string };
     issuetype?: { name?: string };
     project?: { key?: string; name?: string };
@@ -138,6 +142,12 @@ export function mapJiraIssue(
   );
   const status = clampText(fields.status?.name, 60);
   const priorityName = clampText(fields.priority?.name, 40);
+  // 「指派给你」只代表事件来源，不能说明事情还没完：状态分类 Done（如
+  // 已完成/已关闭）不再占待关注。statusCategory 与语言无关，优先用它；
+  // 旧实例缺这个嵌套字段时回落到状态名关键词。
+  const closed =
+    fields.status?.statusCategory?.key?.toLowerCase() === "done" ||
+    isClosedExternalStatus(status);
   return {
     idKey: `${hostOf(base)}/${issueKey}`,
     key: issueKey,
@@ -150,7 +160,7 @@ export function mapJiraIssue(
     status,
     sourceName: projectKey,
     createdAt: isoOrUndefined(fields.created ?? fields.updated),
-    requiresAction: true,
+    requiresAction: !closed,
     priority: jiraPriority(priorityName),
     reason: "assigned",
   };
@@ -314,7 +324,10 @@ type JiraIssueDetail = {
   fields?: {
     summary?: string;
     description?: unknown;
-    status?: { name?: string };
+    status?: {
+      name?: string;
+      statusCategory?: { key?: string; name?: string };
+    };
     assignee?: { displayName?: string };
     reporter?: { displayName?: string };
     labels?: string[];

@@ -36,9 +36,9 @@
 
 | 平台 | 认证 | 默认拉取 | 需要权限 |
 |---|---|---|---|
-| GitHub | Personal Access Token | `GET /notifications?all=false`，reason = assign / review_requested / mention / team_mention | Classic PAT：`notifications`；Fine-grained：Notifications 只读 |
+| GitHub | Personal Access Token | `GET /notifications?all=false`，reason = assign / review_requested / mention / team_mention；再用 GraphQL 按仓库批量补 issue/PR 状态 | Classic PAT：`notifications`（判断已合并/已关闭还需要目标仓库读权限，缺权限时按原事件保留）；Fine-grained：Notifications 只读 + 目标仓库 Issues/Pull requests 只读 |
 | GitLab | Personal Access Token | `GET /api/v4/todos?state=pending`，action = assigned / review_requested / mentioned / directly_addressed / unmergeable | `read_api` |
-| Jira | Cloud：邮箱 + API Token；Server/DC：PAT | JQL：`assignee = currentUser() AND resolution = Unresolved` | 读取 Issue 的权限 |
+| Jira | Cloud：邮箱 + API Token；Server/DC：PAT | JQL：`assignee = currentUser() AND resolution = Unresolved AND statusCategory != Done` | 读取 Issue 的权限 |
 | Linear | Personal API Key | GraphQL：指派给我且 state 不是 completed/canceled 的 Issue | 读取 Issue 的权限 |
 
 默认只收「需要动作」的事件；GitLab `build_failed` 默认关闭，可在设置页打开（FYI，
@@ -57,10 +57,14 @@
 
 外部事项按「通知事件」建模，而不是长期 `open` 的阻塞项：
 
-- `state: "done"`，`requiresAction` 由事件类型决定；
+- `state: "done"`，`requiresAction` 由事件类型 **和源状态** 共同决定：被指派/请求评审
+  但源侧已合并、已关闭、已完成（Jira 用 `statusCategory=Done`，GitLab 看
+  `target.state`，GitHub 用 GraphQL 批量补 issue/PR 状态，Linear 看 `state.type`）
+  时为 `false`，不再占待关注；
 - 现有 `updateInboxState` 因此允许归档/删除；
 - 需要动作的事项因 `requiresAction=true` 留在「待关注」，处理完（在原平台或本地
-  归档）后离开；非动作事项未读时也在待关注，读后进历史。
+  归档）后离开；非动作事项未读时也在待关注，读后进历史。源项从需要动作收口为
+  已结束时，已读状态保留，直接落进历史。
 
 稳定 ID：
 
