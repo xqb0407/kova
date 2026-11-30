@@ -122,7 +122,7 @@ const AuthorAvatar: FC<{
   return (
     <span
       className={cn(
-        "bg-background text-foreground/70 border-border/60 grid size-5 shrink-0 place-items-center rounded-full border text-3xs font-semibold",
+        "text-foreground/70 border-border/60 grid size-5 shrink-0 place-items-center rounded-full border text-3xs font-semibold",
         className,
       )}
     >
