@@ -21,7 +21,7 @@ import {
 } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
 import { isRemoteMode } from "@/lib/remote";
-import { isMacPlatform, isDesktop } from "@/lib/desktop-env";
+import { isMacPlatform, isDesktop, isWindowsPlatform } from "@/lib/desktop-env";
 import { clearLastThread } from "@/lib/pi/pi-last-thread";
 import { projectGroupKey } from "@/lib/pi/pi-projects";
 import { restoreLastUsedWorkspace } from "@/lib/workspace/last-used";
@@ -851,7 +851,17 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
             "md:shadow-[-6px_0_14px_-6px_rgba(0,0,0,0.04)] md:dark:shadow-[-6px_0_14px_-6px_rgba(0,0,0,0.20)]",
         )}
       >
-        <div className="relative h-full w-full overflow-hidden">
+        {/* 内容浮层。Windows 主内容卡片自带圆角描边：卡片只圆自己的
+            背景，圆角缺口（卡片矩形角与圆弧之间）后面必须有一层和
+            标题栏/侧栏同色的窗底，否则会露出 body 的 bg-background
+            （白底）——看起来就是"圆角外还有一块方的"。窗口材质开启时
+            bg-muted/55 同样是纱层，灰环过渡不变。 */}
+        <div
+          className={cn(
+            "relative h-full w-full overflow-hidden",
+            isDesktop() && isWindowsPlatform() && "bg-muted/55",
+          )}
+        >
           {children}
           {searchOpen ? (
             // 从 Main Header 下方开始：搜索页沿用与资料库/自动化一致的

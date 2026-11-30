@@ -31,7 +31,7 @@ import {
 } from "@/components/ui/resizable";
 import { cn } from "@/lib/utils";
 import { ErrorBoundary } from "@/components/ui/error-boundary";
-import { isMacPlatform, isDesktop } from "@/lib/desktop-env";
+import { isMacPlatform, isDesktop, isWindowsPlatform } from "@/lib/desktop-env";
 import { matchesShortcut, useShortcuts } from "@/lib/shortcuts";
 import { toggleThemeMode } from "@/lib/settings/ui-prefs";
 import { subscribeAutomationFocus } from "@/lib/automation/automations";
@@ -564,6 +564,9 @@ export const Base: FC = () => {
   const compact = useIsCompact();
   // 仅 macOS 有悬浮红绿灯，需在侧边栏顶栏让位
   const mac = isDesktop() && isMacPlatform();
+  // Win/Linux 自绘标题栏：面板开关常驻标题栏右上角，面板顶栏不再出自收起
+  // 入口（展开/收起同一个按钮）；mac 与网页端保持原样
+  const panelToggleInTitlebar = isDesktop() && !mac;
 
   // 水合后（SSR 首帧恒为展开，不代表用户意图）一旦面板处于展开即置位
   useEffect(() => {
@@ -1130,7 +1133,8 @@ export const Base: FC = () => {
     );
 
   // 面板停靠为右列（宽屏且视觉上未完全收起，收起动画途中仍算停靠）：
-  // 面板顶栏接管收起入口，并为常驻的 Windows 窗口控件留出同槽占位；
+  // mac/网页端面板顶栏接管收起入口，并为常驻的窗口控件留出同槽占位；
+  // Win/Linux 的展开/收起统一在自绘标题栏右上角，面板顶栏不重复收起入口。
   // 窄屏浮层或面板收没时不渲染该占位。
   const panelDocked = !compact && !panelGone;
 
@@ -1276,7 +1280,12 @@ export const Base: FC = () => {
                 >
                   {/* 面板崩了只塌面板：聊天列照常可用，重试即恢复 */}
                   <ErrorBoundary label="Agent 面板">
-                    <AgentPanelSlot onCollapse={collapsePanel} />
+                    {/* Win/Linux 的收起入口统一在标题栏右上角，面板顶栏不重复 */}
+                    <AgentPanelSlot
+                      onCollapse={
+                        panelToggleInTitlebar ? undefined : collapsePanel
+                      }
+                    />
                   </ErrorBoundary>
                 </motion.div>
               </>
@@ -1325,7 +1334,11 @@ export const Base: FC = () => {
             data-chat-card 规则），关闭时保持不透明底色 */}
         <div
           data-content-solid
-          className="bg-background relative flex h-full flex-col overflow-hidden md:pl-0"
+        className={cn(
+            "bg-background relative flex h-full flex-col overflow-hidden md:pl-0",
+            // Windows 无原生窗框：给主内容区加描边圆角，勾出窗口边界
+            isDesktop() && isWindowsPlatform() && "rounded-md border border-border/60",
+          )}
         >
           {/* 主区四周留边露出窗口底色（muted），两列卡片浮在其上；
               边距条本身是窗口拖拽区（仅命中 padding 自身，不深入子树）。
@@ -1501,7 +1514,13 @@ export const Base: FC = () => {
                         {/* 面板崩了只塌面板：左列聊天照常可用 */}
                         <ErrorBoundary label="Agent 面板">
                           <AgentPanelSlot
-                            onCollapse={exitAndCollapsePanel}
+                            // Win/Linux 的收起入口统一在标题栏右上角，
+                            // 面板顶栏不重复；mac 保留面板内收起按钮
+                            onCollapse={
+                              panelToggleInTitlebar
+                                ? undefined
+                                : exitAndCollapsePanel
+                            }
                             // Win 的窗口三键在自绘标题栏里（横跨整窗），面板
                             // 右缘不再需要同槽占位；mac 仍由 Header 浮层持有
                             showWindowControls={panelDocked && mac}
