@@ -15,6 +15,8 @@ import { MenuIcon, SearchIcon } from "lucide-react";
 import { Panel2Icon } from "@/components/icons/panel2-icons";
 import { useT } from "@/lib/i18n";
 import { editCommand, type EditAction } from "@/desktop-bridge/app";
+import { invoke } from "@/desktop-bridge/core";
+import { openResourceManager } from "@/lib/resource/api";
 import { openExternal } from "@/lib/external-link";
 import { FEEDBACK_ISSUES_URL } from "@/lib/feedback";
 import { cn } from "@/lib/utils";
@@ -121,6 +123,13 @@ export const WindowsTitlebar: FC<{
         return onOpenSection("about");
       case "issues":
         openExternal(FEEDBACK_ISSUES_URL);
+        return;
+      case "devTools":
+        // 开/关 WebView DevTools（不写 dev.mode，重启不会自动再开）
+        void invoke("toggle_devtools").catch(console.error);
+        return;
+      case "resourceManager":
+        void openResourceManager().catch(console.error);
         return;
       case "undo":
       case "redo":

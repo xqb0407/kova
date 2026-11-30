@@ -3,6 +3,7 @@
  * 只读；不写回 Linear。
  */
 import type { InboxExternalDetail } from "pi-protocol";
+import { isClosedExternalStatus } from "pi-protocol";
 import type { ExternalNotification } from "../types";
 import type {
   ConnectorAdapter,
@@ -107,6 +108,13 @@ export function mapLinearIssue(raw: unknown): ExternalNotification | null {
   if (!identifier) return null;
   const teamName = clampText(issue.team?.name ?? issue.team?.key, 120);
   const status = clampText(issue.state?.name, 60);
+  const stateType = issue.state?.type?.toLowerCase();
+  // 指派事件不等于还待处理：completed/canceled 状态不再占待关注。
+  const closed =
+    stateType === "completed" ||
+    stateType === "canceled" ||
+    stateType === "cancelled" ||
+    isClosedExternalStatus(status);
   return {
     idKey: `linear/${identifier}`,
     key: identifier,
@@ -117,7 +125,7 @@ export function mapLinearIssue(raw: unknown): ExternalNotification | null {
     status,
     sourceName: teamName,
     createdAt: isoOrUndefined(issue.createdAt ?? issue.updatedAt),
-    requiresAction: true,
+    requiresAction: !closed,
     priority: linearPriority(issue.priority),
     reason: "assigned",
     ...(issue.id ? { externalId: issue.id } : {}),

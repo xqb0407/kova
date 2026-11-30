@@ -820,6 +820,9 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
             （白底）——看起来就是"圆角外还有一块方的"。窗口材质开启时
             bg-muted/55 同样是纱层，灰环过渡不变。 */}
         <div
+          // 壁纸模式下这块灰底要让位给整窗壁纸底层（globals.css），否则
+          // 会把内容区整片压灰；不开壁纸时它继续兜住圆角缺口
+          data-content-backdrop
           className={cn(
             "relative h-full w-full overflow-hidden",
             isDesktop() && isWindowsPlatform() && "bg-muted/55",
