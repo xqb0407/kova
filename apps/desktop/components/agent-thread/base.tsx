@@ -1244,9 +1244,6 @@ export const Base: FC = () => {
           onToggleSidebar={toggleSidebar}
           onOpenMobileSidebar={openMobileSidebar}
           searchOpen={searchOpen}
-          // 设置页打开时聊天 Header 在遮罩后仍挂载：会话级按钮不能再
-          // portal 到应用标题栏，否则会浮在设置页上方
-          suppressTitlebarActions={view === "settings"}
           // 面板开关与左侧侧栏展开按钮同款：开合状态一翻就淡入/淡出
           // （150ms），槽位宽度由 Header 自身按同一条 300ms 曲线收放——
           // 不再等开合动画播完才出现/消失（那样会留一段空槽，观感发跳）
@@ -1358,8 +1355,8 @@ export const Base: FC = () => {
       {winDesktop ? (
         <div aria-hidden data-wallpaper-underlay />
       ) : null}
-      {/* 应用级窗口 chrome：Win/Linux 的自绘标题栏横跨整窗，聊天与设置共用。
-          设置页只负责下方内容，不再画自己那条 48px 顶栏 */}
+      {/* 应用级窗口 chrome：Win/Linux 的自绘标题栏横跨整窗。设置页是全窗口
+          覆盖层（自带顶栏与浮层三键），打开时把标题栏一起盖住 */}
       {winDesktop && (
         <WindowsTitlebar
           sidebarCollapsed={sidebarCollapsed}
@@ -1373,7 +1370,6 @@ export const Base: FC = () => {
           onQuit={() => {
             void quitApp().catch(() => {});
           }}
-          settingsOpen={view === "settings"}
         />
       )}
       <div className="relative min-h-0 flex-1">
@@ -1604,10 +1600,10 @@ export const Base: FC = () => {
         </div>
       </CloneThreadShell>
 
-      {/* 设置视图：盖住标题栏之下的内容区（左侧为设置二级侧边栏 + 返回应用）。
+      {/* 设置视图：全窗口覆盖，左侧为设置二级侧边栏（含"返回应用"）。
           单独包一层：崩了不能留下一个坏死的全屏遮罩把整个应用盖住 */}
       {view === "settings" && (
-        <div className="bg-background absolute inset-0 z-50">
+        <div className="bg-background fixed inset-0 z-50">
           <ErrorBoundary key={view} label="设置页">
             <SettingsPage
               onBack={() => setView("chat")}

@@ -885,6 +885,14 @@ html[data-wallpaper] [data-win-wallpaper] > [data-wallpaper-underlay] {
 html[data-wallpaper] [data-win-wallpaper] [data-wallpaper-surface]::before {
   content: none;
 }
+/* 侧栏/标题栏的 bg-muted/55 不能再叠在整窗底图上：图片原先画在窗格自己的
+   背景之上，这层灰底是看不见的；改成整窗底层后它会把侧栏和标题栏压得比
+   会话区更灰，接缝两侧对不上。底色让位给 ::after 染色层，窗格之间保持
+   同一张连续壁纸。 */
+html[data-wallpaper] [data-win-wallpaper] [data-wallpaper-surface="rail"],
+html[data-wallpaper] [data-win-wallpaper] [data-wallpaper-surface="chrome"] {
+  background-color: transparent;
+}
 /* 内容底卡、会话卡与圆角缺口衬底改为透明，让整窗底层透出来；
    可读性仍由会话卡/侧栏的 ::after 染色层负责 */
 html[data-wallpaper] [data-win-wallpaper] [data-content-solid],

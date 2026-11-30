@@ -33,9 +33,8 @@ import { APP_MENUS, type AppActionId } from "./app-menu";
  * data-drag-region="deep"），preload 会跳过按钮等交互元素，所以菜单/图标
  * 按钮照常可点，空格处可拖窗、双击最大化。
  *
- * 挂在应用壳（base.tsx）而不是聊天壳：设置页与聊天共用同一条窗口 chrome，
- * 设置页只负责标题栏下方的全高内容。设置态隐藏会话导航/侧栏开合（那两项
- * 只对聊天列有意义），菜单与搜索仍在，动作由宿主切回聊天后再落位。
+ * 挂在应用壳（base.tsx）上：设置页是全窗口覆盖层，打开时会把标题栏一起
+ * 盖住（设置页自带顶栏与浮层三键），因此这里只服务聊天视图。
  */
 export const WindowsTitlebar: FC<{
   sidebarCollapsed: boolean;
@@ -50,8 +49,6 @@ export const WindowsTitlebar: FC<{
   /** 跳到设置页指定分区（帮助 → 关于） */
   onOpenSection: (id: string) => void;
   onQuit: () => void;
-  /** 设置页打开：标题栏常驻，但会话级控件（历史导航/侧栏开合）隐藏 */
-  settingsOpen?: boolean;
 }> = ({
   sidebarCollapsed,
   onToggleSidebar,
@@ -62,7 +59,6 @@ export const WindowsTitlebar: FC<{
   onOpenSettings,
   onOpenSection,
   onQuit,
-  settingsOpen = false,
 }) => {
   const t = useT();
   const bindings = useShortcuts();
@@ -165,21 +161,17 @@ export const WindowsTitlebar: FC<{
         className="bg-border/60 mx-1 hidden h-4 w-px shrink-0 min-[560px]:block"
       />
       <div className="flex shrink-0 items-center gap-0.5">
-        {settingsOpen ? null : (
-          <>
-            <TooltipIconButton
-              variant="ghost"
-              size="icon"
-              tooltip={t("chat.sidebar.expand")}
-              side="bottom"
-              onClick={onOpenMobileSidebar}
-              className="size-8 min-[900px]:hidden"
-            >
-              <MenuIcon className="size-4" />
-            </TooltipIconButton>
-            <ThreadNavButtons />
-          </>
-        )}
+        <TooltipIconButton
+          variant="ghost"
+          size="icon"
+          tooltip={t("chat.sidebar.expand")}
+          side="bottom"
+          onClick={onOpenMobileSidebar}
+          className="size-8 min-[900px]:hidden"
+        >
+          <MenuIcon className="size-4" />
+        </TooltipIconButton>
+        <ThreadNavButtons />
         <TooltipIconButton
           variant="ghost"
           size="icon"
@@ -190,19 +182,17 @@ export const WindowsTitlebar: FC<{
         >
           <SearchIcon className="size-4" />
         </TooltipIconButton>
-        {settingsOpen ? null : (
-          <TooltipIconButton
-            variant="ghost"
-            size="icon"
-            tooltip={sidebarCollapsed ? t("chat.sidebar.expand") : t("chat.sidebar.collapse")}
-            side="bottom"
-            onClick={onToggleSidebar}
-            // <900 侧栏是抽屉，开合按钮没有可见效果，入口换成左边的汉堡
-            className="size-8 max-[899px]:hidden"
-          >
-            <Panel2Icon className="size-4" />
-          </TooltipIconButton>
-        )}
+        <TooltipIconButton
+          variant="ghost"
+          size="icon"
+          tooltip={sidebarCollapsed ? t("chat.sidebar.expand") : t("chat.sidebar.collapse")}
+          side="bottom"
+          onClick={onToggleSidebar}
+          // <900 侧栏是抽屉，开合按钮没有可见效果，入口换成左边的汉堡
+          className="size-8 max-[899px]:hidden"
+        >
+          <Panel2Icon className="size-4" />
+        </TooltipIconButton>
       </div>
 
       {/* 菜单条：极窄窗先让位（导航/搜索/三键始终在），640px 起完整展示 */}
@@ -211,13 +201,7 @@ export const WindowsTitlebar: FC<{
         aria-label={t("chat.menu.aria")}
         className="ml-1.5 hidden items-center gap-0.5 min-[640px]:flex"
       >
-        {APP_MENUS.map((menu) => {
-          // 设置态没有聊天侧栏：隐藏侧栏开合项，并收掉因此悬空的尾部分隔线
-          const entries = menu.entries.filter(
-            (entry) => !(settingsOpen && entry !== "separator" && entry.id === "toggleSidebar"),
-          );
-          while (entries[entries.length - 1] === "separator") entries.pop();
-          return (
+        {APP_MENUS.map((menu) => (
           <DropdownMenu key={menu.id}>
             <DropdownMenuTrigger
               render={
@@ -239,7 +223,7 @@ export const WindowsTitlebar: FC<{
               className="min-w-52"
               {...(menu.id === "edit" && { finalFocus: finishEdit })}
             >
-              {entries.map((entry, index) =>
+              {menu.entries.map((entry, index) =>
                 entry === "separator" ? (
                   <DropdownMenuSeparator key={`sep-${index}`} />
                 ) : (
@@ -267,8 +251,7 @@ export const WindowsTitlebar: FC<{
               )}
             </DropdownMenuContent>
           </DropdownMenu>
-          );
-        })}
+        ))}
       </div>
 
       <div className="min-w-2 flex-1" />
