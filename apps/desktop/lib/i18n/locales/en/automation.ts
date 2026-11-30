@@ -62,13 +62,15 @@ export const enAutomation: typeof zhAutomation = {
     deleteThisRecord: "Delete this record",
     selectRunRecordAria: "Select runs for {name}",
     batchSelected: "{count} selected",
+    batchHint: "Click tasks to select",
     selectAll: "Select all",
-    clearSelection: "Clear",
     batchEnable: "Enable selected",
     batchPause: "Pause selected",
     batchDelete: "Delete selected",
+    batchDeleteTitle: "Delete selected scheduled tasks?",
+    batchDeleteDesc:
+      "Permanently delete the {count} selected tasks and all their run history. This cannot be undone.",
     batchDeleteRecords: "Delete selected records",
-    confirmDeleteCount: "Confirm delete {count}",
     exitBatch: "Exit batch mode",
     deleteHistoryTitle: "Delete run history?",
     deleteHistoryDesc:

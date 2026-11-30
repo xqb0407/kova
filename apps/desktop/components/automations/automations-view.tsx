@@ -13,8 +13,7 @@
  *      重置/立即运行/保存，设置与运行记录两页签）；
  *   2. 新建态模板选择页（空白/会话创建两张卡 + TemplateGallery）。
  *
- * 批量管理保留：左栏清单勾选 + 底部悬浮 Dock（启停/删除）。运行记录只在
- * 详情页签内按任务查看。
+ * 批量管理保留：左栏清单勾选 + 顶部批量动作条（启停/删除），与收件箱一致。
  */
 
 import { useEffect, useMemo, useRef, useState, type FC, type ReactNode } from "react";
@@ -34,7 +33,6 @@ import {
   PowerIcon,
   RefreshCwIcon,
   SearchIcon,
-  SquareCheckBigIcon,
   Trash2Icon,
   XIcon,
 } from "lucide-react";
@@ -81,7 +79,6 @@ import { isEventOnlySchedule } from "@/lib/automation/triggers";
 import { useThreadItems } from "@/lib/thread-list/thread-items";
 import { cn } from "@/lib/utils";
 import { useT } from "@/lib/i18n";
-import { Dock, DockItem, DockSeparator } from "@/components/custom-ui/dock";
 import { AutomationEditorPane } from "./automation-editor-pane";
 import { TemplateGrid } from "./template-gallery";
 
@@ -219,8 +216,6 @@ const TaskListItem: FC<{
         batchMode && "cursor-pointer",
       )}
       onClick={batchMode ? onToggleSelect : undefined}
-      role={batchMode ? "button" : undefined}
-      aria-pressed={batchMode ? selected : undefined}
     >
       <div className="flex min-w-0 items-center">
         {/* 批量勾选列：进出只动 transform/opacity */}
@@ -248,9 +243,18 @@ const TaskListItem: FC<{
         </AnimatePresence>
         <button
           type="button"
+          data-automation-task={task.id}
+          role={batchMode ? "checkbox" : undefined}
+          aria-checked={batchMode ? selected : undefined}
           aria-current={active && !batchMode ? "true" : undefined}
-          aria-label={t("automation.view.editTask")}
-          onClick={onSelect}
+          aria-label={
+            batchMode
+              ? t("automation.view.selectTaskAria", {
+                  name: task.name || t("automation.view.unnamedTask"),
+                })
+              : t("automation.view.editTask")
+          }
+          onClick={batchMode ? undefined : onSelect}
           className="min-w-0 flex-1 px-2.5 py-2 pr-14 text-left"
         >
           {/* 第一行：排期描述（失败时换成最近失败提示，最显眼的信号优先） */}
@@ -443,14 +447,11 @@ export const AutomationsView: FC<{
   const [batchMode, setBatchMode] = useState(false);
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [batchBusy, setBatchBusy] = useState(false);
-  // 批量删除两段式确认（点一次变"确认删除"，3 秒不点自动回退）
-  const [confirmBatchDelete, setConfirmBatchDelete] = useState(false);
+  /** 批量删除确认框（与收件箱一致：弹窗确认，不再用二次点击 3 秒确认） */
+  const [askBatchDelete, setAskBatchDelete] = useState(false);
   /** 删除任务确认框的目标（null = 关闭） */
   const [askDeleteTask, setAskDeleteTask] = useState<AutomationTask | null>(null);
   const now = useNowTick();
-  // 减弱动效偏好：批量坞升降退化为纯 opacity（项目惯例，见 todo-list）
-  const reduce = useReducedMotion() ?? false;
-
   const selectedTask = useMemo(
     () => snap.tasks.find((task) => task.id === selectedId) ?? null,
     [snap.tasks, selectedId],
@@ -587,10 +588,27 @@ export const AutomationsView: FC<{
     [snap.tasks, query],
   );
 
+  const listScrollRef = useRef<HTMLDivElement | null>(null);
+
+  /** 工具条切换会卸载触发按钮：把焦点接回任务列表，空列表回落搜索框 */
+  const focusFirstTask = () => {
+    requestAnimationFrame(() => {
+      const list = listScrollRef.current;
+      const target =
+        list?.querySelector<HTMLElement>("[data-automation-task]") ??
+        list?.parentElement?.querySelector<HTMLElement>(
+          "[data-automation-search]",
+        );
+      target?.focus();
+    });
+  };
+
   const exitBatch = () => {
+    // 只有从批量模式退出才需要接管焦点；新建任务等路径也会调用本函数
+    const wasBatch = batchMode;
     setBatchMode(false);
     setSelected(new Set());
-    setConfirmBatchDelete(false);
+    if (wasBatch) focusFirstTask();
   };
   const toggleSelect = (id: string) =>
     setSelected((cur) => {
@@ -621,11 +639,7 @@ export const AutomationsView: FC<{
     exitBatch();
   };
   const batchDelete = async () => {
-    if (!confirmBatchDelete) {
-      setConfirmBatchDelete(true);
-      setTimeout(() => setConfirmBatchDelete(false), 3000);
-      return;
-    }
+    setAskBatchDelete(false);
     setBatchBusy(true);
     for (const id of selected) {
       try {
@@ -638,14 +652,21 @@ export const AutomationsView: FC<{
     exitBatch();
   };
 
-  // 批量坞状态：全选判定只看筛选后可见的行
-  const allVisibleSelected = visibleTasks.length > 0 && selected.size === visibleTasks.length;
-  const batchActionDisabled = batchBusy || selected.size === 0;
-  const batchToggleDisabled = snap.tasks.length === 0;
-  const toggleBatch = () => {
-    batchMode ? exitBatch() : setBatchMode(true);
+  // 批量工具条状态：全选判定只看筛选后可见的行
+  const allVisibleSelected =
+    visibleTasks.length > 0 &&
+    visibleTasks.every((task) => selected.has(task.id));
+  const toggleSelectAll = (checked: boolean) => {
+    setSelected(
+      checked ? new Set(visibleTasks.map((task) => task.id)) : new Set<string>(),
+    );
   };
-  const batchActive = batchMode;
+  const batchActionDisabled = batchBusy || selected.size === 0;
+  const batchToggleDisabled = visibleTasks.length === 0;
+  const toggleBatch = () => {
+    setBatchMode(true);
+    focusFirstTask();
+  };
 
   // —— 运行记录删除（详情页签的单条删除 / ⋯菜单清空，共用一个确认框）——
   // 事实源删条目（all 走服务端整清）；"同时删除执行会话"是可选项：
@@ -790,49 +811,131 @@ export const AutomationsView: FC<{
     <div className="relative flex h-full min-h-0">
       {headerSlot && createPortal(headerContent, headerSlot)}
       {/* —— 左栏：检索 + 新建 + 全局记录入口 + 任务清单 —— */}
-      <aside className="border-border/60 flex w-[288px] shrink-0 flex-col border-r">
-        <div className="border-border/60 flex h-10 shrink-0 items-center gap-1 border-b px-2">
-          <label className="relative flex h-7 min-w-0 flex-1 items-center">
-            <SearchIcon className="text-muted-foreground pointer-events-none absolute left-2 size-3 shrink-0" />
-            <input
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder={t("automation.view.searchTasksPlaceholder")}
-              aria-label={t("automation.view.searchAria")}
-              spellCheck={false}
-              autoComplete="off"
-              className="text-foreground placeholder:text-muted-foreground/60 h-7 w-full rounded-md bg-transparent pl-7 pr-2 text-xs outline-none"
+      <aside
+        className="border-border/60 flex w-[288px] shrink-0 flex-col border-r"
+        onKeyDown={(event) => {
+          if (batchMode && event.key === "Escape") {
+            event.preventDefault();
+            exitBatch();
+          }
+        }}
+      >
+        {batchMode ? (
+          <div className="border-border/60 flex h-10 shrink-0 items-center gap-1 border-b px-2">
+            <Checkbox
+              checked={allVisibleSelected}
+              indeterminate={!allVisibleSelected && selected.size > 0}
+              onCheckedChange={(checked) => toggleSelectAll(checked === true)}
+              aria-label={t("automation.view.selectAll")}
+              disabled={batchBusy}
+              className="mx-0.5"
             />
-          </label>
-          <Button
-            variant="ghost"
-            size="icon"
-            className="size-6 shrink-0"
-            aria-label={t("automation.view.newTask")}
-            title={t("automation.view.newTask")}
-            onClick={() => {
-              exitBatch();
-              setDraftTemplate(null);
-              setSelectedId(null);
-              setView("picker");
-            }}
-          >
-            <PlusIcon className="size-3.5" />
-          </Button>
-          <Button
-            variant={batchActive ? "secondary" : "ghost"}
-            size="icon"
-            className="size-6 shrink-0"
-            aria-label={t("automation.view.batchManage")}
-            title={t("automation.view.batchManage")}
-            disabled={batchToggleDisabled}
-            onClick={toggleBatch}
-          >
-            <ListChecksIcon className="size-3.5" />
-          </Button>
-        </div>
+            <span
+              aria-live="polite"
+              className={cn(
+                "min-w-0 flex-1 truncate text-xs",
+                selected.size > 0 ? "text-foreground" : "text-muted-foreground",
+              )}
+            >
+              {selected.size > 0
+                ? t("automation.view.batchSelected", { count: selected.size })
+                : t("automation.view.batchHint")}
+            </span>
+            <div className="flex shrink-0 items-center gap-0.5">
+              <Button
+                variant="ghost"
+                size="icon"
+                className="size-6"
+                aria-label={t("automation.view.batchEnable")}
+                title={t("automation.view.batchEnable")}
+                disabled={batchActionDisabled}
+                onClick={() => void batchSetEnabled(true)}
+              >
+                <PowerIcon className="size-3.5" />
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="size-6"
+                aria-label={t("automation.view.batchPause")}
+                title={t("automation.view.batchPause")}
+                disabled={batchActionDisabled}
+                onClick={() => void batchSetEnabled(false)}
+              >
+                <PauseIcon className="size-3.5" />
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="text-muted-foreground hover:text-destructive size-6"
+                aria-label={t("automation.view.batchDelete")}
+                title={t("automation.view.batchDelete")}
+                disabled={batchActionDisabled}
+                onClick={() => setAskBatchDelete(true)}
+              >
+                <Trash2Icon className="size-3.5" />
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="size-6"
+                aria-label={t("automation.view.exitBatch")}
+                title={t("automation.view.exitBatch")}
+                disabled={batchBusy}
+                onClick={exitBatch}
+              >
+                <XIcon className="size-3.5" />
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <div className="border-border/60 flex h-10 shrink-0 items-center gap-1 border-b px-2">
+            <label className="relative flex h-7 min-w-0 flex-1 items-center">
+              <SearchIcon className="text-muted-foreground pointer-events-none absolute left-2 size-3 shrink-0" />
+              <input
+                data-automation-search
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder={t("automation.view.searchTasksPlaceholder")}
+                aria-label={t("automation.view.searchAria")}
+                spellCheck={false}
+                autoComplete="off"
+                className="text-foreground placeholder:text-muted-foreground/60 h-7 w-full rounded-md bg-transparent pl-7 pr-2 text-xs outline-none"
+              />
+            </label>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="size-6 shrink-0"
+              aria-label={t("automation.view.newTask")}
+              title={t("automation.view.newTask")}
+              onClick={() => {
+                exitBatch();
+                setDraftTemplate(null);
+                setSelectedId(null);
+                setView("picker");
+              }}
+            >
+              <PlusIcon className="size-3.5" />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="size-6 shrink-0"
+              aria-label={t("automation.view.batchManage")}
+              title={t("automation.view.batchManage")}
+              disabled={batchToggleDisabled}
+              onClick={toggleBatch}
+            >
+              <ListChecksIcon className="size-3.5" />
+            </Button>
+          </div>
+        )}
 
-        <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
+        <div
+          ref={listScrollRef}
+          className="min-h-0 flex-1 overflow-y-auto p-1.5"
+        >
           {!snap.loaded && !snap.error ? (
             <div className="flex flex-col gap-1.5 p-1">
               {Array.from({ length: 5 }).map((_, i) => (
@@ -943,96 +1046,38 @@ export const AutomationsView: FC<{
         )}
       </div>
 
-      {/* 批量操作坞：底部居中的悬浮图标条（Dock 风格）。外层 pointer-events-none
-          只让坞本体可点，悬浮不遮两侧内容的滚轮操作；根容器不滚（滚动都在
-          两侧栏内部），absolute 常驻底缘即可 */}
-      <div className="pointer-events-none absolute bottom-4 left-0 right-0 z-20">
-        <AnimatePresence initial={false}>
-          {batchMode && (
-            <motion.div
-              key="batch-dock"
-              className="flex justify-center"
-              initial={reduce ? { opacity: 0 } : { opacity: 0, y: 18 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={reduce ? { opacity: 0 } : { opacity: 0, y: 18 }}
-              transition={SPRING_LAYOUT}
+      {/* 批量删除确认：与收件箱一致，用弹窗而不是二次点击 */}
+      <AlertDialog
+        open={askBatchDelete}
+        onOpenChange={(open) => {
+          if (!open) setAskBatchDelete(false);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t("automation.view.batchDeleteTitle")}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {t("automation.view.batchDeleteDesc", {
+                count: selected.size,
+              })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel size="default">
+              {t("automation.view.cancel")}
+            </AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              size="default"
+              onClick={() => void batchDelete()}
             >
-              <Dock size={36} className="pointer-events-auto">
-                <span className="bg-muted text-muted-foreground self-center rounded-full px-2 py-0.5 text-xs tabular-nums">
-                  {t("automation.view.batchSelected", { count: selected.size })}
-                </span>
-                <DockItem
-                  title={allVisibleSelected ? t("automation.view.clearSelection") : t("automation.view.selectAll")}
-                  aria-label={allVisibleSelected ? t("automation.view.clearSelection") : t("automation.view.selectAll")}
-                  onClick={
-                    batchBusy || visibleTasks.length === 0
-                      ? undefined
-                      : () =>
-                          setSelected(
-                            allVisibleSelected
-                              ? new Set()
-                              : new Set(visibleTasks.map((t) => t.id)),
-                          )
-                  }
-                  className={cn(
-                    batchBusy || visibleTasks.length === 0
-                      ? "opacity-40"
-                      : "cursor-pointer",
-                    allVisibleSelected && "text-primary",
-                  )}
-                >
-                  <SquareCheckBigIcon className="size-4" />
-                </DockItem>
-                <DockSeparator />
-                <DockItem
-                  title={t("automation.view.batchEnable")}
-                  aria-label={t("automation.view.batchEnable")}
-                  onClick={batchActionDisabled ? undefined : () => void batchSetEnabled(true)}
-                  className={cn(batchActionDisabled ? "opacity-40" : "cursor-pointer")}
-                >
-                  <PowerIcon className="size-4" />
-                </DockItem>
-                <DockItem
-                  title={t("automation.view.batchPause")}
-                  aria-label={t("automation.view.batchPause")}
-                  onClick={batchActionDisabled ? undefined : () => void batchSetEnabled(false)}
-                  className={cn(batchActionDisabled ? "opacity-40" : "cursor-pointer")}
-                >
-                  <PauseIcon className="size-4" />
-                </DockItem>
-                <DockItem
-                  title={
-                    confirmBatchDelete
-                      ? t("automation.view.confirmDeleteCount", { count: selected.size })
-                      : t("automation.view.batchDelete")
-                  }
-                  aria-label={t("automation.view.batchDelete")}
-                  onClick={batchActionDisabled ? undefined : () => void batchDelete()}
-                  className={cn(
-                    "relative",
-                    batchActionDisabled ? "opacity-40" : "cursor-pointer",
-                    confirmBatchDelete && "text-destructive",
-                  )}
-                >
-                  {/* 一次点击进 3 秒确认态：红底描边框提示再点一次真删 */}
-                  {confirmBatchDelete && (
-                    <span className="bg-destructive/10 ring-destructive/40 absolute inset-1 -z-10 rounded-xl ring-1" />
-                  )}
-                  <Trash2Icon className="size-4" />
-                </DockItem>
-                <DockItem
-                  title={t("automation.view.exitBatch")}
-                  aria-label={t("automation.view.exitBatch")}
-                  onClick={batchBusy ? undefined : exitBatch}
-                  className={cn(batchBusy ? "opacity-40" : "cursor-pointer")}
-                >
-                  <XIcon className="size-4" />
-                </DockItem>
-              </Dock>
-            </motion.div>
-          )}
-        </AnimatePresence>
-      </div>
+              {t("automation.view.delete")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {/* 删除任务二次确认（详情 ⋯ 菜单进）：确认后立即关窗再发请求 */}
       <AlertDialog open={!!askDeleteTask} onOpenChange={(open) => !open && setAskDeleteTask(null)}>

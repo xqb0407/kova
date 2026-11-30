@@ -11,7 +11,7 @@
  * 本模块保持纯函数（只依赖 directive formatter），发送链路与测试可直接引用；
  * 插入输入框的桥（insertIntoComposer）在调用方（文件视图）里接。
  */
-import { unstable_defaultDirectiveFormatter } from "@assistant-ui/core";
+import { defaultDirectiveFormatter } from "@assistant-ui/core";
 
 export type CodeReference = {
   /** 展示/给模型的路径（相对工作目录优先；绝对路径也能被反引号形式承载） */
@@ -56,7 +56,7 @@ export function buildCodeDirective(ref: CodeReference): string {
       ? `${ref.startLine}`
       : `${ref.startLine}-${ref.endLine}`;
   const id = `code:${ref.path}:${range}${ref.deleted ? ":old" : ""}`;
-  return unstable_defaultDirectiveFormatter.serialize({
+  return defaultDirectiveFormatter.serialize({
     type: "code",
     label: `${ref.path}:${range}`,
     id,
@@ -86,7 +86,7 @@ export function parseCodeDirectiveId(idOrLabel: string): CodeReference | null {
 export function expandCodeDirectives(text: string): string {
   // 快路径：纯文本打字最常见的分支，不跑正则
   if (!text.includes(":code[")) return text;
-  const segments = unstable_defaultDirectiveFormatter.parse(text);
+  const segments = defaultDirectiveFormatter.parse(text);
   let out = "";
   let changed = false;
   for (const segment of segments) {
@@ -104,7 +104,7 @@ export function expandCodeDirectives(text: string): string {
       }
     }
     // 原样回写（formatter 的序列化与源文本可精确回环）：不吞任何用户输入
-    out += unstable_defaultDirectiveFormatter.serialize({
+    out += defaultDirectiveFormatter.serialize({
       type: segment.type,
       label: segment.label,
       id: segment.id,

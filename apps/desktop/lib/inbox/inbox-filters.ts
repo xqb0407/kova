@@ -1,6 +1,10 @@
 "use client";
 
-import type { InboxFilter, InboxItem } from "pi-protocol";
+import {
+  isClosedExternalStatus,
+  type InboxFilter,
+  type InboxItem,
+} from "pi-protocol";
 
 /** 「收件箱」筛选：来源是数据驱动的，外部 provider（github/jira/...）自动出现 */
 
@@ -153,9 +157,8 @@ export function matchesSource(item: InboxItem, filter: string): boolean {
 /** 外部事项按 provider 状态文本判断开放/关闭；本地事项按是否仍需动作判断。 */
 export function isClosedItem(item: InboxItem): boolean {
   if (item.kind === "external") {
-    return /closed|done|completed|cancel(?:l)?ed|merged|resolved/i.test(
-      item.external?.status ?? "",
-    );
+    // 与 sidecar/connector 同一判定：中文状态（已完成/已合并）也算关闭
+    return isClosedExternalStatus(item.external?.status);
   }
   return !item.requiresAction && item.state !== "open";
 }

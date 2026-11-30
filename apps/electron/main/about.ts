@@ -43,8 +43,19 @@ export function restoreDevMode(mainWin: BrowserWindow): void {
   }
 }
 
+/** 帮助菜单的「开发者控制台」：只开/关当前窗口 DevTools，不改 dev.mode */
+export function toggleDevTools(sender: Electron.WebContents): null {
+  const win = BrowserWindow.fromWebContents(sender);
+  const wc = win?.webContents;
+  if (!wc) return null;
+  if (wc.isDevToolsOpened()) wc.closeDevTools();
+  else wc.openDevTools({ mode: "detach" });
+  return null;
+}
+
 export function setupAboutCommands(register: (name: string, fn: (args: any, ctx: any) => any) => void): void {
   register("open_logs_dir", () => openLogsDir());
   register("open_external", (a) => openExternal(String(a.url)));
   register("set_dev_mode", (a, ctx) => setDevMode(Boolean(a.enabled), ctx.sender));
+  register("toggle_devtools", (_a, ctx) => toggleDevTools(ctx.sender));
 }

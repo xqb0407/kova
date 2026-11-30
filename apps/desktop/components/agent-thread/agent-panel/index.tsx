@@ -190,16 +190,17 @@ const PanelShell: FC<{
   // 只是入口。页面刷新后标签从 localStorage 恢复但会话已随 webview 消失,
   // ShellTab 检测到 sessionId 悬空即出"重新启动"卡片重建
 
-  // 顶栏右缘动作：收起按钮（TRAE 式，面板展开时收起入口从 Header 移到这里）
-  // + 停靠态窗口控件占位（浮层由 Header 常驻实例绘制，这里只留同槽 100px）。
-  // 空标签态也保留顶栏：拖拽区/收起/占位不能随标签栏一起消失
+  // 顶栏右缘动作：收起按钮（TRAE 式；mac/网页端面板展开时收起入口从
+  // Header 移到这里；Win/Linux 由标题栏右上角的同一个开关兼作收起，这里
+  // 不重复）+ 停靠态窗口控件占位（浮层由 Header 常驻实例绘制，这里只留
+  // 同槽 100px）。空标签态也保留顶栏：拖拽区/收起/占位不能随标签栏一起消失
   const desktop = isDesktop();
   // 顶栏动作不做位移动画：内容在开合动画期间右锚定（见 base.tsx 冻结容器），
   // 这组按钮钉在面板右缘、随面板左缘扫过被自然裁切进出；只在面板窄到放不下
   // 时（barHidden）整体淡出。不再按落位信号延迟淡入——那样动画期间整组按钮
   // 都是隐形的，收起按钮会"凭空冒出来"（实报观感奇怪）
   const barActions: ReactNode =
-    onCollapse || showWindowControls ? (
+    onCollapse || onToggleFullscreen || showWindowControls ? (
       <div
         className={cn(
           "flex items-center transition-opacity duration-150",

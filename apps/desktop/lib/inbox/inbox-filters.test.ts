@@ -143,4 +143,51 @@ describe("inbox 筛选", () => {
       }),
     ).toBe(true);
   });
+
+  it("外部状态：中文已完成/已合并算关闭，未完成仍算开放", () => {
+    const jiraDone = item({
+      kind: "external",
+      external: { provider: "jira", status: "已完成" },
+    });
+    expect(
+      matchesAdvancedFilters(jiraDone, {
+        ...DEFAULT_INBOX_ADVANCED,
+        status: "closed",
+      }),
+    ).toBe(true);
+    expect(
+      matchesAdvancedFilters(jiraDone, {
+        ...DEFAULT_INBOX_ADVANCED,
+        status: "open",
+      }),
+    ).toBe(false);
+
+    const gitlabMerged = item({
+      kind: "external",
+      external: { provider: "gitlab", status: "merged" },
+    });
+    expect(
+      matchesAdvancedFilters(gitlabMerged, {
+        ...DEFAULT_INBOX_ADVANCED,
+        status: "closed",
+      }),
+    ).toBe(true);
+
+    const jiraDoing = item({
+      kind: "external",
+      external: { provider: "jira", status: "未完成" },
+    });
+    expect(
+      matchesAdvancedFilters(jiraDoing, {
+        ...DEFAULT_INBOX_ADVANCED,
+        status: "closed",
+      }),
+    ).toBe(false);
+    expect(
+      matchesAdvancedFilters(jiraDoing, {
+        ...DEFAULT_INBOX_ADVANCED,
+        status: "open",
+      }),
+    ).toBe(true);
+  });
 });

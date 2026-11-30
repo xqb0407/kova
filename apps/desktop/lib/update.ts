@@ -109,3 +109,84 @@ export async function installUpdate(
     unlisten?.();
   }
 }
+
+/**
+ * 手动「检查更新」（标题栏 帮助 → 检查更新）：force=true 绕过节流。
+ *
+ * 全过程用一条常驻 toast 承接：检查中 → 已是最新 / 发现新版本（可一键
+ * 应用内更新）/ 检查失败。与启动时静默检查不同，手动检查的失败要可见。
+ */
+export async function checkForUpdatesInteractive(): Promise<void> {
+  const [{ invoke }, { toast }] = await Promise.all([
+    import("@/desktop-bridge/core"),
+    import("@/components/ui/toast"),
+  ]);
+  const checkingId = toast.loading({ title: t("settings.about.checking") });
+  try {
+    const info = await invoke<UpdateInfo>("update_check", { force: true });
+    if (!info.hasUpdate || !info.latest) {
+      toast.update(checkingId, {
+        status: "success",
+        title: t("settings.about.upToDate"),
+        description: t("settings.about.upToDateDesc", { current: info.current }),
+        duration: 6000,
+      });
+      return;
+    }
+    const latest = info.latest;
+    // 应用内升级失败时退回清单里的安装包直链 / Release 页
+    const fallbackUrl = info.downloadUrl ?? info.pageUrl;
+    toast.update(checkingId, {
+      status: "info",
+      title: t("settings.about.updateAvailableTitle", { version: latest }),
+      description: t("settings.about.updateAvailableDesc", {
+        current: info.current,
+      }),
+      duration: 15000,
+      action: {
+        label: t("settings.about.updateNow"),
+        onClick: () => {
+          const progressId = toast.loading({
+            title: t("settings.about.updatingTo", { version: latest }),
+            description: t("settings.about.preparingDownload"),
+          });
+          void installUpdate((p) => {
+            const pct = progressPct(p);
+            toast.update(progressId, {
+              status: "loading",
+              title: t("settings.about.updatingTo", { version: latest }),
+              description: `${p.message}${pct !== null ? ` · ${pct}%` : ""}`,
+            });
+          }).catch((err) => {
+            toast.update(progressId, {
+              status: "error",
+              title: t("settings.about.updateFailedTitle"),
+              description: err instanceof Error ? err.message : String(err),
+              duration: 12000,
+              ...(fallbackUrl
+                ? {
+                    action: {
+                      label: t("settings.about.webDownload"),
+                      onClick: () => {
+                        void invoke("open_external", {
+                          url: fallbackUrl,
+                        }).catch(() => {});
+                      },
+                    },
+                  }
+                : {}),
+            });
+          });
+        },
+      },
+    });
+  } catch (err) {
+    toast.update(checkingId, {
+      status: "error",
+      title: t("settings.about.checkFailed", {
+        error: err instanceof Error ? err.message : String(err),
+      }),
+      duration: 10000,
+    });
+  }
+}

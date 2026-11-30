@@ -165,10 +165,12 @@ const HeaderMoreMenu: FC<{
  *  裁切——和 Header 左侧那个侧栏展开槽完全镜像。
  *  空会话也常驻：新对话页上「终端 + 面板」两个按钮成对出现（只留一个
  *  终端按钮观感很突兀），点开由 base 的空会话旁路放行。 */
-const PanelToggleButton: FC<{ onToggle: () => void; shown: boolean }> = ({
-  onToggle,
-  shown,
-}) => {
+const PanelToggleButton: FC<{
+  onToggle: () => void;
+  shown: boolean;
+  /** 面板当前展开：Win/Linux 下同一入口兼作收起，提示语随状态切换 */
+  open?: boolean;
+}> = ({ onToggle, shown, open = false }) => {
   const t = useT();
   const { runningCount } = usePanelActivity();
   const threadId = useAuiState((s) => s.threads.mainThreadId);
@@ -182,7 +184,9 @@ const PanelToggleButton: FC<{ onToggle: () => void; shown: boolean }> = ({
     <TooltipIconButton
       variant="ghost"
       size="icon"
-      tooltip={t("chat.header.expandPanel")}
+      tooltip={
+        open ? t("chat.header.collapsePanel") : t("chat.header.expandPanel")
+      }
       side="bottom"
       onClick={onToggle}
       aria-hidden={!shown}
@@ -208,12 +212,16 @@ const PanelToggleButton: FC<{ onToggle: () => void; shown: boolean }> = ({
  *  只做 150ms 快速淡出/淡入、不做位移；槽位收起时用负 margin 抵消 Header
  *  的 gap，终端按钮随之滑到聊天列右缘（面板展开后它就在"原展开按钮"
  *  那一格），和侧栏展开时标题被推开的观感一致。
- *  @param contained 面板在显示（含动画途中）：槽位收成 0 */
+ *  Win/Linux 例外：开关常驻标题栏右上角，`contained` 恒假，同一按钮兼作
+ *  展开/收起（面板顶栏不再出收起入口）。
+ *  @param contained 面板在显示（含动画途中）：槽位收成 0
+ *  @param open 面板当前展开：提示语切到「收起」 */
 const PanelToggleSlot: FC<{
   onToggle: () => void;
   shown: boolean;
   contained: boolean;
-}> = ({ onToggle, shown, contained }) => (
+  open?: boolean;
+}> = ({ onToggle, shown, contained, open }) => (
   <div
     inert={contained}
     aria-hidden={contained}
@@ -222,7 +230,7 @@ const PanelToggleSlot: FC<{
       contained ? "-ml-1 w-0" : "w-8",
     )}
   >
-    <PanelToggleButton onToggle={onToggle} shown={shown} />
+    <PanelToggleButton onToggle={onToggle} shown={shown} open={open} />
   </div>
 );
 
@@ -359,6 +367,9 @@ export const Header: FC<{
   };
   // 会话级按钮簇（终端 + 快速查看 + 面板开关）：Win 下 portal 到标题栏，
   // 其余平台留在内容顶栏右端。全局搜索/整页视图里这组按钮隐藏。
+  // Win/Linux：面板开关固定收在窗口标题栏右上角，展开/收起同一个入口，
+  // 不随面板开合搬到面板顶栏（mac 保持「展开时入口移到面板顶栏」的现状）。
+  const pinPanelToggle = titlebarMode;
   const actionsCluster = (
     <div
       className={cn(
@@ -372,8 +383,9 @@ export const Header: FC<{
           <QuickViewToggleButton />
           <PanelToggleSlot
             onToggle={onTogglePanel}
-            shown={showPanelToggle}
-            contained={panelShown}
+            shown={pinPanelToggle || showPanelToggle}
+            contained={!pinPanelToggle && panelShown}
+            open={panelShown}
           />
         </>
       )}
@@ -514,6 +526,7 @@ export const Header: FC<{
           只淡出淡入、不做位移。面板展开后槽位收没，终端按钮就停在聊天列
           右缘（分割线旁，即原「展开面板」按钮那一格）；面板收起时槽位
           重新展开，按钮簇恢复 [终端] [快速查看] [面板]。
+          Win/Linux 例外：开关常驻标题栏右上角，槽位不随面板开合收没。
           全局搜索是独立页（面板已按页闸收起）：这组会话级按钮一并隐藏，
           与自动化/资料库页一致，搜索输入可以铺到右缘。 */}
       {titlebarMode && !pageMode && !searchOpen && titlebarSlot
