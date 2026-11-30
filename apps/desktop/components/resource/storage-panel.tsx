@@ -2,29 +2,50 @@
 
 import type { FC } from "react";
 import {
+  ActivityIcon,
+  AlertTriangleIcon,
+  BoxesIcon,
   DatabaseIcon,
   FileTextIcon,
   FolderIcon,
   GitBranchIcon,
+  GlobeIcon,
+  HardDriveIcon,
   ImageIcon,
   PackageIcon,
   PaperclipIcon,
   ScrollTextIcon,
+  SparklesIcon,
+  Trash2Icon,
+  UsersIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { formatBytes, sharePct, shortenHome } from "@/lib/resource/format";
 import type { Category, Storage } from "@/lib/resource/types";
 import { cn } from "@/lib/utils";
 
-/** 类目图标：id 由主进程固定给出（见 main/resource.ts 的 categorySpecs），认不出的一律用包裹图标兜底 */
+/** 类目图标：id 由主进程固定给出（见 main/storage.ts 的 categorySpecs），认不出的一律用包裹图标兜底 */
 const CATEGORY_ICON: Record<string, FC<{ className?: string }>> = {
+  "chromium-cache": HardDriveIcon,
+  "browser-data": GlobeIcon,
+  logs: ScrollTextIcon,
+  crashpad: AlertTriangleIcon,
+  "db-backups": DatabaseIcon,
+  "model-cache": FileTextIcon,
+  "plugin-sources": PackageIcon,
+  "worktree-trash": Trash2Icon,
   sessions: DatabaseIcon,
-  workspace: FolderIcon,
+  traces: ActivityIcon,
+  "session-artifacts": FolderIcon,
+  subagents: UsersIcon,
+  "session-state": FolderIcon,
   attachments: PaperclipIcon,
   checkpoints: GitBranchIcon,
-  logs: ScrollTextIcon,
-  "browser-cache": ImageIcon,
-  "model-cache": FileTextIcon,
+  "task-workspace": FolderIcon,
+  library: FolderIcon,
+  plugins: BoxesIcon,
+  skills: SparklesIcon,
+  pets: ImageIcon,
 };
 
 /**
@@ -116,6 +137,7 @@ export const StorageTable: FC<{
                   size="xs"
                   variant="outline"
                   disabled={cleaningId !== null}
+                  aria-label={`清理${category.label}`}
                   onClick={() => onClean(category)}
                 >
                   {cleaningId === category.id ? "清理中…" : "清理"}
@@ -125,6 +147,7 @@ export const StorageTable: FC<{
                 size="xs"
                 variant="ghost"
                 disabled={category.paths.length === 0}
+                aria-label={`打开${category.label}`}
                 onClick={() => onReveal(category)}
               >
                 打开

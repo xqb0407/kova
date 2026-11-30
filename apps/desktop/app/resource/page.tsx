@@ -56,11 +56,20 @@ function mergeProgress(prev: Storage | null, p: StorageProgress): Storage {
   };
 }
 
-/** 清理确认文案：按类目说明到底删了什么、有什么后果 */
+/** 清理确认文案：按类目说明到底删了什么、有什么后果（默认保留期与主进程一致） */
 const CLEAN_PROMPT: Record<string, string> = {
-  logs: "将删除今天以前的全部日志目录（当天日志保留，正在写的那份不动）。",
-  "browser-cache": "将清空内置浏览器的站点数据与缓存，相关网站需要重新登录。",
+  "chromium-cache": "将清空渲染缓存与代码缓存；正在占用的文件会在重启后释放。",
+  "browser-data": "将清空内置浏览器的站点数据与缓存，相关网站需要重新登录。",
+  logs: "将删除 7 天前的日志目录（当天日志保留，正在写的那份不动）。",
+  crashpad: "将删除崩溃转储。",
+  "db-backups": "将删除自动生成的旧数据库备份。",
   "model-cache": "将删除 MCP 工具清单缓存与调用审计记录，不含任何聊天记录。",
+  "plugin-sources": "将删除 30 天未使用的插件源缓存，需要时会重新拉取。",
+  "worktree-trash": "将清理 Worktree 回收站；有未提交改动或运行占用的目录会保留。",
+  traces: "将删除 30 天前的 Agent 调用轨迹（诊断用，不影响对话）。",
+  subagents: "将删除 30 天前的子代理运行记录。",
+  attachments: "将清空附件中转区（保留最近 1 小时的中转文件），历史消息里的附件可能打不开。",
+  checkpoints: "将删除 30 天未使用的 Git 检查点，对应轮次的撤销/恢复不可用；共享目录只清已删除会话的旧检查点。",
 };
 
 export default function ResourcePage() {

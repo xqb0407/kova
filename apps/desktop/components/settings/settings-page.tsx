@@ -53,6 +53,7 @@ import { ProjectsSettings } from "./components/projects-settings";
 import { WorktreesSettings } from "./components/worktrees-settings";
 import { MemorySettings } from "./components/memory-settings";
 import { BackupSettings } from "./components/backup-settings";
+import { StorageSettings } from "./components/storage-settings";
 import { PersonalizationSettings } from "./components/personalization-settings";
 import { ShortcutSettings } from "./components/shortcut-settings";
 import { SecretsSettings } from "./components/secrets-settings";
@@ -127,7 +128,7 @@ const GROUPS: {
       { id: "inbox-sources", labelKey: "settings.sections.inboxSources", icon: InboxIcon },
       { id: "uhp", labelKey: "settings.sections.uhp", icon: ServerIcon },
       { id: "shortcuts", labelKey: "settings.sections.shortcuts", icon: KeyboardIcon },
-      { id: "backup", labelKey: "settings.sections.backup", icon: HardDriveDownloadIcon },
+      { id: "backup", labelKey: "settings.sections.backupStorage", icon: HardDriveDownloadIcon },
       { id: "about", labelKey: "settings.sections.about", icon: InfoIcon },
     ],
   },
@@ -500,6 +501,7 @@ export const SettingsPage: FC<{
           {section === "memory" && <MemorySettings />}
           {section === "artifacts" && <ArtifactsSettings />}
           {section === "backup" && <BackupSettings />}
+          {section === "storage" && <StorageSettings />}
           {section === "shortcuts" && <ShortcutSettings />}
           {section === "archive" && <ArchiveSettings />}
           {section === "projects" && (

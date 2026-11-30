@@ -48,13 +48,24 @@ export type DiskInfo = {
   free: number;
 };
 
+export type CategoryGroup = "cache" | "data" | "personal";
+
 export type Category = {
   id: string;
   label: string;
   hint: string;
+  /** 清理页分组：缓存 / 会话与历史 / 个人内容（仅查看） */
+  group: CategoryGroup;
   bytes: number;
   paths: string[];
   cleanable: boolean;
+  /** all = 只有"清理/清空"；retention = 可选保留天数 */
+  cleanOptions?: "all" | "retention";
+  /** 可选保留天数，0 表示"全部" */
+  retentionOptions?: number[];
+  defaultRetentionDays?: number;
+  /** 扫描触到文件数预算：数字偏小 */
+  truncated?: boolean;
 };
 
 export type Storage = {
@@ -87,4 +98,24 @@ export type CleanResult = {
   freedBytes: number;
   entries: CleanEntry[];
   warnings: string[];
+};
+
+/** 每个会话的转录/轨迹/工具输出体积（清理确认框估算释放量用） */
+export type SessionUsage = {
+  sessions: {
+    id: string;
+    transcriptBytes: number;
+    traceBytes: number;
+    artifactBytes: number;
+  }[];
+  totalBytes: number;
+};
+
+/** 数据库整理结果：VACUUM 失败时 ok=false，error 给界面提示 */
+export type VacuumResult = {
+  ok: boolean;
+  beforeBytes: number;
+  afterBytes: number;
+  freedBytes: number;
+  error?: string;
 };
