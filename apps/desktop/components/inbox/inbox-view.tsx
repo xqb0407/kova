@@ -1423,7 +1423,7 @@ export const InboxView: FC = () => {
   );
 
   return (
-    <div className="bg-background flex h-full min-h-0 flex-col">
+    <div className="flex h-full min-h-0 flex-col">
       {/* 收件箱 header 并进应用窗口边框条：避免整页视图上方出现两条 48px 横条 */}
       {headerSlot ? (
         createPortal(headerContent, headerSlot)
@@ -1948,7 +1948,7 @@ export const InboxView: FC = () => {
               listHasFocusRef.current = false;
             }
           }}
-          className="bg-background min-h-0 flex-1 overflow-y-auto p-1.5 [scrollbar-gutter:stable]"
+          className=" min-h-0 flex-1 overflow-y-auto p-1.5 [scrollbar-gutter:stable]"
         >
           {awaitingGroups ? (
             !showLoading ? (
