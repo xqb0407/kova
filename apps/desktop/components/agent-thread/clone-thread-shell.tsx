@@ -66,8 +66,6 @@ import { useT } from "@/lib/i18n";
 import { LibraryIcon } from "../icons/library-icons";
 import { Panel2Icon } from "../icons/panel2-icons";
 import { InboxIcon } from "../icons/inbox-icons";
-import { WindowsTitlebar } from "@/components/shell/windows-titlebar";
-import { quitApp } from "@/desktop-bridge/app";
 
 // 搜索视图懒加载：它带行组件全家桶 + 一批 lucide 图标，不该进首屏 chunk
 //（仓库既有范式同 SettingsPage）。首次 ⌘K 会多一次 chunk 拉取。
@@ -267,23 +265,6 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
     setMobileOpen(false);
   };
 
-  // 标题栏菜单的入口与侧栏菜单同语义：先退出搜索覆盖层，再切视图/开新会话
-  const startNewThread = () => {
-    setSearchOpen(false);
-    setActiveMenu("");
-    clearLastThread();
-    void restoreLastUsedWorkspace().catch(() => {});
-    void aui.threads.switchToNewThread();
-  };
-  const openSettingsFromMenu = () => {
-    setSearchOpen(false);
-    onOpenSettings?.();
-  };
-  const openSettingsSection = (id: string) => {
-    // base.tsx 监听此事件并置 view=settings + 跳分区（与 composer 深链同一条通道）
-    window.dispatchEvent(new CustomEvent("kova:open-settings-section", { detail: id }));
-  };
-
   // 侧栏点会话 / 外部通知回焦 / 分叉打开等都会推移 mainThreadId：搜索页随
   // 会话切换一起退场（搜索自己点结果时 openHit 已先关，重复关闭无副作用）
   useEffect(() => {
@@ -409,24 +390,6 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
   return (
     // bg-background
     <div className="relative flex h-full w-full flex-col overflow-hidden">
-      {winDesktop && (
-        <WindowsTitlebar
-          sidebarCollapsed={sidebarCollapsed}
-          onToggleSidebar={() => setSidebarCollapsed(!sidebarCollapsed)}
-          onOpenMobileSidebar={() => setMobileOpen(true)}
-          onSearch={() => setSearchOpen(true)}
-          onNewThread={startNewThread}
-          onSelectMenu={(id) => {
-            setSearchOpen(false);
-            setActiveMenu(id);
-          }}
-          onOpenSettings={openSettingsFromMenu}
-          onOpenSection={openSettingsSection}
-          onQuit={() => {
-            void quitApp().catch(() => {});
-          }}
-        />
-      )}
       {/* 标题栏之下：侧栏 + 主区横向两列（Win 的标题栏横跨整窗，mac/网页无） */}
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
       <aside

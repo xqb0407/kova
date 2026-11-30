@@ -300,6 +300,9 @@ export const Header: FC<{
   pageDivided?: boolean;
   /** 搜索打开时 Header 让出中间区域给搜索输入（与其他页共用同一根顶栏） */
   searchOpen?: boolean;
+  /** 设置页打开时聊天 Header 仍在遮罩后挂载：会话级按钮不要再 portal 到
+   *  应用标题栏，否则会浮在设置页上方 */
+  suppressTitlebarActions?: boolean;
 }> = ({
   sidebarCollapsed,
   onToggleSidebar,
@@ -311,6 +314,7 @@ export const Header: FC<{
   variant = "session",
   pageDivided = false,
   searchOpen = false,
+  suppressTitlebarActions = false,
 }) => {
   const t = useT();
   const pageMode = variant === "page";
@@ -529,7 +533,7 @@ export const Header: FC<{
           Win/Linux 例外：开关常驻标题栏右上角，槽位不随面板开合收没。
           全局搜索是独立页（面板已按页闸收起）：这组会话级按钮一并隐藏，
           与自动化/资料库页一致，搜索输入可以铺到右缘。 */}
-      {titlebarMode && !pageMode && !searchOpen && titlebarSlot
+      {titlebarMode && !pageMode && !searchOpen && titlebarSlot && !suppressTitlebarActions
         ? createPortal(actionsCluster, titlebarSlot)
         : actionsCluster}
       {/* 窗口控制浮层（mac 无；Windows/Linux 归标题栏，见 titlebarMode） */}
