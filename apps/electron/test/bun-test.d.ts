@@ -12,6 +12,8 @@ declare module "bun:test" {
   export function afterAll(fn: () => void | Promise<void>): void;
   export function beforeEach(fn: () => void | Promise<void>): void;
   export function afterEach(fn: () => void | Promise<void>): void;
+  /** 文件级默认超时；真实签名见 bun-types */
+  export function setDefaultTimeout(milliseconds: number): void;
   export const mock: {
     module(name: string, factory: () => unknown): void;
   };
