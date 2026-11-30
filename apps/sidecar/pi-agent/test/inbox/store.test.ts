@@ -77,6 +77,37 @@ describe("inbox store", () => {
     expect(listInbox({ tab: "action" }).items).toHaveLength(1);
   });
 
+  it("源项从需要处理收口为已结束：已读保持，直接落进历史", () => {
+    upsertInboxItem(
+      item({
+        kind: "external",
+        state: "done",
+        outcome: "needs_action",
+        requiresAction: true,
+        external: { provider: "jira", key: "ACME-1", status: "进行中" },
+      }),
+    );
+    updateInboxState(["approval:a1"], { read: true });
+    // 仍需要处理：已读也留在待关注
+    expect(listInbox({ tab: "attention" }).items).toHaveLength(1);
+
+    // 源侧状态改成已完成：fingerprint 变化触发 upsert，但不该把已读顶回未读
+    upsertInboxItem(
+      item({
+        kind: "external",
+        state: "done",
+        outcome: "resolved",
+        requiresAction: false,
+        external: { provider: "jira", key: "ACME-1", status: "已完成" },
+      }),
+    );
+    expect(getInboxItem("approval:a1")?.readAt).toBeTruthy();
+    expect(listInbox({ tab: "attention" }).items).toHaveLength(0);
+    expect(listInbox({ tab: "history" }).items.map((x) => x.id)).toEqual([
+      "approval:a1",
+    ]);
+  });
+
   it("resolve：条目转入 done，needsAction 归零", () => {
     upsertInboxItem(item());
     expect(resolveInboxItem("approval:a1", "approved")).toBe(true);

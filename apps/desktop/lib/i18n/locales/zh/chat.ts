@@ -57,6 +57,8 @@ export const zhChat = {
     paste: "粘贴",
     selectAll: "全选",
     toggleSidebar: "切换侧边栏",
+    devTools: "开发者控制台",
+    resourceManager: "资源管理器",
     about: "关于 Kova",
   },
   mcpTask: {

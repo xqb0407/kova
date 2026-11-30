@@ -104,6 +104,19 @@ export const inboxExternalSchema = z.looseObject({
 export type InboxExternal = z.infer<typeof inboxExternalSchema>;
 export type InboxDeepLink = z.infer<typeof inboxDeepLinkSchema>;
 
+/**
+ * 外部 provider 的状态文本是否表示「已结束」（已合并/已关闭/已完成等）。
+ * provider 状态名语言不统一，只能做保守的关键词匹配；Jira 等有结构化状态
+ * 分类时应优先用分类，本函数作为回落。外部条目是否继续占待关注由它参与判定。
+ */
+const CLOSED_EXTERNAL_STATUS_RE =
+  /\b(?:closed|done|completed|cancel(?:l)?ed|merged|resolved)\b|已(?:完成|关闭|解决|取消|合并|拒绝|废弃)|(?<![未不待])(?:完成|关闭|解决|取消)/i;
+
+export function isClosedExternalStatus(status: string | undefined): boolean {
+  const value = (status ?? "").trim();
+  return value.length > 0 && CLOSED_EXTERNAL_STATUS_RE.test(value);
+}
+
 export const inboxItemSchema = z.looseObject({
   /** 稳定 ID：`${kind}:${sourceId}[...]`，见 docs/agent-inbox.md §4.4 */
   id: z.string(),

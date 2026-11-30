@@ -1348,7 +1348,16 @@ export const Base: FC = () => {
   );
 
   return (
-    <div className="flex h-full w-full flex-col overflow-hidden">
+    <div
+      className="relative isolate flex h-full w-full flex-col overflow-hidden"
+      // Win/Linux：壁纸改由这一层统一提供（见 globals.css 的
+      // [data-wallpaper-underlay]）。各窗格自己的 fixed 背景在视口顶缘没有
+      // 图可采，模糊后会把标题栏整条洗成窗底灰，和下方内容对不上。
+      data-win-wallpaper={winDesktop ? "" : undefined}
+    >
+      {winDesktop ? (
+        <div aria-hidden data-wallpaper-underlay />
+      ) : null}
       {/* 应用级窗口 chrome：Win/Linux 的自绘标题栏横跨整窗，聊天与设置共用。
           设置页只负责下方内容，不再画自己那条 48px 顶栏 */}
       {winDesktop && (
@@ -1400,6 +1409,9 @@ export const Base: FC = () => {
               刚起步就跳 padding */}
           <main
             data-drag-region={isDesktop() ? "true" : undefined}
+            // 壁纸模式下这层灰纱让位给整窗壁纸底层，否则会话卡透明后
+            // 会透出"muted 灰 + 壁纸"的二次压灰，壁纸明显发闷
+            data-content-main
             className={cn(
               "bg-muted/40 relative flex-1 overflow-hidden ",
               !compact && panelGone && "pr-0", !sidebarCollapsed && "pl-0"
