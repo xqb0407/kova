@@ -198,7 +198,7 @@ describe("makeGoalContinueMessage", () => {
     const g = goal({ turnCount: 2 });
     const text = textOf(makeGoalContinueMessage(g, LIMITS));
     expect(text.startsWith(GOAL_CONTINUE_PREFIX)).toBe(true);
-    expect(text).toContain("turn 2 of 5");
+    expect(text).toContain("turn 3 of 5");
     expect(text).toContain("把 README 补全");
     expect(text).toContain("goal_complete");
     expect(text).toContain("goal_blocked");
@@ -214,7 +214,7 @@ describe("makeGoalContinueMessage", () => {
 
   test("未设轮次上限时不写分母", () => {
     const text = textOf(makeGoalContinueMessage(goal({ turnCount: 7 }), { maxAutoTurns: null }));
-    expect(text).toContain("turn 7");
+    expect(text).toContain("turn 8");
     expect(text).not.toContain("of null");
   });
 });
@@ -371,5 +371,59 @@ describe("v2：时间预算与进度", () => {
     const text = goalContinueText(d.goal, { maxAutoTurns: 5 });
     expect(text).toContain("Last turn:");
     expect(text).toContain("读完了鉴权模块");
+  });
+});
+
+describe("本轮终态、provider 错误与注入前缀", () => {
+  test("本轮刚完成的终态：这一轮的 token 要入账", () => {
+    const now = Date.now();
+    const completed = goal({ status: "complete", tokensUsed: 100, updatedAt: now });
+    const d = decideContinuation(completed, msg("完成", ["goal_complete"]), 777, {
+      ...LIMITS,
+      turnStartedAt: now,
+    });
+    expect(d.action).toBe("stop");
+    expect(d.goal.tokensUsed).toBe(777);
+  });
+
+  test("完成于本轮之前的目标：用户聊天轮的 token 不并入", () => {
+    const completed = goal({
+      status: "complete",
+      tokensUsed: 100,
+      updatedAt: Date.now() - 60_000,
+    });
+    const d = decideContinuation(completed, msg("聊两句"), 777, {
+      ...LIMITS,
+      turnStartedAt: Date.now(),
+    });
+    expect(d.action).toBe("stop");
+    expect(d.goal.tokensUsed).toBe(100);
+  });
+
+  test("协商阶段 provider 报错：立刻暂停，不能当成普通协商轮继续", () => {
+    const d = decideContinuation(
+      negotiatingGoal(),
+      msg("", [], { stopReason: "error" }),
+      10,
+      LIMITS,
+    );
+    expect(d.action).toBe("stop");
+    expect(d.goal.status).toBe("paused");
+    expect(d.goal.pauseReason).toContain("error");
+  });
+
+  test("可重试的流中断：继续目标循环，不暂停", () => {
+    const d = decideContinuation(goal(), msg("", [], { stopReason: "error" }), 10, {
+      ...LIMITS,
+      retryableStreamBreak: true,
+    });
+    expect(d.action).toBe("continue");
+    expect(d.goal.status).toBe("active");
+  });
+
+  test("续跑/协商注入只带一个哨兵前缀", () => {
+    const once = (text: string) => text.split(GOAL_CONTINUE_PREFIX).length - 1;
+    expect(once(textOf(makeGoalContinueMessage(goal(), { maxAutoTurns: 5 })))).toBe(1);
+    expect(once(textOf(makeGoalNegotiationMessage(negotiatingGoal())))).toBe(1);
   });
 });
