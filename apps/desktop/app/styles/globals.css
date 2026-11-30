@@ -914,13 +914,6 @@ html[data-wallpaper] [data-win-wallpaper] [data-content-main],
 html[data-wallpaper] [data-win-wallpaper] [data-content-backdrop] {
   background-color: transparent;
 }
-/* 壁纸模式下内容卡自己的窗框描边/圆角要收掉：它在标题栏下方、侧栏右侧
-   各切出一条线，左圆角还会在接缝处挖出缺口——整窗壁纸看起来就像被这圈
-   轮廓"框"住了。窗框交回窗口本身，只保留侧栏那条细竖线作分隔。 */
-html[data-wallpaper] [data-win-wallpaper] [data-content-solid] {
-  border-width: 0;
-  border-radius: 0;
-}
 /* 壁纸模式下侧栏与会话窗格是同一张底图：卡片左缘的描边与左圆角会在接缝处
    切出一道 1px 亮线和两个白角。内缘统一成直角并与侧栏齐平（外缘保留卡片
    原有圆角），两块窗格才连成一整块壁纸。 */
