@@ -836,7 +836,15 @@ export function readGoalState(sessionId: string): Goal | undefined {
     try {
       const row = JSON.parse(line) as { type?: string; goal?: unknown };
       if (row.type !== "goal_state") continue;
-      restored = row.goal == null ? undefined : normalizeLoadedGoal(row.goal, Date.now());
+      if (row.goal == null) {
+        // 清除语义：null 行必须把目标清掉（与撕裂/畸形行区分开）
+        restored = undefined;
+        continue;
+      }
+      const normalized = normalizeLoadedGoal(row.goal, Date.now());
+      // 能解析但形状不合法的行按「畸形行」跳过，保留上一份有效状态——不能因为
+      // 末尾一条脏行把整条目标判成不存在。
+      if (normalized) restored = normalized;
     } catch {
       /* 撕裂行：保留上一份有效状态 */
     }

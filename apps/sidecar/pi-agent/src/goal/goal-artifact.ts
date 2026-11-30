@@ -108,13 +108,14 @@ export function goalArtifactPath(
   cwd: string,
   goal: Goal,
   existingPath: string | undefined,
+  /** 相对 cwd 的产物目录；远程会话传 ""（由调用方给本机 fallback 目录） */
+  subdir: string = join(".kova", "goals"),
 ): string {
   if (existingPath) return existingPath;
   const firstLine = goal.objective.split(/\r?\n/)[0] ?? "";
   return join(
     cwd,
-    ".kova",
-    "goals",
+    subdir,
     [
       "goal",
       sanitizeFileName(firstLine) || "untitled",
@@ -151,8 +152,9 @@ export function writeGoalArtifactAsync(
   goal: Goal,
   existingPath: string | undefined,
   onPath: (path: string) => void,
+  subdir?: string,
 ): void {
-  const path = goalArtifactPath(cwd, goal, existingPath);
+  const path = goalArtifactPath(cwd, goal, existingPath, subdir);
   onPath(path);
   const previous = writeChains.get(path) ?? Promise.resolve();
   const next = previous

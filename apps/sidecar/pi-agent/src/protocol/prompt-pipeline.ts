@@ -50,7 +50,7 @@ import {
   renderPromptUpdate,
   syncRunPrompt,
 } from "../agent/modes";
-import { syncGoalOnUserPrompt } from "../goal/goal";
+import { pauseGoalOnTurnError, syncGoalOnUserPrompt } from "../goal/goal";
 import { emitPlanningState } from "../agent/modes";
 import { cancelPendingMcpApprovals } from "../mcp/mcp-tools";
 import { cancelPendingMcpElicitations } from "../mcp/elicitation";
@@ -832,6 +832,8 @@ async function runPromptTurn(
       } catch {
         /* 中止本身失败无补救可做：错误已上报，不让它盖掉主因 */
       }
+      // 崩在轮中途的 goal 没有下一轮了：不在这里收口会永远显示「进行中」
+      pauseGoalOnTurnError(run, "model turn ended with error");
     }
     // 先清路由再发 chunk：activeReqByThread 还指着这条死流的话，finish 会落空
     setActiveReqId(threadId, null);
@@ -925,18 +927,20 @@ async function runTurnBody(
   // 一个凭据都没有的环境：resolveCurrentModel 补的是 unknown/unknown 占位对象
   // （恒 truthy），旧的 `!model` 判据在这里从不命中，请求会带着假模型打 provider
   // 报出无关错误。占位形状的判定见 isModelUnavailable。
-  if (isModelUnavailable(run.agent.state.model)) {
-    const errorText =
-      "No model with credentials available. Open Settings → Model and add an API key.";
-    turnError = errorText;
-    sendErrorChunk(reqId, errorText, {
-      code: "MODEL_NOT_CONFIGURED",
-      source: "runtime",
-      retryable: false,
-    });
-    onOutcome?.({ ok: false, errorText });
-    return;
-  }
+    if (isModelUnavailable(run.agent.state.model)) {
+      const errorText =
+        "No model with credentials available. Open Settings → Model and add an API key.";
+      turnError = errorText;
+      sendErrorChunk(reqId, errorText, {
+        code: "MODEL_NOT_CONFIGURED",
+        source: "runtime",
+        retryable: false,
+      });
+      // 起轮就失败：goal 不会再有 turn_end 来续跑，必须在这里收口
+      pauseGoalOnTurnError(run, "model turn ended with error");
+      onOutcome?.({ ok: false, errorText });
+      return;
+    }
   // 自定义命令的展开**不在这里做**：用户消息以 /name 原文落盘与展示（气泡可读、
   // 编辑重发拿回原文），模型请求时由 Agent.transformContext（resolve.ts 接线）
   // 展开成模板——展示与请求两条路径分离，转录不被模板文本污染。
@@ -1238,6 +1242,9 @@ async function runTurnBody(
     if (run.pendingOverflowRecovery) {
       run.pendingOverflowRecovery = false;
       turnError = "Context overflow persisted after compaction. Start a new session.";
+      // 这一轮的两次 turn_end 都被 goal 结算跳过了（等重跑），重跑也失败后
+      // 就没有下一轮了：收口成 paused，别留一个假进行中。
+      pauseGoalOnTurnError(run, "context overflow persisted after compaction");
       sendErrorChunk(reqId, turnError, {
         code: "CONTEXT_TOO_LARGE",
         source: "provider",
