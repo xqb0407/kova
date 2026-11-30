@@ -48,7 +48,9 @@ const commitAll = (message: string): void => {
 const initRepo = (): string => {
   const dir = mkdtempSync(join(tmpdir(), "kova-wt-repo-"));
   leftovers.push(dir);
-  git(dir, "init", "-q");
+  // 显式钉住默认分支：CI 机器未配置 init.defaultBranch 时会落成 master，
+  // 而下面的用例都以 main 作为基线分支。
+  git(dir, "init", "-q", "-b", "main");
   git(dir, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init");
   return dir;
 };
