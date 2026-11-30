@@ -232,8 +232,10 @@ export const Thread = memo(function Thread({
         ["--thread-max-width" as string]: "var(--chat-width, 52.5rem)",
         ["--composer-bg" as string]:
           "color-mix(in oklab, var(--color-background) 85%, transparent)",
-        ["--composer-radius" as string]: "1rem",
-        ["--composer-padding" as string]: "12px",
+        // 输入卡圆角跟随全局外观「圆角」设置（--radius → --radius-xl），
+        // 不再写死 1rem；回退值保持旧的 1rem
+        ["--composer-radius" as string]: "var(--radius-xl, 1rem)",
+        ["--composer-padding" as string]: "8px",
       }}
     >
         {/* 注册 data-compaction 渲染器（自身不可见），横幅随对应 assistant 消息出现 */}
@@ -326,9 +328,12 @@ export const Thread = memo(function Thread({
 {/*  bg-[color-mix(in_oklab,var(--muted)_55%,var(--background))] */}
         <ThreadPrimitive.ViewportFooter
           className={cn(
-            "aui-thread-viewport-footer relative z-10 mx-auto flex w-full max-w-(--thread-max-width) flex-col gap-4 overflow-visible pb-1 md:pb-1",
-            !isEmpty &&
-              "sticky bottom-0 mt-auto rounded-t-(--composer-radius)",
+            "aui-thread-viewport-footer relative z-10 mx-auto flex w-full max-w-(--thread-max-width) flex-col gap-4 overflow-visible",
+            // 对话页底栏不留 pb：输入卡就是底栏最后一项，任何透明留白都会
+            // 让滚过去的消息从卡下沿露出一条。新对话页保留呼吸位
+            !isEmpty
+              ? "sticky bottom-0 mt-auto rounded-t-(--composer-radius)"
+              : "pb-1 md:pb-1",
           )}
         >
           <ThreadScrollToBottom />
@@ -351,20 +356,25 @@ export const Thread = memo(function Thread({
               </div>
             </AuiIf>
           )}
-          {/* AI 生成内容免责声明：仅对话页显示（贴 composer 正下方；新对话页
-              还没有生成内容，不出现）。纯文字、不铺底色——整条实色底会在圆角
-              聊天卡/壁纸里切出灰色横带；负边距抵消 footer 的 gap-4 保持贴紧 */}
-          {/* 副屏形态不渲染免责声明（用户要求：底栏保持干净） */}
-          {!hideWelcome && !isEmpty && (
-            <p
-              data-slot="ai-disclaimer"
-              className="-mt-1 pb-1 text-center text-xs text-muted-foreground/70"
-            >
-              {t("chat.disclaimer")}
-            </p>
-          )}
+          {/* AI 生成内容免责声明已移出视口（见下方 </ThreadViewport> 之后）：
+              它原来挂在 sticky footer 里，footer 透明，消息滚过去会从输入卡
+              下沿和声明行之间透出来；铺底色又会在壁纸/主题下切出色块。
+              移到视口外只占自己的高度，不再压在任何滚动内容上。 */}
         </ThreadPrimitive.ViewportFooter>
       </ThreadViewport>
+
+      {/* AI 生成内容免责声明：仅对话页显示（贴 composer 正下方；新对话页
+          还没有生成内容，不出现）。放在滚动视口之外——它不盖消息，消息也
+          不会从它后面透出来；宽度与底栏同一口径。
+          副屏形态不渲染（用户要求：底栏保持干净） */}
+      {!hideWelcome && !isEmpty && (
+        <p
+          data-slot="ai-disclaimer"
+          className="mx-auto w-full max-w-(--thread-max-width) px-4 pt-2 pb-1 text-center text-xs text-muted-foreground/70"
+        >
+          {t("chat.disclaimer")}
+        </p>
+      )}
 
       {/* 会话锚点定位：左侧刻度条，一轮对话一个刻度，悬停预览、点击跳转（内容溢出时出现） */}
       <ThreadPreviewRail />

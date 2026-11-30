@@ -122,7 +122,7 @@ const AuthorAvatar: FC<{
   return (
     <span
       className={cn(
-        "bg-background text-foreground/70 border-border/60 grid size-5 shrink-0 place-items-center rounded-full border text-3xs font-semibold",
+        "text-foreground/70 border-border/60 grid size-5 shrink-0 place-items-center rounded-full border text-3xs font-semibold",
         className,
       )}
     >
@@ -583,7 +583,7 @@ export const ExternalIssueDetail: FC<Props> = ({
                   </button>
                 ) : null}
               </div>
-              <div className="mt-1.5 max-w-[72ch] text-sm leading-6">
+              <div className="mt-1.5 max-w-full text-sm leading-6">
                 <MarkdownText text={emojifyGithubMarkdown(comment.body)} />
               </div>
             </div>

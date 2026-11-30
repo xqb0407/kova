@@ -25,11 +25,13 @@ import {
   ArchiveRestoreIcon,
   BotIcon,
   CheckCheckIcon,
+  CheckIcon,
   ClockIcon,
   FilterIcon,
   InboxIcon,
   ListChecksIcon,
   Loader2Icon,
+  MailCheckIcon,
   MailIcon,
   MessageSquareIcon,
   PlusIcon,
@@ -48,6 +50,7 @@ import {
   MousePointer2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { EmptyState } from "@/components/ui/empty-state";
 import { InboxEmptyArt } from "@/components/ui/empty-illustrations";
 import { Segmented } from "@/components/custom-ui/segmented";
@@ -109,7 +112,9 @@ import {
 } from "@/lib/composer/inbox-reference";
 import {
   archivableItemIdsOfGroup,
+  archivableItemIdsOfGroups,
   groupInboxItems,
+  itemIdsOfGroups,
   unreadItemIdsOfGroup,
   type InboxGroup,
   type InboxViewTab,
@@ -444,10 +449,25 @@ export const InboxView: FC = () => {
   /** 会话列表快照版本：项目/会话映射回填后重算项目筛选 */
   const sessionPrefsVersion = useSessionPrefsVersion();
   const [selectedGroupKey, setSelectedGroupKey] = useState<string | null>(null);
+  /** 「待关注」里点开即标已读：刚点开的那一组先钉在列表原位。否则刷新后
+   *  这一行连同右栏一起消失，页面变空，只能再切到历史里找回来 */
+  const [pinnedGroup, setPinnedGroup] = useState<{
+    key: string;
+    index: number;
+    group: InboxGroup;
+  } | null>(null);
   /** 键盘 roving tabindex：只有当前行是 Tab 停靠点，↑/↓ 在行间移动 */
   const [focusGroupKey, setFocusGroupKey] = useState<string | null>(null);
   /** 行被已读/归档移除时，焦点需要落到新的第一行，而不是掉到 body */
   const listHasFocusRef = useRef(false);
+  /** 多选批量：选择模式下点击行只切换选中，不打开详情、不标已读 */
+  const [selectMode, setSelectMode] = useState(false);
+  /** 选中集合存的是行 key（一个会话/任务/外部事项 = 一行） */
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(
+    () => new Set(),
+  );
+  /** 批量读写进行中：禁用动作按钮，避免双击重复提交 */
+  const [batchBusy, setBatchBusy] = useState(false);
   const [sending, setSending] = useState(false);
   /** 横幅「重试同步」进行中：逐个重推失败来源，避免等退避 */
   const [retryingBroken, setRetryingBroken] = useState(false);
@@ -715,14 +735,88 @@ export const InboxView: FC = () => {
     }
   }, [groups, filterTransitioning, snap.loading, listScope]);
   const cachedGroups = lastGroupsRef.current;
-  const visibleGroups = awaitingData
+  const baseVisibleGroups = awaitingData
     ? cachedGroups.scope === listScope
       ? cachedGroups.groups
       : NO_GROUPS
     : groups;
+  /**
+   * 刚点开的那一组被标已读后，会从「待关注」的服务端结果里消失（attention =
+   * requiresAction || 未读）。把它按点击时的位置补回可见列表，右栏选择才不会
+   * 跟着落空；用户换选其它行或切换 Tab 时自动放开（见下面的清理 effect）。
+   */
+  const visibleGroups = useMemo(() => {
+    if (!pinnedGroup || viewTab !== "attention") return baseVisibleGroups;
+    if (pinnedGroup.key !== selectedGroupKey) return baseVisibleGroups;
+    if (baseVisibleGroups.some((group) => group.key === pinnedGroup.key)) {
+      return baseVisibleGroups;
+    }
+    const at = Math.min(pinnedGroup.index, baseVisibleGroups.length);
+    return [
+      ...baseVisibleGroups.slice(0, at),
+      pinnedGroup.group,
+      ...baseVisibleGroups.slice(at),
+    ];
+  }, [baseVisibleGroups, pinnedGroup, selectedGroupKey, viewTab]);
+
+  /** 多选：把选中的行展开成条目 id，批量动作与计数共用同一口径 */
+  const selectedGroups = useMemo(
+    () =>
+      visibleGroups.filter((group) => selectedKeys.has(group.key)),
+    [visibleGroups, selectedKeys],
+  );
+  const selectedCount = selectedGroups.length;
+  const allVisibleSelected =
+    visibleGroups.length > 0 && selectedCount === visibleGroups.length;
+  const selectedUnreadIds = itemIdsOfGroups(
+    selectedGroups,
+    (item) => !item.readAt,
+  );
+  const selectedReadIds = itemIdsOfGroups(selectedGroups, (item) =>
+    Boolean(item.readAt),
+  );
+  const selectedArchiveIds = archivableItemIdsOfGroups(selectedGroups, true);
+  const selectedUnarchiveIds = archivableItemIdsOfGroups(
+    selectedGroups,
+    false,
+  );
+  const selectedDeletableCount = selectedGroups.reduce(
+    (count, group) =>
+      count + group.items.filter((item) => item.state !== "open").length,
+    0,
+  );
+
+  // 切换 Tab/来源/筛选后，选中集合不再对应当前列表
+  useEffect(() => {
+    setSelectedKeys((prev) => (prev.size === 0 ? prev : new Set()));
+  }, [listScope]);
+
+  // 归档/标已读让行离场后，把已消失的行从选中集合里剔掉
+  useEffect(() => {
+    const keys = new Set(visibleGroups.map((group) => group.key));
+    setSelectedKeys((prev) => {
+      if (prev.size === 0) return prev;
+      let changed = false;
+      const next = new Set<string>();
+      for (const key of prev) {
+        if (keys.has(key)) next.add(key);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [visibleGroups]);
+
   const awaitingGroups = awaitingData && visibleGroups.length === 0;
   /** 同筛选的列表重拉：保留旧行但置灰，避免列表闪空 */
   const showingCachedGroups = awaitingData && visibleGroups.length > 0;
+
+  // 换选到别的行、切 Tab（或筛选把选中清空）时释放钉住的旧行
+  useEffect(() => {
+    if (!pinnedGroup) return;
+    if (viewTab !== "attention" || selectedGroupKey !== pinnedGroup.key) {
+      setPinnedGroup(null);
+    }
+  }, [pinnedGroup, selectedGroupKey, viewTab]);
 
   // 列表接近底部时自动续拉下一页（每页 50 条，游标由 store 维护）。
   // 筛选已下发服务端，正常情况下每页都有内容；仍保留「可见行数不增长就停」
@@ -772,6 +866,37 @@ export const InboxView: FC = () => {
   const readOnly = viewTab === "history" || viewTab === "archived";
 
   /**
+   * 阅读中的一组先钉在列表原位：标已读后它会离开「待关注」，但用户正在看，
+   * 不该连行带详情一起消失。这里顺手把展示用的副本标成已读，圆点立即清掉。
+   */
+  const pinGroupWhileReading = (group: InboxGroup) => {
+    if (viewTab !== "attention") return;
+    const readAt = new Date().toISOString();
+    const items = group.items.map((item) =>
+      item.readAt ? item : { ...item, readAt },
+    );
+    const latest =
+      items.find((item) => item.id === group.latest.id) ?? group.latest;
+    const index = visibleGroups.findIndex((entry) => entry.key === group.key);
+    setPinnedGroup({
+      key: group.key,
+      index: index >= 0 ? index : 0,
+      group: { ...group, items, latest, hasUnread: false },
+    });
+  };
+
+  /**
+   * 显式动作（归档/稍后/删除/结算）落到正在阅读的那一行时放开钉住，让这一行
+   * 按动作结果正常离场；动作作用在别的行上则不影响正在阅读的那一行。
+   */
+  const releasePinnedGroup = (itemIds: readonly string[]) => {
+    if (!pinnedGroup) return;
+    if (pinnedGroup.group.items.some((item) => itemIds.includes(item.id))) {
+      setPinnedGroup(null);
+    }
+  };
+
+  /**
    * 打开聚合行 = 看过这个任务的更新：把组内未读一起标已读。
    * 列表只展示每组最新一条，较早的未读事件没有单独入口；只标最新一条会让
    * 圆点永远清不掉（用户只能归档或「全部标为已读」）。requiresAction 的条目
@@ -781,6 +906,7 @@ export const InboxView: FC = () => {
   const markGroupRead = (group: InboxGroup) => {
     const ids = unreadItemIdsOfGroup(group);
     if (ids.length === 0) return;
+    if (group.key === selectedGroupKey) pinGroupWhileReading(group);
     void updateInboxItems(ids, { read: true }).catch(() => {});
   };
 
@@ -840,6 +966,7 @@ export const InboxView: FC = () => {
     );
     if (group) {
       setSelectedGroupKey(group.key);
+      pinGroupWhileReading(group);
       const ids = unreadItemIdsOfGroup(group);
       if (ids.length > 0) {
         void updateInboxItems(ids, { read: true }).catch(() => {});
@@ -850,7 +977,10 @@ export const InboxView: FC = () => {
         tab: "attention",
         sessionTitles,
       })[0];
-      if (fallback) setSelectedGroupKey(fallback.key);
+      if (fallback) {
+        setSelectedGroupKey(fallback.key);
+        pinGroupWhileReading(fallback);
+      }
       if (!item.readAt) {
         void updateInboxItems([item.id], { read: true }).catch(() => {});
       }
@@ -1026,6 +1156,7 @@ export const InboxView: FC = () => {
       return;
     }
     if (action === "mark_read" || action === "mark_unread") {
+      releasePinnedGroup([item.id]);
       try {
         await updateInboxItems([item.id], { read: action === "mark_read" });
       } catch (error) {
@@ -1036,6 +1167,7 @@ export const InboxView: FC = () => {
     try {
       // 审批的「允许并记住」、提问的 answers 都在 payload 里；丢掉它会让
       // 回答以空数组结算，Agent 收不到用户答案。
+      releasePinnedGroup([item.id]);
       await runInboxAction(item.id, action, payload);
       if (action === "archive" || action === "unarchive") {
         toast.success(t(`inbox.actionDone.${action}`));
@@ -1046,6 +1178,7 @@ export const InboxView: FC = () => {
   };
 
   const handleArchive = async (item: InboxItem, archived: boolean) => {
+    releasePinnedGroup([item.id]);
     try {
       await updateInboxItems([item.id], { archived });
       toast.success(
@@ -1060,6 +1193,7 @@ export const InboxView: FC = () => {
   const handleGroupArchive = async (group: InboxGroup, archived: boolean) => {
     const ids = archivableItemIdsOfGroup(group, archived);
     if (ids.length === 0) return;
+    releasePinnedGroup(ids);
     try {
       await updateInboxItems(ids, { archived });
       toast.success(
@@ -1071,6 +1205,7 @@ export const InboxView: FC = () => {
   };
 
   const handleMarkUnread = async (item: InboxItem) => {
+    releasePinnedGroup([item.id]);
     try {
       await updateInboxItems([item.id], { read: false });
     } catch (error) {
@@ -1085,6 +1220,7 @@ export const InboxView: FC = () => {
   ) => {
     const ids = items.map((item) => item.id);
     if (ids.length === 0) return;
+    releasePinnedGroup(ids);
     try {
       await updateInboxItems(ids, {
         snoozedUntil: preset ? snoozeUntil(preset) : null,
@@ -1110,6 +1246,71 @@ export const InboxView: FC = () => {
     }
   };
 
+  /** 工具条切换会卸载触发按钮：把焦点接回列表，避免掉到 body */
+  const focusFirstVisibleRow = () => {
+    requestAnimationFrame(() => {
+      listScrollRef.current
+        ?.querySelector<HTMLButtonElement>("[data-inbox-group]")
+        ?.focus();
+    });
+  };
+
+  const exitSelectMode = () => {
+    setSelectMode(false);
+    setSelectedKeys((prev) => (prev.size === 0 ? prev : new Set()));
+    // 退出后原按钮已被工具条替换，把焦点送回列表首行
+    focusFirstVisibleRow();
+  };
+
+  const toggleGroupSelected = (key: string) => {
+    setSelectedKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const toggleSelectAll = (checked: boolean) => {
+    setSelectedKeys(
+      checked
+        ? new Set(visibleGroups.map((group) => group.key))
+        : new Set(),
+    );
+  };
+
+  /** 批量读写：成功后清空选中，失败保留选择让用户重试 */
+  const runBatchUpdate = async (
+    ids: readonly string[],
+    patch: { read?: boolean; archived?: boolean },
+    doneKey: string,
+  ) => {
+    if (ids.length === 0 || batchBusy) return;
+    setBatchBusy(true);
+    try {
+      releasePinnedGroup(ids);
+      await updateInboxItems([...ids], patch);
+      setSelectedKeys((prev) => (prev.size === 0 ? prev : new Set()));
+      toast.success(t(doneKey, { count: ids.length }));
+    } catch (error) {
+      showError(error);
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const snoozeSelected = (preset: SnoozePreset | null) => {
+    const items = selectedGroups.flatMap((group) => group.items);
+    if (items.length === 0) return;
+    void applySnooze(items, preset);
+  };
+
+  const deleteSelected = () => {
+    const items = selectedGroups.flatMap((group) => group.items);
+    if (items.length === 0) return;
+    requestDelete(items);
+  };
+
   /** 清掉搜索/来源/类型等全部条件，回到当前视图的完整列表 */
   const clearInboxFilters = () => {
     setQuery("");
@@ -1130,13 +1331,16 @@ export const InboxView: FC = () => {
   ) => {
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     if (event.key === "e") {
-      if (readOnly) return;
+      // 多选模式下 e 容易误触发单行归档，交给批量动作条
+      if (readOnly || selectMode) return;
       event.preventDefault();
       // 非只读只剩「待关注」Tab，归档方向固定为 true
       void handleGroupArchive(group, true);
       return;
     }
     if (event.key === "r") {
+      // 多选模式下按键动作交给批量工具条，避免只处理当前焦点行
+      if (selectMode) return;
       event.preventDefault();
       markGroupRead(group);
       return;
@@ -1180,11 +1384,11 @@ export const InboxView: FC = () => {
     const request = deleteRequest;
     setDeleteRequest(null);
     if (!request) return;
+    const ids = request.items.map((item) => item.id);
+    releasePinnedGroup(ids);
     try {
-      await updateInboxItems(
-        request.items.map((item) => item.id),
-        { deleted: true },
-      );
+      await updateInboxItems(ids, { deleted: true });
+      setSelectedKeys((prev) => (prev.size === 0 ? prev : new Set()));
       toast.success(t("inbox.actionDone.delete"));
     } catch (error) {
       showError(error);
@@ -1349,7 +1553,7 @@ export const InboxView: FC = () => {
   );
 
   return (
-    <div className="bg-background flex h-full min-h-0 flex-col">
+    <div className="flex h-full min-h-0 flex-col">
       {/* 收件箱 header 并进应用窗口边框条：避免整页视图上方出现两条 48px 横条 */}
       {headerSlot ? (
         createPortal(headerContent, headerSlot)
@@ -1379,7 +1583,8 @@ export const InboxView: FC = () => {
               onChange={changeViewTab}
             />
           </div>
-          {viewTab === "attention" &&
+          {!selectMode &&
+          viewTab === "attention" &&
           (inboxBadgeCount(snap.counts) > 0 ||
             (advanced.includeSnoozed && snap.counts.unread > 0)) ? (
             <TooltipIconButton
@@ -1392,7 +1597,161 @@ export const InboxView: FC = () => {
             </TooltipIconButton>
           ) : null}
         </div>
-        {/* 搜索 / 筛选 / 刷新 */}
+        {/* 搜索 / 筛选 / 刷新；多选模式下整行换成批量动作条 */}
+        {selectMode ? (
+          <div className="flex h-10 shrink-0 items-center gap-1 border-b border-border/60 px-2">
+            <Checkbox
+              checked={allVisibleSelected}
+              indeterminate={!allVisibleSelected && selectedCount > 0}
+              onCheckedChange={(checked) => toggleSelectAll(checked === true)}
+              aria-label={t("inbox.batch.selectAll")}
+              disabled={batchBusy}
+              className="mx-0.5"
+            />
+            <span
+              aria-live="polite"
+              className={cn(
+                "min-w-0 flex-1 truncate text-xs",
+                selectedCount > 0 ? "text-foreground" : "text-muted-foreground",
+              )}
+            >
+              {selectedCount > 0
+                ? t("inbox.batch.selected", { count: selectedCount })
+                : t("inbox.batch.hint")}
+            </span>
+            <div className="flex shrink-0 items-center gap-0.5">
+              {selectedUnreadIds.length > 0 ? (
+                <TooltipIconButton
+                  tooltip={t("inbox.batch.markRead")}
+                  side="bottom"
+                  className="text-muted-foreground size-6"
+                  disabled={batchBusy}
+                  onClick={() =>
+                    void runBatchUpdate(
+                      selectedUnreadIds,
+                      { read: true },
+                      "inbox.batch.doneRead",
+                    )
+                  }
+                >
+                  <MailCheckIcon className="size-3.5" />
+                </TooltipIconButton>
+              ) : null}
+              {selectedReadIds.length > 0 ? (
+                <TooltipIconButton
+                  tooltip={t("inbox.batch.markUnread")}
+                  side="bottom"
+                  className="text-muted-foreground size-6"
+                  disabled={batchBusy}
+                  onClick={() =>
+                    void runBatchUpdate(
+                      selectedReadIds,
+                      { read: false },
+                      "inbox.batch.doneUnread",
+                    )
+                  }
+                >
+                  <MailIcon className="size-3.5" />
+                </TooltipIconButton>
+              ) : null}
+              {selectedArchiveIds.length > 0 ? (
+                <TooltipIconButton
+                  tooltip={t("inbox.batch.archive")}
+                  side="bottom"
+                  className="text-muted-foreground size-6"
+                  disabled={batchBusy}
+                  onClick={() =>
+                    void runBatchUpdate(
+                      selectedArchiveIds,
+                      { archived: true },
+                      "inbox.batch.doneArchive",
+                    )
+                  }
+                >
+                  <ArchiveIcon className="size-3.5" />
+                </TooltipIconButton>
+              ) : null}
+              {selectedUnarchiveIds.length > 0 ? (
+                <TooltipIconButton
+                  tooltip={t("inbox.batch.unarchive")}
+                  side="bottom"
+                  className="text-muted-foreground size-6"
+                  disabled={batchBusy}
+                  onClick={() =>
+                    void runBatchUpdate(
+                      selectedUnarchiveIds,
+                      { archived: false },
+                      "inbox.batch.doneUnarchive",
+                    )
+                  }
+                >
+                  <ArchiveRestoreIcon className="size-3.5" />
+                </TooltipIconButton>
+              ) : null}
+              {viewTab === "attention" && selectedCount > 0 ? (
+                <DropdownMenu>
+                  <DropdownMenuTrigger
+                    render={
+                      <button
+                        type="button"
+                        aria-label={t("inbox.batch.snooze")}
+                        title={t("inbox.batch.snooze")}
+                        className="text-muted-foreground hover:bg-muted inline-flex size-6 items-center justify-center rounded-md transition-colors"
+                      />
+                    }
+                  >
+                    <ClockIcon className="size-3.5" />
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="w-40 p-1">
+                    <DropdownMenuItem onClick={() => snoozeSelected("1h")}>
+                      <ClockIcon className="size-4" />
+                      {t("inbox.row.snooze1h")}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      onClick={() => snoozeSelected("tomorrow")}
+                    >
+                      <ClockIcon className="size-4" />
+                      {t("inbox.row.snoozeTomorrow")}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => snoozeSelected("1w")}>
+                      <ClockIcon className="size-4" />
+                      {t("inbox.row.snooze1w")}
+                    </DropdownMenuItem>
+                    {selectedGroups.some((group) =>
+                      group.items.some((item) => item.snoozedUntil),
+                    ) ? (
+                      <>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem onClick={() => snoozeSelected(null)}>
+                          <ClockIcon className="size-4" />
+                          {t("inbox.row.unsnooze")}
+                        </DropdownMenuItem>
+                      </>
+                    ) : null}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              ) : null}
+              {selectedDeletableCount > 0 ? (
+                <TooltipIconButton
+                  tooltip={t("inbox.batch.delete")}
+                  side="bottom"
+                  className="text-muted-foreground hover:text-destructive size-6"
+                  onClick={deleteSelected}
+                >
+                  <Trash2Icon className="size-3.5" />
+                </TooltipIconButton>
+              ) : null}
+              <TooltipIconButton
+                tooltip={t("inbox.batch.exit")}
+                side="bottom"
+                className="text-muted-foreground size-6"
+                onClick={exitSelectMode}
+              >
+                <XIcon className="size-3.5" />
+              </TooltipIconButton>
+            </div>
+          </div>
+        ) : (
         <div className=" flex h-10 shrink-0 items-center gap-1 px-2 border-b border-border/60">
           <div className="relative flex h-7 min-w-0 flex-1 items-center">
             <input
@@ -1768,6 +2127,22 @@ export const InboxView: FC = () => {
               </DropdownMenuItem>
             </DropdownMenuContent>
             </DropdownMenu>
+            {visibleGroups.length > 0 ? (
+              <TooltipIconButton
+                tooltip={t("inbox.batch.select")}
+                side="bottom"
+                className="text-muted-foreground size-6"
+                onClick={() => {
+                  setSelectedKeys((prev) =>
+                    prev.size === 0 ? prev : new Set(),
+                  );
+                  setSelectMode(true);
+                  focusFirstVisibleRow();
+                }}
+              >
+                <ListChecksIcon className="size-3.5" />
+              </TooltipIconButton>
+            ) : null}
             <TooltipIconButton
               tooltip={t("inbox.refresh")}
               side="bottom"
@@ -1781,6 +2156,7 @@ export const InboxView: FC = () => {
             </TooltipIconButton>
           </div>
         </div>
+        )}
 
       
 
@@ -1865,6 +2241,12 @@ export const InboxView: FC = () => {
 
         <div
           ref={listScrollRef}
+          onKeyDown={(event) => {
+            if (selectMode && event.key === "Escape") {
+              event.preventDefault();
+              exitSelectMode();
+            }
+          }}
           onFocusCapture={() => {
             listHasFocusRef.current = true;
           }}
@@ -1874,7 +2256,7 @@ export const InboxView: FC = () => {
               listHasFocusRef.current = false;
             }
           }}
-          className="bg-background min-h-0 flex-1 overflow-y-auto p-1.5 [scrollbar-gutter:stable]"
+          className=" min-h-0 flex-1 overflow-y-auto p-1.5 [scrollbar-gutter:stable]"
         >
           {awaitingGroups ? (
             !showLoading ? (
@@ -1953,7 +2335,9 @@ export const InboxView: FC = () => {
               )}
             >
               {visibleGroups.map((group) => {
-                const active = group.key === selectedGroupKey;
+                const active = !selectMode && group.key === selectedGroupKey;
+                const selected =
+                  selectMode && selectedKeys.has(group.key);
                 const focusTarget =
                   (focusGroupKey ?? selectedGroupKey ?? visibleGroups[0]?.key) ===
                   group.key;
@@ -1980,17 +2364,26 @@ export const InboxView: FC = () => {
                           type="button"
                           data-inbox-group={group.key}
                           aria-current={active}
+                          role={selectMode ? "checkbox" : undefined}
+                          aria-checked={selectMode ? selected : undefined}
                           tabIndex={showingCachedGroups || !focusTarget ? -1 : 0}
                           disabled={showingCachedGroups}
                           onFocus={() => setFocusGroupKey(group.key)}
                           onKeyDown={(event) => moveRowFocus(event, group)}
                           onClick={() => {
+                            if (selectMode) {
+                              toggleGroupSelected(group.key);
+                              return;
+                            }
+                            // 先钉住这一行：markGroupRead 之后它会离开待关注，
+                            // 不能等刷新回来再补，否则中间会空一帧
+                            pinGroupWhileReading(group);
                             setSelectedGroupKey(group.key);
                             markGroupRead(group);
                           }}
                           className={cn(
                             "block w-full rounded-md px-2.5 py-2 text-left transition-colors",
-                            active
+                            active || selected
                               ? "bg-selected"
                               : "hover:bg-muted/50 data-popup-open:bg-selected",
                           )}
@@ -2021,13 +2414,27 @@ export const InboxView: FC = () => {
                       </span>
                     </div>
                     <div className="mt-1 flex items-start gap-1.5">
-                      <span
-                        className={cn(
-                          "mt-[7px] size-1.5 shrink-0 rounded-full",
-                          group.hasUnread ? "bg-primary" : "bg-transparent",
-                        )}
-                        aria-hidden
-                      />
+                      {selectMode ? (
+                        <span
+                          className={cn(
+                            "mt-[3px] grid size-4 shrink-0 place-items-center rounded-[4px] border transition-colors",
+                            selected
+                              ? "border-primary bg-primary text-primary-foreground"
+                              : "border-input",
+                          )}
+                          aria-hidden
+                        >
+                          {selected ? <CheckIcon className="size-3" /> : null}
+                        </span>
+                      ) : (
+                        <span
+                          className={cn(
+                            "mt-[7px] size-1.5 shrink-0 rounded-full",
+                            group.hasUnread ? "bg-primary" : "bg-transparent",
+                          )}
+                          aria-hidden
+                        />
+                      )}
                       <span
                         className={cn(
                           "line-clamp-2 text-sm leading-5",
@@ -2200,7 +2607,11 @@ export const InboxView: FC = () => {
                     name: deleteRequest.label,
                     count: deleteRequest.items.length,
                   })
-                : t("inbox.detail.deleteTitle")}
+                : deleteRequest && deleteRequest.items.length > 1
+                  ? t("inbox.batch.deleteTitle", {
+                      count: deleteRequest.items.length,
+                    })
+                  : t("inbox.detail.deleteTitle")}
             </AlertDialogTitle>
             <AlertDialogDescription>
               {t("inbox.detail.deleteDescription")}

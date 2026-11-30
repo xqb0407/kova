@@ -131,15 +131,35 @@ export function archivableItemIdsOfGroup(
   group: InboxGroup,
   archived: boolean,
 ): string[] {
-  return group.items
-    .filter((item) =>
-      archived
-        ? !item.archivedAt &&
-          item.actions.includes("archive") &&
-          !(item.state === "open" && item.requiresAction)
-        : Boolean(item.archivedAt),
-    )
-    .map((item) => item.id);
+  return archivableItemIdsOfGroups([group], archived);
+}
+
+/** 多选批量：把若干行里满足条件的条目 id 去重展开 */
+export function itemIdsOfGroups(
+  groups: readonly InboxGroup[],
+  pick: (item: InboxItem) => boolean,
+): string[] {
+  const ids = new Set<string>();
+  for (const group of groups) {
+    for (const item of group.items) {
+      if (pick(item)) ids.add(item.id);
+    }
+  }
+  return [...ids];
+}
+
+/** 批量归档/恢复：与行级 archivableItemIdsOfGroup 保持同一白名单口径 */
+export function archivableItemIdsOfGroups(
+  groups: readonly InboxGroup[],
+  archived: boolean,
+): string[] {
+  return itemIdsOfGroups(groups, (item) =>
+    archived
+      ? !item.archivedAt &&
+        item.actions.includes("archive") &&
+        !(item.state === "open" && item.requiresAction)
+      : Boolean(item.archivedAt),
+  );
 }
 
 export function groupInboxItems(

@@ -213,6 +213,131 @@ function hasNextLink(res: { headers: Record<string, string> }): boolean {
   return /rel="next"/i.test(res.headers.link ?? "");
 }
 
+/** 状态补查按仓库批量进行；仓库太多时只处理前若干个，避免轮询成本失控。 */
+const MAX_STATE_REPO_QUERIES = 20;
+
+function graphqlEndpoint(apiBase: string): string {
+  const url = new URL(apiBase);
+  return url.host === "api.github.com"
+    ? "https://api.github.com/graphql"
+    : `${url.origin}/api/graphql`;
+}
+
+type GhSubjectStateNode = {
+  state?: string;
+  merged?: boolean;
+};
+
+type GhSubjectStateResponse = {
+  data?: {
+    repository?: Record<string, GhSubjectStateNode | null> | null;
+  };
+};
+
+/** 从 `owner/repo#123` 里取出仓库与编号；只处理 issue/PR。 */
+function stateTargetOf(
+  item: ExternalNotification,
+): { repo: string; number: number } | null {
+  if (item.type !== "issue" && item.type !== "pull_request") return null;
+  const key = (item.key ?? "").trim();
+  const hash = key.lastIndexOf("#");
+  if (hash <= 0) return null;
+  const repo = key.slice(0, hash);
+  const number = Number.parseInt(key.slice(hash + 1), 10);
+  if (!Number.isInteger(number) || number <= 0) return null;
+  return { repo, number };
+}
+
+function isClosedSubjectNode(
+  type: string | undefined,
+  node: GhSubjectStateNode,
+): boolean {
+  const state = (node.state ?? "").toUpperCase();
+  if (type === "pull_request") {
+    return node.merged === true || state === "MERGED" || state === "CLOSED";
+  }
+  return state === "CLOSED";
+}
+
+/**
+ * 通知接口只带 reason，不带 issue/PR 状态：PR 合并、Issue 关闭后 GitHub
+ * 仍会把通知留在未读列表，只按 reason 判定会让它一直占待关注。
+ * 这里用 GraphQL 按仓库批量补一次状态。token 只有 notifications 权限、
+ * GraphQL 不可用或响应异常时保持原判定（fail-open），不影响同步。
+ */
+async function enrichClosedSubjects(
+  ctx: ConnectorFetchContext,
+  apiBase: string,
+  items: ExternalNotification[],
+): Promise<void> {
+  const targets = items.filter(
+    (item) => item.requiresAction === true && stateTargetOf(item) !== null,
+  );
+  if (targets.length === 0) return;
+
+  const byRepo = new Map<
+    string,
+    Array<{ alias: string; item: ExternalNotification }>
+  >();
+  for (const item of targets) {
+    const target = stateTargetOf(item);
+    if (!target) continue;
+    const entries = byRepo.get(target.repo) ?? [];
+    entries.push({ alias: `s${entries.length}`, item });
+    byRepo.set(target.repo, entries);
+  }
+
+  const endpoint = graphqlEndpoint(apiBase);
+  let queries = 0;
+  for (const [repo, entries] of byRepo) {
+    if (queries >= MAX_STATE_REPO_QUERIES) break;
+    queries += 1;
+    const slash = repo.indexOf("/");
+    if (slash <= 0 || slash === repo.length - 1) continue;
+    const fields = entries
+      .map(({ alias, item }) => {
+        const target = stateTargetOf(item);
+        if (!target) return "";
+        return item.type === "pull_request"
+          ? `${alias}: pullRequest(number: ${target.number}) { state merged }`
+          : `${alias}: issue(number: ${target.number}) { state }`;
+      })
+      .filter(Boolean)
+      .join("\n");
+    if (!fields) continue;
+    const query =
+      `query { repository(owner: ${JSON.stringify(repo.slice(0, slash))}, ` +
+      `name: ${JSON.stringify(repo.slice(slash + 1))}) { ${fields} } }`;
+
+    let repository: Record<string, GhSubjectStateNode | null> | null | undefined;
+    try {
+      const res = await ctx.http({
+        url: endpoint,
+        method: "POST",
+        headers: {
+          ...headers(ctx.token),
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ query }),
+        timeoutMs: 10_000,
+      });
+      if (res.status < 200 || res.status >= 300) continue;
+      const payload = parseJson<GhSubjectStateResponse>(res, LABEL);
+      repository = payload.data?.repository;
+    } catch {
+      // 权限不足 / GraphQL 不可用：保持原判定
+      continue;
+    }
+    if (!repository) continue;
+    for (const { alias, item } of entries) {
+      const node = repository[alias];
+      if (node && isClosedSubjectNode(item.type, node)) {
+        item.requiresAction = false;
+      }
+    }
+  }
+}
+
 async function fetchPaged(
   ctx: ConnectorFetchContext,
 ): Promise<{ items: ExternalNotification[]; complete: boolean }> {
@@ -261,6 +386,7 @@ async function fetchPaged(
     url = next;
     if (page === MAX_PAGES - 1) complete = false;
   }
+  await enrichClosedSubjects(ctx, apiBase, items);
   return { items, complete };
 }
 

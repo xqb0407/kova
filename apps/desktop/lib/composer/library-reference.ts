@@ -14,7 +14,7 @@
  * 本模块保持纯函数（只依赖 directive formatter 与一个模块级缺失集合），发送链路与
  * 测试可直接引用。
  */
-import { unstable_defaultDirectiveFormatter } from "@assistant-ui/core";
+import { defaultDirectiveFormatter } from "@assistant-ui/core";
 
 export const LIBRARY_DIRECTIVE_TYPE = "library";
 
@@ -107,7 +107,7 @@ export function buildLibraryDirective(ref: LibraryReference): string {
   const lineLabel = ref.startLine
     ? `:${ref.startLine}${ref.endLine && ref.endLine !== ref.startLine ? `-${ref.endLine}` : ""}`
     : "";
-  return unstable_defaultDirectiveFormatter.serialize({
+  return defaultDirectiveFormatter.serialize({
     type: LIBRARY_DIRECTIVE_TYPE,
     label: sanitizeDirectiveLabel(`${ref.name}${lineLabel}`),
     id: buildLibraryDirectiveId(ref),
@@ -265,7 +265,7 @@ export function collectLibraryReferences(
   text: string,
 ): { id: string; ref: ParsedLibraryReference }[] {
   if (!text.includes(":library[")) return [];
-  const segments = unstable_defaultDirectiveFormatter.parse(text);
+  const segments = defaultDirectiveFormatter.parse(text);
   const out: { id: string; ref: ParsedLibraryReference }[] = [];
   const seen = new Set<string>();
   for (const segment of segments) {
@@ -342,7 +342,7 @@ export function removeLibraryDirectives(
   ids: ReadonlySet<string>,
 ): string {
   if (ids.size === 0 || !text.includes(":library[")) return text;
-  const segments = unstable_defaultDirectiveFormatter.parse(text);
+  const segments = defaultDirectiveFormatter.parse(text);
   let out = "";
   let changed = false;
   for (const segment of segments) {
@@ -354,7 +354,7 @@ export function removeLibraryDirectives(
       changed = true;
       continue;
     }
-    out += unstable_defaultDirectiveFormatter.serialize({
+    out += defaultDirectiveFormatter.serialize({
       type: segment.type,
       label: segment.label,
       id: segment.id,

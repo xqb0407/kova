@@ -2,7 +2,7 @@
  * 受管 worktree 单测（真 git + 临时目录；docs/git-worktrees.md）。
  * KOVA_WORKTREES_DIR 钉住受管根，绕过 kv/appData。
  */
-import { describe, expect, test, beforeEach, afterAll } from "bun:test";
+import { describe, expect, test, beforeEach, afterAll, setDefaultTimeout } from "bun:test";
 import {
   existsSync,
   mkdirSync,
@@ -35,6 +35,10 @@ let worktreesDir = "";
 let repo = "";
 const leftovers: string[] = [];
 
+// 这里每个用例都会跑真实 git worktree；CI 冷盘上首个创建用例可到 6s+，
+// 超过 Bun 默认 5s。setDefaultTimeout 只作用于本文件，避免误伤其它测试。
+setDefaultTimeout(20_000);
+
 const git = (cwd: string, ...args: string[]): void => {
   const r = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8" });
   if (r.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${r.stderr}`);
@@ -48,7 +52,9 @@ const commitAll = (message: string): void => {
 const initRepo = (): string => {
   const dir = mkdtempSync(join(tmpdir(), "kova-wt-repo-"));
   leftovers.push(dir);
-  git(dir, "init", "-q");
+  // 显式钉住默认分支：CI 机器未配置 init.defaultBranch 时会落成 master，
+  // 而下面的用例都以 main 作为基线分支。
+  git(dir, "init", "-q", "-b", "main");
   git(dir, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init");
   return dir;
 };

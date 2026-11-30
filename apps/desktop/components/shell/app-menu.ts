@@ -21,6 +21,10 @@ export type AppActionId =
   | "remote"
   | "toggleSidebar"
   | "issues"
+  | "devTools"
+  | "resourceManager"
+  | "checkUpdate"
+  | "changelog"
   | "about";
 
 export type AppMenuItem = {
@@ -101,6 +105,12 @@ export const APP_MENUS: AppMenu[] = [
     entries: [
       item("issues", "chat.header.githubIssues"),
       "separator",
+      // 开发工具入口常驻帮助菜单：不必再绕「设置 → 关于」才能开 DevTools
+      item("devTools", "chat.menu.devTools"),
+      item("resourceManager", "chat.menu.resourceManager"),
+      "separator",
+      item("checkUpdate", "chat.menu.checkUpdate"),
+      item("changelog", "chat.menu.changelog"),
       item("about", "chat.menu.about"),
     ],
   },

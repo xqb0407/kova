@@ -57,6 +57,10 @@ export const enChat: typeof zhChat = {
     paste: "Paste",
     selectAll: "Select All",
     toggleSidebar: "Toggle sidebar",
+    devTools: "Developer console",
+    resourceManager: "Resource manager",
+    checkUpdate: "Check for updates",
+    changelog: "Release notes",
     about: "About Kova",
   },
   mcpTask: {

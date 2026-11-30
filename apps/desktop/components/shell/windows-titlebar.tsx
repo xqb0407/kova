@@ -15,10 +15,14 @@ import { MenuIcon, SearchIcon } from "lucide-react";
 import { Panel2Icon } from "@/components/icons/panel2-icons";
 import { useT } from "@/lib/i18n";
 import { editCommand, type EditAction } from "@/desktop-bridge/app";
+import { invoke } from "@/desktop-bridge/core";
+import { openResourceManager } from "@/lib/resource/api";
 import { openExternal } from "@/lib/external-link";
+import { checkForUpdatesInteractive } from "@/lib/update";
 import { FEEDBACK_ISSUES_URL } from "@/lib/feedback";
+import { ChangelogDialog } from "@/components/changelog/changelog-dialog";
 import { cn } from "@/lib/utils";
-import { useEffect, useRef, type FC } from "react";
+import { useEffect, useRef, useState, type FC } from "react";
 import { formatShortcutParts, useShortcuts } from "@/lib/shortcuts";
 import { captureEditTarget } from "./edit-target";
 import { APP_MENUS, type AppActionId } from "./app-menu";
@@ -31,7 +35,8 @@ import { APP_MENUS, type AppActionId } from "./app-menu";
  * data-drag-region="deep"），preload 会跳过按钮等交互元素，所以菜单/图标
  * 按钮照常可点，空格处可拖窗、双击最大化。
  *
- * 只有聊天壳渲染本组件：设置页是全窗口覆盖层，自带顶栏与浮层三键。
+ * 挂在应用壳（base.tsx）上：设置页是全窗口覆盖层，打开时会把标题栏一起
+ * 盖住（设置页自带顶栏与浮层三键），因此这里只服务聊天视图。
  */
 export const WindowsTitlebar: FC<{
   sidebarCollapsed: boolean;
@@ -62,6 +67,8 @@ export const WindowsTitlebar: FC<{
   const titlebar = useRef<HTMLElement>(null);
   const editTarget = useRef<ReturnType<typeof captureEditTarget> | null>(null);
   const pendingEdit = useRef<EditAction | null>(null);
+  // 帮助 → 更新日志：完整历史在弹窗里看，不把用户带离当前视图
+  const [changelogOpen, setChangelogOpen] = useState(false);
 
   function rememberTarget(target: EventTarget | null) {
     if (target instanceof HTMLElement && !titlebar.current?.contains(target) && !target.closest('[role="menu"]')) {
@@ -117,6 +124,20 @@ export const WindowsTitlebar: FC<{
       case "issues":
         openExternal(FEEDBACK_ISSUES_URL);
         return;
+      case "devTools":
+        // 开/关 WebView DevTools（不写 dev.mode，重启不会自动再开）
+        void invoke("toggle_devtools").catch(console.error);
+        return;
+      case "resourceManager":
+        void openResourceManager().catch(console.error);
+        return;
+      case "checkUpdate":
+        // 手动检查绕过节流；结果（已最新/可更新/失败）走 toast 反馈
+        void checkForUpdatesInteractive().catch(console.error);
+        return;
+      case "changelog":
+        setChangelogOpen(true);
+        return;
       case "undo":
       case "redo":
       case "cut":
@@ -137,7 +158,10 @@ export const WindowsTitlebar: FC<{
       // 壁纸模式：标题栏也铺同一张底图，避免窗口顶端出现一条没有壁纸的色带
       data-wallpaper-surface="chrome"
       // 与侧栏同一个淡灰底：整条标题栏是「窗口 chrome」，下方内容才是白卡
-      className="bg-muted/55 relative z-30 flex h-12 w-full shrink-0 items-center pl-2 select-none"
+      // overflow-hidden：壁纸伪元素的 inset 会按模糊半径向外扩（防边缘发虚），
+      // 不裁的话会越过标题栏下缘、以"没盖染色的原图"压在内容区顶部，壁纸下
+      // 标题栏就成了一条亮色带（与侧栏/会话卡片的裁切口径保持一致）
+      className="bg-muted/55 relative z-30 flex h-12 w-full shrink-0 items-center overflow-hidden pl-2 select-none"
     >
       {/* 只放品牌图标：标题栏右端要给窗口三键留位，文字品牌留给侧栏/欢迎页 */}
       <div className="hidden min-[560px]:flex">
@@ -254,6 +278,8 @@ export const WindowsTitlebar: FC<{
         className="bg-border/60 mx-1.5 h-4 w-px shrink-0"
       />
       <WindowControls variant="inline" />
+      {/* 帮助 → 更新日志：Dialog 自身 portal 到 body，放在标题栏树里不影响布局 */}
+      <ChangelogDialog open={changelogOpen} onOpenChange={setChangelogOpen} />
     </header>
   );
 };

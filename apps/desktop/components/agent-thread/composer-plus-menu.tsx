@@ -3,7 +3,7 @@
 import { invoke } from "@/desktop-bridge/core";
 import { open as openDialog } from "@/desktop-bridge/plugin-dialog";
 import { useAui, useAuiState } from "@assistant-ui/react";
-import { unstable_defaultDirectiveFormatter } from "@assistant-ui/core";
+import { defaultDirectiveFormatter } from "@assistant-ui/core";
 import {
   createContext,
   useCallback,
@@ -97,7 +97,7 @@ import { useHtmlDark } from "@/lib/settings/use-html-dark";
  *   用于退回到不带特殊能力的形态——单选项点自己不会取消，没有它就没法退出；
  * - 专家/技能/连接器：插指令芯片（:agent/:skill/:tool），模型端凭芯片里的
  *   id 定位——与输入框里 `@`/`/` 弹层插的是同一种芯片（序列化同走
- *   unstable_defaultDirectiveFormatter，id 拼接口径同 composer-commands，不另立格式）。
+ *   defaultDirectiveFormatter，id 拼接口径同 composer-commands，不另立格式）。
  *   区别只在插入时机：弹层走库的 selectItemOverride（要剥离触发字符），这里是弹层
  *   之外的入口，走 cm-composer-input 暴露的插入桥（落在光标处，见 insertIntoComposer）。
  *
@@ -634,7 +634,7 @@ const ModeSub: FC<{
  *  区别只在插入通道（弹层外走 cm-composer-input 的插入桥）。 */
 function useChipInserter() {
   return (type: string, label: string, id: string) => {
-    const text = unstable_defaultDirectiveFormatter.serialize({ type, label, id });
+    const text = defaultDirectiveFormatter.serialize({ type, label, id });
     setTimeout(() => {
       if (!insertIntoComposer(text)) {
         toast.error("输入框未就绪，未能插入");

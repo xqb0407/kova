@@ -197,10 +197,93 @@ describe("github inbox adapter", () => {
       token: "tkn",
       http,
     });
-    expect(seen).toHaveLength(1);
+    expect(seen.filter((url) => url.includes("/notifications"))).toHaveLength(1);
     expect(result.items.map((item) => item.key)).toEqual(["o/r#1"]);
     // 有下一页但被安全策略拒绝：不能标记 complete，否则会误结算缺失项
     expect(result.complete).toBe(false);
+  });
+
+  test("PR 已合并/Issue 已关闭：GraphQL 批量状态不再占待关注", async () => {
+    const http = fakeHttp((req) => {
+      if (req.url.endsWith("/graphql")) {
+        return response(200, {
+          data: {
+            repository: {
+              s0: { state: "MERGED", merged: true },
+              s1: { state: "CLOSED" },
+              s2: { state: "OPEN", merged: false },
+            },
+          },
+        });
+      }
+      return response(200, [
+        {
+          id: "1",
+          reason: "review_requested",
+          subject: {
+            title: "Merged PR",
+            type: "PullRequest",
+            url: "https://api.github.com/repos/o/r/pulls/1",
+          },
+          repository: { full_name: "o/r", html_url: "https://github.com/o/r" },
+        },
+        {
+          id: "2",
+          reason: "assign",
+          subject: {
+            title: "Closed issue",
+            type: "Issue",
+            url: "https://api.github.com/repos/o/r/issues/2",
+          },
+          repository: { full_name: "o/r", html_url: "https://github.com/o/r" },
+        },
+        {
+          id: "3",
+          reason: "assign",
+          subject: {
+            title: "Open issue",
+            type: "Issue",
+            url: "https://api.github.com/repos/o/r/issues/3",
+          },
+          repository: { full_name: "o/r", html_url: "https://github.com/o/r" },
+        },
+      ]);
+    });
+    const result = await githubAdapter.fetch({
+      config: ctx.config,
+      token: "tkn",
+      http,
+    });
+    const byKey = new Map(result.items.map((item) => [item.key, item]));
+    expect(byKey.get("o/r#1")?.requiresAction).toBe(false);
+    expect(byKey.get("o/r#2")?.requiresAction).toBe(false);
+    expect(byKey.get("o/r#3")?.requiresAction).toBe(true);
+  });
+
+  test("GraphQL 状态补查失败时保持原判定（fail-open）", async () => {
+    const http = fakeHttp((req) => {
+      if (req.url.endsWith("/graphql")) {
+        return response(403, { message: "Resource not accessible" });
+      }
+      return response(200, [
+        {
+          id: "1",
+          reason: "assign",
+          subject: {
+            title: "Issue",
+            type: "Issue",
+            url: "https://api.github.com/repos/o/r/issues/1",
+          },
+          repository: { full_name: "o/r", html_url: "https://github.com/o/r" },
+        },
+      ]);
+    });
+    const result = await githubAdapter.fetch({
+      config: ctx.config,
+      token: "tkn",
+      http,
+    });
+    expect(result.items[0]?.requiresAction).toBe(true);
   });
 
   test("PR 详情：refs/增减行/评审结论", async () => {
@@ -514,6 +597,22 @@ describe("gitlab inbox adapter", () => {
     expect(item?.status).toBe("opened");
   });
 
+  test("已合并/已关闭目标的 pending todo 不再占待关注", () => {
+    const item = mapGitlabTodo(
+      {
+        id: 11,
+        action_name: "review_requested",
+        target_type: "MergeRequest",
+        target_url: "https://gitlab.com/g/r/-/merge_requests/8",
+        project: { path_with_namespace: "g/r" },
+        target: { title: "Already merged", iid: 8, state: "merged" },
+      },
+      ctx,
+    );
+    expect(item?.status).toBe("merged");
+    expect(item?.requiresAction).toBe(false);
+  });
+
   test("build_failed 默认关闭；打开后是 FYI（不占待关注动作）", () => {
     const raw = {
       id: 10,
@@ -787,6 +886,32 @@ describe("jira inbox adapter", () => {
     expect(item?.status).toBe("In Progress");
   });
 
+  test("已完成/已关闭状态不再占待关注（requiresAction=false）", () => {
+    const done = mapJiraIssue(
+      {
+        key: "ACME-8",
+        fields: {
+          summary: "Done already",
+          status: { name: "已完成", statusCategory: { key: "done" } },
+          project: { key: "ACME" },
+        },
+      },
+      "https://acme.atlassian.net",
+    );
+    expect(done?.status).toBe("已完成");
+    expect(done?.requiresAction).toBe(false);
+
+    // 旧实例没有 statusCategory 时回落状态名关键词
+    const fallback = mapJiraIssue(
+      {
+        key: "ACME-9",
+        fields: { summary: "Merged", status: { name: "Merged" } },
+      },
+      "https://acme.atlassian.net",
+    );
+    expect(fallback?.requiresAction).toBe(false);
+  });
+
   test("Cloud 新版 search/jql 不可用时回退 v2 search", async () => {
     const calls: string[] = [];
     const http = fakeHttp((req) => {
@@ -959,6 +1084,17 @@ describe("linear inbox adapter", () => {
     expect(item?.priority).toBe(1);
     expect(item?.status).toBe("In Progress");
     expect(item?.requiresAction).toBe(true);
+  });
+
+  test("completed/canceled 状态不再占待关注", () => {
+    const item = mapLinearIssue({
+      identifier: "LIN-3",
+      title: "Done",
+      state: { name: "已完成", type: "completed" },
+      team: { name: "Core", key: "CORE" },
+    });
+    expect(item?.status).toBe("已完成");
+    expect(item?.requiresAction).toBe(false);
   });
 
   test("GraphQL 分页：hasNextPage=false 时 complete=true", async () => {

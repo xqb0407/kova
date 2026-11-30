@@ -20,6 +20,7 @@ import {
 import { join } from "node:path";
 import {
   inboxItemSchema,
+  isClosedExternalStatus,
   type InboxChangedFrame,
   type InboxCounts,
   type InboxExternalSyncItem,
@@ -631,9 +632,8 @@ function activityMs(item: InboxItem): number {
 
 function isClosedItem(item: InboxItem): boolean {
   if (item.kind === "external") {
-    return /closed|done|completed|cancel(?:l)?ed|merged|resolved/i.test(
-      item.external?.status ?? "",
-    );
+    // 与 connector 侧同一判定（pi-protocol），中文状态也能识别
+    return isClosedExternalStatus(item.external?.status);
   }
   return !item.requiresAction && item.state !== "open";
 }
@@ -930,7 +930,12 @@ export function upsertInboxItem(
     const state = userState.get(item.id);
     if (state?.readAt || state?.snoozedUntil) {
       const nextState = { ...state };
-      delete nextState.readAt;
+      // 源项从「需要处理」收口为「已结束/已合并」不算新活动：已读保持已读，
+      // 让它直接进历史，而不是以未读身份重新出现在待关注；snooze 仍要清掉，
+      // 否则结算项会被继续藏着。
+      if (!(prev.requiresAction && !source.requiresAction)) {
+        delete nextState.readAt;
+      }
       delete nextState.snoozedUntil;
       if (Object.keys(nextState).length > 0) userState.set(item.id, nextState);
       else userState.delete(item.id);
