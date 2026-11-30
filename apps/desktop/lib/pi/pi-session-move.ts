@@ -61,6 +61,56 @@ export function listProjectDirectories(
   return out;
 }
 
+/**
+ * 剔除失效的目录重新定位映射：
+ * - 目标不在最终 folders（用户 A→B 后又把 B 换成 C）→ 不能把会话搬到 B；
+ * - 源仍在最终 folders（用户把旧路径又加回来了）→ 不该再迁。
+ */
+export function pruneFolderRelocations(
+  relocations: ReadonlyMap<string, string>,
+  finalFolders: readonly string[],
+): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const [from, to] of relocations) {
+    if (!from || !to) continue;
+    const toInProject = finalFolders.some((folder) =>
+      sameSessionDirectory(folder, to),
+    );
+    const fromStillInProject = finalFolders.some((folder) =>
+      sameSessionDirectory(folder, from),
+    );
+    if (toInProject && !fromStillInProject) out.set(from, to);
+  }
+  return out;
+}
+
+/**
+ * 项目 folder 重新定位后要一并迁移的会话：返回 sessionId → 新路径。
+ *
+ * 只取**属于该项目**且 cwd 命中旧路径的会话：共享主目录可能同时被另一个
+ * 项目使用，按 cwd 一刀切会把别人的会话也搬走。调用方应在 save_project
+ * 之前取快照——保存会把不在新 folders 里的会话解除项目归属。
+ */
+export function sessionsForFolderRelocation(
+  projectId: string,
+  relocations: ReadonlyMap<string, string>,
+  cwdBySession: ReadonlyMap<string, string | undefined> = piSessionCwdMap,
+  projectBySession: ReadonlyMap<string, string | undefined> =
+    piSessionProjectIdMap,
+): Map<string, string> {
+  const out = new Map<string, string>();
+  if (!projectId || relocations.size === 0) return out;
+  for (const [from, to] of relocations) {
+    if (!from || !to) continue;
+    for (const [sessionId, cwd] of cwdBySession) {
+      if (!cwd || !sameSessionDirectory(cwd, from)) continue;
+      if (projectBySession.get(sessionId) !== projectId) continue;
+      out.set(sessionId, to);
+    }
+  }
+  return out;
+}
+
 export async function moveSessionToDirectory(
   sessionId: string,
   targetCwd: string,

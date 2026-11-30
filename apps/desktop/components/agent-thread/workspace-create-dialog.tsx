@@ -18,10 +18,12 @@ import {
   ArchiveIcon,
   EyeOffIcon,
   FolderPlusIcon,
+  FolderSyncIcon,
   Loader2Icon,
   MonitorIcon,
   PlusIcon,
   ServerIcon,
+  TriangleAlertIcon,
   XIcon,
 } from "lucide-react";
 import { invoke } from "@/desktop-bridge/core";
@@ -75,6 +77,7 @@ import {
   projectDisplayNameFor,
   setProjectDisplayName,
 } from "@/lib/projects/project-display-name";
+import { missingFolderPaths } from "@/lib/projects/project-health";
 import {
   fetchProjects,
   projectAppearanceOf,
@@ -85,6 +88,15 @@ import {
   saveProject,
   type ProjectRecord,
 } from "@/lib/pi/pi-projects";
+import {
+  piSessionCwdMap,
+  piSessionProjectIdMap,
+} from "@/lib/pi/pi-thread-adapter";
+import {
+  moveSessionToDirectory,
+  pruneFolderRelocations,
+  sessionsForFolderRelocation,
+} from "@/lib/pi/pi-session-move";
 import { getWorkspace, setWorkspace } from "@/lib/workspace/workspace-store";
 import { refreshGitStatus } from "@/lib/git/git-status";
 import {
@@ -147,6 +159,12 @@ export const WorkspaceCreateDialog: FC<{
   /** 外观草稿：主目录已有 logo/颜色时先回填，用户改哪项由共享选择器负责 */
   const [appearance, setAppearance] = useState<ProjectAppearance | null>(null);
   const [picking, setPicking] = useState(false);
+  /** 草稿里已缺失的目录（外部改名/移动）；探测不可用时保持空集合不误标 */
+  const [missingFolders, setMissingFolders] = useState<Set<string>>(new Set());
+  /** 本次编辑是否做过「重新定位」：保存后提示旧会话不会自动迁移 */
+  const [relocated, setRelocated] = useState(false);
+  /** 本次编辑的路径替换表（旧路径 → 新路径）：保存后据此迁移旧目录会话 */
+  const relocationsRef = useRef(new Map<string, string>());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   /** 主目录已属于某个项目：提示共享 + DB 名称/外观兜底回填 */
@@ -231,6 +249,9 @@ export const WorkspaceCreateDialog: FC<{
     setExistingProject(null);
     setMainConflict(null);
     setTrustPending(null);
+    setMissingFolders(new Set());
+    setRelocated(false);
+    relocationsRef.current.clear();
     setLocation("local");
     lastMainRef.current = primary;
   }, [open, project]);
@@ -247,6 +268,9 @@ export const WorkspaceCreateDialog: FC<{
     setExistingProject(null);
     setMainConflict(null);
     setTrustPending(null);
+    setMissingFolders(new Set());
+    setRelocated(false);
+    relocationsRef.current.clear();
     lastMainRef.current = null;
   }, [open, remoteProject]);
 
@@ -264,6 +288,9 @@ export const WorkspaceCreateDialog: FC<{
     setMainConflict(null);
     setTrustPending(null);
     setTakenNames(new Set());
+    setMissingFolders(new Set());
+    setRelocated(false);
+    relocationsRef.current.clear();
     lastMainRef.current = null;
     setLocation("local");
     setRemotePath("");
@@ -356,6 +383,22 @@ export const WorkspaceCreateDialog: FC<{
     };
   }, [open, main, editing]);
 
+  // 目录缺失探测：编辑旧项目时目录可能已在系统里被改名/移动。新选的目录
+  // 一般存在，但重新定位/移除后会重新探测，标记随草稿实时更新。
+  useEffect(() => {
+    if (!open || remoteMode || folders.length === 0) {
+      setMissingFolders((prev) => (prev.size === 0 ? prev : new Set()));
+      return;
+    }
+    let alive = true;
+    void missingFolderPaths(folders).then((missing) => {
+      if (alive) setMissingFolders(missing ?? new Set());
+    });
+    return () => {
+      alive = false;
+    };
+  }, [open, remoteMode, folders]);
+
   const atLimit = folders.length >= WORKSPACE_MAX_FOLDERS;
 
   const addFolder = async () => {
@@ -385,11 +428,70 @@ export const WorkspaceCreateDialog: FC<{
 
   const removeFolder = (path: string) => {
     setError(null);
+    const norm = normalizeFolderPath(path);
+    // 移除的目录如果参与过重新定位，丢弃对应迁移映射：否则保存后会把旧
+    // 会话迁到一个已被用户删掉、不再属于项目的目录。
+    for (const [from, to] of relocationsRef.current) {
+      if (
+        normalizeFolderPath(from) === norm ||
+        normalizeFolderPath(to) === norm
+      ) {
+        relocationsRef.current.delete(from);
+      }
+    }
+    if (relocationsRef.current.size === 0) setRelocated(false);
     setFolders((prev) =>
       prev.filter(
         (folder) => normalizeFolderPath(folder) !== normalizeFolderPath(path),
       ),
     );
+  };
+
+  /** 已缺失目录的原位替换：主目录换完仍是主目录，附加目录保持附加。
+   *  只换路径不动项目实体，保存时由 sidecar 统一校验并更新 folders。 */
+  const relocateFolder = async (path: string) => {
+    if (!desktop || picking || busy) return;
+    setPicking(true);
+    setError(null);
+    try {
+      const picked = await openDialog({
+        directory: true,
+        multiple: false,
+        title: t("chat.workspaceDialog.relocatePickerTitle"),
+      });
+      if (typeof picked !== "string") return;
+      const normalized = normalizeFolderPath(picked);
+      if (!normalized) return;
+      // 重复校验排除被替换的那一条，否则"选中同一路径"会被误报重复
+      if (
+        folders.some(
+          (folder) =>
+            folder !== path &&
+            normalizeFolderPath(folder) === normalized,
+        )
+      ) {
+        toast.info(t("chat.workspaceDialog.duplicate"));
+        return;
+      }
+      setFolders((prev) =>
+        prev.map((folder) => (folder === path ? normalized : folder)),
+      );
+      relocationsRef.current.set(path, normalized);
+      // 主目录重新定位且项目没有自定义名：名称输入框跟着新目录名走，
+      // 否则旧目录名会被当成自定义名保存下来，项目永远停在旧名字上。
+      if (
+        folders[0] === path &&
+        !project?.nameIsCustom &&
+        name.trim() === workspaceFolderName(path)
+      ) {
+        setName(workspaceFolderName(normalized));
+      }
+      setRelocated(true);
+    } catch {
+      setError(t("chat.workspaceDialog.desktopOnly"));
+    } finally {
+      setPicking(false);
+    }
   };
 
   const submit = async () => {
@@ -517,6 +619,28 @@ export const WorkspaceCreateDialog: FC<{
     setBusy(true);
     setError(null);
     try {
+      // 缺失目录不能落库（保存会重建提示词根/项目归属）：先重新定位或移除。
+      // 提交前再探一次而不是只信 UI 状态——目录可能在探测后被还原/再次移走。
+      const missing = await missingFolderPaths([nextMain, ...additional]);
+      if (missing && missing.size > 0) {
+        setError(t("chat.workspaceDialog.folderMissingBlock"));
+        return; // finally 复位 busy
+      }
+      // 重新定位前先快照旧目录里的会话：save_project 会把它们解除项目归属，
+      // 之后再按会话 cwd 找就找不到了。迁移在保存成功后逐个执行。
+      // 失效映射（目标已不在 folders / 旧路径又被加回）在保存前剔除。
+      const effectiveRelocations = pruneFolderRelocations(
+        relocationsRef.current,
+        [nextMain, ...additional],
+      );
+      const sessionMoves = project
+        ? sessionsForFolderRelocation(
+            project.id,
+            effectiveRelocations,
+            piSessionCwdMap,
+            piSessionProjectIdMap,
+          )
+        : new Map<string, string>();
       const trimmedName = name.trim();
       const appearanceJson = appearance ? JSON.stringify(appearance) : null;
       const saved = await saveProject({
@@ -527,6 +651,31 @@ export const WorkspaceCreateDialog: FC<{
         appearanceJson,
         showWhenEmpty: project?.showWhenEmpty ?? true,
       });
+      // 旧目录会话跟随重新定位（保留会话 id/历史；绝对路径与旧检查点
+      // 仍指向原目录——与手动「移动会话」同语义）。放到后台串行执行：
+      // 会话多时逐个重建工具/提示词可能较慢，不该让保存按钮一直转圈。
+      if (sessionMoves.size > 0) {
+        void (async () => {
+          let failed = 0;
+          for (const [sessionId, to] of sessionMoves) {
+            try {
+              await moveSessionToDirectory(sessionId, to, saved.id);
+            } catch {
+              failed += 1;
+            }
+          }
+          if (failed > 0) {
+            toast.warning({
+              title: t("chat.workspaceDialog.sessionMovePartial", {
+                count: failed,
+              }),
+              description: t(
+                "chat.workspaceDialog.sessionMovePartialDesc",
+              ),
+            });
+          }
+        })();
+      }
       // 名称写 localStorage：侧栏/胶囊标签即时生效（后端做持久化事实源）
       setProjectDisplayName(
         nextMain,
@@ -549,6 +698,17 @@ export const WorkspaceCreateDialog: FC<{
           refreshGitStatus(nextMain);
         }
         onCreated?.(saved);
+      } else {
+        // 编辑：当前工作区正停在某个被重新定位的旧目录时跟着搬走（主目录
+        // 和附加目录都算）。只用有效映射，避免 A→B→C 时把工作区带到 B。
+        const current = getWorkspace() ?? "";
+        for (const [from, to] of effectiveRelocations) {
+          if (current && sameProjectPath(current, from)) {
+            setWorkspace(to, "user", saved.id);
+            refreshGitStatus(to);
+            break;
+          }
+        }
       }
 
       const label = trimmedName || workspaceFolderName(nextMain);
@@ -783,6 +943,12 @@ export const WorkspaceCreateDialog: FC<{
                                   ? t("chat.workspaceDialog.mainBadge")
                                   : t("chat.workspaceDialog.additionalBadge")}
                               </span>
+                              {missingFolders.has(folder) ? (
+                                <span className="bg-destructive/10 text-destructive inline-flex shrink-0 items-center gap-0.5 rounded px-1 text-2xs">
+                                  <TriangleAlertIcon className="size-2.5" />
+                                  {t("chat.workspaceDialog.folderMissing")}
+                                </span>
+                              ) : null}
                             </div>
                             <div
                               className="text-muted-foreground truncate font-mono text-2xs"
@@ -791,6 +957,18 @@ export const WorkspaceCreateDialog: FC<{
                               {folder}
                             </div>
                           </div>
+                          {/* 缺失目录：原位换到系统里的新位置（主/附角色不变） */}
+                          {missingFolders.has(folder) ? (
+                            <button
+                              type="button"
+                              disabled={busy || picking}
+                              onClick={() => void relocateFolder(folder)}
+                              className="text-primary hover:bg-primary/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring inline-flex shrink-0 items-center gap-1 rounded-full border border-primary/40 px-2 py-0.5 text-2xs transition-colors disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              <FolderSyncIcon className="size-3" />
+                              {t("chat.workspaceDialog.relocate")}
+                            </button>
+                          ) : null}
                           {/* 附加目录可换主目录：移到首位即成主要（保存时取首位） */}
                           {index !== 0 ? (
                             <button
@@ -819,6 +997,27 @@ export const WorkspaceCreateDialog: FC<{
                         </div>
                       ))}
                     </div>
+                    {/* 缺失目录提示：改名/移动后路径失效，保存前必须处理；
+                        编辑旧项目时说明旧会话不会自动迁移 */}
+                    {missingFolders.size > 0 || (editing && relocated) ? (
+                      <div className="border-destructive/25 bg-destructive/[0.06] text-destructive flex items-start gap-2 rounded-lg border px-2.5 py-2 text-xs leading-5">
+                        <TriangleAlertIcon className="mt-0.5 size-3.5 shrink-0" />
+                        <div className="flex min-w-0 flex-col gap-0.5">
+                          {missingFolders.size > 0 ? (
+                            <span>
+                              {t("chat.workspaceDialog.folderMissingWarning", {
+                                count: missingFolders.size,
+                              })}
+                            </span>
+                          ) : null}
+                          {editing && relocated ? (
+                            <span className="text-muted-foreground">
+                              {t("chat.workspaceDialog.relocateSessionsWarning")}
+                            </span>
+                          ) : null}
+                        </div>
+                      </div>
+                    ) : null}
                     {/* 添加：行尾 inline pill（空态仍是整块可点），支持反复追加 */}
                     <div className="mt-1 flex items-center justify-end">
                       <button
@@ -932,28 +1131,32 @@ export const WorkspaceCreateDialog: FC<{
           <DialogFooter className="border-border/60 border-t pt-4">
             {editing ? (
               <div className="me-auto flex items-center gap-1">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="text-muted-foreground"
-                  disabled={busy}
-                  onClick={onArchiveProject}
-                >
-                  <ArchiveIcon className="size-3.5" />
-                  {t("chat.workspaceDialog.archiveProject")}
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="text-muted-foreground"
-                  disabled={busy}
-                  onClick={onRemoveProject}
-                >
-                  <EyeOffIcon className="size-3.5" />
-                  {t("chat.workspaceDialog.removeFromSidebar")}
-                </Button>
+                {onArchiveProject ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="text-muted-foreground"
+                    disabled={busy}
+                    onClick={onArchiveProject}
+                  >
+                    <ArchiveIcon className="size-3.5" />
+                    {t("chat.workspaceDialog.archiveProject")}
+                  </Button>
+                ) : null}
+                {onRemoveProject ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="text-muted-foreground"
+                    disabled={busy}
+                    onClick={onRemoveProject}
+                  >
+                    <EyeOffIcon className="size-3.5" />
+                    {t("chat.workspaceDialog.removeFromSidebar")}
+                  </Button>
+                ) : null}
               </div>
             ) : null}
             <Button
