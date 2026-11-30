@@ -48,7 +48,10 @@ import {
 import { setSessionsChangedSync } from "@/lib/pi/pi-sessions-sync";
 import { setProjectsChangedSync } from "@/lib/pi/pi-projects-sync";
 import { refreshRegistry, initProjectRegistry } from "@/lib/pi/pi-projects";
-import { restoreLastUsedWorkspaceAtStartup } from "@/lib/workspace/last-used";
+import {
+  restoreLastUsedWorkspace,
+  restoreLastUsedWorkspaceAtStartup,
+} from "@/lib/workspace/last-used";
 import { subscribeOpenSession } from "@/lib/pi/open-session";
 import { OPEN_CHAT_EVENT } from "@/lib/pi/open-chat";
 import { clearLastThread } from "@/lib/pi/pi-last-thread";
@@ -66,6 +69,8 @@ import {
 } from "@/lib/panels/panel-open-pref";
 import { useOnboardingGate } from "@/components/onboarding/onboarding-provider";
 import type { LibrarySpaceCard } from "@/components/files/library-landing";
+import { quitApp } from "@/desktop-bridge/app";
+import { WindowsTitlebar } from "@/components/shell/windows-titlebar";
 import { CloneThreadShell } from "./clone-thread-shell";
 import { ElasticPanelHandle } from "./elastic-panel-handle";
 import { Header, Logo } from "./header";
@@ -227,16 +232,20 @@ export const Base: FC = () => {
   /** 一次性跳转消费：SettingsPage 应用目标后清空，避免下次正常进入设置时
    *  仍把上一次的跳转目标（如更新日志）当作初始分区 */
   const consumeSettingsJump = useCallback(() => setSettingsJump(null), []);
+  /** 打开设置并跳到指定分区：标题栏「帮助 → 关于」与 composer 深链共用 */
+  const openSettingsSection = useCallback((id: string) => {
+    setView("settings");
+    setSettingsJump((prev) => ({ id, seq: (prev?.seq ?? 0) + 1 }));
+  }, []);
   useEffect(() => {
     const onJump = (e: Event) => {
       const detail = (e as CustomEvent<unknown>).detail;
       if (typeof detail !== "string" || !detail) return;
-      setView("settings");
-      setSettingsJump((prev) => ({ id: detail, seq: (prev?.seq ?? 0) + 1 }));
+      openSettingsSection(detail);
     };
     window.addEventListener("kova:open-settings-section", onJump);
     return () => window.removeEventListener("kova:open-settings-section", onJump);
-  }, []);
+  }, [openSettingsSection]);
   // 侧边栏菜单选中项（受控给 CloneThreadShell）："automation" 时主区
   // 整页切到自动化管理视图；点会话行/新对话由 shell 的导航委托清空回到聊天
   const [activeMenu, setActiveMenu] = useState("");
@@ -564,9 +573,11 @@ export const Base: FC = () => {
   const compact = useIsCompact();
   // 仅 macOS 有悬浮红绿灯，需在侧边栏顶栏让位
   const mac = isDesktop() && isMacPlatform();
-  // Win/Linux 自绘标题栏：面板开关常驻标题栏右上角，面板顶栏不再出自收起
-  // 入口（展开/收起同一个按钮）；mac 与网页端保持原样
-  const panelToggleInTitlebar = isDesktop() && !mac;
+  // Win/Linux 自绘标题栏：应用级窗口 chrome，聊天与设置视图共用（设置页
+  // 不再画自己的 48px 顶栏）。面板开关也常驻标题栏右侧，面板顶栏不再出
+  // 收起入口（展开/收起同一个按钮）；mac 与网页端保持原样
+  const winDesktop = isDesktop() && !mac;
+  const panelToggleInTitlebar = winDesktop;
 
   // 水合后（SSR 首帧恒为展开，不代表用户意图）一旦面板处于展开即置位
   useEffect(() => {
@@ -1148,6 +1159,25 @@ export const Base: FC = () => {
   const openMobileSidebar = useCallback(() => setMobileSidebarOpen(true), []);
   const hideSidebar = useCallback(() => setSidebarCollapsed(true), []);
   const openSettingsView = useCallback(() => setView("settings"), []);
+  // 自绘标题栏的视图动作：设置页是全屏视图，菜单/搜索/新对话要先把 view
+  // 切回聊天再落到目标状态，否则操作只发生在设置遮罩后面的壳里
+  const titlebarSelectMenu = useCallback((id: string) => {
+    setView("chat");
+    setSearchOpen(false);
+    setActiveMenu(id);
+  }, []);
+  const titlebarSearch = useCallback(() => {
+    setView("chat");
+    setSearchOpen(true);
+  }, []);
+  const titlebarNewThread = useCallback(() => {
+    setView("chat");
+    setSearchOpen(false);
+    setActiveMenu("");
+    clearLastThread();
+    void restoreLastUsedWorkspace().catch(() => {});
+    void aui.threads.switchToNewThread();
+  }, [aui]);
   const sidebarHeaderContent = useMemo(
     () => (
       // 展开时显示在侧边栏顶栏；mac 的红绿灯避让（ml-18）由顶栏内组里
@@ -1214,6 +1244,9 @@ export const Base: FC = () => {
           onToggleSidebar={toggleSidebar}
           onOpenMobileSidebar={openMobileSidebar}
           searchOpen={searchOpen}
+          // 设置页打开时聊天 Header 在遮罩后仍挂载：会话级按钮不能再
+          // portal 到应用标题栏，否则会浮在设置页上方
+          suppressTitlebarActions={view === "settings"}
           // 面板开关与左侧侧栏展开按钮同款：开合状态一翻就淡入/淡出
           // （150ms），槽位宽度由 Header 自身按同一条 300ms 曲线收放——
           // 不再等开合动画播完才出现/消失（那样会留一段空槽，观感发跳）
@@ -1315,7 +1348,26 @@ export const Base: FC = () => {
   );
 
   return (
-    <>
+    <div className="flex h-full w-full flex-col overflow-hidden">
+      {/* 应用级窗口 chrome：Win/Linux 的自绘标题栏横跨整窗，聊天与设置共用。
+          设置页只负责下方内容，不再画自己那条 48px 顶栏 */}
+      {winDesktop && (
+        <WindowsTitlebar
+          sidebarCollapsed={sidebarCollapsed}
+          onToggleSidebar={toggleSidebar}
+          onOpenMobileSidebar={openMobileSidebar}
+          onSearch={titlebarSearch}
+          onNewThread={titlebarNewThread}
+          onSelectMenu={titlebarSelectMenu}
+          onOpenSettings={openSettingsView}
+          onOpenSection={openSettingsSection}
+          onQuit={() => {
+            void quitApp().catch(() => {});
+          }}
+          settingsOpen={view === "settings"}
+        />
+      )}
+      <div className="relative min-h-0 flex-1">
       <CloneThreadShell
         railClassName="border-r-0"
         collapsed={sidebarCollapsed}
@@ -1540,10 +1592,10 @@ export const Base: FC = () => {
         </div>
       </CloneThreadShell>
 
-      {/* 设置视图：全窗口覆盖，左侧为设置二级侧边栏（含"返回应用"）。
+      {/* 设置视图：盖住标题栏之下的内容区（左侧为设置二级侧边栏 + 返回应用）。
           单独包一层：崩了不能留下一个坏死的全屏遮罩把整个应用盖住 */}
       {view === "settings" && (
-        <div className="bg-background fixed inset-0 z-50">
+        <div className="bg-background absolute inset-0 z-50">
           <ErrorBoundary key={view} label="设置页">
             <SettingsPage
               onBack={() => setView("chat")}
@@ -1560,6 +1612,7 @@ export const Base: FC = () => {
           </ErrorBoundary>
         </div>
       )}
-    </>
+      </div>
+    </div>
   );
 };

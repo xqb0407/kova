@@ -200,7 +200,7 @@ const PanelShell: FC<{
   // 时（barHidden）整体淡出。不再按落位信号延迟淡入——那样动画期间整组按钮
   // 都是隐形的，收起按钮会"凭空冒出来"（实报观感奇怪）
   const barActions: ReactNode =
-    onCollapse || showWindowControls ? (
+    onCollapse || onToggleFullscreen || showWindowControls ? (
       <div
         className={cn(
           "flex items-center transition-opacity duration-150",
