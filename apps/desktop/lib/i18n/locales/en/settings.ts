@@ -1279,6 +1279,12 @@ export const enSettings: typeof zhSettings = {
     statusArchived: "Archived",
     statusHidden: "Hidden from sidebar",
     folderCount: "{count} folders",
+    folderMissing: "{count} folder(s) missing",
+    folderMissingHint:
+      "A project folder no longer exists; it may have been moved or renamed. Open project settings to relocate.",
+    relocate: "Relocate",
+    relocateHint: "Choose the folder's new location on disk",
+    openMissingHint: "The main folder is missing; relocate it first",
     open: "Open",
     openHint: "Return to chat and start a new conversation in this project",
     archive: "Archive",

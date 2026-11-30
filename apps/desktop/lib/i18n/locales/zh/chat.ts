@@ -237,6 +237,17 @@ export const zhChat = {
     removeFolder: "移除 {name}",
     duplicate: "该文件夹已在列表中",
     limit: "最多添加 {count} 个文件夹",
+    folderMissing: "目录缺失",
+    folderMissingWarning:
+      "有 {count} 个目录已不存在，可能已被移动或改名。请重新定位或移除后再保存。",
+    folderMissingBlock: "有目录缺失：请先重新定位或移除，再保存。",
+    relocate: "重新定位",
+    relocatePickerTitle: "选择文件夹的新位置",
+    relocateSessionsWarning:
+      "保存后会把旧目录下的会话一并迁移到新位置；历史消息中的绝对路径与旧检查点仍指向原目录。运行中的会话可能迁移失败。",
+    sessionMovePartial: "有 {count} 个会话未能自动迁移",
+    sessionMovePartialDesc:
+      "运行中的会话可能被拒绝；可在侧栏搜索旧目录后用「移动会话」重试。",
     name: "工作区名称",
     namePlaceholder: "输入名称…",
     nameHint: "已按主文件夹名预填，可直接修改",

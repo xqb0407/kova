@@ -1274,6 +1274,12 @@ export const zhSettings = {
     statusArchived: "已归档",
     statusHidden: "已从侧栏移除",
     folderCount: "{count} 个目录",
+    folderMissing: "目录缺失（{count}）",
+    folderMissingHint:
+      "项目文件夹已不存在，可能被移动或改名；打开项目设置可重新定位",
+    relocate: "重新定位",
+    relocateHint: "选择项目文件夹在系统里的新位置",
+    openMissingHint: "主目录已缺失，请先重新定位",
     open: "打开",
     openHint: "切回聊天并在该项目下新建对话",
     archive: "归档",
