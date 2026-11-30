@@ -893,6 +893,13 @@ html[data-wallpaper] [data-win-wallpaper] [data-wallpaper-surface="rail"],
 html[data-wallpaper] [data-win-wallpaper] [data-wallpaper-surface="chrome"] {
   background-color: transparent;
 }
+/* 内容列的染色层接管会话卡那层：圆角缺口（内容卡矩形角与圆弧之间）在
+   会话卡外面，原来不归任何染色层管，会露出没染色的原图，看起来像卡片
+   外圈有一道缝隙。把内容列标成壁纸表面后，缺口与卡片内部共用同一层
+   染色；会话卡自己的那层 ::after 关掉，避免叠成两层。 */
+html[data-wallpaper] [data-win-wallpaper] [data-chat-card]::after {
+  content: none;
+}
 /* 内容底卡、会话卡与圆角缺口衬底改为透明，让整窗底层透出来；
    可读性仍由会话卡/侧栏的 ::after 染色层负责 */
 html[data-wallpaper] [data-win-wallpaper] [data-content-solid],

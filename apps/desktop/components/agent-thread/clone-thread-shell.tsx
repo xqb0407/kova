@@ -821,8 +821,11 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
             bg-muted/55 同样是纱层，灰环过渡不变。 */}
         <div
           // 壁纸模式下这块灰底要让位给整窗壁纸底层（globals.css），否则
-          // 会把内容区整片压灰；不开壁纸时它继续兜住圆角缺口
+          // 会把内容区整片压灰；不开壁纸时它继续兜住圆角缺口。
+          // winDesktop 下接管内容列的染色层：圆角缺口与卡片内部共用一层
+          // 染色，缺口不会露出未染色的原图（看起来像一圈缝隙）
           data-content-backdrop
+          data-wallpaper-surface={winDesktop ? "content" : undefined}
           className={cn(
             "relative h-full w-full overflow-hidden",
             isDesktop() && isWindowsPlatform() && "bg-muted/55",
