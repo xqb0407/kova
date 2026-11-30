@@ -913,12 +913,39 @@ html[data-wallpaper] [data-slot="aui_composer-shell"]:not([data-dragging="true"]
   -webkit-backdrop-filter: blur(4px) saturate(1.1);
   backdrop-filter: blur(4px) saturate(1.1);
 }
-/* 底部「选择工作空间」条与输入卡同一张皮：卡底与这条有 20px 叠压，
-   一条不透明灰带会从玻璃卡下缘透出来，像卡片自带了一条深色横条 */
-html[data-wallpaper] [data-slot="aui_composer-footer"] {
-  background-color: color-mix(in oklab, var(--muted) 80%, transparent);
+/* 「选择工作空间」条并入输入卡：两者原本靠 20px 负边距叠成一张卡。
+   玻璃化后卡底半透明，叠压区会透出底条的灰、卡底描边又横切一刀，看
+   起来就是上下两块。壁纸模式下取消叠压，底条换成与卡同色的玻璃，
+   卡底去掉圆角/描边，底条补上侧/下描边与底部圆角，合成一整块。 */
+html[data-wallpaper]
+  [data-slot="aui_composer-shell"]:has(
+    + [data-slot="aui_composer-footer"]:not(:empty)
+  ) {
+  border-bottom-width: 0;
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+  box-shadow: none;
+}
+html[data-wallpaper]
+  [data-slot="aui_composer-shell"]:has(
+    + [data-slot="aui_composer-footer"]:not(:empty)
+  )
+  + [data-slot="aui_composer-footer"]:not(:empty) {
+  margin-top: 0;
+  /* 原来 -mt-5(20) + pt-7(28) = 卡底下方留 8px；取消叠压后改用 pt-2 */
+  padding-top: 8px;
+  border: 1px solid var(--border);
+  border-top: 0;
+  border-radius: 0 0 var(--composer-radius) var(--composer-radius);
+  background-color: color-mix(
+    in oklab,
+    var(--composer-bg, var(--background)) 85%,
+    transparent
+  );
   -webkit-backdrop-filter: blur(4px) saturate(1.1);
   backdrop-filter: blur(4px) saturate(1.1);
+  /* 投影挪到底条：卡底不再有独立轮廓，卡身投影会在接缝处压出一道横线 */
+  box-shadow: 0 2px 12px rgb(0 0 0 / 0.06);
 }
 /* 壁纸模式下侧栏与会话窗格是同一张底图：卡片左缘的描边与左圆角会在接缝处
    切出一道 1px 亮线和两个白角。内缘统一成直角并与侧栏齐平（外缘保留卡片
