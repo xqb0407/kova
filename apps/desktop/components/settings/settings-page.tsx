@@ -10,6 +10,7 @@ import { isMacPlatform, isDesktop } from "@/lib/desktop-env";
 import { useFluidHover } from "@/hooks/use-fluid-hover";
 import { FluidHoverHighlight } from "@/components/fluid-hover-highlight";
 import { FluidHoverRow } from "@/components/fluid-hover-row";
+import { WindowControls } from "@/components/window-controls";
 import {
   ArchiveIcon,
   BellIcon,
@@ -239,13 +240,12 @@ export const SettingsPage: FC<{
   // 高亮 rect 随 content 滚动（容器内 position:absolute 子元素随之滚动）
   const navRef = useRef<HTMLDivElement>(null);
   const navHover = useFluidHover(navRef);
-  // 桌面端自绘 titlebar：拖拽区所有桌面端生效；macOS 红绿灯悬浮于侧边栏顶栏。
-  // Win/Linux 的自绘标题栏由 base.tsx 挂在应用壳层、横跨整窗，设置页不再画
-  // 自己那条 48px 顶栏（会与标题栏叠成两条），只保留按需出现的动作条
+  // 桌面端自绘 titlebar：拖拽区所有桌面端生效；macOS 红绿灯悬浮于侧边栏顶栏，
+  // Windows 隐藏系统标题栏后由 WindowControls 接管，网页端无窗口 chrome
   const desktop = isDesktop();
-  const winTitlebar = desktop && !isMacPlatform();
-  // macOS 桌面端的红绿灯悬浮在侧栏顶栏左缘；网页端这一行没有系统 chrome，
-  // 放「设置」标题，避免左侧出现一整条空白
+  const winControls = desktop && !isMacPlatform();
+  // macOS 桌面端的红绿灯悬浮在侧栏顶栏左缘；其他平台这一行没有系统 chrome，
+  // 放「设置」标题，避免 Windows 上出现一整条空白
   const macDesktop = desktop && isMacPlatform();
   // 隐藏分区（更新日志）不在导航里：此时不点亮任何一项，而不是错亮第一项
   const activeNavIndex = NAV_ITEM_INDEX.get(section);
@@ -301,21 +301,19 @@ export const SettingsPage: FC<{
         data-slot="settings-nav"
         className="bg-transparent flex w-65 shrink-0  flex-col border-r border-border/50"
       >
-        {/* 顶栏拖拽区：macOS 红绿灯悬浮于此行；网页端放「设置」标题。
-            Win/Linux 的窗口 chrome 是应用级标题栏（base.tsx），这里整行让位 */}
-        {winTitlebar ? null : (
-          <div
-            data-drag-region={desktop ? "deep" : undefined}
-            className="flex h-12 shrink-0 items-center pl-5"
-          >
-            {macDesktop ? null : (
-              <span className="text-foreground/90 text-md pt-4 font-bold">{t("settings.page.title")}</span>
-            )}
-          </div>
-        )}
+        {/* 顶栏拖拽区：macOS 红绿灯悬浮于此行；Windows/Linux/网页放「设置」
+            标题，避免左侧一整条空白 */}
+        <div
+          data-drag-region={desktop ? "deep" : undefined}
+          className="flex h-12 shrink-0 items-center pl-5"
+        >
+          {macDesktop ? null : (
+            <span className="text-foreground/90 text-md pt-4 font-bold">{t("settings.page.title")}</span>
+          )}
+        </div>
 
         {/* 设置搜索：页面 + 设置行；⌘K / Ctrl+K 聚焦 */}
-        <div className={cn("px-3 pb-2", winTitlebar ? "pt-3" : "pt-1")}>
+        <div className="px-3 pt-1 pb-2">
           <div className="relative">
             <SearchIcon className="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2" />
             <Input
@@ -453,23 +451,18 @@ export const SettingsPage: FC<{
       {/* 内容区 */}
       <div className="flex min-w-0 flex-1 flex-col bg-background">
         <div
-          data-drag-region={desktop && !winTitlebar ? "deep" : undefined}
-          className={cn(
-            "flex shrink-0 items-center overflow-hidden pr-4",
-            // Win/Linux：窗口 chrome 已在应用标题栏，这一行只在产物详情/
-            // 更新日志把动作 portal 进来（槽位非空）时才展开 48px
-            winTitlebar
-              ? "h-0 has-[[data-slot=settings-top-actions]:not(:empty)]:h-12"
-              : "h-12",
-          )}
+          data-drag-region={desktop ? "deep" : undefined}
+          className="flex h-12 shrink-0 items-center pr-4"
         >
           {/* 顶栏动作槽位：产物详情等全高视图把返回/标题/搜索 portal 进来
               （与资料库页 page-header-actions 槽位同款做法）；空槽时保持
-              原样——仅作拖拽区，macOS 下也是红绿灯行的延伸 */}
+              原样——仅作拖拽区，Windows/Linux 放窗口控制 */}
           <div
             data-slot="settings-top-actions"
             className="flex min-w-0 flex-1 items-center"
           />
+          {/* 窗口控制固定在窗口右上角；仅 Windows/Linux 渲染 */}
+          {winControls && <WindowControls />}
         </div>
         {/* 合并分区的页内标签：菜单只留一个入口，具体配置放在内容区顶部，
             跟随内容左边缘，保证一眼能看到；标签下方再进入各页标题。 */}
