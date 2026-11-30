@@ -899,6 +899,14 @@ html[data-wallpaper] [data-win-wallpaper] [data-wallpaper-surface="chrome"] {
 html[data-wallpaper] [data-win-wallpaper] [data-wallpaper-surface="rail"]::after {
   border-right-width: 0;
 }
+/* 壁纸透出来以后，侧栏里的灰字（会话时间、项目/任务分区头、菜单项等
+   text-muted-foreground）会和底图的中间调糊在一起。这里把它们统一抬到
+   72% 前景色：层级还在（仍弱于标题），但不再"隐身"；hover 时照旧走
+   hover:text-foreground 的完整前景色。 */
+html[data-wallpaper] [data-wallpaper-surface="rail"]
+  .text-muted-foreground:not(:hover) {
+  color: color-mix(in oklab, var(--foreground) 72%, transparent);
+}
 /* 内容列的染色层接管会话卡那层：圆角缺口（内容卡矩形角与圆弧之间）在
    会话卡外面，原来不归任何染色层管，会露出没染色的原图，看起来像卡片
    外圈有一道缝隙。把内容列标成壁纸表面后，缺口与卡片内部共用同一层
