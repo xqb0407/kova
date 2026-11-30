@@ -65,6 +65,7 @@ import {
   saveSkill,
   setSkillEnabled,
   setSkillsEnabled,
+  skillDisplayName,
   skillTemplate,
   useSkills,
   SKILL_SCOPE_LABEL_KEY,
@@ -131,7 +132,7 @@ const COMPAT_TAG: Partial<Record<SkillEntry["scope"], string>> = {
 
 /** 条目稳定 key：插件技能可能跨插件同名，必须带 pluginId/qualifiedName。 */
 const skillEntryKey = (entry: SkillEntry): string =>
-  `${entry.scope}:${entry.pluginId ?? ""}:${entry.qualifiedName ?? entry.name}`;
+  `${entry.scope}:${entry.pluginId ?? ""}:${skillDisplayName(entry)}`;
 
 /** 表单草稿（正文承载用户编辑的 Markdown；字节数实时提示上限） */
 type FormDraft = {
@@ -516,7 +517,7 @@ const SkillViewDialog: FC<{
             </div>
             <div className="min-w-0 flex-1">
               <DialogTitle className="truncate text-xl font-semibold tracking-tight">
-                {entry.qualifiedName ?? entry.name}
+                {skillDisplayName(entry)}
               </DialogTitle>
               <DialogDescription className="mt-1 flex min-w-0 items-center gap-2">
                 <span className="shrink-0">
@@ -662,7 +663,7 @@ const SkillCard: FC<{
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-1.5">
             <span className="truncate text-sm font-medium">
-              {entry.qualifiedName ?? entry.name}
+              {skillDisplayName(entry)}
             </span>
             {entry.enabled && !entry.shadowed && (
               <span

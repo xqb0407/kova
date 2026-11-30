@@ -2292,7 +2292,7 @@ export const enSettings: typeof zhSettings = {
     descriptionHint: "The model uses this to decide when a task matches this skill.",
     contentLabel: "Body",
     contentHint: "Instructions read on demand after a match; not kept in the resident context.",
-    disableInvocation: "Hide from the model's skill catalog (manual/tool-triggered paths only)",
+    disableInvocation: "Hide from the model's skill catalog (and from the composer skill menu)",
     scopeNeedsCwd:
       "No workspace selected: close the dialog and pick a workspace in the \"Workspace\" section",
     layerWorkspace: "Workspace · shared with the repo after saving",

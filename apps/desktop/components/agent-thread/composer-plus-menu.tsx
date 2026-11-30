@@ -67,7 +67,7 @@ import {
   validatePromptFile,
 } from "@/lib/attachments/prompt-attachments";
 import { pathBasename, useWorkspace } from "@/lib/workspace/workspace-store";
-import { useSkills } from "@/lib/skills/skills";
+import { skillDisplayName, useSkills } from "@/lib/skills/skills";
 import { useSubagents } from "@/lib/subagent/subagents";
 import { SubagentAvatar } from "@/components/custom-ui/subagent-avatar";
 import { useMcpServers, testMcpServer, type McpServerEntry } from "@/lib/mcp/mcp";
@@ -1109,9 +1109,19 @@ const SkillSub: FC = () => {
 
   const items = useMemo(
     () =>
+      // 与 `/` 菜单同口径：不可模型调用的技能没有可用的显式调用路径，不展示。
       [...skills, ...pluginSkills]
-        .filter((s) => s.enabled && !s.shadowed)
-        .map((s) => ({ key: `${s.scope}-${s.name}`, name: s.name, description: s.description })),
+        .filter((s) => s.enabled && !s.shadowed && !s.disableModelInvocation)
+        .map((s) => {
+          // 插件技能用 `plugin:skill` 全名：菜单展示与插入一致，跨插件重名
+          // 时不会出现两条无法区分的同名项（use_skill 也只认全名）。
+          const name = skillDisplayName(s);
+          return {
+            key: `${s.scope}-${name}`,
+            name,
+            description: s.description,
+          };
+        }),
     [skills, pluginSkills],
   );
 

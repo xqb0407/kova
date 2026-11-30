@@ -33,7 +33,7 @@ import {
   requestMcpPrompt,
   type McpPromptRequest,
 } from "@/components/agent-thread/mcp-prompt-dialog";
-import { useSkills, type SkillEntry } from "@/lib/skills/skills";
+import { skillDisplayName, useSkills, type SkillEntry } from "@/lib/skills/skills";
 import { useCustomCommands } from "@/lib/pi/pi-commands";
 import { insertIntoComposer } from "@/components/agent-thread/cm-composer-input";
 import { buildCommandDirective } from "@/lib/composer/command-directive";
@@ -248,10 +248,13 @@ function toSkillItem(skill: SkillEntry): TriggerItem {
   // 作用域徽标：工作区层与全局层同名时也能一眼看出命中的是哪一份
   const workspaceScoped =
     skill.scope === "workspace" || skill.scope === "compat-workspace";
+  // 插件技能用 `plugin:skill` 全名：提示词目录与 use_skill 都按全名解析，
+  // 裸名在跨插件重名时既会让菜单出现两条同名项，也会让模型调用报歧义。
+  const name = skillDisplayName(skill);
   return {
-    id: `skill:${skill.name}`,
+    id: `skill:${name}`,
     type: "skill",
-    label: skill.name,
+    label: name,
     description: skill.description,
     metadata: {
       icon: "BookOpen",
@@ -460,9 +463,12 @@ export function useComposerSlashMenu(
 
   const skillItems = useMemo<TriggerItem[]>(
     () =>
-      // 插件技能（pluginSkills）与常规技能同场：芯片凭名定位，模型侧已同链生效
+      // 插件技能（pluginSkills）与常规技能同场：芯片凭名定位，模型侧已同链生效。
+      // disableModelInvocation 的技能不在模型目录里、use_skill 也会拒绝——当前
+      // 没有"选中即加载正文"的显式调用路径，列出来只会是一个点了没反应的条目，
+      // 先不进菜单（设置页仍可见可开关）。
       [...skills.skills, ...skills.pluginSkills]
-        .filter((s) => s.enabled && !s.shadowed)
+        .filter((s) => s.enabled && !s.shadowed && !s.disableModelInvocation)
         .map(toSkillItem),
     [skills.skills, skills.pluginSkills],
   );
