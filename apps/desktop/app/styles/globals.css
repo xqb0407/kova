@@ -893,6 +893,12 @@ html[data-wallpaper] [data-win-wallpaper] [data-wallpaper-surface="rail"],
 html[data-wallpaper] [data-win-wallpaper] [data-wallpaper-surface="chrome"] {
   background-color: transparent;
 }
+/* 侧栏 ::after 的 1px 分界线正好压在整窗壁纸的接缝上，会被看成一条
+   "缝"。壁纸模式下两侧已是同一张连续底图 + 同一层染色，这条线没有
+   信息量，去掉后侧栏与内容完全连成一片。 */
+html[data-wallpaper] [data-win-wallpaper] [data-wallpaper-surface="rail"]::after {
+  border-right-width: 0;
+}
 /* 内容列的染色层接管会话卡那层：圆角缺口（内容卡矩形角与圆弧之间）在
    会话卡外面，原来不归任何染色层管，会露出没染色的原图，看起来像卡片
    外圈有一道缝隙。把内容列标成壁纸表面后，缺口与卡片内部共用同一层
@@ -908,51 +914,12 @@ html[data-wallpaper] [data-win-wallpaper] [data-content-main],
 html[data-wallpaper] [data-win-wallpaper] [data-content-backdrop] {
   background-color: transparent;
 }
-/* 壁纸模式下输入卡恢复玻璃底：实心 --background 会把壁纸切成一块硬板，
-   和新对话页/对话页的整体通透感脱节。口径对齐改版前的 --composer-bg/85 +
-   轻模糊（编辑输入框、队列条也是同一套薄纱） */
-html[data-wallpaper] [data-slot="aui_composer-shell"]:not([data-dragging="true"]) {
-  background-color: color-mix(
-    in oklab,
-    var(--composer-bg, var(--background)) 85%,
-    transparent
-  );
-  -webkit-backdrop-filter: blur(4px) saturate(1.1);
-  backdrop-filter: blur(4px) saturate(1.1);
-}
-/* 「选择工作空间」条并入输入卡：两者原本靠 20px 负边距叠成一张卡。
-   玻璃化后卡底半透明，叠压区会透出底条的灰、卡底描边又横切一刀，看
-   起来就是上下两块。壁纸模式下取消叠压，底条换成与卡同色的玻璃，
-   卡底去掉圆角/描边，底条补上侧/下描边与底部圆角，合成一整块。 */
-html[data-wallpaper]
-  [data-slot="aui_composer-shell"]:has(
-    + [data-slot="aui_composer-footer"]:not(:empty)
-  ) {
-  border-bottom-width: 0;
-  border-bottom-left-radius: 0;
-  border-bottom-right-radius: 0;
-  box-shadow: none;
-}
-html[data-wallpaper]
-  [data-slot="aui_composer-shell"]:has(
-    + [data-slot="aui_composer-footer"]:not(:empty)
-  )
-  + [data-slot="aui_composer-footer"]:not(:empty) {
-  margin-top: 0;
-  /* 原来 -mt-5(20) + pt-7(28) = 卡底下方留 8px；取消叠压后改用 pt-2 */
-  padding-top: 8px;
-  border: 1px solid var(--border);
-  border-top: 0;
-  border-radius: 0 0 var(--composer-radius) var(--composer-radius);
-  background-color: color-mix(
-    in oklab,
-    var(--composer-bg, var(--background)) 85%,
-    transparent
-  );
-  -webkit-backdrop-filter: blur(4px) saturate(1.1);
-  backdrop-filter: blur(4px) saturate(1.1);
-  /* 投影挪到底条：卡底不再有独立轮廓，卡身投影会在接缝处压出一道横线 */
-  box-shadow: 0 2px 12px rgb(0 0 0 / 0.06);
+/* 壁纸模式下内容卡自己的窗框描边/圆角要收掉：它在标题栏下方、侧栏右侧
+   各切出一条线，左圆角还会在接缝处挖出缺口——整窗壁纸看起来就像被这圈
+   轮廓"框"住了。窗框交回窗口本身，只保留侧栏那条细竖线作分隔。 */
+html[data-wallpaper] [data-win-wallpaper] [data-content-solid] {
+  border-width: 0;
+  border-radius: 0;
 }
 /* 壁纸模式下侧栏与会话窗格是同一张底图：卡片左缘的描边与左圆角会在接缝处
    切出一道 1px 亮线和两个白角。内缘统一成直角并与侧栏齐平（外缘保留卡片
