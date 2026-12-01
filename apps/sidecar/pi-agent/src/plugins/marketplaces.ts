@@ -19,6 +19,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
+import { rename as fspRename, rm as fspRm } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { logErr } from "../log";
 import {
@@ -949,6 +950,20 @@ export type InstallOptions = {
 };
 
 /**
+ * 插件拷贝的基础选项：缓存必须是自包含快照。
+ *
+ * `dereference: true` 把源包内的符号链接（典型：技能包的
+ * `AGENTS.md -> CLAUDE.md`）按目标内容拷成普通文件。不这样做时 cpSync 会在
+ * staging 里重建符号链接，而 Windows 默认没有 SeCreateSymbolicLinkPrivilege
+ * （需开发者模式/管理员），安装直接报 `EPERM: operation not permitted, symlink`。
+ * 顺带也避免缓存里的链接指回源目录或用户其它路径。
+ */
+const PLUGIN_COPY_OPTIONS = {
+  recursive: true,
+  dereference: true,
+} as const;
+
+/**
  * 安装/更新：从市场源物化到 cache（目录直拷；git 市场从 repos 工作副本拷）。
  * 已装同 id 时整体替换（元数据重写，组件级开关不受影响）。
  * 更新（已装同 id 的普通安装）会先刷新市场源：cache 目录与 git 工作副本都可能
@@ -1037,9 +1052,21 @@ export async function installPlugin(mktId: string, name: string, opts: InstallOp
     // 软链目标保持 resolve（不做 realpath）：sourcePath 要与用户登记/清单里的
     // 路径完全一致，/var 与 /private/var 这类系统别名不该被改写。
     const target = resolve(sourceRoot);
-    replacePluginDirAtomically(dest, (staging) => {
-      symlinkSync(target, staging, "dir");
-    });
+    try {
+      await replacePluginDirAtomically(dest, (staging) => {
+        symlinkSync(target, staging, "dir");
+      });
+    } catch (err) {
+      // Windows 普通用户默认没有 SeCreateSymbolicLinkPrivilege：链接装会
+      // EPERM。给一个可操作的提示，别让用户对着裸 errno 猜。
+      const code = (err as { code?: unknown } | null)?.code;
+      if (process.platform === "win32" && (code === "EPERM" || code === "EACCES")) {
+        throw new Error(
+          "链接安装失败：Windows 需要开发者模式或管理员权限才能创建符号链接；请改用普通安装（不要选「链接安装」）。",
+        );
+      }
+      throw err;
+    }
     // 软链已就位：兄弟元数据写失败只影响版本/更新时间展示，不能把安装报成失败
     try {
       writeFileSync(sibMeta, metaJson, "utf8");
@@ -1054,10 +1081,10 @@ export async function installPlugin(mktId: string, name: string, opts: InstallOp
     // 的目标目录会 ENOTDIR，解到真实目录再拷。
     const copyRoot = realpathSync(sourceRoot);
     const copyWithSep = copyRoot.endsWith(sep) ? copyRoot : copyRoot + sep;
-    replacePluginDirAtomically(dest, (staging) => {
+    await replacePluginDirAtomically(dest, (staging) => {
       mkdirSync(staging, { recursive: true });
       cpSync(copyRoot, staging, {
-        recursive: true,
+        ...PLUGIN_COPY_OPTIONS,
         filter: (src) => {
           // 排除 .git 与源目录里上一次安装的元数据；installed.json 由本函数写入
           if (src === join(copyRoot, "installed.json")) return false;
@@ -1102,32 +1129,32 @@ function lstatExists(target: string): boolean {
  * build(staging) 负责在 staging 位置创建目录或符号链接（helper 不预建，
  * 以便链接安装直接 symlinkSync）。
  */
-export function replacePluginDirAtomically(
+export async function replacePluginDirAtomically(
   dest: string,
   build: (staging: string) => void,
-): void {
+): Promise<void> {
   const parent = dirname(dest);
   mkdirSync(parent, { recursive: true });
   const stamp = `${process.pid}-${Date.now().toString(36)}`;
   const staging = join(parent, `.${basename(dest)}.staging-${stamp}`);
   const backup = join(parent, `.${basename(dest)}.backup-${stamp}`);
-  rmSync(staging, { recursive: true, force: true });
-  rmSync(backup, { recursive: true, force: true });
+  await rmWithRetry(staging);
+  await rmWithRetry(backup);
   try {
     build(staging);
   } catch (err) {
-    rmSync(staging, { recursive: true, force: true });
+    await rmWithRetry(staging).catch(() => {});
     throw err;
   }
 
   const hadOld = lstatExists(dest);
-  if (hadOld) renameSync(dest, backup);
+  if (hadOld) await renameWithRetry(dest, backup);
   try {
-    renameSync(staging, dest);
+    await renameWithRetry(staging, dest);
   } catch (err) {
     if (hadOld) {
       try {
-        renameSync(backup, dest);
+        await renameWithRetry(backup, dest);
       } catch (restoreErr) {
         logErr(
           "plugin install: restore previous install failed:",
@@ -1135,12 +1162,12 @@ export function replacePluginDirAtomically(
         );
       }
     }
-    rmSync(staging, { recursive: true, force: true });
+    await rmWithRetry(staging).catch(() => {});
     throw err;
   }
   if (hadOld) {
     try {
-      rmSync(backup, { recursive: true, force: true });
+      await rmWithRetry(backup);
     } catch (err) {
       logErr(
         "plugin install: remove backup failed:",
@@ -1148,6 +1175,41 @@ export function replacePluginDirAtomically(
       );
     }
   }
+}
+
+/** Windows 上被占用/被杀毒软件短暂持有的路径，rename/rm 会 EPERM/EBUSY。
+ *  插件更新/卸载前虽然已断开 MCP，进程退出与文件句柄释放仍有延迟。 */
+const WINDOWS_RETRY_CODES = new Set(["EPERM", "EBUSY", "EACCES", "ENOTEMPTY"]);
+const sleep = (ms: number) => new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
+
+async function renameWithRetry(src: string, dest: string): Promise<void> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await fspRename(src, dest);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (
+        process.platform !== "win32" ||
+        !code ||
+        !WINDOWS_RETRY_CODES.has(code) ||
+        attempt >= 5
+      ) {
+        throw err;
+      }
+      await sleep(80 * (attempt + 1));
+    }
+  }
+}
+
+/** rm 的 maxRetries/retryDelay 只在 Windows 生效；非 Windows 行为不变 */
+async function rmWithRetry(path: string): Promise<void> {
+  await fspRm(path, {
+    recursive: true,
+    force: true,
+    maxRetries: 5,
+    retryDelay: 80,
+  });
 }
 
 /**
@@ -1184,10 +1246,10 @@ export async function installLocalPlugin(sourceDir: string): Promise<InstallResu
     installedAt,
   };
   const metaJson = `${JSON.stringify(meta, null, 2)}\n`;
-  replacePluginDirAtomically(dest, (staging) => {
+  await replacePluginDirAtomically(dest, (staging) => {
     mkdirSync(staging, { recursive: true });
     cpSync(realRoot, staging, {
-      recursive: true,
+      ...PLUGIN_COPY_OPTIONS,
       filter: (src) => {
         // 排除 .git 与源目录里上一次安装的元数据（installed.json 由本函数写入）
         if (src === join(realRoot, "installed.json")) return false;
@@ -1299,10 +1361,11 @@ export async function uninstallPlugin(pluginId: string): Promise<void> {
   const name = pluginId.slice(0, at);
   const mktId = pluginId.slice(at + 1);
   const dir = installedPluginDir(mktId, name);
-  if (!existsSync(dir)) throw new Error(`未找到已装插件 "${pluginId}"`);
-  // 链接装：rmSync 对 symlink 只删链接本体，源目录不受影响
-  rmSync(dir, { recursive: true, force: true });
-  rmSync(`${dir}.installed.json`, { force: true }); // 链接装兄弟元数据（拷贝装无此文件）
+  // lstat：链接装的源目录可能已被删（悬空链接），此时也要允许卸载清掉残留
+  if (!lstatExists(dir)) throw new Error(`未找到已装插件 "${pluginId}"`);
+  // 链接装：rm 对 symlink 只删链接本体，源目录不受影响
+  await rmWithRetry(dir);
+  await rmWithRetry(`${dir}.installed.json`); // 链接装兄弟元数据（拷贝装无此文件）
   await setPluginEnabled(pluginId, true); // 删除 disabled 记录（= 恢复默认启用，键消失）
   invalidateCaches();
 }
