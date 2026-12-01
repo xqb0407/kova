@@ -7,7 +7,7 @@ are recorded in git tags and GitHub Releases.
 
 Release process: [docs/versioning.md](docs/versioning.md).
 
-## [Unreleased]
+## [1.2.10] - 2026-12-01
 
 ### Added
 
@@ -18,11 +18,6 @@ Release process: [docs/versioning.md](docs/versioning.md).
   "Keep waiting" during the countdown; on timeout, answered questions are kept
   and the rest continue with the recommended option or best assumption instead
   of replacing the whole answer set
-
-## [1.2.10] - 2026-12-01
-
-### Added
-
 - Markdown preview in the artifact / file panel now uses the library's rich-text
   editor: edit in place from the preview, switch to the line-numbered source with
   "Source", use Cmd/Ctrl+F find and replace, and insert images; content beyond the
