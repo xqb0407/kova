@@ -15,7 +15,7 @@
     "e2e:goal-inbox": "node scripts/e2e-goal-inbox.mjs",
     "e2e:media": "node scripts/e2e-media-capability.mjs",
     "e2e:file-tree": "node scripts/e2e-file-tree.mjs",
-    "e2e:library-notes": "node scripts/e2e-library-notes.mjs",
+    "e2e:question-settings": "node scripts/e2e-question-settings.mjs",
     "e2e:storage": "bun scripts/e2e-storage.mjs",
     "dist": "electron-builder",
     "dist:dev": "electron-builder --config electron-builder.dev.yml"

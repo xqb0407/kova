@@ -11,7 +11,11 @@ import {
   normalizeSessionMode,
   planningPayload,
 } from "../../agent/modes";
-import type { QuestionAnswerItem } from "../../tools/question-tools";
+import {
+  cancelQuestionAnswer,
+  recordQuestionPartial,
+  type QuestionAnswerItem,
+} from "../../tools/question-tools";
 import { sessionForThread } from "../../sessions/pending-interactions";
 import {
   applyQuestionAnswer,
@@ -63,6 +67,36 @@ export const handlers: Record<string, CommandHandler> = {
       : [];
     applyQuestionAnswer({ questionId, cancelled, answers });
     send({ id: reqId, type: "question_answered", questionId });
+  },
+
+  question_partial: async (reqId, msg) => {
+    // 中间答案 / 快速取消：目标宽限卡上用户每答一题/改一次输入就推一次
+    // （前端已防抖），关闭卡片时带 cancelled:true 立即结算。两条都是快通道：
+    // question_answer 走管理队列，慢命令可能把它堵到 60 秒宽限之后——关闭
+    // 意图和最终答案不能等队列，否则超时会把用户的答案/取消覆盖成推荐项。
+    const questionId = String(msg.questionId ?? "");
+    if (msg.cancelled === true) {
+      const ok = cancelQuestionAnswer(questionId);
+      send({
+        id: reqId,
+        type: "question_partial_saved",
+        questionId,
+        ok,
+        cancelled: true,
+      });
+      return;
+    }
+    const answers = Array.isArray(msg.answers)
+      ? (msg.answers as QuestionAnswerItem[])
+      : [];
+    const result = recordQuestionPartial(questionId, answers);
+    send({
+      id: reqId,
+      type: "question_partial_saved",
+      questionId,
+      ok: result.ok,
+      ...(result.expiresAt ? { expiresAt: result.expiresAt } : {}),
+    });
   },
 
   list_pending: async (reqId, msg) => {

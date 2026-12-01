@@ -335,6 +335,27 @@ export const zhChat = {
     voiceInput: "语音输入",
     stopVoiceInput: "停止语音输入",
   },
+  /** Question 卡片 / 已答留痕 */
+  question: {
+    continue: "继续",
+    skip: "跳过",
+    dismiss: "关闭（不回答）",
+    progress: "第 {index} / {total} 题",
+    deadlineRemaining: "还有 {seconds} 秒将自动继续",
+    deadlineExpired: "正在按推荐项或假设继续…",
+    keepWaiting: "继续等待",
+    askedCount: "已询问 {count} 个问题",
+    cancelledSuffix: "（已取消）",
+    timeoutSuffix: "（等待超时，已按推荐或假设继续）",
+    autoSkippedSuffix: "（已自动跳过）",
+    cancelledBody: "用户取消了这次提问。",
+    timeoutBody: "等待超时，已按推荐项或最合理假设继续。",
+    skipBody: "已按设置跳过这次提问，模型按推荐项或假设继续。",
+    emptyAnswer: "（空回答）",
+    skippedAnswer: "（跳过未答）",
+    notAnsweredAuto: "（未作答，按最合理假设继续）",
+    autoFilled: "（自动按推荐项）",
+  },
   /** 代码行悬浮 + → 评论（文件视图 / Git diff） */
   codeComment: {
     add: "添加评论",
