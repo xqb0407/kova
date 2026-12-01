@@ -39,6 +39,8 @@ import { LetterAvatar } from "@/components/custom-ui/letter-avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { EmptyState } from "@/components/ui/empty-state";
+import { SkillsEmptyArt } from "@/components/ui/empty-illustrations";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
@@ -992,9 +994,11 @@ export const SkillsSettings: FC<{ embedded?: boolean }> = ({ embedded = false })
   );
 
   const emptyCard = (text: string) => (
-    <div className="text-muted-foreground rounded-2xl border border-dashed px-4 py-6 text-sm">
-      {text}
-    </div>
+    <EmptyState
+      illustration={<SkillsEmptyArt className="w-32" />}
+      title={text}
+      className="rounded-2xl py-8"
+    />
   );
 
   return (
@@ -1002,7 +1006,7 @@ export const SkillsSettings: FC<{ embedded?: boolean }> = ({ embedded = false })
       <div
         className={cn(
           "flex w-full flex-col gap-6",
-          embedded ? "px-0 py-0" : "max-w-7xl self-center px-8 py-8",
+          embedded ? "px-0 py-0" : "max-w-5xl self-center px-8 py-8",
         )}
       >
         {/* 标题行：嵌入管理页时身份在应用顶栏，这里不再重复大标题（资料库同款） */}
@@ -1117,9 +1121,11 @@ export const SkillsSettings: FC<{ embedded?: boolean }> = ({ embedded = false })
           ) : (
             <>
               {hasQuery && visible.length === 0 && (
-                <div className="text-muted-foreground rounded-2xl border border-dashed px-4 py-6 text-sm">
-                  {t("settings.skills.noMatch", { query: query.trim() })}
-                </div>
+                <EmptyState
+                  illustration={<SkillsEmptyArt className="w-36" />}
+                  title={t("settings.skills.noMatch", { query: query.trim() })}
+                  className="py-10"
+                />
               )}
 
               {/* 生态兼容：用户层恒可见，工作区层跟随所选工作区 */}

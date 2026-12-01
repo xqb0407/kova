@@ -45,6 +45,7 @@ import { isDesktop } from "@/lib/desktop-env";
 import { getPetPrefs, patchPetPrefs } from "@/lib/settings/pet-prefs";
 import { openPanelTab } from "@/lib/panels/panel-tabs";
 import { setSessionMode } from "@/lib/pi/pi-session-mode";
+import { LAZY_COMMAND_ICON_MAP } from "@/components/agent-thread/lazy-command-icons";
 import {
   ActivityIcon,
   BookOpenIcon,
@@ -84,18 +85,8 @@ import {
  */
 
 /** 弹层图标解析表：分类按 id、条目按 metadata.icon 查键 */
-/** 自定义命令的图标键（小写）→ ICON_MAP 键。与设置页图标选择器的取值一一对应 */
-const CUSTOM_COMMAND_ICONS: Record<string, string> = {
-  zap: "Zap",
-  bookopen: "BookOpen",
-  globe: "Globe",
-  target: "Target",
-  listtodo: "ListTodo",
-  squareterminal: "SquareTerminal",
-  gitgraph: "GitGraph",
-  activity: "Activity",
-};
 const ICON_MAP: Record<string, FC<{ className?: string }>> = {
+  ...LAZY_COMMAND_ICON_MAP,
   commands: ZapIcon,
   Cat: CatIcon,
   skills: BookOpenIcon,
@@ -432,7 +423,8 @@ export function useComposerSlashMenu(
                 (c.description || "自定义命令") +
                 (c.argumentHint ? `（${c.argumentHint}）` : ""),
               metadata: {
-                icon: (c.icon && CUSTOM_COMMAND_ICONS[c.icon]) || "Zap",
+                icon:
+                  c.icon && LAZY_COMMAND_ICON_MAP[c.icon] ? c.icon : "zap",
                 customPrompt: c.name,
                 customSource: c.source,
                 badge:
