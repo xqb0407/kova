@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { mkdtemp, mkdir, readFile, readdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import {
   adoptSessionArtifacts,
   collectArtifactReferences,
@@ -80,6 +80,31 @@ describe("artifact-store", () => {
     const artifact = await writeToolArtifact(input(), { root });
     expect(artifact.reference).toContain(join(root, "artifacts", "s1"));
     expect(artifact.reference.endsWith(".txt")).toBe(true);
+  });
+
+  test("文件名去掉 turnId 的 pi- 协议前缀", async () => {
+    const root = await tempRoot();
+    const artifact = await writeToolArtifact(
+      input({
+        sessionId: "s1",
+        turnId: "pi-01a20e92-4ecc-71e6-8685-76ed8e01254d",
+        toolCallId: "call_7b5a",
+        toolName: "WebFetch",
+      }),
+      { root },
+    );
+    expect(basename(artifact.reference)).toBe(
+      "01a20e92-4ecc-71e6-8685-76ed8e01254d-call_7b5a-WebFetch.txt",
+    );
+  });
+
+  test("turnId 不带 pi- 前缀时原样保留", async () => {
+    const root = await tempRoot();
+    const artifact = await writeToolArtifact(
+      input({ turnId: "req-7", toolCallId: "c1", toolName: "grep" }),
+      { root },
+    );
+    expect(basename(artifact.reference)).toBe("req-7-c1-grep.txt");
   });
 
   test("路径段清洗：../ 不会逃出 session 目录", async () => {
