@@ -13,7 +13,9 @@ import {
   fileToWorkspaceRel,
   formToDraft,
   formToYaml,
+  isKnowledgeFileSupported,
   knowledgeNameFromPath,
+  libraryPathForRel,
   uniqueNameOptions,
   type FormDraft,
 } from "./editor-form";
@@ -120,6 +122,13 @@ describe("formToYaml 不丢字段", () => {
     expect(yaml).toContain('name: "产品手册"');
     expect(yaml).toContain('path: "./docs/**/*.md"');
     expect(yaml).toContain("memory: private");
+  });
+
+  test("多个知识源共用一个 knowledge 键（重复顶层键会让解析器报错）", () => {
+    const yaml = formToYaml(fullForm());
+    expect(yaml.match(/^knowledge:/gm)).toHaveLength(1);
+    expect(yaml).toContain('name: "政策库"');
+    expect(yaml).toContain('path: "./policies/*.md"');
   });
 
   test("backend=uhp 的 YAML 不写本地模型与能力字段", () => {
@@ -286,6 +295,32 @@ describe("knowledgeNameFromPath", () => {
   test("无扩展名保留原名；纯点开头文件不被剥成空串", () => {
     expect(knowledgeNameFromPath("/ws/docs/README")).toBe("README");
     expect(knowledgeNameFromPath("/ws/docs/.gitkeep")).toBe(".gitkeep");
+  });
+});
+
+describe("资料库知识源路径（library: 前缀）", () => {
+  test("库内 rel → library:<rel>（文件/目录同一构造）", () => {
+    expect(libraryPathForRel("知识库/手册.md")).toBe("library:知识库/手册.md");
+    expect(libraryPathForRel("/项目/acme/手册/")).toBe(
+      "library:项目/acme/手册",
+    );
+  });
+
+  test("资料库路径的空/尾斜杠归一", () => {
+    expect(libraryPathForRel("知识库/产品手册")).toBe(
+      "library:知识库/产品手册",
+    );
+    expect(libraryPathForRel("")).toBe("library:");
+  });
+
+  test("知识源只收文本：图片 / SVG / PDF 等不可选", () => {
+    expect(isKnowledgeFileSupported("手册.md")).toBe(true);
+    expect(isKnowledgeFileSupported("价格表.csv")).toBe(true);
+    expect(isKnowledgeFileSupported("notes.knote")).toBe(true);
+    expect(isKnowledgeFileSupported("logo.svg")).toBe(false);
+    expect(isKnowledgeFileSupported("hero.PNG")).toBe(false);
+    expect(isKnowledgeFileSupported("年报.pdf")).toBe(false);
+    expect(isKnowledgeFileSupported("demo.mp4")).toBe(false);
   });
 });
 

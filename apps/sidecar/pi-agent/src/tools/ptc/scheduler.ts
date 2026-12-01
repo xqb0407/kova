@@ -3,7 +3,7 @@
  *
  * 规则：
  * - parallel：只读检索/读取类，最多 `maxParallel` 个同时跑。
- * - sequential：其余工具（第一版没有，但写类/MCP 以后会进来），独占运行，
+ * - sequential：其余工具（如 MCP 网关：网关的 call 可能触写），独占运行，
  *   且等当前并行调用全部结束。
  *
  * FIFO 队列保证 `tools.edit(1); tools.read(2)` 的顺序不会被并行的 read 插队。

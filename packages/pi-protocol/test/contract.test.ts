@@ -5,6 +5,8 @@
 import { describe, expect, test } from "bun:test";
 import {
   queueSnapshotSchema,
+  steerDeliverySchema,
+  steerDeliveryUpdateSchema,
   turnChangedFrameSchema,
   sessionsChangedFrameSchema,
   subagentActivityFrameSchema,
@@ -76,6 +78,55 @@ describe("queueSnapshotSchema", () => {
         items: [{ ...good.items[0], attachments: [{ data: "AAAA" }] }],
       }).success,
     ).toBe(false);
+  });
+});
+
+describe("steerDelivery 契约", () => {
+  const accepted = {
+    requestId: "pi-1",
+    turnId: "turn-1",
+    text: "先查一下日志",
+    phase: "accepted",
+  };
+  test("接受 accepted/recorded/requeued 与可选附件", () => {
+    expect(steerDeliverySchema.safeParse(accepted).success).toBe(true);
+    expect(
+      steerDeliverySchema.safeParse({
+        ...accepted,
+        phase: "recorded",
+        messageSeq: 42,
+        attachments: [{ mimeType: "image/png", data: "AAAA" }],
+      }).success,
+    ).toBe(true);
+    expect(
+      steerDeliverySchema.safeParse({ ...accepted, phase: "requeued" }).success,
+    ).toBe(true);
+  });
+  test("拒绝未知阶段与缺 requestId", () => {
+    expect(
+      steerDeliverySchema.safeParse({ ...accepted, phase: "done" }).success,
+    ).toBe(false);
+    expect(
+      steerDeliverySchema.safeParse({ ...accepted, requestId: 1 }).success,
+    ).toBe(false);
+  });
+  test("事件全量集合 + 结算结果", () => {
+    const parsed = steerDeliveryUpdateSchema.parse({
+      deliveries: [accepted],
+      settled: [
+        {
+          requestId: "pi-0",
+          turnId: "turn-0",
+          outcome: "recorded",
+          messageSeq: 9,
+        },
+      ],
+    });
+    expect(parsed.deliveries).toHaveLength(1);
+    expect(parsed.settled?.[0]).toMatchObject({
+      outcome: "recorded",
+      turnId: "turn-0",
+    });
   });
 });
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import {
   createPiThreadState,
+  pruneSteerDeliveries,
   reducePiThreadState,
   type PiThreadState,
 } from "./threadState";
@@ -8,6 +9,7 @@ import type {
   PiAssistantMessage,
   PiClientEvent,
   PiClientEventBody,
+  PiThreadMetadata,
   PiThreadSnapshot,
   PiUserMessage,
 } from "../types";
@@ -306,8 +308,249 @@ describe("threadState", () => {
     });
   });
 
-  it("tracks compaction and retry flags", () => {
+  it("keeps steer deliveries independent from the queue lanes", () => {
+    const s = apply(
+      createPiThreadState("t1"),
+      ev({
+        type: "steer_delivery_update",
+        deliveries: [
+          { requestId: "pi-1", text: "wait", phase: "accepted" },
+        ],
+      }),
+    );
+    expect(s.steerDeliveries).toEqual([
+      { requestId: "pi-1", text: "wait", phase: "accepted" },
+    ]);
+    expect(s.queue.steering).toEqual([]);
+    expect(s.queue.followUp).toEqual([]);
+  });
+
+  it("settles recorded/requeued without dropping the waiting row before evidence", () => {
     let s = apply(
+      createPiThreadState("t1"),
+      ev({
+        type: "steer_delivery_update",
+        deliveries: [
+          { requestId: "pi-1", text: "wait", phase: "recorded" },
+        ],
+      }),
+    );
+    s = apply(
+      s,
+      ev({
+        type: "steer_delivery_update",
+        deliveries: [],
+        settled: [{ requestId: "pi-1", outcome: "requeued" }],
+      }),
+    );
+    // 队列行还没到：等待行保留，不能两边同时消失
+    expect(s.steerDeliveries[0]?.phase).toBe("requeued");
+    s = apply(
+      s,
+      ev({
+        type: "queue_update",
+        steering: [],
+        followUp: [{ id: "pi-1", content: "wait" }],
+      }),
+    );
+    expect(pruneSteerDeliveries(s).steerDeliveries).toEqual([]);
+  });
+
+  it("drops a waiting row once the real steered bubble is projected", () => {
+    let s = apply(
+      createPiThreadState("t1"),
+      ev({
+        type: "steer_delivery_update",
+        deliveries: [
+          { requestId: "pi-1", text: "wait", phase: "recorded" },
+        ],
+      }),
+    );
+    s = {
+      ...s,
+      messages: [{ ...user("wait"), steerRequestId: "pi-1" }],
+    };
+    expect(pruneSteerDeliveries(s).steerDeliveries).toEqual([]);
+  });
+
+  it("snapshot with steerDeliveries restores accepted rows; missing field preserves local", () => {
+    const snapshot = (
+      metadata: Pick<PiThreadMetadata, "steerDeliveries">,
+    ): PiThreadSnapshot => ({
+      metadata: { id: "t1", status: "running", ...metadata },
+      messages: [],
+    });
+    let s = apply(
+      createPiThreadState("t1"),
+      ev({
+        type: "steer_delivery_update",
+        deliveries: [
+          { requestId: "pi-1", text: "wait", phase: "accepted" },
+        ],
+      }),
+    );
+    s = apply(s, {
+      type: "snapshot",
+      // 旧端快照没有该字段：不能把它当作“全部已结束”
+      snapshot: snapshot({}),
+      threadId: "t1",
+      seq: 1,
+    } as PiClientEvent);
+    expect(s.steerDeliveries).toHaveLength(1);
+
+    s = apply(s, {
+      type: "snapshot",
+      snapshot: snapshot({
+        steerDeliveries: [
+          { requestId: "pi-2", text: "wait-2", phase: "accepted" },
+        ],
+      }),
+      threadId: "t1",
+      seq: 2,
+    } as PiClientEvent);
+    // 服务端 active 集合里没有 pi-1，但前端还没有气泡/回队证据：
+    // 快照不能提前撤掉它。
+    expect(s.steerDeliveries.map((d) => d.requestId).sort()).toEqual([
+      "pi-1",
+      "pi-2",
+    ]);
+
+    // 气泡出现后才允许撤掉 pi-1；pi-2 仍无证据，继续保留
+    s = {
+      ...s,
+      messages: [{ ...user("wait"), steerRequestId: "pi-1" }],
+    };
+    expect(pruneSteerDeliveries(s).steerDeliveries.map((d) => d.requestId)).toEqual([
+      "pi-2",
+    ]);
+  });
+
+  it("旧轮事件不能覆盖同 requestId 的新尝试", () => {
+    const base = {
+      ...createPiThreadState("t1"),
+      metadata: { id: "t1", status: "running" as const, activeTurnId: "T2" },
+    };
+    let s = apply(
+      base,
+      ev({
+        type: "steer_delivery_update",
+        deliveries: [
+          { requestId: "pi-1", turnId: "T2", text: "new", phase: "submitting" },
+        ],
+      }),
+    );
+    s = apply(
+      s,
+      ev({
+        type: "steer_delivery_update",
+        deliveries: [
+          { requestId: "pi-1", turnId: "T1", text: "old", phase: "accepted" },
+        ],
+      }),
+    );
+    expect(s.steerDeliveries[0]).toMatchObject({
+      phase: "submitting",
+      turnId: "T2",
+    });
+  });
+
+  it("当前轮的新事件可以推进旧轮留下的 requeued 阶段", () => {
+    const base = {
+      ...createPiThreadState("t1"),
+      metadata: { id: "t1", status: "running" as const, activeTurnId: "T2" },
+    };
+    let s = apply(
+      base,
+      ev({
+        type: "steer_delivery_update",
+        deliveries: [
+          { requestId: "pi-1", turnId: "T1", text: "old", phase: "requeued" },
+        ],
+      }),
+    );
+    s = apply(
+      s,
+      ev({
+        type: "steer_delivery_update",
+        deliveries: [
+          { requestId: "pi-1", turnId: "T2", text: "new", phase: "accepted" },
+        ],
+      }),
+    );
+    expect(s.steerDeliveries[0]).toMatchObject({
+      phase: "accepted",
+      turnId: "T2",
+    });
+  });
+
+  it("旧轮结算不能覆盖当前轮的新等待项", () => {
+    const base = {
+      ...createPiThreadState("t1"),
+      metadata: { id: "t1", status: "running" as const, activeTurnId: "T2" },
+    };
+    let s = apply(
+      base,
+      ev({
+        type: "steer_delivery_update",
+        deliveries: [
+          { requestId: "pi-1", turnId: "T2", text: "new", phase: "submitting" },
+        ],
+      }),
+    );
+    s = apply(
+      s,
+      ev({
+        type: "steer_delivery_update",
+        deliveries: [],
+        settled: [{ requestId: "pi-1", turnId: "T1", outcome: "requeued" }],
+      }),
+    );
+    expect(s.steerDeliveries[0]).toMatchObject({
+      phase: "submitting",
+      turnId: "T2",
+    });
+  });
+
+  it("idle 快照且服务端无 active：清理没有证据的旧等待项，保留在途 submitting", () => {
+    const idleSnapshot = (deliveries: PiThreadMetadata["steerDeliveries"]) =>
+      ({
+        type: "snapshot",
+        snapshot: {
+          metadata: { id: "t1", status: "idle", steerDeliveries: deliveries },
+          messages: [],
+        },
+        threadId: "t1",
+        seq: 2,
+      }) as PiClientEvent;
+
+    let accepted = apply(
+      createPiThreadState("t1"),
+      ev({
+        type: "steer_delivery_update",
+        deliveries: [
+          { requestId: "pi-1", text: "old", phase: "accepted" },
+        ],
+      }),
+    );
+    accepted = apply(accepted, idleSnapshot([]));
+    expect(accepted.steerDeliveries).toEqual([]);
+
+    let submitting = apply(
+      createPiThreadState("t1"),
+      ev({
+        type: "steer_delivery_update",
+        deliveries: [
+          { requestId: "pi-2", text: "in flight", phase: "submitting" },
+        ],
+      }),
+    );
+    submitting = apply(submitting, idleSnapshot([]));
+    expect(submitting.steerDeliveries.map((d) => d.requestId)).toEqual([
+      "pi-2",
+    ]);
+  });
+
+  it("tracks compaction and retry flags", () => {    let s = apply(
       createPiThreadState("t1"),
       ev({ type: "compaction_start", reason: "threshold" }),
     );

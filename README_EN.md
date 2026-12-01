@@ -172,6 +172,7 @@ GUI confirmation).
 
 - [pi](https://github.com/earendil-works/pi) (MIT) — embedded agent runtime (pi-agent sidecar / pi-ai / pi-agent-core)
 - [assistant-ui](https://github.com/assistant-ui/assistant-ui) (MIT) — chat UI component library
+- [Plate](https://platejs.org/) (MIT) — rich-text editor for the library and artifact panel; list rendering adapted from the official Plate UI templates (MIT)
 - Official plugins (canvas / office / ui-design): distributed from a separate repository — see that repo for dependencies and third-party notices
 - Shell: [Electron](https://www.electronjs.org/) (MIT)
 - Dev notes: `PLAN.md` (design decisions) · `PORTING-NOTES.md` (implementation notes)

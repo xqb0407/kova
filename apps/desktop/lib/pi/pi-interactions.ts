@@ -79,6 +79,8 @@ export type PendingQuestionView = {
   questions: QuestionView[];
   /** 来源（MCP elicitation 等）；普通 Question 没有 */
   source?: QuestionSource;
+  /** 目标模式宽限截止（ISO）：有值才显示倒计时并上报中间答案 */
+  expiresAt?: string;
 };
 
 /* ---------------- MCP 任务进度（M2.1 直播） ---------------- */
@@ -224,7 +226,12 @@ export function applyToolApprovalChunk(threadId: string, data: unknown): void {
 /** 消费 prompt 流里的 data-question chunk */
 export function applyQuestionChunk(threadId: string, data: unknown): void {
   if (!data || typeof data !== "object") return;
-  const d = data as { questionId?: unknown; questions?: unknown; source?: unknown };
+  const d = data as {
+    questionId?: unknown;
+    questions?: unknown;
+    source?: unknown;
+    expiresAt?: unknown;
+  };
   if (typeof d.questionId !== "string" || !Array.isArray(d.questions)) return;
   const list = questions.get(threadId) ?? [];
   if (list.some((q) => q.questionId === d.questionId)) return;
@@ -239,6 +246,7 @@ export function applyQuestionChunk(threadId: string, data: unknown): void {
       questionId: d.questionId,
       questions: d.questions as QuestionView[],
       ...(source ? { source } : {}),
+      ...(typeof d.expiresAt === "string" ? { expiresAt: d.expiresAt } : {}),
     },
   ]);
   notify();
@@ -295,6 +303,7 @@ function questionFromInteraction(it: PendingInteraction): PendingQuestionView | 
     questionId: p.questionId,
     questions: p.questions as QuestionView[],
     ...(source ? { source } : {}),
+    ...(typeof it.expiresAt === "string" ? { expiresAt: it.expiresAt } : {}),
   };
 }
 
@@ -587,6 +596,34 @@ type QuestionAnswerResponse = { type: "question_answered"; questionId: string };
  * 模型收到的是「用户取消了这次提问，自行判断是否继续」，这一轮照常走完。
  * 宿主不要拿它当停止按钮用——那是 composer 的 Stop 该干的事。
  */
+/**
+ * 中间答案（目标宽限卡）：后端保存快照并重置倒计时；不结算。
+ * 失败由调用方按「尽力而为」忽略——卡片作答本身不依赖它。
+ */
+export async function sendQuestionPartial(
+  threadId: string,
+  questionId: string,
+  answers: QuestionAnswerItem[],
+  opts: { cancelled?: boolean } = {},
+): Promise<{ ok: boolean; expiresAt?: string }> {
+  const res = await piRequest<{
+    type: "question_partial_saved";
+    questionId: string;
+    ok?: boolean;
+    expiresAt?: string;
+    cancelled?: boolean;
+  }>({
+    type: "question_partial",
+    threadId,
+    questionId,
+    ...(opts.cancelled ? { cancelled: true } : { answers }),
+  });
+  return {
+    ok: res.ok !== false,
+    ...(typeof res.expiresAt === "string" ? { expiresAt: res.expiresAt } : {}),
+  };
+}
+
 export async function answerQuestion(
   threadId: string,
   questionId: string,

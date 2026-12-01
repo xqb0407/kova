@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import {
   useCallback,
   useEffect,
@@ -10,7 +11,7 @@ import {
   type ReactNode,
 } from "react";
 import { useAuiState } from "@assistant-ui/react";
-import { FileTextIcon, ImageOffIcon, Loader2Icon } from "lucide-react";
+import { FileTextIcon, ImageOffIcon, InfoIcon, Loader2Icon } from "lucide-react";
 import type { PanelTab } from "@/lib/panels/panel-tabs";
 import {
   fsErrorText,
@@ -24,6 +25,8 @@ import type { PiImagePartData } from "@/lib/pi/pi-bridge";
 import { formatBytes } from "@/lib/panels/artifacts";
 import { CodeMirrorCode, type CodeMirrorReplace } from "@/components/code/cm-code";
 import { FindBar } from "@/components/files/find-bar";
+import type { PlateMarkdownEditorHandle } from "@/components/files/plate-editor/markdown-editor";
+import { checkRichMarkdown, type RichCompatibility } from "@/lib/markdown/rich-markdown";
 import { cn } from "@/lib/utils";
 import {
   clearDomFindHighlight,
@@ -53,6 +56,27 @@ import { TabEmpty } from "./tab-empty";
 import { FileRail } from "./file-rail";
 
 /**
+ * 资料库同款 Plate 富文本编辑器按需加载：编辑器连同 dicebear 图标选择器是
+ * 一块不小的依赖，不能跟「文件」标签一起进线程主 chunk——只有真的打开
+ * Markdown 预览时拉一次（ssr:false：Slate 的 contenteditable 依赖浏览器）。
+ */
+const PlateMarkdownEditor = dynamic(
+  () =>
+    import("@/components/files/plate-editor/markdown-editor").then(
+      (m) => m.PlateMarkdownEditor,
+    ),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="text-muted-foreground flex h-full items-center justify-center gap-1.5 text-xs">
+        <Loader2Icon className="size-3.5 animate-spin" />
+        加载编辑器…
+      </div>
+    ),
+  },
+);
+
+/**
  * 「文件」标签：单文件内容回看，三种数据源：
  * - 磁盘实时（tab.path，文件树标签点击唤起）：fs_read_file 现读盘上内容，
  *   与消息无关；重开/刷新后仍是最新内容；文本文件可就地编辑（CodeMirror
@@ -65,17 +89,21 @@ import { FileRail } from "./file-rail";
  * 快照类历史会话/刷新后同样可打开。
  * 源码态编辑器撑满剩余高度（点正文外的空白也能定位光标），长文件由
  * 编辑器内部滚动；预览态仍是内容自适应 + 外层滚动。
- * Markdown 文件（含计划）头部给「预览 | 源码」切换，预览即消息区同款渲染
- * （复用 MarkdownText：自带 .aui-markdown 包装层，代码块头部按钮/边框等
- * 样式都作用域在该层下，裸 Streamdown 会回退到默认定位导致按钮跑飞）。
+ * Markdown 文件（含计划）头部给「编辑（预览）| 源码」切换：
+ * - 预览 = 资料库同款 Plate 富文本编辑器（components/files/plate-editor），
+ *   磁盘模式下可直接所见即所得地改，草稿仍由本标签的「保存」落盘；快照/截断
+ *   只读。语法超出富文本能力（裸 HTML、脚注等）时退回 MarkdownText 只读渲染，
+ *   不静默丢格式（判定与资料库同一套 checkRichMarkdown）；
+ * - 源码 = CodeMirror 原文（带行号、可改）。
  * SVG 同样是文本文件（fs_read_file 正常出内容），头部给同一组切换：
  * 预览走 <img> + data URL（图片上下文不执行脚本、不加载外链，文件内的
  * CSS/SMIL 动画仍会播放），源码走 CodeMirror 的 XML 高亮。
  * 磁盘模式下扩展名命中图片（lib/fs IMAGE_MIME）走 image-viewer 的 ImageView：
  * 原始字节 base64 → data URL 直显 + 缩放/平移（见 image-viewer.tsx），不再落
  * "二进制无法预览"占位。
- * Ctrl/Cmd+F 文件内查找：源码态走 CodeMirror 高亮、md 预览走 DOM 扫描（复用
- * components/files/find-bar + lib/markdown/dom-find，与资料库查看器同一套）；
+ * Ctrl/Cmd+F 文件内查找：源码态走 CodeMirror 高亮、富文本走 Plate 的查找
+ * （同一套 FindBar，替换经编辑器进草稿）、无富文本的 md 预览走 DOM 扫描
+ * （components/files/find-bar + lib/markdown/dom-find，与资料库查看器同一套）；
  * capture 阶段抢在 thread-find 之前 claim 文件体内的按键，焦点在别处
  * （输入框等）时不拦，Cmd+F 仍搜会话。
  */
@@ -193,7 +221,9 @@ function useImagePartsPacked(focus: string | undefined): string | null {
 const ModeToggle: FC<{
   mode: "preview" | "source";
   onChange: (m: "preview" | "source") => void;
-}> = ({ mode, onChange }) => (
+  /** 预览态是可编辑富文本（md 磁盘模式）：开关文案用「编辑」，否则「预览」 */
+  editableRich?: boolean;
+}> = ({ mode, onChange, editableRich }) => (
   // 全局 Tabs 的 outline 变体（描边容器 + bg-muted 滑块），自带滑动动画。
   // 不带 ml-auto：右对齐由 FileHeader extra 的统一右组容器负责——两个元素
   // 各挂 ml-auto 会被 flexbox 平分剩余空间，把切换器顶到中间
@@ -207,7 +237,7 @@ const ModeToggle: FC<{
       className="group-data-horizontal/tabs:h-6 rounded-md p-0.5 text-xs"
     >
       <TabsTrigger value="preview" className="rounded px-2 py-0 text-xs">
-        预览
+        {editableRich ? "编辑" : "预览"}
       </TabsTrigger>
       <TabsTrigger value="source" className="rounded px-2 py-0 text-xs">
         源码
@@ -296,8 +326,8 @@ const SvgPreview: FC<{ text: string; path: string }> = ({ text, path }) => {
 
 /**
  * 磁盘模式编辑上下文（快照模式不传 = 只读，行为不变）：
- * draft 是受控草稿，dirty 驱动顶栏保存按钮；预览态渲染的仍是盘上内容，
- * 编辑只发生在源码态，切走再切回草稿不丢（组件 state 持有）。
+ * draft 是受控草稿，dirty 驱动顶栏保存按钮；富文本/源码两种编辑态都改草稿，
+ * 切走再切回草稿不丢（组件 state 持有）。
  */
 type FileEdit = {
   draft: string;
@@ -311,20 +341,34 @@ type FileEdit = {
 const FileBody: FC<{
   part: FilePart;
   note?: string;
+  /** 磁盘模式的工作区上下文：富文本图片落库/相对路径解析用；快照没有 */
+  cwd?: string;
+  /** 相对路径（cwd 起算）：富文本图片按笔记所在目录解析 */
+  rel?: string;
+  /** 超过 2MB 的截断缓冲：只读且不进富文本（半份 Markdown 无法保证还原） */
+  truncated?: boolean;
   edit?: FileEdit;
   /** 打开后滚动定位到的行（知识引用「跳到行」用） */
   focusLine?: number;
   /** 行定位非ce：同一行重复点击也重新滚动 */
   focusNonce?: number;
-}> = ({ part, note, edit, focusLine, focusNonce }) => {
+}> = ({ part, note, cwd, rel, truncated, edit, focusLine, focusNonce }) => {
   const t = useT();
   const isMd = /\.mdx?$/i.test(part.path);
   const isSvg = /\.svg$/i.test(part.path);
   const previewable = isMd || isSvg;
   // 行号前缀只在 read 快照里有；计划/写入的正文是原文，别碰
   const text = part.kind === "read" ? stripReadLineNumbers(part.text) : part.text;
-  // 源码态看草稿，预览态看盘上内容（未保存的编辑不进预览）
+  // 源码/富文本都看草稿（富文本本身可编辑，草稿必须进预览才对得上）
   const source = edit ? edit.draft : text;
+  // 兼容性只在挂载时判定（与资料库同口径：按打开时的内容定，不能在用户
+  // 打字途中翻转，否则编辑器会在半路被卸载）。快照/截断一律不进富文本。
+  const [richCheck] = useState<RichCompatibility>(() =>
+    isMd ? checkRichMarkdown(text, { truncated }) : { ok: false },
+  );
+  const richOk = isMd && !isSvg && richCheck.ok;
+  const richCwd = cwd ?? "";
+  const richRel = rel ?? part.path;
   const [mode, setMode] = useState<"preview" | "source">(
     previewable
       ? // 带行号引用落源码态（行号随引用点击变化，见下）；空文件可编辑时
@@ -351,12 +395,21 @@ const FileBody: FC<{
 
   /* --------------------------- Ctrl/Cmd+F 查找 --------------------------- */
 
-  /** 查找目标：源码态走 CodeMirror；md 预览走 DOM 扫描；svg 预览（图片）不启用。
+  /** 查找目标：源码态走 CodeMirror；md 预览走 Plate 查找（语法不兼容时退回
+   *  DOM 扫描）；svg 预览（图片）不启用。
    *  快照/磁盘两种数据源都启用——快照是只读文本，查找同样有用。
    *  「没有记录到内容」分支（无内容可扫、也不渲染查找条）不启用，否则
    *  Cmd+F 会打开一个看不见的查找条（死状态） */
-  const findTarget: "cm" | "dom" | null =
-    !source && !edit ? null : mode === "source" ? "cm" : isMd ? "dom" : null;
+  const findTarget: "cm" | "dom" | "rich" | null =
+    !source && !edit
+      ? null
+      : mode === "source"
+        ? "cm"
+        : isMd
+          ? richOk
+            ? "rich"
+            : "dom"
+          : null;
 
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState("");
@@ -369,12 +422,15 @@ const FileBody: FC<{
     nonce: 0,
   });
   const cmNavNonceRef = useRef(0);
+  /** 富文本编辑器的查找/替换句柄（命中数经 onFindResult 回报） */
+  const richRef = useRef<PlateMarkdownEditorHandle | null>(null);
   /** 替换值与替换信号（nonce 变化执行一次；cm 端执行后经 onHits 回报新命中） */
   const [replaceValue, setReplaceValue] = useState("");
   const [replaceOp, setReplaceOp] = useState<CodeMirrorReplace | null>(null);
   const replaceNonceRef = useRef(0);
-  /** 替换仅在可编辑的源码态开放：预览是渲染结果替换不了，快照回放只读 */
-  const canReplace = findTarget === "cm" && Boolean(edit);
+  /** 替换在可编辑的源码态与富文本态开放：只读快照不替换 */
+  const canReplace =
+    Boolean(edit) && (findTarget === "cm" || findTarget === "rich");
   /** FindBar 聚焦信号：已开时再按 Cmd+F 重聚焦并全选（与浏览器行为一致） */
   const [findFocusSignal, setFindFocusSignal] = useState(0);
   /** findIndex 镜像（MutationObserver 重扫回调里读最新值用） */
@@ -546,10 +602,16 @@ const FileBody: FC<{
     setFindIndex(-1);
   }, [deferredFindQuery]);
 
-  /** 上一个/下一个：md 预览直接重扫+跳；cm 走 nav nonce（下标由 cm 回报） */
+  /** 上一个/下一个：富文本交给编辑器自己的查找（下标由它回报）；无富文本的
+   *  md 预览重扫+跳；cm 走 nav nonce（下标由 cm 回报） */
   const stepFind = useCallback(
     (dir: 1 | -1) => {
       if (findCount === 0) return;
+      if (findTarget === "rich") {
+        if (dir === 1) richRef.current?.searchNext();
+        else richRef.current?.searchPrev();
+        return;
+      }
       if (findTarget === "cm") {
         cmNavNonceRef.current += 1;
         setCmFindNav({ dir, nonce: cmNavNonceRef.current });
@@ -564,11 +626,16 @@ const FileBody: FC<{
     [findCount, findTarget, findIndex, deferredFindQuery, domFindRun],
   );
 
-  /** 替换入口（FindBar）：命中就绪才发信号；替换经 CodeMirror onChange 进草稿，
-   *  走既有「● 未保存 → Cmd/Ctrl+S」保存链路，不走直接落盘 */
+  /** 替换入口（FindBar）：富文本走编辑器 transform、源码态走 CodeMirror 信号；
+   *  两条路都经 onChange 进草稿，走「● 未保存 → 保存」链路，不直接落盘 */
   const doReplace = useCallback(
     (mode: "one" | "all") => {
       if (!canReplace || findCount === 0) return;
+      if (findTarget === "rich") {
+        if (mode === "one") richRef.current?.replace(replaceValue);
+        else richRef.current?.replaceAll(replaceValue);
+        return;
+      }
       replaceNonceRef.current += 1;
       setReplaceOp({
         mode,
@@ -576,7 +643,7 @@ const FileBody: FC<{
         nonce: replaceNonceRef.current,
       });
     },
-    [canReplace, findCount, replaceValue],
+    [canReplace, findCount, findTarget, replaceValue],
   );
 
   // 离开源码态即清掉已消费的替换信号：CodeMirrorCode 随分支卸载，重挂后
@@ -593,7 +660,13 @@ const FileBody: FC<{
           /* 右组容器：切换器 + 未保存状态共享一份 ml-auto——若两者各自
              ml-auto，剩余空间会被平分，切换器会飘到中间 */
           <div className="ml-auto flex shrink-0 items-center gap-2">
-            {previewable ? <ModeToggle mode={mode} onChange={setMode} /> : null}
+            {previewable ? (
+              <ModeToggle
+                mode={mode}
+                onChange={setMode}
+                editableRich={richOk && Boolean(edit)}
+              />
+            ) : null}
             {edit?.dirty ? (
               <div className="flex shrink-0 items-center gap-2">
                 <span className="text-muted-foreground text-xs">● 未保存</span>
@@ -611,6 +684,15 @@ const FileBody: FC<{
         }
       />
       {note ? <NoteBar text={note} /> : null}
+      {/* 富文本兼容性提示：不静默改写/丢格式，明确告诉用户为什么退回只读渲染 */}
+      {isMd && !richOk && richCheck.reason && richCheck.reason !== "truncated" ? (
+        <div className="border-border/40 text-muted-foreground flex shrink-0 items-center gap-1.5 border-b px-3 py-1.5 text-xs">
+          <InfoIcon className="size-3.5 shrink-0" />
+          <span className="min-w-0 truncate">
+            该文件包含富文本暂不支持的语法，已退回只读预览
+          </span>
+        </div>
+      ) : null}
       {/* 快照没记录到内容（无编辑上下文）才提示；磁盘模式的空文件落到下面
           的编辑器——空 md 点开即写，不再卡在「没有记录到内容」上 */}
       {!source && !edit ? (
@@ -621,7 +703,9 @@ const FileBody: FC<{
         /* 内容区包一层 relative：查找条悬浮在右上（贴编辑器/正文），不挤顶栏 */
         <div className="relative flex min-h-0 flex-1 flex-col">
           {mode === "preview" ? (
-            /* 预览：Markdown 长文外层滚动；SVG 交给看图器自己滚（两套滚动会打架） */
+            /* 预览：md 用资料库同款 Plate 富文本（外层滚动，编辑器撑满，
+               工具栏吸顶）；语法不兼容时退回 MarkdownText 只读渲染；SVG
+               交给看图器自己滚（两套滚动会打架） */
             <div
               ref={markdownScrollRef}
               className={cn(
@@ -630,10 +714,29 @@ const FileBody: FC<{
               )}
             >
               {isSvg ? (
-                <SvgPreview text={text} path={part.path} />
+                <SvgPreview text={source} path={part.path} />
+              ) : richOk ? (
+                <PlateMarkdownEditor
+                  ref={richRef}
+                  value={source}
+                  editable={Boolean(edit)}
+                  cwd={richCwd}
+                  rel={richRel}
+                  searching={findOpen}
+                  imagePickEnabled={Boolean(edit) && Boolean(richCwd)}
+                  findQuery={
+                    findOpen && findTarget === "rich" ? deferredFindQuery : ""
+                  }
+                  scrollContainerRef={markdownScrollRef}
+                  onChange={(markdown) => edit?.onDraftChange(markdown)}
+                  onFindResult={(count, index) => {
+                    setFindCount(count);
+                    setFindIndex(index);
+                  }}
+                />
               ) : (
                 <div className="px-4 py-3">
-                  <MarkdownText text={text} />
+                  <MarkdownText text={source} />
                 </div>
               )}
             </div>
@@ -822,6 +925,9 @@ const DiskFileView: FC<{
     <FileBody
       // kind=write：正文是盘上原文，无行号前缀可剥；md/源码切换按扩展名走
       part={{ kind: "write", path, text: data.content }}
+      cwd={cwd}
+      rel={path}
+      truncated={data.truncated}
       focusLine={line}
       focusNonce={lineNonce}
       note={

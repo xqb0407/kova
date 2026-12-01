@@ -21,6 +21,7 @@ import {
   cancelEntry,
   getQueueStateForThread,
   isQueuePaused,
+  isQueueEntryPresent,
   isTurnBusy,
   moveEntry,
   pauseQueue,
@@ -106,9 +107,15 @@ export const handlers: Record<string, CommandHandler> = {
       const run = running.get(entry.threadId);
       if (!run || !isTurnBusy(entry.threadId) || run.stopRequested) return false;
       if (msg.expectedTurnId !== undefined && msg.expectedTurnId !== run.turnId) return false;
-      return steerIntoActiveRun(run, entry.reqId, entry.msg);
+      // 附件准备有 await：注入前复核条目仍在队列，取消先到则不再提交。
+      return steerIntoActiveRun(run, entry.reqId, entry.msg, {
+        stillValid: () => isQueueEntryPresent(entry.reqId),
+      });
     });
     if (!ok) {
+      // 注入可能已成功、但条目在 await 期间被取消：对账广播让前端按服务端
+      // 快照收敛，不把「未并入」当成唯一真相。
+      rebroadcastAllQueueStates();
       throw new Error(`no active turn to steer into: ${requestId}`);
     }
     send({ id: reqId, type: "queue_steered", requestId });

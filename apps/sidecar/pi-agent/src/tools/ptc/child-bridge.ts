@@ -26,13 +26,18 @@ import type {
 } from "@earendil-works/pi-ai";
 import type { Running } from "../../types";
 import { settleInteraction } from "../../sessions/pending-interactions";
+import { isMcpDirectToolName } from "../../mcp/tool-name";
 import { PtcScheduler, type PtcCallMode } from "./scheduler";
 
 /**
- * 第一版只读工具。名字以 `buildTools()` 实际产出为准；缺失的工具会自动跳过，
- * 因此条件注册（记忆/知识库未开启）不会把整个 PTC 拖挂。
+ * 允许脚本子调用的内置工具。名字以 `buildTools()` 实际产出为准；缺失的工具会
+ * 自动跳过，因此条件注册（记忆/知识库/MCP 未开启）不会把整个 PTC 拖挂。
+ *
+ * MCP 两条通道都开放：网关 `mcp`（search/describe/call，覆盖全部服务器）与
+ * `expose: "direct"` 的直连工具（由 `isPtcChildTool` 按前缀放行，不逐个列举）。
+ * 子调用仍走 `runToolCall`，审批/模式门控与模型直接调用完全同链。
  */
-export const PTC_READ_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
+export const PTC_CHILD_TOOL_NAMES: ReadonlySet<string> = new Set([
   "read",
   "glob",
   "grep",
@@ -43,14 +48,22 @@ export const PTC_READ_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
   "memory_read",
   "memory_search",
   "search_external_files",
+  "mcp",
 ]);
 
+/** 脚本可见的子工具：内置白名单 + MCP 直连前缀。 */
+export function isPtcChildTool(name: string): boolean {
+  return PTC_CHILD_TOOL_NAMES.has(name) || isMcpDirectToolName(name);
+}
+
 /**
- * 这些工具可以并行。当前与只读清单同集：只读 = 无共享可变状态 = 并行安全。
- * 放开写类/MCP 时只改 READ_ONLY（决定「能不能调」），并把需要独占的名字从
- * 这里移除（决定「怎么调度」）——两份清单不再靠人工同步。
+ * 并行安全子集：只读工具无共享可变状态。MCP 网关与直连工具都可能触写
+ * （网关的 `call`、任意服务器工具），即使审批通过也不与其他调用交错——
+ * 顺序调度，避免脚本写出「并行改同一资源」这种模型自己都没预料到的交错。
  */
-export const PTC_PARALLEL_TOOL_NAMES: ReadonlySet<string> = PTC_READ_ONLY_TOOL_NAMES;
+export const PTC_PARALLEL_TOOL_NAMES: ReadonlySet<string> = new Set(
+  [...PTC_CHILD_TOOL_NAMES].filter((name) => name !== "mcp"),
+);
 
 export const PTC_MAX_CHILD_CALLS = 100;
 const ARGS_PREVIEW_CHARS = 200;
@@ -114,9 +127,7 @@ export function ptcParentOf(childToolCallId: string): ParentCallInfo | undefined
 
 export function createPtcChildBridge(options: PtcChildBridgeOptions): PtcChildBridge {
   const { run, parentToolCallId, parentDescription, onChange } = options;
-  const childAgentTools = run.baseTools.filter((tool) =>
-    PTC_READ_ONLY_TOOL_NAMES.has(tool.name),
-  );
+  const childAgentTools = run.baseTools.filter((tool) => isPtcChildTool(tool.name));
   const scheduler = new PtcScheduler();
   const calls: PtcChildCall[] = [];
   let nextId = 1;
@@ -206,6 +217,28 @@ async function executeChild(
         code: "PTC_TOOL_CALL_LIMIT_EXCEEDED",
         message: `PTC refused this call after reaching the ${PTC_MAX_CHILD_CALLS}-call limit; it was not executed.`,
       },
+    };
+  }
+
+  // 脚本启动后用户可能切到 ask/plan（applyMode 已重建当前工具表）。子工具
+  // 对象是启动时的快照，若只看它，脚本就能跨模式继续调用已被收走的 MCP
+  // 写工具；每个子调用前按当前工具表复检，模式/配置切换对在跑脚本同样生效。
+  // 注意 run_code 本身也可能因快照漂移残留在只读档的工具表里——所以除了
+  // 「名字在不在表里」，还要按档位判：ask/plan/goal-协商期一律拒绝 MCP 子调用
+  // （run_code 的脚本通道不该成为只读承诺的旁路）。
+  const currentTools = options.run.agent.state.tools ?? [];
+  const stillListed = currentTools.some((candidate) => candidate.name === tool.name);
+  const readOnlyMode =
+    options.run.mode === "ask" || options.run.mode === "plan";
+  if (!stillListed || (readOnlyMode && (tool.name === "mcp" || isMcpDirectToolName(tool.name)))) {
+    const message =
+      `Tool "${tool.name}" is not available in the current mode (${options.run.mode}); the script was started in a different mode. ` +
+      "Stop this script and re-plan under the current mode.";
+    return {
+      status: "error",
+      isError: true,
+      output: message,
+      error: { code: "PTC_TOOL_NOT_ALLOWED", message },
     };
   }
 

@@ -1510,6 +1510,37 @@ describe("系统提示词结构（缓存友好）", () => {
     expect(prompt).not.toContain("SubmitGoal");
   });
 
+  test("PTC 开启时执行档追加 run_code 纪律；关闭与问答档不追加", () => {
+    const on = composeModeSystemPrompt(
+      "agent", CWD, "code", null, null, null, [], "", false, CWD, true,
+    );
+    expect(on).toContain("## Programmatic tool calling");
+    expect(on).toContain("Default to run_code");
+
+    const goalOn = composeModeSystemPrompt(
+      "goal", CWD, "code", null, null, null, [], "", false, CWD, true,
+    );
+    expect(goalOn).toContain("## Programmatic tool calling");
+
+    const off = composeModeSystemPrompt(
+      "agent", CWD, "code", null, null, null, [], "", false, CWD, false,
+    );
+    expect(off).not.toContain("## Programmatic tool calling");
+
+    const ask = composeModeSystemPrompt(
+      "ask", CWD, "code", null, null, null, [], "", false, CWD, true,
+    );
+    expect(ask).not.toContain("## Programmatic tool calling");
+  });
+
+  test("composeRunPrompt：按 run.ptcEnabled 快照追加 PTC 纪律", () => {
+    const run = makeRun("agent");
+    run.ptcEnabled = false;
+    expect(composeRunPrompt(run)).not.toContain("## Programmatic tool calling");
+    run.ptcEnabled = true;
+    expect(composeRunPrompt(run)).toContain("## Programmatic tool calling");
+  });
+
   test("plan 模式明确 bash 也不能改文件", () => {
     expect(composeModeSystemPrompt("plan", CWD, "code")).toContain(
       "Bash must not modify project files here either",
@@ -1661,6 +1692,22 @@ describe("applyMode：问答档的计划状态", () => {
     const payload = planningPayload(run);
     expect(payload.mode).toBe("ask");
     expect(payload.planning).toBe("inactive");
+  });
+
+  test("进入只读档：挂起审批按拒绝结算（不继承切换前的写授权）", () => {
+    const run = makeRun("agent");
+    let resolved: { approved: boolean; remember: boolean } | undefined;
+    run.pendingToolApprovals.set("ap-1", {
+      toolCallId: "call-1",
+      toolName: "write",
+      input: {},
+      resolve: (decision: { approved: boolean; remember: boolean }) => {
+        resolved = decision;
+      },
+    } as never);
+    applyMode(run, "ask");
+    expect(resolved).toEqual({ approved: false, remember: false });
+    expect(run.pendingToolApprovals.size).toBe(0);
   });
 });
 

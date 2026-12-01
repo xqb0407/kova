@@ -12,6 +12,8 @@
   line-height: 1.6;
 }
 
+/* 正文型编辑（系统提示词等）：换成界面字体、放宽行高与左右留白，
+   避免长文提示词看起来像一段代码。 */
 .aui-cm-code .cm-content {
   padding: 4px 0;
   caret-color: transparent;
@@ -154,4 +156,23 @@
 .dark .cm-find-match-current {
   background-color: color-mix(in oklab, oklch(0.7 0.15 65) 55%, transparent);
   color: var(--foreground);
+}
+
+/* 正文型 Markdown 编辑（系统提示词等）：界面字体 + 更松的行高与留白，
+   让长文提示词读起来像正文而不是代码；字号由 MarkdownEditor 的 prose 注入。 */
+.aui-cm-prose .cm-scroller {
+  font-family: var(--font-sans);
+  line-height: 1.75;
+}
+
+.aui-cm-prose .cm-content {
+  padding: 10px 0;
+}
+
+.aui-cm-prose .cm-line {
+  padding: 0 14px;
+}
+
+.aui-cm-prose .cm-placeholder {
+  color: var(--muted-foreground);
 }

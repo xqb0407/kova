@@ -5,9 +5,12 @@ import { join } from "node:path";
 import {
   APP_DATA_PREFIX,
   backupCollectPlan,
+  BACKUP_FILE_EXTENSION,
   collectDirFiles,
   HOME_KOVA_PREFIX,
+  isBackupFileName,
   kovaHomeDir,
+  LEGACY_BACKUP_FILE_EXTENSION,
   parseHeaderFromPrefix,
   passphraseDecision,
   planRestore,
@@ -241,7 +244,7 @@ describe("parseHeaderFromPrefix / readEnvelopeHeader", () => {
   test("readEnvelopeHeader 增量读取：跨过初始 256KB 缓冲的大 header", () => {
     const dir = mkdtempSync(join(tmpdir(), "kova-bk-header-"));
     try {
-      const big = join(dir, "big.piabk");
+      const big = join(dir, "big.kovabk");
       writeFileSync(
         big,
         Buffer.concat([
@@ -262,16 +265,25 @@ describe("parseHeaderFromPrefix / readEnvelopeHeader", () => {
   test("readEnvelopeHeader：截断报错、坏 magic 报错", () => {
     const dir = mkdtempSync(join(tmpdir(), "kova-bk-header-"));
     try {
-      const trunc = join(dir, "trunc.piabk");
+      const trunc = join(dir, "trunc.kovabk");
       writeFileSync(trunc, Buffer.concat([Buffer.from("PIABK1\n"), Buffer.from(envelopeHeaderJson(3000).slice(0, 5000))]));
       expect(() => readEnvelopeHeader(trunc)).toThrow(/header 未完整/);
 
-      const bad = join(dir, "bad.piabk");
+      const bad = join(dir, "bad.kovabk");
       writeFileSync(bad, "not a backup\nsecond line\n");
       expect(() => readEnvelopeHeader(bad)).toThrow(/magic 不匹配/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("isBackupFileName", () => {
+  test("新命名 .kovabk 与旧版 .piabk 都识别为备份包", () => {
+    expect(isBackupFileName(`kova-backup-20261201-120000${BACKUP_FILE_EXTENSION}`)).toBe(true);
+    expect(isBackupFileName(`pi-backup-20260101-010101${LEGACY_BACKUP_FILE_EXTENSION}`)).toBe(true);
+    expect(isBackupFileName("notes.txt")).toBe(false);
+    expect(isBackupFileName("kova-backup-20261201-120000.zip")).toBe(false);
   });
 });
 

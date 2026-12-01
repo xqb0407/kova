@@ -160,10 +160,10 @@ out.configSet = {
   includeCheckpoints: set.includeCheckpoints,
 };
 
-const plainPath = join(outDir, "plain.piabk");
+const plainPath = join(outDir, "plain.kovabk");
 out.runPlain = await call("backup_run", { target: "local", localPath: plainPath });
 
-const encPath = join(outDir, "enc.piabk");
+const encPath = join(outDir, "enc.kovabk");
 out.runEncrypted = await call("backup_run", { target: "local", localPath: encPath, passphrase: "口令-pass-42" });
 
 out.peekPlain = await call("backup_peek_header", { path: plainPath });
@@ -214,7 +214,7 @@ out.restoreEncrypted = await call("backup_restore", { source: { localPath: encPa
 out.configNoWorkspace = await call("backup_config_set", {
   config: { ...set, includeWorkspace: false },
 });
-const noWsPath = join(outDir, "no-workspace.piabk");
+const noWsPath = join(outDir, "no-workspace.kovabk");
 out.runNoWorkspace = await call("backup_run", { target: "local", localPath: noWsPath });
 out.restoreNoWorkspace = await call("backup_restore", { source: { localPath: noWsPath } });
 out.diskNoWorkspace = {

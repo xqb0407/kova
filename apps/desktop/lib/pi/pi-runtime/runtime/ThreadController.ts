@@ -38,6 +38,7 @@ import type {
 } from "@assistant-ui/react";
 import {
   createPiThreadState,
+  pruneSteerDeliveries,
   reducePiThreadState,
   removeHostUiRequest,
   type PiThreadState,
@@ -85,10 +86,25 @@ import type {
   PiSendMessageInput,
   PiThinkingLevel,
   PiThreadSnapshot,
+  SteerDelivery,
 } from "../types";
 
-export type PiSendOptions = {
-  /** Overrides the derived behavior. While the thread is running this is
+/** 只有 sidecar 明确拒绝才算「未受理」；超时/断线/换代时结果未知，
+ *  不能据此撤掉等待行（消息可能已经被受理，只是事件没到）。 */
+const DEFINITIVE_STEER_REJECTION_PATTERNS = [
+  "no active turn to steer into",
+  "unknown message type",
+  "does not support per-item queue ops",
+];
+
+const isDefinitiveSteerRejection = (error: unknown): boolean => {
+  const text = errorText(error);
+  return DEFINITIVE_STEER_REJECTION_PATTERNS.some((pattern) =>
+    text.includes(pattern),
+  );
+};
+
+export type PiSendOptions = {  /** Overrides the derived behavior. While the thread is running this is
    * REQUIRED by Pi (`prompt()` throws otherwise); the controller derives a
    * `"followUp"` default from run status when omitted. */
   streamingBehavior?: "followUp" | "steer";
@@ -137,7 +153,9 @@ export interface PiThreadControllerLike {
   // 官方契约只有整队清空，no-op 会静默吞掉用户的操作意图。
   queueCancel(id: string): Promise<void>;
   queuePromote(id: string): Promise<void>;
-  queueSteer(id: string): Promise<void>;
+  /** 并入排队项。entry 用于登记本地 submitting 等待行（跨请求完成时仍挂在
+   *  目标会话控制器上）；不传时只发请求，等待行的登记由调用方负责。 */
+  queueSteer(id: string, entry?: PiQueueEntry): Promise<void>;
   /** 改动（4a）：弹出队首交由前端重发（刷新接力泵用）；无孤儿队列时为 null。 */
   queuePop(): Promise<PiQueueEntry | null>;
   // 改动（v3.1）：暂停/恢复/排序（客户端不支持时抛错，同上口径）。
@@ -221,6 +239,7 @@ const METADATA_DIRTY_EVENT_TYPES: ReadonlySet<string> = new Set([
   "agent_start",
   "agent_end",
   "queue_update",
+  "steer_delivery_update",
   "compaction_start",
   "compaction_end",
   "auto_retry_start",
@@ -598,6 +617,12 @@ export class PiThreadController implements PiThreadControllerLike {
     ReturnType<typeof setTimeout>
   >();
   private unsubscribeFromEvents: (() => void) | null = null;
+  /** 并入请求的本地尝试序号：同一 requestId 回队后再次并入时，旧 RPC 的
+   *  完成/失败回调不能清理或推进新尝试的等待行。 */
+  private steerDeliveryAttemptSeq = 0;
+  private readonly steerDeliveryAttempts = new Map<string, number>();
+  /** 传输结果不确定（超时/断线）时合并触发一次目标会话快照对账。 */
+  private steerDeliveryReconcileTimer: ReturnType<typeof setTimeout> | null = null;
   /** prompt 起跑通知退订（见 ensureEventSubscription / dropLocalQueueEntry） */
   private unsubscribeFromPromptStart: (() => void) | null = null;
   /** prompt 终结通知退订（见 ensureEventSubscription / finishPendingPrompt） */
@@ -704,6 +729,11 @@ export class PiThreadController implements PiThreadControllerLike {
       clearTimeout(this.stopReconcileTimer);
       this.stopReconcileTimer = null;
     }
+    if (this.steerDeliveryReconcileTimer) {
+      clearTimeout(this.steerDeliveryReconcileTimer);
+      this.steerDeliveryReconcileTimer = null;
+    }
+    this.steerDeliveryAttempts.clear();
     this.allListeners.clear();
     this.metadataListeners.clear();
     this.messageListeners.clear();
@@ -754,6 +784,7 @@ export class PiThreadController implements PiThreadControllerLike {
       this.client.onPromptEnd?.(this.threadId, (requestId) => {
         if (generation !== this.eventSubscriptionGeneration) return;
         this.finishPendingPrompt(requestId);
+        this.finishSteerDelivery(requestId);
       }) ?? null;
   }
 
@@ -1086,9 +1117,19 @@ export class PiThreadController implements PiThreadControllerLike {
     // 排队条。注入失败时 sidecar 落回真队列，条目以 followUp 形态随
     // queue_update 出现，无需本地镜像。
     if (mode === "steering") {
+      const requestId = input.requestId ?? this.newQueueRequestId();
+      const wireInput: PiSendMessageInput = { ...input, requestId };
+      const attempt = this.beginLocalSteerDeliveryFromInput(requestId, wireInput);
       try {
-        await this.client.sendMessage(this.threadId, input);
+        await this.client.sendMessage(this.threadId, wireInput);
+        this.markLocalSteerAccepted(requestId, attempt);
       } catch (error) {
+        if (isDefinitiveSteerRejection(error)) {
+          this.removeSteerDelivery(requestId, attempt);
+        } else {
+          // 超时/断线：消息可能已被受理，保留等待行并对账
+          this.scheduleSteerDeliveryReconcile();
+        }
         this.setState({ ...this.state, lastError: errorText(error) });
         throw error;
       }
@@ -1165,6 +1206,93 @@ export class PiThreadController implements PiThreadControllerLike {
         ? globalThis.crypto.randomUUID()
         : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
     return `pi-${uuid}`;
+  }
+
+  /** 本地并入等待行：请求已发出、尚未收到 sidecar accepted 时也要可见。
+   *  状态挂在目标会话控制器上——请求在切到别的会话后才完成，也不会写错会话。
+   *  返回本次尝试序号：异步完成/失败只能操作自己这次尝试。 */
+  private setSteerDeliveries(next: readonly SteerDelivery[]) {
+    this.setState({ ...this.state, steerDeliveries: next });
+    // 等待行已被气泡/回队/终止接管后，清掉对应的本地尝试台账
+    for (const id of this.steerDeliveryAttempts.keys()) {
+      if (!next.some((delivery) => delivery.requestId === id)) {
+        this.steerDeliveryAttempts.delete(id);
+      }
+    }
+  }
+
+  private beginLocalSteerDelivery(id: string, entry: PiQueueEntry): number {
+    const attempt = ++this.steerDeliveryAttemptSeq;
+    this.steerDeliveryAttempts.set(id, attempt);
+    const delivery: SteerDelivery = {
+      requestId: id,
+      ...(this.state.metadata.activeTurnId
+        ? { turnId: this.state.metadata.activeTurnId }
+        : {}),
+      text: entry.content,
+      ...(entry.attachments && entry.attachments.length > 0
+        ? { attachments: [...entry.attachments] }
+        : {}),
+      phase: "submitting",
+    };
+    this.setSteerDeliveries([
+      ...this.state.steerDeliveries.filter((item) => item.requestId !== id),
+      delivery,
+    ]);
+    return attempt;
+  }
+
+  private beginLocalSteerDeliveryFromInput(
+    id: string,
+    input: PiSendMessageInput,
+  ): number {
+    const attachments = input.attachments?.map((attachment, index) => ({
+      name: `image-${index + 1}.${attachment.mimeType.split("/")[1] ?? "png"}`,
+      mimeType: attachment.mimeType,
+      data: attachment.data,
+    }));
+    return this.beginLocalSteerDelivery(id, {
+      id,
+      content: input.content,
+      ...(attachments && attachments.length > 0 ? { attachments } : {}),
+    });
+  }
+
+  /** 请求已受理：服务端事件可能先到并已推进阶段，不要把它降级回 accepted。 */
+  private markLocalSteerAccepted(id: string, attempt: number) {
+    if (this.steerDeliveryAttempts.get(id) !== attempt) return;
+    const existing = this.state.steerDeliveries.find(
+      (delivery) => delivery.requestId === id,
+    );
+    if (!existing || existing.phase !== "submitting") return;
+    this.setSteerDeliveries(
+      this.state.steerDeliveries.map((delivery) =>
+        delivery.requestId === id
+          ? { ...delivery, phase: "accepted" }
+          : delivery,
+      ),
+    );
+  }
+
+  private removeSteerDelivery(id: string, attempt?: number) {
+    if (attempt !== undefined && this.steerDeliveryAttempts.get(id) !== attempt) {
+      return;
+    }
+    this.steerDeliveryAttempts.delete(id);
+    if (!this.state.steerDeliveries.some((d) => d.requestId === id)) return;
+    this.setSteerDeliveries(
+      this.state.steerDeliveries.filter((d) => d.requestId !== id),
+    );
+  }
+
+  /** 传输结果不确定（超时/断线/换代）：保留等待行，合并触发一次目标会话
+   *  快照对账。快照按「气泡/回队行接替」规则收敛，找不到证据时保留条目。 */
+  private scheduleSteerDeliveryReconcile() {
+    if (this.steerDeliveryReconcileTimer) return;
+    this.steerDeliveryReconcileTimer = setTimeout(() => {
+      this.steerDeliveryReconcileTimer = null;
+      this.refreshInBackground();
+    }, 250);
   }
 
   /** 「这条消息真的开跑了」对账（客户端 start chunk 观察）：服务端没排过队的
@@ -1265,6 +1393,17 @@ export class PiThreadController implements PiThreadControllerLike {
       this.recomputeProjectedMessagesAndNotify();
     }, PENDING_PROMPT_FINISH_GRACE_MS);
     this.pendingPromptFinishTimers.set(requestId, timer);
+  }
+
+  /** 并入请求的 prompt 流已终结但仍停在 submitting：这次并入根本没被受理
+   *  （无模型/准备阶段失败等）。已 accepted 的交给轮末 recorded/requeued
+   *  结算与快照对账，不在这里抢跑。 */
+  private finishSteerDelivery(requestId: string) {
+    const delivery = this.state.steerDeliveries.find(
+      (item) => item.requestId === requestId,
+    );
+    if (!delivery || delivery.phase !== "submitting") return;
+    this.removeSteerDelivery(requestId);
   }
 
   /** sidecar 换代（pi_restarted）：旧实例的在飞 prompt 不会再收到 finish，
@@ -1385,7 +1524,7 @@ export class PiThreadController implements PiThreadControllerLike {
     await this.client.queuePromote(this.threadId, id);
   }
 
-  public async queueSteer(id: string) {
+  public async queueSteer(id: string, entry?: PiQueueEntry) {
     if (!this.client.queueSteer) {
       throw new Error("Pi client does not support per-item queue ops");
     }
@@ -1394,7 +1533,25 @@ export class PiThreadController implements PiThreadControllerLike {
     // 镜像，而带前缀的回显经哨兵剥离后虽然能匹配（见 userContentKey），
     // 撤销登记可以连那一帧的闪现都省掉
     this.pendingPromptMessages.delete(id);
-    await this.client.queueSteer(this.threadId, id, this.state.metadata.activeTurnId ?? null);
+    const attempt = entry ? this.beginLocalSteerDelivery(id, entry) : undefined;
+    try {
+      await this.client.queueSteer(
+        this.threadId,
+        id,
+        this.state.metadata.activeTurnId ?? null,
+      );
+      if (attempt !== undefined) this.markLocalSteerAccepted(id, attempt);
+    } catch (error) {
+      if (isDefinitiveSteerRejection(error)) {
+        // 明确拒绝：本次并入没有受理，撤掉等待行；队列条目仍在。
+        this.removeSteerDelivery(id, attempt);
+      } else {
+        // 超时/断线/换代：sidecar 可能已经受理，只是回执/事件没到。
+        // 保留等待行并对目标会话做一次快照对账，不能假定消息没送达。
+        this.scheduleSteerDeliveryReconcile();
+      }
+      throw error;
+    }
   }
 
   /** 改动（4a）：弹出队首（接力泵）。客户端不支持时返回 null（视为无孤儿）。 */
@@ -1573,7 +1730,9 @@ export class PiThreadController implements PiThreadControllerLike {
   }
 
   private dispatch(event: PiClientEvent) {
-    const next = reducePiThreadState(this.state, event);
+    // 投递等待行的撤条必须由「气泡/回队行已接管」驱动，不能只看服务端
+    // active 集合：事件先到、消息快照后到时允许短暂保留等待条。
+    const next = pruneSteerDeliveries(reducePiThreadState(this.state, event));
     const changed = next !== this.state;
     if (changed) this.state = next;
 

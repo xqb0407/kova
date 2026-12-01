@@ -246,6 +246,7 @@ const buildExtras = (
     hostUiRequests: freeStanding,
     allHostUiRequests: state.hostUiRequests,
     queue: state.queue,
+    steerDeliveries: state.steerDeliveries,
     compaction: state.compaction,
     retry: state.retry,
     lastError: state.lastError,
@@ -255,7 +256,7 @@ const buildExtras = (
     // 改动（4a）：逐项队列操作透出
     queueCancel: (id) => controller.queueCancel(id),
     queuePromote: (id) => controller.queuePromote(id),
-    queueSteer: (id) => controller.queueSteer(id),
+    queueSteer: (id, entry) => controller.queueSteer(id, entry),
     queuePop: () => controller.queuePop(),
     queueResend: (entry) => controller.queueResend(entry),
     // 改动（v3.1）：暂停/恢复/排序透出

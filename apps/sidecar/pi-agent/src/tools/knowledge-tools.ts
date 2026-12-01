@@ -1,20 +1,31 @@
 /**
- * 知识检索/读取工具（kb_search / kb_read）。
+ * 知识检索/读取/写入工具（kb_search / kb_read / kb_write）。
  *
  * 三个来源，各自保持真值在原地：
  * - library：用户资料库（Markdown 笔记/文件），走现有 artifact_blocks 索引；
  * - project：当前项目 cwd 的文档/代码，走 git grep（远程会话走 SSH）；
  * - memory：模型记忆文件，复用 memory_search 的关键词行检索。
  *
- * 只读：不改文件、不建索引（library 索引由 refreshArtifactsIndex 增量补齐）。
- * kb_read 返回的 `cite:` 行是可点击的 kova:// 链接，模型原样抄进回答，
- * 前端渲染成来源芯片。资料库在 workspace 之外，必须走 kb_read，不能用 read。
+ * 检索与读取只读；kb_write 是唯一的写入口（create/append/overwrite，
+ * 只写 Markdown，`.knote` 的 blocks/envelope 由桌面 app 独占管理）。写后
+ * fire-and-forget 刷新 library 索引。kb_read 返回的 `cite:` 行是可点击的
+ * kova:// 链接，模型原样抄进回答，前端渲染成来源芯片。资料库在 workspace
+ * 之外，必须走 kb_read，不能用 read。
  */
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { basename, resolve, sep } from "node:path";
+import {
+  appendFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, dirname, relative, resolve, sep } from "node:path";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { ExternalDir } from "pi-protocol";
-import { map, num, obj, opt, str } from "@earendil-works/pi-schema";
+import { arr, map, num, obj, opt, str } from "@earendil-works/pi-schema";
 import { getMemoryConfig, readMemoryFile, searchMemoryText, type MemoryScope } from "../agent/memory";
 import {
   searchProjectDirFull,
@@ -29,6 +40,7 @@ import {
   libraryRootGet,
   sessionSearch,
 } from "../storage/hostdb";
+import { refreshArtifactsIndex } from "../knowledge/artifact-index";
 import type { RemoteTarget } from "../types";
 
 const DEFAULT_SEARCH_LIMIT = 10;
@@ -97,6 +109,144 @@ function realWithin(root: string, abs: string): boolean {
   } catch {
     return false;
   }
+}
+
+/* ------------------------------ 写笔记辅助 ------------------------------ */
+
+/** 单篇笔记正文上限（与资料库 save_note 的 2MB 同口径） */
+const MAX_NOTE_WRITE_BYTES = 2 * 1024 * 1024;
+const MAX_NOTE_TITLE_CHARS = 120;
+const MAX_NOTE_TAGS = 20;
+
+/** 标题 → 文件名基名（与桌面 nativeNoteBaseName 同规则） */
+function noteBaseName(title: string): string {
+  const safe = title
+    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, "-")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^\.+/, "")
+    .trim()
+    .slice(0, MAX_NOTE_TITLE_CHARS);
+  return safe || "未命名笔记";
+}
+
+/** kb 写入只接受 Markdown 笔记；.knote 的 blocks/envelope 由 app 独占管理 */
+function isWritableNoteRel(rel: string): boolean {
+  return /\.(md|markdown)$/iu.test(rel);
+}
+
+/** 标题/标签写 YAML frontmatter；正文已自带 frontmatter 时不重复加。
+ *  单行标量（JSON 转义即合法 YAML 双引号串）：kb_read 的 frontmatterValue
+ *  只认同一行上的值，多行 block 数组会让 tags 在读取侧丢成空串。 */
+function withNoteFrontmatter(
+  content: string,
+  title: string | undefined,
+  tags: readonly string[] | undefined,
+): string {
+  if (/^---\r?\n/u.test(content)) return content;
+  const cleanTitle = (title ?? "").trim().slice(0, MAX_NOTE_TITLE_CHARS);
+  const cleanTags = (tags ?? [])
+    .map((tag) => String(tag).trim().replace(/^#+\s*/u, "").slice(0, 48))
+    .filter(Boolean)
+    .slice(0, MAX_NOTE_TAGS);
+  if (!cleanTitle && cleanTags.length === 0) return content;
+  const lines: string[] = [];
+  if (cleanTitle) lines.push(`title: ${JSON.stringify(cleanTitle)}`);
+  if (cleanTags.length > 0) {
+    lines.push(`tags: [${cleanTags.map((tag) => JSON.stringify(tag)).join(", ")}]`);
+  }
+  return `---\n${lines.join("\n")}\n---\n\n${content}`;
+}
+
+/** 目录内不重名的 .md 路径（显式 path 不套用：create 撞名直接报错） */
+function uniqueNotePath(dirAbs: string, base: string): string {
+  const first = resolve(dirAbs, `${base}.md`);
+  if (!existsSync(first)) return first;
+  for (let i = 2; i < 1000; i += 1) {
+    const candidate = resolve(dirAbs, `${base} (${i}).md`);
+    if (!existsSync(candidate)) return candidate;
+  }
+  return resolve(dirAbs, `${base} (${Date.now()}).md`);
+}
+
+/** 库根相对路径 → 绝对路径（调用方已做 isSafeRel） */
+function libraryAbs(root: string, rel: string): string {
+  return resolve(root, ...rel.split("/"));
+}
+
+type LibraryKbInfo = {
+  /** 清单里全部 KB 内容文件夹（库根相对） */
+  folders: string[];
+  /** 新笔记默认落点：工作区默认 KB → 用户默认 KB → 首个用户 KB → 首个 KB */
+  defaultFolder: string;
+};
+
+/** 读 `.knowledge-bases.json`：库页只展示 KB 文件夹里的内容，写库默认落点要跟着它走 */
+function readLibraryKbInfo(root: string, cwd: string): LibraryKbInfo {
+  const empty: LibraryKbInfo = { folders: [], defaultFolder: "" };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(
+      readFileSync(resolve(root, ".knowledge-bases.json"), "utf8"),
+    );
+  } catch {
+    return empty;
+  }
+  const rawKbs = (parsed as { kbs?: unknown } | null)?.kbs;
+  if (!Array.isArray(rawKbs)) return empty;
+  const kbs: Array<{
+    folder: string;
+    scope: string;
+    isDefault: boolean;
+    workspaceDir?: string;
+  }> = [];
+  for (const raw of rawKbs) {
+    if (!raw || typeof raw !== "object") continue;
+    const kb = raw as {
+      folder?: unknown;
+      scope?: unknown;
+      default?: unknown;
+      workspaceDir?: unknown;
+    };
+    if (typeof kb.folder !== "string" || !isSafeRel(kb.folder)) continue;
+    if (kb.folder.split("/").some((seg) => seg.startsWith("."))) continue;
+    if (kb.scope !== "user" && kb.scope !== "workspace") continue;
+    kbs.push({
+      folder: kb.folder,
+      scope: kb.scope,
+      isDefault: kb.default === true,
+      ...(typeof kb.workspaceDir === "string"
+        ? { workspaceDir: kb.workspaceDir }
+        : {}),
+    });
+  }
+  if (kbs.length === 0) return empty;
+  const base = (cwd.replace(/[\\/]+$/u, "").split(/[\\/]/u).pop() ?? "")
+    .replace(/[\\/:*?"<>|\u0000-\u001f]/gu, "-")
+    .replace(/\s+/gu, " ")
+    .trim();
+  const workspaceKb = base
+    ? kbs.find(
+        (kb) =>
+          kb.scope === "workspace" &&
+          kb.isDefault &&
+          kb.workspaceDir === base,
+      )
+    : undefined;
+  const inbox = kbs.find((kb) => kb.scope === "user" && kb.isDefault);
+  const firstUser = kbs.find((kb) => kb.scope === "user");
+  // 没有匹配的默认 KB 时宁可落库根 + 明确提示，也不写进其它工作区的 KB
+  return {
+    folders: kbs.map((kb) => kb.folder),
+    defaultFolder: (workspaceKb ?? inbox ?? firstUser)?.folder ?? "",
+  };
+}
+
+/** 目标是否落在某个 KB 文件夹内（库页可见） */
+function isInsideKb(folders: readonly string[], rel: string): boolean {
+  return folders.some(
+    (folder) => rel === folder || rel.startsWith(`${folder}/`),
+  );
 }
 
 /** 两个根是否指同一目录（优先 canonical，目录不存在时退回 lexical） */
@@ -699,5 +849,245 @@ export function buildKnowledgeTools(deps: KnowledgeToolDeps): AgentTool[] {
     },
   };
 
-  return [searchTool, readTool];
+  /**
+   * 写资料库笔记（create / append / overwrite）。
+   *
+   * 只写 Markdown（.md/.markdown）：原生笔记 .knote 的 blocks/envelope 由桌面
+   * app 独占管理，sidecar 没有 Markdown→blocks 转换器，直接写会产出打不开的
+   * 笔记。审批在 modes.ts 的 APPROVAL_REQUIRED_TOOLS 里（与 write/edit 同级），
+   * Plan/Ask 模式工具表里根本没有它。
+   */
+  const writeTool: AgentTool = {
+    name: "kb_write",
+    label: "Knowledge Write",
+    description:
+      "Create, append to, or overwrite a Markdown note in the user's library. " +
+      "Use mode=create with title (and optional dir) to start a new note (the default knowledge base is used unless path/dir is given), or with an explicit path; " +
+      "use mode=append/overwrite only on an existing path the user asked to update. " +
+      "Only Markdown notes (.md/.markdown) are writable — .knote files are managed by the app. " +
+      "Save durable knowledge the user will revisit (PRDs, specs, decision records, research summaries) " +
+      "or content the user asked to keep; do not save routine chat, code changes, or transient analysis.",
+    parameters: obj({
+      mode: opt(str({ description: "'create' (default), 'append' or 'overwrite'" })),
+      content: str({ description: "Markdown body (frontmatter optional and preserved)" }),
+      path: opt(
+        str({
+          description:
+            "Library-relative .md path; required for append/overwrite, optional for create",
+        }),
+      ),
+      title: opt(
+        str({
+          description:
+            "Note title: filename when path is omitted; also written to frontmatter when content has no frontmatter yet",
+        }),
+      ),
+      dir: opt(
+        str({
+          description: "Library-relative folder for a new note when path is omitted",
+        }),
+      ),
+      tags: opt(arr(str({ description: "Tag (without the # prefix)" }))),
+    }),
+    execute: async (_id, params) => {
+      const p = params as {
+        mode?: string;
+        content?: string;
+        path?: string;
+        title?: string;
+        dir?: string;
+        tags?: unknown;
+      };
+      const mode = String(p.mode ?? "create").trim().toLowerCase();
+      if (mode !== "create" && mode !== "append" && mode !== "overwrite") {
+        return textResult("mode must be 'create', 'append' or 'overwrite'");
+      }
+      const content = typeof p.content === "string" ? p.content : "";
+      if (!content.trim()) return textResult("content is required");
+      if (content.includes("\u0000")) {
+        return textResult("content must be text (NUL byte found)");
+      }
+      if (Buffer.byteLength(content, "utf8") > MAX_NOTE_WRITE_BYTES) {
+        return textResult("content is too large (max 2MB)");
+      }
+      const cleanRel = (value: unknown): string =>
+        String(value ?? "").trim().replace(/\\/g, "/").replace(/\/+$/g, "");
+      const rawPath = cleanRel(p.path);
+      const rawDir = cleanRel(p.dir);
+      const title = typeof p.title === "string" ? p.title : "";
+      const tags = Array.isArray(p.tags)
+        ? p.tags.filter((tag): tag is string => typeof tag === "string")
+        : [];
+      if (rawPath && !isSafeRel(rawPath)) {
+        return textResult("path must be a relative path inside the library");
+      }
+      if (rawDir && !isSafeRel(rawDir)) {
+        return textResult("dir must be a relative path inside the library");
+      }
+      // 资料库扫描跳过隐藏项：写进点目录/点文件等于"看不见"
+      const hasHiddenSegment = (rel: string): boolean =>
+        rel.split("/").some((seg) => seg.startsWith("."));
+      if (
+        (rawPath && hasHiddenSegment(rawPath)) ||
+        (rawDir && hasHiddenSegment(rawDir))
+      ) {
+        return textResult("path must not contain hidden (dot) segments");
+      }
+      if ((mode === "append" || mode === "overwrite") && !rawPath) {
+        return textResult(`path is required for mode=${mode}`);
+      }
+      if (rawPath && !isWritableNoteRel(rawPath)) {
+        return textResult(
+          "kb_write only writes Markdown notes (.md/.markdown). Native .knote notes are managed by the app.",
+        );
+      }
+
+      let root = "";
+      try {
+        root = (await libraryRootGet()).root ?? "";
+      } catch {
+        /* 按不可用处理 */
+      }
+      let rootReady = false;
+      try {
+        rootReady = Boolean(root) && statSync(root).isDirectory();
+      } catch {
+        rootReady = false;
+      }
+      if (!rootReady) return textResult(notLibrary());
+
+      // ---- append / overwrite：目标必须已存在且是普通 Markdown 文件 ----
+      if (mode !== "create") {
+        const abs = libraryAbs(root, rawPath);
+        if (!within(root, abs)) {
+          return textResult("path escapes the library root");
+        }
+        let st;
+        try {
+          st = lstatSync(abs);
+        } catch {
+          return textResult(`No such library note: ${rawPath}`);
+        }
+        if (st.isSymbolicLink() || !st.isFile()) {
+          return textResult("not a regular file");
+        }
+        // 存在之后再做 realpath 判界：软链不能把写操作带到库外
+        if (!realWithin(root, abs)) {
+          return textResult("path escapes the library root");
+        }
+        if (st.size > MAX_NOTE_WRITE_BYTES) {
+          return textResult("note is too large to update");
+        }
+        try {
+          if (mode === "append") {
+            // 与已有正文之间留一个空行；正文已带前导换行/文件已以空行结尾时不重复
+            const existing = readFileSync(abs, "utf8");
+            if (existing.includes("\u0000")) {
+              return textResult("not a text file");
+            }
+            let prefix = content.startsWith("\n") ? "" : "\n\n";
+            if (prefix) {
+              if (!existing.trim()) prefix = "";
+              else if (/\r?\n\r?\n$/u.test(existing)) prefix = "";
+              else if (/\r?\n$/u.test(existing)) {
+                prefix = existing.endsWith("\r\n") ? "\r\n" : "\n";
+              }
+            }
+            // 追加后也不能超过单篇上限（否则多轮追加能把文件无限撑大）
+            if (
+              Buffer.byteLength(existing, "utf8") +
+                Buffer.byteLength(`${prefix}${content}`, "utf8") >
+              MAX_NOTE_WRITE_BYTES
+            ) {
+              return textResult("note is too large to update");
+            }
+            appendFileSync(abs, `${prefix}${content}`, "utf8");
+          } else {
+            const existing = readFileSync(abs, "utf8");
+            if (existing.includes("\u0000")) {
+              return textResult("not a text file");
+            }
+            writeFileSync(
+              abs,
+              withNoteFrontmatter(content, title || undefined, tags),
+              "utf8",
+            );
+          }
+        } catch {
+          return textResult("write failed");
+        }
+        // 索引是派生投影：刷新失败不把"已写入"报成失败（下次发送也会补刷）
+        void refreshArtifactsIndex().catch(() => {});
+        const noteTitle =
+          title.trim() || basename(rawPath).replace(/\.(md|markdown)$/iu, "");
+        return textResult(
+          `saved: ${rawPath}\nmode: ${mode}\ncite: ${libraryCite(rawPath, noteTitle)}`,
+          { source: "library", path: rawPath, mode },
+        );
+      }
+
+      // ---- create ----
+      const explicit = rawPath.length > 0;
+      // 远程会话的 cwd 是远端路径：不能拿它的目录名去匹配本地工作区 KB
+      const remote = getRemoteTarget?.() ?? null;
+      const kbInfo = readLibraryKbInfo(root, remote ? "" : cwd);
+      let dirAbs: string;
+      let base: string;
+      if (explicit) {
+        const abs = libraryAbs(root, rawPath);
+        dirAbs = dirname(abs);
+        base = basename(rawPath).replace(/\.(md|markdown)$/iu, "");
+      } else {
+        // 未指定目录：优先进默认 KB（库页只展示 KB 文件夹，落库根会"看不见"）
+        const dirRel = rawDir || kbInfo.defaultFolder;
+        dirAbs = dirRel ? libraryAbs(root, dirRel) : root;
+        base = noteBaseName(title);
+      }
+      if (!within(root, dirAbs)) return textResult("path escapes the library root");
+      try {
+        mkdirSync(dirAbs, { recursive: true });
+      } catch {
+        return textResult("could not create the note folder");
+      }
+      // 目录本身可能是软链：建完再按 realpath 判一次，别把文件写到库外
+      if (!realWithin(root, dirAbs)) {
+        return textResult("path escapes the library root");
+      }
+      const abs = explicit ? resolve(root, ...rawPath.split("/")) : uniqueNotePath(dirAbs, base);
+      if (explicit && existsSync(abs)) {
+        return textResult(
+          `already exists: ${rawPath}. Use mode=append or mode=overwrite to update it.`,
+        );
+      }
+      const finalRel = relative(root, abs).split(sep).join("/");
+      try {
+        writeFileSync(abs, withNoteFrontmatter(content, title || undefined, tags), {
+          encoding: "utf8",
+          flag: "wx",
+        });
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === "EEXIST") {
+          return textResult(`already exists: ${finalRel}`);
+        }
+        return textResult("write failed");
+      }
+      void refreshArtifactsIndex().catch(() => {});
+      const noteTitle =
+        title.trim() || base || basename(finalRel).replace(/\.(md|markdown)$/iu, "");
+      const outsideKb =
+        kbInfo.folders.length > 0 && !isInsideKb(kbInfo.folders, finalRel);
+      const notice =
+        kbInfo.folders.length === 0
+          ? "\nnote: the library has no knowledge base yet; this note was saved at the library root and may not appear in the library page until one is created."
+          : outsideKb
+            ? `\nnote: this path is outside the library's knowledge bases and may not appear in the library page. Known KB folders: ${kbInfo.folders.join(", ")}`
+            : "";
+      return textResult(
+        `saved: ${finalRel}\nmode: create\ncite: ${libraryCite(finalRel, noteTitle)}${notice}`,
+        { source: "library", path: finalRel, mode },
+      );
+    },
+  };
+
+  return [searchTool, readTool, writeTool];
 }
