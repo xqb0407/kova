@@ -1122,13 +1122,45 @@ export function setupFsCommands(register: (name: string, fn: (args: any) => any)
     }
     // 依赖惰性引入：pi-agent / tool-exec 与 fs-cmds 处在同一模块图，静态
     // import 会把工具执行链提前拉起来（且测试环境没有 electron 运行时）。
-    const [pi, tool] = await Promise.all([import("./pi-agent"), import("./tool-exec")]);
+    const [pi, tool, pty] = await Promise.all([
+      import("./pi-agent"),
+      import("./tool-exec"),
+      import("./pty"),
+    ]);
+    // 任务根内的终端/后台任务会继续写盘（stopWriters 只停 sidecar），
+    // 迁移收尾会清旧根：必须先把这些写入者也纳入忙判定。
+    const currentTaskRoot = (): string => {
+      const root = taskWorkspaceRoot();
+      try {
+        return realpathSync(root);
+      } catch {
+        return resolve(root);
+      }
+    };
+    const canonical = (p: string): string => {
+      try {
+        return realpathSync(p);
+      } catch {
+        return resolve(p);
+      }
+    };
+    const withinRoot = (p: string, root: string): boolean =>
+      p === root || p.startsWith(root + "/") || p.startsWith(root + "\\");
     return setTaskWorkspaceRoot(String(a?.root ?? ""), {
       migrate: a?.migrate === true,
       // 忙判定：宿主在飞工具 + sidecar 活动轮次（渲染层守卫在通道未就绪时
-      // 可能漏判，这里以主进程看到的同一份起止广播兜底）
-      busyReason: () =>
-        tool.activeToolCount() > 0 || pi.piActiveTurnCount() > 0 ? "busy" : null,
+      // 可能漏判，这里以主进程看到的同一份起止广播兜底）；后台 bash 任务
+      // 与 cwd 落在任务根内的终端跨回合存活，同样会写盘，一并拦。
+      busyReason: () => {
+        if (tool.activeToolCount() > 0 || pi.piActiveTurnCount() > 0) return "busy";
+        if (tool.listRunningBgTasks().length > 0) return "busy";
+        const root = currentTaskRoot();
+        return pty
+          .listPtySessions()
+          .some((s) => s.cwd && withinRoot(canonical(s.cwd), root))
+          ? "busy"
+          : null;
+      },
       stopWriters: async () => {
         const wasRunning = pi.piAgentRunning();
         if (wasRunning) await pi.killOnExit();

@@ -12,7 +12,7 @@ import { createInterface } from "node:readline";
 import { app } from "electron";
 import { appDataDir, sessionsDir } from "./paths";
 import { libraryRoot } from "./library";
-import { taskWorkspaceRoot } from "./task-workspace-root";
+import { settleTaskWorkspaceMigrate, taskWorkspaceRoot } from "./task-workspace-root";
 import { emitChunkBatch, emitToWindows, type ChunkBatchLine } from "./ipc";
 import { logError, logInfo, logWarn, writeSidecarLine } from "./logging";
 import {
@@ -257,6 +257,11 @@ export async function ensureSpawned(): Promise<void> {
   if (child) return;
   if (spawning) return spawning;
   spawning = (async () => {
+    // 启动恢复可能把任务产物根从旧路径切到新路径（崩溃在 finalize/rename
+    // 之间）。先等标记结算完成，否则 sidecar 会带着旧 PI_TASK_CWD 起来，
+    // 而旧根随后会被 cleanup 删掉，任务产物写去一个“已隐藏”的目录。
+    // 只等标记结算，不等旧根清理（清理不影响活动根）。
+    await settleTaskWorkspaceMigrate().catch(() => undefined);
     const bin = sidecarBinaryPath();
     const dataDir = appDataDir();
     // Bun fetch 不读系统代理：spawn 前按设置页/环境变量解析一次并通过 env 注入，

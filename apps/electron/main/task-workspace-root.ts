@@ -612,6 +612,11 @@ async function cleanupOldRoot(oldRoot: string): Promise<void> {
 }
 
 let migrating = false;
+/** 切换入口的并发闸：两个切换请求同时到达时，后者立即 busy，避免两份标记/
+ *  两次迁移互相覆盖 */
+const switching = { active: false };
+/** 启动期残留标记只结算一次；预热 sidecar 等读根路径共用这个 promise */
+let settlePromise: Promise<void> | null = null;
 
 /** 渲染层/命令层判断迁移是否在进行（fs 命令据此返回 busy） */
 export function isTaskWorkspaceMigrating(): boolean {
@@ -619,41 +624,59 @@ export function isTaskWorkspaceMigrating(): boolean {
 }
 
 /**
+ * 结算启动时残留的 migrate 标记（flip / discard / resume-finalize），只跑一次。
+ * 返回“根已定”的 promise：预热 sidecar 或任何准备读 `taskWorkspaceRoot()` 的
+ * 启动路径必须先 await——否则崩溃恢复换根会与读 kv 交错（sidecar 带着旧
+ * PI_TASK_CWD 起来，随后旧根被 cleanup 清掉）。旧根 cleanup 不在这个
+ * promise 覆盖范围内（它不影响活动根）。
+ */
+export function settleTaskWorkspaceMigrate(): Promise<void> {
+  // 用户主动切换正在进行：不能把在途迁移的标记当“残留”结算掉
+  if (switching.active) return Promise.resolve();
+  settlePromise ??= settleInner();
+  return settlePromise;
+}
+
+async function settleInner(): Promise<void> {
+  const marker = readMigrateMarker();
+  if (!marker) return;
+  migrating = true;
+  try {
+    const action = decideMigrateRecovery(marker, existsSync);
+    if (action === "discard") {
+      if (marker.staging) {
+        try {
+          await fsp.rm(marker.staging, { recursive: true, force: true });
+        } catch {
+          /* 残留暂存最多占空间，不影响数据 */
+        }
+      }
+    } else if (action === "resume-finalize") {
+      await finalizeStaging(marker.staging, marker.to);
+    }
+    if (action === "flip" || action === "resume-finalize") {
+      store().kvSet(TASK_WORKSPACE_ROOT_KEY, marker.to);
+      writeCleanupMarker(marker.from);
+    }
+    clearMigrateMarker();
+  } catch (e) {
+    // 恢复失败：保留标记下次再试；当前根未动，数据安全。
+    // 不向调用方抛：预热仍应在旧根（当前有效根）上进行。
+    const msg = e instanceof Error ? e.message : String(e);
+    logTaskWorkspaceWarn(
+      `[task-workspace] migrate recovery failed (phase=${marker.phase}, to=${marker.to}): ${msg}`,
+    );
+  } finally {
+    migrating = false;
+  }
+}
+
+/**
  * 启动恢复：store 就绪后尽早调用。
  * 处理上次中断的迁移（复制中/收尾中/rename 后未切根）与旧根清理标记。
  */
 export async function recoverTaskWorkspaceMigrate(): Promise<void> {
-  const marker = readMigrateMarker();
-  if (marker) {
-    migrating = true;
-    try {
-      const action = decideMigrateRecovery(marker, existsSync);
-      if (action === "discard") {
-        if (marker.staging) {
-          try {
-            await fsp.rm(marker.staging, { recursive: true, force: true });
-          } catch {
-            /* 残留暂存最多占空间，不影响数据 */
-          }
-        }
-      } else if (action === "resume-finalize") {
-        await finalizeStaging(marker.staging, marker.to);
-      }
-      if (action === "flip" || action === "resume-finalize") {
-        store().kvSet(TASK_WORKSPACE_ROOT_KEY, marker.to);
-        writeCleanupMarker(marker.from);
-      }
-      clearMigrateMarker();
-    } catch (e) {
-      // 恢复失败：保留标记下次再试；当前根未动，数据安全
-      const msg = e instanceof Error ? e.message : String(e);
-      logTaskWorkspaceWarn(
-        `[task-workspace] migrate recovery failed (phase=${marker.phase}, to=${marker.to}): ${msg}`,
-      );
-    } finally {
-      migrating = false;
-    }
-  }
+  await settleTaskWorkspaceMigrate();
 
   const cleanup = readCleanupMarker();
   if (cleanup) {
@@ -715,12 +738,7 @@ function stamp(): string {
 /**
  * 设置任务产物根。migrate=true 时迁移旧根全部内容；任何失败都保持：
  * kv 未切换、旧根未改动（复制路径），错误信息带原因。
- *
- * 并发门闩同步置位：两个切换请求同时到达时，后者立即 busy，避免两份标记/
- * 两次迁移互相覆盖。
  */
-const switching = { active: false };
-
 export async function setTaskWorkspaceRoot(
   dir: string,
   options: SetTaskWorkspaceRootOptions,
@@ -753,61 +771,60 @@ async function setTaskWorkspaceRootInner(
 
   probeWritable(to);
 
-  if (!options.migrate) {
-    mkdirSync(to, { recursive: true });
-    const wasRunning = options.stopWriters ? await options.stopWriters() : false;
-    try {
-      store().kvSet(TASK_WORKSPACE_ROOT_KEY, to);
-    } catch (e) {
-      options.resumeWriters?.(wasRunning);
-      throw e;
-    }
-    options.resumeWriters?.(wasRunning);
-    return { root: to, migrated: false, movedFiles: 0, movedBytes: 0 };
-  }
-
-  const sourceExists = existsSync(from);
-  const measure = sourceExists ? await measureTree(from) : { files: 0, bytes: 0 };
-  if (!sourceExists || measure.files === 0) {
-    mkdirSync(to, { recursive: true });
-    const wasRunning = options.stopWriters ? await options.stopWriters() : false;
-    try {
-      store().kvSet(TASK_WORKSPACE_ROOT_KEY, to);
-    } catch (e) {
-      options.resumeWriters?.(wasRunning);
-      throw e;
-    }
-    if (sourceExists) {
-      // 空目录直接清掉（内容为空，数据无风险）
-      try {
-        rmSync(from, { recursive: true, force: true });
-      } catch {
-        /* ignore */
-      }
-    }
-    options.resumeWriters?.(wasRunning);
-    return { root: to, migrated: false, movedFiles: 0, movedBytes: 0 };
-  }
-
-  // 迁移前预检（空间/可写）在停写入者之前完成：失败零改动
-  if (existsSync(to) || !sameVolume(from, to)) {
-    assertTargetSpace(to, measure.bytes);
-  }
-
+  // 从停写者开始进入临界区：fs 命令按 busy 拒绝，避免在切换窗口里读到旧/新
+  // 根的中间态。stopWriters 也放进 try：任何一步抛错都要恢复写者并复位
+  // migrating，否则进程会永久被判忙。
   const staging = join(to, `${STAGING_PREFIX}${stamp()}`);
-  const marker: TaskWorkspaceMigrateMarker = {
-    from,
-    to,
-    staging,
-    phase: "copying",
-    startedAt: new Date().toISOString(),
-  };
-  writeMigrateMarker(marker);
   migrating = true;
-
-  const wasRunning = options.stopWriters ? await options.stopWriters() : false;
+  let wasRunning = false;
+  let stopAttempted = false;
   let committed = false;
   try {
+    if (options.stopWriters) {
+      stopAttempted = true;
+      wasRunning = await options.stopWriters();
+      stopAttempted = false;
+    }
+
+    if (!options.migrate) {
+      mkdirSync(to, { recursive: true });
+      store().kvSet(TASK_WORKSPACE_ROOT_KEY, to);
+      return { root: to, migrated: false, movedFiles: 0, movedBytes: 0 };
+    }
+
+    const sourceExists = existsSync(from);
+    const measure = sourceExists ? await measureTree(from) : { files: 0, bytes: 0 };
+    if (!sourceExists || measure.files === 0) {
+      mkdirSync(to, { recursive: true });
+      store().kvSet(TASK_WORKSPACE_ROOT_KEY, to);
+      // 停写者之前测到的“空”可能已经过时：停机窗口里新写入的文件绝不能
+      // 跟着旧目录一起删。复测仍为空才清理；测不出来就保留目录。
+      if (sourceExists) {
+        try {
+          if ((await measureTree(from)).files === 0) {
+            await fsp.rm(from, { recursive: true, force: true });
+          }
+        } catch {
+          /* 保留旧目录，绝不盲删 */
+        }
+      }
+      return { root: to, migrated: false, movedFiles: 0, movedBytes: 0 };
+    }
+
+    // 迁移前预检（空间/可写）在复制前完成：失败零改动
+    if (existsSync(to) || !sameVolume(from, to)) {
+      assertTargetSpace(to, measure.bytes);
+    }
+
+    const marker: TaskWorkspaceMigrateMarker = {
+      from,
+      to,
+      staging,
+      phase: "copying",
+      startedAt: new Date().toISOString(),
+    };
+    writeMigrateMarker(marker);
+
     const result = await migrateTaskWorkspaceDir(from, to, {
       staging,
       onPhase: (phase) => writeMigrateMarker({ ...marker, phase }),
@@ -818,7 +835,6 @@ async function setTaskWorkspaceRootInner(
     writeCleanupMarker(from);
     clearMigrateMarker();
     committed = true;
-    options.resumeWriters?.(wasRunning);
     if (result.movedFiles > 0) {
       void cleanupOldRoot(from);
     }
@@ -841,7 +857,7 @@ async function setTaskWorkspaceRootInner(
     // - 整目录 rename 已成功；
     // - 副本已校验并完成收尾（staging 已清），只有最后的 kv 写失败。
     let movedOrFinalized = false;
-    if (!committed) {
+    if (!committed && options.migrate) {
       const current = readMigrateMarker();
       const finalized =
         current?.phase === "finalizing" &&
@@ -858,14 +874,16 @@ async function setTaskWorkspaceRootInner(
         clearMigrateMarker();
       }
     }
-    options.resumeWriters?.(wasRunning);
     const msg = e instanceof Error ? e.message : String(e);
     throw new Error(
       movedOrFinalized
         ? `切换未生效：${msg}（数据已就位，重启后自动完成切换）`
-        : `迁移失败：${msg}（原位置未改动）`,
+        : `${options.migrate ? "迁移失败" : "切换失败"}：${msg}（原位置未改动）`,
     );
   } finally {
+    // stopWriters 可能已经停了 sidecar 才抛错（stopAttempted 仍为 true）：
+    // 保守拉起；ensureSpawned 幂等，正常路径按实际运行态恢复。
+    options.resumeWriters?.(stopAttempted ? true : wasRunning);
     migrating = false;
   }
 }
