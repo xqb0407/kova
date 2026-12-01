@@ -665,9 +665,15 @@ describe("saveSubagentDefinition / deleteSubagentDefinition", () => {
 });
 
 describe("知识源格式守卫", () => {
-  test("保存路径拒绝指向二进制文档的知识源（单个文件与 glob 形态都拒）", async () => {
+  test("保存路径拒绝指向二进制/图片资源的知识源（含 SVG）", async () => {
     const sys = join(tmp, "save-kb-binary");
-    const paths = ["./docs/手册.pdf", "./kb/manual.docx", "./kb/**/*.XLSX"];
+    const paths = [
+      "./docs/手册.pdf",
+      "./kb/manual.docx",
+      "./kb/**/*.XLSX",
+      "./assets/logo.svg",
+      "./assets/hero.PNG",
+    ];
     for (const [i, path] of paths.entries()) {
       await expect(
         saveSubagentDefinition(
@@ -675,8 +681,18 @@ describe("知识源格式守卫", () => {
           draft({ name: `kb-bin-${i}`, knowledge: [{ name: "资料", path }] }),
           { systemDir: sys },
         ),
-      ).rejects.toThrow(/二进制文档/);
+      ).rejects.toThrow(/非文本资源/);
     }
+  });
+
+  test("空的 library: 路径被拒（缺库内相对路径）", async () => {
+    await expect(
+      saveSubagentDefinition(
+        "system",
+        draft({ name: "kb-empty-lib", knowledge: [{ name: "资料", path: "library:" }] }),
+        { systemDir: join(tmp, "save-kb-empty-lib") },
+      ),
+    ).rejects.toThrow(/缺少库内相对路径/);
   });
 
   test("文本类源（glob 或单文件）可落盘读回", async () => {
@@ -705,6 +721,6 @@ describe("知识源格式守卫", () => {
     expect(parsed.ok).toBe(true);
     if (!parsed.ok) return;
     expect(parsed.definition.knowledge?.[0]?.path).toBe("./docs/旧手册.pdf");
-    expect(parsed.warnings.join("\n")).toMatch(/binary/);
+    expect(parsed.warnings.join("\n")).toMatch(/non-text/);
   });
 });

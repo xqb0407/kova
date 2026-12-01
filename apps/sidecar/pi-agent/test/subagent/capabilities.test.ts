@@ -299,6 +299,56 @@ describe("kb_search", () => {
     expect(r.hits.every((h) => !h.rel.endsWith(".bin"))).toBe(true);
   });
 
+  test("library: 前缀的源以资料库根解析，命中使用绝对路径", () => {
+    const lib = mkdtempSync(join(tmpdir(), "pi-kb-lib-"));
+    mkdirSync(join(lib, "知识库/产品"), { recursive: true });
+    writeFileSync(join(lib, "知识库/产品/manual.md"), "退款政策\n七天内可退\n");
+    const r = searchKnowledge(
+      tmp,
+      [{ name: "资料库", path: "library:知识库/产品/**/*" }],
+      "退款",
+      10,
+      lib,
+    );
+    expect(r.hits).toHaveLength(1);
+    // 资料库在工作区外：rel 必须是绝对路径，read 才打得开
+    expect(r.hits[0]!.rel).toBe(join(lib, "知识库/产品/manual.md"));
+    // 拿不到资料库根时该源不参与检索（不误按工作区拼假路径）
+    expect(
+      searchKnowledge(
+        tmp,
+        [{ name: "资料库", path: "library:知识库/产品/**/*" }],
+        "退款",
+        10,
+      ).hits,
+    ).toEqual([]);
+    rmSync(lib, { recursive: true, force: true });
+  });
+
+  test("知识源路径不能靠 .. 走出基准根", () => {
+    mkdirSync(join(tmp, "docs"), { recursive: true });
+    writeFileSync(join(tmp, "outside.md"), "退款政策\n");
+    const r = searchKnowledge(
+      tmp,
+      [{ name: "越界", path: "../outside.md" }],
+      "退款",
+      10,
+    );
+    expect(r.hits).toEqual([]);
+  });
+
+  test("宽 glob 跳过 SVG / 图片等非文本资源", () => {
+    const root = fixture();
+    writeFileSync(join(root, "docs/logo.svg"), "退款 <svg></svg>");
+    const r = searchKnowledge(
+      root,
+      [{ name: "全", path: "./docs/*" }],
+      "退款",
+      10,
+    );
+    expect(r.hits.map((h) => h.rel)).toEqual(["docs/manual.md"]);
+  });
+
   test("超预算显式标注截断，不静默", () => {
     const big = mkdtempSync(join(tmpdir(), "pi-kb-big-"));
     mkdirSync(join(big, "docs"), { recursive: true });
