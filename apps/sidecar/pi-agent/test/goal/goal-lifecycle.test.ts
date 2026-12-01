@@ -15,6 +15,7 @@ import {
   getGoal,
   goalTokensUsed,
   pauseGoalOnModeExit,
+  pauseGoalOnTurnError,
   rejectGoalCriteria,
   restoreGoal,
   resume,
@@ -32,6 +33,7 @@ import {
   MAX_GOAL_OBJECTIVE_LENGTH,
   proposeCriteria,
   skipCriteria,
+  transitionGoal,
   type Goal,
 } from "../../src/goal/goal-state";
 import { parseGoalMaxTurnsPref } from "../../src/goal/goal";
@@ -557,5 +559,122 @@ describe("v2：turn_end 接线（进度 + 时间预算）", () => {
     expect(goal.status).toBe("paused");
     expect(goal.pauseReason).toBe("time budget reached");
     expect(injected).toHaveLength(0);
+  });
+});
+
+describe("turn_end 的溢出恢复与队列让位", () => {
+  test("上下文溢出：这一轮不结算、不注入、也不暂停（重跑交给协议层）", () => {
+    const run = makeRun();
+    const injected: unknown[] = [];
+    (run.agent as unknown as { followUp: (m: unknown) => void }).followUp = (m) =>
+      injected.push(m);
+    commitGoal(run, skipCriteria(startGoal(run, "x"))!);
+    (run as unknown as { pendingOverflowRecovery: boolean }).pendingOverflowRecovery = true;
+    run.usagePending = 321;
+    continueGoalTurn(run, { role: "assistant", content: [], stopReason: "error" });
+    const goal = getGoal(run.threadId)!;
+    expect(goal.status).toBe("active");
+    expect(goal.turnCount).toBe(0);
+    expect(run.usagePending).toBe(321);
+    expect(injected).toHaveLength(0);
+  });
+
+  test("队列里有用户消息：目标让位（暂停、不注入）", () => {
+    const run = makeRun();
+    const injected: unknown[] = [];
+    (run.agent as unknown as { followUp: (m: unknown) => void }).followUp = (m) =>
+      injected.push(m);
+    commitGoal(run, skipCriteria(startGoal(run, "x"))!);
+    continueGoalTurn(
+      run,
+      { role: "assistant", content: [{ type: "text", text: "做了点事" }] },
+      undefined,
+      { queuedUserInput: true },
+    );
+    const goal = getGoal(run.threadId)!;
+    expect(goal.status).toBe("paused");
+    expect(goal.pauseReason).toContain("user sent a message");
+    expect(injected).toHaveLength(0);
+  });
+});
+
+describe("重启恢复与模式收尾的边界", () => {
+  test("内存里已有目标时 restoreGoal 不用磁盘覆盖（Inbox 详情不能把 active 打成 paused）", () => {
+    const run = makeRun();
+    const active = startGoal(run, "x");
+    const paused = transitionGoal(active, "paused", {
+      expectedGoalId: active.id,
+      reason: "user left goal mode",
+    })!;
+    commitGoal(run, paused);
+    // 磁盘末尾再放一条 active（模拟旧快照/另一个写者），内存才是最新事实
+    appendGoalStateRow(run.sessionId, active);
+    restoreGoal(run.threadId, run.sessionId);
+    expect(getGoal(run.threadId)!.status).toBe("paused");
+    expect(getGoal(run.threadId)!.pauseReason).toBe("user left goal mode");
+  });
+
+  test("active + proposed 回放保持 active（确认卡片不能因为重启消失）", () => {
+    const run = makeRun({ sessionId: "s-restore-proposed" });
+    const proposed = proposeCriteria(
+      createGoal("x", 300, { acceptanceMode: "manual" }),
+      ["a"],
+    )!;
+    appendGoalStateRow(run.sessionId, proposed);
+    restoreGoal(run.threadId, run.sessionId);
+    expect(getGoal(run.threadId)!.status).toBe("active");
+    expect(getGoal(run.threadId)!.acceptance?.status).toBe("proposed");
+  });
+
+  test("离开 goal 档清空 usagePending：别档的 token 不折进目标", () => {
+    const run = makeRun();
+    commitGoal(run, skipCriteria(startGoal(run, "x"))!);
+    run.usagePending = 5_000;
+    pauseGoalOnModeExit(run);
+    expect(run.usagePending).toBe(0);
+  });
+
+  test("proposed 阶段用户聊天反馈：计时重开", () => {
+    const run = makeRun();
+    const proposed = proposeCriteria(
+      createGoal("x", 300, { acceptanceMode: "manual" }),
+      ["a"],
+    )!;
+    // 模拟 turn_end 后的停表态
+    commitGoal(run, { ...proposed, activeRunStartedAtMs: undefined });
+    syncGoalOnUserPrompt(run, "第 2 条改一下");
+    const next = getGoal(run.threadId)!;
+    expect(next.acceptance?.status).toBe("pending");
+    expect(next.activeRunStartedAtMs).toBeDefined();
+  });
+
+  test("已完成的目标之后再说一句话：换成一个新目标", () => {
+    const run = makeRun();
+    const first = startGoal(run, "第一个目标");
+    commitGoal(
+      run,
+      transitionGoal(first, "complete", {
+        expectedGoalId: first.id,
+        summary: "收工",
+      })!,
+    );
+    syncGoalOnUserPrompt(run, "第二个目标");
+    const next = getGoal(run.threadId)!;
+    expect(next.id).not.toBe(first.id);
+    expect(next.objective).toBe("第二个目标");
+    expect(next.status).toBe("active");
+    expect(next.acceptance?.status).toBe("pending");
+  });
+
+  test("溢出压缩后仍失败/起轮崩溃：active 目标收口成 paused", () => {
+    const run = makeRun();
+    startGoal(run, "x");
+    pauseGoalOnTurnError(run, "context overflow persisted after compaction");
+    const goal = getGoal(run.threadId)!;
+    expect(goal.status).toBe("paused");
+    expect(goal.pauseReason).toContain("context overflow");
+    // 幂等：再收一次不改状态
+    pauseGoalOnTurnError(run, "model turn ended with error");
+    expect(getGoal(run.threadId)!.pauseReason).toContain("context overflow");
   });
 });

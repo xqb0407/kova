@@ -15,10 +15,11 @@ import {
   BadgeCheckIcon,
   ExternalLinkIcon,
   KeyRoundIcon,
-  PackageOpenIcon,
   ShieldCheckIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
+import { ConnectorsEmptyArt } from "@/components/ui/empty-illustrations";
 import { Badge } from "@/components/ui/badge";
 import {
   Dialog,
@@ -315,10 +316,15 @@ export const ConnectorsMarket: FC = () => {
       </div>
       <div className="mt-3 min-h-0 flex-1 overflow-y-auto pb-6">
         {visible.length === 0 ? (
-          <div className="text-muted-foreground flex flex-col items-center justify-center gap-2 py-20 text-sm">
-            <PackageOpenIcon className="size-8" />
-            {query ? t("marketplace.connectors.noMatch", { query }) : t("marketplace.connectors.empty")}
-          </div>
+          <EmptyState
+            illustration={<ConnectorsEmptyArt className="w-40" />}
+            title={
+              query
+                ? t("marketplace.connectors.noMatch", { query })
+                : t("marketplace.connectors.empty")
+            }
+            className="py-20"
+          />
         ) : (
           <div className="grid grid-cols-[repeat(auto-fill,minmax(340px,1fr))] gap-x-6 gap-y-2">
             {visible.map((entry) => (

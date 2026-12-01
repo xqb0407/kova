@@ -47,6 +47,16 @@ export type SkillDraft = {
   disableModelInvocation?: boolean;
 };
 
+/** 展示/菜单插入用的技能名：插件技能取 `plugin:skill` 全名，其余用裸名。
+ *  系统提示词、use_skill 与设置页同一口径——各写各的会漂移（跨插件重名时
+ *  裸名既无法区分菜单项，也会让模型调用报歧义）。 */
+export function skillDisplayName(skill: {
+  name: string;
+  qualifiedName?: string;
+}): string {
+  return skill.qualifiedName ?? skill.name;
+}
+
 export type SkillsSnapshot = {
   loading: boolean;
   error: string | null;

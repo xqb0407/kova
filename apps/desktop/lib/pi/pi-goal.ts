@@ -310,8 +310,11 @@ export function fetchGoalState(threadId: string): Promise<void> {
 async function requestGoal(
   threadId: string,
   payload: Record<string, unknown>,
+  sessionIdOverride?: string,
 ): Promise<void> {
-  const sessionId = piSessionIdForThread(threadId);
+  // Inbox 里的目标条目不一定在当前线程映射里（threadId 可能是草稿/外部 id），
+  // 调用方可以直接把条目自带的 sessionId 传进来，避免 sidecar resolve 不到会话。
+  const sessionId = sessionIdOverride ?? piSessionIdForThread(threadId);
   // 回包的 goal 形状由 normalizeGoal 逐字段复核后才进 store，不直接信它
   const res = await piRequest<{ type: "goal_state"; goal: GoalState["goal"] }>({
     ...payload,
@@ -377,6 +380,34 @@ export function goalElapsedSeconds(goal: GoalSnapshot, now = Date.now()): number
   return settled + Math.max(0, Math.floor((now - goal.activeRunStartedAtMs) / 1000));
 }
 
+/**
+ * sidecar 的 pauseReason（英文判定句）→ 用户可读的中文提示。
+ *
+ * 常驻条与收件箱详情共用这一份：以前两边各写一套，条上漏了 time budget、收件箱
+ * 干脆直出英文原文。未知原因回落原文（至少不丢信息）。
+ */
+export function formatGoalPauseReason(reason: string | undefined): string | null {
+  if (!reason) return null;
+  if (reason.startsWith("automatic turn limit reached")) return "已达到自动轮次上限";
+  if (reason.startsWith("automatic turn limit lowered")) return "上限调到了已跑轮数以下";
+  if (reason.startsWith("no progress across")) return "连续多轮没有新进展";
+  if (reason.startsWith("no acceptance criteria proposed"))
+    return "连续几轮都没提出验收标准，已停下等你";
+  if (reason.startsWith("user sent a message")) return "你发了新消息，目标已让位";
+  if (reason.startsWith("user message queued")) return "你有消息在排队，目标已让位";
+  if (reason.startsWith("user left goal mode")) return "你切出了目标模式";
+  if (reason.startsWith("sidecar restarted")) return "重启时目标还在跑，已停下等你确认";
+  // 用户自己按 Stop 与真正的 provider 错误要分开：前者不是“异常中止”
+  if (reason.startsWith("model turn ended with aborted"))
+    return "你停止了这一轮，目标已暂停";
+  if (reason.startsWith("model turn ended")) return "上一轮异常中止";
+  if (reason.startsWith("context overflow persisted")) return "上下文压缩后仍溢出，已暂停";
+  if (reason.startsWith("time budget reached")) return "已达到活跃时长上限";
+  if (reason.startsWith("goal continuation failed")) return "目标续跑没能启动，已暂停";
+  if (reason.startsWith("goal loop ended without")) return "目标循环意外结束，已暂停";
+  return reason;
+}
+
 /** 秒 → 条上的中文读数 */
 export function formatGoalDuration(seconds: number): string {
   const safe = Math.max(0, Math.floor(seconds));
@@ -412,24 +443,34 @@ export function setGoalObjectiveNow(threadId: string, objective: string): Promis
 export function confirmGoalCriteriaNow(
   threadId: string,
   approvalLevel?: string,
+  sessionId?: string,
 ): Promise<void> {
-  return requestGoal(threadId, {
-    type: "goal_confirm_criteria",
-    ...(approvalLevel ? { approvalLevel } : {}),
-  }).then(() => (approvalLevel ? refreshSessionPrefs() : undefined));
+  return requestGoal(
+    threadId,
+    {
+      type: "goal_confirm_criteria",
+      ...(approvalLevel ? { approvalLevel } : {}),
+    },
+    sessionId,
+  ).then(() => (approvalLevel ? refreshSessionPrefs() : undefined));
 }
 
 /** 驳回并带上意见——模型下一轮协商据此重提，不带意见等于让它猜 */
 export function rejectGoalCriteriaNow(
   threadId: string,
   feedback: string,
+  sessionId?: string,
 ): Promise<void> {
-  return requestGoal(threadId, { type: "goal_reject_criteria", feedback });
+  return requestGoal(
+    threadId,
+    { type: "goal_reject_criteria", feedback },
+    sessionId,
+  );
 }
 
 /** 用户不想要这道门：直接进执行阶段，完成时不做对账 */
-export function skipGoalCriteriaNow(threadId: string): Promise<void> {
-  return requestGoal(threadId, { type: "goal_skip_criteria" });
+export function skipGoalCriteriaNow(threadId: string, sessionId?: string): Promise<void> {
+  return requestGoal(threadId, { type: "goal_skip_criteria" }, sessionId);
 }
 
 /** 编辑已确认的标准（自动确认后的「调整标准」）：替换清单并以 user 身份确认 */

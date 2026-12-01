@@ -39,6 +39,8 @@ import { LetterAvatar } from "@/components/custom-ui/letter-avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { EmptyState } from "@/components/ui/empty-state";
+import { SkillsEmptyArt } from "@/components/ui/empty-illustrations";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
@@ -65,6 +67,7 @@ import {
   saveSkill,
   setSkillEnabled,
   setSkillsEnabled,
+  skillDisplayName,
   skillTemplate,
   useSkills,
   SKILL_SCOPE_LABEL_KEY,
@@ -131,7 +134,7 @@ const COMPAT_TAG: Partial<Record<SkillEntry["scope"], string>> = {
 
 /** 条目稳定 key：插件技能可能跨插件同名，必须带 pluginId/qualifiedName。 */
 const skillEntryKey = (entry: SkillEntry): string =>
-  `${entry.scope}:${entry.pluginId ?? ""}:${entry.qualifiedName ?? entry.name}`;
+  `${entry.scope}:${entry.pluginId ?? ""}:${skillDisplayName(entry)}`;
 
 /** 表单草稿（正文承载用户编辑的 Markdown；字节数实时提示上限） */
 type FormDraft = {
@@ -516,7 +519,7 @@ const SkillViewDialog: FC<{
             </div>
             <div className="min-w-0 flex-1">
               <DialogTitle className="truncate text-xl font-semibold tracking-tight">
-                {entry.qualifiedName ?? entry.name}
+                {skillDisplayName(entry)}
               </DialogTitle>
               <DialogDescription className="mt-1 flex min-w-0 items-center gap-2">
                 <span className="shrink-0">
@@ -662,7 +665,7 @@ const SkillCard: FC<{
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-1.5">
             <span className="truncate text-sm font-medium">
-              {entry.qualifiedName ?? entry.name}
+              {skillDisplayName(entry)}
             </span>
             {entry.enabled && !entry.shadowed && (
               <span
@@ -991,9 +994,11 @@ export const SkillsSettings: FC<{ embedded?: boolean }> = ({ embedded = false })
   );
 
   const emptyCard = (text: string) => (
-    <div className="text-muted-foreground rounded-2xl border border-dashed px-4 py-6 text-sm">
-      {text}
-    </div>
+    <EmptyState
+      illustration={<SkillsEmptyArt className="w-32" />}
+      title={text}
+      className="rounded-2xl py-8"
+    />
   );
 
   return (
@@ -1001,7 +1006,7 @@ export const SkillsSettings: FC<{ embedded?: boolean }> = ({ embedded = false })
       <div
         className={cn(
           "flex w-full flex-col gap-6",
-          embedded ? "px-0 py-0" : "max-w-7xl self-center px-8 py-8",
+          embedded ? "px-0 py-0" : "max-w-5xl self-center px-8 py-8",
         )}
       >
         {/* 标题行：嵌入管理页时身份在应用顶栏，这里不再重复大标题（资料库同款） */}
@@ -1116,9 +1121,11 @@ export const SkillsSettings: FC<{ embedded?: boolean }> = ({ embedded = false })
           ) : (
             <>
               {hasQuery && visible.length === 0 && (
-                <div className="text-muted-foreground rounded-2xl border border-dashed px-4 py-6 text-sm">
-                  {t("settings.skills.noMatch", { query: query.trim() })}
-                </div>
+                <EmptyState
+                  illustration={<SkillsEmptyArt className="w-36" />}
+                  title={t("settings.skills.noMatch", { query: query.trim() })}
+                  className="py-10"
+                />
               )}
 
               {/* 生态兼容：用户层恒可见，工作区层跟随所选工作区 */}

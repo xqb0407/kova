@@ -43,6 +43,7 @@ const NAMESPACE_TO_SECTION: Record<string, SettingsSection> = {
   worktrees: "worktrees",
   archive: "archive",
   backup: "backup",
+  storage: "storage",
   networkProxy: "network-proxy",
   accessAccel: "access-accel",
   sshHosts: "ssh-hosts",

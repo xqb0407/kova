@@ -345,6 +345,18 @@ export function isQueuePaused(threadId: string): boolean {
   return engines.get(threadId)?.paused ?? false;
 }
 
+/**
+ * 队列暂停原因：manual = 用户手动暂停；stopped = 用户 Stop 后收尾冻结。
+ * 目标「继续」只自动恢复 stopped 的那一种——手动暂停是显式意图，不能替用户
+ * 解除；未暂停/无队列返回 undefined。
+ */
+export function queuePauseReason(
+  threadId: string,
+): "manual" | "stopped" | undefined {
+  const q = engines.get(threadId);
+  return q?.paused ? q.pauseReason : undefined;
+}
+
 /** 暂停队列：置位 + 快照广播/落盘。队列非空才有暂停对象（空引擎无事可
  *  暂停，照常幂等返回 false）；已暂停时重复调用不重复广播 */
 export function pauseQueue(

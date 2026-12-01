@@ -54,14 +54,27 @@ export type ContinuationLimits = {
   maxDurationSeconds?: number | null;
   /** 注入时钟，测试用；缺省 Date.now() */
   now?: number;
+  /**
+   * 本轮开始时刻。用于判断 complete / blocked 是不是**这一轮**里结算的：
+   * 只有本轮刚结束的目标才把本轮 token 折进账，暂停中用户聊天的那一轮不算。
+   */
+  turnStartedAt?: number;
+  /**
+   * 本轮是 provider 可重试的流中断（网络/限流/5xx，且零 toolCall）。
+   * 非 goal 档会注入续跑重试，goal 档同样不该因为一次抖动暂停整个目标——
+   * 由调用方（stream.ts）按 MAX_LENGTH_CONTINUES 预算决定是否置位。
+   */
+  retryableStreamBreak?: boolean;
 };
 
 /**
  * 一个 turn 结束后的续跑决策。
  *
- * 判定顺序敏感，逐条短路。契约阶段（协商 / 等确认）的判定排在停机阀之前——
+ * 判定顺序敏感，逐条短路：非 active → proposed → provider 终态错误 → 协商阶段
+ * → 执行期停机阀（时长/轮次/停滞）。契约阶段（协商 / 等确认）先于轮次与停滞阀：
  * 那两态的语义是「这一轮该不该继续」，不是「还能不能继续」，轮次上限与停滞检测
- * 都不该在协商还没完成时先把目标停掉。
+ * 都不该在协商还没完成时先把目标停掉。provider 终态错误是例外——provider 已经
+ * 不在正常工作，继续注入协商只会重复失败。
  */
 export function decideContinuation(
   goal: Goal,
@@ -72,7 +85,19 @@ export function decideContinuation(
   // 目标已经不在自治态：没有任何东西可以注入。
   // complete / blocked 由工具自己结算；paused 是人为停的，都不该被自动叫醒。
   if (goal.status !== "active") {
-    return { action: "stop", goal, reason: `goal is ${goal.status}` };
+    // 终态是**这一轮**里结算的（completion / blocked 工具）：这一轮的 token 属于
+    // 目标，不能因为提前 return 就丢掉。暂停中的用户聊天轮 updatedAt 早于本轮起点，
+    // 不会被折进来（与「暂停期间的开销不算目标」同一语义）。
+    const settledInThisTurn =
+      (goal.status === "complete" || goal.status === "blocked") &&
+      (limits.turnStartedAt === undefined || goal.updatedAt >= limits.turnStartedAt);
+    return {
+      action: "stop",
+      goal: settledInThisTurn
+        ? { ...goal, tokensUsed: Math.max(goal.tokensUsed, Math.max(0, tokensUsed)) }
+        : goal,
+      reason: `goal is ${goal.status}`,
+    };
   }
 
   // 契约阶段先结算用量再分流：continueGoalTurn 里 drainUsagePending 已经把
@@ -87,6 +112,28 @@ export function decideContinuation(
       action: "stop",
       goal: suspendGoalClock(settleGoalTurn(goal, tokensUsed)),
       reason: "acceptance criteria awaiting user confirmation",
+    };
+  }
+  // provider 终态错误 / 用户中止：协商阶段的轮次与停滞阀不该先把目标停掉，
+  // 但「provider 已经不在正常工作」要立刻停——继续注入协商只会重复失败。
+  // 可重试的流中断（limits.retryableStreamBreak，由调用方按预算置位）放行。
+  // 注意顺序：必须在协商分支之前判，否则报错轮会被当成普通协商轮继续跑。
+  const stopReason = (message as { stopReason?: string } | undefined)?.stopReason;
+  if (
+    !limits.retryableStreamBreak &&
+    typeof stopReason === "string" &&
+    TERMINAL_STOP_REASONS.has(stopReason)
+  ) {
+    const paused = transitionGoal(goal, "paused", {
+      expectedGoalId: goal.id,
+      reason: `model turn ended with ${stopReason}`,
+    });
+    const settled = paused ?? resetSafetyEpoch(goal);
+    // 失败/被中止的这一轮同样花了 token：账要记上，否则越靠后的失败越不可见。
+    return {
+      action: "stop",
+      goal: { ...settled, tokensUsed: Math.max(settled.tokensUsed, Math.max(0, tokensUsed)) },
+      reason: stopReason,
     };
   }
   // 协商阶段：只在显式 pending 时成立。字段缺失 = 老目标（回落 skipped 语义），
@@ -124,16 +171,6 @@ export function decideContinuation(
       goal: counted,
       message: makeGoalNegotiationMessage(counted),
     };
-  }
-
-  const stopReason = (message as { stopReason?: string } | undefined)?.stopReason;
-  if (typeof stopReason === "string" && TERMINAL_STOP_REASONS.has(stopReason)) {
-    const paused = transitionGoal(goal, "paused", {
-      expectedGoalId: goal.id,
-      reason: `model turn ended with ${stopReason}`,
-    });
-    const settled = paused ?? resetSafetyEpoch(goal);
-    return { action: "stop", goal: settled, reason: stopReason };
   }
 
   // 轮次 + 用量结算一次：停滞判定要落在本轮的输出上
@@ -194,7 +231,7 @@ export function decideContinuation(
  * 目标在协商中途被自己的注入暂停。
  */
 export function makeGoalNegotiationMessage(goal: Goal): AgentMessage {
-  return goalUserMessage(goalNegotiationText(goal), GOAL_CONTINUE_PREFIX);
+  return goalUserMessage(goalNegotiationText(goal));
 }
 
 export function goalNegotiationText(goal: Goal): string {
@@ -231,7 +268,7 @@ export function makeGoalContinueMessage(
   goal: Goal,
   limits: { maxAutoTurns: number | null },
 ): AgentMessage {
-  return goalUserMessage(goalContinueText(goal, limits), GOAL_CONTINUE_PREFIX);
+  return goalUserMessage(goalContinueText(goal, limits));
 }
 
 /**
@@ -248,8 +285,8 @@ export function goalContinueText(
 ): string {
   const turnLabel =
     limits.maxAutoTurns === null
-      ? `turn ${goal.turnCount}`
-      : `turn ${goal.turnCount} of ${limits.maxAutoTurns}`;
+      ? `turn ${goal.turnCount + 1}`
+      : `turn ${goal.turnCount + 1} of ${limits.maxAutoTurns}`;
   const last = goal.progress.at(-1);
   return GOAL_CONTINUE_PREFIX + [
     `Continuing the active goal (${turnLabel}).`,
@@ -274,11 +311,16 @@ export function goalContinueText(
   ].join("\n");
 }
 
-/** user 角色 + 哨兵前缀的注入消息（走 followUp 队列的续跑消息都是这个形状） */
-function goalUserMessage(body: string, prefix: string): AgentMessage {
+/**
+ * user 角色的注入消息。
+ *
+ * 文本**已经带哨兵前缀**（goalContinueText / goalNegotiationText 单源），这里
+ * 不再加第二遍——否则模型每轮看到两个 `[[goal-continue]]`。
+ */
+function goalUserMessage(body: string): AgentMessage {
   return {
     role: "user",
-    content: [{ type: "text", text: prefix + body }],
+    content: [{ type: "text", text: body }],
     timestamp: Date.now(),
   } as AgentMessage;
 }

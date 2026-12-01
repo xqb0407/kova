@@ -36,8 +36,10 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import type { QuestionView } from "@/lib/pi/pi-question";
+import { formatGoalPauseReason } from "@/lib/pi/pi-goal";
 import { cn } from "@/lib/utils";
 import { useT } from "@/lib/i18n";
+import { GoalCriteriaDecision } from "./goal-criteria-decision";
 
 export type InboxActionPayload = Record<string, unknown>;
 
@@ -175,7 +177,6 @@ export const InboxDetailPanel: FC<{
   const canDelete = item.state !== "open";
   const canResume = actionable && item.actions.includes("resume");
   const canRetry = actionable && item.actions.includes("retry");
-
   return (
     <div className="flex flex-col gap-6">
       {/* 标题块：与 Dialog 其他弹窗同一套节奏（18px 标题 + 14px 说明），
@@ -407,10 +408,17 @@ export const InboxDetailPanel: FC<{
               <KeyValue label={t("inbox.detail.status")} value={detail.goal.goal.statusLine} />
               {detail.goal.goal.pauseReason ? (
                 <p className="text-muted-foreground text-sm leading-5">
-                  {detail.goal.goal.pauseReason}
+                  {formatGoalPauseReason(detail.goal.goal.pauseReason)}
                 </p>
               ) : null}
             </Section>
+            <GoalCriteriaDecision
+              key={detail.goal.goal.id}
+              goal={detail.goal.goal}
+              threadId={item.threadId}
+              sessionId={item.sessionId}
+              enabled={actionable && item.state === "open"}
+            />
             {canResume ? (
               <Button
                 className="w-fit gap-1.5"

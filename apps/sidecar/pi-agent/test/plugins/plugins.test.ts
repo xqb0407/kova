@@ -1107,6 +1107,25 @@ describe("本地安装（旁路市场）", () => {
     await uninstallPlugin("sym-pack@local");
   });
 
+  test("本地安装：包内文件符号链接（AGENTS.md -> CLAUDE.md）解引用为普通文件", async () => {
+    const dir = path.join(tmp, "downloaded", "sym-inner");
+    rmSync(dir, { recursive: true, force: true });
+    mkdirSync(path.join(dir, ".codex-plugin"), { recursive: true });
+    writeFileSync(
+      path.join(dir, ".codex-plugin", "plugin.json"),
+      JSON.stringify({ name: "sym-inner", version: "1.0.0" }),
+    );
+    writeFileSync(path.join(dir, "CLAUDE.md"), "# rules\n");
+    symlinkSync("CLAUDE.md", path.join(dir, "AGENTS.md"));
+    const { plugin } = await installLocalPlugin(dir);
+    const installed = installedPluginDir(LOCAL_MKT_ID, "sym-inner");
+    // 缓存必须是自包含快照：Windows 无符号链接权限时默认 cpSync 会 EPERM，
+    // 解引用后这里应是普通文件且内容与链接目标一致。
+    expect(lstatSync(path.join(installed, "AGENTS.md")).isSymbolicLink()).toBe(false);
+    expect(readFileSync(path.join(installed, "AGENTS.md"), "utf8")).toBe("# rules\n");
+    await uninstallPlugin(plugin.pluginId);
+  });
+
   test("Codex 插件 hooks：插件根 cwd / PLUGIN_DATA / commandWindows / onFailure", async () => {
     const dir = path.join(tmp, "downloaded", "codex-hooks");
     rmSync(dir, { recursive: true, force: true });
@@ -1403,26 +1422,26 @@ describe("hooks 无 node 运行时回退", () => {
   });
 });
 
-describe("物化原子性与符号链接源", () => {  test("build 失败时旧目录原样保留，staging 清理", () => {
+describe("物化原子性与符号链接源", () => {  test("build 失败时旧目录原样保留，staging 清理", async () => {
     const dest = path.join(tmp, "atomic-dest");
     rmSync(dest, { recursive: true, force: true });
     mkdirSync(dest, { recursive: true });
     writeFileSync(path.join(dest, "old.txt"), "old");
-    expect(() =>
+    await expect(
       replacePluginDirAtomically(dest, () => {
         throw new Error("boom");
       }),
-    ).toThrow("boom");
+    ).rejects.toThrow("boom");
     expect(readFileSync(path.join(dest, "old.txt"), "utf8")).toBe("old");
     expect(readdirSync(tmp).some((name) => name.includes(".staging-"))).toBe(false);
   });
 
-  test("替换成功后旧内容消失，不留 staging/backup", () => {
+  test("替换成功后旧内容消失，不留 staging/backup", async () => {
     const dest = path.join(tmp, "atomic-ok-dest");
     rmSync(dest, { recursive: true, force: true });
     mkdirSync(dest, { recursive: true });
     writeFileSync(path.join(dest, "old.txt"), "old");
-    replacePluginDirAtomically(dest, (staging) => {
+    await replacePluginDirAtomically(dest, (staging) => {
       mkdirSync(staging);
       writeFileSync(path.join(staging, "new.txt"), "new");
     });
@@ -1502,6 +1521,10 @@ describe("物化原子性与符号链接源", () => {  test("build 失败时旧�
       JSON.stringify({ name: "symlink-pack", version: "1.0.0" }),
     );
     writeFileSync(path.join(real, "payload.txt"), "real");
+    // 包内文件链接（真实技能包常见）：Windows 没有符号链接权限时，
+    // 默认 cpSync 重建链接会 EPERM；拷贝安装应解引用成普通文件。
+    writeFileSync(path.join(real, "CLAUDE.md"), "# real rules\n");
+    symlinkSync("CLAUDE.md", path.join(real, "AGENTS.md"));
     symlinkSync(real, path.join(mkt, "plugins", "symlink-pack"), "dir");
 
     const { record } = await addMarketplace({ type: "directory", path: mkt });
@@ -1510,6 +1533,8 @@ describe("物化原子性与符号链接源", () => {  test("build 失败时旧�
       expect(plugin.name).toBe("symlink-pack");
       const installed = installedPluginDir(record.id, "symlink-pack");
       expect(readFileSync(path.join(installed, "payload.txt"), "utf8")).toBe("real");
+      expect(lstatSync(path.join(installed, "AGENTS.md")).isSymbolicLink()).toBe(false);
+      expect(readFileSync(path.join(installed, "AGENTS.md"), "utf8")).toBe("# real rules\n");
       // 拷贝装必须是真目录，不是指向源的链接
       expect(lstatSync(installed).isSymbolicLink()).toBe(false);
     } finally {
