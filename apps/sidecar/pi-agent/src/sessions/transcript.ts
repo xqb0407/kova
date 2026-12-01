@@ -46,6 +46,8 @@ import {
   isCapabilityReminderText,
   isGoalInternalMessage,
   isGoalInternalText,
+  isSubagentAlertMessage,
+  isSubagentAlertText,
   isSubagentReportMessage,
   isSubagentReportText,
   parseImGroupPrompt,
@@ -968,7 +970,8 @@ export function isTruncationStoppedRow(
       n?.role === "user" &&
       (isAutoContinueMessage(n) ||
         isGoalInternalMessage(n) ||
-        isCapabilityReminderMessage(n))
+        isCapabilityReminderMessage(n) ||
+        isSubagentAlertMessage(n))
     )
       return false;
   }
@@ -1104,6 +1107,8 @@ export function toUiMessage(msg: Message, seq: number): UIMessage | null {
     if (isCapabilityReminderText(up.text)) return null;
     // 子代理后台报告注入同口径隐藏（[[subagent-report]] 哨兵；兼认旧版裸导语）
     if (isSubagentReportText(up.text)) return null;
+    // 子代理停滞提醒注入同口径隐藏（[[subagent-alert]] 哨兵）
+    if (isSubagentAlertText(up.text)) return null;
     return { id: `msg-${seq}`, role: "user", parts: up.parts };
   }
   if (msg.role === "assistant") {
@@ -1205,6 +1210,8 @@ export function historyToUiMessages(
       if (isCapabilityReminderText(up.text)) continue;
       // 子代理后台报告注入同口径隐藏（[[subagent-report]] 哨兵；兼认旧版裸导语）
       if (isSubagentReportText(up.text)) continue;
+      // 子代理停滞提醒注入同口径隐藏（[[subagent-alert]] 哨兵）
+      if (isSubagentAlertText(up.text)) continue;
       messages.push({ id: `msg-${seq}`, role: "user", parts: up.parts, metadata });
       srcSeqs.push(seq);
       continue;
@@ -1424,7 +1431,8 @@ export function isInjectedUserMessage(message: {
     isAutoContinueText(text) ||
     isGoalInternalText(text) ||
     isCapabilityReminderText(text) ||
-    isSubagentReportText(text)
+    isSubagentReportText(text) ||
+    isSubagentAlertText(text)
   );
 }
 

@@ -46,6 +46,7 @@ import {
   isAutoContinueMessage,
   isCapabilityReminderMessage,
   isGoalInternalMessage,
+  isSubagentAlertMessage,
   isSubagentReportMessage,
   stripImGroupPrompt,
 } from "pi-protocol";
@@ -1466,7 +1467,8 @@ export const handlers: Record<string, CommandHandler> = {
         isAutoContinueMessage(m.agent) ||
         isGoalInternalMessage(m.agent) ||
         isCapabilityReminderMessage(m.agent) ||
-        isSubagentReportMessage(m.agent)
+        isSubagentReportMessage(m.agent) ||
+        isSubagentAlertMessage(m.agent)
       )
         continue;
       messages.push({

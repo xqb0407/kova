@@ -76,7 +76,7 @@ import {
 import { migrateSessionMcpApprovals } from "../mcp/session-approvals";
 import { ensureSkillsLoaded, skillsSnapshot } from "../skills/skills";
 import { clearLoadedSkills } from "../secrets/secrets";
-import { buildSubagentTools } from "../subagent/subagent";
+import { buildSubagentTools, delegationAlertRequestMessage } from "../subagent/subagent";
 import { buildSkillMgmtTools } from "../skills/skill-mgmt-tools";
 import { buildPluginMgmtTools } from "../plugins/plugin-mgmt-tools";
 import { buildSchedulerTools } from "../automation/mgmt-tools";
@@ -1674,6 +1674,15 @@ export async function resolveSession(
           skipWorkspace: Boolean(run.remoteTarget),
         },
       ),
+    // 子代理停滞提醒的回合内投递：每次模型请求前消费仍成立的提醒，作为一条
+    // 隐藏 user 消息追加到本次请求上下文（不落转录）。不能走 agent.steer：
+    // steering 要等本次模型响应里的工具执行完，响应恰好是 TaskWait 时工具会
+    // 先阻塞，提醒反而送不到模型。详见 delegationAlertRequestMessage。
+    prepareRequest: ({ context }) => {
+      const message = delegationAlertRequestMessage(run);
+      if (!message) return;
+      return { context: { ...context, messages: [...context.messages, message] } };
+    },
     // sessionId 透传：OpenAI prompt_cache_key / Anthropic session-affinity（缓存路由）
     sessionId,
     // 对外身份：UA 自报 kova、不继承 pi 的归因（见 model/client-identity.ts）。
