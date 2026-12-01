@@ -61,6 +61,7 @@ import type {
 import {
   isAutoContinueMessage,
   isCapabilityReminderMessage,
+  isSubagentAlertMessage,
   isSubagentReportMessage,
   stripImGroupPrompt,
 } from "pi-protocol";
@@ -883,7 +884,8 @@ const projectFrom = (
         if (
           isAutoContinueMessage(message) ||
           isCapabilityReminderMessage(message) ||
-          isSubagentReportMessage(message)
+          isSubagentReportMessage(message) ||
+          isSubagentAlertMessage(message)
         )
           break;
         flush(false, index);

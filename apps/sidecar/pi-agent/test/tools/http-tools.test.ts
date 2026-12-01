@@ -156,6 +156,7 @@ describe("WebFetch 访问加速（镜像改写）", () => {
     buildWebTools("/tmp")[0]!.execute("t1", { url, headers }, undefined) as Promise<{
       content: { type: string; text: string }[];
       details: Record<string, unknown>;
+      structuredContent?: unknown;
     }>;
 
   test("命中规则时改走镜像，并在结果里说明（否则模型会以为读的是源站）", async () => {
@@ -191,5 +192,26 @@ describe("WebFetch 访问加速（镜像改写）", () => {
       Authorization: "Bearer secret",
     });
     expect(sent[0]!.url).toBe("https://raw.githubusercontent.com/o/r/main/a.ts");
+  });
+
+  test("JSON 响应额外给结构化 data（run_code 脚本直接取 json）", async () => {
+    setTransport(async (_kind, params) => ({
+      output: '{"ok":true,"items":[1,2]}',
+      status: 200,
+      statusText: "OK",
+      ok: true,
+      url: String((params as { params: Record<string, unknown> }).params.url),
+      contentType: "application/json",
+      headers: {},
+      totalBytes: 24,
+      truncated: false,
+      encoding: "utf-8",
+    }));
+    const res = await fetchUrl("https://api.example.com/data.json");
+    expect(res.structuredContent).toMatchObject({
+      status: 200,
+      contentType: "application/json",
+      json: { ok: true, items: [1, 2] },
+    });
   });
 });

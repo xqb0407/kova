@@ -172,9 +172,11 @@ export function formToYaml(form: FormDraft): string {
     lines.push("mcp:");
     lines.push(`  servers: [${form.mcpServers.join(", ")}]`);
   }
-  if (!isUhp) {
+  if (!isUhp && form.knowledge.length) {
+    // 一个 knowledge 键收全部条目：逐条 push 会产出重复的顶层键，
+    // YAML 解析器按重复键报错（或后者覆盖前者），保存时静默丢源
+    lines.push("knowledge:");
     for (const k of form.knowledge) {
-      lines.push("knowledge:");
       lines.push(`  - name: ${JSON.stringify(k.name)}`);
       lines.push(`    path: ${JSON.stringify(k.path)}`);
     }
@@ -226,16 +228,41 @@ export function uniqueNameOptions(
 }
 
 /* ---------------------------------------------------------------------------
- * 知识源路径：选择器结果 → 工作区相对 glob
+ * 知识源路径：选择器结果 → 知识源 path
  *
- * 让人手打 `./docs/**\/*.md` 是没道理的——glob 语法不该是使用知识库的前置知识。
- * 浏览按钮选完目录，这里负责把绝对路径收敛成 workspace 相对 glob。
- * 抽成纯函数是因为它有真实的分支（工作区内外、分隔符、尾斜杠），
+ * 知识源统一来自资料库：用 `library:` 逻辑前缀而不是绝对路径，资料库换位置
+ * 后声明仍然有效；旧定义里的工作区相对路径仍按原样读取（表单只读展示）。
+ * 抽成纯函数是因为它有真实的分支（前缀、分隔符、尾斜杠），
  * 而这些分支在 UI 里没法可靠地手测。
  * ------------------------------------------------------------------------- */
 
 /** 一个知识源默认收哪些文件：目录下全部（检索侧会跳过二进制与超大文件） */
 export const KNOWLEDGE_GLOB_SUFFIX = "/**/*";
+
+/**
+ * 资料库知识源的逻辑前缀。资料库默认在应用数据目录、工作区外，工作区相对
+ * path 表达不了；用前缀而不是绝对路径，资料库换位置后声明仍然有效。
+ * 事实源在 sidecar（subagent/knowledge.ts 按同一前缀以资料库根为基准解析）。
+ */
+export const LIBRARY_KNOWLEDGE_PREFIX = "library:";
+
+/** 资料库内 rel（文件或目录，库根相对）→ `library:` 逻辑路径 */
+export function libraryPathForRel(rel: string): string {
+  const clean = rel.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  return clean
+    ? `${LIBRARY_KNOWLEDGE_PREFIX}${clean}`
+    : LIBRARY_KNOWLEDGE_PREFIX;
+}
+
+/** 是否资料库路径（前缀大小写不敏感，与 sidecar 解析口径一致） */
+export function isLibraryKnowledgePath(path: string): boolean {
+  return (
+    path
+      .trim()
+      .slice(0, LIBRARY_KNOWLEDGE_PREFIX.length)
+      .toLowerCase() === LIBRARY_KNOWLEDGE_PREFIX
+  );
+}
 
 export type RelGlobResult =
   | { ok: true; glob: string }
@@ -282,6 +309,19 @@ export function fileToWorkspaceRel(file: string, cwd: string): RelGlobResult {
   // 文件不可能恰好等于工作区根，真撞上就是调用方给了目录或脏路径
   if (!r.rel) return { ok: false, reason: "invalid" };
   return { ok: true, glob: `./${r.rel}` };
+}
+
+/**
+ * 知识源只收文本：PDF/Office/图片/音视频/压缩包在检索侧读不了（二进制），
+ * 资料库选择弹窗据此把这类条目置灰，避免选完保存才被拒。
+ * SVG 虽然是文本，但它是图形资源，知识检索把它当文档只会带来噪声——按用户
+ * 口径一并禁止。
+ */
+const UNSUPPORTED_KNOWLEDGE_FILE =
+  /\.(pdf|docx?|xlsx?|pptx?|png|jpe?g|gif|webp|bmp|ico|svg|avif|tiff?|heic|mp4|mov|webm|mkv|mp3|wav|flac|m4a|aac|ogg|zip|7z|rar|tar|gz|dmg|exe|bin)$/i;
+
+export function isKnowledgeFileSupported(name: string): boolean {
+  return !UNSUPPORTED_KNOWLEDGE_FILE.test(name.trim());
 }
 
 /** 知识源名称自动填充：取路径末段去扩展名（产品手册.pdf → 产品手册） */

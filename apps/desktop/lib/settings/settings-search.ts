@@ -30,6 +30,7 @@ const NAMESPACE_TO_SECTION: Record<string, SettingsSection> = {
   toolProfile: "agent-config",
   computerControl: "agent-config",
   autoReview: "agent-config",
+  question: "agent-config",
   contextBudget: "agent-config",
   sandbox: "agent-config",
   memory: "memory",

@@ -19,15 +19,24 @@ import { buildHookPayload, fireHookEvent, hookRunOptions } from "../agent/hooks"
 import { getAutomationPolicy } from "../automation/policy";
 import { isImThread } from "../sessions/im-thread";
 import { running } from "../sessions/registry";
-import { logAt } from "../log";
+import { logAt, logErr } from "../log";
 import type { SessionMode } from "../types";
 import {
   beginInteraction,
   sessionForThread,
   settleInteraction,
 } from "../sessions/pending-interactions";
+import {
+  effectiveGoalSkipGraceMs,
+  questionWaitModeFor,
+} from "./question-settings";
 
-export type QuestionOptionDef = { title: string; description?: string };
+export type QuestionOptionDef = {
+  title: string;
+  description?: string;
+  /** 模型的首选（skip 档/目标超时按它继续）；单选取第一个命中项 */
+  recommended?: boolean;
+};
 
 export type QuestionDef = {
   title: string;
@@ -46,13 +55,29 @@ export type QuestionAnswerItem = {
   selectedIds: string[];
   otherText?: string;
   skipped?: boolean;
+  /** 策略自动填充（推荐项/跳过），不是用户作答。格式化时标注，避免模型
+   *  把自动推荐当成用户选择 */
+  autoFilled?: boolean;
 };
 
-export type QuestionAnswers = { cancelled?: boolean; answers?: QuestionAnswerItem[] };
+export type QuestionAnswers = {
+  cancelled?: boolean;
+  answers?: QuestionAnswerItem[];
+  /** 非人工作答：策略跳过 / 目标模式宽限超时。模型应直接继续，而不是再问一遍 */
+  autoContinued?: "skip" | "timeout";
+};
 
 type PendingQuestion = {
   threadId: string;
   resolve: (result: QuestionAnswers) => void;
+  /** 目标模式「跳过」档的宽限计时器；人工结算/取消时清掉 */
+  timer?: ReturnType<typeof setTimeout>;
+  /** 目标 skip 的宽限 ms；0 = 不装计时器 */
+  graceMs: number;
+  /** 用户经 question_partial 推送的中间答案（整组覆盖） */
+  partial: QuestionAnswerItem[];
+  /** 宽限到点的结算动作（闭包捕获 questions） */
+  onTimeout: () => void;
 };
 
 /** questionId（=toolCallId）→ 挂起的 resolve（照抄 pendingToolApprovals 的形态） */
@@ -83,6 +108,7 @@ function settlePending(questionId: string, result: QuestionAnswers): boolean {
   const entry = pendingQuestions.get(questionId);
   if (!entry) return false;
   pendingQuestions.delete(questionId);
+  if (entry.timer) clearTimeout(entry.timer);
   settleInteraction(questionId, result.cancelled ? "cancelled" : "answered");
   entry.resolve(result);
   return true;
@@ -93,6 +119,7 @@ export function cancelPendingQuestions(threadId: string): void {
   for (const [id, entry] of [...pendingQuestions]) {
     if (entry.threadId !== threadId) continue;
     pendingQuestions.delete(id);
+    if (entry.timer) clearTimeout(entry.timer);
     settleInteraction(id, "cancelled");
     entry.resolve({ cancelled: true });
   }
@@ -112,12 +139,16 @@ export function formatAnswersForLLM(
   const blocks = questions.map((q, i) => {
     const head = `Q${i + 1}: ${q.title}`;
     const a = byQuestion.get(`q-${i}`);
-    if (!a || a.skipped) return `${head}\n（跳过未答）`;
+    if (!a || a.skipped) {
+      return `${head}\n${a?.autoFilled ? "（未作答，按最合理假设继续）" : "（跳过未答）"}`;
+    }
     const lines = [head];
     const labels = (a.selectedIds ?? []).map((sid) => {
       const idx = sid.startsWith("o-") ? Number(sid.slice(2)) : NaN;
       const opt = Number.isInteger(idx) ? q.options?.[idx] : undefined;
-      return opt ? opt.title + (opt.description ? ` (${opt.description})` : "") : sid;
+      const label = opt ? opt.title + (opt.description ? ` (${opt.description})` : "") : sid;
+      // 自动填充必须标出来：否则模型会把推荐项当成用户明确选择
+      return a.autoFilled ? `${label}（自动按推荐项）` : label;
     });
     if (labels.length > 0) lines.push(`选择: ${labels.join("、")}`);
     if (a.otherText?.trim()) {
@@ -128,7 +159,129 @@ export function formatAnswersForLLM(
     if (lines.length === 1) lines.push("（空回答）");
     return lines.join("\n");
   });
-  return `用户回答：\n\n${blocks.join("\n\n")}`;
+  // 策略跳过 / 目标宽限超时：没有人工答案，但必须让模型明确「别再问、直接干」，
+  // 否则它会把空答案当成信息缺失，原地重发同一张卡
+  // 超时结算里可能混着用户已答的题（无 autoFilled）和策略补齐的题；
+  // 只有前者存在时才说「已保留已作答内容」，否则这句话会凭空暗示用户答过
+  const keptUserAnswers = (result.answers ?? []).some((a) => a.autoFilled !== true);
+  const prefix =
+    result.autoContinued === "timeout"
+      ? keptUserAnswers
+        ? "用户没有在限定时间内完成这次提问（已保留已作答内容，其余按推荐项或最合理假设继续）。不要原样重发，也不要再次等待；继续执行，并在最终输出中写明所做假设。"
+        : "用户没有在限定时间内完成这次提问（已按推荐项或最合理假设继续）。不要原样重发，也不要再次等待；继续执行，并在最终输出中写明所做假设。"
+      : result.autoContinued === "skip"
+        ? "这次提问按当前提问设置跳过了（不阻塞等待回答）。不要原样重发，也不要再次等待；按下面的推荐项或最合理的假设继续执行，并在最终输出中写明所做假设。"
+        : "用户回答：";
+  return `${prefix}\n\n${blocks.join("\n\n")}`;
+}
+
+/** 按选项上的 recommended 标记合成回答；没有推荐项的题按跳过标注。
+ *  autoFilled=true 时打上自动填充标记，格式化端据此区分用户选择与策略推荐 */
+export function recommendedAnswers(
+  questions: QuestionDef[],
+  autoFilled = false,
+): QuestionAnswerItem[] {
+  return questions.map((q, i) => {
+    // freeText 的 UI 是整框 textarea，选项即使传了也不会显示；自动继续不能
+    // 选中一个用户根本没见过的选项
+    const picks = (q.freeText ? [] : (q.options ?? []))
+      .map((opt, j) => ({ opt, id: `o-${j}` }))
+      .filter(({ opt }) => opt.recommended === true)
+      .map(({ id }) => id);
+    // 单选只取第一个推荐项；多选题把全部推荐项一起带上
+    const selectedIds = q.multiSelect ? picks : picks.slice(0, 1);
+    return {
+      questionId: `q-${i}`,
+      selectedIds,
+      ...(autoFilled ? { autoFilled: true } : {}),
+      ...(selectedIds.length === 0 ? { skipped: true } : {}),
+    };
+  });
+}
+
+/** 这条答案是否算「用户已经给过」：选项、自由输入或显式跳过都算 */
+function hasAnswer(answer: QuestionAnswerItem | undefined): answer is QuestionAnswerItem {
+  return !!answer && (
+    answer.skipped === true ||
+    (answer.selectedIds?.length ?? 0) > 0 ||
+    Boolean(answer.otherText?.trim())
+  );
+}
+
+/** 宽限超时：用户已给的答案原样保留，其余按推荐项/跳过补齐 */
+export function mergePartialAnswers(
+  questions: QuestionDef[],
+  partial: readonly QuestionAnswerItem[],
+): QuestionAnswerItem[] {
+  const byId = new Map(partial.map((answer) => [answer.questionId, answer]));
+  const fallback = recommendedAnswers(questions, true);
+  return questions.map((_, i) => {
+    const answer = byId.get(`q-${i}`);
+    return hasAnswer(answer) ? answer : fallback[i]!;
+  });
+}
+
+/**
+ * 重装宽限计时器（每次用户活动都调用）：返回新的截止时间；无宽限返回 undefined。
+ * 计时器只负责结算一次——回调先确认条目仍在挂起表里，避免和人工作答/取消重复结算。
+ */
+function armGraceTimer(questionId: string, entry: PendingQuestion): string | undefined {
+  if (entry.timer) clearTimeout(entry.timer);
+  entry.timer = undefined;
+  if (entry.graceMs <= 0) return undefined;
+  const timer = setTimeout(() => {
+    if (!pendingQuestions.has(questionId)) return;
+    pendingQuestions.delete(questionId);
+    try {
+      // 与人工结算同一条出口：落 interaction_resolved 行并广播
+      settleInteraction(questionId, "answered");
+    } catch (err) {
+      // 结算落行失败也要把 execute 解开，不能把整轮挂在 timer 上
+      logErr("question timeout settle:", err instanceof Error ? err.message : String(err));
+    }
+    logAt(
+      "event",
+      `Question auto-continued after ${entry.graceMs}ms: thread=${entry.threadId} (goal skip grace)`,
+    );
+    entry.onTimeout();
+  }, entry.graceMs);
+  (timer as { unref?: () => void }).unref?.();
+  entry.timer = timer;
+  return new Date(Date.now() + entry.graceMs).toISOString();
+}
+
+/** 只保留客户端可提供的字段：autoFilled 是服务端判定，不能被前端伪造 */
+function sanitizePartialAnswers(raw: readonly QuestionAnswerItem[]): QuestionAnswerItem[] {
+  const out: QuestionAnswerItem[] = [];
+  for (const answer of raw) {
+    if (!answer || typeof answer.questionId !== "string" || !answer.questionId) continue;
+    out.push({
+      questionId: answer.questionId,
+      selectedIds: Array.isArray(answer.selectedIds)
+        ? answer.selectedIds.filter((id): id is string => typeof id === "string")
+        : [],
+      ...(typeof answer.otherText === "string" ? { otherText: answer.otherText } : {}),
+      ...(answer.skipped === true ? { skipped: true } : {}),
+    });
+  }
+  return out;
+}
+
+/**
+ * 中间答案（桌面端 question_partial）：保存整组快照并重新计时。
+ * 这是「用户正在作答」的事实：宽限按最后一次活动起算，而不是从工具执行起算，
+ * 否则多题流程/长文本输入会在用户还在输入时被一刀切走。
+ */
+export function recordQuestionPartial(
+  questionId: string,
+  answers: QuestionAnswerItem[],
+): { ok: boolean; expiresAt?: string } {
+  const entry = pendingQuestions.get(questionId);
+  if (!entry) return { ok: false };
+  // 原地替换：超时闭包捕获的是这个数组的引用，换成新数组会让它永远看到空快照
+  entry.partial.splice(0, entry.partial.length, ...sanitizePartialAnswers(answers));
+  const expiresAt = armGraceTimer(questionId, entry);
+  return { ok: true, ...(expiresAt ? { expiresAt } : {}) };
 }
 
 export function validateQuestions(questions: unknown): asserts questions is QuestionDef[] {
@@ -305,6 +458,12 @@ const QuestionToolParams = obj({
             description: opt(
               str({ description: "Short explanation shown after the label" }),
             ),
+            recommended: opt(
+              bool({
+                description:
+                  "Your preferred option. Used when the question is skipped by policy or times out in goal mode, so the run can continue on your recommendation; mark at most one per single-select question",
+              }),
+            ),
           }),
           { description: "Choices (required unless freeText); keyboard shortcuts 1-9 apply, so keep it short" },
         ),
@@ -321,7 +480,24 @@ const QuestionToolParams = obj({
     }),
     { minItems: 1, description: "Questions to ask, shown one at a time as a flow" },
   ),
+  waitForAnswer: opt(
+    bool({
+      description:
+        "Only honored when the question wait policy is 'auto': false = do not block this run — continue immediately with your recommended option or best assumption. Default true. Under 'block' the user's must-answer setting wins; under 'skip' the app already continues without waiting",
+    }),
+  ),
 });
+
+/** 策略跳过/宽限超时的工具结果：没有人工答案，但必须让模型接着干 */
+function autoContinuedResult(questions: QuestionDef[], reason: "skip" | "timeout") {
+  const answers = recommendedAnswers(questions, true);
+  return {
+    content: [
+      { type: "text" as const, text: formatAnswersForLLM(questions, { answers, autoContinued: reason }) },
+    ],
+    details: { skipped: true, reason, autoContinued: reason, answers },
+  };
+}
 
 export function buildQuestionTool(
   threadId: string,
@@ -338,7 +514,10 @@ export function buildQuestionTool(
     description:
       "Ask the user structured questions to get clarification or a decision before continuing: " +
       "single-select, multi-select (multiSelect), or open-ended free text (freeText). " +
-      "Execution pauses until the user answers; they may skip or cancel. " +
+      "Execution pauses until the user answers; they may skip or cancel. Depending on the user's " +
+      "question-wait settings the app may continue without an answer (under the 'auto' policy it " +
+      "honors waitForAnswer; under 'skip' it continues on your recommended option), so mark a " +
+      "recommended option whenever you have a preference. " +
       "Use only when their input genuinely blocks your next step — not for plain confirmations, " +
       "and never to ask permission to run a tool, confirm a deletion or other destructive action, " +
       "or get an action approved: call that tool directly, the app shows an approval card and " +
@@ -380,6 +559,25 @@ export function buildQuestionTool(
           details: { rejected: true, reason: "permission-question" },
         };
       }
+      // 等待策略：block = 必答；skip = 不阻塞（目标模式给 60 秒宽限）；auto = 听模型的。
+      // block 档忽略模型的 waitForAnswer=false：用户明确要求「必须作答」，不能由
+      // 模型单方面取消等待；skip 档同理忽略 true。
+      const policy = questionWaitModeFor(mode);
+      // 目标模式的「跳过」不是立刻走，而是先给用户 60 秒：卡片照常出现，
+      // 没人答再按推荐项继续——自治循环不该被一张无人作答的卡无限期钉死
+      const graceMs = policy === "skip" && mode === "goal" ? effectiveGoalSkipGraceMs() : 0;
+      const skipNow =
+        policy === "skip"
+          ? // 宽限被压到 0（测试或极端配置）时同样立即走，不能退回无限等待
+            mode !== "goal" || graceMs <= 0
+          : policy === "auto" && (raw as { waitForAnswer?: unknown }).waitForAnswer === false;
+      if (skipNow) {
+        logAt(
+          "event",
+          `Question skipped by policy: thread=${threadId} mode=${mode ?? "unknown"} policy=${policy}`,
+        );
+        return autoContinuedResult(questions, "skip");
+      }
       // Claude Code 式 Notification：向用户提问同样需要用户注意
       const activeRun = running.get(threadId);
       fireHookEvent(
@@ -395,6 +593,8 @@ export function buildQuestionTool(
         },
         activeRun ? hookRunOptions(activeRun) : undefined,
       );
+      const expiresAt =
+        graceMs > 0 ? new Date(Date.now() + graceMs).toISOString() : undefined;
       // 挂起交互登记落行（§4）：interactionId = questionId（=toolCallId）；
       // questions 进载荷，供 get_history 回放重建答题卡。带会话即进水印（§3）
       beginInteraction(threadId, {
@@ -407,20 +607,42 @@ export function buildQuestionTool(
           questions: questions as QuestionDef[],
         },
         createdAt: new Date().toISOString(),
+        // 目标模式「跳过」档的宽限截止：卡片据此显示倒计时，活动时由
+        // question_partial 续期；刷新/回放也带着它
+        ...(expiresAt ? { expiresAt } : {}),
       });
       sendEventChunk(
         threadId,
-        { type: "data-question", data: { questionId: toolCallId, questions } },
+        {
+          type: "data-question",
+          data: { questionId: toolCallId, questions, ...(expiresAt ? { expiresAt } : {}) },
+        },
         sessionForThread(threadId),
       );
       const result = await new Promise<QuestionAnswers>((resolve) => {
-        pendingQuestions.set(toolCallId, { threadId, resolve });
+        // 闭包里持有 partial 的同一引用：timer 活动续期时 recordQuestionPartial
+        // 改的就是这份数组，超时结算直接合并它
+        const partial: QuestionAnswerItem[] = [];
+        const entry: PendingQuestion = {
+          threadId,
+          resolve,
+          graceMs,
+          partial,
+          onTimeout: () =>
+            resolve({
+              answers: mergePartialAnswers(questions, partial),
+              autoContinued: "timeout",
+            }),
+        };
+        pendingQuestions.set(toolCallId, entry);
+        armGraceTimer(toolCallId, entry);
       });
       return {
         content: [{ type: "text" as const, text: formatAnswersForLLM(questions, result) }],
         details: {
           cancelled: result.cancelled === true,
           answers: result.answers ?? null,
+          ...(result.autoContinued ? { autoContinued: result.autoContinued } : {}),
         },
       };
     },

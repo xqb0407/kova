@@ -28,7 +28,13 @@
 // Content parts — mirror of `@earendil-works/pi-ai` content blocks.
 // ---------------------------------------------------------------------------
 
-import type { QueueAttachment } from "pi-protocol";
+import type {
+  QueueAttachment,
+  SteerDelivery,
+  SteerDeliverySettlement,
+} from "pi-protocol";
+
+export type { SteerDelivery, SteerDeliverySettlement } from "pi-protocol";
 
 export interface PiTextContent {
   type: "text";
@@ -487,6 +493,9 @@ export type PiThreadMetadata = {
   retryAttempt?: number;
   runningRunId?: string;
   queuedMessages?: readonly PiQueuedMessage[];
+  /** 并入投递状态（sidecar 权威）：已受理、尚未形成气泡的并入项。缺省 =
+   *  旧端快照没有该字段；不要据此假定所有投递都已结束。 */
+  steerDeliveries?: readonly SteerDelivery[];
   /** 队列暂停位（v3.1）：快照权威携带，前端重建 state.queue.paused 用；
    *  缺省/部分窗口 = 未暂停 */
   queuePaused?: boolean;
@@ -646,6 +655,13 @@ export type PiClientEventBody =
       steering: readonly PiQueueEntry[];
       followUp: readonly PiQueueEntry[];
       paused?: boolean;
+    }
+  | {
+      /** 并入投递状态变更：deliveries = 当前 active 全量集合（最后快照胜出），
+       *  settled = 本次终止的请求（recorded/requeued/cancelled/rejected）。 */
+      type: "steer_delivery_update";
+      deliveries: readonly SteerDelivery[];
+      settled?: readonly SteerDeliverySettlement[];
     }
   | { type: "compaction_start"; reason: "manual" | "threshold" | "overflow" }
   | { type: "compaction_end"; aborted: boolean; willRetry: boolean }

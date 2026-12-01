@@ -31,9 +31,20 @@ import type {
   PiThreadMetadata,
   PiThreadSnapshot,
   PiUsage,
+  SteerDelivery,
 } from "../types";
 import { seqOf } from "./messageIdPins";
 export type PiRunStatus = "idle" | "running" | "failed";
+
+/** 投递阶段只升不降：事件/快照乱序时保留更靠后的阶段。 */
+const STEER_DELIVERY_PHASE_RANK: Record<SteerDelivery["phase"], number> = {
+  submitting: 0,
+  accepted: 1,
+  recorded: 2,
+  requeued: 3,
+  cancelled: 4,
+  rejected: 4,
+};
 
 export type PiLoadState = "pending" | "loading" | "loaded";
 
@@ -83,6 +94,9 @@ export interface PiThreadState {
     followUp: readonly PiQueueEntry[];
     paused: boolean;
   };
+  /** 并入投递状态（独立于普通队列）：已受理、尚未形成气泡的并入项。
+   *  与 queue.steering 分离——不参与容量、派发、暂停与发送锁。 */
+  steerDeliveries: readonly SteerDelivery[];
   contextUsage: PiContextUsage | undefined;
   compaction: { active: boolean; reason?: "manual" | "threshold" | "overflow" };
   retry: { active: boolean; attempt: number };
@@ -112,6 +126,7 @@ export const createPiThreadState = (threadId: string): PiThreadState => ({
   toolExecutions: {},
   runStatus: "idle",
   queue: { steering: [], followUp: [], paused: false },
+  steerDeliveries: [],
   contextUsage: undefined,
   compaction: { active: false },
   retry: { active: false, attempt: 0 },
@@ -180,6 +195,82 @@ const carryOlderRows = (
     return older;
   }
   return merged;
+};
+
+/** 同一次并入尝试的阶段合并：阶段只升不降；turnId 不同说明是旧轮/旧尝试的
+ *  迟到事件，不能覆盖当前轮或本地新尝试。 */
+const mergeSteerDelivery = (
+  previous: SteerDelivery | undefined,
+  incoming: SteerDelivery,
+  activeTurnId: string | undefined,
+): SteerDelivery => {
+  if (previous?.turnId && incoming.turnId && previous.turnId !== incoming.turnId) {
+    const incomingCurrent = incoming.turnId === activeTurnId;
+    const previousCurrent = previous.turnId === activeTurnId;
+    // 当前轮的本地等待项不能被旧轮事件覆盖
+    if (previousCurrent && !incomingCurrent) return previous;
+    // 本地新尝试（submitting）等自己的受理事件
+    if (previous.phase === "submitting" && !incomingCurrent) return previous;
+    // 当前轮的新事件可以推进旧轮留下的阶段
+    return { ...previous, ...incoming };
+  }
+  const phase =
+    previous &&
+    STEER_DELIVERY_PHASE_RANK[previous.phase] >
+      STEER_DELIVERY_PHASE_RANK[incoming.phase]
+      ? previous.phase
+      : incoming.phase;
+  const merged: SteerDelivery = { ...previous, ...incoming, phase };
+  if (!incoming.text && previous?.text) merged.text = previous.text;
+  if (
+    (!incoming.attachments || incoming.attachments.length === 0) &&
+    previous?.attachments
+  ) {
+    merged.attachments = previous.attachments;
+  }
+  return merged;
+};
+
+/** 快照里的并入投递集合是权威的，但服务端 active 集合里没有的本地条目不能
+ *  因为显式 [] 就提前撤条：只有气泡/回队行（pruneSteerDeliveries）或明确
+ *  终止（cancelled/rejected）才能结束等待。旧端快照没有该字段时保留本地状态。 */
+const mergeSnapshotSteerDeliveries = (
+  state: PiThreadState,
+  snapshot: PiThreadSnapshot,
+): readonly SteerDelivery[] => {
+  const server = snapshot.metadata.steerDeliveries;
+  if (server === undefined) return state.steerDeliveries;
+  const byId = new Map<string, SteerDelivery>(
+    state.steerDeliveries.map((delivery) => [delivery.requestId, delivery]),
+  );
+  const serverIds = new Set(server.map((delivery) => delivery.requestId));
+  const activeTurnId =
+    snapshot.metadata.activeTurnId ?? state.metadata.activeTurnId;
+  const settledSnapshot = snapshot.metadata.status !== "running";
+  for (const delivery of server) {
+    byId.set(
+      delivery.requestId,
+      mergeSteerDelivery(
+        byId.get(delivery.requestId),
+        delivery,
+        activeTurnId,
+      ),
+    );
+  }
+  for (const [requestId, delivery] of byId) {
+    if (serverIds.has(requestId)) continue;
+    if (delivery.phase === "cancelled" || delivery.phase === "rejected") {
+      byId.delete(requestId);
+      continue;
+    }
+    // 快照明确表明线程已空闲，且服务端 active 集合里没有它：没有进行中的
+    // 宿主轮可继续承载这条并入，保留只会留下永久等待行。submitting 例外
+    // （请求可能仍在途，等它自己的结果）。
+    if (settledSnapshot && delivery.phase !== "submitting") {
+      byId.delete(requestId);
+    }
+  }
+  return [...byId.values()];
 };
 
 const applySnapshot = (
@@ -271,6 +362,7 @@ const applySnapshot = (
       // 暂停位随快照恢复：暂停中刷新/重启，队列条保持暂停态；缺省 false
       paused: snapshot.metadata.queuePaused === true,
     },
+    steerDeliveries: mergeSnapshotSteerDeliveries(state, snapshot),
     contextUsage: snapshot.metadata.contextUsage ?? state.contextUsage,
     hostUiRequests: snapshot.hostUiRequests ?? [],
     readiness: snapshot.readiness ?? state.readiness,
@@ -493,6 +585,48 @@ export const reducePiThreadState = (
         },
       });
 
+    case "steer_delivery_update": {
+      const byId = new Map<string, SteerDelivery>(
+        state.steerDeliveries.map((delivery) => [delivery.requestId, delivery]),
+      );
+      for (const delivery of event.deliveries) {
+        byId.set(
+          delivery.requestId,
+          mergeSteerDelivery(
+            byId.get(delivery.requestId),
+            delivery,
+            state.metadata.activeTurnId,
+          ),
+        );
+      }
+      for (const settled of event.settled ?? []) {
+        const previous = byId.get(settled.requestId);
+        // 旧轮/旧尝试的迟到结算不能覆盖同 requestId 的新一轮并入
+        if (
+          previous?.turnId &&
+          settled.turnId &&
+          previous.turnId !== settled.turnId
+        ) {
+          continue;
+        }
+        if (settled.outcome === "cancelled" || settled.outcome === "rejected") {
+          byId.delete(settled.requestId);
+          continue;
+        }
+        // 没有本地等待行的终止结果不需要补建：气泡/回队行就是全部展示。
+        if (!previous) continue;
+        byId.set(settled.requestId, {
+          ...previous,
+          phase: settled.outcome,
+          ...(settled.messageSeq !== undefined
+            ? { messageSeq: settled.messageSeq }
+            : {}),
+          ...(settled.error ? { error: settled.error } : {}),
+        });
+      }
+      return stamped({ ...state, steerDeliveries: [...byId.values()] });
+    }
+
     case "compaction_start": {
       const compaction = { active: true, reason: event.reason };
       return stamped({
@@ -579,4 +713,40 @@ export const reducePiThreadState = (
       // `stamped`), the controller decides whether to full-refresh.
       return stamped(state);
   }
+};
+
+/**
+ * 投递等待行的展示交接：只有在收到确凿的接替证据后才撤条，不能因为服务端
+ * active 集合里消失就当作送达。
+ *
+ * - 任意阶段：消息流里出现同 `steerRequestId` 的 user 行 → 气泡已接管；
+ * - recorded：同样等气泡，不按时间撤；
+ * - requeued：同 id 的普通队列行出现 → 队列条接管；
+ * - cancelled/rejected：明确终止，直接撤。
+ */
+export const pruneSteerDeliveries = (
+  state: PiThreadState,
+): PiThreadState => {
+  if (state.steerDeliveries.length === 0) return state;
+  const delivered = new Set<string>();
+  for (const message of state.messages) {
+    const requestId = (message as { steerRequestId?: unknown }).steerRequestId;
+    if (message.role === "user" && typeof requestId === "string") {
+      delivered.add(requestId);
+    }
+  }
+  const followUpIds = new Set(state.queue.followUp.map((entry) => entry.id));
+  const next = state.steerDeliveries.filter((delivery) => {
+    if (delivery.phase === "cancelled" || delivery.phase === "rejected") {
+      return false;
+    }
+    if (delivered.has(delivery.requestId)) return false;
+    if (delivery.phase === "requeued" && followUpIds.has(delivery.requestId)) {
+      return false;
+    }
+    return true;
+  });
+  return next.length === state.steerDeliveries.length
+    ? state
+    : { ...state, steerDeliveries: next };
 };

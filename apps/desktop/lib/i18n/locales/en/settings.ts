@@ -989,7 +989,7 @@ export const enSettings: typeof zhSettings = {
     desc: "Lets the model write JavaScript to compose tools in a sandbox.",
     enabled: "Enable run_code",
     enabledDesc:
-      "Adds run_code; scripts can call read-only tools only.",
+      "Adds run_code; scripts can call read-only tools and MCP (gateway or direct) with the same approval chain.",
     footer:
       "New chats only; scripts run in a QuickJS sandbox.",
   },
@@ -1134,6 +1134,28 @@ export const enSettings: typeof zhSettings = {
     unit: "s",
     footer:
       "Reviews built-in and MCP tools; remembered allowlists skip it; scheduled tasks don't use it.",
+  },
+  question: {
+    title: "Question settings",
+    desc: "Whether the Question tool waits for an answer: Block = must answer, Skip = continue soon, Auto = the agent decides.",
+    defaultMode: "Global default",
+    defaultModeBlock: "The question card must be answered before the run continues.",
+    defaultModeSkip: "No card is shown; the agent continues with its recommended option or best assumption.",
+    defaultModeAuto: "The agent decides per question whether to wait for an answer.",
+    goalMode: "Goal mode",
+    goalModeBlock: "Goal mode only. Pauses the goal until the question is answered.",
+    goalModeSkip: "Goal mode only. Waits up to 60 seconds, then continues with the recommended option.",
+    goalModeAuto: "Goal mode only. The agent decides per question whether to wait.",
+    planMode: "Plan mode",
+    planModeBlock: "Plan mode only. Pauses the task until the question is answered.",
+    planModeSkip: "Plan mode only. No card is shown; continues planning with the recommended option or best assumption.",
+    planModeAuto: "Plan mode only. The agent decides per question whether to wait.",
+    block: "Block",
+    skip: "Skip",
+    auto: "Auto",
+    saveFailed: "Failed to save; please retry",
+    loading: "Loading settings…",
+    footer: "Skip prefers options marked as recommended; with none, the agent decides on its own.",
   },
   contextBudget: {
     title: "Context budget",
@@ -1545,7 +1567,7 @@ export const enSettings: typeof zhSettings = {
     region: "Region",
     regionDesc: "e.g. us-east-1 / ap-east-1.",
     bucket: "Bucket",
-    bucketDesc: "Stored as <prefix>/pi-backup-<time>.piabk.",
+    bucketDesc: "Stored as <prefix>/kova-backup-<time>.kovabk.",
     bucketPlaceholder: "Bucket name",
     prefix: "Path prefix",
     prefixDesc: "Optional directory inside the bucket, e.g. backups/desktop.",
@@ -1562,7 +1584,7 @@ export const enSettings: typeof zhSettings = {
     password: "Password",
     subdir: "Subdirectory",
     subdirDesc:
-      "A writable shared folder, e.g. home/pi-backups.",
+      "A writable shared folder, e.g. home/kova-backups.",
     testConnection: "Test connection",
     testConnectionDesc:
       "Checks reachability, auth and a real write.",
@@ -1573,7 +1595,7 @@ export const enSettings: typeof zhSettings = {
     backupToRemoteDesc: "Upload to {provider}.",
     backupNow: "Back up now",
     backupToLocal: "Back up to a local file",
-    backupToLocalDesc: "Packs into .piabk at the chosen location, no network.",
+    backupToLocalDesc: "Packs into .kovabk at the chosen location, no network.",
     chooseLocation: "Choose location…",
     phaseDb: "Database snapshot",
     phasePack: "Packing",
@@ -1599,7 +1621,7 @@ export const enSettings: typeof zhSettings = {
     confirmDelete: "Confirm delete",
     deleting: "Deleting…",
     sectionRestoreLocal: "Restore from a local file",
-    choosePackage: "Choose a .piabk backup package",
+    choosePackage: "Choose a .kovabk backup package",
     choosePackageDescPending: "Encrypted backup selected: enter the restore passphrase and click again",
     choosePackageDesc: "After validation, restart the app to complete the swap.",
     chooseFile: "Choose file…",
@@ -2695,11 +2717,13 @@ export const enSettings: typeof zhSettings = {
     promptSection: "System prompt",
     promptSectionHint:
       "Its own behavior instructions, after the capability catalog.",
+    promptPlaceholder:
+      "Describe its responsibilities, boundaries, and way of working in Markdown…",
     toolsSection: "Available tools",
     toolsSectionHint:
       "Unchecked tools are invisible to it.",
-    webSearchDisabledHint:
-      "Web Search is off, so subagents don't get WebSearch.",
+    unavailableTools: "Declared but unavailable under current settings: {tools}",
+    unavailableToolsRemove: "Remove these tools",
     grantsSection: "Capability grants",
     grantsSectionHint:
       "Unchecked capabilities don't exist for it.",
@@ -2712,16 +2736,20 @@ export const enSettings: typeof zhSettings = {
     memoryFieldHint: "Independent of the global Memory switch",
     knowledgeSection: "Knowledge sources",
     knowledgeSectionHint:
-      "Searches text files on demand; convert PDF/Word/Excel to Markdown first.",
-    knowledgeEmpty: "No knowledge sources. Its answers can only come from the model and the codebase.",
-    knowledgeNamePlaceholder: "Name (as seen in its retrieval results)",
-    knowledgePathPlaceholder:
-      "Document path or glob, e.g. ./docs/**/*.md (any text format; single files also work)",
-    pickDir: "Choose directory",
-    pickDirTitle: "Choose a directory to auto-fill the workspace-relative path",
-    pickFiles: "Choose files",
-    pickFilesTitle:
-      "Select multiple files in the workspace; the first fills this row, others are appended as new rows",
+      "Searches text files in the Library on demand; images, SVG, PDF/Office and other non-text files cannot be selected.",
+    knowledgeEmpty: "No knowledge sources yet. Use \"Pick from Library\" to choose files.",
+    libraryPick: "Pick from Library",
+    libraryPickTitle: "Pick Library files as knowledge sources",
+    libraryPickerTitle: "Choose knowledge files from the Library",
+    libraryPickerDescription:
+      "Check the files to use as knowledge sources; it searches them on demand instead of loading everything into context.",
+    libraryPickerConfirm: "Add as knowledge sources",
+    librarySourceBadge: "Library",
+    manualSourceBadge: "Manual path",
+    knowledgeLibraryOnlyHint:
+      "Knowledge sources reference the Library; legacy workspace-relative paths can be kept or removed.",
+    knowledgeUnsupportedFile: "This is not a text file and cannot be a knowledge source",
+    knowledgeUnsupportedShort: "Unavailable",
     remove: "Remove",
     removeAria: "Remove {label}",
     add: "Add",
@@ -2732,27 +2760,17 @@ export const enSettings: typeof zhSettings = {
     missingItemTitle: "Not in the current scope; this declaration has no effect",
     missingGroup: "Not in the current scope",
     hintSeparator: " — {hint}",
-    addKnowledge: "Add knowledge source",
     missingRead:
       "File knowledge sources require the read tool to be checked, or it cannot open retrieved files.",
     yamlHint:
       "Validated with loader rules on save; the form won't overwrite this.",
+    yamlDirtyWarning:
+      "YAML source has unsaved manual edits; saving the form discards them, saving YAML uses this source.",
     editorScopeNeedsCwd:
       "No workspace selected: pick a working directory in the main window, or use \"New system subagent\".",
     editorCancel: "Cancel",
     editorSave: "Save",
     editorSaving: "Saving…",
-    pickNoWorkspace:
-      "No workspace selected; cannot resolve relative paths. Pick a working directory in the main window first.",
-    pickDirDialogTitle: "Choose knowledge base directory",
-    pickFilesDialogTitle: "Choose knowledge files (multiple)",
-    pickOutsideDir:
-      "This directory is outside the current workspace. Knowledge sources are resolved by workspace-relative path; move the material into the workspace or enter the path manually.",
-    pickOutsideFiles:
-      "The selected files are outside the current workspace. Knowledge sources are resolved by workspace-relative path; move the material into the workspace or enter the path manually.",
-    pickUnresolved: "Path cannot be resolved; enter it manually.",
-    pickNoDirPicker: "No native directory picker in this environment; enter the path manually.",
-    pickNoFilePicker: "No native file picker in this environment; enter the path manually.",
   },
   /** Settings → Artifacts (AI artifacts / task-workspace standalone section) */
   artifacts: {
@@ -2760,6 +2778,13 @@ export const enSettings: typeof zhSettings = {
     desc: "Deliverables from tasks, grouped by chat.",
     searchPlaceholder: "Search artifacts…",
     openLocation: "Open artifact folder",
+    viewMode: "View mode",
+    viewGrid: "Grid view",
+    viewList: "List view",
+    colName: "Name",
+    colCount: "Files",
+    colModified: "Modified",
+    loadMore: "Show more ({shown}/{total})",
     fileCount: "{count} files",
     updatedAt: "Updated {date}",
     taskScoped: "Task artifacts",
@@ -2794,7 +2819,7 @@ export const enSettings: typeof zhSettings = {
     keyOnce: "The new key is shown once; copy it now.",
     harnessesTitle: "Available harnesses",
     harnessesDesc: "V1 exposes the built-in pi-agent; each harness has its own default model and workspace.",
-    noHarness: "No harness yet. Configure a model and enable the server to create one.",
+    noHarness: "No harness yet. One is created automatically when the server starts; if it stays empty, restart the server or check your model configuration.",
     noModel: "No default model",
     clientTitle: "UHP client",
     clientDesc: "Delegate subagents to an external UHP server (e.g. HarnessRouter). Workspace YAML may only reference a server id, never a URL/token.",

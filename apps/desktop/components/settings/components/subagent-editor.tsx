@@ -135,6 +135,7 @@ export const MultiSelectField: FC<{
     const missing = missingSelected.includes(v);
     return (
       <span
+        key={v}
         className={boxChipClass(missing)}
         title={missing ? t("settings.subagents.missingItemTitle") : known?.hint}
       >

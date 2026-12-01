@@ -58,11 +58,10 @@ import { openToolCallPanel } from "@/lib/panels/tool-panel";
 import {
   RunCodeExpanded,
   RunCodeStatusPips,
-  splitRunCodeReceipt,
-  stripRunCodeHeader,
   useRunCodeElapsed,
   type PtcDetailsView,
 } from "./run-code-card";
+import { parseRunCodeOutput, stripRunCodeHeader } from "./run-code-output";
 import { useCurrentAppMode } from "@/lib/pi/pi-session-app-mode";
 import { useIsAskMode } from "@/lib/pi/pi-session-mode";
 import { TaskDelegationCard } from "./task-delegation-card.aui";
@@ -939,6 +938,34 @@ const KbReadToolUI: ToolCallMessagePartComponent = ({
   );
 };
 
+/** kb_write：写入/追加/覆盖资料库笔记的紧凑行（路径或标题 + 模式） */
+const KbWriteToolUI: ToolCallMessagePartComponent = ({
+  args,
+  result,
+  status,
+  isError,
+}) => {
+  const mode = strArg(args, "mode") ?? "create";
+  const path = strArg(args, "path") ?? "";
+  const title = strArg(args, "title") ?? "";
+  const label =
+    mode === "append" ? "追加笔记" : mode === "overwrite" ? "覆盖笔记" : "写入笔记";
+  const modeLabel =
+    mode === "append" ? "追加" : mode === "overwrite" ? "覆盖" : "新建";
+  return (
+    <ToolRow
+      label={label}
+      icon={<NotebookPen className="size-4 shrink-0" />}
+      primary={path || title}
+      secondary={modeLabel}
+      mono={Boolean(path)}
+      running={status?.type === "running"}
+      failed={isError === true}
+      output={resultText(result)}
+    />
+  );
+};
+
 /** plan_write / 历史 SubmitPlan/SubmitGoal：无展开态，整行/标题都是去面板「文件」标签看计划 Markdown */
 const submitToolUI =
   (
@@ -1637,11 +1664,12 @@ const RunCodeToolUI: ToolCallMessagePartComponent = ({
   artifact,
 }) => {
   const code = strArg(args, "code") ?? "";
-  const description = strArg(args, "description") ?? "运行代码";
+  // 模型没给 description 时不重复渲染「运行代码」（label 已经占了这一行）
+  const description = (strArg(args, "description") ?? "").trim();
   const ptc = (artifact as { ptc?: PtcDetailsView } | undefined)?.ptc;
   const calls = ptc?.calls ?? [];
   const rawOutput = stripRunCodeHeader(resultText(result));
-  const { reference, body: output } = splitRunCodeReceipt(rawOutput);
+  const { sections, references } = parseRunCodeOutput(rawOutput);
   const running = status?.type === "running";
   const failed = isError === true;
   // 运行中每秒一拍；wallTimeMs 是最近一次 onUpdate 的累计值，跳动即前进
@@ -1650,7 +1678,7 @@ const RunCodeToolUI: ToolCallMessagePartComponent = ({
     <ToolRow
       label="运行代码"
       icon={<Code2Icon className="size-4 shrink-0" />}
-      primary={description}
+      primary={description || undefined}
       secondary={
         running
           ? (elapsed ?? "运行中")
@@ -1665,8 +1693,8 @@ const RunCodeToolUI: ToolCallMessagePartComponent = ({
         <RunCodeExpanded
           code={code}
           calls={calls}
-          output={output}
-          reference={reference}
+          sections={sections}
+          references={references}
           failed={failed}
         />
       }
@@ -1711,6 +1739,7 @@ export const AGENT_TOOL_UI: Record<string, ToolCallMessagePartComponent> = {
   memory_search: MemorySearchToolUI,
   kb_search: KbSearchToolUI,
   kb_read: KbReadToolUI,
+  kb_write: KbWriteToolUI,
   open_file: OpenFileToolUI,
   open_plugin_panel: OpenPluginPanelToolUI,
   use_design_theme: UseDesignThemeToolUI,

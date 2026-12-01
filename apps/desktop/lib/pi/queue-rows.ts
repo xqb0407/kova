@@ -34,3 +34,30 @@ export function mergeQueueRows<T extends { id: string }>(
   }
   return rows;
 }
+
+/** 投递等待行优先：同 requestId 的普通队列行在等待行存在时隐藏，避免
+ *  「正在提交 + 排队中」同一内容两行。等待行撤掉后队列行自然出现。 */
+export function withoutSteerDeliveryIds<T extends { id: string }>(
+  items: readonly T[],
+  deliveryIds: ReadonlySet<string>,
+): readonly T[] {
+  if (deliveryIds.size === 0) return items;
+  return items.filter((item) => !deliveryIds.has(item.id));
+}
+
+/** 可见队列里上移/下移的目标在完整队列中的下标。
+ *  投递等待行会从可见队列隐藏，但 sidecar 的 queue_move 仍按完整 FIFO
+ *  定位；直接用可见下标会把排在隐藏项之后的消息放错位置。 */
+export function visibleMoveTargetIndex(
+  all: readonly { id: string }[],
+  visible: readonly { id: string }[],
+  sourceId: string,
+  direction: "up" | "down",
+): number | undefined {
+  const at = visible.findIndex((entry) => entry.id === sourceId);
+  if (at < 0) return undefined;
+  const target = visible[at + (direction === "up" ? -1 : 1)];
+  if (!target) return undefined;
+  const fullIndex = all.findIndex((entry) => entry.id === target.id);
+  return fullIndex >= 0 ? fullIndex : undefined;
+}

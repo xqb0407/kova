@@ -76,7 +76,7 @@ import {
 import { migrateSessionMcpApprovals } from "../mcp/session-approvals";
 import { ensureSkillsLoaded, skillsSnapshot } from "../skills/skills";
 import { clearLoadedSkills } from "../secrets/secrets";
-import { buildSubagentTools } from "../subagent/subagent";
+import { buildSubagentTools, delegationAlertRequestMessage } from "../subagent/subagent";
 import { buildSkillMgmtTools } from "../skills/skill-mgmt-tools";
 import { buildPluginMgmtTools } from "../plugins/plugin-mgmt-tools";
 import { buildSchedulerTools } from "../automation/mgmt-tools";
@@ -1601,6 +1601,9 @@ export async function resolveSession(
     seedTools,
   );
   const baseTools = initialCapabilityPlan.tools;
+  // PTC 开关快照：工具表（toolsForMode 读 run.ptcEnabled）与首条系统提示词必须
+  // 同源，否则物化过程中翻设置会拼出"提示词说可用、工具表里没有"的组合。
+  const snapshotPtcEnabled = getPtcConfig().enabled;
   // run 先占位再回填 agent：beforeToolCall 闭包按引用捕获 run，模式校验在运行期才解引用
   const run: Running = {
     agent: undefined as unknown as Agent,
@@ -1643,7 +1646,7 @@ export async function resolveSession(
     planning: initialMode === "plan" ? "planning" : "inactive",
     baseTools,
     // PTC 开关快照：已有会话不随设置页翻转换工具表，新会话才生效
-    ptcEnabled: getPtcConfig().enabled,
+    ptcEnabled: snapshotPtcEnabled,
     capabilitySystemSuffix: initialCapabilityPlan.systemSuffix,
     subagentTools: [],
     pendingToolApprovals: new Map(),
@@ -1671,6 +1674,15 @@ export async function resolveSession(
           skipWorkspace: Boolean(run.remoteTarget),
         },
       ),
+    // 子代理停滞提醒的回合内投递：每次模型请求前消费仍成立的提醒，作为一条
+    // 隐藏 user 消息追加到本次请求上下文（不落转录）。不能走 agent.steer：
+    // steering 要等本次模型响应里的工具执行完，响应恰好是 TaskWait 时工具会
+    // 先阻塞，提醒反而送不到模型。详见 delegationAlertRequestMessage。
+    prepareRequest: ({ context }) => {
+      const message = delegationAlertRequestMessage(run);
+      if (!message) return;
+      return { context: { ...context, messages: [...context.messages, message] } };
+    },
     // sessionId 透传：OpenAI prompt_cache_key / Anthropic session-affinity（缓存路由）
     sessionId,
     // 对外身份：UA 自报 kova、不继承 pi 的归因（见 model/client-identity.ts）。
@@ -1880,6 +1892,7 @@ export async function resolveSession(
           .join("\n\n"),
         false,
         configCwdFor(resolvedCwd, resolvedProjectId),
+        snapshotPtcEnabled,
       ),
       model,
       // 深度思考档位：转录行回放，无行跟随全局（set_thinking 维护；off = 不发送 reasoning 参数）
@@ -2052,6 +2065,10 @@ export async function projectContextInfo(
     ),
   );
   const baseTools = projectedPlan.tools;
+  // 读数口径要跟这个会话真正物化时的快照一致：活会话用 run.ptcEnabled，
+  // 已驱逐/未物化才回落到当前配置（重开时会按配置重新物化）。
+  const projectedPtcEnabled =
+    running.get(threadId)?.ptcEnabled ?? getPtcConfig().enabled;
   const { definitions } = await loadSubagentDefinitions({
     cwd: configCwdFor(resolvedCwd, row.projectId),
     extraDirs: projectExtraDirs(resolvedCwd, row.projectId),
@@ -2064,7 +2081,7 @@ export async function projectContextInfo(
     appMode: projectedAppMode,
     baseTools,
     // 与物化 run 同口径：投影读数要包含 run_code 的工具占用
-    ptcEnabled: getPtcConfig().enabled,
+    ptcEnabled: projectedPtcEnabled,
     subagentTools: [],
   } as unknown as Running;
   stub.subagentTools = buildAgentExtensions(stub, baseTools, definitions);
@@ -2086,6 +2103,7 @@ export async function projectContextInfo(
         .join("\n\n"),
       false,
       configCwdFor(resolvedCwd, row.projectId),
+      projectedPtcEnabled,
     ),
     tools: toolsForMode(stub),
     sessionId,

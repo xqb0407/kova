@@ -19,6 +19,7 @@ const NAMED: Record<string, ToolCategory> = {
   memory_search: "inspect",
   kb_search: "inspect",
   kb_read: "inspect",
+  kb_write: "modify",
   use_skill: "inspect",
   edit: "modify",
   write: "modify",

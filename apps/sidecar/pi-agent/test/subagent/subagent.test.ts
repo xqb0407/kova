@@ -2,13 +2,17 @@ import { afterAll, describe, expect, test } from "bun:test";
 import {
   MAX_ACTIVITY_ITEMS,
   MAX_SUBAGENT_REPORT_CHARS,
+  applyActivityToProgress,
   boundedReport,
+  delegationAlertRequestMessage,
+  delegationAlertText,
   delegationHeartbeat,
   delegationResumeText,
   getDelegationSnapshot,
   normalizeSubagentName,
   parseModelKey,
   pushActivity,
+  raiseDelegationAlert,
   registerDelegation,
   runningDelegations,
   settleDelegation,
@@ -18,7 +22,12 @@ import {
 import { createRetryBudget } from "../../src/model/provider-retry";
 import { SubagentRun } from "../../src/subagent/run";
 import type { Api, Model } from "@earendil-works/pi-ai";
-import type { DelegationRecord, Running, SubagentRunResult } from "../../src/types";
+import type {
+  DelegationRecord,
+  Running,
+  SubagentAlert,
+  SubagentRunResult,
+} from "../../src/types";
 
 /** 捕获 pushActivity/settleDelegation 的自发通知行（避免污染测试输出，并可断言） */
 const broadcastLines: Record<string, unknown>[] = [];
@@ -68,7 +77,8 @@ function makeRecord(
 
 function makeRun(records: DelegationRecord[] = []): Running {
   return {
-    agent: {} as Running["agent"],
+    // 提醒注入会写 Agent 消息历史（持久化转录），测试给一个最小 state
+    agent: { state: { messages: [] } } as unknown as Running["agent"],
     threadId: "t-subagent",
     appMode: "code",
     sessionId: "s",
@@ -419,32 +429,320 @@ describe("getDelegationSnapshot", () => {
 });
 
 describe("waitForDelegations", () => {
-  test("已全部结算时立即返回 false", async () => {
+  test("已全部结算时立即返回（未超时/未被告警唤醒）", async () => {
     const record = makeRecord("w1", { status: "completed" });
-    const timedOut = await waitForDelegations([record], 1, Date.now() + 1000);
-    expect(timedOut).toBe(false);
+    const outcome = await waitForDelegations([record], 1, Date.now() + 1000);
+    expect(outcome).toEqual({ timedOut: false, alerted: false });
   });
 
-  test("结算发生在截止前返回 false", async () => {
+  test("结算发生在截止前返回 settled", async () => {
     const record = makeRecord("w2");
     const run = makeRun([record]);
     setTimeout(() => settleDelegation(run, record, settledResult()), 20);
-    const timedOut = await waitForDelegations([record], 1, Date.now() + 5000);
-    expect(timedOut).toBe(false);
+    const outcome = await waitForDelegations([record], 1, Date.now() + 5000);
+    expect(outcome).toEqual({ timedOut: false, alerted: false });
   });
 
-  test("截止时间已过返回 true", async () => {
+  test("截止时间已过返回 timedOut", async () => {
     const record = makeRecord("w3");
-    const timedOut = await waitForDelegations([record], 1, Date.now() - 1);
-    expect(timedOut).toBe(true);
+    const outcome = await waitForDelegations([record], 1, Date.now() - 1);
+    expect(outcome).toEqual({ timedOut: true, alerted: false });
   });
 
-  test("外部中止信号返回 true", async () => {
+  test("外部中止信号返回 timedOut", async () => {
     const record = makeRecord("w4");
     const controller = new AbortController();
     const promise = waitForDelegations([record], 1, null, controller.signal);
     controller.abort();
-    expect(await promise).toBe(true);
+    expect(await promise).toEqual({ timedOut: true, alerted: false });
+  });
+
+  test("停滞提醒提前唤醒等待（委派仍在 running，不是超时）", async () => {
+    const record = makeRecord("w5", {
+      progress: { lastProgressAt: 1000, runningTools: [] },
+    });
+    const promise = waitForDelegations([record], 1, Date.now() + 5000);
+    setTimeout(() => raiseDelegationAlert(record, stallAlert(record)), 10);
+    expect(await promise).toEqual({ timedOut: false, alerted: true });
+    expect(record.alerts?.length).toBe(1);
+  });
+
+  test("过时提醒不唤醒等待（继续等到截止）", async () => {
+    const record = makeRecord("w6", {
+      progress: { lastProgressAt: 1000, runningTools: [] },
+    });
+    raiseDelegationAlert(record, stallAlert(record));
+    record.progress!.lastProgressAt = 2000; // 生成提醒后有了新进展
+    const outcome = await waitForDelegations([record], 1, Date.now() + 30);
+    expect(outcome).toEqual({ timedOut: true, alerted: false });
+  });
+});
+
+/** 构造一条停滞提醒（lastProgressAt 默认取记录当前进展，出队校验可通过） */
+function stallAlert(record: DelegationRecord, overrides: Partial<SubagentAlert> = {}): SubagentAlert {
+  const lastProgressAt = record.progress?.lastProgressAt ?? record.startedAt;
+  return {
+    kind: "stall",
+    delegationId: record.delegationId,
+    agentName: record.agentName,
+    modelId: record.modelId,
+    ordinal: 1,
+    runningForMs: 130_000,
+    noProgressForMs: 120_000,
+    lastProgressAt,
+    runningTools: (record.progress?.runningTools ?? []).map((tool) => ({
+      toolCallId: tool.toolCallId,
+      toolName: tool.toolName,
+      ...(tool.summary ? { summary: tool.summary } : {}),
+      runningForMs: 120_000,
+    })),
+    ...(record.progress?.lastRetry ? { lastRetry: record.progress.lastRetry } : {}),
+    nextReportInMs: 240_000,
+    at: Date.now(),
+    ...overrides,
+  };
+}
+
+describe("delegationAlertText", () => {
+  test("带哨兵、含结构化块，消费一次后清空", () => {
+    const record = makeRecord("alert-1", {
+      progress: {
+        lastProgressAt: 1000,
+        runningTools: [],
+        lastRetry: { attempt: 4, maxRetries: 10, code: "PROVIDER_RATE_LIMITED", at: 900 },
+      },
+    });
+    raiseDelegationAlert(record, stallAlert(record));
+    const text = delegationAlertText([record]);
+    expect(text.startsWith("[[subagent-alert]] ")).toBe(true);
+    expect(text).toContain("<background-agent-stall>");
+    expect(text).toContain("<provider-retry attempt=\"4\" max=\"10\" code=\"PROVIDER_RATE_LIMITED\">");
+    expect(text).toContain("status report, not a failure");
+    expect(record.alerts).toBeUndefined();
+    expect(delegationAlertText([record])).toBe("");
+  });
+
+  test("TaskWait 口径不带哨兵", () => {
+    const record = makeRecord("alert-2", {
+      progress: { lastProgressAt: 1000, runningTools: [] },
+    });
+    raiseDelegationAlert(record, stallAlert(record));
+    const text = delegationAlertText([record], { sentinel: false });
+    expect(text.startsWith("[SYSTEM NOTIFICATION")).toBe(true);
+    expect(text).not.toContain("[[subagent-alert]]");
+  });
+
+  test("生成后有了新进展：过时提醒被丢弃", () => {
+    const record = makeRecord("alert-3", {
+      progress: { lastProgressAt: 1000, runningTools: [] },
+    });
+    raiseDelegationAlert(record, stallAlert(record));
+    record.progress!.lastProgressAt = 2000;
+    expect(delegationAlertText([record])).toBe("");
+    expect(record.alerts).toBeUndefined();
+  });
+
+  test("等审批时丢弃；结算时清空", () => {
+    const record = makeRecord("alert-4", {
+      progress: { lastProgressAt: 1000, runningTools: [] },
+    });
+    raiseDelegationAlert(record, stallAlert(record));
+    expect(delegationAlertText([record], { isWaiting: () => true })).toBe("");
+
+    raiseDelegationAlert(record, stallAlert(record));
+    const run = makeRun([record]);
+    settleDelegation(run, record, settledResult());
+    expect(record.alerts).toBeUndefined();
+    expect(delegationAlertText([record])).toBe("");
+  });
+});
+
+describe("delegationAlertRequestMessage（回合内请求前注入）", () => {
+  test("消费仍成立的提醒并生成隐藏 user 消息", () => {
+    const record = makeRecord("req-1", {
+      progress: { lastProgressAt: 1000, runningTools: [] },
+    });
+    const run = makeRun([record]);
+    raiseDelegationAlert(record, stallAlert(record));
+
+    const message = delegationAlertRequestMessage(run);
+    expect(message?.role).toBe("user");
+    expect(String(message?.content)).toContain("[[subagent-alert]]");
+    expect(String(message?.content)).toContain("<background-agent-stall>");
+    // 写进 Agent 消息历史：请求失败/压缩重建后提醒仍可恢复
+    expect(run.agent.state.messages).toHaveLength(1);
+    expect(run.agent.state.messages[0]).toBe(message!);
+    expect(record.alerts).toBeUndefined();
+    expect(delegationAlertRequestMessage(run)).toBeUndefined();
+    // 不重复写入
+    expect(run.agent.state.messages).toHaveLength(1);
+  });
+
+  test("过时/等审批的提醒不注入", () => {
+    const stale = makeRecord("req-2", {
+      progress: { lastProgressAt: 1000, runningTools: [] },
+    });
+    raiseDelegationAlert(stale, stallAlert(stale));
+    stale.progress!.lastProgressAt = 2000;
+    expect(delegationAlertRequestMessage(makeRun([stale]))).toBeUndefined();
+
+    const waiting = makeRecord("req-3", {
+      progress: { lastProgressAt: 1000, runningTools: [] },
+    });
+    const run = makeRun([waiting]);
+    run.pendingToolApprovals.set("approval-1", {
+      delegationId: waiting.delegationId,
+    } as never);
+    raiseDelegationAlert(waiting, stallAlert(waiting));
+    expect(delegationAlertRequestMessage(run)).toBeUndefined();
+    expect(waiting.alerts).toBeUndefined();
+  });
+
+  test("Stop 之后不再往模型请求里注入", () => {
+    const record = makeRecord("req-stop", {
+      progress: { lastProgressAt: 1000, runningTools: [] },
+    });
+    const run = makeRun([record]);
+    raiseDelegationAlert(record, stallAlert(record));
+    run.stopRequested = true;
+    expect(delegationAlertRequestMessage(run)).toBeUndefined();
+    // 未消费，交给结算清理
+    expect(record.alerts).toHaveLength(1);
+  });
+
+  test("过时提醒之后的当前提醒仍能唤醒同一等待者", async () => {
+    const record = makeRecord("w7", {
+      progress: { lastProgressAt: 1000, runningTools: [] },
+    });
+    // 先放一条过时提醒：等待开始时不应被它唤醒
+    raiseDelegationAlert(record, stallAlert(record));
+    record.progress!.lastProgressAt = 2000;
+
+    const promise = waitForDelegations([record], 1, Date.now() + 5000);
+    setTimeout(() => {
+      raiseDelegationAlert(record, stallAlert(record, { lastProgressAt: 2000 }));
+    }, 10);
+    expect(await promise).toEqual({ timedOut: false, alerted: true });
+    expect(record.alerts).toHaveLength(2);
+  });
+});
+
+describe("进展快照与心跳", () => {
+  test("算进展的活动推进 lastProgressAt；重试只记 lastRetry", () => {
+    const record = makeRecord("progress-1", {
+      progress: { lastProgressAt: 100, runningTools: [] },
+    });
+    expect(
+      applyActivityToProgress(record, {
+        kind: "tool",
+        op: "start",
+        toolCallId: "t1",
+        toolName: "bash",
+        argsSummary: "pnpm test",
+        at: 200,
+      }),
+    ).toBe(true);
+    expect(record.progress?.lastProgressAt).toBe(200);
+    expect(record.progress?.runningTools).toHaveLength(1);
+
+    // 流式增量不算进展
+    expect(
+      applyActivityToProgress(record, {
+        kind: "text",
+        op: "delta",
+        id: "c0",
+        delta: "x",
+        at: 300,
+      }),
+    ).toBe(false);
+    expect(record.progress?.lastProgressAt).toBe(200);
+
+    // provider 重试等待不算进展，只记录重试读数
+    expect(
+      applyActivityToProgress(record, {
+        kind: "retry",
+        attempt: 4,
+        maxRetries: 10,
+        delayMs: 8000,
+        code: "PROVIDER_RATE_LIMITED",
+        at: 400,
+      }),
+    ).toBe(false);
+    expect(record.progress?.lastProgressAt).toBe(200);
+    expect(record.progress?.lastRetry?.attempt).toBe(4);
+    expect(record.progress?.retryStartedAt).toBe(400);
+
+    // 工具结束算进展并移除在途工具
+    expect(
+      applyActivityToProgress(record, {
+        kind: "tool",
+        op: "end",
+        toolCallId: "t1",
+        toolName: "bash",
+        at: 500,
+      }),
+    ).toBe(true);
+    expect(record.progress?.runningTools).toHaveLength(0);
+    expect(record.progress?.lastRetry).toBeUndefined();
+    expect(record.progress?.retryStartedAt).toBeUndefined();
+  });
+
+  test("resume 的 running 活动重置执行起点，心跳按本轮计时", () => {
+    const now = Date.now();
+    const record = makeRecord("progress-resume", {
+      startedAt: now - 86_400_000,
+      executionStartedAt: now - 86_400_000,
+      progress: { lastProgressAt: now - 86_400_000, runningTools: [] },
+    });
+    applyActivityToProgress(record, {
+      kind: "status",
+      status: "running",
+      turns: 1,
+      toolCalls: 0,
+      at: now - 5_000,
+    });
+    expect(record.executionStartedAt).toBe(now - 5_000);
+    const line = delegationHeartbeat(record);
+    expect(line).toContain("running 5s");
+    expect(line).not.toContain("86400s");
+  });
+
+  test("UHP 的 error 事件（maxRetries=0）只记读数，不启动提前提醒", () => {
+    const record = makeRecord("progress-uhp", {
+      progress: { lastProgressAt: 100, runningTools: [] },
+    });
+    applyActivityToProgress(record, {
+      kind: "retry",
+      attempt: 0,
+      maxRetries: 0,
+      delayMs: 0,
+      code: "UHP_ERROR",
+      at: 200,
+    });
+    expect(record.progress?.retryStartedAt).toBeUndefined();
+    expect(record.progress?.lastRetry?.code).toBe("UHP_ERROR");
+  });
+
+  test("心跳带无进展时长与最近重试", () => {
+    const now = Date.now();
+    const line = delegationHeartbeat(
+      makeRecord("hb-1", {
+        startedAt: now - 142_000,
+        progress: {
+          lastProgressAt: now - 130_000,
+          runningTools: [],
+          lastRetry: {
+            attempt: 4,
+            maxRetries: 10,
+            code: "PROVIDER_RATE_LIMITED",
+            at: now - 120_000,
+          },
+        },
+      }),
+    );
+    expect(line).toContain("running 142s");
+    expect(line).toContain("no progress 130s");
+    expect(line).toContain("retrying 4/10 (PROVIDER_RATE_LIMITED)");
   });
 });
 

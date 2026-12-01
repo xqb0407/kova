@@ -1,14 +1,15 @@
 /**
- * 文件树/我的文件/附件中转（对齐 fs.rs 全部 15 命令与错误码字符串）。
+ * 文件树/我的文件/附件中转（对齐 fs.rs 全部命令与错误码字符串；fs_duplicate
+ * 为本地新增的文件副本命令）。
  * 路径守卫同款：cwd 必须命中 kv workspace、task-workspace 子树、资料库根，
  * 或当前项目的虚拟目录根（pi.projectDirs）；相对段拒绝绝对与 `..`；
  * 目标存在时两侧 realpath 防符号链接逃逸。
  */
-import { existsSync, lstatSync, openSync, readSync, closeSync, statSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, openSync, readSync, closeSync, statSync, realpathSync, constants as fsConstants } from "node:fs";
 import type { Dirent } from "node:fs";
-import { cp, readdir, readFile, mkdir, rm, stat, unlink, writeFile } from "node:fs/promises";
+import { copyFile, cp, readdir, readFile, mkdir, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { mkdirSync, readFileSync, renameSync, statSync as fstat } from "node:fs";
-import { join, basename, dirname, extname, resolve } from "node:path";
+import { join, basename, dirname, extname, relative, resolve, sep } from "node:path";
 import { homedir } from "node:os";
 import { appDataDir, sessionsDir } from "./paths";
 import { libraryRoot as libraryRootDir } from "./library";
@@ -671,6 +672,55 @@ export function fsRename(args: { cwd: string; path: string; newName: string }): 
   return { ok: true };
 }
 
+/**
+ * 同目录创建文件副本（资料库树右键）：只复制文件，不支持目录；重名按
+ * Finder 习惯加「 (2)」。suffix 由渲染层按当前语言传入（默认「副本」）。
+ * 连点/并发下 uniqueTarget 的检查与写入之间有窗口：用 COPYFILE_EXCL 独占，
+ * 撞名重新取号，绝不覆盖已有文件。
+ */
+export async function fsDuplicate(args: {
+  cwd: string;
+  path: string;
+  suffix?: string;
+}): Promise<unknown> {
+  const root = resolveRoot(args.cwd ?? "");
+  const src = joinRel(root, args.path ?? "");
+  if (src === root || src === tryRealpath(root)) return fail("bad-path");
+  let st;
+  try {
+    st = lstatSync(src);
+  } catch {
+    return fail("not-found");
+  }
+  if (!st.isFile()) return fail("not-a-file");
+  // suffix 来自渲染层 i18n，仍按文件名规则清一遍：避免被拼出路径分隔符/隐藏名
+  const suffix =
+    String(args.suffix ?? "")
+      .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, "-")
+      .replace(/\s+/g, " ")
+      .trim()
+      .replace(/^\.+/, "")
+      .slice(0, 40) || "副本";
+  const name = basename(src);
+  const ext = extname(name);
+  const stem = name.slice(0, name.length - ext.length);
+  const dir = dirname(src);
+  let dest = uniqueTarget(dir, `${stem} ${suffix}${ext}`);
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      // 异步 copy：大文件不按住主进程事件循环
+      await copyFile(src, dest, fsConstants.COPYFILE_EXCL);
+      break;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== "EEXIST" || attempt >= 19) return fail("copy-failed");
+      dest = uniqueTarget(dir, `${stem} ${suffix}${ext}`);
+    }
+  }
+  const rel = relative(root, dest).split(sep).join("/");
+  return { ok: true, rel, name: basename(dest) };
+}
+
 export async function fsDelete(args: { cwd: string; path: string }): Promise<unknown> {
   const root = resolveRoot(args.cwd ?? "");
   const target = joinRel(root, args.path ?? "");
@@ -1103,6 +1153,7 @@ export function setupFsCommands(register: (name: string, fn: (args: any) => any)
   register("fs_mkdir", (a) => fsMkdir(a));
   register("fs_touch", (a) => fsTouch(a));
   register("fs_rename", (a) => fsRename(a));
+  register("fs_duplicate", (a) => fsDuplicate(a));
   register("fs_move", (a) => fsMove(a));
   register("fs_import", (a) => fsImport(a));
   register("fs_delete", (a) => fsDelete(a));
@@ -1122,13 +1173,45 @@ export function setupFsCommands(register: (name: string, fn: (args: any) => any)
     }
     // 依赖惰性引入：pi-agent / tool-exec 与 fs-cmds 处在同一模块图，静态
     // import 会把工具执行链提前拉起来（且测试环境没有 electron 运行时）。
-    const [pi, tool] = await Promise.all([import("./pi-agent"), import("./tool-exec")]);
+    const [pi, tool, pty] = await Promise.all([
+      import("./pi-agent"),
+      import("./tool-exec"),
+      import("./pty"),
+    ]);
+    // 任务根内的终端/后台任务会继续写盘（stopWriters 只停 sidecar），
+    // 迁移收尾会清旧根：必须先把这些写入者也纳入忙判定。
+    const currentTaskRoot = (): string => {
+      const root = taskWorkspaceRoot();
+      try {
+        return realpathSync(root);
+      } catch {
+        return resolve(root);
+      }
+    };
+    const canonical = (p: string): string => {
+      try {
+        return realpathSync(p);
+      } catch {
+        return resolve(p);
+      }
+    };
+    const withinRoot = (p: string, root: string): boolean =>
+      p === root || p.startsWith(root + "/") || p.startsWith(root + "\\");
     return setTaskWorkspaceRoot(String(a?.root ?? ""), {
       migrate: a?.migrate === true,
       // 忙判定：宿主在飞工具 + sidecar 活动轮次（渲染层守卫在通道未就绪时
-      // 可能漏判，这里以主进程看到的同一份起止广播兜底）
-      busyReason: () =>
-        tool.activeToolCount() > 0 || pi.piActiveTurnCount() > 0 ? "busy" : null,
+      // 可能漏判，这里以主进程看到的同一份起止广播兜底）；后台 bash 任务
+      // 与 cwd 落在任务根内的终端跨回合存活，同样会写盘，一并拦。
+      busyReason: () => {
+        if (tool.activeToolCount() > 0 || pi.piActiveTurnCount() > 0) return "busy";
+        if (tool.listRunningBgTasks().length > 0) return "busy";
+        const root = currentTaskRoot();
+        return pty
+          .listPtySessions()
+          .some((s) => s.cwd && withinRoot(canonical(s.cwd), root))
+          ? "busy"
+          : null;
+      },
       stopWriters: async () => {
         const wasRunning = pi.piAgentRunning();
         if (wasRunning) await pi.killOnExit();

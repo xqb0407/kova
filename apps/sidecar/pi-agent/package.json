@@ -11,6 +11,7 @@
     "test:goal": "bun test test/goal",
     "test:behavior": "bun run e2e-behavior/run.ts",
     "test:isolated": "bun scripts/run-tests-isolated.mjs",
+    "sim:kb": "bun run scripts/simulate-kb-tools.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

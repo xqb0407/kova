@@ -48,6 +48,8 @@ type ScriptedTurn = {
 
 const turnScript: ScriptedTurn[] = [];
 let turnIndex = 0;
+/** 仅下一次 scriptedStream 生效的闸门：用于构造「宿主轮未收尾时并入」场景 */
+let turnGate: Promise<void> | null = null;
 
 function usage() {
   return {
@@ -87,7 +89,9 @@ function scriptedStream(): AssistantMessageEventStream {
   const content: AssistantMessage["content"] = [];
   let index = 0;
   const push = stream.push.bind(stream);
-  queueMicrotask(() => {
+  const gate = turnGate;
+  turnGate = null;
+  const emit = () => {
     try {
       push({ type: "start", partial });
       if (turn.text) {
@@ -138,7 +142,9 @@ function scriptedStream(): AssistantMessageEventStream {
         error: { ...partialOf(), stopReason: "error", errorMessage: String(error) },
       } as never);
     }
-  });
+  };
+  if (gate) void gate.then(emit);
+  else queueMicrotask(emit);
   return stream;
 }
 
@@ -213,13 +219,23 @@ mock.module("../src/model/model-catalog", () => overrideNamespace(catalogShimOri
 /* ---------------------------- 协议层与捕获 ---------------------------- */
 
 const { initStorage } = await import("../src/storage/storage");
-const { dispatchPrompt } = await import("../src/protocol/protocol");
+const { dispatch: dispatchCommand, dispatchPrompt } = await import("../src/protocol/protocol");
 const { resolveSession } = await import("../src/sessions/sessions");
 const { runCompaction, defaultSummarize } = await import("../src/agent/context");
 const { readCompaction } = await import("../src/sessions/transcript");
 const { initCapabilities } = await import("../src/agent/assembly");
 const { installLocalHost } = await import("../src/local-host");
 const { clearTodoState } = await import("../src/todo/todo");
+const {
+  isQueuePaused,
+  isTurnBusy,
+  queueSnapshot,
+  resetQueueForTests,
+} = await import("../src/sessions/prompt-queue");
+const {
+  resetSteerDeliveriesForTests,
+  steerDeliveriesFor,
+} = await import("../src/sessions/steer-delivery");
 
 const tmp = mkdtempSync(join(tmpdir(), "kova-e2e-behavior-"));
 const ws = join(tmp, "ws");
@@ -265,6 +281,47 @@ async function dispatch(text: string, reqId: string): Promise<void> {
   console.error(`[e2e] dispatch ${reqId} start`);
   await dispatchPrompt(reqId, { type: "prompt", text, threadId: "th-e2e", cwd: ws });
   console.error(`[e2e] dispatch ${reqId} settled`);
+}
+
+async function waitUntil(
+  condition: () => boolean,
+  label: string,
+  timeoutMs = 5_000,
+): Promise<void> {
+  const started = Date.now();
+  while (!condition()) {
+    if (Date.now() - started > timeoutMs) {
+      throw new Error(`timeout waiting for ${label}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+/** 捕获协议 stdout（send 写 stdout）以断言 thread_snapshot 回包 */
+async function captureStdout(
+  run: () => Promise<void>,
+): Promise<Record<string, unknown>[]> {
+  const chunks: string[] = [];
+  const original = process.stdout.write.bind(process.stdout);
+  (process.stdout as unknown as { write: (c: unknown) => boolean }).write = (
+    chunk: unknown,
+  ) => {
+    chunks.push(String(chunk));
+    return true;
+  };
+  try {
+    await run();
+  } finally {
+    (process.stdout as unknown as { write: (c: unknown) => boolean }).write =
+      original as unknown as (c: unknown) => boolean;
+  }
+  return chunks.map((line) => {
+    try {
+      return JSON.parse(line) as Record<string, unknown>;
+    } catch {
+      return {};
+    }
+  });
 }
 
 // 预建 run 并切到完全访问：harness 没有人应答审批卡，默认 ask 档下
@@ -334,6 +391,85 @@ await check("压缩：摘要落 checkpoint 且 run 上下文被替换", async ()
   });
   const cp = readCompaction(run.sessionId);
   return Boolean(outcome.ok && outcome.summarized) && Boolean(cp?.summary?.includes("Ran six echo steps"));
+});
+
+// 场景 4：并入后「切会话」→ 快照恢复等待行；轮末未回应回队并结算
+await check("并入投递跨快照恢复，轮末未回应回队并停止等待行", async () => {
+  resetQueueForTests();
+  resetSteerDeliveriesForTests();
+  const steerRun = await resolveSession("th-e2e-steer", undefined, ws);
+  steerRun.approvalLevel = "auto";
+  steerRun.cacheWarmer = undefined;
+  const sid = steerRun.sessionId;
+
+  turnIndex = 0;
+  turnScript.length = 0;
+  turnScript.push({
+    toolCalls: [{ id: "c-gate", name: "bash", arguments: { command: "echo gate" } }],
+  });
+  let release!: () => void;
+  turnGate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+
+  // 宿主轮先挂起：模拟「派发子 agent / 长工具期间」
+  const first = dispatchPrompt("e2e-steer-a", {
+    type: "prompt",
+    text: "long run",
+    threadId: "th-e2e-steer",
+    cwd: ws,
+  });
+  await waitUntil(() => isTurnBusy("th-e2e-steer"), "steer host turn busy");
+
+  // 并入：受理后应进入 active 投递集合，但不在普通 FIFO 队列里
+  await dispatchPrompt("e2e-steer-b", {
+    type: "prompt",
+    text: "steer me",
+    threadId: "th-e2e-steer",
+    cwd: ws,
+    steer: true,
+    sessionId: sid,
+  });
+  const accepted = steerDeliveriesFor(sid);
+
+  // 模拟切回会话：thread_snapshot 必须带出该等待行
+  const lines = await captureStdout(async () => {
+    await dispatchCommand("e2e-steer-snap", {
+      type: "thread_snapshot",
+      sessionId: sid,
+    });
+  });
+  const snapLine = lines.find((line) => line.id === "e2e-steer-snap");
+  const snapped = (
+    snapLine?.snapshot as
+      | { metadata?: { steerDeliveries?: { requestId?: string }[] } }
+      | undefined
+  )?.metadata?.steerDeliveries;
+
+  // 用户停止：宿主轮未回应这条并入，轮末回收进普通队列并暂停
+  await dispatchCommand("e2e-steer-abort", {
+    type: "abort",
+    threadId: "th-e2e-steer",
+  });
+  release();
+  await first;
+
+  const after = steerDeliveriesFor(sid);
+  const queued = queueSnapshot("th-e2e-steer").map((item) => item.reqId);
+  const paused = isQueuePaused("th-e2e-steer");
+  resetQueueForTests();
+  resetSteerDeliveriesForTests();
+
+  return (
+    accepted.some(
+      (item) => item.requestId === "e2e-steer-b" && item.phase === "accepted",
+    ) &&
+    Array.isArray(snapped) &&
+    snapped.some((item) => item.requestId === "e2e-steer-b") &&
+    after.length === 0 &&
+    queued.includes("e2e-steer-b") &&
+    paused
+  );
 });
 
 clearTodoState("th-e2e");

@@ -10,11 +10,13 @@
  * provider 侧的 prompt cache 才命中。
  */
 import type { AgentTool } from "@earendil-works/pi-agent-core";
+import { join } from "node:path";
 import { buildMcpTool } from "../mcp/mcp-tools";
 import { formatSkillsForSystemPrompt } from "../vendor/pi-harness/skills";
 import { loadMcpServers } from "../mcp/mcp-config";
 import { ensureSkillsLoaded, skillsSnapshot } from "../skills/discovery";
-import { buildKnowledgeTool } from "./knowledge";
+import { libraryRootGet } from "../storage/hostdb";
+import { buildKnowledgeTool, libraryRelFromPath } from "./knowledge";
 import { buildSubagentMemoryTools, subagentMemoryDir, subagentMemoryPromptBlock } from "./memory";
 import type { SubagentDefinition } from "./subagent-definitions";
 import type { ApprovalLevel } from "../types";
@@ -58,13 +60,20 @@ function skillsBlock(
   };
 }
 
-/** 知识源目录：每源一行，正文不进提示词 */
+/** 知识源目录：每源一行，正文不进提示词。`library:` 前缀在模型可见处
+ *  展开成资料库绝对路径（它随后要按路径 read，逻辑前缀对它没有意义）。 */
 function knowledgeBlock(
   definition: SubagentDefinition,
+  libraryRoot?: string,
 ): { block: string; sources: NonNullable<SubagentDefinition["knowledge"]> } {
   const sources = definition.knowledge ?? [];
   if (sources.length === 0) return { block: "", sources };
-  const lines = sources.map((s) => `- ${s.name} (${s.path})`);
+  const displayPath = (raw: string) => {
+    const rel = libraryRelFromPath(raw);
+    if (!libraryRoot || rel === null) return raw;
+    return join(libraryRoot, rel);
+  };
+  const lines = sources.map((s) => `- ${s.name} (${displayPath(s.path)})`);
   return { block: `<knowledge_sources>\n${lines.join("\n")}\n</knowledge_sources>`, sources };
 }
 
@@ -134,11 +143,29 @@ export async function resolveSubagentCapabilities(
     }
   }
 
-  // 3) 知识源：目录 + kb_search（仅 files 类；mcp 类走下面的网关）
-  const knowledge = knowledgeBlock(definition);
+  // 3) 知识源：目录 + kb_search（仅 files 类；mcp 类走下面的网关）。
+  //    `library:` 前缀的源以资料库根为基准解析（资料库在工作区外，工作区
+  //    相对 path 表达不了）。拿不到根时该源无命中，留一条诊断说明原因。
+  const needsLibrary = (definition.knowledge ?? []).some(
+    (s) => libraryRelFromPath(s.path) !== null,
+  );
+  let libraryRoot: string | undefined;
+  if (needsLibrary) {
+    try {
+      libraryRoot = (await libraryRootGet()).root?.trim() || undefined;
+    } catch {
+      libraryRoot = undefined;
+    }
+    if (!libraryRoot) {
+      diagnostics.push(
+        `[${definition.name}] library knowledge sources are unavailable: library root not configured`,
+      );
+    }
+  }
+  const knowledge = knowledgeBlock(definition, libraryRoot);
   if (knowledge.block) blocks.push(knowledge.block);
   if (knowledge.sources.length > 0) {
-    tools.push(buildKnowledgeTool(cwd, knowledge.sources));
+    tools.push(buildKnowledgeTool(cwd, knowledge.sources, libraryRoot));
   }
 
   // 4) MCP：作用域化网关。allowedNames 用定义里声明的原始名单而非

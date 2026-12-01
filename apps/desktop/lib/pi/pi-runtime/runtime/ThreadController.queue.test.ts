@@ -199,6 +199,102 @@ describe("排队发送：条目 id = 真实 reqId（乐观镜像可被逐项操�
     expect(fixture.controller.getState().queue.followUp).toEqual([]);
   });
 
+  it("start 帧不再清理并入投递等待行（服务端权威）", async () => {
+    const fixture = makeQueueFixture();
+    fixture.controller.connect();
+    await fixture.controller.queueSteer("pi-steer", {
+      id: "pi-steer",
+      content: "并入",
+    });
+    expect(fixture.controller.getState().steerDeliveries).toEqual([
+      { requestId: "pi-steer", text: "并入", phase: "accepted" },
+    ]);
+    // start 只承担队列对账；投递等待行等气泡/回队行接管
+    fixture.startPrompt("pi-steer");
+    expect(fixture.controller.getState().steerDeliveries).toHaveLength(1);
+  });
+
+  it("queueSteer 明确拒绝：移除本地 submitting 等待行", async () => {
+    const client = {
+      queueSteer: async () => {
+        throw new Error("no active turn to steer into: pi-x");
+      },
+    } as unknown as PiClient;
+    const controller = new PiThreadController(client, "thread-1");
+    await expect(
+      controller.queueSteer("pi-x", { id: "pi-x", content: "x" }),
+    ).rejects.toThrow("no active turn");
+    expect(controller.getState().steerDeliveries).toEqual([]);
+  });
+
+  it("queueSteer 超时：保留等待行并对目标会话对账", async () => {
+    let reads = 0;
+    const client = {
+      queueSteer: async () => {
+        throw new Error("request timed out");
+      },
+      getThread: async () => {
+        reads += 1;
+        return {
+          metadata: {
+            id: "thread-1",
+            status: "running",
+            steerDeliveries: [
+              { requestId: "pi-x", text: "x", phase: "accepted" },
+            ],
+          },
+          messages: [],
+        };
+      },
+    } as unknown as PiClient;
+    const controller = new PiThreadController(client, "thread-1");
+    await expect(
+      controller.queueSteer("pi-x", { id: "pi-x", content: "x" }),
+    ).rejects.toThrow("timed out");
+    // 传输超时不等于未受理：不能直接撤条
+    expect(controller.getState().steerDeliveries[0]?.phase).toBe("submitting");
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    expect(reads).toBeGreaterThan(0);
+    // 对账快照带回 accepted，等待行继续存在
+    expect(controller.getState().steerDeliveries[0]?.phase).toBe("accepted");
+    controller.dispose();
+  });
+
+  it("旧并入请求回调不清理同 ID 的新尝试", async () => {
+    let rejectOld!: (error: Error) => void;
+    let resolveNew!: () => void;
+    let calls = 0;
+    const client = {
+      queueSteer: async () => {
+        calls += 1;
+        if (calls === 1) {
+          return new Promise<void>((_, reject) => {
+            rejectOld = reject;
+          });
+        }
+        return new Promise<void>((resolve) => {
+          resolveNew = resolve;
+        });
+      },
+    } as unknown as PiClient;
+    const controller = new PiThreadController(client, "thread-1");
+    const entry = { id: "pi-1", content: "same" };
+    const first = controller.queueSteer("pi-1", entry).catch(() => {});
+    const second = controller.queueSteer("pi-1", entry);
+    expect(controller.getState().steerDeliveries[0]?.phase).toBe("submitting");
+
+    rejectOld(new Error("no active turn to steer into: pi-1"));
+    await first;
+    // 旧回调只属于自己的 attempt，不能删掉第二次的 submitting
+    expect(controller.getState().steerDeliveries).toHaveLength(1);
+    expect(controller.getState().steerDeliveries[0]?.phase).toBe("submitting");
+
+    resolveNew();
+    await second;
+    expect(controller.getState().steerDeliveries[0]?.phase).toBe("accepted");
+    controller.dispose();
+  });
+
   it("✕ 删除：本地条目立即消失，且按真实 reqId 通知服务端", async () => {
     const fixture = makeQueueFixture();
     fixture.controller.connect();

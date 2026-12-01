@@ -4,7 +4,7 @@ import type {
   BeforeToolCallContext,
   BeforeToolCallResult,
 } from "@earendil-works/pi-agent-core";
-import type { AssistantMessage, TextContent } from "@earendil-works/pi-ai";
+import type { AssistantMessage, JsonValue, TextContent } from "@earendil-works/pi-ai";
 import { obj, str } from "@earendil-works/pi-schema";
 import type { Running } from "../../src/types";
 import { createRunCodeTool } from "../../src/tools/ptc/run-code-tool";
@@ -251,38 +251,185 @@ describe("run_code", () => {
   }, 10_000);
 });
 
-describe("run_code 的 MCP 可见性", () => {
-  test("网关与直接暴露工具都不进脚本工具面", async () => {
-    let called = false;
-    const makeMcpTool = (name: string): AgentTool => ({
-      name,
-      label: name,
-      description: "mcp test tool",
-      parameters: obj({}),
-      execute: async () => {
-        called = true;
-        return { content: [{ type: "text", text: "should not run" }], details: {} };
-      },
-    });
-    const tool = createRunCodeTool(
-      makeRun([readTool(), makeMcpTool("mcp"), makeMcpTool("mcp__fake__echo")]),
-    );
+describe("run_code 的 MCP 工具面", () => {
+  test("网关与直连工具都进脚本", async () => {
+    const gateway: AgentTool = {
+      name: "mcp",
+      label: "MCP",
+      description: "mcp gateway",
+      parameters: obj({ action: str() }),
+      execute: async () => ({
+        content: [{ type: "text", text: "mcp status ok" }],
+        details: {},
+      }),
+    };
+    const direct: AgentTool = {
+      name: "mcp__fake__echo",
+      label: "mcp__fake__echo",
+      description: "mcp direct tool",
+      parameters: obj({ text: str() }),
+      execute: async (_id, params) => ({
+        content: [{ type: "text", text: `direct:${(params as { text: string }).text}` }],
+        details: {},
+      }),
+    };
+    const tool = createRunCodeTool(makeRun([readTool(), gateway, direct]));
     const result = await tool.execute(
       "tc1",
       {
         code: `
-          let gatewayError = "";
-          let directError = "";
-          try { await tools.mcp({ action: "status" }); } catch (e) { gatewayError = String(e); }
-          try { await tools.mcp__fake__echo({ text: "x" }); } catch (e) { directError = String(e); }
-          return { gatewayError, directError };
+          const status = await tools.mcp({ action: "status" });
+          const echoed = await tools.mcp__fake__echo({ text: "x" });
+          return { gateway: status.output, direct: echoed.output };
         `,
       },
       undefined,
     );
     const text = textOf(result);
-    expect(text).toContain("tools.mcp does not exist");
-    expect(text).toContain("tools.mcp__fake__echo does not exist");
-    expect(called).toBe(false);
+    expect(text).toContain("mcp status ok");
+    expect(text).toContain("direct:x");
+    // 网关渲染完整声明；直连工具只列名字（schema 已在主工具表里）
+    expect(tool.description).toContain("mcp(args:");
+    expect(tool.description).toContain("- tools.mcp__fake__echo: mcp direct tool");
+    expect(tool.description).toContain("tools.mcp__<server>__<tool>");
+  });
+
+  test("MCP 子调用顺序执行，Promise.all 也不会交错", async () => {
+    const events: string[] = [];
+    const makeSequential = (name: string): AgentTool => ({
+      name,
+      label: name,
+      description: `${name} test tool`,
+      parameters: obj({ tool: str() }),
+      execute: async (_id, params) => {
+        const label = String((params as { tool?: string }).tool ?? name);
+        events.push(`start:${label}`);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        events.push(`end:${label}`);
+        return { content: [{ type: "text", text: label }], details: {} };
+      },
+    });
+    const tool = createRunCodeTool(
+      makeRun([readTool(), makeSequential("mcp"), makeSequential("mcp__fake__echo")]),
+    );
+    const result = await tool.execute(
+      "tc1",
+      {
+        code: `
+          const results = await Promise.all([
+            tools.mcp({ tool: "a" }),
+            tools.mcp__fake__echo({ tool: "b" }),
+          ]);
+          return results.map((r) => r.output);
+        `,
+      },
+      undefined,
+    );
+
+    expect(textOf(result)).toContain("Script completed");
+    expect(events).toEqual(["start:a", "end:a", "start:b", "end:b"]);
+  });
+
+  test("网关的 search/describe 结构化 data 在脚本里可用", async () => {
+    const gateway: AgentTool = {
+      name: "mcp",
+      label: "MCP",
+      description: "mcp gateway",
+      parameters: obj({ action: str(), query: str() }),
+      execute: async (_id, params) => {
+        const { action } = params as { action: string };
+        const structuredContent: JsonValue =
+          action === "search"
+            ? {
+                query: "echo",
+                total: 1,
+                matched: 1,
+                hits: [{ server: "fake", tool: "echo", name: "fake__echo", score: 10 }],
+              }
+            : {
+                found: true,
+                name: "fake__echo",
+                inputSchema: { type: "object", properties: { text: { type: "string" } } },
+              };
+        return {
+          content: [{ type: "text" as const, text: action === "search" ? "fake__echo — echo" : "schema" }],
+          details: {},
+          structuredContent,
+        };
+      },
+    };
+    const tool = createRunCodeTool(makeRun([readTool(), gateway]));
+    const result = await tool.execute(
+      "tc1",
+      {
+        code: `
+          const search = await tools.mcp({ action: "search", query: "echo" });
+          const hit = search.data.hits[0];
+          const described = await tools.mcp({ action: "describe", query: hit.name });
+          return { name: hit.name, prop: Object.keys(described.data.inputSchema.properties)[0] };
+        `,
+      },
+      undefined,
+    );
+    const text = textOf(result);
+    expect(text).toContain('"name":"fake__echo"');
+    expect(text).toContain('"prop":"text"');
+  });
+
+  test("脚本启动后当前工具表不再包含该工具：子调用被拒绝", async () => {
+    const run = makeRun([readTool()]);
+    const tool = createRunCodeTool(run);
+    // 模拟 applyMode(ask/plan) 后当前工具表已收走 read；脚本手里的桥仍是旧快照
+    run.agent.state.tools = [];
+    const result = await tool.execute(
+      "tc1",
+      {
+        code: `
+          const r = await tools.read({ path: "x" });
+          return { status: r.status, isError: r.isError, code: r.error?.code };
+        `,
+      },
+      undefined,
+    );
+    const text = textOf(result);
+    expect(text).toContain('"status":"error"');
+    expect(text).toContain('"isError":true');
+    expect(text).toContain("PTC_TOOL_NOT_ALLOWED");
+  });
+
+  test("只读档下（ask/plan）MCP 子调用一律拒绝，run_code 不能成为只读旁路", async () => {
+    let called = false;
+    const gateway: AgentTool = {
+      name: "mcp",
+      label: "MCP",
+      description: "mcp gateway",
+      parameters: obj({ action: str() }),
+      execute: async () => {
+        called = true;
+        return { content: [{ type: "text", text: "should not run" }], details: {} };
+      },
+    };
+    for (const mode of ["ask", "plan"] as const) {
+      called = false;
+      const run = makeRun([readTool(), gateway]);
+      // 快照漂移场景：run_code 残留在只读档工具表里
+      run.mode = mode;
+      run.agent.state.tools = [readTool(), gateway];
+      const tool = createRunCodeTool(run);
+      const result = await tool.execute(
+        `tc-${mode}`,
+        {
+          code: `
+            const r = await tools.mcp({ action: "call" });
+            return { status: r.status, code: r.error?.code };
+          `,
+        },
+        undefined,
+      );
+      const text = textOf(result);
+      expect(text).toContain('"status":"error"');
+      expect(text).toContain("PTC_TOOL_NOT_ALLOWED");
+      expect(called).toBe(false);
+    }
   });
 });

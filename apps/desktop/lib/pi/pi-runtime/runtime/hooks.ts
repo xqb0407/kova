@@ -81,6 +81,8 @@ export const usePiQueue = () => {
   return useMemo(
     () => ({
       queue: extras.queue,
+      /** 并入投递等待行（独立于 queue.followUp/steering）。 */
+      deliveries: extras.steerDeliveries,
       cancel: extras.queueCancel,
       promote: extras.queuePromote,
       steer: extras.queueSteer,
