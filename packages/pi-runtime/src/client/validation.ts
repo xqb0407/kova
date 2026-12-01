@@ -252,6 +252,26 @@ const isQueuedMessage = (value: unknown): boolean =>
   typeof value.mode === "string" &&
   typeof value.content === "string";
 
+const STEER_DELIVERY_PHASES = new Set([
+  "submitting",
+  "accepted",
+  "recorded",
+  "requeued",
+  "cancelled",
+  "rejected",
+]);
+
+const isSteerDelivery = (value: unknown): boolean =>
+  isRecord(value) &&
+  typeof value.requestId === "string" &&
+  typeof value.text === "string" &&
+  typeof value.phase === "string" &&
+  STEER_DELIVERY_PHASES.has(value.phase) &&
+  isOptionalString(value.turnId) &&
+  isOptionalNumber(value.messageSeq) &&
+  isOptionalString(value.error) &&
+  (value.attachments === undefined || Array.isArray(value.attachments));
+
 const isThreadConfig = (value: unknown): boolean =>
   value === undefined ||
   (isRecord(value) &&
@@ -267,6 +287,9 @@ export const isThreadMetadata = (value: unknown): value is PiThreadMetadata =>
   (value.queuedMessages === undefined ||
     (Array.isArray(value.queuedMessages) &&
       value.queuedMessages.every(isQueuedMessage))) &&
+  (value.steerDeliveries === undefined ||
+    (Array.isArray(value.steerDeliveries) &&
+      value.steerDeliveries.every(isSteerDelivery))) &&
   isOptionalString(value.title) &&
   isOptionalString(value.workspacePath) &&
   isOptionalBoolean(value.archived) &&

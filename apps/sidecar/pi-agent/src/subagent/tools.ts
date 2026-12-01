@@ -22,10 +22,13 @@ import {
 import { buildSubagentMgmtTools } from "./subagent-mgmt-tools";
 import type { DelegationRecord, Running } from "../types";
 import {
+  delegationAlertText,
   delegationHeartbeat,
+  delegationWaitingForApproval,
   parseModelKey,
   pushActivity,
   registerDelegation,
+  raiseDelegationAlert,
   runningDelegations,
   settleDelegation,
   waitForDelegations,
@@ -36,6 +39,7 @@ import {
   SUBAGENT_WAIT_TOOL_NAME,
 } from "./delegation";
 import { SubagentRun } from "./run";
+import { clearSubagentRetry, startSubagentStallClock } from "./stall";
 import { UhpSubagentRun } from "./uhp-run";
 import { resolveSubagentCapabilities } from "./capabilities";
 import { clearApprovalsForDelegation, subagentToolGate } from "../agent/modes";
@@ -205,6 +209,8 @@ function launchSubagentRun(launch: LaunchParams): void {
     },
     signal: controller.signal,
     onActivity: (item) => pushActivity(record, item),
+    // 重试恢复出流：清掉 lastRetry/retryStartedAt，避免长流式回复被误报成重试
+    onRetrySettled: () => clearSubagentRetry(record),
     // 每轮中途存档：sidecar 在委派执行中被重启时，resume 仍能拿到最后一个
     // 完整轮次（settle 的终态存档仍是权威版本）
     onHistory: (messages) => {
@@ -217,6 +223,13 @@ function launchSubagentRun(launch: LaunchParams): void {
   record.sendMessage = (text: string) => delegate.steer(text);
   // 结束时的会话历史存档：settleDelegation 消费（resume 初始上下文）
   record.archiveHistory = () => delegate.historySnapshot();
+  // 停滞钟（ZCode background-stall）：无进展时提醒父代理；结算时 settleDelegation 停表
+  startSubagentStallClock(record, {
+    isWaiting: () => delegationWaitingForApproval(run, record),
+    // 只入队 + 通知等待方；回合内投递由 parent prepareRequest 在模型请求前消费。
+    // 不在这里 steer：steering 会等本次响应里的工具执行完，TaskWait 反而被它阻塞。
+    remind: (alert) => raiseDelegationAlert(record, alert),
+  });
   /** SubagentStop：子代理收尾后通知一次（含意外 rejection），通知式不影响结算 */
   const fireSubagentStop = (status: string) => {
     fireHookEvent(
@@ -314,6 +327,10 @@ function launchUhpSubagentRun(launch: LaunchParams): void {
   };
   record.sendMessage = (text: string) => delegate.steer(text);
   record.archiveHistory = () => delegate.historySnapshot();
+  startSubagentStallClock(record, {
+    isWaiting: () => delegationWaitingForApproval(run, record),
+    remind: (alert) => raiseDelegationAlert(record, alert),
+  });
 
   const fireSubagentStop = (status: string) => {
     fireHookEvent(
@@ -698,9 +715,12 @@ export function buildSubagentTools(
         activity: [],
         stopRequested: false,
         startedAt: Date.now(),
+        executionStartedAt: Date.now(),
         turns: 0,
         toolCalls: 0,
         reportedToParent: false,
+        progress: { lastProgressAt: Date.now(), runningTools: [] },
+        alerts: [],
         completion,
         resolveCompletion,
         // launchSubagentRun 同步接管 abort（用自己的 AbortController）
@@ -771,7 +791,7 @@ export function buildSubagentTools(
     name: SUBAGENT_WAIT_TOOL_NAME,
     label: "Task Wait",
     description:
-      "Wait for one or more subagents started by Task and return their reports. `delegationIds` defaults to every running subagent; use mode \"any\" with `minCompleted` to converge as soon as the first (or first N) finish. Settled delegations return immediately, so re-reading a report by id is cheap. A wait timeout is not a failure: unfinished delegates keep working and the runtime delivers their reports when they finish.",
+      "Wait for one or more subagents started by Task and return their reports. `delegationIds` defaults to every running subagent; use mode \"any\" with `minCompleted` to converge as soon as the first (or first N) finish. Settled delegations return immediately, so re-reading a report by id is cheap. A wait timeout is not a failure: unfinished delegates keep working and the runtime delivers their reports when they finish. The wait may also return early with a `background-agent-stall` status report when a running subagent makes no progress (for example, repeated provider retries); that is still not a failure — decide whether to keep waiting, send it a correction, or stop and re-delegate.",
     parameters: obj({
       delegationIds: opt(
         arr(str({ description: "Delegation ids returned by Task (full or 8-char prefix)." }), {
@@ -829,10 +849,18 @@ export function buildSubagentTools(
           ? targets.length
           : Math.min(Math.max(minCompleted, 1), targets.length);
       const deadline = Date.now() + timeoutSeconds * 1000;
-      const timedOut = await waitForDelegations(targets, targetCompleted, deadline, signal);
+      const outcome = await waitForDelegations(targets, targetCompleted, deadline, signal);
       for (const record of targets) {
         if (record.status !== "running") record.reportedToParent = true;
       }
+      // 停滞提醒：只消费本次等待目标名下的未投递项；工具结果里不需要上屏哨兵。
+      // Stop 之后不再打扰父代理（委派正在中止）。
+      const alertText = run.stopRequested
+        ? ""
+        : delegationAlertText(targets, {
+            sentinel: false,
+            isWaiting: (record) => delegationWaitingForApproval(run, record),
+          });
       const results = targets.map((record) => ({
         id: record.delegationId.slice(0, 8),
         agent: record.agentName,
@@ -842,15 +870,24 @@ export function buildSubagentTools(
             ? delegationHeartbeat(record)
             : (record.result?.report ?? `(${record.status} without a report)`),
       }));
-      const note = timedOut
-        ? `Still running after ${timeoutSeconds}s: ${results.filter((r) => r.status !== "running").length}/${targets.length} finished. This is not a failure — unfinished delegates keep working and the runtime will deliver their reports when they finish. Call TaskStop only to cancel.`
-        : mode === "any"
-          ? `Converged after ${results.filter((r) => r.status !== "running").length} of ${targets.length} finished.`
-          : "";
+      const finished = results.filter((r) => r.status !== "running").length;
+      // 提醒可能在出队时已过时（有了新进展/在等审批）：没有实际投递文本时
+      // 不能按「收到了停滞报告」措辞，否则模型会对一条不存在的报告做反应。
+      const deliveredAlert = alertText.trim().length > 0;
+      const note = deliveredAlert
+        ? `The wait ended early because a running subagent reported no progress: ${finished}/${targets.length} finished. It is still running — this is a status report, not a failure. Keep waiting with TaskWait, correct it with SendMessage, or stop it with TaskStop.`
+        : outcome.timedOut
+          ? `Still running after ${timeoutSeconds}s: ${finished}/${targets.length} finished. This is not a failure — unfinished delegates keep working and the runtime will deliver their reports when they finish. Call TaskStop only to cancel.`
+          : outcome.alerted
+            ? `The wait returned early: ${finished}/${targets.length} finished; the subagent is still running. Call TaskWait again to keep waiting.`
+            : mode === "any"
+              ? `Converged after ${finished} of ${targets.length} finished.`
+              : "";
       const unknownNote = unknownIds.length
         ? `Unknown delegation ids (not found in this session): ${unknownIds.join(", ")}.`
         : "";
       const text = [
+        alertText,
         results
           .map((r) => `- ${r.agent} (${r.id}, ${r.status}):\n${r.report}`)
           .join("\n\n"),
@@ -861,7 +898,17 @@ export function buildSubagentTools(
         .join("\n\n");
       return {
         content: [{ type: "text" as const, text }],
-        details: { status: timedOut ? "timeout" : "completed", delegations: results },
+        details: {
+          status: deliveredAlert
+            ? "attention"
+            : outcome.alerted
+              ? "early"
+              : outcome.timedOut
+                ? "timeout"
+                : "completed",
+          alerted: outcome.alerted,
+          delegations: results,
+        },
       };
     },
   };

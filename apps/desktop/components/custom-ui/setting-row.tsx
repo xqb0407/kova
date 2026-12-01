@@ -6,8 +6,10 @@ import type { FC, ReactNode } from "react";
 export const SettingRow: FC<{
   label: string;
   desc?: string;
+  /** 说明文案的 id：右侧控件可用 aria-describedby 指向它（屏幕阅读器读档位说明） */
+  descId?: string;
   children: ReactNode;
-}> = ({ label, desc, children }) => (
+}> = ({ label, desc, descId, children }) => (
   <div
     data-setting-label={label}
     className="flex min-h-11 items-center justify-between gap-4 rounded-xl px-3 py-2"
@@ -16,7 +18,7 @@ export const SettingRow: FC<{
       <div className="text-sm font-medium">{label}</div>
       {desc && (
         // text-pretty：窄容器里避免最后一行只剩一两个字的孤行
-        <div className="text-muted-foreground text-ui leading-5 text-pretty">
+        <div id={descId} className="text-muted-foreground text-ui leading-5 text-pretty">
           {desc}
         </div>
       )}

@@ -82,6 +82,7 @@ import {
   isAutoContinueMessage,
   isCapabilityReminderMessage,
   isGoalInternalMessage,
+  isSubagentAlertMessage,
   isSubagentReportMessage,
   type PendingInteraction,
   type QueueAttachment,
@@ -425,7 +426,8 @@ export class PiClientBase implements PiClient {
       isAutoContinueMessage(line) ||
       isGoalInternalMessage(line) ||
       isCapabilityReminderMessage(line) ||
-      isSubagentReportMessage(line);
+      isSubagentReportMessage(line) ||
+      isSubagentAlertMessage(line);
     const threadId = snapshot.metadata.id;
     const threadRunning = snapshot.metadata.status === "running";
     let anchorSeq: number | undefined;

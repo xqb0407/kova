@@ -46,6 +46,8 @@ import {
   isCapabilityReminderText,
   isGoalInternalMessage,
   isGoalInternalText,
+  isSubagentAlertMessage,
+  isSubagentAlertText,
   isSubagentReportMessage,
   isSubagentReportText,
   parseImGroupPrompt,
@@ -58,6 +60,7 @@ import { sessionPath } from "../storage/storage";
 import { sessionGet, sessionRename, sessionTouch } from "../storage/hostdb";
 import { emitThreadEvent } from "../protocol/thread-events";
 import { sendSessionsChanged } from "../protocol/stream";
+import { noteSteerRecorded } from "./steer-delivery";
 import {
   getModels,
   makeSessionAffinityHeaders,
@@ -967,7 +970,8 @@ export function isTruncationStoppedRow(
       n?.role === "user" &&
       (isAutoContinueMessage(n) ||
         isGoalInternalMessage(n) ||
-        isCapabilityReminderMessage(n))
+        isCapabilityReminderMessage(n) ||
+        isSubagentAlertMessage(n))
     )
       return false;
   }
@@ -1103,6 +1107,8 @@ export function toUiMessage(msg: Message, seq: number): UIMessage | null {
     if (isCapabilityReminderText(up.text)) return null;
     // 子代理后台报告注入同口径隐藏（[[subagent-report]] 哨兵；兼认旧版裸导语）
     if (isSubagentReportText(up.text)) return null;
+    // 子代理停滞提醒注入同口径隐藏（[[subagent-alert]] 哨兵）
+    if (isSubagentAlertText(up.text)) return null;
     return { id: `msg-${seq}`, role: "user", parts: up.parts };
   }
   if (msg.role === "assistant") {
@@ -1204,6 +1210,8 @@ export function historyToUiMessages(
       if (isCapabilityReminderText(up.text)) continue;
       // 子代理后台报告注入同口径隐藏（[[subagent-report]] 哨兵；兼认旧版裸导语）
       if (isSubagentReportText(up.text)) continue;
+      // 子代理停滞提醒注入同口径隐藏（[[subagent-alert]] 哨兵）
+      if (isSubagentAlertText(up.text)) continue;
       messages.push({ id: `msg-${seq}`, role: "user", parts: up.parts, metadata });
       srcSeqs.push(seq);
       continue;
@@ -1423,7 +1431,8 @@ export function isInjectedUserMessage(message: {
     isAutoContinueText(text) ||
     isGoalInternalText(text) ||
     isCapabilityReminderText(text) ||
-    isSubagentReportText(text)
+    isSubagentReportText(text) ||
+    isSubagentAlertText(text)
   );
 }
 
@@ -1445,6 +1454,8 @@ export async function persist(
   const wasEmpty = run.persistedSeq === 0;
   const file = sessionPath(run.sessionId);
   const lines: string[] = [];
+  /** 本次真正写盘成功的并入行（append 之后才发 recorded，不能按预分配的 seq 提前宣称） */
+  const recordedSteers: { requestId: string; seq: number }[] = [];
   for (let i = run.persistedSeq; i < messages.length; i++) {
     const agent = messages[i] as Message;
     // leading system 消息不落盘（0.99 起提示词进转录）：恢复时由
@@ -1466,7 +1477,10 @@ export async function persist(
     // 转录与内存上下文里撤回（见 reconcileUnansweredSteers）——同一内容不能
     // 既留一条气泡又回队重发。身份比较（对象引用）与 findUnansweredSteers 同款
     const steerEntry = run.steerEntries?.find((entry) => entry.message === agent);
-    if (steerEntry) steerEntry.seq = seq;
+    if (steerEntry) {
+      steerEntry.seq = seq;
+      recordedSteers.push({ requestId: steerEntry.reqId, seq });
+    }
     // 归一后再落盘：脏块（text/data 缺失）在文件里只是"少个字段"，事后无法
     // 定位，且每次请求前的上下文估算都会撞上它——绝不能写进去
     const safe = normalizeMessage(agent);
@@ -1475,6 +1489,11 @@ export async function persist(
   }
   if (lines.length) appendFileSync(file, lines.join("\n") + "\n");
   run.persistedSeq = messages.length;
+  // 写盘成功后才声明 recorded：预分配的 seq 只代表「将写入的位置」，不代表
+  // 真落盘。前端据此保留等待行，直到消息投影里出现同 steerRequestId 的气泡。
+  for (const recorded of recordedSteers) {
+    noteSteerRecorded(run.sessionId, recorded.requestId, recorded.seq);
+  }
 
   // 0.99 起首条是 leading system 消息：标题取第一条 user 消息（行为同旧版，
   // 旧版转录首条即 user）。辅助会话的上下文含继承的父历史，标题/首条消息必须

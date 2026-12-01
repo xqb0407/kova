@@ -348,6 +348,27 @@ export const enChat: typeof zhChat = {
     voiceInput: "Voice input",
     stopVoiceInput: "Stop voice input",
   },
+  /** Question card / answered transcript row */
+  question: {
+    continue: "Continue",
+    skip: "Skip",
+    dismiss: "Close (without answering)",
+    progress: "Question {index} of {total}",
+    deadlineRemaining: "Continuing automatically in {seconds}s",
+    deadlineExpired: "Continuing with the recommended option or assumption…",
+    keepWaiting: "Keep waiting",
+    askedCount: "Asked {count} question(s)",
+    cancelledSuffix: " (canceled)",
+    timeoutSuffix: " (timed out; continued with recommendation or assumption)",
+    autoSkippedSuffix: " (auto-skipped)",
+    cancelledBody: "The user canceled this question.",
+    timeoutBody: "Timed out; continued with the recommended option or best assumption.",
+    skipBody: "Skipped by the current setting; the model continues with its recommendation or assumption.",
+    emptyAnswer: "(empty answer)",
+    skippedAnswer: "(skipped)",
+    notAnsweredAuto: "(not answered; continued with the best assumption)",
+    autoFilled: " (auto-recommended)",
+  },
   /** Hover + on code lines → comment (file view / Git diff) */
   codeComment: {
     add: "Add comment",

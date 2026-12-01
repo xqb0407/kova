@@ -46,6 +46,20 @@ export const SESSIONS_DIR = "sessions";
 export const TASK_WORKSPACE_DIR = "task-workspace";
 export const LIBRARY_DIR = "library";
 
+/** 新备份包命名：kova-backup-<时间>.kovabk。
+ *  旧版 .piabk 不再生成，但恢复与远端列表继续接收（迁移期兼容）。 */
+export const BACKUP_FILE_PREFIX = "kova-backup-";
+export const BACKUP_FILE_EXTENSION = ".kovabk";
+export const LEGACY_BACKUP_FILE_PREFIX = "pi-backup-";
+export const LEGACY_BACKUP_FILE_EXTENSION = ".piabk";
+
+export function isBackupFileName(name: string): boolean {
+  return (
+    name.endsWith(BACKUP_FILE_EXTENSION) ||
+    name.endsWith(LEGACY_BACKUP_FILE_EXTENSION)
+  );
+}
+
 /** ~/.kova 下的单文件配置（存在才入包，缺失不报错）。
  *  刻意不含 mcp-oauth.json：那是纯 OAuth token，可重新登录取回，明文入包
  *  只会放大泄露面（mcp.json 里的 headers 可能也有明文 key，由 UI 在未设
@@ -341,8 +355,13 @@ function secondNewlineIndex(buf: Buffer, filled: number): number {
  * 流式读取本地信封的 header：按块增长直到第二个换行。
  * header 内含逐文件清单，随文件数线性增长，固定大小前缀会把真实备份全部
  * 误判成「header 未完整」。
+ *
+ * payloadOffset 是负载起始字节：解包时从这里流式读取，避免整包进内存。
  */
-export function readEnvelopeHeader(path: string): BackupHeader {
+export function readEnvelopeHeaderWithOffset(path: string): {
+  header: BackupHeader;
+  payloadOffset: number;
+} {
   const fd = openSync(path, "r");
   try {
     let buf = Buffer.alloc(256 * 1024);
@@ -351,7 +370,12 @@ export function readEnvelopeHeader(path: string): BackupHeader {
       const n = readSync(fd, buf, filled, buf.length - filled, filled);
       if (n > 0) filled += n;
       const second = secondNewlineIndex(buf, filled);
-      if (second >= 0) return parseHeaderFromPrefix(buf.subarray(0, second + 1));
+      if (second >= 0) {
+        return {
+          header: parseHeaderFromPrefix(buf.subarray(0, second + 1)),
+          payloadOffset: second + 1,
+        };
+      }
       if (n <= 0) throw new Error("不是有效的备份包（header 未完整）");
       if (filled === buf.length) {
         if (buf.length >= HEADER_MAX_BYTES) throw new Error("备份包 header 超过大小上限");
@@ -363,6 +387,10 @@ export function readEnvelopeHeader(path: string): BackupHeader {
   } finally {
     closeSync(fd);
   }
+}
+
+export function readEnvelopeHeader(path: string): BackupHeader {
+  return readEnvelopeHeaderWithOffset(path).header;
 }
 
 /* ------------------------------------------------------------------ 收集 */

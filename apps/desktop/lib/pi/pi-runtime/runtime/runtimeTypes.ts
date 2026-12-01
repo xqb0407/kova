@@ -24,6 +24,7 @@ import type {
   PiThinkingLevel,
   PiThreadMetadata,
   PiThreadStatus,
+  SteerDelivery,
 } from "../types";
 
 export type PiRuntimeOptions = ExternalStoreSharedOptions & {
@@ -58,6 +59,8 @@ export interface PiRuntimeExtras {
   /** All pending host-UI requests, including tool-associated ones. */
   allHostUiRequests: readonly PiHostUiRequest[];
   queue: PiThreadState["queue"];
+  /** 并入投递等待行（独立于普通队列）：已受理、尚未形成气泡的并入项。 */
+  steerDeliveries: readonly SteerDelivery[];
   compaction: PiThreadState["compaction"];
   retry: PiThreadState["retry"];
   lastError: string | undefined;
@@ -70,7 +73,7 @@ export interface PiRuntimeExtras {
   // 改动（4a）：逐项队列操作（id = 真实 reqId）。
   queueCancel: (id: string) => Promise<void>;
   queuePromote: (id: string) => Promise<void>;
-  queueSteer: (id: string) => Promise<void>;
+  queueSteer: (id: string, entry?: PiQueueEntry) => Promise<void>;
   // 改动（4a）：弹出队首交由前端重发（接力泵用）；无孤儿队列时为 null。
   queuePop: () => Promise<PiQueueEntry | null>;
   // 改动（v3.1）：暂停/恢复/排序（编辑=队列栏组合 cancel+回填 composer，

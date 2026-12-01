@@ -197,6 +197,8 @@
  *   { "type": "set_capabilities", "id", "settings" }          → { id, type: "capabilities", ... }（全量覆盖 { enabled, params }，落 SQLite kv，全局生效不接受 sessionId；活跃会话下一轮生效，个别 run 重建失败时响应带 reloadFailures）
  *   { "type": "get_auto_review", "id" }                       → { id, type: "auto_review", settings }（AI 审查档的配置：审查模型覆盖与超时，见 permissions/auto-review.ts）
  *   { "type": "set_auto_review", "id", "settings" }           → { id, type: "auto_review", settings }（全量覆盖，落 SQLite kv；非法字段剔除，超时钳制 [5s, 120s]）
+ *   { "type": "get_question_settings", "id" }                 → { id, type: "question_settings", settings: { defaultMode, goalMode, planMode } }（Question 等待策略：block/skip/auto，见 tools/question-settings.ts）
+ *   { "type": "set_question_settings", "id", "settings" }     → { id, type: "question_settings", settings }（全量覆盖，落 SQLite kv；非法档位逐项回落默认）
  *   { "type": "get_subagent_settings", "id" }                 → { id, type: "subagent_settings", settings: { maxConcurrency } }（子智能体并发上限，见 subagent/settings.ts）
  *   { "type": "set_subagent_settings", "id", "settings" }     → { id, type: "subagent_settings", settings }（全量覆盖，落 SQLite kv；钳制 [1, 16]）
  *   { "type": "list_memory_files", "id", "cwd"? }             → { id, type: "memory_files", scopes: { global, workspace } }
@@ -392,6 +394,8 @@
  *       （prompt 流内 data-toolApproval chunk 发起）
  *   { "type": "question_answer", "id", "threadId", "questionId", "answers": [{ questionId, selectedIds, otherText?, skipped? }] } → { id, type: "question_answered", questionId }
  *       结算 Question 工具的挂起提问（prompt 流内 data-question chunk 发起，前端 AskUserQuestions 卡片作答）
+ *   { "type": "question_partial", "id", "threadId", "questionId", "answers": [{ questionId, selectedIds, otherText?, skipped? }], "cancelled"? } → { id, type: "question_partial_saved", questionId, ok, expiresAt?, cancelled? }
+ *       保存中间答案并重置目标宽限计时（不结算）；cancelled:true = 快通道取消结算（关闭卡片不等管理队列）；ok=false = 提问已结算/已超时，前端忽略即可
  *   { "type": "context_info", "id", "threadId", "sessionId"? } → { id, type: "context_info", ... }
  *       上下文面板读数：容量/阈值/消息/系统提示词/工具占用 + 平均缓存命中率（现算，零持久化）
  *   { "type": "compact", "id", "threadId", "sessionId"? }     → { id, type: "compacted", generation, tokensBefore, summarized }
@@ -706,6 +710,10 @@ export function handleLine(raw: string) {
     // thread_snapshot / 设置页请求全部堵到 20s 超时（2026-11-26 实报：
     // 换代理重启后打开会话一直不渲染）。compact 内部用忙位让新 prompt 排队，
     // 完成后补槽；inbox 同步是单线程同步写，乱序安全。
+    void run();
+  } else if (msg.type === "question_partial") {
+    // 用户正在作答：只改内存里的挂起提问与宽限计时，不碰共享写路径。不进管理
+    // 队列——慢命令（MCP 握手/授权）把它堵到 60 秒宽限之后，续期就失去意义了。
     void run();
   } else if (READ_ONLY_COMMANDS.has(String(msg.type ?? ""))) {
     // 读路径不进串行管理队列：大转录快照/轨迹查询/网络目录 stat 偶尔会很慢，

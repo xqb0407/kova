@@ -305,6 +305,30 @@ export function fsRename(
   return fsWriteCommand("fs_rename", { cwd, path, newName });
 }
 
+/** 同目录创建文件副本（资料库树右键）；重名自动加序号，返回落位后的 rel/name */
+export async function fsDuplicate(
+  cwd: string,
+  path: string,
+  suffix: string,
+): Promise<
+  { ok: true; rel: string; name: string } | { ok: false; error: string }
+> {
+  if (!isDesktop()) return { ok: false, error: "not-desktop" };
+  try {
+    // 资料库根恒为本地路径；远程项目暂不支持（与 reveal 同口径）
+    if (await remoteProjectFor(cwd)) {
+      return { ok: false, error: "not-supported" };
+    }
+    const r = await invoke<{ ok: boolean; rel: string; name: string }>(
+      "fs_duplicate",
+      { cwd, path, suffix },
+    );
+    return { ok: true, rel: r.rel, name: r.name };
+  } catch (err) {
+    return { ok: false, error: typeof err === "string" ? err : "unknown" };
+  }
+}
+
 /** 删除文件/目录（目录递归，永久删除）；成功返回 null，失败返回错误码 */
 export function fsDelete(cwd: string, path: string): Promise<string | null> {
   return fsWriteCommand("fs_delete", { cwd, path });
@@ -386,9 +410,11 @@ export function fsErrorText(code: string): string {
     "already-exists": "alreadyExists",
     "not-found": "notFound",
     "not-a-directory": "notADirectory",
+    "not-a-file": "notAFile",
     "mkdir-failed": "mkdirFailed",
     "write-failed": "writeFailed",
     "rename-failed": "renameFailed",
+    "copy-failed": "copyFailed",
     "move-failed": "moveFailed",
     "delete-failed": "deleteFailed",
     "open-failed": "openFailed",

@@ -2,7 +2,8 @@
  * 子代理知识源：声明式目录 + 按需检索（§4.4）。
  *
  * 知识形态很杂——本地 markdown/表格、飞书表格、Notion——但投递方式只有两种：
- * - files：工作区相对 glob，正文留在磁盘，经 kb_search 关键词检索后按需 read
+ * - files：资料库相对（`library:` 前缀）或会话工作区相对 glob，正文留在
+ *   磁盘，经 kb_search 关键词检索后按需 read
  * - mcp：命名一个 MCP 服务器与工具，agent 走作用域化网关自行调用
  *
  * 两条路都不预加载正文。系统提示词只拿到每源一行的目录（见 capabilities.ts），
@@ -30,6 +31,68 @@ const MAX_HIT_LINE = 400;
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 /** 遍历时跳过的目录（与 grep/glob 同款） */
 const SKIP_DIRS = new Set(["node_modules", ".git", ".kova"]);
+
+/**
+ * 非文本知识源（与 subagent-definitions 的写校验、桌面端选择器的禁用集同集）：
+ * 宽 glob（如 `./docs/**\/*`）可能扫到图片/PDF/SVG，这些不是文档来源。
+ * SVG 虽为文本，但作为图形资源同样不收。
+ */
+const NON_TEXT_KNOWLEDGE_PATH =
+  /\.(pdf|docx?|xlsx?|pptx?|png|jpe?g|gif|webp|bmp|ico|svg|avif|tiff?|heic|mp4|mov|webm|mkv|mp3|wav|flac|m4a|aac|ogg|zip|7z|rar|tar|gz|dmg|exe|bin)\s*$/i;
+
+/**
+ * 资料库知识源的逻辑前缀（与前端 editor-form.ts 的 LIBRARY_KNOWLEDGE_PREFIX
+ * 同值）。资料库默认在应用数据目录、工作区外，工作区相对 path 表达不了；
+ * 用逻辑前缀而不是绝对路径，资料库换位置后声明仍然有效。
+ */
+export const LIBRARY_PATH_PREFIX = "library:";
+
+/**
+ * `library:` 路径 → 库根相对 rel；不是资料库路径返回 null。
+ * 前缀大小写不敏感：手写 YAML 的 `Library:` 不该静默失效；空 rel 返回 ""。
+ */
+export function libraryRelFromPath(sourcePath: string): string | null {
+  const raw = sourcePath.trim();
+  if (
+    raw.slice(0, LIBRARY_PATH_PREFIX.length).toLowerCase() !==
+    LIBRARY_PATH_PREFIX
+  ) {
+    return null;
+  }
+  return raw.slice(LIBRARY_PATH_PREFIX.length).replace(/^\/+/, "").trim();
+}
+
+/** 单个知识源的解析基准：工作区相对（旧定义）或资料库相对 */
+type SourceBase = {
+  base: string;
+  /** 命中 rel 是否要输出绝对路径（read 工具按绝对路径打开资料库文件） */
+  absoluteRel: boolean;
+  pattern: string;
+};
+
+function sourceBase(
+  cwd: string,
+  sourcePath: string,
+  libraryRoot: string | undefined,
+): SourceBase | null {
+  const raw = sourcePath.trim();
+  if (!raw) return null;
+  const libraryRel = libraryRelFromPath(raw);
+  if (libraryRel !== null) {
+    // 资料库根拿不到（旧宿主/未初始化）时该源静默无命中：比误按工作区
+    // 拼接出 `cwd/library:...` 这种假路径好。
+    if (!libraryRel || !libraryRoot) return null;
+    return { base: libraryRoot, absoluteRel: true, pattern: libraryRel };
+  }
+  return { base: cwd, absoluteRel: false, pattern: raw };
+}
+
+/** target 是否在 root 子树内（含 root 本身）。`..foo` 这类合法文件名不能被
+ *  当成父目录（只认 `..` 段本身或 `../` 前缀）。 */
+function withinRoot(root: string, target: string): boolean {
+  const rel = path.relative(root, target);
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`));
+}
 
 export type KnowledgeHit = {
   /** 知识源名（agent 看到的是它，便于判断这条来自哪份资料） */
@@ -86,13 +149,17 @@ const MAX_WALKED_FILES = 5000;
  */
 function expandGlob(root: string, pattern: string): string[] {
   const normalized = pattern.replace(/\\/g, "/").replace(/^\.\//, "");
+  const rootResolved = path.resolve(root);
   if (!/[*?]/.test(normalized)) {
-    return existsSync(path.join(root, normalized)) ? [normalized] : [];
+    // `..` 走出基准根的单文件路径直接拒绝：知识源只该收自己声明范围内的文件
+    const abs = path.resolve(rootResolved, normalized);
+    if (!withinRoot(rootResolved, abs) || !existsSync(abs)) return [];
+    return [path.relative(rootResolved, abs).replace(/\\/g, "/")];
   }
   const re = globToRegExp(normalized);
   const out: string[] = [];
   let walked = 0;
-  const stack: string[] = [root];
+  const stack: string[] = [rootResolved];
   while (stack.length) {
     const abs = stack.pop() as string;
     let entries: Dirent[];
@@ -126,6 +193,8 @@ export function searchKnowledge(
   sources: readonly KnowledgeSource[],
   query: string,
   limit: number,
+  /** 资料库根：仅 `library:` 前缀的源需要；缺省时这类源不参与检索 */
+  libraryRoot?: string,
 ): { hits: KnowledgeHit[]; scannedBytes: number; truncated: boolean } {
   const terms = parseQuery(query);
   if (terms.length === 0) return { hits: [], scannedBytes: 0, truncated: false };
@@ -138,10 +207,14 @@ export function searchKnowledge(
 
   for (const source of fileSources) {
     if (truncated) break;
-    const pattern = source.path as string;
-    for (const rel of expandGlob(cwd, pattern)) {
+    const resolved = sourceBase(cwd, source.path as string, libraryRoot);
+    if (!resolved) continue;
+    const { base, absoluteRel, pattern } = resolved;
+    for (const rel of expandGlob(base, pattern)) {
       if (truncated) break;
-      const abs = path.join(cwd, rel);
+      const abs = path.join(base, rel);
+      // 宽 glob 扫到图片/PDF/SVG 等非文本资源：直接跳过（省一次 stat/read）
+      if (NON_TEXT_KNOWLEDGE_PATH.test(abs)) continue;
       try {
         const size = statSync(abs).size;
         if (size > MAX_FILE_BYTES) continue;
@@ -158,7 +231,8 @@ export function searchKnowledge(
           if (score === 0) continue;
           hits.push({
             source: source.name,
-            rel,
+            // 资料库文件在工作区外：read 工具需要绝对路径才能打开
+            rel: absoluteRel ? abs : rel,
             line: i + 1,
             text: lines[i].trim().slice(0, MAX_HIT_LINE),
             score,
@@ -188,6 +262,8 @@ export function searchKnowledge(
 export function buildKnowledgeTool(
   cwd: string,
   sources: readonly KnowledgeSource[],
+  /** 资料库根（供 `library:` 前缀的源解析）；缺省时这类源不参与检索 */
+  libraryRoot?: string,
 ): AgentTool {
   const names = sources.map((s) => s.name);
   return {
@@ -211,7 +287,13 @@ export function buildKnowledgeTool(
       if (!query) {
         return { content: [{ type: "text" as const, text: "query is required" }], details: {} };
       }
-      const { hits, truncated } = searchKnowledge(cwd, sources, query, p.limit ?? 10);
+      const { hits, truncated } = searchKnowledge(
+        cwd,
+        sources,
+        query,
+        p.limit ?? 10,
+        libraryRoot,
+      );
       if (hits.length === 0) {
         return {
           content: [

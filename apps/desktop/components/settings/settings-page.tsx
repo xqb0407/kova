@@ -296,7 +296,7 @@ export const SettingsPage: FC<{
   };
 
   return (
-    <div className="bg-muted/55 flex h-full w-full">
+    <div data-slot="settings-page" className="bg-muted/55 flex h-full w-full">
       {/* 二级侧边栏 */}
       <nav
         data-slot="settings-nav"
