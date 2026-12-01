@@ -28,7 +28,7 @@ import {
 import { sanitizeFileName } from "../../src/agent/artifact-naming";
 import { flushGoalArtifactsForTest } from "../../src/goal/goal-artifact";
 import { recordGoalToolResult } from "../../src/goal/goal-evidence";
-import { GOAL_TOOL_NAMES, MAX_CRITERIA, proposeCriteria, type Goal } from "../../src/goal/goal-state";
+import { GOAL_TOOL_NAMES, MAX_CRITERIA, proposeCriteria, transitionGoal, type Goal } from "../../src/goal/goal-state";
 import type { Running } from "../../src/types";
 import type { AfterToolCallContext, AgentTool } from "@earendil-works/pi-agent-core";
 
@@ -533,5 +533,48 @@ describe("v2：结构化证据在 goal_complete 的接线", () => {
     });
     expect(fake).toContain("could not be verified");
     expect(fake).toContain("pnpm test");
+  });
+});
+
+describe("终态与契约阶段护栏", () => {
+  test("complete 目标不再提供出口工具，重复 complete 被明确拒绝", async () => {
+    const { run, goal, complete: completeTool } = confirmedRun();
+    commitGoal(
+      run,
+      transitionGoal(getGoal(run.threadId)!, "complete", {
+        expectedGoalId: goal.id,
+        summary: "收工",
+      })!,
+    );
+    expect(buildGoalTools(run)).toHaveLength(0);
+    const text = await complete(completeTool, goal.id, {});
+    expect(text).toContain("already complete");
+  });
+
+  test("契约未落定（pending）时直接 complete 被拒", async () => {
+    const { run, goal, complete: completeTool } = confirmedRun();
+    commitGoal(run, {
+      ...getGoal(run.threadId)!,
+      acceptance: { status: "pending" },
+    });
+    const text = await complete(completeTool, goal.id, {});
+    expect(text).toContain("not settled");
+  });
+
+  test("重启后 workSeen 丢失但台账有记录：完成不被误拒", async () => {
+    // confirmedRun 的 policy 是 legacy，不强制 refs，能单独测「有没有动过手」这道门
+    const { run, goal, complete: completeTool } = confirmedRun(["criterion"]);
+    expect(getGoal(run.threadId)!.workSeen).toBeFalsy();
+    // 模拟重启回放出来的台账：有真实工具调用，但 workSeen（只存内存）没了
+    await recordGoalToolResult(run, {
+      toolCall: { type: "toolCall", id: "read-1", name: "read", arguments: { file_path: "README.md" } },
+      args: { file_path: "README.md" },
+      result: { content: [], details: undefined },
+      isError: false,
+    } as unknown as AfterToolCallContext);
+    const text = await complete(completeTool, goal.id, {
+      results: [{ id: "c1", met: true, evidence: "读过了" }],
+    });
+    expect(text).toContain("Goal complete");
   });
 });

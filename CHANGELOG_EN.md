@@ -7,6 +7,67 @@ are recorded in git tags and GitHub Releases.
 
 Release process: [docs/versioning.md](docs/versioning.md).
 
+## [1.2.9] - 2026-12-01
+
+### Added
+
+- Settings → Backup & Storage adds a Storage page: disk usage by category, with cleanup
+  for render cache, logs older than 7 days, crash reports, old database backups, MCP
+  cache and audit, plugin source cache, and the worktree trash, plus a one-click "Clean
+  all caches"; attachments and plugin sources keep the last hour, checkpoints keep the
+  last 24 hours for "All", and shared directories only drop orphans
+- The storage page adds "Clean up old sessions": batch delete sessions and their
+  transcripts, traces, artifacts, and checkpoints by archived or inactive for N days,
+  skipping running, currently open, and pinned sessions, then vacuum the database
+- Missing project folders are detected and can be relocated: sidebar project rows,
+  settings cards, and the edit dialog flag missing folders and re-check on window focus;
+  pick a new location for the primary or extra folder, re-validate before saving, and
+  migrate the project's sessions from the old path while the workspace follows
+- The command icon picker becomes a dropdown grid backed by 212 lazily loaded Lucide icons
+- The inbox detail and reading pane add a goal acceptance-criteria card: confirm and
+  start, reject so the model revises, or skip
+
+### Changed
+
+- Empty states for search, file tree, plugins / skills / connectors, subagents / MCP /
+  commands now share line-art illustrations; management page headers and content width
+  align with Settings
+- The MCP OAuth callback page is redesigned as an authorization handoff sheet with
+  success / failure / 404 states, a conclusion on the left and a three-step track on the
+  right; the cat mark is inlined as a data URI so the single file stays self-contained,
+  and responses send `cache-control: no-store` and `nosniff`
+- The Resource Manager storage page expands to 20 categories; personal content is
+  view-only and never cleaned
+
+### Fixed
+
+- Goal mode: queued messages are honored at the turn boundary; after Stop, Continue
+  restores the frozen queue and dispatches it first while manual pauses stay put; kick
+  failures, repeated duration-budget pauses, context overflow, and terminal model errors
+  settle as Paused instead of leaving the goal "running" with nothing running
+- Goal acceptance: evidence checks no longer count timed-out / cancelled commands,
+  Question tool calls, or remote file refs; tokens from a turn that completes or blocks
+  the goal are counted; active goals awaiting confirmation survive a restart, and new
+  messages after completion start a new goal
+- Goal turn limit, duration, and acceptance-mode choices made during the draft are keyed
+  per session, so they no longer get lost or leak into other sessions after the first
+  message
+- Plugin skills and subagent mirrors refresh immediately after install, uninstall, or
+  enable/disable, so new skills show up in the composer `/` menu without a restart;
+  skills not callable by the model are hidden from `/` and `+`, and same-named skills
+  from different plugins are distinguished by their full `plugin:skill` name
+- Installing a plugin now dereferences in-package symlinks (such as
+  `AGENTS.md -> CLAUDE.md`) into regular files, fixing `EPERM` failures for Windows users
+  without symlink privilege; link installs explain the permission requirement instead of
+  surfacing a raw errno
+- Plugin updates and uninstalls disconnect the plugin's own MCP servers first, preventing
+  `EPERM` / `EBUSY` on Windows when a process cwd holds the plugin directory; directory
+  replacement retries with backoff on Windows, and uninstall also handles dangling links
+  left by a deleted link-install source
+- Project relocation compares paths case-insensitively and normalizes trailing slashes,
+  so sessions migrate correctly when drive letters or directory casing differ
+- Artifact rows no longer repeat the relative path when it equals the file name
+
 ## [1.2.8] - 2026-11-30
 
 ### Added

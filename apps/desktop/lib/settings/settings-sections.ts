@@ -19,6 +19,7 @@ export type SettingsSection =
   | "memory"
   | "artifacts"
   | "backup"
+  | "storage"
   | "shortcuts"
   | "inbox-sources"
   | "hooks"
@@ -42,6 +43,7 @@ export const SETTINGS_SECTION_LABEL_KEYS: Record<SettingsSection, string> = {
   projects: "settings.sections.projects",
   worktrees: "settings.sections.worktrees",
   backup: "settings.sections.backup",
+  storage: "settings.sections.storage",
   models: "settings.sections.models",
   "agent-config": "settings.sections.agentConfig",
   uhp: "settings.sections.uhp",
@@ -80,6 +82,12 @@ export const SETTINGS_SECTION_GROUPS: ReadonlyArray<{
     primary: "access-accel",
     labelKey: "settings.sections.networkGroup",
     sections: ["access-accel", "network-proxy", "ssh-hosts"],
+  },
+  // 备份与存储空间同属「这台机器上的数据怎么留存/清理」，合并成一个入口
+  {
+    primary: "backup",
+    labelKey: "settings.sections.backupStorage",
+    sections: ["backup", "storage"],
   },
 ];
 

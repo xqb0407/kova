@@ -7,6 +7,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { HoverScrollText } from "@/components/ui/hover-scroll-text";
 import { cn } from "@/lib/utils";
 import { useRemoteProjects } from "@/lib/workspace/remote-projects";
+import { useMissingProjectFolders } from "@/lib/projects/project-health";
 import {
   threadListSkeletonCondition,
   useThreadItems,
@@ -49,6 +50,7 @@ import {
   PlusIcon,
   SquareCheckBigIcon,
   TrashIcon,
+  TriangleAlertIcon,
   WaypointsIcon,
   XIcon,
   ZapIcon,
@@ -1707,6 +1709,9 @@ const ProjectGroupsSection: FC<{
   const pinnedProjectSet = new Set(pinnedProjectIds);
   // 项目实体：分组外观兜底（localStorage 缓存缺失时用 DB appearance_json）
   const projects = useProjectRegistry();
+  // 目录健康：项目文件夹在系统里被改名/移动后，侧栏先给一个可发现的提示，
+  // 而不是等点开文件树才看到空树。窗口重获焦点时也会重探。
+  const missingByProject = useMissingProjectFolders(projects);
   // 项目外观版本号：变一次整表重渲（外观极少变）；逐行直接读值——
   // 分组在 map 循环里渲染，hook 不能在循环里调，所以订阅收敛成这一条
   useProjectAppearancesVersion();
@@ -2072,6 +2077,17 @@ const ProjectGroupsSection: FC<{
                       <span className="min-w-0 flex-1 truncate text-start">
                         {group.label}
                       </span>
+                      {projectId && missingByProject.has(projectId) ? (
+                        <span
+                          data-slot="aui_thread-list-group-missing"
+                          role="img"
+                          aria-label={t("settings.projects.folderMissingHint")}
+                          title={t("settings.projects.folderMissingHint")}
+                          className="text-destructive shrink-0"
+                        >
+                          <TriangleAlertIcon className="size-3.5" />
+                        </span>
+                      ) : null}
                       {group.remoteName && (
                         <span
                           data-slot="aui_thread-list-group-remote"

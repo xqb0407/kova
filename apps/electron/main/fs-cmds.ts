@@ -977,6 +977,46 @@ export async function pruneStageDir(root: string, days: number | null): Promise<
   }
 }
 
+/** 清空附件中转区：minAgeMs > 0 时保留最近动过的文件——正在粘贴/发送的附件
+ *  还握在输入框与在飞请求里，删掉会让本轮发送失败。存储页传 1 小时保护窗口；
+ *  0 = 全删（定时清理走 pruneStageDir，不用这里）。 */
+export async function clearStageDir(
+  minAgeMs = 0,
+): Promise<{ removed: number; freedBytes: number; failed: string[] }> {
+  const root = attachmentRoot();
+  const cutoff = Date.now() - Math.max(0, minAgeMs);
+  let removed = 0;
+  let freedBytes = 0;
+  const failed: string[] = [];
+  for (const entry of await collectStageEntries(root)) {
+    if (minAgeMs > 0 && entry.mtimeMs >= cutoff) continue;
+    try {
+      await unlink(entry.path);
+      removed += 1;
+      freedBytes += entry.size;
+    } catch (e: any) {
+      failed.push(`${entry.path}: ${e?.message ?? e}`);
+    }
+  }
+  // 清掉已空的线程目录
+  let names: string[];
+  try {
+    names = await readdir(root);
+  } catch {
+    return { removed, freedBytes, failed };
+  }
+  for (const name of names) {
+    const p = join(root, name);
+    try {
+      if (!(await stat(p)).isDirectory()) continue;
+      if ((await readdir(p)).length === 0) await rm(p, { recursive: true, force: true });
+    } catch {
+      /* ignore */
+    }
+  }
+  return { removed, freedBytes, failed };
+}
+
 export function pruneAttachmentsScheduled(): void {
   // 定时清理：异步执行、失败只吞进 catch（不能向定时器抛，清理失败不影响宿主）
   void pruneStageDir(attachmentRoot(), attachmentRetentionDays()).catch(() => {});

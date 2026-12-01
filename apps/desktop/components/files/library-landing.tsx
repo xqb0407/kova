@@ -33,13 +33,11 @@ import {
   ChevronDownIcon,
   FolderGit2Icon,
   GlobeIcon,
-  LibraryIcon,
   Loader2Icon,
   MoreHorizontalIcon,
   PlusIcon,
   RefreshCwIcon,
   SearchIcon,
-  SearchXIcon,
 } from "lucide-react";
 import {
   AlertDialog,
@@ -425,7 +423,7 @@ export const LibraryLanding: FC<{
             </div>
           ) : (
             <EmptyState
-              icon={<SearchXIcon className="size-5" />}
+              illustration={<LibraryEmptyArt className="w-44" />}
               title={t("library.landing.noMatch", { query: query.trim() })}
               action={
                 <Button
@@ -440,7 +438,7 @@ export const LibraryLanding: FC<{
           )
         ) : !needle && scopeDir && filtered.length === 0 ? (
           <EmptyState
-            icon={<LibraryIcon className="size-5" />}
+            illustration={<LibraryEmptyArt className="w-44" />}
             title={t("library.landing.emptyScope", { name: scopeLabel })}
             action={
               <Button onClick={() => setCreateOpen(true)}>

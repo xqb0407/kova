@@ -14,7 +14,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
-import { isAbsolute, relative, resolve } from "node:path";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { AfterToolCallContext } from "@earendil-works/pi-agent-core";
 import { logErr } from "../log";
 import { sessionPath } from "../storage/storage";
@@ -31,6 +31,14 @@ const MAX_GOAL_EVIDENCE_ENTRIES = 500;
 const MAX_HASH_BYTES = 10 * 1024 * 1024;
 /** 每个标准最多接受的 refs 条数 */
 const MAX_REFS_PER_CRITERION = 8;
+/**
+ * 不产生工作区状态、因而不能充当完成证据的工具。
+ *
+ * 与 modes.ts 的 GOAL_WORK_EXEMPT_TOOLS 同口径（那边不能反向 import，会成环）：
+ * Question 只是把问题抛回给用户，一次提问不能证明任何验收标准。记进台账会让
+ * `{kind:"tool", tool:"Question"}` 成为「至少一条机器证据」的捷径。
+ */
+const NON_EVIDENCE_TOOL_NAMES = new Set(["Question"]);
 
 export type GoalEvidenceEntry = {
   toolCallId: string;
@@ -102,6 +110,20 @@ function numberOrUndefined(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
+/**
+ * 工具结果是否带失败诊断码。
+ *
+ * 宿主用 `details.diagnostic` 表达 policy_denied / approval_rejected /
+ * interrupted_by_user / timeout_* / sandbox_write_denied，但这些结果通常
+ * `isError=false`（文本里带标签、details 里带码）。对证据台账来说它们都不是
+ * 「成功调用」：超时/被 Stop 的命令、被取消的写入不能拿来证明验收标准。
+ */
+function hasFailureDiagnostic(details: unknown): boolean {
+  if (!details || typeof details !== "object") return false;
+  const diagnostic = (details as { diagnostic?: unknown }).diagnostic;
+  return typeof diagnostic === "string" && diagnostic.length > 0;
+}
+
 function stringArg(args: Record<string, unknown>, key: string): string | undefined {
   const value = args[key];
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
@@ -135,7 +157,11 @@ function normalizeCommand(command: string): string {
 function resolveInsideWorkspace(cwd: string, target: string): string | undefined {
   const abs = isAbsolute(target) ? resolve(target) : resolve(cwd, target);
   const rel = relative(cwd, abs);
-  if (rel === "" || (!rel.startsWith("..") && !isAbsolute(rel))) return abs;
+  // `..foo` 是工作区内的合法文件名，不能因为 startsWith("..") 就判成越界；
+  // 只有恰好 `..` 或以 `../` 开头才是逃逸。
+  if (rel === "" || (rel !== ".." && !rel.startsWith(".." + sep) && !isAbsolute(rel))) {
+    return abs;
+  }
   return undefined;
 }
 
@@ -146,12 +172,14 @@ function resolveInsideWorkspace(cwd: string, target: string): string | undefined
  * 一次失败的命令冒充成功。目标工具自身不记——它们是对账动作，不是工作证据。
  */
 export async function recordGoalToolResult(
-  run: Pick<Running, "threadId" | "cwd">,
+  run: Pick<Running, "threadId" | "cwd" | "remoteTarget">,
   context: AfterToolCallContext,
 ): Promise<void> {
   if (!active.has(run.threadId)) return;
   const toolName = context.toolCall.name;
   if (!toolName || isGoalToolName(toolName)) return;
+  // 问询类工具不产生可验收的状态（理由见 NON_EVIDENCE_TOOL_NAMES）
+  if (NON_EVIDENCE_TOOL_NAMES.has(toolName)) return;
   const args =
     context.args && typeof context.args === "object" && !Array.isArray(context.args)
       ? (context.args as Record<string, unknown>)
@@ -164,15 +192,19 @@ export async function recordGoalToolResult(
     details && typeof details === "object"
       ? numberOrUndefined((details as Record<string, unknown>).exitCode)
       : undefined;
+  // 「成功写入」才有内容哈希：被中断/超时/拒绝的结果 isError 也可能是 false，
+  // 但它的文件可能只写了一半，哈希对上了也不能证明什么。远程会话的文件在远端，
+  // 本地 hash 没有意义（read 失败时也不该误读同名本地文件）。
+  const failed = context.isError || hasFailureDiagnostic(details);
   const contentHash =
-    !context.isError && (toolName === "write" || toolName === "edit") && path
+    !failed && !run.remoteTarget && (toolName === "write" || toolName === "edit") && path
       ? await hashFileAsync(resolve(run.cwd, path))
       : undefined;
   pushEntry(run.threadId, {
     toolCallId: context.toolCall.id,
     toolName,
     at: Date.now(),
-    isError: context.isError,
+    isError: failed,
     ...(command ? { command } : {}),
     ...(path ? { path } : {}),
     ...(exitCode !== undefined ? { exitCode } : {}),
@@ -259,6 +291,8 @@ export function restoreGoalEvidence(threadId: string, sessionId: string, goal: G
     const toolName =
       typeof agent.toolName === "string" ? agent.toolName : calls.get(toolCallId)?.name;
     if (!toolCallId || !toolName) continue;
+    // 回放与实时记账同口径：问询类工具不是证据
+    if (NON_EVIDENCE_TOOL_NAMES.has(toolName)) continue;
     const call = calls.get(toolCallId);
     const args = call?.args ?? {};
     const command = toolName === "bash" ? stringArg(args, "command") : undefined;
@@ -272,7 +306,7 @@ export function restoreGoalEvidence(threadId: string, sessionId: string, goal: G
       toolCallId,
       toolName,
       at: parseTimestamp(agent.timestamp) ?? Date.now(),
-      isError: agent.isError === true,
+      isError: agent.isError === true || hasFailureDiagnostic(details),
       ...(command ? { command } : {}),
       ...(path ? { path } : {}),
       ...(exitCode !== undefined ? { exitCode } : {}),
@@ -334,6 +368,7 @@ function verifyOne(
   threadId: string,
   cwd: string,
   ref: GoalEvidenceRef,
+  remote: boolean,
 ): EvidenceRefResult {
   const entries = ledgers.get(threadId) ?? [];
   if (ref.kind === "manual") {
@@ -386,6 +421,16 @@ function verifyOne(
       : { ref, ok: false, error: `no successful ${ref.tool} call was recorded during this goal` };
   }
   // file
+  // 远程会话的文件在远端：本地 existsSync/hash 只会得到「不存在」，把真实
+  // 完成判成失败；而本地恰好有同名路径时又可能误判为通过。宁可直接拒绝，
+  // 让模型换 command/tool ref（这两种证据不依赖本地文件系统）。
+  if (remote) {
+    return {
+      ref,
+      ok: false,
+      error: `file evidence cannot be verified for a remote workspace: ${ref.path} — cite a command or tool ref instead`,
+    };
+  }
   const abs = resolveInsideWorkspace(cwd, ref.path);
   if (!abs) {
     return { ref, ok: false, error: `file path escapes the workspace: ${ref.path}` };
@@ -446,8 +491,9 @@ export function verifyEvidenceRefs(
   threadId: string,
   cwd: string,
   refs: readonly GoalEvidenceRef[],
+  opts: { remote?: boolean } = {},
 ): EvidenceVerification {
-  const results = refs.map((ref) => verifyOne(threadId, cwd, ref));
+  const results = refs.map((ref) => verifyOne(threadId, cwd, ref, opts.remote === true));
   const errors = results.filter((r) => !r.ok).map((r) => r.error ?? "evidence check failed");
   return {
     ok: errors.length === 0,

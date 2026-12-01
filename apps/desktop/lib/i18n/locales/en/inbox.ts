@@ -112,6 +112,9 @@ export const enInbox: typeof zhInbox = {
     unarchive: "Restored",
     delete: "Deleted",
     markAllRead: "All marked as read",
+    goalConfirm: "Criteria confirmed — the goal is starting",
+    goalSkip: "Criteria skipped — the goal is starting",
+    goalReject: "Feedback submitted — the model will revise the criteria",
   },
   empty: {
     attentionTitle: "Nothing needs your attention",
@@ -401,6 +404,17 @@ export const enInbox: typeof zhInbox = {
     objective: "Objective",
     status: "Status",
     resume: "Resume goal",
+    goalCriteriaTitle: "Acceptance criteria (awaiting your confirmation)",
+    goalCriteriaFeedback: "Why the previous version was rejected",
+    goalApprovalNote:
+      "Your current approval setting is kept. Change it in the session if needed.",
+    goalReject: "Reject",
+    goalSkip: "Skip",
+    goalConfirm: "Confirm and start",
+    goalRejectPlaceholder:
+      "What's wrong? The model will revise the criteria using this feedback.",
+    goalRejectBack: "Back",
+    goalRejectSubmit: "Submit feedback",
     automationTitle: "Automation run",
     task: "Task",
     run: "Run",

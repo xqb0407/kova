@@ -245,6 +245,18 @@ export const enChat: typeof zhChat = {
     removeFolder: "Remove {name}",
     duplicate: "This folder is already in the list",
     limit: "You can add up to {count} folders",
+    folderMissing: "Folder missing",
+    folderMissingWarning:
+      "{count} folder(s) no longer exist and may have been moved or renamed. Relocate or remove them before saving.",
+    folderMissingBlock:
+      "Some folders are missing: relocate or remove them before saving.",
+    relocate: "Relocate",
+    relocatePickerTitle: "Choose the folder's new location",
+    relocateSessionsWarning:
+      "Sessions in the old folders are moved to the new location after saving. Absolute paths in history and old checkpoints still point to the original folder; running sessions may fail to move.",
+    sessionMovePartial: "{count} session(s) could not be moved automatically",
+    sessionMovePartialDesc:
+      "Running sessions may be rejected; search for the old folder in the sidebar and retry with \"Move session\".",
     name: "Workspace name",
     namePlaceholder: "Enter a name…",
     nameHint: "Prefilled from the main folder name; edit freely",

@@ -51,7 +51,7 @@ import {
 } from "pi-protocol";
 import { dropSessionInteractions } from "../../sessions/pending-interactions";
 import { setInboxItemsArchivedForSession } from "../../inbox/store";
-import { getQueueStateForThread, isTurnBusy, cancelAllEntriesForSession } from "../../sessions/prompt-queue";
+import { getQueueStateForThread, isTurnBusy, queuePauseReason, queueSnapshot, resumeQueue, cancelAllEntriesForSession } from "../../sessions/prompt-queue";
 import { enqueueMgmt } from "../mgmt-queue";
 import { sessionPath, tracePath, traceLivePath } from "../../storage/storage";
 import { normalizeProviderId } from "../../model/provider-id";
@@ -109,9 +109,9 @@ import {
   skipGoalCriteria,
 } from "../../goal/goal";
 import { goalContinueText, goalNegotiationText } from "../../goal/goal-continuation";
-import { isNegotiating, limitsFor } from "../../goal/goal-state";
+import { isNegotiating, limitsFor, transitionGoal } from "../../goal/goal-state";
 import { ensureGoalMode, persistModePrefs } from "../../agent/modes";
-import { dispatchPrompt } from "../prompt-pipeline";
+import { dispatchPrompt, kickQueueDrain } from "../prompt-pipeline";
 import {
   findDelegationRecord,
   getDelegationSnapshot,
@@ -603,9 +603,11 @@ export const handlers: Record<string, CommandHandler> = {
     );
     const goal = resume(run);
     if (!goal) throw new Error(`no goal to resume: ${threadId}`);
-    // 先回快照：UI 立刻看到「进行中」，不用等这一轮的第一个 chunk
-    send({ id: reqId, type: "goal_state", ...goalStatePayload(run.threadId) });
+    // 先点着循环再回快照：kick → prepare 可能因时长预算当场把目标暂停，快照必须
+    // 反映 kick 之后的真实盘面，否则 UI 拿着 active 快照却没有循环在跑，连
+    // 「继续」按钮都不会出现（active 时按钮被隐藏）。
     kickGoalLoop(run);
+    send({ id: reqId, type: "goal_state", ...goalStatePayload(run.threadId) });
   },
 
   goal_clear: async (reqId, msg) => {
@@ -650,12 +652,14 @@ export const handlers: Record<string, CommandHandler> = {
       threadId,
       typeof msg.sessionId === "string" ? msg.sessionId : undefined,
     );
+    const before = getGoal(run.threadId);
     const goal = setGoalObjective(run, typeof msg.objective === "string" ? msg.objective : "");
     if (!goal) throw new Error(`no goal to set the objective on: ${threadId}`);
-    send({ id: reqId, type: "goal_state", ...goalStatePayload(run.threadId) });
     // 换了目标就要按新目标跑：空闲时补起一轮（协商或执行，按契约阶段选文本）。
-    // 正忙时什么也不做——那一轮的 turn_end 自然会按新盘面续
-    kickGoalLoop(run);
+    // 正忙时什么也不做——那一轮的 turn_end 自然会按新盘面续。
+    // 一字未改是空操作：不 kick，否则一次「保存」会白烧一整轮。
+    if (goal !== before) kickGoalLoop(run);
+    send({ id: reqId, type: "goal_state", ...goalStatePayload(run.threadId) });
   },
 
   // 验收标准契约的三个决定（常驻条待确认卡片上的三个按钮）。三者都只改契约、
@@ -677,8 +681,9 @@ export const handlers: Record<string, CommandHandler> = {
     }
     const goal = confirmGoalCriteria(run);
     if (!goal) throw new Error(`no proposed criteria to confirm: ${threadId}`);
-    send({ id: reqId, type: "goal_state", ...goalStatePayload(run.threadId) });
+    // 先 kick 再回快照：prepare 可能因时长预算立即暂停，快照必须反映 kick 后的盘面。
     kickGoalLoop(run);
+    send({ id: reqId, type: "goal_state", ...goalStatePayload(run.threadId) });
   },
 
   goal_reject_criteria: async (reqId, msg) => {
@@ -690,10 +695,10 @@ export const handlers: Record<string, CommandHandler> = {
     const feedback = typeof msg.feedback === "string" ? msg.feedback : undefined;
     const goal = rejectGoalCriteria(run, feedback);
     if (!goal) throw new Error(`no proposed criteria to reject: ${threadId}`);
-    send({ id: reqId, type: "goal_state", ...goalStatePayload(run.threadId) });
     // 驳回后立刻起新一轮协商：用户在卡片上写了意见，等的就是模型据此重提，
     // 还要再点一次「继续」才算数的话，这个按钮就白点了
     kickGoalLoop(run);
+    send({ id: reqId, type: "goal_state", ...goalStatePayload(run.threadId) });
   },
 
   goal_skip_criteria: async (reqId, msg) => {
@@ -704,8 +709,8 @@ export const handlers: Record<string, CommandHandler> = {
     );
     const goal = skipGoalCriteria(run);
     if (!goal) throw new Error(`no criteria to skip: ${threadId}`);
-    send({ id: reqId, type: "goal_state", ...goalStatePayload(run.threadId) });
     kickGoalLoop(run);
+    send({ id: reqId, type: "goal_state", ...goalStatePayload(run.threadId) });
   },
 
   // 用户编辑已确认的标准（自动确认后的「调整标准」）：替换清单并以 user 身份
@@ -723,8 +728,8 @@ export const handlers: Record<string, CommandHandler> = {
         : [];
     const goal = setGoalCriteria(run, criteria);
     if (!goal) throw new Error(`no criteria to edit: ${threadId}`);
-    send({ id: reqId, type: "goal_state", ...goalStatePayload(run.threadId) });
     kickGoalLoop(run);
+    send({ id: reqId, type: "goal_state", ...goalStatePayload(run.threadId) });
   },
 
   context_info: async (reqId, msg) => {
@@ -2172,6 +2177,20 @@ export function kickGoalLoop(run: Running): void {
   // 收到一条「继续推进目标」的注入，两边打架（而且这个阶段它手里一个目标工具
   // 都没有，收到 execution 指令只会去调不存在的 goal_complete）
   if (current.acceptance?.status === "proposed") return;
+  // 队列里还有用户消息：让用户插话优先。否则这次 kick 会排到用户消息后面
+  // （dispatchPrompt 见队列非空就入队），等用户那条轮把目标暂停后，再白跑一轮。
+  // Stop 会把队列一起冻结（pauseReason=stopped），这里必须顺手恢复队列并补
+  // 派发槽，否则用户点「继续目标」只会再次暂停目标，排队消息永远不动——
+  // 表现就是「点了继续没反应，发的消息也消失了」。
+  // 只恢复 stopped：用户手动暂停队列是显式意图，不能替用户解除。
+  if (queueSnapshot(run.threadId).length > 0) {
+    if (queuePauseReason(run.threadId) === "stopped") {
+      resumeQueue(run.threadId);
+      void kickQueueDrain(run.threadId);
+    }
+    pauseGoalAfterLostLoop(run, "user message queued while the goal was running");
+    return;
+  }
   // 确认/编辑/跳过之后：如果时钟停在 proposed 阶段，重新开表；已经超时长预算
   // 则在这里暂停，不再起新一轮。
   const goal = prepareGoalForContinuation(run);
@@ -2181,6 +2200,7 @@ export function kickGoalLoop(run: Running): void {
   // 旧档位，看起来像"档位自己变了"
   if (ensureGoalMode(run) && run.sessionId) sendSessionsChanged("updated", run.sessionId);
   const reqId = `goal-${run.sessionId}-${Date.now()}`;
+  const kickGoalId = goal.id;
   void dispatchPrompt(reqId, {
     threadId: run.threadId,
     sessionId: run.sessionId,
@@ -2197,7 +2217,34 @@ export function kickGoalLoop(run: Running): void {
     text: isNegotiating(goal.acceptance)
       ? goalNegotiationText(goal)
       : goalContinueText(goal, limitsFor(goal)),
-  }).catch((err) => {
-    logErr("goal resume: failed to start the continuation turn:", err);
+  })
+    .then(() => {
+      // 整条 goal run 已收尾。目标仍 active 且线程空闲 = 这一轮没有把循环续起来
+      //（模型不可用 / dispatch 被吞 / vendor 没消费 followUp）。不收口的话条上
+      // 会永远显示「进行中 + 呼吸点」，而实际没有任何东西在跑。
+      if (isTurnBusy(run.threadId)) return;
+      pauseGoalAfterLostLoop(run, "goal loop ended without a running turn", kickGoalId);
+    })
+    .catch((err) => {
+      logErr("goal resume: failed to start the continuation turn:", err);
+      pauseGoalAfterLostLoop(run, "goal continuation failed to start", kickGoalId);
+    });
+}
+
+/**
+ * 循环没跑起来 / 跑完却没人续时把目标收口成 paused。
+ *
+ * 「active ≠ 循环在跑」是这条特性最难查的一类谎报：没有异常、没有报错，只有一条
+ * 永远不动的呼吸绿点。所有起轮失败路径都必须经过这里，宁可多一次「继续」点击，
+ * 也不要留一个假进行中。
+ */
+function pauseGoalAfterLostLoop(run: Running, reason: string, expectedGoalId?: string): void {
+  const current = getGoal(run.threadId);
+  if (!current || current.status !== "active") return;
+  if (expectedGoalId !== undefined && current.id !== expectedGoalId) return;
+  const paused = transitionGoal(current, "paused", {
+    expectedGoalId: current.id,
+    reason,
   });
+  if (paused) commitGoal(run, paused);
 }
