@@ -13,6 +13,8 @@ import {
   installLocalPlugin,
   installPlugin,
   listInstalledPlugins,
+  LOCAL_MKT_ID,
+  parsePluginManifest,
   refreshMarketplace,
   removeMarketplace,
   resolvePluginComponents,
@@ -36,6 +38,31 @@ import {
 } from "../../plugins/plugin-config";
 import { listPluginSkillEntries } from "../../skills/skills";
 import type { CommandHandler } from "../command";
+
+/**
+ * 更新/卸载插件前先断开它已连接的 MCP 服务器。
+ *
+ * 插件 stdio MCP 默认 cwd = 插件目录（mcp-config 注入），Windows 会锁住任何
+ * 进程的当前目录：不先断开，后续 replace/rm 会 EPERM/EBUSY。断开失败只记
+ * 日志，真正的安装/卸载继续走，让真实错误自然呈现。
+ */
+async function disconnectPluginMcp(
+  pluginId: string,
+  cwd: string | undefined,
+  reason: string,
+): Promise<void> {
+  try {
+    const defs = (await activeMcpServers(cwd)).filter(
+      (def) => def.pluginId === pluginId,
+    );
+    for (const def of defs) mcpManager.disconnect(def.name, reason);
+  } catch (err) {
+    logErr(
+      `plugin ${reason}: disconnect mcp failed:`,
+      err instanceof Error ? err.message : String(err),
+    );
+  }
+}
 
 export const handlers: Record<string, CommandHandler> = {
   list_plugins: async (reqId, msg) => {
@@ -106,6 +133,10 @@ export const handlers: Record<string, CommandHandler> = {
         err instanceof Error ? err.message : String(err),
       );
     }
+    // 先断开该插件自己的 MCP：Windows 上进程 cwd 在插件目录内会锁住目录，
+    // uninstall 的 rm 会 EBUSY/EPERM（重试兜底在 marketplaces 层）。按
+    // pluginId 过滤，避免同名服务器被系统/工作区层遮蔽时误断无关进程。
+    await disconnectPluginMcp(pluginId, cwd, "plugin_uninstall");
     await uninstallPlugin(pluginId);
     await reloadAllPluginComponents(cwd);
     try {
@@ -346,12 +377,35 @@ async function pluginOp(reqId: string, msg: Record<string, unknown>): Promise<vo
       } else if (op === "install_plugin_local") {
         const path = String(msg.path ?? "");
         if (!path.trim()) throw new Error("install_plugin_local: path is required");
+        // 更新已装同名 local 插件前先断开它的 MCP（Windows 目录锁）；
+        // 清单坏了不在这里报错，交给 installLocalPlugin 给真实诊断。
+        try {
+          const manifest = parsePluginManifest(path);
+          await disconnectPluginMcp(
+            `${manifest.name}@${LOCAL_MKT_ID}`,
+            cwd,
+            "plugin_update",
+          );
+        } catch {
+          /* 清单解析失败由安装路径统一报错 */
+        }
         materializedPluginId = (await installLocalPlugin(path)).plugin.pluginId;
       } else {
         const marketplaceId = String(msg.marketplaceId ?? "");
         const name = String(msg.name ?? "");
         if (!marketplaceId || !name) {
           throw new Error("install_plugin: marketplaceId and name are required");
+        }
+        // 更新同一插件前先断开旧 MCP：Windows 上进程 cwd 在插件目录内会锁住
+        // 目录，替换时 rename/rm 报 EPERM/EBUSY。市场条目名可能不等于清单名，
+        // 两个字段都匹配。
+        const existing = listInstalledPlugins().find(
+          (plugin) =>
+            plugin.mktId === marketplaceId &&
+            (plugin.name === name || plugin.catalogName === name),
+        );
+        if (existing) {
+          await disconnectPluginMcp(existing.pluginId, cwd, "plugin_update");
         }
         // link 三态：true=链接装 false=强制拷贝装 缺省=保持现有模式
         const link =
