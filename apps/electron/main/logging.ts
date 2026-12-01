@@ -5,6 +5,7 @@
 import { appendFileSync, createWriteStream, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { guardStreamErrors } from "./child-stream";
+import { pathBytes } from "./storage-utils";
 import { appDataDir, appLogDir } from "./paths";
 
 const KEEP_DAYS = 7;
@@ -197,6 +198,45 @@ function logAt(level: number, tag: string, msg: string): void {
   appFile.append(line);
 }
 
+/**
+ * 手动清理日志：beforeDays = 7/30；<=0 = 清空今天以前的全部（当天目录保留）。
+ * 返回删除的日期目录数与释放字节（释放量按删除前目录实际大小计，不是整根日志
+ * 目录大小——资源管理器要显示"这次清掉了多少"）。
+ */
+export async function cleanupLogDirs(
+  beforeDaysInput: number,
+): Promise<{ removed: number; freedBytes: number; failed: string[] }> {
+  const root = appLogDir();
+  const beforeDays = Math.trunc(Number(beforeDaysInput ?? 0));
+  const now = new Date();
+  const today = dayStamp(now);
+  const cutoff = dayStamp(new Date(now.getTime() - Math.max(beforeDays, 0) * 86400_000));
+  for (const f of [appFile, piFile, webFile]) f.close();
+  let removed = 0;
+  let freedBytes = 0;
+  const failed: string[] = [];
+  try {
+    for (const entry of readdirSync(root)) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(entry)) continue;
+      const hit = beforeDays <= 0 ? entry < today : entry < cutoff;
+      if (!hit) continue;
+      const dir = join(root, entry);
+      const { bytes } = await pathBytes(dir);
+      try {
+        rmSync(dir, { recursive: true, force: true });
+        removed += 1;
+        freedBytes += bytes;
+      } catch (e: any) {
+        failed.push(`${dir}: ${e?.message ?? e}`);
+      }
+    }
+  } catch {
+    /* root 缺失 */
+  }
+  logInfo(`[logging] manual cleanup removed ${removed} dirs (before ${beforeDays} days)`);
+  return { removed, freedBytes, failed };
+}
+
 export function setupLoggingCommands(register: (name: string, fn: (...a: any[]) => any) => void): void {
   register("frontend_log", (args: { level: string; message: string }) => {
     if (!initialized) return null;
@@ -210,32 +250,9 @@ export function setupLoggingCommands(register: (name: string, fn: (...a: any[]) 
     webFile.append(line);
     return null;
   });
-  // 手动清理（设置页「清理」）：beforeDays = 7/30；<=0 = 清空今天以前的全部（当天目录保留）
-  register("cleanup_logs", (args: { beforeDays: number }) => {
-    const root = appLogDir();
-    const beforeDays = Math.trunc(Number(args?.beforeDays ?? 0));
-    const now = new Date();
-    const today = dayStamp(now);
-    const cutoff = dayStamp(new Date(now.getTime() - Math.max(beforeDays, 0) * 86400_000));
-    for (const f of [appFile, piFile, webFile]) f.close();
-    let removed = 0;
-    try {
-      for (const entry of readdirSync(root)) {
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(entry)) continue;
-        const hit = beforeDays <= 0 ? entry < today : entry < cutoff;
-        if (hit) {
-          try {
-            rmSync(join(root, entry), { recursive: true, force: true });
-            removed += 1;
-          } catch {
-            /* 单个失败不拦整体 */
-          }
-        }
-      }
-    } catch {
-      /* root 缺失 */
-    }
-    logInfo(`[logging] manual cleanup removed ${removed} dirs (before ${beforeDays} days)`);
+  // 手动清理（设置页「清理」与存储页共用 cleanupLogDirs）
+  register("cleanup_logs", async (args: { beforeDays: number }) => {
+    const { removed } = await cleanupLogDirs(Number(args?.beforeDays ?? 0));
     return removed;
   });
 }

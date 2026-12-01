@@ -30,6 +30,7 @@ import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
+import { SubagentsEmptyArt } from "@/components/ui/empty-illustrations";
 import { Switch } from "@/components/ui/switch";
 import {
   ModelSelectorContent,
@@ -505,9 +506,9 @@ export const SubagentsSettings: FC<{
       <div className="grid grid-cols-[repeat(auto-fill,minmax(340px,1fr))] gap-x-6 gap-y-2">
         {entries.length === 0 ? (
           <EmptyState
-            frame="dashed"
+            illustration={<SubagentsEmptyArt className="w-32" />}
             title={empty ?? t("settings.subagents.empty")}
-            className="col-span-full py-6"
+            className="col-span-full py-8"
           />
         ) : (
           entries.map((entry) => (

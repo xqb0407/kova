@@ -29,14 +29,13 @@ import {
   DownloadIcon,
   InfoIcon,
   Loader2Icon,
-  PuzzleIcon,
   RefreshCwIcon,
   SquareCheckIcon,
   Trash2Icon,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { EmptyState } from "@/components/ui/empty-state";
-import { MarketEmptyArt } from "@/components/ui/empty-illustrations";
+import { PluginsEmptyArt } from "@/components/ui/empty-illustrations";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -258,7 +257,7 @@ export const InstalledPlugins: FC = () => {
   if (snap.plugins.length === 0) {
     return (
       <EmptyState
-        illustration={<MarketEmptyArt className="w-40" />}
+        illustration={<PluginsEmptyArt className="w-40" />}
         title={t("marketplace.installed.emptyTitle")}
         description={t("marketplace.installed.emptyDesc")}
         className="h-full"
@@ -348,12 +347,15 @@ export const InstalledPlugins: FC = () => {
           行内保留管理动作（更新 / 详情 / 卸载 / 启停），点行主体切换批量选中 */}
       <div className="min-h-0 flex-1 overflow-y-auto pb-4">
         {grouped.length === 0 ? (
-          <div className="text-muted-foreground flex flex-col items-center justify-center gap-2 py-20 text-sm">
-            <PuzzleIcon className="size-8" />
-            {query.trim()
-              ? t("marketplace.view.noMatch", { query: query.trim() })
-              : t("marketplace.installed.emptyTitle")}
-          </div>
+          <EmptyState
+            illustration={<PluginsEmptyArt className="w-40" />}
+            title={
+              query.trim()
+                ? t("marketplace.view.noMatch", { query: query.trim() })
+                : t("marketplace.installed.emptyTitle")
+            }
+            className="py-20"
+          />
         ) : (
           grouped.map(([category, rows], index) => (
             <section

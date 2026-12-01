@@ -41,11 +41,13 @@ type AlertDialogContentProps = React.ComponentPropsWithoutRef<typeof AlertDialog
   size?: "sm" | "default" | "lg";
   /** 嵌套在 Dialog/AlertDialog 内时强制渲染遮罩（Base UI 默认跳过 nested Backdrop） */
   forceOverlay?: boolean;
+  /** 进行中的不可关闭操作（清理/删除进度）隐藏右上角关闭按钮，避免看起来可点实际无效 */
+  hideClose?: boolean;
 };
 const AlertDialogContent = React.forwardRef<
   React.ComponentRef<typeof AlertDialog.Popup>,
   AlertDialogContentProps
->(({ className, size = "default", forceOverlay = false, children, ...props }, ref) => {
+>(({ className, size = "default", forceOverlay = false, hideClose = false, children, ...props }, ref) => {
   const sizeClass = {
     sm: "max-w-sm",
     default: "max-w-lg",
@@ -68,12 +70,14 @@ const AlertDialogContent = React.forwardRef<
       >
         {/* 关闭按钮复用 Button 的 ghost 样式（与 DialogContent 一致）：焦点环只在
             focus-visible 出现，避免 Base UI 打开时自动聚焦就画出 ring。 */}
-        <AlertDialog.Close
-          render={<Button variant="ghost" size="icon-sm" className="absolute top-4 right-4" />}
-        >
-          <X />
-          <span className="sr-only">关闭</span>
-        </AlertDialog.Close>
+        {!hideClose && (
+          <AlertDialog.Close
+            render={<Button variant="ghost" size="icon-sm" className="absolute top-4 right-4" />}
+          >
+            <X />
+            <span className="sr-only">关闭</span>
+          </AlertDialog.Close>
+        )}
         {children}
       </AlertDialog.Popup>
     </AlertDialogPortal>

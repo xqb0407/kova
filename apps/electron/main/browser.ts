@@ -107,8 +107,9 @@ async function browserClearCache(): Promise<null> {
 }
 
 /** 清全部站点数据（Cookie / localStorage / IndexedDB …）+ 缓存，不可撤销；
- *  清完顺手重载面板，让"已退出登录"立刻可见 */
-async function browserClearData(): Promise<null> {
+ *  清完顺手重载面板，让"已退出登录"立刻可见。存储页也复用这个入口，
+ *  避免两处对"清数据"的语义理解分叉。 */
+export async function browserClearData(): Promise<null> {
   const s = session.fromPartition(PANEL_PARTITION);
   await s.clearStorageData();
   await s.clearCache();

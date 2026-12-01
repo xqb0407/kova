@@ -14,11 +14,13 @@ import {
   EyeIcon,
   EyeOffIcon,
   FolderOpenIcon,
+  FolderSyncIcon,
   ListChecksIcon,
   Loader2Icon,
   PencilIcon,
   ServerIcon,
   Trash2Icon,
+  TriangleAlertIcon,
 } from "lucide-react";
 import {
   AlertDialog,
@@ -36,6 +38,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Segmented } from "@/components/custom-ui/segmented";
 import { ProjectBadge } from "@/components/ui/project-badge";
 import { WorkspaceCreateDialog } from "@/components/agent-thread/workspace-create-dialog";
+import { useMissingProjectFolders } from "@/lib/projects/project-health";
 import { useT } from "@/lib/i18n";
 import { toast } from "@/components/ui/toast";
 import {
@@ -278,6 +281,12 @@ export const ProjectsSettings: FC<{ onOpen?: () => void }> = ({ onOpen }) => {
   const projects = useProjectRegistry();
   const [filter, setFilter] = useState<Filter>("all");
   const [busyId, setBusyId] = useState<string | null>(null);
+  /** 本地项目 id → 已缺失的目录（外部改名/移动；焦点恢复时重探） */
+  const missingByProject = useMissingProjectFolders(projects);
+  /** 项目卡上的「重新定位」：打开编辑弹窗，缺失目录可原位替换 */
+  const [editingProject, setEditingProject] = useState<ProjectRecord | null>(
+    null,
+  );
   /** 批量模式（参考归档页）：勾选态 + 进度；默认不显示勾选框 */
   const [selectMode, setSelectMode] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -305,6 +314,7 @@ export const ProjectsSettings: FC<{ onOpen?: () => void }> = ({ onOpen }) => {
     }
     return counts;
   }, [summariesVersion]);
+
   /** 批量确认：与单条确认分开，避免把「一批项目」塞进单条弹窗状态 */
   const [batchConfirm, setBatchConfirm] = useState<"archive" | "purge" | null>(
     null,
@@ -679,6 +689,9 @@ export const ProjectsSettings: FC<{ onOpen?: () => void }> = ({ onOpen }) => {
                 const primary = projectPrimaryPath(project);
                 const rowBusy = busyId === project.id;
                 const isSelected = selected.has(project.id);
+                const missing = missingByProject.get(project.id);
+                const primaryMissing =
+                  Boolean(primary) && (missing?.has(primary) ?? false);
                 return (
                   <div
                     key={project.id}
@@ -723,6 +736,17 @@ export const ProjectsSettings: FC<{ onOpen?: () => void }> = ({ onOpen }) => {
                             count: project.folders.length,
                           })}
                         </span>
+                        {missing?.size ? (
+                          <span
+                            className="text-destructive inline-flex shrink-0 items-center gap-1 text-xs"
+                            title={[...missing].join("\n")}
+                          >
+                            <TriangleAlertIcon className="size-3.5" />
+                            {t("settings.projects.folderMissing", {
+                              count: missing.size,
+                            })}
+                          </span>
+                        ) : null}
                       </div>
                       <div
                         className="text-muted-foreground truncate text-ui leading-5"
@@ -747,13 +771,30 @@ export const ProjectsSettings: FC<{ onOpen?: () => void }> = ({ onOpen }) => {
                       ) : null}
                       {!project.archived ? (
                         <>
+                          {missing?.size ? (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="text-primary hover:bg-primary/10 h-8 gap-1.5 px-2 text-ui font-normal"
+                              onClick={() => setEditingProject(project)}
+                              disabled={busy || selectMode}
+                              title={t("settings.projects.relocateHint")}
+                            >
+                              <FolderSyncIcon className="size-4" />
+                              {t("settings.projects.relocate")}
+                            </Button>
+                          ) : null}
                           <Button
                             size="sm"
                             variant="ghost"
                             className="h-8 gap-1.5 px-2 text-ui font-normal"
                             onClick={() => open(project)}
-                            disabled={busy || selectMode}
-                            title={t("settings.projects.openHint")}
+                            disabled={busy || selectMode || primaryMissing}
+                            title={
+                              primaryMissing
+                                ? t("settings.projects.openMissingHint")
+                                : t("settings.projects.openHint")
+                            }
                           >
                             <FolderOpenIcon className="size-4" />
                             {t("settings.projects.open")}
@@ -841,6 +882,25 @@ export const ProjectsSettings: FC<{ onOpen?: () => void }> = ({ onOpen }) => {
 
         <RemoteProjectsSection onOpen={onOpen} />
       </div>
+
+      {/* 重新定位：复用编辑工作区弹窗，缺失目录可在行内换成新位置 */}
+      <WorkspaceCreateDialog
+        open={editingProject !== null}
+        project={editingProject}
+        onClose={() => setEditingProject(null)}
+        onArchiveProject={() => {
+          const target = editingProject;
+          setEditingProject(null);
+          if (target) void archive(target);
+        }}
+        onRemoveProject={() => {
+          const target = editingProject;
+          setEditingProject(null);
+          if (!target) return;
+          setDeleteDataChecked(false);
+          setPending({ open: true, kind: "remove", project: target });
+        }}
+      />
 
       <AlertDialog
         open={pending?.open === true}

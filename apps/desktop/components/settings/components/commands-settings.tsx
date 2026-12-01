@@ -1,22 +1,20 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, type FC } from "react";
+import dynamic from "next/dynamic";
 import {
-  ActivityIcon,
-  BookOpenIcon,
   ChevronDownIcon,
   CopyIcon,
-  GitGraphIcon,
-  GlobeIcon,
-  ListTodoIcon,
   PencilIcon,
   PlusIcon,
-  SquareTerminalIcon,
-  TargetIcon,
   Trash2Icon,
   XIcon,
-  ZapIcon,
 } from "lucide-react";
+import {
+  COMMAND_ICON_BY_KEY,
+  COMMAND_ICON_CHOICES,
+  DEFAULT_COMMAND_ICON_KEY,
+} from "@/lib/commands/command-icons";
 import { pathBasename } from "@/lib/workspace/workspace-store";
 import {
   sameProjectPath,
@@ -36,6 +34,7 @@ import {
 } from "@/lib/pi/pi-commands";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
+import { CommandsEmptyArt } from "@/components/ui/empty-illustrations";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -52,6 +51,11 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -92,17 +96,26 @@ type Draft = {
   replaceName?: string;
 };
 
-/** 图标可选集：键与 composer-commands 的 CUSTOM_COMMAND_ICONS 一一对应 */
-const ICON_CHOICES = [
-  { key: "zap", Icon: ZapIcon },
-  { key: "bookopen", Icon: BookOpenIcon },
-  { key: "globe", Icon: GlobeIcon },
-  { key: "target", Icon: TargetIcon },
-  { key: "listtodo", Icon: ListTodoIcon },
-  { key: "squareterminal", Icon: SquareTerminalIcon },
-  { key: "gitgraph", Icon: GitGraphIcon },
-  { key: "activity", Icon: ActivityIcon },
-] as const;
+/** 目录首项：闪电，也是未指定图标时的默认值 */
+const DEFAULT_ICON_CHOICE = COMMAND_ICON_BY_KEY[DEFAULT_COMMAND_ICON_KEY]!;
+
+/** 当前图标（空键 = 默认闪电） */
+const iconChoiceOf = (key: string | undefined) =>
+  (key ? COMMAND_ICON_BY_KEY[key] : undefined) ?? DEFAULT_ICON_CHOICE;
+
+/** lucide DynamicIcon 的导入表体积不小，编辑器/列表只按需加载这一层 */
+const LazyCommandIcon = dynamic(
+  () => import("@/components/ui/lazy-command-icon").then((m) => m.LazyCommandIcon),
+  {
+    ssr: false,
+    loading: () => (
+      <span
+        aria-hidden
+        className="bg-muted/60 block size-4 animate-pulse rounded"
+      />
+    ),
+  },
+);
 
 const SOURCE_BADGE: Record<CustomCommand["source"], string> = {
   builtin: "settings.commands.builtin",
@@ -342,6 +355,8 @@ export const CommandsSettings: FC<{ embedded?: boolean }> = ({ embedded = false 
     };
   })();
 
+  const draftIconChoice = iconChoiceOf(draft?.icon);
+
   return (
     <div className="flex h-full min-h-0 flex-col gap-4">
       {remoteWorkspace ? (
@@ -506,31 +521,76 @@ export const CommandsSettings: FC<{ embedded?: boolean }> = ({ embedded = false 
                 <span className="text-sm font-medium">
                   {t("settings.commands.fieldIcon")}
                 </span>
-                <div className="flex flex-wrap items-center gap-0.5">
-                  {ICON_CHOICES.map(({ key, Icon }) => {
-                    const selected = draft.icon === key;
-                    return (
+                <Popover>
+                  <PopoverTrigger
+                    render={
                       <Button
-                        key={key}
                         type="button"
-                        variant={selected ? "secondary" : "ghost"}
-                        size="icon-sm"
-                        title={key}
-                        aria-label={key}
-                        aria-pressed={selected}
-                        onClick={() =>
-                          setDraft({ ...draft, icon: selected ? "" : key })
-                        }
-                        className={cn(
-                          "text-muted-foreground",
-                          selected && "text-foreground ring-ring ring-1",
-                        )}
+                        variant="outline"
+                        role="combobox"
+                        aria-label={t("settings.commands.fieldIcon")}
+                        className="h-9 w-full justify-between font-normal"
                       >
-                        <Icon />
+                        <span className="flex min-w-0 items-center gap-2">
+                          <LazyCommandIcon
+                            name={draftIconChoice.name}
+                            className="text-muted-foreground size-4 shrink-0"
+                          />
+                          <span
+                            className={cn(
+                              "truncate",
+                              !draft.icon && "text-muted-foreground",
+                            )}
+                          >
+                            {draft.icon
+                              ? draftIconChoice.labelKey
+                                ? t(draftIconChoice.labelKey)
+                                : draftIconChoice.label
+                              : t("settings.commands.defaultIcon")}
+                          </span>
+                        </span>
+                        <ChevronDownIcon className="size-4 shrink-0 opacity-50" />
                       </Button>
-                    );
-                  })}
-                </div>
+                    }
+                  />
+                  <PopoverContent
+                    align="start"
+                    className="max-h-(--available-height) w-(--anchor-width) p-2"
+                  >
+                    <div
+                      role="group"
+                      aria-label={t("settings.commands.fieldIcon")}
+                      className="grid max-h-72 grid-cols-[repeat(auto-fill,minmax(32px,1fr))] gap-1 overflow-y-auto"
+                    >
+                      {COMMAND_ICON_CHOICES.map(({ key, name, label, labelKey }) => {
+                        const selected = draft.icon === key;
+                        return (
+                          <button
+                            key={key}
+                            type="button"
+                            title={labelKey ? t(labelKey) : label}
+                            aria-label={labelKey ? t(labelKey) : label}
+                            aria-pressed={selected}
+                            onClick={() =>
+                              setDraft({ ...draft, icon: selected ? "" : key })
+                            }
+                            className={cn(
+                              "grid aspect-square place-items-center rounded-lg transition-colors",
+                              selected
+                                ? "bg-foreground/[0.06] ring-2 ring-inset ring-foreground/40"
+                                : "hover:bg-muted",
+                            )}
+                          >
+                            <LazyCommandIcon
+                              name={name}
+                              className="size-[18px]"
+                            />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </PopoverContent>
+                </Popover>
               </div>
               {draft.scope === "workspace" ? (
               <div className="flex flex-col gap-1.5 md:col-span-2">
@@ -635,26 +695,28 @@ export const CommandsSettings: FC<{ embedded?: boolean }> = ({ embedded = false 
         <div className="min-h-0 flex-1 overflow-y-auto">
           {visible.length === 0 ? (
             <EmptyState
-              frame="dashed"
-              icon={<SquareTerminalIcon strokeWidth={1.75} />}
+              illustration={<CommandsEmptyArt className="w-36" />}
               title={empty.title}
               description={empty.hint}
               action={empty.action}
-              className="py-14"
+              className="py-10"
             />
           ) : (
             <ul className="flex flex-col gap-2">
               {visible.map((c) => {
-                const Icon =
-                  ICON_CHOICES.find((choice) => choice.key === c.icon)?.Icon ??
-                  ZapIcon;
+                const iconChoice =
+                  (c.icon ? COMMAND_ICON_BY_KEY[c.icon] : undefined) ??
+                  DEFAULT_ICON_CHOICE;
                 return (
                   <li
                     key={`${c.source}:${c.name}`}
                     className="group border-border/50 bg-background hover:bg-muted/40 flex items-center gap-3 rounded-xl border px-3.5 py-2.5 transition-colors"
                   >
                     <div className="bg-muted/50 text-muted-foreground grid size-9 shrink-0 place-items-center rounded-lg">
-                      <Icon className="size-4" />
+                      <LazyCommandIcon
+                        name={iconChoice.name}
+                        className="size-4"
+                      />
                     </div>
                     <div className="min-w-0 flex-1">
                       <div className="flex min-w-0 items-center gap-2">

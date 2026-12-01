@@ -170,15 +170,49 @@ function applyMarketplacesData(data: { marketplaces?: MarketplaceEntry[] }) {
 // 插件链变更（安装/卸载/启停/组件开关）会改变 MCP 插件层，但 MCP 镜像是另一个
 // store，不会自己感知。这里合并短时间内的多次变更后主动重拉一次：否则设置页的
 // 「插件 MCP」分组和输入框连接器会继续显示已卸载插件的服务器，点连接才报 not found。
+//
+// MCP 快照按 cwd 分桶，而插件操作携带的 cwd 不一定等于输入框当前工作区
+// （多文件夹项目/ worktree 下市场页取项目主目录）：只刷操作 cwd 会漏掉会话桶，
+// 补跑时把当前工作区也并进去。
 let mcpRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+const pendingMcpRefreshCwds = new Set<string | null>();
 function refreshMcpAfterPluginChange(cwd?: string | null): void {
   if (typeof window === "undefined") return;
+  pendingMcpRefreshCwds.add(cwd ?? getWorkspace());
   if (mcpRefreshTimer !== null) clearTimeout(mcpRefreshTimer);
-  const target = cwd ?? getWorkspace();
   mcpRefreshTimer = setTimeout(() => {
     mcpRefreshTimer = null;
+    pendingMcpRefreshCwds.add(getWorkspace());
+    const targets = [...pendingMcpRefreshCwds];
+    pendingMcpRefreshCwds.clear();
     void import("@/lib/mcp/mcp")
-      .then(({ refreshMcpServers }) => refreshMcpServers(target))
+      .then(({ refreshMcpServers }) => {
+        for (const target of targets) void refreshMcpServers(target);
+      })
+      .catch(() => {});
+  }, 120);
+}
+
+// 同一批变更也会改变技能与子智能体的插件层：sidecar 已做提示词/工具链热重载，
+// 但前端镜像 store 不会自己感知——skills 只在没有快照时拉取、subagents 只在
+// workspace 变化时拉取，所以装完插件后输入框的 `/` 菜单和 `+` 菜单可能一直
+// 看不到新组件，直到重启。这里与 MCP 同款合并补刷两个镜像。
+//
+// 只刷当前工作区，不刷发起安装时携带的 cwd：插件层是全局的，list_skills 带哪个
+// cwd 都能拿到新技能；而子智能体镜像只有一份（useSubagents 不会因 store 被换成
+// 别的 cwd 而回切），拿非活动工作区去刷会把输入框的清单覆盖成错误来源。
+let componentMirrorsTimer: ReturnType<typeof setTimeout> | null = null;
+function refreshComponentMirrorsAfterPluginChange(): void {
+  if (typeof window === "undefined") return;
+  if (componentMirrorsTimer !== null) clearTimeout(componentMirrorsTimer);
+  componentMirrorsTimer = setTimeout(() => {
+    componentMirrorsTimer = null;
+    const target = getWorkspace();
+    void import("@/lib/skills/skills")
+      .then(({ refreshSkills }) => refreshSkills(target))
+      .catch(() => {});
+    void import("@/lib/subagent/subagents")
+      .then(({ refreshSubagents }) => refreshSubagents(target))
       .catch(() => {});
   }, 120);
 }
@@ -202,6 +236,7 @@ export async function setPluginEnabled(
   applyPluginsData(res);
   emitPlugins();
   refreshMcpAfterPluginChange(cwd);
+  refreshComponentMirrorsAfterPluginChange();
 }
 
 /** 卸载：删物化目录 + 清开关残留 */
@@ -217,6 +252,7 @@ export async function uninstallPlugin(
   applyPluginsData(res);
   emitPlugins();
   refreshMcpAfterPluginChange(cwd);
+  refreshComponentMirrorsAfterPluginChange();
 }
 
 /** 读插件依赖状态（详情页判断是否显示安装入口） */
@@ -355,6 +391,7 @@ export async function setPluginComponentEnabled(
   }
   await refreshPlugins(cwd);
   if (kind === "mcp") refreshMcpAfterPluginChange(cwd);
+  else refreshComponentMirrorsAfterPluginChange();
 }
 
 // ---------------------------------------------------------------------------
@@ -652,14 +689,17 @@ function handleFrame(frame: { opId: string; op: string; ok: boolean; errorText?:
     applyMarketplacesData(frame);
     emitPlugins();
     emitMarketplaces();
-    // 安装/更新会新增或替换插件层 MCP；卸载走同步命令，已在 uninstallPlugin 里刷新。
-    // AI 插件管理工具没有请求 id，改完自发 plugin_changed 帧，同样刷新 MCP。
+    // 安装/更新会新增或替换插件层 MCP / 技能 / 子智能体；卸载走同步命令，已在
+    // uninstallPlugin 里刷新。AI 插件管理工具没有请求 id，改完自发 plugin_changed
+    // 帧，同样刷新这三条镜像（组件清单之外，输入框菜单消费的是独立 store）。
     if (
       frame.op === "install_plugin" ||
       frame.op === "install_plugin_local" ||
       frame.op === "plugin_changed"
     ) {
-      refreshMcpAfterPluginChange(frame.workspaceCwd ?? getWorkspace());
+      const target = frame.workspaceCwd ?? getWorkspace();
+      refreshMcpAfterPluginChange(target);
+      refreshComponentMirrorsAfterPluginChange();
     }
     // 市场安装/更新完成提示（本地安装的成功提示由安装对话框给出，不重复）。
     // 名字优先取结果帧附带值；旧 sidecar 未附带时回落 pending key（`mkt:name`）

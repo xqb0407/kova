@@ -5,24 +5,22 @@
  */
 import { app, BrowserWindow, shell } from "electron";
 import { execFile } from "node:child_process";
-import { existsSync, statfsSync, type Dirent } from "node:fs";
-import * as fsp from "node:fs/promises";
 import { homedir, totalmem, freemem, cpus } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { taskWorkspaceRoot } from "./task-workspace-root";
 import {
   trackWindow,
   getWindow,
   setWatchedSessions,
-  isChannelArg,
-  makeChannelPusher,
   type CmdCtx,
 } from "./ipc";
-import { appDataDir, appLogDir, sessionsDir } from "./paths";
+import { appDataDir, appLogDir } from "./paths";
 import { logInfo, logWarn } from "./logging";
 import { piAgentChildPid } from "./pi-agent";
 import { automationChildPid } from "./automation-service";
+import { libraryRoot } from "./library";
+import { taskWorkspaceRoot } from "./task-workspace-root";
+import { storageClean, storageScan, storageSessionUsage, vacuumDb } from "./storage";
 
 /** 整机 CPU 采样器：保留上一次的 per-core 时间片快照算差值。
  *  不能用 os.loadavg()/核数——在 Apple Silicon 大小核上语义完全不同
@@ -278,223 +276,43 @@ function piAgentPid(): number | null {
   return pid;
 }
 
-/* ------------------------------ 存储扫描 ------------------------------ */
+/* ------------------------------ 存储命令 ------------------------------ */
 
-/**
- * 全部异步分批：每处理一批文件就 setImmediate 让出事件循环。Windows 上逐文件
- * stat 很慢（NTFS 元数据 + Defender 实时扫描），几万个文件的目录同步扫要按住
- * 主进程数秒到数十秒——期间所有窗口一起冻结（2026-11 资源管理器打开卡死即此）。
- */
-interface WalkResult {
-  bytes: number;
-  files: number;
-  /** 触到文件数预算：数字偏小 */
-  truncated: boolean;
-}
-const SCAN_BUDGET_FILES = 200_000;
-const SCAN_YIELD_EVERY = 200;
-
-async function walkSize(dir: string): Promise<WalkResult> {
-  let bytes = 0;
-  let files = 0;
-  const stack: string[] = [dir];
-  let sinceYield = 0;
-  while (stack.length > 0 && files < SCAN_BUDGET_FILES) {
-    const d = stack.pop()!;
-    let entries: Dirent[];
-    try {
-      entries = await fsp.readdir(d, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const entry of entries) {
-      if (files >= SCAN_BUDGET_FILES) break;
-      const p = join(d, entry.name);
-      // Dirent 已带目录与否；符号链接与竞态仍走 stat 兜底
-      if (entry.isDirectory()) {
-        stack.push(p);
-        continue;
-      }
-      try {
-        const st = await fsp.stat(p);
-        if (st.isDirectory()) stack.push(p);
-        else {
-          bytes += st.size;
-          files += 1;
-        }
-      } catch {
-        /* 竞态/权限：跳过 */
-      }
-      sinceYield += 1;
-      if (sinceYield >= SCAN_YIELD_EVERY) {
-        sinceYield = 0;
-        await new Promise((resolve) => setImmediate(resolve));
-      }
-    }
-  }
-  return { bytes, files, truncated: files >= SCAN_BUDGET_FILES };
-}
-
-/** 单路径占用：目录递归走 walkSize，散文件（state.db 这类）直接取大小 */
-async function pathBytes(p: string): Promise<{ bytes: number; truncated: boolean }> {
-  try {
-    const st = await fsp.stat(p);
-    if (!st.isDirectory()) return { bytes: st.size, truncated: false };
-    const r = await walkSize(p);
-    return { bytes: r.bytes, truncated: r.truncated };
-  } catch {
-    return { bytes: 0, truncated: false };
-  }
-}
-
-function diskInfo(): { mount: string; total: number; free: number } {
-  const mount = appDataDir();
-  try {
-    const s = statfsSync(mount);
-    return { mount, total: Number(s.bsize) * Number(s.blocks), free: Number(s.bsize) * Number(s.bavail) };
-  } catch {
-    return { mount, total: 0, free: 0 };
-  }
-}
-
-/** 类目清单：paths() 现算（路径可能尚不存在）；扫描与清理共用同一份白名单 */
-interface CategorySpec {
-  id: string;
-  label: string;
-  hint: string;
-  cleanable: boolean;
-  paths: () => string[];
-}
-
-function categorySpecs(data: string): CategorySpec[] {
-  return [
-    {
-      id: "sessions",
-      label: "会话记录",
-      hint: "对话转录与索引（sessions/*.jsonl + state.db）",
-      cleanable: false,
-      paths: () => [sessionsDir(), join(data, "state.db")].filter(isReal),
-    },
-    {
-      id: "workspace",
-      label: "任务产物",
-      hint: "无目录任务的产物文件（task-workspace/）",
-      cleanable: false,
-      paths: () => [taskWorkspaceRoot()],
-    },
-    {
-      id: "attachments",
-      label: "文档附件",
-      hint: "粘贴文档中转副本（attachments/）",
-      cleanable: false,
-      paths: () => [join(data, "attachments")],
-    },
-    {
-      id: "checkpoints",
-      label: "Git 检查点",
-      hint: "影子 git-dir 检查点（checkpoints/）",
-      cleanable: false,
-      paths: () => [join(data, "checkpoints")],
-    },
-    {
-      id: "logs",
-      label: "磁盘日志",
-      hint: "按日归档日志目录",
-      cleanable: true,
-      paths: () => [appLogDir()],
-    },
-    {
-      id: "browser-cache",
-      label: "浏览器缓存",
-      hint: "面板浏览器渲染缓存",
-      cleanable: true,
-      paths: () => [join(data, "browser-panel"), join(app.getPath("userData"), "browser-panel")].filter(isReal),
-    },
-    {
-      id: "model-cache",
-      label: "模型调用缓存",
-      hint: "请求级缓存（~/.kova cache）",
-      cleanable: true,
-      paths: () => [join(homedir(), ".kova", "cache")].filter(isReal),
-    },
-  ];
-}
-
-function isReal(p: string): boolean {
-  return existsSync(p);
-}
-
+/** 存储扫描/清理的实现在 storage.ts；资源管理器与设置页共用同一份类目与白名单 */
 export async function resourceStorageScan(args: Record<string, any> = {}, ctx?: CmdCtx): Promise<any> {
-  // 渲染层可传 Channel（args.progress）：每完成一个类目推一拍，界面边扫边亮数
-  const ch = args?.progress;
-  const pushProgress = ctx && isChannelArg(ch) ? makeChannelPusher(ctx.sender, ch) : null;
-  const data = appDataDir();
-  const specs = categorySpecs(data);
-  const cats: any[] = [];
-  let total = 0;
-  let truncated = false;
-  let done = 0;
-  for (const spec of specs) {
-    const paths = spec.paths();
-    let bytes = 0;
-    for (const p of paths) {
-      const r = await pathBytes(p);
-      bytes += r.bytes;
-      truncated ||= r.truncated;
-    }
-    total += bytes;
-    const cat = { id: spec.id, label: spec.label, hint: spec.hint, bytes, paths, cleanable: spec.cleanable };
-    cats.push(cat);
-    done += 1;
-    pushProgress?.({ done, total: specs.length, category: cat });
-  }
-  return {
-    tsMs: Date.now(),
-    appName: app.getName(),
-    dataDir: data,
-    totalBytes: total,
-    truncated,
-    disk: diskInfo(),
-    categories: cats,
-  };
+  return storageScan(args, ctx);
 }
 
-export async function resourceStorageClean(args: { ids?: string[] }): Promise<any> {
-  // 按白名单重建类目即可，不再全量重扫一遍（旧实现先完整扫描再删，Windows 上
-  // 等于把冻结时间翻倍）；释放量只对被清理的类目现算
-  const byId = new Map(categorySpecs(appDataDir()).map((s) => [s.id, s]));
-  const entries: any[] = [];
-  let freed = 0;
-  for (const id of args.ids ?? []) {
-    const spec = byId.get(String(id));
-    if (!spec || !spec.cleanable) {
-      entries.push({ id: String(id), label: String(id), freedBytes: 0, removed: [], failed: ["not-cleanable"] });
-      continue;
-    }
-    let size = 0;
-    const removed: string[] = [];
-    const failed: string[] = [];
-    for (const p of spec.paths()) {
-      try {
-        const r = await pathBytes(p);
-        size += r.bytes;
-        // Windows 上文件可能仍被占用：重试几次再判失败
-        await fsp.rm(p, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
-        removed.push(p);
-      } catch (e: any) {
-        failed.push(`${p}: ${e?.message ?? e}`);
-      }
-    }
-    freed += size;
-    entries.push({ id, label: spec.label, freedBytes: size, removed, failed });
-  }
-  return { freedBytes: freed, entries, warnings: [] };
+export async function resourceStorageClean(args: {
+  ids?: string[];
+  olderThanDays?: number;
+  all?: boolean;
+}): Promise<any> {
+  return storageClean(args);
+}
+
+export async function resourceSessionUsage(): Promise<any> {
+  return storageSessionUsage();
+}
+
+export function resourceVacuumDb(): any {
+  return vacuumDb();
 }
 
 export function resourceReveal(args: { path: string }): null {
-  // 只放行本应用自己的数据根内路径（对齐 resource.rs 白名单）
+  // 只放行本应用自己的数据根内路径（对齐 resource.rs 白名单）；
+  // 任务产物/资料库可能被用户改到数据目录之外，按各自事实源一起放行。
   const p = String(args.path ?? "");
-  const allowed = [appDataDir(), appLogDir(), join(homedir(), ".kova")];
+  const extra: string[] = [];
+  for (const root of [taskWorkspaceRoot, libraryRoot]) {
+    try {
+      const value = root();
+      if (value) extra.push(value);
+    } catch {
+      /* 未初始化：忽略 */
+    }
+  }
+  const allowed = [appDataDir(), appLogDir(), join(homedir(), ".kova"), ...extra];
   if (!allowed.some((root) => p === root || p.startsWith(root + "/") || p.startsWith(root + "\\"))) {
     throw new Error("path-not-allowed");
   }
@@ -552,6 +370,8 @@ export function setupResourceCommands(
   register("resource_sample", () => resourceSample());
   register("resource_storage_scan", (a, ctx) => resourceStorageScan(a, ctx));
   register("resource_storage_clean", (a) => resourceStorageClean(a));
+  register("resource_session_usage", () => resourceSessionUsage());
+  register("resource_vacuum_db", () => resourceVacuumDb());
   register("resource_reveal", (a) => resourceReveal(a));
   register("resource_open_window", () => resourceOpenWindow());
 }

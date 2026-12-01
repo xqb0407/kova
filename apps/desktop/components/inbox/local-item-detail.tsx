@@ -31,9 +31,11 @@ import {
   preserveReportLineBreaks,
 } from "@/components/assistant-ui/elements/markdown-text";
 import { relativeTime } from "@/lib/inbox/format";
+import { formatGoalPauseReason } from "@/lib/pi/pi-goal";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { InboxDetailPanel } from "./inbox-detail";
+import { GoalCriteriaDecision } from "./goal-criteria-decision";
 
 /**
  * 右侧阅读窗：本地 agent 事件（审批/提问/自动化/子代理/后台/目标）。
@@ -458,10 +460,13 @@ export const LocalItemDetail: FC<{
             <>
               <div className="grid grid-cols-2 gap-x-8 gap-y-4">
                 <KV label={t("inbox.detail.status")}>
-                  {statusLabel(detail.goal.goal.status, t)}
+                  {/* statusLine 会区分「待确认验收标准 / 进行中 / 已暂停」，
+                      只读 status 会把等确认的目标写成「运行中」 */}
+                  {detail.goal.goal.statusLine || statusLabel(detail.goal.goal.status, t)}
                 </KV>
                 <KV label={t("inbox.local.pauseReason")}>
-                  {detail.goal.goal.pauseReason ?? t("inbox.detail.unknown")}
+                  {formatGoalPauseReason(detail.goal.goal.pauseReason) ??
+                    t("inbox.detail.unknown")}
                 </KV>
               </div>
               <div className="bg-muted/20 border-border/50 rounded-lg border p-4">
@@ -472,6 +477,13 @@ export const LocalItemDetail: FC<{
                   {detail.goal.goal.objective}
                 </p>
               </div>
+              <GoalCriteriaDecision
+                key={detail.goal.goal.id}
+                goal={detail.goal.goal}
+                threadId={item.threadId}
+                sessionId={item.sessionId}
+                enabled={!readOnly && item.state === "open" && item.requiresAction}
+              />
             </>
           ) : (
             <p className="text-muted-foreground text-sm leading-6">
