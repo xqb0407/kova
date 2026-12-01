@@ -1124,7 +1124,7 @@ export const GoalStrip: FC = () => {
     const item = queuedFollowUps[0];
     if (!item) return;
     setBusy(true);
-    void steer(item.id)
+    void steer(item.id, item)
       .then(() => toast.success("已并入当前轮，目标将暂停"))
       .catch((err) => {
         console.error("goal queue steer failed:", err);

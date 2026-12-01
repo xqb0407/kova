@@ -560,6 +560,15 @@ export function cancelAllEntriesForSession(sessionId: string): number {
   return cancelled;
 }
 
+/** 该 reqId 是否仍在任一线程的普通队列里。并入的附件准备有 await 窗口，
+ *  提交前用它复核条目是否已被取消/派发——避免「界面说取消失败、消息却已注入」。 */
+export function isQueueEntryPresent(reqId: string): boolean {
+  for (const q of engines.values()) {
+    if (q.items.some((item) => item.reqId === reqId)) return true;
+  }
+  return false;
+}
+
 /** 排队快照（调试/测试用；threadId 提供时仅该线程） */
 export function queueSnapshot(threadId?: string): { reqId: string; threadId: string; text: string; position: number }[] {
   const out: { reqId: string; threadId: string; text: string; position: number }[] = [];

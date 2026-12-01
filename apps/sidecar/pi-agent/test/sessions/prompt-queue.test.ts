@@ -33,6 +33,10 @@ import {
   hasPromptChain,
   kickQueueDrain,
 } from "../../src/protocol/prompt-pipeline";
+import {
+  resetSteerDeliveriesForTests,
+  steerDeliveriesFor,
+} from "../../src/sessions/steer-delivery";
 import { resolveSession } from "../../src/sessions/sessions";
 import {
   forceNoModelThreadForTests,
@@ -606,6 +610,7 @@ describe("dispatchPrompt: steer 并入当前轮", () => {
 
   test("忙线程带 steer 标记：注入活跃轮，本请求退化流收尾，不进队列不中止", async () => {
     resetQueueForTests();
+    resetSteerDeliveriesForTests();
     lines.length = 0; // 上一组用例复用了 sa1/sb1 reqId，先清捕获流
     const run = await resolveSession("th-st1");
     run.agent = makeFakeAgent(10_000, 80); // A 挂起，只能靠 Stop 收尾
@@ -624,6 +629,10 @@ describe("dispatchPrompt: steer 并入当前轮", () => {
     // 退化流生命周期：只发 start；finish 不立即发（提前结束会把
     // 框架共享 status 置回 ready，宿主轮被 UI 显示为已停止），挂起到宿主轮收尾
     expect(chunksFor("sb1").map((c) => c.type)).toEqual(["start"]);
+    // 受理即登记投递：切会话/刷新后前端据此恢复「已受理，等待并入」
+    expect(steerDeliveriesFor(run.sessionId)).toMatchObject([
+      { requestId: "sb1", text: "B", phase: "accepted" },
+    ]);
     // 注入到活跃 agent（user 消息、纯文本 content；带并入哨兵前缀，历史重建据此补「已并入」标记）
     const steered = steeredOf(run.agent);
     expect(steered).toHaveLength(1);
@@ -641,6 +650,8 @@ describe("dispatchPrompt: steer 并入当前轮", () => {
     // 前端 queue_update/快照恢复 pill，由既有泵/链按普通轮次重发
     expect(queueSnapshot("th-st1").map((q) => q.reqId)).toEqual(["sb1"]);
     expect(queueSnapshot("th-st1").map((q) => q.text)).toEqual(["B"]);
+    // 未回应回收后 active 投递集合清空：等待行交给同 requestId 的队列行
+    expect(steerDeliveriesFor(run.sessionId)).toEqual([]);
     // 直发并入（steer:true）没有自己的链节槽位：回收后链尾节点必须摘掉，
     // 否则 hasPromptChain 会把 queue_pop 永久顶住（回收项无人派发）
     expect(hasPromptChain("th-st1")).toBe(false);

@@ -57,7 +57,7 @@ import { cancelPendingMcpElicitations } from "../mcp/elicitation";
 import { cancelPendingMcpTasks } from "../mcp/mcp-tasks";
 import { activeMcpServers } from "../mcp/mcp-config";
 import { cancelPendingQuestions } from "../tools/question-tools";
-import { noticeAppendedText, preparePromptAttachments } from "./prompt-attachments";
+import { noticeAppendedText, preparePromptAttachments, queueImageAttachments } from "./prompt-attachments";
 import { environmentTurnLine, localDateString } from "../tools/tools";
 import {
   send,
@@ -83,6 +83,10 @@ import {
   shouldQueue,
   takeFrontEntry,
 } from "../sessions/prompt-queue";
+import {
+  noteSteerAccepted,
+  settleSteerDelivery,
+} from "../sessions/steer-delivery";
 import {
   isModelUnavailable,
   noteActiveTurn,
@@ -441,6 +445,7 @@ export async function steerIntoActiveRun(
   run: Running,
   reqId: string,
   msg: Record<string, unknown>,
+  guard?: { stillValid?: () => boolean },
 ): Promise<boolean> {
   // turnEnding：收尾段（finally）已开跑，挂起 finish 的补发已执行过——此刻
   // 受理的并入其 finish 永远没人补发（前端「已并入」徽标滞留不消失）
@@ -460,6 +465,9 @@ export async function steerIntoActiveRun(
     // 不能再塞给 agent（finish 已补发、steer 会滞留到下一轮），返回 false
     // 让调用方落回普通排队路径。
     if (run.stopRequested || run.turnEnding || run.turnId !== targetTurnId) return false;
+    // 提交前复核：附件准备期间条目可能已被取消/派发。窗口之后到 agent.steer
+    // 之间没有 await，单线程下取消事件无法再插进来。
+    if (guard?.stillValid && !guard.stillValid()) return false;
     // 并入当前轮与普通发送在「这条消息和目标什么关系」上必须是同一套判据：
     // 用户插话就是在接管，目标该让位。少了这一句，steer 是唯一能绕过
     // 「用户输入即接管」的入口，循环会在用户已经开口之后继续自己往下跑
@@ -492,6 +500,15 @@ export async function steerIntoActiveRun(
       msg,
       message: userMsg,
       gen: run.compactionGeneration,
+    });
+    // 投递登记：受理后到落盘前，前端用这条状态在队列条上保留「等待并入」。
+    // 落盘成功由 transcript.persist 回填 recorded；轮末未回应由 finally 结算
+    // 为 requeued。sidecar 内存态，不写 queue_state（重启不盲目重发）。
+    noteSteerAccepted(run.sessionId, {
+      requestId: reqId,
+      ...(run.turnId ? { turnId: run.turnId } : {}),
+      text: String(msg.text ?? ""),
+      attachments: queueImageAttachments(msg),
     });
     sendChunk(reqId, { type: "start" });
     // 诊断：并入成功没有自然日志（只有带图才有），队列条消失/气泡不上屏时
@@ -649,6 +666,16 @@ export async function dispatchPrompt(
         { code: "QUEUE_LIMIT", source: "runtime", retryable: true },
       );
       return;
+    }
+    // 显式并入但没找到可注入的活跃轮（或注入失败）：已经落回普通排队。
+    // 通知前端把本地 submitting/等待并入行交给同 requestId 的队列行，避免
+    // 等待行一直停在「已受理，等待并入」而实际在排队。
+    if (msg.steer === true) {
+      const sessionId =
+        typeof msg.sessionId === "string"
+          ? msg.sessionId
+          : activeRun?.sessionId;
+      if (sessionId) settleSteerDelivery(sessionId, reqId, "requeued");
     }
   }
 
@@ -1458,13 +1485,33 @@ async function runTurnBody(
     // 撤回注入行（转录 + 内存上下文，见 withdrawInjectedSteer）：未获回应的并入
     // 不算送达，气泡必须随条目回收一起消失，否则同一内容既有气泡又在队列条、
     // 重发还再落一条同文行（前端两条同文气泡，删队列行也撤不回）。
+    const entries = run.steerEntries ?? [];
     const stranded = findUnansweredSteers(run);
     run.steerEntries = undefined;
+    const strandedIds = new Set(stranded.map((entry) => entry.reqId));
+    // 已回应/已消费的并入：先结算为 recorded（气泡已在转录里或即将由快照带回）。
+    // 未获回应的留到回队之后再结算 requeued，保证前端先看到可接替的队列行。
+    for (const entry of entries) {
+      if (strandedIds.has(entry.reqId)) continue;
+      // 有落盘 seq 才能把等待行交给「同 steerRequestId 的气泡」；没有 seq
+      // 说明消息已被压缩折叠或落盘失败，没有可交接的气泡，直接结束等待行，
+      // 避免它永久停在「等待消息上屏」。
+      if (entry.seq !== undefined) {
+        settleSteerDelivery(run.sessionId, entry.reqId, "recorded", {
+          messageSeq: entry.seq,
+        });
+      } else {
+        settleSteerDelivery(run.sessionId, entry.reqId, "cancelled");
+      }
+    }
     for (const e of stranded) {
       const withdrew = withdrawInjectedSteer(run, e);
       // force 旁路每线程限流：队列已被普通排队占满（5 条）也必须收下，
       // 否则就是静默丢弃用户已受理的消息，违背上面的「并入不丢」承诺
       enqueueTurn(e.reqId, threadId, e.msg, { force: true });
+      // 回队广播已发出，再把等待行结算为 requeued：前端按同 requestId 的
+      // followUp 行接替展示，不会出现两边同时消失的窗口。
+      settleSteerDelivery(run.sessionId, e.reqId, "requeued");
       logAt(
         "event",
         `steer reclaim: reqId=${e.reqId} thread=${threadId} 未获回应 → 回队${
