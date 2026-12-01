@@ -779,7 +779,7 @@ export const PlateMarkdownEditor = forwardRef<
             onValueChange={({ editor: current }) => emitChange(current)}
           >
             <PlateRedecorateBridge target={redecorateRef} />
-            <div className="sticky top-0 z-30 ">
+            <div className="bg-background/95 sticky top-0 z-30 backdrop-blur">
               <PlateToolbar end={toolbarEnd} />
             </div>
             <PlateFloatingToolbar searching={searching} />
