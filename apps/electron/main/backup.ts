@@ -1106,29 +1106,53 @@ export function applyPendingRestore(): string | null {
           /* 表不存在等 */
         }
         conn.prepare("DELETE FROM credentials").run();
+        // 恢复的 kv 可能来自另一台机器/旧配置，而文件固定换入本机路径。
+        // 不把设置对齐到实际落点的话，恢复出来的文件在应用内不可见：
+        // - 资料库固定落在 <dataDir>/library，一律回落缺省 root；
+        // - 任务产物落在本机恢复前的根（localTaskRoot，可能是自定义盘），
+        //   设置也钉到那里（缺省根则删 key），sidecar 的 PI_TASK_CWD 才不会错位。
+        // 设了 KOVA_TASK_WORKSPACE_DIR 时有效根是 env，kv 不参与，跳过。
+        const kvSet = (key: string, value: string): void => {
+          conn
+            .prepare(
+              "INSERT INTO kv(key, value) VALUES(?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            )
+            .run(key, value);
+        };
+        const kvDelete = (key: string): void => {
+          conn.prepare("DELETE FROM kv WHERE key = ?1").run(key);
+        };
         try {
-          const row = conn.prepare("SELECT value FROM kv WHERE key = 'library.root'").get() as { value?: string } | undefined;
-          const custom = typeof row?.value === "string" ? row.value.trim() : "";
-          if (custom && custom !== join(dataDir, LIBRARY_DIR)) {
+          const defaultLibrary = join(dataDir, LIBRARY_DIR);
+          const row = conn
+            .prepare("SELECT value FROM kv WHERE key = 'library.root'")
+            .get() as { value?: string } | undefined;
+          const restored = typeof row?.value === "string" ? row.value.trim() : "";
+          if (restored && restored !== defaultLibrary) {
+            kvDelete("library.root");
             logWarn(
-              `[backup] restored library.root=${custom}; library files were restored to ${join(dataDir, LIBRARY_DIR)}`,
+              `[backup] restored library.root=${restored}; reset to default (files restored to ${defaultLibrary})`,
             );
           }
         } catch {
           /* 无 kv 表 */
         }
-        // 任务产物：包里的配置（可能来自另一台机器）会覆盖本机 kv；实际换入
-        // 用的是本机换入前的根，路径不一致时至少留一条可诊断的日志。
         try {
-          const row = conn
-            .prepare("SELECT value FROM kv WHERE key = 'task.workspace.root'")
-            .get() as { value?: string } | undefined;
-          const restored = typeof row?.value === "string" ? row.value.trim() : "";
-          const local = localTaskRoot ?? join(dataDir, "task-workspace");
-          if (restored && restored !== local) {
-            logWarn(
-              `[backup] restored task.workspace.root=${restored}; task artifacts were restored to ${local}`,
-            );
+          const envRoot = process.env.KOVA_TASK_WORKSPACE_DIR?.trim() ?? "";
+          if (!envRoot) {
+            const defaultTaskRoot = join(dataDir, "task-workspace");
+            const local = localTaskRoot ?? defaultTaskRoot;
+            const row = conn
+              .prepare("SELECT value FROM kv WHERE key = 'task.workspace.root'")
+              .get() as { value?: string } | undefined;
+            const restored = typeof row?.value === "string" ? row.value.trim() : "";
+            if ((restored || defaultTaskRoot) !== local) {
+              if (local === defaultTaskRoot) kvDelete("task.workspace.root");
+              else kvSet("task.workspace.root", local);
+              logWarn(
+                `[backup] restored task.workspace.root=${restored || "(default)"}; aligned to ${local}`,
+              );
+            }
           }
         } catch {
           /* 无 kv 表 */
