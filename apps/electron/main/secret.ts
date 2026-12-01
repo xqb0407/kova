@@ -78,8 +78,16 @@ function safeStorage(): SafeStorageLike | null {
   }
 }
 
+/**
+ * e2e/CI 专用：强制本地 0600 key 文件，完全不碰系统钥匙串。
+ * macOS 无头启动时 safeStorage 可能弹出 Keychain 授权框，主进程会一直等
+ * 用户点确认，导致窗口永远不出现（e2e 超时的真实原因之一）。
+ */
+const FORCE_FILE_BACKEND = process.env.KOVA_SECRET_BACKEND === "file";
+
 /** Linux 的 basic_text 后端只是可逆混淆，不当作系统钥匙串 */
 function safeStorageUsable(): boolean {
+  if (FORCE_FILE_BACKEND) return false;
   const ss = safeStorage();
   if (!ss || !ss.isEncryptionAvailable()) return false;
   if (process.platform === "linux") {
@@ -91,6 +99,12 @@ function safeStorageUsable(): boolean {
 }
 
 function readSafeKey(path: string): Buffer | null {
+  if (FORCE_FILE_BACKEND) {
+    if (existsSync(path)) {
+      logWarn("[secret] KOVA_SECRET_BACKEND=file: ignoring master.key.safe");
+    }
+    return null;
+  }
   const ss = safeStorage();
   if (!existsSync(path)) return null;
   if (!ss || !ss.isEncryptionAvailable()) {

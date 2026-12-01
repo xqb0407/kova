@@ -141,7 +141,8 @@ export const ResourceManagerView: FC<{
             <p className="text-muted-foreground text-xs">
               大小为估算值
               {storage?.truncated ? "（已达本次扫描上限，实际更大）" : ""}
-              ，硬链接与克隆文件可能重复计算；只有日志、浏览器渲染缓存与模型调用缓存提供清理。
+              ，硬链接与克隆文件可能重复计算；只有带「清理」按钮的缓存与历史类目可清理，
+              会话记录请在 设置 → 备份与存储 → 存储空间 按时间/归档清理。
             </p>
           </div>
         ) : (
@@ -223,7 +224,7 @@ function tilesFor(
       ];
 }
 
-/** 存储页的磁贴：总占用 / 所在卷 / 可清理（可清理那一项直接对应表里的三个按钮） */
+/** 存储页的磁贴：总占用 / 所在卷 / 可清理（可清理项对应表里所有带「清理」按钮的类目） */
 function storageTiles(storage: Storage): MetricTile[] {
   const used = diskUsedPct(storage.disk);
   const cleanable = storage.categories
@@ -250,7 +251,7 @@ function storageTiles(storage: Storage): MetricTile[] {
       id: "cleanable",
       label: "可清理",
       value: formatBytes(cleanable),
-      hint: "日志 / 浏览器缓存 / 模型缓存",
+      hint: "缓存 / 日志 / 轨迹 / 检查点 / 附件",
     },
   ];
 }

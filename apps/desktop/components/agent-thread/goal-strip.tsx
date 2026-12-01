@@ -1,11 +1,12 @@
 "use client";
 
-import { useEffect, useState, type FC, type ReactNode } from "react";
+import { useEffect, useRef, useState, type FC, type ReactNode } from "react";
 import { useAuiState } from "@assistant-ui/react";
 import {
   ActivityIcon,
   ListChecksIcon,
   Loader2Icon,
+  MergeIcon,
   PlayIcon,
   Settings2Icon,
   ShieldAlertIcon,
@@ -14,8 +15,10 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import { toast } from "@/components/ui/toast";
 import { FullAccessConfirmDialog } from "@/components/agent-thread/full-access-confirm-dialog";
 import { setSessionMode, useSessionMode } from "@/lib/pi/pi-session-mode";
+import { usePiQueue } from "@/lib/pi/pi-runtime";
 import {
   GOAL_DURATION_DRAFT_MAX,
   GOAL_TURN_DRAFT_MAX,
@@ -43,6 +46,7 @@ import {
   editGoalCriteriaNow,
   fetchGoalState,
   formatGoalDuration,
+  formatGoalPauseReason,
   goalElapsedSeconds,
   isGoalAwaitingConfirmation,
   isGoalNegotiating,
@@ -93,24 +97,6 @@ const STATUS_CLASS: Record<GoalSnapshot["status"], string> = {
   blocked: "text-amber-600 dark:text-amber-400",
   complete: "text-muted-foreground",
 };
-
-/** 停下来的原因从 pauseReason 翻成人话（sidecar 写的是英文判定句） */
-function pauseHint(goal: GoalSnapshot): string | null {
-  if (!goal.pauseReason) return null;
-  const r = goal.pauseReason;
-  if (r.startsWith("automatic turn limit reached")) return "已达到自动轮次上限";
-  if (r.startsWith("automatic turn limit lowered"))
-    return "上限调到了已跑轮数以下";
-  if (r.startsWith("no progress across")) return "连续多轮没有新进展";
-  if (r.startsWith("no acceptance criteria proposed"))
-    return "连续几轮都没提出验收标准，已停下等你";
-  if (r.startsWith("user sent a message")) return "你发了新消息，目标已让位";
-  if (r.startsWith("user left goal mode")) return "你切出了目标模式";
-  if (r.startsWith("sidecar restarted"))
-    return "重启时目标还在跑，已停下等你确认";
-  if (r.startsWith("model turn ended")) return "上一轮异常中止";
-  return r;
-}
 
 /** 是不是因为撞了轮次上限停的（决定「提高上限并继续」这个入口出不出来） */
 function stoppedByTurnLimit(goal: GoalSnapshot): boolean {
@@ -199,6 +185,9 @@ const TurnReadout: FC<{
 }> = ({ goal, onCommit, disabled, raiseAndResume }) => {
   const [open, setOpen] = useState(false);
   const unlimited = goal.maxAutoTurns === null;
+  // active/paused 显示「即将开始的那一轮」；已完成的目标没有下一轮，显示实际
+  // 跑过的轮数（否则会在收工记录上多报一轮）。
+  const shownTurn = goal.status === "complete" ? goal.turnCount : goal.turnCount + 1;
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -213,8 +202,8 @@ const TurnReadout: FC<{
             {raiseAndResume
               ? "提高上限并继续"
               : unlimited
-                ? `第 ${goal.turnCount} 轮`
-                : `第 ${goal.turnCount}/${goal.maxAutoTurns} 轮`}
+                ? `第 ${shownTurn} 轮`
+                : `第 ${shownTurn}/${goal.maxAutoTurns} 轮`}
           </button>
         }
       />
@@ -401,7 +390,16 @@ const TimeReadout: FC<{
   disabled?: boolean;
 }> = ({ threadId, goal, disabled }) => {
   const [open, setOpen] = useState(false);
-  const elapsed = goalElapsedSeconds(goal);
+  // active 时秒数一直在走：没有定时器的话读数会停在最后一次 goal_state chunk，
+  // 长轮次里看起来像没在计时。15s 一次足够（分钟级读数肉眼无差）。
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (goal.status !== "active" || goal.activeRunStartedAtMs === undefined) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 15_000);
+    return () => window.clearInterval(timer);
+  }, [goal.status, goal.activeRunStartedAtMs]);
+  const elapsed = goalElapsedSeconds(goal, now);
   const max = goal.maxDurationSeconds;
   const stoppedByTime =
     goal.status === "paused" && (goal.pauseReason ?? "").startsWith("time budget reached");
@@ -507,6 +505,10 @@ const CriteriaPopover: FC<{ threadId: string; goal: GoalSnapshot }> = ({
   const items = goal.acceptance?.status === "confirmed" ? goal.acceptance.items : [];
   if (items.length === 0) return null;
   const auto = goal.acceptance?.confirmedBy === "auto";
+  // complete 是收工记录：侧边 replaceCriteria 会拒绝，入口留着只会让用户点出一个
+  // 只落 console 的错误。暂停/受阻时允许改，但保存不会自动续跑，文案要说清楚。
+  const editable = goal.status !== "complete";
+  const resumable = goal.status === "active";
 
   return (
     <Popover
@@ -524,14 +526,16 @@ const CriteriaPopover: FC<{ threadId: string; goal: GoalSnapshot }> = ({
             className="hover:text-foreground focus-visible:ring-ring flex shrink-0 items-center gap-1 rounded transition-colors focus-visible:ring-1 focus-visible:outline-none"
           >
             <ListChecksIcon className="size-3" />
-            <span className="hidden md:inline">标准 {items.length} 条</span>
+            <span className="hidden md:inline">
+              标准 {items.length} 条{auto ? " · 自动" : ""}
+            </span>
           </button>
         }
       />
       <PopoverContent align="end" className="w-80 p-3">
         <div className="mb-2 flex items-center justify-between text-xs font-medium">
           <span>验收标准{auto ? "（自动确认）" : ""}</span>
-          {!editing && (
+          {!editing && editable && (
             <Button
               variant="ghost"
               size="sm"
@@ -556,7 +560,9 @@ const CriteriaPopover: FC<{ threadId: string; goal: GoalSnapshot }> = ({
               placeholder="每行一条验收标准"
             />
             <p className="text-muted-foreground text-xs leading-relaxed">
-              保存后以你的版本为准；完成时必须逐条给出可核验证据。
+              {resumable
+                ? "保存后以你的版本为准；完成时必须逐条给出可核验证据。"
+                : "保存后以你的版本为准；目标当前已暂停，改完点「继续」才会重新开跑。"}
             </p>
             <div className="flex items-center justify-end gap-1.5">
               <Button
@@ -581,7 +587,7 @@ const CriteriaPopover: FC<{ threadId: string; goal: GoalSnapshot }> = ({
                   void editGoalCriteriaNow(threadId, criteria);
                 }}
               >
-                保存并继续
+                保存{resumable ? "并继续" : ""}
               </Button>
             </div>
           </div>
@@ -923,11 +929,17 @@ const ObjectiveText: FC<{
 const CriteriaConfirmCard: FC<{
   goal: GoalSnapshot;
   busy: boolean;
+  /** 当前会话的审批档：默认选中它，避免「点确认」顺手把 ask 提成 auto-edit */
+  currentApprovalLevel: string;
   onConfirm: (approvalLevel: string) => void;
   onReject: (feedback: string) => void;
   onSkip: () => void;
-}> = ({ goal, busy, onConfirm, onReject, onSkip }) => {
-  const [approvalLevel, setApprovalLevel] = useState("auto-edit");
+}> = ({ goal, busy, currentApprovalLevel, onConfirm, onReject, onSkip }) => {
+  const initialApproval = APPROVAL_LEVELS.some((l) => l.value === currentApprovalLevel)
+    ? currentApprovalLevel
+    : // 当前档不在卡片四档里（例如 review）：回落最保守的 ask，绝不默认提权
+      "ask";
+  const [approvalLevel, setApprovalLevel] = useState(initialApproval);
   const [rejecting, setRejecting] = useState(false);
   const [feedback, setFeedback] = useState("");
   const items = goal.acceptance?.items ?? [];
@@ -977,7 +989,7 @@ const CriteriaConfirmCard: FC<{
             ))}
           </div>
           <p className="text-muted-foreground text-xs leading-relaxed">
-            按这个标准完成时，模型必须逐条给出证据；有标准没达标就不算完成。
+            确认后本会话的确认档会设为「{APPROVAL_LEVELS.find((l) => l.value === approvalLevel)?.label ?? approvalLevel}」。按这个标准完成时，模型必须逐条给出证据；有标准没达标就不算完成。
           </p>
           <div className="flex items-center justify-end gap-1.5">
             <Button
@@ -1049,10 +1061,13 @@ export const GoalStrip: FC = () => {
   const threadId = useAuiState((s) => s.threads.mainThreadId);
   const { mode, approvalLevel } = useSessionMode(threadId);
   const { goal } = useGoalState(threadId);
+  const { queue, steer } = usePiQueue();
   const isRunning = useAuiState((s) => s.thread.isRunning);
   const [busy, setBusy] = useState(false);
   /** 验收确认卡选了完全访问：先弹确认，确认后才提交「确认并开始」 */
   const [confirmCriteriaFullAccess, setConfirmCriteriaFullAccess] = useState(false);
+  /** 队列里等用户决定是否并入当前轮的用户消息（steer 车道已注入，不再提示） */
+  const queuedFollowUps = queue.followUp;
 
   // 挂载/换线程时水合（刷新后本地 store 为空，sidecar 的 goal_state 行才是事实源）
   useEffect(() => {
@@ -1065,13 +1080,56 @@ export const GoalStrip: FC = () => {
     setConfirmCriteriaFullAccess(false);
   }, [threadId]);
 
+  // 一轮结束（isRunning true → false）后重拉目标快照：kick 起轮失败、或 kick 时
+  // 被时长预算再次暂停，都发生在没有活跃请求的窗口，sidecar 的 goal_state chunk
+  // 会被静默丢弃；不补拉的话条上会一直停在「进行中 + 呼吸点」。
+  const wasRunningRef = useRef(false);
+  useEffect(() => {
+    if (wasRunningRef.current && !isRunning && threadId) {
+      fetchGoalState(threadId).catch(() => {});
+    }
+    wasRunningRef.current = isRunning;
+  }, [isRunning, threadId]);
+
+  // 完成的目标被下一条消息替换成新目标时说一声：否则条上只是换了个目标，
+  // 用户不知道旧的收工记录去哪了（旧记录仍在 Inbox）。
+  const prevGoalRef = useRef<{ id: string; status: GoalSnapshot["status"] } | null>(null);
+  useEffect(() => {
+    const prev = prevGoalRef.current;
+    const current = goal ? { id: goal.id, status: goal.status } : null;
+    if (prev?.status === "complete" && current && current.id !== prev.id) {
+      toast.success("上一条目标已完成，已开始新目标");
+    }
+    prevGoalRef.current = current;
+  }, [goal?.id, goal?.status]);
+
   // goal 档下即使还没有目标也要挂：这一行提示是目标模式唯一的建目标入口
   if (!threadId || (mode !== "goal" && !goal)) return null;
 
   const act = (fn: (id: string) => Promise<void>) => {
     setBusy(true);
     fn(threadId)
-      .catch((err) => console.error("goal action failed:", err))
+      .catch((err) => {
+        console.error("goal action failed:", err);
+        // 以前只打 console：用户点了按钮没反应，也没有任何可见反馈
+        toast.error(
+          `目标操作失败：${err instanceof Error ? err.message : String(err)}`,
+        );
+      })
+      .finally(() => setBusy(false));
+  };
+
+  /** 把排队的第一条用户消息并入当前轮：与队列条的「并入当前回复」同一条链路 */
+  const steerFirstQueued = () => {
+    const item = queuedFollowUps[0];
+    if (!item) return;
+    setBusy(true);
+    void steer(item.id)
+      .then(() => toast.success("已并入当前轮，目标将暂停"))
+      .catch((err) => {
+        console.error("goal queue steer failed:", err);
+        toast.error(`并入失败：${err instanceof Error ? err.message : String(err)}`);
+      })
       .finally(() => setBusy(false));
   };
 
@@ -1097,7 +1155,7 @@ export const GoalStrip: FC = () => {
     );
   }
 
-  const hint = pauseHint(goal);
+  const hint = formatGoalPauseReason(goal.pauseReason);
   const view = displayState(goal);
   const running = view.live;
   const awaiting = isGoalAwaitingConfirmation(goal);
@@ -1150,6 +1208,24 @@ export const GoalStrip: FC = () => {
           {formatTokens(goal.tokensUsed)} token
         </span>
       </span>
+      {running && queuedFollowUps.length > 0 && (
+        <>
+          <span className="text-muted-foreground hidden shrink-0 md:inline">
+            有 {queuedFollowUps.length} 条消息排队
+          </span>
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={busy}
+            onClick={steerFirstQueued}
+            title="把排队的第一条消息并入当前轮（会暂停目标）"
+            className="h-6 shrink-0 px-2 text-xs"
+          >
+            <MergeIcon className="size-3" />
+            并入当前轮
+          </Button>
+        </>
+      )}
       {goal.progress.length > 0 && <ProgressPopover progress={goal.progress} />}
       <CriteriaPopover threadId={threadId} goal={goal} />
       {goal.status === "complete" && <CompletionAuditPopover goal={goal} />}
@@ -1179,6 +1255,7 @@ export const GoalStrip: FC = () => {
             <CriteriaConfirmCard
               goal={goal}
               busy={busy}
+              currentApprovalLevel={approvalLevel}
               onConfirm={(level) => {
                 // 验收卡里选完全访问同样走二次确认（这里是最容易误选的入口：
                 // 四个档位平铺，且随后就会按该档开始跑整条目标）
@@ -1215,6 +1292,16 @@ export const GoalStrip: FC = () => {
           </span>
         )
       )}
+      {goal.status === "complete" && (
+        <span className="text-muted-foreground hidden shrink-0 lg:inline">
+          直接说下一件事就开始新目标
+        </span>
+      )}
+      {queue.paused && queuedFollowUps.length > 0 && (
+        <span className="text-amber-600 dark:text-amber-400 hidden shrink-0 md:inline">
+          有 {queuedFollowUps.length} 条消息已暂停发送 · 在下方队列条点「继续」
+        </span>
+      )}
       {!running && view.resumable && (
         <Button
           variant="ghost"
@@ -1235,7 +1322,8 @@ export const GoalStrip: FC = () => {
           ) : (
             <PlayIcon className="size-3" />
           )}
-          <span className="sr-only">继续</span>
+          <span className="hidden sm:inline">继续</span>
+          <span className="sr-only sm:hidden">继续</span>
         </Button>
       )}
       {running && (

@@ -47,15 +47,19 @@ function run(thread: string) {
 function context(
   name: string,
   args: Record<string, unknown>,
-  opts: { isError?: boolean; exitCode?: number } = {},
+  opts: { isError?: boolean; exitCode?: number; diagnostic?: string } = {},
 ): AfterToolCallContext {
   callSeq += 1;
+  const details = {
+    ...(opts.exitCode === undefined ? {} : { exitCode: opts.exitCode }),
+    ...(opts.diagnostic === undefined ? {} : { diagnostic: opts.diagnostic }),
+  };
   return {
     toolCall: { type: "toolCall", id: `call-${callSeq}`, name, arguments: args },
     args,
     result: {
       content: [],
-      details: opts.exitCode === undefined ? undefined : { exitCode: opts.exitCode },
+      details: Object.keys(details).length ? details : undefined,
     },
     isError: opts.isError ?? false,
   } as unknown as AfterToolCallContext;
@@ -261,6 +265,54 @@ describe("refs 形状与重启回放", () => {
     expect(
       verifyEvidenceRefs(t, scratch, [{ kind: "command", command: "pnpm test" }]).ok,
     ).toBe(true);
+    dropGoalEvidence(t);
+  });
+});
+
+describe("证据台账的失败态与边界", () => {
+  test("超时/被取消的命令不算成功证据", async () => {
+    const t = threadId();
+    clearGoalEvidence(t);
+    await recordGoalToolResult(
+      run(t),
+      context("bash", { command: "pnpm test" }, { diagnostic: "timeout_killed" }),
+    );
+    const v = verifyEvidenceRefs(t, scratch, [{ kind: "command", command: "pnpm test" }]);
+    expect(v.ok).toBe(false);
+    expect(v.errors.join(" ")).toContain("no successful run");
+    dropGoalEvidence(t);
+  });
+
+  test("Question 不记台账，不能充当机器可验证证据", async () => {
+    const t = threadId();
+    clearGoalEvidence(t);
+    await recordGoalToolResult(run(t), context("Question", { question: "继续吗？" }));
+    expect(getGoalEvidence(t)).toHaveLength(0);
+    const v = verifyEvidenceRefs(t, scratch, [{ kind: "tool", tool: "Question" }]);
+    expect(v.ok).toBe(false);
+    dropGoalEvidence(t);
+  });
+
+  test("远程会话的文件 ref 明确拒绝（本地 FS 验证不了远端）", () => {
+    const t = threadId();
+    clearGoalEvidence(t);
+    const v = verifyEvidenceRefs(
+      t,
+      scratch,
+      [{ kind: "file", path: "README.md", expect: "exists" }],
+      { remote: true },
+    );
+    expect(v.ok).toBe(false);
+    expect(v.errors.join(" ")).toContain("remote workspace");
+    dropGoalEvidence(t);
+  });
+
+  test("工作区内以 .. 开头的文件名不算越界", async () => {
+    const t = threadId();
+    clearGoalEvidence(t);
+    await writeFile(join(scratch, "..notes.md"), "x");
+    const v = verifyEvidenceRefs(t, scratch, [{ kind: "file", path: "..notes.md" }]);
+    expect(v.ok).toBe(true);
     dropGoalEvidence(t);
   });
 });

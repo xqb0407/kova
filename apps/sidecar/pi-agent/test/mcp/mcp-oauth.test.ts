@@ -279,15 +279,13 @@ describe("MCP OAuth 2.1 授权流", () => {
     expect(fake.browserOpens).toBe(1);
     expect(fake.dcrCount).toBe(1);
     expect(authHeader()).toBe("Bearer at-1");
-    // 落地页：带品牌（kova + 内联 logo）的成功态卡片
+    // 落地页：带品牌（扣瓦 + 内联猫标）的交接单
     expect(fake.lastCallbackPage).toContain("授权完成");
-    expect(fake.lastCallbackPage).toContain("kova");
-    expect(fake.lastCallbackPage).toContain("<svg");
+    expect(fake.lastCallbackPage).toContain("扣瓦");
+    expect(fake.lastCallbackPage).toContain("data:image/png;base64,");
     expect(fake.lastCallbackPage).toContain(mcpUrl);
-    // 深色覆写必须排在 .card 等基础规则之后，否则同优先级被盖、暗色下卡片仍是白的
-    expect(fake.lastCallbackPage.indexOf("@media (prefers-color-scheme:dark)")).toBeGreaterThan(
-      fake.lastCallbackPage.indexOf(".card{"),
-    );
+    // 明暗两套由 CSS 变量切换：只要 dark 令牌块存在，顺序不再影响覆盖关系
+    expect(fake.lastCallbackPage).toContain("@media (prefers-color-scheme:dark)");
     // token 持久化（按服务器 URL 键控，含 refresh_token）
     const store = JSON.parse(readFileSync(oauthStorePath(), "utf8")) as Record<
       string,

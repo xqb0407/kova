@@ -323,11 +323,37 @@ export async function onAgentEvent(event: AgentEvent, run: Running): Promise<voi
       // MAX_LENGTH_CONTINUES 被误杀。两条路都是「本轮自然收尾 → 补一条续跑」，
       // 目标档选信息量更大的那条。
       if (run.mode === "goal") {
+        // 队列里还有用户消息：goal 的 followUp 会把整个 run 一直续下去，而协议
+        // 队列要等 run 结束才出队——用户发了消息却像没反应。这里把本轮让给用户：
+        // continueGoalTurn 会暂停目标、不再注入，排队项随 run 收尾接棒。
+        // 动态 import 避开 stream ↔ prompt-queue 的静态环（后者静态 import 本模块）。
+        const { queueSnapshot } = await import("../sessions/prompt-queue");
+        const queuedUserInput = queueSnapshot(run.threadId).length > 0;
+        // 可重试的流中断（网络/限流/5xx、零 toolCall）：非 goal 档会自动续 3 次，
+        // goal 档同样不该因一次抖动暂停整个目标。复用按用户轮重置的续跑预算。
+        let retryableStreamBreak = false;
+        if (
+          !queuedUserInput &&
+          !run.pendingOverflowRecovery &&
+          needsStreamBreakContinuation(event.message)
+        ) {
+          if ((run.lengthContinues ?? 0) < MAX_LENGTH_CONTINUES) {
+            run.lengthContinues = (run.lengthContinues ?? 0) + 1;
+            retryableStreamBreak = true;
+          }
+        }
         run.trace?.noteOutcome({
           reason: "completed",
-          detail: "goal 档：目标续跑中",
+          detail: queuedUserInput
+            ? "goal 档：有排队消息，目标让位"
+            : retryableStreamBreak
+              ? "goal 档：可重试流中断，目标继续"
+              : "goal 档：目标续跑中",
         });
-        continueGoalTurn(run, event.message, event.toolResults);
+        continueGoalTurn(run, event.message, event.toolResults, {
+          queuedUserInput,
+          retryableStreamBreak,
+        });
         break;
       }
       // 两种中断都走这条注入路径：

@@ -75,6 +75,7 @@ import { t, useT } from "@/lib/i18n";
 import { toast } from "@/components/ui/toast";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
+import { FileTreeEmptyArt } from "@/components/ui/empty-illustrations";
 import { Input } from "@/components/ui/input";
 import {
   ContextMenu,
@@ -373,7 +374,7 @@ const TreeEmptyState: FC<{
   onImport?: () => void;
 }> = ({ text, onNewFile, onNewFolder, onNewNote, onImport }) => {
   const t = useT();
-  // 与全站空态同一套：图标瓷片 + 一句上下文 + 两个主入口。
+  // 与全站空态同一套：线稿插画 + 一句上下文 + 两个主入口。
   // 「新建文件 / 新建文件夹」在顶部「+」与右键菜单里都有，空态不重复；
   // 原「右键空白处…」提示同理去掉，避免窄栏里堆三行小字。
   const actions =
@@ -407,7 +408,7 @@ const TreeEmptyState: FC<{
 
   return (
     <EmptyState
-      icon={<FolderOpenIcon />}
+      illustration={<FileTreeEmptyArt className="w-40" />}
       title={text}
       action={actions}
       className="py-10"

@@ -152,7 +152,12 @@ export const ArtifactRow = memo(function ArtifactRow({
       <FileTypeIcon path={hit.rel} className="size-4 shrink-0" />
       <span className="min-w-0 flex-1 truncate">
         {query ? <Highlight text={hit.name} query={query} /> : hit.name}
-        <span className="ms-2 text-xs text-muted-foreground/70">{hit.rel}</span>
+        {/* 根目录产物 rel 就等于文件名，再铺一遍只是重复噪音 */}
+        {hit.rel !== hit.name ? (
+          <span className="ms-2 text-xs text-muted-foreground/70">
+            {hit.rel}
+          </span>
+        ) : null}
       </span>
       <RowSlot
         time={null}

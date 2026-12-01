@@ -25,10 +25,32 @@ import {
   setGoalDurationDraft,
   setGoalTurnDraft,
 } from "@/lib/pi/pi-goal-limit-draft";
+import { piSessionRegistry } from "@/lib/pi/pi-thread-adapter";
 
-afterEach(() => resetGoalTurnDraftForTest());
+afterEach(() => {
+  resetGoalTurnDraftForTest();
+  piSessionRegistry.clear();
+});
 
 const T = "t-draft";
+
+describe("草稿键 → 会话键的迁移", () => {
+  test("草稿期设置的上限/模式/时长，在发送按 sessionId 取时仍生效", () => {
+    // 用户在草稿上改 ← 首条消息发送时 controller 可能已经按 sessionId 取键
+    setGoalTurnDraft(14, "draft-a");
+    setGoalAcceptanceMode("manual", "draft-a");
+    setGoalDurationDraft(30, "draft-a");
+    piSessionRegistry.set("draft-a", "session-a");
+
+    expect(goalTurnDraftForSend("session-a")).toBe(14);
+    expect(goalAcceptanceModeForSend("session-a")).toBe("manual");
+    expect(goalDurationDraftForSend("session-a")).toBe(30);
+    // 显示侧同样要能读到草稿期的选择
+    expect(getGoalTurnDraft("session-a")).toBe(14);
+    expect(getGoalAcceptanceMode("session-a")).toBe("manual");
+    expect(getGoalDurationDraft("session-a")).toBe(30);
+  });
+});
 
 describe("normalizeGoalTurnDraft", () => {
   test("0 表示不限（原样保留 0，交给 sidecar 翻成 null）", () => {

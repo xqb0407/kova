@@ -24,7 +24,7 @@
  *   交给前端），等用户在浏览器批准的长时间等待走 completed，不占请求配对。
  */
 import { randomUUID } from "node:crypto";
-import { createServer, type Server } from "node:http";
+import { createServer, type Server, type ServerResponse } from "node:http";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
@@ -41,6 +41,7 @@ import type {
 import { logErr } from "../log";
 import { getTransport } from "../storage/hostdb/transport";
 import { isLocalStorage } from "../storage/hostdb/local";
+import { renderCallbackPage, type CallbackPageState } from "./mcp-oauth-page";
 
 /** 等待用户在浏览器完成授权的上限（比握手超时宽得多） */
 export const MCP_OAUTH_CALLBACK_TIMEOUT_MS = 180_000;
@@ -366,74 +367,14 @@ async function listenCallbackServer(preferredPort?: number): Promise<{ server: S
   throw new Error("无法启动本地授权回调服务（127.0.0.1）");
 }
 
-/**
- * 回调落地页：整页自包含（内联样式 + 内联 logo），sidecar 是编译二进制，
- * 浏览器里没有可引用的静态资源。favicon 用同一份 SVG 的 data URI。
- */
-const LOGO_SVG =
-  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="none" stroke="currentColor" stroke-width="12" stroke-linecap="round">' +
-  '<path d="M22 65c5-22 17-34 31-34 12 0 20 8 25 22 3 8 5 11 10 11"/>' +
-  '<path d="M22 65c5-9 12-14 21-14 12 0 18 9 20 18 2 7 7 10 15 10" stroke-width="4" opacity=".35"/>' +
-  '<circle cx="22" cy="65" r="6" fill="currentColor" stroke="none"/>' +
-  '<circle cx="88" cy="64" r="6" fill="currentColor" stroke="none"/>' +
-  "</svg>";
-
-const CHECK_SVG =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12.5l5 5L20 6.5"/></svg>';
-const CROSS_SVG =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M7 7l10 10M17 7L7 17"/></svg>';
-
-function escHtml(s: string): string {
-  return s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-}
-
-function callbackPage(opts: {
-  ok: boolean;
-  title: string;
-  message: string;
-  serverUrl: string;
-}): string {
-  return `<!doctype html><html lang="zh-CN"><head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>kova · ${escHtml(opts.title)}</title>
-<link rel="icon" href="data:image/svg+xml,${encodeURIComponent(LOGO_SVG)}">
-<style>
-:root{color-scheme:light dark}
-*{box-sizing:border-box;margin:0}
- body{min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:24px;
- font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
- background:radial-gradient(1200px 800px at 20% -10%,#eef2ff,transparent),radial-gradient(1000px 700px at 110% 110%,#ecfdf5,transparent),#f6f7f9;
- color:#17181c}
-.card{width:100%;max-width:420px;text-align:center;background:#fff;border:1px solid #e6e8ec;
- border-radius:24px;padding:40px 36px 32px;box-shadow:0 24px 60px rgba(23,24,28,.08);
- animation:rise .45s cubic-bezier(.2,.8,.2,1)}
-@keyframes rise{from{opacity:0;transform:translateY(12px)}}
-.brand{display:inline-flex;align-items:center;gap:10px;font-weight:700;font-size:15px;letter-spacing:.02em}
-.brand svg{width:26px;height:26px}
-.badge{width:72px;height:72px;margin:26px auto 18px;border-radius:50%;display:flex;align-items:center;justify-content:center}
-.badge svg{width:34px;height:34px}
-.badge.ok{background:rgba(22,163,74,.12);color:#16a34a}
-.badge.err{background:rgba(220,38,38,.12);color:#dc2626}
-.badge svg path{stroke-dasharray:40;stroke-dashoffset:40;animation:draw .5s .25s ease forwards}
-@keyframes draw{to{stroke-dashoffset:0}}
-h1{font-size:21px;font-weight:700;margin-bottom:10px}
-.msg{font-size:14px;line-height:1.65;color:#6b7280;margin-bottom:22px;overflow-wrap:break-word}
-.server{display:flex;flex-direction:column;gap:4px;background:#f3f4f6;border-radius:12px;padding:10px 14px;font-size:12px;color:#9ca3af;text-align:left}
-.server code{font-size:12px;color:#374151;word-break:break-all;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
-/* 深色覆写必须在基础规则之后：同优先级下媒体查询块放前面会被后写的 .card 等盖掉 */
-@media (prefers-color-scheme:dark){
- body{background:radial-gradient(1200px 800px at 20% -10%,#1d2333,transparent),radial-gradient(1000px 700px at 110% 110%,#14251f,transparent),#0d0f13;color:#e8eaee}
- .card{background:#16181d;border-color:#26292f;box-shadow:0 24px 60px rgba(0,0,0,.45)}
- .msg{color:#9aa0aa}.server{background:#1d2026}.server code{color:#c6cad2}
-}
-</style></head>
-<body><main class="card">
-<div class="brand">${LOGO_SVG}<span>kova</span></div>
-<div class="badge ${opts.ok ? "ok" : "err"}">${opts.ok ? CHECK_SVG : CROSS_SVG}</div>
-<h1>${escHtml(opts.title)}</h1>
-<p class="msg">${escHtml(opts.message)}</p>
-<div class="server"><span>MCP 服务器</span><code>${escHtml(opts.serverUrl)}</code></div>
-</main></body></html>`;
+/** 回调页统一出口：带 state/错误原因的页面不允许缓存，也不允许浏览器嗅探类型 */
+function sendCallbackPage(res: ServerResponse, status: number, state: CallbackPageState): void {
+  res.writeHead(status, {
+    "content-type": "text/html; charset=utf-8",
+    "cache-control": "no-store",
+    "x-content-type-options": "nosniff",
+  });
+  res.end(renderCallbackPage(state));
 }
 
 /** 起交互式授权会话：先占好回调端口，provider 的 redirectUrl 由此而定 */
@@ -466,15 +407,7 @@ export async function beginInteractiveOAuth(serverUrl: string): Promise<Interact
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
     if (url.pathname !== "/callback") {
       // 手动撞进回调端口的杂项请求：也给张卡片页，不抛裸文本
-      res.writeHead(404, { "content-type": "text/html; charset=utf-8" });
-      res.end(
-        callbackPage({
-          ok: false,
-          title: "页面不存在",
-          message: "这里只是 kova 接收 MCP 授权回调的临时服务，没有更多内容。请回到 kova 继续操作。",
-          serverUrl,
-        }),
-      );
+      sendCallbackPage(res, 404, { status: "not-found", serverUrl });
       return;
     }
     const code = url.searchParams.get("code");
@@ -484,25 +417,16 @@ export async function beginInteractiveOAuth(serverUrl: string): Promise<Interact
     if (code && url.searchParams.get("state") === provider.state()) {
       result = { code };
     } else if (code) {
-      result = { err: new Error("授权回调 state 校验失败，请在 kova 中重新发起授权") };
+      result = { err: new Error("授权回调 state 校验失败，请在 Kova 中重新发起授权") };
     } else {
       result = { err: new Error(`授权未通过：${failure ?? "回调未携带 code"}`) };
     }
-    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-    res.end(
+    sendCallbackPage(
+      res,
+      200,
       "code" in result
-        ? callbackPage({
-            ok: true,
-            title: "授权完成",
-            message: "kova 正在用授权码换取凭据并建立连接。可以关闭此页面，回到应用。",
-            serverUrl,
-          })
-        : callbackPage({
-            ok: false,
-            title: "授权失败",
-            message: result.err.message,
-            serverUrl,
-          }),
+        ? { status: "success", serverUrl }
+        : { status: "error", serverUrl, message: result.err.message },
     );
     if (pending) {
       const waiter = pending;

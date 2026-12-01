@@ -19,13 +19,13 @@ import {
   ExternalLinkIcon,
   FolderOpenIcon,
   Loader2Icon,
-  PackageOpenIcon,
   PlusIcon,
   RefreshCwIcon,
   StarIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
+import { SkillsEmptyArt } from "@/components/ui/empty-illustrations";
 import { Badge } from "@/components/ui/badge";
 import {
   Dialog,
@@ -745,7 +745,7 @@ export const GithubSkillMarket: FC = () => {
           </div>
         ) : filtered.length === 0 ? (
           <EmptyState
-            icon={<PackageOpenIcon strokeWidth={1.75} />}
+            illustration={<SkillsEmptyArt className="w-40" />}
             title={
               query
                 ? t("marketplace.skill.noMatch", { query })

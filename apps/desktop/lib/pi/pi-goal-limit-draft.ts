@@ -2,8 +2,10 @@
 
 import { useSyncExternalStore } from "react";
 import {
+  localThreadIdForSession,
   piSessionIdForThread,
   piSessionPrefsMap,
+  piStoreKeyForThread,
 } from "@/lib/pi/pi-thread-adapter";
 
 /**
@@ -36,6 +38,24 @@ export type GoalTurnDraft = number;
 /** threadId -> 本次运行里用户显式改过的值（没有条目 = 没改过，交给会话偏好） */
 const overrides = new Map<string, GoalTurnDraft>();
 const listeners = new Set<() => void>();
+
+/**
+ * 读覆盖层：先按归一键，再回退到同一 session 的草稿键。
+ *
+ * 首条消息发送时 controller 可能已经按 sessionId 取键，而用户在草稿期点的
+ * 上限存在 `__LOCALID_` 键上；只按原始 threadId 查会让「设了 1 轮却按 300 跑」。
+ */
+function readOverride<T>(map: Map<string, T>, threadId: string): T | undefined {
+  const direct = map.get(piStoreKeyForThread(threadId));
+  if (direct !== undefined) return direct;
+  const draft = localThreadIdForSession(threadId);
+  return draft ? map.get(draft) : undefined;
+}
+
+/** 写覆盖层：键归一后再写；草稿期归一返回草稿 id，绑定后由读取侧反查兼容。 */
+function writeOverride<T>(map: Map<string, T>, threadId: string, value: T): void {
+  map.set(piStoreKeyForThread(threadId), value);
+}
 
 function emit() {
   for (const l of listeners) l();
@@ -71,7 +91,7 @@ export function parseSessionGoalTurnsPref(
 
 /** 某个线程当前生效的上限（显示用）：显式值 → 会话偏好 → 默认 */
 export function getGoalTurnDraft(threadId: string): GoalTurnDraft {
-  const explicit = overrides.get(threadId);
+  const explicit = readOverride(overrides, threadId);
   if (explicit !== undefined) return explicit;
   const sessionId = piSessionIdForThread(threadId);
   if (sessionId) {
@@ -89,13 +109,13 @@ export function getGoalTurnDraft(threadId: string): GoalTurnDraft {
  * **没改过就返回 undefined**（请求里不带这个字段），让 sidecar 走它自己的裁决。
  */
 export function goalTurnDraftForSend(threadId: string): number | undefined {
-  return overrides.get(threadId);
+  return readOverride(overrides, threadId);
 }
 
 export function setGoalTurnDraft(raw: unknown, threadId: string): void {
   const next = normalizeGoalTurnDraft(raw);
-  if (overrides.get(threadId) === next) return;
-  overrides.set(threadId, next);
+  if (readOverride(overrides, threadId) === next) return;
+  writeOverride(overrides, threadId, next);
   emit();
 }
 
@@ -158,7 +178,7 @@ export function parseSessionGoalDurationPref(
 }
 
 export function getGoalAcceptanceMode(threadId: string): GoalAcceptanceMode {
-  const explicit = modeOverrides.get(threadId);
+  const explicit = readOverride(modeOverrides, threadId);
   if (explicit !== undefined) return explicit;
   const sessionId = piSessionIdForThread(threadId);
   if (sessionId) {
@@ -171,7 +191,7 @@ export function getGoalAcceptanceMode(threadId: string): GoalAcceptanceMode {
 }
 
 export function getGoalDurationDraft(threadId: string): number {
-  const explicit = durationOverrides.get(threadId);
+  const explicit = readOverride(durationOverrides, threadId);
   if (explicit !== undefined) return explicit;
   const sessionId = piSessionIdForThread(threadId);
   if (sessionId) {
@@ -188,25 +208,25 @@ export function getGoalDurationDraft(threadId: string): number {
 export function goalAcceptanceModeForSend(
   threadId: string,
 ): GoalAcceptanceMode | undefined {
-  return modeOverrides.get(threadId);
+  return readOverride(modeOverrides, threadId);
 }
 
 /** 没显式改过就返回 undefined；0 = 不限 */
 export function goalDurationDraftForSend(threadId: string): number | undefined {
-  return durationOverrides.get(threadId);
+  return readOverride(durationOverrides, threadId);
 }
 
 export function setGoalAcceptanceMode(raw: unknown, threadId: string): void {
   const next = normalizeGoalAcceptanceMode(raw);
-  if (modeOverrides.get(threadId) === next) return;
-  modeOverrides.set(threadId, next);
+  if (readOverride(modeOverrides, threadId) === next) return;
+  writeOverride(modeOverrides, threadId, next);
   emit();
 }
 
 export function setGoalDurationDraft(raw: unknown, threadId: string): void {
   const next = normalizeGoalDurationDraft(raw);
-  if (durationOverrides.get(threadId) === next) return;
-  durationOverrides.set(threadId, next);
+  if (readOverride(durationOverrides, threadId) === next) return;
+  writeOverride(durationOverrides, threadId, next);
   emit();
 }
 

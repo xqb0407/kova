@@ -8,7 +8,7 @@
 
 import { Channel, invoke, unregisterChannel } from "@/desktop-bridge/core";
 import { isDesktop } from "@/lib/desktop-env";
-import type { CleanResult, Sample, Storage, StorageProgress } from "./types";
+import type { CleanResult, Sample, SessionUsage, Storage, StorageProgress, VacuumResult } from "./types";
 
 /** 进程与系统资源快照（调用方每 2s 拉一次；CPU 靠两次刷新之间的差值） */
 export async function fetchSample(): Promise<Sample | null> {
@@ -32,10 +32,26 @@ export async function fetchStorage(
   }
 }
 
-/** 清理白名单类目：logs / browser-cache / model-cache */
-export async function cleanStorage(ids: string[]): Promise<CleanResult | null> {
+/** 清理白名单类目：logs / browser-data / model-cache / traces / checkpoints …
+ *  retention 类目可传 olderThanDays 或 all（全部）；不传则用主进程默认保留期。 */
+export async function cleanStorage(
+  ids: string[],
+  opts: { olderThanDays?: number; all?: boolean } = {},
+): Promise<CleanResult | null> {
   if (!isDesktop()) return null;
-  return invoke<CleanResult>("resource_storage_clean", { ids });
+  return invoke<CleanResult>("resource_storage_clean", { ids, ...opts });
+}
+
+/** 每个会话的转录/轨迹/工具输出体积（清理确认框估算释放量） */
+export async function fetchSessionUsage(): Promise<SessionUsage | null> {
+  if (!isDesktop()) return null;
+  return invoke<SessionUsage>("resource_session_usage");
+}
+
+/** 会话批量删除后整理数据库（VACUUM）；失败不抛，返回 ok=false 供界面提示 */
+export async function vacuumStorage(): Promise<VacuumResult | null> {
+  if (!isDesktop()) return null;
+  return invoke<VacuumResult>("resource_vacuum_db");
 }
 
 /** 在文件管理器中打开某个类目的路径（主进程只放行本应用自己的数据根） */

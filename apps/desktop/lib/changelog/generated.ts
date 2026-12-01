@@ -4,6 +4,44 @@ import type { ChangelogEntry } from "./types";
 
 export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
   {
+    "version": "1.2.9",
+    "date": "2026-12-01",
+    "intro": null,
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "设置 → 备份与存储新增「存储空间」页：按类目统计磁盘占用，可逐类清理渲染缓存、7 天前日志、崩溃报告、数据库旧备份、MCP 缓存与审计、插件源缓存、Worktree 回收站等，并支持一键「清理全部缓存」；附件与插件源保留最近 1 小时，检查点「全部」保留最近 24 小时，共享目录只清孤儿",
+          "存储页支持「清理旧会话」：按「已归档」或「N 天未活动」批量删除会话及其转录、轨迹、产物与检查点，自动跳过运行中 / 当前打开 / 置顶会话，删除后整理数据库",
+          "项目目录缺失检测与重新定位：侧栏项目行、设置项目卡与编辑弹窗标出缺失目录，窗口重新聚焦时重新探测；可为主目录或附加目录选择新位置，保存前复检，并把旧目录下的本项目会话迁移到新路径，当前工作区跟随到新位置",
+          "命令图标选择器改为下拉网格，图标库扩到 212 个 lucide 图标并按需懒加载",
+          "收件箱详情与阅读窗新增目标验收标准确认卡：可确认并开始、驳回后由模型重拟，或跳过"
+        ]
+      },
+      {
+        "title": "Changed",
+        "items": [
+          "搜索、文件树、插件 / 技能 / 连接器、子智能体 / MCP / 命令空态统一为线稿插画；管理页页头与内容宽度对齐设置页",
+          "MCP OAuth 回调页重做为授权交接单：成功 / 失败 / 404 三态，左侧结论 + 右侧三步交接轨；猫标内联为 data URI 保持单文件自包含，响应补 `cache-control: no-store` 与 `nosniff`",
+          "资源管理器存储页扩展到 20 个类目，个人内容只展示与打开，不参与清理"
+        ]
+      },
+      {
+        "title": "Fixed",
+        "items": [
+          "目标模式：收到排队消息时在当前轮边界让位；Stop 冻结的队列在点「继续」后自动恢复并优先派发，手动暂停保持不动；起轮失败、时长预算再次暂停、上下文溢出与模型终态错误等失败统一收口为「已暂停」，修复「进行中但没在跑」",
+          "目标验收：证据核验不再把超时 / 取消的命令、Question 工具与远程 file ref 当作有效证据；完成或被阻塞的当轮 token 计入用量；重启后 active + 待确认的目标仍可确认，完成后的新消息创建新目标",
+          "草稿期的目标轮次上限、时长与验收方式按会话键读写，首条消息发送后设置不再丢失或串到其他会话",
+          "插件技能安装、卸载、启停后即时刷新技能与子智能体镜像，无需重启即可在输入框 `/` 菜单看到；不可模型调用的技能不再出现在 `/` 与 `+` 菜单，跨插件同名技能以 `plugin:skill` 全名区分",
+          "插件安装把包内符号链接（如 `AGENTS.md -> CLAUDE.md`）解引用为普通文件，修复 Windows 普通用户无符号链接权限时的 `EPERM` 失败；「链接安装」权限不足时给出可操作提示",
+          "插件更新 / 卸载前先断开该插件自己的 MCP 服务，避免 Windows 上进程 cwd 锁住插件目录导致替换或删除 `EPERM` / `EBUSY`；目录替换在 Windows 上带退避重试，卸载也兼容源目录已删除的悬空链接",
+          "项目重新定位的路径比较改为大小写不敏感并归一尾斜杠，Windows / macOS 盘符或目录大小写不同时也能正确迁移会话",
+          "产物行相对路径与文件名相同时不再重复显示"
+        ]
+      }
+    ]
+  },
+  {
     "version": "1.2.8",
     "date": "2026-11-30",
     "intro": null,
@@ -344,6 +382,44 @@ export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
 ];
 
 export const CHANGELOG_ENTRIES_EN: readonly ChangelogEntry[] = [
+  {
+    "version": "1.2.9",
+    "date": "2026-12-01",
+    "intro": null,
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "Settings → Backup & Storage adds a Storage page: disk usage by category, with cleanup for render cache, logs older than 7 days, crash reports, old database backups, MCP cache and audit, plugin source cache, and the worktree trash, plus a one-click \"Clean all caches\"; attachments and plugin sources keep the last hour, checkpoints keep the last 24 hours for \"All\", and shared directories only drop orphans",
+          "The storage page adds \"Clean up old sessions\": batch delete sessions and their transcripts, traces, artifacts, and checkpoints by archived or inactive for N days, skipping running, currently open, and pinned sessions, then vacuum the database",
+          "Missing project folders are detected and can be relocated: sidebar project rows, settings cards, and the edit dialog flag missing folders and re-check on window focus; pick a new location for the primary or extra folder, re-validate before saving, and migrate the project's sessions from the old path while the workspace follows",
+          "The command icon picker becomes a dropdown grid backed by 212 lazily loaded Lucide icons",
+          "The inbox detail and reading pane add a goal acceptance-criteria card: confirm and start, reject so the model revises, or skip"
+        ]
+      },
+      {
+        "title": "Changed",
+        "items": [
+          "Empty states for search, file tree, plugins / skills / connectors, subagents / MCP / commands now share line-art illustrations; management page headers and content width align with Settings",
+          "The MCP OAuth callback page is redesigned as an authorization handoff sheet with success / failure / 404 states, a conclusion on the left and a three-step track on the right; the cat mark is inlined as a data URI so the single file stays self-contained, and responses send `cache-control: no-store` and `nosniff`",
+          "The Resource Manager storage page expands to 20 categories; personal content is view-only and never cleaned"
+        ]
+      },
+      {
+        "title": "Fixed",
+        "items": [
+          "Goal mode: queued messages are honored at the turn boundary; after Stop, Continue restores the frozen queue and dispatches it first while manual pauses stay put; kick failures, repeated duration-budget pauses, context overflow, and terminal model errors settle as Paused instead of leaving the goal \"running\" with nothing running",
+          "Goal acceptance: evidence checks no longer count timed-out / cancelled commands, Question tool calls, or remote file refs; tokens from a turn that completes or blocks the goal are counted; active goals awaiting confirmation survive a restart, and new messages after completion start a new goal",
+          "Goal turn limit, duration, and acceptance-mode choices made during the draft are keyed per session, so they no longer get lost or leak into other sessions after the first message",
+          "Plugin skills and subagent mirrors refresh immediately after install, uninstall, or enable/disable, so new skills show up in the composer `/` menu without a restart; skills not callable by the model are hidden from `/` and `+`, and same-named skills from different plugins are distinguished by their full `plugin:skill` name",
+          "Installing a plugin now dereferences in-package symlinks (such as `AGENTS.md -> CLAUDE.md`) into regular files, fixing `EPERM` failures for Windows users without symlink privilege; link installs explain the permission requirement instead of surfacing a raw errno",
+          "Plugin updates and uninstalls disconnect the plugin's own MCP servers first, preventing `EPERM` / `EBUSY` on Windows when a process cwd holds the plugin directory; directory replacement retries with backoff on Windows, and uninstall also handles dangling links left by a deleted link-install source",
+          "Project relocation compares paths case-insensitively and normalizes trailing slashes, so sessions migrate correctly when drive letters or directory casing differ",
+          "Artifact rows no longer repeat the relative path when it equals the file name"
+        ]
+      }
+    ]
+  },
   {
     "version": "1.2.8",
     "date": "2026-11-30",
