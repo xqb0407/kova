@@ -1,6 +1,7 @@
 /**
  * 工具输出外置落盘：把超限文本写到 `<sessionsDir>/artifacts/<sessionId>/`，
  * 返回绝对路径供模型用 read/grep 按需取回。
+ * 文件名 `<turnId 去 pi- 前缀>-<toolCallId>-<toolName>.txt`（见 artifactTurnSegment）。
  *
  * 安全与生命周期：
  * - 路径段白名单清洗，目录经 realpath 校验必须仍在 artifacts 根内；
@@ -65,6 +66,27 @@ function safeSegment(value: string): string {
     .replace(/^\.+/, "")
     .slice(0, 120);
   return cleaned || "unknown";
+}
+
+/** 旧版 artifact 文件名里 turn 段的协议前缀（artifact-name-migration 共用，
+ *  单源定义避免迁移端的剥离规则与写入端漂移） */
+export const LEGACY_ARTIFACT_TURN_PREFIX = "pi-";
+
+/**
+ * 文件名里的 turn 段：turnId 是前端 prompt 的 requestId（`pi-<uuid>`），
+ * 那是协议身份，不带进磁盘文件名——产物统一命名为
+ * `<turnId 去掉 pi- 前缀>-<toolCallId>-<toolName>.txt`。
+ * 先 safeSegment 再剥前缀（与迁移端对旧文件名的处理同序），保证极端 turnId
+ * （超长/含非法字符）新旧命名折算一致。旧版本写出的 `pi-*` 文件由
+ * artifact-name-migration 一次性迁移。
+ */
+function artifactTurnSegment(turnId: string): string {
+  const sanitized = safeSegment(turnId);
+  return (
+    sanitized.startsWith(LEGACY_ARTIFACT_TURN_PREFIX)
+      ? sanitized.slice(LEGACY_ARTIFACT_TURN_PREFIX.length)
+      : sanitized
+  ) || "unknown";
 }
 
 /**
@@ -164,7 +186,7 @@ export async function writeToolArtifact(
   }
 
   const fileName =
-    `${safeSegment(input.turnId)}-${safeSegment(input.toolCallId)}-` +
+    `${artifactTurnSegment(input.turnId)}-${safeSegment(input.toolCallId)}-` +
     `${safeSegment(input.toolName)}.txt`;
   const target = join(realDirectory, fileName);
 

@@ -39,6 +39,7 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { logErr } from "./log";
 import { initHostMode, initStorage } from "./storage/storage";
+import { migrateArtifactFilePrefixes } from "./sessions/artifact-name-migration";
 import { injectSharedCredentials } from "./storage/shared-credentials";
 import {
   loadCustomProviders,
@@ -129,6 +130,14 @@ async function main() {
       // 冒烟/直跑：无宿主接 host_result，退回本地 SQLite
       initStorage(DB_PATH, sessionsDir);
     }
+  }
+  // 存量 artifact 文件名迁移（旧版带 pi- 前缀）：一次性、幂等。
+  // 放在 stdin 循环 / ACP server 之前，迁移期间没有并发转录写入；失败只记日志，
+  // 绝不阻断启动（下次启动幂等重试）。
+  try {
+    migrateArtifactFilePrefixes(sessionsDir);
+  } catch (err) {
+    logErr("artifact-prefix-migration failed:", err);
   }
   // Inbox 投影：ACP 模式关闭（编辑器已有自己的权限 UI）；广播帧与
   // sessions_changed 同族，远程网关白名单另行放行。
