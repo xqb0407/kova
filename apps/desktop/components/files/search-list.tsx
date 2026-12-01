@@ -61,7 +61,7 @@ export const SearchList: FC<{
             onClick={() => onSelect(e)}
             title={e.rel}
             className={cn(
-              "hover:bg-muted/70 flex items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors",
+              "hover:bg-muted/70 flex items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors [contain-intrinsic-size:44px] [content-visibility:auto]",
               selected === e.rel && "bg-selected",
             )}
           >

@@ -168,7 +168,7 @@ const GOAL_ONLY_TOOL_NAMES = new Set<string>([
  * 只拦 write/edit 而不拦 bash，与 plan 档同一取舍：「测试跑不跑得起来」这类判断
  * 正是拟定可验证标准的前提，把 bash 一并封掉会让模型只能提出没法验证的标准。
  */
-const GOAL_NEGOTIATION_MUTATING_TOOLS = new Set(["write", "edit"]);
+const GOAL_NEGOTIATION_MUTATING_TOOLS = new Set(["write", "edit", "kb_write"]);
 
 /**
  * 不进「这条目标动过手」台账的工具：它们不改变工作区的任何状态，因此不能作为
@@ -193,7 +193,7 @@ const ASK_ONLY_TOOL_NAMES = new Set([ASK_NEEDS_WORK_TOOL_NAME]);
 
 /** 问答模式结构性拦截的写类工具：工具表里已不下发，这里是第二道闸——
  *  轮中切换前模型可能仍带着旧 schema（与 plan 模式同一理由） */
-const ASK_MODE_MUTATING_TOOLS = new Set(["write", "edit", "bash"]);
+const ASK_MODE_MUTATING_TOOLS = new Set(["write", "edit", "bash", "kb_write"]);
 
 /* ------------------------------- 系统提示词 ------------------------------- */
 
@@ -961,6 +961,8 @@ export const APPROVAL_REQUIRED_TOOLS = new Set([
   "bash",
   "write",
   "edit",
+  // 资料库在 workspace 之外：写笔记与 write/edit 同级逐次确认（auto-edit 档同样豁免）
+  "kb_write",
   SUBAGENT_MGMT_TOOL_NAMES.save,
   SUBAGENT_MGMT_TOOL_NAMES.delete,
   SKILL_MGMT_TOOL_NAMES.save,
@@ -974,7 +976,7 @@ export const APPROVAL_REQUIRED_TOOLS = new Set([
 ]);
 
 /** plan 模式下结构性拦截的副作用工具（计划文件由 plan_write 自己落盘，不走这里、无需审批） */
-const PLAN_MODE_MUTATING_TOOLS = new Set(["write", "edit"]);
+const PLAN_MODE_MUTATING_TOOLS = new Set(["write", "edit", "kb_write"]);
 
 /**
  * 本会话口径的「写目标在工作区内」：cwd + 项目虚拟目录。
