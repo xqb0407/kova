@@ -45,13 +45,15 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { filePathOf } from "@/desktop-bridge/core";
-import { fsErrorText, fsMove } from "@/lib/workspace/fs";
+import { fsDuplicate, fsErrorText, fsMove } from "@/lib/workspace/fs";
 import { searchLibrary } from "@/lib/workspace/library-index";
 import type { LibraryScanEntry } from "@/lib/workspace/library-files";
 import {
   libraryFileMetaDelete,
+  libraryFileMetaGet,
   libraryFileMetaListSafe,
   libraryFileMetaMove,
+  libraryFileMetaSet,
 } from "@/lib/workspace/library-note-meta";
 import {
   joinFsPath,
@@ -285,6 +287,44 @@ export const LibraryPane: FC<{
     [selectInSpace],
   );
 
+  /**
+   * 右键「创建副本」：复制文件本身，再把标题/标签/图标元数据复制到新 rel
+   * （标签跟着副本走）。副本落同目录、重名自动加序号；成功后选中并打开它。
+   */
+  const handleDuplicateFile = useCallback(
+    async (rel: string) => {
+      const result = await fsDuplicate(
+        spaceRoot,
+        rel,
+        t("library.explorer.duplicateSuffix"),
+      );
+      if (!result.ok) {
+        toast.error(fsErrorText(result.error));
+        return;
+      }
+      if (root) {
+        const from = toRootRel(rel);
+        const to = toRootRel(result.rel);
+        try {
+          // 先复制元数据再选中：副本打开时标签编辑器能读到刚写好的标签
+          const meta = await libraryFileMetaGet(root, from);
+          if (meta && !meta.missing) {
+            await libraryFileMetaSet(root, to, {
+              ...(meta.title ? { title: meta.title } : {}),
+              tags: meta.tags,
+              ...(meta.icon ? { icon: meta.icon } : {}),
+            });
+          }
+        } catch {
+          /* 元数据只是索引：复制失败不影响文件副本本身 */
+        }
+      }
+      selectInSpace(result.rel, result.name);
+      onLibraryChanged?.();
+    },
+    [spaceRoot, t, root, toRootRel, selectInSpace, onLibraryChanged],
+  );
+
   /** 资料库引用构造：库根相对 rel + 固化的绝对路径（插入时定格） */
   const referenceOf = useCallback(
     (
@@ -388,6 +428,7 @@ export const LibraryPane: FC<{
         const ref = referenceOf(toRootRel(rel), name);
         if (ref) onReference(ref);
       }}
+      onDuplicateFile={(rel) => void handleDuplicateFile(rel)}
       onDeleted={handleDeleted}
       onRenamed={handleExplorerRenamed}
       onPrimaryChange={handlePrimaryChange}

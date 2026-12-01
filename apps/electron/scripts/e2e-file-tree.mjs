@@ -561,10 +561,26 @@ async function run() {
   await page.getByText("设置", { exact: true }).first().click();
   await sleep(900);
   await page.getByRole("button", { name: "产物", exact: true }).click();
+
+  // 视图切换：卡片 ↔ 列表（Finder 式），两种视图都要能点进会话
+  await page.getByTitle("卡片视图").click();
   const artifactCard = page
     .getByRole("button", { name: /e2e-artifacts/ })
     .first();
   await artifactCard.waitFor({ timeout: 15_000 });
+  await page.getByTitle("列表视图").click();
+  await page.getByText("修改日期", { exact: true }).waitFor({ timeout: 10_000 });
+  assert(
+    (await page.getByRole("button", { name: /e2e-artifacts/ }).count()) >= 1,
+    "list view should render session rows",
+  );
+  // 等分段器滑块动画落位再截图，避免截到过渡中间态
+  await sleep(650);
+  await shot(page, "artifacts-list-view");
+  await page.getByTitle("卡片视图").click();
+  await artifactCard.waitFor({ timeout: 10_000 });
+  console.log("[e2e] artifacts view toggle OK");
+
   await artifactCard.click();
   const artifactsTree = page.locator(
     '[role="tree"][aria-label="会话产物文件"]',
@@ -594,6 +610,19 @@ async function run() {
   );
   await shot(page, "artifacts-multiselect");
   console.log("[e2e] artifacts tree multi-select OK");
+
+  // 选中文件时只保留 FileViewer 文件头的「在系统中显示」（定位当前文件）；
+  // 设置页顶栏的会话级按钮此时隐藏。只看设置页内部：设置是 fixed 覆盖层，
+  // 底下的资料库页 FileViewer 仍在 DOM 里（不可见），不能算进来
+  const settingsPage = page.locator('[data-slot="settings-page"]');
+  const revealButtons = await settingsPage
+    .getByRole("button", { name: "在系统中显示", exact: true })
+    .count();
+  assert(
+    revealButtons === 1,
+    `expected exactly one reveal button while a file is selected, got ${revealButtons}`,
+  );
+  console.log("[e2e] single reveal button OK");
 
   assert(
     rendererErrors.length === 0,

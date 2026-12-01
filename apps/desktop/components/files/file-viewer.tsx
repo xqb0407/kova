@@ -82,7 +82,10 @@ import {
   PlateMarkdownEditor,
   type PlateMarkdownEditorHandle,
 } from "./plate-editor/markdown-editor";
-import { NativeNoteEditor } from "./plate-editor/native-note-editor";
+import {
+  NativeNoteEditor,
+  type NativeNoteEditorHandle,
+} from "./plate-editor/native-note-editor";
 import {
   isNativeNoteRel,
   nativeNoteBaseName,
@@ -778,6 +781,20 @@ const NativeNoteBody: FC<{
   const blockedRef = useRef(blocked);
   blockedRef.current = blocked;
 
+  /** 右侧标题目录（编辑器实时上报；点击目录滚动定位） */
+  const [toc, setToc] = useState<TocEntry[]>([]);
+  const [activeTocId, setActiveTocId] = useState("");
+  const [tocOpen, setTocOpen] = useState(true);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const editorRef = useRef<NativeNoteEditorHandle | null>(null);
+  const handleTocSelect = useCallback((id: string) => {
+    editorRef.current?.scrollToHeading(id);
+    setActiveTocId(id);
+  }, []);
+  const handleTocChange = useCallback((entries: TocEntry[]) => {
+    setToc((prev) => (tocEqual(prev, entries) ? prev : entries));
+  }, []);
+
   const flush = useCallback(async (): Promise<boolean> => {
     const current = noteRef.current;
     if (!current || blockedRef.current) return false;
@@ -1029,49 +1046,169 @@ const NativeNoteBody: FC<{
 
       {/* 原生笔记滚动容器：编辑器本身不滚，正文超屏靠这里滚
           （Markdown 分支同样是外层 overflow-y-auto + 内层 sticky 工具栏） */}
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        {note ? (
-          <NativeNoteEditor
-            key={`${note.id}:${epoch}`}
-            blocks={note.blocks}
-            editable={!truncated && !externalError}
-            cwd={cwd}
-            rel={rel}
-            title={baseTitle}
-            onRename={onTitleRename ? handleTitleRename : undefined}
-            icon={note.icon}
-            onIconChange={
-              !truncated && !externalError
-                ? (nextIcon) => applyPatch({ icon: nextIcon ?? undefined })
-                : undefined
-            }
-            cover={note.cover}
-            onCoverChange={
-              !truncated && !externalError
-                ? (nextCover) =>
-                    applyPatch({ cover: nextCover ?? undefined })
-                : undefined
-            }
-            imagePickEnabled={Boolean(metaEnabled)}
-            toolbarEnd={
-              <>
-                {statusCluster}
-                {exportButton}
-              </>
-            }
-            meta={metaNode}
-            onChange={(blocks, markdown) =>
-              applyPatch({ blocks, markdown })
-            }
-          />
-        ) : (
-          <div className="text-muted-foreground flex h-full flex-col items-center justify-center gap-2 px-6 text-center text-sm">
-            <AlertCircleIcon className="size-6" />
-            {t("library.viewer.nativeReadFailed")}
-          </div>
-        )}
+      <div className="flex min-h-0 flex-1">
+        <div ref={scrollRef} className="min-h-0 min-w-0 flex-1 overflow-y-auto">
+          {note ? (
+            <NativeNoteEditor
+              ref={editorRef}
+              key={`${note.id}:${epoch}`}
+              blocks={note.blocks}
+              editable={!truncated && !externalError}
+              cwd={cwd}
+              rel={rel}
+              title={baseTitle}
+              onRename={onTitleRename ? handleTitleRename : undefined}
+              icon={note.icon}
+              onIconChange={
+                !truncated && !externalError
+                  ? (nextIcon) => applyPatch({ icon: nextIcon ?? undefined })
+                  : undefined
+              }
+              cover={note.cover}
+              onCoverChange={
+                !truncated && !externalError
+                  ? (nextCover) =>
+                      applyPatch({ cover: nextCover ?? undefined })
+                  : undefined
+              }
+              imagePickEnabled={Boolean(metaEnabled)}
+              toolbarEnd={
+                <>
+                  {statusCluster}
+                  {exportButton}
+                </>
+              }
+              meta={metaNode}
+              onChange={(blocks, markdown) =>
+                applyPatch({ blocks, markdown })
+              }
+              onTocChange={handleTocChange}
+              onActiveHeadingChange={setActiveTocId}
+              scrollContainerRef={scrollRef}
+            />
+          ) : (
+            <div className="text-muted-foreground flex h-full flex-col items-center justify-center gap-2 px-6 text-center text-sm">
+              <AlertCircleIcon className="size-6" />
+              {t("library.viewer.nativeReadFailed")}
+            </div>
+          )}
+        </div>
+        <TocAside
+          entries={toc}
+          activeId={activeTocId}
+          open={tocOpen}
+          onOpenChange={setTocOpen}
+          onSelect={handleTocSelect}
+        />
       </div>
     </div>
+  );
+};
+
+/**
+ * 右侧标题目录（Markdown 预览/富文本/原生笔记共用）：
+ * 有 2 个以上标题才出现；折叠态只留一枚展开按钮。
+ */
+const TocAside: FC<{
+  entries: TocEntry[];
+  activeId: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onSelect: (id: string) => void;
+}> = ({ entries, activeId, open, onOpenChange, onSelect }) => {
+  const t = useT();
+  const reduceMotion = useReducedMotion();
+  const items = useMemo(
+    () =>
+      entries.map((entry) => ({
+        id: entry.id,
+        title: entry.label,
+        label: (
+          <span
+            className="line-clamp-2 min-w-0 w-full leading-snug break-words"
+            style={{ paddingLeft: (entry.level - 1) * 6 }}
+          >
+            {entry.label}
+          </span>
+        ),
+      })),
+    [entries],
+  );
+  const fadeIn = reduceMotion ? { duration: 0 } : { duration: 0.18, delay: 0.04 };
+  const fadeOut = reduceMotion ? { duration: 0 } : { duration: 0.08 };
+  if (entries.length <= 1) return null;
+
+  return (
+    <motion.aside
+      aria-label={
+        open
+          ? t("library.viewer.tocAria")
+          : t("library.viewer.tocAriaCollapsed")
+      }
+      initial={false}
+      animate={{ width: open ? 224 : 36 }}
+      transition={
+        reduceMotion
+          ? { duration: 0 }
+          : { duration: 0.28, ease: [0.16, 1, 0.3, 1] }
+      }
+      className="border-border/60 hidden shrink-0 overflow-y-auto overflow-x-hidden border-l py-4 xl:flex xl:flex-col"
+    >
+      <AnimatePresence initial={false} mode="wait">
+        {open ? (
+          <motion.div
+            key="open"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1, transition: fadeIn }}
+            exit={{ opacity: 0, transition: fadeOut }}
+            className="flex min-h-0 w-56 shrink-0 flex-col px-2"
+          >
+            <div className="mb-1 flex items-center justify-between px-2">
+              <span className="text-muted-foreground text-2xs font-medium tracking-wide">
+                {t("library.viewer.toc")}
+              </span>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="text-muted-foreground hover:text-foreground size-6"
+                title={t("library.viewer.collapseToc")}
+                aria-label={t("library.viewer.collapseToc")}
+                onClick={() => onOpenChange(false)}
+              >
+                <ChevronRightIcon className="size-3.5" />
+              </Button>
+            </div>
+            <BounceSidebar
+              items={items}
+              value={activeId}
+              onValueChange={onSelect}
+              ariaLabel={t("library.viewer.tocAria")}
+              listClassName="gap-0.5 pl-5"
+              itemClassName="min-h-7 py-1 pr-1 text-xs whitespace-normal"
+            />
+          </motion.div>
+        ) : (
+          <motion.div
+            key="closed"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1, transition: fadeIn }}
+            exit={{ opacity: 0, transition: fadeOut }}
+            className="flex w-full justify-center"
+          >
+            <Button
+              variant="ghost"
+              size="icon"
+              className="text-muted-foreground hover:text-foreground size-6"
+              title={t("library.viewer.expandToc")}
+              aria-label={t("library.viewer.expandToc")}
+              onClick={() => onOpenChange(true)}
+            >
+              <ChevronLeftIcon className="size-3.5" />
+            </Button>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </motion.aside>
   );
 };
 
@@ -1151,7 +1288,6 @@ const TextBody: FC<{
   const [richToc, setRichToc] = useState<TocEntry[]>([]);
   const [richActiveTocId, setRichActiveTocId] = useState("");
   const [tocOpen, setTocOpen] = useState(true);
-  const reduceMotion = useReducedMotion();
   const markdownScrollRef = useRef<HTMLDivElement>(null);
   const headingElsRef = useRef(new Map<string, HTMLElement>());
   const richEditorRef = useRef<PlateMarkdownEditorHandle | null>(null);
@@ -1349,27 +1485,6 @@ const TextBody: FC<{
   const richEditing = kind === "markdown" && mode === "edit";
   const tocSource = richEditing ? richToc : toc;
   const activeTocForRender = richEditing ? richActiveTocId : activeTocId;
-
-  const tocItems = useMemo(
-    () =>
-      tocSource.map((entry) => ({
-        id: entry.id,
-        title: entry.label,
-        label: (
-          <span
-            className="line-clamp-2 min-w-0 w-full leading-snug break-words"
-            style={{ paddingLeft: (entry.level - 1) * 6 }}
-          >
-            {entry.label}
-          </span>
-        ),
-      })),
-    [tocSource],
-  );
-  const tocFadeIn = reduceMotion
-    ? { duration: 0 }
-    : { duration: 0.18, delay: 0.04 };
-  const tocFadeOut = reduceMotion ? { duration: 0 } : { duration: 0.08 };
 
   /* ------------------------------ Ctrl+F 查找实现 ------------------------------ */
 
@@ -1821,81 +1936,6 @@ const TextBody: FC<{
     if (findTarget !== "cm") setReplaceOp(null);
   }, [findTarget]);
 
-  /** Markdown 预览/富文本编辑共用的右侧目录（有 2 个以上标题才出现） */
-  const tocAside =
-    tocSource.length > 1 ? (
-      <motion.aside
-        aria-label={
-          tocOpen
-            ? t("library.viewer.tocAria")
-            : t("library.viewer.tocAriaCollapsed")
-        }
-        initial={false}
-        animate={{ width: tocOpen ? 224 : 36 }}
-        transition={
-          reduceMotion
-            ? { duration: 0 }
-            : { duration: 0.28, ease: [0.16, 1, 0.3, 1] }
-        }
-        className="border-border/60 hidden shrink-0 overflow-y-auto overflow-x-hidden border-l py-4 xl:flex xl:flex-col"
-      >
-        <AnimatePresence initial={false} mode="wait">
-          {tocOpen ? (
-            <motion.div
-              key="open"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1, transition: tocFadeIn }}
-              exit={{ opacity: 0, transition: tocFadeOut }}
-              className="flex min-h-0 w-56 shrink-0 flex-col px-2"
-            >
-              <div className="mb-1 flex items-center justify-between px-2">
-                <span className="text-muted-foreground text-2xs font-medium tracking-wide">
-                  {t("library.viewer.toc")}
-                </span>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="text-muted-foreground hover:text-foreground size-6"
-                  title={t("library.viewer.collapseToc")}
-                  aria-label={t("library.viewer.collapseToc")}
-                  onClick={() => setTocOpen(false)}
-                >
-                  <ChevronRightIcon className="size-3.5" />
-                </Button>
-              </div>
-              <BounceSidebar
-                items={tocItems}
-                value={activeTocForRender}
-                onValueChange={handleTocSelect}
-                ariaLabel={t("library.viewer.tocAria")}
-                listClassName="gap-0.5 pl-5"
-                itemClassName="min-h-7 py-1 pr-1 text-xs whitespace-normal"
-              />
-            </motion.div>
-          ) : (
-            <motion.div
-              key="closed"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1, transition: tocFadeIn }}
-              exit={{ opacity: 0, transition: tocFadeOut }}
-              className="flex w-full justify-center"
-            >
-              <Button
-                variant="ghost"
-                size="icon"
-                className="text-muted-foreground hover:text-foreground size-6"
-                title={t("library.viewer.expandToc")}
-                aria-label={t("library.viewer.expandToc")}
-                onClick={() => setTocOpen(true)}
-              >
-                <ChevronLeftIcon className="size-3.5" />
-              </Button>
-            </motion.div>
-          )}
-        </AnimatePresence>
-      </motion.aside>
-    ) : null;
-
   /** 「转为原生笔记」：兜底行与富文本工具栏右簇共用同一枚按钮 */
   const convertButton =
     kind === "markdown" && metaEnabled && !truncated ? (
@@ -2056,7 +2096,13 @@ const TextBody: FC<{
                 meta={richMeta}
               />
             </div>
-            {tocAside}
+            <TocAside
+              entries={tocSource}
+              activeId={activeTocForRender}
+              open={tocOpen}
+              onOpenChange={setTocOpen}
+              onSelect={handleTocSelect}
+            />
           </div>
         ) : mode === "preview" && kind === "svg" ? (
           /* SVG：<img> 渲染 data URL（脚本/外部资源不执行，比 iframe 安全）；
