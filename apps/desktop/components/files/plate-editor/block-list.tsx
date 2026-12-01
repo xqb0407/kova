@@ -4,6 +4,8 @@
  * Plate 列表渲染（从官方 plate-ui 模板裁剪）：
  * Plate 的列表不是嵌套 ul/li，而是给块加 listStyleType/indent；这里把
  * 有序列表和待办包成真正的 ol/ul/li，无序列表由 ListPlugin 的 inject 处理。
+ *
+ * 来源：Plate UI 官方模板（MIT），https://github.com/udecode/plate
  */
 
 import React from "react";
