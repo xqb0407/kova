@@ -215,6 +215,38 @@ export function isSubagentReportMessage(msg: unknown): boolean {
   return isSubagentReportText(text);
 }
 
+/* ---------------------- 子代理停滞提醒哨兵 ---------------------- */
+
+/**
+ * 子代理「长时间无进展」提醒注入消息的哨兵前缀（sidecar subagent/stall.ts
+ * 构造，父会话空闲时收敛循环 / 正忙时回合内 steer 以 user 角色落转录）。
+ * 与子代理报告注入同款处理：模型上下文里保留作状态报告，UI 各路径按前缀隐藏。
+ * 放契约层单源的理由同 SUBAGENT_REPORT_PREFIX——sidecar 投影 / thread_snapshot
+ * 直出与桌面/移动投影层过滤必须同口径。
+ */
+export const SUBAGENT_ALERT_PREFIX = "[[subagent-alert]] ";
+
+/** 消息文本是否为子代理停滞提醒注入 */
+export function isSubagentAlertText(text: string): boolean {
+  return text.startsWith(SUBAGENT_ALERT_PREFIX);
+}
+
+/** user 消息是否为子代理停滞提醒注入——判定口径同 isSubagentReportMessage */
+export function isSubagentAlertMessage(msg: unknown): boolean {
+  const m = msg as { role?: string; content?: unknown } | undefined;
+  if (!m || m.role !== "user") return false;
+  const text =
+    typeof m.content === "string"
+      ? m.content
+      : Array.isArray(m.content)
+        ? (m.content as { type?: string; text?: string }[])
+            .filter((c) => c?.type === "text")
+            .map((c) => c.text ?? "")
+            .join("")
+        : "";
+  return isSubagentAlertText(text);
+}
+
 /* ---------------------- IM 群聊发言人哨兵 ---------------------- */
 
 /**

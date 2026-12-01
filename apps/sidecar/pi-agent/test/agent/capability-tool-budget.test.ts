@@ -1,9 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import type { AfterToolCallContext } from "@earendil-works/pi-agent-core";
+import type { AfterToolCallContext, AgentTool } from "@earendil-works/pi-agent-core";
+import type { AssistantMessage } from "@earendil-works/pi-ai";
+import { obj, str } from "@earendil-works/pi-schema";
 import { toolBudgetCapability } from "../../src/agent/assembly/capabilities/tool-budget";
 import { CapabilityRegistry } from "../../src/agent/assembly/registry";
 import type { TurnSnapshot } from "../../src/agent/assembly/contracts";
 import { resetCapabilitySettingsForTest } from "../../src/agent/assembly/settings";
+import { createPtcChildBridge } from "../../src/tools/ptc/child-bridge";
+import type { Running } from "../../src/types";
 
 const turn: TurnSnapshot = {
   sessionId: "session-budget",
@@ -142,5 +146,72 @@ describe("tool-budget 能力", () => {
       (override?.details as { tool_output_budget: { fallback: boolean } })
         .tool_output_budget.fallback,
     ).toBe(true);
+  });
+
+  test("PTC 子调用不外置：脚本必须拿到原文", async () => {
+    let writes = 0;
+    const plan = await planFor({
+      writeArtifact: async () => {
+        writes += 1;
+        return { reference: "/tmp/artifacts/ptc.txt", bytes: 40_000, truncated: false };
+      },
+    });
+    const big = "A".repeat(40_000);
+    const childTool: AgentTool = {
+      name: "grep",
+      label: "grep",
+      description: "grep",
+      parameters: obj({ pattern: str() }),
+      execute: async () => ({
+        content: [{ type: "text", text: big }],
+        details: undefined,
+      }),
+    };
+    const assistant = {
+      role: "assistant",
+      content: [
+        { type: "toolCall", id: "run-code-1", name: "run_code", arguments: {} },
+      ],
+      api: "openai-completions",
+      provider: "test",
+      model: "test",
+      usage: {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 0,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+      stopReason: "toolUse",
+      timestamp: Date.now(),
+    } as unknown as AssistantMessage;
+    const run = {
+      baseTools: [childTool],
+      agent: {
+        state: {
+          messages: [assistant],
+          model: { api: "openai-completions", provider: "test", id: "test" },
+          tools: [childTool],
+        },
+        beforeToolCall: undefined,
+        afterToolCall: async (ctx: AfterToolCallContext) =>
+          plan.hooks.toolAfter[0].handler(ctx, plan.snapshot),
+      },
+      pendingToolApprovals: new Map(),
+    } as unknown as Running;
+
+    const bridge = createPtcChildBridge({ run, parentToolCallId: "run-code-1" });
+    const grep = bridge.tools.find((tool) => tool.name === "grep");
+    if (!grep) throw new Error("grep not exposed to the script");
+    const envelope = (await grep.execute(
+      { pattern: "x" },
+      { signal: new AbortController().signal } as never,
+    )) as { output: string };
+    bridge.finalize();
+
+    expect(writes).toBe(0);
+    expect(envelope.output).toContain("AAAAAAAA");
+    expect(envelope.output).not.toContain("Tool output externalized");
   });
 });

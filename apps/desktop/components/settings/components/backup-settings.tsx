@@ -48,7 +48,8 @@ import { useT } from "@/lib/i18n";
  * 备份与恢复设置页（设置 → 系统 → 备份）。
  * 数据范围：state.db（kv 设置/会话索引/凭据密文/用量）+ sessions/*.jsonl 始终备份；
  * task-workspace、library、个人配置（~/.kova 身份/记忆/MCP/审批 + 桌宠/站点权限/
- * 设计主题）、技能与插件、检查点按开关。备份包 .piabk 支持口令加密。
+ * 设计主题）、技能与插件、检查点按开关。备份包 .kovabk 支持口令加密（旧的
+ * .piabk 仍可恢复）。
  * 恢复走「staging + 重启换入」：校验通过后重启应用才生效，只换入包里实际存在的
  * 分区。OS keychain 主密钥不随备份走，换机恢复后需重输 API key，解不开的密文
  * 凭据会被清理（custom_providers 等明文配置保留）。
@@ -59,6 +60,13 @@ const PROVIDERS: { id: BackupProvider; labelKey: string }[] = [
   { id: "s3", labelKey: "settings.backup.s3" },
   { id: "webdav", labelKey: "settings.backup.webdav" },
 ];
+
+/** 本地保存默认文件名用本地日期（toISOString 是 UTC，东八区凌晨会差一天） */
+function localDateStamp(): string {
+  const d = new Date();
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
 
 export const BackupSettings: FC = () => {
   const t = useT();
@@ -170,8 +178,8 @@ export const BackupSettings: FC = () => {
     if (!confirmPlaintextPersonal()) return;
     const path = await saveDialog({
       title: t("settings.backup.saveLocalTitle"),
-      defaultPath: `pi-backup-${new Date().toISOString().slice(0, 10)}.piabk`,
-      filters: [{ name: t("settings.backup.backupFilter"), extensions: ["piabk"] }],
+      defaultPath: `kova-backup-${localDateStamp()}.kovabk`,
+      filters: [{ name: t("settings.backup.backupFilter"), extensions: ["kovabk"] }],
     });
     if (!path) return;
     setRunning(true);
@@ -218,7 +226,7 @@ export const BackupSettings: FC = () => {
     const path = await saveDialog({
       title: t("settings.backup.downloadTitle"),
       defaultPath: name,
-      filters: [{ name: t("settings.backup.backupFilter"), extensions: ["piabk"] }],
+      filters: [{ name: t("settings.backup.backupFilter"), extensions: ["kovabk", "piabk"] }],
     });
     if (!path) return;
     try {
@@ -254,7 +262,7 @@ export const BackupSettings: FC = () => {
     const target = path ?? (await openDialog({
       title: t("settings.backup.chooseFileTitle"),
       multiple: false,
-      filters: [{ name: t("settings.backup.backupFilter"), extensions: ["piabk"] }],
+      filters: [{ name: t("settings.backup.backupFilter"), extensions: ["kovabk", "piabk"] }],
     }));
     if (!target || typeof target !== "string") return;
     try {
@@ -517,7 +525,7 @@ export const BackupSettings: FC = () => {
                   <Input
                     value={config.davSubdir}
                     onChange={(e) => update({ davSubdir: e.target.value })}
-                    placeholder="home/pi-backups"
+                    placeholder="home/kova-backups"
                     className="h-8 max-w-48 text-sm bg-background"
 
                   />

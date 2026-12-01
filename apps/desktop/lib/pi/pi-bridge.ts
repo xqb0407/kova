@@ -365,7 +365,7 @@ export type PiSubagentMemoryMode = "none" | "private" | "shared";
 /** 声明式知识源：就是一份文档（glob 指向）。外部系统走 mcpServers 授予，不经这里 */
 export type PiKnowledgeSource = {
   name: string;
-  /** 工作区相对 glob */
+  /** 路径或 glob：`library:` 资料库相对，或旧定义的工作区相对路径 */
   path: string;
 };
 
@@ -1090,6 +1090,21 @@ export type PiAutoReviewSettings = {
   timeoutMs?: number;
 };
 
+/**
+ * Question 工具的等待策略（事实源在 sidecar kv pi.question，经
+ * set_question_settings/get_question_settings 推拉，见 tools/question-settings.ts）。
+ * 全局默认 + 目标/计划两个覆盖。
+ */
+export type PiQuestionWaitMode = "block" | "skip" | "auto";
+export type PiQuestionSettings = {
+  /** agent/ask 与未注入模式的会话读它 */
+  defaultMode: PiQuestionWaitMode;
+  /** 目标模式覆盖（skip 时给 60 秒宽限） */
+  goalMode: PiQuestionWaitMode;
+  /** 计划模式覆盖 */
+  planMode: PiQuestionWaitMode;
+};
+
 /** 子智能体并发设置（事实源在 sidecar kv pi.subagentMaxConcurrency） */
 export type PiSubagentSettings = {
   /** 单会话同时运行的子智能体上限（sidecar 钳制 [1, 16]，默认 8） */
@@ -1575,6 +1590,7 @@ export type PiResponse =
   | { type: "hooks_saved" }
   | { type: "hooks"; hooks: PiHookConfig[] }
   | { type: "auto_review"; settings: PiAutoReviewSettings }
+  | { type: "question_settings"; settings: PiQuestionSettings }
   | { type: "subagent_settings"; settings: PiSubagentSettings }
   | { type: "sandbox"; settings: PiSandboxConfig }
   | PiMemoryFilesResponse
@@ -1755,6 +1771,13 @@ export type PiResponse =
   | { type: "error"; errorText: string; error?: ErrorPayload }
   | { type: "tool_confirmed"; approvalId: string }
   | { type: "question_answered"; questionId: string }
+  | {
+      type: "question_partial_saved";
+      questionId: string;
+      ok?: boolean;
+      expiresAt?: string;
+      cancelled?: boolean;
+    }
   | {
       type: "subagent_activity_snapshot";
       record: {

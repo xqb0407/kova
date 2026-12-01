@@ -120,6 +120,8 @@ type SubagentRunOptions = {
   signal?: AbortSignal;
   /** 归一化活动条目回调（进缓冲 + 广播；见 pushActivity） */
   onActivity?: (item: SubagentActivityItem) => void;
+  /** provider 重试周期收口（新尝试出流/终态/中止）：清掉「正在重试」读数 */
+  onRetrySettled?: () => void;
   /** 每轮结束的历史快照回调（覆盖写中途存档；进程被打断后 resume 用） */
   onHistory?: (messages: SubagentHistoryMessage[]) => void;
 };
@@ -237,7 +239,12 @@ export class SubagentRun {
               );
             },
             // 重试等待收口（新尝试出流 / 终态错误 / Stop 打断退避）
-            onSettled: () => this.trace.noteRetrySettled(),
+            onSettled: () => {
+              this.trace.noteRetrySettled();
+              // 重试已恢复出流：清掉 lastRetry/retryStartedAt，避免之后的长
+              // 流式回复被误报成「还在重试」。不推进 lastProgressAt。
+              this.opts.onRetrySettled?.();
+            },
           },
         );
       },

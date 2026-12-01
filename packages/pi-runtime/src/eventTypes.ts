@@ -19,6 +19,7 @@ const KNOWN_PI_CLIENT_EVENT_TYPES = {
   tool_execution_update: true,
   tool_execution_end: true,
   queue_update: true,
+  steer_delivery_update: true,
   compaction_start: true,
   compaction_end: true,
   entry_appended: true,

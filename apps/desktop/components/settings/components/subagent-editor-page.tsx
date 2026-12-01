@@ -15,12 +15,12 @@
  * 滚动位置、已选分段都不丢。
  */
 import { useEffect, useMemo, useState, type FC } from "react";
+import dynamic from "next/dynamic";
 import {
   ChevronLeftIcon,
   DicesIcon,
   FileTextIcon,
-  FolderOpenIcon,
-  PlusIcon,
+  LibraryIcon,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -36,6 +36,7 @@ import {
 } from "@/lib/subagent/subagents";
 import { randomSubagentAvatar } from "@/lib/subagent/avatar";
 import { Segmented } from "@/components/custom-ui/segmented";
+import { LibraryPickerDialog } from "@/components/files/library-picker-dialog";
 import {
   addChipClass,
   ConfigRow,
@@ -50,19 +51,45 @@ import { useT } from "@/lib/i18n";
 // 纯逻辑（表单↔草稿↔YAML、作用域推导）在 lib/subagent/editor-form.ts，
 // 单独成模块是为了能单测——那里出过"复制内置静默丢能力"的事故。
 import {
-  dirToWorkspaceGlob,
   editorScope,
   EMPTY_FORM,
   entryToForm,
-  fileToWorkspaceRel,
   formToDraft,
   formToYaml,
+  isKnowledgeFileSupported,
+  isLibraryKnowledgePath,
   knowledgeNameFromPath,
+  LIBRARY_KNOWLEDGE_PREFIX,
+  libraryPathForRel,
   MEMORY_OPTIONS,
   uniqueNameOptions,
   type EditorTarget,
   type FormDraft,
 } from "@/lib/subagent/editor-form";
+
+/* CodeMirror 是重依赖，只有系统提示词一个字段用：异步分块，首屏不背这个包 */
+const MarkdownEditor = dynamic(
+  () =>
+    import("@/components/code/cm-markdown-editor").then((m) => m.MarkdownEditor),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="bg-muted/30 h-72 animate-pulse rounded-lg border" />
+    ),
+  },
+);
+
+/* YAML 页签同样用 CodeMirror（语法高亮 + 自动缩进），按需加载 */
+const YamlCodeEditor = dynamic(
+  () =>
+    import("@/components/code/cm-yaml-editor").then((m) => m.YamlCodeEditor),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="bg-muted/30 h-96 animate-pulse rounded-lg border" />
+    ),
+  },
+);
 
 const MEMORY_LABEL: Record<string, string> = {
   none: "settings.subagents.memoryNone",
@@ -74,6 +101,7 @@ const MEMORY_HINT: Record<string, string> = {
   private: "settings.subagents.memoryPrivateHint",
   shared: "settings.subagents.memorySharedHint",
 };
+
 
 export {
   editorScope,
@@ -120,11 +148,13 @@ export const SubagentEditorPage: FC<{
 
   const [form, setForm] = useState<FormDraft>(EMPTY_FORM);
   const [yaml, setYaml] = useState("");
+  /** YAML 页签是否被手改过：没改过时切过去按当前表单重新生成（真正的预览） */
+  const [yamlDirty, setYamlDirty] = useState(false);
   const [tab, setTab] = useState("form");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  /** 知识源选目录的失败提示（越界等）——按行号记，免得一行出错全列表都带句错话 */
-  const [pickError, setPickError] = useState<{ row: number; text: string } | null>(null);
+  /** 资料库多选弹窗（与「引用资料库文件」同一套 Dialog） */
+  const [libraryOpen, setLibraryOpen] = useState(false);
   /**
    * 头像暂存：不在 FormDraft 里——它不进 YAML（两个页签共享同一份），随「保存」
    * 一起经 save_subagent 落 kv。空串 = 默认图标。
@@ -150,6 +180,7 @@ export const SubagentEditorPage: FC<{
           : entryToForm(target.entry);
     setForm(seed);
     setYaml(formToYaml(seed));
+    setYamlDirty(false);
     // 编辑沿用现头像；复制把源头像一起带走（复制内置时视觉身份也跟着来）
     setAvatar(target.mode === "create" ? "" : (target.entry.avatar ?? ""));
     setTab("form");
@@ -158,9 +189,18 @@ export const SubagentEditorPage: FC<{
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [target]);
 
-  const toolOptions = grantableTools?.length
-    ? grantableTools
-    : [...FALLBACK_GRANTABLE_TOOLS];
+  // 设置里关掉的能力不进可选表：WebSearch 关闭时主代理/子代理的会话工具表
+  // 里都没有它，再让它出现在"可用工具"里就是骗配置
+  const toolOptions = useMemo(() => {
+    const base = grantableTools?.length
+      ? grantableTools
+      : [...FALLBACK_GRANTABLE_TOOLS];
+    return webSearchEnabled ? base : base.filter((tool) => tool !== "WebSearch");
+  }, [grantableTools, webSearchEnabled]);
+
+  /** 已声明但当前设置下不可用的工具（旧定义里的 WebSearch 等）：
+   *  从可选表里隐藏后仍要能看见并移除，不能变成隐形的僵尸配置 */
+  const unavailableTools = form.tools.filter((tool) => !toolOptions.includes(tool));
 
   const skillOptions = useMemo(
     () => uniqueNameOptions(skillsSnapshot.skills),
@@ -183,11 +223,22 @@ export const SubagentEditorPage: FC<{
         : [...f.tools, tool],
     }));
 
-  const patchKnowledge = (i: number, patch: Partial<PiKnowledgeSource>) =>
-    setForm((f) => ({
-      ...f,
-      knowledge: f.knowledge.map((k, j) => (j === i ? { ...k, ...patch } : k)),
-    }));
+  /** 选择器 → 知识源行：按 path 去重，避免同一份资料重复出现 */
+  const addKnowledgeSources = (sources: PiKnowledgeSource[]) => {
+    if (sources.length === 0) return;
+    setError(null);
+    setForm((f) => {
+      const seen = new Set(f.knowledge.map((k) => k.path));
+      const extra = sources.filter((source) => {
+        if (seen.has(source.path)) return false;
+        seen.add(source.path);
+        return true;
+      });
+      return extra.length
+        ? { ...f, knowledge: [...f.knowledge, ...extra] }
+        : f;
+    });
+  };
 
   /** 头像行的「随机一张」：与弹层里的随机按钮同一生成器，不用先开弹层 */
   const randomizeAvatar = () => {
@@ -202,74 +253,6 @@ export const SubagentEditorPage: FC<{
   // 知识源要靠 read 打开检索结果：提前提示，不等保存被拒
   const missingReadForKnowledge =
     form.knowledge.length > 0 && !form.tools.includes("read");
-
-  /** 走原生目录选择器填 glob。手打文档 glob 需要知道通配语法，
-   *  而那不该是"给 agent 一个知识库"的前置知识。 */
-  const pickKnowledgeDir = async (row: number) => {
-    setPickError(null);
-    if (!workspaceCwd) {
-      setPickError({ row, text: t("settings.subagents.pickNoWorkspace") });
-      return;
-    }
-    try {
-      const { open } = await import("@/desktop-bridge/plugin-dialog");
-      const dir = await open({ directory: true, multiple: false, title: t("settings.subagents.pickDirDialogTitle") });
-      if (typeof dir !== "string") return; // 用户取消
-      const rel = dirToWorkspaceGlob(dir, workspaceCwd);
-      if (!rel.ok) {
-        setPickError({
-          row,
-          text:
-            rel.reason === "outside"
-              ? t("settings.subagents.pickOutsideDir")
-              : t("settings.subagents.pickUnresolved"),
-        });
-        return;
-      }
-      patchKnowledge(row, { path: rel.glob });
-    } catch {
-      // 非 桌面壳环境没有原生选择器：保持输入框手填
-      setPickError({ row, text: t("settings.subagents.pickNoDirPicker") });
-    }
-  };
-
-  /** 多选散落文件：第一个填进当前行，其余按序追加成行（检索侧支持单文件 path） */
-  const pickKnowledgeFiles = async (row: number) => {
-    setPickError(null);
-    if (!workspaceCwd) {
-      setPickError({ row, text: t("settings.subagents.pickNoWorkspace") });
-      return;
-    }
-    try {
-      const { open } = await import("@/desktop-bridge/plugin-dialog");
-      const picked = await open({ multiple: true, directory: false, title: t("settings.subagents.pickFilesDialogTitle") });
-      if (!Array.isArray(picked) || picked.length === 0) return; // 用户取消
-      const sources: PiKnowledgeSource[] = [];
-      for (const file of picked) {
-        const rel = fileToWorkspaceRel(file, workspaceCwd);
-        if (!rel.ok) {
-          setPickError({
-            row,
-            text:
-              rel.reason === "outside"
-                ? t("settings.subagents.pickOutsideFiles")
-                : t("settings.subagents.pickUnresolved"),
-          });
-          return;
-        }
-        sources.push({ name: knowledgeNameFromPath(file), path: rel.glob });
-      }
-      setForm((f) => {
-        const rows = f.knowledge.map((k, j) => (j === row ? { ...k, ...sources[0] } : k));
-        const extra = sources
-          .slice(1)
-          .filter((s) => !f.knowledge.some((k) => k.path === s.path));
-        return { ...f, knowledge: [...rows, ...extra] };
-      });
-    } catch {
-      setPickError({ row, text: t("settings.subagents.pickNoFilePicker") });
-    }
-  };
 
   const save = async () => {
     if (busy) return;
@@ -299,30 +282,39 @@ export const SubagentEditorPage: FC<{
         : t("settings.subagents.editorEditTitle", { name: target.entry.name });
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div className="mx-auto flex h-full min-h-0 w-full max-w-3xl flex-col">
       {/* 页头：返回键默认在页内；父级接管顶栏时只留标题与作用域 */}
       <div className="flex shrink-0 items-center gap-3 pb-4">
-        {!hideBack && (
-          <Button
-            variant="ghost"
-            size="sm"
-            className="text-muted-foreground -ml-2 gap-1"
-            onClick={onBack}
-            disabled={busy}
-          >
-            <ChevronLeftIcon className="size-4" />
-            {t("settings.subagents.editorBack")}
-          </Button>
-        )}
-        <h1 className="truncate text-base font-semibold">{title}</h1>
-        <Badge variant="secondary" className="shrink-0">
-          {scope === "workspace" ? t("settings.subagents.scopeWorkspace") : t("settings.subagents.scopeSystem")}
-        </Badge>
-      </div>
+          {!hideBack && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="text-muted-foreground -ml-2 gap-1"
+              onClick={onBack}
+              disabled={busy}
+            >
+              <ChevronLeftIcon className="size-4" />
+              {t("settings.subagents.editorBack")}
+            </Button>
+          )}
+          <h1 className="min-w-0 truncate text-base font-semibold">{title}</h1>
+          <Badge variant="secondary" className="shrink-0">
+            {scope === "workspace" ? t("settings.subagents.scopeWorkspace") : t("settings.subagents.scopeSystem")}
+          </Badge>
+        </div>
 
       {/* 内容区：独立滚动，操作条常驻底部 */}
       <div className="min-h-0 flex-1 overflow-y-auto pb-4">
-        <Tabs value={tab} onValueChange={(v) => setTab(String(v))}>
+        <Tabs
+          value={tab}
+          onValueChange={(value) => {
+            const next = String(value);
+            // 没手改过 YAML 时，切过去按当前表单重新生成：用户看到的是
+            // 自己刚在表单里改的内容，而不是打开编辑器时的旧种子
+            if (next === "yaml" && !yamlDirty) setYaml(formToYaml(form));
+            setTab(next);
+          }}
+        >
           <TabsList className="h-8 rounded-full p-[3px]">
             <TabsTrigger value="form" className="rounded-full px-3 py-0 text-ui leading-5">
                {t("settings.subagents.tabForm")}
@@ -332,7 +324,13 @@ export const SubagentEditorPage: FC<{
             </TabsTrigger>
           </TabsList>
 
-          <TabsContent value="form" className="flex max-w-3xl flex-col gap-8 pt-4">
+          {yamlDirty && tab === "form" ? (
+            <p className="text-amber-600 dark:text-amber-400 pt-2 text-ui leading-5">
+              {t("settings.subagents.yamlDirtyWarning")}
+            </p>
+          ) : null}
+
+          <TabsContent value="form" className="flex flex-col gap-8 pt-4">
             {/* 版式参考对话产品的新建智能体表单：分区小标题在卡片外，卡片内
                 各行用虚线分隔。行组件（ConfigRow/FieldRow）自带 py-4，
                 卡片不用再给纵向 padding。 */}
@@ -382,34 +380,41 @@ export const SubagentEditorPage: FC<{
               </FieldRow>
             </EditorSection>
 
-            <EditorSection title={t("settings.subagents.executionSection")}>
+            {/* 旧 UHP 定义没有可编辑的执行配置（UHP 入口暂时下线），
+                整个分区不渲染，避免出现一张空卡片 */}
+            {form.backend !== "uhp" && (
+              <EditorSection title={t("settings.subagents.executionSection")}>
               {/* 下拉而非手输：provider/modelId 拼错要到委派时才报错，
                   那时代价是一次失败的委派 */}
-              {form.backend !== "uhp" && (
+              <ConfigRow
+                label={t("settings.subagents.model")}
+                desc={t("settings.subagents.modelHint")}
+              >
+                {renderModelControl(
+                  form.model || undefined,
+                  (v) => setField("model", v),
+                )}
+              </ConfigRow>
+              {/* UHP 执行后端暂时下线，代码先注释保留。恢复时：
+                  1) 去掉这段注释；
+                  2) 补回 (uhpAvailable || form.backend === "uhp") 条件与
+                     uhp_client_list_servers 探测（只对已配置的用户展示）。
+                {(uhpAvailable || form.backend === "uhp") && (
                 <ConfigRow
-                  label={t("settings.subagents.model")}
-                  desc={t("settings.subagents.modelHint")}
+                  label={t("settings.subagents.backend")}
+                  desc={t("settings.subagents.backendHint")}
                 >
-                  {renderModelControl(
-                    form.model || undefined,
-                    (v) => setField("model", v),
-                  )}
+                  <Segmented
+                    value={form.backend ?? "local"}
+                    onChange={(v) => setField("backend", v as "local" | "uhp")}
+                    options={[
+                      { value: "local", label: t("settings.subagents.backendLocal") },
+                      { value: "uhp", label: t("settings.subagents.backendUhp") },
+                    ]}
+                    className="w-fit"
+                  />
                 </ConfigRow>
               )}
-              <ConfigRow
-                label={t("settings.subagents.backend")}
-                desc={t("settings.subagents.backendHint")}
-              >
-                <Segmented
-                  value={form.backend ?? "local"}
-                  onChange={(v) => setField("backend", v as "local" | "uhp")}
-                  options={[
-                    { value: "local", label: t("settings.subagents.backendLocal") },
-                    { value: "uhp", label: t("settings.subagents.backendUhp") },
-                  ]}
-                  className="w-fit"
-                />
-              </ConfigRow>
               {form.backend === "uhp" && (
                 <>
                   <ConfigRow
@@ -454,58 +459,62 @@ export const SubagentEditorPage: FC<{
                   </ConfigRow>
                 </>
               )}
-              {form.backend !== "uhp" && (
-                <>
-                  <ConfigRow
-                    label={t("settings.subagents.maxTurns")}
-                    desc={t("settings.subagents.maxTurnsHint")}
-                  >
-                    <Input
-                      value={form.maxTurns}
-                      onChange={(e) => setField("maxTurns", e.target.value)}
-                      placeholder={t("settings.subagents.maxTurnsPlaceholder")}
-                      inputMode="numeric"
-                      className="h-8 w-28 text-right"
-                    />
-                  </ConfigRow>
-                  <ConfigRow
-                    label={t("settings.subagents.memoryField")}
-                    desc={
-                      <>
-                        {t("settings.subagents.memoryFieldHint")}
-                        {/* 随档位变化的第二行说明，与右侧 Segmented 实时同步 */}
-                        <span className="block">
-                          {t(MEMORY_HINT[form.memory] ?? MEMORY_HINT.none)}
-                        </span>
-                      </>
-                    }
-                  >
-                    {/* 三档互斥，用仓库的 Segmented 而不是又一套手写胶囊 */}
-                    <Segmented
-                      value={form.memory}
-                      onChange={(v) => setField("memory", v)}
-                      options={MEMORY_OPTIONS.map((o) => ({
-                        value: o.value,
-                        label: t(MEMORY_LABEL[o.value] ?? MEMORY_LABEL.none),
-                      }))}
-                      className="w-fit"
-                    />
-                  </ConfigRow>
-                </>
-              )}
+              */}
+              <ConfigRow
+                label={t("settings.subagents.maxTurns")}
+                desc={t("settings.subagents.maxTurnsHint")}
+              >
+                <Input
+                  value={form.maxTurns}
+                  onChange={(e) => setField("maxTurns", e.target.value)}
+                  placeholder={t("settings.subagents.maxTurnsPlaceholder")}
+                  inputMode="numeric"
+                  className="h-8 w-28 text-right"
+                />
+              </ConfigRow>
+              <ConfigRow
+                label={t("settings.subagents.memoryField")}
+                desc={
+                  <>
+                    {t("settings.subagents.memoryFieldHint")}
+                    {/* 随档位变化的第二行说明，与右侧 Segmented 实时同步 */}
+                    <span className="block">
+                      {t(MEMORY_HINT[form.memory] ?? MEMORY_HINT.none)}
+                    </span>
+                  </>
+                }
+              >
+                {/* 三档互斥，用仓库的 Segmented 而不是又一套手写胶囊 */}
+                <Segmented
+                  value={form.memory}
+                  onChange={(v) => setField("memory", v)}
+                  options={MEMORY_OPTIONS.map((o) => ({
+                    value: o.value,
+                    label: t(MEMORY_LABEL[o.value] ?? MEMORY_LABEL.none),
+                  }))}
+                  className="w-fit"
+                />
+              </ConfigRow>
             </EditorSection>
+            )}
 
             <EditorSection
               title={t("settings.subagents.promptSection")}
               hint={t("settings.subagents.promptSectionHint")}
             >
+              {/* Markdown 源文用 CodeMirror（与个性化人设同款）：固定高度，
+                  长提示词内部滚动，不再把页撑长 */}
               <div className="py-4">
-                <Textarea
-                  value={form.prompt}
-                  onChange={(e) => setField("prompt", e.target.value)}
-                  rows={7}
-                  className="font-mono text-ui leading-5"
-                />
+                <div className="bg-muted/40 h-72 overflow-hidden rounded-lg border">
+                  <MarkdownEditor
+                    className="h-full"
+                    prose
+                    value={form.prompt}
+                    onChange={(next) => setField("prompt", next)}
+                    height="100%"
+                    placeholder={t("settings.subagents.promptPlaceholder")}
+                  />
+                </div>
               </div>
             </EditorSection>
 
@@ -526,10 +535,28 @@ export const SubagentEditorPage: FC<{
                     </ToggleChip>
                   ))}
                 </div>
-                {!webSearchEnabled && toolOptions.includes("WebSearch") ? (
-                  <p className="text-amber-600 dark:text-amber-400 pb-3 text-ui leading-5">
-                    {t("settings.subagents.webSearchDisabledHint")}
-                  </p>
+                {unavailableTools.length > 0 ? (
+                  <div className="flex flex-wrap items-center gap-2 pb-3 text-ui leading-5">
+                    <span className="text-amber-600 dark:text-amber-400">
+                      {t("settings.subagents.unavailableTools", {
+                        tools: unavailableTools.join(", "),
+                      })}
+                    </span>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="text-muted-foreground hover:text-destructive h-7 px-2 text-ui leading-5"
+                      onClick={() =>
+                        setField(
+                          "tools",
+                          form.tools.filter((tool) => toolOptions.includes(tool)),
+                        )
+                      }
+                    >
+                      {t("settings.subagents.unavailableToolsRemove")}
+                    </Button>
+                  </div>
                 ) : null}
               </EditorSection>
             )}
@@ -572,43 +599,27 @@ export const SubagentEditorPage: FC<{
                   {t("settings.subagents.knowledgeEmpty")}
                 </div>
               )}
-              {form.knowledge.map((k, i) => (
-                <div key={i} className="flex flex-col gap-2 py-4">
-                  <div className="flex items-start gap-2">
-                    <Input
-                      value={k.name}
-                      onChange={(e) => patchKnowledge(i, { name: e.target.value })}
-                      placeholder={t("settings.subagents.knowledgeNamePlaceholder")}
-                      className="h-9 w-48 shrink-0 text-ui leading-5"
-                    />
-                    <Input
-                      value={k.path}
-                      onChange={(e) => patchKnowledge(i, { path: e.target.value })}
-                      placeholder={t("settings.subagents.knowledgePathPlaceholder")}
-                      className="h-9 flex-1 font-mono text-ui leading-5"
-                    />
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="h-9 shrink-0 gap-1.5 text-ui leading-5"
-                      onClick={() => void pickKnowledgeDir(i)}
-                      title={t("settings.subagents.pickDirTitle")}
-                    >
-                      <FolderOpenIcon className="size-3.5" />
-                      {t("settings.subagents.pickDir")}
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="h-9 shrink-0 gap-1.5 text-ui leading-5"
-                      onClick={() => void pickKnowledgeFiles(i)}
-                      title={t("settings.subagents.pickFilesTitle")}
-                    >
-                      <FileTextIcon className="size-3.5" />
-                      {t("settings.subagents.pickFiles")}
-                    </Button>
+              {form.knowledge.map((k, i) => {
+                // 知识源统一是资料库引用：只读展示，换/删走弹窗与移除。
+                // 旧定义里的工作区相对路径也按只读保留，避免编辑时被静默改坏。
+                const fromLibrary = isLibraryKnowledgePath(k.path);
+                const Icon = fromLibrary ? LibraryIcon : FileTextIcon;
+                return (
+                  <div key={i} className="flex items-center gap-2 py-4">
+                    <Icon className="text-muted-foreground size-4 shrink-0" />
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-sm leading-5">{k.name}</div>
+                      <div className="text-muted-foreground truncate font-mono text-ui leading-5">
+                        {fromLibrary
+                          ? k.path.slice(LIBRARY_KNOWLEDGE_PREFIX.length)
+                          : k.path}
+                      </div>
+                    </div>
+                    <Badge variant="secondary" className="shrink-0">
+                      {fromLibrary
+                        ? t("settings.subagents.librarySourceBadge")
+                        : t("settings.subagents.manualSourceBadge")}
+                    </Badge>
                     <Button
                       type="button"
                       variant="ghost"
@@ -624,24 +635,27 @@ export const SubagentEditorPage: FC<{
                       {t("settings.subagents.remove")}
                     </Button>
                   </div>
-                  {pickError?.row === i && (
-                    <p className="text-destructive text-ui leading-5">{pickError.text}</p>
-                  )}
-                </div>
-              ))}
+                );
+              })}
               <div className="flex flex-col gap-2 py-4">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className={addChipClass}
-                  onClick={() =>
-                    setField("knowledge", [...form.knowledge, { name: "", path: "" }])
-                  }
-                >
-                  <PlusIcon className="size-3" />
-                  {t("settings.subagents.addKnowledge")}
-                </Button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {/* 资料库走与「引用资料库文件」同款多选 Dialog：搜索、标签、
+                      位置、最近修改都在，选中的文件各成一条知识源 */}
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className={addChipClass}
+                    onClick={() => setLibraryOpen(true)}
+                    title={t("settings.subagents.libraryPickTitle")}
+                  >
+                    <LibraryIcon className="size-3.5" />
+                    {t("settings.subagents.libraryPick")}
+                  </Button>
+                </div>
+                <p className="text-muted-foreground text-ui leading-5">
+                  {t("settings.subagents.knowledgeLibraryOnlyHint")}
+                </p>
                 {missingReadForKnowledge && (
                   <p className="text-destructive text-ui leading-5">
                     {t("settings.subagents.missingRead")}
@@ -652,15 +666,19 @@ export const SubagentEditorPage: FC<{
             )}
           </TabsContent>
 
-          <TabsContent value="yaml" className="max-w-4xl pt-4">
-            <Textarea
-              value={yaml}
-              onChange={(e) => setYaml(e.target.value)}
-              rows={24}
-              className="font-mono text-ui leading-5"
-              spellCheck={false}
-            />
-            <p className="text-muted-foreground pt-1 text-ui leading-5">
+          <TabsContent value="yaml" className="pt-4">
+            <div className="bg-muted/40 h-96 overflow-hidden rounded-lg border">
+              <YamlCodeEditor
+                className="h-full"
+                value={yaml}
+                onChange={(next) => {
+                  setYaml(next);
+                  setYamlDirty(true);
+                }}
+                height="100%"
+              />
+            </div>
+            <p className="text-muted-foreground pt-2 text-ui leading-5">
               {t("settings.subagents.yamlHint")}
             </p>
           </TabsContent>
@@ -687,6 +705,28 @@ export const SubagentEditorPage: FC<{
           {busy ? t("settings.subagents.editorSaving") : t("settings.subagents.editorSave")}
         </Button>
       </div>
+
+      {/* 资料库多选弹窗（与 composer「引用资料库文件」同一套 UI）：
+          选中文件 → `library:<rel>` 单文件知识源，资料库换位置不失效 */}
+      <LibraryPickerDialog
+        open={libraryOpen}
+        onOpenChange={setLibraryOpen}
+        title={t("settings.subagents.libraryPickerTitle")}
+        description={t("settings.subagents.libraryPickerDescription")}
+        confirmLabel={t("settings.subagents.libraryPickerConfirm")}
+        isEntryDisabled={(entry) => !isKnowledgeFileSupported(entry.name)}
+        disabledHint={t("settings.subagents.knowledgeUnsupportedFile")}
+        disabledLabel={t("settings.subagents.knowledgeUnsupportedShort")}
+        onConfirm={(entries) => {
+          addKnowledgeSources(
+            entries.map((entry) => ({
+              name: knowledgeNameFromPath(entry.name),
+              path: libraryPathForRel(entry.rel),
+            })),
+          );
+          setLibraryOpen(false);
+        }}
+      />
     </div>
   );
 };

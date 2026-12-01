@@ -6,9 +6,14 @@ import {
   usePiQueue,
   restoreQueueItemsToComposer,
   type PiQueueEntry,
+  type SteerDelivery,
 } from "@/lib/pi/pi-runtime";
 import { previewQueueContent } from "@/lib/pi/queue-preview";
-import { mergeQueueRows } from "@/lib/pi/queue-rows";
+import {
+  mergeQueueRows,
+  visibleMoveTargetIndex,
+  withoutSteerDeliveryIds,
+} from "@/lib/pi/queue-rows";
 import {
   ArrowDownIcon,
   ArrowUpIcon,
@@ -58,7 +63,7 @@ type SteerTimerKind = "confirm" | "none";
 
 /** 队列行交互集合：行内只发意图，busy 门闩/状态清理都留在父组件。 */
 type QueueRowActions = {
-  move(id: string, toIndex: number): void;
+  move(id: string, direction: "up" | "down"): void;
   cancel(id: string): void;
   promote(id: string): void;
   steer(item: PiQueueEntry, index: number): void;
@@ -135,10 +140,20 @@ export const PromptQueueBar: FC = () => {
   // 泵内部自己读 aui.thread.getState().isRunning。渲染值会被 React 批处理
   // 合并，本轮收尾与下一轮立即派发同批到达时看不到 false 瞬间。
   const controller = usePiController();
-  const { queue, cancel, promote, steer, pop, resend, pause, resume, move, clear } =
+  const { queue, deliveries, cancel, promote, steer, pop, resend, pause, resume, move, clear } =
     usePiQueue();
   const paused = queue.paused;
   const items = queue.followUp;
+  // 并入投递等待行：独立于普通队列。同 id 的普通队列行在等待行存在时隐藏，
+  // 避免「提交中 + 排队中」出现两份；回队/气泡接管后由控制器移除等待行。
+  const deliveryRows = deliveries.filter(
+    (delivery) =>
+      delivery.phase !== "cancelled" && delivery.phase !== "rejected",
+  );
+  const deliveryIds = new Set(
+    deliveryRows.map((delivery) => delivery.requestId),
+  );
+  const queueItems = withoutSteerDeliveryIds(items, deliveryIds);
   const [busy, setBusy] = useState(false);
   // 折叠态：只收条目列表，头部（暂停/清空）常驻
   const [open, setOpen] = useState(true);
@@ -340,7 +355,7 @@ export const PromptQueueBar: FC = () => {
       },
     ]);
     try {
-      await steer(item.id);
+      await steer(item.id, item);
     } catch (error) {
       if (pending !== inFlightSteers.current) return;
       setSteerFlashes((current) =>
@@ -441,16 +456,24 @@ export const PromptQueueBar: FC = () => {
     };
 
   // 「已并入」打勾的 ghost：sidecar 的 queue_update 可能已经把条目摘掉，
-  // 但用户需要看见打勾这一下；按各自原下标插回。多条并入时每条都有 ghost，
-  // 不再被最后一条覆盖（否则空窗里队列条会整条消失）。
-  const rows = mergeQueueRows(items, steerFlashes);
-  const hasRows = rows.length > 0;
+  // 但用户需要看见打勾这一下；按各自原下标插回。服务端已下发同 id 的投递
+  // 等待行时，等待行接管展示，ghost 让位（避免两行）。
+  const rows = mergeQueueRows(
+    queueItems,
+    steerFlashes.filter((flash) => !deliveryIds.has(flash.item.id)),
+  );
+  const hasRows = rows.length > 0 || deliveryRows.length > 0;
   const activeSteerFlash =
     steerFlashes.length > 0 ? steerFlashes[steerFlashes.length - 1] : null;
 
   // 队列行的交互集合：行内只发意图，busy 门闩/状态清理都留在父组件。
   const rowActions: QueueRowActions = {
-    move: (id, toIndex) => void act(() => move(id, toIndex)),
+    move: (id, direction) => {
+      // queueItems 隐藏了投递等待行；sidecar 的 toIndex 仍按完整 items 定位。
+      const toIndex = visibleMoveTargetIndex(items, queueItems, id, direction);
+      if (toIndex === undefined) return;
+      void act(() => move(id, toIndex));
+    },
     cancel: (id) => void act(() => cancel(id)),
     promote: (id) => {
       // 登记「这一条上屏时直接钉到顶部锚点」：框架的顶部锚点要等回复消息出现
@@ -507,10 +530,11 @@ export const PromptQueueBar: FC = () => {
       setDraggingId(null);
       setDropId(null);
       if (!sourceId) return;
-      const from = items.findIndex((entry) => entry.id === sourceId);
-      const to = items.findIndex((entry) => entry.id === target.id);
-      if (from < 0 || to < 0 || from === to) return;
-      void act(() => move(sourceId, to));
+      // 目标下标必须落在完整队列上：可见队列隐藏了投递等待行，
+      // 直接发可见下标会把消息插到隐藏项的错误一侧。
+      const toIndex = items.findIndex((entry) => entry.id === target.id);
+      if (toIndex < 0) return;
+      void act(() => move(sourceId, toIndex));
     },
   };
 
@@ -557,16 +581,24 @@ export const PromptQueueBar: FC = () => {
                 )}
               />
               <span className="truncate" aria-live="polite">
-                {items.length > 0
-                  ? `${items.length} 条排队中`
+                {queueItems.length > 0
+                  ? `${queueItems.length} 条排队中`
                   : activeSteerFlash
                     ? activeSteerFlash.phase === "done"
                       ? activeSteerFlash.revealed
                         ? "已并入当前回复"
                         : "已受理，等待并入…"
                       : "并入中…"
-                    : "0 条排队中"}
-                {paused && items.length > 0 && (
+                    : deliveryRows.length > 0
+                      ? `${deliveryRows.length} 条等待并入`
+                      : "0 条排队中"}
+                {queueItems.length > 0 && deliveryRows.length > 0 && (
+                  <span className="text-muted-foreground/70">
+                    {" "}
+                    · {deliveryRows.length} 条等待并入
+                  </span>
+                )}
+                {paused && queueItems.length > 0 && (
                   <span className="text-amber-600 dark:text-amber-400">
                     {" "}
                     · 已暂停
@@ -574,7 +606,7 @@ export const PromptQueueBar: FC = () => {
                 )}
               </span>
             </button>
-            {items.length > 0 ? (
+            {queueItems.length > 0 ? (
               <div className="flex shrink-0 items-center gap-0.5">
                 <QueueIconButton
                   label={
@@ -616,17 +648,47 @@ export const PromptQueueBar: FC = () => {
           >
             <div className="min-h-0 overflow-hidden">
               <div className="flex flex-col gap-0.5 py-1">
+                {deliveryRows.map((delivery) => {
+                  const entry: PiQueueEntry = {
+                    id: delivery.requestId,
+                    content: delivery.text,
+                    ...(delivery.attachments && delivery.attachments.length > 0
+                      ? { attachments: delivery.attachments }
+                      : {}),
+                  };
+                  return (
+                    <QueueRow
+                      key={`delivery:${delivery.requestId}`}
+                      item={entry}
+                      realIndex={-1}
+                      itemCount={0}
+                      paused={false}
+                      deferred={false}
+                      busy={busy}
+                      draggingId={null}
+                      dropId={null}
+                      steerPhase={null}
+                      deliveryPhase={delivery.phase}
+                      marqueeId={marqueeId}
+                      marqueeShift={marqueeShift}
+                      marqueeDuration={marqueeDuration}
+                      startMarquee={startMarquee}
+                      stopMarquee={() => setMarqueeId(null)}
+                      actions={rowActions}
+                    />
+                  );
+                })}
                 {rows.map(({ item, ghost }) => {
                   const flash = steerFlashes.find((entry) => entry.item.id === item.id);
                   const realIndex = ghost
                     ? -1
-                    : items.findIndex((entry) => entry.id === item.id);
+                    : queueItems.findIndex((entry) => entry.id === item.id);
                   return (
                     <QueueRow
                       key={item.id}
                       item={item}
                       realIndex={realIndex}
-                      itemCount={items.length}
+                      itemCount={queueItems.length}
                       paused={paused}
                       deferred={deferredIds.includes(item.id)}
                       busy={busy}
@@ -666,6 +728,8 @@ const QueueRow: FC<{
   draggingId: string | null;
   dropId: string | null;
   steerPhase: "injecting" | "done" | "confirmed" | null;
+  /** 服务端并入投递阶段（独立于普通队列行）：有值时本行是只读等待行。 */
+  deliveryPhase?: SteerDelivery["phase"] | null;
   marqueeId: string | null;
   marqueeShift: number;
   marqueeDuration: number;
@@ -682,6 +746,7 @@ const QueueRow: FC<{
   draggingId,
   dropId,
   steerPhase,
+  deliveryPhase = null,
   marqueeId,
   marqueeShift,
   marqueeDuration,
@@ -692,7 +757,22 @@ const QueueRow: FC<{
   // ghost = 并入成功后临时保留的确认行：不在真实队列里，不可拖动、不参与操作
   const isGhost = realIndex < 0;
   const showHandle = itemCount > 1;
-  const showStatus = steerPhase !== null;
+  const showStatus = deliveryPhase !== null || steerPhase !== null;
+  const statusLabel = deliveryPhase
+    ? deliveryPhase === "submitting"
+      ? "正在提交"
+      : deliveryPhase === "accepted"
+        ? "已受理，等待并入"
+        : deliveryPhase === "recorded"
+          ? "等待消息上屏"
+          : deliveryPhase === "requeued"
+            ? "正在回到队列"
+            : "已并入"
+    : steerPhase === "confirmed"
+      ? "已并入"
+      : steerPhase === "done"
+        ? "等待并入"
+        : "正在提交";
   const isDragging = draggingId === item.id;
   const isDropTarget = dropId === item.id;
   const images = item.attachments ?? [];
@@ -801,12 +881,12 @@ const QueueRow: FC<{
               : "text-muted-foreground",
           )}
         >
-          {steerPhase === "confirmed" ? (
+          {steerPhase === "confirmed" && deliveryPhase === null ? (
             <CheckIcon className="size-3.5" />
           ) : (
             <Loader2Icon className="size-3.5 animate-spin" />
           )}
-          {steerPhase === "confirmed" ? "已并入" : steerPhase === "done" ? "等待并入" : "正在提交"}
+          {statusLabel}
         </span>
       ) : (
         <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100">
@@ -814,7 +894,7 @@ const QueueRow: FC<{
             <QueueIconButton
               label="上移"
               disabled={busy}
-              onClick={() => actions.move(item.id, realIndex - 1)}
+              onClick={() => actions.move(item.id, "up")}
             >
               <ArrowUpIcon className="size-3.5" />
             </QueueIconButton>
@@ -823,7 +903,7 @@ const QueueRow: FC<{
             <QueueIconButton
               label="下移"
               disabled={busy}
-              onClick={() => actions.move(item.id, realIndex + 1)}
+              onClick={() => actions.move(item.id, "down")}
             >
               <ArrowDownIcon className="size-3.5" />
             </QueueIconButton>

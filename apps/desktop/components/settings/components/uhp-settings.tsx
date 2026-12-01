@@ -375,27 +375,31 @@ export const UhpSettings: FC = () => {
           )}
         </section>
 
-        <section className="flex flex-col gap-3">
-          <h2 className="text-base font-semibold">{t("settings.uhp.harnessesTitle")}</h2>
-          <div className="bg-muted/50 flex flex-col gap-1 rounded-2xl p-2">
-            {(status?.harnesses ?? []).length === 0 && (
-              <p className="text-muted-foreground p-3 text-sm">{t("settings.uhp.noHarness")}</p>
-            )}
-            {(status?.harnesses ?? []).map((harness) => (
-              <div key={harness.id} className="flex items-center justify-between gap-4 px-3 py-2">
-                <div className="min-w-0">
-                  <div className="truncate text-sm font-medium">{harness.name}</div>
-                  <div className="text-muted-foreground mt-0.5 font-mono text-[0.6875rem]">
-                    {harness.id} · {harness.base}
+        {/* 服务端关闭时没有 harness 可看（也不会被创建）：整块隐藏，
+            避免设置页常驻一段空区块；启用服务端后自动出现。 */}
+        {settings?.enabled && (
+          <section className="flex flex-col gap-3">
+            <h2 className="text-base font-semibold">{t("settings.uhp.harnessesTitle")}</h2>
+            <div className="bg-muted/50 flex flex-col gap-1 rounded-2xl p-2">
+              {(status?.harnesses ?? []).length === 0 && (
+                <p className="text-muted-foreground p-3 text-sm">{t("settings.uhp.noHarness")}</p>
+              )}
+              {(status?.harnesses ?? []).map((harness) => (
+                <div key={harness.id} className="flex items-center justify-between gap-4 px-3 py-2">
+                  <div className="min-w-0">
+                    <div className="truncate text-sm font-medium">{harness.name}</div>
+                    <div className="text-muted-foreground mt-0.5 font-mono text-[0.6875rem]">
+                      {harness.id} · {harness.base}
+                    </div>
+                  </div>
+                  <div className="text-muted-foreground shrink-0 text-[0.75rem]">
+                    {harness.defaultModel ?? t("settings.uhp.noModel")}
                   </div>
                 </div>
-                <div className="text-muted-foreground shrink-0 text-[0.75rem]">
-                  {harness.defaultModel ?? t("settings.uhp.noModel")}
-                </div>
-              </div>
-            ))}
-          </div>
-        </section>
+              ))}
+            </div>
+          </section>
+        )}
 
         <section className="flex flex-col gap-3">
           <div className="flex items-center justify-between gap-3">

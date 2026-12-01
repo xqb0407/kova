@@ -1,17 +1,22 @@
 /**
- * 备份与恢复（对齐 backup.rs 全契约）：应用数据打包为 `.piabk` 信封
+ * 备份与恢复（对齐 backup.rs 全契约）：应用数据打包为 `.kovabk` 信封
  * （`PIABK1\n` + JSON header + tar.gz 负载，可选 AES-256-GCM/PBKDF2 口令加密），
  * 上传 S3（手写 SigV4）或 WebDAV，或写本地文件；恢复经「staging + 待恢复标记」
  * 在下次启动、任何存储打开之前原子换入。
+ *
+ * 命名迁移：新包统一为 `kova-backup-<时间>.kovabk`；旧版 `.piabk` 不再生成，
+ * 但恢复入口与远端列表继续识别（信封 magic 仍是 PIABK1，旧包可直接恢复）。
  *
  * 跨语言兼容：信封字节布局、KDF 参数（PBKDF2-SHA256 / 600000 / 32B 键 / 12B nonce /
  * 16B salt）、payloadSha256（对最终字节，加密后）与 Rust 版一致——Rust 版可直接
  * 解开本版产物，反之亦然（tar 由系统 tar/bsdtar 读写，标准 ustar/pax 均可互读）。
  */
-import { createCipheriv, createDecipheriv, createHash, createHmac, pbkdf2Sync, randomBytes, randomUUID } from "node:crypto";
-import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createHash, createHmac, randomUUID } from "node:crypto";
+import { copyFileSync, cpSync, createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { Readable, Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { spawnSync } from "node:child_process";
 import { app } from "electron";
 import { appDataDir, dbPath } from "./paths";
@@ -28,18 +33,30 @@ import { isLocalProxyHost } from "./system-proxy";
 import { openDb } from "./db";
 import { taskWorkspaceRoot, isTaskWorkspaceMigrating } from "./task-workspace-root";
 import {
+  copyPayloadToFile,
+  decryptFileToFile,
+  encryptFileToFile,
+  sha256FileStream,
+} from "./backup-stream";
+import { swapStagingIntoPlace } from "./backup-swap";
+import {
   backupCollectPlan,
+  BACKUP_FILE_EXTENSION,
+  BACKUP_FILE_PREFIX,
   collectDirFiles,
   collectFileIfExists,
   DB_FILE,
   headerSummary,
+  isBackupFileName,
   kovaHomeDir,
+  LEGACY_BACKUP_FILE_PREFIX,
   LIBRARY_DIR,
   MAGIC,
   parseHeaderFromPrefix,
   passphraseDecision,
   planRestore,
   readEnvelopeHeader,
+  readEnvelopeHeaderWithOffset,
   restoreTargets,
   SESSIONS_DIR,
   type BackupHeader,
@@ -52,7 +69,6 @@ import {
 
 const FORMAT_VERSION = 1;
 const SCHEMA_VERSION = 2;
-const KDF_ITERATIONS = 600_000;
 const CONFIG_KEY = "backup.config.v1";
 const PENDING_RESTORE_FILE = "pending-restore.json";
 const RESTORE_APPLIED_FILE = "restore-applied.json";
@@ -64,43 +80,6 @@ const EMPTY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b78
 
 function sha256Hex(data: Uint8Array): string {
   return createHash("sha256").update(data).digest("hex");
-}
-
-function sha256File(path: string): { size: number; hash: string } {
-  const data = readFileSync(path);
-  return { size: data.length, hash: sha256Hex(data) };
-}
-
-function deriveKey(passphrase: string, salt: Buffer): Buffer {
-  return pbkdf2Sync(Buffer.from(passphrase, "utf8"), salt, KDF_ITERATIONS, 32, "sha256");
-}
-
-function encryptPayload(plain: Uint8Array, passphrase: string): { payload: Buffer; kdf: KdfParams } {
-  const salt = randomBytes(16);
-  const nonce = randomBytes(12);
-  const key = deriveKey(passphrase, salt);
-  const cipher = createCipheriv("aes-256-gcm", key, nonce);
-  const ct = Buffer.concat([cipher.update(plain), cipher.final(), cipher.getAuthTag()]); // tag 尾接，同 aes-gcm crate
-  return {
-    payload: ct,
-    kdf: { algo: "PBKDF2-SHA256", salt: salt.toString("base64"), iterations: KDF_ITERATIONS, nonce: nonce.toString("base64") },
-  };
-}
-
-function decryptPayload(ct: Uint8Array, kdf: KdfParams, passphrase: string): Buffer {
-  const salt = Buffer.from(kdf.salt, "base64");
-  const nonce = Buffer.from(kdf.nonce, "base64");
-  const key = deriveKey(passphrase, salt);
-  if (ct.length < 16) throw new Error("口令错误或备份已损坏（GCM 校验失败）");
-  const tag = ct.subarray(ct.length - 16);
-  const body = ct.subarray(0, ct.length - 16);
-  try {
-    const decipher = createDecipheriv("aes-256-gcm", key, nonce);
-    decipher.setAuthTag(tag);
-    return Buffer.concat([decipher.update(body), decipher.final()]);
-  } catch {
-    throw new Error("口令错误或备份已损坏（GCM 校验失败）");
-  }
 }
 
 /* ------------------------------------------------------------------ 信封 */
@@ -116,7 +95,8 @@ function localStamp(): string {
 function fileStamp(): string {
   const d = new Date();
   const p = (n: number, w = 2) => String(n).padStart(w, "0");
-  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+  // 毫秒后缀避免同一秒两次备份生成同名远端对象（后者覆盖前者）
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}-${p(d.getMilliseconds(), 3)}`;
 }
 
 function tarExtract(tgz: string, destDir: string): void {
@@ -138,7 +118,7 @@ function tarCreate(tgz: string, rootDir: string, rels: string[]): void {
   if (r.status !== 0) throw new Error(`pack tar: ${r.stderr?.toString().trim() || `tar exit ${r.status}`}`);
 }
 
-type Progress = (done: number, total: number, msg: string) => void;
+type Progress = (done: number, total: number, msg: string, phase?: "encrypt") => void;
 
 /** 大备份（数万文件）逐文件进度事件会淹没渲染层：按 100ms 节流，首尾必发 */
 function throttleProgress(progress: Progress): Progress {
@@ -156,8 +136,11 @@ function throttleProgress(progress: Progress): Progress {
  * 打包备份信封（对齐 pack_backup）：返回（信封路径，header）。
  * 逐文件先快照拷贝再哈希再入包——sessions JSONL 由 sidecar 流式追加，
  * 直接对原文件"先哈希后打包"会在两次读取间被追加，恢复时校验失败。
+ *
+ * 大文件路径全程流式：tar 不整体读入、加密/哈希走流、信封按「header +
+ * 追加 payload」两段写出；峰值内存与包大小无关。
  */
-export function packBackup(
+export async function packBackup(
   dbSnapshot: string,
   dataDir: string,
   flags: BackupSectionFlags,
@@ -165,7 +148,12 @@ export function packBackup(
   device: string,
   appVersion: string,
   progress: Progress,
-): { envelope: string; header: BackupHeader } {
+): Promise<{
+  envelope: string;
+  header: BackupHeader;
+  envelopeSha256: string;
+  envelopeSize: number;
+}> {
   const entries: [string, string][] = [];
   entries.push([dbSnapshot, DB_FILE]);
   const included = new Set<BackupSectionId>(["core"]);
@@ -188,10 +176,12 @@ export function packBackup(
   }
   entries.sort((a, b) => (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
 
-  const tmp = join(tmpdir(), `piabk-pack-${randomUUID()}`);
+  const tmp = join(tmpdir(), `kovabk-pack-${randomUUID()}`);
   mkdirSync(tmp, { recursive: true });
   let envelope: string;
   let header: BackupHeader;
+  let envelopeSha256 = "";
+  let envelopeSize = 0;
   // 打包中途失败（磁盘满、tar 失败等）时清掉自己的临时目录：
   // snapshotDir 是全量数据的拷贝，泄漏可能占满 tmp
   try {
@@ -207,24 +197,32 @@ export function packBackup(
       const snap = join(snapshotDir, rel);
       mkdirSync(dirname(snap), { recursive: true });
       copyFileSync(abs, snap);
-      const { size, hash } = sha256File(snap);
+      const { size, hash } = await sha256FileStream(snap);
       fileEntries.push({ path: rel, size, sha256: hash });
       rels.push(rel);
       tick(idx + 1, total, rel);
     }
     tarCreate(tarPath, snapshotDir, rels);
-
-    const plain = readFileSync(tarPath);
-    rmSync(tarPath, { force: true });
     rmSync(snapshotDir, { recursive: true, force: true });
 
-    let payload: Uint8Array = plain;
+    // payload 独立成文件：加密包写密文文件，未加密直接复用 tar
+    let payloadPath = tarPath;
+    let payloadSize: number;
+    let payloadSha256: string;
     let kdf: KdfParams | undefined;
     if (passphrase && passphrase.length > 0) {
-      progress(0, 1, "加密负载…");
-      const enc = encryptPayload(plain, passphrase);
-      payload = enc.payload;
+      progress(0, 1, "加密负载…", "encrypt");
+      const encPath = join(tmp, "payload.enc");
+      const enc = await encryptFileToFile(tarPath, encPath, passphrase);
+      rmSync(tarPath, { force: true });
+      payloadPath = encPath;
+      payloadSize = enc.size;
+      payloadSha256 = enc.hash;
       kdf = enc.kdf;
+    } else {
+      const plain = await sha256FileStream(tarPath);
+      payloadSize = plain.size;
+      payloadSha256 = plain.hash;
     }
 
     header = {
@@ -235,24 +233,38 @@ export function packBackup(
       appVersion,
       encrypted: kdf !== undefined,
       ...(kdf ? { kdf } : {}),
-      payloadSha256: sha256Hex(payload),
-      payloadSize: payload.length,
+      payloadSha256,
+      payloadSize,
       files: fileEntries,
       sections: [...included],
-    };    const fileName = `pi-backup-${fileStamp()}.piabk`;
+    };
+    const fileName = `${BACKUP_FILE_PREFIX}${fileStamp()}${BACKUP_FILE_EXTENSION}`;
     envelope = join(tmp, fileName);
-    const envelopeBytes: Uint8Array = Buffer.concat([
+    const headerBytes = Buffer.concat([
       MAGIC,
       Buffer.from(JSON.stringify(header), "utf8"),
       Buffer.from("\n", "utf8"),
-      payload,
     ]);
-    writeFileSync(envelope, envelopeBytes);
+    writeFileSync(envelope, headerBytes);
+    // 信封整体哈希（S3 x-amz-content-sha256）边追加边算，避免再读一遍大文件
+    const envelopeHash = createHash("sha256");
+    envelopeHash.update(headerBytes);
+    envelopeSize = headerBytes.length;
+    const tap = new Transform({
+      transform(chunk: Buffer, _enc, cb) {
+        envelopeHash.update(chunk);
+        envelopeSize += chunk.length;
+        cb(null, chunk);
+      },
+    });
+    await pipeline(createReadStream(payloadPath), tap, createWriteStream(envelope, { flags: "a" }));
+    rmSync(payloadPath, { force: true });
+    envelopeSha256 = envelopeHash.digest("hex");
   } catch (e) {
     rmSync(tmp, { recursive: true, force: true });
     throw e;
   }
-  return { envelope, header };
+  return { envelope, header, envelopeSha256, envelopeSize };
 }
 
 /* ------------------------------------------------------------------ 解包 */
@@ -285,35 +297,32 @@ function trimTornJsonlTails(root: string): void {
  * 口令通过回调在解析出 header 之后才决定——header 内含逐文件清单，体积随
  * 文件数线性增长，固定大小前缀会把真实备份全部误判成「header 未完整」；
  * 未加密包也不会被「记住的口令已失效」卡住。
+ *
+ * 全程流式：header 增量读、payload 边解密边校验再落盘，峰值内存与包大小无关。
  */
-export function unpackBackup(
+export async function unpackBackup(
   envelope: string,
   destDir: string,
   resolvePassphrase: (header: BackupHeader) => string | null,
   progress: Progress,
-): BackupHeader {
-  const raw = readFileSync(envelope);
-  const first = raw.indexOf(0x0a);
-  if (first < 0) throw new Error("不是有效的备份包（header 截断）");
-  const second = raw.indexOf(0x0a, first + 1);
-  if (second < 0) throw new Error("不是有效的备份包（header 截断）");
-  const header = parseHeaderFromPrefix(raw.subarray(0, second + 1));
-  const payload = raw.subarray(second + 1);
-  if (header.payloadSha256 !== sha256Hex(payload)) {
-    throw new Error("负载校验失败（sha256 不匹配，下载不完整或文件损坏）");
-  }
-  let tarBytes: Buffer;
-  if (header.kdf) {
-    const passphrase = resolvePassphrase(header);
-    if (!passphrase || passphrase.length === 0) throw new Error("该备份已加密，需要口令");
-    tarBytes = decryptPayload(payload, header.kdf, passphrase);
-  } else {
-    tarBytes = payload;
-  }
-
-  const tgz = join(tmpdir(), `piabk-unpack-${randomUUID()}.tar.gz`);
-  writeFileSync(tgz, tarBytes);
+): Promise<BackupHeader> {
+  const { header, payloadOffset } = readEnvelopeHeaderWithOffset(envelope);
+  const tgz = join(tmpdir(), `kovabk-unpack-${randomUUID()}.tar.gz`);
   try {
+    let payload: { size: number; hash: string };
+    if (header.kdf) {
+      const passphrase = resolvePassphrase(header);
+      if (!passphrase || passphrase.length === 0) throw new Error("该备份已加密，需要口令");
+      payload = await decryptFileToFile(envelope, payloadOffset, tgz, header.kdf, passphrase);
+    } else {
+      payload = await copyPayloadToFile(envelope, payloadOffset, tgz);
+    }
+    if (header.payloadSha256 !== payload.hash) {
+      throw new Error("负载校验失败（sha256 不匹配，下载不完整或文件损坏）");
+    }
+    if (typeof header.payloadSize === "number" && header.payloadSize !== payload.size) {
+      throw new Error("负载校验失败（size 不匹配，下载不完整或文件损坏）");
+    }
     tarExtract(tgz, destDir);
   } finally {
     rmSync(tgz, { force: true });
@@ -322,7 +331,7 @@ export function unpackBackup(
   const total = header.files.length;
   for (let idx = 0; idx < header.files.length; idx++) {
     const fe = header.files[idx];
-    const { hash } = sha256File(join(destDir, fe.path));
+    const { hash } = await sha256FileStream(join(destDir, fe.path));
     if (hash !== fe.sha256) throw new Error(`文件校验失败: ${fe.path}`);
     progress(idx + 1, total, fe.path);
   }
@@ -575,16 +584,15 @@ async function checkStatus(resp: Response, channel: string, method: string, url:
   throw new Error(`${channel} ${method} ${url} 返回 HTTP ${resp.status}: ${snippet}`);
 }
 
-async function s3SignedRequest(
+/** 组装 S3 SigV4 请求（URL + 头），供内存 body 与流式文件 body 共用 */
+function s3Sign(
   cfg: S3Cfg,
   method: string,
   urlStr: string,
   query: [string, string][],
   extraHeaders: [string, string][],
-  body: Buffer | null,
-  extraOk: number[],
-  timeoutMs: number,
-): Promise<Response> {
+  payloadHash: string,
+): { fullUrl: string; headers: Headers } {
   const fullUrl = query.length === 0
     ? urlStr
     : `${urlStr}?${[...query]
@@ -596,7 +604,6 @@ async function s3SignedRequest(
   const p = (n: number) => String(n).padStart(2, "0");
   const amzDate = `${now.getUTCFullYear()}${p(now.getUTCMonth() + 1)}${p(now.getUTCDate())}T${p(now.getUTCHours())}${p(now.getUTCMinutes())}${p(now.getUTCSeconds())}Z`;
   const dateStamp = amzDate.slice(0, 8);
-  const payloadHash = body ? sha256Hex(body) : EMPTY_SHA256;
   const auth = sigv4Authorization({
     method,
     url,
@@ -616,6 +623,43 @@ async function s3SignedRequest(
   for (const [k, v] of extraHeaders) {
     if (!k.toLowerCase().includes("host")) headers.set(k, v);
   }
+  return { fullUrl, headers };
+}
+
+/** 只读响应前缀：服务端忽略 Range 返回 200 全量时，读到上限即取消 */
+async function readResponsePrefix(resp: Response, maxBytes: number): Promise<Buffer> {
+  if (!resp.body) return Buffer.alloc(0);
+  const reader = resp.body.getReader();
+  const chunks: Buffer[] = [];
+  let filled = 0;
+  try {
+    while (filled < maxBytes) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const buf = Buffer.from(value);
+      const take = Math.min(buf.length, maxBytes - filled);
+      chunks.push(take === buf.length ? buf : buf.subarray(0, take));
+      filled += take;
+      if (take < buf.length) break;
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+  return Buffer.concat(chunks);
+}
+
+async function s3SignedRequest(
+  cfg: S3Cfg,
+  method: string,
+  urlStr: string,
+  query: [string, string][],
+  extraHeaders: [string, string][],
+  body: Buffer | null,
+  extraOk: number[],
+  timeoutMs: number,
+): Promise<Response> {
+  const payloadHash = body ? sha256Hex(body) : EMPTY_SHA256;
+  const { fullUrl, headers } = s3Sign(cfg, method, urlStr, query, extraHeaders, payloadHash);
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), timeoutMs);
   try {
@@ -629,12 +673,44 @@ async function s3SignedRequest(
   }
 }
 
+/** 流式 PUT 文件到 S3（body 走 read stream，峰值内存与包大小无关） */
+async function s3PutFileStream(
+  cfg: S3Cfg,
+  key: string,
+  filePath: string,
+  payloadSha256: string,
+  timeoutMs: number,
+): Promise<void> {
+  const urlStr = s3ObjectUrl(cfg, key);
+  const { fullUrl, headers } = s3Sign(cfg, "PUT", urlStr, [], [], payloadSha256);
+  const size = statSync(filePath).size;
+  headers.set("content-length", String(size));
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), timeoutMs);
+  try {
+    const resp = await fetch(fullUrl, {
+      method: "PUT",
+      headers,
+      body: Readable.toWeb(createReadStream(filePath)) as unknown as ReadableStream,
+      duplex: "half",
+      redirect: "manual",
+      signal: ac.signal,
+    } as RequestInit);
+    await checkStatus(resp, "S3", "PUT", fullUrl);
+  } catch (e: any) {
+    if (e?.name === "AbortError") throw new Error(`请求超时: PUT ${fullUrl}`);
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /* ------------------------------------------------------------------ WebDAV */
 
 const PROPFIND_BODY =
   `<?xml version="1.0" encoding="utf-8"?>\n<d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:getcontentlength/><d:getlastmodified/></d:prop></d:propfind>`;
 const DAV_405_HINT =
-  "HTTP 405 多见于 URL 指向只读根目录（NAS 通常把共享目录挂在根下，根目录禁止写入）：请把「子目录」设置为某个可写共享目录下的路径，例如 home/pi-backups";
+  "HTTP 405 多见于 URL 指向只读根目录（NAS 通常把共享目录挂在根下，根目录禁止写入）：请把「子目录」设置为某个可写共享目录下的路径，例如 home/kova-backups";
 
 interface DavCfg {
   url: string;
@@ -689,6 +765,37 @@ async function davRequest(cfg: DavCfg, method: string, url: string, body: string
 
 function with405Hint(msg: string): string {
   return msg.includes("HTTP 405") ? `${msg}\n${DAV_405_HINT}` : msg;
+}
+
+/** 流式 PUT 文件到 WebDAV（body 走 read stream，峰值内存与包大小无关） */
+async function davPutFileStream(cfg: DavCfg, name: string, filePath: string, timeoutMs: number): Promise<void> {
+  const url = davFileUrl(cfg, name);
+  const headers = new Headers();
+  const auth = davAuth(cfg);
+  if (auth) headers.set("authorization", auth);
+  headers.set("content-length", String(statSync(filePath).size));
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), timeoutMs);
+  try {
+    const resp = await fetch(url, {
+      method: "PUT",
+      headers,
+      body: Readable.toWeb(createReadStream(filePath)) as unknown as ReadableStream,
+      duplex: "half",
+      redirect: "manual",
+      signal: ac.signal,
+    } as RequestInit);
+    try {
+      await checkStatus(resp, "WebDAV", "PUT", url);
+    } catch (e: any) {
+      throw new Error(with405Hint(String(e?.message ?? e)));
+    }
+  } catch (e: any) {
+    if (e?.name === "AbortError") throw new Error(`请求超时: PUT ${url}`);
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function davCollectionExists(cfg: DavCfg, url: string, timeoutMs: number): Promise<boolean> {
@@ -816,6 +923,15 @@ class RemoteChannel {
     }
   }
 
+  /** 流式上传大文件（备份信封）；小探针仍走 put() */
+  async putFile(name: string, filePath: string, payloadSha256: string): Promise<void> {
+    if (this.s3) {
+      await s3PutFileStream(this.s3, s3Key(this.s3, name), filePath, payloadSha256, this.timeoutMs);
+      return;
+    }
+    await davPutFileStream(this.dav!, name, filePath, this.timeoutMs);
+  }
+
   async getToFile(name: string, dest: string): Promise<number> {
     let resp: Response;
     if (this.s3) {
@@ -823,10 +939,27 @@ class RemoteChannel {
     } else {
       resp = await davRequest(this.dav!, "GET", davFileUrl(this.dav!, name), null, [], this.timeoutMs);
     }
-    const buf = Buffer.from(await resp.arrayBuffer());
     mkdirSync(dirname(dest), { recursive: true });
-    writeFileSync(dest, buf);
-    return buf.length;
+    if (!resp.body) {
+      writeFileSync(dest, Buffer.alloc(0));
+      return 0;
+    }
+    // 流式落盘：下载几 GB 备份也不会一次性进内存
+    let size = 0;
+    const tap = new Transform({
+      transform(chunk: Buffer, _enc, cb) {
+        size += chunk.length;
+        cb(null, chunk);
+      },
+    });
+    try {
+      await pipeline(Readable.fromWeb(resp.body as any), tap, createWriteStream(dest));
+    } catch (e) {
+      // 下载中断不留半份文件（用户看到的是「下载失败」却留下坏包）
+      rmSync(dest, { force: true });
+      throw e;
+    }
+    return size;
   }
 
   async getPrefix(name: string, maxBytes: number): Promise<Buffer> {
@@ -848,8 +981,8 @@ class RemoteChannel {
         clearTimeout(timer);
       }
     }
-    const buf = Buffer.from(await resp.arrayBuffer());
-    return buf.subarray(0, maxBytes);
+    // 服务端可能忽略 Range 返回 200 全量：读到上限就取消，避免把整个备份拉下来
+    return readResponsePrefix(resp, maxBytes);
   }
 
   async delete(name: string): Promise<boolean> {
@@ -972,10 +1105,22 @@ function resolveRestorePassphrase(
  */
 const REMOTE_HEADER_PROBE_BYTES = [8192, 256 * 1024, 4 * 1024 * 1024, 16 * 1024 * 1024];
 
+/** 新旧前缀混排时按时间戳排序：pi-backup-<stamp> / kova-backup-<stamp> */
+function backupStampKey(name: string): string {
+  if (name.startsWith(BACKUP_FILE_PREFIX)) return name.slice(BACKUP_FILE_PREFIX.length);
+  if (name.startsWith(LEGACY_BACKUP_FILE_PREFIX)) return name.slice(LEGACY_BACKUP_FILE_PREFIX.length);
+  return name;
+}
+
 async function listRemoteBackups(cfg: BackupConfig): Promise<RemoteBackup[]> {
   const channel = RemoteChannel.fromConfig(cfg, 600_000);
-  const items = (await channel.list()).filter(([name]) => name.endsWith(".piabk"));
-  items.sort((a, b) => (a[0] < b[0] ? 1 : a[0] > b[0] ? -1 : 0));
+  const items = (await channel.list()).filter(([name]) => isBackupFileName(name));
+  items.sort((a, b) => {
+    const ka = backupStampKey(a[0]);
+    const kb = backupStampKey(b[0]);
+    if (ka !== kb) return ka < kb ? 1 : -1;
+    return a[0] < b[0] ? 1 : -1;
+  });
   const out: RemoteBackup[] = [];
   for (const [name, size, modified] of items) {
     let encrypted = false;
@@ -1058,38 +1203,20 @@ export function applyPendingRestore(): string | null {
     (target) => existsSync(join(staging, target.rel)),
   );
 
-  // SQLite 的 WAL/SHM 不随包走：恢复旧库时必须把当前副本一并移开，否则新库会读到旧 WAL
-  if (steps.some((step) => step.target.rel === DB_FILE && step.moveIn)) {
-    for (const name of ["state.db-wal", "state.db-shm"]) {
-      const current = join(dataDir, name);
-      if (!existsSync(current)) continue;
-      try {
-        movePath(current, join(aside, name));
-      } catch (e: any) {
-        throw new Error(`移出旧 ${name}: ${e?.message ?? e}`);
-      }
-    }
-  }
-
-  for (const step of steps) {
-    if (!step.moveIn) continue;
-    const current = step.target.dest;
-    if (step.moveAside) {
-      const dest = join(aside, step.target.rel);
-      mkdirSync(dirname(dest), { recursive: true });
-      try {
-        movePath(current, dest);
-      } catch (e: any) {
-        throw new Error(`移出旧 ${step.target.rel}: ${e?.message ?? e}`);
-      }
-    }
-    mkdirSync(dirname(current), { recursive: true });
-    try {
-      movePath(join(staging, step.target.rel), current);
-    } catch (e: any) {
-      throw new Error(`换入 ${step.target.rel}: ${e?.message ?? e}`);
-    }
-  }
+  // 换入 + 失败回滚（纯逻辑在 backup-swap.ts，有单测）：
+  // 任一步失败都把已换入的条目放回 staging、旧数据从 aside 回原位，
+  // 否则下次启动会基于「半新半旧」的 staging 继续换入，得到混合数据。
+  swapStagingIntoPlace(
+    steps,
+    { staging, aside, dataDir },
+    {
+      exists: existsSync,
+      mkdirp: (path) => mkdirSync(path, { recursive: true }),
+      move: movePath,
+      remove: (path) => rmSync(path, { recursive: true, force: true }),
+    },
+    { onWarn: (message) => logWarn(message) },
+  );
 
   // 换机恢复：OS keychain 主密钥不随备份走，旧密文不可解——清空 credentials 引导重输；
   // 其它密文字段由 whenReady 里的 applyRestoreSanitize 探测后清理
@@ -1106,29 +1233,53 @@ export function applyPendingRestore(): string | null {
           /* 表不存在等 */
         }
         conn.prepare("DELETE FROM credentials").run();
+        // 恢复的 kv 可能来自另一台机器/旧配置，而文件固定换入本机路径。
+        // 不把设置对齐到实际落点的话，恢复出来的文件在应用内不可见：
+        // - 资料库固定落在 <dataDir>/library，一律回落缺省 root；
+        // - 任务产物落在本机恢复前的根（localTaskRoot，可能是自定义盘），
+        //   设置也钉到那里（缺省根则删 key），sidecar 的 PI_TASK_CWD 才不会错位。
+        // 设了 KOVA_TASK_WORKSPACE_DIR 时有效根是 env，kv 不参与，跳过。
+        const kvSet = (key: string, value: string): void => {
+          conn
+            .prepare(
+              "INSERT INTO kv(key, value) VALUES(?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            )
+            .run(key, value);
+        };
+        const kvDelete = (key: string): void => {
+          conn.prepare("DELETE FROM kv WHERE key = ?1").run(key);
+        };
         try {
-          const row = conn.prepare("SELECT value FROM kv WHERE key = 'library.root'").get() as { value?: string } | undefined;
-          const custom = typeof row?.value === "string" ? row.value.trim() : "";
-          if (custom && custom !== join(dataDir, LIBRARY_DIR)) {
+          const defaultLibrary = join(dataDir, LIBRARY_DIR);
+          const row = conn
+            .prepare("SELECT value FROM kv WHERE key = 'library.root'")
+            .get() as { value?: string } | undefined;
+          const restored = typeof row?.value === "string" ? row.value.trim() : "";
+          if (restored && restored !== defaultLibrary) {
+            kvDelete("library.root");
             logWarn(
-              `[backup] restored library.root=${custom}; library files were restored to ${join(dataDir, LIBRARY_DIR)}`,
+              `[backup] restored library.root=${restored}; reset to default (files restored to ${defaultLibrary})`,
             );
           }
         } catch {
           /* 无 kv 表 */
         }
-        // 任务产物：包里的配置（可能来自另一台机器）会覆盖本机 kv；实际换入
-        // 用的是本机换入前的根，路径不一致时至少留一条可诊断的日志。
         try {
-          const row = conn
-            .prepare("SELECT value FROM kv WHERE key = 'task.workspace.root'")
-            .get() as { value?: string } | undefined;
-          const restored = typeof row?.value === "string" ? row.value.trim() : "";
-          const local = localTaskRoot ?? join(dataDir, "task-workspace");
-          if (restored && restored !== local) {
-            logWarn(
-              `[backup] restored task.workspace.root=${restored}; task artifacts were restored to ${local}`,
-            );
+          const envRoot = process.env.KOVA_TASK_WORKSPACE_DIR?.trim() ?? "";
+          if (!envRoot) {
+            const defaultTaskRoot = join(dataDir, "task-workspace");
+            const local = localTaskRoot ?? defaultTaskRoot;
+            const row = conn
+              .prepare("SELECT value FROM kv WHERE key = 'task.workspace.root'")
+              .get() as { value?: string } | undefined;
+            const restored = typeof row?.value === "string" ? row.value.trim() : "";
+            if ((restored || defaultTaskRoot) !== local) {
+              if (local === defaultTaskRoot) kvDelete("task.workspace.root");
+              else kvSet("task.workspace.root", local);
+              logWarn(
+                `[backup] restored task.workspace.root=${restored || "(default)"}; aligned to ${local}`,
+              );
+            }
           }
         } catch {
           /* 无 kv 表 */
@@ -1375,22 +1526,21 @@ export function setupBackupCommands(register: (name: string, fn: (args: any) => 
 
   register("backup_test", async () => {
     const cfg = loadConfig();
-    if (cfg.provider === "s3") {
-      const channel = RemoteChannel.fromConfig(cfg, 20_000);
-      await channel.list(); // 等价 list_objects：连通性与签名一并验证
-      return "S3 连接成功";
+    if (cfg.provider !== "s3" && cfg.provider !== "webdav") {
+      throw new Error(`请先选择备份通道（当前: ${cfg.provider}）`);
     }
     if (cfg.provider === "webdav") {
-      const dav = davFrom(cfg);
-      await davMkcolDeep(dav, 20_000);
-      const probe = `pi-backup-probe-${randomUUID()}.txt`;
-      const channel = RemoteChannel.fromConfig(cfg, 20_000);
-      await channel.put(probe, Buffer.from("probe", "utf8"));
-      await channel.delete(probe);
-      await channel.list();
-      return "WebDAV 连接成功（已验证可写入）";
+      await davMkcolDeep(davFrom(cfg), 20_000);
     }
-    throw new Error(`请先选择备份通道（当前: ${cfg.provider}）`);
+    // 两条通道都验证读 + 写：只 list 无法暴露只读凭据/只读目录
+    const channel = RemoteChannel.fromConfig(cfg, 20_000);
+    await channel.list();
+    const probe = `kova-backup-probe-${randomUUID()}.txt`;
+    await channel.put(probe, Buffer.from("probe", "utf8"));
+    await channel.delete(probe);
+    return cfg.provider === "s3"
+      ? "S3 连接成功（已验证可读可写）"
+      : "WebDAV 连接成功（已验证可写入）";
   });
 
   register("backup_run", async (a) => {
@@ -1409,7 +1559,7 @@ export function setupBackupCommands(register: (name: string, fn: (args: any) => 
 
     const dataDir = appDataDir();
     emitProgress("db", 0, 1, "生成数据库快照…");
-    const runTmp = join(tmpdir(), `piabk-run-${randomUUID()}`);
+    const runTmp = join(tmpdir(), `kovabk-run-${randomUUID()}`);
     mkdirSync(runTmp, { recursive: true });
     let envelopeDir: string | null = null;
     try {
@@ -1418,7 +1568,7 @@ export function setupBackupCommands(register: (name: string, fn: (args: any) => 
 
       emitProgress("pack", 0, 1, "打包备份…");
       const device = cfg.deviceName.trim() || "desktop";
-      const { envelope, header } = packBackup(
+      const { envelope, header, envelopeSha256, envelopeSize } = await packBackup(
         dbSnapshot,
         dataDir,
         {
@@ -1431,12 +1581,14 @@ export function setupBackupCommands(register: (name: string, fn: (args: any) => 
         pass,
         device,
         app.getVersion(),
-        (done, total, msg) => emitProgress("pack", done, total, msg),
+        // 加密阶段单独走 encrypt 进度，UI 的 phaseEncrypt 才会真正出现
+        (done, total, msg, phase) =>
+          emitProgress(phase === "encrypt" ? "encrypt" : "pack", done, total, msg),
       );
       envelopeDir = dirname(envelope);
       rmSync(dbSnapshot, { force: true });
 
-      const size = statSync(envelope).size;
+      const size = envelopeSize;
       const result = {
         fileName: envelope.split(/[\\/]/).pop() ?? "",
         size,
@@ -1450,7 +1602,7 @@ export function setupBackupCommands(register: (name: string, fn: (args: any) => 
       if (remote) {
         const channel = RemoteChannel.fromConfig(cfg, 600_000);
         emitProgress("upload", 0, size, "上传备份…");
-        await channel.put(result.fileName, readFileSync(envelope));
+        await channel.putFile(result.fileName, envelope, envelopeSha256);
         emitProgress("upload", size, size, "上传完成");
       } else {
         const dest = typeof a?.localPath === "string" && a.localPath ? a.localPath : null;
@@ -1458,6 +1610,8 @@ export function setupBackupCommands(register: (name: string, fn: (args: any) => 
         emitProgress("save", 0, size, "写入本地文件…");
         mkdirSync(dirname(dest), { recursive: true });
         copyFileSync(envelope, dest);
+        // 「上次备份」显示用户实际保存的文件名，而不是临时信封名
+        result.fileName = dest.split(/[\\/]/).pop() ?? result.fileName;
         emitProgress("save", size, size, "写入完成");
       }
       return result;
@@ -1475,9 +1629,11 @@ export function setupBackupCommands(register: (name: string, fn: (args: any) => 
     const name = String(a?.name ?? "");
     if (name.includes("/") || name.includes("..")) throw new Error("非法的备份文件名");
     const channel = RemoteChannel.fromConfig(cfg, 1_800_000);
+    const savePath = String(a?.savePath ?? "");
+    if (!savePath) throw new Error("缺少保存路径");
     emitProgress("download", 0, 1, `下载 ${name}…`);
     try {
-      const n = await channel.getToFile(name, String(a?.savePath ?? ""));
+      const n = await channel.getToFile(name, savePath);
       emitProgress("download", 1, 1, "下载完成");
       return n;
     } catch (e: any) {
@@ -1508,7 +1664,7 @@ export function setupBackupCommands(register: (name: string, fn: (args: any) => 
     const explicitPass = typeof source.passphrase === "string" ? source.passphrase : null;
     let staged = false;
     try {
-      const envelopeTmp = join(stagingRoot, "source.piabk");
+      const envelopeTmp = join(stagingRoot, `source${BACKUP_FILE_EXTENSION}`);
       if (typeof source.remoteName === "string" && source.remoteName) {
         const name = source.remoteName;
         if (name.includes("/") || name.includes("..")) throw new Error("非法的备份文件名");
@@ -1530,7 +1686,7 @@ export function setupBackupCommands(register: (name: string, fn: (args: any) => 
       emitProgress("unpack", 0, 1, "解包与校验…");
       // 口令在解出 header 之后由回调决定：未加密包不受「记住的口令已失效」影响，
       // header 大小也不再受固定前缀限制（逐文件清单可达数 MB）
-      const header = unpackBackup(
+      const header = await unpackBackup(
         envelopeTmp,
         stagingContent,
         (h) => resolveRestorePassphrase(explicitPass, cfg, h.encrypted),

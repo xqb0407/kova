@@ -15,6 +15,7 @@ import {
 } from "../../../sessions/artifact-store";
 import type { Capability } from "../contracts";
 import { readCapabilityParams } from "../settings";
+import { ptcParentOf } from "../../../tools/ptc/child-bridge";
 
 export type ToolBudgetOptions = {
   readonly writeArtifact?: typeof writeToolArtifact;
@@ -103,6 +104,10 @@ export function toolBudgetCapability(options: ToolBudgetOptions = {}): Capabilit
     defaultEnabled: true,
     install(host) {
       host.onToolAfter(async (context, snapshot) => {
+        // PTC 子调用的结果只回脚本、不进模型上下文；外置会把脚本要处理的数据
+        // 换成回执文本（实测 WebFetch/read 的编排会直接失效）。run_code 自身的
+        // 最终结果仍走正常外置。
+        if (ptcParentOf(context.toolCall.id)) return undefined;
         const params = readCapabilityParams("tool-budget");
         const limit = positiveInteger(params.maxInlineBytes, defaultLimit);
         const perTool = isRecord(params.perTool) ? params.perTool : {};

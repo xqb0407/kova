@@ -14,7 +14,7 @@
  * 外置回执只留一句路径。
  */
 
-import { useEffect, useMemo, useRef, useState, type FC } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type FC } from "react";
 import { code as shikiCode, type HighlightResult } from "@streamdown/code";
 import {
   CheckIcon,
@@ -24,6 +24,7 @@ import {
   XIcon,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import type { RunCodeOutputSection } from "./run-code-output";
 
 export type PtcChildCallView = {
   id?: string;
@@ -38,30 +39,6 @@ export type PtcDetailsView = {
   wallTimeMs?: number;
   description?: string;
 };
-
-const RUN_CODE_HEADER =
-  /^Script (?:completed|failed)\nWall time [\d.]+ seconds\nOutput:\n/;
-
-export function stripRunCodeHeader(text: string): string {
-  return text.replace(RUN_CODE_HEADER, "").trim();
-}
-
-/**
- * tool-budget 外置回执（`[Tool output externalized]` 开头）：剥出 artifact 路径，
- * 其余英文说明（bytes / read strategy / pointer 提示）是写给模型的，用户不渲染。
- */
-export function splitRunCodeReceipt(
-  text: string,
-): { reference?: string; body: string } {
-  const marker = "[Tool output externalized]";
-  if (!text.startsWith(marker)) return { body: text };
-  const lines = text.slice(marker.length).trim().split("\n");
-  const referenceLine = lines.find(
-    (line) => line.startsWith("Artifact path:") || line.trim().startsWith("/"),
-  );
-  const reference = referenceLine?.replace(/^Artifact path:\s*/, "").trim();
-  return { reference, body: "" };
-}
 
 /** 展开区的输出预览：头尾各 1 KiB，中间省略（超长/外置场景同款）。 */
 function runCodeOutputPreview(text: string, half = 1024): string {
@@ -192,9 +169,33 @@ function useShikiTokens(code: string): HighlightState {
 
 const HIGHLIGHT_MAX_CHARS = 8 * 1024;
 
+/**
+ * Shiki 多主题 token 的颜色在 `htmlStyle` 里：浅色是 `color`，深色是
+ * `--shiki-dark`（顶层 `token.color` 在多主题模式下不存在，直接读它等于
+ * 没有高亮）。这里把两者转成 CSS 变量，配色规则与 Streamdown 的代码块一致
+ * （浅色 var(--sdm-c)，深色 var(--shiki-dark)）。
+ */
+function shikiTokenStyle(token: HighlightResult["tokens"][number][number]) {
+  const style: Record<string, string> = {};
+  let hasLightColor = false;
+  for (const [key, value] of Object.entries(token.htmlStyle ?? {})) {
+    if (key === "color") {
+      style["--sdm-c"] = value;
+      hasLightColor = true;
+    } else if (key.startsWith("--")) style[key] = value;
+    else style[key.replace(/-([a-z])/g, (_, c: string) => c.toUpperCase())] = value;
+  }
+  // 单主题 token 只有顶层 color（多主题时 color 在 htmlStyle 里）；两条路径都兜住。
+  if (!hasLightColor && token.color) style["--sdm-c"] = token.color;
+  return style as CSSProperties;
+}
+
+const TOKEN_COLOR_CLASS =
+  "text-[var(--sdm-c,inherit)] dark:text-[var(--shiki-dark,var(--sdm-c,inherit))]";
+
 /** 高亮脚本块：高亮范围恒为前 8 KiB（超长全文 tokenize 会顿主线程），
  *  其余行以灰文本渲染在同一个 pre 里，展开/收起只改变可见范围。 */
-const RunCodeScriptBlock: FC<{ code: string }> = ({ code }) => {
+export const RunCodeScriptBlock: FC<{ code: string }> = ({ code }) => {
   const [expanded, setExpanded] = useState(false);
   const lines = useMemo(() => code.split("\n"), [code]);
   // 高亮窗口：折叠 = 前 12 行；展开 = 前 HIGHLIGHT_MAX_CHARS 字符（按行对齐）
@@ -222,7 +223,11 @@ const RunCodeScriptBlock: FC<{ code: string }> = ({ code }) => {
               <span key={i}>
                 {line.length > 0 ? (
                   line.map((token, j) => (
-                    <span key={j} style={token.color ? { color: token.color } : undefined}>
+                    <span
+                      key={j}
+                      className={TOKEN_COLOR_CLASS}
+                      style={shikiTokenStyle(token)}
+                    >
                       {token.content}
                     </span>
                   ))
@@ -266,10 +271,10 @@ const RunCodeScriptBlock: FC<{ code: string }> = ({ code }) => {
 export const RunCodeExpanded: FC<{
   code: string;
   calls: PtcChildCallView[];
-  output: string;
-  reference?: string;
+  sections: RunCodeOutputSection[];
+  references: string[];
   failed: boolean;
-}> = ({ code, calls, output, reference, failed }) => {
+}> = ({ code, calls, sections, references, failed }) => {
   const failedCalls = calls.filter(
     (call) => call.status === "error" || call.status === "cancelled",
   );
@@ -318,24 +323,38 @@ export const RunCodeExpanded: FC<{
         </div>
       ) : null}
 
-      {output ? (
+      {sections.length > 0 ? (
         <div className="flex flex-col gap-1">
           <div className="text-muted-foreground text-xs">输出</div>
-          <pre
-            className={cn(
-              "bg-background max-h-48 overflow-auto rounded-md border px-3 py-2 font-mono text-xs whitespace-pre-wrap break-words",
-              failed ? "text-destructive" : "text-muted-foreground",
-            )}
-          >
-            {runCodeOutputPreview(output)}
-          </pre>
+          {sections.map((section, index) => (
+            <div key={index} className="flex flex-col gap-0.5">
+              {section.kind === "console" ? (
+                <div className="text-muted-foreground text-2xs">控制台</div>
+              ) : null}
+              <pre
+                className={cn(
+                  "bg-background max-h-48 overflow-auto rounded-md border px-3 py-2 font-mono text-xs whitespace-pre-wrap break-words",
+                  failed ? "text-destructive" : "text-muted-foreground",
+                )}
+              >
+                {runCodeOutputPreview(section.text)}
+              </pre>
+            </div>
+          ))}
         </div>
       ) : null}
 
-      {reference ? (
-        <p className="text-muted-foreground truncate font-mono text-xs">
-          全文已存盘：{reference}
-        </p>
+      {references.length > 0 ? (
+        <div className="flex flex-col gap-0.5">
+          {references.map((reference, index) => (
+            <p
+              key={index}
+              className="text-muted-foreground truncate font-mono text-xs"
+            >
+              全文已存盘：{reference}
+            </p>
+          ))}
+        </div>
       ) : null}
     </div>
   );

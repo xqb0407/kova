@@ -7,6 +7,72 @@ are recorded in git tags and GitHub Releases.
 
 Release process: [docs/versioning.md](docs/versioning.md).
 
+## [Unreleased]
+
+### Added
+
+- Settings → Agent → Agent config adds "Question settings": choose Block / Skip /
+  Auto separately for the global default, Goal mode and Plan mode to control
+  whether the Question tool waits for an answer
+- Goal-mode question cards now have a 60-second grace period: answer or choose
+  "Keep waiting" during the countdown; on timeout, answered questions are kept
+  and the rest continue with the recommended option or best assumption instead
+  of replacing the whole answer set
+
+## [1.2.10] - 2026-12-01
+
+### Added
+
+- Markdown preview in the artifact / file panel now uses the library's rich-text
+  editor: edit in place from the preview, switch to the line-numbered source with
+  "Source", use Cmd/Ctrl+F find and replace, and insert images; content beyond the
+  rich-text schema falls back to a read-only preview with a notice
+- run_code scripts can call MCP: the `mcp` gateway and `mcp__*` direct tools are
+  both available to scripts, with the same approval and audit chain as direct
+  calls; gateway search / describe / status plus WebFetch / WebSearch also return
+  structured `data`, so scripts no longer parse text
+- The run_code card splits model-side output into text sections, console output,
+  and externalized receipts; markers like `==> text` are no longer shown to users,
+  and syntax colors follow the light and dark themes
+
+### Changed
+
+- With PTC enabled, the system prompt and the run_code description steer
+  multi-step read / search work into a single script; child results stay with the
+  script instead of entering the model context
+- Tool artifact file names drop the internal `pi-` prefix; existing files are
+  migrated once on upgrade and historical receipt / reference paths are rewritten
+  (a failed migration writes no marker and retries idempotently on the next start)
+- Backup packages now use `kova-backup-<time>.kovabk`; legacy `.piabk` files are
+  still listed and restorable. Packing, upload and download are fully streamed, so
+  multi-GB workspaces and libraries no longer load into memory
+- The UHP settings "Available harnesses" section only appears while the server is
+  enabled instead of always showing an empty block
+
+### Fixed
+
+- Steered (queued) messages keep their waiting row across session switches,
+  timeouts and disconnects, and old-turn delivery state no longer leaks into a new
+  steer; queue ordering still follows full FIFO indices
+- MCP child calls inside run_code that fail (server error, approval / review
+  rejection, invalid arguments, abort) now return an error to the script instead
+  of looking successful; Ask / Plan modes reject MCP child calls and settle pending
+  approvals, so scripts cannot bypass the read-only promise
+- Task workspace migration and backup restore are hardened: the task root and
+  library root are aligned to where files actually landed, so restoring on another
+  machine no longer loses artifacts; busy detection includes background bash and
+  terminals in the task root, and writer state is restored even when stopping
+  throws
+- The library / file viewer's sticky toolbar is opaque again; content no longer
+  shows through while scrolling
+- A backup restore that fails mid-swap now rolls back already-swapped entries and
+  WAL/SHM in reverse order, leaving no half-old/half-new data; remote listing
+  respects the Range probe limit, so a server that ignores Range no longer
+  downloads the whole backup
+- Backup "Test connection" probes writes for S3 too; the encrypt progress phase,
+  same-second backup name collisions and partial files left by failed downloads
+  are fixed
+
 ## [1.2.9] - 2026-12-01
 
 ### Added

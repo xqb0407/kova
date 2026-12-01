@@ -3,12 +3,11 @@
 /**
  * 设置 → 产物：AI 产物（task-workspace）的独立入口。
  *
- * 一级 = 会话卡片网格（对齐参考图 1）：libraryScan({scope:"artifacts"}) 按
- * 顶层目录分组——根层目录即会话产物目录（<task-workspace>/<sessionId>），
- * 标题用 piSessionPrefsMap 的会话名（无记录退目录名）；footer 左 =
- * piSessionCwdMap 的项目目录名（无 cwd = 无目录任务），右 = 「更新于 {date}」。
- * 首张虚线卡 = 打开产物位置（projectReveal，与通用页「任务产物位置」的
- * 打开按钮同用法）。
+ * 一级 = 会话产物列表（卡片 / 表格两种视图，Finder 式切换）：
+ * libraryScan({scope:"artifacts"}) 按顶层目录分组——根层目录即会话产物目录
+ * （<task-workspace>/<sessionId>），标题用 piSessionPrefsMap 的会话名（无记录
+ * 退目录名）；footer 左 = piSessionCwdMap 的项目目录名（无 cwd = 无目录任务），
+ * 右 = 「更新于 {date}」。「打开产物位置」收进工具条，不再占卡片位。
  *
  * 二级 = 会话详情（对齐参考图 2）：顶栏返回 + 标题 + 本会话搜索 + 在系统中
  * 显示；左栏 FileExplorer（常态）/ SearchList（搜索态），右栏 FileViewer。
@@ -22,15 +21,18 @@ import { useCallback, useEffect, useMemo, useState, type FC } from "react";
 import { createPortal } from "react-dom";
 import {
   ArrowLeftIcon,
+  FileStackIcon,
   FolderOpenIcon,
+  LayoutGridIcon,
+  ListIcon,
   Loader2Icon,
-  PackageIcon,
   RefreshCwIcon,
   SearchXIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
+import { Segmented } from "@/components/custom-ui/segmented";
 import { toast } from "@/components/ui/toast";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useT, getLocale } from "@/lib/i18n";
@@ -54,6 +56,10 @@ import { FileViewer } from "@/components/files/file-viewer";
 import { SearchList } from "@/components/files/search-list";
 import { FileManagerIcon } from "@/components/files/file-manager-icon";
 
+/** 一级列表视图（Finder 式）：卡片 / 表格；选择会记住 */
+type ArtifactsView = "grid" | "list";
+const ARTIFACTS_VIEW_KEY = "settings.artifacts.view";
+
 /** 一张会话产物卡 */
 interface SessionCard {
   /** task-workspace 顶层的目录名（sessionId）；"" = 根层散文件 */
@@ -63,7 +69,12 @@ interface SessionCard {
   modifiedAt: number;
   /** footer 左侧：项目目录名（无 cwd = 任务产物） */
   projectHint: string;
+  /** 预拼好的小写检索串（会话标题 + 全部文件名）：搜索时不再 O(会话×文件) 重扫 */
+  searchText: string;
 }
+
+/** 一次渲染的会话数（数据多时避免一次性挂几百张卡片；滚到底点「显示更多」） */
+const ARTIFACTS_PAGE_SIZE = 60;
 
 /** 日期（不带时间） */
 function formatDay(ts: number, locale: string): string {
@@ -90,6 +101,24 @@ export const ArtifactsSettings: FC = () => {
     entries: LibraryScanEntry[];
     truncated: boolean;
   }>({ loading: false, entries: [], truncated: false });
+  /** 列表视图偏好：localStorage 记忆（Finder 式卡片/表格切换） */
+  const [view, setView] = useState<ArtifactsView>("grid");
+  useEffect(() => {
+    try {
+      const stored = localStorage.getItem(ARTIFACTS_VIEW_KEY);
+      if (stored === "grid" || stored === "list") setView(stored);
+    } catch {
+      /* 隐私模式：用默认卡片视图 */
+    }
+  }, []);
+  const changeView = useCallback((next: ArtifactsView) => {
+    setView(next);
+    try {
+      localStorage.setItem(ARTIFACTS_VIEW_KEY, next);
+    } catch {
+      /* 隐私模式：本次生效即可 */
+    }
+  }, []);
 
   const bump = () => setRefreshSignal((n) => n + 1);
 
@@ -124,29 +153,35 @@ export const ArtifactsSettings: FC = () => {
   void prefsVersion;
 
   const cards = useMemo<SessionCard[]>(() => {
-    const byDir = new Map<string, { count: number; modifiedAt: number }>();
+    const byDir = new Map<
+      string,
+      { count: number; modifiedAt: number; names: string[] }
+    >();
     for (const e of scan.entries) {
       const dir = e.rel.includes("/") ? e.rel.slice(0, e.rel.indexOf("/")) : "";
       const at = e.modified ? Date.parse(e.modified) : 0;
-      const b = byDir.get(dir) ?? { count: 0, modifiedAt: 0 };
+      const b = byDir.get(dir) ?? { count: 0, modifiedAt: 0, names: [] };
       b.count += 1;
       b.modifiedAt = Math.max(b.modifiedAt, at);
+      b.names.push(e.name.toLowerCase());
       byDir.set(dir, b);
     }
     return [...byDir.entries()]
       .map(([dir, b]) => {
         const cwd = dir === "" ? null : (piSessionCwdMap.get(dir) ?? null);
+        const title =
+          dir === ""
+            ? t("settings.artifacts.rootFiles")
+            : (piSessionPrefsMap.get(dir)?.name || dir);
         return {
           dir,
-          title:
-            dir === ""
-              ? t("settings.artifacts.rootFiles")
-              : (piSessionPrefsMap.get(dir)?.name || dir),
+          title,
           count: b.count,
           modifiedAt: b.modifiedAt,
           projectHint: cwd
             ? pathBasename(cwd)
             : t("settings.artifacts.taskScoped"),
+          searchText: `${title}\n${b.names.join("\n")}`.toLowerCase(),
         };
       })
       .sort((a, b) => b.modifiedAt - a.modifiedAt);
@@ -155,17 +190,17 @@ export const ArtifactsSettings: FC = () => {
   const needle = debouncedQuery.trim().toLowerCase();
   const filtered = useMemo(() => {
     if (!needle) return cards;
-    return cards.filter(
-      (card) =>
-        card.title.toLowerCase().includes(needle) ||
-        scan.entries.some(
-          (e) =>
-            (card.dir
-              ? e.rel.startsWith(`${card.dir}/`)
-              : !e.rel.includes("/")) && e.name.toLowerCase().includes(needle),
-        ),
-    );
-  }, [cards, needle, scan.entries]);
+    return cards.filter((card) => card.searchText.includes(needle));
+  }, [cards, needle]);
+  /** 分页：切视图/改搜索/刷新时回到第一页，避免一次挂满全部卡片 */
+  const [visibleCount, setVisibleCount] = useState(ARTIFACTS_PAGE_SIZE);
+  useEffect(() => {
+    setVisibleCount(ARTIFACTS_PAGE_SIZE);
+  }, [needle, view, refreshSignal]);
+  const visible = useMemo(
+    () => filtered.slice(0, visibleCount),
+    [filtered, visibleCount],
+  );
 
   const openLocation = async () => {
     if (!root) return;
@@ -203,20 +238,52 @@ export const ArtifactsSettings: FC = () => {
 
   return (
     <div className="flex h-full flex-col overflow-y-auto">
-      <div className="flex w-full max-w-5xl flex-col gap-6 self-center px-8 py-8">
-        <header className="flex items-start gap-4">
+      <div className="flex w-full max-w-5xl flex-col gap-5 self-center px-8 py-8">
+        <header className="flex flex-wrap items-start gap-x-4 gap-y-3">
           <div className="min-w-0 flex-1">
-            <h1 className="text-2xl font-bold tracking-tight">
+            <h1 className="text-xl font-semibold tracking-tight">
               {t("settings.artifacts.title")}
             </h1>
+            <p className="text-muted-foreground mt-1 text-xs">
+              {t("settings.artifacts.desc")}
+            </p>
           </div>
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
             <Input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder={t("settings.artifacts.searchPlaceholder")}
-              className="h-8 w-44 rounded-md bg-muted/60 text-sm"
+              className="h-8 w-48 rounded-md bg-muted/60 text-sm"
             />
+            <Segmented
+              value={view}
+              onChange={changeView}
+              ariaLabel={t("settings.artifacts.viewMode")}
+              options={[
+                {
+                  value: "grid",
+                  title: t("settings.artifacts.viewGrid"),
+                  label: <LayoutGridIcon className="size-3.5" />,
+                },
+                {
+                  value: "list",
+                  title: t("settings.artifacts.viewList"),
+                  label: <ListIcon className="size-3.5" />,
+                },
+              ]}
+            />
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-8 gap-1.5 px-2 text-xs"
+              title={t("settings.artifacts.openLocation")}
+              onClick={() => void openLocation()}
+            >
+              <FolderOpenIcon className="size-4" />
+              <span className="hidden sm:inline">
+                {t("settings.artifacts.openLocation")}
+              </span>
+            </Button>
             <Button
               variant="ghost"
               size="icon"
@@ -243,40 +310,45 @@ export const ArtifactsSettings: FC = () => {
         ) : cards.length === 0 ? (
           <EmptyState
             frame="dashed"
-            icon={<PackageIcon />}
+            icon={<FileStackIcon />}
             title={t("settings.artifacts.empty")}
+            action={
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void openLocation()}
+              >
+                <FolderOpenIcon className="size-4" />
+                {t("settings.artifacts.openLocation")}
+              </Button>
+            }
           />
-        ) : (
+        ) : needle && filtered.length === 0 ? (
+          <div className="text-muted-foreground flex flex-col items-center justify-center gap-1.5 rounded-2xl border border-dashed p-10 text-sm">
+            <SearchXIcon className="size-4" />
+            {t("library.search.noMatch", { query: needle })}
+          </div>
+        ) : view === "grid" ? (
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-            {/* 打开产物位置（虚线卡，对齐参考图 1 的首张虚线卡） */}
-            <button
-              type="button"
-              onClick={() => void openLocation()}
-              className="text-muted-foreground hover:bg-muted/40 hover:text-foreground flex min-h-36 flex-col items-center justify-center gap-2 rounded-2xl border border-dashed text-sm transition-colors"
-            >
-              <FolderOpenIcon className="size-5" />
-              {t("settings.artifacts.openLocation")}
-            </button>
-
-            {filtered.map((card) => (
+            {visible.map((card) => (
               <button
                 key={card.dir || "root"}
                 type="button"
                 onClick={() => setDetail({ dir: card.dir, title: card.title })}
-                className="bg-muted/40 hover:bg-muted/70 flex min-h-36 flex-col justify-between gap-4 rounded-2xl p-5 text-left transition-colors"
+                className="group border-border/60 bg-card hover:bg-muted/40 flex min-h-[104px] flex-col justify-between gap-3 rounded-xl border p-4 text-left transition-colors [contain-intrinsic-size:104px] [content-visibility:auto]"
               >
-                <div className="flex min-w-0 items-start gap-3">
-                  <span className="bg-background grid size-9 shrink-0 place-items-center rounded-xl shadow-sm">
-                    <PackageIcon className="text-muted-foreground size-4.5" />
+                <div className="flex min-w-0 items-start gap-2.5">
+                  <span className="bg-muted text-muted-foreground group-hover:text-foreground grid size-8 shrink-0 place-items-center rounded-lg transition-colors">
+                    <FileStackIcon className="size-4" />
                   </span>
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-semibold">{card.title}</p>
+                    <p className="truncate text-sm font-medium">{card.title}</p>
                     <p className="text-muted-foreground mt-0.5 text-xs tabular-nums">
                       {t("settings.artifacts.fileCount", { count: card.count })}
                     </p>
                   </div>
                 </div>
-                <div className="text-muted-foreground flex items-center justify-between gap-2 text-2xs">
+                <div className="text-muted-foreground/80 flex items-center justify-between gap-2 text-2xs">
                   <span className="min-w-0 truncate" title={card.projectHint}>
                     {card.projectHint}
                   </span>
@@ -291,14 +363,64 @@ export const ArtifactsSettings: FC = () => {
               </button>
             ))}
           </div>
-        )}
-
-        {!scan.loading && needle && filtered.length === 0 && (
-          <div className="text-muted-foreground flex flex-col items-center justify-center gap-1.5 rounded-2xl border border-dashed p-10 text-sm">
-            <SearchXIcon className="size-4" />
-            {t("library.search.noMatch", { query: needle })}
+        ) : (
+          <div className="border-border/60 overflow-hidden rounded-xl border">
+            <div className="text-muted-foreground bg-muted/30 grid grid-cols-[minmax(0,1fr)_72px_120px] items-center gap-3 border-b px-3 py-2 text-xs font-medium">
+              <span>{t("settings.artifacts.colName")}</span>
+              <span className="text-right">
+                {t("settings.artifacts.colCount")}
+              </span>
+              <span className="text-right">
+                {t("settings.artifacts.colModified")}
+              </span>
+            </div>
+            {visible.map((card) => (
+              <button
+                key={card.dir || "root"}
+                type="button"
+                onClick={() => setDetail({ dir: card.dir, title: card.title })}
+                className="hover:bg-muted/40 border-border/40 grid w-full grid-cols-[minmax(0,1fr)_72px_120px] items-center gap-3 border-b px-3 py-2.5 text-left transition-colors last:border-b-0 [contain-intrinsic-size:56px] [content-visibility:auto]"
+              >
+                <span className="flex min-w-0 items-center gap-2.5">
+                  <span className="bg-muted text-muted-foreground grid size-7 shrink-0 place-items-center rounded-md">
+                    <FileStackIcon className="size-3.5" />
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block truncate text-sm font-medium">
+                      {card.title}
+                    </span>
+                    <span className="text-muted-foreground/70 block truncate text-2xs">
+                      {card.projectHint}
+                    </span>
+                  </span>
+                </span>
+                <span className="text-muted-foreground text-right text-xs tabular-nums">
+                  {card.count}
+                </span>
+                <span className="text-muted-foreground text-right text-xs tabular-nums">
+                  {card.modifiedAt
+                    ? formatDay(card.modifiedAt, getLocale())
+                    : "—"}
+                </span>
+              </button>
+            ))}
           </div>
         )}
+
+        {filtered.length > visible.length ? (
+          <div className="flex justify-center">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setVisibleCount((n) => n + ARTIFACTS_PAGE_SIZE)}
+            >
+              {t("settings.artifacts.loadMore", {
+                shown: visible.length,
+                total: filtered.length,
+              })}
+            </Button>
+          </div>
+        ) : null}
       </div>
     </div>
   );
@@ -336,38 +458,27 @@ const ArtifactsDetail: FC<{
     null,
   );
 
-  // 会话内搜索：主进程按名字过滤后，剥掉 `<dir>/` 前缀换算成会话相对 rel
+  // 会话内搜索：复用父级已拉到的全量清单在本地过滤，避免每个按键都重扫目录
+  // （大产物目录下逐键 library_scan 是主要卡顿源；清单在刷新时会跟着更新）
   useEffect(() => {
     if (!dq) {
       setSearchEntries(null);
       return;
     }
-    let stale = false;
-    libraryScan({
-      scope: "artifacts",
-      query: dq,
-      ...(dir ? { under: dir } : {}),
-    })
-      .then((r) => {
-        if (stale) return;
-        setSearchEntries(
-          r.entries
-            .filter((e) =>
-              dir ? e.rel.startsWith(`${dir}/`) : !e.rel.includes("/"),
-            )
-            .map((e) => ({
-              ...e,
-              rel: dir ? e.rel.slice(dir.length + 1) : e.rel,
-            })),
-        );
-      })
-      .catch(() => {
-        if (!stale) setSearchEntries([]);
-      });
-    return () => {
-      stale = true;
-    };
-  }, [dir, dq, refreshSignal]);
+    const needle = dq.toLowerCase();
+    const prefix = dir ? `${dir}/` : "";
+    setSearchEntries(
+      scanEntries
+        .filter((e) =>
+          dir ? e.rel.startsWith(prefix) : !e.rel.includes("/"),
+        )
+        .filter((e) => e.name.toLowerCase().includes(needle))
+        .map((e) => ({
+          ...e,
+          rel: dir ? e.rel.slice(prefix.length) : e.rel,
+        })),
+    );
+  }, [dir, dq, scanEntries]);
 
   const rootFiles = useMemo(
     () => scanEntries.filter((e) => !e.rel.includes("/")),
@@ -425,15 +536,19 @@ const ArtifactsDetail: FC<{
       >
         <RefreshCwIcon className="size-4" />
       </Button>
-      <Button
-        variant="ghost"
-        size="sm"
-        className="shrink-0 gap-1.5"
-        onClick={() => void revealSession()}
-      >
-        <FileManagerIcon className="size-4" />
-        {t("settings.artifacts.reveal")}
-      </Button>
+      {/* 选中文件时 FileViewer 自己的文件头已有「在系统中显示」（定位当前文件）;
+          这里只在该按钮缺席（未选中文件）时提供会话目录入口，避免两个访达图标并排 */}
+      {!selection ? (
+        <Button
+          variant="ghost"
+          size="sm"
+          className="shrink-0 gap-1.5"
+          onClick={() => void revealSession()}
+        >
+          <FileManagerIcon className="size-4" />
+          {t("settings.artifacts.reveal")}
+        </Button>
+      ) : null}
     </>
   );
 
