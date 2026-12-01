@@ -58,11 +58,10 @@ import { openToolCallPanel } from "@/lib/panels/tool-panel";
 import {
   RunCodeExpanded,
   RunCodeStatusPips,
-  splitRunCodeReceipt,
-  stripRunCodeHeader,
   useRunCodeElapsed,
   type PtcDetailsView,
 } from "./run-code-card";
+import { parseRunCodeOutput, stripRunCodeHeader } from "./run-code-output";
 import { useCurrentAppMode } from "@/lib/pi/pi-session-app-mode";
 import { useIsAskMode } from "@/lib/pi/pi-session-mode";
 import { TaskDelegationCard } from "./task-delegation-card.aui";
@@ -1637,11 +1636,12 @@ const RunCodeToolUI: ToolCallMessagePartComponent = ({
   artifact,
 }) => {
   const code = strArg(args, "code") ?? "";
-  const description = strArg(args, "description") ?? "运行代码";
+  // 模型没给 description 时不重复渲染「运行代码」（label 已经占了这一行）
+  const description = (strArg(args, "description") ?? "").trim();
   const ptc = (artifact as { ptc?: PtcDetailsView } | undefined)?.ptc;
   const calls = ptc?.calls ?? [];
   const rawOutput = stripRunCodeHeader(resultText(result));
-  const { reference, body: output } = splitRunCodeReceipt(rawOutput);
+  const { sections, references } = parseRunCodeOutput(rawOutput);
   const running = status?.type === "running";
   const failed = isError === true;
   // 运行中每秒一拍；wallTimeMs 是最近一次 onUpdate 的累计值，跳动即前进
@@ -1650,7 +1650,7 @@ const RunCodeToolUI: ToolCallMessagePartComponent = ({
     <ToolRow
       label="运行代码"
       icon={<Code2Icon className="size-4 shrink-0" />}
-      primary={description}
+      primary={description || undefined}
       secondary={
         running
           ? (elapsed ?? "运行中")
@@ -1665,8 +1665,8 @@ const RunCodeToolUI: ToolCallMessagePartComponent = ({
         <RunCodeExpanded
           code={code}
           calls={calls}
-          output={output}
-          reference={reference}
+          sections={sections}
+          references={references}
           failed={failed}
         />
       }

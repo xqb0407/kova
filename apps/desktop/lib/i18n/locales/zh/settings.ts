@@ -981,7 +981,7 @@ export const zhSettings = {
     desc: "让模型写 JavaScript 在沙箱中组合调用工具。",
     enabled: "启用 run_code",
     enabledDesc:
-      "新增 run_code 工具；脚本仅能调用只读工具。",
+      "新增 run_code 工具；脚本可调用只读工具与 MCP（网关或直连），审批链不变。",
     footer:
       "仅新会话生效；脚本运行在 QuickJS 沙箱。",
   },

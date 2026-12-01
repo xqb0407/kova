@@ -989,7 +989,7 @@ export const enSettings: typeof zhSettings = {
     desc: "Lets the model write JavaScript to compose tools in a sandbox.",
     enabled: "Enable run_code",
     enabledDesc:
-      "Adds run_code; scripts can call read-only tools only.",
+      "Adds run_code; scripts can call read-only tools and MCP (gateway or direct) with the same approval chain.",
     footer:
       "New chats only; scripts run in a QuickJS sandbox.",
   },

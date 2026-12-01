@@ -83,7 +83,7 @@ import { appModePromptBlock, type AppMode } from "./app-mode";
 import { gitPromptBlock } from "./git-prompt";
 import type { ThemeRef } from "../design-md/store";
 import { memoryPromptBlock } from "./memory";
-import { mcpPromptBlock } from "../mcp/mcp-tools";
+import { cancelPendingMcpApprovals, mcpPromptBlock } from "../mcp/mcp-tools";
 import { skillsPromptBlock } from "../skills/skills";
 import { instructionsPromptBlock } from "./instructions";
 import { knowledgePromptBlock } from "./docs-index";
@@ -208,6 +208,14 @@ const AGENT_MODE_PROMPT =
   "You are operating in Agent mode: carry out the requested work with the available tools and report the result clearly. When a task is large or ambiguous, enter Plan mode via plan_enter to research and draft an implementation plan; the plan needs user approval via plan_exit before you implement.";
 export { AGENT_MODE_PROMPT };
 
+/** run_code 开启时的执行纪律：默认把多步工具调用收进一个脚本，而不是多轮直调。 */
+const PTC_PROMPT_BLOCK = [
+  "## Programmatic tool calling",
+  "`run_code` is available: write a JavaScript async function body and call tools with `await tools.<name>(args)`.",
+  "Default to run_code when a multi-step task is made of read/search/MCP calls — batching independent calls, loops or pagination, combining several reads/searches, filtering large results, or chaining one call's output into the next. Do NOT spread that work across separate direct tool calls or turns. Use a direct tool only for a single trivial call with a small result; a single large fetch or read still belongs in run_code. run_code has no built-in edit/write/bash; MCP tools are callable and keep the normal approval chain.",
+  "Child call results stay out of the model context; return only the summary the task needs.",
+].join("\n");
+
 /** 问答模式的系统提示词：身份段换掉"coding agent"，纪律段只留"读—答—不动手"。
  *  静态核心里剔掉 taskTracking / subagents 两段（见 systemPromptCore）——那六行
  *  子代理说明和多轮委派纪律是"工程味"的主要来源，问答场景整段无意义 */
@@ -319,6 +327,9 @@ export function composeModeSystemPromptParts(
   /** 项目配置根（主目录）；缺省回落 cwd。memory / MCP / skills / 指令 /
    *  knowledge 都从配置根读取，git 与环境段仍用会话实际 cwd。 */
   configCwd = "",
+  /** 本次会话是否注入了 run_code（run.ptcEnabled 快照）：true 时在模式段追加
+   *  程序化工具调用纪律，引导模型把多步调用收进一个脚本。 */
+  ptcEnabled = false,
 ): SystemPromptParts {
   // 问答档换掉静态核心的取段（剔任务追踪与子代理），其余模式沿用全量核心——
   // 全量拼接与拆分前逐字节相同，缓存不变式不受影响
@@ -349,7 +360,10 @@ export function composeModeSystemPromptParts(
   }
   const blocks: Record<SystemPromptBlockKey, string> = {
     core,
-    mode: extra,
+    mode:
+      ptcEnabled && (mode === "agent" || mode === "goal")
+        ? [extra, PTC_PROMPT_BLOCK].filter(Boolean).join("\n\n")
+        : extra,
     // 目标块紧贴模式段：它是「当前这一轮为什么要接着干」的动态盘面，跟在模式身份
     // 后面比塞到尾部更贴近模型对该段的归属感。目标文本本身是用户输入，进系统
     // 提示词意味着它与指令同级——见 prompt.ts 的信任边界说明。
@@ -397,6 +411,7 @@ export function composeModeSystemPrompt(
   capabilitySuffix?: string,
   remote = false,
   configCwd = "",
+  ptcEnabled = false,
 ): string {
   return composeModeSystemPromptParts(
     mode,
@@ -409,6 +424,7 @@ export function composeModeSystemPrompt(
     capabilitySuffix,
     remote,
     configCwd,
+    ptcEnabled,
   ).prompt;
 }
 
@@ -434,6 +450,7 @@ export function composeRunPromptParts(
     stableSuffix,
     Boolean(run.remoteTarget),
     configCwdFor(run.cwd, run.projectId),
+    run.ptcEnabled === true,
   );
 }
 
@@ -1695,8 +1712,16 @@ const PLANNING_BY_MODE: Record<SessionMode, PlanningState> = {
  */
 export function applyMode(run: Running, mode: SessionMode): void {
   if (run.mode === "goal" && mode !== "goal") pauseGoalOnModeExit(run);
+  const enteringReadOnly = mode === "ask" || mode === "plan";
   run.mode = mode;
   run.planning = PLANNING_BY_MODE[mode];
+  if (enteringReadOnly) {
+    // 只读档不能继承切换前发出的写授权：已挂起的 approve 一旦点下去，工具会
+    // 直接执行（审批在 modeBeforeToolCall 之后，不会重跑模式门控）。普通工具
+    // 与 MCP 两张挂起表都在这里按拒绝结算；PTC 脚本里的在途调用随之返回失败。
+    clearPendingToolApprovals(run);
+    cancelPendingMcpApprovals(run.threadId);
+  }
   const tools = toolsForMode(run);
   // 模式是权限/行为段：整体重写首条 system，state 与 loopContext 同步。
   // 轮中切换（plan_enter / plan_exit 批准）本轮下一次请求即用新模式。
