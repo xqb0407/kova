@@ -7,6 +7,18 @@ are recorded in git tags and GitHub Releases.
 
 Release process: [docs/versioning.md](docs/versioning.md).
 
+## [Unreleased]
+
+### Added
+
+- Settings → Agent → Agent config adds "Question settings": choose Block / Skip /
+  Auto separately for the global default, Goal mode and Plan mode to control
+  whether the Question tool waits for an answer
+- Goal-mode question cards now have a 60-second grace period: answer or choose
+  "Keep waiting" during the countdown; on timeout, answered questions are kept
+  and the rest continue with the recommended option or best assumption instead
+  of replacing the whole answer set
+
 ## [1.2.10] - 2026-12-01
 
 ### Added
