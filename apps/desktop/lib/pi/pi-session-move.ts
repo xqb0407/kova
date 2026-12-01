@@ -9,6 +9,7 @@ import {
   getRegistryProjects,
   projectHasPath,
   projectPrimaryPath,
+  sameProjectPath,
   setSessionProject,
 } from "./pi-projects";
 
@@ -73,11 +74,13 @@ export function pruneFolderRelocations(
   const out = new Map<string, string>();
   for (const [from, to] of relocations) {
     if (!from || !to) continue;
+    // sameProjectPath：Windows/macOS 大小写不敏感 + 尾斜杠归一，避免盘符/
+    // 目录大小写不同的同一路径被当成两条。
     const toInProject = finalFolders.some((folder) =>
-      sameSessionDirectory(folder, to),
+      sameProjectPath(folder, to),
     );
     const fromStillInProject = finalFolders.some((folder) =>
-      sameSessionDirectory(folder, from),
+      sameProjectPath(folder, from),
     );
     if (toInProject && !fromStillInProject) out.set(from, to);
   }
@@ -103,7 +106,8 @@ export function sessionsForFolderRelocation(
   for (const [from, to] of relocations) {
     if (!from || !to) continue;
     for (const [sessionId, cwd] of cwdBySession) {
-      if (!cwd || !sameSessionDirectory(cwd, from)) continue;
+      // sameProjectPath：Windows/macOS 大小写不敏感（盘符/目录大小写不同也命中）
+      if (!cwd || !sameProjectPath(cwd, from)) continue;
       if (projectBySession.get(sessionId) !== projectId) continue;
       out.set(sessionId, to);
     }
