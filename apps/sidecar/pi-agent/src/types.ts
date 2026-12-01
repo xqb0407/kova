@@ -209,6 +209,62 @@ export type SubagentHistoryMessage =
       timestamp?: number;
     };
 
+/**
+ * 子代理进展快照（停滞钟与 TaskList 心跳的唯一事实源，由 pushActivity 维护）。
+ * 「进展」口径与 ZCode background-stall 一致：新模型请求/回复、工具开始或结束、
+ * 追问投递、resume；流式 token 增量与 provider 重试等待不算进展。
+ */
+export type SubagentProgressSnapshot = {
+  lastProgressAt: number;
+  runningTools: Array<{
+    toolCallId: string;
+    toolName: string;
+    /** 结构化单行摘要（命令、路径等；没有则为空） */
+    summary?: string;
+    startedAt: number;
+  }>;
+  /** 最近一次 provider 重试（只读展示，不参与进展计时） */
+  lastRetry?: {
+    attempt: number;
+    maxRetries: number;
+    code: string;
+    message?: string;
+    at: number;
+  };
+  /**
+   * 当前连续重试序列的起点（首个 retry 活动时间）：重试属于「无进展」，
+   * 但预算可能几十秒就耗尽，停滞钟据此提前发一次提醒。任何真正进展都会清空。
+   */
+  retryStartedAt?: number;
+};
+
+/**
+ * 一次「子代理长时间无进展」提醒（停滞钟产出，经告警队列投递给父代理）。
+ * 只做状态报告：不改变委派状态、不进 activity 缓冲、不写 Inbox。
+ */
+export type SubagentAlert = {
+  kind: "stall";
+  delegationId: string;
+  agentName: string;
+  modelId: string;
+  description?: string;
+  /** 第几次提醒（从 1 起） */
+  ordinal: number;
+  runningForMs: number;
+  noProgressForMs: number;
+  /** 生成提醒时的进展时间：出队时与 record.progress 对比，过时即丢弃 */
+  lastProgressAt: number;
+  runningTools: Array<{
+    toolCallId: string;
+    toolName: string;
+    summary?: string;
+    runningForMs: number;
+  }>;
+  lastRetry?: SubagentProgressSnapshot["lastRetry"];
+  nextReportInMs: number;
+  at: number;
+};
+
 /** 一次 Task 委派的登记项（会话级注册表，后台运行、TaskWait 收敛） */
 export type DelegationRecord = {
   delegationId: string;
@@ -223,7 +279,13 @@ export type DelegationRecord = {
   activity: SubagentActivityItem[];
   /** TaskStop / 用户 Stop 置位，结算时把 aborted 归类为 stopped */
   stopRequested: boolean;
+  /** 首次创建时间（跨轮保留；面板/Inbox 的创建时间用） */
   startedAt: number;
+  /**
+   * 当前执行起点（resume 时重置为新一轮开始）：TaskList/停滞提醒的 running 时长
+   * 按它算，不把两轮之间的空闲时间算成运行时间。缺省回退 startedAt。
+   */
+  executionStartedAt?: number;
   completedAt?: number;
   turns: number;
   toolCalls: number;
@@ -238,6 +300,16 @@ export type DelegationRecord = {
   sendMessage?: (text: string) => boolean;
   /** 父会话三要素（resume 时按需物化父会话；Task 启动时回填，活动文件 meta 携带重启后仍可续聊） */
   ownerSession?: { sessionId: string; threadId: string; cwd: string };
+  /** 进展快照（停滞钟/心跳事实源；pushActivity 维护，老记录缺席时按 startedAt 兜底） */
+  progress?: SubagentProgressSnapshot;
+  /** 待投递给父代理的停滞提醒（TaskWait / 收敛 prompt / 模型请求前注入消费后清空） */
+  alerts?: SubagentAlert[];
+  /**
+   * 提醒监听者集合（TaskWait/收敛循环）。与一次性 promise 不同：一次唤醒
+   * 不注销监听，失效提醒之后的新提醒仍能唤醒同一等待者——否则连续重试
+   * 场景里第一次提醒一过时，等待方就永远听不到后续提醒了。
+   */
+  alertListeners?: Set<() => void>;
   /** 结算信号：TaskWait 等它，SubagentRun 完成时 resolve */
   completion: Promise<void>;
   resolveCompletion: () => void;

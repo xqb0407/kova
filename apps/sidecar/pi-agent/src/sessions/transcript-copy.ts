@@ -15,6 +15,7 @@ import {
   isAutoContinueMessage,
   isCapabilityReminderMessage,
   isGoalInternalMessage,
+  isSubagentAlertMessage,
   isSubagentReportMessage,
 } from "pi-protocol";
 import { sessionPath } from "../storage/storage";
@@ -107,7 +108,8 @@ export async function copyTranscriptForBranch(
           isAutoContinueMessage(payload) ||
           isGoalInternalMessage(payload) ||
           isCapabilityReminderMessage(payload) ||
-          isSubagentReportMessage(payload));
+          isSubagentReportMessage(payload) ||
+          isSubagentAlertMessage(payload));
       if (!sameRunTail) {
         afterAnchor = true;
         continue;

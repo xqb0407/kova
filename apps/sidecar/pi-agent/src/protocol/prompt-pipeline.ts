@@ -109,7 +109,13 @@ import {
   sessionGet,
   leaseWorktreeSession,
 } from "../storage/hostdb";
-import { delegationResumeText, runningDelegations } from "../subagent/subagent";
+import {
+  delegationAlertText,
+  delegationResumeText,
+  delegationWaitingForApproval,
+  runningDelegations,
+  waitForDelegations,
+} from "../subagent/subagent";
 import { enqueueMgmt } from "./mgmt-queue";
 import type { Running, SteerEntry } from "../types";
 
@@ -1366,8 +1372,19 @@ async function runTurnBody(
       while (!run.stopRequested) {
         const pending = runningDelegations(run);
         if (pending.length > 0) {
-          await Promise.all(pending.map((d) => d.completion));
+          const outcome = await waitForDelegations(pending, pending.length, null);
           if (run.stopRequested) break;
+          if (outcome.alerted) {
+            // 停滞提醒（ZCode background-stall）：父会话空闲时开一轮状态报告，
+            // 由主代理决定继续等 / 纠正 / TaskStop；委派仍在 running。
+            // 提醒可能刚出队就过时（新进展/等审批）：即使投递为空也要回到
+            // 等待，不能在这里 break 掉父回合。
+            const alertText = delegationAlertText(pending, {
+              isWaiting: (record) => delegationWaitingForApproval(run, record),
+            });
+            if (alertText) await runStepWithRecovery(alertText, []);
+            continue;
+          }
         }
         const resume = delegationResumeText(run);
         if (!resume) break;

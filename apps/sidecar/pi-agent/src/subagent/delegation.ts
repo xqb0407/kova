@@ -7,17 +7,28 @@
  *   （宿主原样转发，同 turn_changed；父 turn 已结束后台委派仍在跑也送达）
  * Task 工具组见 tools.ts，delegate 执行循环见 run.ts。
  */
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { send } from "../protocol/stream";
-import { SUBAGENT_MAX_CONCURRENCY_DEFAULT } from "pi-protocol";
+import { SUBAGENT_ALERT_PREFIX, SUBAGENT_MAX_CONCURRENCY_DEFAULT } from "pi-protocol";
 import { buildSubagentItem } from "../inbox/items";
 import { upsertInboxItem } from "../inbox/store";
+import { logErr } from "../log";
 import type {
   DelegationRecord,
   Running,
   SubagentActivityItem,
+  SubagentAlert,
   SubagentRunResult,
   SubagentRunStatus,
 } from "../types";
+import {
+  applyActivityToProgress,
+  formatSubagentStallNotification,
+  isSubagentAlertCurrent,
+  noteSubagentProgress,
+  noteSubagentRetry,
+  stopSubagentStallClock,
+} from "./stall";
 import {
   appendDelegationActivity,
   appendDelegationTranscript,
@@ -76,7 +87,106 @@ export function pushActivity(record: DelegationRecord, item: SubagentActivityIte
   }
   buf.push(item);
   appendDelegationActivity(record.delegationId, item);
+  // 进展快照与活动流同源：停滞钟/心跳读同一份事实，避免两处状态漂移。
+  // 重试不是进展，但可能几十秒就耗尽预算：单独通知停滞钟按 retry 阈值提前检查。
+  if (applyActivityToProgress(record, item)) noteSubagentProgress(record);
+  else if (item.kind === "retry") noteSubagentRetry(record);
   send({ type: "subagent_activity", delegationId: record.delegationId, item });
+}
+
+/* ----------------------- 停滞提醒队列（父代理投递） -----------------------
+ * 提醒不写 activity/Inbox/面板终态：委派仍在 running，它只是「还没进展」的
+ * 状态报告。队列与常驻监听者配对——任何等待方（TaskWait/收敛循环）都能被
+ * 新提醒唤醒，先消费者胜出，避免重复投递；父代理正忙时由模型请求前的
+ * prepareRequest 消费并注入上下文。
+ */
+
+/** 新提醒入队并通知所有等待方；已结算的委派直接丢弃 */
+export function raiseDelegationAlert(record: DelegationRecord, alert: SubagentAlert): void {
+  if (record.status !== "running") return;
+  (record.alerts ??= []).push(alert);
+  // 监听者按集合常驻：一次唤醒后不注销，失效提醒之后的新提醒仍能叫醒它。
+  // 复制一份再通知，允许监听者在自己回调里退订。
+  for (const listener of [...(record.alertListeners ?? [])]) listener();
+}
+
+/** 父会话审批表里是否有该委派挂起的审批（等人期间不发停滞提醒） */
+export function delegationWaitingForApproval(
+  run: Running,
+  record: DelegationRecord,
+): boolean {
+  for (const pending of run.pendingToolApprovals.values()) {
+    if (pending.delegationId === record.delegationId) return true;
+  }
+  return false;
+}
+
+export type DelegationAlertTextOptions = {
+  /** false = 不带上屏隐藏哨兵（TaskWait 的工具结果用）；缺省带 */
+  sentinel?: boolean;
+  /** 出队时仍在等人的提醒直接丢弃（ZCode 同款：等人不是「无进展」） */
+  isWaiting?: (record: DelegationRecord) => boolean;
+};
+
+/**
+ * 消费给定委派的未投递提醒并拼成父代理可读文本。
+ * 出队校验：委派已结算、生成后有了新进展、或正在等审批 → 丢弃（情况已变，
+ * 过时的「无进展」报告会误导主代理）。
+ */
+export function delegationAlertText(
+  records: readonly DelegationRecord[],
+  options: DelegationAlertTextOptions = {},
+): string {
+  const parts: string[] = [];
+  for (const record of records) {
+    const alerts = record.alerts;
+    if (!alerts?.length) continue;
+    record.alerts = undefined;
+    for (const alert of alerts) {
+      if (!isSubagentAlertCurrent(record, alert)) {
+        logErr(
+          `subagent stall reminder dropped: ${record.agentName} (${record.delegationId.slice(0, 8)}) — agent settled or made progress`,
+        );
+        continue;
+      }
+      if (options.isWaiting?.(record)) {
+        logErr(
+          `subagent stall reminder dropped: ${record.agentName} (${record.delegationId.slice(0, 8)}) — waiting for approval`,
+        );
+        continue;
+      }
+      parts.push(formatSubagentStallNotification(alert));
+    }
+  }
+  if (parts.length === 0) return "";
+  const body = parts.join("\n\n");
+  return options.sentinel === false ? body : `${SUBAGENT_ALERT_PREFIX}${body}`;
+}
+
+/**
+ * 父代理「正忙」时的回合内投递：在每次模型请求前（resolve.ts 的 prepareRequest）
+ * 消费当前仍成立的提醒，作为一条隐藏 user 消息追加进本次请求的上下文。
+ *
+ * 为什么不走 agent.steer：steering 在「本次模型响应中的工具执行完」之后才被
+ * 消费；响应恰好返回 TaskWait 时，工具先阻塞，提醒又被消费出队列，TaskWait
+ * 反而等不到它。放进 prepareRequest 则：
+ * - 提醒在消费前一直留在 record.alerts，TaskWait/收敛等待随时能唤醒；
+ * - 只有模型真正要发请求时才校验并消费，过时/已结算的提醒不会送进上下文。
+ */
+export function delegationAlertRequestMessage(run: Running): AgentMessage | undefined {
+  // Stop 之后不再往父上下文塞状态报告（委派正在中止）
+  if (run.stopRequested) return undefined;
+  const text = delegationAlertText(runningDelegations(run), {
+    isWaiting: (record) => delegationWaitingForApproval(run, record),
+  });
+  if (!text) return undefined;
+  const message = { role: "user", content: text, timestamp: Date.now() } as AgentMessage;
+  // 同时写进 Agent 消息历史：提醒在本次请求里被模型看到，也应进入持久化转录，
+  // 这样请求失败/溢出恢复/轮间压缩重建上下文后它仍然在，不会因为一次失败就消失。
+  // 不变量：提醒文本带 [[subagent-alert]] 哨兵，UI 投影/搜索/标题按前缀隐藏，
+  // 模型历史里保留；消费只发生一次（record.alerts 已清空），不会重复写入。
+  run.agent.state.messages.push(message);
+  return message;
 }
 
 /** 工具参数的一行摘要（面板工具行展示用）：取首个有值的常见目标字段 */
@@ -283,6 +393,10 @@ export function settleDelegation(
   record.turns = result.turns;
   record.toolCalls = result.toolCalls;
   record.completedAt = Date.now();
+  // 终态后停滞钟不再有意义；未投递的停滞提醒也一并作废（失败/完成报告
+  // 本身已带最终状态，过时的「无进展」提醒会误导父代理）
+  stopSubagentStallClock(record);
+  record.alerts = undefined;
   // 会话历史存档（resume 的初始上下文）：先写 transcript 再发 status——
   // 反向顺序下进程若在两次刷盘之间被杀，会留下"已完成但没有历史"的记录。
   // archive 自身同步刷盘，保证 resume 数据绝不因节流丢失。
@@ -343,14 +457,35 @@ function pruneFinishedDelegations(run: Running): void {
   }
 }
 
-/** 单行进度描述（TaskList 与等待心跳共用） */
+/** 单行进度描述（TaskList 与等待心跳共用；与停滞提醒读同一份进度快照） */
 export function delegationHeartbeat(record: DelegationRecord): string {
   const end = record.completedAt ?? Date.now();
-  const secs = Math.max(0, Math.round((end - record.startedAt) / 1000));
+  // 运行时长按当前执行起点算：resume 后不把两轮之间的空闲算成运行时间
+  const executionStartedAt = record.executionStartedAt ?? record.startedAt;
+  const secs = Math.max(0, Math.round((end - executionStartedAt) / 1000));
   const id = record.delegationId.slice(0, 8);
-  return record.status === "running"
-    ? `${record.agentName} (${id}): running ${secs}s`
-    : `${record.agentName} (${id}): ${record.status} after ${secs}s`;
+  if (record.status !== "running") {
+    return `${record.agentName} (${id}): ${record.status} after ${secs}s`;
+  }
+  const parts = [`running ${secs}s`];
+  const progress = record.progress;
+  if (progress) {
+    const noProgress = Math.max(0, Math.round((end - progress.lastProgressAt) / 1000));
+    if (noProgress >= 5) parts.push(`no progress ${noProgress}s`);
+    const tool = [...progress.runningTools].sort((a, b) => a.startedAt - b.startedAt)[0];
+    if (tool) {
+      const runningFor = Math.max(0, Math.round((end - tool.startedAt) / 1000));
+      parts.push(
+        `in ${tool.toolName} ${runningFor}s${tool.summary ? ` (${tool.summary.slice(0, 60)})` : ""}`,
+      );
+    }
+    if (progress.lastRetry && progress.lastRetry.maxRetries > 0) {
+      parts.push(
+        `retrying ${progress.lastRetry.attempt}/${progress.lastRetry.maxRetries} (${progress.lastRetry.code})`,
+      );
+    }
+  }
+  return `${record.agentName} (${id}): ${parts.join(", ")}`;
 }
 
 /**
@@ -384,35 +519,71 @@ export function delegationResumeText(run: Running): string {
     .join("\n\n");
 }
 
-/** 等到 targetCompleted 条记录结算、或超时/中止；返回是否超时或被中止 */
+export type DelegationWaitResult = {
+  /** 截止时间到 / 被中止（未全部结算） */
+  timedOut: boolean;
+  /** 被停滞提醒提前唤醒（目标仍在运行，不是失败） */
+  alerted: boolean;
+};
+
+/**
+ * 等到 targetCompleted 条记录结算、任一目标出现停滞提醒、或超时/中止。
+ * 结算优先于提醒：全部结算时即使还有残留提醒也按完成返回。
+ */
 export function waitForDelegations(
   targets: readonly DelegationRecord[],
   targetCompleted: number,
   deadline: number | null,
   signal?: AbortSignal,
-): Promise<boolean> {
+): Promise<DelegationWaitResult> {
   const settledCount = () => targets.filter((r) => r.status !== "running").length;
-  if (settledCount() >= targetCompleted) return Promise.resolve(false);
-  return new Promise<boolean>((resolve) => {
+  // 只认仍成立的提醒：生成后已有新进展/已结算的条目留给消费方清理，
+  // 不拿它做提前唤醒（否则 TaskWait 会为一条过时报告白开一轮）。
+  const hasAlert = () =>
+    targets.some((record) =>
+      (record.alerts ?? []).some((alert) => isSubagentAlertCurrent(record, alert)),
+    );
+  if (settledCount() >= targetCompleted) {
+    return Promise.resolve({ timedOut: false, alerted: false });
+  }
+  if (hasAlert()) return Promise.resolve({ timedOut: false, alerted: true });
+  return new Promise<DelegationWaitResult>((resolve) => {
     let done = false;
-    const finish = (timedOut: boolean) => {
+    /** 本等待者注册到各委派上的提醒监听（finish 时逐个注销） */
+    const alertListeners: Array<{ record: DelegationRecord; listener: () => void }> = [];
+    const finish = (outcome: DelegationWaitResult) => {
       if (done) return;
       done = true;
       if (timer !== undefined) clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
-      resolve(timedOut);
+      for (const { record, listener } of alertListeners) {
+        record.alertListeners?.delete(listener);
+      }
+      resolve(outcome);
     };
     const check = () => {
-      if (settledCount() >= targetCompleted) finish(false);
+      if (settledCount() >= targetCompleted) finish({ timedOut: false, alerted: false });
+      else if (hasAlert()) finish({ timedOut: false, alerted: true });
     };
     for (const record of targets) {
-      if (record.status === "running") record.completion.then(check);
+      if (record.status !== "running") continue;
+      record.completion.then(check);
+      // 提醒唤醒：父代理卡在 TaskWait 时不必等超时。监听常驻到 finish，
+      // 一次失效提醒不会让等待者错过后续真正成立的提醒。
+      const listener = () => check();
+      (record.alertListeners ??= new Set()).add(listener);
+      alertListeners.push({ record, listener });
     }
-    const onAbort = () => finish(true);
+    const onAbort = () => finish({ timedOut: true, alerted: false });
     signal?.addEventListener("abort", onAbort, { once: true });
     const timer =
       deadline === null
         ? undefined
-        : setTimeout(() => finish(true), Math.max(0, deadline - Date.now()));
+        : setTimeout(
+            () => finish({ timedOut: true, alerted: false }),
+            Math.max(0, deadline - Date.now()),
+          );
+    // 注册监听前可能已有提醒/结算：补一次检查，避免丢唤醒
+    check();
   });
 }

@@ -38,8 +38,35 @@ export {
   settleDelegation,
   delegationHeartbeat,
   delegationResumeText,
+  delegationAlertText,
+  delegationAlertRequestMessage,
+  delegationWaitingForApproval,
+  raiseDelegationAlert,
   waitForDelegations,
+  type DelegationWaitResult,
 } from "./delegation";
+
+export {
+  // 进展快照与停滞钟（ZCode background-stall 移植）
+  DEFAULT_SUBAGENT_RETRY_NOTIFY_MS,
+  DEFAULT_SUBAGENT_STALL_FIRST_MS,
+  DEFAULT_SUBAGENT_STALL_MAX_INTERVAL_MS,
+  SUBAGENT_STALL_NOTIFY_MIN_MS,
+  SubagentStallClock,
+  applyActivityToProgress,
+  clearSubagentRetry,
+  formatSubagentStallNotification,
+  isSubagentAlertCurrent,
+  noteSubagentProgress,
+  noteSubagentRetry,
+  resetSubagentStallClocksForTest,
+  startSubagentStallClock,
+  stopSubagentStallClock,
+  subagentStallFirstMs,
+  type StartSubagentStallClockOptions,
+  type SubagentStallClockHost,
+  type SubagentStallClockOptions,
+} from "./stall";
 
 export { composeSubagentSystemPrompt } from "./run";
 
