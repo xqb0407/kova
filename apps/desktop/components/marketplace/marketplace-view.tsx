@@ -34,7 +34,6 @@ import {
   Link2Icon,
   Loader2Icon,
   MoreHorizontalIcon,
-  PackageOpenIcon,
   PlusIcon,
   RefreshCwIcon,
   SearchIcon,
@@ -44,6 +43,8 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import { EmptyState } from "@/components/ui/empty-state";
+import { PluginsEmptyArt } from "@/components/ui/empty-illustrations";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -881,7 +882,7 @@ export const MarketplaceView: FC<{
           : null}
         {/* 页头：与内容同宽同轴（参考图：标题/说明在左、分段器在右） */}
         {!subagentEditing && (
-          <div className="mx-auto flex w-full max-w-7xl shrink-0 flex-wrap items-end justify-between gap-4 px-8 pt-8">
+          <div className="mx-auto flex w-full max-w-5xl shrink-0 flex-wrap items-end justify-between gap-4 px-8 pt-8">
             <div className="min-w-0">
               {/* 顶栏槽位不可用（非桌面壳/预览）时的兜底返回，避免管理页没有出口 */}
               {!headerSlot && (
@@ -937,7 +938,7 @@ export const MarketplaceView: FC<{
           </div>
         )}
         <div className="min-h-0 flex-1">
-          <div className="mx-auto h-full w-full max-w-7xl px-8 pt-6 pb-8">
+          <div className="mx-auto h-full w-full max-w-5xl px-8 pt-6 pb-8">
             {manageTab === "subagents" && (
               <SubagentsSettings embedded onEditingChange={setSubagentEditing} />
             )}
@@ -1212,35 +1213,31 @@ export const MarketplaceView: FC<{
                 <InstalledPlugins />
               </div>
             ) : marketplaces.length === 0 ? (
-              <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 pb-16">
-                <div className="bg-muted/50 text-muted-foreground grid size-12 place-items-center rounded-2xl border">
-                  <PackageOpenIcon className="size-6" />
-                </div>
-                <p className="text-sm font-medium">
-                  {t("marketplace.view.emptyTitle")}
-                </p>
-                <p className="text-muted-foreground text-sm">
-                  {t("marketplace.view.emptyDesc")}
-                </p>
-                {/* 没有市场时下拉本身不可用：入口直接放在空态里，避免死路 */}
-                <div className="mt-2 flex items-center gap-2">
-                  <Button
-                    variant="outline"
-                    className="gap-1.5"
-                    onClick={() => setLocalInstallOpen(true)}
-                  >
-                    <FolderOpenIcon className="size-3.5" />
-                    {t("marketplace.view.localInstall")}
-                  </Button>
-                  <Button
-                    className="gap-1.5"
-                    onClick={() => setAddOpen(true)}
-                  >
-                    <PlusIcon className="size-3.5" />
-                    {t("marketplace.view.addMarketplace")}
-                  </Button>
-                </div>
-              </div>
+              <EmptyState
+                illustration={<PluginsEmptyArt className="w-52" />}
+                title={t("marketplace.view.emptyTitle")}
+                description={t("marketplace.view.emptyDesc")}
+                action={
+                  <>
+                    <Button
+                      variant="outline"
+                      className="gap-1.5"
+                      onClick={() => setLocalInstallOpen(true)}
+                    >
+                      <FolderOpenIcon className="size-3.5" />
+                      {t("marketplace.view.localInstall")}
+                    </Button>
+                    <Button
+                      className="gap-1.5"
+                      onClick={() => setAddOpen(true)}
+                    >
+                      <PlusIcon className="size-3.5" />
+                      {t("marketplace.view.addMarketplace")}
+                    </Button>
+                  </>
+                }
+                className="min-h-0 flex-1 pb-16"
+              />
             ) : (
               <>
                 {/* 目录列表：按 category 分组的两列扁平行（参考集成目录），
@@ -1249,25 +1246,29 @@ export const MarketplaceView: FC<{
                 <div className="mt-3 min-h-0 flex-1 overflow-y-auto pb-8">
                   {activeMarket!.needsRefresh ? (
                     <div className="text-muted-foreground flex flex-col items-center justify-center gap-2 py-20 text-sm">
-                      <PackageOpenIcon className="size-8" />
+                      <Loader2Icon className="size-5 animate-spin" />
                       {t("marketplace.view.catalogNotLoaded")}
                     </div>
                   ) : marketEntries.length === 0 ? (
-                    <div className="text-muted-foreground flex flex-col items-center justify-center gap-2 py-20 text-sm">
-                      <PackageOpenIcon className="size-8" />
-                      {t("marketplace.view.emptyMarket")}
-                    </div>
+                    <EmptyState
+                      illustration={<PluginsEmptyArt className="w-40" />}
+                      title={t("marketplace.view.emptyMarket")}
+                      className="py-20"
+                    />
                   ) : catalogView.length === 0 ? (
-                    <div className="text-muted-foreground flex flex-col items-center justify-center gap-2 py-20 text-sm">
-                      <PackageOpenIcon className="size-8" />
-                      {catalogQuery.trim()
-                        ? t("marketplace.view.noMatch", {
-                            query: catalogQuery.trim(),
-                          })
-                        : catalogFilter === "available"
-                          ? t("marketplace.view.allInstalledInMarket")
-                          : t("marketplace.view.emptyMarket")}
-                    </div>
+                    <EmptyState
+                      illustration={<PluginsEmptyArt className="w-40" />}
+                      title={
+                        catalogQuery.trim()
+                          ? t("marketplace.view.noMatch", {
+                              query: catalogQuery.trim(),
+                            })
+                          : catalogFilter === "available"
+                            ? t("marketplace.view.allInstalledInMarket")
+                            : t("marketplace.view.emptyMarket")
+                      }
+                      className="py-20"
+                    />
                   ) : (
                     catalogView.map(({ category, rows }, index) => (
                       <section

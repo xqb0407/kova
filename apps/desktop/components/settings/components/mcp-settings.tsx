@@ -35,6 +35,8 @@ import { cn } from "@/lib/utils";
 import { Segmented } from "@/components/custom-ui/segmented";
 import { ProjectScopeMenu } from "@/components/settings/components/project-scope-menu";
 import { Badge } from "@/components/ui/badge";
+import { EmptyState } from "@/components/ui/empty-state";
+import { McpEmptyArt } from "@/components/ui/empty-illustrations";
 import { AnimatedBadge } from "@/components/custom-ui/animated-badge";
 import {
   Collapsible,
@@ -2153,7 +2155,7 @@ export const McpSettings: FC<{ embedded?: boolean }> = ({ embedded = false }) =>
       <div
         className={cn(
           "flex w-full flex-col",
-          embedded ? "gap-5 px-0 py-0" : "max-w-7xl gap-8 self-center px-8 py-8",
+          embedded ? "gap-5 px-0 py-0" : "max-w-5xl gap-8 self-center px-8 py-8",
         )}
       >
         {/* 标题行：嵌入管理页时身份在应用顶栏，这里不再重复大标题（资料库同款） */}
@@ -2329,15 +2331,19 @@ export const McpSettings: FC<{ embedded?: boolean }> = ({ embedded = false }) =>
                 {t("settings.mcp.workspaceUnavailable")}
               </div>
             ) : visible.length === 0 ? (
-              <div className="text-muted-foreground col-span-full rounded-2xl border border-dashed px-4 py-6 text-sm">
-                {query.trim()
-                  ? pluginVisible.length > 0
-                    ? t("settings.mcp.emptyNoMatchPlugin")
-                    : t("settings.mcp.emptyNoMatch", { query: query.trim() })
-                  : scopeTab === "workspace"
-                    ? t("settings.mcp.emptyWorkspace")
-                    : t("settings.mcp.emptySystem")}
-              </div>
+              <EmptyState
+                illustration={<McpEmptyArt className="w-36" />}
+                title={
+                  query.trim()
+                    ? pluginVisible.length > 0
+                      ? t("settings.mcp.emptyNoMatchPlugin")
+                      : t("settings.mcp.emptyNoMatch", { query: query.trim() })
+                    : scopeTab === "workspace"
+                      ? t("settings.mcp.emptyWorkspace")
+                      : t("settings.mcp.emptySystem")
+                }
+                className="col-span-full py-10"
+              />
             ) : (
               visible.map((entry) => (
                 <McpRow
