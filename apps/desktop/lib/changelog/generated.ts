@@ -4,6 +4,41 @@ import type { ChangelogEntry } from "./types";
 
 export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
   {
+    "version": "1.2.10",
+    "date": "2026-12-01",
+    "intro": null,
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "产物 / 文件面板的 Markdown 预览改用资料库同款富文本编辑器：可直接在预览里所见即所得地改，顶栏「源码」仍可切到带行号的原文；Cmd/Ctrl+F 查找替换与插入图片一并可用，语法超出富文本能力时自动退回只读预览并给出提示",
+          "run_code 脚本可调用 MCP：网关 `mcp` 与 `mcp__*` 直连工具都进脚本工具面，审批 / 审计与直接调用走同一条链；网关的 search / describe / status 以及 WebFetch / WebSearch 额外返回结构化 `data`，脚本不必解析文本",
+          "run_code 卡片把模型侧输出拆成文本段、控制台与外置回执分别展示，`==> text` 之类的标记不再直接铺给用户；脚本高亮跟随浅色 / 深色主题"
+        ]
+      },
+      {
+        "title": "Changed",
+        "items": [
+          "PTC 开启时，系统提示词与 run_code 描述引导模型把多步读取 / 检索收进一个脚本；子调用结果只回脚本，不再占用模型上下文",
+          "工具产物文件名去掉内部的 `pi-` 前缀；升级时一次性迁移存量文件，并同步改写历史转录里的回执与引用路径（迁移失败不写标记，下次启动幂等重试）",
+          "备份包统一为 `kova-backup-<时间>.kovabk` 命名，旧 `.piabk` 仍可列出与恢复；打包、上传、下载改为全程流式，几 GB 的任务产物与资料库不再整包进内存",
+          "UHP 设置页的「可用 Harness」只在服务端启用时显示，关闭时不再常驻空区块"
+        ]
+      },
+      {
+        "title": "Fixed",
+        "items": [
+          "并入（steer）消息在切换会话、超时或断线后仍保留等待行，不会提前消失，也不会把旧轮的投递状态串到新一次并入；队列排序继续按完整 FIFO 定位",
+          "run_code 里的 MCP 子调用失败（服务端错误、审批 / 审查拒绝、参数错误、abort）现在按错误返回脚本，不再被误判为成功；ask / plan 只读档会拒绝 MCP 子调用并结算挂起审批，脚本不能成为只读旁路",
+          "任务工作区迁移与备份恢复加固：恢复后任务根 / 资料库根对齐到文件实际落点，换机恢复不再出现「产物消失」；切换忙判定补上后台 bash 与任务根内终端，停写异常也会复位写者状态",
+          "恢复资料库 / 文件查看器吸顶工具栏的不透明背景，滚动时正文不再从工具栏下透出来",
+          "备份恢复换入中途失败会逆序回滚已换入条目与 WAL/SHM，不再留下半新半旧的数据；远端列表探测遵守 Range 上限，服务端忽略 Range 时不会把整个备份完整下载",
+          "备份「测试连接」的 S3 分支补上写入探针；加密阶段进度、同一秒备份重名、下载中断残留半份文件一并修正"
+        ]
+      }
+    ]
+  },
+  {
     "version": "1.2.9",
     "date": "2026-12-01",
     "intro": null,
@@ -382,6 +417,41 @@ export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
 ];
 
 export const CHANGELOG_ENTRIES_EN: readonly ChangelogEntry[] = [
+  {
+    "version": "1.2.10",
+    "date": "2026-12-01",
+    "intro": null,
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "Markdown preview in the artifact / file panel now uses the library's rich-text editor: edit in place from the preview, switch to the line-numbered source with \"Source\", use Cmd/Ctrl+F find and replace, and insert images; content beyond the rich-text schema falls back to a read-only preview with a notice",
+          "run_code scripts can call MCP: the `mcp` gateway and `mcp__*` direct tools are both available to scripts, with the same approval and audit chain as direct calls; gateway search / describe / status plus WebFetch / WebSearch also return structured `data`, so scripts no longer parse text",
+          "The run_code card splits model-side output into text sections, console output, and externalized receipts; markers like `==> text` are no longer shown to users, and syntax colors follow the light and dark themes"
+        ]
+      },
+      {
+        "title": "Changed",
+        "items": [
+          "With PTC enabled, the system prompt and the run_code description steer multi-step read / search work into a single script; child results stay with the script instead of entering the model context",
+          "Tool artifact file names drop the internal `pi-` prefix; existing files are migrated once on upgrade and historical receipt / reference paths are rewritten (a failed migration writes no marker and retries idempotently on the next start)",
+          "Backup packages now use `kova-backup-<time>.kovabk`; legacy `.piabk` files are still listed and restorable. Packing, upload and download are fully streamed, so multi-GB workspaces and libraries no longer load into memory",
+          "The UHP settings \"Available harnesses\" section only appears while the server is enabled instead of always showing an empty block"
+        ]
+      },
+      {
+        "title": "Fixed",
+        "items": [
+          "Steered (queued) messages keep their waiting row across session switches, timeouts and disconnects, and old-turn delivery state no longer leaks into a new steer; queue ordering still follows full FIFO indices",
+          "MCP child calls inside run_code that fail (server error, approval / review rejection, invalid arguments, abort) now return an error to the script instead of looking successful; Ask / Plan modes reject MCP child calls and settle pending approvals, so scripts cannot bypass the read-only promise",
+          "Task workspace migration and backup restore are hardened: the task root and library root are aligned to where files actually landed, so restoring on another machine no longer loses artifacts; busy detection includes background bash and terminals in the task root, and writer state is restored even when stopping throws",
+          "The library / file viewer's sticky toolbar is opaque again; content no longer shows through while scrolling",
+          "A backup restore that fails mid-swap now rolls back already-swapped entries and WAL/SHM in reverse order, leaving no half-old/half-new data; remote listing respects the Range probe limit, so a server that ignores Range no longer downloads the whole backup",
+          "Backup \"Test connection\" probes writes for S3 too; the encrypt progress phase, same-second backup name collisions and partial files left by failed downloads are fixed"
+        ]
+      }
+    ]
+  },
   {
     "version": "1.2.9",
     "date": "2026-12-01",
