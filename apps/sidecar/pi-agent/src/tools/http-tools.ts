@@ -7,6 +7,7 @@
  */
 import { lit, map, num, obj, opt, str, union, unknown } from "@earendil-works/pi-schema";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
+import type { JsonValue } from "@earendil-works/pi-ai";
 import type { SandboxPlan } from "pi-sandbox";
 import { hostHttpCall, type HostHttpData } from "../storage/hostdb";
 import { activeMirrorPolicy } from "./mirror-config";
@@ -27,8 +28,14 @@ const HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"
 /** 搜索结果回给模型的字符上限（与 harness-x 对齐） */
 const MAX_SEARCH_CHARS = 30_000;
 
-function textResult(text: string, details?: unknown) {
-  return { content: [{ type: "text" as const, text }], details };
+function textResult(text: string, details?: unknown, structuredContent?: unknown) {
+  return {
+    content: [{ type: "text" as const, text }],
+    details,
+    ...(structuredContent !== undefined
+      ? { structuredContent: structuredContent as JsonValue }
+      : {}),
+  };
 }
 
 /** 响应状态摘要行（模型与 UI 共用；二进制/截断在各自分支补充） */
@@ -158,7 +165,26 @@ function buildWebFetchTool(cwd: string, getSandbox?: SandboxProvider): AgentTool
           details,
         );
       }
-      return textResult(`${headline}\n\n${data.output}`, details);
+      // 结构化结果给 run_code 脚本用：文本里带状态抬头，脚本解析 JSON 要自己剥；
+      // data.json 直接是解析后的响应体（非 JSON 响应不提供）。
+      const isJson =
+        /\bjson\b/i.test(data.contentType) || data.contentType.endsWith("+json");
+      let parsedJson: JsonValue | undefined;
+      if (isJson) {
+        try {
+          parsedJson = JSON.parse(data.output) as JsonValue;
+        } catch {
+          // 截断/伪 JSON：保留文本通道，不因解析失败改变工具结果
+        }
+      }
+      return textResult(`${headline}\n\n${data.output}`, details, {
+        url: data.url,
+        status: data.status,
+        contentType: data.contentType,
+        totalBytes: data.totalBytes,
+        truncated: data.truncated,
+        ...(parsedJson !== undefined ? { json: parsedJson } : {}),
+      });
     },
   };
 }
@@ -205,13 +231,21 @@ function buildWebSearchTool(cwd: string, getSandbox?: SandboxProvider): AgentToo
       const text = truncated
         ? rendered.slice(0, MAX_SEARCH_CHARS) + "\n… (truncated)"
         : rendered;
-      return textResult(text, {
-        query,
-        results: run.results.length ? run.results : undefined,
-        provider: run.provider.id,
-        truncated,
-        ...(run.sandbox ? { sandbox: run.sandbox } : {}),
-      });
+      return textResult(
+        text,
+        {
+          query,
+          results: run.results.length ? run.results : undefined,
+          provider: run.provider.id,
+          truncated,
+          ...(run.sandbox ? { sandbox: run.sandbox } : {}),
+        },
+        {
+          query,
+          provider: run.provider.id,
+          results: run.results,
+        },
+      );
     },
   };
 }

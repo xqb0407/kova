@@ -1601,6 +1601,9 @@ export async function resolveSession(
     seedTools,
   );
   const baseTools = initialCapabilityPlan.tools;
+  // PTC 开关快照：工具表（toolsForMode 读 run.ptcEnabled）与首条系统提示词必须
+  // 同源，否则物化过程中翻设置会拼出"提示词说可用、工具表里没有"的组合。
+  const snapshotPtcEnabled = getPtcConfig().enabled;
   // run 先占位再回填 agent：beforeToolCall 闭包按引用捕获 run，模式校验在运行期才解引用
   const run: Running = {
     agent: undefined as unknown as Agent,
@@ -1643,7 +1646,7 @@ export async function resolveSession(
     planning: initialMode === "plan" ? "planning" : "inactive",
     baseTools,
     // PTC 开关快照：已有会话不随设置页翻转换工具表，新会话才生效
-    ptcEnabled: getPtcConfig().enabled,
+    ptcEnabled: snapshotPtcEnabled,
     capabilitySystemSuffix: initialCapabilityPlan.systemSuffix,
     subagentTools: [],
     pendingToolApprovals: new Map(),
@@ -1880,6 +1883,7 @@ export async function resolveSession(
           .join("\n\n"),
         false,
         configCwdFor(resolvedCwd, resolvedProjectId),
+        snapshotPtcEnabled,
       ),
       model,
       // 深度思考档位：转录行回放，无行跟随全局（set_thinking 维护；off = 不发送 reasoning 参数）
@@ -2052,6 +2056,10 @@ export async function projectContextInfo(
     ),
   );
   const baseTools = projectedPlan.tools;
+  // 读数口径要跟这个会话真正物化时的快照一致：活会话用 run.ptcEnabled，
+  // 已驱逐/未物化才回落到当前配置（重开时会按配置重新物化）。
+  const projectedPtcEnabled =
+    running.get(threadId)?.ptcEnabled ?? getPtcConfig().enabled;
   const { definitions } = await loadSubagentDefinitions({
     cwd: configCwdFor(resolvedCwd, row.projectId),
     extraDirs: projectExtraDirs(resolvedCwd, row.projectId),
@@ -2064,7 +2072,7 @@ export async function projectContextInfo(
     appMode: projectedAppMode,
     baseTools,
     // 与物化 run 同口径：投影读数要包含 run_code 的工具占用
-    ptcEnabled: getPtcConfig().enabled,
+    ptcEnabled: projectedPtcEnabled,
     subagentTools: [],
   } as unknown as Running;
   stub.subagentTools = buildAgentExtensions(stub, baseTools, definitions);
@@ -2086,6 +2094,7 @@ export async function projectContextInfo(
         .join("\n\n"),
       false,
       configCwdFor(resolvedCwd, row.projectId),
+      projectedPtcEnabled,
     ),
     tools: toolsForMode(stub),
     sessionId,

@@ -46,6 +46,7 @@ import {
 import { shouldUseTask } from "./mcp-tasks";
 import { getMcpTask } from "./mcp-task-store";
 import type { ApprovalLevel } from "../types";
+import type { JsonValue } from "@earendil-works/pi-ai";
 import { mcpManager } from "./mcp-manager";
 import {
   boundMcpResult,
@@ -68,6 +69,7 @@ import {
   approveMcpToolForSession,
   isSessionApprovedMcpTool,
 } from "./session-approvals";
+import { MCP_DIRECT_TOOL_PREFIX } from "./tool-name";
 
 /** search 返回条数上限（与 grep 的 MAX_MATCH_ENTRIES 同哲学：有界） */
 const SEARCH_LIMIT_DEFAULT = 12;
@@ -290,8 +292,27 @@ export const hasPendingMcpApproval = (approvalId: string) =>
 // 网关工具
 // ---------------------------------------------------------------------------
 
-function textResult(text: string, details?: unknown) {
-  return { content: [{ type: "text" as const, text }], details };
+function textResult(text: string, details?: unknown, structuredContent?: unknown) {
+  return {
+    content: [{ type: "text" as const, text }],
+    details,
+    ...(structuredContent !== undefined
+      ? { structuredContent: structuredContent as JsonValue }
+      : {}),
+  };
+}
+
+/**
+ * 失败结果：顶层 `isError` 是 runToolCall 与 PTC 脚本读取的唯一失败信号。
+ * 只把 isError 写进 details 的话，脚本会看到 status:"ok"、继续执行依赖成功
+ * 结果的步骤——审批拒绝、服务端错误、参数错误都必须走这里。
+ */
+function errorResult(text: string, details?: unknown) {
+  return {
+    content: [{ type: "text" as const, text }],
+    details,
+    isError: true as const,
+  };
 }
 
 export async function findServerDef(
@@ -494,7 +515,6 @@ const DIRECT_TOOL_NAME_MAX = 64;
 const DIRECT_TOOL_DESCRIPTION_MAX_BYTES = 1024;
 /** 单个直接工具 schema 的序列化体积上限：异常巨大时只退回网关，不赌 provider 的容忍度 */
 const DIRECT_TOOL_SCHEMA_MAX_BYTES = 16 * 1024;
-const DIRECT_TOOL_PREFIX = "mcp__";
 
 function sanitizeToolNamePart(part: string): string {
   const sanitized = part.replace(/[^a-zA-Z0-9_]/g, "_").replace(/_+/g, "_");
@@ -503,7 +523,7 @@ function sanitizeToolNamePart(part: string): string {
 
 /** 模型侧全名：mcp__<server>__<tool>（与网关的 server__tool 全名区分开） */
 function mcpDirectToolName(server: string, tool: string): string {
-  return `${DIRECT_TOOL_PREFIX}${sanitizeToolNamePart(server)}__${sanitizeToolNamePart(tool)}`;
+  return `${MCP_DIRECT_TOOL_PREFIX}${sanitizeToolNamePart(server)}__${sanitizeToolNamePart(tool)}`;
 }
 
 /** MCP inputSchema → 工具声明 parameters；非对象 schema 回退空对象 */
@@ -624,7 +644,7 @@ export function mcpSurfaceSignatureOfTools(tools: readonly { name: string }[]): 
   const gateway = tools.some((tool) => tool.name === "mcp") ? 1 : 0;
   const direct = tools
     .map((tool) => tool.name)
-    .filter((name) => name.startsWith(DIRECT_TOOL_PREFIX))
+    .filter((name) => name.startsWith(MCP_DIRECT_TOOL_PREFIX))
     .sort();
   return `${gateway}|${direct.join(",")}`;
 }
@@ -720,6 +740,7 @@ async function executeSearch(
         : "No MCP tools available. Servers may be disabled, unconfigured, or not yet connected " +
           "(connect happens on first call; ask the user to check Settings → MCP).",
       { total: 0 },
+      { query, total: 0, matched: 0, hits: [] },
     );
   }
   const limit = Math.min(
@@ -737,14 +758,36 @@ async function executeSearch(
     )
     .slice(0, limit);
   if (scored.length === 0) {
-    return textResult(`No MCP tools match "${query}".`, { total: index.length });
+    return textResult(
+      `No MCP tools match "${query}".`,
+      { total: index.length },
+      { query, total: index.length, matched: 0, hits: [] },
+    );
   }
   const formatted = formatSearchResults(scored);
-  return textResult(formatted.text, {
-    total: index.length,
-    matched: scored.length,
-    names: scored.map(({ entry }) => mcpToolFullName(entry.server, entry.tool.name)),
-  });
+  return textResult(
+    formatted.text,
+    {
+      total: index.length,
+      matched: scored.length,
+      names: scored.map(({ entry }) => mcpToolFullName(entry.server, entry.tool.name)),
+    },
+    {
+      query,
+      total: index.length,
+      matched: scored.length,
+      // 结构化命中给 run_code 脚本用：文本结果只回模型，脚本拿 data 才能继续编排。
+      hits: scored.map(({ entry, score }) => ({
+        server: entry.server,
+        tool: entry.tool.name,
+        name: mcpToolFullName(entry.server, entry.tool.name),
+        ...(entry.tool.description
+          ? { description: truncateUtf8(entry.tool.description, SEARCH_DESCRIPTION_MAX_BYTES) }
+          : {}),
+        score,
+      })),
+    },
+  );
 }
 
 async function executeDescribe(
@@ -764,6 +807,8 @@ async function executeDescribe(
   if (!hit) {
     return textResult(
       `Unknown MCP tool "${fullName}". Use mcp({ action: "search" }) to list available tools.`,
+      undefined,
+      { found: false, name: fullName },
     );
   }
   return textResult(
@@ -775,6 +820,14 @@ async function executeDescribe(
         : "Parameters: (none declared)",
     ].join("\n"),
     { server: hit.server, tool: hit.tool.name },
+    {
+      found: true,
+      server: hit.server,
+      tool: hit.tool.name,
+      name: normalized,
+      ...(hit.tool.description ? { description: hit.tool.description } : {}),
+      ...(hit.tool.inputSchema ? { inputSchema: hit.tool.inputSchema } : {}),
+    },
   );
 }
 
@@ -961,17 +1014,17 @@ async function executeResourceRead(
 ) {
   const uri = String(params.uri ?? "").trim();
   if (!uri) {
-    return textResult(
+    return errorResult(
       'uri is required for resource_read. Use mcp({ action: "resources" }) to list URIs.',
     );
   }
   const resolved = await resolveCapabilityServer(cwd, params.server, allowedServers);
-  if ("error" in resolved) return textResult(resolved.error);
+  if ("error" in resolved) return errorResult(resolved.error);
   const def = resolved.def;
   try {
     const meta = await capabilityMeta(def, true);
     if (!meta?.capabilities.resources) {
-      return textResult(`MCP server "${def.name}" does not declare resources.`, {
+      return errorResult(`MCP server "${def.name}" does not declare resources.`, {
         server: def.name,
         uri: displayUri(uri),
         isError: true,
@@ -1003,7 +1056,7 @@ async function executeResourceRead(
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     logErr(`mcp resource ${def.name} ${displayUri(uri)}:`, message);
-    return textResult(`MCP resource read failed: ${message}`, {
+    return errorResult(`MCP resource read failed: ${message}`, {
       server: def.name,
       uri: displayUri(uri),
       isError: true,
@@ -1119,16 +1172,16 @@ async function executeTaskQuery(
 ) {
   const taskId = String(params.taskId ?? "").trim();
   if (!taskId) {
-    return textResult(
+    return errorResult(
       `taskId is required for task_${op}. Use the taskId from a pending task call result.`,
     );
   }
   const resolved = await resolveCapabilityServer(cwd, params.server, undefined);
-  if ("error" in resolved) return textResult(resolved.error);
+  if ("error" in resolved) return errorResult(resolved.error);
   const def = resolved.def;
   const record = getMcpTask(def.name, taskId);
   if (!record || record.threadId !== threadId) {
-    return textResult(
+    return errorResult(
       `Unknown MCP task "${taskId}" for this conversation` +
         (record ? " (it belongs to another conversation)." : "."),
       { server: def.name, taskId, isError: true },
@@ -1138,7 +1191,7 @@ async function executeTaskQuery(
     if (op === "status") {
       const status = await mcpManager.taskStatus(def, taskId, signal);
       if (!status.ok) {
-        return textResult(`MCP task status failed: ${status.message}`, {
+        return errorResult(`MCP task status failed: ${status.message}`, {
           server: def.name,
           taskId,
           isError: true,
@@ -1161,12 +1214,13 @@ async function executeTaskQuery(
     if (op === "result") {
       const result = await mcpManager.taskResult(def, taskId, signal);
       if (!result.ok) {
-        return textResult(`MCP task result failed: ${result.message}`, {
+        return errorResult(`MCP task result failed: ${result.message}`, {
           server: def.name,
           taskId,
           isError: true,
         });
       }
+      const taskIsError = (result.result as McpCallResult)?.isError === true;
       const { summary, result: bounded } = boundMcpResult(result.result as McpCallResult);
       const { text, images } = splitMcpContent(
         bounded?.content ?? (result.result as McpCallResult)?.content ?? "",
@@ -1190,11 +1244,15 @@ async function executeTaskQuery(
             ? { structuredContent: bounded.structuredContent ?? null }
             : {}),
         },
+        ...(taskIsError ? { isError: true as const } : {}),
+        ...(bounded?.structuredContent !== undefined
+          ? { structuredContent: bounded.structuredContent as JsonValue }
+          : {}),
       };
     }
     const cancel = await mcpManager.taskCancel(def, taskId, signal);
     if (!cancel.ok) {
-      return textResult(`MCP task cancel failed: ${cancel.message ?? "unknown error"}`, {
+      return errorResult(`MCP task cancel failed: ${cancel.message ?? "unknown error"}`, {
         server: def.name,
         taskId,
         isError: true,
@@ -1208,7 +1266,7 @@ async function executeTaskQuery(
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     logErr(`mcp task ${op} ${def.name}/${taskId}:`, message);
-    return textResult(`MCP task ${op} failed: ${message}`, {
+    return errorResult(`MCP task ${op} failed: ${message}`, {
       server: def.name,
       taskId,
       isError: true,
@@ -1225,19 +1283,19 @@ async function executePromptGet(
 ) {
   const name = String(params.prompt ?? "").trim();
   if (!name) {
-    return textResult(
+    return errorResult(
       'prompt is required for prompt_get. Use mcp({ action: "prompts" }) to list prompt names.',
     );
   }
   const args = parsePromptArgs(params.args);
-  if (!args.ok) return textResult(args.error);
+  if (!args.ok) return errorResult(args.error);
   const resolved = await resolveCapabilityServer(cwd, params.server, allowedServers);
-  if ("error" in resolved) return textResult(resolved.error);
+  if ("error" in resolved) return errorResult(resolved.error);
   const def = resolved.def;
   try {
     const meta = await capabilityMeta(def, true);
     if (!meta?.capabilities.prompts) {
-      return textResult(`MCP server "${def.name}" does not declare prompts.`, {
+      return errorResult(`MCP server "${def.name}" does not declare prompts.`, {
         server: def.name,
         prompt: name,
         isError: true,
@@ -1284,7 +1342,7 @@ async function executePromptGet(
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     logErr(`mcp prompt ${def.name} ${name}:`, message);
-    return textResult(`MCP prompt get failed: ${message}`, {
+    return errorResult(`MCP prompt get failed: ${message}`, {
       server: def.name,
       prompt: name,
       isError: true,
@@ -1303,7 +1361,7 @@ async function executeCall(
   getReviewFacts?: () => ReviewSessionFacts,
 ) {
   const fullName = String(params.tool ?? "").trim();
-  if (!fullName) return textResult("tool is required for call (full name `server__tool`)");
+  if (!fullName) return errorResult("tool is required for call (full name `server__tool`)");
   let args: Record<string, unknown>;
   if (params.args === undefined || params.args.trim() === "") {
     args = {};
@@ -1311,13 +1369,13 @@ async function executeCall(
     try {
       const parsed = JSON.parse(params.args) as unknown;
       if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-        return textResult(
+        return errorResult(
           'args must be a JSON object string, e.g. args: \'{"text": "hi"}\'',
         );
       }
       args = parsed as Record<string, unknown>;
     } catch (err) {
-      return textResult(
+      return errorResult(
         `args is not valid JSON: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
@@ -1371,7 +1429,7 @@ export async function callMcpToolByFullName(input: {
       fullName;
     if (!scopeAllowed.includes(requestedServer)) {
       const usable = scope?.allowedNames?.length ? scope.allowedNames : scopeAllowed;
-      return textResult(
+      return errorResult(
         `You are not allowed to use the MCP server "${requestedServer}". This agent may only use: ${usable.join(", ")}. ` +
           "Do not retry the same call; use a permitted server or report the limitation.",
         { server: requestedServer, allowed: false, allowedServers: [...usable] },
@@ -1380,13 +1438,13 @@ export async function callMcpToolByFullName(input: {
   }
   const parsed = parseMcpToolFullName(fullName, knownServers);
   if (!parsed) {
-    return textResult(
+    return errorResult(
       `Unknown MCP server for "${fullName}". Use mcp({ action: "search" }) to list available tools.`,
     );
   }
   const def = await findServerDef(cwd, parsed.server);
   if (!def) {
-    return textResult(
+    return errorResult(
       `MCP server "${parsed.server}" is disabled or unconfigured. Ask the user to check Settings → MCP.`,
     );
   }
@@ -1448,7 +1506,7 @@ export async function callMcpToolByFullName(input: {
                   `risk=${outcome.decision.risk}` +
                   (outcome.decision.reason ? ` reason=${outcome.decision.reason}` : ""),
               );
-              return textResult(autoReviewDenyReason(fullName, outcome.decision), {
+              return errorResult(autoReviewDenyReason(fullName, outcome.decision), {
                 server: def.name,
                 tool: parsed.tool,
                 approved: false,
@@ -1469,9 +1527,10 @@ export async function callMcpToolByFullName(input: {
             level,
             projectRequested,
             reviewFallbackNote,
+            signal,
           );
           if (!decision.approved) {
-            return textResult(
+            return errorResult(
               "User rejected this MCP tool call. Do not retry it unchanged; ask how to proceed.",
               { server: def.name, tool: parsed.tool, approved: false },
             );
@@ -1497,7 +1556,7 @@ export async function callMcpToolByFullName(input: {
       }
     }
     if (signal?.aborted) {
-      return textResult("MCP tool call was aborted before execution.");
+      return errorResult("MCP tool call was aborted before execution.");
     }
     const sessionId = sessionForThread(threadId);
     const callContext = {
@@ -1509,7 +1568,7 @@ export async function callMcpToolByFullName(input: {
     const serverMeta = mcpManager.getLiveServerMeta(def) ?? getValidServerMeta(def);
     const advertisedTool = serverMeta?.tools.find((t) => t.name === parsed.tool);
     if (advertisedTool && !isToolVisibleToModel(advertisedTool)) {
-      return textResult(
+      return errorResult(
         `MCP tool "${fullName}" is app-only (visibility excludes "model"); it can only be called from its MCP App.`,
       );
     }
@@ -1558,6 +1617,7 @@ export async function callMcpToolByFullName(input: {
             : {}),
         }
       : undefined;
+    const structured = bounded?.structuredContent;
     return {
       content,
       details: {
@@ -1571,11 +1631,17 @@ export async function callMcpToolByFullName(input: {
           : {}),
         ...(mcpApp ? { mcpApp } : {}),
       },
+      // 顶层错误标记：runToolCall 与 run_code 只认这个，details 里的是 UI/历史。
+      ...(isError ? { isError: true as const } : {}),
+      // 脚本消费结构化结果；外置/超限时 boundMcpResult 已剥掉，不能回退到原文。
+      ...(structured !== undefined
+        ? { structuredContent: structured as JsonValue }
+        : {}),
     };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     logErr(`mcp call ${fullName}:`, message);
-    return textResult(`MCP call failed: ${message}`, {
+    return errorResult(`MCP call failed: ${message}`, {
       server: def.name,
       tool: parsed.tool,
       durationMs: Date.now() - started,
@@ -1645,6 +1711,7 @@ async function executeTaskCall(args: {
       content.push({ type: "text", text: finalText });
     }
     for (const img of images) content.push({ type: "image", data: img.data, mimeType: img.mimeType });
+    const structured = bounded?.structuredContent;
     return {
       content,
       details: {
@@ -1658,10 +1725,14 @@ async function executeTaskCall(args: {
           ? { structuredContent: bounded.structuredContent ?? null }
           : {}),
       },
+      ...(isError ? { isError: true as const } : {}),
+      ...(structured !== undefined
+        ? { structuredContent: structured as JsonValue }
+        : {}),
     };
   }
   if (outcome.kind === "error") {
-    return textResult(`MCP task failed: ${outcome.message}`, {
+    return errorResult(`MCP task failed: ${outcome.message}`, {
       server: def.name,
       tool,
       durationMs,
@@ -1674,7 +1745,7 @@ async function executeTaskCall(args: {
   const record = outcome.kind === "pending" ? outcome.record : undefined;
   if (!record) {
     // 理论不可达（result/error 已在上面分支）：保底按失败渲染
-    return textResult(`MCP task ended without a result: ${fullName}`, {
+    return errorResult(`MCP task ended without a result: ${fullName}`, {
       server: def.name,
       tool,
       durationMs,
@@ -1733,7 +1804,11 @@ async function requestMcpApproval(
   projectRequested?: string,
   /** AI 审查失败退回时的说明（回答"这张卡为什么会出现"） */
   fallbackNote?: string,
+  /** 调用方 aborted（用户 Stop / PTC 脚本超时）：按拒绝结算，别把 execute 挂在无人应答的卡上 */
+  signal?: AbortSignal,
 ): Promise<{ approved: boolean; remember: boolean; scope?: McpRememberScope }> {
+  // 已经 abort 就不要再发卡：begin→resolved 一闪而过只会让 UI 抖一下。
+  if (signal?.aborted) return { approved: false, remember: false };
   // 无人值守自动化：MCP 属外部副作用，仅 full 档放行；否则即时拒绝、不挂起。
   // 走这条路的 turn 没有人在场，卡片无人应答——挂起等于把 execute 永久挂死。
   if (getAutomationPolicy(threadId)) {
@@ -1792,7 +1867,28 @@ async function requestMcpApproval(
     remember: boolean;
     scope?: McpRememberScope;
   }>((resolve) => {
-    pendingMcpApprovals.set(approvalId, { threadId, resolve });
+    const settle = (decision: {
+      approved: boolean;
+      remember: boolean;
+      scope?: McpRememberScope;
+    }) => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve(decision);
+    };
+    // PTC 脚本 deadline / 用户 Stop：卡片没人会再点，必须自己结算。
+    // 不能靠 delete 的返回值判断要不要 resolve：early-abort（还没 set 进表）
+    // 也要立即结算；已结算路径会同步移除本监听，不会再走到这里。
+    const onAbort = () => {
+      pendingMcpApprovals.delete(approvalId);
+      settleInteraction(approvalId, "cancelled");
+      settle({ approved: false, remember: false });
+    };
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
+    pendingMcpApprovals.set(approvalId, { threadId, resolve: settle });
+    signal?.addEventListener("abort", onAbort, { once: true });
   });
 }
 
@@ -1800,12 +1896,14 @@ async function executeStatus(cwd: string, allowedServers?: readonly string[]) {
   const { defs, enabledBy, diagnostics } = await loadMcpServers(cwd);
   const allowed = allowedServers?.length ? new Set(allowedServers) : undefined;
   const lines: string[] = [];
+  const servers: Array<Record<string, unknown>> = [];
   for (const def of defs) {
     // 白名单网关：未授权的服务器连"存在"都不该泄露给子代理
     if (allowed && !allowed.has(def.name)) continue;
     const enabled = enabledBy.get(def.name) === true;
     if (!enabled) {
       lines.push(`${def.name}: disabled`);
+      servers.push({ name: def.name, enabled: false });
       continue;
     }
     const status = mcpManager.statusFor(def);
@@ -1821,17 +1919,37 @@ async function executeStatus(cwd: string, allowedServers?: readonly string[]) {
         `${extra ? ` (${extra})` : ""}` +
         `${status.message ? ` — ${status.message}` : ""} [${def.transport}${target ? `: ${target}` : ""}]`,
     );
+    servers.push({
+      name: def.name,
+      enabled: true,
+      state: status.state,
+      ...(status.toolCount ? { tools: status.toolCount } : {}),
+      ...(status.resourceCount ? { resources: status.resourceCount } : {}),
+      ...(status.promptCount ? { prompts: status.promptCount } : {}),
+      ...(status.message ? { message: status.message } : {}),
+      transport: def.transport,
+      ...(target ? { target } : {}),
+    });
   }
   if (lines.length === 0) {
     return textResult(
       "No MCP servers configured. Ask the user to add one in Settings → MCP " +
         "(system ~/.kova/mcp.json or workspace .mcp.json).",
+      undefined,
+      { servers: [] },
     );
   }
-  return textResult(lines.join("\n"), {
-    servers: defs.length,
-    ...(diagnostics.length ? { diagnostics } : {}),
-  });
+  return textResult(
+    lines.join("\n"),
+    {
+      servers: defs.length,
+      ...(diagnostics.length ? { diagnostics } : {}),
+    },
+    {
+      servers,
+      ...(diagnostics.length ? { diagnostics } : {}),
+    },
+  );
 }
 
 // ---------------------------------------------------------------------------

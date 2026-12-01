@@ -147,8 +147,12 @@
 - 远程会话的 MCP 网关与直接工具始终在**本机 sidecar** 执行（`mcpManager` 不分远程/本地）；
   远端工作区的 `.mcp.json` 不会在本机被读取，实际生效的是系统层配置。属既有行为，
   本次未改变，记录待后续远程 MCP 方案统一处理。
-- PTC（`run_code`）的工具面由只读白名单决定，网关与直接暴露工具都不在名单内；
-  若未来开放，子调用仍走 `runToolCall`（审批/审计同链），白名单是唯一控制点。
+- PTC（`run_code`）的工具面由 `PTC_CHILD_TOOL_NAMES` + `mcp__` 前缀决定：网关
+  `mcp` 与 `expose: "direct"` 直连工具都可从脚本调用（直连工具声明只列名字，
+  schema 复用同一请求的主工具表，避免重复烧 token）。网关子调用按顺序调度
+  （`call` 可能触写），审批/审计仍走 `runToolCall` 同一条链。网关的
+  search/describe/status 额外返回结构化 `structuredContent`，脚本用 `data`
+  即可发现工具与读 schema，不必解析文本。
 
 ## 10. 交叉审查后的加固（2026-11-19）
 

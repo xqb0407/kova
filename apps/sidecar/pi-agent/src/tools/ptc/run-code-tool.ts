@@ -24,12 +24,13 @@ import type { Running } from "../../types";
 import { codemodeWorkerUrl, loadCodemodeWasm } from "../codemode-runtime";
 import {
   createPtcChildBridge,
+  isPtcChildTool,
   PTC_PARALLEL_TOOL_NAMES,
-  PTC_READ_ONLY_TOOL_NAMES,
   ptcEnvelopeSchema,
   type PtcChildBridge,
   type PtcChildCall,
 } from "./child-bridge";
+import { isMcpDirectToolName } from "../../mcp/tool-name";
 
 export const RUN_CODE_TOOL_NAME = "run_code";
 
@@ -171,7 +172,7 @@ function childToolSignature(run: Running): string {
   // 名字 + 描述都进签名：描述变化（远程切换、提示词调整）时缓存的 run_code
   // 声明也要跟着重建，不能只比名字。
   return run.baseTools
-    .filter((tool) => PTC_READ_ONLY_TOOL_NAMES.has(tool.name))
+    .filter((tool) => isPtcChildTool(tool.name))
     .map((tool) => `${tool.name}\u0001${tool.description ?? ""}`)
     .join("\u0000");
 }
@@ -280,9 +281,12 @@ function resolveTimeout(raw: unknown): number {
 }
 
 function buildDescription(run: Running): string {
-  const childTools = run.baseTools.filter((tool) =>
-    PTC_READ_ONLY_TOOL_NAMES.has(tool.name),
-  );
+  const childTools = run.baseTools.filter((tool) => isPtcChildTool(tool.name));
+  const directMcpTools = childTools.filter((tool) => isMcpDirectToolName(tool.name));
+  // 直连工具不渲染完整声明：它们的 schema 已在同一请求的主工具表里，重复一遍
+  // 只是白烧 token；脚本侧只需知道名字可调，参数照主工具表写。
+  const declarationTools = childTools.filter((tool) => !isMcpDirectToolName(tool.name));
+  const hasMcpGateway = childTools.some((tool) => tool.name === "mcp");
   // 并行说明按实际可用的并行工具动态生成——WebSearch 关闭时,描述里不再宣称它存在
   const parallelNames = childTools
     .map((tool) => tool.name)
@@ -291,13 +295,23 @@ function buildDescription(run: Running): string {
     parallelNames.length > 1
       ? `- ${parallelNames.join("/")} may run in parallel; every other call runs one at a time.`
       : "- Tool calls run one at a time.";
+  const mcpLines = [
+    hasMcpGateway
+      ? "- `tools.mcp` is the MCP gateway: search → describe → call covers every configured server. search/describe/status also return structured `data` (`hits` / `inputSchema` / `servers`) for the script to use."
+      : "",
+    directMcpTools.length > 0
+      ? `- ${directMcpTools.length} MCP tools exposed directly by their servers are callable as \`tools.mcp__<server>__<tool>\`; their parameters match the same-named tool in the main tool list.`
+      : "",
+  ].filter(Boolean);
   const header = [
-    "Run a JavaScript async function body in a QuickJS sandbox.",
-    "PREFER this tool when the task needs several tool calls that follow a pattern: multiple independent searches or reads to combine, loops or pagination, filtering large results down to a summary, or chaining one call's output into the next. One direct tool call (or a plain parallel batch) that already answers the request is simpler — do not wrap it in run_code. Child results stay out of context, so batching here saves rounds and tokens.",
+    "Run a JavaScript async function body in a QuickJS sandbox to call tools.",
+    "When this tool is available it is the DEFAULT way to do multi-step work made of read/search/MCP calls: batch independent calls, loop or paginate, read/search several things and combine them, filter large results, or chain one call's output into the next. Do NOT spread such work across separate direct tool calls or turns when one run_code can do it. Only a single trivial call with a small result should skip it and use the direct tool; a single large fetch/read is still better inside run_code because the full output stays with the script instead of being externalized. It has no built-in edit/write/bash; MCP tools are callable and keep the normal approval chain.",
     "- Call tools with `await tools.<name>(args)`. The script cannot call `run_code` itself.",
     "- Each call resolves to `{ status, isError, output, data, images }` and does not throw on tool failure; check `isError`/`status`.",
+    "- `data` holds structured results when the tool provides them (WebFetch JSON bodies, WebSearch results, mcp search/describe); otherwise it is undefined.",
     "- Output with `text(value)`, `image(value)`, `console.log(...)`, or `return value`. Only that output reaches the model; child results do not.",
     parallelLine,
+    ...mcpLines,
     "- No timers, network, filesystem, `fetch`, `process`, `require`, or modules. Only the tools below touch the outside world.",
     `- Limits: ${PTC_DEFAULT_TIMEOUT_MS / 1000}s default (\`timeout_ms\` up to ${PTC_MAX_TIMEOUT_MS}), 100 child calls, ${PTC_MAX_CODE_CHARS / 1024} KiB code, ${PTC_MEMORY_LIMIT_BYTES / 1024 / 1024} MiB heap.`,
   ].join("\n");
@@ -308,26 +322,33 @@ function buildDescription(run: Running): string {
 
   let declarations = "";
   try {
-    const declarationTools: CodemodeTool[] = childTools.map((tool) => ({
+    const rendered: CodemodeTool[] = declarationTools.map((tool) => ({
       name: tool.name,
       description: tool.description,
       inputSchema: tool.parameters as CodemodeJsonSchema,
       outputSchema: ptcEnvelopeSchema(tool.outputSchema as CodemodeJsonSchema | undefined),
       execute: async () => undefined,
     }));
-    declarations = renderDeclarations({ tools: declarationTools });
+    declarations = renderDeclarations({ tools: rendered });
   } catch {
     declarations = "";
   }
-  if (declarations === "" || declarations.length > PTC_MAX_DECLARATION_CHARS) {
-    declarations = childTools
+  const directLines = directMcpTools
+    .map(
+      (tool) =>
+        `- tools.${toCodemodeIdentifier(tool.name)}: ${firstLine(tool.description)}`,
+    )
+    .join("\n");
+  const combined = [declarations, directLines].filter(Boolean).join("\n");
+  if (combined === "" || combined.length > PTC_MAX_DECLARATION_CHARS) {
+    return `${header}\n\nTools:\n${childTools
       .map(
         (tool) =>
           `- tools.${toCodemodeIdentifier(tool.name)}: ${firstLine(tool.description)}`,
       )
-      .join("\n");
+      .join("\n")}`;
   }
-  return `${header}\n\nTools:\n${declarations}`;
+  return `${header}\n\nTools:\n${combined}`;
 }
 
 function firstLine(text: string): string {

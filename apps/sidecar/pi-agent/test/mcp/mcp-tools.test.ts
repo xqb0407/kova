@@ -131,7 +131,12 @@ const writeAppConfig = () => {
 };
 
 const tool = () => buildMcpTool(tmp, "thread-test");
-type ToolResult = { content: Array<{ text: string }>; details?: Record<string, unknown> };
+type ToolResult = {
+  content: Array<{ text: string }>;
+  details?: Record<string, unknown>;
+  structuredContent?: unknown;
+  isError?: boolean;
+};
 const textOf = (r: unknown) => (r as ToolResult).content[0].text;
 
 /** 轮询等待审批挂起出现（execute 的握手是异步的） */
@@ -307,6 +312,22 @@ describe("网关工具（fake server 集成）", () => {
     setActiveReqId("thread-test", null);
     expect(textOf(result)).toContain("User rejected");
     expect((result as ToolResult).details?.approved).toBe(false);
+    expect(result.isError).toBe(true);
+  });
+
+  test("call：服务端 isError → 顶层 isError（脚本能识别失败）", async () => {
+    writeConfig();
+    const t = tool();
+    const pending = t.execute("fail-1", {
+      action: "call",
+      tool: "fake__fail",
+      args: "{}",
+    });
+    await waitForApproval("fail-1:mcp");
+    resolveMcpApproval("fail-1:mcp", true);
+    const result = (await pending) as ToolResult;
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain("boom");
   });
 
   test("call：approveTools glob 豁免审批", async () => {
@@ -375,6 +396,7 @@ describe("网关工具（fake server 集成）", () => {
       args: '{"text":"hi"}',
     })) as ToolResult;
     expect(textOf(echo)).toBe("app:hi");
+    expect(echo.structuredContent).toEqual({ text: "hi", count: 1 });
     expect(echo.details?.mcpApp).toMatchObject({
       server: "fake",
       tool: "app_echo",
@@ -389,6 +411,7 @@ describe("网关工具（fake server 集成）", () => {
       args: "{}",
     })) as ToolResult;
     expect(textOf(appOnly)).toContain("app-only");
+    expect(appOnly.isError).toBe(true);
     const search = (await t.execute("app-3", {
       action: "search",
       query: "refresh",
@@ -411,6 +434,12 @@ describe("网关工具（fake server 集成）", () => {
     expect(textOf(after)).toContain("fake__echo");
     // 参数表内联：模型无需再 describe 即可 call
     expect(textOf(after)).toContain("params: text?: string");
+    // 结构化命中给 run_code 脚本：文本结果不回脚本，data 才是脚本能用的
+    expect(after.structuredContent).toMatchObject({
+      query: "echo",
+      matched: 1,
+      hits: [{ server: "fake", tool: "echo", name: "fake__echo" }],
+    });
   });
 
   test("describe：返回 JSON Schema", async () => {
@@ -427,6 +456,13 @@ describe("网关工具（fake server 集成）", () => {
     expect(textOf(result)).toContain("fake__echo");
     expect(textOf(result)).toContain("JSON Schema");
     expect(textOf(result)).toContain('"text"');
+    expect(result.structuredContent).toMatchObject({
+      found: true,
+      server: "fake",
+      tool: "echo",
+      name: "fake__echo",
+      inputSchema: { type: "object", properties: { text: { type: "string" } } },
+    });
   });
 
   test("status：列出状态行", async () => {
@@ -442,6 +478,18 @@ describe("网关工具（fake server 集成）", () => {
     expect(textOf(ready)).toMatch(/fake: ready \(6 tools\)/);
     expect(textOf(ready)).toContain("2 resources");
     expect(textOf(ready)).toContain("2 prompts");
+    expect(ready.structuredContent).toMatchObject({
+      servers: [
+        {
+          name: "fake",
+          enabled: true,
+          state: "ready",
+          tools: 6,
+          resources: 2,
+          prompts: 2,
+        },
+      ],
+    });
   });
 
   test("resources / resource_read：懒连接、列表、读取与 URI 去敏", async () => {
@@ -524,6 +572,36 @@ describe("网关工具（fake server 集成）", () => {
     setActiveReqId("thread-test", null);
     expect(textOf(result)).toContain("User rejected");
     expect(pendingMcpApprovalCount()).toBe(0);
+  });
+
+  test("调用方 abort（PTC 脚本超时 / Stop）按拒绝结算挂起审批", async () => {
+    writeConfig();
+    const controller = new AbortController();
+    const pending = tool().execute(
+      "ab1",
+      { action: "call", tool: "fake__echo", args: "{}" },
+      controller.signal,
+    );
+    await waitForApproval("ab1:mcp");
+    controller.abort();
+    const result = (await pending) as ToolResult;
+    expect(textOf(result)).toContain("User rejected");
+    expect(hasPendingMcpApproval("ab1:mcp")).toBe(false);
+  });
+
+  test("调用前已 abort：立即按拒绝结算，不挂起", async () => {
+    writeConfig();
+    const controller = new AbortController();
+    controller.abort();
+    const started = Date.now();
+    const result = (await tool().execute(
+      "ab0",
+      { action: "call", tool: "fake__echo", args: "{}" },
+      controller.signal,
+    )) as ToolResult;
+    expect(textOf(result)).toContain("User rejected");
+    expect(hasPendingMcpApproval("ab0:mcp")).toBe(false);
+    expect(Date.now() - started).toBeLessThan(2_000);
   });
 });
 
