@@ -52,6 +52,7 @@ import {
 import { dropSessionInteractions } from "../../sessions/pending-interactions";
 import { setInboxItemsArchivedForSession } from "../../inbox/store";
 import { getQueueStateForThread, isTurnBusy, queuePauseReason, queueSnapshot, resumeQueue, cancelAllEntriesForSession } from "../../sessions/prompt-queue";
+import { steerDeliveriesFor, clearSteerDeliveries } from "../../sessions/steer-delivery";
 import { enqueueMgmt } from "../mgmt-queue";
 import { sessionPath, tracePath, traceLivePath } from "../../storage/storage";
 import { normalizeProviderId } from "../../model/provider-id";
@@ -256,6 +257,8 @@ async function deleteOneSession(sessionId: string): Promise<void> {
   // resolveSession 不懒建），白白制造错误气泡；无 sessionId 的恢复项更会
   // 另建一个新会话。删除即连队列一起取消。
   cancelAllEntriesForSession(sessionId);
+  // 并入投递台账同清：会话已删，没有可交接的气泡/队列行，等待行必须结束。
+  clearSteerDeliveries(sessionId);
   if (owners.length > 0) {
     // 等中止的轮次结算完再删行/删文件（waitForIdle 在 agent_end 监听器
     // settle 之后才 resolve，即结算持久化已完成——同 shutdown 的机制）：
@@ -1517,6 +1520,9 @@ export const handlers: Record<string, CommandHandler> = {
     // threadId，查不到再回落 sessionId（回放路径）。
     const queueThreadId = findRunBySession(sessionId)?.threadId ?? sessionId;
     const queueSnapshotState = getQueueStateForThread(queueThreadId, sessionId);
+    // 并入投递：已受理、尚未形成气泡的并入项。与 FIFO 队列独立，切回/刷新
+    // 由前端据此恢复「等待并入」行；sidecar 重启不持久化。
+    const steerDeliveries = steerDeliveriesFor(sessionId);
     // 队列是线程级状态，与转录分页窗口无关：partial 窗口也带，避免翻旧页
     // 时前端按「缺省 = 空队列」清掉排队条/暂停位。
     const queuedMessages = (queueSnapshotState?.items ?? []).map((item) => ({
@@ -1586,6 +1592,9 @@ export const handlers: Record<string, CommandHandler> = {
           updatedAt: repairedRow?.updated_at,
           sessionFile: sessionPath(sessionId),
           ...(queuedMessages.length ? { queuedMessages } : {}),
+          // 新 sidecar 恒带该字段：显式 [] 表示「当前没有等待并入」；旧端没有
+          // 该字段（undefined）时前端保留本地状态，不能把缺省误读成已结算。
+          steerDeliveries,
           // 暂停位随快照权威携带（v3.1）：前端重建 state.queue.paused，
           // 暂停中刷新/重启/翻页后队列条保持暂停态。队列与分页窗口无关，
           // partial 窗口同样携带。

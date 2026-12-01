@@ -29,6 +29,10 @@ import {
   pauseQueue,
   resetQueueForTests,
 } from "../../src/sessions/prompt-queue";
+import {
+  noteSteerAccepted,
+  resetSteerDeliveriesForTests,
+} from "../../src/sessions/steer-delivery";
 import { dropRun, ensureTaskSessionDir, noteActiveTurn, resolveSession, running, trackSessionRun } from "../../src/sessions/sessions";
 import {
   beginInteraction,
@@ -2547,6 +2551,54 @@ describe("thread_snapshot：队列与暂停位不受分页窗口影响", () => {
       "queued-msg",
     ]);
     expect(snapshot.metadata.queuePaused).toBe(true);
+    resetQueueForTests();
+  });
+
+  test("线程快照携带 steerDeliveries：切回恢复「等待并入」", async () => {
+    resetQueueForTests();
+    resetSteerDeliveriesForTests();
+    const id = "snap-steer-delivery";
+    await sessionInsert(id, tmp);
+    writeFileSync(
+      sessionPath(id),
+      JSON.stringify({
+        type: "header",
+        schema: 1,
+        id,
+        cwd: tmp,
+        created_at: "2026-01-01T00:00:00.000Z",
+      }) + "\n",
+      "utf8",
+    );
+    noteSteerAccepted(id, {
+      requestId: "pi-steer-1",
+      turnId: "turn-1",
+      text: "先查日志",
+    });
+
+    await dispatch("snap-steer", {
+      type: "thread_snapshot",
+      sessionId: id,
+    });
+    const snapshot = last().snapshot as {
+      metadata: {
+        steerDeliveries?: {
+          requestId?: string;
+          turnId?: string;
+          text?: string;
+          phase?: string;
+        }[];
+      };
+    };
+    expect(snapshot.metadata.steerDeliveries).toEqual([
+      {
+        requestId: "pi-steer-1",
+        turnId: "turn-1",
+        text: "先查日志",
+        phase: "accepted",
+      },
+    ]);
+    resetSteerDeliveriesForTests();
     resetQueueForTests();
   });
 });
