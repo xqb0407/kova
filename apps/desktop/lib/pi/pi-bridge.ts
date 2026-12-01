@@ -365,7 +365,7 @@ export type PiSubagentMemoryMode = "none" | "private" | "shared";
 /** 声明式知识源：就是一份文档（glob 指向）。外部系统走 mcpServers 授予，不经这里 */
 export type PiKnowledgeSource = {
   name: string;
-  /** 工作区相对 glob */
+  /** 路径或 glob：`library:` 资料库相对，或旧定义的工作区相对路径 */
   path: string;
 };
 

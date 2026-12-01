@@ -26,7 +26,9 @@ export const MarkdownEditor: FC<{
   className?: string;
   /** 编辑器固定高度（@uiw/react-codemirror 的 height，内部自行滚动） */
   height?: string;
-}> = ({ value, onChange, placeholder, className, height }) => {
+  /** 正文型（系统提示词等）：界面字体 + 更大的字号/行高，不按代码视图排版 */
+  prose?: boolean;
+}> = ({ value, onChange, placeholder, className, height, prose = false }) => {
   const prefs = useUiPrefs();
   const dark = useHtmlDark();
   // markdown 语言扩展懒加载（language-data 按 persona.md 命中）
@@ -53,8 +55,16 @@ export const MarkdownEditor: FC<{
 
   return (
     <div
-      className={cn("aui-cm-code aui-cm-edit overflow-hidden", className)}
-      style={{ "--cm-font-size": `${prefs.codeFontSize}px` } as CSSProperties}
+      className={cn(
+        "aui-cm-code aui-cm-edit overflow-hidden",
+        prose && "aui-cm-prose",
+        className,
+      )}
+      style={
+        {
+          "--cm-font-size": `${prose ? 14 : prefs.codeFontSize}px`,
+        } as CSSProperties
+      }
     >
       <CodeMirror
         className="h-full"

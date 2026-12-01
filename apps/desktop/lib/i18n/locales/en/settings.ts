@@ -2695,11 +2695,13 @@ export const enSettings: typeof zhSettings = {
     promptSection: "System prompt",
     promptSectionHint:
       "Its own behavior instructions, after the capability catalog.",
+    promptPlaceholder:
+      "Describe its responsibilities, boundaries, and way of working in Markdown…",
     toolsSection: "Available tools",
     toolsSectionHint:
       "Unchecked tools are invisible to it.",
-    webSearchDisabledHint:
-      "Web Search is off, so subagents don't get WebSearch.",
+    unavailableTools: "Declared but unavailable under current settings: {tools}",
+    unavailableToolsRemove: "Remove these tools",
     grantsSection: "Capability grants",
     grantsSectionHint:
       "Unchecked capabilities don't exist for it.",
@@ -2712,16 +2714,20 @@ export const enSettings: typeof zhSettings = {
     memoryFieldHint: "Independent of the global Memory switch",
     knowledgeSection: "Knowledge sources",
     knowledgeSectionHint:
-      "Searches text files on demand; convert PDF/Word/Excel to Markdown first.",
-    knowledgeEmpty: "No knowledge sources. Its answers can only come from the model and the codebase.",
-    knowledgeNamePlaceholder: "Name (as seen in its retrieval results)",
-    knowledgePathPlaceholder:
-      "Document path or glob, e.g. ./docs/**/*.md (any text format; single files also work)",
-    pickDir: "Choose directory",
-    pickDirTitle: "Choose a directory to auto-fill the workspace-relative path",
-    pickFiles: "Choose files",
-    pickFilesTitle:
-      "Select multiple files in the workspace; the first fills this row, others are appended as new rows",
+      "Searches text files in the Library on demand; images, SVG, PDF/Office and other non-text files cannot be selected.",
+    knowledgeEmpty: "No knowledge sources yet. Use \"Pick from Library\" to choose files.",
+    libraryPick: "Pick from Library",
+    libraryPickTitle: "Pick Library files as knowledge sources",
+    libraryPickerTitle: "Choose knowledge files from the Library",
+    libraryPickerDescription:
+      "Check the files to use as knowledge sources; it searches them on demand instead of loading everything into context.",
+    libraryPickerConfirm: "Add as knowledge sources",
+    librarySourceBadge: "Library",
+    manualSourceBadge: "Manual path",
+    knowledgeLibraryOnlyHint:
+      "Knowledge sources reference the Library; legacy workspace-relative paths can be kept or removed.",
+    knowledgeUnsupportedFile: "This is not a text file and cannot be a knowledge source",
+    knowledgeUnsupportedShort: "Unavailable",
     remove: "Remove",
     removeAria: "Remove {label}",
     add: "Add",
@@ -2732,27 +2738,17 @@ export const enSettings: typeof zhSettings = {
     missingItemTitle: "Not in the current scope; this declaration has no effect",
     missingGroup: "Not in the current scope",
     hintSeparator: " — {hint}",
-    addKnowledge: "Add knowledge source",
     missingRead:
       "File knowledge sources require the read tool to be checked, or it cannot open retrieved files.",
     yamlHint:
       "Validated with loader rules on save; the form won't overwrite this.",
+    yamlDirtyWarning:
+      "YAML source has unsaved manual edits; saving the form discards them, saving YAML uses this source.",
     editorScopeNeedsCwd:
       "No workspace selected: pick a working directory in the main window, or use \"New system subagent\".",
     editorCancel: "Cancel",
     editorSave: "Save",
     editorSaving: "Saving…",
-    pickNoWorkspace:
-      "No workspace selected; cannot resolve relative paths. Pick a working directory in the main window first.",
-    pickDirDialogTitle: "Choose knowledge base directory",
-    pickFilesDialogTitle: "Choose knowledge files (multiple)",
-    pickOutsideDir:
-      "This directory is outside the current workspace. Knowledge sources are resolved by workspace-relative path; move the material into the workspace or enter the path manually.",
-    pickOutsideFiles:
-      "The selected files are outside the current workspace. Knowledge sources are resolved by workspace-relative path; move the material into the workspace or enter the path manually.",
-    pickUnresolved: "Path cannot be resolved; enter it manually.",
-    pickNoDirPicker: "No native directory picker in this environment; enter the path manually.",
-    pickNoFilePicker: "No native file picker in this environment; enter the path manually.",
   },
   /** Settings → Artifacts (AI artifacts / task-workspace standalone section) */
   artifacts: {

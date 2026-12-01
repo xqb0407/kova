@@ -2656,10 +2656,11 @@ export const zhSettings = {
     promptSection: "系统提示词",
     promptSectionHint:
       "它的行为说明，排在能力目录之后。",
+    promptPlaceholder: "用 Markdown 描述它的职责、边界与工作方式…",
     toolsSection: "可用工具",
     toolsSectionHint: "未勾选的工具它看不到。",
-    webSearchDisabledHint:
-      "网页搜索总开关已关，子代理不会获得 WebSearch。",
+    unavailableTools: "以下工具已声明，但当前设置下不可用：{tools}",
+    unavailableToolsRemove: "移除这些工具",
     grantsSection: "能力授予",
     grantsSectionHint: "未选的能力对它不存在。",
     skillsEmpty: "还没有技能。到设置 → 技能 里添加，或留空（它将看不到任何技能）。",
@@ -2669,15 +2670,20 @@ export const zhSettings = {
     memoryFieldHint: "独立于设置 → 记忆的全局开关",
     knowledgeSection: "知识源",
     knowledgeSectionHint:
-      "按需检索文本文件；PDF/Word/Excel 请先转 Markdown。",
-    knowledgeEmpty: "没有知识源。它的回答只能来自模型自身与代码库。",
-    knowledgeNamePlaceholder: "名称（它检索结果里看到的）",
-    knowledgePathPlaceholder:
-      "文档路径或 glob，如 ./docs/**/*.md（任何文本格式皆可，也支持单个文件）",
-    pickDir: "选择目录",
-    pickDirTitle: "选择一个目录，自动填入工作区相对路径",
-    pickFiles: "选择文件",
-    pickFilesTitle: "多选工作区内的文件；第一个填进本行，其余各追加一行",
+      "按需检索资料库中的文本文件；图片、SVG 与 PDF/Office 等非文本资源不可选。",
+    knowledgeEmpty: "还没有知识源。点「从资料库选择」挑资料。",
+    libraryPick: "从资料库选择",
+    libraryPickTitle: "从资料库选择文件作为知识源",
+    libraryPickerTitle: "从资料库选择知识文件",
+    libraryPickerDescription:
+      "勾选要作为知识源的文件；它按需检索这些文件，不会整份塞进上下文。",
+    libraryPickerConfirm: "添加为知识源",
+    librarySourceBadge: "资料库",
+    manualSourceBadge: "手动路径",
+    knowledgeLibraryOnlyHint:
+      "知识源统一引用资料库；旧配置里的工作区相对路径仍可保留或移除。",
+    knowledgeUnsupportedFile: "该文件不是文本资料，不能作为知识源",
+    knowledgeUnsupportedShort: "不可选",
     remove: "移除",
     removeAria: "移除 {label}",
     add: "添加",
@@ -2688,24 +2694,15 @@ export const zhSettings = {
     missingItemTitle: "当前作用域不存在，这条声明不会生效",
     missingGroup: "当前作用域不存在",
     hintSeparator: " —— {hint}",
-    addKnowledge: "添加知识源",
     missingRead: "文件类知识源需要同时勾选 read 工具，否则它检索到的文件打不开。",
     yamlHint:
       "保存时按加载规则校验；表单不会覆盖此处。",
+    yamlDirtyWarning:
+      "YAML 原文已手动修改；此时保存表单会丢掉这些改动，保存 YAML 则以此处原文为准。",
     editorScopeNeedsCwd: "未选择工作区：先在主界面选好工作目录，或改用「新建系统级」。",
     editorCancel: "取消",
     editorSave: "保存",
     editorSaving: "保存中…",
-    pickNoWorkspace: "未选择工作区，无法解析相对路径。先在主界面选好工作目录。",
-    pickDirDialogTitle: "选择知识库目录",
-    pickFilesDialogTitle: "选择知识文件（可多选）",
-    pickOutsideDir:
-      "该目录不在当前工作区内。知识源按工作区相对路径检索，请把资料放进工作区，或手工填写路径。",
-    pickOutsideFiles:
-      "所选文件不在当前工作区内。知识源按工作区相对路径检索，请把资料放进工作区，或手工填写路径。",
-    pickUnresolved: "路径无法解析，请手工填写。",
-    pickNoDirPicker: "当前环境没有原生目录选择器，请手工填写路径。",
-    pickNoFilePicker: "当前环境没有原生文件选择器，请手工填写路径。",
   },
   /** 设置 → 产物（AI 产物 / task-workspace 独立入口） */
   artifacts: {
