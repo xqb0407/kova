@@ -4,6 +4,34 @@ import type { ChangelogEntry } from "./types";
 
 export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
   {
+    "version": "1.2.11-rc.1",
+    "date": "2026-12-02",
+    "intro": null,
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "用户附件支持文本 / 配置 / 代码格式：JSON、YAML、TOML、XML、日志、SQL、Markdown 以及常见源码后缀都可作为文档附件，agent 直接用文件工具读取；格式白名单收敛到 `pi-protocol` 单一来源，桌面附件选择器与 sidecar 闸门自动对齐",
+          "对话页支持整窗拖拽文件：拖入应用窗口任意位置出现全屏遮罩，松手把文件加进当前输入框；桌面端优先使用磁盘真实路径（大图不整块读进渲染层），文件树等页面内投放区自动让位",
+          "排队消息的文档附件随队列快照持久化：重启后孤儿队列重发不再丢文档，队列条「编辑」/ 停止回填也能把文档还原进输入框；队列条为文档显示回形针标记"
+        ]
+      },
+      {
+        "title": "Fixed",
+        "items": [
+          "并入当前轮不再因轮号约束被静默拒绝：前端只在确认当前轮号时下发 `expectedTurnId`（换轮空窗此前会发 `null` 或上一轮旧号，轮号比对恒不等导致并入被静默拒绝、条目留在队列、消息最后按普通轮落盘）；sidecar 对 `null` / 空串按「不约束」处理；注入成功后即使条目已被并发摘除，也按并入成功结算",
+          "并入徽标在哨兵尾随空格被裁、或展示层剥离前缀后仍能显示（纯图 / 纯引用并入）"
+        ]
+      },
+      {
+        "title": "Changed",
+        "items": [
+          "网页端排队的 data 文档在入队时先落盘为路径，避免 base64 随每次队列变更写入会话状态文件；远程会话保持 data 载荷"
+        ]
+      }
+    ]
+  },
+  {
     "version": "1.2.10",
     "date": "2026-12-01",
     "intro": null,
@@ -419,6 +447,34 @@ export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
 ];
 
 export const CHANGELOG_ENTRIES_EN: readonly ChangelogEntry[] = [
+  {
+    "version": "1.2.11-rc.1",
+    "date": "2026-12-02",
+    "intro": null,
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "Attachments now accept text, config and code files: JSON, YAML, TOML, XML, logs, SQL, Markdown and common source suffixes are passed to the agent as document paths. The format whitelist now lives in `pi-protocol` as the single source for the desktop picker and the sidecar gate",
+          "Files can be dropped anywhere on the conversation page: a full-screen overlay appears while dragging and the drop adds files to the current composer. On desktop, real disk paths are used (large images are not read into the renderer), and in-page drop targets such as the file tree keep working",
+          "Document attachments on queued messages are persisted with the queue snapshot: documents survive a sidecar restart, can be restored from queue-row edit / stop, and the queue bar shows a paperclip marker for documents"
+        ]
+      },
+      {
+        "title": "Fixed",
+        "items": [
+          "Steering into the active turn is no longer silently rejected by the turn-id guard: the client only sends `expectedTurnId` once the current turn is known (the hand-off window used to send `null` or the previous turn's id, which never matched), the sidecar treats `null` / empty as unconstrained, and a successful injection settles as steered even if the queue entry was removed concurrently",
+          "The \"merged into current reply\" badge now survives trimmed sentinel trailing whitespace and display-layer prefix stripping (image-only / quote-only steers)"
+        ]
+      },
+      {
+        "title": "Changed",
+        "items": [
+          "Inline document data queued from web clients is staged to disk on enqueue, so base64 no longer bloats the session state file on every queue mutation; remote sessions keep the data payload"
+        ]
+      }
+    ]
+  },
   {
     "version": "1.2.10",
     "date": "2026-12-01",

@@ -16,6 +16,38 @@ Release process: [docs/versioning.md](docs/versioning.md).
   automatically. macOS still opens the download page because the app is
   ad-hoc signed for now.
 
+## [1.2.11-rc.1] - 2026-12-02
+
+### Added
+
+- Attachments now accept text, config and code files: JSON, YAML, TOML, XML, logs,
+  SQL, Markdown and common source suffixes are passed to the agent as document
+  paths. The format whitelist now lives in `pi-protocol` as the single source for
+  the desktop picker and the sidecar gate
+- Files can be dropped anywhere on the conversation page: a full-screen overlay
+  appears while dragging and the drop adds files to the current composer. On
+  desktop, real disk paths are used (large images are not read into the
+  renderer), and in-page drop targets such as the file tree keep working
+- Document attachments on queued messages are persisted with the queue snapshot:
+  documents survive a sidecar restart, can be restored from queue-row edit /
+  stop, and the queue bar shows a paperclip marker for documents
+
+### Fixed
+
+- Steering into the active turn is no longer silently rejected by the turn-id
+  guard: the client only sends `expectedTurnId` once the current turn is known
+  (the hand-off window used to send `null` or the previous turn's id, which never
+  matched), the sidecar treats `null` / empty as unconstrained, and a successful
+  injection settles as steered even if the queue entry was removed concurrently
+- The "merged into current reply" badge now survives trimmed sentinel trailing
+  whitespace and display-layer prefix stripping (image-only / quote-only steers)
+
+### Changed
+
+- Inline document data queued from web clients is staged to disk on enqueue, so
+  base64 no longer bloats the session state file on every queue mutation; remote
+  sessions keep the data payload
+
 ## [1.2.10] - 2026-12-01
 
 ### Added

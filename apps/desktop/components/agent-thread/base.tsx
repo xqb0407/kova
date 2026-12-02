@@ -76,6 +76,7 @@ import { ElasticPanelHandle } from "./elastic-panel-handle";
 import { Header, Logo } from "./header";
 import QuickViewCard from "./quick-view-popover";
 import { Thread, isNewChatView } from "./thread";
+import { ChatFileDropOverlay, useChatFileDrop } from "./chat-file-drop";
 import { AgentPanelSlot, TerminalDockGate } from "./lazy-surfaces";
 // 迭代1b（P6）：设置页整棵模块图（CodeMirror + 语言文法包、cmdk、input-otp、
 // qrcode.react）挪出首屏 chunk；外层 fixed inset-0 bg-background 容器保证
@@ -1114,6 +1115,9 @@ export const Base: FC = () => {
   // 重渲染（实测一次开合里它占 12~50ms）。Thread 自己按 runtime 订阅更新，
   // 与"由谁渲染它"无关——引用不变时 React 直接跳过这棵子树。
   const threadNode = useMemo(() => <Thread />, []);
+  // 整窗文件拖拽（全屏遮罩）：拖文件进窗口任意位置都提示，松手进当前输入框。
+  // 管理页/搜索页/设置页关掉，避免接管它们自己的拖入语义（资料库导入等）
+  const fileDrop = useChatFileDrop(activeMenu === "" && view === "chat" && !searchOpen);
   // 资料库页「引用到对话」toast 的「去对话」直达路：清空 activeMenu 即回聊天
   const backToChat = useCallback(() => setActiveMenu(""), []);
   const chat =
@@ -1341,6 +1345,9 @@ export const Base: FC = () => {
         {/* 只在对话页渲染：收件箱/自动化/资料库等管理页不显示终端坞 */}
         {activeMenu === "" ? <TerminalDockGate /> : null}
       </ErrorBoundary>
+      {/* 全屏拖拽遮罩（portal 到 body）：盖住侧栏/消息流/右栏面板；
+          管理页/搜索页不启用（hook 的 enabled 关着），拖拽事件照常交给页面自己 */}
+      <ChatFileDropOverlay active={fileDrop.active} />
     </div>
   );
 

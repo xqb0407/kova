@@ -260,8 +260,12 @@ const readToolResultContent = (
  *  落盘，投影层剥前缀并补 data-steeredNote 标记 part——user-message.tsx 检测到
  *  该 part 在气泡上方渲染「已并入当前回复」徽标（stopped-marker 同款机制）。
  *  直播 message_start 与 thread_snapshot 直出都走本投影，一处修复两条路径
- *  （旧链路的剥前缀在历史重建侧，react-pi 新链曾以裸前缀上屏）。 */
-const STEER_PREFIX = "[[queued-steer]] ";
+ *  （旧链路的剥前缀在历史重建侧，react-pi 新链曾以裸前缀上屏）。
+ *
+ *  尾随空格不参与判定：正文为空（纯图/纯引用）或经过注记剥离的注入行，
+ *  落盘文本可能只剩 `[[queued-steer]]` 本身——按带空格的字符串精确比对会让
+ *  徽标丢失、哨兵裸显，同时队列条那边永远等不到 steeredNote（等待行滞留）。 */
+const STEER_SENTINEL_RE = /^\[\[queued-steer\]\][ \t]*(?:\r?\n[ \t]*)*/u;
 
 /* ---------------------------- 引用（「询问」） ---------------------------- */
 
@@ -366,10 +370,20 @@ const projectUserContent = (
   }
 
   const first = parts[0];
-  if (first?.type === "text" && first.text.startsWith(STEER_PREFIX)) {
-    const stripped = first.text.slice(STEER_PREFIX.length);
-    if (stripped) parts[0] = { ...first, text: stripped };
-    else parts.shift();
+  const hasSteerId =
+    typeof steerRequestId === "string" && steerRequestId.length > 0;
+  const sentinel =
+    first?.type === "text" ? STEER_SENTINEL_RE.exec(first.text) : null;
+  // 徽标判定双信号：哨兵前缀（正常注入行）或 steerRequestId（注入时随行落盘）。
+  // 只有其中一边成立也要出徽标——侧车注入即真实 user 行，用户看见的「这条是
+  // 并入进去的」不该因为展示层剥离（注记/资料库隐藏块）把前缀吃掉而丢失；
+  // 纯图并入没有文本段，靠 steerRequestId 仍要出徽标。
+  if (sentinel || hasSteerId) {
+    if (sentinel && first?.type === "text") {
+      const stripped = first.text.slice(sentinel[0].length);
+      if (stripped) parts[0] = { ...first, text: stripped };
+      else parts.shift();
+    }
     parts.unshift({ type: "data", name: "steeredNote", data: steerRequestId ? { requestId: steerRequestId } : {} });
   }
 

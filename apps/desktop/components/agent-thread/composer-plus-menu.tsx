@@ -1,6 +1,5 @@
 "use client";
 
-import { invoke } from "@/desktop-bridge/core";
 import { open as openDialog } from "@/desktop-bridge/plugin-dialog";
 import { useAui, useAuiState } from "@assistant-ui/react";
 import { defaultDirectiveFormatter } from "@assistant-ui/core";
@@ -38,6 +37,7 @@ import {
 } from "lucide-react";
 import { LibraryReferencePicker } from "@/components/files/library-reference-picker";
 import { FullAccessConfirmDialog } from "@/components/agent-thread/full-access-confirm-dialog";
+import { useAddAttachments } from "@/components/agent-thread/use-add-attachments";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -58,15 +58,10 @@ import { toast } from "@/components/ui/toast";
 import { cn } from "@/lib/utils";
 import { isDesktop } from "@/lib/desktop-env";
 import {
-  docMimeFromName,
-  imageMimeFromName,
-  promptFileKind,
-  promptFileKindFromName,
-  PROMPT_IMAGE_MAX_BYTES,
-  PROMPT_IMAGE_MAX_COUNT,
-  validatePromptFile,
+  PROMPT_ATTACHMENT_ACCEPT,
+  PROMPT_ATTACHMENT_EXTENSIONS,
 } from "@/lib/attachments/prompt-attachments";
-import { pathBasename, useWorkspace } from "@/lib/workspace/workspace-store";
+import { useWorkspace } from "@/lib/workspace/workspace-store";
 import { skillDisplayName, useSkills } from "@/lib/skills/skills";
 import { useSubagents } from "@/lib/subagent/subagents";
 import { SubagentAvatar } from "@/components/custom-ui/subagent-avatar";
@@ -117,12 +112,6 @@ import { useHtmlDark } from "@/lib/settings/use-html-dark";
  * - 交互细节（悬浮开合、钉住、互斥、瞬时切换）都在 SearchableCategorySub，那里
  *   逐条写了为什么。
  */
-
-/** dialog 文件类型过滤（与 prompt-attachments 白名单同源） */
-const ATTACHMENT_DIALOG_EXTENSIONS = [
-  "png", "jpg", "jpeg", "gif", "webp",
-  "pdf", "doc", "docx", "ppt", "pptx", "xls", "xlsx", "csv", "txt", "md", "rtf",
-];
 
 /** 关闭整个「+」菜单。面板（Popover）只知道自己那一层，选中条目 / 点管理
  *  入口后要连菜单一起收掉，开关在 ComposerPlusMenu 手上，经 context 递下来 */
@@ -187,7 +176,7 @@ export const ComposerPlusMenu: FC<{
   // 左栏「模式」行透出当前档位：快照是按 threadId 存的全局 store（ModePicker
   // 也在订阅同一份），这里多读一次无副作用，只为不点进子菜单就知道当前档位
   const modeSnap = useSessionMode(threadId);
-  const { pick, fileInput } = useAddAttachments();
+  const { pick, fileInput } = useAttachmentPicker();
   // 菜单开关上提到这里：搜索面板选中条目后要能反手把整个菜单关掉
   const [menuOpen, setMenuOpen] = useState(false);
   const [libraryPickerOpen, setLibraryPickerOpen] = useState(false);
@@ -353,138 +342,18 @@ const MenuEmpty: FC<{ children: ReactNode }> = ({ children }) => (
 
 /* ------------------------------------------------------------------ 附件 */
 
-/** base64 → Uint8Array（逐字符填环避免超长调用栈），attachment_read_base64 回程解码用。
- *  显式 ArrayBuffer 泛型满足 BlobPart（同 plugin-panel-host 的先例） */
-function b64ToBytes(base64: string): Uint8Array<ArrayBuffer> {
-  const binary = atob(base64);
-  const bytes = new Uint8Array(new ArrayBuffer(binary.length));
-  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-  return bytes;
-}
-
-/** 附件添加。桌面端 系统对话框 拿绝对路径后分两类：
- *  - 图片：读盘成字节（Rust attachment_read_base64，24MiB 传输 sanity 上限）
- *    合成 File 走与粘贴同一条 adapter 管线——草稿缩略图、发送 data URL 内联、
- *    转录 image 块与粘贴图片完全同构。超限图不再丢：sidecar 会按模型
- *    inputLimits.images.resize 缩放/转码后仍送进上下文（2MiB 是服务端内联
- *    闸门，不是添加门槛）；
- *  - 文档：仍走 file:// 路径的 file part——零落盘零复制，sidecar 原位引用。
- *  网页端退回 <input type=file>（File 直进 adapter），粘贴场景见
- *  cm-composer-input。图片沿用单条 4 张的添加时闸门；文档不拦添加
- *  （数量由 sidecar 裁决折算说明行）。
- *  不按模型能力隐藏——纯文本模型发图由 sidecar 硬门折算占位说明，UI 恒可用。 */
-const useAddAttachments = () => {
-  const aui = useAui();
+/** 「+」菜单附件入口：校验/图片张数闸门/添加全部走共用 useAddAttachments
+ *  （粘贴、整页拖拽同源），这里只负责系统对话框与网页端隐藏 input。 */
+const useAttachmentPicker = () => {
   const inputRef = useRef<HTMLInputElement>(null);
-
-  /** 图片张数闸门（与草稿内已有图片合并计数）；返回是否放行 */
-  const allowImage = (count: number): boolean => {
-    if (count < PROMPT_IMAGE_MAX_COUNT) return true;
-    toast.error(`单条消息最多 ${PROMPT_IMAGE_MAX_COUNT} 张图片`);
-    return false;
-  };
-
-  const addPaths = async (paths: string[]) => {
-    const imageCount = (aui.composer.getState().attachments ?? []).filter(
-      (a) => a.type === "image",
-    ).length;
-    let imageTaken = 0;
-    for (const p of paths) {
-      const name = pathBasename(p);
-      // dialog 只给路径、不给 MIME，判类必须走 FromName 那条（见其注释）
-      const kind = promptFileKindFromName(name);
-      if (!kind) {
-        toast.error(
-          `「${name}」不是支持的附件（图片 PNG/JPEG/GIF/WebP，或文档 PDF/Word/Excel/PPT/TXT/MD/CSV）`,
-        );
-        continue;
-      }
-      const isImage = kind === "image";
-      if (isImage) {
-        if (!allowImage(imageCount + imageTaken)) continue;
-      }
-      const mime = isImage ? imageMimeFromName(name) : docMimeFromName(name);
-
-      if (isImage) {
-        // 图片读盘合成 File，与粘贴同一条 adapter 管线（有缩略图预览、
-        // 发送内联 data URL、超限在添加时就 toast 而非发送后被静默省略）
-        try {
-          const res = await invoke<{ base64: string; size: number }>(
-            "attachment_read_base64",
-            { path: p },
-          );
-          imageTaken += 1;
-          await aui.composer
-            .addAttachment(new File([b64ToBytes(res.base64)], name, { type: mime ?? "image/png" }))
-            .catch(() => {});
-        } catch (err) {
-          toast.error(
-            err === "too-large"
-              ? `「${name}」超过 ${(PROMPT_IMAGE_MAX_BYTES / (1024 * 1024)).toFixed(0)}MiB 上限`
-              : `「${name}」读取失败`,
-          );
-        }
-        continue;
-      }
-
-      // 文档保持原路径载荷：原路径编码成 file:// URL 进 content（裸绝对路径
-      // 会被 runtime 的 toMediaWireUrl 误包成 base64 data URL；file:// 可原样
-      // 通过），发送时 extractPromptAttachments 再解回本地路径进 path 载荷
-      const fileUrl = `file://${p
-        .replace(/\\/g, "/")
-        .split("/")
-        .map(encodeURIComponent)
-        .join("/")}`;
-      await aui.composer
-        .addAttachment({
-          type: kind,
-          name,
-          contentType: mime ?? "application/octet-stream",
-          content: [
-            {
-              type: "file",
-              data: fileUrl,
-              mimeType: mime ?? "application/octet-stream",
-              filename: name,
-              sourceType: "url",
-            },
-          ],
-        })
-        .catch(() => {});
-    }
-  };
-
-  const onPicked = (files: FileList | null) => {
-    const list = Array.from(files ?? []);
-    if (list.length === 0) return;
-    const accepted: File[] = [];
-    for (const file of list) {
-      const err = validatePromptFile(file);
-      if (err) toast.error(err);
-      else accepted.push(file);
-    }
-    const imageCount = (aui.composer.getState().attachments ?? []).filter(
-      (a) => a.type === "image",
-    ).length;
-    let imageTaken = 0;
-    void (async () => {
-      for (const file of accepted) {
-        const isImage = promptFileKind(file.name, file.type) === "image";
-        if (isImage) {
-          if (!allowImage(imageCount + imageTaken)) continue;
-          imageTaken += 1;
-        }
-        await aui.composer.addAttachment(file).catch(() => {});
-      }
-    })();
-  };
+  const { addFiles, addPaths } = useAddAttachments();
 
   /** 打开系统文件选择器（网页端走隐藏 input） */
   const pick = () => {
     if (isDesktop()) {
       void openDialog({
         multiple: true,
-        filters: [{ name: "支持的附件", extensions: ATTACHMENT_DIALOG_EXTENSIONS }],
+        filters: [{ name: "支持的附件", extensions: [...PROMPT_ATTACHMENT_EXTENSIONS] }],
       }).then((picked) => {
         if (!picked) return;
         void addPaths(Array.isArray(picked) ? picked : [picked]);
@@ -498,11 +367,11 @@ const useAddAttachments = () => {
     <input
       ref={inputRef}
       type="file"
-      accept="image/png,image/jpeg,image/gif,image/webp,.pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.csv,.txt,.md,.rtf"
+      accept={PROMPT_ATTACHMENT_ACCEPT}
       multiple
       hidden
       onChange={(e: ChangeEvent<HTMLInputElement>) => {
-        onPicked(e.target.files);
+        void addFiles(Array.from(e.target.files ?? []));
         e.target.value = "";
       }}
     />

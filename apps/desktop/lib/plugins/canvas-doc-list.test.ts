@@ -4,12 +4,17 @@
  * （画布档给页框摘要，Univer 快照档只报名称，坏档照常列出打 corrupt）。
  */
 import { describe, expect, mock, test } from "bun:test";
+// mock.module 是整模块替换且同进程泄漏：只给几个导出会让后续文件按名导入
+// （fsReadFileBase64/fsStatMany…）在链接期直接失败，整套运行时用例静默不跑。
+// 先取真实模块再覆盖本文件需要的两个函数，泄漏出去的仍是完整模块。
+import * as realWorkspaceFs from "../workspace/fs";
 
 // fs 走 桌面桥命令，测试里替换成内存目录树
 const tree = new Map<string, string>();
 const dirs = new Set<string>();
 
 mock.module("@/lib/workspace/fs", () => ({
+  ...realWorkspaceFs,
   fsListDir: async (_cwd: string | null, dir: string) => {
     const prefix = dir ? `${dir}/` : "";
     const entries = new Map<string, { name: string; dir: boolean }>();

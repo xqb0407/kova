@@ -6,6 +6,7 @@
  */
 export * from "./worktrees";
 export * from "./queue";
+export * from "./prompt-attachments";
 export * from "./steer";
 export * from "./stamp";
 export * from "./transcript";

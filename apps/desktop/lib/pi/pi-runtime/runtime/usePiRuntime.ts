@@ -37,7 +37,11 @@ import {
 } from "./ThreadController";
 import { createPiThreadState, type PiThreadState } from "./threadState";
 import type { PiClient, PiQueueEntry, PiThreadMetadata } from "../types";
-import { base64ImageFile } from "@/lib/attachments/prompt-attachments";
+import {
+  base64ImageFile,
+  isImageMimeOk,
+  localPathToFileUrl,
+} from "@/lib/attachments/prompt-attachments";
 import { previewQueueContent } from "@/lib/pi/queue-preview";
 import {
   responseForToolApproval,
@@ -363,7 +367,8 @@ if (isDesktop()) installRestartReconcile(() => lastRegistry);
 
 /** 排队内容退回 composer（v3.1 导出）：文本追加进草稿（多条 \n\n 连接，
  *  草稿已有内容时追加不覆盖）、图片还原成附件（纯文本模型按 gate 跳过并
- *  提示一次）；「询问」引用回填成 composer 的引用预览（不再塞裸 `>` 文本）。
+ *  提示一次）、文档按 path/data 还原成文档附件（桌面零拷贝 / 网页内联）；
+ *  「询问」引用回填成 composer 的引用预览（不再塞裸 `>` 文本）。
  *  调用方：停止生成（只回填最后一条，见 onCancel）与队列条「编辑」（单条
  *  退回，改完重发）；「删除」是纯删除不走这里。返回成功还原的条目数。 */
 export const restoreQueueItemsToComposer = async (
@@ -408,15 +413,44 @@ export const restoreQueueItemsToComposer = async (
   let index = 0;
   for (const item of items) {
     for (const attachment of item.attachments ?? []) {
-      if (!attachment.data) continue;
-      const file = base64ImageFile(
-        attachment.name,
-        attachment.mimeType,
-        attachment.data,
-        index++,
-      );
-      if (!file) continue;
-      await aui.composer.addAttachment(file).catch(() => {});
+      const mimeType = attachment.mimeType || "application/octet-stream";
+      const name = attachment.name;
+      if (isImageMimeOk(mimeType)) {
+        if (!attachment.data) continue;
+        const file = base64ImageFile(
+          name,
+          mimeType,
+          attachment.data,
+          index++,
+        );
+        if (!file) continue;
+        await aui.composer.addAttachment(file).catch(() => {});
+        continue;
+      }
+      // 文档：path（桌面端）→ file:// 零拷贝；data（网页端）→ data URL 内联。
+      // 与 composer 直选的文档附件同形，发送时 extractPromptAttachments 再还原
+      const url = attachment.path
+        ? localPathToFileUrl(attachment.path)
+        : attachment.data
+          ? `data:${mimeType};base64,${attachment.data}`
+          : "";
+      if (!url) continue;
+      await aui.composer
+        .addAttachment({
+          type: "document",
+          name: name ?? "attachment",
+          contentType: mimeType,
+          content: [
+            {
+              type: "file",
+              data: url,
+              mimeType,
+              filename: name ?? "attachment",
+              sourceType: "url",
+            },
+          ],
+        })
+        .catch(() => {});
     }
   }
   return items.length;
