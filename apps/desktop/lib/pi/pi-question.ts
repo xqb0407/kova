@@ -15,4 +15,5 @@ export {
   removePendingQuestion,
   usePendingQuestions,
   answerQuestion,
+  sendQuestionPartial,
 } from "@/lib/pi/pi-interactions";

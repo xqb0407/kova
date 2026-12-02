@@ -53,7 +53,15 @@ function summarizeInput(toolName: string, input: unknown): string {
         ? i.file_path
         : toolName === "write" || toolName === "edit"
           ? `${i.file_path ?? ""}${i.old_string !== undefined || i.edits !== undefined ? "（修改）" : "（新建）"}`
-          : toolName === "mcp"
+          : toolName === "kb_write"
+            ? `${i.path ?? i.title ?? i.dir ?? ""}（${
+                i.mode === "append"
+                  ? "追加"
+                  : i.mode === "overwrite"
+                    ? "覆盖"
+                    : "新建"
+              }）`
+            : toolName === "mcp"
             ? `${i.tool ?? ""}${typeof i.args === "object" && i.args !== null ? ` ${JSON.stringify(i.args)}` : ""}`
             : undefined;
   const s = typeof raw === "string" ? raw : JSON.stringify(input);

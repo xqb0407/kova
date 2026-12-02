@@ -39,6 +39,8 @@ export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
       {
         "title": "Added",
         "items": [
+          "设置 → 智能体 → 智能体配置新增「提问设置」：全局默认 / 目标模式 / 计划模式可分别选择「阻塞 / 跳过 / 自动」，决定 Question 工具是否等待回答",
+          "目标模式的提问卡新增 60 秒宽限：倒计时期间可继续作答或点「继续等待」续期；超时保留已答内容，未答的题按推荐项或最合理假设继续，不再把整组答案一刀切换成推荐项",
           "产物 / 文件面板的 Markdown 预览改用资料库同款富文本编辑器：可直接在预览里所见即所得地改，顶栏「源码」仍可切到带行号的原文；Cmd/Ctrl+F 查找替换与插入图片一并可用，语法超出富文本能力时自动退回只读预览并给出提示",
           "run_code 脚本可调用 MCP：网关 `mcp` 与 `mcp__*` 直连工具都进脚本工具面，审批 / 审计与直接调用走同一条链；网关的 search / describe / status 以及 WebFetch / WebSearch 额外返回结构化 `data`，脚本不必解析文本",
           "run_code 卡片把模型侧输出拆成文本段、控制台与外置回执分别展示，`==> text` 之类的标记不再直接铺给用户；脚本高亮跟随浅色 / 深色主题"
@@ -481,6 +483,8 @@ export const CHANGELOG_ENTRIES_EN: readonly ChangelogEntry[] = [
       {
         "title": "Added",
         "items": [
+          "Settings → Agent → Agent config adds \"Question settings\": choose Block / Skip / Auto separately for the global default, Goal mode and Plan mode to control whether the Question tool waits for an answer",
+          "Goal-mode question cards now have a 60-second grace period: answer or choose \"Keep waiting\" during the countdown; on timeout, answered questions are kept and the rest continue with the recommended option or best assumption instead of replacing the whole answer set",
           "Markdown preview in the artifact / file panel now uses the library's rich-text editor: edit in place from the preview, switch to the line-numbered source with \"Source\", use Cmd/Ctrl+F find and replace, and insert images; content beyond the rich-text schema falls back to a read-only preview with a notice",
           "run_code scripts can call MCP: the `mcp` gateway and `mcp__*` direct tools are both available to scripts, with the same approval and audit chain as direct calls; gateway search / describe / status plus WebFetch / WebSearch also return structured `data`, so scripts no longer parse text",
           "The run_code card splits model-side output into text sections, console output, and externalized receipts; markers like `==> text` are no longer shown to users, and syntax colors follow the light and dark themes"

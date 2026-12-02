@@ -29,6 +29,7 @@ export const LibraryReferencePicker: FC<{
       onOpenChange={onOpenChange}
       title={tt("library.referencePicker.title")}
       description={tt("library.referencePicker.description")}
+      notesOnly
       onConfirm={(entries, root) => {
         const tokens = entries.map((entry) =>
           buildLibraryDirective({

@@ -177,6 +177,8 @@ export interface FileExplorerProps {
   fileMenuPrefix?: (rel: string, name: string) => ReactNode;
   /** 文件菜单「引用到对话」（资料库根才提供；AI 产物树不传） */
   onReferenceFile?: (rel: string, name: string) => void;
+  /** 文件菜单「创建副本」（资料库根才提供；AI 产物树不传） */
+  onDuplicateFile?: (rel: string, name: string) => void;
   /** 应用内删除成功后的回调（资料库清理元数据行 + 引用守卫重校验） */
   onDeleted?: (rel: string, isDir: boolean) => void;
   /** 应用内改名成功后的回调（页面更新选中项 + 迁移标签元数据；目录按前缀迁移） */
@@ -471,6 +473,7 @@ export const FileExplorer: FC<FileExplorerProps> = ({
   labelForName,
   fileMenuPrefix,
   onReferenceFile,
+  onDuplicateFile,
   onDeleted,
   onRenamed,
   isReferenced,
@@ -1379,6 +1382,11 @@ export const FileExplorer: FC<FileExplorerProps> = ({
                 {onReferenceFile && (
                   <MenuItem onClick={() => onReferenceFile(menu.rel, menu.name)}>
                     {t("library.common.reference")}
+                  </MenuItem>
+                )}
+                {onDuplicateFile && (
+                  <MenuItem onClick={() => onDuplicateFile(menu.rel, menu.name)}>
+                    {t("library.explorer.duplicate")}
                   </MenuItem>
                 )}
                 {fileMenuPrefix?.(menu.rel, menu.name)}

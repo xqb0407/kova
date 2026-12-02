@@ -252,7 +252,7 @@ export const ComposerPlusMenu: FC<{
                     }}
                   >
                     <LibraryIcon className="text-muted-foreground size-3.5 shrink-0" />
-                    引用资料库文件…
+                    引用资料库笔记…
                   </DropdownMenuItem>
                 )}
                 {/* 提示词优化：草稿交给会话模型 one-shot 改写后回填；空草稿/

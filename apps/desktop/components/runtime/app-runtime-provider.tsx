@@ -466,7 +466,7 @@ export function AppRuntimeProvider({ children }: { children: React.ReactNode }) 
     void invoke("sync_webview_surface").catch(() => {});
   }, [desktop, splashDone]);
 
-  // 升级检查：桌面端启动约 10s 后静默查一次（Rust 侧有 12h 节流、自动检查开关、
+  // 升级检查：桌面端启动约 10s 后静默查一次（宿主侧有 12h 节流、自动检查开关、
   // 失败静默——这里只管"有新版本且未忽略"时弹一条可一键升级的 toast）。
   useEffect(() => {
     if (!desktop) return;    const timer = setTimeout(() => {
@@ -477,7 +477,7 @@ export function AppRuntimeProvider({ children }: { children: React.ReactNode }) 
           const fallbackUrl = info.downloadUrl ?? info.pageUrl;
           toast.add({
             title: `发现新版本 ${info.latest}`,
-            description: `当前 ${info.current}，可一键更新（装完自动重启）`,
+            description: `当前 ${info.current}，可一键更新`,
             status: "info",
             duration: 15000,
             action: {
@@ -494,22 +494,25 @@ export function AppRuntimeProvider({ children }: { children: React.ReactNode }) 
                     title: `正在更新到 ${info.latest}`,
                     description: `${p.message}${pct !== null ? ` · ${pct}%` : ""}`,
                   });
-                }).catch((err) => {
-                  toast.update(id, {
-                    status: "error",
-                    title: "自动更新失败",
-                    description: `${err instanceof Error ? err.message : String(err)}`,
-                    duration: 12000,
-                    action: {
-                      label: "网页下载",
-                      onClick: () => {
-                        if (fallbackUrl) {
-                          void invoke("open_external", { url: fallbackUrl }).catch(() => {});
-                        }
+                })
+                  // macOS / Windows 回退网页下载会正常 resolve，常驻 loading 要收尾
+                  .then(() => toast.dismiss(id))
+                  .catch((err) => {
+                    toast.update(id, {
+                      status: "error",
+                      title: "自动更新失败",
+                      description: `${err instanceof Error ? err.message : String(err)}`,
+                      duration: 12000,
+                      action: {
+                        label: "网页下载",
+                        onClick: () => {
+                          if (fallbackUrl) {
+                            void invoke("open_external", { url: fallbackUrl }).catch(() => {});
+                          }
+                        },
                       },
-                    },
+                    });
                   });
-                });
               },
             },
           });

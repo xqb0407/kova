@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -95,8 +95,12 @@ describe("kb 工具", () => {
   const search = tools.find((tool) => tool.name === "kb_search")!;
   const read = tools.find((tool) => tool.name === "kb_read")!;
 
-  it("注册 kb_search / kb_read", () => {
-    expect(tools.map((tool) => tool.name)).toEqual(["kb_search", "kb_read"]);
+  it("注册 kb_search / kb_read / kb_write", () => {
+    expect(tools.map((tool) => tool.name)).toEqual([
+      "kb_search",
+      "kb_read",
+      "kb_write",
+    ]);
   });
 
   it("空查询直接拒绝，不触发任何索引", async () => {
@@ -144,6 +148,24 @@ describe("kb 工具成功路径（local storage）", () => {
       i === 1799 ? "LINE-1800 长笔记目标行" : `line ${i} ${"x".repeat(40)}`,
     );
     writeFileSync(join(library, "项目", "demo", "长笔记.md"), longLines.join("\n"));
+    // 知识库清单：kb_write 未指定目录时默认落用户级收件箱（库页可见）
+    writeFileSync(
+      join(library, ".knowledge-bases.json"),
+      JSON.stringify({
+        version: 1,
+        kbs: [
+          {
+            id: "kb-inbox",
+            name: "收件箱",
+            folder: "知识库/收件箱",
+            scope: "user",
+            workspaceIds: [],
+            default: true,
+            createdAt: "2026-01-01T00:00:00.000Z",
+          },
+        ],
+      }),
+    );
     writeFileSync(
       join(library, "项目", "demo", "原生笔记.knote"),
       JSON.stringify({
@@ -306,5 +328,115 @@ describe("kb 工具成功路径（local storage）", () => {
     const text = await run(search, { query: "迁移", scope: "library" });
     expect(text).toContain("path=项目/demo/部署.md");
     expect(text).toContain("## library");
+  });
+
+  it("kb_write create：按标题生成唯一笔记 + frontmatter + cite", async () => {
+    const tools = buildKnowledgeTools({ cwd: project });
+    const write = tools.find((tool) => tool.name === "kb_write")!;
+    const text = await run(write, {
+      mode: "create",
+      title: "产品需求 PRD",
+      dir: "项目/demo",
+      tags: ["prd", "需求"],
+      content: "# 需求\n\n第一版\n",
+    });
+    expect(text).toContain("saved: 项目/demo/产品需求 PRD.md");
+    expect(text).toContain("mode: create");
+    expect(text).toContain("cite: [资料库：产品需求 PRD]");
+    const saved = readFileSync(
+      join(library, "项目", "demo", "产品需求 PRD.md"),
+      "utf8",
+    );
+    expect(saved.startsWith("---\n")).toBe(true);
+    expect(saved).toContain('title: "产品需求 PRD"');
+    expect(saved).toContain('tags: ["prd", "需求"]');
+    expect(saved).toContain("第一版");
+
+    // kb_read 能读回标题/标签（frontmatter 单行标量）
+    const read = tools.find((tool) => tool.name === "kb_read")!;
+    const readText = await run(read, {
+      source: "library",
+      path: "项目/demo/产品需求 PRD.md",
+    });
+    expect(readText).toContain('title: 产品需求 PRD');
+    expect(readText).toContain('tags: ["prd", "需求"]');
+
+    // 同名再建：自动加序号，不覆盖已有笔记
+    const second = await run(write, {
+      mode: "create",
+      title: "产品需求 PRD",
+      dir: "项目/demo",
+      content: "第二版\n",
+    });
+    expect(second).toContain("产品需求 PRD (2).md");
+    expect(
+      readFileSync(join(library, "项目", "demo", "产品需求 PRD (2).md"), "utf8"),
+    ).not.toContain("第一版");
+  });
+
+  it("kb_write append / overwrite：追加与整体替换", async () => {
+    const tools = buildKnowledgeTools({ cwd: project });
+    const write = tools.find((tool) => tool.name === "kb_write")!;
+    const rel = "项目/demo/更新测试.md";
+    await run(write, { mode: "create", path: rel, content: "v1\n" });
+    const file = join(library, "项目", "demo", "更新测试.md");
+    expect(readFileSync(file, "utf8")).toBe("v1\n");
+
+    await run(write, { mode: "append", path: rel, content: "v2\n" });
+    expect(readFileSync(file, "utf8")).toBe("v1\n\nv2\n");
+
+    await run(write, { mode: "overwrite", path: rel, content: "v3\n" });
+    expect(readFileSync(file, "utf8")).toBe("v3\n");
+
+    // 覆盖不存在的目标：明确报错而不是悄悄新建
+    const missing = await run(write, {
+      mode: "overwrite",
+      path: "项目/demo/不存在.md",
+      content: "x",
+    });
+    expect(missing).toContain("No such library note");
+  });
+
+  it("kb_write create 未指定目录：落默认知识库（库页可见）", async () => {
+    const tools = buildKnowledgeTools({ cwd: project });
+    const write = tools.find((tool) => tool.name === "kb_write")!;
+    const text = await run(write, {
+      mode: "create",
+      title: "收件箱笔记",
+      content: "inbox\n",
+    });
+    expect(text).toContain("saved: 知识库/收件箱/收件箱笔记.md");
+    expect(text).not.toContain("outside the library's knowledge bases");
+    expect(
+      existsSync(join(library, "知识库", "收件箱", "收件箱笔记.md")),
+    ).toBe(true);
+  });
+
+  it("kb_write 拒绝越界路径、.knote 与显式 create 撞名", async () => {
+    const tools = buildKnowledgeTools({ cwd: project });
+    const write = tools.find((tool) => tool.name === "kb_write")!;
+    expect(
+      await run(write, { mode: "create", path: "../etc/passwd.md", content: "x" }),
+    ).toContain("relative path");
+    expect(
+      await run(write, { mode: "create", path: "/etc/passwd.md", content: "x" }),
+    ).toContain("relative path");
+    expect(
+      await run(write, {
+        mode: "create",
+        path: "项目/demo/原生.knote",
+        content: "x",
+      }),
+    ).toContain("only writes Markdown");
+    expect(
+      await run(write, {
+        mode: "create",
+        path: "项目/demo/部署.md",
+        content: "x",
+      }),
+    ).toContain("already exists");
+    expect(
+      existsSync(join(library, "项目", "demo", "原生.knote")),
+    ).toBe(false);
   });
 });

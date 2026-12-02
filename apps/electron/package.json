@@ -15,17 +15,20 @@
     "e2e:goal-inbox": "node scripts/e2e-goal-inbox.mjs",
     "e2e:media": "node scripts/e2e-media-capability.mjs",
     "e2e:file-tree": "node scripts/e2e-file-tree.mjs",
+    "e2e:library-notes": "node scripts/e2e-library-notes.mjs",
+    "e2e:question-settings": "node scripts/e2e-question-settings.mjs",
     "e2e:storage": "bun scripts/e2e-storage.mjs",
     "dist": "electron-builder",
     "dist:dev": "electron-builder --config electron-builder.dev.yml"
   },
   "dependencies": {
-    "node-pty": "^1.0.0",
     "automation-core": "workspace:*",
-    "pi-protocol": "workspace:*",
-    "uhp-protocol": "workspace:*",
-    "pi-sandbox": "workspace:*",
+    "electron-updater": "^6.8.11",
+    "node-pty": "^1.0.0",
     "pi-edit-match": "workspace:*",
+    "pi-protocol": "workspace:*",
+    "pi-sandbox": "workspace:*",
+    "uhp-protocol": "workspace:*",
     "ws": "^8.18.0"
   },
   "devDependencies": {

@@ -141,6 +141,8 @@ export const enLibrary: typeof zhLibrary = {
     copyPath: "Copy path",
     copyRelPath: "Copy relative path",
     copyFailed: "Copy failed",
+    duplicate: "Duplicate",
+    duplicateSuffix: "copy",
     renameDesc: 'Rename "{name}"',
     location: "Location: {dir}",
     rootDir: "Root",
@@ -362,7 +364,9 @@ export const enLibrary: typeof zhLibrary = {
     notReady: "Library isn't ready; can't insert a reference",
     composerNotReady: "The composer isn't ready; couldn't insert the reference",
     noMatch: 'No files match "{query}"',
+    noMatchNotes: 'No notes match "{query}"',
     empty: "No files in the library yet",
+    emptyNotes: "No notes in the library yet",
     title: "Select from library",
     description:
       "Multi-select is supported. References don't copy files—AI reads the original on demand, so content stays current.",
