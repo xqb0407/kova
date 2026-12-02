@@ -410,56 +410,56 @@ export const Composer: FC<{ empty?: boolean }> = ({ empty = false }) => {
             审批卡讲的是「这一轮卡在哪等你」，两者同时在场时目标态在更下面一层，
             视线自然先落在阻塞上 */}
         <GoalStrip />
-        <ComposerPrimitive.AttachmentDropzone asChild>
-          {/* 实心卡：无描边无阴影，只有 --background 底色，不再做毛玻璃。
-              欢迎页（空会话）与有消息后同一套皮。
-              拖拽的描边反馈仍落在这张卡上：平时 border-transparent 占位，
-              拖拽时换 ring 色，不因描边有无产生 1px 跳动 */}
+        {/* 拖拽附件反馈由整窗全屏遮罩承担（chat-file-drop.tsx）：别在这里挂
+            AttachmentDropzone——它靠自己的 drop/dragleave 复位 data-dragging，
+            而整窗 capture 会先拦下文件 drop，状态会卡住、虚线描边不消失。 */}
+        {/* 实心卡：无描边无阴影，只有 --background 底色，不再做毛玻璃。
+            欢迎页（空会话）与有消息后同一套皮 */}
+        <div
+          data-slot="aui_composer-shell"
+          data-optimizing={optimizing ? "true" : undefined}
+          className={cn(
+            // z-10：底栏灰带向上垫到卡片圆角后面（见下方 footer 的 -mt），
+            // 卡片必须盖在灰带上，圆角缺口里透出的才是灰而不是被灰盖住
+            "relative z-10 flex w-full cursor-text flex-col rounded-(--composer-radius) transition-[background-color,border-color]",
+            // 两种状态各一层很淡的投影：空会话（欢迎页）只压底影，让整张卡从
+            // 背景上浮起来；进入对话后换成四周环境影（参考主流输入框），
+            // 卡片四周都有极轻的边界感，而不是只在下方拖一条影子
+            empty
+              ? "shadow-[0_2px_12px_rgb(0_0_0/0.06)]"
+              : "shadow-[0_0_8px_rgb(0_0_0/0.05)]",
+            "gap-1.5 border border-border bg-background p-(--composer-padding)",
+          )}
+        >
+          {/* 内层面板：display:contents，盒子不生成，正文照旧归外壳的 flex/gap 排。
+              但圆角要留着：优化遮罩与光团是 border-radius: inherit，从面板取，取到 0
+              会在卡片圆角处切出直角 */}
           <div
-            data-slot="aui_composer-shell"
-            data-optimizing={optimizing ? "true" : undefined}
-            className={cn(
-              // z-10：底栏灰带向上垫到卡片圆角后面（见下方 footer 的 -mt），
-              // 卡片必须盖在灰带上，圆角缺口里透出的才是灰而不是被灰盖住
-              "relative z-10 flex w-full cursor-text flex-col rounded-(--composer-radius) transition-[background-color,border-color]",
-              // 两种状态各一层很淡的投影：空会话（欢迎页）只压底影，让整张卡从
-              // 背景上浮起来；进入对话后换成四周环境影（参考主流输入框），
-              // 卡片四周都有极轻的边界感，而不是只在下方拖一条影子
-              empty
-                ? "shadow-[0_2px_12px_rgb(0_0_0/0.06)]"
-                : "shadow-[0_0_8px_rgb(0_0_0/0.05)]",
-              "gap-1.5 border border-border bg-background p-(--composer-padding) data-[dragging=true]:border-ring data-[dragging=true]:border-dashed data-[dragging=true]:bg-[color-mix(in_oklab,var(--color-accent)_25%,var(--color-background))]",
-            )}
+            data-slot="aui_composer-panel"
+            className="contents rounded-(--composer-radius)"
           >
-            {/* 内层面板：display:contents，盒子不生成，正文照旧归外壳的 flex/gap 排。
-                但圆角要留着：优化遮罩与光团是 border-radius: inherit，从面板取，取到 0
-                会在卡片圆角处切出直角 */}
-            <div
-              data-slot="aui_composer-panel"
-              className="contents rounded-(--composer-radius)"
+            {/* 优化进行中的卡内多色晕染（三个模糊光团各自漂移，样式见 globals.css）：
+                必须是面板首个子节点——它绝对定位垫底，后面的输入区/底栏都是
+                relative 定位元素、按 DOM 顺序盖在它上面，正文因此完全不被染色 */}
+            {optimizing && (
+              <div aria-hidden className="aui-optimize-flow">
+                <div className="aui-optimize-blob aui-optimize-blob-1" />
+                <div className="aui-optimize-blob aui-optimize-blob-2" />
+                <div className="aui-optimize-blob aui-optimize-blob-3" />
+              </div>
+            )}
+            <ComposerQuotePreview />
+            <ComposerAttachments />
+            <LibraryAutoHintsBar hidden={optimizing} />
+            <ImeEnterGuard
+              send={sendMessage}
+              interceptSend={interceptSend}
+              noModel={noModel}
+              noModelHint={gate.hint}
+              hasMissingRefs={missingRefs}
+              blocked={optimizing}
+              queueCount={queueState.followUp.length}
             >
-              {/* 优化进行中的卡内多色晕染（三个模糊光团各自漂移，样式见 globals.css）：
-                  必须是面板首个子节点——它绝对定位垫底，后面的输入区/底栏都是
-                  relative 定位元素、按 DOM 顺序盖在它上面，正文因此完全不被染色 */}
-              {optimizing && (
-                <div aria-hidden className="aui-optimize-flow">
-                  <div className="aui-optimize-blob aui-optimize-blob-1" />
-                  <div className="aui-optimize-blob aui-optimize-blob-2" />
-                  <div className="aui-optimize-blob aui-optimize-blob-3" />
-                </div>
-              )}
-              <ComposerQuotePreview />
-              <ComposerAttachments />
-              <LibraryAutoHintsBar hidden={optimizing} />
-              <ImeEnterGuard
-                send={sendMessage}
-                interceptSend={interceptSend}
-                noModel={noModel}
-                noModelHint={gate.hint}
-                hasMissingRefs={missingRefs}
-                blocked={optimizing}
-                queueCount={queueState.followUp.length}
-              >
               <CmComposerInput
                 submitMode={submitMode}
                 blocked={optimizing}
@@ -472,16 +472,15 @@ export const Composer: FC<{ empty?: boolean }> = ({ empty = false }) => {
                 }
                 className={`aui-composer-input relative min-h-14 w-full px-2 py-1 text-base leading-6 [&_.cm-editor]:bg-transparent [&_.cm-editor]:outline-none [&_.cm-editor]:max-h-48 [&_.cm-scroller]:overscroll-contain [&_.cm-scroller]:overflow-y-auto [&_.cm-placeholder]:text-[0.9375rem] [&_.cm-placeholder]:pointer-events-none [&_.cm-placeholder]:truncate ${directiveChipVariants}`}
               />
-              </ImeEnterGuard>
-              <ComposerAction
-                optimizing={optimizing}
-                canOptimize={draftHasText && !noModel && !optimizing}
-                onOptimize={handleOptimize}
-              />
-              {optimizing && <PromptOptimizeOverlay onCancel={handleCancelOptimize} />}
-            </div>
+            </ImeEnterGuard>
+            <ComposerAction
+              optimizing={optimizing}
+              canOptimize={draftHasText && !noModel && !optimizing}
+              onOptimize={handleOptimize}
+            />
+            {optimizing && <PromptOptimizeOverlay onCancel={handleCancelOptimize} />}
           </div>
-        </ComposerPrimitive.AttachmentDropzone>
+        </div>
         {/* 工作目录 / 分支底栏：卡片正下方的一条同宽浅灰带，下缘跟卡片同圆角
             （参考设计：白输入卡 + 灰底「选择文件夹」条）。谁在哪个目录里跑是
             这一轮的运行上下文、不是输入内容，所以仍挂在卡片外面，只是视觉上

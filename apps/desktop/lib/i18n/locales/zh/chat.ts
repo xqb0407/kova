@@ -291,6 +291,8 @@ export const zhChat = {
   },
   composer: {
     modeAria: "会话模式",
+    dropFilesTitle: "松开以添加附件",
+    dropFilesHint: "支持图片与文档，可一次拖入多个文件",
     staleRef: "有引用已失效，请先移除",
     optimizedToast: "提示词已优化",
     undo: "撤销",

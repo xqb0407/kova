@@ -2,8 +2,9 @@
  * 队列快照契约（设计文档 plans/session-context-design.md §5）。
  * 全量快照、整字段替换语义：任何增量深合并都是禁手，最后快照胜出。
  * 载荷不含 msg 帧——恢复项由前端按原载荷重建：文本 + 随快照携带的
- * 图片附件（文档类附件 sidecar 已落盘 .kova/attachments 并折算说明行，
- * 重发只需文本）。
+ * 附件（图片与文档）。入队帧尚未经过 preparePromptAttachments，文档既没
+ * 落盘也没折算说明行，所以文档必须随快照持久化，否则重启即丢；
+ * 重发时图片按 data、文档按 path/data 原样回填。
  */
 import { z } from "zod";
 
@@ -12,10 +13,10 @@ import { z } from "zod";
  *  拒绝兜底——错误文本在新链路无呈现面，见 desktop pi-queue-limit）。 */
 export const PROMPT_QUEUE_LIMIT = 5;
 
-/** 随快照携带的图片附件——**与 prompt 帧附件同形**（前端组装的
+/** 随快照携带的附件——**与 prompt 帧附件同形**（前端组装的
  *  { name, mimeType, data | path }，见 desktop lib/pi/pi-channel.ts 的
- *  PiPromptAttachment）：粘贴/网页端图片带 data（裸 base64，无 data: 前缀），
- *  dialog 路径直选图片带 path（派发/出队时按需读盘内联）。
+ *  PiPromptAttachment）：粘贴/网页端附件带 data（裸 base64，无 data: 前缀），
+ *  dialog 路径直选附件带 path（图片出队时按需读盘内联；文档原样引用）。
  *
  *  兼容性注记（2026-10-05 修复）：此前这里（连同 sidecar 的两处过滤）要求
  *  一个前端从不发送的 `type: "image"` 字段，导致队列快照/出队把图片全丢

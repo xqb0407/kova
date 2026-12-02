@@ -223,7 +223,7 @@ describe("dispatch: queue commands", () => {
     ).rejects.toThrow("no active turn to steer into: ghost");
   });
 
-  test("queue_pop carries the entry's image attachments", async () => {
+  test("queue_pop carries the entry's image and document attachments", async () => {
     resetQueueForTests();
     // 前端真实帧形状 { name, mimeType, data | path }（**没有** type 字段）：
     // 曾经这里的过滤器要求 type:"image"，与线上形状不符 → 带图排队项出队即丢图
@@ -233,6 +233,7 @@ describe("dispatch: queue commands", () => {
       attachments: [
         { name: "image-1.png", mimeType: "image/png", data: "AAAA" },
         { name: "readme.pdf", mimeType: "application/pdf", data: "CCCC" },
+        { name: "config.json", mimeType: "application/json", path: "/tmp/config.json" },
         { garbage: true },
       ],
     });
@@ -242,9 +243,11 @@ describe("dispatch: queue commands", () => {
     };
     expect(res.popped?.reqId).toBe("att-1");
     expect(res.popped?.text).toBe("带图消息");
-    // 形状过滤：只有合法图片（白名单 mime）随载荷走，脏帧/文档丢弃
+    // 形状过滤：合法图片与文档（白名单）随载荷走，脏帧丢弃
     expect(res.popped?.attachments).toEqual([
       { name: "image-1.png", mimeType: "image/png", data: "AAAA" },
+      { name: "readme.pdf", mimeType: "application/pdf", data: "CCCC" },
+      { name: "config.json", mimeType: "application/json", path: "/tmp/config.json" },
     ]);
     // 快照同样随行附件（重启采纳 → 泵直发重发不失真）
     const snap = getQueueStateForThread("t-att", "sess-att");
@@ -269,19 +272,83 @@ describe("dispatch: queue commands", () => {
     resetQueueForTests();
   });
 
-  test("queue snapshot carries image attachments for restored dispatch", () => {
+  test("queue_pop keeps document path attachments（文档不内联，重发按路径引用）", async () => {
+    resetQueueForTests();
+    enqueueTurn("att-doc", "t-att-doc", {
+      text: "带文档",
+      attachments: [
+        { name: "notes.txt", mimeType: "text/plain", path: "/nonexistent/notes.txt" },
+      ],
+    });
+    await dispatch("q-att-doc", { type: "queue_pop", threadId: "t-att-doc" });
+    const res = responses("q-att-doc").find((r) => r.type === "queue_popped") as {
+      popped?: { attachments?: unknown[] } | null;
+    };
+    expect(res.popped?.attachments).toEqual([
+      { name: "notes.txt", mimeType: "text/plain", path: "/nonexistent/notes.txt" },
+    ]);
+    resetQueueForTests();
+  });
+
+  test("queue snapshot carries image and document attachments for restored dispatch", () => {
     resetQueueForTests();
     enqueueTurn("att-2", "t-snap", {
       text: "带图消息",
-      attachments: [{ name: "image-1.jpg", mimeType: "image/jpeg", data: "BBBB" }],
+      attachments: [
+        { name: "image-1.jpg", mimeType: "image/jpeg", data: "BBBB" },
+        { name: "notes.md", mimeType: "text/markdown", path: "/tmp/notes.md" },
+      ],
     });
     const snapshot = snapshotOf("t-snap");
     expect(snapshot.items[0]?.attachments).toEqual([
       { name: "image-1.jpg", mimeType: "image/jpeg", data: "BBBB" },
+      { name: "notes.md", mimeType: "text/markdown", path: "/tmp/notes.md" },
     ]);
     // 无附件条目不带字段（向后兼容旧快照行）
     enqueueTurn("att-3", "t-snap", { text: "纯文本" });
     expect(snapshotOf("t-snap").items[1]?.attachments).toBeUndefined();
+    resetQueueForTests();
+  });
+
+  test("enqueue 时 data 文档先落盘：快照只带 path，JSONL 不背 base64", () => {
+    resetQueueForTests();
+    const cwd = mkdtempSync(path.join(tmpdir(), "pi-q-doc-"));
+    enqueueTurn("att-doc-stage", "t-doc-stage", {
+      text: "带文档",
+      cwd,
+      attachments: [
+        {
+          name: "config.json",
+          mimeType: "application/json",
+          data: Buffer.from('{"a":1}').toString("base64"),
+        },
+      ],
+    });
+    const att = snapshotOf("t-doc-stage").items[0]?.attachments?.[0] as {
+      path?: string;
+      data?: string;
+      name?: string;
+    };
+    expect(att?.name).toBe("config.json");
+    expect(att?.data).toBeUndefined();
+    expect(att?.path).toContain(path.join(".kova", "attachments"));
+    expect(readFileSync(att!.path!, "utf8")).toBe('{"a":1}');
+    resetQueueForTests();
+  });
+
+  test("远程会话不本地落盘：data 文档保持原样", () => {
+    resetQueueForTests();
+    enqueueTurn("att-doc-remote", "t-doc-remote", {
+      text: "远程文档",
+      cwd: "/remote/work",
+      remote: { projectId: "p" },
+      attachments: [
+        { name: "a.pdf", mimeType: "application/pdf", data: "JVBERi0=" },
+      ],
+    });
+    expect(snapshotOf("t-doc-remote").items[0]?.attachments).toEqual([
+      { name: "a.pdf", mimeType: "application/pdf", data: "JVBERi0=" },
+    ]);
     resetQueueForTests();
   });
 

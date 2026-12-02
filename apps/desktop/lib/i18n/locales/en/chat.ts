@@ -301,6 +301,8 @@ export const enChat: typeof zhChat = {
   },
   composer: {
     modeAria: "Session mode",
+    dropFilesTitle: "Drop to add attachments",
+    dropFilesHint: "Images or documents — drop multiple files at once",
     staleRef: "A reference went stale — remove it first",
     optimizedToast: "Prompt optimized",
     undo: "Undo",

@@ -1297,8 +1297,8 @@ export class PiClientBase implements PiClient {
 
   /** 弹出队首（4a：刷新接力泵的孤儿队列场景）。线程忙、链节仍在或队列
    *  暂停时 popped 为 null（sidecar 三保险），泵据此判定无孤儿、转由事件流
-   *  接力。附件为协议形状（{ name, mimeType, data }）——sidecar 已把 path-only
-   *  项读盘内联，重发只需 data。 */
+   *  接力。附件为协议形状（{ name, mimeType, data | path }）：图片的 path-only
+   *  项已由 sidecar 读盘内联，文档 path 原样透传（重发按路径引用）。 */
   async queuePop(threadId: string): Promise<PiQueueEntry | null> {
     const res = await this.transport.request<{
       popped?: {
