@@ -8,7 +8,7 @@ import { normalizeNoteTags } from "./library-note-meta";
 import { requestOpenLibraryFile } from "./knowledge-link";
 import {
   ensureDefaultUserKb,
-  ensureDefaultWorkspaceKb,
+  ensureWorkspaceNoteKb,
 } from "./knowledge-bases";
 import { getLibraryRootInfo } from "./library-root";
 import { nativeNoteFromMarkdown } from "@/lib/notes/native-markdown";
@@ -16,6 +16,7 @@ import { serializeNativeNote } from "@/lib/notes/native-note";
 import {
   findProjectByPath,
   getRegistryProjects,
+  projectDisplayName,
 } from "@/lib/pi/pi-projects";
 import { t } from "@/lib/i18n";
 
@@ -23,8 +24,8 @@ import { t } from "@/lib/i18n";
  * 「存为笔记」：把对话回答/划词选区写成知识库里的 Markdown。
  *
  * 落点（知识库是一等实体，见 lib/workspace/knowledge-bases.ts）：工作区会话
- * 进该工作区的**默认知识库**（`项目/<项目目录名>/默认知识库/`，懒创建）；
- * 任务会话（无 cwd）进用户级**收件箱** KB（`知识库/收件箱/`，懒创建）。
+ * 优先进该项目下**已有的知识库**（手建的优先于默认库；一个都没有才按项目名
+ * 懒创建）；任务会话（无 cwd）进用户级**全局资料库** KB（懒创建）。
  * 文件正文带 YAML frontmatter（标题、标签、来源会话/目录、创建日期），让这条
  * 笔记离开应用也说得清自己从哪来；library_file_meta 仍同步一份，@ 选择器
  * 立刻能按标题/标签搜到。
@@ -168,24 +169,29 @@ export async function saveNoteFromText(input: {
   );
   try {
     // KB 落点（知识库是一等实体，见 lib/workspace/knowledge-bases.ts）：
-    // 工作区会话 → 该工作区的默认知识库（懒创建）；任务会话（无 cwd）→
-    // 用户级收件箱 KB。frontmatter 照旧记录来源会话/目录。
+    // 工作区会话 → 该项目下已有的知识库（手建优先；一个都没有才按项目名
+    // 懒创建）；任务会话（无 cwd）→ 用户级「全局资料库」。frontmatter 照旧
+    // 记录来源会话/目录。
     const rootInfo = getLibraryRootInfo();
     const root = rootInfo?.root;
     if (!root || !rootInfo?.exists) throw new Error("library-unavailable");
     const sourceCwd = input.projectCwd ?? input.cwd;
     const wsPrefix = projectFolderFor(sourceCwd);
+    const project = sourceCwd
+      ? findProjectByPath(getRegistryProjects(), sourceCwd)
+      : null;
     const folder =
       wsPrefix === "收件箱"
         ? await ensureDefaultUserKb(root)
-        : await ensureDefaultWorkspaceKb(
+        : await ensureWorkspaceNoteKb(
             root,
             wsPrefix.slice("项目/".length),
-            // 带上项目 id：工作区目录以后改名时清单能跟着对账搬迁
-            sourceCwd
-              ? (findProjectByPath(getRegistryProjects(), sourceCwd)?.id ??
-                undefined)
-              : undefined,
+            {
+              // 带上项目 id：工作区目录以后改名时清单能跟着对账搬迁
+              workspaceId: project?.id,
+              // 懒创建的默认库按项目展示名命名（取不到回退目录名）
+              name: project ? projectDisplayName(project) : undefined,
+            },
           );
     // 落盘用原生 envelope：blocks 由同一套 Plate 插件反序列化，
     // Markdown 原文留在缓存字段里（AI 检索/导出仍可用）。

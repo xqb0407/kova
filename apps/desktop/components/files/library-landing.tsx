@@ -15,7 +15,8 @@
  * 列宽随容器均分。
  * 卡片 = 标题（scope 图标）+「数量 · 更新于 今天」+ 生效范围；首次扫描
  * 未完成时数量/日期用 Skeleton 占位。筛选「全部工作区 ▾」= 显示用户级 +
- * 绑定该工作区的 KB。点卡片进二级页（LibraryPane 空间详情，folder 即空间根）。
+ * 绑定该工作区的 KB。全局资料库（用户级默认 KB）置顶在创建卡右侧。
+ * 点卡片进二级页（LibraryPane 空间详情，folder 即空间根）。
  *
  * 状态：空库 / 搜索无结果 / 筛选无结果各只渲染一个空态面板（说明 + 主操作），
  * 搜索态不再叠虚线创建卡。
@@ -277,17 +278,25 @@ export const LibraryLanding: FC<{
         return kb?.scope === "user" || kb?.workspaceDir === scopeDir;
       });
     }
-    if (!needle) return rows;
-    return rows.filter((card) => {
-      if (card.title.toLowerCase().includes(needle)) return true;
-      // 文件名命中也保留该卡（搜「部署」能看到它的知识库）
-      const entries = scan.entriesByKb.get(card.id) ?? [];
-      return entries.some(
-        (e) =>
-          e.name.toLowerCase().includes(needle) ||
-          e.rel.toLowerCase().includes(needle),
-      );
-    });
+    if (needle) {
+      rows = rows.filter((card) => {
+        if (card.title.toLowerCase().includes(needle)) return true;
+        // 文件名命中也保留该卡（搜「部署」能看到它的知识库）
+        const entries = scan.entriesByKb.get(card.id) ?? [];
+        return entries.some(
+          (e) =>
+            e.name.toLowerCase().includes(needle) ||
+            e.rel.toLowerCase().includes(needle),
+        );
+      });
+    }
+    // 全局资料库（用户级默认 KB）置顶：紧随创建卡（创建卡在列表外单独渲染）
+    const globalKbId = kbs.find((kb) => kb.scope === "user" && kb.default)?.id;
+    if (!globalKbId) return rows;
+    // rows 可能还是 cards 的引用，排序前先复制，别改 useMemo 缓存
+    return [...rows].sort((a, b) =>
+      a.id === globalKbId ? -1 : b.id === globalKbId ? 1 : 0,
+    );
   }, [cards, kbs, scopeDir, needle, scan.entriesByKb]);
 
   const scopeLabel = scopeDir
