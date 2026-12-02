@@ -20,6 +20,7 @@ import { scheduleTriggerIdForTask } from "../../src/automation/triggers";
 import type { ScheduledTask } from "../../src/automation/index";
 
 const tmp = mkdtempSync(join(tmpdir(), "pi-agent-automation-cmds-"));
+const prevTriggersPath = process.env.PI_TRIGGERS_PATH;
 
 /** 捕获协议流（send 写 process.stdout） */
 const lines: string[] = [];
@@ -31,6 +32,10 @@ const frameOfType = (t: string) =>
 const runnerCalls: string[] = [];
 
 beforeAll(async () => {
+  // 触发器存储是模块级 JSON 文件（triggersPath() 读 PI_TRIGGERS_PATH /
+  // HOME/.kova）：不隔离会读写真实用户数据——本机已有 50 条触发器时，
+  // 前几条 schedule 用例就撞 MAX_TRIGGERS，整组失败但与代码无关。
+  process.env.PI_TRIGGERS_PATH = join(tmp, "triggers.json");
   initStorage(join(tmp, "state.db"), join(tmp, "sessions"));
   origWrite = process.stdout.write.bind(process.stdout);
   (process.stdout as unknown as { write: (c: unknown) => boolean }).write = (c: unknown) => {
@@ -46,6 +51,8 @@ afterAll(async () => {
   await stopAutomation();
   (process.stdout as unknown as { write: (c: unknown) => boolean }).write =
     origWrite as unknown as (c: unknown) => boolean;
+  if (prevTriggersPath === undefined) delete process.env.PI_TRIGGERS_PATH;
+  else process.env.PI_TRIGGERS_PATH = prevTriggersPath;
 });
 
 let probeSeq = 0;
