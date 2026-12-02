@@ -13,7 +13,7 @@ import {
   kickQueueDrain,
   steerIntoActiveRun,
 } from "../prompt-pipeline";
-import { inlineQueueAttachment, queueImageAttachments } from "../prompt-attachments";
+import { inlineQueueAttachment, queueAttachments } from "../prompt-attachments";
 import { logErr } from "../../log";
 import { running } from "../../sessions/sessions";
 import {
@@ -137,8 +137,8 @@ export const handlers: Record<string, CommandHandler> = {
     // 返回 popped:null，泵转而在跑轮探测重挂。载荷带原图片附件（快照采纳
     // 项也有，见 snapshotOf）——泵直发重发不失真。
     // 附件按前端真实帧形状 { name, mimeType, data | path } 过滤（曾按不存在的
-    // type:"image" 过滤，图片被整体丢弃）；path-only 项读盘内联成 data 再交付，
-    // 前端重发链路只需要可直接进 prompt 的 data 载荷
+    // type:"image" 过滤，图片被整体丢弃）；图片 path-only 项读盘内联成 data，
+    // 文档 path 原样透传（重发链路按路径引用，派发时再校验存在性）。
     const threadId = String(msg.threadId ?? "default");
     const sessionId = typeof msg.sessionId === "string" ? msg.sessionId : undefined;
     let popped: {
@@ -155,7 +155,7 @@ export const handlers: Record<string, CommandHandler> = {
     ) {
       const item = popFrontForDispatch(threadId);
       if (item) {
-        const attachments = queueImageAttachments(item.msg).flatMap((att) => {
+        const attachments = queueAttachments(item.msg).flatMap((att) => {
           if (att.data) return [att];
           const inlined = inlineQueueAttachment(att);
           if (!inlined) {

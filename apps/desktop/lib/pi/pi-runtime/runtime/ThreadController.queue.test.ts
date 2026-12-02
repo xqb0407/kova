@@ -436,6 +436,34 @@ describe("接力泵直发重发：绕开排队车道（本地队列残留不再�
     ]);
   });
 
+  it("文档附件：path 原样、data 还原 data URL，都进 files 载荷", async () => {
+    const fixture = makeQueueFixture();
+    fixture.controller.connect();
+
+    await fixture.controller.queueResend({
+      id: "pi-doc",
+      content: "带文档",
+      attachments: [
+        { name: "notes.md", mimeType: "text/markdown", path: "/tmp/notes.md" },
+        { name: "config.json", mimeType: "application/json", data: "e30=" },
+      ],
+    });
+
+    const input = fixture.sent.at(-1);
+    expect(input?.requestId).toBe("pi-doc");
+    // 文档不吃 image 分支：file part 进 files，下游 extractPromptAttachments
+    // 再按 path / data URL 还原成协议附件（与 composer 直选文档同一条链路）
+    expect(input?.attachments).toBeUndefined();
+    expect(input?.files).toEqual([
+      { data: "/tmp/notes.md", mimeType: "text/markdown", filename: "notes.md" },
+      {
+        data: "data:application/json;base64,e30=",
+        mimeType: "application/json",
+        filename: "config.json",
+      },
+    ]);
+  });
+
   it("纯图条目（无文本 + 无附件）静默跳过，不发空帧", async () => {
     const fixture = makeQueueFixture();
     fixture.controller.connect();

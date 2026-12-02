@@ -44,7 +44,7 @@
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { sendChunk, sendEventChunk } from "../protocol/stream";
 import { emitThreadEvent } from "../protocol/thread-events";
-import { queueImageAttachments } from "../protocol/prompt-attachments";
+import { queueAttachments, stageQueuedDocData } from "../protocol/prompt-attachments";
 import { sessionPath } from "../storage/storage";
 import {
   queueSnapshotSchema,
@@ -154,8 +154,9 @@ function emitQueueState(threadId: string, sessionId?: string): void {
   // 驱动。条目形状（4a 扩展）：id = 真实 reqId（「队列条目 id = 真实 reqId」
   // 约束，逐项取消/并入/立即发送都按它寻址），content = 展示文本。本引擎无
   // steering 常驻（并入当前轮即时注入），steering 恒空。
-  // 图片附件随条目下发（与快照 items 同源）：队列条据此出缩略图/「含图片」
-  // 标记——此前只带文本，纯图条目在队列条上是空行，看起来像"已经发出去了"
+  // 附件随条目下发（与快照 items 同源）：队列条据此出缩略图/「含附件」标记——
+  // 此前只带文本，纯图条目在队列条上是空行，看起来像"已经发出去了"；
+  // 文档同样随行（持久化恢复后重发不失真），UI 侧自行只渲染图片缩略图
   if (sid) {
     emitThreadEvent(sid, {
       type: "queue_update",
@@ -172,12 +173,13 @@ function emitQueueState(threadId: string, sessionId?: string): void {
   }
 }
 
-/** 快照随行的图片附件：入队帧的 attachments 只含合法图片（文档类已被
- *  preparePromptAttachments 落盘折算说明行），过滤按前端真实帧形状
- *  { name, mimeType, data | path } 走（见 protocol/prompt-attachments.ts
- *  的 queueImageAttachments——快照与出队共用，防形状漂移再次丢图） */
+/** 快照随行的附件：图片 + 文档都带上（入队帧尚未经过 preparePromptAttachments，
+ *  文档既没落盘也没折算说明行；只带图片会让重启后的孤儿队列静默丢文档）。
+ *  过滤按前端真实帧形状 { name, mimeType, data | path } 走（见 protocol/
+ *  prompt-attachments.ts 的 queueAttachments——快照与出队共用，防形状漂移）。
+ *  队列条 UI 自己只认图片，用同一模块的 queueImageAttachments 过滤。 */
 function snapshotAttachmentsOf(item: QueueItem): QueueAttachment[] {
-  return queueImageAttachments(item.msg);
+  return queueAttachments(item.msg);
 }
 
 export function snapshotOf(threadId: string): QueueSnapshot {
@@ -229,7 +231,10 @@ function isQueueSnapshotRestorable(snapshot: QueueSnapshot): boolean {
         typeof item.id === "number" &&
         typeof item.reqId === "string" &&
         typeof item.text === "string" &&
-        item.text.trim().length > 0,
+        // 纯附件消息（无文本）同样是合法排队项：此前只认非空文本，会把
+        // 整份快照判成不可恢复——一条纯图/纯文档排队项让其余条目一起丢
+        (item.text.trim().length > 0 ||
+          (Array.isArray(item.attachments) && item.attachments.length > 0)),
     )
   );
 }
@@ -311,16 +316,19 @@ export function enqueueTurn(
 ): { ok: true; item: QueueItem } | { ok: false } {
   const q = engineFor(threadId);
   if (!opts.force && q.items.length >= PROMPT_QUEUE_LIMIT) return { ok: false };
+  // data 内联文档先落盘换 path：快照按行持久化，base64 留在队列里会让
+  // session JSONL 随每次队列变更成倍膨胀（见 stageQueuedDocData）
+  const storedMsg = stageQueuedDocData(msg);
   const item: QueueItem = {
     id: q.nextId++,
     reqId,
     threadId,
-    text: String(msg.text ?? ""),
+    text: String(storedMsg.text ?? ""),
     createdAt: new Date().toISOString(),
-    msg,
+    msg: storedMsg,
   };
   q.items.push(item);
-  if (typeof msg.sessionId === "string") q.lastSessionId = msg.sessionId;
+  if (typeof storedMsg.sessionId === "string") q.lastSessionId = storedMsg.sessionId;
   emitQueueState(threadId);
   return { ok: true, item };
 }

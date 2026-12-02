@@ -33,6 +33,19 @@ describe("promptFileKind / validatePromptFile", () => {
     expect(promptFileKind(undefined, undefined)).toBeNull();
   });
 
+  test("文本/配置/代码类按文档放行（agent 直接读源码，不做解析）", () => {
+    expect(promptFileKindFromName("config.json")).toBe("document");
+    expect(promptFileKindFromName("settings.yaml")).toBe("document");
+    expect(promptFileKindFromName("schema.xml")).toBe("document");
+    expect(promptFileKindFromName("server.log")).toBe("document");
+    expect(promptFileKindFromName("init.sql")).toBe("document");
+    expect(promptFileKindFromName("index.ts")).toBe("document");
+    expect(promptFileKindFromName("main.py")).toBe("document");
+    expect(promptFileKindFromName("README.md")).toBe("document");
+    // MIME 优先：真正的图片即使扩展名像文本也走图片通道
+    expect(promptFileKind("fake.txt", "image/png")).toBe("image");
+  });
+
   test("FromName：只有路径（dialog 直选）时图片也认扩展名", () => {
     // 曾经的写法是 promptFileKind(name, undefined)：mime 白名单那条路走不到，
     // 扩展名兜底又只管文档，于是 png 被当「不支持的附件」丢弃、文档却正常
@@ -48,6 +61,9 @@ describe("promptFileKind / validatePromptFile", () => {
   test("docMimeFromName 推断", () => {
     expect(docMimeFromName("x.pdf")).toBe("application/pdf");
     expect(docMimeFromName("x.DOCX")).toBe(docxMime);
+    expect(docMimeFromName("x.json")).toBe("application/json");
+    expect(docMimeFromName("x.yaml")).toBe("application/yaml");
+    expect(docMimeFromName("x.py")).toBe("text/x-python");
     expect(docMimeFromName("x.exe")).toBeNull();
     expect(docMimeFromName(undefined)).toBeNull();
   });
@@ -74,6 +90,8 @@ describe("promptFileKind / validatePromptFile", () => {
     ).toContain("8MiB");
     // 系统粘贴板 mime 为空时按扩展名放行
     expect(validatePromptFile({ name: "b.docx", size: 1 })).toBeNull();
+    expect(validatePromptFile({ name: "config.json", size: 1 })).toBeNull();
+    expect(validatePromptFile({ name: "index.ts", size: 1 })).toBeNull();
     const err = validatePromptFile({ name: "c.exe", size: 1 });
     expect(err).toContain("不是支持的附件");
     expect(err).toContain("PDF/Word/Excel/PPT");
