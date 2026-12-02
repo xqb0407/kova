@@ -1375,7 +1375,7 @@ async function runTurnBody(
           const outcome = await waitForDelegations(pending, pending.length, null);
           if (run.stopRequested) break;
           if (outcome.alerted) {
-            // 停滞提醒（ZCode background-stall）：父会话空闲时开一轮状态报告，
+            // 停滞提醒：父会话空闲时开一轮状态报告，
             // 由主代理决定继续等 / 纠正 / TaskStop；委派仍在 running。
             // 提醒可能刚出队就过时（新进展/等审批）：即使投递为空也要回到
             // 等待，不能在这里 break 掉父回合。

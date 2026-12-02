@@ -211,7 +211,7 @@ export type SubagentHistoryMessage =
 
 /**
  * 子代理进展快照（停滞钟与 TaskList 心跳的唯一事实源，由 pushActivity 维护）。
- * 「进展」口径与 ZCode background-stall 一致：新模型请求/回复、工具开始或结束、
+ * 「进展」口径：新模型请求/回复、工具开始或结束、
  * 追问投递、resume；流式 token 增量与 provider 重试等待不算进展。
  */
 export type SubagentProgressSnapshot = {

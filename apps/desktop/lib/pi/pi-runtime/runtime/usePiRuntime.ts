@@ -43,6 +43,7 @@ import {
   localPathToFileUrl,
 } from "@/lib/attachments/prompt-attachments";
 import { previewQueueContent } from "@/lib/pi/queue-preview";
+import { hydrateCodeComments } from "@/lib/composer/code-comment-store";
 import {
   responseForToolApproval,
   splitHostUiRequests,
@@ -361,7 +362,7 @@ const isPiStateRunning = isPiStateBusy;
 // pi_restarted 广播 → 在跑线程快照归位。registry 供给用 getter 而非闭包值，
 // 回调触发时读到的总是当前活跃 registry（重挂会整体换新）。
 // 只在桌面宿主装订：pi-chunk-batch 是桌面 IPC 专属传输，SSR 与纯浏览器
-// （dev-preview / 直接开 localhost 调 UI）没有 kovaHost，装订只会抛错并
+// （直接开 localhost 调 UI）没有 kovaHost，装订只会抛错并
 // 在控制台留一条 "kovaHost missing" 噪音；远程网页端由 WsPiChannel 同效。
 if (isDesktop()) installRestartReconcile(() => lastRegistry);
 
@@ -381,6 +382,12 @@ export const restoreQueueItemsToComposer = async (
   // 多条目调用方目前不存在（停止生成/队列编辑都只传一条），保留旧的整段
   // 文本回填，避免把多个引用压进一个 quote 丢内容。
   const previews = items.map((item) => previewQueueContent(item.content));
+  // 队列项带着完整评论块：编辑/停止回填时先 hydrate，重发块才拿得到正文
+  for (const preview of previews) {
+    if (preview.codeComments.length > 0) {
+      hydrateCodeComments(preview.codeComments);
+    }
+  }
   const first = previews[0];
   if (items.length === 1 && first?.quote) {
     const existing = aui.composer.getState().quote;
@@ -609,7 +616,7 @@ const usePiThreadStore = (
       },
       onCancel: async () => {
         try {
-          // 停止语义（2026-11-13 对齐 ZCode）：只中止当前轮，不取消排队项。
+          // 停止语义：只中止当前轮，不取消排队项。
           // sidecar 收尾时把该线程队列置为暂停（pauseReason="stopped"），
           // 排队条保留全部条目；用户点「继续排队发送」再派发。
           await controller.cancel();

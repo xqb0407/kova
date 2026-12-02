@@ -40,6 +40,7 @@ import {
   repairDanglingToolCalls,
 } from "../agent/context";
 import { effectFreeToolNamesOf } from "../agent/tool-diagnostics";
+import { designSpecPromptBlock } from "../agent/design-spec";
 import { createTraceRunRecorder, type TraceRunRecorder } from "../protocol/trace";
 import { messageUsageTokens } from "../agent/context";
 import type { SubagentActivityItem, SubagentRunResult, SubagentRunStatus } from "../types";
@@ -50,12 +51,17 @@ import { normalizeToolResultImages } from "../tools/image-normalize";
 import type { ProjectableContentBlock } from "../tools/image-parts";
 
 /**
- * 组装 delegate 的 system prompt：框架说明在前，定义正文在后
- * （正文是定义自己的行为说明，让它对"怎么干活"有最后发言权）。
+ * 组装 delegate 的 system prompt：框架说明在前，可写子代理附工作区设计规范
+ * 指针，能力目录其次，定义正文最后（正文是定义自己的行为说明，让它对
+ * "怎么干活"有最后发言权）。只读子代理不做 UI，不注入设计规范。
  */
 export function composeSubagentSystemPrompt(options: {
   definition: SubagentDefinition;
   cwd: string;
+  /** 项目配置根（主目录）；设计规范从配置根读，缺省回落 cwd。 */
+  configCwd?: string;
+  /** 远程会话：不在本地读设计规范（与主提示同口径）。 */
+  remote?: boolean;
   /** 能力目录块（技能/知识源/MCP/记忆）；各维度未声明时该块为空串。
    *  省略此参数或传空串时，输出与本能力模型引入前**逐字节相同**——
    *  这是缓存不变式，进测试（§8 测试 5）。 */
@@ -75,9 +81,15 @@ export function composeSubagentSystemPrompt(options: {
     "Your final message is the report the main agent receives when you finish. Make it self-contained: what you did, what you found with exact paths and line numbers, and anything you could not finish.",
     "Keep the report tight. Report findings, not narration, and never pad it with a summary of your own process.",
   ].join("\n");
-  // 顺序：框架 → 能力目录 → 定义正文。正文放最后，让定义对"怎么干活"
+  // 可写子代理才需要设计规范指针（只读子代理不做 UI）；远程会话不读本地路径
+  // （与主提示同口径）；无 DESIGN.md 时为空串，不改变既有子代理提示词的字节。
+  const designSpec =
+    canMutate && !options.remote
+      ? designSpecPromptBlock(options.configCwd || cwd)
+      : "";
+  // 顺序：框架 → 设计规范 → 能力目录 → 定义正文。正文放最后，让定义对"怎么干活"
   // 有最后发言权（与能力目录的"你有什么"分层）。
-  return [framing, options.capabilityBlock, definition.prompt]
+  return [framing, designSpec, options.capabilityBlock, definition.prompt]
     .filter((b) => b && b.trim().length > 0)
     .join("\n\n");
 }
@@ -94,6 +106,10 @@ type SubagentRunOptions = {
   toolCallBase?: number;
   model: Model<Api>;
   cwd: string;
+  /** 项目配置根（主目录）；设计规范从配置根读，缺省回落 cwd。 */
+  configCwd?: string;
+  /** 远程会话：不在本地读设计规范（与主提示同口径）。 */
+  remote?: boolean;
   tools: AgentTool[];
   /** 能力目录块（技能/知识源/MCP/记忆）；空串时提示词与引入前逐字节相同 */
   capabilityBlock?: string;
@@ -269,6 +285,8 @@ export class SubagentRun {
         systemPrompt: composeSubagentSystemPrompt({
           definition: this.opts.definition,
           cwd: this.opts.cwd,
+          ...(this.opts.configCwd ? { configCwd: this.opts.configCwd } : {}),
+          ...(this.opts.remote ? { remote: this.opts.remote } : {}),
           capabilityBlock: this.opts.capabilityBlock,
         }),
         model: this.opts.model,

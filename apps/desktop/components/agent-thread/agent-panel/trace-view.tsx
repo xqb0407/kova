@@ -1309,7 +1309,7 @@ function formatAttrValue(key: string, value: string | number | boolean): string 
 /* ============================== 外壳 ============================== */
 
 /**
- * 面板 tab 与 dev-preview 共用的三块：工具栏、运行卡片（头部 + 瀑布 + 检查器）。
+ * 面板 tab 复用的三块：工具栏、运行卡片（头部 + 瀑布 + 检查器）。
  * 数据源（历史 / 在飞）由调用方合并成 records 后传入。
  */
 export const TraceExplorer: FC<{

@@ -42,16 +42,39 @@ const INBOX_CONTEXT_BLOCK_RE =
   /\[\[inbox-ctx(?::[^\]]+)?\]\][\s\S]*?\[\[\/inbox-ctx(?::[^\]]+)?\]\]/g;
 const INBOX_CONTEXT_START_RE = /\[\[inbox-ctx(?::[^\]]+)?\]\]/;
 
-/** 剥掉隐藏上下文块（资料库 refs/notes/hints + 收件箱事项）：气泡渲染、编辑
- *  回填、标题摘要共用这一份 */
+/** 代码评论隐藏块（评论芯片的完整正文/选区；展示层只显示评论卡片） */
+const CODE_COMMENTS_BLOCK_RE =
+  /\[\[code-comments(?::[^\]]+)?\]\][\s\S]*?\[\[\/code-comments(?::[^\]]+)?\]\]/g;
+const CODE_COMMENTS_START_RE = /\[\[code-comments(?::[^\]]+)?\]\]/;
+
+/** 工作区文件/文件夹引用隐藏块（芯片留在正文展示，细节只给模型） */
+const WORKSPACE_REFS_BLOCK_RE =
+  /\[\[workspace-refs(?::[^\]]+)?\]\][\s\S]*?\[\[\/workspace-refs(?::[^\]]+)?\]\]/g;
+const WORKSPACE_REFS_START_RE = /\[\[workspace-refs(?::[^\]]+)?\]\]/;
+
+/** 剥掉隐藏上下文块（资料库 refs/notes/hints + 收件箱事项 + 代码评论 +
+ *  工作区引用）：气泡渲染、编辑回填、标题摘要共用这一份 */
 export function stripLibraryContextBlocks(input: string): string {
+  if (input.includes("[[workspace-refs")) {
+    input = input.replace(WORKSPACE_REFS_BLOCK_RE, "");
+    const workspaceStart = input.search(WORKSPACE_REFS_START_RE);
+    if (workspaceStart >= 0) input = input.slice(0, workspaceStart);
+  }
+  if (input.includes("[[code-comments")) {
+    input = input.replace(CODE_COMMENTS_BLOCK_RE, "");
+    // 未闭合块（异常转录）：从第一个起始标记剥到末尾
+    const commentsStart = input.search(CODE_COMMENTS_START_RE);
+    if (commentsStart >= 0) input = input.slice(0, commentsStart);
+  }
   if (input.includes("[[inbox-")) {
     input = input.replace(INBOX_CONTEXT_BLOCK_RE, "");
     // 未闭合块（异常转录）：从第一个起始标记剥到末尾
     const inboxStart = input.search(INBOX_CONTEXT_START_RE);
     if (inboxStart >= 0) input = input.slice(0, inboxStart);
   }
-  if (!input.includes("[[library-")) return input;
+  if (!input.includes("[[library-")) {
+    return input.replace(/[ \t]+$/gm, "").trimEnd();
+  }
   let out = input.replace(LIBRARY_CONTEXT_BLOCK_RE, "");
   // 未闭合块（异常转录）：从第一个起始标记剥到末尾
   const start = out.search(LIBRARY_CONTEXT_START_RE);

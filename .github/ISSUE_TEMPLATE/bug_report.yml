@@ -10,7 +10,7 @@ body:
         请尽量提供可复现步骤和完整日志，这能大幅缩短排查时间。
         贴日志前请先脱敏：API Key、token、用户名、个人路径等。
 
-        > 本项目按「现状」提供，AI 生成内容请自行核验；详见 [README 免责声明](https://github.com/xqb0407/kova-electron/blob/main/README.md#免责声明)。
+        > 本项目按「现状」提供，AI 生成内容请自行核验；详见 [README 免责声明](https://github.com/xqb0407/kova/blob/main/README.md#免责声明)。
 
   - type: textarea
     id: description

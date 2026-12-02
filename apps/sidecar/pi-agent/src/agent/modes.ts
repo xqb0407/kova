@@ -86,6 +86,7 @@ import { memoryPromptBlock } from "./memory";
 import { cancelPendingMcpApprovals, mcpPromptBlock } from "../mcp/mcp-tools";
 import { skillsPromptBlock } from "../skills/skills";
 import { instructionsPromptBlock } from "./instructions";
+import { designSpecPromptBlock } from "./design-spec";
 import { knowledgePromptBlock } from "./docs-index";
 import {
   activeExternalDirs,
@@ -99,6 +100,7 @@ import {
 } from "pi-protocol";
 import { sendEventChunk, isPromptActive } from "../protocol/stream";
 import { displayPath } from "../tools/open-file-tool";
+import { CODE_REVIEW_COMMENT_TOOL } from "../tools/review-comment-tool";
 import {
   GOAL_TOOL_NAMES,
   isContractUnsettled,
@@ -177,8 +179,8 @@ const GOAL_NEGOTIATION_MUTATING_TOOLS = new Set(["write", "edit", "kb_write"]);
  */
 const GOAL_WORK_EXEMPT_TOOLS = new Set(["Question"]);
 
-/** plan 模式允许的工具：只读（含联网勘察 WebFetch/WebSearch）+ bash（承诺仅用于勘察，靠提示词约束）+ Question（规划正需要澄清提问）+ use_skill（加载技能指令，只读动作）+ kb_search/kb_read（知识检索，只读）+ see_image（视觉辅助看图，只读动作；开关关闭时工具不在 baseTools，本名单对过滤结果无影响） */
-const CONTRACT_TOOL_NAMES = new Set(["read", "glob", "grep", "bash", "WebFetch", "WebSearch", "Question", SKILL_USE_TOOL_NAME, "kb_search", "kb_read", "see_image"]);
+/** plan 模式允许的工具：只读（含联网勘察 WebFetch/WebSearch）+ bash（承诺仅用于勘察，靠提示词约束）+ Question（规划正需要澄清提问）+ use_skill（加载技能指令，只读动作）+ kb_search/kb_read（知识检索，只读）+ see_image（视觉辅助看图，只读动作；开关关闭时工具不在 baseTools，本名单对过滤结果无影响）+ code_review_comment（只读审查意见，不写盘） */
+const CONTRACT_TOOL_NAMES = new Set(["read", "glob", "grep", "bash", "WebFetch", "WebSearch", "Question", SKILL_USE_TOOL_NAME, "kb_search", "kb_read", "see_image", CODE_REVIEW_COMMENT_TOOL]);
 
 /** 问答模式允许的工具：CONTRACT 去掉 bash。bash 能写工作区，留着就破了只读边界——
  *  问答档的安全保证是"结构性的"（工具表里根本没有写类工具），不是靠提示词自觉。
@@ -205,7 +207,8 @@ const PLAN_MODE_PROMPT = [
 ].join("\n");
 
 const AGENT_MODE_PROMPT =
-  "You are operating in Agent mode: carry out the requested work with the available tools and report the result clearly. When a task is large or ambiguous, enter Plan mode via plan_enter to research and draft an implementation plan; the plan needs user approval via plan_exit before you implement.";
+  "You are operating in Agent mode: carry out the requested work with the available tools and report the result clearly. When a task is large or ambiguous, enter Plan mode via plan_enter to research and draft an implementation plan; the plan needs user approval via plan_exit before you implement. " +
+  "When the user asks for review comments or annotations on code lines, call code_review_comment for each actionable finding instead of editing the file to add explanatory comments.";
 export { AGENT_MODE_PROMPT };
 
 /** run_code 开启时的执行纪律：默认把多步工具调用收进一个脚本，而不是多轮直调。 */
@@ -245,6 +248,7 @@ export const SYSTEM_PROMPT_BLOCK_KEYS = [
   "mcp",
   "skills",
   "instructions",
+  "designSpec",
   "knowledge",
   "externalDirs",
   "capability",
@@ -282,6 +286,7 @@ const PROMPT_BLOCK_LABELS: Record<SystemPromptBlockKey, string> = {
   mcp: "MCP servers",
   skills: "available skills",
   instructions: "project instructions",
+  designSpec: "design spec",
   knowledge: "knowledge sources",
   externalDirs: "external directories",
   capability: "capability instructions",
@@ -295,7 +300,8 @@ export type PromptUpdate = { key: string; text: string };
 /**
  * 各模式完整系统提示分段。顺序与 composeModeSystemPrompt 的拼接顺序完全一致：
  * 静态核心 + 模式附加段 + 目标段 + 个性化段 + 工作模式段 + 记忆段 + MCP 段 +
- * 技能目录段 + 指令段 + 外部目录段 + 能力段 + git 段 + 环境事实块（末行是 cwd 行）。
+ * 技能目录段 + 指令段 + 设计规范段 + 知识段 + 外部目录段 + 能力段 + git 段 +
+ * 环境事实块（末行是 cwd 行）。
  * 顺序保证缓存命中：静态核心在前（跨会话字节级一致），模式段夹中间（会话内
  * 切换时整段重排不可避免，但同一模式内前缀稳定），个性化/记忆段随设置变更热替换，
  * 工作模式段随会话生效档（appMode 入参 = run.appMode，会话级偏好列 ?? 全局默认，
@@ -305,6 +311,8 @@ export type PromptUpdate = { key: string; text: string };
  * （正文模型按需 use_skill 加载，开关/遮蔽在缓存合并时裁决；变化走 reloadSkills
  * 的尾部更新，不重写首条 system），指令段读 AGENTS.md（全局 ~/.kova/AGENTS.md + 工作区仓库根；同层
  * AGENTS.md 缺失或为空时回退 CLAUDE.md，每次组装同步读盘，改动随下一次重组生效），
+ * 设计规范段只给「工作区有 DESIGN.md、视觉任务前用 read 读」的指针（文件缺失/为空时
+ * 为空串，正文按需读，不随文件内容变化而重排系统提示词），
  * git 段仅在 code 档且 cwd 在 git 仓库内时非空（分支/状态/最近提交，事实按仓库
  * 缓存、会话内字节稳定），环境事实块永远在最尾；个性化段全默认、记忆关闭、
  * 无 MCP 服务器、无生效技能、无指令文件时各块为空串（默认提示词与旧版字节级一致）。
@@ -381,6 +389,9 @@ export function composeModeSystemPromptParts(
       promptExternalDirs.map((dir) => dir.path),
     ),
     instructions: instructionsPromptBlock(configRoot),
+    // 设计规范只给指针：正文由模型按需 read，避免 20KB+ 的 DESIGN.md 常驻；
+    // 远程会话不读本地路径（与 docs-index 同口径）
+    designSpec: remote ? "" : designSpecPromptBlock(configRoot),
     knowledge: knowledgePromptBlock(
       configRoot,
       remote,

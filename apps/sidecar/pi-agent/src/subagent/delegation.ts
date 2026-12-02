@@ -124,7 +124,7 @@ export function delegationWaitingForApproval(
 export type DelegationAlertTextOptions = {
   /** false = 不带上屏隐藏哨兵（TaskWait 的工具结果用）；缺省带 */
   sentinel?: boolean;
-  /** 出队时仍在等人的提醒直接丢弃（ZCode 同款：等人不是「无进展」） */
+  /** 出队时仍在等人的提醒直接丢弃（等人不是「无进展」） */
   isWaiting?: (record: DelegationRecord) => boolean;
 };
 

@@ -404,7 +404,7 @@ describe("finalizeArtifactCandidates", () => {
     expect(artifacts.map((a) => a.base)).toEqual(["deck.pptx", "report.pdf"]);
   });
 
-  test("没有 Host stat（web/dev-preview）：保留 write/edit，丢弃正文引用/子代理/checkpoint", () => {
+  test("没有 Host stat（Web 模式）：保留 write/edit，丢弃正文引用/子代理/checkpoint", () => {
     const artifacts = finalizeArtifactCandidates(
       [
         candidate({ fallbackSize: 42 }),

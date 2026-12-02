@@ -41,6 +41,13 @@ export const enCommon: typeof zhCommon = {
     disable: "Disable",
     apply: "Apply",
   },
+  fileTree: {
+    addToChat: "Add to chat",
+    addManyToChat: "Add {count} items to chat",
+    addedToChat: "Added to chat",
+    alreadyInChat: "Already in chat",
+    composerNotReady: "Composer isn't ready; couldn't add to chat",
+  },
   state: {
     configured: "Configured",
     notConfigured: "Not configured",

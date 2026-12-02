@@ -122,7 +122,7 @@ const CheckpointFileRow: FC<{
   const { dir, base } = splitPath(file.path);
   const review = () => {
     // 定向打开审查标签：diff = 本回合改动 vs 运行前快照；focus 让右侧面板
-    // 直接定位到本文件（ZCode 同款交互：审查 → 右侧 panel 看这个文件的改动）。
+    // 直接定位到本文件（审查 → 右侧 panel 看这个文件的改动）。
     // 走 focusPanelTab 复用同一个 review 标签，连点多个文件不堆一排审查页。
     focusPanelTab("review", {
       cwd,

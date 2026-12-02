@@ -52,7 +52,7 @@ import {
 import type { PiModelSummary } from "@/lib/pi/pi-bridge";
 
 /**
- * 对话页模型选择器（两级，交互对齐 ZCode 的合并选择菜单）：
+ * 对话页模型选择器（两级合并菜单）：
  *
  * - 主面板 =「当前服务头 + 模型列表 + 思考深度」。服务头是独立菜单触发器
  *   （不是外层菜单项，不占 ↑/↓ 序列），模型行带能力徽标（视觉等，见
@@ -64,8 +64,8 @@ import type { PiModelSummary } from "@/lib/pi/pi-bridge";
  *   空白分词全部命中）。服务头保持可见——它标出搜索范围，切服务后同一搜索词
  *   直接在新分组里继续过滤。键盘交互交给 Base UI 的可搜索菜单（打开即聚焦
  *   搜索框、↑/↓ 挪高亮、回车选中）。
- * - 思考深度并入面板底部（原先 composer 里独立的 ThinkingPicker 入口移除，
- *   与 ZCode 的合并菜单一致）：档位按当前模型的 supportedThinkingLevels
+ * - 思考深度并入面板底部（原先 composer 里独立的 ThinkingPicker 入口已移除）：
+ *   档位按当前模型的 supportedThinkingLevels
  *   收窄，不支持推理的模型只剩「关闭」，滑杆禁用。
  *
  * 选择仍经定靶 set_model 只落当前会话；思考档位同款走 pi-session-thinking。
@@ -176,7 +176,7 @@ export const PiModelPicker: FC<{ showEffort?: boolean }> = ({
   /**
    * 触发器显示值快照：菜单打开期间冻结，关闭时才切到最新值并播放滚动动画。
    * 选择发生在菜单开着的时候——动画若在那一刻播，正好被菜单盖住看不见；
-   * 冻结到关闭瞬间再滚（ZCode 的触发器过渡同样挂在关闭时机）。
+   * 冻结到关闭瞬间再滚——过渡挂在关闭时机，选择那一刻的动画才不会被菜单盖住。
    */
   const currentShown = useMemo(
     () => ({
@@ -618,7 +618,7 @@ export const PiModelPicker: FC<{ showEffort?: boolean }> = ({
                           }
                           onValueChange={handleEffortChange}
                         />
-                        {/* 三档粗粒度提示（参考 ZCode）：精确档位仍在标题右侧，
+                        {/* 三档粗粒度提示：精确档位仍在标题右侧，
                             这里只负责让“简单/中度/深度”一眼可读 */}
                         <div className="flex items-center justify-between px-0.5 pt-0.5 text-[0.6875rem] leading-4">
                           {THINKING_DEPTH_LABELS.map((label, i) => (
@@ -648,8 +648,8 @@ export const PiModelPicker: FC<{ showEffort?: boolean }> = ({
   );
 };
 
-/** 服务列表里的模型数徽标（对应 ZCode 的 API 标签位；kova 没有接入类型之分，
- *  这里给的是真实信息：该服务下可用的模型数） */
+/** 服务列表里的模型数徽标：kova 没有接入类型之分，
+ *  这里给的是真实信息——该服务下可用的模型数 */
 const ModelCountBadge: FC<{ count: number }> = ({ count }) => (
   <span
     title={`${count} 个模型`}
