@@ -490,9 +490,13 @@ export async function steerOutEntry(
     // 注入可能要等图片归一化（Photon 解码/缩放），await 期间条目可能被取消/
     // 派发；注入失败（无活跃轮/收尾中）返回 false，条目原位保留。
     if (!(await inject(entry))) return false;
-    // 等待期间队列可能已变：按引用重新定位，找不到就说明该项已被别人处理
+    // 等待期间队列可能已变：按引用重新定位，找不到就说明该项已被别人处理。
+    // 但此时**注入已经成功**（inject 返回 true 才走到这里）——不能回报失败：
+    // 调用方会按「未并入」处理（前端撤掉等待行、甚至提示失败），而消息其实
+    // 已经进了活跃轮，气泡随后照常出现，用户看到的就是「明明并入了却说没并入」。
+    // 队列行没有可摘的（已被别的路径摘掉），并入结果按成功结算。
     const current = q.items.indexOf(entry);
-    if (current === -1) return false;
+    if (current === -1) return true;
     q.items.splice(current, 1);
     // 先广播（含空快照）再清引擎，见 takeFrontEntry
     emitQueueState(threadId);

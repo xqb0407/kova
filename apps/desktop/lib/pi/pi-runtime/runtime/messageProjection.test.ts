@@ -111,6 +111,44 @@ describe("messageProjection", () => {
     })));
   });
 
+  // 尾随空格被裁（空正文/注记剥离后的注入行）：哨兵仍要剥净、徽标仍要出，
+  // 不能裸显 `[[queued-steer]]`（此前按带空格字符串精确比对，两类症状同时出现）
+  it("strips a sentinel whose trailing space was trimmed", () => {
+    const out = projectPiThreadMessages(
+      input([
+        {
+          role: "user",
+          content: "[[queued-steer]]\n删除成功。重新编译验证。",
+          timestamp: 1,
+        },
+      ]),
+    );
+    expect(out[0]!.content).toEqual([
+      { type: "data", name: "steeredNote", data: {} },
+      { type: "text", text: "删除成功。重新编译验证。" },
+    ]);
+    expect(JSON.stringify(out)).not.toContain("queued-steer");
+  });
+
+  // 前缀被展示层吃掉（资料库隐藏块剥离后正文为空）、但注入时随行落盘的
+  // steerRequestId 还在：徽标不能丢（纯图/纯引用并入都属于这一类）
+  it("adds the steeredNote badge from steerRequestId alone", () => {
+    const out = projectPiThreadMessages(
+      input([
+        {
+          role: "user",
+          content: "纯文字正文",
+          timestamp: 1,
+          steerRequestId: "pi-steer-9",
+        },
+      ]),
+    );
+    expect(out[0]!.content).toEqual([
+      { type: "data", name: "steeredNote", data: { requestId: "pi-steer-9" } },
+      { type: "text", text: "纯文字正文" },
+    ]);
+  });
+
   // 能力收尾提醒哨兵（[[capability-reminder]]）：系统注入、非用户发言——
   // 与 sidecar toUiMessage/thread_snapshot 同口径隐藏，绝不出用户气泡；
   // 跳过不 flush，前后 assistant 并入同组（与 auto-continue 同款语义）
