@@ -51,7 +51,7 @@ function writeCached(cwd: string, entry: FsStatEntry): void {
 }
 
 /**
- * 批量取 stat。返回 null = 当前环境没有 Host stat（web/dev-preview），
+ * 批量取 stat。返回 null = 当前环境没有 Host stat（Web 模式），
  * 调用方应跳过存在性过滤而不是把所有候选判死。
  */
 export async function statArtifactPaths(

@@ -42,6 +42,8 @@ import {
 } from "@/lib/composer/code-comment-store";
 import { useT } from "@/lib/i18n";
 import { getWorkspace } from "@/lib/workspace/workspace-store";
+import { useReviewFindings } from "./use-review-findings";
+import { reviewFindingsToCodeComments } from "@/lib/composer/review-findings";
 import { stripReadLineNumbers } from "@/lib/pi/read-result";
 import { MarkdownText } from "@/components/assistant-ui/elements/markdown-text";
 import { Button } from "@/components/ui/button";
@@ -317,7 +319,10 @@ const FileBody: FC<{
   focusLine?: number;
   /** 行定位非ce：同一行重复点击也重新滚动 */
   focusNonce?: number;
-}> = ({ part, note, edit, focusLine, focusNonce }) => {
+  /** 评论路径归属根：文件所在标签的 cwd（项目附加根/任务目录都可能与
+   *  当前 workspace 不同；不传回落 getWorkspace()） */
+  commentCwd?: string;
+}> = ({ part, note, edit, focusLine, focusNonce, commentCwd }) => {
   const t = useT();
   const isMd = /\.mdx?$/i.test(part.path);
   const isSvg = /\.svg$/i.test(part.path);
@@ -347,8 +352,19 @@ const FileBody: FC<{
     part.kind === "read" || part.kind === "write" ? part.path : null;
   /** 评论 store 的归属键：与插入芯片时用的路径保持同一形态 */
   const commentPath = referencePath
-    ? toWorkspaceRelative(referencePath, getWorkspace())
+    ? toWorkspaceRelative(referencePath, commentCwd ?? getWorkspace())
     : undefined;
+  // 已发送的用户评论 + Agent 审查意见：回到文件原始行号内联展示
+  const reviewFindings = useReviewFindings();
+  const reviewComments = useMemo(
+    () =>
+      reviewFindingsToCodeComments(
+        reviewFindings,
+        commentPath,
+        commentCwd ?? getWorkspace(),
+      ),
+    [reviewFindings, commentPath, commentCwd],
+  );
 
   /* --------------------------- Ctrl/Cmd+F 查找 --------------------------- */
 
@@ -676,6 +692,7 @@ const FileBody: FC<{
                 : undefined
             }
                 commentPath={commentPath}
+                reviewComments={reviewComments}
                 commentAction={
                   referencePath
                     ? {
@@ -830,6 +847,7 @@ const DiskFileView: FC<{
       part={{ kind: "write", path, text: data.content }}
       focusLine={line}
       focusNonce={lineNonce}
+      commentCwd={cwd}
       note={
         data.truncated ? "文件超过 2MB，仅显示开头部分（不可编辑）" : undefined
       }
@@ -892,7 +910,13 @@ const SnapshotFileTab: FC<{ tab: PanelTab }> = ({ tab }) => {
       );
     }
     if (part.text.includes("图片未展示"))
-      return <FileBody key={tab.focus ?? part.path} part={part} />;
+      return (
+        <FileBody
+          key={tab.focus ?? part.path}
+          part={part}
+          commentCwd={tab.cwd}
+        />
+      );
     const mime = imageMimeFor(part.path);
     if (mime)
       return (
@@ -904,7 +928,9 @@ const SnapshotFileTab: FC<{ tab: PanelTab }> = ({ tab }) => {
         />
       );
   }
-  return <FileBody key={tab.focus ?? part.path} part={part} />;
+  return (
+    <FileBody key={tab.focus ?? part.path} part={part} commentCwd={tab.cwd} />
+  );
 };
 
 /** read 快照的成图渲染：data URL 先转 Blob URL（DOM 不驻留大段 base64，

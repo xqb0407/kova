@@ -29,7 +29,10 @@ import { useT } from "@/lib/i18n";
 import { MessageTimestamp } from "./message-timestamp";
 import { useEffect, useRef, useState, type FC, type ReactNode } from "react";
 import { splitPromptNotices } from "@/lib/pi/prompt-notices";
+import { stripCodeCommentDirectives } from "@/lib/composer/code-comment";
 import type { TextMessagePartComponent } from "@assistant-ui/react";
+import { codeCommentsFromContent } from "./code-comment-message";
+import { UserCodeComments } from "./user-code-comments";
 
 /**
  * 「已并入当前回复」消息（data-steeredNote part 存在，仅历史重建路径产生）：
@@ -43,9 +46,15 @@ function isSteeredNoteState(s: AssistantState): boolean {
   );
 }
 
-/** 用户气泡的文本渲染：剥掉 sidecar 给模型看的注记行（见 lib/pi/prompt-notices） */
+/** 用户气泡的文本渲染：剥掉 sidecar 给模型看的注记行（见 lib/pi/prompt-notices）
+ *  与代码评论芯片（评论改由下方卡片展示） */
 const NoticeStrippedText: TextMessagePartComponent = (props) => (
-  <DirectiveText {...props} text={splitPromptNotices(props.text ?? "").text} />
+  <DirectiveText
+    {...props}
+    text={stripCodeCommentDirectives(
+      splitPromptNotices(props.text ?? "").text,
+    )}
+  />
 );
 
 /** 气泡下方要告知用户的告警（图片被省略等）；返回字符串，选择器比较稳定 */
@@ -55,13 +64,17 @@ const selectOmittedNotices = (s: AssistantState): string =>
     .flatMap((p) => splitPromptNotices(p.text).warnings)
     .join("\n");
 
-/** 剥掉注记后的正文；空串 = 这条消息没有可显示的文字（如"只发了一张图"） */
+/** 剥掉注记与评论芯片后的正文；空串 = 这条消息没有可显示的文字（如"只发了一张图"） */
 const selectCleanText = (s: AssistantState): string =>
   s.message.content
     .filter((p) => p.type === "text")
-    .map((p) => splitPromptNotices(p.text).text)
+    .map((p) => stripCodeCommentDirectives(splitPromptNotices(p.text).text))
     .join("\n")
     .trim();
+
+/** 发送时写入的结构化代码评论（消息下方卡片）；data part 由投影生成 */
+const selectCodeComments = (s: AssistantState) =>
+  codeCommentsFromContent(s.message.content);
 
 /** 引用块存在 metadata.custom.quote（不占 content），有引用时气泡仍要显示 */
 const selectHasQuote = (s: AssistantState): boolean =>
@@ -75,6 +88,7 @@ export const UserMessage: FC = () => {
   const steered = useAuiState(isSteeredNoteState);
   const omittedNotices = useAuiState(selectOmittedNotices);
   const cleanText = useAuiState(selectCleanText);
+  const codeComments = useAuiState(selectCodeComments);
   const hasQuote = useAuiState(selectHasQuote);
   // 发送时刻：投影把转录行时间戳带成 createdAt；乐观消息由控制器写入当前时刻。
   // 缺失/非法（旧数据补 0）不显示——宁可空着，不显示 1970 年。
@@ -89,6 +103,7 @@ export const UserMessage: FC = () => {
     >
       <MessageSelectToggle />
       <UserMessageAttachments />
+      <UserCodeComments comments={codeComments} />
 
       <div className="aui-user-message-content-wrapper relative col-start-2 min-w-0 text-[length:var(--chat-font-size)] leading-[length:var(--chat-line-height)]">
         {steered && (

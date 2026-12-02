@@ -134,7 +134,7 @@ export function checkRichMarkdown(
  *
  * - http(s)/data/blob/kova 等协议原样返回；
  * - 相对路径按「笔记所在目录」解析（`../img/a.png` 允许，越界夹在库根内）；
- * - 桌面壳换成 kova://file/<绝对路径>，Web/dev-preview 退回相对路径。
+ * - 桌面壳换成 kova://file/<绝对路径>，Web 模式退回相对路径。
  */
 export function resolveRichImageSrc(
   cwd: string,

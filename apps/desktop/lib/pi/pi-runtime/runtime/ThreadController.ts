@@ -52,14 +52,17 @@ import {
 } from "./messageProjection";
 import { expandCodeDirectives } from "@/lib/composer/code-reference";
 import {
+  buildCodeCommentsBlockForText,
   collectCodeCommentIds,
-  expandCodeCommentDirectives,
 } from "@/lib/composer/code-comment";
 import {
   clearCodeComments,
   getCodeComment,
+  hydrateCodeComments,
 } from "@/lib/composer/code-comment-store";
+import type { CodeCommentEntry } from "@/lib/composer/code-comment-store";
 import { expandCommitDirectives } from "@/lib/composer/commit-reference";
+import { buildWorkspaceContextBlock } from "@/lib/composer/workspace-reference";
 import { buildLibraryContext } from "@/lib/composer/library-reference";
 import { buildInboxContextBlock } from "@/lib/composer/inbox-reference";
 import { prefetchLibraryNoteBodies } from "@/lib/composer/library-note-inline";
@@ -329,6 +332,12 @@ export const buildPiSendInput = (
     const quote = appendMessageQuote(message);
     // 引用芯片发送处理：
     // - `:code[...]`（文件视图选区「引用到对话」）→ 展开成 `@path (lines N-M)`；
+    // - `:file[...]` / `:folder[...]`（文件树「添加到对话」）→ **芯片原样保留**
+    //   （用户气泡显示文件/文件夹芯片）；路径细节写进 `[[workspace-refs]]`
+    //   隐藏块给模型，展示层剥离。
+    // - `:comment[...]`（代码评论）→ **芯片原样保留**（消息气泡渲染成评论卡片，
+    //   编辑重发拿回芯片）；完整评论/选区写进正文末尾的 `[[code-comments]]`
+    //   隐藏块——模型按块里的 File/Lines/Comment 理解，展示层剥离该块。
     // - `:library[...]`（资料库「引用到对话」）→ **芯片原样保留**（用户气泡渲染
     //   成芯片，而不是展开后的绝对路径）；路径/正文放进正文末尾的隐藏块：
     //   - `[[library-refs]]`：每条引用的 rel + 绝对路径（+ 行号），缺失的标
@@ -342,14 +351,7 @@ export const buildPiSendInput = (
     // 芯片、编辑重发拿回芯片），/name 还原与模板展开在 sidecar 请求时完成
     // （transformContext → expandUserCommandMessages）
     const userText = textChunks
-      .map((chunk) =>
-        expandCommitDirectives(
-          expandCodeCommentDirectives(
-            expandCodeDirectives(chunk),
-            getCodeComment,
-          ),
-        ),
-      )
+      .map((chunk) => expandCommitDirectives(expandCodeDirectives(chunk)))
       .join("\n\n");
     const refsLines = buildLibraryContext(userText, (block) =>
       inlineNoteBlocks.push(block),
@@ -362,6 +364,16 @@ export const buildPiSendInput = (
         `[[library-refs:${boundary}]]\n${refsLines}\n[[/library-refs:${boundary}]]`,
       );
     }
+    // 代码评论：芯片留在正文里（展示/编辑），完整正文与选区进隐藏块；
+    // store 丢失时按芯片 label 还原最小引用，绝不把内部 token 发给模型。
+    const codeCommentsBlock = buildCodeCommentsBlockForText(
+      userText,
+      getCodeComment,
+    );
+    if (codeCommentsBlock) contextBlocks.push(codeCommentsBlock);
+    // 工作区文件/文件夹：芯片留在正文（气泡显示芯片），路径细节进隐藏块
+    const workspaceRefsBlock = buildWorkspaceContextBlock(userText);
+    if (workspaceRefsBlock) contextBlocks.push(workspaceRefsBlock);
     // 收件箱事项芯片（「交给 Agent」）：上下文快照进隐藏块，见 inbox-reference
     const inboxBlock = buildInboxContextBlock(userText, boundary);
     if (inboxBlock) contextBlocks.push(inboxBlock);
@@ -1082,6 +1094,19 @@ export class PiThreadController implements PiThreadControllerLike {
     const match = /^pi-msg:(\d+)$/.exec(target.id ?? "");
     if (!match) {
       throw new Error("message is not persisted yet; cannot resend");
+    }
+    // 重生成/编辑重发：把投影消息里的评论 data part 回填进历史区。页面刷新
+    // 后内存 store 为空，靠这一步才能让重发块保留完整评论正文（而不是只有
+    // 芯片 label 里的 48 字预览）。
+    for (const part of typeof target.content === "string" ? [] : target.content) {
+      if (typeof part === "string" || part.type !== "data") continue;
+      const dataPart = part as {
+        name?: string;
+        data?: { comments?: CodeCommentEntry[] };
+      };
+      if (dataPart.name !== "codeComments") continue;
+      const comments = dataPart.data?.comments;
+      if (comments && comments.length > 0) hydrateCodeComments(comments);
     }
     await this.client.truncateToSeq(this.threadId, Number(match[1]));
     // 下界传 0（全文匹配）：见 sendUserAppend 头注——截断快照收缩在飞数组后，

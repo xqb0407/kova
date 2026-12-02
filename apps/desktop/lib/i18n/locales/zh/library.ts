@@ -107,7 +107,7 @@ export const zhLibrary = {
   kb: {
     untitled: "未命名知识库",
     defaultName: "默认知识库",
-    inboxName: "收件箱",
+    globalName: "全局资料库",
   },
   /** 二级页：单个空间详情（参考图 2） */
   space: {

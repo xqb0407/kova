@@ -15,21 +15,6 @@ React + TypeScript 的弹性面板缩放组件。按 1000×1000 设计基准绘�
 
 没有运行时依赖；React 侧只使用 `react` 的公开 API。
 
-## 在本仓库运行
-
-```bash
-cd apps/desktop
-bun run dev
-```
-
-打开：
-
-```text
-http://localhost:3000/dev-preview/elastic-panel-resize
-```
-
-该页面只放组件本身，没有标题、工具栏、模拟鼠标或网络请求。Next.js 开发模式右下角的 `N` 是框架 dev badge，生产构建不会出现。
-
 ## 在独立 React 项目使用
 
 ```bash

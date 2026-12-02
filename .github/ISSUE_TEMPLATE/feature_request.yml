@@ -9,7 +9,7 @@ body:
         感谢建议！提交前请先搜索是否已有相同 issue。
         描述清楚「要解决什么问题」比「要加什么按钮」更有助于讨论方案。
 
-        > 本项目按「现状」提供；详见 [README 免责声明](https://github.com/xqb0407/kova-electron/blob/main/README.md#免责声明)。
+        > 本项目按「现状」提供；详见 [README 免责声明](https://github.com/xqb0407/kova/blob/main/README.md#免责声明)。
 
   - type: textarea
     id: problem

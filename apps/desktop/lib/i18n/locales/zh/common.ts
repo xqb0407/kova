@@ -46,6 +46,13 @@ export const zhCommon = {
     disable: "关闭",
     apply: "应用",
   },
+  fileTree: {
+    addToChat: "添加到对话",
+    addManyToChat: "添加 {count} 项到对话",
+    addedToChat: "已添加到对话",
+    alreadyInChat: "已在对话中",
+    composerNotReady: "输入框未就绪，未能添加到对话",
+  },
   state: {
     configured: "已配置",
     notConfigured: "未配置",

@@ -67,6 +67,8 @@ import {
 } from "pi-protocol";
 import { imageSizeFromBase64 } from "@/lib/pi/image-size";
 import { stripLibraryContextBlocks } from "@/lib/pi/prompt-notices";
+import { extractCodeCommentsBlock } from "@/lib/composer/code-comment";
+import type { CodeCommentEntry } from "@/lib/composer/code-comment-store";
 import { approvalForRequest, splitHostUiRequests } from "./hostUi";
 import type { PiThreadState } from "./threadState";
 import type {
@@ -198,6 +200,7 @@ const projectToolResult = (
     ?.slice(0, 120);
   let imgIndex = 0;
   for (const part of content) {
+    if (!part || typeof part !== "object") continue;
     if (part.type !== "image") continue;
     const index = imgIndex++;
     const b64 = part.data.trim();
@@ -321,10 +324,12 @@ const projectUserContent = (
 } => {
   const parts: ContentPart[] = [];
   const attachments: ProjectedAttachment[] = [];
+  const codeComments: CodeCommentEntry[] = [];
   const blocks: readonly PiUserContent[] =
     typeof content === "string" ? [{ type: "text", text: content }] : content;
   let imgSeq = 0;
   for (const part of blocks) {
+    if (!part || typeof part !== "object") continue;
     if (part.type === "image") {
       const mime = part.mimeType || "image/png";
       if (attachmentIdPrefix === undefined) {
@@ -349,10 +354,14 @@ const projectUserContent = (
         });
       }
     } else if (part.type === "text") {
+      // 代码评论隐藏块：解析成 data part（消息下方评论卡片 + 编辑回填），
+      // 正文只留评论芯片（展示层再剥芯片），模型/UI 都不会看到原始 JSON。
+      const extracted = extractCodeCommentsBlock(part.text);
+      if (extracted.comments.length > 0) codeComments.push(...extracted.comments);
       // 资料库上下文隐藏块（[[library-refs]] / [[library-notes]]）：给模型的
       // 路径与正文，投影时剥掉——编辑重发拿到的就是芯片 + 干净正文，不会把
       // 绝对路径或整篇笔记灌回输入框
-      const text = stripLibraryContextBlocks(part.text);
+      const text = stripLibraryContextBlocks(extracted.text);
       if (text) parts.push({ type: "text", text });
     }
   }
@@ -402,7 +411,16 @@ const projectUserContent = (
     }
   }
 
-  return { parts, attachments, ...(quote !== undefined ? { quote } : {}) };
+  return {
+    parts: codeComments.length
+      ? [
+          ...parts,
+          { type: "data", name: "codeComments", data: { comments: codeComments } },
+        ]
+      : parts,
+    attachments,
+    ...(quote !== undefined ? { quote } : {}),
+  };
 };
 
 const dataPart = (
@@ -514,6 +532,9 @@ const projectAssistantInto = (
   });
 
   for (const part of message.content) {
+    // 历史/异常转录可能出现空元素（sidecar 兼容旧格式）；跳过而不是让整条
+    // 消息投影崩掉。
+    if (!part || typeof part !== "object") continue;
     if (part.type === "text") {
       // 相邻 text block 合成一个 part：流式期间上游可能把同一段回答切成多个
       // 相邻 text block，不合并则 UI 侧每个 part 各占一行（见文件头 2026-10-01

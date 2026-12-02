@@ -9,7 +9,7 @@
  *
  * 数据来源与视图解耦：真实数据经 lib/pi/loop-adapter 从 traces JSONL 映射而来，
  * 这里只吃 loop-model 的形状。LoopExplorer 是自带选中/筛选状态的三栏外壳，
- * 面板 tab 与 dev-preview 页共用同一份实现。
+ * 面板 tab 直接复用它。
  */
 
 import { useCallback, useMemo, useState, type FC } from "react";
@@ -786,8 +786,8 @@ function indexSteps(run: LoopRun) {
 /**
  * 三栏外壳：左 run 列表 / 中迭代脊 / 右检查器，自带选中与筛选状态。
  *
- * 面板 tab 与 dev-preview 页共用它，差异全在 toolbar / empty 两个插槽里——
- * 页面放数据源切换，tab 不需要。这样两处不会各长一份布局逻辑。
+ * 面板 tab 直接复用它，差异全在 toolbar / empty 两个插槽里，
+ * 布局逻辑只维护这一份。
  */
 export const LoopExplorer: FC<{
   runs: LoopRun[];

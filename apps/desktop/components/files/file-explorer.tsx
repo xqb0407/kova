@@ -63,6 +63,7 @@ import {
   type FileTreeRowDragHandlers,
   type FileTreeRowDragSource,
   type FileTreeSelectionMeta,
+  type FileTreeValueChangeMeta,
 } from "@/components/custom-ui/file-tree";
 import { filePathOf } from "@/desktop-bridge/core";
 import {
@@ -107,6 +108,16 @@ import {
 const joinRel = (parent: string, name: string) =>
   parent ? `${parent}/${name}` : name;
 
+/** 选中项 → 新建落点：文件夹 = 自身；文件 = 父目录；根 = "" */
+function newDirForSelected(root: string, rel: string): string {
+  if (!rel) return "";
+  const idx = rel.lastIndexOf("/");
+  const parent = idx < 0 ? "" : rel.slice(0, idx);
+  const name = rel.slice(idx + 1);
+  const entry = getDir(root, parent)?.entries.find((e) => e.name === name);
+  return entry?.dir ? rel : parent;
+}
+
 /** 树内拖动载荷的 MIME：外部文件拖入（DataTransfer.files）与树内移动（本类型）
  *  靠它区分——前者走导入，后者走移动 */
 const TREE_DRAG_MIME = "application/x-kova-tree-rel";
@@ -144,6 +155,16 @@ export interface ExplorerFileRef {
   name: string;
 }
 
+/** 右键「添加到对话」的目标（文件或文件夹；多选时一批） */
+export interface ExplorerTreeTarget {
+  rel: string;
+  name: string;
+  isDir: boolean;
+}
+
+/** 右键「添加到对话」的结果：null = 输入框/草稿不可用；added=0 表示全部已存在 */
+export type AddToChatResult = { added: number; skipped: number } | null;
+
 type TreeMenuTarget =
   | { kind: "file" | "folder"; rel: string; name: string; x: number; y: number }
   | { kind: "root"; x: number; y: number };
@@ -152,7 +173,7 @@ type NameDialogState =
   | { mode: "new-file" | "new-folder"; dir: string }
   | { mode: "rename"; rel: string; name: string; isDir: boolean };
 
-type DeleteTarget = { rel: string; name: string; isDir: boolean };
+type DeleteTarget = ExplorerTreeTarget;
 
 type RowContextMenuHandler = (
   event: ReactMouseEvent<HTMLButtonElement>,
@@ -160,6 +181,12 @@ type RowContextMenuHandler = (
   rel: string,
   name: string,
 ) => void;
+
+/** 外层工具栏（右侧文件树的 + 菜单）可调用的新建动作 */
+export type FileExplorerActions = {
+  newFile: (dir?: string) => void;
+  newFolder: (dir?: string) => void;
+};
 
 export interface FileExplorerProps {
   /** 树根绝对路径（必须在主进程可信根内）；null = 尚未解析出来 */
@@ -177,6 +204,8 @@ export interface FileExplorerProps {
   fileMenuPrefix?: (rel: string, name: string) => ReactNode;
   /** 文件菜单「引用到对话」（资料库根才提供；AI 产物树不传） */
   onReferenceFile?: (rel: string, name: string) => void;
+  /** 文件/文件夹/多选菜单「添加到对话」；返回插入结果（用于 toast） */
+  onAddToChat?: (targets: ExplorerTreeTarget[]) => AddToChatResult;
   /** 文件菜单「创建副本」（资料库根才提供；AI 产物树不传） */
   onDuplicateFile?: (rel: string, name: string) => void;
   /** 应用内删除成功后的回调（资料库清理元数据行 + 引用守卫重校验） */
@@ -232,6 +261,12 @@ export interface FileExplorerProps {
   ariaLabel?: string;
   /** 根目录未就绪时的占位文案 */
   pendingText?: string;
+  /** 暴露新建动作给外层工具栏；不传则只有右键菜单/空态入口 */
+  onActionsReady?: (actions: FileExplorerActions) => void;
+  /** 新建文件/文件夹成功（rel = 树根相对路径）；外层可据此清理过滤态 */
+  onCreated?: (kind: "file" | "folder", rel: string) => void;
+  /** 单击文件是否直接打开/预览；false = 只选中，双击才打开（多选场景） */
+  openOnSingleClick?: boolean;
 }
 
 /**
@@ -473,6 +508,7 @@ export const FileExplorer: FC<FileExplorerProps> = ({
   labelForName,
   fileMenuPrefix,
   onReferenceFile,
+  onAddToChat,
   onDuplicateFile,
   onDeleted,
   onRenamed,
@@ -493,6 +529,9 @@ export const FileExplorer: FC<FileExplorerProps> = ({
   refreshSignal,
   ariaLabel,
   pendingText,
+  onActionsReady,
+  onCreated,
+  openOnSingleClick = true,
 }) => {
   const t = useT();
   useFileTreeWiring();
@@ -734,25 +773,43 @@ export const FileExplorer: FC<FileExplorerProps> = ({
     [rootCwd],
   );
 
+  /** 右键「添加到对话」统一入口：插入成功/失败/重复都用 toast 给反馈 */
+  const addTargetsToChat = useCallback(
+    (targets: ExplorerTreeTarget[]) => {
+      if (!onAddToChat) return;
+      const result = onAddToChat(targets);
+      if (!result) {
+        toast.error(t("common.fileTree.composerNotReady"));
+        return;
+      }
+      if (result.added > 0) {
+        toast.add({ title: t("common.fileTree.addedToChat"), type: "success" });
+      } else {
+        toast.add({ title: t("common.fileTree.alreadyInChat"), type: "info" });
+      }
+    },
+    [onAddToChat, t],
+  );
+
   const handleSelect = useCallback(
-    (value: string) => {
+    (value: string, meta?: FileTreeValueChangeMeta) => {
       const file = fileRefOf(value);
       if (!file) return; // 文件夹只做展开/收起
       setSelected(value);
-      onOpenFile(file);
+      if (openOnSingleClick || meta?.via === "keyboard") onOpenFile(file);
     },
-    [fileRefOf, onOpenFile, setSelected],
+    [fileRefOf, onOpenFile, openOnSingleClick, setSelected],
   );
 
-  /** 多选模式普通单击：FileTree 已更新选区，这里只负责打开文件语义 */
+  /** 多选模式普通单击：FileTree 已更新选区，这里决定是否打开文件 */
   const handleSelectMulti = useCallback(
-    (value: string) => {
+    (value: string, meta?: FileTreeValueChangeMeta) => {
       const file = fileRefOf(value);
       if (!file) return;
       setSelected(value);
-      onOpenFile(file);
+      if (openOnSingleClick || meta?.via === "keyboard") onOpenFile(file);
     },
-    [fileRefOf, onOpenFile, setSelected],
+    [fileRefOf, onOpenFile, openOnSingleClick, setSelected],
   );
 
   /** 稳定回调：FileTree 内部 commitSelection / 折叠剪枝 effect 依赖它 */
@@ -762,15 +819,18 @@ export const FileExplorer: FC<FileExplorerProps> = ({
     [setSelection],
   );
 
-  /** 双击：转常驻（VS Code 语义）。未提供该能力（资料库等）时等同单击 */
+  /** 双击：单击已预览时升级为常驻；单击只选中时双击打开预览（VS Code 双击语义） */
   const handleDoubleClick = useCallback(
     (value: string) => {
-      if (!onOpenFilePermanent) return;
       const file = fileRefOf(value);
       if (!file) return;
-      onOpenFilePermanent(file);
+      if (!openOnSingleClick) {
+        onOpenFile(file);
+        return;
+      }
+      onOpenFilePermanent?.(file);
     },
-    [fileRefOf, onOpenFilePermanent],
+    [fileRefOf, onOpenFile, onOpenFilePermanent, openOnSingleClick],
   );
 
   const handleRowContextMenu = useCallback<RowContextMenuHandler>(
@@ -1051,6 +1111,28 @@ export const FileExplorer: FC<FileExplorerProps> = ({
     setNameDialog({ mode, dir });
   };
 
+  // 外层工具栏的 + 菜单不传目录时落「当前选中项」：选中文件夹就建在里面，
+  // 选中文件就建在它所在目录，没选中才落根目录。
+  const selectionPrimary = selected || selectedRels[0] || "";
+  const activeDirRef = useRef("");
+  activeDirRef.current =
+    rootCwd && selectionPrimary
+      ? newDirForSelected(rootCwd, selectionPrimary)
+      : "";
+  // 外层工具栏的动作句柄：走 ref 调最新 startNew（箭头函数每次渲染换身份，
+  // 但 setNameDialog/setNameValue 稳定，句柄只需建一次）
+  const startNewRef = useRef(startNew);
+  startNewRef.current = startNew;
+  const actionsRef = useRef<FileExplorerActions>({
+    newFile: (dir) =>
+      startNewRef.current("new-file", dir ?? activeDirRef.current),
+    newFolder: (dir) =>
+      startNewRef.current("new-folder", dir ?? activeDirRef.current),
+  });
+  useEffect(() => {
+    onActionsReady?.(actionsRef.current);
+  }, [onActionsReady]);
+
   const startRename = (rel: string, name: string, isDir: boolean) => {
     setNameValue(name);
     setNameDialog({ mode: "rename", rel, name, isDir });
@@ -1084,6 +1166,9 @@ export const FileExplorer: FC<FileExplorerProps> = ({
         nameDialog.mode === "new-file"
           ? await fsTouch(rootCwd, target)
           : await fsMkdir(rootCwd, target);
+      if (!err) {
+        onCreated?.(nameDialog.mode === "new-file" ? "file" : "folder", target);
+      }
       // 新建文件即打开（VS Code 语义）：面板开预览标签、资料库右栏选中，
       // 用户不用再去树里把刚建的文件找出来
       if (!err && nameDialog.mode === "new-file") {
@@ -1282,7 +1367,11 @@ export const FileExplorer: FC<FileExplorerProps> = ({
             }
             value={multiple ? undefined : selected}
             onValueChange={multiple ? handleSelectMulti : handleSelect}
-            onItemDoubleClick={onOpenFilePermanent ? handleDoubleClick : undefined}
+            onItemDoubleClick={
+              onOpenFilePermanent || !openOnSingleClick
+                ? handleDoubleClick
+                : undefined
+            }
             expandedIds={viewExpanded}
             onExpandedChange={handleExpandedChange}
           >
@@ -1307,6 +1396,20 @@ export const FileExplorer: FC<FileExplorerProps> = ({
                   })}
                 </ContextMenuLabel>
                 <ContextMenuSeparator className="bg-border" />
+                {onAddToChat && (
+                  <>
+                    <MenuItem
+                      onClick={() =>
+                        addTargetsToChat(menuMultiTargets.map(entryOfRel))
+                      }
+                    >
+                      {t("common.fileTree.addManyToChat", {
+                        count: menuMultiTargets.length,
+                      })}
+                    </MenuItem>
+                    <ContextMenuSeparator className="bg-border" />
+                  </>
+                )}
                 <MenuItem onClick={() => void copyPaths(menuMultiTargets, true)}>
                   {t("library.explorer.copyPaths")}
                 </MenuItem>
@@ -1379,6 +1482,17 @@ export const FileExplorer: FC<FileExplorerProps> = ({
                     {t("library.explorer.openInNewTab")}
                   </MenuItem>
                 )}
+                {onAddToChat && (
+                  <MenuItem
+                    onClick={() =>
+                      addTargetsToChat([
+                        { rel: menu.rel, name: menu.name, isDir: false },
+                      ])
+                    }
+                  >
+                    {t("common.fileTree.addToChat")}
+                  </MenuItem>
+                )}
                 {onReferenceFile && (
                   <MenuItem onClick={() => onReferenceFile(menu.rel, menu.name)}>
                     {t("library.common.reference")}
@@ -1433,6 +1547,17 @@ export const FileExplorer: FC<FileExplorerProps> = ({
                 {onImport && (
                   <MenuItem onClick={() => onImport(menu.rel)}>
                     {t("library.explorer.importHere")}
+                  </MenuItem>
+                )}
+                {onAddToChat && (
+                  <MenuItem
+                    onClick={() =>
+                      addTargetsToChat([
+                        { rel: menu.rel, name: menu.name, isDir: true },
+                      ])
+                    }
+                  >
+                    {t("common.fileTree.addToChat")}
                   </MenuItem>
                 )}
                 <ContextMenuSeparator className="bg-border" />

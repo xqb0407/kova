@@ -6,6 +6,8 @@ import type { DirectiveFormatter } from "@assistant-ui/react";
 import { defaultDirectiveFormatter } from "@assistant-ui/react";
 import {
   FileCodeIcon,
+  FileTextIcon,
+  FolderIcon,
   InboxIcon,
   LibraryIcon,
   MessageSquareTextIcon,
@@ -50,6 +52,8 @@ export const DirectiveText: TextMessagePartComponent = memo(
       command: ZapIcon,
       inbox: InboxIcon,
       code: FileCodeIcon,
+      file: FileTextIcon,
+      folder: FolderIcon,
       comment: MessageSquareTextIcon,
     },
   }),

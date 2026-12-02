@@ -13,8 +13,8 @@
  * 菜单项只给 svg 定尺寸（[&_svg]:size-4），所以 img 必须自带 size-* 类。
  *
  * 平台检测读 navigator.userAgent：SSR/静态预渲染阶段没有 navigator，直接
- * 分支会渲染出与客户端不同的 <img> → hydration mismatch（dev-preview 页
- * 首屏报错就是它）。用 useSyncExternalStore 的服务端快照（恒为通用图标）
+ * 分支会渲染出与客户端不同的 <img> → hydration mismatch（静态预渲染首屏
+ * 报错就是它）。用 useSyncExternalStore 的服务端快照（恒为通用图标）
  * 让水合结果确定一致，水合完成后再切到真实平台的图标。
  */
 

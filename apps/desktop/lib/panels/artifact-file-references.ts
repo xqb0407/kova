@@ -4,8 +4,8 @@
  * 从 assistant 正文里抽取「本轮交付文件」候选。
  *
  * 为什么不复用 tool part：产物可能由 bash、脚本、子代理、MCP 或外部 App 写出，
- * 它们没有 write part；正文是用户最终看到的交付声明，和 ZCode 的
- * Assistant File Preview Cards 同一思路。
+ * 它们没有 write part；正文是用户最终看到的交付声明，从这里抽路径
+ * 能补齐这类没有工具记录的交付。
  *
  * 这里只负责“找路径 + 解析成绝对路径”，是否算交付物、是否本轮产出、文件是否
  * 真实存在，分别由 artifacts.ts 的扩展名表和 Host stat 决定。

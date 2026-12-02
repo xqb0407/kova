@@ -15,6 +15,8 @@ import {
 } from "@/components/agent-thread/cm-composer-input";
 import { PromptOptimizeOverlay } from "@/components/agent-thread/prompt-optimize-overlay";
 import { toast } from "@/components/ui/toast";
+import { hydrateCodeComments } from "@/lib/composer/code-comment-store";
+import { codeCommentsFromContent } from "./code-comment-message";
 import { useT } from "@/lib/i18n";
 import { directiveChipVariants } from "@/components/assistant-ui/elements/directive-text.aui";
 import { ElementRefDialogHost } from "./element-ref-dialog";
@@ -1138,8 +1140,8 @@ const WorkspaceBranchPill: FC = () => {
  *  - 空闲且模型不可用：↑ 禁用（悬停说明原因，见 pi-model-gate）；
  *  - 空闲：↑ 发送（库原生 Send，沿用其禁用谓词）；
  *  - 运行中输入为空：■ 停止生成——**永远**是停止，不再按队列是否非空改语义。
- *    停止 = 中止本轮；排队项保留并暂停自动派发（2026-11-13 对齐 ZCode：
- *    sidecar 收尾置 pauseReason="stopped"，见 usePiRuntime.onCancel），用户
+ *    停止 = 中止本轮；排队项保留并暂停自动派发（sidecar 收尾置
+ *    pauseReason="stopped"，见 usePiRuntime.onCancel），用户
  *    点队列条的「继续排队发送」再派发。这里不再兼职「删除最近入队的消息」：队列
  *    非空时把 ■ 变成删除键，用户按"暂停"只会把排队消息悄悄丢掉、还得
  *    再点一次才真停（2026-10-05 反馈）；丢弃单条走队列条上的 ✕（逐项
@@ -1451,7 +1453,7 @@ const ComposerAction: FC<{
         {/* 上下文占用读数：副屏保留——它回答的就是「这份继承上下文还剩多少」 */}
         <ContextButton />
         {/* 模型在副屏可见可切：创建时继承父会话的选择，切档定靶只落子会话。
-            思考强度已并入模型选择面板底部（两级菜单，对齐 ZCode 的合并选择器）；
+            思考强度已并入模型选择面板底部（两级合并菜单）；
             各能力档都显示（档位与模式正交，见上方注释） */}
         <ModelPicker />
         {sideChat ? null : (
@@ -1494,6 +1496,18 @@ const ComposerAction: FC<{
   );
 };
 
+/** 编辑已发送消息时，把消息里的代码评论回填进 store：编辑框里的评论芯片
+ *  能打开详情，重发时 `buildCodeCommentsBlockForText` 也能拿到完整正文。 */
+const CodeCommentEditHydrator: FC = () => {
+  const comments = useAuiState((s) =>
+    codeCommentsFromContent(s.message.content),
+  );
+  useEffect(() => {
+    if (comments.length > 0) hydrateCodeComments(comments);
+  }, [comments]);
+  return null;
+};
+
 export const EditComposer: FC = () => {
   const t = useT();
   return (
@@ -1501,6 +1515,7 @@ export const EditComposer: FC = () => {
       data-slot="aui_edit-composer-wrapper"
       className="mx-auto flex w-full max-w-(--thread-max-width) flex-col px-2"
     >
+      <CodeCommentEditHydrator />
       <ComposerPrimitive.TriggerPopoverRoot>
         <ComposerPrimitive.Root className="aui-edit-composer-root border-border/60 dark:border-muted-foreground/15 ml-auto flex w-full max-w-[85%] cursor-text flex-col rounded-(--composer-radius) border bg-(--composer-bg) backdrop-blur-xl">
           <CmComposerInput
