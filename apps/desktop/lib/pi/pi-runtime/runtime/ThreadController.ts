@@ -1535,11 +1535,17 @@ export class PiThreadController implements PiThreadControllerLike {
     this.pendingPromptMessages.delete(id);
     const attempt = entry ? this.beginLocalSteerDelivery(id, entry) : undefined;
     try {
-      await this.client.queueSteer(
-        this.threadId,
-        id,
-        this.state.metadata.activeTurnId ?? null,
-      );
+      // 乐观约束只在「确实有一轮在跑、且我们知道它」时下发。换轮空窗里
+      // （finish 已到、下一轮 agent_start 未到）metadata.activeTurnId 可能是
+      // undefined，也可能是**上一轮的旧号**：前者发 null、后者发旧号，sidecar
+      // 的轮号比对都恒不等 → 并入被静默拒绝，条目留在队列、消息最后按普通轮
+      // 落盘（气泡没有并入徽标）。这正是「注入了却还在队列」且时好时坏的来源。
+      // runStatus === "running" 保证这个号来自本轮 agent_start，不是残留。
+      const expectedTurnId =
+        this.state.runStatus === "running"
+          ? this.state.metadata.activeTurnId
+          : undefined;
+      await this.client.queueSteer(this.threadId, id, expectedTurnId);
       if (attempt !== undefined) this.markLocalSteerAccepted(id, attempt);
     } catch (error) {
       if (isDefinitiveSteerRejection(error)) {

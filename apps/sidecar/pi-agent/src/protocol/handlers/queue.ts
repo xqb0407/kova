@@ -103,10 +103,18 @@ export const handlers: Record<string, CommandHandler> = {
     // 该项自己的流走 steered 退化生命周期收尾（前端在宿主轮流收尾时回填气泡）。
     // 无活跃轮/正在收尾则报错、项原位保留
     const requestId = String(msg.requestId ?? "");
+    // expectedTurnId 是「避免把并入投给已换掉的那一轮」的乐观约束，只有真正的
+    // 轮号才有约束力。旧前端把「未知」发成 null/空串——按字面比对会恒不等，
+    // 注入被静默拒绝、条目留在队列，最后按普通轮落盘（气泡没有并入徽标）。
+    // 缺失/null/空串一律视为不约束。
+    const expectedTurnId =
+      typeof msg.expectedTurnId === "string" && msg.expectedTurnId
+        ? msg.expectedTurnId
+        : undefined;
     const ok = await steerOutEntry(requestId, async (entry) => {
       const run = running.get(entry.threadId);
       if (!run || !isTurnBusy(entry.threadId) || run.stopRequested) return false;
-      if (msg.expectedTurnId !== undefined && msg.expectedTurnId !== run.turnId) return false;
+      if (expectedTurnId !== undefined && expectedTurnId !== run.turnId) return false;
       // 附件准备有 await：注入前复核条目仍在队列，取消先到则不再提交。
       return steerIntoActiveRun(run, entry.reqId, entry.msg, {
         stillValid: () => isQueueEntryPresent(entry.reqId),

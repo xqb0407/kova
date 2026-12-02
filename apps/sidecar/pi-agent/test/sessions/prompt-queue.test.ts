@@ -26,6 +26,7 @@ import {
   resumeQueue,
   shouldQueue,
   snapshotOf,
+  steerOutEntry,
   takeFrontEntry,
 } from "../../src/sessions/prompt-queue";
 import { dispatch, dispatchPrompt } from "../../src/protocol/protocol";
@@ -901,6 +902,63 @@ describe("dispatchPrompt: steer 并入当前轮", () => {
     expect(queueSnapshot("th-st5").map((q) => q.reqId)).toEqual(["sq1"]);
 
     expect(cancelAllEntries()).toBe(1);
+    resetQueueForTests();
+  });
+
+  // 前端「未知轮」时发 null（切会话/换轮空窗 metadata.activeTurnId 为空）：
+  // 旧实现按字面比对（null !== turnId）恒不等 → 注入被静默拒绝，条目留在队列，
+  // 消息最后按普通轮落盘——气泡没有并入徽标，用户看到的是「已回显却还在排队」。
+  test("queue_steer expectedTurnId=null：视为不约束，正常注入活跃轮", async () => {
+    resetQueueForTests();
+    resetSteerDeliveriesForTests();
+    lines.length = 0;
+    const run = await resolveSession("th-st-null");
+    run.agent = makeFakeAgent(10_000, 80);
+
+    const host = dispatchPrompt("host-null", {
+      type: "prompt",
+      text: "A",
+      threadId: "th-st-null",
+    });
+    await waitUntil("host-null", "start");
+    const queued = dispatchPrompt("queued-null", {
+      type: "prompt",
+      text: "B",
+      threadId: "th-st-null",
+    });
+    expect(queueSnapshot("th-st-null").map((q) => q.reqId)).toEqual(["queued-null"]);
+
+    await dispatch("steer-null", {
+      type: "queue_steer",
+      requestId: "queued-null",
+      expectedTurnId: null,
+    });
+    expect(responses("steer-null").at(-1)?.type).toBe("queue_steered");
+    expect(queueSnapshot("th-st-null")).toEqual([]);
+    expect(steeredOf(run.agent)).toHaveLength(1);
+    expect(steeredOf(run.agent)[0]).toMatchObject({
+      role: "user",
+      content: `${STEER_PREFIX}B`,
+    });
+
+    await dispatch("host-null-abort", { type: "abort", threadId: "th-st-null" });
+    await Promise.all([host, queued]);
+    resetQueueForTests();
+    resetSteerDeliveriesForTests();
+  });
+
+  // 注入已成功、但条目在 await（附件准备/图片归一化）期间被取消或派发：
+  // 结果仍是「已并入」，不能回报失败——否则前端按未并入撤等待行/提示失败，
+  // 而消息其实已经进了活跃轮，用户看到「明明并入了却说没并入」。
+  test("steerOutEntry：条目在 await 期间被取消 → 仍按并入成功结算", async () => {
+    resetQueueForTests();
+    enqueueTurn("se-race", "th-oe", { text: "S" });
+    const ok = await steerOutEntry("se-race", async () => {
+      cancelEntry("se-race"); // 注入受理的同时，条目被别的路径摘掉
+      return true;
+    });
+    expect(ok).toBe(true);
+    expect(queueSnapshot("th-oe")).toEqual([]);
     resetQueueForTests();
   });
 });
