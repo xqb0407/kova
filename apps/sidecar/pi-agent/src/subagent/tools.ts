@@ -175,6 +175,8 @@ function launchSubagentRun(launch: LaunchParams): void {
     ...(toolCallBase !== undefined ? { toolCallBase } : {}),
     model,
     cwd: run.cwd,
+    configCwd: configCwdFor(run.cwd, run.projectId),
+    remote: Boolean(run.remoteTarget),
     tools,
     capabilityBlock,
     sessionId: record.delegationId,

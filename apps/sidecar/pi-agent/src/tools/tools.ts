@@ -41,6 +41,7 @@ import { getVisionToolConfig } from "./vision-tool-config";
 import { getBrowserConfig } from "./browser-config";
 import { getImageGenConfig } from "./imagegen-config";
 import { buildOpenFileTool } from "./open-file-tool";
+import { buildCodeReviewCommentTool } from "./review-comment-tool";
 import { buildOpenPanelTool, maybeAutoOpenPanel } from "./open-panel-tool";
 import { isImThread } from "../sessions/im-thread";
 import { buildWebTools } from "./http-tools";
@@ -924,6 +925,9 @@ export function buildTools(
     // 面板打开文件：只发 data-panelOpen chunk（文件标签磁盘实时模式），
     // 无 IO 无副作用（见 open-file-tool.ts）。IM 会话没有可见面板，不注入。
     ...(imSession ? [] : [buildOpenFileTool(cwd, threadId)]),
+    // 代码审查 finding：只读、无审批；参数随 tool-call 持久化，前端「审查」面板
+    // 直接消费（按文件/行号分组），不再往正文塞私有指令。IM 会话没有审查面，不注入。
+    ...(imSession ? [] : [buildCodeReviewCommentTool(cwd)]),
     // 面板唤起插件 UI：只发 data-pluginOpen chunk（通用原语，插件无关，
     // 面板存在性经插件 store 校验；见 open-panel-tool.ts）。IM 会话同上不注入。
     ...(imSession ? [] : [buildOpenPanelTool(cwd, threadId)]),

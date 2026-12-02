@@ -1,4 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import {
+  buildCodeCommentChip,
+  buildCodeCommentsBlock,
+} from "@/lib/composer/code-comment";
+import { createCodeCommentEntry } from "@/lib/composer/code-comment-store";
 import { previewQueueContent } from "./queue-preview";
 
 describe("previewQueueContent（队列条引用/正文拆分）", () => {
@@ -7,6 +12,7 @@ describe("previewQueueContent（队列条引用/正文拆分）", () => {
       quote: "引用的原文",
       text: "问题是什么？",
       warnings: [],
+      codeComments: [],
     });
   });
 
@@ -15,6 +21,7 @@ describe("previewQueueContent（队列条引用/正文拆分）", () => {
       quote: "引用的原文",
       text: "",
       warnings: [],
+      codeComments: [],
     });
   });
 
@@ -25,6 +32,7 @@ describe("previewQueueContent（队列条引用/正文拆分）", () => {
       quote: "第一行\n\n第三行",
       text: "正文",
       warnings: [],
+      codeComments: [],
     });
   });
 
@@ -33,6 +41,7 @@ describe("previewQueueContent（队列条引用/正文拆分）", () => {
       quote: null,
       text: "普通消息",
       warnings: [],
+      codeComments: [],
     });
   });
 
@@ -41,11 +50,13 @@ describe("previewQueueContent（队列条引用/正文拆分）", () => {
       quote: null,
       text: "代码审查",
       warnings: [],
+      codeComments: [],
     });
     expect(previewQueueContent("[群聊 · 张三] 代码审查")).toEqual({
       quote: null,
       text: "代码审查",
       warnings: [],
+      codeComments: [],
     });
   });
 
@@ -56,6 +67,7 @@ describe("previewQueueContent（队列条引用/正文拆分）", () => {
       quote: "引用",
       text: "问题",
       warnings: [],
+      codeComments: [],
     });
   });
 
@@ -65,6 +77,7 @@ describe("previewQueueContent（队列条引用/正文拆分）", () => {
       quote: "引用",
       text: "问题",
       warnings: [],
+      codeComments: [],
     });
   });
 
@@ -74,6 +87,28 @@ describe("previewQueueContent（队列条引用/正文拆分）", () => {
       quote: "引用",
       text: "问题",
       warnings: ["[图片已省略：超过大小上限]"],
+      codeComments: [],
     });
+  });
+
+  test("代码评论块：芯片留在正文，完整评论供编辑回填", () => {
+    const entry = createCodeCommentEntry(
+      { path: "src/foo.ts", startLine: 11, endLine: 16 },
+      "这段为什么要这样写？",
+    );
+    const chip = buildCodeCommentChip(entry);
+    const preview = previewQueueContent(
+      `看下 ${chip}\n\n${buildCodeCommentsBlock([entry], "q")}`,
+    );
+    expect(preview.text).toBe(`看下 ${chip}`);
+    expect(preview.codeComments).toEqual([
+      expect.objectContaining({
+        id: entry.id,
+        path: "src/foo.ts",
+        startLine: 11,
+        endLine: 16,
+        comment: "这段为什么要这样写？",
+      }),
+    ]);
   });
 });

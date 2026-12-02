@@ -601,7 +601,13 @@ export function preserveReportLineBreaks(text: string): string {
   return out.join("\n");
 }
 
-const MarkdownTextImpl = ({ text, className }: { text?: string; className?: string }) => {
+const MarkdownTextImpl = ({
+  text,
+  className,
+}: {
+  text?: string;
+  className?: string;
+}) => {
   const plugins = useMarkdownPlugins();
   // frontmatter 只在整篇现成文本里拆（流式分支取的是消息 part 上下文，没有整篇 text）
   const fm = useMemo(() => (text ? splitFrontmatter(text) : null), [text]);

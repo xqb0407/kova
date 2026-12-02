@@ -10,6 +10,7 @@
  */
 import type { ThreadMessageLike } from "@assistant-ui/react";
 import { splitPromptNotices } from "@/lib/pi/prompt-notices";
+import { stripCodeCommentDirectives } from "@/lib/composer/code-comment";
 
 export type ShareBlock =
   | { kind: "text"; markdown: string }
@@ -95,8 +96,11 @@ const buildUserMessage = (
   const blocks: ShareBlock[] = [];
   for (const part of contentParts(message.content)) {
     if (part.type === "text") {
-      // sidecar 拼在 prompt 末尾的「给模型看的注记」对读者是噪音
-      const text = splitPromptNotices(part.text).text.trim();
+      // sidecar 拼在 prompt 末尾的「给模型看的注记」对读者是噪音；评论芯片
+      // 是内部协议 token，也不进分享产物
+      const text = stripCodeCommentDirectives(
+        splitPromptNotices(part.text).text,
+      ).trim();
       if (text) blocks.push({ kind: "text", markdown: text });
       continue;
     }

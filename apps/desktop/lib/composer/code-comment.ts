@@ -141,6 +141,164 @@ export function buildCodeCommentChip(entry: CodeCommentEntry): string {
  * 芯片对应的 store 条目在编辑/发送期间应一直存在；找不到时退而解析 label
  * 前缀（path:range），至少保住文件行号引用，绝不把内部 token 发给模型。
  */
+export const CODE_COMMENTS_BLOCK_NAME = "code-comments";
+
+/** 发送块里 selectedText 的上限：防止整文件选区把上下文顶爆；行号引用已足够
+ *  让模型自己读文件。 */
+const BLOCK_SELECTED_TEXT_MAX = 4000;
+
+function randomBlockBoundary(): string {
+  return Math.random().toString(36).slice(2, 10);
+}
+
+/** 发送时写入正文末尾的结构化评论块（随机边界，和资料库隐藏块同款）：
+ *  评论芯片留在正文里供展示/编辑，完整正文与选区在这里供模型阅读、也供
+ *  消息投影在刷新/编辑时还原评论卡片。 */
+export function buildCodeCommentsBlock(
+  entries: readonly CodeCommentEntry[],
+  boundary = randomBlockBoundary(),
+): string {
+  const comments = entries.map((entry) => ({
+    id: entry.id,
+    path: entry.path,
+    startLine: entry.startLine,
+    endLine: entry.endLine,
+    ...(entry.deleted ? { deleted: true } : {}),
+    comment: entry.comment,
+    ...(entry.selectedText
+      ? { selectedText: entry.selectedText.slice(0, BLOCK_SELECTED_TEXT_MAX) }
+      : {}),
+  }));
+  return [
+    `[[${CODE_COMMENTS_BLOCK_NAME}:${boundary}]]`,
+    JSON.stringify({ comments }),
+    `[[/${CODE_COMMENTS_BLOCK_NAME}:${boundary}]]`,
+  ].join("\n");
+}
+
+const CODE_COMMENTS_BLOCK_RE =
+  /\[\[code-comments(?::[^\]]+)?\]\]([\s\S]*?)\[\[\/code-comments(?::[^\]]+)?\]\]/gu;
+const CODE_COMMENTS_START_RE = /\[\[code-comments(?::[^\]]+)?\]\]/;
+
+function parseBlockEntry(value: unknown): CodeCommentEntry | null {
+  if (!value || typeof value !== "object") return null;
+  const entry = value as Record<string, unknown>;
+  if (typeof entry.id !== "string" || !entry.id) return null;
+  if (typeof entry.path !== "string" || !entry.path) return null;
+  if (typeof entry.comment !== "string") return null;
+  if (!Number.isFinite(entry.startLine) || !Number.isFinite(entry.endLine)) {
+    return null;
+  }
+  const startLine = Number(entry.startLine);
+  const endLine = Number(entry.endLine);
+  if (startLine < 1 || endLine < startLine) return null;
+  return {
+    id: entry.id,
+    path: entry.path,
+    startLine,
+    endLine,
+    ...(entry.deleted === true ? { deleted: true } : {}),
+    comment: entry.comment,
+    ...(typeof entry.selectedText === "string"
+      ? { selectedText: entry.selectedText }
+      : {}),
+    createdAt: 0,
+  };
+}
+
+/** 从正文里提取并移除评论块；未闭合块按异常转录从起点截断（不把内部
+ *  JSON 漏给用户）。块损坏时只剥离，不产生评论。 */
+export function extractCodeCommentsBlock(text: string): {
+  text: string;
+  comments: CodeCommentEntry[];
+} {
+  if (!text.includes("[[code-comments")) return { text, comments: [] };
+  const comments: CodeCommentEntry[] = [];
+  let out = text.replace(CODE_COMMENTS_BLOCK_RE, (_raw, payload: string) => {
+    try {
+      const parsed = JSON.parse(payload.trim()) as { comments?: unknown };
+      if (!Array.isArray(parsed.comments)) return "";
+      for (const item of parsed.comments) {
+        const entry = parseBlockEntry(item);
+        if (entry) comments.push(entry);
+      }
+    } catch {
+      /* 损坏块：只剥离，不让 JSON 漏进气泡 */
+    }
+    return "";
+  });
+  const start = out.search(CODE_COMMENTS_START_RE);
+  if (start >= 0) out = out.slice(0, start);
+  return {
+    text: out.replace(/[ \t]+$/gm, "").trimEnd(),
+    comments,
+  };
+}
+
+/** 正文里所有评论芯片（id + 原始 label）；id 去重，保持出现顺序 */
+export function collectCodeCommentRefs(
+  text: string,
+): { id: string; label: string }[] {
+  if (!text.includes(":comment[")) return [];
+  const out: { id: string; label: string }[] = [];
+  const seen = new Set<string>();
+  for (const segment of defaultDirectiveFormatter.parse(text)) {
+    if (segment.kind === "text" || segment.type !== "comment") continue;
+    const id = commentIdFromDirectiveId(segment.id);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push({ id, label: segment.label });
+  }
+  return out;
+}
+
+/** store 里找不到时从芯片 label 还原最小引用（路径/行号 + 预览），
+ *  页面刷新/旧草稿等丢失 store 的场景至少不把内部 token 发给模型。 */
+function commentEntryFromLabel(
+  id: string,
+  label: string,
+): CodeCommentEntry | null {
+  const [rangePart, ...preview] = label.split(" · ");
+  const ref = parseCodeDirectiveId(rangePart ?? "");
+  if (!ref) return null;
+  return {
+    id,
+    path: ref.path,
+    startLine: ref.startLine,
+    endLine: ref.endLine,
+    ...(ref.deleted ? { deleted: true } : {}),
+    comment: preview.join(" · ").trim(),
+    createdAt: 0,
+  };
+}
+
+/** 发送前把正文里的评论芯片收集成结构化块；没有评论返回 null */
+export function buildCodeCommentsBlockForText(
+  text: string,
+  lookup: (id: string) => CodeCommentEntry | undefined,
+): string | null {
+  const refs = collectCodeCommentRefs(text);
+  if (refs.length === 0) return null;
+  const entries: CodeCommentEntry[] = [];
+  for (const { id, label } of refs) {
+    const entry = lookup(id) ?? commentEntryFromLabel(id, label);
+    if (entry) entries.push(entry);
+  }
+  if (entries.length === 0) return null;
+  return buildCodeCommentsBlock(entries);
+}
+
+/** 展示层剥离评论芯片：消息气泡只显示评论卡片，不显示内部 token。
+ *  只删 comment 类型，其它指令原样保留。 */
+export function stripCodeCommentDirectives(text: string): string {
+  if (!text.includes(":comment[")) return text;
+  return text
+    .replace(/:comment\[[^\]\n]{1,1024}\](?:\{name=[^}\n]{1,1024}\})?/gu, "")
+    .replace(/[ \t]+\n/gu, "\n")
+    .replace(/\n{3,}/gu, "\n\n")
+    .replace(/[ \t]{2,}/gu, " ")
+    .trim();
+}
 /** 文本里所有评论芯片的 store id（发送成功后清理行下卡片用） */
 export function collectCodeCommentIds(text: string): string[] {
   if (!text.includes(":comment[")) return [];
