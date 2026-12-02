@@ -19,7 +19,7 @@ export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
       {
         "title": "Fixed",
         "items": [
-          "并入当前轮不再因轮号约束被静默拒绝：前端在换轮空窗发送 `expectedTurnId=null` 视为不约束；注入成功后即使条目已被并发摘除，也按并入成功结算",
+          "并入当前轮不再因轮号约束被静默拒绝：前端只在确认当前轮号时下发 `expectedTurnId`（换轮空窗此前会发 `null` 或上一轮旧号，轮号比对恒不等导致并入被静默拒绝、条目留在队列、消息最后按普通轮落盘）；sidecar 对 `null` / 空串按「不约束」处理；注入成功后即使条目已被并发摘除，也按并入成功结算",
           "并入徽标在哨兵尾随空格被裁、或展示层剥离前缀后仍能显示（纯图 / 纯引用并入）"
         ]
       },
@@ -461,7 +461,7 @@ export const CHANGELOG_ENTRIES_EN: readonly ChangelogEntry[] = [
       {
         "title": "Fixed",
         "items": [
-          "Steering into the active turn is no longer silently rejected by the turn-id guard: a `null` expectedTurnId is treated as unconstrained, and a successful injection settles as steered even if the queue entry was removed concurrently",
+          "Steering into the active turn is no longer silently rejected by the turn-id guard: the client only sends `expectedTurnId` once the current turn is known (the hand-off window used to send `null` or the previous turn's id, which never matched), the sidecar treats `null` / empty as unconstrained, and a successful injection settles as steered even if the queue entry was removed concurrently",
           "The \"merged into current reply\" badge now survives trimmed sentinel trailing whitespace and display-layer prefix stripping (image-only / quote-only steers)"
         ]
       },
