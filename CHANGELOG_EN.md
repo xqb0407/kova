@@ -7,16 +7,7 @@ are recorded in git tags and GitHub Releases.
 
 Release process: [docs/versioning.md](docs/versioning.md).
 
-## [Unreleased]
-
-### Changed
-
-- Windows now supports in-app updates: "Download and install" in Settings → About
-  downloads, verifies and silently installs inside the app, then relaunches
-  automatically. macOS still opens the download page because the app is
-  ad-hoc signed for now.
-
-## [1.2.11-rc.1] - 2026-12-02
+## [1.2.11] - 2026-12-02
 
 ### Added
 
@@ -44,6 +35,14 @@ Release process: [docs/versioning.md](docs/versioning.md).
 
 ### Changed
 
+- Windows now supports in-app updates: "Download and install" in Settings → About
+  downloads, verifies and silently installs inside the app, then relaunches
+  automatically. macOS still opens the download page because the app is
+  ad-hoc signed for now
+- File preview in the right panel no longer mounts the Plate rich-text editor:
+  the preview tab is read-only MarkdownText (the same renderer as the message
+  stream), and editing stays in the Source tab; find-and-replace is only offered
+  in the source view
 - Inline document data queued from web clients is staged to disk on enqueue, so
   base64 no longer bloats the session state file on every queue mutation; remote
   sessions keep the data payload
