@@ -197,6 +197,8 @@ export const PanelPatchDiff: FC<{
   fileLabel?: string;
   /** 评论归属的 workspace 相对路径（回显待发送评论卡片） */
   commentPath?: string;
+  /** 消息里的历史评论/Agent 审查意见（只读，按行号内联） */
+  reviewComments?: readonly CodeCommentEntry[];
   /** 多文件 patch（PR diff）显示文件头；面板单文件继续隐藏 */
   fileHeaders?: boolean;
   /** 多文件场景由外层 PanelDiffPool 统一建池，内层跳过，避免每个文件各建 4 个 worker */
@@ -208,11 +210,12 @@ export const PanelPatchDiff: FC<{
   commentAction,
   fileLabel,
   commentPath,
+  reviewComments,
   fileHeaders,
   pooled,
 }) => {
   const commentEnabled = Boolean(commentAction);
-  const comments = useCodeComments(commentPath);
+  const comments = useCodeComments(commentPath, reviewComments);
   const [draft, setDraft] = useState<CodeCommentRange | null>(null);
   /**
    * 受控选区：库在点击加号后会把选中行留在内部、加号继续挂在旧行上，

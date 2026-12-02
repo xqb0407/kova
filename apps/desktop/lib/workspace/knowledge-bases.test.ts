@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import {
   displayNameFor,
   kbParentDir,
+  legacyDefaultRename,
   parseManifest,
   pickNoteTarget,
   sanitizeKbName,
@@ -107,6 +108,60 @@ describe("kbParentDir", () => {
   });
 });
 
+describe("legacyDefaultRename", () => {
+  const projects = [
+    { id: "proj-1", primary: "/work/kova-electron", name: "扣瓦" },
+  ];
+  const userDefault = (name: string) =>
+    kb({ scope: "user", default: true, name, folder: `知识库/${name}` });
+
+  it("用户级默认库：收件箱/Inbox（含去重序号）→ 全局资料库", () => {
+    expect(legacyDefaultRename(userDefault("收件箱"), [])).toBe("全局资料库");
+    expect(legacyDefaultRename(userDefault("Inbox"), [])).toBe("全局资料库");
+    expect(legacyDefaultRename(userDefault("收件箱 2"), [])).toBe(
+      "全局资料库",
+    );
+  });
+
+  it("工作区默认库：默认知识库 → 项目展示名；没有归属时用目录名", () => {
+    const ws = kb({
+      scope: "workspace",
+      default: true,
+      name: "默认知识库",
+      workspaceDir: "kova-electron",
+      workspaceIds: ["proj-1"],
+      folder: "项目/kova-electron/默认知识库",
+    });
+    expect(legacyDefaultRename(ws, projects)).toBe("扣瓦");
+    // 存量 KB 没记项目 id：按目录名反查项目，仍用展示名
+    expect(legacyDefaultRename({ ...ws, workspaceIds: [] }, projects)).toBe(
+      "扣瓦",
+    );
+    // 目录对不上任何项目：回退目录名
+    expect(
+      legacyDefaultRename({ ...ws, workspaceIds: [], workspaceDir: "other" }, projects),
+    ).toBe("other");
+    // 项目清单未就绪（refs 为空）：先别改名，等拿到项目展示名再改
+    expect(legacyDefaultRename(ws, [])).toBeNull();
+    // 清单未就绪时按目录名自动命名的默认库：清单就绪后对齐项目展示名
+    expect(
+      legacyDefaultRename({ ...ws, name: "kova-electron" }, projects),
+    ).toBe("扣瓦");
+  });
+
+  it("用户改过名的默认库、非默认的同名库都不动", () => {
+    expect(
+      legacyDefaultRename(userDefault("我的笔记"), []),
+    ).toBeNull();
+    expect(
+      legacyDefaultRename(
+        kb({ scope: "user", name: "收件箱", folder: "知识库/收件箱" }),
+        [],
+      ),
+    ).toBeNull();
+  });
+});
+
 describe("pickNoteTarget", () => {
   const kbs: KnowledgeBase[] = [
     kb({ folder: "知识库/工程手册", scope: "user" }),
@@ -125,19 +180,107 @@ describe("pickNoteTarget", () => {
     }),
   ];
 
-  it("工作区会话命中默认知识库", () => {
+  it("项目里已有手建知识库时优先落手建，不再用默认库", () => {
     expect(pickNoteTarget(kbs, "demo")).toEqual({
+      folder: "项目/demo/API 设计",
+      kbId: "kb-3",
+      missing: null,
+    });
+  });
+
+  it("只有懒创建的默认库时落默认库", () => {
+    expect(pickNoteTarget([kbs[1]!], "demo")).toEqual({
       folder: "项目/demo/默认知识库",
       kbId: "kb-2",
       missing: null,
     });
   });
 
-  it("非默认的普通 KB 不参与划词落点", () => {
+  it("多个手建知识库取最近创建的一个（清单尾部）", () => {
+    const rows = [
+      kbs[1]!,
+      kb({
+        id: "kb-3",
+        folder: "项目/demo/API 设计",
+        scope: "workspace",
+        workspaceDir: "demo",
+      }),
+      kb({
+        id: "kb-5",
+        folder: "项目/demo/发布手册",
+        scope: "workspace",
+        workspaceDir: "demo",
+      }),
+    ];
+    expect(pickNoteTarget(rows, "demo").kbId).toBe("kb-5");
+  });
+
+  it("项目 id 命中时目录名对不上也认（项目改名）", () => {
+    const renamed = [
+      kb({
+        id: "kb-6",
+        folder: "项目/demo-v2/工程手册",
+        scope: "workspace",
+        workspaceDir: "demo-v2",
+        workspaceIds: ["proj-1"],
+      }),
+    ];
+    expect(pickNoteTarget(renamed, "demo", "proj-1")).toEqual({
+      folder: "项目/demo-v2/工程手册",
+      kbId: "kb-6",
+      missing: null,
+    });
+  });
+
+  it("不同项目目录同名时按项目 id 认，不串库", () => {
+    const rows = [
+      kb({
+        id: "kb-a",
+        folder: "项目/demo/A",
+        scope: "workspace",
+        workspaceDir: "demo",
+        workspaceIds: ["proj-1"],
+      }),
+      kb({
+        id: "kb-b",
+        folder: "项目/demo/B",
+        scope: "workspace",
+        workspaceDir: "demo",
+        workspaceIds: ["proj-2"],
+      }),
+    ];
+    expect(pickNoteTarget(rows, "demo", "proj-2").kbId).toBe("kb-b");
+  });
+
+  it("id 没命中时回退到未记归属的存量 KB（老数据回填 id）", () => {
+    const legacy = kb({
+      id: "kb-old",
+      folder: "项目/demo/默认知识库",
+      scope: "workspace",
+      workspaceDir: "demo",
+      default: true,
+    });
+    expect(pickNoteTarget([legacy], "demo", "proj-1").kbId).toBe("kb-old");
+  });
+
+  it("同目录 KB 已明确绑别的项目时不抢，宁可新建默认库", () => {
+    const other = kb({
+      id: "kb-other",
+      folder: "项目/demo/工程手册",
+      scope: "workspace",
+      workspaceDir: "demo",
+      workspaceIds: ["proj-2"],
+    });
+    expect(pickNoteTarget([other], "demo", "proj-1").missing).toBe(
+      "workspace-default",
+    );
+  });
+
+  it("项目里一个工作区 KB 都没有才懒创建默认库", () => {
     expect(pickNoteTarget(kbs, "other").missing).toBe("workspace-default");
   });
 
-  it("无工作区（任务会话）回用户级默认（收件箱）", () => {
+  it("无工作区（任务会话）回用户级默认（全局资料库）", () => {
     expect(pickNoteTarget([], null).missing).toBe("user-inbox");
     const withInbox = [
       ...kbs,
@@ -148,5 +291,9 @@ describe("pickNoteTarget", () => {
       kbId: "kb-4",
       missing: null,
     });
+  });
+
+  it("非默认的用户级 KB 不作为任务会话落点", () => {
+    expect(pickNoteTarget([kbs[0]!], null).missing).toBe("user-inbox");
   });
 });

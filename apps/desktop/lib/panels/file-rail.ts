@@ -77,7 +77,13 @@ export function useFileRailChangedOnly(): boolean {
 
 /** 切换「只显示变更」 */
 export function toggleFileRailChangedOnly(): void {
-  changedOnly = !changedOnly;
+  setFileRailChangedOnly(!changedOnly);
+}
+
+/** 设置「只显示变更」：新建文件/文件夹后要把过滤关掉，避免新条目被藏起来 */
+export function setFileRailChangedOnly(next: boolean): void {
+  if (changedOnly === next) return;
+  changedOnly = next;
   notify();
 }
 

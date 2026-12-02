@@ -28,7 +28,7 @@ const TABS: { value: ResourceTab; label: string }[] = [
  *
  * 三页共用同一套层级：**顶部指标磁贴 → 一张平表 → 一行状态**。不做卡片套卡片、
  * 不用圆角面板包表格，颜色只出现在数据本身（占比条、走势）。取数与展示分开，
- * 所以同一份组件既给资源管理器窗口用，也给 dev-preview 预览页用。
+ * 组件只负责渲染，数据源由调用方决定。
  */
 export const ResourceManagerView: FC<{
   desktop: boolean;

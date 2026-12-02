@@ -39,7 +39,10 @@ import {
   type InlineCommentHostChange,
 } from "./cm-inline-comment";
 import { getTextForLineRange } from "@/lib/composer/code-comment";
-import { removeCodeComment } from "@/lib/composer/code-comment-store";
+import {
+  removeCodeComment,
+  type CodeCommentEntry,
+} from "@/lib/composer/code-comment-store";
 import { removeDirectiveFromComposer } from "@/components/agent-thread/cm-composer-input";
 import {
   createCommentCardsExtension,
@@ -215,6 +218,7 @@ function Shell({
   editable,
   onChange,
   onCreateView,
+  commentEnabled,
 }: {
   value: string;
   extensions: Extension[];
@@ -226,6 +230,8 @@ function Shell({
   onChange?: (value: string) => void;
   /** 编辑器实例就绪回调（选区动作要用 posAtDOM 把原生选区映射回文档位置） */
   onCreateView?: (view: EditorView) => void;
+  /** 评论能力标记（仅 DOM 探测/e2e 用，不影响渲染） */
+  commentEnabled?: boolean;
 }) {
   // basicSetup 每次新对象会让 @uiw/react-codemirror 重配置编辑器；memo 掉
   const basicSetup = useMemo(
@@ -235,6 +241,7 @@ function Shell({
   return (
     <div
       className={cn("aui-cm-code overflow-hidden", className)}
+      data-comment-enabled={commentEnabled ? "true" : "false"}
       style={{ "--cm-font-size": `${settings.fontSize + 2}px` } as CSSProperties}
     >
       <CodeMirror
@@ -325,6 +332,8 @@ export const CodeMirrorCode: FC<{
   commentAction?: CodeCommentAction;
   /** 评论归属的 workspace 相对路径（用于回显待发送评论卡片） */
   commentPath?: string;
+  /** 消息里的历史评论/Agent 审查意见（只读，按行号内联） */
+  reviewComments?: readonly CodeCommentEntry[];
   /** 去掉主题实色底（编辑器+行号槽），透出所在容器背景（右侧面板文件视图用） */
   transparentBg?: boolean;
   /** 变化时滚动到该行并居中（引用芯片「跳到行」用；undefined = 不动） */
@@ -344,6 +353,7 @@ export const CodeMirrorCode: FC<{
   selectionAction,
   commentAction,
   commentPath,
+  reviewComments,
   transparentBg,
   scrollToLine,
   scrollNonce,
@@ -359,7 +369,7 @@ export const CodeMirrorCode: FC<{
     token: number;
     el: HTMLElement;
   } | null>(null);
-  const comments = useCodeComments(commentPath);
+  const comments = useCodeComments(commentPath, reviewComments);
   const [cardHosts, setCardHosts] = useState<
     Map<string, { token: number; el: HTMLElement }>
   >(new Map());
@@ -831,6 +841,7 @@ export const CodeMirrorCode: FC<{
         height={height}
         editable={editable ?? false}
         onChange={onChange}
+        commentEnabled={commentEnabled}
         onCreateView={(view) => {
           viewRef.current = view;
           // 首次挂载：effect 可能早于 view 创建，这里补一次初始行定位

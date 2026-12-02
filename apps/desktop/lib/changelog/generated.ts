@@ -4,6 +4,36 @@ import type { ChangelogEntry } from "./types";
 
 export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
   {
+    "version": "1.2.12",
+    "date": "2026-12-03",
+    "intro": null,
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "代码审查评论：在文件预览 / 审查 diff 的代码行内留评论，Agent 也能用新的只读 `code_review_comment` 工具按行记录结构化审查意见（P0–P3 严重级）；每轮结束汇总成一张审查卡，点击条目跳到对应文件与行",
+          "工作区引用：文件树里右键文件 / 文件夹「添加到对话」，以紧凑引用芯片进入输入框；agent 按需读取最新内容，不占上下文",
+          "工作区 DESIGN.md 设计规范：视觉 / 前端任务开始前，agent 先读项目根的 DESIGN.md 并按其中的色板 / 字体 / 间距 / 组件规则执行；委派给子代理同样生效"
+        ]
+      },
+      {
+        "title": "Changed",
+        "items": [
+          "文件树交互调整：单击只选中，双击 / Enter 才打开预览；Shift / Cmd 多选不再被预览打断",
+          "文件树右上角「+」按当前选中项落点：选中文件夹建在文件夹里，选中文件建在所在目录，无选中建在根目录；新建后自动关闭「只显示变更」过滤",
+          "「存为笔记」按项目 / 全局资料库落点：项目会话优先落到该项目知识库（没有才懒创建，按项目展示名命名），全局会话统一落「全局资料库」；历史「默认知识库」与「收件箱」自动迁移改名，全局资料库卡片在资料库一级页置顶",
+          "反馈与 issue 入口统一指向新仓库 xqb0407/kova；移除内部 dev-preview 预览页与测量脚本，仅保留占位路由"
+        ]
+      },
+      {
+        "title": "Fixed",
+        "items": [
+          "审查意见 P3（低）等级现在也有独立配色高亮，不再落入默认灰"
+        ]
+      }
+    ]
+  },
+  {
     "version": "1.2.11",
     "date": "2026-12-02",
     "intro": null,
@@ -449,6 +479,36 @@ export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
 ];
 
 export const CHANGELOG_ENTRIES_EN: readonly ChangelogEntry[] = [
+  {
+    "version": "1.2.12",
+    "date": "2026-12-03",
+    "intro": null,
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "Code review comments: leave inline comments on file preview / review diff lines, and the agent can record structured per-line findings with the new read-only `code_review_comment` tool (P0–P3 severity). Each turn ends with a review summary card whose entries jump to the exact file and line",
+          "Workspace references: right-click a file or folder in the file tree and \"add to chat\" as a compact reference chip; the agent reads the latest content on demand without consuming context",
+          "Workspace DESIGN.md spec: before visual / frontend work the agent reads the project root DESIGN.md and follows its palette, typography, spacing and component rules; the same applies to delegated subagents"
+        ]
+      },
+      {
+        "title": "Changed",
+        "items": [
+          "File tree interaction: single click only selects; double click / Enter opens the preview, so Shift / Cmd multi-select is no longer interrupted by previews",
+          "The file tree \"+\" menu now targets the current selection: a selected folder creates inside it, a selected file creates next to it, and with no selection it creates at the root; creating also turns off the \"changed only\" filter",
+          "\"Save as note\" now targets the project / global library: project sessions prefer the project knowledge base (lazily created and named after the project), global sessions land in the global library; legacy \"default knowledge base\" and \"inbox\" libraries are migrated and renamed, and the global library card is pinned on the library landing page",
+          "Feedback and issue links now point to the new repository xqb0407/kova; internal dev-preview pages and measurement scripts were removed, keeping only a placeholder route"
+        ]
+      },
+      {
+        "title": "Fixed",
+        "items": [
+          "Review severity P3 (low) now has its own highlight color instead of falling back to the default gray"
+        ]
+      }
+    ]
+  },
   {
     "version": "1.2.11",
     "date": "2026-12-02",

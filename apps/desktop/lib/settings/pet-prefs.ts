@@ -63,7 +63,7 @@ const listeners = new Set<() => void>();
 // 3. 窗口重新聚焦时重读一次——即使前两条全丢，点一下主窗口就能自愈。
 //
 // 下面两条主进程 listen 只在桌面壳里装订：纯浏览器（远程网页端 /
-// dev-preview / 直接开 localhost）没有 kovaHost，addEvent 会同步抛
+// 直接开 localhost）没有 kovaHost，addEvent 会同步抛
 // "kovaHost missing"，以未处理的 rejection 形式冒到 Next 错误浮层。
 // storage/focus 两条兜底对网页端仍然有效，不受影响。
 if (typeof window !== "undefined") {

@@ -269,7 +269,7 @@ const channelListeners = new Set<ChannelListener>();
 /**
  * DesktopPiChannel 订阅的宿主判断：没有 window（bun 测试 / SSR）放行；
  * 有 window 时以 Electron preload 注入的 __KOVA_DESKTOP__ 标记为准——
- * 纯浏览器（dev-preview / 直接开 localhost）没有桌面试传输，订阅空转，
+ * 纯浏览器（直接开 localhost）没有桌面试传输，订阅空转，
  * 否则启动期每个订阅方都会换来一条 "kovaHost missing" 警告。
  * 不做进 wire-bus：那里被测试直接经 mock listen 驱动，加宿主门会误伤。
  */

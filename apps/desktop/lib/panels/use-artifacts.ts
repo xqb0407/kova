@@ -27,7 +27,7 @@ import { isDesktop } from "@/lib/desktop-env";
 /**
  * 候选 → Host stat → 最终列表。
  * stat 前不渲染（避免卡片先闪一批再被替换）；没有 Host stat 的环境
- * （web/dev-preview）由 finalize 走“不校验、只保留 write/edit/子代理”的降级。
+ * （Web 模式）由 finalize 走“不校验、只保留 write/edit/子代理”的降级。
  */
 export function useResolvedArtifacts(
   candidates: readonly ArtifactCandidate[],

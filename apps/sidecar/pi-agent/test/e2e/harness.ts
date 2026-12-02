@@ -238,7 +238,7 @@ export class SidecarHarness {
 
   async start(
     cwd: string,
-    options: { library: string; taskCwd: string },
+    options: { library: string; taskCwd: string; localTools?: boolean },
   ): Promise<void> {
     const entry = join(import.meta.dir, "..", "..", "src", "index.ts");
     this.child = spawn(process.execPath, [entry], {
@@ -251,6 +251,7 @@ export class SidecarHarness {
         // 触发器清单也放临时目录：绝不能读写开发者本机 ~/.kova 的真实排期
         PI_TRIGGERS_PATH: join(cwd, "triggers.json"),
         PI_LOG_LEVEL: "error",
+        ...(options.localTools ? { PI_LOCAL_TOOLS: "1" } : {}),
       },
       stdio: ["pipe", "pipe", "pipe"],
     });
@@ -377,6 +378,10 @@ export async function bootAgentSession(options: {
   approvalLevel?: "auto" | "ask" | "workspace-write" | "auto-edit" | "review";
   /** sidecar 启动前播种资料库（索引在启动/发送前重建，必须提前落盘） */
   seedLibrary?: (library: string) => void;
+  /** 建会话前播种工作区（DESIGN.md / AGENTS.md 等提示词输入必须提前落盘） */
+  seedWorkspace?: (workspace: string) => void;
+  /** 无宿主直跑时挂进程内工具执行器（bash/read/write/edit）；默认不挂 */
+  localTools?: boolean;
 }): Promise<BootedAgent> {
   const root = realpathSync(
     mkdtempSync(join(tmpdir(), options.prefix ?? "kova-kb-e2e-")),
@@ -384,6 +389,7 @@ export async function bootAgentSession(options: {
   const workspace = join(root, "workspace");
   const library = join(root, "library");
   mkdirSync(workspace, { recursive: true });
+  options.seedWorkspace?.(workspace);
   mkdirSync(library, { recursive: true });
   options.seedLibrary?.(library);
 
@@ -392,6 +398,7 @@ export async function bootAgentSession(options: {
   await harness.start(root, {
     library,
     taskCwd: join(root, "task-workspace"),
+    localTools: options.localTools,
   });
 
   const added = await harness.command({

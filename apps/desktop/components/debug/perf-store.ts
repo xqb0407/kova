@@ -54,8 +54,8 @@ export const noteSpan = (label: string, ms: number): void => noteRender(label, m
  *
  * 与上面 noteRender 的「500ms 窗口最大值」分工不同：那边被 perf-hud 定期取走，
  * 只能看瞬时峰值；这里回答的是「同一条路径跑了 N 次、总共花了多少、最慢一次
- * 多少」——用于改前/改后的对照（dev-preview/long-turn 的 scroll= 变体就是这么
- * 比的）。代价只是 Map 里几个数字的累加，留在生产也无所谓。
+ * 多少」——用于改前/改后的累计对照。代价只是 Map 里几个数字的累加，
+ * 留在生产也无所谓。
  */
 const accums = new Map<
   string,

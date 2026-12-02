@@ -8,7 +8,7 @@
  * - 两条路都返回相对笔记目录的 src（`assets/x.png`），笔记移动/整个库
  *   搬走都能继续解析。
  *
- * 只在桌面壳可用（资料库本身依赖 fs_*）；Web/dev-preview 用 data URL。
+ * 只在桌面壳可用（资料库本身依赖 fs_*）；Web 模式用 data URL。
  */
 
 import { open as openDialog } from "@/desktop-bridge/plugin-dialog";

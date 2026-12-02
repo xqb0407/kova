@@ -7,6 +7,42 @@ are recorded in git tags and GitHub Releases.
 
 Release process: [docs/versioning.md](docs/versioning.md).
 
+## [1.2.12] - 2026-12-03
+
+### Added
+
+- Code review comments: leave inline comments on file preview / review diff
+  lines, and the agent can record structured per-line findings with the new
+  read-only `code_review_comment` tool (P0–P3 severity). Each turn ends with a
+  review summary card whose entries jump to the exact file and line
+- Workspace references: right-click a file or folder in the file tree and "add
+  to chat" as a compact reference chip; the agent reads the latest content on
+  demand without consuming context
+- Workspace DESIGN.md spec: before visual / frontend work the agent reads the
+  project root DESIGN.md and follows its palette, typography, spacing and
+  component rules; the same applies to delegated subagents
+
+### Changed
+
+- File tree interaction: single click only selects; double click / Enter opens
+  the preview, so Shift / Cmd multi-select is no longer interrupted by previews
+- The file tree "+" menu now targets the current selection: a selected folder
+  creates inside it, a selected file creates next to it, and with no selection
+  it creates at the root; creating also turns off the "changed only" filter
+- "Save as note" now targets the project / global library: project sessions
+  prefer the project knowledge base (lazily created and named after the
+  project), global sessions land in the global library; legacy "default
+  knowledge base" and "inbox" libraries are migrated and renamed, and the
+  global library card is pinned on the library landing page
+- Feedback and issue links now point to the new repository xqb0407/kova;
+  internal dev-preview pages and measurement scripts were removed, keeping
+  only a placeholder route
+
+### Fixed
+
+- Review severity P3 (low) now has its own highlight color instead of falling
+  back to the default gray
+
 ## [1.2.11] - 2026-12-02
 
 ### Added
