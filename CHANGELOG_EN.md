@@ -26,7 +26,9 @@ Release process: [docs/versioning.md](docs/versioning.md).
 ### Fixed
 
 - Steering into the active turn is no longer silently rejected by the turn-id
-  guard: a `null` expectedTurnId is treated as unconstrained, and a successful
+  guard: the client only sends `expectedTurnId` once the current turn is known
+  (the hand-off window used to send `null` or the previous turn's id, which never
+  matched), the sidecar treats `null` / empty as unconstrained, and a successful
   injection settles as steered even if the queue entry was removed concurrently
 - The "merged into current reply" badge now survives trimmed sentinel trailing
   whitespace and display-layer prefix stripping (image-only / quote-only steers)
