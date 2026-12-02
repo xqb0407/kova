@@ -27,8 +27,7 @@
 // （贴底判定用内容节拍里缓存的上限）。
 //
 // 探针（dev 构建计时，生产零开销）：视口-节拍 / 视口-贴尾写 / 视口-钉顶写 +
-// 计数（有差值 / 让位 / 接管 / 钉顶真滚），累计量走 perf-store，读数见
-// dev-preview/long-turn 报告。
+// 计数（有差值 / 让位 / 接管 / 钉顶真滚），累计量走 perf-store 供对照实验读取。
 
 import { useAuiState } from "@assistant-ui/react";
 import { useEffect, useRef } from "react";

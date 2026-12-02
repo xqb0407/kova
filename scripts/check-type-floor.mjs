@@ -7,8 +7,6 @@
  * 附近出现中文文本节点，则报错。纯 Latin / 数字 / 等宽元信息可以继续用
  * 10–11px（用 text-3xs 表达）。
  *
- * 忽略 dev-preview（字体验收页需要展示小字号样本）。
- *
  * 用法：node scripts/check-type-floor.mjs
  */
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -26,7 +24,6 @@ function* walk(dir) {
     const path = join(dir, name);
     const stat = statSync(path);
     if (stat.isDirectory()) {
-      if (name === "dev-preview") continue;
       yield* walk(path);
     } else if (name.endsWith(".tsx")) {
       yield path;
