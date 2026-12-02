@@ -13,7 +13,7 @@ import {
   kickQueueDrain,
   steerIntoActiveRun,
 } from "../prompt-pipeline";
-import { inlineQueueAttachment, queueImageAttachments } from "../prompt-attachments";
+import { inlineQueueAttachment, queueAttachments } from "../prompt-attachments";
 import { logErr } from "../../log";
 import { running } from "../../sessions/sessions";
 import {
@@ -103,10 +103,18 @@ export const handlers: Record<string, CommandHandler> = {
     // 该项自己的流走 steered 退化生命周期收尾（前端在宿主轮流收尾时回填气泡）。
     // 无活跃轮/正在收尾则报错、项原位保留
     const requestId = String(msg.requestId ?? "");
+    // expectedTurnId 是「避免把并入投给已换掉的那一轮」的乐观约束，只有真正的
+    // 轮号才有约束力。旧前端把「未知」发成 null/空串——按字面比对会恒不等，
+    // 注入被静默拒绝、条目留在队列，最后按普通轮落盘（气泡没有并入徽标）。
+    // 缺失/null/空串一律视为不约束。
+    const expectedTurnId =
+      typeof msg.expectedTurnId === "string" && msg.expectedTurnId
+        ? msg.expectedTurnId
+        : undefined;
     const ok = await steerOutEntry(requestId, async (entry) => {
       const run = running.get(entry.threadId);
       if (!run || !isTurnBusy(entry.threadId) || run.stopRequested) return false;
-      if (msg.expectedTurnId !== undefined && msg.expectedTurnId !== run.turnId) return false;
+      if (expectedTurnId !== undefined && expectedTurnId !== run.turnId) return false;
       // 附件准备有 await：注入前复核条目仍在队列，取消先到则不再提交。
       return steerIntoActiveRun(run, entry.reqId, entry.msg, {
         stillValid: () => isQueueEntryPresent(entry.reqId),
@@ -129,8 +137,8 @@ export const handlers: Record<string, CommandHandler> = {
     // 返回 popped:null，泵转而在跑轮探测重挂。载荷带原图片附件（快照采纳
     // 项也有，见 snapshotOf）——泵直发重发不失真。
     // 附件按前端真实帧形状 { name, mimeType, data | path } 过滤（曾按不存在的
-    // type:"image" 过滤，图片被整体丢弃）；path-only 项读盘内联成 data 再交付，
-    // 前端重发链路只需要可直接进 prompt 的 data 载荷
+    // type:"image" 过滤，图片被整体丢弃）；图片 path-only 项读盘内联成 data，
+    // 文档 path 原样透传（重发链路按路径引用，派发时再校验存在性）。
     const threadId = String(msg.threadId ?? "default");
     const sessionId = typeof msg.sessionId === "string" ? msg.sessionId : undefined;
     let popped: {
@@ -147,7 +155,7 @@ export const handlers: Record<string, CommandHandler> = {
     ) {
       const item = popFrontForDispatch(threadId);
       if (item) {
-        const attachments = queueImageAttachments(item.msg).flatMap((att) => {
+        const attachments = queueAttachments(item.msg).flatMap((att) => {
           if (att.data) return [att];
           const inlined = inlineQueueAttachment(att);
           if (!inlined) {

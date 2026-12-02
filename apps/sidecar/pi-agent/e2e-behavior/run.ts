@@ -222,7 +222,7 @@ const { initStorage } = await import("../src/storage/storage");
 const { dispatch: dispatchCommand, dispatchPrompt } = await import("../src/protocol/protocol");
 const { resolveSession } = await import("../src/sessions/sessions");
 const { runCompaction, defaultSummarize } = await import("../src/agent/context");
-const { readCompaction } = await import("../src/sessions/transcript");
+const { readCompaction, readTranscript, STEER_PREFIX } = await import("../src/sessions/transcript");
 const { initCapabilities } = await import("../src/agent/assembly");
 const { installLocalHost } = await import("../src/local-host");
 const { clearTodoState } = await import("../src/todo/todo");
@@ -470,6 +470,175 @@ await check("并入投递跨快照恢复，轮末未回应回队并停止等待�
     queued.includes("e2e-steer-b") &&
     paused
   );
+});
+
+// 场景 5：回归守卫——旧前端把「未知轮」发成 null 时点击并入。
+// 改前 sidecar 按字面比对轮号（null !== turnId）恒不等：并入被静默拒绝，
+// 条目留在队列，最终按普通轮落盘（没有并入哨兵、没有 steerRequestId →
+// 气泡永远出不了「已并入当前回复」，用户看到「已回显却还在排队」）。
+await check("回归：expectedTurnId=null（旧前端形状）不再被误拒，落盘行带并入标记", async () => {
+  resetQueueForTests();
+  resetSteerDeliveriesForTests();
+  const threadId = "th-e2e-steer-null";
+  const run = await resolveSession(threadId, undefined, ws);
+  run.approvalLevel = "auto";
+  run.cacheWarmer = undefined;
+  const sid = run.sessionId;
+
+  turnIndex = 0;
+  turnScript.length = 0;
+  turnScript.push({
+    toolCalls: [{ id: "c-gate-null", name: "bash", arguments: { command: "echo gate-null" } }],
+  });
+  let release!: () => void;
+  turnGate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+
+  const host = dispatchPrompt("steer-null-host", {
+    type: "prompt",
+    text: "long run",
+    threadId,
+    cwd: ws,
+  });
+  await waitUntil(() => isTurnBusy(threadId), "host busy");
+
+  // 用户「正在回答时」发消息 → 进队列
+  const queued = dispatchPrompt("steer-null-b", {
+    type: "prompt",
+    text: "并入我",
+    threadId,
+    cwd: ws,
+    sessionId: sid,
+  });
+  const queuedBeforeClick = queueSnapshot(threadId).some(
+    (q) => q.reqId === "steer-null-b",
+  );
+
+  // 旧前端的形状：未知轮发 null。改前这里抛 no active turn to steer into；
+  // 修复后按「不约束」处理，注入必须成功。
+  let failed = false;
+  try {
+    await dispatchCommand("steer-null-click", {
+      type: "queue_steer",
+      requestId: "steer-null-b",
+      expectedTurnId: null,
+    });
+  } catch {
+    failed = true;
+  }
+  const stillQueued = queueSnapshot(threadId).some(
+    (q) => q.reqId === "steer-null-b",
+  );
+
+  // 放开闸门：注入的消息应在下一个模型边界被消费
+  release();
+  await Promise.all([host, queued]);
+
+  const row = readTranscript(sid)
+    .reverse()
+    .find((r) => {
+      const agent = r.agent as { role?: string; content?: unknown };
+      return (
+        agent.role === "user" &&
+        JSON.stringify(agent.content ?? "").includes("并入我")
+      );
+    });
+  const agent = row?.agent as
+    | { content?: unknown; steerRequestId?: unknown }
+    | undefined;
+  const text =
+    typeof agent?.content === "string"
+      ? agent.content
+      : JSON.stringify(agent?.content ?? "");
+  // 有并入哨兵或 steerRequestId → 桌面投影会出「已并入当前回复」徽标
+  const hasBadgeSource =
+    text.includes(STEER_PREFIX.trim()) ||
+    typeof agent?.steerRequestId === "string";
+  const settled = steerDeliveriesFor(sid).length === 0;
+  resetQueueForTests();
+  resetSteerDeliveriesForTests();
+  return (
+    queuedBeforeClick &&
+    !failed &&
+    !stillQueued &&
+    Boolean(row) &&
+    hasBadgeSource &&
+    settled
+  );
+});
+
+// 场景 6：修复后的形状——未知轮不传 expectedTurnId → 正常注入，落盘行带并入标记
+await check("修复：未知轮（不传 expectedTurnId）→ 正常并入，队列立刻清空且落盘行带并入标记", async () => {
+  resetQueueForTests();
+  resetSteerDeliveriesForTests();
+  const threadId = "th-e2e-steer-race";
+  const run = await resolveSession(threadId, undefined, ws);
+  run.approvalLevel = "auto";
+  run.cacheWarmer = undefined;
+  const sid = run.sessionId;
+
+  turnIndex = 0;
+  turnScript.length = 0;
+  turnScript.push({
+    toolCalls: [{ id: "c-gate-race", name: "bash", arguments: { command: "echo gate-race" } }],
+  });
+  let release!: () => void;
+  turnGate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+
+  const host = dispatchPrompt("steer-race-host", {
+    type: "prompt",
+    text: "long run",
+    threadId,
+    cwd: ws,
+  });
+  await waitUntil(() => isTurnBusy(threadId), "host busy");
+
+  const queued = dispatchPrompt("steer-race-b", {
+    type: "prompt",
+    text: "并入我",
+    threadId,
+    cwd: ws,
+    sessionId: sid,
+  });
+  // 新前端的形状：没有可信轮号时不发该字段（不约束）
+  await dispatchCommand("steer-race-click", {
+    type: "queue_steer",
+    requestId: "steer-race-b",
+  });
+  const queueCleared = queueSnapshot(threadId).length === 0;
+  const accepted = steerDeliveriesFor(sid).some(
+    (item) => item.requestId === "steer-race-b",
+  );
+
+  release();
+  await Promise.all([host, queued]);
+
+  const row = readTranscript(sid)
+    .reverse()
+    .find((r) => {
+      const agent = r.agent as { role?: string; content?: unknown };
+      return (
+        agent.role === "user" &&
+        JSON.stringify(agent.content ?? "").includes("并入我")
+      );
+    });
+  const agent = row?.agent as
+    | { content?: unknown; steerRequestId?: unknown }
+    | undefined;
+  const text =
+    typeof agent?.content === "string"
+      ? agent.content
+      : JSON.stringify(agent?.content ?? "");
+  const hasBadgeSource =
+    text.includes(STEER_PREFIX.trim()) ||
+    typeof agent?.steerRequestId === "string";
+  const settled = steerDeliveriesFor(sid).length === 0;
+  resetQueueForTests();
+  resetSteerDeliveriesForTests();
+  return queueCleared && accepted && Boolean(row) && hasBadgeSource && settled;
 });
 
 clearTodoState("th-e2e");

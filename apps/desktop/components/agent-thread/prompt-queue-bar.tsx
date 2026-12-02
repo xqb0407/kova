@@ -9,6 +9,7 @@ import {
   type SteerDelivery,
 } from "@/lib/pi/pi-runtime";
 import { previewQueueContent } from "@/lib/pi/queue-preview";
+import { isImageMimeOk } from "@/lib/attachments/prompt-attachments";
 import {
   mergeQueueRows,
   visibleMoveTargetIndex,
@@ -23,6 +24,7 @@ import {
   ImageIcon,
   Loader2Icon,
   MergeIcon,
+  PaperclipIcon,
   PauseIcon,
   PencilIcon,
   PlayIcon,
@@ -775,11 +777,15 @@ const QueueRow: FC<{
         : "正在提交";
   const isDragging = draggingId === item.id;
   const isDropTarget = dropId === item.id;
-  const images = item.attachments ?? [];
+  const attachments = item.attachments ?? [];
+  // 快照现在同时带图片与文档（见 queueAttachments）：缩略图只认图片，
+  // 文档退化成回形针标记；data 可能只是文档 base64，别拿去做 <img>
+  const images = attachments.filter((attachment) => isImageMimeOk(attachment.mimeType));
+  const fileCount = attachments.length - images.length;
   const thumb = images.find((attachment) => attachment.data);
   const preview = previewQueueContent(item.content);
   const body = preview.text.trim();
-  // 纯引用只出徽标；纯图片回退成 [图片]；隐藏块/引用原文都不回落到队列行
+  // 纯引用只出徽标；纯附件回退成 [图片]/[文件]；隐藏块/引用原文都不回落到队列行
   //（item.content 可能含给模型看的 prompt 原文）
   const shownText =
     body ||
@@ -787,7 +793,9 @@ const QueueRow: FC<{
       ? ""
       : images.length > 0
         ? `[图片${images.length > 1 ? ` ×${images.length}` : ""}]`
-        : "");
+        : fileCount > 0
+          ? `[文件${fileCount > 1 ? ` ×${fileCount}` : ""}]`
+          : "");
   return (
     <div
       data-queue-row={isGhost ? undefined : item.id}
@@ -835,6 +843,12 @@ const QueueRow: FC<{
         ) : (
           <ImageIcon className="text-muted-foreground/60 size-3.5 shrink-0" />
         ))}
+      {images.length === 0 && fileCount > 0 && (
+        <PaperclipIcon
+          aria-label="排队消息含文件附件"
+          className="text-muted-foreground/60 size-3.5 shrink-0"
+        />
+      )}
       {preview.quote && <AskQuoteBadge />}
       {shownText ? (
         <div

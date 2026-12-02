@@ -3,12 +3,15 @@
  * 返回 null，调用方保持"未知"而不是误标缺失。
  */
 import { beforeEach, expect, mock, test } from "bun:test";
+// 同上：整模块替换必须带上真实导出，否则后续文件链接期失败（见 canvas-doc-list.test.ts）
+import * as realWorkspaceFs from "../workspace/fs";
 
 type Stat = { path: string; exists: boolean; isDirectory?: boolean };
 let stats: Stat[] | null = [];
 let requested: string[][] = [];
 
 mock.module("@/lib/workspace/fs", () => ({
+  ...realWorkspaceFs,
   fsStatMany: async (_cwd: string, paths: readonly string[]) => {
     requested.push([...paths]);
     if (stats === null) return null;

@@ -26,6 +26,7 @@ import {
   resumeQueue,
   shouldQueue,
   snapshotOf,
+  steerOutEntry,
   takeFrontEntry,
 } from "../../src/sessions/prompt-queue";
 import { dispatch, dispatchPrompt } from "../../src/protocol/protocol";
@@ -222,7 +223,7 @@ describe("dispatch: queue commands", () => {
     ).rejects.toThrow("no active turn to steer into: ghost");
   });
 
-  test("queue_pop carries the entry's image attachments", async () => {
+  test("queue_pop carries the entry's image and document attachments", async () => {
     resetQueueForTests();
     // 前端真实帧形状 { name, mimeType, data | path }（**没有** type 字段）：
     // 曾经这里的过滤器要求 type:"image"，与线上形状不符 → 带图排队项出队即丢图
@@ -232,6 +233,7 @@ describe("dispatch: queue commands", () => {
       attachments: [
         { name: "image-1.png", mimeType: "image/png", data: "AAAA" },
         { name: "readme.pdf", mimeType: "application/pdf", data: "CCCC" },
+        { name: "config.json", mimeType: "application/json", path: "/tmp/config.json" },
         { garbage: true },
       ],
     });
@@ -241,9 +243,11 @@ describe("dispatch: queue commands", () => {
     };
     expect(res.popped?.reqId).toBe("att-1");
     expect(res.popped?.text).toBe("带图消息");
-    // 形状过滤：只有合法图片（白名单 mime）随载荷走，脏帧/文档丢弃
+    // 形状过滤：合法图片与文档（白名单）随载荷走，脏帧丢弃
     expect(res.popped?.attachments).toEqual([
       { name: "image-1.png", mimeType: "image/png", data: "AAAA" },
+      { name: "readme.pdf", mimeType: "application/pdf", data: "CCCC" },
+      { name: "config.json", mimeType: "application/json", path: "/tmp/config.json" },
     ]);
     // 快照同样随行附件（重启采纳 → 泵直发重发不失真）
     const snap = getQueueStateForThread("t-att", "sess-att");
@@ -268,19 +272,83 @@ describe("dispatch: queue commands", () => {
     resetQueueForTests();
   });
 
-  test("queue snapshot carries image attachments for restored dispatch", () => {
+  test("queue_pop keeps document path attachments（文档不内联，重发按路径引用）", async () => {
+    resetQueueForTests();
+    enqueueTurn("att-doc", "t-att-doc", {
+      text: "带文档",
+      attachments: [
+        { name: "notes.txt", mimeType: "text/plain", path: "/nonexistent/notes.txt" },
+      ],
+    });
+    await dispatch("q-att-doc", { type: "queue_pop", threadId: "t-att-doc" });
+    const res = responses("q-att-doc").find((r) => r.type === "queue_popped") as {
+      popped?: { attachments?: unknown[] } | null;
+    };
+    expect(res.popped?.attachments).toEqual([
+      { name: "notes.txt", mimeType: "text/plain", path: "/nonexistent/notes.txt" },
+    ]);
+    resetQueueForTests();
+  });
+
+  test("queue snapshot carries image and document attachments for restored dispatch", () => {
     resetQueueForTests();
     enqueueTurn("att-2", "t-snap", {
       text: "带图消息",
-      attachments: [{ name: "image-1.jpg", mimeType: "image/jpeg", data: "BBBB" }],
+      attachments: [
+        { name: "image-1.jpg", mimeType: "image/jpeg", data: "BBBB" },
+        { name: "notes.md", mimeType: "text/markdown", path: "/tmp/notes.md" },
+      ],
     });
     const snapshot = snapshotOf("t-snap");
     expect(snapshot.items[0]?.attachments).toEqual([
       { name: "image-1.jpg", mimeType: "image/jpeg", data: "BBBB" },
+      { name: "notes.md", mimeType: "text/markdown", path: "/tmp/notes.md" },
     ]);
     // 无附件条目不带字段（向后兼容旧快照行）
     enqueueTurn("att-3", "t-snap", { text: "纯文本" });
     expect(snapshotOf("t-snap").items[1]?.attachments).toBeUndefined();
+    resetQueueForTests();
+  });
+
+  test("enqueue 时 data 文档先落盘：快照只带 path，JSONL 不背 base64", () => {
+    resetQueueForTests();
+    const cwd = mkdtempSync(path.join(tmpdir(), "pi-q-doc-"));
+    enqueueTurn("att-doc-stage", "t-doc-stage", {
+      text: "带文档",
+      cwd,
+      attachments: [
+        {
+          name: "config.json",
+          mimeType: "application/json",
+          data: Buffer.from('{"a":1}').toString("base64"),
+        },
+      ],
+    });
+    const att = snapshotOf("t-doc-stage").items[0]?.attachments?.[0] as {
+      path?: string;
+      data?: string;
+      name?: string;
+    };
+    expect(att?.name).toBe("config.json");
+    expect(att?.data).toBeUndefined();
+    expect(att?.path).toContain(path.join(".kova", "attachments"));
+    expect(readFileSync(att!.path!, "utf8")).toBe('{"a":1}');
+    resetQueueForTests();
+  });
+
+  test("远程会话不本地落盘：data 文档保持原样", () => {
+    resetQueueForTests();
+    enqueueTurn("att-doc-remote", "t-doc-remote", {
+      text: "远程文档",
+      cwd: "/remote/work",
+      remote: { projectId: "p" },
+      attachments: [
+        { name: "a.pdf", mimeType: "application/pdf", data: "JVBERi0=" },
+      ],
+    });
+    expect(snapshotOf("t-doc-remote").items[0]?.attachments).toEqual([
+      { name: "a.pdf", mimeType: "application/pdf", data: "JVBERi0=" },
+    ]);
     resetQueueForTests();
   });
 
@@ -901,6 +969,63 @@ describe("dispatchPrompt: steer 并入当前轮", () => {
     expect(queueSnapshot("th-st5").map((q) => q.reqId)).toEqual(["sq1"]);
 
     expect(cancelAllEntries()).toBe(1);
+    resetQueueForTests();
+  });
+
+  // 前端「未知轮」时发 null（切会话/换轮空窗 metadata.activeTurnId 为空）：
+  // 旧实现按字面比对（null !== turnId）恒不等 → 注入被静默拒绝，条目留在队列，
+  // 消息最后按普通轮落盘——气泡没有并入徽标，用户看到的是「已回显却还在排队」。
+  test("queue_steer expectedTurnId=null：视为不约束，正常注入活跃轮", async () => {
+    resetQueueForTests();
+    resetSteerDeliveriesForTests();
+    lines.length = 0;
+    const run = await resolveSession("th-st-null");
+    run.agent = makeFakeAgent(10_000, 80);
+
+    const host = dispatchPrompt("host-null", {
+      type: "prompt",
+      text: "A",
+      threadId: "th-st-null",
+    });
+    await waitUntil("host-null", "start");
+    const queued = dispatchPrompt("queued-null", {
+      type: "prompt",
+      text: "B",
+      threadId: "th-st-null",
+    });
+    expect(queueSnapshot("th-st-null").map((q) => q.reqId)).toEqual(["queued-null"]);
+
+    await dispatch("steer-null", {
+      type: "queue_steer",
+      requestId: "queued-null",
+      expectedTurnId: null,
+    });
+    expect(responses("steer-null").at(-1)?.type).toBe("queue_steered");
+    expect(queueSnapshot("th-st-null")).toEqual([]);
+    expect(steeredOf(run.agent)).toHaveLength(1);
+    expect(steeredOf(run.agent)[0]).toMatchObject({
+      role: "user",
+      content: `${STEER_PREFIX}B`,
+    });
+
+    await dispatch("host-null-abort", { type: "abort", threadId: "th-st-null" });
+    await Promise.all([host, queued]);
+    resetQueueForTests();
+    resetSteerDeliveriesForTests();
+  });
+
+  // 注入已成功、但条目在 await（附件准备/图片归一化）期间被取消或派发：
+  // 结果仍是「已并入」，不能回报失败——否则前端按未并入撤等待行/提示失败，
+  // 而消息其实已经进了活跃轮，用户看到「明明并入了却说没并入」。
+  test("steerOutEntry：条目在 await 期间被取消 → 仍按并入成功结算", async () => {
+    resetQueueForTests();
+    enqueueTurn("se-race", "th-oe", { text: "S" });
+    const ok = await steerOutEntry("se-race", async () => {
+      cancelEntry("se-race"); // 注入受理的同时，条目被别的路径摘掉
+      return true;
+    });
+    expect(ok).toBe(true);
+    expect(queueSnapshot("th-oe")).toEqual([]);
     resetQueueForTests();
   });
 });
