@@ -19,7 +19,6 @@ import {
   collectWorkspaceReferenceIds,
 } from "@/lib/composer/workspace-reference";
 import { joinFsPath } from "@/lib/composer/library-reference";
-import { useT } from "@/lib/i18n";
 import { toast } from "@/components/ui/toast";
 import {
   DropdownMenu,
@@ -37,15 +36,13 @@ import {
   type FileExplorerActions,
 } from "@/components/files/file-explorer";
 import { useFilePreviewMenuPrefix } from "@/components/files/file-preview-menu";
+import { ExplorerCreateMenu } from "@/components/files/explorer-create-menu";
 import { TabEmpty } from "./tab-empty";
 import {
   CheckIcon,
   ChevronDownIcon,
-  FilePlus2Icon,
   FolderOpenIcon,
-  FolderPlusIcon,
   FolderTreeIcon,
-  PlusIcon,
 } from "lucide-react";
 
 /**
@@ -80,7 +77,6 @@ export const FileTreeTab: FC = () => {
 
 /** 本地工作区的树本体（远程门控见 FileTreeTab） */
 const FileTreeTabContent: FC<{ rootCwd: string | null }> = ({ rootCwd }) => {
-  const t = useT();
   /** 项目根清单（主目录在首位）；null = 未取到/普通任务，不显示切换器 */
   const [projectRoots, setProjectRoots] = useState<PiExternalDir[] | null>(null);
   const [selectedRoot, setSelectedRoot] = useState<string | null>(null);
@@ -261,31 +257,11 @@ const FileTreeTabContent: FC<{ rootCwd: string | null }> = ({ rootCwd }) => {
             </span>
           </div>
         )}
-        <DropdownMenu>
-          <DropdownMenuTrigger
-            render={
-              <button
-                type="button"
-                disabled={!treeRoot}
-                aria-label={t("common.action.create")}
-                title={t("common.action.create")}
-                className="text-muted-foreground hover:bg-muted hover:text-foreground ml-auto inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded disabled:cursor-default disabled:opacity-40"
-              >
-                <PlusIcon className="size-3.5" />
-              </button>
-            }
-          />
-          <DropdownMenuContent align="end" className="w-40">
-            <DropdownMenuItem onClick={() => explorerActions.current?.newFile()}>
-              <FilePlus2Icon className="size-3.5" />
-              {t("library.common.newFile")}
-            </DropdownMenuItem>
-            <DropdownMenuItem onClick={() => explorerActions.current?.newFolder()}>
-              <FolderPlusIcon className="size-3.5" />
-              {t("library.common.newFolder")}
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+        <ExplorerCreateMenu
+          actionsRef={explorerActions}
+          disabled={!treeRoot}
+          className="ml-auto"
+        />
       </div>
       <div className="min-h-0 flex-1">
         <FileExplorer
@@ -293,6 +269,8 @@ const FileTreeTabContent: FC<{ rootCwd: string | null }> = ({ rootCwd }) => {
           multiSelect
           onOpenFile={openFile}
           onOpenFilePermanent={openFilePermanent}
+          // 单击只选中：单击即预览会抢走右侧标签，Shift/Cmd 多选被打断
+          openOnSingleClick={false}
           fileMenuPrefix={fileMenuPrefix}
           onAddToChat={onAddToChat}
           onDropPaths={dropPaths}
