@@ -4,7 +4,7 @@ import type { ChangelogEntry } from "./types";
 
 export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
   {
-    "version": "1.2.11-rc.1",
+    "version": "1.2.11",
     "date": "2026-12-02",
     "intro": null,
     "sections": [
@@ -26,6 +26,8 @@ export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
       {
         "title": "Changed",
         "items": [
+          "Windows 端支持应用内升级：设置 → 关于页的「下载并安装」现在会在应用内下载、校验并静默安装，完成后自动重启；macOS 因安装包暂为 ad-hoc 签名，仍打开下载页由用户安装",
+          "右侧文件预览不再挂 Plate 富文本编辑器，预览态统一为 MarkdownText 只读渲染（与消息流同款）；编辑保留在「源码」标签，Cmd+F 的替换也只在源码态提供",
           "网页端排队的 data 文档在入队时先落盘为路径，避免 base64 随每次队列变更写入会话状态文件；远程会话保持 data 载荷"
         ]
       }
@@ -448,7 +450,7 @@ export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
 
 export const CHANGELOG_ENTRIES_EN: readonly ChangelogEntry[] = [
   {
-    "version": "1.2.11-rc.1",
+    "version": "1.2.11",
     "date": "2026-12-02",
     "intro": null,
     "sections": [
@@ -470,6 +472,8 @@ export const CHANGELOG_ENTRIES_EN: readonly ChangelogEntry[] = [
       {
         "title": "Changed",
         "items": [
+          "Windows now supports in-app updates: \"Download and install\" in Settings → About downloads, verifies and silently installs inside the app, then relaunches automatically. macOS still opens the download page because the app is ad-hoc signed for now",
+          "File preview in the right panel no longer mounts the Plate rich-text editor: the preview tab is read-only MarkdownText (the same renderer as the message stream), and editing stays in the Source tab; find-and-replace is only offered in the source view",
           "Inline document data queued from web clients is staged to disk on enqueue, so base64 no longer bloats the session state file on every queue mutation; remote sessions keep the data payload"
         ]
       }
