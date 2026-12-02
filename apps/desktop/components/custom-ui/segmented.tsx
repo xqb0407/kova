@@ -46,6 +46,7 @@ export function Segmented<T extends string>({
   tone = "primary",
   className,
   ariaLabel,
+  describedBy,
   remeasureKey,
 }: {
   value: T;
@@ -61,6 +62,8 @@ export function Segmented<T extends string>({
   className?: string;
   /** 分组语义：屏幕阅读器把选项读成同一组互斥选择 */
   ariaLabel?: string;
+  /** 关联的说明文案 id：读档位时同时读出当前档位的解释 */
+  describedBy?: string;
   /** 变化时重新测量滑块：父级动画（缩放/展开）结束、字体或布局稳定后调用 */
   remeasureKey?: unknown;
 }) {
@@ -131,6 +134,7 @@ export function Segmented<T extends string>({
       ref={containerRef}
       role="group"
       aria-label={ariaLabel}
+      aria-describedby={describedBy}
       className={cn(
         "relative flex shrink-0 items-center gap-0.5 border-[length:var(--hairline)]",
         antd

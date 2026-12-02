@@ -110,6 +110,9 @@ export interface AskUserQuestionsProps
    *  28px — see /docs/sizes). Omitted, it follows the surrounding
    *  SizeProvider. */
   size?: SizeVariant;
+  /** Localized progress label for a flow; receives the 0-based index and
+   *  total. Defaults to "Question N of M". */
+  progressLabel?: (index: number, total: number) => string;
 }
 
 function questionKey(q: AskUserQuestion, i: number) {
@@ -150,6 +153,7 @@ const AskUserQuestions = forwardRef<HTMLDivElement, AskUserQuestionsProps>(
       onDismiss,
       dismissLabel = "Dismiss",
       size,
+      progressLabel,
       className,
       ...rest
     },
@@ -1281,7 +1285,9 @@ const AskUserQuestions = forwardRef<HTMLDivElement, AskUserQuestionsProps>(
           )}
         >
           <span>
-            Question {safeIndex + 1} of {total}
+            {progressLabel
+              ? progressLabel(safeIndex, total)
+              : `Question ${safeIndex + 1} of ${total}`}
           </span>
           {/* Dismiss — abandons the whole flow (host decides what closing
               means; the agent-thread card uses it to stop the run). Esc is

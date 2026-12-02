@@ -60,6 +60,8 @@ export const LibraryPickerDialog: FC<{
   disabledHint?: string;
   /** 置灰条目行尾的短标签（悬浮提示在禁用按钮上可能不出现） */
   disabledLabel?: string;
+  /** 只列笔记（.md/.markdown/.knote）：聊天引用选择器用；默认列出全部文件 */
+  notesOnly?: boolean;
 }> = ({
   open,
   onOpenChange,
@@ -70,6 +72,7 @@ export const LibraryPickerDialog: FC<{
   isEntryDisabled,
   disabledHint,
   disabledLabel,
+  notesOnly,
 }) => {
   const tt = useT();
   const info = useLibraryRoot();
@@ -119,7 +122,10 @@ export const LibraryPickerDialog: FC<{
     }
     let alive = true;
     setState((s) => ({ ...s, loading: true }));
-    searchLibrary(debounced, { fresh: debounced === "" })
+    searchLibrary(debounced, {
+      fresh: debounced === "",
+      ...(notesOnly ? { notesOnly } : {}),
+    })
       .then((r) => {
         if (alive) {
           setState({
@@ -136,7 +142,7 @@ export const LibraryPickerDialog: FC<{
     return () => {
       alive = false;
     };
-  }, [open, debounced, root, exists, preferPrefix]);
+  }, [open, debounced, root, exists, preferPrefix, notesOnly]);
 
   const toggle = (entry: LibraryIndexEntry) => {
     setSelected((prev) => {
@@ -158,8 +164,17 @@ export const LibraryPickerDialog: FC<{
   };
 
   const emptyText = query.trim()
-    ? tt("library.referencePicker.noMatch", { query: query.trim() })
-    : tt("library.referencePicker.empty");
+    ? tt(
+        notesOnly
+          ? "library.referencePicker.noMatchNotes"
+          : "library.referencePicker.noMatch",
+        { query: query.trim() },
+      )
+    : tt(
+        notesOnly
+          ? "library.referencePicker.emptyNotes"
+          : "library.referencePicker.empty",
+      );
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -233,7 +248,7 @@ export const LibraryPickerDialog: FC<{
                     }
                     className={cn(
                       ROW_GRID,
-                      "hover:bg-muted/50 w-full border-b border-border/40 px-4 py-2.5 text-left transition-colors last:border-b-0",
+                      "hover:bg-muted/50 w-full border-b border-border/40 px-4 py-2.5 text-left transition-colors last:border-b-0 [contain-intrinsic-size:42px] [content-visibility:auto]",
                       checked && "bg-muted/60",
                       disabled && "cursor-not-allowed opacity-45 hover:bg-transparent",
                     )}

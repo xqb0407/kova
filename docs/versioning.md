@@ -50,9 +50,15 @@
   端点可被 kv `update.endpoint` 覆盖（测试与私有部署用，不用改代码）。
 - **清单协议**：`version` + `downloads[platform]`（平台键
   `macos-aarch64` / `macos-x64` / `windows-x64` / `linux-x64`）+ `pageUrl`。
-- **安装动作**：发现新版本 → 应用内提示；`update_install` 打开对应平台下载
-  直链（不做原地替换），下载安装由用户完成。
-- **实现**：`apps/electron/main/update.ts`（清单拉取/节流/缓存）。
+- **安装动作**：发现新版本 → 应用内提示。Windows 走 `electron-updater`：
+  从清单里的 exe 直链推导 Release 目录，拉 `latest.yml` → 下载 → sha512 校验 →
+  NSIS 静默安装 → 自动重启；macOS 仍打开对应平台下载直链（Squirrel.Mac 要求
+  Developer ID 签名，当前产物是 ad-hoc 签名），下载安装由用户完成。
+- **发布产物**：Windows Release 必须上传 `latest.yml`（`electron-builder` 依据
+  `win.publish` 配置生成，release workflow 会自动带上），与 exe 同目录；
+  `*.blockmap` 一并上传用于差分下载，缺了只会退化为整包下载。Release 缺
+  `latest.yml`（或 feed 版本不比当前新）时，站内升级会自动回退到网页下载。
+- **实现**：`apps/electron/main/update.ts`（清单拉取/节流/缓存 + 安装分流）。
 
 ## 版本与依赖审计
 

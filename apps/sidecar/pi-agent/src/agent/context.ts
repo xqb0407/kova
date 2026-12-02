@@ -544,6 +544,7 @@ const MICROCOMPACT_TOOL_NAMES = new Set([
   "task_output",
   "kb_search",
   "kb_read",
+  "kb_write",
   "mcp",
 ]);
 

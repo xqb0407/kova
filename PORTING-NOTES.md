@@ -33,9 +33,11 @@
 
 ## 行为差异（已知且有意）
 
-1. **应用内升级**：旧桌面壳 走 minisign 包原地替换；Electron 版 `update_install` 改为
-   打开当前平台下载直链（清单 `downloads[platform]`，缺省 pageUrl），不再自替换。
-   前端错误分支（"去网页下载"）语义不变。
+1. **应用内升级**：旧桌面壳 走 minisign 包原地替换。Electron 版 Windows 改走
+   `electron-updater`（NSIS）：从清单 `downloadsElectron.windows-x64` 直链推导
+   Release 目录 → `latest.yml` → 下载/sha512 校验 → 静默安装 → 自动重启；
+   macOS 仍打开当前平台下载直链（ad-hoc 签名不满足 Squirrel.Mac 的签名校验），
+   不再自替换。前端错误分支（"去网页下载"）语义不变。
 2. **单实例锁**：Electron 的 `requestSingleInstanceLock` 按 userData 目录；旧版按
    应用 id。行为等价（第二次启动唤回主窗），但 `KOVA_DATA_DIR` 沙箱实例可与真实实例并存
    （这是 e2e 需要的能力，也意味着"同目录双开"仍由用户自行避免）。

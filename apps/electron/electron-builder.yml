@@ -69,6 +69,16 @@ win:
   icon: icons/icon.ico
   target:
     - nsis
+  # 应用内升级（electron-updater）：据此生成 latest.yml 与包内
+  # resources/app-update.yml。url 只是兜底——运行时 update.ts 会按清单里的
+  # exe 直链 setFeedURL 到对应版本的 Release 目录，preview/stable 自动跟随。
+  # 固定 channel: latest 保证任何版本都产出 latest.yml，与本渠道的 feed 一一对应。
+  # 仓库迁移时同步这里的 owner/repo 与 scripts/publish-update.mjs 的默认 --repo。
+
+  publish:
+    provider: generic
+    url: https://github.com/xqb0407/kova/releases/download/v${version}
+    channel: latest
 nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true

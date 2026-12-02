@@ -771,7 +771,10 @@ export const PlateMarkdownEditor = forwardRef<
 
   return (
     <PlateEditorBridgeContext.Provider value={bridge}>
-      <div ref={rootRef} className="kova-plate-editor h-full">
+      {/* min-h-full（不是 h-full）：编辑器根要随正文长高，粘性工具栏的包含块
+          才有整篇正文的高度；h-full 只等于滚动容器的一屏，滚过一屏工具栏就
+          会被包含块带走（产物面板/资料库的吸顶失效） */}
+      <div ref={rootRef} className="kova-plate-editor min-h-full">
         {mounted ? (
           <Plate
             editor={editor}

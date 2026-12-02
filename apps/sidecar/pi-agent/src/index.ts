@@ -59,6 +59,7 @@ import { initVisionToolConfig } from "./tools/vision-tool-config";
 import { initWebSearchConfig } from "./tools/websearch/config";
 import { initConstrainedSamplingConfig } from "./tools/constrained-sampling-config";
 import { initToolProfile } from "./tools/tool-profile";
+import { initQuestionSettings } from "./tools/question-settings";
 import { initAutoVerifyConfig } from "./agent/verify-run";
 import { initMirrorConfig } from "./tools/mirror-config";
 import { initObservability } from "./observability/observability";
@@ -280,6 +281,9 @@ async function main() {
     // AI 审查（approvalLevel = review）的配置同走 kv：审查发生在工具调用路径上，
     // 模型覆盖与超时必须在闸门放行前就位（同 initHooks 的理由）
     await initAutoReview();
+    // Question 等待策略同走 kv：提问发生在工具调用路径上，block/skip/auto 必须
+    // 在闸门放行前就位，首批会话的提问即按设置裁决
+    await initQuestionSettings();
     // 沙箱配置同走 kv：工具调用路径每次实时读内存档位，必须在闸门放行前就位
     await initSandboxConfig();
     // 插件启用开关同走 kv（插件清单本身带签名扫描；四条合并链的插件层读取它）

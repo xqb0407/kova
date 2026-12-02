@@ -7,6 +7,15 @@ are recorded in git tags and GitHub Releases.
 
 Release process: [docs/versioning.md](docs/versioning.md).
 
+## [Unreleased]
+
+### Changed
+
+- Windows now supports in-app updates: "Download and install" in Settings → About
+  downloads, verifies and silently installs inside the app, then relaunches
+  automatically. macOS still opens the download page because the app is
+  ad-hoc signed for now.
+
 ## [1.2.11-rc.1] - 2026-12-02
 
 ### Added
@@ -43,6 +52,13 @@ Release process: [docs/versioning.md](docs/versioning.md).
 
 ### Added
 
+- Settings → Agent → Agent config adds "Question settings": choose Block / Skip /
+  Auto separately for the global default, Goal mode and Plan mode to control
+  whether the Question tool waits for an answer
+- Goal-mode question cards now have a 60-second grace period: answer or choose
+  "Keep waiting" during the countdown; on timeout, answered questions are kept
+  and the rest continue with the recommended option or best assumption instead
+  of replacing the whole answer set
 - Markdown preview in the artifact / file panel now uses the library's rich-text
   editor: edit in place from the preview, switch to the line-numbered source with
   "Source", use Cmd/Ctrl+F find and replace, and insert images; content beyond the

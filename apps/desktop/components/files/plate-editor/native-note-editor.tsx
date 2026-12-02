@@ -19,6 +19,7 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { KEYS, type Descendant, type TRange, type Value } from "platejs";
 import {
@@ -46,9 +47,18 @@ import {
 import { ImagePlusIcon, XIcon } from "lucide-react";
 import { useT } from "@/lib/i18n";
 import { resolveRichImageSrc } from "@/lib/markdown/rich-markdown";
+import { tocEqual, type TocEntry } from "@/lib/markdown/toc";
+import {
+  activePlateHeading,
+  collectPlateHeadings,
+  scrollPlateHeadingIntoView,
+  type PlateHeading,
+} from "./search";
 
 export interface NativeNoteEditorHandle {
   focus: () => void;
+  /** 目录点击：把指定标题滚到外层滚动容器顶部 */
+  scrollToHeading: (id: string) => void;
 }
 
 export interface NativeNoteEditorProps {
@@ -70,6 +80,12 @@ export interface NativeNoteEditorProps {
   toolbarEnd?: ReactNode;
   /** 标题下的元信息行（标签 / 引用数）：属于文档内容，不占顶栏 */
   meta?: ReactNode;
+  /** 标题目录（编辑器文档实时上报；宿主右侧目录用） */
+  onTocChange?: (entries: TocEntry[]) => void;
+  /** 当前滚动位置命中的标题变化 */
+  onActiveHeadingChange?: (id: string) => void;
+  /** 外层滚动容器（编辑器自身不滚，目录定位/高亮依赖它） */
+  scrollContainerRef?: RefObject<HTMLElement | null>;
 }
 
 /** 剪贴板/拖放里的图片：优先 files，部分平台只给 items */
@@ -115,6 +131,9 @@ export const NativeNoteEditor = forwardRef<
     onChange,
     toolbarEnd,
     meta,
+    onTocChange,
+    onActiveHeadingChange,
+    scrollContainerRef,
   },
   ref,
 ) {
@@ -137,6 +156,78 @@ export const NativeNoteEditor = forwardRef<
   useEffect(() => {
     setMounted(true);
   }, []);
+
+  // ---- 标题目录（与 Markdown 编辑器同一套 slug/滚动口径）------------------
+  const headingsRef = useRef<PlateHeading[]>([]);
+  const lastTocRef = useRef<TocEntry[]>([]);
+  const tocTimerRef = useRef(0);
+  const onTocChangeRef = useRef(onTocChange);
+  onTocChangeRef.current = onTocChange;
+  const onActiveHeadingRef = useRef(onActiveHeadingChange);
+  onActiveHeadingRef.current = onActiveHeadingChange;
+
+  const reportActiveHeading = useCallback(() => {
+    const container = scrollContainerRef?.current;
+    if (!container) return;
+    onActiveHeadingRef.current?.(
+      activePlateHeading(editor, headingsRef.current, container),
+    );
+  }, [editor, scrollContainerRef]);
+
+  const refreshToc = useCallback(() => {
+    const headings = collectPlateHeadings(editor);
+    headingsRef.current = headings;
+    const entries: TocEntry[] = headings.map((heading) => ({
+      id: heading.id,
+      label: heading.text.slice(0, 80),
+      level: heading.level,
+    }));
+    if (!tocEqual(lastTocRef.current, entries)) {
+      lastTocRef.current = entries;
+      onTocChangeRef.current?.(entries);
+    }
+    // 不用 rAF：窗口被遮挡/后台时 rAF 可能完全不触发，目录高亮会停摆
+    window.setTimeout(reportActiveHeading, 0);
+  }, [editor, reportActiveHeading]);
+
+  const scheduleToc = useCallback(() => {
+    if (tocTimerRef.current) return;
+    tocTimerRef.current = window.setTimeout(() => {
+      tocTimerRef.current = 0;
+      refreshToc();
+    }, 0);
+  }, [refreshToc]);
+
+  // 首帧目录 + 卸载清理（StrictMode 会 mount→cleanup→mount，定时器不清零会永久跳过）
+  useEffect(() => {
+    scheduleToc();
+    return () => {
+      if (tocTimerRef.current) {
+        window.clearTimeout(tocTimerRef.current);
+        tocTimerRef.current = 0;
+      }
+    };
+  }, [scheduleToc]);
+
+  // 滚动高亮：外层容器滚动时重算当前标题
+  useEffect(() => {
+    const container = scrollContainerRef?.current;
+    if (!container) return;
+    let timer = 0;
+    const schedule = () => {
+      if (timer) return;
+      timer = window.setTimeout(() => {
+        timer = 0;
+        reportActiveHeading();
+      }, 0);
+    };
+    reportActiveHeading();
+    container.addEventListener("scroll", schedule, { passive: true });
+    return () => {
+      container.removeEventListener("scroll", schedule);
+      if (timer) window.clearTimeout(timer);
+    };
+  }, [reportActiveHeading, scrollContainerRef]);
 
   const bridge = useMemo<PlateEditorBridge>(
     () => ({
@@ -266,8 +357,18 @@ export const NativeNoteEditor = forwardRef<
       focus: () => {
         editor.tf.focus();
       },
+      scrollToHeading: (id: string) => {
+        const heading = headingsRef.current.find((item) => item.id === id);
+        if (!heading) return;
+        scrollPlateHeadingIntoView(
+          editor,
+          heading,
+          scrollContainerRef?.current ?? null,
+        );
+        onActiveHeadingRef.current?.(id);
+      },
     }),
-    [editor],
+    [editor, scrollContainerRef],
   );
 
   return (
@@ -279,7 +380,11 @@ export const NativeNoteEditor = forwardRef<
           <Plate
             editor={editor}
             readOnly={!editable}
-            onValueChange={({ editor: current }) => emitChange(current)}
+            onValueChange={({ editor: current }) => {
+              emitChange(current);
+              // 目录跟随文档实时更新（增删/改标题都要重算）
+              scheduleToc();
+            }}
           >
             <div className="sticky top-0 z-30 bg-background">
               <PlateToolbar end={toolbarEnd} />

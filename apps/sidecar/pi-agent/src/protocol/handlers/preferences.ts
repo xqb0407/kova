@@ -45,6 +45,7 @@ import {
   getAutoReviewConfig,
   setAutoReviewConfig,
 } from "../../permissions/auto-review";
+import { getQuestionConfig, setQuestionConfig } from "../../tools/question-settings";
 import {
   getSandboxConfig,
   setSandboxConfig,
@@ -339,6 +340,15 @@ export const handlers: Record<string, CommandHandler> = {
 
   get_auto_review: async (reqId) => {
     send({ id: reqId, type: "auto_review", settings: getAutoReviewConfig() });
+  },
+
+  set_question_settings: async (reqId, msg) => {
+    const settings = await setQuestionConfig(msg.settings);
+    send({ id: reqId, type: "question_settings", settings });
+  },
+
+  get_question_settings: async (reqId) => {
+    send({ id: reqId, type: "question_settings", settings: getQuestionConfig() });
   },
 
   set_subagent_settings: async (reqId, msg) => {
