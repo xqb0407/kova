@@ -55,7 +55,7 @@ export interface KnowledgeBase {
   workspaceDir?: string;
   /** scope=workspace：绑定的工作区项目 id（展示/筛选用） */
   workspaceIds: string[];
-  /** 工作区默认知识库（划词落点，懒创建）/ 用户级收件箱 */
+  /** 工作区默认知识库（划词落点，懒创建）/ 用户级全局资料库 */
   default?: boolean;
   createdAt: string;
 }
@@ -161,17 +161,44 @@ export interface NoteTarget {
   missing: "workspace-default" | "user-inbox" | null;
 }
 
-/** 划词笔记落点：工作区默认 KB（scope=workspace && default && 同工作区目录名）；
- *  无工作区 → 用户级默认 KB（收件箱）。纯函数，懒创建由调用方执行。 */
+/** 工作区 KB 归属匹配：有项目 id 且能命中时只认 id（不同项目目录同名也
+ *  不会串库）；id 没命中时只回退到**未记归属**的存量 KB（已明确绑别的
+ *  项目的不抢），按落盘目录名匹配。 */
+function workspaceKbsFor(
+  kbs: readonly KnowledgeBase[],
+  workspaceDir: string,
+  workspaceId?: string,
+): KnowledgeBase[] {
+  const scoped = kbs.filter((kb) => kb.scope === "workspace");
+  if (workspaceId) {
+    const byId = scoped.filter((kb) => kb.workspaceIds.includes(workspaceId));
+    if (byId.length > 0) return byId;
+    return scoped.filter(
+      (kb) => kb.workspaceIds.length === 0 && kb.workspaceDir === workspaceDir,
+    );
+  }
+  return scoped.filter((kb) => kb.workspaceDir === workspaceDir);
+}
+
+/** 划词/存为笔记落点：
+ *  - 工作区会话 → 该项目下**已有的**知识库（用户手建的优先于懒创建的默认
+ *    库；多个手建取清单尾部 = 最近创建）。项目里一个 KB 都没有时才落
+ *    missing=workspace-default，由调用方懒创建。
+ *  - 无工作区（任务会话）→ 用户级默认 KB（全局资料库）。
+ *  纯函数，懒创建由调用方执行。 */
 export function pickNoteTarget(
   kbs: readonly KnowledgeBase[],
   workspaceDir: string | null | undefined,
+  workspaceId?: string,
 ): NoteTarget {
   if (workspaceDir) {
-    const hit = kbs.find(
-      (kb) => kb.scope === "workspace" && kb.default && kb.workspaceDir === workspaceDir,
-    );
-    if (hit) return { folder: hit.folder, kbId: hit.id, missing: null };
+    const matching = workspaceKbsFor(kbs, workspaceDir, workspaceId);
+    if (matching.length > 0) {
+      // 默认库只是兜底：手建过项目 KB 就进手建的，不再往默认库里塞
+      const custom = matching.filter((kb) => !kb.default);
+      const hit = (custom.length > 0 ? custom : matching).at(-1)!;
+      return { folder: hit.folder, kbId: hit.id, missing: null };
+    }
     return { folder: null, kbId: null, missing: "workspace-default" };
   }
   const inbox = kbs.find((kb) => kb.scope === "user" && kb.default);
@@ -214,6 +241,76 @@ function withManifestLock<T>(fn: () => Promise<T>): Promise<T> {
  *  导出供单测。 */
 export function displayNameFor(name: string, base: string, folderName: string): string {
   return folderName === base ? name : `${name}${folderName.slice(base.length)}`;
+}
+
+/** 历史懒创建的默认库内置名（改名迁移认中文/英文两种，含同级去重序号）。
+ *  这是磁盘上既有的名字，不是 UI 文案，因此不随当前语言变化。 */
+const LEGACY_DEFAULT_NAMES = {
+  user: ["收件箱", "Inbox"],
+  workspace: ["默认知识库", "Default knowledge base"],
+} as const;
+
+function isLegacyDefaultName(name: string, scope: KnowledgeBaseScope): boolean {
+  return LEGACY_DEFAULT_NAMES[scope].some((base) => {
+    if (name === base) return true;
+    // 同名目录去重后的展示名 = 「内置名 N」
+    return (
+      name.startsWith(`${base} `) && /^\d+$/u.test(name.slice(base.length + 1))
+    );
+  });
+}
+
+/** 默认库名称是否仍是自动生成的：历史内置名，或（工作区库）按目录名兜底。
+ *  用户手动改过名的默认库不算，迁移永远不碰它们。 */
+function isAutoNamedDefault(
+  kb: Pick<KnowledgeBase, "scope" | "default" | "name" | "workspaceDir">,
+): boolean {
+  if (kb.default !== true) return false;
+  if (isLegacyDefaultName(kb.name, kb.scope)) return true;
+  return (
+    kb.scope === "workspace" &&
+    Boolean(kb.workspaceDir) &&
+    kb.name === kb.workspaceDir
+  );
+}
+
+/**
+ * 默认库的历史内置名 → 现用名（不需要改名时返回 null）：
+ * - 用户级默认库（全局对话落点）→「全局资料库」
+ * - 工作区级默认库 → 项目展示名（调用方从注册表映射；取不到用工作区目录名）
+ * 只改仍为自动命名的默认库；用户手动改过名的默认库保持原样。
+ * 导出供单测。
+ */
+export function legacyDefaultRename(
+  kb: Pick<
+    KnowledgeBase,
+    "scope" | "default" | "name" | "workspaceDir" | "workspaceIds"
+  >,
+  projects: readonly WorkspaceProjectRef[],
+): string | null {
+  if (!isAutoNamedDefault(kb)) return null;
+  if (kb.scope === "user") {
+    const name = t("library.kb.globalName");
+    return name === kb.name ? null : name;
+  }
+  // 项目清单未就绪（refs 为空）时先不动工作区默认库：否则会先按目录名改名，
+  // 之后名字不再是内置名，就永远对不上项目展示名了
+  if (projects.length === 0) return null;
+  // 项目归属：实体 id 优先；存量 KB 没记 id 时按工作区目录名反查项目
+  const project =
+    projects.find((p) => kb.workspaceIds.includes(p.id)) ??
+    (kb.workspaceDir
+      ? projects.find((p) => {
+          const folder = projectFolderFor(p.primary);
+          return (
+            folder.startsWith("项目/") &&
+            folder.slice("项目/".length) === kb.workspaceDir
+          );
+        })
+      : undefined);
+  const name =
+    project?.name?.trim() || kb.workspaceDir || t("library.kb.defaultName");
+  return name && name !== kb.name ? name : null;
 }
 
 /** 清单里的全部知识库（损坏回退空，不抛） */
@@ -370,20 +467,37 @@ export function deleteKnowledgeBase(root: string, kb: KnowledgeBase): Promise<nu
 export interface WorkspaceProjectRef {
   id: string;
   primary: string;
+  /** 项目展示名（默认库按项目命名的来源；缺省回退工作区目录名） */
+  name?: string;
 }
 
 /**
- * 工作区目录改名对账：工作区级 KB 的父目录 `项目/<旧目录名>` 会随项目主目录
- * 改名脱钩。这里按 `workspaceIds` 找到项目当前主目录，把 KB 文件夹搬进新父
- * 目录（同名不动），迁移元数据前缀并更新清单。无变化时不写盘。
- * 无实体 id 的存量 KB（早期懒创建）保持原样。
+ * 默认库命名对账 + 工作区目录改名对账。
+ * 1. 默认库改名：历史内置名（收件箱/默认知识库）→「全局资料库」/项目名；
+ *    用户手动改过名的不动。用户级默认库不依赖项目清单，所以 refs 为空也会跑。
+ * 2. 工作区级 KB 的父目录 `项目/<旧目录名>` 会随项目主目录改名脱钩。这里按
+ *    `workspaceIds` 找到项目当前主目录，把 KB 文件夹搬进新父目录（同名不动），
+ *    迁移元数据前缀并更新清单。无变化时不写盘。
+ *    无实体 id 的存量 KB（早期懒创建）保持原样。
  */
 export function reconcileWorkspaceKbs(
   root: string,
   projects: readonly WorkspaceProjectRef[],
 ): Promise<KnowledgeBase[]> {
   return withManifestLock(async () => {
-    const manifest = await readManifest(root);
+    // 1) 默认库改名：逐条基于最新清单执行（renameKbLocked 自己会读写清单），
+    //    单条失败不挡其余对账
+    let manifest = await readManifest(root);
+    for (const kb of manifest.kbs) {
+      const name = legacyDefaultRename(kb, projects);
+      if (!name) continue;
+      const fresh = (await readManifest(root)).kbs.find((row) => row.id === kb.id);
+      if (!fresh) continue;
+      await renameKbLocked(root, fresh, name).catch(() => undefined);
+    }
+
+    // 2) 目录搬迁对账：基于改名后的清单快照
+    manifest = await readManifest(root);
     const { fsMove, fsMkdir } = await fs();
     let changed = false;
     for (const kb of manifest.kbs) {
@@ -425,27 +539,45 @@ export function reconcileWorkspaceKbs(
   });
 }
 
-/** 划词落点的懒创建：确保工作区默认 KB 存在，返回其 folder */
-export function ensureDefaultWorkspaceKb(
+/** 存为笔记落点：确保工作区有一个可落笔记的 KB——项目下已有 KB（手建优先）
+ *  就复用；一个都没有才懒创建按项目名命名的 KB（取不到项目名用工作区目录名）。
+ *  历史「默认知识库」在复用时顺带改名为项目名。 */
+export function ensureWorkspaceNoteKb(
   root: string,
   workspaceDir: string,
-  workspaceId?: string,
+  opts?: { workspaceId?: string; name?: string },
 ): Promise<string> {
   return withManifestLock(async () => {
+    const workspaceId = opts?.workspaceId;
     const manifest = await readManifest(root);
-    const target = pickNoteTarget(manifest.kbs, workspaceDir);
+    const target = pickNoteTarget(manifest.kbs, workspaceDir, workspaceId);
     if (target.folder) {
+      const hit = manifest.kbs.find((kb) => kb.id === target.kbId);
+      if (!hit) return target.folder;
       // 老数据回填：早期懒创建的默认 KB 没有项目 id，趁这次写入补上，
       // 以后工作区目录改名时对账才认得它
-      const hit = manifest.kbs.find((kb) => kb.id === target.kbId);
-      if (hit && workspaceId && !hit.workspaceIds.includes(workspaceId)) {
+      if (workspaceId && !hit.workspaceIds.includes(workspaceId)) {
         hit.workspaceIds = [...hit.workspaceIds, workspaceId];
         await writeManifest(root, manifest);
+      }
+      // 自动命名的默认库 → 项目名；改名失败不挡存笔记，落回原文件夹
+      if (isAutoNamedDefault(hit)) {
+        const name = opts?.name?.trim() || workspaceDir;
+        if (name && name !== hit.name) {
+          const fresh = (await readManifest(root)).kbs.find(
+            (row) => row.id === hit.id,
+          );
+          try {
+            if (fresh) return (await renameKbLocked(root, fresh, name)).folder;
+          } catch {
+            /* 改名失败继续用原文件夹 */
+          }
+        }
       }
       return target.folder;
     }
     const kb = await createKbLocked(root, {
-      name: t("library.kb.defaultName"),
+      name: opts?.name?.trim() || workspaceDir || t("library.kb.defaultName"),
       scope: "workspace",
       workspaceDir,
       workspaceId,
@@ -455,14 +587,29 @@ export function ensureDefaultWorkspaceKb(
   });
 }
 
-/** 任务会话（无 cwd）划词落点的懒创建：用户级收件箱 KB，返回其 folder */
+/** 任务会话（无 cwd）落点的懒创建：用户级「全局资料库」KB，返回其 folder。
+ *  历史「收件箱」在复用时顺带改名（含已有笔记的文件夹一起搬）。 */
 export function ensureDefaultUserKb(root: string): Promise<string> {
   return withManifestLock(async () => {
     const kbs = (await readManifest(root)).kbs;
     const target = pickNoteTarget(kbs, null);
-    if (target.folder) return target.folder;
+    if (target.folder) {
+      const hit = kbs.find((kb) => kb.id === target.kbId);
+      const name = hit ? legacyDefaultRename(hit, []) : null;
+      if (hit && name) {
+        const fresh = (await readManifest(root)).kbs.find(
+          (row) => row.id === hit.id,
+        );
+        try {
+          if (fresh) return (await renameKbLocked(root, fresh, name)).folder;
+        } catch {
+          /* 改名失败继续用原文件夹 */
+        }
+      }
+      return target.folder;
+    }
     const kb = await createKbLocked(root, {
-      name: t("library.kb.inboxName"),
+      name: t("library.kb.globalName"),
       scope: "user",
       default: true,
     });

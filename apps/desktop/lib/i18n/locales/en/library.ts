@@ -115,7 +115,7 @@ export const enLibrary: typeof zhLibrary = {
   kb: {
     untitled: "Untitled knowledge base",
     defaultName: "Default knowledge base",
-    inboxName: "Inbox",
+    globalName: "Global library",
   },
   /** Level 2: single space detail (reference image 2) */
   space: {
