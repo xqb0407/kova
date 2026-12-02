@@ -109,12 +109,7 @@ export const ModelImportDialog: FC<{
   existingProviders: { name: string; providerId: string }[];
   /** 导入成功后通知调用方刷新自己的清单 */
   onImported?: () => void;
-  /**
-   * 预置扫描结果，**只给 app/dev-preview 用**。扫描走 sidecar，纯浏览器环境连不上，
-   * 这个口子让列表布局能在前端单独被看到和校对；生产路径永远不传——没传就是真扫。
-   */
-  previewScan?: ProviderImportScanResult;
-}> = ({ open, onOpenChange, existingProviders, onImported, previewScan }) => {
+}> = ({ open, onOpenChange, existingProviders, onImported }) => {
   const t = useT();
   const [scan, setScan] = useState<ProviderImportScanResult | null>(null);
   const [scanning, setScanning] = useState(false);
@@ -153,19 +148,12 @@ export const ModelImportDialog: FC<{
   }, []);
 
   // 每次打开都重扫：用户在别的工具里改了配置后，重开就该看到最新的。
-  // dev-preview 传了预置结果就用它，不去打 sidecar
   useEffect(() => {
     if (!open) return;
     setResults({});
-    if (previewScan) {
-      setScan(previewScan);
-      setPicked(new Set(previewScan.candidates.map(rowKey)));
-      setWithKey(new Set(previewScan.candidates.filter((c) => c.apiKey).map(rowKey)));
-      return;
-    }
     setScan(null);
     void runScan();
-  }, [open, runScan, previewScan]);
+  }, [open, runScan]);
 
   const resetAndClose = useCallback(() => {
     // 明文密钥随 state 一起丢弃

@@ -8,7 +8,7 @@
  * 检测当前是否在桌面壳（Electron）中运行
  */
 /**
- * dev-preview 平台覆盖（仅非生产构建）：`?platform=windows|mac` 强制桌面 + 平台
+ * 开发环境平台覆盖（仅非生产构建）：`?platform=windows|mac` 强制桌面 + 平台
  * 判定，用来在浏览器里模拟 Windows/Linux 的自绘窗口三键，检查各页顶栏右缘
  * 让位（生产构建与 Electron 内恒返回 null，行为不变）。
  */

@@ -6,6 +6,7 @@ import {
   fileRailChangedOnlyForTest,
   fileRailOpenForTest,
   fileRailWidthForTest,
+  setFileRailChangedOnly,
   setFileRailWidth,
   toggleFileRail,
   toggleFileRailChangedOnly,
@@ -33,6 +34,17 @@ describe("file-rail store", () => {
     toggleFileRailChangedOnly();
     expect(fileRailChangedOnlyForTest()).toBe(true);
     toggleFileRailChangedOnly();
+    expect(fileRailChangedOnlyForTest()).toBe(false);
+  });
+
+  test("setFileRailChangedOnly 幂等设置（新建后关过滤用）", () => {
+    setFileRailChangedOnly(false);
+    expect(fileRailChangedOnlyForTest()).toBe(false);
+    setFileRailChangedOnly(true);
+    expect(fileRailChangedOnlyForTest()).toBe(true);
+    setFileRailChangedOnly(true);
+    expect(fileRailChangedOnlyForTest()).toBe(true);
+    setFileRailChangedOnly(false);
     expect(fileRailChangedOnlyForTest()).toBe(false);
   });
 

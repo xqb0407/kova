@@ -5,13 +5,18 @@
 
 import { describe, expect, it } from "bun:test";
 import { buildPiSendInput, PiThreadController } from "./ThreadController";
+import { stripLibraryContextBlocks } from "@/lib/pi/prompt-notices";
 import type { AppendMessage } from "@assistant-ui/react";
 import type { PiClient, PiClientEvent, PiThreadSnapshot } from "../types";
 import {
   buildLibraryDirective,
   rememberLibraryNoteBody,
 } from "@/lib/composer/library-reference";
-import { buildCodeCommentChip } from "@/lib/composer/code-comment";
+import {
+  buildCodeCommentChip,
+  extractCodeCommentsBlock,
+} from "@/lib/composer/code-comment";
+import { buildWorkspaceDirective } from "@/lib/composer/workspace-reference";
 import {
   createCodeCommentEntry,
   putCodeComment,
@@ -518,6 +523,43 @@ describe("buildPiSendInput 代码引用芯片", () => {
   });
 });
 
+// —— 工作区文件/文件夹引用芯片（文件树「添加到对话」）——
+// 输入框里是 :file[...] / :folder[...]；发送时展开成一行路径引用，
+// 内容由 agent 自己按路径读取，不内联进上下文。
+describe("buildPiSendInput 工作区引用芯片", () => {
+  const withChip = (text: string): AppendMessage =>
+    ({
+      role: "user",
+      content: [{ type: "text", text }],
+      createdAt: new Date(0),
+      metadata: {},
+    }) as unknown as AppendMessage;
+
+  it("文件/文件夹芯片保留在正文，路径细节进隐藏块（气泡显示芯片）", () => {
+    const file = buildWorkspaceDirective({
+      rel: "src/foo.ts",
+      absPath: "/abs/src/foo.ts",
+      isDir: false,
+    });
+    const folder = buildWorkspaceDirective({
+      rel: "src/components",
+      absPath: "/abs/src/components",
+      isDir: true,
+    });
+    const built = buildPiSendInput(withChip(`看下 ${file} 和 ${folder}`), undefined);
+    expect(built.content).toContain(file);
+    expect(built.content).toContain(folder);
+    expect(built.content).toContain("[[workspace-refs:");
+    expect(built.content).toContain(
+      "[工作区文件] src/foo.ts → `/abs/src/foo.ts`",
+    );
+    // 展示层剥块后只剩芯片与正文
+    expect(stripLibraryContextBlocks(built.content)).toBe(
+      `看下 ${file} 和 ${folder}`,
+    );
+  });
+});
+
 // —— 评论芯片（代码行悬浮评论）——
 // 输入框里只有 :comment[label · preview]{name=comment:<id>}；完整评论在
 // code-comment-store，发送时必须展开成 @path (lines N-M) + 评论正文。
@@ -530,26 +572,33 @@ describe("buildPiSendInput 评论芯片", () => {
       metadata: {},
     }) as unknown as AppendMessage;
 
-  it("芯片展开成引用 + 评论正文，不把内部 token 发给模型", () => {
+  it("芯片保留在正文里，评论正文进隐藏块（不内联展开）", () => {
     const entry = createCodeCommentEntry(
       { path: "src/foo.ts", startLine: 11, endLine: 16 },
       "这段为什么要这样写？",
     );
     putCodeComment(entry);
     try {
-      const built = buildPiSendInput(
-        withChip(`看下 ${buildCodeCommentChip(entry)}`),
-        undefined,
-      );
-      expect(built.content).toBe(
-        "看下 @src/foo.ts (lines 11-16)\n这段为什么要这样写？",
-      );
+      const chip = buildCodeCommentChip(entry);
+      const built = buildPiSendInput(withChip(`看下 ${chip}`), undefined);
+      expect(built.content).toContain(chip);
+      const extracted = extractCodeCommentsBlock(built.content);
+      expect(extracted.text).toBe(`看下 ${chip}`);
+      expect(extracted.comments).toEqual([
+        expect.objectContaining({
+          id: entry.id,
+          path: "src/foo.ts",
+          startLine: 11,
+          endLine: 16,
+          comment: "这段为什么要这样写？",
+        }),
+      ]);
     } finally {
       removeCodeComment(entry.id);
     }
   });
 
-  it("删除侧芯片展开为 deleted 行号语义", () => {
+  it("删除侧芯片在隐藏块里保留 deleted 语义", () => {
     const entry = createCodeCommentEntry(
       { path: "src/foo.ts", startLine: 7, endLine: 7, deleted: true },
       "这行删得对吗？",
@@ -557,7 +606,10 @@ describe("buildPiSendInput 评论芯片", () => {
     putCodeComment(entry);
     try {
       const built = buildPiSendInput(withChip(buildCodeCommentChip(entry)), undefined);
-      expect(built.content).toBe("@src/foo.ts (deleted line 7)\n这行删得对吗？");
+      const extracted = extractCodeCommentsBlock(built.content);
+      expect(extracted.comments[0]).toEqual(
+        expect.objectContaining({ deleted: true, startLine: 7, endLine: 7 }),
+      );
     } finally {
       removeCodeComment(entry.id);
     }

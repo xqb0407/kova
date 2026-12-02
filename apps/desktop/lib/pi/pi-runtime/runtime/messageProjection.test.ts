@@ -7,6 +7,11 @@ import {
   type PiProjectionInput,
 } from "./messageProjection";
 import { isCompleteTranscriptMessage } from "../client/validation";
+import {
+  buildCodeCommentChip,
+  buildCodeCommentsBlock,
+} from "@/lib/composer/code-comment";
+import { createCodeCommentEntry } from "@/lib/composer/code-comment-store";
 import type {
   PiAgentMessage,
   PiAssistantMessage,
@@ -65,6 +70,41 @@ describe("messageProjection", () => {
     expect(out).toHaveLength(1);
     expect(out[0]!.role).toBe("user");
     expect(out[0]!.content).toEqual([{ type: "text", text: "hello" }]);
+  });
+
+  it("extracts code comments into a data part; chip stays for edit, block is hidden", () => {
+    const entry = createCodeCommentEntry(
+      { path: "src/foo.ts", startLine: 11, endLine: 16 },
+      "这段为什么要这样写？",
+    );
+    const chip = buildCodeCommentChip(entry);
+    const out = projectPiThreadMessages(
+      input([
+        {
+          role: "user",
+          content: `看下 ${chip}\n\n${buildCodeCommentsBlock([entry], "b")}`,
+          timestamp: 1,
+        },
+      ]),
+    );
+    expect(out[0]!.content).toEqual([
+      { type: "text", text: `看下 ${chip}` },
+      {
+        type: "data",
+        name: "codeComments",
+        data: {
+          comments: [
+            expect.objectContaining({
+              id: entry.id,
+              path: "src/foo.ts",
+              startLine: 11,
+              endLine: 16,
+              comment: "这段为什么要这样写？",
+            }),
+          ],
+        },
+      },
+    ]);
   });
 
   it("strips the IM group speaker sentinel from user bubbles", () => {

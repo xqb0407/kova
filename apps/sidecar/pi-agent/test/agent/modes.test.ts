@@ -72,6 +72,7 @@ const BASE_NAMES = [
   "WebFetch",
   "WebSearch",
   "Question",
+  "code_review_comment",
 ];
 
 // 个性化身份文件实时读盘：钉到空目录，提示词基线不受开发者真实 ~/.kova/ 影响
@@ -235,7 +236,7 @@ describe("toolsForMode", () => {
 
   test("plan 模式 = 只读子集 + plan_write/plan_exit，无写入工具与 plan_enter", () => {
     const names = toolsForMode(makeRun("plan")).map((t) => t.name);
-    for (const n of ["read", "glob", "grep", "bash", PLAN_TOOL_NAMES.write, PLAN_TOOL_NAMES.exit]) {
+    for (const n of ["read", "glob", "grep", "bash", PLAN_TOOL_NAMES.write, PLAN_TOOL_NAMES.exit, "code_review_comment"]) {
       expect(names).toContain(n);
     }
     for (const n of ["write", "edit", "task", PLAN_TOOL_NAMES.enter]) {

@@ -13,11 +13,26 @@ import {
   ListFilterIcon,
   PanelRightCloseIcon,
 } from "lucide-react";
+import { useAui } from "@assistant-ui/react";
 import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
 import {
   FileExplorer,
+  type AddToChatResult,
   type ExplorerFileRef,
+  type ExplorerTreeTarget,
+  type FileExplorerActions,
 } from "@/components/files/file-explorer";
+import { ExplorerCreateMenu } from "@/components/files/explorer-create-menu";
+import {
+  getComposerText,
+  insertOrAppendDirective,
+} from "@/components/agent-thread/cm-composer-input";
+import {
+  buildWorkspaceDirective,
+  buildWorkspaceDirectiveId,
+  collectWorkspaceReferenceIds,
+} from "@/lib/composer/workspace-reference";
+import { joinFsPath } from "@/lib/composer/library-reference";
 import { useFilePreviewMenuPrefix } from "@/components/files/file-preview-menu";
 import { useTreeDropImport } from "@/components/files/use-tree-drop-import";
 import { fsErrorText, fsMove } from "@/lib/workspace/fs";
@@ -26,6 +41,7 @@ import {
   clampFileRailWidth,
   RAIL_MAX_WIDTH,
   RAIL_MIN_WIDTH,
+  setFileRailChangedOnly,
   setFileRailWidth,
   toggleFileRail,
   toggleFileRailChangedOnly,
@@ -108,6 +124,51 @@ export const FileRail: FC<{ cwd: string; activePath: string | null }> = ({
   // 受控选中的写回调：选中跟随 activePath（打开哪个文件就亮哪个），
   // 用户点选本身由 onOpenFile 驱动；给稳定引用，别让行处理器每渲染换身份
   const onSelectedChange = useCallback(() => {}, []);
+  /** FileExplorer 内部持有新建对话框；这里只拿动作句柄，放进头部 + 菜单 */
+  const explorerActions = useRef<FileExplorerActions | null>(null);
+  const handleExplorerActions = useCallback((actions: FileExplorerActions) => {
+    explorerActions.current = actions;
+  }, []);
+  /** 新建成功后清掉「只显示变更」：新条目不在 git 变更里，过滤开着会看不见 */
+  const handleCreated = useCallback(() => {
+    setFileRailChangedOnly(false);
+  }, []);
+
+  /** 右键「添加到对话」：文件/文件夹 → 引用芯片；输入框在场落光标处，
+   *  不在场（面板全屏等）退回当前会话草稿。已在草稿里的同一路径跳过。 */
+  const aui = useAui();
+  const onAddToChat = useCallback(
+    (targets: ExplorerTreeTarget[]): AddToChatResult => {
+      const refs = targets.map((target) => ({
+        rel: target.rel,
+        absPath: joinFsPath(cwd, target.rel),
+        isDir: target.isDir,
+      }));
+      let current = getComposerText();
+      if (current === null) {
+        try {
+          current = aui.composer.getState().text ?? "";
+        } catch {
+          // 没有活动会话：交给插入桥判失败
+          current = "";
+        }
+      }
+      const existing = collectWorkspaceReferenceIds(current);
+      const fresh = refs.filter(
+        (ref) => !existing.has(buildWorkspaceDirectiveId(ref)),
+      );
+      if (fresh.length === 0) {
+        return { added: 0, skipped: targets.length };
+      }
+      const inserted = insertOrAppendDirective(
+        aui,
+        fresh.map((ref) => buildWorkspaceDirective(ref)).join(" "),
+      );
+      if (!inserted) return null;
+      return { added: fresh.length, skipped: targets.length - fresh.length };
+    },
+    [aui, cwd],
+  );
 
   // 左缘拖拽调宽：右栏贴右缘，向左拖（clientX 变小）= 变宽。
   // 拖拽中直接改 aside 的 style.width（不写 store）：写 store 会让
@@ -201,6 +262,10 @@ export const FileRail: FC<{ cwd: string; activePath: string | null }> = ({
         <span className="min-w-0 flex-1 truncate text-xs">
           {changedOnly ? "变更文件" : "文件树"}
         </span>
+        <ExplorerCreateMenu
+          actionsRef={explorerActions}
+          iconClassName="size-4"
+        />
         <TooltipIconButton
           tooltip={changedOnly ? "显示全部文件" : "只显示变更"}
           side="left"
@@ -229,8 +294,11 @@ export const FileRail: FC<{ cwd: string; activePath: string | null }> = ({
           onOpenFile={onOpenFile}
           onOpenFilePermanent={onOpenFilePermanent}
           fileMenuPrefix={fileMenuPrefix}
+          onAddToChat={onAddToChat}
           onDropPaths={onDropPaths}
           onMoveRow={onMoveRow}
+          onActionsReady={handleExplorerActions}
+          onCreated={handleCreated}
           // 独立记忆槽：与「文件树」标签（"panel"）互不覆盖——两处的
           // 根可能不同（标签里有项目根切换器），展开态各自独立演进
           stateKey="panel-file-rail"

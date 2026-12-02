@@ -132,6 +132,12 @@ async function main() {
       initStorage(DB_PATH, sessionsDir);
     }
   }
+  // 无宿主直跑（冒烟 / 协议级 e2e）：默认没有进程回答 host_query 的 tool kind。
+  // 显式 PI_LOCAL_TOOLS=1 时挂进程内执行器；生产宿主模式与 ACP 模式都不走这里。
+  if (!acpMode && !SESSIONS_DIR && process.env.PI_LOCAL_TOOLS === "1") {
+    const { installLocalHost } = await import("./local-host");
+    installLocalHost();
+  }
   // 存量 artifact 文件名迁移（旧版带 pi- 前缀）：一次性、幂等。
   // 放在 stdin 循环 / ACP server 之前，迁移期间没有并发转录写入；失败只记日志，
   // 绝不阻断启动（下次启动幂等重试）。

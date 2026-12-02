@@ -3,7 +3,7 @@
 /**
  * Plate 编辑器与宿主（资料库/预览页）之间的桥：
  * - 图片相对路径 → 可渲染 URL（桌面壳 kova://）；
- * - 选图 / 粘贴落库（FileViewer 里接资料库，dev-preview 可不提供）。
+ * - 选图 / 粘贴落库（FileViewer 里接资料库，Web 模式可不提供）。
  */
 
 import { createContext, useContext } from "react";

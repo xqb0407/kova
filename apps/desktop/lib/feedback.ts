@@ -3,7 +3,7 @@
 /**
  * 项目 GitHub 仓库主页：about 页「GitHub 仓库」入口指向这里。
  */
-export const GITHUB_REPO_URL = "https://github.com/xqb0407/kova-electron";
+export const GITHUB_REPO_URL = "https://github.com/xqb0407/kova";
 
 /**
  * 问题反馈出口（GitHub Issues）。

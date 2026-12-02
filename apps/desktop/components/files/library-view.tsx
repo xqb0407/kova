@@ -62,6 +62,7 @@ import {
 import {
   getRegistryProjects,
   isRegistryLoaded,
+  projectDisplayName,
   projectPrimaryPath,
   useProjectRegistry,
 } from "@/lib/pi/pi-projects";
@@ -205,16 +206,14 @@ export const LibraryView: FC<{
           .map((project) => ({
             id: project.id,
             primary: projectPrimaryPath(project) ?? "",
+            name: projectDisplayName(project),
           }))
           .filter((ref) => Boolean(ref.primary))
       : [];
     listKnowledgeBases(root)
-      // 工作区目录改名的对账（无变化时不写盘；失败按原清单继续）
-      .then((rows) =>
-        refs.length > 0
-          ? reconcileWorkspaceKbs(root, refs).catch(() => rows)
-          : rows,
-      )
+      // 默认库命名 + 工作区目录改名对账（无变化时不写盘；失败按原清单继续）。
+      // 全局资料库改名不依赖项目清单，refs 为空也要跑
+      .then((rows) => reconcileWorkspaceKbs(root, refs).catch(() => rows))
       .then((rows) => {
         if (alive) setKbs(rows);
       })

@@ -12,6 +12,8 @@
  */
 
 import { stripImGroupPrompt } from "pi-protocol";
+import { extractCodeCommentsBlock } from "@/lib/composer/code-comment";
+import type { CodeCommentEntry } from "@/lib/composer/code-comment-store";
 import { splitPromptNotices } from "./prompt-notices";
 import { splitLeadingQuoteBlock } from "./pi-runtime/runtime/messageProjection";
 
@@ -22,17 +24,31 @@ export type QueueContentPreview = {
   text: string;
   /** 需要让用户知道的告警（图片被省略等）；队列行不展示，编辑回填保留 */
   warnings: string[];
+  /** 队列项里的代码评论：编辑回填时 hydrate 回 store，重发才不丢正文 */
+  codeComments: CodeCommentEntry[];
 };
 
 export function previewQueueContent(content: string): QueueContentPreview {
   // 注记/隐藏块总在正文末尾；先剥掉再做前导引用解析，避免块内容干扰。
   // warnings 单独保留：队列行可以不展示，但编辑回填不能把“图片没发出去”吞掉。
   // IM 群聊发言人哨兵同理：只给模型看，队列行/编辑回填都按用户原文展示。
-  const notices = splitPromptNotices(stripImGroupPrompt(content));
+  const imStripped = stripImGroupPrompt(content);
+  const commentBlock = extractCodeCommentsBlock(imStripped);
+  const notices = splitPromptNotices(commentBlock.text);
   const cleaned = notices.text;
   const split = splitLeadingQuoteBlock(cleaned);
   if (!split || split.quote.trim() === "") {
-    return { quote: null, text: cleaned, warnings: notices.warnings };
+    return {
+      quote: null,
+      text: cleaned,
+      warnings: notices.warnings,
+      codeComments: commentBlock.comments,
+    };
   }
-  return { quote: split.quote, text: split.rest, warnings: notices.warnings };
+  return {
+    quote: split.quote,
+    text: split.rest,
+    warnings: notices.warnings,
+    codeComments: commentBlock.comments,
+  };
 }

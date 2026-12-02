@@ -103,6 +103,8 @@ export type FileTreeSelectionMeta = {
 
 export type FileTreeValueChangeMeta = {
   modifiers: "plain" | "toggle" | "range";
+  /** 触发来源：鼠标点击或键盘 Enter；多选场景下单击只选中、Enter 仍可打开 */
+  via?: "pointer" | "keyboard";
 };
 
 export interface FileTreeProps {
@@ -112,12 +114,12 @@ export interface FileTreeProps {
   onValueChange?: (value: string, meta?: FileTreeValueChangeMeta) => void;
   /**
    * 多选模式：`selectedValues` 传入即受控。多选下 `value` 不参与高亮，
-   * 普通点击仍通过 onValueChange 通知打开语义。
+   * 普通点击仍通过 onValueChange 通知（选中/打开语义由使用方决定）。
    */
   selectionMode?: "single" | "multiple";
   selectedValues?: readonly string[];
   onSelectedValuesChange?: (values: string[], meta: FileTreeSelectionMeta) => void;
-  /** 文件行双击（VS Code 语义：单击预览、双击转常驻）；文件夹不触发 */
+  /** 文件行双击（打开/转常驻由使用方决定）；文件夹不触发 */
   onItemDoubleClick?: (value: string) => void;
   expandedIds?: string[];
   defaultExpandedIds?: string[];
@@ -346,10 +348,10 @@ export function FileTree({
   );
 
   const selectItem = useCallback(
-    (item: FileTreeItem) => {
+    (item: FileTreeItem, via: "pointer" | "keyboard") => {
       if (item.disabled) return;
       if (value === undefined) setInternalValue(item.value);
-      onValueChange?.(item.value);
+      onValueChange?.(item.value, { modifiers: "plain", via });
     },
     [onValueChange, value],
   );
@@ -571,7 +573,10 @@ export function FileTree({
             additive: false,
             range: false,
           });
-          onValueChange?.(row.item.value, { modifiers: "plain" });
+          onValueChange?.(row.item.value, {
+            modifiers: "plain",
+            via: "keyboard",
+          });
           if (isFolder) toggleFolder(row.item.value);
           return;
         }
@@ -641,7 +646,7 @@ export function FileTree({
       } else if (event.key === "Enter" || event.key === " ") {
         event.preventDefault();
         if (row.item.disabled) return;
-        selectItem(row.item);
+        selectItem(row.item, "keyboard");
         if (isFolder) toggleFolder(row.item.value);
       }
     },
@@ -717,7 +722,7 @@ export function FileTree({
               onClick={(event) => {
                 if (row.item.disabled) return;
                 if (!multiple) {
-                  selectItem(row.item);
+                  selectItem(row.item, "pointer");
                   if (isFolder) toggleFolder(row.item.value);
                   return;
                 }
@@ -732,7 +737,10 @@ export function FileTree({
                     additive: false,
                     range: false,
                   });
-                  onValueChange?.(row.item.value, { modifiers: "plain" });
+                  onValueChange?.(row.item.value, {
+                    modifiers: "plain",
+                    via: "pointer",
+                  });
                   if (isFolder) toggleFolder(row.item.value);
                   return;
                 }
