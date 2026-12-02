@@ -265,7 +265,8 @@ async function main() {
     await refreshTree();
   }
   await fileRow.waitFor({ timeout: 10_000 });
-  await fileRow.click();
+  // 文件树单击只选中，双击才打开预览（多选交互调整后的语义）
+  await fileRow.dblclick();
   await sleep(1200);
 
   const editor = page.locator(".cm-content").first();

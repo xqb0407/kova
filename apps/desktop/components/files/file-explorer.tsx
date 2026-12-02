@@ -63,6 +63,7 @@ import {
   type FileTreeRowDragHandlers,
   type FileTreeRowDragSource,
   type FileTreeSelectionMeta,
+  type FileTreeValueChangeMeta,
 } from "@/components/custom-ui/file-tree";
 import { filePathOf } from "@/desktop-bridge/core";
 import {
@@ -106,6 +107,16 @@ import {
 
 const joinRel = (parent: string, name: string) =>
   parent ? `${parent}/${name}` : name;
+
+/** 选中项 → 新建落点：文件夹 = 自身；文件 = 父目录；根 = "" */
+function newDirForSelected(root: string, rel: string): string {
+  if (!rel) return "";
+  const idx = rel.lastIndexOf("/");
+  const parent = idx < 0 ? "" : rel.slice(0, idx);
+  const name = rel.slice(idx + 1);
+  const entry = getDir(root, parent)?.entries.find((e) => e.name === name);
+  return entry?.dir ? rel : parent;
+}
 
 /** 树内拖动载荷的 MIME：外部文件拖入（DataTransfer.files）与树内移动（本类型）
  *  靠它区分——前者走导入，后者走移动 */
@@ -252,6 +263,10 @@ export interface FileExplorerProps {
   pendingText?: string;
   /** 暴露新建动作给外层工具栏；不传则只有右键菜单/空态入口 */
   onActionsReady?: (actions: FileExplorerActions) => void;
+  /** 新建文件/文件夹成功（rel = 树根相对路径）；外层可据此清理过滤态 */
+  onCreated?: (kind: "file" | "folder", rel: string) => void;
+  /** 单击文件是否直接打开/预览；false = 只选中，双击才打开（多选场景） */
+  openOnSingleClick?: boolean;
 }
 
 /**
@@ -515,6 +530,8 @@ export const FileExplorer: FC<FileExplorerProps> = ({
   ariaLabel,
   pendingText,
   onActionsReady,
+  onCreated,
+  openOnSingleClick = true,
 }) => {
   const t = useT();
   useFileTreeWiring();
@@ -775,24 +792,24 @@ export const FileExplorer: FC<FileExplorerProps> = ({
   );
 
   const handleSelect = useCallback(
-    (value: string) => {
+    (value: string, meta?: FileTreeValueChangeMeta) => {
       const file = fileRefOf(value);
       if (!file) return; // 文件夹只做展开/收起
       setSelected(value);
-      onOpenFile(file);
+      if (openOnSingleClick || meta?.via === "keyboard") onOpenFile(file);
     },
-    [fileRefOf, onOpenFile, setSelected],
+    [fileRefOf, onOpenFile, openOnSingleClick, setSelected],
   );
 
-  /** 多选模式普通单击：FileTree 已更新选区，这里只负责打开文件语义 */
+  /** 多选模式普通单击：FileTree 已更新选区，这里决定是否打开文件 */
   const handleSelectMulti = useCallback(
-    (value: string) => {
+    (value: string, meta?: FileTreeValueChangeMeta) => {
       const file = fileRefOf(value);
       if (!file) return;
       setSelected(value);
-      onOpenFile(file);
+      if (openOnSingleClick || meta?.via === "keyboard") onOpenFile(file);
     },
-    [fileRefOf, onOpenFile, setSelected],
+    [fileRefOf, onOpenFile, openOnSingleClick, setSelected],
   );
 
   /** 稳定回调：FileTree 内部 commitSelection / 折叠剪枝 effect 依赖它 */
@@ -802,15 +819,18 @@ export const FileExplorer: FC<FileExplorerProps> = ({
     [setSelection],
   );
 
-  /** 双击：转常驻（VS Code 语义）。未提供该能力（资料库等）时等同单击 */
+  /** 双击：单击已预览时升级为常驻；单击只选中时双击打开预览（VS Code 双击语义） */
   const handleDoubleClick = useCallback(
     (value: string) => {
-      if (!onOpenFilePermanent) return;
       const file = fileRefOf(value);
       if (!file) return;
-      onOpenFilePermanent(file);
+      if (!openOnSingleClick) {
+        onOpenFile(file);
+        return;
+      }
+      onOpenFilePermanent?.(file);
     },
-    [fileRefOf, onOpenFilePermanent],
+    [fileRefOf, onOpenFile, onOpenFilePermanent, openOnSingleClick],
   );
 
   const handleRowContextMenu = useCallback<RowContextMenuHandler>(
@@ -1091,13 +1111,23 @@ export const FileExplorer: FC<FileExplorerProps> = ({
     setNameDialog({ mode, dir });
   };
 
+  // 外层工具栏的 + 菜单不传目录时落「当前选中项」：选中文件夹就建在里面，
+  // 选中文件就建在它所在目录，没选中才落根目录。
+  const selectionPrimary = selected || selectedRels[0] || "";
+  const activeDirRef = useRef("");
+  activeDirRef.current =
+    rootCwd && selectionPrimary
+      ? newDirForSelected(rootCwd, selectionPrimary)
+      : "";
   // 外层工具栏的动作句柄：走 ref 调最新 startNew（箭头函数每次渲染换身份，
   // 但 setNameDialog/setNameValue 稳定，句柄只需建一次）
   const startNewRef = useRef(startNew);
   startNewRef.current = startNew;
   const actionsRef = useRef<FileExplorerActions>({
-    newFile: (dir = "") => startNewRef.current("new-file", dir),
-    newFolder: (dir = "") => startNewRef.current("new-folder", dir),
+    newFile: (dir) =>
+      startNewRef.current("new-file", dir ?? activeDirRef.current),
+    newFolder: (dir) =>
+      startNewRef.current("new-folder", dir ?? activeDirRef.current),
   });
   useEffect(() => {
     onActionsReady?.(actionsRef.current);
@@ -1136,6 +1166,9 @@ export const FileExplorer: FC<FileExplorerProps> = ({
         nameDialog.mode === "new-file"
           ? await fsTouch(rootCwd, target)
           : await fsMkdir(rootCwd, target);
+      if (!err) {
+        onCreated?.(nameDialog.mode === "new-file" ? "file" : "folder", target);
+      }
       // 新建文件即打开（VS Code 语义）：面板开预览标签、资料库右栏选中，
       // 用户不用再去树里把刚建的文件找出来
       if (!err && nameDialog.mode === "new-file") {
@@ -1334,7 +1367,11 @@ export const FileExplorer: FC<FileExplorerProps> = ({
             }
             value={multiple ? undefined : selected}
             onValueChange={multiple ? handleSelectMulti : handleSelect}
-            onItemDoubleClick={onOpenFilePermanent ? handleDoubleClick : undefined}
+            onItemDoubleClick={
+              onOpenFilePermanent || !openOnSingleClick
+                ? handleDoubleClick
+                : undefined
+            }
             expandedIds={viewExpanded}
             onExpandedChange={handleExpandedChange}
           >
