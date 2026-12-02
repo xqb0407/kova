@@ -3,7 +3,7 @@
 由安装树自动生成，以 bun.lock 解析集合为准。本项目主许可 Apache-2.0（见 LICENSE）。
 重新生成：`node scripts/generate-third-party-notices.mjs`（改依赖后重跑）。
 
-生成时间：2026-12-01；依赖包总数：1469
+生成时间：2026-12-02；依赖包总数：1473
 
 ## 需逐项确认（copyleft）（1）
 
@@ -42,7 +42,7 @@
 - `@splinetool/runtime@1.12.98` — (none) — https://github.com/splinetool/spline
 - `khroma@2.1.0` — (none) — github:fabiospampinato/khroma
 
-## 宽松许可（MIT/ISC/Apache/BSD 等）（1454）
+## 宽松许可（MIT/ISC/Apache/BSD 等）（1458）
 
 - `@agentclientprotocol/sdk@1.3.0` — Apache-2.0 — https://github.com/agentclientprotocol/typescript-sdk#readme
 - `@ai-sdk/gateway@4.0.111` — Apache-2.0 — https://ai-sdk.dev/docs
@@ -741,6 +741,7 @@
 - `electron-builder@26.15.3` — MIT — https://github.com/electron-userland/electron-builder
 - `electron-publish@26.15.3` — MIT — https://github.com/electron-userland/electron-builder
 - `electron-to-chromium@1.5.453` — ISC — https://github.com/Kilian/electron-to-chromium
+- `electron-updater@6.8.11` — MIT — https://github.com/electron-userland/electron-builder
 - `electron-winstaller@5.4.0` — MIT — https://github.com/electron/windows-installer
 - `electron@44.9.0` — MIT — https://github.com/electron/electron
 - `emoji-mart@5.6.0` — MIT — https://missiveapp.com/open/emoji-mart
@@ -979,7 +980,9 @@
 - `lit@3.3.3` — BSD-3-Clause — https://lit.dev/
 - `locate-path@3.0.0` — MIT — sindresorhus/locate-path
 - `lodash-es@4.18.1` — MIT — https://lodash.com/custom-builds
+- `lodash.escaperegexp@4.1.2` — MIT — https://lodash.com/
 - `lodash.identity@3.0.0` — MIT — https://lodash.com/
+- `lodash.isequal@4.5.0` — MIT — https://lodash.com/
 - `lodash.mapvalues@4.6.0` — MIT — https://lodash.com/
 - `lodash.merge@4.6.2` — MIT — https://lodash.com/
 - `lodash.pickby@4.6.0` — MIT — https://lodash.com/
@@ -1393,6 +1396,7 @@
 - `tiny-async-pool@1.3.0` — MIT — git@github.com:rxaviers/async-pool
 - `tiny-invariant@1.3.1` — MIT — https://github.com/alexreardon/tiny-invariant
 - `tiny-invariant@1.3.3` — MIT — https://github.com/alexreardon/tiny-invariant
+- `tiny-typed-emitter@2.1.0` — MIT — https://github.com/binier/tiny-typed-emitter.git
 - `tinyexec@1.3.1` — MIT — https://github.com/tinylibs/tinyexec#readme
 - `tinyglobby@0.2.17` — MIT — https://superchupu.dev/tinyglobby
 - `tmp-promise@3.0.3` — MIT — git://github.com/benjamingr/tmp-promise

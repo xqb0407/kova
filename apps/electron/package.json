@@ -22,12 +22,13 @@
     "dist:dev": "electron-builder --config electron-builder.dev.yml"
   },
   "dependencies": {
-    "node-pty": "^1.0.0",
     "automation-core": "workspace:*",
-    "pi-protocol": "workspace:*",
-    "uhp-protocol": "workspace:*",
-    "pi-sandbox": "workspace:*",
+    "electron-updater": "^6.8.11",
+    "node-pty": "^1.0.0",
     "pi-edit-match": "workspace:*",
+    "pi-protocol": "workspace:*",
+    "pi-sandbox": "workspace:*",
+    "uhp-protocol": "workspace:*",
     "ws": "^8.18.0"
   },
   "devDependencies": {

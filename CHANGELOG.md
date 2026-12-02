@@ -6,6 +6,14 @@
 
 发版口径见 [docs/versioning.md](docs/versioning.md)。
 
+## [Unreleased]
+
+### Changed
+
+- Windows 端支持应用内升级：设置 → 关于页的「下载并安装」现在会在应用内
+  下载、校验并静默安装，完成后自动重启；macOS 因安装包暂为 ad-hoc 签名，仍
+  打开下载页由用户安装。
+
 ## [1.2.10] - 2026-12-01
 
 ### Added
