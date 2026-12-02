@@ -25,7 +25,7 @@ import { noteRender, noteSpanAccum } from "@/components/debug/perf-store";
 /** 计时探针：这里读 getBoundingClientRect + 写 scrollTop（布局后读写交替，
  *  会强制同步布局），是候选卡顿源。只在开发构建计时。
  *  两路出口：noteRender = 500ms 窗口最慢（perf-hud 常规读数），
- *  noteSpanAccum = 累计 sum/count/worst（dev-preview/long-turn 的对照实验读）。 */
+ *  noteSpanAccum = 累计 sum/count/worst（供对照实验读取）。 */
 const span = <T,>(label: string, fn: () => T): T => {
   if (process.env.NODE_ENV === "production") return fn();
   const t0 = performance.now();

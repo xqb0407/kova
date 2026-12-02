@@ -139,7 +139,7 @@ const MermaidCodeBlockImpl = ({ code, isIncomplete, language }: CustomRendererPr
     let cancelled = false;
     setSvgHtml(null);
     setFailed(false);
-    renderMermaid(`zcode-mermaid-${++renderSeq}`, code)
+    renderMermaid(`kova-mermaid-${++renderSeq}`, code)
       .then(({ svg }) => {
         if (cancelled) return;
         // mermaid 的节点标签是 foreignObject 里的 div/span/p。DOMPurify

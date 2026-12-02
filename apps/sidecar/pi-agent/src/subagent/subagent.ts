@@ -47,7 +47,7 @@ export {
 } from "./delegation";
 
 export {
-  // 进展快照与停滞钟（ZCode background-stall 移植）
+  // 进展快照与停滞钟
   DEFAULT_SUBAGENT_RETRY_NOTIFY_MS,
   DEFAULT_SUBAGENT_STALL_FIRST_MS,
   DEFAULT_SUBAGENT_STALL_MAX_INTERVAL_MS,

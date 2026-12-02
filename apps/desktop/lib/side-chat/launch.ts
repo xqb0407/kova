@@ -28,8 +28,8 @@ export type StartAuxiliarySessionInput = {
   parentSessionId: string;
   /** 选区引用；固定入口（面板 + 菜单）新建时缺省——无引用的空白副屏 */
   quote?: PendingSideChatQuote;
-  /** 固定入口置位：跳过「追加到激活副屏」，永远新建（ZCode SSC25——
-   *  划词入口 SSC27 的追加优先只属于划词这一条入口） */
+  /** 固定入口置位：跳过「追加到激活副屏」，永远新建
+   *  （追加优先只属于划词这一条入口） */
   forceNew?: boolean;
 };
 
@@ -102,7 +102,7 @@ export function startAuxiliarySession(
 }
 
 /** 固定入口（面板 + 菜单/空态）新建：无选区引用的空白副屏。
- *  forceNew——固定入口永远新建（ZCode SSC25），追加优先只属于划词入口。 */
+ *  forceNew——固定入口永远新建，追加优先只属于划词入口。 */
 export function openNewAuxiliarySession(parentSessionId: string): Promise<void> {
   return startAuxiliarySession({ parentSessionId, forceNew: true });
 }

@@ -9,11 +9,11 @@ import {
 describe("parseStructuredText", () => {
   test("splits a human prefix from a JSON error tail", () => {
     const parsed = parseStructuredText(
-      '连接失败: HTTP 429 - {"error":{"code":null,"message":"ZCode: exceed quota limit","type":"rate_limit_error"}}',
+      '连接失败: HTTP 429 - {"error":{"code":null,"message":"Provider: exceed quota limit","type":"rate_limit_error"}}',
     )
 
     expect(parsed.head).toBe("连接失败: HTTP 429")
-    expect(parsed.message).toBe("ZCode: exceed quota limit")
+    expect(parsed.message).toBe("Provider: exceed quota limit")
     expect(parsed.detail).toContain('"type": "rate_limit_error"')
   })
 

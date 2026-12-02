@@ -223,7 +223,7 @@ function launchSubagentRun(launch: LaunchParams): void {
   record.sendMessage = (text: string) => delegate.steer(text);
   // 结束时的会话历史存档：settleDelegation 消费（resume 初始上下文）
   record.archiveHistory = () => delegate.historySnapshot();
-  // 停滞钟（ZCode background-stall）：无进展时提醒父代理；结算时 settleDelegation 停表
+  // 停滞钟：无进展时提醒父代理；结算时 settleDelegation 停表
   startSubagentStallClock(record, {
     isWaiting: () => delegationWaitingForApproval(run, record),
     // 只入队 + 通知等待方；回合内投递由 parent prepareRequest 在模型请求前消费。

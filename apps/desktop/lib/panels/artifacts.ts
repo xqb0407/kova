@@ -283,7 +283,7 @@ export interface CollectTurnArtifactCandidatesInput {
   turnStartMs: number;
   /** Task toolCallId → 子代理写出的路径列表 */
   subagentPaths?: ReadonlyMap<string, readonly string[]>;
-  /** web/dev-preview 没有 Host stat：默认不启用正文引用，避免无法校验的误报 */
+  /** web 模式没有 Host stat：默认不启用正文引用，避免无法校验的误报 */
   includeTextReferences?: boolean;
 }
 
@@ -491,7 +491,7 @@ export function checkpointFilesToCandidates(input: {
  * 用 Host stat 收口候选：
  * - 不存在的文件（幻觉路径/已删除）直接丢弃；
  * - 文本类正文引用要求本轮 touched 或 mtime 足够新，避免“讨论 README.md”误报；
- * - 大小用磁盘真实字节；没有 stat（web/dev-preview）时 write 用 content 降级，
+ * - 大小用磁盘真实字节；没有 stat（web 模式）时 write 用 content 降级，
  *   正文/子代理候选因无法校验而丢弃。
  */
 export function finalizeArtifactCandidates(
@@ -515,7 +515,7 @@ export function finalizeArtifactCandidates(
         continue;
       }
     } else {
-      // 没有 Host stat（web/dev-preview）就没有存在性证据：
+      // 没有 Host stat（web 模式）就没有存在性证据：
       // 正文引用、checkpoint 清单与子代理路径都是外部事实，不渲染；
       // write/edit 至少有“工具成功返回”这一条证据，保留（write 降级用
       // args.content 计大小）。纯讨论轮既无 touched 候选也无正文引用，

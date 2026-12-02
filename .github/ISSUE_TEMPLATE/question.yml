@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        提问前建议先看 [README](https://github.com/xqb0407/kova-electron/blob/main/README.md) 与 [docs](https://github.com/xqb0407/kova-electron/tree/main/docs)。
+        提问前建议先看 [README](https://github.com/xqb0407/kova/blob/main/README.md) 与 [docs](https://github.com/xqb0407/kova/tree/main/docs)。
         如果是可复现的异常行为，请改用 Bug 报告模板。
 
   - type: textarea
