@@ -204,7 +204,7 @@ const ReviewTab: FC<{ tab: PanelTab }> = ({ tab }) => {
   if (files.length === 0)
     return <TabEmpty icon={FileCodeIcon} text="agent 改动文件后,这里会列出可展开的 diff" />;
   // 滚动容器自身不带内边距，p-3 放进随内容滚动的内层：
-  // 容器带 pt 时那 12px 会永远隔在吸顶头与滚动口上沿之间（见 git-view 同款注释）
+  // 容器带 pt 时那 12px 会永远隔在吸顶头与滚动口上沿（见 git-view 同款注释）
   return (
     <div ref={scrollerRef} className="h-full overflow-y-auto">
       <div className="p-3">

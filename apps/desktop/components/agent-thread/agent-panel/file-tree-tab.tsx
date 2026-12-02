@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useState, type FC } from "react";
+import { useCallback, useEffect, useRef, useState, type FC } from "react";
+import { useAui } from "@assistant-ui/react";
 import { previewFileTab, pinFileTab } from "@/lib/panels/panel-tabs";
 import { usePanelCwd } from "@/lib/workspace/use-panel-cwd";
 import { useIsRemoteWorkspace } from "@/lib/workspace/remote-projects";
@@ -8,6 +9,17 @@ import { fetchProjectDirs } from "@/lib/pi/pi-project-dirs";
 import type { PiExternalDir } from "@/lib/pi/pi-bridge";
 import { fsErrorText, fsMove } from "@/lib/workspace/fs";
 import { useTreeDropImport } from "@/components/files/use-tree-drop-import";
+import {
+  getComposerText,
+  insertOrAppendDirective,
+} from "@/components/agent-thread/cm-composer-input";
+import {
+  buildWorkspaceDirective,
+  buildWorkspaceDirectiveId,
+  collectWorkspaceReferenceIds,
+} from "@/lib/composer/workspace-reference";
+import { joinFsPath } from "@/lib/composer/library-reference";
+import { useT } from "@/lib/i18n";
 import { toast } from "@/components/ui/toast";
 import {
   DropdownMenu,
@@ -17,14 +29,23 @@ import {
   DropdownMenuLabel,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { FileExplorer, type ExplorerFileRef } from "@/components/files/file-explorer";
+import {
+  FileExplorer,
+  type AddToChatResult,
+  type ExplorerFileRef,
+  type ExplorerTreeTarget,
+  type FileExplorerActions,
+} from "@/components/files/file-explorer";
 import { useFilePreviewMenuPrefix } from "@/components/files/file-preview-menu";
 import { TabEmpty } from "./tab-empty";
 import {
   CheckIcon,
   ChevronDownIcon,
+  FilePlus2Icon,
   FolderOpenIcon,
+  FolderPlusIcon,
   FolderTreeIcon,
+  PlusIcon,
 } from "lucide-react";
 
 /**
@@ -59,6 +80,7 @@ export const FileTreeTab: FC = () => {
 
 /** 本地工作区的树本体（远程门控见 FileTreeTab） */
 const FileTreeTabContent: FC<{ rootCwd: string | null }> = ({ rootCwd }) => {
+  const t = useT();
   /** 项目根清单（主目录在首位）；null = 未取到/普通任务，不显示切换器 */
   const [projectRoots, setProjectRoots] = useState<PiExternalDir[] | null>(null);
   const [selectedRoot, setSelectedRoot] = useState<string | null>(null);
@@ -91,6 +113,12 @@ const FileTreeTabContent: FC<{ rootCwd: string | null }> = ({ rootCwd }) => {
   const treeRoot = selectedRoot ?? rootCwd;
   const switcher = projectRoots && projectRoots.length > 1 ? projectRoots : null;
 
+  /** FileExplorer 内部持有新建对话框；这里只拿动作句柄，放进头部 + 菜单 */
+  const explorerActions = useRef<FileExplorerActions | null>(null);
+  const handleExplorerActions = useCallback((actions: FileExplorerActions) => {
+    explorerActions.current = actions;
+  }, []);
+
   /** 文件树单击：预览式打开（VS Code 语义，复用当前 preview 标签；见
    *  previewFileTab）；双击/右键「在新标签页中打开」转常驻 */
   const openFile = useCallback((file: ExplorerFileRef) => {
@@ -100,6 +128,44 @@ const FileTreeTabContent: FC<{ rootCwd: string | null }> = ({ rootCwd }) => {
   const openFilePermanent = useCallback((file: ExplorerFileRef) => {
     pinFileTab(file.cwd, file.rel, file.name);
   }, []);
+
+  /** 右键「添加到对话」：文件/文件夹 → 引用芯片；输入框在场落光标处，
+   *  不在场退回当前会话草稿。树根可能是附加项目根，绝对路径按 treeRoot 拼；
+   *  已在草稿里的同一路径跳过。 */
+  const aui = useAui();
+  const onAddToChat = useCallback(
+    (targets: ExplorerTreeTarget[]): AddToChatResult => {
+      if (!treeRoot) return null;
+      const refs = targets.map((target) => ({
+        rel: target.rel,
+        absPath: joinFsPath(treeRoot, target.rel),
+        isDir: target.isDir,
+      }));
+      let current = getComposerText();
+      if (current === null) {
+        try {
+          current = aui.composer.getState().text ?? "";
+        } catch {
+          // 没有活动会话：交给插入桥判失败
+          current = "";
+        }
+      }
+      const existing = collectWorkspaceReferenceIds(current);
+      const fresh = refs.filter(
+        (ref) => !existing.has(buildWorkspaceDirectiveId(ref)),
+      );
+      if (fresh.length === 0) {
+        return { added: 0, skipped: targets.length };
+      }
+      const inserted = insertOrAppendDirective(
+        aui,
+        fresh.map((ref) => buildWorkspaceDirective(ref)).join(" "),
+      );
+      if (!inserted) return null;
+      return { added: fresh.length, skipped: targets.length - fresh.length };
+    },
+    [aui, treeRoot],
+  );
 
   /** 外部文件（Finder/桌面）拖进树：拷入落点目录，完成后重拉（共用实现） */
   const dropPaths = useTreeDropImport(treeRoot);
@@ -131,14 +197,14 @@ const FileTreeTabContent: FC<{ rootCwd: string | null }> = ({ rootCwd }) => {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      {switcher ? (
-        <div className="border-border/60 flex h-8 shrink-0 items-center border-b px-1.5">
+      <div className="border-border/60 flex h-8 shrink-0 items-center gap-1 border-b px-1.5">
+        {switcher ? (
           <DropdownMenu>
             <DropdownMenuTrigger
               render={
                 <button
                   type="button"
-                  className="text-muted-foreground hover:bg-muted hover:text-foreground inline-flex h-6 max-w-full cursor-pointer items-center gap-1 rounded px-1.5 text-xs"
+                  className="text-muted-foreground hover:bg-muted hover:text-foreground inline-flex h-6 min-w-0 max-w-full cursor-pointer items-center gap-1 rounded px-1.5 text-xs"
                   title={treeRoot ?? undefined}
                 >
                   <FolderOpenIcon className="size-3.5 shrink-0" />
@@ -184,8 +250,43 @@ const FileTreeTabContent: FC<{ rootCwd: string | null }> = ({ rootCwd }) => {
               </DropdownMenuGroup>
             </DropdownMenuContent>
           </DropdownMenu>
-        </div>
-      ) : null}
+        ) : (
+          <div
+            className="text-muted-foreground inline-flex h-6 min-w-0 max-w-full items-center gap-1 rounded px-1.5 text-xs"
+            title={treeRoot ?? undefined}
+          >
+            <FolderOpenIcon className="size-3.5 shrink-0" />
+            <span className="truncate">
+              {treeRoot ? pathLabel(treeRoot) : "选择目录"}
+            </span>
+          </div>
+        )}
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            render={
+              <button
+                type="button"
+                disabled={!treeRoot}
+                aria-label={t("common.action.create")}
+                title={t("common.action.create")}
+                className="text-muted-foreground hover:bg-muted hover:text-foreground ml-auto inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded disabled:cursor-default disabled:opacity-40"
+              >
+                <PlusIcon className="size-3.5" />
+              </button>
+            }
+          />
+          <DropdownMenuContent align="end" className="w-40">
+            <DropdownMenuItem onClick={() => explorerActions.current?.newFile()}>
+              <FilePlus2Icon className="size-3.5" />
+              {t("library.common.newFile")}
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => explorerActions.current?.newFolder()}>
+              <FolderPlusIcon className="size-3.5" />
+              {t("library.common.newFolder")}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
       <div className="min-h-0 flex-1">
         <FileExplorer
           rootCwd={treeRoot}
@@ -193,8 +294,10 @@ const FileTreeTabContent: FC<{ rootCwd: string | null }> = ({ rootCwd }) => {
           onOpenFile={openFile}
           onOpenFilePermanent={openFilePermanent}
           fileMenuPrefix={fileMenuPrefix}
+          onAddToChat={onAddToChat}
           onDropPaths={dropPaths}
           onMoveRow={moveRow}
+          onActionsReady={handleExplorerActions}
           stateKey="panel"
           ariaLabel="工作区文件"
           pendingText="正在准备任务目录…"

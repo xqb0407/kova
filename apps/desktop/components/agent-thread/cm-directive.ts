@@ -21,6 +21,12 @@ import { RangeSetBuilder, Transaction, type RangeSet } from "@codemirror/state";
 import { getIcon } from "material-file-icons";
 import { OPEN_ELEMENT_REF_EVENT } from "@/lib/element-refs";
 import {
+  ensureDirPath,
+  parseWorkspaceDirectiveId,
+  WORKSPACE_FILE_DIRECTIVE,
+  WORKSPACE_FOLDER_DIRECTIVE,
+} from "@/lib/composer/workspace-reference";
+import {
   OPEN_CODE_COMMENT_EVENT,
   commentIdFromDirectiveId,
   removeCodeComment,
@@ -36,8 +42,11 @@ import {
   type ViewUpdate,
 } from "@codemirror/view";
 
-/** 默认指令 formatter 的序列化格式：:type[label]{name=id}（id=label 时省略） */
-export const DIRECTIVE_RE = /:([\w-]{1,64})\[([^\]\n]{1,1024})\](?:\{name=([^}\n]{1,1024})\})?/gu;
+/** 默认指令 formatter 的序列化格式：:type[label]{name=id}（id=label 时省略）。
+ *  id 上限放宽到 64k：工作区文件/文件夹引用的 id 里编码了 rel + abs，
+ *  非 ASCII 长路径的 encodeURIComponent 结果会超过默认 formatter 的 1024；
+ *  label 仍按 1024 截断（见 lib/composer/workspace-reference 的 label 上限）。 */
+export const DIRECTIVE_RE = /:([\w-]{1,64})\[([^\]\n]{1,1024})\](?:\{name=([^}\n]{1,65536})\})?/gu;
 export const WHITESPACE_RE = /\s/u;
 
 /** lucide wrench 图标（芯片左侧小扳手，非 command 类型显示） */
@@ -80,6 +89,14 @@ const COMMENT_SVG =
 const FILE_CODE_SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="m10 13-2 2 2 2"/><path d="m14 17 2-2-2-2"/></svg>';
 
+/** lucide file-text 图标（工作区文件引用芯片：文件树「添加到对话」） */
+const FILE_TEXT_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/></svg>';
+
+/** lucide folder 图标（工作区文件夹引用芯片：文件树「添加到对话」） */
+const FOLDER_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>';
+
 /** lucide git-commit-horizontal 图标（提交引用芯片：图谱「添加到对话」） */
 const COMMIT_SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><line x1="3" x2="9" y1="12" y2="12"/><line x1="15" x2="21" y1="12" y2="12"/></svg>';
@@ -114,7 +131,7 @@ function libraryFileIconSvg(label: string): string {
 
 /** 非 command 芯片的左侧图标：与触发弹层里对应的条目图标保持同一套
  *  （skill=BookOpen、tool=Plug、agent=Bot；资料库按文件名取彩色类型图标）。
- *  其余类型（element/console/code）不来自弹层，沿用各自语义图标；
+ *  其余类型（element/console/code/file/folder）不来自弹层，沿用各自语义图标；
  *  未命中回退通用扳手。 */
 const CHIP_ICONS: Record<string, string> = {
   skill: BOOK_OPEN_SVG,
@@ -122,6 +139,8 @@ const CHIP_ICONS: Record<string, string> = {
   element: ELEMENT_SVG,
   console: CONSOLE_SVG,
   code: FILE_CODE_SVG,
+  file: FILE_TEXT_SVG,
+  folder: FOLDER_SVG,
   comment: COMMENT_SVG,
   commit: COMMIT_SVG,
   command: ZAP_SVG,
@@ -131,6 +150,23 @@ const CHIP_ICONS: Record<string, string> = {
 function chipIconHtml(type: string, label: string): string {
   if (type === "library") return libraryFileIconSvg(label);
   return CHIP_ICONS[type] ?? WRENCH_SVG;
+}
+
+/** 芯片悬浮提示：工作区文件/文件夹显示完整 `rel → abs`（label 会因固定宽度
+ *  或 1024 字符上限截断，悬浮时必须能看到完整路径）；其余类型沿用 label。 */
+function chipTooltipText(type: string, label: string, id: string): string {
+  if (
+    type === WORKSPACE_FILE_DIRECTIVE ||
+    type === WORKSPACE_FOLDER_DIRECTIVE
+  ) {
+    const ref = parseWorkspaceDirectiveId(id);
+    if (ref) {
+      const rel = ref.isDir ? ensureDirPath(ref.rel) : ref.rel;
+      const abs = ref.isDir ? ensureDirPath(ref.absPath) : ref.absPath;
+      return `${rel} → ${abs}`;
+    }
+  }
+  return label;
 }
 
 /**
@@ -156,6 +192,8 @@ const INTERACTIVE_TYPES = new Set([
   "element",
   "console",
   "code",
+  "file",
+  "folder",
   "comment",
   "library",
   "commit",
@@ -448,7 +486,10 @@ class ChipWidget extends WidgetType {
   override toDOM() {
     const wrap = document.createElement("span");
     // 悬浮显示完整标签：统一截断（globals.css 的 max-width）后靠自绘 tooltip 看全文
-    attachChipTooltip(wrap, this.label);
+    attachChipTooltip(
+      wrap,
+      chipTooltipText(this.directiveType, this.label, this.id),
+    );
     // 可交互芯片（智能体 / 技能 / 工具 / 资料库 / 控制台 / 元素）统一成「图标 +
     // 蓝色标题 + 标题后的 hover 叉」文字提及形态（2026-10 用户指定参考样式）：
     // 布局为纯内联 / inline-block，行高与选中高亮跟正文一致；不再用药丸底。

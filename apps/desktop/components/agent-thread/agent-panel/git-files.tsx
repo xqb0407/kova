@@ -38,6 +38,9 @@ import {
   putCodeComment,
   removeCodeComment,
 } from "@/lib/composer/code-comment-store";
+import type { CodeCommentEntry } from "@/lib/composer/code-comment-store";
+import { reviewFindingsToCodeComments } from "@/lib/composer/review-findings";
+import { useReviewFindings } from "./use-review-findings";
 import { toWorkspaceRelative } from "@/lib/composer/code-reference";
 import { useT } from "@/lib/i18n";
 import { toast } from "@/components/ui/toast";
@@ -131,7 +134,9 @@ const GitFileCard: FC<{
   ) => boolean;
   /** 评论 store 的归属路径（workspace 相对，和芯片插入时一致） */
   commentPath?: string;
-}> = ({ f, loadFiles, focused, onComment, commentPath }) => {
+  /** 消息里的历史评论/Agent 审查意见（只读，按行号内联） */
+  reviewComments?: readonly CodeCommentEntry[];
+}> = ({ f, loadFiles, focused, onComment, commentPath, reviewComments }) => {
   const [open, setOpen] = useState(false);
   // 展开态与 diff 挂载分两步：点击先即时反馈行头，重 DOM 放到下一帧的
   // transition 里建，避免"点了没反应 → 突然卡住"的观感
@@ -212,6 +217,7 @@ const GitFileCard: FC<{
             loadFiles={loadFiles}
             fileLabel={base}
             commentPath={commentPath}
+            reviewComments={reviewComments}
             commentAction={
               onComment
                 ? {
@@ -250,6 +256,7 @@ export const GitReview: FC<{
   );
   const [diff, setDiff] = useState<GitDiffResult | null>(null);
   const [loading, setLoading] = useState(true);
+  const findings = useReviewFindings();
   const t = useT();
 
   /**
@@ -438,6 +445,11 @@ export const GitReview: FC<{
                 focused={!!focusPath && pathMatches(focusPath, f.path)}
                 onComment={handleComment}
                 commentPath={toWorkspaceRelative(f.path, cwd)}
+                reviewComments={reviewFindingsToCodeComments(
+                  findings,
+                  toWorkspaceRelative(f.path, cwd),
+                  cwd,
+                )}
               />
             ))}
           </div>

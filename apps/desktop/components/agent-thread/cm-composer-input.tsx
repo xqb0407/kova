@@ -144,6 +144,15 @@ export function insertIntoComposer(text: string): boolean {
   return true;
 }
 
+/** 返回插入目标输入框的当前文本（与 insertIntoComposer 同一目标选择：
+ *  优先持焦点的那个，否则最早登记的实例）。null = 输入框未挂载，调用方
+ *  可以退回 runtime 草稿（资料库页/面板全屏等）。 */
+export function getComposerText(): string | null {
+  const handles = [...composerViews];
+  const target = handles.find((h) => h.hasFocus()) ?? handles[0];
+  return target ? target.view.state.doc.toString() : null;
+}
+
 /**
  * 按指令 id 从 composer 文档里删掉芯片（代码评论卡片「删除评论」联动用）。
  * 返回是否真的找到并删除；composer 未挂载时由调用方决定是否提示。

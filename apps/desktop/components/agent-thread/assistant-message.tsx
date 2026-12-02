@@ -65,6 +65,7 @@ import { LiveCompactionBanner } from "./compaction-banner";
 import { MessageArtifacts } from "./agent-panel/artifact-card";
 import { MessageSources } from "./message-sources";
 import { MessageCheckpoint } from "./checkpoint-card";
+import { AgentReviewSummary } from "./agent-review-summary";
 import { MessageSelectToggle } from "./share/message-select-toggle";
 import { cn } from "@/lib/utils";
 import type { PiImagePartData } from "@/lib/pi/pi-bridge";
@@ -104,7 +105,7 @@ import { toast } from "@/components/ui/toast";
  * Question 不在此列：提问当下由 composer 卡片交互（question-card.tsx），
  * 回答后在列表里以折叠条目留痕（question-tool-row.tsx）。
  */
-const HIDDEN_TOOL_NAMES = new Set(["todo"]);
+const HIDDEN_TOOL_NAMES = new Set(["todo", "code_review_comment"]);
 
 /**
  * 折叠组头图标：与类别代表工具的单行图标同形（bash=终端、检索=放大镜、编辑=铅笔）
@@ -767,6 +768,8 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
             <MessageSources />
             {/* 消息尾部产物卡：agent 用 write 产出的交付文件（HTML 报告/文档等） */}
             <MessageArtifacts />
+            {/* 本轮 Agent 审查意见汇总卡（checkpoint 式）：详情仍在代码行内联 */}
+            <AgentReviewSummary />
             {/* 检查点卡：本轮 git 改动的汇总与撤销入口，隶属消息本体（操作栏之上） */}
             <MessageCheckpoint />
             <MessageError />
