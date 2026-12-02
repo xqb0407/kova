@@ -94,9 +94,14 @@ describe("CHANGELOG 解析", () => {
     const pkg = JSON.parse(
       readFileSync(join(ROOT, "apps/desktop/package.json"), "utf8"),
     ) as { version: string };
-    // preview 迭代不强制写 CHANGELOG；正式版必须能对上，升级弹窗才有内容
+    // preview / RC 迭代不强制写 CHANGELOG；正式版必须能对上，升级弹窗才有内容。
+    // 比较时跳过预发布条目：准备 RC 时（包版本仍是上一个正式版）changelog 顶部
+    // 会先出现 1.2.11-rc.1 这类条目，正式版锚点应是最近一条无后缀的版本。
     if (!pkg.version.includes("-")) {
-      expect(CHANGELOG_ENTRIES[0]?.version).toBe(pkg.version);
+      const latestFormal = CHANGELOG_ENTRIES.find(
+        (entry) => !entry.version.includes("-"),
+      );
+      expect(latestFormal?.version).toBe(pkg.version);
     }
   });
 

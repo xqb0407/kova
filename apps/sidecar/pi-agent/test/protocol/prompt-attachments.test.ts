@@ -291,6 +291,32 @@ describe("preparePromptAttachments 文档分支", () => {
 });
 
 describe("preparePromptAttachments 文档 path 模式（桌面端）", () => {
+  test("文本/代码类文档：按扩展名识别并给路径，不复制", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "pi-att-"));
+    const jsonPath = join(cwd, "config.json");
+    writeFileSync(jsonPath, '{"ok":true}');
+    const codePath = join(cwd, "server.ts");
+    writeFileSync(codePath, "export const x = 1;");
+    const { images, noticeLines } = await prep(
+      {
+        attachments: [
+          { name: "config.json", mimeType: "application/json", path: jsonPath },
+          // .ts 也可能被系统报成 MPEG-TS：扩展名优先，仍按源码处理
+          { name: "server.ts", mimeType: "video/mp2t", path: codePath },
+        ],
+      },
+      { cwd },
+    );
+    expect(images).toEqual([]);
+    expect(noticeLines).toHaveLength(2);
+    expect(noticeLines[0]).toContain("JSON 数据");
+    expect(noticeLines[0]).toContain(jsonPath);
+    expect(noticeLines[1]).toContain("TypeScript 源码");
+    expect(noticeLines[1]).toContain(codePath);
+    // 原位引用：不往 cwd 落任何副本
+    expect(existsSync(docSaveDir(cwd))).toBe(false);
+  });
+
   test("path 模式原位引用：说明行带绝对路径，不往 cwd 复制", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "pi-att-"));
     const staged = join(cwd, "staging-src.docx");

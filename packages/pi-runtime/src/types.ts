@@ -451,14 +451,15 @@ export type PiQueuedMessage = {
 export type PiQueueEntry = {
   id: string;
   content: string;
-  /** 原载荷图片附件（协议形状，与 prompt 帧 attachments 同形：粘贴/网页端带
-   *  data 裸 base64，dialog 路径直选带 path）——接力泵直发重发/队列条缩略图用，
-   *  可选：旧 sidecar/快照行不带。文档类附件不入队（sidecar 落盘后折算说明行） */
+  /** 原载荷附件（协议形状，与 prompt 帧 attachments 同形：粘贴/网页端带 data
+   *  裸 base64，dialog 路径直选带 path）——接力泵直发重发/队列条缩略图用。
+   *  图片与文档都随队列携带：入队帧尚未经过 preparePromptAttachments，文档
+   *  既没落盘也没折算说明行，丢了重启后就找不回来。可选：旧 sidecar/快照行不带。 */
   attachments?: readonly QueueAttachment[];
 };
 
 /** 整队清空回执：文本数组保留（旧调用面）+ 完整条目载荷（停止生成回填
- *  输入框：文本与图片都还原，见 ThreadController.drainQueueForStop）。 */
+ *  输入框：文本、图片与文档都还原）。 */
 export type PiClearedQueue = {
   steering: string[];
   followUp: string[];

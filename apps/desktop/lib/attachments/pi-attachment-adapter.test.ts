@@ -75,7 +75,7 @@ describe("piPromptAttachmentAdapter.add", () => {
   });
 
   test("白名单外文件拒绝", async () => {
-    const file = new File(["x"], "run.sh", { type: "application/x-sh" });
+    const file = new File(["x"], "run.exe", { type: "application/x-msdownload" });
     expect(piPromptAttachmentAdapter.add({ file })).rejects.toThrow(
       /不是支持的附件/,
     );
@@ -142,10 +142,13 @@ describe("piPromptAttachmentAdapter.send → 发送链路契约", () => {
     });
   });
 
-  test("accept 串与白名单同源（图片/文档扩展名与 MIME 双覆盖，dialog 对象路径同闸）", () => {
+  test("accept 串与白名单同源（图片/文档/文本代码扩展名与 MIME 双覆盖，dialog 对象路径同闸）", () => {
     expect(PROMPT_ATTACHMENT_ACCEPT).toContain(".png");
     expect(PROMPT_ATTACHMENT_ACCEPT).toContain(".pptx");
+    expect(PROMPT_ATTACHMENT_ACCEPT).toContain(".json");
+    expect(PROMPT_ATTACHMENT_ACCEPT).toContain(".ts");
     expect(PROMPT_ATTACHMENT_ACCEPT).toContain("image/webp");
+    expect(PROMPT_ATTACHMENT_ACCEPT).toContain("application/json");
     expect(PROMPT_ATTACHMENT_ACCEPT).toContain(
       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     );

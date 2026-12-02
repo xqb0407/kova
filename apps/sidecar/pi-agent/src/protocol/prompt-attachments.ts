@@ -10,10 +10,11 @@
  *   ImageContent 交 agent.prompt(text, images)——pi-agent-core 会把图片拼进
  *   user 消息 content，随 agent 消息本体自动落转录（persist 存整条 agent JSON）。
  *   解不开/处理不了才折算成一行说明。
- * - 文档（PDF/Word/Excel/PPT/文本类）：多模态 API 不吃文档内联，统一落盘到
- *   <cwd>/.kova/attachments/（时间戳前缀防撞名），路径折算成说明行追加到
- *   prompt 文本尾部——agent 用文件工具读取处理（docx/pdf 的解析交给 agent 的
- *   bash/技能，本层只负责把文件送到 agent 的工作目录）。两种载荷：
+ * - 文档（PDF/Word/Excel/PPT + 文本/配置/代码等）：多模态 API 不吃文档内联，
+ *   统一落盘到 <cwd>/.kova/attachments/（时间戳前缀防撞名），路径折算成说明行
+ *   追加到 prompt 文本尾部——agent 用文件工具读取处理（docx/pdf 的解析交给
+ *   agent 的 bash/技能，文本/代码类由 agent 直接读，本层只负责把文件送到 agent
+ *   的工作目录）。两种载荷：
  *   path（桌面端：前端经 Rust attachment_stage 落盘中转，这里校验后复制，
  *   帧不带字节，上限 20MiB）/ data（网页端回退：base64 内联，上限 8MiB 并计入
  *   总体积红线）。
@@ -34,6 +35,7 @@ import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { QueueAttachment } from "pi-protocol";
+import { PROMPT_DOC_TYPES, type PromptDocType } from "pi-protocol";
 import { IMAGE_INLINE_MAX_BYTES } from "../tools/image-parts";
 import {
   IMAGE_INPUT_MAX_BYTES,
@@ -68,31 +70,14 @@ export const PROMPT_ATTACH_TOTAL_MAX_BYTES = 11 * 1024 * 1024;
  *  这里按 48MiB 合计收口；超出的图按顺序得到说明行。 */
 export const PROMPT_IMAGE_INPUT_TOTAL_MAX_BYTES = 48 * 1024 * 1024;
 
-/** 文档附件白名单：扩展名 → { mime, 展示标签 }（mime 反查种类的依据） */
-const DOC_TYPES: Readonly<Record<string, { mime: string; label: string }>> = {
-  pdf: { mime: "application/pdf", label: "PDF 文档" },
-  doc: { mime: "application/msword", label: "Word 文档" },
-  docx: {
-    mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    label: "Word 文档",
-  },
-  ppt: { mime: "application/vnd.ms-powerpoint", label: "PPT 演示" },
-  pptx: {
-    mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-    label: "PPT 演示",
-  },
-  xls: { mime: "application/vnd.ms-excel", label: "Excel 表格" },
-  xlsx: {
-    mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    label: "Excel 表格",
-  },
-  csv: { mime: "text/csv", label: "CSV 表格" },
-  txt: { mime: "text/plain", label: "文本文件" },
-  md: { mime: "text/markdown", label: "Markdown 文档" },
-  rtf: { mime: "application/rtf", label: "RTF 文档" },
-};
-
-const DOC_MIME = new Set(Object.values(DOC_TYPES).map((t) => t.mime));
+/** 文档白名单单源在 pi-protocol（与桌面 composer 共用）；这里只补
+ *  mime → 代表类型的显式反查（同一 mime 多扩展名时取首项，不再依赖
+ *  Object 插入顺序，改分组顺序不会悄悄换掉说明行标签）。 */
+const DOC_TYPES = PROMPT_DOC_TYPES;
+const DOC_BY_MIME = new Map<string, { ext: string } & PromptDocType>();
+for (const [ext, t] of Object.entries(DOC_TYPES)) {
+  if (!DOC_BY_MIME.has(t.mime)) DOC_BY_MIME.set(t.mime, { ext, ...t });
+}
 
 /**
  * 按扩展名优先、mime 兜底判定文档种类；命中返回种类描述。
@@ -101,18 +86,15 @@ const DOC_MIME = new Set(Object.values(DOC_TYPES).map((t) => t.mime));
 export function docTypeOf(
   name: string,
   mime?: unknown,
-): { ext: string; mime: string; label: string } | null {
+): ({ ext: string } & PromptDocType) | null {
   const norm = name.toLowerCase();
   const dot = norm.lastIndexOf(".");
   const ext = dot > 0 ? norm.slice(dot + 1) : "";
   if (ext && DOC_TYPES[ext]) return { ext, ...DOC_TYPES[ext]! };
   const m = typeof mime === "string" ? mime.trim().toLowerCase() : "";
-  if (m && DOC_MIME.has(m)) {
-    for (const [ext, t] of Object.entries(DOC_TYPES)) {
-      if (t.mime === m) return { ext, mime: t.mime, label: t.label };
-    }
-  }
-  return null;
+  if (!m) return null;
+  const byMime = DOC_BY_MIME.get(m);
+  return byMime ? { ...byMime } : null;
 }
 
 export type PreparedPromptAttachments = {
@@ -164,6 +146,53 @@ const fmtBytes = (bytes: number): string =>
   bytes >= 1024 * 1024
     ? `${(bytes / (1024 * 1024)).toFixed(1)}MiB`
     : `${Math.max(1, Math.round(bytes / 1024))}KB`;
+
+/**
+ * 入队时把 data 内联的文档先落盘，msg 里换成 path。
+ *
+ * queue_state 是整行持久化的全量快照：base64 留在队列里，每次入队/取消/
+ * 排序都会把整份文档再追加进 session JSONL，几 MB 的文档很快把状态文件
+ * 撑大。落盘后快照只带路径，派发时 path 模式照常引用同一文件。
+ * - 远程会话（msg.remote）跳过：cwd 是远端路径，本地落盘没有意义；
+ * - 落盘失败保留 data（宁可变胖也不丢附件）；图片不处理（要保持内联）。
+ * 返回新对象，不改调用方手里的 msg。
+ */
+export function stageQueuedDocData(
+  msg: Record<string, unknown>,
+): Record<string, unknown> {
+  if (msg.remote) return msg;
+  const cwd = typeof msg.cwd === "string" && msg.cwd ? msg.cwd : "";
+  const raw = Array.isArray(msg.attachments) ? msg.attachments : [];
+  if (!cwd || raw.length === 0) return msg;
+  let changed = false;
+  const attachments = raw.map((entry, index) => {
+    const item = (entry ?? {}) as Record<string, unknown>;
+    const mimeRaw = item.mimeType ?? item.mediaType;
+    const mimeType = typeof mimeRaw === "string" ? mimeRaw : "";
+    if (normalizeProcessableMime(mimeType)) return entry;
+    const name = typeof item.name === "string" ? item.name : "";
+    const doc = docTypeOf(name, mimeType);
+    const data = typeof item.data === "string" ? item.data.trim() : "";
+    const path = typeof item.path === "string" ? item.path.trim() : "";
+    if (!doc || !data || path) return entry;
+    try {
+      mkdirSync(docSaveDir(cwd), { recursive: true });
+      // 序号前缀：同一毫秒内两条同名文档（都叫 config.json）不会互相覆盖
+      const staged = join(
+        docSaveDir(cwd),
+        timestampedName(`${index}-${name || `attachment.${doc.ext}`}`),
+      );
+      writeFileSync(staged, Buffer.from(stripDataUrl(data), "base64"));
+      changed = true;
+      const next: Record<string, unknown> = { ...item, path: staged };
+      delete next.data;
+      return next;
+    } catch {
+      return entry;
+    }
+  });
+  return changed ? { ...msg, attachments } : msg;
+}
 
 /**
  * prompt 消息 → 可进模型的 ImageContent 列表 + 拒收/落盘说明行。
@@ -324,7 +353,8 @@ export async function preparePromptAttachments(
         noticeLines.push(`[${name} 已省略：单条消息附件总体积超限]`);
         continue;
       }
-      const fname = timestampedName(name);
+      // 序号前缀：同一毫秒内两条同名文档不会互相覆盖
+      const fname = timestampedName(`${i}-${name}`);
       try {
         mkdirSync(docSaveDir(cwd), { recursive: true });
         writeFileSync(join(docSaveDir(cwd), fname), Buffer.from(data, "base64"));
@@ -343,7 +373,7 @@ export async function preparePromptAttachments(
     }
 
     noticeLines.push(
-      `[${name} 已省略：仅支持图片（PNG/JPEG/GIF/WebP）或文档（PDF/Word/Excel/PPT/TXT/MD/CSV）]`,
+      `[${name} 已省略：仅支持图片（PNG/JPEG/GIF/WebP/BMP）或文档（PDF/Word/Excel/PPT/文本/代码文件）]`,
     );
   }
   return { images, noticeLines };
@@ -353,28 +383,38 @@ export async function preparePromptAttachments(
  * 队列快照（sessions/prompt-queue.ts）与出队（protocol/handlers/queue.ts）
  * 必须按**前端真实帧形状**过滤附件：{ name, mimeType, data | path }——
  * 这里没有 `type: "image"` 字段（曾按它过滤，导致带图排队项的图片在快照/
- * 出队时被整体丢弃，刷新、重启、接力泵重发全丢图）。两处共用本函数，
+ * 出队时被整体丢弃，刷新、重启、接力泵重发全丢图）。两处共用 queueAttachments，
  * 形状一旦再漂移只需改一处。
+ *
+ * 文档附件同样随队列透传（path 原样 / data 内联）：入队帧里的文档在派发前
+ * 并没有落盘或折算说明行，只在 preparePromptAttachments 跑过之后才有——
+ * 因此快照持久化必须带上文档，否则重启后的孤儿队列会静默丢掉文档。
+ * 队列条 UI 只需要图片缩略图，用 queueImageAttachments 过滤。
  * ------------------------------------------------------------------------- */
 
-/** prompt 帧 attachments → 可随队列携带的图片附件（白名单 + 有 data/path 才收） */
-export function queueImageAttachments(msg: Record<string, unknown>): QueueAttachment[] {
+/** prompt 帧 attachments → 可随队列携带的附件（图片 + 文档；有 data/path 才收） */
+export function queueAttachments(msg: Record<string, unknown>): QueueAttachment[] {
   const raw = Array.isArray(msg.attachments) ? msg.attachments : [];
   const out: QueueAttachment[] = [];
   for (const entry of raw) {
     const item = (entry ?? {}) as Record<string, unknown>;
-    // 可处理口径（含 BMP）：真正的降采样/转码在出队派发时由 preparePromptAttachments 做
-    if (!normalizeProcessableMime(item.mimeType ?? item.mediaType)) continue;
+    const mimeCandidate = item.mimeType ?? item.mediaType;
+    // 快照 schema 要求 mimeType 是 string：缺 MIME 时归空串（文档仍可按扩展名判类）
+    const mimeType = typeof mimeCandidate === "string" ? mimeCandidate : "";
+    const nameFull =
+      typeof item.name === "string" && item.name.trim() ? item.name.trim() : "";
+    const nameRaw = nameFull ? nameFull.slice(0, 120) : undefined;
+    // 可处理图片（含 BMP）或文档白名单；真正的降采样/转码与落盘在出队派发时
+    // 由 preparePromptAttachments 做，这里只负责别把合法附件丢掉。
+    // 判类用完整 name：120 字截断可能正好切掉扩展名
+    const isImage = !!normalizeProcessableMime(mimeType);
+    if (!isImage && !docTypeOf(nameFull, mimeType)) continue;
     const data = typeof item.data === "string" && item.data.trim() ? item.data : undefined;
     const path = typeof item.path === "string" && item.path.trim() ? item.path.trim() : undefined;
     if (!data && !path) continue;
-    const name =
-      typeof item.name === "string" && item.name.trim()
-        ? item.name.trim().slice(0, 120)
-        : undefined;
     out.push({
-      ...(name ? { name } : {}),
-      mimeType: (item.mimeType ?? item.mediaType) as string,
+      ...(nameRaw ? { name: nameRaw } : {}),
+      mimeType,
       ...(data ? { data: stripDataUrl(data.trim()) } : {}),
       ...(path ? { path } : {}),
     });
@@ -382,12 +422,21 @@ export function queueImageAttachments(msg: Record<string, unknown>): QueueAttach
   return out;
 }
 
+/** 队列条 UI / steer 等待行用：只取图片（缩略图渲染按 data/mimeType 读） */
+export function queueImageAttachments(msg: Record<string, unknown>): QueueAttachment[] {
+  return queueAttachments(msg).filter((att) =>
+    normalizeProcessableMime(att.mimeType),
+  );
+}
+
 /** 出队/重发用：path-only 图片读出字节内联（超过处理上限才拒）；读不了返回 null
  *  （调用方丢弃该项并留痕——重发链路要的是可直接进 prompt 的 data 载荷）。
+ *  文档 path 原样返回：重发链路按路径引用，不需要内联（派发时再校验存在性）。
  *  2MiB 内联闸门不在这里：出队派发时 preparePromptAttachments 会先降采样/转码。 */
 export function inlineQueueAttachment(att: QueueAttachment): QueueAttachment | null {
   if (att.data) return att;
   if (!att.path) return null;
+  if (!normalizeProcessableMime(att.mimeType)) return att;
   try {
     const st = statSync(att.path);
     if (!st.isFile() || st.size > IMAGE_INPUT_MAX_BYTES) return null;

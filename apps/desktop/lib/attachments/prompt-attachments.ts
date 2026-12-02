@@ -1,5 +1,10 @@
 import type { PiPromptAttachment } from "../pi/pi-channel";
 import type { UIMessage } from "ai";
+import {
+  PROMPT_DOC_EXTENSIONS,
+  PROMPT_DOC_MIME_SET,
+  PROMPT_DOC_TYPES,
+} from "pi-protocol";
 import { invoke } from "@/desktop-bridge/core";
 import { isDesktop } from "@/lib/desktop-env";
 
@@ -16,10 +21,11 @@ import { isDesktop } from "@/lib/desktop-env";
  *   前端只做 24MiB 的传输 sanity 上限——真正的 2MiB 内联闸门在 sidecar，
  *   超限图由 Photon 缩放/转码到模型 inputLimits.images.resize 后仍进上下文
  *   （不再"超限即丢"）。
- * - 文档（PDF/Word/Excel/PPT/TXT/MD/CSV）：桌面端经 Rust attachment_stage 落盘
- *   到 app_data/attachments/，attachments 里只带绝对路径（prompt 帧不带字节，
- *   请求体不随文档膨胀；sidecar 复制进 <cwd>/.kova/attachments/ 交给 agent），
- *   单文档 ≤20MiB；网页端无本地 FS 回退内联，上限 8MiB。
+ * - 文档（PDF/Word/Excel/PPT + 文本/配置/代码等）：桌面端经 Rust attachment_stage
+ *   落盘到 app_data/attachments/，attachments 里只带绝对路径（prompt 帧不带字节，
+ *   请求体不随文档膨胀；sidecar 校验后把路径交给 agent，原位引用不复制），
+ *   单文档 ≤20MiB；网页端无本地 FS 回退内联，上限 8MiB。文档类一律只交路径
+ *   （字节不进请求体），本层不解析格式，agent 用文件工具读取处理。
  * 数量（图片 >4 / 文档 >2）与内联总体积由 sidecar 拒收说明，添加时不拦。
  */
 
@@ -50,22 +56,9 @@ const IMAGE_MIME_ALLOWED = new Set([
   "image/x-ms-bmp",
 ]);
 
-/** 文档扩展名 → mime（与 sidecar prompt-attachments.ts 的 DOC_TYPES 同源） */
-const DOC_EXT_MIME: Readonly<Record<string, string>> = {
-  pdf: "application/pdf",
-  doc: "application/msword",
-  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-  ppt: "application/vnd.ms-powerpoint",
-  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-  xls: "application/vnd.ms-excel",
-  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-  csv: "text/csv",
-  txt: "text/plain",
-  md: "text/markdown",
-  rtf: "application/rtf",
-};
-
-const DOC_MIME_SET = new Set(Object.values(DOC_EXT_MIME));
+/** 文档白名单单源在 pi-protocol（与 sidecar 闸门共用），这里不再维护第二份
+ *  格式表：accept / dialog 过滤器 / 判类全部由它派生。 */
+const DOC_MIME_SET = PROMPT_DOC_MIME_SET;
 
 export function isImageMimeOk(mime: string | undefined | null): boolean {
   const m = mime?.trim().toLowerCase();
@@ -77,7 +70,7 @@ export function docMimeFromName(name: string | undefined): string | null {
   const norm = (name ?? "").toLowerCase();
   const dot = norm.lastIndexOf(".");
   const ext = dot > 0 ? norm.slice(dot + 1) : "";
-  return DOC_EXT_MIME[ext] ?? null;
+  return PROMPT_DOC_TYPES[ext]?.mime ?? null;
 }
 
 /** 扩展名推断图片 mime（dialog 直选图片用）；非图片返回 null */
@@ -97,13 +90,18 @@ export function imageMimeFromName(name: string | undefined): string | null {
   return IMAGE_EXT_MIME[ext] ?? null;
 }
 
+/** 附件扩展名清单（dialog 过滤器与 accept 串共用一份，避免选择器再硬编码一份） */
+export const PROMPT_ATTACHMENT_EXTENSIONS: readonly string[] = [
+  ...Object.keys(IMAGE_EXT_MIME),
+  ...PROMPT_DOC_EXTENSIONS,
+];
+
 /** composer AttachmentAdapter 的 accept 串（与上面白名单同源）：扩展名 + 明确 MIME
  *  双保险——fileMatchesAccept 按扩展名做后缀匹配、按 MIME 做全等匹配。File 入口
  *  （粘贴、网页端文件选择）用它过闸；adapter 就位后 dialog 直选的 addAttachment
  *  对象路径同样吃这条闸，两类添加入口必须共用一份白名单。 */
 export const PROMPT_ATTACHMENT_ACCEPT = [
-  ...Object.keys(IMAGE_EXT_MIME).map((ext) => `.${ext}`),
-  ...Object.keys(DOC_EXT_MIME).map((ext) => `.${ext}`),
+  ...PROMPT_ATTACHMENT_EXTENSIONS.map((ext) => `.${ext}`),
   ...IMAGE_MIME_ALLOWED,
   ...DOC_MIME_SET,
 ].join(",");
@@ -118,6 +116,16 @@ export function fileUrlToLocalPath(url: string): string {
   let p = decodeURIComponent(url.slice("file://".length));
   if (/^\/[A-Za-z]:\//.test(p)) p = p.slice(1);
   return p;
+}
+
+/** 本地绝对路径 → file:// URL（逐段编码）：裸绝对路径会被 runtime 的
+ *  toMediaWireUrl 误包成 base64 data URL，file:// 可原样通过 */
+export function localPathToFileUrl(path: string): string {
+  return `file://${path
+    .replace(/\\/g, "/")
+    .split("/")
+    .map(encodeURIComponent)
+    .join("/")}`;
 }
 
 const basenameOf = (p: string): string =>
@@ -173,7 +181,7 @@ export function validatePromptFile(file: {
     }
     return null;
   }
-  return `「${file.name || "文件"}」不是支持的附件（图片 PNG/JPEG/GIF/WebP/BMP，或文档 PDF/Word/Excel/PPT/TXT/MD/CSV）`;
+  return `「${file.name || "文件"}」不是支持的附件（图片 PNG/JPEG/GIF/WebP/BMP，或文档 PDF/Word/Excel/PPT/文本/代码文件）`;
 }
 
 /** Uint8Array → base64（分段 btoa，避免大文件展开超调用栈） */
