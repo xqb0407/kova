@@ -1,11 +1,11 @@
 "use client";
 
 /**
- * 升级通知的客户端形状与展示辅助（真正的检查在 Rust `update.rs`）。
+ * 升级通知的客户端形状与展示辅助（真正的检查在宿主 `main/update.ts`）。
  *
  * 清单托管在 R2：默认 `https://dl.openkova.site/{channel}/latest.json`
  * （preview / stable 两套；自建可用 kv `update.endpoint` 覆盖根地址）。
- * 这里不发起网络请求——命令、节流、忽略状态全在 Rust 侧，避免两处真相。
+ * 这里不发起网络请求——命令、节流、忽略状态全在宿主侧，避免两处真相。
  */
 import { t } from "@/lib/i18n";
 
@@ -64,7 +64,7 @@ export function updateSummary(info: UpdateInfo | null): string {
 
 /* ------------------------------ 应用内升级 ------------------------------ */
 
-/** 升级下载/安装进度（Rust `update:progress` 事件） */
+/** 升级下载/安装进度（宿主 `update:progress` 事件） */
 export type UpdateProgress = {
   /** download | install | done */
   phase: string;
@@ -88,9 +88,10 @@ export const UPDATE_PHASE_LABEL: Record<string, string> = {
 };
 
 /**
- * 应用内升级：调 Rust 的 `update_install`（下载 → 签名校验 → 原地替换），
- * 期间把 `update:progress` 事件转给 onProgress。**成功时应用会自动重启**，
- * 所以正常不会 resolve；失败抛错（该平台没有升级包 / 校验失败 / 下载失败）。
+ * 应用内升级：调宿主的 `update_install`。Windows 下载 → sha512 校验 → 静默
+ * 安装，**成功时应用会自动重启**所以正常不会 resolve；macOS 打开下载页后
+ * 正常 resolve。失败抛错（该平台没有升级包 / 校验失败 / 下载失败）。
+ * 期间把 `update:progress` 事件转给 onProgress。
  */
 export async function installUpdate(
   onProgress?: (p: UpdateProgress) => void,
@@ -157,26 +158,30 @@ export async function checkForUpdatesInteractive(): Promise<void> {
               title: t("settings.about.updatingTo", { version: latest }),
               description: `${p.message}${pct !== null ? ` · ${pct}%` : ""}`,
             });
-          }).catch((err) => {
-            toast.update(progressId, {
-              status: "error",
-              title: t("settings.about.updateFailedTitle"),
-              description: err instanceof Error ? err.message : String(err),
-              duration: 12000,
-              ...(fallbackUrl
-                ? {
-                    action: {
-                      label: t("settings.about.webDownload"),
-                      onClick: () => {
-                        void invoke("open_external", {
-                          url: fallbackUrl,
-                        }).catch(() => {});
+          })
+            // macOS 打开下载页、Windows 回退网页下载都会正常 resolve；真正的
+            // 站内安装会在下载完后直接重启，走不到这里。常驻 loading 要手动收尾。
+            .then(() => toast.dismiss(progressId))
+            .catch((err) => {
+              toast.update(progressId, {
+                status: "error",
+                title: t("settings.about.updateFailedTitle"),
+                description: err instanceof Error ? err.message : String(err),
+                duration: 12000,
+                ...(fallbackUrl
+                  ? {
+                      action: {
+                        label: t("settings.about.webDownload"),
+                        onClick: () => {
+                          void invoke("open_external", {
+                            url: fallbackUrl,
+                          }).catch(() => {});
+                        },
                       },
-                    },
-                  }
-                : {}),
+                    }
+                  : {}),
+              });
             });
-          });
         },
       },
     });
