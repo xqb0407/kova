@@ -22,6 +22,9 @@ function severityClass(severity: number): string {
   if (severity === 2) {
     return "border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300";
   }
+  if (severity === 3) {
+    return "border-violet-500/40 bg-violet-500/10 text-violet-700 dark:text-violet-300";
+  }
   return "border-border bg-muted text-foreground/80";
 }
 
@@ -30,6 +33,7 @@ function accentDotClass(entry: CodeCommentEntry): string {
   if (entry.severity === 0) return "bg-destructive";
   if (entry.severity === 1) return "bg-amber-500";
   if (entry.severity === 2) return "bg-sky-500";
+  if (entry.severity === 3) return "bg-violet-500";
   if (entry.source === "agent") return "bg-sky-500";
   if (entry.readOnly) return "bg-emerald-500";
   return "bg-blue-500";
