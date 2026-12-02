@@ -12,7 +12,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { isDesktop } from "@/lib/desktop-env";
+import { isDesktop, isWindowsPlatform } from "@/lib/desktop-env";
 import { useT } from "@/lib/i18n";
 import { FEEDBACK_ISSUES_URL, GITHUB_REPO_URL } from "@/lib/feedback";
 import GithubMono from "@lobehub/icons/es/Github/components/Mono";
@@ -51,7 +51,7 @@ export const AboutSettings: FC = () => {
   const [cleanBusy, setCleanBusy] = useState(false);
   const [cleanMsg, setCleanMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // 升级检查：状态在 Rust（节流/忽略/开关都持久化），这里只展示与触发
+  // 升级检查：状态在宿主（节流/忽略/开关都持久化），这里只展示与触发
   const [update, setUpdate] = useState<UpdateInfo | null>(null);
   const [updateChecking, setUpdateChecking] = useState(false);
   const [updateError, setUpdateError] = useState<string | null>(null);
@@ -144,7 +144,7 @@ export const AboutSettings: FC = () => {
     }
   }, []);
 
-  // 进「关于」页顺手取一次当前状态（Rust 侧有 12h 节流，命中则不发请求）
+  // 进「关于」页顺手取一次当前状态（宿主侧有 12h 节流，命中则不发请求）
   useEffect(() => {
     if (!desktop) return;
     void checkUpdate(false);
@@ -161,7 +161,8 @@ export const AboutSettings: FC = () => {
     }
   }, [update]);
 
-  /** 应用内升级：下载 → 签名校验 → 原地替换 → 自动重启（成功不会 resolve） */
+  /** 应用内升级：Windows 下载 → sha512 校验 → 静默安装 → 自动重启（成功不会
+   *  resolve）；macOS 仍打开下载页，安装动作由用户完成 */
   const installInApp = useCallback(async () => {
     setInstalling(true);
     setInstallError(null);
@@ -260,14 +261,16 @@ export const AboutSettings: FC = () => {
           </div>
         </section>
 
-        {/* 应用更新：通知清单走 dl.openkova.site（Rust 侧节流/忽略）；升级包由 桌面壳升级器 安装 */}
+        {/* 应用更新：通知清单走 dl.openkova.site（宿主侧节流/忽略）；Windows 由
+            electron-updater 静默安装，macOS 打开下载页 */}
         {desktop && (
           <section className="flex flex-col gap-3">
             <h2 className="text-base font-semibold">{t("settings.about.updates")}</h2>
             <div className="bg-muted/50 flex flex-col gap-1 rounded-2xl p-2">
               <SettingRow label={t("settings.about.appUpdate")} desc={updateSummary(update)}>
                 {installing ? (
-                  // 下载/安装进度：装完由 Rust 侧 app.restart() 自动重启，这里不会走到"完成"
+                  // 下载/安装进度：Windows 装完由 NSIS 自动重启（走不到"完成"）；
+                  // macOS / 回退网页下载会正常结束
                   <div className="flex w-56 flex-col gap-1.5">
                     <div className="text-muted-foreground flex items-center justify-between gap-2 text-ui leading-5">
                       <span className="min-w-0 truncate">
@@ -293,7 +296,11 @@ export const AboutSettings: FC = () => {
                       <>
                         <Button size="sm" onClick={() => void installInApp()}>
                           <DownloadIcon className="size-4" />
-                          {t("settings.about.downloadAndInstall")}
+                          {t(
+                            isWindowsPlatform()
+                              ? "settings.about.downloadAndInstall"
+                              : "settings.about.openDownloadPage",
+                          )}
                         </Button>
                         <Button
                           size="sm"

@@ -214,6 +214,60 @@ describe("排队发送：条目 id = 真实 reqId（乐观镜像可被逐项操�
     expect(fixture.controller.getState().steerDeliveries).toHaveLength(1);
   });
 
+  it("并入只下发可信的当前轮号：未知轮/已收尾一律不约束", async () => {
+    const expectedTurnIds: (string | null | undefined)[] = [];
+    let emitEvent: ((event: PiClientEvent) => void) | undefined;
+    const client = {
+      getThread: async () =>
+        ({
+          metadata: { id: "thread-1", status: "idle" },
+          messages: [],
+          seq: 0,
+        }) as unknown as PiThreadSnapshot,
+      subscribe: (_threadId: string, cb: (event: PiClientEvent) => void) => {
+        emitEvent = cb;
+        return () => {};
+      },
+      queueSteer: async (
+        _threadId: string,
+        _id: string,
+        expectedTurnId?: string | null,
+      ) => {
+        expectedTurnIds.push(expectedTurnId);
+      },
+    } as unknown as PiClient;
+    const controller = new PiThreadController(client, "thread-1");
+    controller.connect();
+
+    // 1) 换轮空窗/刚挂载：没有任何轮信息 → 不约束。发 null 会被 sidecar 按
+    //    字面比对轮号而恒不等，并入被静默拒绝、条目留在队列。
+    await controller.queueSteer("pi-a", { id: "pi-a", content: "a" });
+    expect(expectedTurnIds.at(-1)).toBeUndefined();
+
+    // 2) 本轮 agent_start 之后：下发该轮号，让 sidecar 拦「换轮后才到的并入」
+    emitEvent?.({
+      type: "agent_start",
+      turnId: "turn-1",
+      threadId: "thread-1",
+      seq: 1,
+    } as PiClientEvent);
+    await controller.queueSteer("pi-b", { id: "pi-b", content: "b" });
+    expect(expectedTurnIds.at(-1)).toBe("turn-1");
+
+    // 3) 本轮已收尾（agent_end）但 metadata 还留着上一轮号：不能当约束下发，
+    //    否则下一轮起来之前点击并入会被误拒（「注入了却还在队列」的另一半来源）
+    emitEvent?.({
+      type: "agent_end",
+      threadId: "thread-1",
+      seq: 2,
+    } as PiClientEvent);
+    await controller.queueSteer("pi-c", { id: "pi-c", content: "c" });
+    expect(expectedTurnIds.at(-1)).toBeUndefined();
+    // metadata 里的旧轮号仍在（reducer 不清）——下发侧才是判据
+    expect(controller.getState().metadata.activeTurnId).toBe("turn-1");
+    controller.dispose();
+  });
+
   it("queueSteer 明确拒绝：移除本地 submitting 等待行", async () => {
     const client = {
       queueSteer: async () => {
@@ -379,6 +433,34 @@ describe("接力泵直发重发：绕开排队车道（本地队列残留不再�
     // 直发不写本地队列镜像：残留条目由权威快照清，不额外长出一条 pending 幽灵
     expect(fixture.controller.getState().queue.followUp).toEqual([
       { id: "pi-old", content: "重发内容" },
+    ]);
+  });
+
+  it("文档附件：path 原样、data 还原 data URL，都进 files 载荷", async () => {
+    const fixture = makeQueueFixture();
+    fixture.controller.connect();
+
+    await fixture.controller.queueResend({
+      id: "pi-doc",
+      content: "带文档",
+      attachments: [
+        { name: "notes.md", mimeType: "text/markdown", path: "/tmp/notes.md" },
+        { name: "config.json", mimeType: "application/json", data: "e30=" },
+      ],
+    });
+
+    const input = fixture.sent.at(-1);
+    expect(input?.requestId).toBe("pi-doc");
+    // 文档不吃 image 分支：file part 进 files，下游 extractPromptAttachments
+    // 再按 path / data URL 还原成协议附件（与 composer 直选文档同一条链路）
+    expect(input?.attachments).toBeUndefined();
+    expect(input?.files).toEqual([
+      { data: "/tmp/notes.md", mimeType: "text/markdown", filename: "notes.md" },
+      {
+        data: "data:application/json;base64,e30=",
+        mimeType: "application/json",
+        filename: "config.json",
+      },
     ]);
   });
 

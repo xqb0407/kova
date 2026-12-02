@@ -1249,6 +1249,9 @@ export const FileExplorer: FC<FileExplorerProps> = ({
     <>
       <div
         className="h-full"
+        // 文件树自己的外部文件投放区（资料库导入 / 面板拖入）：整窗拖拽附件
+        // 按这个标记让位，否则 capture 会先把文件收成聊天附件
+        data-file-dropzone="true"
         onContextMenu={(event) => {
           // 行内右键已 stopPropagation，到这里即空白区 → 根目录菜单
           event.preventDefault();

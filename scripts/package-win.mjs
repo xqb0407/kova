@@ -99,3 +99,17 @@ if (exes.length === 0) {
   process.exit(1);
 }
 for (const f of exes) console.log(`  ${join(outDir, f)}`);
+
+// 正式包的应用内升级清单：electron-builder 依据 electron-builder.yml 的
+// win.publish 生成，发布时必须和 exe 一起传到 Release（dev 包不需要）
+if (!dev) {
+  const manifest = join(outDir, "latest.yml");
+  if (existsSync(manifest)) {
+    console.log(`  ${manifest}`);
+  } else {
+    console.error(
+      "✗ 缺少 latest.yml（Windows 站内升级清单），请检查 electron-builder publish 配置",
+    );
+    process.exit(1);
+  }
+}

@@ -64,6 +64,7 @@ import { buildLibraryContext } from "@/lib/composer/library-reference";
 import { buildInboxContextBlock } from "@/lib/composer/inbox-reference";
 import { prefetchLibraryNoteBodies } from "@/lib/composer/library-note-inline";
 import { prefetchLibraryAutoHints } from "@/lib/composer/library-auto-hints";
+import { isImageMimeOk } from "@/lib/attachments/prompt-attachments";
 import { projectFolderFor } from "@/lib/workspace/library-save-note";
 import { piSessionCwdMap } from "@/lib/pi/pi-thread-adapter";
 import { isLibraryAutoRecallEnabled } from "@/lib/settings/library-recall-pref";
@@ -1473,7 +1474,7 @@ export class PiThreadController implements PiThreadControllerLike {
     await this.client.queueCancel(this.threadId, id);
   }
 
-  /** 接力泵直发重发：弹出项按原载荷（文本 + 图片附件）直接走 sendMessage
+  /** 接力泵直发重发：弹出项按原载荷（文本 + 图片/文档附件）直接走 sendMessage
    *  汇聚点。必须绕开 composer 共用车道（aui.composer.send）——泵弹出后前端
    *  队列条与 sidecar 引擎可能短暂分歧（空快照事件在途），composer 车道的
    *  isQueuedSend 会按「队列非空」误判进排队分支，压出 pending 幽灵条目
@@ -1483,16 +1484,34 @@ export class PiThreadController implements PiThreadControllerLike {
   public async queueResend(entry: PiQueueEntry): Promise<void> {
     type ResendPart =
       | { type: "text"; text: string }
-      | { type: "image"; image: string };
+      | { type: "image"; image: string }
+      | { type: "file"; data: string; mimeType: string; filename?: string };
     const parts: ResendPart[] = [];
     if (entry.content.length > 0) parts.push({ type: "text", text: entry.content });
     for (const attachment of entry.attachments ?? []) {
-      if (!attachment.data) continue;
-      // 协议附件 data 是无前缀 base64，还原成 data URL 让 buildPiSendInput 的
-      // image 分支原样收回（sidecar 出队时已把 path-only 项读盘内联）
+      if (isImageMimeOk(attachment.mimeType)) {
+        if (!attachment.data) continue;
+        // 协议附件 data 是无前缀 base64，还原成 data URL 让 buildPiSendInput 的
+        // image 分支原样收回（sidecar 出队时已把 path-only 图片读盘内联）
+        parts.push({
+          type: "image",
+          image: `data:${attachment.mimeType};base64,${attachment.data}`,
+        });
+        continue;
+      }
+      // 文档：path 原样（同一路径引用，不复制）或 data 内联；走 file part 让
+      // buildPiSendInput → extractPromptAttachments 复用与 composer 相同的裁决
+      const data = attachment.path
+        ? attachment.path
+        : attachment.data
+          ? `data:${attachment.mimeType};base64,${attachment.data}`
+          : "";
+      if (!data) continue;
       parts.push({
-        type: "image",
-        image: `data:${attachment.mimeType};base64,${attachment.data}`,
+        type: "file",
+        data,
+        mimeType: attachment.mimeType,
+        ...(attachment.name ? { filename: attachment.name } : {}),
       });
     }
     if (parts.length === 0) return;
@@ -1535,11 +1554,17 @@ export class PiThreadController implements PiThreadControllerLike {
     this.pendingPromptMessages.delete(id);
     const attempt = entry ? this.beginLocalSteerDelivery(id, entry) : undefined;
     try {
-      await this.client.queueSteer(
-        this.threadId,
-        id,
-        this.state.metadata.activeTurnId ?? null,
-      );
+      // 乐观约束只在「确实有一轮在跑、且我们知道它」时下发。换轮空窗里
+      // （finish 已到、下一轮 agent_start 未到）metadata.activeTurnId 可能是
+      // undefined，也可能是**上一轮的旧号**：前者发 null、后者发旧号，sidecar
+      // 的轮号比对都恒不等 → 并入被静默拒绝，条目留在队列、消息最后按普通轮
+      // 落盘（气泡没有并入徽标）。这正是「注入了却还在队列」且时好时坏的来源。
+      // runStatus === "running" 保证这个号来自本轮 agent_start，不是残留。
+      const expectedTurnId =
+        this.state.runStatus === "running"
+          ? this.state.metadata.activeTurnId
+          : undefined;
+      await this.client.queueSteer(this.threadId, id, expectedTurnId);
       if (attempt !== undefined) this.markLocalSteerAccepted(id, attempt);
     } catch (error) {
       if (isDefinitiveSteerRejection(error)) {
