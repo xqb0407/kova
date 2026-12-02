@@ -112,7 +112,8 @@ jobs:
       - name: Build sidecar + renderer + main
         run: bun run build:sidecar && bun run build:renderer && bun run build:main
       - name: Package NSIS installer
-        run: cd apps/electron && ./node_modules/.bin/electron-builder --win nsis
+        # publish 配置只用来生成 latest.yml / app-update.yml；上传由下一步统一做
+        run: cd apps/electron && ./node_modules/.bin/electron-builder --win nsis --publish never
       - name: Checksums
         shell: bash
         run: |
@@ -125,5 +126,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           cd apps/electron/release
-          gh release upload "${{ needs.prepare.outputs.tag }}" \
-            *.exe SHA256SUMS-windows.txt --clobber
+          # latest.yml + blockmap 是应用内升级（electron-updater）的清单与增量
+          # 差分包，必须和 exe 在同一个 Release：客户端按 exe 直链推导 feed
+          # 目录后直接拉取。缺了 latest.yml 会让 Windows 站内升级失效。
+          test -f latest.yml || { echo "latest.yml 未生成：检查 electron-builder publish 配置"; exit 1; }
+          shopt -s nullglob
+          assets=(*.exe latest.yml *.blockmap SHA256SUMS-windows.txt)
+          gh release upload "${{ needs.prepare.outputs.tag }}" "${assets[@]}" --clobber

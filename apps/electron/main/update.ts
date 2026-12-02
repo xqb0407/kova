@@ -1,15 +1,22 @@
 /**
  * 升级检查（对齐 update.rs 的清单协议与节流纪律）：
  * R2 latest.json（{channel}/latest.json）、渠道不串、12h 节流、失败静默、
- * 结果缓存进 kv。差异（PORTING-NOTES）：update_install 不做到地替换——
- * 旧桌面壳 minisign 包格式与 Electron 产物不通用，安装动作退回打开下载页。
+ * 结果缓存进 kv。
+ *
+ * 安装动作（PORTING-NOTES 差异）：旧桌面壳用 minisign 包原地替换，格式与
+ * Electron 产物不通用。现在 Windows 走 electron-updater：从清单里的 exe
+ * 直链推导 Release 目录，拉 latest.yml → 下载 → sha512 校验 → NSIS 静默
+ * 安装 → 自动重启。macOS 仍是打开下载页——Squirrel.Mac 要求 Developer ID
+ * 签名，当前产物是 ad-hoc 签名，做不到地替换。
  */
 import { app, shell } from "electron";
 import { kvGet, kvSet, kvDelete } from "./store";
 import { emitToWindows } from "./ipc";
 import { logInfo, logWarn } from "./logging";
+import { releaseDirUrl } from "./update-feed";
 
 const ENDPOINT_KV_KEY = "update.endpoint";
+/** 缓存与节流按渠道分 key：preview / stable 互不覆盖 */
 const LAST_CHECK_KEY = "update.lastCheckAt";
 const LAST_RESULT_KEY = "update.lastResult";
 const SKIPPED_KEY = "update.skippedVersion";
@@ -95,15 +102,15 @@ function skippedVersion(): string | null {
   return v && v.trim().length > 0 ? v.trim() : null;
 }
 
-function lastCheckedAt(): number | null {
-  const raw = safeKv(LAST_CHECK_KEY);
+function lastCheckedAt(channel: string): number | null {
+  const raw = safeKv(`${LAST_CHECK_KEY}.${channel}`);
   if (!raw) return null;
   const n = Number(raw);
   return Number.isFinite(n) ? n : null;
 }
 
-function cachedManifest(): CachedManifest | null {
-  const raw = safeKv(LAST_RESULT_KEY);
+function cachedManifest(channel: string): CachedManifest | null {
+  const raw = safeKv(`${LAST_RESULT_KEY}.${channel}`);
   if (!raw) return null;
   try {
     const m = JSON.parse(raw);
@@ -123,10 +130,10 @@ function cachedManifest(): CachedManifest | null {
   }
 }
 
-function storeManifest(m: CachedManifest): void {
+function storeManifest(channel: string, m: CachedManifest): void {
   try {
-    kvSet(LAST_RESULT_KEY, JSON.stringify(m));
-    kvSet(LAST_CHECK_KEY, String(m.checkedAt));
+    kvSet(`${LAST_RESULT_KEY}.${channel}`, JSON.stringify(m));
+    kvSet(`${LAST_CHECK_KEY}.${channel}`, String(m.checkedAt));
   } catch {
     /* 缓存失败不影响本次结果 */
   }
@@ -195,21 +202,21 @@ export async function updateCheck(args: { force?: boolean | null }): Promise<any
   const force = Boolean(args?.force);
   const current = app.getVersion();
   const channel = channelOf(current);
-  const last = lastCheckedAt();
+  const last = lastCheckedAt(channel);
   const throttled = last !== null && nowMs() - last < CHECK_INTERVAL_MS;
   if (!force && (!autoCheckEnabled() || throttled)) {
-    return buildInfo(current, cachedManifest(), true);
+    return buildInfo(current, cachedManifest(channel), true);
   }
   const url = manifestUrl(channel);
   try {
     const m = await fetchManifest(url);
-    storeManifest(m);
+    storeManifest(channel, m);
     logInfo(`[update] manifest ${m.version} -> ${channel} (${url})`);
     return buildInfo(current, m, false);
   } catch (e: any) {
     if (force) throw e;
     logWarn(`[update] check failed (silent): ${e?.message ?? e}`);
-    return buildInfo(current, cachedManifest(), true);
+    return buildInfo(current, cachedManifest(channel), true);
   }
 }
 
@@ -229,19 +236,172 @@ function emitProgress(phase: string, done: number, total: number, message: strin
   emitToWindows("update:progress", { phase, done, total, message });
 }
 
-/**
- * Electron 版安装：产物格式与 旧桌面壳 updater 包不通用，
- * 改为打开当前平台下载直链（无直链退回下载页）。失败时按前端语义抛错。
- */
-export async function updateInstall(): Promise<null> {
-  const current = app.getVersion();
-  const m = cachedManifest() ?? (await updateCheck({ force: true }) ? (await cachedManifest()) : null);
-  const url = m?.downloads?.[platformKey()] ?? m?.pageUrl ?? `${endpointBase()}/${channelOf(current)}/`;
+/** 当前平台安装包直链：Electron 专用键优先，退回旧壳通用键 */
+function platformDownloadUrl(m: CachedManifest | null): string | null {
+  if (!m) return null;
+  return m.downloadsElectron?.[platformKey()] ?? m.downloads?.[platformKey()] ?? null;
+}
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** latest.yml 不存在（Release 没带上清单）：这不是网络错误，直接回退网页下载 */
+function isMissingFeed(err: unknown): boolean {
+  return (err as { code?: unknown } | null)?.code === "ERR_UPDATER_CHANNEL_FILE_NOT_FOUND";
+}
+
+/** 日志里对象直接 String() 会变成 [object Object] */
+function logText(message: unknown): string {
+  if (typeof message === "string") return message;
+  if (message instanceof Error) return message.message;
+  try {
+    return JSON.stringify(message);
+  } catch {
+    return String(message);
+  }
+}
+
+/** macOS / Linux 回退：打开当前平台下载直链（无直链退回下载页） */
+async function openDownloadPage(m: CachedManifest | null, current: string): Promise<null> {
+  const url = platformDownloadUrl(m) ?? m?.pageUrl ?? `${endpointBase()}/${channelOf(current)}/`;
   emitProgress("download", 0, 0, "打开下载页…");
   if (!/^https?:\/\//.test(url)) throw new Error("当前平台没有可用的安装包");
-  void shell.openExternal(url);
+  await shell.openExternal(url);
   emitProgress("done", 1, 1, "已在浏览器中打开下载页，下载后替换应用即可");
   return null;
+}
+
+let installing = false;
+
+/**
+ * Windows 应用内升级：electron-updater（NSIS）。
+ * latest.yml 由 electron-builder 随包生成，发布时与 exe / blockmap 一起传到
+ * 同一个 Release；feed 目录从清单里的 exe 直链推导，天然跟随 preview/stable
+ * 与具体版本，不需要在构建时硬编码渠道地址。
+ */
+async function installWindowsUpdate(): Promise<null> {
+  if (installing) throw new Error("更新正在进行中");
+  installing = true;
+  // 只有真正交给 NSIS 安装器后才保持锁；回退网页下载 / 失败都要解锁。
+  // restoreAutomation 是提前杀 sidecar 后的补偿：没交接成功就把调度器
+  // 的 shuttingDown 位复位，否则本次会话的自动化会一直停摆。
+  let handedOff = false;
+  let restoreAutomation: (() => void) | null = null;
+  try {
+    if (!app.isPackaged) throw new Error("开发模式下不支持应用内升级");
+    const current = app.getVersion();
+    const channel = channelOf(current);
+    let m = cachedManifest(channel);
+    if (!m || !isNewer(m.version, current)) {
+      await updateCheck({ force: true });
+      m = cachedManifest(channel);
+    }
+    const feedUrl = releaseDirUrl(platformDownloadUrl(m));
+    if (!feedUrl) return openDownloadPage(m, current);
+
+    // electron-updater 是 CJS，且 autoUpdater 用 Object.defineProperty 的 getter
+    // 挂在 exports 上（ESM 具名导出识别不到）；宿主 bundle 本身是 CJS，直接
+    // require 最稳，也避开 asar 内动态 import 的解析差异。
+    const { autoUpdater } = require("electron-updater") as typeof import("electron-updater");
+    const onProgress = (p: { transferred?: number; total?: number }) => {
+      emitProgress(
+        "download",
+        Math.max(0, p.transferred ?? 0),
+        Math.max(0, p.total ?? 0),
+        "正在下载更新",
+      );
+    };
+    autoUpdater.autoDownload = false;
+    autoUpdater.autoInstallOnAppQuit = false;
+    autoUpdater.logger = {
+      info: (message?: unknown) => logInfo(`[update] ${logText(message)}`),
+      warn: (message?: unknown) => logWarn(`[update] ${logText(message)}`),
+      error: (message?: unknown) => logWarn(`[update] ${logText(message)}`),
+    };
+    // 安装器 spawn 失败只会走 electron-updater 的 error 事件，不在
+    // quitAndInstall 的返回值里；挂上监听至少能把失败原因写进日志。
+    const onError = (err: Error) => logWarn(`[update] updater error: ${err.message}`);
+    autoUpdater.setFeedURL({ provider: "generic", url: feedUrl });
+    autoUpdater.on("download-progress", onProgress);
+    autoUpdater.on("error", onError);
+    try {
+      let check: Awaited<ReturnType<typeof autoUpdater.checkForUpdates>> = null;
+      try {
+        check = await autoUpdater.checkForUpdates();
+      } catch (err) {
+        // Release 没带上 latest.yml 不是网络错误：自动退回网页下载，别把
+        // “Cannot find channel …” 这种技术报错甩给用户
+        if (isMissingFeed(err)) {
+          logWarn(`[update] latest.yml missing, fallback to download page: ${errorText(err)}`);
+          return openDownloadPage(m, current);
+        }
+        logWarn(`[update] checkForUpdates failed: ${errorText(err)}`);
+        throw new Error("检查更新包失败，请重试或使用网页下载");
+      }
+      // 清单（latest.json）说有新版、feed（latest.yml）却说没有：发版产物不一致，
+      // 站内装不了，退回网页下载仍能拿到安装包
+      if (!check?.isUpdateAvailable) {
+        logWarn("[update] feed has no newer version, fallback to download page");
+        return openDownloadPage(m, current);
+      }
+      emitProgress("download", 0, 0, "开始下载更新…");
+      try {
+        await autoUpdater.downloadUpdate(check.cancellationToken);
+      } catch (err) {
+        logWarn(`[update] download failed: ${errorText(err)}`);
+        throw new Error("更新包下载或校验失败，请重试或使用网页下载");
+      }
+      // NSIS 的 --updated 模式发现主进程仍存活时，约 1.3s 后会 taskkill；
+      // 而正常退出收尾要等 automation 最多 2s、worker 最多 6s。两个 sidecar
+      // 都从 resources/binaries 运行，Windows 下会锁住安装目录——先立即收掉，
+      // 让 before-quit 的优雅收尾瞬间完成，避免残留进程卡住文件替换。
+      // 还要停掉后台任务进程组：它们可能握着安装目录里的文件句柄。
+      const [{ killAutomationNow, endAutomationShutdown }, { piKillNow }, { stopAllBgTasks }] =
+        await Promise.all([
+          import("./automation-service"),
+          import("./pi-agent"),
+          import("./tool-exec"),
+        ]);
+      killAutomationNow();
+      restoreAutomation = endAutomationShutdown;
+      piKillNow();
+      try {
+        stopAllBgTasks();
+      } catch {
+        /* 收尾兜底，失败不阻断安装 */
+      }
+      emitProgress("install", 0, 0, "正在安装，应用即将重启…");
+      autoUpdater.quitAndInstall(true, true);
+      handedOff = true;
+      return null;
+    } finally {
+      autoUpdater.removeListener("download-progress", onProgress);
+      autoUpdater.removeListener("error", onError);
+    }
+  } finally {
+    if (!handedOff) {
+      installing = false;
+      restoreAutomation?.();
+    }
+  }
+}
+
+/**
+ * 应用内升级入口：Windows 下载并静默安装（成功自动重启）；macOS 打开
+ * 下载直链（Squirrel.Mac 需要 Developer ID 签名，当前为 ad-hoc）。
+ * 失败时按前端语义抛错，前端会退回清单里的下载直链 / Release 页。
+ */
+export async function updateInstall(): Promise<null> {
+  if (process.platform === "win32") return installWindowsUpdate();
+  const current = app.getVersion();
+  const channel = channelOf(current);
+  let m = cachedManifest(channel);
+  if (!m) {
+    await updateCheck({ force: true });
+    m = cachedManifest(channel);
+  }
+  return openDownloadPage(m, current);
 }
 
 export function setupUpdateCommands(register: (name: string, fn: (args: any) => any) => void): void {

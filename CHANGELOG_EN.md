@@ -7,6 +7,15 @@ are recorded in git tags and GitHub Releases.
 
 Release process: [docs/versioning.md](docs/versioning.md).
 
+## [Unreleased]
+
+### Changed
+
+- Windows now supports in-app updates: "Download and install" in Settings → About
+  downloads, verifies and silently installs inside the app, then relaunches
+  automatically. macOS still opens the download page because the app is
+  ad-hoc signed for now.
+
 ## [1.2.10] - 2026-12-01
 
 ### Added

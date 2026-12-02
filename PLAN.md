@@ -126,8 +126,8 @@ kova-electron/                     ← 本目录（bun workspace，结构镜像�
   `browser:navigated/viewport` 事件、独立分区（persist:browser-panel）、
   agent 驱动（tool_exec 的 browser_* 子命令）经 `executeJavaScript` 实现。
 - **D10 升级/备份/隧道/远程**：按原协议移植，不另造轮子——升级读 R2
-  `latest.json`（渠道判断、12h 节流、结果进 kv；install 动作在 Electron 下
-  改为"打开下载页"，autoUpdater 后续再上）；备份保持 PIABK 信封格式
+  `latest.json`（渠道判断、12h 节流、结果进 kv；install 动作 Windows 走
+  electron-updater 静默安装，macOS 因 ad-hoc 签名仍打开下载页）；备份保持 PIABK 信封格式
   （tar.gz + AES-256-GCM/pbkdf2 + S3 SigV4 + WebDAV），恢复"staging+待换入"
   启动流程；隧道 spawn cloudflared 同参数同状态机；远程网关 Node http+ws
   重写，协议（pair/auth/透传/REMOT DENIED 名单）不变，静态 serve `out/`。
@@ -229,7 +229,7 @@ onCloseRequested?）、`app`（getVersion）、`path`（join）、`plugin-dialog
 | M3 P2 | ✅ | remote 网关（配对/限次/id 往返还原真实数据/REMOTE_DENIED/静态页 CSP）、tunnel 监管（状态机/假二进制 error/日志尾巴）、backup（明密文备份→peek→staging→重启换入全链路，含残行修剪/错口令清理/credentials 清空）三项 E2E 全绿 |
 | M4 收尾 | 部分 | 全量 `bun run build` 三阶段绿 + `tsc --noEmit` 0 错误；electron-builder 打包未跑（devDependencies 已备） |
 
-已知差异与遗留以 `PORTING-NOTES.md` 为准（ARIA 快照未移植、update_install 改打开下载页；
+已知差异与遗留以 `PORTING-NOTES.md` 为准（ARIA 快照未移植、update_install 在 Windows 走站内升级、macOS 打开下载页；
 Windows screenshot 分支已按 Rust 版移植，纯 macOS 环境无法实跑 PowerShell，仅完成脚本级自检；
 未验证项：cloudflared 真实下载、S3/WebDAV 真实远端连通、与 Rust 版备份包的交叉解开）。
 
