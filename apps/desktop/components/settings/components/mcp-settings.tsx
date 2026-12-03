@@ -2008,7 +2008,9 @@ export const McpSettings: FC<{ embedded?: boolean }> = ({ embedded = false }) =>
         if (entry.layer === "plugin") {
           // 插件镜像跟随当前会话工作区，不跟设置页选择的工作区范围
           void import("@/lib/plugins/plugins")
-            .then(({ refreshPlugins }) => refreshPlugins(workspace))
+            .then(({ refreshPlugins }) =>
+              refreshPlugins(workspace, workspaceProjectId),
+            )
             .catch(() => {});
         }
       })

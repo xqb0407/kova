@@ -16,7 +16,7 @@ import {
   type PiPluginOpAccepted,
   type PiPluginsResponse,
 } from "@/lib/pi/pi-bridge";
-import { getWorkspace } from "@/lib/workspace/workspace-store";
+import { getProjectId, getWorkspace } from "@/lib/workspace/workspace-store";
 import { t } from "@/lib/i18n";
 
 /**
@@ -96,14 +96,19 @@ export function getMarketplacesSnapshot(): MarketplacesSnapshot {
   return marketplacesCurrent;
 }
 
-/** 拉取已装插件清单 */
-export async function refreshPlugins(cwd?: string | null): Promise<void> {
+/** 拉取已装插件清单。
+ *  projectId：共享主目录时用于确定附加目录只读层属于哪个项目空间。 */
+export async function refreshPlugins(
+  cwd?: string | null,
+  projectId?: string | null,
+): Promise<void> {
   pluginsCurrent = { ...pluginsCurrent, loading: true };
   emitPlugins();
   try {
     const res = await piRequest<PiPluginsResponse>({
       type: "list_plugins",
       ...(cwd ? { cwd } : {}),
+      ...(projectId ? { projectId } : {}),
     });
     pluginsCurrent = {
       loading: false,
@@ -284,7 +289,7 @@ export async function installPluginDeps(
     },
     10 * 60_000 + 30_000,
   );
-  await refreshPlugins(cwd);
+  await refreshPlugins(cwd, getProjectId());
   refreshMcpAfterPluginChange(cwd);
   return res;
 }
@@ -317,7 +322,7 @@ export async function savePluginConfig(
     values,
     ...(cwd ? { cwd } : {}),
   });
-  await refreshPlugins(cwd); // configState 变化要回灌清单镜像（卡片徽章即时翻转）
+  await refreshPlugins(cwd, getProjectId()); // configState 变化要回灌清单镜像（卡片徽章即时翻转）
   return res;
 }
 
@@ -332,7 +337,7 @@ export async function rebindPluginConfig(
     rebind: true,
     ...(cwd ? { cwd } : {}),
   });
-  await refreshPlugins(cwd);
+  await refreshPlugins(cwd, getProjectId());
   return res;
 }
 
@@ -389,7 +394,7 @@ export async function setPluginComponentEnabled(
       ...(cwd ? { cwd } : {}),
     });
   }
-  await refreshPlugins(cwd);
+  await refreshPlugins(cwd, getProjectId());
   if (kind === "mcp") refreshMcpAfterPluginChange(cwd);
   else refreshComponentMirrorsAfterPluginChange();
 }
@@ -630,7 +635,7 @@ export async function checkPluginUpdates(): Promise<{
       );
     }
   }
-  await Promise.all([refreshMarketplaces(), refreshPlugins(getWorkspace())]);
+  await Promise.all([refreshMarketplaces(), refreshPlugins(getWorkspace(), getProjectId())]);
   return { checked: markets.length - failed.length, failed };
 }
 
@@ -726,7 +731,7 @@ function handleFrame(frame: { opId: string; op: string; ok: boolean; errorText?:
     // 更新路径会先刷新市场再安装，失败时目录可能已被改写（插件被移除、清单
     // 损坏）；失败帧不带快照，补拉一次，避免市场页停在旧目录/旧版本
     void refreshMarketplaces();
-    void refreshPlugins(getWorkspace());
+    void refreshPlugins(getWorkspace(), getProjectId());
   }
   const waiters = opWaiters.get(frame.opId);
   if (waiters) {
@@ -766,7 +771,7 @@ export function usePlugins(cwd: string | null): PluginsSnapshot {
     ensureFrameWatch();
     if (lastCwd.current === cwd) return;
     lastCwd.current = cwd;
-    void refreshPlugins(cwd);
+    void refreshPlugins(cwd, getProjectId());
   }, [cwd]);
   return snapshot;
 }
@@ -798,6 +803,6 @@ const EMPTY_PENDING: PendingOp[] = [];
 
 // client bundle 加载即水合（SSR 端返回空快照，不请求）
 if (typeof window !== "undefined") {
-  void refreshPlugins(getWorkspace());
+  void refreshPlugins(getWorkspace(), getProjectId());
   void refreshMarketplaces();
 }
