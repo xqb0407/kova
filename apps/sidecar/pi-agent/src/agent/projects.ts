@@ -357,14 +357,16 @@ export function configCwdFor(
 }
 
 /** 项目附加目录（不含当前 cwd）：历史工作区配置的只读兜底层。
- *  主目录是唯一写入根，读取时附加目录作为低优先级兼容层。 */
+ *  主目录是唯一写入根，读取时附加目录作为低优先级兼容层。
+ *
+ *  共享目录且没带 projectId 时不猜：设置页的 MCP / 子智能体会把这些目录当成
+ *  低优先级只读配置层读进来，猜第一个命中项目等于把另一个项目空间的配置显示
+ *  到当前空间（与 configCwdFor「歧义不猜」同口径）。 */
 export function projectExtraDirs(
   cwd: string,
   projectId?: string | null,
 ): string[] {
-  const project = projectId
-    ? projectById(projectId)
-    : (uniqueProjectForCwd(cwd) ?? projectsContaining(cwd)[0] ?? null);
+  const project = projectId ? projectById(projectId) : uniqueProjectForCwd(cwd);
   if (!project) return [];
   return projectFolderDirs(project)
     .map((dir) => dir.path)

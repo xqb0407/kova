@@ -11,6 +11,7 @@ import {
   projectById,
   projectCwdFor,
   projectIdForCwd,
+  projectExtraDirs,
   projectHasExecutionFolder,
   projectsContaining,
   resetProjectsForTest,
@@ -99,6 +100,20 @@ describe("项目注册表：共享目录", () => {
     expect(resolveProjectIdForCwd("A", "/shared/x")).toEqual("A");
     // 显式归属仍校验 cwd 必须在该空间目录内
     expect(() => resolveProjectIdForCwd("A", "/only/b")).toThrow();
+  });
+
+  test("附加目录只读层：共享目录无 projectId 时不猜，带 id 才取对应项目", () => {
+    seedProjectsForTest([
+      project("A", ["/only/a", "/shared/x"]),
+      project("B", ["/only/b", "/shared/x"]),
+    ]);
+    // 设置页只传 cwd：共享目录不能把 A/B 任一方的附加目录带进来
+    expect(projectExtraDirs("/shared/x")).toEqual([]);
+    // 显式项目归属：各自返回另一侧的目录
+    expect(projectExtraDirs("/shared/x", "A")).toEqual(["/only/a"]);
+    expect(projectExtraDirs("/shared/x", "B")).toEqual(["/only/b"]);
+    // 独占目录仍按唯一归属解析
+    expect(projectExtraDirs("/only/a")).toEqual(["/shared/x"]);
   });
 
   test("配置根收敛到项目主目录；共享目录无 projectId 时不猜", () => {
