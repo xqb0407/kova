@@ -2,7 +2,6 @@
 
 import {
   useCallback,
-  useMemo,
   useRef,
   useState,
   type FC,
@@ -51,7 +50,7 @@ import {
 } from "@/lib/panels/file-rail";
 import { previewFileTab, pinFileTab } from "@/lib/panels/panel-tabs";
 import { useIsRemoteWorkspace } from "@/lib/workspace/remote-projects";
-import { useGitStatus } from "@/lib/git/git-status";
+import { useGitChangedPaths } from "@/lib/git/changed-paths";
 import { cn } from "@/lib/utils";
 
 /**
@@ -72,26 +71,22 @@ export const FileRail: FC<{ cwd: string; activePath: string | null }> = ({
   const open = useFileRailOpen();
   const width = useFileRailWidth();
   const changedOnly = useFileRailChangedOnly();
-  // 只在过滤开启时拉 git status：平时打开文件不额外跑一条 git 命令；开启后
-  // 挂到同一个 cwd 缓存，后续 git-changed/聚焦刷新由 store 统一负责。
-  const git = useGitStatus(remote || !changedOnly ? null : cwd);
-  /** git 状态 → 树根相对路径；`../x`（工作区是仓库子目录时的上级改动）不在
-   *  这棵树里，剔除；重命名取新路径（旧路径通常已不存在）。 */
-  const changedPaths = useMemo(() => {
-    if (!changedOnly) return null;
-    const paths = new Set<string>();
-    for (const file of git.status?.files ?? []) {
-      const rel = file.path.replace(/\\/g, "/").replace(/^\.\/+/, "");
-      if (!rel || rel.startsWith("../") || rel.startsWith("/")) continue;
-      paths.add(rel);
-    }
-    return paths;
-  }, [changedOnly, git.status]);
-  const filterEmptyText = git.loading
+  // 变更过滤：以文件树根为界，聚合 root 下所有仓库（工作区根挂多个子仓库
+  // 也能用）；只在过滤开启时请求，git-changed/聚焦自动刷新。
+  const changed = useGitChangedPaths(
+    remote ? null : cwd,
+    open && !remote && changedOnly,
+  );
+  const changedPaths = changedOnly ? changed.paths : null;
+  const filterEmptyText = changed.loading
     ? "正在读取变更…"
-    : git.status
-      ? "当前没有可显示的变更文件"
-      : "当前目录不是 Git 仓库";
+    : changed.error
+      ? "读取变更失败，请重试"
+      : changed.missing
+        ? "当前目录不可用"
+        : changed.repoCount === 0
+          ? "当前目录不是 Git 仓库"
+          : "当前文件树范围内没有可显示的变更文件";
   const fileMenuPrefix = useFilePreviewMenuPrefix(cwd);
   // 单击 = 预览替换（VS Code 语义）：复用当前会话唯一的临时标签，不再每点
   // 一个文件就多一个标签；双击 / 右键「在新标签页中打开」转常驻
@@ -260,7 +255,11 @@ export const FileRail: FC<{ cwd: string; activePath: string | null }> = ({
       >
         <FolderTreeIcon className="size-3.5 shrink-0" />
         <span className="min-w-0 flex-1 truncate text-xs">
-          {changedOnly ? "变更文件" : "文件树"}
+          {changedOnly
+            ? changed.repoCount > 1
+              ? `变更文件 · ${changed.repoCount} 个仓库`
+              : "变更文件"
+            : "文件树"}
         </span>
         <ExplorerCreateMenu
           actionsRef={explorerActions}

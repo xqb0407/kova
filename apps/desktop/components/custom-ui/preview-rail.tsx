@@ -2,6 +2,7 @@
 
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import {
+  memo,
   type CSSProperties,
   type MouseEvent,
   type PointerEvent,
@@ -96,6 +97,115 @@ type PreviewAnchor = {
   transform?: string;
   maxWidth: number;
 };
+
+type RailTickProps = {
+  item: PreviewRailItem;
+  selected: boolean;
+  highlighted: boolean;
+  /** 指针按下时这枚刻度是否已经钉住（tap 手势的起始态） */
+  pinned: boolean;
+  scale: number;
+  opacity: number;
+  itemSize: number;
+  isHorizontal: boolean;
+  reduce: boolean;
+  /** 以下回调都由 PreviewRail 以稳定引用提供：刻度只关心自己的视觉值，
+   *  父级的状态变化不该给全部 N 枚刻度换一套函数引用（那样 memo 会全失效） */
+  onEnter: (id: string, event: PointerEvent<HTMLElement>) => void;
+  onPress: (pinned: boolean, event: PointerEvent<HTMLElement>) => void;
+  onDropGesture: () => void;
+  onFocus: (id: string, target: HTMLElement) => void;
+  onSelect: (item: PreviewRailItem, event: MouseEvent<HTMLElement>) => void;
+};
+
+/**
+ * 单枚刻度（memo 化）。刻度条在滚动时每次激活项移动都会重渲，而一枚刻度
+ * 包含一个按钮 + 一个 motion.span + 两次 `cn`（twMerge）；长会话里 N 枚
+ * 全量重渲就是滚动掉帧的主因。memo 后只有「远近档位变了」的几枚会真正
+ * 重渲（距离 ≤2 的相邻刻度）。
+ */
+const RailTick = memo(function RailTick({
+  item,
+  selected,
+  highlighted,
+  pinned,
+  scale,
+  opacity,
+  itemSize,
+  isHorizontal,
+  reduce,
+  onEnter,
+  onPress,
+  onDropGesture,
+  onFocus,
+  onSelect,
+}: RailTickProps) {
+  const itemContent = (
+    <motion.span
+      data-slot="preview-rail-tick"
+      aria-hidden="true"
+      animate={{ scale, opacity }}
+      transition={reduce ? { duration: 0 } : SPRING_LAYOUT}
+      className={cn(
+        "block h-2 w-2 rounded-full bg-current",
+        highlighted ? "text-foreground" : undefined,
+      )}
+    />
+  );
+
+  const sharedClassName = cn(
+    "relative flex text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
+    isHorizontal
+      ? "h-12 w-6 items-center justify-center"
+      : "h-6 w-12 items-center",
+  );
+  const sharedStyle = isHorizontal
+    ? { width: itemSize }
+    : { height: itemSize };
+
+  return item.href ? (
+    <a
+      data-slot="preview-rail-item"
+      data-item-id={item.id}
+      href={item.href}
+      target={item.target}
+      rel={
+        item.rel ??
+        (item.target === "_blank" ? "noreferrer noopener" : undefined)
+      }
+      aria-label={item.ariaLabel ?? item.label}
+      aria-current={selected ? "page" : undefined}
+      onPointerEnter={(event) => onEnter(item.id, event)}
+      onPointerDown={(event) => onPress(pinned, event)}
+      onPointerCancel={onDropGesture}
+      onKeyDown={onDropGesture}
+      onFocus={(event) => onFocus(item.id, event.currentTarget)}
+      onClick={(event) => onSelect(item, event)}
+      style={sharedStyle}
+      className={sharedClassName}
+    >
+      {itemContent}
+    </a>
+  ) : (
+    <button
+      data-slot="preview-rail-item"
+      data-item-id={item.id}
+      type="button"
+      aria-label={item.ariaLabel ?? item.label}
+      aria-current={selected ? "location" : undefined}
+      onPointerEnter={(event) => onEnter(item.id, event)}
+      onPointerDown={(event) => onPress(pinned, event)}
+      onPointerCancel={onDropGesture}
+      onKeyDown={onDropGesture}
+      onFocus={(event) => onFocus(item.id, event.currentTarget)}
+      onClick={(event) => onSelect(item, event)}
+      style={sharedStyle}
+      className={sharedClassName}
+    >
+      {itemContent}
+    </button>
+  );
+});
 
 export function PreviewRail({
   items,
@@ -266,10 +376,65 @@ export function PreviewRail({
     };
   }, [displayedId, isHorizontal, itemSize, items, previewSide, showPreview]);
 
-  const selectItem = (id: string) => {
-    if (activeId === undefined) setInternalActiveId(id);
-    onActiveChange?.(id);
-  };
+  // 刻度的回调必须引用稳定：activeId 每次滚动都会变，若把带 activeId 的
+  // 新函数传给 N 枚刻度，memo 全部失效（又回到整条重渲）。最新值走 ref，
+  // 用户点击时才读。
+  const navigationRef = useRef({ activeId, onActiveChange, onItemSelect });
+  useLayoutEffect(() => {
+    navigationRef.current = { activeId, onActiveChange, onItemSelect };
+  });
+
+  const handleTickEnter = useCallback(
+    (id: string, event: PointerEvent<HTMLElement>) => {
+      if (hover.enter(event)) setHoveredId(id);
+    },
+    [hover],
+  );
+  const handleTickPress = useCallback(
+    (pinned: boolean, event: PointerEvent<HTMLElement>) => {
+      tap.start(event, pinned);
+      setFocusedId(null);
+    },
+    [tap],
+  );
+  // A gesture the platform takes away sends no click, and a key press starts
+  // an activation that never had a pointer behind it: either one leaves a
+  // record the next click would read as a tap of its own.
+  const handleTickDrop = useCallback(() => {
+    tap.drop();
+  }, [tap]);
+  const handleTickFocus = useCallback((id: string, target: HTMLElement) => {
+    if (target.matches(":focus-visible")) {
+      setFocusedId(id);
+    }
+  }, []);
+  const handleTickSelect = useCallback(
+    (item: PreviewRailItem, event: MouseEvent<HTMLElement>) => {
+      const {
+        activeId: currentActiveId,
+        onActiveChange: notifyActiveChange,
+        onItemSelect: notifySelect,
+      } = navigationRef.current;
+      const gesture = tap.take();
+
+      if (gesture && gesture.pointerType !== "mouse") {
+        // A link would otherwise show its preview and leave the page in the
+        // same tap, so the card is never read: the first tap lights the tick,
+        // the second follows the link.
+        if (item.href && !gesture.state) {
+          event.preventDefault();
+          setPinnedId(item.id);
+          return;
+        }
+        setPinnedId(item.id);
+      }
+
+      if (currentActiveId === undefined) setInternalActiveId(item.id);
+      notifyActiveChange?.(item.id);
+      notifySelect?.(item);
+    },
+    [tap],
+  );
 
   return (
     <motion.div
@@ -347,108 +512,24 @@ export function PreviewRail({
                     ? 0.5
                     : 0.35;
 
-              const itemContent = (
-                <motion.span
-                  data-slot="preview-rail-tick"
-                  aria-hidden="true"
-                  animate={{ scale, opacity }}
-                  transition={reduce ? { duration: 0 } : SPRING_LAYOUT}
-                  className={cn(
-                    "block h-2 w-2 rounded-full bg-current",
-                    highlighted ? "text-foreground" : undefined,
-                  )}
+              return (
+                <RailTick
+                  key={item.id}
+                  item={item}
+                  selected={selected}
+                  highlighted={highlighted}
+                  pinned={pinnedId === item.id}
+                  scale={scale}
+                  opacity={opacity}
+                  itemSize={itemSize}
+                  isHorizontal={isHorizontal}
+                  reduce={reduce ?? false}
+                  onEnter={handleTickEnter}
+                  onPress={handleTickPress}
+                  onDropGesture={handleTickDrop}
+                  onFocus={handleTickFocus}
+                  onSelect={handleTickSelect}
                 />
-              );
-
-              const sharedClassName = cn(
-                "relative flex text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
-                isHorizontal
-                  ? "h-12 w-6 items-center justify-center"
-                  : "h-6 w-12 items-center",
-              );
-              const sharedStyle = isHorizontal
-                ? { width: itemSize }
-                : { height: itemSize };
-              const handlePointerEnter = (event: PointerEvent<HTMLElement>) => {
-                if (hover.enter(event)) setHoveredId(item.id);
-              };
-              const handlePointerDown = (event: PointerEvent<HTMLElement>) => {
-                tap.start(event, pinnedId === item.id);
-                setFocusedId(null);
-              };
-              // A gesture the platform takes away sends no click, and a key press
-              // starts an activation that never had a pointer behind it: either
-              // one leaves a record the next click would read as a tap of its own.
-              const dropGesture = () => tap.drop();
-              const handleFocus = (currentTarget: HTMLElement) => {
-                if (currentTarget.matches(":focus-visible")) {
-                  setFocusedId(item.id);
-                }
-              };
-              const handleSelect = (event: MouseEvent<HTMLElement>) => {
-                const gesture = tap.take();
-                const tapped =
-                  gesture !== null && gesture.pointerType !== "mouse";
-
-                if (tapped) {
-                  // A link would otherwise show its preview and leave the page in
-                  // the same tap, so the card is never read: the first tap lights
-                  // the tick, the second follows the link.
-                  if (item.href && !gesture.state) {
-                    event.preventDefault();
-                    setPinnedId(item.id);
-                    return;
-                  }
-                  setPinnedId(item.id);
-                }
-
-                selectItem(item.id);
-                onItemSelect?.(item);
-              };
-
-              return item.href ? (
-                <a
-                  key={item.id}
-                  data-slot="preview-rail-item"
-                  data-item-id={item.id}
-                  href={item.href}
-                  target={item.target}
-                  rel={
-                    item.rel ??
-                    (item.target === "_blank" ? "noreferrer noopener" : undefined)
-                  }
-                  aria-label={item.ariaLabel ?? item.label}
-                  aria-current={selected ? "page" : undefined}
-                  onPointerEnter={handlePointerEnter}
-                  onPointerDown={handlePointerDown}
-                  onPointerCancel={dropGesture}
-                  onKeyDown={dropGesture}
-                  onFocus={(event) => handleFocus(event.currentTarget)}
-                  onClick={handleSelect}
-                  style={sharedStyle}
-                  className={sharedClassName}
-                >
-                  {itemContent}
-                </a>
-              ) : (
-                <button
-                  key={item.id}
-                  data-slot="preview-rail-item"
-                  data-item-id={item.id}
-                  type="button"
-                  aria-label={item.ariaLabel ?? item.label}
-                  aria-current={selected ? "location" : undefined}
-                  onPointerEnter={handlePointerEnter}
-                  onPointerDown={handlePointerDown}
-                  onPointerCancel={dropGesture}
-                  onKeyDown={dropGesture}
-                  onFocus={(event) => handleFocus(event.currentTarget)}
-                  onClick={handleSelect}
-                  style={sharedStyle}
-                  className={sharedClassName}
-                >
-                  {itemContent}
-                </button>
               );
             })}
           </nav>

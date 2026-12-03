@@ -8,6 +8,7 @@ import {
   PanelRightCloseIcon,
 } from "lucide-react";
 import {
+  closePanelTab,
   getCurrentPanelThreadId,
   openPanelTab,
   usePanelTabs,
@@ -22,7 +23,7 @@ import { WindowControls } from "@/components/window-controls";
 import { cn } from "@/lib/utils";
 import { NewTabMenu, TabBar } from "./tab-bar";
 import { PanelStarfield } from "./empty-starfield";
-import { TAB_META, TabContentView, tabTitle, useVisiblePanelTabTypes } from "./tab-registry";
+import { TAB_META, TabContentView, tabTitle, useGitPanelAvailability, useVisiblePanelTabTypes } from "./tab-registry";
 import { BrowserView } from "./browser-view";
 import { ErrorBoundary } from "@/components/ui/error-boundary";
 import { PanelIcon } from "@/components/icons/panel-icons";
@@ -106,6 +107,17 @@ const AgentPanelImpl: FC<{
 }) => {
   const { tabs, activeId } = usePanelTabs();
   const active = tabs.find((t) => t.id === activeId) ?? null;
+  // Git 标签的可见性与「+」菜单同源：切到非编码/问答档时连同已打开的
+  // Git 标签一起关掉（后台标签也要关，不能只靠活动标签里的 GitTab 卸载）。
+  // loading 期间不关：首次仓库扫描未回/失败时不能判定「没有仓库」，
+  // 否则会话恢复/启动瞬间会把已恢复的 Git 标签误关。
+  const git = useGitPanelAvailability();
+  useEffect(() => {
+    if (git.visible || git.loading) return;
+    for (const tab of tabs) {
+      if (tab.type === "git") closePanelTab(tab.id);
+    }
+  }, [git.visible, git.loading, tabs]);
 
   return (
     // 渲染耗时自检（仅开发构建）：与消息流各挂一个 label，见 render-probe.tsx

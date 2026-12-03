@@ -24,19 +24,27 @@ export type CustomCommand = {
 const EMPTY: CustomCommand[] = [];
 
 /** 进程级缓存：菜单每次敲 `/` 都重建 items，别为每个键击打一次 RPC */
-let cache: { cwd: string | null; at: number; items: CustomCommand[] } | null = null;
+let cache: { key: string; at: number; items: CustomCommand[] } | null = null;
 const inflight = new Map<string, Promise<CustomCommand[]>>();
 const STALE_MS = 30_000;
 
-export async function fetchCustomCommands(cwd: string | null): Promise<CustomCommand[]> {
-  const key = cwd ?? "";
+/** 作用域键：共享主目录时 cwd 不能区分项目空间（附加目录只读层归属不同） */
+const scopeKey = (cwd: string | null, projectId?: string | null): string =>
+  `${cwd ?? ""}\u0000${projectId ?? ""}`;
+
+export async function fetchCustomCommands(
+  cwd: string | null,
+  projectId?: string | null,
+): Promise<CustomCommand[]> {
+  const key = scopeKey(cwd, projectId);
   const cached = cache;
-  if (cached && cached.cwd === key && Date.now() - cached.at < STALE_MS) return cached.items;
+  if (cached && cached.key === key && Date.now() - cached.at < STALE_MS) return cached.items;
   const inflightHit = inflight.get(key);
   if (inflightHit) return inflightHit;
   const p = piRequest<{ type: "commands"; commands: CustomCommand[] }>({
     type: "get_commands",
     ...(cwd ? { cwd } : {}),
+    ...(projectId ? { projectId } : {}),
   })
     .then((res) => {
       const items = (res.commands ?? []).filter(
@@ -45,7 +53,7 @@ export async function fetchCustomCommands(cwd: string | null): Promise<CustomCom
           typeof c?.description === "string" &&
           (c.source === "workspace" || c.source === "global" || c.source === "plugin" || c.source === "builtin"),
       );
-      cache = { cwd: key, at: Date.now(), items };
+      cache = { key, at: Date.now(), items };
       return items;
     })
     .finally(() => inflight.delete(key));
@@ -53,14 +61,18 @@ export async function fetchCustomCommands(cwd: string | null): Promise<CustomCom
   return p;
 }
 
-/** `/` 菜单打开期间的自定义命令条目：workspace 变化或缓存过期即重取 */
-export function useCustomCommands(workspace: string | null): CustomCommand[] {
-  const [items, setItems] = useState<CustomCommand[]>(() =>
-    cache && cache.cwd === (workspace ?? "") ? cache.items : EMPTY,
-  );
+/** `/` 菜单打开期间的自定义命令条目：workspace/项目空间变化或缓存过期即重取 */
+export function useCustomCommands(
+  workspace: string | null,
+  projectId?: string | null,
+): CustomCommand[] {
+  const [items, setItems] = useState<CustomCommand[]>(() => {
+    const key = scopeKey(workspace, projectId);
+    return cache && cache.key === key ? cache.items : EMPTY;
+  });
   useEffect(() => {
     let alive = true;
-    void fetchCustomCommands(workspace)
+    void fetchCustomCommands(workspace, projectId)
       .then((list) => {
         if (alive) setItems(list);
       })
@@ -70,13 +82,14 @@ export function useCustomCommands(workspace: string | null): CustomCommand[] {
     return () => {
       alive = false;
     };
-  }, [workspace]);
+  }, [workspace, projectId]);
   return items;
 }
 
 /** 保存（新建/覆盖/改名）：应答即刷新后的清单，同步进缓存并返回 */
 export async function saveCommand(input: {
   cwd: string | null;
+  projectId?: string | null;
   scope: "workspace" | "global";
   name: string;
   description?: string;
@@ -95,6 +108,7 @@ export async function saveCommand(input: {
     ...(input.icon ? { icon: input.icon } : {}),
     body: input.body,
     ...(cwd ? { cwd } : {}),
+    ...(input.projectId ? { projectId: input.projectId } : {}),
     ...(input.replaceName ? { replaceName: input.replaceName } : {}),
   });
   const items = (res.commands ?? []).filter(
@@ -103,13 +117,18 @@ export async function saveCommand(input: {
       typeof c?.description === "string" &&
       (c.source === "workspace" || c.source === "global" || c.source === "plugin" || c.source === "builtin"),
   );
-  cache = { cwd: cwd ?? "", at: Date.now(), items };
+  cache = {
+    key: scopeKey(cwd ?? null, input.projectId),
+    at: Date.now(),
+    items,
+  };
   return items;
 }
 
 /** 删除：应答即刷新后的清单，同步进缓存并返回 */
 export async function deleteCommand(input: {
   cwd: string | null;
+  projectId?: string | null;
   scope: "workspace" | "global";
   name: string;
 }): Promise<CustomCommand[]> {
@@ -119,6 +138,7 @@ export async function deleteCommand(input: {
     scope: input.scope,
     name: input.name,
     ...(cwd ? { cwd } : {}),
+    ...(input.projectId ? { projectId: input.projectId } : {}),
   });
   const items = (res.commands ?? []).filter(
     (c): c is CustomCommand =>
@@ -126,6 +146,10 @@ export async function deleteCommand(input: {
       typeof c?.description === "string" &&
       (c.source === "workspace" || c.source === "global" || c.source === "plugin" || c.source === "builtin"),
   );
-  cache = { cwd: cwd ?? "", at: Date.now(), items };
+  cache = {
+    key: scopeKey(cwd ?? null, input.projectId),
+    at: Date.now(),
+    items,
+  };
   return items;
 }

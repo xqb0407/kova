@@ -17,8 +17,10 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   realpathSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -26,7 +28,19 @@ import { basename, dirname, relative, resolve, sep } from "node:path";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { ExternalDir } from "pi-protocol";
 import { arr, map, num, obj, opt, str } from "@earendil-works/pi-schema";
+import {
+  KB_MANIFEST_REL,
+  USER_KB_ROOT,
+  WORKSPACE_KB_ROOT,
+  kbDisplayName,
+  pickKbTarget,
+  sanitizeKbFolderName,
+  uniqueKbFolderName,
+  workspaceFolderName,
+  type KbRef,
+} from "knowledge-core";
 import { getMemoryConfig, readMemoryFile, searchMemoryText, type MemoryScope } from "../agent/memory";
+import { primaryFolder, projectById, projectLabel } from "../agent/projects";
 import {
   searchProjectDirFull,
   searchProjectDirRemote,
@@ -174,72 +188,213 @@ function libraryAbs(root: string, rel: string): string {
   return resolve(root, ...rel.split("/"));
 }
 
+type WorkspaceKbContext = {
+  /** KB 落盘目录名（`项目/<dir>/` 的 <dir>） */
+  dir: string;
+  /** 绑定的项目 id（有实体时；存量 KB 无归属时用于回退匹配） */
+  id?: string;
+  /** 懒创建默认 KB 的展示名（项目展示名，取不到回退目录名） */
+  name: string;
+};
+
 type LibraryKbInfo = {
   /** 清单里全部 KB 内容文件夹（库根相对） */
   folders: string[];
-  /** 新笔记默认落点：工作区默认 KB → 用户默认 KB → 首个用户 KB → 首个 KB */
-  defaultFolder: string;
+  /** 新笔记落点：命中的已有 KB（没有则为空，见 missing） */
+  targetFolder: string;
+  /** 没有可落 KB 时需要懒创建的默认 KB 类型 */
+  missing: "workspace-default" | "user-inbox" | null;
+  /** 项目会话的落盘上下文（任务会话为空） */
+  workspace?: WorkspaceKbContext;
 };
 
-/** 读 `.knowledge-bases.json`：库页只展示 KB 文件夹里的内容，写库默认落点要跟着它走 */
-function readLibraryKbInfo(root: string, cwd: string): LibraryKbInfo {
-  const empty: LibraryKbInfo = { folders: [], defaultFolder: "" };
+/** 读 `.knowledge-bases.json`：库页只展示 KB 文件夹里的内容，写库默认落点要跟着它走。
+ *  非法/隐藏路径逐条丢弃；条目缺 id 视为旧数据不参与落点（与桌面清单解析同口径）。 */
+function readLibraryKbs(root: string): KbRef[] {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(
-      readFileSync(resolve(root, ".knowledge-bases.json"), "utf8"),
-    );
+    parsed = JSON.parse(readFileSync(resolve(root, KB_MANIFEST_REL), "utf8"));
   } catch {
-    return empty;
+    return [];
   }
   const rawKbs = (parsed as { kbs?: unknown } | null)?.kbs;
-  if (!Array.isArray(rawKbs)) return empty;
-  const kbs: Array<{
-    folder: string;
-    scope: string;
-    isDefault: boolean;
-    workspaceDir?: string;
-  }> = [];
+  if (!Array.isArray(rawKbs)) return [];
+  const kbs: KbRef[] = [];
   for (const raw of rawKbs) {
     if (!raw || typeof raw !== "object") continue;
     const kb = raw as {
+      id?: unknown;
       folder?: unknown;
       scope?: unknown;
       default?: unknown;
       workspaceDir?: unknown;
+      workspaceIds?: unknown;
     };
+    if (typeof kb.id !== "string" || kb.id.length === 0) continue;
     if (typeof kb.folder !== "string" || !isSafeRel(kb.folder)) continue;
     if (kb.folder.split("/").some((seg) => seg.startsWith("."))) continue;
     if (kb.scope !== "user" && kb.scope !== "workspace") continue;
     kbs.push({
+      id: kb.id,
       folder: kb.folder,
       scope: kb.scope,
-      isDefault: kb.default === true,
-      ...(typeof kb.workspaceDir === "string"
+      ...(kb.default === true ? { default: true } : {}),
+      ...(typeof kb.workspaceDir === "string" && kb.workspaceDir
         ? { workspaceDir: kb.workspaceDir }
+        : {}),
+      ...(Array.isArray(kb.workspaceIds)
+        ? {
+            workspaceIds: kb.workspaceIds.filter(
+              (id): id is string => typeof id === "string",
+            ),
+          }
         : {}),
     });
   }
-  if (kbs.length === 0) return empty;
-  const base = (cwd.replace(/[\\/]+$/u, "").split(/[\\/]/u).pop() ?? "")
-    .replace(/[\\/:*?"<>|\u0000-\u001f]/gu, "-")
-    .replace(/\s+/gu, " ")
-    .trim();
-  const workspaceKb = base
-    ? kbs.find(
-        (kb) =>
-          kb.scope === "workspace" &&
-          kb.isDefault &&
-          kb.workspaceDir === base,
-      )
-    : undefined;
-  const inbox = kbs.find((kb) => kb.scope === "user" && kb.isDefault);
-  const firstUser = kbs.find((kb) => kb.scope === "user");
-  // 没有匹配的默认 KB 时宁可落库根 + 明确提示，也不写进其它工作区的 KB
+  return kbs;
+}
+
+/** 项目会话的 KB 归属：项目 id 优先（项目改名、附加根 cwd 都能认回同一个
+ *  项目库），没有项目实体时用用户选定 cwd 的目录名；任务会话 / 远程无项目
+ *  返回 null（落用户级全局资料库）。 */
+function workspaceKbContext(opts: {
+  cwd: string;
+  projectId?: string | null;
+  persistedCwd?: string | null;
+  remote?: RemoteTarget | null;
+}): WorkspaceKbContext | null {
+  if (opts.projectId) {
+    const project = projectById(opts.projectId);
+    if (project) {
+      const dir = workspaceFolderName(primaryFolder(project));
+      if (dir) {
+        return { dir, id: project.id, name: projectLabel(project) || dir };
+      }
+    }
+  }
+  // 远程会话的 cwd 是远端路径：不能拿它的目录名去匹配本地工作区 KB
+  if (opts.remote) return null;
+  const dir = workspaceFolderName(opts.persistedCwd ?? opts.cwd);
+  return dir ? { dir, name: dir } : null;
+}
+
+function readLibraryKbInfo(
+  root: string,
+  workspace: WorkspaceKbContext | null,
+): LibraryKbInfo {
+  const kbs = readLibraryKbs(root);
+  const target = pickKbTarget(kbs, workspace?.dir, workspace?.id);
   return {
     folders: kbs.map((kb) => kb.folder),
-    defaultFolder: (workspaceKb ?? inbox ?? firstUser)?.folder ?? "",
+    targetFolder: target.folder ?? "",
+    missing: target.missing,
+    ...(workspace ? { workspace } : {}),
   };
+}
+
+/** 懒创建默认 KB（工作区默认库 / 用户级全局资料库），返回新文件夹。
+ *  规则与桌面端 knowledge-bases.ts 对齐：父目录 + 名称净化 + 同级去重；
+ *  清单写入前再读一次，桌面端刚建过就直接复用，避免重复创建。 */
+function ensureLibraryKbFolderLocked(root: string, info: LibraryKbInfo): string {
+  if (info.targetFolder) return info.targetFolder;
+  if (!info.missing) return "";
+  const workspace = info.workspace;
+  if (info.missing === "workspace-default" && !workspace) return "";
+
+  const freshTarget = pickKbTarget(
+    readLibraryKbs(root),
+    workspace?.dir ?? null,
+    workspace?.id,
+  );
+  if (freshTarget.folder) return freshTarget.folder;
+
+  const scope =
+    info.missing === "workspace-default" ? ("workspace" as const) : ("user" as const);
+  const parent =
+    scope === "workspace" && workspace
+      ? `${WORKSPACE_KB_ROOT}/${workspace.dir}`
+      : USER_KB_ROOT;
+  const name =
+    scope === "workspace" && workspace
+      ? workspace.name || workspace.dir
+      : "全局资料库";
+  const parentAbs = libraryAbs(root, parent);
+  let siblings: string[] = [];
+  try {
+    siblings = readdirSync(parentAbs, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name);
+  } catch {
+    /* 父目录还没建：同级视为空 */
+  }
+  const base = sanitizeKbFolderName(name);
+  const folderName = uniqueKbFolderName(siblings, base);
+  const folder = `${parent}/${folderName}`;
+  const folderAbs = libraryAbs(root, folder);
+  // 父目录可能是软链：建之前先按 realpath 判界，别把 KB 目录建到库外
+  if (existsSync(parentAbs) && !realWithin(root, parentAbs)) {
+    throw new Error("path escapes the library root");
+  }
+  const created = !existsSync(folderAbs);
+  mkdirSync(folderAbs, { recursive: true });
+
+  const entry = {
+    id: `kb-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+    name: kbDisplayName(name, base, folderName),
+    folder,
+    scope,
+    workspaceIds: scope === "workspace" && workspace?.id ? [workspace.id] : [],
+    ...(scope === "workspace" && workspace
+      ? { workspaceDir: workspace.dir }
+      : {}),
+    default: true,
+    createdAt: new Date().toISOString(),
+  };
+  try {
+    const manifestPath = resolve(root, KB_MANIFEST_REL);
+    let payload: Record<string, unknown> = {};
+    try {
+      const parsed: unknown = JSON.parse(readFileSync(manifestPath, "utf8"));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        payload = parsed as Record<string, unknown>;
+      }
+    } catch {
+      /* 缺失/损坏：从空清单开始 */
+    }
+    const list = Array.isArray(payload.kbs) ? payload.kbs : [];
+    writeFileSync(
+      manifestPath,
+      `${JSON.stringify({ ...payload, version: 1, kbs: [...list, entry] }, null, 2)}\n`,
+      "utf8",
+    );
+  } catch (err) {
+    // 清单没落盘就别留**本次新建**的孤儿空目录（已存在的同名目录可能是
+    // 别的进程刚建好的，不能删）
+    if (created) {
+      try {
+        rmSync(folderAbs, { recursive: true, force: true });
+      } catch {
+        /* 清理失败不掩盖原始错误 */
+      }
+    }
+    throw err;
+  }
+  return folder;
+}
+
+/** KB 懒创建串行化：同一轮里并行发起的多个 kb_write 不能各自读到「没有
+ *  KB」再各建一个同名库（清单会出现两条指向同一文件夹的条目）。 */
+let kbCreateQueue: Promise<unknown> = Promise.resolve();
+function ensureLibraryKbFolder(
+  root: string,
+  info: LibraryKbInfo,
+): Promise<string> {
+  const run = kbCreateQueue.then(() => ensureLibraryKbFolderLocked(root, info));
+  kbCreateQueue = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
 }
 
 /** 目标是否落在某个 KB 文件夹内（库页可见） */
@@ -525,10 +680,22 @@ export type KnowledgeToolDeps = {
   getExternalDirs?: () => readonly ExternalDir[];
   /** 会话 id：kb_read 成功读到内容后记 knowledge_refs */
   getSessionId?: () => string | undefined;
+  /** 会话归属项目：kb_write 默认落点按项目 id 认项目知识库 */
+  getProjectId?: () => string | null | undefined;
+  /** 用户选定的持久化 cwd：空串 = 任务会话（run.cwd 是会话任务目录，
+   *  不能当工作区去建项目知识库）；缺省按 cwd 处理（测试/旧调用）。 */
+  getPersistedCwd?: () => string | null | undefined;
 };
 
 export function buildKnowledgeTools(deps: KnowledgeToolDeps): AgentTool[] {
-  const { cwd, getExternalDirs, getRemoteTarget, getSessionId } = deps;
+  const {
+    cwd,
+    getExternalDirs,
+    getRemoteTarget,
+    getSessionId,
+    getProjectId,
+    getPersistedCwd,
+  } = deps;
 
   /** 使用记录：失败只吞掉，不能因为统计写失败而让 kb_read 报错 */
   const recordUse = async (
@@ -862,8 +1029,9 @@ export function buildKnowledgeTools(deps: KnowledgeToolDeps): AgentTool[] {
     label: "Knowledge Write",
     description:
       "Create, append to, or overwrite a Markdown note in the user's library. " +
-      "Use mode=create with title (and optional dir) to start a new note (the default knowledge base is used unless path/dir is given), or with an explicit path; " +
-      "use mode=append/overwrite only on an existing path the user asked to update. " +
+      "Use mode=create with title (and optional dir) to start a new note in the current project's knowledge base " +
+      "(or the global library in a task session); pass path for an explicit location. " +
+      "Use mode=append/overwrite only on an existing path the user asked to update. " +
       "Only Markdown notes (.md/.markdown) are writable — .knote files are managed by the app. " +
       "Save durable knowledge the user will revisit (PRDs, specs, decision records, research summaries) " +
       "or content the user asked to keep; do not save routine chat, code changes, or transient analysis.",
@@ -1028,9 +1196,27 @@ export function buildKnowledgeTools(deps: KnowledgeToolDeps): AgentTool[] {
 
       // ---- create ----
       const explicit = rawPath.length > 0;
-      // 远程会话的 cwd 是远端路径：不能拿它的目录名去匹配本地工作区 KB
       const remote = getRemoteTarget?.() ?? null;
-      const kbInfo = readLibraryKbInfo(root, remote ? "" : cwd);
+      // 项目会话按项目 id / 工作区目录认项目知识库；任务会话（无持久 cwd）
+      // 落用户级全局资料库——与桌面端「存为笔记」同一套落点规则。
+      const workspace = workspaceKbContext({
+        cwd,
+        projectId: getProjectId?.() ?? null,
+        persistedCwd:
+          typeof getPersistedCwd === "function" ? getPersistedCwd() : cwd,
+        remote,
+      });
+      const kbInfo = readLibraryKbInfo(root, workspace);
+      let dirRel = rawDir;
+      if (!explicit && !dirRel) {
+        // 未指定目录：优先进项目/全局 KB（库页只展示 KB 文件夹，落库根会
+        // "看不见"）；一个 KB 都没有时按桌面端同样规则懒创建。
+        try {
+          dirRel = await ensureLibraryKbFolder(root, kbInfo);
+        } catch {
+          return textResult("could not create the note folder");
+        }
+      }
       let dirAbs: string;
       let base: string;
       if (explicit) {
@@ -1038,8 +1224,6 @@ export function buildKnowledgeTools(deps: KnowledgeToolDeps): AgentTool[] {
         dirAbs = dirname(abs);
         base = basename(rawPath).replace(/\.(md|markdown)$/iu, "");
       } else {
-        // 未指定目录：优先进默认 KB（库页只展示 KB 文件夹，落库根会"看不见"）
-        const dirRel = rawDir || kbInfo.defaultFolder;
         dirAbs = dirRel ? libraryAbs(root, dirRel) : root;
         base = noteBaseName(title);
       }
@@ -1074,13 +1258,18 @@ export function buildKnowledgeTools(deps: KnowledgeToolDeps): AgentTool[] {
       void refreshArtifactsIndex().catch(() => {});
       const noteTitle =
         title.trim() || base || basename(finalRel).replace(/\.(md|markdown)$/iu, "");
-      const outsideKb =
-        kbInfo.folders.length > 0 && !isInsideKb(kbInfo.folders, finalRel);
+      // 刚懒创建的 KB 文件夹补进来再判断可见性（rawDir/显式 path 不补：
+      // 它们可能故意落在 KB 外，要保留提示）
+      const folders =
+        !explicit && !rawDir && dirRel
+          ? [...new Set([...kbInfo.folders, dirRel])]
+          : kbInfo.folders;
+      const outsideKb = folders.length > 0 && !isInsideKb(folders, finalRel);
       const notice =
-        kbInfo.folders.length === 0
+        folders.length === 0
           ? "\nnote: the library has no knowledge base yet; this note was saved at the library root and may not appear in the library page until one is created."
           : outsideKb
-            ? `\nnote: this path is outside the library's knowledge bases and may not appear in the library page. Known KB folders: ${kbInfo.folders.join(", ")}`
+            ? `\nnote: this path is outside the library's knowledge bases and may not appear in the library page. Known KB folders: ${folders.join(", ")}`
             : "";
       return textResult(
         `saved: ${finalRel}\nmode: create\ncite: ${libraryCite(finalRel, noteTitle)}${notice}`,

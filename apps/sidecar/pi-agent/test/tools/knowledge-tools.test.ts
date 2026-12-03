@@ -8,6 +8,10 @@ import {
   resetStorageForTest,
 } from "../../src/storage/hostdb";
 import {
+  resetProjectsForTest,
+  seedProjectsForTest,
+} from "../../src/agent/projects";
+import {
   buildKnowledgeTools,
   frontmatterValue,
   isSafeRel,
@@ -148,7 +152,7 @@ describe("kb 工具成功路径（local storage）", () => {
       i === 1799 ? "LINE-1800 长笔记目标行" : `line ${i} ${"x".repeat(40)}`,
     );
     writeFileSync(join(library, "项目", "demo", "长笔记.md"), longLines.join("\n"));
-    // 知识库清单：kb_write 未指定目录时默认落用户级收件箱（库页可见）
+    // 知识库清单：用户级收件箱 + 工作区默认库 + 手建库 + 改名后的项目库
     writeFileSync(
       join(library, ".knowledge-bases.json"),
       JSON.stringify({
@@ -163,9 +167,39 @@ describe("kb 工具成功路径（local storage）", () => {
             default: true,
             createdAt: "2026-01-01T00:00:00.000Z",
           },
+          {
+            id: "kb-ws-default",
+            name: "默认知识库",
+            folder: "项目/project/默认知识库",
+            scope: "workspace",
+            workspaceDir: "project",
+            workspaceIds: [],
+            default: true,
+            createdAt: "2026-01-01T00:00:00.000Z",
+          },
+          {
+            id: "kb-ws-custom",
+            name: "工程手册",
+            folder: "项目/project/工程手册",
+            scope: "workspace",
+            workspaceDir: "project",
+            workspaceIds: [],
+            createdAt: "2026-01-02T00:00:00.000Z",
+          },
+          {
+            id: "kb-ws-renamed",
+            name: "API 设计",
+            folder: "项目/renamed/API 设计",
+            scope: "workspace",
+            workspaceDir: "renamed",
+            workspaceIds: ["proj-a"],
+            createdAt: "2026-01-03T00:00:00.000Z",
+          },
         ],
       }),
     );
+    mkdirSync(join(library, "项目", "project", "工程手册"), { recursive: true });
+    mkdirSync(join(library, "项目", "renamed", "API 设计"), { recursive: true });
     writeFileSync(
       join(library, "项目", "demo", "原生笔记.knote"),
       JSON.stringify({
@@ -191,6 +225,7 @@ describe("kb 工具成功路径（local storage）", () => {
 
   afterAll(() => {
     resetStorageForTest();
+    resetProjectsForTest();
     if (prevLibrary === undefined) delete process.env.PI_LIBRARY_ROOT;
     else process.env.PI_LIBRARY_ROOT = prevLibrary;
     if (prevTask === undefined) delete process.env.PI_TASK_CWD;
@@ -397,8 +432,12 @@ describe("kb 工具成功路径（local storage）", () => {
     expect(missing).toContain("No such library note");
   });
 
-  it("kb_write create 未指定目录：落默认知识库（库页可见）", async () => {
-    const tools = buildKnowledgeTools({ cwd: project });
+  it("kb_write create 未指定目录：任务会话落用户级全局资料库", async () => {
+    // 任务会话没有持久 cwd（run.cwd 只是会话任务目录）：不该建项目库
+    const tools = buildKnowledgeTools({
+      cwd: project,
+      getPersistedCwd: () => "",
+    });
     const write = tools.find((tool) => tool.name === "kb_write")!;
     const text = await run(write, {
       mode: "create",
@@ -409,6 +448,120 @@ describe("kb 工具成功路径（local storage）", () => {
     expect(text).not.toContain("outside the library's knowledge bases");
     expect(
       existsSync(join(library, "知识库", "收件箱", "收件箱笔记.md")),
+    ).toBe(true);
+  });
+
+  it("kb_write create：项目会话优先落项目里手建的知识库", async () => {
+    const tools = buildKnowledgeTools({
+      cwd: project,
+      getPersistedCwd: () => project,
+    });
+    const write = tools.find((tool) => tool.name === "kb_write")!;
+    const text = await run(write, {
+      mode: "create",
+      title: "项目决策记录",
+      content: "project kb\n",
+    });
+    expect(text).toContain("saved: 项目/project/工程手册/项目决策记录.md");
+    expect(text).not.toContain("outside the library's knowledge bases");
+    expect(
+      readFileSync(
+        join(library, "项目", "project", "工程手册", "项目决策记录.md"),
+        "utf8",
+      ),
+    ).toContain("project kb");
+  });
+
+  it("kb_write create：项目 id 命中时目录名对不上也认（项目改名）", async () => {
+    seedProjectsForTest([
+      {
+        id: "proj-a",
+        displayName: "A 项目",
+        nameIsCustom: true,
+        appearanceJson: null,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        archived: false,
+        showWhenEmpty: false,
+        hiddenFromSidebar: false,
+        folders: [{ path: join(tmp, "renamed"), sortOrder: 0, isPrimary: true }],
+      },
+    ]);
+    try {
+      const tools = buildKnowledgeTools({
+        cwd: project,
+        getProjectId: () => "proj-a",
+        getPersistedCwd: () => project,
+      });
+      const write = tools.find((tool) => tool.name === "kb_write")!;
+      const text = await run(write, {
+        mode: "create",
+        title: "改名后的项目笔记",
+        content: "renamed\n",
+      });
+      expect(text).toContain("saved: 项目/renamed/API 设计/改名后的项目笔记.md");
+    } finally {
+      resetProjectsForTest();
+    }
+  });
+
+  it("kb_write create：项目一个知识库都没有时懒创建默认库", async () => {
+    const fresh = join(tmp, "fresh-project");
+    const tools = buildKnowledgeTools({
+      cwd: fresh,
+      getPersistedCwd: () => fresh,
+    });
+    const write = tools.find((tool) => tool.name === "kb_write")!;
+    const text = await run(write, {
+      mode: "create",
+      title: "新项目笔记",
+      content: "fresh\n",
+    });
+    expect(text).toContain("saved: 项目/fresh-project/fresh-project/新项目笔记.md");
+    expect(text).not.toContain("no knowledge base yet");
+    const manifest = JSON.parse(
+      readFileSync(join(library, ".knowledge-bases.json"), "utf8"),
+    ) as {
+      kbs: { folder: string; scope: string; default?: boolean; workspaceDir?: string }[];
+    };
+    expect(
+      manifest.kbs.some(
+        (kb) =>
+          kb.folder === "项目/fresh-project/fresh-project" &&
+          kb.scope === "workspace" &&
+          kb.default === true &&
+          kb.workspaceDir === "fresh-project",
+      ),
+    ).toBe(true);
+  });
+
+  it("kb_write create：并发未指定目录只懒创建一个默认库", async () => {
+    const fresh = join(tmp, "parallel-project");
+    const tools = buildKnowledgeTools({
+      cwd: fresh,
+      getPersistedCwd: () => fresh,
+    });
+    const write = tools.find((tool) => tool.name === "kb_write")!;
+    // 同一轮里并行发起的两个 create：锁保证只读一次「没有 KB」、只建一个库
+    await Promise.all([
+      run(write, { mode: "create", title: "并发笔记一", content: "one\n" }),
+      run(write, { mode: "create", title: "并发笔记二", content: "two\n" }),
+    ]);
+    const manifest = JSON.parse(
+      readFileSync(join(library, ".knowledge-bases.json"), "utf8"),
+    ) as { kbs: { folder: string }[] };
+    expect(
+      manifest.kbs.filter((kb) => kb.folder.startsWith("项目/parallel-project/")),
+    ).toHaveLength(1);
+    expect(
+      existsSync(
+        join(library, "项目", "parallel-project", "parallel-project", "并发笔记一.md"),
+      ),
+    ).toBe(true);
+    expect(
+      existsSync(
+        join(library, "项目", "parallel-project", "parallel-project", "并发笔记二.md"),
+      ),
     ).toBe(true);
   });
 

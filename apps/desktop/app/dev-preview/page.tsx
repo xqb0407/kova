@@ -15,6 +15,12 @@ export default function DevPreviewPlaceholderPage() {
         <p className="text-muted-foreground mt-1 text-sm">
           需要临时校对时，在 app/dev-preview 下新建页面。
         </p>
+        <a
+          href="/dev-preview/git-panel"
+          className="text-primary mt-4 inline-flex items-center gap-1 text-sm font-medium hover:underline"
+        >
+          打开 Git 多项目原型 →
+        </a>
       </div>
     </main>
   );

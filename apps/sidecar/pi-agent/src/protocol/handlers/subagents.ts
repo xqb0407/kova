@@ -3,7 +3,7 @@
  * 定义三层发现与落盘在 subagent/subagent-definitions.ts，重载在 sessions。
  */
 import { send } from "../stream";
-import { scopedCwd } from "./workspace-cwd";
+import { scopedCwd, scopedProjectId } from "./workspace-cwd";
 import { reloadSubagents } from "../../sessions/sessions";
 import {
   canonicalToolName,
@@ -36,15 +36,15 @@ function normalizeKnowledgeDrafts(raw: unknown[]): KnowledgeSource[] {
 
 export const handlers: Record<string, CommandHandler> = {
   list_subagents: async (reqId, msg) => {
-    const cwd = scopedCwd(msg.cwd);
-    send({ id: reqId, type: "subagents", ...(await subagentsPayload(cwd)) });
+    const cwd = scopedCwd(msg.cwd, msg.projectId);
+    send({ id: reqId, type: "subagents", ...(await subagentsPayload(cwd, scopedProjectId(msg.projectId))) });
   },
 
   save_subagent: async (reqId, msg) => {
     const scope: SubagentScope | null =
       msg.scope === "workspace" ? "workspace" : msg.scope === "system" ? "system" : null;
     if (!scope) throw new Error('save_subagent: scope must be "system" or "workspace"');
-    const cwd = scopedCwd(msg.cwd);
+    const cwd = scopedCwd(msg.cwd, msg.projectId);
     if (scope === "workspace" && !cwd) {
       throw new Error("save_subagent: workspace scope requires cwd");
     }
@@ -94,7 +94,7 @@ export const handlers: Record<string, CommandHandler> = {
       ...(avatar !== undefined ? { avatar } : {}),
     });
     await reloadSubagents();
-    send({ id: reqId, type: "subagents", ...(await subagentsPayload(cwd)) });
+    send({ id: reqId, type: "subagents", ...(await subagentsPayload(cwd, scopedProjectId(msg.projectId))) });
   },
 
   delete_subagent: async (reqId, msg) => {
@@ -103,13 +103,13 @@ export const handlers: Record<string, CommandHandler> = {
     if (!scope) throw new Error('delete_subagent: scope must be "system" or "workspace"');
     const name = String(msg.name ?? "");
     if (!name) throw new Error("delete_subagent: name is required");
-    const cwd = scopedCwd(msg.cwd);
+    const cwd = scopedCwd(msg.cwd, msg.projectId);
     if (scope === "workspace" && !cwd) {
       throw new Error("delete_subagent: workspace scope requires cwd");
     }
     await deleteSubagentDefinition(scope, name, { cwd });
     await reloadSubagents();
-    send({ id: reqId, type: "subagents", ...(await subagentsPayload(cwd)) });
+    send({ id: reqId, type: "subagents", ...(await subagentsPayload(cwd, scopedProjectId(msg.projectId))) });
   },
 
   set_subagent_enabled: async (reqId, msg) => {
@@ -128,11 +128,11 @@ export const handlers: Record<string, CommandHandler> = {
     if (scope === "plugin" && !pluginId) {
       throw new Error("set_subagent_enabled: plugin scope requires pluginId");
     }
-    const cwd = scopedCwd(msg.cwd);
+    const cwd = scopedCwd(msg.cwd, msg.projectId);
     const enabled = msg.enabled === true;
     await setSubagentEnabled(scope, name, enabled, cwd, pluginId);
     await reloadSubagents();
-    send({ id: reqId, type: "subagents", ...(await subagentsPayload(cwd)) });
+    send({ id: reqId, type: "subagents", ...(await subagentsPayload(cwd, scopedProjectId(msg.projectId))) });
   },
 
   // 模型覆盖走 kv 而不是定义文件：内置/插件两层永不落盘，只能这样选模型。
@@ -153,12 +153,12 @@ export const handlers: Record<string, CommandHandler> = {
     if (scope === "plugin" && !pluginId) {
       throw new Error("set_subagent_model: plugin scope requires pluginId");
     }
-    const cwd = scopedCwd(msg.cwd);
+    const cwd = scopedCwd(msg.cwd, msg.projectId);
     // 空串 = 清除覆盖，回落定义自带 model，再回落会话模型
     const model = typeof msg.model === "string" ? msg.model : "";
     await setSubagentModelOverride(scope, name, model, cwd, pluginId);
     await reloadSubagents();
-    send({ id: reqId, type: "subagents", ...(await subagentsPayload(cwd)) });
+    send({ id: reqId, type: "subagents", ...(await subagentsPayload(cwd, scopedProjectId(msg.projectId))) });
   },
 
   // 头像与模型覆盖同一条 kv 链路（四层都能设，定义文件不动）。头像只是展示层，
@@ -179,10 +179,10 @@ export const handlers: Record<string, CommandHandler> = {
     if (scope === "plugin" && !pluginId) {
       throw new Error("set_subagent_avatar: plugin scope requires pluginId");
     }
-    const cwd = scopedCwd(msg.cwd);
+    const cwd = scopedCwd(msg.cwd, msg.projectId);
     // 空串 = 清除，回落前端默认图标
     const avatar = typeof msg.avatar === "string" ? msg.avatar : "";
     await setSubagentAvatarOverride(scope, name, avatar, cwd, pluginId);
-    send({ id: reqId, type: "subagents", ...(await subagentsPayload(cwd)) });
+    send({ id: reqId, type: "subagents", ...(await subagentsPayload(cwd, scopedProjectId(msg.projectId))) });
   },
 };

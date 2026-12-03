@@ -761,6 +761,9 @@ export function buildTools(
   /** 项目归属（闭包）：工作区级密钥按项目主目录取作用域；附加目录 cwd
    *  无 projectId 时无法唯一收敛，回落 cwd（与 configCwdFor 同口径）。 */
   getProjectId?: () => string | null | undefined,
+  /** 用户选定的持久化 cwd（闭包）：kb_write 用它区分项目会话与任务会话；
+   *  空串 = 任务会话（运行 cwd 是会话任务目录，不能拿它建项目知识库）。 */
+  getPersistedCwd?: () => string | undefined,
 ): AgentTool[] {
   // 条件注入（与记忆/视觉/浏览器同一原则：关闭 = 工具表里不存在）：
   // - MCP 网关：没有任何已启用服务器时不下发（避免白调一次拿空清单）
@@ -950,6 +953,8 @@ export function buildTools(
       getExternalDirs,
       getRemoteTarget,
       getSessionId,
+      getProjectId,
+      getPersistedCwd,
     }),
     // 技能调用：按名加载生效技能正文（只读动作，不进审批；见 skill-use-tool.ts）；
     // threadId 供"已加载技能"台账登记（密钥注入的判定条件之一）。

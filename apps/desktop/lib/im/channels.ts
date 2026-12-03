@@ -63,6 +63,8 @@ export interface ImChannel {
   groupAccess: ImGroupAccess;
   /** 新建会话的工作目录；null=应用默认任务目录 */
   cwd: string | null;
+  /** 工作目录对应的项目实体 id；null=未绑定项目（仅凭 cwd 唯一归属） */
+  projectId: string | null;
   /** 回复颗粒度：standard=助手正文；full=正文+工具摘要；digest=一行摘要；live=进度实时推送 */
   replyDetail: ImReplyDetail;
   /** 思考深度：IM 会话默认 off（不产生思考事件） */
@@ -258,7 +260,14 @@ export async function imChannelUpdate(
   patch: Partial<
     Pick<
       ImChannel,
-      "name" | "cwd" | "enabled" | "groupEnabled" | "groupAccess" | "replyDetail" | "thinkingLevel"
+      | "name"
+      | "cwd"
+      | "projectId"
+      | "enabled"
+      | "groupEnabled"
+      | "groupAccess"
+      | "replyDetail"
+      | "thinkingLevel"
     >
   >,
 ): Promise<void> {

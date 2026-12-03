@@ -84,6 +84,9 @@ export interface ImChannelConfig {
   groupAccess: ImGroupAccess;
   /** 新建会话工作目录；null=应用默认 */
   cwd: string | null;
+  /** 工作目录对应的项目实体 id；null=未绑定项目（仅凭 cwd 唯一归属）。
+   *  多项目空间/共享主目录时必须显式携带，否则新会话只能按 cwd 猜项目。 */
+  projectId: string | null;
   /** 回复颗粒度：standard=助手正文（默认）；full=正文+工具调用摘要；digest=一句话摘要；live=思考/工具进度实时推送 */
   replyDetail: "standard" | "full" | "digest" | "live";
   /** 思考深度（侧车 thinking 档位）：IM 会话默认 off，live 档会自动开 low */
@@ -110,6 +113,8 @@ export function listChannelConfigs(): ImChannelConfig[] {
         groupEnabled: c.groupEnabled === true,
         groupAccess: c.groupAccess === "all" ? "all" : "owner",
         cwd: typeof c.cwd === "string" ? c.cwd : null,
+        projectId:
+          typeof c.projectId === "string" && c.projectId ? c.projectId : null,
         replyDetail: normalizeReplyDetail(c.replyDetail),
         thinkingLevel: normalizeThinkingLevel(c.thinkingLevel),
       };
@@ -160,6 +165,15 @@ export function saveChannelConfig(patch: Partial<ImChannelConfig> & { platform?:
         ? patch.groupAccess
         : (existing?.groupAccess ?? "owner"),
     cwd: patch.cwd !== undefined ? patch.cwd : (existing?.cwd ?? null),
+    // cwd 与 projectId 必须成对更新：只改 cwd 的旧调用方（或显式清空目录）
+    // 一律把项目归属清掉，避免 session 挂到目录对应的「第一个」项目空间；
+    // 其余字段的局部更新保留原归属
+    projectId:
+      patch.cwd === null || (patch.cwd !== undefined && patch.projectId === undefined)
+        ? null
+        : patch.projectId !== undefined
+          ? patch.projectId
+          : (existing?.projectId ?? null),
     replyDetail: normalizeReplyDetail(patch.replyDetail ?? existing?.replyDetail),
     thinkingLevel: normalizeThinkingLevel(patch.thinkingLevel ?? existing?.thinkingLevel),
     createdAt: existing?.createdAt ?? Date.now(),
@@ -1553,16 +1567,36 @@ async function handleInboundInner(msg: ImInboundMessage): Promise<void> {
   let justBound = false;
   if (!binding) {
     try {
-      const line = await pi.piRequest({
-        payload: {
-          type: "new_session",
-          // 前缀 im: 是侧车判定「无人值守 IM 会话」的契约（见 sessions/im-thread.ts）：
-          // Question 不注入、审批走文本，而不是在桌面等一张没人点的卡
-          threadId: `im:new:${msg.platform}:${msg.channelId}:${msg.chatId}`,
-          ...(cfg.cwd ? { cwd: cfg.cwd } : {}),
-        },
-        timeoutMs: 30_000,
-      });
+      const createSession = (withProject: boolean) =>
+        pi.piRequest({
+          payload: {
+            type: "new_session",
+            // 前缀 im: 是侧车判定「无人值守 IM 会话」的契约（见 sessions/im-thread.ts）：
+            // Question 不注入、审批走文本，而不是在桌面等一张没人点的卡
+            threadId: `im:new:${msg.platform}:${msg.channelId}:${msg.chatId}`,
+            // 有项目空间归属时只带 projectId：工作目录由 sidecar 按项目
+            // **当前**主目录解析，项目改目录后渠道无需重选；也避免 cwd 同时
+            // 属于多个项目时被按「第一个命中」错误归组
+            ...(withProject && cfg.projectId ? { projectId: cfg.projectId } : {}),
+            ...((!withProject || !cfg.projectId) && cfg.cwd ? { cwd: cfg.cwd } : {}),
+          },
+          timeoutMs: 30_000,
+        });
+      let line: string;
+      try {
+        line = await createSession(true);
+      } catch (e: unknown) {
+        // 项目空间被删除（项目改名/换目录不会走到这里，projectId 仍有效）：
+        // 退回通道保存的 cwd 建普通会话，避免 Bot 因一次项目清理彻底失联。
+        const message = e instanceof Error ? e.message : String(e);
+        if (!cfg.projectId || !cfg.cwd || !/project not found/i.test(message)) {
+          throw e;
+        }
+        logWarn(
+          `[im/router] project space missing, falling back to cwd channel=${msg.channelId} project=${cfg.projectId} cwd=${cfg.cwd}`,
+        );
+        line = await createSession(false);
+      }
       const created = JSON.parse(line) as { sessionId?: string };
       if (!created.sessionId) throw new Error("new_session 未返回 sessionId");
       setBinding({
