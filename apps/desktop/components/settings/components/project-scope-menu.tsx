@@ -231,7 +231,9 @@ export const ProjectScopeMenu: FC<{
                     {option.label}
                   </span>
                   <span className="text-muted-foreground max-w-40 shrink-0 truncate text-end font-mono text-3xs">
-                    {option.isCurrent
+                    {/* 「当前」指主会话工作区；IM 渠道选择的是渠道自己的
+                        项目空间，标「当前」会误导，统一显示目录提示 */}
+                    {!selectedProjectId && option.isCurrent
                       ? t("settings.projectScope.current")
                       : dirHint(option.primary)}
                   </span>
