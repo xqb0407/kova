@@ -170,8 +170,11 @@ export async function mcpServersPayload(
 }
 
 /** 变更后的连接池热重载：以当前启用集合 diff，断开被删/改/禁用的服务器 */
-export async function reloadMcpConnections(cwd?: string): Promise<void> {
-  const defs = await activeMcpServers(cwd);
+export async function reloadMcpConnections(
+  cwd?: string,
+  projectId?: string | null,
+): Promise<void> {
+  const defs = await activeMcpServers(cwd, projectId);
   const keep = new Set(defs.map((d) => d.name));
   // 连接池里有、当前启用集合里没有的条目 = 被删除/禁用/换工作区淘汰：
   // 一并清掉工具缓存，避免重加同名同配置服务器时先读到旧工具面。
@@ -190,9 +193,12 @@ export async function reloadMcpConnections(cwd?: string): Promise<void> {
  * mcpServers 组件，启停/卸载会翻转网关在场与否）。
  * hooks 本就每次调用实时读（activePluginHooks 签名缓存），无需显式刷新。
  */
-export async function reloadAllPluginComponents(cwd?: string): Promise<void> {
+export async function reloadAllPluginComponents(
+  cwd?: string,
+  projectId?: string | null,
+): Promise<void> {
   await Promise.all([reloadSkills(), reloadSubagents()]);
-  await reloadMcpConnections(cwd);
+  await reloadMcpConnections(cwd, projectId);
   await reloadMcpToolsIfPresenceChanged();
 }
 

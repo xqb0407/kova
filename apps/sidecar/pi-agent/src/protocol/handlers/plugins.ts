@@ -50,9 +50,10 @@ async function disconnectPluginMcp(
   pluginId: string,
   cwd: string | undefined,
   reason: string,
+  projectId?: string,
 ): Promise<void> {
   try {
-    const defs = (await activeMcpServers(cwd)).filter(
+    const defs = (await activeMcpServers(cwd, projectId)).filter(
       (def) => def.pluginId === pluginId,
     );
     for (const def of defs) mcpManager.disconnect(def.name, reason);
@@ -75,7 +76,7 @@ export const handlers: Record<string, CommandHandler> = {
     if (!pluginId) throw new Error("set_plugin_enabled: pluginId is required");
     await setPluginEnabled(pluginId, msg.enabled === true);
     const cwd = scopedCwd(msg.cwd, msg.projectId);
-    await reloadAllPluginComponents(cwd);
+    await reloadAllPluginComponents(cwd, scopedProjectId(msg.projectId));
     send({ id: reqId, ...(await pluginsPayload(cwd, scopedProjectId(msg.projectId))) });
   },
 
@@ -101,7 +102,7 @@ export const handlers: Record<string, CommandHandler> = {
     const result = await installPluginDeps(plugin.manifest.root);
     const cwd = scopedCwd(msg.cwd, msg.projectId);
     if (result.ok) {
-      const defs = loadMcpServersSync(cwd).defs.filter((def) => def.pluginId === pluginId);
+      const defs = loadMcpServersSync(cwd, scopedProjectId(msg.projectId)).defs.filter((def) => def.pluginId === pluginId);
       for (const def of defs) mcpManager.disconnect(def.name, "plugin_deps_installed");
       mcpManager.warmCatalog(defs);
     }
@@ -136,11 +137,11 @@ export const handlers: Record<string, CommandHandler> = {
     // 先断开该插件自己的 MCP：Windows 上进程 cwd 在插件目录内会锁住目录，
     // uninstall 的 rm 会 EBUSY/EPERM（重试兜底在 marketplaces 层）。按
     // pluginId 过滤，避免同名服务器被系统/工作区层遮蔽时误断无关进程。
-    await disconnectPluginMcp(pluginId, cwd, "plugin_uninstall");
+    await disconnectPluginMcp(pluginId, cwd, "plugin_uninstall", scopedProjectId(msg.projectId));
     await uninstallPlugin(pluginId);
-    await reloadAllPluginComponents(cwd);
+    await reloadAllPluginComponents(cwd, scopedProjectId(msg.projectId));
     try {
-      const { defs: afterDefs } = await loadMcpServers(cwd);
+      const { defs: afterDefs } = await loadMcpServers(cwd, scopedProjectId(msg.projectId));
       const goneNames = declaredMcp
         .filter(({ name }) => !afterDefs.some((d) => d.name === name))
         .map(({ name }) => name);
@@ -167,7 +168,7 @@ export const handlers: Record<string, CommandHandler> = {
     const schema = plugin.manifest.config;
     let state;
     if (schema?.length) {
-      const defsOfPlugin = loadMcpServersSync(cwd).defs.filter(
+      const defsOfPlugin = loadMcpServersSync(cwd, scopedProjectId(msg.projectId)).defs.filter(
         (d) => d.pluginId === plugin.pluginId,
       );
       state = await getPluginConfigState(
@@ -215,7 +216,7 @@ export const handlers: Record<string, CommandHandler> = {
             values,
             skills.map((s) => s.name),
           );
-    await reloadAllPluginComponents(cwd);
+    await reloadAllPluginComponents(cwd, scopedProjectId(msg.projectId));
     send({
       id: reqId,
       type: "plugin_config" as const,
@@ -385,6 +386,7 @@ async function pluginOp(reqId: string, msg: Record<string, unknown>): Promise<vo
             `${manifest.name}@${LOCAL_MKT_ID}`,
             cwd,
             "plugin_update",
+            scopedProjectId(msg.projectId),
           );
         } catch {
           /* 清单解析失败由安装路径统一报错 */
@@ -405,7 +407,7 @@ async function pluginOp(reqId: string, msg: Record<string, unknown>): Promise<vo
             (plugin.name === name || plugin.catalogName === name),
         );
         if (existing) {
-          await disconnectPluginMcp(existing.pluginId, cwd, "plugin_update");
+          await disconnectPluginMcp(existing.pluginId, cwd, "plugin_update", scopedProjectId(msg.projectId));
         }
         // link 三态：true=链接装 false=强制拷贝装 缺省=保持现有模式
         const link =
@@ -420,7 +422,7 @@ async function pluginOp(reqId: string, msg: Record<string, unknown>): Promise<vo
       // 重载失败不把已完成的安装报成失败：插件已在盘上，下一次会话装配会再读。
       if (op === "install_plugin" || op === "install_plugin_local") {
         try {
-          await reloadAllPluginComponents(cwd);
+          await reloadAllPluginComponents(cwd, scopedProjectId(msg.projectId));
         } catch (err) {
           logErr(
             `plugin ${op}: reload components failed:`,
@@ -432,7 +434,7 @@ async function pluginOp(reqId: string, msg: Record<string, unknown>): Promise<vo
         // 这里显式踢掉该插件当前启用的服务器并清工具缓存，再后台预热新连接。
         if (materializedPluginId) {
           try {
-            const defs = (await activeMcpServers(cwd)).filter(
+            const defs = (await activeMcpServers(cwd, scopedProjectId(msg.projectId))).filter(
               (def) => def.pluginId === materializedPluginId,
             );
             for (const def of defs) {
