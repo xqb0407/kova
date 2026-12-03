@@ -84,6 +84,7 @@ import {
   SearchIcon,
   Share2Icon,
   SquareTerminalIcon,
+  WrenchIcon,
 } from "lucide-react";
 import type { FC, ReactNode } from "react";
 import { useEffect, useMemo, useState } from "react";
@@ -117,6 +118,11 @@ const CATEGORY_ICON: Record<ToolCategory, ReactNode> = {
   modify: <PencilLineIcon className="size-4 shrink-0" />,
   browser: <GlobeIcon className="size-4 shrink-0" />,
 };
+
+/** 未归类工具的组头图标（run_code / mcp / 自定义工具等）。没有它时纯计数组
+ *  只有文字，行高比「思考」少 4px、文字也从图标位起排，看起来字号与基线都
+ *  不一样；补一个通用扳手保持同样的「图标 + 标签」结构。 */
+const GENERIC_TOOL_ICON = <WrenchIcon className="size-4 shrink-0" />;
 
 /** 工具分组：计数剔除隐藏的工具卡，全组都被隐藏时整组不渲染 */
 const ToolGroupSection: FC<{
@@ -190,7 +196,7 @@ const ToolGroupSection: FC<{
         count={count}
         active={active}
         label={label}
-        icon={category ? CATEGORY_ICON[category] : undefined}
+        icon={category ? CATEGORY_ICON[category] : GENERIC_TOOL_ICON}
       />
       <ToolGroupContent>
         {category ? (
