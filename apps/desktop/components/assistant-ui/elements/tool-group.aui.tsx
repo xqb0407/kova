@@ -157,8 +157,12 @@ function ToolGroupTrigger({
       <span
         data-slot="tool-group-trigger-label"
         className={cn(
-          "aui-tool-group-trigger-label-wrapper inline-block text-start text-sm leading-none font-medium",
+          // ghost（消息内分组）与「思考」触发行完全同款：14px / 常规字重 /
+          // 表格数字；outline/muted 保留加粗
+          "aui-tool-group-trigger-label-wrapper inline-block text-start text-sm leading-none tabular-nums",
           "group-data-[variant=ghost]/tool-group-root:font-normal",
+          "group-data-[variant=outline]/tool-group-root:font-medium",
+          "group-data-[variant=muted]/tool-group-root:font-medium",
           "group-data-[variant=outline]/tool-group-root:grow",
           "group-data-[variant=muted]/tool-group-root:grow",
         )}
