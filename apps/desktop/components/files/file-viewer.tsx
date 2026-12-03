@@ -40,6 +40,7 @@ import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-ic
 import { FileManagerIcon } from "./file-manager-icon";
 import { toast } from "@/components/ui/toast";
 import { cn } from "@/lib/utils";
+import { isDesktop } from "@/lib/desktop-env";
 import { useT } from "@/lib/i18n";
 import {
   fsErrorText,
@@ -957,12 +958,11 @@ const NativeNoteBody: FC<{
     return onTitleRename(nextBase);
   };
 
-  /** 导出 Markdown 兼容副本：写进库内隐藏的 .kova/exports，不覆盖任何笔记 */
+  /** 导出 Markdown 兼容副本：桌面端走系统保存框选目录，网页端回落下载 */
   const exportMarkdown = async () => {
     const current = noteRef.current;
     if (!current) return;
-    const base = nativeNoteBaseName(baseTitle);
-    const relPath = `.kova/exports/${base}.md`;
+    const filename = `${nativeNoteBaseName(baseTitle)}.md`;
     const meta = [
       "---",
       `title: ${JSON.stringify(current.title)}`,
@@ -974,14 +974,38 @@ const NativeNoteBody: FC<{
     ].join("\n");
     const frontmatter = current.frontmatter?.trimEnd() || meta;
     const content = `${frontmatter}\n\n${current.markdown}`;
-    const err = await fsWriteFile(cwd, relPath, content);
-    if (err) {
-      toast.error(fsErrorText(err));
-      return;
+    if (isDesktop()) {
+      try {
+        const { save } = await import("@/desktop-bridge/plugin-dialog");
+        const picked = await save({
+          title: t("library.editor.exportMarkdown"),
+          defaultPath: filename,
+          filters: [{ name: "Markdown", extensions: ["md", "markdown"] }],
+        });
+        if (!picked) return;
+        // 用户可能删掉扩展名：补 .md，避免导出成无后缀文件
+        const path = /\.(md|markdown)$/iu.test(picked) ? picked : `${picked}.md`;
+        const { writeTextFile } = await import("@/desktop-bridge/plugin-fs");
+        await writeTextFile(path, content);
+        toast.success(t("library.editor.exportedMarkdown", { path }));
+        return;
+      } catch {
+        // 桌面桥异常（权限/环境）→ 回退浏览器下载，至少不丢内容
+      }
     }
-    toast.success(
-      t("library.editor.exportedMarkdown", { path: relPath }),
+    const url = URL.createObjectURL(
+      new Blob([content], { type: "text/markdown;charset=utf-8" }),
     );
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = filename;
+    anchor.rel = "noreferrer";
+    try {
+      anchor.click();
+    } finally {
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+    toast.success(t("library.editor.exportedMarkdown", { path: filename }));
   };
 
   // 保存状态 / 导出 / 标签：常态并进编辑器工具栏（右侧簇 + 标题下元信息行），

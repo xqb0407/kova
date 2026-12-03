@@ -230,8 +230,10 @@ describe("kb_write e2e（mock provider，无模型额度）", () => {
     expect(payload?.toolName).toBe("kb_write");
     const approvalId = payload?.approvalId ?? "";
     expect(approvalId).toBeTruthy();
+    // 未指定 dir：按项目会话落点懒创建默认 KB（项目/workspace/workspace/）
+    const notePath = join(library, "项目", "workspace", "workspace", "审批笔记.md");
     // 审批前绝不落盘
-    expect(existsSync(join(library, "审批笔记.md"))).toBe(false);
+    expect(existsSync(notePath)).toBe(false);
 
     await harness.command({
       type: "tool_confirm",
@@ -241,9 +243,7 @@ describe("kb_write e2e（mock provider，无模型额度）", () => {
       approved: true,
     });
     await promptPromise;
-    expect(existsSync(join(library, "审批笔记.md"))).toBe(true);
-    expect(readFileSync(join(library, "审批笔记.md"), "utf8")).toContain(
-      "确认后落盘",
-    );
+    expect(existsSync(notePath)).toBe(true);
+    expect(readFileSync(notePath, "utf8")).toContain("确认后落盘");
   }, 120_000);
 });

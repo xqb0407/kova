@@ -360,6 +360,7 @@ async function rebindRunCwd(
     () => run.remoteTarget ?? null,
     () => run.sessionId,
     () => run.projectId,
+    () => run.persistedCwd,
   ));
   run.subagentTools = buildAgentExtensions(run, run.baseTools, definitions);
   run.agent.state.tools = toolsForMode(run);
@@ -464,6 +465,7 @@ export async function rebindRunThread(
     () => run.remoteTarget ?? null,
     () => run.sessionId,
     () => run.projectId,
+    () => run.persistedCwd,
   ));
   const { definitions } = await loadSubagentDefinitions({ cwd: configCwdFor(run.cwd, run.projectId), extraDirs: projectExtraDirs(run.cwd, run.projectId) });
   run.subagentTools = buildAgentExtensions(run, run.baseTools, definitions);
@@ -513,6 +515,7 @@ async function rebuildRunTools(
     () => run.remoteTarget ?? null,
     () => run.sessionId,
     () => run.projectId,
+    () => run.persistedCwd,
   ));
   const { definitions } = await loadSubagentDefinitions({ cwd: configCwdFor(run.cwd, run.projectId), extraDirs: projectExtraDirs(run.cwd, run.projectId) });
   run.subagentTools = buildAgentExtensions(run, run.baseTools, definitions);
@@ -1586,6 +1589,7 @@ export async function resolveSession(
     () => run.remoteTarget ?? null,
     () => run.sessionId,
     () => run.projectId,
+    () => run.persistedCwd,
   );
   // 会话级能力装配：默认无能力时 tools 与 seedTools 逐项相同、后缀为空串。
   const initialCapabilityPlan = await assembleSessionOrFallback(
