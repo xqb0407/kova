@@ -21,8 +21,9 @@ import { cn } from "@/lib/utils";
 import { noteRender } from "@/components/debug/perf-store";
 import { yieldViewportScroll } from "./viewport-scroll-manager";
 
-/** 计时探针：这段几何测量是候选卡顿源（对每个锚点 getBoundingClientRect，
- *  content-visibility 下会强制逐个布局）。只在开发构建计时，生产零开销。 */
+/** 计时探针：这段几何测量是候选卡顿源（窗口/探测内对锚点
+ *  getBoundingClientRect，content-visibility 下每次查询都参与布局）。
+ *  只在开发构建计时，生产零开销。 */
 const span = <T,>(label: string, fn: () => T): T => {
   if (process.env.NODE_ENV === "production") return fn();
   const t0 = performance.now();
@@ -36,6 +37,16 @@ const span = <T,>(label: string, fn: () => T): T => {
 const VIEWPORT_SELECTOR = '[data-slot="aui_thread-viewport"]';
 const ANCHOR_SELECTOR =
   '[data-slot="aui_user-message-root"], [data-slot="aui_assistant-message-content"]';
+
+/** 这次变异是否增删了刻度锚点（元素本身或其子树里含锚点）。流式输出往正文
+ *  里塞 markdown 块会成串触发 childList，但那些节点不是锚点——不筛的话每次
+ *  流式暂停都要全量 querySelectorAll + 重建刻度，长会话里就是周期性卡顿 */
+function mutationTouchesAnchor(node: Node): boolean {
+  if (node.nodeType !== Node.ELEMENT_NODE) return false;
+  const el = node as Element;
+  return el.matches(ANCHOR_SELECTOR) || el.querySelector(ANCHOR_SELECTOR) !== null;
+}
+
 // sticky composer 页脚：刻度条底边要停在它上沿之外
 const FOOTER_SELECTOR = ".aui-thread-viewport-footer";
 const USER_SURFACE_SELECTOR = ".aui-user-message-content";
@@ -71,9 +82,19 @@ const RAIL_TEXT_GAP = 16;
  *  逐个重建刻度是纯浪费；预览文本已改为悬停现取，延迟重建不影响预览新鲜度 */
 const SYNC_DEBOUNCE_MS = 180;
 /** 滚动停止后重测坐标的等待时间：content-visibility 的屏外占位（320px）会在
- *  进入视口时换成真实高度，滚动中缓存的坐标会随之漂移；停稳后补一次全量测量，
+ *  进入视口时换成真实高度，滚动中缓存的坐标会随之漂移；停稳后补一次窗口测量，
  *  把漂移纠正回来。滚动过程中只读缓存，不做任何同步布局 */
 const SCROLL_SETTLE_MS = 140;
+/** 窗口测量的半径（刻度数）：激活项只取决于视口中心最近的刻度，前后各测
+ *  这么多个就够。全量 N 次 getBoundingClientRect 是长会话滚动停稳后的长任务源 */
+const MEASURE_WINDOW = 12;
+/** 远跳探测次数上限：缓存坐标与真实位置差很远时（首次装载/拖动滚动条），
+ *  按窗口内实测行距外推目标下标，只测落点窗口，最多探这么多次；仍没夹住
+ *  目标就按最后一次窗口给结果，下一次停稳再修正——绝不退化成全量扫描 */
+const MAX_WINDOW_PROBES = 8;
+/** 追加锚点的估计行距（px）：只在首次测到之前用于二分出起始候选，
+ *  真实值由窗口测量就地覆盖 */
+const APPENDED_PITCH_ESTIMATE = 64;
 
 type Preview = { label: string; description?: string };
 
@@ -110,13 +131,13 @@ export function ThreadPreviewRail() {
   const targetsRef = useRef(new Map<string, HTMLElement>());
   // 最近一次同步的锚点数组（悬停提取「该轮回复」时按文档序找下一条）
   const anchorsRef = useRef<HTMLElement[]>([]);
-  // 刻度锚点（文档序）：id + 元素。与 targetsRef 同源，滚动定位靠它的下标做二分
+  // 刻度锚点（文档序）：id + 元素。滚动定位用同下标的坐标缓存挑起点
   const orderedRef = useRef<{ id: string; el: HTMLElement }[]>([]);
   /** 锚点中心的内容坐标（与 orderedRef 平行）：top - 视口顶 + scrollTop。
-   *  滚动/流式期间只读这份缓存做二分——逐锚点 getBoundingClientRect 在
-   *  content-visibility 下会强制每个屏外子树布局（长会话每帧数百次同步布局） */
+   *  滚动帧只读这份缓存，不做任何同步布局；停稳后按窗口重测（measureWindow），
+   *  不再逐锚点全量查——content-visibility 下每次查询都参与布局。 */
   const centersRef = useRef<number[]>([]);
-  /** 坐标缓存失效：尺寸变化/滚动停稳/内容高度变化后需重测一次 */
+  /** 坐标缓存失效：尺寸变化/滚动停稳/内容高度变化后需按窗口重测一次 */
   const geometryDirtyRef = useRef(true);
   /** 滚动停稳重测的去抖计时器 */
   const scrollSettleTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
@@ -165,27 +186,107 @@ export function ThreadPreviewRail() {
   }, []);
 
   /**
-   * 重测坐标缓存：from 之前的条目保留（尾部追加新锚点时增量测），之后全部重测。
-   * 只在「锚点集合变化 / 尺寸变化 / 滚动停稳」时调用——绝不放进滚动帧：
-   * 逐锚点 getBoundingClientRect 在 content-visibility 下会强制屏外子树布局，
-   * 长会话里每帧一次就是秒级 long task。
+   * 重测一段锚点（闭区间）的坐标缓存。viewportTop/scrollTop 只取一次：
+   * 先读视口 rect 触发一次布局，再取 scrollTop——内容收缩时浏览器可能把
+   * scrollTop 夹小，先读后取才能拿到最终值。逐条 getBoundingClientRect 在
+   * content-visibility 下会强制屏外子树布局，所以调用方必须给窄区间。
    */
-  const measureCenters = useCallback((from = 0) => {
+  const measureRange = useCallback((from: number, to: number) => {
     const viewport = viewportRef.current;
     const ordered = orderedRef.current;
     if (!viewport) return;
     const viewportTop = viewport.getBoundingClientRect().top;
     const scrollTop = viewport.scrollTop;
     const centers = centersRef.current;
-    const start = Math.min(Math.max(from, 0), ordered.length);
-    // 截到 start 后逐项补齐：长度恒等于 ordered.length（from 之前的缓存保留）
-    centers.length = start;
-    for (let i = start; i < ordered.length; i++) {
-      const rect = ordered[i]!.el.getBoundingClientRect();
+    const start = Math.max(0, from);
+    const end = Math.min(to, ordered.length - 1);
+    for (let i = start; i <= end; i++) {
+      const el = ordered[i]!.el;
+      // 被换掉/卸载的元素不参与测量：保留旧估计，等下一次同步重建
+      if (!el.isConnected) continue;
+      const rect = el.getBoundingClientRect();
       centers[i] = rect.top - viewportTop + scrollTop + rect.height / 2;
     }
-    geometryDirtyRef.current = false;
   }, []);
+
+  /**
+   * 只重测「离视口中心最近的那一段刻度」，而不是全量 N 个。
+   *
+   * 激活项只取决于离视口中心最近的刻度；全量测量在长会话里是几百次
+   * getBoundingClientRect（content-visibility 下每次查询都参与布局），
+   * 滚动停稳后那一下就是长任务。这里按缓存坐标二分出候选并测一小窗；
+   * 若目标落在窗口外（占位尺寸换真实高度把缓存带偏了），用窗口内实测
+   * 行距外推目标下标，直接跳到落点窗口再测——**不测扫过的区段**，否则
+   * 一次远跳（首次装载后停稳、拖滚动条）等于把中途所有锚点全量扫一遍。
+   *
+   * 返回最近刻度的下标（-1 = 没有刻度）。结果取最后一次窗口内的最近项，
+   * 不依赖全局坐标数组单调：缓存里的估计值只用来挑起点。
+   */
+  const measureWindow = useCallback(
+    (target: number): number => {
+      const viewport = viewportRef.current;
+      const ordered = orderedRef.current;
+      const centers = centersRef.current;
+      const count = ordered.length;
+      if (!viewport || count === 0) return -1;
+
+      // centers 与 ordered 等长：追加段先用行距估位，保证二分能挑出起点
+      if (centers.length > count) centers.length = count;
+      for (let i = centers.length; i < count; i++) {
+        centers[i] = i === 0 ? 0 : centers[i - 1]! + APPENDED_PITCH_ESTIMATE;
+      }
+
+      /** 当前测量窗内离 target 最近的刻度（窗口按文档序连续） */
+      const nearestInWindow = (from: number, to: number): number => {
+        let nearest = from;
+        let nearestDistance = Math.abs(centers[from]! - target);
+        for (let i = from + 1; i <= to; i++) {
+          const distance = Math.abs(centers[i]! - target);
+          if (distance < nearestDistance) {
+            nearest = i;
+            nearestDistance = distance;
+          }
+        }
+        return nearest;
+      };
+
+      const candidate = Math.max(0, nearestRoundAnchorIndex(centers, target));
+      let lo = Math.max(0, candidate - MEASURE_WINDOW);
+      let hi = Math.min(count - 1, candidate + MEASURE_WINDOW);
+      measureRange(lo, hi);
+
+      for (let probe = 0; probe < MAX_WINDOW_PROBES; probe++) {
+        // 目标已夹在窗口两端之间：窗口内的最近项就是全局最近项
+        if (centers[lo]! <= target && target <= centers[hi]!) break;
+        const pitch = Math.max(
+          1,
+          (centers[hi]! - centers[lo]!) / Math.max(1, hi - lo),
+        );
+        if (target < centers[lo]!) {
+          if (lo === 0) break;
+          const jump = Math.max(
+            4,
+            Math.ceil((centers[lo]! - target) / pitch),
+          );
+          lo = Math.max(0, lo - jump);
+          hi = Math.min(count - 1, lo + MEASURE_WINDOW * 2);
+        } else {
+          if (hi === count - 1) break;
+          const jump = Math.max(
+            4,
+            Math.ceil((target - centers[hi]!) / pitch),
+          );
+          hi = Math.min(count - 1, hi + jump);
+          lo = Math.max(0, hi - MEASURE_WINDOW * 2);
+        }
+        measureRange(lo, hi);
+      }
+
+      geometryDirtyRef.current = false;
+      return nearestInWindow(lo, hi);
+    },
+    [measureRange],
+  );
 
   const updateActiveItem = useCallback(() => {
     const viewport = viewportRef.current;
@@ -205,19 +306,22 @@ export function ThreadPreviewRail() {
       return;
     }
 
-    // 滚动帧只读缓存做二分；缓存失效（尺寸变化/首帧/停稳后）才补测一次
-    if (
+    // 滚动帧只读缓存做二分；缓存失效（尺寸变化/首帧/停稳后）才补测一次，
+    // 且只测视口中心附近的窗口
+    const target = viewport.scrollTop + viewport.clientHeight / 2;
+    const measured =
       geometryDirtyRef.current ||
       centersRef.current.length !== ordered.length
-    ) {
-      span("刻度条-测坐标", () => measureCenters());
-    }
-    const target = viewport.scrollTop + viewport.clientHeight / 2;
-    const index = nearestRoundAnchorIndex(centersRef.current, target);
+        ? span("刻度条-测坐标", () => measureWindow(target))
+        : -1;
+    const index =
+      measured >= 0
+        ? measured
+        : nearestRoundAnchorIndex(centersRef.current, target);
     const nearestId = ordered[index]?.id;
     if (!nearestId) return;
     setActiveId((current) => (current === nearestId ? current : nearestId));
-  }, [measureCenters]);
+  }, [measureWindow]);
 
   /** 重建刻度列表；返回锚点集合是否发生变化（新增/移除/换位） */
   const syncItems = useCallback((): boolean => {
@@ -260,30 +364,40 @@ export function ThreadPreviewRail() {
       return {
         id,
         label: `第 ${keptIndex + 1} 轮`,
-        ariaLabel: `Go to conversation round ${keptIndex + 1} of ${kept.length}`,
+        // 刻度 aria-label 不带总轮数：带上的话每新增一轮，全部刻度的标签
+        // 都会变，React.memo 全部失效（等于回到整条重渲）。总数放在刻度条
+        // 的导航区标签上（见 PreviewRail 的 label），读屏进区域时一次听全
+        ariaLabel: `Go to conversation round ${keptIndex + 1}`,
       };
     });
 
-    // 锚点集合是否变化：流式文本变更不换元素（id 也稳定），据此只在真正
-    // 增删/换位时重测坐标缓存。新消息只会长在末尾 → 前缀坐标仍然有效，
-    // 只增量测新增段；中段插入/换位才全量重测
+    // 锚点集合是否变化：流式文本变更不换元素（id 也稳定），据此只判断真正
+    // 的增删/换位。坐标留到激活判定时按窗口测量——集合变化可能一次新增/换位
+    // 很多（装载历史），在同步里逐锚点测就是同步布局大头
     const prevOrdered = orderedRef.current;
     const shared = Math.min(prevOrdered.length, ordered.length);
     let changed = prevOrdered.length !== ordered.length;
-    let measureFrom = shared;
     for (let i = 0; i < shared; i++) {
       if (
         prevOrdered[i]!.id !== ordered[i]!.id ||
         prevOrdered[i]!.el !== ordered[i]!.el
       ) {
         changed = true;
-        measureFrom = i;
         break;
       }
     }
     targetsRef.current = targets;
     orderedRef.current = ordered;
-    if (changed) measureCenters(measureFrom);
+    if (changed) {
+      // centers 与 ordered 等长：追加段先按行距估位（保持二分单调），真实
+      // 坐标由下一次窗口测量就地覆盖
+      const centers = centersRef.current;
+      if (centers.length > ordered.length) centers.length = ordered.length;
+      for (let i = centers.length; i < ordered.length; i++) {
+        centers[i] = i === 0 ? 0 : centers[i - 1]! + APPENDED_PITCH_ESTIMATE;
+      }
+      geometryDirtyRef.current = true;
+    }
     setItems((current) => {
       const unchanged =
         current.length === nextItems.length &&
@@ -293,11 +407,22 @@ export function ThreadPreviewRail() {
             item.label === nextItems[index]?.label &&
             item.ariaLabel === nextItems[index]?.ariaLabel,
         );
-      return unchanged ? current : nextItems;
+      if (unchanged) return current;
+      // 逐项复用没变的旧对象：刻度的 React.memo 据此跳过重渲——新消息只让
+      // 末尾那枚刻度换新对象，前面 N-1 枚的引用保持不变
+      return nextItems.map((item, index) => {
+        const previous = current[index];
+        return previous &&
+          previous.id === item.id &&
+          previous.label === item.label &&
+          previous.ariaLabel === item.ariaLabel
+          ? previous
+          : item;
+      });
     });
     setOverflowing(viewport.scrollHeight > viewport.clientHeight + 1);
     return changed;
-  }, [measureCenters]);
+  }, []);
 
   const scheduleSync = useCallback(() => {
     if (syncFrameRef.current) cancelAnimationFrame(syncFrameRef.current);
@@ -326,18 +451,33 @@ export function ThreadPreviewRail() {
     });
   }, [updateActiveItem]);
 
-  // 视口监听：消息增删 → 重建刻度；滚动/尺寸变化 → 更新激活项。
-  // 只监听 childList（消息元素增删），不监听 characterData：流式文本逐 token
-  // 变更曾让每次变更都跑一遍全 viewport 的 querySelectorAll + pickRoundAnchors，
-  // DOM 越大越卡；现在预览文本悬停现取，流式文本变化不再需要任何重算。
+  // 视口监听：锚点元素增删 → 重建刻度；滚动/尺寸变化 → 更新激活项。
+  // 只监听 childList，不监听 characterData：流式文本逐 token 变更曾让每次变更
+  // 都跑一遍全 viewport 的 querySelectorAll + pickRoundAnchors，DOM 越大越卡；
+  // 现在预览文本悬停现取，流式文本变化不再需要任何重算。childList 也要按
+  // 「是否碰了锚点」筛：markdown 落块同样是 childList，但那些节点不是锚点，
+  // 不筛的话流式每暂停一次就全量重扫一遍。
   useEffect(() => {
     const viewport = findViewport();
     if (!viewport) return;
 
     scheduleSync();
 
-    const mutationObserver = new MutationObserver(() => {
-      scheduleSyncDebounced();
+    const mutationObserver = new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (mutationTouchesAnchor(node)) {
+            scheduleSyncDebounced();
+            return;
+          }
+        }
+        for (const node of record.removedNodes) {
+          if (mutationTouchesAnchor(node)) {
+            scheduleSyncDebounced();
+            return;
+          }
+        }
+      }
     });
     mutationObserver.observe(viewport, {
       childList: true,
@@ -374,7 +514,7 @@ export function ThreadPreviewRail() {
           });
     if (footer && footerObserver) footerObserver.observe(footer);
 
-    // 滚动帧只读坐标缓存（O(log n)，零同步布局）；停稳后再补一次全量重测，
+    // 滚动帧只读坐标缓存（O(log n)，零同步布局）；停稳后再补一次窗口重测，
     // 纠正 content-visibility 占位尺寸换真实高度带来的漂移
     const handleScroll = () => {
       scheduleActive();
@@ -612,7 +752,11 @@ export function ThreadPreviewRail() {
           >
             <PreviewRail
               items={items}
-              label="Message navigation"
+              // 总轮数放在导航区标签：刻度自身的 aria-label 不带总数，
+              // 否则新增一轮会让全部刻度换标签、memo 全失效
+              label={`Message navigation, ${items.length} ${
+                items.length === 1 ? "round" : "rounds"
+              }`}
               activeId={activeId}
               onItemSelect={scrollToItem}
               renderPreview={renderPreview}

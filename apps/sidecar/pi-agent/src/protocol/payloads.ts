@@ -28,11 +28,12 @@ export function maskApiKey(key: string): string {
 /** 子智能体清单应答负载：设置页与所有变更命令共用同一形状（改后即见）。
  * scope = "plugin" 的条目单列在 pluginAgents——子智能体设置页只渲染常规三层，
  * 插件子智能体由输入框 `@` 提及与插件详情消费 */
-export async function subagentsPayload(cwd?: string) {
-  // 项目附加目录：历史定义只读兼容；stateKey 已在加载层重挂到主目录
+export async function subagentsPayload(cwd?: string, projectId?: string | null) {
+  // 项目附加目录：历史定义只读兼容；stateKey 已在加载层重挂到主目录。
+  // 共享主目录必须按 projectId 取附加目录，否则会读入另一个空间的只读层。
   const r = await loadSubagentDefinitions({
     cwd,
-    extraDirs: cwd ? projectExtraDirs(cwd) : undefined,
+    extraDirs: cwd ? projectExtraDirs(cwd, projectId) : undefined,
   });
   const toEntry = (e: (typeof r.entries)[number]) => ({
     name: e.name,
@@ -107,8 +108,12 @@ export async function skillsPayload(cwd?: string) {
  * layer = "plugin" 的条目单列在 pluginServers——MCP 设置页把它们放在只读的
  * 「插件 MCP」分组（可连接/启停，编辑在插件详情），输入框 `/` 菜单与插件
  * 详情也消费这份清单 */
-export async function mcpServersPayload(cwd?: string) {
-  const r = await loadMcpServers(cwd);
+export async function mcpServersPayload(
+  cwd?: string,
+  projectId?: string | null,
+) {
+  // 共享主目录时附加目录只读层必须按 projectId 归属，不能猜第一个命中项目
+  const r = await loadMcpServers(cwd, projectId);
   const statuses = new Map(mcpManager.listStatuses(r.defs).map((s) => [s.name, s]));
   const toEntry = async (def: (typeof r.defs)[number]) => {
     // configHash 供设置页判断「编辑配置后原密钥绑定是否还适用于新配置」；
@@ -165,8 +170,11 @@ export async function mcpServersPayload(cwd?: string) {
 }
 
 /** 变更后的连接池热重载：以当前启用集合 diff，断开被删/改/禁用的服务器 */
-export async function reloadMcpConnections(cwd?: string): Promise<void> {
-  const defs = await activeMcpServers(cwd);
+export async function reloadMcpConnections(
+  cwd?: string,
+  projectId?: string | null,
+): Promise<void> {
+  const defs = await activeMcpServers(cwd, projectId);
   const keep = new Set(defs.map((d) => d.name));
   // 连接池里有、当前启用集合里没有的条目 = 被删除/禁用/换工作区淘汰：
   // 一并清掉工具缓存，避免重加同名同配置服务器时先读到旧工具面。
@@ -185,17 +193,23 @@ export async function reloadMcpConnections(cwd?: string): Promise<void> {
  * mcpServers 组件，启停/卸载会翻转网关在场与否）。
  * hooks 本就每次调用实时读（activePluginHooks 签名缓存），无需显式刷新。
  */
-export async function reloadAllPluginComponents(cwd?: string): Promise<void> {
+export async function reloadAllPluginComponents(
+  cwd?: string,
+  projectId?: string | null,
+): Promise<void> {
   await Promise.all([reloadSkills(), reloadSubagents()]);
-  await reloadMcpConnections(cwd);
+  await reloadMcpConnections(cwd, projectId);
   await reloadMcpToolsIfPresenceChanged();
 }
 
 /** 插件清单应答负载：市场页「已装插件」与变更命令共用同一形状 */
-export async function pluginsPayload(cwd?: string) {
+export async function pluginsPayload(
+  cwd?: string,
+  projectId?: string | null,
+) {
   const plugins = listInstalledPlugins();
   // 装后配置三态与 loadSync 注入共用同一份快照（loadCache 命中，无额外开销）
-  const mcpDefs = loadMcpServersSync(cwd).defs;
+  const mcpDefs = loadMcpServersSync(cwd, projectId).defs;
   const secretRows = await secretList();
   return {
     type: "plugins" as const,

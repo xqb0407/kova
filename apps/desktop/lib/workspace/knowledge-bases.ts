@@ -18,6 +18,16 @@
 import { t } from "@/lib/i18n";
 import { isDesktop } from "@/lib/desktop-env";
 import {
+  KB_MANIFEST_REL,
+  USER_KB_ROOT,
+  WORKSPACE_KB_ROOT,
+  kbDisplayName,
+  pickKbTarget,
+  sanitizeKbFolderName,
+  uniqueKbFolderName,
+  type KbTarget,
+} from "knowledge-core";
+import {
   libraryFileMetaDelete,
   libraryFileMetaMove,
 } from "./library-note-meta";
@@ -34,14 +44,8 @@ async function fs(): Promise<FsModule> {
   return import("./fs");
 }
 
-/** 清单文件（库根相对） */
-export const KB_MANIFEST_REL = ".knowledge-bases.json";
-
-/** 用户级 KB 的父目录（库根相对） */
-export const USER_KB_ROOT = "知识库";
-
-/** 工作区级 KB 的父目录前缀（库根相对；与划词笔记落点同一层） */
-export const WORKSPACE_KB_ROOT = "项目";
+/** 清单文件 / KB 父目录常量与 sidecar 共用同一份（见 knowledge-core）。 */
+export { KB_MANIFEST_REL, USER_KB_ROOT, WORKSPACE_KB_ROOT };
 
 export type KnowledgeBaseScope = "user" | "workspace";
 
@@ -115,33 +119,14 @@ export function parseManifest(raw: string | null | undefined): KbManifest {
   return { version: 1, kbs: out };
 }
 
-/** 名称 → 文件夹段：非法字符替换、空白折叠、去掉开头的点（点目录会被
- *  library_scan 当隐藏项跳过，KB 内容就"看不见"了） */
+/** 名称 → 文件夹段：规则与 sidecar kb_write 共用（knowledge-core）。 */
 export function sanitizeKbName(name: string): string {
-  const safe = name
-    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, "-")
-    .replace(/\s+/g, " ")
-    .trim()
-    .replace(/^\.+/, "")
-    .trim();
-  return safe || t("library.kb.untitled");
+  return sanitizeKbFolderName(name, t("library.kb.untitled"));
 }
 
-/** 同级去重命名：name、name 2、name 3…（existing 含兄弟文件夹的磁盘名）。
- *  Windows 文件系统大小写不敏感：比较按小写折叠，否则「手册」与「手册 」之外
- *  仅大小写不同的名字会在 mkdir/rename 时撞 already-exists。 */
+/** 同级去重命名：规则与 sidecar kb_write 共用（knowledge-core）。 */
 export function uniqueFolderName(existing: Iterable<string>, name: string): string {
-  const taken = new Set([...existing].map((n) => n.toLowerCase()));
-  const probe = name.toLowerCase();
-  if (!taken.has(probe)) return name;
-  // 输入已带序号（「docs 2」撞「DOCS 2」）：从下一个数续号，别产出「docs 2 2」
-  const numbered = /^(.*?)\s+(\d+)$/u.exec(name);
-  const base = numbered?.[1] ?? name;
-  const start = numbered ? Number(numbered[2]) + 1 : 2;
-  for (let i = start; ; i += 1) {
-    const candidate = `${base} ${i}`;
-    if (!taken.has(candidate.toLowerCase())) return candidate;
-  }
+  return uniqueKbFolderName(existing, name);
 }
 
 /** KB 父目录（库根相对）：用户级 = 知识库，工作区级 = 项目/<工作区目录名> */
@@ -152,58 +137,17 @@ export function kbParentDir(kb: Pick<KnowledgeBase, "scope" | "workspaceDir">): 
   return USER_KB_ROOT;
 }
 
-export interface NoteTarget {
-  /** 笔记落点的 KB 文件夹（库根相对）；missing 非空时为 null */
-  folder: string | null;
-  /** 命中的 KB id（命中时） */
-  kbId: string | null;
-  /** 需要懒创建的默认 KB 类型（未命中时） */
-  missing: "workspace-default" | "user-inbox" | null;
-}
+/** 笔记落点（类型/规则见 knowledge-core 的 KbTarget/pickKbTarget）。 */
+export type NoteTarget = KbTarget;
 
-/** 工作区 KB 归属匹配：有项目 id 且能命中时只认 id（不同项目目录同名也
- *  不会串库）；id 没命中时只回退到**未记归属**的存量 KB（已明确绑别的
- *  项目的不抢），按落盘目录名匹配。 */
-function workspaceKbsFor(
-  kbs: readonly KnowledgeBase[],
-  workspaceDir: string,
-  workspaceId?: string,
-): KnowledgeBase[] {
-  const scoped = kbs.filter((kb) => kb.scope === "workspace");
-  if (workspaceId) {
-    const byId = scoped.filter((kb) => kb.workspaceIds.includes(workspaceId));
-    if (byId.length > 0) return byId;
-    return scoped.filter(
-      (kb) => kb.workspaceIds.length === 0 && kb.workspaceDir === workspaceDir,
-    );
-  }
-  return scoped.filter((kb) => kb.workspaceDir === workspaceDir);
-}
-
-/** 划词/存为笔记落点：
- *  - 工作区会话 → 该项目下**已有的**知识库（用户手建的优先于懒创建的默认
- *    库；多个手建取清单尾部 = 最近创建）。项目里一个 KB 都没有时才落
- *    missing=workspace-default，由调用方懒创建。
- *  - 无工作区（任务会话）→ 用户级默认 KB（全局资料库）。
- *  纯函数，懒创建由调用方执行。 */
+/** 划词/存为笔记落点：与 sidecar kb_write 共用同一套匹配规则，
+ *  避免「界面落项目库、agent 落全局库」的分叉。 */
 export function pickNoteTarget(
   kbs: readonly KnowledgeBase[],
   workspaceDir: string | null | undefined,
   workspaceId?: string,
 ): NoteTarget {
-  if (workspaceDir) {
-    const matching = workspaceKbsFor(kbs, workspaceDir, workspaceId);
-    if (matching.length > 0) {
-      // 默认库只是兜底：手建过项目 KB 就进手建的，不再往默认库里塞
-      const custom = matching.filter((kb) => !kb.default);
-      const hit = (custom.length > 0 ? custom : matching).at(-1)!;
-      return { folder: hit.folder, kbId: hit.id, missing: null };
-    }
-    return { folder: null, kbId: null, missing: "workspace-default" };
-  }
-  const inbox = kbs.find((kb) => kb.scope === "user" && kb.default);
-  if (inbox) return { folder: inbox.folder, kbId: inbox.id, missing: null };
-  return { folder: null, kbId: null, missing: "user-inbox" };
+  return pickKbTarget(kbs, workspaceDir, workspaceId);
 }
 
 /* ------------------------------ 异步 API ------------------------------ */
@@ -237,10 +181,9 @@ function withManifestLock<T>(fn: () => Promise<T>): Promise<T> {
   return run;
 }
 
-/** 文件夹去重后展示名同步加序号（否则列表里出现两个同名 KB，分不清谁是谁）。
- *  导出供单测。 */
+/** 文件夹去重后展示名同步加序号（规则与 sidecar kb_write 共用）。 */
 export function displayNameFor(name: string, base: string, folderName: string): string {
-  return folderName === base ? name : `${name}${folderName.slice(base.length)}`;
+  return kbDisplayName(name, base, folderName);
 }
 
 /** 历史懒创建的默认库内置名（改名迁移认中文/英文两种，含同级去重序号）。

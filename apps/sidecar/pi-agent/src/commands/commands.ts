@@ -161,14 +161,18 @@ function scanDir(dir: string, source: CommandSource): Map<string, CommandDef> {
  * 各一次），读盘成本相对一次模型请求可忽略——换来零陈旧问题（mtime 同毫秒
  * 粒度不够，签名方案救不了同毫秒改文件，实测踩过）。
  */
-/** 项目附加目录（历史工作区配置只读兜底；主目录仍最后覆盖） */
-function projectExtraCommandDirs(cwd: string): string[] {
-  return projectExtraDirs(cwd);
+/** 项目附加目录（历史工作区配置只读兜底；主目录仍最后覆盖）。
+ *  共享主目录必须按 projectId 取附加目录，否则会读入另一个空间的命令。 */
+function projectExtraCommandDirs(
+  cwd: string,
+  projectId?: string | null,
+): string[] {
+  return projectExtraDirs(cwd, projectId);
 }
 
 function discover(
   cwd: string | undefined,
-  opts?: { skipWorkspace?: boolean },
+  opts?: { skipWorkspace?: boolean; projectId?: string | null },
 ): Map<string, CommandDef> {
   const defs = new Map<string, CommandDef>();
   for (const b of BUILTIN_COMMANDS) defs.set(b.name, { ...b });
@@ -185,7 +189,7 @@ function discover(
   }
   if (cwd && !opts?.skipWorkspace) {
     // 附加目录的历史命令：只读兜底（项目主目录随后覆盖同名项）
-    for (const dir of projectExtraCommandDirs(cwd)) {
+    for (const dir of projectExtraCommandDirs(cwd, opts?.projectId)) {
       for (const [, def] of scanDir(join(dir, ".kova", "commands"), "workspace")) {
         if (!RESERVED_FRONTEND_NAMES.has(def.name)) defs.set(def.name, def);
       }
@@ -198,8 +202,11 @@ function discover(
 }
 
 /** 命令清单（菜单水合用，按名排序） */
-export function commandsSnapshot(cwd?: string): CommandSummary[] {
-  return [...discover(cwd).values()]
+export function commandsSnapshot(
+  cwd?: string,
+  projectId?: string | null,
+): CommandSummary[] {
+  return [...discover(cwd, { projectId }).values()]
     .sort((a, b) => a.name.localeCompare(b.name))
     .map(({ name, description, argumentHint, icon, source, body }) => ({
       name,

@@ -316,6 +316,7 @@ export const zhChat = {
     newRemoteProject: "新建远程项目…",
     switchFailed: "切换失败：{error}",
     branch: "Git 分支",
+    repoLabel: "仓库",
     uncommittedChanges: "{count} 个未提交变更",
     searchBranches: "搜索分支",
     branchLabel: "分支",
@@ -325,6 +326,10 @@ export const zhChat = {
     newBranchPlaceholder: "新分支名",
     checkout: "检出",
     createAndCheckout: "创建并检出新分支…",
+    checkoutDisabledRunning: "任务运行中，检出已禁用",
+    checkoutDirtyConflict:
+      "有未提交的更改会被覆盖，请先提交或暂存后再切换分支。",
+    checkoutWorktreeConflict: "该分支已在另一个 worktree 中检出。",
     gitGraph: "Git 图谱",
     optimizingAria: "正在优化提示词",
     stopWithQueue: "停止生成（排队消息保留，可点继续发送）",

@@ -15,7 +15,10 @@ import {
   COMMAND_ICON_CHOICES,
   DEFAULT_COMMAND_ICON_KEY,
 } from "@/lib/commands/command-icons";
-import { pathBasename } from "@/lib/workspace/workspace-store";
+import {
+  pathBasename,
+  useWorkspaceProjectId,
+} from "@/lib/workspace/workspace-store";
 import {
   sameProjectPath,
   useProjectWorkspaceDir,
@@ -93,6 +96,8 @@ type Draft = {
   scope: "workspace" | "global";
   /** 工作区命令的落点项目目录（scope=global 时不用） */
   cwd: string;
+  /** 落点目录所属的项目空间（共享主目录时区分附加目录只读层） */
+  projectId?: string | null;
   replaceName?: string;
 };
 
@@ -137,7 +142,11 @@ const snapshotOf = (draft: Draft): string =>
     replaceName: draft.replaceName ?? "",
   });
 
-const emptyDraft = (scope: "workspace" | "global", cwd = ""): Draft => ({
+const emptyDraft = (
+  scope: "workspace" | "global",
+  cwd = "",
+  projectId: string | null = null,
+): Draft => ({
   name: "",
   description: "",
   argumentHint: "",
@@ -145,11 +154,13 @@ const emptyDraft = (scope: "workspace" | "global", cwd = ""): Draft => ({
   body: "",
   scope,
   cwd,
+  projectId,
 });
 
 export const CommandsSettings: FC<{ embedded?: boolean }> = ({ embedded = false }) => {
   const t = useT();
   const workspace = useProjectWorkspaceDir();
+  const workspaceProjectId = useWorkspaceProjectId();
   const remoteWorkspace = useIsRemoteWorkspace(workspace);
   const { options: projectOptions } = useProjectScopeOptions();
   const projectDirs = useMemo(
@@ -159,13 +170,17 @@ export const CommandsSettings: FC<{ embedded?: boolean }> = ({ embedded = false 
   // 浏览态：层级 tab + 目标项目（工作区 tab）+ 列表搜索
   const [layer, setLayer] = useState<"global" | "workspace">("global");
   const [projectWs, setProjectWs] = useState<string | null | undefined>(undefined);
+  const [projectWsId, setProjectWsId] = useState<string | null>(null);
   const [listQuery, setListQuery] = useState("");
   const effectiveCwd = projectWs === undefined ? workspace : projectWs;
+  const effectiveProjectId =
+    projectWs === undefined ? workspaceProjectId : projectWsId;
 
   // 取数口径按 tab 分层：全局 tab 不带 cwd（不扫工作区层，init 显示为内置）；
   // 工作区 tab 带项目 cwd（工作区文件覆盖内置的语义只在项目语境里成立）
   const listCwd = layer === "workspace" ? effectiveCwd : null;
-  const base = useCustomCommands(listCwd);
+  const listProjectId = layer === "workspace" ? effectiveProjectId : null;
+  const base = useCustomCommands(listCwd, listProjectId);
   const [items, setItems] = useState<CustomCommand[]>(base);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [error, setError] = useState("");
@@ -207,11 +222,18 @@ export const CommandsSettings: FC<{ embedded?: boolean }> = ({ embedded = false 
 
   const startNew = (scope: "workspace" | "global") => {
     setError("");
+    const fallback = projectOptions[0];
     const cwd =
       scope === "workspace"
-        ? (effectiveCwd ?? projectOptions[0]?.primary ?? "")
+        ? (effectiveCwd ?? fallback?.primary ?? "")
         : "";
-    const next = emptyDraft(scope, cwd);
+    const projectId =
+      scope === "workspace"
+        ? effectiveCwd
+          ? effectiveProjectId
+          : (fallback?.id ?? null)
+        : null;
+    const next = emptyDraft(scope, cwd, projectId);
     draftInitialRef.current = snapshotOf(next);
     setDraft(next);
   };
@@ -228,6 +250,9 @@ export const CommandsSettings: FC<{ embedded?: boolean }> = ({ embedded = false 
         body: c.body ?? "",
         scope: "workspace",
         cwd: effectiveCwd ?? projectDirs[0] ?? "",
+        projectId: effectiveCwd
+          ? effectiveProjectId
+          : (projectOptions[0]?.id ?? null),
       };
       draftInitialRef.current = snapshotOf(next);
       setDraft(next);
@@ -258,6 +283,7 @@ export const CommandsSettings: FC<{ embedded?: boolean }> = ({ embedded = false 
     try {
       const list = await saveCommand({
         cwd: draft.scope === "workspace" ? draft.cwd : null,
+        projectId: draft.scope === "workspace" ? draft.projectId ?? null : null,
         scope: draft.scope,
         name: draft.name,
         description: draft.description,
@@ -272,7 +298,7 @@ export const CommandsSettings: FC<{ embedded?: boolean }> = ({ embedded = false 
       // 补刷一次，避免响应快照让列表瞬态丢项（单槽缓存保证这里必然回源）
       const saveCwd = draft.scope === "workspace" ? draft.cwd : null;
       if (saveCwd !== listCwd) {
-        void fetchCustomCommands(listCwd)
+        void fetchCustomCommands(listCwd, listProjectId)
           .then((fresh) => setItems(fresh))
           .catch(() => {});
       }
@@ -288,7 +314,12 @@ export const CommandsSettings: FC<{ embedded?: boolean }> = ({ embedded = false 
     setBusy(true);
     setError("");
     try {
-      const list = await deleteCommand({ cwd: listCwd, scope, name });
+      const list = await deleteCommand({
+        cwd: listCwd,
+        projectId: listProjectId,
+        scope,
+        name,
+      });
       setItems(list);
       setConfirmName(null);
     } catch (err) {
@@ -378,13 +409,20 @@ export const CommandsSettings: FC<{ embedded?: boolean }> = ({ embedded = false 
         {layer === "workspace" ? (
           <ProjectScopeMenu
             value={effectiveCwd}
+            selectedProjectId={effectiveProjectId}
             following={projectWs === undefined}
             className="w-52 shrink-0"
-            onChange={(dir) => {
-              setProjectWs(dir === workspace ? undefined : dir);
+            onChange={(dir, projectId) => {
+              const following =
+                dir === workspace && projectId === workspaceProjectId;
+              setProjectWs(following ? undefined : dir);
+              setProjectWsId(following ? null : projectId);
               setLayer("workspace");
             }}
-            onFollowCurrent={() => setProjectWs(undefined)}
+            onFollowCurrent={() => {
+              setProjectWs(undefined);
+              setProjectWsId(null);
+            }}
           />
         ) : null}
         <span className="text-muted-foreground text-sm leading-relaxed">

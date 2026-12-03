@@ -58,6 +58,7 @@ import type {
 } from "@/lib/pi/pi-bridge";
 import { getLocale, useT } from "@/lib/i18n";
 import { useProjectWorkspaceDir } from "@/lib/pi/pi-projects";
+import { useWorkspaceProjectId } from "@/lib/workspace/workspace-store";
 import { ProjectScopeMenu } from "@/components/settings/components/project-scope-menu";
 
 /* 重依赖（CodeMirror / Streamdown）走异步分块：点开才拉取，不进设置页首屏包 */
@@ -109,13 +110,16 @@ const MemoryFileBrowser: FC<{
   rowBusy: string | null;
   // 工作区目录切换（仅工作区页签显示）：查看来源可与主界面当前工作区解耦
   following: boolean;
-  onSwitchCwd: (dir: string) => void;
+  /** 已选项目空间（共享主目录时选择器回显用；记忆文件按主目录存取） */
+  selectedProjectId?: string | null;
+  onSwitchCwd: (dir: string, projectId: string | null) => void;
   onFollowCurrent: () => void;
 }> = (props) => {
   const {
     scopeTab,
     onScopeTabChange,
     workspaceCwd,
+    selectedProjectId,
     scopeState,
     files,
     dailyHint,
@@ -154,8 +158,9 @@ const MemoryFileBrowser: FC<{
         {scopeTab === "workspace" && (
           <ProjectScopeMenu
             value={workspaceCwd}
+            selectedProjectId={selectedProjectId}
             following={following}
-            onChange={onSwitchCwd}
+            onChange={(dir, projectId) => onSwitchCwd(dir, projectId)}
             onFollowCurrent={onFollowCurrent}
           />
         )}
@@ -288,10 +293,15 @@ export const MemorySettings: FC = () => {
   const t = useT();
   const config = useMemoryConfig();
   const workspaceCwd = useProjectWorkspaceDir();
+  const workspaceProjectId = useWorkspaceProjectId();
   // 工作区页签查看哪个目录：overrideCwd 为 null 时跟随主界面当前工作区，
-  // 手动切换/浏览仅改变本页的查看目标（打开/编辑都按它走），不影响主界面选择
+  // 手动切换/浏览仅改变本页的查看目标（打开/编辑都按它走），不影响主界面选择。
+  // projectId 仅用于选择器回显（记忆文件按主目录存取）。
   const [overrideCwd, setOverrideCwd] = useState<string | null>(null);
+  const [overrideProjectId, setOverrideProjectId] = useState<string | null>(null);
   const viewingCwd = overrideCwd ?? workspaceCwd;
+  const viewingProjectId =
+    overrideCwd === null ? workspaceProjectId : overrideProjectId;
   const [saveState, setSaveState] = useState<SaveState>("saved");
   const [scopes, setScopes] = useState<{
     global: PiMemoryScopeState;
@@ -539,8 +549,17 @@ export const MemorySettings: FC = () => {
           onDeleteFile={setConfirmDelete}
           rowBusy={rowBusy}
           following={!overrideCwd}
-          onSwitchCwd={(dir) => setOverrideCwd(dir === workspaceCwd ? null : dir)}
-          onFollowCurrent={() => setOverrideCwd(null)}
+          selectedProjectId={viewingProjectId}
+          onSwitchCwd={(dir, projectId) => {
+            const following =
+              dir === workspaceCwd && projectId === workspaceProjectId;
+            setOverrideCwd(following ? null : dir);
+            setOverrideProjectId(following ? null : projectId);
+          }}
+          onFollowCurrent={() => {
+            setOverrideCwd(null);
+            setOverrideProjectId(null);
+          }}
         />
 
         {/* 回收站：删除先落这里，可恢复/彻底删除/清空（彻底删除会连版本史一起清） */}
