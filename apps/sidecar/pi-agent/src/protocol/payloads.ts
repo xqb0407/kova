@@ -28,11 +28,12 @@ export function maskApiKey(key: string): string {
 /** 子智能体清单应答负载：设置页与所有变更命令共用同一形状（改后即见）。
  * scope = "plugin" 的条目单列在 pluginAgents——子智能体设置页只渲染常规三层，
  * 插件子智能体由输入框 `@` 提及与插件详情消费 */
-export async function subagentsPayload(cwd?: string) {
-  // 项目附加目录：历史定义只读兼容；stateKey 已在加载层重挂到主目录
+export async function subagentsPayload(cwd?: string, projectId?: string | null) {
+  // 项目附加目录：历史定义只读兼容；stateKey 已在加载层重挂到主目录。
+  // 共享主目录必须按 projectId 取附加目录，否则会读入另一个空间的只读层。
   const r = await loadSubagentDefinitions({
     cwd,
-    extraDirs: cwd ? projectExtraDirs(cwd) : undefined,
+    extraDirs: cwd ? projectExtraDirs(cwd, projectId) : undefined,
   });
   const toEntry = (e: (typeof r.entries)[number]) => ({
     name: e.name,
@@ -107,8 +108,12 @@ export async function skillsPayload(cwd?: string) {
  * layer = "plugin" 的条目单列在 pluginServers——MCP 设置页把它们放在只读的
  * 「插件 MCP」分组（可连接/启停，编辑在插件详情），输入框 `/` 菜单与插件
  * 详情也消费这份清单 */
-export async function mcpServersPayload(cwd?: string) {
-  const r = await loadMcpServers(cwd);
+export async function mcpServersPayload(
+  cwd?: string,
+  projectId?: string | null,
+) {
+  // 共享主目录时附加目录只读层必须按 projectId 归属，不能猜第一个命中项目
+  const r = await loadMcpServers(cwd, projectId);
   const statuses = new Map(mcpManager.listStatuses(r.defs).map((s) => [s.name, s]));
   const toEntry = async (def: (typeof r.defs)[number]) => {
     // configHash 供设置页判断「编辑配置后原密钥绑定是否还适用于新配置」；
@@ -192,10 +197,13 @@ export async function reloadAllPluginComponents(cwd?: string): Promise<void> {
 }
 
 /** 插件清单应答负载：市场页「已装插件」与变更命令共用同一形状 */
-export async function pluginsPayload(cwd?: string) {
+export async function pluginsPayload(
+  cwd?: string,
+  projectId?: string | null,
+) {
   const plugins = listInstalledPlugins();
   // 装后配置三态与 loadSync 注入共用同一份快照（loadCache 命中，无额外开销）
-  const mcpDefs = loadMcpServersSync(cwd).defs;
+  const mcpDefs = loadMcpServersSync(cwd, projectId).defs;
   const secretRows = await secretList();
   return {
     type: "plugins" as const,

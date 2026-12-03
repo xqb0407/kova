@@ -14,18 +14,29 @@ import type { CommandHandler } from "../command";
 
 /** cwd 字段收敛：项目内统一落主目录；缺省/空串回 undefined（全局+内置） */
 function cwdOf(msg: Record<string, unknown>): string | undefined {
-  return scopedCwd(msg.cwd);
+  return scopedCwd(msg.cwd, msg.projectId);
 }
 
-function sendSnapshot(reqId: string, cwd: string | undefined): void {
-  send({ id: reqId, type: "commands", commands: commandsSnapshot(cwd) });
+function sendSnapshot(
+  reqId: string,
+  cwd: string | undefined,
+  projectId?: unknown,
+): void {
+  send({
+    id: reqId,
+    type: "commands",
+    commands: commandsSnapshot(
+      cwd,
+      typeof projectId === "string" ? projectId : undefined,
+    ),
+  });
 }
 
 export const handlers: Record<string, CommandHandler> = {
   // 自定义命令清单（composer `/` 菜单）：cwd 由前端随请求带（当前工作区），
   // 缺省只列全局层与内置命令
   get_commands: async (reqId, msg) => {
-    sendSnapshot(reqId, cwdOf(msg));
+    sendSnapshot(reqId, cwdOf(msg), msg.projectId);
   },
 
   save_command: async (reqId, msg) => {
@@ -47,7 +58,7 @@ export const handlers: Record<string, CommandHandler> = {
         ? { replaceName: msg.replaceName.trim() }
         : {}),
     });
-    sendSnapshot(reqId, cwd);
+    sendSnapshot(reqId, cwd, msg.projectId);
   },
 
   delete_command: async (reqId, msg) => {
@@ -62,6 +73,6 @@ export const handlers: Record<string, CommandHandler> = {
       name: String(msg.name ?? ""),
       ...(cwd ? { cwd } : {}),
     });
-    sendSnapshot(reqId, cwd);
+    sendSnapshot(reqId, cwd, msg.projectId);
   },
 };

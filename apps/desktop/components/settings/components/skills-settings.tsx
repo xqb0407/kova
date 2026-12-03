@@ -59,7 +59,10 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { pathBasename } from "@/lib/workspace/workspace-store";
+import {
+  pathBasename,
+  useWorkspaceProjectId,
+} from "@/lib/workspace/workspace-store";
 import { useProjectWorkspaceDir } from "@/lib/pi/pi-projects";
 import {
   deleteSkill,
@@ -879,9 +882,14 @@ const SectionBatchMenu: FC<{
 export const SkillsSettings: FC<{ embedded?: boolean }> = ({ embedded = false }) => {
   const t = useT();
   const workspace = useProjectWorkspaceDir();
-  // 工作区级区块只选项目：overrideCwd 为 null 时跟随主界面当前工作区
+  const workspaceProjectId = useWorkspaceProjectId();
+  // 工作区级区块只选项目：overrideCwd 为 null 时跟随主界面当前工作区。
+  // projectId 仅用于选择器回显（配置写入以主目录为准，共享主目录即同一份配置）。
   const [overrideCwd, setOverrideCwd] = useState<string | null>(null);
+  const [overrideProjectId, setOverrideProjectId] = useState<string | null>(null);
   const viewingCwd = overrideCwd ?? workspace;
+  const viewingProjectId =
+    overrideCwd === null ? workspaceProjectId : overrideProjectId;
   const snap = useSkills(viewingCwd);
   const [query, setQuery] = useState("");
   const [refreshing, setRefreshing] = useState(false);
@@ -1162,11 +1170,19 @@ export const SkillsSettings: FC<{ embedded?: boolean }> = ({ embedded = false })
                     <>
                       <ProjectScopeMenu
                         value={viewingCwd}
+                        selectedProjectId={viewingProjectId}
                         following={!overrideCwd}
-                        onChange={(dir) =>
-                          setOverrideCwd(dir === workspace ? null : dir)
-                        }
-                        onFollowCurrent={() => setOverrideCwd(null)}
+                        onChange={(dir, projectId) => {
+                          const following =
+                            dir === workspace &&
+                            projectId === workspaceProjectId;
+                          setOverrideCwd(following ? null : dir);
+                          setOverrideProjectId(following ? null : projectId);
+                        }}
+                        onFollowCurrent={() => {
+                          setOverrideCwd(null);
+                          setOverrideProjectId(null);
+                        }}
                       />
                       <SectionBatchMenu
                         label={t("settings.skills.sectionWorkspace")}

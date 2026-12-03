@@ -69,7 +69,10 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { JsonCodeEditor } from "@/components/code/cm-json-editor";
-import { pathBasename } from "@/lib/workspace/workspace-store";
+import {
+  pathBasename,
+  useWorkspaceProjectId,
+} from "@/lib/workspace/workspace-store";
 import dynamic from "next/dynamic";
 import { connectorById } from "@/lib/connectors/catalog";
 import { PluginIcon } from "@/components/marketplace/plugin-icon";
@@ -348,7 +351,8 @@ const McpEditorDialog: FC<{
   onOpenChange: (open: boolean) => void;
   target: EditorTarget | null;
   workspaceCwd: string | null;
-}> = ({ open, onOpenChange, target, workspaceCwd }) => {
+  workspaceProjectId: string | null;
+}> = ({ open, onOpenChange, target, workspaceCwd, workspaceProjectId }) => {
   // 系统层命令也要带一个「当前会话工作区」的 cwd：sidecar 变更后会按该 cwd
   // 重调连接池；不带 cwd 会把 workspace 服务器全部判为不在启用集合里而断开。
   const t = useT();
@@ -453,7 +457,10 @@ const McpEditorDialog: FC<{
           layer === "workspace"
             ? workspaceCwd ?? undefined
             : activeWorkspace ?? undefined,
+        projectId:
+          layer === "workspace" ? workspaceProjectId ?? undefined : undefined,
         viewCwd: workspaceCwd,
+        viewProjectId: workspaceProjectId,
         ...(isEdit && target.mode === "edit" ? { name: target.entry.name } : {}),
         definition: draft,
         ...(sendSecretEnv ? { secretEnv } : {}),
@@ -1064,8 +1071,9 @@ const McpJsonImportDialog: FC<{
   onOpenChange: (open: boolean) => void;
   target: EditorTarget | null;
   workspaceCwd: string | null;
+  workspaceProjectId: string | null;
   servers: McpServerEntry[];
-}> = ({ open, onOpenChange, target, workspaceCwd, servers }) => {
+}> = ({ open, onOpenChange, target, workspaceCwd, workspaceProjectId, servers }) => {
   const t = useT();
   // 批量导入同样要区分「正在看的目录」和「当前会话工作区」
   const activeWorkspace = useProjectWorkspaceDir();
@@ -1124,7 +1132,10 @@ const McpJsonImportDialog: FC<{
               layer === "workspace"
                 ? workspaceCwd ?? undefined
                 : activeWorkspace ?? undefined,
+            projectId:
+              layer === "workspace" ? workspaceProjectId ?? undefined : undefined,
             viewCwd: workspaceCwd,
+            viewProjectId: workspaceProjectId,
             definition: draft,
           });
         } catch (err) {
@@ -1897,9 +1908,13 @@ const McpLogDialog: FC<{
 export const McpSettings: FC<{ embedded?: boolean }> = ({ embedded = false }) => {
   const t = useT();
   const workspace = useProjectWorkspaceDir();
+  const workspaceProjectId = useWorkspaceProjectId();
   const [overrideCwd, setOverrideCwd] = useState<string | null>(null);
+  const [overrideProjectId, setOverrideProjectId] = useState<string | null>(null);
   const viewingCwd = overrideCwd ?? workspace;
-  const snap = useMcpServers(viewingCwd);
+  const viewingProjectId =
+    overrideCwd === null ? workspaceProjectId : overrideProjectId;
+  const snap = useMcpServers(viewingCwd, viewingProjectId);
   const [scopeTab, setScopeTab] = useState<ScopeTab>("system");
   const [query, setQuery] = useState("");
   const [refreshing, setRefreshing] = useState(false);
@@ -1965,9 +1980,12 @@ export const McpSettings: FC<{ embedded?: boolean }> = ({ embedded = false }) =>
 
   /** 变更命令的 cwd：workspace 必须指向正在看的目录；system/plugin 是全局
    *  条目，用当前会话工作区重调连接池——否则设置页浏览别的目录时一点开关就会
-   *  把当前会话的 workspace 服务器判为不在启用集合而断开。 */
+   *  把当前会话的 workspace 服务器判为不在启用集合而断开。
+   *  projectId 与 cwd 配对：共享主目录时确定附加目录只读层归属。 */
   const commandCwd = (entry: McpServerEntry): string | null | undefined =>
     entry.layer === "workspace" ? viewingCwd : (workspace ?? undefined);
+  const commandProjectId = (entry: McpServerEntry): string | null =>
+    entry.layer === "workspace" ? (viewingProjectId ?? null) : (workspaceProjectId ?? null);
 
   const toggle = (entry: McpServerEntry, enabled: boolean) => {
     void setMcpServerEnabled(
@@ -1977,6 +1995,8 @@ export const McpSettings: FC<{ embedded?: boolean }> = ({ embedded = false }) =>
       commandCwd(entry),
       entry.pluginId,
       viewingCwd,
+      commandProjectId(entry),
+      viewingProjectId,
     )
       .then(() => {
         // 插件详情页的组件 enabled 状态来自 plugins 镜像；从 MCP 页改的开关
@@ -1997,6 +2017,8 @@ export const McpSettings: FC<{ embedded?: boolean }> = ({ embedded = false }) =>
       entry.name,
       commandCwd(entry),
       viewingCwd,
+      commandProjectId(entry),
+      viewingProjectId,
     ).catch(() => {});
     setConfirmDelete(null);
   };
@@ -2008,7 +2030,8 @@ export const McpSettings: FC<{ embedded?: boolean }> = ({ embedded = false }) =>
       const status = await testMcpServer(
         entry.layer,
         entry.name,
-        viewingCwd,
+        commandCwd(entry),
+        commandProjectId(entry),
       );
       if (status.state === "ready") {
         setTestResults((m) => ({ ...m, [entry.name]: "ok" }));
@@ -2049,7 +2072,8 @@ export const McpSettings: FC<{ embedded?: boolean }> = ({ embedded = false }) =>
     try {
       const started = await authorizeMcpServer(
         entry.name,
-        viewingCwd,
+        commandCwd(entry),
+        commandProjectId(entry),
       );
       if (started.authUrl) {
         setPendingAuth({
@@ -2088,7 +2112,9 @@ export const McpSettings: FC<{ embedded?: boolean }> = ({ embedded = false }) =>
         );
         return;
       }
-      if (frame.workspaceCwd !== viewingCwd) void refreshMcpServers(viewingCwd);
+      if (frame.workspaceCwd !== viewingCwd) {
+        void refreshMcpServers(viewingCwd, viewingProjectId);
+      }
       toast.success({ title: t("settings.mcp.authorizeDone", { name: frame.name }) });
     });
     return () => setMcpAuthHandler(null);
@@ -2117,6 +2143,8 @@ export const McpSettings: FC<{ embedded?: boolean }> = ({ embedded = false }) =>
         entry.name,
         commandCwd(entry),
         viewingCwd,
+        commandProjectId(entry),
+        viewingProjectId,
       );
     } catch (err) {
       setAuthorizeError(
@@ -2134,9 +2162,9 @@ export const McpSettings: FC<{ embedded?: boolean }> = ({ embedded = false }) =>
     // 当前工作区：连连接池一起重调（外部删掉 .mcp.json 后刷新即可断开旧连接）；
     // 浏览其它目录：只读清单，不能动全局池——那会把当前会话的服务器断掉。
     const run =
-      viewingCwd === workspace
-        ? reconcileMcpConnections(viewingCwd)
-        : refreshMcpServers(viewingCwd);
+      viewingCwd === workspace && viewingProjectId === workspaceProjectId
+        ? reconcileMcpConnections(viewingCwd, viewingProjectId)
+        : refreshMcpServers(viewingCwd, viewingProjectId);
     void run.finally(() => setRefreshing(false));
   };
 
@@ -2193,11 +2221,18 @@ export const McpSettings: FC<{ embedded?: boolean }> = ({ embedded = false }) =>
             {scopeTab === "workspace" && (
               <ProjectScopeMenu
                 value={viewingCwd}
+                selectedProjectId={viewingProjectId}
                 following={!overrideCwd}
-                onChange={(dir) =>
-                  setOverrideCwd(dir === workspace ? null : dir)
-                }
-                onFollowCurrent={() => setOverrideCwd(null)}
+                onChange={(dir, projectId) => {
+                  const following =
+                    dir === workspace && projectId === workspaceProjectId;
+                  setOverrideCwd(following ? null : dir);
+                  setOverrideProjectId(following ? null : projectId);
+                }}
+                onFollowCurrent={() => {
+                  setOverrideCwd(null);
+                  setOverrideProjectId(null);
+                }}
               />
             )}
             <span className="text-muted-foreground text-sm leading-relaxed">
@@ -2457,12 +2492,14 @@ export const McpSettings: FC<{ embedded?: boolean }> = ({ embedded = false }) =>
         onOpenChange={(open) => setEditor((e) => ({ ...e, open }))}
         target={editor.target}
         workspaceCwd={viewingCwd}
+        workspaceProjectId={viewingProjectId}
       />
       <McpJsonImportDialog
         open={editor.open}
         onOpenChange={(open) => setEditor((e) => ({ ...e, open }))}
         target={editor.target}
         workspaceCwd={viewingCwd}
+        workspaceProjectId={viewingProjectId}
         servers={snap.servers}
       />
       <McpLogDialog name={logName} onOpenChange={(open) => !open && setLogName(null)} />
