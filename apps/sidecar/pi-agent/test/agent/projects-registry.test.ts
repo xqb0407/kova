@@ -14,6 +14,7 @@ import {
   projectHasExecutionFolder,
   projectsContaining,
   resetProjectsForTest,
+  resolveProjectIdForCwd,
   seedProjectsForTest,
   uniqueProjectForCwd,
 } from "../../src/agent/projects";
@@ -82,6 +83,22 @@ describe("项目注册表：共享目录", () => {
     expect(uniqueProjectForCwd("/only/a")?.id).toEqual("A");
     expect(projectIdForCwd("/only/a")).toEqual("A");
     expect(projectIdForCwd("/shared/x")).toEqual(undefined);
+  });
+
+  test("显式 projectId 可消除共享目录歧义（IM 渠道按项目空间归属）", () => {
+    // 用户场景：项目空间 A（主目录 /only/a，附加目录 /shared/x），
+    // 另一个项目空间 B（主目录 /shared/x）。在 IM 渠道里选中的是 B。
+    seedProjectsForTest([
+      project("A", ["/only/a", "/shared/x"]),
+      project("B", ["/shared/x"]),
+    ]);
+    // 只带 cwd：共享目录无法唯一归属（旧链路会按第一个命中的项目归组）
+    expect(resolveProjectIdForCwd(undefined, "/shared/x")).toEqual(undefined);
+    // 带通道保存的 projectId：精确落到选中的空间
+    expect(resolveProjectIdForCwd("B", "/shared/x")).toEqual("B");
+    expect(resolveProjectIdForCwd("A", "/shared/x")).toEqual("A");
+    // 显式归属仍校验 cwd 必须在该空间目录内
+    expect(() => resolveProjectIdForCwd("A", "/only/b")).toThrow();
   });
 
   test("配置根收敛到项目主目录；共享目录无 projectId 时不猜", () => {

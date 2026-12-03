@@ -218,11 +218,11 @@ export const zhRemote = {
       thinkingTitle: "思考深度",
       thinkingOffDesc: "关闭时不产生思考内容（实时进度档会自动开启）",
       thinkingDesc: "数值越高思考越充分，回复更慢、费用更高",
-      cwdTitle: "工作目录",
-      cwdDesc: "对话信息默认保留的位置",
-      cwdSwitchTitle: "切换工作目录？",
+      cwdTitle: "项目空间",
+      cwdDesc: "新建 IM 会话归属的项目空间（以空间主目录为工作目录）",
+      cwdSwitchTitle: "切换项目空间？",
       cwdSwitchDesc:
-        "切换后会开启全新对话：当前聊天的历史上下文不会带到新会话（旧会话仍保留在侧边栏）。下一条 IM 消息将在新目录里开始。",
+        "切换后会开启全新对话：当前聊天的历史上下文不会带到新会话（旧会话仍保留在侧边栏）。下一条 IM 消息将在新项目空间里开始。",
       cwdSwitchConfirm: "切换并开启新对话",
       groupTitle: "群聊",
       groupDesc:
