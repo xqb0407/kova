@@ -34,8 +34,6 @@ import { QuickViewToggleButton } from "@/components/agent-thread/quick-view-popo
 import { usePanelActivity } from "@/lib/panels/panel-activity";
 import { useThreadTodos } from "@/lib/pi/pi-todo";
 import { useThreadTitle } from "@/lib/pi/pi-thread-titles";
-import { useGitStatus } from "@/lib/git/git-status";
-import { useCurrentAppMode } from "@/lib/pi/pi-session-app-mode";
 import {
   pathBasename,
   useWorkspace,
@@ -46,7 +44,7 @@ import { useProjectEntityLabel } from "@/lib/pi/pi-projects";
 import { openPanelTab } from "@/lib/panels/panel-tabs";
 import { piSessionIdForThread } from "@/lib/pi/pi-thread-adapter";
 import { enterShareMode } from "@/lib/share/share-store";
-import { GitBranchIcon } from "lucide-react";
+import { WorkspaceGitBranchMenu } from "@/components/agent-thread/git-branch-menu";
 import { ProjectFolderOpenIcon } from "@/components/icons/project-folder-icons";
 import { useEffect, useState, type FC } from "react";
 import { createPortal } from "react-dom";
@@ -234,18 +232,14 @@ const PanelToggleSlot: FC<{
   </div>
 );
 
-/** 标题旁的工作区/分支 tag 胶囊（样式对齐 composer 的 WorkspacePill）：
- *  未选择文件夹（workspace 为 null）时整体不渲染；
- *  分支 tag 仅在该目录是 git 仓库、状态已加载且本会话工作模式为编码时出现
- *  （复用 git-status 缓存，不重复拉取；工作模式下 Git 管理整体隐藏）。
- *  纯展示，不做交互 —— 切换 workspace/分支仍走 composer 的胶囊入口 */
-const WorkspaceBadge: FC = () => {
-  const t = useT();
+/** 标题旁的工作区 tag 胶囊（样式对齐 composer 的 WorkspacePill）：
+ *  未选择文件夹（workspace 为 null）时整体不渲染；分支胶囊由
+ *  WorkspaceGitBranchMenu 负责（编码模式 + 有仓库才出现，任务运行中禁用检出）。
+ *  切换 workspace 仍走 composer 的胶囊入口 */
+const WorkspaceBadge: FC<{ running: boolean }> = ({ running }) => {
   const workspace = useWorkspace();
   const workspaceLabel = useProjectLabel(workspace);
   const entityLabel = useProjectEntityLabel(useWorkspaceProjectId());
-  const { status } = useGitStatus(workspace);
-  const appMode = useCurrentAppMode();
   if (!workspace) return null;
 
   return (
@@ -259,20 +253,7 @@ const WorkspaceBadge: FC = () => {
           {entityLabel ?? workspaceLabel ?? pathBasename(workspace)}
         </span>
       </span>
-      {appMode === "code" && status ? (
-        <span
-          className="bg-muted text-muted-foreground inline-flex h-6 shrink-0 max-w-[12rem] items-center gap-1 rounded-full px-2 text-sm"
-          title={`${status.branch}${status.dirty > 0 ? ` · ${t("chat.composer.uncommittedChanges", { count: status.dirty })}` : ""}`}
-        >
-          <GitBranchIcon className="size-3 shrink-0" />
-          <span className="truncate">{status.branch}</span>
-          {status.dirty > 0 ? (
-            <span className="bg-muted-foreground/15 rounded-full px-1 tabular-nums text-xs">
-              {status.dirty}
-            </span>
-          ) : null}
-        </span>
-      ) : null}
+      <WorkspaceGitBranchMenu variant="header" disabled={running} />
     </div>
   );
 };
@@ -493,7 +474,9 @@ export const Header: FC<{
           空会话（新对话）同样不显示标题——顶栏留着干净，等有消息了再出现 */}
       {pageMode || isEmptyThread || searchOpen ? null : <ThreadTitle />}
       {/* 所选工作区目录 + git 分支 tag（未选目录时不显示），位于「更多」按钮左侧 */}
-      {!pageMode && !isEmptyThread && !searchOpen && <WorkspaceBadge />}
+      {!pageMode && !isEmptyThread && !searchOpen && (
+        <WorkspaceBadge running={isRunning} />
+      )}
       {/* 会话工作模式切换（编码/工作/设计）已挪到新对话欢迎页的问候语上方：
           新对话没有标题可看，顶栏空着一片，模式放在"开聊之前"更顺手。
           有消息之后本页不再有它的入口（需要时再定放哪） */}
