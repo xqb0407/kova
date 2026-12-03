@@ -240,7 +240,7 @@ export const enRemote: typeof zhRemote = {
         "Project space new IM sessions belong to (its primary folder is the working directory)",
       cwdSwitchTitle: "Switch project space?",
       cwdSwitchDesc:
-        "Switching starts a brand-new conversation: the current chat's history and context will not carry over (the old session stays in the sidebar). The next IM message will start in the new project space.",
+        "Switching starts a brand-new conversation: history from chats already bound to this bot will not carry over (the old sessions stay in the sidebar). The next IM message will start in the new project space.",
       cwdSwitchConfirm: "Switch and start new chat",
       groupTitle: "Group chats",
       groupDesc:

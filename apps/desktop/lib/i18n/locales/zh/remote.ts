@@ -222,7 +222,7 @@ export const zhRemote = {
       cwdDesc: "新建 IM 会话归属的项目空间（以空间主目录为工作目录）",
       cwdSwitchTitle: "切换项目空间？",
       cwdSwitchDesc:
-        "切换后会开启全新对话：当前聊天的历史上下文不会带到新会话（旧会话仍保留在侧边栏）。下一条 IM 消息将在新项目空间里开始。",
+        "切换后会开启全新对话：该 Bot 已绑定的聊天历史不会带到新会话（旧会话仍保留在侧边栏）。下一条 IM 消息将在新项目空间里开始。",
       cwdSwitchConfirm: "切换并开启新对话",
       groupTitle: "群聊",
       groupDesc:

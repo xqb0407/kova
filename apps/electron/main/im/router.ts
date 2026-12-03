@@ -1567,19 +1567,36 @@ async function handleInboundInner(msg: ImInboundMessage): Promise<void> {
   let justBound = false;
   if (!binding) {
     try {
-      const line = await pi.piRequest({
-        payload: {
-          type: "new_session",
-          // 前缀 im: 是侧车判定「无人值守 IM 会话」的契约（见 sessions/im-thread.ts）：
-          // Question 不注入、审批走文本，而不是在桌面等一张没人点的卡
-          threadId: `im:new:${msg.platform}:${msg.channelId}:${msg.chatId}`,
-          ...(cfg.cwd ? { cwd: cfg.cwd } : {}),
-          // 显式项目归属：cwd 同时是别的项目的附加目录时，只靠 cwd 唯一
-          // 归属会落空，session 会被按「第一个包含该目录的项目」错误归组
-          ...(cfg.projectId ? { projectId: cfg.projectId } : {}),
-        },
-        timeoutMs: 30_000,
-      });
+      const createSession = (withProject: boolean) =>
+        pi.piRequest({
+          payload: {
+            type: "new_session",
+            // 前缀 im: 是侧车判定「无人值守 IM 会话」的契约（见 sessions/im-thread.ts）：
+            // Question 不注入、审批走文本，而不是在桌面等一张没人点的卡
+            threadId: `im:new:${msg.platform}:${msg.channelId}:${msg.chatId}`,
+            // 有项目空间归属时只带 projectId：工作目录由 sidecar 按项目
+            // **当前**主目录解析，项目改目录后渠道无需重选；也避免 cwd 同时
+            // 属于多个项目时被按「第一个命中」错误归组
+            ...(withProject && cfg.projectId ? { projectId: cfg.projectId } : {}),
+            ...((!withProject || !cfg.projectId) && cfg.cwd ? { cwd: cfg.cwd } : {}),
+          },
+          timeoutMs: 30_000,
+        });
+      let line: string;
+      try {
+        line = await createSession(true);
+      } catch (e: unknown) {
+        // 项目空间被删除（项目改名/换目录不会走到这里，projectId 仍有效）：
+        // 退回通道保存的 cwd 建普通会话，避免 Bot 因一次项目清理彻底失联。
+        const message = e instanceof Error ? e.message : String(e);
+        if (!cfg.projectId || !cfg.cwd || !/project not found/i.test(message)) {
+          throw e;
+        }
+        logWarn(
+          `[im/router] project space missing, falling back to cwd channel=${msg.channelId} project=${cfg.projectId} cwd=${cfg.cwd}`,
+        );
+        line = await createSession(false);
+      }
       const created = JSON.parse(line) as { sessionId?: string };
       if (!created.sessionId) throw new Error("new_session 未返回 sessionId");
       setBinding({
