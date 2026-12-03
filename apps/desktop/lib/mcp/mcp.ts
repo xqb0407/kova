@@ -26,7 +26,11 @@ import type {
   McpResourceTemplateMeta,
 } from "pi-protocol";
 import type { PiMcpAuthFrame } from "@/lib/pi/pi-channel";
-import { getWorkspace, getWorkspaceSource } from "@/lib/workspace/workspace-store";
+import {
+  getProjectId,
+  getWorkspace,
+  getWorkspaceSource,
+} from "@/lib/workspace/workspace-store";
 
 /**
  * MCP 服务器（设置 → MCP）：前端镜像 store。
@@ -153,8 +157,12 @@ function patchSnapshotStatus(
   emit();
 }
 
-/** 拉取清单（sidecar 不可用则保持该 cwd 的旧镜像并记录错误） */
-export async function refreshMcpServers(cwd?: string | null): Promise<void> {
+/** 拉取清单（sidecar 不可用则保持该 cwd 的旧镜像并记录错误）。
+ *  projectId：共享主目录时用于确定附加目录只读层属于哪个项目空间。 */
+export async function refreshMcpServers(
+  cwd?: string | null,
+  projectId?: string | null,
+): Promise<void> {
   const key = keyOf(cwd);
   const seq = bumpSnapshotSeq(key);
   const prev = snapshots.get(key) ?? EMPTY;
@@ -164,6 +172,7 @@ export async function refreshMcpServers(cwd?: string | null): Promise<void> {
     const res = await piRequest<PiMcpServersResponse>({
       type: "list_mcp_servers",
       ...(cwd ? { cwd } : {}),
+      ...(projectId ? { projectId } : {}),
     });
     if (snapshotSeq.get(key) !== seq) return;
     snapshots.set(key, fromResponse(res));
@@ -190,6 +199,7 @@ const inflightReconciles = new Map<string, Promise<void>>();
  */
 export function reconcileMcpConnections(
   cwd?: string | null,
+  projectId?: string | null,
 ): Promise<void> {
   // 只允许当前 workspace：快速切换 A→B 时，A 的迟到调用不应再把全局池切回 A。
   // 设置页浏览其它目录只走 refresh，不会走到这里。
@@ -208,6 +218,7 @@ export function reconcileMcpConnections(
       const res = await piRequest<PiMcpServersResponse>({
         type: "reload_mcp_connections",
         ...(cwd ? { cwd } : {}),
+        ...(projectId ? { projectId } : {}),
       });
       if (snapshotSeq.get(key) !== seq) return;
       snapshots.set(key, fromResponse(res));
@@ -236,6 +247,7 @@ export function reconcileMcpConnections(
 async function mutate(
   payload: Record<string, unknown>,
   viewCwd?: string | null,
+  viewProjectId?: string | null,
 ): Promise<void> {
   try {
     const res = await piRequest<PiMcpServersResponse>(payload);
@@ -245,11 +257,13 @@ async function mutate(
     emit();
     const viewKey = viewCwd === undefined ? null : keyOf(viewCwd);
     if (viewKey !== null && viewKey !== key) {
-      await refreshMcpServers(viewCwd);
+      await refreshMcpServers(viewCwd, viewProjectId);
     } else if (key === "" && viewKey === null) {
       // 系统层命令没带 cwd：active 工作区视图也需要感知（enable/删除是全局的）
       const active = getWorkspace();
-      if (keyOf(active) !== key) void refreshMcpServers(active);
+      if (keyOf(active) !== key) {
+        void refreshMcpServers(active, getProjectId());
+      }
     }
   } catch (err) {
     const key = keyOf(
@@ -279,6 +293,9 @@ export function saveMcpServer(args: {
   cwd?: string | null;
   /** 调用方正在看的工作区视图（编辑弹窗打开时的 cwd）；用于回写对应快照 */
   viewCwd?: string | null;
+  /** 调用方正在看的项目空间（与 viewCwd 配对；共享主目录时区分附加目录只读层） */
+  projectId?: string | null;
+  viewProjectId?: string | null;
   name?: string;
   definition: McpServerDraft;
   secretEnv?: McpSecretEnvBinding[];
@@ -289,12 +306,14 @@ export function saveMcpServer(args: {
       type: "save_mcp_server",
       layer: args.layer,
       ...(args.cwd ? { cwd: args.cwd } : {}),
+      ...(args.projectId ? { projectId: args.projectId } : {}),
       ...(args.name ? { name: args.name } : {}),
       definition: args.definition,
       ...(args.secretEnv !== undefined ? { secretEnv: args.secretEnv } : {}),
       ...(args.secretBindingHash ? { secretBindingHash: args.secretBindingHash } : {}),
     },
     args.viewCwd,
+    args.viewProjectId,
   );
 }
 
@@ -303,6 +322,8 @@ export function deleteMcpServer(
   name: string,
   cwd?: string | null,
   viewCwd?: string | null,
+  projectId?: string | null,
+  viewProjectId?: string | null,
 ): Promise<void> {
   return mutate(
     {
@@ -310,8 +331,10 @@ export function deleteMcpServer(
       layer,
       name,
       ...(cwd ? { cwd } : {}),
+      ...(projectId ? { projectId } : {}),
     },
     viewCwd,
+    viewProjectId,
   );
 }
 
@@ -322,6 +345,8 @@ export function setMcpServerEnabled(
   cwd?: string | null,
   pluginId?: string,
   viewCwd?: string | null,
+  projectId?: string | null,
+  viewProjectId?: string | null,
 ): Promise<void> {
   return mutate(
     {
@@ -331,8 +356,10 @@ export function setMcpServerEnabled(
       enabled,
       ...(pluginId ? { pluginId } : {}),
       ...(cwd ? { cwd } : {}),
+      ...(projectId ? { projectId } : {}),
     },
     viewCwd,
+    viewProjectId,
   );
 }
 
@@ -351,8 +378,9 @@ export function testMcpServer(
   layer: "system" | "workspace" | "plugin",
   name: string,
   cwd?: string | null,
+  projectId?: string | null,
 ): Promise<PiMcpServerStatus> {
-  const key = `${layer}\u0000${cwd ?? ""}\u0000${name}`;
+  const key = `${layer}\u0000${cwd ?? ""}\u0000${projectId ?? ""}\u0000${name}`;
   const existing = inflightTests.get(key);
   if (existing) return existing;
 
@@ -365,6 +393,7 @@ export function testMcpServer(
       layer,
       name,
       ...(cwd ? { cwd } : {}),
+      ...(projectId ? { projectId } : {}),
     });
     // 测试后的状态写入该 cwd 的镜像：settings 的常规行与插件行都能即时反映
     const key = keyOf(cwd);
@@ -390,11 +419,13 @@ export function testMcpServer(
 export async function authorizeMcpServer(
   name: string,
   cwd?: string | null,
+  projectId?: string | null,
 ): Promise<PiMcpAuthStarted> {
   const started = await piRequest<PiMcpAuthStarted>({
     type: "authorize_mcp_server",
     name,
     ...(cwd ? { cwd } : {}),
+    ...(projectId ? { projectId } : {}),
   });
   // 受理时先把该行状态并入该 cwd 的镜像（connecting/backoff）；最终清单随结果帧整包并入
   const key = keyOf(cwd);
@@ -441,18 +472,23 @@ export async function revokeMcpServerAuth(
   name: string,
   cwd?: string | null,
   viewCwd?: string | null,
+  projectId?: string | null,
+  viewProjectId?: string | null,
 ): Promise<void> {
   const res = await piRequest<PiMcpServersResponse>({
     type: "revoke_mcp_server_auth",
     name,
     ...(cwd ? { cwd } : {}),
+    ...(projectId ? { projectId } : {}),
   });
   const key = keyOf(res.workspaceCwd);
   bumpSnapshotSeq(key);
   snapshots.set(key, fromResponse(res));
   emit();
   const viewKey = viewCwd === undefined ? null : keyOf(viewCwd);
-  if (viewKey !== null && viewKey !== key) await refreshMcpServers(viewCwd);
+  if (viewKey !== null && viewKey !== key) {
+    await refreshMcpServers(viewCwd, viewProjectId);
+  }
 }
 
 /** 单台服务器的工具清单条目（展开行时呈现） */
@@ -565,33 +601,39 @@ export async function getMcpPrompt(
 
 /** 订阅指定 cwd 的清单快照；当前工作区变化走连接池重调，设置页浏览
  *  其它目录只拉只读清单（不能动全局池）。 */
-export function useMcpServers(cwd: string | null): McpSnapshot {
+export function useMcpServers(
+  cwd: string | null,
+  projectId?: string | null,
+): McpSnapshot {
   const key = keyOf(cwd);
   const snapshot = useSyncExternalStore(
     subscribe,
     () => snapshots.get(key) ?? EMPTY,
     () => EMPTY,
   );
-  const lastCwd = useRef<string | null | undefined>(undefined);
+  const lastScope = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (lastCwd.current === cwd) return;
-    const prev = lastCwd.current;
-    lastCwd.current = cwd;
+    // cwd 相同但项目空间不同（共享主目录）也要重拉：附加目录只读层按项目归属
+    const scope = `${cwd ?? ""}\u0000${projectId ?? ""}`;
+    if (lastScope.current === scope) return;
+    const prev = lastScope.current;
+    lastScope.current = scope;
     // 手动切工作区 / 清空：重调连接池（用户明确改变了作用域）。
     // 会话同步（source=session）只刷新清单，不打断后台线程正在跑的 MCP 调用；
     // 首次挂载也不重调——模块加载时的 hydrate 已经拉过清单。
-    const active = cwd === getWorkspace();
+    const active =
+      cwd === getWorkspace() && (projectId ?? null) === (getProjectId() ?? null);
     const source = getWorkspaceSource();
     if (
       active &&
       prev !== undefined &&
       (cwd === null || source === "user")
     ) {
-      void reconcileMcpConnections(cwd);
+      void reconcileMcpConnections(cwd, projectId);
     } else {
-      void refreshMcpServers(cwd);
+      void refreshMcpServers(cwd, projectId);
     }
-  }, [cwd]);
+  }, [cwd, projectId]);
   return snapshot;
 }
 
