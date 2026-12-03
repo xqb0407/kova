@@ -1286,6 +1286,8 @@ const McpProtocolIcon: FC<{ icons: McpServerIcon[] | undefined; fallback: ReactN
 const McpRow: FC<{
   entry: McpServerEntry;
   workspaceCwd: string | null;
+  /** 所属项目空间（附加目录只读层服务器展开工具/测试时定位定义） */
+  projectId?: string | null;
   testing: boolean;
   /** 最近一次「测试」的结果（null = 未测过），测试按钮旁的状态徽标 */
   testResult: "ok" | "fail" | null;
@@ -1307,6 +1309,7 @@ const McpRow: FC<{
 }> = ({
   entry,
   workspaceCwd,
+  projectId,
   testing,
   testResult,
   authorizing,
@@ -1344,6 +1347,7 @@ const McpRow: FC<{
       fetchMcpServerTools(
         entry.name,
         entry.layer === "system" ? undefined : workspaceCwd,
+        projectId ?? undefined,
       )
         .then(setTools)
         .catch((err) => setToolsError(err instanceof Error ? err.message : String(err)))
@@ -2385,6 +2389,7 @@ export const McpSettings: FC<{ embedded?: boolean }> = ({ embedded = false }) =>
                   key={`${entry.layer}:${entry.name}`}
                   entry={entry}
                   workspaceCwd={snap.workspaceCwd}
+                  projectId={commandProjectId(entry)}
                   testing={testingNames.has(entry.name)}
                   testResult={testResults[entry.name] ?? null}
                   authorizing={authorizingName === entry.name || pendingAuth?.name === entry.name}
@@ -2430,6 +2435,7 @@ export const McpSettings: FC<{ embedded?: boolean }> = ({ embedded = false }) =>
                     readOnly
                     entry={entry}
                     workspaceCwd={snap.workspaceCwd}
+                    projectId={commandProjectId(entry)}
                     testing={testingNames.has(entry.name)}
                     testResult={testResults[entry.name] ?? null}
                     authorizing={

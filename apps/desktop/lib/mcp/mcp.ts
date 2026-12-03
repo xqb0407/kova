@@ -500,12 +500,18 @@ export type McpToolInfo = { name: string; description?: string };
 export async function fetchMcpServerTools(
   name: string,
   cwd?: string | null,
+  projectId?: string | null,
 ): Promise<McpToolInfo[]> {
   const res = await piRequest<{
     type: "mcp_server_tools";
     name: string;
     tools: McpToolInfo[];
-  }>({ type: "get_mcp_server_tools", name, ...(cwd ? { cwd } : {}) });
+  }>({
+    type: "get_mcp_server_tools",
+    name,
+    ...(cwd ? { cwd } : {}),
+    ...(projectId ? { projectId } : {}),
+  });
   return res.tools;
 }
 
@@ -621,8 +627,9 @@ export function useMcpServers(
     // 手动切工作区 / 清空：重调连接池（用户明确改变了作用域）。
     // 会话同步（source=session）只刷新清单，不打断后台线程正在跑的 MCP 调用；
     // 首次挂载也不重调——模块加载时的 hydrate 已经拉过清单。
-    const active =
-      cwd === getWorkspace() && (projectId ?? null) === (getProjectId() ?? null);
+    // 判定只看 cwd：composer 等调用方不传 projectId，加进判定会让项目会话的
+    // 工作区切换退化为 refresh，连接池不再 diff（回归）。
+    const active = cwd === getWorkspace();
     const source = getWorkspaceSource();
     if (
       active &&
