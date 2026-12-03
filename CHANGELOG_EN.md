@@ -7,6 +7,49 @@ are recorded in git tags and GitHub Releases.
 
 Release process: [docs/versioning.md](docs/versioning.md).
 
+## [1.2.13] - 2026-12-03
+
+### Added
+
+- Multi-repository Git panel: projects / workspaces with several repos show a
+  repository switcher at the top of the Git panel (name, branch, change count,
+  ahead/behind); commit, stage and graph follow the active repo
+- The Git branch pill is now always available in the header: search branches,
+  see the current branch with its dirty-file count, switch or "create and
+  checkout", and open the commit graph in place; checkout is disabled while a
+  task is running
+- Workspace-scoped configuration now resolves per project space: read-only
+  layers from additional folders for MCP, subagents, custom commands and plugin
+  MCP components are attributed to the selected project space, so project
+  spaces sharing a primary folder no longer leak each other's config
+
+### Changed
+
+- The long-session anchor rail now measures in a viewport window: scroll frames
+  only read the cached coordinates and a settle re-measures only nearby
+  anchors, cutting scroll and tail long frames on 1000-round sessions
+- Removed the "input capability undeclared / text-only model → fix" entry from
+  the model picker
+- "Save as note" and `kb_write` target the project knowledge base: project id
+  first, then manually created libraries, lazily creating one when needed;
+  exporting Markdown from the library now uses the system save dialog
+
+### Fixed
+
+- IM channels bound to a project space whose primary folder is shared no longer
+  create sessions under the wrong project space (the channel persists
+  projectId and passes it when creating sessions)
+- IM channels no longer go dead when the project space is deleted or its
+  folders change: sessions use the project's current primary folder first and
+  fall back to the saved cwd when the project no longer exists
+- Settings pages (MCP, subagents, commands) no longer read another project
+  space's additional-folder configuration when primaries are shared
+  (ambiguity is not guessed; an explicit projectId attributes exactly)
+- Tool groups for uncategorized tools now have an icon and match the reasoning
+  row typography
+- Library note tag input no longer submits on IME Enter and accepts full-width
+  commas
+
 ## [1.2.12] - 2026-12-03
 
 ### Added
