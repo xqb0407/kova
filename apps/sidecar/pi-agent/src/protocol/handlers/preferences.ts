@@ -113,9 +113,13 @@ import { maskApiKey } from "../payloads";
 import type { CommandHandler } from "../command";
 
 /** 密钥作用域展开：协议层收"层级"（global|workspace），落库用展开串（workspace:<cwd>） */
-function expandSecretScope(scope: unknown, cwd: unknown): string | null {
+function expandSecretScope(
+  scope: unknown,
+  cwd: unknown,
+  projectId?: unknown,
+): string | null {
   if (scope !== "workspace") return "global";
-  const dir = scopedCwd(cwd);
+  const dir = scopedCwd(cwd, projectId);
   return dir ? workspaceScope(dir) : null;
 }
 
@@ -180,7 +184,7 @@ function memoryTarget(
   msg: Record<string, unknown>,
 ): { scope: MemoryScope; cwd: string } {
   const scope: MemoryScope = msg.scope === "workspace" ? "workspace" : "global";
-  const cwd = scopedCwd(msg.cwd) ?? "";
+  const cwd = scopedCwd(msg.cwd, msg.projectId) ?? "";
   if (scope === "workspace" && !cwd) {
     throw new Error(`${command}: workspace scope requires cwd`);
   }
@@ -509,7 +513,7 @@ export const handlers: Record<string, CommandHandler> = {
     );
     const startedAt = Date.now();
     const run = await runWebSearch(query, {
-      cwd: scopedCwd(msg.cwd) ?? process.cwd(),
+      cwd: scopedCwd(msg.cwd, msg.projectId) ?? process.cwd(),
       apiKeyOverride:
         typeof msg.apiKey === "string" && msg.apiKey.trim()
           ? msg.apiKey.trim()
@@ -587,7 +591,7 @@ export const handlers: Record<string, CommandHandler> = {
         "save_secret: name must match [A-Za-z_][A-Za-z0-9_]* (it becomes an env var name)",
       );
     }
-    const scope = expandSecretScope(msg.scope, msg.cwd);
+    const scope = expandSecretScope(msg.scope, msg.cwd, msg.projectId);
     if (!scope) throw new Error("save_secret: workspace scope requires cwd");
     const value = typeof msg.value === "string" ? msg.value : "";
     if (value) {
@@ -623,7 +627,7 @@ export const handlers: Record<string, CommandHandler> = {
   delete_secret: async (reqId, msg) => {
     const name = String(msg.name ?? "").trim();
     if (!name) throw new Error("delete_secret: name is required");
-    const scope = expandSecretScope(msg.scope, msg.cwd);
+    const scope = expandSecretScope(msg.scope, msg.cwd, msg.projectId);
     if (!scope) throw new Error("delete_secret: workspace scope requires cwd");
     await secretDelete(name, scope);
     if (scope === "global") mcpManager.invalidateSecretValues([name]);
@@ -664,7 +668,7 @@ export const handlers: Record<string, CommandHandler> = {
   },
 
   list_memory_files: async (reqId, msg) => {
-    const cwd = scopedCwd(msg.cwd);
+    const cwd = scopedCwd(msg.cwd, msg.projectId);
     send({ id: reqId, type: "memory_files", scopes: memoryScopesPayload(cwd) });
   },
 

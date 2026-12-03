@@ -84,8 +84,6 @@ import {
   CheckIcon,
   ChevronDownIcon,
   CopyIcon,
-  GitBranchIcon,
-  GitGraphIcon,
   Loader2Icon,
   MicIcon,
   PlusIcon,
@@ -113,7 +111,6 @@ import {
   sameProjectPath,
   useProjectEntityLabel,
   useProjectRegistry,
-  useProjectWorkspaceDir,
   type ProjectRecord,
 } from "@/lib/pi/pi-projects";
 import {
@@ -136,14 +133,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "../ui/input";
 import { cn } from "@/lib/utils";
-import { useGitStatus } from "@/lib/git/git-status";
-import { gitBranches, gitCheckout, type GitBranches } from "@/lib/git/git";
-import { useCurrentAppMode } from "@/lib/pi/pi-session-app-mode";
-import {
-  addCommitToComposer,
-  GitGraphDialog,
-} from "@/components/agent-thread/agent-panel/git-graph";
-import type { GitGraphEntry } from "@/lib/git/git";
+import { WorkspaceGitBranchMenu } from "./git-branch-menu";
 
 const ModelPicker: FC = () => {
   return <PiModelPicker />;
@@ -502,7 +492,7 @@ export const Composer: FC<{ empty?: boolean }> = ({ empty = false }) => {
           >
             <WorkspacePill />
             <WorktreeControl />
-            <WorkspaceBranchPill />
+            <ComposerBranchMenu />
             {/* 开聊后底栏整条让位（WorkspaceSessionPill 只作备用实现保留） */}
             {/* <WorkspaceSessionPill /> */}
           </div>
@@ -911,229 +901,19 @@ const WorkspaceSessionPill: FC = () => {
 };
 
 /**
- * 所选工作目录的 git 分支胶囊（目录选择后自动读取该目录的仓库/分支）：
- * 点开为分支菜单——搜索、分支列表（当前分支带勾选与"未提交的更改：N 个文件"）、
- * 切换/创建检出、Git 图谱（就地弹窗查看提交图谱，不开右侧面板）。
- * 非 桌面壳 / 非 git 仓库 / 已开始对话 / 非编码模式时静默不渲染：Git 管理
- * 其他入口（面板 Git 标签、检查点卡、标题栏分支徽章）都只在编码档开放，
- * 这里跟着同一口径，避免设计/工作模式下点开一个进不去的分支菜单。
- * 底栏本身只在开聊前的空会话显示，对话页不占位。
+ * 底栏分支胶囊：只在新会话的空态出现（开聊后底栏整条让位）。
+ * 菜单本体与 Header 常驻胶囊共用 WorkspaceGitBranchMenu；worktree 草稿时
+ * 让位给 WorktreeControl。
  */
-const WorkspaceBranchPill: FC = () => {
-  const t = useT();
-  // 分支属于项目主目录：会话 cwd 在附加目录时，分支胶囊仍读主目录，
-  // 避免“工作区显示项目名、分支却按附加目录消失”的不一致。
-  const workspace = useProjectWorkspaceDir();
+const ComposerBranchMenu: FC = () => {
   const threadId = useAuiState((s) => s.threads.mainThreadId);
-  const worktreeDraft = useWorktreeDraft(threadId);
-  const { status } = useGitStatus(workspace);
-  const appMode = useCurrentAppMode();
-  const aui = useAui();
   const hasMessages = useAuiState((s) => s.thread.messages.length > 0);
-  const [open, setOpen] = useState(false);
-  const [branches, setBranches] = useState<GitBranches | null>(null);
-  const [query, setQuery] = useState("");
-  const [creating, setCreating] = useState(false);
-  const [newName, setNewName] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  // Git 图谱就地弹窗：新对话里只为看一眼提交图，不值得把整块右侧面板拉开
-  const [graphOpen, setGraphOpen] = useState(false);
-  const [graphPending, setGraphPending] = useState(false);
-
-  // 打开时拉分支列表（菜单低频操作，惰性加载即可）
-  useEffect(() => {
-    if (!open || !workspace) return;
-    let alive = true;
-    gitBranches(workspace)
-      .then((b) => {
-        if (alive && b) setBranches(b);
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-  }, [open, workspace]);
-
-  if (!isDesktop() || appMode !== "code" || hasMessages || !workspace || !status || worktreeDraft) return null;
-
-  const close = () => {
-    setOpen(false);
-    setCreating(false);
-    setQuery("");
-    setError(null);
-  };
-
-  const checkout = async (target: string, create: boolean) => {
-    setBusy(true);
-    setError(null);
-    try {
-      await gitCheckout(workspace, target, create);
-      close();
-    } catch (err) {
-      setError(t("chat.composer.switchFailed", { error: String(err) }));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const openGraph = () => {
-    setGraphPending(true);
-    close();
-  };
-
-  /** 把选中的提交以引用芯片插进输入框（发送时展开成一行提交描述） */
-  const addCommitToContext = (entry: GitGraphEntry) =>
-    addCommitToComposer(aui, entry);
-
-  const q = query.trim().toLowerCase();
-  const list = (branches?.branches ?? []).filter((b) => !q || b.name.toLowerCase().includes(q));
-
-  return (
-    <DropdownMenu
-      open={open}
-      onOpenChange={(o) => (o ? setOpen(true) : close())}
-      // 菜单完全收起（含焦点归还）后再开弹窗：否则菜单关闭时会把焦点抢回触发器
-      onOpenChangeComplete={(o) => {
-        if (!o && graphPending) {
-          setGraphPending(false);
-          setGraphOpen(true);
-        }
-      }}
-    >
-      <DropdownMenuTrigger
-        render={
-          <button
-            type="button"
-            data-slot="aui-composer-branch"
-            title={`${workspace}\n${status.branch}${status.dirty > 0 ? ` · ${t("chat.composer.uncommittedChanges", { count: status.dirty })}` : ""}`}
-            aria-label={t("chat.composer.branch")}
-            className={cn(
-              // 紧跟在目录胶囊右边（不要 ml-auto：分支是目录的属性，不是
-              // 底栏另一端的信息；一左一右会让人以为两者没关系）
-              "bg-muted/50 hover:bg-foreground/[0.04] hover:text-foreground inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-2.5 text-sm transition-colors",
-            )}
-          >
-            <GitBranchIcon className="text-muted-foreground size-3.5 shrink-0" />
-            <span className="max-w-[10rem] truncate">{status.branch}</span>
-            {status.dirty > 0 ? (
-              <span className="bg-muted-foreground/15 shrink-0 rounded-lg px-1.5 text-xs leading-4 tabular-nums">
-                {status.dirty}
-              </span>
-            ) : null}
-            <ChevronDownIcon className="text-muted-foreground size-3 shrink-0" />
-          </button>
-        }
-      />
-      <DropdownMenuContent align="start" className="w-72 p-0">
-        <div>
-          <Input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder={t("chat.composer.searchBranches")}
-            className="border-0 bg-transparent text-sm focus-visible:outline-none focus-visible:ring-0"
-          />
-        </div>
-        <DropdownMenuSeparator className={"mt-0"} />
-        <DropdownMenuGroup className="p-0">
-          <DropdownMenuLabel>{t("chat.composer.branchLabel")}</DropdownMenuLabel>
-          <div className="h-52 overscroll-contain overflow-y-auto px-1">
-            {list.length === 0 ? (
-              <div className="text-muted-foreground px-2 py-2 text-xs">
-                {branches && branches.branches.length === 0
-                  ? t("chat.composer.noBranches")
-                  : t("chat.composer.noBranchMatch")}
-              </div>
-            ) : (
-              list.map((b) => (
-                <DropdownMenuItem
-                  key={b.name}
-                  disabled={busy || b.current}
-                  onClick={() => void checkout(b.name, false)}
-                  className="items-start"
-                >
-                  <GitBranchIcon className="text-muted-foreground mt-0.5 size-3.5 shrink-0" />
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm">{b.name}</span>
-                    {b.current && status.dirty > 0 ? (
-                      <span className="text-muted-foreground block truncate text-xs">
-                        {t("chat.composer.dirtyFiles", { count: status.dirty })}
-                      </span>
-                    ) : null}
-                  </span>
-                  {b.current ? (
-                    <CheckIcon className="mt-1 size-3.5 shrink-0" />
-                  ) : null}
-                </DropdownMenuItem>
-              ))
-            )}
-          </div>
-        </DropdownMenuGroup>
-        <DropdownMenuSeparator />
-        <div className="px-1 pb-1">
-          {creating ? (
-            <div className="flex items-center gap-1.5 px-1 py-1">
-              <Input
-                autoFocus
-                value={newName}
-                onChange={(e) => setNewName(e.target.value)}
-                placeholder={t("chat.composer.newBranchPlaceholder")}
-                className="h-7 text-sm"
-                onKeyDown={(e) => {
-                  // IME 组合中：回车是确认候选词，不是提交
-                  if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
-                  if (e.key === "Enter" && newName.trim()) void checkout(newName.trim(), true);
-                  if (e.key === "Escape") {
-                    setCreating(false);
-                    setNewName("");
-                  }
-                }}
-              />
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="h-7 shrink-0 px-2 text-xs"
-                disabled={busy || !newName.trim()}
-                onClick={() => void checkout(newName.trim(), true)}
-              >
-                {t("chat.composer.checkout")}
-              </Button>
-            </div>
-          ) : (
-            <DropdownMenuItem
-              // 点开后菜单要留在原地（就地切换到分支名输入行）：base-ui 用
-              // closeOnClick=false，onSelect+preventDefault 的 Radix 写法无效
-              closeOnClick={false}
-              onClick={() => {
-                setCreating(true);
-                setError(null);
-              }}
-            >
-              <PlusIcon className="text-muted-foreground size-3.5 shrink-0" />
-              创建并检出新分支…
-            </DropdownMenuItem>
-          )}
-          <DropdownMenuItem onClick={openGraph}>
-            <GitGraphIcon className="text-muted-foreground size-3.5 shrink-0" />
-            {t("chat.composer.gitGraph")}
-          </DropdownMenuItem>
-          {error ? (
-            <div className="text-destructive px-2.5 py-1.5 text-xs leading-relaxed">{error}</div>
-          ) : null}
-        </div>
-      </DropdownMenuContent>
-
-      {/* 图谱弹窗：菜单只负责入口，图谱在独立窗口里看（表格式列表 + 选中提交详情） */}
-      <GitGraphDialog
-        cwd={workspace}
-        branch={status.branch}
-        open={graphOpen}
-        onOpenChange={setGraphOpen}
-        onAddToContext={addCommitToContext}
-      />
-    </DropdownMenu>
-  );
+  const worktreeDraft = useWorktreeDraft(threadId);
+  // 与目录胶囊、WorktreeControl 同口径：开聊后底栏整条让位。少了这个门控
+  // 时，只有分支胶囊还挂在灰底栏里，对话页底部仍能切分支（回归见 558b56e5）。
+  // 分支切换仍有 Header 常驻胶囊入口，不受影响。
+  if (hasMessages || worktreeDraft) return null;
+  return <WorkspaceGitBranchMenu variant="composer" />;
 };
 
 /** 发送/停止/撤队共用按钮（单按钮四态，同一槽位，方块⇄箭头随输入切换）：

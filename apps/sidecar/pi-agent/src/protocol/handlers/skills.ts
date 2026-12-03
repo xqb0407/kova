@@ -31,7 +31,7 @@ function skillScopeFrom(value: unknown): SkillScope | null {
 
 export const handlers: Record<string, CommandHandler> = {
   list_skills: async (reqId, msg) => {
-    const cwd = scopedCwd(msg.cwd);
+    const cwd = scopedCwd(msg.cwd, msg.projectId);
     send({ id: reqId, type: "skills", ...(await skillsPayload(cwd)) });
   },
 
@@ -41,7 +41,7 @@ export const handlers: Record<string, CommandHandler> = {
         ? msg.scope
         : null;
     if (!scope) throw new Error('save_skill: scope must be "system", "workspace" or "compat"');
-    const cwd = scopedCwd(msg.cwd);
+    const cwd = scopedCwd(msg.cwd, msg.projectId);
     if (scope === "workspace" && !cwd) {
       throw new Error("save_skill: workspace scope requires cwd");
     }
@@ -92,7 +92,7 @@ export const handlers: Record<string, CommandHandler> = {
     if (!scope) throw new Error('delete_skill: scope must be "system", "workspace" or "compat"');
     const name = String(msg.name ?? "");
     if (!name) throw new Error("delete_skill: name is required");
-    const cwd = scopedCwd(msg.cwd);
+    const cwd = scopedCwd(msg.cwd, msg.projectId);
     if (scope === "workspace" && !cwd) {
       throw new Error("delete_skill: workspace scope requires cwd");
     }
@@ -111,7 +111,7 @@ export const handlers: Record<string, CommandHandler> = {
     if (scope === "plugin" && !pluginId) {
       throw new Error("set_skill_enabled: plugin scope requires pluginId");
     }
-    const cwd = scopedCwd(msg.cwd);
+    const cwd = scopedCwd(msg.cwd, msg.projectId);
     const enabled = msg.enabled === true;
     await setSkillEnabled(scope, name, enabled, cwd, pluginId);
     await reloadSkills();
@@ -136,7 +136,7 @@ export const handlers: Record<string, CommandHandler> = {
       if (!name) throw new Error("set_skills_enabled: name is required");
       targets.push({ scope, name });
     }
-    const cwd = scopedCwd(msg.cwd);
+    const cwd = scopedCwd(msg.cwd, msg.projectId);
     const enabled = msg.enabled === true;
     await setSkillsEnabled(targets, enabled, cwd);
     await reloadSkills();

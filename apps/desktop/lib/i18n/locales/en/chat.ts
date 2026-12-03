@@ -327,6 +327,7 @@ export const enChat: typeof zhChat = {
     newRemoteProject: "New remote project…",
     switchFailed: "Switch failed: {error}",
     branch: "Git branch",
+    repoLabel: "Repository",
     uncommittedChanges: "{count} uncommitted changes",
     searchBranches: "Search branches",
     branchLabel: "Branches",
@@ -336,6 +337,11 @@ export const enChat: typeof zhChat = {
     newBranchPlaceholder: "New branch name",
     checkout: "Checkout",
     createAndCheckout: "Create and checkout a new branch…",
+    checkoutDisabledRunning: "Checkout is disabled while the task is running",
+    checkoutDirtyConflict:
+      "Uncommitted changes would be overwritten. Commit or stash them before switching branches.",
+    checkoutWorktreeConflict:
+      "That branch is already checked out in another worktree.",
     gitGraph: "Git graph",
     optimizingAria: "Optimizing prompt",
     stopWithQueue:

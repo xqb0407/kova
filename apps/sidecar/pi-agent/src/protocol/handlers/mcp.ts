@@ -4,7 +4,7 @@
  * 变更后的热重载（连接池 diff）经 payloads.reloadMcpConnections。
  */
 import { send } from "../stream";
-import { scopedCwd } from "./workspace-cwd";
+import { scopedCwd, scopedProjectId } from "./workspace-cwd";
 import { logErr } from "../../log";
 import { beginOp, endOp } from "../exit";
 import { classifyAgentError, toWireError } from "../../agent/agent-errors";
@@ -72,8 +72,8 @@ async function reloadMcpToolTable(): Promise<void> {
 
 export const handlers: Record<string, CommandHandler> = {
   list_mcp_servers: async (reqId, msg) => {
-    const cwd = scopedCwd(msg.cwd);
-    send({ id: reqId, type: "mcp_servers", ...(await mcpServersPayload(cwd)) });
+    const cwd = scopedCwd(msg.cwd, msg.projectId);
+    send({ id: reqId, type: "mcp_servers", ...(await mcpServersPayload(cwd, scopedProjectId(msg.projectId))) });
   },
 
   /**
@@ -82,17 +82,17 @@ export const handlers: Record<string, CommandHandler> = {
    * workspace 时调用；响应附带新清单，调用方可直接并入镜像。
    */
   reload_mcp_connections: async (reqId, msg) => {
-    const cwd = scopedCwd(msg.cwd);
-    await reloadMcpConnections(cwd);
+    const cwd = scopedCwd(msg.cwd, msg.projectId);
+    await reloadMcpConnections(cwd, scopedProjectId(msg.projectId));
     await reloadMcpToolTable();
-    send({ id: reqId, type: "mcp_servers", ...(await mcpServersPayload(cwd)) });
+    send({ id: reqId, type: "mcp_servers", ...(await mcpServersPayload(cwd, scopedProjectId(msg.projectId))) });
   },
 
   save_mcp_server: async (reqId, msg) => {
     const layer: "system" | "workspace" | null =
       msg.layer === "workspace" ? "workspace" : msg.layer === "system" ? "system" : null;
     if (!layer) throw new Error('save_mcp_server: layer must be "system" or "workspace"');
-    const cwd = scopedCwd(msg.cwd);
+    const cwd = scopedCwd(msg.cwd, msg.projectId);
     if (layer === "workspace" && !cwd) {
       throw new Error("save_mcp_server: workspace layer requires cwd");
     }
@@ -101,7 +101,7 @@ export const handlers: Record<string, CommandHandler> = {
     const replaceName =
       typeof msg.name === "string" && msg.name.trim() ? msg.name.trim() : undefined;
     await saveMcpServer(layer, draft, { cwd, replaceName });
-    const { defs } = await loadMcpServers(cwd);
+    const { defs } = await loadMcpServers(cwd, scopedProjectId(msg.projectId));
     const saved = defs.find((d) => d.name === draft.name);
     if (replaceName && replaceName !== draft.name) {
       await deleteMcpSecretBinding(replaceName);
@@ -152,9 +152,9 @@ export const handlers: Record<string, CommandHandler> = {
         mcpManager.disconnect(saved.name, "secret_binding");
       }
     }
-    await reloadMcpConnections(cwd);
+    await reloadMcpConnections(cwd, scopedProjectId(msg.projectId));
     await reloadMcpToolTable();
-    send({ id: reqId, type: "mcp_servers", ...(await mcpServersPayload(cwd)) });
+    send({ id: reqId, type: "mcp_servers", ...(await mcpServersPayload(cwd, scopedProjectId(msg.projectId))) });
   },
 
   delete_mcp_server: async (reqId, msg) => {
@@ -163,15 +163,15 @@ export const handlers: Record<string, CommandHandler> = {
     if (!layer) throw new Error('delete_mcp_server: layer must be "system" or "workspace"');
     const name = String(msg.name ?? "");
     if (!name) throw new Error("delete_mcp_server: name is required");
-    const cwd = scopedCwd(msg.cwd);
+    const cwd = scopedCwd(msg.cwd, msg.projectId);
     if (layer === "workspace" && !cwd) {
       throw new Error("delete_mcp_server: workspace layer requires cwd");
     }
     // 先记下待删条目：清凭据要用它的 URL
-    const { defs: beforeDefs } = await loadMcpServers(cwd);
+    const { defs: beforeDefs } = await loadMcpServers(cwd, scopedProjectId(msg.projectId));
     const gone = beforeDefs.find((d) => d.name === name && d.layer === layer);
     await deleteMcpServer(layer, name, { cwd });
-    const { defs: afterDefs } = await loadMcpServers(cwd);
+    const { defs: afterDefs } = await loadMcpServers(cwd, scopedProjectId(msg.projectId));
     // 只在同名服务器彻底不存在时清绑定；下层还有同名定义就保留，让哈希决定
     // 它是继续生效还是变成 stale（用户仍可在设置页看到并重新确认）。
     if (!afterDefs.some((d) => d.name === name)) {
@@ -180,7 +180,7 @@ export const handlers: Record<string, CommandHandler> = {
       // 会先读到上一份工具面（search 不握手也能看见已删服务器的工具）。
       dropServer(name);
     }
-    await reloadMcpConnections(cwd);
+    await reloadMcpConnections(cwd, scopedProjectId(msg.projectId));
     // 删掉最后一台共用该 URL 的 http 服务器时顺带清 OAuth 凭据：
     // 凭据按 URL 键控，不清的话删除重加仍拿存量 token 静默连，用户无从重置授权
     if (gone?.transport === "http" && gone.url) {
@@ -191,7 +191,7 @@ export const handlers: Record<string, CommandHandler> = {
       if (!stillUsed) clearOAuthForServer(url);
     }
     await reloadMcpToolTable();
-    send({ id: reqId, type: "mcp_servers", ...(await mcpServersPayload(cwd)) });
+    send({ id: reqId, type: "mcp_servers", ...(await mcpServersPayload(cwd, scopedProjectId(msg.projectId))) });
   },
 
   set_mcp_server_enabled: async (reqId, msg) => {
@@ -211,12 +211,12 @@ export const handlers: Record<string, CommandHandler> = {
     if (layer === "plugin" && !pluginId) {
       throw new Error("set_mcp_server_enabled: plugin layer requires pluginId");
     }
-    const cwd = scopedCwd(msg.cwd);
+    const cwd = scopedCwd(msg.cwd, msg.projectId);
     const enabled = msg.enabled === true;
     await setMcpServerEnabled(layer, name, enabled, cwd, pluginId);
-    await reloadMcpConnections(cwd);
+    await reloadMcpConnections(cwd, scopedProjectId(msg.projectId));
     await reloadMcpToolTable();
-    send({ id: reqId, type: "mcp_servers", ...(await mcpServersPayload(cwd)) });
+    send({ id: reqId, type: "mcp_servers", ...(await mcpServersPayload(cwd, scopedProjectId(msg.projectId))) });
   },
 
   test_mcp_server: async (reqId, msg) => {
@@ -233,8 +233,8 @@ export const handlers: Record<string, CommandHandler> = {
             : null;
     if (!layer) throw new Error("test_mcp_server: invalid layer");
     const name = String(msg.name ?? "");
-    const cwd = scopedCwd(msg.cwd);
-    const { defs } = await loadMcpServers(cwd);
+    const cwd = scopedCwd(msg.cwd, msg.projectId);
+    const { defs } = await loadMcpServers(cwd, scopedProjectId(msg.projectId));
     const def = defs.find((d) => d.name === name && d.layer === layer);
     if (!def) throw new Error(`mcp server not found: ${name}`);
     // 强制重新握手：先断开（清掉退避期与失败状态），再按当前定义连接。
@@ -281,8 +281,8 @@ export const handlers: Record<string, CommandHandler> = {
   authorize_mcp_server: async (reqId, msg) => {
     const name = String(msg.name ?? "");
     if (!name) throw new Error("authorize_mcp_server: name is required");
-    const cwd = scopedCwd(msg.cwd);
-    const { defs } = await loadMcpServers(cwd);
+    const cwd = scopedCwd(msg.cwd, msg.projectId);
+    const { defs } = await loadMcpServers(cwd, scopedProjectId(msg.projectId));
     const def = defs.find((d) => d.name === name);
     if (!def) throw new Error(`mcp server not found: ${name}`);
     // 两段式授权（浏览器流程可能长达几分钟，绝不能占着请求配对与 mgmt 串行队列）：
@@ -304,7 +304,7 @@ export const handlers: Record<string, CommandHandler> = {
           name,
           ok: result.ok,
           ...(result.ok ? {} : { errorText: result.message }),
-          ...(await mcpServersPayload(cwd)),
+          ...(await mcpServersPayload(cwd, scopedProjectId(msg.projectId))),
         });
       } catch (err) {
         logErr("mcp_auth_result 推送失败:", err);
@@ -315,19 +315,19 @@ export const handlers: Record<string, CommandHandler> = {
   revoke_mcp_server_auth: async (reqId, msg) => {
     const name = String(msg.name ?? "");
     if (!name) throw new Error("revoke_mcp_server_auth: name is required");
-    const cwd = scopedCwd(msg.cwd);
-    const { defs } = await loadMcpServers(cwd);
+    const cwd = scopedCwd(msg.cwd, msg.projectId);
+    const { defs } = await loadMcpServers(cwd, scopedProjectId(msg.projectId));
     const def = defs.find((d) => d.name === name);
     if (!def) throw new Error(`mcp server not found: ${name}`);
     mcpManager.revokeAuth(def);
-    send({ id: reqId, type: "mcp_servers", ...(await mcpServersPayload(cwd)) });
+    send({ id: reqId, type: "mcp_servers", ...(await mcpServersPayload(cwd, scopedProjectId(msg.projectId))) });
   },
 
   get_mcp_server_tools: async (reqId, msg) => {
     const name = String(msg.name ?? "");
     if (!name) throw new Error("get_mcp_server_tools: name is required");
-    const cwd = scopedCwd(msg.cwd);
-    const { defs } = await loadMcpServers(cwd);
+    const cwd = scopedCwd(msg.cwd, msg.projectId);
+    const { defs } = await loadMcpServers(cwd, scopedProjectId(msg.projectId));
     const def = defs.find((d) => d.name === name);
     if (!def) throw new Error(`mcp server not found: ${name}`);
     // 元数据缓存优先（断开态也可读，同步返回）；缺失才握手——懒服务器首次展开会
@@ -358,8 +358,8 @@ export const handlers: Record<string, CommandHandler> = {
   list_mcp_resources: async (reqId, msg) => {
     const name = String(msg.name ?? "");
     if (!name) throw new Error("list_mcp_resources: name is required");
-    const cwd = scopedCwd(msg.cwd);
-    const { defs } = await loadMcpServers(cwd);
+    const cwd = scopedCwd(msg.cwd, msg.projectId);
+    const { defs } = await loadMcpServers(cwd, scopedProjectId(msg.projectId));
     const def = defs.find((d) => d.name === name);
     if (!def) throw new Error(`mcp server not found: ${name}`);
     // 缓存优先：断开态也能浏览上次握手拿到的资源面；缺失才懒连接（派活）。
@@ -401,8 +401,8 @@ export const handlers: Record<string, CommandHandler> = {
     const uri = String(msg.uri ?? "").trim();
     if (!name) throw new Error("read_mcp_resource: name is required");
     if (!uri) throw new Error("read_mcp_resource: uri is required");
-    const cwd = scopedCwd(msg.cwd);
-    const { defs } = await loadMcpServers(cwd);
+    const cwd = scopedCwd(msg.cwd, msg.projectId);
+    const { defs } = await loadMcpServers(cwd, scopedProjectId(msg.projectId));
     const def = defs.find((d) => d.name === name);
     if (!def) throw new Error(`mcp server not found: ${name}`);
     beginOp();
@@ -440,8 +440,8 @@ export const handlers: Record<string, CommandHandler> = {
     const uri = String(msg.uri ?? "").trim();
     if (!name) throw new Error("read_mcp_app_resource: name is required");
     if (!uri) throw new Error("read_mcp_app_resource: uri is required");
-    const cwd = scopedCwd(msg.cwd);
-    const { defs } = await loadMcpServers(cwd);
+    const cwd = scopedCwd(msg.cwd, msg.projectId);
+    const { defs } = await loadMcpServers(cwd, scopedProjectId(msg.projectId));
     const def = defs.find((d) => d.name === name);
     if (!def) throw new Error(`mcp server not found: ${name}`);
     beginOp();
@@ -504,8 +504,8 @@ export const handlers: Record<string, CommandHandler> = {
     if (!name) throw new Error("call_mcp_app_tool: name is required");
     if (!tool) throw new Error("call_mcp_app_tool: tool is required");
     const args = isRecord(msg.arguments) ? msg.arguments : {};
-    const cwd = scopedCwd(msg.cwd);
-    const { defs } = await loadMcpServers(cwd);
+    const cwd = scopedCwd(msg.cwd, msg.projectId);
+    const { defs } = await loadMcpServers(cwd, scopedProjectId(msg.projectId));
     const def = defs.find((d) => d.name === name);
     if (!def) throw new Error(`mcp server not found: ${name}`);
     beginOp();
@@ -547,8 +547,8 @@ export const handlers: Record<string, CommandHandler> = {
   list_mcp_prompts: async (reqId, msg) => {
     const name = String(msg.name ?? "");
     if (!name) throw new Error("list_mcp_prompts: name is required");
-    const cwd = scopedCwd(msg.cwd);
-    const { defs } = await loadMcpServers(cwd);
+    const cwd = scopedCwd(msg.cwd, msg.projectId);
+    const { defs } = await loadMcpServers(cwd, scopedProjectId(msg.projectId));
     const def = defs.find((d) => d.name === name);
     if (!def) throw new Error(`mcp server not found: ${name}`);
     const cached = getValidServerMeta(def);
@@ -587,8 +587,8 @@ export const handlers: Record<string, CommandHandler> = {
     const prompt = String(msg.prompt ?? "").trim();
     if (!name) throw new Error("get_mcp_prompt: name is required");
     if (!prompt) throw new Error("get_mcp_prompt: prompt is required");
-    const cwd = scopedCwd(msg.cwd);
-    const { defs } = await loadMcpServers(cwd);
+    const cwd = scopedCwd(msg.cwd, msg.projectId);
+    const { defs } = await loadMcpServers(cwd, scopedProjectId(msg.projectId));
     const def = defs.find((d) => d.name === name);
     if (!def) throw new Error(`mcp server not found: ${name}`);
     const rawArgs =
