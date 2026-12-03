@@ -6,7 +6,7 @@
 import { basename } from "node:path";
 import { logErr } from "../../log";
 import { send } from "../stream";
-import { scopedCwd } from "./workspace-cwd";
+import { scopedCwd, scopedProjectId } from "./workspace-cwd";
 import { readPluginPanelAsset, readPluginPanelRev } from "../../plugins/store";
 import {
   addMarketplace,
@@ -50,9 +50,10 @@ async function disconnectPluginMcp(
   pluginId: string,
   cwd: string | undefined,
   reason: string,
+  projectId?: string,
 ): Promise<void> {
   try {
-    const defs = (await activeMcpServers(cwd)).filter(
+    const defs = (await activeMcpServers(cwd, projectId)).filter(
       (def) => def.pluginId === pluginId,
     );
     for (const def of defs) mcpManager.disconnect(def.name, reason);
@@ -66,17 +67,17 @@ async function disconnectPluginMcp(
 
 export const handlers: Record<string, CommandHandler> = {
   list_plugins: async (reqId, msg) => {
-    const cwd = scopedCwd(msg.cwd);
-    send({ id: reqId, ...(await pluginsPayload(cwd)) });
+    const cwd = scopedCwd(msg.cwd, msg.projectId);
+    send({ id: reqId, ...(await pluginsPayload(cwd, scopedProjectId(msg.projectId))) });
   },
 
   set_plugin_enabled: async (reqId, msg) => {
     const pluginId = String(msg.pluginId ?? "");
     if (!pluginId) throw new Error("set_plugin_enabled: pluginId is required");
     await setPluginEnabled(pluginId, msg.enabled === true);
-    const cwd = scopedCwd(msg.cwd);
-    await reloadAllPluginComponents(cwd);
-    send({ id: reqId, ...(await pluginsPayload(cwd)) });
+    const cwd = scopedCwd(msg.cwd, msg.projectId);
+    await reloadAllPluginComponents(cwd, scopedProjectId(msg.projectId));
+    send({ id: reqId, ...(await pluginsPayload(cwd, scopedProjectId(msg.projectId))) });
   },
 
   // 依赖状态：插件详情页判断是否显示「安装依赖」入口
@@ -99,9 +100,9 @@ export const handlers: Record<string, CommandHandler> = {
     const plugin = listInstalledPlugins().find((p) => p.pluginId === pluginId);
     if (!plugin) throw new Error(`install_plugin_deps: 未找到插件 ${pluginId}`);
     const result = await installPluginDeps(plugin.manifest.root);
-    const cwd = scopedCwd(msg.cwd);
+    const cwd = scopedCwd(msg.cwd, msg.projectId);
     if (result.ok) {
-      const defs = loadMcpServersSync(cwd).defs.filter((def) => def.pluginId === pluginId);
+      const defs = loadMcpServersSync(cwd, scopedProjectId(msg.projectId)).defs.filter((def) => def.pluginId === pluginId);
       for (const def of defs) mcpManager.disconnect(def.name, "plugin_deps_installed");
       mcpManager.warmCatalog(defs);
     }
@@ -117,7 +118,7 @@ export const handlers: Record<string, CommandHandler> = {
   uninstall_plugin: async (reqId, msg) => {
     const pluginId = String(msg.pluginId ?? "");
     if (!pluginId) throw new Error("uninstall_plugin: pluginId is required");
-    const cwd = scopedCwd(msg.cwd);
+    const cwd = scopedCwd(msg.cwd, msg.projectId);
     // 卸载前先记下该插件声明的 MCP 名（含当前禁用的插件：元数据缓存可能还在）。
     // 卸载后只在同名定义彻底没人用时才清缓存，避免误清系统/工作区同名服务器。
     // 清单读取失败不能挡住卸载本身。
@@ -136,11 +137,11 @@ export const handlers: Record<string, CommandHandler> = {
     // 先断开该插件自己的 MCP：Windows 上进程 cwd 在插件目录内会锁住目录，
     // uninstall 的 rm 会 EBUSY/EPERM（重试兜底在 marketplaces 层）。按
     // pluginId 过滤，避免同名服务器被系统/工作区层遮蔽时误断无关进程。
-    await disconnectPluginMcp(pluginId, cwd, "plugin_uninstall");
+    await disconnectPluginMcp(pluginId, cwd, "plugin_uninstall", scopedProjectId(msg.projectId));
     await uninstallPlugin(pluginId);
-    await reloadAllPluginComponents(cwd);
+    await reloadAllPluginComponents(cwd, scopedProjectId(msg.projectId));
     try {
-      const { defs: afterDefs } = await loadMcpServers(cwd);
+      const { defs: afterDefs } = await loadMcpServers(cwd, scopedProjectId(msg.projectId));
       const goneNames = declaredMcp
         .filter(({ name }) => !afterDefs.some((d) => d.name === name))
         .map(({ name }) => name);
@@ -155,19 +156,19 @@ export const handlers: Record<string, CommandHandler> = {
         err instanceof Error ? err.message : String(err),
       );
     }
-    send({ id: reqId, ...(await pluginsPayload(cwd)) });
+    send({ id: reqId, ...(await pluginsPayload(cwd, scopedProjectId(msg.projectId))) });
   },
 
   // 装后配置读路径：schema + 掩码视图（secret 只回是否已设置）+ 三态。
   // 未声明 config 的插件回空 schema（UI 不出现配置入口）。
   get_plugin_config: async (reqId, msg) => {
-    const cwd = scopedCwd(msg.cwd);
+    const cwd = scopedCwd(msg.cwd, msg.projectId);
     const plugin = listInstalledPlugins().find((p) => p.pluginId === String(msg.pluginId ?? ""));
     if (!plugin) throw new Error(`get_plugin_config: 未找到插件 ${String(msg.pluginId ?? "")}`);
     const schema = plugin.manifest.config;
     let state;
     if (schema?.length) {
-      const defsOfPlugin = loadMcpServersSync(cwd).defs.filter(
+      const defsOfPlugin = loadMcpServersSync(cwd, scopedProjectId(msg.projectId)).defs.filter(
         (d) => d.pluginId === plugin.pluginId,
       );
       state = await getPluginConfigState(
@@ -190,7 +191,7 @@ export const handlers: Record<string, CommandHandler> = {
   // 装后配置写路径：secret 转发 hostdb 密钥库并自动建两层绑定，非敏感进 kv 并
   // 热重载；rebind=true = stale 一键重绑（不接明文帧，按 kv 记录重建绑定）。
   set_plugin_config: async (reqId, msg) => {
-    const cwd = scopedCwd(msg.cwd);
+    const cwd = scopedCwd(msg.cwd, msg.projectId);
     const plugin = listInstalledPlugins().find((p) => p.pluginId === String(msg.pluginId ?? ""));
     if (!plugin) throw new Error(`set_plugin_config: 未找到插件 ${String(msg.pluginId ?? "")}`);
     if (!plugin.manifest.config?.length) throw new Error("set_plugin_config: 插件未声明 config");
@@ -215,7 +216,7 @@ export const handlers: Record<string, CommandHandler> = {
             values,
             skills.map((s) => s.name),
           );
-    await reloadAllPluginComponents(cwd);
+    await reloadAllPluginComponents(cwd, scopedProjectId(msg.projectId));
     send({
       id: reqId,
       type: "plugin_config" as const,
@@ -353,7 +354,7 @@ async function pluginOp(reqId: string, msg: Record<string, unknown>): Promise<vo
           ? "install_plugin_local"
           : "install_plugin";
   send({ id: reqId, type: "plugin_op_accepted", opId, op });
-  const cwd = scopedCwd(msg.cwd);
+  const cwd = scopedCwd(msg.cwd, msg.projectId);
   /** 本次安装/更新落盘的插件身份：重载后据此踢掉旧 MCP 连接 */
   let materializedPluginId: string | undefined;
   void (async () => {
@@ -385,6 +386,7 @@ async function pluginOp(reqId: string, msg: Record<string, unknown>): Promise<vo
             `${manifest.name}@${LOCAL_MKT_ID}`,
             cwd,
             "plugin_update",
+            scopedProjectId(msg.projectId),
           );
         } catch {
           /* 清单解析失败由安装路径统一报错 */
@@ -405,7 +407,7 @@ async function pluginOp(reqId: string, msg: Record<string, unknown>): Promise<vo
             (plugin.name === name || plugin.catalogName === name),
         );
         if (existing) {
-          await disconnectPluginMcp(existing.pluginId, cwd, "plugin_update");
+          await disconnectPluginMcp(existing.pluginId, cwd, "plugin_update", scopedProjectId(msg.projectId));
         }
         // link 三态：true=链接装 false=强制拷贝装 缺省=保持现有模式
         const link =
@@ -420,7 +422,7 @@ async function pluginOp(reqId: string, msg: Record<string, unknown>): Promise<vo
       // 重载失败不把已完成的安装报成失败：插件已在盘上，下一次会话装配会再读。
       if (op === "install_plugin" || op === "install_plugin_local") {
         try {
-          await reloadAllPluginComponents(cwd);
+          await reloadAllPluginComponents(cwd, scopedProjectId(msg.projectId));
         } catch (err) {
           logErr(
             `plugin ${op}: reload components failed:`,
@@ -432,7 +434,7 @@ async function pluginOp(reqId: string, msg: Record<string, unknown>): Promise<vo
         // 这里显式踢掉该插件当前启用的服务器并清工具缓存，再后台预热新连接。
         if (materializedPluginId) {
           try {
-            const defs = (await activeMcpServers(cwd)).filter(
+            const defs = (await activeMcpServers(cwd, scopedProjectId(msg.projectId))).filter(
               (def) => def.pluginId === materializedPluginId,
             );
             for (const def of defs) {
@@ -449,7 +451,7 @@ async function pluginOp(reqId: string, msg: Record<string, unknown>): Promise<vo
         }
       }
       // 载荷里的 type 字段弃用，结果帧以 plugin_op_result 为准
-      const { type: _pType, ...pluginsData } = await pluginsPayload(cwd);
+      const { type: _pType, ...pluginsData } = await pluginsPayload(cwd, scopedProjectId(msg.projectId));
       const { type: _mType, ...marketplacesData } = marketplacesPayload();
       // 安装类操作附带目标插件名（结果帧到达时前端 pending 可能尚未登记，
       // 成功提示不依赖 key）：本地安装的清单校验保证 name === 目录 basename

@@ -356,16 +356,20 @@ const ThinkingPicker: FC<{
 
 const CwdPicker: FC<{
   cwd: string | null;
-  onChange: (cwd: string | null) => void;
-}> = ({ cwd, onChange }) => (
-  // 渠道的默认工作区同样以项目为单位；允许留空（清除后按消息自带上下文）
+  projectId: string | null;
+  onChange: (cwd: string | null, projectId: string | null) => void;
+}> = ({ cwd, projectId, onChange }) => (
+  // 渠道的默认工作区是「项目空间」而不是单个文件夹：选中项按 projectId
+  // 匹配，cwd 只是该空间的主目录（子会话建会话时带 projectId 显式归属）。
+  // 允许留空（清除后按消息自带上下文）。
   <ProjectScopeMenu
     value={cwd}
+    selectedProjectId={projectId}
     following
     closeOnSelect
-    onChange={(next) => onChange(next)}
+    onChange={(next, nextProjectId) => onChange(next, nextProjectId)}
     onFollowCurrent={() => undefined}
-    onClear={() => onChange(null)}
+    onClear={() => onChange(null, null)}
   />
 );
 
@@ -948,10 +952,13 @@ export const ImChannelsPanel: FC = () => {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<ImChannel | null>(null);
-  /** 待确认的工作目录切换（确认后清空该通道绑定，下一条 IM 消息进新会话） */
-  const [cwdChange, setCwdChange] = useState<{ channelId: string; cwd: string | null } | null>(
-    null,
-  );
+  /** 待确认的工作目录切换（确认后清空该通道绑定，下一条 IM 消息进新会话）。
+   *  cwd 与 projectId 成对保存：项目空间才是归属，cwd 只是其主目录。 */
+  const [cwdChange, setCwdChange] = useState<{
+    channelId: string;
+    cwd: string | null;
+    projectId: string | null;
+  } | null>(null);
   /** 待确认开启群聊的通道 id：群内成员可驱动本机助手，开启前必须显式确认 */
   const [groupEnableFor, setGroupEnableFor] = useState<string | null>(null);
   /** 待确认「所有群成员可用」的通道 id */
@@ -1354,11 +1361,14 @@ export const ImChannelsPanel: FC = () => {
                 action={
                   <CwdPicker
                     cwd={selected.cwd}
-                    onChange={(cwd) => {
-                      if (cwd === selected.cwd) return;
-                      // 切换工作目录会让该通道的绑定全部作废：先确认，避免用户
+                    projectId={selected.projectId}
+                    onChange={(cwd, projectId) => {
+                      if (cwd === selected.cwd && projectId === selected.projectId) {
+                        return;
+                      }
+                      // 切换项目空间会让该通道的绑定全部作废：先确认，避免用户
                       // 以为只是换了个路径、对话上下文还会延续
-                      setCwdChange({ channelId: selected.id, cwd });
+                      setCwdChange({ channelId: selected.id, cwd, projectId });
                     }}
                   />
                 }
@@ -1576,7 +1586,12 @@ export const ImChannelsPanel: FC = () => {
               onClick={() => {
                 const next = cwdChange;
                 setCwdChange(null);
-                if (next) void imChannelUpdate(next.channelId, { cwd: next.cwd });
+                if (next) {
+                  void imChannelUpdate(next.channelId, {
+                    cwd: next.cwd,
+                    projectId: next.projectId,
+                  });
+                }
               }}
             >
               {t("remote.im.panel.cwdSwitchConfirm")}

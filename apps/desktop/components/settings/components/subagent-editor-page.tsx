@@ -119,6 +119,8 @@ export const SubagentEditorPage: FC<{
   target: EditorTarget;
   /** 工作区层保存所需的 cwd */
   workspaceCwd: string | null;
+  /** 工作区所属项目空间（共享主目录时确定附加目录只读层归属） */
+  workspaceProjectId?: string | null;
   /** 可授予工具目录（sidecar 事实源；缺省回落旧 6 项） */
   grantableTools?: string[];
   /** 网页搜索总开关：关闭时 WebSearch 不在父会话工具表，子代理运行时会跳过 */
@@ -134,6 +136,7 @@ export const SubagentEditorPage: FC<{
 }> = ({
   target,
   workspaceCwd,
+  workspaceProjectId,
   grantableTools,
   webSearchEnabled = true,
   onBack,
@@ -162,7 +165,7 @@ export const SubagentEditorPage: FC<{
   const [avatar, setAvatar] = useState("");
 
   const skillsSnapshot = useSkills(workspaceCwd);
-  const mcpSnapshot = useMcpServers(workspaceCwd);
+  const mcpSnapshot = useMcpServers(workspaceCwd, workspaceProjectId);
 
   // 保存中状态上抛：顶栏返回键与页内返回同一时刻禁用
   useEffect(() => {
@@ -262,6 +265,9 @@ export const SubagentEditorPage: FC<{
       await saveSubagent({
         scope,
         cwd: scope === "workspace" ? workspaceCwd : undefined,
+        ...(scope === "workspace" && workspaceProjectId
+          ? { projectId: workspaceProjectId }
+          : {}),
         ...(isEdit ? { name: target.entry.name } : {}),
         ...(tab === "yaml" ? { raw: yaml } : { definition: formToDraft(form) }),
         // 头像总是随保存下发（空串=恢复默认）：两个页签共用同一份暂存

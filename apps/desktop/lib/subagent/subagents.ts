@@ -9,7 +9,7 @@ import {
   type PiSubagentScope,
   type PiSubagentsResponse,
 } from "@/lib/pi/pi-bridge";
-import { getWorkspace } from "@/lib/workspace/workspace-store";
+import { getProjectId, getWorkspace } from "@/lib/workspace/workspace-store";
 
 /**
  * 子智能体（设置 → 子智能体）：前端镜像 store。
@@ -116,14 +116,19 @@ function fail(err: unknown): never {
   throw err;
 }
 
-/** 拉取清单（sidecar 不可用则保持旧镜像并记录错误） */
-export async function refreshSubagents(cwd?: string | null): Promise<void> {
+/** 拉取清单（sidecar 不可用则保持旧镜像并记录错误）。
+ *  projectId：共享主目录时用于确定附加目录只读层属于哪个项目空间。 */
+export async function refreshSubagents(
+  cwd?: string | null,
+  projectId?: string | null,
+): Promise<void> {
   current = { ...current, loading: true };
   emit();
   try {
     const res = await piRequest<PiSubagentsResponse>({
       type: "list_subagents",
       ...(cwd ? { cwd } : {}),
+      ...(projectId ? { projectId } : {}),
     });
     current = fromResponse(res);
     emit();
@@ -149,6 +154,7 @@ async function mutate(payload: Record<string, unknown>): Promise<void> {
 export function saveSubagent(args: {
   scope: "system" | "workspace";
   cwd?: string | null;
+  projectId?: string | null;
   name?: string;
   definition?: SubagentDraft;
   raw?: string;
@@ -158,6 +164,7 @@ export function saveSubagent(args: {
     type: "save_subagent",
     scope: args.scope,
     ...(args.cwd ? { cwd: args.cwd } : {}),
+    ...(args.projectId ? { projectId: args.projectId } : {}),
     ...(args.name ? { name: args.name } : {}),
     ...(args.raw !== undefined ? { raw: args.raw } : { definition: args.definition }),
     ...(args.avatar !== undefined ? { avatar: args.avatar } : {}),
@@ -168,12 +175,14 @@ export function deleteSubagent(
   scope: "system" | "workspace",
   name: string,
   cwd?: string | null,
+  projectId?: string | null,
 ): Promise<void> {
   return mutate({
     type: "delete_subagent",
     scope,
     name,
     ...(cwd ? { cwd } : {}),
+    ...(projectId ? { projectId } : {}),
   });
 }
 
@@ -183,6 +192,7 @@ export function setSubagentEnabled(
   enabled: boolean,
   cwd?: string | null,
   pluginId?: string,
+  projectId?: string | null,
 ): Promise<void> {
   return mutate({
     type: "set_subagent_enabled",
@@ -191,6 +201,7 @@ export function setSubagentEnabled(
     enabled,
     ...(pluginId ? { pluginId } : {}),
     ...(cwd ? { cwd } : {}),
+    ...(projectId ? { projectId } : {}),
   });
 }
 
@@ -204,6 +215,7 @@ export function setSubagentModel(
   model: string,
   cwd?: string | null,
   pluginId?: string,
+  projectId?: string | null,
 ): Promise<void> {
   return mutate({
     type: "set_subagent_model",
@@ -212,6 +224,7 @@ export function setSubagentModel(
     model,
     ...(pluginId ? { pluginId } : {}),
     ...(cwd ? { cwd } : {}),
+    ...(projectId ? { projectId } : {}),
   });
 }
 
@@ -226,6 +239,7 @@ export function setSubagentAvatar(
   avatar: string,
   cwd?: string | null,
   pluginId?: string,
+  projectId?: string | null,
 ): Promise<void> {
   return mutate({
     type: "set_subagent_avatar",
@@ -234,6 +248,7 @@ export function setSubagentAvatar(
     avatar,
     ...(pluginId ? { pluginId } : {}),
     ...(cwd ? { cwd } : {}),
+    ...(projectId ? { projectId } : {}),
   });
 }
 
@@ -278,20 +293,27 @@ export function getSubagentAvatarByName(name: string): string | undefined {
 }
 
 /** 订阅清单快照；cwd 变化时自动重取（工作区层随所选工作区呈现） */
-export function useSubagents(cwd: string | null): SubagentsSnapshot {
+export function useSubagents(
+  cwd: string | null,
+  projectId?: string | null,
+): SubagentsSnapshot {
   const snapshot = useSyncExternalStore(
     subscribe,
     () => current,
     () => EMPTY,
   );
-  const lastCwd = useRef<string | null | undefined>(undefined);
+  const lastScope = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (lastCwd.current === cwd) return;
-    lastCwd.current = cwd;
-    void refreshSubagents(cwd);
-  }, [cwd]);
+    // cwd 相同但项目空间不同（共享主目录）也要重拉：附加目录只读层按项目归属
+    const scope = `${cwd ?? ""}\u0000${projectId ?? ""}`;
+    if (lastScope.current === scope) return;
+    lastScope.current = scope;
+    void refreshSubagents(cwd, projectId);
+  }, [cwd, projectId]);
   return snapshot;
 }
 
 // client bundle 加载即按当前工作区水合（SSR 端返回空快照，不请求）
-if (typeof window !== "undefined") void refreshSubagents(getWorkspace());
+if (typeof window !== "undefined") {
+  void refreshSubagents(getWorkspace(), getProjectId());
+}

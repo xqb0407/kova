@@ -64,7 +64,10 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { pathBasename } from "@/lib/workspace/workspace-store";
+import {
+  pathBasename,
+  useWorkspaceProjectId,
+} from "@/lib/workspace/workspace-store";
 import { useProjectWorkspaceDir } from "@/lib/pi/pi-projects";
 import {
   deleteSubagent,
@@ -416,11 +419,16 @@ export const SubagentsSettings: FC<{
 }> = ({ onEditingChange, embedded = false }) => {
   const t = useT();
   const workspace = useProjectWorkspaceDir();
+  const workspaceProjectId = useWorkspaceProjectId();
   // 工作区级区块允许浏览任意目录：overrideCwd 为 null 时跟随主界面当前工作区，
   // 手动切换/浏览仅改变本页查看与增删改的目标目录，不影响主界面选择。
+  // projectId 与 cwd 配对：共享主目录时决定附加目录只读层归属哪个项目空间。
   const [overrideCwd, setOverrideCwd] = useState<string | null>(null);
+  const [overrideProjectId, setOverrideProjectId] = useState<string | null>(null);
   const viewingCwd = overrideCwd ?? workspace;
-  const snap = useSubagents(viewingCwd);
+  const viewingProjectId =
+    overrideCwd === null ? workspaceProjectId : overrideProjectId;
+  const snap = useSubagents(viewingCwd, viewingProjectId);
   // 编辑目标（非空即处于编辑态，容器渲染编辑器而非列表）
   const [editorTarget, setEditorTarget] = useState<EditorTarget | null>(null);
   const [viewing, setViewing] = useState<SubagentEntry | null>(null);
@@ -451,31 +459,56 @@ export const SubagentsSettings: FC<{
   );
 
   const toggle = (entry: SubagentEntry, enabled: boolean) => {
-    void setSubagentEnabled(entry.scope, entry.name, enabled, viewingCwd).catch(() => {});
+    void setSubagentEnabled(
+      entry.scope,
+      entry.name,
+      enabled,
+      viewingCwd,
+      undefined,
+      viewingProjectId,
+    ).catch(() => {});
   };
 
   const remove = (entry: SubagentEntry) => {
     const scope = entry.scope === "workspace" ? "workspace" : "system";
-    void deleteSubagent(scope, entry.name, viewingCwd).catch(() => {});
+    void deleteSubagent(
+      scope,
+      entry.name,
+      viewingCwd,
+      viewingProjectId,
+    ).catch(() => {});
     setConfirmDelete(null);
   };
 
   /** 模型覆盖落 kv；失败已由 mutate 记到 snap.error，这里不重复处理 */
   const changeModel = (entry: SubagentEntry, model: string) => {
-    void setSubagentModel(entry.scope, entry.name, model, viewingCwd, entry.pluginId).catch(
-      () => {},
-    );
+    void setSubagentModel(
+      entry.scope,
+      entry.name,
+      model,
+      viewingCwd,
+      entry.pluginId,
+      viewingProjectId,
+    ).catch(() => {});
   };
 
   /** 头像与模型覆盖同一条 kv 链路（空串 = 恢复默认） */
   const changeAvatar = (entry: SubagentEntry, avatar: string) => {
-    void setSubagentAvatar(entry.scope, entry.name, avatar, viewingCwd, entry.pluginId).catch(
-      () => {},
-    );
+    void setSubagentAvatar(
+      entry.scope,
+      entry.name,
+      avatar,
+      viewingCwd,
+      entry.pluginId,
+      viewingProjectId,
+    ).catch(() => {});
   };
 
-  const switchWorkspaceView = (dir: string) =>
-    setOverrideCwd(dir === workspace ? null : dir);
+  const switchWorkspaceView = (dir: string, projectId: string) => {
+    const following = dir === workspace && projectId === workspaceProjectId;
+    setOverrideCwd(following ? null : dir);
+    setOverrideProjectId(following ? null : projectId);
+  };
 
   // 同步上报编辑态：父级同一帧收掉管理页顶栏，避免与顶栏返回键短暂并存
   const openEditor = (target: EditorTarget) => {
@@ -555,6 +588,7 @@ export const SubagentsSettings: FC<{
           <SubagentEditorPage
             target={editorTarget}
             workspaceCwd={viewingCwd}
+            workspaceProjectId={viewingProjectId}
             grantableTools={snap.grantableTools}
             webSearchEnabled={snap.webSearchEnabled}
             onBack={closeEditor}
@@ -681,9 +715,13 @@ export const SubagentsSettings: FC<{
           groups.workspace,
           <ProjectScopeMenu
             value={viewingCwd}
+            selectedProjectId={viewingProjectId}
             following={overrideCwd === null}
             onChange={switchWorkspaceView}
-            onFollowCurrent={() => setOverrideCwd(null)}
+            onFollowCurrent={() => {
+              setOverrideCwd(null);
+              setOverrideProjectId(null);
+            }}
           />,
           viewingCwd
             ? undefined

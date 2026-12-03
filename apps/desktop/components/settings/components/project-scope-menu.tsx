@@ -101,6 +101,9 @@ function dirHint(path: string): string {
 
 export const ProjectScopeMenu: FC<{
   value: string | null;
+  /** 已选项目空间 id：按空间匹配当前项，优先于按 cwd 反查（同一主目录
+   *  可能被多个项目空间共享，只看 cwd 会显示成第一个命中的空间） */
+  selectedProjectId?: string | null;
   following: boolean;
   followLabel?: string | null;
   onChange: (cwd: string, projectId: string) => void;
@@ -117,6 +120,7 @@ export const ProjectScopeMenu: FC<{
   className?: string;
 }> = ({
   value,
+  selectedProjectId,
   following,
   followLabel,
   onChange,
@@ -133,7 +137,10 @@ export const ProjectScopeMenu: FC<{
   const [open, setOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const selected = optionForCwd(value);
+  const selected =
+    (selectedProjectId
+      ? options.find((option) => option.id === selectedProjectId)
+      : undefined) ?? optionForCwd(value);
   const legacyValue = value && !selected ? value : null;
   const followName =
     followLabel ??
@@ -224,7 +231,9 @@ export const ProjectScopeMenu: FC<{
                     {option.label}
                   </span>
                   <span className="text-muted-foreground max-w-40 shrink-0 truncate text-end font-mono text-3xs">
-                    {option.isCurrent
+                    {/* 「当前」指主会话工作区；IM 渠道选择的是渠道自己的
+                        项目空间，标「当前」会误导，统一显示目录提示 */}
+                    {!selectedProjectId && option.isCurrent
                       ? t("settings.projectScope.current")
                       : dirHint(option.primary)}
                   </span>

@@ -159,6 +159,10 @@ export function setupImCommands(register: Register): void {
           ? (input.groupAccess as "owner" | "all")
           : undefined,
       cwd: input.cwd === null || typeof input.cwd === "string" ? (input.cwd as string | null) : undefined,
+      projectId:
+        input.projectId === null || typeof input.projectId === "string"
+          ? (input.projectId as string | null)
+          : undefined,
       replyDetail: typeof input.replyDetail === "string" ? (input.replyDetail as never) : undefined,
       thinkingLevel: typeof input.thinkingLevel === "string" ? (input.thinkingLevel as never) : undefined,
     });
@@ -176,10 +180,14 @@ export function setupImCommands(register: Register): void {
           groupAccess: "owner",
         });
       }
-    } else if (before && before.cwd !== cfg.cwd) {
-      // 工作目录变更 = 换了一个工作区：旧绑定继续路由会让 IM 仍在旧目录里
-      // 接着聊（必须手动 /new 才生效）。这里直接清掉该通道的全部绑定，下一条
-      // 消息在新目录新建会话；前端在切换前会弹确认提醒上下文不延续。
+    } else if (
+      before &&
+      (before.cwd !== cfg.cwd || before.projectId !== cfg.projectId)
+    ) {
+      // 工作目录/项目归属变更 = 换了一个工作区：旧绑定继续路由会让 IM 仍在
+      // 旧目录里接着聊（必须手动 /new 才生效）。这里直接清掉该通道的全部绑定，
+      // 下一条消息在新目录新建会话；前端在切换前会弹确认提醒上下文不延续。
+      // 只看 cwd 不够：共享主目录的两个项目空间 cwd 可以相同、归属不同。
       resetChannelBindings(cfg.id);
     }
     // 群聊从关到开：没有显式带 groupAccess 时回到默认「仅 owner」。

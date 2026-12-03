@@ -4,6 +4,39 @@ import type { ChangelogEntry } from "./types";
 
 export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
   {
+    "version": "1.2.13",
+    "date": "2026-12-03",
+    "intro": null,
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "Git 多仓库面板：多仓库项目 / 工作区在 Git 面板顶部显示仓库切换条（名称、分支、改动数、领先/落后），提交 / 暂存 / 图谱跟随当前仓库",
+          "Git 分支胶囊常驻顶栏：分支列表支持搜索、当前分支勾选与脏文件数、切换与「创建并检出」、就地查看提交图谱；任务运行中禁用检出",
+          "工作区级配置按项目空间归属：MCP / 子智能体 / 自定义命令 / 插件清单的附加目录只读层按所选项目空间精确解析，共享主目录的多项目空间不再串配置"
+        ]
+      },
+      {
+        "title": "Changed",
+        "items": [
+          "长会话锚点刻度条改为窗口化测量：滚动帧只读坐标缓存，停稳后仅重测视口附近窗口，1000 轮会话的滚动与拖尾长帧显著下降",
+          "移除模型选择器里的「输入能力未声明 / 当前模型为纯文本输入 → 修正」入口",
+          "「存为笔记」与 `kb_write` 按项目知识库落点：项目 id 优先、手建库优先、无库时懒创建；资料库导出 Markdown 改为系统保存对话框"
+        ]
+      },
+      {
+        "title": "Fixed",
+        "items": [
+          "修复 IM 渠道选择共享主目录的项目空间后，新建会话归到错误项目空间的问题（渠道持久化 projectId，建会话显式携带）",
+          "修复 IM 项目空间被删除或目录调整后渠道失联：优先按项目当前主目录建会话，项目不存在时回退保存的 cwd",
+          "修复设置页 MCP / 子智能体 / 命令在共享主目录时读入另一个项目空间附加目录配置的问题（歧义不再猜测，显式 projectId 精确归属）",
+          "修复工具组（未归类工具）缺少图标、字号与「思考」不一致的问题",
+          "修复资料库笔记标签输入法回车误提交、中文全角逗号不识别"
+        ]
+      }
+    ]
+  },
+  {
     "version": "1.2.12",
     "date": "2026-12-03",
     "intro": null,
@@ -479,6 +512,39 @@ export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
 ];
 
 export const CHANGELOG_ENTRIES_EN: readonly ChangelogEntry[] = [
+  {
+    "version": "1.2.13",
+    "date": "2026-12-03",
+    "intro": null,
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "Multi-repository Git panel: projects / workspaces with several repos show a repository switcher at the top of the Git panel (name, branch, change count, ahead/behind); commit, stage and graph follow the active repo",
+          "The Git branch pill is now always available in the header: search branches, see the current branch with its dirty-file count, switch or \"create and checkout\", and open the commit graph in place; checkout is disabled while a task is running",
+          "Workspace-scoped configuration now resolves per project space: read-only layers from additional folders for MCP, subagents, custom commands and plugin MCP components are attributed to the selected project space, so project spaces sharing a primary folder no longer leak each other's config"
+        ]
+      },
+      {
+        "title": "Changed",
+        "items": [
+          "The long-session anchor rail now measures in a viewport window: scroll frames only read the cached coordinates and a settle re-measures only nearby anchors, cutting scroll and tail long frames on 1000-round sessions",
+          "Removed the \"input capability undeclared / text-only model → fix\" entry from the model picker",
+          "\"Save as note\" and `kb_write` target the project knowledge base: project id first, then manually created libraries, lazily creating one when needed; exporting Markdown from the library now uses the system save dialog"
+        ]
+      },
+      {
+        "title": "Fixed",
+        "items": [
+          "IM channels bound to a project space whose primary folder is shared no longer create sessions under the wrong project space (the channel persists projectId and passes it when creating sessions)",
+          "IM channels no longer go dead when the project space is deleted or its folders change: sessions use the project's current primary folder first and fall back to the saved cwd when the project no longer exists",
+          "Settings pages (MCP, subagents, commands) no longer read another project space's additional-folder configuration when primaries are shared (ambiguity is not guessed; an explicit projectId attributes exactly)",
+          "Tool groups for uncategorized tools now have an icon and match the reasoning row typography",
+          "Library note tag input no longer submits on IME Enter and accepts full-width commas"
+        ]
+      }
+    ]
+  },
   {
     "version": "1.2.12",
     "date": "2026-12-03",

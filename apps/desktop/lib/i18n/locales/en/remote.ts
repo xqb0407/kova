@@ -235,11 +235,12 @@ export const enRemote: typeof zhRemote = {
       thinkingTitle: "Thinking depth",
       thinkingOffDesc: "Off means no thinking content (Live progress turns it on automatically)",
       thinkingDesc: "Higher values think more, reply slower, and cost more",
-      cwdTitle: "Working directory",
-      cwdDesc: "Where chat info is kept by default",
-      cwdSwitchTitle: "Switch working directory?",
+      cwdTitle: "Project space",
+      cwdDesc:
+        "Project space new IM sessions belong to (its primary folder is the working directory)",
+      cwdSwitchTitle: "Switch project space?",
       cwdSwitchDesc:
-        "Switching starts a brand-new conversation: the current chat's history and context will not carry over (the old session stays in the sidebar). The next IM message will start in the new directory.",
+        "Switching starts a brand-new conversation: history from chats already bound to this bot will not carry over (the old sessions stay in the sidebar). The next IM message will start in the new project space.",
       cwdSwitchConfirm: "Switch and start new chat",
       groupTitle: "Group chats",
       groupDesc:

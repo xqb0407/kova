@@ -1337,11 +1337,14 @@ function loadSync(cwd: string | undefined, extraDirs: readonly string[] = []): M
 
 /** 设置页清单：全部定义 + 启用态（协议消息与网关工具共用）。
  *  cwd 属于项目时收敛到项目主目录：MCP 配置是项目级，附加目录只做代码上下文。 */
-export async function loadMcpServers(cwd?: string | null): Promise<McpLoadResult> {
+export async function loadMcpServers(
+  cwd?: string | null,
+  projectId?: string | null,
+): Promise<McpLoadResult> {
   await initMcpEnabledState();
   await initPluginConfig();
-  const scoped = cwd?.trim() ? configCwdFor(cwd.trim()) : undefined;
-  const extraDirs = scoped ? projectExtraDirs(scoped) : [];
+  const scoped = cwd?.trim() ? configCwdFor(cwd.trim(), projectId) : undefined;
+  const extraDirs = scoped ? projectExtraDirs(scoped, projectId) : [];
   return loadSync(scoped, extraDirs);
 }
 
@@ -1350,9 +1353,12 @@ export async function loadMcpServers(cwd?: string | null): Promise<McpLoadResult
  * 供系统提示词组合（composeModeSystemPrompt 是同步链）等无法 await 的路径使用；
  * kv 未初始化的极早期调用会按全启用处理，与"默认开启"语义一致。
  */
-export function loadMcpServersSync(cwd?: string | null): McpLoadResult {
-  const scoped = cwd?.trim() ? configCwdFor(cwd.trim()) : undefined;
-  const extraDirs = scoped ? projectExtraDirs(scoped) : [];
+export function loadMcpServersSync(
+  cwd?: string | null,
+  projectId?: string | null,
+): McpLoadResult {
+  const scoped = cwd?.trim() ? configCwdFor(cwd.trim(), projectId) : undefined;
+  const extraDirs = scoped ? projectExtraDirs(scoped, projectId) : [];
   return loadSync(scoped, extraDirs);
 }
 
@@ -1360,14 +1366,20 @@ export function loadMcpServersSync(cwd?: string | null): McpLoadResult {
  * 工具表是否应该包含 MCP 网关：没有任何启用服务器时不下发（否则模型会先白调
  * 一次才拿到空清单）。buildTools 与 MCP 变更后的条件重建共用同一口径。
  */
-export function hasEnabledMcpServersSync(cwd?: string | null): boolean {
-  const { defs, enabledBy } = loadMcpServersSync(cwd);
+export function hasEnabledMcpServersSync(
+  cwd?: string | null,
+  projectId?: string | null,
+): boolean {
+  const { defs, enabledBy } = loadMcpServersSync(cwd, projectId);
   return defs.some((def) => enabledBy.get(def.name) === true);
 }
 
 /** 网关工具用：当前生效（启用）的定义集合 */
-export async function activeMcpServers(cwd?: string | null): Promise<McpServerDef[]> {
-  const { defs, enabledBy } = await loadMcpServers(cwd);
+export async function activeMcpServers(
+  cwd?: string | null,
+  projectId?: string | null,
+): Promise<McpServerDef[]> {
+  const { defs, enabledBy } = await loadMcpServers(cwd, projectId);
   return defs.filter((def) => enabledBy.get(def.name) === true);
 }
 
