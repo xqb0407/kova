@@ -35,6 +35,7 @@ import {
   libraryFileMetaSet,
   normalizeNoteTags,
 } from "@/lib/workspace/library-note-meta";
+import { tagEnterAction } from "./note-tags-ime";
 
 /** 标签色相：同名稳定同色，不同标签尽量分散 */
 function tagHue(tag: string): number {
@@ -72,6 +73,10 @@ export const NoteTagsEditor: FC<{
   const [input, setInput] = useState("");
   const [adding, setAdding] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  /** 输入法组合态：组合中的逗号/回车不能当提交（见 note-tags-ime.ts） */
+  const composingRef = useRef(false);
+  const compositionEndedAtRef = useRef<number | null>(null);
+  const composingEnterSeenRef = useRef(false);
   /** 最新标签列表镜像：撤销 toast 的回调要读当前值，不能读移除那一刻的闭包 */
   const tagsRef = useRef<string[]>([]);
   tagsRef.current = load.status === "ready" ? load.tags : [];
@@ -233,31 +238,66 @@ export const NoteTagsEditor: FC<{
 
       {load.tags.length < 20 ? (
         adding ? (
-          /* 输入态 = 彩色标签的「中性幽灵 chip」：矩形淡灰底、无边框——
-             之前灰底+灰环两层描边又厚又笨；聚焦时底色略加深即可 */
-          <span className="bg-muted/70 focus-within:bg-hover inline-flex h-6 items-center gap-0.5 rounded px-2 transition-colors">
-            {/* 固定 # 前缀：标签展示时就带 #，输入时不用自己敲；敲了也会被归一化去掉 */}
-            <span className="text-muted-foreground/60 text-xs font-semibold">
-              #
-            </span>
+          /* 输入态 = 内联编辑位：透明底 + 虚线框，随内容自动撑宽。
+             实心灰胶囊空着时像一块大色块，和粉彩标签、幽灵「＋标签」
+             按钮都不搭；虚线框只提示"这里可以输入"。 */
+          <span className="border-muted-foreground/35 focus-within:border-foreground/45 inline-flex h-6 items-center rounded border border-dashed px-0.5 transition-colors">
             <input
               ref={inputRef}
               value={input}
               onChange={(e) => {
-                // 逗号/回车即添加（中文输入法的逗号在 compositionend 后原样进来）
-                if (e.target.value.endsWith(",")) {
+                // 逗号/回车即添加；组合中的逗号是候选词内容，不能截断。
+                // 同时认中文全角逗号（中文输入法最常打出的分隔符）。
+                if (
+                  !composingRef.current &&
+                  !(e.nativeEvent as InputEvent).isComposing &&
+                  /[,，]$/u.test(e.target.value)
+                ) {
                   addTag(e.target.value.slice(0, -1));
                   return;
                 }
                 setInput(e.target.value);
               }}
+              onCompositionStart={() => {
+                composingRef.current = true;
+                composingEnterSeenRef.current = false;
+              }}
+              onCompositionEnd={() => {
+                composingRef.current = false;
+                compositionEndedAtRef.current = performance.now();
+              }}
               onKeyDown={(e) => {
-                // IME 组合中：回车是确认候选词，不是添加标签
-                if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
-                if (e.key === "Enter") {
+                const action = tagEnterAction({
+                  key: e.key,
+                  isComposing: e.nativeEvent.isComposing,
+                  keyCode: e.nativeEvent.keyCode,
+                  composingEnterSeen: composingEnterSeenRef.current,
+                  msSinceCompositionEnd:
+                    compositionEndedAtRef.current === null
+                      ? null
+                      : performance.now() - compositionEndedAtRef.current,
+                });
+                if (action === "ignore") {
+                  // 回车是确认候选词：记下这次确认，候选词提交仍走默认行为
+                  if (e.key === "Enter") composingEnterSeenRef.current = true;
+                  return;
+                }
+                if (action === "swallow") {
+                  // compositionend 后紧跟的回声 Enter：吞掉，别顺手加标签
+                  composingEnterSeenRef.current = false;
+                  e.preventDefault();
+                  return;
+                }
+                if (action === "add") {
                   e.preventDefault();
                   addTag();
-                } else if (e.key === "Escape") {
+                  return;
+                }
+                // 非回车：组合中只让输入法处理（Esc 取消候选词等）
+                if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) {
+                  return;
+                }
+                if (e.key === "Escape") {
                   e.preventDefault();
                   setInput("");
                   setAdding(false);
@@ -266,6 +306,13 @@ export const NoteTagsEditor: FC<{
                 }
               }}
               onBlur={() => {
+                // 组合中被点走：候选词还没确认，别把半截拼音写成标签
+                if (composingRef.current) {
+                  composingRef.current = false;
+                  setInput("");
+                  setAdding(false);
+                  return;
+                }
                 // 失焦视为提交：有内容就加，没内容就收起
                 if (input.trim()) addTag();
                 else setAdding(false);
@@ -273,7 +320,7 @@ export const NoteTagsEditor: FC<{
               aria-label={t("library.noteTags.addAria")}
               placeholder={t("library.noteTags.placeholder")}
               spellCheck={false}
-              className="text-foreground placeholder:text-muted-foreground w-24 bg-transparent text-xs outline-none"
+              className="text-foreground placeholder:text-muted-foreground field-sizing-content min-w-28 max-w-64 bg-transparent px-1 text-xs outline-none"
             />
           </span>
         ) : (
