@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type FC } from "react";
+import { useEffect, useMemo, useState, type FC } from "react";
 import {
   CheckIcon,
   ChevronDownIcon,
@@ -24,21 +24,24 @@ import {
 import { cn } from "@/lib/utils";
 import { isDesktop } from "@/lib/desktop-env";
 import { useCurrentAppMode } from "@/lib/pi/pi-session-app-mode";
+import { useIsAskMode } from "@/lib/pi/pi-session-mode";
 import { useT } from "@/lib/i18n";
 import {
   gitBranches,
   gitCheckout,
   type GitBranches,
   type GitGraphEntry,
+  type GitRepoRef,
 } from "@/lib/git/git";
 import { refreshGitStatus, useGitStatus } from "@/lib/git/git-status";
 import {
   refreshGitRepoScans,
   useActiveGitRepo,
   useGitRepos,
+  useRepoStats,
   useWorkspaceGitDirs,
 } from "@/lib/git/git-repos";
-import { isCheckoutConflict, isWorktreeConflict } from "@/lib/git/repo-model";
+import { isCheckoutConflict, isWorktreeConflict, repoFromStatus } from "@/lib/git/repo-model";
 import {
   addCommitToComposer,
   GitGraphDialog,
@@ -60,13 +63,28 @@ export const WorkspaceGitBranchMenu: FC<{
   const t = useT();
   const aui = useAui();
   const appMode = useCurrentAppMode();
+  // 问答档只读（与 Git 标签的 !ask 门控同源）：分支胶囊整块不渲染/不扫描。
+  const ask = useIsAskMode();
   const { dirs, preferredCwd, projectKey } = useWorkspaceGitDirs();
-  // 非编码档不扫仓库：胶囊整块不渲染，没必要为隐藏的 Git UI 起 status。
-  const { repos } = useGitRepos(appMode === "code" ? dirs : []);
+  const gitVisible = appMode === "code" && !ask;
+  // 非编码档/问答档不扫仓库：胶囊整块不渲染，没必要为隐藏的 Git UI 起 status。
+  const { repos } = useGitRepos(gitVisible ? dirs : []);
+  // 扫描未回/失败但 workspace 自身是仓库：用完整 status 合成一个仓库，
+  // 胶囊先显示，扫描回来后再无缝换成仓库列表（与 Git 面板的兜底同口径）。
+  const fallbackStatus = useGitStatus(
+    gitVisible && repos.length === 0 ? preferredCwd : null,
+  );
+  const fallbackRepo = useMemo<GitRepoRef | null>(() => {
+    if (repos.length > 0) return null;
+    const status = fallbackStatus.status;
+    if (!preferredCwd || !status) return null;
+    return repoFromStatus(preferredCwd, status);
+  }, [repos.length, preferredCwd, fallbackStatus.status]);
+  const repoList = fallbackRepo ? [fallbackRepo] : repos;
   const { active, setActive } = useActiveGitRepo({
     key: projectKey,
     preferredCwd,
-    repos,
+    repos: repoList,
   });
   const { status } = useGitStatus(active?.cwd ?? null);
 
@@ -83,6 +101,8 @@ export const WorkspaceGitBranchMenu: FC<{
   // 图谱弹窗：菜单收起后再开，避免菜单关闭把焦点抢回触发器
   const [graphOpen, setGraphOpen] = useState(false);
   const [graphPending, setGraphPending] = useState(false);
+  // 菜单打开且确实有仓库段时才补摘要；单仓库的触发按钮用完整 status。
+  const repoStats = useRepoStats(repos, open && repos.length > 1);
 
   const activeCwd = active?.cwd ?? null;
 
@@ -156,7 +176,7 @@ export const WorkspaceGitBranchMenu: FC<{
       )
     : branchList;
 
-  if (!isDesktop() || appMode !== "code" || !active) return null;
+  if (!isDesktop() || !gitVisible || !active) return null;
 
   const trigger =
     variant === "header" ? (
@@ -233,36 +253,47 @@ export const WorkspaceGitBranchMenu: FC<{
               <DropdownMenuLabel>
                 {t("chat.composer.repoLabel")}
               </DropdownMenuLabel>
-              {repos.map((repo) => (
-                <DropdownMenuItem
-                  key={repo.root}
-                  closeOnClick={false}
-                  onClick={() => {
-                    setActive(repo.root);
-                    setQuery("");
-                    setError(null);
-                  }}
-                >
-                  <FolderGit2Icon className="text-muted-foreground size-3.5 shrink-0" />
-                  <span className="min-w-0 flex-1 truncate">{repo.name}</span>
-                  <span className="text-muted-foreground max-w-[6rem] shrink-0 truncate text-xs">
-                    {repo.branch || "HEAD"}
-                  </span>
-                  {repo.dirty > 0 ? (
-                    <span className="bg-muted-foreground/15 shrink-0 rounded-full px-1 text-2xs tabular-nums">
-                      {repo.dirty}
+              {repos.map((repo) => {
+                const stat =
+                  repoStats.get(repo.cwd) ??
+                  (repo.statsLoaded
+                    ? {
+                        dirty: repo.dirty,
+                        ahead: repo.ahead,
+                        behind: repo.behind,
+                      }
+                    : null);
+                return (
+                  <DropdownMenuItem
+                    key={repo.root}
+                    closeOnClick={false}
+                    onClick={() => {
+                      setActive(repo.root);
+                      setQuery("");
+                      setError(null);
+                    }}
+                  >
+                    <FolderGit2Icon className="text-muted-foreground size-3.5 shrink-0" />
+                    <span className="min-w-0 flex-1 truncate">{repo.name}</span>
+                    <span className="text-muted-foreground max-w-[6rem] shrink-0 truncate text-xs">
+                      {repo.branch || "HEAD"}
                     </span>
-                  ) : null}
-                  <CheckIcon
-                    className={cn(
-                      "size-3.5 shrink-0",
-                      repo.root === active.root
-                        ? "opacity-100"
-                        : "opacity-0",
-                    )}
-                  />
-                </DropdownMenuItem>
-              ))}
+                    {stat && stat.dirty > 0 ? (
+                      <span className="bg-muted-foreground/15 shrink-0 rounded-full px-1 text-2xs tabular-nums">
+                        {stat.dirty}
+                      </span>
+                    ) : null}
+                    <CheckIcon
+                      className={cn(
+                        "size-3.5 shrink-0",
+                        repo.root === active.root
+                          ? "opacity-100"
+                          : "opacity-0",
+                      )}
+                    />
+                  </DropdownMenuItem>
+                );
+              })}
             </DropdownMenuGroup>
             <DropdownMenuSeparator />
           </>

@@ -9,6 +9,7 @@ import {
   mergeRepoRefs,
   normalizeRepoPath,
   repoForCwd,
+  repoFromStatus,
   resolveActiveRepo,
   sameRepoPath,
 } from "./repo-model";
@@ -20,6 +21,7 @@ const repo = (name: string, root: string, cwd = root): GitRepoRef => ({
   branch: "main",
   detached: false,
   unborn: false,
+  statsLoaded: false,
   dirty: 0,
   ahead: 0,
   behind: 0,
@@ -101,6 +103,30 @@ describe("repo-model 选仓库", () => {
         { repos: [], missing: "workspace" },
       ]),
     ).toBe("workspace");
+  });
+
+  it("status 兜底合成仓库", () => {
+    const fallback = repoFromStatus("/p/repo", {
+      branch: "main",
+      detached: false,
+      unborn: false,
+      upstream: "origin/main",
+      ahead: 2,
+      behind: 1,
+      files: [],
+      dirty: 3,
+      lastCommit: null,
+    });
+    expect(fallback).toMatchObject({
+      cwd: "/p/repo",
+      root: "/p/repo",
+      name: "repo",
+      branch: "main",
+      statsLoaded: true,
+      dirty: 3,
+      ahead: 2,
+      behind: 1,
+    });
   });
 });
 

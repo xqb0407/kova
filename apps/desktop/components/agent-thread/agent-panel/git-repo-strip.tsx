@@ -10,6 +10,7 @@ import {
   GitBranchIcon,
 } from "lucide-react";
 import type { GitRepoRef } from "@/lib/git/git";
+import { useRepoStats } from "@/lib/git/git-repos";
 import { cn } from "@/lib/utils";
 
 /**
@@ -27,9 +28,27 @@ export const GitRepoStrip: FC<{
   onSelect: (root: string) => void;
 }> = ({ repos, activeRoot, onSelect }) => {
   const [open, setOpen] = useState(true);
+  // 单仓库不渲染列表，也不必为一行去拉摘要。
+  const stats = useRepoStats(repos, repos.length > 1);
   if (repos.length <= 1) return null;
 
-  const totalDirty = repos.reduce((sum, repo) => sum + repo.dirty, 0);
+  const statOf = (repo: GitRepoRef) =>
+    stats.get(repo.cwd) ??
+    (repo.statsLoaded
+      ? { dirty: repo.dirty, ahead: repo.ahead, behind: repo.behind }
+      : null);
+  let totalDirty = 0;
+  let statsPending = false;
+  for (const repo of repos) {
+    const stat = statOf(repo);
+    if (stat) totalDirty += stat.dirty;
+    else statsPending = true;
+  }
+  const totalLabel = statsPending
+    ? "统计中…"
+    : totalDirty > 0
+      ? `共 ${totalDirty} 个更改`
+      : "全部干净";
   const active = repos.find((repo) => repo.root === activeRoot) ?? repos[0];
 
   return (
@@ -60,7 +79,7 @@ export const GitRepoStrip: FC<{
           ) : null}
         </button>
         <span className="text-muted-foreground/60 ml-auto shrink-0 text-2xs tabular-nums">
-          {totalDirty > 0 ? `共 ${totalDirty} 个更改` : "全部干净"}
+          {totalLabel}
         </span>
       </div>
 
@@ -69,11 +88,13 @@ export const GitRepoStrip: FC<{
           {repos.map((repo) => {
             const current = repo.root === activeRoot;
             const branch = repo.branch || "HEAD";
+            const stat = statOf(repo);
             return (
               <button
                 key={repo.root}
                 type="button"
                 title={`${repo.name}\n${repo.root}`}
+                aria-current={current ? "true" : undefined}
                 onClick={() => onSelect(repo.root)}
                 className={cn(
                   "flex h-7 w-full items-center gap-1.5 rounded-md px-1.5 text-start text-xs transition-colors",
@@ -88,27 +109,27 @@ export const GitRepoStrip: FC<{
                   <GitBranchIcon className="size-2.5 shrink-0" />
                   <span className="truncate">{branch}</span>
                 </span>
-                {repo.dirty > 0 ? (
+                {stat && stat.dirty > 0 ? (
                   <span className="bg-muted-foreground/15 shrink-0 rounded-full px-1 text-2xs tabular-nums">
-                    {repo.dirty}
+                    {stat.dirty}
                   </span>
                 ) : null}
-                {repo.ahead > 0 ? (
+                {stat && stat.ahead > 0 ? (
                   <span
-                    title={`领先上游 ${repo.ahead} 个提交`}
+                    title={`领先上游 ${stat.ahead} 个提交`}
                     className="inline-flex shrink-0 items-center gap-0.5 text-2xs tabular-nums"
                   >
                     <ArrowUpIcon className="size-2.5" />
-                    {repo.ahead}
+                    {stat.ahead}
                   </span>
                 ) : null}
-                {repo.behind > 0 ? (
+                {stat && stat.behind > 0 ? (
                   <span
-                    title={`落后上游 ${repo.behind} 个提交`}
+                    title={`落后上游 ${stat.behind} 个提交`}
                     className="inline-flex shrink-0 items-center gap-0.5 text-2xs tabular-nums"
                   >
                     <ArrowDownIcon className="size-2.5" />
-                    {repo.behind}
+                    {stat.behind}
                   </span>
                 ) : null}
                 <CheckIcon
