@@ -7,19 +7,20 @@ import {
   useRef,
   useSyncExternalStore,
 } from "react";
-import { useProjectRegistry } from "@/lib/pi/pi-projects";
+import { isRegistryLoaded, useProjectRegistry } from "@/lib/pi/pi-projects";
 import {
   useWorkspace,
   useWorkspaceProjectId,
   whenWorkspacePersisted,
 } from "@/lib/workspace/workspace-store";
 import { useIsRemoteWorkspace } from "@/lib/workspace/remote-projects";
-import { gitRepos, type GitRepoRef, type GitRepoScan } from "./git";
+import { gitRepos, gitRepoStats, type GitRepoRef, type GitRepoScan, type GitRepoStats } from "./git";
 import { onGitChanged } from "./git-status";
 import {
   aggregateMissing,
   isPathWithin,
   mergeRepoRefs,
+  relatedPaths,
   repoForCwd,
   resolveActiveRepo,
   sameRepoPath,
@@ -146,21 +147,13 @@ function ensureScan(dir: string, force = false): Promise<void> {
 }
 
 /** 目录与事件 cwd 是否相关（互为祖先）：任一方变化都可能改变仓库摘要 */
-function relatedDir(dir: string, cwd: string): boolean {
-  return (
-    sameRepoPath(dir, cwd) ||
-    isPathWithin(cwd, dir) ||
-    isPathWithin(dir, cwd)
-  );
-}
-
 let eventsWired = false;
 function wireEvents(): void {
   if (eventsWired || typeof window === "undefined") return;
   eventsWired = true;
   onGitChanged((cwd) => {
     for (const dir of [...cache.keys()]) {
-      if (relatedDir(dir, cwd)) void ensureScan(dir, true);
+      if (relatedPaths(dir, cwd)) void ensureScan(dir, true);
     }
   });
 }
@@ -171,12 +164,15 @@ export type GitReposView = {
   repos: GitRepoRef[];
   loading: boolean;
   missing: "cwd" | "workspace" | null;
+  /** 至少一个目录扫描失败（ok=false）：别把它当成「没有仓库」 */
+  failed: boolean;
 };
 
 const EMPTY_VIEW: GitReposView = {
   repos: [],
   loading: false,
   missing: null,
+  failed: false,
 };
 
 const viewMemo = new Map<string, { version: number; value: GitReposView }>();
@@ -194,6 +190,7 @@ function mergedView(dirs: readonly string[]): GitReposView {
     repos: mergeRepoRefs(scans.map((scan) => scan.repos)),
     loading: dirs.some((dir) => !cache.has(dir) || inflight.has(dir)),
     missing: aggregateMissing(scans),
+    failed: scans.some((scan) => !scan.ok),
   };
   if (viewMemo.size > 200) viewMemo.clear();
   viewMemo.set(key, { version, value });
@@ -235,9 +232,162 @@ export function useGitRepos(dirs: readonly string[]): GitReposView {
 export function refreshGitRepoScans(dirs?: readonly string[]): void {
   if (dirs && dirs.length > 0) {
     for (const dir of dirs) void ensureScan(dir, true);
-    return;
+  } else {
+    for (const dir of [...cache.keys()]) void ensureScan(dir, true);
   }
-  for (const dir of [...cache.keys()]) void ensureScan(dir, true);
+  refreshRepoStats();
+}
+
+/* --------------------------- 仓库摘要（懒加载） --------------------------- */
+
+/**
+ * 分支-only 扫描之后，面板/菜单真正需要改动数/领先落后时再批量补。
+ * 这样打开会话只跑 symbolic-ref（每个仓库 2 个轻量 git 进程），
+ * 不会为每个仓库都跑一次 status。
+ */
+const STATS_TTL_MS = 30_000;
+const statsCache = new Map<string, { stats: GitRepoStats; at: number }>();
+const statsInflight = new Map<string, Promise<void>>();
+const statsFailureRetried = new Set<string>();
+const statsRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const statsListeners = new Set<() => void>();
+let statsVersion = 0;
+
+function notifyStats(): void {
+  statsVersion += 1;
+  for (const listener of statsListeners) listener();
+}
+
+function subscribeStats(listener: () => void): () => void {
+  statsListeners.add(listener);
+  return () => {
+    statsListeners.delete(listener);
+  };
+}
+
+function clearStatsRetry(batchKey: string): void {
+  const timer = statsRetryTimers.get(batchKey);
+  if (!timer) return;
+  clearTimeout(timer);
+  statsRetryTimers.delete(batchKey);
+}
+
+function ensureStats(
+  cwds: readonly string[],
+  force = false,
+): Promise<void> {
+  const unique = [...new Set(cwds)];
+  const stale = unique.filter((cwd) => {
+    if (force) return true;
+    const hit = statsCache.get(cwd);
+    return !hit || Date.now() - hit.at >= STATS_TTL_MS;
+  });
+  if (stale.length === 0) return Promise.resolve();
+  const batchKey = [...stale].sort().join("\u0000");
+  const pending = statsInflight.get(batchKey);
+  if (pending) return pending;
+
+  const task = gitRepoStats(stale)
+    .then((rows) => {
+      const now = Date.now();
+      for (const row of rows) {
+        statsCache.set(row.cwd, { stats: row, at: now });
+      }
+      statsFailureRetried.delete(batchKey);
+      clearStatsRetry(batchKey);
+      notifyStats();
+    })
+    .catch(() => {
+      // 失败保留旧值；同一批只自动补一次，后续交给聚焦/事件/手动刷新
+      if (!statsFailureRetried.has(batchKey)) {
+        statsFailureRetried.add(batchKey);
+        statsRetryTimers.set(
+          batchKey,
+          setTimeout(() => {
+            statsRetryTimers.delete(batchKey);
+            void ensureStats(stale, true);
+          }, FAILURE_RETRY_MS),
+        );
+      }
+    })
+    .finally(() => {
+      statsInflight.delete(batchKey);
+    });
+
+  statsInflight.set(batchKey, task);
+  return task;
+}
+
+const statsMemo = new Map<
+  string,
+  { version: number; value: Map<string, GitRepoStats> }
+>();
+const EMPTY_STATS = new Map<string, GitRepoStats>();
+
+function statsView(cwds: readonly string[]): Map<string, GitRepoStats> {
+  if (cwds.length === 0) return EMPTY_STATS;
+  const key = cwds.join("\u0000");
+  const hit = statsMemo.get(key);
+  if (hit && hit.version === statsVersion) return hit.value;
+  const value = new Map<string, GitRepoStats>();
+  for (const cwd of cwds) {
+    const row = statsCache.get(cwd);
+    if (row) value.set(cwd, row.stats);
+  }
+  if (statsMemo.size > 200) statsMemo.clear();
+  statsMemo.set(key, { version: statsVersion, value });
+  return value;
+}
+
+/**
+ * 订阅一组仓库的改动数/领先落后。enabled=false 或仓库已带 stats（status
+ * 兜底合成）时不发请求。挂载/聚焦/git-changed 时补齐。
+ */
+export function useRepoStats(
+  repos: readonly GitRepoRef[],
+  enabled: boolean,
+): Map<string, GitRepoStats> {
+  const cwds = useMemo(
+    () =>
+      enabled
+        ? repos.filter((repo) => !repo.statsLoaded).map((repo) => repo.cwd)
+        : [],
+    [enabled, repos],
+  );
+  const key = cwds.join("\u0000");
+  const stableCwds = useMemo(() => cwds, [key]);
+  const view = useSyncExternalStore(
+    subscribeStats,
+    () => statsView(stableCwds),
+    () => EMPTY_STATS,
+  );
+  useEffect(() => {
+    if (stableCwds.length === 0) return;
+    void ensureStats(stableCwds);
+    const onFocus = () => void ensureStats(stableCwds, true);
+    const unsub = onGitChanged((cwd) => {
+      if (stableCwds.some((entry) => relatedPaths(entry, cwd))) {
+        void ensureStats(stableCwds, true);
+      }
+    });
+    window.addEventListener("focus", onFocus);
+    return () => {
+      unsub();
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [stableCwds]);
+  return view;
+}
+
+/** 手动刷新已缓存的仓库摘要（Git 面板刷新钮 / 分支检出后） */
+export function refreshRepoStats(): void {
+  // statsCache 只覆盖成功拉过的 cwd；扫描结果里还有从没拿到摘要的仓库，
+  // 一并刷新，避免手动刷新只补已成功的那部分。
+  const cwds = new Set(statsCache.keys());
+  for (const scan of cache.values()) {
+    for (const repo of scan.repos) cwds.add(repo.cwd);
+  }
+  if (cwds.size > 0) void ensureStats([...cwds], true);
 }
 
 /* --------------------------- 当前会话的 Git 目录 --------------------------- */
@@ -249,6 +399,8 @@ export type WorkspaceGitDirs = {
   preferredCwd: string | null;
   /** 活跃仓库的持久化键：project id 优先，普通目录用 cwd */
   projectKey: string | null;
+  /** 项目注册表是否已就绪：未就绪时不能把「dirs 里暂时没仓库」判成没仓库 */
+  ready: boolean;
 };
 
 /**
@@ -266,6 +418,7 @@ export function useWorkspaceGitDirs(): WorkspaceGitDirs {
   const project = projectId
     ? projects.find((candidate) => candidate.id === projectId)
     : undefined;
+  const registryReady = isRegistryLoaded();
 
   return useMemo(() => {
     const projectKey = projectId
@@ -273,8 +426,11 @@ export function useWorkspaceGitDirs(): WorkspaceGitDirs {
       : workspace
         ? `cwd:${workspace}`
         : null;
+    // 有项目归属但注册表还没加载：先别把当前 workspace 的扫描结果当成
+    // 项目的全部目录（附加目录还没进来），否则自动关闭会过早判定「没仓库」。
+    const ready = !projectId || registryReady;
     if (remote) {
-      return { dirs: [], preferredCwd: workspace, projectKey };
+      return { dirs: [], preferredCwd: workspace, projectKey, ready };
     }
 
     const dirs: string[] = [];
@@ -302,8 +458,8 @@ export function useWorkspaceGitDirs(): WorkspaceGitDirs {
       const [preferredDir] = dirs.splice(preferredIndex, 1);
       dirs.unshift(preferredDir!);
     }
-    return { dirs, preferredCwd: workspace, projectKey };
-  }, [project, projectId, remote, workspace]);
+    return { dirs, preferredCwd: workspace, projectKey, ready };
+  }, [project, projectId, registryReady, remote, workspace]);
 }
 
 /* ------------------------------ 活跃仓库 ------------------------------- */

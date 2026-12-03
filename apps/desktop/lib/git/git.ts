@@ -95,6 +95,8 @@ export type GitRepoRef = {
   branch: string;
   detached: boolean;
   unborn: boolean;
+  /** false = 只扫了分支，dirty/ahead/behind 还没拉（git_repo_stats 补） */
+  statsLoaded: boolean;
   dirty: number;
   ahead: number;
   behind: number;
@@ -102,6 +104,21 @@ export type GitRepoRef = {
 
 export type GitRepoScan = {
   repos: GitRepoRef[];
+  missing: "cwd" | "workspace" | null;
+};
+
+/** 面板/菜单打开时批量补的仓库摘要 */
+export type GitRepoStats = {
+  cwd: string;
+  dirty: number;
+  ahead: number;
+  behind: number;
+};
+
+/** 文件树「只显示变更」：root 下所有仓库的路径并集（root 相对） */
+export type GitChangedPaths = {
+  paths: string[];
+  repoCount: number;
   missing: "cwd" | "workspace" | null;
 };
 
@@ -362,14 +379,79 @@ export async function gitBranches(cwd: string): Promise<GitBranches | null> {
 /**
  * 仓库发现：cwd 自身是仓库时回一个；是多仓库容器时回一层直接子仓库。
  * 只读轻量摘要（分支/改动数/领先落后），完整文件列表仍走 git_status。
- * 失败静默回空：仓库列表是增强信息，不该把面板打崩。
+ *
+ * 读类已知状态（目录/workspace 缺失、非仓库、无 git、不可信路径）归一为
+ * 空列表/missing；其它错误（IPC 断链、旧主进程没有 git_repos）继续抛，
+ * 让 git-repos store 的失败重试逻辑生效，而不是把一次瞬时失败缓存成
+ * 「没有仓库」30 秒。
  */
 export async function gitRepos(cwd: string): Promise<GitRepoScan> {
   if (!isDesktop()) return { repos: [], missing: null };
   try {
     return await invoke<GitRepoScan>("git_repos", { cwd });
-  } catch {
-    return { repos: [], missing: null };
+  } catch (err) {
+    const code = gitErrorCode(err);
+    if (code === "cwd-missing") return { repos: [], missing: "cwd" };
+    if (code === "workspace-missing") {
+      return { repos: [], missing: "workspace" };
+    }
+    if (
+      code === "not-repo" ||
+      code === "no-git" ||
+      code === "cwd-not-allowed"
+    ) {
+      return { repos: [], missing: null };
+    }
+    throw err;
+  }
+}
+
+/** 批量补仓库改动数/领先落后；未知错误抛给 store 重试 */
+export async function gitRepoStats(
+  cwds: readonly string[],
+): Promise<GitRepoStats[]> {
+  if (!isDesktop() || cwds.length === 0) return [];
+  try {
+    const res = await invoke<{ stats?: GitRepoStats[] }>("git_repo_stats", {
+      cwds: [...cwds],
+    });
+    return Array.isArray(res?.stats) ? res.stats : [];
+  } catch (err) {
+    const code = gitErrorCode(err);
+    if (
+      code === "not-repo" ||
+      code === "no-git" ||
+      code === "cwd-not-allowed" ||
+      code === "cwd-missing" ||
+      code === "workspace-missing"
+    ) {
+      return [];
+    }
+    throw err;
+  }
+}
+
+/** 文件树「只显示变更」的路径集合；known 读态归一为空，其它抛给 hook 重试 */
+export async function gitChangedPaths(cwd: string): Promise<GitChangedPaths> {
+  if (!isDesktop()) return { paths: [], repoCount: 0, missing: null };
+  try {
+    return await invoke<GitChangedPaths>("git_changed_paths", { cwd });
+  } catch (err) {
+    const code = gitErrorCode(err);
+    if (code === "cwd-missing") {
+      return { paths: [], repoCount: 0, missing: "cwd" };
+    }
+    if (code === "workspace-missing") {
+      return { paths: [], repoCount: 0, missing: "workspace" };
+    }
+    if (
+      code === "not-repo" ||
+      code === "no-git" ||
+      code === "cwd-not-allowed"
+    ) {
+      return { paths: [], repoCount: 0, missing: null };
+    }
+    throw err;
   }
 }
 

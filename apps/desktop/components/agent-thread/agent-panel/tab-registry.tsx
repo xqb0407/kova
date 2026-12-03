@@ -21,7 +21,7 @@ import {
 } from "lucide-react";
 import { usePanelActivity } from "@/lib/panels/panel-activity";
 import { useThreadTodos } from "@/lib/pi/pi-todo";
-import { pathBasename, useWorkspace } from "@/lib/workspace/workspace-store";
+import { useWorkspace } from "@/lib/workspace/workspace-store";
 import { useIsRemoteWorkspace } from "@/lib/workspace/remote-projects";
 import { useGitStatus } from "@/lib/git/git-status";
 import {
@@ -31,6 +31,7 @@ import {
   useWorkspaceGitDirs,
 } from "@/lib/git/git-repos";
 import type { GitRepoRef } from "@/lib/git/git";
+import { repoFromStatus } from "@/lib/git/repo-model";
 import { useCurrentAppMode } from "@/lib/pi/pi-session-app-mode";
 import { useIsAskMode } from "@/lib/pi/pi-session-mode";
 import { isDesktop } from "@/lib/desktop-env";
@@ -75,25 +76,48 @@ export const PANEL_TAB_TYPES: readonly PanelTabType[] = [
  * 远程项目的文件树暂不支持（远端目录口径与本地不一致,入口整体收掉）,
  * 与 docs/remote-ssh-projects.md 的「远程隐藏本地面板」一致。
  */
+/**
+ * Git 管理是否可用（标签栏显隐 + 自动关闭共用）：
+ * visible = 编码模式、非问答、非远程，且 workspace 是仓库或发现任意仓库；
+ * loading = 首次扫描未回/扫描失败——此时不能判定「没有仓库」，自动关闭
+ * 逻辑要等它落定，避免切会话/启动瞬间把已恢复的 Git 标签误关掉。
+ */
+export function useGitPanelAvailability(): {
+  visible: boolean;
+  loading: boolean;
+} {
+  const workspace = useWorkspace();
+  const appMode = useCurrentAppMode();
+  const ask = useIsAskMode();
+  const remote = useIsRemoteWorkspace(workspace);
+  const base = appMode === "code" && !ask && !remote;
+  const { status } = useGitStatus(base ? workspace : null);
+  const { dirs, ready } = useWorkspaceGitDirs();
+  const { repos, loading, failed } = useGitRepos(base ? dirs : []);
+  return {
+    visible: base && (!!status || repos.length > 0),
+    loading: base && !status && (!ready || loading || failed),
+  };
+}
+
 export function useVisiblePanelTabTypes(): PanelTabType[] {
   const workspace = useWorkspace();
-  const { status } = useGitStatus(workspace);
   const appMode = useCurrentAppMode();
-  // 项目主目录不是仓库、附加目录/子目录才是仓库时，status 为 null；
-  // 仓库发现命中任意仓库即开放 Git 标签。非编码档不扫（标签本来就隐藏）。
-  const { dirs } = useWorkspaceGitDirs();
-  const { repos } = useGitRepos(appMode === "code" ? dirs : []);
   // 问答档是只读的：终端和 Git 面板在这里没有可回滚的对象，显隐与 code 档的
   // Git 隐藏同源（同一个"这一档不碰工程"的判断）
   const ask = useIsAskMode();
+  const gitVisible = appMode === "code" && !ask;
+  const { status } = useGitStatus(gitVisible ? workspace : null);
+  // 项目主目录不是仓库、附加目录/子目录才是仓库时，status 为 null；
+  // 仓库发现命中任意仓库即开放 Git 标签。非编码/问答档不扫（标签本来就隐藏）。
+  const { dirs } = useWorkspaceGitDirs();
+  const { repos } = useGitRepos(gitVisible ? dirs : []);
   const remote = useIsRemoteWorkspace(workspace);
   return PANEL_TAB_TYPES.filter((t) => {
     if (t === "explorer") return isDesktop() && !remote;
     if (t === "shell") return isDesktop() && !ask;
     if (t === "git") {
-      return (
-        appMode === "code" && !ask && !remote && (!!status || repos.length > 0)
-      );
+      return gitVisible && !remote && (!!status || repos.length > 0);
     }
     return true;
   });
@@ -236,29 +260,21 @@ const ReviewTab: FC<{ tab: PanelTab }> = ({ tab }) => {
 
 const GitTab: FC = () => {
   const workspace = useWorkspace();
+  const appMode = useCurrentAppMode();
+  const ask = useIsAskMode();
+  const gitVisible = appMode === "code" && !ask;
   const { dirs, preferredCwd, projectKey } = useWorkspaceGitDirs();
-  const { repos, loading: reposLoading, missing: reposMissing } =
-    useGitRepos(dirs);
-  const workspaceGit = useGitStatus(workspace);
+  const { repos, loading: reposLoading, missing: reposMissing, failed: reposFailed } =
+    useGitRepos(gitVisible ? dirs : []);
+  // 非编码/问答档不拉完整 status（标签/胶囊都已隐藏）。
+  const workspaceGit = useGitStatus(gitVisible ? workspace : null);
 
   // 扫描未回/失败但 workspace 自身是仓库：退回合成单仓库，保持旧行为。
   const gitRepos = useMemo<GitRepoRef[]>(() => {
     if (repos.length > 0) return repos;
     const status = workspaceGit.status;
     if (!workspace || !status) return [];
-    return [
-      {
-        cwd: workspace,
-        root: workspace,
-        name: pathBasename(workspace),
-        branch: status.branch,
-        detached: status.detached,
-        unborn: status.unborn,
-        dirty: status.dirty,
-        ahead: status.ahead,
-        behind: status.behind,
-      },
-    ];
+    return [repoFromStatus(workspace, status)];
   }, [repos, workspace, workspaceGit.status]);
 
   const { active, setActive } = useActiveGitRepo({
@@ -266,13 +282,23 @@ const GitTab: FC = () => {
     preferredCwd,
     repos: gitRepos,
   });
-  const activeGit = useGitStatus(active?.cwd ?? null);
+  const activeGit = useGitStatus(gitVisible ? (active?.cwd ?? null) : null);
   // 只要发现任意仓库，workspace 自身缺失就不再是阻断态（项目主目录没了但
   // 附加目录还有仓库时，面板应该照常可用）。
   const missing =
     gitRepos.length > 0
       ? null
       : reposMissing ?? workspaceGit.missing ?? activeGit.missing;
+
+  // 活动标签先渲染一帧时（面板层的自动关闭 effect 还没来得及跑）也绝不让
+  // 面板还能检出/提交：非编码/问答档一律只读空态。
+  if (!gitVisible)
+    return (
+      <TabEmpty
+        icon={GitBranchIcon}
+        text="当前模式不开放 Git 管理（切回编码模式后可用）"
+      />
+    );
 
   // 首拉在途优先于 missing：多目录里一个目录缺失、另一个还在扫时，先转圈，
   // 避免先闪一句"工作目录不存在"再出现仓库。
@@ -305,6 +331,14 @@ const GitTab: FC = () => {
         <Loader2Icon className="size-3.5 animate-spin" />
         读取 Git 状态…
       </div>
+    );
+  // 扫描失败且没有 status 兜底：别把一次 IPC/进程失败说成「不是仓库」
+  if (reposFailed && gitRepos.length === 0)
+    return (
+      <TabEmpty
+        icon={GitBranchIcon}
+        text="读取 Git 仓库失败，请稍后重试"
+      />
     );
   if (!active)
     return (

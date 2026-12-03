@@ -22,7 +22,11 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
-import { discoverRepos } from "../main/git-repos";
+import {
+  changedPathsForRepos,
+  discoverRepos,
+  repoStats,
+} from "../main/git-repos";
 
 setDefaultTimeout(20_000);
 
@@ -102,6 +106,7 @@ describe("discoverRepos", () => {
     expect(repos[0]!.branch).toBe("main");
     expect(repos[0]!.detached).toBe(false);
     expect(repos[0]!.unborn).toBe(false);
+    expect(repos[0]!.statsLoaded).toBe(false);
     expect(repos[0]!.dirty).toBe(0);
   });
 
@@ -144,29 +149,56 @@ describe("discoverRepos", () => {
     expect(await discoverRepos(parent)).toEqual([]);
   });
 
-  test("未提交改动计入 dirty", async () => {
+  test("repoStats 补未提交改动数（扫描本身不跑 status）", async () => {
     writeFileSync(join(repo, "README.md"), "# changed\n");
     const repos = await discoverRepos(repo);
-    expect(repos).toHaveLength(1);
-    expect(repos[0]!.dirty).toBe(1);
+    expect(repos[0]!.dirty).toBe(0);
+    const stats = await repoStats([repo]);
+    expect(stats).toHaveLength(1);
+    expect(stats[0]!.cwd).toBe(repo);
+    expect(stats[0]!.dirty).toBe(1);
   });
 
-  test("未出生仓库：unborn=true、branch 为空", async () => {
+  test("未出生仓库：unborn=true，branch 保留 symbolic 分支名", async () => {
     const unborn = initRepo("unborn", false);
     const repos = await discoverRepos(unborn);
     expect(repos).toHaveLength(1);
     expect(repos[0]!.unborn).toBe(true);
-    expect(repos[0]!.branch).toBe("");
+    expect(repos[0]!.branch).toBe("main");
   });
 
-  test("子仓库内部有改动时按子仓库分别计数", async () => {
+  test("repoStats 按子仓库分别计数", async () => {
     const parent = parentDir("dirty-children");
     const one = childRepo(parent, "one");
-    childRepo(parent, "two");
+    const two = childRepo(parent, "two");
     writeFileSync(join(one, "README.md"), "# dirty\n");
 
+    const stats = await repoStats([one, two]);
+    expect(stats.find((s) => s.cwd === one)!.dirty).toBe(1);
+    expect(stats.find((s) => s.cwd === two)!.dirty).toBe(0);
+  });
+
+  test("changedPathsForRepos：根为仓库时路径相对根", async () => {
+    writeFileSync(join(repo, "README.md"), "# changed\n");
+    const repos = await discoverRepos(repo);
+    const result = await changedPathsForRepos(repo, repos);
+    expect(result.repoCount).toBe(1);
+    expect(result.paths).toEqual(["README.md"]);
+  });
+
+  test("changedPathsForRepos：多仓库容器路径带子目录前缀", async () => {
+    const parent = parentDir("changed-children");
+    childRepo(parent, "one");
+    childRepo(parent, "two");
+    writeFileSync(join(parent, "one", "README.md"), "# one\n");
+    writeFileSync(join(parent, "two", "README.md"), "# two\n");
+
     const repos = await discoverRepos(parent);
-    expect(repos.find((r) => r.name === "one")!.dirty).toBe(1);
-    expect(repos.find((r) => r.name === "two")!.dirty).toBe(0);
+    const result = await changedPathsForRepos(parent, repos);
+    expect(result.repoCount).toBe(2);
+    expect([...result.paths].sort()).toEqual([
+      "one/README.md",
+      "two/README.md",
+    ]);
   });
 });

@@ -114,10 +114,10 @@ const BranchSwitcher: FC<{
             <button
               type="button"
               className="hover:bg-muted flex min-w-0 max-w-[11rem] items-center gap-1 rounded-md px-1.5 py-1 text-xs font-medium text-foreground/90 transition-colors"
-              title={current ?? "未知分支"}
+              title={current || "未知分支"}
             >
               <GitBranchIcon className="text-muted-foreground size-3.5 shrink-0" />
-              <span className="block truncate">{current ?? "…"}</span>
+              <span className="block truncate">{current || "…"}</span>
               <ChevronDownIcon className="text-muted-foreground/60 size-3 shrink-0" />
             </button>
           }
@@ -604,7 +604,7 @@ export const GitView: FC<{
         ) : null}
         <BranchSwitcher
           cwd={cwd}
-          current={status?.branch ?? branches?.current ?? null}
+          current={status?.branch || branches?.current || null}
           branches={branches}
           onBusy={setBusy}
           onError={setError}
@@ -844,7 +844,7 @@ export const GitView: FC<{
             </span>
           </button>
           <span className="text-muted-foreground/70 max-w-[9rem] shrink-0 truncate px-1.5 text-xs">
-            {status?.branch ?? "HEAD"}
+            {status?.branch || "HEAD"}
           </span>
         </div>
         {graphOpen ? (

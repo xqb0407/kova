@@ -1,5 +1,6 @@
 import { isMacPlatform, isWindowsPlatform } from "@/lib/desktop-env";
-import type { GitRepoRef } from "./git";
+import { pathBasename } from "@/lib/workspace/path";
+import type { GitRepoRef, GitStatusInfo } from "./git";
 
 /**
  * 仓库列表的纯模型：路径归属、去重、活跃仓库解析。
@@ -33,6 +34,11 @@ export function isPathWithin(child: string, parent: string): boolean {
   const hay = foldCase() ? c.toLowerCase() : c;
   const needle = foldCase() ? p.toLowerCase() : p;
   return hay.startsWith(`${needle}/`);
+}
+
+/** 两个路径是否相关（相等或互为祖先）：git-changed 失效判断用 */
+export function relatedPaths(a: string, b: string): boolean {
+  return sameRepoPath(a, b) || isPathWithin(a, b) || isPathWithin(b, a);
 }
 
 function rootKey(root: string): string {
@@ -86,6 +92,28 @@ export function findRepoByRoot(
 ): GitRepoRef | null {
   if (!root) return null;
   return repos.find((repo) => sameRepoPath(repo.root, root)) ?? null;
+}
+
+/**
+ * 扫描未回/失败时的兜底仓库：workspace 自身是仓库时，用完整 status 合成
+ * 一条仓库记录，让胶囊/面板先显示（扫描回来后无缝替换）。
+ */
+export function repoFromStatus(
+  cwd: string,
+  status: GitStatusInfo,
+): GitRepoRef {
+  return {
+    cwd,
+    root: cwd,
+    name: pathBasename(cwd),
+    branch: status.branch,
+    detached: status.detached,
+    unborn: status.unborn,
+    statsLoaded: true,
+    dirty: status.dirty,
+    ahead: status.ahead,
+    behind: status.behind,
+  };
 }
 
 /** 活跃仓库解析：持久化选择 → 包含当前 cwd 的仓库 → 第一个 */

@@ -1,17 +1,17 @@
 /**
- * Git 仓库发现（git_repos）：把一个目录 / 项目解析成可切换的仓库列表。
+ * Git 仓库发现（git_repos）/ 懒加载摘要（git_repo_stats）/ 变更路径聚合
+ * （git_changed_paths）。
  *
- * 两种形态：
- * 1. cwd 本身在某个工作树里（含项目目录位于 monorepo 子目录）→ 只回这一个仓库；
- * 2. cwd 是「多仓库容器」（workspace 根、项目主目录）→ 扫一层直接子目录，
- *    子目录自身有 .git 才算仓库。
+ * 1. discoverRepos：只读「有哪些仓库 + 当前分支」，不跑 status——打开会话/
+ *    文件树时扫全部 folders + 直接子仓库，成本必须低。改动数/领先落后由
+ *    repoStats 在面板/菜单真正需要时批量补。
+ * 2. repoStats：给一组可信 cwd 跑轻量 status（--untracked-files=normal），
+ *    返回改动数/领先落后；不返回文件清单。
+ * 3. changedPathsForRepos：文件树「只显示变更」用；给根目录下的仓库跑完整
+ *    status（--untracked-files=all），把路径换算成根相对路径后取并集。
  *
  * 与 trusted-repos 的信任口径一致：受信根的直接子仓库可执行 git；这里只
  * 负责发现与只读摘要，不做信任放行（调用方先过 resolveWorkspace）。
- *
- * 摘要故意只跑 `--untracked-files=normal` 的轻量 status：仓库列表需要
- * 分支 / 改动数 / 领先落后，但不需要逐个仓库拉完整文件清单（那由 panel
- * 当前仓库的 git_status 负责）。
  */
 import { existsSync, readdirSync, realpathSync } from "node:fs";
 import { basename, isAbsolute, join, relative } from "node:path";
@@ -27,9 +27,23 @@ export interface RepoSummary {
   branch: string;
   detached: boolean;
   unborn: boolean;
+  /** false = 只扫了分支，dirty/ahead/behind 还没拉（repoStats 补） */
+  statsLoaded: boolean;
   dirty: number;
   ahead: number;
   behind: number;
+}
+
+export interface RepoStats {
+  cwd: string;
+  dirty: number;
+  ahead: number;
+  behind: number;
+}
+
+export interface ChangedPathsResult {
+  paths: string[];
+  repoCount: number;
 }
 
 const MAX_CHILD_REPOS = 64;
@@ -49,7 +63,7 @@ function tryRealpath(p: string): string | null {
   }
 }
 
-/** 并发上限内的 map（子仓库 status 并行，避免 64 个仓库排成一队） */
+/** 并发上限内的 map（子仓库 status 并行，避免一组仓库排成一队） */
 async function mapLimit<T, R>(
   items: readonly T[],
   limit: number,
@@ -71,26 +85,36 @@ async function mapLimit<T, R>(
   return out;
 }
 
-async function repoSummary(
+/**
+ * 分支-only 摘要：symbolic-ref + 一次 verify。
+ * 不跑 status——这是 discoverRepos 保持低成本的关键。
+ */
+async function repoBranchSummary(
   cwd: string,
   root: string,
 ): Promise<RepoSummary | null> {
-  const o = await gitRun(
-    userGit(cwd, [
-      "status",
-      "--porcelain=v2",
-      "--branch",
-      "--untracked-files=normal",
-      "-z",
-    ]),
+  const sym = await gitRun(
+    userGit(cwd, ["symbolic-ref", "--short", "-q", "HEAD"]),
   );
-  if (!o.ok) return null;
-  const p = parseStatusV2(o.stdout);
-  const detached = p.head.startsWith("(detached");
-  // 未出生仓库：porcelain v2 的 branch.oid 是 "(initial)"，branch.head 仍是
-  // 分支名（main）。以 oid 判定，避免把新仓库误报成已有提交。
-  const unborn = p.oid.startsWith("(initial") || p.head.startsWith("(unborn");
-  const branch = detached ? p.oid.slice(0, 7) : unborn ? "" : p.head;
+  let branch = "";
+  let detached = false;
+  let unborn = false;
+  if (sym.ok) {
+    branch = sym.stdout.toString("utf8").trim();
+    const head = await gitRun(
+      userGit(cwd, ["rev-parse", "--verify", "--quiet", "HEAD"]),
+    );
+    // 未出生仓库：symbolic-ref 有分支名，但 HEAD 还不存在
+    unborn = !head.ok;
+  } else {
+    const hash = await gitRun(userGit(cwd, ["rev-parse", "--short", "HEAD"]));
+    if (hash.ok) {
+      branch = hash.stdout.toString("utf8").trim();
+      detached = true;
+    } else {
+      unborn = true;
+    }
+  }
   return {
     cwd,
     root,
@@ -98,9 +122,10 @@ async function repoSummary(
     branch,
     detached,
     unborn,
-    dirty: p.files.length,
-    ahead: p.ahead,
-    behind: p.behind,
+    statsLoaded: false,
+    dirty: 0,
+    ahead: 0,
+    behind: 0,
   };
 }
 
@@ -111,7 +136,7 @@ export async function discoverRepos(cwd: string): Promise<RepoSummary[]> {
     const raw = top.stdout.toString("utf8").trim();
     if (raw) {
       const root = tryRealpath(raw) ?? raw;
-      const summary = await repoSummary(cwd, root);
+      const summary = await repoBranchSummary(cwd, root);
       if (summary) return [summary];
     }
   }
@@ -119,7 +144,7 @@ export async function discoverRepos(cwd: string): Promise<RepoSummary[]> {
   // 2) 多仓库容器：扫一层直接子目录；跳过隐藏目录与 node_modules。
   //    子目录 realpath 必须仍在父目录内：junction/挂载点可能指到受信根之外。
   const parentReal = tryRealpath(cwd) ?? cwd;
-  let children: string[] = [];
+  const children: string[] = [];
   try {
     const entries = readdirSync(cwd, { withFileTypes: true });
     for (const entry of entries) {
@@ -139,7 +164,73 @@ export async function discoverRepos(cwd: string): Promise<RepoSummary[]> {
   }
   children.sort((a, b) => basename(a).localeCompare(basename(b)));
   const summaries = await mapLimit(children, CHILD_CONCURRENCY, (child) =>
-    repoSummary(child, child),
+    repoBranchSummary(child, child),
   );
   return summaries.filter((repo): repo is RepoSummary => repo !== null);
+}
+
+/**
+ * 批量轻量摘要（面板仓库列表/胶囊仓库段的改动数/领先落后）。
+ * cwd 由调用方先过 resolveWorkspace；这里只做只读 status。
+ */
+export async function repoStats(
+  cwds: readonly string[],
+): Promise<RepoStats[]> {
+  const unique = [...new Set(cwds)];
+  const rows = await mapLimit(unique, CHILD_CONCURRENCY, async (cwd) => {
+    const o = await gitRun(
+      userGit(cwd, [
+        "status",
+        "--porcelain=v2",
+        "--branch",
+        "--untracked-files=normal",
+        "-z",
+      ]),
+    );
+    if (!o.ok) return null;
+    const p = parseStatusV2(o.stdout);
+    return {
+      cwd,
+      dirty: p.files.length,
+      ahead: p.ahead,
+      behind: p.behind,
+    };
+  });
+  return rows.filter((row): row is RepoStats => row !== null);
+}
+
+/**
+ * 文件树「只显示变更」：root 下所有仓库的完整 status，路径换算成 root 相对。
+ * - root 自身在仓库里：discoverRepos 回一个 cwd=root 的仓库，路径原样返回
+ *   （`../` 的上级改动剔除）。
+ * - root 是多仓库容器：每个直接子仓库的路径加 `<子目录>/` 前缀。
+ */
+export async function changedPathsForRepos(
+  root: string,
+  repos: readonly RepoSummary[],
+): Promise<ChangedPathsResult> {
+  const rootReal = tryRealpath(root) ?? root;
+  const perRepo = await mapLimit(repos, CHILD_CONCURRENCY, async (repo) => {
+    const repoReal = tryRealpath(repo.cwd) ?? repo.cwd;
+    const prefix = relative(rootReal, repoReal).replace(/\\/g, "/");
+    if (prefix.startsWith("..") || isAbsolute(prefix)) return [];
+    const o = await gitRun(
+      userGit(repo.cwd, [
+        "status",
+        "--porcelain=v2",
+        "--untracked-files=all",
+        "-z",
+      ]),
+    );
+    if (!o.ok) return [];
+    const p = parseStatusV2(o.stdout);
+    const paths: string[] = [];
+    for (const file of p.files) {
+      const rel = file.path.replace(/\\/g, "/").replace(/^\.\/+/, "");
+      if (!rel || rel.startsWith("../") || rel.startsWith("/")) continue;
+      paths.push(prefix ? `${prefix}/${rel}` : rel);
+    }
+    return paths;
+  });
+  return { paths: [...new Set(perRepo.flat())], repoCount: repos.length };
 }

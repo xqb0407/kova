@@ -907,8 +907,12 @@ const WorkspaceSessionPill: FC = () => {
  */
 const ComposerBranchMenu: FC = () => {
   const threadId = useAuiState((s) => s.threads.mainThreadId);
+  const hasMessages = useAuiState((s) => s.thread.messages.length > 0);
   const worktreeDraft = useWorktreeDraft(threadId);
-  if (worktreeDraft) return null;
+  // 与目录胶囊、WorktreeControl 同口径：开聊后底栏整条让位。少了这个门控
+  // 时，只有分支胶囊还挂在灰底栏里，对话页底部仍能切分支（回归见 558b56e5）。
+  // 分支切换仍有 Header 常驻胶囊入口，不受影响。
+  if (hasMessages || worktreeDraft) return null;
   return <WorkspaceGitBranchMenu variant="composer" />;
 };
 

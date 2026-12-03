@@ -14,7 +14,11 @@ import {
 } from "node:fs";
 import { join, isAbsolute, normalize } from "node:path";
 import { gitRun, type GitOut } from "./git-exec";
-import { discoverRepos } from "./git-repos";
+import {
+  changedPathsForRepos,
+  discoverRepos,
+  repoStats,
+} from "./git-repos";
 import { parseStatusV2, type StatusFile } from "./git-status-parse";
 import { excludePatchSections, filterPatchSections } from "./git-patch";
 import { isManagedWorktreePath } from "./worktrees";
@@ -999,6 +1003,48 @@ export function setupGitCommands(register: (name: string, fn: (args: any) => any
       }
       if (msg.startsWith("no-git") || msg.startsWith("cwd-not-allowed")) {
         return { repos: [], missing: null };
+      }
+      throw err;
+    }
+  });
+
+  // 仓库摘要（改动数/领先落后）：git_repos 只回分支；面板/菜单打开时批量补。
+  // 每个 cwd 单独过信任校验，跳过不可信/已删除的条目。
+  register("git_repo_stats", async (a) => {
+    const raw = Array.isArray(a.cwds) ? a.cwds : [];
+    const cwds: string[] = [];
+    const seen = new Set<string>();
+    for (const value of raw) {
+      if (typeof value !== "string" || !value || seen.has(value)) continue;
+      seen.add(value);
+      try {
+        const r = await resolveWorkspace(value);
+        cwds.push(r.run);
+      } catch {
+        // 不可信/已删除：不返回摘要，前端保留分支-only 展示
+      }
+      if (cwds.length >= 64) break;
+    }
+    return { stats: await repoStats(cwds) };
+  });
+
+  // 文件树「只显示变更」：root 下所有仓库的完整路径并集（root 相对）。
+  register("git_changed_paths", async (a) => {
+    const cwd = String(a.cwd);
+    try {
+      const r = await resolveWorkspace(cwd);
+      const repos = await discoverRepos(r.run);
+      return { ...(await changedPathsForRepos(r.run, repos)), missing: null };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.startsWith("cwd-missing")) {
+        return { paths: [], repoCount: 0, missing: "cwd" };
+      }
+      if (msg.startsWith("workspace-missing")) {
+        return { paths: [], repoCount: 0, missing: "workspace" };
+      }
+      if (msg.startsWith("no-git") || msg.startsWith("cwd-not-allowed")) {
+        return { paths: [], repoCount: 0, missing: null };
       }
       throw err;
     }
