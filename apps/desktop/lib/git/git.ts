@@ -85,6 +85,26 @@ export type GitBranches = {
   branches: { name: string; current: boolean; upstream: string | null }[];
 };
 
+/** 一个可切换的 Git 仓库（git_repos 的轻量摘要） */
+export type GitRepoRef = {
+  /** 可信 cwd（项目目录或子仓库目录），所有 git 命令用它 */
+  cwd: string;
+  /** rev-parse --show-toplevel 的真实仓库根，用于去重与显示 */
+  root: string;
+  name: string;
+  branch: string;
+  detached: boolean;
+  unborn: boolean;
+  dirty: number;
+  ahead: number;
+  behind: number;
+};
+
+export type GitRepoScan = {
+  repos: GitRepoRef[];
+  missing: "cwd" | "workspace" | null;
+};
+
 export type GitErrorCode =
   | "no-git"
   | "not-repo"
@@ -336,6 +356,20 @@ export async function gitBranches(cwd: string): Promise<GitBranches | null> {
     return await invoke<GitBranches>("git_branches", { cwd });
   } catch (err) {
     return swallowNotRepo(err);
+  }
+}
+
+/**
+ * 仓库发现：cwd 自身是仓库时回一个；是多仓库容器时回一层直接子仓库。
+ * 只读轻量摘要（分支/改动数/领先落后），完整文件列表仍走 git_status。
+ * 失败静默回空：仓库列表是增强信息，不该把面板打崩。
+ */
+export async function gitRepos(cwd: string): Promise<GitRepoScan> {
+  if (!isDesktop()) return { repos: [], missing: null };
+  try {
+    return await invoke<GitRepoScan>("git_repos", { cwd });
+  } catch {
+    return { repos: [], missing: null };
   }
 }
 

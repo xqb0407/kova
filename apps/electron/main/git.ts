@@ -14,12 +14,18 @@ import {
 } from "node:fs";
 import { join, isAbsolute, normalize } from "node:path";
 import { gitRun, type GitOut } from "./git-exec";
+import { discoverRepos } from "./git-repos";
+import { parseStatusV2, type StatusFile } from "./git-status-parse";
 import { excludePatchSections, filterPatchSections } from "./git-patch";
 import { isManagedWorktreePath } from "./worktrees";
 import { isTrustedRepoPath, trustedGitRepoRoots } from "./trusted-repos";
 import { appDataDir } from "./paths";
 import { kvGet } from "./store";
 import { emitToWindows } from "./ipc";
+
+// 旧导出保持可用（parseStatusV2 曾被单测/其它模块从 git.ts 直接引入）
+export { parseStatusV2 };
+export type { StatusFile };
 
 const MAX_DIFF_FILE_BYTES = 256 * 1024;
 const MAX_DIFF_TOTAL_BYTES = 1024 * 1024;
@@ -127,73 +133,7 @@ function emitChanged(cwd: string): void {
 }
 
 /* ------------------------------ porcelain v2 解析 ------------------------------ */
-
-export interface StatusFile {
-  path: string;
-  oldPath: string | null;
-  kind: string;
-  staged: boolean;
-}
-
-interface ParsedStatus {
-  oid: string;
-  head: string;
-  upstream: string | null;
-  ahead: number;
-  behind: number;
-  files: StatusFile[];
-}
-
-function classify(path: string, oldPath: string | null, xy: string): StatusFile {
-  const x = xy[0] ?? ".";
-  const y = xy[1] ?? ".";
-  const untracked = xy === "??";
-  const staged = !untracked && x !== "." && x !== " ";
-  let kind: string;
-  if (untracked) kind = "?";
-  else if (x === "D" || y === "D") kind = "D";
-  else if (x === "R" || y === "R" || x === "C" || y === "C") kind = "R";
-  else if (x === "A") kind = "A";
-  else kind = "M";
-  return { path, oldPath, kind, staged };
-}
-
-export function parseStatusV2(raw: Buffer): ParsedStatus {
-  const recs = raw.toString("utf8").split("\0");
-  const out: ParsedStatus = { oid: "", head: "", upstream: null, ahead: 0, behind: 0, files: [] };
-  let i = 0;
-  while (i < recs.length) {
-    const rec = recs[i++];
-    if (!rec) continue;
-    if (rec.startsWith("# branch.oid ")) out.oid = rec.slice("# branch.oid ".length);
-    else if (rec.startsWith("# branch.head ")) out.head = rec.slice("# branch.head ".length);
-    else if (rec.startsWith("# branch.upstream ")) out.upstream = rec.slice("# branch.upstream ".length);
-    else if (rec.startsWith("# branch.ab ")) {
-      const parts = rec.slice("# branch.ab ".length).split(" ");
-      out.ahead = parseInt(parts[0]?.replace("+", "") ?? "0", 10) || 0;
-      out.behind = parseInt(parts[1]?.replace("-", "") ?? "0", 10) || 0;
-    } else if (rec.startsWith("1 ")) {
-      const parts = rec.slice(2).split(" ", 8);
-      if (parts.length < 8) continue;
-      out.files.push(classify(parts[7], null, parts[0]));
-    } else if (rec.startsWith("2 ")) {
-      const parts = rec.slice(2).split(" ", 9);
-      if (parts.length < 9) continue;
-      let old: string | null = null;
-      if (i < recs.length) {
-        old = recs[i++];
-      }
-      out.files.push(classify(parts[8], old, parts[0]));
-    } else if (rec.startsWith("u ")) {
-      const parts = rec.slice(2).split(" ", 11);
-      if (parts.length < 11) continue;
-      out.files.push(classify(parts[10], null, parts[0]));
-    } else if (rec.startsWith("? ")) {
-      out.files.push(classify(rec.slice(2), null, "??"));
-    }
-  }
-  return out;
-}
+// 解析器已抽到 ./git-status-parse（纯函数，仓库发现共用；bun test 可直引）。
 
 function statusFileJson(f: StatusFile): any {
   return { path: f.path, oldPath: f.oldPath, status: f.kind, staged: f.staged };
@@ -223,7 +163,9 @@ async function statusImpl(cwd: string): Promise<any> {
   }
   const p = parseStatusV2(o.stdout);
   const detached = p.head.startsWith("(detached");
-  const unborn = p.head.startsWith("(unborn");
+  // porcelain v2 的未出生仓库：branch.oid 是 "(initial)"，branch.head 仍是
+  // 分支名（如 main）。以 oid 判定，避免新仓库被当成已有提交。
+  const unborn = p.oid.startsWith("(initial") || p.head.startsWith("(unborn");
   const branch = detached ? p.oid.slice(0, 7) : unborn ? "" : p.head;
   return {
     branch,
@@ -1038,6 +980,26 @@ export function setupGitCommands(register: (name: string, fn: (args: any) => any
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.startsWith("cwd-missing")) return missingStatus("cwd");
       if (msg.startsWith("workspace-missing")) return missingStatus("workspace");
+      throw err;
+    }
+  });
+
+  // 仓库发现：给「项目/工作区里有哪些仓库」一个轻量入口。读类命令，
+  // 不要求 cwd 自身是仓库；cwd 不可信/无 git 时静默回空列表。
+  register("git_repos", async (a) => {
+    const cwd = String(a.cwd);
+    try {
+      const r = await resolveWorkspace(cwd);
+      return { repos: await discoverRepos(r.run), missing: null };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.startsWith("cwd-missing")) return { repos: [], missing: "cwd" };
+      if (msg.startsWith("workspace-missing")) {
+        return { repos: [], missing: "workspace" };
+      }
+      if (msg.startsWith("no-git") || msg.startsWith("cwd-not-allowed")) {
+        return { repos: [], missing: null };
+      }
       throw err;
     }
   });

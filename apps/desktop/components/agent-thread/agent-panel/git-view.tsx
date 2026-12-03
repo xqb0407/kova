@@ -14,6 +14,7 @@ import {
   ArrowUpIcon,
   CheckIcon,
   ChevronDownIcon,
+  FolderGit2Icon,
   GitBranchIcon,
   GitCommitHorizontalIcon,
   GitGraphIcon,
@@ -45,6 +46,7 @@ import {
   type GitFileEntry,
 } from "@/lib/git/git";
 import { refreshGitStatus, useGitStatus } from "@/lib/git/git-status";
+import { isCheckoutConflict, isWorktreeConflict } from "@/lib/git/repo-model";
 import { focusPanelTab } from "@/lib/panels/panel-tabs";
 import { cn } from "@/lib/utils";
 import { splitPath, StatusLetter } from "./git-files";
@@ -68,6 +70,17 @@ const GRAPH_MIN_HEIGHT = 140;
 /** 拖拽时给上方文件列表至少留出的高度（行高 28 × 3 + 余量） */
 const LIST_MIN_HEIGHT = 104;
 
+/** 检出错误文案：把 git 的英文冲突原因翻成可操作的中文 */
+function checkoutErrorText(raw: string): string {
+  if (isCheckoutConflict(raw)) {
+    return "有未提交的更改会被覆盖，请先提交或暂存后再切换分支";
+  }
+  if (isWorktreeConflict(raw)) {
+    return "该分支已在另一个 worktree 中检出";
+  }
+  return `切换分支失败：${raw}`;
+}
+
 /** 顶栏紧凑分支切换器:下拉列分支 + 新建分支(内联输入跟在触发器右侧) */
 const BranchSwitcher: FC<{
   cwd: string;
@@ -87,7 +100,7 @@ const BranchSwitcher: FC<{
       setCreating(false);
       setName("");
     } catch (err) {
-      onError(`切换分支失败：${String(err)}`);
+      onError(checkoutErrorText(String(err)));
     } finally {
       onBusy(false);
     }
@@ -323,7 +336,14 @@ const ChangeSection: FC<{
   );
 };
 
-export const GitView: FC<{ cwd: string }> = ({ cwd }) => {
+export const GitView: FC<{
+  cwd: string;
+  /** 单仓库项目：顶栏直接显示仓库名（多仓库由外层 GitRepoStrip 承担） */
+  repoName?: string;
+  showRepoName?: boolean;
+  /** 刷新仓库摘要（外层知道项目目录集合；避免 GitView 全局刷新所有缓存） */
+  onRefreshRepos?: () => void;
+}> = ({ cwd, repoName, showRepoName = false, onRefreshRepos }) => {
   const { status } = useGitStatus(cwd);
   const [branches, setBranches] = useState<GitBranches | null>(null);
   const [message, setMessageState] = useState(
@@ -573,6 +593,15 @@ export const GitView: FC<{ cwd: string }> = ({ cwd }) => {
     >
       {/* 顶栏：分支 / 同步状态 / 变更计数 / 刷新 */}
       <div className="flex h-9 shrink-0 items-center gap-1 border-b border-border/60 px-2">
+        {showRepoName && repoName ? (
+          <span
+            className="text-muted-foreground flex min-w-0 max-w-[8.5rem] items-center gap-1 px-1.5 text-xs"
+            title={cwd}
+          >
+            <FolderGit2Icon className="size-3.5 shrink-0" />
+            <span className="truncate">{repoName}</span>
+          </span>
+        ) : null}
         <BranchSwitcher
           cwd={cwd}
           current={status?.branch ?? branches?.current ?? null}
@@ -607,6 +636,7 @@ export const GitView: FC<{ cwd: string }> = ({ cwd }) => {
           title="刷新"
           onClick={() => {
             refreshGitStatus(cwd);
+            onRefreshRepos?.();
             setTick((t) => t + 1);
           }}
           className="hover:bg-muted hover:text-foreground grid size-6 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors"

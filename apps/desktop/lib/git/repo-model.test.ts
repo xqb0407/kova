@@ -1,0 +1,129 @@
+import { describe, expect, it } from "bun:test";
+import type { GitRepoRef } from "./git";
+import {
+  aggregateMissing,
+  findRepoByRoot,
+  isCheckoutConflict,
+  isPathWithin,
+  isWorktreeConflict,
+  mergeRepoRefs,
+  normalizeRepoPath,
+  repoForCwd,
+  resolveActiveRepo,
+  sameRepoPath,
+} from "./repo-model";
+
+const repo = (name: string, root: string, cwd = root): GitRepoRef => ({
+  cwd,
+  root,
+  name,
+  branch: "main",
+  detached: false,
+  unborn: false,
+  dirty: 0,
+  ahead: 0,
+  behind: 0,
+});
+
+describe("repo-model 路径", () => {
+  it("统一分隔符与尾斜杠", () => {
+    expect(normalizeRepoPath("/a/b/")).toBe("/a/b");
+    expect(normalizeRepoPath("/a/b\\")).toBe("/a/b");
+    expect(normalizeRepoPath("C:\\a\\b\\")).toBe("C:/a/b");
+  });
+
+  it("路径段级归属，不做前缀误判", () => {
+    expect(isPathWithin("/a/b/c", "/a/b")).toBe(true);
+    expect(isPathWithin("/a/b", "/a/b")).toBe(true);
+    expect(isPathWithin("/a/bc", "/a/b")).toBe(false);
+    expect(isPathWithin("/a/b/c", "/a/b/")).toBe(true);
+  });
+
+  it("同路径比较容忍分隔符", () => {
+    expect(sameRepoPath("/a/b", "/a/b/")).toBe(true);
+    expect(sameRepoPath("C:\\a\\b", "C:/a/b")).toBe(true);
+  });
+});
+
+describe("repo-model 选仓库", () => {
+  const root = repo("root", "/p/root");
+  const nested = repo("nested", "/p/root/packages/nested");
+
+  it("cwd 命中嵌套仓库时取最深的", () => {
+    expect(repoForCwd([root, nested], "/p/root/packages/nested/src")?.root).toBe(
+      "/p/root/packages/nested",
+    );
+    expect(repoForCwd([root, nested], "/p/root/src")?.root).toBe("/p/root");
+  });
+
+  it("cwd 是容器目录时回 null", () => {
+    expect(repoForCwd([root, nested], "/p")).toBeNull();
+    expect(repoForCwd([root, nested], null)).toBeNull();
+  });
+
+  it("按 root 去重，先到先得", () => {
+    const merged = mergeRepoRefs([
+      [repo("a", "/p/a"), repo("b", "/p/b")],
+      [repo("a-shadow", "/p/a/")],
+    ]);
+    expect(merged.map((r) => r.name)).toEqual(["a", "b"]);
+  });
+
+  it("活跃仓库：持久化 → 当前 cwd → 第一个", () => {
+    expect(resolveActiveRepo([root, nested], "/p/root/packages/nested", "/p")?.name).toBe(
+      "nested",
+    );
+    expect(resolveActiveRepo([root, nested], null, "/p/root/packages/nested/src")?.name).toBe(
+      "nested",
+    );
+    expect(resolveActiveRepo([root, nested], null, "/p")?.name).toBe("root");
+    expect(findRepoByRoot([root, nested], "/p/root/packages/nested/")?.name).toBe(
+      "nested",
+    );
+  });
+
+  it("missing 汇总：有仓库就不算 missing", () => {
+    expect(
+      aggregateMissing([
+        { repos: [], missing: "cwd" },
+        { repos: [root], missing: null },
+      ]),
+    ).toBeNull();
+    expect(
+      aggregateMissing([
+        { repos: [], missing: "cwd" },
+        { repos: [], missing: "cwd" },
+      ]),
+    ).toBe("cwd");
+    expect(
+      aggregateMissing([
+        { repos: [], missing: "cwd" },
+        { repos: [], missing: "workspace" },
+      ]),
+    ).toBe("workspace");
+  });
+});
+
+describe("repo-model checkout 错误", () => {
+  it("未提交改动冲突", () => {
+    expect(
+      isCheckoutConflict(
+        "error: Your local changes to the following files would be overwritten by checkout",
+      ),
+    ).toBe(true);
+    expect(isCheckoutConflict("error: please commit your changes or stash them")).toBe(
+      true,
+    );
+    expect(isCheckoutConflict("error: pathspec 'x' did not match")).toBe(false);
+  });
+
+  it("worktree 占用", () => {
+    expect(isWorktreeConflict("fatal: 'main' is already checked out at '/tmp/wt'")).toBe(
+      true,
+    );
+    expect(isWorktreeConflict("fatal: 'feat' is already used by worktree at '/x'")).toBe(
+      true,
+    );
+    expect(isWorktreeConflict("error: pathspec 'x' did not match")).toBe(false);
+  });
+});
