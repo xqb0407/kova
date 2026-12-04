@@ -1449,11 +1449,22 @@ export async function persist(
 ): Promise<void> {
   const messages = run.agent.state.messages;
   if (messages.length <= run.persistedSeq) return;
-  // 本 run 此前从未落过盘 = 会话首条消息即将可见（list_sessions 过滤
-  // messageCount>0）；落盘后广播 updated，让其它端把这条新会话刷进列表
-  const wasEmpty = run.persistedSeq === 0;
+  // 本 run 此前没有**非 system 行**落过盘 = 会话首条消息即将可见
+  // （list_sessions 过滤 messageCount>0）。不能只看 persistedSeq === 0：
+  // Agent 构造时会先 unshift leading system，首轮它就已是 1。逐条扫前缀，
+  // 遇到第一条非 system 即停（典型是新会话首轮 O(1)，不是每轮 O(n)）。
+  let wasEmpty = true;
+  for (let i = 0; i < run.persistedSeq && i < messages.length; i++) {
+    const role = (messages[i] as { role?: string } | undefined)?.role;
+    if (role && role !== "system") {
+      wasEmpty = false;
+      break;
+    }
+  }
   const file = sessionPath(run.sessionId);
   const lines: string[] = [];
+  /** 本次是否是本轮首条真实用户 prompt 落盘（steer 追加与内部注入都不算） */
+  let persistedPromptLine = false;
   /** 本次真正写盘成功的并入行（append 之后才发 recorded，不能按预分配的 seq 提前宣称） */
   const recordedSteers: { requestId: string; seq: number }[] = [];
   for (let i = run.persistedSeq; i < messages.length; i++) {
@@ -1472,6 +1483,7 @@ export async function persist(
     // 不会抢锚；锚点用于轮收尾时写 turn_timing 行（见 prompt-pipeline）。
     if (run.turnAnchorSeq === undefined && (agent as { role?: string }).role === "user" && !injectedUser) {
       run.turnAnchorSeq = seq;
+      persistedPromptLine = true;
     }
     // 并入（steer）注入的行登记 seq：轮末「未获回应回收」要按它把这条行从
     // 转录与内存上下文里撤回（见 reconcileUnansweredSteers）——同一内容不能
@@ -1522,9 +1534,13 @@ export async function persist(
     sideChat ? "" : firstDisplayText,
     lines.length,
   );
-  // 首条消息落盘 = 会话进入清单可见集合（messageCount 0→>0）：广播一次，
-  // 之后每轮 persist 不再发（wasEmpty 按 run 代际判，恢复的 run 起点非 0）
-  if (wasEmpty && lines.length) sendSessionsChanged("updated", run.sessionId);
+  // 本轮首条真实用户 prompt 落盘就广播：会话首次进入可见集合（messageCount
+  // 0→>0）、updated_at/标题预览变化都要让其它端（IM/移动/桌面另一窗口）刷新列表。
+  // steer 追加、内部注入的 auto-continue/提醒、助手/工具结果的后续 persist 都不发，
+  // 避免一轮内多次整表 reload。
+  if (lines.length && (wasEmpty || (opts.earlyUser && persistedPromptLine))) {
+    sendSessionsChanged("updated", run.sessionId);
+  }
 
   // earlyUser：轮初补录还没有助手回复，此时总结标题会缺回答上下文，
   // 且每会话 one-shot 防抖会被白白消费——留给 agent_end 那次触发
