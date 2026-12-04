@@ -153,6 +153,22 @@ export function isCheckoutConflict(raw: string): boolean {
   );
 }
 
+/**
+ * 分支行的上游提示（null = 不显示）。
+ *
+ * 上游等于 `origin/<同名分支>` 时就是默认跟踪关系：每行都挂一条几乎相同
+ * 的长串只是噪音，还会把分支名挤成 `c.` / `f.` 这种没法认的残片
+ * （分支列表的 name 与 upstream 两个 flex 项里，upstream 一旦 shrink-0
+ * 就赢走全部宽度）。只有跟踪到别处（改了上游名 / 非 origin 远端）才值得占位。
+ */
+export function upstreamHint(
+  name: string,
+  upstream: string | null | undefined,
+): string | null {
+  if (!upstream) return null;
+  return upstream === `origin/${name}` ? null : upstream;
+}
+
 /** git checkout 失败：分支已被另一个 worktree 占用 */
 export function isWorktreeConflict(raw: string): boolean {
   const s = raw.toLowerCase();
