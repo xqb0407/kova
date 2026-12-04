@@ -1,8 +1,8 @@
 /**
- * /dev-preview 路由占位页。
+ * /dev-preview 路由索引页。
  *
- * 临时视觉校对页已全部移除，仅保留路由本身，避免旧书签/脚本直接 404；
- * 以后需要逐页校对时，在本目录下新建页面即可。
+ * 纯前端原型的入口：原型的页面各占一个子路由（mock 数据，不调 sidecar），
+ * 这里只负责列出入口，避免旧书签/脚本直接 404。
  */
 export default function DevPreviewPlaceholderPage() {
   return (
@@ -11,16 +11,18 @@ export default function DevPreviewPlaceholderPage() {
         <p className="text-muted-foreground text-xs font-medium tracking-widest uppercase">
           Dev Preview
         </p>
-        <h1 className="text-foreground mt-2 text-lg font-semibold">预览页已移除</h1>
+        <h1 className="text-foreground mt-2 text-lg font-semibold">开发预览</h1>
         <p className="text-muted-foreground mt-1 text-sm">
-          需要临时校对时，在 app/dev-preview 下新建页面。
+          纯前端原型，全部使用 mock 数据，不调用 sidecar。
         </p>
-        <a
-          href="/dev-preview/git-panel"
-          className="text-primary mt-4 inline-flex items-center gap-1 text-sm font-medium hover:underline"
-        >
-          打开 Git 多项目原型 →
-        </a>
+        <div className="mt-4 flex flex-col items-center gap-2">
+          <a
+            href="/dev-preview/resident-agent"
+            className="text-primary inline-flex items-center gap-1 text-sm font-medium hover:underline"
+          >
+            打开常驻智能体原型 →
+          </a>
+        </div>
       </div>
     </main>
   );
