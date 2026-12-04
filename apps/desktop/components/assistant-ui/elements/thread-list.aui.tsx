@@ -2117,6 +2117,7 @@ const ProjectGroupsSection: FC<{
                 <TooltipIconButton
                   variant="ghost"
                   size="icon"
+                  data-slot="aui_thread-list-project-new"
                   tooltip={`在 ${group.label} 新建对话`}
                   className="absolute end-[30px] top-1/2 size-6 -translate-y-1/2 p-0 opacity-0 group-hover/proj:opacity-100 focus-visible:opacity-100"
                   onClick={() => newChatInProject(group)}
@@ -2206,6 +2207,7 @@ const ProjectGroupsSection: FC<{
                       <FluidHoverRow index={emptySlot}>
                         <button
                           type="button"
+                          data-slot="aui_thread-list-project-new"
                           onClick={() => newChatInProject(group)}
                           className="text-muted-foreground hover:bg-muted/60 pl-4 hover:text-foreground flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-ui leading-5 transition-colors"
                         >
