@@ -1340,12 +1340,18 @@ html[data-wallpaper] [data-chat-card] {
     animation: none;
   }
 }
-/* 侧边栏拖拽期间：全站统一 col-resize 光标并禁用文本选中（is-resizing 规则） */
+/* 拖拽调尺寸期间：全站统一光标并禁用文本选中（is-resizing 规则）。
+   横向（侧栏/Agent 面板）用 col-resize；纵向（控制台/终端坞高度）用 row-resize。
+   纵向规则排后，同优先级下覆盖横向规则的光标。 */
 html.is-resizing,
 html.is-resizing * {
   cursor: col-resize !important;
   -webkit-user-select: none !important;
   user-select: none !important;
+}
+html.is-resizing-y,
+html.is-resizing-y * {
+  cursor: row-resize !important;
 }
 
 /* ---- 分享选择模式（body.share-selecting 由 share-selection-bar 挂载）----
