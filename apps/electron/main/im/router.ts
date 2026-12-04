@@ -1626,13 +1626,16 @@ async function handleInboundInner(msg: ImInboundMessage): Promise<void> {
   if (justBound) {
     await applyThinkingLevel(sessionId, cfg.thinkingLevel);
   }
-  // 首次绑定：先发一次引导（命令用法），再投递本条消息
+  // 首次绑定：发一次引导（命令用法），但不阻塞真正的 prompt。平台发送慢/
+  // 超时（微信 iLink 单次请求上限 15s）会把用户消息挡在后面，桌面端新会话
+  // 和对话列表也就要等平台回包才看得到。引导 best-effort 并发发送，顺序不
+  // 做硬保证（模型回复通常要等首 token，正常仍会先到）。
   if (justBound) {
-    await sendViaChannel(
+    void sendViaChannel(
       msg.channelId,
       { chatId: msg.chatId, replyContext: msg.replyContext },
       msg.chatType === "group" ? GROUP_WELCOME_HINT : WELCOME_HINT,
-    );
+    ).catch(() => undefined);
   }
   // 排入该会话的聚合队列（FIFO）：sidecar 串行执行，agent_end 依序结算
   const agg: ReplyAggregate = {
