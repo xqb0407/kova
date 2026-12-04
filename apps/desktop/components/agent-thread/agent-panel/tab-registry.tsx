@@ -79,10 +79,11 @@ export const PANEL_TAB_TYPES: readonly PanelTabType[] = [
  * 与 docs/remote-ssh-projects.md 的「远程隐藏本地面板」一致。
  */
 /**
- * Git 管理是否可用（标签栏显隐 + 自动关闭共用）：
+ * Git 管理是否可用（空态卡片网格 / "+" 菜单 / 自动关闭三处共用）：
  * visible = 编码模式、非问答、非远程，且 workspace 是仓库或发现任意仓库；
- * loading = 首次扫描未回/扫描失败——此时不能判定「没有仓库」，自动关闭
- * 逻辑要等它落定，避免切会话/启动瞬间把已恢复的 Git 标签误关掉。
+ * loading = 还不能判定「这个会话没有仓库」（扫描未回/失败、项目注册表未就绪）。
+ * 自动关闭逻辑要等它落定，避免切会话/启动瞬间把已恢复的 Git 标签误关掉；
+ * 卡片网格也据此保留卡片，而不是先隐藏再随扫描结果跳回来。
  */
 export function useGitPanelAvailability(): {
   visible: boolean;
@@ -96,31 +97,37 @@ export function useGitPanelAvailability(): {
   const { status } = useGitStatus(base ? workspace : null);
   const { dirs, ready } = useWorkspaceGitDirs();
   const { repos, loading, failed } = useGitRepos(base ? dirs : []);
+  // 一个目录都没扫（无 workspace 的纯任务会话）：直接判「没有仓库」是对的，
+  // 不要把卡片挂上去。web 端没有本地 git 数据源（probe 恒空、扫描恒空），
+  // 旧行为就是隐藏，这里不改。
+  const undecided =
+    base &&
+    isDesktop() &&
+    !status &&
+    repos.length === 0 &&
+    dirs.length > 0 &&
+    (!ready || loading || failed);
   return {
     visible: base && (!!status || repos.length > 0),
-    loading: base && !status && (!ready || loading || failed),
+    loading: undecided,
   };
 }
 
 export function useVisiblePanelTabTypes(): PanelTabType[] {
   const workspace = useWorkspace();
-  const appMode = useCurrentAppMode();
   // 问答档是只读的：终端和 Git 面板在这里没有可回滚的对象，显隐与 code 档的
   // Git 隐藏同源（同一个"这一档不碰工程"的判断）
   const ask = useIsAskMode();
-  const gitVisible = appMode === "code" && !ask;
-  const { status } = useGitStatus(gitVisible ? workspace : null);
-  // 项目主目录不是仓库、附加目录/子目录才是仓库时，status 为 null；
-  // 仓库发现命中任意仓库即开放 Git 标签。非编码/问答档不扫（标签本来就隐藏）。
-  const { dirs } = useWorkspaceGitDirs();
-  const { repos } = useGitRepos(gitVisible ? dirs : []);
   const remote = useIsRemoteWorkspace(workspace);
+  // Git 与「自动关闭已打开的 Git 标签」共用同一份可用性：两处各写一遍条件
+  // 迟早漂移（卡片隐藏但自动关闭用的还是旧口径）。扫描未回/失败时不能判定
+  // 「没有仓库」——此时卡片要留着，否则切会话瞬间 Git 会从网格里消失、
+  // 再随扫描结果跳回来（多文件夹/多仓库项目尤其明显）。
+  const git = useGitPanelAvailability();
   return PANEL_TAB_TYPES.filter((t) => {
     if (t === "explorer") return isDesktop() && !remote;
     if (t === "shell") return isDesktop() && !ask;
-    if (t === "git") {
-      return gitVisible && !remote && (!!status || repos.length > 0);
-    }
+    if (t === "git") return git.visible || git.loading;
     return true;
   });
 }
