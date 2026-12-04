@@ -1610,11 +1610,13 @@ export async function callMcpToolByFullName(input: {
           server: def.name,
           tool: parsed.tool,
           resourceUri: advertisedTool.ui.resourceUri,
+          ...(cwd ? { cwd } : {}),
           arguments: args,
           content: appContent,
           ...(bounded?.structuredContent !== undefined
             ? { structuredContent: bounded.structuredContent }
             : {}),
+          ...(isError ? { isError: true } : {}),
         }
       : undefined;
     const structured = bounded?.structuredContent;

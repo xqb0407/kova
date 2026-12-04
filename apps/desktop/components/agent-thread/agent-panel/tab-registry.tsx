@@ -16,6 +16,7 @@ import {
   LayoutPanelTopIcon,
   MessageCircleIcon,
   PackageIcon,
+  PlugIcon,
   SquareTerminalIcon,
   WaypointsIcon,
 } from "lucide-react";
@@ -49,6 +50,7 @@ import { SubagentTab } from "./subagent-tab";
 import { LoopTab } from "./loop-tab";
 import { ArtifactsTab } from "./artifacts-tab";
 import { PluginPanelHost } from "./plugin-panel-host";
+import { McpAppTab } from "./mcp-app-tab";
 import { SideChatTab } from "./side-chat-tab";
 import { ZoomableImage } from "./image-viewer";
 import { TabEmpty } from "./tab-empty";
@@ -191,6 +193,11 @@ export const TAB_META: Record<
     label: "插件面板",
     description: "已安装插件贡献的界面（实际标题为面板声明名）",
     icon: LayoutPanelTopIcon,
+  },
+  "mcp-app": {
+    label: "MCP App",
+    description: "MCP 工具提供的交互界面（从工具行打开）",
+    icon: PlugIcon,
   },
   "side-chat": {
     label: "辅助会话",
@@ -414,6 +421,9 @@ export const TabContentView: FC<{ tab: PanelTab }> = ({ tab }) => {
     case "plugin":
       // UI 插件面板：blob iframe + kova-ui-plugin/1 桥（tab.pluginId/panelId 定位）
       return <PluginPanelHost tab={tab} />;
+    case "mcp-app":
+      // MCP App：与弹窗共用宿主，iframe 撑满面板（tab.mcpApp 是工具结果快照）
+      return <McpAppTab tab={tab} />;
     case "side-chat":
       // 划词辅助会话：嵌套 runtime + 独立 composer（tab.parentSessionId/childSessionId）
       return <SideChatTab tab={tab} />;
