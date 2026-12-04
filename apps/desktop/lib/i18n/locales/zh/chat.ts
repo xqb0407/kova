@@ -70,6 +70,7 @@ export const zhChat = {
     open: "打开 MCP App",
     title: "MCP App · {server}",
     loading: "正在加载界面…",
+    slow: "服务器响应较慢，可能正在连接 MCP 服务；超时会显示具体错误。",
     loadFailed: "界面加载失败",
     retry: "重试",
     empty: "该 MCP App 没有返回 HTML 内容。",

@@ -264,6 +264,20 @@ function boundedText(value: unknown, max = 2_000): string | undefined {
   return trimmed ? trimmed.slice(0, max) : undefined;
 }
 
+/** MCP Apps 资源 _meta.ui：只收纯对象且序列化 ≤4KB，防缓存/协议帧被撑爆 */
+export function boundedUiMeta(value: unknown): Record<string, unknown> | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return undefined;
+  }
+  try {
+    const json = JSON.stringify(value);
+    if (!json || json.length > 4 * 1024) return undefined;
+    return value as Record<string, unknown>;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * 只保留能安全渲染为 &lt;img&gt; 的图标：src 必须 http(s) 外链或 data URI，
  * 其余（相对路径 / javascript: 等）丢弃；每服务器最多 4 张。
@@ -1536,12 +1550,19 @@ export class McpManager {
         const title = boundedText(resource.title, 200);
         const description = boundedText(resource.description);
         const mimeType = boundedText(resource.mimeType, 200);
+        // MCP Apps：resources/list 的 _meta.ui 是 CSP/权限的权威来源；
+        // 只保留 ui 子键且限长，避免把任意 _meta 塞进缓存/协议帧。
+        const ui = boundedUiMeta(
+          (resource as { _meta?: { ui?: unknown } })._meta?.ui,
+        );
+        const hasUi = typeof ui === "object" && ui !== null && !Array.isArray(ui);
         resources.push({
           uri,
           name,
           ...(title ? { title } : {}),
           ...(description ? { description } : {}),
           ...(mimeType ? { mimeType } : {}),
+          ...(hasUi ? { _meta: { ui } } : {}),
           ...(typeof resource.size === "number" && Number.isFinite(resource.size)
             ? { size: Math.max(0, Math.floor(resource.size)) }
             : {}),

@@ -8,7 +8,7 @@ import { scopedCwd, scopedProjectId } from "./workspace-cwd";
 import { logErr } from "../../log";
 import { beginOp, endOp } from "../exit";
 import { classifyAgentError, toWireError } from "../../agent/agent-errors";
-import { mcpManager } from "../../mcp/mcp-manager";
+import { mcpManager, boundedUiMeta } from "../../mcp/mcp-manager";
 import {
   getValidServerMeta,
   getValidTools,
@@ -474,7 +474,19 @@ export const handlers: Record<string, CommandHandler> = {
         if (bytes > MCP_APP_RESOURCE_MAX_BYTES) {
           throw new Error("MCP App resource is too large (limit 4MB)");
         }
-        const ui = isRecord(first?._meta?.ui) ? first._meta.ui : undefined;
+        const contentsUi = boundedUiMeta(first?._meta?.ui);
+        // resources/read 的 contents._meta 常不带 ui（Open Design 这类服务器
+        // 只把 CSP/权限挂在 resources/list 的资源定义上）；回退/合并到已连接
+        // 的资源清单，否则宿主会退回 CSP connect-src 'none'。
+        const advertisedUi = boundedUiMeta(
+          mcpManager
+            .getLiveServerMeta(def)
+            ?.resources.find((resource) => resource.uri === uri)?._meta?.ui,
+        );
+        const ui =
+          contentsUi || advertisedUi
+            ? { ...(advertisedUi ?? {}), ...(contentsUi ?? {}) }
+            : undefined;
         send({
           id: reqId,
           type: "mcp_app_resource",

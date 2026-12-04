@@ -25,6 +25,8 @@ export const mcpResourceMetaSchema = z.looseObject({
   description: z.string().optional(),
   mimeType: z.string().optional(),
   size: z.number().int().nonnegative().optional(),
+  /** MCP Apps 等渲染提示（宿主侧只消费 _meta.ui） */
+  _meta: z.record(z.string(), z.unknown()).optional(),
 });
 export type McpResourceMeta = z.infer<typeof mcpResourceMetaSchema>;
 

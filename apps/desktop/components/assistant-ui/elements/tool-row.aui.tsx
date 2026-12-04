@@ -16,7 +16,9 @@ import {
 import type { ToolCallMessagePartComponent } from "@assistant-ui/react";
 import { isResizing, onResizeSettled } from "@/lib/ui/resize-session";
 import { t } from "@/lib/i18n";
-import { McpAppDialog, type McpAppLaunch } from "./mcp-app-dialog";
+import { McpAppDialog } from "./mcp-app-dialog";
+import { openMcpAppPanel } from "@/lib/panels/mcp-app-panel";
+import type { McpAppLaunch } from "@/lib/mcp/mcp";
 import {
   BotIcon,
   BookMarkedIcon,
@@ -1586,6 +1588,7 @@ function mcpArgsRecord(
 }
 
 const McpToolUI: ToolCallMessagePartComponent = ({
+  toolCallId,
   args,
   argsText,
   result,
@@ -1614,6 +1617,11 @@ const McpToolUI: ToolCallMessagePartComponent = ({
       : tool || query || (argsText ? argsText.slice(0, 120) : "");
   const [appOpen, setAppOpen] = useState(false);
   const app = (artifact as { mcpApp?: McpAppLaunch } | undefined)?.mcpApp;
+  /** 优先右侧面板；面板线程未登记（极端时序）才回退居中弹窗 */
+  const openApp = () => {
+    if (!app) return;
+    if (!openMcpAppPanel(app, toolCallId)) setAppOpen(true);
+  };
   return (
     <>
       <ToolRow
@@ -1626,12 +1634,12 @@ const McpToolUI: ToolCallMessagePartComponent = ({
         running={status?.type === "running"}
         failed={isError === true || (!!output && FAILED_RE.test(output))}
         output={output}
-        {...(app ? { onOpenPanel: () => setAppOpen(true) } : {})}
+        {...(app ? { onOpenPanel: openApp } : {})}
       />
       {app && (
         <button
           type="button"
-          onClick={() => setAppOpen(true)}
+          onClick={openApp}
           className="text-muted-foreground hover:text-foreground hover:bg-muted mt-1 ml-6 inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs transition-colors"
         >
           <PlugIcon className="size-3.5" />

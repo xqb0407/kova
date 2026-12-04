@@ -70,6 +70,7 @@ export const enChat: typeof zhChat = {
     open: "Open MCP App",
     title: "MCP App · {server}",
     loading: "Loading interface…",
+    slow: "The server is responding slowly and may still be connecting. The error will show on timeout.",
     loadFailed: "Failed to load the interface",
     retry: "Retry",
     empty: "This MCP App returned no HTML content.",
