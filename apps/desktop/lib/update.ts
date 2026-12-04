@@ -7,6 +7,8 @@
  * （preview / stable 两套；自建可用 kv `update.endpoint` 覆盖根地址）。
  * 这里不发起网络请求——命令、节流、忽略状态全在宿主侧，避免两处真相。
  */
+import { useSyncExternalStore } from "react";
+import { isDesktop } from "@/lib/desktop-env";
 import { t } from "@/lib/i18n";
 
 export type UpdateInfo = {
@@ -64,13 +66,26 @@ export function updateSummary(info: UpdateInfo | null): string {
 
 /* ------------------------------ 应用内升级 ------------------------------ */
 
-/** 升级下载/安装进度（宿主 `update:progress` 事件） */
+/** 升级下载/安装进度（宿主 `update:progress` 事件 / `update_install_status`） */
 export type UpdateProgress = {
-  /** download | install | done */
+  /** download | install | done | error */
   phase: string;
   done: number;
   total: number;
   message: string;
+  /** 宿主进度序号（旧宿主可能没有） */
+  seq?: number;
+};
+
+/** 宿主侧完整安装快照（页面重新挂载时查询，补齐卸载期间错过的事件） */
+export type UpdateInstallStatus = {
+  running: boolean;
+  phase: string;
+  done: number;
+  total: number;
+  message: string;
+  error: string | null;
+  seq?: number;
 };
 
 export const UPDATE_PROGRESS_EVENT = "update:progress";
@@ -87,28 +102,195 @@ export const UPDATE_PHASE_LABEL: Record<string, string> = {
   done: "settings.about.phaseDone",
 };
 
+/* ------------------------- 安装进度的全局会话状态 ------------------------- */
+
 /**
- * 应用内升级：调宿主的 `update_install`。Windows 下载 → sha512 校验 → 静默
- * 安装，**成功时应用会自动重启**所以正常不会 resolve；macOS 打开下载页后
- * 正常 resolve。失败抛错（该平台没有升级包 / 校验失败 / 下载失败）。
- * 期间把 `update:progress` 事件转给 onProgress。
+ * 安装动作跑在主进程，页面切走只是组件卸载，下载本身不会停。进度因此不能
+ * 放在组件 state 里——这里用模块单例存一份，任何页面重新挂载都读得到；
+ * `update:progress` 监听只注册一次、卸载页面也不解绑，后续进度持续写入，
+ * 再配合挂载时查一次宿主快照，卸载期间错过的事件也能补上。
  */
-export async function installUpdate(
+
+export type UpdateInstallSnapshot = {
+  running: boolean;
+  progress: UpdateProgress | null;
+  error: string | null;
+};
+
+const IDLE_INSTALL: UpdateInstallSnapshot = {
+  running: false,
+  progress: null,
+  error: null,
+};
+
+let installSnapshot: UpdateInstallSnapshot = IDLE_INSTALL;
+/** 已应用的最大宿主进度序号：防止查询结果比已到事件旧时倒退 */
+let installSeq = -1;
+const installListeners = new Set<() => void>();
+const progressCallbacks = new Set<(p: UpdateProgress) => void>();
+
+function commitInstall(next: UpdateInstallSnapshot): void {
+  installSnapshot = next;
+  for (const listener of installListeners) listener();
+}
+
+export function subscribeUpdateInstall(listener: () => void): () => void {
+  installListeners.add(listener);
+  return () => {
+    installListeners.delete(listener);
+  };
+}
+
+export function getUpdateInstallSnapshot(): UpdateInstallSnapshot {
+  return installSnapshot;
+}
+
+/** 安装进度（全局）：关于页与任何需要展示进度的组件共用 */
+export function useUpdateInstallState(): UpdateInstallSnapshot {
+  return useSyncExternalStore(
+    subscribeUpdateInstall,
+    getUpdateInstallSnapshot,
+    () => IDLE_INSTALL,
+  );
+}
+
+function applyProgress(p: UpdateProgress): void {
+  if (typeof p.seq === "number") {
+    if (p.seq < installSeq) return;
+    installSeq = p.seq;
+  }
+  const running = p.phase === "download" || p.phase === "install";
+  commitInstall({
+    running,
+    progress: p,
+    error: p.phase === "error" ? p.message || t("settings.about.updateFailedTitle") : null,
+  });
+  // error 阶段交给 invoke 的 reject 路径收尾，避免 toast 先闪一下 loading。
+  // 单个消费方抛错不能拖垮全局进度事件分发。
+  if (p.phase !== "error") {
+    for (const cb of progressCallbacks) {
+      try {
+        cb(p);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+}
+
+/** `update:progress` 只注册一次；页面卸载不解绑，进度持续进模块 store */
+let installEventsReady: Promise<void> | null = null;
+function ensureUpdateProgressListener(): Promise<void> {
+  if (installEventsReady) return installEventsReady;
+  installEventsReady = (async () => {
+    const { listen } = await import("@/desktop-bridge/event");
+    await listen<UpdateProgress>(UPDATE_PROGRESS_EVENT, (e) => applyProgress(e.payload));
+  })().catch((err) => {
+    installEventsReady = null;
+    throw err;
+  });
+  return installEventsReady;
+}
+
+function applyInstallStatus(status: UpdateInstallStatus): void {
+  if (typeof status.seq === "number") {
+    if (status.seq < installSeq) return;
+    installSeq = status.seq;
+  }
+  commitInstall({
+    running: status.running,
+    progress:
+      status.phase === "idle"
+        ? null
+        : {
+            phase: status.phase,
+            done: status.done,
+            total: status.total,
+            message: status.message,
+            seq: status.seq,
+          },
+    error: status.error,
+  });
+}
+
+/**
+ * 进页面时补一次宿主快照：组件卸载期间的事件已经错过，但主进程知道当前
+ * 下到哪了。旧宿主没有该命令时静默退回纯事件驱动。
+ */
+export async function syncUpdateInstallState(): Promise<boolean> {
+  if (!isDesktop()) return false;
+  try {
+    await ensureUpdateProgressListener();
+    const { invoke } = await import("@/desktop-bridge/core");
+    const status = await invoke<UpdateInstallStatus>("update_install_status");
+    // 事件已经先到时，查询响应可能更旧：靠 seq 丢弃；没有 seq 的老宿主
+    // 在本地仍在跑时不让状态倒退。
+    if (!status) return false;
+    if (
+      installSnapshot.running &&
+      typeof status.seq !== "number" &&
+      !status.running
+    )
+      return false;
+    applyInstallStatus(status);
+    return true;
+  } catch {
+    /* 旧宿主 / 事件桥不可用：保持现有事件驱动进度，不阻断安装 */
+    return false;
+  }
+}
+
+let installInFlight: Promise<void> | null = null;
+
+/**
+ * 应用内升级：调宿主的 `update_install`。同一会话内重复调用复用同一个
+ * Promise，不会为已经在跑的下载再发一次命令；进度统一进模块 store，
+ * 页面上只订阅、不再各自监听事件。
+ */
+export function installUpdate(
   onProgress?: (p: UpdateProgress) => void,
 ): Promise<void> {
-  let unlisten: (() => void) | undefined;
-  try {
-    const [{ invoke }, { listen }] = await Promise.all([
-      import("@/desktop-bridge/core"),
-      import("@/desktop-bridge/event"),
-    ]);
-    unlisten = await listen<UpdateProgress>(UPDATE_PROGRESS_EVENT, (e) =>
-      onProgress?.(e.payload),
-    );
-    await invoke("update_install");
-  } finally {
-    unlisten?.();
-  }
+  if (onProgress) progressCallbacks.add(onProgress);
+  if (installInFlight) return installInFlight;
+
+  const run = (async () => {
+    // 先对齐宿主状态（顺带注册常驻进度监听）：别的窗口 / 页面刷新前已经
+    // 发起的下载直接挂上去，不再发第二次 update_install
+    await syncUpdateInstallState();
+    if (installSnapshot.running) return;
+
+    commitInstall({
+      running: true,
+      progress: {
+        phase: "download",
+        done: 0,
+        total: 0,
+        message: t("settings.about.preparingDownload"),
+      },
+      error: null,
+    });
+    try {
+      const { invoke } = await import("@/desktop-bridge/core");
+      await invoke("update_install");
+      // 回退网页下载 / macOS 会正常 resolve；主动核对终态。注意重复触发时
+      // 主进程会快速返回 null、但下载仍在跑——只有拿不到宿主快照时才按
+      // "命令已结束" 收尾，否则一律以宿主当前状态为准（可能是 download）。
+      const synced = await syncUpdateInstallState();
+      if (!synced && installSnapshot.running) {
+        commitInstall({ ...installSnapshot, running: false });
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      commitInstall({ ...installSnapshot, running: false, error: message });
+      throw err;
+    }
+  })();
+
+  installInFlight = run.finally(() => {
+    installInFlight = null;
+    progressCallbacks.clear();
+  });
+  return installInFlight;
 }
 
 /**
