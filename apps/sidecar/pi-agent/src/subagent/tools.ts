@@ -70,16 +70,18 @@ export function subagentConcurrencyState(run: Running): {
 }
 
 /**
- * 解析 delegate 用的模型：Task 的 model 覆盖 > 定义固定 > 继承会话当前模型。
+ * 解析 delegate 用的模型：子代理定义（含设置页 kv 覆盖）> 继承会话当前模型。
+ * 不接受 Task 参数级覆盖——主模型不能替用户改子代理模型。曾出现主模型
+ * 照着工具描述里的示例自己传 "anthropic/claude-sonnet-4.5"，把用户配好的
+ * 模型顶掉、委派直接失败；模型只由子代理配置决定。
  * 目录里查不到或没凭据时返回 error 文本（放进工具结果，模型可读）。
  */
 async function resolveDelegateModel(
   run: Running,
   definition: SubagentDefinition,
-  override: string,
 ): Promise<{ model?: Model<Api>; error?: string }> {
   const models = getModels();
-  const key = override || definition.model;
+  const key = definition.model;
   if (!key) {
     const parent = run.agent.state.model as Model<Api> | undefined;
     if (!parent) return { error: "No model is available for the subagent (session has no model)." };
@@ -88,11 +90,15 @@ async function resolveDelegateModel(
   const parsed = parseModelKey(key);
   if (!parsed) {
     return {
-      error: `Model "${key}" is not available. Use "provider/modelId", e.g. "anthropic/claude-sonnet-4".`,
+      error: `Subagent "${definition.name}" has an invalid model "${key}". Expected "provider/modelId"; fix it in Settings → Subagents.`,
     };
   }
   const model = models.getModel(parsed.provider, parsed.modelId);
-  if (!model) return { error: `Model "${key}" was not found in the model catalog.` };
+  if (!model) {
+    return {
+      error: `Model "${key}" configured on subagent "${definition.name}" was not found in the model catalog. Fix it in Settings → Subagents, or clear its model to inherit the session model.`,
+    };
+  }
   const auth = await models.getAuth(parsed.provider).catch(() => undefined);
   if (!auth) {
     return {
@@ -139,8 +145,6 @@ type LaunchParams = {
   /** resume 轮的轮次/工具计数基数（对外值 = 本轮实例计数 + 基数） */
   turnBase?: number;
   toolCallBase?: number;
-  /** Task 参数里的 per-run model 覆盖（UHP 后端使用；本地后端已解析进 model）。 */
-  modelOverride?: string;
 };
 
 /**
@@ -297,13 +301,11 @@ function launchUhpSubagentRun(launch: LaunchParams): void {
     initialMessages,
     turnBase,
     toolCallBase,
-    modelOverride,
   } = launch;
   const controller = new AbortController();
   const delegate = new UhpSubagentRun({
     definition,
     cwd: run.cwd,
-    ...(modelOverride ? { modelOverride } : {}),
     ...(brief ? { task: brief } : {}),
     ...(initialMessages?.length ? { initialMessages } : {}),
     ...(turnBase !== undefined ? { turnBase } : {}),
@@ -461,7 +463,7 @@ async function resumeDelegationOnce(
   let tools: AgentTool[] = [];
   let capabilityBlock = "";
   if (!isUhp) {
-    const resolved = await resolveDelegateModel(run, definition, "");
+    const resolved = await resolveDelegateModel(run, definition);
     model = resolved.model ?? null;
     if (!model) return resolved.error ?? "model unavailable";
     const caps = await resolveSubagentCapabilities(
@@ -608,7 +610,7 @@ export function buildSubagentTools(
       "Use it when the work is separable: parallel exploration of independent directions (one Task per direction in the same assistant message), a multi-file implementation with a complete spec (fixer), an adversarial read-only review of a change you just made (code-reviewer), or a wide search / long log / multi-file survey whose intermediate output would otherwise fill this context (explorer, test-runner).",
       "Do not delegate what you can finish in a couple of tool calls, and do not delegate anything that needs the user — a subagent cannot ask a question or propose a plan on your behalf.",
       "`task` is the delegate's only initial instruction. It cannot see this conversation, so state the goal, the paths and facts it cannot infer, and exactly what to report back. If it goes off track, use SendMessage with its delegationId to inject a correction at its next step (running) or continue the same conversation after it finishes.",
-      "Pass `model` (\"provider/modelId\") only to pick a cheaper or faster model for a simple job; omit it to inherit this session's model.",
+      "The delegate always runs on the model configured on its subagent definition (Settings → Subagents → model), falling back to this session's model when the definition has none. You cannot pick a model per Task call.",
       "To run delegates concurrently, emit several Task calls in one assistant message. A message that mixes Task with any other tool runs one call at a time. You may keep working or talk to the user while they run; the runtime delivers their reports when they finish. Call TaskStop only to cancel.",
       "Concurrent delegates are capped by the app's subagent concurrency setting; when the cap is reached, Task returns an error instead of queueing.",
       `Available subagents:\n${definitions
@@ -632,17 +634,11 @@ export function buildSubagentTools(
           description: "Short label for this delegation (3-6 words), shown to the user.",
         }),
       ),
-      model: opt(
-        str({
-          description:
-            "Override the delegate's model for this run. Local subagents use 'provider/modelId' (e.g. 'anthropic/claude-sonnet-4'); UHP subagents use the external server's canonical model id. Omit to use the subagent's default.",
-        }),
-      ),
     }),
     // 同一条消息里的多个 Task 并发执行
     executionMode: "parallel",
     execute: async (toolCallId, params) => {
-      const p = params as { agent?: string; task?: string; description?: string; model?: string };
+      const p = params as { agent?: string; task?: string; description?: string };
       const requested = String(p.agent ?? "");
       const definition = definitions.find(
         (d) => normalizeSubagentName(d.name) === normalizeSubagentName(requested),
@@ -669,7 +665,7 @@ export function buildSubagentTools(
       let tools: AgentTool[] = [];
       let capabilityBlock = "";
       if (!isUhp) {
-        const resolved = await resolveDelegateModel(run, definition, String(p.model ?? "").trim());
+        const resolved = await resolveDelegateModel(run, definition);
         model = resolved.model ?? null;
         if (!model) return subagentToolError(resolved.error ?? "model unavailable");
         // 五个能力维度在一次解析里全部落地（tools / skills / knowledge / mcp / memory）
@@ -707,10 +703,7 @@ export function buildSubagentTools(
         delegationId,
         agentName: definition.name,
         modelId: isUhp
-          ? String(p.model ?? "").trim() ||
-            definition.uhp?.model ||
-            definition.model ||
-            "uhp"
+          ? definition.uhp?.model || definition.model || "uhp"
           : model!.id,
         status: "running",
         description: label || undefined,
@@ -765,7 +758,6 @@ export function buildSubagentTools(
         tools,
         capabilityBlock,
         brief,
-        ...(String(p.model ?? "").trim() ? { modelOverride: String(p.model).trim() } : {}),
       });
       return {
         content: [
@@ -779,10 +771,7 @@ export function buildSubagentTools(
           agent: definition.name,
           status: "running",
           modelId: isUhp
-            ? String(p.model ?? "").trim() ||
-              definition.uhp?.model ||
-              definition.model ||
-              "uhp"
+            ? definition.uhp?.model || definition.model || "uhp"
             : model!.id,
         },
       };

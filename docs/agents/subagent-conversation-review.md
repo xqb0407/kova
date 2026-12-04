@@ -10,7 +10,7 @@
 - resume 主链路有 3 个会直接破坏真实使用的缺陷，已修复：历史序列化丢工具配对键、恢复记录未注册进父会话、resume 状态未落盘。
 - 另有一批稳定性与 UI 收敛问题（并发 resume、快照回放旧状态、重复气泡、旧报告串轮、崩溃残留）已一并处理。
 - 全量回归绿：sidecar 1908、desktop 955、electron 60、pi-protocol 30；三端 typecheck 通过；sidecar 单文件构建冒烟通过。
-- 剩余限制均不阻塞当前提交；其中“Task 显式 `model` 覆盖未持久化”最值得在下一轮处理。
+- 剩余限制均不阻塞当前提交；其中“Task 显式 `model` 覆盖未持久化”后续改为**直接移除该覆盖参数**（见文末说明），不再需要持久化。
 
 ## 审查发现与修复
 
@@ -162,22 +162,24 @@
 
 | 限制 | 影响 | 成本 | 处置 |
 |---|---|---|---|
-| Task 显式 `model` 覆盖未持久化 | 续聊可能换回 definition/当前会话模型，行为突变 | 小：record/meta 存 `modelOverride`，resume 传回 | **建议下一轮优先处理** |
+| Task 显式 `model` 覆盖未持久化 | 续聊可能换回 definition/当前会话模型，行为突变 | 小：record/meta 存 `modelOverride`，resume 传回 | **已作废**：per-call 覆盖整体移除（见下），模型只认子代理定义/设置，缺省继承会话模型 |
 | resume 开始后、第一轮结束前被杀，这条 follow-up 不在存档 | 用户需重发一次；窗口很窄 | 小：launch 成功后立刻写一份 `[...历史, 新消息]` 快照 | 可顺手做，非必须 |
 | `reportedToParent` 不落盘 | 重启后面板续聊完成的新报告不自动投递；显式 TaskWait 仍会重投 | 中：新增持久化行型 + 投递语义 | 不处理，文档记录 |
 | 协议 handler 不校验调用方会话归属 | 本地单用户应用；理论上可按 id 操作其他会话的委派 | 中：tab 需携带当前 thread/session | 不处理，本地信任模型 |
 | 旧存档丢工具细节 | 那 6 条记录只能纯文本续聊 | 信息已不存在，无法恢复 | 不处理 |
 | 一轮都没跑完就中断的委派不可续聊 | 没有历史可存，UI 已提示 | 无法恢复 | 不处理 |
 | `resumeDelegation` 没有真实 `resolveSession` 的 e2e | 回归防护缺口，不是当前行为错误 | 中：需要可注入的父会话/假 provider harness | 后续补测试 |
-| 会话模型变更时 resume 继承当前模型 | 用户换模型后用新模型续聊 | 设计选择 | 保持现状；只修显式 `model` 覆盖 |
+| 会话模型变更时 resume 继承当前模型 | 用户换模型后用新模型续聊 | 设计选择 | 保持现状（per-call 覆盖已移除，resume 同样只认定义/会话模型） |
 
-### 若处理“Task 显式 model 覆盖”的建议方案
+### 后续决定：移除 Task 的 per-call `model`（替代上述方案）
 
-1. `DelegationRecord` 增加 `modelOverride?: string`；
-2. Task 启动时把 `p.model` 存进 record，`openDelegationActivity` 写进 meta；
-3. `readDelegationActivity` / `restoreDelegation` 回读；
-4. `resumeDelegation` 调 `resolveDelegateModel(run, definition, record.modelOverride ?? "")`；
-5. 模型不可用时给明确错误（或记录降级日志后继承当前模型，二选一，需产品确认）。
+不采用「持久化 override」方案，直接把 Task 的 `model` 参数移除：
+
+- 主模型曾照着工具描述里的示例自行传 `anthropic/claude-sonnet-4.5`（用户并未配置），把子代理定义里的模型顶掉，委派直接报 `not found in the model catalog`。
+- 现在的模型来源只有两档：子代理定义自带的 `model`（设置页覆盖已烘焙进定义）> 会话当前模型。Task 调用不再能指定模型。
+- `resolveDelegateModel` 同步去掉 override 入参；UHP 后端同样只认 `definition.uhp.model / definition.model`。
+- 定义里的模型失效时错误会点名「哪个子代理、配了什么模型、去哪改」，不再是一句无主语的 catalog 报错。
+- 保存路径不校验模型是否存在（允许先存定义、后补配置）：坏 id 在委派时由 `resolveDelegateModel` 拦下，错误作为工具结果交回主模型（带子代理名、坏 model 与修复指引），由它自行更正定义或转告用户。
 
 ## 测试与验证
 
