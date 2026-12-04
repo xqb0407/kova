@@ -18,7 +18,14 @@ export type Body = Record<string, unknown>;
 
 export type MockReply =
   | { kind: "text"; text: string; delayMs?: number }
-  | { kind: "tool"; name: string; args: Record<string, unknown>; delayMs?: number };
+  | { kind: "tool"; name: string; args: Record<string, unknown>; delayMs?: number }
+  /** 模拟上游流被掐断：发半截文本/工具调用后直接 [DONE]，不带 finish_reason */
+  | {
+      kind: "stream-end";
+      text?: string;
+      tool?: { name: string; args: Record<string, unknown> };
+      delayMs?: number;
+    };
 
 export type MockProvider = {
   baseUrl: string;
@@ -103,7 +110,38 @@ export function startMockProvider(
       "Cache-Control": "no-cache",
       Connection: "keep-alive",
     });
-    if (reply.kind === "tool") {
+    if (reply.kind === "stream-end") {
+      if (reply.text) {
+        res.write(
+          `data: ${JSON.stringify(
+            chunk({ role: "assistant", content: reply.text }, null),
+          )}\n\n`,
+        );
+      }
+      if (reply.tool) {
+        res.write(
+          `data: ${JSON.stringify(
+            chunk(
+              {
+                role: "assistant",
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: `call_${requestSeq}`,
+                    type: "function",
+                    function: {
+                      name: reply.tool.name,
+                      arguments: JSON.stringify(reply.tool.args),
+                    },
+                  },
+                ],
+              },
+              null,
+            ),
+          )}\n\n`,
+        );
+      }
+    } else if (reply.kind === "tool") {
       res.write(
         `data: ${JSON.stringify(
           chunk(
@@ -319,6 +357,11 @@ export class SidecarHarness {
       };
       this.waiters.add(wake);
     });
+  }
+
+  /** 已收到的全部帧快照（负向断言用：确认某类帧没有出现） */
+  framesSnapshot(): readonly Frame[] {
+    return this.frames;
   }
 
   send(payload: Record<string, unknown>): string {
