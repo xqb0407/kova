@@ -335,7 +335,7 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
   const isNavigationClick = (target: EventTarget | null) =>
     target instanceof Element &&
     !!target.closest(
-      '[data-slot="aui_thread-list-item-trigger"], [data-slot="aui_thread-list-new"]',
+      '[data-slot="aui_thread-list-item-trigger"], [data-slot="aui_thread-list-new"], [data-slot="aui_thread-list-project-new"]',
     );
 
   const closeMobileSidebarAfterNavigation = (
