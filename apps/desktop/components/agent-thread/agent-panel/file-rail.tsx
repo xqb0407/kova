@@ -2,18 +2,29 @@
 
 import {
   useCallback,
+  useEffect,
   useRef,
   useState,
   type FC,
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import {
+  ChevronDownIcon,
+  FolderOpenIcon,
   FolderTreeIcon,
   ListFilterIcon,
   PanelRightCloseIcon,
 } from "lucide-react";
-import { useAui } from "@assistant-ui/react";
+import { useAui, useAuiState } from "@assistant-ui/react";
 import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import {
   FileExplorer,
   type AddToChatResult,
@@ -49,14 +60,23 @@ import {
   useFileRailWidth,
 } from "@/lib/panels/file-rail";
 import { previewFileTab, pinFileTab } from "@/lib/panels/panel-tabs";
+import { setSelectedFileTreeRoot } from "@/lib/panels/file-tree-root";
+import { fetchProjectDirs } from "@/lib/pi/pi-project-dirs";
+import type { PiExternalDir } from "@/lib/pi/pi-bridge";
+import { usePanelCwd } from "@/lib/workspace/use-panel-cwd";
 import { useIsRemoteWorkspace } from "@/lib/workspace/remote-projects";
 import { useGitChangedPaths } from "@/lib/git/changed-paths";
 import { cn } from "@/lib/utils";
 
+function pathLabel(path: string): string {
+  return path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
+}
+
 /**
  * 文件预览右缘的文件树栏：看代码时不再切到「文件树」标签。
  * - 展开态（默认 224px，左缘拖拽可调 160–480）：头部「文件树 + 收起」，
- *   下方整块挂 FileExplorer（右键菜单/拖拽/新建/浏览器预览等原样继承）
+ *   下方整块挂 FileExplorer（右键菜单/拖拽/新建/浏览器预览等原样继承）；
+ *   多根项目头部显示项目目录切换器，树根跟随当前文件 cwd。
  * - 收起态 32px 竖条：只留一枚展开按钮，右缘永远有入口
  * - 展开态与宽度存在 lib/panels/file-rail（模块级）：切文件标签不重置；
  *   树的展开/选中经 FileExplorer 的 stateKey 缓存跨重挂载保持。
@@ -68,13 +88,81 @@ export const FileRail: FC<{ cwd: string; activePath: string | null }> = ({
   activePath,
 }) => {
   const remote = useIsRemoteWorkspace(cwd);
+  const sessionRootCwd = usePanelCwd();
+  const sessionRemote = useIsRemoteWorkspace(sessionRootCwd);
+  // 与「文件树」标签共用同一会话级根记忆
+  const sessionThreadId = useAuiState((s) => s.threads.mainThreadId);
+  const memoryKey = sessionThreadId ?? sessionRootCwd ?? cwd;
+  const [projectRoots, setProjectRoots] = useState<PiExternalDir[] | null>(null);
+  // 树的实际根：默认跟随当前文件 cwd；用户可在头部切到项目其它根
+  const [treeRoot, setTreeRoot] = useState(cwd);
+  /** 上一次（文件 cwd / 会话）上下文：区分「打开别的文件」和「roots 重拉」，
+   *  前者跟到新文件，后者保留用户手选的根 */
+  const prevRailContextRef = useRef({ cwd, memoryKey });
   const open = useFileRailOpen();
   const width = useFileRailWidth();
   const changedOnly = useFileRailChangedOnly();
+
+  // 项目根清单取自会话主目录（多根项目 = 主目录 + 附加根）；远程不支持
+  useEffect(() => {
+    if (!sessionRootCwd || sessionRemote) {
+      setProjectRoots(null);
+      return;
+    }
+    let alive = true;
+    void fetchProjectDirs(sessionRootCwd)
+      .then((info) => {
+        if (!alive) return;
+        const missing = new Set(info.missing);
+        setProjectRoots(info.roots.filter((root) => !missing.has(root.path)));
+      })
+      .catch(() => {
+        if (alive) setProjectRoots(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [sessionRootCwd, sessionRemote]);
+
+  // roots 回来后校验 treeRoot：只有当前文件 cwd 本身就是项目根时才启用
+  // 项目根切换；资料库/任务目录等非项目根仍按自身 cwd 浏览。
+  // 是项目根时优先跟随当前文件 cwd；否则保留用户手选的根；都失效回落会话主目录。
+  const activeIsProjectRoot = Boolean(
+    projectRoots?.some((root) => root.path === cwd),
+  );
+  useEffect(() => {
+    const prev = prevRailContextRef.current;
+    const contextChanged = prev.cwd !== cwd || prev.memoryKey !== memoryKey;
+    prevRailContextRef.current = { cwd, memoryKey };
+    if (!projectRoots || projectRoots.length === 0 || !activeIsProjectRoot) {
+      setTreeRoot(cwd);
+      return;
+    }
+    setTreeRoot((current) => {
+      // 打开/切换文件、换会话：树根跟到新文件 cwd。
+      // 仅 roots 重拉（context 不变）：保留用户手选的根。
+      if (contextChanged || !current || !projectRoots.some((root) => root.path === current)) {
+        setSelectedFileTreeRoot(memoryKey, cwd);
+        return cwd;
+      }
+      setSelectedFileTreeRoot(memoryKey, current);
+      return current;
+    });
+  }, [projectRoots, cwd, sessionRootCwd, memoryKey, activeIsProjectRoot]);
+
+  const switcher =
+    activeIsProjectRoot && projectRoots && projectRoots.length > 1
+      ? projectRoots
+      : null;
+  const chooseRoot = (path: string) => {
+    setTreeRoot(path);
+    setSelectedFileTreeRoot(memoryKey, path);
+  };
+
   // 变更过滤：以文件树根为界，聚合 root 下所有仓库（工作区根挂多个子仓库
   // 也能用）；只在过滤开启时请求，git-changed/聚焦自动刷新。
   const changed = useGitChangedPaths(
-    remote ? null : cwd,
+    remote ? null : treeRoot,
     open && !remote && changedOnly,
   );
   const changedPaths = changedOnly ? changed.paths : null;
@@ -87,7 +175,7 @@ export const FileRail: FC<{ cwd: string; activePath: string | null }> = ({
         : changed.repoCount === 0
           ? "当前目录不是 Git 仓库"
           : "当前文件树范围内没有可显示的变更文件";
-  const fileMenuPrefix = useFilePreviewMenuPrefix(cwd);
+  const fileMenuPrefix = useFilePreviewMenuPrefix(treeRoot);
   // 单击 = 预览替换（VS Code 语义）：复用当前会话唯一的临时标签，不再每点
   // 一个文件就多一个标签；双击 / 右键「在新标签页中打开」转常驻
   const onOpenFile = useCallback((file: ExplorerFileRef) => {
@@ -97,7 +185,7 @@ export const FileRail: FC<{ cwd: string; activePath: string | null }> = ({
     pinFileTab(file.cwd, file.rel, file.name);
   }, []);
   // 外部文件（Finder/桌面）拖进树栏：拷入落点目录，完成后重拉（共用实现）
-  const onDropPaths = useTreeDropImport(cwd);
+  const onDropPaths = useTreeDropImport(treeRoot);
   // 树内拖动（行拖进文件夹 / 空白区落根）：fs_move 同根内移动，重名自动加
   // 序号；返回 moved/name（FileExplorer 侧统一失效缓存重拉，并用 name 把
   // 多选 rel 跟到改号后的新路径）
@@ -106,7 +194,7 @@ export const FileRail: FC<{ cwd: string; activePath: string | null }> = ({
       srcRel: string,
       destDir: string,
     ): Promise<{ moved: boolean; name: string } | false> => {
-      const r = await fsMove(cwd, srcRel, destDir);
+      const r = await fsMove(treeRoot, srcRel, destDir);
       if (!r.ok) {
         toast.error(fsErrorText(r.error));
         return false;
@@ -114,7 +202,7 @@ export const FileRail: FC<{ cwd: string; activePath: string | null }> = ({
       // name 用于多选拖拽后把选区 rel 跟到重名自动改号后的新路径
       return { moved: r.moved, name: r.name };
     },
-    [cwd],
+    [treeRoot],
   );
   // 受控选中的写回调：选中跟随 activePath（打开哪个文件就亮哪个），
   // 用户点选本身由 onOpenFile 驱动；给稳定引用，别让行处理器每渲染换身份
@@ -136,7 +224,7 @@ export const FileRail: FC<{ cwd: string; activePath: string | null }> = ({
     (targets: ExplorerTreeTarget[]): AddToChatResult => {
       const refs = targets.map((target) => ({
         rel: target.rel,
-        absPath: joinFsPath(cwd, target.rel),
+        absPath: joinFsPath(treeRoot, target.rel),
         isDir: target.isDir,
       }));
       let current = getComposerText();
@@ -162,7 +250,7 @@ export const FileRail: FC<{ cwd: string; activePath: string | null }> = ({
       if (!inserted) return null;
       return { added: fresh.length, skipped: targets.length - fresh.length };
     },
-    [aui, cwd],
+    [aui, treeRoot],
   );
 
   // 左缘拖拽调宽：右栏贴右缘，向左拖（clientX 变小）= 变宽。
@@ -253,14 +341,66 @@ export const FileRail: FC<{ cwd: string; activePath: string | null }> = ({
           dragging ? "select-none" : ""
         }`}
       >
-        <FolderTreeIcon className="size-3.5 shrink-0" />
-        <span className="min-w-0 flex-1 truncate text-xs">
-          {changedOnly
-            ? changed.repoCount > 1
-              ? `变更文件 · ${changed.repoCount} 个仓库`
-              : "变更文件"
-            : "文件树"}
-        </span>
+        {switcher ? (
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={
+                <button
+                  type="button"
+                  className="text-muted-foreground hover:bg-muted hover:text-foreground inline-flex h-6 min-w-0 flex-1 items-center gap-1 rounded px-1 text-xs"
+                  title={treeRoot}
+                >
+                  <FolderOpenIcon className="size-3.5 shrink-0" />
+                  <span className="truncate">
+                    {pathLabel(treeRoot)}
+                    {changedOnly ? " · 变更" : ""}
+                  </span>
+                  <ChevronDownIcon className="size-3 shrink-0 opacity-60" />
+                </button>
+              }
+            />
+            <DropdownMenuContent align="start" className="w-72">
+              <DropdownMenuGroup>
+                <DropdownMenuLabel>项目目录</DropdownMenuLabel>
+                {switcher.map((root, index) => (
+                  <DropdownMenuItem
+                    key={root.path}
+                    onClick={() => chooseRoot(root.path)}
+                  >
+                    <FolderOpenIcon className="size-3.5 shrink-0" />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate text-sm">{root.label}</span>
+                        {index === 0 ? (
+                          <span className="bg-muted text-muted-foreground rounded px-1 text-2xs">
+                            主目录
+                          </span>
+                        ) : null}
+                      </div>
+                      <div
+                        className="text-muted-foreground truncate text-xs"
+                        title={root.path}
+                      >
+                        {root.path}
+                      </div>
+                    </div>
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        ) : (
+          <>
+            <FolderTreeIcon className="size-3.5 shrink-0" />
+            <span className="min-w-0 flex-1 truncate text-xs">
+              {changedOnly
+                ? changed.repoCount > 1
+                  ? `变更文件 · ${changed.repoCount} 个仓库`
+                  : "变更文件"
+                : "文件树"}
+            </span>
+          </>
+        )}
         <ExplorerCreateMenu
           actionsRef={explorerActions}
           iconClassName="size-4"
@@ -288,7 +428,7 @@ export const FileRail: FC<{ cwd: string; activePath: string | null }> = ({
       </div>
       <div className="min-h-0 flex-1">
         <FileExplorer
-          rootCwd={cwd}
+          rootCwd={treeRoot}
           multiSelect
           onOpenFile={onOpenFile}
           onOpenFilePermanent={onOpenFilePermanent}
@@ -301,8 +441,9 @@ export const FileRail: FC<{ cwd: string; activePath: string | null }> = ({
           // 独立记忆槽：与「文件树」标签（"panel"）互不覆盖——两处的
           // 根可能不同（标签里有项目根切换器），展开态各自独立演进
           stateKey="panel-file-rail"
-          // 受控选中：高亮当前正在看的文件；点选即开/聚焦对应标签
-          selected={activePath}
+          // 受控选中：高亮当前正在看的文件；切到别的项目根浏览时不要
+          // 用同名相对路径去点亮另一棵树的文件
+          selected={treeRoot === cwd ? activePath : null}
           onSelectedChange={onSelectedChange}
           ariaLabel={changedOnly ? "变更文件" : "文件树"}
           pendingText="正在准备任务目录…"

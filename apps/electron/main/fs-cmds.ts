@@ -624,10 +624,33 @@ function isBadName(name: string): boolean {
 
 /**
  * 绝对路径是否落在任一可信根子树内（与 resolveRoot 同一套根：当前 workspace、
- * task-workspace、资料库根）。**读侧**校验，给 kova:// 文件通道用：让 HTML
- * 预览的 iframe 有真实基址（srcDoc 的 about:srcdoc 解析不了相对图片/CSS），
- * 同时不放行可信根之外的任何文件。
+ * task-workspace、资料库根、项目 folders 主目录/附加根）。**读侧**校验，给
+ * kova:// 文件通道用：让 HTML 预览的 iframe 有真实基址（srcDoc 的 about:srcdoc
+ * 解析不了相对图片/CSS），同时不放行可信根之外的任何文件。
+ *
+ * 项目根必须和 resolveRoot 同步放行：文件树切到项目附加根后，文件预览里的
+ * 图片/相对链接会走 file:// / kova://，漏掉它们会误报「本地文件仅支持
+ * 工作区（或资料库）内的路径」。
  */
+/** 读侧项目根短缓存：HTML 预览的每个子资源都会走 kova://file，逐次
+ *  查 SQLite + stat/realpath 全部项目根会成为大资源页的热点。2s 足够让
+ *  新加的根生效，又不会在资源加载风暴中反复扫表。 */
+const PROJECT_ROOTS_READ_CACHE_MS = 2_000;
+let projectRootsReadCache: { at: number; roots: string[] } | null = null;
+
+function trustedProjectRootsForRead(): string[] {
+  const now = Date.now();
+  if (
+    projectRootsReadCache &&
+    now - projectRootsReadCache.at < PROJECT_ROOTS_READ_CACHE_MS
+  ) {
+    return projectRootsReadCache.roots;
+  }
+  const roots = trustedProjectRootsFromStore();
+  projectRootsReadCache = { at: now, roots };
+  return roots;
+}
+
 export function isTrustedFilePath(abs: string): boolean {
   const real = tryRealpath(abs);
   if (!real) return false;
@@ -640,11 +663,13 @@ export function isTrustedFilePath(abs: string): boolean {
     const ws = kvGet("workspace");
     if (ws && ws.length > 0) roots.push(ws);
   } catch {
-    /* store 未就绪：只走下面两个固定根 */
+    /* store 未就绪：只走下面固定根 */
   }
   roots.push(libraryRootDir());
   if (!isTaskWorkspaceMigrating()) roots.push(taskWorkspaceRoot());
-  for (const r of roots) {
+  // 项目实体 folders（用户显式配置的主目录/附加根），与 resolveRoot 同源
+  const projectRoots = trustedProjectRootsForRead();
+  for (const r of [...roots, ...projectRoots]) {
     const rr = tryRealpath(r);
     if (rr && within(real, rr)) return true;
   }
