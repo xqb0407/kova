@@ -1,7 +1,7 @@
 # UPSTREAM — Kova modifications over the vendored pi source
 
-This package is vendored from earendil-works/pi `v1.7.0` at
-`fb0fe823539f6d04850f6e34748c01f01f212e1f` (2026-11-27). This file tracks every local
+This package is vendored from earendil-works/pi `v1.8.0` at
+`867444aa64f64a5dd69efe74a620530fa5fd37ea` (2026-12-03). This file tracks every local
 change so a re-vendor can replay them, and so they can be turned into upstream PRs.
 
 ## How to re-vendor a newer upstream version
@@ -14,7 +14,7 @@ change so a re-vendor can replay them, and so they can be turned into upstream P
 3. Re-extract `src/providers/data/` from the **matching-version npm tarball**
    (`dist/providers/data/`, including `.manifest.json`) after verifying its integrity.
    These JSONs are gitignored upstream and not in git. The current code and model data
-   both come from `1.7.0`; a checkout's HEAD can contain unreleased fixes with the same
+   both come from `1.8.0`; a checkout's HEAD can contain unreleased fixes with the same
    package version, so always pin the source commit explicitly.
 4. Compare the merged source against the target upstream tree and review every local
    difference, including changes not yet recorded below. Preserve the image capability
@@ -29,7 +29,7 @@ change so a re-vendor can replay them, and so they can be turned into upstream P
    ES2023 library declarations for upstream's `Array.findLast` (Bun supports it).
    Restart the app to load the rebuilt worker.
 
-## Kova changes (1.7.0 base)
+## Kova changes (1.8.0 base)
 
 ### packages/pi-ai
 
@@ -65,9 +65,11 @@ change so a re-vendor can replay them, and so they can be turned into upstream P
    labeled text placeholders using `MEDIA_OMITTED_NOTE`, only in provider requests.
    The provider-specific tool-result conversions use the same capability check.
 
-> The local changes span nine source files. `src/utils/estimate.ts` and
-> `src/api/transform-messages.ts` are unchanged upstream between the previous base and
-> 1.7.0, so they must still be preserved even though they are absent from the release diff.
+> The local changes span nine source files. Between the 1.7.0 and 1.8.0 vendor bases upstream
+> changed `retry.ts` / `types.ts` / `google-shared.ts` / `openai-completions.ts` (Kova hunks
+> re-applied on top), while `src/utils/estimate.ts`, `src/api/anthropic-messages.ts`,
+> `src/api/transform-messages.ts`, `src/api/mistral-conversations.ts` and
+> `src/api/openai-responses-shared.ts` are unchanged upstream and carried over verbatim.
 > Sidecar regression coverage includes `test/api/transform-images.test.ts`,
 > `test/api/malformed-content.test.ts`, and `test/agent/agent-errors.test.ts`.
 
@@ -98,3 +100,13 @@ None yet.
   `configuration_update` (#12269), honors `maxTokens`, and reconnects at the 60-minute
   WebSocket limit (#12124); Mistral strict tools are opt-in (#12148); both providers
   expose `openai_input_transformations` diagnostics for replayed reasoning items
+
+## Upstream 1.8.0 notes
+
+- Breaking: OpenRouter's chat-completions image API renamed `openrouter-images` →
+  `openrouter-chat-images`; `openrouter-images` now targets OpenRouter's `/images` endpoint.
+  Contained inside pi-ai (model data selects the API per model); Kova has no direct references.
+- Retryable patterns widened (Bedrock throttling prefix, upstream SSE stream failed,
+  Gemini MALFORMED_RESPONSE); OpenCode Go 48MiB body limit is now context overflow;
+  URL-safe base64 Google thought signatures accepted; DeepSeek prompt placement and
+  Groq strict-tool fixes; model data refreshed from the 1.8.0 npm tarball.
