@@ -12,6 +12,7 @@ import {
   repoFromStatus,
   resolveActiveRepo,
   sameRepoPath,
+  upstreamHint,
 } from "./repo-model";
 
 const repo = (name: string, root: string, cwd = root): GitRepoRef => ({
@@ -151,5 +152,23 @@ describe("repo-model checkout 错误", () => {
       true,
     );
     expect(isWorktreeConflict("error: pathspec 'x' did not match")).toBe(false);
+  });
+});
+
+describe("repo-model 分支上游提示", () => {
+  it("origin/同名分支 的默认上游不显示（只是噪音，还会挤掉分支名）", () => {
+    expect(upstreamHint("local-dev", "origin/local-dev")).toBeNull();
+    expect(upstreamHint("feat/acp", "origin/feat/acp")).toBeNull();
+  });
+
+  it("跟踪到别处才显示", () => {
+    expect(upstreamHint("fix", "origin/feat/x")).toBe("origin/feat/x");
+    expect(upstreamHint("main", "upstream/main")).toBe("upstream/main");
+  });
+
+  it("没有上游不显示", () => {
+    expect(upstreamHint("local-only", null)).toBeNull();
+    expect(upstreamHint("local-only", "")).toBeNull();
+    expect(upstreamHint("local-only", undefined)).toBeNull();
   });
 });
