@@ -260,6 +260,21 @@ async function runLoop(
 				};
 				await config.finishTurn?.(lastCompletedTurn, signal);
 				await emit({ type: "turn_end", message, toolResults: [] });
+				// Kova: turn_end listeners may queue a follow-up to self-heal a
+				// retryable provider stream break (e.g. an incomplete write tool call
+				// cut off by an upstream timeout). The old early return threw that
+				// follow-up away: it was queued, but the run ended before the outer
+				// follow-up poll. Drain it here and continue the inner loop so the
+				// injected continuation actually re-runs. Aborted turns still return.
+				if (message.stopReason === "error") {
+					const followUpMessages = (await config.getFollowUpMessages?.()) || [];
+					if (followUpMessages.length > 0) {
+						hasMoreToolCalls = false;
+						explicitContinuation = false;
+						pendingMessages = followUpMessages;
+						continue;
+					}
+				}
 				await emit({ type: "agent_end", messages: newMessages });
 				return;
 			}

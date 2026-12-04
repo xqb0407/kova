@@ -20,7 +20,12 @@ change so a re-vendor can replay them, and so they can be turned into upstream P
 
 ## Kova changes (1.7.0 base)
 
-None yet.
+- `agent-loop.ts`: after an assistant response with `stopReason: "error"`, drain
+  `getFollowUpMessages()` before emitting `agent_end` and ending the run. Kova's
+  turn_end listener queues an auto-continue message to self-heal retryable provider
+  stream breaks (including incomplete write tool calls cut off by upstream timeouts).
+  The previous early return discarded that queued message; aborted turns keep the
+  old behaviour and return immediately.
 
 ## Upstream fixes Kova depends on (included in 1.7.0)
 

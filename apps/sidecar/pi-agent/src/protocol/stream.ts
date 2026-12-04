@@ -18,6 +18,7 @@ import { persist } from "../sessions/transcript";
 import { nextEventSeq } from "./event-seq";
 import { createTraceRunRecorder } from "./trace";
 import {
+  failedToolCallNames,
   makeAutoContinueMessage,
   messageUsageTokens,
   MAX_LENGTH_CONTINUES,
@@ -269,6 +270,15 @@ export async function onAgentEvent(event: AgentEvent, run: Running): Promise<voi
             detail: "上下文溢出，协议层压缩后重跑本轮",
           });
           logErr("event: message_end context overflow, recovery deferred to protocol");
+        } else if (
+          !run.stopRequested &&
+          needsStreamBreakContinuation(event.message) &&
+          (run.lengthContinues ?? 0) < MAX_LENGTH_CONTINUES
+        ) {
+          // 这一轮马上会在 turn_end 注入 auto-continue。error chunk 是前端的
+          // 终结信号（pi-client-base 收到即删 inflight），发了它续跑输出会被
+          // 整段丢弃；这里把错误留到真正续跑失败/预算耗尽时再报。
+          logAt("event", "stream error deferred to auto-continue");
         } else {
           // provider 流出路：含糊串按最可能来源（供应商）归因
           const errorText = m.errorMessage || "pi agent error";
@@ -334,6 +344,7 @@ export async function onAgentEvent(event: AgentEvent, run: Running): Promise<voi
         let retryableStreamBreak = false;
         if (
           !queuedUserInput &&
+          !run.stopRequested &&
           !run.pendingOverflowRecovery &&
           needsStreamBreakContinuation(event.message)
         ) {
@@ -361,6 +372,9 @@ export async function onAgentEvent(event: AgentEvent, run: Running): Promise<voi
       //  - provider 流中断（可重试类错误，如 Stream ended without finish_reason）
       //    ——线上实测的"回答到一半"，此前只能手动点重试。
       // 两者都要求本轮零 toolCall：带工具调用的轮重发可能重复执行已跑过的工具。
+      // 用户已点 Stop：不再注入任何续跑（error chunk 已在 message_end 正常上报，
+      // 这里静默收尾）
+      if (run.stopRequested) break;
       const contReason: ContinuationReason | null = needsLengthContinuation(
         event.message,
       )
@@ -393,11 +407,16 @@ export async function onAgentEvent(event: AgentEvent, run: Running): Promise<voi
         break;
       }
       run.lengthContinues = (run.lengthContinues ?? 0) + 1;
+      const failedTools =
+        contReason === "stream" ? failedToolCallNames(event.message) : [];
       logAt(
         "event",
-        `${contReason}-interrupted turn: injecting auto-continue #${run.lengthContinues}`,
+        `${contReason}-interrupted turn: injecting auto-continue #${run.lengthContinues}` +
+          (failedTools.length ? ` (unexecuted tools: ${failedTools.join(",")})` : ""),
       );
-      run.agent.followUp(makeAutoContinueMessage(run.lengthContinues, contReason));
+      run.agent.followUp(
+        makeAutoContinueMessage(run.lengthContinues, contReason, failedTools),
+      );
       break;
     }
     case "message_update": {
