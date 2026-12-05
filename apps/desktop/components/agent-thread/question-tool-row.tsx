@@ -68,9 +68,12 @@ export const QuestionToolRow: ToolCallMessagePartComponent = ({
   result,
   status,
 }) => {
+  // Hook 必须无条件调用：工具部件会随 result 到达从「不渲染」切到「渲染」，
+  // 早期 return 之后再取 useT 会造成 hook 数量前后不一致（React 19 直接报
+  // 内部错误 Expected static flag was missing）。
+  const t = useT();
   // 提问进行中不渲染（composer 卡片是交互面）；结果未到也不占位
   if (status?.type === "running" || result == null) return null;
-  const t = useT();
   const asked = (args as { questions?: unknown[] } | undefined)?.questions;
   const count = Array.isArray(asked) ? asked.length : 0;
   const { cancelled, autoContinued, items } = parseAnswered(result);
