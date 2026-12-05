@@ -47,6 +47,8 @@ Release process: [docs/versioning.md](docs/versioning.md).
 - Overlay and scrolling details were unified: dialogs and nested scrollers block
   scroll chaining, menu borders were consolidated, a `--ease-drawer` motion
   token was added, and sidebar navigation type and selected states now match
+- The local plugin install dialog now uses InputGroup for the path field, with
+  the browse button sharing the input's focus ring
 
 ### Fixed
 
@@ -72,6 +74,9 @@ Release process: [docs/versioning.md](docs/versioning.md).
   with rAF, re-measurement skipped during the drag)
 - "New chat" from a project returns to chat instead of staying on management
   pages, and closing the manage-models layer no longer leaves it over Settings
+- Fixed the question tool calling `useT` after an early return, which broke hook
+  order and triggered React 19's "Expected static flag was missing" error when
+  results arrived
 
 ## [1.2.13] - 2026-12-03
 
