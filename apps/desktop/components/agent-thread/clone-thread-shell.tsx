@@ -514,11 +514,18 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
                   className={cn(
                     // hover 反馈交给 FluidHoverHighlight：压掉 ghost 变体
                     // 自带的 hover 底色，避免与高亮叠加
-                    "h-8 w-full text-sm  justify-between gap-2 rounded-md px-2.5  font-medium hover:bg-transparent dark:hover:bg-transparent group",
+                    // 字重/颜色与底部「设置」同一套：导航项统一 normal +
+                    // foreground/80（medium 在行密度高的侧栏里整体偏重），
+                    // hover 由 ghost 的 hover:text-foreground 推到全亮
+                    "h-8 w-full text-sm justify-between gap-2 rounded-md px-2.5 font-normal text-foreground/80 hover:bg-transparent hover:text-foreground dark:hover:bg-transparent group",
                     // 选中态与会话行一致用 bg-hover（而不是 bg-selected）：
                     // 窗口材质/透明窗口下 --selected 会变成一块偏实的灰，
                     // 与对话列表的选中观感不一致（同 thread-list 的选中口径）
-                    !item.isNew && !searchOpen && currentMenu === item.id ? "bg-hover " : "text-muted-foreground",
+                    // 未选中用 foreground/80 而非 muted-foreground：菜单是导航
+                    // 主项，比会话行还淡会层级倒挂；半透明侧栏材质上 muted
+                    // 尤其发灰。/80 留一点层级，hover 由 ghost 的
+                    // hover:text-foreground 推到全亮
+                    !item.isNew && !searchOpen && currentMenu === item.id ? "bg-hover " : "text-foreground/80",
                   )}
                   onClick={() => handleMenuClick(item)}
                   aria-label={item.label}
@@ -605,7 +612,7 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
             >
               <Button
                 variant="ghost"
-                className="h-8 w-full cursor-pointer justify-start gap-2 rounded-md px-2.5 text-sm font-normal hover:bg-transparent dark:hover:bg-transparent"
+                className="h-8 w-full cursor-pointer justify-start gap-2 rounded-md px-2.5 text-sm font-normal text-foreground/80 hover:bg-transparent hover:text-foreground dark:hover:bg-transparent"
                 onClick={() => {
                   setSearchOpen(false);
                   onOpenSettings?.();
@@ -690,7 +697,7 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
                   <Button
                     variant="ghost"
                     className={cn(
-                      "h-8 w-full justify-start gap-2 rounded-md px-2.5 text-sm font-normal hover:bg-transparent dark:hover:bg-transparent",
+                      "h-8 w-full justify-start gap-2 rounded-md px-2.5 text-sm font-normal text-foreground/80 hover:bg-transparent dark:hover:bg-transparent hover:text-foreground",
                       !item.isNew && !searchOpen && currentMenu === item.id && "bg-hover",
                     )}
                     onClick={() => handleMenuClick(item)}
