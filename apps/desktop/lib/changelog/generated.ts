@@ -26,7 +26,8 @@ export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
           "自动化页与运行记录版式重构：一级页改卡片网格、编辑器收窄内容列、运行记录改用表格与行尾操作菜单",
           "会话列表时间统一为相对档（刚刚 / N 小时 / N 天），运行 loading 移至行尾与更多按钮同位",
           "设置模型添加弹窗整理：密码框改用 InputGroup、弹窗限高并防止焦点环被裁",
-          "浮层与滚动细节统一：弹窗 / 内嵌滚动容器阻断滚动链、菜单与下拉边框收敛、新增 `--ease-drawer` 缓动令牌；侧边栏导航字号与选中态统一"
+          "浮层与滚动细节统一：弹窗 / 内嵌滚动容器阻断滚动链、菜单与下拉边框收敛、新增 `--ease-drawer` 缓动令牌；侧边栏导航字号与选中态统一",
+          "插件本地安装对话框的路径输入改用 InputGroup，浏览按钮与输入框共用焦点环"
         ]
       },
       {
@@ -40,7 +41,8 @@ export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
           "应用内更新切页后保留安装进度，重复安装请求幂等返回",
           "IM 渠道侧边栏会话列表即时刷新（首条消息、新一轮与内部注入的广播修正）",
           "面板底部控制台有日志时拖动不再卡顿（rAF 合并指针事件、拖动期跳过重测量）",
-          "项目「新建对话」从管理页切回聊天；关闭管理模型弹层后再跳转设置"
+          "项目「新建对话」从管理页切回聊天；关闭管理模型弹层后再跳转设置",
+          "修复提问工具在结果到达时先条件 return、后调用 `useT` 导致 hook 数量不一致，触发 React 19「Expected static flag was missing」错误的问题"
         ]
       }
     ]
@@ -577,7 +579,8 @@ export const CHANGELOG_ENTRIES_EN: readonly ChangelogEntry[] = [
           "Automations page and run history were reworked: card grid on the first level, narrower editor column, and a table with a row-end action menu for runs",
           "Thread list timestamps now use one relative scale (just now / N hours / N days), and the running spinner moved to the row end next to the more button",
           "The add-model dialog was tidied up: the password field uses InputGroup, the dialog is height-capped and focus rings are no longer clipped",
-          "Overlay and scrolling details were unified: dialogs and nested scrollers block scroll chaining, menu borders were consolidated, a `--ease-drawer` motion token was added, and sidebar navigation type and selected states now match"
+          "Overlay and scrolling details were unified: dialogs and nested scrollers block scroll chaining, menu borders were consolidated, a `--ease-drawer` motion token was added, and sidebar navigation type and selected states now match",
+          "The local plugin install dialog now uses InputGroup for the path field, with the browse button sharing the input's focus ring"
         ]
       },
       {
@@ -591,7 +594,8 @@ export const CHANGELOG_ENTRIES_EN: readonly ChangelogEntry[] = [
           "In-app update progress survives page switches, and repeated install requests return idempotently",
           "The IM channel sidebar thread list now refreshes immediately (broadcasts fixed for the first message, later turns and internal injections)",
           "Dragging the panel console with logs no longer stutters (pointer events merged with rAF, re-measurement skipped during the drag)",
-          "\"New chat\" from a project returns to chat instead of staying on management pages, and closing the manage-models layer no longer leaves it over Settings"
+          "\"New chat\" from a project returns to chat instead of staying on management pages, and closing the manage-models layer no longer leaves it over Settings",
+          "Fixed the question tool calling `useT` after an early return, which broke hook order and triggered React 19's \"Expected static flag was missing\" error when results arrived"
         ]
       }
     ]
