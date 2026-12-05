@@ -88,6 +88,26 @@ describe("activity-store 写盘与回读", () => {
     expect(back.items.map((i) => i.kind)).toEqual(["turn", "status"]);
   });
 
+  test("detached 的 mode/groupId/notify 随 meta 落盘并回读", () => {
+    const r = rec("dddddddd-detached", {
+      mode: "detached",
+      groupId: "turn-42",
+      notify: false,
+      ownerSession: { sessionId: "s-owner", threadId: "t-owner", cwd: "/tmp" },
+    });
+    openDelegationActivity(r);
+    appendDelegationActivity(
+      r.delegationId,
+      statusItem("completed", "后台结论", 3000),
+    );
+    const back = readDelegationActivity(r.delegationId)!;
+    // 重启/裁剪后恢复的记录仍知道自己是后台任务（面板徽标/快照 mode 不回退）
+    expect(back.record.mode).toBe("detached");
+    expect(back.record.groupId).toBe("turn-42");
+    expect(back.record.notify).toBe(false);
+    expect(back.record.ownerSession).toEqual(r.ownerSession);
+  });
+
   test("相邻同源 delta 合并成一条再落盘", () => {
     const r = rec("bbbbbbbb-2222");
     openDelegationActivity(r);

@@ -105,7 +105,7 @@ export const CodeCommentDialogHost: FC = () => {
             <div className="text-muted-foreground text-xs">
               {t("chat.codeComment.source")}
             </div>
-            <div className="bg-muted/25 min-h-40 flex-1 overflow-auto rounded-lg border">
+            <div className="bg-muted/25 min-h-40 flex-1 overflow-auto overscroll-contain rounded-lg border">
               {codeLines.length > 0 ? (
                 <pre className="min-w-max p-3 font-mono text-xs leading-5">
                   {codeLines.map((line, index) => (
@@ -130,7 +130,7 @@ export const CodeCommentDialogHost: FC = () => {
             <div className="text-muted-foreground text-xs">
               {t("chat.codeComment.comment")}
             </div>
-            <div className="bg-background min-h-40 flex-1 overflow-auto rounded-lg border px-3 py-2 text-sm leading-relaxed whitespace-pre-wrap">
+            <div className="bg-background min-h-40 flex-1 overflow-auto overscroll-contain rounded-lg border px-3 py-2 text-sm leading-relaxed whitespace-pre-wrap">
               {entry?.comment}
             </div>
           </section>

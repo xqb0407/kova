@@ -443,6 +443,11 @@ export type PiQueuedMessage = {
   /** 排队时随帧下发的图片附件（协议形状 { name, mimeType, data | path }）：
    *  快照恢复/队列条缩略图/接力泵重发都靠它——此前快照只带文本，刷新后图片丢 */
   attachments?: readonly QueueAttachment[];
+  /** 条目来源：task = 后台任务完成报告（快照回放后队列条仍按后台任务渲染，
+   *  接力泵重发时据此恢复 internal 标记）。可选：旧 sidecar 不带。 */
+  source?: "user" | "task";
+  /** source=task 时的任务数（行文案用） */
+  taskCount?: number;
 };
 
 /** 改动（4a）：队列条目带稳定 id + 文本。上游 queue_update/队列状态只携带
@@ -456,6 +461,11 @@ export type PiQueueEntry = {
    *  图片与文档都随队列携带：入队帧尚未经过 preparePromptAttachments，文档
    *  既没落盘也没折算说明行，丢了重启后就找不回来。可选：旧 sidecar/快照行不带。 */
   attachments?: readonly QueueAttachment[];
+  /** 条目来源：task = 后台任务完成报告（队列条渲染「后台任务已完成」，不显示正文）。
+   *  可选：旧 sidecar 不带。 */
+  source?: "user" | "task";
+  /** source=task 时的任务数（行文案用；P0 恒为 1） */
+  taskCount?: number;
 };
 
 /** 整队清空回执：文本数组保留（旧调用面）+ 完整条目载荷（停止生成回填
@@ -512,6 +522,8 @@ export type PiThreadMetadata = {
   sessionFile?: string;
   /** Fork lineage across session files (`SessionInfo.parentSessionPath`). */
   parentSessionPath?: string;
+  /** 跨会话调度的派发来源：本会话由该 sessionId 派发创建（kind=delegated）。 */
+  spawnedBySessionId?: string;
   messageCount?: number;
   createdAt?: string;
   updatedAt?: string;
@@ -540,6 +552,11 @@ export type PiSendMessageInput = {
   /** 调用方预生成的请求 id（队列条目 id = 真实 reqId 的落点）：控制器为
    *  乐观队列条目先起 id 再随帧下发，客户端见值照用、缺省自造。 */
   requestId?: string;
+  /** 内部注入（后台任务报告重发）：跳过 UserPromptSubmit 钩子，goal/library
+   *  等用户发言路径也按它短路。可选：普通用户消息不带。 */
+  internal?: boolean;
+  /** 条目来源；task 时队列条按「后台任务已完成」渲染 */
+  source?: "user" | "task";
 };
 
 // ---------------------------------------------------------------------------

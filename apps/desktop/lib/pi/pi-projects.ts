@@ -294,6 +294,46 @@ export function findProjectByPath(
   return projects.find((project) => projectHasPath(project, cwd)) ?? null;
 }
 
+/** 路径是否落在某文件夹内（含相等）：/ 与 \ 都兼容，按路径段判断 */
+function pathInsideFolder(path: string, folder: string): boolean {
+  const norm = (value: string) =>
+    normalizeProjectPath(value).replace(/\\/g, "/");
+  const dir = norm(path);
+  const root = norm(folder);
+  if (!dir || !root) return false;
+  if (sameProjectPath(dir, root)) return true;
+  return isMacPlatform() || isWindowsPlatform()
+    ? dir.toLowerCase().startsWith(`${root.toLowerCase()}/`)
+    : dir.startsWith(`${root}/`);
+}
+
+/**
+ * 按路径反查项目归属：先精确匹配 folders，再匹配「路径在文件夹内部」。
+ * 会话没有显式 projectId（旧会话、从附加目录/子目录开工的会话）时用它兜底，
+ * 否则多文件夹项目只会拿到会话 cwd 这一个目录，其余 folders 里的仓库整个
+ * 扫不到（Git 标签/胶囊被误判成「没有仓库」而隐藏）。
+ * 嵌套项目取最深（最长）的匹配文件夹，避免外层项目覆盖内层的归属。
+ */
+export function findOwningProject(
+  projects: readonly ProjectRecord[],
+  path: string | null | undefined,
+): ProjectRecord | null {
+  if (!path || !path.trim()) return null;
+  let best: ProjectRecord | null = null;
+  let bestLen = -1;
+  for (const project of projects) {
+    for (const folder of project.folders) {
+      if (!pathInsideFolder(path, folder.path)) continue;
+      const len = normalizeProjectPath(folder.path).replace(/\\/g, "/").length;
+      if (len > bestLen) {
+        best = project;
+        bestLen = len;
+      }
+    }
+  }
+  return best;
+}
+
 /* --------------------------- 项目注册表（响应式） --------------------------- */
 
 let registryProjects: ProjectRecord[] = [];

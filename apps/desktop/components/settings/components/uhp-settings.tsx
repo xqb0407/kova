@@ -70,7 +70,8 @@ type UhpClientServer = {
   tokenMasked: string | null;
 };
 
-const APPROVAL_LEVELS = ["ask", "workspace-write", "auto-edit", "review", "auto"] as const;
+/** auto-edit 暂隐藏：不作为新选项，只在存量配置是它时保留 trigger 上的标签显示 */
+const APPROVAL_LEVELS = ["ask", "workspace-write", "review", "auto"] as const;
 
 export const UhpSettings: FC = () => {
   const t = useT();
@@ -338,10 +339,17 @@ export const UhpSettings: FC = () => {
                 onValueChange={(value) =>
                   void saveSettings({ approvalLevel: value })
                 }
-                items={APPROVAL_LEVELS.map((level) => ({
-                  value: level,
-                  label: level,
-                }))}
+                items={[
+                  ...APPROVAL_LEVELS.map((level) => ({
+                    value: level,
+                    label: level,
+                  })),
+                  // 存量配置若仍是已隐藏的 auto-edit：label 供 trigger 显示，
+                  // 但不作为 SelectItem 出现在下拉里
+                  ...(settings?.approvalLevel === "auto-edit"
+                    ? [{ value: "auto-edit" as const, label: "auto-edit" }]
+                    : []),
+                ]}
               >
                 <SelectTrigger size="sm" className="bg-background w-44">
                   <SelectValue />

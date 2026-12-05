@@ -8,7 +8,7 @@
  * 委派注册表与收敛原语见 delegation.ts，delegate 执行循环见 run.ts。
  */
 import { randomUUID } from "node:crypto";
-import { arr, lit, map, num, obj, opt, str, union } from "@earendil-works/pi-schema";
+import { arr, bool, lit, map, num, obj, opt, str, union } from "@earendil-works/pi-schema";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { getModels } from "../model/model-catalog";
@@ -22,6 +22,7 @@ import {
 import { buildSubagentMgmtTools } from "./subagent-mgmt-tools";
 import type { DelegationRecord, Running } from "../types";
 import {
+  attachedDelegations,
   delegationAlertText,
   delegationHeartbeat,
   delegationWaitingForApproval,
@@ -52,11 +53,16 @@ import {
   openDelegationActivity,
   writeDelegationHistory,
 } from "./activity-store";
-import { getSubagentMaxConcurrency } from "./settings";
+import { getBackgroundTasksEnabled, getSubagentMaxConcurrency } from "./settings";
 import type { SubagentHistoryMessage } from "../types";
 
 const TASKWAIT_DEFAULT_TIMEOUT_SECONDS = 180;
 const TASKWAIT_MAX_TIMEOUT_SECONDS = 3600;
+
+/** detached 任务的默认墙钟上限（防无人值守任务永挂；设置页后续可调） */
+const TASK_BACKGROUND_DEFAULT_TIMEOUT_MS = 30 * 60 * 1000;
+/** detached 任务墙钟硬上限 */
+const TASK_BACKGROUND_MAX_TIMEOUT_MS = 60 * 60 * 1000;
 
 /** 当前会话的并发占用：Task 与 resume 共用；导出便于单测运行时设置是否生效 */
 export function subagentConcurrencyState(run: Running): {
@@ -70,16 +76,18 @@ export function subagentConcurrencyState(run: Running): {
 }
 
 /**
- * 解析 delegate 用的模型：Task 的 model 覆盖 > 定义固定 > 继承会话当前模型。
+ * 解析 delegate 用的模型：子代理定义（含设置页 kv 覆盖）> 继承会话当前模型。
+ * 不接受 Task 参数级覆盖——主模型不能替用户改子代理模型。曾出现主模型
+ * 照着工具描述里的示例自己传 "anthropic/claude-sonnet-4.5"，把用户配好的
+ * 模型顶掉、委派直接失败；模型只由子代理配置决定。
  * 目录里查不到或没凭据时返回 error 文本（放进工具结果，模型可读）。
  */
 async function resolveDelegateModel(
   run: Running,
   definition: SubagentDefinition,
-  override: string,
 ): Promise<{ model?: Model<Api>; error?: string }> {
   const models = getModels();
-  const key = override || definition.model;
+  const key = definition.model;
   if (!key) {
     const parent = run.agent.state.model as Model<Api> | undefined;
     if (!parent) return { error: "No model is available for the subagent (session has no model)." };
@@ -88,11 +96,15 @@ async function resolveDelegateModel(
   const parsed = parseModelKey(key);
   if (!parsed) {
     return {
-      error: `Model "${key}" is not available. Use "provider/modelId", e.g. "anthropic/claude-sonnet-4".`,
+      error: `Subagent "${definition.name}" has an invalid model "${key}". Expected "provider/modelId"; fix it in Settings → Subagents.`,
     };
   }
   const model = models.getModel(parsed.provider, parsed.modelId);
-  if (!model) return { error: `Model "${key}" was not found in the model catalog.` };
+  if (!model) {
+    return {
+      error: `Model "${key}" configured on subagent "${definition.name}" was not found in the model catalog. Fix it in Settings → Subagents, or clear its model to inherit the session model.`,
+    };
+  }
   const auth = await models.getAuth(parsed.provider).catch(() => undefined);
   if (!auth) {
     return {
@@ -139,8 +151,6 @@ type LaunchParams = {
   /** resume 轮的轮次/工具计数基数（对外值 = 本轮实例计数 + 基数） */
   turnBase?: number;
   toolCallBase?: number;
-  /** Task 参数里的 per-run model 覆盖（UHP 后端使用；本地后端已解析进 model）。 */
-  modelOverride?: string;
 };
 
 /**
@@ -167,6 +177,7 @@ function launchSubagentRun(launch: LaunchParams): void {
   } = launch;
   const controller = new AbortController();
   record.abort = () => controller.abort();
+  armDetachedTimeout(record);
   const delegate = new SubagentRun({
     definition,
     ...(brief ? { task: brief } : {}),
@@ -297,13 +308,11 @@ function launchUhpSubagentRun(launch: LaunchParams): void {
     initialMessages,
     turnBase,
     toolCallBase,
-    modelOverride,
   } = launch;
   const controller = new AbortController();
   const delegate = new UhpSubagentRun({
     definition,
     cwd: run.cwd,
-    ...(modelOverride ? { modelOverride } : {}),
     ...(brief ? { task: brief } : {}),
     ...(initialMessages?.length ? { initialMessages } : {}),
     ...(turnBase !== undefined ? { turnBase } : {}),
@@ -327,6 +336,7 @@ function launchUhpSubagentRun(launch: LaunchParams): void {
     delegate.cancel();
     controller.abort();
   };
+  armDetachedTimeout(record);
   record.sendMessage = (text: string) => delegate.steer(text);
   record.archiveHistory = () => delegate.historySnapshot();
   startSubagentStallClock(record, {
@@ -383,6 +393,61 @@ function launchUhpSubagentRun(launch: LaunchParams): void {
 
 /** 正在异步准备 resume 的委派：两次并发发送不能拉起两个 SubagentRun */
 const resuming = new Set<string>();
+
+/**
+ * detached 任务的墙钟定时器（launch 时武装，settle/resume 收）：
+ * 到点置 stopRequested + stopReason="timeout" 并中止——settleDelegation 据此把
+ * 结果结算为 failed/TASK_TIMEOUT（不是用户停止的 stopped，Inbox 文案要区分）。
+ * attached 委派由轮末收敛循环盯着，不设墙钟。
+ */
+function armDetachedTimeout(record: DelegationRecord): void {
+  if (record.mode !== "detached") return;
+  record.clearTimer?.();
+  const timeoutMs = Math.min(
+    Math.max(record.timeoutMs ?? TASK_BACKGROUND_DEFAULT_TIMEOUT_MS, 1_000),
+    TASK_BACKGROUND_MAX_TIMEOUT_MS,
+  );
+  record.timeoutMs = timeoutMs;
+  const timer = setTimeout(() => {
+    if (record.status !== "running") return;
+    record.stopRequested = true;
+    record.stopReason = "timeout";
+    record.abort();
+  }, timeoutMs);
+  // 清扫是旁路：不阻 sidecar 进程退出（同 bg-tasks 空闲定时器纪律）
+  timer.unref?.();
+  record.clearTimer = () => {
+    clearTimeout(timer);
+    record.clearTimer = undefined;
+  };
+}
+
+/**
+ * 按 id 急停一条委派（stop_subagent 协议命令 / UI 停止按钮共用）：全局索引
+ * 寻址，跨会话可停（面板 tab 只带 delegationId，不带 owner 会话上下文）。
+ * 已终态幂等返回 undefined；abort 后 settle 链会结算 stopped 并（detached 时）
+ * 跳过投递。
+ *
+ * 必须顺手结算它名下的挂起审批：子代理的 await 挂在工具调用里，abort 断不了
+ * 它（BeforeToolCallContext 不带 signal）——不清掉的话，一张没人会点的审批卡
+ * 会让任务永远停在 running（TaskStop 同样处理，见本文件 stopTool）。
+ * 审批表挂在 owner run 上，调用方拿不到 run 时（协议 handler）传 undefined
+ * 即可：那种情况下 run 未物化，也就不存在挂起审批。
+ */
+export function stopDelegationById(
+  idOrPrefix: string,
+  ownerRun?: Running,
+): string | undefined {
+  const record = findDelegationRecord(idOrPrefix);
+  if (!record) {
+    return `Unknown delegation id "${idOrPrefix}". Call TaskList to see this session's delegations.`;
+  }
+  if (record.status !== "running") return undefined;
+  record.stopRequested = true;
+  record.abort();
+  if (ownerRun) clearApprovalsForDelegation(ownerRun, record.delegationId);
+  return undefined;
+}
 
 /**
  * resume 一条已结束的委派：存档历史 + 新消息整体作为初始上下文，
@@ -461,7 +526,7 @@ async function resumeDelegationOnce(
   let tools: AgentTool[] = [];
   let capabilityBlock = "";
   if (!isUhp) {
-    const resolved = await resolveDelegateModel(run, definition, "");
+    const resolved = await resolveDelegateModel(run, definition);
     model = resolved.model ?? null;
     if (!model) return resolved.error ?? "model unavailable";
     const caps = await resolveSubagentCapabilities(
@@ -506,6 +571,13 @@ async function resumeDelegationOnce(
   record.result = undefined;
   record.reportedToParent = false;
   record.completedAt = undefined;
+  // detached resume：清上一轮的停止原因与超时定时器（launch 内
+  // armDetachedTimeout 会按保留的 timeoutMs 重新武装），投递从 pending 重开——
+  // 上一轮终态的报告已消费，新一轮完成后需要重新投递
+  record.stopReason = undefined;
+  record.clearTimer?.();
+  record.clearTimer = undefined;
+  if (record.mode === "detached") record.delivery = "pending";
   let resolveCompletion: () => void = () => {};
   record.completion = new Promise<void>((resolve) => {
     resolveCompletion = resolve;
@@ -599,18 +671,27 @@ export function buildSubagentTools(
   reload: () => Promise<void>,
 ): AgentTool[] {
   const names = definitions.map((d) => d.name);
+  // 后台任务总开关：关 = runInBackground/notify/timeoutMs 参数整个不下发
+  // （"未下发优于下发了再拒绝"：模型看不到就不会尝试）。翻转经
+  // set_subagent_settings 触发整表重建，已开会话也能拿到新参数表。
+  const backgroundEnabled = getBackgroundTasksEnabled();
 
   const taskTool: AgentTool = {
     name: SUBAGENT_TOOL_NAME,
     label: "Task",
     description: [
-      "Start one subagent in the background and return immediately; you keep working while it runs, then converge with TaskWait when you need its report.",
+      "Start one subagent and return immediately. By default the runtime waits for its report at the end of this turn (TaskWait converges earlier); with runInBackground:true the task outlives this turn and its report is delivered back to this conversation when it finishes.",
       "Use it when the work is separable: parallel exploration of independent directions (one Task per direction in the same assistant message), a multi-file implementation with a complete spec (fixer), an adversarial read-only review of a change you just made (code-reviewer), or a wide search / long log / multi-file survey whose intermediate output would otherwise fill this context (explorer, test-runner).",
       "Do not delegate what you can finish in a couple of tool calls, and do not delegate anything that needs the user — a subagent cannot ask a question or propose a plan on your behalf.",
       "`task` is the delegate's only initial instruction. It cannot see this conversation, so state the goal, the paths and facts it cannot infer, and exactly what to report back. If it goes off track, use SendMessage with its delegationId to inject a correction at its next step (running) or continue the same conversation after it finishes.",
-      "Pass `model` (\"provider/modelId\") only to pick a cheaper or faster model for a simple job; omit it to inherit this session's model.",
+      "The delegate always runs on the model configured on its subagent definition (Settings → Subagents → model), falling back to this session's model when the definition has none. You cannot pick a model per Task call.",
       "To run delegates concurrently, emit several Task calls in one assistant message. A message that mixes Task with any other tool runs one call at a time. You may keep working or talk to the user while they run; the runtime delivers their reports when they finish. Call TaskStop only to cancel.",
       "Concurrent delegates are capped by the app's subagent concurrency setting; when the cap is reached, Task returns an error instead of queueing.",
+      ...(backgroundEnabled
+        ? [
+            "`runInBackground: true` makes the delegation a background task: this turn ends without waiting for it (user Stop does not cancel it — use TaskStop), and its report is delivered as an internal message in this conversation when it finishes, or inbox-only with notify:false. Background tasks share the concurrency cap with foreground delegates, are killed after `timeoutMs` (default 30m, max 1h), and cannot ask the user questions — required approvals may stall until the timeout, so prefer brief: briefs the delegate can finish unattended.",
+          ]
+        : []),
       `Available subagents:\n${definitions
         .map((d) =>
           d.backend === "uhp"
@@ -632,17 +713,45 @@ export function buildSubagentTools(
           description: "Short label for this delegation (3-6 words), shown to the user.",
         }),
       ),
-      model: opt(
-        str({
-          description:
-            "Override the delegate's model for this run. Local subagents use 'provider/modelId' (e.g. 'anthropic/claude-sonnet-4'); UHP subagents use the external server's canonical model id. Omit to use the subagent's default.",
-        }),
-      ),
+      ...(backgroundEnabled
+        ? {
+            runInBackground: opt(
+              bool({
+                description:
+                  "Run detached: this turn ends immediately and the report is delivered to this conversation when the task finishes.",
+              }),
+            ),
+            notify: opt(
+              bool({
+                description:
+                  "Default true. false = finish lands in the inbox only, without waking this conversation.",
+              }),
+            ),
+            timeoutMs: opt(
+              num({
+                minimum: 1_000,
+                maximum: TASK_BACKGROUND_MAX_TIMEOUT_MS,
+                description: `Wall-clock limit for background tasks; default ${TASK_BACKGROUND_DEFAULT_TIMEOUT_MS / 60_000}m, max ${TASK_BACKGROUND_MAX_TIMEOUT_MS / 60_000}m.`,
+              }),
+            ),
+          }
+        : {}),
     }),
     // 同一条消息里的多个 Task 并发执行
     executionMode: "parallel",
     execute: async (toolCallId, params) => {
-      const p = params as { agent?: string; task?: string; description?: string; model?: string };
+      const p = params as {
+        agent?: string;
+        task?: string;
+        description?: string;
+        runInBackground?: boolean;
+        notify?: boolean;
+        timeoutMs?: number;
+      };
+      // 参数门控：开关关闭时参数本就不在 schema 里，这里再兜一层（直连/旧端
+      // 可能绕过 schema 传入）。读实时配置而非 build 时的快照：设置页在
+      // 工具表重建前翻转时，本轮已生成的调用也应按关闭处理
+      const detached = getBackgroundTasksEnabled() && p.runInBackground === true;
       const requested = String(p.agent ?? "");
       const definition = definitions.find(
         (d) => normalizeSubagentName(d.name) === normalizeSubagentName(requested),
@@ -669,7 +778,7 @@ export function buildSubagentTools(
       let tools: AgentTool[] = [];
       let capabilityBlock = "";
       if (!isUhp) {
-        const resolved = await resolveDelegateModel(run, definition, String(p.model ?? "").trim());
+        const resolved = await resolveDelegateModel(run, definition);
         model = resolved.model ?? null;
         if (!model) return subagentToolError(resolved.error ?? "model unavailable");
         // 五个能力维度在一次解析里全部落地（tools / skills / knowledge / mcp / memory）
@@ -707,12 +816,22 @@ export function buildSubagentTools(
         delegationId,
         agentName: definition.name,
         modelId: isUhp
-          ? String(p.model ?? "").trim() ||
-            definition.uhp?.model ||
-            definition.model ||
-            "uhp"
+          ? definition.uhp?.model || definition.model || "uhp"
           : model!.id,
         status: "running",
+        // detached：脱离父轮生命周期，完成后经 delivery.ts 回投 owner 会话
+        ...(detached
+          ? {
+              mode: "detached" as const,
+              groupId: run.turnId,
+              notify: p.notify !== false,
+              timeoutMs:
+                typeof p.timeoutMs === "number" && p.timeoutMs >= 1_000
+                  ? p.timeoutMs
+                  : undefined,
+              delivery: "pending" as const,
+            }
+          : {}),
         description: label || undefined,
         activity: [],
         stopRequested: false,
@@ -755,34 +874,60 @@ export function buildSubagentTools(
           agentName: definition.name,
           modelId: record.modelId,
           description: label || undefined,
+          // detached 模式随绑定下发：前端不用打开面板也能识别「后台任务」，
+          // 停止当前轮时据此提示仍在运行的后台任务
+          ...(detached ? { mode: "detached" as const } : {}),
         },
       });
-      launchSubagentRun({
-        run,
-        record,
-        definition,
-        model: model ?? ({} as Model<Api>),
-        tools,
-        capabilityBlock,
-        brief,
-        ...(String(p.model ?? "").trim() ? { modelOverride: String(p.model).trim() } : {}),
-      });
+      try {
+        launchSubagentRun({
+          run,
+          record,
+          definition,
+          model: model ?? ({} as Model<Api>),
+          tools,
+          capabilityBlock,
+          brief,
+        });
+      } catch (err) {
+        // 同步启动失败（构造 Agent 抛错等）：不能让 record 永远停在 running
+        // ——在飞定时器/Placeholder 一起结算成 failed。reportedToParent 置位：
+        // 错误已经随本次工具结果交给模型，不必再开一轮报告
+        record.clearTimer?.();
+        record.clearTimer = undefined;
+        record.reportedToParent = true;
+        const message = err instanceof Error ? err.message : String(err);
+        settleDelegation(run, record, {
+          agentName: definition.name,
+          modelId: isUhp
+            ? definition.uhp?.model || definition.model || "uhp"
+            : model!.id,
+          status: "failed",
+          report: "",
+          turns: 0,
+          toolCalls: 0,
+          error: { code: "SUBAGENT_LAUNCH_FAILED", message },
+        });
+        return subagentToolError(
+          `Cannot start the ${definition.name} subagent: ${message}`,
+        );
+      }
       return {
         content: [
           {
             type: "text" as const,
-            text: `Delegation ${delegationId.slice(0, 8)} started: the ${definition.name} subagent is working in the background${label ? ` (${label})` : ""}. Continue your own independent work, then call TaskWait with this delegationId to converge, or TaskStop to stop it.`,
+            text: detached
+              ? `Delegation ${delegationId.slice(0, 8)} started as a background task: the ${definition.name} subagent keeps running after this turn ends${label ? ` (${label})` : ""}. Its report will be delivered to this conversation when it finishes${p.notify === false ? " (inbox only)" : ""}. Check progress with TaskList; cancel with TaskStop.`
+              : `Delegation ${delegationId.slice(0, 8)} started: the ${definition.name} subagent is working in the background${label ? ` (${label})` : ""}. Continue your own independent work, then call TaskWait with this delegationId to converge, or TaskStop to stop it.`,
           },
         ],
         details: {
           delegationId,
           agent: definition.name,
           status: "running",
+          ...(detached ? { mode: "detached" as const } : {}),
           modelId: isUhp
-            ? String(p.model ?? "").trim() ||
-              definition.uhp?.model ||
-              definition.model ||
-              "uhp"
+            ? definition.uhp?.model || definition.model || "uhp"
             : model!.id,
         },
       };
@@ -793,11 +938,12 @@ export function buildSubagentTools(
     name: SUBAGENT_WAIT_TOOL_NAME,
     label: "Task Wait",
     description:
-      "Wait for one or more subagents started by Task and return their reports. `delegationIds` defaults to every running subagent; use mode \"any\" with `minCompleted` to converge as soon as the first (or first N) finish. Settled delegations return immediately, so re-reading a report by id is cheap. A wait timeout is not a failure: unfinished delegates keep working and the runtime delivers their reports when they finish. The wait may also return early with a `background-agent-stall` status report when a running subagent makes no progress (for example, repeated provider retries); that is still not a failure — decide whether to keep waiting, send it a correction, or stop and re-delegate.",
+      "Wait for one or more subagents started by Task and return their reports. `delegationIds` defaults to every running foreground delegate; background tasks (runInBackground) are not waited on unless you pass their ids explicitly. Use mode \"any\" with `minCompleted` to converge as soon as the first (or first N) finish. Settled delegations return immediately, so re-reading a report by id is cheap. A wait timeout is not a failure: unfinished delegates keep working and the runtime delivers their reports when they finish. The wait may also return early with a `background-agent-stall` status report when a running subagent makes no progress (for example, repeated provider retries); that is still not a failure — decide whether to keep waiting, send it a correction, or stop and re-delegate.",
     parameters: obj({
       delegationIds: opt(
         arr(str({ description: "Delegation ids returned by Task (full or 8-char prefix)." }), {
-          description: "Defaults to all running subagents.",
+          description:
+            "Defaults to all running foreground delegates; pass background task ids to wait for those too.",
         }),
       ),
       mode: opt(
@@ -838,11 +984,13 @@ export function buildSubagentTools(
         ? ids
             .map((id) => findDelegation(run, id))
             .filter((r): r is DelegationRecord => r !== undefined)
-        : runningDelegations(run);
+        : // 默认只等前台委派：detached 后台任务不阻塞父轮，模型真要等它
+          // 必须显式传 id（否则一个后台任务会意外把本轮挂住）
+          attachedDelegations(run);
       if (targets.length === 0) {
         const text = ids.length
           ? "None of the requested delegation ids exist in this session. Call TaskList to see them."
-          : "No subagents are currently running.";
+          : "No foreground subagents are currently running. Background tasks keep running; pass their delegationIds to wait for them explicitly.";
         return { content: [{ type: "text" as const, text }], details: { delegations: [] } };
       }
       const unknownIds = ids.filter((id) => !findDelegation(run, id));

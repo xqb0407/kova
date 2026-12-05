@@ -4,6 +4,48 @@ import type { ChangelogEntry } from "./types";
 
 export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
   {
+    "version": "1.2.14",
+    "date": "2026-12-05",
+    "intro": null,
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "跨会话调度：模型可用 `session_*` 工具列出、读取、创建、发送、等待、打断、分叉、重命名与归档独立会话；子会话带来源徽标与「由会话 X 派发」提示，未显式等待时终态报告自动投回父会话，嵌套深度限 1 层且写操作走审批",
+          "后台子智能体：Task 支持 `runInBackground` / `notify` / `timeoutMs`，脱离父轮持续执行，完成后经投递队列回投报告；设置新增「后台任务」总开关，面板、快捷查看行与 `TaskStop` 工具均可急停",
+          "MCP App 迁入右侧面板：工具行可直接在面板内打开 App，切换标签不卸载 iframe，弹窗与面板共用宿主桥接；补齐主题同步、容器尺寸变更、CSP 放行与慢加载重试",
+          "文件标签打开时，右缘文件树自动展开祖先目录、滚动并高亮目标文件（对齐 VS Code auto-reveal 语义）",
+          "收件箱改为一级列表页与二级详情页版式"
+        ]
+      },
+      {
+        "title": "Changed",
+        "items": [
+          "审批档位整理：隐藏 auto-edit 自动编辑，「变更前确认」改名「主动询问」，权限下拉、快捷键与设置项只展示可见档位",
+          "pi 上游同步至 1.8.0：OpenRouter 图片端点拆分、重试模式与 SSE 续传增强、供应商数据更新，Kova 本地补丁全部回放保留",
+          "自动化页与运行记录版式重构：一级页改卡片网格、编辑器收窄内容列、运行记录改用表格与行尾操作菜单",
+          "会话列表时间统一为相对档（刚刚 / N 小时 / N 天），运行 loading 移至行尾与更多按钮同位",
+          "设置模型添加弹窗整理：密码框改用 InputGroup、弹窗限高并防止焦点环被裁",
+          "浮层与滚动细节统一：弹窗 / 内嵌滚动容器阻断滚动链、菜单与下拉边框收敛、新增 `--ease-drawer` 缓动令牌；侧边栏导航字号与选中态统一"
+        ]
+      },
+      {
+        "title": "Fixed",
+        "items": [
+          "流中断时写入工具调用自愈续跑：error 轮先 drain followUp，点名未执行的工具并强制写入分段；用户 Stop 不续跑",
+          "委派模型只认子代理定义：移除 Task 的 model 参数，避免主模型覆盖用户配置；模型不可用时错误点名子代理与修复入口",
+          "多项目文件树按会话记忆项目根，预览右栏支持项目目录切换，修复附加根内 `file://` / `kova://` 预览误报",
+          "多文件夹项目的 Git 标签 / 胶囊不再消失：旧会话按路径反查所属项目并补全仓库扫描列表",
+          "Git 分支下拉可读性：长分支名单行省略并在悬停时显示全文，菜单固定外壳、列表独立滚动",
+          "应用内更新切页后保留安装进度，重复安装请求幂等返回",
+          "IM 渠道侧边栏会话列表即时刷新（首条消息、新一轮与内部注入的广播修正）",
+          "面板底部控制台有日志时拖动不再卡顿（rAF 合并指针事件、拖动期跳过重测量）",
+          "项目「新建对话」从管理页切回聊天；关闭管理模型弹层后再跳转设置"
+        ]
+      }
+    ]
+  },
+  {
     "version": "1.2.13",
     "date": "2026-12-03",
     "intro": null,
@@ -512,6 +554,48 @@ export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
 ];
 
 export const CHANGELOG_ENTRIES_EN: readonly ChangelogEntry[] = [
+  {
+    "version": "1.2.14",
+    "date": "2026-12-05",
+    "intro": null,
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "Cross-session control: the model can use `session_*` tools to list, read, create, send to, wait on, interrupt, fork, rename and archive standalone sessions; child sessions carry a source badge and a \"dispatched by session X\" hint, terminal reports are delivered back to the parent automatically when no wait is issued, nesting is capped at one level, and write operations go through approval",
+          "Background subagents: Task supports `runInBackground` / `notify` / `timeoutMs`, keeps running past the parent turn and delivers its report back through the queue; a new \"Background tasks\" master switch lives in Settings, and the panel, quick-view row and `TaskStop` tool can stop a task immediately",
+          "MCP Apps now open in the right panel: tool rows launch an app in place, switching tabs no longer unloads the iframe, and the modal and panel share one host bridge; theme sync, container resizing, CSP allowances and slow-load retry were hardened",
+          "Opening a file tab auto-reveals it in the right-edge file tree: ancestors expand, the row scrolls into view and is highlighted (matching VS Code auto-reveal semantics)",
+          "The inbox now uses a first-level list page with a second-level detail page"
+        ]
+      },
+      {
+        "title": "Changed",
+        "items": [
+          "Approval modes were tidied up: auto-edit is hidden, \"confirm before changes\" became \"ask proactively\", and the permission dropdown, shortcut and settings only list visible modes",
+          "Synced the pi upstream to 1.8.0: split OpenRouter image endpoints, richer retry patterns and SSE resume, refreshed provider data, with all Kova local patches replayed",
+          "Automations page and run history were reworked: card grid on the first level, narrower editor column, and a table with a row-end action menu for runs",
+          "Thread list timestamps now use one relative scale (just now / N hours / N days), and the running spinner moved to the row end next to the more button",
+          "The add-model dialog was tidied up: the password field uses InputGroup, the dialog is height-capped and focus rings are no longer clipped",
+          "Overlay and scrolling details were unified: dialogs and nested scrollers block scroll chaining, menu borders were consolidated, a `--ease-drawer` motion token was added, and sidebar navigation type and selected states now match"
+        ]
+      },
+      {
+        "title": "Fixed",
+        "items": [
+          "Interrupted streams now self-heal write tool calls: error turns drain followUp first, name the tools that did not run and force chunked writes; an explicit Stop does not resume",
+          "Delegated models come only from the subagent definition: the Task `model` parameter was removed so the main model cannot override the user's choice; unavailable models now name the subagent and the fix entry point",
+          "The multi-project file tree remembers its project root per session, the preview pane can switch project folders, and `file://` / `kova://` previews under additional roots no longer fail validation",
+          "Git tags / pills no longer disappear in multi-folder projects: old sessions resolve their owning project by path and add the remaining folders to the repo scan",
+          "Git branch dropdown readability: long names ellipsize with a full-name tooltip on hover, and the menu keeps a fixed shell with an independently scrolling list",
+          "In-app update progress survives page switches, and repeated install requests return idempotently",
+          "The IM channel sidebar thread list now refreshes immediately (broadcasts fixed for the first message, later turns and internal injections)",
+          "Dragging the panel console with logs no longer stutters (pointer events merged with rAF, re-measurement skipped during the drag)",
+          "\"New chat\" from a project returns to chat instead of staying on management pages, and closing the manage-models layer no longer leaves it over Settings"
+        ]
+      }
+    ]
+  },
   {
     "version": "1.2.13",
     "date": "2026-12-03",

@@ -295,10 +295,18 @@ export const PiModelPicker: FC<{ showEffort?: boolean }> = ({
   };
 
   const openModelSettings = () => {
-    // 与设计主题选择器同款：设置页监听该事件跳转分区（base.tsx 收敛校验）
-    window.dispatchEvent(
-      new CustomEvent("kova:open-settings-section", { detail: "models" }),
-    );
+    // 服务子菜单是独立 DropdownMenu Root：子菜单里的「管理模型」只会关掉
+    // 子菜单，外层模型面板仍保持 open，设置页打开后 popup 会一起带过去。
+    // 两层都显式关闭，并等退出动画结束（Content duration-100）再跳设置，
+    // 避免设置页刚出现时弹层残影还压在它上面。
+    setProviderSubOpen(false);
+    setOpen(false);
+    window.setTimeout(() => {
+      // 与设计主题选择器同款：设置页监听该事件跳转分区（base.tsx 收敛校验）
+      window.dispatchEvent(
+        new CustomEvent("kova:open-settings-section", { detail: "models" }),
+      );
+    }, 120);
   };
 
   return (

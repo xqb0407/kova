@@ -70,6 +70,8 @@ export type SubagentRunState = {
   modelId?: string;
   description?: string;
   status: SubagentRunStatus;
+  /** 运行模式：detached = 后台任务（面板徽标 + 停止按钮；旧 sidecar 缺省 = attached） */
+  mode?: "attached" | "detached";
   startedAt?: number;
   completedAt?: number;
   turns: number;
@@ -341,17 +343,33 @@ export function applyDelegationChunk(data: unknown): void {
     agentName?: unknown;
     modelId?: unknown;
     description?: unknown;
+    mode?: unknown;
   };
   if (typeof d?.toolCallId !== "string" || typeof d?.delegationId !== "string") return;
   bindings.set(d.toolCallId, d.delegationId);
   const agentName = typeof d.agentName === "string" ? d.agentName : "";
   const modelId = typeof d.modelId === "string" ? d.modelId : undefined;
   const description = typeof d.description === "string" ? d.description : undefined;
+  const mode = d.mode === "detached" ? ("detached" as const) : undefined;
   updateRun(d.delegationId, (draft) => {
     if (agentName) draft.agentName = agentName;
     if (modelId) draft.modelId = modelId;
     if (description) draft.description = description;
+    // detached 随绑定落地（不用先打开面板水合）：Stop 后的「还有 N 个后台任务」提示依赖它
+    if (mode) draft.mode = mode;
   });
+}
+
+/** 当前仍在运行的后台（detached）委派数：停止当前轮后的提示用。
+ *  只认已绑定/已水合的条目——它们来自本会话的 Task 启动或面板快照。 */
+export function countRunningDetachedRuns(): number {
+  let count = 0;
+  for (const run of runs.values()) {
+    if (run.status === "running" && !run.expired && run.mode === "detached") {
+      count += 1;
+    }
+  }
+  return count;
 }
 
 /** 历史重建兜底：Task 结果文本里的 8 位短 id（"Delegation abc12345 started"） */
@@ -438,6 +456,7 @@ export async function hydrateSubagentSnapshot(idOrPrefix: string): Promise<void>
       draft.modelId = res.record.modelId ?? draft.modelId;
       draft.description = res.record.description ?? draft.description;
       draft.status = res.record.status as SubagentRunStatus;
+      draft.mode = res.record.mode;
       draft.startedAt = res.record.startedAt;
       draft.completedAt = res.record.completedAt;
       draft.turns = res.record.turns;
@@ -587,6 +606,24 @@ export function isPendingSentMessage(delegationId: string, text: string): boolea
   queue.splice(index, 1);
   if (queue.length === 0) pendingSent.delete(delegationId);
   return true;
+}
+
+/**
+ * 面板/Inbox 急停一条委派（stop_subagent 协议命令）。detached 后台任务的
+ * 唯一常规停止入口——用户 Stop 只停当前轮，杀不到 detached。结算帧
+ * （activity status=stopped）随后经广播到达；这里复位 hydrated 强制补拉一次
+ * 快照兜底（幂等门会挡住常规补拉）。
+ */
+export async function stopSubagent(idOrPrefix: string): Promise<void> {
+  const id = resolveDelegationId(idOrPrefix) ?? idOrPrefix;
+  await piRequest<Extract<PiResponse, { type: "subagent_stop_result" }>>({
+    type: "stop_subagent",
+    delegationId: id,
+  });
+  updateRun(id, (draft) => {
+    draft.hydrated = false;
+  });
+  void hydrateSubagentSnapshot(id);
 }
 
 /** 运行秒数（running 取当下，结算取 completedAt）；无 startedAt 返回 0 */

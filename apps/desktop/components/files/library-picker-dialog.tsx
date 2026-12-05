@@ -178,7 +178,7 @@ export const LibraryPickerDialog: FC<{
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[90vh] max-w-[min(92vw,64rem)] gap-4 overflow-y-auto p-6 sm:max-w-[min(92vw,64rem)]">
+      <DialogContent className="max-h-[90vh] max-w-[min(92vw,64rem)] gap-4 overflow-y-auto overscroll-contain p-6 sm:max-w-[min(92vw,64rem)]">
         <DialogHeader>
           <DialogTitle className="text-lg">{title}</DialogTitle>
           <DialogDescription>{description}</DialogDescription>
@@ -211,7 +211,7 @@ export const LibraryPickerDialog: FC<{
           </div>
 
           {/* 固定高度：空态/加载/搜索结果多少都不让弹窗跳高度 */}
-          <div className="h-[min(56vh,520px)] overflow-y-auto">
+          <div className="h-[min(56vh,520px)] overflow-y-auto overscroll-contain">
             {state.loading ? (
               <div className="text-muted-foreground flex items-center justify-center gap-2 py-16 text-sm">
                 <Loader2Icon className="size-4 animate-spin" />

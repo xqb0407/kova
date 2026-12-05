@@ -9,7 +9,6 @@ import { beginOp, endOp } from "../exit";
 import { classifyAgentError, toWireError } from "../../agent/agent-errors";
 import { logErr } from "../../log";
 import { isPromptActive } from "../stream";
-import { emitThreadEvent } from "../thread-events";
 import { abortRun } from "../prompt-pipeline";
 import { checkpointForget } from "../../checkpoint/store";
 import {
@@ -25,10 +24,14 @@ import {
   writeCopiedTranscript,
 } from "../../sessions/transcript-copy";
 import { runHandoff } from "../../sessions/handoff";
+import { forkSessionCopy } from "../../sessions/fork-session";
+import {
+  archiveSessionAdmin,
+  renameSessionAdmin,
+} from "../../sessions/session-admin";
 import { runCompaction, contextInfo } from "../../agent/context";
 import { invalidateGitSnapshots } from "../../agent/git-prompt";
 import { projectContextInfo } from "../../sessions/sessions";
-import { stripDirectiveTokens } from "../../sessions/session-title-summarize";
 import {
   compactionStrategyOf,
   handoffFromOf,
@@ -46,8 +49,9 @@ import {
   isAutoContinueMessage,
   isCapabilityReminderMessage,
   isGoalInternalMessage,
+  isInternalAgentReportMessage,
   isSubagentAlertMessage,
-  isSubagentReportMessage,
+  isTaskReportMessage,
   stripImGroupPrompt,
 } from "pi-protocol";
 import { dropSessionInteractions } from "../../sessions/pending-interactions";
@@ -57,7 +61,6 @@ import { steerDeliveriesFor, clearSteerDeliveries } from "../../sessions/steer-d
 import { enqueueMgmt } from "../mgmt-queue";
 import { sessionPath, tracePath, traceLivePath } from "../../storage/storage";
 import { normalizeProviderId } from "../../model/provider-id";
-import { THINKING_LEVELS } from "../../model/model-catalog";
 import {
   commitWorktreeSession,
   failWorktreeSession,
@@ -119,6 +122,8 @@ import {
   getDelegationSnapshot,
   pushActivity,
   resumeDelegation,
+  stopDelegationsForSession,
+  stopDelegationById,
 } from "../../subagent/subagent";
 import {
   applyProjectBindingToRun,
@@ -253,6 +258,10 @@ async function deleteOneSession(sessionId: string): Promise<void> {
   await stopBgTasksForSession(sessionId).catch((err) =>
     logErr("delete_session: bg task cleanup failed:", err),
   );
+  // detached 委派（Task runInBackground）同理：用户 Stop 杀不到它们，会话行
+  // 一删就是无人认领的模型调用。先登记墓碑再中止——墓碑让随后的迟到 settle
+  // 跳过投递与 Inbox（行里的 sessionId 已无人能打开）。
+  stopDelegationsForSession(sessionId);
   // 排队 prompt 同清：会话已删，残留队列项没有合法去处——接力泵弹出后前端
   // 重发的 prompt 只会以 session not found 失败（显式 sessionId 的
   // resolveSession 不懒建），白白制造错误气泡；无 sessionId 的恢复项更会
@@ -398,6 +407,12 @@ function sessionSummaryOf(r: SessionRow): SessionSummary {
     // 会话来源：IM 通道创建的会话在侧栏按 cwd 兜底分组（cwd 不是注册项目
     // 时也不隐藏——否则 IM 聊天记录在侧栏完全看不到）
     ...(r.kind === "im" ? { origin: "im" as const } : {}),
+    // 跨会话调度的派发标识：kind=delegated 时 parent_session 是发起方会话 id。
+    // 侧栏据此显示「由另一会话派发」徽标；普通 fork 用 parent_session 记溯源
+    // 但 kind 不是 delegated，不会误标。
+    ...(r.kind === "delegated" && r.parentSession
+      ? { spawnedBySessionId: r.parentSession }
+      : {}),
   };
 }
 
@@ -1015,6 +1030,27 @@ export const handlers: Record<string, CommandHandler> = {
     });
   },
 
+  stop_subagent: async (reqId, msg) => {
+    // 面板/Inbox 急停一条委派（detached 后台任务的唯一常规停止入口；路由端把
+    // 本命令放急停区不进管理队列，理由同 stop_bg_task）。已终态幂等 ok。
+    const delegationId = String(msg.delegationId ?? "");
+    if (!delegationId) throw new Error("stop_subagent: delegationId is required");
+    // owner run 可能已不在驻留表（任务结算中/会话未物化）：undefined 时只
+    // abort——那种情况下也没有挂起的审批可清
+    const record = findDelegationRecord(delegationId);
+    const ownerRun = record?.ownerSession
+      ? findRunBySession(record.ownerSession.sessionId)?.run
+      : undefined;
+    const error = stopDelegationById(delegationId, ownerRun);
+    if (error) throw new Error(error);
+    send({
+      id: reqId,
+      type: "subagent_stop_result",
+      delegationId: findDelegationRecord(delegationId)?.delegationId ?? delegationId,
+      ok: true,
+    });
+  },
+
   new_session: async (reqId, msg) => {
     // 新会话开局重采 git 快照：快照段文案承诺 "at the start of this conversation"，
     // 缓存表不清就会沿用上一会话建会话时的旧分支/旧提交（见 agent/git-prompt.ts）
@@ -1077,85 +1113,17 @@ export const handlers: Record<string, CommandHandler> = {
 
   fork_session: async (reqId, msg) => {
     const sourceId = String(msg.sessionId ?? "");
-    // 源会话元数据走 session_list（host 模式 session_get 只回 cwd，没有 title）
-    const src = (await sessionList()).find((r) => r.id === sourceId);
-    if (!src) throw new Error(`session not found: ${sourceId}`);
-    // 辅助会话的正文是父会话的 model-only 副本，再分叉只会把语义带得更乱
-    if (src.kind === "side_chat") {
-      throw new Error("side chat session cannot be forked");
-    }
-    // 位置分叉（可选 upToSeq，消息气泡「分叉会话」入口）：锚点行及之前照常复制，
+    // 位置分叉（可选 upToSeq，消息气泡「分支会话」入口）：锚点行及之前照常复制，
     // 之后只延展同一回合的收尾行（见 copyTranscriptForBranch）。
     const upToSeq =
       typeof msg.upToSeq === "number" && Number.isFinite(msg.upToSeq)
         ? msg.upToSeq
         : undefined;
-    const copied = await copyTranscriptForBranch({
+    const result = await forkSessionCopy({
       sourceSessionId: sourceId,
       ...(upToSeq !== undefined ? { upToSeq } : {}),
     });
-    // parentSession = fork 溯源（§6 M4，上游 header 同名可选字段；
-    // 本项目取源会话 id 而非路径——我们的会话身份是 id）
-    await writeCopiedTranscript(
-      copied.newId,
-      {
-        type: "header",
-        schema: 1,
-        id: copied.newId,
-        cwd: src.cwd,
-        created_at: new Date().toISOString(),
-        parentSession: sourceId,
-        ...(copied.remote ? { remote: copied.remote } : {}),
-      },
-      copied.lines,
-    );
-    await sessionInsert(copied.newId, src.cwd, {
-      projectId: src.projectId ?? null,
-      ...(src.worktreeId ? { worktreeId: src.worktreeId } : {}),
-    });
-    // 分支继承源会话的模型/思考档位（取源会话当前值；位置分叉也按现状继承）：
-    // 转录复制只带消息行——model_change / thinking_level_change 设定行不占 seq，
-    // 不随分叉（见 copyTranscriptForBranch），偏好列再为空的话，分叉的首轮会
-    // 静默回落默认模型/默认档位：用户以为接着同一话题继续，实际换了模型应答、
-    // 选择器也显示默认。取值用源会话的同一真值链（转录设定行 > 偏好列），与
-    // 原会话恢复时的判定口径一致。
-    // 只继承这两项：模式/审批档是安全侧选择，分叉回到默认更保守，不随带。
-    const srcScan = scanTranscript(sourceId);
-    const inheritedModel =
-      srcScan.model ??
-      (src.modelProvider && src.modelId
-        ? { provider: src.modelProvider, modelId: src.modelId }
-        : null);
-    const inheritedThinking =
-      srcScan.thinkingLevel ??
-      (src.thinkingLevel &&
-      (THINKING_LEVELS as readonly string[]).includes(src.thinkingLevel)
-        ? src.thinkingLevel
-        : null);
-    if (inheritedModel || inheritedThinking) {
-      await sessionPrefsSet(copied.newId, {
-        ...(inheritedModel
-          ? {
-              modelProvider: inheritedModel.provider,
-              modelId: inheritedModel.modelId,
-            }
-          : {}),
-        ...(inheritedThinking ? { thinkingLevel: inheritedThinking } : {}),
-      }).catch((err) =>
-        logErr(`fork prefs inherit failed (fork=${copied.newId}):`, err),
-      );
-    }
-    // 索引行补写：标题加「（分支）」后缀（无名会话用首轮消息行兜底，与
-    // list_sessions 的标题回退一致）；first_message 拷贝源值；计数按实拷行数
-    const srcTitle = src.title || stripDirectiveTokens(src.first_message).slice(0, 60);
-    await sessionTouch(
-      copied.newId,
-      srcTitle ? `${srcTitle}（分支）` : "",
-      src.first_message,
-      copied.messageCount,
-    );
-    sendSessionsChanged("created", copied.newId);
-    send({ id: reqId, type: "forked", sessionId: copied.newId });
+    send({ id: reqId, type: "forked", sessionId: result.sessionId });
   },
 
   /**
@@ -1463,11 +1431,29 @@ export const handlers: Record<string, CommandHandler> = {
       // 哨兵 user 行必须与 toUiMessage 同口径按前缀隐藏——快照直出原生行，
       // 此前不滤曾把裸前缀当用户提问上屏（桌面气泡泄漏）。
       const truncationStopped = isTruncationStoppedRow(m, visibleMessages[mi + 1]);
+      if (isTaskReportMessage(m.agent)) {
+        // 后台任务报告是父轮结束后的新一轮：不能整行丢掉——丢掉后 AUI 按
+        // user 行分轮时两轮并成一轮，父轮正文会被收进「本轮过程」。这里下落
+        // 一条无正文的边界消息（data part），前端投影渲染成「后台任务已结束」
+        // 分隔线，同时保住轮次分组；哨兵文本不进快照。
+        const original = m.agent as { timestamp?: unknown };
+        messages.push({
+          role: "user",
+          content: [{ type: "data", name: "taskReport", data: {} }],
+          ...(typeof original.timestamp === "number"
+            ? { timestamp: original.timestamp }
+            : {}),
+          __seq: m.seq,
+          __taskReport: true,
+        } as SnapMessage);
+        pushModelChangesThrough(m.seq);
+        continue;
+      }
+      if (isInternalAgentReportMessage(m.agent)) continue;
       if (
         isAutoContinueMessage(m.agent) ||
         isGoalInternalMessage(m.agent) ||
         isCapabilityReminderMessage(m.agent) ||
-        isSubagentReportMessage(m.agent) ||
         isSubagentAlertMessage(m.agent)
       )
         continue;
@@ -1536,6 +1522,9 @@ export const handlers: Record<string, CommandHandler> = {
       ...(item.attachments && item.attachments.length > 0
         ? { attachments: item.attachments }
         : {}),
+      // 来源随快照回放：刷新后队列条仍按「后台任务已完成」渲染，不显示哨兵正文
+      ...(item.source ? { source: item.source } : {}),
+      ...(item.taskCount !== undefined ? { taskCount: item.taskCount } : {}),
     }));
     const hostUiRequests = (beforeSeq === undefined ? scan.pending : []).flatMap((it): unknown[] => {
       if (it.kind !== "permission") return [];
@@ -1593,6 +1582,11 @@ export const handlers: Record<string, CommandHandler> = {
           messageCount: repairedRow?.message_count,
           updatedAt: repairedRow?.updated_at,
           sessionFile: sessionPath(sessionId),
+          // 派发来源（跨会话调度创建）：详情条据此显示「由会话 X 派发」并跳回；
+          // 与 fork 的 parentSession 不同，只有 kind=delegated 才带。
+          ...(repairedRow?.kind === "delegated" && repairedRow.parentSession
+            ? { spawnedBySessionId: repairedRow.parentSession }
+            : {}),
           ...(queuedMessages.length ? { queuedMessages } : {}),
           // 新 sidecar 恒带该字段：显式 [] 表示「当前没有等待并入」；旧端没有
           // 该字段（undefined）时前端保留本地状态，不能把缺省误读成已结算。
@@ -1672,32 +1666,14 @@ export const handlers: Record<string, CommandHandler> = {
   rename_session: async (reqId, msg) => {
     const sessionId = String(msg.sessionId ?? "");
     const name = String(msg.name ?? "");
-    // 转录 session_info 行 = 真值，索引 title 列 = 投影（§6 M4）
-    await setSessionName(sessionId, name);
-    // 原生事件通道（react-pi 迁移阶段 3）：reducer 的 metadata.title 由它驱动
-    emitThreadEvent(sessionId, { type: "session_info_changed", name });
-    sendSessionsChanged("updated", sessionId);
+    await renameSessionAdmin(sessionId, name);
     send({ id: reqId, type: "renamed" });
   },
 
   archive_session: async (reqId, msg) => {
     const sessionId = String(msg.sessionId ?? "");
     const archived = msg.archived !== false;
-    await sessionSetArchived(sessionId, archived);
-    // 归档会话联动收件箱：归档时收起该会话的结果/通知条目，取消归档时恢复。
-    // 未结算的阻塞项（审批/提问/目标）不藏，仍留在待关注等用户决定。
-    setInboxItemsArchivedForSession(sessionId, archived);
-    // 归档即退出活跃集：释放 provider 会话资源。取消归档不重建——
-    // 后续请求按新会话重新建立线程/连接。仍在跑的会话不清理：Codex
-    // websocket 这类资源正被在飞请求使用，提前关会把它打断成错误
-    if (archived && !findRunBySession(sessionId)) {
-      try {
-        cleanupSessionResources(sessionId);
-      } catch (err) {
-        logErr("archive_session: session resource cleanup failed:", err);
-      }
-    }
-    sendSessionsChanged("updated", sessionId);
+    await archiveSessionAdmin(sessionId, archived);
     send({ id: reqId, type: "archived" });
   },
 

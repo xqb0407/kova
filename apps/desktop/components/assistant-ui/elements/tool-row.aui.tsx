@@ -16,8 +16,11 @@ import {
 import type { ToolCallMessagePartComponent } from "@assistant-ui/react";
 import { isResizing, onResizeSettled } from "@/lib/ui/resize-session";
 import { t } from "@/lib/i18n";
-import { McpAppDialog, type McpAppLaunch } from "./mcp-app-dialog";
+import { McpAppDialog } from "./mcp-app-dialog";
+import { openMcpAppPanel } from "@/lib/panels/mcp-app-panel";
+import type { McpAppLaunch } from "@/lib/mcp/mcp";
 import {
+  ArchiveIcon,
   BotIcon,
   BookMarkedIcon,
   BookOpenIcon,
@@ -28,6 +31,7 @@ import {
   ChevronDownIcon,
   ClipboardCheckIcon,
   ClipboardListIcon,
+  ClockIcon,
   Code2Icon,
   Database,
   EyeIcon,
@@ -36,25 +40,31 @@ import {
   FileSearchCornerIcon,
   FileSearchIcon,
   FileTextIcon,
+  GitBranchIcon,
   GlobeIcon,
   ImageIcon,
   LoaderCircleIcon,
   LogOutIcon,
+  MessagesSquareIcon,
   NotebookPen,
   PaletteIcon,
   PencilLineIcon,
   PlugIcon,
+  PlusIcon,
   PuzzleIcon,
   SearchCheckIcon,
   SearchIcon,
+  SendIcon,
   SparklesIcon,
   SquareArrowOutUpRightIcon,
+  SquareIcon,
   SquareTerminalIcon,
   TargetIcon,
   TextSearchIcon,
   XIcon,
 } from "lucide-react";
 import { openToolCallPanel } from "@/lib/panels/tool-panel";
+import { requestOpenSession } from "@/lib/pi/open-session";
 import {
   RunCodeExpanded,
   RunCodeStatusPips,
@@ -64,7 +74,14 @@ import {
 import { parseRunCodeOutput, stripRunCodeHeader } from "./run-code-output";
 import { useCurrentAppMode } from "@/lib/pi/pi-session-app-mode";
 import { useIsAskMode } from "@/lib/pi/pi-session-mode";
-import { TaskDelegationCard } from "./task-delegation-card.aui";
+import { SubagentAvatar } from "@/components/custom-ui/subagent-avatar";
+import { useSubagentAvatar } from "@/lib/subagent/subagents";
+import {
+  openSubagentTab,
+  parseDelegationIdFromResult,
+  subagentElapsedSeconds,
+  useSubagentRunByToolCall,
+} from "@/lib/subagent/subagent-runs";
 import { openExternal } from "@/lib/external-link";
 import { fileChangeHunks, fileChangeStatsFor } from "@/lib/panels/panel-activity";
 import { parseWebSearchResults, type WebSearchItem } from "@/lib/pi/web-search";
@@ -165,16 +182,18 @@ export function SandboxBadge({
     : info?.backend === "none"
       ? "no OS sandbox"
       : "sandboxed";
+  // 纯高亮文本而不是胶囊/底色块：终端行几乎每条都带这个标记，描边、底色和
+  // padding 会让它比命令正文（12px）更抢眼；只留三档语义色即可
   const tone = denied
-    ? "border-rose-500/30 bg-rose-500/10 text-rose-600 dark:text-rose-400"
+    ? "text-rose-600 dark:text-rose-400"
     : info?.backend === "none"
-      ? "border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400"
-      : "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400";
+      ? "text-amber-600 dark:text-amber-400"
+      : "text-emerald-600 dark:text-emerald-400";
   return (
     <span
       title={`tier=${info?.tier ?? "workspace"} backend=${info?.backend ?? "none"} network=${info?.network ?? "allow"}`}
       className={cn(
-        "inline-flex items-center rounded-full border px-1.5 py-0.5 font-mono text-3xs leading-none",
+        "inline-flex items-center font-mono text-3xs leading-4",
         tone,
       )}
     >
@@ -492,7 +511,7 @@ export const ToolRow: FC<ToolRowProps> = ({
           {/* 触发器样式对齐 reasoning 的 trigger：灰字 hover 变深、无背景色块、按压微缩放 */}
           <CollapsibleTrigger className="group/trigger text-muted-foreground hover:text-foreground flex min-w-0 flex-1 origin-left cursor-pointer items-center gap-2 py-1.5 text-sm transition-[color,scale] ">
             {content}
-            <ChevronDownIcon className="mt-0.5 size-4 shrink-0 transition-[transform,opacity] duration-(--animation-duration) ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none -rotate-90 opacity-0 group-hover/row:opacity-100 group-focus-visible/trigger:opacity-100 group-data-open/trigger:opacity-100 group-data-open/trigger:rotate-0 group-data-panel-open/trigger:rotate-0" />
+            <ChevronDownIcon className="mt-0.5 size-4 shrink-0 transition-[transform,opacity] duration-(--animation-duration) ease-drawer motion-reduce:transition-none -rotate-90 opacity-0 group-hover/row:opacity-100 group-focus-visible/trigger:opacity-100 group-data-open/trigger:opacity-100 group-data-open/trigger:rotate-0 group-data-panel-open/trigger:rotate-0" />
           </CollapsibleTrigger>
           {metaSlot}
           {onOpenPanel ? (
@@ -523,7 +542,7 @@ export const ToolRow: FC<ToolRowProps> = ({
         <CollapsibleContent
           className={cn(
             "relative overflow-hidden outline-none",
-            "ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:animate-none",
+            "ease-drawer motion-reduce:animate-none",
             "data-closed:animate-collapsible-up",
             !foldContent && "data-open:animate-collapsible-down",
             "data-closed:fill-mode-forwards",
@@ -1148,7 +1167,108 @@ const MemorySearchToolUI: ToolCallMessagePartComponent = ({
   );
 };
 
-/** Task 委派行的卡片实现见 task-delegation-card.aui（TOOL_UI 里直接挂 TaskDelegationCard） */
+/** 委派终态中文短标签（行尾状态后缀；running 不显示文字，转圈即状态） */
+const DELEGATION_STATUS_LABEL: Record<string, string> = {
+  completed: "已完成",
+  failed: "失败",
+  truncated: "轮次超限",
+  aborted: "已中止",
+  stopped: "已停止",
+  interrupted: "已中断",
+};
+
+/** 委派的展示态：live 走 store 条目，历史重建（无绑定 chunk）从结果文本兜底解析短 id */
+function useDelegationView(toolCallId: string, result: unknown) {
+  const run = useSubagentRunByToolCall(toolCallId);
+  const delegationId =
+    run?.delegationId ?? parseDelegationIdFromResult(resultText(result));
+  return { run, delegationId };
+}
+
+/**
+ * Task 委派行：「子智能体 Explore · 描述」一行式条目，点击开面板「子智能体」tab
+ * 流式看运行过程。Task 工具本身秒回（后台启动），行的运行状态不取工具 part 的
+ * status，而是订阅子智能体运行 store（delegationId 绑定/前缀认领见 subagent-runs）。
+ * detached（runInBackground）在状态后缀前加「后台」标记，与面板徽标同词。
+ */
+const TaskToolUI: ToolCallMessagePartComponent = ({ toolCallId, args, result }) => {
+  const agentName = strArg(args, "agent") ?? "";
+  const description = strArg(args, "description") ?? "";
+  const avatar = useSubagentAvatar(agentName);
+  const { run, delegationId } = useDelegationView(toolCallId, result);
+  // 快照查无记录时 status 仍是 defaultState 的 running，不能当成在跑
+  const running = run?.status === "running" && !run.expired;
+  // 运行中每秒一拍刷新用时（条目结算后自动停）
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    if (!running) return;
+    const timer = setInterval(() => setTick((x) => x + 1), 1000);
+    return () => clearInterval(timer);
+  }, [running]);
+  const elapsed = subagentElapsedSeconds(run);
+  const detachedMark = run?.mode === "detached" ? "后台" : undefined;
+  const statusSuffix = run
+    ? run.expired
+      ? "记录不可用"
+      : running
+        ? elapsed
+          ? `${elapsed}s`
+          : undefined
+        : [
+            detachedMark,
+            DELEGATION_STATUS_LABEL[run.status] ?? run.status,
+            run.completedAt && run.startedAt
+              ? `${Math.max(0, Math.round((run.completedAt - run.startedAt) / 1000))}s`
+              : undefined,
+          ]
+            .filter(Boolean)
+            .join(" ")
+    : detachedMark;
+  const failed =
+    !!run &&
+    (run.expired || (run.status !== "running" && run.status !== "completed"));
+  // 委派没起来（模型无凭据、未知子智能体、并发超限等）：sidecar 以普通文本
+  // 返回原因（isError 不置真），永远不会有 delegationId——此时整行既无面板
+  // 入口也无输出可看，点/悬浮都毫无反应，看起来像坏了。把失败原因作为行内
+  // 输出展开并标红点，让这行诚实报错。
+  const startOutput = resultText(result);
+  const startFailed = !run && !delegationId && !!startOutput;
+  return (
+    <ToolRow
+      label="子智能体"
+      icon={
+        <SubagentAvatar
+          name={agentName || "委派"}
+          avatar={avatar}
+          fallback="plain"
+          className="size-4 rounded-full"
+          iconClassName="size-4"
+        />
+      }
+      // agent 名加高亮底：一眼区分「派给了哪个子智能体」，与灰色描述语拉开层次
+      primary={
+        <span className="text-blue-400 text-md font-bold ">
+          {agentName || "委派"}
+        </span>
+      }
+      mono
+      primaryAsLink
+      primaryTitle={delegationId ? `子智能体运行过程 · ${delegationId.slice(0, 8)}` : "子智能体"}
+      secondary={[description, statusSuffix].filter(Boolean).join(" · ") || undefined}
+      running={running}
+      failed={failed || startFailed}
+      showMeta={false}
+      // 成功启动的行无展开输出：整行即面板入口（委派详情在专属 tab 流式呈现）；
+      // 启动失败的行把 sidecar 返回的原因文本收进展开框，行尾红点
+      output={startFailed ? startOutput : undefined}
+      onOpenPanel={
+        delegationId
+          ? () => openSubagentTab(delegationId, description || agentName)
+          : undefined
+      }
+    />
+  );
+};
 
 /** 子智能体工具组的非 Task 行（TaskWait / TaskList / TaskStop / SendMessage）：
  *  与 Task 行同族的一行式条目，展开看回执/报告原文。Task 的委派行另开面板，
@@ -1210,6 +1330,125 @@ const mgmtToolUI =
         // 管理面失败以普通文本返回（`错误：…`，isError 不置真），同 SkillToolUI
         failed={isError === true || output.startsWith("错误：")}
         output={output}
+      />
+    );
+  };
+
+/** 会话控制工具的结果投影：create/send 回执与 wait/list/read 的结构不同，
+ *  统一按字段读取，解析失败时退回输入参数。 */
+type SessionToolResult = {
+  sessionId?: string;
+  status?: string;
+  title?: string;
+  sessions?: Array<{ sessionId?: string; title?: string; status?: string }>;
+  operations?: Array<{ sessionId?: string; status?: string }>;
+  messages?: Array<{ role?: string; text?: string }>;
+};
+
+function sessionToolResult(result: unknown): SessionToolResult {
+  if (result && typeof result === "object") return result as SessionToolResult;
+  const text = resultText(result);
+  try {
+    return JSON.parse(text) as SessionToolResult;
+  } catch {
+    return {};
+  }
+}
+
+/** 会话控制工具：一行显示目标/状态；有 sessionId 时行尾给「打开」按钮，
+ *  needs_attention 额外标「待关注」。 */
+const sessionToolUI =
+  (
+    toolName: string,
+    label: string,
+    icon: ReactNode,
+  ): ToolCallMessagePartComponent =>
+  ({ args, result, status, isError }) => {
+    const parsed = sessionToolResult(result);
+    const sessionId =
+      parsed.sessionId ??
+      parsed.operations?.[0]?.sessionId ??
+      strArg(args, "sessionId");
+    const needsAttention =
+      parsed.operations?.some((operation) => operation.status === "needs_attention") ?? false;
+    const short = sessionId ? `${sessionId.slice(0, 8)}…` : undefined;
+    const prompt = strArg(args, "prompt");
+    let primary: string | undefined;
+    switch (toolName) {
+      case "session_create":
+        primary = prompt?.slice(0, 60) || "新会话";
+        break;
+      case "session_fork":
+        primary = "从消息分叉";
+        break;
+      case "session_send":
+        primary = prompt?.slice(0, 60) || short;
+        break;
+      case "session_wait":
+        primary =
+          parsed.status === "completed"
+            ? "已完成"
+            : parsed.status === "timed_out"
+              ? "等待超时"
+              : "等待中";
+        break;
+      case "session_list":
+        primary = `${parsed.sessions?.length ?? 0} 个会话`;
+        break;
+      case "session_read":
+        primary = parsed.title || short;
+        break;
+      case "session_rename":
+        primary = strArg(args, "title") ?? undefined;
+        break;
+      case "session_archive":
+        primary = (args as { archived?: boolean } | undefined)?.archived === true ? "归档" : "恢复";
+        break;
+      default:
+        primary = short;
+    }
+    return (
+      <ToolRow
+        label={label}
+        icon={icon}
+        primary={primary}
+        secondary={short}
+        primaryTitle={sessionId ?? undefined}
+        running={status?.type === "running"}
+        failed={isError === true}
+        output={resultText(result)}
+        badge={
+          sessionId ? (
+            <div className="flex items-center gap-1.5">
+              {needsAttention ? (
+                <span className="text-3xs text-amber-600 dark:text-amber-400">
+                  {t("inbox.tabs.attention")}
+                </span>
+              ) : null}
+              {/* ToolRow 把这部分渲染在 CollapsibleTrigger（原生 button）内部：
+                  不能再嵌 <button>，沿用 primaryAsLink 的 span + stopPropagation，
+                  并把回车/空格当点击，避免键盘用户没有入口 */}
+              <span
+                role="button"
+                tabIndex={0}
+                className="cursor-pointer rounded border border-border px-1.5 py-0.5 text-3xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  event.preventDefault();
+                  requestOpenSession(sessionId);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key !== "Enter" && event.key !== " ") return;
+                  event.stopPropagation();
+                  event.preventDefault();
+                  requestOpenSession(sessionId);
+                }}
+              >
+                {t("common.action.open")}
+              </span>
+            </div>
+          ) : undefined
+        }
       />
     );
   };
@@ -1586,6 +1825,7 @@ function mcpArgsRecord(
 }
 
 const McpToolUI: ToolCallMessagePartComponent = ({
+  toolCallId,
   args,
   argsText,
   result,
@@ -1614,6 +1854,11 @@ const McpToolUI: ToolCallMessagePartComponent = ({
       : tool || query || (argsText ? argsText.slice(0, 120) : "");
   const [appOpen, setAppOpen] = useState(false);
   const app = (artifact as { mcpApp?: McpAppLaunch } | undefined)?.mcpApp;
+  /** 优先右侧面板；面板线程未登记（极端时序）才回退居中弹窗 */
+  const openApp = () => {
+    if (!app) return;
+    if (!openMcpAppPanel(app, toolCallId)) setAppOpen(true);
+  };
   return (
     <>
       <ToolRow
@@ -1626,12 +1871,12 @@ const McpToolUI: ToolCallMessagePartComponent = ({
         running={status?.type === "running"}
         failed={isError === true || (!!output && FAILED_RE.test(output))}
         output={output}
-        {...(app ? { onOpenPanel: () => setAppOpen(true) } : {})}
+        {...(app ? { onOpenPanel: openApp } : {})}
       />
       {app && (
         <button
           type="button"
-          onClick={() => setAppOpen(true)}
+          onClick={openApp}
           className="text-muted-foreground hover:text-foreground hover:bg-muted mt-1 ml-6 inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs transition-colors"
         >
           <PlugIcon className="size-3.5" />
@@ -1706,7 +1951,7 @@ const RunCodeToolUI: ToolCallMessagePartComponent = ({
 export const AGENT_TOOL_UI: Record<string, ToolCallMessagePartComponent> = {
   bash: BashToolUI,
   run_code: RunCodeToolUI,
-  Task: TaskDelegationCard,
+  Task: TaskToolUI,
   TaskWait: subagentOpToolUI("等待子智能体", delegationTargets),
   TaskList: subagentOpToolUI("子智能体列表"),
   TaskStop: subagentOpToolUI("停止子智能体", delegationTargets),
@@ -1762,6 +2007,15 @@ export const AGENT_TOOL_UI: Record<string, ToolCallMessagePartComponent> = {
   design_themes_list: mgmtToolUI("设计主题列表", <PaletteIcon className="size-4 shrink-0" />, ["name", "id"]),
   design_theme_save: mgmtToolUI("保存设计主题", <PaletteIcon className="size-4 shrink-0" />, ["name", "id"]),
   design_theme_delete: mgmtToolUI("删除设计主题", <PaletteIcon className="size-4 shrink-0" />, ["name", "id"]),
+  session_list: sessionToolUI("session_list", "会话列表", <MessagesSquareIcon className="size-4 shrink-0" />),
+  session_read: sessionToolUI("session_read", "读取会话", <BookOpenIcon className="size-4 shrink-0" />),
+  session_create: sessionToolUI("session_create", "新建会话", <PlusIcon className="size-4 shrink-0" />),
+  session_send: sessionToolUI("session_send", "发送到会话", <SendIcon className="size-4 shrink-0" />),
+  session_wait: sessionToolUI("session_wait", "等待会话", <ClockIcon className="size-4 shrink-0" />),
+  session_interrupt: sessionToolUI("session_interrupt", "中断会话", <SquareIcon className="size-4 shrink-0" />),
+  session_fork: sessionToolUI("session_fork", "分叉会话", <GitBranchIcon className="size-4 shrink-0" />),
+  session_rename: sessionToolUI("session_rename", "重命名会话", <PencilLineIcon className="size-4 shrink-0" />),
+  session_archive: sessionToolUI("session_archive", "归档会话", <ArchiveIcon className="size-4 shrink-0" />),
   plan_enter: modeSwitchToolUI("进入计划模式", <ClipboardListIcon className="size-4 shrink-0" />),
   plan_write: submitToolUI(
     "plan_write",

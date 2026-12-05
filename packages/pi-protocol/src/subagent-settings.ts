@@ -8,3 +8,21 @@
 export const SUBAGENT_MAX_CONCURRENCY_DEFAULT = 8;
 export const SUBAGENT_MAX_CONCURRENCY_MIN = 1;
 export const SUBAGENT_MAX_CONCURRENCY_MAX = 16;
+
+/* ---------------------- 后台任务设置 ---------------------- */
+
+/**
+ * 后台任务（Task runInBackground）完成回投方式：
+ * - auto：owner 线程的会话在空闲时自动续一轮，把报告送进对话流（消耗一次
+ *   模型调用）；忙则排队，绝不打断当前轮。
+ * - inbox：只写 Inbox，不自动消耗模型轮次；用户下次发言时由模型按需查看。
+ * 两端共用同一份值域；非法值回落 auto（sidecar 写入前会再规整一次）。
+ */
+export const BACKGROUND_TASK_REPORT_MODES = ["auto", "inbox"] as const;
+export type BackgroundTaskReportMode = (typeof BACKGROUND_TASK_REPORT_MODES)[number];
+export const BACKGROUND_TASK_REPORT_MODE_DEFAULT: BackgroundTaskReportMode = "auto";
+
+/** 任意来源（kv JSON / 协议消息 / 设置页）的宽松规整；非法值回落默认 */
+export function normalizeBackgroundTaskReportMode(raw: unknown): BackgroundTaskReportMode {
+  return raw === "inbox" ? "inbox" : raw === "auto" ? "auto" : BACKGROUND_TASK_REPORT_MODE_DEFAULT;
+}

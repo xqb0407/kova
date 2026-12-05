@@ -1,11 +1,15 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type FC } from "react";
-import { useAui } from "@assistant-ui/react";
+import { useAui, useAuiState } from "@assistant-ui/react";
 import { previewFileTab, pinFileTab } from "@/lib/panels/panel-tabs";
 import { usePanelCwd } from "@/lib/workspace/use-panel-cwd";
 import { useIsRemoteWorkspace } from "@/lib/workspace/remote-projects";
 import { fetchProjectDirs } from "@/lib/pi/pi-project-dirs";
+import {
+  getSelectedFileTreeRoot,
+  setSelectedFileTreeRoot,
+} from "@/lib/panels/file-tree-root";
 import type { PiExternalDir } from "@/lib/pi/pi-bridge";
 import { fsErrorText, fsMove } from "@/lib/workspace/fs";
 import { useTreeDropImport } from "@/components/files/use-tree-drop-import";
@@ -80,6 +84,9 @@ const FileTreeTabContent: FC<{ rootCwd: string | null }> = ({ rootCwd }) => {
   /** 项目根清单（主目录在首位）；null = 未取到/普通任务，不显示切换器 */
   const [projectRoots, setProjectRoots] = useState<PiExternalDir[] | null>(null);
   const [selectedRoot, setSelectedRoot] = useState<string | null>(null);
+  // 根记忆按会话隔离（同项目多个会话互不串），草稿/无线程回退 cwd
+  const sessionThreadId = useAuiState((s) => s.threads.mainThreadId);
+  const memoryKey = sessionThreadId ?? rootCwd;
 
   useEffect(() => {
     if (!rootCwd) {
@@ -88,8 +95,11 @@ const FileTreeTabContent: FC<{ rootCwd: string | null }> = ({ rootCwd }) => {
       return;
     }
     let alive = true;
-    // 切会话/切 cwd 时默认回到该会话自己的目录，不沿用上一个项目的选择
-    setSelectedRoot(rootCwd);
+    // 先清旧根列表：新 cwd 的 roots 回来前不能拿旧项目的清单做校验
+    setProjectRoots(null);
+    // 优先恢复本会话上次显式选择的根（多项目切到 B 后点文件、再回标签页）；
+    // 没有记忆/根已失效时回落会话主目录（下面的 projectRoots 校验会兜底）
+    setSelectedRoot(getSelectedFileTreeRoot(memoryKey) ?? rootCwd);
     void fetchProjectDirs(rootCwd)
       .then((info) => {
         if (!alive) return;
@@ -104,7 +114,23 @@ const FileTreeTabContent: FC<{ rootCwd: string | null }> = ({ rootCwd }) => {
     return () => {
       alive = false;
     };
-  }, [rootCwd]);
+  }, [rootCwd, memoryKey]);
+
+  // roots 回来/变化后校验记忆：根被删、项目换了，回落到主目录并更新记忆
+  useEffect(() => {
+    if (!rootCwd || !projectRoots) return;
+    setSelectedRoot((current) => {
+      if (current && projectRoots.some((root) => root.path === current)) {
+        return current;
+      }
+      const fallback =
+        projectRoots.find((root) => root.path === rootCwd)?.path ??
+        projectRoots[0]?.path ??
+        rootCwd;
+      setSelectedFileTreeRoot(memoryKey, fallback);
+      return fallback;
+    });
+  }, [projectRoots, rootCwd, memoryKey]);
 
   const treeRoot = selectedRoot ?? rootCwd;
   const switcher = projectRoots && projectRoots.length > 1 ? projectRoots : null;
@@ -219,7 +245,10 @@ const FileTreeTabContent: FC<{ rootCwd: string | null }> = ({ rootCwd }) => {
                 {switcher.map((root, index) => (
                   <DropdownMenuItem
                     key={root.path}
-                    onClick={() => setSelectedRoot(root.path)}
+                    onClick={() => {
+                      setSelectedRoot(root.path);
+                      setSelectedFileTreeRoot(memoryKey, root.path);
+                    }}
                   >
                     <FolderOpenIcon className="size-3.5 shrink-0" />
                     <div className="min-w-0 flex-1">

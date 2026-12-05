@@ -38,6 +38,9 @@ const desktopTransport: PiClientTransport = {
       goalMaxAutoTurns: args.goalMaxAutoTurns ?? null,
       goalAcceptanceMode: args.goalAcceptanceMode ?? null,
       goalMaxDurationMinutes: args.goalMaxDurationMinutes ?? null,
+      // 后台任务报告重放：sidecar 按 internal 跳过用户发言路径
+      internal: args.internal === true,
+      source: args.source ?? null,
     });
   },
 

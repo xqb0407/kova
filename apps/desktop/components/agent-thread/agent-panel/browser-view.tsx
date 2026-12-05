@@ -445,7 +445,7 @@ export const BrowserView: FC<{
             title: "无法打开这个地址",
             description:
               /^file:/i.test(url)
-                ? "本地文件仅支持工作区（或资料库）内的路径"
+                ? "本地文件仅支持工作区、资料库或项目目录内的路径"
                 : `不支持的协议：${url.slice(0, 80)}`,
             type: "warning",
           });

@@ -112,7 +112,7 @@ export const WhatsNewDialog: FC = () => {
           </DialogDescription>
         </DialogHeader>
 
-        <div className="max-h-[55vh] overflow-y-auto pr-1">
+        <div className="max-h-[55vh] overflow-y-auto overscroll-contain pr-1">
           <ChangelogTimeline
             entries={[entry]}
             currentVersion={entry.version}

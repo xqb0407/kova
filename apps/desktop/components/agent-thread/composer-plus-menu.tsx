@@ -68,11 +68,11 @@ import { SubagentAvatar } from "@/components/custom-ui/subagent-avatar";
 import { useMcpServers, testMcpServer, type McpServerEntry } from "@/lib/mcp/mcp";
 import { useMcpToolsByServer } from "@/components/agent-thread/composer-commands";
 import { setSessionMode, useSessionMode, type ApprovalLevel } from "@/lib/pi/pi-session-mode";
-// 两个维度各自成组（权限 5 / 能力 3）——它们正交，混成一张单选表就分不清
+// 两个维度各自成组（权限可见项 / 能力 3）——它们正交，混成一张单选表就分不清
 // "问不问"和"能不能干"；底栏下拉只列权限，能力在那里由胶囊显示
 import {
   CAPABILITY_OPTIONS,
-  PERMISSION_OPTIONS,
+  VISIBLE_PERMISSION_OPTIONS,
   capabilityOption,
   permissionOption,
 } from "@/components/agent-thread/mode-picker";
@@ -417,7 +417,7 @@ const ModeSub: FC<{
       .finally(() => setBusy(false));
   };
 
-  const pickPermission = (o: (typeof PERMISSION_OPTIONS)[number]) => {
+  const pickPermission = (o: (typeof VISIBLE_PERMISSION_OPTIONS)[number]) => {
     // 权限项不带 mode（见 mode-picker 的类型说明）：切成「当前档位 + 新权限」，
     // 不能顺手把会话踢出问答/计划/目标档
     if (o.approvalLevel === "auto") {
@@ -445,11 +445,11 @@ const ModeSub: FC<{
             <DropdownMenuRadioGroup
               value={perm.key}
               onValueChange={(key) => {
-                const o = PERMISSION_OPTIONS.find((x) => x.key === key);
+                const o = VISIBLE_PERMISSION_OPTIONS.find((x) => x.key === key);
                 if (o) pickPermission(o);
               }}
             >
-              {PERMISSION_OPTIONS.map((o) => (
+              {VISIBLE_PERMISSION_OPTIONS.map((o) => (
                 <DropdownMenuRadioItem
                   key={o.key}
                   value={o.key}

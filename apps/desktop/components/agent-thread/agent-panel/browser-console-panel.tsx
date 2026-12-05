@@ -19,6 +19,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { toast } from "@/components/ui/toast";
+import { beginResizeSession, endResizeSession } from "@/lib/ui/resize-session";
 import { cn } from "@/lib/utils";
 
 const desktopCore = () => import("@/desktop-bridge/core");
@@ -73,29 +74,68 @@ export const BrowserConsolePanel: FC<{ pageUrl: string; tabId: string; threadId:
   const userToggledRef = useRef(false);
   const [filter, setFilter] = useState<LevelFilter>("all");
   const [expandedId, setExpandedId] = useState<number | null>(null);
-  /** 日志区高度（拖面板上缘改，DevTools 控制台同款）；收起时无关 */
-  const [bodyHeight, setBodyHeight] = useState(192);
+  /** 日志区高度（拖面板上缘改，DevTools 控制台同款）；收起时无关。
+   *  用 ref 而不是 state：拖动中每一帧 setState 会把整份最多 300 条日志
+   *  重新 diff 一遍，是控制台调高卡顿的主因。拖动时只写 DOM 高度，rAF
+   *  合并高频 pointermove；松手后 ref 仍是终值，重渲染/收起展开都读它。 */
+  const bodyHeightRef = useRef(192);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
 
-  /** 拖上缘调高度：向上拖变高；限幅 64~560，拖动期间锁 body 光标 */
+  /** 拖上缘调高度：向上拖变高；限幅 64~560，拖动期间锁 body 光标并挂
+   *  全局 resize 会话（浏览器 stage 的 RO 等重测量跳过中间帧，松手补一次） */
   const startResize = (e: React.PointerEvent) => {
     e.preventDefault();
     e.stopPropagation();
+    const box = bodyRef.current;
+    if (!box) return;
+    const pid = e.pointerId;
     const startY = e.clientY;
-    const startH = bodyHeight;
+    const startH = box.offsetHeight;
     const prevCursor = document.body.style.cursor;
     document.body.style.cursor = "ns-resize";
-    const onMove = (ev: PointerEvent) => {
-      setBodyHeight(
-        Math.max(64, Math.min(560, Math.round(startH - (ev.clientY - startY)))),
-      );
+    beginResizeSession("y");
+
+    let raf = 0;
+    let pending: number | null = null;
+    const applyPending = () => {
+      raf = 0;
+      const next = pending;
+      pending = null;
+      if (next === null || !bodyRef.current) return;
+      bodyHeightRef.current = next;
+      bodyRef.current.style.height = `${next}px`;
     };
-    const onUp = () => {
+    const finish = () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      window.removeEventListener("blur", cancel);
       document.body.style.cursor = prevCursor;
+      if (raf) {
+        cancelAnimationFrame(raf);
+        raf = 0;
+      }
+      // 收尾落在指针最终位置：取消未跑的帧，同步补上最后一个待写值
+      applyPending();
+      endResizeSession();
     };
+    const onMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== pid) return;
+      pending = Math.max(
+        64,
+        Math.min(560, Math.round(startH - (ev.clientY - startY))),
+      );
+      if (!raf) raf = requestAnimationFrame(applyPending);
+    };
+    const onUp = (ev: PointerEvent) => {
+      if (ev.pointerId !== pid) return;
+      finish();
+    };
+    const cancel = () => finish();
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+    window.addEventListener("blur", cancel);
   };
 
   // 首帧全量对齐 + 订阅增量（主进程 150ms 批量推送）
@@ -295,7 +335,8 @@ export const BrowserConsolePanel: FC<{ pageUrl: string; tabId: string; threadId:
       </div>
       {!collapsed && (
         <div
-          style={{ height: bodyHeight }}
+          ref={bodyRef}
+          style={{ height: bodyHeightRef.current }}
           className="border-border/50 overflow-y-auto border-t px-2 py-1"
         >
           {visible.length === 0 ? (

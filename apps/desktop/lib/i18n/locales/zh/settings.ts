@@ -976,6 +976,18 @@ export const zhSettings = {
     unit: "个",
     footer: "调低只限制后续 Task，不中断运行中的。",
   },
+  backgroundTasks: {
+    title: "后台任务",
+    desc: "让 Task 把子任务放到后台跑：父轮立即结束，完成后报告自动回到会话。",
+    enabled: "允许后台子任务",
+    enabledDesc:
+      "Task 获得 runInBackground 参数：子任务脱离当前轮继续跑，跑完后把报告投回这个会话。",
+    report: "完成回投",
+    reportDesc: "任务完成时如何回到对话；手动暂停队列或队列已满时只进收件箱。",
+    report_auto: "自动续一轮",
+    report_inbox: "只进收件箱",
+    footer: "后台任务与前台子代理共用并发上限；用户停止对话不会取消后台任务，可在子智能体面板里停止。",
+  },
   ptc: {
     title: "程序化工具调用（PTC）",
     beta: "Beta",
@@ -2089,6 +2101,8 @@ export const zhSettings = {
         "关闭思考时显式下发的参数值。默认开思考的网关必须填它才关得掉（OpenAI 兼容常见值：none）；留空 = 不发关闭参数。",
       offPlaceholder: "如 none，留空不发送",
       availableLevels: "可用档位",
+      // 档位复选框文案：中文标签 + 实际下发值（用户按网关报错里的值对账）
+      levelOption: "{label}（{value}）",
       cancel: "取消",
       confirm: "确定",
       summaryDisabled: "未标记支持深度思考（先在上方勾选）",

@@ -598,6 +598,25 @@ describe("delegationAlertRequestMessage（回合内请求前注入）", () => {
     expect(waiting.alerts).toBeUndefined();
   });
 
+  test("只注入 attached 的停滞提醒：detached 后台任务不打扰父会话", () => {
+    const attached = makeRecord("req-attached", {
+      progress: { lastProgressAt: 1000, runningTools: [] },
+    });
+    const detached = makeRecord("req-detached", {
+      mode: "detached",
+      progress: { lastProgressAt: 1000, runningTools: [] },
+    });
+    const run = makeRun([attached, detached]);
+    raiseDelegationAlert(attached, stallAlert(attached));
+    raiseDelegationAlert(detached, stallAlert(detached));
+
+    const message = delegationAlertRequestMessage(run);
+    expect(message).toBeDefined();
+    // attached 的提醒被消费；detached 的仍留在记录里（父轮不在等它）
+    expect(attached.alerts).toBeUndefined();
+    expect(detached.alerts).toHaveLength(1);
+  });
+
   test("Stop 之后不再往模型请求里注入", () => {
     const record = makeRecord("req-stop", {
       progress: { lastProgressAt: 1000, runningTools: [] },

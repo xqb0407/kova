@@ -245,6 +245,23 @@ describe("持久化（内存 localStorage）", () => {
     ) as { byThread: Record<string, unknown> };
     expect(after.byThread["empty-t"]).toBeUndefined();
   });
+
+  test("mcp-app 标签不落盘（工具结果快照不进 localStorage）", () => {
+    setCurrentPanelThread("mcp-app-persist");
+    openPanelTab("mcp-app", {
+      title: "MCP App · fake",
+      mcpApp: {
+        server: "fake",
+        tool: "app_echo",
+        resourceUri: "ui://fake/app.html",
+        arguments: { secret: "should-not-persist" },
+        content: [{ type: "text", text: "tool result" }],
+      },
+    });
+    const raw = fakeLocalStorage.get("agent-panel-tabs-v2") ?? "";
+    expect(raw).not.toContain("should-not-persist");
+    expect(raw).not.toContain("ui://fake/app.html");
+  });
 });
 
 describe("focusPluginPanel（复合键复用，会话内）", () => {

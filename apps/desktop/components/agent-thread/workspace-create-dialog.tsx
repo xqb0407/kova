@@ -792,7 +792,7 @@ export const WorkspaceCreateDialog: FC<{
     >
       <DialogContent
         forceOverlay={forceOverlay}
-        className="max-h-[calc(100dvh-2rem)] gap-5 overflow-y-auto sm:max-w-xl"
+        className="max-h-[calc(100dvh-2rem)] gap-5 overflow-y-auto overscroll-contain sm:max-w-xl"
       >
         <DialogHeader>
           <DialogTitle>

@@ -232,8 +232,42 @@ export function updateSetAutoCheck(args: { enabled: boolean }): null {
   return null;
 }
 
+/**
+ * 安装进度快照：下载/安装跑在主进程，渲染层页面切走再回来时只能靠这里
+ * 续上进度（事件是瞬时的，组件卸载期间会错过）。`seq` 让渲染层丢弃比本地
+ * 已应用事件更旧的查询结果。
+ */
+export type UpdateInstallState = {
+  running: boolean;
+  phase: string;
+  done: number;
+  total: number;
+  message: string;
+  error: string | null;
+  seq: number;
+};
+
+let installState: UpdateInstallState = {
+  running: false,
+  phase: "idle",
+  done: 0,
+  total: 0,
+  message: "",
+  error: null,
+  seq: 0,
+};
+
 function emitProgress(phase: string, done: number, total: number, message: string): void {
-  emitToWindows("update:progress", { phase, done, total, message });
+  installState = {
+    running: phase === "download" || phase === "install",
+    phase,
+    done,
+    total,
+    message,
+    error: phase === "error" ? message : null,
+    seq: installState.seq + 1,
+  };
+  emitToWindows("update:progress", { ...installState });
 }
 
 /** 当前平台安装包直链：Electron 专用键优先，退回旧壳通用键 */
@@ -281,7 +315,6 @@ let installing = false;
  * 与具体版本，不需要在构建时硬编码渠道地址。
  */
 async function installWindowsUpdate(): Promise<null> {
-  if (installing) throw new Error("更新正在进行中");
   installing = true;
   // 只有真正交给 NSIS 安装器后才保持锁；回退网页下载 / 失败都要解锁。
   // restoreAutomation 是提前杀 sidecar 后的补偿：没交接成功就把调度器
@@ -290,6 +323,7 @@ async function installWindowsUpdate(): Promise<null> {
   let restoreAutomation: (() => void) | null = null;
   try {
     if (!app.isPackaged) throw new Error("开发模式下不支持应用内升级");
+    emitProgress("download", 0, 0, "准备下载更新…");
     const current = app.getVersion();
     const channel = channelOf(current);
     let m = cachedManifest(channel);
@@ -393,7 +427,21 @@ async function installWindowsUpdate(): Promise<null> {
  * 失败时按前端语义抛错，前端会退回清单里的下载直链 / Release 页。
  */
 export async function updateInstall(): Promise<null> {
-  if (process.platform === "win32") return installWindowsUpdate();
+  if (process.platform === "win32") {
+    // 重复触发（典型是页面切回来后又点了一次）不能报错：用户要的是继续
+    // 挂到已有下载上，而不是看到“下载失败、去网页下载”。进度快照照常
+    // 由事件与 `update_install_status` 提供。
+    if (installing) {
+      logInfo("[update] install already in progress, ignoring duplicate request");
+      return null;
+    }
+    try {
+      return await installWindowsUpdate();
+    } catch (err) {
+      emitProgress("error", 0, 0, errorText(err));
+      throw err;
+    }
+  }
   const current = app.getVersion();
   const channel = channelOf(current);
   let m = cachedManifest(channel);
@@ -401,7 +449,17 @@ export async function updateInstall(): Promise<null> {
     await updateCheck({ force: true });
     m = cachedManifest(channel);
   }
-  return openDownloadPage(m, current);
+  try {
+    return await openDownloadPage(m, current);
+  } catch (err) {
+    emitProgress("error", 0, 0, errorText(err));
+    throw err;
+  }
+}
+
+/** 当前安装进度（关于页挂载时补齐卸载期间错过的 `update:progress` 事件） */
+export function updateInstallStatus(): UpdateInstallState {
+  return { ...installState };
 }
 
 export function setupUpdateCommands(register: (name: string, fn: (args: any) => any) => void): void {
@@ -409,4 +467,5 @@ export function setupUpdateCommands(register: (name: string, fn: (args: any) => 
   register("update_skip_version", (a) => updateSkipVersion(a));
   register("update_set_auto_check", (a) => updateSetAutoCheck(a));
   register("update_install", () => updateInstall());
+  register("update_install_status", () => updateInstallStatus());
 }
