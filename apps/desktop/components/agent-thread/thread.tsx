@@ -45,6 +45,7 @@ import {
 } from "@/lib/pi/pi-thread-navigate";
 import { piSessionIdForThread } from "@/lib/pi/pi-thread-adapter";
 import { ThreadViewport } from "./thread-viewport";
+import { DelegationSourceNote } from "./delegation-source-note";
 import { TurnSlot, TurnTimingRecorder } from "./turn-summary";
 import { ViewportScrollManager } from "./viewport-scroll-manager";
 import { PromoteTopAnchor } from "./promote-top-anchor";
@@ -282,6 +283,10 @@ export const Thread = memo(function Thread({
           data-slot="aui_message-group"
           className="mb-14 flex flex-col gap-y-6 empty:hidden"
         >
+          {/* 派发来源提示：贴首条用户气泡上方、右侧同一列——与「已并入当前
+              回复」提示同位置（用户明确要求）。只由快照 metadata 驱动，不进
+              转录与模型上下文。 */}
+          <DelegationSourceNote />
           <ThreadPrimitive.Messages>
             {({ message }) => {
               const inner =

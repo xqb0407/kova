@@ -9,6 +9,7 @@
  * - abortRun：中止单线程 run 的全部在飞内容（父代理/子代理/审批/提问/压缩）。
  * - mgmtResolveSession：自动化 runner 经管理队列预建会话。
  */
+import { randomUUID } from "node:crypto";
 import { logAt, logErr } from "../log";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { Agent, AgentMessage } from "@earendil-works/pi-agent-core";
@@ -43,6 +44,7 @@ import {
   type TurnSnapshot,
 } from "../agent/assembly";
 import {
+  applyMode,
   clearPendingToolApprovals,
   drainPromptUpdates,
   queuePromptUpdates,
@@ -50,6 +52,7 @@ import {
   renderPromptUpdate,
   syncRunPrompt,
 } from "../agent/modes";
+import { invalidateGitSnapshots } from "../agent/git-prompt";
 import { pauseGoalOnTurnError, syncGoalOnUserPrompt } from "../goal/goal";
 import { emitPlanningState } from "../agent/modes";
 import { cancelPendingMcpApprovals } from "../mcp/mcp-tools";
@@ -64,6 +67,7 @@ import {
   sendChunk,
   sendErrorChunk,
   sendEventChunk,
+  sendSessionsChanged,
   setActiveReqId,
   beginRun,
 } from "./stream";
@@ -88,6 +92,7 @@ import {
   settleSteerDelivery,
 } from "../sessions/steer-delivery";
 import {
+  findRunBySession,
   isModelUnavailable,
   noteActiveTurn,
   rebindRunThread,
@@ -96,6 +101,8 @@ import {
   sanitizeRemoteTargetInput,
   whenThreadIdle,
 } from "../sessions/sessions";
+import { installSessionControlBridge } from "../sessions/session-control-bridge";
+import { controlDepthOf, setControlDepth } from "../sessions/session-control";
 import {
   appendTurnTimingRow,
   persist,
@@ -1676,3 +1683,54 @@ export async function runStopHooks(run: Running): Promise<HookDecision | undefin
     hookRunOptions(run),
   );
 }
+
+/* ------------------------- 跨会话调度桥 -------------------------
+ * 工具表在 resolve.ts 构建，而派发/中止在这里；通过叶子 bridge 注入避免
+ * resolve <-> prompt-pipeline 的模块环。桥只在 prompt 管线加载后存在，
+ * 纯测试或旧路径拿不到工具（fail closed）。
+ */
+installSessionControlBridge({
+  async createControlledSession(parent) {
+    // 新会话开局重采 git 快照，避免沿用父会话建会话时的旧分支/旧提交。
+    invalidateGitSnapshots();
+    const threadId = `session-control-${randomUUID()}`;
+    const depth = controlDepthOf(parent.sessionId) + 1;
+    const model = parent.agent.state.model;
+    const requestedModel = model ? { provider: model.provider, modelId: model.id } : null;
+    const target = await enqueueMgmt(() =>
+      resolveSession(
+        threadId,
+        undefined,
+        parent.persistedCwd || undefined,
+        undefined,
+        parent.projectId ?? undefined,
+        requestedModel,
+        null,
+        undefined,
+        depth,
+        parent.sessionId,
+      ),
+    );
+    setControlDepth(target.sessionId, depth);
+    // 受控会话固定执行档：plan/ask 会让子会话只读或停在问答，无法完成派活。
+    // 权限档位仍按新会话默认解析，不继承父会话的 yolo/审批选择。
+    if (target.mode !== "agent")
+      applyMode(target, "agent", { persistGlobal: false });
+    // 用 run 的真实驻留键：resolveSession 可能在反查/改绑后回填不同的键。
+    return { sessionId: target.sessionId, threadId: target.threadId };
+  },
+  async resolveExistingSession(sessionId) {
+    const resident = findRunBySession(sessionId);
+    if (resident) return { sessionId, threadId: resident.threadId };
+    const threadId = `session-control-${randomUUID()}`;
+    const target = await enqueueMgmt(() => resolveSession(threadId, sessionId));
+    return { sessionId: target.sessionId, threadId: target.threadId };
+  },
+  dispatch(requestId, msg, onOutcome) {
+    return dispatchPrompt(requestId, msg, onOutcome);
+  },
+  abort(sessionId, threadId) {
+    const run = running.get(threadId);
+    if (run && run.sessionId === sessionId) abortRun(run, threadId);
+  },
+});

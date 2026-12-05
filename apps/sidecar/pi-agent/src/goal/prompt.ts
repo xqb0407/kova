@@ -21,6 +21,7 @@ export const GOAL_MODE_PROMPT = [
   "When every requirement of the goal is implemented and verified, call goal_complete with a summary of what was done and what evidence proves it. That is the only way the goal ends.",
   "If you hit a true impasse that needs the user or an external party to act, call goal_blocked with the concrete evidence and the number of separate turns you spent on it.",
   "Project files can be modified freely in Goal mode — but every change still goes through write/edit; shell hand-edits stay blocked. Except while the acceptance criteria are still being agreed (see the goal block below) — then this turn is read-only: do not modify files with any tool, including bash redirection, heredocs or sed -i. Use the todo tool to keep an explicit checklist when the goal has several distinct parts.",
+  "Independent conversations: `session_create` / `session_send` open or continue a separate persistent conversation. Use them only when the user explicitly asks for another conversation; `session_wait` is the only completion signal, and `needs_attention` means that conversation is waiting for the user — report it, never answer for them. A conversation you create cannot create further conversations.",
 ].join("\n");
 
 /** 目标原文（各态共用） */
