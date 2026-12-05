@@ -165,14 +165,21 @@ describe("stdio 传输（fake server）", () => {
       contents: Array<{
         mimeType?: string;
         text?: string;
-        _meta?: { ui?: { csp?: { connectDomains?: string[] } } };
+        _meta?: { version?: number };
       }>;
     };
     expect(raw.contents[0]?.mimeType).toContain("text/html");
     expect(raw.contents[0]?.text).toContain("Fake MCP App");
-    expect(raw.contents[0]?._meta?.ui?.csp?.connectDomains).toContain(
-      "https://api.example.com",
+    expect(raw.contents[0]?._meta).toMatchObject({ version: 1 });
+    // CSP/权限按 MCP Apps 惯例挂在资源定义上（resources/list），不在 contents：
+    // 读取原始 contents 时 ui 为空是正常的，宿主要从清单合并（协议测试覆盖）
+    const snapshot = await mgr.listResources(def);
+    const appResource = snapshot.resources.find(
+      (resource) => resource.uri === "ui://fake/app.html",
     );
+    expect(appResource?._meta?.ui).toMatchObject({
+      csp: { connectDomains: ["https://api.example.com"] },
+    });
   });
 
   test("elicitation：form 映射到 Question 并按 schema 回传", async () => {

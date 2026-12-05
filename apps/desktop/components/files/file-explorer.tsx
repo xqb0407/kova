@@ -267,6 +267,12 @@ export interface FileExplorerProps {
   onCreated?: (kind: "file" | "folder", rel: string) => void;
   /** 单击文件是否直接打开/预览；false = 只选中，双击才打开（多选场景） */
   openOnSingleClick?: boolean;
+  /**
+   * 定位请求：值 = 根相对路径，nonce 变化即执行——展开该路径的全部祖先
+   * 目录并滚动到该行（懒加载补水在途时 FileTree 会随行出现重试）。给
+   * 「外部打开文件时在树里亮出来」用（VS Code auto-reveal 同款语义）。
+   */
+  revealPath?: { rel: string; nonce: number } | null;
 }
 
 /**
@@ -532,6 +538,7 @@ export const FileExplorer: FC<FileExplorerProps> = ({
   onActionsReady,
   onCreated,
   openOnSingleClick = true,
+  revealPath,
 }) => {
   const t = useT();
   useFileTreeWiring();
@@ -721,6 +728,32 @@ export const FileExplorer: FC<FileExplorerProps> = ({
     }
     writeTreeState(stateKey, { root: rootCwd, expanded, selected });
   }, [rootCwd, stateKey, expanded, selected]);
+
+  // reveal 定位（VS Code auto-reveal）：nonce 变化即展开目标路径的全部祖先
+  // 目录——懒加载树里行只在祖先展开、数据补水后才存在，FileTree 拿同一
+  // nonce 把该行滚进视口（行未就绪时随 rows 收敛重试）。展开结果照常写回
+  // 记忆槽（定位过的目录保持展开，与 VS Code 一致）；变更过滤期间祖先本就
+  // 强制展开，merge 为幂等，不产生额外展开项。
+  const revealNonceRef = useRef(0);
+  useEffect(() => {
+    if (!revealPath || !rootCwd) return;
+    if (revealPath.nonce === revealNonceRef.current) return;
+    revealNonceRef.current = revealPath.nonce;
+    const parts = revealPath.rel.split("/").filter(Boolean);
+    if (parts.length <= 1) return;
+    setExpanded((prev) => {
+      const merged = new Set(prev);
+      let changed = false;
+      for (let i = 1; i < parts.length; i += 1) {
+        const dir = parts.slice(0, i).join("/");
+        if (!merged.has(dir)) {
+          merged.add(dir);
+          changed = true;
+        }
+      }
+      return changed ? [...merged] : prev;
+    });
+  }, [revealPath, rootCwd]);
 
   // 补水：可见目录链缺缓存就拉（挂载、展开变化、失效 bump 后各收敛一次）
   useEffect(() => {
@@ -1374,6 +1407,7 @@ export const FileExplorer: FC<FileExplorerProps> = ({
             }
             expandedIds={viewExpanded}
             onExpandedChange={handleExpandedChange}
+            reveal={revealPath ? { value: revealPath.rel, nonce: revealPath.nonce } : null}
           >
             {children}
           </FileTree>

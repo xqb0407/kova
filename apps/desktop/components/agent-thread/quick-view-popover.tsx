@@ -78,6 +78,7 @@ import {
   openSubagentTab,
   parseDelegationIdFromResult,
   startSubagentRunsWatch,
+  stopSubagent,
   subagentElapsedSeconds,
   useSubagentRunsByToolCalls,
   type SubagentRunState,
@@ -164,7 +165,7 @@ export const QuickViewToggleButton: FC = () => {
       {runningBg > 0 ? (
         <span
           aria-label={`${runningBg} 个后台任务运行中`}
-          className="bg-foreground text-background absolute -right-1 -top-1 grid min-w-3.5 place-items-center rounded-full px-1 text-[10px] font-medium leading-3.5 tabular-nums"
+          className="bg-foreground text-background absolute -right-1 -top-1 grid min-w-3.5 place-items-center rounded-full px-1 text-3xs font-medium tabular-nums"
         >
           {runningBg}
         </span>
@@ -1093,6 +1094,8 @@ const SubagentRowItem: FC<{
 }> = ({ row, run }) => {
   const isRunning = run?.status === "running" && !run.expired;
   const avatar = useSubagentAvatar(row.agentName);
+  // 行内停止（后台任务不用先打开面板）：sidecar stop_subagent 幂等
+  const [stopping, setStopping] = useState(false);
   // 运行中每秒一拍刷新用时，条目结算后自动停（Task 工具行同款；
   // run store 的广播只按活动来，不按秒来）
   const [, setTick] = useState(0);
@@ -1144,13 +1147,13 @@ const SubagentRowItem: FC<{
   }
 
   return (
-    <li>
+    <li className="flex min-w-0 items-center gap-0.5">
       <button
         type="button"
         disabled={!delegationId}
         onClick={() => delegationId && openSubagentTab(delegationId, row.description || row.agentName)}
         className={cn(
-          "flex min-h-8 w-full items-center gap-2.5 rounded-lg px-2 py-1 text-left text-sm transition-colors",
+          "flex min-h-8 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2 py-1 text-left text-sm transition-colors",
           delegationId && "hover:bg-muted/70 cursor-pointer",
         )}
       >
@@ -1169,6 +1172,27 @@ const SubagentRowItem: FC<{
         </span>
         {statusNode}
       </button>
+      {/* 行内停止：不用先打开子智能体面板；只对运行中的委派显示 */}
+      {isRunning && delegationId ? (
+        <button
+          type="button"
+          aria-label="停止子智能体"
+          title={stopping ? "正在停止…" : "停止这个子智能体"}
+          disabled={stopping}
+          onClick={(event) => {
+            event.stopPropagation();
+            setStopping(true);
+            stopSubagent(delegationId)
+              .catch((error) => {
+                toast.error(error instanceof Error ? error.message : String(error));
+              })
+              .finally(() => setStopping(false));
+          }}
+          className="text-muted-foreground hover:text-destructive focus-visible:ring-ring/40 inline-flex size-6 shrink-0 items-center justify-center rounded-md transition-colors focus-visible:ring-2 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
+        >
+          <SquareIcon className="size-3" />
+        </button>
+      ) : null}
     </li>
   );
 };

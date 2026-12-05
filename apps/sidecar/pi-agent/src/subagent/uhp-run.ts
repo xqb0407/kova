@@ -33,8 +33,6 @@ type UhpSubagentRunOptions = {
   turnBase?: number;
   toolCallBase?: number;
   previousResponseId?: string | null;
-  /** Per-Task override; takes precedence over definition.uhp.model. */
-  modelOverride?: string | null;
 };
 
 type ItemState = {
@@ -146,8 +144,8 @@ export class UhpSubagentRun {
     const definition = this.opts.definition;
     const turnBase = this.opts.turnBase ?? 0;
     const toolCallBase = this.opts.toolCallBase ?? 0;
-    const modelId =
-      this.opts.modelOverride || definition.uhp?.model || definition.model || "uhp";
+    // 模型只认子代理定义（含设置页覆盖），不接受 Task 参数级覆盖。
+    const modelId = definition.uhp?.model || definition.model || "uhp";
 
     try {
       this.server = resolveUhpServer(definition.uhp?.server);

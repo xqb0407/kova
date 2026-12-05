@@ -349,6 +349,9 @@ const applySnapshot = (
           ...(m.attachments && m.attachments.length > 0
             ? { attachments: m.attachments }
             : {}),
+          // 来源随快照回放：队列条按 task 渲染，重发时恢复 internal
+          ...(m.source ? { source: m.source } : {}),
+          ...(m.taskCount !== undefined ? { taskCount: m.taskCount } : {}),
         })),
       followUp: (snapshot.metadata.queuedMessages ?? [])
         .filter((m) => m.mode === "followUp")
@@ -358,6 +361,9 @@ const applySnapshot = (
           ...(m.attachments && m.attachments.length > 0
             ? { attachments: m.attachments }
             : {}),
+          // 来源随快照回放：队列条按 task 渲染，重发时恢复 internal
+          ...(m.source ? { source: m.source } : {}),
+          ...(m.taskCount !== undefined ? { taskCount: m.taskCount } : {}),
         })),
       // 暂停位随快照恢复：暂停中刷新/重启，队列条保持暂停态；缺省 false
       paused: snapshot.metadata.queuePaused === true,

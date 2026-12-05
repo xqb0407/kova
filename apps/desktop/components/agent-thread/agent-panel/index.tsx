@@ -181,6 +181,11 @@ const PanelShell: FC<{
   const shellRef = useRef<HTMLDivElement>(null);
   const [barHidden, setBarHidden] = useState(false);
   const barHiddenRef = useRef(false);
+  /** MCP App pane 的「首次激活」台账：激活过一次就常驻隐藏，切走标签不卸载
+   *  （iframe 里的表单/画布状态得以保留，对齐浏览器 pane 的生命周期）。
+   *  没有台账会让恢复/切会话时把从未看过的 app 全部拉起来。 */
+  const seenMcpTabsRef = useRef<Set<string>>(new Set());
+  if (active?.type === "mcp-app") seenMcpTabsRef.current.add(active.id);
   useEffect(() => {
     const el = shellRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
@@ -306,13 +311,37 @@ const PanelShell: FC<{
             contentFrozenPx !== null ? { width: contentFrozenPx } : undefined
           }
         >
-          {/* 活动标签非浏览器：照常渲染该标签内容（key=tab.id 重挂载，组件内
-              状态标签私有；边界接管同一个 key——某个标签崩了只坏那一个） */}
-          {active && active.type !== "browser" ? (
+          {/* 活动标签非浏览器/非 MCP App：照常渲染该标签内容（key=tab.id 重挂载，
+              组件内状态标签私有；边界接管同一个 key——某个标签崩了只坏那一个）。
+              MCP App 走下面的常驻 pane，避免切标签销毁 iframe。 */}
+          {active && active.type !== "browser" && active.type !== "mcp-app" ? (
             <ErrorBoundary key={active.id} label={`面板标签「${tabTitle(active)}」`}>
               <TabContentView tab={active} />
             </ErrorBoundary>
           ) : null}
+          {/* 常驻 MCP App pane：激活过一次就留在树上，切走只隐藏不卸载。
+              与浏览器 pane 同款：非活动时绝对覆盖 + visibility 隐藏。 */}
+          {tabs
+            .filter(
+              (tab) => tab.type === "mcp-app" && seenMcpTabsRef.current.has(tab.id),
+            )
+            .map((tab) => {
+              const hidden = !active || active.id !== tab.id;
+              return (
+                <div
+                  key={tab.id}
+                  inert={hidden}
+                  className={cn(
+                    "h-full",
+                    hidden && "invisible pointer-events-none absolute inset-0",
+                  )}
+                >
+                  <ErrorBoundary label={`面板标签「${tabTitle(tab)}」`}>
+                    <TabContentView tab={tab} />
+                  </ErrorBoundary>
+                </div>
+              );
+            })}
           {/* 常驻浏览器 pane：非活动时绝对覆盖 + visibility 隐藏（不销毁元素，
               guest 页面状态得以保留；切回即原样显示，无需重新加载） */}
           {threadTabs.slice().sort((a, b) => a.threadId.localeCompare(b.threadId)).flatMap(({ threadId, tabs: ownedTabs }) => {

@@ -73,7 +73,7 @@ const MarkdownEditDialog: FC<{
           onValueChange={(v) => setTab(String(v))}
           className="min-h-0 min-w-0 flex-1 px-6 pt-4"
         >
-          <TabsList className="h-8 w-fit rounded-full p-[3px]">
+          <TabsList className="h-8 w-fit p-[3px]">
             <TabsTrigger
               value="edit"
               className="rounded-full px-3 py-0 text-ui leading-5"
@@ -99,7 +99,7 @@ const MarkdownEditDialog: FC<{
             </div>
           </TabsContent>
           <TabsContent value="preview" className="min-h-0">
-            <div className="bg-muted/60 h-full overflow-y-auto rounded-lg border p-4">
+            <div className="bg-muted/60 h-full overflow-y-auto overscroll-contain rounded-lg border p-4">
               {text.trim() ? (
                 <MarkdownText text={text} className="aui-md-panel" />
               ) : (

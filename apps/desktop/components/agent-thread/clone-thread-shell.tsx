@@ -335,7 +335,7 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
   const isNavigationClick = (target: EventTarget | null) =>
     target instanceof Element &&
     !!target.closest(
-      '[data-slot="aui_thread-list-item-trigger"], [data-slot="aui_thread-list-new"]',
+      '[data-slot="aui_thread-list-item-trigger"], [data-slot="aui_thread-list-new"], [data-slot="aui_thread-list-project-new"]',
     );
 
   const closeMobileSidebarAfterNavigation = (
@@ -407,7 +407,7 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
           // 拖动中的可见宽度由 ElasticRailHandle 直接写内联 width；松手
           // 弹簧落定后提交 railW，再把内联值交还给类/变量以便折叠动画。
           "bg-muted/55 relative hidden h-full shrink-0 flex-col overflow-hidden border-r min-[900px]:flex",
-          "transition-[width] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none",
+          "transition-[width] duration-300 ease-drawer motion-reduce:transition-none",
           railClassName,
           sidebarCollapsed ? "w-0" : "w-[var(--rail-w,18.25rem)]",
         )}
@@ -416,7 +416,7 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
           ref={railInnerRef}
           className={cn(
             "flex h-full w-[var(--rail-w,18.25rem)] shrink-0 flex-col",
-            "transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none",
+            "transition-transform duration-300 ease-drawer motion-reduce:transition-none",
             sidebarCollapsed ? "-translate-x-full" : "translate-x-0",
           )}
         >
@@ -514,11 +514,18 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
                   className={cn(
                     // hover 反馈交给 FluidHoverHighlight：压掉 ghost 变体
                     // 自带的 hover 底色，避免与高亮叠加
-                    "h-8 w-full text-sm  justify-between gap-2 rounded-md px-2.5  font-medium hover:bg-transparent dark:hover:bg-transparent group",
+                    // 字重/颜色与底部「设置」同一套：导航项统一 normal +
+                    // foreground/80（medium 在行密度高的侧栏里整体偏重），
+                    // hover/选中由 hover:text-foreground 与选中分支推到全亮
+                    "h-8 w-full text-sm justify-between gap-2 rounded-md px-2.5 font-normal text-foreground/80 hover:bg-transparent hover:text-foreground dark:hover:bg-transparent group",
                     // 选中态与会话行一致用 bg-hover（而不是 bg-selected）：
                     // 窗口材质/透明窗口下 --selected 会变成一块偏实的灰，
-                    // 与对话列表的选中观感不一致（同 thread-list 的选中口径）
-                    !item.isNew && !searchOpen && currentMenu === item.id ? "bg-hover " : "text-muted-foreground",
+                    // 与对话列表的选中观感不一致（同 thread-list 的选中口径）；
+                    // 文字推到全亮——底色之外再给一层「当前在这」的信号，
+                    // 未选中保持 /80
+                    !item.isNew && !searchOpen && currentMenu === item.id
+                      ? "bg-hover text-foreground"
+                      : "text-foreground/80",
                   )}
                   onClick={() => handleMenuClick(item)}
                   aria-label={item.label}
@@ -605,7 +612,10 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
             >
               <Button
                 variant="ghost"
-                className="h-8 w-full cursor-pointer justify-start gap-2 rounded-md px-2.5 text-sm font-normal hover:bg-transparent dark:hover:bg-transparent"
+                className={cn(
+                  "h-8 w-full cursor-pointer justify-start gap-2 rounded-md px-2.5 text-sm font-normal text-foreground/80 hover:bg-transparent hover:text-foreground dark:hover:bg-transparent",
+                  currentMenu === "settings" && "bg-hover text-foreground",
+                )}
                 onClick={() => {
                   setSearchOpen(false);
                   onOpenSettings?.();
@@ -622,8 +632,8 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
                 aria-label={t("chat.sidebar.remote")}
                 title={t("chat.sidebar.remote")}
                 className={cn(
-                  "shrink-0 font-normal hover:bg-transparent dark:hover:bg-transparent",
-                  currentMenu === "remote" && "bg-hover",
+                  "shrink-0 font-normal text-foreground/80 hover:bg-transparent hover:text-foreground dark:hover:bg-transparent",
+                  currentMenu === "remote" && "bg-hover text-foreground",
                 )}
                 onClick={() => setActiveMenu(currentMenu === "remote" ? "" : "remote")}
               >
@@ -637,8 +647,8 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
                 aria-label={t("chat.sidebar.usageStats")}
                 title={t("chat.sidebar.usageStats")}
                 className={cn(
-                  "shrink-0 font-normal hover:bg-transparent dark:hover:bg-transparent",
-                  currentMenu === "usage" && "bg-hover",
+                  "shrink-0 font-normal text-foreground/80 hover:bg-transparent hover:text-foreground dark:hover:bg-transparent",
+                  currentMenu === "usage" && "bg-hover text-foreground",
                 )}
                 onClick={() => setActiveMenu(currentMenu === "usage" ? "" : "usage")}
               >
@@ -690,7 +700,7 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
                   <Button
                     variant="ghost"
                     className={cn(
-                      "h-8 w-full justify-start gap-2 rounded-md px-2.5 text-sm font-normal hover:bg-transparent dark:hover:bg-transparent",
+                      "h-8 w-full justify-start gap-2 rounded-md px-2.5 text-sm font-normal text-foreground/80 hover:bg-transparent dark:hover:bg-transparent hover:text-foreground",
                       !item.isNew && !searchOpen && currentMenu === item.id && "bg-hover",
                     )}
                     onClick={() => handleMenuClick(item)}
@@ -760,7 +770,7 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
               >
                 <Button
                   variant="ghost"
-                  className="h-8 w-full justify-start gap-2 rounded-md px-2.5 text-sm font-normal hover:bg-transparent dark:hover:bg-transparent"
+                  className="h-8 w-full justify-start gap-2 rounded-md px-2.5 text-sm font-normal text-foreground/80 hover:bg-transparent hover:text-foreground dark:hover:bg-transparent"
                   onClick={() => {
                     setSearchOpen(false);
                     setMobileOpen(false);
@@ -778,8 +788,8 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
                 <Button
                   variant="ghost"
                   className={cn(
-                    "h-8 w-full justify-start gap-2 rounded-md px-2.5 text-sm font-normal hover:bg-transparent dark:hover:bg-transparent",
-                    currentMenu === "remote" && "bg-hover",
+                    "h-8 w-full justify-start gap-2 rounded-md px-2.5 text-sm font-normal text-foreground/80 hover:bg-transparent hover:text-foreground dark:hover:bg-transparent",
+                    currentMenu === "remote" && "bg-hover text-foreground",
                   )}
                   onClick={() => {
                     setSearchOpen(false);

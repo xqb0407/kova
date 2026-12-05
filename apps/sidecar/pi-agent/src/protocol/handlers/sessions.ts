@@ -46,8 +46,9 @@ import {
   isAutoContinueMessage,
   isCapabilityReminderMessage,
   isGoalInternalMessage,
+  isInternalAgentReportMessage,
   isSubagentAlertMessage,
-  isSubagentReportMessage,
+  isTaskReportMessage,
   stripImGroupPrompt,
 } from "pi-protocol";
 import { dropSessionInteractions } from "../../sessions/pending-interactions";
@@ -119,6 +120,8 @@ import {
   getDelegationSnapshot,
   pushActivity,
   resumeDelegation,
+  stopDelegationsForSession,
+  stopDelegationById,
 } from "../../subagent/subagent";
 import {
   applyProjectBindingToRun,
@@ -253,6 +256,10 @@ async function deleteOneSession(sessionId: string): Promise<void> {
   await stopBgTasksForSession(sessionId).catch((err) =>
     logErr("delete_session: bg task cleanup failed:", err),
   );
+  // detached 委派（Task runInBackground）同理：用户 Stop 杀不到它们，会话行
+  // 一删就是无人认领的模型调用。先登记墓碑再中止——墓碑让随后的迟到 settle
+  // 跳过投递与 Inbox（行里的 sessionId 已无人能打开）。
+  stopDelegationsForSession(sessionId);
   // 排队 prompt 同清：会话已删，残留队列项没有合法去处——接力泵弹出后前端
   // 重发的 prompt 只会以 session not found 失败（显式 sessionId 的
   // resolveSession 不懒建），白白制造错误气泡；无 sessionId 的恢复项更会
@@ -1015,6 +1022,27 @@ export const handlers: Record<string, CommandHandler> = {
     });
   },
 
+  stop_subagent: async (reqId, msg) => {
+    // 面板/Inbox 急停一条委派（detached 后台任务的唯一常规停止入口；路由端把
+    // 本命令放急停区不进管理队列，理由同 stop_bg_task）。已终态幂等 ok。
+    const delegationId = String(msg.delegationId ?? "");
+    if (!delegationId) throw new Error("stop_subagent: delegationId is required");
+    // owner run 可能已不在驻留表（任务结算中/会话未物化）：undefined 时只
+    // abort——那种情况下也没有挂起的审批可清
+    const record = findDelegationRecord(delegationId);
+    const ownerRun = record?.ownerSession
+      ? findRunBySession(record.ownerSession.sessionId)?.run
+      : undefined;
+    const error = stopDelegationById(delegationId, ownerRun);
+    if (error) throw new Error(error);
+    send({
+      id: reqId,
+      type: "subagent_stop_result",
+      delegationId: findDelegationRecord(delegationId)?.delegationId ?? delegationId,
+      ok: true,
+    });
+  },
+
   new_session: async (reqId, msg) => {
     // 新会话开局重采 git 快照：快照段文案承诺 "at the start of this conversation"，
     // 缓存表不清就会沿用上一会话建会话时的旧分支/旧提交（见 agent/git-prompt.ts）
@@ -1463,11 +1491,29 @@ export const handlers: Record<string, CommandHandler> = {
       // 哨兵 user 行必须与 toUiMessage 同口径按前缀隐藏——快照直出原生行，
       // 此前不滤曾把裸前缀当用户提问上屏（桌面气泡泄漏）。
       const truncationStopped = isTruncationStoppedRow(m, visibleMessages[mi + 1]);
+      if (isTaskReportMessage(m.agent)) {
+        // 后台任务报告是父轮结束后的新一轮：不能整行丢掉——丢掉后 AUI 按
+        // user 行分轮时两轮并成一轮，父轮正文会被收进「本轮过程」。这里下落
+        // 一条无正文的边界消息（data part），前端投影渲染成「后台任务已结束」
+        // 分隔线，同时保住轮次分组；哨兵文本不进快照。
+        const original = m.agent as { timestamp?: unknown };
+        messages.push({
+          role: "user",
+          content: [{ type: "data", name: "taskReport", data: {} }],
+          ...(typeof original.timestamp === "number"
+            ? { timestamp: original.timestamp }
+            : {}),
+          __seq: m.seq,
+          __taskReport: true,
+        } as SnapMessage);
+        pushModelChangesThrough(m.seq);
+        continue;
+      }
+      if (isInternalAgentReportMessage(m.agent)) continue;
       if (
         isAutoContinueMessage(m.agent) ||
         isGoalInternalMessage(m.agent) ||
         isCapabilityReminderMessage(m.agent) ||
-        isSubagentReportMessage(m.agent) ||
         isSubagentAlertMessage(m.agent)
       )
         continue;
@@ -1536,6 +1582,9 @@ export const handlers: Record<string, CommandHandler> = {
       ...(item.attachments && item.attachments.length > 0
         ? { attachments: item.attachments }
         : {}),
+      // 来源随快照回放：刷新后队列条仍按「后台任务已完成」渲染，不显示哨兵正文
+      ...(item.source ? { source: item.source } : {}),
+      ...(item.taskCount !== undefined ? { taskCount: item.taskCount } : {}),
     }));
     const hostUiRequests = (beforeSeq === undefined ? scan.pending : []).flatMap((it): unknown[] => {
       if (it.kind !== "permission") return [];

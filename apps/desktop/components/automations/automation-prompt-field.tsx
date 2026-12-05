@@ -82,11 +82,11 @@ export const AutomationPromptField: FC<{
       <TextBridge initial={value} onChange={onChange} />
       <ComposerPrimitive.TriggerPopoverRoot>
         <ComposerPrimitive.Root
-          // 与会话 composer 同一张皮：玻璃卡壳（--composer-bg/85 + 毛玻璃 + 圆角
-          // token）。--composer-radius/padding 挂在会话根的内联变量，这里不在
-          // 会话子树里，按 subagent-tab 同款给回退（1rem / 12px = composer 默认）
+          // 保留 composer 的圆角/内边距/白底细边，但正文收到 text-sm：这一页
+          // 是 14px 表单，16px 正文会压过 18px 页标题、和 14px 小节标题打架
+          // （--composer-radius/padding 只在会话子树挂载，这里给同款回退值）
           className={cn(
-            "relative rounded-lg  border border-border/40  flex w-full cursor-text flex-col gap-1.5   p-2 bg-muted/50",
+            "relative flex w-full cursor-text flex-col gap-1.5 rounded-[var(--composer-radius,1rem)] border border-border/50 bg-background p-[var(--composer-padding,0.75rem)]",
             directiveChipVariants,
             className,
           )}
@@ -95,9 +95,9 @@ export const AutomationPromptField: FC<{
             standalone
             submitMode="none"
             placeholder={placeholder}
-            // 输入区与 composer 同规格：min-h-12 / text-base / placeholder
-            // 0.9375rem；限高同 composer 的 cm-editor max-h-48
-            className="aui-composer-input bord relative min-h-12 w-full px-2 py-1 text-sm leading-6 [&_.cm-editor]:bg-transparent [&_.cm-editor]:outline-none [&_.cm-editor]:max-h-48 [&_.cm-placeholder]:pointer-events-none [&_.cm-placeholder]:truncate [&_.cm-placeholder]:text-[0.9375rem] [&_.cm-scroller]:overscroll-contain [&_.cm-scroller]:overflow-y-auto"
+            // 表单档：min-h-12 / text-sm / placeholder 0.875rem；限高同
+            // composer 的 cm-editor max-h-48
+            className="aui-composer-input relative min-h-12 w-full px-2 py-1 text-sm leading-6 [&_.cm-editor]:bg-transparent [&_.cm-editor]:outline-none [&_.cm-editor]:max-h-48 [&_.cm-placeholder]:pointer-events-none [&_.cm-placeholder]:truncate [&_.cm-placeholder]:text-[0.875rem] [&_.cm-scroller]:overscroll-contain [&_.cm-scroller]:overflow-y-auto"
           />
           {footer ? (
             <div className="flex flex-wrap items-center gap-1">{footer}</div>

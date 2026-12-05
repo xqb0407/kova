@@ -276,34 +276,62 @@ export function needsLengthContinuation(message: AgentMessage): boolean {
   );
 }
 
-/** 该轮是否为"provider 流中断且无 toolCall"：可重试类错误（网络/限流/5xx/流被
- *  掐断）才算——配额、鉴权这类确定性失败不自动续（重发只会再撞同一堵墙）。 */
+/** 该轮是否为可重试的 provider 流中断（网络/限流/5xx/流被掐断）——配额、鉴权
+ *  这类确定性失败不自动续（重发只会再撞同一堵墙）。
+ *
+ *  带 toolCall 也允许续：agent-loop 在 stopReason=error 分支直接结束本轮，
+ *  这条 assistant 消息里的工具调用**从未执行**；续跑提示会明确要求只补发未执行
+ *  的调用，并给 write 大文件分段指令。旧实现一律拦掉，导致「模型正在生成大文件
+ *  write 参数时流被 120s 掐断」只能手动重试，任务卡死。 */
 export function needsStreamBreakContinuation(message: AgentMessage): boolean {
   const m = message as {
     role?: string;
     stopReason?: string;
     errorMessage?: string;
-    content?: { type: string }[];
   };
   if (m?.role !== "assistant" || m.stopReason !== "error") return false;
-  if (!Array.isArray(m.content) || m.content.some((c) => c.type === "toolCall")) {
-    return false;
-  }
   return classifyAgentError(m.errorMessage ?? "").retriable === true;
+}
+
+/** 流中断消息里的工具名（error 轮的工具调用不会执行，续跑提示据此点名） */
+export function failedToolCallNames(message: AgentMessage): string[] {
+  const content = (message as { content?: unknown }).content;
+  if (!Array.isArray(content)) return [];
+  const names = new Set<string>();
+  for (const block of content) {
+    if (!block || typeof block !== "object") continue;
+    const b = block as { type?: unknown; name?: unknown };
+    if (b.type === "toolCall" && typeof b.name === "string" && b.name) {
+      names.add(b.name);
+    }
+  }
+  return [...names];
 }
 
 /** 构造续跑消息：user 角色 + 哨兵前缀（UI 双面不可见，见 AUTO_CONTINUE_PREFIX）。
  *  continues 为本次是第几次续跑（1 起）：实测弱模型会把整轮输出预算烧在
  *  reasoning 上被再切断（3 连 length、每轮 2 万+字符纯思考），第 2 次起
  *  追加反长思考指引——仿 prompt-pipeline 截断 toolCall hint 的就地自愈文风。
- *  reason="stream" 时措辞换成"连接中断"，并明确叫模型别道歉/别复述。 */
+ *  reason="stream" 时措辞换成"连接中断"，并明确叫模型别道歉/别复述。
+ *  failedTools 是流中断时消息里未执行的工具名：点名要求补发，命中 write 时
+ *  强制分段（上游常见 120s 上限，整文件重写很容易在参数生成阶段被掐断）。 */
 export function makeAutoContinueMessage(
   continues: number,
   reason: ContinuationReason = "length",
+  failedTools: readonly string[] = [],
 ): AgentMessage {
+  const tools = [...new Set(failedTools.filter((name) => typeof name === "string" && name))];
+  const writeHint = tools.includes("write")
+    ? "\n写入大文件必须分段：先用 write 的 mode=\"overwrite\" 写骨架，再用 mode=\"append\" 分块补全；单次内容不要超过约 8KB，不要一次重写整份大文件。不要先做长篇思考再一次性写完整文件，直接开始第一段 write。"
+    : "";
+  const toolHint =
+    reason === "stream" && tools.length > 0
+      ? `\n\n上一次回复中的工具调用（${tools.join("、")}）没有执行，参数可能不完整；请重新发起完整调用。不要重复已经执行完成并拿到结果的工具调用。${writeHint}`
+      : "";
   const escalation =
     continues >= 2
-      ? "\n\n输出预算有限：不要再进行长篇思考（reasoning），先输出正文或立即发起工具调用；大文件写入拆成多次较小的调用。"
+      ? "\n\n输出预算有限：不要再进行长篇思考（reasoning），先输出正文或立即发起工具调用。" +
+        (tools.includes("write") ? "" : "大文件写入拆成多次较小的调用。")
       : "";
   const opener =
     reason === "stream"
@@ -320,7 +348,7 @@ export function makeAutoContinueMessage(
     content: [
       {
         type: "text",
-        text: AUTO_CONTINUE_PREFIX + opener + closing + escalation,
+        text: AUTO_CONTINUE_PREFIX + opener + closing + toolHint + escalation,
       },
     ],
     timestamp: Date.now(),

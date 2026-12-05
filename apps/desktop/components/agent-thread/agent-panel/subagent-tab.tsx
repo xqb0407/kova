@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useRef, useState, type FC } from "react";
-import { ArrowUpIcon, BotIcon, LoaderCircleIcon } from "lucide-react";
+import { useEffect, useState, type FC } from "react";
+import { BotIcon, LoaderCircleIcon, SquareIcon } from "lucide-react";
 import {
-  sendSubagentMessage,
+  stopSubagent,
   subagentElapsedSeconds,
   useSubagentRun,
   type SubagentRunState,
@@ -11,8 +11,9 @@ import {
 import { useSubagentAvatar } from "@/lib/subagent/subagents";
 import { SubagentAvatar } from "@/components/custom-ui/subagent-avatar";
 import { DotMatrix } from "@/components/ui/dot-matrix";
+import { toast } from "@/components/ui/toast";
 import type { PanelTab } from "@/lib/panels/panel-tabs";
-import { cn } from "@/lib/utils";
+import { SubagentComposer } from "./subagent-composer";
 import { SubagentConversation } from "./subagent-conversation";
 import { TabEmpty } from "./tab-empty";
 
@@ -41,6 +42,7 @@ const RunHeader: FC<{ run: SubagentRunState }> = ({ run }) => {
   const avatar = useSubagentAvatar(run.agentName);
   // 运行中每秒一拍刷新用时
   const [, setTick] = useState(0);
+  const [stopping, setStopping] = useState(false);
   useEffect(() => {
     if (!running) return;
     const timer = setInterval(() => setTick((x) => x + 1), 1000);
@@ -59,6 +61,20 @@ const RunHeader: FC<{ run: SubagentRunState }> = ({ run }) => {
         ]
           .filter(Boolean)
           .join(" · ");
+  // detached 后台任务：用户 Stop 停不掉它（设计如此），这里的停止按钮是唯一
+  // 常规取消入口（走 stop_subagent 协议命令，sidecar 侧幂等）
+  const stop = async () => {
+    if (stopping) return;
+    setStopping(true);
+    try {
+      await stopSubagent(run.delegationId);
+    } catch {
+      // 请求失败（sidecar 不可用/记录已清）：按钮复位并提示，不抛未处理 rejection
+      toast.error("停止失败，请重试");
+    } finally {
+      setStopping(false);
+    }
+  };
   return (
     <div className="px-4 py-2">
       <div className="flex min-w-0 items-center gap-2">
@@ -74,6 +90,12 @@ const RunHeader: FC<{ run: SubagentRunState }> = ({ run }) => {
         <span className="truncate font-mono text-sm">
           {run.agentName || "子智能体"}
         </span>
+        {/* 后台任务徽标：标记跨轮存活（用户 Stop 停不掉，要显式取消） */}
+        {run.mode === "detached" ? (
+          <span className="bg-muted text-muted-foreground shrink-0 rounded px-1 py-0.5 text-[0.625rem] leading-3 font-medium">
+            后台
+          </span>
+        ) : null}
         {/* 运行指示与侧栏会话行同源（DotMatrix loading），不再用转圈图标 */}
         {running ? (
           <DotMatrix
@@ -83,110 +105,23 @@ const RunHeader: FC<{ run: SubagentRunState }> = ({ run }) => {
           />
         ) : null}
         <span className="text-muted-foreground ml-auto shrink-0 text-xs">{statusSuffix}</span>
+        {/* 停止按钮只在 running 显示：detached 必需，attached 与 TaskStop 等价 */}
+        {running ? (
+          <button
+            type="button"
+            onClick={() => void stop()}
+            disabled={stopping}
+            aria-label="停止子智能体"
+            title={stopping ? "正在停止…" : "停止这个子智能体"}
+            className="text-muted-foreground hover:text-destructive focus-visible:ring-ring/40 inline-flex size-6 shrink-0 items-center justify-center rounded-md transition-colors focus-visible:ring-2 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
+          >
+            <SquareIcon className="size-3" />
+          </button>
+        ) : null}
       </div>
       <p className="text-muted-foreground/70 mt-1 text-xs tabular-nums">
         {run.turns} 轮 · {run.toolCalls} 工具调用
       </p>
-    </div>
-  );
-};
-
-/** 对话页底部输入行：running=插话（下个边界消费），finished=resume 续聊 */
-const MessageInputRow: FC<{ run: SubagentRunState }> = ({ run }) => {
-  const [text, setText] = useState("");
-  const [sending, setSending] = useState(false);
-  const [error, setError] = useState<string | undefined>();
-  const inputRef = useRef<HTMLTextAreaElement>(null);
-  const expired = run.expired;
-  const running = run.status === "running";
-  // 终态但没留下历史 = 续聊只会凭空重开（模型看不到之前做过什么），
-  // 输入行禁用并说清原因，而不是发出去才在下面报错。
-  const cannotResume = !running && !run.canResume;
-
-  const send = async () => {
-    const body = text.trim();
-    if (!body || sending) return;
-    setSending(true);
-    setError(undefined);
-    try {
-      await sendSubagentMessage(run.delegationId, body);
-      setText("");
-      inputRef.current?.focus();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSending(false);
-    }
-  };
-
-  const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-      e.preventDefault();
-      void send();
-    }
-  };
-
-  const hint = running
-    ? "发送后将在子智能体下一步送达"
-    : "发送将以此会话的上下文继续运行";
-
-  // 终态但无存档 / 记录已过期：不摆一个发不出去的输入框，直接说明无法续聊
-  if (expired || (!running && cannotResume)) {
-    return (
-      <div className="border-t px-3 py-2 text-xs text-muted-foreground">
-        {expired
-          ? "运行记录已过期，无法继续对话"
-          : run.status === "interrupted"
-            ? "运行被中断且上下文未存档，无法续聊；请重新派发子任务"
-            : "此委派没有可续聊的存档历史；请重新派发子任务"}
-      </div>
-    );
-  }
-
-  return (
-    <div className="px-3 py-2">
-      {/* 与主 composer（含辅助会话的追问框）同一套壳：玻璃卡 + 输入区 + 操作行。
-          面板里没有 --composer-radius 时回退 1rem；发送键用强调色实心圆角键，
-          空草稿/发送中禁用，取代原先裸 textarea + 灰底小箭头 */}
-      <div
-        className="focus-within:border-border/60 dark:focus-within:border-muted-foreground/25 cursor-text rounded-[var(--composer-radius,1rem)] border border-border/50 bg-(--composer-bg)/85 p-2 shadow-[0_1px_8px_rgb(0_0_0/0.04),0_1px_2px_rgb(0_0_0/0.03)] backdrop-blur-sm backdrop-saturate-110 transition-[border-color,background-color,box-shadow] dark:shadow-[0_1px_8px_rgb(0_0_0/0.16)]"
-        onClick={() => inputRef.current?.focus()}
-      >
-        <textarea
-          ref={inputRef}
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={onKeyDown}
-          disabled={sending}
-          rows={1}
-          aria-label="给子智能体发送消息"
-          placeholder={running ? "插话给子智能体…" : "继续对话…"}
-          className="placeholder:text-muted-foreground max-h-32 min-h-6 w-full resize-none bg-transparent px-0.5 py-1 text-sm leading-5 outline-none [field-sizing:content] disabled:opacity-50"
-        />
-        <div className="mt-1 flex items-center justify-end gap-2">
-          {/* <span
-            className="text-muted-foreground/65 min-w-0 truncate text-[0.6875rem] leading-4"
-            title={hint}
-          >
-            {hint}
-          </span> */}
-          <button
-            type="button"
-            onClick={() => void send()}
-            disabled={sending || !text.trim()}
-            aria-label="发送"
-            title="发送（Enter）"
-            className="bg-primary text-primary-foreground hover:bg-primary/85 focus-visible:ring-ring/40 inline-flex size-8 shrink-0 items-center justify-center rounded-lg shadow-sm transition-[background-color,opacity,transform] focus-visible:ring-2 focus-visible:outline-none active:scale-95 disabled:pointer-events-none disabled:opacity-40"
-          >
-            {sending ? (
-              <LoaderCircleIcon className="size-4 animate-spin" />
-            ) : (
-              <ArrowUpIcon className="size-4" />
-            )}
-          </button>
-        </div>
-      </div>
-      {error ? <p className="text-destructive mt-1 text-xs">{error}</p> : null}
     </div>
   );
 };
@@ -211,7 +146,7 @@ export const SubagentTab: FC<{ tab: PanelTab }> = ({ tab }) => {
     <div className="flex h-full flex-col">
       <RunHeader run={run} />
       <SubagentConversation run={run} />
-      <MessageInputRow run={run} />
+      <SubagentComposer run={run} />
     </div>
   );
 };

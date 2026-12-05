@@ -117,7 +117,7 @@ export const ElementRefDialogHost: FC = () => {
                   复制
                 </button>
               </div>
-              <code className="bg-muted/50 max-h-24 overflow-auto rounded-md px-2 py-1 font-mono text-xs break-all">
+              <code className="bg-muted/50 max-h-24 overflow-auto overscroll-contain rounded-md px-2 py-1 font-mono text-xs break-all">
                 {payload.selector || "(无)"}
               </code>
             </div>
@@ -125,7 +125,7 @@ export const ElementRefDialogHost: FC = () => {
             {payload.text ? (
               <div className="flex min-w-0 flex-col gap-1">
                 <span className="text-muted-foreground text-xs">文本</span>
-                <div className="bg-muted/30 max-h-24 overflow-auto rounded-md px-2 py-1 text-xs whitespace-pre-wrap">
+                <div className="bg-muted/30 max-h-24 overflow-auto overscroll-contain rounded-md px-2 py-1 text-xs whitespace-pre-wrap">
                   {payload.text}
                 </div>
               </div>
@@ -143,7 +143,7 @@ export const ElementRefDialogHost: FC = () => {
                   复制
                 </button>
               </div>
-              <pre className="bg-muted/50 max-h-64 overflow-auto rounded-md px-2 py-1 font-mono text-xs leading-4 whitespace-pre-wrap break-all">
+              <pre className="bg-muted/50 max-h-64 overflow-auto overscroll-contain rounded-md px-2 py-1 font-mono text-xs leading-4 whitespace-pre-wrap break-all">
                 {payload.html || "(空)"}
               </pre>
             </div>

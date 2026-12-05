@@ -221,6 +221,16 @@ describe("挂载与审批门", () => {
     ]);
   });
 
+  test("Task 不接受 per-call model：模型只由子代理定义/设置决定", () => {
+    const tools = buildSubagentTools(makeRun(tmp), [], [], async () => {});
+    const parameters = toolByName(tools, "Task").parameters as {
+      properties?: Record<string, unknown>;
+    };
+    // 主模型曾照着工具描述里的示例自己传 "anthropic/claude-sonnet-4.5"，
+    // 把用户配好的子代理模型顶掉、委派直接失败。模型只认定义（含设置页覆盖）。
+    expect(parameters.properties && "model" in parameters.properties).toBe(false);
+  });
+
   test("save/delete 进审批门，list 不进", () => {
     expect(APPROVAL_REQUIRED_TOOLS.has(SUBAGENT_MGMT_TOOL_NAMES.save)).toBe(true);
     expect(APPROVAL_REQUIRED_TOOLS.has(SUBAGENT_MGMT_TOOL_NAMES.delete)).toBe(true);

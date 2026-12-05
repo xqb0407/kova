@@ -110,10 +110,10 @@ import {
   leaseWorktreeSession,
 } from "../storage/hostdb";
 import {
+  attachedDelegations,
   delegationAlertText,
   delegationResumeText,
   delegationWaitingForApproval,
-  runningDelegations,
   waitForDelegations,
 } from "../subagent/subagent";
 import { enqueueMgmt } from "./mgmt-queue";
@@ -982,14 +982,21 @@ async function runTurnBody(
   // 重排会把目标块写进系统提示词，晚一步这一轮的模型就看不到自己要做的是什么。
   // 取 msg.text 原话而非拼了附件提示行的 promptText：目标原文是用户亲手打的那段，
   // 不该把被拒附件的说明行算进目标。
-  syncGoalOnUserPrompt(
-    run,
-    String(msg.text ?? ""),
-    msg.goalMaxAutoTurns,
-    msg.goalAcceptanceMode,
-    msg.goalMaxDurationMinutes,
-  );
-  recordUserLibraryRefs(run.sessionId, String(msg.text ?? ""));
+  // internal 注入（[[task-report]] 后台报告 / automation 无人值守轮）不是用户
+  // 发言：不参与目标接管/记录，也不进资料库引用台账——否则一条后台报告就会
+  // 把进行中的目标暂停掉、把报告正文记成用户兴趣。UserPromptSubmit 钩子的
+  // 同款短路在 msg.internal 判定处（下发钩子前），这里是链路上的另外两处。
+  const isInternalPrompt = msg.internal === true;
+  if (!isInternalPrompt) {
+    syncGoalOnUserPrompt(
+      run,
+      String(msg.text ?? ""),
+      msg.goalMaxAutoTurns,
+      msg.goalAcceptanceMode,
+      msg.goalMaxDurationMinutes,
+    );
+    recordUserLibraryRefs(run.sessionId, String(msg.text ?? ""));
+  }
   // 目标刚建起来时工具表要跟着换：这一条路径是在 dispatch 过程里建目标的，而
   // state.tools 只在会话物化 / 切模式 / 几个设置项 reload 时重建——不补这一次，
   // 协商轮拿到的仍是上一阶段的表，goal_propose_criteria 不在里面（模型只能空转
@@ -1369,8 +1376,11 @@ async function runTurnBody(
       if (run.stopRequested) break;
       // 后台委派收敛循环（ADR 0089）：turn 结束时若还有运行中的子代理，等它们完成，
       // 把未投递的报告作为恢复 prompt 继续喂给父代理（同一条 reqId 消息流内续跑）。
+      // 只等 attached：detached（Task runInBackground）的父轮到此结束，其报告由
+      // delivery.ts 投递通道在任务完成后另行注入——这里也等的话「后台任务」就退化
+      // 回轮内并行了。
       while (!run.stopRequested) {
-        const pending = runningDelegations(run);
+        const pending = attachedDelegations(run);
         if (pending.length > 0) {
           const outcome = await waitForDelegations(pending, pending.length, null);
           if (run.stopRequested) break;
@@ -1580,7 +1590,12 @@ export function mgmtResolveSession(
   );
 }
 
-/** 中止单个线程的 run：父代理、后台子代理、挂起审批/提问与压缩请求全部结算 */
+/**
+ * 中止单个线程的 run：父代理、attached 子代理、挂起审批/提问与压缩请求全部
+ * 结算。detached（Task runInBackground）是显式的跨轮后台任务：用户 Stop 只
+ * 停当前轮，不连带取消它们——否则「后台」名不副实；取消走 TaskStop /
+ * stop_subagent 协议命令 / 面板停止按钮，删除会话走 stopDelegationsForSession。
+ */
 export function abortRun(run: Running, threadId: string): void {
   const alreadyStopped = run.stopRequested;
   run.stopRequested = true;
@@ -1603,7 +1618,7 @@ export function abortRun(run: Running, threadId: string): void {
   cancelPendingMcpElicitations(threadId);
   void cancelPendingMcpTasks(threadId);
   for (const d of run.delegations.values()) {
-    if (d.status === "running") {
+    if (d.status === "running" && d.mode !== "detached") {
       d.stopRequested = true;
       d.abort();
     }

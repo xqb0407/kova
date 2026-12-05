@@ -82,8 +82,8 @@ import {
   isAutoContinueMessage,
   isCapabilityReminderMessage,
   isGoalInternalMessage,
+  isInternalAgentReportMessage,
   isSubagentAlertMessage,
-  isSubagentReportMessage,
   type PendingInteraction,
   type QueueAttachment,
 } from "pi-protocol";
@@ -266,6 +266,10 @@ export type PiClientTransport = {
     goalAcceptanceMode?: "auto" | "manual" | "skip";
     /** goal 档建目标时的时长上限（分钟；0 = 不限；显式改过才带） */
     goalMaxDurationMinutes?: number;
+    /** 内部注入（后台任务报告重放）：sidecar 据此跳过用户发言路径 */
+    internal?: boolean;
+    /** 条目来源（队列条渲染/恢复标记） */
+    source?: "user" | "task";
   }): Promise<void>;
   /** 中断线程的运行轮 */
   abort(threadId: string): Promise<void>;
@@ -426,7 +430,7 @@ export class PiClientBase implements PiClient {
       isAutoContinueMessage(line) ||
       isGoalInternalMessage(line) ||
       isCapabilityReminderMessage(line) ||
-      isSubagentReportMessage(line) ||
+      isInternalAgentReportMessage(line) ||
       isSubagentAlertMessage(line);
     const threadId = snapshot.metadata.id;
     const threadRunning = snapshot.metadata.status === "running";
@@ -1215,6 +1219,8 @@ export class PiClientBase implements PiClient {
         steer,
         // 目标轮数上限只在 goal 档、且用户本次运行显式改过时才发。没改过就不带字段：
         // sidecar 按「会话偏好 → 默认」自己裁决，前端补默认值只会冲掉会话记忆
+        ...(input.internal ? { internal: true } : {}),
+        ...(input.source ? { source: input.source } : {}),
         ...(sessionModeSnapshot(threadId).mode === "goal"
           ? sendGoalCreationPrefs(threadId)
           : {}),
@@ -1306,6 +1312,8 @@ export class PiClientBase implements PiClient {
         text: string;
         sessionId?: string;
         attachments?: QueueAttachment[];
+        source?: "user" | "task";
+        taskCount?: number;
       } | null;
     } & PiResponse>({ type: "queue_pop", threadId });
     const popped = res.popped;
@@ -1316,6 +1324,9 @@ export class PiClientBase implements PiClient {
       ...(popped.attachments && popped.attachments.length > 0
         ? { attachments: popped.attachments }
         : {}),
+      // 来源随条目回放：接力泵重发据此恢复 internal（报告不能被当成用户发言）
+      ...(popped.source ? { source: popped.source } : {}),
+      ...(popped.taskCount !== undefined ? { taskCount: popped.taskCount } : {}),
     };
   }
 

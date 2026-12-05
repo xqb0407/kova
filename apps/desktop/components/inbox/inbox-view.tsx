@@ -2455,7 +2455,9 @@ export const InboxView: FC = () => {
                       </div>
                     ) : null}
                     </ContextMenuTrigger>
-                    <ContextMenuContent>
+                    {/* 默认 min-w-32（128px）对「图标 + 中文/英文标签」偏窄，
+                        对齐面板标签/面板视口右键菜单的 min-w-44。 */}
+                    <ContextMenuContent className="min-w-44">
                       <ContextMenuItem onClick={() => void handleMarkUnread(item)}>
                         <MailIcon className="size-4" />
                         {t("inbox.row.markUnread")}

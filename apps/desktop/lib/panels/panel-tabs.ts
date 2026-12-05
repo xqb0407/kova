@@ -3,6 +3,7 @@
 import { useSyncExternalStore } from "react";
 import { getPiChannel } from "@/lib/pi/pi-channel";
 import { clearPendingSideChatQuote } from "@/lib/side-chat/pending-quote";
+import type { McpAppLaunch } from "@/lib/mcp/mcp";
 
 /**
  * Agent 面板标签页 store(Codex 侧边面板同款形态),**按会话(线程)分桶**:
@@ -43,6 +44,8 @@ export type PanelTabType =
   | "loop"
   /** UI 插件面板：已装启用插件的面板贡献（agent open_plugin_panel 工具 / + 菜单 / 产物卡唤起） */
   | "plugin"
+  /** MCP App：工具结果 _meta.ui.resourceUri 对应的交互界面（工具行唤起，不进 + 菜单） */
+  | "mcp-app"
   /** 划词辅助会话：右侧并排一个隐藏子会话（区分/沿用父会话标签桶） */
   | "side-chat";
 
@@ -92,6 +95,10 @@ export type PanelTab = {
   line?: number;
   /** file 标签：行定位的非ce（同一行重复点击也重新滚动） */
   lineNonce?: number;
+  /** mcp-app 标签：工具结果携带的 MCP App 启动参数（server/ui:// resourceUri/
+   *  参数/工具结果）。只活在当前进程：工具结果快照不落 localStorage（参数可
+   *  能含敏感值，且过期结果不该回放），重启后从工具行重新打开。 */
+  mcpApp?: McpAppLaunch;
 };
 
 export type PanelTabsState = { tabs: PanelTab[]; activeId: string | null };
@@ -125,6 +132,7 @@ const VALID_TYPES = new Set<PanelTabType>([
   "loop",
   "plugin",
   "side-chat",
+  "mcp-app",
 ]);
 
 function validTab(raw: unknown): raw is PanelTab {
@@ -232,8 +240,12 @@ function persist(): void {
       const bucket = byThread[id];
       if (!bucket || bucket.tabs.length === 0) continue;
       // image 标签承载内联 data URL（单张可达数 MB），全量落盘会瞬间撑爆
-      // localStorage 配额；图片预览是临时态，重启后重新点击消息图片即可
-      const tabs = bucket.tabs.filter((t) => t.type !== "image");
+      // localStorage 配额；图片预览是临时态，重启后重新点击消息图片即可。
+      // mcp-app 同理且还带工具参数/结果（可能含敏感值）：它是某次工具结果的
+      // 交互视图，过期后也不该继续回放；重启后从工具行重新打开即可。
+      const tabs = bucket.tabs.filter(
+        (t) => t.type !== "image" && t.type !== "mcp-app",
+      );
       if (tabs.length === 0) continue;
       const activeId = tabs.some((t) => t.id === bucket.activeId)
         ? bucket.activeId
@@ -526,6 +538,7 @@ export type PanelTabExtra = Pick<
   | "pluginId"
   | "panelId"
   | "preview"
+  | "mcpApp"
 >;
 
 /** 打开一个新标签并激活(所有类型均可多开)；extra 携带视图数据上下文 */
