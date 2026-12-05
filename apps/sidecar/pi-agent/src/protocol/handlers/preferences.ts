@@ -52,7 +52,10 @@ import {
 } from "../../permissions/sandbox-config";
 import { invalidateSandboxPlans } from "../../permissions/sandbox-plan";
 import {
+  getBackgroundTaskReportMode,
+  getBackgroundTasksEnabled,
   getSubagentMaxConcurrency,
+  setBackgroundTaskSettings,
   setSubagentMaxConcurrency,
 } from "../../subagent/settings";
 import { applyBrowserConfig, getBrowserConfig } from "../../tools/browser-config";
@@ -356,16 +359,43 @@ export const handlers: Record<string, CommandHandler> = {
   },
 
   set_subagent_settings: async (reqId, msg) => {
-    const settings = (msg.settings ?? {}) as { maxConcurrency?: unknown };
+    const settings = (msg.settings ?? {}) as {
+      maxConcurrency?: unknown;
+      backgroundTasksEnabled?: unknown;
+      backgroundTaskReport?: unknown;
+    };
+    const prevBackground = getBackgroundTasksEnabled();
     const maxConcurrency = await setSubagentMaxConcurrency(settings.maxConcurrency);
-    send({ id: reqId, type: "subagent_settings", settings: { maxConcurrency } });
+    const backgroundTasks = await setBackgroundTaskSettings({
+      enabled: settings.backgroundTasksEnabled,
+      report: settings.backgroundTaskReport,
+    });
+    // 总开关翻转要整表重建：Task 的参数表（runInBackground 是否下发）在工具
+    // schema 组装时决定，不重建的话已开会话看不到翻转效果（browser 同款理由）
+    if (backgroundTasks.enabled !== prevBackground) {
+      const { reloadCapabilityTools } = await import("../../sessions/resolve");
+      await reloadCapabilityTools();
+    }
+    send({
+      id: reqId,
+      type: "subagent_settings",
+      settings: {
+        maxConcurrency,
+        backgroundTasksEnabled: backgroundTasks.enabled,
+        backgroundTaskReport: backgroundTasks.report,
+      },
+    });
   },
 
   get_subagent_settings: async (reqId) => {
     send({
       id: reqId,
       type: "subagent_settings",
-      settings: { maxConcurrency: getSubagentMaxConcurrency() },
+      settings: {
+        maxConcurrency: getSubagentMaxConcurrency(),
+        backgroundTasksEnabled: getBackgroundTasksEnabled(),
+        backgroundTaskReport: getBackgroundTaskReportMode(),
+      },
     });
   },
 

@@ -46,10 +46,9 @@ import {
   isCapabilityReminderText,
   isGoalInternalMessage,
   isGoalInternalText,
+  isInternalAgentReportText,
   isSubagentAlertMessage,
   isSubagentAlertText,
-  isSubagentReportMessage,
-  isSubagentReportText,
   parseImGroupPrompt,
   stripImGroupPrompt,
 } from "pi-protocol";
@@ -1105,8 +1104,8 @@ export function toUiMessage(msg: Message, seq: number): UIMessage | null {
     if (isGoalInternalText(up.text)) return null;
     // 能力装配的收尾提醒同口径隐藏（[[capability-reminder]] 哨兵）
     if (isCapabilityReminderText(up.text)) return null;
-    // 子代理后台报告注入同口径隐藏（[[subagent-report]] 哨兵；兼认旧版裸导语）
-    if (isSubagentReportText(up.text)) return null;
+    // agent 后台报告注入同口径隐藏（[[subagent-report]]/[[task-report]] 哨兵）
+    if (isInternalAgentReportText(up.text)) return null;
     // 子代理停滞提醒注入同口径隐藏（[[subagent-alert]] 哨兵）
     if (isSubagentAlertText(up.text)) return null;
     return { id: `msg-${seq}`, role: "user", parts: up.parts };
@@ -1208,8 +1207,8 @@ export function historyToUiMessages(
       if (isGoalInternalText(up.text)) continue;
       // 能力装配收尾提醒同口径隐藏（[[capability-reminder]] 哨兵）
       if (isCapabilityReminderText(up.text)) continue;
-      // 子代理后台报告注入同口径隐藏（[[subagent-report]] 哨兵；兼认旧版裸导语）
-      if (isSubagentReportText(up.text)) continue;
+      // agent 后台报告注入同口径隐藏（[[subagent-report]]/[[task-report]] 哨兵）
+      if (isInternalAgentReportText(up.text)) continue;
       // 子代理停滞提醒注入同口径隐藏（[[subagent-alert]] 哨兵）
       if (isSubagentAlertText(up.text)) continue;
       messages.push({ id: `msg-${seq}`, role: "user", parts: up.parts, metadata });
@@ -1431,7 +1430,7 @@ export function isInjectedUserMessage(message: {
     isAutoContinueText(text) ||
     isGoalInternalText(text) ||
     isCapabilityReminderText(text) ||
-    isSubagentReportText(text) ||
+    isInternalAgentReportText(text) ||
     isSubagentAlertText(text)
   );
 }

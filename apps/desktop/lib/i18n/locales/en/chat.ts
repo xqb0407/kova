@@ -346,8 +346,9 @@ export const enChat: typeof zhChat = {
     gitGraph: "Git graph",
     optimizingAria: "Optimizing prompt",
     stopWithQueue:
-      "Stop generating (queued messages are kept; resume sending when ready)",
-    stop: "Stop generating",
+      "Stop this reply (queued messages are kept; background tasks keep running)",
+    stop: "Stop this reply (background tasks keep running)",
+    stopBackgroundInline: "{count} background task(s) still running",
     sendQueued:
       "Send (queues after the current reply) · ⌥/Alt click to merge into the current reply",
     send: "Send message",

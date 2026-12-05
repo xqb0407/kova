@@ -115,6 +115,10 @@ export type PiSendOptions = {  /** Overrides the derived behavior. While the thr
   /** 预生成的请求 id（队列条目 id = 真实 reqId）：接力泵重发沿用原条目 id，
    *  控制器排队发送时自行生成——客户端见值照用。 */
   requestId?: string;
+  /** 内部注入（后台任务报告重放）：跳过用户发言路径 */
+  internal?: boolean;
+  /** 条目来源（task = 后台任务报告） */
+  source?: "user" | "task";
 };
 
 export type PiNotificationScheduler = (flush: () => void) => void;
@@ -957,7 +961,14 @@ export class PiThreadController implements PiThreadControllerLike {
     // 所有发送都带预生成 id：排队条目 id 与协议 reqId 同值（逐项操作按它命
     // 中服务端），起跑/终结通知也按它找回本条消息（见 pendingPromptMessages）
     const requestId = options?.requestId ?? this.newQueueRequestId();
-    const input: PiSendMessageInput = { ...built, requestId };
+    const input: PiSendMessageInput = {
+      ...built,
+      requestId,
+      // 后台任务报告重放：internal 必须随消息骨架带下去，否则报告轮会被当成
+      // 用户发言走 goal/library/标题路径（哨兵只能隐藏气泡，挡不住这些副作用）
+      ...(options?.internal ? { internal: true } : {}),
+      ...(options?.source ? { source: options.source } : {}),
+    };
     this.ensureEventSubscription({ includeSnapshot: false });
 
     // 起跑上屏的登记口径：steer 并入语义本就「无感」（有并入徽标/回显承担
@@ -1551,10 +1562,16 @@ export class PiThreadController implements PiThreadControllerLike {
     };
     // bypassQueueLane：不做本地排队镜像（该条已不在服务端队列里，是泵弹出来
     // 直发的）；requestId 沿用原条目 id——重发若又进队列（撞竞态轮），队列条
-    // 的 ✕/并入仍按同一 id 命中
+    // 的 ✕/并入仍按同一 id 命中。source=task 的报告条目重发时必须恢复
+    // internal 标记：否则 sidecar 把报告当用户发言（goal/library 被污染）
     await this.sendUserAppend(
       message,
-      { requestId: entry.id },
+      {
+        requestId: entry.id,
+        ...(entry.source
+          ? { internal: entry.source === "task", source: entry.source }
+          : {}),
+      },
       this.state.messages.length,
       false,
       true,

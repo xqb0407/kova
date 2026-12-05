@@ -543,6 +543,10 @@ export async function piPrompt(args: {
   goalMaxAutoTurns?: number | null;
   goalAcceptanceMode?: string | null;
   goalMaxDurationMinutes?: number | null;
+  /** 后台任务报告重放：sidecar 按 internal 跳过用户发言路径（goal/library 等） */
+  internal?: boolean | null;
+  /** 条目来源（task = 后台任务报告） */
+  source?: string | null;
   /** UHP adapter: per-task system guidance, budgets. Optional/additive. */
   instructions?: string | null;
   maxSteps?: number | null;
@@ -564,6 +568,9 @@ export async function piPrompt(args: {
     // 此前 renderer 传了但这里没转发，sidecar 读不到（goal 建目标偏好静默丢失）
     goalAcceptanceMode: args.goalAcceptanceMode ?? null,
     goalMaxDurationMinutes: args.goalMaxDurationMinutes ?? null,
+    // 后台任务报告重放（additive；旧 sidecar 忽略未知字段）
+    internal: args.internal === true,
+    source: args.source ?? null,
     // UHP adapter (additive; old sidecars ignore unknown fields)
     instructions: args.instructions ?? null,
     maxSteps: args.maxSteps ?? null,

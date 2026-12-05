@@ -69,6 +69,7 @@ import { imageModelKey, stripImagesFromContext } from "../model/image-rejection"
 import { placeholderImagesForTextModel } from "../model/image-refs";
 import { getVisionToolConfig } from "../tools/vision-tool-config";
 import { loadSubagentDefinitions, type SubagentDefinition } from "../subagent/subagent-definitions";
+import { rebindDelegationOwner } from "../subagent/activity-store";
 import {
   mcpSurfaceSignatureOfTools,
   mcpToolSurfaceSignature,
@@ -445,6 +446,14 @@ export async function rebindRunThread(
   migrateTodoState(oldThreadId, newThreadId);
   migrateGoal(oldThreadId, newThreadId);
   migrateBgTasks(oldThreadId, newThreadId);
+  // detached 委派归属同步改绑：内存 record（TaskWait/停止/投递按它寻址）+
+  // 活动文件归属行（重启后 resume/回读按最新归属物化父会话，不摸旧线程键）。
+  // writer 未登记（老记录回放）时内存值即权威，磁盘不追写。
+  for (const d of run.delegations.values()) {
+    if (d.ownerSession?.threadId !== oldThreadId) continue;
+    d.ownerSession = { ...d.ownerSession, threadId: newThreadId };
+    rebindDelegationOwner(d);
+  }
   migrateSessionMcpApprovals(oldThreadId, newThreadId);
   // 宿主归属同步改绑（3s 上限）：await 保证改绑窗口内模型的 task_output 不会
   // 被宿主按旧 owner 拒绝；失败（本地模式/宿主卡住）退化为探测失败兜底。
@@ -1482,7 +1491,7 @@ export async function resolveSession(
       }
       // 生效档位当场落进偏好行。不落的话这两列会一直是 NULL，而 NULL 在重建时
       // 按 decodeApprovalLevel 解码回 ask——同一条对话就出现「被驱逐重建后突然
-      // 开始弹卡」「重启后从完全访问变回变更前确认」这类漂移。落的是 run 真正
+      // 开始弹卡」「重启后从完全访问变回主动询问」这类漂移。落的是 run 真正
       // 要用的值，从此建会话（kv）、重建（偏好行）、UI 水合三处读的是同一个数。
       // 失败只记日志：档位本身已经生效，落不上退化为旧行为（重建后按 NULL 兜底）
       void sessionPrefsSet(sessionId!, {

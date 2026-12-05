@@ -984,6 +984,20 @@ export const enSettings: typeof zhSettings = {
     unit: "",
     footer: "Lowering affects new Tasks only; running ones continue.",
   },
+  backgroundTasks: {
+    title: "Background tasks",
+    desc: "Let Task run subtasks in the background: your turn ends immediately, and the report comes back to the chat when it finishes.",
+    enabled: "Allow background subtasks",
+    enabledDesc:
+      "Task gets the runInBackground parameter: subtasks outlive the current turn and deliver their report back to this chat when done.",
+    report: "Completion delivery",
+    reportDesc:
+      "How finished tasks come back; results land in the inbox only when the queue is paused manually or full.",
+    report_auto: "Auto-continue",
+    report_inbox: "Inbox only",
+    footer:
+      "Background tasks share the concurrency cap with foreground subagents; stopping the chat doesn't cancel them — stop them from the subagent panel.",
+  },
   ptc: {
     title: "Programmatic tool calling (PTC)",
     beta: "Beta",

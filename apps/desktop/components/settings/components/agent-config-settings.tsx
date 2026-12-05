@@ -7,6 +7,7 @@ import { QuestionSettings } from "./question-settings";
 import { ContextBudgetSettings } from "./context-budget-settings";
 import { SandboxSettingsPanel } from "./sandbox-settings";
 import { SubagentConcurrencySettings } from "./subagent-concurrency-settings";
+import { BackgroundTasksSettings } from "./background-tasks-settings";
 import { PtcSettings } from "./ptc-settings";
 import { ToolProfileSettings } from "./tool-profile-settings";
 import { useT } from "@/lib/i18n";
@@ -20,6 +21,7 @@ import { useT } from "@/lib/i18n";
  * 和"谁放行"在同一屏里对照。
  *
  * 各区块仍各自成文件：subagent-concurrency-settings（子智能体并发）、
+ * background-tasks-settings（后台任务）、
  * computer-control-settings（浏览器/屏幕三条授权）、auto-review-settings
  * （审查模型与超时）、question-settings（提问是否等待回答）、
  * context-budget-settings（大输出外置/重复失败提醒）、sandbox-settings
@@ -35,6 +37,7 @@ export const AgentConfigSettings: FC = () => {
         </div>
 
         <SubagentConcurrencySettings />
+        <BackgroundTasksSettings />
         <PtcSettings />
         <ToolProfileSettings />
         <ComputerControlSettings />

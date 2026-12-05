@@ -286,6 +286,42 @@ describe("threadState", () => {
     expect(s.queue).toEqual({ steering: [], followUp: [], paused: false });
   });
 
+  it("keeps task-report source across a snapshot rebuild (queued rows stay tagged)", () => {
+    // thread_snapshot 的 queuedMessages 是刷新/重连后的队列权威：报告条的
+    // source 丢了，队列条会退回显示 [[task-report]] 哨兵正文
+    const s = apply(createPiThreadState("t1"), {
+      type: "snapshot",
+      snapshot: {
+        metadata: {
+          id: "t1",
+          status: "idle",
+          queuedMessages: [
+            {
+              id: "task-report:abc:1",
+              mode: "followUp",
+              content: "[[task-report]] …",
+              source: "task",
+              taskCount: 1,
+            },
+            { id: "u1", mode: "followUp", content: "普通消息" },
+          ],
+        },
+        messages: [],
+      },
+      threadId: "t1",
+      seq: 0,
+    } as unknown as PiClientEvent);
+    expect(s.queue.followUp).toEqual([
+      {
+        id: "task-report:abc:1",
+        content: "[[task-report]] …",
+        source: "task",
+        taskCount: 1,
+      },
+      { id: "u1", content: "普通消息" },
+    ]);
+  });
+
   it("updates queue from queue_update", () => {
     const s = apply(
       createPiThreadState("t1"),
@@ -306,6 +342,35 @@ describe("threadState", () => {
       ],
       paused: false,
     });
+  });
+
+  it("keeps task-report queue entries' source/taskCount pass-through", () => {
+    // 后台任务报告条：source=task 让队列条渲染「后台任务已完成」而不是正文
+    const s = apply(
+      createPiThreadState("t1"),
+      ev({
+        type: "queue_update",
+        steering: [],
+        followUp: [
+          {
+            id: "task-report:abc:1",
+            content: "[[task-report]] …",
+            source: "task",
+            taskCount: 1,
+          },
+          { id: "u1", content: "普通消息" },
+        ],
+      } as never),
+    );
+    expect(s.queue.followUp).toEqual([
+      {
+        id: "task-report:abc:1",
+        content: "[[task-report]] …",
+        source: "task",
+        taskCount: 1,
+      },
+      { id: "u1", content: "普通消息" },
+    ]);
   });
 
   it("keeps steer deliveries independent from the queue lanes", () => {

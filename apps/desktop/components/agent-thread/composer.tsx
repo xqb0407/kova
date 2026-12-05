@@ -16,6 +16,7 @@ import {
 import { PromptOptimizeOverlay } from "@/components/agent-thread/prompt-optimize-overlay";
 import { toast } from "@/components/ui/toast";
 import { hydrateCodeComments } from "@/lib/composer/code-comment-store";
+import { countRunningDetachedRuns } from "@/lib/subagent/subagent-runs";
 import { codeCommentsFromContent } from "./code-comment-message";
 import { useT } from "@/lib/i18n";
 import { directiveChipVariants } from "@/components/assistant-ui/elements/directive-text.aui";
@@ -965,23 +966,40 @@ const AdaptiveSendButton: FC<{ blocked?: boolean }> = ({ blocked = false }) => {
   }
   if (isRunning && !canSend) {
     return (
-      <ComposerPrimitive.Cancel asChild>
-        <TooltipIconButton
-          tooltip={
-            queueItems.length > 0
-              ? t("chat.composer.stopWithQueue")
-              : t("chat.composer.stop")
+      // onClickCapture：停止按钮只停当前回复，后台（detached）任务不受影响。
+      // 点下去时若还有后台任务在跑，提示用户去子智能体面板停止——capture 阶段
+      // 触发，不干扰 Cancel 自身的停止逻辑（asChild 的事件合并不参与）
+      <span
+        className="inline-flex"
+        onClickCapture={() => {
+          const count = countRunningDetachedRuns();
+          if (count > 0) {
+            // 短提示走顶部居中的 message：右下角 notice 会压住右侧子智能体
+            // 面板的 Composer
+            toast.message(
+              t("chat.composer.stopBackgroundInline", { count }),
+            );
           }
-          side="bottom"
-          type="button"
-          variant="default"
-          size="icon"
-          className="aui-composer-cancel size-7 bg-primary rounded-xl hover:bg-primary/80"
-          aria-label={t("chat.composer.stop")}
-        >
-          <div className="size-3 fill-current bg-white " />
-        </TooltipIconButton>
-      </ComposerPrimitive.Cancel>
+        }}
+      >
+        <ComposerPrimitive.Cancel asChild>
+          <TooltipIconButton
+            tooltip={
+              queueItems.length > 0
+                ? t("chat.composer.stopWithQueue")
+                : t("chat.composer.stop")
+            }
+            side="bottom"
+            type="button"
+            variant="default"
+            size="icon"
+            className="aui-composer-cancel size-7 bg-primary rounded-xl hover:bg-primary/80"
+            aria-label={t("chat.composer.stop")}
+          >
+            <div className="size-3 fill-current bg-white " />
+          </TooltipIconButton>
+        </ComposerPrimitive.Cancel>
+      </span>
     );
   }
   if (isRunning) {
@@ -1195,7 +1213,7 @@ const ComposerAction: FC<{
   // 问答档底栏保持模型/思考档全量：档位与模式正交（sidecar 切档只换
   // system/tools，不改 thinkingLevel），隐藏入口只会让用户以为不能调。
   // 划词辅助会话：目录/附件入口让位（随创建继承）；权限胶囊与模型/思考/上下文
-  // 读数保留——E 副屏同款。ModePicker 的下拉只含权限五档（能力模式不在
+  // 读数保留——E 副屏同款。ModePicker 的下拉只含权限档位（能力模式不在
   // 其中），切档发 set_mode{mode:当前档, approvalLevel}，副屏守卫（仅 agent/ask）
   // 天然放行；plan/goal 的入口仍不存在，服务端守卫兜底。
   const sideChat = useSideChatScope() != null;
@@ -1208,7 +1226,7 @@ const ComposerAction: FC<{
     <div className="aui-composer-action-wrapper @container relative flex flex-wrap items-center justify-between gap-y-1.5">
       <div className="flex items-center gap-1.5">
         {sideChat ? (
-          // 副屏：只留权限胶囊（变更前确认～完全访问）——下拉只有权限五档，
+          // 副屏：只留权限胶囊（主动询问～完全访问）——下拉只有权限档位，
           // 能力模式（问答/计划/目标）不在其中，切档对副屏就是改「问不问」；
           // 全局 Shift+Tab 循环关闭：主会话同一监听也在跑，双实例会互相串台
           <ModePicker enableCycleShortcut={false} />

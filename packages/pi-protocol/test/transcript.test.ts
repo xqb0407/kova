@@ -6,10 +6,15 @@ import { describe, expect, test } from "bun:test";
 import {
   SUBAGENT_ALERT_PREFIX,
   SUBAGENT_REPORT_PREFIX,
+  TASK_REPORT_PREFIX,
+  isInternalAgentReportMessage,
+  isInternalAgentReportText,
   isSubagentAlertMessage,
   isSubagentAlertText,
   isSubagentReportMessage,
   isSubagentReportText,
+  isTaskReportMessage,
+  isTaskReportText,
 } from "../src/index";
 
 describe("子代理停滞提醒哨兵", () => {
@@ -39,6 +44,31 @@ describe("子代理停滞提醒哨兵", () => {
       }),
     ).toBe(false);
     expect(isSubagentAlertMessage({ role: "user", content: "normal question" })).toBe(false);
+  });
+});
+
+describe("后台任务报告哨兵", () => {
+  test("task-report 前缀独立判定，且并入统一 agent 报告判定", () => {
+    expect(isTaskReportText(`${TASK_REPORT_PREFIX}done`)).toBe(true);
+    expect(isTaskReportText(`${SUBAGENT_REPORT_PREFIX}x`)).toBe(false);
+    expect(isInternalAgentReportText(`${TASK_REPORT_PREFIX}done`)).toBe(true);
+    expect(isInternalAgentReportText(`${SUBAGENT_REPORT_PREFIX}x`)).toBe(true);
+    expect(isInternalAgentReportText(`${SUBAGENT_ALERT_PREFIX}x`)).toBe(false);
+    expect(
+      isTaskReportMessage({
+        role: "user",
+        content: [{ type: "text", text: `${TASK_REPORT_PREFIX}done` }],
+      }),
+    ).toBe(true);
+    expect(
+      isInternalAgentReportMessage({
+        role: "user",
+        content: `${TASK_REPORT_PREFIX}done`,
+      }),
+    ).toBe(true);
+    expect(
+      isInternalAgentReportMessage({ role: "user", content: "普通用户消息" }),
+    ).toBe(false);
   });
 });
 
