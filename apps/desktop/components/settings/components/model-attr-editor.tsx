@@ -468,7 +468,10 @@ export const AttrEditor: FC<{
                   }
                   className="size-4"
                 />
-                {t(lv.labelKey)}
+                {t("settings.models.attr.levelOption", {
+                  label: t(lv.labelKey),
+                  value: lv.level,
+                })}
               </Label>
             ))}
           </div>

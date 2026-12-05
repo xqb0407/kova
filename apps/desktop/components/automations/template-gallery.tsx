@@ -108,7 +108,7 @@ export const TemplateCard: FC<{
       // 干什么时悬停即可，不用先点开编辑器
       title={localized.prompt}
       onClick={() => onPick(localized)}
-      className="hover:border-border hover:bg-hover active:bg-active border-border/70 bg-background flex min-h-28 w-full flex-col gap-2 rounded-xl border p-4 text-start outline-none transition-colors focus-visible:ring-ring/50 focus-visible:ring-2"
+      className="hover:border-border hover:bg-hover/50 active:bg-active border-border/70 bg-background flex min-h-22 cursor-pointer w-full flex-col gap-2 rounded-xl border p-4 text-start outline-none transition-colors focus-visible:ring-ring/50 focus-visible:ring-2"
     >
       {/* 与资料库知识库卡同构：彩色图标 + 标题一行、排期一行，内容自然堆叠 */}
       <div className="flex min-w-0 items-center gap-2">
