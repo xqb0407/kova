@@ -106,6 +106,8 @@ export type SessionSummary = {
   parentSessionId?: string;
   /** 会话来源（加性）：缺省 = 桌面创建；"im" = IM 通道创建 */
   origin?: "im";
+  /** 跨会话调度的派发来源（加性）：本会话由该 sessionId 派发创建 */
+  spawnedBySessionId?: string;
 };
 
 /** 子代理一次执行的最终状态 */
@@ -395,6 +397,11 @@ export type Running = {
   cwd: string;
   /** 会话类型（索引行 kind）："" / undefined = 普通任务；"side_chat" = 划词辅助会话 */
   sessionKind?: string;
+  /**
+   * 跨会话调度深度：0/缺省 = 用户会话；1 = 由主代理创建的独立子会话，
+   * 不再注册 session_* 工具，避免无限套娃。
+   */
+  controlDepth?: number;
   /**
    * 远程执行目标（SSH）：会话绑定后 bash/read/write/edit 等工具调用改经 SSH
    * 在远端执行（见 tools/remote/）。null/缺省 = 本地会话（走 Rust 宿主）。

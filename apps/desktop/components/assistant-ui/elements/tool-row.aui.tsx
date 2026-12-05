@@ -20,6 +20,7 @@ import { McpAppDialog } from "./mcp-app-dialog";
 import { openMcpAppPanel } from "@/lib/panels/mcp-app-panel";
 import type { McpAppLaunch } from "@/lib/mcp/mcp";
 import {
+  ArchiveIcon,
   BotIcon,
   BookMarkedIcon,
   BookOpenIcon,
@@ -30,6 +31,7 @@ import {
   ChevronDownIcon,
   ClipboardCheckIcon,
   ClipboardListIcon,
+  ClockIcon,
   Code2Icon,
   Database,
   EyeIcon,
@@ -38,25 +40,31 @@ import {
   FileSearchCornerIcon,
   FileSearchIcon,
   FileTextIcon,
+  GitBranchIcon,
   GlobeIcon,
   ImageIcon,
   LoaderCircleIcon,
   LogOutIcon,
+  MessagesSquareIcon,
   NotebookPen,
   PaletteIcon,
   PencilLineIcon,
   PlugIcon,
+  PlusIcon,
   PuzzleIcon,
   SearchCheckIcon,
   SearchIcon,
+  SendIcon,
   SparklesIcon,
   SquareArrowOutUpRightIcon,
+  SquareIcon,
   SquareTerminalIcon,
   TargetIcon,
   TextSearchIcon,
   XIcon,
 } from "lucide-react";
 import { openToolCallPanel } from "@/lib/panels/tool-panel";
+import { requestOpenSession } from "@/lib/pi/open-session";
 import {
   RunCodeExpanded,
   RunCodeStatusPips,
@@ -1326,6 +1334,125 @@ const mgmtToolUI =
     );
   };
 
+/** 会话控制工具的结果投影：create/send 回执与 wait/list/read 的结构不同，
+ *  统一按字段读取，解析失败时退回输入参数。 */
+type SessionToolResult = {
+  sessionId?: string;
+  status?: string;
+  title?: string;
+  sessions?: Array<{ sessionId?: string; title?: string; status?: string }>;
+  operations?: Array<{ sessionId?: string; status?: string }>;
+  messages?: Array<{ role?: string; text?: string }>;
+};
+
+function sessionToolResult(result: unknown): SessionToolResult {
+  if (result && typeof result === "object") return result as SessionToolResult;
+  const text = resultText(result);
+  try {
+    return JSON.parse(text) as SessionToolResult;
+  } catch {
+    return {};
+  }
+}
+
+/** 会话控制工具：一行显示目标/状态；有 sessionId 时行尾给「打开」按钮，
+ *  needs_attention 额外标「待关注」。 */
+const sessionToolUI =
+  (
+    toolName: string,
+    label: string,
+    icon: ReactNode,
+  ): ToolCallMessagePartComponent =>
+  ({ args, result, status, isError }) => {
+    const parsed = sessionToolResult(result);
+    const sessionId =
+      parsed.sessionId ??
+      parsed.operations?.[0]?.sessionId ??
+      strArg(args, "sessionId");
+    const needsAttention =
+      parsed.operations?.some((operation) => operation.status === "needs_attention") ?? false;
+    const short = sessionId ? `${sessionId.slice(0, 8)}…` : undefined;
+    const prompt = strArg(args, "prompt");
+    let primary: string | undefined;
+    switch (toolName) {
+      case "session_create":
+        primary = prompt?.slice(0, 60) || "新会话";
+        break;
+      case "session_fork":
+        primary = "从消息分叉";
+        break;
+      case "session_send":
+        primary = prompt?.slice(0, 60) || short;
+        break;
+      case "session_wait":
+        primary =
+          parsed.status === "completed"
+            ? "已完成"
+            : parsed.status === "timed_out"
+              ? "等待超时"
+              : "等待中";
+        break;
+      case "session_list":
+        primary = `${parsed.sessions?.length ?? 0} 个会话`;
+        break;
+      case "session_read":
+        primary = parsed.title || short;
+        break;
+      case "session_rename":
+        primary = strArg(args, "title") ?? undefined;
+        break;
+      case "session_archive":
+        primary = (args as { archived?: boolean } | undefined)?.archived === true ? "归档" : "恢复";
+        break;
+      default:
+        primary = short;
+    }
+    return (
+      <ToolRow
+        label={label}
+        icon={icon}
+        primary={primary}
+        secondary={short}
+        primaryTitle={sessionId ?? undefined}
+        running={status?.type === "running"}
+        failed={isError === true}
+        output={resultText(result)}
+        badge={
+          sessionId ? (
+            <div className="flex items-center gap-1.5">
+              {needsAttention ? (
+                <span className="text-3xs text-amber-600 dark:text-amber-400">
+                  {t("inbox.tabs.attention")}
+                </span>
+              ) : null}
+              {/* ToolRow 把这部分渲染在 CollapsibleTrigger（原生 button）内部：
+                  不能再嵌 <button>，沿用 primaryAsLink 的 span + stopPropagation，
+                  并把回车/空格当点击，避免键盘用户没有入口 */}
+              <span
+                role="button"
+                tabIndex={0}
+                className="cursor-pointer rounded border border-border px-1.5 py-0.5 text-3xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  event.preventDefault();
+                  requestOpenSession(sessionId);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key !== "Enter" && event.key !== " ") return;
+                  event.stopPropagation();
+                  event.preventDefault();
+                  requestOpenSession(sessionId);
+                }}
+              >
+                {t("common.action.open")}
+              </span>
+            </div>
+          ) : undefined
+        }
+      />
+    );
+  };
+
 /** use_skill：「调用技能 · 名称」行，形态对齐终端——收起态只有名称
  *  （名称后不挂预览文本），整行可点展开看完整回执（Collapsible 输出框，
  *  work 模式与终端一样收敛展开态）；长名悬浮看全；
@@ -1880,6 +2007,15 @@ export const AGENT_TOOL_UI: Record<string, ToolCallMessagePartComponent> = {
   design_themes_list: mgmtToolUI("设计主题列表", <PaletteIcon className="size-4 shrink-0" />, ["name", "id"]),
   design_theme_save: mgmtToolUI("保存设计主题", <PaletteIcon className="size-4 shrink-0" />, ["name", "id"]),
   design_theme_delete: mgmtToolUI("删除设计主题", <PaletteIcon className="size-4 shrink-0" />, ["name", "id"]),
+  session_list: sessionToolUI("session_list", "会话列表", <MessagesSquareIcon className="size-4 shrink-0" />),
+  session_read: sessionToolUI("session_read", "读取会话", <BookOpenIcon className="size-4 shrink-0" />),
+  session_create: sessionToolUI("session_create", "新建会话", <PlusIcon className="size-4 shrink-0" />),
+  session_send: sessionToolUI("session_send", "发送到会话", <SendIcon className="size-4 shrink-0" />),
+  session_wait: sessionToolUI("session_wait", "等待会话", <ClockIcon className="size-4 shrink-0" />),
+  session_interrupt: sessionToolUI("session_interrupt", "中断会话", <SquareIcon className="size-4 shrink-0" />),
+  session_fork: sessionToolUI("session_fork", "分叉会话", <GitBranchIcon className="size-4 shrink-0" />),
+  session_rename: sessionToolUI("session_rename", "重命名会话", <PencilLineIcon className="size-4 shrink-0" />),
+  session_archive: sessionToolUI("session_archive", "归档会话", <ArchiveIcon className="size-4 shrink-0" />),
   plan_enter: modeSwitchToolUI("进入计划模式", <ClipboardListIcon className="size-4 shrink-0" />),
   plan_write: submitToolUI(
     "plan_write",
