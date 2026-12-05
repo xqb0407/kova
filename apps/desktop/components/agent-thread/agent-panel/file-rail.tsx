@@ -3,6 +3,7 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type FC,
@@ -207,6 +208,16 @@ export const FileRail: FC<{ cwd: string; activePath: string | null }> = ({
   // 受控选中的写回调：选中跟随 activePath（打开哪个文件就亮哪个），
   // 用户点选本身由 onOpenFile 驱动；给稳定引用，别让行处理器每渲染换身份
   const onSelectedChange = useCallback(() => {}, []);
+  // 打开/切换文件即在树里定位（VS Code auto-reveal）：展开祖先 + 滚到该行。
+  // nonce 取 open 时机（activePath/treeRoot 变化即重新定位）；与 selected 同一
+  // 门控——切到别的项目根浏览时不要拿同名相对路径去定位另一棵树。
+  const revealPath = useMemo(
+    () =>
+      treeRoot === cwd && activePath
+        ? { rel: activePath, nonce: Date.now() }
+        : null,
+    [treeRoot, cwd, activePath],
+  );
   /** FileExplorer 内部持有新建对话框；这里只拿动作句柄，放进头部 + 菜单 */
   const explorerActions = useRef<FileExplorerActions | null>(null);
   const handleExplorerActions = useCallback((actions: FileExplorerActions) => {
@@ -445,6 +456,7 @@ export const FileRail: FC<{ cwd: string; activePath: string | null }> = ({
           // 用同名相对路径去点亮另一棵树的文件
           selected={treeRoot === cwd ? activePath : null}
           onSelectedChange={onSelectedChange}
+          revealPath={revealPath}
           ariaLabel={changedOnly ? "变更文件" : "文件树"}
           pendingText="正在准备任务目录…"
           changedPaths={changedPaths}
