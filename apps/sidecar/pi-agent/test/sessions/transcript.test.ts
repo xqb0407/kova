@@ -39,6 +39,7 @@ import {
   STEER_PREFIX,
 } from "../../src/sessions/transcript";
 import { makeSummaryMessage, projectRestoreContext } from "../../src/agent/context";
+import { setFrameSink } from "../../src/protocol/stream";
 import type { Message } from "@earendil-works/pi-ai";
 import type { Running, SteerEntry } from "../../src/types";
 
@@ -652,6 +653,126 @@ describe("persist", () => {
     } finally {
       titleSummarizeHook.fn = undefined;
     }
+  });
+
+  test("首条用户消息落盘即广播 updated（leading system 不再让 wasEmpty 误判）", async () => {
+    const id = "persist-early-broadcast";
+    await sessionInsert(id, tmp);
+    writeFileSync(sessionPath(id), "", "utf8");
+    const messages = [
+      // Agent 构造时会先 unshift 一条 leading system：旧 wasEmpty 用
+      // persistedSeq === 0 判断，首条用户消息永远不广播，侧栏要等标题/聚焦
+      { role: "system", content: "system prompt" } as unknown as Message,
+      userMsg("首条用户消息"),
+    ];
+    const run = {
+      agent: { state: { messages, model: {} } },
+      sessionId: id,
+      cwd: tmp,
+      persistedSeq: 1,
+      jsonlSeq: 0,
+    } as unknown as Running;
+    const frames: unknown[] = [];
+    try {
+      setFrameSink((frame) => frames.push(frame));
+      await persist(run, { earlyUser: true });
+    } finally {
+      setFrameSink(null);
+    }
+    expect(frames).toContainEqual({
+      type: "sessions_changed",
+      op: "updated",
+      sessionId: id,
+    });
+  });
+
+  test("已有会话的新一轮用户 prompt 也广播 updated", async () => {
+    const id = "persist-next-turn-broadcast";
+    await sessionInsert(id, tmp);
+    writeFileSync(sessionPath(id), "", "utf8");
+    const messages = [
+      { role: "system", content: "system prompt" } as unknown as Message,
+      userMsg("第一轮"),
+      userMsg("第二轮"),
+    ];
+    const run = {
+      agent: { state: { messages, model: {} } },
+      sessionId: id,
+      cwd: tmp,
+      persistedSeq: 2,
+      jsonlSeq: 0,
+    } as unknown as Running;
+    const frames: unknown[] = [];
+    try {
+      setFrameSink((frame) => frames.push(frame));
+      await persist(run, { earlyUser: true });
+    } finally {
+      setFrameSink(null);
+    }
+    expect(frames).toContainEqual({
+      type: "sessions_changed",
+      op: "updated",
+      sessionId: id,
+    });
+  });
+
+  test("首条非 earlyUser 持久化也广播（wasEmpty 按非 system 前缀判定）", async () => {
+    const id = "persist-first-assistant-broadcast";
+    await sessionInsert(id, tmp);
+    writeFileSync(sessionPath(id), "", "utf8");
+    const messages = [
+      { role: "system", content: "system prompt" } as unknown as Message,
+      assistantMsg([{ type: "text", text: "先回复" }]),
+    ];
+    const run = {
+      agent: { state: { messages, model: {} } },
+      sessionId: id,
+      cwd: tmp,
+      persistedSeq: 1,
+      jsonlSeq: 0,
+    } as unknown as Running;
+    const frames: unknown[] = [];
+    try {
+      setFrameSink((frame) => frames.push(frame));
+      await persist(run);
+    } finally {
+      setFrameSink(null);
+    }
+    expect(frames).toContainEqual({
+      type: "sessions_changed",
+      op: "updated",
+      sessionId: id,
+    });
+  });
+
+  test("内部注入 user 的 earlyUser 不广播（避免一轮内多次 reload）", async () => {
+    const id = "persist-injected-no-broadcast";
+    await sessionInsert(id, tmp);
+    writeFileSync(sessionPath(id), "", "utf8");
+    const messages = [
+      { role: "system", content: "system prompt" } as unknown as Message,
+      userMsg("真实首轮"),
+      userMsg("[[auto-continue]] 继续"),
+    ];
+    const run = {
+      agent: { state: { messages, model: {} } },
+      sessionId: id,
+      cwd: tmp,
+      persistedSeq: 2,
+      jsonlSeq: 0,
+    } as unknown as Running;
+    const frames: unknown[] = [];
+    try {
+      setFrameSink((frame) => frames.push(frame));
+      await persist(run, { earlyUser: true });
+    } finally {
+      setFrameSink(null);
+    }
+    expect(frames).not.toContainEqual({
+      type: "sessions_changed",
+      op: "updated",
+      sessionId: id,
+    });
   });
 
   test("toolCall 与 toolResult 消息也落盘（ui 为 null），历史可重建工具部件", async () => {

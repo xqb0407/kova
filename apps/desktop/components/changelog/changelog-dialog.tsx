@@ -57,7 +57,7 @@ export const ChangelogDialog: FC<{
           </DialogDescription>
         </DialogHeader>
 
-        <div className="max-h-[65vh] overflow-y-auto pr-1">
+        <div className="max-h-[65vh] overflow-y-auto overscroll-contain pr-1">
           {entries.length > 0 ? (
             <ChangelogTimeline
               entries={entries}

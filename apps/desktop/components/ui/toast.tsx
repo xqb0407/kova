@@ -455,7 +455,7 @@ function ToastMessage({
                 </button>
                 <div id={detailId}>
                   {detailOpen ? (
-                    <pre className="mt-1 max-h-28 overflow-auto rounded-lg bg-black/5 p-1.5 font-mono text-[10px] leading-4 font-normal break-words whitespace-pre-wrap opacity-80 dark:bg-white/10">
+                    <pre className="mt-1 max-h-28 overflow-auto rounded-lg bg-black/5 p-1.5 font-mono text-3xs leading-4 font-normal break-words whitespace-pre-wrap opacity-80 dark:bg-white/10">
                       {content.details.join("\n\n")}
                     </pre>
                   ) : null}

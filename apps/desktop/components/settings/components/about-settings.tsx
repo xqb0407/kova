@@ -19,10 +19,11 @@ import GithubMono from "@lobehub/icons/es/Github/components/Mono";
 import {
   installUpdate,
   progressPct,
+  syncUpdateInstallState,
   UPDATE_PHASE_LABEL,
   updateSummary,
+  useUpdateInstallState,
   type UpdateInfo,
-  type UpdateProgress,
 } from "@/lib/update";
 import { cn } from "@/lib/utils";
 import { openResourceManager } from "@/lib/resource/api";
@@ -55,10 +56,9 @@ export const AboutSettings: FC = () => {
   const [update, setUpdate] = useState<UpdateInfo | null>(null);
   const [updateChecking, setUpdateChecking] = useState(false);
   const [updateError, setUpdateError] = useState<string | null>(null);
-  // 应用内升级：下载/安装进度与失败原因（失败退回"去网页下载"）
-  const [installing, setInstalling] = useState(false);
-  const [installProgress, setInstallProgress] = useState<UpdateProgress | null>(null);
-  const [installError, setInstallError] = useState<string | null>(null);
+  // 应用内升级：下载/安装进度存在模块级 store（跑在主进程，页面切走不丢）
+  const { running: installing, progress: installProgress, error: installError } =
+    useUpdateInstallState();
 
   useEffect(() => {
     if (!desktop) return;
@@ -150,6 +150,13 @@ export const AboutSettings: FC = () => {
     void checkUpdate(false);
   }, [desktop, checkUpdate]);
 
+  // 页面重新挂载时补一次安装进度：下载跑在主进程，切页期间错过的
+  // update:progress 事件由宿主快照补齐，回来仍能看到同一个进度条
+  useEffect(() => {
+    if (!desktop) return;
+    void syncUpdateInstallState();
+  }, [desktop]);
+
   /** 去下载：优先当前平台直链（R2），退回 Release 页 */
   const openUpdate = useCallback(async () => {
     const url = update?.downloadUrl ?? update?.pageUrl;
@@ -164,23 +171,13 @@ export const AboutSettings: FC = () => {
   /** 应用内升级：Windows 下载 → sha512 校验 → 静默安装 → 自动重启（成功不会
    *  resolve）；macOS 仍打开下载页，安装动作由用户完成 */
   const installInApp = useCallback(async () => {
-    setInstalling(true);
-    setInstallError(null);
-    setInstallProgress({
-      phase: "download",
-      done: 0,
-      total: 0,
-      message: t("settings.about.preparingDownload"),
-    });
     try {
-      await installUpdate(setInstallProgress);
-    } catch (err) {
-      setInstallError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setInstalling(false);
-      setInstallProgress(null);
+      await installUpdate();
+    } catch {
+      // 失败原因已写进全局安装状态，由下方 installError 展示；
+      // 重复触发由 installUpdate 复用进行中的 Promise，不会再报一次错
     }
-  }, [t]);
+  }, []);
 
   /** 忽略/取消忽略某版本：只影响提示，不影响检查本身 */
   const toggleSkipVersion = useCallback(

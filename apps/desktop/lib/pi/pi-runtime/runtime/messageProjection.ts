@@ -63,6 +63,7 @@ import {
   isCapabilityReminderMessage,
   isSubagentAlertMessage,
   isSubagentReportMessage,
+  isTaskReportMessage,
   stripImGroupPrompt,
 } from "pi-protocol";
 import { imageSizeFromBase64 } from "@/lib/pi/image-size";
@@ -914,8 +915,28 @@ const projectFrom = (
         // assistant 轮（截断轮→续跑轮）本就并入同组，保持「刷新=直播」同构。
         // 能力装配收尾提醒（[[capability-reminder]]）同口径：sidecar 快照侧已
         // 过滤，这里兜住直播路径，防止系统提醒漏成用户气泡。
-        // 子代理后台报告注入（[[subagent-report]]）同款：收敛循环以 user 角色
-        // 落转录，不带哨兵过滤会在刷新后渲染成用户气泡（报告全文泄漏）。
+        // 后台任务报告（[[task-report]]）是父轮结束后的新一轮：不能整行删掉
+        // （删掉后 AUI 按 user 行分轮，两轮并成一轮，父轮正文会被收进「本轮
+        // 过程」）。投影为一条只有 data part 的边界消息，UserMessage 渲染成
+        // 「后台任务已结束」分隔线——保住轮次分组，也不泄漏哨兵正文。
+        const isTaskReportBoundary =
+          (message as { __taskReport?: boolean }).__taskReport === true ||
+          isTaskReportMessage(message);
+        if (isTaskReportBoundary) {
+          flush(false, index);
+          emit(
+            {
+              id: messageId(message as PiUserMessage, index),
+              role: "user",
+              createdAt: createdAtOf(message as PiUserMessage),
+              content: [dataPart("taskReport", {})],
+            },
+            index,
+          );
+          break;
+        }
+        // 同一轮内的注入（自动续跑/能力提醒/子代理报告/停滞提醒）：跳过但不
+        // flush——连续 assistant 轮本就并入同组，保持「刷新=直播」同构。
         if (
           isAutoContinueMessage(message) ||
           isCapabilityReminderMessage(message) ||

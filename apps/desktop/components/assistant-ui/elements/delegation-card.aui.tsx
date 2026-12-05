@@ -149,19 +149,19 @@ const DELEGATION_MOTION_CSS = `
   100% { stroke-dashoffset: 22; }
 }
 .aui-delegation-card-in {
-  animation: aui-delegation-card-in 360ms cubic-bezier(0.32, 0.72, 0, 1) both;
+  animation: aui-delegation-card-in 360ms var(--ease-drawer) both;
 }
 .aui-delegation-fill-y {
   transform-origin: top;
-  animation: aui-delegation-fill-y 460ms cubic-bezier(0.32, 0.72, 0, 1) both;
+  animation: aui-delegation-fill-y 460ms var(--ease-drawer) both;
 }
 .aui-delegation-fill-x {
   transform-origin: left;
-  animation: aui-delegation-fill-x 420ms cubic-bezier(0.32, 0.72, 0, 1) both;
+  animation: aui-delegation-fill-x 420ms var(--ease-drawer) both;
 }
 .aui-delegation-fill-x-center {
   transform-origin: center;
-  animation: aui-delegation-fill-x 460ms cubic-bezier(0.32, 0.72, 0, 1) both;
+  animation: aui-delegation-fill-x 460ms var(--ease-drawer) both;
 }
 .aui-delegation-ring {
   animation: aui-delegation-ring 1.6s ease-in-out infinite;
@@ -467,7 +467,7 @@ export const DelegationGroup: FC<{
       <CollapsibleContent
         className={cn(
           "relative overflow-hidden outline-none",
-          "ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:animate-none",
+          "ease-drawer motion-reduce:animate-none",
           "data-closed:animate-collapsible-up data-open:animate-collapsible-down",
           "data-closed:fill-mode-forwards data-closed:pointer-events-none",
           "[--tw-duration:220ms]",

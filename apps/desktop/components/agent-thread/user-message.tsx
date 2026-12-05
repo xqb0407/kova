@@ -90,11 +90,32 @@ export const UserMessage: FC = () => {
   const cleanText = useAuiState(selectCleanText);
   const codeComments = useAuiState(selectCodeComments);
   const hasQuote = useAuiState(selectHasQuote);
+  // 后台任务报告的轮次边界（data-taskReport part，投影生成）：不是用户发言，
+  // 渲染成分隔线；同时作为 AUI 的轮次锚点，让父轮正文留在上一轮而不是被
+  // 收进新轮的「本轮过程」。
+  const isTaskReportBoundary = useAuiState((s) =>
+    s.message.content.some((p) => p.type === "data" && p.name === "taskReport"),
+  );
   // 发送时刻：投影把转录行时间戳带成 createdAt；乐观消息由控制器写入当前时刻。
   // 缺失/非法（旧数据补 0）不显示——宁可空着，不显示 1970 年。
   const sentAtMs = useAuiState((s) => messageTimeMs(s.message.createdAt));
   // 只发图片/附件时，正文被注记剥离后为空——此时不该留一个空气泡
   const showBubble = cleanText.length > 0 || hasQuote;
+  if (isTaskReportBoundary) {
+    return (
+      <div
+        data-slot="aui_task-report-divider"
+        role="separator"
+        className="mx-auto flex w-full max-w-(--thread-max-width) items-center gap-3 px-2 py-1"
+      >
+        <span aria-hidden className="bg-border/70 h-px flex-1" />
+        <span className="text-muted-foreground/70 shrink-0 text-xs">
+          后台任务已结束
+        </span>
+        <span aria-hidden className="bg-border/70 h-px flex-1" />
+      </div>
+    );
+  }
   return (
     <MessagePrimitive.Root
       data-slot="aui_user-message-root"

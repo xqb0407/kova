@@ -31,11 +31,14 @@ export {
   summarizeToolArgs,
   getDelegationSnapshot,
   findDelegationRecord,
+  markOwnerSessionClosed,
   // 报告与收敛原语
+  attachedDelegations,
   boundedReport,
   parseModelKey,
   runningDelegations,
   settleDelegation,
+  stopDelegationsForSession,
   delegationHeartbeat,
   delegationResumeText,
   delegationAlertText,
@@ -70,7 +73,7 @@ export {
 
 export { composeSubagentSystemPrompt } from "./run";
 
-export { buildSubagentTools, resumeDelegation } from "./tools";
+export { buildSubagentTools, resumeDelegation, stopDelegationById } from "./tools";
 
 /** 定义名归一（身份匹配用，事实源在 subagent-definitions） */
 export { normalizeSubagentName } from "./subagent-definitions";

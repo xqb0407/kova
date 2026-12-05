@@ -154,7 +154,7 @@ const ConnectorDetailDialog: FC<{
           </div>
         </div>
 
-        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-6 pb-4">
+        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain px-6 pb-4">
           {target.toolsPreview?.length ? (
             <p className="text-muted-foreground text-ui leading-5">
               {t("marketplace.connectors.toolsPreview", {

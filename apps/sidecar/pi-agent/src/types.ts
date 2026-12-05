@@ -265,6 +265,12 @@ export type SubagentAlert = {
   at: number;
 };
 
+/** 委派运行模式：attached = 轮末收敛循环等待并投递报告；detached = 父轮不等待，完成后经投递通道回传 */
+export type DelegationMode = "attached" | "detached";
+
+/** 后台报告投递状态：pending 未投递；queued/delivered 已入队/已派发；inbox 只进收件箱 */
+export type DelegationDeliveryState = "pending" | "queued" | "delivered" | "inbox";
+
 /** 一次 Task 委派的登记项（会话级注册表，后台运行、TaskWait 收敛） */
 export type DelegationRecord = {
   delegationId: string;
@@ -273,6 +279,28 @@ export type DelegationRecord = {
   /** UHP backend: last response id, used as previous_response_id on resume. */
   externalResponseId?: string;
   status: SubagentRunStatus;
+  /**
+   * 运行模式（Task runInBackground 参数决定）：attached 保持旧的轮末收敛语义；
+   * detached 脱离父轮生命周期，完成后经 delivery.ts 回投 owner 会话。
+   * 缺省视为 attached（老记录/磁盘回读不迁移）。
+   */
+  mode?: DelegationMode;
+  /** detached：同一次父轮启动的后台任务分组（= 父轮 turnId），P1 合批投递用 */
+  groupId?: string;
+  /** detached：完成时是否回投会话（false = 只写 Inbox）；缺省 true */
+  notify?: boolean;
+  /** detached：运行墙钟上限；到点置 stopReason="timeout" 并中止（attached 无此约束） */
+  timeoutMs?: number;
+  /** 停止原因（timeout 供 settle 把 aborted 归类为失败而非用户停止） */
+  stopReason?: "timeout";
+  /**
+   * 后台报告投递状态（仅 detached 消费）：pending 待投递；queued/delivered 已
+   * 投递；inbox 只进收件箱。TaskWait/SendMessage 消费（reportedToParent）优先
+   * 于它——已交给父代理的报告不再走投递通道。
+   */
+  delivery?: DelegationDeliveryState;
+  /** detached 超时定时器句柄（settle/resume 时清理；launch 时注入） */
+  clearTimer?: () => void;
   /** Task 的 description 参数：给用户看的一行短描述（消息行与面板 tab 标题） */
   description?: string;
   /** 运行活动流的内存环形缓冲（见 pushActivity 的上限与丢弃策略） */
@@ -628,7 +656,7 @@ export type SessionMode = "agent" | "plan" | "ask" | "goal";
 
 /**
  * 逐工具审批级别（按"问多少"从紧到松排列）：
- * - ask：bash/write/edit 每次执行前都要用户确认（变更前确认）
+ * - ask：bash/write/edit 每次执行前都要用户确认（主动询问）
  * - workspace-write：**工作区内的** write/edit 免确认，工作区之外（含别的项目）
  *   一律确认；bash 与配置类工具照常确认（改成工作区前缀外的路径要你点头）
  * - auto-edit：write/edit 全部放行（含工作区外），bash 仍确认（自动编辑）

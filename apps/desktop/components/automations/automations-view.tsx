@@ -5,30 +5,30 @@
  * 清单来自 lib/automations 镜像 store（sidecar 事实源）；实时运行态来自
  * lib/automation-live 帧投影。
  *
- * 版式为「左列表 + 右详情」双栏（参考同类自动化产品的 master-detail）：
- * - 左栏：检索 + 新建按钮 + 任务清单（紧凑行卡：排期一行 / 名称一行 /
- *   下次运行或上次运行一行，行尾常驻启用开关）；
- * - 右栏两态：
- *   1. 详情/内联编辑器（AutomationEditorPane，选中即编辑，头部名称输入框 +
- *      重置/立即运行/保存，设置与运行记录两页签）；
- *   2. 新建态模板选择页（空白/会话创建两张卡 + TemplateGallery）。
+ * 版式与资料库一级页同构（单栏居中，max-w-7xl）：
+ * - 一级页：标题 + 副标题 + 工具条（搜索 / 批量管理 / 刷新）+ 卡片网格
+ *   （虚线新建卡 + 任务卡：名称 / 排期 + 运行时间 / 运行次数，卡尾启用开关
+ *   与 ⋯ 菜单）；
+ * - 二级页（详情编辑器 / 运行记录）：顶栏面包屑「自动化 › 任务名」，内容全宽，
+ *   编辑器自带 max-w-3xl 内容列；「新建任务」直接铺空白表单，模板卡已在一级页。
  *
- * 批量管理保留：左栏清单勾选 + 顶部批量动作条（启停/删除），与收件箱一致。
+ * 批量管理保留：工具条进入批量态（全选/启停/删除/退出），卡片右上角换勾选。
  */
 
 import { useEffect, useMemo, useRef, useState, type FC, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useAui } from "@assistant-ui/react";
-import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { SPRING_LAYOUT } from "@/lib/motion/ease";
 import {
   AlertCircleIcon,
   CheckIcon,
+  ChevronRightIcon,
   ClockIcon,
   ListChecksIcon,
   Loader2Icon,
   MessageSquareIcon,
+  MoreHorizontalIcon,
   PauseIcon,
+  PlayIcon,
   PlusIcon,
   PowerIcon,
   RefreshCwIcon,
@@ -48,8 +48,28 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { EmptyState } from "@/components/ui/empty-state";
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupInput,
+} from "@/components/ui/input-group";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 import {
   clearAutomationHistory,
   deleteAutomation,
@@ -106,16 +126,14 @@ function useNowTick(ms = 30_000): number {
 function RunStatusIcon({ status }: { status: string }) {
   switch (status) {
     case "running":
-      return <Loader2Icon className="text-primary size-3 shrink-0 animate-spin" />;
+      return <Loader2Icon className="text-primary size-3.5 shrink-0 animate-spin" />;
     case "success":
-      return <CheckIcon className="text-emerald-500 size-3 shrink-0" />;
+      return <CheckIcon className="text-emerald-500 size-3.5 shrink-0" />;
     case "error":
-      return <XIcon className="text-red-500 size-3 shrink-0" />;
+      return <XIcon className="text-red-500 size-3.5 shrink-0" />;
     case "queued":
       // 本地扩展 M4.3：全局并发闸排队中的运行条目
-      return <ClockIcon className="text-muted-foreground size-3 shrink-0" />;
-    default:
-      return <span className="bg-muted-foreground/40 size-1.5 shrink-0 rounded-full" />;
+      return <ClockIcon className="text-muted-foreground size-3.5 shrink-0" />;
   }
 }
 
@@ -128,12 +146,31 @@ const HistoryRow: FC<{
   const t = useT();
   // 条目里的 sessionId 是调度器标签；真实会话经帧记账映射回来
   const realSession = useAutomationSessionForRun(entry.id);
+  // 用户主动 Stop 的内部文案（run aborted by stop request）不直接展示
+  const stopped =
+    entry.status === "error" &&
+    !!entry.message &&
+    /aborted by stop request|aborted by user|stopped by user/i.test(entry.message);
+  const statusText = HISTORY_STATUS_KEYS[entry.status]
+    ? t(HISTORY_STATUS_KEYS[entry.status]!)
+    : entry.status;
+  const statusTone =
+    entry.status === "error"
+      ? "text-red-500"
+      : entry.status === "running"
+        ? "text-primary"
+        : entry.status === "success"
+          ? "text-emerald-500"
+          : "text-foreground";
+  const showMessage = entry.status === "error" && !!entry.message;
+  const detail = showMessage
+    ? stopped
+      ? t("automation.view.stoppedManually")
+      : entry.message
+    : "";
   return (
-    <div
-      className={cn(
-        "text-muted-foreground group hover:bg-muted flex items-center gap-2 rounded-md px-2 py-1 text-xs",
-        realSession && "cursor-pointer",
-      )}
+    <TableRow
+      className={cn("group border-border/40 border-b-0", realSession && "cursor-pointer")}
       title={entry.message}
       role={realSession ? "button" : undefined}
       tabIndex={realSession ? 0 : undefined}
@@ -146,49 +183,95 @@ const HistoryRow: FC<{
         }
       }}
     >
-      <RunStatusIcon status={entry.status} />
-      <span>{formatDateTime(entry.createdAt)}</span>
-      <span>{HISTORY_STATUS_KEYS[entry.status] ? t(HISTORY_STATUS_KEYS[entry.status]!) : entry.status}</span>
-      {entry.status === "error" && entry.message && (
-        <span className="text-red-500 min-w-0 flex-1 truncate">{entry.message}</span>
-      )}
-      <span className="ml-auto shrink-0 tabular-nums opacity-70">
-        {relativePast(entry.createdAt, now)}
-      </span>
-      {realSession && <MessageSquareIcon className="size-3 shrink-0 opacity-50" />}
-      <button
-        type="button"
-        className="shrink-0 opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100"
-        title={t("automation.view.deleteThisRecord")}
-        aria-label={t("automation.view.deleteThisRecord")}
-        onClick={(e) => {
-          e.stopPropagation();
-          onDelete();
-        }}
+      <TableCell className="px-4 py-3">
+        <span className="flex min-w-0 items-center gap-1.5">
+          <RunStatusIcon status={entry.status} />
+          <span className={cn("truncate", statusTone)}>{statusText}</span>
+        </span>
+      </TableCell>
+      <TableCell className="text-muted-foreground px-4 py-3 tabular-nums">
+        {formatDateTime(entry.createdAt)}
+      </TableCell>
+      <TableCell
+        className={cn(
+          "max-w-0 w-full truncate px-4 py-3",
+          detail
+            ? stopped
+              ? "text-muted-foreground"
+              : "text-red-500/90"
+            : "text-muted-foreground/40",
+        )}
       >
-        <Trash2Icon className="size-3" />
-      </button>
-    </div>
+        {detail || "—"}
+      </TableCell>
+      <TableCell className="text-muted-foreground/60 px-4 py-3 text-right tabular-nums">
+        {relativePast(entry.createdAt, now)}
+      </TableCell>
+      <TableCell
+        className="w-10 py-2 pr-2 text-right"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* 操作收进 ⋯ 菜单：与任务卡、设置页列表同一套行尾操作 */}
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            render={
+              <Button
+                variant="ghost"
+                size="icon"
+                className="text-muted-foreground/60 hover:text-foreground size-7"
+                aria-label={t("automation.view.moreActions")}
+                title={t("automation.view.moreActions")}
+              >
+                <MoreHorizontalIcon className="size-4" />
+              </Button>
+            }
+          />
+          <DropdownMenuContent align="end" className="w-40">
+            {realSession && (
+              <DropdownMenuItem onClick={() => onOpenSession(realSession)}>
+                <MessageSquareIcon className="size-4" />
+                {t("automation.view.openSession")}
+              </DropdownMenuItem>
+            )}
+            <DropdownMenuItem variant="destructive" onClick={onDelete}>
+              <Trash2Icon className="size-4" />
+              {t("automation.view.deleteThisRecord")}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </TableCell>
+    </TableRow>
   );
 };
 
-/** 左栏清单行卡：排期一行 / 名称一行 / 运行态一行，行尾常驻启用开关（monocode 同构） */
-const TaskListItem: FC<{
+/** 一级页任务卡：名称 / 排期 + 下次运行 / 运行次数；卡尾启用开关与 ⋯ 菜单。
+ *  与资料库知识库卡同版式：等宽网格、悬浮操作不占位。 */
+const TaskCard: FC<{
   task: AutomationTask;
   now: number;
-  active: boolean;
   highlighted: boolean;
   batchMode: boolean;
   selected: boolean;
   onSelect: () => void;
   onToggleSelect: () => void;
   onToggleEnabled: (enabled: boolean) => void;
-}> = ({ task, now, active, highlighted, batchMode, selected, onSelect, onToggleSelect, onToggleEnabled }) => {
+  onRunNow: () => void;
+  onDelete: () => void;
+}> = ({
+  task,
+  now,
+  highlighted,
+  batchMode,
+  selected,
+  onSelect,
+  onToggleSelect,
+  onToggleEnabled,
+  onRunNow,
+  onDelete,
+}) => {
   const t = useT();
   const running = useAutomationRunning(task.id);
   const errored = task.lastStatus === "error";
-  // 减弱动效偏好：勾选列进出退化为纯 opacity（项目惯例，见 todo-list）
-  const reduce = useReducedMotion() ?? false;
 
   const countdown =
     task.enabled && task.nextRunAt ? nextRunLabel(task.nextRunAt, now) : "";
@@ -196,107 +279,110 @@ const TaskListItem: FC<{
   const scheduleText = isEventOnlySchedule(task.schedule)
     ? t("automation.trigger.eventOnly")
     : describeSchedule(task);
-  const statusLine = running
+  const timingLine = running
     ? t("automation.view.running")
-    : task.enabled
-      ? countdown
-        ? t("automation.view.nextRun", { countdown })
-        : scheduleText
+    : countdown
+      ? t("automation.view.nextRun", { countdown })
       : task.lastRunAt
         ? t("automation.view.lastRun", { time: relativePast(task.lastRunAt, now) })
-        : t("automation.view.neverRun");
+        : "";
+  const runCount = task.runHistory?.length ?? 0;
 
   return (
     <div
       className={cn(
-        "group relative rounded-md border border-transparent",
-        active ? "bg-selected" : "hover:bg-muted/50",
-        highlighted && "ring-2 ring-primary/60",
-        batchMode && selected && "ring-1 ring-primary/50",
-        batchMode && "cursor-pointer",
+        "group relative",
+        highlighted && "ring-primary/60 rounded-xl ring-2",
       )}
-      onClick={batchMode ? onToggleSelect : undefined}
     >
-      <div className="flex min-w-0 items-center">
-        {/* 批量勾选列：进出只动 transform/opacity */}
-        <AnimatePresence initial={false} mode="popLayout">
-          {batchMode && (
-            <motion.div
-              key="list-check"
-              className="flex shrink-0 items-center pl-2"
-              initial={reduce ? { opacity: 0 } : { opacity: 0, x: -12 }}
-              animate={{ opacity: 1, x: 0 }}
-              exit={reduce ? { opacity: 0 } : { opacity: 0, x: -12 }}
-              transition={SPRING_LAYOUT}
-            >
-              <Checkbox
-                className="shrink-0"
-                checked={selected}
-                aria-label={t("automation.view.selectTaskAria", {
-                  name: task.name || t("automation.view.unnamedTask"),
-                })}
-                onClick={(e) => e.stopPropagation()}
-                onCheckedChange={() => onToggleSelect()}
-              />
-            </motion.div>
+      <button
+        type="button"
+        data-automation-task={task.id}
+        role={batchMode ? "checkbox" : undefined}
+        aria-checked={batchMode ? selected : undefined}
+        aria-busy={running || undefined}
+        aria-label={
+          batchMode
+            ? t("automation.view.selectTaskAria", {
+                name: task.name || t("automation.view.unnamedTask"),
+              })
+            : t("automation.view.editTask")
+        }
+        onClick={batchMode ? onToggleSelect : onSelect}
+        className={cn(
+          "hover:border-border hover:bg-hover active:bg-active bg-background flex min-h-28 w-full flex-col gap-2 rounded-xl border border-border/70 p-4 text-left transition-colors",
+          batchMode ? "pl-10" : "pr-24",
+          batchMode && selected && "border-primary/40 ring-primary/30 ring-1",
+        )}
+      >
+        {/* 第一行：状态图标 + 名称 */}
+        <div className="flex min-w-0 items-center gap-2">
+          {errored ? (
+            <AlertCircleIcon className="text-red-500 size-4 shrink-0" />
+          ) : running ? (
+            <Loader2Icon className="text-primary size-4 shrink-0 animate-spin" />
+          ) : (
+            <ClockIcon className="text-muted-foreground size-4 shrink-0" />
           )}
-        </AnimatePresence>
-        <button
-          type="button"
-          data-automation-task={task.id}
-          role={batchMode ? "checkbox" : undefined}
-          aria-checked={batchMode ? selected : undefined}
-          aria-current={active && !batchMode ? "true" : undefined}
-          aria-label={
-            batchMode
-              ? t("automation.view.selectTaskAria", {
-                  name: task.name || t("automation.view.unnamedTask"),
-                })
-              : t("automation.view.editTask")
-          }
-          onClick={batchMode ? undefined : onSelect}
-          className="min-w-0 flex-1 px-2.5 py-2 pr-14 text-left"
-        >
-          {/* 第一行：排期描述（失败时换成最近失败提示，最显眼的信号优先） */}
-          <span
-            className={cn(
-              "flex min-w-0 items-center gap-1.5 text-xs",
-              errored ? "text-red-500" : "text-muted-foreground",
-            )}
-          >
-            {errored ? (
-              <AlertCircleIcon className="size-3 shrink-0" />
-            ) : running ? (
-              <Loader2Icon className="text-primary size-3 shrink-0 animate-spin" />
-            ) : (
-              <ClockIcon className="size-3 shrink-0" />
-            )}
-            <span className="min-w-0 truncate">
-              {errored ? t("automation.view.filter.error") : scheduleText}
-            </span>
-          </span>
-          <span className="text-foreground mt-1 block truncate text-sm font-semibold">
+          <span className="truncate text-base font-semibold">
             {task.name || t("automation.view.unnamedTask")}
           </span>
-          <span className="text-muted-foreground mt-1 flex min-w-0 items-center gap-1.5 text-xs">
-            <span className="min-w-0 truncate tabular-nums">{statusLine}</span>
-            {!running && task.enabled && countdown && task.lastRunAt && (
-              <>
-                <span className="shrink-0">·</span>
-                <span className="shrink-0">
-                  {t("automation.view.lastRun", { time: relativePast(task.lastRunAt, now) })}
-                </span>
-              </>
-            )}
-          </span>
-        </button>
-        {/* 开关常驻行尾（不随悬停消失）：清单页最重要的就是启停态；
-            点击不冒泡到行（避免批量/选中态误触发） */}
-        {!batchMode && (
-          <span
-            className="absolute top-2.5 right-2.5 flex"
-            onClick={(e) => e.stopPropagation()}
-          >
+        </div>
+
+        {/* 第二行：排期 · 下次/上次运行 */}
+        <div
+          className={cn(
+            "flex min-w-0 items-center gap-1.5 text-2xs",
+            errored ? "text-red-500" : "text-muted-foreground",
+          )}
+        >
+          <span className="min-w-0 truncate">{scheduleText}</span>
+          {timingLine && (
+            <>
+              <span aria-hidden>·</span>
+              <span className="min-w-0 truncate">{timingLine}</span>
+            </>
+          )}
+        </div>
+
+        {/* 第三行：最近失败原因优先，否则运行次数 */}
+        <div
+          className="text-muted-foreground flex min-w-0 items-center gap-1.5 text-2xs"
+          title={errored ? task.lastError : undefined}
+        >
+          {errored && task.lastError ? (
+            <span className="text-red-500 min-w-0 truncate">{task.lastError}</span>
+          ) : runCount > 0 ? (
+            <span className="shrink-0 tabular-nums">
+              {t("automation.view.runTotal", { count: runCount })}
+            </span>
+          ) : (
+            <span>{t("automation.view.neverRun")}</span>
+          )}
+        </div>
+      </button>
+
+      {/* 批量勾选：与悬浮操作同层，不嵌进 button（嵌套按钮不合法） */}
+      {batchMode ? (
+        <span
+          className="absolute top-3 left-3 flex"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <Checkbox
+            checked={selected}
+            aria-label={t("automation.view.selectTaskAria", {
+              name: task.name || t("automation.view.unnamedTask"),
+            })}
+            onCheckedChange={() => onToggleSelect()}
+          />
+        </span>
+      ) : (
+        <div
+          className="absolute top-2 right-2 flex items-center gap-0.5"
+          onClick={(e) => e.stopPropagation()}
+        >
+          {/* 启停是清单页最重要的状态，常驻卡尾 */}
+          <span className="flex">
             <Switch
               size="sm"
               checked={task.enabled}
@@ -306,77 +392,33 @@ const TaskListItem: FC<{
               })}
             />
           </span>
-        )}
-      </div>
-    </div>
-  );
-};
-
-/** 右栏 · 新建态：手动/会话创建卡与模板卡同池混排（monocode 的 picker 同构） */
-const CreateCard: FC<{
-  icon: ReactNode;
-  title: string;
-  desc: string;
-  /** 空白起点卡用虚线（monocode 的 Start from scratch 同款） */
-  dashed?: boolean;
-  onClick: () => void;
-}> = ({ icon, title, desc, dashed, onClick }) => (
-  <button
-    type="button"
-    onClick={onClick}
-    className={cn(
-      "flex min-h-36 flex-col rounded-xl border p-4 text-start outline-none transition-colors duration-150 focus-visible:ring-ring/50 focus-visible:ring-2",
-      dashed
-        ? "border-dashed border-border hover:border-border/80 hover:bg-muted/40"
-        : "border-border/60 hover:border-border hover:bg-muted/40",
-    )}
-  >
-    <div className="flex gap-3">
-      <span className="bg-muted text-muted-foreground grid size-9 shrink-0 place-items-center rounded-full">
-        {icon}
-      </span>
-      <span className="min-w-0">
-        <span className="text-foreground block truncate text-sm font-medium">{title}</span>
-        <span className="text-muted-foreground mt-1 block text-xs leading-snug">{desc}</span>
-      </span>
-    </div>
-  </button>
-);
-
-const PickerPane: FC<{
-  onBlank: () => void;
-  onChatCreate: () => void;
-  onPickTemplate: (template: AutomationTemplate) => void;
-}> = ({ onBlank, onChatCreate, onPickTemplate }) => {
-  const t = useT();
-  return (
-    // monocode 的 AutomationPicker 同构：标题随内容滚（不独立页头）、
-    // 响应式 1/2/3 列网格、min-h-36 高卡、空白卡虚线
-    <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-none">
-      <div className="mx-auto @container w-full max-w-5xl px-8 pt-5 pb-10">
-        <h1 className="text-foreground text-xl font-semibold leading-tight">
-          {t("automation.editor.titleNew")}
-        </h1>
-        <p className="text-muted-foreground mt-1.5 text-sm">
-          {t("automation.editor.descDefault")}
-        </p>
-        <div className="mt-4 grid grid-cols-1 gap-3 @[560px]:grid-cols-2 @[880px]:grid-cols-3">
-          <CreateCard
-            dashed
-            icon={<PlusIcon className="size-4" strokeWidth={1.75} />}
-            title={t("automation.view.manualCreate")}
-            desc={t("automation.view.blankDesc")}
-            onClick={onBlank}
-          />
-          <CreateCard
-            icon={<MessageSquareIcon className="size-4" strokeWidth={1.75} />}
-            title={t("automation.view.chatCreate")}
-            desc={t("automation.view.chatCreateDesc")}
-            onClick={onChatCreate}
-          />
-          <TemplateGrid onPick={onPickTemplate} />
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="size-8 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
+                  aria-label={t("automation.view.moreActions")}
+                  title={t("automation.view.moreActions")}
+                >
+                  <MoreHorizontalIcon className="size-4" />
+                </Button>
+              }
+            />
+            <DropdownMenuContent align="end" className="w-40">
+              <DropdownMenuItem onClick={onRunNow}>
+                <PlayIcon className="size-4" />
+                {t("automation.view.runNow")}
+              </DropdownMenuItem>
+              <DropdownMenuItem variant="destructive" onClick={onDelete}>
+                <Trash2Icon className="size-4" />
+                {t("automation.view.deleteTask")}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
-      </div>
+      )}
     </div>
   );
 };
@@ -433,8 +475,8 @@ export const AutomationsView: FC<{
   const t = useT();
   const snap = useAutomations();
   const aui = useAui();
-  /** 右栏两态：detail = 详情/编辑器，picker = 新建选择页 */
-  const [view, setView] = useState<"detail" | "picker">("picker");
+  /** 两态：list = 任务卡片网格，detail = 详情/编辑器（新建直接铺空白表单） */
+  const [view, setView] = useState<"list" | "detail">("list");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   /** 从模板新建的进行中编辑（与 selectedId 互斥优先） */
   const [draftTemplate, setDraftTemplate] = useState<AutomationTemplate | null>(null);
@@ -470,11 +512,11 @@ export const AutomationsView: FC<{
     void refreshAutomations();
   }, []);
 
-  // 选中的任务被删（别处删除）时回到新建选择页，不留死详情
+  // 选中的任务被删（别处删除）时回到卡片清单，不留死详情
   useEffect(() => {
     if (view === "detail" && !draftTemplate && !blankCreate && selectedId && !selectedTask) {
       setSelectedId(null);
-      setView("picker");
+      setView("list");
     }
   }, [view, draftTemplate, blankCreate, selectedId, selectedTask]);
 
@@ -543,6 +585,23 @@ export const AutomationsView: FC<{
     setSelectedId(null);
     setView("detail");
   };
+  /** 一级页「新建」入口：直接铺一张空白表单（模板卡已在清单页，无需中间页） */
+  const startBlank = () => {
+    exitBatch();
+    setDraftTemplate(null);
+    setBlankCreate(true);
+    setSelectedId(null);
+    setView("detail");
+    setFormEpoch((e) => e + 1);
+  };
+  /** 回到一级页卡片清单（顶栏面包屑 / 取消新建共用） */
+  const backToList = () => {
+    exitBatch();
+    setDraftTemplate(null);
+    setBlankCreate(false);
+    setSelectedId(null);
+    setView("list");
+  };
 
   // 新建保存后定位新任务：保存前记录已知 id 集，store 刷新后多出来的那个即新任务
   const knownIdsRef = useRef<ReadonlySet<string>>(new Set());
@@ -588,17 +647,12 @@ export const AutomationsView: FC<{
     [snap.tasks, query],
   );
 
-  const listScrollRef = useRef<HTMLDivElement | null>(null);
-
-  /** 工具条切换会卸载触发按钮：把焦点接回任务列表，空列表回落搜索框 */
+  /** 工具条切换会卸载触发按钮：把焦点接回任务卡，空列表回落搜索框 */
   const focusFirstTask = () => {
     requestAnimationFrame(() => {
-      const list = listScrollRef.current;
       const target =
-        list?.querySelector<HTMLElement>("[data-automation-task]") ??
-        list?.parentElement?.querySelector<HTMLElement>(
-          "[data-automation-search]",
-        );
+        document.querySelector<HTMLElement>("[data-automation-task]") ??
+        document.querySelector<HTMLElement>("[data-automation-search]");
       target?.focus();
     });
   };
@@ -749,31 +803,58 @@ export const AutomationsView: FC<{
 
   /** 详情页签 · 运行记录：该任务的执行时间线（run→session 可跳回会话） */
   const taskHistoryNode: ReactNode = selectedTask ? (
-    <div className="mx-auto flex w-full max-w-5xl flex-col gap-0.5 px-8 py-4">
+    <div className="mx-auto flex w-full max-w-4xl flex-col gap-3 px-8 py-4">
       {selectedTask.lastStatus === "error" && selectedTask.lastError && (
         <div
-          className="text-red-500 bg-red-500/5 border-red-500/20 mb-2 flex items-center gap-2 rounded-lg border px-3 py-2 text-xs"
+          className="text-red-500 bg-red-500/5 border-red-500/20 flex items-center gap-2 rounded-lg border px-3 py-2 text-xs"
           title={selectedTask.lastError}
         >
           <AlertCircleIcon className="size-3.5 shrink-0" />
           <span className="min-w-0 truncate">{selectedTask.lastError}</span>
         </div>
       )}
-      {[...(selectedTask.runHistory ?? [])].reverse().map((entry) => (
-        <HistoryRow
-          key={entry.id}
-          entry={entry}
-          now={now}
-          onOpenSession={openSession}
-          onDelete={() =>
-            requestHistoryDelete([{ taskId: selectedTask.id, runIds: [entry.id] }])
-          }
-        />
-      ))}
-      {(selectedTask.runHistory?.length ?? 0) === 0 && (
-        <p className="text-muted-foreground px-2 py-6 text-center text-xs">
-          {t("automation.view.noRunHistory")}
-        </p>
+      {(selectedTask.runHistory?.length ?? 0) === 0 ? (
+        <div className="border-border/60 rounded-md border py-10 text-center">
+          <p className="text-muted-foreground text-sm">{t("automation.view.noRunHistory")}</p>
+        </div>
+      ) : (
+        /* 参考表格版式：圆角外框 + 浅灰表头、无内部边框、行内留白充足 */
+        <div className="border-border/60 bg-background overflow-hidden rounded-xl border">
+          <Table className="text-sm">
+            <TableHeader className="[&_tr]:border-b-0">
+              <TableRow className="bg-muted/60 hover:bg-muted/60 border-b-0">
+                <TableHead className="text-foreground h-11 px-4">
+                  {t("automation.view.colStatus")}
+                </TableHead>
+                <TableHead className="text-foreground h-11 px-4">
+                  {t("automation.view.colTime")}
+                </TableHead>
+                <TableHead className="text-foreground h-11 px-4">
+                  {t("automation.view.colDetail")}
+                </TableHead>
+                <TableHead className="text-foreground h-11 px-4 text-right">
+                  {t("automation.view.colAgo")}
+                </TableHead>
+                <TableHead className="w-10 pr-2">
+                  <span className="sr-only">{t("automation.view.moreActions")}</span>
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody className="[&_tr]:border-b-0  text-secondary">
+              {[...(selectedTask.runHistory ?? [])].reverse().map((entry) => (
+                <HistoryRow
+                  key={entry.id}
+                  entry={entry}
+                  now={now}
+                  onOpenSession={openSession}
+                  onDelete={() =>
+                    requestHistoryDelete([{ taskId: selectedTask.id, runIds: [entry.id] }])
+                  }
+                />
+              ))}
+            </TableBody>
+          </Table>
+        </div>
       )}
     </div>
   ) : null;
@@ -782,268 +863,324 @@ export const AutomationsView: FC<{
   const editorTask = draftTemplate || blankCreate ? null : selectedTask;
   const creating = !!draftTemplate || blankCreate;
 
-  /** 顶栏内容（注入应用 Header 的页面槽位）：页名 + 刷新 */
-  const headerContent = (
-    <>
-      <div
-        data-drag-region="false"
-        className="flex min-w-0 shrink-0 items-center gap-2 text-sm"
-      >
-        <span className="font-semibold whitespace-nowrap">
-          {t("automation.view.title")}
-        </span>
+  /** 二级页标题：任务名 / 模板名 / 新建 */
+  const detailTitle = draftTemplate
+    ? draftTemplate.name
+      ? t("automation.editor.titleFromTemplate", { name: draftTemplate.name })
+      : t("automation.editor.titleFromTemplateNoName")
+    : selectedTask?.name || t("automation.editor.titleNew");
+  const crumbLabel = detailTitle;
+
+  /** 顶栏内容（注入应用 Header 的页面槽位）：一级页不注入（与资料库一致），
+   *  二级页给面包屑「自动化 › 任务名」+ 刷新 */
+  const headerContent =
+    view === "list" ? null : (
+      <>
+        <nav
+          data-drag-region="false"
+          aria-label={t("automation.view.title")}
+          className="flex min-w-0 shrink-0 items-center gap-1 text-sm"
+        >
+          <button
+            type="button"
+            onClick={backToList}
+            className="text-muted-foreground hover:text-foreground rounded px-1 py-0.5 transition-colors"
+          >
+            {t("automation.view.title")}
+          </button>
+          <ChevronRightIcon className="text-muted-foreground/60 size-3.5 shrink-0" />
+          <span
+            className="max-w-60 truncate font-semibold whitespace-nowrap"
+            title={crumbLabel}
+          >
+            {crumbLabel}
+          </span>
+        </nav>
+        <span className="min-w-0 flex-1" />
+        <Button
+          variant="ghost"
+          size="icon"
+          className="size-8 shrink-0"
+          aria-label={t("automation.view.refresh")}
+          title={t("automation.view.refresh")}
+          onClick={() => void refreshAutomations()}
+        >
+          <RefreshCwIcon className="size-4" />
+        </Button>
+      </>
+    );
+
+  /** 一级页：标题 + 工具条 + 任务卡网格（与资料库一级页同构） */
+  const listContent = (
+    <div className="h-full overflow-y-auto">
+      <div className="@container mx-auto flex min-h-full w-full max-w-7xl flex-col gap-7 px-6 py-10 md:px-8 md:py-12">
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div className="flex min-w-0 flex-col gap-1">
+            <h1 className="text-2xl font-bold tracking-tight">
+              {t("automation.view.title")}
+            </h1>
+            <p className="text-muted-foreground text-sm">
+              {t("automation.view.subtitle")}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {batchMode ? (
+              <>
+                <Checkbox
+                  checked={allVisibleSelected}
+                  indeterminate={!allVisibleSelected && selected.size > 0}
+                  onCheckedChange={(checked) => toggleSelectAll(checked === true)}
+                  aria-label={t("automation.view.selectAll")}
+                  disabled={batchBusy}
+                  className="mx-1"
+                />
+                <span
+                  aria-live="polite"
+                  className={cn(
+                    "max-w-40 min-w-0 truncate text-xs",
+                    selected.size > 0 ? "text-foreground" : "text-muted-foreground",
+                  )}
+                >
+                  {selected.size > 0
+                    ? t("automation.view.batchSelected", { count: selected.size })
+                    : t("automation.view.batchHint")}
+                </span>
+                <div className="flex shrink-0 items-center gap-0.5">
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="size-8"
+                    aria-label={t("automation.view.batchEnable")}
+                    title={t("automation.view.batchEnable")}
+                    disabled={batchActionDisabled}
+                    onClick={() => void batchSetEnabled(true)}
+                  >
+                    <PowerIcon className="size-4" />
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="size-8"
+                    aria-label={t("automation.view.batchPause")}
+                    title={t("automation.view.batchPause")}
+                    disabled={batchActionDisabled}
+                    onClick={() => void batchSetEnabled(false)}
+                  >
+                    <PauseIcon className="size-4" />
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="text-muted-foreground hover:text-destructive size-8"
+                    aria-label={t("automation.view.batchDelete")}
+                    title={t("automation.view.batchDelete")}
+                    disabled={batchActionDisabled}
+                    onClick={() => setAskBatchDelete(true)}
+                  >
+                    <Trash2Icon className="size-4" />
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="size-8"
+                    aria-label={t("automation.view.exitBatch")}
+                    title={t("automation.view.exitBatch")}
+                    disabled={batchBusy}
+                    onClick={exitBatch}
+                  >
+                    <XIcon className="size-4" />
+                  </Button>
+                </div>
+              </>
+            ) : (
+              <>
+                <InputGroup className="w-44 md:w-56">
+                  <InputGroupAddon className="text-muted-foreground/70">
+                    <SearchIcon />
+                  </InputGroupAddon>
+                  <InputGroupInput
+                    data-automation-search
+                    value={query}
+                    onChange={(event) => setQuery(event.target.value)}
+                    placeholder={t("automation.view.searchTasksPlaceholder")}
+                    aria-label={t("automation.view.searchAria")}
+                    spellCheck={false}
+                    autoComplete="off"
+                    className="text-sm"
+                  />
+                </InputGroup>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="size-8 shrink-0"
+                  aria-label={t("automation.view.chatCreate")}
+                  title={t("automation.view.chatCreate")}
+                  onClick={startViaChat}
+                >
+                  <MessageSquareIcon className="size-4" />
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="size-8 shrink-0"
+                  aria-label={t("automation.view.batchManage")}
+                  title={t("automation.view.batchManage")}
+                  disabled={batchToggleDisabled}
+                  onClick={toggleBatch}
+                >
+                  <ListChecksIcon className="size-4" />
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="size-8 shrink-0"
+                  aria-label={t("automation.view.refresh")}
+                  title={t("automation.view.refresh")}
+                  onClick={() => void refreshAutomations()}
+                >
+                  <RefreshCwIcon className="size-4" />
+                </Button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {!snap.loaded && !snap.error ? (
+          <div className="grid grid-cols-1 gap-5 @[560px]:grid-cols-2 @[840px]:grid-cols-3">
+            {Array.from({ length: 6 }).map((_, i) => (
+              <Skeleton key={i} className="min-h-28 rounded-xl" />
+            ))}
+          </div>
+        ) : snap.error && !snap.loaded ? (
+          <p className="text-muted-foreground py-16 text-center text-sm">
+            {t("automation.view.loadFailed")}
+          </p>
+        ) : snap.tasks.length === 0 ? (
+          <EmptyState
+            icon={<ClockIcon className="size-5" />}
+            title={t("automation.empty.title")}
+            description={t("automation.empty.description")}
+            action={
+              <Button onClick={startBlank}>
+                <PlusIcon />
+                {t("automation.view.createFirstTask")}
+              </Button>
+            }
+            className="mx-auto w-full max-w-xl flex-1 pb-16"
+          />
+        ) : visibleTasks.length === 0 ? (
+          <p className="text-muted-foreground py-16 text-center text-sm">
+            {t("automation.view.noMatchQuery", { query: query.trim() })}
+          </p>
+        ) : (
+          <div className="grid grid-cols-1 gap-5 @[560px]:grid-cols-2 @[840px]:grid-cols-3">
+            {/* 搜索态/批量态下创建卡让位给结果与勾选 */}
+            {!query.trim() && !batchMode && (
+              <button
+                type="button"
+                onClick={startBlank}
+                className="text-muted-foreground hover:bg-hover hover:text-foreground active:bg-active flex min-h-28 flex-col items-center justify-center gap-2 rounded-xl border border-dashed text-sm transition-colors"
+              >
+                <PlusIcon className="size-5" />
+                {t("automation.view.newTask")}
+              </button>
+            )}
+
+            {visibleTasks.map((task) => (
+              <TaskCard
+                key={task.id}
+                task={task}
+                now={now}
+                highlighted={highlightId === task.id}
+                batchMode={batchMode}
+                selected={selected.has(task.id)}
+                onSelect={() => selectTask(task)}
+                onToggleSelect={() => toggleSelect(task.id)}
+                onToggleEnabled={(enabled) =>
+                  void setAutomationEnabled(task.id, enabled)
+                }
+                onRunNow={() => runNow(task)}
+                onDelete={() => setAskDeleteTask(task)}
+              />
+            ))}
+          </div>
+        )}
+
+        {/* 模板常驻一级页（入门路径，不藏进新建页）：搜索/批量态让位。
+            分区标题做小字，不与页头大标题抢层级 */}
+        {snap.loaded && !query.trim() && !batchMode && (
+          <section className="flex flex-col gap-3">
+            <h2 className="text-foreground/80 text-sm font-medium">
+              {t("automation.templates.heading")}
+            </h2>
+            <div className="grid grid-cols-1 gap-5 @[560px]:grid-cols-2 @[840px]:grid-cols-3">
+              <TemplateGrid onPick={openFromTemplate} />
+            </div>
+          </section>
+        )}
       </div>
-      <span className="min-w-0 flex-1" />
-      <Button
-        variant="ghost"
-        size="icon"
-        className="size-8 shrink-0"
-        aria-label={t("automation.view.refresh")}
-        title={t("automation.view.refresh")}
-        onClick={() => void refreshAutomations()}
-      >
-        <RefreshCwIcon className="size-4" />
-      </Button>
-    </>
+    </div>
+  );
+
+  /** 二级页 · 详情/编辑器：全宽铺开，编辑器自带 max-w-4xl 内容列 */
+  const detailContent = (
+    <div className="flex h-full min-h-0 flex-col">
+      {!snap.loaded && !snap.error && !creating && !editorTask ? (
+        <div className="text-muted-foreground grid flex-1 place-items-center">
+          <Loader2Icon className="size-4 animate-spin" />
+        </div>
+      ) : (
+        <EditorPaneHost
+          // 每次切目标/保存/重置都按最新数据重建表单态
+          formEpochKey={`${editorTask?.id ?? draftTemplate?.id ?? "new"}:${formEpoch}`}
+          task={editorTask}
+          template={draftTemplate}
+          historyTab={taskHistoryNode}
+          onRunNow={editorTask ? () => runNow(editorTask) : undefined}
+          onSaved={onEditorSaved}
+          onCancel={creating ? backToList : undefined}
+          onReset={editorTask ? () => setFormEpoch((e) => e + 1) : undefined}
+          onRequestClearHistory={
+            editorTask
+              ? () => requestHistoryDelete([{ taskId: editorTask.id, all: true }])
+              : undefined
+          }
+          onRequestDelete={editorTask ? () => setAskDeleteTask(editorTask) : undefined}
+        />
+      )}
+    </div>
   );
 
   return (
-    <div className="relative flex h-full min-h-0">
-      {headerSlot && createPortal(headerContent, headerSlot)}
-      {/* —— 左栏：检索 + 新建 + 全局记录入口 + 任务清单 —— */}
-      <aside
-        className="border-border/60 flex w-[288px] shrink-0 flex-col border-r"
-        onKeyDown={(event) => {
-          if (batchMode && event.key === "Escape") {
-            event.preventDefault();
-            exitBatch();
-          }
-        }}
-      >
-        {batchMode ? (
-          <div className="border-border/60 flex h-10 shrink-0 items-center gap-1 border-b px-2">
-            <Checkbox
-              checked={allVisibleSelected}
-              indeterminate={!allVisibleSelected && selected.size > 0}
-              onCheckedChange={(checked) => toggleSelectAll(checked === true)}
-              aria-label={t("automation.view.selectAll")}
-              disabled={batchBusy}
-              className="mx-0.5"
-            />
-            <span
-              aria-live="polite"
-              className={cn(
-                "min-w-0 flex-1 truncate text-xs",
-                selected.size > 0 ? "text-foreground" : "text-muted-foreground",
-              )}
-            >
-              {selected.size > 0
-                ? t("automation.view.batchSelected", { count: selected.size })
-                : t("automation.view.batchHint")}
-            </span>
-            <div className="flex shrink-0 items-center gap-0.5">
-              <Button
-                variant="ghost"
-                size="icon"
-                className="size-6"
-                aria-label={t("automation.view.batchEnable")}
-                title={t("automation.view.batchEnable")}
-                disabled={batchActionDisabled}
-                onClick={() => void batchSetEnabled(true)}
-              >
-                <PowerIcon className="size-3.5" />
-              </Button>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="size-6"
-                aria-label={t("automation.view.batchPause")}
-                title={t("automation.view.batchPause")}
-                disabled={batchActionDisabled}
-                onClick={() => void batchSetEnabled(false)}
-              >
-                <PauseIcon className="size-3.5" />
-              </Button>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="text-muted-foreground hover:text-destructive size-6"
-                aria-label={t("automation.view.batchDelete")}
-                title={t("automation.view.batchDelete")}
-                disabled={batchActionDisabled}
-                onClick={() => setAskBatchDelete(true)}
-              >
-                <Trash2Icon className="size-3.5" />
-              </Button>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="size-6"
-                aria-label={t("automation.view.exitBatch")}
-                title={t("automation.view.exitBatch")}
-                disabled={batchBusy}
-                onClick={exitBatch}
-              >
-                <XIcon className="size-3.5" />
-              </Button>
-            </div>
-          </div>
-        ) : (
-          <div className="border-border/60 flex h-10 shrink-0 items-center gap-1 border-b px-2">
-            <label className="relative flex h-7 min-w-0 flex-1 items-center">
-              <SearchIcon className="text-muted-foreground pointer-events-none absolute left-2 size-3 shrink-0" />
-              <input
-                data-automation-search
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-                placeholder={t("automation.view.searchTasksPlaceholder")}
-                aria-label={t("automation.view.searchAria")}
-                spellCheck={false}
-                autoComplete="off"
-                className="text-foreground placeholder:text-muted-foreground/60 h-7 w-full rounded-md bg-transparent pl-7 pr-2 text-xs outline-none"
-              />
-            </label>
-            <Button
-              variant="ghost"
-              size="icon"
-              className="size-6 shrink-0"
-              aria-label={t("automation.view.newTask")}
-              title={t("automation.view.newTask")}
-              onClick={() => {
-                exitBatch();
-                setDraftTemplate(null);
-                setSelectedId(null);
-                setView("picker");
-              }}
-            >
-              <PlusIcon className="size-3.5" />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon"
-              className="size-6 shrink-0"
-              aria-label={t("automation.view.batchManage")}
-              title={t("automation.view.batchManage")}
-              disabled={batchToggleDisabled}
-              onClick={toggleBatch}
-            >
-              <ListChecksIcon className="size-3.5" />
-            </Button>
-          </div>
-        )}
+    <div
+      className="flex h-full min-h-0 flex-col"
+      onKeyDown={(event) => {
+        if (batchMode && event.key === "Escape") {
+          event.preventDefault();
+          exitBatch();
+        }
+      }}
+    >
+      {headerSlot && headerContent ? createPortal(headerContent, headerSlot) : null}
 
-        <div
-          ref={listScrollRef}
-          className="min-h-0 flex-1 overflow-y-auto p-1.5"
-        >
-          {!snap.loaded && !snap.error ? (
-            <div className="flex flex-col gap-1.5 p-1">
-              {Array.from({ length: 5 }).map((_, i) => (
-                <Skeleton key={i} className="h-16 rounded-md" />
-              ))}
-            </div>
-          ) : (
-            <>
-              {snap.error ? (
-                <p className="text-muted-foreground px-2.5 py-3 text-xs">
-                  {t("automation.view.loadFailed")}
-                </p>
-              ) : snap.loaded && snap.tasks.length === 0 ? (
-                <p className="text-muted-foreground px-2.5 py-3 text-xs">
-                  {query.trim()
-                    ? t("automation.view.noMatchQuery", { query: query.trim() })
-                    : t("automation.view.emptyTasks")}
-                </p>
-              ) : visibleTasks.length === 0 ? (
-                <p className="text-muted-foreground px-2.5 py-3 text-xs">
-                  {t("automation.view.noMatchQuery", { query })}
-                </p>
-              ) : (
-                <div className="flex flex-col gap-0.5">
-                  {visibleTasks.map((task) => (
-                    <TaskListItem
-                      key={task.id}
-                      task={task}
-                      now={now}
-                      active={view === "detail" && !draftTemplate && task.id === selectedId}
-                      highlighted={highlightId === task.id}
-                      batchMode={batchMode}
-                      selected={selected.has(task.id)}
-                      onSelect={() => selectTask(task)}
-                      onToggleSelect={() => toggleSelect(task.id)}
-                      onToggleEnabled={(enabled) =>
-                        void setAutomationEnabled(task.id, enabled)
-                      }
-                    />
-                  ))}
-                </div>
-              )}
-            </>
-          )}
+      {snap.error && (
+        <div className="text-red-500 bg-red-500/5 border-red-500/20 mx-6 mt-4 flex shrink-0 items-center gap-2 rounded-lg border px-3 py-2 text-xs md:mx-8">
+          <AlertCircleIcon className="size-3.5 shrink-0" />
+          <span className="min-w-0 flex-1 truncate">{snap.error}</span>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-6 px-2 text-xs"
+            onClick={() => void refreshAutomations()}
+          >
+            {t("automation.view.retry")}
+          </Button>
         </div>
-      </aside>
+      )}
 
-      {/* —— 右栏：详情 / 新建选择页 —— */}
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        {snap.error && (
-          <div className="text-red-500 bg-red-500/5 border-red-500/20 mx-4 mt-3 flex shrink-0 items-center gap-2 rounded-lg border px-3 py-2 text-xs">
-            <AlertCircleIcon className="size-3.5 shrink-0" />
-            <span className="min-w-0 flex-1 truncate">{snap.error}</span>
-            <Button
-              size="sm"
-              variant="ghost"
-              className="h-6 px-2 text-xs"
-              onClick={() => void refreshAutomations()}
-            >
-              {t("automation.view.retry")}
-            </Button>
-          </div>
-        )}
-
-        {view === "picker" ? (
-          <PickerPane
-            onBlank={() => {
-              setDraftTemplate(null);
-              setBlankCreate(true);
-              setSelectedId(null);
-              setView("detail");
-              setFormEpoch((e) => e + 1);
-            }}
-            onChatCreate={startViaChat}
-            onPickTemplate={openFromTemplate}
-          />
-        ) : !snap.loaded && !snap.error && !creating && !editorTask ? (
-          <div className="grid flex-1 place-items-center text-muted-foreground">
-            <Loader2Icon className="size-4 animate-spin" />
-          </div>
-        ) : (
-          <EditorPaneHost
-            // 每次切目标/保存/重置都按最新数据重建表单态
-            formEpochKey={`${editorTask?.id ?? draftTemplate?.id ?? "new"}:${formEpoch}`}
-            task={editorTask}
-            template={draftTemplate}
-            historyTab={taskHistoryNode}
-            onRunNow={editorTask ? () => runNow(editorTask) : undefined}
-            onSaved={onEditorSaved}
-            onCancel={
-              creating
-                ? () => {
-                    setDraftTemplate(null);
-                    setBlankCreate(false);
-                    setSelectedId(null);
-                    setView("picker");
-                  }
-                : undefined
-            }
-            onReset={editorTask ? () => setFormEpoch((e) => e + 1) : undefined}
-            onRequestClearHistory={
-              editorTask
-                ? () => requestHistoryDelete([{ taskId: editorTask.id, all: true }])
-                : undefined
-            }
-            onRequestDelete={editorTask ? () => setAskDeleteTask(editorTask) : undefined}
-          />
-        )}
+      <div className="min-h-0 min-w-0 flex-1">
+        {view === "list" ? listContent : detailContent}
       </div>
 
       {/* 批量删除确认：与收件箱一致，用弹窗而不是二次点击 */}

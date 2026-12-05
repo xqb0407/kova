@@ -215,6 +215,53 @@ export function isSubagentReportMessage(msg: unknown): boolean {
   return isSubagentReportText(text);
 }
 
+/* ---------------------- 后台任务完成报告哨兵 ---------------------- */
+
+/**
+ * 后台任务（Task runInBackground）完成报告注入消息的哨兵前缀（sidecar
+ * subagent/delivery.ts enqueueDetachedReport 构造：委派 settle 后经 prompt
+ * 队列以 user 角色落转录，owner 线程空闲时自动开一轮）。与
+ * SUBAGENT_REPORT_PREFIX 同款处理：模型上下文里保留作续跑输入，UI 各路径
+ * 按前缀隐藏。放契约层单源的理由同上——sidecar 投影 / thread_snapshot 直出
+ * 与桌面投影层过滤必须同口径，两端各写一份判定就会漏。
+ */
+export const TASK_REPORT_PREFIX = "[[task-report]] ";
+
+/** 消息文本是否为后台任务完成报告注入 */
+export function isTaskReportText(text: string): boolean {
+  return text.startsWith(TASK_REPORT_PREFIX);
+}
+
+/** user 消息是否为后台任务完成报告注入——判定口径同 isSubagentReportMessage */
+export function isTaskReportMessage(msg: unknown): boolean {
+  const m = msg as { role?: string; content?: unknown } | undefined;
+  if (!m || m.role !== "user") return false;
+  const text =
+    typeof m.content === "string"
+      ? m.content
+      : Array.isArray(m.content)
+        ? (m.content as { type?: string; text?: string }[])
+            .filter((c) => c?.type === "text")
+            .map((c) => c.text ?? "")
+            .join("")
+        : "";
+  return isTaskReportText(text);
+}
+
+/**
+ * 统一判定：模型可见、UI 各路径按前缀隐藏的「agent 后台报告」类内部消息
+ * （子代理收敛报告 + 后台任务完成报告）。标题/锚点/搜索/草稿等派生文本与
+ * 两端投影都用它；新增同类哨兵只改这里，不要在调用点各写一份并集。
+ */
+export function isInternalAgentReportText(text: string): boolean {
+  return isSubagentReportText(text) || isTaskReportText(text);
+}
+
+/** user 消息统一判定——判定口径同 isSubagentReportMessage */
+export function isInternalAgentReportMessage(msg: unknown): boolean {
+  return isSubagentReportMessage(msg) || isTaskReportMessage(msg);
+}
+
 /* ---------------------- 子代理停滞提醒哨兵 ---------------------- */
 
 /**

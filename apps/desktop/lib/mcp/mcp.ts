@@ -33,6 +33,25 @@ import {
 } from "@/lib/workspace/workspace-store";
 
 /**
+ * MCP App 宿主启动参数（工具结果 artifact.mcpApp 的形状）。
+ * 定义放在 lib 而不是宿主组件：右侧面板标签要把整包数据持久化到
+ * localStorage，lib/panels 只能拿到类型、不能反向依赖组件层。
+ */
+export type McpAppLaunch = {
+  server: string;
+  tool: string;
+  resourceUri: string;
+  /** 工具调用发生的工作区：面板/弹窗的后续 tools/call、resources/read 必须
+   *  绑定原始会话目录，不能跟着用户后来切换的全局 workspace 漂移。 */
+  cwd?: string;
+  arguments?: Record<string, unknown>;
+  content?: Array<{ type: "text"; text: string }>;
+  structuredContent?: unknown;
+  /** 工具结果本身是错误：透传进 ui/notifications/tool-result（app 侧据此展示错误态） */
+  isError?: boolean;
+};
+
+/**
  * MCP 服务器（设置 → MCP）：前端镜像 store。
  * 事实源在 sidecar——三层配置（系统 ~/.kova/mcp.json / 工作区 .mcp.json / 工作区
  * 覆盖 .kova/mcp.json）+ kv 里的启停开关；这里只做清单镜像与变更动作。

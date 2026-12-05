@@ -7,7 +7,12 @@ import {
   useRef,
   useSyncExternalStore,
 } from "react";
-import { isRegistryLoaded, useProjectRegistry } from "@/lib/pi/pi-projects";
+import {
+  findOwningProject,
+  isRegistryLoaded,
+  useProjectRegistry,
+  type ProjectRecord,
+} from "@/lib/pi/pi-projects";
 import {
   useWorkspace,
   useWorkspaceProjectId,
@@ -404,62 +409,81 @@ export type WorkspaceGitDirs = {
 };
 
 /**
- * 当前会话可用的 Git 目录集合。
+ * 当前会话的 Git 目录集合（纯函数，测试直引）。
  *
  * 项目实体优先用 folders（主目录 + 附加目录），这样主目录不是仓库时附加
  * 目录里的仓库仍然可见；再把会话 cwd 并进来（子目录 / worktree / 非项目目录）。
  * 远程 workspace 不做本地 git 查询。
+ *
+ * projectId 缺失（旧会话 / 远程会话 / 从附加目录开工的会话）时按路径反查
+ * 项目：只靠会话 cwd 一个目录，多文件夹项目里其余仓库会被整片漏掉，Git
+ * 标签会被判成「没有仓库」而隐藏（新建对话恢复 lastUsed 带 projectId，所以
+ * 表现成「新对话有、旧对话没有」）。
  */
+export function resolveWorkspaceGitDirs(input: {
+  workspace: string | null;
+  projectId: string | null;
+  projects: readonly ProjectRecord[];
+  remote: boolean;
+}): Pick<WorkspaceGitDirs, "dirs" | "preferredCwd" | "projectKey"> {
+  const { workspace, projectId, projects, remote } = input;
+  const project =
+    (projectId
+      ? projects.find((candidate) => candidate.id === projectId)
+      : undefined) ?? findOwningProject(projects, workspace);
+  const projectKey = project
+    ? `project:${project.id}`
+    : workspace
+      ? `cwd:${workspace}`
+      : null;
+  if (remote) {
+    return { dirs: [], preferredCwd: workspace, projectKey };
+  }
+
+  const dirs: string[] = [];
+  const folders = [...(project?.folders ?? [])].sort((a, b) => {
+    if (a.isPrimary !== b.isPrimary) return a.isPrimary ? -1 : 1;
+    return a.sortOrder - b.sortOrder;
+  });
+  for (const folder of folders) {
+    if (!dirs.some((dir) => sameRepoPath(dir, folder.path))) {
+      dirs.push(folder.path);
+    }
+  }
+  if (workspace && !dirs.some((dir) => sameRepoPath(dir, workspace))) {
+    dirs.push(workspace);
+  }
+  // 会话 cwd 命中的目录优先扫：并发 4 时先把当前仓库摘要拉回来，避免胶囊
+  // 先显示主目录仓库、等附加目录扫描完再跳一次。
+  const preferredIndex = workspace
+    ? dirs.findIndex(
+        (dir) => sameRepoPath(dir, workspace) || isPathWithin(workspace, dir),
+      )
+    : -1;
+  if (preferredIndex > 0) {
+    const [preferredDir] = dirs.splice(preferredIndex, 1);
+    dirs.unshift(preferredDir!);
+  }
+  return { dirs, preferredCwd: workspace, projectKey };
+}
+
 export function useWorkspaceGitDirs(): WorkspaceGitDirs {
   const workspace = useWorkspace();
   const projectId = useWorkspaceProjectId();
   const projects = useProjectRegistry();
   const remote = useIsRemoteWorkspace(workspace);
-  const project = projectId
-    ? projects.find((candidate) => candidate.id === projectId)
-    : undefined;
   const registryReady = isRegistryLoaded();
 
   return useMemo(() => {
-    const projectKey = projectId
-      ? `project:${projectId}`
-      : workspace
-        ? `cwd:${workspace}`
-        : null;
-    // 有项目归属但注册表还没加载：先别把当前 workspace 的扫描结果当成
-    // 项目的全部目录（附加目录还没进来），否则自动关闭会过早判定「没仓库」。
-    const ready = !projectId || registryReady;
-    if (remote) {
-      return { dirs: [], preferredCwd: workspace, projectKey, ready };
-    }
-
-    const dirs: string[] = [];
-    const folders = [...(project?.folders ?? [])].sort((a, b) => {
-      if (a.isPrimary !== b.isPrimary) return a.isPrimary ? -1 : 1;
-      return a.sortOrder - b.sortOrder;
-    });
-    for (const folder of folders) {
-      if (!dirs.some((dir) => sameRepoPath(dir, folder.path))) {
-        dirs.push(folder.path);
-      }
-    }
-    if (workspace && !dirs.some((dir) => sameRepoPath(dir, workspace))) {
-      dirs.push(workspace);
-    }
-    // 会话 cwd 命中的目录优先扫：并发 4 时先把当前仓库摘要拉回来，避免胶囊
-    // 先显示主目录仓库、等附加目录扫描完再跳一次。
-    const preferredIndex = workspace
-      ? dirs.findIndex(
-          (dir) =>
-            sameRepoPath(dir, workspace) || isPathWithin(workspace, dir),
-        )
-      : -1;
-    if (preferredIndex > 0) {
-      const [preferredDir] = dirs.splice(preferredIndex, 1);
-      dirs.unshift(preferredDir!);
-    }
-    return { dirs, preferredCwd: workspace, projectKey, ready };
-  }, [project, projectId, registryReady, remote, workspace]);
+    // 注册表未就绪时还不知道会话有哪些 folders：旧会话没有 projectId，只能
+    // 按 cwd 反查项目（见 resolveWorkspaceGitDirs）。此时若把「cwd 扫完没仓库」
+    // 当定论，自动关闭会误关已恢复的 Git 标签、卡片也会先消失再跳回来。
+    const ready = registryReady;
+    return {
+      ...resolveWorkspaceGitDirs({ workspace, projectId, projects, remote }),
+      ready,
+    };
+  }, [projects, projectId, registryReady, remote, workspace]);
 }
 
 /* ------------------------------ 活跃仓库 ------------------------------- */

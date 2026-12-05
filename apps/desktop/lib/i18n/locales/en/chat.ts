@@ -70,6 +70,7 @@ export const enChat: typeof zhChat = {
     open: "Open MCP App",
     title: "MCP App · {server}",
     loading: "Loading interface…",
+    slow: "The server is responding slowly and may still be connecting. The error will show on timeout.",
     loadFailed: "Failed to load the interface",
     retry: "Retry",
     empty: "This MCP App returned no HTML content.",
@@ -345,8 +346,9 @@ export const enChat: typeof zhChat = {
     gitGraph: "Git graph",
     optimizingAria: "Optimizing prompt",
     stopWithQueue:
-      "Stop generating (queued messages are kept; resume sending when ready)",
-    stop: "Stop generating",
+      "Stop this reply (queued messages are kept; background tasks keep running)",
+    stop: "Stop this reply (background tasks keep running)",
+    stopBackgroundInline: "{count} background task(s) still running",
     sendQueued:
       "Send (queues after the current reply) · ⌥/Alt click to merge into the current reply",
     send: "Send message",

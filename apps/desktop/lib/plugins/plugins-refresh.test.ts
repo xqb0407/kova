@@ -14,6 +14,8 @@ let activeWorkspace: string | null = "/active";
 
 mock.module("@/lib/workspace/workspace-store", () => ({
   getWorkspace: () => activeWorkspace,
+  // plugins.ts 的补刷会带项目归属（分支 WIP 新增）；测试只需要过掉读取
+  getProjectId: () => null,
 }));
 
 mock.module("@/lib/skills/skills", () => ({

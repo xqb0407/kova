@@ -618,6 +618,10 @@ export class WsPiChannel implements PiChannel {
     goalMaxAutoTurns?: number;
     goalAcceptanceMode?: "auto" | "manual" | "skip";
     goalMaxDurationMinutes?: number;
+    /** 后台任务报告重放：sidecar 按 internal 跳过用户发言路径 */
+    internal?: boolean;
+    /** 条目来源（task = 后台任务报告） */
+    source?: "user" | "task";
   }): boolean {
     if (this.closedByUser) return false;
     if (this.promptOutbox.size >= PROMPT_OUTBOX_LIMIT) return false;
@@ -636,6 +640,9 @@ export class WsPiChannel implements PiChannel {
       goalMaxAutoTurns: args.goalMaxAutoTurns,
       goalAcceptanceMode: args.goalAcceptanceMode,
       goalMaxDurationMinutes: args.goalMaxDurationMinutes,
+      // 后台任务报告重放（additive；旧 sidecar 忽略未知字段）
+      ...(args.internal ? { internal: true } : {}),
+      ...(args.source ? { source: args.source } : {}),
     });
     const entry: PromptOutboxEntry = {
       line,

@@ -1,7 +1,7 @@
 # UPSTREAM — Kova modifications over the vendored pi source
 
-This package is vendored from earendil-works/pi `v1.7.0` at
-`fb0fe823539f6d04850f6e34748c01f01f212e1f` (2026-11-27). This file tracks every local
+This package is vendored from earendil-works/pi `v1.8.0` at
+`867444aa64f64a5dd69efe74a620530fa5fd37ea` (2026-12-03). This file tracks every local
 change so a re-vendor can replay them, and so they can be turned into upstream PRs.
 
 ## How to re-vendor a newer upstream version
@@ -18,9 +18,14 @@ change so a re-vendor can replay them, and so they can be turned into upstream P
    and `bun run build:sidecar`. Automation-core tests are under the sidecar's
    `test/automation` directory and included in its test suite.
 
-## Kova changes (1.7.0 base)
+## Kova changes (1.8.0 base)
 
-None yet.
+- `agent-loop.ts`（1.7.0 引入，1.8.0 上游未改 `src/`，原样保留）: after an assistant response with `stopReason: "error"`, drain
+  `getFollowUpMessages()` before emitting `agent_end` and ending the run. Kova's
+  turn_end listener queues an auto-continue message to self-heal retryable provider
+  stream breaks (including incomplete write tool calls cut off by upstream timeouts).
+  The previous early return discarded that queued message; aborted turns keep the
+  old behaviour and return immediately.
 
 ## Upstream fixes Kova depends on (included in 1.7.0)
 

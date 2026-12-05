@@ -169,7 +169,7 @@ export const TerminalDock: FC = () => {
       mountedRef.current = true;
       return;
     }
-    beginResizeSession();
+    beginResizeSession("y");
     const timer = window.setTimeout(() => endResizeSession(), 260);
     return () => {
       window.clearTimeout(timer);
@@ -201,7 +201,7 @@ export const TerminalDock: FC = () => {
       startH: box.offsetHeight,
       maxH: limit,
     };
-    beginResizeSession();
+    beginResizeSession("y");
     e.currentTarget.setPointerCapture(e.pointerId);
   };
   const moveDrag = (e: PointerEvent<HTMLDivElement>) => {

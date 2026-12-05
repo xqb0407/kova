@@ -107,7 +107,7 @@ export const InlineCodeCommentEditor: FC<InlineCodeCommentEditorProps> = ({
         >
           {t("chat.codeComment.submit")}
           <span
-            className="flex items-center gap-0.5 text-[10px] opacity-70"
+            className="flex items-center gap-0.5 text-3xs opacity-70"
             // 服务端不知道平台，先按 Ctrl 渲染；单字符差异交给 hydration 吸收
             suppressHydrationWarning
           >
