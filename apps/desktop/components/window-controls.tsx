@@ -187,7 +187,7 @@ export const WindowControls: FC<{
           收没，让宿主的右侧按钮随面板动画滑到新右缘 */}
       <div
         aria-hidden
-        className="h-12 shrink-0 transition-[width,margin] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none"
+        className="h-12 shrink-0 transition-[width,margin] duration-300 ease-drawer motion-reduce:transition-none"
         style={{
           width: collapsed ? 0 : CLUSTER_W,
           marginLeft: collapsed ? -8 : 0,

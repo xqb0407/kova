@@ -165,7 +165,7 @@ export const QuickViewToggleButton: FC = () => {
       {runningBg > 0 ? (
         <span
           aria-label={`${runningBg} 个后台任务运行中`}
-          className="bg-foreground text-background absolute -right-1 -top-1 grid min-w-3.5 place-items-center rounded-full px-1 text-[10px] font-medium leading-3.5 tabular-nums"
+          className="bg-foreground text-background absolute -right-1 -top-1 grid min-w-3.5 place-items-center rounded-full px-1 text-3xs font-medium tabular-nums"
         >
           {runningBg}
         </span>

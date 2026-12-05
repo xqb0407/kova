@@ -249,7 +249,7 @@ export const SshConnectionDialog: FC<{
 
         {step === "scan" ? (
           <>
-            <div className="min-h-0 flex-1 overflow-y-auto rounded-xl border">
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain rounded-xl border">
               {!aliasesLoaded ? (
                 <div className="text-muted-foreground flex h-full min-h-[180px] items-center justify-center text-sm">
                   <Loader2Icon className="mr-2 size-4 animate-spin" />
@@ -327,7 +327,7 @@ export const SshConnectionDialog: FC<{
           </>
         ) : (
           <>
-            <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pr-1">
+            <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain pr-1">
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="ssh-conn-name">{t("settings.sshConnection.displayName")}</Label>
                 <Input

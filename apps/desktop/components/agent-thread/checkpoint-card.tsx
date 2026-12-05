@@ -73,7 +73,7 @@ import { cn } from "@/lib/utils";
  *  globals.css 的 collapsible-down/up 高度关键帧 + 同款缓动，chevron 与
  *  内层 fade/slide/blur 同拍，动画期间钉住滚动位置 */
 const CP_ANIMATION_MS = 200;
-const CP_EASE = "ease-[cubic-bezier(0.32,0.72,0,1)]";
+const CP_EASE = "ease-drawer";
 
 /** 加载本卡片的逐文件 diff。
  *  - paths 有值（结算刻定格清单）：只回本轮自己的文件，同工作区其它会话

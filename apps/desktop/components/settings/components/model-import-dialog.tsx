@@ -350,7 +350,7 @@ export const ModelImportDialog: FC<{
 
         {/* 唯一的滚动容器：min-h-0 是 flex 子项能真正收缩的前提。
             pb-4 让最后一行与底栏之间留白，不至于贴着"导入"按钮像是被裁掉 */}
-        <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-4">
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 pb-4">
         {scanning ? (
           <div className="flex flex-col gap-2">
             {Array.from({ length: 3 }, (_, i) => (
