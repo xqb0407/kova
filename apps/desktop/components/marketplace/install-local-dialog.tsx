@@ -12,8 +12,13 @@
 import { useState, type FC } from "react";
 import { FolderOpenIcon, Loader2Icon } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupButton,
+  InputGroupInput,
+} from "@/components/ui/input-group";
 import {
   Dialog,
   DialogContent,
@@ -110,8 +115,8 @@ export const InstallLocalDialog: FC<{
           <Label htmlFor="local-plugin-path">
             {t("marketplace.installLocal.pathLabel")}
           </Label>
-          <div className="flex gap-2">
-            <Input
+          <InputGroup className="h-9" data-disabled={busy || undefined}>
+            <InputGroupInput
               id="local-plugin-path"
               value={path}
               onChange={(e) => setPath(e.target.value)}
@@ -121,20 +126,24 @@ export const InstallLocalDialog: FC<{
                 if (e.key === "Enter" && !busy) submit();
               }}
               placeholder="/path/to/plugins/my-plugin"
-              className="font-mono"
+              className="min-w-0 flex-1 font-mono"
               disabled={busy}
             />
-            <Button
-              variant="outline"
-              size="icon"
-              className="size-9 shrink-0"
-              onClick={() => void browse()}
-              disabled={busy}
-              aria-label={t("marketplace.installLocal.chooseDirAria")}
+            <InputGroupAddon
+              align="inline-end"
+              className="h-full py-0 pr-1 has-[>button]:mr-0"
             >
-              <FolderOpenIcon className="size-4" />
-            </Button>
-          </div>
+              <InputGroupButton
+                size="icon-sm"
+                onClick={() => void browse()}
+                disabled={busy}
+                aria-label={t("marketplace.installLocal.chooseDirAria")}
+                title={t("marketplace.installLocal.chooseDirAria")}
+              >
+                <FolderOpenIcon className="size-4" />
+              </InputGroupButton>
+            </InputGroupAddon>
+          </InputGroup>
           {busy && !error && (
             <p className="text-muted-foreground flex items-center gap-1.5 text-xs">
               <Loader2Icon className="size-3.5 animate-spin" />
