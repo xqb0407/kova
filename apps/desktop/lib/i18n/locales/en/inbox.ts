@@ -16,6 +16,12 @@ export const enInbox: typeof zhInbox = {
     previousSource: "Scroll sources left",
     nextSource: "Scroll sources right",
   },
+  /** Section headings on the list page */
+  section: {
+    needsAction: "Needs action",
+    today: "Today",
+    earlier: "Earlier",
+  },
   summary: {
     needsAction: "{count} need your attention",
     attention: "{count} need attention",

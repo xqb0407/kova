@@ -18,6 +18,12 @@ export const zhInbox = {
     previousSource: "向左滚动来源",
     nextSource: "向右滚动来源",
   },
+  /** 一级页的时间/处理状态分桶标题 */
+  section: {
+    needsAction: "需要处理",
+    today: "今天",
+    earlier: "更早",
+  },
   summary: {
     needsAction: "{count} 项需要处理",
     attention: "{count} 项待关注",
