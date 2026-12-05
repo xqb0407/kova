@@ -9,7 +9,6 @@ import { beginOp, endOp } from "../exit";
 import { classifyAgentError, toWireError } from "../../agent/agent-errors";
 import { logErr } from "../../log";
 import { isPromptActive } from "../stream";
-import { emitThreadEvent } from "../thread-events";
 import { abortRun } from "../prompt-pipeline";
 import { checkpointForget } from "../../checkpoint/store";
 import {
@@ -25,10 +24,14 @@ import {
   writeCopiedTranscript,
 } from "../../sessions/transcript-copy";
 import { runHandoff } from "../../sessions/handoff";
+import { forkSessionCopy } from "../../sessions/fork-session";
+import {
+  archiveSessionAdmin,
+  renameSessionAdmin,
+} from "../../sessions/session-admin";
 import { runCompaction, contextInfo } from "../../agent/context";
 import { invalidateGitSnapshots } from "../../agent/git-prompt";
 import { projectContextInfo } from "../../sessions/sessions";
-import { stripDirectiveTokens } from "../../sessions/session-title-summarize";
 import {
   compactionStrategyOf,
   handoffFromOf,
@@ -58,7 +61,6 @@ import { steerDeliveriesFor, clearSteerDeliveries } from "../../sessions/steer-d
 import { enqueueMgmt } from "../mgmt-queue";
 import { sessionPath, tracePath, traceLivePath } from "../../storage/storage";
 import { normalizeProviderId } from "../../model/provider-id";
-import { THINKING_LEVELS } from "../../model/model-catalog";
 import {
   commitWorktreeSession,
   failWorktreeSession,
@@ -405,6 +407,12 @@ function sessionSummaryOf(r: SessionRow): SessionSummary {
     // 会话来源：IM 通道创建的会话在侧栏按 cwd 兜底分组（cwd 不是注册项目
     // 时也不隐藏——否则 IM 聊天记录在侧栏完全看不到）
     ...(r.kind === "im" ? { origin: "im" as const } : {}),
+    // 跨会话调度的派发标识：kind=delegated 时 parent_session 是发起方会话 id。
+    // 侧栏据此显示「由另一会话派发」徽标；普通 fork 用 parent_session 记溯源
+    // 但 kind 不是 delegated，不会误标。
+    ...(r.kind === "delegated" && r.parentSession
+      ? { spawnedBySessionId: r.parentSession }
+      : {}),
   };
 }
 
@@ -1105,85 +1113,17 @@ export const handlers: Record<string, CommandHandler> = {
 
   fork_session: async (reqId, msg) => {
     const sourceId = String(msg.sessionId ?? "");
-    // 源会话元数据走 session_list（host 模式 session_get 只回 cwd，没有 title）
-    const src = (await sessionList()).find((r) => r.id === sourceId);
-    if (!src) throw new Error(`session not found: ${sourceId}`);
-    // 辅助会话的正文是父会话的 model-only 副本，再分叉只会把语义带得更乱
-    if (src.kind === "side_chat") {
-      throw new Error("side chat session cannot be forked");
-    }
-    // 位置分叉（可选 upToSeq，消息气泡「分叉会话」入口）：锚点行及之前照常复制，
+    // 位置分叉（可选 upToSeq，消息气泡「分支会话」入口）：锚点行及之前照常复制，
     // 之后只延展同一回合的收尾行（见 copyTranscriptForBranch）。
     const upToSeq =
       typeof msg.upToSeq === "number" && Number.isFinite(msg.upToSeq)
         ? msg.upToSeq
         : undefined;
-    const copied = await copyTranscriptForBranch({
+    const result = await forkSessionCopy({
       sourceSessionId: sourceId,
       ...(upToSeq !== undefined ? { upToSeq } : {}),
     });
-    // parentSession = fork 溯源（§6 M4，上游 header 同名可选字段；
-    // 本项目取源会话 id 而非路径——我们的会话身份是 id）
-    await writeCopiedTranscript(
-      copied.newId,
-      {
-        type: "header",
-        schema: 1,
-        id: copied.newId,
-        cwd: src.cwd,
-        created_at: new Date().toISOString(),
-        parentSession: sourceId,
-        ...(copied.remote ? { remote: copied.remote } : {}),
-      },
-      copied.lines,
-    );
-    await sessionInsert(copied.newId, src.cwd, {
-      projectId: src.projectId ?? null,
-      ...(src.worktreeId ? { worktreeId: src.worktreeId } : {}),
-    });
-    // 分支继承源会话的模型/思考档位（取源会话当前值；位置分叉也按现状继承）：
-    // 转录复制只带消息行——model_change / thinking_level_change 设定行不占 seq，
-    // 不随分叉（见 copyTranscriptForBranch），偏好列再为空的话，分叉的首轮会
-    // 静默回落默认模型/默认档位：用户以为接着同一话题继续，实际换了模型应答、
-    // 选择器也显示默认。取值用源会话的同一真值链（转录设定行 > 偏好列），与
-    // 原会话恢复时的判定口径一致。
-    // 只继承这两项：模式/审批档是安全侧选择，分叉回到默认更保守，不随带。
-    const srcScan = scanTranscript(sourceId);
-    const inheritedModel =
-      srcScan.model ??
-      (src.modelProvider && src.modelId
-        ? { provider: src.modelProvider, modelId: src.modelId }
-        : null);
-    const inheritedThinking =
-      srcScan.thinkingLevel ??
-      (src.thinkingLevel &&
-      (THINKING_LEVELS as readonly string[]).includes(src.thinkingLevel)
-        ? src.thinkingLevel
-        : null);
-    if (inheritedModel || inheritedThinking) {
-      await sessionPrefsSet(copied.newId, {
-        ...(inheritedModel
-          ? {
-              modelProvider: inheritedModel.provider,
-              modelId: inheritedModel.modelId,
-            }
-          : {}),
-        ...(inheritedThinking ? { thinkingLevel: inheritedThinking } : {}),
-      }).catch((err) =>
-        logErr(`fork prefs inherit failed (fork=${copied.newId}):`, err),
-      );
-    }
-    // 索引行补写：标题加「（分支）」后缀（无名会话用首轮消息行兜底，与
-    // list_sessions 的标题回退一致）；first_message 拷贝源值；计数按实拷行数
-    const srcTitle = src.title || stripDirectiveTokens(src.first_message).slice(0, 60);
-    await sessionTouch(
-      copied.newId,
-      srcTitle ? `${srcTitle}（分支）` : "",
-      src.first_message,
-      copied.messageCount,
-    );
-    sendSessionsChanged("created", copied.newId);
-    send({ id: reqId, type: "forked", sessionId: copied.newId });
+    send({ id: reqId, type: "forked", sessionId: result.sessionId });
   },
 
   /**
@@ -1642,6 +1582,11 @@ export const handlers: Record<string, CommandHandler> = {
           messageCount: repairedRow?.message_count,
           updatedAt: repairedRow?.updated_at,
           sessionFile: sessionPath(sessionId),
+          // 派发来源（跨会话调度创建）：详情条据此显示「由会话 X 派发」并跳回；
+          // 与 fork 的 parentSession 不同，只有 kind=delegated 才带。
+          ...(repairedRow?.kind === "delegated" && repairedRow.parentSession
+            ? { spawnedBySessionId: repairedRow.parentSession }
+            : {}),
           ...(queuedMessages.length ? { queuedMessages } : {}),
           // 新 sidecar 恒带该字段：显式 [] 表示「当前没有等待并入」；旧端没有
           // 该字段（undefined）时前端保留本地状态，不能把缺省误读成已结算。
@@ -1721,32 +1666,14 @@ export const handlers: Record<string, CommandHandler> = {
   rename_session: async (reqId, msg) => {
     const sessionId = String(msg.sessionId ?? "");
     const name = String(msg.name ?? "");
-    // 转录 session_info 行 = 真值，索引 title 列 = 投影（§6 M4）
-    await setSessionName(sessionId, name);
-    // 原生事件通道（react-pi 迁移阶段 3）：reducer 的 metadata.title 由它驱动
-    emitThreadEvent(sessionId, { type: "session_info_changed", name });
-    sendSessionsChanged("updated", sessionId);
+    await renameSessionAdmin(sessionId, name);
     send({ id: reqId, type: "renamed" });
   },
 
   archive_session: async (reqId, msg) => {
     const sessionId = String(msg.sessionId ?? "");
     const archived = msg.archived !== false;
-    await sessionSetArchived(sessionId, archived);
-    // 归档会话联动收件箱：归档时收起该会话的结果/通知条目，取消归档时恢复。
-    // 未结算的阻塞项（审批/提问/目标）不藏，仍留在待关注等用户决定。
-    setInboxItemsArchivedForSession(sessionId, archived);
-    // 归档即退出活跃集：释放 provider 会话资源。取消归档不重建——
-    // 后续请求按新会话重新建立线程/连接。仍在跑的会话不清理：Codex
-    // websocket 这类资源正被在飞请求使用，提前关会把它打断成错误
-    if (archived && !findRunBySession(sessionId)) {
-      try {
-        cleanupSessionResources(sessionId);
-      } catch (err) {
-        logErr("archive_session: session resource cleanup failed:", err);
-      }
-    }
-    sendSessionsChanged("updated", sessionId);
+    await archiveSessionAdmin(sessionId, archived);
     send({ id: reqId, type: "archived" });
   },
 

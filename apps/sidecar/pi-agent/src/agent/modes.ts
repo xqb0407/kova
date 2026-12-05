@@ -170,7 +170,17 @@ const GOAL_ONLY_TOOL_NAMES = new Set<string>([
  * 只拦 write/edit 而不拦 bash，与 plan 档同一取舍：「测试跑不跑得起来」这类判断
  * 正是拟定可验证标准的前提，把 bash 一并封掉会让模型只能提出没法验证的标准。
  */
-const GOAL_NEGOTIATION_MUTATING_TOOLS = new Set(["write", "edit", "kb_write"]);
+const GOAL_NEGOTIATION_MUTATING_TOOLS = new Set([
+  "write",
+  "edit",
+  "kb_write",
+  // 契约没定下来前不派活/复制/改组织态：先把可验收的标准谈清楚。
+  "session_create",
+  "session_send",
+  "session_fork",
+  "session_rename",
+  "session_archive",
+]);
 
 /**
  * 不进「这条目标动过手」台账的工具：它们不改变工作区的任何状态，因此不能作为
@@ -208,7 +218,8 @@ const PLAN_MODE_PROMPT = [
 
 const AGENT_MODE_PROMPT =
   "You are operating in Agent mode: carry out the requested work with the available tools and report the result clearly. When a task is large or ambiguous, enter Plan mode via plan_enter to research and draft an implementation plan; the plan needs user approval via plan_exit before you implement. " +
-  "When the user asks for review comments or annotations on code lines, call code_review_comment for each actionable finding instead of editing the file to add explanatory comments.";
+  "When the user asks for review comments or annotations on code lines, call code_review_comment for each actionable finding instead of editing the file to add explanatory comments. " +
+  "Independent conversations: `session_create` opens a separate persistent conversation in this project and `session_send` continues one. Use them only when the user explicitly asks to create or contact another conversation, or wants work to continue in a separate thread — for work that should return in this turn, use Task instead. `session_wait` is the only completion signal; `needs_attention` means the other conversation is waiting for the user, so report it and never answer for them. A conversation you create cannot create further conversations.";
 export { AGENT_MODE_PROMPT };
 
 /** run_code 开启时的执行纪律：默认把多步工具调用收进一个脚本，而不是多轮直调。 */
@@ -984,10 +995,28 @@ export const APPROVAL_REQUIRED_TOOLS = new Set([
   PLUGIN_MGMT_TOOL_NAMES.scaffold,
   // 改全局称呼/风格/人设/规则是用户可见的持久改动；get 只读不进审批
   PERSONALIZATION_TOOL_NAMES.update,
+  // 跨会话写：创建/派发会消耗模型调用并让另一个会话执行工具，与 write 同级
+  // 逐次确认；读取/等待/停止不进审批（interrupt 是安全阀，不应再要一张卡）。
+  "session_create",
+  "session_send",
+  "session_fork",
+  "session_rename",
+  "session_archive",
 ]);
 
-/** plan 模式下结构性拦截的副作用工具（计划文件由 plan_write 自己落盘，不走这里、无需审批） */
-const PLAN_MODE_MUTATING_TOOLS = new Set(["write", "edit", "kb_write"]);
+/** plan 模式下结构性拦截的副作用工具（计划文件由 plan_write 自己落盘，不走这里、无需审批）。
+ *  跨会话操作也拦：轮中切模式后模型可能还带着旧 schema，不能靠工具表是否新鲜。 */
+const PLAN_MODE_MUTATING_TOOLS = new Set([
+  "write",
+  "edit",
+  "kb_write",
+  "session_create",
+  "session_send",
+  "session_interrupt",
+  "session_fork",
+  "session_rename",
+  "session_archive",
+]);
 
 /**
  * 本会话口径的「写目标在工作区内」：cwd + 项目虚拟目录。
@@ -1690,7 +1719,10 @@ export function clearApprovalsForDelegation(run: Running, delegationId: string):
  * 导出给目标验收标准确认那条路径复用（确认契约时一并改这条目标的权限档）：
  * 偏好只有这一个写入口，多开一条早晚漂。
  */
-export function persistModePrefs(run: Running): void {
+export function persistModePrefs(
+  run: Running,
+  options: { persistGlobal?: boolean } = {},
+): void {
   const prefs = { mode: run.mode, approvalLevel: run.approvalLevel };
   // 落库失败必须留痕：这份偏好是"重新物化 run 时读回哪一档"的唯一依据，写不进去
   // 就意味着「用户切了完全访问、下次重建却回到旧档」——而 .catch(() => {}) 让这种
@@ -1699,6 +1731,9 @@ export function persistModePrefs(run: Running): void {
     logErr(`mode prefs persist failed (session=${run.sessionId}):`, err);
   });
   if (run.mode === "plan" || run.mode === "goal") return;
+  // 程序化创建的受控会话不应改写用户「新会话默认档位」的全局最近使用；
+  // 会话自身的偏好列仍照写（重开时保持 agent）。
+  if (options.persistGlobal === false) return;
   void kvSet("pi.mode", JSON.stringify(prefs)).catch((err) => {
     logErr("mode prefs kv persist failed:", err);
   });
@@ -1723,7 +1758,11 @@ const PLANNING_BY_MODE: Record<SessionMode, PlanningState> = {
  * 而不是 set_mode handler，理由同 composeRunPrompt：模式变更的单一收口点，
  * 将来多一条改模式的路径也不会漏。
  */
-export function applyMode(run: Running, mode: SessionMode): void {
+export function applyMode(
+  run: Running,
+  mode: SessionMode,
+  options: { persistGlobal?: boolean } = {},
+): void {
   if (run.mode === "goal" && mode !== "goal") pauseGoalOnModeExit(run);
   const enteringReadOnly = mode === "ask" || mode === "plan";
   run.mode = mode;
@@ -1743,7 +1782,7 @@ export function applyMode(run: Running, mode: SessionMode): void {
   rewriteRunPrompt(run, run.agent.state.model);
   run.agent.state.tools = tools;
   if (run.loopContext) run.loopContext.tools = tools;
-  persistModePrefs(run);
+  persistModePrefs(run, options);
 }
 
 /**
