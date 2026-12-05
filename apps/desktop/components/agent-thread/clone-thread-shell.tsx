@@ -407,7 +407,7 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
           // 拖动中的可见宽度由 ElasticRailHandle 直接写内联 width；松手
           // 弹簧落定后提交 railW，再把内联值交还给类/变量以便折叠动画。
           "bg-muted/55 relative hidden h-full shrink-0 flex-col overflow-hidden border-r min-[900px]:flex",
-          "transition-[width] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none",
+          "transition-[width] duration-300 ease-drawer motion-reduce:transition-none",
           railClassName,
           sidebarCollapsed ? "w-0" : "w-[var(--rail-w,18.25rem)]",
         )}
@@ -416,7 +416,7 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
           ref={railInnerRef}
           className={cn(
             "flex h-full w-[var(--rail-w,18.25rem)] shrink-0 flex-col",
-            "transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none",
+            "transition-transform duration-300 ease-drawer motion-reduce:transition-none",
             sidebarCollapsed ? "-translate-x-full" : "translate-x-0",
           )}
         >

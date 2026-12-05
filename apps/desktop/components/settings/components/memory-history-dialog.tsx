@@ -171,7 +171,7 @@ export const MemoryHistoryDialog: FC<{
         ) : (
           <div className="flex min-h-0 flex-1 gap-3">
             {/* 版本列表 */}
-            <div className="flex w-64 shrink-0 flex-col gap-1 overflow-y-auto pr-1">
+            <div className="flex w-64 shrink-0 flex-col gap-1 overflow-y-auto overscroll-contain pr-1">
               {versions.map((v) => (
                 <button
                   key={v.id}
@@ -198,7 +198,7 @@ export const MemoryHistoryDialog: FC<{
 
             {/* 选中版预览 */}
             <div className="flex min-w-0 flex-1 flex-col gap-2">
-              <div className="bg-muted/60 min-h-0 flex-1 overflow-y-auto rounded-lg border p-4">
+              <div className="bg-muted/60 min-h-0 flex-1 overflow-y-auto overscroll-contain rounded-lg border p-4">
                 {content === null ? (
                   <div className="text-muted-foreground flex h-full items-center justify-center text-sm">
                     <Loader2Icon className="mr-2 size-4 animate-spin" />

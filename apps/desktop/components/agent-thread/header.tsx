@@ -224,7 +224,7 @@ const PanelToggleSlot: FC<{
     inert={contained}
     aria-hidden={contained}
     className={cn(
-      "overflow-hidden transition-[width,margin] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)]",
+      "overflow-hidden transition-[width,margin] duration-300 ease-drawer",
       contained ? "-ml-1 w-0" : "w-8",
     )}
   >
@@ -383,7 +383,7 @@ export const Header: FC<{
         // 标题被连续挤开而不是瞬间跳位；时长/缓动必须与侧栏 width 收拢
         // 完全一致（300ms + 同一曲线），否则槽位先收没、侧栏按钮后到位，
         // 中间出现"按钮凭空消失"的空窗
-        "flex h-12 shrink-0 items-center gap-2 transition-[padding] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)]",
+        "flex h-12 shrink-0 items-center gap-2 transition-[padding] duration-300 ease-drawer",
         // 下边框：会话有内容时与正文分开（新对话顶栏空着，一条横线反而把
         // 空页劈成两截）；整页视图缺省不画，pageDivided 由页面按需声明
         // （资料库的注入式工具条要求一条分割线）。
@@ -423,7 +423,7 @@ export const Header: FC<{
         inert={!sidebarCollapsed}
         aria-hidden={!sidebarCollapsed}
         className={cn(
-          "overflow-hidden transition-[width,margin] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] max-md:hidden",
+          "overflow-hidden transition-[width,margin] duration-300 ease-drawer max-md:hidden",
           sidebarCollapsed ? "w-26" : "-ml-2 w-0",
           titlebarMode && "hidden",
         )}

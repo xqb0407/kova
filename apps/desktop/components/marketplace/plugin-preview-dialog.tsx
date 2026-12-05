@@ -330,7 +330,7 @@ const ComponentDocDialog: FC<{
             {t("marketplace.preview.docReadonly")}
           </DialogDescription>
         </div>
-        <div className="min-h-0 overflow-y-auto px-6 pb-6">
+        <div className="min-h-0 overflow-y-auto overscroll-contain px-6 pb-6">
           {!target || !state || state.status === "loading" ? (
             <p className="text-muted-foreground flex items-center gap-2 text-sm">
               <Loader2Icon className="size-4 animate-spin" />
@@ -593,7 +593,7 @@ export const PluginPreviewDialog: FC<{
           {/* 正文：分节滚动；上下缘各留一段渐隐，内容滑到头部/页脚边界时
               不会像被硬切一刀。上 16px 对应 pt-4 的留白，停在顶部时淡掉的
               只是留白；下 24px 对应 pb-8 的留白，滚到底也看不到文字被切。 */}
-          <div className="min-h-0 overflow-y-auto px-6 pt-4 pb-8 [mask-image:linear-gradient(to_bottom,transparent,black_16px,black_calc(100%_-_24px),transparent)] [-webkit-mask-image:linear-gradient(to_bottom,transparent,black_16px,black_calc(100%_-_24px),transparent)]">
+          <div className="min-h-0 overflow-y-auto overscroll-contain px-6 pt-4 pb-8 [mask-image:linear-gradient(to_bottom,transparent,black_16px,black_calc(100%_-_24px),transparent)] [-webkit-mask-image:linear-gradient(to_bottom,transparent,black_16px,black_calc(100%_-_24px),transparent)]">
             <div className="space-y-7">
               <p className="text-ui-lg leading-7 whitespace-pre-line">
                 {data?.description || (
@@ -901,7 +901,7 @@ export const PluginPreviewDialog: FC<{
                             : t("marketplace.preview.depsInstall")}
                         </Button>
                         {depsError && (
-                          <pre className="text-destructive mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-all text-[0.6875rem] leading-5">
+                          <pre className="text-destructive mt-2 max-h-40 overflow-auto overscroll-contain whitespace-pre-wrap break-all text-[0.6875rem] leading-5">
                             {depsError}
                           </pre>
                         )}

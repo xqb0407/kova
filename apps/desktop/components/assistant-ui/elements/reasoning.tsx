@@ -157,7 +157,7 @@ function ReasoningChevron({ className }: { className?: string }) {
       data-slot="reasoning-trigger-chevron"
       className={cn(
         "aui-reasoning-trigger-chevron mt-0.5 size-4 shrink-0",
-        "transition-[transform,opacity] duration-(--animation-duration) ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none",
+        "transition-[transform,opacity] duration-(--animation-duration) ease-drawer motion-reduce:transition-none",
         "-rotate-90 opacity-0",
         "group-hover/reasoning-root:opacity-100 group-focus-visible/trigger:opacity-100",
         "group-data-open/trigger:opacity-100",
@@ -220,7 +220,7 @@ function ReasoningContent({
       data-slot="reasoning-content"
       className={cn(
         "aui-reasoning-content text-muted-foreground relative overflow-hidden text-sm outline-none",
-        "group/collapsible-content ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:animate-none",
+        "group/collapsible-content ease-drawer motion-reduce:animate-none",
         "data-closed:animate-collapsible-up",
         "data-open:animate-collapsible-down",
         "data-closed:fill-mode-forwards",
@@ -306,7 +306,7 @@ function ReasoningText({
       data-slot="reasoning-text"
       className={cn(
         "aui-reasoning-text relative z-0 max-h-64 overflow-y-auto  pt-2 pb-2 leading-relaxed text-pretty",
-        "transform-gpu transition-[transform,opacity] ease-[cubic-bezier(0.32,0.72,0,1)]",
+        "transform-gpu transition-[transform,opacity] ease-drawer",
         "motion-reduce:animate-none",
         "group-data-open/collapsible-content:animate-in",
         "group-data-closed/collapsible-content:animate-out",
