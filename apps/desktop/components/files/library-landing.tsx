@@ -67,6 +67,11 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupInput,
+} from "@/components/ui/input-group";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
@@ -346,17 +351,19 @@ export const LibraryLanding: FC<{
 
           <div className="flex flex-wrap items-center justify-end gap-2">
             {/* 页内搜索：与二级页工具条同一形态（h-8 + 内嵌搜索图标） */}
-            <div className="relative w-44 md:w-56">
-              <SearchIcon className="text-muted-foreground/70 pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2" />
-              <Input
+            <InputGroup className="w-44 md:w-56">
+              <InputGroupAddon className="text-muted-foreground/70">
+                <SearchIcon />
+              </InputGroupAddon>
+              <InputGroupInput
                 value={queryInput}
                 onChange={(e) => onQueryInputChange(e.target.value)}
                 placeholder={t("library.landing.searchPlaceholder")}
                 aria-label={t("library.landing.searchPlaceholder")}
-                className="h-8 rounded-md border-none bg-muted/60 pl-8 text-sm"
+                className="text-sm"
                 spellCheck={false}
               />
-            </div>
+            </InputGroup>
 
             {/* 工作区筛选（参考图 1 的「全部工作区 ▾」） */}
             <DropdownMenu>
