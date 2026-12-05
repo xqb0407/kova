@@ -8,8 +8,13 @@
 import { useState, type FC } from "react";
 import { FolderOpenIcon, Loader2Icon } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupButton,
+  InputGroupInput,
+} from "@/components/ui/input-group";
 import {
   Dialog,
   DialogContent,
@@ -76,12 +81,10 @@ export const AddMarketplaceDialog: FC<{
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="gap-5 p-6 sm:max-w-2xl">
         <DialogHeader>
-          <DialogTitle className="text-md">
+          <DialogTitle className="text-lg">
             {t("marketplace.addSource.title")}
           </DialogTitle>
-          <DialogDescription className="truncate text-sm">
-            {t("marketplace.addSource.desc")}
-          </DialogDescription>
+          <DialogDescription>{t("marketplace.addSource.desc")}</DialogDescription>
         </DialogHeader>
 
         <div className="space-y-4">
@@ -100,31 +103,46 @@ export const AddMarketplaceDialog: FC<{
               <Label htmlFor="marketplace-path">
                 {t("marketplace.addSource.pathLabel")}
               </Label>
-              <div className="flex gap-2">
-                <Input
+              <InputGroup className="h-9" data-disabled={busy || undefined}>
+                <InputGroupInput
                   id="marketplace-path"
                   value={path}
                   onChange={(e) => setPath(e.target.value)}
                   placeholder="/path/to/marketplace"
-                  className="font-mono"
+                  className="min-w-0 flex-1 font-mono"
+                  disabled={busy}
                 />
-                <Button variant="outline" size="icon" className="size-9 shrink-0" onClick={() => void browse()}>
-                  <FolderOpenIcon className="size-4" />
-                </Button>
-              </div>
+                <InputGroupAddon
+                  align="inline-end"
+                  className="h-full py-0 pr-1 has-[>button]:mr-0"
+                >
+                  <InputGroupButton
+                    size="icon-sm"
+                    onClick={() => void browse()}
+                    disabled={busy}
+                    aria-label={t("marketplace.addSource.chooseDirAria")}
+                    title={t("marketplace.addSource.chooseDirAria")}
+                  >
+                    <FolderOpenIcon className="size-4" />
+                  </InputGroupButton>
+                </InputGroupAddon>
+              </InputGroup>
             </div>
           ) : (
             <div className="space-y-2">
               <Label htmlFor="marketplace-repo">
                 {t("marketplace.addSource.repoLabel")}
               </Label>
-              <Input
-                id="marketplace-repo"
-                value={repo}
-                onChange={(e) => setRepo(e.target.value)}
-                placeholder="https://github.com/owner/plugins-marketplace.git"
-                className="font-mono"
-              />
+              <InputGroup className="h-9" data-disabled={busy || undefined}>
+                <InputGroupInput
+                  id="marketplace-repo"
+                  value={repo}
+                  onChange={(e) => setRepo(e.target.value)}
+                  placeholder="https://github.com/owner/plugins-marketplace.git"
+                  className="min-w-0 flex-1 font-mono"
+                  disabled={busy}
+                />
+              </InputGroup>
               <p className="text-muted-foreground text-xs">
                 {t("marketplace.addSource.repoHint")}
               </p>

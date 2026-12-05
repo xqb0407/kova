@@ -410,6 +410,7 @@ export const enMarketplace: typeof zhMarketplace = {
     repoLabel: "Git repo URL",
     repoHint: "The repo is shallow-cloned and its marketplace.json read; requires git.",
     chooseDirTitle: "Choose plugin market directory",
+    chooseDirAria: "Choose market directory",
     pathRequired: "Enter the market directory path",
     repoRequired: "Enter the Git repo URL",
   },

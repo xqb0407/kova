@@ -404,6 +404,7 @@ export const zhMarketplace = {
     repoLabel: "Git 仓库地址",
     repoHint: "将浅克隆仓库并读取其中的 marketplace.json；未安装 git 时不可用。",
     chooseDirTitle: "选择插件市场目录",
+    chooseDirAria: "选择市场目录",
     pathRequired: "请填写市场目录路径",
     repoRequired: "请填写 Git 仓库地址",
   },
