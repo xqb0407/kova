@@ -406,6 +406,21 @@ export async function onAgentEvent(event: AgentEvent, run: Running): Promise<voi
         }
         break;
       }
+      // 协议队列里已有用户消息：本轮不再注入自动续跑，直接收尾让排队项接棒。
+      // 自动续跑对用户不可见，一次流抖动最多会连跑 3 次；此时桌面可能已经
+      // 按 error message_end 把这一轮画成「已工作 X」，用户排队消息却要等
+      // 整个续跑链跑完才派发（实测拖过 3 分钟）。显式用户输入优先于不可见
+      // 的自动续跑；与 goal 档 queuedUserInput 让位同口径。动态 import
+      // 避开 stream ↔ prompt-queue 的静态循环依赖。
+      const { queueSnapshot } = await import("../sessions/prompt-queue");
+      if (queueSnapshot(run.threadId).length > 0) {
+        logAt("event", `${contReason}-interrupted turn: yielding to queued user input`);
+        run.trace?.noteOutcome({
+          reason: "completed",
+          detail: "续跑让位：有排队用户消息",
+        });
+        break;
+      }
       run.lengthContinues = (run.lengthContinues ?? 0) + 1;
       const failedTools =
         contReason === "stream" ? failedToolCallNames(event.message) : [];
