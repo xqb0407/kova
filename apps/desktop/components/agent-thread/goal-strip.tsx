@@ -614,10 +614,10 @@ const AutonomyPopover: FC<{ threadId: string; goal: GoalSnapshot }> = ({
   const [open, setOpen] = useState(false);
   /** 完全访问待确认：确认弹窗打开期间不切档，取消则保持当前档 */
   const [confirmFullAccess, setConfirmFullAccess] = useState(false);
-  const commit = (level: "auto-edit" | "auto") => {
+  const commit = () => {
     setOpen(false);
     setConfirmFullAccess(false);
-    void setSessionMode(threadId, "goal", level).then(() => {
+    void setSessionMode(threadId, "goal", "auto").then(() => {
       if (goal.status !== "active") return resumeGoalNow(threadId);
       return undefined;
     });
@@ -626,14 +626,10 @@ const AutonomyPopover: FC<{ threadId: string; goal: GoalSnapshot }> = ({
   useEffect(() => {
     setConfirmFullAccess(false);
   }, [threadId, goal.id]);
-  const apply = (level: "auto-edit" | "auto") => {
+  const apply = () => {
     // 与 composer 的权限下拉同一条纪律：完全访问先过二次确认再下发
-    if (level === "auto") {
-      setOpen(false);
-      setConfirmFullAccess(true);
-      return;
-    }
-    commit(level);
+    setOpen(false);
+    setConfirmFullAccess(true);
   };
   return (
     <>
@@ -653,22 +649,14 @@ const AutonomyPopover: FC<{ threadId: string; goal: GoalSnapshot }> = ({
         <PopoverContent align="end" className="w-72 p-3">
           <div className="mb-1 text-xs font-medium">放开权限，让目标自己跑</div>
           <p className="text-muted-foreground mb-2 text-xs leading-relaxed">
-            当前是「变更前确认」档，每条 write/bash 都会弹卡。目标要跑很多轮时，建议在这里选一档。
+            当前是「主动询问」档，每条 write/bash 都会弹卡。目标要跑很多轮时，可以切到完全访问（会再弹一次风险确认）。
           </p>
           <div className="flex flex-col gap-1.5">
             <Button
               variant="outline"
               size="sm"
-              className="h-8 justify-start text-xs"
-              onClick={() => apply("auto-edit")}
-            >
-              编辑免确认（推荐）
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
               className="text-red-600 dark:text-red-400 h-8 justify-start text-xs"
-              onClick={() => apply("auto")}
+              onClick={apply}
             >
               完全访问（命令也不再问，谨慎）
             </Button>
@@ -678,7 +666,7 @@ const AutonomyPopover: FC<{ threadId: string; goal: GoalSnapshot }> = ({
       <FullAccessConfirmDialog
         open={confirmFullAccess}
         onCancel={() => setConfirmFullAccess(false)}
-        onConfirm={() => commit("auto")}
+        onConfirm={commit}
       />
     </>
   );
@@ -799,11 +787,10 @@ function displayState(goal: GoalSnapshot): {
   };
 }
 
-/** 确认卡片上的权限档（与 sidecar 的 ApprovalLevel 同值） */
+/** 确认卡片上的可见权限档（与 sidecar 的 ApprovalLevel 同值；auto-edit 暂隐藏） */
 const APPROVAL_LEVELS: ReadonlyArray<{ value: string; label: string; hint: string }> = [
-  { value: "ask", label: "每次确认", hint: "每条 write/edit/bash 都问一次（最保守）" },
+  { value: "ask", label: "主动询问", hint: "需要权限时主动询问确认（最保守）" },
   { value: "workspace-write", label: "工作区免确认", hint: "工作区内的写入免问，bash 仍问" },
-  { value: "auto-edit", label: "编辑免确认", hint: "改文件免问，bash 仍问" },
   { value: "auto", label: "完全访问", hint: "全程不问（适合放手跑完的目标）" },
 ];
 
@@ -929,7 +916,7 @@ const ObjectiveText: FC<{
 const CriteriaConfirmCard: FC<{
   goal: GoalSnapshot;
   busy: boolean;
-  /** 当前会话的审批档：默认选中它，避免「点确认」顺手把 ask 提成 auto-edit */
+  /** 当前会话的审批档：默认选中它，避免「点确认」顺手把 ask 提成更松的档 */
   currentApprovalLevel: string;
   onConfirm: (approvalLevel: string) => void;
   onReject: (feedback: string) => void;
@@ -937,7 +924,8 @@ const CriteriaConfirmCard: FC<{
 }> = ({ goal, busy, currentApprovalLevel, onConfirm, onReject, onSkip }) => {
   const initialApproval = APPROVAL_LEVELS.some((l) => l.value === currentApprovalLevel)
     ? currentApprovalLevel
-    : // 当前档不在卡片四档里（例如 review）：回落最保守的 ask，绝不默认提权
+    : // 当前档不在卡片可见档里（例如 review / 已隐藏的 auto-edit）：
+      // 回落最保守的 ask，绝不默认提权
       "ask";
   const [approvalLevel, setApprovalLevel] = useState(initialApproval);
   const [rejecting, setRejecting] = useState(false);
@@ -1258,7 +1246,7 @@ export const GoalStrip: FC = () => {
               currentApprovalLevel={approvalLevel}
               onConfirm={(level) => {
                 // 验收卡里选完全访问同样走二次确认（这里是最容易误选的入口：
-                // 四个档位平铺，且随后就会按该档开始跑整条目标）
+                // 档位平铺，且随后就会按该档开始跑整条目标）
                 if (level === "auto") {
                   setConfirmCriteriaFullAccess(true);
                   return;

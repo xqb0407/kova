@@ -112,7 +112,7 @@ export const handlers: Record<string, CommandHandler> = {
 
   set_mode: async (reqId, msg) => {
     // 手动切换会话模式（agent/plan/ask/goal），可选携带审批级别（agent 模式的
-    // ask/workspace-write/auto-edit/review/auto 对应前端"变更前确认/工作区内自动/
+    // ask/workspace-write/auto-edit/review/auto 对应前端"主动询问/工作区内自动/
     // 自动编辑/AI 审查/完全访问"）；重建工具集与系统提示词
     const run = await resolveSession(
       String(msg.threadId ?? "default"),
