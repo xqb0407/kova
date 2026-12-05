@@ -2121,6 +2121,8 @@ export const enSettings: typeof zhSettings = {
         "Parameter value explicitly sent when thinking is off. Gateways that enable thinking by default require it to turn thinking off (common OpenAI-compatible value: none); leave empty to send nothing.",
       offPlaceholder: "e.g. none; empty = not sent",
       availableLevels: "Available levels",
+      // Level checkbox label: localized name + the raw value sent to the provider.
+      levelOption: "{label} ({value})",
       cancel: "Cancel",
       confirm: "Confirm",
       summaryDisabled: "Deep thinking not marked as supported (check it above first)",

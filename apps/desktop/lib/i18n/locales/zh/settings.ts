@@ -2101,6 +2101,8 @@ export const zhSettings = {
         "关闭思考时显式下发的参数值。默认开思考的网关必须填它才关得掉（OpenAI 兼容常见值：none）；留空 = 不发关闭参数。",
       offPlaceholder: "如 none，留空不发送",
       availableLevels: "可用档位",
+      // 档位复选框文案：中文标签 + 实际下发值（用户按网关报错里的值对账）
+      levelOption: "{label}（{value}）",
       cancel: "取消",
       confirm: "确定",
       summaryDisabled: "未标记支持深度思考（先在上方勾选）",

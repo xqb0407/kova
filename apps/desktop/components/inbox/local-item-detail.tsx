@@ -208,7 +208,7 @@ export const LocalItemDetail: FC<{
   return (
     <div className="mx-auto flex w-full max-w-5xl flex-col px-4 py-7 sm:px-8">
       <div className="relative flex items-start gap-3">
-        <Icon className={cn("mt-0.5 size-[18px] shrink-0", glyphTone)} />
+        <Icon className={cn("mt-0.5 size-10 rounded-md border p-2 shrink-0", glyphTone)} />
         <div className="min-w-0 flex-1 pr-9">
           <div className="text-muted-foreground flex flex-wrap items-center gap-2 text-xs">
             <span className="text-foreground/70 font-medium">
@@ -318,7 +318,7 @@ export const LocalItemDetail: FC<{
         </div>
       ) : null}
 
-      <div className="bg-border my-4 h-px" />
+      <div className="bg-border/50 my-4 h-px" />
 
       {error ? (
         <div
@@ -410,7 +410,7 @@ export const LocalItemDetail: FC<{
                   {detail.record.toolCalls}
                 </KV>
               </div>
-              <div className="bg-muted/20 border-border/50 rounded-lg border p-4">
+              <div className="py-4">
                 <p className="text-muted-foreground mb-2 text-2xs font-medium">
                   {t("inbox.detail.report")}
                 </p>
@@ -443,7 +443,7 @@ export const LocalItemDetail: FC<{
               </KV>
             </div>
           ) : null}
-          <div className="bg-muted/20 border-border/50 rounded-lg border p-4">
+          <div className="py-4">
             <p className="text-muted-foreground mb-2 text-2xs font-medium">
               {t("inbox.detail.command")}
             </p>
@@ -469,7 +469,7 @@ export const LocalItemDetail: FC<{
                     t("inbox.detail.unknown")}
                 </KV>
               </div>
-              <div className="bg-muted/20 border-border/50 rounded-lg border p-4">
+              <div className="py-4">
                 <p className="text-muted-foreground mb-2 text-2xs font-medium">
                   {t("inbox.detail.objective")}
                 </p>
