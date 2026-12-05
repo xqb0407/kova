@@ -192,6 +192,9 @@ export const sessionSummarySchema = z.looseObject({
    *  侧栏据此让没有项目归属的 IM 会话按 cwd 兜底分组（否则「工作目录不是
    *  注册项目」的 IM 会话会被隐藏，用户在侧边栏根本看不到）。 */
   origin: z.enum(["im"]).optional(),
+  /** 跨会话调度的派发标识（加性）：本会话由该 sessionId 的会话派发创建。
+   *  侧栏据此显示来源徽标；与 fork 的 parentSessionId 区分（fork 不带本字段）。 */
+  spawnedBySessionId: z.string().optional(),
 });
 
 /* --------------------------------- goal --------------------------------- */

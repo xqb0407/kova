@@ -211,6 +211,7 @@ export const zhChat = {
     deleteTitle: "删除对话？",
     deleteDesc: "将永久删除「{title}」及其全部消息记录，此操作无法撤销。",
     projectEmptyHint: "还没有会话，点击新建",
+    delegatedBadge: "由其他会话派发",
   },
   workspaceDialog: {
     title: "新建工作区",
@@ -292,6 +293,8 @@ export const zhChat = {
   },
   composer: {
     modeAria: "会话模式",
+    delegatedFrom: "由会话 {source} 派发 · 完成后结果会回到该会话",
+    delegatedViewSource: "查看来源会话",
     dropFilesTitle: "松开以添加附件",
     dropFilesHint: "支持图片与文档，可一次拖入多个文件",
     staleRef: "有引用已失效，请先移除",
