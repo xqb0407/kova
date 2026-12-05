@@ -52,9 +52,16 @@ import {
   DialogClose,
   DialogContent,
   DialogFooter,
+  DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupButton,
+  InputGroupInput,
+} from "@/components/ui/input-group";
 import {
   Popover,
   PopoverContent,
@@ -140,7 +147,12 @@ export type ModelAddModelSeed = {
   input: string[];
   thinkingLevelMap?: Record<string, string | null> | null;
   supportedThinkingLevels: string[];
-  cost: { input: number; output: number; cacheRead: number; cacheWrite: number };
+  cost: {
+    input: number;
+    output: number;
+    cacheRead: number;
+    cacheWrite: number;
+  };
 };
 
 /** 一个待保存的自定义模型：属性提交口径照旧流程（spec 只带用户改过的/缺省的） */
@@ -250,10 +262,26 @@ const CUSTOM_OPTION: ModelAddProviderOption = {
   name: "",
 };
 
-const API_FORMATS: { value: PiCustomApiKind; label: string; endpoint: string }[] = [
-  { value: "openai-chat", label: "OpenAI Chat Completions", endpoint: "/chat/completions" },
-  { value: "openai-responses", label: "OpenAI Responses", endpoint: "/responses" },
-  { value: "anthropic-messages", label: "Anthropic Messages", endpoint: "/v1/messages" },
+const API_FORMATS: {
+  value: PiCustomApiKind;
+  label: string;
+  endpoint: string;
+}[] = [
+  {
+    value: "openai-chat",
+    label: "OpenAI Chat Completions",
+    endpoint: "/chat/completions",
+  },
+  {
+    value: "openai-responses",
+    label: "OpenAI Responses",
+    endpoint: "/responses",
+  },
+  {
+    value: "anthropic-messages",
+    label: "Anthropic Messages",
+    endpoint: "/v1/messages",
+  },
 ];
 
 /**
@@ -288,11 +316,11 @@ const Field: FC<{
 );
 
 /** 无单一控件可关联的区块（Headers、模型）：标题 + 内容 */
-const Section: FC<{ label: ReactNode; required?: boolean; children: ReactNode }> = ({
-  label,
-  required,
-  children,
-}) => (
+const Section: FC<{
+  label: ReactNode;
+  required?: boolean;
+  children: ReactNode;
+}> = ({ label, required, children }) => (
   <div className="flex flex-col gap-2.5">
     <div className="text-sm font-medium">
       {label}
@@ -329,7 +357,7 @@ export function ModelAddDialog({
 }: ModelAddDialogProps) {
   return (
     <Dialog open={open} onOpenChange={(next) => onOpenChange(next)}>
-      <DialogContent className="flex max-h-[85dvh] flex-col gap-0 rounded-3xl p-6 sm:max-w-[600px]">
+      <DialogContent className="flex max-h-[calc(100dvh-4rem)] min-h-[350px] flex-col gap-0 rounded-3xl p-6 sm:max-w-[600px]">
         <ModelAddForm
           key={initial?.providerId ?? "new"}
           providers={providers}
@@ -437,11 +465,15 @@ const ModelAddForm: FC<{
   const [builtinSelected, setBuiltinSelected] = useState<string[]>(
     initial?.builtinSelected ?? [],
   );
-  const [builtinCatalog, setBuiltinCatalog] = useState<ModelAddBuiltinModel[]>([]);
+  const [builtinCatalog, setBuiltinCatalog] = useState<ModelAddBuiltinModel[]>(
+    [],
+  );
   const [builtinSearch, setBuiltinSearch] = useState("");
   // 内置厂商也能手填目录外模型 ID（后端 set_provider_filter 会挂到该 provider）
   const [builtinDraft, setBuiltinDraft] = useState("");
-  const [builtinDraftError, setBuiltinDraftError] = useState<string | null>(null);
+  const [builtinDraftError, setBuiltinDraftError] = useState<string | null>(
+    null,
+  );
   const builtinDraftRef = useRef("");
   // 目录/已选集还在路上时禁止保存：此时 builtinSelected 还是空集，提交会把
   // 现有过滤行全量关掉（set_provider_filter 的白名单语义）
@@ -456,25 +488,32 @@ const ModelAddForm: FC<{
 
   // 「模型属性」二级弹窗：null = 关闭；draft 是行草稿的副本，确定才写回。
   // attrSeed：打开的是缺省态新模型时异步拉的目录种子（undefined = 拉取中/不适用）
-  const [attrEdit, setAttrEdit] = useState<{ id: string; draft: AttrDraft } | null>(
-    null,
-  );
-  const [attrSeed, setAttrSeed] = useState<ModelAddModelSeed | null | undefined>(
-    undefined,
-  );
+  const [attrEdit, setAttrEdit] = useState<{
+    id: string;
+    draft: AttrDraft;
+  } | null>(null);
+  const [attrSeed, setAttrSeed] = useState<
+    ModelAddModelSeed | null | undefined
+  >(undefined);
   // 种子归属的模型 id：异步回来时核对"属性弹窗还开着同一个模型"，防止 A 的种子
   // 串到后打开的 B 上（旧弹窗用 attrEditIdRef 做过同样的事）
   const attrSeedFor = useRef<string | null>(null);
 
   // 自动获取：拉到的列表非 null 即二级弹窗打开
-  const [fetchState, setFetchState] = useState<"idle" | "loading" | "error">("idle");
+  const [fetchState, setFetchState] = useState<"idle" | "loading" | "error">(
+    "idle",
+  );
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [fetched, setFetched] = useState<PiFetchedModelDetail[] | null>(null);
   /** 分页达到上限时的提示（null = 完整） */
-  const [fetchedTruncated, setFetchedTruncated] = useState<{ pages?: number } | null>(null);
+  const [fetchedTruncated, setFetchedTruncated] = useState<{
+    pages?: number;
+  } | null>(null);
 
   // 测试连接：用表单当前值 + 第一个模型发最小请求
-  const [testState, setTestState] = useState<"idle" | "testing" | "ok" | "error">("idle");
+  const [testState, setTestState] = useState<
+    "idle" | "testing" | "ok" | "error"
+  >("idle");
   const [testError, setTestError] = useState<string | null>(null);
 
   const isCustom = providerId === CUSTOM_PROVIDER_ID;
@@ -528,8 +567,14 @@ const ModelAddForm: FC<{
       return next;
     });
   const togglePickedAll = () =>
-    setPicked((prev) =>
-      new Set(toggleAllVisible([...prev], filteredModels.map((r) => r.id))),
+    setPicked(
+      (prev) =>
+        new Set(
+          toggleAllVisible(
+            [...prev],
+            filteredModels.map((r) => r.id),
+          ),
+        ),
     );
   const removePicked = () => {
     setModels((prev) => prev.filter((r) => !picked.has(r.id)));
@@ -557,7 +602,10 @@ const ModelAddForm: FC<{
     let alive = true;
     builtinLoadedFor.current = providerId;
     setBuiltinReady(false);
-    void (getProviderModels?.(providerId) ?? Promise.resolve({ models: [], selected: [] }))
+    void (
+      getProviderModels?.(providerId) ??
+      Promise.resolve({ models: [], selected: [] })
+    )
       .then((r) => {
         if (!alive) return;
         const baseSelected =
@@ -569,7 +617,10 @@ const ModelAddForm: FC<{
         // 目录请求返回前用户可能已经手填了目录外 id：这些不在 r.selected 里，
         // 不能因为一次异步回填被抹掉
         setBuiltinSelected((prev) => [
-          ...new Set([...baseSelected, ...prev.filter((id) => !catalogIds.has(id))]),
+          ...new Set([
+            ...baseSelected,
+            ...prev.filter((id) => !catalogIds.has(id)),
+          ]),
         ]);
         setBuiltinReady(true);
       })
@@ -606,7 +657,10 @@ const ModelAddForm: FC<{
     );
   const toggleBuiltinAll = () =>
     setBuiltinSelected((prev) =>
-      toggleAllVisible(prev, builtinFiltered.map((m) => m.id)),
+      toggleAllVisible(
+        prev,
+        builtinFiltered.map((m) => m.id),
+      ),
     );
   const removeBuiltinModel = (id: string) => {
     setBuiltinSelected((prev) => prev.filter((x) => x !== id));
@@ -641,9 +695,8 @@ const ModelAddForm: FC<{
     builtinLoadedFor.current = null;
   };
 
-  const envFields = providerId && !isCustom
-    ? (extraCredentialFields?.[providerId] ?? [])
-    : [];
+  const envFields =
+    providerId && !isCustom ? (extraCredentialFields?.[providerId] ?? []) : [];
 
   // 内置厂商要密钥（编辑态可留空 = 保持原 Key），且目录/已选集加载完才允许保存；
   // 自定义端点要名称 + 合法地址 + 至少一个模型（本地端点常常没密钥；开启自动
@@ -659,7 +712,8 @@ const ModelAddForm: FC<{
       apiKey,
       modelCount: models.length,
       autoDiscover,
-    }) && (isCustom || builtinReady);
+    }) &&
+    (isCustom || builtinReady);
 
   const submit = () => {
     if (!canSave || providerId === null) return;
@@ -708,7 +762,14 @@ const ModelAddForm: FC<{
         providerId,
         apiKey,
         isCustom,
-        custom: { name, api, baseUrl, headers, models: effectiveModels, autoDiscover },
+        custom: {
+          name,
+          api,
+          baseUrl,
+          headers,
+          models: effectiveModels,
+          autoDiscover,
+        },
         builtin: {
           hasEnvFields: envFields.length > 0,
           env,
@@ -726,7 +787,9 @@ const ModelAddForm: FC<{
             ...(meta.contextLength !== undefined
               ? { contextWindow: meta.contextLength }
               : {}),
-            ...(meta.maxTokens !== undefined ? { maxTokens: meta.maxTokens } : {}),
+            ...(meta.maxTokens !== undefined
+              ? { maxTokens: meta.maxTokens }
+              : {}),
           }
         : undefined;
     setModels((prev) => addModelRow(prev, raw, seedSpec));
@@ -843,7 +906,9 @@ const ModelAddForm: FC<{
     // 允许点击，点了把原因写在按钮下方。完整端点先收敛回 baseUrl。
     const normalized = normalizeBaseUrl(baseUrl);
     if (normalized !== baseUrl) setBaseUrl(normalized);
-    const problem = !normalized ? t("settings.models.form.requireUrl") : baseUrlError(normalized);
+    const problem = !normalized
+      ? t("settings.models.form.requireUrl")
+      : baseUrlError(normalized);
     if (problem) {
       setFetchState("error");
       setFetchError(problem);
@@ -870,12 +935,14 @@ const ModelAddForm: FC<{
           : {}),
       });
       // 参数在等待期间变了：旧响应直接丢弃，避免把旧端点的清单弹出来
-      if (seq !== fetchSeq.current || latestFetchKey.current !== requestKey) return;
+      if (seq !== fetchSeq.current || latestFetchKey.current !== requestKey)
+        return;
       setFetched(list.models);
       setFetchedTruncated(list.truncated ? { pages: list.pages } : null);
       setFetchState("idle");
     } catch (err) {
-      if (seq !== fetchSeq.current || latestFetchKey.current !== requestKey) return;
+      if (seq !== fetchSeq.current || latestFetchKey.current !== requestKey)
+        return;
       setFetchState("error");
       setFetchError(err instanceof Error ? err.message : String(err));
     }
@@ -886,7 +953,9 @@ const ModelAddForm: FC<{
     if (!onTestConnection || testState === "testing") return;
     const normalized = normalizeBaseUrl(baseUrl);
     if (normalized !== baseUrl) setBaseUrl(normalized);
-    const problem = !normalized ? t("settings.models.form.requireUrl") : baseUrlError(normalized);
+    const problem = !normalized
+      ? t("settings.models.form.requireUrl")
+      : baseUrlError(normalized);
     if (problem) {
       setTestState("error");
       setTestError(problem);
@@ -919,10 +988,12 @@ const ModelAddForm: FC<{
           ? { providerId: initial.providerId }
           : {}),
       });
-      if (seq !== testSeq.current || latestTestKey.current !== requestKey) return;
+      if (seq !== testSeq.current || latestTestKey.current !== requestKey)
+        return;
       setTestState("ok");
     } catch (err) {
-      if (seq !== testSeq.current || latestTestKey.current !== requestKey) return;
+      if (seq !== testSeq.current || latestTestKey.current !== requestKey)
+        return;
       setTestState("error");
       setTestError(err instanceof Error ? err.message : String(err));
     }
@@ -930,19 +1001,31 @@ const ModelAddForm: FC<{
 
   return (
     <>
-      <DialogTitle className="shrink-0 text-xl font-semibold">
-        {editing ? t("settings.models.form.editTitle") : t("settings.models.form.addTitle")}
-      </DialogTitle>
-
-      <div className="mt-6 min-h-0 flex-1 overflow-y-auto">
+      <DialogHeader>
+        <DialogTitle className="shrink-0 text-xl font-semibold">
+          {editing
+            ? t("settings.models.form.editTitle")
+            : t("settings.models.form.addTitle")}
+        </DialogTitle>
+      </DialogHeader>
+      {/* 滚动容器左右留 4px 余量（负 margin 保对齐）：Input 的 focus ring 画在边框外，
+          overflow 容器会把贴边控件的 ring 裁掉，只留上下两条 */}
+      <div className="-mx-1 min-h-0 flex-1 overflow-y-auto my-6 px-1">
         <div className="flex flex-col gap-5">
           {/* 自定义时名称与提供商同排 */}
           <div className={cn("grid gap-4", isCustom && "grid-cols-2")}>
-            <Field label={t("settings.models.form.provider")} htmlFor={providerFieldId} required>
+            <Field
+              label={t("settings.models.form.provider")}
+              htmlFor={providerFieldId}
+              required
+            >
               {editing ? (
                 // 编辑模式锁死提供商（旧弹窗同语义）
                 <div
-                  className={cn(CONTROL, "flex items-center gap-2 pe-3 text-start opacity-60")}
+                  className={cn(
+                    CONTROL,
+                    "flex items-center gap-2 pe-3 text-start opacity-60",
+                  )}
                   aria-disabled
                 >
                   {selected && selected.id !== CUSTOM_PROVIDER_ID && (
@@ -971,12 +1054,18 @@ const ModelAddForm: FC<{
               )}
             </Field>
             {isCustom && (
-              <Field label={t("settings.models.form.providerName")} htmlFor={nameFieldId} required>
+              <Field
+                label={t("settings.models.form.providerName")}
+                htmlFor={nameFieldId}
+                required
+              >
                 <Input
                   id={nameFieldId}
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  placeholder={t("settings.models.form.providerNamePlaceholder")}
+                  placeholder={t(
+                    "settings.models.form.providerNamePlaceholder",
+                  )}
                   autoComplete="off"
                 />
               </Field>
@@ -987,7 +1076,10 @@ const ModelAddForm: FC<{
             <>
               {/* 格式窄、地址长，同排省一行的纵向空间 */}
               <div className="grid grid-cols-[14rem_1fr] gap-4">
-                <Field label={t("settings.models.form.apiFormat")} htmlFor={apiFieldId}>
+                <Field
+                  label={t("settings.models.form.apiFormat")}
+                  htmlFor={apiFieldId}
+                >
                   <Select value={api} onValueChange={(v) => v && setApi(v)}>
                     <SelectTrigger id={apiFieldId} className="w-full">
                       <SelectValue>
@@ -1010,7 +1102,11 @@ const ModelAddForm: FC<{
                   </Select>
                 </Field>
 
-                <Field label={t("settings.models.form.baseUrl")} htmlFor={urlFieldId} required>
+                <Field
+                  label={t("settings.models.form.baseUrl")}
+                  htmlFor={urlFieldId}
+                  required
+                >
                   <Input
                     id={urlFieldId}
                     value={baseUrl}
@@ -1040,7 +1136,9 @@ const ModelAddForm: FC<{
                   />
                   {/* 填了才校验：空着不报，避免一打开就满屏红 */}
                   {urlError && (
-                    <p className="text-destructive -mt-0.5 text-ui leading-5">{urlError}</p>
+                    <p className="text-destructive -mt-0.5 text-ui leading-5">
+                      {urlError}
+                    </p>
                   )}
                 </Field>
               </div>
@@ -1072,15 +1170,20 @@ const ModelAddForm: FC<{
             htmlFor={keyFieldId}
             required={!isCustom && !editingBuiltin}
           >
-            <div className="relative">
-              <Input
+            {/* InputGroup：显隐按钮作为 addon，焦点环由整框承载（与搜索/地址类输入一致） */}
+            <InputGroup className="h-9">
+              <InputGroupInput
                 id={keyFieldId}
                 type={showKey ? "text" : "password"}
                 value={apiKey}
                 onChange={(e) => setApiKey(e.target.value)}
                 onKeyDown={(e) => {
                   // IME 组合中（中文选字等）：回车是确认候选词，不是提交
-                  if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+                  if (
+                    e.nativeEvent.isComposing ||
+                    e.nativeEvent.keyCode === 229
+                  )
+                    return;
                   if (e.key === "Enter") {
                     e.preventDefault();
                     submit();
@@ -1097,25 +1200,25 @@ const ModelAddForm: FC<{
                 autoCapitalize="off"
                 autoCorrect="off"
                 spellCheck={false}
-                className="pe-10"
               />
-              <button
-                type="button"
-                onClick={() => setShowKey((v) => !v)}
-                aria-label={
-                  showKey
-                    ? t("settings.models.form.hideKey")
-                    : t("settings.models.form.showKey")
-                }
-                className="text-muted-foreground hover:text-foreground absolute end-2 top-1/2 -translate-y-1/2 rounded-md p-1 transition-colors"
-              >
-                {showKey ? (
-                  <EyeIcon className="size-4" />
-                ) : (
-                  <EyeOffIcon className="size-4" />
-                )}
-              </button>
-            </div>
+              <InputGroupAddon align="inline-end">
+                <InputGroupButton
+                  size="icon-sm"
+                  onClick={() => setShowKey((v) => !v)}
+                  aria-label={
+                    showKey
+                      ? t("settings.models.form.hideKey")
+                      : t("settings.models.form.showKey")
+                  }
+                >
+                  {showKey ? (
+                    <EyeIcon className="size-4" />
+                  ) : (
+                    <EyeOffIcon className="size-4" />
+                  )}
+                </InputGroupButton>
+              </InputGroupAddon>
+            </InputGroup>
           </Field>
 
           {/* 内置服务的补充凭据字段（如 Cloudflare 网关）：缺了它们该服务的模型
@@ -1139,7 +1242,9 @@ const ModelAddForm: FC<{
                 className="font-mono text-ui leading-5 md:text-ui leading-5"
               />
               {f.hintKey && (
-                <p className="text-muted-foreground text-ui leading-5">{t(f.hintKey)}</p>
+                <p className="text-muted-foreground text-ui leading-5">
+                  {t(f.hintKey)}
+                </p>
               )}
             </Field>
           ))}
@@ -1151,13 +1256,18 @@ const ModelAddForm: FC<{
                 {headers.length > 0 && (
                   <div className="flex flex-col gap-2">
                     {headers.map((h, i) => (
-                      <div key={i} className="grid grid-cols-[1fr_1fr_auto] gap-2">
+                      <div
+                        key={i}
+                        className="grid grid-cols-[1fr_1fr_auto] gap-2"
+                      >
                         <Input
                           value={h.name}
                           onChange={(e) =>
                             setHeaders((prev) =>
                               prev.map((row, j) =>
-                                j === i ? { ...row, name: e.target.value } : row,
+                                j === i
+                                  ? { ...row, name: e.target.value }
+                                  : row,
                               ),
                             )
                           }
@@ -1171,7 +1281,9 @@ const ModelAddForm: FC<{
                           onChange={(e) =>
                             setHeaders((prev) =>
                               prev.map((row, j) =>
-                                j === i ? { ...row, value: e.target.value } : row,
+                                j === i
+                                  ? { ...row, value: e.target.value }
+                                  : row,
                               ),
                             )
                           }
@@ -1210,7 +1322,9 @@ const ModelAddForm: FC<{
                   多的时候列表限高滚动 + 搜索，不再把整个表单顶长。
                   开启自动发现时模型区非必填（由发现流程补齐） */}
               <Section
-                label={t("settings.models.form.modelsCount", { count: models.length })}
+                label={t("settings.models.form.modelsCount", {
+                  count: models.length,
+                })}
                 required={!autoDiscover}
               >
                 {models.length > 0 && (
@@ -1226,50 +1340,59 @@ const ModelAddForm: FC<{
                         />
                       </div>
                     )}
-                    <div className="border-input max-h-56 overflow-y-auto rounded-xl border p-1">
+                    <div className="border-input max-h-56 overflow-y-auto overscroll-contain rounded-xl border p-1">
                       {filteredModels.map((row) => (
                         <div
                           key={row.id}
                           className="hover:bg-muted/60 group flex h-10 items-center gap-2.5 rounded-lg px-2"
                         >
-                        {/* 自定义端点无品牌，按 modelId 认厂家；内置按服务 */}
-                        <Checkbox
-                          checked={picked.has(row.id)}
-                          onCheckedChange={() => togglePicked(row.id)}
-                          aria-label={t("settings.models.form.selectModel", { id: row.id })}
-                          className="shrink-0"
-                        />
-                        <ProviderIcon
-                          provider={isCustom ? row.id : providerId}
-                          modelId={row.id}
-                          providerName={selected?.name}
-                          className="size-4 shrink-0"
-                        />
-                        <span className="min-w-0 flex-1 truncate text-sm" title={row.id}>
-                          {row.draft?.name.trim() || row.id}
-                        </span>
-                        <span className="text-muted-foreground shrink-0 text-ui leading-5 tabular-nums">
-                          {attrSummary(row.draft)}
-                        </span>
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
-                          aria-label={t("settings.models.form.attrFor", { id: row.id })}
-                          className="text-muted-foreground group-hover:text-foreground"
-                          onClick={() => openAttr(row)}
-                        >
-                          <Settings2Icon />
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
-                          aria-label={t("settings.models.form.removeModel", { id: row.id })}
-                          className="text-muted-foreground hover:text-destructive"
-                          onClick={() => removeRow(row.id)}
-                        >
-                          <Trash2Icon />
-                        </Button>
-                      </div>
+                          {/* 自定义端点无品牌，按 modelId 认厂家；内置按服务 */}
+                          <Checkbox
+                            checked={picked.has(row.id)}
+                            onCheckedChange={() => togglePicked(row.id)}
+                            aria-label={t("settings.models.form.selectModel", {
+                              id: row.id,
+                            })}
+                            className="shrink-0"
+                          />
+                          <ProviderIcon
+                            provider={isCustom ? row.id : providerId}
+                            modelId={row.id}
+                            providerName={selected?.name}
+                            className="size-4 shrink-0"
+                          />
+                          <span
+                            className="min-w-0 flex-1 truncate text-sm"
+                            title={row.id}
+                          >
+                            {row.draft?.name.trim() || row.id}
+                          </span>
+                          <span className="text-muted-foreground shrink-0 text-ui leading-5 tabular-nums">
+                            {attrSummary(row.draft)}
+                          </span>
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label={t("settings.models.form.attrFor", {
+                              id: row.id,
+                            })}
+                            className="text-muted-foreground group-hover:text-foreground"
+                            onClick={() => openAttr(row)}
+                          >
+                            <Settings2Icon />
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label={t("settings.models.form.removeModel", {
+                              id: row.id,
+                            })}
+                            className="text-muted-foreground hover:text-destructive"
+                            onClick={() => removeRow(row.id)}
+                          >
+                            <Trash2Icon />
+                          </Button>
+                        </div>
                       ))}
                       {filteredModels.length === 0 && (
                         <div className="text-muted-foreground py-6 text-center text-sm">
@@ -1300,7 +1423,9 @@ const ModelAddForm: FC<{
                             onClick={removePicked}
                           >
                             <Trash2Icon className="size-3.5" />
-                            {t("settings.models.form.removePicked", { count: picked.size })}
+                            {t("settings.models.form.removePicked", {
+                              count: picked.size,
+                            })}
                           </Button>
                         )}
                       </div>
@@ -1321,7 +1446,11 @@ const ModelAddForm: FC<{
                           const text = e.clipboardData.getData("text");
                           if (!text) return;
                           // 单条粘贴走默认行为；多行/中英文逗号、分号、制表符/JSON 数组一次拆成多条
-                          if (!/[\r\n,;\t，；、]/.test(text) && !/^\s*\[/.test(text)) return;
+                          if (
+                            !/[\r\n,;\t，；、]/.test(text) &&
+                            !/^\s*\[/.test(text)
+                          )
+                            return;
                           e.preventDefault();
                           if (commitModelDraft(text)) {
                             setModelDraft("");
@@ -1330,7 +1459,11 @@ const ModelAddForm: FC<{
                           }
                         }}
                         onKeyDown={(e) => {
-                          if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+                          if (
+                            e.nativeEvent.isComposing ||
+                            e.nativeEvent.keyCode === 229
+                          )
+                            return;
                           if (e.key === "Enter") {
                             e.preventDefault();
                             if (commitModelDraft(modelDraft)) {
@@ -1350,7 +1483,9 @@ const ModelAddForm: FC<{
                             setAddingModel(false);
                           }
                         }}
-                        placeholder={t("settings.models.form.modelIdPlaceholder")}
+                        placeholder={t(
+                          "settings.models.form.modelIdPlaceholder",
+                        )}
                         autoComplete="off"
                         autoCapitalize="off"
                         autoCorrect="off"
@@ -1390,7 +1525,8 @@ const ModelAddForm: FC<{
                         variant="ghost"
                         className={cn(
                           "h-9 px-3",
-                          testState === "ok" && "text-lime-600 hover:text-lime-600",
+                          testState === "ok" &&
+                            "text-lime-600 hover:text-lime-600",
                         )}
                         disabled={testState === "testing"}
                         onClick={() => void testConnection()}
@@ -1421,10 +1557,14 @@ const ModelAddForm: FC<{
                   )}
                 </div>
                 {fetchState === "error" && fetchError && (
-                  <p className="text-destructive text-ui leading-5 break-all">{fetchError}</p>
+                  <p className="text-destructive text-ui leading-5 break-all">
+                    {fetchError}
+                  </p>
                 )}
                 {testState === "error" && testError && (
-                  <p className="text-destructive text-ui leading-5 break-all">{testError}</p>
+                  <p className="text-destructive text-ui leading-5 break-all">
+                    {testError}
+                  </p>
                 )}
               </Section>
             </>
@@ -1447,7 +1587,11 @@ const ModelAddForm: FC<{
                   }}
                   onKeyDown={(e: KeyboardEvent<HTMLInputElement>) => {
                     // IME 组合中（中文选字等）：回车是确认候选词，不是添加
-                    if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+                    if (
+                      e.nativeEvent.isComposing ||
+                      e.nativeEvent.keyCode === 229
+                    )
+                      return;
                     if (e.key === "Enter") {
                       e.preventDefault();
                       commitBuiltinDraft(builtinDraft);
@@ -1485,7 +1629,7 @@ const ModelAddForm: FC<{
                 </div>
               )}
               {(builtinCatalog.length > 0 || builtinExtraIds.length > 0) && (
-                <div className="border-input max-h-56 overflow-y-auto rounded-xl border p-1">
+                <div className="border-input max-h-56 overflow-y-auto overscroll-contain rounded-xl border p-1">
                   {/* 目录外新增：目录还没收录，不能走 openBuiltinAttr（无 spec），
                       先保存，sidecar 挂载后重开弹窗即可编辑属性 */}
                   {builtinExtraFiltered.map((id) => (
@@ -1496,7 +1640,9 @@ const ModelAddForm: FC<{
                     >
                       <Checkbox
                         checked
-                        aria-label={t("settings.models.form.selectModel", { id })}
+                        aria-label={t("settings.models.form.selectModel", {
+                          id,
+                        })}
                         onCheckedChange={() => removeBuiltinModel(id)}
                       />
                       <span className="min-w-0 flex-1 truncate">{id}</span>
@@ -1506,7 +1652,9 @@ const ModelAddForm: FC<{
                       <Button
                         variant="ghost"
                         size="icon-sm"
-                        aria-label={t("settings.models.form.removeModel", { id })}
+                        aria-label={t("settings.models.form.removeModel", {
+                          id,
+                        })}
                         className="text-muted-foreground hover:text-foreground shrink-0"
                         onClick={() => removeBuiltinModel(id)}
                       >
@@ -1545,7 +1693,9 @@ const ModelAddForm: FC<{
                           <Button
                             variant="ghost"
                             size="icon-sm"
-                            aria-label={t("settings.models.form.attrFor", { id: m.id })}
+                            aria-label={t("settings.models.form.attrFor", {
+                              id: m.id,
+                            })}
                             className={cn(
                               "shrink-0",
                               touched
@@ -1560,11 +1710,12 @@ const ModelAddForm: FC<{
                       </div>
                     );
                   })}
-                  {builtinFiltered.length === 0 && builtinExtraFiltered.length === 0 && (
-                    <div className="text-muted-foreground py-6 text-center text-sm">
-                      {t("settings.models.form.noMatchingModels")}
-                    </div>
-                  )}
+                  {builtinFiltered.length === 0 &&
+                    builtinExtraFiltered.length === 0 && (
+                      <div className="text-muted-foreground py-6 text-center text-sm">
+                        {t("settings.models.form.noMatchingModels")}
+                      </div>
+                    )}
                 </div>
               )}
               {builtinCatalog.length > 0 && (
@@ -1573,7 +1724,9 @@ const ModelAddForm: FC<{
                     checked={builtinAllVisibleSelected}
                     indeterminate={
                       !builtinAllVisibleSelected &&
-                      builtinFiltered.some((m) => builtinSelected.includes(m.id))
+                      builtinFiltered.some((m) =>
+                        builtinSelected.includes(m.id),
+                      )
                     }
                     onCheckedChange={toggleBuiltinAll}
                   />
@@ -1589,19 +1742,23 @@ const ModelAddForm: FC<{
       </div>
 
       {error && (
-        <p className="text-destructive mt-3 shrink-0 text-ui leading-5 break-all">{error}</p>
+        <p className="text-destructive mt-3 shrink-0 text-ui leading-5 break-all">
+          {error}
+        </p>
       )}
 
       <DialogFooter className="mt-5 shrink-0 gap-3">
-        <Button variant="outline" className="min-w-18" onClick={onCancel}>
+        <Button variant="outline" onClick={onCancel}>
           {t("settings.models.form.cancel")}
         </Button>
         <Button
           disabled={!canSave}
           onClick={submit}
-          className="disabled:bg-muted-foreground/50 disabled:text-primary-foreground min-w-18 disabled:opacity-100"
+          className="disabled:bg-muted-foreground/50 disabled:text-primary-foreground disabled:opacity-100"
         >
-          {saving ? t("settings.models.form.saving") : t("settings.models.form.save")}
+          {saving
+            ? t("settings.models.form.saving")
+            : t("settings.models.form.save")}
         </Button>
       </DialogFooter>
 
@@ -1618,7 +1775,10 @@ const ModelAddForm: FC<{
                 ),
               );
             } else {
-              setBuiltinAttrs((prev) => ({ ...prev, [attrEdit.id]: { draft } }));
+              setBuiltinAttrs((prev) => ({
+                ...prev,
+                [attrEdit.id]: { draft },
+              }));
             }
             attrSeedFor.current = null;
             setAttrEdit(null);
@@ -1672,7 +1832,9 @@ const ModelAttrDialog: FC<{
     <Dialog open onOpenChange={(next) => !next && onClose()}>
       <DialogContent className="sm:max-w-2xl">
         <DialogTitle className="flex min-w-0 items-center gap-2 pr-6 text-base font-semibold">
-          <span className="shrink-0">{t("settings.models.form.attrTitle")}</span>
+          <span className="shrink-0">
+            {t("settings.models.form.attrTitle")}
+          </span>
           <Badge variant="outline" title={edit.id} className="max-w-[360px]">
             <span className="min-w-0 truncate">{edit.id}</span>
           </Badge>
@@ -1850,11 +2012,10 @@ const FetchedModelsDialog: FC<{
             })}
           </label>
           <div className="flex gap-3">
-            <Button variant="outline" className="min-w-18" onClick={onClose}>
+            <Button variant="outline" onClick={onClose}>
               {t("settings.models.form.cancel")}
             </Button>
             <Button
-              className="min-w-18"
               disabled={checked.size === 0}
               onClick={() => onAdd(models.filter((m) => checked.has(m.id)))}
             >
@@ -1984,7 +2145,11 @@ const ProviderCombobox: FC<{
         /* 表单滚动区矮于面板时，默认碰撞避让会兜底翻到锚点侧面（面板跑右边）。
            面板是 Portal 渲染，超出发弹窗底边也不会被裁——钉死在下方即可：
            不翻面、水平方向 shift 进视口 */
-        collisionAvoidance={{ side: "none", align: "shift", fallbackAxisSide: "none" }}
+        collisionAvoidance={{
+          side: "none",
+          align: "shift",
+          fallbackAxisSide: "none",
+        }}
         className="max-h-(--available-height) w-96 max-w-[calc(100vw-4rem)] p-0"
         initialFocus={searchRef}
       >
@@ -2004,7 +2169,10 @@ const ProviderCombobox: FC<{
             className="h-9 ps-8"
           />
         </div>
-        <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto p-2">
+        <div
+          ref={listRef}
+          className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2"
+        >
           {filtered.map((opt, i) => (
             <ProviderRow
               key={opt.id}
@@ -2020,7 +2188,9 @@ const ProviderCombobox: FC<{
                   className="size-4"
                 />
               </span>
-              <span className="min-w-0 flex-1 truncate text-start">{opt.name}</span>
+              <span className="min-w-0 flex-1 truncate text-start">
+                {opt.name}
+              </span>
             </ProviderRow>
           ))}
           {filtered.length === 0 && (
@@ -2039,7 +2209,9 @@ const ProviderCombobox: FC<{
             <span className="flex size-8 shrink-0 items-center justify-center">
               <PlusIcon className="text-muted-foreground size-4" />
             </span>
-            <span className="flex-1 text-start">{t("settings.models.form.custom")}</span>
+            <span className="flex-1 text-start">
+              {t("settings.models.form.custom")}
+            </span>
           </ProviderRow>
         </div>
       </PopoverContent>
