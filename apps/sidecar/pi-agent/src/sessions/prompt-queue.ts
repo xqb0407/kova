@@ -168,6 +168,8 @@ function emitQueueState(threadId: string, sessionId?: string): void {
         ...(item.attachments && item.attachments.length > 0
           ? { attachments: item.attachments }
           : {}),
+        ...(item.source ? { source: item.source } : {}),
+        ...(item.taskCount !== undefined ? { taskCount: item.taskCount } : {}),
       })),
     });
   }
@@ -191,12 +193,18 @@ export function snapshotOf(threadId: string): QueueSnapshot {
     ...(q.pauseReason ? { pauseReason: q.pauseReason } : {}),
     items: q.items.map((item) => {
       const attachments = snapshotAttachmentsOf(item);
+      const source = item.msg.source === "task" ? ("task" as const) : undefined;
+      const taskCount =
+        typeof item.msg.taskCount === "number" ? item.msg.taskCount : undefined;
       return {
         id: item.id,
         reqId: item.reqId,
         text: item.text,
         createdAt: item.createdAt,
         ...(attachments.length > 0 ? { attachments } : {}),
+        // 来源随快照携带：队列条据此渲染「后台任务已完成」行而不显示哨兵正文
+        ...(source ? { source } : {}),
+        ...(taskCount !== undefined ? { taskCount } : {}),
       };
     }),
     nextId: q.nextId,
@@ -254,7 +262,8 @@ export function adoptRestoredQueue(threadId: string, sessionId: string): QueueSn
     text: item.text,
     createdAt: item.createdAt,
     // 最小重建帧：恢复项的派发走前端泵（queue_pop → 前端按原载荷直发），
-    // 不依赖完整帧；图片附件随快照携带（见 snapshotOf），重发不失真
+    // 不依赖完整帧；图片附件随快照携带（见 snapshotOf），重发不失真；
+    // source 随行保留——恢复后的队列条仍按「后台任务」渲染而非用户气泡
     msg: {
       type: "prompt",
       text: item.text,
@@ -263,6 +272,11 @@ export function adoptRestoredQueue(threadId: string, sessionId: string): QueueSn
       ...(item.attachments && item.attachments.length > 0
         ? { attachments: item.attachments }
         : {}),
+      ...(item.source ? { source: item.source } : {}),
+      ...(item.taskCount !== undefined ? { taskCount: item.taskCount } : {}),
+      // 恢复项被原生链节直接派发时，报告轮必须仍是 internal（否则走
+      // goal/library/标题的用户发言路径；哨兵只挡气泡不挡这些副作用）
+      ...(item.source === "task" ? { internal: true } : {}),
     },
   }));
   // 播种 lastSessionId（根因修复）：emitQueueState 的 sid 兜底链是

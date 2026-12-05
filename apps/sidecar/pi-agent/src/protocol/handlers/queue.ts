@@ -147,6 +147,9 @@ export const handlers: Record<string, CommandHandler> = {
       text: string;
       sessionId?: string;
       attachments?: QueueAttachment[];
+      /** 条目来源（task = 后台任务报告）：前端重发时据此恢复 internal 标记 */
+      source?: "user" | "task";
+      taskCount?: number;
     } | null = null;
     if (
       !isQueuePaused(threadId) &&
@@ -173,6 +176,12 @@ export const handlers: Record<string, CommandHandler> = {
               ? (item.msg.sessionId as string)
               : sessionId,
           ...(attachments.length > 0 ? { attachments } : {}),
+          // 来源随出队回传：报告条被孤儿队列泵弹出重发时，前端必须能恢复
+          // internal（否则报告轮走用户发言路径）
+          ...(item.msg.source === "task" ? { source: "task" as const } : {}),
+          ...(typeof item.msg.taskCount === "number"
+            ? { taskCount: item.msg.taskCount }
+            : {}),
         };
       }
     }

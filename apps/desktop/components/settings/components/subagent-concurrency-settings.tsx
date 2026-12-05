@@ -39,7 +39,7 @@ export const SubagentConcurrencySettings: FC = () => {
     const next = normalizeSubagentConcurrencyInput(text, settings.maxConcurrency);
     setText(String(next));
     if (next === settings.maxConcurrency) return;
-    saveSubagentSettings({ maxConcurrency: next }).catch(() => {
+    saveSubagentSettings({ ...settings, maxConcurrency: next }).catch(() => {
       toast.error(t("settings.agentConfig.saveFailed"));
     });
   };

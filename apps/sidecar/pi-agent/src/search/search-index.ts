@@ -17,8 +17,8 @@ import {
   isAutoContinueText,
   isCapabilityReminderText,
   isGoalInternalText,
+  isInternalAgentReportText,
   isSubagentAlertText,
-  isSubagentReportText,
   stripImGroupPrompt,
 } from "pi-protocol";
 import { readTranscript } from "../sessions/transcript";
@@ -99,7 +99,7 @@ export function extractSearchText(msg: Message): string {
       isAutoContinueText(text) ||
       isGoalInternalText(text) ||
       isCapabilityReminderText(text) ||
-      isSubagentReportText(text) ||
+      isInternalAgentReportText(text) ||
       isSubagentAlertText(text)
     )
       return "";

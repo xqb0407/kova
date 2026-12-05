@@ -58,11 +58,18 @@ type ActivityFileLine =
       startedAt: number;
       /** 父会话三要素（resume 按需物化父会话；重启后回读仍可续聊） */
       ownerSession?: { sessionId: string; threadId: string; cwd: string };
+      /** 运行模式（detached 后台任务跨重启保留徽标/语义；缺省 = attached） */
+      mode?: "attached" | "detached";
+      /** detached 分组（P1 合批用）与回投开关 */
+      groupId?: string;
+      notify?: boolean;
     }
   | { t: "item"; item: SubagentActivityItem }
   | { t: "transcript"; messages: SubagentHistoryMessage[] }
   /** UHP backend: latest external response id (resume continuation). */
-  | { t: "external"; responseId: string };
+  | { t: "external"; responseId: string }
+  /** 线程改绑后的归属覆盖（rebindDelegationOwner 追加；回读取最后一条） */
+  | { t: "owner"; ownerSession: { sessionId: string; threadId: string; cwd: string } };
 
 type DelegationWriter = {
   /** 已合并、待刷盘的行 */
@@ -150,6 +157,9 @@ export function openDelegationActivity(record: DelegationRecord): void {
     modelId: record.modelId,
     ...(record.description ? { description: record.description } : {}),
     ...(record.ownerSession ? { ownerSession: record.ownerSession } : {}),
+    ...(record.mode ? { mode: record.mode } : {}),
+    ...(record.groupId ? { groupId: record.groupId } : {}),
+    ...(record.notify !== undefined ? { notify: record.notify } : {}),
     startedAt: record.startedAt,
   };
   w.pending.push(meta);
@@ -213,6 +223,19 @@ export function appendDelegationExternalResponseId(
   if (!w) return;
   w.pending.push({ t: "external", responseId });
   flush(delegationId);
+}
+
+/**
+ * 线程改绑后同步归属（rebindRunThread 调用）：追加一条 owner 行覆盖 meta 里
+ * 的 ownerSession——追加而非改写首行，避免与在途 flush 竞争写同一文件；
+ * 回读取最后一条 owner 行。重启后 resume/delivery 按 meta+owner 的最新归属
+ * 物化父会话，不会摸到已死的旧线程键。
+ */
+export function rebindDelegationOwner(record: DelegationRecord): void {
+  const w = writers.get(record.delegationId);
+  if (!w || !record.ownerSession) return;
+  w.pending.push({ t: "owner", ownerSession: record.ownerSession });
+  flush(record.delegationId);
 }
 
 /**
@@ -323,6 +346,10 @@ export function readDelegationActivity(delegationId: string):
         toolCalls: number;
         report?: string;
         ownerSession?: { sessionId: string; threadId: string; cwd: string };
+        /** 运行模式（detached 后台任务跨重启保留；缺省 = attached） */
+        mode?: "attached" | "detached";
+        groupId?: string;
+        notify?: boolean;
       };
       items: SubagentActivityItem[];
       /** 最后一次 transcript 存档（resume 初始上下文；无则不可续聊） */
@@ -339,6 +366,8 @@ export function readDelegationActivity(delegationId: string):
   const items: SubagentActivityItem[] = [];
   let history: SubagentHistoryMessage[] | undefined;
   let externalResponseId: string | undefined;
+  // 归属以最后一条 owner 行为准（线程改绑的追加覆盖，见 rebindDelegationOwner）
+  let ownerSession: Extract<ActivityFileLine, { t: "owner" }>["ownerSession"] | undefined;
   for (const line of raw.split("\n")) {
     const t = line.trim();
     if (!t) continue;
@@ -350,6 +379,7 @@ export function readDelegationActivity(delegationId: string):
       continue;
     }
     if (row.t === "meta") meta = row;
+    else if (row.t === "owner") ownerSession = row.ownerSession;
     else if (row.t === "item") items.push(row.item);
     else if (row.t === "transcript" && Array.isArray(row.messages)) {
       history = normalizeSubagentHistory(row.messages);
@@ -402,7 +432,12 @@ export function readDelegationActivity(delegationId: string):
       turns,
       toolCalls,
       report,
-      ...(meta.ownerSession ? { ownerSession: meta.ownerSession } : {}),
+      ...(ownerSession ?? meta.ownerSession
+        ? { ownerSession: ownerSession ?? meta.ownerSession }
+        : {}),
+      ...(meta.mode ? { mode: meta.mode } : {}),
+      ...(meta.groupId ? { groupId: meta.groupId } : {}),
+      ...(meta.notify !== undefined ? { notify: meta.notify } : {}),
     },
     items,
     ...(history?.length ? { history } : {}),
