@@ -218,6 +218,7 @@ export const enChat: typeof zhChat = {
     projectEmptyHint: "No conversations yet — click to start one",
     deleteDesc:
       "This permanently deletes \"{title}\" and all of its messages. This cannot be undone.",
+    delegatedBadge: "Dispatched by another conversation",
   },
   workspaceDialog: {
     title: "New workspace",
@@ -302,6 +303,8 @@ export const enChat: typeof zhChat = {
   },
   composer: {
     modeAria: "Session mode",
+    delegatedFrom: "Dispatched by conversation {source} · the result returns there",
+    delegatedViewSource: "View source conversation",
     dropFilesTitle: "Drop to add attachments",
     dropFilesHint: "Images or documents — drop multiple files at once",
     staleRef: "A reference went stale — remove it first",

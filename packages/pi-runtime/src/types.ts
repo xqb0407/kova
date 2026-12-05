@@ -522,6 +522,8 @@ export type PiThreadMetadata = {
   sessionFile?: string;
   /** Fork lineage across session files (`SessionInfo.parentSessionPath`). */
   parentSessionPath?: string;
+  /** 跨会话调度的派发来源：本会话由该 sessionId 派发创建（kind=delegated）。 */
+  spawnedBySessionId?: string;
   messageCount?: number;
   createdAt?: string;
   updatedAt?: string;

@@ -63,7 +63,17 @@ function summarizeInput(toolName: string, input: unknown): string {
               }）`
             : toolName === "mcp"
             ? `${i.tool ?? ""}${typeof i.args === "object" && i.args !== null ? ` ${JSON.stringify(i.args)}` : ""}`
-            : undefined;
+            : toolName === "session_create"
+              ? `新会话：${String(i.prompt ?? "")}`
+              : toolName === "session_send"
+                ? `发送到 ${String(i.sessionId ?? "")}：${String(i.prompt ?? "")}`
+                : toolName === "session_fork"
+                  ? `分叉 ${String(i.sessionId ?? "")}${typeof i.upToSeq === "number" ? `（至 #${i.upToSeq}）` : ""}`
+                  : toolName === "session_rename"
+                    ? `${String(i.sessionId ?? "")} → ${String(i.title ?? "")}`
+                    : toolName === "session_archive"
+                      ? `${i.archived === true ? "归档" : "恢复"} ${String(i.sessionId ?? "")}`
+                      : undefined;
   const s = typeof raw === "string" ? raw : JSON.stringify(input);
   const oneLine = s.replace(/\s+/g, " ").trim();
   return oneLine.length > 120 ? `${oneLine.slice(0, 120)}…` : oneLine;

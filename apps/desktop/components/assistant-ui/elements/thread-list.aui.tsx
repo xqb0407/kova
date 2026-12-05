@@ -33,6 +33,7 @@ import {
   CheckIcon,
   ChevronRightIcon,
   CopyIcon,
+  CornerDownRightIcon,
   FolderInputIcon,
   FolderOpenIcon,
   GitBranchIcon,
@@ -77,6 +78,7 @@ import {
   piSessionRegistry,
   piSessionWorktreeIdMap,
   useSessionPrefsVersion,
+  useSessionSpawnedBy,
 } from "@/lib/pi/pi-thread-adapter";
 import { openMoveSessionDialog } from "@/components/agent-thread/move-session-dialog";
 import {
@@ -2355,6 +2357,19 @@ export const ThreadListItem: FC = () => {
   // sessionId，会话偏好镜像的键）；未落盘草稿无 remoteId，回落全局默认档
   const sessionAppMode = useSessionAppMode(remoteId);
   const ModeIcon = APP_MODE_META[sessionAppMode].icon;
+  // 派发标识：本会话由另一个会话（跨会话调度）创建。徽标放在标题前，
+  // 与档位图标并列；标题/用时槽位不动，窄行也不会挤掉标题。
+  const spawnedBy = useSessionSpawnedBy(remoteId);
+  const delegatedBadge = spawnedBy ? (
+    <span
+      data-slot="aui_thread-list-item-delegated"
+      title={t("chat.threadList.delegatedBadge")}
+      aria-label={t("chat.threadList.delegatedBadge")}
+      className="text-sky-600 dark:text-sky-400 pointer-events-none me-1 inline-flex shrink-0 items-center"
+    >
+      <CornerDownRightIcon className="size-3.5" />
+    </span>
+  ) : null;
   // 批量模式：行首换勾选框、点击行切换选中（不激活会话）
   const batchActive = useThreadBatchActive();
   const batchSelected = useIsThreadBatchSelected(remoteId ?? "");
@@ -2484,6 +2499,7 @@ export const ThreadListItem: FC = () => {
               className="text-muted-foreground me-1.5 size-3.5 shrink-0"
             />
           )}
+          {delegatedBadge}
           <HoverScrollText
             data-slot="aui_thread-list-item-title"
             className={cn("me-3", unread && "font-medium")}
@@ -2548,6 +2564,7 @@ export const ThreadListItem: FC = () => {
               className="text-muted-foreground hover:text-foreground me-1.5 size-3 shrink-0 cursor-pointer"
             />
           )} */}
+          {delegatedBadge}
           <HoverScrollText
             data-slot="aui_thread-list-item-title"
             className={cn(unread && "font-medium")}
