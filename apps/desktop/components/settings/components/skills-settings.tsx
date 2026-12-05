@@ -332,7 +332,7 @@ const SkillEditorDialog: FC<{
         </div>
 
         {/* 表单主体：可滚动；页脚固定，避免长正文把保存键推出视口 */}
-        <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 py-5">
           <div className="flex flex-col gap-5">
             {isImport ? (
               <>
@@ -544,12 +544,12 @@ const SkillViewDialog: FC<{
           </div>
 
           {/* 描述：灰底信息条（过长时内部滚动，不挤正文） */}
-          <div className="bg-muted/50 max-h-28 shrink-0 overflow-y-auto rounded-xl px-4 py-3 text-sm leading-relaxed">
+          <div className="bg-muted/50 max-h-28 shrink-0 overflow-y-auto overscroll-contain rounded-xl px-4 py-3 text-sm leading-relaxed">
             {entry.description || t("settings.skills.noDescription")}
           </div>
 
           {/* 正文：Markdown 预览，超长在卡片内滚动 */}
-          <div className="min-h-0 flex-1 overflow-y-auto rounded-2xl border p-5">
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain rounded-2xl border p-5">
             {entry.content.trim() ? (
               <MarkdownText text={entry.content} />
             ) : (

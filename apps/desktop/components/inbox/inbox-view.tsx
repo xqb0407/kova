@@ -26,6 +26,7 @@ import {
   BotIcon,
   CheckCheckIcon,
   CheckIcon,
+  ChevronRightIcon,
   ClockIcon,
   FilterIcon,
   InboxIcon,
@@ -34,6 +35,7 @@ import {
   MailCheckIcon,
   MailIcon,
   MessageSquareIcon,
+  MoreHorizontalIcon,
   PlusIcon,
   RefreshCwIcon,
   RotateCwIcon,
@@ -51,6 +53,11 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupInput,
+} from "@/components/ui/input-group";
 import { EmptyState } from "@/components/ui/empty-state";
 import { InboxEmptyArt } from "@/components/ui/empty-illustrations";
 import { Segmented } from "@/components/custom-ui/segmented";
@@ -1002,17 +1009,12 @@ export const InboxView: FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [query, sourceId, viewTab, advanced]);
 
+  // 一级页不默认选中首行：没有用户动作时就停在列表页；只有正在阅读的行
+  // 确实消失（归档/删除/换筛选）时才退回列表。
   useEffect(() => {
-    if (visibleGroups.length === 0) {
-      setSelectedGroupKey(null);
-      return;
-    }
-    if (
-      !selectedGroupKey ||
-      !visibleGroups.some((group) => group.key === selectedGroupKey)
-    ) {
-      setSelectedGroupKey(visibleGroups[0].key);
-    }
+    if (!selectedGroupKey) return;
+    if (visibleGroups.some((group) => group.key === selectedGroupKey)) return;
+    setSelectedGroupKey(null);
   }, [visibleGroups, selectedGroupKey]);
 
   // 选中变化时把 Tab 停靠点同步到该行；分组刷新后原停靠点不存在则回到首行
@@ -1541,65 +1543,110 @@ export const InboxView: FC = () => {
 
   const snoozedUnread = inboxSnoozedUnreadCount(snap.counts);
 
-  const headerContent = (
-    <div className="flex shrink-0 items-baseline gap-2">
-      <h1 className="text-sm font-semibold tracking-tight">
-        {t("inbox.title")}
-      </h1>
-      <span className="text-muted-foreground text-xs">
-        {t(`inbox.tabs.${viewTab}`)}
-      </span>
-    </div>
-  );
+  /** 一级页按「需要处理 / 今天 / 更早」分桶；只影响呈现，排序仍沿用列表口径 */
+  const sections = useMemo(() => {
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+    const buckets = [
+      {
+        key: "needsAction",
+        label: t("inbox.section.needsAction"),
+        groups: [] as InboxGroup[],
+      },
+      { key: "today", label: t("inbox.section.today"), groups: [] as InboxGroup[] },
+      {
+        key: "earlier",
+        label: t("inbox.section.earlier"),
+        groups: [] as InboxGroup[],
+      },
+    ];
+    for (const group of visibleGroups) {
+      const key =
+        viewTab === "attention" && group.needsAttention
+          ? "needsAction"
+          : group.activityAt >= startOfToday.getTime()
+            ? "today"
+            : "earlier";
+      buckets.find((bucket) => bucket.key === key)?.groups.push(group);
+    }
+    return buckets.filter((bucket) => bucket.groups.length > 0);
+  }, [visibleGroups, viewTab, t]);
+
+  /** 详情页返回列表：清掉钉住的行，让列表按最新数据正常收敛 */
+  const backToList = () => {
+    setSelectedGroupKey(null);
+    setPinnedGroup(null);
+    setFocusGroupKey(null);
+  };
+
+  /**
+   * 应用顶栏槽位：一级页不注入（页头写在内容区，与自动化/资料库一致）；
+   * 二级页给面包屑「收件箱 › 事项标题」。
+   */
+  const headerContent = selectedGroup ? (
+    <>
+      <nav
+        data-drag-region="false"
+        aria-label={t("inbox.title")}
+        className="flex min-w-0 shrink-0 items-center gap-1 text-sm"
+      >
+        <button
+          type="button"
+          onClick={backToList}
+          className="text-muted-foreground hover:text-foreground rounded px-1 py-0.5 transition-colors"
+        >
+          {t("inbox.title")}
+        </button>
+        <ChevronRightIcon className="text-muted-foreground/60 size-3.5 shrink-0" />
+        <span
+          className="max-w-60 truncate font-semibold whitespace-nowrap"
+          title={selectedGroup.title}
+        >
+          {selectedGroup.title}
+        </span>
+      </nav>
+      <span className="min-w-0 flex-1" />
+    </>
+  ) : null;
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      {/* 收件箱 header 并进应用窗口边框条：避免整页视图上方出现两条 48px 横条 */}
-      {headerSlot ? (
-        createPortal(headerContent, headerSlot)
-      ) : (
-        <header className="flex h-12 shrink-0 items-center gap-3  px-4">
-          {headerContent}
-        </header>
-      )}
-      <div className="flex min-h-0 flex-1 max-[1024px]:flex-col">
-      {/* 左栏：队列 */}
-      <aside className="border-border/60 flex h-full w-[288px] min-h-0 shrink-0 flex-col border-r max-[1024px]:h-[55%] max-[1024px]:w-full max-[1024px]:border-r-0 max-[1024px]:border-b">
-        {/* 视图：待关注 / 历史 / 已归档（统一分段器）+ 全部标为已读 */}
-        <div className="flex h-10 shrink-0 items-center  px-2">
-          <div
-            className="min-w-0 flex-1"
-            role="group"
-            aria-label={t("inbox.issue.viewFilter")}
-          >
-            <Segmented
-              stretch
-              tone="antd"
-              value={viewTab}
-              options={VIEW_TABS.map((tab) => ({
-                value: tab,
-                label: t(`inbox.tabs.${tab}`),
-              }))}
-              onChange={changeViewTab}
-            />
-          </div>
-          {!selectMode &&
-          viewTab === "attention" &&
-          (inboxBadgeCount(snap.counts) > 0 ||
-            (advanced.includeSnoozed && snap.counts.unread > 0)) ? (
-            <TooltipIconButton
-              tooltip={t("inbox.markAllRead")}
-              side="bottom"
-              className="text-muted-foreground size-6 shrink-0"
-              onClick={() => void markAllRead()}
-            >
-              <CheckCheckIcon className="size-3.5" />
-            </TooltipIconButton>
-          ) : null}
-        </div>
-        {/* 搜索 / 筛选 / 刷新；多选模式下整行换成批量动作条 */}
+      {headerSlot ? createPortal(headerContent, headerSlot) : null}
+
+      {!selectedGroup ? (
+      <div
+        onKeyDown={(event) => {
+          if (selectMode && event.key === "Escape") {
+            event.preventDefault();
+            exitSelectMode();
+          }
+        }}
+        onFocusCapture={() => {
+          listHasFocusRef.current = true;
+        }}
+        onBlurCapture={(event) => {
+          const next = event.relatedTarget as Node | null;
+          if (next && !event.currentTarget.contains(next)) {
+            listHasFocusRef.current = false;
+          }
+        }}
+        className="flex min-h-0 flex-1 flex-col"
+      >
+        {/* 页头与视图/来源工具条固定，只有下方列表区内部滚动 */}
+        <div className="mx-auto flex w-full max-w-7xl shrink-0 flex-col gap-4 px-6 pt-10 md:px-8 md:pt-12">
+          {/* 一级页页头：标题 + 搜索/筛选/刷新（批量模式下换成动作条） */}
+          <div className="flex flex-wrap items-end justify-between gap-4">
+            <div className="flex min-w-0 flex-col gap-1">
+              <h1 className="text-2xl font-bold tracking-tight">
+                {t("inbox.title")}
+              </h1>
+              <p className="text-muted-foreground text-sm">
+                {t("inbox.subtitle")}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-end gap-2">
         {selectMode ? (
-          <div className="flex h-10 shrink-0 items-center gap-1 border-b border-border/60 px-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
             <Checkbox
               checked={allVisibleSelected}
               indeterminate={!allVisibleSelected && selectedCount > 0}
@@ -1752,27 +1799,34 @@ export const InboxView: FC = () => {
             </div>
           </div>
         ) : (
-        <div className=" flex h-10 shrink-0 items-center gap-1 px-2 border-b border-border/60">
-          <div className="relative flex h-7 min-w-0 flex-1 items-center">
-            <input
+        <div className="flex min-w-0 items-center gap-2">
+          <InputGroup className="w-44 md:w-56">
+            <InputGroupAddon className="text-muted-foreground/70">
+              <SearchIcon />
+            </InputGroupAddon>
+            <InputGroupInput
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               placeholder={t("inbox.searchPlaceholder")}
               aria-label={t("inbox.searchPlaceholder")}
-              className="text-foreground placeholder:text-muted-foreground/60 h-7 w-full min-w-0 rounded-md bg-transparent pr-6 pl-2 text-xs outline-none"
+              spellCheck={false}
+              autoComplete="off"
+              className="text-sm"
             />
             {query ? (
-              <button
-                type="button"
-                className="text-muted-foreground hover:text-foreground absolute top-1/2 right-0.5 grid size-5 -translate-y-1/2 place-items-center rounded-full"
-                aria-label={t("inbox.searchClear")}
-                onClick={() => setQuery("")}
-              >
-                <XIcon className="size-3" />
-              </button>
+              <InputGroupAddon align="inline-end">
+                <button
+                  type="button"
+                  className="text-muted-foreground hover:text-foreground grid size-5 place-items-center rounded-full"
+                  aria-label={t("inbox.searchClear")}
+                  onClick={() => setQuery("")}
+                >
+                  <XIcon className="size-3" />
+                </button>
+              </InputGroupAddon>
             ) : null}
-          </div>
-          <div className="flex shrink-0 items-center gap-0.5">
+          </InputGroup>
+          <div className="flex shrink-0 items-center gap-1">
             <DropdownMenu
               open={filterOpen}
               onOpenChange={(next) => {
@@ -1787,9 +1841,9 @@ export const InboxView: FC = () => {
                 render={
                   <Button
                     variant="ghost"
-                    size="icon-sm"
+                    size="icon"
                     className={cn(
-                      "text-muted-foreground relative size-6",
+                      "text-muted-foreground relative size-8 shrink-0",
                       filterActive && "text-foreground",
                     )}
                     aria-label={filterButtonLabel}
@@ -1797,9 +1851,11 @@ export const InboxView: FC = () => {
                   />
                 }
               >
-                <FilterIcon className="size-3.5" />
+                <FilterIcon className="size-4" />
                 {filterActive ? (
-                  <span className="bg-primary absolute top-1 right-1 size-1 rounded-full" />
+                  <span className="bg-primary text-primary-foreground absolute -top-0.5 -right-0.5 grid h-4 min-w-4 place-items-center rounded-full px-1 text-3xs font-semibold tabular-nums">
+                    {activeAdvancedCount}
+                  </span>
                 ) : null}
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-56 p-1">
@@ -2131,7 +2187,7 @@ export const InboxView: FC = () => {
               <TooltipIconButton
                 tooltip={t("inbox.batch.select")}
                 side="bottom"
-                className="text-muted-foreground size-6"
+                className="text-muted-foreground size-8 shrink-0"
                 onClick={() => {
                   setSelectedKeys((prev) =>
                     prev.size === 0 ? prev : new Set(),
@@ -2140,29 +2196,89 @@ export const InboxView: FC = () => {
                   focusFirstVisibleRow();
                 }}
               >
-                <ListChecksIcon className="size-3.5" />
+                <ListChecksIcon className="size-4" />
               </TooltipIconButton>
             ) : null}
             <TooltipIconButton
               tooltip={t("inbox.refresh")}
               side="bottom"
-              className="text-muted-foreground size-6"
+              className="text-muted-foreground size-8 shrink-0"
               disabled={refreshing}
               onClick={spinRefresh}
             >
               <RotateCwIcon
-                className={cn("size-3.5", refreshing && "animate-spin")}
+                className={cn("size-4", refreshing && "animate-spin")}
               />
             </TooltipIconButton>
           </div>
         </div>
         )}
+            {!selectMode &&
+            viewTab === "attention" &&
+            (inboxBadgeCount(snap.counts) > 0 ||
+              (advanced.includeSnoozed && snap.counts.unread > 0)) ? (
+              <TooltipIconButton
+                tooltip={t("inbox.markAllRead")}
+                side="bottom"
+                className="text-muted-foreground size-8 shrink-0"
+                onClick={() => void markAllRead()}
+              >
+                <CheckCheckIcon className="size-4" />
+              </TooltipIconButton>
+            ) : null}
+            </div>
+          </div>
 
-      
+          {/* 视图 + 来源 chips：视图级切换用黑胶囊，来源用中性 chip */}
+          <div className="flex flex-wrap items-center gap-3 pb-1">
+            <Segmented
+              value={viewTab}
+              ariaLabel={t("inbox.issue.viewFilter")}
+              options={VIEW_TABS.map((tab) => ({
+                value: tab,
+                label: t(`inbox.tabs.${tab}`),
+              }))}
+              onChange={changeViewTab}
+            />
+            <div className="flex min-w-0 flex-wrap items-center gap-1">
+              {sourceTabs.map((tab) => {
+                const Icon = tab.icon;
+                const active = tab.id === sourceId;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => changeSource(tab.id)}
+                    className={cn(
+                      "inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs transition-colors focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none",
+                      active
+                        ? "bg-selected text-foreground font-medium"
+                        : "text-muted-foreground hover:bg-hover hover:text-foreground",
+                    )}
+                  >
+                    {tab.provider ? (
+                      <ProviderMark provider={tab.provider} />
+                    ) : Icon ? (
+                      <Icon className="size-3.5 shrink-0" />
+                    ) : null}
+                    <span className="truncate">{tab.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        <div
+          ref={listScrollRef}
+          className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]"
+        >
+          <div className="mx-auto flex w-full max-w-7xl flex-col gap-6 px-6 pt-4 pb-12 md:px-8">
 
         {/* Token 失效 / 同步失败：一条窄提示 + 重试同步 / 重新连接 */}
         {brokenSources.length > 0 ? (
-          <div className="bg-destructive/10 text-destructive-strong mx-2 mt-1.5 flex flex-wrap items-start gap-2 rounded-lg px-2.5 py-2 text-xs leading-5">
+          <div className="bg-destructive/10 text-destructive-strong flex flex-wrap items-start gap-2 rounded-lg px-2.5 py-2 text-xs leading-5">
             <AlertCircleIcon className="mt-0.5 size-3.5 shrink-0" />
             <div className="min-w-0 flex-1 basis-40 space-y-0.5">
               {brokenSources.map((entry) => {
@@ -2220,7 +2336,7 @@ export const InboxView: FC = () => {
         {snap.error ? (
           <div
             role="alert"
-            className="border-destructive/20 bg-destructive/5 text-destructive-strong mx-2 mt-1.5 flex items-start gap-2 rounded-lg border px-2.5 py-2 text-xs leading-5"
+            className="border-destructive/20 bg-destructive/5 text-destructive-strong flex items-start gap-2 rounded-lg border px-2.5 py-2 text-xs leading-5"
           >
             <AlertCircleIcon className="mt-0.5 size-3.5 shrink-0" />
             <span className="min-w-0 flex-1 break-words">
@@ -2239,41 +2355,23 @@ export const InboxView: FC = () => {
           </div>
         ) : null}
 
-        <div
-          ref={listScrollRef}
-          onKeyDown={(event) => {
-            if (selectMode && event.key === "Escape") {
-              event.preventDefault();
-              exitSelectMode();
-            }
-          }}
-          onFocusCapture={() => {
-            listHasFocusRef.current = true;
-          }}
-          onBlurCapture={(event) => {
-            const next = event.relatedTarget as Node | null;
-            if (next && !event.currentTarget.contains(next)) {
-              listHasFocusRef.current = false;
-            }
-          }}
-          className=" min-h-0 flex-1 overflow-y-auto p-1.5 [scrollbar-gutter:stable]"
-        >
+        <div className="flex min-h-0 flex-col gap-6">
           {awaitingGroups ? (
             !showLoading ? (
               // 延迟期内先留白：数据很快到达时，骨架屏根本不会出现
-              <div className="min-h-full" aria-busy="true" />
+              <div className="min-h-40" aria-busy="true" />
             ) : !snap.loaded ? (
-              <div className="flex flex-col gap-2 p-3" aria-hidden="true">
+              <div className="flex flex-col gap-2" aria-hidden="true">
                 {Array.from({ length: 5 }).map((_, index) => (
                   <div
                     key={index}
-                    className="bg-muted/40 h-14 animate-pulse rounded-lg"
+                    className="bg-muted/40 h-20 animate-pulse rounded-xl"
                   />
                 ))}
               </div>
             ) : (
               <div
-                className="text-muted-foreground flex min-h-full items-center justify-center gap-2 text-xs"
+                className="text-muted-foreground flex min-h-40 items-center justify-center gap-2 text-xs"
                 aria-busy="true"
               >
                 <Loader2Icon className="size-3.5 animate-spin" />
@@ -2285,7 +2383,7 @@ export const InboxView: FC = () => {
               illustration={<InboxEmptyArt className="w-40" />}
               title={null}
               description={empty.description}
-              className="min-h-full px-6 py-10"
+              className="min-h-80 px-6 py-10"
               action={
                 filtered ? (
                   <Button
@@ -2329,12 +2427,21 @@ export const InboxView: FC = () => {
             <div
               key={listScope}
               className={cn(
-                "animate-in fade-in-0 slide-in-from-bottom-1 flex flex-col gap-0.5 transition-opacity duration-150 motion-reduce:animate-none",
+                "animate-in fade-in-0 slide-in-from-bottom-1 flex flex-col gap-6 transition-opacity duration-150 motion-reduce:animate-none",
                 // 旧列表先垫着，新数据到达前不可点，避免误点不属于当前 Tab 的条目
                 showingCachedGroups && "pointer-events-none opacity-60",
               )}
             >
-              {visibleGroups.map((group) => {
+              {sections.map((section) => (
+                <section key={section.key} className="flex flex-col">
+                  <div className="text-muted-foreground flex items-center gap-2 px-1 pb-1 text-xs font-medium">
+                    <span>{section.label}</span>
+                    <span className="bg-muted text-muted-foreground inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-3xs tabular-nums">
+                      {section.groups.length}
+                    </span>
+                    <span className="bg-border/60 h-px flex-1" />
+                  </div>
+                  {section.groups.map((group) => {
                 const active = !selectMode && group.key === selectedGroupKey;
                 const selected =
                   selectMode && selectedKeys.has(group.key);
@@ -2357,7 +2464,8 @@ export const InboxView: FC = () => {
                   (entry) => entry.state !== "open",
                 );
                 return (
-                  <ContextMenu key={group.key}>
+                  <div key={group.key} className="group/row relative">
+                  <ContextMenu>
                     <ContextMenuTrigger
                       render={
                         <button
@@ -2382,24 +2490,50 @@ export const InboxView: FC = () => {
                             markGroupRead(group);
                           }}
                           className={cn(
-                            "block w-full rounded-md px-2.5 py-2 text-left transition-colors",
-                            active || selected
-                              ? "bg-selected"
-                              : "hover:bg-muted/50 data-popup-open:bg-selected",
+                            "group flex w-full items-center gap-3 rounded-md px-2 py-2 text-left transition-colors hover:bg-hover active:bg-active focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none",
+                            (active || selected) && "bg-selected",
                           )}
                         />
                       }
                     >
-                    <div className="text-muted-foreground flex items-center gap-1.5 text-2xs leading-4">
-                      {item.kind === "external" ? (
-                        <ProviderMark provider={item.external?.provider ?? ""} />
+                    <span
+                      className={cn(
+                        "grid size-7 shrink-0 place-items-center rounded-md border",
+                        selectMode && selected
+                          ? "border-primary bg-primary text-primary-foreground"
+                          : "border-border/60 bg-background text-muted-foreground",
+                      )}
+                      aria-hidden
+                    >
+                      {selectMode ? (
+                        selected ? <CheckIcon className="size-3.5" /> : null
+                      ) : item.kind === "external" ? (
+                        <ProviderMark
+                          provider={item.external?.provider ?? ""}
+                          className="size-3.5"
+                        />
                       ) : (
                         (() => {
                           const Icon = KIND_ICONS[item.kind] ?? InboxIcon;
-                          return <Icon className="size-3.5 shrink-0" />;
+                          return <Icon className="size-3.5" />;
                         })()
                       )}
-                      <span className="min-w-0 truncate">{top}</span>
+                    </span>
+                    <div className="flex min-w-0 flex-1 items-center gap-2">
+                      <span className="text-muted-foreground shrink-0 text-xs">
+                        {top}
+                      </span>
+                      <span
+                        className={cn(
+                          "min-w-0 truncate text-sm",
+                          group.hasUnread
+                            ? "text-foreground font-semibold"
+                            : "text-foreground font-normal",
+                        )}
+                        title={bottom || undefined}
+                      >
+                        {group.title}
+                      </span>
                       {snoozed ? (
                         <span
                           className="text-muted-foreground inline-flex shrink-0 items-center"
@@ -2409,53 +2543,23 @@ export const InboxView: FC = () => {
                           <ClockIcon className="size-3" />
                         </span>
                       ) : null}
-                      <span className="text-muted-foreground ml-auto shrink-0 pl-1.5 text-2xs tabular-nums">
-                        {relativeTime(group.updatedAt, t)}
-                      </span>
-                    </div>
-                    <div className="mt-1 flex items-start gap-1.5">
-                      {selectMode ? (
-                        <span
-                          className={cn(
-                            "mt-[3px] grid size-4 shrink-0 place-items-center rounded-[4px] border transition-colors",
-                            selected
-                              ? "border-primary bg-primary text-primary-foreground"
-                              : "border-input",
-                          )}
-                          aria-hidden
-                        >
-                          {selected ? <CheckIcon className="size-3" /> : null}
-                        </span>
-                      ) : (
-                        <span
-                          className={cn(
-                            "mt-[7px] size-1.5 shrink-0 rounded-full",
-                            group.hasUnread ? "bg-primary" : "bg-transparent",
-                          )}
-                          aria-hidden
-                        />
-                      )}
-                      <span
-                        className={cn(
-                          "line-clamp-2 text-sm leading-5",
-                          group.hasUnread
-                            ? "text-foreground font-semibold"
-                            : "text-foreground/90 font-normal",
-                        )}
-                      >
-                        {group.title}
-                      </span>
                       {group.hasUnread ? (
-                        <span className="sr-only">{t("inbox.row.unread")}</span>
+                        <>
+                          <span
+                            className="bg-primary size-1.5 shrink-0 rounded-full"
+                            aria-hidden
+                          />
+                          <span className="sr-only">{t("inbox.row.unread")}</span>
+                        </>
                       ) : null}
                     </div>
-                    {bottom ? (
-                      <div className="text-muted-foreground mt-0.5 truncate pl-3 text-2xs leading-4">
-                        {bottom}
-                      </div>
-                    ) : null}
+                    <span className="text-muted-foreground shrink-0 text-xs tabular-nums transition-opacity group-hover/row:opacity-0">
+                      {relativeTime(group.updatedAt, t)}
+                    </span>
                     </ContextMenuTrigger>
-                    <ContextMenuContent>
+                    {/* 默认 min-w-32（128px）对「图标 + 中文/英文标签」偏窄，
+                        对齐面板标签/面板视口右键菜单的 min-w-44。 */}
+                    <ContextMenuContent className="min-w-44">
                       <ContextMenuItem onClick={() => void handleMarkUnread(item)}>
                         <MailIcon className="size-4" />
                         {t("inbox.row.markUnread")}
@@ -2524,8 +2628,109 @@ export const InboxView: FC = () => {
                       ) : null}
                     </ContextMenuContent>
                   </ContextMenu>
+                  {/* 悬浮显示的更多操作：右键菜单之外给鼠标用户一个可见入口 */}
+                  <DropdownMenu>
+                    <DropdownMenuTrigger
+                      render={
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="text-muted-foreground hover:text-foreground absolute top-1/2 right-1 size-7 -translate-y-1/2 opacity-0 transition-opacity group-hover/row:opacity-100 focus-visible:opacity-100"
+                          aria-label={t("inbox.row.moreActions")}
+                          title={t("inbox.row.moreActions")}
+                        />
+                      }
+                    >
+                      <MoreHorizontalIcon className="size-4" />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" className="min-w-44">
+                      <DropdownMenuItem
+                        onClick={() => void handleMarkUnread(item)}
+                      >
+                        <MailIcon className="size-4" />
+                        {t("inbox.row.markUnread")}
+                      </DropdownMenuItem>
+                      {!readOnly ? (
+                        <>
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem
+                            onClick={() =>
+                              void applySnooze(group.items, "1h")
+                            }
+                          >
+                            <ClockIcon className="size-4" />
+                            {t("inbox.row.snooze1h")}
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            onClick={() =>
+                              void applySnooze(group.items, "tomorrow")
+                            }
+                          >
+                            <ClockIcon className="size-4" />
+                            {t("inbox.row.snoozeTomorrow")}
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            onClick={() =>
+                              void applySnooze(group.items, "1w")
+                            }
+                          >
+                            <ClockIcon className="size-4" />
+                            {t("inbox.row.snooze1w")}
+                          </DropdownMenuItem>
+                          {group.items.some(
+                            (entry) => entry.snoozedUntil,
+                          ) ? (
+                            <DropdownMenuItem
+                              onClick={() =>
+                                void applySnooze(group.items, null)
+                              }
+                            >
+                              <ClockIcon className="size-4" />
+                              {t("inbox.row.unsnooze")}
+                            </DropdownMenuItem>
+                          ) : null}
+                          <DropdownMenuSeparator />
+                        </>
+                      ) : null}
+                      {canUnarchiveGroup ? (
+                        <DropdownMenuItem
+                          onClick={() =>
+                            void handleGroupArchive(group, false)
+                          }
+                        >
+                          <ArchiveRestoreIcon className="size-4" />
+                          {t("inbox.row.unarchive")}
+                        </DropdownMenuItem>
+                      ) : null}
+                      {canArchiveGroup ? (
+                        <DropdownMenuItem
+                          onClick={() => void handleGroupArchive(group, true)}
+                        >
+                          <ArchiveIcon className="size-4" />
+                          {t("inbox.row.archive")}
+                        </DropdownMenuItem>
+                      ) : null}
+                      {canDeleteGroup ? (
+                        <>
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem
+                            variant="destructive"
+                            onClick={() =>
+                              requestDelete(group.items, group.title)
+                            }
+                          >
+                            <Trash2Icon className="size-4" />
+                            {t("inbox.row.delete")}
+                          </DropdownMenuItem>
+                        </>
+                      ) : null}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                  </div>
                 );
-              })}
+                  })}
+                </section>
+              ))}
             </div>
           )}
           {snap.nextCursor ? (
@@ -2547,23 +2752,18 @@ export const InboxView: FC = () => {
             </div>
           ) : null}
         </div>
-      </aside>
-      {/* 右栏：阅读窗 */}
+          </div>
+        </div>
+      </div>
+      ) : null}
+
+      {/* 二级页：阅读窗 */}
+      {selectedGroup && selectedItem ? (
       <section
         ref={detailScrollRef}
-        className="h-full min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto [scrollbar-gutter:stable] max-[1024px]:h-auto"
+        className="h-full min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto [scrollbar-gutter:stable]"
       >
-        {awaitingGroups ? (
-          // 切换筛选时别闪一下「选择一条事项」的大空态；数据到了直接选中首条
-          <div className="h-full" aria-busy="true" />
-        ) : !selectedGroup || !selectedItem ? (
-          <EmptyState
-            size="panel"
-            illustration={<InboxEmptyArt className="w-56" />}
-            title={t("inbox.issue.selectItem")}
-            description={t("inbox.issue.detailIdle")}
-          />
-        ) : selectedItem.kind === "external" ? (
+        {selectedItem.kind === "external" ? (
           <ExternalIssueDetail
             key={selectedItem.id}
             item={selectedItem}
@@ -2591,7 +2791,7 @@ export const InboxView: FC = () => {
           />
         )}
       </section>
-      </div>
+      ) : null}
 
       <AlertDialog
         open={deleteRequest !== null}

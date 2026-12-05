@@ -40,6 +40,10 @@ export const piSessionWorktreeIdMap = new Map<string, string>();
  *  注册项目」的 IM 会话：这些会话没有 projectId，按旧规则会被隐藏。 */
 export const piSessionOriginMap = new Map<string, "im">();
 
+/** remoteId -> 派发来源 sessionId（跨会话调度创建的子会话）。
+ *  侧栏行首徽标据此显示「由其他会话派发」；普通会话为空。 */
+export const piSessionSpawnedByMap = new Map<string, string>();
+
 /** sessionId -> 最近一次列表快照（含会话级偏好 mode/approvalLevel/model）。
  *  mode/model picker 切回会话时据此水合，不依赖 sidecar 内存里的 Running 实例存活 */
 export const piSessionPrefsMap = new Map<string, PiSessionSummary>();
@@ -61,6 +65,8 @@ export function applySessionSummaries(sessions: PiSessionSummary[]): void {
     else piSessionWorktreeMap.delete(s.sessionId);
     if (s.origin === "im") piSessionOriginMap.set(s.sessionId, "im");
     else piSessionOriginMap.delete(s.sessionId);
+    if (s.spawnedBySessionId) piSessionSpawnedByMap.set(s.sessionId, s.spawnedBySessionId);
+    else piSessionSpawnedByMap.delete(s.sessionId);
     piSessionPrefsMap.set(s.sessionId, s);
   }
   bumpSessionPrefsVersion();
@@ -93,6 +99,13 @@ export function useSessionPrefsVersion(): number {
     () => prefsVersion,
     () => 0,
   );
+}
+
+/** 该会话的派发来源（无则 undefined）。订阅偏好镜像版本，快照落库即重渲。 */
+export function useSessionSpawnedBy(sessionId: string | undefined): string | undefined {
+  // hook 必须无条件调用：先订阅版本，再读普通 Map。
+  useSessionPrefsVersion();
+  return sessionId ? piSessionSpawnedByMap.get(sessionId) : undefined;
 }
 
 /** 重新拉一份会话列表快照（轻量单条 SQL）：set_model / set_mode 后校准偏好镜像 */

@@ -349,7 +349,9 @@ const TriggerManager: FC<{
       <div className="flex flex-col gap-2">
         {isDraft ? (
           drafts.length === 0 ? (
-            <p className="text-muted-foreground py-1 text-xs">{t("automation.trigger.empty")}</p>
+            creating ? null : (
+              <p className="text-muted-foreground py-1 text-xs">{t("automation.trigger.empty")}</p>
+            )
           ) : (
             drafts.map((d) => {
               const Icon = typeIcon(d.type);
@@ -458,7 +460,9 @@ const TriggerManager: FC<{
             {t("automation.trigger.loading")}
           </p>
         ) : mine.length === 0 ? (
-          <p className="text-muted-foreground py-1 text-xs">{t("automation.trigger.empty")}</p>
+          creating ? null : (
+            <p className="text-muted-foreground py-1 text-xs">{t("automation.trigger.empty")}</p>
+          )
         ) : (
             mine.map((trigger) => {
               const Icon = typeIcon(trigger.type);
@@ -723,12 +727,13 @@ const TriggerManager: FC<{
       </div>
 
       {creating ? (
-        <div className="border-border/60 flex flex-col gap-2 rounded-xl border p-3">
+        <div className="border-border bg-background flex flex-col gap-3 rounded-2xl border p-4">
           {canAddSchedule ? (
-          <div>
+          <div className="w-fit">
             <Segmented
             value={newType}
             onChange={(v) => setNewType(v as TriggerType)}
+            ariaLabel={t("automation.editor.triggerSection")}
             options={[
               // 创建入口只开「定时 / Webhook」两档：connector 的选择式表单待
               // 重新设计后再上（后端能力保留，已有触发器照常显示运行）。
@@ -776,8 +781,12 @@ const TriggerManager: FC<{
           </div>
         </div>
       ) : (
-        <Button variant="outline" size="lg" className="w-full gap-2" onClick={() => setCreating(true)}>
-          <PlusIcon className="size-3" />
+        <Button
+          variant="ghost"
+          className="text-muted-foreground hover:text-foreground hover:border-border border-border/70 h-10 w-full justify-start gap-2 rounded-lg border border-dashed px-3 font-normal"
+          onClick={() => setCreating(true)}
+        >
+          <PlusIcon className="size-3.5" />
           {t("automation.trigger.add")}
         </Button>
       )}

@@ -177,7 +177,7 @@ export const ThemeIo: FC = () => {
       {/* 导入：粘贴 JSON 或选文件；尺寸对齐设计主题对话框的规范
           （sm:max-w-2xl + 限高滚动），回填的长 JSON 也放得下 */}
       <Dialog open={importOpen} onOpenChange={setImportOpen}>
-        <DialogContent className="max-h-[calc(100dvh-3rem)] overflow-y-auto sm:max-w-2xl">
+        <DialogContent className="max-h-[calc(100dvh-3rem)] overflow-y-auto overscroll-contain sm:max-w-2xl">
           <DialogHeader>
             <DialogTitle>{t("settings.appearance.themeIo.importTitle")}</DialogTitle>
             <DialogDescription>
@@ -227,7 +227,7 @@ export const ThemeIo: FC = () => {
 
       {/* 复制失败兜底：非安全上下文没有 clipboard API */}
       <Dialog open={copyOpen} onOpenChange={setCopyOpen}>
-        <DialogContent className="max-h-[calc(100dvh-3rem)] overflow-y-auto sm:max-w-2xl">
+        <DialogContent className="max-h-[calc(100dvh-3rem)] overflow-y-auto overscroll-contain sm:max-w-2xl">
           <DialogHeader>
             <DialogTitle>{t("settings.appearance.themeIo.copyTitle")}</DialogTitle>
             <DialogDescription>

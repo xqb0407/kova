@@ -258,6 +258,46 @@ describe("messageProjection", () => {
     expect(JSON.stringify(out)).not.toContain("report body");
   });
 
+  // 后台任务完成报告（[[task-report]]）：投递通道以 user 角色落转录，空闲时
+  // 自动续一轮——与 subagent-report 同口径隐藏，刷新后不能渲染成用户气泡
+  it("hides task-report sentinel rows entirely (no user bubble)", () => {
+    const out = projectPiThreadMessages(
+      input([
+        assistant([{ type: "text", text: "已派后台任务" }], { timestamp: 1 }),
+        {
+          role: "user",
+          content:
+            '[[task-report]] Background task "修复登录" (abc12345) finished with status completed.\n\nfixed auth.ts:42',
+          timestamp: 2,
+        },
+        assistant([{ type: "text", text: "任务完成了，改动如下" }], { timestamp: 3 }),
+      ]),
+    );
+    // 报告轮边界投影成一条只有 data part 的 user 消息（渲染成分隔线），
+    // 不是用户气泡、不含哨兵正文
+    const users = out.filter((m) => m.role === "user");
+    expect(users).toHaveLength(1);
+    const content = users[0]!.content;
+    expect(
+      Array.isArray(content) &&
+        content.some(
+          (p) =>
+            typeof p === "object" &&
+            (p as { type?: string; name?: string }).type === "data" &&
+            (p as { name?: string }).name === "taskReport",
+        ),
+    ).toBe(true);
+    expect(JSON.stringify(out)).not.toContain("[[task-report]]");
+    expect(JSON.stringify(out)).not.toContain("fixed auth.ts:42");
+    // 报告是父轮结束后的新一轮：两轮 assistant 必须分开（不能粘成一段）
+    const assistants = out.filter((m) => m.role === "assistant");
+    expect(assistants).toHaveLength(2);
+    const [parent, report] = assistants.map((m) => JSON.stringify(m));
+    expect(parent).toContain("已派后台任务");
+    expect(parent).not.toContain("任务完成了");
+    expect(report).toContain("任务完成了，改动如下");
+  });
+
   it("strips the steer sentinel on array content, keeping following images", () => {
     const out = projectPiThreadMessages(
       input([

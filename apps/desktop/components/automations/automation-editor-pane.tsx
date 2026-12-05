@@ -577,9 +577,9 @@ export const AutomationEditorPane: FC<{
       className="flex h-full min-h-0 flex-col"
     >
       {/* 头部：名称输入框 + 主操作；元信息行；已有任务多一排页签。
-          内容列 max-w-5xl 居中（monocode 编辑器同款），头部横线通栏 */}
+          内容列 max-w-4xl 居中（monocode 编辑器同款），头部横线通栏 */}
       <div className="shrink-0 ">
-        <div className="mx-auto flex w-full max-w-5xl flex-col gap-2.5 px-8 pt-8">
+        <div className="mx-auto flex w-full max-w-4xl flex-col gap-2.5 px-8 pt-6">
           <div className="flex items-center gap-3">
             <input
               aria-label={t("automation.editor.nameLabel")}
@@ -627,7 +627,7 @@ export const AutomationEditorPane: FC<{
 
           {/* 元信息行：启用开关 + 工作空间胶囊 + ⋯ 菜单；权限/模型胶囊留在
               指令输入框内的动作行（composer 的动作行同位） */}
-          <div className="text-muted-foreground flex min-w-0 flex-wrap items-center gap-x-2 gap-y-2 pb-2.5 text-xs">
+          <div className="border-border/50 text-muted-foreground flex min-w-0 flex-wrap items-center gap-x-2 gap-y-2 border-b pb-3 text-xs">
             <Switch
               checked={enabled}
               onCheckedChange={setEnabled}
@@ -689,7 +689,7 @@ export const AutomationEditorPane: FC<{
           </div>
 
           {hasHistoryTab && (
-            <div className="pb-2">
+            <div className="pt-2 pb-2">
               <Segmented<"settings" | "history">
                 value={tab}
                 className="w-fit"
@@ -706,7 +706,7 @@ export const AutomationEditorPane: FC<{
 
       {/* 表单错误就近显示（提交校验/保存失败），不随内容滚走 */}
       {formError && !showingHistory && (
-        <div className="mx-auto w-full max-w-5xl shrink-0 px-8">
+        <div className="mx-auto w-full max-w-4xl shrink-0 px-8">
           <p role="alert" className="text-red-500 pt-3 text-xs">{formError}</p>
         </div>
       )}
@@ -717,9 +717,9 @@ export const AutomationEditorPane: FC<{
         </div>
       ) : (
         // overflow-x-hidden：表单组件各自负责自己的横向空间（cron 编辑器窄窗换列），
-        // 绝不让整张表单长出横向滚动条；内容列 max-w-5xl 居中
+        // 绝不让整张表单长出横向滚动条；内容列 max-w-4xl 居中
         <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden">
-          <div className="mx-auto flex w-full max-w-5xl flex-col gap-5 px-8 py-5">
+          <div className="mx-auto flex w-full max-w-4xl flex-col gap-6 px-8 pt-6 pb-12">
           <div className="grid gap-2">
             <Label>{t("automation.editor.promptLabel")}</Label>
             {/* 直接复用聊天 composer 的输入组件与触发菜单（面板自己的本地受控值，
@@ -737,14 +737,14 @@ export const AutomationEditorPane: FC<{
                 </>
               }
             />
-            <p className="text-muted-foreground text-xs">{policyHint}</p>
+            <p className="text-muted-foreground text-2xs">{policyHint}</p>
           </div>
 
           {/* 「触发」一节（统一触发模型 P1）：定时与事件触发器同列表。
               新建任务也走「添加触发器」（定时是其中一种档位）；事件触发器先攒
               草稿（任务还没有 id），保存任务时 sidecar 一并落库；已有任务直接
-              联服务端增删改 */}
-          <div className="grid gap-2">
+              联服务端增删改。与上一节用细线分隔，长表单读起来有段落感 */}
+          <div className="border-border/50 grid gap-2 border-t pt-6">
             <Label>{t("automation.editor.triggerSection")}</Label>
             {task ? (
               <TriggerManager
@@ -753,15 +753,10 @@ export const AutomationEditorPane: FC<{
                 onTaskEnabledChange={setEnabled}
               />
             ) : (
-              <div className="grid gap-1.5">
-                <TriggerManager
-                  draftTriggers={draftTriggers}
-                  onDraftTriggersChange={setDraftTriggers}
-                />
-                <p className="text-muted-foreground text-xs">
-                  {t("automation.editor.initialScheduleHint")}
-                </p>
-              </div>
+              <TriggerManager
+                draftTriggers={draftTriggers}
+                onDraftTriggersChange={setDraftTriggers}
+              />
             )}
           </div>
           </div>

@@ -6,6 +6,7 @@
 import { describe, test, expect } from "bun:test";
 import type { AgentEvent } from "@earendil-works/pi-agent-core";
 import {
+  failedToolCallNames,
   makeAutoContinueMessage,
   MAX_LENGTH_CONTINUES,
   needsLengthContinuation,
@@ -96,9 +97,42 @@ describe("makeAutoContinueMessage", () => {
       expect(m.content[0].text.includes("不要再进行长篇思考")).toBe(true);
     }
   });
+  test("流中断带未执行的 write：点名工具并强制分段写入", () => {
+    const m = makeAutoContinueMessage(1, "stream", ["write"]) as unknown as {
+      content: { text: string }[];
+    };
+    const text = m.content[0].text;
+    expect(text.includes("工具调用（write）没有执行")).toBe(true);
+    expect(text.includes('mode="overwrite"')).toBe(true);
+    expect(text.includes('mode="append"')).toBe(true);
+    expect(text.includes("不要一次重写整份大文件")).toBe(true);
+  });
+  test("无工具名的流中断不出现工具段落", () => {
+    const m = makeAutoContinueMessage(1, "stream") as unknown as {
+      content: { text: string }[];
+    };
+    expect(m.content[0].text.includes("没有执行")).toBe(false);
+  });
 });
 
-describe("needsStreamBreakContinuation（provider 流中断 + 零 toolCall）", () => {
+describe("failedToolCallNames", () => {
+  test("去重提取 error 消息里的工具名", () => {
+    const names = failedToolCallNames(
+      ev({
+        role: "assistant",
+        stopReason: "error",
+        content: [
+          { type: "toolCall", name: "write" },
+          { type: "toolCall", name: "write" },
+          { type: "text", text: "..." },
+        ],
+      }) as never,
+    );
+    expect(names).toEqual(["write"]);
+  });
+});
+
+describe("needsStreamBreakContinuation（provider 流中断，toolCall 未执行也可续）", () => {
   const broken = (
     errorMessage = "Stream ended without finish_reason",
     content: Array<Record<string, unknown>> = [{ type: "text", text: "半截回答" }],
@@ -111,7 +145,7 @@ describe("needsStreamBreakContinuation（provider 流中断 + 零 toolCall）", 
     ).toBe(true);
   });
 
-  test("带 toolCall → 不自动续（重发可能重复执行已跑过的工具）", () => {
+  test("带 toolCall 也续：error 轮的 toolCall 不执行，由续跑提示补发/分段", () => {
     expect(
       needsStreamBreakContinuation(
         ev(
@@ -121,7 +155,7 @@ describe("needsStreamBreakContinuation（provider 流中断 + 零 toolCall）", 
           ]),
         ) as never,
       ),
-    ).toBe(false);
+    ).toBe(true);
   });
 
   test("确定性失败（配额/鉴权）不自动续：重发只会再撞同一堵墙", () => {
@@ -234,6 +268,32 @@ describe("onAgentEvent turn_end 续跑注入", () => {
     expect(run.lengthContinues).toBe(1);
     const injected = followUps[0] as { content: { text: string }[] };
     expect(injected.content[0].text.includes("传输中被中断")).toBe(true);
+  });
+
+  test("流中断带未执行的 write 也注入续跑，并强制分段写入", async () => {
+    const { run, followUps } = fakeRun(0);
+    await onAgentEvent(
+      ev({
+        type: "turn_end",
+        message: {
+          role: "assistant",
+          stopReason: "error",
+          errorMessage: "Stream ended without finish_reason",
+          content: [
+            { type: "text", text: "我重写整个文件……" },
+            { type: "toolCall", id: "t1", name: "write", arguments: {} },
+          ],
+        },
+        toolResults: [],
+      }),
+      run,
+    );
+    expect(followUps.length).toBe(1);
+    const injected = followUps[0] as { content: { text: string }[] };
+    const text = injected.content[0].text;
+    expect(text.includes("工具调用（write）没有执行")).toBe(true);
+    expect(text.includes('mode="overwrite"')).toBe(true);
+    expect(text.includes('mode="append"')).toBe(true);
   });
 
   test("配额耗尽（确定性失败）不注入续跑", async () => {

@@ -68,6 +68,7 @@ mockModule("@/lib/panels/panel-tabs", () => ({
 const { setPiChannel } = await import("@/lib/pi/pi-channel");
 const {
   applyDelegationChunk,
+  countRunningDetachedRuns,
   getSubagentRun,
   getSubagentRunByToolCall,
   hydrateSubagentSnapshot,
@@ -77,8 +78,12 @@ const {
   resolveDelegationId,
   sendSubagentMessage,
   startSubagentRunsWatch,
+  stopSubagent,
   subagentElapsedSeconds,
 } = await import("@/lib/subagent/subagent-runs");
+
+/** stop_subagent 请求台账（急停命令的协议接线断言用） */
+const stoppedRequests: string[] = [];
 
 // 假通道：request 按 delegationId 应答快照；subscribeSubagentActivity 捕获广播回调
 const channel: PiChannel = {
@@ -106,6 +111,14 @@ const channel: PiChannel = {
         delegationId: String(payload.delegationId),
         ok: true,
         resumed: false,
+      } as PiResponse;
+    }
+    if (payload.type === "stop_subagent") {
+      stoppedRequests.push(String(payload.delegationId));
+      return {
+        type: "subagent_stop_result",
+        delegationId: String(payload.delegationId),
+        ok: true,
       } as PiResponse;
     }
     return { type: "sessions", sessions: [] } as unknown as PiResponse;
@@ -345,5 +358,76 @@ describe("openSubagentTab", () => {
     openSubagentTab("11111111");
     expect(fakeActiveId).toBe(created!.id);
     expect(fakeTabs.filter((t) => t.delegationId === ID).length).toBe(1);
+  });
+});
+
+describe("后台任务（detached）", () => {
+  test("快照水合携带 mode（面板徽标/停止按钮的数据源）", async () => {
+    const ID = "77777777-8888-9999-aaaa-bbbbbbbbbbbb";
+    snapshotResponses.set(
+      ID,
+      snapshot(ID, {
+        delegationId: ID,
+        agentName: "Explorer",
+        status: "running",
+        mode: "detached",
+      }),
+    );
+    await hydrateSubagentSnapshot(ID);
+    expect(getSubagentRun(ID)?.mode).toBe("detached");
+    // 老快照缺 mode：不炸，回落 undefined（面板按 attached 渲染）
+    const LEGACY = "77777777-8888-9999-aaaa-cccccccccccc";
+    snapshotResponses.set(
+      LEGACY,
+      snapshot(LEGACY, { delegationId: LEGACY, agentName: "Explorer", status: "running" }),
+    );
+    await hydrateSubagentSnapshot(LEGACY);
+    expect(getSubagentRun(LEGACY)?.mode).toBeUndefined();
+  });
+
+  test("stopSubagent 走 stop_subagent 协议命令并补拉快照", async () => {
+    const ID = "88888888-9999-aaaa-bbbb-cccccccccccc";
+    snapshotResponses.set(
+      ID,
+      snapshot(ID, {
+        delegationId: ID,
+        agentName: "Explorer",
+        status: "running",
+        mode: "detached",
+      }),
+    );
+    await hydrateSubagentSnapshot(ID);
+    const before = requestCounts.get(ID) ?? 0;
+    await stopSubagent(ID);
+    expect(stoppedRequests).toContain(ID);
+    // 急停后补拉快照（结算帧经广播到达，这里是兜底）
+    expect((requestCounts.get(ID) ?? 0)).toBeGreaterThan(before);
+  });
+
+  test("绑定 chunk 的 mode 落地；countRunningDetachedRuns 只计运行中的后台任务", () => {
+    const before = countRunningDetachedRuns();
+    const ID = "99999999-aaaa-bbbb-cccc-dddddddddddd";
+    applyDelegationChunk({
+      toolCallId: "tc-detached-count",
+      delegationId: ID,
+      agentName: "Test-runner",
+      mode: "detached",
+    });
+    // 绑定即知后台身份（不用先打开面板水合）
+    expect(getSubagentRun(ID)?.mode).toBe("detached");
+    expect(countRunningDetachedRuns()).toBe(before + 1);
+
+    // 终态后不再计入
+    startSubagentRunsWatch();
+    emitActivity!(ID, {
+      kind: "status",
+      status: "completed",
+      turns: 1,
+      toolCalls: 0,
+      report: "done",
+      canResume: true,
+      at: Date.now(),
+    });
+    expect(countRunningDetachedRuns()).toBe(before);
   });
 });

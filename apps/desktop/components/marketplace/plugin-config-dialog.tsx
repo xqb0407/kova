@@ -179,7 +179,7 @@ export const PluginConfigDialog: FC<{
           </DialogDescription>
         </div>
 
-        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-6 pb-4">
+        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain px-6 pb-4">
           {stale && (
             <div className="flex items-start justify-between gap-3 rounded-lg bg-muted/40 px-3 py-2.5">
               <p className="text-muted-foreground text-ui leading-5">

@@ -114,6 +114,24 @@ const resourcesPage2 = [
     description: "project config",
     mimeType: "application/json",
   },
+  // MCP Apps：CSP/权限挂在资源定义（resources/list）而不是 contents 里，
+  // 用来回归宿主「contents 缺 _meta.ui 时回退资源清单」的合并逻辑。
+  ...(APP_ENABLED
+    ? [
+        {
+          uri: "ui://fake/app.html",
+          name: "fake-app",
+          title: "Fake App",
+          mimeType: "text/html;profile=mcp-app",
+          _meta: {
+            ui: {
+              prefersBorder: true,
+              csp: { connectDomains: ["https://api.example.com"] },
+            },
+          },
+        },
+      ]
+    : []),
 ];
 const resourceTemplates = [
   {
@@ -247,12 +265,29 @@ rl.on("line", (line) => {
               {
                 uri,
                 mimeType: "text/html;profile=mcp-app",
-                text: "<!doctype html><html><body><h1>Fake MCP App</h1></body></html>",
+                text: `<!doctype html><html><body><h1>Fake MCP App</h1><input id="note" aria-label="note" /><div id="ready"></div><div id="ctx"></div><script>
+function post(message) { parent.postMessage(message, "*"); }
+// 只发一次：宿主必须在插入 iframe 前挂好 message 监听（回归 bridgeReady 时序）
+post({ jsonrpc: "2.0", id: 1, method: "ui/initialize", params: { protocolVersion: "2026-01-26", appCapabilities: {} } });
+window.addEventListener("message", function (e) {
+  var d = e.data || {};
+  if (d.id === 1 && d.result) {
+    post({ jsonrpc: "2.0", method: "ui/notifications/initialized" });
+  }
+  if (d.method === "ui/notifications/tool-result") {
+    var ready = document.getElementById("ready");
+    if (ready) ready.textContent = "ready";
+    // 官方 ui/message 形状（content 为 text block 数组）：验证宿主解析
+    post({ jsonrpc: "2.0", id: 2, method: "ui/message", params: { role: "user", content: [{ type: "text", text: "from-app" }] } });
+  }
+  if (d.method === "ui/notifications/host-context-changed") {
+    var c = d.params && d.params.containerDimensions;
+    document.getElementById("ctx").textContent = c ? c.width + "x" + c.maxHeight : "";
+  }
+});
+</script></body></html>`,
                 _meta: {
-                  ui: {
-                    prefersBorder: true,
-                    csp: { connectDomains: ["https://api.example.com"] },
-                  },
+                  version: 1,
                 },
               },
             ],

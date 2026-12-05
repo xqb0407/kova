@@ -2,6 +2,7 @@
 
 import { useSyncExternalStore } from "react";
 import {
+  BACKGROUND_TASK_REPORT_MODE_DEFAULT,
   SUBAGENT_MAX_CONCURRENCY_DEFAULT,
   SUBAGENT_MAX_CONCURRENCY_MAX,
   SUBAGENT_MAX_CONCURRENCY_MIN,
@@ -9,14 +10,17 @@ import {
 import { piRequest, type PiSubagentSettings } from "@/lib/pi/pi-bridge";
 
 /**
- * 子智能体并发设置镜像：事实源在 sidecar kv（pi.subagentMaxConcurrency，
- * 判定见 subagent/settings.ts）；client bundle 加载即 get_subagent_settings
- * 水合，保存走 set_subagent_settings（与 sandbox/auto-review 同款链路）。
+ * 智能体运行设置镜像：事实源在 sidecar kv（pi.subagentMaxConcurrency /
+ * pi.backgroundTasks*，判定见 subagent/settings.ts）；client bundle 加载即
+ * get_subagent_settings 水合，保存走 set_subagent_settings（与 sandbox/
+ * auto-review 同款链路）。
  */
 export type SubagentSettings = PiSubagentSettings;
 
 export const SUBAGENT_SETTINGS_DEFAULT: SubagentSettings = {
   maxConcurrency: SUBAGENT_MAX_CONCURRENCY_DEFAULT,
+  backgroundTasksEnabled: false,
+  backgroundTaskReport: BACKGROUND_TASK_REPORT_MODE_DEFAULT,
 };
 export {
   SUBAGENT_MAX_CONCURRENCY_DEFAULT,
@@ -58,7 +62,9 @@ export async function refreshSubagentSettings(): Promise<void> {
     const res = await piRequest<{ type: "subagent_settings"; settings: SubagentSettings }>({
       type: "get_subagent_settings",
     });
-    current = res.settings ?? SUBAGENT_SETTINGS_DEFAULT;
+    // 旧 sidecar 可能只回 maxConcurrency：与默认值合并，避免新字段变 undefined
+    // 让设置页开关/下拉出现空态
+    current = { ...SUBAGENT_SETTINGS_DEFAULT, ...(res.settings ?? {}) };
     emit();
   } catch {
     // sidecar 不可用（启动早期/连接断开）：保持当前值，保存时仍会尝试
@@ -82,7 +88,7 @@ export async function saveSubagentSettings(next: SubagentSettings): Promise<void
       type: "set_subagent_settings",
       settings: next,
     });
-    current = res.settings ?? SUBAGENT_SETTINGS_DEFAULT;
+    current = { ...SUBAGENT_SETTINGS_DEFAULT, ...(res.settings ?? {}) };
     emit();
   } catch (err) {
     current = previous;

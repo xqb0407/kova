@@ -337,6 +337,7 @@
  *   { "type": "get_todo_state", "id", "threadId", "sessionId"? } → { id, type: "todo_state", tasks, nextId }（任务清单水合，只读）
  *   { "type": "get_bg_tasks", "id", "threadId", "sessionId"? } → { id, type: "bg_tasks", tasks }（后台任务台账水合，只读；先与宿主任务表对账，实时增量走 thread_event 同名事件）
  *   { "type": "stop_bg_task", "id", "threadId", "taskId" }    → { id, type: "bg_task_stop_result", ok: true }（快速查看「停止」按钮：停单个后台任务；结算走本地台账 + bg_task_exit 推送幂等，失败抛错转错误应答）
+ *   { "type": "stop_subagent", "id", "delegationId" }         → { id, type: "subagent_stop_result", delegationId, ok: true }（面板/Inbox 急停一条子代理委派，detached 后台任务的常规停止入口；已终态幂等 ok，失败抛错转错误应答）
  *   宿主 → sidecar 自发帧：{ "type": "bg_task_exit", threadId, taskId, exitCode, stopped, command?, source?, startedAt? }（后台进程退出实时结算，无应答）
  *   { "type": "get_commands", "id", "cwd"? } → { id, type: "commands", commands }（自定义命令清单：.kova/commands 工作区/全局/内置，composer `/` 菜单用）
  *   { "type": "get_provider_filter", "id", "provider" }       → { id, type: "provider_filter", provider, models: string[] | null }
@@ -703,6 +704,12 @@ export function handleLine(raw: string) {
     // 悬挂命令占住时，点停止会一直没反应（abort 分支同一理由）。只碰内存
     // 台账与宿主 task_stop（自带 5s 超时），与 mgmt 命令（凭据/库/会话物化）
     // 没有共享写路径，乱序安全。
+    void run();
+  } else if (msg.type === "stop_subagent") {
+    // 面板/Inbox 急停一条子代理委派（detached 后台任务的常规停止入口）：
+    // stop_bg_task 同款急停理由——用户 Stop 不再杀 detached 委派后，这里是
+    // 唯一的停止通道，被悬挂命令堵住等于任务停不下来。只改内存 record +
+    // abort，结算/审批清理/投递跳过都走既有 settle 链。
     void run();
   } else if (msg.type === "compact" || msg.type === "inbox_external_sync") {
     // compact 会跑一次 provider 摘要请求，inbox_external_sync 会按条目数批量

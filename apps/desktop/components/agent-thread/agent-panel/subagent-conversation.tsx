@@ -317,7 +317,7 @@ const UserMessageView: FC<{
           {description}
         </span>
       ) : null}
-      <div className="bg-muted text-foreground max-w-[85%] rounded-md px-4 py-2 text-sm wrap-break-word sm:max-w-[75%]">
+      <div className="bg-muted text-foreground max-w-[85%] rounded-xl rounded-br-sm px-4 py-2 text-sm wrap-break-word sm:max-w-[75%]">
         <CollapsibleBubbleContent>
           {message.text ? (
             <MarkdownText text={message.text} />
@@ -376,8 +376,9 @@ export const SubagentConversation: FC<{ run: SubagentRunState }> = ({
   const waiting = run.status === "running" && run.blocks.length === 0;
 
   return (
-    <ScrollingText className="flex-1 px-3 py-2">
-      <div className="flex flex-col gap-1">
+    <ScrollingText className="flex-1">
+      {/* 与主对话同宽同节奏：最大宽度对齐、消息组之间留出主对话同款间距 */}
+      <div className="mx-auto flex w-full max-w-[var(--thread-max-width,52.5rem)] flex-col gap-6 px-3 py-3">
         {messages.map((m, i) =>
           m.role === "user" ? (
             <UserMessageView

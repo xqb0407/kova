@@ -4,14 +4,20 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { initLocalStorage, kvGet } from "../../src/storage/hostdb";
 import {
+  BACKGROUND_TASK_REPORT_KV_KEY,
+  BACKGROUND_TASKS_ENABLED_KV_KEY,
   SUBAGENT_SETTINGS_KV_KEY,
+  getBackgroundTaskReportMode,
+  getBackgroundTasksEnabled,
   getSubagentMaxConcurrency,
   initSubagentSettings,
   normalizeSubagentMaxConcurrency,
   resetSubagentSettingsForTest,
+  setBackgroundTaskSettings,
   setSubagentMaxConcurrency,
 } from "../../src/subagent/settings";
 import {
+  BACKGROUND_TASK_REPORT_MODE_DEFAULT,
   SUBAGENT_MAX_CONCURRENCY_DEFAULT,
   SUBAGENT_MAX_CONCURRENCY_MAX,
   SUBAGENT_MAX_CONCURRENCY_MIN,
@@ -77,5 +83,35 @@ describe("set/get/init", () => {
       limit: 4,
       reached: false,
     });
+  });
+});
+
+describe("后台任务设置（enabled / report）", () => {
+  test("默认关 + auto（总开关显式打开才生效，避免无人值守额度消耗）", () => {
+    expect(getBackgroundTasksEnabled()).toBe(false);
+    expect(getBackgroundTaskReportMode()).toBe(BACKGROUND_TASK_REPORT_MODE_DEFAULT);
+  });
+
+  test("保存即时生效并落 kv；非法值保留现值/回落默认", async () => {
+    const saved = await setBackgroundTaskSettings({ enabled: true, report: "inbox" });
+    expect(saved).toEqual({ enabled: true, report: "inbox" });
+    expect(getBackgroundTasksEnabled()).toBe(true);
+    expect(getBackgroundTaskReportMode()).toBe("inbox");
+    expect(JSON.parse((await kvGet(BACKGROUND_TASKS_ENABLED_KV_KEY))!.value)).toBe(true);
+    expect(JSON.parse((await kvGet(BACKGROUND_TASK_REPORT_KV_KEY))!.value)).toBe("inbox");
+
+    // enabled 非法（undefined 之外无法判定的值）保留现值；report 非法回落 auto
+    const bad = await setBackgroundTaskSettings({ enabled: "yes", report: "sometimes" });
+    expect(bad.enabled).toBe(true);
+    expect(bad.report).toBe("auto");
+  });
+
+  test("启动恢复读回 kv", async () => {
+    await setBackgroundTaskSettings({ enabled: true, report: "inbox" });
+    resetSubagentSettingsForTest();
+    expect(getBackgroundTasksEnabled()).toBe(false);
+    await initSubagentSettings();
+    expect(getBackgroundTasksEnabled()).toBe(true);
+    expect(getBackgroundTaskReportMode()).toBe("inbox");
   });
 });

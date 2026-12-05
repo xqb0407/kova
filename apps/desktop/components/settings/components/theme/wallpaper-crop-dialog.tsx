@@ -186,7 +186,7 @@ export const WallpaperCropDialog: FC<{
     <Dialog open={open} onOpenChange={onOpenChange}>
       {/* 基础 DialogContent 带 sm:max-w-sm（384px），必须显式覆盖，
           否则大预览会溢出并把标题/底部按钮裁掉 */}
-      <DialogContent className="flex max-h-[92vh] w-[min(87vw,980px)] max-w-[min(87vw,980px)] flex-col gap-4 overflow-y-auto p-6 sm:max-w-[min(87vw,980px)]">
+      <DialogContent className="flex max-h-[92vh] w-[min(87vw,980px)] max-w-[min(87vw,980px)] flex-col gap-4 overflow-y-auto overscroll-contain p-6 sm:max-w-[min(87vw,980px)]">
         <DialogHeader className="gap-2">
           <DialogTitle className="text-lg font-semibold">
             {t("settings.appearance.cropTitle")}

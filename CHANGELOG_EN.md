@@ -7,6 +7,72 @@ are recorded in git tags and GitHub Releases.
 
 Release process: [docs/versioning.md](docs/versioning.md).
 
+## [1.2.14] - 2026-12-05
+
+### Added
+
+- Cross-session control: the model can use `session_*` tools to list, read,
+  create, send to, wait on, interrupt, fork, rename and archive standalone
+  sessions; child sessions carry a source badge and a "dispatched by session X"
+  hint, terminal reports are delivered back to the parent automatically when no
+  wait is issued, nesting is capped at one level, and write operations go
+  through approval
+- Background subagents: Task supports `runInBackground` / `notify` /
+  `timeoutMs`, keeps running past the parent turn and delivers its report back
+  through the queue; a new "Background tasks" master switch lives in Settings,
+  and the panel, quick-view row and `TaskStop` tool can stop a task immediately
+- MCP Apps now open in the right panel: tool rows launch an app in place,
+  switching tabs no longer unloads the iframe, and the modal and panel share one
+  host bridge; theme sync, container resizing, CSP allowances and slow-load
+  retry were hardened
+- Opening a file tab auto-reveals it in the right-edge file tree: ancestors
+  expand, the row scrolls into view and is highlighted (matching VS Code
+  auto-reveal semantics)
+- The inbox now uses a first-level list page with a second-level detail page
+
+### Changed
+
+- Approval modes were tidied up: auto-edit is hidden, "confirm before changes"
+  became "ask proactively", and the permission dropdown, shortcut and settings
+  only list visible modes
+- Synced the pi upstream to 1.8.0: split OpenRouter image endpoints, richer retry
+  patterns and SSE resume, refreshed provider data, with all Kova local patches
+  replayed
+- Automations page and run history were reworked: card grid on the first level,
+  narrower editor column, and a table with a row-end action menu for runs
+- Thread list timestamps now use one relative scale (just now / N hours / N
+  days), and the running spinner moved to the row end next to the more button
+- The add-model dialog was tidied up: the password field uses InputGroup, the
+  dialog is height-capped and focus rings are no longer clipped
+- Overlay and scrolling details were unified: dialogs and nested scrollers block
+  scroll chaining, menu borders were consolidated, a `--ease-drawer` motion
+  token was added, and sidebar navigation type and selected states now match
+
+### Fixed
+
+- Interrupted streams now self-heal write tool calls: error turns drain followUp
+  first, name the tools that did not run and force chunked writes; an explicit
+  Stop does not resume
+- Delegated models come only from the subagent definition: the Task `model`
+  parameter was removed so the main model cannot override the user's choice;
+  unavailable models now name the subagent and the fix entry point
+- The multi-project file tree remembers its project root per session, the preview
+  pane can switch project folders, and `file://` / `kova://` previews under
+  additional roots no longer fail validation
+- Git tags / pills no longer disappear in multi-folder projects: old sessions
+  resolve their owning project by path and add the remaining folders to the repo
+  scan
+- Git branch dropdown readability: long names ellipsize with a full-name tooltip
+  on hover, and the menu keeps a fixed shell with an independently scrolling list
+- In-app update progress survives page switches, and repeated install requests
+  return idempotently
+- The IM channel sidebar thread list now refreshes immediately (broadcasts fixed
+  for the first message, later turns and internal injections)
+- Dragging the panel console with logs no longer stutters (pointer events merged
+  with rAF, re-measurement skipped during the drag)
+- "New chat" from a project returns to chat instead of staying on management
+  pages, and closing the manage-models layer no longer leaves it over Settings
+
 ## [1.2.13] - 2026-12-03
 
 ### Added

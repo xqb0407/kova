@@ -70,6 +70,7 @@ export const enChat: typeof zhChat = {
     open: "Open MCP App",
     title: "MCP App · {server}",
     loading: "Loading interface…",
+    slow: "The server is responding slowly and may still be connecting. The error will show on timeout.",
     loadFailed: "Failed to load the interface",
     retry: "Retry",
     empty: "This MCP App returned no HTML content.",
@@ -217,6 +218,7 @@ export const enChat: typeof zhChat = {
     projectEmptyHint: "No conversations yet — click to start one",
     deleteDesc:
       "This permanently deletes \"{title}\" and all of its messages. This cannot be undone.",
+    delegatedBadge: "Dispatched by another conversation",
   },
   workspaceDialog: {
     title: "New workspace",
@@ -301,6 +303,8 @@ export const enChat: typeof zhChat = {
   },
   composer: {
     modeAria: "Session mode",
+    delegatedFrom: "Dispatched by conversation {source} · the result returns there",
+    delegatedViewSource: "View source conversation",
     dropFilesTitle: "Drop to add attachments",
     dropFilesHint: "Images or documents — drop multiple files at once",
     staleRef: "A reference went stale — remove it first",
@@ -345,8 +349,9 @@ export const enChat: typeof zhChat = {
     gitGraph: "Git graph",
     optimizingAria: "Optimizing prompt",
     stopWithQueue:
-      "Stop generating (queued messages are kept; resume sending when ready)",
-    stop: "Stop generating",
+      "Stop this reply (queued messages are kept; background tasks keep running)",
+    stop: "Stop this reply (background tasks keep running)",
+    stopBackgroundInline: "{count} background task(s) still running",
     sendQueued:
       "Send (queues after the current reply) · ⌥/Alt click to merge into the current reply",
     send: "Send message",

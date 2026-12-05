@@ -336,7 +336,7 @@ const ArtifactRow: FC<{ artifact: MessageArtifact }> = ({ artifact }) => {
  *  collapsible-down/up 高度关键帧 + 同款缓动，chevron 与内层 fade/slide/blur
  *  同拍，动画期间钉住滚动位置 */
 const FOLD_ANIMATION_MS = 200;
-const FOLD_EASE = "ease-[cubic-bezier(0.32,0.72,0,1)]";
+const FOLD_EASE = "ease-drawer";
 
 /**
  * 多产物折叠组的默认展开阈值：≤3 个直接铺开（一行摘要 + 三行清单也就百来像素，

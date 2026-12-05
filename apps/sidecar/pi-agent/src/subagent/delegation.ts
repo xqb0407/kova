@@ -37,6 +37,7 @@ import {
   pruneActivityFiles,
   readDelegationActivity,
 } from "./activity-store";
+import { enqueueDetachedReport } from "./delivery";
 
 export const SUBAGENT_TOOL_NAME = "Task";
 /** 收敛运行中的委派并读取报告 */
@@ -176,7 +177,9 @@ export function delegationAlertText(
 export function delegationAlertRequestMessage(run: Running): AgentMessage | undefined {
   // Stop 之后不再往父上下文塞状态报告（委派正在中止）
   if (run.stopRequested) return undefined;
-  const text = delegationAlertText(runningDelegations(run), {
+  // 只看 attached：detached 后台任务不阻塞父轮，它的停滞提醒不该在父会话
+  // 的模型请求前突然注入（父轮根本不在等它，注入只会让模型误以为要收敛）
+  const text = delegationAlertText(attachedDelegations(run), {
     isWaiting: (record) => delegationWaitingForApproval(run, record),
   });
   if (!text) return undefined;
@@ -238,6 +241,10 @@ function restoreDelegation(idOrPrefix: string): DelegationRecord | undefined {
     status: r.status,
     ...(r.description ? { description: r.description } : {}),
     ...(r.externalResponseId ? { externalResponseId: r.externalResponseId } : {}),
+    // 跨重启保留运行模式：面板徽标/快照 mode 不回退成 attached
+    ...(r.mode ? { mode: r.mode } : {}),
+    ...(r.groupId ? { groupId: r.groupId } : {}),
+    ...(r.notify !== undefined ? { notify: r.notify } : {}),
     activity: restored.items,
     stopRequested: false,
     startedAt: r.startedAt,
@@ -291,6 +298,8 @@ export function getDelegationSnapshot(delegationId: string):
         modelId: string;
         description?: string;
         status: SubagentRunStatus;
+        /** 运行模式：detached = 后台任务（面板据此显示徽标与停止按钮） */
+        mode: "attached" | "detached";
         startedAt: number;
         completedAt?: number;
         turns: number;
@@ -335,6 +344,8 @@ export function getDelegationSnapshot(delegationId: string):
       modelId: record.modelId,
       description: record.description,
       status: record.status,
+      // 缺省视为 attached：老记录（磁盘回读）没有 mode 字段，不迁移
+      mode: record.mode === "detached" ? "detached" : "attached",
       startedAt: record.startedAt,
       completedAt: record.completedAt,
       turns: record.turns,
@@ -378,6 +389,42 @@ export function runningDelegations(run: Running): DelegationRecord[] {
   return [...run.delegations.values()].filter((r) => r.status === "running");
 }
 
+/**
+ * attached（轮末收敛）的运行中委派：收敛循环、停滞提醒、回合内状态注入只
+ * 等这一类。detached 由 delivery.ts 的投递通道负责，父轮结束不等待它——
+ * 若收敛循环也等 detached，「后台任务」就退化回轮内并行了。
+ */
+export function attachedDelegations(run: Running): DelegationRecord[] {
+  return [...run.delegations.values()].filter(
+    (r) => r.status === "running" && r.mode !== "detached",
+  );
+}
+
+/** 已删除会话的墓碑：迟到 settle 不入队、不留指向死会话的 Inbox 行。
+ *  镜像 tools/bg-tasks.ts 的 closedThreads 纪律；量级 = 被删会话数，不清理。 */
+const closedOwnerSessions = new Set<string>();
+
+/** 会话删除前登记墓碑（调用方先 stop 再删行） */
+export function markOwnerSessionClosed(sessionId: string): void {
+  if (sessionId) closedOwnerSessions.add(sessionId);
+}
+
+/**
+ * 会话删除：中止该会话名下全部运行中委派并记墓碑。会话行删了没人再能看见/
+ * 停止这些委派，不杀就是无人认领的后台模型调用；settle 走 stopRequested →
+ * stopped（附带的审批由 launch 链的 clearApprovalsForDelegation 结算）。
+ */
+export function stopDelegationsForSession(sessionId: string): void {
+  if (!sessionId) return;
+  markOwnerSessionClosed(sessionId);
+  for (const record of delegationIndex.values()) {
+    if (record.ownerSession?.sessionId !== sessionId) continue;
+    if (record.status !== "running") continue;
+    record.stopRequested = true;
+    record.abort();
+  }
+}
+
 /** 结算一次委派并唤醒所有等待它的 TaskWait */
 export function settleDelegation(
   run: Running,
@@ -385,13 +432,41 @@ export function settleDelegation(
   result: SubagentRunResult,
 ): void {
   if (record.status !== "running") return;
+  // 超时定时器先收（终态后不再有意义）
+  record.clearTimer?.();
+  record.clearTimer = undefined;
   // 子代理的用量记到父 run 的目标账上：它的消耗不进父会话转录，不收在这里就永远看不到
   run.usagePending += result.tokens ?? 0;
+  // 后台超时不是用户主动停止：按失败结算（Inbox 文案「失败」比「已停止」更接近
+  // 事实——任务没做完是被运行时限收掉的），报告里说明超时边界。只认 aborted
+  // 结果：定时器可能在「子代理已完成、settle 尚未执行」的窗口里置位，此时
+  // 任务实际做完了，按 completed 结算（超时标记作废）。
+  const timedOut = record.stopReason === "timeout" && result.status === "aborted";
+  const timeoutNote = timedOut
+    ? `The ${record.agentName} subagent exceeded its ${Math.max(1, Math.round((record.timeoutMs ?? 0) / 1000))}s background timeout and was stopped.`
+    : "";
+  const settled: SubagentRunResult = timedOut
+    ? {
+        ...result,
+        status: "failed",
+        report: [timeoutNote, result.report?.trim()]
+          .filter((part) => part && part.length > 0)
+          .join("\n\n"),
+        error: {
+          code: "TASK_TIMEOUT",
+          message: timeoutNote,
+        },
+      }
+    : result;
   record.status =
-    record.stopRequested && result.status === "aborted" ? "stopped" : result.status;
-  record.result = result;
-  record.turns = result.turns;
-  record.toolCalls = result.toolCalls;
+    timedOut
+      ? "failed"
+      : record.stopRequested && result.status === "aborted"
+        ? "stopped"
+        : result.status;
+  record.result = settled;
+  record.turns = settled.turns;
+  record.toolCalls = settled.toolCalls;
   record.completedAt = Date.now();
   // 终态后停滞钟不再有意义；未投递的停滞提醒也一并作废（失败/完成报告
   // 本身已带最终状态，过时的「无进展」提醒会误导父代理）
@@ -412,17 +487,18 @@ export function settleDelegation(
     status: record.status,
     turns: record.turns,
     toolCalls: record.toolCalls,
-    report: result.report,
+    report: settled.report,
     canResume:
       (record.history?.length ?? 0) > 0 && record.ownerSession !== undefined,
     at: record.completedAt,
   });
-  // Inbox 投影：只收终态；reportedToParent 是模型投递标记，不是用户已读
+  // Inbox 投影：只收终态；reportedToParent 是模型投递标记，不是用户已读。
+  // 已删除会话（墓碑）不再补 Inbox 行——行里挂着的 sessionId 已无人能打开。
   const inboxItem = buildSubagentItem({
     delegationId: record.delegationId,
     agentName: record.agentName,
     status: record.status,
-    ...(result.report ? { report: result.report } : {}),
+    ...(settled.report ? { report: settled.report } : {}),
     turns: record.turns,
     toolCalls: record.toolCalls,
     completedAt: record.completedAt,
@@ -434,12 +510,25 @@ export function settleDelegation(
       : {}),
   });
   // 用户主动停止的委派已经处理完，直接进历史；失败/完成仍需用户查看
-  if (inboxItem) {
+  if (inboxItem && !closedOwnerSessions.has(record.ownerSession?.sessionId ?? "")) {
     upsertInboxItem(inboxItem, {
       markRead: record.status === "stopped" || record.status === "aborted",
     });
   }
   record.resolveCompletion();
+  // detached：报告经投递通道回 owner 会话（空闲自动续一轮 / 忙时排队 / 只进
+  // Inbox）。attached 的报告由收敛循环或 TaskWait 投递，不走这里；owner 已删
+  // （墓碑）时投递与 Inbox 都已抑制；用户自己停止（stopped）的任务不再唤醒
+  // 会话——是谁停的他知道，只留 Inbox 历史。
+  if (
+    record.mode === "detached" &&
+    !record.reportedToParent &&
+    record.status !== "stopped" &&
+    record.status !== "aborted" &&
+    !closedOwnerSessions.has(record.ownerSession?.sessionId ?? "")
+  ) {
+    void enqueueDetachedReport(record);
+  }
   pruneFinishedDelegations(run);
   // 活动文件目录级清理（扫盘，跳过仍在跑的委派）
   pruneActivityFiles((id) => delegationIndex.get(id)?.status === "running");
@@ -464,10 +553,12 @@ export function delegationHeartbeat(record: DelegationRecord): string {
   const executionStartedAt = record.executionStartedAt ?? record.startedAt;
   const secs = Math.max(0, Math.round((end - executionStartedAt) / 1000));
   const id = record.delegationId.slice(0, 8);
+  // detached 打 [background] 标记：模型据此区分「本轮会等它」与「跑完再回来」
+  const tag = record.mode === "detached" ? "[background] " : "";
   if (record.status !== "running") {
-    return `${record.agentName} (${id}): ${record.status} after ${secs}s`;
+    return `${record.agentName} (${id}): ${tag}${record.status} after ${secs}s`;
   }
-  const parts = [`running ${secs}s`];
+  const parts = [`${tag}running ${secs}s`];
   const progress = record.progress;
   if (progress) {
     const noProgress = Math.max(0, Math.round((end - progress.lastProgressAt) / 1000));
@@ -491,14 +582,23 @@ export function delegationHeartbeat(record: DelegationRecord): string {
 /**
  * 生成给父代理的恢复 prompt：所有尚未投递的已结算报告 + 仍在运行的进度行。
  * 没有可投递内容时返回空串（调用方据此退出收敛循环）。投递过的记录就地标记。
+ * 只收敛 attached：detached 的报告走 delivery.ts 投递通道，不进收敛循环。
  */
 export function delegationResumeText(run: Running): string {
   const settled = [...run.delegations.values()]
-    .filter((r) => r.status !== "running" && r.result && !r.reportedToParent)
+    .filter(
+      (r) =>
+        r.mode !== "detached" &&
+        r.status !== "running" &&
+        r.result &&
+        !r.reportedToParent,
+    )
     .sort((a, b) => a.startedAt - b.startedAt);
   if (settled.length === 0) return "";
   for (const record of settled) record.reportedToParent = true;
-  const still = runningDelegations(run).sort((a, b) => a.startedAt - b.startedAt);
+  // 只列 attached：detached 不参与本轮收敛，列进「Still running」会误导模型
+  // 继续等一个它本就不该等的任务
+  const still = attachedDelegations(run).sort((a, b) => a.startedAt - b.startedAt);
   const reports = settled
     .map(
       (r) =>

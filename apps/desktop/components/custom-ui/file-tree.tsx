@@ -124,6 +124,12 @@ export interface FileTreeProps {
   expandedIds?: string[];
   defaultExpandedIds?: string[];
   onExpandedChange?: (expandedIds: string[]) => void;
+  /**
+   * 定位请求：nonce 变化即把 value 行滚进视口。目标行可能尚未存在（祖先
+   * 懒加载补水在途），随 rows 变化重试，滚到即止；永不出现（文件被删）则
+   * 留待下一次 reveal 覆盖。
+   */
+  reveal?: { value: string; nonce: number } | null;
   ariaLabel?: string;
   indent?: number;
   className?: string;
@@ -256,6 +262,7 @@ export function FileTree({
   expandedIds,
   defaultExpandedIds = [],
   onExpandedChange,
+  reveal,
   ariaLabel = "Files",
   indent = 18,
   className,
@@ -321,6 +328,24 @@ export function FileTree({
     estimateSize: () => ROW_HEIGHT,
     overscan: 8,
   });
+
+  // reveal 定位：nonce 变化即登记目标；目标行可能因祖先懒加载补水在途而
+  // 暂不存在，随 rows 收敛逐帧重试，滚到即止（不抢焦点，高亮由父级
+  // selected/selectedValues 负责）。永不出现（文件被删）留待下次 reveal。
+  const [pendingReveal, setPendingReveal] = useState<string | null>(null);
+  const lastRevealNonceRef = useRef(0);
+  useEffect(() => {
+    if (!reveal || reveal.nonce === lastRevealNonceRef.current) return;
+    lastRevealNonceRef.current = reveal.nonce;
+    setPendingReveal(reveal.value);
+  }, [reveal]);
+  useEffect(() => {
+    if (!pendingReveal) return;
+    const index = rows.findIndex(({ item }) => item.value === pendingReveal);
+    if (index < 0) return;
+    virtualizer.scrollToIndex(index, { align: "center" });
+    setPendingReveal(null);
+  }, [pendingReveal, rows, virtualizer]);
 
   // Keep a real row tabbable in the first commit and immediately after a
   // collapse removes the previously focused descendant. 选区/高亮变化会频繁

@@ -1267,11 +1267,10 @@ export const Base: FC = () => {
           }
           // 资料库只有二级页（空间详情，左栏是列表+查看器两栏版式）画顶栏
           // 分割线，与内容分界；一级页是留白卡片版式，不画。
-          // 自动化/收件箱是双栏工具版式，顶栏注入了页面工具条，同样画线
+          // 自动化、收件箱都已改为单栏卡片/列表版式（一级页顶栏留白、二级页
+          // 只有面包屑），同样不画线
           pageDivided={
-            activeMenu === "inbox" ||
-            activeMenu === "automation" ||
-            (activeMenu === "files" && librarySpace !== null)
+            activeMenu === "files" && librarySpace !== null
           }
         />
         </div>

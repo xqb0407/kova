@@ -1275,10 +1275,10 @@ export const MarketplaceView: FC<{
                         key={category || "__other"}
                         className={index === 0 ? "mt-1" : "mt-6"}
                       >
-                        <h3 className="text-foreground mb-0.5 px-3 text-sm font-semibold">
+                        <h3 className="text-foreground mb-2 px-3 text-sm font-semibold">
                           {category || t("marketplace.view.categoryOther")}
                         </h3>
-                        <div className="grid grid-cols-[repeat(auto-fill,minmax(340px,1fr))] gap-x-6 gap-y-0.5">
+                        <div className="grid grid-cols-[repeat(auto-fill,minmax(340px,1fr))] gap-x-6 gap-y-4">
                           {rows.map(({ entry, state }) => (
                             <PluginCatalogRow
                               key={entry.name}

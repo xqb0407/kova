@@ -9,6 +9,7 @@
  * - abortRun：中止单线程 run 的全部在飞内容（父代理/子代理/审批/提问/压缩）。
  * - mgmtResolveSession：自动化 runner 经管理队列预建会话。
  */
+import { randomUUID } from "node:crypto";
 import { logAt, logErr } from "../log";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { Agent, AgentMessage } from "@earendil-works/pi-agent-core";
@@ -43,6 +44,7 @@ import {
   type TurnSnapshot,
 } from "../agent/assembly";
 import {
+  applyMode,
   clearPendingToolApprovals,
   drainPromptUpdates,
   queuePromptUpdates,
@@ -50,6 +52,7 @@ import {
   renderPromptUpdate,
   syncRunPrompt,
 } from "../agent/modes";
+import { invalidateGitSnapshots } from "../agent/git-prompt";
 import { pauseGoalOnTurnError, syncGoalOnUserPrompt } from "../goal/goal";
 import { emitPlanningState } from "../agent/modes";
 import { cancelPendingMcpApprovals } from "../mcp/mcp-tools";
@@ -64,6 +67,7 @@ import {
   sendChunk,
   sendErrorChunk,
   sendEventChunk,
+  sendSessionsChanged,
   setActiveReqId,
   beginRun,
 } from "./stream";
@@ -88,6 +92,7 @@ import {
   settleSteerDelivery,
 } from "../sessions/steer-delivery";
 import {
+  findRunBySession,
   isModelUnavailable,
   noteActiveTurn,
   rebindRunThread,
@@ -96,6 +101,8 @@ import {
   sanitizeRemoteTargetInput,
   whenThreadIdle,
 } from "../sessions/sessions";
+import { installSessionControlBridge } from "../sessions/session-control-bridge";
+import { controlDepthOf, setControlDepth } from "../sessions/session-control";
 import {
   appendTurnTimingRow,
   persist,
@@ -110,10 +117,10 @@ import {
   leaseWorktreeSession,
 } from "../storage/hostdb";
 import {
+  attachedDelegations,
   delegationAlertText,
   delegationResumeText,
   delegationWaitingForApproval,
-  runningDelegations,
   waitForDelegations,
 } from "../subagent/subagent";
 import { enqueueMgmt } from "./mgmt-queue";
@@ -982,14 +989,21 @@ async function runTurnBody(
   // 重排会把目标块写进系统提示词，晚一步这一轮的模型就看不到自己要做的是什么。
   // 取 msg.text 原话而非拼了附件提示行的 promptText：目标原文是用户亲手打的那段，
   // 不该把被拒附件的说明行算进目标。
-  syncGoalOnUserPrompt(
-    run,
-    String(msg.text ?? ""),
-    msg.goalMaxAutoTurns,
-    msg.goalAcceptanceMode,
-    msg.goalMaxDurationMinutes,
-  );
-  recordUserLibraryRefs(run.sessionId, String(msg.text ?? ""));
+  // internal 注入（[[task-report]] 后台报告 / automation 无人值守轮）不是用户
+  // 发言：不参与目标接管/记录，也不进资料库引用台账——否则一条后台报告就会
+  // 把进行中的目标暂停掉、把报告正文记成用户兴趣。UserPromptSubmit 钩子的
+  // 同款短路在 msg.internal 判定处（下发钩子前），这里是链路上的另外两处。
+  const isInternalPrompt = msg.internal === true;
+  if (!isInternalPrompt) {
+    syncGoalOnUserPrompt(
+      run,
+      String(msg.text ?? ""),
+      msg.goalMaxAutoTurns,
+      msg.goalAcceptanceMode,
+      msg.goalMaxDurationMinutes,
+    );
+    recordUserLibraryRefs(run.sessionId, String(msg.text ?? ""));
+  }
   // 目标刚建起来时工具表要跟着换：这一条路径是在 dispatch 过程里建目标的，而
   // state.tools 只在会话物化 / 切模式 / 几个设置项 reload 时重建——不补这一次，
   // 协商轮拿到的仍是上一阶段的表，goal_propose_criteria 不在里面（模型只能空转
@@ -1369,8 +1383,11 @@ async function runTurnBody(
       if (run.stopRequested) break;
       // 后台委派收敛循环（ADR 0089）：turn 结束时若还有运行中的子代理，等它们完成，
       // 把未投递的报告作为恢复 prompt 继续喂给父代理（同一条 reqId 消息流内续跑）。
+      // 只等 attached：detached（Task runInBackground）的父轮到此结束，其报告由
+      // delivery.ts 投递通道在任务完成后另行注入——这里也等的话「后台任务」就退化
+      // 回轮内并行了。
       while (!run.stopRequested) {
-        const pending = runningDelegations(run);
+        const pending = attachedDelegations(run);
         if (pending.length > 0) {
           const outcome = await waitForDelegations(pending, pending.length, null);
           if (run.stopRequested) break;
@@ -1580,7 +1597,12 @@ export function mgmtResolveSession(
   );
 }
 
-/** 中止单个线程的 run：父代理、后台子代理、挂起审批/提问与压缩请求全部结算 */
+/**
+ * 中止单个线程的 run：父代理、attached 子代理、挂起审批/提问与压缩请求全部
+ * 结算。detached（Task runInBackground）是显式的跨轮后台任务：用户 Stop 只
+ * 停当前轮，不连带取消它们——否则「后台」名不副实；取消走 TaskStop /
+ * stop_subagent 协议命令 / 面板停止按钮，删除会话走 stopDelegationsForSession。
+ */
 export function abortRun(run: Running, threadId: string): void {
   const alreadyStopped = run.stopRequested;
   run.stopRequested = true;
@@ -1603,7 +1625,7 @@ export function abortRun(run: Running, threadId: string): void {
   cancelPendingMcpElicitations(threadId);
   void cancelPendingMcpTasks(threadId);
   for (const d of run.delegations.values()) {
-    if (d.status === "running") {
+    if (d.status === "running" && d.mode !== "detached") {
       d.stopRequested = true;
       d.abort();
     }
@@ -1661,3 +1683,54 @@ export async function runStopHooks(run: Running): Promise<HookDecision | undefin
     hookRunOptions(run),
   );
 }
+
+/* ------------------------- 跨会话调度桥 -------------------------
+ * 工具表在 resolve.ts 构建，而派发/中止在这里；通过叶子 bridge 注入避免
+ * resolve <-> prompt-pipeline 的模块环。桥只在 prompt 管线加载后存在，
+ * 纯测试或旧路径拿不到工具（fail closed）。
+ */
+installSessionControlBridge({
+  async createControlledSession(parent) {
+    // 新会话开局重采 git 快照，避免沿用父会话建会话时的旧分支/旧提交。
+    invalidateGitSnapshots();
+    const threadId = `session-control-${randomUUID()}`;
+    const depth = controlDepthOf(parent.sessionId) + 1;
+    const model = parent.agent.state.model;
+    const requestedModel = model ? { provider: model.provider, modelId: model.id } : null;
+    const target = await enqueueMgmt(() =>
+      resolveSession(
+        threadId,
+        undefined,
+        parent.persistedCwd || undefined,
+        undefined,
+        parent.projectId ?? undefined,
+        requestedModel,
+        null,
+        undefined,
+        depth,
+        parent.sessionId,
+      ),
+    );
+    setControlDepth(target.sessionId, depth);
+    // 受控会话固定执行档：plan/ask 会让子会话只读或停在问答，无法完成派活。
+    // 权限档位仍按新会话默认解析，不继承父会话的 yolo/审批选择。
+    if (target.mode !== "agent")
+      applyMode(target, "agent", { persistGlobal: false });
+    // 用 run 的真实驻留键：resolveSession 可能在反查/改绑后回填不同的键。
+    return { sessionId: target.sessionId, threadId: target.threadId };
+  },
+  async resolveExistingSession(sessionId) {
+    const resident = findRunBySession(sessionId);
+    if (resident) return { sessionId, threadId: resident.threadId };
+    const threadId = `session-control-${randomUUID()}`;
+    const target = await enqueueMgmt(() => resolveSession(threadId, sessionId));
+    return { sessionId: target.sessionId, threadId: target.threadId };
+  },
+  dispatch(requestId, msg, onOutcome) {
+    return dispatchPrompt(requestId, msg, onOutcome);
+  },
+  abort(sessionId, threadId) {
+    const run = running.get(threadId);
+    if (run && run.sessionId === sessionId) abortRun(run, threadId);
+  },
+});

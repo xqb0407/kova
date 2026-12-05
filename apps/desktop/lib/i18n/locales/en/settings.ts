@@ -984,6 +984,20 @@ export const enSettings: typeof zhSettings = {
     unit: "",
     footer: "Lowering affects new Tasks only; running ones continue.",
   },
+  backgroundTasks: {
+    title: "Background tasks",
+    desc: "Let Task run subtasks in the background: your turn ends immediately, and the report comes back to the chat when it finishes.",
+    enabled: "Allow background subtasks",
+    enabledDesc:
+      "Task gets the runInBackground parameter: subtasks outlive the current turn and deliver their report back to this chat when done.",
+    report: "Completion delivery",
+    reportDesc:
+      "How finished tasks come back; results land in the inbox only when the queue is paused manually or full.",
+    report_auto: "Auto-continue",
+    report_inbox: "Inbox only",
+    footer:
+      "Background tasks share the concurrency cap with foreground subagents; stopping the chat doesn't cancel them — stop them from the subagent panel.",
+  },
   ptc: {
     title: "Programmatic tool calling (PTC)",
     beta: "Beta",
@@ -2107,6 +2121,8 @@ export const enSettings: typeof zhSettings = {
         "Parameter value explicitly sent when thinking is off. Gateways that enable thinking by default require it to turn thinking off (common OpenAI-compatible value: none); leave empty to send nothing.",
       offPlaceholder: "e.g. none; empty = not sent",
       availableLevels: "Available levels",
+      // Level checkbox label: localized name + the raw value sent to the provider.
+      levelOption: "{label} ({value})",
       cancel: "Cancel",
       confirm: "Confirm",
       summaryDisabled: "Deep thinking not marked as supported (check it above first)",

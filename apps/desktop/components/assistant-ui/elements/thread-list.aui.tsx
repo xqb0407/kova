@@ -33,6 +33,7 @@ import {
   CheckIcon,
   ChevronRightIcon,
   CopyIcon,
+  CornerDownRightIcon,
   FolderInputIcon,
   FolderOpenIcon,
   GitBranchIcon,
@@ -77,6 +78,7 @@ import {
   piSessionRegistry,
   piSessionWorktreeIdMap,
   useSessionPrefsVersion,
+  useSessionSpawnedBy,
 } from "@/lib/pi/pi-thread-adapter";
 import { openMoveSessionDialog } from "@/components/agent-thread/move-session-dialog";
 import {
@@ -354,27 +356,18 @@ const PROJECT_ICON_SLOT = "size-4 shrink-0";
 const PROJECT_BADGE_CLASS = cn(PROJECT_ICON_SLOT, "rounded-md [&>svg]:size-4");
 
 // ---------------------------------------------------------------------------
-// 会话行右侧「距最后一条消息多久」的粗粒度显示：近 7 天用相对时间
-// （刚刚 / N分钟前 / N小时前 / N天前），更早显示日期（同年 M月D日，跨年
-// 用 YYYY/M/D——CJK 全格式对 7 字以上日期太宽，会压进标题的渐隐带）。
+// 会话行右侧「距最后一条消息多久」的粗粒度显示：不足 1 小时一律「刚刚」，
+// 24 小时内「N小时」，更早一律「N天」（不显示绝对日期，避免同列多种格式）。
 // 渲染时算一次的固定值，不做心跳——秒表式跳动不是预期交互；数值随后续
 // 列表/状态更新自然刷新。
 // ---------------------------------------------------------------------------
 
 const formatElapsed = (at: number, now: number): string => {
   const total = Math.floor((now - at) / 1000);
-  if (total < 60) return "刚刚";
-  const min = Math.floor(total / 60);
-  if (min < 60) return `${min}分钟前`;
-  const hr = Math.floor(min / 60);
-  if (hr < 24) return `${hr}小时前`;
-  const day = Math.floor(hr / 24);
-  if (day < 7) return `${day}天前`;
-  const date = new Date(at);
-  if (date.getFullYear() !== new Date(now).getFullYear()) {
-    return `${date.getFullYear()}/${date.getMonth() + 1}/${date.getDate()}`;
-  }
-  return `${date.getMonth() + 1}月${date.getDate()}日`;
+  if (total < 3600) return "刚刚";
+  const hr = Math.floor(total / 3600);
+  if (hr < 24) return `${hr}小时`;
+  return `${Math.floor(hr / 24)}天`;
 };
 
 // ---------------------------------------------------------------------------
@@ -2117,6 +2110,7 @@ const ProjectGroupsSection: FC<{
                 <TooltipIconButton
                   variant="ghost"
                   size="icon"
+                  data-slot="aui_thread-list-project-new"
                   tooltip={`在 ${group.label} 新建对话`}
                   className="absolute end-[30px] top-1/2 size-6 -translate-y-1/2 p-0 opacity-0 group-hover/proj:opacity-100 focus-visible:opacity-100"
                   onClick={() => newChatInProject(group)}
@@ -2206,6 +2200,7 @@ const ProjectGroupsSection: FC<{
                       <FluidHoverRow index={emptySlot}>
                         <button
                           type="button"
+                          data-slot="aui_thread-list-project-new"
                           onClick={() => newChatInProject(group)}
                           className="text-muted-foreground hover:bg-muted/60 pl-4 hover:text-foreground flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-ui leading-5 transition-colors"
                         >
@@ -2340,17 +2335,14 @@ export const ThreadListItem: FC = () => {
   const snapshotTitle = useAuiState((s) => s.threadListItem.title);
   const liveTitle = useThreadTitle(remoteId);
   const title = liveTitle ?? snapshotTitle ?? "";
-  // 「距最后一条消息」的固定用时；渲染时算一次，运行中直接显示「刚刚」。
-  // 列表快照的 lastMessageAt 要等 reload 才更新，叠加本地活动时间戳
-  // （发送/turn 收尾时盖的，见 pi-last-activity）才能刚聊完就显示「刚刚」
+  // 「距最后一条消息」的固定用时；渲染时算一次（运行中的行不显示用时，
+  // 行尾换成 loading，见下方右侧槽位）。列表快照的 lastMessageAt 要等
+  // reload 才更新，叠加本地活动时间戳（发送/turn 收尾时盖的，见
+  // pi-last-activity）才能刚聊完就显示「刚刚」
   const lastMessageAt = useAuiState((s) => s.threadListItem.lastMessageAt);
   const localActivityAt = useThreadActivity(remoteId);
   const lastMs = Math.max(lastMessageAt?.getTime() ?? 0, localActivityAt ?? 0);
-  const elapsed = showRunning
-    ? "刚刚"
-    : lastMs
-      ? formatElapsed(lastMs, Date.now())
-      : null;
+  const elapsed = lastMs ? formatElapsed(lastMs, Date.now()) : null;
   // 挂起交互徽标：台账键 = sessionId = 本行 remoteId，后台会话卡在审批上时
   // 侧边栏同样点亮（行不必被打开）。徽标比用时优先，两者互斥。
   const pendingKind = usePendingInteractionKind(remoteId);
@@ -2365,6 +2357,19 @@ export const ThreadListItem: FC = () => {
   // sessionId，会话偏好镜像的键）；未落盘草稿无 remoteId，回落全局默认档
   const sessionAppMode = useSessionAppMode(remoteId);
   const ModeIcon = APP_MODE_META[sessionAppMode].icon;
+  // 派发标识：本会话由另一个会话（跨会话调度）创建。徽标放在标题前，
+  // 与档位图标并列；标题/用时槽位不动，窄行也不会挤掉标题。
+  const spawnedBy = useSessionSpawnedBy(remoteId);
+  const delegatedBadge = spawnedBy ? (
+    <span
+      data-slot="aui_thread-list-item-delegated"
+      title={t("chat.threadList.delegatedBadge")}
+      aria-label={t("chat.threadList.delegatedBadge")}
+      className="text-sky-600 dark:text-sky-400 pointer-events-none me-1 inline-flex shrink-0 items-center"
+    >
+      <CornerDownRightIcon className="size-3.5" />
+    </span>
+  ) : null;
   // 批量模式：行首换勾选框、点击行切换选中（不激活会话）
   const batchActive = useThreadBatchActive();
   const batchSelected = useIsThreadBatchSelected(remoteId ?? "");
@@ -2448,7 +2453,7 @@ export const ThreadListItem: FC = () => {
       }}
     >
       {taskIndented && !batchActive && (
-        <TaskRowGuide occupied={showRunning || unread} hoverPin={Boolean(remoteId)} />
+        <TaskRowGuide occupied={unread} hoverPin={Boolean(remoteId)} />
       )}
       {batchActive ? (
         /* 批量模式：行整体是勾选切换（不激活会话）；未落盘会话（无
@@ -2494,6 +2499,7 @@ export const ThreadListItem: FC = () => {
               className="text-muted-foreground me-1.5 size-3.5 shrink-0"
             />
           )}
+          {delegatedBadge}
           <HoverScrollText
             data-slot="aui_thread-list-item-title"
             className={cn("me-3", unread && "font-medium")}
@@ -2507,12 +2513,12 @@ export const ThreadListItem: FC = () => {
           // 与库的切换动作合并执行（createActionButton 的 composeEventHandlers）：
           // 点击瞬间高亮先动，真实切换随后按原路径进行
           onClick={() => markPendingThreadSelection(itemId)}
-          // 右侧槽位常驻 pe-[4.75rem](76px)：容纳用时（如「11月21日」最长约 60px）
+          // 右侧槽位常驻 pe-[4.75rem](76px)：容纳用时（如「1234天」「23小时」）
           // 与挂起徽标，hover 时右侧还有「更多」按钮，标题截断在任何状态下不跳动
           className={cn(
             "group focus-visible:ring-ring/50 flex h-full min-w-0 flex-1 items-center rounded-md pe-[4.75rem] text-start text-sm outline-none focus-visible:ring-1",
-            // 行首让出「状态/图钉槽」（w-5）：运行 spinner、未读点、hover 图钉
-            // 三者共用，空间常驻——悬浮切换时标题不跳动。槽位本身即缩进主体，
+            // 行首让出「状态/图钉槽」（w-5）：未读点、hover 图钉共用，
+            // 空间常驻——悬浮切换时标题不跳动。槽位本身即缩进主体，
             // 各区只在槽位前保留少量层级（任务 ps-2.5、项目子树 ps-6）；置顶区
             // 图钉常驻、无状态槽（ps-8）
             "ps-0.5",
@@ -2521,23 +2527,17 @@ export const ThreadListItem: FC = () => {
             inPinnedSection && "ps-8",
           )}
         >
-          {/* 运行指示与未读点居中在状态槽里，hover 时让位给图钉按钮（下方
-              sibling，双方瞬时切换不交叉淡出）；置顶卡行图钉常驻，spinner/
-              未读点保持内联跟在图钉后。未读点保留标题加粗双通道提示 */}
+          {/* 未读点居中在状态槽里，hover 时让位给图钉按钮（下方 sibling，
+             双方瞬时切换不交叉淡出）；运行指示已挪到行尾与 more 同位
+             （见下方右侧槽位）。置顶卡行图钉常驻，未读点保持内联跟在
+             图钉后。未读点保留标题加粗双通道提示 */}
           {!inPinnedSection && (
             <span
               aria-hidden
               data-slot="aui_thread-list-item-lead"
               className="grid size-5 shrink-0 place-items-center"
             >
-              {showRunning && (
-                <DotMatrix
-                  state="loading"
-                  data-slot="aui_thread-list-item-running"
-                  className="text-muted-foreground size-3.5 group-hover:opacity-0 group-has-focus-visible:opacity-0"
-                />
-              )}
-              {unread && !showRunning && (
+              {unread && (
                 <span
                   data-slot="aui_thread-list-item-unread"
                   className="bg-blue-500 size-1.5 rounded-full group-hover:opacity-0 group-has-focus-visible:opacity-0"
@@ -2545,15 +2545,7 @@ export const ThreadListItem: FC = () => {
               )}
             </span>
           )}
-          {inPinnedSection && showRunning && (
-            <DotMatrix
-              aria-hidden
-              state="loading"
-              data-slot="aui_thread-list-item-running"
-              className="text-muted-foreground me-1.5 size-3.5 shrink-0"
-            />
-          )}
-          {inPinnedSection && unread && !showRunning && (
+          {inPinnedSection && unread && (
             <span
               aria-hidden
               data-slot="aui_thread-list-item-unread"
@@ -2572,6 +2564,7 @@ export const ThreadListItem: FC = () => {
               className="text-muted-foreground hover:text-foreground me-1.5 size-3 shrink-0 cursor-pointer"
             />
           )} */}
+          {delegatedBadge}
           <HoverScrollText
             data-slot="aui_thread-list-item-title"
             className={cn(unread && "font-medium")}
@@ -2603,12 +2596,12 @@ export const ThreadListItem: FC = () => {
           <PinIcon className="size-3.5 rotate-45" />
         </button>
       ) : null}
-      {/* 置顶快捷按钮：非置顶区行 hover 时出现在行首状态槽（与运行 spinner/
-          未读点同位，hover 即替换——图钉的「家」固定在行首，置顶与否只差
-          常驻/hover 和斜置/竖直）。不用 Button 组件——默认变体的
+      {/* 置顶快捷按钮：非置顶区行 hover 时出现在行首状态槽（与未读点同位，
+          hover 即替换——图钉的「家」固定在行首，置顶与否只差常驻/hover 和
+          斜置/竖直）。不用 Button 组件——默认变体的
           bg-primary/h-8/px-3 与 size-6 冲突导致盒子尺寸漂移、图标错位，且其
-          active:translate-y-px 会让点击时图标下移。运行中同样出现（替换
-          spinner）；停止入口只在输入框（侧边栏 stop 按钮已按需求移除）。
+          active:translate-y-px 会让点击时图标下移。运行中同样出现；停止入口
+          只在输入框（侧边栏 stop 按钮已按需求移除）。
           批量模式下 pin/用时/菜单全部让位勾选流 */}
       {remoteId && !batchActive && !inPinnedSection ? (
         <button
@@ -2622,22 +2615,33 @@ export const ThreadListItem: FC = () => {
           }}
           className={cn(
             "text-muted-foreground hover:bg-muted hover:text-foreground absolute top-1/2 grid size-5 -translate-y-1/2 cursor-pointer place-items-center rounded-md opacity-0 focus-visible:opacity-100 group-hover:opacity-100 group-has-focus-visible:opacity-100",
-            // 与行首状态槽同位（覆盖 spinner/未读点的位置）
+            // 与行首状态槽同位（覆盖未读点的位置）
             nestedInProject ? "start-6" : taskIndented ? "start-2.5" : "start-0.5",
           )}
         >
           <PinIcon className="size-3.5" />
         </button>
       ) : null}
-      {/* 用时与挂起徽标/置顶/更多共用右侧槽位（end-1.5 绝对定位），选中行也
-          显示用时；显隐条件与右侧按钮严格互补（hover / 键盘焦点 / 菜单展开时
-          按钮出现，此处隐藏）。双方都瞬时切换、不带透明度过渡，避免交叉淡出
-          期间两个同时可见。trigger 常驻 pe-[4.75rem] 为该槽位留宽，标题截断在任何
-          状态下不跳动。批量模式下 pin/用时/菜单全部让位勾选流 */}
-      {!batchActive && !pendingBadge && elapsed && (
+      {/* 运行指示/用时与挂起徽标/置顶/更多共用右侧槽位（end-1.5 绝对定位），
+          选中行也显示。运行中把 loading 画在 more 按钮的位置：默认显示，
+          hover / 键盘焦点 / 菜单展开时隐藏，让位给 more，双方瞬时切换、
+          不带透明度过渡，避免交叉淡出期间两个同时可见。trigger 常驻
+          pe-[4.75rem] 为该槽位留宽，标题截断在任何状态下不跳动。
+          批量模式下 pin/用时/菜单全部让位勾选流 */}
+      {!batchActive && !pendingBadge && showRunning && (
+        <span
+          aria-hidden
+          data-slot="aui_thread-list-item-running"
+          title="正在运行"
+          className="pointer-events-none absolute end-1.5 top-1/2 grid size-6 -translate-y-1/2 place-items-center group-hover:opacity-0 group-has-focus-visible:opacity-0 group-has-data-[state=open]:opacity-0"
+        >
+          <DotMatrix state="loading" className="text-muted-foreground size-4" />
+        </span>
+      )}
+      {!batchActive && !pendingBadge && !showRunning && elapsed && (
         <span
           data-slot="aui_thread-list-item-elapsed"
-          title={showRunning ? "正在运行" : "距最后一条消息的时间"}
+          title="距最后一条消息的时间"
           className="text-muted-foreground pointer-events-none absolute end-1.5 top-1/2 -translate-y-1/2 text-xs leading-none tabular-nums opacity-100 group-hover:opacity-0 group-has-focus-visible:opacity-0 group-has-data-[state=open]:opacity-0"
         >
           {elapsed}

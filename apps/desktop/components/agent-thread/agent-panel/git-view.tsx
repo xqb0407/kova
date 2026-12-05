@@ -26,6 +26,7 @@ import {
   XIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { TruncateWithTooltip } from "@/components/ui/truncate-with-tooltip";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -46,7 +47,11 @@ import {
   type GitFileEntry,
 } from "@/lib/git/git";
 import { refreshGitStatus, useGitStatus } from "@/lib/git/git-status";
-import { isCheckoutConflict, isWorktreeConflict } from "@/lib/git/repo-model";
+import {
+  isCheckoutConflict,
+  isWorktreeConflict,
+  upstreamHint,
+} from "@/lib/git/repo-model";
 import { focusPanelTab } from "@/lib/panels/panel-tabs";
 import { cn } from "@/lib/utils";
 import { splitPath, StatusLetter } from "./git-files";
@@ -122,33 +127,64 @@ const BranchSwitcher: FC<{
             </button>
           }
         />
-        <DropdownMenuContent align="start" className="w-64">
+        {/* 固定外壳 + 中间列表自己滚：「切换分支」标题与「新建分支」固定在
+            上下两端，分支再多也不会把底部操作顶出可视区（整层 overflow-y-auto
+            时底部要滚到底才看得见）。高度上限同时受可用高度约束，窗口很矮
+            时列表先收缩，不裁掉底部 */}
+        <DropdownMenuContent
+          align="start"
+          className="flex max-h-(--available-height) w-72 flex-col overflow-hidden"
+        >
           {/* Base UI：DropdownMenuLabel 必须处于 DropdownMenuGroup 内 */}
-          <DropdownMenuGroup className="w-full">
-            <DropdownMenuLabel>切换分支</DropdownMenuLabel>
-            {(branches?.branches ?? []).map((b) => (
-              <DropdownMenuItem
-                key={b.name}
-                disabled={b.current}
-                onClick={() => checkout(b.name, false)}
-              >
-                <span className="min-w-0 truncate">{b.name}</span>
-                {b.upstream ? (
-                  <span className="text-muted-foreground ml-auto shrink-0 truncate text-xs">
-                    {b.upstream}
-                  </span>
-                ) : null}
-                <CheckIcon
-                  className={cn(
-                    "size-3.5 shrink-0",
-                    b.current ? "opacity-100" : "opacity-0",
-                  )}
-                />
-              </DropdownMenuItem>
-            ))}
+          <DropdownMenuGroup className="flex min-h-0 w-full flex-col">
+            <DropdownMenuLabel className="shrink-0">
+              切换分支
+            </DropdownMenuLabel>
+            <div className="min-h-0 max-h-[min(60vh,22rem)] flex-1 overflow-y-auto overscroll-contain">
+              {(branches?.branches ?? []).map((b) => {
+                const upstream = upstreamHint(b.name, b.upstream);
+                return (
+                  <DropdownMenuItem
+                    key={b.name}
+                    // 当前分支不用 disabled：disabled 会挂 pointer-events-none，
+                    // 长名字截断后就再也悬停不出浮层（连读都读不到）
+                    aria-disabled={b.current}
+                    onClick={() => {
+                      if (!b.current) void checkout(b.name, false);
+                    }}
+                    className={cn("items-start", b.current && "opacity-60")}
+                  >
+                    {/* 名字优先占宽：上游若 shrink-0 会赢走整行，把分支名挤成
+                        "c." / "f." 这种没法认的残片（upstreamHint 已滤掉
+                        origin/同位分支 的默认上游）。截断时悬停看全文 */}
+                    <TruncateWithTooltip
+                      text={b.name}
+                      className="min-w-0 flex-1 text-sm"
+                    />
+                    {upstream ? (
+                      <span
+                        title={upstream}
+                        className="text-muted-foreground mt-0.5 max-w-[40%] min-w-0 shrink truncate text-xs"
+                      >
+                        {upstream}
+                      </span>
+                    ) : null}
+                    <CheckIcon
+                      className={cn(
+                        "mt-0.5 size-3.5 shrink-0",
+                        b.current ? "opacity-100" : "opacity-0",
+                      )}
+                    />
+                  </DropdownMenuItem>
+                );
+              })}
+            </div>
           </DropdownMenuGroup>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem onClick={() => setCreating(true)}>
+          <DropdownMenuSeparator className="shrink-0" />
+          <DropdownMenuItem
+            className="shrink-0"
+            onClick={() => setCreating(true)}
+          >
             <PlusIcon className="size-3.5 shrink-0" />
             新建分支…
           </DropdownMenuItem>

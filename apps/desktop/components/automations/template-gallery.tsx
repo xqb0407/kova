@@ -9,9 +9,8 @@
  *
  * 清单来自 sidecar automation_templates（lib 里模块级缓存，进页面拉一次即可）。
  *
- * 卡片解剖（monocode 同款）：圆底小图标 + 名称/描述两行 + 卡底一行小字排期，
- * 不做彩色瓷片也不做悬停投影——模板之间的差别只有"干什么"和"什么时候跑"
- * 两件事，色块和动效都说不了这两件事，只会把网格变成卡片墙。
+ * 卡片解剖（monocode 同款）：圆底小图标 + 名称一行 + 卡底一行小字排期，
+ * 不展示长描述（模板之间的差别看名称与排期即可），不做彩色瓷片也不做悬停投影。
  */
 
 import { useEffect, useState, type ComponentType, type FC } from "react";
@@ -28,6 +27,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { cn } from "@/lib/utils";
 import {
   fetchAutomationTemplates,
   type AutomationTemplate,
@@ -55,6 +55,21 @@ const TYPE_FALLBACK: Record<AutomationTemplate["type"], TemplateIcon> = {
 };
 
 const iconFor = (t: AutomationTemplate) => TEMPLATE_ICON[t.id] ?? TYPE_FALLBACK[t.type];
+
+/** 模板图标着色：按模板语义给图标本身取色，深色模式换亮一档 */
+const TEMPLATE_TONE: Record<string, string> = {
+  "tpl-daily-briefing": "text-amber-500 dark:text-amber-400",
+  "tpl-weekly-report": "text-sky-500 dark:text-sky-400",
+  "tpl-repo-check": "text-emerald-500 dark:text-emerald-400",
+  "tpl-watch-scan": "text-violet-500 dark:text-violet-400",
+  "tpl-one-off": "text-rose-500 dark:text-rose-400",
+};
+const TYPE_TONE: Record<AutomationTemplate["type"], string> = {
+  cron: "text-sky-500 dark:text-sky-400",
+  interval: "text-teal-500 dark:text-teal-400",
+  once: "text-rose-500 dark:text-rose-400",
+};
+const toneFor = (t: AutomationTemplate) => TEMPLATE_TONE[t.id] ?? TYPE_TONE[t.type];
 
 /** 预置模板的文案 key：名称/描述/指令走词典，未知模板保留 sidecar 原文 */
 const TEMPLATE_TEXT_KEY: Record<
@@ -89,29 +104,18 @@ export const TemplateCard: FC<{
   return (
     <button
       type="button"
-      // title 兜底整段 prompt：卡片只展示 description，想看模板到底让 Agent
+      // title 兜底整段 prompt：卡片只剩名称/排期，想看模板到底让 Agent
       // 干什么时悬停即可，不用先点开编辑器
       title={localized.prompt}
       onClick={() => onPick(localized)}
-      className="border-border/60 hover:bg-muted/40 hover:border-border flex min-h-36 flex-col rounded-xl border p-4 text-start outline-none transition-colors duration-150 focus-visible:ring-ring/50 focus-visible:ring-2"
+      className="hover:border-border hover:bg-hover/50 active:bg-active border-border/70 bg-background flex min-h-22 cursor-pointer w-full flex-col gap-2 rounded-xl border p-4 text-start outline-none transition-colors focus-visible:ring-ring/50 focus-visible:ring-2"
     >
-      <div className="flex gap-3">
-        <span className="bg-muted text-muted-foreground grid size-9 shrink-0 place-items-center rounded-full">
-          <Icon className="size-4" />
-        </span>
-        <span className="min-w-0">
-          <span className="text-foreground block truncate text-sm font-medium">
-            {localized.name}
-          </span>
-          <span
-            className="text-muted-foreground mt-1 line-clamp-2 block text-xs leading-snug"
-            title={localized.description}
-          >
-            {localized.description}
-          </span>
-        </span>
+      {/* 与资料库知识库卡同构：彩色图标 + 标题一行、排期一行，内容自然堆叠 */}
+      <div className="flex min-w-0 items-center gap-2">
+        <Icon className={cn("size-4 shrink-0", toneFor(template))} />
+        <span className="truncate text-base font-semibold">{localized.name}</span>
       </div>
-      <span className="text-muted-foreground mt-auto flex min-w-0 items-center gap-1.5 pt-3 text-xs tabular-nums">
+      <span className="text-muted-foreground flex min-w-0 items-center gap-1.5 text-2xs tabular-nums">
         <ClockIcon className="size-3 shrink-0" />
         <span className="min-w-0 truncate">{describeTemplateSchedule(template)}</span>
       </span>

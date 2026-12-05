@@ -40,17 +40,16 @@ import { FullAccessConfirmDialog } from "@/components/agent-thread/full-access-c
  * 会话模式切换器（composer 区）——**只列权限档位**（按「问多少」从紧到松排）。
  * 能力形态（问答/计划/目标）不在这里：它们是正交的另一个维度，切了之后由
  * CapabilityModeChip 在右侧显示（见该组件注释）。
- * 下拉五项：
- * - 变更前确认：改文件/跑命令前先问我（agent + ask）
+ * 下拉可见四项（「自动编辑」暂时隐藏，见 PERMISSION_OPTIONS 的 hidden 标记）：
+ * - 主动询问：需要权限时主动询问确认（agent + ask）
  * - 工作区内自动：项目内 write/edit 免确认，落到项目之外（含别的项目）要确认；
  *   命令仍确认（agent + workspace-write，边界判定见 sidecar 的 workspace-boundary.ts）
- * - 自动编辑：自动编辑文件，命令仍需确认（agent + auto-edit）
  * - AI 审查（实验）：不问人，由模型逐次判风险——低风险直接执行，高风险拦截，
  *   审查失败退回弹卡（agent + review，判定与失败回退见 sidecar 的
  *   permissions/auto-review.ts）
  * - 完全访问：全部自动执行，减少确认次数（agent + auto）。选中后先弹
  *   FullAccessConfirmDialog（范围与风险二次确认），确认才下发 set_mode——
- *   它是唯一一个会拿掉全部确认的档，不该与其余四档同样单击即生效
+ *   它是唯一一个会拿掉全部确认的档，不该与其余档同样单击即生效
  *
  * 能力模式三项（不在下拉里，见 CAPABILITY_OPTIONS 与 CapabilityModeChip）：
  * - 问答：只读工具（read/glob/grep/联网），不给 bash、不下发子代理
@@ -85,6 +84,9 @@ export type PermissionOption = PickerOptionBase & {
   warning?: boolean;
   /** 值得醒目但不示警的档位：选中后按这张表的颜色强调（工作区内自动=绿，AI 审查=蓝） */
   accent?: keyof typeof ACCENT_CLASS;
+  /** 暂时隐藏：不出现在下拉与 Shift+Tab 循环里；存量会话仍按真实档位显示，
+   *  避免「显示主动询问、实际按自动编辑跑」的所见非所跑 */
+  hidden?: boolean;
 };
 
 /** 强调色表：warning（红）表达"当心"，accent 表达"这一档值得留意" */
@@ -97,7 +99,8 @@ export const ACCENT_CLASS = {
 export type CapabilityOption = PickerOptionBase & { mode: SessionMode };
 
 /**
- * 权限档位：只回答「改之前问不问」。这是下拉里唯一的五个选项，也是 Shift+Tab 的循环集。
+ * 权限档位：只回答「改之前问不问」。可见项是下拉与 Shift+Tab 的循环集；
+ * 「自动编辑」暂时以 hidden 标记移出入口（存量会话仍按真实档位显示）。
  *
  * 与能力模式（问答/计划/目标）正交——那两个维度在协议与 sidecar 里本来就是独立的
  * 两个字段（`run.approvalLevel` 与 `run.mode`），所以这里按维度分成两张表，
@@ -106,8 +109,8 @@ export type CapabilityOption = PickerOptionBase & { mode: SessionMode };
 export const PERMISSION_OPTIONS: PermissionOption[] = [
   {
     key: "confirm",
-    label: "变更前确认",
-    description: "改文件、跑命令前先问我。",
+    label: "主动询问",
+    description: "需要权限时主动询问确认。",
     icon: HandIcon,
     approvalLevel: "ask",
   },
@@ -125,6 +128,7 @@ export const PERMISSION_OPTIONS: PermissionOption[] = [
     description: "自动编辑文件；命令仍需确认。",
     icon: SquarePenIcon,
     approvalLevel: "auto-edit",
+    hidden: true,
   },
   {
     key: "review",
@@ -143,6 +147,9 @@ export const PERMISSION_OPTIONS: PermissionOption[] = [
     warning: true,
   },
 ];
+
+/** 下拉/循环用的可见档位（hidden 项仅用于解析存量会话的当前档显示） */
+export const VISIBLE_PERMISSION_OPTIONS = PERMISSION_OPTIONS.filter((o) => !o.hidden);
 
 /**
  * 能力模式：回答「能不能改、以什么形态干活」。这三项**不在下拉里**——切到其中之一时
@@ -250,7 +257,7 @@ export const ModePicker: FC<{
   const pick = (o: PermissionOption) => {
     setOpen(false);
     if (o === current) return;
-    // 完全访问先过二次确认：这一档会把所有确认都拿掉，不能与其余四档同价单击
+    // 完全访问先过二次确认：这一档会把所有确认都拿掉，不能与其余档同价单击
     if (o.approvalLevel === "auto") {
       setConfirmFullAccess(true);
       return;
@@ -259,8 +266,8 @@ export const ModePicker: FC<{
   };
 
   // Shift+Tab 循环权限档（与 Cursor / Claude Code 一致）：下拉展开时让给菜单自身，
-  // 焦点在输入框或本按钮上时接管。只循环这五项权限——能力模式（问答/计划/目标）
-  // 不在这条环形里，靠 `/` 指令或「+」菜单切。
+  // 焦点在输入框或本按钮上时接管。只循环可见权限档（hidden 档跳过）——能力模式
+  // （问答/计划/目标）不在这条环形里，靠 `/` 指令或「+」菜单切。
   useEffect(() => {
     if (!enableCycleShortcut || open || busy || confirmFullAccess || !threadId) return;
     const onKey = (e: KeyboardEvent) => {
@@ -268,8 +275,14 @@ export const ModePicker: FC<{
       const target = e.target as HTMLElement | null;
       if (target && !target.closest(".aui-composer-input, [data-slot='aui-composer-mode']")) return;
       e.preventDefault();
+      // 从当前项往后找最近一个可见项；当前项是 hidden 档时同样绕出去
       const idx = PERMISSION_OPTIONS.indexOf(current);
-      pick(PERMISSION_OPTIONS[(idx + 1) % PERMISSION_OPTIONS.length]);
+      const ring = [
+        ...PERMISSION_OPTIONS.slice(idx + 1),
+        ...PERMISSION_OPTIONS.slice(0, idx + 1),
+      ];
+      const next = ring.find((o) => !o.hidden);
+      if (next) pick(next);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -310,7 +323,12 @@ export const ModePicker: FC<{
         >
           <DropdownMenuGroup>
             <DropdownMenuLabel className="px-2 pb-1">确认方式</DropdownMenuLabel>
-            {PERMISSION_OPTIONS.map((o) => {
+            {current.hidden ? (
+              <DropdownMenuLabel className="text-muted-foreground/70 px-2 pb-1 text-xs font-normal">
+                「{current.label}」已暂时隐藏；当前会话仍按该档执行
+              </DropdownMenuLabel>
+            ) : null}
+            {VISIBLE_PERMISSION_OPTIONS.map((o) => {
               const selected = o === current;
               // 选中项的颜色同时作用于标题/图标/勾选；警告档即使未选中也让
               // 图标保持红色——「完全访问」的风险提示应当先于点击出现

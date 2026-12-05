@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { useAui } from "@assistant-ui/react";
 import { Button } from "@/components/ui/button";
+import { TruncateWithTooltip } from "@/components/ui/truncate-with-tooltip";
 import { Input } from "@/components/ui/input";
 import {
   DropdownMenu,
@@ -41,7 +42,12 @@ import {
   useRepoStats,
   useWorkspaceGitDirs,
 } from "@/lib/git/git-repos";
-import { isCheckoutConflict, isWorktreeConflict, repoFromStatus } from "@/lib/git/repo-model";
+import {
+  isCheckoutConflict,
+  isWorktreeConflict,
+  repoFromStatus,
+  upstreamHint,
+} from "@/lib/git/repo-model";
 import {
   addCommitToComposer,
   GitGraphDialog,
@@ -308,7 +314,8 @@ export const WorkspaceGitBranchMenu: FC<{
               {t("chat.composer.checkoutDisabledRunning")}
             </div>
           ) : null}
-          <div className="max-h-56 overflow-y-auto">
+          {/* 固定高度的分支列表自己滚：底部「创建并检出 / 图谱」始终可见 */}
+          <div className="max-h-[min(60vh,22rem)] overflow-y-auto overscroll-contain">
             {branches === undefined ? (
               <div className="text-muted-foreground px-2 py-2 text-xs">
                 {t("chat.worktree.loading")}
@@ -324,34 +331,53 @@ export const WorkspaceGitBranchMenu: FC<{
                   : t("chat.composer.noBranchMatch")}
               </div>
             ) : (
-              filtered.map((candidate) => (
-                <DropdownMenuItem
-                  key={candidate.name}
-                  disabled={disabled || busy || candidate.current}
-                  onClick={() => void checkout(candidate.name, false)}
-                  className="items-start"
-                >
-                  <GitBranchIcon className="text-muted-foreground mt-0.5 size-3.5 shrink-0" />
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm">
-                      {candidate.name}
+              filtered.map((candidate) => {
+                // 默认上游（origin/同名分支）不显示：每行都挂一条几乎相同的
+                // 长串只是噪音，还会挤掉分支名（见 upstreamHint）
+                const upstream = upstreamHint(
+                  candidate.name,
+                  candidate.upstream,
+                );
+                return (
+                  <DropdownMenuItem
+                    key={candidate.name}
+                    disabled={disabled || busy}
+                    // 当前分支只拦点击、不用 disabled：disabled 会挂
+                    // pointer-events-none，长名字截断后悬停不出浮层
+                    aria-disabled={candidate.current}
+                    onClick={() => {
+                      if (!candidate.current) void checkout(candidate.name, false);
+                    }}
+                    className={cn(
+                      "items-start",
+                      candidate.current && "opacity-60",
+                    )}
+                  >
+                    <GitBranchIcon className="text-muted-foreground mt-0.5 size-3.5 shrink-0" />
+                    <span className="min-w-0 flex-1">
+                      {/* 单行省略 + 悬停浮层看全文（自绘浮层，见
+                          ui/truncate-with-tooltip：菜单里嵌套 Tooltip 不弹） */}
+                      <TruncateWithTooltip
+                        text={candidate.name}
+                        className="text-sm"
+                      />
+                      {candidate.current && dirty > 0 ? (
+                        <span className="text-muted-foreground block truncate text-xs">
+                          {t("chat.composer.dirtyFiles", { count: dirty })}
+                        </span>
+                      ) : null}
                     </span>
-                    {candidate.current && dirty > 0 ? (
-                      <span className="text-muted-foreground block truncate text-xs">
-                        {t("chat.composer.dirtyFiles", { count: dirty })}
+                    {upstream ? (
+                      <span className="text-muted-foreground max-w-[40%] min-w-0 shrink truncate text-2xs">
+                        {upstream}
                       </span>
                     ) : null}
-                  </span>
-                  {candidate.upstream ? (
-                    <span className="text-muted-foreground max-w-[6rem] shrink-0 truncate text-2xs">
-                      {candidate.upstream}
-                    </span>
-                  ) : null}
-                  {candidate.current ? (
-                    <CheckIcon className="mt-1 size-3.5 shrink-0" />
-                  ) : null}
-                </DropdownMenuItem>
-              ))
+                    {candidate.current ? (
+                      <CheckIcon className="mt-1 size-3.5 shrink-0" />
+                    ) : null}
+                  </DropdownMenuItem>
+                );
+              })
             )}
           </div>
         </DropdownMenuGroup>

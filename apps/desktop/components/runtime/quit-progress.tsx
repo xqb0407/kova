@@ -291,7 +291,7 @@ export function QuitProgress() {
           >
             <XIcon className="size-3.5" />
             {t("quit.cancel")}
-            <Kbd className="bg-background/60 h-4 min-w-4 px-1 text-[10px]">Esc</Kbd>
+            <Kbd className="bg-background/60 h-4 min-w-4 px-1 text-3xs">Esc</Kbd>
           </Button>
         ) : null}
       </div>

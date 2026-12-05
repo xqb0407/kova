@@ -752,7 +752,7 @@ export const InboxSourcesSettings: FC = () => {
                 </div>
               </div>
 
-              <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-6 pb-4">
+              <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto overscroll-contain px-6 pb-4">
                 {editing.meta.needsBaseUrl ? (
                   <Field
                     label={t("settings.inboxSources.fields.baseUrl")}

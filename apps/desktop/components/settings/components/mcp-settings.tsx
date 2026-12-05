@@ -508,7 +508,7 @@ const McpEditorDialog: FC<{
             </DialogDescription>
           </div>
         </div>
-        <div className="min-h-0 min-w-0 flex-1 overflow-y-auto px-6 py-5">
+        <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-6 py-5">
           <div className="flex min-w-0 flex-col gap-4">
           <div className="flex gap-3">
             <Label className="flex min-w-0 flex-1 flex-col items-start gap-1 text-sm">
@@ -1173,7 +1173,7 @@ const McpJsonImportDialog: FC<{
             </DialogDescription>
           </div>
         </div>
-        <div className="min-h-0 min-w-0 flex-1 overflow-y-auto px-6 py-5">
+        <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-6 py-5">
           <div className="flex min-w-0 flex-col gap-4">
           <Label className="flex w-full min-w-0 flex-col items-start gap-1 text-sm">
             <span className="text-muted-foreground text-ui leading-5">
@@ -1805,7 +1805,7 @@ const McpLogDialog: FC<{
             </DialogDescription>
           </div>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 py-5">
           {error ? (
             <p className="text-destructive min-w-0 text-sm [overflow-wrap:anywhere]">{error}</p>
           ) : (
@@ -1823,7 +1823,7 @@ const McpLogDialog: FC<{
                     {t("settings.mcp.noConnectionErrors")}
                   </p>
                 ) : (
-                  <ul className="bg-muted/60 flex max-h-64 min-w-0 flex-col gap-1.5 overflow-y-auto rounded-lg border p-3">
+                  <ul className="bg-muted/60 flex max-h-64 min-w-0 flex-col gap-1.5 overflow-y-auto overscroll-contain rounded-lg border p-3">
                     {lines.map((l, i) => (
                       <li key={i} className="flex min-w-0 gap-2 text-ui leading-5">
                         <span className="text-muted-foreground shrink-0 font-mono tabular-nums">
@@ -1853,7 +1853,7 @@ const McpLogDialog: FC<{
                     {t("settings.mcp.noEvents")}
                   </p>
                 ) : (
-                  <ul className="bg-muted/60 flex max-h-64 min-w-0 flex-col gap-1 overflow-y-auto rounded-lg border p-3">
+                  <ul className="bg-muted/60 flex max-h-64 min-w-0 flex-col gap-1 overflow-y-auto overscroll-contain rounded-lg border p-3">
                     {recentEvents.map((e, i) => {
                       const meta = AUDIT_KIND_META[e.kind] ?? AUDIT_KIND_META.disconnect;
                       return (

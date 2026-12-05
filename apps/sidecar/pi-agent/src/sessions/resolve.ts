@@ -28,6 +28,8 @@ import {
 import { KOVA_CLIENT_IDENTITY } from "../model/client-identity";
 import { normalizeProviderId } from "../model/provider-id";
 import { buildTools } from "../tools/tools";
+import { buildSessionControlTools } from "../tools/session-tools";
+import { controlDepthOf } from "./session-control";
 import { getPtcConfig } from "../tools/ptc-config";
 import {
   assembleSessionOrFallback,
@@ -69,6 +71,7 @@ import { imageModelKey, stripImagesFromContext } from "../model/image-rejection"
 import { placeholderImagesForTextModel } from "../model/image-refs";
 import { getVisionToolConfig } from "../tools/vision-tool-config";
 import { loadSubagentDefinitions, type SubagentDefinition } from "../subagent/subagent-definitions";
+import { rebindDelegationOwner } from "../subagent/activity-store";
 import {
   mcpSurfaceSignatureOfTools,
   mcpToolSurfaceSignature,
@@ -256,6 +259,9 @@ function buildAgentExtensions(
       },
     }),
     ...buildSchedulerTools(run),
+    // 跨会话调度：只挂主代理的扩展组，子代理按定义从 baseTools 取工具时拿不到；
+    // plan/ask 的 toolsForMode 不含 subagentTools，因此也不会注册。
+    ...buildSessionControlTools(run),
   ];
 }
 
@@ -445,6 +451,14 @@ export async function rebindRunThread(
   migrateTodoState(oldThreadId, newThreadId);
   migrateGoal(oldThreadId, newThreadId);
   migrateBgTasks(oldThreadId, newThreadId);
+  // detached 委派归属同步改绑：内存 record（TaskWait/停止/投递按它寻址）+
+  // 活动文件归属行（重启后 resume/回读按最新归属物化父会话，不摸旧线程键）。
+  // writer 未登记（老记录回放）时内存值即权威，磁盘不追写。
+  for (const d of run.delegations.values()) {
+    if (d.ownerSession?.threadId !== oldThreadId) continue;
+    d.ownerSession = { ...d.ownerSession, threadId: newThreadId };
+    rebindDelegationOwner(d);
+  }
   migrateSessionMcpApprovals(oldThreadId, newThreadId);
   // 宿主归属同步改绑（3s 上限）：await 保证改绑窗口内模型的 task_output 不会
   // 被宿主按旧 owner 拒绝；失败（本地模式/宿主卡住）退化为探测失败兜底。
@@ -1144,6 +1158,11 @@ export async function resolveSession(
   /** UHP 会话级附加系统提示词（仅新会话生效；恢复会话从 header 读回） */
   harnessSystemPrompt?: string | null,
   preparedWorktree?: import("pi-protocol").PreparedWorktreeSession,
+  /** 跨会话调度深度（缺省 0）；由会话控制桥在创建子会话时显式传入。 */
+  controlDepth?: number,
+  /** 派发来源会话 id（跨会话调度创建）：新会话索引行 kind=delegated、
+   *  parent_session 记来源，供侧栏徽标与详情条读取。 */
+  delegatedFrom?: string,
 ): Promise<Running> {
   const safeCwd = persistableCwd(cwd, sessionId);
   const existing = running.get(threadId);
@@ -1279,7 +1298,17 @@ export async function resolveSession(
           .map((item) => item.anchorToolCallId)
           .filter((id): id is string => typeof id === "string" && id.length > 0),
       ),
-      EFFECT_FREE_TOOL_NAMES,
+      // effect-free 并入 session 读类工具（list/read/wait；interrupt 是无副作用
+      // 的安全阀）。写类（create/send/fork/rename/archive）刻意不进：崩溃后它们
+      // 的结果未知，必须保留「outcome unknown」文案由 receipt 对账，不能被修复
+      // 逻辑补成 interrupted 掩盖事实。名单来源见 session-tools.ts 的 replay 标注。
+      new Set([
+        ...EFFECT_FREE_TOOL_NAMES,
+        "session_list",
+        "session_read",
+        "session_wait",
+        "session_interrupt",
+      ]),
       journalRunning,
     );
     // 修完消化：清掉本次已呈现过的 running 行，防跨重启反复命中同一文案
@@ -1377,7 +1406,13 @@ export async function resolveSession(
       ...(resolvedWorktree ? { worktreeId: resolvedWorktree.id } : {}),
       // IM 通道创建的会话打来源标：侧栏据此让「cwd 不是注册项目」的会话
       // 也按目录分组展示（否则 list 里有、侧栏分组时被隐藏，用户完全看不到）
-      ...(isImThread(threadId) ? { kind: "im" } : {}),
+      // 跨会话调度的派发会话打 kind=delegated + parent_session：侧栏徽标与
+      // 会话详情条据此显示来源，与 fork 的溯源（kind 为空）区分开。
+      ...(isImThread(threadId)
+        ? { kind: "im" }
+        : delegatedFrom
+          ? { kind: "delegated", parentSession: delegatedFrom }
+          : {}),
     });
     if (inserted?.worktree) {
       resolvedWorktree = inserted.worktree;
@@ -1432,6 +1467,9 @@ export async function resolveSession(
         ...(harnessSystemPrompt && harnessSystemPrompt.trim()
           ? { harnessPrompt: harnessSystemPrompt }
           : {}),
+        // 派发来源写进 header：索引行是事实源；header 副本让「从转录反推
+        // 会话来历」的场景（诊断/自愈）也能看到，且不依赖 DB 迁移。
+        ...(delegatedFrom ? { delegatedFrom } : {}),
       }) + "\n",
     );
     resolvedRemote = remote ?? null;
@@ -1482,7 +1520,7 @@ export async function resolveSession(
       }
       // 生效档位当场落进偏好行。不落的话这两列会一直是 NULL，而 NULL 在重建时
       // 按 decodeApprovalLevel 解码回 ask——同一条对话就出现「被驱逐重建后突然
-      // 开始弹卡」「重启后从完全访问变回变更前确认」这类漂移。落的是 run 真正
+      // 开始弹卡」「重启后从完全访问变回主动询问」这类漂移。落的是 run 真正
       // 要用的值，从此建会话（kv）、重建（偏好行）、UI 水合三处读的是同一个数。
       // 失败只记日志：档位本身已经生效，落不上退化为旧行为（重建后按 NULL 兜底）
       void sessionPrefsSet(sessionId!, {
@@ -1618,6 +1656,7 @@ export async function resolveSession(
     persistedCwd,
     harnessSystemPrompt: resolvedHarnessPrompt,
     remoteTarget: resolvedRemote,
+    controlDepth: controlDepth ?? controlDepthOf(sessionId!),
     externalDirs: effectiveDirs,
     projectId: resolvedProjectId ?? null,
     worktreeId: resolvedWorktree?.id ?? restoredRow?.worktreeId,
@@ -2077,9 +2116,21 @@ export async function projectContextInfo(
     cwd: configCwdFor(resolvedCwd, row.projectId),
     extraDirs: projectExtraDirs(resolvedCwd, row.projectId),
   });
+  const projectedHarnessPrompt = readTranscriptHeaderHarnessPrompt(sessionId);
+  const projectedRemote = readTranscriptHeaderRemote(sessionId);
   // 只借 toolsForMode/buildSubagentTools 的组装逻辑：它们的 execute 闭包
-  // 运行期才解引用 run，投影下这些闭包永远不会被调用。
+  // 运行期才解引用 run，投影下这些闭包永远不会被调用。身份字段必须与真实
+  // run 同口径，否则扩展工具组（如跨会话工具）的注册条件会漂移，token 读数
+  // 与物化后的工具表对不上。
   const stub = {
+    sessionId,
+    threadId,
+    cwd: resolvedCwd,
+    persistedCwd: row.cwd,
+    projectId: row.projectId ?? null,
+    remoteTarget: projectedRemote,
+    harnessSystemPrompt: projectedHarnessPrompt,
+    controlDepth: controlDepthOf(sessionId),
     mode: projectedMode,
     planning: projectedMode === "plan" ? "planning" : "inactive",
     appMode: projectedAppMode,
@@ -2089,7 +2140,6 @@ export async function projectContextInfo(
     subagentTools: [],
   } as unknown as Running;
   stub.subagentTools = buildAgentExtensions(stub, baseTools, definitions);
-  const projectedHarnessPrompt = readTranscriptHeaderHarnessPrompt(sessionId);
 
   return contextInfoFrom({
     model,

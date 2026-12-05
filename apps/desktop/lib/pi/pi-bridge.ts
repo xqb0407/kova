@@ -1105,10 +1105,14 @@ export type PiQuestionSettings = {
   planMode: PiQuestionWaitMode;
 };
 
-/** 子智能体并发设置（事实源在 sidecar kv pi.subagentMaxConcurrency） */
+/** 智能体运行设置（事实源在 sidecar kv pi.subagentMaxConcurrency / pi.backgroundTasks*） */
 export type PiSubagentSettings = {
   /** 单会话同时运行的子智能体上限（sidecar 钳制 [1, 16]，默认 8） */
   maxConcurrency: number;
+  /** 后台任务总开关（默认 false；关 = Task 工具不下发 runInBackground 参数） */
+  backgroundTasksEnabled: boolean;
+  /** 完成回投方式：auto = 空闲时自动续一轮；inbox = 只写 Inbox */
+  backgroundTaskReport: "auto" | "inbox";
 };
 
 /** 沙箱配置（事实源在 sidecar kv pi.sandbox；V1 只有 off/workspace 两档） */
@@ -1788,6 +1792,8 @@ export type PiResponse =
         modelId?: string;
         description?: string;
         status: string;
+        /** 运行模式：detached = 后台任务（旧 sidecar 缺省 = attached） */
+        mode?: "attached" | "detached";
         startedAt: number;
         completedAt?: number;
         turns: number;
@@ -1806,6 +1812,11 @@ export type PiResponse =
       ok: boolean;
       /** true = 委派已结束，本次消息触发了 resume 续聊 */
       resumed: boolean;
+    }
+  | {
+      type: "subagent_stop_result";
+      delegationId: string;
+      ok: boolean;
     };
 
 /**
