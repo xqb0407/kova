@@ -46,6 +46,7 @@ import {
 import { piSessionIdForThread } from "@/lib/pi/pi-thread-adapter";
 import { ThreadViewport } from "./thread-viewport";
 import { DelegationSourceNote } from "./delegation-source-note";
+import { RunRecoveryNote } from "./run-recovery-note";
 import { TurnSlot, TurnTimingRecorder } from "./turn-summary";
 import { ViewportScrollManager } from "./viewport-scroll-manager";
 import { PromoteTopAnchor } from "./promote-top-anchor";
@@ -346,6 +347,9 @@ export const Thread = memo(function Thread({
               会随最后一条消息位置浮动——首轮重试在用户气泡下方、轮中重试在 AI 气泡
               下方，同一重试周期里两处接力跳动。锚进 footer 后位置恒定（与排队条
               同区），气泡内的加载行在重试期间照旧让位（见 AssistantWorkingIndicator） */}
+          {/* 崩溃恢复：贴 composer 上方（与重试/排队条同区），手动模式点「继续」，
+              auto 模式只做短暂提示；user_stop 不产生 pendingRun，不会出现。 */}
+          <RunRecoveryNote />
           <RetryMarker />
           {/* 分享选择模式：composer 上方的全选/生成分享条（空闲时渲染 null） */}
           <ShareSelectionToolbar />

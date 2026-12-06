@@ -259,7 +259,7 @@ export function makeSummaryMessage(summary: string): AgentMessage {
 export const MAX_LENGTH_CONTINUES = 3;
 
 /** 自动续跑的原因（决定注入消息的措辞与日志） */
-export type ContinuationReason = "length" | "stream";
+export type ContinuationReason = "length" | "stream" | "restart";
 
 /** 该轮是否为"截断且无 toolCall"——需要注入续跑消息才成立 */
 export function needsLengthContinuation(message: AgentMessage): boolean {
@@ -336,13 +336,18 @@ export function makeAutoContinueMessage(
   const opener =
     reason === "stream"
       ? "上一条回复在传输中被中断（网关/网络原因，不是你的问题，也不是用户的指令）。"
-      : "上一条回复因达到输出 token 上限被截断，任务尚未完成。";
+      : reason === "restart"
+        ? "上一次执行因应用重启或崩溃被中断（不是用户的指令）。"
+        : "上一条回复因达到输出 token 上限被截断，任务尚未完成。";
   const closing =
     reason === "stream"
       ? "请从中断处直接继续输出，不要重复已输出的内容，也不要道歉或评论这次中断；" +
         "如果接下来需要产出文件或其他成果，立即发起对应的工具调用。"
-      : "请从中断处直接继续，不要重复已输出的内容，也不要道歉或评论这次截断；" +
-        "如果接下来需要产出文件或其他成果，立即发起对应的工具调用。";
+      : reason === "restart"
+        ? "请基于当前上下文继续完成任务：已完成的步骤不要重复，未完成的继续；" +
+          "如果工作其实已经完成，直接给出结论。不要道歉或评论这次中断。"
+        : "请从中断处直接继续，不要重复已输出的内容，也不要道歉或评论这次截断；" +
+          "如果接下来需要产出文件或其他成果，立即发起对应的工具调用。";
   return {
     role: "user",
     content: [
