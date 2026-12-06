@@ -449,6 +449,62 @@ describe("load() 幂等（卡死回归）", () => {
   });
 });
 
+// —— 重挂播种（运行态分叉回归）——
+// 现场：侧边栏显示会话在跑，点进去输入框却是「发送」，切走再切回才恢复。
+// 归因：已加载过的控制器切回时不再随订阅播种快照，而 load() 的冷读回程可能
+// 被更晚的流式事件水位判为 overtaken 丢弃（applySnapshot），runStatus 与在飞
+// partial 就停在切走前。订阅重建必须无条件先取一份权威快照。
+describe("connect() 重挂播种（运行态分叉回归）", () => {
+  it("已加载的控制器重新订阅：以订阅播种的权威快照纠正 runStatus", async () => {
+    // 模拟真实 client 的 snapshot-first：includeSnapshot !== false 时立即派发
+    // 一份快照（对应 pi-client-base.subscribe → refreshNow）
+    let status: "idle" | "running" = "idle";
+    const includeSnapshots: (boolean | undefined)[] = [];
+    const client = {
+      getThread: async () =>
+        ({
+          metadata: { id: "thread-1", status },
+          messages: [],
+          seq: 1,
+        }) as unknown as PiThreadSnapshot,
+      subscribe: (
+        _threadId: string,
+        listener: (event: PiClientEvent) => void,
+        options?: { includeSnapshot?: boolean },
+      ) => {
+        includeSnapshots.push(options?.includeSnapshot);
+        if (options?.includeSnapshot !== false) {
+          listener({
+            type: "snapshot",
+            threadId: "thread-1",
+            seq: 2,
+            snapshot: {
+              metadata: { id: "thread-1", status },
+              messages: [],
+              seq: 2,
+            },
+          } as unknown as PiClientEvent);
+        }
+        return () => {};
+      },
+      sendMessage: async () => {},
+      truncateToSeq: async () => {},
+    } as unknown as PiClient;
+
+    const controller = new PiThreadController(client, "thread-1");
+    await controller.load();
+    expect(controller.getStateSnapshot().loadState).toBe("loaded");
+    expect(controller.getStateSnapshot().runStatus).toBe("idle");
+
+    // 切走后会话在后台跑起来：重新订阅必须拿到 running 权威态
+    status = "running";
+    const disconnect = controller.connect();
+    expect(includeSnapshots).toEqual([true]);
+    expect(controller.getStateSnapshot().runStatus).toBe("running");
+    disconnect();
+  });
+});
+
 
 // —— 引用（SelectionToolbar「询问」）——
 // 库把引用放在 AppendMessage.metadata.custom.quote（不占 content）。发送前
