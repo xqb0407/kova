@@ -50,7 +50,7 @@ async function hostTool(kind: string, params: Record<string, unknown>, _opts?: R
   if (kind !== "tool") throw new Error(`e2e transport only handles kind=tool, got ${kind}`);
   toolCalls.push({ name: String(params.name), params });
   const { handleTool } = await import(
-    "../../../../electron/main/tool-exec"
+    "../../../../apps/electron/main/tool-exec"
   );
   return handleTool(`e2e-${toolCalls.length}`, params);
 }
