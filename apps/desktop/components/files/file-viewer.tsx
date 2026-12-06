@@ -77,8 +77,10 @@ import {
   checkRichMarkdown,
   type RichFallbackReason,
 } from "@/lib/markdown/rich-markdown";
+import { repairEscapedMarkdown } from "@/lib/markdown/escaped-markdown";
 import { readNoteIcon, setNoteIcon } from "@/lib/markdown/note-icon";
 import { convertMarkdownFileToNative } from "@/lib/notes/migrate-markdown";
+import { repairEscapedNativeNote } from "@/lib/notes/native-markdown";
 import {
   PlateMarkdownEditor,
   type PlateMarkdownEditorHandle,
@@ -329,15 +331,21 @@ const ViewerBody: FC<{
       if (!alive) return;
       if (!r) setLoad({ status: "error" });
       else {
+        // agent 生成的 Markdown 偶发整篇模板转义（\`\`\` / 行尾 \）：
+        // 查看器按修好的文本渲染；用户一旦编辑，自动保存会把修复落盘。
+        const text =
+          kind === "markdown"
+            ? repairEscapedMarkdown(r.content).text
+            : r.content;
         setLoad({
           status: "ready",
-          text: r.content,
+          text,
           truncated: r.truncated,
           binary: r.binary,
         });
         // 笔记标题惰性写入元数据（@ 选择器按标题搜索用）；非 markdown 不派生
         if (metaEnabled && MARKDOWN_RE.test(name)) {
-          void syncNoteTitle(cwd, rel, deriveNoteTitle(r.content, name));
+          void syncNoteTitle(cwd, rel, deriveNoteTitle(text, name));
         }
       }
     });
@@ -761,7 +769,21 @@ const NativeNoteBody: FC<{
     firstParseRef.current = parseNativeNote(initial);
   }
   const firstParse = firstParseRef.current;
-  const initialNote = firstParse.ok && !truncated ? firstParse.note : null;
+  // 旧迁移留下的模板转义笔记：blocks 里围栏已退化成段落，用修好的
+  // Markdown 缓存重建一次（含内联代码/表格）。只对 kova-docs 生成且全部
+  // 是可逆标准块的笔记生效，重建后落盘一次，AI 检索读到的缓存也一起修好。
+  const initialRepairRef = useRef<NativeNoteFile | null | undefined>(undefined);
+  if (initialRepairRef.current === undefined) {
+    initialRepairRef.current =
+      firstParse.ok && !truncated
+        ? repairEscapedNativeNote(firstParse.note)
+        : null;
+  }
+  const initialRepair = initialRepairRef.current;
+  const initialNote =
+    firstParse.ok && !truncated
+      ? (initialRepair ?? firstParse.note)
+      : null;
 
   const [note, setNote] = useState<NativeNoteFile | null>(initialNote);
   const noteRef = useRef<NativeNoteFile | null>(initialNote);
@@ -853,6 +875,17 @@ const NativeNoteBody: FC<{
     [scheduleSave],
   );
 
+  // 转义修复一次性落盘：重建的 blocks/markdown 已挂在 initialNote 上，
+  // 这里只是触发自动保存，让磁盘与 AI 检索缓存跟上（不再重复重建）。
+  const repairPersistedRef = useRef(Boolean(initialRepair));
+  useEffect(() => {
+    if (!repairPersistedRef.current) return;
+    repairPersistedRef.current = false;
+    const current = noteRef.current;
+    if (!current || blockedRef.current) return;
+    applyPatch({ blocks: current.blocks, markdown: current.markdown });
+  }, [applyPatch]);
+
   // 文件名是标题的事实源：外部改名/迁移遗留的 envelope.title 在打开时校正。
   // 这是元数据修复，不碰 blocks；失败也不阻塞编辑。
   useEffect(() => {
@@ -928,7 +961,8 @@ const NativeNoteBody: FC<{
     }
     if (dirtyRef.current) return;
     if (bodyRef.current?.contains(document.activeElement)) return;
-    const next = { ...parsed.note, title: baseTitle };
+    const repaired = repairEscapedNativeNote(parsed.note) ?? parsed.note;
+    const next = { ...repaired, title: baseTitle };
     noteRef.current = next;
     setNote(next);
     setExternalError(null);

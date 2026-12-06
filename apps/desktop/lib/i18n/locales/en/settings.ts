@@ -998,6 +998,18 @@ export const enSettings: typeof zhSettings = {
     footer:
       "Background tasks share the concurrency cap with foreground subagents; stopping the chat doesn't cancel them — stop them from the subagent panel.",
   },
+  crashRecovery: {
+    title: "Crash recovery",
+    desc: "After a crash or restart, interrupted chats can pick up where they stopped instead of starting over.",
+    mode: "Recovery mode",
+    modeDesc:
+      "Auto only retries model requests from the last 30 minutes; side-effect tools such as shell commands and file edits are never replayed automatically.",
+    off: "Off",
+    manual: "Prompt only",
+    auto: "Auto (default)",
+    footer:
+      "Stop or a normal app quit never auto-resumes; only crashes or abnormal termination do. Changes apply immediately.",
+  },
   ptc: {
     title: "Programmatic tool calling (PTC)",
     beta: "Beta",

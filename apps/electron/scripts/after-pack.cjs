@@ -6,15 +6,20 @@
  *    main/automation-service.ts 的 candidates）；带 host 三元组的那份是构建/
  *    冒烟中间产物，extraResources 的 !kova-*-filter 负责把它挡在包外——
  *    否则一份 ~90-100MB 的二进制背两遍，压缩后每个仍多 ~40MB（mac dmg
- *    实测 +87MB）。这里兜底防回归：三元组副本再次出现、或别名没进包，
- *    直接 fail 打包，而不是默默背着一堆死重量发版。
- * 2.（仅 macOS）ad-hoc 深签。为什么不用 hardened runtime（旧桌面壳
- *    release.md 的写法）：Electron 自己加载「Electron Framework.framework」，
- *    而 ad-hoc 签名没有 Team ID，runtime 的 library validation 会让 dyld
- *    直接拒载（实测报 "different Team IDs"）。旧桌面壳没有这个问题（用的是
- *    系统 WebKit）。所以口径 = **纯 ad-hoc 深签**：封印自洽（codesign
- *    --verify --deep --strict 通过），未公证的首次打开仍需一次 GUI 引导
- *    （与旧桌面壳版一致）。
+ *    实测 +87MB）。这里兜底防回归：三元组副本再次出现、别名没进包、或
+ *    sidecar 架构与目标包不一致（Intel 包混进 arm64 侧车），直接 fail 打包，
+ *    而不是默默背着一堆死重量或发一个跑不起来的包。
+ * 2.（仅 macOS）签名兜底。正常发版由 electron-builder 用 CSC_LINK /
+ *    CSC_NAME 指定的固定证书签名（Apple Development 或自签名均可）：
+ *    应用内更新（Squirrel.Mac）会把更新包的 designated requirement 与当前
+ *    运行的应用比对，ad-hoc 的 requirement 是 cdhash、每次构建都会变，所以
+ *    必须让签名身份跨版本稳定。TCC（屏幕录制/麦克风/自动化等）授权也按这个
+ *    身份记，换身份等于换应用。
+ *    没配签名身份时（本地开发构建）才在这里做 ad-hoc 深签，保证 ARM 机器能跑。
+ *    此时不要开 hardened runtime：ad-hoc 没有 Team ID，Electron 加载
+ *    Electron Framework 时 library validation 会让 dyld 直接拒载（实测报
+ *    "different Team IDs"）。封印自洽（codesign --verify --deep --strict
+ *    通过），未公证的首次打开仍需一次 GUI 引导。
  */
 const { execFileSync } = require("node:child_process");
 const { chmodSync, existsSync, readdirSync } = require("node:fs");
@@ -96,13 +101,43 @@ function checkPackagedBinaries(context) {
         `${duplicates.join("、")}。检查 electron-builder extraResources 的 !kova-*- filter`,
     );
   }
-  console.log(`[after-pack] binaries 校验通过（仅稳定别名）：${entries.join("、")}`);
+  // 双架构包必须各装各的 sidecar：Intel 包里混进 arm64 侧车会在 spawn 时报
+  // "Bad CPU type in executable"。extraResources 按 binaries/<os>-<arch> 取，
+  // 这里兜底断言，配置写错直接 fail，不发坏包。
+  if (context.electronPlatformName === "darwin") {
+    const expected = context.arch === 1 ? "x86_64" : context.arch === 3 ? "arm64" : null;
+    if (expected) {
+      for (const alias of SIDECAR_ALIASES) {
+        const binPath = path.join(binariesDir, alias);
+        const arches = execFileSync("lipo", ["-archs", binPath], { encoding: "utf8" })
+          .trim()
+          .split(/\s+/);
+        if (!arches.includes(expected)) {
+          throw new Error(
+            `[after-pack] sidecar 架构不匹配：${alias} 是 ${arches.join("/")}，目标 ${expected}。` +
+              `检查 extraResources 是否按 binaries/<os>-<arch> 取目录`,
+          );
+        }
+      }
+    }
+  }
+  console.log(`[after-pack] binaries 校验通过（仅稳定别名、架构匹配）：${entries.join("、")}`);
+}
+
+/** 是否配置了正式签名身份：有的话交给 electron-builder 在 afterPack 之后签 */
+function hasSigningIdentity(context) {
+  if (process.env.CSC_LINK?.trim() || process.env.CSC_NAME?.trim()) return true;
+  return Boolean(context.packager?.platformSpecificBuildOptions?.identity);
 }
 
 exports.default = async function afterPack(context) {
   checkPackagedBinaries(context);
   fixSpawnHelperPerms(context);
   if (context.electronPlatformName !== "darwin") return;
+  if (hasSigningIdentity(context)) {
+    console.log("[after-pack] 已配置签名身份，跳过 ad-hoc 兜底（交给 electron-builder 签名）");
+    return;
+  }
   const appName = context.packager.appInfo.productFilename + ".app";
   const appPath = path.join(context.appOutDir, appName);
   execFileSync("codesign", ["--force", "--deep", "-s", "-", appPath], { stdio: "inherit" });

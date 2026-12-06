@@ -42,11 +42,27 @@ export function decideCompletion(body) {
     .filter((m) => m?.role === "user")
     .map((m) => textOf(m.content))
     .join("\n");
+  // 标记只看「最后一条用户消息」：多轮会话里早期 prompt 的标记不能命中本轮
+  const lastUserText =
+    messages
+      .filter((m) => m?.role === "user")
+      .map((m) => textOf(m.content))
+      .at(-1) ?? "";
 
   if (systemText.includes("生成简短会话标题") || userText.startsWith("User Prompt:")) {
-    return { text: userText.includes(CHILD_MARKER) ? "E2E 子会话" : "E2E 父会话" };
+    if (lastUserText.includes(CHILD_MARKER)) return { text: "E2E 子会话" };
+    // 运行中切回复现用例：两个快速会话各自稳定标题，便于侧栏按标题定位
+    if (lastUserText.includes("E2E_QUICK_A")) return { text: "E2E A" };
+    if (lastUserText.includes("E2E_QUICK_B") || lastUserText.includes("E2E_SLOW_RUN")) {
+      return { text: "E2E B" };
+    }
+    return { text: "E2E 父会话" };
   }
-  if (userText.includes(CHILD_MARKER)) return { text: "42" };
+  if (lastUserText.includes(CHILD_MARKER)) return { text: "42" };
+  if (lastUserText.includes("E2E_QUICK_A")) return { text: "A ready" };
+  if (lastUserText.includes("E2E_QUICK_B")) return { text: "B ready" };
+  // 慢轮：持续输出几十秒，用于「切走 >30s 后后台起跑、再切回」的 UI 复现
+  if (lastUserText.includes("E2E_SLOW_RUN")) return { slow: true };
 
   const assistantCalls = messages
     .filter((m) => m?.role === "assistant" && Array.isArray(m.tool_calls))
@@ -135,6 +151,27 @@ export function startMockOpenAI({ log = () => {} } = {}) {
       };
       const send = (choices) => res.write(`data: ${JSON.stringify({ ...base, choices })}\n\n`);
       send([{ index: 0, delta: { role: "assistant", content: null }, finish_reason: null }]);
+      if (decision.slow) {
+        // 慢轮：每 400ms 一块、约 60s；客户端 abort（res 关闭）即停。
+        // 注意不要用 req.destroyed 判停——请求体读完被 autoDestroy 后它就已为 true，
+        // 会让慢轮瞬间结束。
+        try {
+          for (let i = 0; i < 150 && !res.writableEnded && !res.destroyed; i += 1) {
+            send([
+              { index: 0, delta: { content: `chunk ${i} ` }, finish_reason: null },
+            ]);
+            await new Promise((r) => setTimeout(r, 400));
+          }
+          if (!res.writableEnded) {
+            send([{ index: 0, delta: {}, finish_reason: "stop" }]);
+            res.write("data: [DONE]\n\n");
+            res.end();
+          }
+        } catch {
+          /* 客户端中止 */
+        }
+        return;
+      }
       if (decision.toolCall) {
         toolCallSeq += 1;
         send([

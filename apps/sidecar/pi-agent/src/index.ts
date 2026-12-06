@@ -70,6 +70,7 @@ import { initSandboxConfig } from "./permissions/sandbox-config";
 import { initShellPolicy } from "./permissions/shell-policy";
 import { initSubagentState } from "./subagent/subagent-definitions";
 import { initSubagentSettings } from "./subagent/settings";
+import { initCrashRecoverySettings } from "./durability/settings";
 import { pruneActivityFiles } from "./subagent/activity-store";
 import { sweepOrphanTaskDirs } from "./sessions/sessions";
 import { initSkillsState } from "./skills/skills";
@@ -254,6 +255,8 @@ async function main() {
     await initSubagentState();
     // 子智能体并发上限同走 kv（Task/resume 执行时实时读，必须在闸门放行前恢复）
     await initSubagentSettings();
+    // 崩溃恢复模式同走 kv（写账本/恢复决策实时读，设置页翻转即时生效）
+    await initCrashRecoverySettings();
     // shell 操作分类解析器：Plan/Goal 只读门控与 Agent 手写拦截都依赖它。
     // 失败只降级到保守扫描，不阻断启动。
     await initShellPolicy();

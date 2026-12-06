@@ -11,6 +11,7 @@ import type {
   McpPromptMeta,
   McpResourceMeta,
   McpResourceTemplateMeta,
+  RunResumeResult,
   SessionSummary,
   UsageTotals,
 } from "pi-protocol";
@@ -1113,6 +1114,8 @@ export type PiSubagentSettings = {
   backgroundTasksEnabled: boolean;
   /** 完成回投方式：auto = 空闲时自动续一轮；inbox = 只写 Inbox */
   backgroundTaskReport: "auto" | "inbox";
+  /** 崩溃恢复模式：off = 不记录；manual = 只提示；auto = 模型请求自动重试 */
+  crashRecovery: "off" | "manual" | "auto";
 };
 
 /** 沙箱配置（事实源在 sidecar kv pi.sandbox；V1 只有 off/workspace 两档） */
@@ -1508,6 +1511,13 @@ export type PiResponse =
   | { type: "search_history_cleared" }
   | { type: "search_history_added" }
   | { type: "running"; sessionIds: string[] }
+  | {
+      type: "run_resume";
+      result: RunResumeResult;
+      sessionId?: string;
+      runId?: string;
+      requestId?: string;
+    }
   | { type: "session"; sessionId: string; threadId: string }
   | { type: "forked"; sessionId: string }
   /** 交接至新对话：新会话 id + 源会话是否已归档 */

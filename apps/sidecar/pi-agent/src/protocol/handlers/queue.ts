@@ -92,7 +92,7 @@ export const handlers: Record<string, CommandHandler> = {
       if (active) {
         // promote 的主动中止必须让队首继续跑：收尾段据此跳过「Stop 暂停队列」
         active.preserveQueueOnStop = true;
-        abortRun(active, entry.threadId);
+        abortRun(active, entry.threadId, "superseded");
       }
     }
     send({ id: reqId, type: "queue_promoted", requestId });

@@ -291,6 +291,16 @@ export const zhChat = {
   thread: {
     scrollToBottom: "滚动到底部",
   },
+  runRecovery: {
+    auto: "上次执行被中断，已自动继续",
+    manual: "上次执行被中断",
+    appQuit: "上次在应用退出时中断",
+    restartLimit: "多次重启仍未完成，请发送新消息或新开一轮",
+    continue: "继续",
+    continuing: "正在继续…",
+    unavailable: "当前无法继续，请直接发送一条新消息",
+    failed: "继续失败：{error}",
+  },
   composer: {
     modeAria: "会话模式",
     delegatedFrom: "由会话 {source} 派发 · 完成后结果会回到该会话",

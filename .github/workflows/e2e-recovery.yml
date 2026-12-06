@@ -1,0 +1,71 @@
+# 崩溃恢复 E2E（真实 Electron + 真实 sidecar + mock OpenAI）：
+# - 必跑：auto / tool / appquit（workflow_dispatch 与 nightly 都跑）
+# - 夜间：manual / off（仅 schedule，或手动勾选 include_nightly）
+#
+# 与 ci.yml 同一取舍：不挂 push / pull_request，日常零记录；发版前手动
+# dispatch，或由每晚的 schedule 兜底。
+name: E2E crash recovery
+
+on:
+  workflow_dispatch:
+    inputs:
+      include_nightly:
+        description: "同时跑 manual / off"
+        type: boolean
+        default: false
+  schedule:
+    # 02:30 Asia/Shanghai（GitHub cron 是 UTC）
+    - cron: "30 18 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-crash-recovery
+  cancel-in-progress: false
+
+env:
+  BUN_VERSION: 1.3.14
+  KOVA_SECRET_BACKEND: file
+  KOVA_E2E_PORT: "3108"
+
+jobs:
+  required:
+    name: required (auto + tool + appquit)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      # 与 ci.yml 同款：全新检出没有 next-env.d.ts，desktop 的 PNG 导入需要它。
+      - name: Generate next-env.d.ts (png module declarations)
+        working-directory: apps/desktop
+        run: printf '/// <reference types="next" />\n/// <reference types="next/image-types/global" />\n' > next-env.d.ts
+      - name: Build Electron main
+        run: bun run --filter kova-electron-main build
+      - name: E2E required modes
+        run: bun run --filter kova-electron-main e2e:crash-recovery:required
+
+  nightly:
+    name: nightly (manual + off)
+    if: github.event_name == 'schedule' || inputs.include_nightly == true
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Generate next-env.d.ts (png module declarations)
+        working-directory: apps/desktop
+        run: printf '/// <reference types="next" />\n/// <reference types="next/image-types/global" />\n' > next-env.d.ts
+      - name: Build Electron main
+        run: bun run --filter kova-electron-main build
+      - name: E2E nightly modes
+        run: bun run --filter kova-electron-main e2e:crash-recovery:nightly
