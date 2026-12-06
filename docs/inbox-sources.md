@@ -203,9 +203,9 @@
 
 sidecar：
 
-- `apps/sidecar/pi-agent/src/inbox/store.ts`：`syncExternalInboxItems`
-- `apps/sidecar/pi-agent/src/inbox/items.ts`：`buildExternalInboxItem`
-- `apps/sidecar/pi-agent/src/protocol/handlers/inbox.ts`：`inbox_external_sync`
+- `packages/pi-harness/src/inbox/store.ts`：`syncExternalInboxItems`
+- `packages/pi-harness/src/inbox/items.ts`：`buildExternalInboxItem`
+- `packages/pi-harness/src/protocol/handlers/inbox.ts`：`inbox_external_sync`
 
 渲染层：
 

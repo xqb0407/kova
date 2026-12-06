@@ -1,6 +1,6 @@
 # NOTICE — third-party derived code
 
-This directory (`apps/sidecar/pi-agent/src/vendor/pi-harness/`) contains source code derived from:
+This directory (`packages/pi-harness/src/vendor/pi-harness/`) contains source code derived from:
 
 - **@earendil-works/pi-agent-core** v0.99.2
   - Repository: https://github.com/earendil-works/pi

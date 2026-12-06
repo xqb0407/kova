@@ -79,7 +79,7 @@ prepare/capture 按会话排队串行（`enqueueCheckpoint`）。**先 prepare �
 ### 2.1 模块与目录
 
 ```
-apps/sidecar/pi-agent/src/checkpoint/
+packages/pi-harness/src/checkpoint/
   index.ts        # 协议注册 + 对外命令
   store.ts        # 条目层：manifest + shadow blobs（非 git 仓库的唯一层）
   turn.ts         # 回合层：git 私有索引捕获 + diff + shared 检测（git 仓库才有）
@@ -145,8 +145,8 @@ checkpoint_keep    { threadId, turnId, rel? } → { status }        # 接受改�
 
 | 项 | 位置 | 说明 |
 |---|---|---|
-| sidecar 条目层 store | `apps/sidecar/pi-agent/src/checkpoint/store.ts` | manifest（per-turn 基线/after/ext/stats）+ 影子 blob + 2MiB 上限 + 24 轮裁剪 + symlink 门 + 原子写 + per-session 串行队列；`PI_CHECKPOINT_DIR` 覆盖 |
-| 工具包装 | `apps/sidecar/pi-agent/src/tools/tools.ts` hostTool write/edit 分支 | execute 前 prepare / 成功后 capture；轮键 = `activeTurns` 的 requestId（`registry.currentTurnOf`） |
+| sidecar 条目层 store | `packages/pi-harness/src/checkpoint/store.ts` | manifest（per-turn 基线/after/ext/stats）+ 影子 blob + 2MiB 上限 + 24 轮裁剪 + symlink 门 + 原子写 + per-session 串行队列；`PI_CHECKPOINT_DIR` 覆盖 |
+| 工具包装 | `packages/pi-harness/src/tools/tools.ts` hostTool write/edit 分支 | execute 前 prepare / 成功后 capture；轮键 = `activeTurns` 的 requestId（`registry.currentTurnOf`） |
 | 协议 | `handlers/checkpoint.ts` + protocol.ts | `checkpoint_status / checkpoint_diff / checkpoint_undo`；`delete_session` 随葬清理 |
 | 桌面 turnId 透传 | `pi-client-base`(sessionTurn) → `turn-checkpoints.begin(sid, turnId)` → `pi-checkpoints` 条目/桥 | 老条目无 turnId → 卡片自动退化 |
 | 卡片逐文件回滚 | `components/agent-thread/checkpoint-card.tsx` + `lib/pi/pi-edits.ts` | 影子仓库 diff 行 × 所有权清单按 rel 匹配；仅 undoable 挂回滚钮；拒绝原因人话化（`turnEditUndoError`） |

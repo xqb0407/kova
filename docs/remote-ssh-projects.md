@@ -44,24 +44,24 @@ workspace-store ─────┼─► new_session {cwd, remote} ──► run
 | 修改 `apps/desktop/components/agent-thread/composer.tsx` | WorkspacePill 加「新建远程项目…」入口与远程徽标 |
 | 修改 `apps/desktop/lib/workspace/workspace-store.ts` | recents 兼容远程条目 |
 | 修改 `apps/desktop/lib/pi/pi-runtime/pi-client-base.ts` | `new_session` payload 加 `remote` |
-| 修改 `apps/sidecar/pi-agent/src/protocol/payloads.ts` | `new_session` 类型加 `remote` |
+| 修改 `packages/pi-harness/src/protocol/payloads.ts` | `new_session` 类型加 `remote` |
 
 ## 阶段 C：sidecar SSH 执行核心
 
 | 文件 | 改动 |
 | --- | --- |
-| 新增 `apps/sidecar/pi-agent/src/tools/remote/ssh-exec.ts` | `runSsh()`：统一 `/bin/sh -c` 包装、ControlMaster 复用、keepalive、信号取消、超时 |
-| 新增 `apps/sidecar/pi-agent/src/tools/remote/remote-tool-call.ts` | bash/read/write/edit/task_output/task_stop 远程实现，信封与 Rust 宿主同形 |
-| 修改 `apps/sidecar/pi-agent/src/tools/tools.ts` | `buildTools` 加 `getRemoteTarget` 闭包；`hostTool.execute` 分流；远端跳过沙箱、write-roots 换远端根、secretEnv 置空 |
-| 修改 `apps/sidecar/pi-agent/src/sessions/resolve.ts` | run 上下文存 remoteTarget；转录 header 写 `remote`，恢复时重建 |
+| 新增 `packages/pi-harness/src/tools/remote/ssh-exec.ts` | `runSsh()`：统一 `/bin/sh -c` 包装、ControlMaster 复用、keepalive、信号取消、超时 |
+| 新增 `packages/pi-harness/src/tools/remote/remote-tool-call.ts` | bash/read/write/edit/task_output/task_stop 远程实现，信封与 Rust 宿主同形 |
+| 修改 `packages/pi-harness/src/tools/tools.ts` | `buildTools` 加 `getRemoteTarget` 闭包；`hostTool.execute` 分流；远端跳过沙箱、write-roots 换远端根、secretEnv 置空 |
+| 修改 `packages/pi-harness/src/sessions/resolve.ts` | run 上下文存 remoteTarget；转录 header 写 `remote`，恢复时重建 |
 
 ## 阶段 D：搜索改道与降级面
 
 | 文件 | 改动 |
 | --- | --- |
-| 修改 `apps/sidecar/pi-agent/src/search/project-search.ts` | 远程分支走 `ssh`（spawnSync 保持同步语义） |
-| 修改 `apps/sidecar/pi-agent/src/agent/git-prompt.ts` | 远程 git 快照经 ssh；失败降级「无 git 信息」 |
-| 修改 `apps/sidecar/pi-agent/src/tools/tools.ts`（checkpoint 调用点） | 远程会话跳过逐文件检查点（诚实降级） |
+| 修改 `packages/pi-harness/src/search/project-search.ts` | 远程分支走 `ssh`（spawnSync 保持同步语义） |
+| 修改 `packages/pi-harness/src/agent/git-prompt.ts` | 远程 git 快照经 ssh；失败降级「无 git 信息」 |
+| 修改 `packages/pi-harness/src/tools/tools.ts`（checkpoint 调用点） | 远程会话跳过逐文件检查点（诚实降级） |
 | Renderer 门控 | `isRemoteWorkspace()` 为真隐藏 Git 面板/文件树/检查点卡/本地目录选择器；thread-list 远程徽标 |
 
 ## 安全边界（不随阶段妥协）

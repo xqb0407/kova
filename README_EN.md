@@ -215,7 +215,7 @@ licenses are listed in [NOTICE](./NOTICE) and
   The mirror only proxies **credential-free read traffic** (raw files, release
   archives, source downloads and git clone/fetch; requests carrying
   Authorization/token and git push never touch the mirror — boundary see
-  `apps/sidecar/pi-agent/src/tools/url-mirror.ts`). Availability and returned
+  `packages/pi-harness/src/tools/url-mirror.ts`). Availability and returned
   content of third-party mirrors are the responsibility of their operators —
   evaluate before use.
 - **Third-party dependencies**: the open-source libraries used by this project
