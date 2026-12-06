@@ -14,8 +14,8 @@ import { join } from "node:path";
  * - 慢操作留痕 + lag 心跳归因的接线必须还在（slow-ops.ts）。
  * 哪条红了，就是主进程又开始在主线程干重活（或把归因拆了）。
  */
-/** apps/sidecar/pi-agent/test → 仓库根 */
-const repoRoot = join(import.meta.dir, "..", "..", "..", "..");
+/** packages/pi-harness/test → 仓库根 */
+const repoRoot = join(import.meta.dir, "..", "..", "..");
 const read = (rel: string) => readFileSync(join(repoRoot, rel), "utf8");
 /** 判负断言只应看代码：注释里提到旧实现（如 "statSync"）不该把门禁搞红 */
 const code = (rel: string) =>
@@ -49,7 +49,7 @@ describe("主进程同步阻塞面", () => {
   });
 
   test("sidecar 侧慢命令也自报（长任务必须能从事后日志里认出来）", () => {
-    const src = read("apps/sidecar/pi-agent/src/protocol/protocol.ts");
+    const src = read("packages/pi-harness/src/protocol/protocol.ts");
     expect(src).toContain("MGMT_QUEUE_SLOW_WARN_MS");
     expect(src).toContain("占用串行队列");
   });

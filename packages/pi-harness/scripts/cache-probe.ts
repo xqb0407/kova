@@ -2,7 +2,7 @@
  * 【手工实测脚本，不进 CI】prompt cache 命中率与 warmer 策略的真实端点探测。
  *
  * 用法（仓库根）：
- *   PI_CACHE_WARMING=off bun apps/sidecar/pi-agent/scripts/cache-probe.ts \
+ *   PI_CACHE_WARMING=off bun packages/pi-harness/scripts/cache-probe.ts \
  *     --model custom-agnes/agnes-3.0-flash [--ttl 300] [--tokens 20000] [--repeat 3]
  *
  * 四段流程（对齐 warmer 的设计假设，逐段给 PASS/FAIL 结论）：

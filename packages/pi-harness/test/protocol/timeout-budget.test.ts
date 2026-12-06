@@ -23,8 +23,8 @@ import { MCP_AUTH_URL_TIMEOUT_MS, MCP_CONNECT_TIMEOUT_MS } from "../../src/mcp/m
  * 新增慢命令只改那张表；哪条断言红了，就是哪层又开始各写各的。
  */
 
-/** apps/sidecar/pi-agent/test/protocol → 仓库根 */
-const repoRoot = join(import.meta.dir, "..", "..", "..", "..", "..");
+/** packages/pi-harness/test/protocol → 仓库根 */
+const repoRoot = join(import.meta.dir, "..", "..", "..", "..");
 const read = (rel: string) => readFileSync(join(repoRoot, rel), "utf8");
 const toNumber = (literal: string) => Number(literal.replace(/_/g, ""));
 

@@ -85,7 +85,7 @@ beforeAll(async () => {
   await initShellPolicy();
   setTransport(async (kind: string, params: Record<string, unknown>, _opts?: RpcOptions) => {
     if (kind !== "tool") throw new Error(`unexpected transport kind: ${kind}`);
-    const { handleTool } = await import("../../../../electron/main/tool-exec");
+    const { handleTool } = await import("../../../../apps/electron/main/tool-exec");
     return handleTool(`e2e-${Date.now()}`, params);
   });
 });

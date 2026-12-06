@@ -1,6 +1,6 @@
 /**
  * 知识库工具模拟（零模型额度）：
- *   bun run --filter pi-agent-sidecar sim:kb
+ *   bun run --filter pi-harness sim:kb
  *
  * 真 sidecar 进程 + 本地脚本化 OpenAI 兼容端点。脚本扮演模型，依次调用
  * kb_search → kb_read → kb_write，验证 agent 工具链路和资料库落盘，不请求

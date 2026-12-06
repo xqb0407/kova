@@ -26,7 +26,7 @@ const scriptDir = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(scriptDir, "../../..");
 const electronDir = join(repo, "apps", "electron");
 const sidecarDir = join(repo, "apps", "sidecar", "pi-agent");
-const fakeServer = join(sidecarDir, "test", "fake-mcp-server.mjs");
+const fakeServer = join(repo, "packages", "pi-harness", "test", "fake-mcp-server.mjs");
 const devUrl = process.env.KOVA_DEV_URL ?? "http://localhost:3000";
 const keep = process.env.KEEP === "1";
 
