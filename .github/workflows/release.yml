@@ -8,9 +8,11 @@
 #   → 各构建 job 打包完直接 `gh release upload` 传进该 draft（--clobber 可重跑）
 #   → 无汇总 job、无 artifact 存储占用。
 #
-# 签名口径：mac 包在打包流程里做 ad-hoc 深签（apps/electron/scripts/after-pack.cjs，
-# 不加 hardened runtime——Electron 自带 Framework 在 ad-hoc 下会被 dyld 拒载）；
-# 未公证 → 首次打开一次 GUI 引导。Win 未签名 → SmartScreen 提示（与旧版一致）。
+# 签名口径：mac 包由 electron-builder 用 secrets 里的固定证书签名
+# （MAC_CSC_LINK / MAC_CSC_KEY_PASSWORD / MAC_CSC_NAME，Apple Development 或
+# 自签名均可）。稳定签名身份是 macOS 应用内更新（Squirrel.Mac）和 TCC 授权
+# 跨版本保留的前提；没有 secrets 时 after-pack.cjs 回退 ad-hoc 深签（只能网页
+# 下载安装）。仍未公证 → 首次打开一次 GUI 引导。Win 未签名 → SmartScreen 提示。
 #
 # 用法：node scripts/release.mjs <版本号>（推 tag 触发）；也可在 Actions 页手动
 # workflow_dispatch（此时 tag 取 apps/electron/package.json 的版本，即 v<version>）。
@@ -74,15 +76,33 @@ jobs:
         # node-pty 1.1.x 自带 prebuilds/<plat>-<arch>/pty.node（N-API 跨 ABI 通用），
         # 正常无需编译；脚本先校验三个加载位置，缺失才走包自身的 install/postinstall。
         run: node scripts/build-native-deps.mjs
-      - name: Build sidecar + renderer + main
-        run: bun run build:sidecar && bun run build:renderer && bun run build:main
-      - name: Package dmg (ad-hoc signed via afterPack)
-        run: cd apps/electron && ./node_modules/.bin/electron-builder --mac dmg --arm64 --x64
+      - name: Install Rosetta (x64 sidecar smoke)
+        # arm64 runner 交叉编译 x64 sidecar；装 Rosetta 才能跑它的 ping/ACP 冒烟。
+        # 已安装时 softwareupdate 会直接返回；装不上也不阻断（构建脚本会跳过冒烟，
+        # 包内架构仍由 afterPack 断言）。
+        run: sudo softwareupdate --install-rosetta --agree-to-license || true
+      - name: Build sidecar (arm64 + x64) + renderer + main
+        run: bun run build:sidecar && bun run build:sidecar:x64 && bun run build:renderer && bun run build:main
+      - name: Package dmg + zip (stable signing via CSC_*)
+        env:
+          CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          CSC_NAME: ${{ secrets.MAC_CSC_NAME }}
+        # publish 配置只用来生成 latest-mac.yml / app-update.yml；上传由下一步统一做
+        run: cd apps/electron && ./node_modules/.bin/electron-builder --mac dmg zip --arm64 --x64 --publish never
+      - name: Verify macOS signing
+        run: |
+          app="apps/electron/release/mac-arm64/Kova.app"
+          if codesign -dvv "$app" 2>&1 | grep -q "Signature=adhoc"; then
+            echo "::warning::macOS 包为 ad-hoc 签名：站内更新会回退网页下载（检查 MAC_CSC_* secrets）"
+          else
+            codesign -dvv "$app" 2>&1 | grep -E "Authority=|TeamIdentifier=" | head -4
+          fi
       - name: Checksums
         run: |
           cd apps/electron/release
           # 两平台同名会互相覆盖（同一 Release 上只能留一份），平台各一份
-          shasum -a 256 *.dmg | awk '{print $1"  "$2}' > SHA256SUMS-macos.txt
+          shasum -a 256 *.dmg *.zip | awk '{print $1"  "$2}' > SHA256SUMS-macos.txt
           cat SHA256SUMS-macos.txt
       - name: Upload assets to draft release
         shell: bash
@@ -90,8 +110,13 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           cd apps/electron/release
-          gh release upload "${{ needs.prepare.outputs.tag }}" \
-            *.dmg SHA256SUMS-macos.txt --clobber
+          # latest-mac.yml + zip 是 macOS 应用内更新（Squirrel.Mac）的清单与
+          # 更新包，必须和 dmg 在同一个 Release：客户端按 dmg 直链推导 feed
+          # 目录后直接拉取。缺了 latest-mac.yml 会让 macOS 站内升级失效。
+          test -f latest-mac.yml || { echo "latest-mac.yml 未生成：检查 mac.publish / zip 配置"; exit 1; }
+          shopt -s nullglob
+          assets=(*.dmg *.zip latest-mac.yml SHA256SUMS-macos.txt)
+          gh release upload "${{ needs.prepare.outputs.tag }}" "${assets[@]}" --clobber
 
   build-windows:
     needs: prepare

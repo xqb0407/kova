@@ -4,11 +4,17 @@
  * 结果缓存进 kv。
  *
  * 安装动作（PORTING-NOTES 差异）：旧桌面壳用 minisign 包原地替换，格式与
- * Electron 产物不通用。现在 Windows 走 electron-updater：从清单里的 exe
- * 直链推导 Release 目录，拉 latest.yml → 下载 → sha512 校验 → NSIS 静默
- * 安装 → 自动重启。macOS 仍是打开下载页——Squirrel.Mac 要求 Developer ID
- * 签名，当前产物是 ad-hoc 签名，做不到地替换。
+ * Electron 产物不通用。现在 Windows 与 macOS 都走 electron-updater：从清单
+ * 里的安装包直链推导 Release 目录，拉 latest.yml / latest-mac.yml → 下载 →
+ * sha512 校验 → 静默安装 → 自动重启。
+ *
+ * macOS 走 Squirrel.Mac，它要求更新包的 designated requirement 与当前运行
+ * 的应用一致。ad-hoc 签名的 requirement 是随构建变化的 cdhash，所以只有
+ * 固定证书签名（Apple Development / 自签名）的包才走应用内更新；ad-hoc 包
+ * （本地构建、旧版本）回退网页下载。
  */
+import { spawnSync } from "node:child_process";
+import { dirname } from "node:path";
 import { app, shell } from "electron";
 import { kvGet, kvSet, kvDelete } from "./store";
 import { emitToWindows } from "./ipc";
@@ -280,9 +286,13 @@ function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-/** latest.yml 不存在（Release 没带上清单）：这不是网络错误，直接回退网页下载 */
+/** feed 清单不存在（Release 没带上 latest.yml / latest-mac.yml）：不是网络错误，直接回退网页下载 */
 function isMissingFeed(err: unknown): boolean {
-  return (err as { code?: unknown } | null)?.code === "ERR_UPDATER_CHANNEL_FILE_NOT_FOUND";
+  const e = err as { code?: unknown; message?: unknown } | null;
+  if (e?.code === "ERR_UPDATER_CHANNEL_FILE_NOT_FOUND") return true;
+  // electron-updater 在不同平台/版本上报的缺文件错误码不完全一致，消息兜底
+  const message = typeof e?.message === "string" ? e.message : String(err ?? "");
+  return /latest(-mac)?\.yml|channel file not found/i.test(message);
 }
 
 /** 日志里对象直接 String() 会变成 [object Object] */
@@ -296,7 +306,7 @@ function logText(message: unknown): string {
   }
 }
 
-/** macOS / Linux 回退：打开当前平台下载直链（无直链退回下载页） */
+/** 回退：打开当前平台下载直链（无直链退回下载页） */
 async function openDownloadPage(m: CachedManifest | null, current: string): Promise<null> {
   const url = platformDownloadUrl(m) ?? m?.pageUrl ?? `${endpointBase()}/${channelOf(current)}/`;
   emitProgress("download", 0, 0, "打开下载页…");
@@ -309,14 +319,35 @@ async function openDownloadPage(m: CachedManifest | null, current: string): Prom
 let installing = false;
 
 /**
- * Windows 应用内升级：electron-updater（NSIS）。
- * latest.yml 由 electron-builder 随包生成，发布时与 exe / blockmap 一起传到
- * 同一个 Release；feed 目录从清单里的 exe 直链推导，天然跟随 preview/stable
- * 与具体版本，不需要在构建时硬编码渠道地址。
+ * 当前 .app 是否是 ad-hoc 签名。
+ *
+ * Squirrel.Mac 安装更新前会把新包的 designated requirement 与正在运行的应用
+ * 比对。ad-hoc 签名的 requirement 是 cdhash（每次构建都会变），更新包必然
+ * 校验失败；所以只有固定证书签名的包才走 electron-updater。未签名/读不到
+ * 签名信息时也按 ad-hoc 处理，宁可回退下载页，不要触发必然失败的更新。
  */
-async function installWindowsUpdate(): Promise<null> {
+function isAdHocSigned(): boolean {
+  if (process.platform !== "darwin") return false;
+  try {
+    const bundle = dirname(dirname(dirname(app.getPath("exe"))));
+    const result = spawnSync("/usr/bin/codesign", ["-dvv", bundle], { encoding: "utf8" });
+    const output = `${result.stdout ?? ""}\n${result.stderr ?? ""}`;
+    if (result.status !== 0) return true;
+    return /Signature=adhoc/i.test(output);
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Windows / macOS 应用内升级：electron-updater。
+ * latest.yml（Windows）与 latest-mac.yml（macOS）由 electron-builder 随包
+ * 生成，发布时与安装包一起传到同一个 Release；feed 目录从清单里的安装包
+ * 直链推导，天然跟随 preview/stable 与具体版本，不需要在构建时硬编码渠道地址。
+ */
+async function installInAppUpdate(): Promise<null> {
   installing = true;
-  // 只有真正交给 NSIS 安装器后才保持锁；回退网页下载 / 失败都要解锁。
+  // 只有真正交给安装器（NSIS / Squirrel）后才保持锁；回退网页下载 / 失败都要解锁。
   // restoreAutomation 是提前杀 sidecar 后的补偿：没交接成功就把调度器
   // 的 shuttingDown 位复位，否则本次会话的自动化会一直停摆。
   let handedOff = false;
@@ -330,6 +361,12 @@ async function installWindowsUpdate(): Promise<null> {
     if (!m || !isNewer(m.version, current)) {
       await updateCheck({ force: true });
       m = cachedManifest(channel);
+    }
+    // ad-hoc 包的 Squirrel 更新一定校验失败，直接回退下载页（旧版本升级到
+    // 第一个固定签名版本时走的就是这条路）
+    if (process.platform === "darwin" && isAdHocSigned()) {
+      logWarn("[update] ad-hoc signed build, fallback to download page");
+      return openDownloadPage(m, current);
     }
     const feedUrl = releaseDirUrl(platformDownloadUrl(m));
     if (!feedUrl) return openDownloadPage(m, current);
@@ -364,16 +401,16 @@ async function installWindowsUpdate(): Promise<null> {
       try {
         check = await autoUpdater.checkForUpdates();
       } catch (err) {
-        // Release 没带上 latest.yml 不是网络错误：自动退回网页下载，别把
+        // Release 没带上 feed 清单不是网络错误：自动退回网页下载，别把
         // “Cannot find channel …” 这种技术报错甩给用户
         if (isMissingFeed(err)) {
-          logWarn(`[update] latest.yml missing, fallback to download page: ${errorText(err)}`);
+          logWarn(`[update] feed manifest missing, fallback to download page: ${errorText(err)}`);
           return openDownloadPage(m, current);
         }
         logWarn(`[update] checkForUpdates failed: ${errorText(err)}`);
         throw new Error("检查更新包失败，请重试或使用网页下载");
       }
-      // 清单（latest.json）说有新版、feed（latest.yml）却说没有：发版产物不一致，
+      // 清单（latest.json）说有新版、feed 清单却说没有：发版产物不一致，
       // 站内装不了，退回网页下载仍能拿到安装包
       if (!check?.isUpdateAvailable) {
         logWarn("[update] feed has no newer version, fallback to download page");
@@ -386,11 +423,10 @@ async function installWindowsUpdate(): Promise<null> {
         logWarn(`[update] download failed: ${errorText(err)}`);
         throw new Error("更新包下载或校验失败，请重试或使用网页下载");
       }
-      // NSIS 的 --updated 模式发现主进程仍存活时，约 1.3s 后会 taskkill；
-      // 而正常退出收尾要等 automation 最多 2s、worker 最多 6s。两个 sidecar
-      // 都从 resources/binaries 运行，Windows 下会锁住安装目录——先立即收掉，
-      // 让 before-quit 的优雅收尾瞬间完成，避免残留进程卡住文件替换。
-      // 还要停掉后台任务进程组：它们可能握着安装目录里的文件句柄。
+      // Windows：NSIS 的 --updated 模式发现主进程仍存活时，约 1.3s 后会
+      // taskkill；macOS：Squirrel 在应用退出后替换 bundle。两边都先立即收掉
+      // sidecar 与后台任务进程组，避免它们继续握着旧 resources；正常退出收尾
+      // 要等 automation 最多 2s、worker 最多 6s，提前收能让替换立即进行。
       const [{ killAutomationNow, endAutomationShutdown }, { piKillNow }, { stopAllBgTasks }] =
         await Promise.all([
           import("./automation-service"),
@@ -422,12 +458,12 @@ async function installWindowsUpdate(): Promise<null> {
 }
 
 /**
- * 应用内升级入口：Windows 下载并静默安装（成功自动重启）；macOS 打开
- * 下载直链（Squirrel.Mac 需要 Developer ID 签名，当前为 ad-hoc）。
+ * 应用内升级入口：Windows / macOS 下载并静默安装（成功自动重启）；Linux
+ * 回退打开下载直链。macOS 的 ad-hoc 包会退回下载页（见 isAdHocSigned）。
  * 失败时按前端语义抛错，前端会退回清单里的下载直链 / Release 页。
  */
 export async function updateInstall(): Promise<null> {
-  if (process.platform === "win32") {
+  if (process.platform === "win32" || process.platform === "darwin") {
     // 重复触发（典型是页面切回来后又点了一次）不能报错：用户要的是继续
     // 挂到已有下载上，而不是看到“下载失败、去网页下载”。进度快照照常
     // 由事件与 `update_install_status` 提供。
@@ -436,7 +472,7 @@ export async function updateInstall(): Promise<null> {
       return null;
     }
     try {
-      return await installWindowsUpdate();
+      return await installInAppUpdate();
     } catch (err) {
       emitProgress("error", 0, 0, errorText(err));
       throw err;

@@ -50,15 +50,59 @@
   端点可被 kv `update.endpoint` 覆盖（测试与私有部署用，不用改代码）。
 - **清单协议**：`version` + `downloads[platform]`（平台键
   `macos-aarch64` / `macos-x64` / `windows-x64` / `linux-x64`）+ `pageUrl`。
-- **安装动作**：发现新版本 → 应用内提示。Windows 走 `electron-updater`：
-  从清单里的 exe 直链推导 Release 目录，拉 `latest.yml` → 下载 → sha512 校验 →
-  NSIS 静默安装 → 自动重启；macOS 仍打开对应平台下载直链（Squirrel.Mac 要求
-  Developer ID 签名，当前产物是 ad-hoc 签名），下载安装由用户完成。
+- **安装动作**：发现新版本 → 应用内提示。Windows 与 macOS 都走
+  `electron-updater`：从清单里的安装包直链推导 Release 目录，Windows 拉
+  `latest.yml`、macOS 拉 `latest-mac.yml` → 下载 → sha512 校验 → 静默安装 →
+  自动重启（NSIS / Squirrel.Mac）。
+  - macOS 的 Squirrel.Mac 会比对更新包与当前应用的 designated requirement，
+    所以只有**固定证书签名**的包能走站内更新；ad-hoc 包（本地构建、旧版本）
+    自动回退打开下载直链，由用户手动安装一次。从 ad-hoc 升级到第一个固定
+    签名版本走的就是这条路，之后不再需要手动装。
+  - macOS 更新产物必须包含 `zip` target 与 `latest-mac.yml`，与 dmg 放在同一
+    Release；缺了会回退网页下载。
 - **发布产物**：Windows Release 必须上传 `latest.yml`（`electron-builder` 依据
   `win.publish` 配置生成，release workflow 会自动带上），与 exe 同目录；
-  `*.blockmap` 一并上传用于差分下载，缺了只会退化为整包下载。Release 缺
-  `latest.yml`（或 feed 版本不比当前新）时，站内升级会自动回退到网页下载。
+  `*.blockmap` 一并上传用于差分下载，缺了只会退化为整包下载。macOS 的 `zip`
+  与 `latest-mac.yml` 同样由 workflow 自动上传。Release 缺 feed 清单（或 feed
+  版本不比当前新）时，站内升级会自动回退到网页下载。
 - **实现**：`apps/electron/main/update.ts`（清单拉取/节流/缓存 + 安装分流）。
+
+## macOS 代码签名
+
+macOS 按**代码签名身份**（designated requirement）记 TCC 授权，Squirrel.Mac
+也按它校验更新包。ad-hoc 签名的 requirement 是 cdhash，每次构建都会变：
+屏幕录制/麦克风/自动化等授权每次更新都会失效，站内更新也装不上。
+
+因此 macOS 需要一张**跨版本固定**的签名证书：
+
+- 已有 `Apple Development: <Apple ID> (<TeamID>)` 的可以直接用；没有的话可用
+  自签名证书（Keychain Access → 证书助理 → 创建证书，类型选 Code Signing，
+  再把证书设为信任）。生成/信任只需一次。
+- 导出 p12（证书 + 私钥），配置仓库 Secrets：
+  - `MAC_CSC_LINK`：p12 的 base64（`base64 -i cert.p12 | pbcopy`）
+  - `MAC_CSC_KEY_PASSWORD`：导出时设置的密码
+  - `MAC_CSC_NAME`：`security find-identity -v -p codesigning` 里的完整名称
+- 没有配置时 `after-pack.cjs` 回退 ad-hoc 深签，本地开发仍可打包；但 macOS
+  只能网页下载安装，且每次更新会重新弹 TCC 授权。
+- 证书续期时保持同一 Apple ID / Team（CN 不变），designated requirement 不变，
+  TCC 授权可以继续沿用；换证书/换 Team 会有一次重新授权。
+- 仍未公证：首次安装（或从 ad-hoc 升级到固定签名的第一个版本）仍需在
+  「隐私与安全性」里放行一次；之后的应用内更新由 Squirrel.Mac 清 quarantine，
+  不再弹 Gatekeeper。要彻底免掉首装提示，需要 Developer ID + notarize。
+- Apple Development 证书按 Apple 条款属于开发用途；公开分发若在意合规，正式版
+  仍应换 Developer ID。当前方案解决的是应用内更新与 TCC 授权保留，不解决首装
+  的 Gatekeeper 提示。
+
+## macOS 双架构包
+
+- sidecar 产物按架构分开：`apps/electron/binaries/mac-arm64/` 与
+  `binaries/mac-x64/`；`electron-builder` 的 `extraResources` 用
+  `binaries/${os}-${arch}` 各取各的，三元组副本留在根目录、不参与打包。
+- CI 在 arm64 runner 上原生构建 arm64（`bun run build:sidecar`），再用
+  `bun run build:sidecar:x64` 交叉编译 x64；装了 Rosetta 时会对 x64 产物跑
+  ping/ACP 冒烟，`after-pack.cjs` 还会断言包内 sidecar 架构与目标一致
+  （Intel 包里混进 arm64 侧车会直接 fail）。
+- 本地 `scripts/build-release.sh` 只打当前主机架构；双架构发布走 CI。
 
 ## 版本与依赖审计
 
