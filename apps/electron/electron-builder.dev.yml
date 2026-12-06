@@ -17,13 +17,11 @@ files:
   - "!**/*.map"
 extraResources:
   # sidecar 二进制必须在 asar 之外（可执行文件）——宿主经 process.resourcesPath/binaries 拉起。
-  # filter 是保险：万一有人在 binaries/ 里跑过侧车（本机模式会落下 *.db 与 sessions/），
-  # 不让这些运行残留进包。
-  # 只打宿主实际拉起的稳定别名（kova-worker / kova-automation）：带 host 三元组的那份
-  # 是构建/冒烟用的中间产物，进包等于把同一份 ~90-100MB 的二进制背两遍
-  # （实测压缩后每个仍多 ~40MB，dmg 因此 +87MB）。
-  # filter 失守有兜底：scripts/after-pack.cjs 会断言包内只有稳定别名，出现直接 fail。
-  - from: binaries
+  # 按目标架构取 binaries/mac-<arch>/（dev 构建默认 arm64），只打本架构的
+  # kova-worker / kova-automation；三元组副本留在根目录，不进包。
+  # filter 是保险：万一有人在目录里跑过侧车（本机模式会落下 *.db 与 sessions/），
+  # 不让这些运行残留进包；after-pack.cjs 会断言包内只有稳定别名且架构匹配。
+  - from: binaries/${os}-${arch}
     to: binaries
     filter:
       - "**/*"
@@ -54,8 +52,9 @@ mac:
   category: public.app-category.productivity
   icon: icons/icon.icns
   target:
+    # 不写死 arch：按当前主机架构出 dev 包（Intel 上出 mac-x64），
+    # extraResources 的 binaries/${os}-${arch} 才会指向对应的 sidecar 目录。
     - target: dir
-      arch: arm64
   identity: null
 win:
   artifactName: ${productName}_${version}_${arch}-setup.${ext}

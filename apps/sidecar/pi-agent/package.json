@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "build": "bun run scripts/build-sidecar.ts",
+    "build:x64": "bun run scripts/build-sidecar.ts --arch x64",
     "smoke": "bun run src/index.ts",
     "acp": "bun run src/index.ts --acp",
     "test": "bun test",

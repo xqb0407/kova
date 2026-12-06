@@ -312,6 +312,8 @@ export class PiClientBase implements PiClient {
   /** 最近快照里的排队请求 id：agent_end 收尾时区分「仍在队列」与「已结束/丢失」，
    *  避免重连后重发命中去重的 prompt 永远占着 inflight 台账 */
   private readonly queuedIds = new Map<string, Set<string>>();
+  /** 自动 run_resume 去重键（sessionId:runId）：同一崩溃轮只自动派发一次 */
+  private readonly autoResumedRuns = new Set<string>();
   /** 每会话最近一次发起的 prompt requestId（sessionId → requestId）：检查点
    *  条目所有权层的回合键（checkpoint_status 按它查，见 lib/pi/pi-edits.ts）。
    *  跨轮驻留语义与 lastPrompts 相同——排队项在派发时才开轮，但 agent_start
@@ -376,7 +378,42 @@ export class PiClientBase implements PiClient {
     if (metadata.projectId) piSessionProjectIdMap.set(sessionId, metadata.projectId);
     if (metadata.worktreeId) piSessionWorktreeIdMap.set(sessionId, metadata.worktreeId);
     if (metadata.worktree) piSessionWorktreeMap.set(sessionId, metadata.worktree);
+    this.maybeAutoResume(metadata);
     return res.snapshot;
+  }
+
+  /**
+   * 崩溃恢复：快照带 pendingRun + recovery=auto 时自动发一次 run_resume。
+   * 手工模式（manual）由 UI 的「继续」按钮触发；user_stop / app_quit 等
+   * 由 sidecar 分类后不会给出 auto。同 runId 只发一次，失败才允许下次快照重试。
+   */
+  private maybeAutoResume(metadata: PiThreadMetadata): void {
+    const pending = metadata.pendingRun;
+    if (!pending || pending.recovery !== "auto") return;
+    const key = `${metadata.id}:${pending.runId}`;
+    if (this.autoResumedRuns.has(key)) return;
+    this.autoResumedRuns.add(key);
+    void this.transport
+      .request<Extract<PiResponse, { type: "run_resume" }>>({
+        type: "run_resume",
+        sessionId: metadata.id,
+        runId: pending.runId,
+        // 标记这是自动建议：sidecar 在当前设置已切到 manual 时会拒绝，
+        // 避免旧快照的 auto 绕过用户刚改的设置。
+        source: "auto",
+      })
+      .then((res) => {
+        // started/already_running = 恢复已被受理；其余（disabled/not_recoverable/
+        // settled/restart_limit）不应永久占着去重键，否则后续快照/队列变化
+        // 都无法再尝试，auto 提示会粘住。
+        if (res.result !== "started" && res.result !== "already_running") {
+          this.autoResumedRuns.delete(key);
+        }
+      })
+      .catch(() => {
+        // sidecar 暂时不可用：删掉去重键，下次快照再试
+        this.autoResumedRuns.delete(key);
+      });
   }
 
   /** 快照指纹：seq/状态/条数/末条时间戳/挂起审批数/排队数/权威工时——任一变化
@@ -393,6 +430,9 @@ export class PiClientBase implements PiClient {
       s.hostUiRequests?.[0]?.id ?? "",
       s.metadata.queuedMessages?.length ?? 0,
       s.metadata.queuedMessages?.[0]?.id ?? "",
+      s.metadata.pendingRun?.runId ?? "-",
+      s.metadata.pendingRun?.recovery ?? "-",
+      s.metadata.pendingRun?.reason ?? "-",
       s.metadata.turnTimings?.length ?? 0,
       s.metadata.turnTimings?.at(-1)?.endedAt ?? "-",
     ].join("|");
@@ -1408,6 +1448,9 @@ export class PiClientBase implements PiClient {
     this.lastPrompts.delete(threadId);
     this.sessionTurn.delete(threadId);
     this.queuedIds.delete(threadId);
+    for (const key of this.autoResumedRuns) {
+      if (key.startsWith(`${threadId}:`)) this.autoResumedRuns.delete(key);
+    }
     for (const [reqId, sid] of this.inflight) {
       if (sid === threadId) this.inflight.delete(reqId);
     }
@@ -1423,6 +1466,7 @@ export class PiClientBase implements PiClient {
       stamps: this.stamps.size,
       lastSeq: this.lastSeq.size,
       queuedIds: this.queuedIds.size,
+      autoResumedRuns: this.autoResumedRuns.size,
       inflight: this.inflight.size,
       lastPrompts: this.lastPrompts.size,
       promptStartListeners: this.promptStartListeners.size,

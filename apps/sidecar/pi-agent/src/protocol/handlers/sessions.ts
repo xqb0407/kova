@@ -3,6 +3,7 @@
  * 会话注册表本体在 sessions/sessions.ts，转录与索引见 sessions/transcript.ts。
  */
 import { existsSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { cleanupSessionResources } from "@earendil-works/pi-ai";
 import { send, sendProjectsChanged, sendSessionsChanged } from "../stream";
 import { beginOp, endOp } from "../exit";
@@ -29,7 +30,7 @@ import {
   archiveSessionAdmin,
   renameSessionAdmin,
 } from "../../sessions/session-admin";
-import { runCompaction, contextInfo } from "../../agent/context";
+import { runCompaction, contextInfo, makeAutoContinueMessage } from "../../agent/context";
 import { invalidateGitSnapshots } from "../../agent/git-prompt";
 import { projectContextInfo } from "../../sessions/sessions";
 import {
@@ -39,6 +40,7 @@ import {
   readTranscriptHeaderMeta,
   raiseTranscriptSeqFloor,
   scanTranscript,
+  appendRunState,
   historyToUiMessages,
   isTruncationStoppedRow,
   setSessionName,
@@ -53,7 +55,12 @@ import {
   isSubagentAlertMessage,
   isTaskReportMessage,
   stripImGroupPrompt,
+  RUN_RESTART_LIMIT,
+  type RunResumeResult,
 } from "pi-protocol";
+import { classifyRecovery, pendingRunFor, messageHasToolCalls } from "../../durability/run-state";
+import { DURABILITY_BOOT_AT } from "../../durability/boot";
+import { getCrashRecoveryMode } from "../../durability/settings";
 import { dropSessionInteractions } from "../../sessions/pending-interactions";
 import { setInboxItemsArchivedForSession } from "../../inbox/store";
 import { getQueueStateForThread, isTurnBusy, queuePauseReason, queueSnapshot, resumeQueue, cancelAllEntriesForSession } from "../../sessions/prompt-queue";
@@ -249,7 +256,7 @@ async function deleteOneSession(sessionId: string): Promise<void> {
     // 先中止在跑轮次再摘注册表：run 的工具子进程（bash cwd、预览
     // webview）正握着产物目录的句柄，不先 abort 它们不会退——Windows
     // 上紧接着的 removeTaskSessionDir 必然 EBUSY
-    abortRun(run, tid);
+    abortRun(run, tid, "session_delete");
     dropRun(tid);
     forgetThreadStates(tid); // 迭代2：删会话同样清 per-thread 旁路态（todo）
   }
@@ -1269,13 +1276,17 @@ export const handlers: Record<string, CommandHandler> = {
     for (const line of lines) {
       if (!line.trim()) continue;
       if (!cut) {
-        let seq: unknown;
+        let parsed: { type?: unknown; seq?: unknown };
         try {
-          seq = (JSON.parse(line) as { seq?: unknown }).seq;
+          parsed = JSON.parse(line) as { type?: unknown; seq?: unknown };
         } catch {
           kept.push(line); // 坏行随保留段原样带走
           continue;
         }
+        // 运行账本行不进保留段：截断即清空旧执行相位，避免旧 model_stream/
+        // tool_exec 在下次物化时被误判成可恢复的崩溃轮。
+        if (parsed.type === "run_state") continue;
+        const seq = parsed.seq;
         if (typeof seq === "number") highestSeq = Math.max(highestSeq, seq);
         if (typeof seq === "number" && seq >= beforeSeq) cut = true;
       }
@@ -1314,6 +1325,9 @@ export const handlers: Record<string, CommandHandler> = {
           ? keptSettingRows.join("\n") + "\n"
           : "",
     );
+    // 运行账本随截断一起清空（保留段里的旧 run_state 行已在上面过滤掉）：
+    // 截断是用户主动改稿/重发，旧轮的执行相位不再代表当前会话状态，留着会
+    // 让下次物化把更早的 model_stream/tool_exec 误判成可恢复的崩溃轮。
     // 号段下限抬到历史最高 + 1：重发的新 user 行拿到全新 seq，轮次键不复用
     if (highestSeq >= 0) raiseTranscriptSeqFloor(sessionId, highestSeq + 1);
     // 索引计数按被删消息行做负增量（title/first_message 传 "" 不改原值）
@@ -1384,6 +1398,43 @@ export const handlers: Record<string, CommandHandler> = {
     const beforeSeq = typeof msg.beforeSeq === "number" ? msg.beforeSeq : undefined;
     // 辅助会话继承的父历史行（hidden）只喂养模型：快照/分页/截断判定都只看可见行
     const visibleMessages = scan.messages.filter((m) => m.hidden !== true);
+    // 崩溃恢复建议：只对「当前没有活跃轮」的会话下发。物化时（resolve.ts）也会
+    // 算一次；这里直接读转录，保证未驻留会话打开时同样能拿到。
+    const lastVisibleRole = visibleMessages[visibleMessages.length - 1]?.agent?.role;
+    const lastVisibleMessage = visibleMessages[visibleMessages.length - 1]?.agent;
+    // 排队中的用户输入会接管会话；此时不展示恢复提示，避免「已自动继续」
+    // 却永远被 run_resume 的队列守卫拒绝。
+    const pendingQueueThreadId = findRunBySession(sessionId)?.threadId ?? sessionId;
+    // 线程键可能漂移（草稿 id / 刷新后 sessionId）：和 run_resume 的队列守卫
+    // 一样两个键都查，避免快照给出 auto 建议、handler 却因另一个键有排队而拒绝。
+    const queueKeys =
+      pendingQueueThreadId === sessionId
+        ? [pendingQueueThreadId]
+        : [pendingQueueThreadId, sessionId];
+    const hasQueuedInput = queueKeys.some((key) => queueSnapshot(key).length > 0);
+    const pendingRecovery =
+      isRunning ||
+      repairedRow?.kind === "side_chat" ||
+      scan.header.kind === "side_chat" ||
+      scan.pending.length > 0 ||
+      hasQueuedInput
+        ? undefined
+        : pendingRunFor(
+            scan.runState,
+            lastVisibleRole === "user" ||
+              lastVisibleRole === "assistant" ||
+              lastVisibleRole === "toolResult" ||
+              lastVisibleRole === "system"
+              ? lastVisibleRole
+              : null,
+            undefined,
+            messageHasToolCalls(lastVisibleMessage),
+          );
+    // 归档会话不自动恢复（归档通常意味着「先收起来」），只保留手动继续入口。
+    const snapshotPendingRun =
+      pendingRecovery && repairedRow?.archived === 1
+        ? { ...pendingRecovery, recovery: "manual" as const }
+        : pendingRecovery;
     const visibleCompactions = scan.compactions.filter((c) => c.hidden !== true);
     const { window: msgWindow, meta } = windowTranscriptMessages(visibleMessages, {
       tail: typeof msg.tail === "number" ? msg.tail : undefined,
@@ -1571,6 +1622,7 @@ export const handlers: Record<string, CommandHandler> = {
           archived: repairedRow?.archived === 1,
           status: isRunning ? ("running" as const) : ("idle" as const),
           activeTurnId: isRunning ? activeRun?.turnId : undefined,
+          ...(snapshotPendingRun ? { pendingRun: snapshotPendingRun } : {}),
           // 压缩进行中权威值：必须无条件携带——running 且未压缩时若省略 false，
           // 前端会回落到粘住的 state.compaction.active，恰好漏掉要修的主场景
           compactionActive: activeRun?.compactionActive === true,
@@ -1608,6 +1660,162 @@ export const handlers: Record<string, CommandHandler> = {
         hasMore: meta.hasMore,
       },
     });
+  },
+
+  run_resume: async (reqId, msg) => {
+    const sessionId = String(msg.sessionId ?? "");
+    const runId = String(msg.runId ?? "");
+    const reply = (result: RunResumeResult, requestId?: string) =>
+      send({
+        id: reqId,
+        type: "run_resume",
+        result,
+        sessionId,
+        runId,
+        ...(requestId ? { requestId } : {}),
+      });
+    if (!sessionId || !runId) {
+      reply("not_recoverable");
+      return;
+    }
+    const row = await sessionGet(sessionId);
+    if (!row) {
+      reply("not_recoverable");
+      return;
+    }
+    const mode = getCrashRecoveryMode();
+    if (mode === "off") {
+      reply("disabled");
+      return;
+    }
+    // 桌面自动恢复请求带 source=auto；设置已切到 manual 时不能再被旧快照的
+    // auto 建议绕过（手动按钮/旧客户端缺省按 manual 处理）。
+    const source = msg.source === "auto" ? "auto" : "manual";
+    if (source === "auto" && mode !== "auto") {
+      reply("disabled");
+      return;
+    }
+    // 归档会话只允许手动继续：旧快照/另一窗口的 auto 请求不能恢复它。
+    // archived 只在 session_list 投影里，sessionGet 没有该列。
+    if (source === "auto") {
+      const listed = (await sessionList()).find((r) => r.id === sessionId);
+      if (listed?.archived === 1) {
+        reply("not_recoverable");
+        return;
+      }
+    }
+    const resident = findRunBySession(sessionId);
+    const threadId = resident?.threadId ?? sessionId;
+    if (isTurnBusy(threadId) || (resident && isTurnBusy(resident.threadId))) {
+      reply("already_running");
+      return;
+    }
+    // 有排队用户输入：让位给用户消息，不自动恢复（与 auto-continue 同口径）。
+    // 线程键可能漂移（草稿 id / 刷新后 sessionId），两个键都查，避免漏掉队列。
+    const queueKeys = threadId === sessionId ? [threadId] : [threadId, sessionId];
+    if (queueKeys.some((key) => queueSnapshot(key).length > 0)) {
+      reply("not_recoverable");
+      return;
+    }
+    const scan = scanTranscript(sessionId);
+    // 有未结算的审批/提问：先让用户处理卡片，自动续跑会把未答的 toolCall
+    // 直接带进模型请求（provider 常拒绝这种序列），也挡住陈旧卡片的结算。
+    if (scan.pending.length > 0) {
+      reply("not_recoverable");
+      return;
+    }
+    // 划词辅助会话（side_chat）不自动/手动恢复：它的上下文是父会话的临时投影。
+    // DB 行可能缺 kind（空串），header 是创建时的事实源。
+    if ((row.kind || scan.header.kind) === "side_chat") {
+      reply("not_recoverable");
+      return;
+    }
+    const last = scan.runState;
+    if (!last || last.runId !== runId) {
+      reply("settled");
+      return;
+    }
+    // 同进程内 resuming 说明恢复已在途；上个进程留下的 resuming 是陈旧行，
+    // 交给 classifyRecovery 降级为 manual/error，允许重新点击继续。
+    if (
+      last.phase === "interrupted" &&
+      last.reason === "resuming" &&
+      last.updatedAt >= DURABILITY_BOOT_AT
+    ) {
+      reply("already_running");
+      return;
+    }
+    const tail = scan.messages[scan.messages.length - 1]?.agent;
+    const decision = classifyRecovery(
+      last,
+      tail?.role === "user" ||
+        tail?.role === "assistant" ||
+        tail?.role === "toolResult" ||
+        tail?.role === "system"
+        ? tail.role
+        : null,
+      mode,
+      messageHasToolCalls(tail),
+    );
+    if (decision.kind === "none") {
+      reply("settled");
+      return;
+    }
+    if (decision.kind === "restart_limit") {
+      reply("restart_limit");
+      return;
+    }
+    // 自动恢复只允许「分类器也认为是 auto」的场景；tool_exec / app_quit /
+    // 归档/陈旧 resuming 等都只能由用户点击继续（source=manual）。
+    if (source === "auto" && decision.kind !== "auto") {
+      reply("not_recoverable");
+      return;
+    }
+    const restarts = last.restarts + 1;
+    if (restarts > RUN_RESTART_LIMIT) {
+      reply("restart_limit");
+      return;
+    }
+    // 防重入：先落 resuming（保留原 runId/restarts），再异步派发。桌面重复
+    // 快照/重复点击时会看到 resuming 而不再触发第二条恢复轮。写盘失败就不
+    // 派发——否则多窗口可能同时起两条恢复轮，重启后也看不到防重入标记。
+    if (
+      !appendRunState(sessionId, {
+        ...last,
+        phase: "interrupted",
+        reason: "resuming",
+        updatedAt: Date.now(),
+      })
+    ) {
+      reply("not_recoverable");
+      return;
+    }
+    const resumeReqId = `resume-${randomUUID()}`;
+    const continueMessage = makeAutoContinueMessage(1, "restart");
+    const content = continueMessage.content;
+    const first = Array.isArray(content) ? content[0] : undefined;
+    const text = first && first.type === "text" ? first.text : "";
+    void dispatchPrompt(resumeReqId, {
+      threadId,
+      sessionId,
+      text,
+      internal: true,
+      autoContinue: true,
+      resumeOf: runId,
+      resumeRestarts: restarts,
+    }).catch((err) => {
+      logErr("run_resume dispatch failed:", err);
+      // 派发失败（队列满/会话已删等）：把 resuming 改回可手动重试的终端行，
+      // 否则 pendingRun 会永久停在 resuming，桌面既不会自动也不会显示继续。
+      if (!existsSync(sessionPath(sessionId))) return;
+      appendRunState(sessionId, {
+        ...last,
+        phase: "interrupted",
+        reason: "error",
+        updatedAt: Date.now(),
+      });
+    });
+    reply("started", resumeReqId);
   },
 
   get_history: async (reqId, msg) => {

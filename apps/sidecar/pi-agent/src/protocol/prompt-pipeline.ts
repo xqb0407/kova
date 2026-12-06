@@ -13,7 +13,8 @@ import { randomUUID } from "node:crypto";
 import { logAt, logErr } from "../log";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { Agent, AgentMessage } from "@earendil-works/pi-agent-core";
-import { CAPABILITY_REMINDER_PREFIX, type ErrorPayload } from "pi-protocol";
+import { CAPABILITY_REMINDER_PREFIX, type ErrorPayload, type RunTerminationReason } from "pi-protocol";
+import { recordRunState, recordRunTermination } from "../durability/run-state";
 import { classifyAgentError, toWireError } from "../agent/agent-errors";
 import {
   contextInfo,
@@ -102,6 +103,12 @@ import {
   whenThreadIdle,
 } from "../sessions/sessions";
 import { installSessionControlBridge } from "../sessions/session-control-bridge";
+import {
+  clearPendingStop,
+  consumePendingStop,
+  notePromptSettled,
+  notePromptStarting,
+} from "../sessions/pending-stops";
 import { controlDepthOf, setControlDepth } from "../sessions/session-control";
 import {
   appendTurnTimingRow,
@@ -742,6 +749,9 @@ async function runChainSlot(
       setActiveReqId(threadId, turnReqId);
       broadcastQueueState(threadId);
     }
+    // 从接棒到 turn 收尾期间才接受 pending stop；排队等待阶段不算（避免上一轮
+    // 的 Stop 误伤排队项）。
+    notePromptStarting(threadId);
     // 通报 sessions：LRU 驱逐不得动正在跑 turn 的会话；
     // sessionId/requestId 取自实际开跑的 turn（排队换位后是队首消息）
     noteActiveTurn(
@@ -761,6 +771,7 @@ async function runChainSlot(
     );
   } finally {
     noteActiveTurn(threadId, false);
+    notePromptSettled(threadId);
     // 缓存保活换相：streaming 模式就此停止，idle 模式继续暖到 30 分钟上限
     running.get(threadId)?.cacheWarmer?.onAgentSettled();
     markTurnEnd(threadId);
@@ -859,7 +870,20 @@ async function runPromptTurn(
   turnStartedAt: number,
 ) {
   try {
-    await runTurnBody(reqId, msg, threadId, onOutcome, turnStartedAt);
+    // 本轮 setup 开始时的 Stop 代数：setup 期间的 Stop 不能被轮首复位吞掉。
+    const existing =
+      running.get(threadId) ??
+      (typeof msg.sessionId === "string"
+        ? findRunBySession(msg.sessionId)?.run
+        : undefined);
+    await runTurnBody(
+      reqId,
+      msg,
+      threadId,
+      onOutcome,
+      turnStartedAt,
+      existing?.abortEpoch ?? 0,
+    );
   } catch (err) {
     const errorText = err instanceof Error ? err.message : String(err);
     logErr("prompt turn crashed before teardown:", errorText);
@@ -874,6 +898,12 @@ async function runPromptTurn(
       }
       // 崩在轮中途的 goal 没有下一轮了：不在这里收口会永远显示「进行中」
       pauseGoalOnTurnError(run, "model turn ended with error");
+      // 运行账本：setup/收尾段逃逸的异常按 failed 收口，避免下次打开被
+      // 当成可恢复的崩溃轮反复自动重试（fail-open）。已经写过 interrupted
+      // （Stop/退出）的轮保留原始终止原因，不被 failed 覆盖。
+      if (run.runState?.phase !== "interrupted") {
+        recordRunState(run, { phase: "failed", reason: "error" });
+      }
     }
     // 先清路由再发 chunk：activeReqByThread 还指着这条死流的话，finish 会落空
     setActiveReqId(threadId, null);
@@ -885,6 +915,8 @@ async function runPromptTurn(
     // 线程键可能在本轮改绑（草稿 id → sessionId），按取得占用时记录的会话释放。
     const leasedSession = worktreeLeaseSessions.get(reqId) ?? running.get(threadId)?.sessionId;
     worktreeLeaseSessions.delete(reqId);
+    // 未消费的 pending stop（setup 直接失败/早退）不留给下一条新 prompt。
+    clearPendingStop(threadId);
     if (leasedSession) await leaseWorktreeSession(leasedSession, reqId, false).catch((err) => logErr("worktree lease release:", err));
   }
 }
@@ -896,6 +928,7 @@ async function runTurnBody(
   threadId: string,
   onOutcome: ((outcome: PromptTurnOutcome) => void) | undefined,
   turnStartedAt: number,
+  abortEpochAtStart: number,
 ) {
   // 本轮错误结算文本（与下发前端的 error chunk 同源）；finally 里经 onOutcome 回报
   let turnError: string | undefined;
@@ -964,6 +997,48 @@ async function runTurnBody(
   run.turnFirstResponseAt = undefined;
   run.turnAnchorSeq = undefined;
   run.turnTimingWritten = false;
+  // setup 期间（resolve/装配/附件/SessionStart 钩子）用户按了 Stop：abortRun
+  // 已经写过 interrupted 账本并把 stopRequested 置真；首次物化时 abort 处理器
+  // 找不到 run，会留一个 pending stop。必须在写 preparing **之前** 消费/复位：
+  // 否则当前轮会被写成「准备中」，崩在收尾前就会把用户明确 Stop 的轮误判成
+  // 可恢复的崩溃轮。只有「上一轮遗留的 Stop」才清零。
+  if (consumePendingStop(threadId)) {
+    run.stopRequested = true;
+    // pending stop 只由 abort（用户 Stop）写入；别沿用上一轮遗留的 app_quit 等原因
+    run.stopReason = "user_stop";
+  } else if ((run.abortEpoch ?? 0) === abortEpochAtStart) {
+    run.stopRequested = false;
+    run.stopReason = undefined;
+  }
+  run.turnEnding = false;
+  // 运行账本：本轮开始。恢复轮带 resumeOf / restarts，普通轮从 0 起；
+  // 本轮一开始就清掉物化时的恢复建议，快照不再重复提示。
+  const resumeOf = typeof msg.resumeOf === "string" ? msg.resumeOf : undefined;
+  const resumeRestarts =
+    typeof msg.resumeRestarts === "number" && msg.resumeRestarts >= 0
+      ? Math.floor(msg.resumeRestarts)
+      : 0;
+  if (run.stopRequested) {
+    // Stop 已受理：直接写终端行（reason 取 abortRun 记下的值），不要再用
+    // preparing 把它盖掉；收尾段看到 interrupted 会跳过重复写入。
+    recordRunState(run, {
+      runId: reqId,
+      ...(resumeOf ? { resumeOf } : {}),
+      phase: "interrupted",
+      step: 0,
+      restarts: resumeRestarts,
+      reason: run.stopReason ?? "user_stop",
+    });
+  } else {
+    recordRunState(run, {
+      runId: reqId,
+      ...(resumeOf ? { resumeOf } : {}),
+      phase: "preparing",
+      step: 0,
+      restarts: resumeRestarts,
+    });
+  }
+  run.activeToolCalls = new Set();
   // 一个凭据都没有的环境：resolveCurrentModel 补的是 unknown/unknown 占位对象
   // （恒 truthy），旧的 `!model` 判据在这里从不命中，请求会带着假模型打 provider
   // 报出无关错误。占位形状的判定见 isModelUnavailable。
@@ -978,6 +1053,7 @@ async function runTurnBody(
       });
       // 起轮就失败：goal 不会再有 turn_end 来续跑，必须在这里收口
       pauseGoalOnTurnError(run, "model turn ended with error");
+      recordRunState(run, { phase: "failed", reason: "error" });
       onOutcome?.({ ok: false, errorText });
       return;
     }
@@ -1048,8 +1124,6 @@ async function runTurnBody(
     renderPromptUpdate(update.key, update.text),
   );
   setActiveReqId(threadId, reqId);
-  run.stopRequested = false;
-  run.turnEnding = false;
   // promote 的「保留队列」标记只在它触发的那次 abort 里有效；轮首复位，
   // 防 abort 没有落到收尾（agent 不在跑）时标记泄漏到下一次 Stop。
   run.preserveQueueOnStop = false;
@@ -1088,6 +1162,8 @@ async function runTurnBody(
 
   // 每段 prompt 是消息流里的一个 step；resume 段前重置内容 id，避免与上一段撞 id
   let stepStarted = false;
+  /** 运行账本的步序号：每次真正发模型请求前 +1（同一次请求的守卫重试不重复计） */
+  let runStepIndex = 0;
   // data-compaction 生命周期：start/complete/failed 复用同一个 part id，
   // AI SDK 按 id 就地更新 data part → 前端横幅从「正在压缩」原地变成「压缩完成」
   let compactionSeq = 0;
@@ -1222,6 +1298,23 @@ async function runTurnBody(
       persistStoppedInitialPrompt();
       return;
     }
+    runStepIndex += 1;
+    const requestModel = run.agent.state.model;
+    recordRunState(run, {
+      phase: "model_request",
+      step: runStepIndex,
+      // 新一轮模型请求开始：上一轮的 unsafe 工具已结束并按 toolResult 落盘，
+      // 此后的崩溃只需重试模型请求，不再受上一步工具影响。
+      unsafeTool: false,
+      ...(requestModel
+        ? {
+            model: {
+              provider: requestModel.provider,
+              modelId: requestModel.id,
+            },
+          }
+        : {}),
+    });
     beginRun(threadId);
     try {
       const promptPromise = promptAgent(text, images, updates);
@@ -1337,14 +1430,23 @@ async function runTurnBody(
     typeof msg.instructions === "string" && msg.instructions.trim()
       ? `[Task instructions]\n${msg.instructions.trim()}`
       : "";
-  const promptText = [
-    taskInstructions,
-    turnCapabilities.userPrefix,
-    noticeAppendedText(String(msg.text ?? ""), promptAttachments.noticeLines),
-    renderReminders(turnCapabilities.reminders),
-  ]
-    .filter(Boolean)
-    .join("\n\n");
+  const basePromptText = noticeAppendedText(
+    String(msg.text ?? ""),
+    promptAttachments.noticeLines,
+  );
+  // 崩溃恢复的隐藏续跑消息必须让 [[auto-continue]] 哨兵落在首字节，否则
+  // persist/UI 投影认不出它是内部注入，会被渲染成用户气泡。
+  const promptText =
+    msg.autoContinue === true
+      ? basePromptText
+      : [
+          taskInstructions,
+          turnCapabilities.userPrefix,
+          basePromptText,
+          renderReminders(turnCapabilities.reminders),
+        ]
+          .filter(Boolean)
+          .join("\n\n");
   if (promptAttachments.images.length) {
     logAt(
       "event",
@@ -1474,6 +1576,11 @@ async function runTurnBody(
   } finally {
     // 收尾开始即关闭 steer 受理窗口（见 Running.turnEnding）
     run.turnEnding = true;
+    // 运行账本：先标 finishing（非终端），真正的 done/failed 放到 finally
+    // 末尾——避免「done 已落盘、persist/并入回收还没跑完」的窗口里崩溃后
+    // 被误判为完成（stranded steer 丢失）。主动终止已由 abortRun 写过
+    // interrupted，不再覆盖。
+    if (!run.stopRequested) recordRunState(run, { phase: "finishing" });
     finishHostTurnEvents(run, turnError);
     // 后台任务状态探测（P1）：模型工作期间自行退出的任务在这里把状态带回来，
     // header 徽标/快速查看不用等下一次 task_output。fire-and-forget，失败静默。
@@ -1579,6 +1686,21 @@ async function runTurnBody(
       : run.stopRequested
         ? { ok: false, errorText: "run aborted by stop request" }
         : { ok: true };
+    // 运行账本：收尾动作（persist / 并入回收 / 队列暂停）都走完后再落终端，
+    // 这样中途崩溃会停在 finishing，而不是提前 done。
+    if (run.stopRequested) {
+      if (run.runState?.phase !== "interrupted") {
+        recordRunState(run, {
+          phase: "interrupted",
+          reason: turnError ? "error" : "user_stop",
+        });
+      }
+    } else {
+      recordRunState(run, {
+        phase: turnError ? "failed" : "done",
+        ...(turnError ? { reason: "error" as const } : {}),
+      });
+    }
     onOutcome?.(outcome);
   }
 }
@@ -1603,9 +1725,18 @@ export function mgmtResolveSession(
  * 停当前轮，不连带取消它们——否则「后台」名不副实；取消走 TaskStop /
  * stop_subagent 协议命令 / 面板停止按钮，删除会话走 stopDelegationsForSession。
  */
-export function abortRun(run: Running, threadId: string): void {
+export function abortRun(
+  run: Running,
+  threadId: string,
+  reason: RunTerminationReason = "user_stop",
+): void {
   const alreadyStopped = run.stopRequested;
   run.stopRequested = true;
+  run.stopReason = reason;
+  run.abortEpoch = (run.abortEpoch ?? 0) + 1;
+  // 运行账本：在 abort 前同步落终端行 + reason，保证 shutdown 的 5s 等待
+  // 窗口内一定落盘；恢复分类据此区分「用户主动停」与「崩溃」。
+  if (!alreadyStopped) recordRunTermination(run, reason);
   // Codex Interrupt：用户主动中止（通知式；重复 abort 只触发一次）
   if (!alreadyStopped) {
     fireHookEvent(

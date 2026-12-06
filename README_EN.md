@@ -135,9 +135,10 @@ node scripts/release.mjs <version> --dry-run # sync version across root/desktop/
 node scripts/release.mjs <version>           # commit + tag + push (CI creates a Draft Release)
 ```
 
-CI: `.github/workflows/release.yml` (tag-triggered, macos-14 builds the dmg).
-macOS uses ad-hoc deep signing (unsigned notarization; first launch needs one
-GUI confirmation).
+CI: `.github/workflows/release.yml` (tag-triggered, macos-15 builds dmg + zip).
+The macOS app is signed with a stable certificate (Apple Development / self-signed;
+see [docs/versioning.md](docs/versioning.md)). It is not notarized, so the first
+launch needs one GUI confirmation; in-app updates afterwards do not re-prompt.
 
 ## Documentation
 

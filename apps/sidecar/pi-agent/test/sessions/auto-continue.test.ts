@@ -13,6 +13,10 @@ import {
   needsStreamBreakContinuation,
 } from "../../src/agent/context";
 import { onAgentEvent } from "../../src/protocol/stream";
+import {
+  enqueueTurn,
+  resetQueueForTests,
+} from "../../src/sessions/prompt-queue";
 import { AUTO_CONTINUE_PREFIX, toUiMessage } from "../../src/sessions/transcript";
 import type { Running } from "../../src/types";
 
@@ -331,5 +335,46 @@ describe("onAgentEvent turn_end 续跑注入", () => {
     );
     expect(followUps.length).toBe(0);
     expect(run.lengthContinues).toBe(MAX_LENGTH_CONTINUES);
+  });
+
+  test("有排队用户消息时流中断不续跑：本轮收尾让队列接棒", async () => {
+    resetQueueForTests();
+    try {
+      enqueueTurn("queued-stream", "th-ac", { text: "继续" });
+      const { run, followUps } = fakeRun(0);
+      await onAgentEvent(
+        ev({
+          type: "turn_end",
+          message: {
+            role: "assistant",
+            stopReason: "error",
+            errorMessage: "Stream ended without finish_reason",
+            content: [{ type: "text", text: "半截回答" }],
+          },
+          toolResults: [],
+        }),
+        run,
+      );
+      expect(followUps.length).toBe(0);
+      expect(run.lengthContinues ?? 0).toBe(0);
+    } finally {
+      resetQueueForTests();
+    }
+  });
+
+  test("有排队用户消息时长度截断也不续跑（用户输入优先）", async () => {
+    resetQueueForTests();
+    try {
+      enqueueTurn("queued-length", "th-ac", { text: "继续" });
+      const { run, followUps } = fakeRun(0);
+      await onAgentEvent(
+        ev({ type: "turn_end", message: turnEnd, toolResults: [] }),
+        run,
+      );
+      expect(followUps.length).toBe(0);
+      expect(run.lengthContinues ?? 0).toBe(0);
+    } finally {
+      resetQueueForTests();
+    }
   });
 });

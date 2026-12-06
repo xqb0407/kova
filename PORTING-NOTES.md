@@ -36,8 +36,9 @@
 1. **应用内升级**：旧桌面壳 走 minisign 包原地替换。Electron 版 Windows 改走
    `electron-updater`（NSIS）：从清单 `downloadsElectron.windows-x64` 直链推导
    Release 目录 → `latest.yml` → 下载/sha512 校验 → 静默安装 → 自动重启；
-   macOS 仍打开当前平台下载直链（ad-hoc 签名不满足 Squirrel.Mac 的签名校验），
-   不再自替换。前端错误分支（"去网页下载"）语义不变。
+   macOS 同样走 `electron-updater`（`latest-mac.yml` + zip，Squirrel.Mac），
+   但要求应用用固定证书签名；ad-hoc 包自动回退下载直链。前端错误分支
+   （"去网页下载"）语义不变。
 2. **单实例锁**：Electron 的 `requestSingleInstanceLock` 按 userData 目录；旧版按
    应用 id。行为等价（第二次启动唤回主窗），但 `KOVA_DATA_DIR` 沙箱实例可与真实实例并存
    （这是 e2e 需要的能力，也意味着"同目录双开"仍由用户自行避免）。
@@ -99,7 +100,8 @@
   `com.kova.assistant`，数据继续与旧版共享。
 - electron-builder（`apps/electron/electron-builder.yml`）：appId com.kova.assistant、
   productName Kova、files=dist/renderer-out/icons、extraResources 带 sidecar 二进制（asar 外）、
-  mac icon.icns、`identity: null`（不签名，与旧版 ad-hoc 口径一致）、win NSIS / linux 配置就绪。
+  mac icon.icns、签名身份由 `CSC_*` 环境变量注入（未配置时 after-pack 回退 ad-hoc）、
+  win NSIS / linux 配置就绪。
 - 已验证：`electron-builder --mac --dir` 产出 `release/mac-arm64/Kova.app`（520MB，含 Electron 运行时
   + 87MB sidecar）；启动冒烟全绿（store/sidecar/页面），CFBundleName=Kova、
   CFBundleIdentifier=com.kova.assistant、CFBundleIconFile=icon.icns，Dock 显示扣瓦 logo。
@@ -123,7 +125,8 @@ Dock/Finder/Launchpad 渲染一张图标时，是把 **1024 画布**铺满用户
 - 已知差异：本仓图案沿用原始品牌图，圆角实测 0.217（比模板紧 4%）；重绘时按 0.226 画。
 - 改图标资产的三处同步点：`apps/electron/icons/`（源）→ 打包时由 electron-builder 装进 bundle；
   本地已构建的 `.app` 与 `/Applications/Kova.app` 需替换 `Contents/Resources/icon.icns`
-  并 `codesign --force -s -`（identity: null，ad-hoc）后 `killall Dock` 刷新图标缓存。
+  并用与构建时相同的签名身份重签（见 `docs/versioning.md`；不要用 ad-hoc，否则
+  TCC 授权会失效）后 `killall Dock` 刷新图标缓存。
 - Windows `icon.ico` 与本管线无关（保持原样）；托盘 `tray.png` 也不经此管线。
 
 ### Chromium 专属渲染坑（已在迁移版修掉，旧桌面壳/WKWebView 不出现）
