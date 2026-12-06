@@ -445,6 +445,27 @@ async function boot(options: {
 const shortDelegationId = (body: Body): string | undefined =>
   /Delegation ([0-9a-f]{8})/u.exec(toolTextOf(body))?.[1];
 
+/**
+ * 轮询 get_history 直到谓词命中。超时返回最后一次快照（不抛），让调用方的断言
+ * 报出真实内容。
+ */
+async function waitForHistory(
+  harness: SidecarHarness,
+  sessionId: string,
+  predicate: (messages: Frame[]) => boolean,
+  timeoutMs = 15_000,
+): Promise<Frame[]> {
+  const deadline = Date.now() + timeoutMs;
+  let messages: Frame[] = [];
+  while (Date.now() < deadline) {
+    const history = await harness.command({ type: "get_history", sessionId });
+    messages = Array.isArray(history.messages) ? (history.messages as Frame[]) : [];
+    if (predicate(messages)) break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  return messages;
+}
+
 /* --------------------------------- tests --------------------------------- */
 
 describe("后台任务（Task runInBackground）e2e（mock provider，无模型额度）", () => {
@@ -514,30 +535,28 @@ describe("后台任务（Task runInBackground）e2e（mock provider，无模型�
     expect(reportText).toContain("completed");
 
     // 哨兵行不渲染成用户气泡（刷新投影同口径）；回执消息在历史里
-    const history = await harness.command({ type: "get_history", sessionId });
-    const historyMessages = Array.isArray(history.messages)
-      ? (history.messages as Frame[])
-      : [];
-    const sentinelBubbles = historyMessages.filter((message) => {
-      if (message.role !== "user") return false;
+    //
+    // 必须轮询：mock「收到请求」不等于 sidecar「处理完回执并写入历史」——
+    // waitForRequest 在 mock 写回响应之前就被唤醒，紧接着查历史是一个真实
+    // 竞态，机器有负载时稳定必现（基线代码加压下同样 10 次里失败 6 次）。
+    const textOfMessage = (message: Frame): string => {
+      if (message.role !== "assistant" && message.role !== "user") return "";
       const parts = Array.isArray(message.parts) ? (message.parts as Frame[]) : [];
-      const text = parts
+      return parts
         .filter((part) => part.type === "text" && typeof part.text === "string")
         .map((part) => String(part.text))
         .join("");
-      return text.startsWith("[[task-report]]");
-    });
+    };
+    const hasAck = (messages: Frame[]) =>
+      messages.some(
+        (message) => message.role === "assistant" && textOfMessage(message).includes("ack: report consumed"),
+      );
+    const historyMessages = await waitForHistory(harness, sessionId, hasAck);
+    const sentinelBubbles = historyMessages.filter(
+      (message) => message.role === "user" && textOfMessage(message).startsWith("[[task-report]]"),
+    );
     expect(sentinelBubbles).toHaveLength(0);
-    const ack = historyMessages.some((message) => {
-      if (message.role !== "assistant") return false;
-      const parts = Array.isArray(message.parts) ? (message.parts as Frame[]) : [];
-      const text = parts
-        .filter((part) => part.type === "text" && typeof part.text === "string")
-        .map((part) => String(part.text))
-        .join("");
-      return text.includes("ack: report consumed");
-    });
-    expect(ack).toBe(true);
+    expect(hasAck(historyMessages)).toBe(true);
 
     // Inbox 收到了子代理终态（子代理条目是 done 态通知，默认列表只回 open，
     // 这里以计数与来源为准）
