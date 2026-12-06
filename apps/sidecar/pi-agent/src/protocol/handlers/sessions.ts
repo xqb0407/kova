@@ -1405,7 +1405,13 @@ export const handlers: Record<string, CommandHandler> = {
     // 排队中的用户输入会接管会话；此时不展示恢复提示，避免「已自动继续」
     // 却永远被 run_resume 的队列守卫拒绝。
     const pendingQueueThreadId = findRunBySession(sessionId)?.threadId ?? sessionId;
-    const hasQueuedInput = queueSnapshot(pendingQueueThreadId).length > 0;
+    // 线程键可能漂移（草稿 id / 刷新后 sessionId）：和 run_resume 的队列守卫
+    // 一样两个键都查，避免快照给出 auto 建议、handler 却因另一个键有排队而拒绝。
+    const queueKeys =
+      pendingQueueThreadId === sessionId
+        ? [pendingQueueThreadId]
+        : [pendingQueueThreadId, sessionId];
+    const hasQueuedInput = queueKeys.some((key) => queueSnapshot(key).length > 0);
     const pendingRecovery =
       isRunning ||
       repairedRow?.kind === "side_chat" ||
@@ -1771,13 +1777,19 @@ export const handlers: Record<string, CommandHandler> = {
       return;
     }
     // 防重入：先落 resuming（保留原 runId/restarts），再异步派发。桌面重复
-    // 快照/重复点击时会看到 resuming 而不再触发第二条恢复轮。
-    appendRunState(sessionId, {
-      ...last,
-      phase: "interrupted",
-      reason: "resuming",
-      updatedAt: Date.now(),
-    });
+    // 快照/重复点击时会看到 resuming 而不再触发第二条恢复轮。写盘失败就不
+    // 派发——否则多窗口可能同时起两条恢复轮，重启后也看不到防重入标记。
+    if (
+      !appendRunState(sessionId, {
+        ...last,
+        phase: "interrupted",
+        reason: "resuming",
+        updatedAt: Date.now(),
+      })
+    ) {
+      reply("not_recoverable");
+      return;
+    }
     const resumeReqId = `resume-${randomUUID()}`;
     const continueMessage = makeAutoContinueMessage(1, "restart");
     const content = continueMessage.content;

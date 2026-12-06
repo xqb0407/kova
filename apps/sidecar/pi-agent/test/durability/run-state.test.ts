@@ -5,7 +5,7 @@
  * done/interrupted，再跑分类器——不需要真杀进程。
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { appendFileSync, mkdtempSync, rmSync } from "node:fs";
+import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RunStateRow } from "pi-protocol";
@@ -18,6 +18,7 @@ import {
 } from "../../src/durability/run-state";
 import type { Running } from "../../src/types";
 import { setCrashRecoveryMode } from "../../src/durability/settings";
+import { DURABILITY_BOOT_AT } from "../../src/durability/boot";
 import { initStorage, sessionPath } from "../../src/storage/storage";
 
 const dirs: string[] = [];
@@ -34,6 +35,20 @@ afterEach(() => {
 function setup(): string {
   const tmp = tempDir();
   initStorage(join(tmp, "state.db"), join(tmp, "sessions"));
+  // appendRunState 拒绝在缺失 header 的文件上落账；单测不经过 resolveSession，
+  // 这里为各用例的会话写最小 header。
+  for (const id of ["s-1", "s-term", "s-done", "s-resume", "s-idle", "s-off"]) {
+    writeFileSync(
+      sessionPath(id),
+      JSON.stringify({
+        type: "header",
+        schema: 1,
+        id,
+        cwd: tmp,
+        created_at: new Date().toISOString(),
+      }) + "\n",
+    );
+  }
   return tmp;
 }
 
@@ -159,9 +174,31 @@ describe("classifyRecovery", () => {
     expect(classifyRecovery(row({ phase: "model_stream" }), "assistant", "auto")).toEqual({
       kind: "none",
     });
+    // 同进程内正在收尾：不提示
     expect(classifyRecovery(row({ phase: "finishing" }), "assistant", "auto")).toEqual({
       kind: "none",
     });
+  });
+
+  test("finishing 是上个进程留下的：按未完成手动继续", () => {
+    expect(
+      classifyRecovery(
+        row({ phase: "finishing", updatedAt: DURABILITY_BOOT_AT - 1000 }),
+        "assistant",
+        "auto",
+      ),
+    ).toMatchObject({ kind: "manual", reason: "error" });
+  });
+
+  test("auto 恢复有过期窗：太旧的中断降级手动", () => {
+    const old = DURABILITY_BOOT_AT - 31 * 60 * 1000;
+    expect(
+      classifyRecovery(row({ phase: "model_stream", updatedAt: old }), "user", "auto"),
+    ).toMatchObject({ kind: "manual", reason: "error" });
+    // 最近的中断仍然自动
+    expect(
+      classifyRecovery(row({ phase: "model_stream" }), "user", "auto"),
+    ).toMatchObject({ kind: "auto" });
   });
 
   test("assistant 带未执行 toolCall：仍可恢复", () => {

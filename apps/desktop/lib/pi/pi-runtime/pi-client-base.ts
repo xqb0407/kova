@@ -394,7 +394,7 @@ export class PiClientBase implements PiClient {
     if (this.autoResumedRuns.has(key)) return;
     this.autoResumedRuns.add(key);
     void this.transport
-      .request<{ type: "run_resume"; result: string } & PiResponse>({
+      .request<Extract<PiResponse, { type: "run_resume" }>>({
         type: "run_resume",
         sessionId: metadata.id,
         runId: pending.runId,
@@ -406,8 +406,7 @@ export class PiClientBase implements PiClient {
         // started/already_running = 恢复已被受理；其余（disabled/not_recoverable/
         // settled/restart_limit）不应永久占着去重键，否则后续快照/队列变化
         // 都无法再尝试，auto 提示会粘住。
-        const result = (res as unknown as { result?: string }).result;
-        if (result !== "started" && result !== "already_running") {
+        if (res.result !== "started" && res.result !== "already_running") {
           this.autoResumedRuns.delete(key);
         }
       })

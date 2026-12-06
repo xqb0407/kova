@@ -80,7 +80,11 @@ export function recordRunState(
     ...(tool ? { tool } : {}),
     ...(unsafeTool === true ? { unsafeTool: true as const } : {}),
     ...(patch.reason ? { reason: patch.reason } : {}),
-    ...(patch.lastSeq !== undefined ? { lastSeq: patch.lastSeq } : {}),
+    ...(patch.lastSeq !== undefined
+      ? { lastSeq: patch.lastSeq }
+      : sameRun && run.jsonlSeq > 0
+        ? { lastSeq: run.jsonlSeq - 1 }
+        : {}),
   };
   // 只有真正落盘成功才推进内存相位：写失败时保留旧状态，后续收尾/终止
   // 还会再尝试一次；否则内存以为已写、磁盘仍是旧非终端相位，Stop 会在
@@ -132,6 +136,13 @@ export type RecoveryDecision =
       readonly runId: string;
       readonly restarts: number;
     };
+
+/**
+ * auto 只恢复「最近」的中断轮：崩溃/重启后打开旧会话时，超过这个时间窗的
+ * 非终端相位降级为手动提示，避免几周后打开旧会话直接自动发模型请求
+ * （成本/工具副作用都不可接受）。按需调整。
+ */
+export const AUTO_RECOVERY_MAX_AGE_MS = 30 * 60 * 1000;
 
 /** 转录末条消息的角色（没有消息时 null）。 */
 export type TranscriptTailRole =
@@ -185,12 +196,26 @@ export function classifyRecovery(
   // 本进程启动前写入的行 = 上一个进程中途死了。resuming / preparing+resumeOf
   // 这类「恢复已受理但没真正开跑」的相位不能永久锁死，降级为可手动重试。
   const stale = last.updatedAt < DURABILITY_BOOT_AT;
+  // auto 只对「最近的中断」自动续跑；旧会话打开时降级为手动提示。
+  const ageMs = DURABILITY_BOOT_AT - last.updatedAt;
+  const effectiveMode: CrashRecoveryMode =
+    mode === "auto" && ageMs > AUTO_RECOVERY_MAX_AGE_MS ? "manual" : mode;
   // 坏行防御：未知相位不触发任何恢复（协议只增不改，旧端写的新相位也不该
   // 被当前版本当成可执行状态）。
   if (!RUN_PHASES.has(phase)) return { kind: "none" };
 
-  if (phase === "done" || phase === "failed" || phase === "finishing") {
+  if (phase === "done" || phase === "failed") {
     return { kind: "none" };
+  }
+  if (phase === "finishing") {
+    if (restarts >= RUN_RESTART_LIMIT) {
+      return { kind: "restart_limit", runId, restarts };
+    }
+    // 收尾段（persist / 并入回收 / 队列暂停）还没跑完就崩：按未完成处理，
+    // 交给用户手动继续。同进程内正在收尾（不 stale）不提示。
+    return stale
+      ? { kind: "manual", runId, restarts, phase, reason: "error" }
+      : { kind: "none" };
   }
   if (phase === "interrupted") {
     switch (last.reason) {
@@ -199,9 +224,11 @@ export function classifyRecovery(
       case "session_delete":
         return { kind: "none" };
       case "resuming":
-        return stale
-          ? { kind: "manual", runId, restarts, phase, reason: "error" }
-          : { kind: "none" };
+        if (!stale) return { kind: "none" };
+        if (restarts >= RUN_RESTART_LIMIT) {
+          return { kind: "restart_limit", runId, restarts };
+        }
+        return { kind: "manual", runId, restarts, phase, reason: "error" };
       case "restart_limit":
         return { kind: "restart_limit", runId, restarts };
       case "app_quit":
@@ -236,7 +263,7 @@ export function classifyRecovery(
       return { kind: "manual", runId, restarts, phase, reason: "error" };
     }
     const base = { runId, restarts, phase };
-    return mode === "auto"
+    return effectiveMode === "auto"
       ? { kind: "auto", ...base }
       : { kind: "manual", ...base, reason: "error" };
   }
@@ -245,7 +272,7 @@ export function classifyRecovery(
   if (tailRole === "assistant") {
     if (!tailHasToolCalls) return { kind: "none" };
     const base = { runId, restarts, phase };
-    return mode === "auto"
+    return effectiveMode === "auto"
       ? { kind: "auto", ...base }
       : { kind: "manual", ...base, reason: "error" };
   }
@@ -253,7 +280,7 @@ export function classifyRecovery(
   if (tailRole === null || tailRole === "system") return { kind: "none" };
 
   const base = { runId, restarts, phase };
-  if (mode === "auto") return { kind: "auto", ...base };
+  if (effectiveMode === "auto") return { kind: "auto", ...base };
   return { kind: "manual", ...base, reason: "error" };
 }
 
