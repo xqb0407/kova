@@ -83,11 +83,28 @@ jobs:
         run: sudo softwareupdate --install-rosetta --agree-to-license || true
       - name: Build sidecar (arm64 + x64) + renderer + main
         run: bun run build:sidecar && bun run build:sidecar:x64 && bun run build:renderer && bun run build:main
-      - name: Package dmg + zip (stable signing via CSC_*)
+      - name: Resolve signing env (only set CSC_* when secrets exist)
         env:
           CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
           CSC_NAME: ${{ secrets.MAC_CSC_NAME }}
+        # secrets 未配置时 env 是空字符串——electron-builder 把空 CSC_LINK 当证书
+        # 路径解析直接报 "not a file"（v1.2.15 首跑实证）。这里只把非空值写入
+        # GITHUB_ENV，未配置就走 after-pack 的 ad-hoc 回退。
+        run: |
+          append_env() {
+            local name="$1" value="$2"
+            [ -z "$value" ] && return 0
+            {
+              echo "${name}<<GHA_ENV_${name}"
+              printf '%s\n' "$value"
+              echo "GHA_ENV_${name}"
+            } >> "$GITHUB_ENV"
+          }
+          append_env CSC_LINK "$CSC_LINK"
+          append_env CSC_KEY_PASSWORD "$CSC_KEY_PASSWORD"
+          append_env CSC_NAME "$CSC_NAME"
+      - name: Package dmg + zip (stable signing via CSC_*, ad-hoc fallback)
         # publish 配置只用来生成 latest-mac.yml / app-update.yml；上传由下一步统一做
         run: cd apps/electron && ./node_modules/.bin/electron-builder --mac dmg zip --arm64 --x64 --publish never
       - name: Verify macOS signing
