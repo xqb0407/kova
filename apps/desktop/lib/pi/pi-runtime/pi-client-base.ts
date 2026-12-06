@@ -449,7 +449,9 @@ export class PiClientBase implements PiClient {
       }
       const prevSeq = this.lastSeq.get(sessionId) ?? 0;
       if (snapshot.metadata.status !== "running") continue;
-      if ((snapshot.seq ?? 0) < prevSeq) continue;
+      // 协议语义（event-seq.ts）：无 seq = 冷读未盖章，前端跳过去重判定——
+      // 不能把 undefined 当 0 误判成陈旧；只有明确落后才跳过
+      if (snapshot.seq !== undefined && snapshot.seq < prevSeq) continue;
       this.stamps.set(sessionId, PiClientBase.fingerprint(snapshot));
       this.dispatch(snapshot);
       return;
