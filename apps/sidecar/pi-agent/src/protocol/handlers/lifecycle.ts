@@ -7,6 +7,7 @@ import { send } from "../stream";
 import { markStdinClosedForShutdown } from "../exit";
 import { abortRun } from "../prompt-pipeline";
 import { running, findRunBySession } from "../../sessions/sessions";
+import { requestPendingStop } from "../../sessions/pending-stops";
 import { cancelAllEntries } from "../../sessions/prompt-queue";
 import type { CommandHandler } from "../command";
 
@@ -44,15 +45,23 @@ export const handlers: Record<string, CommandHandler> = {
           cancelAllEntries(threadId);
           if (owner.threadId !== threadId) cancelAllEntries(owner.threadId);
         }
-        abortRun(owner.run, owner.threadId);
-      } else if (msg.discardQueue === true) {
-        cancelAllEntries(threadId);
+        abortRun(owner.run, owner.threadId, "user_stop");
+      } else {
+        // 首次物化（resolveSession）还没结束时 Stop：run 尚未进 running 表，
+        // 记 pending stop，等 runTurnBody 拿到 run 后消费；否则会被轮首的
+        // stopRequested 复位吞掉。没有 prompt 在接棒开跑时属于迟到 Stop：
+        // 直接忽略，绝不能挂到 60s 后用户新发的消息上。
+        const recorded = requestPendingStop(threadId);
+        if (!recorded) {
+          logAt("event", `abort: no run, late stop ignored thread=${threadId}`);
+        }
+        if (msg.discardQueue === true) cancelAllEntries(threadId);
       }
     } else {
       logAt("event", `abort: global running=${running.size}`);
       for (const [tid, run] of running.entries()) {
         if (msg.discardQueue === true) run.discardQueueOnStop = true;
-        abortRun(run, tid);
+        abortRun(run, tid, "user_stop");
       }
       if (msg.discardQueue === true) cancelAllEntries();
     }
@@ -66,7 +75,7 @@ export const handlers: Record<string, CommandHandler> = {
     // resolve，即持久化已完成；5s 封顶防单点悬挂。置 stdinClosed 后本命令的
     // handleLine finally 会经 maybeExit 收尾（stdout 冲刷 + MCP 断连），无需 ack
     for (const [tid, run] of running.entries()) {
-      abortRun(run, tid);
+      abortRun(run, tid, "app_quit");
     }
     cancelAllEntries();
     markStdinClosedForShutdown();

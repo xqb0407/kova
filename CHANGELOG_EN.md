@@ -7,6 +7,59 @@ are recorded in git tags and GitHub Releases.
 
 Release process: [docs/versioning.md](docs/versioning.md).
 
+## [1.2.15] - 2026-12-06
+
+### Added
+
+- Crash recovery: a durable run ledger (`run_state` phase records in the
+  session JSONL) lets an interrupted model request retry automatically after a
+  crash or abnormal exit, while an interrupted tool call keeps its interrupted
+  result and waits for the user to press Continue; Settings → Agent → Agent
+  configuration gains a three-mode Crash recovery control (Off / Prompt only /
+  Auto)
+- Recovery notice and manual continue: a notice above the composer reads
+  "Resumed automatically" or offers a Continue button; side-effect tools are
+  never replayed automatically, and no automatic recovery is offered for user
+  Stop, superseded runs, archived or side-chat sessions, queued user input, or
+  unsettled approvals; a normal app quit or an interrupted tool call offers a
+  manual Continue
+- File tree filenames scroll horizontally on hover: long names are no longer
+  truncated with an ellipsis, and hovering reveals the full name; short names
+  render exactly as before
+
+### Changed
+
+- Crash recovery defaults to Auto: only model requests from the last 30 minutes
+  retry automatically; older interruptions offer a manual Continue instead.
+  The restart limit is three, after which the user sends a new message or
+  starts a new run
+- The run ledger is cleared on transcript truncation and not inherited by
+  forks; old sessions and future-version rows remain forward compatible
+- macOS release pipeline hardened: packages are signed with a fixed
+  certificate (falling back to ad-hoc when none is configured) and in-app
+  updates go through electron-updater (ad-hoc packages fall back to the
+  download page); the sidecar ships as arm64 / x64 binaries with the
+  cross-compiled build smoke-tested under Rosetta
+- The marketplace add dialog was tidied up: it now uses InputGroup and its
+  title style matches the other dialogs
+
+### Fixed
+
+- Fixed Stop being swallowed during first-session materialization or turn
+  preparation
+- Fixed a completed run being marked interrupted after a normal app quit and
+  showing an unusable Continue button
+- Switching back to a loaded session now re-seeds the authoritative run
+  snapshot, fixing the mismatch where the sidebar showed a running spinner
+  while the composer still showed "Send"
+- Queued user messages now take priority over auto-continuing a truncated run
+- Fixed escaped Markdown (backticks turned into \` and trailing hard breaks)
+  breaking code block rendering in generated wiki/docs content; `.knote` files
+  self-repair and persist on open
+- Thinking-level display now clamps to the model's supported set, fixing the
+  mismatch where the picker showed "off" for an out-of-range default level
+  while the actual request was clamped to the highest supported level
+
 ## [1.2.14] - 2026-12-05
 
 ### Added

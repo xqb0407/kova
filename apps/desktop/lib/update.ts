@@ -272,9 +272,10 @@ export function installUpdate(
     try {
       const { invoke } = await import("@/desktop-bridge/core");
       await invoke("update_install");
-      // 回退网页下载 / macOS 会正常 resolve；主动核对终态。注意重复触发时
-      // 主进程会快速返回 null、但下载仍在跑——只有拿不到宿主快照时才按
-      // "命令已结束" 收尾，否则一律以宿主当前状态为准（可能是 download）。
+      // 回退网页下载（含 macOS ad-hoc 包）会正常 resolve；站内更新在安装后
+      // 直接重启。主动核对终态时注意重复触发：主进程会快速返回 null、但下载
+      // 仍在跑——只有拿不到宿主快照时才按"命令已结束"收尾，否则一律以宿主
+      // 当前状态为准（可能是 download）。
       const synced = await syncUpdateInstallState();
       if (!synced && installSnapshot.running) {
         commitInstall({ ...installSnapshot, running: false });
@@ -341,8 +342,9 @@ export async function checkForUpdatesInteractive(): Promise<void> {
               description: `${p.message}${pct !== null ? ` · ${pct}%` : ""}`,
             });
           })
-            // macOS 打开下载页、Windows 回退网页下载都会正常 resolve；真正的
-            // 站内安装会在下载完后直接重启，走不到这里。常驻 loading 要手动收尾。
+            // 回退网页下载（含 macOS ad-hoc 包）会正常 resolve；Windows 与
+            // 固定签名的 macOS 站内安装会在下载完后直接重启，走不到这里。
+            // 常驻 loading 要手动收尾。
             .then(() => toast.dismiss(progressId))
             .catch((err) => {
               toast.update(progressId, {

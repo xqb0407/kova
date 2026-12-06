@@ -15,6 +15,8 @@ import { calibrateContextWindowFromError } from "../model/context-limit";
 import { projectToolResult, type ProjectableContentBlock } from "../tools/image-parts";
 import { normalizeToolResultImages } from "../tools/image-normalize";
 import { persist } from "../sessions/transcript";
+import { recordRunState } from "../durability/run-state";
+import { EFFECT_FREE_TOOL_NAMES } from "../agent/tool-diagnostics";
 import { nextEventSeq } from "./event-seq";
 import { createTraceRunRecorder } from "./trace";
 import {
@@ -219,6 +221,17 @@ export async function onAgentEvent(event: AgentEvent, run: Running): Promise<voi
     logAt("event", "event:", event.type);
   }
   switch (event.type) {
+    case "message_start": {
+      // 运行账本：assistant 开始流式。崩溃时最后相位就是 model_stream，恢复
+      // 分类据此自动重试模型请求（partial 本身不落盘，重发是唯一正确解）。
+      if (
+        !run.stopRequested &&
+        (event as { message?: { role?: string } }).message?.role === "assistant"
+      ) {
+        recordRunState(run, { phase: "model_stream" });
+      }
+      break;
+    }
     case "message_end": {
       // 用户消息（含 steer/followUp）进入 state 的当场落盘（增量 persist 此刻
       // 只会补上这一条）：轮中刷新后 get_history 才带得出这条气泡；earlyUser
@@ -406,6 +419,21 @@ export async function onAgentEvent(event: AgentEvent, run: Running): Promise<voi
         }
         break;
       }
+      // 协议队列里已有用户消息：本轮不再注入自动续跑，直接收尾让排队项接棒。
+      // 自动续跑对用户不可见，一次流抖动最多会连跑 3 次；此时桌面可能已经
+      // 按 error message_end 把这一轮画成「已工作 X」，用户排队消息却要等
+      // 整个续跑链跑完才派发（实测拖过 3 分钟）。显式用户输入优先于不可见
+      // 的自动续跑；与 goal 档 queuedUserInput 让位同口径。动态 import
+      // 避开 stream ↔ prompt-queue 的静态循环依赖。
+      const { queueSnapshot } = await import("../sessions/prompt-queue");
+      if (queueSnapshot(run.threadId).length > 0) {
+        logAt("event", `${contReason}-interrupted turn: yielding to queued user input`);
+        run.trace?.noteOutcome({
+          reason: "completed",
+          detail: "续跑让位：有排队用户消息",
+        });
+        break;
+      }
       run.lengthContinues = (run.lengthContinues ?? 0) + 1;
       const failedTools =
         contReason === "stream" ? failedToolCallNames(event.message) : [];
@@ -464,6 +492,24 @@ export async function onAgentEvent(event: AgentEvent, run: Running): Promise<voi
       break;
     }
     case "tool_execution_start": {
+      // 运行账本：记录在飞工具与 replay 分类。崩溃发生在工具执行中时，
+      // 恢复分类只会提示「继续」，绝不自动重跑副作用工具。
+      if (!run.stopRequested) {
+        (run.activeToolCalls ??= new Set()).add(event.toolCallId);
+        const replay = EFFECT_FREE_TOOL_NAMES.has(event.toolName)
+          ? ("safe" as const)
+          : ("unsafe" as const);
+        recordRunState(run, {
+          phase: "tool_exec",
+          tool: {
+            toolCallId: event.toolCallId,
+            name: event.toolName,
+            replay,
+          },
+          // 本步只要出现过 unsafe 工具，between_steps 也只能人工确认。
+          ...(replay === "unsafe" ? { unsafeTool: true } : {}),
+        });
+      }
       if (!reqId) break;
       sendChunk(reqId, {
         type: "tool-input-available",
@@ -474,6 +520,11 @@ export async function onAgentEvent(event: AgentEvent, run: Running): Promise<voi
       break;
     }
     case "tool_execution_end": {
+      // 并行工具全部结束才进入 between_steps；被 Stop 的轮次保持 interrupted。
+      run.activeToolCalls?.delete(event.toolCallId);
+      if (!run.stopRequested && (run.activeToolCalls?.size ?? 0) === 0) {
+        recordRunState(run, { phase: "between_steps" });
+      }
       // 先"处理到合规"再投影/落盘：超限图按当前模型 inputLimits.images.resize
       // 缩放/转码到内联闸门内，处理不了才折成 text 说明。必须放在 reqId 短路
       // 之前——旁路/automation run 没有协议流，但模型上下文同样要拿到合规图。

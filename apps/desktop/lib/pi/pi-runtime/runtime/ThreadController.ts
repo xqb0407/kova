@@ -706,9 +706,14 @@ export class PiThreadController implements PiThreadControllerLike {
 
   public connect() {
     this.connectionRetainers += 1;
-    this.ensureEventSubscription({
-      includeSnapshot: this.state.loadState !== "loaded",
-    });
+    // 订阅（重新）建立时一律先播种权威快照，不再按 loadState 跳过。
+    // 旧条件 `loadState !== "loaded"` 只防了重复冷读，却漏了「打开过、切走后
+    // 又重挂」的控制器：那时 load() 的回程会被流式事件水位判为 overtaken 丢弃
+    // （见 applySnapshot），而订阅又因为已加载不播种，runStatus/在飞 partial
+    // 就永远停在切走前——侧边栏在转，输入框却是「发送」；没有 partial 基底时
+    // 客户端还会把后续 message_update 全丢帧。播种走 dispatch（与实时事件同一
+    // 水位序，不经过 overtaken 判定），重挂即可自愈。
+    this.ensureEventSubscription({ includeSnapshot: true });
     return () => {
       this.connectionRetainers = Math.max(0, this.connectionRetainers - 1);
       this.maybeDisconnectFromEvents();

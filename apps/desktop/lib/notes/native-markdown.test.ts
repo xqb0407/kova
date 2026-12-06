@@ -1,11 +1,17 @@
 import { describe, expect, it } from "bun:test";
+import { NodeApi, type Descendant } from "platejs";
 import { createPlateEditor } from "platejs/react";
 import { PLATE_PLUGINS } from "@/components/files/plate-editor/plugins";
 import {
   markdownFromNativeValue,
   nativeNoteFromMarkdown,
+  repairEscapedNativeNote,
 } from "./native-markdown";
-import { parseNativeNote, serializeNativeNote } from "./native-note";
+import {
+  createNativeNote,
+  parseNativeNote,
+  serializeNativeNote,
+} from "./native-note";
 
 describe("native note from markdown", () => {
   it("把 Markdown 转成可解析的 native envelope", () => {
@@ -86,5 +92,160 @@ describe("导入 frontmatter 标签", () => {
       markdown: "---\ntags:\n  - ops\n  - api\n---\n\n正文\n",
     });
     expect(block.tags).toEqual(["ops", "api"]);
+  });
+});
+
+describe("围栏代码块保真", () => {
+  /** 递归找 code_block 的纯文本内容 */
+  function codeTexts(nodes: ReturnType<typeof nativeNoteFromMarkdown>["blocks"]) {
+    const out: string[] = [];
+    const walk = (items: typeof nodes) => {
+      for (const node of items) {
+        if (!("children" in node) || !Array.isArray(node.children)) continue;
+        if (node.type === "code_block") {
+          out.push(node.children.map((line) => NodeApi.string(line)).join("\n"));
+        }
+        walk(node.children);
+      }
+    };
+    walk(nodes);
+    return out;
+  }
+
+  it("HTML 代码块里的 class/注释不被改写成 JSX", () => {
+    const note = nativeNoteFromMarkdown({
+      title: "HTML",
+      markdown: [
+        "```html",
+        '<div class="card">',
+        "  <!-- comment -->",
+        '  <span>Map<String, Integer></span>',
+        "</div>",
+        "```",
+      ].join("\n"),
+    });
+    expect(codeTexts(note.blocks)).toEqual([
+      [
+        '<div class="card">',
+        "  <!-- comment -->",
+        "  <span>Map<String, Integer></span>",
+        "</div>",
+      ].join("\n"),
+    ]);
+  });
+
+  it("br 仍按硬换行处理，不变成 rawHtml 文本", () => {
+    const note = nativeNoteFromMarkdown({
+      title: "br",
+      markdown: "第一行<br>第二行",
+    });
+    const text = JSON.stringify(note.blocks);
+    expect(text).not.toContain("rawHtml");
+    expect(text).toContain('"text":"\\n"');
+  });
+
+  it("模板转义过的 Markdown 仍能落成代码块与行内代码", () => {
+    const note = nativeNoteFromMarkdown({
+      title: "转义",
+      markdown: [
+        "先看 \\`Notes\\` 类型。",
+        "",
+        "\\`\\`\\`ts\\",
+        "export const Notes = remote(\"notes\");\\",
+        "\\`\\`\\`",
+        "",
+      ].join("\n"),
+    });
+    expect(codeTexts(note.blocks)).toEqual([
+      'export const Notes = remote("notes");',
+    ]);
+    const text = JSON.stringify(note.blocks);
+    expect(text).toContain('"code":true');
+    expect(text).toContain("Notes");
+  });
+});
+
+describe("repairEscapedNativeNote", () => {
+  const docsFrontmatter = "---\nmanaged_by: kova-docs\n---\n";
+
+  it("旧迁移把围栏落成段落时，用修好的 Markdown 缓存重建 blocks", () => {
+    const broken = createNativeNote({
+      title: "旧笔记",
+      frontmatter: docsFrontmatter,
+      markdown: [
+        "先看 \\`Notes\\` 类型。",
+        "",
+        "\\`\\`\\`ts\\",
+        "const a = 1;\\",
+        "\\`\\`\\`",
+        "",
+      ].join("\n"),
+      blocks: [
+        {
+          type: "p",
+          children: [{ text: "先看 `Notes` 类型。" }],
+        },
+        {
+          type: "p",
+          children: [{ text: "```ts\nconst a = 1;\n```" }],
+        },
+      ],
+    });
+    const repaired = repairEscapedNativeNote(broken);
+    expect(repaired).not.toBeNull();
+    expect(JSON.stringify(repaired!.blocks)).toContain('"code_block"');
+    expect(JSON.stringify(repaired!.blocks)).toContain('"code":true');
+    expect(repaired!.markdown).toContain("```ts");
+  });
+
+  it("已有部分代码块但仍有转义围栏时补全重建；原生高级块不动", () => {
+    const already = createNativeNote({
+      title: "A",
+      frontmatter: docsFrontmatter,
+      markdown: [
+        "\\`\\`\\`js\\",
+        "const a = 1;\\",
+        "\\`\\`\\`",
+        "",
+        "\\`\\`\\`ts\\",
+        "const b = 2;\\",
+        "\\`\\`\\`",
+        "",
+      ].join("\n"),
+      blocks: [
+        {
+          type: "code_block",
+          children: [{ type: "code_line", children: [{ text: "const a = 1;" }] }],
+        },
+        { type: "p", children: [{ text: "```ts\nconst b = 2;\n```" }] },
+      ],
+    });
+    const repaired = repairEscapedNativeNote(already);
+    expect(repaired).not.toBeNull();
+    expect(JSON.stringify(repaired!.blocks).match(/"code_block"/g)?.length).toBe(
+      2,
+    );
+
+    const nativeOnly = createNativeNote({
+      title: "B",
+      frontmatter: docsFrontmatter,
+      markdown: "\\`\\`\\`js\\\nconst a = 1;\\\n\\`\\`\\`\n",
+      blocks: [
+        {
+          type: "callout",
+          children: [{ type: "p", children: [{ text: "提示" }] }],
+        },
+      ],
+    });
+    expect(repairEscapedNativeNote(nativeOnly)).toBeNull();
+  });
+
+  it("不是 kova-docs 生成的笔记不动", () => {
+    const userNote = createNativeNote({
+      title: "用户笔记",
+      markdown: "\\`\\`\\`js\\\nconst a = 1;\\\n\\`\\`\\`\n",
+      blocks: [{ type: "p", children: [{ text: "```js\nconst a = 1;\n```" }] }],
+    });
+    expect(repairEscapedNativeNote(userNote)).toBeNull();
   });
 });

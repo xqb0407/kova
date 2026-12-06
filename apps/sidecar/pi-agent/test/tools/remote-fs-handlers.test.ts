@@ -24,7 +24,10 @@ const remote: RemoteTarget = {
 };
 
 beforeAll(async () => {
-  const hostKey = utils.generateKeyPairSync("ed25519").private;
+  // RSA PEM 比 ed25519 的 OpenSSH 编码更稳：CI 上曾偶发
+  // "Malformed OpenSSH private key"（同一 fixture 换个进程跑又绿），
+  // 这里用 RSA 2048 作为 host key，避免隔离测试随机失败。
+  const hostKey = utils.generateKeyPairSync("rsa", { bits: 2048 }).private;
   server = new Server({ hostKeys: [hostKey] }, (client) => {
     client.on("authentication", (ctx) => {
       if (ctx.method === "password" && ctx.password === PASSWORD) ctx.accept();
