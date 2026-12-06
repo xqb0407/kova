@@ -1244,3 +1244,60 @@ describe("DesktopPiClient 补快照的水位保护", () => {
     expect(snapshots).toHaveLength(1);
   });
 });
+
+describe("DesktopPiClient 补快照的无 seq 快照", () => {
+  test("无 seq 的 running 快照视为新鲜（冷读语义），照常派发", async () => {
+    // 协议语义（event-seq.ts）：快照不带 seq = 冷读未盖章，前端应跳过去重。
+    // 水位保护若把 undefined 当 0，会把新鲜快照误判为陈旧而永远不派发。
+    snapshotCalls = 0;
+    resumeCalls = 0;
+    resumeReply = { type: "run_resume", result: "started" };
+    snapshotReply = (call: number) =>
+      call === 1
+        ? {
+            type: "thread_snapshot",
+            snapshot: {
+              metadata: {
+                id: "s1",
+                status: "idle",
+                pendingRun: { runId: "run-1", recovery: "auto" },
+              },
+              messages: [],
+              seq: 1,
+            },
+          }
+        : {
+            type: "thread_snapshot",
+            snapshot: {
+              metadata: { id: "s1", status: "running" },
+              messages: [
+                { role: "user", content: "hi", timestamp: 1 },
+                {
+                  role: "assistant",
+                  content: [{ type: "text", text: "rec" }],
+                  api: "x",
+                  provider: "p",
+                  model: "m",
+                  usage: {},
+                  stopReason: "stop",
+                  timestamp: 2,
+                },
+              ],
+              // 刻意不带 seq：冷读/未盖章形态
+            },
+          };
+
+    const events: PiClientEvent[] = [];
+    const client = new DesktopPiClient();
+    client.subscribe("s1", (e) => events.push(e));
+    await new Promise((r) => setTimeout(r, 600));
+
+    const snapshots = events.filter((e) => e.type === "snapshot");
+    expect(snapshots.length).toBeGreaterThanOrEqual(2);
+    const last = snapshots.at(-1) as Extract<
+      PiClientEvent,
+      { type: "snapshot" }
+    >;
+    expect(last.snapshot.metadata.status).toBe("running");
+  });
+});
