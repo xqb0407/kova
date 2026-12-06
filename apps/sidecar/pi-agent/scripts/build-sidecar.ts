@@ -1,6 +1,10 @@
 /**
  * 构建 sidecar 单文件二进制到 Electron 壳的产物目录：
- *   apps/electron/binaries/kova-worker-<rustc host 三元组>（Windows 上自动追加 .exe）
+ *   apps/electron/binaries/<os>-<arch>/kova-worker（Windows 上自动追加 .exe）
+ *   原生构建同时维护 apps/electron/binaries/kova-worker 根别名供 dev 使用。
+ *
+ * 用法：bun run scripts/build-sidecar.ts [--arch arm64|x64]
+ *   默认宿主架构；--arch 用于同一平台内交叉编译（CI 在 arm64 mac 上补 x64）。
  *
  * 现在一并构建 kova-automation（独立调度进程）。两者共用同一套：
  * bun --compile → 稳定别名 → macOS ad-hoc 签名 → ping/pong 冒烟。
@@ -17,14 +21,30 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-/** platform/arch → rustc host 三元组（rustc 不在 PATH 时的回退映射） */
-const HOST_FALLBACK: Record<string, string> = {
+/** platform/arch → rustc 三元组（产物命名；交叉编译时也用它选目标） */
+const TRIPLE_BY_PLATFORM_ARCH: Record<string, string> = {
   "darwin-arm64": "aarch64-apple-darwin",
   "darwin-x64": "x86_64-apple-darwin",
   "win32-x64": "x86_64-pc-windows-msvc",
   "linux-x64": "x86_64-unknown-linux-gnu",
   "linux-arm64": "aarch64-unknown-linux-gnu",
 };
+
+/** platform/arch → bun --compile 的 target 名（支持同平台交叉编译） */
+const BUN_TARGET_BY_PLATFORM_ARCH: Record<string, string> = {
+  "darwin-arm64": "bun-darwin-arm64",
+  "darwin-x64": "bun-darwin-x64",
+  "win32-x64": "bun-windows-x64",
+  "linux-x64": "bun-linux-x64",
+  "linux-arm64": "bun-linux-arm64",
+};
+
+type TargetArch = "arm64" | "x64";
+
+const hostArch: TargetArch = process.arch === "arm64" ? "arm64" : "x64";
+/** 与 electron-builder 的 ${os} 宏一致：mac / win / linux */
+const osKey =
+  process.platform === "darwin" ? "mac" : process.platform === "win32" ? "win" : "linux";
 
 /** 需要构建的二进制；顺序即构建/冒烟顺序。
  *  extraEntries 是 `--compile` 的附加入口：被 Bun 嵌进二进制，运行时按
@@ -55,24 +75,45 @@ interface BuiltBinary {
   compiledPath: string;
 }
 
+/** --arch 指定目标架构；默认宿主架构。只支持同平台交叉（mac arm64 ↔ x64）。 */
+function parseTargetArch(): TargetArch {
+  const eqArg = process.argv.find((arg) => arg.startsWith("--arch="));
+  let raw: string | undefined;
+  if (eqArg) {
+    raw = eqArg.slice("--arch=".length);
+  } else {
+    const index = process.argv.indexOf("--arch");
+    raw = index >= 0 ? process.argv[index + 1] : undefined;
+  }
+  if (raw == null) return hostArch;
+  if (raw !== "arm64" && raw !== "x64") {
+    throw new Error(`--arch 只支持 arm64 / x64，收到：${raw}`);
+  }
+  return raw;
+}
+
 /** Bun.spawnSync 对 ENOENT 是**抛异常**而不是返回非零：rustc 缺席必须捕获，
  *  走 platform/arch 回退映射（否则没装 rustc 的开发机连第一行都过不去）。 */
-function resolveHostTriple(): string {
-  let host: string | undefined;
-  try {
-    const rustc = Bun.spawnSync(["rustc", "-vV"]);
-    host = /^host:\s*(.+)$/m.exec(rustc.stdout.toString())?.[1];
-  } catch {
-    /* rustc 不在 PATH：走 platform/arch 回退 */
+function resolveTriple(targetArch: TargetArch): string {
+  // 原生构建优先信任 rustc 的 host；交叉编译用映射表
+  if (targetArch === hostArch) {
+    let host: string | undefined;
+    try {
+      const rustc = Bun.spawnSync(["rustc", "-vV"]);
+      host = /^host:\s*(.+)$/m.exec(rustc.stdout.toString())?.[1];
+    } catch {
+      /* rustc 不在 PATH：走 platform/arch 回退 */
+    }
+    if (host) return host;
   }
-  host ??= HOST_FALLBACK[`${process.platform}-${process.arch}`];
-  if (!host) {
+  const triple = TRIPLE_BY_PLATFORM_ARCH[`${process.platform}-${targetArch}`];
+  if (!triple) {
     throw new Error(
-      "无法解析 host 三元组：rustc 不在 PATH 中，且平台映射表里没有 " +
-        `${process.platform}-${process.arch}`,
+      "无法解析目标三元组：rustc 不在 PATH 中，且平台映射表里没有 " +
+        `${process.platform}-${targetArch}`,
     );
   }
-  return host;
+  return triple;
 }
 
 /** 改名卫生：清掉旧名（pi-agent*）产物与本地模式运行残留，免得打包目录里
@@ -112,22 +153,40 @@ function adhocSignDarwin(targets: string[]): void {
 
 /** 编译一个二进制并生成稳定别名；macOS 上补 ad-hoc 签名。 */
 function buildBinary(
-  host: string,
+  targetArch: TargetArch,
+  triple: string,
+  targetDir: string,
   name: string,
   entry: string,
   label: string,
   extraEntries: readonly string[] = [],
 ): BuiltBinary {
-  const outfile = `../../electron/binaries/${name}-${host}`;
+  const outfile = `../../electron/binaries/${name}-${triple}`;
   // 清掉上一次编译的两种命名，避免 Bun 是否补 .exe 的差异留下陈旧产物
   rmSync(resolve(pkgRoot, outfile), { force: true });
   rmSync(resolve(pkgRoot, `${outfile}.exe`), { force: true });
+  const bunTarget = BUN_TARGET_BY_PLATFORM_ARCH[`${process.platform}-${targetArch}`];
+  if (!bunTarget) {
+    throw new Error(`没有 ${process.platform}-${targetArch} 的 bun compile target`);
+  }
   // --root 必须显式钉在包根：附加入口在编译产物里的 key 是「相对构建 root」的路径，
   // 而 root 默认取所有入口的共同祖先目录。入口是 src/index.ts + src/tools/... 时
   // 共同祖先是 src/，key 会变成 "./tools/codemode-worker.ts"，运行时按源码路径
   // "./src/tools/codemode-worker.ts" 就取不到，报 ModuleNotFound（Windows 实测）。
+  // --target 让 arm64 主机也能产出 x64 单文件（Bun 会取目标平台的运行时）。
   const build = Bun.spawnSync(
-    ["bun", "build", entry, ...extraEntries, "--compile", "--root", pkgRoot, "--outfile", outfile],
+    [
+      "bun",
+      "build",
+      entry,
+      ...extraEntries,
+      "--compile",
+      `--target=${bunTarget}`,
+      "--root",
+      pkgRoot,
+      "--outfile",
+      outfile,
+    ],
     {
       cwd: pkgRoot,
       stdout: "inherit",
@@ -146,8 +205,9 @@ function buildBinary(
     process.exit(1);
   }
 
-  // 稳定别名：宿主按不带三元组的名字拉起，免去运行时解析 host triple
-  const aliasPath = join(outfileDir, `${name}${aliasExt}`);
+  // 打包用稳定别名：electron-builder 的 extraResources 从 binaries/<os>-<arch>/ 取
+  mkdirSync(targetDir, { recursive: true });
+  const aliasPath = join(targetDir, `${name}${aliasExt}`);
   try {
     copyFileSync(compiledPath, aliasPath);
   } catch (err) {
@@ -156,12 +216,41 @@ function buildBinary(
     process.exit(1);
   }
 
-  adhocSignDarwin([resolve(pkgRoot, outfile), aliasPath]);
+  const signed = [resolve(pkgRoot, outfile), aliasPath];
+  // 原生构建同时维护根别名（scripts/dev.mjs 的 KOVA_DEV_BINARY 用）；交叉产物不覆盖它
+  if (targetArch === hostArch) {
+    const devAliasPath = join(outfileDir, `${name}${aliasExt}`);
+    try {
+      copyFileSync(compiledPath, devAliasPath);
+    } catch (err) {
+      console.error(`✗ 复制 dev 稳定别名失败：${devAliasPath}`);
+      console.error(err instanceof Error ? err.message : String(err));
+      process.exit(1);
+    }
+    signed.push(devAliasPath);
+  }
+
+  adhocSignDarwin(signed);
   return { name, label, compiledPath };
 }
 
+/** 交叉产物能不能在当前主机跑：mac arm64 上装 Rosetta 后可跑 x64。 */
+function crossRunner(targetArch: TargetArch): string[] | null {
+  if (targetArch === hostArch) return [];
+  if (process.platform === "darwin" && hostArch === "arm64" && targetArch === "x64") {
+    const probe = Bun.spawnSync(["/usr/bin/arch", "-x86_64", "/usr/bin/true"]);
+    if (probe.exitCode === 0) return ["/usr/bin/arch", "-x86_64"];
+  }
+  return null;
+}
+
 /** 冒烟：起进程 → 写一行 ping → 等 pong。任一环不成立即构建失败（带 stderr）。 */
-async function smokeCheck(host: string, binary: string, label: string): Promise<void> {
+async function smokeCheck(
+  host: string,
+  binary: string,
+  label: string,
+  runner: string[] = [],
+): Promise<void> {
   // 必须跑**本地模式**（不注入 PI_SESSIONS_DIR）：宿主模式下 sidecar 启动即向
   // 宿主发 host_query（加载自定义提供商），没有宿主应答就永远卡在初始化闸门，
   // 我们的 ping 排在闸门后面，永远等不到 pong。本地模式用进程内 SQLite，
@@ -169,7 +258,7 @@ async function smokeCheck(host: string, binary: string, label: string): Promise<
   const sandbox = resolve(pkgRoot, ".build-smoke");
   rmSync(sandbox, { recursive: true, force: true });
   mkdirSync(sandbox, { recursive: true });
-  const proc = Bun.spawn([binary], {
+  const proc = Bun.spawn([...runner, binary], {
     cwd: sandbox,
     stdin: "pipe",
     stdout: "pipe",
@@ -229,18 +318,30 @@ async function smokeCheck(host: string, binary: string, label: string): Promise<
 }
 
 async function main(): Promise<void> {
-  const host = resolveHostTriple();
-  console.log(`[build] host triple: ${host}`);
+  const targetArch = parseTargetArch();
+  const triple = resolveTriple(targetArch);
+  const targetDir = join(outfileDir, `${osKey}-${targetArch}`);
+  const cross = targetArch !== hostArch;
+  console.log(
+    `[build] target ${osKey}-${targetArch} (${triple})` +
+      (cross ? `，host=${hostArch}，交叉编译` : ""),
+  );
   cleanupLegacyArtifacts();
+  mkdirSync(targetDir, { recursive: true });
 
   const built = BINARIES.map(({ name, entry, label, extraEntries }) =>
-    buildBinary(host, name, entry, label, extraEntries),
+    buildBinary(targetArch, triple, targetDir, name, entry, label, extraEntries),
   );
+  const runner = crossRunner(targetArch);
+  if (runner == null) {
+    console.log("[build] 当前主机无法执行目标架构，跳过运行时冒烟（包内架构由 afterPack 校验）");
+    return;
+  }
   for (const binary of built) {
-    await smokeCheck(host, binary.compiledPath, binary.label);
+    await smokeCheck(triple, binary.compiledPath, binary.label, runner);
     // ACP 冒烟只挂 sidecar（kova-worker）；automation 调度进程没有 ACP 形态
     if (binary.name === "kova-worker") {
-      await acpSmokeCheck(host, binary.compiledPath);
+      await acpSmokeCheck(triple, binary.compiledPath, runner);
     }
   }
 }
@@ -250,11 +351,15 @@ async function main(): Promise<void> {
  * 这一步专门拦「SDK/zod 没打进单文件产物」「frame sink 没装、内部 NDJSON 泄漏」
  * 这类只在编译产物上出现的问题。
  */
-async function acpSmokeCheck(host: string, binary: string): Promise<void> {
+async function acpSmokeCheck(
+  host: string,
+  binary: string,
+  runner: string[] = [],
+): Promise<void> {
   const sandbox = resolve(pkgRoot, ".build-smoke-acp");
   rmSync(sandbox, { recursive: true, force: true });
   mkdirSync(sandbox, { recursive: true });
-  const proc = Bun.spawn([binary, "--acp"], {
+  const proc = Bun.spawn([...runner, binary, "--acp"], {
     cwd: sandbox,
     stdin: "pipe",
     stdout: "pipe",
