@@ -32,10 +32,10 @@ jobs:
       - name: Generate next-env.d.ts (png module declarations)
         working-directory: apps/desktop
         run: printf '/// <reference types="next" />\n/// <reference types="next/image-types/global" />\n' > next-env.d.ts
-      - name: Typecheck (pi-runtime / uhp-protocol / desktop / kova-electron-main)
+      - name: Typecheck (pi-harness / pi-runtime / uhp-protocol / desktop / kova-electron-main)
         run: bun run typecheck
-      - name: Type floor / patches / changelog guards
-        run: bun run check:type && bun run check:patches && bun run check:changelog
+      - name: Type floor / patches / changelog / package-boundary guards
+        run: bun run check:type && bun run check:patches && bun run check:changelog && bun run check:boundaries
       - name: UHP contract tests
         run: bun run test:uhp
       - name: Electron main tests (includes UHP server integration)
@@ -43,4 +43,4 @@ jobs:
       - name: Sidecar tests (bun test, per-file isolation)
         # 单进程跑的套件依赖进程级单例（global storage / stdout 钩子等），
         # 文件顺序不同会互相串状态；CI 用仓库自带的逐文件隔离脚本。
-        run: bun run --filter pi-agent-sidecar test:isolated
+        run: bun run --filter pi-harness test:isolated

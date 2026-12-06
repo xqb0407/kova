@@ -52,6 +52,8 @@ next-env.d.ts
 # 无 PI_SESSIONS_DIR 直跑（bun run smoke）时回退的本地 SQLite，会落在包目录里。
 # 里面有 credentials / secrets 表，绝不能进仓库。
 /apps/sidecar/pi-agent/pi-agent.db*
+# 同理：实现在 packages/pi-harness，从该目录直跑或跑测试时回退位置是它的包根
+/packages/pi-harness/pi-agent.db*
 
 .agents/skills/
 
@@ -63,17 +65,18 @@ skills-lock.json
 
 # AI 编码工具的内部状态与会话计划，不随开源仓库分发
 .zcode/
-# sidecar 运行时产生的目标状态数据，非源码
-/apps/sidecar/pi-agent/s.jsonl
-/apps/sidecar/pi-agent/elicit-session.jsonl
-/apps/sidecar/pi-agent/elicit-cancel-session.jsonl
+# 单测用固定 sessionId + cwd "." 跑、落进包根的目标状态/会话数据，非源码。
+# 测试的包根是 packages/pi-harness（实现在那里），规则必须跟着走。
+/packages/pi-harness/s.jsonl
+/packages/pi-harness/elicit-session.jsonl
+/packages/pi-harness/elicit-cancel-session.jsonl
 # 临时导出的凭据明文（用完即删，勿提交）
 .opencode-key.txt
 .dev-credentials.txt
 
-# sidecar 构建冒烟的临时沙箱（build-sidecar.ts，正常路径自清理）
-apps/sidecar/pi-agent/.build-smoke/
-apps/sidecar/pi-agent/.build-smoke-sessions/
+# sidecar 构建冒烟的临时沙箱（build-sidecar.ts，正常路径自清理；中途被杀会残留，
+# 所以 NDJSON / standalone / 旧版几个沙箱目录名一并挡住）
+apps/sidecar/pi-agent/.build-smoke-*/
 
 # 非默认字体按需产物（scripts/build-fonts.mjs 生成，dev/build 前自动补齐）
 /apps/desktop/public/fonts/
@@ -83,15 +86,16 @@ apps/sidecar/pi-agent/.build-smoke-sessions/
 # 源码；测试用 cwd "." 跑时也会在这里落盘，所以整目录忽略
 .kova/
 
-# sidecar 测试的转录落盘残留：goal/mcp 用例用固定 sessionId + cwd "." 跑，
-# 持久化会把 <sessionId>.jsonl 写进包根。真正的修法是那些用例改指临时目录，
-# 在那之前先用窄模式挡住——刻意不写成 s-*.jsonl：其余 s- 前缀 id 多为内存态，
-# 宽模式会把「为什么这几个没被忽略」变成新的困惑。
+# 运行时单测的转录落盘残留：goal/mcp 用例用固定 sessionId + cwd "." 跑，
+# 持久化会把 <sessionId>.jsonl 写进测试所在的包根（packages/pi-harness）。
+# 真正的修法是那些用例改指临时目录，在那之前先用窄模式挡住——刻意不写成
+# s-*.jsonl：其余 s- 前缀 id 多为内存态，宽模式会把「为什么这几个没被忽略」
+# 变成新的困惑。
 # s-restore-*.jsonl 在 4d2e845 前是入库夹具，该提交删除后同样走残留路径；
 # 包根没有任何入库文件，窄规则不会误伤。
-/apps/sidecar/pi-agent/s-goal-*.jsonl
-/apps/sidecar/pi-agent/s-restore-*.jsonl
-/apps/sidecar/pi-agent/sess-level.jsonl
+/packages/pi-harness/s-goal-*.jsonl
+/packages/pi-harness/s-restore-*.jsonl
+/packages/pi-harness/sess-level.jsonl
 
 # AOCI agent host integration (machine-bound; do not commit)
 .mcp.json

@@ -10,9 +10,9 @@
 
 | 现状 | 证据 |
 | --- | --- |
-| 插件清单没有配置字段，codex 的 `interface/userConfig` 被整段忽略 | `apps/sidecar/pi-agent/src/plugins/manifest.ts` L315 |
+| 插件清单没有配置字段，codex 的 `interface/userConfig` 被整段忽略 | `packages/pi-harness/src/plugins/manifest.ts` L315 |
 | MCP 设置页把插件层条目当只读资产，只提供连接/授权/日志/启停 | `apps/desktop/components/settings/components/mcp-settings.tsx` L2259-L2261 |
-| 插件层在合并顺序里最后生效，用户层无法覆盖 | `apps/sidecar/pi-agent/src/mcp/mcp-config.ts` L820-L831 |
+| 插件层在合并顺序里最后生效，用户层无法覆盖 | `packages/pi-harness/src/mcp/mcp-config.ts` L820-L831 |
 | 插件必须自己读外部配置 | `kova-plugins/plugins/gitlab/mcp/lib/config.ts` L91-L149（`~/.kova/gitlab.json` + `GITLAB_URL`/`GITLAB_TOKEN`） |
 
 后果：

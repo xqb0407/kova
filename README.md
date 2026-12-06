@@ -40,6 +40,9 @@ Expo 移动端配对
   审批边界、子智能体、MCP（Model Context Protocol）
 - **ACP**：同一个 sidecar 二进制可用 `--acp` 作为标准 ACP agent 被 Zed 等编辑器拉起
   （stdio JSON-RPC；见 [docs/acp.md](docs/acp.md)）
+- **standalone**：同一个 Agent 运行时不需要桌面壳也能跑（`kova-worker --standalone`，
+  stdio NDJSON + 本地 SQLite），是本地直跑 / 以后的云端常驻、TUI 等形态的起点
+  （见 [docs/standalone.md](docs/standalone.md)）
 - **UHP**：内置 pi-agent 可作为标准 UHP harness 被外部 Client/CI 驱动；Task 子代理也可
   通过 UHP 把任务委派给外部 HarnessRouter（见 [docs/uhp.md](docs/uhp.md)）
 - **插件系统**：技能 / MCP / hooks / 子智能体 / UI 面板的打包分发（目录市场与
@@ -57,7 +60,8 @@ apps/desktop/            前端（Next.js；desktop-bridge/ 是桌面桥——in
 apps/electron/           Electron 壳
   main/                  主进程：命令路由与系统能力（fs/sqlite/pty/通知/托盘等，约 8.8k 行）
   preload/               window.kovaHost + __KOVA_DESKTOP__ 桌面标记 + 拖拽区桥
-apps/sidecar/pi-agent/   AI Agent 本体（bun 编译为单文件二进制）
+apps/sidecar/pi-agent/   sidecar 薄入口 + 编译脚本（bun 编译为单文件二进制 kova-worker）
+packages/pi-harness      AI Agent 运行时（会话/模型/工具/审批/自动化/ACP，可脱离桌面运行）
 packages/pi-protocol     前后端共享协议类型
 packages/pi-runtime      会话运行时状态与回放
 packages/pi-sandbox      沙箱执行边界
@@ -140,6 +144,7 @@ macOS 包用固定证书签名（Apple Development / 自签名，见
 | IM 渠道接入 | [docs/im-channels.md](docs/im-channels.md) |
 | 插件开发 | [docs/plugin-development.md](docs/plugin-development.md) |
 | 沙箱边界 | [docs/sandbox.md](docs/sandbox.md) |
+| Agent 运行时独立运行(standalone) | [docs/standalone.md](docs/standalone.md) · ACP 接入见 [docs/acp.md](docs/acp.md) |
 | Goal 模式 | [docs/goal-mode-v2.md](docs/goal-mode-v2.md) |
 | 会话组装 | [docs/turn-assembly.md](docs/turn-assembly.md) |
 | 统一收件箱 | [docs/agent-inbox.md](docs/agent-inbox.md) |
@@ -179,7 +184,7 @@ macOS 包用固定证书签名（Apple Development / 自签名，见
 - 远程访问、IM 接入、SSH 等能力会将本机部分能力暴露给外部通道，请自行评估并设置安全边界；配对码、token、主机地址等均应按凭据妥善保管。
 - **AI 执行的动作**：工具调用、shell 命令与文件修改的审批边界由使用者配置；在自动批准或宽松策略下执行 AI 生成内容的后果由使用者承担，执行前请自行确认。
 - **第三方插件**：插件市场与第三方插件由各自作者维护，未经本项目审核或背书；安装、运行第三方插件（含其工具调用、hooks 与 UI 面板）的风险由使用者自行承担。
-- **访问加速（第三方公共镜像）**：GitHub 加速前缀**默认为空 = 直连官方源**，默认流量不经任何第三方镜像；是否启用加速由用户显式选择——可在「设置 → 系统 → 访问加速」选 ghproxy 系镜像站或加自定义规则，启动前设置环境变量 `PI_GITHUB_MIRROR` 可设置分发默认（置空 = 不改写）。镜像只代理**不带凭据的读流量**（raw 文件、发行包、源码包下载与 git clone/fetch；带 Authorization/token 的请求与 git push 永不经镜像，边界见 `apps/sidecar/pi-agent/src/tools/url-mirror.ts`）。第三方镜像站的可用性与返回内容由其运营方负责，请自行评估后使用。
+- **访问加速（第三方公共镜像）**：GitHub 加速前缀**默认为空 = 直连官方源**，默认流量不经任何第三方镜像；是否启用加速由用户显式选择——可在「设置 → 系统 → 访问加速」选 ghproxy 系镜像站或加自定义规则，启动前设置环境变量 `PI_GITHUB_MIRROR` 可设置分发默认（置空 = 不改写）。镜像只代理**不带凭据的读流量**（raw 文件、发行包、源码包下载与 git clone/fetch；带 Authorization/token 的请求与 git push 永不经镜像，边界见 `packages/pi-harness/src/tools/url-mirror.ts`）。第三方镜像站的可用性与返回内容由其运营方负责，请自行评估后使用。
 - **第三方依赖**：本项目使用的开源第三方库，其著作权与许可归各自作者所有，完整清单与许可见 [NOTICE](./NOTICE) 与 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)；这些依赖（含以源码 vendor 或带本地补丁的组件）均按其原始许可「现状」提供，作者不对其功能、安全性或合规性作额外担保。清单中的 LGPL / MPL / EPL / OFL 等组件按其各自许可条款使用。再分发本项目或其修改版时，须保留 [LICENSE](./LICENSE)、NOTICE 及相应第三方许可声明，并自行履行各许可项下的义务。清单由安装树生成，随版本与平台不同，以对应发行版本附带的声明为准。
 - **本地数据**：API Key、会话与插件数据均存储在本地，请自行做好备份；因设备故障、误删、升级或重装造成的数据丢失，作者不承担责任。
 - 使用者因下载、安装或使用本软件造成的任何直接或间接损失，作者不承担责任。

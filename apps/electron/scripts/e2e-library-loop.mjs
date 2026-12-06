@@ -6,6 +6,9 @@
  * 校验：桥命令面（library_get_root / library_scan / file_meta / knowledge_refs_stats）、
  * 资料库页可进入、搜索框与文件树就位、composer 存在。
  * 不写库、不改资料库内容——视觉/交互细节走 docs/e2e/library-loop/ACCEPTANCE.md。
+ * 前置提醒：沙箱实例要同时设 KOVA_CREDENTIALS_FILE
+ * （如 $KOVA_DATA_DIR/shared-credentials.json）——桌面实例启动即整文件重建
+ * 用户级 ~/.kova/credentials.json，不隔离会把真实共享凭据镜像覆盖成测试数据。
  */
 import { chromium } from "playwright-core";
 import { writeFileSync } from "node:fs";

@@ -31,7 +31,7 @@
 
 ```text
 主会话模型
-  └─ session_* 工具（apps/sidecar/pi-agent/src/tools/session-tools.ts）
+  └─ session_* 工具（packages/pi-harness/src/tools/session-tools.ts）
       └─ SessionControlService（sessions/session-control.ts）
           ├─ 操作登记 / 幂等回执 / 深度表
           ├─ 同项目/同 cwd 访问校验
