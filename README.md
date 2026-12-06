@@ -40,6 +40,9 @@ Expo 移动端配对
   审批边界、子智能体、MCP（Model Context Protocol）
 - **ACP**：同一个 sidecar 二进制可用 `--acp` 作为标准 ACP agent 被 Zed 等编辑器拉起
   （stdio JSON-RPC；见 [docs/acp.md](docs/acp.md)）
+- **standalone**：同一个 Agent 运行时不需要桌面壳也能跑（`kova-worker --standalone`，
+  stdio NDJSON + 本地 SQLite），是本地直跑 / 以后的云端常驻、TUI 等形态的起点
+  （见 [docs/standalone.md](docs/standalone.md)）
 - **UHP**：内置 pi-agent 可作为标准 UHP harness 被外部 Client/CI 驱动；Task 子代理也可
   通过 UHP 把任务委派给外部 HarnessRouter（见 [docs/uhp.md](docs/uhp.md)）
 - **插件系统**：技能 / MCP / hooks / 子智能体 / UI 面板的打包分发（目录市场与
@@ -57,7 +60,8 @@ apps/desktop/            前端（Next.js；desktop-bridge/ 是桌面桥——in
 apps/electron/           Electron 壳
   main/                  主进程：命令路由与系统能力（fs/sqlite/pty/通知/托盘等，约 8.8k 行）
   preload/               window.kovaHost + __KOVA_DESKTOP__ 桌面标记 + 拖拽区桥
-apps/sidecar/pi-agent/   AI Agent 本体（bun 编译为单文件二进制）
+apps/sidecar/pi-agent/   sidecar 薄入口 + 编译脚本（bun 编译为单文件二进制 kova-worker）
+packages/pi-harness      AI Agent 运行时（会话/模型/工具/审批/自动化/ACP，可脱离桌面运行）
 packages/pi-protocol     前后端共享协议类型
 packages/pi-runtime      会话运行时状态与回放
 packages/pi-sandbox      沙箱执行边界
@@ -140,6 +144,7 @@ macOS 包用固定证书签名（Apple Development / 自签名，见
 | IM 渠道接入 | [docs/im-channels.md](docs/im-channels.md) |
 | 插件开发 | [docs/plugin-development.md](docs/plugin-development.md) |
 | 沙箱边界 | [docs/sandbox.md](docs/sandbox.md) |
+| Agent 运行时独立运行(standalone) | [docs/standalone.md](docs/standalone.md) · ACP 接入见 [docs/acp.md](docs/acp.md) |
 | Goal 模式 | [docs/goal-mode-v2.md](docs/goal-mode-v2.md) |
 | 会话组装 | [docs/turn-assembly.md](docs/turn-assembly.md) |
 | 统一收件箱 | [docs/agent-inbox.md](docs/agent-inbox.md) |

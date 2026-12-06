@@ -4,10 +4,12 @@
 同一个二进制既能被 Kova 桌面端用 NDJSON 协议驱动，也能用 `--acp` 切换到标准
 ACP（JSON-RPC 2.0 over stdio）。
 
-- 协议版本：ACP v1（`@agentclientprotocol/sdk@0.4.9`）
+- 协议版本：ACP v1（`@agentclientprotocol/sdk@1.3.0`）
 - 传输：stdio，newline-delimited JSON-RPC 2.0
 - stdout 只输出 JSON-RPC；日志/诊断全部走 stderr
 - 代码：`packages/pi-harness/src/acp/`
+- 不想走 ACP、只想无宿主直跑同一套 NDJSON 协议：用 `--standalone`，见
+  [standalone.md](standalone.md)
 
 ## 启动
 
@@ -112,15 +114,16 @@ ACP 模式没有 Electron 宿主，**强制走本地 SQLite**。即使设置了
 
 | 方法 | 状态 | 说明 |
 |---|---|---|
-| `initialize` | ✅ | 返回协议 v1、`loadSession`、image/embeddedContext |
+| `initialize` | ✅ | 协议 v1、`agentInfo`、`loadSession`、image/embeddedContext、session list/resume/close；有命令时附 `availableCommands` |
 | `authenticate` | ✅（空实现） | 凭据来自 env/本地 DB，没有交互式登录 |
 | `session/new` | ✅ | 绝对路径 cwd；返回 modes/models |
 | `session/load` | ✅ | 回放 user/assistant/tool 历史 |
+| `session/list` / `session/resume` / `session/close` | ✅ | 列出、续接、关闭本地会话 |
 | `session/prompt` | ✅ | 文本/图片/resource/resource_link |
 | `session/cancel` | ✅ | 中止内部 turn；挂起权限按取消结算 |
 | `session/set_mode` | ✅ | agent / plan / ask |
-| `session/set_model` | ✅ | 仅限已认证模型 |
-| `session/update` | ✅ | 正文/思考/工具/图片/plan/模式/命令 |
+| `session/set_config_option` | ✅ | `model` / `mode` / `thinking_effort` 三个配置项（模型切换走这里） |
+| `session/update` | ✅ | 正文/思考/工具/图片/plan/模式/命令/配置项/上下文用量 |
 | `session/request_permission` | ✅ | 映射内部逐工具审批 |
 | `fs/*` / `terminal/*` | ❌ | sidecar 自带 read/write/edit/bash，不使用 client 能力 |
 
@@ -159,6 +162,8 @@ ACP 模式没有 Electron 宿主，**强制走本地 SQLite**。即使设置了
 - 工具开始/结束 → `tool_call` / `tool_call_update`（含 edit diff、图片结果）
 - `todo` 快照 → `plan`
 - 模式变化 → `current_mode_update`
+- 模型/思考档位 → `config_option_update`
+- 上下文用量 → `usage_update`（used/size，轮收尾时推送）
 - 自定义命令 → `available_commands_update`
 - `session/load` 用 `thread_snapshot` 原生消息回放，过滤自动续跑/目标/能力提醒/
   并入等内部注入消息
@@ -170,11 +175,10 @@ ACP 模式没有 Electron 宿主，**强制走本地 SQLite**。即使设置了
 2. `Question` 工具没有稳定的 ACP 对应方法，v1 降级为“文本提示 + 取消”。
 3. plan_exit 的拒绝理由无法通过 ACP 权限卡传递。
 4. goal 模式不在 ACP 暴露；新建/载入到 goal 档会强制降为 agent。
-5. 不发送 usage 更新（ACP 0.4.9 没有该 update）。
-6. 同一数据目录不要同时跑多个 ACP 进程并操作同一会话；SQLite 能处理并发写，
+5. 同一数据目录不要同时跑多个 ACP 进程并操作同一会话；SQLite 能处理并发写，
    但同一会话的并发 turn 没有跨进程锁。
-7. `session/load` 拒绝正在运行的会话；先 `session/cancel`。
-8. 浏览器驱动/屏幕截图/文件面板在 ACP 模式不可用（工具不注册）。
+6. `session/load` 拒绝正在运行的会话；先 `session/cancel`。
+7. 浏览器驱动/屏幕截图/文件面板在 ACP 模式不可用（工具不注册）。
 
 ## 排障
 
@@ -184,4 +188,5 @@ ACP 模式没有 Electron 宿主，**强制走本地 SQLite**。即使设置了
   `ANTHROPIC_API_KEY=... kova-worker --acp` 手动起进程观察 stderr。
 - 工具不执行：确认没有把 `--data-dir` 指到正在运行的桌面端数据目录；
   ACP 模式必须使用本地 SQLite + `src/local-host`。
-- 构建产物验证：`bun run build` 会依次跑 NDJSON ping 与 ACP initialize 两个冒烟。
+- 构建产物验证：`bun run build`（`apps/sidecar/pi-agent` 下）依次跑三个冒烟——
+  NDJSON ping、ACP initialize、`--standalone` ping。

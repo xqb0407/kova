@@ -29,7 +29,7 @@ describe("pi_restarted 换代广播", () => {
   test("启动后第一条 stdout 帧是 pi_restarted（无 id 自发通知）", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "pi-agent-restart-e2e-"));
     dirs.push(cwd);
-    const entry = join(import.meta.dir, "..", "..", "src", "index.ts");
+    const entry = join(import.meta.dir, "..", "..", "src", "main.ts");
     const child = spawn(process.execPath, [entry], {
       cwd,
       env: {

@@ -46,6 +46,10 @@ per-round hit rate, one-click compaction:
   sidecar — tool calls, approval boundaries, sub-agents, MCP (Model Context Protocol)
 - **ACP**: the same sidecar binary can run as a standard ACP agent via `--acp`
   for editors such as Zed (stdio JSON-RPC; see [docs/acp.md](docs/acp.md))
+- **standalone**: the same agent runtime runs without the desktop shell
+  (`kova-worker --standalone`, stdio NDJSON + local SQLite) — the starting point for
+  running it directly, and later for a resident cloud agent or a TUI
+  (see [docs/standalone.md](docs/standalone.md))
 - **UHP**: the built-in pi-agent can be driven as a standard UHP harness by
   external clients/CI, and Task sub-agents can delegate to an external
   HarnessRouter (see [docs/uhp.md](docs/uhp.md))
@@ -66,7 +70,8 @@ apps/electron/           Electron shell
   main/                  Main process: command routing & system capabilities
                          (fs/sqlite/pty/notifications/tray, ~8.8k lines)
   preload/               window.kovaHost + __KOVA_DESKTOP__ marker + drag-region bridge
-apps/sidecar/pi-agent/   The AI agent runtime (compiled to a single bun binary)
+apps/sidecar/pi-agent/   Sidecar thin entry + build script (compiled to a single bun binary, kova-worker)
+packages/pi-harness      AI agent runtime (sessions/models/tools/approvals/automation/ACP; runs without the desktop)
 packages/pi-protocol     Shared protocol types (frontend ⇄ sidecar)
 packages/pi-runtime      Session runtime state & replay
 packages/pi-sandbox      Sandbox execution boundary
@@ -152,6 +157,7 @@ launch needs one GUI confirmation; in-app updates afterwards do not re-prompt.
 | IM channel integration | [docs/im-channels.md](docs/im-channels.md) |
 | Plugin development | [docs/plugin-development.md](docs/plugin-development.md) |
 | Sandbox boundary | [docs/sandbox.md](docs/sandbox.md) |
+| Agent runtime without the desktop (standalone) | [docs/standalone.md](docs/standalone.md) · ACP: [docs/acp.md](docs/acp.md) |
 | Goal mode | [docs/goal-mode-v2.md](docs/goal-mode-v2.md) |
 | Turn assembly | [docs/turn-assembly.md](docs/turn-assembly.md) |
 | Unified inbox | [docs/agent-inbox.md](docs/agent-inbox.md) |

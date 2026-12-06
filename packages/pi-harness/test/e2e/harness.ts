@@ -266,6 +266,31 @@ export function startMockProvider(
   });
 }
 
+/**
+ * standalone e2e 不继承的环境变量：逐项路径覆盖与运行形态开关。清掉之后
+ * 所有路径只由 --data-dir 推导，测试覆盖的才是真实默认行为。
+ */
+const STANDALONE_CLEARED_ENV = [
+  "PI_SESSIONS_DIR",
+  "KOVA_SESSIONS_DIR",
+  "PI_DB_PATH",
+  "PI_TASK_CWD",
+  "PI_LIBRARY_ROOT",
+  "PI_IDENTITY_DIR",
+  "PI_MEMORY_DIR",
+  "PI_CHECKPOINT_DIR",
+  "PI_TRIGGERS_PATH",
+  "PI_MCP_TASKS_PATH",
+  "PI_SKILLS_DIR",
+  "PI_PLUGINS_DIR",
+  "PI_DESIGN_MD_DIR",
+  "KOVA_DATA_DIR",
+  "KOVA_STANDALONE_DATA_DIR",
+  "KOVA_ACP",
+  "KOVA_ACP_DATA_DIR",
+  "PI_LOCAL_TOOLS",
+] as const;
+
 export class SidecarHarness {
   private child!: ChildProcessWithoutNullStreams;
   private buffer = "";
@@ -276,21 +301,59 @@ export class SidecarHarness {
 
   async start(
     cwd: string,
-    options: { library: string; taskCwd: string; localTools?: boolean },
+    options: {
+      library: string;
+      taskCwd: string;
+      localTools?: boolean;
+      /** --standalone：无宿主自包含模式（本地 SQLite + local-host + 数据目录隔离） */
+      standalone?: boolean;
+      /** standalone 数据目录；缺省 <cwd>/standalone-data，保证所有落盘都在临时目录内 */
+      dataDir?: string;
+      /** 自定义入口（默认 src/main.ts） */
+      entry?: string;
+      /** 追加/覆盖环境变量（在脚手架的隔离变量之后生效） */
+      extraEnv?: NodeJS.ProcessEnv;
+    },
   ): Promise<void> {
-    const entry = join(import.meta.dir, "..", "..", "src", "index.ts");
-    this.child = spawn(process.execPath, [entry], {
-      cwd,
-      env: {
-        ...process.env,
+    const entry = options.entry ?? join(import.meta.dir, "..", "..", "src", "main.ts");
+    const dataDir = options.dataDir ?? join(cwd, "standalone-data");
+    const args = [entry];
+    if (options.standalone) {
+      args.push("--standalone", "--data-dir", dataDir);
+    }
+    const env: NodeJS.ProcessEnv = { ...process.env, PI_LOG_LEVEL: "error" };
+    if (options.standalone) {
+      // standalone 的各路径由 --data-dir 推导：逐项覆盖变量一律不传（连同开发机
+      // shell 里可能残留的一并清掉），让测试覆盖真实的默认推导链。
+      for (const key of STANDALONE_CLEARED_ENV) delete env[key];
+      // 默认数据根是 ~/.kova/standalone：把 HOME 也指到临时目录，推导链万一
+      // 回退到主目录时也不会碰真实用户目录，且共享凭据文件必然不存在。
+      env.HOME = join(cwd, "home");
+      env.USERPROFILE = join(cwd, "home");
+      env.KOVA_CREDENTIALS_FILE = join(cwd, "no-shared-credentials.json");
+    } else {
+      Object.assign(env, {
         PI_DB_PATH: join(cwd, "state.db"),
         PI_TASK_CWD: options.taskCwd,
         PI_LIBRARY_ROOT: options.library,
         // 触发器清单也放临时目录：绝不能读写开发者本机 ~/.kova 的真实排期
         PI_TRIGGERS_PATH: join(cwd, "triggers.json"),
-        PI_LOG_LEVEL: "error",
-        ...(options.localTools ? { PI_LOCAL_TOOLS: "1" } : {}),
-      },
+        // 身份/记忆/技能/插件/设计主题/检查点/MCP 任务同样钉在临时目录，
+        // 避免 standalone 与其他 e2e 读到开发机真实 ~/.kova。
+        PI_IDENTITY_DIR: join(cwd, "identity"),
+        PI_MEMORY_DIR: join(cwd, "memory"),
+        PI_CHECKPOINT_DIR: join(cwd, "checkpoints"),
+        PI_MCP_TASKS_PATH: join(cwd, "mcp-tasks.json"),
+        PI_SKILLS_DIR: join(cwd, "skills"),
+        PI_PLUGINS_DIR: join(cwd, "plugins"),
+        PI_DESIGN_MD_DIR: join(cwd, "design-md"),
+      });
+      if (options.localTools) env.PI_LOCAL_TOOLS = "1";
+    }
+    Object.assign(env, options.extraEnv);
+    this.child = spawn(process.execPath, args, {
+      cwd,
+      env,
       stdio: ["pipe", "pipe", "pipe"],
     });
     this.child.stdout.on("data", (chunk: Buffer) => this.onStdout(chunk.toString()));
@@ -407,6 +470,8 @@ export type BootedAgent = {
   root: string;
   workspace: string;
   library: string;
+  /** standalone 数据目录（仅 standalone 模式有值） */
+  dataDir?: string;
   mock: MockProvider;
   harness: SidecarHarness;
   sessionId: string;
@@ -425,6 +490,10 @@ export async function bootAgentSession(options: {
   seedWorkspace?: (workspace: string) => void;
   /** 无宿主直跑时挂进程内工具执行器（bash/read/write/edit）；默认不挂 */
   localTools?: boolean;
+  /** --standalone：无宿主自包含模式（会自动安装 local-host） */
+  standalone?: boolean;
+  /** 追加/覆盖子进程环境变量（透传给 SidecarHarness.start） */
+  extraEnv?: NodeJS.ProcessEnv;
 }): Promise<BootedAgent> {
   const root = realpathSync(
     mkdtempSync(join(tmpdir(), options.prefix ?? "kova-kb-e2e-")),
@@ -438,10 +507,14 @@ export async function bootAgentSession(options: {
 
   const mock = await startMockProvider(options.router);
   const harness = new SidecarHarness();
+  const dataDir = options.standalone ? join(root, "standalone-data") : undefined;
   await harness.start(root, {
     library,
     taskCwd: join(root, "task-workspace"),
     localTools: options.localTools,
+    standalone: options.standalone,
+    dataDir,
+    extraEnv: options.extraEnv,
   });
 
   const added = await harness.command({
@@ -482,5 +555,5 @@ export async function bootAgentSession(options: {
     approvalLevel: options.approvalLevel ?? "auto",
   });
 
-  return { root, workspace, library, mock, harness, sessionId };
+  return { root, workspace, library, dataDir, mock, harness, sessionId };
 }

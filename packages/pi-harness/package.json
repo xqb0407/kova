@@ -7,6 +7,7 @@
   "description": "Kova agent harness：会话、模型、工具、审批、自动化与 ACP 运行时",
   "exports": {
     ".": "./src/index.ts",
+    "./main": "./src/main.ts",
     "./codemode-worker": "./src/tools/codemode-worker.ts",
     "./automation-entry": "./src/automation/entry.ts",
     "./package.json": "./package.json"
@@ -16,6 +17,7 @@
     "test:goal": "bun test test/goal",
     "test:behavior": "bun run e2e-behavior/run.ts",
     "test:session-control": "bun run e2e-behavior/session-control.ts",
+    "test:standalone": "bun test test/e2e/standalone.e2e.test.ts",
     "test:isolated": "bun scripts/run-tests-isolated.mjs",
     "sim:kb": "bun run scripts/simulate-kb-tools.ts",
     "typecheck": "tsc --noEmit"

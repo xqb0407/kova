@@ -46,7 +46,7 @@ class SidecarHarness {
   private seq = 0;
 
   async start(cwd: string): Promise<void> {
-    const entry = join(import.meta.dir, "..", "..", "src", "index.ts");
+    const entry = join(import.meta.dir, "..", "..", "src", "main.ts");
     this.child = spawn(process.execPath, [entry], {
       cwd,
       env: {
