@@ -24,7 +24,3 @@ export function setDesktopUiAvailable(value: boolean): void {
 export function hasDesktopUi(): boolean {
   return desktopUiAvailable;
 }
-
-export function resetDesktopUiForTest(): void {
-  desktopUiAvailable = true;
-}

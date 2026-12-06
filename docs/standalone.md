@@ -125,6 +125,10 @@ printf '%s\n' '{"id":"1","type":"ping"}' \
   （`ANTHROPIC_API_KEY`、`OPENAI_API_KEY` 等），或经协议 `add_custom_provider` /
   `set_model` 写进本地库。
 - 本地 `credentials` 表是明文（本地模式的设计如此）；数据目录已按 0700 创建。
+- 共享文件的唯一写入者是桌面端，而且**任何**桌面实例启动时都会整文件重建它——包括用
+  `KOVA_DATA_DIR` 沙箱跑的桌面 E2E（它们没有隔离 `KOVA_CREDENTIALS_FILE`）。在本机跑过
+  这类 E2E 之后，镜像里是 E2E 种的假模型；要恢复就让正式的桌面端重启一次，**再**重启
+  ACP / standalone（全量镜像语义下顺序反了会把本地库里的真实凭据换成假的）。
 
 ## 协议与一次会话
 
@@ -134,7 +138,11 @@ printf '%s\n' '{"id":"1","type":"ping"}' \
 - 启动先发 `{"type":"pi_restarted"}`；模型目录就绪前到达的命令会被缓冲，不会丢
 - 管理命令应答帧回填同 `id`；出错是 `{ id, type: "error", errorText }`
 - `prompt` 是流式的，同一 `id` 连续推 `chunk`，以 `chunk.type === "finish"` 收尾
-- stdin 关闭：停自动化调度后进程退出
+- **Ctrl-C（SIGINT）/ SIGTERM**：走与 `shutdown` 命令同一条优雅终止路径——在飞轮次
+  结算为中止并落盘、清空队列、停调度、退出前收掉后台工具进程，退出码 0。
+  再按一次 Ctrl-C 才是强杀（第一次的处理器是一次性的）
+- stdin 关闭：等在飞请求处理完再退出，退出前同样收掉后台工具进程
+- 想让调用方主动结束：发 `{"type":"shutdown"}`（无应答帧）
 
 一次会话的最小命令序列：
 
@@ -188,6 +196,11 @@ await runHarness({ mode: "standalone", dataDir: "/srv/kova/data" });
 ```
 
 - `runHarness` 会接管 `process.stdin` / `process.stdout`，一个进程只能跑一个运行时
+- `mode` 只能强制成 `"standalone"` 或 `"acp"`；桌面 host 形态由 `PI_SESSIONS_DIR`
+  决定，嵌入场景先设好这个环境变量再调用
+- `dataDir` 等价 `--data-dir`，对 standalone 与 ACP 都生效，优先于 argv 和环境变量
+- standalone 形态会在进程上装一次性的 `SIGINT` / `SIGTERM` 处理并注册退出排空
+  （见上面的退出语义）；嵌入方不要重复安装
 - 只接受 `argv` 注入，不接受 `env` 注入：运行时内各模块直接读 `process.env`，
   传自定义 env 对象只会半生效。要改环境就先改 `process.env`
 - 进程入口是 `pi-harness/main`（`void runHarness()`），`pi-harness` 本身只导出
@@ -206,13 +219,19 @@ await runHarness({ mode: "standalone", dataDir: "/srv/kova/data" });
 ## 测试
 
 ```bash
-bun run --filter pi-harness test:standalone   # 3 条协议级 e2e（也在全量 test 里）
+bun run --filter pi-harness test:standalone   # 8 条协议级 e2e（也在全量 test 里）
 ```
 
 `packages/pi-harness/test/e2e/standalone.e2e.test.ts` 用真 sidecar 子进程 + 脚本化
-模型端点覆盖：数据目录推导、`write`/`bash` 落盘、会话 JSONL、finish 帧、没有桌面 UI 时的工具表
-（含「非 standalone 仍带桌面工具」的对照）、`PI_SESSIONS_DIR` 残留时 standalone 仍优先、
-以及运行前后不写真实 `~/.kova/standalone`。
+模型端点覆盖：
+
+- 数据目录推导、`write`/`bash` 落盘、会话 JSONL、finish 帧
+- 没有桌面 UI 时的工具表（含「非 standalone 仍带桌面工具」的对照）与 ask 档的
+  出口工具
+- `PI_SESSIONS_DIR` 残留时 standalone 仍优先，且运行前后不写真实 `~/.kova/standalone`
+- Ctrl-C 的优雅退出与跨重启持久化（会话、自定义 provider、模型选择都在）
+- 退出时收掉后台工具进程
+- 库形态 `runHarness({ mode, dataDir })`，standalone 与 ACP 各一条
 
 构建冒烟：`apps/sidecar/pi-agent` 下 `bun run build` 编完会对产物依次跑 NDJSON ping、
 ACP initialize、`--standalone` ping 三个冒烟，standalone 那次还要求 `state.db` 落在

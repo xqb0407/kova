@@ -90,6 +90,7 @@ import { initDesignThemeState } from "./design-md/state";
 import { refreshThemes } from "./design-md/store";
 import { mcpManager } from "./mcp/mcp-manager";
 import { handleLine, markStdinClosed, setInitGate } from "./protocol/protocol";
+import { setExitDrain } from "./protocol/exit";
 import { send } from "./protocol/stream";
 import { initInbox, setInboxBroadcaster } from "./inbox/store";
 import { initAutomation, stopAutomation, backfillAutomationProjectIds } from "./automation/runtime";
@@ -107,9 +108,12 @@ import {
 export type HarnessMode = "host" | "standalone" | "acp";
 
 export type HarnessOptions = {
-  /** 显式指定形态；缺省按 argv/env 推导 */
-  mode?: HarnessMode;
-  /** standalone / ACP 数据目录覆盖（等价 --data-dir） */
+  /**
+   * 强制指定形态；缺省按 argv/env 推导。只有 standalone 与 ACP 能被强制——
+   * host 形态由 PI_SESSIONS_DIR 决定（嵌入场景先设好这个环境变量再调用）。
+   */
+  mode?: Exclude<HarnessMode, "host">;
+  /** standalone / ACP 的数据目录（等价 --data-dir，优先于 argv 与环境变量） */
   dataDir?: string;
   /** 测试/嵌入场景注入；缺省 process.argv */
   argv?: readonly string[];
@@ -156,7 +160,12 @@ export async function runHarness(options: HarnessOptions = {}): Promise<void> {
   let sessionsDir: string;
   if (acpMode) {
     // ACP 模式没有 Electron 宿主：强制本地 SQLite，数据目录默认 ~/.kova/acp
-    const paths = resolveAcpPaths(argv, env);
+    // options.dataDir 等价 --data-dir，且优先于 argv 里已有的：解析取第一个
+    // --data-dir，所以前置而不是追加
+    const paths = resolveAcpPaths(
+      options.dataDir ? ["--data-dir", options.dataDir, ...argv] : argv,
+      env,
+    );
     applyAcpPaths(paths, env);
     ensureAcpPaths(paths);
     sessionsDir = paths.sessionsDir;
@@ -262,6 +271,7 @@ export async function runHarness(options: HarnessOptions = {}): Promise<void> {
     // 拉快照对账归位（快照权威：新实例的 running 表必然为空）。冷启动无在跑
     // 轮次，帧是无害 no-op。
     send({ type: "pi_restarted" });
+    if (standalone) installStandaloneExitHooks();
   }
 
   // 模型目录初始化作为命令分发闸门：目录就绪前到达的命令（含启动恢复的 set_model）
@@ -404,4 +414,26 @@ export async function runHarness(options: HarnessOptions = {}): Promise<void> {
       send({ type: "dynamic_models_updated", provider, ...result, source: "startup" });
     }).catch((err) => logErr("dynamic-discovery: startup sweep failed:", err));
   }, 0);
+}
+
+/**
+ * standalone 的进程级退出钩子。桌面形态的退出由宿主掌管（先发 shutdown 命令、
+ * 超时再杀整个进程树），standalone 没有宿主，这两件事得自己接上：
+ * - Ctrl-C / kill 走与 shutdown 命令同一条优雅终止路径：在飞 run 结算为 aborted
+ *   并落盘、清队列、停调度、冲刷 stdout 再退出。不接的话是默认的立即终止，在飞
+ *   那一轮不留任何记录。once 卸载后第二次信号落回默认行为，需要时仍可强杀。
+ * - 退出前收掉前台/后台工具进程：后台任务是自己一个进程组，进程退出后没有
+ *   owner 再去读它，不杀就是孤儿。
+ */
+function installStandaloneExitHooks(): void {
+  const gracefulShutdown = () => {
+    handleLine(JSON.stringify({ type: "shutdown" }));
+  };
+  process.once("SIGINT", gracefulShutdown);
+  process.once("SIGTERM", gracefulShutdown);
+  setExitDrain(async () => {
+    // 与 ACP 的退出排空同款：收掉前台在飞进程与后台任务
+    const { disposeLocalHost } = await import("./local-host");
+    disposeLocalHost();
+  });
 }
