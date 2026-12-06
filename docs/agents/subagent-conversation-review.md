@@ -22,10 +22,10 @@
 
 **修复**：
 
-- [history.ts:16](../../apps/sidecar/pi-agent/src/subagent/history.ts#L16) `toSubagentHistory` 保留消息全部顶层字段；畸形 `toolResult`（无 id）不写入。
-- [run.ts:272](../../apps/sidecar/pi-agent/src/subagent/run.ts#L272) `historySnapshot` 按“100 条 + 约 2MB 字节”双上限裁剪，剥掉开头无主的 `toolResult`；字节预算从最新往回取。
-- [run.ts](../../apps/sidecar/pi-agent/src/subagent/run.ts) 构造 `initialMessages` 时展开完整对象，再对悬空调用补 interrupted 结果。
-- [history.ts:60](../../apps/sidecar/pi-agent/src/subagent/history.ts#L60) `normalizeSubagentHistory` 兼容旧存档：检测到无 id 的 `toolResult` 时，整体剥掉 toolCall/toolResult，退化成纯文本对话——会丢工具细节，但能续聊，而不是一发送就报 provider 错误。
+- [history.ts:16](../../packages/pi-harness/src/subagent/history.ts#L16) `toSubagentHistory` 保留消息全部顶层字段；畸形 `toolResult`（无 id）不写入。
+- [run.ts:272](../../packages/pi-harness/src/subagent/run.ts#L272) `historySnapshot` 按“100 条 + 约 2MB 字节”双上限裁剪，剥掉开头无主的 `toolResult`；字节预算从最新往回取。
+- [run.ts](../../packages/pi-harness/src/subagent/run.ts) 构造 `initialMessages` 时展开完整对象，再对悬空调用补 interrupted 结果。
+- [history.ts:60](../../packages/pi-harness/src/subagent/history.ts#L60) `normalizeSubagentHistory` 兼容旧存档：检测到无 id 的 `toolResult` 时，整体剥掉 toolCall/toolResult，退化成纯文本对话——会丢工具细节，但能续聊，而不是一发送就报 provider 错误。
 
 **旧数据影响**：当前数据目录里 6 条带工具的完成记录都是旧形态，只能按纯文本续聊。工具结果本身已不可恢复。
 
@@ -35,11 +35,11 @@
 
 **根因**：`restoreDelegation` 只把记录放进全局 `delegationIndex`，不在父会话的 `run.delegations`；原进程的 activity writer 已随重启消失。
 
-**修复**：[tools.ts:296](../../apps/sidecar/pi-agent/src/subagent/tools.ts#L296)
+**修复**：[tools.ts:296](../../packages/pi-harness/src/subagent/tools.ts#L296)
 
 - resume 时补登记 `run.delegations.set(record.delegationId, record)`；
 - `openDelegationActivity(record)` 幂等重开 writer（同进程不会重复写 meta）；
-- 工具侧 `findDelegation` 在内存未命中时按 id 回读磁盘，并只接受 `ownerSession.sessionId` 与当前父会话一致的记录（[tools.ts:89](../../apps/sidecar/pi-agent/src/subagent/tools.ts#L89)）。
+- 工具侧 `findDelegation` 在内存未命中时按 id 回读磁盘，并只接受 `ownerSession.sessionId` 与当前父会话一致的记录（[tools.ts:89](../../packages/pi-harness/src/subagent/tools.ts#L89)）。
 
 ### P0-3 resume 开始没有落盘标记，重启后被读成上一轮的“已完成”
 
@@ -47,19 +47,19 @@
 
 **修复**：
 
-- resume 开始同步写一条 `status:"running"` 标记（[tools.ts:324](../../apps/sidecar/pi-agent/src/subagent/tools.ts#L324)）；
-- activity writer 不再把 running 当终态收摊，status 一律同步刷盘（[activity-store.ts](../../apps/sidecar/pi-agent/src/subagent/activity-store.ts)）；
-- 回读把文件里的 running 映射为 `interrupted`，并丢弃旧报告（[activity-store.ts:368](../../apps/sidecar/pi-agent/src/subagent/activity-store.ts#L368)）。
+- resume 开始同步写一条 `status:"running"` 标记（[tools.ts:324](../../packages/pi-harness/src/subagent/tools.ts#L324)）；
+- activity writer 不再把 running 当终态收摊，status 一律同步刷盘（[activity-store.ts](../../packages/pi-harness/src/subagent/activity-store.ts)）；
+- 回读把文件里的 running 映射为 `interrupted`，并丢弃旧报告（[activity-store.ts:368](../../packages/pi-harness/src/subagent/activity-store.ts#L368)）。
 
 ### P1-1 快照回放旧 status，覆盖真实状态
 
 **现象**：面板打开时回放 items 里的旧 `completed`/`running`，把已判 `interrupted` 的记录重新翻成“已完成/工作中”，并盖掉输入行。
 
-**修复**：`getDelegationSnapshot` 的 items 不再包含任何 status 条目，快照 `record` 的 status/report/turns/toolCalls 是唯一权威值（[delegation.ts:235](../../apps/sidecar/pi-agent/src/subagent/delegation.ts#L235)）。
+**修复**：`getDelegationSnapshot` 的 items 不再包含任何 status 条目，快照 `record` 的 status/report/turns/toolCalls 是唯一权威值（[delegation.ts:235](../../packages/pi-harness/src/subagent/delegation.ts#L235)）。
 
 ### P1-2 并发 resume 拉起两个 SubagentRun
 
-**修复**：[tools.ts:205](../../apps/sidecar/pi-agent/src/subagent/tools.ts#L205) 增加进程内 `resuming` Set，覆盖异步准备段；record 翻成 running 后由 handler/tool 的 status 检查接管。另加“running 时不允许 resume，应走 steer”的守卫。
+**修复**：[tools.ts:205](../../packages/pi-harness/src/subagent/tools.ts#L205) 增加进程内 `resuming` Set，覆盖异步准备段；record 翻成 running 后由 handler/tool 的 status 检查接管。另加“running 时不允许 resume，应走 steer”的守卫。
 
 ### P1-3 面板发送：重复气泡与时间线倒序
 
@@ -97,9 +97,9 @@
 
 **修复**：
 
-- [context.ts:346](../../apps/sidecar/pi-agent/src/agent/context.ts#L346) `repairDanglingToolCalls` 为没有结果的调用补一条 `isError` 的 interrupted toolResult；
+- [context.ts:346](../../packages/pi-harness/src/agent/context.ts#L346) `repairDanglingToolCalls` 为没有结果的调用补一条 `isError` 的 interrupted toolResult；
 - 挂起审批/提问的锚点跳过（`scan.pending` 的 `anchorToolCallId`），否则挂起卡永远无法结算；
-- 在 [resolve.ts:742](../../apps/sidecar/pi-agent/src/sessions/resolve.ts#L742) 恢复上下文时应用；
+- 在 [resolve.ts:742](../../packages/pi-harness/src/sessions/resolve.ts#L742) 恢复上下文时应用；
 - 合成消息只进内存、不落盘，`persistedSeq` 按构造后的 state 对齐，`jsonlSeq` 独立递增，不会撞号。
 
 ### P2 其他健壮性
@@ -185,23 +185,23 @@
 
 本轮新增/更新的回归：
 
-- `apps/sidecar/pi-agent/test/subagent/send-message.test.ts`
+- `packages/pi-harness/test/subagent/send-message.test.ts`
   - steer settled 边界、historySnapshot 裁剪；
   - `toSubagentHistory` 保留 toolResult 的 id/toolName；畸形结果不写入；
   - 旧存档归一（剥工具对、保留文本）；
   - transcript 写盘/回读、多轮 resume 取末行；
   - 无 history 拒绝 resume；settle 接 archiveHistory；
   - fake provider 的 resume 上下文 e2e（历史 + follow-up、计数带基数）。
-- `apps/sidecar/pi-agent/test/subagent/activity-store.test.ts`
+- `packages/pi-harness/test/subagent/activity-store.test.ts`
   - 中途快照回落；running 标记 → interrupted、旧报告丢弃、writer 不收摊；
   - 旧 transcript 归一；目录清理。
-- `apps/sidecar/pi-agent/test/subagent/subagent.test.ts`
+- `packages/pi-harness/test/subagent/subagent.test.ts`
   - 快照 items 不回放 status（record 权威）。
-- `apps/sidecar/pi-agent/test/agent/context.test.ts`
+- `packages/pi-harness/test/agent/context.test.ts`
   - 悬空 toolCall 补 interrupted 结果；已有配对不改；挂起锚点跳过；中途缺结果插入位置正确。
 - `apps/desktop/lib/subagent/subagent-runs.test.ts`
   - 应答先到/广播后到的同文本去重；resume 轮 `activeSince` 计时。
-- `apps/sidecar/pi-agent/test/subagent/settings.test.ts`
+- `packages/pi-harness/test/subagent/settings.test.ts`
   - 并发设置 normalize/set/init；Task/resume 共用运行时上限，用实际运行数判定。
 - `apps/desktop/lib/pi/subagent-concurrency-input.test.ts`
   - 设置页空输入回退当前值；合法值取整并钳到共享范围。
@@ -244,13 +244,13 @@ bun test                   # 30 pass / 0 fail
 
 | 文件 | 作用 |
 |---|---|
-| `apps/sidecar/pi-agent/src/subagent/history.ts` | 历史序列化 / 旧存档归一 |
-| `apps/sidecar/pi-agent/src/subagent/run.ts` | SubagentRun、每轮快照、初始上下文、字节上限 |
-| `apps/sidecar/pi-agent/src/subagent/tools.ts` | Task/SendMessage/resume、注册、并发闸、running 标记 |
-| `apps/sidecar/pi-agent/src/subagent/activity-store.ts` | 活动 JSONL、中途历史、回读、截尾、清理 |
-| `apps/sidecar/pi-agent/src/subagent/delegation.ts` | 注册表、结算、快照、TaskWait 原语 |
-| `apps/sidecar/pi-agent/src/agent/context.ts` | 父会话悬空 toolCall 修复 |
-| `apps/sidecar/pi-agent/src/sessions/resolve.ts` | 恢复上下文时应用修复 |
+| `packages/pi-harness/src/subagent/history.ts` | 历史序列化 / 旧存档归一 |
+| `packages/pi-harness/src/subagent/run.ts` | SubagentRun、每轮快照、初始上下文、字节上限 |
+| `packages/pi-harness/src/subagent/tools.ts` | Task/SendMessage/resume、注册、并发闸、running 标记 |
+| `packages/pi-harness/src/subagent/activity-store.ts` | 活动 JSONL、中途历史、回读、截尾、清理 |
+| `packages/pi-harness/src/subagent/delegation.ts` | 注册表、结算、快照、TaskWait 原语 |
+| `packages/pi-harness/src/agent/context.ts` | 父会话悬空 toolCall 修复 |
+| `packages/pi-harness/src/sessions/resolve.ts` | 恢复上下文时应用修复 |
 | `apps/desktop/lib/subagent/subagent-runs.ts` | 运行 store、乐观发送/去重、快照水合、计时 |
 | `apps/desktop/components/agent-thread/agent-panel/subagent-tab.tsx` | 面板 header / 输入行 / 不可续聊说明 |
 | `apps/desktop/components/assistant-ui/elements/tool-row.aui.tsx` | Task 行运行态/过期态 |

@@ -1,6 +1,6 @@
 # NOTICE — third-party derived code
 
-This directory (`apps/sidecar/pi-agent/src/vendor/pi-images/`) contains source code derived from:
+This directory (`packages/pi-harness/src/vendor/pi-images/`) contains source code derived from:
 
 - **@earendil-works/pi-durable** v1.3.0
   - Repository: https://github.com/earendil-works/pi

@@ -7,7 +7,7 @@ ACP（JSON-RPC 2.0 over stdio）。
 - 协议版本：ACP v1（`@agentclientprotocol/sdk@0.4.9`）
 - 传输：stdio，newline-delimited JSON-RPC 2.0
 - stdout 只输出 JSON-RPC；日志/诊断全部走 stderr
-- 代码：`apps/sidecar/pi-agent/src/acp/`
+- 代码：`packages/pi-harness/src/acp/`
 
 ## 启动
 

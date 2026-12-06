@@ -74,11 +74,11 @@
 
 新增/扩展的测试文件：
 
-- `apps/sidecar/pi-agent/test/goal/goal-evidence.test.ts`（新增）
-- `apps/sidecar/pi-agent/test/goal/goal-state.test.ts`（v2 状态/时间/进度/迁移）
-- `apps/sidecar/pi-agent/test/goal/goal-continuation.test.ts`（时间预算/进度）
-- `apps/sidecar/pi-agent/test/goal/goal-criteria.test.ts`（auto/skip/编辑）
-- `apps/sidecar/pi-agent/test/goal/goal-lifecycle.test.ts`（turn_end 接线）
+- `packages/pi-harness/test/goal/goal-evidence.test.ts`（新增）
+- `packages/pi-harness/test/goal/goal-state.test.ts`（v2 状态/时间/进度/迁移）
+- `packages/pi-harness/test/goal/goal-continuation.test.ts`（时间预算/进度）
+- `packages/pi-harness/test/goal/goal-criteria.test.ts`（auto/skip/编辑）
+- `packages/pi-harness/test/goal/goal-lifecycle.test.ts`（turn_end 接线）
 - `apps/desktop/lib/pi/pi-goal-limit-draft.test.ts`（模式/时长草稿）
 - `packages/pi-protocol/test/contract.test.ts`（goalState v2 字段）
 
@@ -117,10 +117,10 @@ Phase N review
 
 高风险文件（必须人工/独立复审）：
 
-- `apps/sidecar/pi-agent/src/goal/goal-state.ts`
-- `apps/sidecar/pi-agent/src/goal/goal-evidence.ts`
-- `apps/sidecar/pi-agent/src/agent/modes.ts`
-- `apps/sidecar/pi-agent/src/sessions/resolve.ts`
+- `packages/pi-harness/src/goal/goal-state.ts`
+- `packages/pi-harness/src/goal/goal-evidence.ts`
+- `packages/pi-harness/src/agent/modes.ts`
+- `packages/pi-harness/src/sessions/resolve.ts`
 - `packages/pi-protocol/src/payloads.ts`
 - `apps/desktop/components/agent-thread/goal-strip.tsx`
 
