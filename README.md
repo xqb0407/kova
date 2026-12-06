@@ -123,8 +123,10 @@ node scripts/release.mjs <版本号> --dry-run # 同步 root/desktop/electron �
 node scripts/release.mjs <版本号>           # 提交 + tag + 推送（CI 出 Draft Release）
 ```
 
-CI：`.github/workflows/release.yml`（tag 触发，macos-14 构建 dmg）。macOS 签名
-为 ad-hoc 深签（未公证首次打开需一次 GUI 引导）。
+CI：`.github/workflows/release.yml`（tag 触发，macos-15 构建 dmg + zip）。
+macOS 包用固定证书签名（Apple Development / 自签名，见
+[docs/versioning.md](docs/versioning.md)）；未公证，首次安装需一次 GUI 放行，
+之后的应用内更新不再重授权。
 
 ## 文档
 

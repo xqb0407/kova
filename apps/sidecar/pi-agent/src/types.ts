@@ -1,7 +1,12 @@
 /** 跨模块共享类型 */
 import type { Agent, AgentContext, AgentTool } from "@earendil-works/pi-agent-core";
 import type * as ai from "ai";
-import type { ApprovalLevel, ExternalDir } from "pi-protocol";
+import type {
+  ApprovalLevel,
+  ExternalDir,
+  RunStateRow,
+  RunTerminationReason,
+} from "pi-protocol";
 import type { RetryBudget } from "./model/provider-retry";
 import type { TraceRunRecorder } from "./protocol/trace";
 import type { ThemeRef } from "./design-md/store";
@@ -469,6 +474,14 @@ export type Running = {
   stopRequested: boolean;
   /** 当前/最近一轮的 turn id（= prompt reqId）：Codex hooks payload 的 turn_id 来源 */
   turnId?: string;
+  /** 本进程内最近一条运行账本行（崩溃恢复相位埋点用；不持久化） */
+  runState?: RunStateRow;
+  /** 本次 Stop/终止的来源；仅 stopRequested=true 时有效，轮首复位时清空 */
+  stopReason?: RunTerminationReason;
+  /** Stop 代数：轮首复位 stopRequested 时用它区分「上一轮的 Stop」与「本轮 setup 期间的 Stop」 */
+  abortEpoch?: number;
+  /** 本进程内在飞的工具调用（并行工具时用于判断 between_steps 是否真的到了） */
+  activeToolCalls?: Set<string>;
   /** 本轮派发时刻（链节真正接棒开跑时记一次）：轮收尾写 turn_timing 行的起点 */
   turnStartedAt?: number;
   /** 本轮首个 assistant 内容到达时刻（首 token/思考/工具块）：前端展示耗时

@@ -8,9 +8,11 @@
 #   默认出「正式渠道」(Kova.app / com.kova.assistant)；--dev-channel 出 Kova Dev.app
 #   --check 只做环境预检不构建；--skip-install 依赖已最新时跳过 bun install
 #
-# 产物：apps/electron/release/（或 release-dev/）下的 .dmg / .app，
-#       macOS 包在打包流程里做 **ad-hoc 深签**（apps/electron/scripts/after-pack.cjs），
-#       未公证 → 用户首次打开需一次 GUI 引导（与 旧桌面壳版口径一致）。
+# 产物：apps/electron/release/（或 release-dev/）下的 .dmg / .app。
+#       macOS 包优先用 CSC_* 指定的固定证书签名（Apple Development / 自签名）；
+#       没配证书时 after-pack.cjs 回退 ad-hoc 深签。未公证 → 首次打开需一次
+#       GUI 引导。本脚本只打**当前主机架构**，双架构发布走 CI。
+#       （固定签名是 macOS 应用内更新与 TCC 授权跨版本保留的前提，见 docs/versioning.md）
 #
 set -euo pipefail
 
@@ -30,6 +32,13 @@ for arg in "$@"; do
     *) echo "未知参数: $arg"; exit 1 ;;
   esac
 done
+
+# 与 electron-builder 的 ${arch} 命名对齐：arm64 / x64（而不是 uname 的 x86_64）
+case "$(uname -m)" in
+  arm64) MAC_ARCH=arm64 ;;
+  x86_64) MAC_ARCH=x64 ;;
+  *) MAC_ARCH="$(uname -m)" ;;
+esac
 
 ok()   { printf '  \033[32m✓\033[0m %s\n' "$*"; }
 info() { printf '  \033[36m·\033[0m %s\n' "$*"; }
@@ -56,14 +65,14 @@ fi
 
 echo "== 3/5 sidecar（bun --compile + ping/pong 冒烟）=="
 bun run build:sidecar
-ok "sidecar/automation 产物：apps/electron/binaries/kova-worker*、kova-automation*"
+ok "sidecar/automation 产物：apps/electron/binaries/mac-$MAC_ARCH/{kova-worker,kova-automation}"
 
 echo "== 4/5 前端静态导出 + 主进程 =="
 bun run build:renderer   # next build → out/，并自动同步到 apps/electron/renderer-out
 bun run build:main
 ok "renderer-out 与 dist/ 就绪"
 
-echo "== 5/5 打包（--dir + ad-hoc 深签 + hdiutil 出 dmg）=="
+echo "== 5/5 打包（--dir + 签名 + hdiutil 出 dmg）=="
 # 为什么不用 electron-builder 的 dmg target：它会额外下载 dmg 工具包
 # （dmgbuild-bundle），本机到 GitHub 超时（实测 read ETIMEDOUT）；
 # --dir + hdiutil 全程本地、可重复。CI（GitHub runner）网络好，两条路都行，
@@ -72,15 +81,15 @@ echo "== 5/5 打包（--dir + ad-hoc 深签 + hdiutil 出 dmg）=="
 OUT_DIR=release
 [[ ${BUILDER_ARGS[*]:-} == *dev.yml* ]] && OUT_DIR=release-dev
 APP_NAME=$([[ "$OUT_DIR" == "release-dev" ]] && echo "Kova Dev" || echo "Kova")
-APP_PATH="$ROOT/apps/electron/$OUT_DIR/mac-arm64/$APP_NAME.app"
+APP_PATH="$ROOT/apps/electron/$OUT_DIR/mac-$MAC_ARCH/$APP_NAME.app"
 [[ -d "$APP_PATH" ]] || fail "未找到 .app 产物: $APP_PATH"
 
 VER=$(node -p "require('$ROOT/apps/electron/package.json').version")
-DMG="$ROOT/apps/electron/$OUT_DIR/${APP_NAME// /_}_${VER}_$(uname -m).dmg"
+DMG="$ROOT/apps/electron/$OUT_DIR/${APP_NAME// /_}_${VER}_${MAC_ARCH}.dmg"
 rm -f "$DMG"
 hdiutil create -volname "$APP_NAME" -srcfolder "$APP_PATH" -ov -format UDZO "$DMG" >/dev/null
 shasum -a 256 "$DMG" | awk '{print $1"  "$2}' > "$(dirname "$DMG")/SHA256SUMS.txt"
-codesign --verify --deep --strict "$APP_PATH" && ok "ad-hoc 封印自洽（codesign --verify --deep --strict 通过）"
+codesign --verify --deep --strict "$APP_PATH" && ok "签名封印校验通过（codesign --verify --deep --strict）"
 ok "产物: $DMG"
 ok "校验和: $(dirname "$DMG")/SHA256SUMS.txt"
 echo

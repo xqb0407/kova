@@ -37,17 +37,18 @@ import {
   setThreadThinking,
   useThreadThinking,
 } from "@/lib/pi/pi-session-thinking";
+import { clampThinkingLevelToSupported } from "@/lib/model/thinking-clamp";
+import {
+  THINKING_DEPTH_LABELS,
+  thinkingCometLevel,
+  thinkingDepthZone,
+} from "@/lib/model/thinking-depth";
 import {
   setThinkingLevel,
   THINKING_LEVELS,
   THINKING_LEVEL_LABELS,
   type ThinkingLevel,
 } from "@/lib/settings/thinking-settings";
-import {
-  THINKING_DEPTH_LABELS,
-  thinkingCometLevel,
-  thinkingDepthZone,
-} from "@/lib/model/thinking-depth";
 import type { PiModelSummary } from "@/lib/pi/pi-bridge";
 
 /**
@@ -167,6 +168,19 @@ export const PiModelPicker: FC<{ showEffort?: boolean }> = ({
       ? `${gate.selected.provider}/${gate.selected.modelId}`
       : undefined;
 
+  // 档位按当前模型的可用集收窄（undefined = 目录未加载/未知 → 全档；
+  // 空数组 = 明确不支持推理 → 只剩 off）
+  const levels = useMemo<ThinkingLevel[]>(() => {
+    const supported = selectedModel?.supportedThinkingLevels;
+    return THINKING_LEVELS.filter(
+      (v) => v === "off" || !supported || supported.includes(v),
+    );
+  }, [selectedModel]);
+  // 线程档位是全局/会话记忆，可能高于当前模型的支持集（如默认「最高」、
+  // 模型最高只到「高」）：显示统一走钳制后的值，避免 indexOf 返回 -1 被
+  // 折成第 0 档「关闭」。pi-ai 下发时同语义收敛到最近支持档，两者一致。
+  const displayLevel = clampThinkingLevelToSupported(thinkingLevel, levels);
+
   /**
    * 触发器显示值快照：菜单打开期间冻结，关闭时才切到最新值并播放滚动动画。
    * 选择发生在菜单开着的时候——动画若在那一刻播，正好被菜单盖住看不见；
@@ -175,15 +189,15 @@ export const PiModelPicker: FC<{ showEffort?: boolean }> = ({
   const currentShown = useMemo(
     () => ({
       key: `${gate.selected?.provider ?? ""}/${gate.selected?.modelId ?? ""}:${
-        showEffort ? thinkingLevel : ""
+        showEffort ? displayLevel : ""
       }`,
       provider: gate.selected?.provider,
       modelId: gate.selected?.modelId,
       providerName: selectedModel?.providerName,
       label: selectedLabel,
       levelLabel:
-        showEffort && thinkingLevel !== "off"
-          ? THINKING_LEVEL_LABELS[thinkingLevel]
+        showEffort && displayLevel !== "off"
+          ? THINKING_LEVEL_LABELS[displayLevel]
           : null,
     }),
     [
@@ -192,7 +206,7 @@ export const PiModelPicker: FC<{ showEffort?: boolean }> = ({
       selectedModel?.providerName,
       selectedLabel,
       showEffort,
-      thinkingLevel,
+      displayLevel,
     ],
   );
   const [shown, setShown] = useState(currentShown);
@@ -233,15 +247,7 @@ export const PiModelPicker: FC<{ showEffort?: boolean }> = ({
     [],
   );
 
-  // 档位按当前模型的可用集收窄（undefined = 目录未加载/未知 → 全档；
-  // 空数组 = 明确不支持推理 → 只剩 off）
-  const levels = useMemo<ThinkingLevel[]>(() => {
-    const supported = selectedModel?.supportedThinkingLevels;
-    return THINKING_LEVELS.filter(
-      (v) => v === "off" || !supported || supported.includes(v),
-    );
-  }, [selectedModel]);
-  const levelIndex = Math.max(0, levels.indexOf(thinkingLevel));
+  const levelIndex = Math.max(0, levels.indexOf(displayLevel));
   const shownIndex = draftIndex ?? levelIndex;
   const shownLevel = levels[shownIndex] ?? "off";
   const depthZone = thinkingDepthZone(shownLevel);
@@ -270,7 +276,9 @@ export const PiModelPicker: FC<{ showEffort?: boolean }> = ({
 
   const commitLevel = (level: ThinkingLevel) => {
     setDraftIndex(null);
-    if (modelLocked || level === thinkingLevel) return;
+    // 与显示值比较：线程档位被模型钳制后（如 max 显示为 high），落回同一档
+    // 不算一次用户选择，避免把未显式选择的会话钉成会话级 high。
+    if (modelLocked || level === displayLevel) return;
     if (threadId) {
       void setThreadThinking(threadId, level);
     } else {

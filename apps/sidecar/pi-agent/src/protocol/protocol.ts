@@ -95,7 +95,8 @@
  *       划词辅助会话：复制父会话已落盘转录为 hidden 的 model-only 上下文（UI 不展示），
  *       建一个 kind=side_chat 的隐藏子会话；goal/todo/queue/pending 不继承，
  *       末尾追加上下文边界提醒。父会话必须是普通任务（副屏不能嵌套）。
- *   { "type": "thread_snapshot", "id", "sessionId" }         → { id, type: "thread_snapshot", snapshot }
+ *   { "type": "thread_snapshot", "id", "sessionId" }         → { id, type: "thread_snapshot", snapshot }（metadata.pendingRun = 崩溃恢复建议：auto 由桌面自动发 run_resume，manual 显示继续按钮，缺省不处理）
+ *   { "type": "run_resume", "id", "sessionId", "runId", "source"? }     → { id, type: "run_resume", result, sessionId, runId, requestId? }（按 crashRecovery 设置恢复中断轮；source=auto 时 manual 模式拒绝；user_stop 等不恢复）
  *       PiClient 契约快照（react-pi 迁移）：JSONL 转录 → { metadata, messages, hostUiRequests?, seq?, lastError? }；
  *       messages 为 pi-ai 原生 agent 行直出（压缩检查点行重建为 compactionSummary 消息），
  *       metadata.status 以 activeTurns 为准；seq = 事件水位现读（未盖章不带）
@@ -199,8 +200,8 @@
  *   { "type": "set_auto_review", "id", "settings" }           → { id, type: "auto_review", settings }（全量覆盖，落 SQLite kv；非法字段剔除，超时钳制 [5s, 120s]）
  *   { "type": "get_question_settings", "id" }                 → { id, type: "question_settings", settings: { defaultMode, goalMode, planMode } }（Question 等待策略：block/skip/auto，见 tools/question-settings.ts）
  *   { "type": "set_question_settings", "id", "settings" }     → { id, type: "question_settings", settings }（全量覆盖，落 SQLite kv；非法档位逐项回落默认）
- *   { "type": "get_subagent_settings", "id" }                 → { id, type: "subagent_settings", settings: { maxConcurrency } }（子智能体并发上限，见 subagent/settings.ts）
- *   { "type": "set_subagent_settings", "id", "settings" }     → { id, type: "subagent_settings", settings }（全量覆盖，落 SQLite kv；钳制 [1, 16]）
+ *   { "type": "get_subagent_settings", "id" }                 → { id, type: "subagent_settings", settings: { maxConcurrency, backgroundTasksEnabled, backgroundTaskReport, crashRecovery } }（智能体运行设置，见 subagent/settings.ts、durability/settings.ts）
+ *   { "type": "set_subagent_settings", "id", "settings" }     → { id, type: "subagent_settings", settings }（全量覆盖，落 SQLite kv；缺省字段保留现值）
  *   { "type": "list_memory_files", "id", "cwd"? }             → { id, type: "memory_files", scopes: { global, workspace } }
  *       两作用域记忆目录路径与文件清单（工作区未选时 workspace 为 null）；设置 → 记忆页渲染用
  *   { "type": "read_memory_file", "id", "scope", "cwd"?, "file" } → { id, type: "memory_file", file, content }
@@ -468,7 +469,7 @@
  *   payloads.ts         各域清单应答载荷构建器 + 变更后热重载编排
  *   mgmt-queue.ts       管理命令串行队列原语（enqueueMgmt）
  *   exit.ts             进程退出状态机（stdinClosed/pendingOps/maybeExit）
- *   handlers/           13 个命令域的 handler 注册表（103 个命令按域分组）
+ *   handlers/           13 个命令域的 handler 注册表（104 个命令按域分组）
  */
 import { logErr } from "../log";
 import { resolveHostResult } from "../storage/hostdb";

@@ -168,8 +168,8 @@ export const AboutSettings: FC = () => {
     }
   }, [update]);
 
-  /** 应用内升级：Windows 下载 → sha512 校验 → 静默安装 → 自动重启（成功不会
-   *  resolve）；macOS 仍打开下载页，安装动作由用户完成 */
+  /** 应用内升级：Windows / 固定签名的 macOS 下载 → sha512 校验 → 静默安装
+   *  → 自动重启（成功不会 resolve）；macOS ad-hoc 包回退下载页 */
   const installInApp = useCallback(async () => {
     try {
       await installUpdate();
@@ -258,16 +258,16 @@ export const AboutSettings: FC = () => {
           </div>
         </section>
 
-        {/* 应用更新：通知清单走 dl.openkova.site（宿主侧节流/忽略）；Windows 由
-            electron-updater 静默安装，macOS 打开下载页 */}
+        {/* 应用更新：通知清单走 dl.openkova.site（宿主侧节流/忽略）；Windows 与
+            固定签名的 macOS 由 electron-updater 静默安装，macOS ad-hoc 包回退下载页 */}
         {desktop && (
           <section className="flex flex-col gap-3">
             <h2 className="text-base font-semibold">{t("settings.about.updates")}</h2>
             <div className="bg-muted/50 flex flex-col gap-1 rounded-2xl p-2">
               <SettingRow label={t("settings.about.appUpdate")} desc={updateSummary(update)}>
                 {installing ? (
-                  // 下载/安装进度：Windows 装完由 NSIS 自动重启（走不到"完成"）；
-                  // macOS / 回退网页下载会正常结束
+                  // 下载/安装进度：Windows 由 NSIS、macOS 由 Squirrel 装完自动
+                  // 重启（走不到"完成"）；回退网页下载会正常结束
                   <div className="flex w-56 flex-col gap-1.5">
                     <div className="text-muted-foreground flex items-center justify-between gap-2 text-ui leading-5">
                       <span className="min-w-0 truncate">

@@ -512,6 +512,9 @@ export type PiThreadMetadata = {
   queuePaused?: boolean;
   /** 每轮权威工时（按分页窗过滤）：前端据此覆盖本地推导，缺失时回落到时间戳 */
   turnTimings?: readonly PiTurnTiming[];
+  /** 崩溃恢复建议（sidecar 读最后一条 run_state 得出）：auto = 桌面自动发
+   *  run_resume；manual = 显示「继续」按钮；缺省 = 不需要恢复。 */
+  pendingRun?: import("pi-protocol").PendingRunInfo;
   config?: {
     provider?: string;
     modelId?: string;

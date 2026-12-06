@@ -11,9 +11,9 @@ import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 
-const [dataDir, baseUrl] = process.argv.slice(2);
+const [dataDir, baseUrl, crashRecovery] = process.argv.slice(2);
 if (!dataDir || !baseUrl) {
-  console.error("usage: bun e2e-session-control-seed.ts <dataDir> <baseUrl>");
+  console.error("usage: bun e2e-session-control-seed.ts <dataDir> <baseUrl> [crashRecovery]");
   process.exit(2);
 }
 mkdirSync(join(dataDir, "sessions"), { recursive: true });
@@ -64,6 +64,13 @@ db.prepare(`INSERT OR REPLACE INTO kv (key, value) VALUES ('pi.model', ?)`).run(
 db.prepare(`INSERT OR REPLACE INTO kv (key, value) VALUES ('pi.model.lastUsed', ?)`).run(
   modelKey,
 );
+// 崩溃恢复 E2E：默认 auto，与 sidecar durability/settings.ts 的缺省一致；
+// 传 manual/off 可覆盖。普通 session-control E2E 不传，走默认。
+if (crashRecovery === "auto" || crashRecovery === "manual" || crashRecovery === "off") {
+  db.prepare(`INSERT OR REPLACE INTO kv (key, value) VALUES ('pi.crashRecovery', ?)`).run(
+    JSON.stringify(crashRecovery),
+  );
+}
 // 关掉启动自动更新检查：E2E 库是全新目录，不种这个键就会在测试过程中弹
 // 「发现新版本」对话框，挡住审批卡（实测：Esc 想关弹窗反而停止了本轮）。
 // update.ts 的节流是 now - lastCheckAt < 12h，写入当前时间即可跳过。

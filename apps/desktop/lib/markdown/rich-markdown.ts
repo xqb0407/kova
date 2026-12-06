@@ -71,13 +71,78 @@ export interface RichCompatibility {
 }
 
 /**
+ * 去掉代码块（围栏 + 缩进代码），给后续「危险语法」扫描用。
+ *
+ * 逐行状态机而不是单条正则：CommonMark 允许闭合围栏比开启围栏更长，
+ * 列表/引用里围栏可以带缩进；旧正则只认「0~3 空格 + 等长闭合」，会把
+ * 这些合法代码块里的 `<div>`/`<!-- -->` 当成裸 HTML，导致整篇笔记被
+ * 误判为富文本不兼容、直接落到源码态（表现就是「代码块没渲染」）。
+ */
+function stripCodeBlocks(text: string): string {
+  const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  const out: string[] = [];
+  let fence: { char: string; length: number } | null = null;
+  let indentedCode = false;
+  let previousBlank = true;
+
+  for (const line of lines) {
+    const blank = line.trim() === "";
+
+    if (fence) {
+      const close = /^[ \t]*(`{3,}|~{3,})[ \t]*$/.exec(line);
+      if (
+        close &&
+        close[1]![0] === fence.char &&
+        close[1]!.length >= fence.length
+      ) {
+        fence = null;
+      }
+      previousBlank = false;
+      continue;
+    }
+
+    if (indentedCode) {
+      // 缩进代码块可以夹空行，遇到非缩进行才结束
+      if (blank || /^(?: {4,}|\t)/.test(line)) {
+        previousBlank = blank;
+        continue;
+      }
+      indentedCode = false;
+    }
+
+    const open = /^[ \t]*(`{3,}|~{3,})(.*)$/.exec(line);
+    if (open) {
+      const marker = open[1]!;
+      // 反引号围栏的 info string 不允许含反引号（CommonMark），按普通文本
+      if (marker.startsWith("`") && open[2]!.includes("`")) {
+        out.push(line);
+        previousBlank = false;
+        continue;
+      }
+      fence = { char: marker[0]!, length: marker.length };
+      previousBlank = false;
+      continue;
+    }
+
+    // 缩进代码块：空行之后连续 4 空格/Tab 起头的块
+    if (previousBlank && /^(?: {4,}|\t)/.test(line)) {
+      indentedCode = true;
+      previousBlank = false;
+      continue;
+    }
+
+    out.push(line);
+    previousBlank = blank;
+  }
+  return out.join("\n");
+}
+
+/**
  * 去掉代码围栏/行内代码/链接目标后再扫「危险语法」——技术笔记里到处是
  * `<div>`、`[^1]` 的代码示例，不能因为这些示例把整篇笔记赶回源码态。
  */
 function stripCodeAndDestinations(text: string): string {
-  return text
-    // 围栏代码块（``` / ~~~，允许更长围栏与语言标注）
-    .replace(/^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?^ {0,3}\1[ \t]*$/gm, "")
+  return stripCodeBlocks(text)
     // 行内代码
     .replace(/`[^`\n]*`/g, "")
     // 自动链接 <https://…> / <mailto:…>
