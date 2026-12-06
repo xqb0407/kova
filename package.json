@@ -35,6 +35,7 @@
     "check:type": "node scripts/check-type-floor.mjs",
     "check:patches": "node scripts/check-patches.mjs",
     "check:versions": "node scripts/check-versions.mjs",
+    "check:boundaries": "node scripts/check-boundaries.mjs",
     "test": "bun run --filter pi-harness test",
     "test:goal": "bun run --filter pi-harness test:goal",
     "test:desktop": "bun run --filter desktop test",
@@ -43,7 +44,7 @@
     "test:runtime": "bun run --filter pi-runtime test",
     "uhp:sync-schema": "node scripts/sync-uhp-schema.mjs",
     "uhp:conformance": "node scripts/uhp-conformance.mjs",
-    "verify:goal": "bun run test && bun run --filter pi-edit-match test && bun run --filter kova-electron-main test && bun run test:desktop && bun run test:protocol && bun run test:uhp && bun run test:runtime && bun run typecheck && bun run check:type && bun run check:patches && bun run check:versions && bun run check:changelog",
+    "verify:goal": "bun run test && bun run --filter pi-edit-match test && bun run --filter kova-electron-main test && bun run test:desktop && bun run test:protocol && bun run test:uhp && bun run test:runtime && bun run typecheck && bun run check:type && bun run check:patches && bun run check:versions && bun run check:boundaries && bun run check:changelog",
     "dist": "bun run --filter kova-electron-main dist",
     "icons": "python3 scripts/icons.py build",
     "icons:check": "python3 scripts/icons.py check"

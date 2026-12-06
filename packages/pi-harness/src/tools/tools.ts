@@ -66,6 +66,7 @@ import { resolveSecretEnv } from "../secrets/secrets";
 import { remoteListFiles, remoteToolCall } from "./remote/remote-tool-call";
 import { remoteExec } from "./remote/exec";
 import { isAcpRuntime } from "../acp/runtime";
+import { hasDesktopUi } from "../runtime-mode";
 
 /** glob/grep 遍历与输出的上限，防止在超大目录上失控 */
 const MAX_WALKED_FILES = 5000;
@@ -729,6 +730,20 @@ function isAcpUnsupportedTool(name: string): boolean {
   return name.startsWith("browser_") || ACP_UNSUPPORTED_TOOLS.has(name);
 }
 
+/**
+ * 背后没有桌面 UI 的运行形态（standalone）下不注册的工具：除 ACP 那组外，
+ * 再加上只对桌面审查面板有意义的 code_review_comment。ACP 行为保持不变
+ * （仍用 isAcpUnsupportedTool）。
+ */
+const NO_DESKTOP_UI_TOOLS = new Set([
+  ...ACP_UNSUPPORTED_TOOLS,
+  "code_review_comment",
+]);
+
+function isUnsupportedWithoutDesktopUi(name: string): boolean {
+  return name.startsWith("browser_") || NO_DESKTOP_UI_TOOLS.has(name);
+}
+
 export function buildTools(
   cwd: string,
   threadId: string,
@@ -998,11 +1013,16 @@ export function buildTools(
     const editTool = profiledTools.find((tool) => tool.name === "edit");
     if (editTool) editTool.constrainedSampling = { type: "json_schema", strict: "prefer" };
   }
-  // ACP：编辑器没有桌面面板/截图/浏览器 webview，相关工具不注册，
-  // 避免模型把回合浪费在必然失败的工具上。桌面路径完全不变。
-  return isAcpRuntime()
-    ? profiledTools.filter((tool) => !isAcpUnsupportedTool(tool.name))
-    : profiledTools;
+  // ACP / standalone：编辑器或没有桌面壳的进程里没有桌面面板/截图/浏览器
+  // webview，相关工具不注册，避免模型把回合浪费在必然失败的工具上。桌面路径
+  // 完全不变。
+  if (isAcpRuntime()) {
+    return profiledTools.filter((tool) => !isAcpUnsupportedTool(tool.name));
+  }
+  if (!hasDesktopUi()) {
+    return profiledTools.filter((tool) => !isUnsupportedWithoutDesktopUi(tool.name));
+  }
+  return profiledTools;
 }
 
 /**
