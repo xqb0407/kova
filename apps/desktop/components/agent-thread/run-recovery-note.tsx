@@ -13,7 +13,7 @@ import { useState, type FC } from "react";
 import { RotateCcwIcon } from "lucide-react";
 import { toast } from "@/components/ui/toast";
 import { useT } from "@/lib/i18n";
-import { piRequest } from "@/lib/pi/pi-bridge";
+import { piRequest, type PiResponse } from "@/lib/pi/pi-bridge";
 import { usePiSession } from "@/lib/pi/pi-runtime/runtime/hooks";
 
 export const RunRecoveryNote: FC = () => {
@@ -35,12 +35,12 @@ export const RunRecoveryNote: FC = () => {
     if (!session || busy) return;
     setBusy(true);
     try {
-      const res = (await piRequest({
+      const res = await piRequest<Extract<PiResponse, { type: "run_resume" }>>({
         type: "run_resume",
         sessionId: session.id,
         runId: pending.runId,
         source: "manual",
-      })) as unknown as { result?: string };
+      });
       if (res.result === "started" || res.result === "already_running") return;
       // disabled / not_recoverable / settled / restart_limit：统一提示不可继续；
       // 下一次快照会把 pendingRun 更新/清掉。

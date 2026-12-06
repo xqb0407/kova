@@ -50,7 +50,8 @@ export type RunTerminationReason =
  * 会话 JSONL 的一条运行账本行。
  *
  * `runId` 取本轮 prompt 的 reqId；恢复轮用新 reqId，并用 `resumeOf`
- * 指回原始 runId。`restarts` 按原始 runId 累计，达到上限后不再自动恢复。
+ * 指回**被恢复的那一轮**（连续恢复时链式指向上一次恢复轮；累计次数看
+ * `restarts`，达到上限后不再自动恢复）。
  */
 export type RunStateRow = {
 	type: "run_state";

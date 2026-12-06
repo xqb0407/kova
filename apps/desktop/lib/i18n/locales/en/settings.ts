@@ -1003,7 +1003,7 @@ export const enSettings: typeof zhSettings = {
     desc: "After a crash or restart, interrupted chats can pick up where they stopped instead of starting over.",
     mode: "Recovery mode",
     modeDesc:
-      "Auto only retries model requests; side-effect tools such as shell commands and file edits are never replayed automatically.",
+      "Auto only retries model requests from the last 30 minutes; side-effect tools such as shell commands and file edits are never replayed automatically.",
     off: "Off",
     manual: "Prompt only",
     auto: "Auto (default)",

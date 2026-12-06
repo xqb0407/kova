@@ -103,7 +103,12 @@ import {
   whenThreadIdle,
 } from "../sessions/sessions";
 import { installSessionControlBridge } from "../sessions/session-control-bridge";
-import { clearPendingStop, consumePendingStop } from "../sessions/pending-stops";
+import {
+  clearPendingStop,
+  consumePendingStop,
+  notePromptSettled,
+  notePromptStarting,
+} from "../sessions/pending-stops";
 import { controlDepthOf, setControlDepth } from "../sessions/session-control";
 import {
   appendTurnTimingRow,
@@ -744,6 +749,9 @@ async function runChainSlot(
       setActiveReqId(threadId, turnReqId);
       broadcastQueueState(threadId);
     }
+    // 从接棒到 turn 收尾期间才接受 pending stop；排队等待阶段不算（避免上一轮
+    // 的 Stop 误伤排队项）。
+    notePromptStarting(threadId);
     // 通报 sessions：LRU 驱逐不得动正在跑 turn 的会话；
     // sessionId/requestId 取自实际开跑的 turn（排队换位后是队首消息）
     noteActiveTurn(
@@ -763,6 +771,7 @@ async function runChainSlot(
     );
   } finally {
     noteActiveTurn(threadId, false);
+    notePromptSettled(threadId);
     // 缓存保活换相：streaming 模式就此停止，idle 模式继续暖到 30 分钟上限
     running.get(threadId)?.cacheWarmer?.onAgentSettled();
     markTurnEnd(threadId);
@@ -988,6 +997,20 @@ async function runTurnBody(
   run.turnFirstResponseAt = undefined;
   run.turnAnchorSeq = undefined;
   run.turnTimingWritten = false;
+  // setup 期间（resolve/装配/附件/SessionStart 钩子）用户按了 Stop：abortRun
+  // 已经写过 interrupted 账本并把 stopRequested 置真；首次物化时 abort 处理器
+  // 找不到 run，会留一个 pending stop。必须在写 preparing **之前** 消费/复位：
+  // 否则当前轮会被写成「准备中」，崩在收尾前就会把用户明确 Stop 的轮误判成
+  // 可恢复的崩溃轮。只有「上一轮遗留的 Stop」才清零。
+  if (consumePendingStop(threadId)) {
+    run.stopRequested = true;
+    // pending stop 只由 abort（用户 Stop）写入；别沿用上一轮遗留的 app_quit 等原因
+    run.stopReason = "user_stop";
+  } else if ((run.abortEpoch ?? 0) === abortEpochAtStart) {
+    run.stopRequested = false;
+    run.stopReason = undefined;
+  }
+  run.turnEnding = false;
   // 运行账本：本轮开始。恢复轮带 resumeOf / restarts，普通轮从 0 起；
   // 本轮一开始就清掉物化时的恢复建议，快照不再重复提示。
   const resumeOf = typeof msg.resumeOf === "string" ? msg.resumeOf : undefined;
@@ -995,13 +1018,26 @@ async function runTurnBody(
     typeof msg.resumeRestarts === "number" && msg.resumeRestarts >= 0
       ? Math.floor(msg.resumeRestarts)
       : 0;
-  recordRunState(run, {
-    runId: reqId,
-    ...(resumeOf ? { resumeOf } : {}),
-    phase: "preparing",
-    step: 0,
-    restarts: resumeRestarts,
-  });
+  if (run.stopRequested) {
+    // Stop 已受理：直接写终端行（reason 取 abortRun 记下的值），不要再用
+    // preparing 把它盖掉；收尾段看到 interrupted 会跳过重复写入。
+    recordRunState(run, {
+      runId: reqId,
+      ...(resumeOf ? { resumeOf } : {}),
+      phase: "interrupted",
+      step: 0,
+      restarts: resumeRestarts,
+      reason: run.stopReason ?? "user_stop",
+    });
+  } else {
+    recordRunState(run, {
+      runId: reqId,
+      ...(resumeOf ? { resumeOf } : {}),
+      phase: "preparing",
+      step: 0,
+      restarts: resumeRestarts,
+    });
+  }
   run.activeToolCalls = new Set();
   // 一个凭据都没有的环境：resolveCurrentModel 补的是 unknown/unknown 占位对象
   // （恒 truthy），旧的 `!model` 判据在这里从不命中，请求会带着假模型打 provider
@@ -1088,17 +1124,6 @@ async function runTurnBody(
     renderPromptUpdate(update.key, update.text),
   );
   setActiveReqId(threadId, reqId);
-  // setup 期间（resolve/装配/附件/SessionStart 钩子）用户按了 Stop：abortRun
-  // 已经写过 interrupted 账本并把 stopRequested 置真，这里不能再清零，
-  // 否则后面会照常发请求，Stop 被吞掉。只有「上一轮遗留的 Stop」才清。
-  // 首次物化时 run 还没进 running 表，abort 处理器会留一个 pending stop，
-  // 在这里消费；否则本轮会被下面的复位吞掉。
-  if (consumePendingStop(threadId)) {
-    run.stopRequested = true;
-  } else if ((run.abortEpoch ?? 0) === abortEpochAtStart) {
-    run.stopRequested = false;
-  }
-  run.turnEnding = false;
   // promote 的「保留队列」标记只在它触发的那次 abort 里有效；轮首复位，
   // 防 abort 没有落到收尾（agent 不在跑）时标记泄漏到下一次 Stop。
   run.preserveQueueOnStop = false;
@@ -1707,6 +1732,7 @@ export function abortRun(
 ): void {
   const alreadyStopped = run.stopRequested;
   run.stopRequested = true;
+  run.stopReason = reason;
   run.abortEpoch = (run.abortEpoch ?? 0) + 1;
   // 运行账本：在 abort 前同步落终端行 + reason，保证 shutdown 的 5s 等待
   // 窗口内一定落盘；恢复分类据此区分「用户主动停」与「崩溃」。

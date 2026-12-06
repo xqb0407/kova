@@ -49,8 +49,12 @@ export const handlers: Record<string, CommandHandler> = {
       } else {
         // 首次物化（resolveSession）还没结束时 Stop：run 尚未进 running 表，
         // 记 pending stop，等 runTurnBody 拿到 run 后消费；否则会被轮首的
-        // stopRequested 复位吞掉。
-        requestPendingStop(threadId);
+        // stopRequested 复位吞掉。没有 prompt 在接棒开跑时属于迟到 Stop：
+        // 直接忽略，绝不能挂到 60s 后用户新发的消息上。
+        const recorded = requestPendingStop(threadId);
+        if (!recorded) {
+          logAt("event", `abort: no run, late stop ignored thread=${threadId}`);
+        }
         if (msg.discardQueue === true) cancelAllEntries(threadId);
       }
     } else {

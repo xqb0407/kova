@@ -11,6 +11,7 @@ import type {
   McpPromptMeta,
   McpResourceMeta,
   McpResourceTemplateMeta,
+  RunResumeResult,
   SessionSummary,
   UsageTotals,
 } from "pi-protocol";
@@ -1510,6 +1511,13 @@ export type PiResponse =
   | { type: "search_history_cleared" }
   | { type: "search_history_added" }
   | { type: "running"; sessionIds: string[] }
+  | {
+      type: "run_resume";
+      result: RunResumeResult;
+      sessionId?: string;
+      runId?: string;
+      requestId?: string;
+    }
   | { type: "session"; sessionId: string; threadId: string }
   | { type: "forked"; sessionId: string }
   /** 交接至新对话：新会话 id + 源会话是否已归档 */

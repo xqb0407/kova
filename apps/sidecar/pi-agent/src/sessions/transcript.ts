@@ -565,6 +565,9 @@ export function appendTurnTimingRow(
 export function appendRunState(sessionId: string, state: RunStateRow): boolean {
   const file = sessionPath(sessionId);
   try {
+    // 会话已被删除/还没写 header：不要创建只有账本行的半截文件（会变成
+    // 没有 header 的幽灵转录）。正常新会话在 resolveSession 里已写 header。
+    if (!existsSync(file)) return false;
     // 上次崩溃可能留下没有换行结尾的撕裂行；直接 append 会把新行粘在坏行
     // 后面一起变成不可解析，恢复账本刚好丢掉最关键的一条。先补齐行首。
     ensureTrailingNewline(file);

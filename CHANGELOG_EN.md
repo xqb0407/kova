@@ -19,14 +19,16 @@ Release process: [docs/versioning.md](docs/versioning.md).
   Auto)
 - Recovery notice and manual continue: a notice above the composer reads
   "Resumed automatically" or offers a Continue button; side-effect tools are
-  never replayed automatically, and no recovery is offered for user Stop, a
-  normal app quit, superseded runs, archived or side-chat sessions, queued
-  user input, or unsettled approvals
+  never replayed automatically, and no automatic recovery is offered for user
+  Stop, superseded runs, archived or side-chat sessions, queued user input, or
+  unsettled approvals; a normal app quit or an interrupted tool call offers a
+  manual Continue
 
 ### Changed
 
-- Crash recovery defaults to Auto: only model requests retry automatically;
-  the restart limit is three, after which the user sends a new message or
+- Crash recovery defaults to Auto: only model requests from the last 30 minutes
+  retry automatically; older interruptions offer a manual Continue instead.
+  The restart limit is three, after which the user sends a new message or
   starts a new run
 - The run ledger is cleared on transcript truncation and not inherited by
   forks; old sessions and future-version rows remain forward compatible
