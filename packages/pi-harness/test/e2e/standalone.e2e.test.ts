@@ -10,7 +10,10 @@
  * 5. 越界检查：显式 --data-dir 时不写 HOME 下的 .kova，真实 ~/.kova/standalone
  *    运行前后逐项一致；
  * 6. 环境里带着 PI_SESSIONS_DIR（宿主模式开关）时，--standalone 仍然优先；
- * 7. ask 档保留出口工具 ask_needs_work——系统提示词要求模型调用它，工具必须在表里。
+ * 7. ask 档保留出口工具 ask_needs_work——系统提示词要求模型调用它，工具必须在表里；
+ * 8. Ctrl-C 走优雅终止：在飞轮次结算后以退出码 0 退出，重启后会话与模型配置都还在；
+ * 9. 退出时收掉后台工具进程，不留孤儿；
+ * 10. 库形态 runHarness({ mode, dataDir })：standalone 与 ACP 都把数据落在 dataDir。
  *
  * 另有一组对照：不开 --standalone 的本地模式工具表仍带桌面专属工具，
  * 证明「没有桌面 UI 就裁掉桌面工具」只在 standalone 生效。
@@ -18,6 +21,7 @@
  * 不消耗模型额度；不依赖真实 provider。
  */
 import { afterAll, describe, expect, test } from "bun:test";
+import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import {
   existsSync,
   mkdtempSync,
@@ -30,6 +34,7 @@ import {
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  STANDALONE_CLEARED_ENV,
   bootAgentSession,
   lastMessageIsToolResult,
   lastToolResultText,
@@ -39,6 +44,7 @@ import {
   toolNamesOf,
   type Body,
   type BootedAgent,
+  type Frame,
 } from "./harness";
 
 const THREAD_ID = "t-standalone";
@@ -358,4 +364,234 @@ describe("standalone e2e", () => {
     },
     60_000,
   );
+
+  test(
+    "Ctrl-C（SIGINT）：在飞轮次优雅结算后退出，重启后会话与模型配置都还在",
+    async () => {
+      // standalone 是人直接在终端里跑的进程：没有宿主替它发 shutdown。不接信号的话
+      // Ctrl-C 是默认的立即终止——在飞那一轮不发 finish、不留任何结算记录。
+      let inFlight = true;
+      const threadId = "t-standalone-sigint";
+      const agent = track(
+        await bootAgentSession({
+          threadId,
+          prefix: "kova-standalone-sigint-e2e-",
+          standalone: true,
+          router: (body) => {
+            if (!firstMainLoopRequest([body])) return { kind: "text", text: "标题" };
+            // 第一轮故意慢回复，保证发信号时它还在飞
+            return inFlight
+              ? { kind: "text", text: "迟到的回复", delayMs: 3_000 }
+              : { kind: "text", text: "重启后的回复" };
+          },
+        }),
+      );
+      const harness = agent.harness;
+
+      // 不等 finish：这一轮要在飞的时候被 Ctrl-C 打断
+      harness.send({
+        type: "prompt",
+        threadId,
+        sessionId: agent.sessionId,
+        cwd: agent.workspace,
+        text: "在飞的这一轮",
+      });
+      await agent.mock.waitForRequest((body) => firstMainLoopRequest([body]) !== undefined, 15_000);
+      inFlight = false;
+      harness.signal("SIGINT");
+      expect(await harness.exited(12_000)).toEqual({ code: 0, signal: null });
+      // 客户端收到了这一轮的 finish，不是无声死亡
+      const finished = harness
+        .framesSnapshot()
+        .some((frame) => (frame.chunk as { type?: string } | undefined)?.type === "finish");
+      expect(finished).toBe(true);
+
+      // 同一数据目录重启：会话历史、自定义 provider、模型选择都在
+      await harness.restart();
+      const history = await harness.command({ type: "get_history", sessionId: agent.sessionId });
+      const roles = (history.messages as Frame[]).map((message) => String(message.role));
+      // 崩溃语义下只剩 user 一条；优雅结算多出一条 aborted 的 assistant 记录
+      expect(roles).toEqual(["user", "assistant"]);
+      // 不重新注册 provider、不重新选模型，直接续聊
+      await harness.prompt({
+        threadId,
+        sessionId: agent.sessionId,
+        cwd: agent.workspace,
+        text: "重启后继续",
+      });
+      const after = await harness.command({ type: "get_history", sessionId: agent.sessionId });
+      const texts = (after.messages as Frame[])
+        .flatMap((message) => (Array.isArray(message.parts) ? (message.parts as Frame[]) : []))
+        .filter((part) => part.type === "text")
+        .map((part) => String(part.text));
+      expect(texts).toContain("重启后的回复");
+    },
+    60_000,
+  );
+
+  test.skipIf(process.platform === "win32")(
+    "退出时收掉后台工具进程：SIGTERM 后后台任务不留孤儿",
+    async () => {
+      // 后台任务是自己一个进程组（detached），轮次结束后按设计继续存活；
+      // 进程退出后没有 owner 再去读它，退出前必须一并收掉。
+      // 用独一无二的 sleep 时长当标记：shell 会把命令直接 exec 成 sleep，
+      // 注释里的标记不会出现在进程命令行上。
+      const sleepArg = `sleep 302.${process.pid}`;
+      const pids = (): number[] => {
+        try {
+          return execFileSync("ps", ["-axo", "pid,command"], { encoding: "utf8" })
+            .split("\n")
+            .filter((line) => line.includes(sleepArg))
+            .map((line) => Number(line.trim().split(/\s+/)[0]))
+            .filter((pid) => Number.isFinite(pid));
+        } catch {
+          return [];
+        }
+      };
+      const threadId = "t-standalone-orphan";
+      const agent = track(
+        await bootAgentSession({
+          threadId,
+          prefix: "kova-standalone-orphan-e2e-",
+          standalone: true,
+          router: (body) => {
+            if (!firstMainLoopRequest([body])) return { kind: "text", text: "标题" };
+            if (lastMessageIsToolResult(body)) return { kind: "text", text: "已启动后台任务" };
+            return {
+              kind: "tool",
+              name: "bash",
+              args: { command: `${sleepArg} # kova-e2e-bg`, runInBackground: true },
+            };
+          },
+        }),
+      );
+      try {
+        await agent.harness.prompt({
+          threadId,
+          sessionId: agent.sessionId,
+          cwd: agent.workspace,
+          text: "后台跑一个长任务",
+        });
+        // 轮次已结束，后台任务仍在跑
+        expect(pids().length).toBeGreaterThan(0);
+
+        agent.harness.signal("SIGTERM");
+        expect(await agent.harness.exited(12_000)).toEqual({ code: 0, signal: null });
+        const deadline = Date.now() + 5_000;
+        while (pids().length > 0 && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        expect(pids()).toEqual([]);
+      } finally {
+        // 断言失败也不能把长 sleep 留在开发机上
+        for (const pid of pids()) {
+          try {
+            process.kill(pid, "SIGKILL");
+          } catch {
+            /* 已退出 */
+          }
+        }
+      }
+    },
+    60_000,
+  );
+
+  describe("作为库嵌入：runHarness({ mode, dataDir })", () => {
+    /** 文档「作为库嵌入」的写法：内联脚本经包名导入，从包目录启动 */
+    const spawnLibraryForm = (
+      mode: "standalone" | "acp",
+      dataDir: string,
+      home: string,
+      argv: string[] = [],
+    ) => {
+      const script =
+        `import { runHarness } from "pi-harness";\n` +
+        `await runHarness({ mode: ${JSON.stringify(mode)}, dataDir: ${JSON.stringify(dataDir)}` +
+        `${argv.length ? `, argv: ${JSON.stringify(argv)}` : ""} });`;
+      const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        PI_LOG_LEVEL: "error",
+        HOME: home,
+        USERPROFILE: home,
+        KOVA_CREDENTIALS_FILE: join(home, "no-shared-credentials.json"),
+      };
+      for (const key of STANDALONE_CLEARED_ENV) delete env[key];
+      return spawn(process.execPath, ["-e", script], {
+        cwd: join(import.meta.dir, "..", ".."),
+        env,
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+    };
+
+    /** 逐行读 stdout，直到谓词命中；返回命中的那一行 */
+    const readLineUntil = (
+      child: ChildProcessWithoutNullStreams,
+      predicate: (line: string) => boolean,
+      timeoutMs: number,
+    ): Promise<string> =>
+      new Promise((resolve, reject) => {
+        let buffer = "";
+        const timer = setTimeout(
+          () => reject(new Error(`timed out waiting for output; got:\n${buffer.slice(-600)}`)),
+          timeoutMs,
+        );
+        const onData = (chunk: Buffer) => {
+          buffer += chunk.toString();
+          let nl = buffer.indexOf("\n");
+          while (nl >= 0) {
+            const line = buffer.slice(0, nl).trim();
+            buffer = buffer.slice(nl + 1);
+            if (line && predicate(line)) {
+              clearTimeout(timer);
+              resolve(line);
+              return;
+            }
+            nl = buffer.indexOf("\n");
+          }
+        };
+        child.stdout.on("data", onData);
+      });
+
+    test("mode: standalone + dataDir：ping/pong，数据落在 dataDir", async () => {
+      const root = realpathSync(mkdtempSync(join(tmpdir(), "kova-libform-standalone-")));
+      cleanup.push(() => rmSync(root, { recursive: true, force: true }));
+      const dataDir = join(root, "data");
+      const child = spawnLibraryForm("standalone", dataDir, join(root, "home"));
+      cleanup.push(() => child.kill("SIGKILL"));
+
+      // 模型目录就绪前到达的命令会被缓冲，启动早期就写也没问题
+      child.stdin.write('{"id":"lib-1","type":"ping"}\n');
+      const line = await readLineUntil(child, (l) => l.includes('"pong"'), 20_000);
+      expect(JSON.parse(line)).toMatchObject({ id: "lib-1", type: "pong" });
+      expect(existsSync(join(dataDir, "state.db"))).toBe(true);
+    });
+
+    test("mode: acp + dataDir：initialize 有响应，数据落在 dataDir 且压过 argv 里的 --data-dir", async () => {
+      // 回归：runHarness 的 dataDir 曾只在 standalone 分支生效，ACP 分支把它丢了；
+      // 补上之后还必须是前置的——解析取第一个 --data-dir，追加会输给真实 argv
+      const root = realpathSync(mkdtempSync(join(tmpdir(), "kova-libform-acp-")));
+      cleanup.push(() => rmSync(root, { recursive: true, force: true }));
+      const dataDir = join(root, "data");
+      const decoy = join(root, "decoy");
+      const child = spawnLibraryForm("acp", dataDir, join(root, "home"), [
+        "--acp",
+        "--data-dir",
+        decoy,
+      ]);
+      cleanup.push(() => child.kill("SIGKILL"));
+
+      child.stdin.write(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: { protocolVersion: 1, clientCapabilities: {} },
+        }) + "\n",
+      );
+      const line = await readLineUntil(child, (l) => l.includes('"id":1'), 20_000);
+      expect(JSON.parse(line)).toMatchObject({ jsonrpc: "2.0", id: 1, result: { protocolVersion: 1 } });
+      expect(existsSync(join(dataDir, "state.db"))).toBe(true);
+      expect(existsSync(join(decoy, "state.db"))).toBe(false);
+    });
+  });
 });

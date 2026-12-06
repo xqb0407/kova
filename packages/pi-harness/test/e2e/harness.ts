@@ -270,7 +270,7 @@ export function startMockProvider(
  * standalone e2e 不继承的环境变量：逐项路径覆盖与运行形态开关。清掉之后
  * 所有路径只由 --data-dir 推导，测试覆盖的才是真实默认行为。
  */
-const STANDALONE_CLEARED_ENV = [
+export const STANDALONE_CLEARED_ENV = [
   "PI_SESSIONS_DIR",
   "KOVA_SESSIONS_DIR",
   "PI_DB_PATH",
@@ -291,30 +291,87 @@ const STANDALONE_CLEARED_ENV = [
   "PI_LOCAL_TOOLS",
 ] as const;
 
+type StartOptions = {
+  library: string;
+  taskCwd: string;
+  localTools?: boolean;
+  /** --standalone：无宿主自包含模式（本地 SQLite + local-host + 数据目录隔离） */
+  standalone?: boolean;
+  /** standalone 数据目录；缺省 <cwd>/standalone-data，保证所有落盘都在临时目录内 */
+  dataDir?: string;
+  /** 自定义入口（默认 src/main.ts） */
+  entry?: string;
+  /** 追加/覆盖环境变量（在脚手架的隔离变量之后生效） */
+  extraEnv?: NodeJS.ProcessEnv;
+};
+
+export type ExitInfo = { code: number | null; signal: NodeJS.Signals | null };
+
 export class SidecarHarness {
   private child!: ChildProcessWithoutNullStreams;
+  private lastStart: { cwd: string; options: StartOptions } | null = null;
+  private exitInfo: ExitInfo | null = null;
+  private exitWaiters = new Set<() => void>();
   private buffer = "";
   private frames: Frame[] = [];
   private stderrTail = "";
   private seq = 0;
   private waiters = new Set<() => void>();
 
-  async start(
-    cwd: string,
-    options: {
-      library: string;
-      taskCwd: string;
-      localTools?: boolean;
-      /** --standalone：无宿主自包含模式（本地 SQLite + local-host + 数据目录隔离） */
-      standalone?: boolean;
-      /** standalone 数据目录；缺省 <cwd>/standalone-data，保证所有落盘都在临时目录内 */
-      dataDir?: string;
-      /** 自定义入口（默认 src/main.ts） */
-      entry?: string;
-      /** 追加/覆盖环境变量（在脚手架的隔离变量之后生效） */
-      extraEnv?: NodeJS.ProcessEnv;
-    },
-  ): Promise<void> {
+  async start(cwd: string, options: StartOptions): Promise<void> {
+    this.lastStart = { cwd, options };
+    this.spawnAndAttach();
+    await this.waitFor(
+      (frame) => frame.type === "pi_restarted",
+      20_000,
+      "pi_restarted",
+    );
+  }
+
+  /**
+   * 按上一次 start 的参数重启（同一数据目录），等新进程的 pi_restarted。
+   * 用于验证跨重启持久化与退出语义；旧进程的帧快照会被清空。
+   */
+  async restart(): Promise<void> {
+    if (!this.lastStart) throw new Error("restart() 需要先 start()");
+    if (this.exitInfo === null) throw new Error("restart() 前旧进程必须已退出（先 stop()）");
+    this.exitInfo = null;
+    this.frames = [];
+    this.buffer = "";
+    this.stderrTail = "";
+    this.spawnAndAttach();
+    await this.waitFor(
+      (frame) => frame.type === "pi_restarted",
+      20_000,
+      "pi_restarted after restart",
+    );
+  }
+
+  /** 给子进程发信号（验 SIGINT/SIGTERM 的优雅退出） */
+  signal(sig: NodeJS.Signals): void {
+    this.child.kill(sig);
+  }
+
+  /** 等子进程退出并拿到退出信息（已退出则立即返回） */
+  async exited(timeoutMs = 15_000): Promise<ExitInfo> {
+    if (this.exitInfo) return this.exitInfo;
+    return new Promise<ExitInfo>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.exitWaiters.delete(wake);
+        reject(new Error(`timed out waiting for sidecar exit\nstderr:\n${this.stderrTail}`));
+      }, timeoutMs);
+      const wake = () => {
+        if (!this.exitInfo) return;
+        clearTimeout(timer);
+        this.exitWaiters.delete(wake);
+        resolve(this.exitInfo);
+      };
+      this.exitWaiters.add(wake);
+    });
+  }
+
+  private spawnAndAttach(): void {
+    const { cwd, options } = this.lastStart!;
     const entry = options.entry ?? join(import.meta.dir, "..", "..", "src", "main.ts");
     const dataDir = options.dataDir ?? join(cwd, "standalone-data");
     const args = [entry];
@@ -356,15 +413,15 @@ export class SidecarHarness {
       env,
       stdio: ["pipe", "pipe", "pipe"],
     });
+    this.child.on("exit", (code, signal) => {
+      this.exitInfo = { code, signal };
+      for (const wake of this.exitWaiters) wake();
+      this.exitWaiters.clear();
+    });
     this.child.stdout.on("data", (chunk: Buffer) => this.onStdout(chunk.toString()));
     this.child.stderr.on("data", (chunk: Buffer) => {
       this.stderrTail = (this.stderrTail + chunk.toString()).slice(-4000);
     });
-    await this.waitFor(
-      (frame) => frame.type === "pi_restarted",
-      20_000,
-      "pi_restarted",
-    );
   }
 
   stop(): void {

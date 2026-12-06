@@ -896,6 +896,11 @@ function localDispatch(
             }
           : null;
       }
+      // 受管 Worktree 的会话租约是宿主侧的并发机制，本地模式没有受管 Worktree：
+      // 获取/释放都是 no-op。释放调用挂在每一轮 prompt 的 finally 上（所有会话），
+      // 落到下面的 unknown 分支会让本地/ACP/standalone 每轮都在 stderr 打一段堆栈。
+      case "worktree_session_lease":
+        return undefined;
       case "worktree_session_prepare":
       case "worktree_session_commit":
         throw new Error("受管 Worktree 需要桌面宿主，请在桌面应用中创建任务");

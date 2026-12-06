@@ -315,6 +315,11 @@ Kova Dev.app）一切正常，数据完好（本仓只读过它，未写入）�
   远程代理而全部失效。没有桌面 UI 的工具（`browser_*`/`screenshot`/`open_file`/
   `open_plugin_panel`/`code_review_comment`）在 standalone 不注册；桌面与 ACP 的工具表
   不变。细节见 `docs/standalone.md`。
+- **standalone 的退出语义**：桌面形态的退出由宿主掌管（发 `shutdown`、超时再杀进程树），
+  standalone 没有宿主，所以 `SIGINT`/`SIGTERM` 接到同一条 `shutdown` 路径上，退出前经
+  排空钩子收掉前台/后台工具进程。不接的话 Ctrl-C 是立即终止，在飞那一轮不留结算记录、
+  后台任务成孤儿。顺带让本地传输层把「受管 Worktree 会话租约」当 no-op——它挂在每轮
+  prompt 的 finally 上，之前本地直跑/ACP 每轮都会在 stderr 打一段 unknown kind 堆栈。
 - **边界门禁**：`scripts/check-boundaries.mjs`（已进 `verify:goal` 与 CI）——`pi-harness/src`
   不得依赖 `apps/*`/electron/react/next，薄壳只能依赖 `pi-harness`，别处不得深链运行时内部。
 - **搬迁遗留的文档路径**：`docs/**`、README 等约 150 处 `apps/sidecar/pi-agent/src|test` 引用
