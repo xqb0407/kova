@@ -19,6 +19,7 @@
     "e2e:code-comments": "node scripts/e2e-code-comments.mjs",
     "e2e:library-notes": "node scripts/e2e-library-notes.mjs",
     "e2e:question-settings": "node scripts/e2e-question-settings.mjs",
+    "e2e:thinking-level": "node scripts/e2e-thinking-level.mjs",
     "e2e:mcp-app": "node scripts/e2e-mcp-app.mjs",
     "e2e:background-task": "node scripts/e2e-background-task.mjs",
     "e2e:session-control": "node scripts/e2e-session-control.mjs",
