@@ -21,6 +21,7 @@ import {
   type ReactNode,
 } from "react";
 import { SPRING_SWAP } from "@/lib/motion/ease";
+import { HoverScrollText } from "@/components/ui/hover-scroll-text";
 import {
   applyRowSelection,
   pruneSelectionOnCollapse,
@@ -836,14 +837,13 @@ export function FileTree({
                 {row.item.icon ?? <DefaultIcon item={row.item} open={isOpen} />}
               </span>
 
-              <span
-                className={cn(
-                  "relative z-10 min-w-0 flex-1 truncate",
-                  classNames?.label,
-                )}
+              {/* 名字过长时 hover 横向滚动展示全文（与侧边栏会话标题同款），
+                  替代省略号；短名字无变化 */}
+              <HoverScrollText
+                className={cn("relative z-10", classNames?.label)}
               >
                 {row.item.name}
-              </span>
+              </HoverScrollText>
             </button>
           );
         })}
