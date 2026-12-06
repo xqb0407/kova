@@ -304,8 +304,6 @@ export class PiClientBase implements PiClient {
   private readonly lastSeq = new Map<string, number>();
   /** 快照指纹（去重防抖动；订阅首帧 force 绕过） */
   private readonly stamps = new Map<string, string>();
-  /** 最近一次快照的运行状态：run_resume 受理后的补快照用它判断是否已翻成 running */
-  private readonly snapshotStatus = new Map<string, string>();
   /** 流式重建台账（message_start 建、message_end/agent_end 清） */
   private readonly streams = new Map<string, StreamAcc>();
   /** 在飞 prompt requestId → sessionId（收尾帧触发即时快照刷新：
@@ -431,6 +429,8 @@ export class PiClientBase implements PiClient {
   /**
    * 恢复受理后的补快照（有界重试）。run_resume 应答早于实际派发，首次快照
    * 可能仍是 interrupted/idle；最多等约 1.2s，快照翻成 running 即停。
+   * 只有「running 且 seq 不落后于已接收事件」的快照才派发：快照是权威覆盖，
+   * 陈旧快照会把刚流式的几个 token 回退掉；落后就继续等下一次。
    * 仍失败就放弃——后续事件/自然快照照常兜底，不能无限轮询。
    */
   private async refreshAfterResume(sessionId: string): Promise<void> {
@@ -441,8 +441,18 @@ export class PiClientBase implements PiClient {
           timer.unref?.();
         });
       }
-      await this.refreshNow(sessionId, true);
-      if (this.snapshotStatus.get(sessionId) === "running") return;
+      let snapshot: PiThreadSnapshot;
+      try {
+        snapshot = await this.fetchSnapshot(sessionId);
+      } catch {
+        continue;
+      }
+      const prevSeq = this.lastSeq.get(sessionId) ?? 0;
+      if (snapshot.metadata.status !== "running") continue;
+      if ((snapshot.seq ?? 0) < prevSeq) continue;
+      this.stamps.set(sessionId, PiClientBase.fingerprint(snapshot));
+      this.dispatch(snapshot);
+      return;
     }
   }
 
@@ -644,7 +654,6 @@ export class PiClientBase implements PiClient {
   private async refreshNow(sessionId: string, force = false): Promise<boolean> {
     try {
       const snapshot = await this.fetchSnapshot(sessionId);
-      this.snapshotStatus.set(sessionId, snapshot.metadata.status ?? "idle");
       const stamp = PiClientBase.fingerprint(snapshot);
       if (!force && this.stamps.get(sessionId) === stamp) return true;
       this.stamps.set(sessionId, stamp);

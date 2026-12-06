@@ -1205,3 +1205,42 @@ describe("DesktopPiClient 崩溃恢复拒绝路径", () => {
     expect(snapshotCalls).toBe(1);
   });
 });
+
+describe("DesktopPiClient 补快照的水位保护", () => {
+  test("running 但 seq 落后的快照不派发，避免回退已流式的内容", async () => {
+    snapshotCalls = 0;
+    resumeCalls = 0;
+    resumeReply = { type: "run_resume", result: "started" };
+    snapshotReply = (call: number) =>
+      call === 1
+        ? {
+            type: "thread_snapshot",
+            snapshot: {
+              metadata: {
+                id: "s1",
+                status: "idle",
+                pendingRun: { runId: "run-1", recovery: "auto" },
+              },
+              messages: [],
+              seq: 1,
+            },
+          }
+        : {
+            type: "thread_snapshot",
+            snapshot: {
+              ...runningSnapshot("stale"),
+              seq: 0,
+            },
+          };
+
+    const events: PiClientEvent[] = [];
+    const client = new DesktopPiClient();
+    client.subscribe("s1", (e) => events.push(e));
+    await new Promise((r) => setTimeout(r, 600));
+
+    expect(resumeCalls).toBe(1);
+    // 只有最初那份 idle 快照被派发；running 但 seq=0 的陈旧快照不能覆盖
+    const snapshots = events.filter((e) => e.type === "snapshot");
+    expect(snapshots).toHaveLength(1);
+  });
+});
