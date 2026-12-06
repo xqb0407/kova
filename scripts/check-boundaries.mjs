@@ -54,10 +54,17 @@ function* walk(dir) {
   }
 }
 
-/** 去掉注释（保留字符串/模板字面量），避免文档里的 import 示例被当成真导入 */
+/** 去掉注释；字符串内容脱敏（保留引号），但 from / import( / require( 后面的
+ *  模块说明符除外——import 语句本身就在字符串里。这样注释示例与提示词文本里
+ *  长得像 import 的内容不会误报，真实依赖照常匹配。 */
 function stripComments(src) {
   let out = "";
   let i = 0;
+  // 引号前最近的非空白文本是否以 import( / require( / from 结尾
+  const keepsSpecifier = () => {
+    const tail = out.replace(/\s+$/, "");
+    return tail.endsWith("from") || tail.endsWith("import(") || tail.endsWith("require(");
+  };
   while (i < src.length) {
     const c = src[i];
     const d = src[i + 1];
@@ -73,15 +80,13 @@ function stripComments(src) {
       continue;
     }
     if (c === '"' || c === "'" || c === "`") {
+      const keep = keepsSpecifier();
       out += c;
       i++;
       while (i < src.length && src[i] !== c) {
-        if (src[i] === "\\") {
-          out += src[i];
-          i++;
-        }
+        if (src[i] === "\\") i++;
         if (i < src.length) {
-          out += src[i];
+          if (keep) out += src[i];
           i++;
         }
       }
@@ -113,7 +118,8 @@ function specifiersOf(file) {
 
 /** 相对导入解析后的仓库相对路径（不带扩展名归一化，仅用于判断落在哪个目录下） */
 function resolveRelative(fromFile, spec) {
-  return toPosix(relative(ROOT, resolve(fromFile, "..", spec)));
+  // 以「文件所在目录」为基解析相对说明符
+  return toPosix(relative(ROOT, resolve(dirname(fromFile), spec)));
 }
 
 const violations = [];
@@ -124,7 +130,10 @@ for (const file of walk(join(ROOT, HARNESS, "src"))) {
     const where = rel(file);
     if (spec.startsWith(".")) {
       const target = resolveRelative(file, spec);
-      if (target.startsWith("..")) {
+      // 相对导入的落点必须仍在包内：爬出仓库根（../..）与平跳进仓库内其他
+      // 目录（../../apps/…、../pi-protocol/…）都是越界，后者只看「是否出仓」
+      // 会漏掉。包外依赖只能走 workspace 包名。
+      if (!target.startsWith(`${HARNESS}/`)) {
         violations.push(`${where} → ${spec}（相对导入越出 ${HARNESS}）`);
       }
       continue;
