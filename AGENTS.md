@@ -21,7 +21,7 @@ bun run test           # Agent 运行时测试（pi-harness）
 bun run check:boundaries  # 包边界：pi-harness 不依赖桌面壳，sidecar 壳只依赖 pi-harness
 ```
 
-E2E：CDP 冒烟脚本在 `apps/electron/scripts/`（`e2e-smoke/e2e-chat/e2e-git…`），先以 `--remote-debugging-port=922x` 起 Electron。
+E2E：CDP 冒烟脚本在 `apps/electron/scripts/`（`e2e-smoke/e2e-chat/e2e-git…`），先以 `--remote-debugging-port=922x` 起 Electron。**必须同时设 `KOVA_DATA_DIR` 与 `KOVA_CREDENTIALS_FILE`（都指沙箱）**：桌面实例启动会整文件重建用户级 `~/.kova/credentials.json`（ACP/standalone 的共享凭据镜像），不隔离会把真实配置覆盖成测试数据；守门测试 `test/e2e-script-isolation.test.ts` 检查每个脚本都带这条隔离。
 
 ## 约定与坑
 

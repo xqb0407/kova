@@ -3,6 +3,9 @@
  *   node apps/electron/scripts/e2e-chat.mjs [cdpPort]
  * 前置：Electron 以 --remote-debugging-port 且 KOVA_DATA_DIR 指向沙箱启动。
  * 步骤：新对话 → 输入 → 发送 → 等流式回复（pi-chunk-batch 事件 + DOM 文本）。
+ * 前置提醒：沙箱实例要同时设 KOVA_CREDENTIALS_FILE
+ * （如 $KOVA_DATA_DIR/shared-credentials.json）——桌面实例启动即整文件重建
+ * 用户级 ~/.kova/credentials.json，不隔离会把真实共享凭据镜像覆盖成测试数据。
  */
 import { chromium } from "playwright-core";
 import { writeFileSync } from "node:fs";

@@ -3,6 +3,9 @@
  *   node apps/electron/scripts/e2e-scroll.mjs [cdpPort]
  * 步骤：跳引导（如出现）→ 打开一个会话 → 对消息视口真实滚轮 →
  * 断言 scrollTop 变化（向下/向上双向）+ 视口内不存在拖拽区（回归护栏）。
+ * 前置提醒：沙箱实例要同时设 KOVA_CREDENTIALS_FILE
+ * （如 $KOVA_DATA_DIR/shared-credentials.json）——桌面实例启动即整文件重建
+ * 用户级 ~/.kova/credentials.json，不隔离会把真实共享凭据镜像覆盖成测试数据。
  */
 import { chromium } from "playwright-core";
 const port = process.argv[2] ?? "19452";

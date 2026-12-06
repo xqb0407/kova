@@ -3,6 +3,9 @@
  *   node apps/electron/scripts/e2e-smoke.mjs [cdpPort]
  * 校验：kova:// 页面加载、桥标记（__KOVA_DESKTOP__）、invoke 往返、
  * 主界面 DOM 结构、会话列表渲染、渲染层错误日志；并截取渲染内容 PNG。
+ * 前置提醒：沙箱实例要同时设 KOVA_CREDENTIALS_FILE
+ * （如 $KOVA_DATA_DIR/shared-credentials.json）——桌面实例启动即整文件重建
+ * 用户级 ~/.kova/credentials.json，不隔离会把真实共享凭据镜像覆盖成测试数据。
  */
 import { chromium } from "playwright-core";
 import { writeFileSync } from "node:fs";
