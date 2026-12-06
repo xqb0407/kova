@@ -60,10 +60,16 @@ function* walk(dir) {
 function stripComments(src) {
   let out = "";
   let i = 0;
-  // 引号前最近的非空白文本是否以 import( / require( / from 结尾
+  // 引号前最近的非空白文本是否以 import( / require( / from / 裸 import 结尾
   const keepsSpecifier = () => {
     const tail = out.replace(/\s+$/, "");
-    return tail.endsWith("from") || tail.endsWith("import(") || tail.endsWith("require(");
+    return (
+      tail.endsWith("from") ||
+      tail.endsWith("import(") ||
+      tail.endsWith("require(") ||
+      // 副作用导入 import "electron"：没有 from，也不能漏
+      /(?:^|[^\w$])import$/.test(tail)
+    );
   };
   while (i < src.length) {
     const c = src[i];
