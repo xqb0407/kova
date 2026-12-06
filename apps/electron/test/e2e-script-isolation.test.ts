@@ -15,9 +15,10 @@
  */
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const scriptsDir = join(import.meta.dir, "..", "scripts");
+const scriptsDir = join(dirname(fileURLToPath(import.meta.url)), "..", "scripts");
 const e2eScripts = readdirSync(scriptsDir)
   .filter((name) => /^e2e-.*\.mjs$/.test(name))
   .sort();
@@ -33,15 +34,18 @@ describe("桌面 E2E 脚本的 KOVA_CREDENTIALS_FILE 隔离", () => {
       const withEnv = source.match(
         /KOVA_DATA_DIR: dataDir,\n(.*?)KOVA_CREDENTIALS_FILE: join\(dataDir, "shared-credentials\.json"\)/s,
       );
-      expect(
-        withEnv,
-        `${name}: _electron.launch 的 env 里缺 KOVA_CREDENTIALS_FILE（参照其他脚本的写法）`,
-      ).toBeTruthy();
+      if (!withEnv) {
+        throw new Error(
+          `${name}: _electron.launch 的 env 里缺 KOVA_CREDENTIALS_FILE（参照其他脚本的写法）`,
+        );
+      }
       // 紧跟=中间只有注释，不允许隔了别的 env 项或两处 KOVA_DATA_DIR
-      expect(
-        withEnv![1].split("\n").filter((line) => line.trim() && !line.trim().startsWith("//")),
-        `${name}: KOVA_CREDENTIALS_FILE 必须紧跟 KOVA_DATA_DIR`,
-      ).toEqual([]);
+      const between = withEnv[1]
+        .split("\n")
+        .filter((line) => line.trim() && !line.trim().startsWith("//"));
+      if (between.length > 0) {
+        throw new Error(`${name}: KOVA_CREDENTIALS_FILE 必须紧跟 KOVA_DATA_DIR`);
+      }
     }
   });
 
@@ -53,10 +57,9 @@ describe("桌面 E2E 脚本的 KOVA_CREDENTIALS_FILE 隔离", () => {
     expect(attaching.length).toBeGreaterThan(0);
     for (const name of attaching) {
       const docblock = readFileSync(join(scriptsDir, name), "utf8").split("*/")[0];
-      expect(
-        docblock.includes("KOVA_CREDENTIALS_FILE"),
-        `${name}: 头部文档缺 KOVA_CREDENTIALS_FILE 的沙箱提醒`,
-      ).toBe(true);
+      if (!docblock.includes("KOVA_CREDENTIALS_FILE")) {
+        throw new Error(`${name}: 头部文档缺 KOVA_CREDENTIALS_FILE 的沙箱提醒`);
+      }
     }
   });
 });
