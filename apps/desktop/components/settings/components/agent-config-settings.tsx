@@ -8,6 +8,7 @@ import { ContextBudgetSettings } from "./context-budget-settings";
 import { SandboxSettingsPanel } from "./sandbox-settings";
 import { SubagentConcurrencySettings } from "./subagent-concurrency-settings";
 import { BackgroundTasksSettings } from "./background-tasks-settings";
+import { CrashRecoverySettings } from "./crash-recovery-settings";
 import { PtcSettings } from "./ptc-settings";
 import { ToolProfileSettings } from "./tool-profile-settings";
 import { useT } from "@/lib/i18n";
@@ -38,6 +39,7 @@ export const AgentConfigSettings: FC = () => {
 
         <SubagentConcurrencySettings />
         <BackgroundTasksSettings />
+        <CrashRecoverySettings />
         <PtcSettings />
         <ToolProfileSettings />
         <ComputerControlSettings />

@@ -37,7 +37,7 @@ import {
   writeSync,
 } from "node:fs";
 import { randomUUID } from "node:crypto";
-import type { HistoryWindowMeta, PendingInteraction } from "pi-protocol";
+import type { HistoryWindowMeta, PendingInteraction, RunStateRow } from "pi-protocol";
 import {
   AUTO_CONTINUE_PREFIX,
   isAutoContinueMessage,
@@ -240,6 +240,8 @@ export type TranscriptScan = {
   modelChanges: ModelChangeRow[];
   /** 每轮权威工时（按 anchorSeq last-wins；分页快照按窗口过滤后下发） */
   turnTimings: TurnTimingRow[];
+  /** 最后一条运行账本行（last-wins；null = 旧会话或从未记录） */
+  runState: RunStateRow | null;
 };
 
 /**
@@ -287,6 +289,7 @@ export function scanTranscript(sessionId: string): TranscriptScan {
       name: null,
       modelChanges: [],
       turnTimings: [],
+      runState: null,
       header: {},
     };
   const bySeq = new Map<
@@ -301,6 +304,7 @@ export function scanTranscript(sessionId: string): TranscriptScan {
   let model: TranscriptScan["model"] = null;
   let thinkingLevel: string | null = null;
   let name: string | null = null;
+  let runState: RunStateRow | null = null;
   /** 文件序上已出现过的最大转录 seq（设定行不占号段，锚点用） */
   let lastSeq: number | null = null;
   for (const line of readFileSync(file, "utf8").split("\n")) {
@@ -374,6 +378,24 @@ export function scanTranscript(sessionId: string): TranscriptScan {
         }
         continue;
       }
+      // 运行账本行（不占 seq）：last-wins；形状不符的坏行忽略。
+      if (row?.type === "run_state") {
+        if (
+          typeof row.v === "number" &&
+          row.v >= 1 &&
+          row.sessionId === sessionId &&
+          typeof row.runId === "string" &&
+          typeof row.sessionId === "string" &&
+          typeof row.phase === "string" &&
+          typeof row.step === "number" &&
+          typeof row.restarts === "number" &&
+          typeof row.startedAt === "number" &&
+          typeof row.updatedAt === "number"
+        ) {
+          runState = row as RunStateRow;
+        }
+        continue;
+      }
       if (typeof row?.seq !== "number") continue;
       lastSeq = lastSeq === null ? row.seq : Math.max(lastSeq, row.seq);
       if (row.type === "message" && row.agent) {
@@ -435,6 +457,7 @@ export function scanTranscript(sessionId: string): TranscriptScan {
     turnTimings: [...turnTimingsByAnchor.values()].sort(
       (a, b) => a.anchorSeq - b.anchorSeq,
     ),
+    runState,
     header: headerMeta,
   };
 }
@@ -532,6 +555,52 @@ export function appendTurnTimingRow(
     sessionPath(sessionId),
     JSON.stringify({ type: "turn_timing", ...row }) + "\n",
   );
+}
+
+/**
+ * 追加一条运行账本行（不占 seq，scanTranscript 按文件序 last-wins）。
+ * fail-open：账本是恢复能力的旁路，写失败只记日志，绝不阻塞对话主链路。
+ * 返回是否真的写成功——调用方据此决定能否推进内存中的 runState。
+ */
+export function appendRunState(sessionId: string, state: RunStateRow): boolean {
+  const file = sessionPath(sessionId);
+  try {
+    // 上次崩溃可能留下没有换行结尾的撕裂行；直接 append 会把新行粘在坏行
+    // 后面一起变成不可解析，恢复账本刚好丢掉最关键的一条。先补齐行首。
+    ensureTrailingNewline(file);
+    appendFileSync(file, JSON.stringify(state) + "\n");
+    newlineKnown.add(file);
+    return true;
+  } catch (err) {
+    logErr("append run_state failed:", err);
+    return false;
+  }
+}
+
+/** 本进程内已确认以换行结尾的文件；避免每个相位都 stat/open/read 一次。 */
+const newlineKnown = new Set<string>();
+
+/** 文件末尾不是换行时补一个；不存在/空文件/读失败交给调用方的 append 处理。 */
+function ensureTrailingNewline(file: string): void {
+  if (newlineKnown.has(file)) return;
+  try {
+    const info = statSync(file);
+    if (info.size === 0) {
+      newlineKnown.add(file);
+      return;
+    }
+    const fd = openSync(file, "r");
+    try {
+      const last = Buffer.alloc(1);
+      const read = readSync(fd, last, 0, 1, info.size - 1);
+      if (read === 1 && last[0] !== 0x0a) appendFileSync(file, "\n");
+    } finally {
+      closeSync(fd);
+    }
+    newlineKnown.add(file);
+  } catch {
+    // 文件不存在/读失败：append 自己会创建或报错
+  }
 }
 
 /* ---------------- header 原地改写（换工作目录） ----------------

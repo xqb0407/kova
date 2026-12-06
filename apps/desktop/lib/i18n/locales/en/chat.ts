@@ -301,6 +301,16 @@ export const enChat: typeof zhChat = {
   thread: {
     scrollToBottom: "Scroll to bottom",
   },
+  runRecovery: {
+    auto: "Previous run was interrupted; resumed automatically",
+    manual: "Previous run was interrupted",
+    appQuit: "Previous run was interrupted when the app quit",
+    restartLimit: "Still unfinished after several restarts; send a new message or start a new chat",
+    continue: "Continue",
+    continuing: "Continuing…",
+    unavailable: "Can't continue right now; send a new message instead",
+    failed: "Failed to continue: {error}",
+  },
   composer: {
     modeAria: "Session mode",
     delegatedFrom: "Dispatched by conversation {source} · the result returns there",

@@ -7,6 +7,37 @@ are recorded in git tags and GitHub Releases.
 
 Release process: [docs/versioning.md](docs/versioning.md).
 
+## [Unreleased]
+
+### Added
+
+- Crash recovery: a durable run ledger (`run_state` phase records in the
+  session JSONL) lets an interrupted model request retry automatically after a
+  crash or abnormal exit, while an interrupted tool call keeps its interrupted
+  result and waits for the user to press Continue; Settings → Agent → Agent
+  configuration gains a three-mode Crash recovery control (Off / Prompt only /
+  Auto)
+- Recovery notice and manual continue: a notice above the composer reads
+  "Resumed automatically" or offers a Continue button; side-effect tools are
+  never replayed automatically, and no recovery is offered for user Stop, a
+  normal app quit, superseded runs, archived or side-chat sessions, queued
+  user input, or unsettled approvals
+
+### Changed
+
+- Crash recovery defaults to Auto: only model requests retry automatically;
+  the restart limit is three, after which the user sends a new message or
+  starts a new run
+- The run ledger is cleared on transcript truncation and not inherited by
+  forks; old sessions and future-version rows remain forward compatible
+
+### Fixed
+
+- Fixed Stop being swallowed during first-session materialization or turn
+  preparation
+- Fixed a completed run being marked interrupted after a normal app quit and
+  showing an unusable Continue button
+
 ## [1.2.14] - 2026-12-05
 
 ### Added

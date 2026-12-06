@@ -23,6 +23,10 @@
     "e2e:mcp-app": "node scripts/e2e-mcp-app.mjs",
     "e2e:background-task": "node scripts/e2e-background-task.mjs",
     "e2e:session-control": "node scripts/e2e-session-control.mjs",
+    "e2e:crash-recovery": "node scripts/e2e-crash-recovery.mjs",
+    "e2e:crash-recovery:required": "node scripts/e2e-crash-recovery-suite.mjs auto tool appquit",
+    "e2e:crash-recovery:nightly": "node scripts/e2e-crash-recovery-suite.mjs manual off",
+    "e2e:crash-recovery:all": "node scripts/e2e-crash-recovery-suite.mjs auto tool appquit manual off",
     "e2e:storage": "bun scripts/e2e-storage.mjs",
     "dist": "electron-builder",
     "dist:dev": "electron-builder --config electron-builder.dev.yml"
