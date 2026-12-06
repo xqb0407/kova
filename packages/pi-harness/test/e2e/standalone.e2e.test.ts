@@ -365,7 +365,9 @@ describe("standalone e2e", () => {
     60_000,
   );
 
-  test(
+  // Windows 上 child.kill("SIGINT") 不是投递控制台 Ctrl-C，而是直接终止进程，
+  // 测不了优雅退出这条路径（真实控制台里 Ctrl-C 仍走 SIGINT 处理器）
+  test.skipIf(process.platform === "win32")(
     "Ctrl-C（SIGINT）：在飞轮次优雅结算后退出，重启后会话与模型配置都还在",
     async () => {
       // standalone 是人直接在终端里跑的进程：没有宿主替它发 shutdown。不接信号的话
