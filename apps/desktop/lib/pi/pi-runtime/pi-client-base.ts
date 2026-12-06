@@ -304,6 +304,8 @@ export class PiClientBase implements PiClient {
   private readonly lastSeq = new Map<string, number>();
   /** 快照指纹（去重防抖动；订阅首帧 force 绕过） */
   private readonly stamps = new Map<string, string>();
+  /** 最近一次快照的运行状态：run_resume 受理后的补快照用它判断是否已翻成 running */
+  private readonly snapshotStatus = new Map<string, string>();
   /** 流式重建台账（message_start 建、message_end/agent_end 清） */
   private readonly streams = new Map<string, StreamAcc>();
   /** 在飞 prompt requestId → sessionId（收尾帧触发即时快照刷新：
@@ -408,12 +410,40 @@ export class PiClientBase implements PiClient {
         // 都无法再尝试，auto 提示会粘住。
         if (res.result !== "started" && res.result !== "already_running") {
           this.autoResumedRuns.delete(key);
+          // 拒绝路径不补快照：去重键刚被删掉，若快照仍带同一个 pendingRun，
+          // 补拉会立刻再次触发 run_resume，形成高频循环。留给下一次自然快照。
+          return;
         }
+        // 恢复受理后必须再播一次权威快照：run_resume 的 agent_start 可能早于
+        // 本端订阅建立（重启回切窗口里 subscribe 的线监听是异步挂上的）而被
+        // 丢掉；此后没有任何事件会把 runStatus 从 idle 翻回来——侧边栏（全局
+        // 运行集合）在转、输入框却停在「发送」，直到用户重新点进会话才自愈。
+        // sidecar 是先应答 started、再异步派发恢复轮，所以单次补快照可能仍抢在
+        // agent_start 之前；有界重试到快照报告 running 为止。
+        void this.refreshAfterResume(metadata.id);
       })
       .catch(() => {
         // sidecar 暂时不可用：删掉去重键，下次快照再试
         this.autoResumedRuns.delete(key);
       });
+  }
+
+  /**
+   * 恢复受理后的补快照（有界重试）。run_resume 应答早于实际派发，首次快照
+   * 可能仍是 interrupted/idle；最多等约 1.2s，快照翻成 running 即停。
+   * 仍失败就放弃——后续事件/自然快照照常兜底，不能无限轮询。
+   */
+  private async refreshAfterResume(sessionId: string): Promise<void> {
+    for (const delay of [0, 100, 300, 800]) {
+      if (delay > 0) {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, delay);
+          timer.unref?.();
+        });
+      }
+      await this.refreshNow(sessionId, true);
+      if (this.snapshotStatus.get(sessionId) === "running") return;
+    }
   }
 
   /** 快照指纹：seq/状态/条数/末条时间戳/挂起审批数/排队数/权威工时——任一变化
@@ -614,6 +644,7 @@ export class PiClientBase implements PiClient {
   private async refreshNow(sessionId: string, force = false): Promise<boolean> {
     try {
       const snapshot = await this.fetchSnapshot(sessionId);
+      this.snapshotStatus.set(sessionId, snapshot.metadata.status ?? "idle");
       const stamp = PiClientBase.fingerprint(snapshot);
       if (!force && this.stamps.get(sessionId) === stamp) return true;
       this.stamps.set(sessionId, stamp);
