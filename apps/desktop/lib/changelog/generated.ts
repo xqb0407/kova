@@ -4,6 +4,41 @@ import type { ChangelogEntry } from "./types";
 
 export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
   {
+    "version": "1.2.15",
+    "date": "2026-12-06",
+    "intro": null,
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "崩溃恢复：新增持久运行账本（会话 JSONL 里的 `run_state` 相位记录），应用崩溃或异常退出后，模型请求中断可按设置自动重试，工具执行中断则保留 interrupted 结果、由用户点击「继续」接管；设置 → 智能体 → 智能体配置新增「崩溃恢复」三档（关闭 / 仅提示 / 自动恢复）",
+          "恢复提示与手动继续：会话输入框上方显示「上次执行被中断，已自动继续」或「继续」按钮；副作用工具永不自动重跑，用户 Stop、正常退出应用、被新输入取代、归档/辅助会话、存在排队输入或未结算审批时都不会自动恢复",
+          "文件树文件名悬停滚动展示：长文件名不再以省略号截断，悬停时横向滚动查看全文；短文件名展示不变"
+        ]
+      },
+      {
+        "title": "Changed",
+        "items": [
+          "崩溃恢复默认「自动恢复」：只自动重试最近 30 分钟内的模型请求；更早的中断降级为手动继续。重启上限 3 次，超过后改为发送新消息或新开一轮",
+          "运行账本随会话截断/fork 正确清理，旧会话与未来版本行保持向后兼容",
+          "macOS 发布链路加固：安装包改用固定证书签名（未配置证书时回退 ad-hoc），站内更新改走 electron-updater（ad-hoc 包自动回退下载页）；sidecar 按 arm64 / x64 双架构随包发布，交叉编译产物经 Rosetta 冒烟验证",
+          "市场添加弹窗改用 InputGroup 并对齐标题样式"
+        ]
+      },
+      {
+        "title": "Fixed",
+        "items": [
+          "修复 Stop 落在首次会话物化/轮次准备窗口时被吞掉的问题",
+          "修复正常退出应用后，已完成轮次被误标为「中断」并出现无效「继续」的问题",
+          "切回已加载会话时重建权威运行快照，修复后台在跑的会话「侧栏在转、输入框却显示发送」的运行态错位",
+          "有排队用户消息时不再自动续跑截断轮次，优先派发用户输入",
+          "修复知识库/文档生成内容里的转义 Markdown（反引号被转义、行尾硬换行）导致代码块不渲染的问题；`.knote` 打开时自动修复并落盘",
+          "思考档位显示按模型支持集收敛：修复默认档超出模型支持集时选择器误显示「关闭」、实际请求却被钳到最高支持档的显示不一致"
+        ]
+      }
+    ]
+  },
+  {
     "version": "1.2.14",
     "date": "2026-12-05",
     "intro": null,
@@ -556,6 +591,41 @@ export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
 ];
 
 export const CHANGELOG_ENTRIES_EN: readonly ChangelogEntry[] = [
+  {
+    "version": "1.2.15",
+    "date": "2026-12-06",
+    "intro": null,
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "Crash recovery: a durable run ledger (`run_state` phase records in the session JSONL) lets an interrupted model request retry automatically after a crash or abnormal exit, while an interrupted tool call keeps its interrupted result and waits for the user to press Continue; Settings → Agent → Agent configuration gains a three-mode Crash recovery control (Off / Prompt only / Auto)",
+          "Recovery notice and manual continue: a notice above the composer reads \"Resumed automatically\" or offers a Continue button; side-effect tools are never replayed automatically, and no automatic recovery is offered for user Stop, superseded runs, archived or side-chat sessions, queued user input, or unsettled approvals; a normal app quit or an interrupted tool call offers a manual Continue",
+          "File tree filenames scroll horizontally on hover: long names are no longer truncated with an ellipsis, and hovering reveals the full name; short names render exactly as before"
+        ]
+      },
+      {
+        "title": "Changed",
+        "items": [
+          "Crash recovery defaults to Auto: only model requests from the last 30 minutes retry automatically; older interruptions offer a manual Continue instead. The restart limit is three, after which the user sends a new message or starts a new run",
+          "The run ledger is cleared on transcript truncation and not inherited by forks; old sessions and future-version rows remain forward compatible",
+          "macOS release pipeline hardened: packages are signed with a fixed certificate (falling back to ad-hoc when none is configured) and in-app updates go through electron-updater (ad-hoc packages fall back to the download page); the sidecar ships as arm64 / x64 binaries with the cross-compiled build smoke-tested under Rosetta",
+          "The marketplace add dialog was tidied up: it now uses InputGroup and its title style matches the other dialogs"
+        ]
+      },
+      {
+        "title": "Fixed",
+        "items": [
+          "Fixed Stop being swallowed during first-session materialization or turn preparation",
+          "Fixed a completed run being marked interrupted after a normal app quit and showing an unusable Continue button",
+          "Switching back to a loaded session now re-seeds the authoritative run snapshot, fixing the mismatch where the sidebar showed a running spinner while the composer still showed \"Send\"",
+          "Queued user messages now take priority over auto-continuing a truncated run",
+          "Fixed escaped Markdown (backticks turned into \\` and trailing hard breaks) breaking code block rendering in generated wiki/docs content; `.knote` files self-repair and persist on open",
+          "Thinking-level display now clamps to the model's supported set, fixing the mismatch where the picker showed \"off\" for an out-of-range default level while the actual request was clamped to the highest supported level"
+        ]
+      }
+    ]
+  },
   {
     "version": "1.2.14",
     "date": "2026-12-05",
