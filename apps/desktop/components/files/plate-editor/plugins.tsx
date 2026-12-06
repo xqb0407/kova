@@ -14,6 +14,8 @@ import { HTML5Backend } from "react-dnd-html5-backend";
 import {
   KEYS,
   TrailingBlockPlugin,
+  type Descendant,
+  type Value,
 } from "platejs";
 import {
   createPlatePlugin,
@@ -272,12 +274,48 @@ export const PLATE_PLUGINS = [
   }),
 ];
 
-/** 正文 Markdown → Plate 初始值（frontmatter 由调用方剥离） */
+/**
+ * `withoutMdx` 下唯一的裸 HTML 白名单：`<br>` 还原成换行叶子。
+ * checkRichMarkdown 只放行 br，其余裸 HTML 文档不会进富文本；这里保持
+ * 与原先 HTML→JSX 归一化一致的「br = 硬换行」语义。
+ */
+const BR_HTML_RE = /^<br\s*\/?>$/iu;
+
+function restoreBrLeaves(nodes: Descendant[]): Descendant[] {
+  return nodes.map((node) => {
+    if ("children" in node && Array.isArray(node.children)) {
+      return { ...node, children: restoreBrLeaves(node.children) };
+    }
+    const leaf = node as Descendant & {
+      text?: unknown;
+      rawHtml?: unknown;
+    };
+    if (
+      leaf.rawHtml === true &&
+      typeof leaf.text === "string" &&
+      BR_HTML_RE.test(leaf.text.trim())
+    ) {
+      const { rawHtml: _rawHtml, ...rest } = leaf;
+      return { ...rest, text: "\n" } as Descendant;
+    }
+    return node;
+  });
+}
+
+/** 正文 Markdown → Plate 初始值（frontmatter 由调用方剥离）。
+ *
+ *  `withoutMdx` 必须开：@platejs/markdown 默认在解析前对**整段源文本**做
+ *  HTML→JSX 归一化（`class` 改成 `className`、HTML 注释改成 JSX 注释），
+ *  连围栏代码块里的内容也会被改写。资料库以原始 Markdown 为准，代码块
+ *  必须逐字保留；裸 HTML 文档由 checkRichMarkdown 挡在富文本之外，不依赖
+ *  这条路径（`<br>` 单独还原，见上）。 */
 export function plateValueFromMarkdown(
   editor: PlateEditor,
   body: string,
-) {
-  return deserializeMd(editor, body);
+): Value {
+  return restoreBrLeaves(
+    deserializeMd(editor, body, { withoutMdx: true }),
+  ) as Value;
 }
 
 /** Plate 文档 → 正文 Markdown（frontmatter 由调用方拼回） */

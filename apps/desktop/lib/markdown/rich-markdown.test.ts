@@ -109,6 +109,33 @@ describe("checkRichMarkdown", () => {
     });
   });
 
+  it("代码块里的 HTML 不触发源码态（CRLF/更长闭合围栏/缩进围栏）", () => {
+    // 闭合围栏比开启更长是合法 CommonMark
+    expect(
+      checkRichMarkdown(
+        ["````html", '<div class="x">', "</div>", "`````"].join("\n"),
+      ),
+    ).toEqual({ ok: true });
+    // Windows 换行
+    expect(
+      checkRichMarkdown(
+        ["```html", '<div class="x">', "</div>", "```"].join("\r\n"),
+      ),
+    ).toEqual({ ok: true });
+    // 列表里带缩进的围栏
+    expect(
+      checkRichMarkdown(
+        ["- 示例", "", "    ```html", "    <div>x</div>", "    ```"].join(
+          "\n",
+        ),
+      ),
+    ).toEqual({ ok: true });
+    // 缩进代码块（非围栏）
+    expect(
+      checkRichMarkdown(["示例：", "", "    <div>x</div>"].join("\n")),
+    ).toEqual({ ok: true });
+  });
+
   it("被截断或超大内容退回源码", () => {
     expect(checkRichMarkdown("# A", { truncated: true })).toEqual({
       ok: false,
