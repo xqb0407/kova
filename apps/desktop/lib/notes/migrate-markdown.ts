@@ -29,6 +29,7 @@ import {
   libraryFileMetaSet,
 } from "@/lib/workspace/library-note-meta";
 import { checkRichMarkdown } from "@/lib/markdown/rich-markdown";
+import { repairEscapedMarkdown } from "@/lib/markdown/escaped-markdown";
 import { nativeNoteFromMarkdown } from "./native-markdown";
 import { parseNativeNote, serializeNativeNote } from "./native-note";
 
@@ -240,7 +241,10 @@ export async function migrateMarkdownToNative(
         );
         continue;
       }
-      const compatibility = checkRichMarkdown(file.content, {
+      // 兼容性判定与落库都按修好的文本：模板转义过的围栏如果不先修，
+      // 会被当成普通段落/裸 HTML，导致整篇跳过迁移或代码块丢失。
+      const repaired = repairEscapedMarkdown(file.content).text;
+      const compatibility = checkRichMarkdown(repaired, {
         truncated: file.truncated,
       });
       if (!compatibility.ok) {
@@ -260,7 +264,7 @@ export async function migrateMarkdownToNative(
 
       const note = nativeNoteFromMarkdown({
         title: noteBaseName(rel),
-        markdown: file.content,
+        markdown: repaired,
       });
       const err = await fsWriteFile(
         root,
@@ -325,7 +329,8 @@ export async function convertMarkdownFileToNative(
   if (!file) return { ok: false, error: "read-failed" };
   if (file.binary) return { ok: false, error: "binary" };
   if (file.truncated) return { ok: false, error: "truncated" };
-  const compatibility = checkRichMarkdown(file.content, { truncated: false });
+  const repaired = repairEscapedMarkdown(file.content).text;
+  const compatibility = checkRichMarkdown(repaired, { truncated: false });
   if (!compatibility.ok) {
     return { ok: false, error: `incompatible:${compatibility.reason ?? "unknown"}` };
   }
@@ -348,7 +353,7 @@ export async function convertMarkdownFileToNative(
 
   const note = nativeNoteFromMarkdown({
     title: noteBaseName(rel),
-    markdown: file.content,
+    markdown: repaired,
   });
   const err = await fsWriteFile(root, targetRel, serializeNativeNote(note));
   if (err) return { ok: false, error: `write-failed:${err}` };
