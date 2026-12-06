@@ -14,7 +14,7 @@
  * 新增慢命令：只需在 SIDECAR_BUDGET_MS 登记它的侧车侧上限，三层自动错开；
  * 通道还会把显式传入的更短超时抬到 sidecarBudgetMs（见 pi-channel/pi-ws-channel
  * 的 request），所以调用方写 15s 也压不住 20s 的握手——写短了只会让上层白报超时。
- * 不变量与源码钉桩见 apps/sidecar/pi-agent/test/protocol/timeout-budget.test.ts。
+ * 不变量与源码钉桩见 packages/pi-harness/test/protocol/timeout-budget.test.ts。
  */
 
 /** 渲染层比侧车侧上限多等的余量（IPC 往返 + 结果序列化） */

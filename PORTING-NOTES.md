@@ -294,3 +294,36 @@ Kova Dev.app）一切正常，数据完好（本仓只读过它，未写入）�
 **范围刻意限定在"进程/可执行名"**：`pi-agent` 作为项目名、包名（`pi-agent-sidecar`）与
 `PI_*` 协议环境变量（`PI_DB_PATH`/`PI_SESSIONS_DIR`/…）、`pi_request` 等线协议消息名一律不动——
 那些牵涉持久化键与前后端契约，改了会让既有数据/两端不匹配，与"显示名好看"无关。
+
+## Agent 运行时抽成 `pi-harness` 包 + standalone 模式（2026-12-06）
+
+目的是让 Agent 运行时能脱离 Electron 桌面壳运行（本地直跑，以及以后的云端常驻、TUI 等）。
+这一步只做「包边界 + 独立运行」，没有客户端 SDK、常驻服务、云端接入。
+
+- **纯搬迁**：实现、测试、行为脚本从 `apps/sidecar/pi-agent/{src,test,e2e-behavior,scripts}`
+  整体搬到 `packages/pi-harness/`，逐文件内容不变；`apps/sidecar/pi-agent` 只剩薄入口
+  （`import "pi-harness/main"`）与 `scripts/build-sidecar.ts`。
+- **对外不变**：二进制名 `kova-worker`、产物路径、宿主拉起方式（`KOVA_WORKER_BIN` + 源码模式
+  `--watch src/index.ts`）、环境变量、线协议全部照旧。`bun --compile` 的 extra entry 靠固定
+  的 embedded key（`./src/tools/codemode-worker.ts`）识别，所以薄壳里保留了同路径的包装文件，
+  key 不变、产物不变。
+- **组合根**：装配逻辑在 `packages/pi-harness/src/run.ts` 的 `runHarness()`，可执行入口是
+  `src/main.ts`；`pi-harness` 包本身只导出 `runHarness` 与数据目录工具，不产生副作用。
+- **standalone（`--standalone`）**：本地 SQLite + 进程内工具执行器，数据目录由 `--data-dir`
+  推导（缺省 `~/.kova/standalone`）。形态优先级 `--acp` > `--standalone` > `PI_SESSIONS_DIR`；
+  standalone 会主动清掉 `PI_SESSIONS_DIR`——它是宿主模式开关，残留时自动化会改走指向宿主的
+  远程代理而全部失效。没有桌面 UI 的工具（`browser_*`/`screenshot`/`open_file`/
+  `open_plugin_panel`/`code_review_comment`）在 standalone 不注册；桌面与 ACP 的工具表
+  不变。细节见 `docs/standalone.md`。
+- **standalone 的退出语义**：桌面形态的退出由宿主掌管（发 `shutdown`、超时再杀进程树），
+  standalone 没有宿主，所以 `SIGINT`/`SIGTERM` 接到同一条 `shutdown` 路径上，退出前经
+  排空钩子收掉前台/后台工具进程。不接的话 Ctrl-C 是立即终止，在飞那一轮不留结算记录、
+  后台任务成孤儿。顺带让本地传输层把「受管 Worktree 会话租约」当 no-op——它挂在每轮
+  prompt 的 finally 上，之前本地直跑/ACP 每轮都会在 stderr 打一段 unknown kind 堆栈。
+- **边界门禁**：`scripts/check-boundaries.mjs`（已进 `verify:goal` 与 CI）——`pi-harness/src`
+  不得依赖 `apps/*`/electron/react/next，薄壳只能依赖 `pi-harness`，别处不得深链运行时内部。
+- **搬迁遗留的文档路径**：`docs/**`、README 等约 150 处 `apps/sidecar/pi-agent/src|test` 引用
+  已机械改写到新路径。其中 6 处指向从未落地的规划文件（`docs/mcp-connectors-acp-plan.md` 的
+  `acp/client/*`、`docs/agent-inbox.md` 的 `test/inbox/sources.test.ts`），搬迁前就是悬空的，未处理。
+- **没有变的东西**：桌面 host 模式（`PI_SESSIONS_DIR` + `host_query`）、ACP、旧测试用的本地直跑
+  形态（`PI_LOCAL_TOOLS=1`）行为都与抽取前一致。

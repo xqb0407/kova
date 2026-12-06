@@ -16,7 +16,7 @@
   },
   "include": [
     "src",
-    "test",
-    "scripts"
+    "scripts",
+    "../../../packages/pi-harness/src/types/*.d.ts"
   ]
 }

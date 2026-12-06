@@ -99,13 +99,13 @@ bash 的密钥注入由宿主直接完成：sidecar 只发密钥名字，宿主�
 
 ## 测试
 
-- `apps/sidecar/pi-agent/test/mcp/mcp-secrets.test.ts`
+- `packages/pi-harness/test/mcp/mcp-secrets.test.ts`
   - 绑定保存/命中、configHash 失效、键序不影响哈希
   - 只接受 global、拒绝 HTTP、空数组解除
   - 真实 fake MCP server：密钥确实进入子进程；工具回显被脱敏
   - 未绑定/配置变更后不注入；绑定覆盖 literal env
   - 文本/base64 脱敏，图片 data 不被改写
-- `apps/sidecar/pi-agent/test/mcp/mcp-protocol.test.ts`
+- `packages/pi-harness/test/mcp/mcp-protocol.test.ts`
   - `save_mcp_server` 携带 `secretEnv` 的回读
   - 配置变更且未重新授权时丢弃旧绑定
 - `apps/electron/test/secret-requests.test.ts`

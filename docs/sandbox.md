@@ -87,7 +87,7 @@ sandbox: write denied: /Users/x/other/file.ts. Allowed write roots: /Users/x/pro
 - `packages/pi-sandbox/test/`：策略与路径判定（含 Windows 大小写折叠的禁写比较与写根截断）。
 - `apps/electron/test/sandbox-seatbelt.test.ts`：真实 Seatbelt 行为（写内/写外、读拒绝、子进程继承、`/dev/null`、空格路径、network deny、授权清单禁写）。
 - `apps/electron/test/sandbox-path-guard.test.ts`：宿主 read/write/edit/http 校验与 symlink 逃逸。
-- `apps/sidecar/pi-agent/test/permissions/sandbox-config.test.ts`：配置归一化与 kv 往返。
-- `apps/sidecar/pi-agent/test/permissions/sandbox-plan.test.ts`：设置切换后下一次 plan 立即变化。
-- `apps/sidecar/pi-agent/test/e2e/sandbox.e2e.test.ts`：端到端——sidecar buildTools 信封 → 宿主 handleTool 裁决 → Seatbelt 执行 → sandbox 信息回传（含越界拒绝、预检拦截、伪造 sandbox 字段剔除、tier=off 放行）。
+- `packages/pi-harness/test/permissions/sandbox-config.test.ts`：配置归一化与 kv 往返。
+- `packages/pi-harness/test/permissions/sandbox-plan.test.ts`：设置切换后下一次 plan 立即变化。
+- `packages/pi-harness/test/e2e/sandbox.e2e.test.ts`：端到端——sidecar buildTools 信封 → 宿主 handleTool 裁决 → Seatbelt 执行 → sandbox 信息回传（含越界拒绝、预检拦截、伪造 sandbox 字段剔除、tier=off 放行）。
 - `bun scripts/sandbox-matrix.ts`：真实 Seatbelt 下的 git/node/bun/npm/python/make 兼容矩阵（macOS）。

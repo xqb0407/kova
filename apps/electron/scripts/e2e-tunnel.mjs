@@ -4,6 +4,9 @@
  * 覆盖：status 默认态 → start 无网关报错 → set_binary 非法路径报错 →
  * set_binary 用 /bin/ls 假二进制 → start 起来后进程立即退出 → 状态机落 error
  * 且 error 带最后一行日志 → stop 回 stopped → 清空自定义路径。
+ * 前置提醒：沙箱实例要同时设 KOVA_CREDENTIALS_FILE
+ * （如 $KOVA_DATA_DIR/shared-credentials.json）——桌面实例启动即整文件重建
+ * 用户级 ~/.kova/credentials.json，不隔离会把真实共享凭据镜像覆盖成测试数据。
  */
 import { chromium } from "playwright-core";
 
