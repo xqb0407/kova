@@ -9,7 +9,8 @@
  * 4. 会话 JSONL 落在 <dataDir>/sessions；
  * 5. 越界检查：显式 --data-dir 时不写 HOME 下的 .kova，真实 ~/.kova/standalone
  *    运行前后逐项一致；
- * 6. 环境里带着 PI_SESSIONS_DIR（宿主模式开关）时，--standalone 仍然优先。
+ * 6. 环境里带着 PI_SESSIONS_DIR（宿主模式开关）时，--standalone 仍然优先；
+ * 7. ask 档保留出口工具 ask_needs_work——系统提示词要求模型调用它，工具必须在表里。
  *
  * 另有一组对照：不开 --standalone 的本地模式工具表仍带桌面专属工具，
  * 证明「没有桌面 UI 就裁掉桌面工具」只在 standalone 生效。
@@ -33,6 +34,8 @@ import {
   lastMessageIsToolResult,
   lastToolResultText,
   lastUserTextOf,
+  messagesOf,
+  textOf,
   toolNamesOf,
   type Body,
   type BootedAgent,
@@ -51,6 +54,17 @@ const NO_DESKTOP_UI_TOOLS = [
   "open_plugin_panel",
   "code_review_comment",
 ];
+
+// 取请求里的 system 文本（可能放在 system 或 developer 消息里）
+const systemTextOf = (body: Body): string =>
+  messagesOf(body)
+    .filter((message) => message.role === "system" || message.role === "developer")
+    .map((message) => textOf(message.content))
+    .join("\n");
+
+/** 第一条带工具表的请求 = 主循环首请求（标题总结等旁路请求不带工具） */
+const firstMainLoopRequest = (requests: readonly Body[]): Body | undefined =>
+  requests.find((body) => toolNamesOf(body).length > 0);
 
 /** 目录快照（相对路径 → mtime），用于证明一个目录在测试期间没被写过 */
 function snapshotDir(
@@ -294,6 +308,53 @@ describe("standalone e2e", () => {
       const sessionFile = join(agent.dataDir!, "sessions", `${agent.sessionId}.jsonl`);
       await waitForFile(sessionFile);
       expect(readdirSync(hostSessionsDir)).toEqual([]);
+    },
+    60_000,
+  );
+
+  test(
+    "ask 档：保留出口工具 ask_needs_work，裁掉写类与桌面专属工具",
+    async () => {
+      // ask 档系统提示词写着「需要改项目时说一句并调用 ask_needs_work」。这个工具
+      // 由 toolsForMode 的 ask 分支单独挂载、只发 chip 不依赖宿主，桌面与 ACP 都
+      // 保留——standalone 若把它去掉，提示词就会让模型去调一个不存在的工具。
+      const agent = track(
+        await bootAgentSession({
+          threadId: "t-standalone-ask",
+          prefix: "kova-standalone-ask-e2e-",
+          standalone: true,
+          router: () => ({ kind: "text", text: "就绪。" }),
+        }),
+      );
+      await agent.harness.command({
+        type: "set_mode",
+        threadId: "t-standalone-ask",
+        sessionId: agent.sessionId,
+        mode: "ask",
+        approvalLevel: "auto",
+      });
+      await agent.harness.prompt({
+        threadId: "t-standalone-ask",
+        sessionId: agent.sessionId,
+        cwd: agent.workspace,
+        text: "帮我看看这个项目",
+      });
+
+      const first = firstMainLoopRequest(agent.mock.requests);
+      expect(first).toBeTruthy();
+      expect(systemTextOf(first!)).toContain("call ask_needs_work");
+      const names = toolNamesOf(first!);
+      expect(names).toContain("ask_needs_work");
+      expect(names).toContain("read");
+      // ask 档只读
+      for (const name of ["write", "edit", "bash"]) {
+        expect(names).not.toContain(name);
+      }
+      // 桌面专属工具照旧裁掉
+      for (const name of NO_DESKTOP_UI_TOOLS) {
+        expect(names).not.toContain(name);
+      }
+      expect(names.some((name) => name.startsWith("browser_"))).toBe(false);
     },
     60_000,
   );

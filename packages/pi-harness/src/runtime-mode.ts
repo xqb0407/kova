@@ -2,9 +2,13 @@
  * 运行时形态标记：当前进程背后有没有桌面 UI 可用。
  *
  * 桌面 host、本地直跑、ACP 都算“有”（ACP 的工具裁剪另见 acp/runtime.ts，两套
- * 集合不完全相同）；standalone 没有 Electron 壳，也没有前端消费面板类 chip，
- * 工具装配层据此过滤掉只对桌面 UI 有意义的工具（browser_ 前缀、screenshot、
- * open_file、open_plugin_panel、code_review_comment、ask_needs_work）。
+ * 集合不完全相同）；standalone 没有 Electron 壳，工具装配层据此过滤掉只对桌面
+ * UI 有意义的工具（browser_ 前缀、screenshot、open_file、open_plugin_panel、
+ * code_review_comment）。
+ *
+ * ask 档的出口工具 ask_needs_work 不在裁剪范围内：它只发一个 chip、不依赖宿主，
+ * 由 toolsForMode 的 ask 分支单独挂载（与桌面、ACP 同一条路径），chip 经 NDJSON
+ * 下发给调用方。系统提示词会要求模型调用它，去掉只会让模型去调一个不存在的工具。
  *
  * 注意与 docs/event-triggers-headless.md 的 “Headless” 不是一回事：那里指桌面
  * 关窗后的托盘常驻，本进程仍然有完整的桌面宿主。

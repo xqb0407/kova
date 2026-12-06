@@ -132,6 +132,9 @@ export async function runHarness(options: HarnessOptions = {}): Promise<void> {
     !acpMode &&
     (options.mode === "standalone" ||
       (options.mode === undefined && argv.includes("--standalone")));
+  // 注意：这里按「trim 后非空」判定，比抽取前（原 index.ts 直接读原值、非空串即
+  // 生效）严格一点——首尾带空白的路径不再被当成有效值，与 ACP/standalone 的路径
+  // 口径一致。宿主传入的是干净路径，桌面/ACP/本地直跑的实际行为不变。
   const hostMode =
     !acpMode && !standalone && Boolean(env.PI_SESSIONS_DIR?.trim());
   if (acpMode) setAcpRuntime(true);
@@ -173,8 +176,8 @@ export async function runHarness(options: HarnessOptions = {}): Promise<void> {
     ensureStandalonePaths(paths);
     sessionsDir = paths.sessionsDir;
     initStorage(paths.dbPath, paths.sessionsDir);
-    // 没有 Electron 壳也没有前端：过滤 browser/screenshot/open_file/panel 等
-    // 只对桌面 UI 有意义的工具
+    // 没有 Electron 壳：过滤 browser/screenshot/open_file/panel 等只对桌面 UI
+    // 有意义的工具（ask 档出口工具 ask_needs_work 不受影响，见 runtime-mode.ts）
     setDesktopUiAvailable(false);
     logErr("standalone mode: data dir", paths.dataDir);
     await injectSharedCredentials();

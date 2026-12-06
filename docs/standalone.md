@@ -162,8 +162,11 @@ standalone 无条件安装进程内工具执行器（`src/local-host`，与 ACP 
 |---|---|
 | `browser_*` | 需要桌面面板 webview |
 | `screenshot` / `open_file` / `open_plugin_panel` | 桌面 UI 专属 |
-| `code_review_comment` | 只对桌面审查面板有意义 |
-| ask 模式的 `ask_needs_work` | 没有前端消费这个 chip，留着只会让模型误以为已提示用户 |
+| `code_review_comment` | 审查意见由前端按工具参数渲染成行内卡片/汇总卡，standalone 没有这样的界面 |
+
+保留的 ask 档出口工具：ask 模式下模型可以调 `ask_needs_work`，表示「这个问题需要
+改项目，建议切到 Agent 模式」——standalone 里它照常注册，chip
+（`data-askNeedsWork`）经 stdout 下发，由调用方决定怎么呈现。
 
 `Question` 保留。全局缺省策略是 `auto`——由模型的 `waitForAnswer` 决定，缺省等待，
 无人应答会挂起；standalone 建议在 kv（`pi.question`）里把提问策略设成 `skip`
@@ -224,3 +227,9 @@ ACP initialize、`--standalone` ping 三个冒烟，standalone 那次还要求 `
 5. 同一数据目录不要同时跑多个进程操作同一会话：SQLite 能处理并发写，但同一会话的
    并发 turn 没有跨进程锁。
 6. MCP 配置等机器级文件不在数据目录里（见「哪些不隔离」），多实例共享同一份。
+7. 数据目录不要落到**桌面端的应用数据目录**里（如
+   `~/Library/Application Support/com.kova.assistant`）：那里面有桌面端自己的
+   `state.db`，两个进程会同时写同一个库，而且桌面端的凭据是 Electron 加密的，
+   standalone 解不开。要留意 `KOVA_DATA_DIR` 这一级回退——它平时是 Electron 宿主
+   传给自己子进程的，在导出了它的 shell 里起 standalone，数据目录就会跟着走。
+   这种环境下请显式传 `--data-dir`（与 [acp.md](acp.md) 的排障提示同一条）。

@@ -88,7 +88,6 @@ import { skillsPromptBlock } from "../skills/skills";
 import { instructionsPromptBlock } from "./instructions";
 import { designSpecPromptBlock } from "./design-spec";
 import { knowledgePromptBlock } from "./docs-index";
-import { hasDesktopUi } from "../runtime-mode";
 import {
   activeExternalDirs,
   externalDirLabel,
@@ -666,9 +665,7 @@ export function toolsForMode(run: Running): AgentTool[] {
   if (run.mode === "ask") {
     return [
       ...run.baseTools.filter((t) => ASK_TOOL_NAMES.has(t.name)),
-      // standalone 没有前端消费 data-askNeedsWork chip，保留这个出口工具
-      // 只会让模型误以为已提示用户；桌面/ACP 行为不变。
-      ...(hasDesktopUi() ? buildAskTools(run) : []),
+      ...buildAskTools(run),
     ];
   }
   // 目标档拿完整工具集（含 write/edit/bash），不含 plan 三件套：目标模式的价值是

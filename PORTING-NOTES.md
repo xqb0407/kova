@@ -313,8 +313,8 @@ Kova Dev.app）一切正常，数据完好（本仓只读过它，未写入）�
   推导（缺省 `~/.kova/standalone`）。形态优先级 `--acp` > `--standalone` > `PI_SESSIONS_DIR`；
   standalone 会主动清掉 `PI_SESSIONS_DIR`——它是宿主模式开关，残留时自动化会改走指向宿主的
   远程代理而全部失效。没有桌面 UI 的工具（`browser_*`/`screenshot`/`open_file`/
-  `open_plugin_panel`/`code_review_comment`/ask 档的 `ask_needs_work`）在 standalone 不注册；
-  桌面与 ACP 的工具表不变。细节见 `docs/standalone.md`。
+  `open_plugin_panel`/`code_review_comment`）在 standalone 不注册；桌面与 ACP 的工具表
+  不变。细节见 `docs/standalone.md`。
 - **边界门禁**：`scripts/check-boundaries.mjs`（已进 `verify:goal` 与 CI）——`pi-harness/src`
   不得依赖 `apps/*`/electron/react/next，薄壳只能依赖 `pi-harness`，别处不得深链运行时内部。
 - **搬迁遗留的文档路径**：`docs/**`、README 等约 150 处 `apps/sidecar/pi-agent/src|test` 引用
