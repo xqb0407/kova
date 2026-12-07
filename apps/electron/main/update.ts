@@ -6,7 +6,7 @@
  * 安装动作（PORTING-NOTES 差异）：旧桌面壳用 minisign 包原地替换，格式与
  * Electron 产物不通用。现在 Windows 与 macOS 都走 electron-updater：从清单
  * 里的安装包直链推导 Release 目录，拉 latest.yml / latest-mac.yml → 下载 →
- * sha512 校验 → 静默安装 → 自动重启。
+ * sha512 校验 → 安装（Windows 显示 NSIS 安装进度页）→ 自动重启。
  *
  * macOS 走 Squirrel.Mac，它要求更新包的 designated requirement 与当前运行
  * 的应用一致。ad-hoc 签名的 requirement 是随构建变化的 cdhash，所以只有
@@ -441,8 +441,12 @@ async function installInAppUpdate(): Promise<null> {
       } catch {
         /* 收尾兜底，失败不阻断安装 */
       }
-      emitProgress("install", 0, 0, "正在安装，应用即将重启…");
-      autoUpdater.quitAndInstall(true, true);
+      emitProgress("install", 0, 0, "正在启动安装程序，请按提示完成安装…");
+      // isSilent=false：Windows 上让 NSIS 显示安装进度页。静默模式 (/S) 会把
+      // 整个替换过程藏起来，用户只能等应用自己重启，不知道装到哪一步。
+      // --updated 会跳过许可/目录页，只保留安装进度与完成页；macOS 由
+      // Squirrel 处理，该参数不会产生额外 UI。
+      autoUpdater.quitAndInstall(false, true);
       handedOff = true;
       return null;
     } finally {
@@ -458,9 +462,10 @@ async function installInAppUpdate(): Promise<null> {
 }
 
 /**
- * 应用内升级入口：Windows / macOS 下载并静默安装（成功自动重启）；Linux
- * 回退打开下载直链。macOS 的 ad-hoc 包会退回下载页（见 isAdHocSigned）。
- * 失败时按前端语义抛错，前端会退回清单里的下载直链 / Release 页。
+ * 应用内升级入口：Windows / macOS 下载并安装（Windows 显示 NSIS 进度页，
+ * 成功自动重启）；Linux 回退打开下载直链。macOS 的 ad-hoc 包会退回下载页
+ * （见 isAdHocSigned）。失败时按前端语义抛错，前端会退回清单里的下载直链 /
+ * Release 页。
  */
 export async function updateInstall(): Promise<null> {
   if (process.platform === "win32" || process.platform === "darwin") {

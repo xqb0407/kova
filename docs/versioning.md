@@ -52,8 +52,8 @@
   `macos-aarch64` / `macos-x64` / `windows-x64` / `linux-x64`）+ `pageUrl`。
 - **安装动作**：发现新版本 → 应用内提示。Windows 与 macOS 都走
   `electron-updater`：从清单里的安装包直链推导 Release 目录，Windows 拉
-  `latest.yml`、macOS 拉 `latest-mac.yml` → 下载 → sha512 校验 → 静默安装 →
-  自动重启（NSIS / Squirrel.Mac）。
+  `latest.yml`、macOS 拉 `latest-mac.yml` → 下载 → sha512 校验 → 安装
+  （Windows 显示 NSIS 安装进度页）→ 自动重启（NSIS / Squirrel.Mac）。
   - macOS 的 Squirrel.Mac 会比对更新包与当前应用的 designated requirement，
     所以只有**固定证书签名**的包能走站内更新；ad-hoc 包（本地构建、旧版本）
     自动回退打开下载直链，由用户手动安装一次。从 ad-hoc 升级到第一个固定
