@@ -941,7 +941,7 @@ export type PiToolProfileSettings = {
 };
 
 export type PiAutoVerifySettings = {
-	/** 总开关：run 改了文件后自动注入只读验证 followUp（goal/automation 线程始终跳过） */
+	/** 总开关：run 改了文件后自动注入验证 followUp（goal/automation 线程始终跳过） */
 	enabled: boolean;
 };
 

@@ -1942,10 +1942,10 @@ export const zhSettings = {
       empty: "没有可用模型，请在下方「AI 服务」添加支持图像输入的模型",
     },
     autoVerify: {
-      title: "完成后自动验证",
+      title: "编辑后自动验证",
       intro:
-        "修改项目文件后自动跑测试/lint/build，最多修复 2 轮。",
-      enableLabel: "启用完成后自动验证",
+        "修改项目文件后按项目脚本优先做轻量验证，必要时才跑完整构建；最多修复 2 轮。",
+      enableLabel: "启用编辑后自动验证",
       enableDesc: "关闭时改完文件即结束。",
     },
     imagegen: {
