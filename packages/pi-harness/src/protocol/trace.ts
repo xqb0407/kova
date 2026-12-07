@@ -1013,6 +1013,18 @@ export function readTraceRuns(sessionId: string, limit = 50): TraceRunRecord[] {
   return runs.slice(-Math.max(1, limit));
 }
 
+/** 去掉 run 内所有 span 的 detail 正文（trace_query detail:false 用）。
+ *  结构/时序/attrs 原样保留；返回新对象，不改动调用方的记录。 */
+export function stripTraceRunDetail(run: TraceRunRecord): TraceRunRecord {
+  const strip = (span: TraceSpan): TraceSpan => {
+    const { detail: _detail, ...rest } = span;
+    return span.children
+      ? { ...rest, children: span.children.map(strip) }
+      : rest;
+  };
+  return { ...run, spans: run.spans.map(strip) };
+}
+
 /* ------------------------- 在飞 run 的读取（面板用） ------------------------- */
 
 /**
