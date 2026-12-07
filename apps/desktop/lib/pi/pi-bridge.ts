@@ -1457,6 +1457,10 @@ export type PiAutomationTask = {
     id: string;
     status: string;
     createdAt: string;
+    /** 成功/失败结算时刻；旧记录与运行中条目可能没有（时间线不显示耗时） */
+    finishedAt?: string;
+    /** 触发来源；旧记录与暂停/恢复条目没有（时间线不显示触发胶囊） */
+    trigger?: "schedule" | "manual" | "webhook" | "file" | "git" | "im" | "connector";
     sessionId?: string;
     message?: string;
   }[];

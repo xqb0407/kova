@@ -117,7 +117,7 @@ const pillTriggerClass = (active: boolean, warning = false): string =>
   cn(
     "hover:bg-muted inline-flex h-7 min-w-0 max-w-56 items-center gap-1 rounded-full px-2.5 text-sm transition-colors",
     active ? "bg-muted/50 hover:bg-muted" : "",
-    warning ? "text-red-600 dark:text-red-400" : "text-muted-foreground hover:text-foreground",
+    warning ? "text-destructive " : "text-muted-foreground hover:text-foreground",
   );
 
 /** 工作空间胶囊：与 composer 的工作空间菜单同一套结构——
@@ -317,12 +317,12 @@ const PolicyPill: FC<{
                 }}
                 className="gap-2.5 py-2"
               >
-                <o.icon className={cn("size-4 shrink-0", o.warning ? "text-red-600 dark:text-red-400" : "text-muted-foreground")} />
+                <o.icon className={cn("size-4 shrink-0", o.warning ? "text-destructive " : "text-muted-foreground")} />
                 <div className="flex min-w-0 flex-col">
                   <span
                     className={cn(
                       "text-sm font-medium",
-                      o.warning && k === value && "text-red-600 dark:text-red-400",
+                      o.warning && k === value && "text-destructive ",
                     )}
                   >
                     {t(o.labelKey)}
@@ -435,6 +435,8 @@ export const AutomationEditorPane: FC<{
   template?: AutomationTemplate | null;
   /** 已有任务时的「运行记录」页签内容；不传则只有设置一页 */
   historyTab?: ReactNode;
+  /** 运行记录页签右上角的筛选入口（分组/状态），仅有历史页签时渲染 */
+  historyFilter?: ReactNode;
   /** 立即运行进行中（头部按钮禁用态） */
   running?: boolean;
   onRunNow?: () => void;
@@ -449,6 +451,7 @@ export const AutomationEditorPane: FC<{
   task,
   template,
   historyTab,
+  historyFilter,
   running,
   onRunNow,
   onSaved,
@@ -588,7 +591,7 @@ export const AutomationEditorPane: FC<{
               placeholder={t("automation.editor.namePlaceholder")}
               spellCheck={false}
               autoComplete="off"
-              className="text-foreground min-w-0 flex-1 rounded-none bg-transparent text-lg font-semibold leading-tight outline-none placeholder:text-muted-foreground/50 "
+              className="text-foreground min-w-0 flex-1 rounded-none bg-transparent text-lg font-semibold leading-tight outline-none focus-visible:ring-1 focus-visible:ring-ring/40 placeholder:text-muted-foreground "
             />
             <div className="flex shrink-0 items-center gap-1.5">
               {task && onReset ? (
@@ -617,7 +620,7 @@ export const AutomationEditorPane: FC<{
                   {t("automation.view.cancel")}
                 </Button>
               ) : null}
-              <Button type="button" onClick={() => void submit()} disabled={saving}>
+              <Button type="button" aria-busy={saving || undefined} onClick={() => void submit()} disabled={saving}>
                 {saving && <Loader2Icon className="size-3.5 animate-spin" />}
                 {task ? t("automation.editor.save") : t("automation.editor.create")}
               </Button>
@@ -689,7 +692,7 @@ export const AutomationEditorPane: FC<{
           </div>
 
           {hasHistoryTab && (
-            <div className="pt-2 pb-2">
+            <div className="flex items-center justify-between gap-2 pt-2 pb-2">
               <Segmented<"settings" | "history">
                 value={tab}
                 className="w-fit"
@@ -699,6 +702,7 @@ export const AutomationEditorPane: FC<{
                 ]}
                 onChange={setTab}
               />
+              {showingHistory ? historyFilter : null}
             </div>
           )}
         </div>
@@ -707,7 +711,7 @@ export const AutomationEditorPane: FC<{
       {/* 表单错误就近显示（提交校验/保存失败），不随内容滚走 */}
       {formError && !showingHistory && (
         <div className="mx-auto w-full max-w-4xl shrink-0 px-8">
-          <p role="alert" className="text-red-500 pt-3 text-xs">{formError}</p>
+          <p role="alert" className="text-destructive pt-3 text-xs">{formError}</p>
         </div>
       )}
 
