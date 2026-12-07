@@ -84,6 +84,7 @@ import { initMcpSecretBindings } from "./mcp/mcp-secrets";
 import { initBuiltinMarketplace, initPluginsState, pluginsRootDir } from "./plugins/plugins";
 import { initPluginConfig } from "./plugins/plugin-config";
 import { initSecretsConfig } from "./secrets/secrets";
+import { syncBuiltinSkills } from "./skills/builtin-sync";
 import { syncBuiltinThemes } from "./design-md/builtin-sync";
 import { clearRemovedBuiltinThemes } from "./design-md/ref-integrity";
 import { initDesignThemeState } from "./design-md/state";
@@ -383,6 +384,18 @@ export async function runHarness(options: HarnessOptions = {}): Promise<void> {
     }
     // 密钥绑定策略同走 kv（值本身是 Rust 侧的密文；bash 注入时实时读这份内存配置）
     await initSecretsConfig();
+    // 内置技能（control-browser / web-gui-tester）：随应用打包，启动时同步到
+    // 系统技能目录，用户零安装。ACP / standalone 没有桌面浏览器工具，不 seed，
+    // 避免目录里出现“能加载但没有对应工具”的空技能。裸本地直跑没有显式
+    // PI_DB_PATH / PI_SKILLS_DIR 时也不要 seed——systemSkillsDir 会回落到
+    // 用户真实目录 ~/.kova/skills，冒烟进程不应污染真实配置。失败非致命：
+    // 技能缺失时浏览器工具门控回退旧行为。
+    const hasExplicitSkillsDir = Boolean(
+      env.PI_SKILLS_DIR?.trim() || env.PI_DB_PATH?.trim(),
+    );
+    if (!acpMode && !standalone && (hostMode || hasExplicitSkillsDir)) {
+      await syncBuiltinSkills();
+    }
     // 设计主题三段初始化：内置主题包按 zip catalog 版本做「解压/升级/剪旧」同步
     // （首启即解压，之后仅版本变更时重写，失败非致命——清单与正文走 zip 内存副本）；
     // 「最近使用」kv 恢复；快照预热一次（compose 主题句与 use_design_theme 同步读快照）

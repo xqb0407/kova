@@ -449,6 +449,8 @@ export type PiSkillEntry = {
   editable: boolean;
   /** 生态层由本应用安装（托管标记）：设置页允许删除（仍不可编辑） */
   managed?: boolean;
+  /** 系统层由本应用 seed 的内置技能：升级会覆盖编辑，设置页给出提示 */
+  builtinManaged?: boolean;
   /** 技能文件绝对路径（模型按需 read 的 location） */
   path: string;
   /** 正文（frontmatter 之后；编辑器回填用） */
