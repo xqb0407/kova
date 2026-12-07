@@ -53,9 +53,30 @@ import {
   type TurnEditMap,
 } from "@/lib/pi/pi-edits";
 import { DiffStats } from "@/components/agent-thread/agent-panel/section-shell";
-import { splitPath, StatusDot } from "@/components/agent-thread/agent-panel/git-files";
+import { splitPath, StatusLetter } from "@/components/agent-thread/agent-panel/git-files";
 import { FileTypeIcon } from "@/components/agent-thread/agent-panel/file-type-icon";
 import { cn } from "@/lib/utils";
+
+/** checkpoint 行状态 → git 字母徽标的可读说明（字母本身与 git 视图同口径） */
+const FILE_STATUS_TITLE: Record<string, string> = {
+  A: "新增",
+  U: "未跟踪",
+  "?": "未跟踪",
+  M: "修改",
+  D: "删除",
+  R: "重命名",
+  C: "复制",
+};
+const fileStatusTitle = (status: string): string =>
+  FILE_STATUS_TITLE[status] ?? status;
+/** sidecar 所有权层的状态只有 added/modified，映射成 git 习惯的 A/M。
+ *  用全量 Record 固化：未来新增状态会先触发类型错误，而不是静默落成 M。 */
+const EDIT_STATUS_LETTER: Record<TurnEdit["status"], string> = {
+  added: "A",
+  modified: "M",
+};
+const editStatusLetter = (status: TurnEdit["status"]): string =>
+  EDIT_STATUS_LETTER[status];
 
 /**
  * 检查点卡（git 集成 M2）：和产物卡一样按轮渲染——每轮改了文件就在该轮
@@ -141,7 +162,12 @@ const CheckpointFileRow: FC<{
   };
   return (
     <div className="group/row hover:bg-muted/60 flex items-center gap-2 rounded-lg px-2 py-1.5 transition-colors">
-      <StatusDot status={file.status} title={file.status} />
+      <span className="inline-grid w-4 shrink-0 place-items-center">
+        <StatusLetter
+          status={file.status}
+          title={fileStatusTitle(file.status)}
+        />
+      </span>
       <FileTypeIcon path={file.path} />
       <span className="min-w-0 shrink-0 text-sm font-medium text-foreground/90">
         {base}
@@ -220,6 +246,7 @@ const ExternalCheckpointRow: FC<{
   onUndo: (root: string, rel: string) => void;
 }> = ({ edit, undoing, onUndo }) => {
   const { dir, base } = splitPath(edit.rel);
+  const status = editStatusLetter(edit.status);
   const rootLabel =
     edit.root.split(/[\\/]/).filter(Boolean).at(-1) ?? edit.root;
   const openFile = () => {
@@ -229,7 +256,9 @@ const ExternalCheckpointRow: FC<{
   };
   return (
     <div className="group/row hover:bg-muted/60 flex items-center gap-2 rounded-lg px-2 py-1.5 transition-colors">
-      <StatusDot status={edit.status} title={edit.status} />
+      <span className="inline-grid w-4 shrink-0 place-items-center">
+        <StatusLetter status={status} title={fileStatusTitle(status)} />
+      </span>
       <FileTypeIcon path={edit.rel} />
       <span className="min-w-0 shrink-0 text-sm font-medium text-foreground/90">
         {base}
@@ -493,7 +522,7 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
       data-slot="aui_message-checkpoint"
       className={cn("animate-in fade-in-0 duration-200")}
     >
-      <div className="bg-muted/40 border-border/60 rounded-xl border text-ui">
+      <div className="bg-card border-border rounded-xl border text-ui">
         {/* 整行头部即折叠开关：hover 底色铺满整行（含撤销按钮一侧），
             按压时底色加深；右侧操作区 stopPropagation 不触发开合 */}
         <div
