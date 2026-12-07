@@ -51,8 +51,8 @@ import {
   useTaskWorkspaceRoot,
   type TaskWorkspaceMigrateProgress,
 } from "@/lib/workspace/task-workspace";
-import { fsErrorText, projectReveal } from "@/lib/workspace/fs";
-import { FileManagerIcon } from "@/components/files/file-manager-icon";
+import { fsErrorText } from "@/lib/workspace/fs";
+import { OpenWithButton } from "@/components/files/open-with/open-with";
 
 /**
  * 通用设置页：工作模式、语言、附件、资料库与任务产物位置、渲染等基础项。
@@ -86,12 +86,6 @@ export const GeneralSettings: FC = () => {
       return;
     }
     // 成功不弹提示：行里的路径即刻显示新位置
-  };
-
-  const openLibraryRoot = async () => {
-    if (!libraryRoot?.root) return;
-    const err = await projectReveal(libraryRoot.root);
-    if (err) toast.error(fsErrorText(err));
   };
 
   // ---- 任务产物位置（Windows 上常从 C 盘挪到数据盘）----
@@ -151,12 +145,6 @@ export const GeneralSettings: FC = () => {
       setTaskMigrating(false);
       setTaskProgress(null);
     }
-  };
-
-  const openTaskWorkspaceRoot = async () => {
-    if (!taskRoot?.root) return;
-    const err = await projectReveal(taskRoot.root);
-    if (err) toast.error(fsErrorText(err));
   };
 
   const taskProgressPct = taskProgress
@@ -354,15 +342,12 @@ export const GeneralSettings: FC = () => {
                   >
                     {t("settings.general.change")}
                   </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="size-8 shrink-0"
-                    title={t("settings.general.openInSystem")}
-                    onClick={() => void openLibraryRoot()}
-                  >
-                    <FileManagerIcon className="size-4.5" />
-                  </Button>
+                  {libraryRoot?.root ? (
+                    <OpenWithButton
+                      target={{ path: libraryRoot.root, pathKind: "directory" }}
+                      className="shrink-0"
+                    />
+                  ) : null}
                 </div>
               </SettingRow>
               <SettingRow
@@ -412,15 +397,12 @@ export const GeneralSettings: FC = () => {
                     {taskMigrating && <Loader2Icon className="size-3.5 animate-spin" />}
                     {taskMigrating ? t("settings.general.migrating") : t("settings.general.change")}
                   </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="size-8 shrink-0"
-                    title={t("settings.general.openInSystem")}
-                    onClick={() => void openTaskWorkspaceRoot()}
-                  >
-                    <FileManagerIcon className="size-4.5" />
-                  </Button>
+                  {taskRoot?.root ? (
+                    <OpenWithButton
+                      target={{ path: taskRoot.root, pathKind: "directory" }}
+                      className="shrink-0"
+                    />
+                  ) : null}
                 </div>
               </SettingRow>
               {taskMigrating && taskProgress && (

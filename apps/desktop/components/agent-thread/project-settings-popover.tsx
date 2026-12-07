@@ -1,11 +1,23 @@
 "use client";
 
-import { useState, type FC, type ReactElement, type ReactNode } from "react";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { type FC, type ReactElement, type ReactNode } from "react";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { toast } from "@/components/ui/toast";
 import { cn } from "@/lib/utils";
-import { isDesktop, isMacPlatform, isWindowsPlatform } from "@/lib/desktop-env";
-import { fsErrorText, projectReveal } from "@/lib/workspace/fs";
+import { isDesktop } from "@/lib/desktop-env";
+import { t } from "@/lib/i18n";
+import { useIsRemoteWorkspace } from "@/lib/workspace/remote-projects";
+import { OpenWithMenuLoader } from "@/components/files/open-with/open-with";
+
 /**
  * 菜单行外壳：对齐会话「…」菜单的 MoreItemShell——系统菜单式排版
  * （不带行内图标、行更高、justify-between 给右侧留位），hover/focus/禁用
@@ -13,39 +25,29 @@ import { fsErrorText, projectReveal } from "@/lib/workspace/fs";
  */
 const MenuItemRow: FC<{
   label: string;
-  onSelect: () => void;
+  onClick: () => void;
   destructive?: boolean;
   disabled?: boolean;
   trailing?: ReactNode;
-}> = ({ label, onSelect, destructive, disabled, trailing }) => (
-  <button
-    type="button"
+}> = ({ label, onClick, destructive, disabled, trailing }) => (
+  <DropdownMenuItem
+    variant={destructive ? "destructive" : "default"}
     disabled={disabled}
-    onClick={onSelect}
+    onClick={onClick}
     className={cn(
-      destructive
-        ? "text-destructive hover:bg-destructive/10 focus:bg-destructive/10"
-        : "hover:bg-accent focus:bg-accent",
-      "flex w-full cursor-pointer items-center justify-between gap-6 rounded-md px-3 py-2 text-sm outline-none select-none disabled:cursor-not-allowed disabled:opacity-50",
+      "justify-between gap-6 rounded-md px-3 py-2",
+      !destructive && "focus:bg-accent",
     )}
   >
     <span className="min-w-0 truncate">{label}</span>
     {trailing}
-  </button>
+  </DropdownMenuItem>
 );
 
-/** 「在文件管理器中显示」按平台叫法：macOS = Finder，Windows = 资源管理器 */
-function revealLabel(): string {
-  if (isMacPlatform()) return "在 Finder 中显示";
-  if (isWindowsPlatform()) return "在资源管理器中显示";
-  return "在文件管理器中显示";
-}
-
 /**
- * 项目操作菜单（紧贴项目行的 Popover），形态对齐会话行的 ⋯ 菜单：
- * 纯菜单项（置顶项目 / 编辑项目 / Finder / 复制路径 / 归档 / 从侧栏移除）。
- * 文件夹管理全部收进「编辑项目…」的 WorkspaceCreateDialog，菜单不再
- * 维护第二套目录入口。
+ * 项目操作菜单（紧贴项目行），形态对齐会话行的 ⋯ 菜单：
+ * 纯菜单项（置顶项目 / 编辑项目 / 打开方式 / 复制路径 / 归档 / 从侧栏移除）。
+ * 用 Base UI DropdownMenu 而不是 Popover：只有前者支持「打开方式」真正的二级菜单。
  */
 export const ProjectSettingsPopover: FC<{
   cwd: string;
@@ -72,19 +74,10 @@ export const ProjectSettingsPopover: FC<{
   onRemove,
   onArchive,
 }) => {
-  const [open, setOpen] = useState(false);
   const desktop = isDesktop();
-
-  /** 在系统文件管理器中定位项目目录（macOS=Finder / Windows=资源管理器）。
-   *  项目目录未必是当前 workspace，因此走 project_reveal 而不是 fs_reveal */
-  const revealProject = async () => {
-    setOpen(false);
-    const err = await projectReveal(cwd);
-    if (err) toast.error(fsErrorText(err));
-  };
+  const remote = useIsRemoteWorkspace(cwd);
 
   const copyProjectPath = async () => {
-    setOpen(false);
     try {
       await navigator.clipboard.writeText(cwd);
     } catch {
@@ -93,50 +86,44 @@ export const ProjectSettingsPopover: FC<{
   };
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger render={children} />
-      <PopoverContent
+    <DropdownMenu>
+      <DropdownMenuTrigger render={children} />
+      <DropdownMenuContent
         side="right"
         align="start"
         sideOffset={6}
-        // base-ui Popover 打开时默认把焦点移到第一个可聚焦元素（=「置顶项目」
-        // 那个 button），配合 MenuItemRow 的 focus:bg-accent，看起来就像默认
-        // 选中了第一项。菜单类浮层不需要预置焦点，交给 hover/Tab 即可
-        initialFocus={false}
-        // gap-1 覆盖 PopoverContent 基类的 gap-2.5：菜单行间距对齐会话 ⋯ 菜单
-        //（否则行间出现 10px 空隙，分隔线两侧尤其实际上像断开的两组）
-        className="min-w-56 gap-1 overflow-hidden rounded-xl border bg-popover p-1 text-popover-foreground shadow-lg"
+        className="w-56 rounded-xl p-1"
         aria-label={`${label} 项目操作`}
       >
         {onTogglePin ? (
           <MenuItemRow
             label={pinned ? "取消置顶项目" : "置顶项目"}
-            onSelect={() => {
-              setOpen(false);
-              onTogglePin();
-            }}
+            onClick={onTogglePin}
           />
         ) : null}
-        {onEdit ? (
-          <MenuItemRow
-            label="编辑项目…"
-            onSelect={() => {
-              setOpen(false);
-              onEdit();
-            }}
-          />
-        ) : null}
+        {onEdit ? <MenuItemRow label="编辑项目…" onClick={onEdit} /> : null}
 
-        {/* 文件管理 / 复制：只在桌面壳出现 */}
+        {/* 文件管理 / 复制：只在桌面壳出现；远程项目不给本机应用入口 */}
         {desktop ? (
           <>
-            <MenuItemRow
-              label={revealLabel()}
-              onSelect={() => void revealProject()}
-            />
+            {!remote ? (
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger className="gap-6 rounded-md px-3 py-2 focus:bg-accent">
+                  <span className="min-w-0 flex-1 truncate">
+                    {t("common.openWith.title")}
+                  </span>
+                </DropdownMenuSubTrigger>
+                <DropdownMenuSubContent className="w-64">
+                  <OpenWithMenuLoader
+                    target={{ path: cwd, pathKind: "directory" }}
+                    variant="dropdown"
+                  />
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+            ) : null}
             <MenuItemRow
               label="复制路径"
-              onSelect={() => void copyProjectPath()}
+              onClick={() => void copyProjectPath()}
             />
           </>
         ) : null}
@@ -144,29 +131,20 @@ export const ProjectSettingsPopover: FC<{
         {/* 分隔线与会话「…」菜单同款：-mx-1 铺满卡片内宽（容器已有 p-1） */}
         {onArchive ? (
           <>
-            <div className="bg-border/70 -mx-1 h-px" />
+            <DropdownMenuSeparator className="bg-border/70 -mx-1" />
             {/* 归档：破坏性动作单独分隔收在菜单最末，红色文字与普通行区分 */}
             <MenuItemRow
               label="归档项目"
               destructive
-              onSelect={() => {
-                setOpen(false);
-                onArchive();
-              }}
+              onClick={onArchive}
             />
           </>
         ) : null}
         {/* 移除：只隐藏侧栏卡片，不归档、不解绑会话（设置页可恢复显示） */}
         {onRemove ? (
-          <MenuItemRow
-            label="从侧栏移除"
-            onSelect={() => {
-              setOpen(false);
-              onRemove();
-            }}
-          />
+          <MenuItemRow label="从侧栏移除" onClick={onRemove} />
         ) : null}
-      </PopoverContent>
-    </Popover>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 };
