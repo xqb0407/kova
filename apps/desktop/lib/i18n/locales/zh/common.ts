@@ -116,14 +116,13 @@ export const zhCommon = {
     fallback: "操作失败",
   },
   openWith: {
-    title: "打开方式…",
+    title: "打开方式",
     loading: "正在检测已安装的应用…",
     empty: "未检测到可用的编辑器",
     resolveFailed: "无法解析该目标路径",
     revealInFinder: "在 Finder 中显示",
     revealInExplorer: "在资源管理器中显示",
     revealInFileManager: "在文件管理器中显示",
-    current: "当前选择",
   },
   toast: {
     details: "详情",

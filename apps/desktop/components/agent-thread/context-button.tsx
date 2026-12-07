@@ -425,19 +425,18 @@ export const ContextButton: FC = () => {
                   className="bg-muted relative h-2 w-full overflow-hidden rounded-full"
                   title={`请求总占用 ${pctOf(parts.used, info.contextWindow)} · 自动压缩阈值 ${fmtTokens(info.hardLimit)}`}
                 >
-                  {/* 段宽/阈值线随数据刷新平滑过渡（打开回填、压缩后重算），
-                      系统降级动效时直接切换 */}
+                  {/* 段宽随数据刷新直接切换：宽度属于布局属性，不参与过渡 */}
                   <div className="absolute inset-0 flex">
                     <div
-                      className="bg-sky-500 transition-[width] duration-500 ease-out motion-reduce:transition-none"
+                      className="bg-sky-500"
                       style={{ width: `${(parts.message / Math.max(1, info.contextWindow)) * 100}%` }}
                     />
                     <div
-                      className="bg-violet-500 transition-[width] duration-500 ease-out motion-reduce:transition-none"
+                      className="bg-violet-500"
                       style={{ width: `${(parts.system / Math.max(1, info.contextWindow)) * 100}%` }}
                     />
                     <div
-                      className="bg-amber-500 transition-[width] duration-500 ease-out motion-reduce:transition-none"
+                      className="bg-amber-500"
                       style={{ width: `${(parts.tool / Math.max(1, info.contextWindow)) * 100}%` }}
                     />
                   </div>
@@ -450,7 +449,7 @@ export const ContextButton: FC = () => {
                 </div>
                 {/* 折叠态也保留的用量读数：百分比在右上，已用 tokens 在条下；
                     有 trace 时右侧再带最近若干次调用的平均输出速度 */}
-                <div className="text-muted-foreground/70 flex items-center justify-between gap-2 text-xs tabular-nums">
+                <div className="text-muted-foreground flex items-center justify-between gap-2 text-xs tabular-nums">
                   <span>
                     已用 <RollingDigits text={parts.used.toLocaleString()} /> tokens
                   </span>
@@ -480,7 +479,7 @@ export const ContextButton: FC = () => {
                     <div className="flex flex-col gap-3 pt-3">
                       <div className="flex flex-col gap-1.5">
                         {/* 图例行：阈值位置 | 余量（同一行分列在占用条两端下方） */}
-                        <div className="text-muted-foreground/70 flex items-center justify-between gap-2 text-xs tabular-nums">
+                        <div className="text-muted-foreground flex items-center justify-between gap-2 text-xs tabular-nums">
                           <span title={`自动压缩阈值 ${fmtTokens(info.hardLimit)} tokens`}>
                             {info.hardLimit <= 0
                               ? "自动压缩阈值 —"
@@ -765,11 +764,11 @@ export const ContextButton: FC = () => {
                     <RollingDigits text={`${(usedPct * 100).toFixed(1)}%`} />
                   )}
                 </span>
-                <span className="text-muted-foreground/70 text-xs tabular-nums">
+                <span className="text-muted-foreground text-xs tabular-nums">
                   已用 <RollingDigits text={used.toLocaleString()} /> tokens
                 </span>
               </div>
-              <div className="text-muted-foreground/70 flex justify-end text-xs tabular-nums">
+              <div className="text-muted-foreground flex justify-end text-xs tabular-nums">
                 <span
                   className={cn(
                     needsCompact && "text-amber-600 dark:text-amber-400",

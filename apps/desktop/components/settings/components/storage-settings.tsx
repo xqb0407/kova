@@ -509,11 +509,11 @@ export const StorageSettings: FC = () => {
                   </p>
                   <div className="bg-foreground/10 h-1 w-48 overflow-hidden rounded-full">
                     <div
-                      className="bg-foreground/60 h-full rounded-full transition-[width] duration-300"
+                      className="bg-foreground/60 h-full origin-left rounded-full transition-transform duration-300"
                       style={{
-                        width: progress
-                          ? `${Math.max(4, (progress.done / Math.max(progress.total, 1)) * 100)}%`
-                          : "8%",
+                        transform: `scaleX(${progress
+                          ? Math.max(0.04, progress.done / Math.max(progress.total, 1))
+                          : 0.08})`,
                       }}
                     />
                   </div>

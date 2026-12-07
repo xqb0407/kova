@@ -91,7 +91,7 @@ export const GoalCriteriaDecision: FC<{
             value={feedback}
             onChange={(e) => setFeedback(e.target.value)}
             placeholder={t("inbox.detail.goalRejectPlaceholder")}
-            className="border-border/60 bg-background w-full resize-none rounded border p-2 text-xs leading-relaxed outline-none"
+            className="border-border/60 bg-background w-full resize-none rounded border p-2 text-xs leading-relaxed outline-none focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring/40"
           />
           <div className="flex items-center justify-end gap-1.5">
             <Button

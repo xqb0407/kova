@@ -342,7 +342,7 @@ export const ArtifactsSettings: FC = () => {
                     </p>
                   </div>
                 </div>
-                <div className="text-muted-foreground/80 flex items-center justify-between gap-2 text-2xs">
+                <div className="text-muted-foreground flex items-center justify-between gap-2 text-2xs">
                   <span className="min-w-0 truncate" title={card.projectHint}>
                     {card.projectHint}
                   </span>
@@ -383,7 +383,7 @@ export const ArtifactsSettings: FC = () => {
                     <span className="block truncate text-sm font-medium">
                       {card.title}
                     </span>
-                    <span className="text-muted-foreground/70 block truncate text-2xs">
+                    <span className="text-muted-foreground block truncate text-2xs">
                       {card.projectHint}
                     </span>
                   </span>

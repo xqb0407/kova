@@ -426,7 +426,7 @@ const sharedComponents = {
   ),
   blockquote: ({ children, ...props }) => (
     <blockquote
-      className="  pl-3 italic mb-2 text-sm border-l-2 border-an-border-color text-foreground/70"
+      className="  pl-3 italic mb-2 text-sm border-l-2 border-an-border-color text-foreground"
       {...props}
     >
       {children}

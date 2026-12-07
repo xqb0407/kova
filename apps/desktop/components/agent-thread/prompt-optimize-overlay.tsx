@@ -34,7 +34,7 @@ export const PromptOptimizeOverlay: FC<PromptOptimizeOverlayProps> = ({
           状态行读起来就是"这一行现在在说优化进度" */}
       <div className="pointer-events-none absolute inset-x-0 bottom-2 flex items-center justify-center gap-2 text-xs">
         {/* <SparklesIcon className="animate-optimize-float text-(--color-accent) size-3.5 shrink-0" /> */}
-        <span className="text-foreground/75 font-medium whitespace-nowrap">
+        <span className="text-foreground font-medium whitespace-nowrap">
           正在优化提示词…
         </span>
         <button

@@ -1604,7 +1604,7 @@ const McpRow: FC<{
                 </Button>
               )}
               {!readOnly && onEdit && (
-                <Button variant="ghost" size="icon" className="size-7" onClick={onEdit} title={t("settings.mcp.edit")}>
+                <Button variant="ghost" size="icon" className="size-7" onClick={onEdit} aria-label={t("settings.mcp.edit")} title={t("settings.mcp.edit")}>
                   <PencilIcon className="size-3.5" />
                 </Button>
               )}
@@ -2477,7 +2477,7 @@ export const McpSettings: FC<{ embedded?: boolean }> = ({ embedded = false }) =>
                 >
                   {snap.diagnostics.length}
                 </Badge>
-                <ChevronRightIcon className="text-muted-foreground/70 ml-auto size-3.5 shrink-0 transition-transform group-open:rotate-90" />
+                <ChevronRightIcon className="text-muted-foreground ml-auto size-3.5 shrink-0 transition-transform group-open:rotate-90" />
               </summary>
               <ul className="border-amber-500/15 flex flex-col gap-1.5 border-t px-3.5 py-3">
                 {snap.diagnostics.map((d, i) => (

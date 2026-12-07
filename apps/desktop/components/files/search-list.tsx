@@ -68,7 +68,7 @@ export const SearchList: FC<{
             <FileTypeIcon path={e.name} className="size-4 shrink-0" />
             <span className="min-w-0 flex-1">
               <span className="block truncate text-sm">{e.name}</span>
-              <span className="text-muted-foreground/70 block truncate font-mono text-2xs">
+              <span className="text-muted-foreground block truncate font-mono text-2xs">
                 {dirPart}
               </span>
             </span>

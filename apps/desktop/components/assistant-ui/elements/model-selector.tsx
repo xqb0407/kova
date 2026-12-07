@@ -424,7 +424,7 @@ function useLazyFlipSide(): {
 function ModelSelectorFocusAnchor() {
   return (
     <div className="sr-only">
-      <CommandInput readOnly aria-label="Model" />
+      <CommandInput readOnly aria-label="模型" />
     </div>
   );
 }

@@ -468,8 +468,8 @@ export const RemoteSettings: FC<{ embedded?: boolean }> = ({ embedded = false })
                   </div>
                   <div className="bg-muted h-1.5 overflow-hidden rounded-full">
                     <div
-                      className="bg-foreground h-full rounded-full transition-[width] duration-200"
-                      style={{ width: `${downloadPct ?? 0}%` }}
+                      className="bg-foreground h-full origin-left rounded-full transition-transform duration-200"
+                      style={{ transform: `scaleX(${(downloadPct ?? 0) / 100})` }}
                     />
                   </div>
                 </div>
@@ -508,13 +508,13 @@ export const RemoteSettings: FC<{ embedded?: boolean }> = ({ embedded = false })
             ) : null}
 
             {tunnel?.state === "error" && tunnel.error ? (
-              <div className="text-destructive/90 text-ui leading-relaxed">
+              <div className="text-destructive text-ui leading-relaxed">
                 {tunnel.error}
               </div>
             ) : null}
             {/* 下载/校验失败的原因就地展示（不再走页面级 error 换掉整页） */}
             {download?.phase === "error" ? (
-              <div className="text-destructive/90 text-ui leading-relaxed break-all">
+              <div className="text-destructive text-ui leading-relaxed break-all">
                 {download.message}
               </div>
             ) : null}
@@ -659,7 +659,7 @@ export const RemoteSettings: FC<{ embedded?: boolean }> = ({ embedded = false })
                       {t("remote.settings.lanDesc")}
                     </div>
                     {status?.lan ? (
-                      <div className="text-destructive/90 mt-1.5 text-ui leading-relaxed">
+                      <div className="text-destructive mt-1.5 text-ui leading-relaxed">
                         {t("remote.settings.lanWarning")}
                       </div>
                     ) : null}

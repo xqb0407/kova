@@ -257,7 +257,7 @@ export const SshConnectionDialog: FC<{
                 </div>
               ) : addable.length === 0 && savedHosts.length === 0 ? (
                 <div className="text-muted-foreground flex h-full min-h-[180px] flex-col items-center justify-center gap-3 px-6 text-center text-sm">
-                  <MonitorCheckIcon className="text-muted-foreground/50 size-9" />
+                  <MonitorCheckIcon className="text-muted-foreground size-9" />
                   {t("settings.sshConnection.noHosts")}
                 </div>
               ) : (

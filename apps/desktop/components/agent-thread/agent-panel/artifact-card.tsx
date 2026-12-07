@@ -320,7 +320,7 @@ const ArtifactRow: FC<{ artifact: MessageArtifact }> = ({ artifact }) => {
         <span className="text-foreground/90 max-w-[60%] shrink-0 truncate text-sm font-medium">
           {base}
         </span>
-        <span className="text-muted-foreground/70 min-w-0 flex-1 truncate text-xs">
+        <span className="text-muted-foreground min-w-0 flex-1 truncate text-xs">
           {shortDir(dir)}
         </span>
       </button>

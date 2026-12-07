@@ -321,11 +321,11 @@ export const SubagentEditorPage: FC<{
             setTab(next);
           }}
         >
-          <TabsList className="h-8 p-[3px]">
-            <TabsTrigger value="form" className="rounded-full px-3 py-0 text-ui leading-5">
+          <TabsList variant="line" className="h-8 p-[3px]">
+            <TabsTrigger value="form" className="px-3 py-0 text-ui leading-5">
                {t("settings.subagents.tabForm")}
             </TabsTrigger>
-            <TabsTrigger value="yaml" className="rounded-full px-3 py-0 text-ui leading-5">
+            <TabsTrigger value="yaml" className="px-3 py-0 text-ui leading-5">
               {t("settings.subagents.tabYaml")}
             </TabsTrigger>
           </TabsList>

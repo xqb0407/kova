@@ -324,7 +324,7 @@ export const ModePicker: FC<{
           <DropdownMenuGroup>
             <DropdownMenuLabel className="px-2 pb-1">确认方式</DropdownMenuLabel>
             {current.hidden ? (
-              <DropdownMenuLabel className="text-muted-foreground/70 px-2 pb-1 text-xs font-normal">
+              <DropdownMenuLabel className="text-muted-foreground px-2 pb-1 text-xs font-normal">
                 「{current.label}」已暂时隐藏；当前会话仍按该档执行
               </DropdownMenuLabel>
             ) : null}
@@ -341,7 +341,7 @@ export const ModePicker: FC<{
                 : undefined;
               const iconTone =
                 selectedTone ??
-                (o.warning ? "text-red-600/80 dark:text-red-400/80" : undefined);
+                (o.warning ? "text-red-600/80 dark:text-red-400 " : undefined);
               return (
                 <DropdownMenuItem
                   key={o.key}
@@ -372,7 +372,7 @@ export const ModePicker: FC<{
             })}
           </DropdownMenuGroup>
           <DropdownMenuSeparator className="bg-foreground/[0.06]" />
-          <div className="text-muted-foreground/70 px-2 py-1.5 text-xs">
+          <div className="text-muted-foreground px-2 py-1.5 text-xs">
             Shift+Tab 快速切换
           </div>
         </DropdownMenuContent>

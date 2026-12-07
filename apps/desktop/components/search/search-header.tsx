@@ -55,7 +55,7 @@ export const SearchInputRow: FC<{
         spellCheck={false}
         autoComplete="off"
         enterKeyHint="go"
-        className="min-w-0 flex-1 rounded-none bg-transparent text-sm outline-none selection:bg-primary/25 selection:text-foreground placeholder:text-muted-foreground"
+        className="min-w-0 flex-1 rounded-none bg-transparent text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/40 selection:bg-primary/25 selection:text-foreground placeholder:text-muted-foreground"
       />
       {query ? (
         <button

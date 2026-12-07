@@ -196,7 +196,7 @@ const ComponentRow: FC<{
       {extra && <span className="mt-0.5 shrink-0">{extra}</span>}
       {action && <span className="mt-0.5 shrink-0">{action}</span>}
       {!action && onClick && (
-        <ChevronRightIcon className="text-muted-foreground/50 mt-1 size-4 shrink-0" />
+        <ChevronRightIcon className="text-muted-foreground mt-1 size-4 shrink-0" />
       )}
     </>
   );

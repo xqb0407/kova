@@ -86,7 +86,7 @@ export const BrowserDeviceToolbar: FC<{
   };
 
   const inputCls =
-    "border-border/60 bg-muted/30 h-6 w-14 rounded border px-1 text-center font-mono text-xs tabular-nums outline-none";
+    "border-border/60 bg-muted/30 h-6 w-14 rounded border px-1 text-center font-mono text-xs tabular-nums outline-none focus-visible:ring-1 focus-visible:ring-ring/40";
 
   return (
     // 控件整组居中（DevTools 设备模式同款排布）；✕ 绝对定位钉在右端，
@@ -123,7 +123,7 @@ export const BrowserDeviceToolbar: FC<{
               }
             >
               <span className="min-w-0 flex-1 truncate">{p.label}</span>
-              <span className="text-muted-foreground/70 font-mono text-xs tabular-nums">
+              <span className="text-muted-foreground font-mono text-xs tabular-nums">
                 {p.width}×{p.height}
               </span>
             </DropdownMenuItem>
@@ -149,7 +149,7 @@ export const BrowserDeviceToolbar: FC<{
         }}
         className={cn(inputCls, !fixed && "text-muted-foreground")}
       />
-      <span className="text-muted-foreground/60">×</span>
+      <span className="text-muted-foreground">×</span>
       <input
         aria-label="高度"
         title="高度（CSS 像素）"

@@ -95,7 +95,7 @@ export const SubagentAvatarPicker: FC<{
           avatar={avatar}
           fallback="plain"
           className="size-full rounded-[inherit]"
-          iconClassName="text-muted-foreground/60 size-5"
+          iconClassName="text-muted-foreground size-5"
         />
         {/* 悬浮遮罩 + 居中相机：个人资料头像的通行做法（GitHub/Twitter 同款） */}
         <span className="absolute inset-0 grid place-items-center bg-black/40 opacity-0 transition-opacity group-hover/avatar:opacity-100">

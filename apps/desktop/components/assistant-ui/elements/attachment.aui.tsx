@@ -59,7 +59,7 @@ const AttachmentThumb: FC = () => {
         className="aui-attachment-tile-image rounded-none object-cover"
       />
       <AvatarFallback>
-        <FileText className="aui-attachment-tile-fallback-icon text-muted-foreground/80 size-6 stroke-[1.5]" />
+        <FileText className="aui-attachment-tile-fallback-icon text-muted-foreground size-6 stroke-[1.5]" />
       </AvatarFallback>
     </Avatar>
   );
@@ -321,8 +321,8 @@ export const ComposerAddAttachment: FC = () => {
           side="bottom"
           variant="ghost"
           size="icon"
-          className="aui-composer-add-attachment text-muted-foreground hover:text-foreground hover:bg-muted-foreground/15 dark:border-muted-foreground/15 dark:hover:bg-muted-foreground/30 size-7 rounded-full active:scale-[0.96] motion-reduce:transition-none"
-          aria-label="Add Attachment"
+          className="aui-composer-add-attachment text-muted-foreground hover:text-foreground hover:bg-muted size-7 rounded-full active:scale-[0.96] motion-reduce:transition-none"
+          aria-label="添加附件"
         />
       }
     >

@@ -185,7 +185,7 @@ export const LibraryPickerDialog: FC<{
         </DialogHeader>
 
         <div className="relative">
-          <SearchIcon className="text-muted-foreground/70 pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2" />
+          <SearchIcon className="text-muted-foreground pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2" />
           <Input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -218,7 +218,7 @@ export const LibraryPickerDialog: FC<{
                 {tt("library.common.searching")}
               </div>
             ) : state.rootMissing ? (
-              <p className="text-muted-foreground/70 px-4 py-16 text-center text-sm">
+              <p className="text-muted-foreground px-4 py-16 text-center text-sm">
                 {tt("library.referencePicker.rootMissing")}
               </p>
             ) : state.entries.length === 0 ? (
@@ -273,7 +273,7 @@ export const LibraryPickerDialog: FC<{
                         ? entry.tags.map((tag) => `#${tag}`).join(" ")
                         : "—"}
                     </span>
-                    <span className="text-muted-foreground/70 min-w-0 truncate font-mono text-xs">
+                    <span className="text-muted-foreground min-w-0 truncate font-mono text-xs">
                       {dirOf(entry.rel)}
                     </span>
                     <span className="text-muted-foreground truncate text-right text-xs whitespace-nowrap tabular-nums">

@@ -123,7 +123,7 @@ const BranchSwitcher: FC<{
             >
               <GitBranchIcon className="text-muted-foreground size-3.5 shrink-0" />
               <span className="block truncate">{current || "…"}</span>
-              <ChevronDownIcon className="text-muted-foreground/60 size-3 shrink-0" />
+              <ChevronDownIcon className="text-muted-foreground size-3 shrink-0" />
             </button>
           }
         />
@@ -261,7 +261,7 @@ const ChangeRow: FC<{
         {base}
       </span>
       {dir ? (
-        <span className="text-muted-foreground/55 min-w-0 flex-1 truncate text-xs">
+        <span className="text-muted-foreground min-w-0 flex-1 truncate text-xs">
           {dir}
         </span>
       ) : (
@@ -663,7 +663,7 @@ export const GitView: FC<{
             {status.behind}
           </span>
         ) : null}
-        <span className="text-muted-foreground/70 ml-auto min-w-0 truncate pl-2 text-xs tabular-nums">
+        <span className="text-muted-foreground ml-auto min-w-0 truncate pl-2 text-xs tabular-nums">
           {files.length > 0 ? `${files.length} 个更改` : "工作区干净"}
         </span>
         <button
@@ -879,7 +879,7 @@ export const GitView: FC<{
               图形
             </span>
           </button>
-          <span className="text-muted-foreground/70 max-w-[9rem] shrink-0 truncate px-1.5 text-xs">
+          <span className="text-muted-foreground max-w-[9rem] shrink-0 truncate px-1.5 text-xs">
             {status?.branch || "HEAD"}
           </span>
         </div>
