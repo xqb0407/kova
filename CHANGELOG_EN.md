@@ -7,6 +7,42 @@ are recorded in git tags and GitHub Releases.
 
 Release process: [docs/versioning.md](docs/versioning.md).
 
+## [1.3.0] - 2026-12-07
+
+### Added
+
+- Standalone mode: the same `kova-worker` binary can run without a desktop host
+  via `--standalone`, with its own data directory; Ctrl-C / termination signals
+  take the same graceful shutdown path, settling in-flight runs, reaping
+  background tasks, and flushing output
+- Open With: unified across projects, sessions, the file tree, file preview, and
+  Settings; the main process probes installed editors by id at runtime and
+  extracts icons at runtime (no bundled brand assets); menus use a second-level
+  submenu and the toolbar uses a merged split button, remembering the last choice
+
+### Changed
+
+- The runtime is extracted into the `pi-harness` workspace package and the
+  sidecar becomes a thin entry point; desktop host, ACP, and local direct-run
+  behavior are unchanged
+- Removed the unreferenced built-in design-theme assets (`design-md`)
+
+### Fixed
+
+- Fixed the running state being stuck on "Send" after an automatic resume
+  following an app restart: `run_resume` now replays the authoritative snapshot,
+  with a watermark guard preventing stale snapshots from rolling back streamed
+  content (snapshots without a seq are no longer treated as stale)
+- Fixed a race where a page alert fired right after the embedded browser guest
+  attached could fall back to Chromium's native dialog: the main process now
+  registers the dialog guest early on `did-attach-webview`
+- Fixed duplicate installation of plugins with the same name from different
+  marketplaces: sources are cross-checked and serialized before materialization,
+  and catalog rows / primary preview actions are disabled when another source
+  already provides the plugin
+- Fixed the Git branch menu's repository section having no height limit: it now
+  scrolls, and the check mark only renders for the current repository
+
 ## [1.2.15] - 2026-12-06
 
 ### Added
