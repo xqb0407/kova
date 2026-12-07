@@ -38,8 +38,11 @@ const MAX_POINTER_SPEED = 2200;
 const POINTER_SPEED_DT = 0.008;
 const IDLE_POINTER_MS = 70;
 const DRAGGING_KEEPALIVE_MS = 80;
-const REST_COLOR = 198;
-const DARK_COLOR = 39;
+// 把手颜色跟随主题令牌：胶囊 = 前景色 + 透明度动画，外圈描边 = 窗格底色。
+// 与左侧 sidebar 的 ElasticRailHandle 同一套口径；旧实现写死 #ffffff/#c6c6c6
+// 灰阶插值，暗色/自定义主题下不会跟着变。
+const REST_OPACITY = 0.25;
+const MOTION_OPACITY = 0.85;
 const HIT_HALF = 8;
 
 interface VisualState {
@@ -50,7 +53,7 @@ interface VisualState {
   bendVelocity: number;
   shift: number;
   shiftVelocity: number;
-  color: number;
+  opacity: number;
   hovered: boolean;
   focused: boolean;
   linger: boolean;
@@ -80,7 +83,7 @@ function createVisualState(): VisualState {
     bendVelocity: 0,
     shift: 0,
     shiftVelocity: 0,
-    color: REST_COLOR,
+    opacity: REST_OPACITY,
     hovered: false,
     focused: false,
     linger: false,
@@ -173,8 +176,7 @@ export function ElasticPanelHandle({
     );
     inner.setAttribute("stroke-width", String(Math.max(0, rt.stroke)));
 
-    const channel = clamp(Math.round(rt.color), 0, 255);
-    inner.setAttribute("stroke", `rgb(${channel}, ${channel}, ${channel})`);
+    inner.setAttribute("opacity", clamp01(rt.opacity).toFixed(3));
     svg.style.opacity = String(clamp01(rt.reveal));
   }
 
@@ -224,7 +226,7 @@ export function ElasticPanelHandle({
     const show = showTarget() ? 1 : 0;
     rt.reveal = show;
     rt.stroke = REST_STROKE * show;
-    rt.color = REST_COLOR;
+    rt.opacity = REST_OPACITY;
     render();
   }
 
@@ -238,7 +240,7 @@ export function ElasticPanelHandle({
     const show = showTarget() ? 1 : 0;
     rt.reveal = show;
     rt.stroke = REST_STROKE * show;
-    rt.color = REST_COLOR;
+    rt.opacity = REST_OPACITY;
     render();
   }
 
@@ -336,7 +338,7 @@ export function ElasticPanelHandle({
     rt.stroke += (strokeTarget - rt.stroke) * shapeFactor;
     rt.length += (lengthTarget - rt.length) * shapeFactor;
     rt.reveal += (show - rt.reveal) * shapeFactor;
-    rt.color = REST_COLOR - DARK_COLOR * motion;
+    rt.opacity = REST_OPACITY + (MOTION_OPACITY - REST_OPACITY) * motion;
 
     render();
 
@@ -613,12 +615,22 @@ export function ElasticPanelHandle({
             focusable="false"
             className="h-full w-full overflow-visible"
           >
-            <path ref={outerPathRef} fill="none" stroke="#ffffff" strokeLinecap="round" />
-            <path ref={innerPathRef} fill="none" stroke="#c6c6c6" strokeLinecap="round" />
+            <path
+              ref={outerPathRef}
+              fill="none"
+              style={{ stroke: "var(--background)" }}
+              strokeLinecap="round"
+            />
+            <path
+              ref={innerPathRef}
+              fill="none"
+              style={{ stroke: "var(--foreground)" }}
+              strokeLinecap="round"
+            />
           </svg>
           <span
             aria-hidden="true"
-            className="pointer-events-none absolute top-1/2 left-1/2 h-[132px] w-[48px] -translate-x-1/2 -translate-y-1/2 rounded-[18px] border-2 border-foreground/40 opacity-0 group-focus-visible/handle:opacity-100 dark:border-foreground/70"
+            className="pointer-events-none absolute top-1/2 left-1/2 h-[132px] w-[48px] -translate-x-1/2 -translate-y-1/2 rounded-[18px] border-2 border-foreground/60 opacity-0 group-focus-visible/handle:opacity-100"
           />
         </div>
       ) : null}
