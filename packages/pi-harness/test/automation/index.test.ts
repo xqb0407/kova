@@ -77,6 +77,10 @@ describe('task scheduler', () => {
       'task:done:1',
     ]);
     expect((await scheduler.get(task.id))?.lastStatus).toBe('success');
+    // 运行记录时间线：手动触发 + 结算时刻（耗时）都要落下来
+    const history = (await scheduler.get(task.id))?.runHistory ?? [];
+    expect(history.at(-1)).toMatchObject({ status: 'success', trigger: 'manual' });
+    expect(typeof history.at(-1)?.finishedAt).toBe('string');
   });
 
   it('does not run the same task concurrently', async () => {

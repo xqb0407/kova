@@ -78,8 +78,12 @@ export class RemoteTaskScheduler implements TaskScheduler {
     })) as ScheduledTask | undefined;
   }
 
-  async runNow(taskId: string, _scope?: TaskSchedulerScope): Promise<ScheduledTask | undefined> {
-    return (await this.rpc("run_now", { taskId })) as ScheduledTask | undefined;
+  async runNow(
+    taskId: string,
+    _scope?: TaskSchedulerScope,
+    source: "manual" | "schedule" = "manual",
+  ): Promise<ScheduledTask | undefined> {
+    return (await this.rpc("run_now", { taskId, source })) as ScheduledTask | undefined;
   }
 
   /** 本地扩展（L1）：带触发来源立即运行（经宿主 RPC 到独立调度进程）。 */
