@@ -594,7 +594,7 @@ export const ModelImportDialog: FC<{
                                     "flex size-6 shrink-0 items-center justify-center rounded-md ring-1 transition-colors",
                                     withKey.has(key)
                                       ? "bg-primary/15 text-primary ring-primary/40"
-                                      : "text-muted-foreground/50 ring-border hover:bg-muted hover:text-muted-foreground",
+                                      : "text-muted-foreground ring-border hover:bg-muted hover:text-muted-foreground",
                                   )}
                                 >
                                   <KeyRoundIcon className="size-3.5" />

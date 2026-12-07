@@ -155,8 +155,8 @@ const ToggleSwitch: FC<{
   >
     <span
       className={cn(
-        "absolute top-0.5 size-4 rounded-full bg-white shadow transition-[left]",
-        checked ? "left-[1.15rem]" : "left-0.5",
+        "absolute top-0.5 left-0.5 size-4 rounded-full bg-white shadow transition-transform",
+        checked ? "translate-x-4" : "translate-x-0",
       )}
     />
   </button>
@@ -1148,15 +1148,18 @@ export const ModelSettings: FC = () => {
                 }
               />
               <PopoverContent align="end" className="w-96 p-0">
-                <div className="relative p-2 pb-0">
-                  <SearchIcon className="text-muted-foreground absolute start-5 top-1/2 size-4 -translate-y-1/2" />
-                  <Input
-                    type="search"
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                    placeholder={t("settings.models.searchModels")}
-                    className="h-9 ps-8"
-                  />
+                <div className="p-2 pb-0">
+                  {/* 图标压在输入框自己的相对容器里：外层带 pt 时按 50% 定位会偏 */}
+                  <div className="relative">
+                    <SearchIcon className="text-muted-foreground absolute start-3 top-1/2 size-4 -translate-y-1/2" />
+                    <Input
+                      type="search"
+                      value={search}
+                      onChange={(e) => setSearch(e.target.value)}
+                      placeholder={t("settings.models.searchModels")}
+                      className="h-9 ps-8"
+                    />
+                  </div>
                 </div>
                 <div className="max-h-80 overflow-y-auto p-2">
                   {groups.map(([providerName, items]) => (

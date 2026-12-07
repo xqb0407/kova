@@ -154,7 +154,7 @@ export const NoteTagsEditor: FC<{
     return (
       <div
         className={cn(
-          "text-muted-foreground/70 flex min-w-0 items-center gap-2 text-xs",
+          "text-muted-foreground flex min-w-0 items-center gap-2 text-xs",
           className,
         )}
       >
@@ -320,7 +320,7 @@ export const NoteTagsEditor: FC<{
               aria-label={t("library.noteTags.addAria")}
               placeholder={t("library.noteTags.placeholder")}
               spellCheck={false}
-              className="text-foreground placeholder:text-muted-foreground field-sizing-content min-w-28 max-w-64 bg-transparent px-1 text-xs outline-none"
+              className="text-foreground placeholder:text-muted-foreground field-sizing-content min-w-28 max-w-64 bg-transparent px-1 text-xs outline-none focus-visible:ring-1 focus-visible:ring-ring/40 focus-visible:rounded-sm"
             />
           </span>
         ) : (

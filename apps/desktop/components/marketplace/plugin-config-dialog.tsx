@@ -209,7 +209,7 @@ export const PluginConfigDialog: FC<{
                 {f.type === "secret" && (
                   <KeyRoundIcon className="text-muted-foreground size-3.5" />
                 )}
-                <span className="text-muted-foreground/70 min-w-0 truncate font-mono text-3xs font-normal">
+                <span className="text-muted-foreground min-w-0 truncate font-mono text-3xs font-normal">
                   {f.env ?? f.header}
                 </span>
               </label>

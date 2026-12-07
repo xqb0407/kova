@@ -1451,7 +1451,7 @@ const SectionHeaderTrigger: FC<{
         <span className="min-w-0 truncate">{`${label} (${count})`}</span>
         <span
           aria-hidden
-          className="w-0 shrink-0 overflow-hidden opacity-0 transition-[width,opacity] duration-150 group-hover/header:w-3.5 group-hover/header:opacity-100 max-md:w-3.5 max-md:opacity-100"
+          className="w-3.5 shrink-0 overflow-hidden opacity-0 transition-opacity duration-150 group-hover/header:opacity-100 max-md:opacity-100"
         >
           <ChevronRightIcon
             className={cn(
@@ -2331,7 +2331,7 @@ const ThreadListSkeleton: FC = () => {
         <div
           key={i}
           role="status"
-          aria-label="Loading threads"
+          aria-label="正在加载会话"
           data-slot="aui_thread-list-skeleton-wrapper"
           className="flex h-8 items-center px-2.5"
         >

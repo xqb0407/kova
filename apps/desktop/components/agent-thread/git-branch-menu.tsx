@@ -199,7 +199,7 @@ export const WorkspaceGitBranchMenu: FC<{
             {dirty}
           </span>
         ) : null}
-        <ChevronDownIcon className="text-muted-foreground/60 size-3 shrink-0" />
+        <ChevronDownIcon className="text-muted-foreground size-3 shrink-0" />
       </button>
     ) : (
       <button

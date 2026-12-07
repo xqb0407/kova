@@ -15,7 +15,7 @@ export default function DevPreviewPlaceholderPage() {
         <p className="text-muted-foreground mt-1 text-sm">
           纯前端原型，全部使用 mock 数据，不调用 sidecar。
         </p>
-        <p className="text-muted-foreground/70 mt-4 text-xs">
+        <p className="text-muted-foreground mt-4 text-xs">
           暂无原型页面
         </p>
       </div>

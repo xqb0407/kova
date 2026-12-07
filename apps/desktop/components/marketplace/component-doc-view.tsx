@@ -39,11 +39,11 @@ const ComponentDocView: FC<ComponentDocViewProps> = ({ markdown, content }) => {
 
   return (
     <Tabs value={tab} onValueChange={(v) => setTab(String(v))} className="mt-2 min-w-0">
-      <TabsList className="h-8 p-[3px]">
-        <TabsTrigger value="rendered" className="rounded-full px-3 py-0 text-xs">
+      <TabsList variant="line" className="h-8 p-[3px]">
+        <TabsTrigger value="rendered" className="px-3 py-0 text-xs">
           {t("marketplace.doc.rendered")}
         </TabsTrigger>
-        <TabsTrigger value="raw" className="rounded-full px-3 py-0 text-xs">
+        <TabsTrigger value="raw" className="px-3 py-0 text-xs">
           {t("marketplace.doc.raw")}
         </TabsTrigger>
       </TabsList>

@@ -389,7 +389,7 @@ export const PiModelPicker: FC<{ showEffort?: boolean }> = ({
                   {/* 触发器合并显示当前思考档位（与面板底部同源）；关闭态不挂字，
                       档位名收进面板可见。问答档不显示（那里没有该决策） */}
                   {shown.levelLabel && (
-                    <span className="text-muted-foreground/80 shrink-0 text-sm @max-2xl:hidden">
+                    <span className="text-muted-foreground shrink-0 text-sm @max-2xl:hidden">
                       {shown.levelLabel}
                     </span>
                   )}

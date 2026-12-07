@@ -113,14 +113,13 @@ export const enCommon: typeof zhCommon = {
     fallback: "Operation failed",
   },
   openWith: {
-    title: "Open with…",
+    title: "Open with",
     loading: "Detecting installed apps…",
     empty: "No usable editors detected",
     resolveFailed: "Couldn't resolve that path",
     revealInFinder: "Show in Finder",
     revealInExplorer: "Show in Explorer",
     revealInFileManager: "Show in file manager",
-    current: "Current",
   },
   toast: {
     details: "Details",

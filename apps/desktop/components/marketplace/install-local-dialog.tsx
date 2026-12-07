@@ -157,7 +157,7 @@ export const InstallLocalDialog: FC<{
           <Button variant="outline" onClick={closeAndReset} disabled={busy}>
             {t("marketplace.common.cancel")}
           </Button>
-          <Button disabled={busy} onClick={submit}>
+          <Button aria-busy={busy || undefined} disabled={busy} onClick={submit}>
             {busy && <Loader2Icon className="size-3.5 animate-spin" />}
             {t("marketplace.common.install")}
           </Button>

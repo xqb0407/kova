@@ -272,7 +272,7 @@ const PlanExitRow: FC<{
             className="flex items-center gap-2 text-xs font-medium"
           >
             希望怎么改？
-            <span className="text-muted-foreground/70 font-normal">选填</span>
+            <span className="text-muted-foreground font-normal">选填</span>
           </Label>
           <Textarea
             id={inputId}
@@ -506,7 +506,7 @@ export const ToolApprovalCard: FC = () => {
     <div
       data-slot="aui-tool-approval-card"
       className={cn(
-        "border-border/60 relative z-10 mb-2 bg-card overflow-hidden rounded-2xl border shadow-sm",
+        "border-border/60 relative z-10 mb-2 bg-card overflow-hidden rounded-2xl border",
         approvals.length > 1 && "divide-y",
       )}
     >

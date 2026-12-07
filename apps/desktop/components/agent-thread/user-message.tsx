@@ -109,7 +109,7 @@ export const UserMessage: FC = () => {
         className="mx-auto flex w-full max-w-(--thread-max-width) items-center gap-3 px-2 py-1"
       >
         <span aria-hidden className="bg-border/70 h-px flex-1" />
-        <span className="text-muted-foreground/70 shrink-0 text-xs">
+        <span className="text-muted-foreground shrink-0 text-xs">
           后台任务已结束
         </span>
         <span aria-hidden className="bg-border/70 h-px flex-1" />
@@ -130,7 +130,7 @@ export const UserMessage: FC = () => {
         {steered && (
           <div className="mb-1 flex items-center gap-1.5 pl-0.5">
             <CheckIcon className="size-3.5 shrink-0 text-emerald-500" />
-            <span className="text-muted-foreground/70 text-xs leading-none">
+            <span className="text-muted-foreground text-xs leading-none">
               {t("chat.message.steeredNote")}
             </span>
           </div>
@@ -296,7 +296,7 @@ export const EditComposer: FC = () => {
       className="mx-auto flex w-full max-w-(--thread-max-width) flex-col px-2"
     >
       <ComposerPrimitive.TriggerPopoverRoot>
-        <ComposerPrimitive.Root className="aui-edit-composer-root border-border/60 dark:border-muted-foreground/15 ml-auto flex w-full max-w-[85%] cursor-text flex-col rounded-(--composer-radius) border bg-(--composer-bg) backdrop-blur-xl">
+        <ComposerPrimitive.Root className="aui-edit-composer-root border-border/60 ml-auto flex w-full max-w-[85%] cursor-text flex-col rounded-(--composer-radius) border bg-(--composer-bg) backdrop-blur-xl">
           {/* 编辑回填的附件芯片（图片缩略图 + 删除）：框架在 beginEdit 时把
               投影 message.attachments 预填进编辑 composer，发送本就随重发携带
               （buildPiSendInput 从 attachments 还原 image parts）——此前不渲染，

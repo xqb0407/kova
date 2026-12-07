@@ -261,14 +261,14 @@ export const DesignThemesSettings: FC = () => {
         <section className="flex flex-col gap-3">
           <div className="flex flex-wrap items-center gap-3">
             <Tabs value={scopeTab} onValueChange={(v) => setScopeTab(v as ScopeTab)}>
-              <TabsList className="h-auto rounded-full bg-muted/50 p-[3px]">
-                <TabsTrigger value="builtin" className="rounded-full px-3 py-1 text-sm">
+              <TabsList variant="line" className="h-auto p-[3px]">
+                <TabsTrigger value="builtin" className="px-3 py-1 text-sm">
                   {t("settings.designThemes.builtinTab")}
                   <span className="text-muted-foreground ml-1 text-ui leading-5 tabular-nums">
                     {snap.builtinCount}
                   </span>
                 </TabsTrigger>
-                <TabsTrigger value="user" className="rounded-full px-3 py-1 text-sm">
+                <TabsTrigger value="user" className="px-3 py-1 text-sm">
                   {t("settings.designThemes.userTab")}
                   <span className="text-muted-foreground ml-1 text-ui leading-5 tabular-nums">
                     {snap.userCount}
@@ -730,7 +730,7 @@ const ThemeEditorDialog: FC<{ target: Exclude<EditorTarget, { mode: "markdown" }
                 <span
                   className={cn(
                     "font-mono",
-                    docBytes > MAX_THEME_BYTES ? "text-destructive" : "text-muted-foreground/70",
+                    docBytes > MAX_THEME_BYTES ? "text-destructive" : "text-muted-foreground",
                   )}
                 >
                   {formatBytes(docBytes)} / 256 KB

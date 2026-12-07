@@ -404,9 +404,9 @@ export const Composer: FC<{ empty?: boolean }> = ({ empty = false }) => {
           fallback={(_error, retry) => (
             <div
               role="alert"
-              className="border-border/60 bg-card relative z-10 mb-2 flex items-center gap-2.5 overflow-hidden rounded-2xl border px-4 py-2.5 shadow-sm"
+              className="border-border/60 bg-card relative z-10 mb-2 flex items-center gap-2.5 overflow-hidden rounded-2xl border px-4 py-2.5"
             >
-              <AlertTriangleIcon className="text-destructive/70 size-4 shrink-0" />
+              <AlertTriangleIcon className="text-destructive size-4 shrink-0" />
               <p className="text-muted-foreground min-w-0 flex-1 text-xs leading-relaxed">
                 审批卡渲染失败，聊天区仍可使用。错误已记录到日志，可重试。
               </p>
@@ -742,7 +742,7 @@ const WorkspacePill: FC = () => {
             aria-label={t("chat.composer.clearWorkspace")}
             title={t("chat.composer.clearWorkspaceTitle")}
             onClick={clear}
-            className="bg-muted-foreground/15 text-muted-foreground/70 hover:bg-muted-foreground/25 hover:text-foreground pointer-events-none absolute left-1 top-1/2 z-10 flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full opacity-0 transition-[opacity,background-color,color] duration-150 ease-out group-hover/pill:pointer-events-auto group-hover/pill:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100"
+            className="bg-muted-foreground/15 text-muted-foreground hover:bg-muted-foreground/25 hover:text-foreground pointer-events-none absolute left-1 top-1/2 z-10 flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full opacity-0 transition-[opacity,background-color,color] duration-150 ease-out group-hover/pill:pointer-events-auto group-hover/pill:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100"
           >
             <XIcon className="size-3" />
           </button>
@@ -987,7 +987,7 @@ const AdaptiveSendButton: FC<{ blocked?: boolean }> = ({ blocked = false }) => {
           aria-label={t("chat.composer.optimizingAria")}
           className="aui-composer-send inline-flex size-7 items-center justify-center rounded-xl bg-foreground/[0.06]"
         >
-          <ArrowUpIcon className="aui-composer-send-icon size-4 text-muted-foreground/70" />
+          <ArrowUpIcon className="aui-composer-send-icon size-4 text-muted-foreground" />
         </button>
       </span>
     );
@@ -1092,7 +1092,7 @@ const AdaptiveSendButton: FC<{ blocked?: boolean }> = ({ blocked = false }) => {
                 aria-label={gateHint ?? t("chat.composer.send")}
                 className="aui-composer-send inline-flex size-7 items-center justify-center rounded-xl bg-foreground/[0.06]"
               >
-                <ArrowUpIcon className="aui-composer-send-icon size-4 text-muted-foreground/70" />
+                <ArrowUpIcon className="aui-composer-send-icon size-4 text-muted-foreground" />
               </button>
             </span>
           }
@@ -1121,7 +1121,7 @@ const AdaptiveSendButton: FC<{ blocked?: boolean }> = ({ blocked = false }) => {
                 aria-label={t("chat.composer.staleRef")}
                 className="aui-composer-send inline-flex size-7 items-center justify-center rounded-full bg-foreground/[0.06]"
               >
-                <ArrowUpIcon className="aui-composer-send-icon size-4 text-muted-foreground/70" />
+                <ArrowUpIcon className="aui-composer-send-icon size-4 text-muted-foreground" />
               </button>
             </span>
           }
@@ -1153,7 +1153,7 @@ const AdaptiveSendButton: FC<{ blocked?: boolean }> = ({ blocked = false }) => {
         type="button"
         variant="default"
         size="icon"
-        className="aui-composer-send size-7 rounded-full bg-primary! text-primary-foreground! disabled:bg-foreground/[0.06]! disabled:text-muted-foreground/70! disabled:opacity-100!"
+        className="aui-composer-send size-7 rounded-full bg-primary! text-primary-foreground! disabled:bg-foreground/[0.06]! disabled:text-muted-foreground! disabled:opacity-100!"
         aria-label={t("chat.composer.send")}
       >
         <ArrowUpIcon className="aui-composer-send-icon size-4" />
@@ -1190,7 +1190,7 @@ const AskNeedsWorkCard: FC = () => {
   return (
     <div
       data-slot="aui-ask-needs-work-card"
-      className="border-border/60 relative z-10 mb-2 bg-card overflow-hidden rounded-2xl border shadow-sm"
+      className="border-border/60 relative z-10 mb-2 bg-card overflow-hidden rounded-2xl border"
     >
       <div className="flex items-start gap-2.5 px-4 py-2.5">
         <span className="mt-0.5 shrink-0 text-amber-500 [&_svg]:size-4">
@@ -1343,7 +1343,7 @@ export const EditComposer: FC = () => {
     >
       <CodeCommentEditHydrator />
       <ComposerPrimitive.TriggerPopoverRoot>
-        <ComposerPrimitive.Root className="aui-edit-composer-root border-border/60 dark:border-muted-foreground/15 ml-auto flex w-full max-w-[85%] cursor-text flex-col rounded-(--composer-radius) border bg-(--composer-bg) backdrop-blur-xl">
+        <ComposerPrimitive.Root className="aui-edit-composer-root border-border/60 ml-auto flex w-full max-w-[85%] cursor-text flex-col rounded-(--composer-radius) border bg-(--composer-bg) backdrop-blur-xl">
           <CmComposerInput
             autoFocus
             className={`aui-edit-composer-input min-h-14 w-full px-4 pt-3 pb-1 text-foreground text-base outline-none [&_.cm-editor]:bg-transparent [&_.cm-editor]:outline-none [&_.cm-scroller]:overscroll-contain ${directiveChipVariants}`}

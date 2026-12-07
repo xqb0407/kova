@@ -25,7 +25,7 @@ export const SiteIcon: FC<{ url: string; className?: string }> = ({
     return (
       <GlobeIcon
         className={cn(
-          "text-muted-foreground/50 size-3.5 shrink-0",
+          "text-muted-foreground size-3.5 shrink-0",
           className,
         )}
       />

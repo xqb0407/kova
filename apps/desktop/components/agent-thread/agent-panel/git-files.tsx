@@ -182,7 +182,7 @@ const GitFileCard: FC<{
           {base}
         </span>
         {dir ? (
-          <span className="min-w-0 truncate text-ui text-muted-foreground/70">
+          <span className="min-w-0 truncate text-ui text-muted-foreground">
             {dir}
           </span>
         ) : null}

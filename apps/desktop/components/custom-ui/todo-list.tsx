@@ -261,7 +261,7 @@ export function TodoList({
 
   return (
     <section
-      aria-label="Agent task list"
+      aria-label="智能体任务列表"
       className={cn(
         "w-full overflow-hidden rounded-2xl border border-border/70",
         className,
@@ -301,7 +301,7 @@ export function TodoList({
             aria-hidden="true"
             animate={{ rotate: currentOpen ? 180 : 0 }}
             transition={reduce ? { duration: 0 } : SPRING_SWAP}
-            className="text-muted-foreground/50 transition-colors group-hover:text-muted-foreground"
+            className="text-muted-foreground transition-colors group-hover:text-muted-foreground"
           >
             <ChevronDown className="size-3.5" />
           </motion.span>
@@ -309,10 +309,10 @@ export function TodoList({
         {onClose && (
           <button
             type="button"
-            aria-label="Collapse task panel"
+            aria-label="收起任务面板"
             title="关闭任务面板（AI 更新清单时自动展开）"
             onClick={onClose}
-            className="text-muted-foreground/60 hover:bg-muted hover:text-foreground mr-1.5 flex size-7 shrink-0 items-center justify-center rounded-lg transition-colors"
+            className="text-muted-foreground hover:bg-muted hover:text-foreground mr-1.5 flex size-7 shrink-0 items-center justify-center rounded-lg transition-colors"
           >
             <X className="size-3.5" />
           </button>
@@ -383,7 +383,7 @@ export function TodoList({
                       </span>
                     </span>
                     {item.detail ? (
-                      <span className="shrink-0 text-sm text-muted-foreground/55">
+                      <span className="shrink-0 text-sm text-muted-foreground">
                         {item.detail}
                       </span>
                     ) : null}

@@ -98,7 +98,7 @@ const ThreadScrollToBottom: FC = () => {
       <TooltipIconButton
         tooltip={t("chat.thread.scrollToBottom")}
         variant="outline"
-        className="aui-thread-scroll-to-bottom shadow-md border dark:border-border bg-background dark:bg-background dark:hover:bg-accent absolute -top-12 z-10 self-center rounded-full p-4 disabled:invisible"
+        className="aui-thread-scroll-to-bottom shadow-md border bg-background hover:bg-accent absolute -top-12 z-10 self-center rounded-full p-4 disabled:invisible"
       >
         <ArrowDownIcon className="size-4 shrink-0 text-foreground" />
       </TooltipIconButton>
@@ -379,7 +379,7 @@ export const Thread = memo(function Thread({
       {!hideWelcome && !isEmpty && (
         <p
           data-slot="ai-disclaimer"
-          className="mx-auto w-full max-w-(--thread-max-width) px-4 pt-2 pb-1 text-center text-xs text-muted-foreground/70"
+          className="mx-auto w-full max-w-(--thread-max-width) px-4 pt-2 pb-1 text-center text-xs text-muted-foreground"
         >
           {t("chat.disclaimer")}
         </p>
