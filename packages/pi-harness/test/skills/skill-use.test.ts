@@ -21,6 +21,7 @@ import {
   MAX_SKILL_BODY_BYTES,
   SKILL_USE_TOOL_NAME,
   buildSkillUseTool,
+  type SkillLoadedInfo,
 } from "../../src/skills/skill-use-tool";
 
 const tmp = mkdtempSync(join(tmpdir(), "pi-agent-skilluse-"));
@@ -158,6 +159,31 @@ describe("use_skill", () => {
     const tool = buildSkillUseTool(ws, "thread-test");
     const res = await call(tool, { name: "  " });
     expect(res.text).toMatch(/^错误：/);
+  });
+
+  test("加载成功触发 onSkillLoaded；回调抛错不影响正文返回", async () => {
+    writeSkill(sysDir, "callback-skill.md", {
+      name: "callback-skill",
+      description: "验证加载回调",
+      content: "回调技能正文。",
+    });
+    await ensureSkillsLoaded(ws);
+
+    const infos: SkillLoadedInfo[] = [];
+    const tool = buildSkillUseTool(ws, "thread-callback", undefined, (info) => {
+      infos.push(info);
+    });
+    const res = await call(tool, { name: "callback-skill" });
+    expect(res.text).toContain('已加载技能 "callback-skill"');
+    expect(infos).toEqual([{ name: "callback-skill" }]);
+
+    const throwingTool = buildSkillUseTool(ws, "thread-callback-bad", undefined, () => {
+      throw new Error("callback boom");
+    });
+    const throwingRes = await call(throwingTool, { name: "callback-skill" });
+    expect(throwingRes.text).toContain('已加载技能 "callback-skill"');
+    expect(throwingRes.text).toContain("工具表刷新失败");
+    expect((throwingRes.details as { refreshWarning?: boolean }).refreshWarning).toBe(true);
   });
 });
 

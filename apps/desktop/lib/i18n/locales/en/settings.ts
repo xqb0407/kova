@@ -2440,6 +2440,9 @@ export const enSettings: typeof zhSettings = {
     tagCompatWorkspace: "Workspace dir",
     readonly: "Read-only",
     managed: "Installed here",
+    builtinManaged: "Built-in",
+    builtinManagedHint:
+      "This built-in skill ships with the app. Edits here are overwritten when the app updates; copy it to a workspace skill for lasting customization.",
     noDescription: "No description",
     noContent: "No content",
     preview: "Preview {name}",

@@ -548,6 +548,13 @@ const SkillViewDialog: FC<{
             {entry.description || t("settings.skills.noDescription")}
           </div>
 
+          {entry.builtinManaged && (
+            <div className="flex shrink-0 items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm leading-relaxed text-amber-900 dark:text-amber-200">
+              <TriangleAlertIcon className="mt-0.5 size-4 shrink-0" />
+              <span>{t("settings.skills.builtinManagedHint")}</span>
+            </div>
+          )}
+
           {/* 正文：Markdown 预览，超长在卡片内滚动 */}
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain rounded-2xl border p-5">
             {entry.content.trim() ? (
@@ -616,6 +623,7 @@ const SkillViewDialog: FC<{
 const TAG_CLASS = {
   compatUser: "bg-violet-500/10 text-violet-700 dark:text-violet-300",
   compatWorkspace: "bg-sky-500/10 text-sky-700 dark:text-sky-300",
+  builtin: "bg-indigo-500/10 text-indigo-700 dark:text-indigo-300",
   shadowed: "bg-amber-500/10 text-amber-700 dark:text-amber-300",
   hidden: "bg-muted text-muted-foreground",
 } as const;
@@ -687,6 +695,15 @@ const SkillCard: FC<{
                   )}
                 >
                   {compatTag ? t(compatTag) : null}
+                </Badge>
+              )}
+              {entry.builtinManaged && (
+                <Badge
+                  variant="secondary"
+                  className={cn("px-1.5 py-0 text-2xs font-medium", TAG_CLASS.builtin)}
+                  title={t("settings.skills.builtinManagedHint")}
+                >
+                  {t("settings.skills.builtinManaged")}
                 </Badge>
               )}
               {entry.shadowed && (

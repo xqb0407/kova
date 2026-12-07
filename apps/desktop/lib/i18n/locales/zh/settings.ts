@@ -2408,6 +2408,9 @@ export const zhSettings = {
     tagCompatWorkspace: "工作区目录",
     readonly: "只读",
     managed: "本机安装",
+    builtinManaged: "内置托管",
+    builtinManagedHint:
+      "这是随应用分发的内置技能。应用升级时会覆盖此处的编辑；如需长期自定义，请复制到工作区技能。",
     noDescription: "未填写描述",
     noContent: "暂无正文",
     preview: "预览 {name}",

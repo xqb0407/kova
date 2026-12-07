@@ -50,8 +50,9 @@ import { buildQuestionTool } from "./question-tools";
 import { buildTodoTool } from "../todo/todo";
 import { buildMemoryTools, getMemoryConfig } from "../agent/memory";
 import { buildKnowledgeTools } from "./knowledge-tools";
-import { buildSkillUseTool } from "../skills/skill-use-tool";
+import { buildSkillUseTool, type SkillLoadedCallback } from "../skills/skill-use-tool";
 import { skillsSnapshot } from "../skills/skills";
+import { browserToolsAllowed } from "./browser-skill";
 // use_design_theme 已随设计模式 UI 一起下线（恢复时取消注释注入点与本 import）：
 // import { buildUseDesignThemeTool } from "../design-md/use-design-theme-tool";
 import type { ThemeRef } from "../design-md/store";
@@ -779,6 +780,8 @@ export function buildTools(
   /** 用户选定的持久化 cwd（闭包）：kb_write 用它区分项目会话与任务会话；
    *  空串 = 任务会话（运行 cwd 是会话任务目录，不能拿它建项目知识库）。 */
   getPersistedCwd?: () => string | undefined,
+  /** use_skill 正文加载成功后的回调：浏览器工具按技能加载重建工具表。 */
+  onSkillLoaded?: SkillLoadedCallback,
 ): AgentTool[] {
   // 条件注入（与记忆/视觉/浏览器同一原则：关闭 = 工具表里不存在）：
   // - MCP 网关：没有任何已启用服务器时不下发（避免白调一次拿空清单）
@@ -787,11 +790,20 @@ export function buildTools(
   //   不注入——模型看不见就不会问，也不会误以为打开了用户看不见的界面
   const imSession = isImThread(threadId);
   const externalDirs = getExternalDirs?.() ?? [];
+  const externalPaths = externalDirs.map((dir) => dir.path);
   const hasEnabledMcp = hasEnabledMcpServersSync(cwd);
   // 没有任何生效技能时 use_skill 无从加载（提示词里也没有 <available_skills>），
   // 不下发；技能保存/开关后由 reloadSkills 按「有无技能」翻转条件重建工具表。
-  const hasActiveSkills =
-    skillsSnapshot(cwd, externalDirs.map((dir) => dir.path)).activeSkills.length > 0;
+  const skillSnapshot = skillsSnapshot(cwd, externalPaths);
+  const hasActiveSkills = skillSnapshot.activeSkills.length > 0;
+  // 浏览器工具由内置 control-browser 技能按需开启：技能生效但本线程还没
+  // use_skill 加载时不下发；技能缺失/被禁用/被同名遮蔽时回退旧行为。
+  const browserAllowed = browserToolsAllowed({
+    cwd,
+    externalDirs: externalPaths,
+    threadId,
+    snapshot: skillSnapshot,
+  });
   const tools: AgentTool[] = [
     hostTool("bash", cwd, threadId,
       BASH_TOOL_DESCRIPTION,
@@ -912,10 +924,10 @@ export function buildTools(
     buildGrepTool(cwd, getRemoteTarget, getExternalDirs),
     ...buildWebTools(cwd, getSandboxPlan),
     // 浏览器驱动：执行转发 Rust 宿主（browser.rs）驱动面板子 webview，
-    // threadId 用于 data-panelOpen 面板唤起（见 browser-tools.ts）
-    // 浏览器驱动：主开关关闭时不进工具表（关闭 = 不注入，避免模型白调一次
-    // 拿“已禁用”错误）；pixelShot 关闭时只收走 browser_shot。
-    ...(getBrowserConfig().enabled
+    // threadId 用于 data-panelOpen 面板唤起（见 browser-tools.ts）。
+    // 注册门控：内置 control-browser 技能生效时必须先用 use_skill 加载，
+    // 否则 browser_* 不进工具表；技能缺失/禁用时回退旧行为。
+    ...(browserAllowed
       ? buildBrowserTools(threadId).filter(
           (tool) =>
             tool.name !== "browser_shot" ||
@@ -975,7 +987,7 @@ export function buildTools(
     // threadId 供"已加载技能"台账登记（密钥注入的判定条件之一）。
     // 没有生效技能时整条不注入（提示词里也没有技能目录，给了只会白调一次）。
     ...(hasActiveSkills
-      ? [buildSkillUseTool(cwd, threadId, getExternalDirs)]
+      ? [buildSkillUseTool(cwd, threadId, getExternalDirs, onSkillLoaded)]
       : []),
     // 设计主题加载工具 use_design_theme 已随设计模式 UI 一起下线（按名或会话
     // 缺省主题取 DESIGN.md 全文，只读动作不进审批）。恢复时取消注释；闭包参数

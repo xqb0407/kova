@@ -28,6 +28,12 @@ import {
 import { KOVA_CLIENT_IDENTITY } from "../model/client-identity";
 import { normalizeProviderId } from "../model/provider-id";
 import { buildTools } from "../tools/tools";
+import {
+  browserToolsAllowed,
+  BROWSER_TOOL_MARKER,
+  CONTROL_BROWSER_SKILL,
+} from "../tools/browser-skill";
+import type { SkillLoadedCallback } from "../skills/skill-use-tool";
 import { buildSessionControlTools } from "../tools/session-tools";
 import { controlDepthOf } from "./session-control";
 import { getPtcConfig } from "../tools/ptc-config";
@@ -78,7 +84,10 @@ import {
 } from "../mcp/mcp-tools";
 import { migrateSessionMcpApprovals } from "../mcp/session-approvals";
 import { ensureSkillsLoaded, skillsSnapshot } from "../skills/skills";
-import { clearLoadedSkills } from "../secrets/secrets";
+import {
+  clearLoadedSkills,
+  migrateLoadedSkills,
+} from "../secrets/secrets";
 import { buildSubagentTools, delegationAlertRequestMessage } from "../subagent/subagent";
 import { buildSkillMgmtTools } from "../skills/skill-mgmt-tools";
 import { buildPluginMgmtTools } from "../plugins/plugin-mgmt-tools";
@@ -367,6 +376,7 @@ async function rebindRunCwd(
     () => run.sessionId,
     () => run.projectId,
     () => run.persistedCwd,
+    rebuildOnBrowserSkillLoaded(run),
   ));
   run.subagentTools = buildAgentExtensions(run, run.baseTools, definitions);
   run.agent.state.tools = toolsForMode(run);
@@ -451,6 +461,9 @@ export async function rebindRunThread(
   migrateTodoState(oldThreadId, newThreadId);
   migrateGoal(oldThreadId, newThreadId);
   migrateBgTasks(oldThreadId, newThreadId);
+  // 已加载技能台账也按新 threadId 延续：浏览器工具门控按 threadId 查
+  // control-browser，漏迁移会让 rebind 后 browser_* 凭空消失。
+  migrateLoadedSkills(oldThreadId, newThreadId);
   // detached 委派归属同步改绑：内存 record（TaskWait/停止/投递按它寻址）+
   // 活动文件归属行（重启后 resume/回读按最新归属物化父会话，不摸旧线程键）。
   // writer 未登记（老记录回放）时内存值即权威，磁盘不追写。
@@ -480,6 +493,7 @@ export async function rebindRunThread(
     () => run.sessionId,
     () => run.projectId,
     () => run.persistedCwd,
+    rebuildOnBrowserSkillLoaded(run),
   ));
   const { definitions } = await loadSubagentDefinitions({ cwd: configCwdFor(run.cwd, run.projectId), extraDirs: projectExtraDirs(run.cwd, run.projectId) });
   run.subagentTools = buildAgentExtensions(run, run.baseTools, definitions);
@@ -501,6 +515,18 @@ export async function reloadSubagents(): Promise<void> {
     run.subagentTools = buildAgentExtensions(run, run.baseTools, definitions);
     run.agent.state.tools = toolsForMode(run);
   }
+}
+
+/**
+ * use_skill 加载 control-browser 后的工具表重建回调：浏览器工具在加载前
+ * 不注册，加载成功后把当前 run 的工具表换成含 browser_* 的版本。
+ * keepPrompt=true：技能目录本来就在首条 system 里，不动前缀缓存。
+ */
+function rebuildOnBrowserSkillLoaded(run: Running): SkillLoadedCallback {
+  return async (info) => {
+    if (info.name !== CONTROL_BROWSER_SKILL) return;
+    await rebuildRunTools(run, { keepPrompt: true });
+  };
 }
 
 /**
@@ -530,6 +556,7 @@ async function rebuildRunTools(
     () => run.sessionId,
     () => run.projectId,
     () => run.persistedCwd,
+    rebuildOnBrowserSkillLoaded(run),
   ));
   const { definitions } = await loadSubagentDefinitions({ cwd: configCwdFor(run.cwd, run.projectId), extraDirs: projectExtraDirs(run.cwd, run.projectId) });
   run.subagentTools = buildAgentExtensions(run, run.baseTools, definitions);
@@ -655,10 +682,21 @@ export async function reloadSkills(): Promise<void> {
     await ensureSkillsLoaded(run.cwd || undefined, external);
     // use_skill 按「是否有生效技能」条件注册：从 0 到 1 / 从 1 到 0 时重建
     // 工具表；只换工具、不重写首条 system（技能目录仍走尾部隐藏更新）。
+    // 浏览器工具还受内置 control-browser 技能门控：技能启用/禁用、seed 出现/
+    // 消失都会改变 browser_* 的注册条件，同样按工具表现状与期望值比对重建。
     const present = run.baseTools.some((tool) => tool.name === "use_skill");
-    const wanted =
-      skillsSnapshot(run.cwd || undefined, external).activeSkills.length > 0;
-    if (present !== wanted) await rebuildRunTools(run, { keepPrompt: true });
+    const snapshot = skillsSnapshot(run.cwd || undefined, external);
+    const wanted = snapshot.activeSkills.length > 0;
+    const browserPresent = run.baseTools.some((tool) => tool.name === BROWSER_TOOL_MARKER);
+    const browserWanted = browserToolsAllowed({
+      cwd: run.cwd || "",
+      externalDirs: external,
+      threadId: run.threadId,
+      snapshot,
+    });
+    if (present !== wanted || browserPresent !== browserWanted) {
+      await rebuildRunTools(run, { keepPrompt: true });
+    }
     syncRunPrompt(run, run.agent.state.model);
   }
 }
@@ -1628,6 +1666,13 @@ export async function resolveSession(
     () => run.sessionId,
     () => run.projectId,
     () => run.persistedCwd,
+    // seedTools 构造时 run 还没声明；运行期按 threadId 从驻留表取回同一个 run。
+    (info) => {
+      if (info.name !== CONTROL_BROWSER_SKILL) return;
+      const current = running.get(threadId);
+      if (!current) return;
+      return rebuildRunTools(current, { keepPrompt: true });
+    },
   );
   // 会话级能力装配：默认无能力时 tools 与 seedTools 逐项相同、后缀为空串。
   const initialCapabilityPlan = await assembleSessionOrFallback(
