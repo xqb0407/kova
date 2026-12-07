@@ -29,6 +29,7 @@ import {
   resolveToolApproval,
   subagentToolGate,
   toolsForMode,
+  VERIFICATION_POLICY,
 } from "../../src/agent/modes";
 import { GOAL_TOOL_NAMES, proposeCriteria } from "../../src/goal/goal-state";
 import { commitGoal, confirmGoalCriteria, getGoal, resume, startGoal } from "../../src/goal/goal";
@@ -84,8 +85,14 @@ mkdirSync(join(WS, "src"), { recursive: true });
 mkdirSync(OUTSIDE, { recursive: true });
 
 const prevIdentityDir = process.env.PI_IDENTITY_DIR;
+const prevGlobalAgents = process.env.PI_GLOBAL_AGENTS_MD;
+const prevGlobalClaude = process.env.PI_GLOBAL_CLAUDE_MD;
 beforeAll(async () => {
   process.env.PI_IDENTITY_DIR = join(tmpdir(), "pi-agent-modes-identity");
+  // 全局指令钉到临时目录下的不存在路径，避免开发者本机 ~/.kova/AGENTS.md
+  // 或 ~/.claude/CLAUDE.md 污染提示词断言
+  process.env.PI_GLOBAL_AGENTS_MD = join(WS_ROOT, "global-empty-agents.md");
+  process.env.PI_GLOBAL_CLAUDE_MD = join(WS_ROOT, "global-empty-claude.md");
   // setHookConfigs 现在先落 kv 再提交内存：钩子相关用例需要可用的本地存储
   initLocalStorage(join(WS_ROOT, "state.db"));
   await initShellPolicy();
@@ -93,6 +100,10 @@ beforeAll(async () => {
 afterAll(() => {
   if (prevIdentityDir === undefined) delete process.env.PI_IDENTITY_DIR;
   else process.env.PI_IDENTITY_DIR = prevIdentityDir;
+  if (prevGlobalAgents === undefined) delete process.env.PI_GLOBAL_AGENTS_MD;
+  else process.env.PI_GLOBAL_AGENTS_MD = prevGlobalAgents;
+  if (prevGlobalClaude === undefined) delete process.env.PI_GLOBAL_CLAUDE_MD;
+  else process.env.PI_GLOBAL_CLAUDE_MD = prevGlobalClaude;
 });
 
 const fakeTool = (name: string): AgentTool =>
@@ -1501,6 +1512,24 @@ describe("系统提示词结构（缓存友好）", () => {
       expect(cwdPos).toBeGreaterThan(modePos); // cwd 行在模式段之后
       expect(prompt.endsWith(workspaceLine)).toBe(true); // cwd 行在最尾
     }
+  });
+
+  test("验证策略：agent/goal 携带，plan 用 verification section，ask 不携带", () => {
+    const agent = composeModeSystemPrompt("agent", CWD, "code");
+    expect(agent).toContain(VERIFICATION_POLICY);
+    expect(agent).toContain("cheapest check");
+    expect(agent).toContain("full production build");
+    expect(agent.split(VERIFICATION_POLICY).length - 1).toBe(1);
+
+    const goal = composeModeSystemPrompt("goal", CWD, "code");
+    expect(goal).toContain(VERIFICATION_POLICY);
+
+    const plan = composeModeSystemPrompt("plan", CWD, "code");
+    expect(plan).toContain("verification section in the plan");
+    expect(plan).not.toContain(VERIFICATION_POLICY);
+
+    const ask = composeModeSystemPrompt("ask", CWD, "code");
+    expect(ask).not.toContain(VERIFICATION_POLICY);
   });
 
   test("plan 模式提示词指向三件套", () => {

@@ -1,7 +1,8 @@
 /**
- * autoVerify（run 结束自动验证）：本轮转录里出现成功落地的 write/edit 时，
- * 在 agent_end 结算点注入一条 followUp，让模型在下一轮跑只读验证（测试/
- * lint/build），失败则修复。借鉴 pi-durable 的 afterRun hook，但按 kova 现有
+ * autoVerify（编辑后自动验证）：本轮转录里出现成功落地的 write/edit 时，
+ * 在 agent_end 结算点注入一条 followUp，让模型在下一轮按项目脚本优先做验证
+ * 检查（typecheck / lint / 定向测试，必要时才 build），失败则修复。借鉴
+ * pi-durable 的 afterRun hook，但按 kova 现有
  * 架构走 followUp 队列（同 auto-continue 的注入模式）而非独立子代理——
  * launchSubagentRun 需要 Task 委派的 record 上下文，verify 不是委派；
  * followUp 天然复用审批链/沙箱/loop-guard/工具预算，Stop 钩子直接杀整链。
@@ -20,7 +21,11 @@ export const AUTO_VERIFY_MAX_CONTINUES = 2;
 
 /** verify 注入消息的哨兵前缀：单源在 pi-protocol（isAutoContinueText 同口径
  *  隐藏，与 AUTO_CONTINUE_PREFIX 并列——两端各写一份前缀判定就会漏） */
-import { AUTO_VERIFY_PREFIX as AUTO_VERIFY_PREFIX_SENTINEL } from "pi-protocol";
+import {
+  AUTO_VERIFY_PREFIX as AUTO_VERIFY_PREFIX_SENTINEL,
+  CAPABILITY_REMINDER_PREFIX,
+  isAutoContinueText,
+} from "pi-protocol";
 export { AUTO_VERIFY_PREFIX_SENTINEL as AUTO_VERIFY_PREFIX };
 
 export interface AutoVerifyConfig {
@@ -104,8 +109,11 @@ export function maybeVerifyFollowUp(
   const text =
     AUTO_VERIFY_PREFIX_SENTINEL +
     `上一轮修改了以下文件：\n${files}\n\n` +
-    "现在做只读验证：运行受影响的测试/lint/build（bash 只跑只读检查命令），" +
-    "确认没有引入错误。结果正常就简要报告通过；发现错误就先修复再验证。" +
+    "现在做验证。先看项目的 package.json scripts、AGENTS.md / CLAUDE.md 或其他构建/测试配置：\n" +
+    "- 优先运行项目自己的 typecheck / lint / 相关单测；\n" +
+    "- 只有改动涉及构建配置、打包产物，或用户明确要求时，才运行完整 build；\n" +
+    "- 如果这一轮只是部分实现、用户还在迭代，或 dev server 正在运行，不要跑全量生产构建；说明你跳过了什么、为什么。\n" +
+    "bash 只跑验证类命令（不改源码）。结果正常就简要报告通过；发现错误就先修复再验证。" +
     "不要修改任何与修复这些错误无关的文件。";
   logAt("event", `auto-verify #${run.verifyContinues}: ${edited.size} file(s) edited, injecting verify follow-up`);
   return {
@@ -115,17 +123,19 @@ export function maybeVerifyFollowUp(
   } as AgentMessage;
 }
 
-/** 本轮（最后一次用户消息之后）成功返回的 write/edit 的 file_path 集合 */
+/** 本轮（最后一次真实用户消息之后）成功返回的 write/edit 的 file_path 集合 */
 export function editedFilesThisTurn(messages: readonly AgentMessage[]): Set<string> {
   const edited = new Set<string>();
-  // 先定位本轮起点（最后一条真实用户消息；verify 注入本身也是 user 角色，
-  // 靠哨兵前缀排除），再正向收集其后的成功 write/edit
+  // 先定位本轮起点（最后一条真实用户消息；auto-continue / auto-verify /
+  // 能力提醒本身也是 user 角色，靠哨兵前缀排除），再正向收集其后的成功 write/edit
   let turnStart = 0;
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i] as { role?: string; content?: unknown };
     if (m?.role === "user") {
       const text = typeof m.content === "string" ? m.content : "";
-      if (!text.startsWith(AUTO_VERIFY_PREFIX_SENTINEL)) {
+      const hidden =
+        isAutoContinueText(text) || text.startsWith(CAPABILITY_REMINDER_PREFIX);
+      if (!hidden) {
         turnStart = i;
         break;
       }

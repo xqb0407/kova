@@ -124,6 +124,13 @@ describe("工具描述（引导模型用专用文件工具）", () => {
     expect(SYSTEM_PROMPT_CORE).not.toContain("workspace directory");
   });
 
+  test("核心提示词不再要求改完即 build；动态命令示例不再以 build 开头", () => {
+    expect(SYSTEM_PROMPT_CORE).not.toContain("after making changes, run the relevant verification");
+    expect(SYSTEM_PROMPT_CORE).not.toContain("build / test / lint");
+    expect(SYSTEM_PROMPT_CORE).not.toContain("build, test, git, process control");
+    expect(BASH_TOOL_DESCRIPTION).toContain("tests, lint, typecheck");
+  });
+
   test("grep/glob 描述声明默认工作区与收窄路径", () => {
     const tools = buildTools("/tmp/ws", "t-search-scope");
     for (const name of ["grep", "glob"]) {
