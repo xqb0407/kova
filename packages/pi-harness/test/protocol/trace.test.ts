@@ -3,7 +3,12 @@ import { mkdtempSync, appendFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { AgentEvent } from "@earendil-works/pi-agent-core";
-import { createTraceRunRecorder, readTraceRuns, type TraceRunRecord } from "../../src/protocol/trace";
+import {
+  createTraceRunRecorder,
+  readTraceRuns,
+  stripTraceRunDetail,
+  type TraceRunRecord,
+} from "../../src/protocol/trace";
 import { initStorage } from "../../src/storage/storage";
 import { resetStorageForTest } from "../../src/storage/hostdb";
 
@@ -884,5 +889,100 @@ describe("tool_call 形态标签（模型采纳率观测）", () => {
     const tools = (run.spans[0]!.children ?? []).filter((s) => s.kind === "tool_call");
     expect(tools.map((s) => s.attrs?.editForm)).toEqual(["batch-3", "legacy-single", undefined]);
     expect(tools[2]!.attrs?.writeMode).toBe("append");
+  });
+});
+
+describe("stripTraceRunDetail", () => {
+  test("递归移除 detail，保留结构/时序/attrs，且不改原记录", () => {
+    const run: TraceRunRecord = {
+      runId: "strip-run",
+      sessionId: "strip-sess",
+      source: "ui",
+      startMs: 0,
+      endMs: 1_000,
+      status: "ok",
+      spans: [
+        {
+          kind: "turn",
+          startMs: 0,
+          endMs: 1_000,
+          status: "ok",
+          attrs: { index: 1 },
+          detail: { request: "turn request" },
+          children: [
+            {
+              kind: "llm_call",
+              startMs: 0,
+              endMs: 500,
+              status: "ok",
+              attrs: { outputTokens: 123, model: "p/m" },
+              detail: { request: "request body", response: "response body" },
+              children: [
+                {
+                  kind: "retry",
+                  startMs: 0,
+                  endMs: 10,
+                  status: "ok",
+                  detail: { response: "nested" },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+
+    const stripped = stripTraceRunDetail(run);
+    expect(stripped.spans[0]!.detail).toBeUndefined();
+    expect(stripped.spans[0]!.children![0]!.detail).toBeUndefined();
+    expect(stripped.spans[0]!.children![0]!.children![0]!.detail).toBeUndefined();
+    // 除数以外的信息原样保留
+    expect(stripped.spans[0]!.attrs).toEqual({ index: 1 });
+    expect(stripped.spans[0]!.children![0]!.attrs).toEqual({
+      outputTokens: 123,
+      model: "p/m",
+    });
+    expect(stripped.spans[0]!.children![0]!.startMs).toBe(0);
+    expect(stripped.spans[0]!.children![0]!.endMs).toBe(500);
+    // 不改调用方对象（面板仍要拿完整记录）
+    expect(run.spans[0]!.detail).toEqual({ request: "turn request" });
+    expect(run.spans[0]!.children![0]!.detail).toEqual({
+      request: "request body",
+      response: "response body",
+    });
+  });
+
+  test("大 detail 去掉后 payload 量级下降（轻量查询的性能前提）", () => {
+    const big = "x".repeat(200_000);
+    const run: TraceRunRecord = {
+      runId: "strip-big",
+      sessionId: "strip-big-sess",
+      source: "ui",
+      startMs: 0,
+      endMs: 1_000,
+      status: "ok",
+      spans: [
+        {
+          kind: "turn",
+          startMs: 0,
+          endMs: 1_000,
+          status: "ok",
+          children: [
+            {
+              kind: "llm_call",
+              startMs: 0,
+              endMs: 500,
+              status: "ok",
+              attrs: { outputTokens: 100 },
+              detail: { request: big, response: big },
+            },
+          ],
+        },
+      ],
+    };
+    const fullBytes = JSON.stringify(run).length;
+    const strippedBytes = JSON.stringify(stripTraceRunDetail(run)).length;
+    expect(strippedBytes).toBeLessThan(1_000);
+    expect(strippedBytes).toBeLessThan(fullBytes / 100);
   });
 });
