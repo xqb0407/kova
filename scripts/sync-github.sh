@@ -36,7 +36,8 @@ FILTER_BRANCH_SQUELCH_WARNING=1 git filter-branch -f \
   --index-filter 'git rm -r --cached --ignore-unmatch -q .zcode \
     plugins/office/ui/dist plugins/canvas/ui/dist plugins/ui-design/ui/dist plugins/slide-canvas/ui/dist \
     plugins/office/office.html plugins/canvas/canvas.html plugins/ui-design/design.html plugins/slide-canvas/canvas.html \
-    apps/sidecar/pi-agent/src/plugins/bundle/kova-plugins.zip' \
+    apps/sidecar/pi-agent/src/plugins/bundle/kova-plugins.zip \
+    packages/pi-harness/src/plugins/bundle/kova-plugins.zip' \
   --env-filter "
     if [ -n \"$OLD_EMAIL\" ] && [ \"\$GIT_AUTHOR_EMAIL\" = \"$OLD_EMAIL\" ]; then
       export GIT_AUTHOR_EMAIL=\"$NEW_EMAIL\"
@@ -59,7 +60,7 @@ if [ -n "$OLD_EMAIL" ]; then
 fi
 LEFT_ZCODE=$(git log --all --format='' --name-only --diff-filter=A | grep -c '^\.zcode/' || true)
 LEFT_ART=$(git log --all --format='' --name-only --diff-filter=A \
-  | grep -c -E '^(plugins/[^/]+/(office|canvas|design)\.html|apps/sidecar/pi-agent/src/plugins/bundle/kova-plugins\.zip|plugins/[^/]+/ui/dist/)' || true)
+  | grep -c -E '^(plugins/[^/]+/(office|canvas|design)\.html|(apps/sidecar/pi-agent|packages/pi-harness)/src/plugins/bundle/kova-plugins\.zip|plugins/[^/]+/ui/dist/)' || true)
 echo ">> 校验: 旧邮箱残留 = ${LEFT_MAIL}, .zcode 残留 = ${LEFT_ZCODE}, 构建产物残留 = ${LEFT_ART} (均应为 0)"
 if [ "${LEFT_MAIL}" -ne 0 ] || [ "${LEFT_ZCODE}" -ne 0 ] || [ "${LEFT_ART}" -ne 0 ]; then
   echo "!! 重写不彻底，中止推送" >&2

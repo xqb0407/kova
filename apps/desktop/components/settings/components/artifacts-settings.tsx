@@ -54,7 +54,7 @@ import { joinFsPath } from "@/lib/composer/library-reference";
 import { FileExplorer } from "@/components/files/file-explorer";
 import { FileViewer } from "@/components/files/file-viewer";
 import { SearchList } from "@/components/files/search-list";
-import { FileManagerIcon } from "@/components/files/file-manager-icon";
+import { OpenWithButton } from "@/components/files/open-with/open-with";
 
 /** 一级列表视图（Finder 式）：卡片 / 表格；选择会记住 */
 type ArtifactsView = "grid" | "list";
@@ -272,18 +272,12 @@ export const ArtifactsSettings: FC = () => {
                 },
               ]}
             />
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-8 gap-1.5 px-2 text-xs"
-              title={t("settings.artifacts.openLocation")}
-              onClick={() => void openLocation()}
-            >
-              <FolderOpenIcon className="size-4" />
-              <span className="hidden sm:inline">
-                {t("settings.artifacts.openLocation")}
-              </span>
-            </Button>
+            {root ? (
+              <OpenWithButton
+                target={{ path: root, pathKind: "directory" }}
+                className="shrink-0"
+              />
+            ) : null}
             <Button
               variant="ghost"
               size="icon"
@@ -485,12 +479,6 @@ const ArtifactsDetail: FC<{
     [scanEntries],
   );
 
-  const revealSession = async () => {
-    if (!sessionCwd) return;
-    const err = await projectReveal(sessionCwd);
-    if (err) toast.error(fsErrorText(err));
-  };
-
   // 顶栏动作 portal 进设置页顶栏槽位（settings-page 的 settings-top-actions）：
   // 详情是全高视图，自己再画一条 header 会在设置页 48px 拖拽区下方多出一块
   // 空白带——顶栏只有一条，动作（返回/标题/搜索/显示）全部并入。
@@ -538,16 +526,11 @@ const ArtifactsDetail: FC<{
       </Button>
       {/* 选中文件时 FileViewer 自己的文件头已有「在系统中显示」（定位当前文件）;
           这里只在该按钮缺席（未选中文件）时提供会话目录入口，避免两个访达图标并排 */}
-      {!selection ? (
-        <Button
-          variant="ghost"
-          size="sm"
-          className="shrink-0 gap-1.5"
-          onClick={() => void revealSession()}
-        >
-          <FileManagerIcon className="size-4" />
-          {t("settings.artifacts.reveal")}
-        </Button>
+      {!selection && sessionCwd ? (
+        <OpenWithButton
+          target={{ path: sessionCwd, pathKind: "directory" }}
+          className="shrink-0"
+        />
       ) : null}
     </>
   );

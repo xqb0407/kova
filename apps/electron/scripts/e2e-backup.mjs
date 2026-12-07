@@ -14,6 +14,9 @@
  *   KOVA_DATA_DIR         数据目录（默认 /tmp/kova-e2e-bk）
  *   KOVA_BACKUP_HOME_DIR  个人配置沙箱（<dir> 即 ~/.kova 的备份视角；不设置则
  *                         跳过 personal 断言，并且绝不写真实 ~/.kova）
+ * 前置提醒：沙箱实例要同时设 KOVA_CREDENTIALS_FILE
+ * （如 $KOVA_DATA_DIR/shared-credentials.json）——桌面实例启动即整文件重建
+ * 用户级 ~/.kova/credentials.json，不隔离会把真实共享凭据镜像覆盖成测试数据。
  */
 import { chromium } from "playwright-core";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
