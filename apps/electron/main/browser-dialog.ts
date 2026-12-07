@@ -41,6 +41,9 @@ const openDialogs = new Set<number>();
 let installed = false;
 
 export function bindBrowserDialogGuest(wc: WebContents): void {
+  // 主进程 did-attach-webview 与渲染端 browser_bind_guest 会各绑一次：幂等，
+  // 避免给同一个 guest 挂重复的 destroyed 监听。
+  if (guests.has(wc.id)) return;
   guests.add(wc.id);
   wc.once("destroyed", () => {
     guests.delete(wc.id);

@@ -14,6 +14,7 @@ import { logWarn } from "./logging";
 import { emitToWindow } from "./ipc";
 import { BROWSER_PARTITION } from "./browser-permissions";
 import { isAllowedBrowserUrl } from "./browser-urls";
+import { bindBrowserDialogGuest } from "./browser-dialog";
 
 const LOG_TAG = "[browser-guard]";
 
@@ -55,6 +56,14 @@ export function installWebviewGuards(win: BrowserWindow): void {
     delete raw.disablewebsecurity;
     raw.nodeintegrationinsubframes = "true";
     raw.allowpopups = "true";
+  });
+
+  // 页面 attach 后可能立刻 alert（file:// / 内联脚本）：不等渲染端
+  // browser_bind_guest 的 IPC 往返，主进程拿到 guest 就先登记 dialog 来源，
+  // 否则这一拍会因 guests 里没有 sender 而回落到 Chromium 原生框。
+  // 后续的 browser_bind_guest 是幂等补绑；partition 已由上一段强制收口。
+  win.webContents.on("did-attach-webview", (_event, guest) => {
+    bindBrowserDialogGuest(guest);
   });
 }
 
