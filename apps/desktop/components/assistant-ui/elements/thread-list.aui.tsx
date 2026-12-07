@@ -20,7 +20,6 @@ import {
 } from "@/lib/thread-list/pending-selection";
 import {
   AuiIf,
-  ThreadListItemMorePrimitive,
   ThreadListItemPrimitive,
   ThreadListPrimitive,
   useAui,
@@ -134,10 +133,6 @@ import {
 } from "@/lib/pi/pi-thread-batch";
 import { subscribeAgentEvents } from "@/lib/pi/agent-events";
 import { openPanelTab } from "@/lib/panels/panel-tabs";
-import {
-  fsErrorText,
-  fsReveal,
-} from "@/lib/workspace/fs";
 import { taskWorkspaceDir } from "@/lib/workspace/task-workspace";
 import { isDesktop } from "@/lib/desktop-env";
 import { refreshGitStatus } from "@/lib/git/git-status";
@@ -164,8 +159,13 @@ import {
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuItem,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
@@ -213,6 +213,11 @@ import {
   ContextMenuItem,
   ContextMenuSeparator,
 } from "@/components/ui/context-menu";
+import {
+  OpenWithContextSubmenu,
+  OpenWithMenuLoader,
+  type OpenWithTargetResolver,
+} from "@/components/files/open-with/open-with";
 import {
   createContext,
   memo,
@@ -2681,6 +2686,16 @@ export const ThreadListItem: FC = () => {
               if (item.kind === "separator") {
                 return <ContextMenuSeparator key={item.key} className="bg-border" />;
               }
+              if (item.openWithResolver) {
+                return (
+                  <OpenWithContextSubmenu
+                    key={item.key}
+                    label={item.label}
+                    resolveTarget={item.openWithResolver}
+                    disabled={item.disabled}
+                  />
+                );
+              }
               const node = (
                 <ContextMenuItem
                   key={item.key}
@@ -2769,6 +2784,8 @@ type ThreadRowMenuItem =
       disabled?: boolean;
       destructive?: boolean;
       action?: ThreadRowMenuAction;
+      /** 打开方式：菜单项不直接执行，弹出/展开应用列表后再打开 */
+      openWithResolver?: OpenWithTargetResolver;
     }
   | { kind: "separator"; key: string };
 
@@ -2817,15 +2834,14 @@ const useThreadRowMenu = ({
     return base ? { cwd: base, path: sessionId } : null;
   };
 
-  const revealSessionDir = async () => {
-    if (!remoteId) return;
+  const resolveSessionDirTarget: OpenWithTargetResolver = async () => {
+    if (!remoteId) return null;
     const dir = await resolveSessionDir(remoteId);
     if (!dir) {
       toast.add({ title: "无法解析会话目录", type: "warning" });
-      return;
+      return null;
     }
-    const err = await fsReveal(dir.cwd, dir.path);
-    if (err) toast.add({ title: fsErrorText(err), type: "warning" });
+    return { cwd: dir.cwd, path: dir.path, pathKind: "directory" };
   };
 
   const copySessionPath = async () => {
@@ -2985,10 +3001,10 @@ const useThreadRowMenu = ({
             ? ([
                 {
                   kind: "item",
-                  key: "reveal",
-                  label: "在 Finder 中打开",
+                  key: "open-with",
+                  label: t("common.openWith.title"),
                   icon: FolderOpenIcon,
-                  onSelect: () => void revealSessionDir(),
+                  openWithResolver: resolveSessionDirTarget,
                 },
                 {
                   kind: "item",
@@ -3029,38 +3045,55 @@ const useThreadRowMenu = ({
   return { items, isNew };
 };
 
-/** 「…」下拉（ThreadListItemMorePrimitive）渲染端：item 定义来自
- *  useThreadRowMenu（行组件持有，右键菜单共用） */
+/** 「…」下拉渲染端：item 定义来自 useThreadRowMenu（行组件持有，右键菜单共用）。
+ *  用 Kova 的 Base UI DropdownMenu（而不是 assistant-ui 的 Radix primitive）：
+ *  只有 Base UI 菜单支持真正的二级子菜单，侧栏 ⋯ 的「打开方式」才能作为
+ *  第二层展开，而不是另开一个浮动面板。 */
 const ThreadListItemMore: FC<{ items: ThreadRowMenuItem[] }> = ({ items }) => {
   return (
-    <ThreadListItemMorePrimitive.Root sharedFocusGroup>
-      <ThreadListItemMorePrimitive.Trigger asChild>
-        <Button
-          variant="ghost"
-          size="icon"
-          data-slot="aui_thread-list-item-more"
-          // transition-colors 覆盖 Button 基类的颜色/透明度过渡：基类过渡
-          // 作用到 opacity，移开鼠标时会淡出 150ms，与瞬时恢复显示的用
-          // 时间重叠——二者必须瞬时互换，任何一侧都不允许带透明度过渡
-          className="data-[state=open]:bg-accent absolute end-1.5 top-1/2 size-6 -translate-y-1/2 p-0 opacity-0 transition-colors group-hover:opacity-100 group-has-focus-visible:opacity-100 data-[state=open]:opacity-100"
-        >
-          <MoreHorizontalIcon className="size-3.5" />
-          <span className="sr-only">More options</span>
-        </Button>
-      </ThreadListItemMorePrimitive.Trigger>
-      <ThreadListItemMorePrimitive.Content
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={
+          <Button
+            variant="ghost"
+            size="icon"
+            data-slot="aui_thread-list-item-more"
+            // transition-colors 覆盖 Button 基类的颜色/透明度过渡：基类过渡
+            // 作用到 opacity，移开鼠标时会淡出 150ms，与瞬时恢复显示的用
+            // 时间重叠——二者必须瞬时互换，任何一侧都不允许带透明度过渡
+            className="data-popup-open:bg-accent group-hover:opacity-100 group-has-focus-visible:opacity-100 data-popup-open:opacity-100 absolute end-1.5 top-1/2 size-6 -translate-y-1/2 p-0 opacity-0 transition-colors"
+          >
+            <MoreHorizontalIcon className="size-3.5" />
+            <span className="sr-only">More options</span>
+          </Button>
+        }
+      />
+      <DropdownMenuContent
         side="right"
         align="start"
         sideOffset={6}
         data-slot="aui_thread-list-item-more-content"
-        className="bg-popover text-popover-foreground data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=open]:animate-in data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=closed]:animate-out data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 z-50 min-w-56 overflow-hidden rounded-xl border p-1 shadow-lg"
+        className="w-56 rounded-xl p-1"
       >
         {items.map((item) =>
           item.kind === "separator" ? (
-            <ThreadListItemMorePrimitive.Separator
-              key={item.key}
-              className="bg-border -mx-1 my-1 h-px"
-            />
+            <DropdownMenuSeparator key={item.key} className="bg-border -mx-1 my-1" />
+          ) : item.openWithResolver ? (
+            <DropdownMenuSub key={item.key}>
+              <DropdownMenuSubTrigger
+                disabled={item.disabled}
+                className="gap-6 rounded-md px-3 py-2"
+              >
+                <span className="min-w-0 truncate">{item.label}</span>
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="w-64">
+                <OpenWithMenuLoader
+                  resolveTarget={item.openWithResolver}
+                  variant="dropdown"
+                  disabled={item.disabled}
+                />
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
           ) : item.action ? (
             item.action === "archive" ? (
               <ThreadListItemPrimitive.Archive asChild key={item.key}>
@@ -3075,8 +3108,8 @@ const ThreadListItemMore: FC<{ items: ThreadRowMenuItem[] }> = ({ items }) => {
             <MoreItemShell key={item.key} item={item} />
           ),
         )}
-      </ThreadListItemMorePrimitive.Content>
-    </ThreadListItemMorePrimitive.Root>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 };
 
@@ -3087,11 +3120,13 @@ const ThreadListItemMore: FC<{ items: ThreadRowMenuItem[] }> = ({ items }) => {
  *  ContextMenuItem）。 */
 const MoreItemShell: FC<{
   item: Extract<ThreadRowMenuItem, { kind: "item" }>;
-} & ComponentProps<typeof ThreadListItemMorePrimitive.Item>> = ({
+} & ComponentProps<typeof DropdownMenuItem>> = ({
   item,
+  onClick,
+  disabled,
   ...rest
 }) => (
-  <ThreadListItemMorePrimitive.Item
+  <DropdownMenuItem
     {...rest}
     data-slot="aui_thread-list-item-more-item"
     // 系统菜单式排版（对齐 macOS / VSCode 右键菜单）：不带行内图标、行更高、
@@ -3101,9 +3136,11 @@ const MoreItemShell: FC<{
         ? "text-destructive hover:bg-destructive/10 focus:bg-destructive/10 flex cursor-pointer items-center justify-between gap-6 rounded-md px-3 py-2 text-sm outline-none select-none"
         : "hover:bg-accent focus:bg-accent flex cursor-pointer items-center justify-between gap-6 rounded-md px-3 py-2 text-sm outline-none select-none disabled:cursor-not-allowed disabled:opacity-50"
     }
-    disabled={item.disabled}
-    onSelect={item.onSelect}
+    // Archive/Unarchive 经 asChild 注入 disabled；普通项 disabled 来自 item
+    disabled={item.disabled || disabled}
+    // Archive/Unarchive 经 asChild 注入 onClick；普通项走 item.onSelect
+    onClick={item.onSelect ?? onClick}
   >
     <span className="min-w-0 truncate">{item.label}</span>
-  </ThreadListItemMorePrimitive.Item>
+  </DropdownMenuItem>
 );

@@ -38,6 +38,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { FileEmptyArt } from "@/components/ui/empty-illustrations";
 import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
 import { FileManagerIcon } from "./file-manager-icon";
+import { OpenWithButton } from "./open-with/open-with";
 import { toast } from "@/components/ui/toast";
 import { cn } from "@/lib/utils";
 import { isDesktop } from "@/lib/desktop-env";
@@ -538,17 +539,10 @@ const ViewerBody: FC<{
             <AtSignIcon className="size-4" />
           </TooltipIconButton>
         )}
-        <TooltipIconButton
-          tooltip={t("library.common.revealInSystem")}
-          side="bottom"
-          variant="ghost"
-          size="icon"
-          className="size-8 shrink-0"
-          aria-label={t("library.common.revealInSystem")}
-          onClick={() => void reveal()}
-        >
-          <FileManagerIcon className="size-4.5" />
-        </TooltipIconButton>
+        <OpenWithButton
+          target={{ cwd, path: rel, pathKind: "file" }}
+          className="shrink-0"
+        />
       </div>
 
       {load.status === "loading" ? (

@@ -6,6 +6,7 @@ import { register, makeChannelPusher, isChannelArg, setWatchedSessions, type Cmd
 import { setupStoreCommands } from "./store";
 import { setupLoggingCommands } from "./logging";
 import { setupFsCommands } from "./fs-cmds";
+import { setupEditorsCommands } from "./editors";
 import { setupLibraryCommands } from "./library-cmds";
 import { ensureLibraryRoot } from "./library";
 import { ensureTaskWorkspaceRoot, recoverTaskWorkspaceMigrate } from "./task-workspace-root";
@@ -41,6 +42,7 @@ export function registerAllCommands(): void {
   setupStoreCommands(register);
   setupLoggingCommands(register);
   setupFsCommands(register);
+  setupEditorsCommands(register);
   // 资料库：注册命令前先确保根目录在位（用户改过位置也照样建；index.ts 里
   // initStore 先于本函数，kv 可读）。根就位后挂上变更监听（系统删除/同步盘
   // 感知，见 library-watch.ts）

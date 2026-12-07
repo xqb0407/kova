@@ -30,6 +30,7 @@ import { emitToWindows } from "./ipc";
 import { logInfo } from "./logging";
 import { shell, BrowserWindow } from "electron";
 import { spawnSync, spawn } from "node:child_process";
+import { EditorError, launchEditor } from "./editors";
 
 const MAX_LIST_ENTRIES = 5000;
 const MAX_READ_BYTES = 2 * 1024 * 1024;
@@ -801,6 +802,57 @@ export function projectReveal(args: { path: string }): unknown {
   return { ok: true };
 }
 
+/**
+ * 用指定编辑器打开文件/目录（项目 ⋯ / 会话 ⋯ / 文件树 / 文件预览的「打开方式」）。
+ *
+ * 路径闸门与 fs_reveal / project_reveal 一致：
+ * - 有 cwd：走 resolveRoot + joinRel（workspace / 任务产物 / 资料库 / 项目根）；
+ * - 无 cwd：只接受绝对路径（项目目录、设置页里的根目录）。
+ * editorId 只能命中 main 的显式定义表，renderer 不能传命令或可执行路径。
+ */
+export async function editorsOpen(args: {
+  editorId?: string;
+  cwd?: string;
+  path?: string;
+  pathKind?: string;
+}): Promise<unknown> {
+  const editorId = String(args.editorId ?? "").trim();
+  if (!editorId) return fail("unknown-editor");
+  const pathKind: "file" | "directory" =
+    args.pathKind === "directory" ? "directory" : "file";
+  const cwd = String(args.cwd ?? "").trim();
+  let target: string;
+  if (cwd) {
+    const root = resolveRoot(cwd);
+    target = joinRel(root, String(args.path ?? ""));
+    if (!existsSync(target)) return fail("not-found");
+  } else {
+    const abs = String(args.path ?? "").trim();
+    if (!/^([a-zA-Z]:[\\/]|[\\/])/.test(abs)) return fail("bad-path");
+    if (!existsSync(abs)) return fail("not-found");
+    target = abs;
+  }
+  // renderer 的 pathKind 不能当证据：按真实类型再校验一次（exists 与 stat 之间有竞态）
+  let targetStat: ReturnType<typeof statSync>;
+  try {
+    targetStat = statSync(target);
+  } catch {
+    return fail("not-found");
+  }
+  if (pathKind === "directory" && !targetStat.isDirectory()) {
+    return fail("not-a-directory");
+  }
+  if (pathKind === "file" && !targetStat.isFile()) {
+    return fail("not-a-file");
+  }
+  try {
+    await launchEditor(editorId, target, pathKind);
+    return { ok: true };
+  } catch (error) {
+    return fail(error instanceof EditorError ? error.message : "open-failed");
+  }
+}
+
 /* ------------------------------- 我的文件（task-workspace） ------------------------------- */
 
 function appTaskWorkspaceRoot(): string {
@@ -1184,6 +1236,7 @@ export function setupFsCommands(register: (name: string, fn: (args: any) => any)
   register("fs_delete", (a) => fsDelete(a));
   register("fs_reveal", (a) => fsReveal(a));
   register("project_reveal", (a) => projectReveal(a));
+  register("editors_open", (a) => editorsOpen(a));
   register("app_file_list", (a) => appFileList(a));
   register("app_file_preview", (a) => appFilePreview(a));
   register("app_file_delete", (a) => appFileDelete(a));
