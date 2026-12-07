@@ -66,6 +66,7 @@ import { usePendingQuestions } from "@/lib/pi/pi-question";
 import { useInteractionSessionId } from "@/lib/pi/pi-interaction-session";
 import { useSideChatScope } from "@/lib/side-chat/scope";
 import { Button } from "@/components/ui/button";
+import { ErrorBoundary } from "@/components/ui/error-boundary";
 import {
   AuiIf,
   ComposerPrimitive,
@@ -80,6 +81,7 @@ import {
   type ShortcutConfig,
 } from "@/lib/shortcuts";
 import {
+  AlertTriangleIcon,
   ArrowRightLeftIcon,
   ArrowUpIcon,
   CheckIcon,
@@ -395,7 +397,33 @@ export const Composer: FC<{ empty?: boolean }> = ({ empty = false }) => {
         <PromptQueueBar />
         <McpTaskStrip />
         <MissingReferencesBar />
-        <ToolApprovalCard />
+        {/* 审批卡是独立数据源渲染：单卡崩了不该带走整个主区，局部兜底后
+            聊天区仍可操作；错误仍由 ErrorBoundary 自动上报 */}
+        <ErrorBoundary
+          label="审批卡"
+          fallback={(_error, retry) => (
+            <div
+              role="alert"
+              className="border-border/60 bg-card relative z-10 mb-2 flex items-center gap-2.5 overflow-hidden rounded-2xl border px-4 py-2.5 shadow-sm"
+            >
+              <AlertTriangleIcon className="text-destructive/70 size-4 shrink-0" />
+              <p className="text-muted-foreground min-w-0 flex-1 text-xs leading-relaxed">
+                审批卡渲染失败，聊天区仍可使用。错误已记录到日志，可重试。
+              </p>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-8 shrink-0 rounded-full px-3.5"
+                onClick={retry}
+              >
+                重试
+              </Button>
+            </div>
+          )}
+        >
+          <ToolApprovalCard />
+        </ErrorBoundary>
         {/* 问答档的切档提议（模型调 ask_needs_work）：与审批卡同一族——都是
             「模型在等你拍板」，所以放在同一层、用同一套卡壳与按钮样式 */}
         <AskNeedsWorkCard />

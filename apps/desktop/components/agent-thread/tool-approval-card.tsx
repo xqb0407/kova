@@ -16,6 +16,7 @@ import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuTrigger,
@@ -439,16 +440,19 @@ const ApprovalRow: FC<{
                 <ChevronDownIcon className="size-3.5" />
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-60">
-                <DropdownMenuLabel>记住这个 MCP 工具的范围</DropdownMenuLabel>
-                <DropdownMenuItem disabled={busy} onClick={() => decide(true, true, "session")}>
-                  本会话（重启后失效）
-                </DropdownMenuItem>
-                <DropdownMenuItem disabled={busy} onClick={() => decide(true, true, "project")}>
-                  本项目（.kova/permissions.local.json）
-                </DropdownMenuItem>
-                <DropdownMenuItem disabled={busy} onClick={() => decide(true, true, "user")}>
-                  所有项目（~/.kova/permissions.json）
-                </DropdownMenuItem>
+                {/* GroupLabel 依赖 Menu.Group 上下文，裸放会抛 error #31 */}
+                <DropdownMenuGroup>
+                  <DropdownMenuLabel>记住这个 MCP 工具的范围</DropdownMenuLabel>
+                  <DropdownMenuItem disabled={busy} onClick={() => decide(true, true, "session")}>
+                    本会话（重启后失效）
+                  </DropdownMenuItem>
+                  <DropdownMenuItem disabled={busy} onClick={() => decide(true, true, "project")}>
+                    本项目（.kova/permissions.local.json）
+                  </DropdownMenuItem>
+                  <DropdownMenuItem disabled={busy} onClick={() => decide(true, true, "user")}>
+                    所有项目（~/.kova/permissions.json）
+                  </DropdownMenuItem>
+                </DropdownMenuGroup>
               </DropdownMenuContent>
             </DropdownMenu>
           ) : (
