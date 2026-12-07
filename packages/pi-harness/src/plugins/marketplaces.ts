@@ -964,6 +964,34 @@ const PLUGIN_COPY_OPTIONS = {
 } as const;
 
 /**
+ * 跨市场同名去重：插件身份是 `name@mktId`，但同一个插件名只允许有一个来源。
+ * 不同市场再装同名插件时直接拒绝；同市场重装仍按“更新”处理（目录整体替换）。
+ * 本地安装也算一个来源（`local` 伪市场）。
+ */
+export function findSameNameFromOtherSource(
+  target: { name: string; catalogName?: string },
+  marketplaceId: string,
+): InstalledPlugin | undefined {
+  const names = [target.name, target.catalogName].filter(
+    (name): name is string => typeof name === "string" && name.length > 0,
+  );
+  return scanInstalledSync().find(
+    (p) =>
+      p.mktId !== marketplaceId &&
+      names.some((name) => p.name === name || p.catalogName === name),
+  );
+}
+
+function duplicateSourceError(
+  pluginName: string,
+  conflict: InstalledPlugin,
+): Error {
+  return new Error(
+    `插件 "${pluginName}" 已从市场 "${conflict.mktName}" 安装（${conflict.pluginId}）；不同市场不能重复安装同名插件，请先卸载原来源`,
+  );
+}
+
+/**
  * 安装/更新：从市场源物化到 cache（目录直拷；git 市场从 repos 工作副本拷）。
  * 已装同 id 时整体替换（元数据重写，组件级开关不受影响）。
  * 更新（已装同 id 的普通安装）会先刷新市场源：cache 目录与 git 工作副本都可能
@@ -971,8 +999,23 @@ const PLUGIN_COPY_OPTIONS = {
  * 时也应允许把已装副本转成链接）。
  * link 模式见 InstallOptions：不拷贝、只 symlink，元数据落兄弟文件（不进源目录）。
  */
+/** 插件物化串行锁：跨市场冲突检查是 check-then-install，并发安装必须排队 */
+let installQueue: Promise<unknown> = Promise.resolve();
+function withInstallLock<T>(operation: () => Promise<T>): Promise<T> {
+  const run = installQueue.then(operation, operation);
+  installQueue = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
 export async function installPlugin(mktId: string, name: string, opts: InstallOptions = {}): Promise<InstallResult> {
   if (mktId === LOCAL_MKT_ID) return reinstallLocalPlugin(name);
+  return withInstallLock(() => installPluginUnlocked(mktId, name, opts));
+}
+
+async function installPluginUnlocked(mktId: string, name: string, opts: InstallOptions = {}): Promise<InstallResult> {
   const record = marketplaceRecordById(mktId);
   if (!record) throw new Error(`未找到市场 "${mktId}"`);
   const updating =
@@ -1007,6 +1050,18 @@ export async function installPlugin(mktId: string, name: string, opts: InstallOp
   // dirName 基准，既支持单插件仓库的根 source，也支持 ./plugins/gitlab-src。
   const manifest = parsePluginManifest(sourceRoot, { dirName: entry.name });
   cacheCatalogEntryMetadata(mktId, entry.name, manifest);
+
+  // 同市场重装是“更新”；只有当前市场还没有这个插件时才检查其他市场。
+  // 目标身份同时看 manifest.name 与目录条目名，和已装项的两个字段交叉比较。
+  const sameSourceInstalled = scanInstalledSync().some(
+    (p) =>
+      p.mktId === mktId &&
+      (p.name === manifest.name || p.catalogName === name),
+  );
+  const conflict = sameSourceInstalled
+    ? undefined
+    : findSameNameFromOtherSource({ name: manifest.name, catalogName: name }, mktId);
+  if (conflict) throw duplicateSourceError(manifest.name, conflict);
 
   const dest = installedPluginDir(mktId, manifest.name);
   let destIsLink = false;
@@ -1219,6 +1274,10 @@ async function rmWithRetry(path: string): Promise<void> {
  * installed.json 记住 sourcePath——之后的"更新"即从源目录重拷。
  */
 export async function installLocalPlugin(sourceDir: string): Promise<InstallResult> {
+  return withInstallLock(() => installLocalPluginUnlocked(sourceDir));
+}
+
+async function installLocalPluginUnlocked(sourceDir: string): Promise<InstallResult> {
   const root = resolve(sourceDir.trim());
   if (!existsSync(root) || !statSync(root).isDirectory()) {
     throw new Error(`插件目录不存在：${root}`);
@@ -1233,6 +1292,11 @@ export async function installLocalPlugin(sourceDir: string): Promise<InstallResu
 
   const dest = installedPluginDir(LOCAL_MKT_ID, manifest.name);
   const updated = lstatExists(dest);
+  // 已存在的 local 副本更新不再被跨源冲突拦住；只有新增 local 副本才拒绝
+  if (!updated) {
+    const conflict = findSameNameFromOtherSource({ name: manifest.name }, LOCAL_MKT_ID);
+    if (conflict) throw duplicateSourceError(manifest.name, conflict);
+  }
   const revision = `sig-${sha8(cacheRootSignatureOf(realRoot))}`;
   const installedAt = new Date().toISOString();
   const meta = {

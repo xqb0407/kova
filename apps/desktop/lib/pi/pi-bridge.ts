@@ -626,6 +626,8 @@ export type PiPluginDepsStatus = {
 export type PiPluginEntry = {
   pluginId: string;
   name: string;
+  /** 市场目录条目名；与清单 name 不同时 UI 需要两个身份一起判定安装态 */
+  catalogName?: string;
   /** 展示名（可中文）：UI 优先显示，缺省回退 name */
   displayName?: string;
   marketplaceId: string;

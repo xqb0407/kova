@@ -635,6 +635,54 @@ describe("市场与安装全链路", () => {
     expect(exists(installedPluginDir(record.id, "demo-pack"))).toBe(false);
   });
 
+  test("不同市场同名插件：第二次安装被拒绝", async () => {
+    seedMarket();
+    const { record: first } = await addMarketplace({
+      type: "directory",
+      path: marketRoot,
+    });
+    const { plugin } = await installPlugin(first.id, "demo-pack");
+
+    const duplicateRoot = path.join(tmp, "market-duplicate");
+    const aliasDir = path.join(duplicateRoot, "plugins", "demo-pack");
+    mkdirSync(path.join(aliasDir, ".claude-plugin"), { recursive: true });
+    // Claude 生态允许清单名 ≠ 市场条目名：目录条目叫 demo-alias，清单仍是 demo-pack
+    writeFileSync(
+      path.join(aliasDir, ".claude-plugin", "plugin.json"),
+      JSON.stringify({ name: "demo-pack", version: "1.0.0" }),
+    );
+    writeFileSync(
+      path.join(duplicateRoot, "marketplace.json"),
+      JSON.stringify({
+        name: "duplicate-market",
+        plugins: [
+          {
+            // 目录条目名故意与清单 name 不同：去重必须同时看 name/catalogName
+            name: "demo-alias",
+            version: "1.0.0",
+            source: "./plugins/demo-pack",
+          },
+        ],
+      }),
+    );
+    const { record: second } = await addMarketplace({
+      type: "directory",
+      path: duplicateRoot,
+    });
+
+    await expect(installPlugin(second.id, "demo-alias")).rejects.toThrow(
+      /不同市场不能重复安装同名插件/,
+    );
+    // 本地安装也是独立来源，同样不能复制一份同名插件
+    await expect(installLocalPlugin(demoDir)).rejects.toThrow(
+      /不同市场不能重复安装同名插件/,
+    );
+
+    await uninstallPlugin(plugin.pluginId);
+    removeMarketplace(second.id);
+    rmSync(duplicateRoot, { recursive: true, force: true });
+  });
+
   test("市场卡片图标：条目声明优先，声明失效回退清单", async () => {
     const iconRoot = path.join(tmp, "icon-market");
     const iconDir = path.join(iconRoot, "plugins", "icon-pack");

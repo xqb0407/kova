@@ -89,6 +89,7 @@ export const zhMarketplace = {
     moreActions: "更多操作",
     installAria: "安装 {name}",
     installedAria: "{name} 已安装",
+    installedElsewhere: "已在「{name}」安装，不能从其他市场重复安装",
     catalogNotLoaded: "市场目录尚未加载",
     catalogNotLoadedDesc: "刷新后即可浏览这个市场的插件。",
     emptyMarket: "该市场暂无插件",
