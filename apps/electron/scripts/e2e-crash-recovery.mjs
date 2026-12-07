@@ -48,6 +48,28 @@ const seedRecoveryMode =
     : crashRecoveryMode;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const RETRYABLE_RM_CODES = new Set(["ENOTEMPTY", "EBUSY", "EPERM", "ENOENT"]);
+/**
+ * 临时目录清理竞态：Electron 关闭后 sidecar / SQLite 句柄可能还会晚几百 ms
+ * 写入 dataDir，直接 rmSync 会 ENOTEMPTY。退避重试；最终仍失败只告警，
+ * 不能让清理把真正的用例失败掩盖成一条 ENOTEMPTY。
+ */
+async function removePathWithRetry(path, label) {
+  for (let attempt = 0; attempt < 12; attempt += 1) {
+    try {
+      rmSync(path, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      const code = error?.code;
+      if (attempt === 11 || !RETRYABLE_RM_CODES.has(code)) {
+        console.warn(`[e2e] cleanup ${label} failed (${code}): ${path}`);
+        return;
+      }
+      await sleep(100 + attempt * 100);
+    }
+  }
+}
 const fail = (message) => {
   throw new Error(message);
 };
@@ -428,7 +450,7 @@ async function removeOverlays(page) {
 }
 
 /** 启动 Electron + 等首屏 + 跳过引导，返回 app/page；appquit 场景会复用同一 dataDir 再调一次。 */
-async function launchUi(dataDir, marker, consoleErrors) {
+async function launchUi(dataDir, marker, consoleErrors, onLaunch) {
   const app = await _electron.launch({
     executablePath: electronPath,
     args: [".", "--dev"],
@@ -448,6 +470,8 @@ async function launchUi(dataDir, marker, consoleErrors) {
     },
     timeout: 60_000,
   });
+  // 首屏 / composer 失败时也要能关掉已启动的 Electron，否则残留进程会继续写 dataDir
+  onLaunch?.(app);
   const page = await app.firstWindow({ timeout: 60_000 });
   page.on("console", (m) => {
     if (m.type() === "error") consoleErrors.push(m.text().slice(0, 300));
@@ -467,11 +491,28 @@ async function launchUi(dataDir, marker, consoleErrors) {
     }
   }, appVersion);
   await page.reload({ waitUntil: "domcontentloaded" });
-  await sleep(2500);
+  // CI 上 Next dev 首编 + sidecar 启动比本地慢；固定 sleep 会在慢机上误判
+  await sleep(500);
+  // 只认主输入框的 CodeMirror，避免把其他 .cm-content 当成 composer
+  const composer = page.locator('[data-slot="aui-cm-input"] .cm-content').last();
+  try {
+    await composer.waitFor({ state: "visible", timeout: 30_000 });
+  } catch {
+    /* 下面统一报错并带正文摘要 */
+  }
+  // 等 composer 出来后再清浮层：慢 CI 上 overlay 可能晚于 500ms 挂载
   await removeOverlays(page);
-  await sleep(300);
-  const composer = page.locator(".cm-content").last();
-  if ((await composer.count()) === 0) fail("composer not found");
+  try {
+    await composer.waitFor({ state: "visible", timeout: 5_000 });
+  } catch {
+    /* 仍不可见则走下面的失败分支 */
+  }
+  if (!(await composer.isVisible().catch(() => false))) {
+    const body = await page
+      .evaluate(() => document.body.innerText.slice(0, 400))
+      .catch(() => "");
+    fail(`composer not found; body=${body}`);
+  }
   return { app, page };
 }
 
@@ -497,9 +538,13 @@ async function main() {
 
   let app;
   let page;
+  // launchUi 在 composer 等待失败时会抛错，外层 app 拿不到；holder 让 finally 仍能关掉进程
+  const launched = { app: undefined };
   const consoleErrors = [];
   try {
-    ({ app, page } = await launchUi(dataDir, marker, consoleErrors));
+    ({ app, page } = await launchUi(dataDir, marker, consoleErrors, (value) => {
+      launched.app = value;
+    }));
 
     // ---------- A: 流式中途 kill -9，自动恢复 ----------
     if (crashRecoveryMode === "auto") {
@@ -509,7 +554,7 @@ async function main() {
         if (m.event === "pi-exit") window.__e2e.piExit += 1;
       });
     });
-    await page.evaluate(() => document.querySelector(".cm-content")?.focus?.());
+    await page.evaluate(() => document.querySelector('[data-slot="aui-cm-input"] .cm-content')?.focus?.());
     await page.keyboard.type("E2E_CRASH_RECOVERY_A 请回答恢复测试", { delay: 10 });
     await page.keyboard.press("Enter");
 
@@ -536,7 +581,7 @@ async function main() {
       await newChat.click();
       await sleep(800);
     }
-    await page.evaluate(() => document.querySelector(".cm-content")?.focus?.());
+    await page.evaluate(() => document.querySelector('[data-slot="aui-cm-input"] .cm-content')?.focus?.());
     await page.keyboard.type("E2E_CRASH_RECOVERY_STOP 请回答停止测试", { delay: 10 });
     await page.keyboard.press("Enter");
     await waitFor(() => mock.state.stopRequests >= 1, "STOP request", 60_000, 200);
@@ -581,7 +626,7 @@ async function main() {
           if (m.event === "pi-exit") window.__e2e.piExit += 1;
         });
       });
-      await page.evaluate(() => document.querySelector(".cm-content")?.focus?.());
+      await page.evaluate(() => document.querySelector('[data-slot="aui-cm-input"] .cm-content')?.focus?.());
       await page.keyboard.type("E2E_CRASH_RECOVERY_MANUAL 请回答手动恢复测试", { delay: 10 });
       await page.keyboard.press("Enter");
       await waitFor(() => mock.state.manualRequests >= 1, "manual first request", 60_000, 200);
@@ -620,7 +665,7 @@ async function main() {
           if (m.event === "pi-exit") window.__e2e.piExit += 1;
         });
       });
-      await page.evaluate(() => document.querySelector(".cm-content")?.focus?.());
+      await page.evaluate(() => document.querySelector('[data-slot="aui-cm-input"] .cm-content')?.focus?.());
       await page.keyboard.type("E2E_CRASH_RECOVERY_OFF 请回答关闭测试", { delay: 10 });
       await page.keyboard.press("Enter");
       await waitFor(() => mock.state.offRequests >= 1, "off first request", 60_000, 200);
@@ -647,7 +692,7 @@ async function main() {
         "off mode rendered a recovery note",
       );
       // 再发一条真实 prompt，证明重载后的 sidecar 活着（off 不写相位账本）
-      await page.evaluate(() => document.querySelector(".cm-content")?.focus?.());
+      await page.evaluate(() => document.querySelector('[data-slot="aui-cm-input"] .cm-content')?.focus?.());
       await page.keyboard.type("E2E_CRASH_RECOVERY_OFF_ALIVE 请回答存活测试", { delay: 10 });
       await page.keyboard.press("Enter");
       await waitFor(() => mock.state.offAliveRequests >= 1, "off alive request", 45_000, 300);
@@ -662,7 +707,7 @@ async function main() {
       console.log("[e2e] off mode has no ledger / no recovery; sidecar alive");
     } else if (crashRecoveryMode === "appquit") {
       // ---------- APPQUIT: 正常退出应用 → 重启 → 只提示，手动继续 ----------
-      await page.evaluate(() => document.querySelector(".cm-content")?.focus?.());
+      await page.evaluate(() => document.querySelector('[data-slot="aui-cm-input"] .cm-content')?.focus?.());
       await page.keyboard.type("E2E_CRASH_RECOVERY_APPQUIT 请回答退出恢复测试", { delay: 10 });
       await page.keyboard.press("Enter");
       await waitFor(() => mock.state.appquitRequests >= 1, "appquit first request", 60_000, 200);
@@ -670,7 +715,9 @@ async function main() {
       await app.close();
       app = undefined;
       const relaunchMarker = `--e2e-crash-recovery=${randomUUID()}`;
-      ({ app, page } = await launchUi(dataDir, relaunchMarker, consoleErrors));
+      ({ app, page } = await launchUi(dataDir, relaunchMarker, consoleErrors, (value) => {
+        launched.app = value;
+      }));
       await sleep(4000);
       assert(
         mock.state.appquitRequests === 1,
@@ -703,7 +750,7 @@ async function main() {
           if (m.event === "pi-exit") window.__e2e.piExit += 1;
         });
       });
-      await page.evaluate(() => document.querySelector(".cm-content")?.focus?.());
+      await page.evaluate(() => document.querySelector('[data-slot="aui-cm-input"] .cm-content')?.focus?.());
       await page.keyboard.type("E2E_CRASH_RECOVERY_TOOL 请回答工具恢复测试", { delay: 10 });
       await page.keyboard.press("Enter");
 
@@ -778,12 +825,31 @@ async function main() {
     }
   } finally {
     // 无论 KEEP 与否都收掉 Electron / dev server / mock；KEEP 只保留现场数据。
-    await app?.close().catch(() => undefined);
-    stopDevServer();
-    await mock.close();
+    // 清理失败只告警：不能让 finally 的 ENOTEMPTY 覆盖掉真正的用例失败。
+    try {
+      await (app ?? launched.app)?.close();
+    } catch (error) {
+      console.warn(`[e2e] cleanup app close failed: ${error}`);
+    }
+    // sidecar 是 Electron 的子进程，可能比 app.close() 晚落盘/退出
+    await sleep(300);
+    try {
+      stopDevServer();
+    } catch (error) {
+      console.warn(`[e2e] cleanup dev server failed: ${error}`);
+    }
+    try {
+      await mock.close();
+    } catch (error) {
+      console.warn(`[e2e] cleanup mock server failed: ${error}`);
+    }
     if (!keep) {
-      rmSync(dataDir, { recursive: true, force: true });
-      rmSync(toolMarkerFile, { force: true });
+      await removePathWithRetry(dataDir, "data dir");
+      try {
+        rmSync(toolMarkerFile, { force: true });
+      } catch (error) {
+        console.warn(`[e2e] cleanup marker failed: ${error}`);
+      }
     }
   }
 }
