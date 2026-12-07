@@ -133,6 +133,7 @@ import {
 } from "@/lib/pi/pi-thread-batch";
 import { subscribeAgentEvents } from "@/lib/pi/agent-events";
 import { openPanelTab } from "@/lib/panels/panel-tabs";
+import { pinnedSessionPlaceholderBucket } from "@/lib/panels/thread-list-buckets";
 import { taskWorkspaceDir } from "@/lib/workspace/task-workspace";
 import { isDesktop } from "@/lib/desktop-env";
 import { refreshGitStatus } from "@/lib/git/git-status";
@@ -755,7 +756,8 @@ export type ThreadListProjectGroup = {
   /** 该目录命中远程项目时带上项目名（组头显示「远程」徽标） */
   remoteName?: string;
   indices: number[];
-  /** 项目置顶卡：组内会话已全部全局置顶时不显示「还没有会话」空态 */
+  /** 组内会话全部被全局置顶：项目卡保留落点，但不显示「还没有会话」，
+   *  改为提示「会话已置顶」 */
   hideEmptyHint?: boolean;
 };
 
@@ -882,6 +884,8 @@ export const useThreadListGroups = (searchQuery = ""): ThreadListGroups => {
       cwd: string;
       projectId?: string;
       indices: number[];
+      /** 组内会话全部被全局置顶：项目卡保留落点，但不显示“还没有会话”空态 */
+      hideEmptyHint?: boolean;
     };
     const buckets = new Map<string, ProjectBucket>();
     for (const index of [...searchedIndices].sort((a, b) => time(b) - time(a))) {
@@ -945,6 +949,19 @@ export const useThreadListGroups = (searchQuery = ""): ThreadListGroups => {
       // 即使它所属的项目也被置顶（项目卡里不再重复画它）
       if (pinned && !hidden) {
         pinnedProjectIndices.push(index);
+        // 会话跳出文件夹后，项目/目录卡仍要在侧栏保留落点：否则项目下
+        // 只有这一条会话时，置顶后整个项目会从「项目」分区消失
+        const placeholder = pinnedSessionPlaceholderBucket(
+          {
+            ...(boundProjectId ? { boundProjectId } : {}),
+            cwd,
+            ...(boundProjectId && rawEntity
+              ? { primaryCwd: projectPrimaryPath(rawEntity) || cwd }
+              : {}),
+          },
+          buckets,
+        );
+        if (placeholder) buckets.set(placeholder.key, placeholder);
         continue;
       }
       const projectId = boundProjectId;
@@ -959,6 +976,8 @@ export const useThreadListGroups = (searchQuery = ""): ThreadListGroups => {
           indices: [],
         };
       bucket.indices.push(index);
+      // 占位卡等到了未置顶会话：不再是“全部置顶”，恢复普通项目卡
+      if (bucket.hideEmptyHint) delete bucket.hideEmptyHint;
       buckets.set(key, bucket);
     }
 
@@ -976,6 +995,7 @@ export const useThreadListGroups = (searchQuery = ""): ThreadListGroups => {
           ...(bucket.projectId ? { projectId: bucket.projectId } : {}),
           ...(project ? { remoteName: project.name } : {}),
           indices: bucket.indices,
+          ...(bucket.hideEmptyHint ? { hideEmptyHint: true } : {}),
         };
       },
     );
@@ -2196,22 +2216,34 @@ const ProjectGroupsSection: FC<{
                       </TreeRow>
                     </ScopeRowSlot>
                   ))}
-                  {isEmptyProject && !group.hideEmptyHint && (
+                  {isEmptyProject && (
                     <TreeRow
                       position={0}
                       instant={structureChanged}
                       enter={!openDirsChanged}
                     >
                       <FluidHoverRow index={emptySlot}>
-                        <button
-                          type="button"
-                          data-slot="aui_thread-list-project-new"
-                          onClick={() => newChatInProject(group)}
-                          className="text-muted-foreground hover:bg-muted/60 pl-4 hover:text-foreground flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-ui leading-5 transition-colors"
-                        >
-                          <PlusIcon className="size-3.5 shrink-0" />
-                          {t("chat.threadList.projectEmptyHint")}
-                        </button>
+                        {group.hideEmptyHint ? (
+                          // 会话还在，只是被全局置顶平铺到上方了；不能显示
+                          // “还没有会话”，也不能让展开后的面板空白
+                          <div
+                            data-slot="aui_thread-list-project-pinned-hint"
+                            className="text-muted-foreground flex h-8 w-full items-center gap-2 ps-11 pe-2.5 text-ui leading-5"
+                          >
+                            <PinIcon className="size-3.5 shrink-0 rotate-45" />
+                            {t("chat.threadList.projectSessionsPinned")}
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            data-slot="aui_thread-list-project-new"
+                            onClick={() => newChatInProject(group)}
+                            className="text-muted-foreground hover:bg-muted/60 pl-4 hover:text-foreground flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-ui leading-5 transition-colors"
+                          >
+                            <PlusIcon className="size-3.5 shrink-0" />
+                            {t("chat.threadList.projectEmptyHint")}
+                          </button>
+                        )}
                       </FluidHoverRow>
                     </TreeRow>
                   )}
