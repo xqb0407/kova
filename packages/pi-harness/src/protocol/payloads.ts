@@ -270,6 +270,7 @@ export async function pluginsPayload(
         return {
           pluginId: p.pluginId,
           name: p.name,
+          ...(p.catalogName ? { catalogName: p.catalogName } : {}),
           ...(p.manifest.displayName ? { displayName: p.manifest.displayName } : {}),
           marketplaceId: p.mktId,
           marketplaceName: p.mktName,

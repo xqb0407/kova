@@ -255,6 +255,8 @@ type PluginCatalogState = {
   plugin: PluginEntry | null;
   update: boolean;
   busy: boolean;
+  /** 同名插件已从其他市场安装：当前市场不能再装，后端也会拒绝 */
+  conflict: PluginEntry | null;
 };
 
 /**
@@ -437,6 +439,20 @@ const PluginCatalogRow: FC<{
               <CheckIcon className="size-3.5" />
             </Button>
           )
+        ) : state.conflict ? (
+          <Button
+            size="icon-sm"
+            variant="outline"
+            disabled
+            title={t("marketplace.view.installedElsewhere", {
+              name: state.conflict.marketplaceName,
+            })}
+            aria-label={t("marketplace.view.installedElsewhere", {
+              name: state.conflict.marketplaceName,
+            })}
+          >
+            <CheckIcon className="size-3.5" />
+          </Button>
         ) : (
           <Button
             size="icon-sm"
@@ -580,6 +596,8 @@ export const MarketplaceView: FC<{
     const map = new Map<string, PluginEntry>();
     for (const p of pluginsSnap.plugins) {
       map.set(`${p.marketplaceId}:${p.name}`, p);
+      // 市场条目名与清单 name 不同时，按 catalogName 也能查到同一安装项
+      if (p.catalogName) map.set(`${p.marketplaceId}:${p.catalogName}`, p);
     }
     return map;
   }, [pluginsSnap.plugins]);
@@ -596,6 +614,13 @@ export const MarketplaceView: FC<{
           plugin: null,
           update: false,
           busy: false,
+          // 同名插件已从其他市场或本地安装：不能再从当前市场重复安装
+          conflict:
+            pluginsSnap.plugins.find(
+              (p) =>
+                p.marketplaceId !== mkt.id &&
+                (p.name === pluginName || p.catalogName === pluginName),
+            ) ?? null,
         };
       const catalogEntry = mkt.plugins.find((e) => e.name === pluginName);
       const linked = installed.linked === true;
@@ -615,9 +640,10 @@ export const MarketplaceView: FC<{
         plugin: installed,
         update,
         busy,
+        conflict: null,
       };
     },
-    [installedByKey],
+    [installedByKey, pluginsSnap.plugins],
   );
 
   /** 市场目录的浏览模型：筛选 + 搜索 → 按 category 分组（保持目录原顺序）。
@@ -630,7 +656,9 @@ export const MarketplaceView: FC<{
     }));
     const q = catalogQuery.trim().toLowerCase();
     const visible = rows.filter(({ entry, state }) => {
-      if (catalogFilter === "available" && state?.installed) return false;
+      if (catalogFilter === "available" && (state?.installed || state?.conflict)) {
+        return false;
+      }
       if (!q) return true;
       return [
         entry.name,
@@ -664,9 +692,15 @@ export const MarketplaceView: FC<{
   const availableCount = useMemo(() => {
     if (!activeMarket) return 0;
     return activeMarket.plugins.filter(
-      (e) => !installedByKey.has(`${activeMarket.id}:${e.name}`),
+      (e) =>
+        !installedByKey.has(`${activeMarket.id}:${e.name}`) &&
+        !pluginsSnap.plugins.some(
+          (p) =>
+            p.marketplaceId !== activeMarket.id &&
+            (p.name === e.name || p.catalogName === e.name),
+        ),
     ).length;
-  }, [activeMarket, installedByKey]);
+  }, [activeMarket, installedByKey, pluginsSnap.plugins]);
 
   // 预览弹窗数据：渲染期从最新快照推导（市场被移除/目录刷新即自然收敛）
   const previewMarket = previewSel
@@ -801,7 +835,16 @@ export const MarketplaceView: FC<{
               variant: "outline",
               disabled: true,
             }
-          : {
+          : previewState.conflict
+            ? {
+                label: t("marketplace.view.installedElsewhere", {
+                  name: previewState.conflict.marketplaceName,
+                }),
+                icon: <CheckIcon className="size-4" />,
+                variant: "outline",
+                disabled: true,
+              }
+            : {
               label: previewState.installed
                 ? t("marketplace.common.update")
                 : t("marketplace.common.install"),
@@ -834,7 +877,8 @@ export const MarketplaceView: FC<{
           ...(previewMarket.type === "directory" &&
           !isPseudoMarket(previewMarket.id) &&
           !previewState.update &&
-          !previewState.linked
+          !previewState.linked &&
+          !previewState.conflict
             ? [
                 {
                   label: previewState.installed
@@ -1289,7 +1333,8 @@ export const MarketplaceView: FC<{
                                 activeMarket!.type === "directory" &&
                                 !isPseudoMarket(activeMarket!.id) &&
                                 !state!.update &&
-                                !state!.linked
+                                !state!.linked &&
+                                !state!.conflict
                               }
                               onOpen={() =>
                                 setPreviewSel({
