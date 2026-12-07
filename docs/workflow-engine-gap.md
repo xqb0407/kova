@@ -17,7 +17,7 @@ Kova 的差距不在“能不能让 agent 干活”，而在**能不能把多步
 
 ### 1. Automation：触发层，不是编排层
 
-代码：`apps/sidecar/pi-agent/src/automation/`
+代码：`packages/pi-harness/src/automation/`
 
 - 任务类型：`once` / `interval` / `cron`；
 - 每个任务一条 `prompt`，触发时新建独立会话（`automation:<taskId>:<historyEntryId>`）跑完整 agent 轮次；
@@ -29,7 +29,7 @@ Kova 的差距不在“能不能让 agent 干活”，而在**能不能把多步
 
 ### 2. Subagent：执行原语，编排权在模型
 
-代码：`apps/sidecar/pi-agent/src/subagent/`
+代码：`packages/pi-harness/src/subagent/`
 
 - `Task` 启动后台 delegate；同一 assistant 消息里的多个 Task 并行；
 - `TaskWait` 支持 all / any / minCompleted / timeout；`TaskList`、`TaskStop`；
@@ -42,7 +42,7 @@ Kova 的差距不在“能不能让 agent 干活”，而在**能不能把多步
 
 ### 3. Goal：单代理自治循环，不是多步编排
 
-代码：`apps/sidecar/pi-agent/src/goal/`
+代码：`packages/pi-harness/src/goal/`
 
 - 目标 + 验收标准 + 轮次/时长/token 预算 + 证据校验 + 自动续跑；
 - 解决的是“一个目标不要中途停”，不是“多个步骤按依赖执行”。

@@ -1,0 +1,55 @@
+{
+  "name": "pi-harness",
+  "version": "0.0.1",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "description": "Kova agent harness：会话、模型、工具、审批、自动化与 ACP 运行时",
+  "exports": {
+    ".": "./src/index.ts",
+    "./main": "./src/main.ts",
+    "./codemode-worker": "./src/tools/codemode-worker.ts",
+    "./automation-entry": "./src/automation/entry.ts",
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "test": "bun test",
+    "test:goal": "bun test test/goal",
+    "test:behavior": "bun run e2e-behavior/run.ts",
+    "test:session-control": "bun run e2e-behavior/session-control.ts",
+    "test:standalone": "bun test test/e2e/standalone.e2e.test.ts",
+    "test:isolated": "bun scripts/run-tests-isolated.mjs",
+    "sim:kb": "bun run scripts/simulate-kb-tools.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "1.3.0",
+    "@earendil-works/pi-agent-core": "workspace:*",
+    "@earendil-works/pi-ai": "workspace:*",
+    "@earendil-works/pi-codemode": "1.8.0",
+    "@earendil-works/pi-schema": "1.8.0",
+    "@modelcontextprotocol/sdk": "^1.32.1",
+    "@silvia-odwyer/photon": "0.3.3",
+    "automation-core": "workspace:*",
+    "croner": "^10.0.1",
+    "fflate": "^0.8.3",
+    "ignore": "^7.0.8",
+    "knowledge-core": "workspace:*",
+    "pi-edit-match": "workspace:*",
+    "pi-protocol": "workspace:*",
+    "uhp-protocol": "workspace:*",
+    "pi-sandbox": "workspace:*",
+    "quickjs-wasi": "3.6.2",
+    "ssh2": "^1.17.0",
+    "tree-sitter-bash": "^0.25.1",
+    "web-tree-sitter": "^0.27.1",
+    "yaml": "^2.9.1",
+    "zod": "^4.6.4"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.2",
+    "@types/ssh2": "^1.15.6",
+    "ai": "7.0.92",
+    "typescript": "^5.9.3"
+  }
+}

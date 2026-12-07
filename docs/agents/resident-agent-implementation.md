@@ -177,7 +177,7 @@ habitPolicy: read-only         # read-only | workspace-write | full；习惯默�
 - `SessionRow` / `list_sessions` / `session_get` 增加 `agentId`、`kind`。
 - `list_sessions` 在 sidecar 侧默认过滤 `kind === "agent" | "agent_run"`（参照现有 `side_chat` 过滤，`handlers/sessions.ts:760-777`）；`list_agents` 自己返回常驻会话 id，不依赖主列表。
 - `packages/pi-protocol/src/payloads.ts` 的 `sessionSummarySchema`：`kind` 枚举扩展为 `"side_chat" | "agent" | "agent_run"`，新增 `agentId?: string`；`sessionSummaryOf` 同步投影。
-- 两套 hostdb 同步：`apps/electron/main/data.ts`（宿主模式）与 `apps/sidecar/pi-agent/src/storage/hostdb/local.ts`（本地/测试）。迁移用已有 `tryRename`/`ALTER TABLE ... ADD COLUMN` 模式，默认 NULL，旧库无损。
+- 两套 hostdb 同步：`apps/electron/main/data.ts`（宿主模式）与 `packages/pi-harness/src/storage/hostdb/local.ts`（本地/测试）。迁移用已有 `tryRename`/`ALTER TABLE ... ADD COLUMN` 模式，默认 NULL，旧库无损。
 - 转录 header 增加加性字段 `agentId`（恢复时以 DB 行为准，header 作为兜底）。
 
 绑定规则：
@@ -200,7 +200,7 @@ habitPolicy: read-only         # read-only | workspace-write | full；习惯默�
 
 ### 3.1 `resolveSession` 分支
 
-`apps/sidecar/pi-agent/src/sessions/resolve.ts`：
+`packages/pi-harness/src/sessions/resolve.ts`：
 
 - 增加可选入参 `agentId?: string`（`new_session`、工具、习惯 runner 共用）。
 - 新建/恢复时：
@@ -320,7 +320,7 @@ source?: "user" | "agent";   // 谁创建（agent 创建需用户同意）
 
 ### 4.2 运行
 
-`apps/sidecar/pi-agent/src/automation/runner.ts` 增加 `agentId` 分支：
+`packages/pi-harness/src/automation/runner.ts` 增加 `agentId` 分支：
 
 1. 加载 agent 定义、SOUL、MEMORY；不存在则任务失败并记录。
 2. threadId 仍为 `automation:<taskId>:<entryId>`；`resolveSession(..., agentId, { runKind: "habit" })`，`kind="agent_run"`、`parentSession=agentSessionId`。
@@ -428,7 +428,7 @@ source?: "user" | "agent";   // 谁创建（agent 创建需用户同意）
 
 ### 6.1 协议消息
 
-`apps/sidecar/pi-agent/src/protocol/protocol.ts` 增加：
+`packages/pi-harness/src/protocol/protocol.ts` 增加：
 
 ```
 list_agents                         → { agents: AgentEntry[], diagnostics }

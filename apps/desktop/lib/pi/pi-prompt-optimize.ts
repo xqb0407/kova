@@ -11,7 +11,7 @@ type OptimizeResponse = Extract<
 /**
  * 提示词优化 RPC 封装（composer「优化提示词」按钮）：
  * sidecar `optimize_prompt` 派活即返回、结果晚点用同一 reqId 发回
- * （见 apps/sidecar/pi-agent/src/protocol/handlers/optimize.ts——LLM 调用不占
+ * （见 packages/pi-harness/src/protocol/handlers/optimize.ts——LLM 调用不占
  * mgmt 串行队列），Rust 侧配对不设超时，所以这里只需把 timeoutMs 放宽到
  * 一次慢模型往返的上限；超时后 sidecar 不会重发，任务继续跑完并静默作废。
  *

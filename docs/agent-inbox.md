@@ -312,14 +312,14 @@ Inbox 日志，最后广播。Inbox 写失败不回滚源；源是权威。
 
 | 源 | 文件 / 函数 | 触发 | 写入 |
 |---|---|---|---|
-| 审批/提问挂起 | `apps/sidecar/pi-agent/src/sessions/pending-interactions.ts` `beginInteraction()` | 落 `pending_interaction` 行之后 | `upsert`：`approval` / `question`，P0，`requiresAction=true` |
+| 审批/提问挂起 | `packages/pi-harness/src/sessions/pending-interactions.ts` `beginInteraction()` | 落 `pending_interaction` 行之后 | `upsert`：`approval` / `question`，P0，`requiresAction=true` |
 | 审批/提问结算 | 同文件 `settleInteraction()` | 落 `interaction_resolved` 行之后 | `resolve`：`approved/denied/answered/cancelled` |
-| 目标状态 | `apps/sidecar/pi-agent/src/goal/goal.ts` `commitGoal()` | 落 `goal_state` 行之后、`emitGoalState()` 之前 | 按 §7.2 映射；用 fingerprint 去重，progress 变化不写 |
-| 自动化运行 | `apps/sidecar/pi-agent/src/automation/runner.ts` `runAutomationTask()` | 成功返回 / 抛错 / 超时收尾 | `upsert`：成功 P2，失败 P1；带 runId + sessionId |
-| 子代理终态 | `apps/sidecar/pi-agent/src/subagent/delegation.ts` `settleDelegation()` | `pushActivity(status)` 之后 | `upsert`：按状态 P1/P2；带 report 摘要，不写全文 |
-| 后台任务退出 | `apps/sidecar/pi-agent/src/tools/bg-tasks.ts` `observeBgToolResult()` / `refreshBgTasks()` | `running` 从 true → false | `upsert`：exitCode 0 = P2，非零 = P1 |
-| 队列暂停（v1.1） | `apps/sidecar/pi-agent/src/sessions/prompt-queue.ts` `pauseQueue()` / `resumeQueue()` | 暂停位变化 | `upsert` / `resolve` |
-| 检查点（v2） | `apps/sidecar/pi-agent/src/checkpoint/store.ts` 的轮次收尾 | 用户开启审阅 / 阈值命中 | `upsert` |
+| 目标状态 | `packages/pi-harness/src/goal/goal.ts` `commitGoal()` | 落 `goal_state` 行之后、`emitGoalState()` 之前 | 按 §7.2 映射；用 fingerprint 去重，progress 变化不写 |
+| 自动化运行 | `packages/pi-harness/src/automation/runner.ts` `runAutomationTask()` | 成功返回 / 抛错 / 超时收尾 | `upsert`：成功 P2，失败 P1；带 runId + sessionId |
+| 子代理终态 | `packages/pi-harness/src/subagent/delegation.ts` `settleDelegation()` | `pushActivity(status)` 之后 | `upsert`：按状态 P1/P2；带 report 摘要，不写全文 |
+| 后台任务退出 | `packages/pi-harness/src/tools/bg-tasks.ts` `observeBgToolResult()` / `refreshBgTasks()` | `running` 从 true → false | `upsert`：exitCode 0 = P2，非零 = P1 |
+| 队列暂停（v1.1） | `packages/pi-harness/src/sessions/prompt-queue.ts` `pauseQueue()` / `resumeQueue()` | 暂停位变化 | `upsert` / `resolve` |
+| 检查点（v2） | `packages/pi-harness/src/checkpoint/store.ts` 的轮次收尾 | 用户开启审阅 / 阈值命中 | `upsert` |
 
 **门控**：所有写入经 `inbox/store.ts` 的 `upsertInboxItem()`；`initInbox({ enabled: !isAcpMode() })`
 在 `index.ts` 初始化时调用。ACP 模式下全部 no-op。
@@ -828,17 +828,17 @@ type InboxDetail =
 |---|---|
 | 新增 `packages/pi-protocol/src/inbox.ts` | Item/State/Outcome/Filter/Action/Counts/请求应答 schema |
 | 修改 `packages/pi-protocol/src/index.ts` | 导出 |
-| 新增 `apps/sidecar/pi-agent/src/inbox/store.ts` | 日志读写、内存 reduce、用户状态、压缩、`upsertInboxItem` / `resolveInboxItem` / `expireInboxItemsForSession` |
-| 新增 `apps/sidecar/pi-agent/src/inbox/summary.ts` | `safePreview`、各 kind 的标题/摘要构造 |
-| 新增 `apps/sidecar/pi-agent/src/inbox/index.ts` | `initInbox({enabled})`、`listInbox`、`getInboxDetail`、`applyInboxAction`、`updateInboxState` |
-| 新增 `apps/sidecar/pi-agent/src/protocol/handlers/inbox.ts` | 四个命令 |
-| 修改 `apps/sidecar/pi-agent/src/protocol/protocol.ts` | 注册 handler；协议头补命令说明 |
-| 修改 `apps/sidecar/pi-agent/src/sessions/pending-interactions.ts` | `beginInteraction` / `settleInteraction` 挂钩 |
-| 修改 `apps/sidecar/pi-agent/src/sessions/transcript.ts` | 增加 `findInteractionRow(sessionId, interactionId)`：按 id 读原始 `pending_interaction` 行（已结算也可读） |
-| 修改 `apps/sidecar/pi-agent/src/protocol/handlers/interactive.ts` | 抽出 `applyToolConfirm()` 领域函数，供 inbox 复用 |
-| 修改 `apps/sidecar/pi-agent/src/index.ts` | `initInbox({ enabled: !acpMode })` |
-| 新增 `apps/sidecar/pi-agent/test/inbox/store.test.ts` | reduce/幂等/压缩/状态合并 |
-| 修改 `apps/sidecar/pi-agent/test/protocol/protocol.test.ts` | list/action/update 协议用例 |
+| 新增 `packages/pi-harness/src/inbox/store.ts` | 日志读写、内存 reduce、用户状态、压缩、`upsertInboxItem` / `resolveInboxItem` / `expireInboxItemsForSession` |
+| 新增 `packages/pi-harness/src/inbox/summary.ts` | `safePreview`、各 kind 的标题/摘要构造 |
+| 新增 `packages/pi-harness/src/inbox/index.ts` | `initInbox({enabled})`、`listInbox`、`getInboxDetail`、`applyInboxAction`、`updateInboxState` |
+| 新增 `packages/pi-harness/src/protocol/handlers/inbox.ts` | 四个命令 |
+| 修改 `packages/pi-harness/src/protocol/protocol.ts` | 注册 handler；协议头补命令说明 |
+| 修改 `packages/pi-harness/src/sessions/pending-interactions.ts` | `beginInteraction` / `settleInteraction` 挂钩 |
+| 修改 `packages/pi-harness/src/sessions/transcript.ts` | 增加 `findInteractionRow(sessionId, interactionId)`：按 id 读原始 `pending_interaction` 行（已结算也可读） |
+| 修改 `packages/pi-harness/src/protocol/handlers/interactive.ts` | 抽出 `applyToolConfirm()` 领域函数，供 inbox 复用 |
+| 修改 `packages/pi-harness/src/index.ts` | `initInbox({ enabled: !acpMode })` |
+| 新增 `packages/pi-harness/test/inbox/store.test.ts` | reduce/幂等/压缩/状态合并 |
+| 修改 `packages/pi-harness/test/protocol/protocol.test.ts` | list/action/update 协议用例 |
 
 验收：审批/提问挂起后 `list_inbox` 能看到；从 Inbox 批准/作答后原卡片与条目同时结算；
 重启后仍未结算的条目还在；ACP 模式无日志写入。
@@ -865,13 +865,13 @@ type InboxDetail =
 
 | 文件 | 改动 |
 |---|---|
-| 修改 `apps/sidecar/pi-agent/src/goal/goal.ts` | `commitGoal` 挂钩 + fingerprint 去重 |
-| 修改 `apps/sidecar/pi-agent/src/automation/runner.ts` | 成功/失败/超时写 Inbox |
-| 修改 `apps/sidecar/pi-agent/src/subagent/delegation.ts` | `settleDelegation` 写 Inbox |
-| 修改 `apps/sidecar/pi-agent/src/tools/bg-tasks.ts` | 退出转换写 Inbox |
-| 修改 `apps/sidecar/pi-agent/src/inbox/*` | 对应 summary/detail/action |
+| 修改 `packages/pi-harness/src/goal/goal.ts` | `commitGoal` 挂钩 + fingerprint 去重 |
+| 修改 `packages/pi-harness/src/automation/runner.ts` | 成功/失败/超时写 Inbox |
+| 修改 `packages/pi-harness/src/subagent/delegation.ts` | `settleDelegation` 写 Inbox |
+| 修改 `packages/pi-harness/src/tools/bg-tasks.ts` | 退出转换写 Inbox |
+| 修改 `packages/pi-harness/src/inbox/*` | 对应 summary/detail/action |
 | 修改桌面 Inbox 组件 | 详情渲染、类型筛选、分组 |
-| 新增 `apps/sidecar/pi-agent/test/inbox/sources.test.ts` | 四类源的映射矩阵 |
+| 新增 `packages/pi-harness/test/inbox/sources.test.ts` | 四类源的映射矩阵 |
 
 验收：四类终态都能出现；失败项可重跑；目标恢复后条目消失；子代理报告可打开；
 后台任务退出可见。
@@ -965,20 +965,20 @@ type InboxDetail =
 
 | 关注点 | 文件 |
 |---|---|
-| 挂起交互台账 / 转录行 | `apps/sidecar/pi-agent/src/sessions/pending-interactions.ts`、`sessions/transcript.ts` |
-| 审批/提问结算 | `apps/sidecar/pi-agent/src/protocol/handlers/interactive.ts`、`agent/modes.ts`、`mcp/mcp-tools.ts`、`tools/question-tools.ts` |
+| 挂起交互台账 / 转录行 | `packages/pi-harness/src/sessions/pending-interactions.ts`、`sessions/transcript.ts` |
+| 审批/提问结算 | `packages/pi-harness/src/protocol/handlers/interactive.ts`、`agent/modes.ts`、`mcp/mcp-tools.ts`、`tools/question-tools.ts` |
 | 挂起交互协议 | `packages/pi-protocol/src/interactions.ts` |
-| 目标状态 / 唯一出口 | `apps/sidecar/pi-agent/src/goal/goal.ts`、`goal/goal-state.ts` |
-| 自动化调度 / 运行 | `apps/sidecar/pi-agent/src/automation/runtime.ts`、`automation/runner.ts`、`packages/automation-core/src/types.ts` |
-| 子代理 | `apps/sidecar/pi-agent/src/subagent/delegation.ts`、`subagent/activity-store.ts` |
-| 后台任务 | `apps/sidecar/pi-agent/src/tools/bg-tasks.ts` |
-| 队列 | `apps/sidecar/pi-agent/src/sessions/prompt-queue.ts` |
-| 协议注册 / 流 | `apps/sidecar/pi-agent/src/protocol/protocol.ts`、`protocol/stream.ts`、`protocol/thread-events.ts` |
+| 目标状态 / 唯一出口 | `packages/pi-harness/src/goal/goal.ts`、`goal/goal-state.ts` |
+| 自动化调度 / 运行 | `packages/pi-harness/src/automation/runtime.ts`、`automation/runner.ts`、`packages/automation-core/src/types.ts` |
+| 子代理 | `packages/pi-harness/src/subagent/delegation.ts`、`subagent/activity-store.ts` |
+| 后台任务 | `packages/pi-harness/src/tools/bg-tasks.ts` |
+| 队列 | `packages/pi-harness/src/sessions/prompt-queue.ts` |
+| 协议注册 / 流 | `packages/pi-harness/src/protocol/protocol.ts`、`protocol/stream.ts`、`protocol/thread-events.ts` |
 | 远程广播白名单 | `apps/electron/main/remote.ts` |
 | 桌面交互 store | `apps/desktop/lib/pi/pi-interactions.ts`、`pi-unread-sessions.ts` |
 | Inbox 前端镜像 / 聚合 / 筛选 | `apps/desktop/lib/inbox/inbox-store.ts`、`inbox-groups.ts`、`inbox-filters.ts` |
 | Inbox 页面 / 任务行 / 详情 | `apps/desktop/components/inbox/inbox-view.tsx`、`inbox-task-row.tsx`、`inbox-detail.tsx` |
-| 外部工作项预留 | `apps/sidecar/pi-agent/src/inbox/items.ts` 的 `buildExternalInboxItem()` |
+| 外部工作项预留 | `packages/pi-harness/src/inbox/items.ts` 的 `buildExternalInboxItem()` |
 | 桌面事件总线 | `apps/desktop/lib/pi/agent-events.ts`、`wire-bus.ts` |
 | 侧栏菜单 / 主区 | `apps/desktop/components/agent-thread/clone-thread-shell.tsx`、`base.tsx` |
 | 会话打开总线 | `apps/desktop/lib/pi/open-session.ts`、`pi-thread-navigate.ts` |
@@ -991,7 +991,7 @@ type InboxDetail =
 已落地（M0–M2）：
 
 - `packages/pi-protocol/src/inbox.ts`：Item/State/Outcome/Filter/Action/Counts、四个请求应答、`inbox_changed` 帧。
-- `apps/sidecar/pi-agent/src/inbox/`：`store.ts`（journal + state + 压缩 + 广播）、`items.ts`（六类源构造器）、`summary.ts`（脱敏/截断）、`index.ts`（列表/详情/动作）。
+- `packages/pi-harness/src/inbox/`：`store.ts`（journal + state + 压缩 + 广播）、`items.ts`（六类源构造器）、`summary.ts`（脱敏/截断）、`index.ts`（列表/详情/动作）。
 - 协议 handler：`list_inbox` / `inbox_item` / `inbox_action` / `inbox_update`，已注册到 `protocol.ts`。
 - 事件源：审批/提问（含重启回放）、目标 `commitGoal` / `restoreGoal`、自动化成功/失败、
   **用户 Stop 的运行按 stopped 直接进历史**、子代理终态（stopped 同样进历史）、

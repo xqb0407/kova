@@ -4,6 +4,9 @@
  * 覆盖：pi_remote_start → HTTP 静态页可达（含 CSP 头）→ WS 未认证限次
  * → 配对码 pair 成功拿 token → authed 透传 list_sessions 且 id 往返还原
  * → 桌面专属类型被 REMOTE_DENIED 拒绝（请求级错误帧带原 id）→ 停止。
+ * 前置提醒：沙箱实例要同时设 KOVA_CREDENTIALS_FILE
+ * （如 $KOVA_DATA_DIR/shared-credentials.json）——桌面实例启动即整文件重建
+ * 用户级 ~/.kova/credentials.json，不隔离会把真实共享凭据镜像覆盖成测试数据。
  */
 import { chromium } from "playwright-core";
 import WebSocket from "ws";

@@ -408,12 +408,54 @@ export class PiClientBase implements PiClient {
         // 都无法再尝试，auto 提示会粘住。
         if (res.result !== "started" && res.result !== "already_running") {
           this.autoResumedRuns.delete(key);
+          // 拒绝路径不补快照：去重键刚被删掉，若快照仍带同一个 pendingRun，
+          // 补拉会立刻再次触发 run_resume，形成高频循环。留给下一次自然快照。
+          return;
         }
+        // 恢复受理后必须再播一次权威快照：run_resume 的 agent_start 可能早于
+        // 本端订阅建立（重启回切窗口里 subscribe 的线监听是异步挂上的）而被
+        // 丢掉；此后没有任何事件会把 runStatus 从 idle 翻回来——侧边栏（全局
+        // 运行集合）在转、输入框却停在「发送」，直到用户重新点进会话才自愈。
+        // sidecar 是先应答 started、再异步派发恢复轮，所以单次补快照可能仍抢在
+        // agent_start 之前；有界重试到快照报告 running 为止。
+        void this.refreshAfterResume(metadata.id);
       })
       .catch(() => {
         // sidecar 暂时不可用：删掉去重键，下次快照再试
         this.autoResumedRuns.delete(key);
       });
+  }
+
+  /**
+   * 恢复受理后的补快照（有界重试）。run_resume 应答早于实际派发，首次快照
+   * 可能仍是 interrupted/idle；最多等约 1.2s，快照翻成 running 即停。
+   * 只有「running 且 seq 不落后于已接收事件」的快照才派发：快照是权威覆盖，
+   * 陈旧快照会把刚流式的几个 token 回退掉；落后就继续等下一次。
+   * 仍失败就放弃——后续事件/自然快照照常兜底，不能无限轮询。
+   */
+  private async refreshAfterResume(sessionId: string): Promise<void> {
+    for (const delay of [0, 100, 300, 800]) {
+      if (delay > 0) {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, delay);
+          timer.unref?.();
+        });
+      }
+      let snapshot: PiThreadSnapshot;
+      try {
+        snapshot = await this.fetchSnapshot(sessionId);
+      } catch {
+        continue;
+      }
+      const prevSeq = this.lastSeq.get(sessionId) ?? 0;
+      if (snapshot.metadata.status !== "running") continue;
+      // 协议语义（event-seq.ts）：无 seq = 冷读未盖章，前端跳过去重判定——
+      // 不能把 undefined 当 0 误判成陈旧；只有明确落后才跳过
+      if (snapshot.seq !== undefined && snapshot.seq < prevSeq) continue;
+      this.stamps.set(sessionId, PiClientBase.fingerprint(snapshot));
+      this.dispatch(snapshot);
+      return;
+    }
   }
 
   /** 快照指纹：seq/状态/条数/末条时间戳/挂起审批数/排队数/权威工时——任一变化
