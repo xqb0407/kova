@@ -91,6 +91,8 @@ export const enMarketplace: typeof zhMarketplace = {
     moreActions: "More actions",
     installAria: "Install {name}",
     installedAria: "{name} is installed",
+    installedElsewhere:
+      "Already installed from “{name}”; a plugin can't come from two marketplaces",
     catalogNotLoaded: "Catalog not loaded yet",
     catalogNotLoadedDesc: "Refresh to browse this market's plugins.",
     emptyMarket: "No plugins in this market",

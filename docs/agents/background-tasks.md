@@ -51,7 +51,7 @@ provider 要求 toolResult 紧跟 toolCall；用户消息插队后无法再补�
 
 ## 2. 数据模型（DelegationRecord 扩展）
 
-`apps/sidecar/pi-agent/src/types.ts`：
+`packages/pi-harness/src/types.ts`：
 
 - `mode: "attached" | "detached"`（缺省 attached——老记录/磁盘回读不迁移）；
 - `groupId?`（= 父轮 turnId，P1 合批用）、`notify?`（缺省 true）、`timeoutMs?`（默认 30 分钟、上限 1 小时）、`stopReason?: "timeout"`；
@@ -188,7 +188,7 @@ sidecar 3159 pass / 0 fail（干净全量跑）、build smoke ✓；subagent+e2e
 
 | 主题 | 位置 |
 |---|---|
-| 投递通道 | `apps/sidecar/pi-agent/src/subagent/delivery.ts` |
+| 投递通道 | `packages/pi-harness/src/subagent/delivery.ts` |
 | 生命周期（mode/超时/墓碑/按会话停止） | `subagent/tools.ts`、`subagent/delegation.ts` |
 | 收敛/Stop/internal 短路 | `protocol/prompt-pipeline.ts`（收敛循环、`abortRun`、`msg.internal`） |
 | 急停命令 | `protocol/protocol.ts`（`stop_subagent` 急停区）、`protocol/handlers/sessions.ts` |

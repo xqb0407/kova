@@ -7,6 +7,9 @@
  *  2. 滚轮：拖拽区（顶栏）上滚动不再被吞（真实输入管线 mouse.wheel）；
  *  3. 拖拽管线：合成 mousedown(screenX/Y) → mousemove → 窗口真移动 → 归位；
  *  4. 非拖拽区（正文）拖动不移动窗口。
+ * 前置提醒：沙箱实例要同时设 KOVA_CREDENTIALS_FILE
+ * （如 $KOVA_DATA_DIR/shared-credentials.json）——桌面实例启动即整文件重建
+ * 用户级 ~/.kova/credentials.json，不隔离会把真实共享凭据镜像覆盖成测试数据。
  */
 import { chromium } from "playwright-core";
 

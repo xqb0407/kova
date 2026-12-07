@@ -244,38 +244,67 @@ function crossRunner(targetArch: TargetArch): string[] | null {
   return null;
 }
 
-/** 冒烟：起进程 → 写一行 ping → 等 pong。任一环不成立即构建失败（带 stderr）。 */
+/**
+ * 冒烟：起进程 → 写一行 ping → 等 pong。任一环不成立即构建失败（带 stderr）。
+ *
+ * standalone=true 时验的是 --standalone 形态：数据目录由 --data-dir 推导，
+ * 没有 PI_SESSIONS_DIR / 本地库路径等任何逐项变量，pong 之后还要确认
+ * state.db 真的落在了数据目录里。
+ */
 async function smokeCheck(
   host: string,
   binary: string,
   label: string,
   runner: string[] = [],
+  options: { standalone?: boolean } = {},
 ): Promise<void> {
-  // 必须跑**本地模式**（不注入 PI_SESSIONS_DIR）：宿主模式下 sidecar 启动即向
+  const standalone = options.standalone === true;
+  // 必须跑**无宿主模式**（不注入 PI_SESSIONS_DIR）：宿主模式下 sidecar 启动即向
   // 宿主发 host_query（加载自定义提供商），没有宿主应答就永远卡在初始化闸门，
   // 我们的 ping 排在闸门后面，永远等不到 pong。本地模式用进程内 SQLite，
   // 不碰开发机真实数据，答得也快。
-  const sandbox = resolve(pkgRoot, ".build-smoke");
+  const sandbox = resolve(pkgRoot, standalone ? ".build-smoke-standalone" : ".build-smoke");
   rmSync(sandbox, { recursive: true, force: true });
   mkdirSync(sandbox, { recursive: true });
-  const proc = Bun.spawn([...runner, binary], {
-    cwd: sandbox,
-    stdin: "pipe",
-    stdout: "pipe",
-    stderr: "pipe",
-    env: {
-      ...process.env,
-      // 两个变量都要显式清空：automation entry 优先读 KOVA_SESSIONS_DIR，
-      // 不能让开发机 shell 里偶发的值把冒烟写进真实 sessions 目录。
-      PI_SESSIONS_DIR: undefined,
-      KOVA_SESSIONS_DIR: undefined,
-      PI_DB_PATH: resolve(sandbox, "smoke.db"),
-      PI_TASK_CWD: resolve(sandbox, "task-workspace"),
-      // 编译产物必须真的能加载 shell 解析器的 WASM；失败则启动期直接崩，
-      // 让 build smoke 拦住，而不是等线上第一条命令才降级。
-      PI_SHELL_POLICY_SELFTEST: "1",
+  const proc = Bun.spawn(
+    [...runner, binary, ...(standalone ? ["--standalone", "--data-dir", sandbox] : [])],
+    {
+      cwd: sandbox,
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "pipe",
+      env: {
+        ...process.env,
+        // 两个变量都要显式清空：automation entry 优先读 KOVA_SESSIONS_DIR，
+        // 不能让开发机 shell 里偶发的值把冒烟写进真实 sessions 目录。
+        PI_SESSIONS_DIR: undefined,
+        KOVA_SESSIONS_DIR: undefined,
+        // standalone 的库/任务工作区等全部由 --data-dir 推导：逐项覆盖变量也
+        // 显式清空，否则开发机 shell 里偶发的 PI_DB_PATH 会让下面的落盘检查失真
+        ...(standalone
+          ? {
+              PI_DB_PATH: undefined,
+              PI_TASK_CWD: undefined,
+              PI_LIBRARY_ROOT: undefined,
+              PI_IDENTITY_DIR: undefined,
+              PI_MEMORY_DIR: undefined,
+              PI_CHECKPOINT_DIR: undefined,
+              PI_TRIGGERS_PATH: undefined,
+              PI_MCP_TASKS_PATH: undefined,
+              PI_SKILLS_DIR: undefined,
+              PI_PLUGINS_DIR: undefined,
+              PI_DESIGN_MD_DIR: undefined,
+            }
+          : {
+              PI_DB_PATH: resolve(sandbox, "smoke.db"),
+              PI_TASK_CWD: resolve(sandbox, "task-workspace"),
+            }),
+        // 编译产物必须真的能加载 shell 解析器的 WASM；失败则启动期直接崩，
+        // 让 build smoke 拦住，而不是等线上第一条命令才降级。
+        PI_SHELL_POLICY_SELFTEST: "1",
+      },
     },
-  });
+  );
   let stderr = "";
   void new Response(proc.stderr).text().then((t) => (stderr = t));
   const reader = proc.stdout.getReader();
@@ -300,7 +329,10 @@ async function smokeCheck(
         try {
           const frame = JSON.parse(line) as { id?: string; type?: string };
           if (frame.id === "buildcheck" && frame.type === "pong") {
-            console.log(`${label} smoke check ok (${host})`);
+            if (standalone && !existsSync(resolve(sandbox, "state.db"))) {
+              fail("--standalone 起来了，但 state.db 没落在 --data-dir 下");
+            }
+            console.log(`${label} ${standalone ? "standalone " : ""}smoke check ok (${host})`);
             return;
           }
         } catch {
@@ -339,9 +371,13 @@ async function main(): Promise<void> {
   }
   for (const binary of built) {
     await smokeCheck(triple, binary.compiledPath, binary.label, runner);
-    // ACP 冒烟只挂 sidecar（kova-worker）；automation 调度进程没有 ACP 形态
+    // ACP / standalone 冒烟只挂 sidecar（kova-worker）；automation 调度进程
+    // 没有 ACP 形态，也不单独跑 agent
     if (binary.name === "kova-worker") {
       await acpSmokeCheck(triple, binary.compiledPath, runner);
+      await smokeCheck(triple, binary.compiledPath, binary.label, runner, {
+        standalone: true,
+      });
     }
   }
 }

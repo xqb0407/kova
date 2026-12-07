@@ -16,7 +16,7 @@
 
 ### 1. 提示词行为面（质量 + 沟通，纯文本改动）
 
-**文件**：`apps/sidecar/pi-agent/src/tools/tools.ts`（`SYSTEM_PROMPT_CORE_SEGMENTS`）
+**文件**：`packages/pi-harness/src/tools/tools.ts`（`SYSTEM_PROMPT_CORE_SEGMENTS`）
 
 - `communication` 段充实：
   - 先说结论：最终消息第一句回答"发生了什么/发现了什么"，支撑细节在后。
@@ -35,7 +35,7 @@
 
 ### 2. 参数修正（消除截断，两行改动）
 
-- `apps/sidecar/pi-agent/src/model/catalog.ts`：`CUSTOM_MODEL_DEFAULTS.maxTokens` 8192 → 32768
+- `packages/pi-harness/src/model/catalog.ts`：`CUSTOM_MODEL_DEFAULTS.maxTokens` 8192 → 32768
   （主流 coding 模型真值 ≥32k；未命中目录反查的自定义端点长期按 8k 跑，长回答/大
   write 半截截断，是"产出不好"的直接来源）。
 - `apps/electron/main/tool-exec.ts`：`MAX_TOOL_OUTPUT` 16KB → 30KB
@@ -56,7 +56,7 @@
 
 ### 4. microcompact 清旧工具结果（长会话最大杠杆）
 
-**文件**：`apps/sidecar/pi-agent/src/agent/context.ts`
+**文件**：`packages/pi-harness/src/agent/context.ts`
 
 现状是单层全量压缩：触发后摘要覆盖全部历史、一条原始消息不留。成熟实现普遍是双层——
 预算吃紧时先做轻清理（旧工具结果换成占位符，保留最近几条工具结果与全部叙事消息），
@@ -79,7 +79,7 @@
 
 - `apps/electron/main/tool-exec.ts`：read 截断 `…[truncated]` → 带 offset 续读指引
   （`Use offset/limit to continue from line N, or search for a specific section`）。
-- `apps/sidecar/pi-agent/src/tools/tools.ts`：grep/glob 截断后缀加
+- `packages/pi-harness/src/tools/tools.ts`：grep/glob 截断后缀加
   "缩窄 pattern / 加 include 过滤" 提示。
   模型在截断处没有下一步指引时容易瞎猜或重复盲读——路标比额度更重要。
 

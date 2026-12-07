@@ -51,14 +51,14 @@
 
 | 文件 | 改动 |
 | --- | --- |
-| `apps/sidecar/pi-agent/src/tools/question-tools.ts` | 新增 `isPermissionSeekingQuestion`；`buildQuestionTool(threadId, getMode?)` 在执行档拦截权限类提问，返回纠正文案而不挂起；工具描述补充「问答案不是授权」 |
-| `apps/sidecar/pi-agent/src/tools/tools.ts` | `buildTools` 增加 `getMode` 闭包并传给 Question；系统提示词的 Permissions 段明确「只有审批卡是授权」 |
-| `apps/sidecar/pi-agent/src/sessions/resolve.ts` | 5 个 `buildTools` 调用点接入 `() => run.mode` / `() => projectedMode` |
-| `apps/sidecar/pi-agent/src/permissions/auto-review.ts` | medium 拒绝文案删除「去问用户」，明确禁止用 Question 申请权限 |
-| `apps/sidecar/pi-agent/src/agent/modes.ts` | review 档记录未命中常驻规则的 bash；medium deny 时转人工审批卡并附说明；high deny 不变 |
-| `apps/sidecar/pi-agent/test/tools/question-tools.test.ts` | 分类器正反例、执行档拦截、plan 档放行 |
-| `apps/sidecar/pi-agent/test/agent/modes.test.ts` | review 档 medium bash → 审批卡、无「记住」、批准后放行 |
-| `apps/sidecar/pi-agent/test/permissions/auto-review.test.ts` | medium 文案不再包含 `ask the user`，包含 Question 否定指引 |
+| `packages/pi-harness/src/tools/question-tools.ts` | 新增 `isPermissionSeekingQuestion`；`buildQuestionTool(threadId, getMode?)` 在执行档拦截权限类提问，返回纠正文案而不挂起；工具描述补充「问答案不是授权」 |
+| `packages/pi-harness/src/tools/tools.ts` | `buildTools` 增加 `getMode` 闭包并传给 Question；系统提示词的 Permissions 段明确「只有审批卡是授权」 |
+| `packages/pi-harness/src/sessions/resolve.ts` | 5 个 `buildTools` 调用点接入 `() => run.mode` / `() => projectedMode` |
+| `packages/pi-harness/src/permissions/auto-review.ts` | medium 拒绝文案删除「去问用户」，明确禁止用 Question 申请权限 |
+| `packages/pi-harness/src/agent/modes.ts` | review 档记录未命中常驻规则的 bash；medium deny 时转人工审批卡并附说明；high deny 不变 |
+| `packages/pi-harness/test/tools/question-tools.test.ts` | 分类器正反例、执行档拦截、plan 档放行 |
+| `packages/pi-harness/test/agent/modes.test.ts` | review 档 medium bash → 审批卡、无「记住」、批准后放行 |
+| `packages/pi-harness/test/permissions/auto-review.test.ts` | medium 文案不再包含 `ask the user`，包含 Question 否定指引 |
 
 ### 2.3 行为矩阵
 

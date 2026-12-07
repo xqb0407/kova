@@ -9,6 +9,9 @@
  * 前提：应用处于开发构建（browser_debug_* 命令在打包版会拒绝），且已打开一个
  * 会话（面板需要当前会话指针才能开标签）。fixture 必须位于受信根
  * （task-workspace / workspace / 资料库）内；默认写入 task-workspace。
+ * 前置提醒：沙箱实例要同时设 KOVA_CREDENTIALS_FILE
+ * （如 $KOVA_DATA_DIR/shared-credentials.json）——桌面实例启动即整文件重建
+ * 用户级 ~/.kova/credentials.json，不隔离会把真实共享凭据镜像覆盖成测试数据。
  */
 import { chromium } from "playwright-core";
 import { mkdirSync, writeFileSync } from "node:fs";

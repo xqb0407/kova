@@ -58,15 +58,15 @@ file in parts). Do not retry the same change through another shell command.
 
 ## 实现
 
-- `apps/sidecar/pi-agent/src/permissions/shell-policy.ts`
+- `packages/pi-harness/src/permissions/shell-policy.ts`
   - `tree-sitter-bash` + `web-tree-sitter`：WASM 随 sidecar 编译产物嵌入；
   - 启动闸门内 `initShellPolicy()`；解析器不可用时退回保守扫描器；
   - `classifyShellCommand(command, { cwd, roots, tempRoots })` 同步分类。
-- `apps/sidecar/pi-agent/src/agent/modes.ts`
+- `packages/pi-harness/src/agent/modes.ts`
   - `modeBeforeToolCall`：Plan / Goal 协商期拦截；
   - `gateToolCall`：Agent/Goal 正常轮在审批前拦截 `inline-edit`；
   - `subagentToolGate` 复用同一入口。
-- `apps/sidecar/pi-agent/src/tools/tools.ts`：bash 描述说明 shell 手写会被拒绝。
+- `packages/pi-harness/src/tools/tools.ts`：bash 描述说明 shell 手写会被拒绝。
 
 ## 边界
 

@@ -24,7 +24,7 @@ change so a re-vendor can replay them, and so they can be turned into upstream P
    including automation-core. Update both `NOTICE.md` and `UPSTREAM.md`.
 6. Run `bun install`, sidecar typecheck/tests, workspace typecheck, and
    `bun run build:sidecar` (includes binary smoke checks). Automation-core regression
-   tests live in `apps/sidecar/pi-agent/test/automation`, included in the sidecar suite;
+   tests live in `packages/pi-harness/test/automation`, included in the sidecar suite;
    the automation-core package itself has no test files. Sidecar typechecking needs
    ES2023 library declarations for upstream's `Array.findLast` (Bun supports it).
    Restart the app to load the rebuilt worker.
@@ -43,7 +43,7 @@ change so a re-vendor can replay them, and so they can be turned into upstream P
 2. **`src/utils/estimate.ts`** — `estimateTokens()` / `estimateMessageTokens()`: guard
    `block.text` / `block.thinking` / `block.name` with `typeof … === "string"` before
    reading `.length`. Rationale: a `{type:"text"}` block whose `text` was `undefined`
-   serializes to JSON without the field (see `apps/sidecar/pi-agent/src/sessions/transcript.ts`
+   serializes to JSON without the field (see `packages/pi-harness/src/sessions/transcript.ts`
    "内容块形状归一" comment); the unguarded `.length` threw a TypeError on every subsequent
    request and permanently poisoned the session. Marked `// KOVA:`.
    *(Candidate for upstream PR — upstream issue likely nonexistent yet.)*

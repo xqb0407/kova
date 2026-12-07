@@ -259,6 +259,8 @@ export const WorkspaceGitBranchMenu: FC<{
               <DropdownMenuLabel>
                 {t("chat.composer.repoLabel")}
               </DropdownMenuLabel>
+              {/* 固定高度自己滚：仓库多时菜单高度有界，分支段始终可达 */}
+              <div className="max-h-[min(40vh,16rem)] overflow-y-auto overscroll-contain">
               {repos.map((repo) => {
                 const stat =
                   repoStats.get(repo.cwd) ??
@@ -289,17 +291,13 @@ export const WorkspaceGitBranchMenu: FC<{
                         {stat.dirty}
                       </span>
                     ) : null}
-                    <CheckIcon
-                      className={cn(
-                        "size-3.5 shrink-0",
-                        repo.root === active.root
-                          ? "opacity-100"
-                          : "opacity-0",
-                      )}
-                    />
+                    {repo.root === active.root ? (
+                      <CheckIcon className="size-3.5 shrink-0" />
+                    ) : null}
                   </DropdownMenuItem>
                 );
               })}
+              </div>
             </DropdownMenuGroup>
             <DropdownMenuSeparator />
           </>

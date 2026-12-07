@@ -23,17 +23,17 @@ Kova 的执行层已经比较完整：会话/工具运行时、goal、子代理�
 
 | 能力 | 现状 | 关键文件 |
 |---|---|---|
-| MCP tools | 只有 `listTools` / `callTool` | `apps/sidecar/pi-agent/src/mcp/mcp-manager.ts` |
+| MCP tools | 只有 `listTools` / `callTool` | `packages/pi-harness/src/mcp/mcp-manager.ts` |
 | MCP SDK | 实际安装 `1.32.1`，`package.json` 仍写 `^1.30.0` | `apps/sidecar/pi-agent/package.json` |
 | MCP 市场 | 官方 Registry 远程服务器，一键保存为 HTTP MCP | `apps/desktop/lib/mcp/mcp-market.ts`、`apps/desktop/components/marketplace/mcp-market.tsx` |
 | MCP 安全 | OAuth 2.1、stdio secret env、审计、子代理 `mcpServers` 白名单 | `mcp-oauth.ts`、`mcp-secrets.ts`、`mcp-audit.ts`、`subagent/capabilities.ts` |
-| ACP | 只有 server（stdio JSON-RPC） | `apps/sidecar/pi-agent/src/acp/` |
-| 子代理 | Task / TaskWait / SendMessage / resume / activity / 审批链 | `apps/sidecar/pi-agent/src/subagent/` |
-| 自动化 | cron / interval / once、补跑、并发队列、独立调度进程 | `apps/sidecar/pi-agent/src/automation/`、`packages/automation-core/` |
+| ACP | 只有 server（stdio JSON-RPC） | `packages/pi-harness/src/acp/` |
+| 子代理 | Task / TaskWait / SendMessage / resume / activity / 审批链 | `packages/pi-harness/src/subagent/` |
+| 自动化 | cron / interval / once、补跑、并发队列、独立调度进程 | `packages/pi-harness/src/automation/`、`packages/automation-core/` |
 | 常驻 | macOS 关闭窗口不退出；Windows 托盘；Linux 退出 | `apps/electron/main/index.ts`、`window.ts`、`tray.ts` |
-| 会话分叉 | `fork_session` 复制转录 | `apps/sidecar/pi-agent/src/protocol/handlers/sessions.ts` |
+| 会话分叉 | `fork_session` 复制转录 | `packages/pi-harness/src/protocol/handlers/sessions.ts` |
 | 检查点 | 影子 git 整轮快照 + 逐文件所有权 | `apps/electron/main/git.ts`、`checkpoint/store.ts` |
-| Memory | Markdown + 关键词检索，默认关闭 | `apps/sidecar/pi-agent/src/agent/memory.ts` |
+| Memory | Markdown + 关键词检索，默认关闭 | `packages/pi-harness/src/agent/memory.ts` |
 | Workflow | 只有差距分析 | `docs/workflow-engine-gap.md` |
 | Bot Team | 只有设计稿 | `docs/agents/bot-team.md` |
 | Computer use | 浏览器工具 + 屏幕截图；无桌面控制 | `tools/browser-tools.ts`、`tools/screenshot-tool.ts` |
@@ -70,9 +70,9 @@ Kova 的执行层已经比较完整：会话/工具运行时、goal、子代理�
 
 修改：
 
-- `apps/sidecar/pi-agent/src/mcp/mcp-manager.ts`
-- `apps/sidecar/pi-agent/src/mcp/mcp-cache.ts`
-- `apps/sidecar/pi-agent/src/mcp/mcp-output-guard.ts`
+- `packages/pi-harness/src/mcp/mcp-manager.ts`
+- `packages/pi-harness/src/mcp/mcp-cache.ts`
+- `packages/pi-harness/src/mcp/mcp-output-guard.ts`
 - 新增 `packages/pi-protocol/src/mcp.ts` 共享类型；旧 MCP 类型暂留 `apps/desktop/lib/pi/pi-bridge.ts`
 
 工作项：
@@ -99,9 +99,9 @@ Kova 的执行层已经比较完整：会话/工具运行时、goal、子代理�
 
 修改：
 
-- `apps/sidecar/pi-agent/src/mcp/mcp-tools.ts`
-- `apps/sidecar/pi-agent/src/protocol/handlers/mcp.ts`
-- `apps/sidecar/pi-agent/src/protocol/protocol.ts`
+- `packages/pi-harness/src/mcp/mcp-tools.ts`
+- `packages/pi-harness/src/protocol/handlers/mcp.ts`
+- `packages/pi-harness/src/protocol/protocol.ts`
 - `apps/desktop/lib/pi/pi-bridge.ts`
 - `apps/desktop/lib/mcp/mcp.ts`
 
@@ -131,7 +131,7 @@ Kova 的执行层已经比较完整：会话/工具运行时、goal、子代理�
 
 ### 5.3 Elicitation
 
-新增 `apps/sidecar/pi-agent/src/mcp/elicitation.ts`。
+新增 `packages/pi-harness/src/mcp/elicitation.ts`。
 
 - 创建 `Client` 时 advertise `elicitation: { form: {} }`。
 - 用 `AsyncLocalStorage` 把当前 `threadId/sessionId` 绑定到 MCP 调用；服务器发 `elicitation/create` 时据此找会话。
@@ -197,8 +197,8 @@ verified: boolean,
 
 新增：
 
-- `apps/sidecar/pi-agent/src/mcp/mcp-tasks.ts`
-- `apps/sidecar/pi-agent/src/mcp/mcp-task-store.ts`
+- `packages/pi-harness/src/mcp/mcp-tasks.ts`
+- `packages/pi-harness/src/mcp/mcp-task-store.ts`
 
 使用 SDK `client.experimental.tasks`，但包一层自己的 adapter，避免 experimental API 直接散落。
 
@@ -275,11 +275,11 @@ acpAgent: claude-code
 
 新增：
 
-- `apps/sidecar/pi-agent/src/acp/client/connection.ts`
-- `apps/sidecar/pi-agent/src/acp/client/manager.ts`
-- `apps/sidecar/pi-agent/src/acp/client/translate.ts`
-- `apps/sidecar/pi-agent/src/acp/client/presets.ts`
-- `apps/sidecar/pi-agent/src/subagent/external-run.ts`
+- `packages/pi-harness/src/acp/client/connection.ts`
+- `packages/pi-harness/src/acp/client/manager.ts`
+- `packages/pi-harness/src/acp/client/translate.ts`
+- `packages/pi-harness/src/acp/client/presets.ts`
+- `packages/pi-harness/src/subagent/external-run.ts`
 
 实现：
 

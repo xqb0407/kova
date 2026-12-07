@@ -6,7 +6,7 @@
 > 均需 patch，已全部注册。
 >
 > 2026-10-17（pi 1.3.0 升级）：`pi-agent-core` 1.0.0 移除了 experimental harness，
-> compaction/skills 代码已迁到 `apps/sidecar/pi-agent/src/vendor/pi-harness/`
+> compaction/skills 代码已迁到 `packages/pi-harness/src/vendor/pi-harness/`
 > （见该目录 NOTICE.md）。`pi-agent-core` 的 patch 因此删除；同类守卫改由 vendored
 > `estimateTokens` 承担。`pi-ai` patch 已重生成到 1.3.0。
 >
