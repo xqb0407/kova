@@ -86,6 +86,7 @@ import {
   ContextMenuLabel,
   ContextMenuSeparator,
 } from "@/components/ui/context-menu";
+import { OpenWithContextSubmenu } from "@/components/files/open-with/open-with";
 import {
   Dialog,
   DialogContent,
@@ -1487,6 +1488,11 @@ export const FileExplorer: FC<FileExplorerProps> = ({
                   </>
                 )}
                 <ContextMenuSeparator className="bg-border" />
+                {rootCwd ? (
+                  <OpenWithContextSubmenu
+                    target={{ cwd: rootCwd, path: "", pathKind: "directory" }}
+                  />
+                ) : null}
                 <MenuItem onClick={() => void reveal("")}>
                   {t("library.common.reveal")}
                 </MenuItem>
@@ -1539,6 +1545,9 @@ export const FileExplorer: FC<FileExplorerProps> = ({
                 )}
                 {fileMenuPrefix?.(menu.rel, menu.name)}
                 <ContextMenuSeparator className="bg-border" />
+                <OpenWithContextSubmenu
+                  target={{ cwd: rootCwd, path: menu.rel, pathKind: "file" }}
+                />
                 <MenuItem onClick={() => void reveal(menu.rel)}>
                   {t("library.explorer.revealInExplorer")}
                 </MenuItem>
@@ -1595,6 +1604,9 @@ export const FileExplorer: FC<FileExplorerProps> = ({
                   </MenuItem>
                 )}
                 <ContextMenuSeparator className="bg-border" />
+                <OpenWithContextSubmenu
+                  target={{ cwd: rootCwd, path: menu.rel, pathKind: "directory" }}
+                />
                 <MenuItem onClick={() => void reveal(menu.rel)}>
                   {t("library.explorer.revealInExplorer")}
                 </MenuItem>

@@ -25,7 +25,7 @@
 | 钩子 | `hooks` | JSON 文件 | 在 agent 生命周期事件上跑命令（可阻断） |
 | 子智能体 | `subagents` | YAML 目录 | 预置的子代理定义（`@` 提及调用） |
 
-清单解析见 `apps/sidecar/pi-agent/src/plugins/manifest.ts`，安装/市场见
+清单解析见 `packages/pi-harness/src/plugins/manifest.ts`，安装/市场见
 `marketplaces.ts`，运行时读模型见 `store.ts`，面板桥协议见
 `apps/desktop/lib/plugins/ui-plugin-bridge.ts`。
 
@@ -135,7 +135,7 @@ description: 把会议纪要整理成「行动项 / 负责人 / 截止时间」�
 3. 截止时间原文没给就留空，并在表格后列出「需要确认的时间点」。
 ```
 
-frontmatter 规则（`apps/sidecar/pi-agent/src/skills/docs.ts`）：
+frontmatter 规则（`packages/pi-harness/src/skills/docs.ts`）：
 
 - `name` 与 `description` 必填；`description` 决定**什么时候触发**，写触发场景而不是功能清单；
 - `name` ≤ 64 字符，`description` ≤ 1024 字符，正文不能为空，整份文件 ≤ 128 KiB；
@@ -171,7 +171,7 @@ JSON-RPC（NDJSON，一行一条消息），不要求 MCP SDK。
 }
 ```
 
-插件层支持三个占位符（`apps/sidecar/pi-agent/src/mcp/mcp-config.ts`）：
+插件层支持三个占位符（`packages/pi-harness/src/mcp/mcp-config.ts`）：
 
 | 占位符 | 展开为 |
 | --- | --- |

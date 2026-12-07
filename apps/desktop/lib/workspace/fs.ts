@@ -257,15 +257,21 @@ async function fsWriteCommand(
     | "fs_delete"
     | "fs_reveal"
     /** 侧栏项目目录定位：只做绝对路径 + 目录存在校验（见 main 的 project_reveal） */
-    | "project_reveal",
+    | "project_reveal"
+    /** 打开方式：本机编辑器，远程 workspace 不可用 */
+    | "editors_open",
   args: Record<string, string>,
 ): Promise<string | null> {
   if (!isDesktop()) return "not-desktop";
-  // 远程项目：写操作走 SSH（路径收敛在远端工作区内）；reveal 类明确不支持
+  // 远程项目：写操作走 SSH（路径收敛在远端工作区内）；reveal / 打开方式明确不支持
   const cwd = args.cwd ?? "";
-  const revealOnly = cmd === "fs_reveal" || cmd === "project_reveal";
-  if (revealOnly) {
-    const probePath = cmd === "project_reveal" ? args.path ?? "" : cwd;
+  const localOnly =
+    cmd === "fs_reveal" || cmd === "project_reveal" || cmd === "editors_open";
+  if (localOnly) {
+    const probePath =
+      cmd === "project_reveal" || (cmd === "editors_open" && !cwd)
+        ? args.path ?? ""
+        : cwd;
     if (probePath && (await remoteProjectFor(probePath))) return "not-supported";
   } else if (cwd && (await remoteProjectFor(cwd))) {
     const type = REMOTE_WRITE_CMD[cmd];
@@ -400,6 +406,26 @@ export function projectReveal(path: string): Promise<string | null> {
   return fsWriteCommand("project_reveal", { path });
 }
 
+export interface OpenWithTarget {
+  /** workspace 相对路径时提供；省略则 path 用绝对路径 */
+  cwd?: string;
+  path: string;
+  pathKind?: "file" | "directory";
+}
+
+/** 用指定编辑器打开文件/目录（远程 workspace 返回 not-supported） */
+export function openWithEditor(
+  editorId: string,
+  target: OpenWithTarget,
+): Promise<string | null> {
+  return fsWriteCommand("editors_open", {
+    editorId,
+    cwd: target.cwd ?? "",
+    path: target.path,
+    pathKind: target.pathKind ?? "file",
+  });
+}
+
 /** 错误码 → 提示文案（fs.rs 写命令统一返回短码） */
 export function fsErrorText(code: string): string {
   // 短码 → 词典键（文案在 common.fsErrors，随语言切换即时生效）
@@ -418,6 +444,8 @@ export function fsErrorText(code: string): string {
     "move-failed": "moveFailed",
     "delete-failed": "deleteFailed",
     "open-failed": "openFailed",
+    "unknown-editor": "unknownEditor",
+    "editor-not-installed": "editorNotInstalled",
     "reveal-failed": "revealFailed",
     "not-desktop": "notDesktop",
     "bad-base64": "badBase64",

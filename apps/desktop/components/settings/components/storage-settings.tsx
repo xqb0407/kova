@@ -40,7 +40,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { Segmented } from "@/components/custom-ui/segmented";
 import { SettingRow } from "@/components/custom-ui/setting-row";
 import { toast } from "@/components/ui/toast";
-import { FolderOpenIcon, HardDriveIcon, Loader2Icon, RefreshCwIcon, Trash2Icon } from "lucide-react";
+import { HardDriveIcon, Loader2Icon, RefreshCwIcon, Trash2Icon } from "lucide-react";
 import { useT } from "@/lib/i18n";
 import { isDesktop } from "@/lib/desktop-env";
 import { isSessionRunning, subscribeRunningSessions } from "@/lib/pi/pi-running";
@@ -58,7 +58,7 @@ import {
 } from "@/lib/resource/api";
 import { diskUsedPct, formatBytes, shortenHome } from "@/lib/resource/format";
 import type { Category, SessionUsage, Storage } from "@/lib/resource/types";
-import { fsErrorText, projectReveal } from "@/lib/workspace/fs";
+import { OpenWithButton } from "@/components/files/open-with/open-with";
 import { cn } from "@/lib/utils";
 
 /** 「清理全部缓存」覆盖的类目：不含浏览器站点数据（会退出登录）与会话 */
@@ -259,12 +259,6 @@ export const StorageSettings: FC = () => {
   const initialLoading = !storage && categories.length === 0;
   const displayTotal = storage?.totalBytes ?? sumBytes(categories);
 
-  const reveal = useCallback(async (path: string | undefined) => {
-    if (!path) return;
-    const err = await projectReveal(path);
-    if (err) toast.error(fsErrorText(err));
-  }, []);
-
   const requestClean = useCallback(
     (category: Category) => {
       setRetention(category.defaultRetentionDays ?? 0);
@@ -421,15 +415,12 @@ export const StorageSettings: FC = () => {
               label={t("settings.storage.dataDir")}
               desc={storage ? shortenHome(storage.dataDir) : "—"}
             >
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={!storage}
-                onClick={() => void reveal(storage?.dataDir)}
-              >
-                <FolderOpenIcon className="size-4" />
-                {t("settings.storage.open")}
-              </Button>
+              {storage?.dataDir ? (
+                <OpenWithButton
+                  target={{ path: storage.dataDir, pathKind: "directory" }}
+                  labelText={t("settings.storage.open")}
+                />
+              ) : null}
             </SettingRow>
 
             <div className="px-3 py-2">
@@ -658,16 +649,12 @@ export const StorageSettings: FC = () => {
                 hint={categoryHint(t, category.id, category.hint)}
                 bytes={category.bytes}
                 actions={
-                  <Button
-                    size="xs"
-                    variant="ghost"
-                    disabled={!category.paths[0]}
-                    aria-label={`${t("settings.storage.open")} ${labelOf(category)}`}
-                    onClick={() => void reveal(category.paths[0])}
-                  >
-                    <FolderOpenIcon className="size-3.5" />
-                    {t("settings.storage.open")}
-                  </Button>
+                  category.paths[0] ? (
+                    <OpenWithButton
+                      target={{ path: category.paths[0], pathKind: "directory" }}
+                      labelText={t("settings.storage.open")}
+                    />
+                  ) : null
                 }
               />
             ))}

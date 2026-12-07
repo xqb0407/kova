@@ -4,6 +4,9 @@
  * 阶段1：kv workspace 指向仓库 → probe/status/log/graph/branches/checkpoint_create
  * 中途（Node 侧）：写文件（检查点之后的外部改动）
  * 阶段2：checkpoint diff 必须列出该文件与 patch；restore 后文件内容回到检查点时刻。
+ * 前置提醒：沙箱实例要同时设 KOVA_CREDENTIALS_FILE
+ * （如 $KOVA_DATA_DIR/shared-credentials.json）——桌面实例启动即整文件重建
+ * 用户级 ~/.kova/credentials.json，不隔离会把真实共享凭据镜像覆盖成测试数据。
  */
 import { chromium } from "playwright-core";
 import { readFileSync, writeFileSync, appendFileSync } from "node:fs";

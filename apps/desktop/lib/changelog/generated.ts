@@ -4,6 +4,36 @@ import type { ChangelogEntry } from "./types";
 
 export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
   {
+    "version": "1.3.0",
+    "date": "2026-12-07",
+    "intro": null,
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "Standalone 运行模式：同一份 `kova-worker` 可用 `--standalone` 脱离桌面宿主独立运行，数据落在自己的目录；Ctrl-C / 终止信号走与 shutdown 相同的优雅退出路径，结算在飞轮次、回收后台任务并冲刷输出",
+          "打开方式：项目、会话、文件树、文件预览与设置页统一接入；主进程按编辑器 id 动态探测本机已安装编辑器，图标在运行时提取（不内置品牌资产）；菜单改为二级子菜单，工具栏用合并的 split button，并记住上次选择"
+        ]
+      },
+      {
+        "title": "Changed",
+        "items": [
+          "运行时抽出为 `pi-harness` workspace 包，sidecar 退化为薄入口；桌面 host、ACP 与本地直跑行为不变",
+          "移除不再随产品分发、也无代码引用的内置设计主题资产（design-md）"
+        ]
+      },
+      {
+        "title": "Fixed",
+        "items": [
+          "修复应用重启后自动恢复的运行态停在「发送」：run_resume 受理后补播权威快照，并用水位保护避免陈旧快照回退流式内容（无 seq 快照不再误判为陈旧）",
+          "修复内置浏览器页面 attach 后立刻弹 alert 时可能回落 Chromium 原生框的竞态：主进程在 did-attach-webview 时提前登记 dialog guest",
+          "修复不同市场存在同名插件时仍可重复安装：物化前交叉检查来源并串行加锁，目录行与预览主操作在已有其他来源时禁用",
+          "修复 Git 分支菜单仓库段没有高度上限：补自滚，且只给当前仓库显示勾选"
+        ]
+      }
+    ]
+  },
+  {
     "version": "1.2.15",
     "date": "2026-12-06",
     "intro": null,
@@ -591,6 +621,36 @@ export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
 ];
 
 export const CHANGELOG_ENTRIES_EN: readonly ChangelogEntry[] = [
+  {
+    "version": "1.3.0",
+    "date": "2026-12-07",
+    "intro": null,
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "Standalone mode: the same `kova-worker` binary can run without a desktop host via `--standalone`, with its own data directory; Ctrl-C / termination signals take the same graceful shutdown path, settling in-flight runs, reaping background tasks, and flushing output",
+          "Open With: unified across projects, sessions, the file tree, file preview, and Settings; the main process probes installed editors by id at runtime and extracts icons at runtime (no bundled brand assets); menus use a second-level submenu and the toolbar uses a merged split button, remembering the last choice"
+        ]
+      },
+      {
+        "title": "Changed",
+        "items": [
+          "The runtime is extracted into the `pi-harness` workspace package and the sidecar becomes a thin entry point; desktop host, ACP, and local direct-run behavior are unchanged",
+          "Removed the unreferenced built-in design-theme assets (`design-md`)"
+        ]
+      },
+      {
+        "title": "Fixed",
+        "items": [
+          "Fixed the running state being stuck on \"Send\" after an automatic resume following an app restart: `run_resume` now replays the authoritative snapshot, with a watermark guard preventing stale snapshots from rolling back streamed content (snapshots without a seq are no longer treated as stale)",
+          "Fixed a race where a page alert fired right after the embedded browser guest attached could fall back to Chromium's native dialog: the main process now registers the dialog guest early on `did-attach-webview`",
+          "Fixed duplicate installation of plugins with the same name from different marketplaces: sources are cross-checked and serialized before materialization, and catalog rows / primary preview actions are disabled when another source already provides the plugin",
+          "Fixed the Git branch menu's repository section having no height limit: it now scrolls, and the check mark only renders for the current repository"
+        ]
+      }
+    ]
+  },
   {
     "version": "1.2.15",
     "date": "2026-12-06",

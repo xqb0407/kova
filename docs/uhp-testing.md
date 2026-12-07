@@ -40,9 +40,9 @@ bun run typecheck
 | 契约单测 | `packages/uhp-protocol/test/ids.test.ts` | `resp_`/`chrn_`/`hsess_`/`file_`/`cntr_`、discovery |
 | Server 单测 | `apps/electron/test/uhp-core.test.ts` | 配置归一、模型投影、constant-time auth、multipart、zip |
 | Server 集成 | `apps/electron/test/uhp-server.test.ts` | discovery、auth、版本、harness/model、非流式/流式、取消、续接、上传、预算、产物、usage、并发上限、cwd/file 安全、Unicode 下载、stop |
-| Client 单测 | `apps/sidecar/pi-agent/test/uhp/client.test.ts` | discovery、SSE 消费、错误 envelope |
-| Client 集成 | `apps/sidecar/pi-agent/test/uhp/uhp-run.test.ts` | 外部 SSE → `SubagentActivityItem` → report、未配置服务器 |
-| 子代理定义 | `apps/sidecar/pi-agent/test/subagent/uhp-definition.test.ts` | `backend: uhp`、无 tools、YAML 往返 |
+| Client 单测 | `packages/pi-harness/test/uhp/client.test.ts` | discovery、SSE 消费、错误 envelope |
+| Client 集成 | `packages/pi-harness/test/uhp/uhp-run.test.ts` | 外部 SSE → `SubagentActivityItem` → report、未配置服务器 |
+| 子代理定义 | `packages/pi-harness/test/subagent/uhp-definition.test.ts` | `backend: uhp`、无 tools、YAML 往返 |
 | UI | `apps/desktop/lib/i18n/keys.test.ts` 等 | UHP 设置页/子代理编辑器 key 对齐与表单保留 |
 
 Server 集成测试用一个 fake `UhpBridge` + 内存 store，不需要 Electron、SQLite、模型凭据或 sidecar 进程。启停、SSE、上传、产物、预算、取消都在测试里可控。

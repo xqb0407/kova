@@ -26,7 +26,7 @@ const scriptDir = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(scriptDir, "../../..");
 const electronDir = join(repo, "apps", "electron");
 const sidecarDir = join(repo, "apps", "sidecar", "pi-agent");
-const fakeServer = join(sidecarDir, "test", "fake-mcp-server.mjs");
+const fakeServer = join(repo, "packages", "pi-harness", "test", "fake-mcp-server.mjs");
 const devUrl = process.env.KOVA_DEV_URL ?? "http://localhost:3000";
 const keep = process.env.KEEP === "1";
 
@@ -258,6 +258,9 @@ async function launch(dataDir, env) {
     env: {
       ...process.env,
       KOVA_DATA_DIR: dataDir,
+      // 桌面启动即整文件重建 ~/.kova/credentials.json（用户级导出）：E2E 必须指到
+      // 沙箱里，否则会把开发机真实的共享凭据镜像覆盖成测试数据
+      KOVA_CREDENTIALS_FILE: join(dataDir, "shared-credentials.json"),
       KOVA_WORKER_BIN: bunBin,
       KOVA_WORKER_ARGS: JSON.stringify(["src/index.ts"]),
       KOVA_WORKER_CWD: sidecarDir,

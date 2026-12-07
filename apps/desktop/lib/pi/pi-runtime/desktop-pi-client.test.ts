@@ -21,6 +21,9 @@ type ListenFn = (event: EventLike) => void;
 let chunkCbs: ListenFn[] = [];
 let snapshotReply: unknown = null;
 let snapshotCalls = 0;
+/** run_resume 请求计数与应答（崩溃恢复补快照回归用） */
+let resumeCalls = 0;
+let resumeReply: unknown = { type: "run_resume", result: "started" };
 let promptArgs: Record<string, unknown> | null = null;
 /** pi_watch_sessions 的上报历史（主进程按窗口裁剪增量用） */
 let watchCalls: string[][] = [];
@@ -29,10 +32,18 @@ mockModule("@/desktop-bridge/core", () => ({
   invoke: (cmd: string, args?: Record<string, unknown>) => {
     if (cmd === "pi_request") {
       const payload = (args?.payload ?? {}) as { type?: string };
+      if (payload.type === "run_resume") {
+        resumeCalls += 1;
+        return Promise.resolve(JSON.stringify(resumeReply));
+      }
       if (payload.type === "thread_snapshot") {
         snapshotCalls += 1;
+        const reply =
+          typeof snapshotReply === "function"
+            ? (snapshotReply as (call: number) => unknown)(snapshotCalls)
+            : snapshotReply;
         return new Promise((resolve) =>
-          setTimeout(() => resolve(JSON.stringify(snapshotReply)), 0),
+          setTimeout(() => resolve(JSON.stringify(reply)), 0),
         );
       }
       return Promise.resolve(JSON.stringify({ type: "sessions", sessions: [] }));
@@ -1112,5 +1123,181 @@ describe("DesktopPiClient deleteThread 启动回切指针清扫", () => {
 
     expect(piResumableStorage.getStreamId("sess-del")).toBeNull();
     expect(piResumableStorage.peekEntries()).toEqual([]);
+  });
+});
+
+describe("DesktopPiClient 崩溃恢复的补快照", () => {
+  test("run_resume 受理后补播权威快照：运行态不停在 idle（重启回切回归）", async () => {
+    // 复现时序：冷读快照 = idle + pendingRun(auto) → maybeAutoResume 发出
+    // run_resume → 受理后 agent_start 可能先于本端订阅建立而丢失 → 若不补拉
+    // 快照，runStatus 永远停在 idle（侧边栏在转、输入框却是「发送」）。
+    snapshotCalls = 0;
+    resumeCalls = 0;
+    snapshotReply = (call: number) =>
+      call === 1
+        ? {
+            type: "thread_snapshot",
+            snapshot: {
+              metadata: {
+                id: "s1",
+                status: "idle",
+                pendingRun: { runId: "run-1", recovery: "auto" },
+              },
+              messages: [],
+              seq: 1,
+            },
+          }
+        : call === 2
+          ? // 应答早于派发：这一次快照可能仍是 idle，必须继续重试
+            {
+              type: "thread_snapshot",
+              snapshot: {
+                metadata: { id: "s1", status: "idle" },
+                messages: [],
+                seq: 2,
+              },
+            }
+          : // 派发已生效：sidecar 在跑
+            { type: "thread_snapshot", snapshot: runningSnapshot("recovered") };
+
+    const events: PiClientEvent[] = [];
+    const cbIndex = chunkCbs.length;
+    void cbIndex;
+    const client = new DesktopPiClient();
+    client.subscribe("s1", (e) => events.push(e));
+
+    // 等第一份快照 → run_resume → 有界重试（0/100/300ms）直到快照 running
+    await new Promise((r) => setTimeout(r, 600));
+
+    expect(resumeCalls).toBe(1);
+    expect(snapshotCalls).toBeGreaterThanOrEqual(3);
+    const snapshots = events.filter(
+      (e): e is Extract<PiClientEvent, { type: "snapshot" }> => e.type === "snapshot",
+    );
+    expect(snapshots.at(-1)?.snapshot.metadata.status).toBe("running");
+  });
+});
+
+describe("DesktopPiClient 崩溃恢复拒绝路径", () => {
+  test("恢复被拒绝时不补快照，避免与同一 pendingRun 形成循环", async () => {
+    snapshotCalls = 0;
+    resumeCalls = 0;
+    snapshotReply = () => ({
+      type: "thread_snapshot",
+      snapshot: {
+        metadata: {
+          id: "s1",
+          status: "idle",
+          pendingRun: { runId: "run-1", recovery: "auto" },
+        },
+        messages: [],
+        seq: 1,
+      },
+    });
+    resumeReply = { type: "run_resume", result: "not_recoverable" };
+
+    const client = new DesktopPiClient();
+    client.subscribe("s1", () => {});
+    for (let i = 0; i < 6; i += 1) await tick();
+
+    // 拒绝后去重键被删（允许将来重试），但这一次不能补快照形成循环
+    expect(resumeCalls).toBe(1);
+    expect(snapshotCalls).toBe(1);
+  });
+});
+
+describe("DesktopPiClient 补快照的水位保护", () => {
+  test("running 但 seq 落后的快照不派发，避免回退已流式的内容", async () => {
+    snapshotCalls = 0;
+    resumeCalls = 0;
+    resumeReply = { type: "run_resume", result: "started" };
+    snapshotReply = (call: number) =>
+      call === 1
+        ? {
+            type: "thread_snapshot",
+            snapshot: {
+              metadata: {
+                id: "s1",
+                status: "idle",
+                pendingRun: { runId: "run-1", recovery: "auto" },
+              },
+              messages: [],
+              seq: 1,
+            },
+          }
+        : {
+            type: "thread_snapshot",
+            snapshot: {
+              ...runningSnapshot("stale"),
+              seq: 0,
+            },
+          };
+
+    const events: PiClientEvent[] = [];
+    const client = new DesktopPiClient();
+    client.subscribe("s1", (e) => events.push(e));
+    await new Promise((r) => setTimeout(r, 600));
+
+    expect(resumeCalls).toBe(1);
+    // 只有最初那份 idle 快照被派发；running 但 seq=0 的陈旧快照不能覆盖
+    const snapshots = events.filter((e) => e.type === "snapshot");
+    expect(snapshots).toHaveLength(1);
+  });
+});
+
+describe("DesktopPiClient 补快照的无 seq 快照", () => {
+  test("无 seq 的 running 快照视为新鲜（冷读语义），照常派发", async () => {
+    // 协议语义（event-seq.ts）：快照不带 seq = 冷读未盖章，前端应跳过去重。
+    // 水位保护若把 undefined 当 0，会把新鲜快照误判为陈旧而永远不派发。
+    snapshotCalls = 0;
+    resumeCalls = 0;
+    resumeReply = { type: "run_resume", result: "started" };
+    snapshotReply = (call: number) =>
+      call === 1
+        ? {
+            type: "thread_snapshot",
+            snapshot: {
+              metadata: {
+                id: "s1",
+                status: "idle",
+                pendingRun: { runId: "run-1", recovery: "auto" },
+              },
+              messages: [],
+              seq: 1,
+            },
+          }
+        : {
+            type: "thread_snapshot",
+            snapshot: {
+              metadata: { id: "s1", status: "running" },
+              messages: [
+                { role: "user", content: "hi", timestamp: 1 },
+                {
+                  role: "assistant",
+                  content: [{ type: "text", text: "rec" }],
+                  api: "x",
+                  provider: "p",
+                  model: "m",
+                  usage: {},
+                  stopReason: "stop",
+                  timestamp: 2,
+                },
+              ],
+              // 刻意不带 seq：冷读/未盖章形态
+            },
+          };
+
+    const events: PiClientEvent[] = [];
+    const client = new DesktopPiClient();
+    client.subscribe("s1", (e) => events.push(e));
+    await new Promise((r) => setTimeout(r, 600));
+
+    const snapshots = events.filter((e) => e.type === "snapshot");
+    expect(snapshots.length).toBeGreaterThanOrEqual(2);
+    const last = snapshots.at(-1) as Extract<
+      PiClientEvent,
+      { type: "snapshot" }
+    >;
+    expect(last.snapshot.metadata.status).toBe("running");
   });
 });
