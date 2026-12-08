@@ -14,9 +14,10 @@
  */
 
 import type { FC, ReactNode } from "react";
-import { CalendarClockIcon, HistoryIcon } from "lucide-react";
+import { CalendarClockIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useT } from "@/lib/i18n";
+import { AutomationHistoryEmptyArt } from "@/components/ui/empty-illustrations";
 
 /** 与模板卡那枚 40px 瓷片同一配方（淡底 + ring-inset 内描边），只是放大一档。
  *  描边走 ring 而不是 border：border 会把见方尺寸撑大 2px，圆角比例就偏了 */
@@ -60,9 +61,7 @@ export const HistoryEmptyState: FC<{ title: string; description?: string }> = ({
   description,
 }) => (
   <div className="border-border/60 text-muted-foreground mt-4 flex flex-col items-center gap-3 rounded-xl border border-dashed px-6 py-10 text-center">
-    <EmptyTile className="size-12 rounded-xl">
-      <HistoryIcon className="size-5" />
-    </EmptyTile>
+    <AutomationHistoryEmptyArt className="w-40" />
     <p className="text-foreground text-sm font-semibold">{title}</p>
     {description && <p className="text-xs leading-relaxed">{description}</p>}
   </div>
