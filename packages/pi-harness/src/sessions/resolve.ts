@@ -377,6 +377,7 @@ async function rebindRunCwd(
     () => run.projectId,
     () => run.persistedCwd,
     rebuildOnBrowserSkillLoaded(run),
+    { getMainModel: () => run.agent.state.model },
   ));
   run.subagentTools = buildAgentExtensions(run, run.baseTools, definitions);
   run.agent.state.tools = toolsForMode(run);
@@ -494,6 +495,7 @@ export async function rebindRunThread(
     () => run.projectId,
     () => run.persistedCwd,
     rebuildOnBrowserSkillLoaded(run),
+    { getMainModel: () => run.agent.state.model },
   ));
   const { definitions } = await loadSubagentDefinitions({ cwd: configCwdFor(run.cwd, run.projectId), extraDirs: projectExtraDirs(run.cwd, run.projectId) });
   run.subagentTools = buildAgentExtensions(run, run.baseTools, definitions);
@@ -557,6 +559,7 @@ async function rebuildRunTools(
     () => run.projectId,
     () => run.persistedCwd,
     rebuildOnBrowserSkillLoaded(run),
+    { getMainModel: () => run.agent.state.model },
   ));
   const { definitions } = await loadSubagentDefinitions({ cwd: configCwdFor(run.cwd, run.projectId), extraDirs: projectExtraDirs(run.cwd, run.projectId) });
   run.subagentTools = buildAgentExtensions(run, run.baseTools, definitions);
@@ -668,6 +671,35 @@ export async function reloadMcpToolsIfPresenceChanged(): Promise<
 export async function reloadToolsForRun(run: Running): Promise<void> {
   // 提示词仍由调用方（applyDirsToRun）走尾部队列更新，保住首条 system 的字节稳定
   await rebuildRunTools(run, { keepPrompt: true });
+}
+
+/**
+ * 模型属性变更后的工具表重建：`input` 图像能力是 see_image 的注册条件之一
+ * （视觉模型不该看到只对纯文本模型有意义的工具）。逐 run 隔离失败：属性
+ * 保存已经落库，单个会话重建失败只记日志，下一轮/下次重建自愈，绝不能把
+ * 保存命令整体报错成半生效。
+ *
+ * 目录对象已被 applyRowToCatalogModel 原地更新；这里再把 run 持有的模型指针
+ * 换成目录里的同一个对象，防旧对象（自定义 provider 重注册等）残留旧能力。
+ */
+export async function reloadToolsForModelChange(
+  provider: string,
+  modelId: string,
+): Promise<void> {
+  for (const run of running.values()) {
+    const current = run.agent?.state?.model;
+    if (!current || current.provider !== provider || current.id !== modelId) continue;
+    try {
+      const fresh = getModels().getModel(provider, modelId);
+      if (fresh) run.agent.state.model = fresh;
+      await rebuildRunTools(run, { keepPrompt: true });
+    } catch (err) {
+      logErr(
+        `reloadToolsForModelChange: rebuild failed for ${run.threadId} (${run.sessionId}):`,
+        err,
+      );
+    }
+  }
 }
 
 /**
@@ -1673,6 +1705,9 @@ export async function resolveSession(
       if (!current) return;
       return rebuildRunTools(current, { keepPrompt: true });
     },
+    // 种子工具表用本次解析出的模型（此刻 run.agent 还没创建，不能走
+    // reviewFactsOf(run)）；视觉模型从一开始就不该看到 see_image。
+    { getMainModel: () => model },
   );
   // 会话级能力装配：默认无能力时 tools 与 seedTools 逐项相同、后缀为空串。
   const initialCapabilityPlan = await assembleSessionOrFallback(
@@ -2150,6 +2185,13 @@ export async function projectContextInfo(
       () => null,
       // 投影不含远程分流信息（只影响读数场景的工具列表体积）
       () => null,
+      // sessionId / projectId / persistedCwd / onSkillLoaded 投影不需要
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      // 投影的工具面要与真实物化后的工具表一致（see_image 按主模型能力注册）
+      { getMainModel: () => model },
     ),
   );
   const baseTools = projectedPlan.tools;

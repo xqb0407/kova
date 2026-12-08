@@ -38,6 +38,7 @@ import { buildScreenshotTool } from "./screenshot-tool";
 import { buildImageGenTool } from "./imagegen-tool";
 import { buildSeeImageTool } from "./see-image-tool";
 import { getVisionToolConfig } from "./vision-tool-config";
+import { modelAcceptsImages } from "../model/image-refs";
 import { getBrowserConfig } from "./browser-config";
 import { getImageGenConfig } from "./imagegen-config";
 import { buildOpenFileTool } from "./open-file-tool";
@@ -745,6 +746,13 @@ function isUnsupportedWithoutDesktopUi(name: string): boolean {
   return name.startsWith("browser_") || NO_DESKTOP_UI_TOOLS.has(name);
 }
 
+/** buildTools 的可选构建参数（不是运行期闭包，只在构建那一刻求值）。 */
+export type BuildToolsOptions = {
+  /** 当前会话主模型：声明图像输入时不注册 see_image（它只对看不到像素的模型
+   *  有意义）。缺省/模型未知 = 按纯文本处理，保持未传该参数时的旧行为。 */
+  getMainModel?: () => ReviewSessionFacts["model"];
+};
+
 export function buildTools(
   cwd: string,
   threadId: string,
@@ -782,7 +790,20 @@ export function buildTools(
   getPersistedCwd?: () => string | undefined,
   /** use_skill 正文加载成功后的回调：浏览器工具按技能加载重建工具表。 */
   onSkillLoaded?: SkillLoadedCallback,
+  options?: BuildToolsOptions,
 ): AgentTool[] {
+  // 视觉辅助的第二道注册门：主模型能看图时不下发 see_image。只看开关会把
+  // 工具留给视觉模型，模型看到 "inspect an image" 的声明就可能白调一次。
+  // 显式构建期模型优先；缺省退回 getReviewFacts 闭包（会话装配的调用点都已
+  // 传入，未来新增调用点忘了传 getMainModel 也能拿到正确模型）。seed 装配时
+  // run 还在 TDZ，解引用会抛——按未知模型处理（fail-open 注册，不误伤建会话）。
+  const mainModel = (() => {
+    try {
+      return options?.getMainModel?.() ?? getReviewFacts?.()?.model;
+    } catch {
+      return undefined;
+    }
+  })();
   // 条件注入（与记忆/视觉/浏览器同一原则：关闭 = 工具表里不存在）：
   // - MCP 网关：没有任何已启用服务器时不下发（避免白调一次拿空清单）
   // - 附加目录检索：项目没有附加目录时不下发
@@ -943,13 +964,15 @@ export function buildTools(
     ...(getImageGenConfig().enabled
       ? [buildImageGenTool({ cwd, getSandbox: getSandboxPlan })]
       : []),
-    // 视觉辅助（see_image）：**条件注册**——开关关闭时不进工具表，工具 schema
-    // 与系统提示词和未引入该能力前逐字节一致（防提示词污染的硬约束，见
-    // vision-tool-config.ts）。翻转由 set_vision_tool → reloadVisionTools 整表
-    // 重建活动会话（与记忆开关同机制）；开启时辅助模型在 execute 内实时解析
-    // （目录/凭据变化无需重建）。会话事实复用 getReviewFacts 闭包（当前模型 +
-    // 消息，运行期才解引用 run）。
-    ...(getVisionToolConfig().enabled
+    // 视觉辅助（see_image）：**条件注册**——开关关闭或主模型声明支持图像输入
+    // 时都不进工具表。关闭时工具 schema 与系统提示词和未引入该能力前逐字节
+    // 一致（防提示词污染的硬约束，见 vision-tool-config.ts）；主模型能看图时
+    // 该工具没有意义，还留着只会让模型白调。开关翻转由 set_vision_tool →
+    // reloadVisionTools 整表重建活动会话（与记忆开关同机制）；换模型/改模型
+    // 图像能力时由 set_model / reloadToolsForModelChange 重建。开启时辅助模型
+    // 在 execute 内实时解析（目录/凭据变化无需重建）。会话事实复用
+    // getReviewFacts 闭包（当前模型 + 消息，运行期才解引用 run）。
+    ...(getVisionToolConfig().enabled && !modelAcceptsImages(mainModel)
       ? [buildSeeImageTool({ getFacts: getReviewFacts })]
       : []),
     // 面板打开文件：只发 data-panelOpen chunk（文件标签磁盘实时模式），
