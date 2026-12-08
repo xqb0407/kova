@@ -56,6 +56,9 @@ describe("路径安全", () => {
   it("拒绝绝对、盘符、.. 与控制字符", () => {
     expect(isSafeRel("/a.md")).toBe(false);
     expect(isSafeRel("C:\\a.md")).toBe(false);
+    // Windows 盘符相对路径（无分隔符）与 UNC 同样不能当库内相对路径
+    expect(isSafeRel("C:a.md")).toBe(false);
+    expect(isSafeRel("//server/share/a.md")).toBe(false);
     expect(isSafeRel("../a.md")).toBe(false);
     expect(isSafeRel("a/../b.md")).toBe(false);
     expect(isSafeRel("a\u0000b.md")).toBe(false);
@@ -183,6 +186,26 @@ describe("kb 工具成功路径（local storage）", () => {
             folder: "项目/project/工程手册",
             scope: "workspace",
             workspaceDir: "project",
+            workspaceIds: [],
+            createdAt: "2026-01-02T00:00:00.000Z",
+          },
+          {
+            // 显式 path/dir 用例的「已知 KB」锚点：demo 在库页里也是一个库
+            id: "kb-ws-demo",
+            name: "部署资料",
+            folder: "项目/demo",
+            scope: "workspace",
+            workspaceDir: "demo",
+            workspaceIds: [],
+            createdAt: "2026-01-02T00:00:00.000Z",
+          },
+          {
+            // Windows 遗留清单可能用反斜杠写 folder：读入时归一成 POSIX
+            id: "kb-ws-legacy-win",
+            name: "Legacy Win",
+            folder: "项目\\legacy-win",
+            scope: "workspace",
+            workspaceDir: "legacy-win",
             workspaceIds: [],
             createdAt: "2026-01-02T00:00:00.000Z",
           },
@@ -470,6 +493,68 @@ describe("kb 工具成功路径（local storage）", () => {
         "utf8",
       ),
     ).toContain("project kb");
+  });
+
+  it("kb_write create：path/dir 在 KB 外时归位到项目 KB，不写库根", async () => {
+    const tools = buildKnowledgeTools({
+      cwd: project,
+      getPersistedCwd: () => project,
+    });
+    const write = tools.find((tool) => tool.name === "kb_write")!;
+
+    // AI 猜的库根文件名（最常见的根目录落点）：归位到项目手建 KB
+    const rootText = await run(write, {
+      mode: "create",
+      path: "01-架构总览.md",
+      content: "root\n",
+    });
+    expect(rootText).toContain(
+      "saved: 项目/project/工程手册/01-架构总览.md",
+    );
+    expect(rootText).toContain("outside the library's knowledge bases");
+    expect(existsSync(join(library, "01-架构总览.md"))).toBe(false);
+    expect(
+      existsSync(join(library, "项目", "project", "工程手册", "01-架构总览.md")),
+    ).toBe(true);
+
+    // 猜错的目录同样归位，不会在库根建一个平行目录
+    const dirText = await run(write, {
+      mode: "create",
+      dir: "随便/子目录",
+      title: "随便笔记",
+      content: "x\n",
+    });
+    expect(dirText).toContain("saved: 项目/project/工程手册/随便笔记.md");
+    expect(existsSync(join(library, "随便", "子目录", "随便笔记.md"))).toBe(false);
+  });
+
+  it("kb_write create：Windows 反斜杠清单文件夹也按 KB 内路径落盘", async () => {
+    const tools = buildKnowledgeTools({ cwd: project });
+    const write = tools.find((tool) => tool.name === "kb_write")!;
+    const text = await run(write, {
+      mode: "create",
+      path: "项目/legacy-win/legacy.md",
+      content: "win\n",
+    });
+    expect(text).toContain("saved: 项目/legacy-win/legacy.md");
+    expect(text).not.toContain("outside the library's knowledge bases");
+    expect(
+      existsSync(join(library, "项目", "legacy-win", "legacy.md")),
+    ).toBe(true);
+  });
+
+  it("kb_write append：库根的存量笔记仍可按 path 更新", async () => {
+    const tools = buildKnowledgeTools({ cwd: project });
+    const write = tools.find((tool) => tool.name === "kb_write")!;
+    const legacy = join(library, "根目录旧笔记.md");
+    writeFileSync(legacy, "v1\n");
+    const text = await run(write, {
+      mode: "append",
+      path: "根目录旧笔记.md",
+      content: "v2\n",
+    });
+    expect(text).toContain("saved: 根目录旧笔记.md");
+    expect(readFileSync(legacy, "utf8")).toBe("v1\n\nv2\n");
   });
 
   it("kb_write create：项目 id 命中时目录名对不上也认（项目改名）", async () => {
