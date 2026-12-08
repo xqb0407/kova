@@ -24,7 +24,7 @@ import type { FsStatEntry } from "@/lib/workspace/fs";
  *
  * 已知取舍：正文引用没有工具级归属，文本类在「本轮开始后 120s 内」被同工作区
  * 其它会话写入时，仍可能被误认成本轮产物；二进制类已用 touched 硬门控隔离。
- * 彻底消除需要让引用也带 message/tool 归属（ZCode 的 per-tool 证据口径）。
+ * 彻底消除需要让引用也带 message/tool 归属（成熟项目的 per-tool 证据口径）。
  *
  * 这里只保留纯函数；异步 stat 与 React 生命周期在 use-artifacts.ts /
  * artifact-card.tsx 里。

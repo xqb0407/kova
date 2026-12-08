@@ -690,7 +690,7 @@ export const handlers: Record<string, CommandHandler> = {
   },
 
   scan_provider_imports: async (reqId) => {
-    // 扫本机其它工具（opencode / Codex / ZCode）的配置，列出可导入的模型服务。
+    // 扫本机其它外部 AI 工具的配置，列出可导入的模型服务。
     // 只读命令：写入仍走 add_custom_provider，冲突与启停策略全在那一侧
     const scan = scanProviderImports();
     send({ id: reqId, type: "provider_import_candidates", ...scan });

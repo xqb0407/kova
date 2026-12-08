@@ -1,12 +1,12 @@
 /**
  * 已安装编辑器探测与启动（项目 ⋯ / 会话 ⋯ / 文件树 / 文件预览的「打开方式」）。
  *
- * 边界与 ZCode 同款：
+ * 边界与成熟项目同款：
  * - 候选是显式定义表，运行时只用 existsSync/PATH 判断是否安装；不做 /Applications
  *   全量扫描，避免把不确定的第三方应用塞进菜单；
  * - 不调用 app.getFileIcon（macOS 图标服务曾触发原生断言崩主进程，见
  *   apps/desktop/components/files/file-manager-icon.tsx 的注释）；
- * - 图标按 ZCode 的动态口径运行时提取（.icns / sips / NSWorkspace），不随包内置
+ * - 图标按成熟项目的动态口径运行时提取（.icns / sips / NSWorkspace），不随包内置
  *   品牌资产；提取失败只回退渲染层通用图标，不影响打开方式功能；
  * - renderer 只传 editor id，绝不传命令或可执行路径；路径校验在 fs-cmds 的信任根闸门里完成。
  */
@@ -132,11 +132,11 @@ function macSpecs(home: string): EditorSpec[] {
     macApp("iterm", "iTerm", "/Applications/iTerm.app", null, "terminal"),
     macApp("ghostty", "Ghostty", "/Applications/Ghostty.app", "ghostty", "terminal"),
     macApp("warp", "Warp", "/Applications/Warp.app", null, "terminal"),
-    // 第三方文件管理器（ZCode 同款扩展位）：安装后才会出现
+    // 第三方文件管理器（成熟项目同款扩展位）：安装后才会出现
     macApp("qspace", "QSpace", "/Applications/QSpace.app"),
     macApp("qspace-pro", "QSpace Pro", "/Applications/QSpace Pro.app"),
   ];
-  // 每家 app 再补一份 ~/Applications 安装位置（ZCode 同款候选口径）
+  // 每家 app 再补一份 ~/Applications 安装位置（成熟项目同款候选口径）
   return specs.map((spec) => ({
     ...spec,
     appPaths: spec.appPaths.flatMap((appPath) => [
@@ -441,7 +441,7 @@ export function detectEditors(options: EditorDetectOptions = {}): EditorApp[] {
 }
 
 /**
- * 已安装编辑器 + 运行时图标（ZCode 同款：读 .app 的 .icns / sips / NSWorkspace）。
+ * 已安装编辑器 + 运行时图标（成熟项目同款：读 .app 的 .icns / sips / NSWorkspace）。
  * 图标首轮并发提取并缓存；失败返回 undefined，渲染层回退通用图标。
  */
 export async function listEditors(

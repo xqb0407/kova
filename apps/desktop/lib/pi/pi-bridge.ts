@@ -190,7 +190,7 @@ export type PiImportSource = "opencode" | "codex" | "zcode" | "ccswitch";
  */
 export type PiImportedProvider = {
   source: PiImportSource;
-  /** 来源内的稳定标识（opencode 的 slug / Codex 的 model_providers 键 / ZCode 的 providerId） */
+  /** 来源内的稳定标识（各工具的 slug / model_providers 键 / providerId） */
   sourceKey: string;
   sourceLabel: string;
   name: string;

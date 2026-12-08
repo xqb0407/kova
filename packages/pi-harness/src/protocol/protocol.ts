@@ -374,7 +374,7 @@
  *   自发通知帧（无 id，宿主广播）：{ "type": "dynamic_models_updated", provider, added, removed, total, source }
  *       source = save | startup；前端据此重拉 list_custom_providers + toast
  *   { "type": "scan_provider_imports", "id" }                 → { id, type: "provider_import_candidates", candidates, sources }
- *       只读：扫本机 opencode / Codex / ZCode 的配置，列出可导入的模型服务。
+ *       只读：扫本机其它外部 AI 工具的配置，列出可导入的模型服务。
  *       candidates[].apiKey 是明文（写钥匙串必需），只在导入弹窗内使用、掩码展示；
  *       sources[] 如实回报每个来源"找到 / 不存在 / 解析失败+原因"。写入仍走 add_custom_provider。
  *   { "type": "toggle_custom_provider", "id", "provider", "enabled" } → { id, type: "custom_provider_toggled", provider, enabled }
