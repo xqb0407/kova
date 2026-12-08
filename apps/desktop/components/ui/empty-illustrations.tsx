@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * 空态插画：十一张自有线稿（200×140 画布，纯 currentColor 描边）。
+ * 空态插画：十三张自有线稿（200×140 画布，纯 currentColor 描边）。
  *
  * 为什么自绘而不是引第三方：unDraw 是彩色扁平、Open Doodles 全是人物动作，
  * 都没有「空收件箱 / 空资料库 / 空插件 / 空连接器 / 空技能 / 空子智能体 /
@@ -211,6 +211,50 @@ export const FileEmptyArt: FC<ArtProps> = ({ className }) => (
     <path d="M132 96l2-9 7 7z" opacity=".45" />
     {/* 桌面线 */}
     <path d="M52 118h96" />
+  </svg>
+);
+
+/** 自动化：日历卡 + 时钟 + 循环箭头（定时任务＝可重复的排期） */
+export const AutomationsEmptyArt: FC<ArtProps> = ({ className }) => (
+  <svg {...svg(className)}>
+    {/* 日历卡 */}
+    <rect x="50" y="40" width="98" height="68" rx="9" />
+    <path d="M50 59h98" />
+    <path d="M70 32v14M128 32v14" />
+    {/* 时钟（左半） */}
+    <circle cx="79" cy="85" r="15" />
+    <path d="M79 76v9l6 4" />
+    {/* 任务行 + 勾选（右半） */}
+    <path d="M104 76h26M104 86h18" opacity=".45" />
+    <path d="M104 98l4 4 8-9" />
+    {/* 循环箭头（右上，绕出卡外） */}
+    <path d="M150 36c12 3 20 12 22 24" opacity=".5" />
+    <path d="M168 58l5 5 4-6" opacity=".5" />
+    {/* 动势 + 桌面 */}
+    <path d="M42 52c-4 3-7 8-8 13" opacity=".45" />
+    <path d="M44 118h112" />
+  </svg>
+);
+
+/** 自动化运行记录：时间轴节点 + 记录卡 + 历史回环箭头 */
+export const AutomationHistoryEmptyArt: FC<ArtProps> = ({ className }) => (
+  <svg {...svg(className)}>
+    {/* 时间轴 */}
+    <path d="M58 34v68" opacity=".5" />
+    <circle cx="58" cy="46" r="3" fill="currentColor" stroke="none" />
+    <circle cx="58" cy="72" r="3" fill="currentColor" stroke="none" />
+    <circle cx="58" cy="98" r="3" fill="currentColor" stroke="none" />
+    {/* 记录卡 */}
+    <rect x="74" y="36" width="64" height="26" rx="6" />
+    <path d="M86 46h36M86 54h24" opacity=".45" />
+    <rect x="78" y="70" width="64" height="26" rx="6" opacity=".7" />
+    <path d="M90 80h32M90 88h20" opacity=".4" />
+    <rect x="74" y="104" width="44" height="14" rx="4" opacity=".45" />
+    {/* 历史时钟 */}
+    <circle cx="152" cy="40" r="10" opacity=".55" />
+    <path d="M152 33v7l4 3" opacity=".55" />
+    {/* 桌面 */}
+    <path d="M44 118h112" />
   </svg>
 );
 

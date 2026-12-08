@@ -55,6 +55,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { EmptyState } from "@/components/ui/empty-state";
+import { AutomationsEmptyArt } from "@/components/ui/empty-illustrations";
 import {
   InputGroup,
   InputGroupAddon,
@@ -1172,7 +1173,7 @@ export const AutomationsView: FC<{
           </p>
         ) : snap.tasks.length === 0 ? (
           <EmptyState
-            icon={<ClockIcon className="size-5" />}
+            illustration={<AutomationsEmptyArt className="w-52" />}
             title={t("automation.empty.title")}
             description={t("automation.empty.description")}
             action={
