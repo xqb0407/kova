@@ -18,6 +18,7 @@ import { recordRunState, recordRunTermination } from "../durability/run-state";
 import { classifyAgentError, toWireError } from "../agent/agent-errors";
 import {
   contextInfo,
+  MAX_LENGTH_CONTINUES,
   microcompactMessages,
   needsCompaction,
   runCompaction,
@@ -650,6 +651,21 @@ const pendingSteeredFinishes = new Map<string, Set<string>>();
 /** 本轮取得的 Worktree 执行占用：reqId → sessionId（线程键漂移后仍能释放）。 */
 const worktreeLeaseSessions = new Map<string, string>();
 
+/** 取 AgentMessage 里的 text 块（流中断重试重新 prompt 用）。 */
+function agentMessageText(message: AgentMessage): string {
+  const content = (message as { content?: unknown }).content;
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .filter((part): part is { type: "text"; text: string } => {
+      if (!part || typeof part !== "object") return false;
+      const p = part as { type?: unknown; text?: unknown };
+      return p.type === "text" && typeof p.text === "string";
+    })
+    .map((part) => part.text)
+    .join("\n");
+}
+
 /** prompt 入口：排队判定后沿所属线程的串行链执行（prompt 长任务依旧不占 mgmtQueue） */
 export async function dispatchPrompt(
   reqId: string,
@@ -696,6 +712,18 @@ export async function dispatchPrompt(
           ? msg.sessionId
           : activeRun?.sessionId;
       if (sessionId) settleSteerDelivery(sessionId, reqId, "requeued");
+    }
+    // provider 流中断的自动重试对用户不可见；此时用户新发的消息不该排在
+    // 一个可能挂 1-3 分钟的重试后面。显式用户输入优先：中止重试轮，让队列
+    // 里的用户消息立即接棒（FIFO 顺序不变，新消息排在已有队列项之后）。
+    // preserveQueueOnStop 保证收尾段不会把队列冻成 paused。
+    if (activeRun?.activeTurnIsStreamRetry === true) {
+      logAt(
+        "event",
+        `prompt preempts stream retry: thread=${threadId} turn=${activeRun.turnId ?? "-"}`,
+      );
+      activeRun.preserveQueueOnStop = true;
+      abortRun(activeRun, threadId, "superseded");
     }
   }
 
@@ -1148,6 +1176,10 @@ async function runTurnBody(
   );
   // 长度截断自动续跑预算按轮重置（用户每发一条消息重新给满 MAX_LENGTH_CONTINUES 次）
   run.lengthContinues = 0;
+  // 流中断重试状态同款按轮清零：上一轮残留的待重试/暂缓错误不能漏到新轮
+  run.streamRetryPending = undefined;
+  run.deferredStreamError = undefined;
+  run.activeTurnIsStreamRetry = false;
   // autoVerify 验证注入预算同款按轮重置
   run.verifyContinues = 0;
   // Stop 钩子要求继续工作的预算同款按轮重置
@@ -1342,16 +1374,6 @@ async function runTurnBody(
 
   // 溢出恢复：stream.ts 吞掉溢出错误后置位 → 强制压缩后用同一文本重跑一次，
   // 重跑仍溢出不再恢复（直接报错），防循环
-  const runStepWithRecovery = async (
-    text: string,
-    images: ImageContent[],
-    updates: readonly string[] = [],
-    persistPromptOnStop = false,
-  ) => {
-    await runStep(text, images, updates, persistPromptOnStop);
-    await recoverOverflow(() => runStep(text, images));
-  };
-
   const recoverOverflow = async (retry: () => Promise<void>) => {
     if (!run.pendingOverflowRecovery) return;
     run.pendingOverflowRecovery = false;
@@ -1392,6 +1414,121 @@ async function runTurnBody(
         retryable: false,
       });
     }
+  };
+
+  /**
+   * 流中断自愈（harness 级重试）：stream.ts 在 error 轮把续跑消息置位到
+   * run.streamRetryPending；agent run 已结束，这里用同一 reqId 重新 prompt。
+   * 不再依赖 pi-agent-core 在 error 分支排空 followUp。
+   *
+   * 用户 Stop / 队列已有用户消息 / 预算耗尽时不重试；message_end 暂缓的
+   * error chunk 在此补报。重试期间复用 data-retry 状态行显示「重试中」。
+   */
+  const recoverStreamBreak = async () => {
+    let retryStatusShown = false;
+    const settleRetryStatus = () => {
+      if (!retryStatusShown) return;
+      retryStatusShown = false;
+      run.providerRetryActive = false;
+      sendEventChunk(
+        threadId,
+        {
+          type: "data-retry",
+          id: run.providerRetryChunkId,
+          data: { phase: "resolved" },
+        },
+        run.sessionId,
+      );
+    };
+    const flushDeferred = () => {
+      const deferred = run.deferredStreamError;
+      run.deferredStreamError = undefined;
+      if (!deferred || run.stopRequested) return;
+      sendErrorChunk(
+        reqId,
+        deferred.message,
+        toWireError(classifyAgentError(deferred.message)),
+      );
+    };
+    try {
+      for (;;) {
+        const retry = run.streamRetryPending;
+        if (!retry) {
+          // 没有待重试项时也要补报暂缓错误：turn_end 可能因队首有用户消息
+          // 或预算耗尽而让位，此时错误已经被 message_end 暂缓。
+          flushDeferred();
+          return;
+        }
+        run.streamRetryPending = undefined;
+        if (run.stopRequested) {
+          // Stop 语义优先：不再重试，也不上报错误（本轮按中断结算）。
+          run.deferredStreamError = undefined;
+          return;
+        }
+        if (retry.attempt > MAX_LENGTH_CONTINUES) {
+          flushDeferred();
+          return;
+        }
+        if (queueSnapshot(threadId).length > 0) {
+          logAt(
+            "event",
+            "stream-interrupted turn: yielding to queued user input (retry cancelled)",
+          );
+          flushDeferred();
+          return;
+        }
+        // 先确认续跑文本可提取，再清暂缓错误：空文本属于异常数据，
+        // 此时应把原始错误报出去而不是静默丢掉。
+        const retryText = agentMessageText(retry.message);
+        if (!retryText.trim()) {
+          flushDeferred();
+          return;
+        }
+        // 真开始重试：暂缓的错误不再上报；成功后由正文替代，失败会重新置位。
+        run.deferredStreamError = undefined;
+        run.providerRetryActive = true;
+        retryStatusShown = true;
+        sendEventChunk(
+          threadId,
+          {
+            type: "data-retry",
+            id: run.providerRetryChunkId,
+            data: {
+              phase: "retrying",
+              attempt: retry.attempt,
+              maxRetries: MAX_LENGTH_CONTINUES,
+              delayMs: 0,
+              code: "STREAM_INTERRUPTED",
+              error: retry.errorMessage ?? "模型流连接中断",
+            },
+          },
+          run.sessionId,
+        );
+        run.activeTurnIsStreamRetry = true;
+        try {
+          await runStep(retryText, []);
+          await recoverOverflow(() => runStep(retryText, []));
+        } finally {
+          run.activeTurnIsStreamRetry = false;
+        }
+      }
+    } finally {
+      settleRetryStatus();
+    }
+  };
+
+  // 单步执行 + 两条自愈：上下文溢出（同文本压缩重跑）与 provider 流中断
+  // （harness 级 [[auto-continue]] 重跑）。顺序固定：先溢出，再流中断；
+  // 流中断重试自身若再次溢出，由 recoverStreamBreak 内的 recoverOverflow 兜住。
+  const runStepWithRecovery = async (
+    text: string,
+    images: ImageContent[],
+    updates: readonly string[] = [],
+    persistPromptOnStop = false,
+  ) => {
+    await runStep(text, images, updates, persistPromptOnStop);
+    await recoverOverflow(() => runStep(text, images));
+    await recoverStreamBreak();
   };
 
   // Claude Code 式 UserPromptSubmit 钩子：真实用户提交时触发（排队消息在
@@ -1598,6 +1735,11 @@ async function runTurnBody(
     // 回合级能力快照只服务当前轮；清掉避免下一轮复用旧钩子与旧提醒。
     run.turnCapabilities = undefined;
     run.capabilityReminders = undefined;
+    // 流中断重试状态是轮内的临时态：正常路径已由 recoverStreamBreak 消费；
+    // 这里兜底清掉，防重试循环异常逃逸后把标记/待办/暂缓错误带进下一轮。
+    run.activeTurnIsStreamRetry = false;
+    run.streamRetryPending = undefined;
+    run.deferredStreamError = undefined;
     if (stepStarted) sendChunk(reqId, { type: "finish-step" });
     // Stop/promote 中止的 turn：finish 前发 abort 标记——前端据此把残缺回复
     // 结算为「被结束」而非「正常完成」（不弹完成通知）；AI SDK 保留 partial 内容
