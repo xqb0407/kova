@@ -509,7 +509,7 @@ export const PluginPreviewDialog: FC<{
               />
             </div>
             <div className="min-w-0 flex-1 pr-16">
-              <DialogTitle className="truncate text-[22px] leading-7 font-semibold tracking-tight">
+              <DialogTitle className="truncate text-[1.375rem] leading-7 font-semibold tracking-tight">
                 {data?.displayName ?? data?.name ?? ""}
               </DialogTitle>
               <DialogDescription className="mt-1 text-sm">
