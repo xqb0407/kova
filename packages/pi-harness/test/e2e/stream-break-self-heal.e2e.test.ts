@@ -13,7 +13,8 @@
  * 4. 最终 prompt 正常 finish（自愈完成）。
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { rmSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { AUTO_CONTINUE_PREFIX } from "../../src/sessions/transcript";
 import {
   bootAgentSession,
@@ -45,6 +46,24 @@ afterEach(() => {
   }
   agent = null;
 });
+
+/** 会话 JSONL 里最后一条 run_state 的终态（done / failed / interrupted）。 */
+function terminalRunPhase(target: BootedAgent): string | undefined {
+  const rows = readFileSync(
+    join(target.root, "sessions", `${target.sessionId}.jsonl`),
+    "utf8",
+  )
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as { type?: string; phase?: string });
+  return [...rows].reverse().find(
+    (row) =>
+      row.type === "run_state" &&
+      (row.phase === "failed" ||
+        row.phase === "done" ||
+        row.phase === "interrupted"),
+  )?.phase;
+}
 
 describe("stream break self-heal e2e", () => {
   test("write 工具参数生成中流被掐断 → 自动续跑并要求分段写入", async () => {
@@ -104,6 +123,8 @@ describe("stream break self-heal e2e", () => {
 
     // 自愈后的 prompt 正常完成（harness.prompt 已等到 finish）
     expect(agent.mock.requests.length).toBeGreaterThanOrEqual(2);
+    // 自愈成功不能被终局 provider 错误归因误伤：本轮仍按 done 结算
+    expect(terminalRunPhase(agent)).toBe("done");
   });
 
   test("流中断连续失败 → 最多重试 3 次，随后上报 error chunk", async () => {
@@ -136,6 +157,10 @@ describe("stream break self-heal e2e", () => {
           ((frame.chunk as { type?: string } | undefined)?.type ?? "") === "error",
       );
     expect(errorChunks).toHaveLength(1);
+
+    // 重试耗尽 = 本轮失败：运行账本终态必须是 failed（outcome 交给
+    // automation/session-control 时不能记成成功）。
+    expect(terminalRunPhase(agent)).toBe("failed");
   });
 
   test("流中断重试期间用户新消息抢占：不再等挂起的重试轮", async () => {

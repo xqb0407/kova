@@ -666,6 +666,38 @@ function agentMessageText(message: AgentMessage): string {
     .join("\n");
 }
 
+/**
+ * 终局 provider 错误归因：stream.ts 的 provider 错误出口只发 error chunk
+ * （前端可见），不写本地 turnError；而 automation / session-control 依赖
+ * PromptTurnOutcome 判断成败。这里从本轮最后一条 assistant 消息补一次
+ * 失败归因，避免「重试耗尽但任务记为成功」。
+ *
+ * 只看最后一条消息：自愈成功时最后一条是正常回复；纯 Stop 是 aborted，
+ * 由 stopRequested 分支处理；上下文溢出恢复失败已由 turnError 覆盖。
+ * 时间戳守卫防把上一轮遗留的 error 行算到本轮。
+ */
+function deriveProviderError(run: Running): string | undefined {
+  const last = run.agent.state.messages.at(-1) as
+    | {
+        role?: string;
+        stopReason?: string;
+        errorMessage?: string;
+        timestamp?: number;
+      }
+    | undefined;
+  if (!last || last.role !== "assistant" || last.stopReason !== "error") {
+    return undefined;
+  }
+  if (
+    run.turnStartedAt !== undefined &&
+    typeof last.timestamp === "number" &&
+    last.timestamp < run.turnStartedAt
+  ) {
+    return undefined;
+  }
+  return last.errorMessage || "provider stream failed";
+}
+
 /** prompt 入口：排队判定后沿所属线程的串行链执行（prompt 长任务依旧不占 mgmtQueue） */
 export async function dispatchPrompt(
   reqId: string,
@@ -1719,7 +1751,12 @@ async function runTurnBody(
     // 被误判为完成（stranded steer 丢失）。主动终止已由 abortRun 写过
     // interrupted，不再覆盖。
     if (!run.stopRequested) recordRunState(run, { phase: "finishing" });
-    finishHostTurnEvents(run, turnError);
+    // 终局错误归因：provider 错误可能只发了 error chunk（stream.ts 写不进
+    // 本地 turnError），outcome/运行账本在这里按最后一条 assistant 补齐。
+    // Stop 优先按中断结算，不把用户主动停止误记成 provider 失败。
+    const effectiveTurnError =
+      turnError ?? (run.stopRequested ? undefined : deriveProviderError(run));
+    finishHostTurnEvents(run, effectiveTurnError);
     // 后台任务状态探测（P1）：模型工作期间自行退出的任务在这里把状态带回来，
     // header 徽标/快速查看不用等下一次 task_output。fire-and-forget，失败静默。
     void refreshBgTasks(threadId).catch(() => {});
@@ -1824,8 +1861,8 @@ async function runTurnBody(
       }
     }
     // Stop 中止可能不带 error chunk（abort() 让 prompt 静默收敛）：按失败结算
-    const outcome: PromptTurnOutcome = turnError
-      ? { ok: false, errorText: turnError }
+    const outcome: PromptTurnOutcome = effectiveTurnError
+      ? { ok: false, errorText: effectiveTurnError }
       : run.stopRequested
         ? { ok: false, errorText: "run aborted by stop request" }
         : { ok: true };
@@ -1835,13 +1872,13 @@ async function runTurnBody(
       if (run.runState?.phase !== "interrupted") {
         recordRunState(run, {
           phase: "interrupted",
-          reason: turnError ? "error" : "user_stop",
+          reason: effectiveTurnError ? "error" : "user_stop",
         });
       }
     } else {
       recordRunState(run, {
-        phase: turnError ? "failed" : "done",
-        ...(turnError ? { reason: "error" as const } : {}),
+        phase: effectiveTurnError ? "failed" : "done",
+        ...(effectiveTurnError ? { reason: "error" as const } : {}),
       });
     }
     onOutcome?.(outcome);
