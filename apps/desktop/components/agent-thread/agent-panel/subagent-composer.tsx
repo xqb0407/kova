@@ -116,8 +116,9 @@ export const SubagentComposer: FC<{ run: SubagentRunState }> = ({ run }) => {
         >
           {hint}
         </p>
+        {/* 与搜索框同一产品要求：聚焦不显示 focus ring/边框高亮（光标即提示） */}
         <div
-          className="cursor-text rounded-[var(--composer-radius,var(--radius-xl,1rem))] border border-border bg-background p-2 shadow-[0_2px_12px_rgb(0_0_0/0.06),0_1px_2px_rgb(0_0_0/0.04)] focus-within:border-ring focus-within:ring-1 focus-within:ring-ring/30"
+          className="cursor-text rounded-[var(--composer-radius,var(--radius-xl,1rem))] border border-border bg-background p-2 shadow-[0_2px_12px_rgb(0_0_0/0.06),0_1px_2px_rgb(0_0_0/0.04)]"
           onClick={() => inputRef.current?.focus()}
         >
           <textarea
