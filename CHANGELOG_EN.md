@@ -7,6 +7,29 @@ are recorded in git tags and GitHub Releases.
 
 Release process: [docs/versioning.md](docs/versioning.md).
 
+## [1.3.1] - 2026-12-08
+
+### Added
+
+- Automation run history is now a timeline with status filters
+- Built-in control-browser skill gating and on-demand loading
+- Average output speed in the context popover
+
+### Changed
+
+- UI compliance pass: restored information-text contrast, added keyboard
+  focus, aria-label and aria-busy coverage; fixed px font sizes now use rem
+  and follow the interface font-size setting
+
+### Fixed
+
+- Keep the project card when a single-session project is pinned
+- Message cards use the theme card color and show git status letters
+- Windows in-app upgrades show the NSIS installer progress page
+- Right-panel drag handle color follows the theme
+- Fix approval dropdown crash when MenuGroupLabel lacks context
+- Agent verification prefers project checks to avoid building right after edits
+
 ## [1.3.0] - 2026-12-07
 
 ### Added
