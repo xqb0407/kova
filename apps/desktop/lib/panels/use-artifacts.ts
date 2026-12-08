@@ -11,13 +11,7 @@ import {
   type MessageArtifact,
 } from "@/lib/panels/artifacts";
 import { statArtifactPaths } from "@/lib/panels/artifact-stats";
-import {
-  useCheckpointArtifactCandidates,
-  type CheckpointArtifactRequest,
-} from "@/lib/panels/use-checkpoint-artifacts";
 import { getTurnIndex, getTurnParts } from "@/lib/panels/message-turns";
-import { useRunCheckpoints } from "@/lib/pi/pi-checkpoints";
-import { useMainSessionId } from "@/lib/pi/pi-interaction-session";
 import {
   getSubagentArtifactPaths,
   useSubagentArtifactVersion,
@@ -112,7 +106,13 @@ export function useResolvedArtifacts(
 /**
  * 会话级产物：逐轮跑同一套候选（write/edit/子代理/正文引用），再按路径
  * 跨轮去重。order 用「轮序号 × 1e6 + 轮内顺序」编码，最新轮/最新产物在前。
- * 产物页签用它替换旧的 write-only 汇总。
+ *
+ * 产物只认本会话自己的写入证据：checkpoint 的 git diff 是「工作区在窗口内
+ * 变过」，不能等同于「本会话产出」，共享工作区里会把别的会话文件算进来。
+ * bash/脚本/MCP 产物只留在检查点卡的「未归属」段，不进入这里。
+ *
+ * 正文引用仍只有 mtime 门控（文本类），同窗口内其它会话写入的文本文件可能
+ * 混入；二进制引用已要求本轮 touched。详见 artifacts.ts 顶部说明。
  */
 export function useThreadArtifacts(
   messages: readonly ThreadMessage[],
@@ -127,41 +127,6 @@ export function useThreadArtifacts(
     if (!running) scanMessagesRef.current = messages;
   }, [messages, running]);
   const scanMessages = running ? scanMessagesRef.current : messages;
-  // 会话键归一：检查点条目按 sidecar sessionId 记账（mainThreadId 对新建线程是草稿 id）
-  const threadId = useMainSessionId();
-  const checkpoints = useRunCheckpoints(threadId ?? undefined);
-  const checkpointRequests = useMemo<CheckpointArtifactRequest[]>(() => {
-    if (!cwd || checkpoints.length === 0) return [];
-    const index = getTurnIndex(scanMessages);
-    // 稳定 id（pi-msg:<seq>）优先匹配，跨 compaction/截断等列表变化不漂移；
-    // 老条目没有 id，回落渲染下标
-    const byId = new Map<string, (typeof checkpoints)[number]>();
-    const byAnchor = new Map<number, (typeof checkpoints)[number]>();
-    for (const entry of checkpoints) {
-      if (entry.anchorMessageId) byId.set(entry.anchorMessageId, entry);
-      else if (entry.anchorIndex != null) byAnchor.set(entry.anchorIndex, entry);
-    }
-    const requests: CheckpointArtifactRequest[] = [];
-    index.turns.forEach((turn, turnIndex) => {
-      const startMessage = scanMessages[turn.start];
-      const entry =
-        (startMessage?.role === "user"
-          ? byId.get(String(startMessage.id))
-          : undefined) ?? byAnchor.get(turn.start);
-      if (!entry) return;
-      requests.push({
-        hash: entry.hash,
-        turnStartMs: resolveTurnStartMs(scanMessages, turn.start, 0),
-        orderBase: turnIndex * 1_000_000 + 999_999,
-        ...(entry.paths ? { paths: entry.paths } : {}),
-      });
-    });
-    return requests;
-  }, [scanMessages, checkpoints, cwd]);
-  const checkpointCandidates = useCheckpointArtifactCandidates(
-    cwd,
-    checkpointRequests,
-  );
 
   const candidates = useMemo(() => {
     if (!cwd) return [];
@@ -192,10 +157,7 @@ export function useThreadArtifacts(
       }
     });
     // 会话级清单允许更多条目；stat 仍按 20 一批分块。
-    return mergeArtifactCandidates(
-      [...all, ...checkpointCandidates],
-      60,
-    );
-  }, [scanMessages, cwd, subagentVersion, checkpointCandidates]);
+    return mergeArtifactCandidates(all, 60);
+  }, [scanMessages, cwd, subagentVersion]);
   return useResolvedArtifacts(candidates, cwd, { visibleLimit: 60 });
 }

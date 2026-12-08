@@ -11,7 +11,7 @@ import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 
-const [dataDir, baseUrl, crashRecovery] = process.argv.slice(2);
+const [dataDir, baseUrl, crashRecovery, workspace] = process.argv.slice(2);
 if (!dataDir || !baseUrl) {
   console.error("usage: bun e2e-session-control-seed.ts <dataDir> <baseUrl> [crashRecovery]");
   process.exit(2);
@@ -70,6 +70,16 @@ if (crashRecovery === "auto" || crashRecovery === "manual" || crashRecovery === 
   db.prepare(`INSERT OR REPLACE INTO kv (key, value) VALUES ('pi.crashRecovery', ?)`).run(
     JSON.stringify(crashRecovery),
   );
+}
+// 可选工作区（检查点隔离 E2E）：种子 kv "workspace"，新会话直接在该 git 仓里跑。
+if (workspace) {
+  db.prepare(`INSERT OR REPLACE INTO kv (key, value) VALUES ('workspace', ?)`).run(workspace);
+  db.prepare(
+    `INSERT OR REPLACE INTO kv (key, value) VALUES ('workspace.lastUsed', ?)`,
+  ).run(JSON.stringify({ dir: workspace, projectId: null }));
+  db.prepare(
+    `INSERT OR REPLACE INTO kv (key, value) VALUES ('workspace.recents', ?)`,
+  ).run(JSON.stringify([workspace]));
 }
 // 关掉启动自动更新检查：E2E 库是全新目录，不种这个键就会在测试过程中弹
 // 「发现新版本」对话框，挡住审批卡（实测：Esc 想关弹窗反而停止了本轮）。

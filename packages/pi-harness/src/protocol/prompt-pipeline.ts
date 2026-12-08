@@ -759,6 +759,7 @@ async function runChainSlot(
       true,
       typeof turnMsg.sessionId === "string" ? turnMsg.sessionId : undefined,
       turnReqId,
+      typeof turnMsg.cwd === "string" ? turnMsg.cwd : undefined,
     );
     // onOutcome 属于本次调用的链节；自动化线程每次运行新建（键唯一），
     // 不会与他人共用队列，闭包语义安全

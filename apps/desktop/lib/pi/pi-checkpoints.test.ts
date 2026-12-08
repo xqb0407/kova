@@ -135,6 +135,63 @@ describe("持久层：跨应用重启存活", () => {
     expect(list[0]?.anchorMessageId).toBe("pi-msg:5");
   });
 
+  test("v2 字段落盘/回读：afterHash、空 paths、diffPaths、unattributedPaths", () => {
+    const thread = "t-v2-cp";
+    pushRunCheckpoint(
+      thread,
+      { anchorIndex: 3, anchorMessageId: "pi-msg:9" },
+      {
+        cwd: "/w",
+        hash: "base-hash",
+        afterHash: "after-hash",
+        files: 0,
+        added: 0,
+        removed: 0,
+        paths: [],
+        diffPaths: ["bash-only.ts"],
+        unattributedPaths: ["bash-only.ts"],
+        version: 2,
+        degraded: true,
+      },
+    );
+    resetRunCheckpointsForTest();
+    const list = runCheckpointsForTest(thread);
+    expect(list).toHaveLength(1);
+    expect(list[0]?.version).toBe(2);
+    expect(list[0]?.afterHash).toBe("after-hash");
+    expect(list[0]?.paths).toEqual([]);
+    expect(list[0]?.diffPaths).toEqual(["bash-only.ts"]);
+    expect(list[0]?.unattributedPaths).toEqual(["bash-only.ts"]);
+    expect(list[0]?.degraded).toBe(true);
+  });
+
+  test("同 base hash 多轮：带 afterHash 的 clear 只删指定轮", () => {
+    const thread = "t-clear-after";
+    const base = {
+      cwd: "/w",
+      hash: "same-base",
+      files: 1,
+      added: 1,
+      removed: 0,
+      version: 2 as const,
+    };
+    pushRunCheckpoint(
+      thread,
+      { anchorIndex: 0, anchorMessageId: "pi-msg:1" },
+      { ...base, afterHash: "after-1" },
+    );
+    pushRunCheckpoint(
+      thread,
+      { anchorIndex: 10, anchorMessageId: "pi-msg:10" },
+      { ...base, afterHash: "after-2" },
+    );
+    clearRunCheckpoint(thread, "same-base", "after-1");
+    const list = runCheckpointsForTest(thread);
+    expect(list).toHaveLength(1);
+    expect(list[0]?.afterHash).toBe("after-2");
+  });
+
+
   test("老 sessionStorage 数据首次读取即迁移到 localStorage", () => {
     const thread = "t-legacy-cp";
     const legacyEntry = {

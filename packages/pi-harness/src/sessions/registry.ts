@@ -2,8 +2,6 @@
  * 会话注册表：threadId -> Agent 实例的内存映射、sessionId 反查索引、
  * 活跃 turn 追踪与驻留治理（LRU 驱逐）。会话解析与装配见 resolve.ts。
  */
-import { realpathSync } from "node:fs";
-import { resolve } from "node:path";
 import { logErr } from "../log";
 import { send, isPromptActive } from "../protocol/stream";
 import { seedEventSeq, withEventSeq } from "../protocol/event-seq";
@@ -20,6 +18,12 @@ import { forgetSessionMcpApprovals } from "../mcp/session-approvals";
 import { getCapabilityRegistry } from "../agent/assembly";
 import { buildHookPayload, fireHookEvent, hookRunOptions } from "../agent/hooks";
 import type { Running } from "../types";
+import {
+  acquireWorkspaceLease,
+  hasConcurrentWorkspaceLease,
+  releaseWorkspaceLease,
+  workspacePathsOverlap,
+} from "./workspace-lease";
 
 /**
  * 派生相位广播（设计文档 §2）：session_state 自发帧带 eventSeq（§3 水印），
@@ -123,6 +127,8 @@ export const MAX_RESIDENT_SESSIONS = 8;
 interface ActiveTurn {
   sessionId?: string;
   requestId?: string;
+  /** run 尚未 resolve 时由调用方带的 cwd；并发判定兜底用 */
+  cwd?: string;
 }
 const activeTurns = new Map<string, ActiveTurn>();
 
@@ -164,33 +170,34 @@ export function isTurnShared(sessionId: string, requestId: string): boolean {
 }
 
 /**
- * 查询时刻是否有同 cwd 的其它活跃轮次（检查点结算的边界兜底）：
+ * 查询时刻是否有同工作区的其它活跃轮次（检查点结算的边界兜底）：
  * settle 可能晚于本轮的 noteActiveTurn(false)，此时另一个会话刚启动、双方
  * 都没被历史标记覆盖，但它的改动可能已经落进本轮的全仓 diff。结算查询
- * 时再看一眼活跃表，命中即按 shared 处理（宁可少显示，也不串会话）。
+ * 时再看一眼活跃表 + 跨进程租约，命中即按 shared 处理（宁可少显示，也不串会话）。
  */
-export function hasConcurrentTurn(sessionId: string, cwd: string): boolean {
+export function hasConcurrentTurn(
+  sessionId: string,
+  cwd: string,
+  externalDirs: readonly string[] = [],
+  /** settle 尾检起点：把「settle 期间结束」的租约也算并发 */
+  sinceMs?: number,
+): boolean {
   if (!cwd) return false;
   for (const [threadId, turn] of activeTurns) {
     if (turn.sessionId === sessionId) continue;
-    if (sameWorkspace(running.get(threadId)?.cwd, cwd)) return true;
+    const run = running.get(threadId);
+    const otherPaths = run
+      ? [run.cwd, ...(run.externalDirs ?? []).map((d) => d.path)]
+      : turn.cwd
+        ? [turn.cwd]
+        : [];
+    if (workspacePathsOverlap([cwd, ...externalDirs], otherPaths)) {
+      return true;
+    }
   }
-  return false;
-}
-
-/** 同一工作区判定：字符串相同直接命中；不同写法才 realpath 归一
- *  （同一目录可能以尾斜杠/符号链接写法到达；目录不存在退回 resolve） */
-function sameWorkspace(a: string | undefined, b: string | undefined): boolean {
-  if (!a || !b) return false;
-  return a === b || canonicalWorkspace(a) === canonicalWorkspace(b);
-}
-
-function canonicalWorkspace(path: string): string {
-  try {
-    return realpathSync.native(path);
-  } catch {
-    return resolve(path);
-  }
+  // 跨进程/跨实例（dev + 打包版、ACP、standalone、桌面 settle 窗口）：
+  // 内存 activeTurns 看不到，只能读用户级租约目录。
+  return hasConcurrentWorkspaceLease(sessionId, cwd, externalDirs, sinceMs);
 }
 
 /** whenThreadIdle 的等待者：threadId -> 唤醒回调（noteActiveTurn(false) 时结算） */
@@ -201,22 +208,54 @@ export function noteActiveTurn(
   active: boolean,
   sessionId?: string,
   requestId?: string,
+  /** run 尚未 resolve 时（新会话首轮）由调用方带上的 cwd；租约/并发判定用 */
+  cwdOverride?: string,
 ): void {
   if (active) {
-    const sid = sessionId ?? running.get(threadId)?.sessionId;
-    activeTurns.set(threadId, { sessionId: sid, requestId });
-    // 同 cwd 并发轮次：双方都标 shared（检查点共享快照降级，见 sharedTurns 注释）
-    const cwd = running.get(threadId)?.cwd;
-    if (sid && requestId && cwd) {
+    const run = running.get(threadId);
+    const previous = activeTurns.get(threadId);
+    const sid = sessionId ?? run?.sessionId;
+    // steer/续段可能不带新 id：保留当前轮已有的 requestId，不要被 undefined 覆盖
+    const rid = requestId ?? previous?.requestId;
+    const cwd = run?.cwd ?? cwdOverride;
+    const externalDirs = (run?.externalDirs ?? []).map((d) => d.path);
+    activeTurns.set(threadId, { sessionId: sid, requestId: rid, cwd });
+    if (sid && rid && cwd) {
+      acquireWorkspaceLease(threadId, {
+        pid: process.pid,
+        sessionId: sid,
+        requestId: rid,
+        cwd,
+        externalDirs,
+      });
+    }
+    // 同进程并发轮次：双方都标 shared（检查点共享快照降级，见 sharedTurns 注释）。
+    // 工作区身份用「主 cwd + 附加根 + 父子目录重叠」，不再只比精确字符串。
+    if (sid && rid && cwd) {
       for (const [otherThreadId, other] of activeTurns) {
         if (otherThreadId === threadId) continue;
-        if (!sameWorkspace(running.get(otherThreadId)?.cwd, cwd)) continue;
-        // 当前轮一定有 (sessionId, requestId)；只要同 cwd 有别的活跃轮就标它
-        markTurnShared(sid, requestId);
+        const otherRun = running.get(otherThreadId);
+        const otherPaths = otherRun
+          ? [
+              otherRun.cwd,
+              ...(otherRun.externalDirs ?? []).map((d) => d.path),
+            ]
+          : other.cwd
+            ? [other.cwd]
+            : [];
+        if (!workspacePathsOverlap([cwd, ...externalDirs], otherPaths)) {
+          continue;
+        }
+        markTurnShared(sid, rid);
         // 对方可能是 steer 注入（requestId 暂时为空），能标则标
         if (other.sessionId && other.requestId) {
           markTurnShared(other.sessionId, other.requestId);
         }
+      }
+      // 跨进程租约：已经有一个别的实例在同工作区跑/结算，本轮回合同样不可归因。
+      // 这里不传 sinceMs：上一轮刚结束的 ended 租约不应让新轮次误判并发。
+      if (hasConcurrentWorkspaceLease(sid, cwd, externalDirs)) {
+        markTurnShared(sid, rid);
       }
     }
     if (sid) {
@@ -224,6 +263,7 @@ export function noteActiveTurn(
       sendSessionState(sid, "running");
     }
   } else {
+    releaseWorkspaceLease(threadId);
     const sid = activeTurns.get(threadId)?.sessionId;
     activeTurns.delete(threadId);
     if (sid) {

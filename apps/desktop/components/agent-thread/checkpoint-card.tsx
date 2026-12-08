@@ -39,6 +39,7 @@ import {
 } from "@/lib/panels/message-turns";
 import { focusPanelTab, openOrFocusFileTab } from "@/lib/panels/panel-tabs";
 import {
+  checkpointEntryKey,
   clearRunCheckpoint,
   useRunCheckpoints,
   type CheckpointEntry,
@@ -97,20 +98,27 @@ const CP_ANIMATION_MS = 200;
 const CP_EASE = "ease-drawer";
 
 /** 加载本卡片的逐文件 diff。
- *  - paths 有值（结算刻定格清单）：只回本轮自己的文件，同工作区其它会话
- *    后来改/新增的文件不会混进来；
- *  - paths = []：本轮没有可归因文件，直接空列表（不调 git）；
- *  - undefined（老条目）：legacy 全仓 diff。 */
+ *  - v2（afterHash 存在）：读取 base → after 两端静态快照，旧卡不会随之后
+ *    同工作区其它会话的改动而变化；
+ *  - v2 但 after 快照缺失（degraded）：隐藏明细，避免把活工作区当结算刻；
+ *  - v1 旧条目：隐藏明细（无法按会话归属），不再走 legacy 全仓 diff；
+ *  - 空作用域：直接空列表，不调 git。 */
 function loadCheckpointDiff(cp: CheckpointEntry): Promise<GitDiffResult | null> {
   if (!cp.hash) return Promise.resolve(null);
-  if (cp.paths && cp.paths.length === 0) {
+  if (cp.version !== 2 || !cp.afterHash || cp.degraded) {
+    return Promise.resolve(null);
+  }
+  const paths =
+    cp.diffPaths && cp.diffPaths.length > 0 ? cp.diffPaths : cp.paths;
+  // v2 必须带归属/工作区清单；两者都缺是脏数据，不能退回全仓 diff
+  if (!paths) return Promise.resolve(null);
+  if (paths.length === 0) {
     return Promise.resolve({ files: [], truncated: false });
   }
-  return gitCheckpointDiff(
-    cp.cwd,
-    cp.hash,
-    cp.paths ? { paths: cp.paths } : undefined,
-  ).catch(() => null);
+  return gitCheckpointDiff(cp.cwd, cp.hash, {
+    paths,
+    toHash: cp.afterHash,
+  }).catch(() => null);
 }
 
 /** 展开区的逐文件行：状态徽标 + 路径 + 行数统计 + 审查/打开（+ 单文件回滚） */
@@ -119,6 +127,8 @@ const CheckpointFileRow: FC<{
   checkpoint: string;
   /** 结算刻定格的归属清单：审查视图同样只显示本轮自己的文件 */
   checkpointPaths?: string[];
+  /** v2：审查标签读取 base → after 的目标端 */
+  checkpointToHash?: string;
   file: GitDiffFile;
   /** 条目所有权层该文件本轮记录（无 = 侧车没这条/非结构化编辑来源） */
   edit?: TurnEdit;
@@ -128,16 +138,20 @@ const CheckpointFileRow: FC<{
   undoTitle?: string;
   /** 该文件回滚请求在飞 */
   undoing?: boolean;
+  /** 未归属文件：只允许打开，不提供审查/回滚 */
+  hideReview?: boolean;
   onUndo?: (rel: string) => void;
 }> = ({
   cwd,
   checkpoint,
   checkpointPaths,
+  checkpointToHash,
   file,
   edit,
   canUndo = false,
   undoTitle,
   undoing,
+  hideReview = false,
   onUndo,
 }) => {
   const { dir, base } = splitPath(file.path);
@@ -149,6 +163,7 @@ const CheckpointFileRow: FC<{
       cwd,
       checkpoint,
       ...(checkpointPaths ? { checkpointPaths } : {}),
+      ...(checkpointToHash ? { checkpointToHash } : {}),
       focus: file.path,
     });
     window.dispatchEvent(new Event("agent-panel:open"));
@@ -210,16 +225,18 @@ const CheckpointFileRow: FC<{
             回滚
           </Button>
         ) : null}
-        <Button
-          type="button"
-          size="sm"
-          variant="ghost"
-          className="text-muted-foreground hover:text-foreground h-6 gap-1 px-2 text-ui"
-          onClick={review}
-        >
-          <EyeIcon className="size-3.5" />
-          审查
-        </Button>
+        {hideReview ? null : (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="text-muted-foreground hover:text-foreground h-6 gap-1 px-2 text-ui"
+            onClick={review}
+          >
+            <EyeIcon className="size-3.5" />
+            审查
+          </Button>
+        )}
         <Button
           type="button"
           size="sm"
@@ -331,6 +348,25 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
    *  老条目无 turnId / sidecar 不可达时为空 Map——行不挂回滚钮，卡片照常 */
   const [edits, setEdits] = useState<TurnEditMap>(new Map());
   const [undoingRel, setUndoingRel] = useState<string | null>(null);
+  /** v2 才有的不可变快照：base → after；v1 旧条目/after 缺失一律 fail closed */
+  const canReview =
+    cp.version === 2 &&
+    !!cp.hash &&
+    !!cp.afterHash &&
+    !cp.degraded &&
+    cp.paths !== undefined &&
+    cp.paths.length > 0;
+  const canRevertAll =
+    canReview &&
+    cp.turnId != null &&
+    cp.diffPaths !== undefined &&
+    !cp.shared &&
+    (cp.unattributedPaths?.length ?? 0) === 0;
+  /** 本会话证据 / 未归属工作区改动（bash/脚本/其它会话） */
+  const unattributedSet = useMemo(
+    () => new Set(cp.unattributedPaths ?? []),
+    [cp.unattributedPaths],
+  );
 
   /** 主根记录按 rel 索引（影子仓库 diff 行用 rel 匹配） */
   const primaryEdits = useMemo(() => {
@@ -404,10 +440,14 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
     async (rel: string, root?: string) => {
       if (undoingRel) return;
       const turnId = cp.turnId ?? null;
-      const edit = primaryEdits.get(rel);
-      const viaEdit =
-        turnId !== null && edit?.undoable === true && (!root || root === cp.cwd);
-      const viaSnapshot = !root && !!cp.hash && !cp.shared;
+      // 主根行按 rel 匹配；附加根行必须按 (root, rel) 查，否则 rel 撞名时会
+      // 读到主根记录（回滚按钮点了没反应，甚至回滚错文件）。
+      const edit = root
+        ? edits.get(turnEditKey(root, rel))
+        : primaryEdits.get(rel);
+      const viaEdit = turnId !== null && edit?.undoable === true;
+      // v1/降级/共享/已有所有权记录（undoable=false）时不提供快照回滚
+      const viaSnapshot = !root && canReview && !cp.shared && !edit;
       if (!viaEdit && !viaSnapshot) return;
       const key = turnEditKey(root, rel);
       setUndoingRel(key);
@@ -421,7 +461,7 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
         }
       } else {
         try {
-          await gitCheckpointRestore(cp.cwd, cp.hash, [rel]);
+          await gitCheckpointRestore(cp.cwd, cp.hash, [rel], cp.afterHash);
         } catch (err) {
           setUndoingRel(null);
           const code = gitErrorCode(err);
@@ -444,10 +484,10 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
       setEdits(ed);
       // 本轮已无任何可撤销改动：卡片完成使命，直接收掉
       if ((diff?.files.length ?? 0) === 0 && ed.size === 0) {
-        clearRunCheckpoint(threadId, cp.hash);
+        clearRunCheckpoint(threadId, cp.hash, cp.afterHash);
       }
     },
-    [cp, primaryEdits, threadId, undoingRel],
+    [cp, edits, primaryEdits, threadId, undoingRel],
   );
 
   // 高度动画期间钉住滚动位置（轮次折叠同款）：卡片在消息流中段，展开把下方
@@ -462,14 +502,34 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
   }, [expanded, lockScroll]);
 
   const revert = async () => {
-    // 共享快照的整仓 diff 混着同工作区其它会话的改动，整轮撤销不可用
+    // v2 才有无歧义的结算刻 patch；v1/降级/共享/含未归属文件一律不提供整轮撤销
     // （按钮已隐藏，这里再挡一次程序化/键盘路径）。逐文件回滚仍可走条目层。
-    if (cp.shared) return;
+    if (!canRevertAll || busy) return;
     setBusy(true);
     setError(null);
     setRevertNote(null);
+    // 撤销前预检：整轮 patch 是 base→after，某个证据文件若在本轮结束后又被
+    // 别的会话/手动改过，patch 的预期状态可能仍匹配（外部改动已被拍进 after），
+    // `apply -R --check` 分不清作者。用 ownership 的 undoable（当前内容 ===
+    // 该轮 after）逐文件兜底；任一不符就整轮拒绝，不做部分回滚。
+    const allEdits = await fetchTurnEdits(threadId, cp.cwd, cp.turnId);
+    const primary = new Map<string, TurnEdit>();
+    for (const edit of allEdits.values()) {
+      if (isPrimaryTurnEdit(edit, cp.cwd)) primary.set(edit.rel, edit);
+    }
+    const unsafe = (cp.paths ?? []).filter(
+      (rel) => !primary.get(rel)?.undoable,
+    );
+    if (unsafe.length > 0) {
+      setBusy(false);
+      setConfirming(false);
+      setError(
+        `以下文件缺少本轮归属记录或在本轮结束后被改动过，已拒绝整轮撤销：${unsafe.join("、")}。可逐文件回滚或审查。`,
+      );
+      return;
+    }
     try {
-      await gitCheckpointRestore(cp.cwd, cp.hash);
+      await gitCheckpointRestore(cp.cwd, cp.hash, undefined, cp.afterHash);
       refreshGitStatus(cp.cwd);
       // 整轮撤销只覆盖会话 cwd 的影子仓库；影子仓库没收录的文件（gitignored、
       // 主目录非 git、项目附加根）改动仍在时必须保留卡片，否则会连同逐文件
@@ -489,7 +549,7 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
         setConfirming(false);
         return;
       }
-      clearRunCheckpoint(threadId, cp.hash);
+      clearRunCheckpoint(threadId, cp.hash, cp.afterHash);
       // 撤销成功即消失；状态/审查视图经 git-changed 事件与这里的显式刷新收敛
     } catch (err) {
       const code = gitErrorCode(err);
@@ -511,11 +571,76 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
     focusPanelTab("review", {
       cwd: cp.cwd,
       checkpoint: cp.hash,
+      ...(cp.afterHash ? { checkpointToHash: cp.afterHash } : {}),
       focus: undefined,
       ...(cp.paths ? { checkpointPaths: cp.paths } : {}),
     });
     window.dispatchEvent(new Event("agent-panel:open"));
   };
+
+  /** v1 旧条目：没有可归因清单与 after 快照，只能保留头部统计 */
+  const legacy = cp.version !== 2;
+  /** v2 但 after 快照创建失败：读侧隐藏影子明细，避免把活工作区当结算刻；
+   *  hash 为空（非 git 主目录）不算降级——附加根/所有权层文件仍要展示。 */
+  const degraded = cp.version === 2 && cp.degraded === true;
+  const ownedFiles = (files ?? []).filter(
+    (file) => !unattributedSet.has(file.path),
+  );
+  const unattributedFiles = (files ?? []).filter((file) =>
+    unattributedSet.has(file.path),
+  );
+
+  /** 所有权层里影子仓库覆盖不到的记录：降级卡（after 快照失败/缺失）虽然
+   *  拿不到整轮 diff，但这些记录仍可逐文件回滚，不能跟着降级提示一起藏掉。
+   *  `afterContent` 控制顶部是否加分隔线（上方有 diff 行/降级说明时）。 */
+  const renderOwnershipSections = (afterContent: boolean) => (
+    <>
+      {detachedPrimaryEdits.length > 0 ? (
+        <div
+          className={cn(
+            "flex flex-col gap-0.5",
+            afterContent && "border-border/60 mt-1 border-t pt-1.5",
+          )}
+        >
+          <div className="text-muted-foreground px-2 text-xs">
+            主目录（未进入整轮快照，可逐文件回滚）
+          </div>
+          {detachedPrimaryEdits.map((edit) => (
+            <ExternalCheckpointRow
+              key={edit.rel}
+              edit={edit}
+              undoing={undoingRel === edit.rel}
+              onUndo={(_root, rel) => void undoFile(rel)}
+            />
+          ))}
+        </div>
+      ) : null}
+      {externalEdits.length > 0 ? (
+        <div
+          className={cn(
+            "flex flex-col gap-0.5",
+            (afterContent || detachedPrimaryEdits.length > 0) &&
+              "border-border/60 mt-1 border-t pt-1.5",
+          )}
+        >
+          <div className="text-muted-foreground px-2 text-xs">
+            项目附加根（整轮撤销不覆盖，可逐文件回滚）
+          </div>
+          {externalEdits.map((edit) => {
+            const key = turnEditKey(edit.root, edit.rel);
+            return (
+              <ExternalCheckpointRow
+                key={key}
+                edit={edit}
+                undoing={undoingRel === key}
+                onUndo={(root, rel) => void undoFile(rel, root)}
+              />
+            );
+          })}
+        </div>
+      ) : null}
+    </>
+  );
 
   return (
     <div
@@ -552,13 +677,23 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
           />
           <GitCompareArrowsIcon className="text-muted-foreground size-4 shrink-0" />
           <span className="text-foreground/90 shrink-0 text-sm font-medium">
-            {cp.files} 个文件已更改
+            {cp.files > 0 ? `${cp.files} 个文件已更改` : "本轮无会话编辑"}
           </span>
-          <DiffStats
-            added={cp.added}
-            removed={cp.removed}
-            className="text-sm"
-          />
+          {cp.files > 0 ? (
+            <DiffStats
+              added={cp.added}
+              removed={cp.removed}
+              className="text-sm"
+            />
+          ) : null}
+          {cp.unattributedPaths && cp.unattributedPaths.length > 0 ? (
+            <span
+              className="text-muted-foreground shrink-0 text-2xs"
+              title="这些文件在本轮工作区里变了，但没有本会话 write/edit 证据（bash/脚本/MCP 或同工作区其它会话）。只展示、不归因、不可撤销。"
+            >
+              另有 {cp.unattributedPaths.length} 个工作区改动未归属
+            </span>
+          ) : null}
           {cp.shared ? (
             <span
               className="text-muted-foreground shrink-0 text-2xs"
@@ -574,7 +709,7 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
             onKeyDown={(e) => e.stopPropagation()}
           >
             {/* 整轮审查：不等展开，直接跳右侧 review 标签看本回合改动 */}
-            {cp.hash ? (
+            {canReview ? (
               <Button
                 type="button"
                 size="sm"
@@ -586,10 +721,10 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
                 审查
               </Button>
             ) : null}
-            {cp.hash && !cp.shared ? (
+            {canRevertAll ? (
               confirming ? (
                 <>
-                  <span className="text-muted-foreground">丢弃全部改动？</span>
+                  <span className="text-muted-foreground">撤销本轮改动？</span>
                   <Button
                     type="button"
                     size="sm"
@@ -677,7 +812,19 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
                     <Loader2Icon className="size-3.5 animate-spin" />
                     读取文件变更…
                   </div>
-                ) : (files ?? []).length === 0 &&
+                ) : legacy ? (
+                  <div className="text-muted-foreground px-2 py-1.5">
+                    旧记录没有归属清单与结算刻快照，无法展开逐文件明细；只保留头部统计。
+                  </div>
+                ) : degraded ? (
+                  <div className="flex flex-col gap-0.5">
+                    <div className="text-muted-foreground px-2 py-1.5">
+                      本轮没有结算刻 after 快照或 diff 读取失败（已降级）；为避免把当前工作区误认为本轮改动，已隐藏逐文件明细。
+                    </div>
+                    {renderOwnershipSections(true)}
+                  </div>
+                ) : ownedFiles.length === 0 &&
+                  unattributedFiles.length === 0 &&
                   detachedPrimaryEdits.length === 0 &&
                   externalEdits.length === 0 ? (
                   <div className="text-muted-foreground px-2 py-1.5">
@@ -685,18 +832,22 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
                   </div>
                 ) : (
                   <div className="flex flex-col gap-0.5">
-                    {(files ?? []).map((f) => {
+                    {ownedFiles.map((f) => {
                       const edit = primaryEdits.get(f.path);
                       // 两条回滚通道：sidecar 有该文件本轮记录且未手改（精确），
-                      // 或检查点快照可恢复（老条目/记录缺失时的兜底）；共享轮次
-                      // 不提供快照回滚（无法归因，可能退回别的会话改动）
-                      const snapshotUndoable = !!cp.hash && !cp.shared;
+                      // 或 v2 结算刻 base→after 快照可恢复；共享/旧条目/降级
+                      // 不提供快照回滚（无法归因或会退回活工作区）
+                      // 快照兜底只在所有权层没有该文件记录时使用：有记录但
+                      // undoable=false（无边界/被第三方改过/已回滚）时不再
+                      // 提供第二次快照回滚，避免重复点击才报 apply-conflict。
+                      const snapshotUndoable = canReview && !cp.shared && !edit;
                       return (
                         <CheckpointFileRow
                           key={f.path}
                           cwd={cp.cwd}
                           checkpoint={cp.hash}
                           checkpointPaths={cp.paths}
+                          checkpointToHash={cp.afterHash}
                           file={f}
                           edit={edit}
                           canUndo={edit?.undoable === true || snapshotUndoable}
@@ -706,7 +857,7 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
                                 ? "仅回滚此文件到本轮开始前的状态，其余改动保留"
                                 : "回滚此文件到本轮开始前；该文件还含非 agent 改动时会一并退回"
                               : snapshotUndoable
-                                ? "按本轮检查点把该文件回滚到运行前（运行后的手改也会一并退回）"
+                                ? "按结算刻快照把该文件回滚到本轮开始前（运行后的手改会触发冲突并中止）"
                                 : undefined
                           }
                           undoing={undoingRel === f.path}
@@ -714,51 +865,33 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
                         />
                       );
                     })}
-                    {detachedPrimaryEdits.length > 0 ? (
+                    {unattributedFiles.length > 0 ? (
                       <div
                         className={cn(
                           "flex flex-col gap-0.5",
-                          (files ?? []).length > 0 &&
+                          ownedFiles.length > 0 &&
                             "border-border/60 mt-1 border-t pt-1.5",
                         )}
                       >
                         <div className="text-muted-foreground px-2 text-xs">
-                          主目录（未进入整轮快照，可逐文件回滚）
+                          工作区其他改动（未归属，不可撤销）
                         </div>
-                        {detachedPrimaryEdits.map((edit) => (
-                          <ExternalCheckpointRow
-                            key={edit.rel}
-                            edit={edit}
-                            undoing={undoingRel === edit.rel}
-                            onUndo={(_root, rel) => void undoFile(rel)}
+                        {unattributedFiles.map((f) => (
+                          <CheckpointFileRow
+                            key={f.path}
+                            cwd={cp.cwd}
+                            checkpoint={cp.hash}
+                            checkpointToHash={cp.afterHash}
+                            file={f}
+                            hideReview
+                            canUndo={false}
                           />
                         ))}
                       </div>
                     ) : null}
-                    {externalEdits.length > 0 ? (
-                      <div
-                        className={cn(
-                          "flex flex-col gap-0.5",
-                          (files ?? []).length > 0 &&
-                            "border-border/60 mt-1 border-t pt-1.5",
-                        )}
-                      >
-                        <div className="text-muted-foreground px-2 text-xs">
-                          项目附加根（整轮撤销不覆盖，可逐文件回滚）
-                        </div>
-                        {externalEdits.map((edit) => {
-                          const key = turnEditKey(edit.root, edit.rel);
-                          return (
-                            <ExternalCheckpointRow
-                              key={key}
-                              edit={edit}
-                              undoing={undoingRel === key}
-                              onUndo={(root, rel) => void undoFile(rel, root)}
-                            />
-                          );
-                        })}
-                      </div>
-                    ) : null}
+                    {renderOwnershipSections(
+                      ownedFiles.length + unattributedFiles.length > 0,
+                    )}
                   </div>
                 )}
                 {revertNote ? (
@@ -846,7 +979,7 @@ export const MessageCheckpoint: FC = () => {
   return (
     <div className="mt-2 flex flex-col gap-2 my-3">
       {mine.map((e) => (
-        <CheckpointCardEntry key={e.hash} entry={e} threadId={threadId} />
+        <CheckpointCardEntry key={checkpointEntryKey(e)} entry={e} threadId={threadId} />
       ))}
     </div>
   );
@@ -868,7 +1001,7 @@ export const CheckpointTail: FC = () => {
   return (
     <div className="mx-auto mt-2 flex w-full max-w-(--thread-max-width) flex-col gap-2 px-2">
       {orphans.map((e) => (
-        <CheckpointCardEntry key={e.hash} entry={e} threadId={threadId} />
+        <CheckpointCardEntry key={checkpointEntryKey(e)} entry={e} threadId={threadId} />
       ))}
     </div>
   );
