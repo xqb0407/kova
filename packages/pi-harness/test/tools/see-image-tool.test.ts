@@ -93,7 +93,7 @@ describe("see_image 门控", () => {
       streamSimple: fakeStream("答案") as never,
     });
     const res = await run(tool, {});
-    expect(res.isError).toBeFalsy();
+    expect(res.isError).toBe(true);
     expect(answerText(res)).toContain("not needed");
     expect(called).toBe(0);
   });

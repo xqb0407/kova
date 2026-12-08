@@ -31,6 +31,7 @@ import {
   type ThinkingLevel,
 } from "../../model/model-catalog";
 import { normalizeProviderId } from "../../model/provider-id";
+import { logErr } from "../../log";
 import type { CommandHandler } from "../command";
 import type { Running } from "../../types";
 
@@ -227,10 +228,20 @@ export const handlers: Record<string, CommandHandler> = {
     if (sessionId && !(await sessionGet(sessionId)))
       throw new Error(`session not found: ${sessionId}`);
     // 模型行是系统提示词环境段的一部分：换模型后整段重排，驻留 run 即时生效
-    const restamp = (run: Running): void => {
+    const restamp = async (run: Running): Promise<void> => {
       run.agent.state.model = model;
       // 模型行属于环境段：换模型整体重写（换模型本来就会丢缓存）。
       rewriteRunPrompt(run, model);
+      // see_image 按主模型图像能力条件注册：换模型后工具表整组重建，既保证
+      // 能力跨界即时生效，也清掉上一次重建失败可能留下的陈旧工具表。重建
+      // 失败不回滚已生效的模型切换（下一次换模型/开关重建会自愈）。
+      try {
+        // 动态导入：sessions/resolve 经 automation 链回到 protocol.ts（防环）
+        const { reloadToolsForRun } = await import("../../sessions/resolve");
+        await reloadToolsForRun(run);
+      } catch (err) {
+        logErr("set_model: reload tools failed:", err);
+      }
     };
     if (sessionId) {
       // 会话定靶（对话页选择器）：转录 model_change 行 = 会话模型真值（§6 M4），
@@ -239,7 +250,7 @@ export const handlers: Record<string, CommandHandler> = {
       // 「默认模型」的专属真值，漂移会把无记录会话的显示与运行模型一起盖掉。
       // 偏好行同步 await（前端紧接的快照回拉必须读到新值，fire-and-forget 会竞态）
       const owner = findRunBySession(sessionId);
-      if (owner) restamp(owner.run);
+      if (owner) await restamp(owner.run);
       appendModelChangeRow(sessionId, provider, modelId);
       await sessionPrefsSet(sessionId, { modelProvider: provider, modelId }).catch(() => {});
       sendSessionsChanged("updated", sessionId);
@@ -252,7 +263,7 @@ export const handlers: Record<string, CommandHandler> = {
       for (const run of running.values()) {
         const row = await sessionGet(run.sessionId);
         if (row?.modelProvider && row?.modelId) continue;
-        restamp(run);
+        await restamp(run);
       }
     }
     // 最近使用缓存：会话定靶切换 = 用户主动切换，恒记录；全局形态只有显式

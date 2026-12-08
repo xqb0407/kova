@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Api, Model } from "@earendil-works/pi-ai";
 import {
   BASH_TOOL_DESCRIPTION,
   READ_TOOL_DESCRIPTION,
@@ -76,6 +77,86 @@ describe("see_image 条件注册（视觉辅助开关，防提示词污染回归
       const after = buildTools("/tmp/ws", "t-see-on").map((t) => t.name);
       expect(after).toContain("see_image");
       expect(after.filter((n) => n !== "see_image")).toEqual(before);
+    } finally {
+      resetVisionToolConfigForTest();
+    }
+  });
+
+  // 主模型图像能力是第二道注册门：视觉模型不该看到只对纯文本模型有意义的工具
+  const namesWithModel = (threadId: string, model: Model<Api> | undefined): string[] =>
+    buildTools(
+      "/tmp/ws",
+      threadId,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { getMainModel: () => model },
+    ).map((t) => t.name);
+
+  test("开启但主模型声明图像输入：不注册 see_image", () => {
+    resetVisionToolConfigForTest({ enabled: true });
+    try {
+      const visionModel = {
+        provider: "p",
+        id: "vision",
+        input: ["text", "image"],
+      } as unknown as Model<Api>;
+      expect(namesWithModel("t-see-vision", visionModel)).not.toContain("see_image");
+    } finally {
+      resetVisionToolConfigForTest();
+    }
+  });
+
+  test("纯文本主模型：开关开启时仍注册 see_image", () => {
+    resetVisionToolConfigForTest({ enabled: true });
+    try {
+      const textModel = {
+        provider: "p",
+        id: "text",
+        input: ["text"],
+      } as unknown as Model<Api>;
+      expect(namesWithModel("t-see-text", textModel)).toContain("see_image");
+    } finally {
+      resetVisionToolConfigForTest();
+    }
+  });
+
+  test("未传 getMainModel：回落到 getReviewFacts 的主模型", () => {
+    resetVisionToolConfigForTest({ enabled: true });
+    try {
+      const visionModel = {
+        provider: "p",
+        id: "vision",
+        input: ["text", "image"],
+      } as unknown as Model<Api>;
+      const names = buildTools(
+        "/tmp/ws",
+        "t-see-facts",
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        () => ({ model: visionModel }),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+      ).map((tool) => tool.name);
+      expect(names).not.toContain("see_image");
     } finally {
       resetVisionToolConfigForTest();
     }

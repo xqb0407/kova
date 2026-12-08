@@ -64,7 +64,8 @@ import { beginOp, endOp } from "../exit";
 import { maskApiKey } from "../payloads";
 import { scanProviderImports } from "../../model/import";
 import { fetchedFromDiscoveredModels } from "../../model/model-metadata";
-import { logAt } from "../../log";
+import { modelAcceptsImages } from "../../model/image-refs";
+import { logAt, logErr } from "../../log";
 import type { CustomModelSpec, StoredModelAttrs } from "../../types";
 import type { CommandHandler } from "../command";
 
@@ -128,13 +129,27 @@ function sendFailure(reqId: string, errorText: string): void {
 /**
  * 重注册会重建该 provider 的全部模型对象：运行中会话若正挂着它的模型，把
  * agent.state.model 刷新为新目录对象（与 add_custom_provider 保存路径同款）。
+ * 重注册也可能改变模型的图像输入能力：能力跨界时重建工具表，see_image 才能
+ * 随主模型能力即时出现/消失（动态导入防 sessions/resolve ↔ protocol 环）。
  */
-function refreshRunningModelRefs(provider: string): void {
-  const key = getCurrentModelKey();
-  if (key?.provider !== provider) return;
-  const model = getModels().getModel(provider, key.modelId);
-  if (!model) return;
-  for (const run of running.values()) run.agent.state.model = model;
+async function refreshRunningModelRefs(provider: string): Promise<void> {
+  const { reloadToolsForRun } = await import("../../sessions/resolve");
+  for (const run of running.values()) {
+    const previous = run.agent.state.model;
+    // 只刷新确实挂着这个 provider 模型的会话，按各自 modelId 取新目录对象：
+    // 旧实现按全局选中键刷新，会漏掉会话定靶的模型，还可能把别的 provider
+    // 的会话盖成全局模型。
+    if (!previous || previous.provider !== provider) continue;
+    const fresh = getModels().getModel(provider, previous.id);
+    if (!fresh) continue;
+    run.agent.state.model = fresh;
+    if (modelAcceptsImages(previous) === modelAcceptsImages(fresh)) continue;
+    try {
+      await reloadToolsForRun(run);
+    } catch (err) {
+      logErr("refreshRunningModelRefs: reload tools failed:", err);
+    }
+  }
 }
 
 /**
@@ -154,7 +169,7 @@ async function refreshAndReconcile(
     getModels().deleteProvider(row.id);
     return undefined;
   }
-  refreshRunningModelRefs(row.id);
+  await refreshRunningModelRefs(row.id);
   return result;
 }
 
@@ -429,11 +444,9 @@ export const handlers: Record<string, CommandHandler> = {
       // 停用会把 provider 从目录移除：最近使用若指向它，一并按默认/清空自愈
       await reconcileLastUsedModel();
     }
-    // 已恢复会话若用旧的同名模型定义，同步刷新其 baseUrl 等字段
-    if (getCurrentModelKey()?.provider === id) {
-      const model = getModels().getModel(id, getCurrentModelKey()!.modelId);
-      if (model) for (const run of running.values()) run.agent.state.model = model;
-    }
+    // 已恢复会话若用旧的同名模型定义，同步刷新其 baseUrl 等字段；模型对象
+    // 整体替换可能改变图像能力，refreshRunningModelRefs 会按能力差重建工具表
+    await refreshRunningModelRefs(id);
     // 自动发现服务保存后按需后台刷新：缓存过期（含首次开启）才联网，
     // 迟到结果经 dynamic_models_updated 帧广播，前端重拉清单
     if (enabledRow && enabledRow.enabled && enabledRow.autoDiscover) {
@@ -665,6 +678,14 @@ export const handlers: Record<string, CommandHandler> = {
       cost: item.cost ?? null,
       promptCache: item.promptCache ?? null,
     });
+    // 图像输入能力是 see_image 注册条件的一部分：正在使用该模型的会话按新
+    // 能力重建工具表（视觉模型不该再看到只对纯文本模型有意义的工具）。
+    // 动态导入同 capabilities/preferences：sessions/resolve 经 automation 链
+    // 回到 protocol.ts。重建失败逐 run 隔离，不回滚已保存的模型属性。
+    if ("input" in msg) {
+      const { reloadToolsForModelChange } = await import("../../sessions/resolve");
+      await reloadToolsForModelChange(provider, modelId);
+    }
     send({ id: reqId, type: "model_updated", provider, modelId });
   },
 
