@@ -18,6 +18,7 @@ import {
 import type { FileDiffContentsLoader } from "@pierre/diffs/react";
 import { scrollIntoScroller } from "@/lib/motion/scroll";
 import {
+  gitCheckpointShow,
   gitDiff,
   gitShow,
   gitWorktreeRead,
@@ -245,11 +246,13 @@ const SCOPE_LABELS: Record<DiffScope, string> = {
 export const GitReview: FC<{
   cwd: string;
   checkpoint?: string;
+  /** 检查点 v2 的 after 快照：与 checkpoint 组成 base→after 静态 diff */
+  checkpointToHash?: string;
   /** 检查点归属文件清单（结算刻定格）：只审阅本轮自己的改动 */
   checkpointPaths?: readonly string[];
   /** 消息「编辑/写入」行定位进来的文件路径（绝对/仓库相对都认） */
   focusPath?: string;
-}> = ({ cwd, checkpoint, checkpointPaths, focusPath }) => {
+}> = ({ cwd, checkpoint, checkpointToHash, checkpointPaths, focusPath }) => {
   // 带定位进来时默认「全部改动」，避免目标文件恰好不在未暂存过滤里
   const [scope, setScope] = useState<DiffScope>(
     focusPath && !checkpoint ? "all" : "unstaged",
@@ -316,7 +319,11 @@ export const GitReview: FC<{
     gitDiff(
       cwd,
       checkpoint
-        ? { checkpoint, ...(paths ? { paths } : {}) }
+        ? {
+            checkpoint,
+            ...(paths ? { paths } : {}),
+            ...(checkpointToHash ? { toHash: checkpointToHash } : {}),
+          }
         : undefined,
     )
       .then((d) => {
@@ -331,7 +338,7 @@ export const GitReview: FC<{
     return () => {
       alive = false;
     };
-  }, [cwd, checkpoint, scopeKey, emptyScope]);
+  }, [cwd, checkpoint, checkpointToHash, scopeKey, emptyScope]);
 
   useEffect(() => {
     const off = load();
@@ -349,13 +356,18 @@ export const GitReview: FC<{
   // 新侧从工作区文件。取不到/二进制/超限则抛错，库内部吞掉并保持折叠。
   const loadFiles = useCallback<FileDiffContentsLoader>(
     async (meta) => {
-      const baseRef = checkpoint ?? "HEAD";
       const newPath = meta.name;
       const oldPath = meta.prevName ?? meta.name;
-      const [oldRes, newRes] = await Promise.all([
-        gitShow(cwd, baseRef, oldPath),
-        gitWorktreeRead(cwd, newPath),
-      ]);
+      // checkpoint 模式两侧都要读影子快照：用户的真实仓库里没有这些 commit，
+      // gitShow(HEAD) 会静默失败；v2 新侧还必须读 after 快照，不能读工作区
+      // （工作区可能已被后续会话改动）。
+      const oldRes = checkpoint
+        ? await gitCheckpointShow(cwd, checkpoint, oldPath)
+        : await gitShow(cwd, "HEAD", oldPath);
+      const newRes =
+        checkpoint && checkpointToHash
+          ? await gitCheckpointShow(cwd, checkpointToHash, newPath)
+          : await gitWorktreeRead(cwd, newPath);
       if (
         !oldRes ||
         !newRes ||
@@ -371,7 +383,7 @@ export const GitReview: FC<{
         newFile: { name: newPath, contents: newRes.content },
       };
     },
-    [cwd, checkpoint],
+    [cwd, checkpoint, checkpointToHash],
   );
 
   const all = diff?.files ?? [];

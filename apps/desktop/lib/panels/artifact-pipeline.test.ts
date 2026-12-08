@@ -376,10 +376,10 @@ describe("finalizeArtifactCandidates", () => {
     expect(artifacts).toHaveLength(1);
   });
 
-  test("Office/PDF/媒体不受 mtime 门控", () => {
+  test("正文引用的 Office/PDF/媒体：二进制类无法用 mtime 证明来源 → 丢弃", () => {
     const stats = new Map([
-      ["/workspace/deck.pptx", stat("/workspace/deck.pptx", { mtimeMs: 1 })],
-      ["/workspace/report.pdf", stat("/workspace/report.pdf", { mtimeMs: 1 })],
+      ["/workspace/deck.pptx", stat("/workspace/deck.pptx", { mtimeMs: TURN_START + 1000 })],
+      ["/workspace/report.pdf", stat("/workspace/report.pdf", { mtimeMs: TURN_START + 1000 })],
     ]);
     const artifacts = finalizeArtifactCandidates(
       [
@@ -401,7 +401,7 @@ describe("finalizeArtifactCandidates", () => {
       stats,
       { turnStartMs: TURN_START },
     );
-    expect(artifacts.map((a) => a.base)).toEqual(["deck.pptx", "report.pdf"]);
+    expect(artifacts).toHaveLength(0);
   });
 
   test("没有 Host stat（Web 模式）：保留 write/edit，丢弃正文引用/子代理/checkpoint", () => {
