@@ -12,7 +12,7 @@
  * 3. 第二次请求上下文里没有 tool 结果——证明失败的 write 没有被执行；
  * 4. 最终 prompt 正常 finish（自愈完成）。
  */
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { rmSync } from "node:fs";
 import { AUTO_CONTINUE_PREFIX } from "../../src/sessions/transcript";
 import {
@@ -25,7 +25,7 @@ import {
 
 let agent: BootedAgent | null = null;
 
-afterAll(() => {
+afterEach(() => {
   try {
     agent?.harness.stop();
   } catch {
@@ -43,6 +43,7 @@ afterAll(() => {
       /* 清扫失败非致命 */
     }
   }
+  agent = null;
 });
 
 describe("stream break self-heal e2e", () => {
@@ -103,5 +104,85 @@ describe("stream break self-heal e2e", () => {
 
     // 自愈后的 prompt 正常完成（harness.prompt 已等到 finish）
     expect(agent.mock.requests.length).toBeGreaterThanOrEqual(2);
+  });
+
+  test("流中断连续失败 → 最多重试 3 次，随后上报 error chunk", async () => {
+    agent = await bootAgentSession({
+      threadId: "t-stream-fail",
+      router: () => ({
+        kind: "stream-end",
+        text: "半截回答",
+      }),
+    });
+
+    await agent.harness.prompt({
+      threadId: "t-stream-fail",
+      sessionId: agent.sessionId,
+      cwd: agent.workspace,
+      text: "做一个会一直断流的任务",
+    });
+
+    // 首次请求 + 3 次 harness 级续跑；第 4 次错误不再重试。
+    // 会话可能另有一次标题生成请求，因此只数 [[auto-continue]] 请求。
+    const autoRequests = agent.mock.requests.filter((body) =>
+      lastUserTextOf(body).startsWith(AUTO_CONTINUE_PREFIX),
+    );
+    expect(autoRequests).toHaveLength(3);
+    expect(agent.mock.requests.length).toBeGreaterThanOrEqual(4);
+    const errorChunks = agent.harness
+      .framesSnapshot()
+      .filter(
+        (frame) =>
+          ((frame.chunk as { type?: string } | undefined)?.type ?? "") === "error",
+      );
+    expect(errorChunks).toHaveLength(1);
+  });
+
+  test("流中断重试期间用户新消息抢占：不再等挂起的重试轮", async () => {
+    agent = await bootAgentSession({
+      threadId: "t-stream-preempt",
+      router: (body) => {
+        const text = lastUserTextOf(body);
+        if (text.includes("别弄了")) {
+          return { kind: "text", text: "好的，先回答你。" };
+        }
+        if (text.startsWith(AUTO_CONTINUE_PREFIX)) {
+          // 模拟续跑请求挂住：用户此时的消息不应排到它后面。
+          // 延迟远大于下面的抢占等待窗口，确保「没有抢占就会超时」。
+          return { kind: "text", text: "继续补之前的活。", delayMs: 5000 };
+        }
+        return { kind: "stream-end", text: "半截回答" };
+      },
+    });
+
+    const firstPrompt = agent.harness.prompt({
+      threadId: "t-stream-preempt",
+      sessionId: agent.sessionId,
+      cwd: agent.workspace,
+      text: "把文件补完",
+    });
+    // 等 harness 级重试请求真正到达，再发用户消息
+    await agent.mock.waitForRequest(
+      (body) => lastUserTextOf(body).startsWith(AUTO_CONTINUE_PREFIX),
+      3000,
+    );
+
+    const secondPrompt = agent.harness.prompt({
+      threadId: "t-stream-preempt",
+      sessionId: agent.sessionId,
+      cwd: agent.workspace,
+      text: "别弄了，先回答我",
+    });
+    const secondRequest = agent.mock.waitForRequest(
+      (body) => lastUserTextOf(body).includes("别弄了"),
+      2500,
+    );
+    await Promise.all([secondRequest, firstPrompt, secondPrompt]);
+
+    // 抢占后重试轮被中止，不会再有第二条续跑请求
+    const autoRequests = agent.mock.requests.filter((body) =>
+      lastUserTextOf(body).startsWith(AUTO_CONTINUE_PREFIX),
+    );
+    expect(autoRequests).toHaveLength(1);
   });
 });
