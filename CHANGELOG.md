@@ -6,6 +6,28 @@
 
 发版口径见 [docs/versioning.md](docs/versioning.md)。
 
+## [1.3.1] - 2026-12-08
+
+### Added
+
+- 自动化运行记录改为时间线，支持按状态筛选
+- 内置 control-browser 技能门控与按需加载
+- context 弹层显示平均输出速度
+
+### Changed
+
+- UI 规范清理：恢复信息文字对比度，补齐键盘焦点、aria-label 与
+  aria-busy；固定 px 字号改为 rem，跟随「界面字号」档位缩放
+
+### Fixed
+
+- 修复单会话项目置顶后项目卡消失
+- 消息卡片改用主题卡片色，并显示 git 状态字母
+- Windows 应用内升级显示 NSIS 安装进度页
+- 右侧面板拖拽把手颜色跟随主题
+- 修复审批下拉 MenuGroupLabel 缺上下文导致的崩溃
+- Agent 验证策略改为项目优先，避免改完立即 build
+
 ## [1.3.0] - 2026-12-07
 
 ### Added

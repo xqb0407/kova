@@ -4,6 +4,38 @@ import type { ChangelogEntry } from "./types";
 
 export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
   {
+    "version": "1.3.1",
+    "date": "2026-12-08",
+    "intro": null,
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "自动化运行记录改为时间线，支持按状态筛选",
+          "内置 control-browser 技能门控与按需加载",
+          "context 弹层显示平均输出速度"
+        ]
+      },
+      {
+        "title": "Changed",
+        "items": [
+          "UI 规范清理：恢复信息文字对比度，补齐键盘焦点、aria-label 与 aria-busy；固定 px 字号改为 rem，跟随「界面字号」档位缩放"
+        ]
+      },
+      {
+        "title": "Fixed",
+        "items": [
+          "修复单会话项目置顶后项目卡消失",
+          "消息卡片改用主题卡片色，并显示 git 状态字母",
+          "Windows 应用内升级显示 NSIS 安装进度页",
+          "右侧面板拖拽把手颜色跟随主题",
+          "修复审批下拉 MenuGroupLabel 缺上下文导致的崩溃",
+          "Agent 验证策略改为项目优先，避免改完立即 build"
+        ]
+      }
+    ]
+  },
+  {
     "version": "1.3.0",
     "date": "2026-12-07",
     "intro": null,
@@ -621,6 +653,38 @@ export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
 ];
 
 export const CHANGELOG_ENTRIES_EN: readonly ChangelogEntry[] = [
+  {
+    "version": "1.3.1",
+    "date": "2026-12-08",
+    "intro": null,
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "Automation run history is now a timeline with status filters",
+          "Built-in control-browser skill gating and on-demand loading",
+          "Average output speed in the context popover"
+        ]
+      },
+      {
+        "title": "Changed",
+        "items": [
+          "UI compliance pass: restored information-text contrast, added keyboard focus, aria-label and aria-busy coverage; fixed px font sizes now use rem and follow the interface font-size setting"
+        ]
+      },
+      {
+        "title": "Fixed",
+        "items": [
+          "Keep the project card when a single-session project is pinned",
+          "Message cards use the theme card color and show git status letters",
+          "Windows in-app upgrades show the NSIS installer progress page",
+          "Right-panel drag handle color follows the theme",
+          "Fix approval dropdown crash when MenuGroupLabel lacks context",
+          "Agent verification prefers project checks to avoid building right after edits"
+        ]
+      }
+    ]
+  },
   {
     "version": "1.3.0",
     "date": "2026-12-07",
