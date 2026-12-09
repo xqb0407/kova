@@ -16,12 +16,21 @@ export type EditorTarget =
   | { mode: "edit"; entry: SubagentEntry }
   | { mode: "copy"; entry: SubagentEntry };
 
-export type EditorScope = "system" | "workspace";
+export type EditorScope = "system" | "workspace" | "builtin";
 
-/** 编辑器落盘的作用域：create 用指定的，edit/copy 沿定义自身（非工作区即系统） */
+/**
+ * 编辑器落盘的作用域：
+ * - create：指定的系统/工作区层；
+ * - edit：沿定义自身的层——内置保存为 kv 覆盖，其余落 YAML 文件；
+ * - copy：复制成可编辑的系统级定义（内置/插件都如此）。
+ */
 export function editorScope(target: EditorTarget): EditorScope {
   if (target.mode === "create") return target.scope;
-  return target.entry.scope === "workspace" ? "workspace" : "system";
+  if (target.mode === "copy") {
+    return target.entry.scope === "workspace" ? "workspace" : "system";
+  }
+  // 插件层只读，理论上不会进 edit；万一进了也按系统级兜底
+  return target.entry.scope === "plugin" ? "system" : target.entry.scope;
 }
 
 /** 记忆档位。缺省 none；独立于设置 → 记忆的全局开关 */

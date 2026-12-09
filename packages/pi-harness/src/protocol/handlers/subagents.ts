@@ -7,11 +7,13 @@ import { scopedCwd, scopedProjectId } from "./workspace-cwd";
 import { reloadSubagents } from "../../sessions/sessions";
 import {
   canonicalToolName,
+  clearSubagentDefinitionOverride,
   deleteSubagentDefinition,
   loadSubagentDefinitions,
   parseSubagentDraftYaml,
   saveSubagentDefinition,
   setSubagentAvatarOverride,
+  setSubagentDefinitionOverride,
   setSubagentEnabled,
   setSubagentModelOverride,
   type KnowledgeSource,
@@ -42,8 +44,14 @@ export const handlers: Record<string, CommandHandler> = {
 
   save_subagent: async (reqId, msg) => {
     const scope: SubagentScope | null =
-      msg.scope === "workspace" ? "workspace" : msg.scope === "system" ? "system" : null;
-    if (!scope) throw new Error('save_subagent: scope must be "system" or "workspace"');
+      msg.scope === "workspace"
+        ? "workspace"
+        : msg.scope === "system"
+          ? "system"
+          : msg.scope === "builtin"
+            ? "builtin"
+            : null;
+    if (!scope) throw new Error('save_subagent: scope must be "system" | "workspace" | "builtin"');
     const cwd = scopedCwd(msg.cwd, msg.projectId);
     if (scope === "workspace" && !cwd) {
       throw new Error("save_subagent: workspace scope requires cwd");
@@ -88,26 +96,48 @@ export const handlers: Record<string, CommandHandler> = {
       typeof msg.name === "string" && msg.name.trim() ? msg.name.trim() : undefined;
     // 头像可选随保存一起落 kv（新建时就能选好）；老客户端不带该字段 = 不动头像
     const avatar = typeof msg.avatar === "string" ? msg.avatar : undefined;
-    await saveSubagentDefinition(scope, draft, {
-      cwd,
-      replaceName,
-      ...(avatar !== undefined ? { avatar } : {}),
-    });
+    if (scope === "builtin") {
+      // 内置没有定义文件：整份草稿写 kv 覆盖（必须带原名，且不允许改名）
+      if (!replaceName) {
+        throw new Error("save_subagent: builtin scope requires the original name");
+      }
+      await setSubagentDefinitionOverride(draft, {
+        originalName: replaceName,
+        ...(avatar !== undefined ? { avatar } : {}),
+      });
+    } else {
+      await saveSubagentDefinition(scope, draft, {
+        cwd,
+        replaceName,
+        ...(avatar !== undefined ? { avatar } : {}),
+      });
+    }
     await reloadSubagents();
     send({ id: reqId, type: "subagents", ...(await subagentsPayload(cwd, scopedProjectId(msg.projectId))) });
   },
 
   delete_subagent: async (reqId, msg) => {
     const scope: SubagentScope | null =
-      msg.scope === "workspace" ? "workspace" : msg.scope === "system" ? "system" : null;
-    if (!scope) throw new Error('delete_subagent: scope must be "system" or "workspace"');
+      msg.scope === "workspace"
+        ? "workspace"
+        : msg.scope === "system"
+          ? "system"
+          : msg.scope === "builtin"
+            ? "builtin"
+            : null;
+    if (!scope) throw new Error('delete_subagent: scope must be "system" | "workspace" | "builtin"');
     const name = String(msg.name ?? "");
     if (!name) throw new Error("delete_subagent: name is required");
     const cwd = scopedCwd(msg.cwd, msg.projectId);
     if (scope === "workspace" && !cwd) {
       throw new Error("delete_subagent: workspace scope requires cwd");
     }
-    await deleteSubagentDefinition(scope, name, { cwd });
+    // 内置的「删除」= 清除 kv 覆盖、恢复出厂定义（没有文件可删）
+    if (scope === "builtin") {
+      await clearSubagentDefinitionOverride(name);
+    } else {
+      await deleteSubagentDefinition(scope, name, { cwd });
+    }
     await reloadSubagents();
     send({ id: reqId, type: "subagents", ...(await subagentsPayload(cwd, scopedProjectId(msg.projectId))) });
   },

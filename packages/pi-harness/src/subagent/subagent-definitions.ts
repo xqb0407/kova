@@ -2,7 +2,8 @@
  * 子代理定义的来源、解析与运行时状态（设置 → 子智能体）。
  *
  * 三层发现，同名时后层遮蔽前层（工作区 > 系统 > 内置）：
- * - 内置：内联常量，设置页只读查看，只可启用/关闭，永不被写。
+ * - 内置：内联常量，随产品发布；设置页可编辑（自定义覆盖落 kv，可恢复默认）、
+ *   开关与复制，定义文件本身永不被写。
  * - 系统：应用数据目录 `<app_data>/subagents/*.yml`（生产由 旧桌面壳 注入
  *   PI_SUBAGENTS_DIR；兜底 PI_DB_PATH 同级 subagents/，再兜底 ~/.kova/subagents）。
  * - 工作区：`<cwd>/.kova/subagents/*.yml`，与 .kova/plans 同族。
@@ -113,8 +114,10 @@ export type SubagentDefinition = {
 export type SubagentEntry = SubagentDefinition & {
   /** 当前是否挂载（内置恒可关；工作区未信任时为 false） */
   enabled: boolean;
-  /** 内置只读：设置页不允许编辑/删除，只能开关与复制 */
+  /** 设置页是否允许编辑/删除（内置可编辑但保存进 kv 覆盖；插件层只读） */
   editable: boolean;
+  /** 内置定义存在 kv 自定义覆盖（仅 scope=builtin 有意义；恢复出厂即清除） */
+  overridden?: boolean;
 };
 
 export type ParsedDefinition =
@@ -272,7 +275,7 @@ export function workspaceSubagentsDir(cwd: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// 内置定义（只读基线：设置页可查看/开关/复制为系统级，永不写回）
+// 内置定义（出厂基线：设置页可编辑灰覆盖/开关/复制，常量本身永不写回）
 // ---------------------------------------------------------------------------
 
 export type SubagentDraft = {
@@ -726,6 +729,11 @@ export type SubagentState = {
   modelOverrides: Record<string, string>;
   /** stateKey -> 头像（`builtin:<id>` 或 `data:image/...;base64,...`）；四层统一走这里 */
   avatars: Record<string, string>;
+  /**
+   * stateKey -> 内置定义的自定义覆盖（整份定义草稿）。
+   * 内置层没有定义文件，设置页的「编辑」写这里；清除即恢复出厂定义。
+   */
+  definitionOverrides: Record<string, SubagentDraft>;
 };
 
 export const SUBAGENT_STATE_KV_KEY = "pi.subagents";
@@ -759,7 +767,12 @@ let state: SubagentState = emptyState();
 let stateLoad: Promise<void> | undefined;
 
 function emptyState(): SubagentState {
-  return { disabled: {}, modelOverrides: {}, avatars: {} };
+  return {
+    disabled: {},
+    modelOverrides: {},
+    avatars: {},
+    definitionOverrides: {},
+  };
 }
 
 /** 历史工作区键迁移：workspace:<附加目录>::name → workspace:<项目主目录>::name。
@@ -798,6 +811,7 @@ export function initSubagentState(): Promise<void> {
         // 老载荷只有 disabled；缺失即无覆盖，解析失败也不该赔上整个清单
         modelOverrides: parsed.modelOverrides ?? {},
         avatars: parsed.avatars ?? {},
+        definitionOverrides: parsed.definitionOverrides ?? {},
       };
     } catch (err) {
       logErr("subagents-state:", err instanceof Error ? err.message : String(err));
@@ -888,6 +902,66 @@ export async function setSubagentAvatarOverride(
   const normalized = normalizeSubagentAvatar(avatar);
   if (normalized === undefined) delete state.avatars[key];
   else state.avatars[key] = normalized;
+  await persistState();
+}
+
+/**
+ * 保存内置定义的自定义覆盖（设置页「编辑内置」）。
+ *
+ * 内置没有定义文件：覆盖整份草稿落 kv（stateKey 按名字派生，因此不允许改名——
+ * 要新名字走「复制为系统级」）。保存后 Task 工具组热重载，下一个 turn 生效。
+ * 头像与模型偏好仍走各自的 kv 键：编辑内置时随保存一起更新的头像会写回头像键，
+ * 表单里的模型同步到模型覆盖键；清除定义覆盖不会连带抹掉头像/模型偏好。
+ */
+export async function setSubagentDefinitionOverride(
+  draft: SubagentDraft,
+  options: {
+    /** 编辑前的原名（缺省用 draft.name）；用来定位内置条目 */
+    originalName?: string;
+    /** 随保存一起落 kv 的头像；不传 = 不动 */
+    avatar?: string;
+  } = {},
+): Promise<void> {
+  const original = (options.originalName ?? draft.name).trim();
+  const norm = normalizeSubagentName(original);
+  const builtin = builtinSubagents().find(
+    (def) => normalizeSubagentName(def.name) === norm,
+  );
+  if (!builtin) throw new Error(`内置子智能体不存在：${original}`);
+  if (normalizeSubagentName(draft.name) !== normalizeSubagentName(builtin.name)) {
+    throw new Error("内置子智能体不支持改名：请先复制为系统级定义，再在新定义上改名");
+  }
+  const errors = validateDraft(draft);
+  if (errors.length > 0) throw new Error(errors.join("；"));
+  if (options.avatar !== undefined) normalizeSubagentAvatar(options.avatar);
+
+  await ensureSubagentState();
+  state.definitionOverrides[builtin.stateKey] = { ...draft, name: builtin.name };
+  // 模型仍以 kv 覆盖为唯一生效源：编辑器里填了什么就同步过去（空 = 跟随会话）。
+  // 不删键而是同步，这样「恢复出厂定义」后本机模型偏好仍保留（模型是偏好，不是定义）。
+  const model = draft.model?.trim();
+  if (model) state.modelOverrides[builtin.stateKey] = model;
+  else delete state.modelOverrides[builtin.stateKey];
+  if (options.avatar !== undefined) {
+    const avatar = normalizeSubagentAvatar(options.avatar);
+    if (avatar === undefined) delete state.avatars[builtin.stateKey];
+    else state.avatars[builtin.stateKey] = avatar;
+  }
+  await persistState();
+}
+
+/** 清除内置定义的自定义覆盖（恢复出厂定义）；本来就未覆盖时幂等 */
+export async function clearSubagentDefinitionOverride(
+  name: string,
+): Promise<void> {
+  const norm = normalizeSubagentName(name);
+  const builtin = builtinSubagents().find(
+    (def) => normalizeSubagentName(def.name) === norm,
+  );
+  if (!builtin) throw new Error(`内置子智能体不存在：${name}`);
+  await ensureSubagentState();
+  if (!(builtin.stateKey in state.definitionOverrides)) return;
+  delete state.definitionOverrides[builtin.stateKey];
   await persistState();
 }
 
@@ -1034,6 +1108,67 @@ function applyModelOverride(def: SubagentDefinition): SubagentDefinition {
   };
 }
 
+/**
+ * 解析一份可用（形状合格）的内置定义覆盖；坏数据返回 undefined（回退出厂定义）。
+ * apply 与清单的 overridden 标记共用同一判定：坏覆盖不点亮「恢复默认」。
+ */
+function resolveDefinitionOverride(
+  stateKey: string,
+  name: string,
+): SubagentDraft | undefined {
+  const draft = state.definitionOverrides[stateKey];
+  if (!draft) return undefined;
+  // kv 是手工可改的持久层：形状坏掉的覆盖退回出厂定义，不让坏数据拖垮 Task 列表
+  if (
+    typeof draft.description !== "string" ||
+    !Array.isArray(draft.tools) ||
+    typeof draft.prompt !== "string"
+  ) {
+    return undefined;
+  }
+  const tools = draft.tools.filter(
+    (tool): tool is string => typeof tool === "string" && Boolean(tool.trim()),
+  );
+  // 工具表全坏 = 这份覆盖没有可用含义
+  if (tools.length === 0) return undefined;
+  const maxTurns =
+    typeof draft.maxTurns === "number" && Number.isFinite(draft.maxTurns)
+      ? Math.max(1, Math.floor(draft.maxTurns))
+      : undefined;
+  return {
+    name,
+    description: draft.description,
+    ...(draft.backend === "uhp" ? { backend: draft.backend, uhp: draft.uhp } : {}),
+    tools,
+    ...(maxTurns !== undefined ? { maxTurns } : {}),
+    ...(draft.model ? { model: draft.model } : {}),
+    prompt: draft.prompt,
+    ...(draft.skills ? { skills: draft.skills } : {}),
+    ...(draft.mcpServers ? { mcpServers: draft.mcpServers } : {}),
+    ...(draft.knowledge ? { knowledge: draft.knowledge } : {}),
+    ...(draft.memory ? { memory: draft.memory } : {}),
+  };
+}
+
+/**
+ * 把 kv 里的内置定义覆盖烘焙进定义（设置页「编辑内置」写的就是这份）。
+ * 覆盖是整份草稿而不是逐字段补丁：用户删掉的能力维度要真的消失。
+ * 只对 scope=builtin 生效——系统/工作区层的编辑直接落 YAML 文件。
+ */
+function applyDefinitionOverride(def: SubagentDefinition): SubagentDefinition {
+  if (def.scope !== "builtin") return def;
+  const clean = resolveDefinitionOverride(def.stateKey, def.name);
+  if (!clean) return def;
+  return {
+    ...clean,
+    scope: def.scope,
+    stateKey: def.stateKey,
+    ...(def.pluginId ? { pluginId: def.pluginId } : {}),
+    // YAML 视图与表单读同一份生效内容，不能各说各话
+    raw: emitSubagentYaml(clean),
+  };
+}
+
 /** 把 kv 里的头像烘焙进定义。头像不进 YAML，所以不像模型覆盖那样要重算 raw。 */
 function applyAvatarOverride(def: SubagentDefinition): SubagentDefinition {
   const avatar = state.avatars[def.stateKey];
@@ -1148,7 +1283,10 @@ export async function loadSubagentDefinitions(options: {
     ...extraEntries.flatMap((e) => e.definitions),
     ...workspaceEntry.definitions,
     ...pluginEntries.flatMap((e) => e.definitions),
-  ].map(applyModelOverride).map(applyAvatarOverride);
+  ]
+    .map(applyDefinitionOverride)
+    .map(applyModelOverride)
+    .map(applyAvatarOverride);
   for (const def of ordered) {
     if (!isEnabled(def)) continue;
     mounted.set(normalizeSubagentName(def.name), def);
@@ -1157,7 +1295,12 @@ export async function loadSubagentDefinitions(options: {
   const entries: SubagentEntry[] = ordered.map((def) => ({
     ...def,
     enabled: isEnabled(def),
-    editable: def.scope !== "builtin" && def.scope !== "plugin",
+    // 插件层只读；内置可编辑（保存写 kv 覆盖，不落文件）
+    editable: def.scope !== "plugin",
+    // 坏覆盖不算「已自定义」：与 applyDefinitionOverride 用同一判定
+    ...(def.scope === "builtin" && resolveDefinitionOverride(def.stateKey, def.name)
+      ? { overridden: true }
+      : {}),
   }));
 
   return {
@@ -1225,7 +1368,7 @@ function validateDraft(draft: SubagentDraft): string[] {
 /** YAML 文本 → draft（设置页"YAML 原文"编辑的保存路径：与文件加载共用同一解析校验） */
 export function parseSubagentDraftYaml(
   raw: string,
-  scope: "system" | "workspace",
+  scope: "system" | "workspace" | "builtin",
 ): { ok: true; draft: SubagentDraft } | { ok: false; errors: string[] } {
   const parsed = parseSubagentYaml(raw, { scope });
   if (!parsed.ok) return { ok: false, errors: parsed.errors };
@@ -1266,8 +1409,9 @@ export type SubagentWriteOptions = {
 
 /**
  * 保存（新增或同名覆盖）一份系统/工作区定义。
- * 名称跨层唯一：内置只读可关可复制，不允许被同名遮蔽——要定制内置走"复制为
- * 系统级"。工作区经设置页保存时顺带完成信任（用户明确意图，不再二次弹窗）。
+ * 名称跨层唯一：内置的名字保留给内置本身（自定义走设置页的内置编辑或"复制为
+ * 系统级"），系统/工作区定义不允许用同名文件遮蔽它。工作区经设置页保存时
+ * 顺带完成信任（用户明确意图，不再二次弹窗）。
  */
 export async function saveSubagentDefinition(
   scope: "system" | "workspace",
@@ -1284,7 +1428,7 @@ export async function saveSubagentDefinition(
   const builtinHit = builtinSubagents().some((d) => normalizeSubagentName(d.name) === norm);
   if (builtinHit) {
     throw new Error(
-      `名称 "${draft.name}" 与内置子智能体重名：内置定义只读，请改名，或在设置页关闭内置后用副本替代`,
+      `名称 "${draft.name}" 与内置子智能体重名：请改名，或直接编辑内置 / 用副本替代`,
     );
   }
 
