@@ -150,9 +150,10 @@ async function mutate(payload: Record<string, unknown>): Promise<void> {
 }
 
 /** 保存（新建/编辑）。raw 为 YAML 原文模式；name 传编辑前的原名（改名时 sidecar 清旧文件）；
- *  avatar 随保存一起落 kv（空串=恢复默认，不传=不动头像）——头像不进 YAML，但新建时就要能选 */
+ *  avatar 随保存一起落 kv（空串=恢复默认，不传=不动头像）——头像不进 YAML，但新建时就要能选。
+ *  scope=builtin = 编辑内置：写 kv 覆盖而不是定义文件（必须带原名，且不允许改名）。 */
 export function saveSubagent(args: {
-  scope: "system" | "workspace";
+  scope: "system" | "workspace" | "builtin";
   cwd?: string | null;
   projectId?: string | null;
   name?: string;
@@ -172,7 +173,7 @@ export function saveSubagent(args: {
 }
 
 export function deleteSubagent(
-  scope: "system" | "workspace",
+  scope: "system" | "workspace" | "builtin",
   name: string,
   cwd?: string | null,
   projectId?: string | null,

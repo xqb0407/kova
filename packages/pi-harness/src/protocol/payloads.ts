@@ -54,6 +54,8 @@ export async function subagentsPayload(cwd?: string, projectId?: string | null) 
     ...(e.avatar ? { avatar: e.avatar } : {}),
     enabled: e.enabled,
     editable: e.editable,
+    // 内置存在 kv 自定义覆盖：设置页据此显示「恢复默认」
+    ...(e.overridden ? { overridden: true } : {}),
     // 插件层的开关与模型覆盖都按 pluginId 命名空间，前端回命令时必须带上
     ...(e.scope === "plugin" ? { pluginId: e.pluginId } : {}),
   });

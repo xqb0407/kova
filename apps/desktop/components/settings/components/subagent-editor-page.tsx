@@ -147,6 +147,8 @@ export const SubagentEditorPage: FC<{
   const t = useT();
   const isEdit = target.mode === "edit";
   const scope = editorScope(target);
+  // 编辑内置：保存为 kv 覆盖，名字即身份键，不允许改名（改名走复制）
+  const isBuiltinEdit = isEdit && scope === "builtin";
   const scopeNeedsCwd = scope === "workspace" && !workspaceCwd;
 
   const [form, setForm] = useState<FormDraft>(EMPTY_FORM);
@@ -264,10 +266,10 @@ export const SubagentEditorPage: FC<{
     try {
       await saveSubagent({
         scope,
-        cwd: scope === "workspace" ? workspaceCwd : undefined,
-        ...(scope === "workspace" && workspaceProjectId
-          ? { projectId: workspaceProjectId }
-          : {}),
+        // 即便保存的是系统级/内置，也带上当前查看的工作区：保存后的应答要包含
+        // 工作区层，否则列表快照会暂时丢掉当前工作区的定义（旧行为遗留）。
+        cwd: workspaceCwd ?? undefined,
+        ...(workspaceProjectId ? { projectId: workspaceProjectId } : {}),
         ...(isEdit ? { name: target.entry.name } : {}),
         ...(tab === "yaml" ? { raw: yaml } : { definition: formToDraft(form) }),
         // 头像总是随保存下发（空串=恢复默认）：两个页签共用同一份暂存
@@ -305,7 +307,11 @@ export const SubagentEditorPage: FC<{
           )}
           <h1 className="min-w-0 truncate text-base font-semibold">{title}</h1>
           <Badge variant="secondary" className="shrink-0">
-            {scope === "workspace" ? t("settings.subagents.scopeWorkspace") : t("settings.subagents.scopeSystem")}
+            {scope === "workspace"
+              ? t("settings.subagents.scopeWorkspace")
+              : scope === "builtin"
+                ? t("settings.subagents.scopeBuiltin")
+                : t("settings.subagents.scopeSystem")}
           </Badge>
         </div>
 
@@ -367,11 +373,17 @@ export const SubagentEditorPage: FC<{
                   {t("settings.subagents.avatar.random")}
                 </Button>
               </div>
-              <FieldRow label={t("settings.subagents.name")}>
+              <FieldRow
+                label={t("settings.subagents.name")}
+                {...(isBuiltinEdit
+                  ? { hint: t("settings.subagents.builtinNameLocked") }
+                  : {})}
+              >
                 <Input
                   value={form.name}
                   onChange={(e) => setField("name", e.target.value)}
                   placeholder={t("settings.subagents.namePlaceholder")}
+                  disabled={isBuiltinEdit}
                 />
               </FieldRow>
               <FieldRow
@@ -685,7 +697,11 @@ export const SubagentEditorPage: FC<{
               />
             </div>
             <p className="text-muted-foreground pt-2 text-ui leading-5">
-              {t("settings.subagents.yamlHint")}
+              {isBuiltinEdit
+                ? t("settings.subagents.builtinYamlNameLocked", {
+                    name: form.name,
+                  })
+                : t("settings.subagents.yamlHint")}
             </p>
           </TabsContent>
         </Tabs>

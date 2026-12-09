@@ -188,9 +188,9 @@ describe("editorScope", () => {
     expect(editorScope({ mode: "create", scope: "workspace" })).toBe("workspace");
   });
 
-  test("edit/copy 沿定义自身；内置与插件落到系统级", () => {
+  test("edit 沿定义自身（内置保存为 kv 覆盖），copy 落到系统级", () => {
     expect(editorScope({ mode: "edit", entry: entry({ scope: "workspace" }) })).toBe("workspace");
-    expect(editorScope({ mode: "edit", entry: entry({ scope: "builtin" }) })).toBe("system");
+    expect(editorScope({ mode: "edit", entry: entry({ scope: "builtin" }) })).toBe("builtin");
     expect(editorScope({ mode: "copy", entry: entry({ scope: "plugin" }) })).toBe("system");
   });
 });

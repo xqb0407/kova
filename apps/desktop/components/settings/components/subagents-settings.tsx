@@ -7,8 +7,8 @@
  *
  * 事实源在 sidecar：三层定义（内置常量 / <app_data>/subagents / <cwd>/.kova/subagents）
  * + kv 里的启用开关；本页只渲染 useSubagents 镜像并发起变更命令。
- * 能力边界与 sidecar 对齐：内置只读（可查看/开关/复制为系统级）；系统/工作区
- * 可编辑可删除，工作区层随所选目录呈现。
+ * 能力边界与 sidecar 对齐：内置可编辑（保存进 kv 覆盖，不落定义文件，可恢复默认）、
+ * 系统/工作区落 YAML 可编辑可删除，工作区层随所选目录呈现；插件层只读。
  */
 import { useEffect, useMemo, useState, type FC, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -18,11 +18,11 @@ import {
   ChevronLeftIcon,
   ChevronRightIcon,
   CopyIcon,
-  EyeIcon,
   FolderOpenIcon,
   PencilIcon,
   PlusIcon,
   RefreshCwIcon,
+  RotateCcwIcon,
   Trash2Icon,
   TriangleAlertIcon,
 } from "lucide-react";
@@ -49,14 +49,6 @@ import {
   groupModelOptions,
 } from "@/lib/pi/pi-model-groups";
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
@@ -78,106 +70,13 @@ import {
   useSubagents,
   type SubagentEntry,
 } from "@/lib/subagent/subagents";
-import { ReadonlyChips } from "./subagent-editor";
 import { SubagentAvatarPicker } from "./subagent-avatar-picker";
-import { SubagentAvatar } from "@/components/custom-ui/subagent-avatar";
 import {
   SubagentEditorPage,
   type EditorTarget,
 } from "./subagent-editor-page";
 import { useT } from "@/lib/i18n";
 import { ProjectScopeMenu } from "@/components/settings/components/project-scope-menu";
-
-const MEMORY_LABEL: Record<string, string> = {
-  none: "settings.subagents.memoryNone",
-  private: "settings.subagents.memoryPrivate",
-  shared: "settings.subagents.memoryShared",
-};
-
-
-// ---------------------------------------------------------------------------
-// 编辑 / 查看弹窗
-// ---------------------------------------------------------------------------
-
-/** 内置定义的只读查看弹窗 */
-const BuiltinViewDialog: FC<{
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  entry: SubagentEntry | null;
-  onCopy: (entry: SubagentEntry) => void;
-}> = ({ open, onOpenChange, entry, onCopy }) => {
-  const t = useT();
-  if (!entry) return null;
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-2xl">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <SubagentAvatar name={entry.name} avatar={entry.avatar} className="size-7 rounded-lg" />
-            {entry.name}
-            <Badge variant="secondary" className="align-middle">
-              {t("settings.subagents.builtinBadge")}
-            </Badge>
-          </DialogTitle>
-          <DialogDescription>{entry.description}</DialogDescription>
-        </DialogHeader>
-        <div className="flex flex-wrap gap-1.5 text-ui leading-5">
-          {entry.tools.map((tool) => (
-            <span key={tool} className="bg-muted rounded-full px-2 py-0.5 font-mono">
-              {tool}
-            </span>
-          ))}
-          {entry.maxTurns !== undefined && (
-            <span className="text-muted-foreground px-1">maxTurns: {entry.maxTurns}</span>
-          )}
-          {/* 内置定义自身不带 model，能出现在这里的只可能是 kv 里的本机覆盖 */}
-          {entry.model && (
-            <span className="text-muted-foreground px-1">
-              {t("settings.subagents.modelPrefix", { model: entry.model })}
-            </span>
-          )}
-          {entry.memory && entry.memory !== "none" && (
-            <span className="text-muted-foreground px-1">
-              {t("settings.subagents.memoryPrefix", {
-                memory: t(MEMORY_LABEL[entry.memory] ?? MEMORY_LABEL.none),
-              })}
-            </span>
-          )}
-        </div>
-        {/* 能力授予维度只读展示：内置不可编辑，但必须看得见自己有哪些能力——
-            否则"为什么这个 agent 够不到我的 Notion"无从排查 */}
-        <div className="flex flex-col gap-1.5">
-          <ReadonlyChips label={t("settings.subagents.skillLabel")} items={entry.skills ?? []} />
-          <ReadonlyChips label={t("settings.subagents.mcpLabel")} items={entry.mcpServers ?? []} mono />
-          <ReadonlyChips
-            label={t("settings.subagents.knowledgeLabel")}
-            items={(entry.knowledge ?? []).map(
-              (k) => `${k.name} ${k.path}`,
-            )}
-            mono
-          />
-        </div>
-        <pre className="bg-muted/50 max-h-80 overflow-y-auto rounded-xl p-4 text-ui leading-5 whitespace-pre-wrap">
-          {entry.prompt}
-        </pre>
-        <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>
-            {t("settings.subagents.close")}
-          </Button>
-          <Button
-            onClick={() => {
-              onOpenChange(false);
-              onCopy(entry);
-            }}
-          >
-            <CopyIcon className="size-3.5" />
-            {t("settings.subagents.copyAsSystem")}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  );
-};
 
 // ---------------------------------------------------------------------------
 // 行内模型控件
@@ -187,9 +86,9 @@ const BuiltinViewDialog: FC<{
 const FOLLOW_SESSION_ID = "__follow_session__";
 
 /**
- * 子智能体的模型选择器。只读层（内置/插件）唯一的改模型入口——它们的定义永不落盘，
- * 选中的值存进 sidecar kv 的覆盖层；可编辑层的模型在编辑弹窗的输入框里改，
- * 不在这里给第二套持久化路径。
+ * 子智能体的模型选择器。内置/插件层的模型是独立 kv 偏好，在行内直接改；
+ * 内置同时也可在编辑器里改（保存时同步到同一 kv 键），系统/工作区则只在
+ * 编辑器里改（随 YAML 落盘）——不在这里给第二套持久化路径。
  *
  * 交互与同行的启用开关同款：改即存，不进弹窗。
  */
@@ -273,7 +172,6 @@ const SubagentRow: FC<{
   workspaceCwd: string | null;
   confirmingDelete: boolean;
   onToggle: (enabled: boolean) => void;
-  onView: () => void;
   onEdit: () => void;
   onCopy: () => void;
   onDelete: () => void;
@@ -285,7 +183,6 @@ const SubagentRow: FC<{
   workspaceCwd,
   confirmingDelete,
   onToggle,
-  onView,
   onEdit,
   onCopy,
   onDelete,
@@ -333,7 +230,9 @@ const SubagentRow: FC<{
           </p>
           </div>
           <div className="mt-2 flex min-w-0 items-center gap-2">
-            {entry.editable ? (
+            {/* 系统/工作区在编辑器里改模型（随 YAML 落盘）；内置的模型是独立 kv
+                覆盖，保留行内快捷切换，不必为换个模型进编辑器 */}
+            {entry.editable && entry.scope !== "builtin" ? (
               <span className="text-muted-foreground min-w-0 max-w-56 truncate text-ui leading-5">
                 {t("settings.subagents.modelLabel", {
                   model: entry.model ?? t("settings.subagents.followSession"),
@@ -351,21 +250,19 @@ const SubagentRow: FC<{
               </span>
             )}
             <div className="ml-auto flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
-              {!entry.editable && (
-                <Button variant="ghost" size="icon" className="size-7" onClick={onView} aria-label={t("settings.subagents.viewDefinition")} title={t("settings.subagents.viewDefinition")}>
-                  <EyeIcon className="size-3.5" />
-                </Button>
-              )}
               {entry.editable ? (
                 <Button variant="ghost" size="icon" className="size-7" onClick={onEdit} aria-label={t("settings.subagents.edit")} title={t("settings.subagents.edit")}>
                   <PencilIcon className="size-3.5" />
                 </Button>
-              ) : (
+              ) : null}
+              {/* 内置保留「复制为系统级」：改名或彻底重写走副本，不覆盖出厂定义 */}
+              {(!entry.editable || entry.scope === "builtin") && (
                 <Button variant="ghost" size="icon" className="size-7" onClick={onCopy} aria-label={t("settings.subagents.copyAsSystem")} title={t("settings.subagents.copyAsSystem")}>
                   <CopyIcon className="size-3.5" />
                 </Button>
               )}
               {entry.editable &&
+                entry.scope !== "builtin" &&
                 (confirmingDelete ? (
                   <Button
                     variant="destructive"
@@ -385,6 +282,31 @@ const SubagentRow: FC<{
                     title={t("settings.subagents.delete")}
                   >
                     <Trash2Icon className="size-3.5" />
+                  </Button>
+                ))}
+              {/* 内置被自定义过才给「恢复默认」：清除 kv 覆盖，回到出厂定义 */}
+              {entry.scope === "builtin" &&
+                entry.overridden &&
+                (confirmingDelete ? (
+                  <Button
+                    variant="destructive"
+                    size="sm"
+                    className="h-7 px-2 text-ui leading-5"
+                    onClick={onConfirmDelete}
+                  >
+                    <CheckIcon className="size-3.5" />
+                    {t("settings.subagents.confirmReset")}
+                  </Button>
+                ) : (
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="text-muted-foreground hover:text-foreground size-7"
+                    onClick={onDelete}
+                    aria-label={t("settings.subagents.resetDefault")}
+                    title={t("settings.subagents.resetDefault")}
+                  >
+                    <RotateCcwIcon className="size-3.5" />
                   </Button>
                 ))}
             </div>
@@ -431,7 +353,6 @@ export const SubagentsSettings: FC<{
   const snap = useSubagents(viewingCwd, viewingProjectId);
   // 编辑目标（非空即处于编辑态，容器渲染编辑器而非列表）
   const [editorTarget, setEditorTarget] = useState<EditorTarget | null>(null);
-  const [viewing, setViewing] = useState<SubagentEntry | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   /** 应用顶栏槽位：编辑器打开时把「返回」提到左上角（与 MCP/技能管理页同款） */
   const [headerSlot, setHeaderSlot] = useState<HTMLElement | null>(null);
@@ -470,9 +391,13 @@ export const SubagentsSettings: FC<{
   };
 
   const remove = (entry: SubagentEntry) => {
-    const scope = entry.scope === "workspace" ? "workspace" : "system";
+    // 内置的「删除」= 清除 kv 覆盖、恢复出厂定义
     void deleteSubagent(
-      scope,
+      entry.scope === "workspace"
+        ? "workspace"
+        : entry.scope === "builtin"
+          ? "builtin"
+          : "system",
       entry.name,
       viewingCwd,
       viewingProjectId,
@@ -551,7 +476,6 @@ export const SubagentsSettings: FC<{
               workspaceCwd={snap.workspaceCwd}
               confirmingDelete={confirmDelete === `${entry.scope}:${entry.name}`}
               onToggle={(enabled) => toggle(entry, enabled)}
-              onView={() => setViewing(entry)}
               onEdit={() => openEditor({ mode: "edit", entry })}
               onCopy={() => openEditor({ mode: "copy", entry })}
               onDelete={() => setConfirmDelete(`${entry.scope}:${entry.name}`)}
@@ -755,15 +679,6 @@ export const SubagentsSettings: FC<{
             </ul>
           </details>
         )}
-
-        <BuiltinViewDialog
-          open={viewing !== null}
-          onOpenChange={(open) => {
-            if (!open) setViewing(null);
-          }}
-          entry={viewing}
-          onCopy={(entry) => openEditor({ mode: "copy", entry })}
-        />
       </div>
     </div>
   );
