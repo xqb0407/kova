@@ -7,6 +7,36 @@ are recorded in git tags and GitHub Releases.
 
 Release process: [docs/versioning.md](docs/versioning.md).
 
+## [1.3.2] - 2026-12-09
+
+### Added
+
+- Streaming retry status: automatic retries now show "Retrying N/3" and clear
+  once recovered
+
+### Changed
+
+- Stream-break self-healing moved into the harness: retries no longer depend on
+  the pi-agent-core followUp patch, user messages can preempt a hung retry, and
+  goal-mode error turns use the same path
+- Automation task and run-history empty states now use the shared line-art
+  illustrations
+
+### Fixed
+
+- Exhausted stream retries now settle as failures; automation and
+  session-control no longer record them as successes
+- Artifacts and checkpoints are isolated per session, preventing cross-session
+  reuse and undo drift
+- `see_image` is no longer registered when the main model accepts images,
+  avoiding redundant image-helper calls
+- `kb_write create` no longer writes notes to the library root and always lands
+  in the target knowledge base
+- Removed extra focus rings from the search and subagent input; tail-follow
+  scrolling pauses while selecting text
+- Hidden queue-row actions can no longer be clicked accidentally; promote now
+  logs diagnostics
+
 ## [1.3.1] - 2026-12-08
 
 ### Added

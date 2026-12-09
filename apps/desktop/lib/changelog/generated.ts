@@ -4,6 +4,37 @@ import type { ChangelogEntry } from "./types";
 
 export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
   {
+    "version": "1.3.2",
+    "date": "2026-12-09",
+    "intro": null,
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "流式中断重试状态：自动续跑期间显示「重试中 N/3」，恢复后自动收起"
+        ]
+      },
+      {
+        "title": "Changed",
+        "items": [
+          "流式中断自愈收口到 harness：重试轮不再依赖 pi-agent-core 的 followUp 补丁，用户新消息可在重试期间抢占队列；goal 档 error 轮续跑走同一通道",
+          "自动化任务与运行记录空态统一改用线稿插画"
+        ]
+      },
+      {
+        "title": "Fixed",
+        "items": [
+          "流中断重试耗尽按失败结算，automation / session-control 不再误记为成功",
+          "产物与检查点按会话隔离，避免跨会话串用与撤销漂移",
+          "主模型支持图像时不再注册 see_image，避免重复调用图像辅助工具",
+          "kb_write create 不再把笔记写到库根，统一归位到目标知识库",
+          "搜索/子代理输入框去掉多余的 focus ring；划词期间暂停贴尾滚动",
+          "队列行隐藏操作区不再可误触「立即发送」，并补充 promote 诊断日志"
+        ]
+      }
+    ]
+  },
+  {
     "version": "1.3.1",
     "date": "2026-12-08",
     "intro": null,
@@ -653,6 +684,37 @@ export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
 ];
 
 export const CHANGELOG_ENTRIES_EN: readonly ChangelogEntry[] = [
+  {
+    "version": "1.3.2",
+    "date": "2026-12-09",
+    "intro": null,
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "Streaming retry status: automatic retries now show \"Retrying N/3\" and clear once recovered"
+        ]
+      },
+      {
+        "title": "Changed",
+        "items": [
+          "Stream-break self-healing moved into the harness: retries no longer depend on the pi-agent-core followUp patch, user messages can preempt a hung retry, and goal-mode error turns use the same path",
+          "Automation task and run-history empty states now use the shared line-art illustrations"
+        ]
+      },
+      {
+        "title": "Fixed",
+        "items": [
+          "Exhausted stream retries now settle as failures; automation and session-control no longer record them as successes",
+          "Artifacts and checkpoints are isolated per session, preventing cross-session reuse and undo drift",
+          "`see_image` is no longer registered when the main model accepts images, avoiding redundant image-helper calls",
+          "`kb_write create` no longer writes notes to the library root and always lands in the target knowledge base",
+          "Removed extra focus rings from the search and subagent input; tail-follow scrolling pauses while selecting text",
+          "Hidden queue-row actions can no longer be clicked accidentally; promote now logs diagnostics"
+        ]
+      }
+    ]
+  },
   {
     "version": "1.3.1",
     "date": "2026-12-08",
