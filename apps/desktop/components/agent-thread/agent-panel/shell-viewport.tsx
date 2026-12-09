@@ -139,7 +139,7 @@ export const ShellViewport: FC<{
     }
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
-        <SquareTerminalIcon className="text-muted-foreground/50 size-6" />
+        <SquareTerminalIcon className="text-muted-foreground size-6" />
         <p className="text-muted-foreground text-xs">
           终端会话已结束（页面刷新后旧会话随 webview 销毁）
         </p>

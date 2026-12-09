@@ -106,7 +106,9 @@ export function projectCite(path: string, line?: number, cwd?: string): string {
 /** 资料库相对路径：非绝对、无 `..`、无控制字符 */
 export function isSafeRel(rel: string): boolean {
   if (!rel || rel.length > 1024 || /[\u0000-\u001f]/.test(rel)) return false;
-  if (rel.startsWith("/") || /^[a-zA-Z]:[\\/]/.test(rel)) return false;
+  // 盘符前缀一律拒绝：`C:foo.md` 是 Windows 的盘符相对路径，resolve 会按
+  // 驱动器当前目录解析，不能当库内相对路径（也不接受 UNC 的 `//server`）。
+  if (rel.startsWith("/") || /^[a-zA-Z]:/.test(rel)) return false;
   return rel.split(/[\\/]/).every((seg) => seg && seg !== "." && seg !== "..");
 }
 
@@ -231,12 +233,16 @@ function readLibraryKbs(root: string): KbRef[] {
       workspaceIds?: unknown;
     };
     if (typeof kb.id !== "string" || kb.id.length === 0) continue;
-    if (typeof kb.folder !== "string" || !isSafeRel(kb.folder)) continue;
-    if (kb.folder.split("/").some((seg) => seg.startsWith("."))) continue;
+    // folder 统一收敛成 POSIX 分隔：Windows 遗留清单可能写的是 `项目\demo`，
+    // 不归一的话 isInsideKb / libraryAbs 会按两套分隔符各算一遍。
+    const folder =
+      typeof kb.folder === "string" ? kb.folder.trim().replace(/\\/g, "/") : "";
+    if (!folder || !isSafeRel(folder)) continue;
+    if (folder.split("/").some((seg) => seg.startsWith("."))) continue;
     if (kb.scope !== "user" && kb.scope !== "workspace") continue;
     kbs.push({
       id: kb.id,
-      folder: kb.folder,
+      folder,
       scope: kb.scope,
       ...(kb.default === true ? { default: true } : {}),
       ...(typeof kb.workspaceDir === "string" && kb.workspaceDir
@@ -1029,9 +1035,9 @@ export function buildKnowledgeTools(deps: KnowledgeToolDeps): AgentTool[] {
     label: "Knowledge Write",
     description:
       "Create, append to, or overwrite a Markdown note in the user's library. " +
-      "Use mode=create with title (and optional dir) to start a new note in the current project's knowledge base " +
-      "(or the global library in a task session); pass path for an explicit location. " +
-      "Use mode=append/overwrite only on an existing path the user asked to update. " +
+      "Use mode=create with title to start a new note in the current project's knowledge base " +
+      "(or the global library in a task session); the tool chooses the knowledge base, and a path/dir " +
+      "outside it is relocated into it. Use mode=append/overwrite only on an existing path the user asked to update. " +
       "Only Markdown notes (.md/.markdown) are writable — .knote files are managed by the app. " +
       "Save durable knowledge the user will revisit (PRDs, specs, decision records, research summaries) " +
       "or content the user asked to keep; do not save routine chat, code changes, or transient analysis.",
@@ -1041,7 +1047,7 @@ export function buildKnowledgeTools(deps: KnowledgeToolDeps): AgentTool[] {
       path: opt(
         str({
           description:
-            "Library-relative .md path; required for append/overwrite, optional for create",
+            "Library-relative .md path; required for append/overwrite. For create, only honored when it is inside a knowledge base; otherwise the note is placed in the target knowledge base.",
         }),
       ),
       title: opt(
@@ -1052,7 +1058,8 @@ export function buildKnowledgeTools(deps: KnowledgeToolDeps): AgentTool[] {
       ),
       dir: opt(
         str({
-          description: "Library-relative folder for a new note when path is omitted",
+          description:
+            "Library-relative folder for a new note when path is omitted; a folder outside a knowledge base is relocated to the target knowledge base",
         }),
       ),
       tags: opt(arr(str({ description: "Tag (without the # prefix)" }))),
@@ -1195,7 +1202,6 @@ export function buildKnowledgeTools(deps: KnowledgeToolDeps): AgentTool[] {
       }
 
       // ---- create ----
-      const explicit = rawPath.length > 0;
       const remote = getRemoteTarget?.() ?? null;
       // 项目会话按项目 id / 工作区目录认项目知识库；任务会话（无持久 cwd）
       // 落用户级全局资料库——与桌面端「存为笔记」同一套落点规则。
@@ -1207,41 +1213,68 @@ export function buildKnowledgeTools(deps: KnowledgeToolDeps): AgentTool[] {
         remote,
       });
       const kbInfo = readLibraryKbInfo(root, workspace);
-      let dirRel = rawDir;
-      if (!explicit && !dirRel) {
-        // 未指定目录：优先进项目/全局 KB（库页只展示 KB 文件夹，落库根会
-        // "看不见"）；一个 KB 都没有时按桌面端同样规则懒创建。
+
+      /** create 的唯一合法锚点：当前项目/全局 KB；没有就按既有规则懒创建。 */
+      const ensureCreateTarget = async (): Promise<string> => {
         try {
-          dirRel = await ensureLibraryKbFolder(root, kbInfo);
+          return await ensureLibraryKbFolder(root, kbInfo);
         } catch {
-          return textResult("could not create the note folder");
+          return "";
         }
-      }
-      let dirAbs: string;
-      let base: string;
-      if (explicit) {
-        const abs = libraryAbs(root, rawPath);
-        dirAbs = dirname(abs);
-        base = basename(rawPath).replace(/\.(md|markdown)$/iu, "");
+      };
+      /** 建目录 + 界内/软链二次判定；通过返回 null，失败返回可直接给模型的文案 */
+      const prepareDir = (dirAbs: string): string | null => {
+        if (!within(root, dirAbs)) return "path escapes the library root";
+        try {
+          mkdirSync(dirAbs, { recursive: true });
+        } catch {
+          return "could not create the note folder";
+        }
+        // 目录本身可能是软链：建完再按 realpath 判一次，别把文件写到库外
+        if (!realWithin(root, dirAbs)) return "path escapes the library root";
+        return null;
+      };
+
+      // 落点规则（create 不接受"AI 猜路径"写库外）：
+      // - path 落在已知 KB 内：保留精确落点（撞名报错，不自动改名）；
+      // - path/dir 落在 KB 外（含库根）：归位到目标 KB 再落盘。库页只展示
+      //   KB 文件夹里的内容，写库外等于"看不见"，且事后警告纠正不了模型。
+      let abs: string;
+      let noteBase: string;
+      let relocatedFrom = "";
+      if (rawPath) {
+        if (isInsideKb(kbInfo.folders, rawPath)) {
+          abs = libraryAbs(root, rawPath);
+          const err = prepareDir(dirname(abs));
+          if (err) return textResult(err);
+          if (existsSync(abs)) {
+            return textResult(
+              `already exists: ${rawPath}. Use mode=append or mode=overwrite to update it.`,
+            );
+          }
+          noteBase = basename(rawPath).replace(/\.(md|markdown)$/iu, "");
+        } else {
+          const target = await ensureCreateTarget();
+          if (!target) return textResult("could not create the note folder");
+          const targetAbs = libraryAbs(root, target);
+          const err = prepareDir(targetAbs);
+          if (err) return textResult(err);
+          noteBase = noteBaseName(
+            basename(rawPath).replace(/\.(md|markdown)$/iu, ""),
+          );
+          abs = uniqueNotePath(targetAbs, noteBase);
+          relocatedFrom = rawPath;
+        }
       } else {
-        dirAbs = dirRel ? libraryAbs(root, dirRel) : root;
-        base = noteBaseName(title);
-      }
-      if (!within(root, dirAbs)) return textResult("path escapes the library root");
-      try {
-        mkdirSync(dirAbs, { recursive: true });
-      } catch {
-        return textResult("could not create the note folder");
-      }
-      // 目录本身可能是软链：建完再按 realpath 判一次，别把文件写到库外
-      if (!realWithin(root, dirAbs)) {
-        return textResult("path escapes the library root");
-      }
-      const abs = explicit ? resolve(root, ...rawPath.split("/")) : uniqueNotePath(dirAbs, base);
-      if (explicit && existsSync(abs)) {
-        return textResult(
-          `already exists: ${rawPath}. Use mode=append or mode=overwrite to update it.`,
-        );
+        const insideKb = rawDir ? isInsideKb(kbInfo.folders, rawDir) : false;
+        const target = insideKb ? rawDir : await ensureCreateTarget();
+        if (!target) return textResult("could not create the note folder");
+        const targetAbs = libraryAbs(root, target);
+        const err = prepareDir(targetAbs);
+        if (err) return textResult(err);
+        noteBase = noteBaseName(title);
+        abs = uniqueNotePath(targetAbs, noteBase);
+        if (rawDir && !insideKb) relocatedFrom = rawDir;
       }
       const finalRel = relative(root, abs).split(sep).join("/");
       try {
@@ -1257,20 +1290,10 @@ export function buildKnowledgeTools(deps: KnowledgeToolDeps): AgentTool[] {
       }
       void refreshArtifactsIndex().catch(() => {});
       const noteTitle =
-        title.trim() || base || basename(finalRel).replace(/\.(md|markdown)$/iu, "");
-      // 刚懒创建的 KB 文件夹补进来再判断可见性（rawDir/显式 path 不补：
-      // 它们可能故意落在 KB 外，要保留提示）
-      const folders =
-        !explicit && !rawDir && dirRel
-          ? [...new Set([...kbInfo.folders, dirRel])]
-          : kbInfo.folders;
-      const outsideKb = folders.length > 0 && !isInsideKb(folders, finalRel);
-      const notice =
-        folders.length === 0
-          ? "\nnote: the library has no knowledge base yet; this note was saved at the library root and may not appear in the library page until one is created."
-          : outsideKb
-            ? `\nnote: this path is outside the library's knowledge bases and may not appear in the library page. Known KB folders: ${folders.join(", ")}`
-            : "";
+        title.trim() || noteBase || basename(finalRel).replace(/\.(md|markdown)$/iu, "");
+      const notice = relocatedFrom
+        ? `\nnote: "${relocatedFrom}" is outside the library's knowledge bases; saved to ${finalRel}.`
+        : "";
       return textResult(
         `saved: ${finalRel}\nmode: create\ncite: ${libraryCite(finalRel, noteTitle)}${notice}`,
         { source: "library", path: finalRel, mode },

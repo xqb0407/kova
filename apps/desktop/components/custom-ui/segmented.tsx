@@ -152,7 +152,7 @@ export function Segmented<T extends string>({
           className={cn(
             "pointer-events-none absolute left-(--seg-left) top-(--seg-top) h-(--seg-height) w-(--seg-width)",
             antd
-              ? "rounded-md bg-background shadow-sm dark:bg-muted"
+              ? "rounded-md bg-card shadow-sm"
               : "rounded-full bg-primary",
             "motion-safe:transition-[left,top,width,height,border-radius] motion-safe:duration-500 motion-safe:ease-[cubic-bezier(0.16,1,0.3,1)]",
           )}

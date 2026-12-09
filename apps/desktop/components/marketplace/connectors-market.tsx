@@ -307,7 +307,7 @@ export const ConnectorsMarket: FC = () => {
               }
             >
               {label}
-              <span className="text-muted-foreground/70 ml-1 tabular-nums">
+              <span className="text-muted-foreground ml-1 tabular-nums">
                 {count}
               </span>
             </button>

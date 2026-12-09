@@ -28,7 +28,6 @@ import {
   toFileUrl,
   type MessageArtifact,
 } from "@/lib/panels/artifacts";
-import { useCheckpointArtifactCandidates } from "@/lib/panels/use-checkpoint-artifacts";
 import { useResolvedArtifacts } from "@/lib/panels/use-artifacts";
 import { useRunCheckpoints } from "@/lib/pi/pi-checkpoints";
 import { useMainSessionId } from "@/lib/pi/pi-interaction-session";
@@ -245,7 +244,7 @@ export const ArtifactCard: FC<{ artifact: MessageArtifact }> = ({
   return (
     <div
       data-slot="aui_artifact-card"
-      className="bg-muted/40 border-border/60 flex items-center gap-3 rounded-xl border px-3 py-2.5"
+      className="bg-card border-border flex items-center gap-3 rounded-xl border px-3 py-2.5"
     >
       <FileTypeIcon path={artifact.path} className="size-8 shrink-0" />
       <div className="min-w-0 flex-1">
@@ -320,7 +319,7 @@ const ArtifactRow: FC<{ artifact: MessageArtifact }> = ({ artifact }) => {
         <span className="text-foreground/90 max-w-[60%] shrink-0 truncate text-sm font-medium">
           {base}
         </span>
-        <span className="text-muted-foreground/70 min-w-0 flex-1 truncate text-xs">
+        <span className="text-muted-foreground min-w-0 flex-1 truncate text-xs">
           {shortDir(dir)}
         </span>
       </button>
@@ -376,7 +375,7 @@ const ArtifactFold: FC<{ artifacts: MessageArtifact[] }> = ({ artifacts }) => {
       open={open}
       onOpenChange={setOpen}
       data-slot="aui_artifact-fold"
-      className="bg-muted/40 border-border/60 rounded-xl border text-ui"
+      className="bg-card border-border rounded-xl border text-ui"
       style={{
         ["--animation-duration" as string]: `${FOLD_ANIMATION_MS}ms`,
       }}
@@ -529,49 +528,22 @@ export const MessageArtifacts: FC = () => {
     }
     return null;
   }, [checkpoints, slot?.anchorUserIndex, anchorUserId]);
-  const checkpointRequests = useMemo(
-    () =>
-      checkpointEntry && cwd
-        ? [
-            {
-              hash: checkpointEntry.hash,
-              turnStartMs,
-              // 与会话级（turnIndex*1e6+999999）同语义：排在全部同步候选之后。
-              // 必须是常量而非 parts.length——流式期间 parts 逐个落地，带长度
-              // 会让请求内容逐 part 变化，级联穿过 checkpoint 候选/候选 key/
-              // stat 重取/publish 四层 setState，叠成嵌套更新（2026-10-27 主区
-              // 崩溃）。同步候选 order ≤ partIndex+1 ≪ 1e6，常量语义等价。
-              orderBase: 1_000_000,
-              // 结算时定格的归属清单：只发现本轮自己的文件
-              ...(checkpointEntry.paths
-                ? { paths: checkpointEntry.paths }
-                : {}),
-            },
-          ]
-        : [],
-    [checkpointEntry, cwd, turnStartMs],
-  );
-  const checkpointCandidates = useCheckpointArtifactCandidates(
-    cwd,
-    checkpointRequests,
-  );
   const candidates = useMemo(() => {
     if (!parts || !cwd) return [];
+    // 产物只认本会话写入证据（write/edit/Task 子代理/正文引用）。
+    // 检查点 diff 是工作区级别的「这段时间变过什么」，不属于本会话产物：
+    // 共享工作区里会把别的会话文件算进来（bash/脚本产物改在检查点卡展示）。
     return mergeArtifactCandidates(
-      [
-        ...collectTurnArtifactCandidates({
-          parts,
-          cwd,
-          turnStartMs,
-          subagentPaths,
-          includeTextReferences: isDesktop(),
-        }),
-        // checkpoint diff 兜底：bash/脚本/插件写出、正文没提到的文件。
-        ...checkpointCandidates,
-      ],
+      collectTurnArtifactCandidates({
+        parts,
+        cwd,
+        turnStartMs,
+        subagentPaths,
+        includeTextReferences: isDesktop(),
+      }),
       ARTIFACT_CANDIDATE_LIMIT,
     );
-  }, [parts, cwd, turnStartMs, subagentPaths, checkpointCandidates]);
+  }, [parts, cwd, turnStartMs, subagentPaths]);
   const { artifacts, settled } = useResolvedArtifacts(candidates, cwd);
   if (!slot) return null;
   // 轮在跑时只认稳定 id 命中的检查点条目（= 本轮已结算过至少一段 run）：

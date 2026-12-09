@@ -508,6 +508,8 @@ export class SidecarHarness {
     sessionId: string;
     cwd: string;
     text: string;
+    /** prompt 附件（与前端协议同形：{name,mimeType,data|path}） */
+    attachments?: Array<Record<string, unknown>>;
   }): Promise<void> {
     const id = this.send({ type: "prompt", ...input });
     const frame = await this.waitFor(

@@ -14,7 +14,7 @@ import {
   setUiDesignActiveProbeForTest,
   appModePromptBlock,
 } from "../../src/agent/app-mode";
-import { AGENT_MODE_PROMPT, composeModeSystemPrompt } from "../../src/agent/modes";
+import { AGENT_MODE_PROMPT, composeModeSystemPrompt, VERIFICATION_POLICY } from "../../src/agent/modes";
 import { initLocalStorage, kvGet, resetStorageForTest } from "../../src/storage/hostdb";
 import { SYSTEM_PROMPT_CORE } from "../../src/tools/tools";
 
@@ -104,12 +104,12 @@ describe("appModePromptBlock / composeModeSystemPrompt（档位是入参，不�
     expect(block).toContain("You are operating in Work mode");
     expect(block).toContain("take precedence");
 
-    // 个性化段为空时，work 段应恰好插在模式附加段之后（其余字节不动）
+    // 个性化段为空时，work 段应恰好插在模式附加段与验证策略之后（其余字节不动）
     const P_work = composeModeSystemPrompt("agent", "/tmp/proj", "work", null);
     expect(P_work).toBe(
       P_code.replace(
-        AGENT_MODE_PROMPT,
-        `${AGENT_MODE_PROMPT}\n\n${block}`,
+        `${AGENT_MODE_PROMPT}\n\n${VERIFICATION_POLICY}`,
+        `${AGENT_MODE_PROMPT}\n\n${VERIFICATION_POLICY}\n\n${block}`,
       ),
     );
     expect(P_work.split("You are operating in Work mode").length - 1).toBe(1);

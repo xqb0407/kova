@@ -8,10 +8,12 @@
  * （刷新/压缩摘要都可见）。
  *
  * 门控：
- * - 注册面：buildTools 仅在视觉辅助开关打开时注册本工具（关闭时工具表与
- *   未引入该能力前逐字节一致，见 vision-tool-config.ts）；
+ * - 注册面：buildTools 仅在视觉辅助开关打开**且当前会话主模型不支持图像
+ *   输入**时注册本工具（开关关闭时工具表与未引入该能力前逐字节一致，见
+ *   vision-tool-config.ts）；主模型能看图时工具没有意义，不进工具表。
  * - 执行面：execute 内再查一次开关（防轮中翻转后残留的旧工具表仍能出网），
- *   并实时解析辅助模型（模型目录/凭据变化无需重建工具表）。
+ *   主模型能看图时直接回「无需调用」兜底，并实时解析辅助模型（模型目录/
+ *   凭据变化无需重建工具表）。
  *
  * 辅助模型选择（优先级从高到低）：设置页显式指定（pi.visionTool.provider/modelId）
  * > `PI_VISION_MODEL=provider/modelId`（env 逃生口）> 自动挑选（同 provider
@@ -367,10 +369,13 @@ export function buildSeeImageTool(deps: SeeImageDeps = {}): AgentTool {
         return textResult("see_image: session facts unavailable.", true);
       }
       const mainModel = facts.model;
-      // 主模型本身能看图：占位替换不会发生，本工具也不该被调用；提示后返回
+      // 主模型本身能看图：占位替换不会发生，本工具也不该被调用（正常路径下
+      // 工具根本没注册）。这里按错误返回，防旧工具表残留时模型把「无需调用」
+      // 当成一次成功调用而继续重复调用。
       if (modelAcceptsImages(mainModel)) {
         return textResult(
-          "You can see images directly in this conversation; see_image is not needed.",
+          "You can see images directly in this conversation; see_image is not needed. Do not call this tool again.",
+          true,
         );
       }
       const refs = collectImageRefs(facts.messages ?? []);

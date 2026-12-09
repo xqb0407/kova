@@ -79,12 +79,12 @@ export const CodeCommentCard: FC<{
         {isAgent ? (
           <>
             <BotIcon className="text-muted-foreground size-3.5 shrink-0" />
-            <span className="shrink-0 font-medium text-foreground/70">
+            <span className="shrink-0 font-medium text-foreground">
               {t("chat.codeComment.sourceAgent")}
             </span>
           </>
         ) : entry.readOnly ? (
-          <span className="shrink-0 font-medium text-foreground/60">
+          <span className="shrink-0 font-medium text-foreground">
             {t("chat.codeComment.sent")}
           </span>
         ) : null}

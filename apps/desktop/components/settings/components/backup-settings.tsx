@@ -404,7 +404,7 @@ export const BackupSettings: FC = () => {
               </div>
             </SettingRow>
           </div>
-          <p className="text-muted-foreground/70 text-ui leading-5">
+          <p className="text-muted-foreground text-ui leading-5">
             {t("settings.backup.notBackedUp")}
           </p>
         </section>
@@ -610,8 +610,8 @@ export const BackupSettings: FC = () => {
                 </div>
                 <div className="bg-background h-1.5 overflow-hidden rounded-full">
                   <div
-                    className="bg-foreground h-full rounded-full transition-[width]"
-                    style={{ width: `${progressPct ?? 0}%` }}
+                    className="bg-foreground h-full origin-left rounded-full transition-transform"
+                    style={{ transform: `scaleX(${(progressPct ?? 0) / 100})` }}
                   />
                 </div>
               </div>
@@ -707,7 +707,7 @@ export const BackupSettings: FC = () => {
               </button>
             </SettingRow>
           </div>
-          <p className="text-muted-foreground/70 text-ui leading-5">
+          <p className="text-muted-foreground text-ui leading-5">
             {t("settings.backup.restoreFooter")}
           </p>
         </section>

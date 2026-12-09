@@ -328,7 +328,7 @@ export const DelegationCardView: FC<DelegationCardViewProps> = ({
           </span>
           {modelLabel ? (
             <>
-              <span aria-hidden className="text-muted-foreground/40 shrink-0">
+              <span aria-hidden className="text-muted-foreground shrink-0">
                 ·
               </span>
               <span className="text-muted-foreground min-w-0 flex-1 truncate text-xs leading-4">

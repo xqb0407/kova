@@ -3,8 +3,12 @@ import {
   filterHistoryItems,
   filterTasks,
   flattenRunHistory,
+  formatRunDuration,
+  groupHistory,
   groupHistoryByDay,
   historyStatusLabel,
+  isStoppedMessage,
+  isStoppedRun,
   localDayKey,
   type HistoryItem,
 } from "./automation-history";
@@ -89,5 +93,106 @@ describe("automation-history", () => {
     expect(filterHistoryItems(items, "晨报").map((i) => i.runId)).toEqual(["1"]);
     expect(filterHistoryItems(items, "失败").map((i) => i.runId)).toEqual(["2"]);
     expect(filterHistoryItems(items, "  ")).toHaveLength(2);
+  });
+
+  it("filterHistoryItems 支持任务与状态下拉", () => {
+    const items = [
+      item({ runId: "1", taskId: "a", status: "success" }),
+      item({ runId: "2", taskId: "b", status: "error" }),
+      item({ runId: "3", taskId: "a", status: "running" }),
+    ];
+    expect(filterHistoryItems(items, "", { taskId: "a" }).map((i) => i.runId)).toEqual([
+      "1",
+      "3",
+    ]);
+    expect(filterHistoryItems(items, "", { status: "error" }).map((i) => i.runId)).toEqual([
+      "2",
+    ]);
+    expect(filterHistoryItems(items, "", { taskId: "all", status: "all" })).toHaveLength(3);
+  });
+
+  it("flattenRunHistory 透传 trigger / finishedAt", () => {
+    const flat = flattenRunHistory([
+      {
+        id: "a",
+        name: "晨报",
+        runHistory: [
+          {
+            id: "a1",
+            status: "success",
+            createdAt: at(2026, 8, 15, 9, 0),
+            finishedAt: at(2026, 8, 15, 9, 2),
+            trigger: "manual",
+          },
+        ],
+      },
+    ]);
+    expect(flat[0]).toMatchObject({
+      trigger: "manual",
+      finishedAt: at(2026, 8, 15, 9, 2),
+    });
+  });
+
+  it("groupHistory 支持按周 / 按月，且保留组内倒序", () => {
+    const now = new Date(2026, 8, 16, 12, 0).getTime();
+    const items = [
+      item({ runId: "w1", createdAt: at(2026, 8, 16, 10, 0) }),
+      item({ runId: "w2", createdAt: at(2026, 8, 14, 10, 0) }),
+      item({ runId: "w3", createdAt: at(2026, 8, 9, 10, 0) }),
+      item({ runId: "m1", createdAt: at(2026, 7, 31, 10, 0) }),
+    ];
+    expect(groupHistory(items, "week", now).map((g) => g.label)).toEqual([
+      "本周",
+      "上周",
+      "8月31日 – 9月6日",
+    ]);
+    expect(groupHistory(items, "month", now).map((g) => g.label)).toEqual([
+      "本月",
+      "上月",
+    ]);
+    expect(groupHistory(items, "week", now)[0]?.items.map((i) => i.runId)).toEqual([
+      "w1",
+      "w2",
+    ]);
+  });
+
+  it("formatRunDuration 从开始到结算算耗时，缺结束时刻回空串", () => {
+    const start = new Date(2026, 8, 15, 9, 0, 0).toISOString();
+    expect(formatRunDuration(start, new Date(2026, 8, 15, 9, 0, 1).toISOString())).toBe("1s");
+    expect(formatRunDuration(start, new Date(2026, 8, 15, 9, 3, 36).toISOString())).toBe(
+      "3m 36s",
+    );
+    expect(formatRunDuration(start, new Date(2026, 8, 15, 10, 5, 0).toISOString())).toBe("1h 5m");
+    expect(formatRunDuration(start)).toBe("");
+  });
+
+  it("isStoppedRun 只认用户主动停止的 error 文案", () => {
+    expect(isStoppedRun({ status: "error", message: "Run aborted by stop request" })).toBe(true);
+    expect(isStoppedRun({ status: "error", message: "boom" })).toBe(false);
+    expect(isStoppedRun({ status: "success", message: "Run aborted by stop request" })).toBe(
+      false,
+    );
+  });
+
+  it("isStoppedMessage 不看状态，只认停止文案（卡片/横幅隐藏内部错误用）", () => {
+    expect(isStoppedMessage("run aborted by stop request")).toBe(true);
+    expect(isStoppedMessage("stopped by user")).toBe(true);
+    expect(isStoppedMessage("boom")).toBe(false);
+    expect(isStoppedMessage(undefined)).toBe(false);
+  });
+
+  it("filterHistoryItems 的「失败」不含手动停止，停止记录单独筛", () => {
+    const items = [
+      item({ runId: "stopped", status: "error", message: "Run aborted by stop request" }),
+      item({ runId: "failed", status: "error", message: "boom" }),
+      item({ runId: "ok", status: "success" }),
+    ];
+    expect(filterHistoryItems(items, "", { status: "error" }).map((i) => i.runId)).toEqual([
+      "failed",
+    ]);
+    expect(filterHistoryItems(items, "", { status: "stopped" }).map((i) => i.runId)).toEqual([
+      "stopped",
+    ]);
+    expect(filterHistoryItems(items, "已停止").map((i) => i.runId)).toEqual(["stopped"]);
   });
 });

@@ -150,6 +150,8 @@ describe("发现与遮蔽", () => {
     // 系统版仍在清单，标记被遮蔽
     expect(sysReview?.shadowed).toBe(true);
     expect(sysReview?.editable).toBe(true);
+    // 普通系统技能没有 managed 标记：不应被标成内置托管
+    expect(sysReview?.builtinManaged).toBeUndefined();
 
     // 生态层：目录布局（SKILL.md 目录名兜底）与根级 .md 都识别，只读
     const pdfExport = byKey.get("compat:pdf-export");
@@ -695,6 +697,23 @@ describe("目录段预算", () => {
     expect(omitted.some((name) => name.startsWith("pack:"))).toBe(false);
     expect(omitted.length).toBeGreaterThan(0);
     // 普通技能仍按优先级保留前缀
+    expect(skills[0]!.name).toBe("regular-0");
+  });
+
+  test("内置门控技能保留预算：技能再多也不会被挤出目录", () => {
+    const protectedPath = "/tmp/system-skills/control-browser/SKILL.md";
+    const regular = Array.from({ length: 40 }, (_, i) => mk(`regular-${i}`, "y".repeat(200)));
+    const protectedSkill = {
+      ...mk("control-browser", "浏览器门控技能"),
+      filePath: protectedPath,
+    };
+    const { skills, omitted } = budgetSkillsForPrompt(
+      [...regular, protectedSkill],
+      2_000,
+      new Set([protectedPath]),
+    );
+    expect(skills.map((skill) => skill.name)).toContain("control-browser");
+    expect(omitted).not.toContain("control-browser");
     expect(skills[0]!.name).toBe("regular-0");
   });
 });

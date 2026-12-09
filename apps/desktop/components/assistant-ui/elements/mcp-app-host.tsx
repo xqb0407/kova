@@ -526,7 +526,7 @@ export function McpAppHost({
           {t("chat.mcpApp.loading")}
         </span>
         {slowLoading && (
-          <span className="text-muted-foreground/70 max-w-sm text-xs">
+          <span className="text-muted-foreground max-w-sm text-xs">
             {t("chat.mcpApp.slow")}
           </span>
         )}

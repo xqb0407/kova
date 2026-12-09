@@ -334,7 +334,7 @@ const SubagentRow: FC<{
           </div>
           <div className="mt-2 flex min-w-0 items-center gap-2">
             {entry.editable ? (
-              <span className="text-muted-foreground/80 min-w-0 max-w-56 truncate text-ui leading-5">
+              <span className="text-muted-foreground min-w-0 max-w-56 truncate text-ui leading-5">
                 {t("settings.subagents.modelLabel", {
                   model: entry.model ?? t("settings.subagents.followSession"),
                 })}
@@ -352,16 +352,16 @@ const SubagentRow: FC<{
             )}
             <div className="ml-auto flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
               {!entry.editable && (
-                <Button variant="ghost" size="icon" className="size-7" onClick={onView} title={t("settings.subagents.viewDefinition")}>
+                <Button variant="ghost" size="icon" className="size-7" onClick={onView} aria-label={t("settings.subagents.viewDefinition")} title={t("settings.subagents.viewDefinition")}>
                   <EyeIcon className="size-3.5" />
                 </Button>
               )}
               {entry.editable ? (
-                <Button variant="ghost" size="icon" className="size-7" onClick={onEdit} title={t("settings.subagents.edit")}>
+                <Button variant="ghost" size="icon" className="size-7" onClick={onEdit} aria-label={t("settings.subagents.edit")} title={t("settings.subagents.edit")}>
                   <PencilIcon className="size-3.5" />
                 </Button>
               ) : (
-                <Button variant="ghost" size="icon" className="size-7" onClick={onCopy} title={t("settings.subagents.copyAsSystem")}>
+                <Button variant="ghost" size="icon" className="size-7" onClick={onCopy} aria-label={t("settings.subagents.copyAsSystem")} title={t("settings.subagents.copyAsSystem")}>
                   <CopyIcon className="size-3.5" />
                 </Button>
               )}
@@ -531,7 +531,7 @@ export const SubagentsSettings: FC<{
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 items-baseline gap-2">
           <h2 className="shrink-0 text-sm font-semibold">{title}</h2>
-          {/* <span className="text-muted-foreground/80 min-w-0 text-ui leading-5">{desc}</span> */}
+          {/* <span className="text-muted-foreground min-w-0 text-ui leading-5">{desc}</span> */}
         </div>
         {actions}
       </div>
@@ -740,7 +740,7 @@ export const SubagentsSettings: FC<{
               >
                 {snap.diagnostics.length}
               </Badge>
-              <ChevronRightIcon className="text-muted-foreground/70 ml-auto size-3.5 shrink-0 transition-transform group-open:rotate-90" />
+              <ChevronRightIcon className="text-muted-foreground ml-auto size-3.5 shrink-0 transition-transform group-open:rotate-90" />
             </summary>
             <ul className="border-amber-500/15 flex flex-col gap-1.5 border-t px-3.5 py-3">
               {snap.diagnostics.map((d) => (

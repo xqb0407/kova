@@ -1955,10 +1955,10 @@ export const enSettings: typeof zhSettings = {
       empty: "No models available — add one with image input under \"AI Services\" below",
     },
     autoVerify: {
-      title: "Auto-verify on completion",
+      title: "Auto-verify after edits",
       intro:
-        "Runs tests/lint/build after project file edits, with up to 2 repair rounds.",
-      enableLabel: "Enable auto-verify on completion",
+        "After project file edits, prefer the project's own typecheck/lint/tests; run a full build only when needed. Up to 2 repair rounds.",
+      enableLabel: "Enable auto-verify after edits",
       enableDesc:
         "Off means the turn ends after edits.",
     },
@@ -2440,6 +2440,9 @@ export const enSettings: typeof zhSettings = {
     tagCompatWorkspace: "Workspace dir",
     readonly: "Read-only",
     managed: "Installed here",
+    builtinManaged: "Built-in",
+    builtinManagedHint:
+      "This built-in skill ships with the app. Edits here are overwritten when the app updates; copy it to a workspace skill for lasting customization.",
     noDescription: "No description",
     noContent: "No content",
     preview: "Preview {name}",

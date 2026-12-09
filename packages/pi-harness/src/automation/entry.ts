@@ -172,7 +172,8 @@ async function main(): Promise<void> {
     setImmediate(() => {
       void (async () => {
         for (const id of missed) {
-          await scheduler.runNow(id).catch((error) => {
+          // 补跑错过的定时 tick：历史触发来源仍算定时
+          await scheduler.runNow(id, {}, "schedule").catch((error) => {
             log(
               `catch-up run ${id} failed: ${
                 error instanceof Error ? error.message : String(error)
@@ -283,7 +284,11 @@ async function handleRpc(
             : [],
       );
     case "run_now":
-      return scheduler.runNow(String(params.taskId ?? ""));
+      return scheduler.runNow(
+        String(params.taskId ?? ""),
+        {},
+        params.source === "schedule" ? "schedule" : "manual",
+      );
     case "list_triggers": {
       // main 的 watcher 运行时读触发器全量（含 file/git 配置）；secret 一并回，
       // 但仅 webhook 用得到，main 不落盘（与 get_webhook_trigger 同纪律）。

@@ -1,5 +1,10 @@
 /** 跨模块共享类型 */
-import type { Agent, AgentContext, AgentTool } from "@earendil-works/pi-agent-core";
+import type {
+  Agent,
+  AgentContext,
+  AgentMessage,
+  AgentTool,
+} from "@earendil-works/pi-agent-core";
 import type * as ai from "ai";
 import type {
   ApprovalLevel,
@@ -515,6 +520,26 @@ export type Running = {
   steerEntries?: SteerEntry[];
   /** 本用户 prompt 轮内"length 截断无 toolCall"已注入的自动续跑次数（每轮重置，见 context.ts；缺省视为 0） */
   lengthContinues?: number;
+  /**
+   * 可重试 provider 流中断待续跑（harness 级重试）。
+   * message_end/turn_end 置位，runTurnBody 在 agent run 返回后取出并重跑；
+   * 不再经 pi-agent-core 的 followUp 排空补丁。
+   */
+  streamRetryPending?: {
+    /** 下一轮要注入的 [[auto-continue]] / [[goal-continue]] 消息 */
+    message: AgentMessage;
+    /** 已消耗的续跑次数（用于 UI 与预算判定） */
+    attempt: number;
+    /** 原始 provider 错误文本；重试放弃时补发 error chunk */
+    errorMessage?: string;
+  };
+  /** 暂缓上报的流中断错误：决定不重试（队列让位/预算耗尽/目标暂停）时补发 */
+  deferredStreamError?: { message: string };
+  /**
+   * 当前正在跑的模型请求是「流中断自动重试」：首个可见内容到达前，
+   * dispatchPrompt 收到的新用户消息会抢占（中止重试、让队列接棒）。
+   */
+  activeTurnIsStreamRetry?: boolean;
   /** 本用户 prompt 轮内 autoVerify 已注入的验证 followUp 次数（每轮重置，同 lengthContinues；缺省视为 0） */
   verifyContinues?: number;
   /** 本用户 prompt 轮内 Stop 钩子要求继续工作的次数（每轮重置；防钩子死循环） */

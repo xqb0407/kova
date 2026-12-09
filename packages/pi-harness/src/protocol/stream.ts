@@ -288,9 +288,11 @@ export async function onAgentEvent(event: AgentEvent, run: Running): Promise<voi
           needsStreamBreakContinuation(event.message) &&
           (run.lengthContinues ?? 0) < MAX_LENGTH_CONTINUES
         ) {
-          // 这一轮马上会在 turn_end 注入 auto-continue。error chunk 是前端的
-          // 终结信号（pi-client-base 收到即删 inflight），发了它续跑输出会被
-          // 整段丢弃；这里把错误留到真正续跑失败/预算耗尽时再报。
+          // 暂缓 error chunk：turn_end 决定是否真的重试。错误文本存在 run 上，
+          // 由 runTurnBody 的重试循环在放弃/让位时补报。error chunk 是前端的
+          // 终结信号（pi-client-base 收到即删 inflight），重试期间发了它续跑
+          // 输出会被整段丢弃。
+          run.deferredStreamError = { message: m.errorMessage || "pi agent error" };
           logAt("event", "stream error deferred to auto-continue");
         } else {
           // provider 流出路：含糊串按最可能来源（供应商）归因
@@ -374,19 +376,29 @@ export async function onAgentEvent(event: AgentEvent, run: Running): Promise<voi
               ? "goal 档：可重试流中断，目标继续"
               : "goal 档：目标续跑中",
         });
-        continueGoalTurn(run, event.message, event.toolResults, {
-          queuedUserInput,
-          retryableStreamBreak,
-        });
+        const deferredGoalMessage = continueGoalTurn(
+          run,
+          event.message,
+          event.toolResults,
+          { queuedUserInput, retryableStreamBreak },
+        );
+        if (retryableStreamBreak && deferredGoalMessage) {
+          run.streamRetryPending = {
+            message: deferredGoalMessage,
+            attempt: run.lengthContinues ?? 1,
+            errorMessage: (
+              event.message as { errorMessage?: string } | undefined
+            )?.errorMessage,
+          };
+        }
         break;
       }
-      // 两种中断都走这条注入路径：
-      //  - length 截断（预算烧在思考/正文上，vendor 当自然收尾）；
-      //  - provider 流中断（可重试类错误，如 Stream ended without finish_reason）
-      //    ——线上实测的"回答到一半"，此前只能手动点重试。
-      // 两者都要求本轮零 toolCall：带工具调用的轮重发可能重复执行已跑过的工具。
-      // 用户已点 Stop：不再注入任何续跑（error chunk 已在 message_end 正常上报，
-      // 这里静默收尾）
+      // 两种中断走两条路径：
+      //  - length 截断：仍走 followUp。stopReason=length 的轮会正常进入
+      //    agent-loop 的外层 follow-up 轮询，不依赖 error 分支的 core 补丁。
+      //  - provider 流中断：收口到 harness——只置位 streamRetryPending，由
+      //    runTurnBody 在 agent run 返回后重跑（B 方案，不再改写 pi-agent-core）。
+      // 用户已点 Stop：不再注入任何续跑。
       if (run.stopRequested) break;
       const contReason: ContinuationReason | null = needsLengthContinuation(
         event.message,
@@ -396,6 +408,51 @@ export async function onAgentEvent(event: AgentEvent, run: Running): Promise<voi
           ? "stream"
           : null;
       if (!contReason) break;
+      if (contReason === "stream") {
+        if ((run.lengthContinues ?? 0) >= MAX_LENGTH_CONTINUES) {
+          // 预算耗尽：不再重试。message_end 暂缓的 error chunk 由 runTurnBody 补报。
+          run.trace?.noteOutcome({
+            reason: "length-budget-exhausted",
+            detail: `连续 ${MAX_LENGTH_CONTINUES} 次流中断续跑仍未收尾，本轮中止`,
+          });
+          logErr(
+            `stream-interrupted turn: auto-continue budget exhausted, ending run ` +
+              "(流中断多为 free 中转/代理超时)",
+          );
+          break;
+        }
+        // 协议队列里已有用户消息：本轮不再重试，直接收尾让排队项接棒。
+        // 暂缓的 error chunk 同样由 runTurnBody 补报。
+        // 动态 import 避开 stream ↔ prompt-queue 的静态循环依赖。
+        const { queueSnapshot } = await import("../sessions/prompt-queue");
+        if (queueSnapshot(run.threadId).length > 0) {
+          logAt("event", "stream-interrupted turn: yielding to queued user input");
+          run.trace?.noteOutcome({
+            reason: "completed",
+            detail: "续跑让位：有排队用户消息",
+          });
+          break;
+        }
+        run.lengthContinues = (run.lengthContinues ?? 0) + 1;
+        const failedTools = failedToolCallNames(event.message);
+        logAt(
+          "event",
+          `stream-interrupted turn: queueing harness retry #${run.lengthContinues}` +
+            (failedTools.length ? ` (unexecuted tools: ${failedTools.join(",")})` : ""),
+        );
+        run.streamRetryPending = {
+          message: makeAutoContinueMessage(
+            run.lengthContinues,
+            "stream",
+            failedTools,
+          ),
+          attempt: run.lengthContinues,
+          errorMessage: (
+            event.message as { errorMessage?: string } | undefined
+          )?.errorMessage,
+        };
+        break;
+      }
       if ((run.lengthContinues ?? 0) >= MAX_LENGTH_CONTINUES) {
         // 续跑预算烧完：这是编排层的决定，记录器只能靠这里知道
         run.trace?.noteOutcome({
@@ -403,9 +460,8 @@ export async function onAgentEvent(event: AgentEvent, run: Running): Promise<voi
           detail: `连续 ${MAX_LENGTH_CONTINUES} 次长度续跑仍未收尾，本轮中止`,
         });
         logErr(
-          `${contReason}-interrupted turn: auto-continue budget exhausted, ending run ` +
-            "(length 反复撞顶就调大该模型 maxTokens——自定义端点默认 8192；" +
-            "流中断多为 free 中转/代理超时)",
+          `length-interrupted turn: auto-continue budget exhausted, ending run ` +
+            "(length 反复撞顶就调大该模型 maxTokens——自定义端点默认 8192)",
         );
         // 静默中止补信号：桌面据此渲染「连续输出截断，任务已中止」分隔线
         //（data-stopped 同款机制；快照/历史侧由 thread_snapshot 标注与
@@ -420,11 +476,8 @@ export async function onAgentEvent(event: AgentEvent, run: Running): Promise<voi
         break;
       }
       // 协议队列里已有用户消息：本轮不再注入自动续跑，直接收尾让排队项接棒。
-      // 自动续跑对用户不可见，一次流抖动最多会连跑 3 次；此时桌面可能已经
-      // 按 error message_end 把这一轮画成「已工作 X」，用户排队消息却要等
-      // 整个续跑链跑完才派发（实测拖过 3 分钟）。显式用户输入优先于不可见
-      // 的自动续跑；与 goal 档 queuedUserInput 让位同口径。动态 import
-      // 避开 stream ↔ prompt-queue 的静态循环依赖。
+      // 自动续跑对用户不可见，一次流抖动最多会连跑 3 次；显式用户输入优先于
+      // 不可见的自动续跑；与 goal 档 queuedUserInput 让位同口径。
       const { queueSnapshot } = await import("../sessions/prompt-queue");
       if (queueSnapshot(run.threadId).length > 0) {
         logAt("event", `${contReason}-interrupted turn: yielding to queued user input`);
@@ -435,21 +488,24 @@ export async function onAgentEvent(event: AgentEvent, run: Running): Promise<voi
         break;
       }
       run.lengthContinues = (run.lengthContinues ?? 0) + 1;
-      const failedTools =
-        contReason === "stream" ? failedToolCallNames(event.message) : [];
       logAt(
         "event",
-        `${contReason}-interrupted turn: injecting auto-continue #${run.lengthContinues}` +
-          (failedTools.length ? ` (unexecuted tools: ${failedTools.join(",")})` : ""),
+        `${contReason}-interrupted turn: injecting auto-continue #${run.lengthContinues}`,
       );
       run.agent.followUp(
-        makeAutoContinueMessage(run.lengthContinues, contReason, failedTools),
+        makeAutoContinueMessage(run.lengthContinues, contReason, []),
       );
       break;
     }
     case "message_update": {
-      if (!reqId) break;
       const e = event.assistantMessageEvent;
+      // 块刚要建立（text_start/thinking_start）时可能还没有任何正文；
+      // 只有 delta/end/toolcall 才算「重试已产出可见内容」，此后不再允许
+      // 用户消息抢占。否则一次空 text_start 就会把抢占窗口提前关掉。
+      if (e?.type !== "text_start" && e?.type !== "thinking_start") {
+        run.activeTurnIsStreamRetry = false;
+      }
+      if (!reqId) break;
       switch (e.type) {
         case "text_start": {
           const { text } = contentIdFor(threadId, e.contentIndex);
@@ -492,6 +548,8 @@ export async function onAgentEvent(event: AgentEvent, run: Running): Promise<voi
       break;
     }
     case "tool_execution_start": {
+      // 工具开始执行说明重试轮已进入正常可见工作，不再允许用户消息抢占。
+      run.activeTurnIsStreamRetry = false;
       // 运行账本：记录在飞工具与 replay 分类。崩溃发生在工具执行中时，
       // 恢复分类只会提示「继续」，绝不自动重跑副作用工具。
       if (!run.stopRequested) {

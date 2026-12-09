@@ -87,6 +87,15 @@ async function applyTaskModel(run: Running, task: ScheduledTask): Promise<void> 
     return;
   }
   run.agent.state.model = model;
+  // 工具表按主模型图像能力条件注册 see_image：per-task 模型换掉后整表重建
+  // （轮前重排 systemPrompt 只改提示词，不动工具表）。
+  // 动态导入：sessions/resolve 经 automation 链回到 protocol.ts（防环）。
+  try {
+    const { reloadToolsForRun } = await import("../sessions/resolve");
+    await reloadToolsForRun(run);
+  } catch (err) {
+    logErr("automation: reload tools after task model change failed:", err);
+  }
 }
 
 /** 每次运行的会话标题 = 任务名 + 触发时刻。不显式命名的话，标题兜底串是

@@ -28,6 +28,12 @@ import {
 import { KOVA_CLIENT_IDENTITY } from "../model/client-identity";
 import { normalizeProviderId } from "../model/provider-id";
 import { buildTools } from "../tools/tools";
+import {
+  browserToolsAllowed,
+  BROWSER_TOOL_MARKER,
+  CONTROL_BROWSER_SKILL,
+} from "../tools/browser-skill";
+import type { SkillLoadedCallback } from "../skills/skill-use-tool";
 import { buildSessionControlTools } from "../tools/session-tools";
 import { controlDepthOf } from "./session-control";
 import { getPtcConfig } from "../tools/ptc-config";
@@ -78,7 +84,10 @@ import {
 } from "../mcp/mcp-tools";
 import { migrateSessionMcpApprovals } from "../mcp/session-approvals";
 import { ensureSkillsLoaded, skillsSnapshot } from "../skills/skills";
-import { clearLoadedSkills } from "../secrets/secrets";
+import {
+  clearLoadedSkills,
+  migrateLoadedSkills,
+} from "../secrets/secrets";
 import { buildSubagentTools, delegationAlertRequestMessage } from "../subagent/subagent";
 import { buildSkillMgmtTools } from "../skills/skill-mgmt-tools";
 import { buildPluginMgmtTools } from "../plugins/plugin-mgmt-tools";
@@ -367,6 +376,8 @@ async function rebindRunCwd(
     () => run.sessionId,
     () => run.projectId,
     () => run.persistedCwd,
+    rebuildOnBrowserSkillLoaded(run),
+    { getMainModel: () => run.agent.state.model },
   ));
   run.subagentTools = buildAgentExtensions(run, run.baseTools, definitions);
   run.agent.state.tools = toolsForMode(run);
@@ -451,6 +462,9 @@ export async function rebindRunThread(
   migrateTodoState(oldThreadId, newThreadId);
   migrateGoal(oldThreadId, newThreadId);
   migrateBgTasks(oldThreadId, newThreadId);
+  // 已加载技能台账也按新 threadId 延续：浏览器工具门控按 threadId 查
+  // control-browser，漏迁移会让 rebind 后 browser_* 凭空消失。
+  migrateLoadedSkills(oldThreadId, newThreadId);
   // detached 委派归属同步改绑：内存 record（TaskWait/停止/投递按它寻址）+
   // 活动文件归属行（重启后 resume/回读按最新归属物化父会话，不摸旧线程键）。
   // writer 未登记（老记录回放）时内存值即权威，磁盘不追写。
@@ -480,6 +494,8 @@ export async function rebindRunThread(
     () => run.sessionId,
     () => run.projectId,
     () => run.persistedCwd,
+    rebuildOnBrowserSkillLoaded(run),
+    { getMainModel: () => run.agent.state.model },
   ));
   const { definitions } = await loadSubagentDefinitions({ cwd: configCwdFor(run.cwd, run.projectId), extraDirs: projectExtraDirs(run.cwd, run.projectId) });
   run.subagentTools = buildAgentExtensions(run, run.baseTools, definitions);
@@ -501,6 +517,18 @@ export async function reloadSubagents(): Promise<void> {
     run.subagentTools = buildAgentExtensions(run, run.baseTools, definitions);
     run.agent.state.tools = toolsForMode(run);
   }
+}
+
+/**
+ * use_skill 加载 control-browser 后的工具表重建回调：浏览器工具在加载前
+ * 不注册，加载成功后把当前 run 的工具表换成含 browser_* 的版本。
+ * keepPrompt=true：技能目录本来就在首条 system 里，不动前缀缓存。
+ */
+function rebuildOnBrowserSkillLoaded(run: Running): SkillLoadedCallback {
+  return async (info) => {
+    if (info.name !== CONTROL_BROWSER_SKILL) return;
+    await rebuildRunTools(run, { keepPrompt: true });
+  };
 }
 
 /**
@@ -530,6 +558,8 @@ async function rebuildRunTools(
     () => run.sessionId,
     () => run.projectId,
     () => run.persistedCwd,
+    rebuildOnBrowserSkillLoaded(run),
+    { getMainModel: () => run.agent.state.model },
   ));
   const { definitions } = await loadSubagentDefinitions({ cwd: configCwdFor(run.cwd, run.projectId), extraDirs: projectExtraDirs(run.cwd, run.projectId) });
   run.subagentTools = buildAgentExtensions(run, run.baseTools, definitions);
@@ -644,6 +674,35 @@ export async function reloadToolsForRun(run: Running): Promise<void> {
 }
 
 /**
+ * 模型属性变更后的工具表重建：`input` 图像能力是 see_image 的注册条件之一
+ * （视觉模型不该看到只对纯文本模型有意义的工具）。逐 run 隔离失败：属性
+ * 保存已经落库，单个会话重建失败只记日志，下一轮/下次重建自愈，绝不能把
+ * 保存命令整体报错成半生效。
+ *
+ * 目录对象已被 applyRowToCatalogModel 原地更新；这里再把 run 持有的模型指针
+ * 换成目录里的同一个对象，防旧对象（自定义 provider 重注册等）残留旧能力。
+ */
+export async function reloadToolsForModelChange(
+  provider: string,
+  modelId: string,
+): Promise<void> {
+  for (const run of running.values()) {
+    const current = run.agent?.state?.model;
+    if (!current || current.provider !== provider || current.id !== modelId) continue;
+    try {
+      const fresh = getModels().getModel(provider, modelId);
+      if (fresh) run.agent.state.model = fresh;
+      await rebuildRunTools(run, { keepPrompt: true });
+    } catch (err) {
+      logErr(
+        `reloadToolsForModelChange: rebuild failed for ${run.threadId} (${run.sessionId}):`,
+        err,
+      );
+    }
+  }
+}
+
+/**
  * 设置页改动（保存/删除/开关）后的技能热重载：刷各会话 cwd 的技能缓存，
  * 再走提示词同步。技能列表只是事实清单，走尾部隐藏更新，不改写首条 system；
  * 轮中排队的更新由下一次 prepareNextTurn 投递，空闲时留给下一轮。
@@ -655,10 +714,21 @@ export async function reloadSkills(): Promise<void> {
     await ensureSkillsLoaded(run.cwd || undefined, external);
     // use_skill 按「是否有生效技能」条件注册：从 0 到 1 / 从 1 到 0 时重建
     // 工具表；只换工具、不重写首条 system（技能目录仍走尾部隐藏更新）。
+    // 浏览器工具还受内置 control-browser 技能门控：技能启用/禁用、seed 出现/
+    // 消失都会改变 browser_* 的注册条件，同样按工具表现状与期望值比对重建。
     const present = run.baseTools.some((tool) => tool.name === "use_skill");
-    const wanted =
-      skillsSnapshot(run.cwd || undefined, external).activeSkills.length > 0;
-    if (present !== wanted) await rebuildRunTools(run, { keepPrompt: true });
+    const snapshot = skillsSnapshot(run.cwd || undefined, external);
+    const wanted = snapshot.activeSkills.length > 0;
+    const browserPresent = run.baseTools.some((tool) => tool.name === BROWSER_TOOL_MARKER);
+    const browserWanted = browserToolsAllowed({
+      cwd: run.cwd || "",
+      externalDirs: external,
+      threadId: run.threadId,
+      snapshot,
+    });
+    if (present !== wanted || browserPresent !== browserWanted) {
+      await rebuildRunTools(run, { keepPrompt: true });
+    }
     syncRunPrompt(run, run.agent.state.model);
   }
 }
@@ -1628,6 +1698,16 @@ export async function resolveSession(
     () => run.sessionId,
     () => run.projectId,
     () => run.persistedCwd,
+    // seedTools 构造时 run 还没声明；运行期按 threadId 从驻留表取回同一个 run。
+    (info) => {
+      if (info.name !== CONTROL_BROWSER_SKILL) return;
+      const current = running.get(threadId);
+      if (!current) return;
+      return rebuildRunTools(current, { keepPrompt: true });
+    },
+    // 种子工具表用本次解析出的模型（此刻 run.agent 还没创建，不能走
+    // reviewFactsOf(run)）；视觉模型从一开始就不该看到 see_image。
+    { getMainModel: () => model },
   );
   // 会话级能力装配：默认无能力时 tools 与 seedTools 逐项相同、后缀为空串。
   const initialCapabilityPlan = await assembleSessionOrFallback(
@@ -2105,6 +2185,13 @@ export async function projectContextInfo(
       () => null,
       // 投影不含远程分流信息（只影响读数场景的工具列表体积）
       () => null,
+      // sessionId / projectId / persistedCwd / onSkillLoaded 投影不需要
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      // 投影的工具面要与真实物化后的工具表一致（see_image 按主模型能力注册）
+      { getMainModel: () => model },
     ),
   );
   const baseTools = projectedPlan.tools;

@@ -16,6 +16,7 @@ import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuTrigger,
@@ -271,7 +272,7 @@ const PlanExitRow: FC<{
             className="flex items-center gap-2 text-xs font-medium"
           >
             希望怎么改？
-            <span className="text-muted-foreground/70 font-normal">选填</span>
+            <span className="text-muted-foreground font-normal">选填</span>
           </Label>
           <Textarea
             id={inputId}
@@ -439,16 +440,19 @@ const ApprovalRow: FC<{
                 <ChevronDownIcon className="size-3.5" />
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-60">
-                <DropdownMenuLabel>记住这个 MCP 工具的范围</DropdownMenuLabel>
-                <DropdownMenuItem disabled={busy} onClick={() => decide(true, true, "session")}>
-                  本会话（重启后失效）
-                </DropdownMenuItem>
-                <DropdownMenuItem disabled={busy} onClick={() => decide(true, true, "project")}>
-                  本项目（.kova/permissions.local.json）
-                </DropdownMenuItem>
-                <DropdownMenuItem disabled={busy} onClick={() => decide(true, true, "user")}>
-                  所有项目（~/.kova/permissions.json）
-                </DropdownMenuItem>
+                {/* GroupLabel 依赖 Menu.Group 上下文，裸放会抛 error #31 */}
+                <DropdownMenuGroup>
+                  <DropdownMenuLabel>记住这个 MCP 工具的范围</DropdownMenuLabel>
+                  <DropdownMenuItem disabled={busy} onClick={() => decide(true, true, "session")}>
+                    本会话（重启后失效）
+                  </DropdownMenuItem>
+                  <DropdownMenuItem disabled={busy} onClick={() => decide(true, true, "project")}>
+                    本项目（.kova/permissions.local.json）
+                  </DropdownMenuItem>
+                  <DropdownMenuItem disabled={busy} onClick={() => decide(true, true, "user")}>
+                    所有项目（~/.kova/permissions.json）
+                  </DropdownMenuItem>
+                </DropdownMenuGroup>
               </DropdownMenuContent>
             </DropdownMenu>
           ) : (
@@ -502,7 +506,7 @@ export const ToolApprovalCard: FC = () => {
     <div
       data-slot="aui-tool-approval-card"
       className={cn(
-        "border-border/60 relative z-10 mb-2 bg-card overflow-hidden rounded-2xl border shadow-sm",
+        "border-border/60 relative z-10 mb-2 bg-card overflow-hidden rounded-2xl border",
         approvals.length > 1 && "divide-y",
       )}
     >

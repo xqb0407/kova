@@ -17,6 +17,27 @@ import type { TurnEdit, TurnEditStatus } from "@/lib/pi/pi-edits";
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
+/** 默认所有权层应答：本会话写了 a.ts；测试未显式配置 turnStatus 时用它，
+ *  让「主路径」测试始终代表正常的 write/edit 轮，而不是无证据的 bash 轮。 */
+const DEFAULT_TURN_STATUS: TurnEditStatus = {
+  edits: new Map([
+    [
+      "a",
+      {
+        root: "/w",
+        rel: "a.ts",
+        primary: true,
+        status: "modified",
+        additions: 3,
+        deletions: 1,
+        exact: true,
+        undoable: true,
+      },
+    ],
+  ]),
+  shared: false,
+};
+
 const user = (text: string): PiAgentMessage =>
   ({ role: "user", content: text, timestamp: 1 }) as PiAgentMessage;
 const assistant = (): PiAgentMessage =>
@@ -64,9 +85,12 @@ function makeTracker(
       hash: string;
       anchorIndex?: number | null;
       anchorMessageId?: string | null;
+      turnId?: string | null;
     } | null;
     /** 逐次 fetch 的快照队列：begin 取第 0 个、settle 取第 1 个；缺省恒返回 snapshot */
     snapshots?: readonly (PiThreadSnapshot | undefined)[];
+    /** settle 尾检：true = diff 完成后才发现并发 */
+    recheckShared?: boolean | (() => Promise<boolean>);
   } = {},
 ) {
   const log: string[] = [];
@@ -74,7 +98,7 @@ function makeTracker(
   const diffCalls: {
     cwd: string;
     hash: string;
-    opts?: { paths?: readonly string[]; snapshot?: boolean };
+    opts?: { paths?: readonly string[]; snapshot?: boolean; toHash?: string };
   }[] = [];
   /** 落卡条目（paths/shared 断言用） */
   const pushes: { anchor: unknown; cp: Record<string, unknown> }[] = [];
@@ -124,26 +148,30 @@ function makeTracker(
         `push:${tid}:${anchor.anchorMessageId ?? anchor.anchorIndex}:${cp.files}:${cp.added}:${cp.removed}`,
       );
     },
-    ...(patch.turnStatus
-      ? {
-          turnStatus: async () => {
-            const configured = patch.turnStatus!;
-            if (Array.isArray(configured)) {
-              return (
-                configured[turnStatusIndex++] ?? {
-                  edits: new Map<string, TurnEdit>(),
-                  shared: true,
-                }
-              );
-            }
-            return configured;
-          },
-        }
-      : {}),
+    turnStatus: async () => {
+      const configured = patch.turnStatus;
+      if (!configured) return DEFAULT_TURN_STATUS;
+      if (Array.isArray(configured)) {
+        return (
+          configured[turnStatusIndex++] ?? {
+            edits: new Map<string, TurnEdit>(),
+            shared: true,
+          }
+        );
+      }
+      return configured;
+    },
     editsSummary: async () => {
       log.push("edits");
       return patch.edits ?? null;
     },
+    recheckShared:
+      patch.recheckShared !== undefined
+        ? async () =>
+            typeof patch.recheckShared === "function"
+              ? await patch.recheckShared()
+              : patch.recheckShared === true
+        : async () => false,
   };
   return { tracker: new TurnCheckpointTracker(deps), log, diffCalls, pushes };
 }
@@ -216,13 +244,13 @@ describe("renderedIndexOfUserAt", () => {
 describe("TurnCheckpointTracker", () => {
   test("begin→settle 主路径：打快照→落桥→diff→按锚点落卡", async () => {
     const { tracker, log } = makeTracker(snapshotAt([user("hi"), assistant()]));
-    tracker.begin("s1");
+    tracker.begin("s1", "turn-1");
     await tick();
     expect(log).toEqual([
       "fetch:s1",
       "save:s1:null", // 先作废桥上残留
       "create:/w:agent:s1:42",
-      'save:s1:{"cwd":"/w","hash":"hash-1","anchorIndex":0}',
+      'save:s1:{"cwd":"/w","hash":"hash-1","anchorIndex":0,"turnId":"turn-1"}',
     ]);
     tracker.settle("s1");
     await tick();
@@ -230,6 +258,7 @@ describe("TurnCheckpointTracker", () => {
       "save:s1:null", // 结算清桥（settle 同步先做）
       "fetch:s1", // settle 重算锚点：再拉一次最新快照
       "refresh:/w",
+      "create:/w:settle:s1:42", // v2：结算刻 after 快照
       "diff:/w:hash-1",
       "push:s1:0:1:3:1",
     ]);
@@ -240,7 +269,7 @@ describe("TurnCheckpointTracker", () => {
       create: async () => null,
       edits: { files: 1, added: 2, removed: 0 },
     });
-    tracker.begin("s1");
+    tracker.begin("s1", "turn-1");
     await tick();
     tracker.settle("s1");
     await tick();
@@ -253,7 +282,7 @@ describe("TurnCheckpointTracker", () => {
       diffFiles: [],
       edits: { files: 2, added: 5, removed: 1 },
     });
-    tracker.begin("s1");
+    tracker.begin("s1", "turn-1");
     await tick();
     tracker.settle("s1");
     await tick();
@@ -266,7 +295,7 @@ describe("TurnCheckpointTracker", () => {
       diffFiles: [],
       edits: null,
     });
-    tracker.begin("s1");
+    tracker.begin("s1", "turn-1");
     await tick();
     tracker.settle("s1");
     await tick();
@@ -275,7 +304,7 @@ describe("TurnCheckpointTracker", () => {
   });
 
   test("无 cwd（非 git/未定工作区）：静默跳过，无 create 无 diff", async () => {    const { tracker, log } = makeTracker(snapshotAt([user("hi")], null));
-    tracker.begin("s1");
+    tracker.begin("s1", "turn-1");
     await tick();
     expect(log).toEqual(["fetch:s1"]);
     tracker.settle("s1");
@@ -294,8 +323,8 @@ describe("TurnCheckpointTracker", () => {
           gate = res;
         }),
     });
-    tracker.begin("s1");
-    tracker.begin("s1"); // 重试重放/合帧重复帧
+    tracker.begin("s1", "turn-1");
+    tracker.begin("s1", "turn-1"); // 重试重放/合帧重复帧
     await tick();
     expect(creates).toBe(1);
     gate?.("hash-1");
@@ -310,31 +339,41 @@ describe("TurnCheckpointTracker", () => {
         throw new Error("no git");
       },
     });
-    tracker.begin("s1");
+    tracker.begin("s1", "turn-1");
     await tick();
     expect(calls).toBe(1);
     expect(log.some((l) => l.startsWith("save:s1:{"))).toBe(false);
     tracker.settle("s1");
     await tick();
     expect(log.some((l) => l.startsWith("push:"))).toBe(false);
-    tracker.begin("s1"); // 台账已摘除，下一轮正常重打
+    tracker.begin("s1", "turn-1"); // 台账已摘除，下一轮正常重打
     await tick();
     expect(calls).toBe(2);
   });
 
   test("刷新重挂：settle 无台账条目时从桥上复用 hash+锚点补结算", async () => {
-    const { tracker, log } = makeTracker(undefined, {
-      persisted: { cwd: "/w", hash: "persisted", anchorIndex: 7 },
+    const { tracker, log, pushes } = makeTracker(undefined, {
+      persisted: {
+        cwd: "/w",
+        hash: "persisted",
+        anchorIndex: 7,
+        turnId: "turn-1",
+      },
+      edits: { files: 1, added: 3, removed: 1 },
     });
     tracker.settle("s1");
     await tick();
+    // 刷新重挂不再打 after/现算整仓 diff：只信 ownership，条目降级
     expect(log).toEqual([
       "load:s1",
       "save:s1:null",
-      "refresh:/w",
-      "diff:/w:persisted",
+      "edits",
       "push:s1:7:1:3:1",
     ]);
+    expect(pushes.at(-1)?.cp.degraded).toBe(true);
+    expect(pushes.at(-1)?.cp.afterHash).toBeUndefined();
+    expect(pushes.at(-1)?.cp.diffPaths).toEqual([]);
+    expect(pushes.at(-1)?.cp.paths).toEqual(["a.ts"]);
   });
 
   test("刷新重挂且桥上无残留：仅清桥，无 diff", async () => {
@@ -348,7 +387,7 @@ describe("TurnCheckpointTracker", () => {
     const { tracker, log } = makeTracker(snapshotAt([user("hi")]), {
       diffFiles: [],
     });
-    tracker.begin("s1");
+    tracker.begin("s1", "turn-1");
     await tick();
     tracker.settle("s1");
     await tick();
@@ -390,9 +429,9 @@ describe("settle 锚点重算（agent_start 早于 user 行落盘）", () => {
     ]);
     const { tracker, log } = makeTracker(beginSnap, {
       snapshots: [beginSnap, settleSnap],
-      diffFiles: [{ added: 1, removed: 0 }],
+      diffFiles: [{ path: "a.ts", added: 1, removed: 0 }],
     });
-    tracker.begin("s1");
+    tracker.begin("s1", "turn-1");
     await tick();
     tracker.settle("s1");
     await tick();
@@ -407,9 +446,9 @@ describe("settle 锚点重算（agent_start 早于 user 行落盘）", () => {
     const settleSnap = snapshotAt([userAt("q1", 3), compactionAt(5), userAt("q2", 7)]);
     const { tracker, log } = makeTracker(beginSnap, {
       snapshots: [beginSnap, settleSnap],
-      diffFiles: [{ added: 1, removed: 0 }],
+      diffFiles: [{ path: "a.ts", added: 1, removed: 0 }],
     });
-    tracker.begin("s1");
+    tracker.begin("s1", "turn-1");
     await tick();
     tracker.settle("s1");
     await tick();
@@ -420,9 +459,9 @@ describe("settle 锚点重算（agent_start 早于 user 行落盘）", () => {
     const beginSnap = snapshotAt([userAt("q1", 3), assistantAt(4)]);
     const { tracker, log } = makeTracker(beginSnap, {
       snapshots: [beginSnap, undefined],
-      diffFiles: [{ added: 1, removed: 0 }],
+      diffFiles: [{ path: "a.ts", added: 1, removed: 0 }],
     });
-    tracker.begin("s1");
+    tracker.begin("s1", "turn-1");
     await tick();
     tracker.settle("s1");
     await tick();
@@ -470,23 +509,22 @@ describe("turnBase：同渲染轮续段累计 diff", () => {
     ]);
     const { tracker, log } = makeTracker(begin1, {
       snapshots: [begin1, settle1, begin2, settle2],
-      diffFiles: [{ added: 1, removed: 0 }],
+      diffFiles: [{ path: "a.ts", added: 1, removed: 0 }],
       create: async () => `hash-${++creates}`,
     });
     // 段 1：begin → settle
-    tracker.begin("s1");
+    tracker.begin("s1", "turn-1");
     await tick();
     tracker.settle("s1");
     await tick();
     // 段 2（同渲染轮续段）：begin → settle
-    tracker.begin("s1");
+    tracker.begin("s1", "turn-1");
     await tick();
     tracker.settle("s1");
     await tick();
 
-    // 每段 begin 各打一次影子快照（begin 时无法区分续段与委派 resume，
-    // 基线复用在 settle 按锚 id 比对时决策）
-    expect(log.filter((l) => l.startsWith("create:"))).toHaveLength(2);
+    // 每段 begin 打一次 base 快照，settle 再打一次 after 快照
+    expect(log.filter((l) => l.startsWith("create:"))).toHaveLength(4);
     // 两次 diff 都用段 1 的基线 hash → 卡片内容相对本轮起点累计，不丢失
     expect(log.filter((l) => l.startsWith("diff:"))).toEqual([
       "diff:/w:hash-1",
@@ -514,14 +552,14 @@ describe("turnBase：同渲染轮续段累计 diff", () => {
     ]);
     const { tracker, log } = makeTracker(begin1, {
       snapshots: [begin1, settle1, begin2, settle2],
-      diffFiles: [{ added: 1, removed: 0 }],
+      diffFiles: [{ path: "a.ts", added: 1, removed: 0 }],
       create: async () => `hash-${++creates}`,
     });
-    tracker.begin("s1");
+    tracker.begin("s1", "turn-1");
     await tick();
     tracker.settle("s1");
     await tick();
-    tracker.begin("s1");
+    tracker.begin("s1", "turn-1");
     await tick();
     tracker.settle("s1");
     await tick();
@@ -529,7 +567,7 @@ describe("turnBase：同渲染轮续段累计 diff", () => {
     // 段 1 卡锚 q1；resume 行开新渲染轮 → 段 2 卡锚 resume 行、diff 用自己的基线
     expect(log.filter((l) => l.startsWith("diff:"))).toEqual([
       "diff:/w:hash-1",
-      "diff:/w:hash-2",
+      "diff:/w:hash-3",
     ]);
     expect(log.filter((l) => l.startsWith("push:"))).toEqual([
       "push:s1:pi-msg:10:1:1:0",
@@ -576,13 +614,51 @@ describe("settle 会话隔离（shared 工作区）", () => {
 
     expect(diffCalls[0]?.opts).toEqual({
       paths: ["a.ts"],
+      toHash: "hash-1",
     });
     const cp = pushes.at(-1)?.cp;
     expect(cp?.shared).toBe(true);
     expect(cp?.paths).toEqual(["a.ts"]);
+    expect(cp?.diffPaths).toEqual(["a.ts"]);
+    expect(cp?.unattributedPaths).toBeUndefined();
     // 别的会话的 b.ts 不进入本轮统计
     expect(cp?.files).toBe(1);
     expect(cp?.added).toBe(2);
+  });
+
+  test("settle 尾检命中并发：整仓 diff 让位，只留证据并标 shared", async () => {
+    const edits = new Map<string, TurnEdit>([["a", turnEdit({ rel: "a.ts" })]]);
+    const { tracker, pushes, diffCalls } = makeTracker(
+      snapshotAt([user("hi")]),
+      {
+        turnStatus: { edits, shared: false },
+        recheckShared: true,
+        diffFiles: [
+          { path: "a.ts", added: 2, removed: 0 },
+          { path: "b.ts", added: 9, removed: 9 },
+        ],
+      },
+    );
+    tracker.begin("s1", "turn-1");
+    await tick();
+    tracker.settle("s1");
+    await tick();
+    await tick();
+
+    // 第一次整仓 diff（snapshot），尾检命中后第二次按证据作用域重取
+    expect(diffCalls[0]?.opts).toEqual({
+      snapshot: true,
+      toHash: "hash-1",
+    });
+    expect(diffCalls[1]?.opts).toEqual({
+      paths: ["a.ts"],
+      toHash: "hash-1",
+    });
+    const cp = pushes.at(-1)?.cp;
+    expect(cp?.shared).toBe(true);
+    expect(cp?.paths).toEqual(["a.ts"]);
+    expect(cp?.files).toBe(1);
+    expect(cp?.unattributedPaths).toBeUndefined();
   });
 
   test("shared + 同渲染轮续段：作用域累计前序段的归属路径", async () => {
@@ -662,11 +738,15 @@ describe("settle 会话隔离（shared 工作区）", () => {
     });
   });
 
-  test("非 shared：结算清单定格（含改名旧路径），供后续展开/产物过滤", async () => {
+  test("非 shared：证据清单定格，diffPaths 保留改名旧路径", async () => {
+    const edits = new Map<string, TurnEdit>([
+      ["x", turnEdit({ rel: "x.ts" })],
+      ["y", turnEdit({ rel: "new-y.ts" })],
+    ]);
     const { tracker, pushes, diffCalls } = makeTracker(
       snapshotAt([user("hi")]),
       {
-        turnStatus: { edits: new Map(), shared: false },
+        turnStatus: { edits, shared: false },
         diffFiles: [
           { path: "x.ts", added: 1, removed: 0 },
           { path: "new-y.ts", oldPath: "old-y.ts", added: 1, removed: 1 },
@@ -680,13 +760,17 @@ describe("settle 会话隔离（shared 工作区）", () => {
     await tick();
 
     // 非 shared 仍保留整仓 diff（bash/脚本兜底），但 patch 在结算刻存档
-    expect(diffCalls[0]?.opts).toEqual({ snapshot: true });
-    expect(pushes.at(-1)?.cp.paths).toEqual([
-      "x.ts",
-      "new-y.ts",
-      "old-y.ts",
-    ]);
-    expect(pushes.at(-1)?.cp.shared).toBeUndefined();
+    expect(diffCalls[0]?.opts).toEqual({
+      snapshot: true,
+      toHash: "hash-1",
+    });
+    const cp = pushes.at(-1)?.cp;
+    expect(cp?.paths).toEqual(["x.ts", "new-y.ts"]);
+    expect(cp?.diffPaths).toEqual(["x.ts", "new-y.ts", "old-y.ts"]);
+    expect(cp?.unattributedPaths).toBeUndefined();
+    expect(cp?.files).toBe(2);
+    expect(cp?.shared).toBeUndefined();
+    expect(cp?.version).toBe(2);
   });
 
   test("shared 且没有任何编辑证据：不出卡（宁缺勿串会话）", async () => {
@@ -727,7 +811,7 @@ describe("settle 会话隔离（shared 工作区）", () => {
     expect(pushes[0]?.cp.shared).toBe(true);
   });
 
-  test("无 turnId（老链路）：不查所有权层，保持 legacy 全仓 diff", async () => {
+  test("无 turnId（老链路）：无法归属 → 全部进未归属，不提供整轮撤销", async () => {
     const { tracker, diffCalls, pushes } = makeTracker(
       snapshotAt([user("hi")]),
       {
@@ -741,9 +825,17 @@ describe("settle 会话隔离（shared 工作区）", () => {
     await tick();
     await tick();
 
-    expect(diffCalls[0]?.opts).toEqual({ snapshot: true });
-    expect(pushes.at(-1)?.cp.paths).toEqual(["b.ts"]);
-    expect(pushes.at(-1)?.cp.shared).toBeUndefined();
+    expect(diffCalls[0]?.opts).toEqual({
+      snapshot: true,
+      toHash: "hash-1",
+    });
+    const cp = pushes.at(-1)?.cp;
+    expect(cp?.paths).toEqual([]);
+    expect(cp?.diffPaths).toEqual(["b.ts"]);
+    expect(cp?.unattributedPaths).toEqual(["b.ts"]);
+    expect(cp?.files).toBe(0);
+    expect(cp?.version).toBe(2);
+    expect(cp?.shared).toBeUndefined();
   });
 });
 

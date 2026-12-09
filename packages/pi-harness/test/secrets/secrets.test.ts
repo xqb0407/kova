@@ -14,6 +14,7 @@ import {
   getSecretsConfig,
   isValidSecretName,
   loadedSkills,
+  migrateLoadedSkills,
   noteSkillLoaded,
   normalizeSecretsConfig,
   resetSecretsForTest,
@@ -147,6 +148,17 @@ describe("已加载技能台账", () => {
     expect(loadedSkills("t2")).toEqual([]);
     clearLoadedSkills("t1");
     expect(loadedSkills("t1")).toEqual([]);
+  });
+
+  test("线程改绑迁移已加载技能并删除旧键", () => {
+    noteSkillLoaded("old-thread", "control-browser");
+    noteSkillLoaded("new-thread", "existing");
+    migrateLoadedSkills("old-thread", "new-thread");
+    expect(loadedSkills("new-thread").sort()).toEqual([
+      "control-browser",
+      "existing",
+    ]);
+    expect(loadedSkills("old-thread")).toEqual([]);
   });
 });
 

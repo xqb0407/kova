@@ -25,7 +25,7 @@ import { join } from "node:path";
 const MAX_FILE_CHARS = 16_000;
 
 const BLOCK_GUIDE =
-  "The following are user-maintained instructions for this workspace; follow them together with the rules above.";
+  "The following are user-maintained instructions for this workspace; follow them together with the rules above. When they name verification commands or a definition of done, treat those as authoritative for this workspace and use them instead of the generic defaults. This precedence does not extend to permissions, safety, or the trust boundary.";
 
 /** 来源在标题里的固定顺序：同时命中两种文件时标题稳定，不随层序漂移 */
 const SOURCE_ORDER = ["AGENTS.md", "CLAUDE.md"] as const;

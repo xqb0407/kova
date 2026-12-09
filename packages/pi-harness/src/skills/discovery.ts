@@ -13,6 +13,8 @@ import {
   loadSkills,
   type Skill,
 } from "../vendor/pi-harness/skills";
+import { BUILTIN_SKILLS } from "./builtin.generated";
+import { BUILTIN_SKILL_MARKER } from "./builtin-marker";
 import { activePlugins, resolvePluginComponents } from "../plugins/plugins";
 import { externalSkillDirs } from "../agent/external-dirs";
 import {
@@ -57,6 +59,8 @@ export type SkillEntry = {
   editable: boolean;
   /** 生态层由本应用安装（含托管标记）：设置页允许删除（编辑仍关闭，避免丢附属文件） */
   managed?: boolean;
+  /** 系统层由本应用 seed 的内置技能：设置页提示「升级覆盖编辑」，但仍允许编辑 */
+  builtinManaged?: boolean;
   /** 技能文件绝对路径（模型 read 的 location；亦即正文按需读取入口） */
   path: string;
   /** 正文（frontmatter 之后；编辑器回填用，清单体积可控——目录页本身按需 read） */
@@ -320,6 +324,10 @@ function mergeLayers(cwd?: string, externalDirs?: readonly string[]): SkillsSnap
 
   const entries: SkillEntry[] = ordered.map((loaded) => {
     const key = skillStateKey(loaded.scope, loaded.skill.name, loaded.cwd, loaded.pluginId);
+    const builtinManaged =
+      loaded.scope === "system" &&
+      BUILTIN_SKILL_NAMES.has(loaded.skill.name) &&
+      existsSync(join(dirname(loaded.skill.filePath), BUILTIN_SKILL_MARKER));
     return {
       name: loaded.skill.name,
       ...(loaded.qualifiedName ? { qualifiedName: loaded.qualifiedName } : {}),
@@ -330,6 +338,7 @@ function mergeLayers(cwd?: string, externalDirs?: readonly string[]): SkillsSnap
       shadowed: shadowedKeys.has(key),
       editable: (loaded.scope === "system" || loaded.scope === "workspace") && !loaded.pluginId,
       ...(loaded.managed ? { managed: true } : {}),
+      ...(builtinManaged ? { builtinManaged: true } : {}),
       path: loaded.skill.filePath,
       content: loaded.skill.content,
       sizeBytes: fileSizeOf(loaded.skill.filePath),
@@ -518,6 +527,24 @@ function truncateChars(value: string, maxChars: number): string {
 }
 
 /**
+ * 内置门控技能的文件名集合：只有这些系统层技能需要检查 managed 标记，
+ * 避免每次快照对全部系统技能做文件系统探测。
+ */
+const BUILTIN_SKILL_NAMES = new Set(BUILTIN_SKILLS.map((skill) => skill.name));
+
+/**
+ * 内置门控技能在系统层的文件路径。目录预算优先保留它们：浏览器工具在
+ * control-browser 未加载时不注册，如果技能本身又被目录预算挤掉，模型连
+ * 加载名都看不到，浏览器能力会直接不可达。
+ */
+function protectedBuiltinSkillPaths(): Set<string> {
+  const dir = systemSkillsDir();
+  return new Set(
+    BUILTIN_SKILLS.map((skill) => join(dir, skill.name, "SKILL.md")),
+  );
+}
+
+/**
  * 目录段预算：先按字符截断 description（保留全部技能名），仍超预算则从尾部
  * （优先级最低的插件层）整条丢弃，返回省略名单供调用方告知模型仍可按名加载。
  *
@@ -527,6 +554,7 @@ function truncateChars(value: string, maxChars: number): string {
 export function budgetSkillsForPrompt(
   skills: readonly Skill[],
   budgetBytes: number = SKILLS_PROMPT_BYTE_BUDGET,
+  protectedPaths: ReadonlySet<string> = protectedBuiltinSkillPaths(),
 ): { skills: Skill[]; omitted: string[] } {
   const truncated = skills.map((skill) => ({
     ...skill,
@@ -537,22 +565,34 @@ export function budgetSkillsForPrompt(
   }));
   // 目录顺序是「普通层 → 插件层」。按尾部落条目时插件层会先被牺牲；这里先给
   // 插件层留出最多 4KB 的保底预算，普通技能只能在剩余预算里裁尾，避免大量
-  // 工作区/系统技能把 Codex 插件技能全部挤掉。
+  // 工作区/系统技能把 Codex 插件技能全部挤掉。内置门控技能再从普通预算里
+  // 单独预留，保证它们不会被工作区/外部技能挤出目录。
   const pluginSkills = truncated.filter((skill) => Boolean(skill.qualifiedName));
   const regularSkills = truncated.filter((skill) => !skill.qualifiedName);
+  const protectedRegular = regularSkills.filter((skill) => protectedPaths.has(skill.filePath));
+  const unprotectedRegular = regularSkills.filter((skill) => !protectedPaths.has(skill.filePath));
+  const protectedBytes = Buffer.byteLength(
+    formatSkillsForSystemPrompt(protectedRegular),
+    "utf8",
+  );
   const pluginBytes = Buffer.byteLength(
     formatSkillsForSystemPrompt(pluginSkills),
     "utf8",
   );
   const pluginReserve = Math.min(pluginBytes, PLUGIN_SKILL_PROMPT_MIN_BYTES);
-  const regularBudget = Math.max(0, budgetBytes - pluginReserve);
-  let keptRegular = regularSkills;
+  const regularBudget = Math.max(0, budgetBytes - pluginReserve - protectedBytes);
+  let keptUnprotected = unprotectedRegular;
   while (
-    keptRegular.length > 0 &&
-    Buffer.byteLength(formatSkillsForSystemPrompt(keptRegular), "utf8") > regularBudget
+    keptUnprotected.length > 0 &&
+    Buffer.byteLength(formatSkillsForSystemPrompt(keptUnprotected), "utf8") > regularBudget
   ) {
-    keptRegular = keptRegular.slice(0, -1);
+    keptUnprotected = keptUnprotected.slice(0, -1);
   }
+  // 保持 mergeLayers 的顺序：受保护条目与未裁剪条目按原顺序合并。
+  const keptUnprotectedSet = new Set(keptUnprotected);
+  const keptRegular = regularSkills.filter(
+    (skill) => protectedPaths.has(skill.filePath) || keptUnprotectedSet.has(skill),
+  );
   let keptPlugin = pluginSkills;
   while (
     keptPlugin.length > 0 &&
