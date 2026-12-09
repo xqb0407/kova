@@ -5,11 +5,11 @@ import { piRequest } from "@/lib/pi/pi-bridge";
 import type { PiAutoVerifySettings } from "@/lib/pi/pi-bridge";
 
 /**
- * autoVerify（设置 → 模型 → 完成后自动验证）的配置镜像。
+ * autoVerify（设置 → 模型 → 编辑后自动验证）的配置镜像。
  * 事实源在 sidecar——SQLite kv（pi.autoVerify），agent_end 结算点实时读它
- * 决定是否注入只读验证 followUp；这里只做镜像缓存：模块加载 get_auto_verify
+ * 决定是否注入验证 followUp；这里只做镜像缓存：模块加载 get_auto_verify
  * 水合，保存走 set_auto_verify（与视觉辅助/文生图同款链路）。
- * 默认关闭：关闭时 agent_end 不注入，行为与未引入该能力前逐字节一致。
+ * 默认关闭：关闭时 agent_end 不注入额外 followUp，autoVerify 本身不产生额外请求。
  */
 
 export type AutoVerifySettings = PiAutoVerifySettings;

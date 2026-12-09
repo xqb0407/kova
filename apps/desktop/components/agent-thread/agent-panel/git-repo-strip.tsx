@@ -66,7 +66,7 @@ export const GitRepoStrip: FC<{
               !open && "-rotate-90",
             )}
           />
-          <span className="text-muted-foreground/70 font-mono text-2xs tracking-wider uppercase">
+          <span className="text-muted-foreground font-mono text-2xs tracking-wider uppercase">
             仓库
           </span>
           <span className="text-muted-foreground text-2xs tabular-nums">
@@ -78,7 +78,7 @@ export const GitRepoStrip: FC<{
             </span>
           ) : null}
         </button>
-        <span className="text-muted-foreground/60 ml-auto shrink-0 text-2xs tabular-nums">
+        <span className="text-muted-foreground ml-auto shrink-0 text-2xs tabular-nums">
           {totalLabel}
         </span>
       </div>

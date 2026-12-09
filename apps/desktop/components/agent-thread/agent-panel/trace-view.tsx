@@ -415,7 +415,7 @@ const RunMenuItems = memo(function RunMenuItems({
                 {formatTraceDuration(r.durationMs)}
               </span>
             </span>
-            <span className="text-3xs text-muted-foreground truncate pl-3">
+            <span className="text-2xs text-muted-foreground truncate pl-3">
               {r.agentName ?? shortModel(r.model) ?? "agent"} · {r.spanCount} span ·{" "}
               {formatTraceTokens(traceUsageTotal(r.usage))} tok
             </span>
@@ -971,7 +971,7 @@ const SpanRow = memo(function SpanRow({
           <span
             className={cn(
               "absolute top-1/2 -translate-y-1/2 font-mono text-3xs tabular-nums",
-              started ? "text-muted-foreground" : "text-muted-foreground/70",
+              started ? "text-muted-foreground" : "text-muted-foreground",
               !labelAfterBar && !labelBeforeBar && "bg-card text-foreground rounded-sm px-1",
             )}
             style={

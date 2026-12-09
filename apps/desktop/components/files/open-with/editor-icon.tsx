@@ -5,7 +5,7 @@ import { AppWindowIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 /**
- * 编辑器品牌图标：由主进程按 ZCode 同款口径运行时提取（.icns / sips /
+ * 编辑器品牌图标：由主进程按成熟项目同款口径运行时提取（.icns / sips /
  * NSWorkspace / Windows ExtractAssociatedIcon），渲染层只负责渲染 data URL。
  *
  * 不在仓库内置品牌资产：包体积不随编辑器数量增长；也不调用

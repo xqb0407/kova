@@ -1597,7 +1597,7 @@ export const InboxView: FC = () => {
         >
           {t("inbox.title")}
         </button>
-        <ChevronRightIcon className="text-muted-foreground/60 size-3.5 shrink-0" />
+        <ChevronRightIcon className="text-muted-foreground size-3.5 shrink-0" />
         <span
           className="max-w-60 truncate font-semibold whitespace-nowrap"
           title={selectedGroup.title}
@@ -1801,7 +1801,7 @@ export const InboxView: FC = () => {
         ) : (
         <div className="flex min-w-0 items-center gap-2">
           <InputGroup className="w-44 md:w-56">
-            <InputGroupAddon className="text-muted-foreground/70">
+            <InputGroupAddon className="text-muted-foreground">
               <SearchIcon />
             </InputGroupAddon>
             <InputGroupInput
@@ -1947,7 +1947,7 @@ export const InboxView: FC = () => {
                             }}
                             placeholder={t("inbox.filterMenu.searchProject")}
                             aria-label={t("inbox.filterMenu.searchProject")}
-                            className="bg-muted/40 placeholder:text-muted-foreground/60 h-7 w-full rounded-md pe-2 ps-7 text-xs outline-none"
+                            className="bg-muted/40 placeholder:text-muted-foreground h-7 w-full rounded-md pe-2 ps-7 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
                           />
                           {projectQuery ? (
                             <button
@@ -2132,7 +2132,7 @@ export const InboxView: FC = () => {
                             }}
                             placeholder={t("inbox.filterMenu.searchTeam")}
                             aria-label={t("inbox.filterMenu.searchTeam")}
-                            className="bg-muted/40 placeholder:text-muted-foreground/60 h-7 w-full rounded-md pe-2 ps-7 text-xs outline-none"
+                            className="bg-muted/40 placeholder:text-muted-foreground h-7 w-full rounded-md pe-2 ps-7 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
                           />
                         </div>
                       </div>

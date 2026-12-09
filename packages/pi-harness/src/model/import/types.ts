@@ -1,5 +1,5 @@
 /**
- * 外部工具模型服务配置的归一化契约：opencode / Codex / ZCode 三个解析器的
+ * 外部工具模型服务配置的归一化契约：opencode / Codex 等各来源解析器的
  * 统一输出。前端预览弹窗只认这个形状，不认各家原始格式。
  *
  * 解析器是纯函数（文本进、候选出，不碰文件系统），因此格式变动、字段缺失
@@ -21,9 +21,8 @@ export type ImportedModel = {
 
 /** 归一化后的一个候选服务（一条 = 前端预览里的一行） */
 export type ImportedProvider = {
-  /** 来源工具 + 该来源内的稳定标识（opencode 的 provider slug、Codex 的
-   *  model_providers 键、ZCode 的 providerId、cc-switch 的 app_type:id），
-   *  冲突提示与去重靠它 */
+  /** 来源工具 + 该来源内的稳定标识（各工具的 provider slug、model_providers
+   *  键、providerId、app_type:id），冲突提示与去重靠它 */
   source: ImportSource;
   sourceKey: string;
   /** 展示用来源名，如 "opencode.json" / "codex config.toml" / "cc-switch" */
@@ -95,7 +94,7 @@ const hasVersionSegment = (pathname: string): boolean => {
  *   openai-responses → baseUrl + /responses
  *   anthropic-messages → baseUrl + /v1/messages（版本段由 Kova 自己补）
  *
- * 而各家源配置的写法不统一：Codex 的 base_url 恒带版本段，但 ZCode 的
+ * 而各家源配置的写法不统一：Codex 的 base_url 恒带版本段，但该来源的
  * `https://api.deepseek.com`、opencode 的 `https://token.sensenova.cn`、某些
  * cc-switch 条目的 `http://127.0.0.1:1234/` 都不带。照抄过来，openai 类就会
  * 少一层 `/v1`（127.0.0.1:1234/responses 直接 404）。

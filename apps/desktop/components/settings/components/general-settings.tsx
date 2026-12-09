@@ -417,8 +417,8 @@ export const GeneralSettings: FC = () => {
                   </div>
                   <div className="bg-background h-1.5 overflow-hidden rounded-full">
                     <div
-                      className="bg-foreground h-full rounded-full transition-[width]"
-                      style={{ width: `${taskProgressPct ?? 0}%` }}
+                      className="bg-foreground h-full origin-left rounded-full transition-transform"
+                      style={{ transform: `scaleX(${(taskProgressPct ?? 0) / 100})` }}
                     />
                   </div>
                 </div>

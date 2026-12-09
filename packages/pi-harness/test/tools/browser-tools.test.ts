@@ -1,4 +1,7 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { buildBrowserTools } from "../../src/tools/browser-tools";
 import {
@@ -6,6 +9,37 @@ import {
   setBrowserConfigForTest,
 } from "../../src/tools/browser-config";
 import { buildTools } from "../../src/tools/tools";
+import { resetSkillsForTest } from "../../src/skills/skills";
+
+const tmp = mkdtempSync(join(tmpdir(), "pi-agent-browser-tools-"));
+const prevSkillsDir = process.env.PI_SKILLS_DIR;
+const prevCompatDir = process.env.PI_COMPAT_SKILLS_DIR;
+const prevPluginsDir = process.env.PI_PLUGINS_DIR;
+
+beforeAll(() => {
+  // 技能目录钉到 tmp：浏览器工具受内置 control-browser 技能门控，不能让
+  // 开发机真实 ~/.kova/skills 里的同名技能影响断言。
+  process.env.PI_SKILLS_DIR = join(tmp, "system-skills");
+  process.env.PI_COMPAT_SKILLS_DIR = join(tmp, "compat-skills");
+  process.env.PI_PLUGINS_DIR = join(tmp, "plugins");
+  mkdirSync(process.env.PI_SKILLS_DIR, { recursive: true });
+  mkdirSync(process.env.PI_COMPAT_SKILLS_DIR, { recursive: true });
+  mkdirSync(process.env.PI_PLUGINS_DIR, { recursive: true });
+});
+
+afterAll(() => {
+  resetSkillsForTest();
+  resetBrowserConfigForTest();
+  for (const [key, value] of [
+    ["PI_SKILLS_DIR", prevSkillsDir],
+    ["PI_COMPAT_SKILLS_DIR", prevCompatDir],
+    ["PI_PLUGINS_DIR", prevPluginsDir],
+  ] as const) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  rmSync(tmp, { recursive: true, force: true });
+});
 
 const NAMES = [
   "browser_navigate",

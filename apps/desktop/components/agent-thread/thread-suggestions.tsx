@@ -524,7 +524,7 @@ export const ThreadSuggestions: FC = () => {
             rect={selectedRect}
             session={0}
             transition={SPRING_LAYOUT}
-            className="rounded-full bg-primary/10 dark:bg-primary/15"
+            className="rounded-full bg-primary/10"
           />
           {groups.map((group, i) => (
             <FluidHoverRow

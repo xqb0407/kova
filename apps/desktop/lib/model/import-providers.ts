@@ -4,7 +4,7 @@ import { piRequest, type PiCustomApiKind, type PiImportedProvider, type PiImport
 import { refreshPiModels } from "@/lib/pi/pi-models";
 
 /**
- * 从本机其它工具（opencode / Codex / ZCode）导入模型服务配置的渲染进程侧封装。
+ * 从本机其它外部 AI 工具导入模型服务配置的渲染进程侧封装。
  *
  * 分工：sidecar 只做"扫描 + 解析"（scan_provider_imports，纯只读），写入一律
  * 复用既有的 add_custom_provider —— 它已经处理好 id 生成、目录注册、凭据写入、

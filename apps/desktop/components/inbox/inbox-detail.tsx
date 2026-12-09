@@ -31,6 +31,7 @@ import { DialogTitle } from "@/components/ui/dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuTrigger,
@@ -119,7 +120,8 @@ export const InboxDetailPanel: FC<{
   error: string | null;
   /** 历史 Tab：只读，不渲染归档/标未读等写入动作 */
   readOnly?: boolean;
-  /** 嵌在右侧阅读窗（非 Dialog）时，标题用普通 h1/h2，避免 Base UI DialogContext 缺失 */
+  /** 默认按右侧阅读窗渲染（普通 h1/h2）；显式放进 Dialog 时才传 false，
+   *  让 Dialog.Title 接管标题语义 */
   embedded?: boolean;
   /** 阅读窗自己渲染标题时，隐藏面板内置标题块（审批/提问仍复用面板正文） */
   hideHeader?: boolean;
@@ -131,7 +133,7 @@ export const InboxDetailPanel: FC<{
   onMarkUnread: (item: InboxItem) => Promise<void> | void;
   /** 删除统一走视图层确认框（列表行与详情共用一份） */
   onRequestDelete: (item: InboxItem) => void;
-}> = ({ item, detail, loading, error, readOnly = false, embedded = false, hideHeader = false, hideFooter = false, onAction, onOpenSession, onArchive, onMarkUnread, onRequestDelete }) => {
+}> = ({ item, detail, loading, error, readOnly = false, embedded = true, hideHeader = false, hideFooter = false, onAction, onOpenSession, onArchive, onMarkUnread, onRequestDelete }) => {
   const t = useT();
   const [busy, setBusy] = useState<string | null>(null);
 
@@ -306,36 +308,39 @@ export const InboxDetailPanel: FC<{
                           <ChevronDownIcon className="size-3.5" />
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end" className="w-60">
-                          <DropdownMenuLabel>
-                            {t("inbox.detail.rememberScope")}
-                          </DropdownMenuLabel>
-                          {rememberScopes.includes("session") ? (
-                            <DropdownMenuItem
-                              onClick={() =>
-                                void run("approve", { remember: true, rememberScope: "session" })
-                              }
-                            >
-                              {t("inbox.detail.rememberSession")}
-                            </DropdownMenuItem>
-                          ) : null}
-                          {rememberScopes.includes("project") ? (
-                            <DropdownMenuItem
-                              onClick={() =>
-                                void run("approve", { remember: true, rememberScope: "project" })
-                              }
-                            >
-                              {t("inbox.detail.rememberProject")}
-                            </DropdownMenuItem>
-                          ) : null}
-                          {rememberScopes.includes("user") ? (
-                            <DropdownMenuItem
-                              onClick={() =>
-                                void run("approve", { remember: true, rememberScope: "user" })
-                              }
-                            >
-                              {t("inbox.detail.rememberUser")}
-                            </DropdownMenuItem>
-                          ) : null}
+                          {/* GroupLabel 依赖 Menu.Group 上下文，裸放会抛 error #31 */}
+                          <DropdownMenuGroup>
+                            <DropdownMenuLabel>
+                              {t("inbox.detail.rememberScope")}
+                            </DropdownMenuLabel>
+                            {rememberScopes.includes("session") ? (
+                              <DropdownMenuItem
+                                onClick={() =>
+                                  void run("approve", { remember: true, rememberScope: "session" })
+                                }
+                              >
+                                {t("inbox.detail.rememberSession")}
+                              </DropdownMenuItem>
+                            ) : null}
+                            {rememberScopes.includes("project") ? (
+                              <DropdownMenuItem
+                                onClick={() =>
+                                  void run("approve", { remember: true, rememberScope: "project" })
+                                }
+                              >
+                                {t("inbox.detail.rememberProject")}
+                              </DropdownMenuItem>
+                            ) : null}
+                            {rememberScopes.includes("user") ? (
+                              <DropdownMenuItem
+                                onClick={() =>
+                                  void run("approve", { remember: true, rememberScope: "user" })
+                                }
+                              >
+                                {t("inbox.detail.rememberUser")}
+                              </DropdownMenuItem>
+                            ) : null}
+                          </DropdownMenuGroup>
                         </DropdownMenuContent>
                       </DropdownMenu>
                     ) : (

@@ -50,6 +50,9 @@ src/protocol/handlers/capabilities.ts   get_capabilities / set_capabilities
 | 系统提示词后缀 | `composeModeSystemPrompt` 的固定槽位 | 在外部目录段之后、git/环境事实段之前 |
 | 用户提示词前缀/提醒 | `runPromptTurn` 的 `promptText` 尾部 | 默认空串，拼接结果与改造前逐字节相同 |
 
+autoVerify 是独立的 post-run followUp，不经过装配层；触发条件、哨兵和验证策略见
+[auto-verify.md](./auto-verify.md)。
+
 ## 配置与协议
 
 kv 键 `pi.capabilities`：

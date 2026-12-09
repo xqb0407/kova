@@ -85,7 +85,7 @@ const Row: FC<{ done: boolean; children: ReactNode }> = ({ done, children }) => 
     {done ? (
       <CheckIcon className="text-primary size-4 shrink-0" />
     ) : (
-      <CircleIcon className="text-muted-foreground/50 size-4 shrink-0" />
+      <CircleIcon className="text-muted-foreground size-4 shrink-0" />
     )}
     <span className={done ? "" : "text-muted-foreground"}>{children}</span>
   </li>

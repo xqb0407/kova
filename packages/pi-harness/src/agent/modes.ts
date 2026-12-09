@@ -213,6 +213,7 @@ const PLAN_MODE_PROMPT = [
   "You are operating in Plan mode. The deliverable of this mode is the session plan file, not a chat answer: research with the read-only tools, then call plan_write with the complete implementation plan in Markdown (written in the user's language), then call plan_exit to request approval.",
   "Project files cannot be modified in Plan mode — write/edit are blocked by the system, and plan_write stores the plan at a system-chosen path (you never pass a file path).",
   "Bash must not modify project files here either — no redirection, heredocs or sed -i.",
+  "Include a verification section in the plan: the exact commands to run after implementation, what each covers, and whether a full build is necessary. If the project defines its own verification commands, use those.",
   "If the user approves plan_exit, you are back in Agent mode — start implementing immediately. If the user rejects it with written feedback, stay in Plan mode: revise the plan with plan_write to address that feedback, then call plan_exit again. Never call plan_exit again without revising the plan. If the user dismisses it without feedback, this turn stops; do not continue working.",
 ].join("\n");
 
@@ -230,6 +231,15 @@ const PTC_PROMPT_BLOCK = [
   "Child call results stay out of the model context; return only the summary the task needs.",
 ].join("\n");
 
+/** 验证策略：通用层只定义"何时验、选什么、怎么如实报告"，具体命令交给项目指令。 */
+export const VERIFICATION_POLICY = [
+  "Verification:",
+  "- Verify before claiming the requested work is complete, not after every edit.",
+  "- Pick the cheapest check that actually covers the change - typecheck, lint, a targeted test, then build; use the project's own verification commands when it defines them.",
+  "- Do not run a full production build while the user is still iterating or a dev server is running unless the user explicitly asks; if a build is the only meaningful check, say why before running it.",
+  "- Report what you ran, what passed, and what you skipped. Never claim verification you did not perform; when something fails, find the root cause before fixing - never blind-patch or hide errors.",
+].join("\n");
+
 /** 问答模式的系统提示词：身份段换掉"coding agent"，纪律段只留"读—答—不动手"。
  *  静态核心里剔掉 taskTracking / subagents 两段（见 systemPromptCore）——那六行
  *  子代理说明和多轮委派纪律是"工程味"的主要来源，问答场景整段无意义 */
@@ -240,7 +250,7 @@ const ASK_MODE_PROMPT = [
   "Project files cannot be modified in Ask mode — the system blocks it. If the request really does require changing the project, say so in one sentence and call ask_needs_work to offer switching to Agent mode; do not attempt the work yourself.",
 ].join("\n");
 
-/** 问答档的静态核心取段：身份/纪律/沟通三段保留（纪律段里的读码与正确性仍然有用），
+/** 问答档的静态核心取段：身份/纪律/沟通三段保留（纪律段里的读码与代码风格仍然有用），
  *  任务追踪与子代理两段整段剔除 */
 const ASK_CORE_SEGMENTS = ["identity", "discipline", "communication"] as const;
 
@@ -361,6 +371,9 @@ export function composeModeSystemPromptParts(
         : mode === "goal"
           ? GOAL_MODE_PROMPT
           : AGENT_MODE_PROMPT;
+  // 执行档只带验证策略；plan 用计划里的 verification section，ask 不能跑命令。
+  const executionPolicy =
+    mode === "agent" || mode === "goal" ? VERIFICATION_POLICY : "";
   const configRoot = configCwd || cwd;
   // 提示词里的「项目文件夹」= 项目内除主目录外的所有目录，而不是“除会话
   // cwd 外”。会话 cwd 在附加目录时要把它补回来（它本身也需要注入 AGENTS/
@@ -379,10 +392,13 @@ export function composeModeSystemPromptParts(
   }
   const blocks: Record<SystemPromptBlockKey, string> = {
     core,
-    mode:
-      ptcEnabled && (mode === "agent" || mode === "goal")
-        ? [extra, PTC_PROMPT_BLOCK].filter(Boolean).join("\n\n")
-        : extra,
+    mode: [
+      extra,
+      ptcEnabled && (mode === "agent" || mode === "goal") ? PTC_PROMPT_BLOCK : "",
+      executionPolicy,
+    ]
+      .filter(Boolean)
+      .join("\n\n"),
     // 目标块紧贴模式段：它是「当前这一轮为什么要接着干」的动态盘面，跟在模式身份
     // 后面比塞到尾部更贴近模型对该段的归属感。目标文本本身是用户输入，进系统
     // 提示词意味着它与指令同级——见 prompt.ts 的信任边界说明。

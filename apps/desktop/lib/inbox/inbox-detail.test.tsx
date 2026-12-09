@@ -101,4 +101,22 @@ describe("Inbox 目标详情：待确认验收标准", () => {
     expect(html).not.toContain("验收标准（待你确认）");
     expect(html).not.toContain("确认并开始");
   });
+
+  test("不传 embedded 时按阅读窗渲染，不依赖 Dialog 上下文", () => {
+    const html = renderToStaticMarkup(
+      <InboxDetailPanel
+        item={item}
+        detail={detail}
+        loading={false}
+        error={null}
+        hideFooter
+        onAction={async () => {}}
+        onOpenSession={() => {}}
+        onArchive={() => {}}
+        onMarkUnread={() => {}}
+        onRequestDelete={() => {}}
+      />,
+    );
+    expect(html).toContain("待确认验收标准");
+  });
 });

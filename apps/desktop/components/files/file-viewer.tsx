@@ -500,7 +500,7 @@ const ViewerBody: FC<{
             onBlur={() => void commitRename()}
             aria-label={t("library.viewer.renameAria")}
             spellCheck={false}
-            className="border-border/70 bg-background focus:border-ring h-6 w-56 min-w-0 rounded-md border px-1.5 text-sm font-medium outline-none"
+            className="border-border/70 bg-background focus:border-ring focus-visible:ring-1 focus-visible:ring-ring/40 h-6 w-56 min-w-0 rounded-md border px-1.5 text-sm font-medium outline-none"
           />
         ) : (
           <button
@@ -519,7 +519,7 @@ const ViewerBody: FC<{
         )}
         {/* 根目录文件的 rel 与 name 相同，重复显示没有信息量 */}
         {rel !== name ? (
-          <span className="text-muted-foreground/70 min-w-0 flex-1 truncate font-mono text-xs">
+          <span className="text-muted-foreground min-w-0 flex-1 truncate font-mono text-xs">
             {rel}
           </span>
         ) : (
@@ -708,7 +708,7 @@ const NoteUsageBadge: FC<{
       className={cn(
         // 中文文案（「被 N 个任务引用」来自 i18n）：type-floor 守卫对 i18n 行
         // 抓不到，这里自觉守 12px 下限，不用 text-[0.6875rem]
-        "text-muted-foreground/70 shrink-0 text-xs",
+        "text-muted-foreground shrink-0 text-xs",
         className,
       )}
       title={t("library.viewer.usageTitle", {

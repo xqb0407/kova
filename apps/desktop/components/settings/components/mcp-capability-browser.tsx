@@ -257,7 +257,7 @@ export const McpCapabilityBrowser: FC<{
               <PromptRow key={prompt.name} prompt={prompt} />
             ))}
           </ul>
-          <p className="text-muted-foreground mt-2 text-3xs leading-4">
+          <p className="text-muted-foreground mt-2 text-2xs leading-4">
             {t("settings.mcp.promptsComposerHint")}
           </p>
         </>

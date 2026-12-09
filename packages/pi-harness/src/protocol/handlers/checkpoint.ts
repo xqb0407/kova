@@ -14,7 +14,11 @@ import {
   checkpointStatus,
   checkpointUndo,
 } from "../../checkpoint/store";
-import { hasConcurrentTurn, isTurnShared } from "../../sessions/registry";
+import {
+  findRunBySession,
+  hasConcurrentTurn,
+  isTurnShared,
+} from "../../sessions/registry";
 
 export const handlers: Record<string, CommandHandler> = {
   checkpoint_status: async (reqId, msg) => {
@@ -35,8 +39,17 @@ export const handlers: Record<string, CommandHandler> = {
     const files = await checkpointStatus(sessionId, cwd, turnId);
     // shared = 本轮与同工作区其它会话并发过：影子仓库整仓 diff 不可归因，
     // 桌面据此只展示本会话结构化编辑的文件并禁用整轮撤销。历史标记之外，
-    // 再看一眼"此刻仍有同 cwd 活跃轮"——覆盖 settle 晚于 agent_end、另一
-    // 会话刚启动的边界窗口。
+    // 再看一眼"此刻仍有同工作区活跃轮 + 跨进程租约"——覆盖 settle 晚于
+    // agent_end、另一会话刚启动的边界窗口。sinceMs 由 settle 尾检传入：
+    // 把「settle 开始后才结束」的短命租约也算并发。
+    const externalDirs = (findRunBySession(sessionId)?.run.externalDirs ?? []).map(
+      (dir) => dir.path,
+    );
+    const sinceRaw = msg.sinceMs;
+    const sinceMs =
+      typeof sinceRaw === "number" && Number.isFinite(sinceRaw)
+        ? sinceRaw
+        : undefined;
     send({
       id: reqId,
       type: "checkpoint_status",
@@ -44,7 +57,8 @@ export const handlers: Record<string, CommandHandler> = {
       cwd,
       turnId,
       shared:
-        isTurnShared(sessionId, turnId) || hasConcurrentTurn(sessionId, cwd),
+        isTurnShared(sessionId, turnId) ||
+        hasConcurrentTurn(sessionId, cwd, externalDirs, sinceMs),
       files,
     });
   },

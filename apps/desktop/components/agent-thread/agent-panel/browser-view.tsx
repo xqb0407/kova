@@ -794,7 +794,7 @@ export const BrowserView: FC<{
       <div className="flex h-11 shrink-0 items-center gap-1 border-b border-border/50 px-2">
         <button
           type="button"
-          aria-label="Back"
+          aria-label="后退"
           title="后退"
           disabled={!canGoBack}
           onClick={() => go(-1)}
@@ -804,7 +804,7 @@ export const BrowserView: FC<{
         </button>
         <button
           type="button"
-          aria-label="Forward"
+          aria-label="前进"
           title="前进"
           disabled={!canGoForward}
           onClick={() => go(1)}
@@ -994,7 +994,7 @@ export const BrowserView: FC<{
                 <div
                   onPointerDown={startResize("e", null)}
                   title="拖动调整尺寸"
-                  className="group/rz text-foreground/40 hover:text-foreground/70 absolute top-3 bottom-3 -right-2 flex w-4 cursor-ew-resize items-center justify-end"
+                  className="group/rz text-foreground/40 hover:text-foreground absolute top-3 bottom-3 -right-2 flex w-4 cursor-ew-resize items-center justify-end"
                 >
                   <span className="flex h-10 w-2 items-center justify-center">
                     <GripDots cols={2} rows={3} />
@@ -1004,7 +1004,7 @@ export const BrowserView: FC<{
                 <div
                   onPointerDown={startResize("w", null)}
                   title="拖动调整尺寸"
-                  className="group/rz text-foreground/40 hover:text-foreground/70 absolute top-3 bottom-3 -left-2 flex w-4 cursor-ew-resize items-center justify-start"
+                  className="group/rz text-foreground/40 hover:text-foreground absolute top-3 bottom-3 -left-2 flex w-4 cursor-ew-resize items-center justify-start"
                 >
                   <span className="flex h-10 w-2 items-center justify-center">
                     <GripDots cols={2} rows={3} />
@@ -1014,7 +1014,7 @@ export const BrowserView: FC<{
                 <div
                   onPointerDown={startResize(null, "s")}
                   title="拖动调整尺寸"
-                  className="group/rz text-foreground/40 hover:text-foreground/70 absolute right-3 left-3 -bottom-2 flex h-4 cursor-ns-resize items-end justify-center"
+                  className="group/rz text-foreground/40 hover:text-foreground absolute right-3 left-3 -bottom-2 flex h-4 cursor-ns-resize items-end justify-center"
                 >
                   <span className="flex h-2 w-10 items-center justify-center">
                     <GripDots cols={3} rows={2} />
@@ -1024,14 +1024,14 @@ export const BrowserView: FC<{
                 <div
                   onPointerDown={startResize("e", "s")}
                   title="拖动调整尺寸"
-                  className="group/rz text-foreground/40 hover:text-foreground/70 absolute -right-2.5 -bottom-2.5 flex size-5 cursor-nwse-resize items-center justify-center"
+                  className="group/rz text-foreground/40 hover:text-foreground absolute -right-2.5 -bottom-2.5 flex size-5 cursor-nwse-resize items-center justify-center"
                 >
                   <GripDots cols={2} rows={2} />
                 </div>
                 <div
                   onPointerDown={startResize("w", "s")}
                   title="拖动调整尺寸"
-                  className="group/rz text-foreground/40 hover:text-foreground/70 absolute -bottom-2.5 -left-2.5 flex size-5 cursor-nesw-resize items-center justify-center"
+                  className="group/rz text-foreground/40 hover:text-foreground absolute -bottom-2.5 -left-2.5 flex size-5 cursor-nesw-resize items-center justify-center"
                 >
                   <GripDots cols={2} rows={2} />
                 </div>

@@ -190,7 +190,7 @@ export type PiImportSource = "opencode" | "codex" | "zcode" | "ccswitch";
  */
 export type PiImportedProvider = {
   source: PiImportSource;
-  /** 来源内的稳定标识（opencode 的 slug / Codex 的 model_providers 键 / ZCode 的 providerId） */
+  /** 来源内的稳定标识（各工具的 slug / model_providers 键 / providerId） */
   sourceKey: string;
   sourceLabel: string;
   name: string;
@@ -449,6 +449,8 @@ export type PiSkillEntry = {
   editable: boolean;
   /** 生态层由本应用安装（托管标记）：设置页允许删除（仍不可编辑） */
   managed?: boolean;
+  /** 系统层由本应用 seed 的内置技能：升级会覆盖编辑，设置页给出提示 */
+  builtinManaged?: boolean;
   /** 技能文件绝对路径（模型按需 read 的 location） */
   path: string;
   /** 正文（frontmatter 之后；编辑器回填用） */
@@ -939,7 +941,7 @@ export type PiToolProfileSettings = {
 };
 
 export type PiAutoVerifySettings = {
-	/** 总开关：run 改了文件后自动注入只读验证 followUp（goal/automation 线程始终跳过） */
+	/** 总开关：run 改了文件后自动注入验证 followUp（goal/automation 线程始终跳过） */
 	enabled: boolean;
 };
 
@@ -1455,6 +1457,10 @@ export type PiAutomationTask = {
     id: string;
     status: string;
     createdAt: string;
+    /** 成功/失败结算时刻；旧记录与运行中条目可能没有（时间线不显示耗时） */
+    finishedAt?: string;
+    /** 触发来源；旧记录与暂停/恢复条目没有（时间线不显示触发胶囊） */
+    trigger?: "schedule" | "manual" | "webhook" | "file" | "git" | "im" | "connector";
     sessionId?: string;
     message?: string;
   }[];

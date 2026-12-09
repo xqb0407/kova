@@ -164,7 +164,7 @@ const HandoffDialog: FC<{ sessionId: string }> = ({ sessionId }) => {
           >
             {t("common.action.cancel")}
           </Button>
-          <Button disabled={busy} onClick={() => void submit()}>
+          <Button aria-busy={busy || undefined} disabled={busy} onClick={() => void submit()}>
             {busy ? <Loader2Icon className="size-4 animate-spin" /> : null}
             {busy ? t("chat.handoff.working") : t("chat.handoff.confirm")}
           </Button>

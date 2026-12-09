@@ -60,7 +60,7 @@ const TerminalCard: FC<{ entry: TerminalEntry; focused?: boolean }> = ({
         {hasOutput ? (
           <ChevronDownIcon
             className={cn(
-              "size-3.5 shrink-0 text-muted-foreground/50 transition-transform",
+              "size-3.5 shrink-0 text-muted-foreground transition-transform",
               expanded && "rotate-180",
             )}
           />

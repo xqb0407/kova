@@ -10,7 +10,7 @@
  * 同一批又宣布完成」的顺序，结算结果与实际执行进度脱节。
  */
 import { arr, bool, map, obj, opt, str } from "@earendil-works/pi-schema";
-import type { AgentTool } from "@earendil-works/pi-agent-core";
+import type { AgentMessage, AgentTool } from "@earendil-works/pi-agent-core";
 import { join } from "node:path";
 import { sendEventChunk } from "../protocol/stream";
 import { appendGoalStateRow, readGoalState } from "../sessions/transcript";
@@ -696,8 +696,10 @@ export function prepareGoalForContinuation(run: Running): Goal | undefined {
  * 一个 turn 收尾时的目标续跑（stream.ts 的 turn_end 分支调用，goal 档专用）。
  *
  * 判定全部委托给纯函数 decideContinuation，这里只负责把它算出的新盘面落盘 +
- * 广播，并把续跑消息塞进 followUp 队列——时序契约（turn_end 监听
- * settle 之后、vendor 循环退出之前恰好轮询一次该队列）与长度截断续跑共用同一条。
+ * 广播。正常 turn_end 的续跑消息塞进 followUp 队列（stopReason 非 error 的轮
+ * 会正常进入 agent-loop 的外层轮询）；`retryableStreamBreak` 例外——error 轮
+ * 会直接结束 agent run，这里改为返回消息，由 runTurnBody 的 harness 级重试
+ * 循环重新 prompt（不再依赖 pi-agent-core 的 error 分支补丁）。
  *
  * 结算与注入分离是刻意的：注入本身不计轮次，只有 turn_end 走到这里才 +1。
  * 上下文溢出时 dispatchPrompt 会用同一条文本重跑那一轮，若注入时就计数，
@@ -708,7 +710,7 @@ export function continueGoalTurn(
   assistantMessage: unknown,
   toolResults?: readonly unknown[],
   opts: { queuedUserInput?: boolean; retryableStreamBreak?: boolean } = {},
-): void {
+): AgentMessage | undefined {
   const current = goals.get(run.threadId);
   if (!current) return;
   // 上下文溢出：协议层马上会用同一文本压缩后重跑这一轮。这里既不能结算（会把
@@ -748,7 +750,11 @@ export function continueGoalTurn(
     "event",
     `goal loop ${decision.action}: turn ${decision.goal.turnCount} (${decision.goal.status})`,
   );
+  // error 轮的 followUp 不会被 agent-loop 消费（run 在 turn_end 后直接结束），
+  // 交给 runTurnBody 的流中断重试循环重新 prompt。
+  if (opts.retryableStreamBreak) return decision.message;
   run.agent.followUp(decision.message);
+  return undefined;
 }
 
 /**

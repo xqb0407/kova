@@ -159,10 +159,11 @@ async function initAutomationInner(
   } else if (missed.length > 0) {
     logErr(`automation: catch-up run for ${missed.length} missed task(s)`);
     // runNow 与常规触发同一 execute 通道（钩子帧/历史记账/防重入全生效）；
-    // 本身 fire-and-forget，并发规模由 CATCHUP_LIMIT 封顶（全局并发帽见 M4）
+    // 本身 fire-and-forget，并发规模由 CATCHUP_LIMIT 封顶（全局并发帽见 M4）。
+    // source='schedule'：补跑的是错过的定时 tick，历史里的触发来源仍算定时。
     for (const id of missed) {
       try {
-        await scheduler.runNow(id);
+        await scheduler.runNow(id, {}, "schedule");
       } catch (err) {
         logErr(`automation: catch-up run ${id} failed:`, err);
       }

@@ -166,6 +166,7 @@ function launch(dataDir, homeDir) {
       // 桌面启动即整文件重建 ~/.kova/credentials.json（用户级导出）：E2E 必须指到
       // 沙箱里，否则会把开发机真实的共享凭据镜像覆盖成测试数据
       KOVA_CREDENTIALS_FILE: join(dataDir, "shared-credentials.json"),
+      KOVA_RUN_LEASE_DIR: join(dataDir, "run-leases"),
       // 隔离 ~/.kova：存储页会清理共享检查点/MCP 缓存，绝不能用真实 HOME
       HOME: homeDir,
       USERPROFILE: homeDir,

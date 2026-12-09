@@ -181,7 +181,7 @@
  *   { "type": "set_websearch", "id", "settings" }              → { id, type: "websearch", settings, keys, presets, defaults }（落 SQLite kv；enabled 翻转时重建活动会话工具表）
  *   { "type": "set_websearch_key", "id", "providerId", "apiKey"?, "clear"? } → { id, type: "websearch_key", providerId, hasKey, masked }（apiKey 留空且未 clear = 保持原值）
  *   { "type": "test_websearch", "id", "query"?, "apiKey"?, "settings"?, "cwd"? } → { id, type: "websearch_tested", result }（草稿配置实时测试，不落库、不回显 key）
- *   { "type": "get_auto_verify", "id" }                        → { id, type: "auto_verify", settings: { enabled } }（autoVerify：run 改了文件后自动注入只读验证 followUp。关闭=默认：agent_end 结算点不注入）
+ *   { "type": "get_auto_verify", "id" }                        → { id, type: "auto_verify", settings: { enabled } }（autoVerify：run 改了文件后自动注入验证 followUp。关闭=默认：agent_end 结算点不注入）
  *   { "type": "set_auto_verify", "id", "settings" }            → { id, type: "auto_verify", settings }（落 SQLite kv 即生效，下一次 agent_end 按新值判定；goal/automation 线程始终跳过）
  *   { "type": "list_secrets", "id" }                          → { id, type: "secrets", entries, enabled, bindings, cipher }（密钥清单**只回名字与掩码**；cipher = 主密钥保护方式 system-keychain / local-key-file / unavailable）
  *   { "type": "save_secret", "id", "name", "scope", "value"?, "skills"?, "cwd"? } → 刷新后的密钥清单
@@ -333,7 +333,7 @@
  *   { "type": "get_mcp_audit_log", "id", "name"?, "limit"? } → { id, type: "mcp_audit_log", events }
  *       观测审计事件（连接/断开/调用/截断/授权/健康探测，跨重启持久，时间升序）
  *   { "type": "usage_stats", "id" }                           → { id, type: "usage_stats", stats }（全局使用统计：增量物化到 SQLite 后从库聚合）
- *   { "type": "trace_query", "id", "sessionId", "limit"? }    → { id, type: "trace_query", runs }（Agent 调用轨迹：traces/<sessionId>.jsonl 的末尾 limit 个 run，文件序即时间序；limit 默认 50 上限 200）
+ *   { "type": "trace_query", "id", "sessionId", "limit"?, "detail"? } → { id, type: "trace_query", runs }（Agent 调用轨迹：traces/<sessionId>.jsonl 的末尾 limit 个 run，文件序即时间序；limit 默认 50 上限 200。detail:false 去掉 span 正文，只回结构/时序/attrs，供输出速度等轻量查询）
  *   { "type": "trace_live_query", "id", "sessionId" }         → { id, type: "trace_live_query", runs }（在飞的 run：traces/<sessionId>.live.jsonl 按 traceId 分组拼回。返回的记录 partial=true；outcome.reason="interrupted" 表示进程中断的残留，无 outcome 表示正在跑。与 trace_query 分开是为了只读小文件，供面板按秒轮询）
  *   { "type": "get_todo_state", "id", "threadId", "sessionId"? } → { id, type: "todo_state", tasks, nextId }（任务清单水合，只读）
  *   { "type": "get_bg_tasks", "id", "threadId", "sessionId"? } → { id, type: "bg_tasks", tasks }（后台任务台账水合，只读；先与宿主任务表对账，实时增量走 thread_event 同名事件）
@@ -374,7 +374,7 @@
  *   自发通知帧（无 id，宿主广播）：{ "type": "dynamic_models_updated", provider, added, removed, total, source }
  *       source = save | startup；前端据此重拉 list_custom_providers + toast
  *   { "type": "scan_provider_imports", "id" }                 → { id, type: "provider_import_candidates", candidates, sources }
- *       只读：扫本机 opencode / Codex / ZCode 的配置，列出可导入的模型服务。
+ *       只读：扫本机其它外部 AI 工具的配置，列出可导入的模型服务。
  *       candidates[].apiKey 是明文（写钥匙串必需），只在导入弹窗内使用、掩码展示；
  *       sources[] 如实回报每个来源"找到 / 不存在 / 解析失败+原因"。写入仍走 add_custom_provider。
  *   { "type": "toggle_custom_provider", "id", "provider", "enabled" } → { id, type: "custom_provider_toggled", provider, enabled }
