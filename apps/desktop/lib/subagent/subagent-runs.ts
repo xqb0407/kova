@@ -100,14 +100,28 @@ const hydrating = new Set<string>();
 /**
  * 产物卡只关心“有没有新的 write/edit 完成”，不关心思考/正文逐 token 增量。
  * 因此单独维护 artifactVersion：tool end 与结算时 +1，增量不 +1。
- * notify 仍然逐条广播，但 useSyncExternalStore 发现快照没变就不会重渲。
+ * notify 每批合并一次广播，useSyncExternalStore 发现快照没变就不会重渲。
  */
 let artifactVersion = 0;
 
+/**
+ * 活动流是 token 级增量：一条 wire 批次里可能几十条 delta。若逐条
+ * `updateRun → notify`，React 的同步 store 泵会在同一批次里反复调度渲染，
+ * 叠加成 "Maximum update depth exceeded"（2026-12-09 子智能体面板卡死）。
+ * 通知合并到一个微任务：本批次的所有条目先并进 runs，再一次性广播；
+ * getSnapshot 读的是活字典，合并后读到的就是最终状态。
+ */
+let notifyQueued = false;
+
 function notify() {
-  // 多行快照按"最近一次广播"缓存：广播后全部失效，下一次 getSnapshot 重建
-  multiSnapshots.clear();
-  for (const l of listeners) l();
+  if (notifyQueued) return;
+  notifyQueued = true;
+  queueMicrotask(() => {
+    notifyQueued = false;
+    // 多行快照按"最近一次广播"缓存：广播后全部失效，下一次 getSnapshot 重建
+    multiSnapshots.clear();
+    for (const l of listeners) l();
+  });
 }
 
 /** 外部（产物卡）订阅子代理活动；返回退订函数 */

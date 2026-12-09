@@ -174,3 +174,34 @@ export function groupSubagentContent(blocks: SubagentBlock[]): SubagentContentUn
   }
   return out;
 }
+
+/**
+ * 一条 user 气泡 + 它之后的 assistant 输出（直到下一个 user 消息）。
+ * 子智能体面板据此按「对话轮」做与主会话同款的大折叠：过程收起成一行
+ * 摘要，报告（答）始终可见；插入追问各起一段。
+ */
+export type SubagentTranscriptSegment = {
+  user: SubagentTranscriptMessage;
+  assistants: SubagentTranscriptMessage[];
+};
+
+export function groupSubagentSegments(
+  messages: readonly SubagentTranscriptMessage[],
+): SubagentTranscriptSegment[] {
+  const out: SubagentTranscriptSegment[] = [];
+  let current: SubagentTranscriptSegment | null = null;
+  for (const message of messages) {
+    if (message.role === "user" || !current) {
+      // 残缺数据（首条是 assistant）补一个无说明的 user 段，保证内容不丢
+      const user = message.role === "user" ? message : { role: "user" as const };
+      current = {
+        user,
+        assistants: message.role === "user" ? [] : [message],
+      };
+      out.push(current);
+      continue;
+    }
+    current.assistants.push(message);
+  }
+  return out;
+}
