@@ -20,6 +20,7 @@
 import { kvGet, kvSet } from "../storage/hostdb";
 import { activePlugins } from "../plugins/plugins";
 import { findTheme, type ThemeRef } from "../design-md/store";
+import { designThemeToolRegistered } from "../design-md/use-design-theme-tool";
 import { logErr } from "../log";
 
 export type AppMode = "work" | "code" | "design";
@@ -117,7 +118,10 @@ export function setUiDesignActiveProbeForTest(fn: (() => boolean) | null): void 
  *  按需 use_design_theme 加载，不进常驻提示词；未选中则零变化）。主题句取
  *  硬约束措辞（修复 10 定稿）：首个交付物前必须加载全文、禁止凭主题名即兴
  *  发挥——模型看不到正文时重复调用即可：run 内台账短路只回确认句，压缩
- *  清台账后下一次调用自动重贴全文，无需提示词外的兜底。 */
+ *  清台账后下一次调用自动重贴全文，无需提示词外的兜底。
+ *  ⚠ 主题句只在 use_design_theme 真正注册时追加（designThemeToolRegistered）；
+ *  设计模式 UI 下线期间工具不在表里，继续命令模型调用它只会让它白调一次。
+ */
 function designModeBlock(designTheme?: ThemeRef | null): string {
   const lines = [
     "You are operating in Design mode. The user is generally a designer or product person. Optimize for visual deliverables - UI design drafts and high-fidelity interactive prototypes - rather than production code.",
@@ -126,7 +130,7 @@ function designModeBlock(designTheme?: ThemeRef | null): string {
     "Secondary lane (interactive): a single-file HTML/CSS/JS high-fidelity prototype the user can preview in the browser panel.",
   ];
   const hit = designTheme ? findTheme(designTheme) : undefined;
-  if (hit) {
+  if (hit && designThemeToolRegistered()) {
     lines.push(
       `Design theme selected for this session: "${hit.name}" (${hit.scope === "builtin" ? "from the built-in theme pack" : "a user theme"}). MANDATORY: before producing the first visual deliverable, call use_design_theme and follow the loaded DESIGN.md exactly - palette hex values, typefaces and type scale, spacing and radius, component style - over your own aesthetic defaults; never improvise the theme's look from its name alone, the full spec exists only through that tool call (if the tool says it was already loaded, the spec is in your context - proceed; after context compaction the next call re-delivers the full text). When the theme conflicts with a platform design-spec skill, the theme governs brand look (color, type, spacing) while the skill governs usability rules such as touch targets and accessibility.`,
     );

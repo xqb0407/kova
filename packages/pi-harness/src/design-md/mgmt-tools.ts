@@ -14,6 +14,7 @@ import { arr, bool, lit, map, obj, opt, str, union } from "@earendil-works/pi-sc
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { logErr } from "../log";
 import { userThemesDir } from "./paths";
+import { designThemeToolRegistered } from "./use-design-theme-tool";
 import {
   deleteUserTheme,
   parseThemeDoc,
@@ -77,7 +78,10 @@ export function buildDesignThemeMgmtTools(deps: DesignThemeMgmtDeps): AgentTool[
     description: [
       "列出全部设计主题（「我的主题」+ 只读的内置主题包）：名称、风格概要、代表色、字节数与遮蔽状态。",
       "创建、覆盖或删除主题前先调用它：你会直接看到哪些名字已被占用、哪些内置主题可作参照，不必去猜。",
-      "要看某套主题的规范全文，用 use_design_theme（按名或当前会话选中的主题加载）。",
+      // 设计模式 UI 下线期间 use_design_theme 不注册，不再点名它
+      ...(designThemeToolRegistered()
+        ? ["要看某套主题的规范全文，用 use_design_theme（按名或当前会话选中的主题加载）。"]
+        : []),
     ].join("\n\n"),
     parameters: obj({
       scope: opt(
@@ -242,7 +246,9 @@ export function buildDesignThemeMgmtTools(deps: DesignThemeMgmtDeps): AgentTool[
       );
       const lines = [
         `已保存（我的主题）："${saved.ref.id}" · ${name} → ${userThemesDir()}/${saved.ref.id}.md`,
-        `已热生效：清单与胶囊即时可见；design 模式下可直接 use_design_theme（不带 name 加载当前会话选中的主题）按它创作。`,
+        ...(designThemeToolRegistered()
+          ? ["已热生效：清单与胶囊即时可见；design 模式下可直接 use_design_theme（不带 name 加载当前会话选中的主题）按它创作。"]
+          : ["已热生效：清单与胶囊即时可见。"]),
       ];
       if (replaceId && replaceId !== saved.ref.id) {
         lines.push(`改名：旧主题已替换，引用它的会话已自动跟到新主题。`);
