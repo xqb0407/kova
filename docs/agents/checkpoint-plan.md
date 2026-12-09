@@ -152,6 +152,7 @@ checkpoint_keep    { threadId, turnId, rel? } → { status }        # 接受改�
 | 卡片逐文件回滚 | `components/agent-thread/checkpoint-card.tsx` + `lib/pi/pi-edits.ts` | 影子仓库 diff 行 × 所有权清单按 rel 匹配；仅 undoable 挂回滚钮；拒绝原因人话化（`turnEditUndoError`） |
 | 测试 | `test/checkpoint/store.test.ts` 16 例 | undo 精确/新文件删除/无边界不可 undo/第三方拒回滚/ext 判 exact/跨轮基线/cwd 重建/超限 skipped/二进制统计未知/symlink/裁剪/forget/降级不抛 |
 | 同工作区会话隔离（2026-11 补） | `sessions/registry.ts`(sharedTurns) + `handlers/checkpoint.ts` + `turn-checkpoints.settle` + `git_checkpoint_{diff,files}` 的 paths 作用域 | `noteActiveTurn` 发现同 cwd 并发轮次即给双方打 shared；shared 轮次结算时 diff 只限本会话 write/edit 上报的主根路径、禁整轮撤销；非 shared 轮次把结算刻文件清单定格进条目（`paths`），展开卡片/产物页签/审查视图只按它过滤——后续其它会话的改动不再混入 |
+| 会话归属 v2（2026-12） | `turn-checkpoints.settle` + `pi-checkpoints` + `git.ts(toHash)` + `checkpoint-card` + `workspace-lease` | 结算时再打 after 快照，条目升 v2：`afterHash`（读取固定 base→after，不再对比当前工作区）、`paths`=本会话 write/edit 证据、`diffPaths`=工作区全量、`unattributedPaths`=未归属（bash/脚本/其它会话）。检查点卡主列表只展示证据，未归属单列且不可撤销；v1 旧条目只留头部统计，不再走全仓 live diff。产物页签/消息产物卡不再消费 checkpoint diff，只认 write/edit/子代理/正文引用；二进制正文引用必须本轮 touched。并发判定补父子 cwd/项目附加根/跨进程租约（`~/.kova/run-leases`，sidecar 轮次持有；standalone 也共享该用户级目录）；结束租约保留 5min，settle 尾检按**本轮起点**比对 ended 租约，覆盖整段落在本轮期间的短命轮次。整轮撤销前按 ownership 的 `undoable` 逐文件预检，任一证据文件在本轮后被改过就整轮拒绝。刷新重挂（reuse）不再拿当前工作区做 after，条目直接降级为只信 ownership 逐文件记录。桌面 settle 本身不另持租约（sidecar 轮次租约 + settle 尾检已覆盖；桌面再持一份会在正常串行轮次间造成误报 shared）。 |
 
 **相对计划的偏差（有意为之）**：
 - 计划里"per-turn undo 复用影子仓库 git restore"改为 **sidecar 影子副本直写恢复**——回滚目标 = 该轮首次编辑前内容，Electron 侧零改动，且非 git 工作区同样可用。

@@ -273,7 +273,7 @@ const TurnErrorCard: FC<{ data: unknown }> = ({ data }) => {
   return (
     <div
       data-slot="aui-turn-error"
-      className="border-destructive bg-destructive/10 text-destructive dark:bg-destructive/5 dark:text-red-200 mt-2 rounded-md border p-2 text-sm"
+      className="border-destructive bg-destructive/10 text-destructive dark:bg-destructive/5 mt-2 rounded-md border p-2 text-sm dark:text-red-200"
     >
       <div className="flex items-center justify-between gap-2">
         <span className="line-clamp-2 min-w-0" title={message}>
@@ -291,7 +291,7 @@ const TurnErrorCard: FC<{ data: unknown }> = ({ data }) => {
           </ActionBarPrimitive.Reload>
         )}
       </div>
-      <div className="text-destructive/70 dark:text-red-200/70 mt-1 text-xs">
+      <div className="text-destructive mt-1 text-xs dark:text-red-200">
         {t("chat.message.errorSource", { source })}
       </div>
     </div>

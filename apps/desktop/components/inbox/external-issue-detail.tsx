@@ -122,7 +122,7 @@ const AuthorAvatar: FC<{
   return (
     <span
       className={cn(
-        "text-foreground/70 border-border/60 grid size-5 shrink-0 place-items-center rounded-full border text-3xs font-semibold",
+        "text-foreground border-border/60 grid size-5 shrink-0 place-items-center rounded-full border text-3xs font-semibold",
         className,
       )}
     >
@@ -666,7 +666,7 @@ export const ExternalIssueDetail: FC<Props> = ({
         <ProviderMark provider={provider} className="mt-0.5 size-[18px]" />
         <div className="min-w-0 flex-1 pr-9">
           <div className="text-muted-foreground flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-            <span className="text-foreground/70 font-medium">
+            <span className="text-foreground font-medium">
               {typeLabel(external?.type, t) || providerLabel}
             </span>
             {external?.key ? <span>{external.key}</span> : null}
@@ -749,7 +749,7 @@ export const ExternalIssueDetail: FC<Props> = ({
                   onClick={() =>
                     requestOpenSession(session.id, { unarchive: false })
                   }
-                  className="bg-muted/60 text-foreground/75 hover:bg-muted hover:text-foreground inline-flex max-w-56 items-center gap-1 rounded-md px-1.5 py-0.5 text-2xs"
+                  className="bg-muted/60 text-foreground hover:bg-muted hover:text-foreground inline-flex max-w-56 items-center gap-1 rounded-md px-1.5 py-0.5 text-2xs"
                 >
                   <MessageSquareIcon className="size-3 shrink-0" />
                   <span className="truncate">{session.title}</span>

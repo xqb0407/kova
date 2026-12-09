@@ -352,7 +352,7 @@ export const LibraryLanding: FC<{
           <div className="flex flex-wrap items-center justify-end gap-2">
             {/* 页内搜索：与二级页工具条同一形态（h-8 + 内嵌搜索图标） */}
             <InputGroup className="w-44 md:w-56">
-              <InputGroupAddon className="text-muted-foreground/70">
+              <InputGroupAddon className="text-muted-foreground">
                 <SearchIcon />
               </InputGroupAddon>
               <InputGroupInput

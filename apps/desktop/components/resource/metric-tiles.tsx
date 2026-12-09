@@ -44,7 +44,7 @@ export const MetricTiles: FC<{ tiles: MetricTile[] }> = ({ tiles }) => (
             <Sparkline
               values={tile.series}
               max={seriesMax(tile.series)}
-              className="text-foreground/60"
+              className="text-foreground"
             />
           ) : tile.barPct !== undefined ? (
             <div className="bg-background h-1.5 w-full overflow-hidden rounded-full">

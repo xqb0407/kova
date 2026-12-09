@@ -27,8 +27,10 @@ import {
 } from "@/lib/pi/pi-context";
 import { clearManualCompactionMarker } from "@/lib/pi/pi-compaction-marker";
 import { usePiThreadState } from "@/lib/pi/pi-runtime";
-import type { PiContextInfo } from "@/lib/pi/pi-bridge";
+import { piRequest, type PiContextInfo, type PiTraceRun } from "@/lib/pi/pi-bridge";
+import { outputSpeedFromTrace, type OutputSpeed } from "@/lib/pi/output-speed";
 import { useSessionPrefsVersion } from "@/lib/pi/pi-thread-adapter";
+import { useInteractionSessionId } from "@/lib/pi/pi-interaction-session";
 import { useT } from "@/lib/i18n";
 import { Separator } from "../ui/separator";
 
@@ -151,10 +153,21 @@ const RollingDigits: FC<{ text: string }> = ({ text }) => (
 
 type MeterRow = { label: string; tokens: number; dotClass: string };
 
+/** 速度读数只取最近几个 run：trace_query 应答带 detail 正文，窗口开大只是
+ *  把弹层打开时搬运的 JSON 变大；调用本身再按最近 20 次 llm_call 加权。 */
+const TRACE_RUN_LIMIT = 5;
+const SPEED_CALL_LIMIT = 20;
+const fmtSpeed = (tokensPerSecond: number): string =>
+  tokensPerSecond >= 100
+    ? Math.round(tokensPerSecond).toLocaleString()
+    : tokensPerSecond.toFixed(1);
+
 export const ContextButton: FC = () => {
   const threadId = useAuiState((s) => s.threads.mainThreadId);
   const messageCount = useAuiState((s) => s.thread.messages.length);
   const isRunning = useAuiState((s) => s.thread.isRunning);
+  /** trace_query 的键是 sidecar sessionId；mainThreadId 对新会话是草稿 id */
+  const sessionId = useInteractionSessionId();
   // §7 推送镜像：占用环的常态数据源（轮收尾 context_changed 直更）
   const mirror = usePiContextMirror(threadId);
   // react-pi 状态里的 context_usage 读数（迁移 4c 双轨之二，thread_event
@@ -166,6 +179,8 @@ export const ContextButton: FC = () => {
   const reduceMotion = useReducedMotion();
   const t = useT();
   const [info, setInfo] = useState<PiContextInfo | null>(null);
+  /** 最近若干次已完成 LLM 调用的加权平均输出速度；trace 缺失/失败时为 null */
+  const [speed, setSpeed] = useState<OutputSpeed | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [compacting, setCompacting] = useState(false);
@@ -178,6 +193,23 @@ export const ContextButton: FC = () => {
     const seq = ++loadSeqRef.current;
     setLoading(true);
     setLoadError(null);
+    setSpeed(null);
+    // 速度读数走 trace：失败不阻断 context_info（旧 sidecar / 无 trace 时
+    // 直接隐藏该行），也不占 loading——它比上下文读数慢时不该继续禁用压缩按钮
+    const speedPromise: Promise<OutputSpeed | null> = sessionId
+      ? piRequest<{ type: "trace_query"; runs: PiTraceRun[] }>({
+          type: "trace_query",
+          sessionId,
+          limit: TRACE_RUN_LIMIT,
+          // 只要 span 的时序与 token 数，别把请求/回复正文搬回渲染层
+          detail: false,
+        })
+          .then((res) => outputSpeedFromTrace(res.runs, SPEED_CALL_LIMIT))
+          .catch(() => null)
+      : Promise.resolve(null);
+    void speedPromise.then((nextSpeed) => {
+      if (seq === loadSeqRef.current) setSpeed(nextSpeed);
+    });
     try {
       const res = await fetchContextInfo(threadId);
       if (seq !== loadSeqRef.current) return;
@@ -190,7 +222,7 @@ export const ContextButton: FC = () => {
     } finally {
       if (seq === loadSeqRef.current) setLoading(false);
     }
-  }, [threadId]);
+  }, [threadId, sessionId]);
 
   // 打开 / 切换线程 / 打开期间会话偏好变化（模型/档位/工作模式；set_model
   // 成功后 refreshSessionPrefs 自增版本）三者任一变化都重拉完整读数：
@@ -393,19 +425,18 @@ export const ContextButton: FC = () => {
                   className="bg-muted relative h-2 w-full overflow-hidden rounded-full"
                   title={`请求总占用 ${pctOf(parts.used, info.contextWindow)} · 自动压缩阈值 ${fmtTokens(info.hardLimit)}`}
                 >
-                  {/* 段宽/阈值线随数据刷新平滑过渡（打开回填、压缩后重算），
-                      系统降级动效时直接切换 */}
+                  {/* 段宽随数据刷新直接切换：宽度属于布局属性，不参与过渡 */}
                   <div className="absolute inset-0 flex">
                     <div
-                      className="bg-sky-500 transition-[width] duration-500 ease-out motion-reduce:transition-none"
+                      className="bg-sky-500"
                       style={{ width: `${(parts.message / Math.max(1, info.contextWindow)) * 100}%` }}
                     />
                     <div
-                      className="bg-violet-500 transition-[width] duration-500 ease-out motion-reduce:transition-none"
+                      className="bg-violet-500"
                       style={{ width: `${(parts.system / Math.max(1, info.contextWindow)) * 100}%` }}
                     />
                     <div
-                      className="bg-amber-500 transition-[width] duration-500 ease-out motion-reduce:transition-none"
+                      className="bg-amber-500"
                       style={{ width: `${(parts.tool / Math.max(1, info.contextWindow)) * 100}%` }}
                     />
                   </div>
@@ -416,9 +447,20 @@ export const ContextButton: FC = () => {
                     />
                   )}
                 </div>
-                {/* 折叠态也保留的用量读数：百分比在右上，已用 tokens 在条下 */}
-                <div className="text-muted-foreground/70 text-xs tabular-nums">
-                  已用 <RollingDigits text={parts.used.toLocaleString()} /> tokens
+                {/* 折叠态也保留的用量读数：百分比在右上，已用 tokens 在条下；
+                    有 trace 时右侧再带最近若干次调用的平均输出速度 */}
+                <div className="text-muted-foreground flex items-center justify-between gap-2 text-xs tabular-nums">
+                  <span>
+                    已用 <RollingDigits text={parts.used.toLocaleString()} /> tokens
+                  </span>
+                  {speed ? (
+                    <span
+                      className="shrink-0 whitespace-nowrap"
+                      title={`近 ${speed.calls} 次已完成 LLM 调用：Σ输出 ${speed.outputTokens.toLocaleString()} tokens / Σ耗时 ${(speed.durationMs / 1000).toFixed(1)}s（端到端平均，含首 token 等待）`}
+                    >
+                      平均 <RollingDigits text={fmtSpeed(speed.tokensPerSecond)} /> tok/s
+                    </span>
+                  ) : null}
                 </div>
               </div>
               <AnimatePresence initial={false}>
@@ -437,7 +479,7 @@ export const ContextButton: FC = () => {
                     <div className="flex flex-col gap-3 pt-3">
                       <div className="flex flex-col gap-1.5">
                         {/* 图例行：阈值位置 | 余量（同一行分列在占用条两端下方） */}
-                        <div className="text-muted-foreground/70 flex items-center justify-between gap-2 text-xs tabular-nums">
+                        <div className="text-muted-foreground flex items-center justify-between gap-2 text-xs tabular-nums">
                           <span title={`自动压缩阈值 ${fmtTokens(info.hardLimit)} tokens`}>
                             {info.hardLimit <= 0
                               ? "自动压缩阈值 —"
@@ -722,11 +764,11 @@ export const ContextButton: FC = () => {
                     <RollingDigits text={`${(usedPct * 100).toFixed(1)}%`} />
                   )}
                 </span>
-                <span className="text-muted-foreground/70 text-xs tabular-nums">
+                <span className="text-muted-foreground text-xs tabular-nums">
                   已用 <RollingDigits text={used.toLocaleString()} /> tokens
                 </span>
               </div>
-              <div className="text-muted-foreground/70 flex justify-end text-xs tabular-nums">
+              <div className="text-muted-foreground flex justify-end text-xs tabular-nums">
                 <span
                   className={cn(
                     needsCompact && "text-amber-600 dark:text-amber-400",

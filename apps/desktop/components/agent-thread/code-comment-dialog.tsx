@@ -110,7 +110,7 @@ export const CodeCommentDialogHost: FC = () => {
                 <pre className="min-w-max p-3 font-mono text-xs leading-5">
                   {codeLines.map((line, index) => (
                     <div key={index} className="flex">
-                      <span className="text-muted-foreground/60 w-10 shrink-0 pr-3 text-right select-none">
+                      <span className="text-muted-foreground w-10 shrink-0 pr-3 text-right select-none">
                         {firstLineNumber + index}
                       </span>
                       <code className="whitespace-pre">{line || " "}</code>

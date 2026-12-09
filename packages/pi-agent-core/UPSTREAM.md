@@ -20,12 +20,9 @@ change so a re-vendor can replay them, and so they can be turned into upstream P
 
 ## Kova changes (1.8.0 base)
 
-- `agent-loop.ts`（1.7.0 引入，1.8.0 上游未改 `src/`，原样保留）: after an assistant response with `stopReason: "error"`, drain
-  `getFollowUpMessages()` before emitting `agent_end` and ending the run. Kova's
-  turn_end listener queues an auto-continue message to self-heal retryable provider
-  stream breaks (including incomplete write tool calls cut off by upstream timeouts).
-  The previous early return discarded that queued message; aborted turns keep the
-  old behaviour and return immediately.
+- 无。流中断自愈已收口到 `pi-harness`（`protocol/stream.ts` 置位 +
+  `protocol/prompt-pipeline.ts` 的 `recoverStreamBreak` 重跑），不再改写
+  `agent-loop.ts` 的 followUp 排空时序。
 
 ## Upstream fixes Kova depends on (included in 1.7.0)
 

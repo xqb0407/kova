@@ -44,6 +44,8 @@ export const SearchInputRow: FC<{
         className="size-4 shrink-0 text-muted-foreground"
         strokeWidth={1.75}
       />
+      {/* 搜索页打开即自动聚焦：不要 focus ring/outline（产品要求；光标本身
+          即焦点提示）。显式压掉 ring 与全局 :focus-visible 的 outline。 */}
       <input
         ref={inputRef}
         type="text"
@@ -55,7 +57,7 @@ export const SearchInputRow: FC<{
         spellCheck={false}
         autoComplete="off"
         enterKeyHint="go"
-        className="min-w-0 flex-1 rounded-none bg-transparent text-sm outline-none selection:bg-primary/25 selection:text-foreground placeholder:text-muted-foreground"
+        className="min-w-0 flex-1 rounded-none bg-transparent text-sm outline-none focus:outline-none focus-visible:outline-none focus-visible:ring-0 selection:bg-primary/25 selection:text-foreground placeholder:text-muted-foreground"
       />
       {query ? (
         <button

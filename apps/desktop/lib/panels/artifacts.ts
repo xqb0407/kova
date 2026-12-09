@@ -14,13 +14,20 @@ import type { FsStatEntry } from "@/lib/workspace/fs";
 /**
  * 产物（artifact）派生层。
  *
- * 旧口径只认 `write` 工具 + 文本扩展名白名单，导致 edit-only、bash/脚本/
- * 子代理产出、Office/PDF/媒体全部漏掉。现在按“本轮”聚合多源候选：
- *   write / edit / 子代理 write/edit / 正文文件引用
- * 再由 Host 侧 stat 做存在性、大小、mtime 校验，最后按最新优先截断。
+ * 产物只认本会话自己的写入证据：write / edit / 子代理 write/edit / 正文文件
+ * 引用。**不再**把检查点的 git diff 当产物来源——那是「工作区在窗口内变过」，
+ * 共享工作区里会把别的会话文件算进来（bash/脚本产物在检查点卡「未归属」段
+ * 单独展示，见 checkpoint-card.tsx）。
  *
- * 这里只保留纯函数；异步 stat 与 React 生命周期在 artifact-card.tsx 的
- * useTurnArtifacts 里。
+ * 正文引用由 Host 侧 stat 做存在性/大小/mtime 校验：文本类还可用本轮 mtime
+ * 兜底，二进制类必须本轮 touched；最后按最新优先截断。
+ *
+ * 已知取舍：正文引用没有工具级归属，文本类在「本轮开始后 120s 内」被同工作区
+ * 其它会话写入时，仍可能被误认成本轮产物；二进制类已用 touched 硬门控隔离。
+ * 彻底消除需要让引用也带 message/tool 归属（成熟项目的 per-tool 证据口径）。
+ *
+ * 这里只保留纯函数；异步 stat 与 React 生命周期在 use-artifacts.ts /
+ * artifact-card.tsx 里。
  */
 
 /** 文本类交付物：需要“本轮真的动过”或 mtime 新，避免正文讨论误报。 */
@@ -457,10 +464,11 @@ export type CheckpointFileLike = {
 };
 
 /**
- * 本轮 checkpoint diff → 候选。它能接住 bash/脚本/MCP/插件写出、但正文
- * 没提到的文件；删除/冲突项排除，通用配置类扩展名排除（见
- * isCheckpointDeliverable）。`touched: true`：diff 本身就是“本轮动过”的证据，
- * 不再走 mtime 门控。
+ * 检查点 diff → 候选（保留给未来「工作区改动」段与纯函数测试；产物链路不再
+ * 调用）。它能接住 bash/脚本/MCP/插件写出、但正文没提到的文件；删除/冲突项
+ * 排除，通用配置类扩展名排除（见 isCheckpointDeliverable）。
+ * `touched: true` 的语义是「本轮工作区确实变过」，不是「本会话写的」——所以
+ * 不能直接并入会话产物清单。
  */
 export function checkpointFilesToCandidates(input: {
   cwd: string;
@@ -506,13 +514,17 @@ export function finalizeArtifactCandidates(
     const turnStartMs = candidate.turnStartMs ?? options.turnStartMs;
     if (stats !== null) {
       if (!stat || stat.exists !== true || stat.isFile === false) continue;
-      if (
-        !candidate.touched &&
-        isTextDeliverable(candidate.path) &&
-        (stat.mtimeMs === undefined ||
-          stat.mtimeMs < turnStartMs - TEXT_REFERENCE_MTIME_SKEW_MS)
-      ) {
-        continue;
+      if (!candidate.touched) {
+        // 正文/引用不是写证据：文本类还可用「本轮内 mtime 够新」兜底，
+        // 二进制类（PDF/图片/Office/压缩包）无法靠时间证明来源，默认不收录，
+        // 否则同工作区其它会话刚产出的文件会被一句话提及就算进本会话产物。
+        if (!isTextDeliverable(candidate.path)) continue;
+        if (
+          stat.mtimeMs === undefined ||
+          stat.mtimeMs < turnStartMs - TEXT_REFERENCE_MTIME_SKEW_MS
+        ) {
+          continue;
+        }
       }
     } else {
       // 没有 Host stat（web 模式）就没有存在性证据：

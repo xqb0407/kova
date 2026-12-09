@@ -417,7 +417,7 @@ export const LibraryView: FC<{
         >
           {t("library.view.title")}
         </button>
-        <ChevronRightIcon className="text-muted-foreground/60 size-3.5 shrink-0" />
+        <ChevronRightIcon className="text-muted-foreground size-3.5 shrink-0" />
         <span
           className="max-w-60 truncate font-semibold whitespace-nowrap"
           title={space.title}

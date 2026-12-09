@@ -46,7 +46,7 @@ function severityClass(severity: number | undefined): string {
  * 消息体内，按轮收口「这轮留了几条审查意见」；详情仍以代码行内联卡片为准，
  * 这里只做入口与逐条定位，不再往右侧审查面板顶部堆汇总区。
  *
- * 视觉直接复用检查点卡：`bg-muted/40` + `border-border/60` + `rounded-xl`，
+ * 视觉直接复用检查点卡：`bg-card` + `border-border` + `rounded-xl`，
  * 展开行通栏 hover，字号沿用 `text-ui` / `text-sm`；只把图标换成本轮语义。
  */
 export const AgentReviewSummary: FC = () => {
@@ -86,7 +86,7 @@ export const AgentReviewSummary: FC = () => {
       data-slot="aui_message-review-summary"
       className="animate-in fade-in-0 duration-200"
     >
-      <div className="bg-muted/40 border-border/60 rounded-xl border text-ui">
+      <div className="bg-card border-border rounded-xl border text-ui">
         <button
           type="button"
           aria-expanded={expanded}

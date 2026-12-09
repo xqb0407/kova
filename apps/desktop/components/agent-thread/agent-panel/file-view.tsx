@@ -235,7 +235,7 @@ const FileHeader: FC<{ path: string; extra?: ReactNode }> = ({
         {base}
       </span>
       {dir ? (
-        <span className="min-w-0 truncate text-xs text-muted-foreground/70">
+        <span className="min-w-0 truncate text-xs text-muted-foreground">
           {dir}
         </span>
       ) : null}

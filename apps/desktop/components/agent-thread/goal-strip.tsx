@@ -482,7 +482,7 @@ const ProgressPopover: FC<{ progress: GoalTurnSummary[] }> = ({ progress }) => {
               <div key={`${entry.turn}-${entry.at}`} className="text-xs leading-relaxed">
                 <div className="font-medium">第 {entry.turn} 轮</div>
                 <div className="text-muted-foreground">{entry.summary || "无文字输出"}</div>
-                <div className="text-muted-foreground/80 tabular-nums">
+                <div className="text-muted-foreground tabular-nums">
                   工具 {entry.toolCalls} · 命令 {entry.commands} · 失败 {entry.errors}
                   {entry.files.length ? ` · 文件 ${entry.files.join(", ")}` : ""}
                 </div>
@@ -556,7 +556,7 @@ const CriteriaPopover: FC<{ threadId: string; goal: GoalSnapshot }> = ({
               rows={6}
               value={text}
               onChange={(e) => setText(e.target.value)}
-              className="border-border/60 bg-background w-full resize-none rounded border p-2 text-xs leading-relaxed outline-none"
+              className="border-border/60 bg-background w-full resize-none rounded border p-2 text-xs leading-relaxed outline-none focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring/40"
               placeholder="每行一条验收标准"
             />
             <p className="text-muted-foreground text-xs leading-relaxed">
@@ -734,7 +734,7 @@ const CompletionAuditPopover: FC<{ goal: GoalSnapshot }> = ({ goal }) => {
                     {row.evidence}
                   </div>
                   {(row.refs ?? []).map((ref, i) => (
-                    <div key={i} className="text-muted-foreground/80 mt-0.5 break-words">
+                    <div key={i} className="text-muted-foreground mt-0.5 break-words">
                       · {formatEvidenceRef(ref)}
                     </div>
                   ))}
@@ -827,7 +827,7 @@ const ObjectiveEditor: FC<{
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && valid) onCommit(trimmed);
           if (e.key === "Escape") onCancel();
         }}
-        className="border-border/60 bg-background w-full resize-none rounded border p-2 text-xs leading-relaxed outline-none"
+        className="border-border/60 bg-background w-full resize-none rounded border p-2 text-xs leading-relaxed outline-none focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring/40"
       />
       <p className="text-muted-foreground text-xs leading-relaxed">
         {willVoidCriteria
@@ -1019,7 +1019,7 @@ const CriteriaConfirmCard: FC<{
             value={feedback}
             onChange={(e) => setFeedback(e.target.value)}
             placeholder="哪里不对？模型下一轮会按这段意见重提（留空也能提交，但它只能靠猜）"
-            className="border-border/60 bg-background w-full resize-none rounded border p-2 text-xs leading-relaxed outline-none"
+            className="border-border/60 bg-background w-full resize-none rounded border p-2 text-xs leading-relaxed outline-none focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring/40"
           />
           <div className="flex items-center justify-end gap-1.5">
             <Button
@@ -1190,7 +1190,7 @@ export const GoalStrip: FC = () => {
           <TimeReadout threadId={threadId} goal={goal} disabled={busy} />
         </span>
         <span
-          className="text-muted-foreground/70 hidden shrink-0 tabular-nums md:inline"
+          className="text-muted-foreground hidden shrink-0 tabular-nums md:inline"
           title="本目标消耗的 token，含子代理与工具往返（仅供参考，不参与停机判定）"
         >
           {formatTokens(goal.tokensUsed)} token
@@ -1269,7 +1269,7 @@ export const GoalStrip: FC = () => {
         }}
       />
       {turnBusy ? (
-        <span className="text-muted-foreground/80 hidden shrink-0 md:inline">
+        <span className="text-muted-foreground hidden shrink-0 md:inline">
           正在处理这条消息
         </span>
       ) : (

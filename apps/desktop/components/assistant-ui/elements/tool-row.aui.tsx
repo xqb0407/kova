@@ -681,7 +681,7 @@ const fileToolUI =
       (change?.hunks.some((hunk) => hunk.newText.length > HUGEDIFF_AUTO_OPEN_LIMIT) ?? false);
     const expandedContent =
       !failed && result && change && !hugeDiff ? (
-        <div className="bg-white dark:bg-background max-h-96 overflow-auto rounded-md p-2 border">
+        <div className="bg-background max-h-96 overflow-auto rounded-md p-2 border">
           {change.hunks.map((hunk, index) => (
             <div
               key={index}
@@ -1421,7 +1421,7 @@ const sessionToolUI =
           sessionId ? (
             <div className="flex items-center gap-1.5">
               {needsAttention ? (
-                <span className="text-3xs text-amber-600 dark:text-amber-400">
+                <span className="text-2xs text-amber-600 dark:text-amber-400 ">
                   {t("inbox.tabs.attention")}
                 </span>
               ) : null}
@@ -1431,7 +1431,7 @@ const sessionToolUI =
               <span
                 role="button"
                 tabIndex={0}
-                className="cursor-pointer rounded border border-border px-1.5 py-0.5 text-3xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                className="cursor-pointer rounded border border-border px-1.5 py-0.5 text-2xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                 onClick={(event) => {
                   event.stopPropagation();
                   event.preventDefault();

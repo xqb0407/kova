@@ -97,7 +97,7 @@ export const PanelSection: FC<{
           aria-hidden="true"
           animate={{ rotate: open ? 180 : 0 }}
           transition={reduce ? { duration: 0 } : SPRING_SWAP}
-          className="shrink-0 text-muted-foreground/50 transition-colors group-hover:text-muted-foreground"
+          className="shrink-0 text-muted-foreground transition-colors group-hover:text-muted-foreground"
         >
           <ChevronDownIcon className="size-3.5" />
         </motion.span>

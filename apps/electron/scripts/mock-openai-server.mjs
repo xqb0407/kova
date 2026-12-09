@@ -56,6 +56,9 @@ export function decideCompletion(body) {
     if (lastUserText.includes("E2E_QUICK_B") || lastUserText.includes("E2E_SLOW_RUN")) {
       return { text: "E2E B" };
     }
+    // 检查点会话隔离用例：A 走 write，B 走 bash-only
+    if (lastUserText.includes("E2E_CHECKPOINT_A")) return { text: "E2E A" };
+    if (lastUserText.includes("E2E_CHECKPOINT_B")) return { text: "E2E B" };
     return { text: "E2E 父会话" };
   }
   if (lastUserText.includes(CHILD_MARKER)) return { text: "42" };
@@ -69,6 +72,31 @@ export function decideCompletion(body) {
     .flatMap((m) => m.tool_calls)
     .map((call) => call?.function?.name);
   const toolMessages = messages.filter((m) => m?.role === "tool");
+
+  // 检查点会话隔离用例：A 用 write 产出 e2e-a.txt；B 用 bash touch 产出
+  // e2e-b.txt（bash-only，没有 write/edit 所有权证据）。
+  if (lastUserText.includes("E2E_CHECKPOINT_A")) {
+    if (!assistantCalls.includes("write")) {
+      return {
+        toolCall: {
+          name: "write",
+          arguments: { file_path: "e2e-a.txt", content: "hello from A\n" },
+        },
+      };
+    }
+    return { text: "A done" };
+  }
+  if (lastUserText.includes("E2E_CHECKPOINT_B")) {
+    if (!assistantCalls.includes("bash")) {
+      return {
+        toolCall: {
+          name: "bash",
+          arguments: { command: "touch e2e-b.txt" },
+        },
+      };
+    }
+    return { text: "B done" };
+  }
 
   if (assistantCalls.includes("session_wait")) return { text: "parent done" };
 

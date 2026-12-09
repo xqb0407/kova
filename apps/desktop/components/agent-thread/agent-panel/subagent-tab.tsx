@@ -119,7 +119,7 @@ const RunHeader: FC<{ run: SubagentRunState }> = ({ run }) => {
           </button>
         ) : null}
       </div>
-      <p className="text-muted-foreground/70 mt-1 text-xs tabular-nums">
+      <p className="text-muted-foreground mt-1 text-xs tabular-nums">
         {run.turns} 轮 · {run.toolCalls} 工具调用
       </p>
     </div>

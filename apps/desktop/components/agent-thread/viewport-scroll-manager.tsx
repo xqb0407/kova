@@ -63,6 +63,21 @@ const SCROLL_KEYS = new Set([
 const INTERACTIVE_SELECTOR =
   "button, a, input, textarea, select, label, summary, [role='button'], [contenteditable]";
 
+/** 视口内有非空文本选区：用户正在划词（询问/辅助会话/复制）。此时暂停一切
+ *  程序化 scrollTop 写入——流式贴尾/钉顶会把选区滚出视野，并触发
+ *  SelectionToolbar 的 document scroll 监听把它收起，表现为「气泡一直消失」。 */
+const hasSelectionInViewport = (viewport: HTMLElement): boolean => {
+  try {
+    const sel = window.getSelection?.();
+    if (!sel || sel.isCollapsed || !sel.toString().trim()) return false;
+    const node = sel.anchorNode;
+    const el = node instanceof HTMLElement ? node : node?.parentElement ?? null;
+    return Boolean(el && viewport.contains(el));
+  } catch {
+    return false;
+  }
+};
+
 /** 计时探针：布局读写在同一条回调里交替（读 scrollHeight → 写 scrollTop），
  *  是候选卡顿源。只在开发构建计时，生产直接跑。 */
 const span = <T,>(label: string, fn: () => T): T => {
@@ -290,6 +305,13 @@ export const ViewportScrollManager = () => {
       const targetGrew =
         lastTargetHeight > 0 && targetHeight > lastTargetHeight + GROW_TOL_PX;
       if (targetHeight > 0) lastTargetHeight = targetHeight;
+
+      // 划词期间不抢滚动：SelectionToolbar 挂在 document scroll 上，任何
+      // 程序化贴尾/钉顶都会让刚弹出的「询问 / 辅助会话」气泡收起。
+      if (hasSelectionInViewport(viewport)) {
+        noteCount("视口-划词暂停");
+        return;
+      }
 
       // 钉顶阶段优先，与贴尾互斥（靠垫片高度分界）：正文短于视口时视口只有
       // 一件事——把用户消息钉在顶部，更早的历史滚出上方、回复在下方展开。

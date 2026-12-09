@@ -253,7 +253,7 @@ describe("onAgentEvent turn_end 续跑注入", () => {
     expect(followUps.length).toBe(0);
   });
 
-  test("provider 流中断（可重试、零 toolCall）注入续跑并计数——'回答到一半'自愈", async () => {
+  test("provider 流中断（可重试、零 toolCall）置位 harness 级重试并计数——'回答到一半'自愈", async () => {
     const { run, followUps } = fakeRun(0);
     await onAgentEvent(
       ev({
@@ -268,13 +268,15 @@ describe("onAgentEvent turn_end 续跑注入", () => {
       }),
       run,
     );
-    expect(followUps.length).toBe(1);
+    expect(followUps.length).toBe(0);
     expect(run.lengthContinues).toBe(1);
-    const injected = followUps[0] as { content: { text: string }[] };
+    const pending = run.streamRetryPending!;
+    expect(pending.attempt).toBe(1);
+    const injected = pending.message as { content: { text: string }[] };
     expect(injected.content[0].text.includes("传输中被中断")).toBe(true);
   });
 
-  test("流中断带未执行的 write 也注入续跑，并强制分段写入", async () => {
+  test("流中断带未执行的 write 也置位重试，并强制分段写入", async () => {
     const { run, followUps } = fakeRun(0);
     await onAgentEvent(
       ev({
@@ -292,15 +294,18 @@ describe("onAgentEvent turn_end 续跑注入", () => {
       }),
       run,
     );
-    expect(followUps.length).toBe(1);
-    const injected = followUps[0] as { content: { text: string }[] };
+    expect(followUps.length).toBe(0);
+    expect(run.streamRetryPending).toBeDefined();
+    const injected = run.streamRetryPending!.message as {
+      content: { text: string }[];
+    };
     const text = injected.content[0].text;
     expect(text.includes("工具调用（write）没有执行")).toBe(true);
     expect(text.includes('mode="overwrite"')).toBe(true);
     expect(text.includes('mode="append"')).toBe(true);
   });
 
-  test("配额耗尽（确定性失败）不注入续跑", async () => {
+  test("配额耗尽（确定性失败）不置位重试", async () => {
     const { run, followUps } = fakeRun(0);
     await onAgentEvent(
       ev({
@@ -316,6 +321,7 @@ describe("onAgentEvent turn_end 续跑注入", () => {
       run,
     );
     expect(followUps.length).toBe(0);
+    expect(run.streamRetryPending).toBeUndefined();
   });
 
   test("流中断同样受共享预算约束（网关持续抖动不会无限续）", async () => {
@@ -334,10 +340,11 @@ describe("onAgentEvent turn_end 续跑注入", () => {
       run,
     );
     expect(followUps.length).toBe(0);
+    expect(run.streamRetryPending).toBeUndefined();
     expect(run.lengthContinues).toBe(MAX_LENGTH_CONTINUES);
   });
 
-  test("有排队用户消息时流中断不续跑：本轮收尾让队列接棒", async () => {
+  test("有排队用户消息时流中断不重试：本轮收尾让队列接棒", async () => {
     resetQueueForTests();
     try {
       enqueueTurn("queued-stream", "th-ac", { text: "继续" });
@@ -356,6 +363,7 @@ describe("onAgentEvent turn_end 续跑注入", () => {
         run,
       );
       expect(followUps.length).toBe(0);
+      expect(run.streamRetryPending).toBeUndefined();
       expect(run.lengthContinues ?? 0).toBe(0);
     } finally {
       resetQueueForTests();

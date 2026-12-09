@@ -1,5 +1,5 @@
 /**
- * ZCode 配置解析（纯函数）：`provider_config.json` 的
+ * 外部工具配置解析（纯函数）：`provider_config.json` 的
  * `config.providerConfigRules.providerRules[]` → 归一化候选服务。
  *
  * 抽取口径（对照真实配置核对）：
@@ -11,7 +11,7 @@
  *   config.personalModelIds        → 模型列表（无 name 信息，id 即展示名）
  *   config.modelOrder              → personalModelIds 缺失时的回退（同为 id 数组）
  *
- * 密文形态的 credentials.json 不读：那里的值是 `enc:v1:…`，密钥由 ZCode 自己的
+ * 密文形态的 credentials.json 不读：那里的值是 `enc:v1:…`，密钥由该工具自己的
  * 主密钥加密，Kova 没有它的主密钥，既解不开也不该去解。provider_config.json 里
  * 存的是明文 api-key，那才是可导入的来源。
  */
@@ -29,7 +29,7 @@ const asRecord = (value: unknown): Record<string, unknown> | null =>
     ? (value as Record<string, unknown>)
     : null;
 
-/** ZCode 的 api.type → Kova 接口格式。认不出一律按 OpenAI Chat 兼容（最常见） */
+/** 该来源的 api.type → Kova 接口格式。认不出一律按 OpenAI Chat 兼容（最常见） */
 function apiFromType(type: string): CustomApiKind {
   if (type === "openai-responses") return "openai-responses";
   if (type === "anthropic-messages") return "anthropic-messages";
@@ -51,7 +51,7 @@ function readModelIds(value: unknown): { id: string }[] {
 }
 
 /**
- * 解析 ZCode 的 provider_config.json。文件不存在/为空返回空数组；
+ * 解析外部工具的 provider_config.json。文件不存在/为空返回空数组；
  * JSON 语法错误抛 Error（与 opencode 同一口径，不静默吞掉）。
  */
 export function parseZcodeConfig(

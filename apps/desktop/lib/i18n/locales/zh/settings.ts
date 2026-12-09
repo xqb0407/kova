@@ -1942,10 +1942,10 @@ export const zhSettings = {
       empty: "没有可用模型，请在下方「AI 服务」添加支持图像输入的模型",
     },
     autoVerify: {
-      title: "完成后自动验证",
+      title: "编辑后自动验证",
       intro:
-        "修改项目文件后自动跑测试/lint/build，最多修复 2 轮。",
-      enableLabel: "启用完成后自动验证",
+        "修改项目文件后按项目脚本优先做轻量验证，必要时才跑完整构建；最多修复 2 轮。",
+      enableLabel: "启用编辑后自动验证",
       enableDesc: "关闭时改完文件即结束。",
     },
     imagegen: {
@@ -2408,6 +2408,9 @@ export const zhSettings = {
     tagCompatWorkspace: "工作区目录",
     readonly: "只读",
     managed: "本机安装",
+    builtinManaged: "内置托管",
+    builtinManagedHint:
+      "这是随应用分发的内置技能。应用升级时会覆盖此处的编辑；如需长期自定义，请复制到工作区技能。",
     noDescription: "未填写描述",
     noContent: "暂无正文",
     preview: "预览 {name}",

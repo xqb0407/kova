@@ -17,7 +17,7 @@ export const LanguageToggle: FC = () => {
   return (
     <div
       role="group"
-      aria-label="Language"
+      aria-label="语言"
       className="bg-muted/70 flex items-center rounded-full p-0.5"
     >
       {(

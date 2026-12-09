@@ -206,7 +206,7 @@ const SkillMarkdownField: FC<{
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
         spellCheck={false}
-        className="h-full w-full resize-none bg-transparent p-4 font-mono text-ui leading-relaxed outline-none"
+        className="h-full w-full resize-none bg-transparent p-4 font-mono text-ui leading-relaxed outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
       />
     ) : (
       <div className="h-full overflow-y-auto p-4">
@@ -354,7 +354,7 @@ const SkillEditorDialog: FC<{
                         "font-mono text-ui leading-5",
                         byteCount > MAX_SKILL_BYTES
                           ? "text-destructive"
-                          : "text-muted-foreground/70",
+                          : "text-muted-foreground",
                       )}
                     >
                       {t("settings.skills.sizeLimit", { size: formatBytes(byteCount) })}
@@ -422,7 +422,7 @@ const SkillEditorDialog: FC<{
                         "font-mono text-ui leading-5",
                         byteCount > MAX_SKILL_BYTES
                           ? "text-destructive"
-                          : "text-muted-foreground/70",
+                          : "text-muted-foreground",
                       )}
                     >
                       {t("settings.skills.sizeLimit", { size: formatBytes(byteCount) })}
@@ -548,6 +548,13 @@ const SkillViewDialog: FC<{
             {entry.description || t("settings.skills.noDescription")}
           </div>
 
+          {entry.builtinManaged && (
+            <div className="flex shrink-0 items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm leading-relaxed text-amber-900 dark:text-amber-200">
+              <TriangleAlertIcon className="mt-0.5 size-4 shrink-0" />
+              <span>{t("settings.skills.builtinManagedHint")}</span>
+            </div>
+          )}
+
           {/* 正文：Markdown 预览，超长在卡片内滚动 */}
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain rounded-2xl border p-5">
             {entry.content.trim() ? (
@@ -616,6 +623,7 @@ const SkillViewDialog: FC<{
 const TAG_CLASS = {
   compatUser: "bg-violet-500/10 text-violet-700 dark:text-violet-300",
   compatWorkspace: "bg-sky-500/10 text-sky-700 dark:text-sky-300",
+  builtin: "bg-indigo-500/10 text-indigo-700 dark:text-indigo-300",
   shadowed: "bg-amber-500/10 text-amber-700 dark:text-amber-300",
   hidden: "bg-muted text-muted-foreground",
 } as const;
@@ -689,6 +697,15 @@ const SkillCard: FC<{
                   {compatTag ? t(compatTag) : null}
                 </Badge>
               )}
+              {entry.builtinManaged && (
+                <Badge
+                  variant="secondary"
+                  className={cn("px-1.5 py-0 text-2xs font-medium", TAG_CLASS.builtin)}
+                  title={t("settings.skills.builtinManagedHint")}
+                >
+                  {t("settings.skills.builtinManaged")}
+                </Badge>
+              )}
               {entry.shadowed && (
                 <Badge
                   variant="secondary"
@@ -721,7 +738,7 @@ const SkillCard: FC<{
       <div className="flex shrink-0 items-center gap-1.5 self-center">
         <div className="flex items-center gap-0.5 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
           {!entry.editable && (
-            <Button variant="ghost" size="icon" className="size-7" onClick={onView} title={t("settings.skills.viewContent")}>
+            <Button variant="ghost" size="icon" className="size-7" onClick={onView} aria-label={t("settings.skills.viewContent")} title={t("settings.skills.viewContent")}>
               <EyeIcon className="size-3.5" />
             </Button>
           )}
@@ -738,7 +755,7 @@ const SkillCard: FC<{
               </Button>
             ) : (
               <>
-                <Button variant="ghost" size="icon" className="size-7" onClick={onEdit} title={t("settings.skills.edit")}>
+                <Button variant="ghost" size="icon" className="size-7" onClick={onEdit} aria-label={t("settings.skills.edit")} title={t("settings.skills.edit")}>
                   <PencilIcon className="size-3.5" />
                 </Button>
                 <Button
@@ -796,7 +813,7 @@ const SkillSection: FC<{
           }
           className="hover:text-foreground flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
         >
-          <span className="text-muted-foreground/70 grid size-4 shrink-0 place-items-center">
+          <span className="text-muted-foreground grid size-4 shrink-0 place-items-center">
             {open ? (
               <ChevronDownIcon className="size-3.5" />
             ) : (
@@ -808,7 +825,7 @@ const SkillSection: FC<{
           </span>
           <span className="text-muted-foreground text-xs leading-5 tabular-nums">{count}</span>
           {hint && (
-            <span className="text-muted-foreground/60 hidden min-w-0 truncate text-xs leading-5 sm:inline">
+            <span className="text-muted-foreground hidden min-w-0 truncate text-xs leading-5 sm:inline">
               · {hint}
             </span>
           )}
@@ -1224,7 +1241,7 @@ export const SkillsSettings: FC<{ embedded?: boolean }> = ({ embedded = false })
 
               {/* 规则脚注：遮蔽顺序与只读语义（有内容时才占位置） */}
               {snap.skills.length > 0 && (
-                <p className="text-muted-foreground/70 px-1 text-xs leading-5">
+                <p className="text-muted-foreground px-1 text-xs leading-5">
                   {t("settings.skills.shadowHint")}
                 </p>
               )}
@@ -1243,10 +1260,10 @@ export const SkillsSettings: FC<{ embedded?: boolean }> = ({ embedded = false })
                 >
                   {snap.diagnostics.length}
                 </Badge>
-                <span className="text-muted-foreground/70 hidden text-ui leading-5 sm:inline">
+                <span className="text-muted-foreground hidden text-ui leading-5 sm:inline">
                   {t("settings.skills.diagnosticsHint")}
                 </span>
-                <ChevronRightIcon className="text-muted-foreground/70 ml-auto size-3.5 shrink-0 transition-transform group-open:rotate-90" />
+                <ChevronRightIcon className="text-muted-foreground ml-auto size-3.5 shrink-0 transition-transform group-open:rotate-90" />
               </summary>
               <ul className="border-amber-500/15 flex flex-col gap-1.5 border-t px-3.5 py-3">
                 {snap.diagnostics.map((d) => {
@@ -1260,7 +1277,7 @@ export const SkillsSettings: FC<{ embedded?: boolean }> = ({ embedded = false })
                       <span className="min-w-0">
                         <span className="block text-ui leading-5 break-all">{message}</span>
                         {path && (
-                          <span className="text-muted-foreground/70 mt-0.5 block font-mono text-3xs leading-4 break-all">
+                          <span className="text-muted-foreground mt-0.5 block font-mono text-3xs leading-4 break-all">
                             {path}
                           </span>
                         )}

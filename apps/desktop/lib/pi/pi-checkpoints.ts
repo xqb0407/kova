@@ -26,7 +26,7 @@ import { useSyncExternalStore } from "react";
 export type RunCheckpoint = {
   /** 快照所属工作目录 */
   cwd: string;
-  /** 影子仓库检查点 commit hash */
+  /** 影子仓库 baseline commit hash */
   hash: string;
   files: number;
   added: number;
@@ -35,17 +35,39 @@ export type RunCheckpoint = {
    *  见 lib/pi/pi-edits.ts）；老条目/桥缺失为 undefined——卡片退化为仅整轮撤销 */
   turnId?: string | null;
   /**
-   * 本轮归属的文件清单（主根 rel，结算时定格）：影子仓库是按工作目录共享的，
-   * 直接拿快照做 live diff 会把同工作区其它会话后来改/新增的文件算进来。
-   * 有值时卡片展开、产物页签、审查视图都只按这份清单过滤。
-   * undefined = 老条目（无清单），保持 legacy 全仓 diff。
+   * v2：结算刻的 after 快照 commit hash。读取一律 `hash → afterHash`，
+   * 不再对比当前工作区——旧卡不会随后来别的会话改动而变化。
+   * undefined = v1 旧条目（只能 legacy 降级）或 after 快照创建失败。
+   */
+  afterHash?: string;
+  /**
+   * v2：本会话结构化编辑证据（主根 rel，结算时定格）。卡片主列表、审查视图、
+   * 产物都只按这份清单归属。
+   * v1：整仓 diff 清单（legacy，不可归因）；undefined = 老条目。
    */
   paths?: string[];
+  /**
+   * v2：结算刻工作区 diff 全量（含 bash/脚本/其他会话）。卡片用于渲染
+   * “未归属”段；不参与本会话归属。
+   */
+  diffPaths?: string[];
+  /**
+   * v2：diffPaths 中不在 paths 里的文件（未归属）。存在时整轮撤销禁用，
+   * 避免把别人的改动一起回退。
+   */
+  unattributedPaths?: string[];
+  /**
+   * v2：after 快照创建失败，只能回退现算 diff。读侧隐藏逐文件明细，
+   * 避免把活工作区当成结算刻。
+   */
+  degraded?: boolean;
   /**
    * 本轮快照与同工作区其它会话并发过（shared）：整仓 diff 不可归因。
    * 卡片只展示本会话 write/edit 上报的文件，且不提供整轮撤销。
    */
   shared?: boolean;
+  /** 数据版本；缺省 = v1 legacy 条目。 */
+  version?: 2;
 };
 
 export type CheckpointEntry = RunCheckpoint & {
@@ -58,6 +80,16 @@ export type CheckpointEntry = RunCheckpoint & {
    */
   anchorMessageId?: string;
 };
+
+/** 条目渲染/清理用的稳定键：同一个 base hash 可能被多轮复用
+ *  （工作区净零改动时 after 快照复用父 commit），不能再拿 hash 当身份。 */
+export function checkpointEntryKey(entry: CheckpointEntry): string {
+  return [
+    entry.hash,
+    entry.afterHash ?? "",
+    entry.anchorMessageId ?? (entry.anchorIndex ?? "null"),
+  ].join("|");
+}
 
 const MAX_ENTRIES = 20;
 /** 内存缓存上限（LRU）：应用运行期看过的会话数不该无限累积。被淘汰的键
@@ -97,9 +129,9 @@ function subscribe(cb: () => void): () => void {
   return () => listeners.delete(cb);
 }
 
-/** 结算结果落 localStorage：刷新/重启后卡片仍在；展开列表与撤销凭 hash 从
- *  影子仓库现算（快照已被 LRU 清掉时卡片降级为「读取不到逐文件变更」，头部
- *  统计不受影响）。 */
+/** 结算结果落 localStorage：刷新/重启后卡片仍在；v2 展开列表凭
+ *  base→afterHash 读不可变快照，撤销回放同键 patch（快照被 LRU 清掉时卡片
+ *  降级为「读取不到逐文件变更」，头部统计不受影响）。 */
 const RUN_CP_PREFIX = "pi-run-cp:";
 
 function storageGet(scope: "localStorage" | "sessionStorage", key: string): string | null {
@@ -150,17 +182,35 @@ function parseStored(raw: string | null): CheckpointEntry[] | null {
           Number.isFinite((e as CheckpointEntry).removed),
       )
       .map((e) => {
-        // paths 是结算时定格的归属清单：脏数据按"无清单"降级（legacy 全仓 diff），
-        // 不因为一条坏路径把整张卡丢掉。空数组是合法语义（shared 轮次无主根
-        // 归属文件），必须原样保留——丢掉它会让刷新后的卡片退回全仓 diff。
+        // paths/diffPaths/unattributedPaths 都是结算时定格的清单：脏数据按
+        // "无清单"降级，不因为一条坏路径把整张卡丢掉。空数组是合法语义
+        // （shared 轮次无主根归属文件），必须原样保留——丢掉它会让刷新后的
+        // 卡片退回全仓 diff。
         const next: CheckpointEntry = { ...e };
-        const paths = Array.isArray(e.paths)
-          ? e.paths.filter(
-              (p): p is string => typeof p === "string" && p.length > 0,
-            )
-          : null;
+        const cleanPaths = (value: unknown): string[] | null =>
+          Array.isArray(value)
+            ? value.filter(
+                (p): p is string => typeof p === "string" && p.length > 0,
+              )
+            : null;
+        const paths = cleanPaths(e.paths);
         if (paths) next.paths = paths;
         else delete next.paths;
+        const diffPaths = cleanPaths(e.diffPaths);
+        if (diffPaths) next.diffPaths = diffPaths;
+        else delete next.diffPaths;
+        const unattributedPaths = cleanPaths(e.unattributedPaths);
+        if (unattributedPaths) next.unattributedPaths = unattributedPaths;
+        else delete next.unattributedPaths;
+        if (typeof e.afterHash === "string" && e.afterHash) {
+          next.afterHash = e.afterHash;
+        } else {
+          delete next.afterHash;
+        }
+        if (e.version === 2) next.version = 2;
+        else delete next.version;
+        if (e.degraded === true) next.degraded = true;
+        else delete next.degraded;
         if (e.shared === true) next.shared = true;
         else delete next.shared;
         return next;
@@ -280,10 +330,20 @@ export function shiftRunCheckpointAnchors(threadId: string, delta: number): void
   notify();
 }
 
-/** 撤销成功/放弃某一条：按快照 hash 精确移除，不动同线程其他轮次 */
-export function clearRunCheckpoint(threadId: string, hash: string): void {
+/** 撤销成功/放弃某一条：按 (base hash, afterHash) 精确移除，不动同线程其他轮次。
+ *  同一个 base hash 可能被多轮复用（工作区净零改动时 after 快照复用父 commit），
+ *  只按 base hash 删会把整批轮次一起误删；afterHash 缺省才回落旧行为。 */
+export function clearRunCheckpoint(
+  threadId: string,
+  hash: string,
+  afterHash?: string,
+): void {
   const list = getList(threadId);
-  const next = list.filter((e) => e.hash !== hash);
+  const next = list.filter((e) => {
+    if (e.hash !== hash) return true;
+    if (!afterHash) return false;
+    return e.afterHash !== afterHash;
+  });
   if (next.length === list.length) return;
   if (next.length === 0) {
     slots.delete(threadId);

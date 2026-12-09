@@ -211,7 +211,7 @@ export const LocalItemDetail: FC<{
         <Icon className={cn("mt-0.5 size-10 rounded-md border p-2 shrink-0", glyphTone)} />
         <div className="min-w-0 flex-1 pr-9">
           <div className="text-muted-foreground flex flex-wrap items-center gap-2 text-xs">
-            <span className="text-foreground/70 font-medium">
+            <span className="text-foreground font-medium">
               {t(`inbox.event.${item.kind}`)}
             </span>
             {status ? (

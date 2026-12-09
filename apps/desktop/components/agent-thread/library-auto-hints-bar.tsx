@@ -119,7 +119,7 @@ export const LibraryAutoHintsBar: FC<{ hidden?: boolean }> = ({ hidden }) => {
           setDismissed(query);
           setHits([]);
         }}
-        className="text-muted-foreground/60 hover:text-foreground inline-flex size-5 items-center justify-center rounded-full transition-colors"
+        className="text-muted-foreground hover:text-foreground inline-flex size-5 items-center justify-center rounded-full transition-colors"
       >
         <XIcon className="size-3" />
       </button>

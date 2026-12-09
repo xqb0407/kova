@@ -672,7 +672,7 @@ const FeishuBindCard: FC<{
   return (
     <div className="flex flex-col gap-4">
       <div className="flex items-start gap-5">
-        <div className="flex size-40 shrink-0 items-center justify-center rounded-2xl border bg-white p-3 shadow-sm">
+        <div className="flex size-40 shrink-0 items-center justify-center rounded-2xl border bg-white p-3">
           {error ? (
             <div className="text-muted-foreground flex flex-col items-center gap-1.5 px-2 text-center">
               <BotIcon className="size-6" />

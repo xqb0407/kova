@@ -2,11 +2,10 @@
  * 导入扫描：唯一碰文件系统的层。职责只有三件——按平台拼出各工具的默认配置
  * 路径、读文本喂给纯解析器、如实汇总每个来源的"找到 / 不存在 / 失败 + 原因"。
  *
- * 解析逻辑全在 opencode.ts / codex.ts / zcode.ts（纯函数，可单测），这里不碰
- * 任何字段口径。
+ * 解析逻辑全在各来源的纯函数解析器里（可单测），这里不碰任何字段口径。
  *
  * 路径不硬编码 `/Users/...`：opencode 走 XDG（`$XDG_CONFIG_HOME` 或
- * `~/.config`，Windows 走 `%APPDATA%`），Codex / ZCode 都在 homedir 下
+ * `~/.config`，Windows 走 `%APPDATA%`），Codex 等工具的配置都在 homedir 下
  * （Windows 上 homedir() 同样是用户目录）。任一来源的文件不存在都不是错误，
  * 只是不出现在候选里——大多数用户只装了其中一个工具。
  */
@@ -48,7 +47,7 @@ function readOrUndefined(path: string): string | undefined {
   return existsSync(path) ? readFileSync(path, "utf8") : undefined;
 }
 
-/** 读第一个存在的文件（ZCode 两个版本二选一） */
+/** 读第一个存在的文件（该来源的两个版本二选一） */
 function readFirstExisting(paths: string[]): { path: string; text: string } | null {
   for (const path of paths) {
     if (!existsSync(path)) continue;
@@ -144,7 +143,7 @@ function scanSource(
 
 /**
  * 扫所有来源。home/env 显式传入（默认取真实值）便于单测注入临时目录。
- * 返回顺序固定为 opencode → codex → zcode，前端按此分组展示。
+ * 返回顺序固定为 sources 的顺序，前端按此分组展示。
  */
 export function scanProviderImports(deps?: {
   home?: string;

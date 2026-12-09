@@ -14,6 +14,7 @@ import {
   setAutoVerifyConfig,
 } from "../../src/agent/verify-run";
 import { registerAutomationThread, unregisterAutomationThread } from "../../src/automation/policy";
+import { AUTO_CONTINUE_PREFIX, CAPABILITY_REMINDER_PREFIX } from "pi-protocol";
 import type { Running } from "../../src/types";
 
 const tmps: string[] = [];
@@ -58,8 +59,15 @@ describe("autoVerify 触发条件", () => {
     const messages = [userMsg("go"), toolResult("write")];
     const msg = maybeVerifyFollowUp(run, messages);
     expect(msg).toBeDefined();
-    expect((msg as { content: string }).content).toContain(AUTO_VERIFY_PREFIX);
-    expect((msg as { content: string }).content).toContain("只读验证");
+    const text = (msg as { content: string }).content;
+    expect(text).toContain(AUTO_VERIFY_PREFIX);
+    expect(text).toContain("现在做验证");
+    expect(text).toContain("验证类命令");
+    expect(text).toContain("package.json scripts");
+    expect(text).toContain("AGENTS.md / CLAUDE.md");
+    expect(text).toContain("typecheck");
+    expect(text).toContain("不要跑全量生产构建");
+    expect(text).not.toContain("运行受影响的测试/lint/build");
     expect((msg as { role: string }).role).toBe("user");
     // 计数器推进
     expect(run.verifyContinues).toBe(1);
@@ -136,6 +144,19 @@ describe("editedFilesThisTurn", () => {
     const edited = editedFilesThisTurn(messages);
     // 两轮结果都在同一用户轮语义内（verify 前缀不切轮）
     expect(edited.size).toBe(2);
+  });
+
+  test("capability-reminder / auto-continue 注入的 user 消息不算新一轮", () => {
+    const messages = [
+      userMsg("go"),
+      toolResult("write", false, "Wrote /w/a.ts"),
+      userMsg(`${CAPABILITY_REMINDER_PREFIX}<system-reminder>...`),
+      toolResult("edit", false, "Edited /w/b.ts"),
+      userMsg(`${AUTO_CONTINUE_PREFIX}上一条回复在传输中被中断`),
+      toolResult("write", false, "Wrote /w/c.ts"),
+    ];
+    // 三个编辑都在同一用户轮内，不能因为中间插入隐藏提醒而丢算
+    expect(editedFilesThisTurn(messages).size).toBe(3);
   });
 
   test("isError write 不计入触发集", () => {

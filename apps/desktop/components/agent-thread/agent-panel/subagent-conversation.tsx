@@ -392,7 +392,7 @@ export const SubagentConversation: FC<{ run: SubagentRunState }> = ({
           ),
         )}
         {waiting ? (
-          <p className="text-muted-foreground/70 py-4 text-center text-xs">
+          <p className="text-muted-foreground py-4 text-center text-xs">
             子智能体已启动，等待活动流…
           </p>
         ) : null}

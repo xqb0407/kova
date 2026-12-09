@@ -30,7 +30,7 @@ export const DelegationSourceNote: FC = () => {
         className="col-start-2 mb-1 flex min-w-0 items-center gap-1.5 pl-0.5"
       >
         <CornerDownRightIcon className="size-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
-        <span className="text-muted-foreground/70 min-w-0 truncate text-xs leading-none" title={label}>
+        <span className="text-muted-foreground min-w-0 truncate text-xs leading-none" title={label}>
           {t("chat.composer.delegatedFrom", { source: label })}
         </span>
         <button

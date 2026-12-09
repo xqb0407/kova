@@ -62,7 +62,7 @@ export const RunRecoveryNote: FC = () => {
       className="fade-in animate-in flex w-full min-w-0 items-center justify-end gap-1.5 px-2 pb-1"
     >
       <RotateCcwIcon className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-      <span className="text-muted-foreground/70 min-w-0 truncate text-xs leading-none">
+      <span className="text-muted-foreground min-w-0 truncate text-xs leading-none">
         {label}
       </span>
       {!auto && pending.reason !== "restart_limit" && (
