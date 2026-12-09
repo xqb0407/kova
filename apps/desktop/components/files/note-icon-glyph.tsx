@@ -31,7 +31,7 @@ export function NoteIconGlyph({
     return (
       <span
         className={cn(
-          "inline-block size-10 text-[40px] leading-none",
+          "inline-block size-10 text-[2.5rem] leading-none",
           className,
         )}
       >

@@ -70,3 +70,14 @@ This NOTICE is provided in accordance with Apache-2.0 §4(d).
     Covered by `run-with-context.test.ts`.
   - `TaskScheduler` interface gains `runWithContext` as a required member; external implementors
     must add the (one-method) delegation.
+- `types.ts` / `history.ts` / `scheduler.ts` (run-history timeline extension, additive — old records
+  keep loading unchanged):
+  - `ScheduledTaskRunHistoryEntry` gains optional `trigger` (`schedule | manual | webhook | file |
+    git | im | connector`) and `finishedAt` (settlement timestamp). `scheduler.execute()` stamps
+    `trigger` on the running/queued entry (pending event context wins, otherwise the source passed
+    by `runNow` / the timer) and `finishedAt` on success/error settlement; `markScheduleError`
+    writes both. `createTaskHistoryEntry` / `updateTaskHistoryEntry` accept the new optional fields
+    and `isTaskHistoryEntry` validates them so they survive the JSON store round-trip.
+  - `TaskScheduler.runNow` gains an optional `source: 'manual' | 'schedule'` argument so startup
+    catch-up (`runtime.ts` / the automation process entry) can record missed scheduled ticks as
+    `schedule` while UI/tool-triggered runs stay `manual` (the automation RPC forwards `source`).

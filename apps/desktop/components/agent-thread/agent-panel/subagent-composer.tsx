@@ -112,10 +112,11 @@ export const SubagentComposer: FC<{ run: SubagentRunState }> = ({ run }) => {
       <div className="mx-auto w-full max-w-[var(--thread-max-width,52.5rem)]">
         <p
           id={hintId}
-          className="text-muted-foreground/65 mb-1 px-1 text-[0.6875rem] leading-4"
+          className="text-muted-foreground mb-1 px-1 text-[0.6875rem] leading-4"
         >
           {hint}
         </p>
+        {/* 与搜索框同一产品要求：聚焦不显示 focus ring/边框高亮（光标即提示） */}
         <div
           className="cursor-text rounded-[var(--composer-radius,var(--radius-xl,1rem))] border border-border bg-background p-2 shadow-[0_2px_12px_rgb(0_0_0/0.06),0_1px_2px_rgb(0_0_0/0.04)]"
           onClick={() => inputRef.current?.focus()}
@@ -135,7 +136,7 @@ export const SubagentComposer: FC<{ run: SubagentRunState }> = ({ run }) => {
           <div className="mt-0.5 flex items-center gap-2">
             {modelLabel ? (
               <span
-                className="text-muted-foreground/70 min-w-0 truncate text-xs"
+                className="text-muted-foreground min-w-0 truncate text-xs"
                 title={run.modelId}
               >
                 {modelLabel}
@@ -152,7 +153,7 @@ export const SubagentComposer: FC<{ run: SubagentRunState }> = ({ run }) => {
         {error ? <p className="text-destructive mt-1 px-1 text-xs">{error}</p> : null}
         <p
           data-slot="ai-disclaimer"
-          className="text-muted-foreground/70 mx-auto mt-1 w-full max-w-[var(--thread-max-width,52.5rem)] px-1 pt-1 text-center text-xs"
+          className="text-muted-foreground mx-auto mt-1 w-full max-w-[var(--thread-max-width,52.5rem)] px-1 pt-1 text-center text-xs"
         >
           {t("chat.disclaimer")}
         </p>

@@ -8,7 +8,7 @@ import {
   type ReactNode,
 } from "react";
 
-import { CheckIcon, ChevronDownIcon } from "lucide-react";
+import { ChevronDownIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ButtonGroup } from "@/components/ui/button-group";
 import {
@@ -105,12 +105,8 @@ function MenuSeparator({ variant }: { variant: MenuVariant }) {
   );
 }
 
-function CheckedIcon() {
-  return <CheckIcon className="text-muted-foreground size-3.5 shrink-0" />;
-}
-
 /**
- * 「打开方式」菜单项：文件管理器 + 已安装编辑器，当前选择打勾。
+ * 「打开方式」菜单项：文件管理器 + 已安装编辑器。
  * 远程 workspace 不提供本机应用入口，只显示不可用提示。
  */
 export function OpenWithMenuItems({
@@ -122,7 +118,6 @@ export function OpenWithMenuItems({
   variant?: MenuVariant;
   disabled?: boolean;
 }) {
-  const preferred = usePreferredEditorId();
   const remote = useIsRemoteWorkspace(target.cwd || target.path);
   const { editors, loading } = useInstalledEditors(isDesktop() && !remote);
   const managerLabel = useFileManagerLabel();
@@ -144,12 +139,6 @@ export function OpenWithMenuItems({
       >
         <FileManagerIcon className="size-4 shrink-0" />
         <span className="min-w-0 flex-1 truncate">{managerLabel}</span>
-        {preferred === "file-manager" ? (
-          <>
-            <CheckedIcon />
-            <span className="sr-only">{t("common.openWith.current")}</span>
-          </>
-        ) : null}
       </MenuRow>
 
       {loading ? (
@@ -172,12 +161,6 @@ export function OpenWithMenuItems({
             className="size-4 shrink-0"
           />
           <span className="min-w-0 flex-1 truncate">{editor.name}</span>
-          {preferred === editor.id ? (
-            <>
-              <CheckedIcon />
-              <span className="sr-only">{t("common.openWith.current")}</span>
-            </>
-          ) : null}
         </MenuRow>
       ))}
 

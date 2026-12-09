@@ -10,7 +10,7 @@
  * 列表、模型调用能被真实执行。
  */
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   bootAgentSession,
@@ -47,6 +47,26 @@ describe("kb_write e2e（mock provider，无模型额度）", () => {
       await bootAgentSession({
         threadId: "e2e-kb-write",
         prefix: "kova-kb-write-e2e-",
+        // 「产品」是已建 KB：create 的显式 dir 落在 KB 内才按原路径落盘
+        seedLibrary: (library) => {
+          mkdirSync(join(library, "产品"), { recursive: true });
+          writeFileSync(
+            join(library, ".knowledge-bases.json"),
+            `${JSON.stringify({
+              version: 1,
+              kbs: [
+                {
+                  id: "kb-e2e-products",
+                  name: "产品",
+                  folder: "产品",
+                  scope: "user",
+                  workspaceIds: [],
+                  createdAt: "2026-01-01T00:00:00.000Z",
+                },
+              ],
+            }, null, 2)}\n`,
+          );
+        },
         router: (body: Body): MockReply => {
           const lastUser = lastUserTextOf(body);
           const toolDone = lastMessageIsToolResult(body);

@@ -38,6 +38,7 @@ import { buildScreenshotTool } from "./screenshot-tool";
 import { buildImageGenTool } from "./imagegen-tool";
 import { buildSeeImageTool } from "./see-image-tool";
 import { getVisionToolConfig } from "./vision-tool-config";
+import { modelAcceptsImages } from "../model/image-refs";
 import { getBrowserConfig } from "./browser-config";
 import { getImageGenConfig } from "./imagegen-config";
 import { buildOpenFileTool } from "./open-file-tool";
@@ -50,8 +51,9 @@ import { buildQuestionTool } from "./question-tools";
 import { buildTodoTool } from "../todo/todo";
 import { buildMemoryTools, getMemoryConfig } from "../agent/memory";
 import { buildKnowledgeTools } from "./knowledge-tools";
-import { buildSkillUseTool } from "../skills/skill-use-tool";
+import { buildSkillUseTool, type SkillLoadedCallback } from "../skills/skill-use-tool";
 import { skillsSnapshot } from "../skills/skills";
+import { browserToolsAllowed } from "./browser-skill";
 // use_design_theme 已随设计模式 UI 一起下线（恢复时取消注释注入点与本 import）：
 // import { buildUseDesignThemeTool } from "../design-md/use-design-theme-tool";
 import type { ThemeRef } from "../design-md/store";
@@ -635,7 +637,7 @@ function hostTool(
  *  （cd 进临时目录再相对重定向是真实踩过的误拦形态）。 */
 export const BASH_TOOL_DESCRIPTION = [
   "Run a shell command in the workspace and return combined stdout/stderr.",
-  "Use bash for commands (builds, tests, git, formatters, codegen, process control). For project files use read/glob/grep, not cat/head/tail/sed/awk; sed/awk are only for processing command output in a pipeline. Hand-editing project files with sed -i, redirection, heredoc or tee is blocked — use edit/write; to extend a large file use write with mode \"append\". Scratch files and logs go to absolute /tmp paths — do not cd into a temp dir and redirect to a relative name, and never redirect into the workspace. File contents and hand edits belong to read/write/edit; cat and sed bypass the read state the host checks before write/edit.",
+  "Use bash for commands (tests, lint, typecheck, git, formatters, codegen, builds, process control). For project files use read/glob/grep, not cat/head/tail/sed/awk; sed/awk are only for processing command output in a pipeline. Hand-editing project files with sed -i, redirection, heredoc or tee is blocked — use edit/write; to extend a large file use write with mode \"append\". Scratch files and logs go to absolute /tmp paths — do not cd into a temp dir and redirect to a relative name, and never redirect into the workspace. File contents and hand edits belong to read/write/edit; cat and sed bypass the read state the host checks before write/edit.",
   "Output is capped — when truncated, the full collected output is saved to a file and the result includes its path: read that file for the rest. Still prefer narrower commands over dumping large files.",
   "Default timeout 120s — pass a larger timeout (up to 600000ms) for slow commands, or prefer runInBackground:true for long-running processes (dev servers, builds, watchers): it returns immediately with a taskId and the process keeps running across turns (not killed when a turn is cancelled); read output later with task_output, kill with task_stop.",
   "Never discard output with >/dev/null — invisible progress looks like a hang.",
@@ -744,6 +746,13 @@ function isUnsupportedWithoutDesktopUi(name: string): boolean {
   return name.startsWith("browser_") || NO_DESKTOP_UI_TOOLS.has(name);
 }
 
+/** buildTools 的可选构建参数（不是运行期闭包，只在构建那一刻求值）。 */
+export type BuildToolsOptions = {
+  /** 当前会话主模型：声明图像输入时不注册 see_image（它只对看不到像素的模型
+   *  有意义）。缺省/模型未知 = 按纯文本处理，保持未传该参数时的旧行为。 */
+  getMainModel?: () => ReviewSessionFacts["model"];
+};
+
 export function buildTools(
   cwd: string,
   threadId: string,
@@ -779,7 +788,22 @@ export function buildTools(
   /** 用户选定的持久化 cwd（闭包）：kb_write 用它区分项目会话与任务会话；
    *  空串 = 任务会话（运行 cwd 是会话任务目录，不能拿它建项目知识库）。 */
   getPersistedCwd?: () => string | undefined,
+  /** use_skill 正文加载成功后的回调：浏览器工具按技能加载重建工具表。 */
+  onSkillLoaded?: SkillLoadedCallback,
+  options?: BuildToolsOptions,
 ): AgentTool[] {
+  // 视觉辅助的第二道注册门：主模型能看图时不下发 see_image。只看开关会把
+  // 工具留给视觉模型，模型看到 "inspect an image" 的声明就可能白调一次。
+  // 显式构建期模型优先；缺省退回 getReviewFacts 闭包（会话装配的调用点都已
+  // 传入，未来新增调用点忘了传 getMainModel 也能拿到正确模型）。seed 装配时
+  // run 还在 TDZ，解引用会抛——按未知模型处理（fail-open 注册，不误伤建会话）。
+  const mainModel = (() => {
+    try {
+      return options?.getMainModel?.() ?? getReviewFacts?.()?.model;
+    } catch {
+      return undefined;
+    }
+  })();
   // 条件注入（与记忆/视觉/浏览器同一原则：关闭 = 工具表里不存在）：
   // - MCP 网关：没有任何已启用服务器时不下发（避免白调一次拿空清单）
   // - 附加目录检索：项目没有附加目录时不下发
@@ -787,11 +811,20 @@ export function buildTools(
   //   不注入——模型看不见就不会问，也不会误以为打开了用户看不见的界面
   const imSession = isImThread(threadId);
   const externalDirs = getExternalDirs?.() ?? [];
+  const externalPaths = externalDirs.map((dir) => dir.path);
   const hasEnabledMcp = hasEnabledMcpServersSync(cwd);
   // 没有任何生效技能时 use_skill 无从加载（提示词里也没有 <available_skills>），
   // 不下发；技能保存/开关后由 reloadSkills 按「有无技能」翻转条件重建工具表。
-  const hasActiveSkills =
-    skillsSnapshot(cwd, externalDirs.map((dir) => dir.path)).activeSkills.length > 0;
+  const skillSnapshot = skillsSnapshot(cwd, externalPaths);
+  const hasActiveSkills = skillSnapshot.activeSkills.length > 0;
+  // 浏览器工具由内置 control-browser 技能按需开启：技能生效但本线程还没
+  // use_skill 加载时不下发；技能缺失/被禁用/被同名遮蔽时回退旧行为。
+  const browserAllowed = browserToolsAllowed({
+    cwd,
+    externalDirs: externalPaths,
+    threadId,
+    snapshot: skillSnapshot,
+  });
   const tools: AgentTool[] = [
     hostTool("bash", cwd, threadId,
       BASH_TOOL_DESCRIPTION,
@@ -912,10 +945,10 @@ export function buildTools(
     buildGrepTool(cwd, getRemoteTarget, getExternalDirs),
     ...buildWebTools(cwd, getSandboxPlan),
     // 浏览器驱动：执行转发 Rust 宿主（browser.rs）驱动面板子 webview，
-    // threadId 用于 data-panelOpen 面板唤起（见 browser-tools.ts）
-    // 浏览器驱动：主开关关闭时不进工具表（关闭 = 不注入，避免模型白调一次
-    // 拿“已禁用”错误）；pixelShot 关闭时只收走 browser_shot。
-    ...(getBrowserConfig().enabled
+    // threadId 用于 data-panelOpen 面板唤起（见 browser-tools.ts）。
+    // 注册门控：内置 control-browser 技能生效时必须先用 use_skill 加载，
+    // 否则 browser_* 不进工具表；技能缺失/禁用时回退旧行为。
+    ...(browserAllowed
       ? buildBrowserTools(threadId).filter(
           (tool) =>
             tool.name !== "browser_shot" ||
@@ -931,13 +964,15 @@ export function buildTools(
     ...(getImageGenConfig().enabled
       ? [buildImageGenTool({ cwd, getSandbox: getSandboxPlan })]
       : []),
-    // 视觉辅助（see_image）：**条件注册**——开关关闭时不进工具表，工具 schema
-    // 与系统提示词和未引入该能力前逐字节一致（防提示词污染的硬约束，见
-    // vision-tool-config.ts）。翻转由 set_vision_tool → reloadVisionTools 整表
-    // 重建活动会话（与记忆开关同机制）；开启时辅助模型在 execute 内实时解析
-    // （目录/凭据变化无需重建）。会话事实复用 getReviewFacts 闭包（当前模型 +
-    // 消息，运行期才解引用 run）。
-    ...(getVisionToolConfig().enabled
+    // 视觉辅助（see_image）：**条件注册**——开关关闭或主模型声明支持图像输入
+    // 时都不进工具表。关闭时工具 schema 与系统提示词和未引入该能力前逐字节
+    // 一致（防提示词污染的硬约束，见 vision-tool-config.ts）；主模型能看图时
+    // 该工具没有意义，还留着只会让模型白调。开关翻转由 set_vision_tool →
+    // reloadVisionTools 整表重建活动会话（与记忆开关同机制）；换模型/改模型
+    // 图像能力时由 set_model / reloadToolsForModelChange 重建。开启时辅助模型
+    // 在 execute 内实时解析（目录/凭据变化无需重建）。会话事实复用
+    // getReviewFacts 闭包（当前模型 + 消息，运行期才解引用 run）。
+    ...(getVisionToolConfig().enabled && !modelAcceptsImages(mainModel)
       ? [buildSeeImageTool({ getFacts: getReviewFacts })]
       : []),
     // 面板打开文件：只发 data-panelOpen chunk（文件标签磁盘实时模式），
@@ -975,7 +1010,7 @@ export function buildTools(
     // threadId 供"已加载技能"台账登记（密钥注入的判定条件之一）。
     // 没有生效技能时整条不注入（提示词里也没有技能目录，给了只会白调一次）。
     ...(hasActiveSkills
-      ? [buildSkillUseTool(cwd, threadId, getExternalDirs)]
+      ? [buildSkillUseTool(cwd, threadId, getExternalDirs, onSkillLoaded)]
       : []),
     // 设计主题加载工具 use_design_theme 已随设计模式 UI 一起下线（按名或会话
     // 缺省主题取 DESIGN.md 全文，只读动作不进审批）。恢复时取消注释；闭包参数
@@ -1040,14 +1075,12 @@ export const SYSTEM_PROMPT_CORE_SEGMENTS = {
     "- Write code that reads like the surrounding code: match its comment density, naming, idiom and framework conventions.",
     "- Touch only files related to the task at hand.",
     "",
-    "Tool preference: inspect files with read/glob/grep instead of shell commands; use bash for anything dynamic (build, test, git, process control).",
+    "Tool preference: inspect files with read/glob/grep instead of shell commands; use bash for anything dynamic (tests, lint, typecheck, git, dev servers, builds, process control).",
     "Search scope: start file discovery and content search from the workspace, and keep the search root as narrow as the task allows. Never scan the home directory, filesystem roots, or unrelated projects. When a task genuinely requires files outside the workspace, pass that specific path (not a broad parent) and say why.",
     "Never create or modify project files through bash: in-place editors, redirects/heredocs/tee into the workspace, and shell patch application are blocked. Use edit for targeted changes and write for new/full files; formatters, codegen and package managers are allowed.",
     "Before a batch of tool calls, write one short sentence saying what you are about to do.",
     "",
     "Permissions: never use Question to ask for permission, to confirm an action, or to get a deletion or other destructive action approved. Call the tool directly - the app shows an approval card when approval is required, and the user can choose to remember the authorization. A Question answer is not an authorization; only the approval card is. This applies especially to destructive actions and writes outside the workspace: attempt the work normally instead of asking in chat, and if it is rejected, report the rejection rather than retrying the same question.",
-    "",
-    "Correctness: after making changes, run the relevant verification (build / test / lint). When something fails, find the root cause before fixing - never blind-patch or hide errors.",
     "",
     "Autonomy: for reversible actions that follow from the original request, proceed without asking - asking \"Shall I...?\" just blocks the work. Stop only for destructive actions or genuine scope changes. When the user is describing a problem or asking a question, the deliverable is your assessment: report findings and stop; do not apply a fix until they ask for one. Before ending your turn, check your last paragraph: if it is a plan, a promise, or a list of next steps, do that work now with tool calls instead.",
     "",

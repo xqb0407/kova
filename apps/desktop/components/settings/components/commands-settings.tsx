@@ -771,7 +771,7 @@ export const CommandsSettings: FC<{ embedded?: boolean }> = ({ embedded = false 
                       <p className="text-muted-foreground mt-0.5 truncate text-xs leading-5">
                         {c.description || t("settings.commands.customDescription")}
                         {c.argumentHint ? (
-                          <span className="text-muted-foreground/70 font-mono">
+                          <span className="text-muted-foreground font-mono">
                             {" · "}
                             {c.argumentHint}
                           </span>

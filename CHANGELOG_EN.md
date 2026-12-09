@@ -7,6 +7,59 @@ are recorded in git tags and GitHub Releases.
 
 Release process: [docs/versioning.md](docs/versioning.md).
 
+## [1.3.2] - 2026-12-09
+
+### Added
+
+- Streaming retry status: automatic retries now show "Retrying N/3" and clear
+  once recovered
+
+### Changed
+
+- Stream-break self-healing moved into the harness: retries no longer depend on
+  the pi-agent-core followUp patch, user messages can preempt a hung retry, and
+  goal-mode error turns use the same path
+- Automation task and run-history empty states now use the shared line-art
+  illustrations
+
+### Fixed
+
+- Exhausted stream retries now settle as failures; automation and
+  session-control no longer record them as successes
+- Artifacts and checkpoints are isolated per session, preventing cross-session
+  reuse and undo drift
+- `see_image` is no longer registered when the main model accepts images,
+  avoiding redundant image-helper calls
+- `kb_write create` no longer writes notes to the library root and always lands
+  in the target knowledge base
+- Removed extra focus rings from the search and subagent input; tail-follow
+  scrolling pauses while selecting text
+- Hidden queue-row actions can no longer be clicked accidentally; promote now
+  logs diagnostics
+
+## [1.3.1] - 2026-12-08
+
+### Added
+
+- Automation run history is now a timeline with status filters
+- Built-in control-browser skill gating and on-demand loading
+- Average output speed in the context popover
+
+### Changed
+
+- UI compliance pass: restored information-text contrast, added keyboard
+  focus, aria-label and aria-busy coverage; fixed px font sizes now use rem
+  and follow the interface font-size setting
+
+### Fixed
+
+- Keep the project card when a single-session project is pinned
+- Message cards use the theme card color and show git status letters
+- Windows in-app upgrades show the NSIS installer progress page
+- Right-panel drag handle color follows the theme
+- Fix approval dropdown crash when MenuGroupLabel lacks context
+- Agent verification prefers project checks to avoid building right after edits
+
 ## [1.3.0] - 2026-12-07
 
 ### Added

@@ -557,12 +557,12 @@ export const PromptQueueBar: FC = () => {
       {hasRows && (
         <div
           aria-hidden
-          className="bg-muted/80 dark:bg-muted/80 backdrop-blur-md pointer-events-none absolute inset-x-0 top-[calc(100%-8px)] h-[calc(var(--composer-radius)+12px)]"
+          className="bg-muted/80 backdrop-blur-md pointer-events-none absolute inset-x-0 top-[calc(100%-8px)] h-[calc(var(--composer-radius)+12px)]"
         />
       )}
       <div className="min-h-0 overflow-hidden">
         <div
-          className="bg-muted/80 dark:bg-muted/80 rounded-t-(--composer-radius) mb-2 px-3.5 pt-1.5 pb-1"
+          className="bg-muted/80 rounded-t-(--composer-radius) mb-2 px-3.5 pt-1.5 pb-1"
           // ComposerRoot 对非交互区域的 mousedown 会 preventDefault 抢焦点
           // （「点击输入区空白聚焦」），队列条正文因此选不中。这里阻断冒泡，
           // 保留原生选区行为（库文档给后代留的逃生口）；点击图标按钮不受影响
@@ -574,7 +574,7 @@ export const PromptQueueBar: FC = () => {
               type="button"
               aria-expanded={open}
               onClick={() => setOpen((value) => !value)}
-              className="text-muted-foreground/80 hover:text-foreground focus-visible:ring-ring/40 -ml-1 flex min-w-0 flex-1 cursor-pointer items-center gap-1 rounded-sm py-1 text-left text-xs tabular-nums transition-colors focus-visible:ring-2 focus-visible:outline-none"
+              className="text-muted-foreground hover:text-foreground focus-visible:ring-ring/40 -ml-1 flex min-w-0 flex-1 cursor-pointer items-center gap-1 rounded-sm py-1 text-left text-xs tabular-nums transition-colors focus-visible:ring-2 focus-visible:outline-none"
             >
               <ChevronDownIcon
                 className={cn(
@@ -595,7 +595,7 @@ export const PromptQueueBar: FC = () => {
                       ? `${deliveryRows.length} 条等待并入`
                       : "0 条排队中"}
                 {queueItems.length > 0 && deliveryRows.length > 0 && (
-                  <span className="text-muted-foreground/70">
+                  <span className="text-muted-foreground">
                     {" "}
                     · {deliveryRows.length} 条等待并入
                   </span>
@@ -835,7 +835,7 @@ const QueueRow: FC<{
             title="拖动调整顺序"
             onDragStart={(event) => actions.dragStart(item, event)}
             onDragEnd={() => actions.dragEnd()}
-            className="text-muted-foreground/30 hover:text-muted-foreground inline-flex size-4 shrink-0 cursor-grab items-center justify-center transition-colors disabled:cursor-not-allowed disabled:opacity-40 active:cursor-grabbing"
+            className="text-muted-foreground hover:text-muted-foreground inline-flex size-4 shrink-0 cursor-grab items-center justify-center transition-colors disabled:cursor-not-allowed disabled:opacity-40 active:cursor-grabbing"
           >
             <GripVerticalIcon className="size-3.5" />
           </button>
@@ -849,12 +849,12 @@ const QueueRow: FC<{
             className="border-border/50 size-5 shrink-0 rounded border object-cover"
           />
         ) : (
-          <ImageIcon className="text-muted-foreground/60 size-3.5 shrink-0" />
+          <ImageIcon className="text-muted-foreground size-3.5 shrink-0" />
         ))}
       {images.length === 0 && fileCount > 0 && (
         <PaperclipIcon
           aria-label="排队消息含文件附件"
-          className="text-muted-foreground/60 size-3.5 shrink-0"
+          className="text-muted-foreground size-3.5 shrink-0"
         />
       )}
       {preview.quote && !isTaskReport && <AskQuoteBadge />}
@@ -932,7 +932,7 @@ const QueueRow: FC<{
           </QueueIconButton>
         </div>
       ) : (
-        <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100">
+        <div className="pointer-events-none flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity duration-150 group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100">
           {realIndex > 0 && (
             <QueueIconButton
               label="上移"
@@ -1012,7 +1012,7 @@ const QueueIconButton: FC<{
     disabled={disabled}
     onClick={onClick}
     className={cn(
-      "text-muted-foreground/80 hover:text-foreground inline-flex size-6 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-muted-foreground/10 disabled:cursor-not-allowed disabled:opacity-50",
+      "text-muted-foreground hover:text-foreground inline-flex size-6 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-muted-foreground/10 disabled:cursor-not-allowed disabled:opacity-50",
       className,
     )}
   >

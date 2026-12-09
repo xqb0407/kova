@@ -89,7 +89,7 @@ const QuestionDeadline: FC<{ expiresAt: string; onExtend: () => void }> = ({
   return (
     <div
       data-slot="aui-question-deadline"
-      className="text-muted-foreground flex items-center justify-between gap-2 px-1 text-3xs"
+      className="text-muted-foreground flex items-center justify-between gap-2 px-1 text-2xs"
     >
       <span role="timer" aria-live="off" className="tabular-nums">
         {remaining > 0

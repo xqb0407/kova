@@ -168,8 +168,9 @@ export const AboutSettings: FC = () => {
     }
   }, [update]);
 
-  /** 应用内升级：Windows / 固定签名的 macOS 下载 → sha512 校验 → 静默安装
-   *  → 自动重启（成功不会 resolve）；macOS ad-hoc 包回退下载页 */
+  /** 应用内升级：Windows / 固定签名的 macOS 下载 → sha512 校验 → 安装
+   *  （Windows 弹出 NSIS 进度页）→ 自动重启（成功不会 resolve）；macOS
+   *  ad-hoc 包回退下载页 */
   const installInApp = useCallback(async () => {
     try {
       await installUpdate();
@@ -259,7 +260,8 @@ export const AboutSettings: FC = () => {
         </section>
 
         {/* 应用更新：通知清单走 dl.openkova.site（宿主侧节流/忽略）；Windows 与
-            固定签名的 macOS 由 electron-updater 静默安装，macOS ad-hoc 包回退下载页 */}
+            固定签名的 macOS 由 electron-updater 安装（Windows 显示进度页），
+            macOS ad-hoc 包回退下载页 */}
         {desktop && (
           <section className="flex flex-col gap-3">
             <h2 className="text-base font-semibold">{t("settings.about.updates")}</h2>
@@ -282,8 +284,8 @@ export const AboutSettings: FC = () => {
                     </div>
                     <div className="bg-background h-1.5 overflow-hidden rounded-full">
                       <div
-                        className="bg-foreground h-full rounded-full transition-[width] duration-200"
-                        style={{ width: `${progressPct(installProgress) ?? 0}%` }}
+                        className="bg-foreground h-full origin-left rounded-full transition-transform duration-200"
+                        style={{ transform: `scaleX(${(progressPct(installProgress) ?? 0) / 100})` }}
                       />
                     </div>
                   </div>

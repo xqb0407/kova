@@ -25,6 +25,7 @@ import type {
   ScheduledTask,
   ScheduledTaskCreateInput,
   ScheduledTaskRunContext,
+  ScheduledTaskRunTrigger,
   ScheduledTaskUpdate,
   TaskScheduler,
   TaskSchedulerScope,
@@ -251,12 +252,16 @@ export class PersistentTaskScheduler implements TaskScheduler {
     return this.options.store.update(taskId, nextTask, effectiveScope);
   }
 
-  async runNow(taskId: string, scope: TaskSchedulerScope = {}): Promise<ScheduledTask | undefined> {
+  async runNow(
+    taskId: string,
+    scope: TaskSchedulerScope = {},
+    source: 'manual' | 'schedule' = 'manual',
+  ): Promise<ScheduledTask | undefined> {
     const task = await this.options.store.get(taskId, this.applyScope(scope));
     if (!task) {
       return undefined;
     }
-    void this.execute(taskId);
+    void this.execute(taskId, source);
     return task;
   }
 
@@ -386,15 +391,20 @@ export class PersistentTaskScheduler implements TaskScheduler {
     // 触发上下文由 execute() 在第一个 await 前取走（见其注释）。这里不能再用
     // setImmediate 清理：JSON store 的写盘 await 会插在中间，上下文会被提前删掉。
     this.pendingTriggers.set(taskId, trigger);
-    void this.execute(taskId);
+    void this.execute(taskId, trigger.type);
     return task;
   }
 
-  private async execute(taskId: string): Promise<void> {
+  private async execute(
+    taskId: string,
+    source: ScheduledTaskRunTrigger = 'schedule',
+  ): Promise<void> {
     // 本地扩展（L1）：触发上下文在第一个 await 之前取走。runWithContext 是
     // fire-and-forget，若等到写盘/排队之后再读，上下文可能已被并发清理。
     const pendingTrigger = this.pendingTriggers.get(taskId);
     this.pendingTriggers.delete(taskId);
+    // 运行记录里的触发来源：事件触发带全量上下文，定时/手动只有类型
+    const runTrigger: ScheduledTaskRunTrigger = pendingTrigger?.type ?? source;
     if (!this.active || this.runningTaskIds.has(taskId)) {
       return;
     }
@@ -420,6 +430,7 @@ export class PersistentTaskScheduler implements TaskScheduler {
     const runningEntry = createTaskHistoryEntry('running', 'Run started', {
       createdAt: startedAt0,
       sessionId: createScheduledTaskRunSessionId(),
+      trigger: runTrigger,
     });
     let task = task0;
     let slotTaken = false;
@@ -457,6 +468,7 @@ export class PersistentTaskScheduler implements TaskScheduler {
                 runHistory: updateTaskHistoryEntry(fresh.runHistory, runningEntry.id, {
                   status: 'error',
                   message: 'Cancelled before start (task disabled or scheduler stopped)',
+                  finishedAt: new Date().toISOString(),
                 }),
               },
               this.scope,
@@ -501,6 +513,7 @@ export class PersistentTaskScheduler implements TaskScheduler {
           runHistory: updateTaskHistoryEntry(latest.runHistory, runningEntry.id, {
             status: 'success',
             message: 'Run completed',
+            finishedAt: completedAt,
           }),
           runCount: latest.runCount + 1,
           updatedAt: completedAt,
@@ -524,6 +537,7 @@ export class PersistentTaskScheduler implements TaskScheduler {
           runHistory: updateTaskHistoryEntry(latest.runHistory, runningEntry.id, {
             status: 'error',
             message,
+            finishedAt: failedAt,
           }),
           updatedAt: failedAt,
         });
@@ -581,13 +595,21 @@ export class PersistentTaskScheduler implements TaskScheduler {
     if (!task) {
       return;
     }
+    const now = new Date().toISOString();
     const updated = {
       ...task,
       enabled: false,
       lastStatus: 'error' as const,
       lastError: error,
-      runHistory: appendTaskHistory(task.runHistory, createTaskHistoryEntry('error', error)),
-      updatedAt: new Date().toISOString(),
+      runHistory: appendTaskHistory(
+        task.runHistory,
+        createTaskHistoryEntry('error', error, {
+          createdAt: now,
+          finishedAt: now,
+          trigger: 'schedule',
+        }),
+      ),
+      updatedAt: now,
     };
     delete updated.nextRunAt;
     const stored = (await this.options.store.update(taskId, updated, this.scope)) ?? updated;

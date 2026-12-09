@@ -120,6 +120,7 @@ export async function applySecretsConfig(raw: unknown): Promise<SecretsConfig> {
 export function resetSecretsForTest(): void {
   current = { ...DEFAULT_SECRETS_CONFIG };
   loadedSkillsByThread.clear();
+  loadedSkillPathsByThread.clear();
 }
 
 /* ------------------------ 已加载技能台账（按线程） ------------------------ */
@@ -131,17 +132,52 @@ export function resetSecretsForTest(): void {
  * 为什么按线程累积而不是按轮清空：技能跨轮生效（第 1 轮 use_skill 拿到指令，
  * 第 2 轮才跑它写的脚本）。清空时机与 todo 同款——线程被驱逐/删除时
  * （registry.forgetThreadStates），进程内的 Map 不随会话数无界增长。
+ *
+ * 同时记录技能文件绝对路径：同名技能可能来自不同层（系统/工作区/插件），
+ * 浏览器门控必须确认加载的是系统层那个内置 control-browser，而不是插件里的
+ * 同名技能。
  */
 const loadedSkillsByThread = new Map<string, Set<string>>();
+const loadedSkillPathsByThread = new Map<string, Set<string>>();
 
-/** use_skill 加载成功后登记（幂等；名字按 normalizeSkillName 归一） */
-export function noteSkillLoaded(threadId: string, skillName: string): void {
+function addToSetMap(
+  map: Map<string, Set<string>>,
+  threadId: string,
+  value: string,
+): void {
+  const set = map.get(threadId);
+  if (set) set.add(value);
+  else map.set(threadId, new Set([value]));
+}
+
+function mergeSetMap(
+  map: Map<string, Set<string>>,
+  fromThreadId: string,
+  toThreadId: string,
+): void {
+  const from = map.get(fromThreadId);
+  if (!from) return;
+  const to = map.get(toThreadId);
+  if (to) {
+    for (const value of from) to.add(value);
+  } else {
+    map.set(toThreadId, new Set(from));
+  }
+  map.delete(fromThreadId);
+}
+
+/** use_skill 加载成功后登记（幂等；名字按 normalizeSkillName 归一）。 */
+export function noteSkillLoaded(
+  threadId: string,
+  skillName: string,
+  skillPath?: string,
+): void {
   if (!threadId) return;
   const norm = normalizeSkillName(skillName);
   if (!norm) return;
-  const set = loadedSkillsByThread.get(threadId);
-  if (set) set.add(norm);
-  else loadedSkillsByThread.set(threadId, new Set([norm]));
+  addToSetMap(loadedSkillsByThread, threadId, norm);
+  const path = typeof skillPath === "string" ? skillPath.trim() : "";
+  if (path) addToSetMap(loadedSkillPathsByThread, threadId, path);
 }
 
 /** 该线程已加载的技能名（归一形式） */
@@ -149,9 +185,22 @@ export function loadedSkills(threadId: string): string[] {
   return [...(loadedSkillsByThread.get(threadId) ?? [])];
 }
 
+/** 该线程已加载的技能文件绝对路径（用于区分同名技能来源）。 */
+export function loadedSkillPaths(threadId: string): string[] {
+  return [...(loadedSkillPathsByThread.get(threadId) ?? [])];
+}
+
+/** 线程改绑：把已加载技能台账合并到新 threadId，并删除旧键。 */
+export function migrateLoadedSkills(oldThreadId: string, newThreadId: string): void {
+  if (!oldThreadId || !newThreadId || oldThreadId === newThreadId) return;
+  mergeSetMap(loadedSkillsByThread, oldThreadId, newThreadId);
+  mergeSetMap(loadedSkillPathsByThread, oldThreadId, newThreadId);
+}
+
 /** 线程级状态清理（驱逐/删除时调用，与 clearTodoState 同款） */
 export function clearLoadedSkills(threadId: string): void {
   loadedSkillsByThread.delete(threadId);
+  loadedSkillPathsByThread.delete(threadId);
 }
 
 /* ------------------------------ 注入解析 ------------------------------ */

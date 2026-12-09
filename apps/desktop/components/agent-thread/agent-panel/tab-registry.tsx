@@ -251,6 +251,7 @@ const ReviewTab: FC<{ tab: PanelTab }> = ({ tab }) => {
       <GitReview
         cwd={cwd}
         checkpoint={tab.checkpoint}
+        checkpointToHash={tab.checkpointToHash}
         checkpointPaths={tab.checkpointPaths}
         focusPath={tab.focus}
       />

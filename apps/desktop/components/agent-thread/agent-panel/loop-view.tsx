@@ -167,7 +167,7 @@ const StepRow: FC<{
       {/* token 列：只 llm step 有（工具不耗 token）。input = 该次请求带入的
           上下文总量，逐轮累积——扫一眼就知道循环贵在哪一轮 */}
       <span
-        className="text-muted-foreground/80 w-14 shrink-0 text-right text-xs tabular-nums"
+        className="text-muted-foreground w-14 shrink-0 text-right text-xs tabular-nums"
         title={step.usage ? `入 ${step.usage.input} · 出 ${step.usage.output}` : undefined}
       >
         {step.usage ? `↑${fmtTok(step.usage.input)}` : ""}
@@ -265,11 +265,11 @@ const IterationBand: FC<{
 /** 回喂边：迭代之间那条「工具结果喂回模型」的连接线 */
 const FeedBackEdge: FC<{ label: string | undefined }> = ({ label }) => (
   <div className="flex items-center gap-2 py-0.5 pl-4">
-    <span className="text-muted-foreground/50 flex flex-col items-center">
+    <span className="text-muted-foreground flex flex-col items-center">
       <span className="bg-border h-2 w-px" />
       <ArrowDownIcon className="size-3 -translate-y-1" />
     </span>
-    <span className="text-muted-foreground/70 min-w-0 truncate text-xs">
+    <span className="text-muted-foreground min-w-0 truncate text-xs">
       {label ? `结果回喂 · ${label}` : "结果回喂"}
     </span>
   </div>
@@ -455,7 +455,7 @@ export const RunRail: FC<{
                   <span className="shrink-0 text-red-500">{countFailures(run)} 失败</span>
                 ) : null}
               </span>
-              <span className="text-muted-foreground/70 flex items-center gap-1.5 pl-3 text-xs">
+              <span className="text-muted-foreground flex items-center gap-1.5 pl-3 text-xs">
                 <span>{sourceLabel[run.source]}</span>
                 {(() => {
                   const u = runUsage(run);

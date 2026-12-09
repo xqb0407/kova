@@ -617,7 +617,7 @@ const Pill: FC<{ tone: PillTone; children: ReactNode }> = ({
         "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
       tone === "warn" && "bg-amber-500/10 text-amber-700 dark:text-amber-400",
       tone === "bad" &&
-        "bg-destructive/10 text-destructive-strong dark:text-destructive",
+        "bg-destructive/10 text-destructive-strong",
       tone === "muted" && "bg-muted text-muted-foreground",
     )}
   >
@@ -755,7 +755,7 @@ const DiffPanel: FC<{
         <span className="text-emerald-600 dark:text-emerald-400">
           +{additions}
         </span>
-        <span className="text-destructive-strong dark:text-destructive">
+        <span className="text-destructive-strong">
           −{deletions}
         </span>
         {binary > 0 ? (

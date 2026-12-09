@@ -216,6 +216,7 @@ export const enChat: typeof zhChat = {
   threadList: {
     deleteTitle: "Delete chat?",
     projectEmptyHint: "No conversations yet — click to start one",
+    projectSessionsPinned: "Conversations are pinned — see above",
     deleteDesc:
       "This permanently deletes \"{title}\" and all of its messages. This cannot be undone.",
     delegatedBadge: "Dispatched by another conversation",

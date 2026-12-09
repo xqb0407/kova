@@ -2153,21 +2153,24 @@ const ProviderCombobox: FC<{
         className="max-h-(--available-height) w-96 max-w-[calc(100vw-4rem)] p-0"
         initialFocus={searchRef}
       >
-        <div className="relative shrink-0 p-2 pb-0">
-          <SearchIcon className="text-muted-foreground absolute start-5 top-1/2 size-4 -translate-y-1/2" />
-          <Input
-            ref={searchRef}
-            value={search}
-            onChange={(e) => {
-              setSearch(e.target.value);
-              setActive(0);
-            }}
-            onKeyDown={onSearchKeyDown}
-            placeholder={t("settings.models.form.selectProvider")}
-            autoComplete="off"
-            spellCheck={false}
-            className="h-9 ps-8"
-          />
+        <div className="shrink-0 p-2 pb-0">
+          {/* 图标压在输入框自己的相对容器里：外层带 pt 时按 50% 定位会偏 */}
+          <div className="relative">
+            <SearchIcon className="text-muted-foreground absolute start-3 top-1/2 size-4 -translate-y-1/2" />
+            <Input
+              ref={searchRef}
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setActive(0);
+              }}
+              onKeyDown={onSearchKeyDown}
+              placeholder={t("settings.models.form.selectProvider")}
+              autoComplete="off"
+              spellCheck={false}
+              className="h-9 ps-8"
+            />
+          </div>
         </div>
         <div
           ref={listRef}

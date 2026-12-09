@@ -367,7 +367,7 @@ const SearchField: FC<{
   className?: string;
 }> = ({ value, onChange, className }) => (
   <div className={cn("relative", className)}>
-    <SearchIcon className="text-muted-foreground/60 pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2" />
+    <SearchIcon className="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2" />
     <Input
       value={value}
       onChange={(e) => onChange(e.target.value)}
@@ -528,7 +528,7 @@ const GraphList: FC<{
       {showHeader ? (
         <div
           onMouseEnter={() => setHovered(null)}
-          className="text-muted-foreground/70 bg-popover sticky top-0 z-10 flex shrink-0 items-center gap-3 px-2 pt-2 pb-2 text-[0.75rem] leading-4"
+          className="text-muted-foreground bg-popover sticky top-0 z-10 flex shrink-0 items-center gap-3 px-2 pt-2 pb-2 text-[0.75rem] leading-4"
         >
           <span className="shrink-0" style={{ width }}>
             图谱
@@ -617,7 +617,7 @@ const DetailField: FC<{
         type="button"
         title="复制"
         onClick={() => onCopy?.(copyText)}
-        className="text-muted-foreground/50 hover:text-foreground hover:bg-muted shrink-0 rounded p-0.5 transition-colors"
+        className="text-muted-foreground hover:text-foreground hover:bg-muted shrink-0 rounded p-0.5 transition-colors"
       >
         {copied ? (
           <CheckIcon className="size-3" />

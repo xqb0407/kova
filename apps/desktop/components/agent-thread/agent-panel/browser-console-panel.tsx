@@ -48,7 +48,7 @@ const LEVEL_META: Record<
     label: "警告",
   },
   info: { icon: InfoIcon, className: "text-muted-foreground", label: "信息" },
-  debug: { icon: BugIcon, className: "text-muted-foreground/70", label: "调试" },
+  debug: { icon: BugIcon, className: "text-muted-foreground", label: "调试" },
 };
 
 const FILTER_LABEL: Record<LevelFilter, string> = {
@@ -329,7 +329,7 @@ export const BrowserConsolePanel: FC<{ pageUrl: string; tabId: string; threadId:
           <SparklesIcon className="size-3.5 text-emerald-500" />
           添加到对话
           {visible.length > 0 ? (
-            <span className="text-muted-foreground/70">· {visible.length}</span>
+            <span className="text-muted-foreground">· {visible.length}</span>
           ) : null}
         </button>
       </div>

@@ -23,6 +23,12 @@ bun run check:boundaries  # 包边界：pi-harness 不依赖桌面壳，sidecar 
 
 E2E：CDP 冒烟脚本在 `apps/electron/scripts/`（`e2e-smoke/e2e-chat/e2e-git…`），先以 `--remote-debugging-port=922x` 起 Electron。**必须同时设 `KOVA_DATA_DIR` 与 `KOVA_CREDENTIALS_FILE`（都指沙箱）**：桌面实例启动会整文件重建用户级 `~/.kova/credentials.json`（ACP/standalone 的共享凭据镜像），不隔离会把真实配置覆盖成测试数据；守门测试 `test/e2e-script-isolation.test.ts` 检查每个脚本都带这条隔离。
 
+## 验证
+
+- 改完代码先在受影响包跑定向测试；提交前跑 `bun run typecheck`。
+- 跨包协议、发布、打包相关改动再跑 `bun run verify:goal`；不要把全量门禁当成每次编辑后的默认动作。
+- 未执行或环境受限时如实说明。
+
 ## 约定与坑
 
 - **版本单一事实源**：`apps/electron/package.json` 为打包权威；根与 `apps/desktop` 的版本由 `scripts/release.mjs` 同步，三处必须一致，不要手改其一。

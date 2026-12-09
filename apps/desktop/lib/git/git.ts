@@ -193,7 +193,14 @@ export async function gitStatus(cwd: string): Promise<GitStatusInfo | null> {
  *  opts.snapshot：结算刻存档撤销 patch（后续展开/审查不得覆盖）。 */
 export async function gitDiff(
   cwd: string,
-  opts?: { checkpoint?: string; paths?: readonly string[]; snapshot?: boolean },
+  opts?: {
+    checkpoint?: string;
+    paths?: readonly string[];
+    snapshot?: boolean;
+    /** 检查点模式的目标端：与 checkpoint 组成 base→after 两端静态 diff。
+     *  缺省 = 对比当前工作区（v1 兼容）。 */
+    toHash?: string;
+  },
 ): Promise<GitDiffResult | null> {
   if (!isDesktop()) return null;
   try {
@@ -202,6 +209,7 @@ export async function gitDiff(
       checkpoint: opts?.checkpoint ?? null,
       ...(opts?.paths ? { paths: [...opts.paths] } : {}),
       ...(opts?.snapshot ? { snapshot: true } : {}),
+      ...(opts?.toHash ? { toHash: opts.toHash } : {}),
     });
   } catch (err) {
     return swallowNotRepo(err);
@@ -231,6 +239,32 @@ export async function gitWorktreeRead(
     return await invoke("git_worktree_read", { cwd, path });
   } catch (err) {
     return swallowNotRepo(err);
+  }
+}
+
+/** 检查点快照里的文件内容（审查整文件水合）：影子仓库 commit 不在用户仓库，
+ *  必须走专用 IPC。非仓库/快照被清理返回 null。 */
+export async function gitCheckpointShow(
+  cwd: string,
+  hash: string,
+  path: string,
+): Promise<{ content: string; truncated: boolean; binary: boolean } | null> {
+  if (!isDesktop()) return null;
+  try {
+    return await invoke("git_checkpoint_show", { cwd, hash, path });
+  } catch (err) {
+    const code = gitErrorCode(err);
+    if (
+      code === "not-repo" ||
+      code === "no-git" ||
+      code === "no-checkpoint" ||
+      code === "cwd-missing" ||
+      code === "workspace-missing" ||
+      code === "cwd-not-allowed"
+    ) {
+      return null;
+    }
+    throw err;
   }
 }
 
@@ -289,7 +323,12 @@ export async function gitCheckpointCreate(
 export async function gitCheckpointDiff(
   cwd: string,
   hash: string,
-  opts?: { paths?: readonly string[]; snapshot?: boolean },
+  opts?: {
+    paths?: readonly string[];
+    snapshot?: boolean;
+    /** v2：结算刻 after 快照；有值时读取 base→after，不再对比当前工作区。 */
+    toHash?: string;
+  },
 ): Promise<GitDiffResult | null> {
   return gitDiff(cwd, { checkpoint: hash, ...opts });
 }
@@ -305,13 +344,19 @@ export async function gitCheckpointFiles(
   cwd: string,
   hash: string,
   paths?: readonly string[],
+  toHash?: string,
 ): Promise<GitCheckpointFile[] | null> {
   if (!isDesktop()) return null;
   if (paths && paths.length === 0) return [];
   try {
     const result = await invoke<{ files?: GitCheckpointFile[] }>(
       "git_checkpoint_files",
-      { cwd, hash, ...(paths ? { paths: [...paths] } : {}) },
+      {
+        cwd,
+        hash,
+        ...(paths ? { paths: [...paths] } : {}),
+        ...(toHash ? { toHash } : {}),
+      },
     );
     return Array.isArray(result?.files) ? result.files : null;
   } catch (err) {
@@ -333,17 +378,20 @@ export async function gitCheckpointFiles(
 }
 
 /** 撤销回快照；冲突（用户手改导致 patch 对不上）reject，前缀 apply-conflict。
- *  paths 给定时只回滚这些仓库相对路径（检查点卡逐文件「回滚」的兜底通道）。 */
+ *  paths 给定时只回滚这些仓库相对路径（检查点卡逐文件「回滚」的兜底通道）。
+ *  toHash 给定时回放 base→after 的结算刻 patch；缺省 = v1 老条目当前工作区语义。 */
 export async function gitCheckpointRestore(
   cwd: string,
   hash: string,
   paths?: readonly string[],
+  toHash?: string,
 ): Promise<boolean> {
   if (!isDesktop()) throw NOT_ON_WEB;
   await invoke("git_checkpoint_restore", {
     cwd,
     hash,
     ...(paths && paths.length > 0 ? { paths: [...paths] } : {}),
+    ...(toHash ? { toHash } : {}),
   });
   return true;
 }

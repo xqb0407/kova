@@ -211,6 +211,7 @@ export const zhChat = {
     deleteTitle: "删除对话？",
     deleteDesc: "将永久删除「{title}」及其全部消息记录，此操作无法撤销。",
     projectEmptyHint: "还没有会话，点击新建",
+    projectSessionsPinned: "会话已置顶，可在上方查看",
     delegatedBadge: "由其他会话派发",
   },
   workspaceDialog: {

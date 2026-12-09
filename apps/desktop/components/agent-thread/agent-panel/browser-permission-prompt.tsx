@@ -135,7 +135,7 @@ export const BrowserPermissionPrompt: FC = () => {
             <span className="text-muted-foreground"> 请求使用 </span>
             <span className="font-medium">{permissionLabel(request)}</span>
           </p>
-          <p className="text-muted-foreground/70">
+          <p className="text-muted-foreground">
             {remaining}s 后自动拒绝；自动化操作期间该请求会被直接拒绝。
           </p>
         </div>

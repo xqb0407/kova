@@ -25,8 +25,18 @@ import {
 import { noteSkillLoaded } from "../secrets/secrets";
 import type { ExternalDir } from "pi-protocol";
 import { truncateUtf8 } from "../utils/text";
+import { logErr } from "../log";
 
 export const SKILL_USE_TOOL_NAME = "use_skill";
+
+/** use_skill 加载成功后的回调载荷：浏览器工具按技能加载重建工具表用。 */
+export type SkillLoadedInfo = {
+  name: string;
+  qualifiedName?: string;
+};
+
+export type SkillLoadedCallback = (info: SkillLoadedInfo) => void | Promise<void>;
+
 
 /** 技能正文的字节上限：超出截断并告知模型，防止一份超大技能撑爆上下文 */
 export const MAX_SKILL_BODY_BYTES = 100_000;
@@ -57,6 +67,8 @@ export function buildSkillUseTool(
   threadId: string,
   /** 会话外部目录（运行期读 run）：外部技能也出现在目录里，必须能按名加载 */
   getExternalDirs?: () => readonly ExternalDir[],
+  /** 正文加载成功后的回调：用于按技能重建工具表（浏览器注册门控）。 */
+  onSkillLoaded?: SkillLoadedCallback,
 ): AgentTool {
   return {
     name: SKILL_USE_TOOL_NAME,
@@ -156,14 +168,30 @@ export function buildSkillUseTool(
           : content,
       ].join("\n");
       // 台账登记：本线程加载过哪些技能 = 密钥注入的另一半判定条件
-      // （用户把密钥绑定给技能，只有该技能真的进了上下文才注入）
-      noteSkillLoaded(threadId, parsed.draft.name);
-      return textResult(text, {
+      // （用户把密钥绑定给技能，只有该技能真的进了上下文才注入）；同时记
+      // 文件路径，浏览器门控据此区分同名插件/工作区技能与系统内置技能。
+      noteSkillLoaded(threadId, parsed.draft.name, hit.path);
+      let callbackWarning: string | null = null;
+      try {
+        await onSkillLoaded?.({
+          name: parsed.draft.name,
+          ...(hit.qualifiedName ? { qualifiedName: hit.qualifiedName } : {}),
+        });
+      } catch (err) {
+        // 回调失败不能让技能正文丢失：正文已经读到，下一次 use_skill 可重试。
+        // 但必须让模型知道依赖工具可能没刷新，否则它会继续调用不存在的工具。
+        logErr("skill-use: onSkillLoaded callback failed:", err);
+        callbackWarning =
+          "工具表刷新失败：技能正文已加载，但依赖该技能的工具（例如 browser_*）可能仍未出现；请重试 use_skill 或检查日志。";
+      }
+      const finalText = callbackWarning ? `${text}\n\n${callbackWarning}` : text;
+      return textResult(finalText, {
         name: parsed.draft.name,
         ...(hit.qualifiedName ? { qualifiedName: hit.qualifiedName } : {}),
         path: hit.path,
         scope: hit.scope,
         ...(truncated ? { truncated: true } : {}),
+        ...(callbackWarning ? { refreshWarning: true } : {}),
       });
     },
   };

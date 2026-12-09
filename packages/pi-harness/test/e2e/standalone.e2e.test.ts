@@ -192,6 +192,8 @@ describe("standalone e2e", () => {
       );
       const dataDir = agent.dataDir!;
       expect(dataDir).toBe(join(agent.root, "standalone-data"));
+      // standalone 没有内置浏览器工具：启动时不应 seed 浏览器技能
+      expect(existsSync(join(dataDir, "skills", "control-browser", "SKILL.md"))).toBe(false);
       writeTarget = join(agent.workspace, "hello.txt");
 
       await agent.harness.prompt({
@@ -264,11 +266,55 @@ describe("standalone e2e", () => {
       for (const name of NO_DESKTOP_UI_TOOLS) {
         expect(names).toContain(name);
       }
-      expect(names.some((name) => name.startsWith("browser_"))).toBe(true);
+      // 浏览器工具由内置 control-browser 技能门控：非 standalone 模式虽然
+      // 保留桌面工具，但技能 seed 后默认先不注册 browser_*，等 use_skill 加载。
+      expect(names.some((name) => name.startsWith("browser_"))).toBe(false);
+      expect(names).toContain("use_skill");
       // 没走 standalone：没有 --data-dir 推导出的目录，数据仍在脚手架钉的临时目录
       expect(agent.dataDir).toBeUndefined();
       expect(existsSync(join(agent.root, "state.db"))).toBe(true);
       expect(existsSync(join(agent.root, "standalone-data"))).toBe(false);
+    },
+    60_000,
+  );
+
+  test(
+    "浏览器技能门控：use_skill 加载 control-browser 后下一轮工具表出现 browser_*",
+    async () => {
+      let sawBrowserTools = false;
+      const agent = track(
+        await bootAgentSession({
+          threadId: "t-browser-skill-rebuild",
+          prefix: "kova-browser-skill-e2e-",
+          localTools: true,
+          router: (body) => {
+            const names = toolNamesOf(body);
+            // 标题总结等旁路请求没有工具表：回文本，不能塞 tool_calls。
+            if (names.length === 0) return { kind: "text", text: "旁路。" };
+            if (lastMessageIsToolResult(body)) {
+              sawBrowserTools = names.includes("browser_navigate");
+              return { kind: "text", text: "浏览器工具已就绪。" };
+            }
+            return { kind: "tool", name: "use_skill", args: { name: "control-browser" } };
+          },
+        }),
+      );
+
+      await agent.harness.prompt({
+        threadId: "t-browser-skill-rebuild",
+        sessionId: agent.sessionId,
+        cwd: agent.workspace,
+        text: "加载内置浏览器技能",
+      });
+
+      const mainRequests = agent.mock.requests.filter(
+        (body) => toolNamesOf(body).length > 0,
+      );
+      expect(mainRequests.length).toBeGreaterThanOrEqual(2);
+      expect(toolNamesOf(mainRequests[0]!)).toContain("use_skill");
+      expect(toolNamesOf(mainRequests[0]!)).not.toContain("browser_navigate");
+      expect(toolNamesOf(mainRequests[1]!)).toContain("browser_navigate");
+      expect(sawBrowserTools).toBe(true);
     },
     60_000,
   );
@@ -566,6 +612,7 @@ describe("standalone e2e", () => {
       const line = await readLineUntil(child, (l) => l.includes('"pong"'), 20_000);
       expect(JSON.parse(line)).toMatchObject({ id: "lib-1", type: "pong" });
       expect(existsSync(join(dataDir, "state.db"))).toBe(true);
+      expect(existsSync(join(dataDir, "skills", "control-browser", "SKILL.md"))).toBe(false);
     });
 
     test("mode: acp + dataDir：initialize 有响应，数据落在 dataDir 且压过 argv 里的 --data-dir", async () => {
@@ -594,6 +641,7 @@ describe("standalone e2e", () => {
       expect(JSON.parse(line)).toMatchObject({ jsonrpc: "2.0", id: 1, result: { protocolVersion: 1 } });
       expect(existsSync(join(dataDir, "state.db"))).toBe(true);
       expect(existsSync(join(decoy, "state.db"))).toBe(false);
+      expect(existsSync(join(dataDir, "skills", "control-browser", "SKILL.md"))).toBe(false);
     });
   });
 });

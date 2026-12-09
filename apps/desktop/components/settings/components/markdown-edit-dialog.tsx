@@ -73,16 +73,16 @@ const MarkdownEditDialog: FC<{
           onValueChange={(v) => setTab(String(v))}
           className="min-h-0 min-w-0 flex-1 px-6 pt-4"
         >
-          <TabsList className="h-8 w-fit p-[3px]">
+          <TabsList variant="line" className="h-8 w-fit p-[3px]">
             <TabsTrigger
               value="edit"
-              className="rounded-full px-3 py-0 text-ui leading-5"
+              className="px-3 py-0 text-ui leading-5"
             >
               编辑
             </TabsTrigger>
             <TabsTrigger
               value="preview"
-              className="rounded-full px-3 py-0 text-ui leading-5"
+              className="px-3 py-0 text-ui leading-5"
             >
               预览
             </TabsTrigger>

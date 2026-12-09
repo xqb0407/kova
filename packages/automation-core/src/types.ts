@@ -16,11 +16,27 @@ export type ScheduledTaskModelConfig = {
   authProfileId?: string;
   reasoning?: boolean;
 };
+/** 运行历史条目的触发来源。'schedule' 覆盖 cron/interval/once 定时触发，
+ *  'manual' 是用户点「立即运行」或测试触发；其余是事件触发器类型。 */
+export type ScheduledTaskRunTrigger =
+  | 'schedule'
+  | 'manual'
+  | 'webhook'
+  | 'file'
+  | 'git'
+  | 'im'
+  | 'connector';
+
 export type ScheduledTaskRunHistoryEntry = {
   id: string;
   /** 'queued' = 本地扩展（M4.3）：全局并发闸排队中，拿到槽位后原位升级为 running */
   status: ScheduledTaskStatus | 'paused' | 'resumed' | 'queued';
   createdAt: string;
+  /** —— 本地扩展（运行记录时间线）：成功/失败结算时刻，用于展示耗时 ——
+   *  running / queued 条目没有；旧记录也可能缺失（按无耗时展示） */
+  finishedAt?: string;
+  /** —— 本地扩展（运行记录时间线）：触发来源；旧记录与暂停/恢复事件没有 —— */
+  trigger?: ScheduledTaskRunTrigger;
   sessionId?: string;
   message?: string;
 };
@@ -147,7 +163,13 @@ export interface TaskScheduler {
     entryIds: string[] | 'all',
     scope?: TaskSchedulerScope,
   ): Promise<ScheduledTask | undefined>;
-  runNow(taskId: string, scope?: TaskSchedulerScope): Promise<ScheduledTask | undefined>;
+  /** —— 本地扩展（运行记录时间线）：立即运行。source 默认 manual；
+   *  启动补跑（runtime catch-up）传 'schedule'，让历史里的触发来源仍是定时 —— */
+  runNow(
+    taskId: string,
+    scope?: TaskSchedulerScope,
+    source?: 'manual' | 'schedule',
+  ): Promise<ScheduledTask | undefined>;
   /** 本地扩展（L1，见 NOTICE.md）：带触发来源立即运行（事件触发入口）。 */
   runWithContext(
     taskId: string,

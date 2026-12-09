@@ -106,11 +106,11 @@ export function CrashFallback({
   return (
     <div
       className={
-        "text-muted-foreground/70 flex h-full flex-col items-center justify-center gap-3 px-6 text-center " +
+        "text-muted-foreground flex h-full flex-col items-center justify-center gap-3 px-6 text-center " +
         (className ?? "")
       }
     >
-      <AlertTriangleIcon className="text-destructive/70 size-6 shrink-0" />
+      <AlertTriangleIcon className="text-destructive size-6 shrink-0" />
       <p className="text-foreground/80 text-sm font-medium">{title}</p>
       <p className="max-w-sm text-xs leading-relaxed">
         这块界面出了点问题，不影响其他部分。可以先重试，不行再看日志。
@@ -136,7 +136,7 @@ export function CrashFallback({
         ) : null}
       </div>
       {copy === "failed" ? (
-        <p className="text-destructive/80 max-w-sm text-xs">
+        <p className="text-destructive max-w-sm text-xs">
           浏览器拒绝了剪贴板访问，详情请改看日志。
         </p>
       ) : null}

@@ -101,7 +101,7 @@ export const DesignThemePicker: FC = () => {
           <button
             type="button"
             data-slot="aui-composer-design-theme"
-            aria-label="Design theme"
+            aria-label="设计主题"
             title="本会话的设计主题"
             className={cn(
               "text-muted-foreground hover:text-foreground hover:bg-muted inline-flex h-7 max-w-44 items-center gap-1.5 rounded-lg px-2.5 text-sm transition-colors @max-2xl:px-2",

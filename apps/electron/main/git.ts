@@ -8,6 +8,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -36,7 +37,8 @@ const MAX_DIFF_TOTAL_BYTES = 1024 * 1024;
 const MAX_DIFF_FILES = 200;
 const MAX_SHOW_BYTES = 1024 * 1024;
 const CHECKPOINT_REF_PREFIX = "refs/kova";
-const CHECKPOINT_KEEP = 20;
+/** v2 每轮 base + after 两个 ref；40 = 20 轮，与 localStore 的 MAX_ENTRIES 对齐 */
+const CHECKPOINT_KEEP = 40;
 const SHADOW_EXCLUDE_MARKER = "# kova-checkpoint-excludes";
 const SHADOW_EXCLUDES =
   "node_modules/\n.next/\nnuxt/\ndist/\nbuild/\nout/\ntarget/\n__pycache__/\nvendor/\n";
@@ -343,6 +345,25 @@ async function showImpl(cwd: string, reference: string, path: string): Promise<a
   return { content, truncated, binary };
 }
 
+/**
+ * 影子仓库快照里的文件内容（检查点审查整文件水合用）。
+ * 用户的真实仓库没有这些 commit，不能走 showImpl 的 userGit。
+ */
+async function checkpointShowImpl(
+  dir: string,
+  hash: string,
+  path: string,
+): Promise<any> {
+  checkHash(hash);
+  const scope = checkpointScope([path]);
+  if (!scope || scope.length !== 1) throw new Error("bad-path");
+  const o = await gitRun(["--git-dir", dir, "show", `${hash}:${scope[0]}`]);
+  if (!o.ok) throw new Error(`git-show-failed: ${o.stderr}`);
+  const binary = o.stdout.includes(0);
+  const [content, truncated] = binary ? ["", false] : capShow(o.stdout.toString("utf8"));
+  return { content, truncated, binary };
+}
+
 async function worktreeReadImpl(cwd: string, path: string): Promise<any> {
   await ensureRepo(cwd);
   const rel = normalize(path);
@@ -555,11 +576,27 @@ async function commitCheckpointTree(dir: string, work: string, tree: string, tag
 }
 
 /**
- * 结算刻存档的撤销 patch：restore 只对非共享轮次开放（共享轮次整轮撤销
- * 已禁用），所以 patch 始终是整仓 diff，不需要按 paths 分键。
+ * 结算刻存档的撤销 patch：v2 的 patch 是 `base → after` 的两端静态 diff，
+ * 同一个 base hash 可能被多轮复用（净零改动时 after 复用父 commit），
+ * 所以键必须带 afterHash；v1 老条目仍用 base hash 单键。
  */
-function patchFilePath(dir: string, hash: string): string {
-  return join(dir, "kova-patches", `${hash}.patch`);
+function patchFilePath(dir: string, hash: string, afterHash?: string | null): string {
+  const suffix = afterHash ? `-${afterHash}` : "";
+  return join(dir, "kova-patches", `${hash}${suffix}.patch`);
+}
+
+/** 删掉某个 base hash 名下所有 patch（含 v1 单键与 v2 多 after 键） */
+function removePatchesForBase(dir: string, hash: string): void {
+  const patches = join(dir, "kova-patches");
+  try {
+    for (const name of readdirSync(patches)) {
+      if (name === `${hash}.patch` || name.startsWith(`${hash}-`)) {
+        rmSync(join(patches, name), { force: true });
+      }
+    }
+  } catch {
+    /* ignore：目录不存在/不可读 */
+  }
 }
 
 async function pruneCheckpoints(dir: string, keepRef: string, entries: [string, string][]): Promise<void> {
@@ -571,7 +608,7 @@ async function pruneCheckpoints(dir: string, keepRef: string, entries: [string, 
     doomed -= 1;
     await gitRun(shadowGit(dir, ".", ["update-ref", "-d", r]));
     try {
-      rmSync(patchFilePath(dir, h), { force: true });
+      removePatchesForBase(dir, h);
     } catch {
       /* ignore */
     }
@@ -672,17 +709,22 @@ async function checkpointFilesImpl(
   hash: string,
   scope: string[] | null = null,
   savePatch = true,
+  toHash: string | null = null,
 ): Promise<any> {
   // 空作用域 = 本轮没有任何归属文件：不跑 git，也不落 patch
   if (scope && scope.length === 0) return { files: [], truncated: false };
-  try {
-    await shadowAdd(dir, work);
-  } catch (e: any) {
-    throw new Error(`snapshot-stage-failed: ${e?.message ?? e}`);
+  if (toHash) checkHash(toHash);
+  // v2：base → after 两端静态快照。**不能** shadowAdd：读路径一旦把当前
+  // 工作区灌进影子索引，旧条目就会把后来别的会话改动算进本轮 diff。
+  if (!toHash) {
+    try {
+      await shadowAdd(dir, work);
+    } catch (e: any) {
+      throw new Error(`snapshot-stage-failed: ${e?.message ?? e}`);
+    }
   }
-  // 顺带持久化"当前时刻"的全量 binary diff（restore 的回放依据）。
-  // savePatch=false 供卡片展开/审查等只读路径：它们不能覆盖结算刻存档，
-  // 否则用户在之后手改文件会让 patch 变成"当前工作区"版本，撤销静默丢改动。
+  // 顺带持久化结算刻的全量 binary diff（restore 的回放依据）。
+  // savePatch=false 供卡片展开/审查等只读路径：它们不能覆盖结算刻存档。
   // scope 有值时是共享轮次（整轮撤销已禁用），也不落 patch。
   if (savePatch && !scope) {
     try {
@@ -694,13 +736,14 @@ async function checkpointFilesImpl(
           "core.quotePath=false",
           "diff",
           hash,
+          ...(toHash ? [toHash] : []),
           "--binary",
           "--no-color",
           "--no-ext-diff",
         ]),
       );
       if (d.ok && d.stdout.length <= MAX_PATCH_FILE_BYTES) {
-        const pf = patchFilePath(dir, hash);
+        const pf = patchFilePath(dir, hash, toHash);
         mkdirSync(join(dir, "kova-patches"), { recursive: true });
         writeFileSync(pf, d.stdout);
       }
@@ -709,7 +752,14 @@ async function checkpointFilesImpl(
     }
   }
   const ns = await gitRun(
-    shadowGit(dir, work, ["diff", hash, "--name-status", "-z", ...scopeArgs(scope)]),
+    shadowGit(dir, work, [
+      "diff",
+      hash,
+      ...(toHash ? [toHash] : []),
+      "--name-status",
+      "-z",
+      ...scopeArgs(scope),
+    ]),
   );
   if (!ns.ok) throw new Error(`snapshot-diff-failed: ${ns.stderr}`);
   const list = parseNameStatusZ(ns.stdout);
@@ -736,7 +786,16 @@ async function checkpointFilesImpl(
       files.push(entry("", 0, 0, false));
       continue;
     }
-    const rest = ["diff", hash, "--no-color", "--unified=3", "--no-ext-diff", "--", `:(literal)${path}`];
+    const rest = [
+      "diff",
+      hash,
+      ...(toHash ? [toHash] : []),
+      "--no-color",
+      "--unified=3",
+      "--no-ext-diff",
+      "--",
+      `:(literal)${path}`,
+    ];
     if (old) rest.push(`:(literal)${old}`);
     const d = await gitRun(shadowGit(dir, work, rest));
     if (!d.ok) {
@@ -762,17 +821,28 @@ async function checkpointNameStatusImpl(
   work: string,
   hash: string,
   scope: string[] | null = null,
+  toHash: string | null = null,
 ): Promise<{
   files: { path: string; oldPath: string | null; status: string }[];
 }> {
   if (scope && scope.length === 0) return { files: [] };
-  try {
-    await shadowAdd(dir, work);
-  } catch (e: any) {
-    throw new Error(`snapshot-stage-failed: ${e?.message ?? e}`);
+  if (toHash) checkHash(toHash);
+  if (!toHash) {
+    try {
+      await shadowAdd(dir, work);
+    } catch (e: any) {
+      throw new Error(`snapshot-stage-failed: ${e?.message ?? e}`);
+    }
   }
   const ns = await gitRun(
-    shadowGit(dir, work, ["diff", hash, "--name-status", "-z", ...scopeArgs(scope)]),
+    shadowGit(dir, work, [
+      "diff",
+      hash,
+      ...(toHash ? [toHash] : []),
+      "--name-status",
+      "-z",
+      ...scopeArgs(scope),
+    ]),
   );
   if (!ns.ok) throw new Error(`snapshot-diff-failed: ${ns.stderr}`);
   return {
@@ -795,9 +865,10 @@ async function restoreImpl(
   work: string,
   hash: string,
   paths?: readonly string[],
+  toHash?: string | null,
 ): Promise<void> {
   const only = paths && paths.length > 0 ? [...paths] : null;
-  const pf = patchFilePath(dir, hash);
+  const pf = patchFilePath(dir, hash, toHash);
   let patch: Buffer;
   /** 逐文件回滚后要回写的剩余存档（null = 无缓存/无需回写） */
   let remainingPatch: Buffer | null = null;
@@ -816,15 +887,18 @@ async function restoreImpl(
       // 让后续逐文件/整轮撤销退化成现算 diff（运行后的手改被静默退回）
       remainingPatch = excludePatchSections(cached, only);
     } else {
-      try {
-        await shadowAdd(dir, work);
-      } catch (e: any) {
-        throw new Error(`snapshot-stage-failed: ${e?.message ?? e}`);
+      if (!toHash) {
+        try {
+          await shadowAdd(dir, work);
+        } catch (e: any) {
+          throw new Error(`snapshot-stage-failed: ${e?.message ?? e}`);
+        }
       }
       const d = await gitRun(
         shadowGit(dir, work, [
           "diff",
           hash,
+          ...(toHash ? [toHash] : []),
           "--binary",
           "--no-color",
           "--no-ext-diff",
@@ -861,12 +935,23 @@ async function restoreImpl(
   try {
     patch = readFileSync(pf);
   } catch {
-    try {
-      await shadowAdd(dir, work);
-    } catch (e: any) {
-      throw new Error(`snapshot-stage-failed: ${e?.message ?? e}`);
+    if (!toHash) {
+      try {
+        await shadowAdd(dir, work);
+      } catch (e: any) {
+        throw new Error(`snapshot-stage-failed: ${e?.message ?? e}`);
+      }
     }
-    const d = await gitRun(shadowGit(dir, work, ["diff", hash, "--binary", "--no-color", "--no-ext-diff"]));
+    const d = await gitRun(
+      shadowGit(dir, work, [
+        "diff",
+        hash,
+        ...(toHash ? [toHash] : []),
+        "--binary",
+        "--no-color",
+        "--no-ext-diff",
+      ]),
+    );
     if (!d.ok) throw new Error(`snapshot-diff-failed: ${d.stderr}`);
     patch = d.stdout;
   }
@@ -1056,16 +1141,23 @@ export function setupGitCommands(register: (name: string, fn: (args: any) => any
     const checkpoint = typeof a.checkpoint === "string" && a.checkpoint ? a.checkpoint : null;
     if (!checkpoint) return diffHeadImpl(r.run);
     checkHash(checkpoint);
+    const toHash = typeof a.toHash === "string" && a.toHash ? a.toHash : null;
+    if (toHash) checkHash(toHash);
     const sd = shadowDirFor(r.key);
     if (!existsSync(join(sd, "HEAD"))) throw new Error("no-checkpoint");
     const e = await gitRun(["--git-dir", sd, "cat-file", "-e", `${checkpoint}^{commit}`]);
     if (!e.ok) throw new Error("no-checkpoint");
+    if (toHash) {
+      const t = await gitRun(["--git-dir", sd, "cat-file", "-e", `${toHash}^{commit}`]);
+      if (!t.ok) throw new Error("no-checkpoint");
+    }
     return checkpointFilesImpl(
       sd,
       r.run,
       checkpoint,
       checkpointScope(a.paths),
       a.snapshot === true,
+      toHash,
     );
   });
 
@@ -1074,16 +1166,40 @@ export function setupGitCommands(register: (name: string, fn: (args: any) => any
     const r = await resolveWorkspace(String(a.cwd));
     const hash = String(a.hash ?? "");
     checkHash(hash);
+    const toHash = typeof a.toHash === "string" && a.toHash ? a.toHash : null;
+    if (toHash) checkHash(toHash);
     const sd = shadowDirFor(r.key);
     if (!existsSync(join(sd, "HEAD"))) throw new Error("no-checkpoint");
     const e = await gitRun(["--git-dir", sd, "cat-file", "-e", `${hash}^{commit}`]);
     if (!e.ok) throw new Error("no-checkpoint");
-    return checkpointNameStatusImpl(sd, r.run, hash, checkpointScope(a.paths));
+    if (toHash) {
+      const t = await gitRun(["--git-dir", sd, "cat-file", "-e", `${toHash}^{commit}`]);
+      if (!t.ok) throw new Error("no-checkpoint");
+    }
+    return checkpointNameStatusImpl(
+      sd,
+      r.run,
+      hash,
+      checkpointScope(a.paths),
+      toHash,
+    );
   });
 
   register("git_show", async (a) => {
     const r = await resolveWorkspace(String(a.cwd));
     return showImpl(r.run, String(a.reference), String(a.path));
+  });
+
+  // 检查点审查整文件水合：从影子仓库的 base/after 快照读 blob
+  register("git_checkpoint_show", async (a) => {
+    const r = await resolveWorkspace(String(a.cwd));
+    const hash = String(a.hash ?? "");
+    checkHash(hash);
+    const sd = shadowDirFor(r.key);
+    if (!existsSync(join(sd, "HEAD"))) throw new Error("no-checkpoint");
+    const e = await gitRun(["--git-dir", sd, "cat-file", "-e", `${hash}^{commit}`]);
+    if (!e.ok) throw new Error("no-checkpoint");
+    return checkpointShowImpl(sd, hash, String(a.path));
   });
 
   register("git_worktree_read", async (a) => {
@@ -1118,15 +1234,25 @@ export function setupGitCommands(register: (name: string, fn: (args: any) => any
     await ensureRepo(r.run);
     const hash = String(a.hash);
     checkHash(hash);
+    const toHash = typeof a.toHash === "string" && a.toHash ? a.toHash : null;
+    if (toHash) checkHash(toHash);
     const sd = shadowDirFor(r.key);
     if (!existsSync(join(sd, "HEAD"))) throw new Error("no-checkpoint");
+    const e = await gitRun(["--git-dir", sd, "cat-file", "-e", `${hash}^{commit}`]);
+    if (!e.ok) throw new Error("no-checkpoint");
+    if (toHash) {
+      const t = await gitRun(["--git-dir", sd, "cat-file", "-e", `${toHash}^{commit}`]);
+      if (!t.ok) throw new Error("no-checkpoint");
+    }
     // paths = 逐文件回滚（检查点卡每行的「回滚」）；缺省整轮恢复
     const paths = Array.isArray(a.paths)
       ? a.paths.filter(
           (p: unknown): p is string => typeof p === "string" && p.length > 0,
         )
       : undefined;
-    await withCwdLock(r.key, () => restoreImpl(sd, r.run, hash, paths));
+    await withCwdLock(r.key, () =>
+      restoreImpl(sd, r.run, hash, paths, toHash),
+    );
     emitChanged(r.run);
     return { restored: true };
   });

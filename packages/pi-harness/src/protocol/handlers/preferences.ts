@@ -116,7 +116,7 @@ import {
 } from "../../observability/observability";
 import { probeOtlpEndpoint } from "../../observability/otlp-exporter";
 import { aggregateUsageStats } from "../../model/usage-stats";
-import { readLiveRun, readTraceRuns } from "../trace";
+import { readLiveRun, readTraceRuns, stripTraceRunDetail } from "../trace";
 import { maskApiKey } from "../payloads";
 import type { CommandHandler } from "../command";
 
@@ -234,7 +234,14 @@ export const handlers: Record<string, CommandHandler> = {
     if (!traceSession) throw new Error("trace_query: sessionId is required");
     const limit =
       typeof msg.limit === "number" && msg.limit > 0 ? Math.min(msg.limit, 200) : 50;
-    send({ id: reqId, type: "trace_query", runs: readTraceRuns(traceSession, limit) });
+    const runs = readTraceRuns(traceSession, limit);
+    // detail:false 供只要元数据的轻量查询（如输出速度）：去掉 span 正文，
+    // 避免把单 run 最多 1MB 的请求/回复内容跨进程搬运
+    send({
+      id: reqId,
+      type: "trace_query",
+      runs: msg.detail === false ? runs.map(stripTraceRunDetail) : runs,
+    });
   },
 
   /**

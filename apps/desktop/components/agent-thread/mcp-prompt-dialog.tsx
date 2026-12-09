@@ -111,7 +111,7 @@ export const McpPromptDialog: FC = () => {
                 {arg.required ? <span className="text-destructive ml-0.5">*</span> : null}
               </span>
               {arg.description ? (
-                <span className="text-muted-foreground text-3xs leading-4">{arg.description}</span>
+                <span className="text-muted-foreground text-2xs leading-4">{arg.description}</span>
               ) : null}
               <Input
                 value={values[arg.name] ?? ""}
@@ -137,7 +137,7 @@ export const McpPromptDialog: FC = () => {
           <Button variant="ghost" onClick={close} disabled={busy}>
             {t("chat.mcpPrompt.cancel")}
           </Button>
-          <Button onClick={() => void submit()} disabled={busy || missing.length > 0}>
+          <Button aria-busy={busy || undefined} onClick={() => void submit()} disabled={busy || missing.length > 0}>
             {busy ? <Loader2Icon className="size-3.5 animate-spin" /> : null}
             {t("chat.mcpPrompt.insert")}
           </Button>

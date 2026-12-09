@@ -125,7 +125,7 @@ const FileCard: FC<{ group: FileChangeGroup; focused?: boolean }> = ({
             {base}
           </span>
           {dir ? (
-            <span className="block truncate font-mono text-xs text-muted-foreground/70">
+            <span className="block truncate font-mono text-xs text-muted-foreground">
               {dir}
             </span>
           ) : null}

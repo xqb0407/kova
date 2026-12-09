@@ -177,7 +177,7 @@ export function ConnectScreen({
                 <span className="text-sm leading-none font-semibold tracking-tight">
                   Kova
                 </span>
-                <span className="mt-1.5 text-3xs leading-none text-muted-foreground">
+                <span className="mt-1.5 text-2xs leading-none text-muted-foreground">
                   {t("remote.connect.brandTag")}
                 </span>
               </div>
@@ -202,7 +202,7 @@ export function ConnectScreen({
               />
             </div>
 
-            <p className="relative mt-2 flex items-start gap-2 text-2xs leading-relaxed text-muted-foreground/80">
+            <p className="relative mt-2 flex items-start gap-2 text-2xs leading-relaxed text-muted-foreground">
               <ShieldCheck className="mt-px size-3.5 shrink-0" strokeWidth={1.8} />
               <span>{t("remote.connect.securityNote")}</span>
             </p>
@@ -222,7 +222,7 @@ export function ConnectScreen({
                 <h2 className="text-sm font-semibold">
                   {t("remote.connect.formTitle")}
                 </h2>
-                <span className="rounded-md border border-border/70 px-1.5 py-0.5 font-mono text-3xs tracking-wide text-muted-foreground/70">
+                <span className="rounded-md border border-border/70 px-1.5 py-0.5 font-mono text-3xs tracking-wide text-muted-foreground">
                   ws / wss
                 </span>
               </div>
@@ -234,7 +234,7 @@ export function ConnectScreen({
                 <InputGroup className="h-11 rounded-xl border border-border/70 bg-muted/40 px-0 focus-within:border-ring/50 focus-within:bg-background focus-within:ring-3 focus-within:ring-ring/10">
                   <InputGroupAddon
                     align="inline-start"
-                    className="pr-0 pl-3.5 text-muted-foreground/80"
+                    className="pr-0 pl-3.5 text-muted-foreground"
                   >
                     <Server className="size-4" strokeWidth={1.8} />
                   </InputGroupAddon>
@@ -257,7 +257,7 @@ export function ConnectScreen({
                     className="h-full pr-3.5 font-mono text-ui"
                   />
                 </InputGroup>
-                <FieldDescription className="min-h-4 text-2xs leading-4 text-muted-foreground/80">
+                <FieldDescription className="min-h-4 text-2xs leading-4 text-muted-foreground">
                   {autoAddress ? t("remote.connect.autoFilled") : ""}
                 </FieldDescription>
               </Field>
@@ -267,7 +267,7 @@ export function ConnectScreen({
                   <FieldLabel className="text-ui">
                     {t("remote.connect.pairCode")}
                   </FieldLabel>
-                  <span className="text-3xs text-muted-foreground/70">
+                  <span className="text-2xs text-muted-foreground">
                     {t("remote.connect.codePlaceholder")}
                   </span>
                 </div>
@@ -320,7 +320,7 @@ export function ConnectScreen({
                 )}
               </Button>
 
-              <p className="flex items-start gap-1.5 border-t border-border/60 pt-4 text-3xs leading-relaxed text-muted-foreground/70">
+              <p className="flex items-start gap-1.5 border-t border-border/60 pt-4 text-2xs leading-relaxed text-muted-foreground">
                 <ClipboardPaste className="mt-px size-3.5 shrink-0" strokeWidth={1.8} />
                 <span>{t("remote.connect.pasteHint")}</span>
               </p>
@@ -328,7 +328,7 @@ export function ConnectScreen({
           </section>
         </div>
 
-        <p className="mt-5 text-center font-mono text-3xs tracking-[0.3em] text-muted-foreground/45 uppercase">
+        <p className="mt-5 text-center font-mono text-3xs tracking-[0.3em] text-muted-foreground uppercase">
           Kova Remote
         </p>
       </div>

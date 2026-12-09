@@ -154,7 +154,7 @@ export const ArtifactRow = memo(function ArtifactRow({
         {query ? <Highlight text={hit.name} query={query} /> : hit.name}
         {/* 根目录产物 rel 就等于文件名，再铺一遍只是重复噪音 */}
         {hit.rel !== hit.name ? (
-          <span className="ms-2 text-xs text-muted-foreground/70">
+          <span className="ms-2 text-xs text-muted-foreground">
             {hit.rel}
           </span>
         ) : null}
@@ -246,7 +246,7 @@ export const HistoryRow = memo(function HistoryRow({
     >
       <HistoryIcon className={iconClassName(active)} />
       <span className="min-w-0 flex-1 truncate">{query}</span>
-      <ChevronRightIcon className="size-3 shrink-0 text-muted-foreground/60" />
+      <ChevronRightIcon className="size-3 shrink-0 text-muted-foreground" />
     </button>
   );
 });

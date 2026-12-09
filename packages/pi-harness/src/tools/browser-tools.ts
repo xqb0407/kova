@@ -154,13 +154,10 @@ export function buildBrowserTools(threadId: string): AgentTool[] {
       "Drive the built-in browser panel (the one the user can see) to a URL and return a " +
         "structured DOM snapshot of the rendered page. Workflow: browser_navigate → read the " +
         "snapshot → act on elements by ref (browser_click / browser_type); every action returns " +
-        "a fresh snapshot and refs from older snapshots become stale. This executes JavaScript " +
-        "and reflects the post-render DOM — use it when WebFetch is not enough. Redirects " +
-        "(http→https, login pages) are normal results; the output notes the final URL. " +
-        "IMPORTANT: to view a local HTML file you wrote, pass a file:// URL for a file INSIDE " +
-        "the workspace (trusted roots only; copy it there first) — do NOT start a local HTTP " +
-        "server for it. If the snapshot comes back empty, the page draws with canvas/WebGL and " +
-        "has no accessible elements — that is a real answer, not a failure. " +
+        "a fresh snapshot and refs from older snapshots become stale. Redirects (http→https, " +
+        "login pages) are normal results; the output notes the final URL. If the snapshot comes " +
+        "back empty, the page draws with canvas/WebGL and has no accessible elements — that is " +
+        "a real answer, not a failure. " +
         (pixelShot
           ? "Call browser_shot to see the picture instead of re-running the snapshot."
           : "Report that it has no accessible elements instead of claiming the page is blank."),

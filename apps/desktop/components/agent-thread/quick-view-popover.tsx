@@ -314,7 +314,7 @@ const SideChatsSection: FC<{ threadId: string }> = ({ threadId }) => {
                     <span className="min-w-0 flex-1 truncate">
                       {side.name || "辅助会话"}
                     </span>
-                    <span className="text-muted-foreground/70 shrink-0 text-[0.6875rem] tabular-nums">
+                    <span className="text-muted-foreground shrink-0 text-[0.6875rem] tabular-nums">
                       {side.modified.slice(5, 16).replace("T", " ")}
                     </span>
                   </button>
@@ -972,7 +972,7 @@ const ArtifactGroup: FC<{
   cwd: string | null;
 }> = ({ label, artifacts, cwd }) => (
   <div className="pb-1">
-    <div className="text-muted-foreground/80 px-1.5 pt-1 pb-0.5 text-2xs">{label}</div>
+    <div className="text-muted-foreground px-1.5 pt-1 pb-0.5 text-2xs">{label}</div>
     <ul>
       {artifacts.map((artifact) => (
         <ArtifactRowItem key={artifact.toolCallId} artifact={artifact} cwd={cwd} />

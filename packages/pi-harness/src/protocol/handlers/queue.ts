@@ -14,7 +14,7 @@ import {
   steerIntoActiveRun,
 } from "../prompt-pipeline";
 import { inlineQueueAttachment, queueAttachments } from "../prompt-attachments";
-import { logErr } from "../../log";
+import { logAt, logErr } from "../../log";
 import { running } from "../../sessions/sessions";
 import {
   cancelAllEntries,
@@ -27,6 +27,7 @@ import {
   pauseQueue,
   popFrontForDispatch,
   promoteEntry,
+  queueSnapshot,
   rebroadcastAllQueueStates,
   resumeQueue,
   steerOutEntry,
@@ -83,6 +84,15 @@ export const handlers: Record<string, CommandHandler> = {
       send({ id: reqId, type: "queue_promoted", requestId });
       return;
     }
+    // 诊断：promote 会中止当前轮（run_state 记 superseded），此前没有留痕，
+    // 「消息为什么突然不排队了」只能靠猜。记线程、turn 与队列长度。
+    const active = running.get(entry.threadId);
+    logAt(
+      "event",
+      `queue promote: thread=${entry.threadId} requestId=${requestId} ` +
+        `queueLen=${queueSnapshot(entry.threadId).length} busy=${isTurnBusy(entry.threadId)} ` +
+        `turn=${active?.turnId ?? "-"}`,
+    );
     if (isQueuePaused(entry.threadId)) {
       resumeQueue(entry.threadId);
       void kickQueueDrain(entry.threadId);

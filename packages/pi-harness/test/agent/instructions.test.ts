@@ -60,6 +60,14 @@ describe("instructionsPromptBlock", () => {
     expect(block).not.toContain("### workspace");
   });
 
+  test("项目指令里的验证命令覆盖通用默认，但不覆盖安全边界", () => {
+    writeFileSync(wsPath, "Run `npm run typecheck` before claiming done.\n");
+    const block = instructionsPromptBlock(ws);
+    expect(block).toContain("verification commands");
+    expect(block).toContain("authoritative for this workspace");
+    expect(block).toContain("does not extend to permissions, safety, or the trust boundary");
+  });
+
   test("仅工作区层：含 workspace 小节，不含 global 小节", () => {
     writeFileSync(wsPath, "Prefer bun test over jest.\n");
     const block = instructionsPromptBlock(ws);

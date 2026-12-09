@@ -164,6 +164,15 @@ function isTaskHistoryEntry(value: unknown): value is ScheduledTaskRunHistoryEnt
     return false;
   }
   const entry = value as Partial<ScheduledTaskRunHistoryEntry>;
+  const validTrigger =
+    entry.trigger === undefined ||
+    entry.trigger === 'schedule' ||
+    entry.trigger === 'manual' ||
+    entry.trigger === 'webhook' ||
+    entry.trigger === 'file' ||
+    entry.trigger === 'git' ||
+    entry.trigger === 'im' ||
+    entry.trigger === 'connector';
   return (
     typeof entry.id === 'string' &&
     typeof entry.createdAt === 'string' &&
@@ -173,6 +182,8 @@ function isTaskHistoryEntry(value: unknown): value is ScheduledTaskRunHistoryEnt
       entry.status === 'queued' ||
       entry.status === 'paused' ||
       entry.status === 'resumed') &&
+    validTrigger &&
+    (entry.finishedAt === undefined || typeof entry.finishedAt === 'string') &&
     (entry.sessionId === undefined || typeof entry.sessionId === 'string') &&
     (entry.message === undefined || typeof entry.message === 'string')
   );
