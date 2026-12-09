@@ -14,7 +14,7 @@ import type {
 } from "pi-protocol";
 import { getPiChannel } from "@/lib/pi/pi-channel";
 import { playInboxCue } from "@/lib/notify/sounds";
-import { getInboxConnectors } from "./connectors";
+import { getInboxConnectors, syncEnabledInboxConnectors } from "./connectors";
 import type { InboxViewTab } from "./inbox-groups";
 
 /**
@@ -354,6 +354,34 @@ export async function refreshInbox(): Promise<void> {
       error: errMsg(error),
     });
   }
+}
+
+/** 手动刷新等待上游同步的上限：慢网络/超时不该让按钮一直转；
+ *  期间列表已先行重读，未完成的同步拉到后会经 inbox_changed 自动补刷 */
+const MANUAL_SYNC_WAIT_MS = 10_000;
+
+/**
+ * 手动刷新（收件箱头部刷新按钮）：外部来源同步与列表重读并发。
+ *
+ * 列表不等上游：慢网络下点刷新也有即时反馈；同步拉到的新条目由
+ * inbox_external_sync → inbox_changed 推回来，订阅端防抖重拉会把它补进列表。
+ * 只有显式刷新走这里；挂载/操作后的 refreshInbox 不触发网络轮询——
+ * 否则归档一条就要把 GitHub/GitLab 全拉一遍。
+ */
+export async function refreshInboxWithSources(): Promise<void> {
+  const listRefresh = refreshInbox();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      syncEnabledInboxConnectors().catch(() => {}),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, MANUAL_SYNC_WAIT_MS);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+  await listRefresh;
 }
 
 /** 追加下一页（「加载更多」） */
