@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import type { SubagentBlock, SubagentRunState } from "./subagent-runs";
-import { buildSubagentTranscript, groupSubagentContent } from "./subagent-transcript";
+import {
+  buildSubagentTranscript,
+  groupSubagentContent,
+  groupSubagentSegments,
+} from "./subagent-transcript";
 
 const baseRun = (over: Partial<SubagentRunState> = {}): SubagentRunState => ({
   delegationId: "d1",
@@ -213,5 +217,43 @@ describe("groupSubagentContent", () => {
   test("thinking 打断分组（不与 tool 混在同一组）", () => {
     const units = groupSubagentContent([tool("c1", 1), thinking("k1", 2), tool("c2", 3)]);
     expect(units.map((u) => u.kind)).toEqual(["tools", "block", "tools"]);
+  });
+});
+
+describe("groupSubagentSegments", () => {
+  test("按 user 气泡切段：派活说明一段，插入追问各起一段", () => {
+    const segments = groupSubagentSegments([
+      { role: "user", at: 1 },
+      { role: "assistant", at: 2, blocks: [text("t1", "a", 2)] },
+      { role: "assistant", at: 3, blocks: [text("t2", "b", 3)] },
+      { role: "user", at: 4, text: "追问", followUp: true },
+      { role: "assistant", at: 5, blocks: [text("t3", "c", 5)] },
+    ]);
+    expect(segments).toHaveLength(2);
+    expect(segments[0]!.assistants).toHaveLength(2);
+    expect(segments[1]!.user.followUp).toBe(true);
+    expect(segments[1]!.assistants).toHaveLength(1);
+  });
+
+  test("报告跟随所在段，不单独起段", () => {
+    const segments = groupSubagentSegments([
+      { role: "user", at: 1 },
+      { role: "assistant", at: 2, blocks: [tool("c1", 2)] },
+      { role: "assistant", at: 3, text: "报告", report: true },
+    ]);
+    expect(segments).toHaveLength(1);
+    expect(segments[0]!.assistants.map((m) => m.report ?? false)).toEqual([
+      false,
+      true,
+    ]);
+  });
+
+  test("首条是 assistant（残缺数据）兜底成段，内容不丢", () => {
+    const segments = groupSubagentSegments([
+      { role: "assistant", at: 1, blocks: [text("t1", "a", 1)] },
+    ]);
+    expect(segments).toHaveLength(1);
+    expect(segments[0]!.user.role).toBe("user");
+    expect(segments[0]!.assistants).toHaveLength(1);
   });
 });
