@@ -44,6 +44,7 @@ import {
 import { toast } from "@/components/ui/toast";
 import { requestSettingsSection } from "@/lib/connector-nav";
 import { openExternal } from "@/lib/external-link";
+import { ProjectFolderOpenIcon } from "@/components/icons/project-folder-icons";
 import { fetchInboxExternalDetail, postInboxExternalComment, updateInboxConnectorPrefs, useInboxConnectors } from "@/lib/inbox/connectors";
 import { relativeTime } from "@/lib/inbox/format";
 import {
@@ -64,10 +65,12 @@ import { requestOpenChat } from "@/lib/pi/open-chat";
 import { requestOpenSession } from "@/lib/pi/open-session";
 import {
   projectDisplayName,
+  projectPrimaryPath,
   useProjectRegistry,
   type ProjectRecord,
 } from "@/lib/pi/pi-projects";
 import { useThreadItems } from "@/lib/thread-list/thread-items";
+import { useWorkspace } from "@/lib/workspace/workspace-store";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { emojify } from "node-emoji";
@@ -154,10 +157,11 @@ const githubAvatarUrl = (
  * 右侧阅读窗：外部 issue 详情。
  *
  * 只读事实源在 provider；这里选中条目时按需拉正文/评论（主进程缓存 60s）。
- * 「交给 Agent」把 issue 上下文交给新会话，项目下拉决定新会话的工作区。
+ * 「交给 Agent」把 issue 上下文交给新会话，项目下拉决定新会话的工作区；
+ * 下拉只列项目，没匹配到项目时回落到当前工作区（不是菜单里的一项）。
  */
 
-export type SendToAgentMode = "send" | "ask" | "repair";
+export type SendToAgentMode = "send" | "repair";
 
 type Props = {
   item: InboxItem;
@@ -274,7 +278,14 @@ export const ExternalIssueDetail: FC<Props> = ({
   useEffect(() => {
     setProjectId(defaultProject?.id ?? null);
   }, [item.id, defaultProject?.id]);
-  const project = projects.find((entry) => entry.id === projectId) ?? null;
+  const project = projects.find((entry) => entry.id === projectId) ?? defaultProject ?? null;
+  // 「交给 Agent」的落点：自动匹配到的项目，或回落到主界面当前工作区。
+  // 选择器只显示名字，tooltip 补全路径——回落态本身指不出目录。
+  const workspace = useWorkspace();
+  const targetLabel = project
+    ? projectDisplayName(project)
+    : t("inbox.issue.currentWorkspace");
+  const targetPath = project ? projectPrimaryPath(project) : workspace;
   const threadItems = useThreadItems();
   // cwd 来自 piSessionCwdMap（普通 Map，不在 threadItems 里）：摘要/cwd 更新
   // 需要这个版本号参与依赖，否则相关会话会一直停在空列表。
@@ -864,28 +875,18 @@ export const ExternalIssueDetail: FC<Props> = ({
               render={
                 <Button
                   variant="outline"
-                  className="w-44 min-w-0 justify-between gap-1.5"
-                  title={
-                    project
-                      ? projectDisplayName(project)
-                      : t("inbox.issue.currentWorkspace")
-                  }
+                  className="h-8 w-auto max-w-56 min-w-0 justify-start gap-1.5 border-border bg-background px-2.5"
+                  title={targetPath ? `${targetLabel}\n${targetPath}` : targetLabel}
                 />
               }
             >
-              <span className="truncate">
-                {project
-                  ? projectDisplayName(project)
-                  : t("inbox.issue.currentWorkspace")}
-              </span>
-              <ChevronDownIcon className="size-4 shrink-0 opacity-60" />
+              <ProjectFolderOpenIcon className="text-muted-foreground size-3.5 shrink-0" />
+              <span className="truncate">{targetLabel}</span>
+              <ChevronDownIcon className="size-3.5 shrink-0 opacity-60" />
             </DropdownMenuTrigger>
+            {/* 只列项目：没有「当前工作区」这一项——回落不是可选项，而是
+                没匹配到项目时的自然结果（trigger 会如实显示回落态） */}
             <DropdownMenuContent align="start" className="max-h-72 min-w-52 overflow-y-auto">
-              <DropdownMenuItem onClick={() => setProjectId(null)}>
-                {t("inbox.issue.currentWorkspace")}
-                {!project ? <span className="ml-auto">✓</span> : null}
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
               {projects.map((entry) => (
                 <DropdownMenuItem
                   key={entry.id}
@@ -899,16 +900,6 @@ export const ExternalIssueDetail: FC<Props> = ({
               ))}
             </DropdownMenuContent>
           </DropdownMenu>
-        ) : null}
-        {!readOnly ? (
-          <Button
-            variant="outline"
-            className="gap-1.5"
-            onClick={() => send("ask")}
-          >
-            <MessageSquareIcon className="size-4" />
-            {t("inbox.issue.ask")}
-          </Button>
         ) : null}
         <Button
           variant="link"

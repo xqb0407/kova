@@ -133,7 +133,7 @@ import {
   loadInboxDetail,
   loadMoreInbox,
   markAllInboxRead,
-  refreshInbox,
+  refreshInboxWithSources,
   runInboxAction,
   setInboxFilter,
   updateInboxItems,
@@ -380,9 +380,7 @@ function buildAgentHandoff(
   const instruction =
     mode === "repair"
       ? "下面是这个 PR/MR 当前失败的检查项。请先定位失败原因并给出修复方案；确认前不要改文件。"
-      : mode === "send"
-        ? "请先阅读上面的上下文，复述你对它的理解并给出处理方案；确认前不要改文件。"
-        : "我的问题：\n";
+      : "请先阅读上面的上下文，复述你对它的理解并给出处理方案；确认前不要改文件。";
   const checksText = checks
     ? `\n\n失败的检查项：\n${formatChecksForPrompt(checks)}`
     : "";
@@ -417,14 +415,15 @@ export const InboxView: FC = () => {
   const threadItems = useThreadItems();
   const connectorView = useInboxConnectors();
 
-  /** 手动刷新至少让图标转 ~600ms：接口太快时 spinner 一闪而过，
-   *  按钮看起来像没反应（loading 态本身由 store 正确维护） */
+  /** 手动刷新先触发外部来源真拉（GitHub/GitLab/Jira/Linear），再重读投影：
+   *  只重读本地投影的话，上游新事项要等主进程下一轮轮询（默认 120s）。
+   *  spinner 至少转 ~600ms：接口快时一闪而过，按钮看起来像没反应。 */
   const [manualSpin, setManualSpin] = useState(false);
   const manualSpinTimer = useRef<number | null>(null);
   const spinRefresh = useCallback(() => {
     setManualSpin(true);
     if (manualSpinTimer.current) window.clearTimeout(manualSpinTimer.current);
-    void refreshInbox().finally(() => {
+    void refreshInboxWithSources().finally(() => {
       manualSpinTimer.current = window.setTimeout(
         () => setManualSpin(false),
         600,
@@ -1432,9 +1431,7 @@ export const InboxView: FC = () => {
         t(
           mode === "send"
             ? "inbox.issue.sentToAgent"
-            : mode === "repair"
-              ? "inbox.pr.checks.sentToAgent"
-              : "inbox.issue.askReady",
+            : "inbox.pr.checks.sentToAgent",
         ),
       );
     } catch (error) {

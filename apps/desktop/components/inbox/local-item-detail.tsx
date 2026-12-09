@@ -415,7 +415,10 @@ export const LocalItemDetail: FC<{
                   {t("inbox.detail.report")}
                 </p>
                 {detail.report ? (
-                  <div className="max-w-[72ch] text-sm leading-7">
+                  // 报告是本页主内容：与上方元信息网格同宽铺满阅读窗。
+                  // 之前套 max-w-[72ch]，在 wide 阅读窗里会缩成左侧窄栏，
+                  // 右侧留一大块空白，看上去像排版坏了
+                  <div className="text-sm leading-7">
                     <MarkdownText text={preserveReportLineBreaks(detail.report)} />
                   </div>
                 ) : (
