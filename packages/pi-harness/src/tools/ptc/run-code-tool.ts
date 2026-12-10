@@ -31,6 +31,7 @@ import {
   type PtcChildCall,
 } from "./child-bridge";
 import { isMcpDirectToolName } from "../../mcp/tool-name";
+import { createDiscoveryGlobals, mcpToolNamespace } from "./discovery";
 
 export const RUN_CODE_TOOL_NAME = "run_code";
 
@@ -243,6 +244,7 @@ async function executeRunCode(
   try {
     sandbox = new CodemodeSandbox({
       tools: bridge.tools,
+      globals: createDiscoveryGlobals(bridge.tools),
       timeoutMs: Math.max(1, Math.round(timeoutMs - waitedMs)),
       memoryLimitBytes: PTC_MEMORY_LIMIT_BYTES,
       wasm: await loadCodemodeWasm(),
@@ -283,6 +285,20 @@ function resolveTimeout(raw: unknown): number {
 function buildDescription(run: Running): string {
   const childTools = run.baseTools.filter((tool) => isPtcChildTool(tool.name));
   const directMcpTools = childTools.filter((tool) => isMcpDirectToolName(tool.name));
+  // 直连工具不逐个列名/描述：名字与 schema 已在同一请求的主工具表里，脚本侧
+  // 只需知道按服务器分组怎么调；具体工具用 `await api("<server>")` 查。
+  const directNamespaces = new Map<string, number>();
+  for (const tool of directMcpTools) {
+    const namespace = mcpToolNamespace(tool.name);
+    if (namespace) directNamespaces.set(namespace, (directNamespaces.get(namespace) ?? 0) + 1);
+  }
+  const directNamespaceLine =
+    directNamespaces.size > 0
+      ? [...directNamespaces.entries()]
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([name, count]) => `${name} (${count})`)
+          .join(", ")
+      : "";
   // 直连工具不渲染完整声明：它们的 schema 已在同一请求的主工具表里，重复一遍
   // 只是白烧 token；脚本侧只需知道名字可调，参数照主工具表写。
   const declarationTools = childTools.filter((tool) => !isMcpDirectToolName(tool.name));
@@ -300,13 +316,14 @@ function buildDescription(run: Running): string {
       ? "- `tools.mcp` is the MCP gateway: search → describe → call covers every configured server. search/describe/status also return structured `data` (`hits` / `inputSchema` / `servers`) for the script to use."
       : "",
     directMcpTools.length > 0
-      ? `- ${directMcpTools.length} MCP tools exposed directly by their servers are callable as \`tools.mcp__<server>__<tool>\`; their parameters match the same-named tool in the main tool list.`
+      ? `- ${directMcpTools.length} MCP tools exposed directly by their servers are callable as \`tools.mcp__<server>__<tool>\` (also \`tools.mcp__<server>.<tool>\`; \`tools.mcp\` itself is the gateway), grouped by server: ${directNamespaceLine}. Parameters match the same-named tool in the main tool list; \`await api("<server>")\` lists a server's tools.`
       : "",
   ].filter(Boolean);
   const header = [
     "Run a JavaScript async function body in a QuickJS sandbox to call tools.",
     "When this tool is available it is the DEFAULT way to do multi-step work made of read/search/MCP calls: batch independent calls, loop or paginate, read/search several things and combine them, filter large results, or chain one call's output into the next. Do NOT spread such work across separate direct tool calls or turns when one run_code can do it. Only a single trivial call with a small result should skip it and use the direct tool; a single large fetch/read is still better inside run_code because the full output stays with the script instead of being externalized. It has no built-in edit/write/bash; MCP tools are callable and keep the normal approval chain.",
     "- Call tools with `await tools.<name>(args)`. The script cannot call `run_code` itself.",
+    "- `await api(\"<tool-or-namespace>\")` / `await api({ query: \"what you want to do\" })` shows signatures and tool lists without calling anything; use it when the declarations below are abbreviated or you need an MCP server's tools.",
     "- Each call resolves to `{ status, isError, output, data, images }` and does not throw on tool failure; check `isError`/`status`.",
     "- `data` holds structured results when the tool provides them (WebFetch JSON bodies, WebSearch results, mcp search/describe); otherwise it is undefined.",
     "- Output with `text(value)`, `image(value)`, `console.log(...)`, or `return value`. Only that output reaches the model; child results do not.",
@@ -329,24 +346,32 @@ function buildDescription(run: Running): string {
       outputSchema: ptcEnvelopeSchema(tool.outputSchema as CodemodeJsonSchema | undefined),
       execute: async () => undefined,
     }));
-    declarations = renderDeclarations({ tools: rendered });
+    // 发现全局一并声明进清单：目录与运行时同一份（全部子工具，含直连 MCP），
+    // 模型在声明里就能看到 api() 的签名，不用猜参数形状。
+    const discoveryGlobals = createDiscoveryGlobals(
+      childTools.map((tool) => ({
+        name: tool.name,
+        description: tool.description,
+        inputSchema: tool.parameters as CodemodeJsonSchema,
+        outputSchema: ptcEnvelopeSchema(tool.outputSchema as CodemodeJsonSchema | undefined),
+        execute: async () => undefined,
+      })),
+    );
+    declarations = renderDeclarations({ tools: rendered, globals: discoveryGlobals });
   } catch {
     declarations = "";
   }
-  const directLines = directMcpTools
-    .map(
-      (tool) =>
-        `- tools.${toCodemodeIdentifier(tool.name)}: ${firstLine(tool.description)}`,
-    )
-    .join("\n");
-  const combined = [declarations, directLines].filter(Boolean).join("\n");
+  const combined = declarations;
   if (combined === "" || combined.length > PTC_MAX_DECLARATION_CHARS) {
-    return `${header}\n\nTools:\n${childTools
+    // 声明为空（只有直连 MCP 工具）或超长：只列非直连工具的名字。直连工具已在
+    // header 按服务器分组说明，再逐个列名既超预算、也和主工具表重复。
+    const listed = declarationTools
       .map(
         (tool) =>
           `- tools.${toCodemodeIdentifier(tool.name)}: ${firstLine(tool.description)}`,
       )
-      .join("\n")}`;
+      .join("\n");
+    return listed === "" ? header : `${header}\n\nTools:\n${listed}`;
   }
   return `${header}\n\nTools:\n${combined}`;
 }
