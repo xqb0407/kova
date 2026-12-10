@@ -93,6 +93,7 @@ function convertToolResultOutput<TApi extends Api>(
 	const images = content.filter((c): c is ImageContent => c.type === "image");
 	const hasText = textResult.trim().length > 0;
 
+	// KOVA: 图片能力三态，未知（null/缺省）不预剥。
 	if (images.length === 0 || resolveImageCapability(model) === false) {
 		return sanitizeSurrogates(hasText ? textResult : images.length > 0 ? "(see attached image)" : "(no tool output)");
 	}
