@@ -36,7 +36,10 @@ import {
   resetDesignThemeStateForTest,
   setLastUsedDesignTheme,
 } from "../../src/design-md/state";
-import { buildUseDesignThemeTool } from "../../src/design-md/use-design-theme-tool";
+import {
+  buildUseDesignThemeTool,
+  setDesignThemeToolRegisteredForTest,
+} from "../../src/design-md/use-design-theme-tool";
 import { buildDesignThemeMgmtTools, DESIGN_THEME_MGMT_TOOL_NAMES } from "../../src/design-md/mgmt-tools";
 import {
   applyThemeDelete,
@@ -102,9 +105,13 @@ beforeAll(() => {
   initLocalStorage(join(tmp, "state.db"));
   process.env.PI_DESIGN_MD_DIR = join(tmp, "design-md");
   process.env.PI_IDENTITY_DIR = join(tmp, "identity");
+  // 主题句/管理工具文案只在 use_design_theme 注册时出现；本文件测的就是
+  // 「工具在线」这一支（生产默认下线，见 use-design-theme-tool.ts 的开关）
+  setDesignThemeToolRegisteredForTest(true);
 });
 
 afterAll(() => {
+  setDesignThemeToolRegisteredForTest(false);
   resetThemesSnapshotForTest();
   resetDesignThemeStateForTest();
   resetBundleCacheForTest();
@@ -444,6 +451,19 @@ describe("design 提示词段主题句", () => {
     expect(appModePromptBlock("work", { scope: "builtin", id: "acme" })).not.toContain(
       "Design theme selected",
     );
+  });
+
+  test("工具未注册时不追加主题句（避免命令模型调用不存在的工具）", () => {
+    try {
+      setDesignThemeToolRegisteredForTest(false);
+      const plain = appModePromptBlock("design");
+      const withTheme = appModePromptBlock("design", { scope: "builtin", id: "acme" });
+      expect(withTheme).toBe(plain);
+      expect(withTheme).not.toContain("use_design_theme");
+    } finally {
+      // 后续用例（handler 重排）依赖"工具在线"分支，断言失败也必须复位
+      setDesignThemeToolRegisteredForTest(true);
+    }
   });
 });
 

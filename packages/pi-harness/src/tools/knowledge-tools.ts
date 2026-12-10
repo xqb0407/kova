@@ -1034,13 +1034,11 @@ export function buildKnowledgeTools(deps: KnowledgeToolDeps): AgentTool[] {
     name: "kb_write",
     label: "Knowledge Write",
     description:
-      "Create, append to, or overwrite a Markdown note in the user's library. " +
-      "Use mode=create with title to start a new note in the current project's knowledge base " +
-      "(or the global library in a task session); the tool chooses the knowledge base, and a path/dir " +
-      "outside it is relocated into it. Use mode=append/overwrite only on an existing path the user asked to update. " +
-      "Only Markdown notes (.md/.markdown) are writable — .knote files are managed by the app. " +
-      "Save durable knowledge the user will revisit (PRDs, specs, decision records, research summaries) " +
-      "or content the user asked to keep; do not save routine chat, code changes, or transient analysis.",
+      "Create or update a library note (Markdown only). " +
+      "Use ONLY when the user explicitly asks to save into the library (存进资料库/记成笔记/keep this in my notes) " +
+      "or names an existing note to update; an ordinary document/report/spec/README is a workspace file for write/edit. " +
+      "mode=create takes title and the tool picks the project/global knowledge base; append/overwrite only an existing note " +
+      "the user asked to update. .knote files are app-managed.",
     parameters: obj({
       mode: opt(str({ description: "'create' (default), 'append' or 'overwrite'" })),
       content: str({ description: "Markdown body (frontmatter optional and preserved)" }),

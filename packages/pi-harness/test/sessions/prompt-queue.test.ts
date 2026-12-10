@@ -104,6 +104,25 @@ describe("prompt-queue state machine", () => {
     expect(takeFrontEntry("t1")).toBeNull();
   });
 
+  test("report sources survive snapshots (UI renders summary rows)", () => {
+    resetQueueForTests();
+    enqueueTurn("sr1", "t-reports", {
+      text: "[[subagent-report]] …",
+      source: "session-report",
+    });
+    enqueueTurn("tr1", "t-reports", {
+      text: "[[task-report]] …",
+      source: "task",
+      taskCount: 1,
+    });
+    const items = snapshotOf("t-reports").items;
+    expect(items.find((item) => item.reqId === "sr1")?.source).toBe(
+      "session-report",
+    );
+    expect(items.find((item) => item.reqId === "tr1")?.source).toBe("task");
+    expect(items.find((item) => item.reqId === "tr1")?.taskCount).toBe(1);
+  });
+
   test("per-thread isolation: one thread's busy/queue never gates another", () => {
     resetQueueForTests();
     // A 线程 turn 在跑：只有 A 排队，B 完全不受影响
@@ -1070,6 +1089,24 @@ describe("队列持久化与回放采纳", () => {
     expect(getQueueStateForThread("th-persist", "s-qp")?.items.map((i) => i.text)).toEqual([
       "second",
     ]);
+    resetQueueForTests();
+  });
+
+  test("session-report restore keeps source and internal marker", () => {
+    resetQueueForTests();
+    enqueueTurn("rp1", "th-report", {
+      text: "[[subagent-report]] …",
+      threadId: "th-report",
+      sessionId: "s-qreport",
+      internal: true,
+      source: "session-report",
+    });
+    // 模拟 sidecar 重启：内存队列清空，从 queue_state 快照回放采纳
+    resetQueueForTests();
+    getQueueStateForThread("th-report", "s-qreport");
+    const item = popFrontForDispatch("th-report");
+    expect(item?.msg.source).toBe("session-report");
+    expect(item?.msg.internal).toBe(true);
     resetQueueForTests();
   });
 
