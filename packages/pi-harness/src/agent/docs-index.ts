@@ -29,7 +29,7 @@ const RULES = [
   "- kb_search searches the user's library notes/files, this project's docs and code, and durable memory; kb_read opens a hit and returns a cite line.",
   "- If the user refers to something they saved, decided earlier, or asked you to remember, call kb_search before saying you do not know.",
   "- Library files live outside the workspace: read them with kb_read (source=library), not the read tool.",
-  "- kb_write creates/appends to/overwrites library notes (Markdown only). Use it when the user asks to save or remember something, or when you produced a durable document the user will want later (PRD, requirements, spec, decision record, research summary). For mode=create, pass title (optional dir inside a knowledge base) and let the tool pick the project/global knowledge base; do not pass a library-root path. Do not save routine replies, code changes or transient analysis; append/overwrite an existing note only when the user asked to update it.",
+  "- kb_write is ONLY for library notes the user explicitly asks to save (存进资料库/记成笔记/keep this in my notes) or an existing note they name; an ordinary document/report/spec/README is a workspace file written with write/edit. For create pass a title and let the tool pick the KB; append/overwrite only an existing note the user asked to update; skip routine replies and transient analysis.",
   "- When an answer relies on a note or project doc, include the cite line returned by kb_read verbatim.",
 ].join("\n");
 

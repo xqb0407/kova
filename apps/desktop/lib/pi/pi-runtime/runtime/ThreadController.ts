@@ -36,6 +36,7 @@ import type {
   ThreadMessage,
   ThreadMessageLike,
 } from "@assistant-ui/react";
+import { isSubagentReportText, isTaskReportText } from "pi-protocol";
 import {
   createPiThreadState,
   pruneSteerDeliveries,
@@ -117,8 +118,8 @@ export type PiSendOptions = {  /** Overrides the derived behavior. While the thr
   requestId?: string;
   /** 内部注入（后台任务报告重放）：跳过用户发言路径 */
   internal?: boolean;
-  /** 条目来源（task = 后台任务报告） */
-  source?: "user" | "task";
+  /** 条目来源（task = 后台任务报告；session-report = 派发会话终态回投） */
+  source?: "user" | "task" | "session-report";
 };
 
 export type PiNotificationScheduler = (flush: () => void) => void;
@@ -1567,14 +1568,28 @@ export class PiThreadController implements PiThreadControllerLike {
     };
     // bypassQueueLane：不做本地排队镜像（该条已不在服务端队列里，是泵弹出来
     // 直发的）；requestId 沿用原条目 id——重发若又进队列（撞竞态轮），队列条
-    // 的 ✕/并入仍按同一 id 命中。source=task 的报告条目重发时必须恢复
-    // internal 标记：否则 sidecar 把报告当用户发言（goal/library 被污染）
+    // 的 ✕/并入仍按同一 id 命中。task / session-report 的报告条目重发时必须
+    // 恢复 internal 标记：否则 sidecar 把报告当用户发言（goal/library 被污染）。
+    // 旧队列项可能没有 source（升级前入队/旧快照）：按哨兵文本兜底识别，
+    // 重发时把来源补回去，后续排队/恢复也继续按报告渲染。显式报告来源优先，
+    // 其余（缺失/历史 user 标记）做文本识别，普通用户原文不会被误判。
+    const reportSource =
+      entry.source === "task" || entry.source === "session-report"
+        ? entry.source
+        : isSubagentReportText(entry.content)
+          ? ("session-report" as const)
+          : isTaskReportText(entry.content)
+            ? ("task" as const)
+            : entry.source;
     await this.sendUserAppend(
       message,
       {
         requestId: entry.id,
-        ...(entry.source
-          ? { internal: entry.source === "task", source: entry.source }
+        ...(reportSource
+          ? {
+              internal: reportSource !== "user",
+              source: reportSource,
+            }
           : {}),
       },
       this.state.messages.length,

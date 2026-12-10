@@ -54,8 +54,12 @@ import { buildKnowledgeTools } from "./knowledge-tools";
 import { buildSkillUseTool, type SkillLoadedCallback } from "../skills/skill-use-tool";
 import { skillsSnapshot } from "../skills/skills";
 import { browserToolsAllowed } from "./browser-skill";
-// use_design_theme 已随设计模式 UI 一起下线（恢复时取消注释注入点与本 import）：
-// import { buildUseDesignThemeTool } from "../design-md/use-design-theme-tool";
+// 设计主题加载工具：注册受 designThemeToolRegistered() 控制（设计模式 UI 下线期间
+// 不注册）。提示词与管理工具文案读同一开关，避免要求模型调用不存在的工具。
+import {
+  buildUseDesignThemeTool,
+  designThemeToolRegistered,
+} from "../design-md/use-design-theme-tool";
 import type { ThemeRef } from "../design-md/store";
 import type { ApprovalLevel, RemoteTarget, SessionMode } from "../types";
 import type { ReviewSessionFacts } from "../permissions/auto-review";
@@ -1012,10 +1016,17 @@ export function buildTools(
     ...(hasActiveSkills
       ? [buildSkillUseTool(cwd, threadId, getExternalDirs, onSkillLoaded)]
       : []),
-    // 设计主题加载工具 use_design_theme 已随设计模式 UI 一起下线（按名或会话
-    // 缺省主题取 DESIGN.md 全文，只读动作不进审批）。恢复时取消注释；闭包参数
-    // （getDesignTheme / getThemeLoads）保留在签名上，调用方传参不变：
-    // buildUseDesignThemeTool(getDesignTheme ?? (() => null), getThemeLoads),
+    // 设计主题加载工具（按名或会话缺省主题取 DESIGN.md 全文，只读不进审批）：
+    // 设计模式 UI 下线期间开关为 false，不注册；恢复设计模式时只改
+    // use-design-theme-tool.ts 里的开关即可，注入点保持常开。
+    ...(designThemeToolRegistered()
+      ? [
+          buildUseDesignThemeTool(
+            getDesignTheme ?? (() => null),
+            getThemeLoads,
+          ),
+        ]
+      : []),
     // MCP 网关（search/describe/call/status）：有启用服务器才注入的代理工具，
     // 全部服务器的工具面走这一个入口；cwd 决定工作区层配置来源（rebindRunCwd
     // 与 MCP 启停都会重建），审批档位决定 call 动作要不要逐次弹审批

@@ -443,9 +443,10 @@ export type PiQueuedMessage = {
   /** 排队时随帧下发的图片附件（协议形状 { name, mimeType, data | path }）：
    *  快照恢复/队列条缩略图/接力泵重发都靠它——此前快照只带文本，刷新后图片丢 */
   attachments?: readonly QueueAttachment[];
-  /** 条目来源：task = 后台任务完成报告（快照回放后队列条仍按后台任务渲染，
-   *  接力泵重发时据此恢复 internal 标记）。可选：旧 sidecar 不带。 */
-  source?: "user" | "task";
+  /** 条目来源：task = 后台任务完成报告；session-report = 派发会话终态回投
+   *  （快照回放后队列条仍按报告渲染，接力泵重发时据此恢复 internal 标记）。
+   *  可选：旧 sidecar 不带。 */
+  source?: "user" | "task" | "session-report";
   /** source=task 时的任务数（行文案用） */
   taskCount?: number;
 };
@@ -461,9 +462,9 @@ export type PiQueueEntry = {
    *  图片与文档都随队列携带：入队帧尚未经过 preparePromptAttachments，文档
    *  既没落盘也没折算说明行，丢了重启后就找不回来。可选：旧 sidecar/快照行不带。 */
   attachments?: readonly QueueAttachment[];
-  /** 条目来源：task = 后台任务完成报告（队列条渲染「后台任务已完成」，不显示正文）。
-   *  可选：旧 sidecar 不带。 */
-  source?: "user" | "task";
+  /** 条目来源：task = 后台任务完成报告；session-report = 派发会话终态回投。
+   *  队列条按报告渲染摘要行，不显示内部哨兵正文。可选：旧 sidecar 不带。 */
+  source?: "user" | "task" | "session-report";
   /** source=task 时的任务数（行文案用；P0 恒为 1） */
   taskCount?: number;
 };
@@ -558,8 +559,8 @@ export type PiSendMessageInput = {
   /** 内部注入（后台任务报告重发）：跳过 UserPromptSubmit 钩子，goal/library
    *  等用户发言路径也按它短路。可选：普通用户消息不带。 */
   internal?: boolean;
-  /** 条目来源；task 时队列条按「后台任务已完成」渲染 */
-  source?: "user" | "task";
+  /** 条目来源；task / session-report 时队列条按报告摘要行渲染 */
+  source?: "user" | "task" | "session-report";
 };
 
 // ---------------------------------------------------------------------------
