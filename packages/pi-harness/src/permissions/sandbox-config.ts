@@ -48,6 +48,17 @@ export function getSandboxConfig(): SandboxConfig {
   return { ...config };
 }
 
+/** 环境变量强开（KOVA_SANDBOX=workspace）：set_sandbox 无法解除，UI 只能提示。
+ *  KOVA_SANDBOX=off 是 kill switch，不算强开。 */
+export function isSandboxForcedByEnv(): boolean {
+  return process.env.KOVA_SANDBOX === "workspace";
+}
+
+/** 全局 kill switch（KOVA_SANDBOX=off）：沙箱实际关闭，UI 不应再提示解除/开启。 */
+export function isSandboxDisabledByEnv(): boolean {
+  return process.env.KOVA_SANDBOX === "off";
+}
+
 /** 配置版本：plan 缓存用，set 后让下一次工具调用立即看到新档位。 */
 export function sandboxConfigVersion(): number {
   return version;

@@ -16,6 +16,8 @@ export const SANDBOX_DEFAULT: SandboxSettings = {
   network: "allow",
   allowPackageCaches: true,
   onUnavailable: "deny",
+  envForced: false,
+  envDisabled: false,
 };
 
 let current: SandboxSettings = SANDBOX_DEFAULT;
@@ -38,6 +40,12 @@ export function getSandboxSettings(): SandboxSettings {
   return current;
 }
 
+/** 沙箱是否实际生效：env kill switch 优先，其次是 workspace 档或 env 强开。 */
+export function isSandboxActive(settings: SandboxSettings): boolean {
+  if (settings.envDisabled === true) return false;
+  return settings.tier === "workspace" || settings.envForced === true;
+}
+
 export function useSandboxSettings(): SandboxSettings {
   return useSyncExternalStore(
     subscribe,
@@ -51,10 +59,19 @@ export async function initSandboxSettings(): Promise<void> {
   if (initialized) return;
   initialized = true;
   try {
-    const res = await piRequest<{ type: "sandbox"; settings: SandboxSettings }>({
+    const res = await piRequest<{
+      type: "sandbox";
+      settings: SandboxSettings;
+      envForced?: boolean;
+      envDisabled?: boolean;
+    }>({
       type: "get_sandbox",
     });
-    current = res.settings ?? SANDBOX_DEFAULT;
+    current = {
+      ...(res.settings ?? SANDBOX_DEFAULT),
+      envForced: res.envForced === true,
+      envDisabled: res.envDisabled === true,
+    };
     emit();
   } catch {
     // sidecar 不可用（启动早期/连接断开）：保持缺省，保存时仍会尝试
@@ -64,14 +81,33 @@ export async function initSandboxSettings(): Promise<void> {
 /** 全量覆盖：乐观更新 + 失败回滚（与 hooks/auto-review 同款） */
 export async function saveSandboxSettings(next: SandboxSettings): Promise<void> {
   const previous = current;
-  current = next;
+  // envForced / envDisabled 是 sidecar 只读提示，不随 set_sandbox 提交/落 kv
+  const {
+    envForced: _envForced,
+    envDisabled: _envDisabled,
+    ...persisted
+  } = next;
+  current = {
+    ...persisted,
+    envForced: previous.envForced === true,
+    envDisabled: previous.envDisabled === true,
+  };
   emit();
   try {
-    const res = await piRequest<{ type: "sandbox"; settings: SandboxSettings }>({
+    const res = await piRequest<{
+      type: "sandbox";
+      settings: SandboxSettings;
+      envForced?: boolean;
+      envDisabled?: boolean;
+    }>({
       type: "set_sandbox",
-      settings: next,
+      settings: persisted,
     });
-    current = res.settings ?? SANDBOX_DEFAULT;
+    current = {
+      ...(res.settings ?? SANDBOX_DEFAULT),
+      envForced: res.envForced === true,
+      envDisabled: res.envDisabled === true,
+    };
     emit();
   } catch (err) {
     current = previous;

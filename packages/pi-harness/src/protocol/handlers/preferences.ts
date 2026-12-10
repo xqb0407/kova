@@ -48,6 +48,8 @@ import {
 import { getQuestionConfig, setQuestionConfig } from "../../tools/question-settings";
 import {
   getSandboxConfig,
+  isSandboxDisabledByEnv,
+  isSandboxForcedByEnv,
   setSandboxConfig,
 } from "../../permissions/sandbox-config";
 import { invalidateSandboxPlans } from "../../permissions/sandbox-plan";
@@ -427,11 +429,23 @@ export const handlers: Record<string, CommandHandler> = {
   set_sandbox: async (reqId, msg) => {
     await setSandboxConfig(msg.settings);
     invalidateSandboxPlans();
-    send({ id: reqId, type: "sandbox", settings: getSandboxConfig() });
+    send({
+      id: reqId,
+      type: "sandbox",
+      settings: getSandboxConfig(),
+      envForced: isSandboxForcedByEnv(),
+      envDisabled: isSandboxDisabledByEnv(),
+    });
   },
 
   get_sandbox: async (reqId) => {
-    send({ id: reqId, type: "sandbox", settings: getSandboxConfig() });
+    send({
+      id: reqId,
+      type: "sandbox",
+      settings: getSandboxConfig(),
+      envForced: isSandboxForcedByEnv(),
+      envDisabled: isSandboxDisabledByEnv(),
+    });
   },
 
   set_memory: async (reqId, msg) => {
