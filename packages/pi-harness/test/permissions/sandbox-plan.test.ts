@@ -121,4 +121,48 @@ describe("sandboxPlanForRun", () => {
       delete process.env.KOVA_SANDBOX;
     }
   });
+
+  test("worktree 会话的沙箱写根补上原项目附加目录（与文件树展示口径对齐）", async () => {
+    resetSandboxConfigForTest();
+    await initSandboxConfig();
+    await setSandboxConfig({
+      ...DEFAULT_SANDBOX_CONFIG,
+      tier: "workspace",
+      allowPackageCaches: false,
+    });
+    const worktreeDir = mkdtempSync(path.join(tmpdir(), "pi-agent-sandbox-wt-"));
+    const extraDir = mkdtempSync(path.join(tmpdir(), "pi-agent-sandbox-extra-"));
+    const mainDir = mkdtempSync(path.join(tmpdir(), "pi-agent-sandbox-main-"));
+    // 注册表不可用（本测试环境未初始化项目注册表）时回退：externalDirs 已由
+    // resolveSession 侧保证为空，plan 不得凭空多出目录
+    const plainRun = {
+      cwd: worktreeDir,
+      sessionId: "sandbox-wt-plain",
+      externalDirs: [],
+      worktreeId: "wt-1",
+      worktree: {
+        id: "wt-1",
+        repoRoot: mainDir,
+        path: worktreeDir,
+        base: "main",
+        baseCommit: "0000000",
+        status: "active",
+      },
+    } as unknown as Running;
+    invalidateSandboxPlans();
+    const plain = await sandboxPlanForRun(plainRun);
+    expect(plain).not.toBeNull();
+    expect(plain!.writeRoots).toContain(realResolve(worktreeDir));
+    // 显式给了 externalDirs 的 worktree run（未来的直连路径）应原样进入写根
+    const explicitRun = {
+      cwd: worktreeDir,
+      sessionId: "sandbox-wt-explicit",
+      externalDirs: [{ path: extraDir, label: "extra" }],
+    } as unknown as Running;
+    invalidateSandboxPlans();
+    const explicit = await sandboxPlanForRun(explicitRun);
+    expect(explicit!.writeRoots).toContain(realResolve(extraDir));
+    await setSandboxConfig({ ...DEFAULT_SANDBOX_CONFIG, tier: "off" });
+    invalidateSandboxPlans();
+  });
 });

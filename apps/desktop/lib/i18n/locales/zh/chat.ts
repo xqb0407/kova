@@ -200,6 +200,9 @@ export const zhChat = {
     scopeNetworkDetail: "访问网页，并调用已启用的插件、MCP 与连接应用",
     warning:
       "只在信任当前任务与上下文时开启。该档会放大误操作、敏感数据暴露和提示注入的影响，随时可以切回其他档位。",
+    liftSandboxLabel: "同时解除工作区沙箱的写限制",
+    liftSandboxDetail:
+      "勾选后写入不再被限制在工作区（含「允许并记住」的目录）内，整个设备都可写。取消勾选则保留沙箱：写工作区之外仍会被拦截。设置页可随时改回。",
     confirm: "开启完全访问",
   },
   appModeSwitch: {

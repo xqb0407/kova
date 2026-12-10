@@ -206,6 +206,9 @@ export const enChat: typeof zhChat = {
       "Open web pages and call enabled plugins, MCP servers, and connected apps",
     warning:
       "Only enable this when you trust the current task and context. This mode amplifies the impact of mistakes, sensitive-data exposure, and prompt injection; you can switch back at any time.",
+    liftSandboxLabel: "Also lift the workspace sandbox write restriction",
+    liftSandboxDetail:
+      "When checked, writes are no longer limited to the workspace (including remembered directories) and the whole device becomes writable. Unchecked keeps the sandbox: writes outside the workspace are still blocked. You can change this back in Settings at any time.",
     confirm: "Enable full access",
   },
   appModeSwitch: {
