@@ -31,7 +31,11 @@ import {
   type PtcChildCall,
 } from "./child-bridge";
 import { isMcpDirectToolName } from "../../mcp/tool-name";
-import { createDiscoveryGlobals, mcpToolNamespace } from "./discovery";
+import {
+  createDiscoveryGlobals,
+  mcpToolNamespace,
+  renderDiscoveryGlobals,
+} from "./discovery";
 
 export const RUN_CODE_TOOL_NAME = "run_code";
 
@@ -346,18 +350,12 @@ function buildDescription(run: Running): string {
       outputSchema: ptcEnvelopeSchema(tool.outputSchema as CodemodeJsonSchema | undefined),
       execute: async () => undefined,
     }));
-    // 发现全局一并声明进清单：目录与运行时同一份（全部子工具，含直连 MCP），
-    // 模型在声明里就能看到 api() 的签名，不用猜参数形状。
-    const discoveryGlobals = createDiscoveryGlobals(
-      childTools.map((tool) => ({
-        name: tool.name,
-        description: tool.description,
-        inputSchema: tool.parameters as CodemodeJsonSchema,
-        outputSchema: ptcEnvelopeSchema(tool.outputSchema as CodemodeJsonSchema | undefined),
-        execute: async () => undefined,
-      })),
-    );
-    declarations = renderDeclarations({ tools: rendered, globals: discoveryGlobals });
+    // 发现全局一并声明进清单：签名与沙箱注入共用 DISCOVERY_GLOBAL_META，
+    // 模型在声明里就能看到 api() 的参数形状，不用猜。
+    declarations = renderDeclarations({
+      tools: rendered,
+      globals: renderDiscoveryGlobals(),
+    });
   } catch {
     declarations = "";
   }

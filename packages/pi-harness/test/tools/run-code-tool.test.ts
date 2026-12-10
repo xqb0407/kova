@@ -328,6 +328,37 @@ describe("run_code 的 MCP 工具面", () => {
     expect(tool.description).toContain("await api(");
   });
 
+  test("api({ query }) 在脚本内按主题搜工具", async () => {
+    const direct: AgentTool = {
+      name: "mcp__fake__echo",
+      label: "mcp__fake__echo",
+      description: "Echo text back",
+      parameters: obj({ text: str() }),
+      execute: async () => ({
+        content: [{ type: "text", text: "direct" }],
+        details: {},
+      }),
+    };
+    const tool = createRunCodeTool(makeRun([readTool(), direct]));
+    const result = await tool.execute(
+      "tc1",
+      { code: `return await api({ query: "echo text" });` },
+      undefined,
+    );
+    const text = textOf(result);
+    expect(text).toContain("Script completed");
+    expect(text).toContain("mcp__fake__echo");
+  });
+
+  test("声明块预算守门：内置工具仍渲染完整声明", () => {
+    const tool = createRunCodeTool(makeRun([readTool()]));
+    // 超过 PTC_MAX_DECLARATION_CHARS 会退化成名字列表；这里守住「仍是完整声明」，
+    // 内置工具 schema 继续变大时先在这里报警，再决定是否切预算化渲染。
+    expect(tool.description).toContain("declare const tools:");
+    expect(tool.description).toContain("declare function api");
+    expect(tool.description.length).toBeLessThan(12_000);
+  });
+
   test("MCP 子调用顺序执行，Promise.all 也不会交错", async () => {
     const events: string[] = [];
     const makeSequential = (name: string): AgentTool => ({
