@@ -4,6 +4,37 @@ import type { ChangelogEntry } from "./types";
 
 export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
   {
+    "version": "1.3.3",
+    "date": "2026-12-10",
+    "intro": null,
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "内置子智能体定义可编辑：保存写入 kv 覆盖，可随时恢复出厂定义",
+          "子智能体面板按对话轮大折叠：过程可收起、报告常显，与主对话共用展开动效与摘要文案"
+        ]
+      },
+      {
+        "title": "Changed",
+        "items": [
+          "派发会话结果回投改为「派发会话 <id> · 终态」内部报告行，队列条不再显示给模型看的哨兵正文；会话工具行展开改为结构化详情",
+          "运行中的工具组与思考标签补齐扫光动画；同轮过程块间距收紧",
+          "worktree 会话行改用常驻图标标记，替换标题后的 WT 文本"
+        ]
+      },
+      {
+        "title": "Fixed",
+        "items": [
+          "kb_write 只在显式资料库意图下使用，普通文档写工作区；design 主题工具注册开关与提示词同源",
+          "收件箱手动刷新真正拉取外部来源：同轮复用、15s 冷却，详情交互收敛",
+          "worktree 会话文件树可切换项目附加目录，不再固定为单根",
+          "session_wait 取消时显示「等待已取消」，不再误显示「等待中」"
+        ]
+      }
+    ]
+  },
+  {
     "version": "1.3.2",
     "date": "2026-12-09",
     "intro": null,
@@ -684,6 +715,37 @@ export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
 ];
 
 export const CHANGELOG_ENTRIES_EN: readonly ChangelogEntry[] = [
+  {
+    "version": "1.3.3",
+    "date": "2026-12-10",
+    "intro": null,
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "Built-in subagent definitions are now editable: changes are stored as KV overrides and can be restored to factory defaults",
+          "Subagent panels collapse by conversation turn: process folds away while the report stays visible, sharing the main chat's disclosure motion and summary copy"
+        ]
+      },
+      {
+        "title": "Changed",
+        "items": [
+          "Delegated-session results return as an internal \"Dispatched session <id> · status\" report row, so the prompt queue no longer shows sentinel text meant for the model; session tool rows expand into structured details",
+          "Running tool groups and thinking labels now sweep with the shimmer animation; spacing between process blocks in the same turn is tightened",
+          "Worktree session rows now use a persistent icon instead of text WT markers"
+        ]
+      },
+      {
+        "title": "Fixed",
+        "items": [
+          "`kb_write` is used only for explicit library intent; ordinary docs go to the workspace, and the design-theme tool gate now shares one switch with the prompt",
+          "Inbox manual refresh now pulls external sources, reuses in-flight syncs with a 15s cooldown, and tightens detail interactions",
+          "Worktree session file trees can switch to the project's extra folders instead of staying pinned to a single root",
+          "Canceling a `session_wait` now shows \"wait canceled\" instead of \"waiting\""
+        ]
+      }
+    ]
+  },
   {
     "version": "1.3.2",
     "date": "2026-12-09",
