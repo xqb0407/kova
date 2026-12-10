@@ -396,6 +396,21 @@ export function captureProviderResponse(
 }
 
 /**
+ * 按 API 决定是否包装 fetch：Bedrock 适配器走 AWS SDK 自己的 request handler，
+ * 从 1.9.0 起对自定义 fetch 直接报错（`Custom fetch is not supported by the
+ * Amazon Bedrock adapter`）。该通道本来也拿不到响应头（包装函数从未被调用），
+ * 跳过注入不改变任何既有行为，其余 API 照旧捕获。
+ */
+export function providerFetchForApi(
+  model: Pick<Model<Api>, "api">,
+  fetchFn: FetchFunction | undefined,
+  onResponse: (response?: ProviderResponseSnapshot) => void,
+): FetchFunction | undefined {
+  if (model.api === "bedrock-converse-stream") return fetchFn;
+  return captureProviderResponse(fetchFn, onResponse);
+}
+
+/**
  * OpenCode 网关在响应头里带 `x-opencode-log-id` 与 `cf-ray`。流中途被掐断时
  * 错误体拿不到，但这两个 id 足以让 OpenCode 侧定位具体请求/节点；记进
  * kova-worker.log 方便用户直接拿去找支持。
