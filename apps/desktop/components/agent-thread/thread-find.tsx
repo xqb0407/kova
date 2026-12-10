@@ -26,6 +26,7 @@ import {
   parseTurnSlot,
   type TurnSlotInfo,
 } from "@/lib/panels/message-turns";
+import { requestRevealAllMessages } from "@/lib/panels/message-window-store";
 import { useAuiState } from "@assistant-ui/react";
 import type { ThreadMessage } from "@assistant-ui/react";
 import { ChevronDownIcon, ChevronUpIcon, SearchIcon, XIcon } from "lucide-react";
@@ -325,9 +326,14 @@ export function highlightMessageBySeq(seq: number, query: string): boolean {
 export { clearHighlight as clearThreadFindHighlight };
 
 export const ThreadFind: FC = () => {
-  const messages = useAuiState((state) => state.thread.messages);
-  const threadRunning = useAuiState((state) => state.thread.isRunning);
   const [open, setOpen] = useState(false);
+  // 关闭时不订阅消息列表：流式期间 messages 每帧换引用，闭着也订阅会让本组件
+  // 跟着每帧重渲（Cmd+F 的按键处理因此排在流式渲染后面）。关闭态返回恒量，
+  // 选择器值不变就不会触发重渲。
+  const messages = useAuiState((state) =>
+    open ? state.thread.messages : null,
+  );
+  const threadRunning = useAuiState((state) => state.thread.isRunning);
   const [query, setQuery] = useState("");
   /** 结果目录里当前选中的那条（-1 = 无） */
   const [active, setActive] = useState(-1);
@@ -335,7 +341,8 @@ export const ThreadFind: FC = () => {
   // 流式期间 messages 每帧都变：查询滞后一拍再搜，避免每落一个 token 全量扫一遍
   const deferredQuery = useDeferredValue(query);
   const hits = useMemo(
-    () => (open ? buildHits(messages, deferredQuery, threadRunning) : []),
+    () =>
+      open && messages ? buildHits(messages, deferredQuery, threadRunning) : [],
     [open, messages, deferredQuery, threadRunning],
   );
   // 流式期间命中集合会缩：把选中项夹回当前范围内，避免出现「3 / 2」
@@ -347,6 +354,11 @@ export const ThreadFind: FC = () => {
     clearHighlight();
   }, []);
 
+  /** 目标消息不在 DOM 时的重试次数：请求全量挂载后等提交，几次都没命中
+   *  就放弃（消息已被压缩/删除）。计数与目标一起存——上一个目标重试耗尽
+   *  不代表换一条目标也不存在，换了目标要重新从 0 开始 */
+  const revealRetryRef = useRef({ messageId: "", count: 0 });
+
   const jumpTo = useCallback(
     (hit: FindHit, index: number) => {
       const viewport = document.querySelector<HTMLElement>(VIEWPORT_SELECTOR);
@@ -354,7 +366,21 @@ export const ThreadFind: FC = () => {
       const target = viewport.querySelector<HTMLElement>(
         `[data-message-id="${CSS.escape(hit.messageId)}"]`,
       );
-      if (!target) return;
+      if (!target) {
+        // 目标可能还在窗口之外（切会话只挂最近若干轮，见 message-window）：
+        // 请求一次性全量挂载，提交后重试；次数用完仍找不到说明目标已不存在。
+        // 换了目标（新的跳转）就重置计数，否则上一个目标耗尽后这里会直接
+        // 返回，表现为「查找跳转偶发没反应」。
+        if (revealRetryRef.current.messageId !== hit.messageId) {
+          revealRetryRef.current = { messageId: hit.messageId, count: 0 };
+        }
+        if (revealRetryRef.current.count >= 4) return;
+        revealRetryRef.current.count += 1;
+        requestRevealAllMessages();
+        window.setTimeout(() => jumpTo(hit, index), 50);
+        return;
+      }
+      revealRetryRef.current = { messageId: "", count: 0 };
       // 跳转是用户意图：ViewportScrollManager 收不到手势，显式让它放开跟随
       yieldViewportScroll();
       setActive(index);
