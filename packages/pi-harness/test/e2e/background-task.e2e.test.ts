@@ -53,7 +53,13 @@ afterAll(() => {
 
 type MockReply =
   | { kind: "text"; text: string; delayMs?: number }
-  | { kind: "tool"; name: string; args: Record<string, unknown>; delayMs?: number };
+  | { kind: "tool"; name: string; args: Record<string, unknown>; delayMs?: number }
+  /** 一条 assistant 消息里多个 tool call：验证同轮 fan-out / 合批的基础设施 */
+  | {
+      kind: "tools";
+      calls: Array<{ name: string; args: Record<string, unknown> }>;
+      delayMs?: number;
+    };
 
 const textOf = (content: unknown): string => {
   if (typeof content === "string") return content;
@@ -130,23 +136,25 @@ function startMockProvider(router: (body: Body) => MockReply): Promise<MockProvi
       "Cache-Control": "no-cache",
       Connection: "keep-alive",
     });
-    if (reply.kind === "tool") {
+    if (reply.kind === "tool" || reply.kind === "tools") {
+      const calls =
+        reply.kind === "tool"
+          ? [{ name: reply.name, args: reply.args }]
+          : reply.calls;
       res.write(
         `data: ${JSON.stringify(
           chunk(
             {
               role: "assistant",
-              tool_calls: [
-                {
-                  index: 0,
-                  id: `call_${requestSeq}`,
-                  type: "function",
-                  function: {
-                    name: reply.name,
-                    arguments: JSON.stringify(reply.args),
-                  },
+              tool_calls: calls.map((call, index) => ({
+                index,
+                id: `call_${requestSeq}_${index}`,
+                type: "function",
+                function: {
+                  name: call.name,
+                  arguments: JSON.stringify(call.args),
                 },
-              ],
+              })),
             },
             null,
           ),
@@ -382,6 +390,8 @@ async function boot(options: {
   router: (body: Body) => MockReply;
   threadId: string;
   root?: string;
+  /** 不显式写总开关：验证新的默认开行为（schema/运行时都不再依赖显式开启） */
+  useDefaultBackgroundSetting?: boolean;
 }): Promise<{
   root: string;
   workspace: string;
@@ -418,11 +428,14 @@ async function boot(options: {
   expect(provider).toBeTruthy();
   await harness.command({ type: "set_model", provider, modelId: "mock-model" });
 
-  // 打开后台任务总开关（默认关；关 = Task 工具不下发 runInBackground 参数）
-  await harness.command({
-    type: "set_subagent_settings",
-    settings: { backgroundTasksEnabled: true },
-  });
+  // 显式确认后台任务总开关（现默认开；关 = Task 工具不下发 runInBackground 参数）。
+  // useDefaultBackgroundSetting=true 时跳过写入，验证默认值本身。
+  if (!options.useDefaultBackgroundSetting) {
+    await harness.command({
+      type: "set_subagent_settings",
+      settings: { backgroundTasksEnabled: true },
+    });
+  }
 
   const created = await harness.command({
     type: "new_session",
@@ -564,6 +577,101 @@ describe("后台任务（Task runInBackground）e2e（mock provider，无模型�
     const inboxJson = JSON.stringify(inbox);
     expect(inboxJson).toContain('"subagent"');
     expect((inbox.counts as { done?: number } | undefined)?.done ?? 0).toBeGreaterThan(0);
+  }, 120_000);
+
+  test("默认后台开启：同轮两个 Task 合批为一次 [[task-report]] 唤醒", async () => {
+    const threadId = "e2e-bg-batch";
+    // 300ms 默认窗口在 CI 慢机/子代理调度抖动下可能把两份报告拆成两轮；
+    // sidecar 在 spawn 时复制 env，boot 返回后即可恢复进程环境。
+    const prevBatchMs = process.env.PI_TASK_REPORT_BATCH_MS;
+    process.env.PI_TASK_REPORT_BATCH_MS = "2000";
+    let booted: Awaited<ReturnType<typeof boot>>;
+    try {
+      booted = await boot({
+      threadId,
+      // 不写总开关：验证默认 true（schema/运行时都不再依赖显式开启）
+      useDefaultBackgroundSetting: true,
+      router: (body) => {
+        if (isTitleRequest(body)) return { kind: "text", text: "Mock Title" };
+        if (isSubagentRequest(body)) {
+          const task = lastUserTextOf(body);
+          return {
+            kind: "text",
+            text: task.includes("first") ? "bg-report-M1" : "bg-report-M2",
+            delayMs: 100,
+          };
+        }
+        if (lastUserTextOf(body).startsWith("[[task-report]]")) {
+          return { kind: "text", text: "batch ack" };
+        }
+        if (!toolTextOf(body).includes("Delegation ")) {
+          return {
+            kind: "tools",
+            calls: [
+              {
+                name: "Task",
+                args: {
+                  agent: "explorer",
+                  task: "first survey",
+                  runInBackground: true,
+                },
+              },
+              {
+                name: "Task",
+                args: {
+                  agent: "explorer",
+                  task: "second survey",
+                  runInBackground: true,
+                },
+              },
+            ],
+          };
+        }
+        return { kind: "text", text: "both launched" };
+      },
+      });
+    } finally {
+      if (prevBatchMs === undefined) delete process.env.PI_TASK_REPORT_BATCH_MS;
+      else process.env.PI_TASK_REPORT_BATCH_MS = prevBatchMs;
+    }
+    const { harness, workspace, mock, sessionId } = booted;
+
+    const promptDone = harness.prompt({
+      threadId,
+      sessionId,
+      cwd: workspace,
+      text: "start two background tasks",
+    });
+    await mock.waitForRequest(
+      (body) => toolTextOf(body).includes("Delegation "),
+      15_000,
+    );
+    // 默认开不仅要运行时接受参数，模型可见的 Task schema 也必须真的下发参数；
+    // 否则模型根本看不到 runInBackground，默认值等于没生效。
+    const parentRequest = mock.requests.find(
+      (body) =>
+        !isSubagentRequest(body) &&
+        !isTitleRequest(body) &&
+        JSON.stringify(body.tools ?? []).includes('"Task"'),
+    );
+    expect(parentRequest).toBeTruthy();
+    expect(JSON.stringify(parentRequest?.tools)).toContain("runInBackground");
+    // 默认后台开启：父轮不等待两个子代理，先结束
+    await promptDone;
+
+    const reportRequest = await mock.waitForRequest(
+      (body) => lastUserTextOf(body).startsWith("[[task-report]]"),
+      30_000,
+    );
+    const reportText = lastUserTextOf(reportRequest);
+    expect(reportText).toContain("bg-report-M1");
+    expect(reportText).toContain("bg-report-M2");
+
+    // 合批：整轮只出现一条 [[task-report]]，而不是两份报告各开一轮
+    const reportTurns = mock.requests.filter((body) =>
+      lastUserTextOf(body).startsWith("[[task-report]]"),
+    );
+    expect(reportTurns).toHaveLength(1);
   }, 120_000);
 
   test("忙时不插队：报告排在父轮结束后派发（FIFO）", async () => {

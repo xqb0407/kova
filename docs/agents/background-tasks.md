@@ -1,6 +1,6 @@
 # 后台任务（Task runInBackground）实现方案
 
-状态：P0 已实现（2026-12-04），P1/P2 未实现。
+状态：P0 已实现（2026-12-04）；默认开启与同 groupId 合批已实现（2026-12）。P1/P2 其余项未实现。
 范围：`packages/pi-protocol`、`apps/sidecar/pi-agent`、`packages/pi-runtime`、`apps/desktop`。
 前置设计：`docs/agents/subagent-conversation.md`（委派/resume 语义）、`docs/agents/resident-agent-implementation.md`（完成回投队列语义的来源，其 P3 调度面复用本通道）。
 
@@ -33,18 +33,18 @@ provider 要求 toolResult 紧跟 toolCall；用户消息插队后无法再补�
 - bash 后台退出、定时任务结果不接投递通道（P1）。
 - 不做自动重放：崩溃后 running 记录读回为 `interrupted`，允许手动 resume，绝不自动重跑（避免重复副作用）。
 - detached 与 attached 共用并发名额（工具描述已写明；拆分配置留 P1）。
-- 同 `groupId` 合批投递（P1，P0 每个任务单独投一条）。
+- ~~同 `groupId` 合批投递~~（已实现：300ms 窗口内合并为一条，见 §3.3）。
 - 无人值守审批转投（P2）：ask 档的 detached 任务会卡在第一笔审批直到超时，工具描述已提示。
 
 ---
 
-## 1. 设置（默认关）
+## 1. 设置（默认开）
 
 `设置 → 智能体 → 智能体配置`，事实源在 SQLite kv，判定见 `subagent/settings.ts`：
 
 | 键 | 默认 | 语义 |
 |---|---|---|
-| `pi.backgroundTasksEnabled` | `false` | 总开关。**关 = Task 工具整体不下发** `runInBackground/notify/timeoutMs` 参数（"未下发优于下发了再拒绝"：模型看不到就不会尝试）。翻转经 `set_subagent_settings` 触发整表重建工具（browser 同款理由） |
+| `pi.backgroundTasksEnabled` | `true` | 总开关。开 = Task 工具下发 `runInBackground/notify/timeoutMs` 参数，**是否后台仍由模型按任务决定**；关 = 整体不下发（"未下发优于下发了再拒绝"）。显式关过的老用户保留 `false`。翻转经 `set_subagent_settings` 触发整表重建工具（browser 同款理由） |
 | `pi.backgroundTaskReport` | `"auto"` | 完成回投方式：`auto` = 空闲自动续一轮；`inbox` = 只进 Inbox。值域常量 `BACKGROUND_TASK_REPORT_MODES` 在 pi-protocol 单源 |
 
 协议：扩展 `get/set_subagent_settings` 载荷（`backgroundTasksEnabled` / `backgroundTaskReport`），不加新命令。
@@ -89,6 +89,8 @@ provider 要求 toolResult 紧跟 toolCall；用户消息插队后无法再补�
 7. `enqueueTurn("task-report:<id>:<completedAt>", thread, { type:"prompt", text:"[[task-report]] …", internal:true, source:"task" })` + `void kickQueueDrain(thread)`；队列满（`PROMPT_QUEUE_LIMIT=5`）→ 退出（保持 inbox）。
 8. 成功 → `delivery="delivered"`。
 
+**同 `groupId` 合批**：detached 记录带 `groupId`（父轮 turnId）时先进入 300ms 缓冲（`PI_TASK_REPORT_BATCH_MS` 可覆盖，0 = 关闭）。flush 时逐条重校验（pending/同一轮/reportedToParent/会话存在/手动暂停），按当前 owner 线程分组；同组多条合成一条内部消息，`taskCount=N`，正文按任务分节（单节与总量都有截断预算）；单条仍走原 `task-report:<id>:<completedAt>` 格式。队列满时整批回落 Inbox。
+
 **await 期间的状态复核**（审查修正）：进入时捕获 `completedAt` 作为本轮身份；`sessionGet` 与动态 import 之后各复核一次——若已 resume（completedAt 变化/回到 running）则退出，不覆盖新一轮的 `delivery`；若 TaskWait 已消费（`reportedToParent` 置位）也退出，否则同一报告会被 TaskWait 与投递通道各消费一次。
 
 **幂等不落标记文件**：resume 后同 id 二次 settle 需要重新投递，按 delegationId 落标记会把新报告挡在门外。三层替代：同进程靠 `record.delivery`；父代理已消费靠 `reportedToParent`；跨重启靠 `restoreDelegation` 回读置 `reportedToParent=true`（永不重放）。
@@ -119,7 +121,8 @@ provider 要求 toolResult 紧跟 toolCall；用户消息插队后无法再补�
 ## 6. 分期
 
 - **P0（本次）**：Task 后台化 + 投递通道 + 设置 + 停止入口 + 全部护栏。见 §7 验收。
-- **P1**：统一 `tasks/` 台账（`AsyncTaskRecord`，`<sessionsDir>/tasks/<id>.jsonl`）；bash 后台退出与定时任务结果接同一通道；同 `groupId` 合批；detached/attached 并发拆分；`task_settled` toast 帧；tasks 面板 tab；常驻 agent 的 `agent_sessions_*` 调度面（resident-agent P3）复用本通道。
+- **已完成（2026-12）**：总开关默认开；同 `groupId` 合批（`subagent/delivery.ts`，300ms 窗口，单条保持原格式）。
+- **P1（剩余）**：统一 `tasks/` 台账（`AsyncTaskRecord`，`<sessionsDir>/tasks/<id>.jsonl`）；bash 后台退出与定时任务结果接同一通道；detached/attached 并发拆分；`task_settled` toast 帧；tasks 面板 tab；常驻 agent 的 `agent_sessions_*` 调度面（resident-agent P3）复用本通道。
 - **P2**：崩溃恢复（仅声明幂等的任务自动重试）；无人值守审批转投 Inbox `needs_you`；投递状态落盘（tasks JSONL meta）；MCP 长调用异步化（包一层 Task Hub）。
 
 ## 7. 测试策略与验收
@@ -180,7 +183,7 @@ sidecar 3159 pass / 0 fail（干净全量跑）、build smoke ✓；subagent+e2e
 | 报告轮污染目标/标题/草稿 | `internal` 短路 + 哨兵统一过滤，单测钉死 |
 | detached 卡在审批直到超时 | ask 档启动提示；超时兜底；P2 审批转投 |
 | 会话驻留无上界（detached 期间不可 LRU 驱逐，`enforceResidency` 软上限） | 并发帽兜底；P2 台账移出 `Running` 生命周期 |
-| 自动续轮消耗额度 | 总开关默认关；`notify:false`；全局 inbox 档 |
+| 自动续轮消耗额度 | 总开关默认开但模型按需选择；`notify:false`；全局 inbox 档；同 groupId 合批减少模型轮数 |
 | 队列满丢报告 | 回退 Inbox（永不静默丢） |
 | 重启重放副作用 | 不自动重放（interrupted + 手动 resume） |
 
