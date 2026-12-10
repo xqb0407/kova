@@ -1582,7 +1582,9 @@ const sessionToolUI =
             ? "已完成"
             : parsed.status === "timed_out"
               ? "等待超时"
-              : "等待中";
+              : parsed.status === "cancelled"
+                ? "等待已取消"
+                : "等待中";
         break;
       case "session_list":
         primary = `${parsed.sessions?.length ?? 0} 个会话`;
