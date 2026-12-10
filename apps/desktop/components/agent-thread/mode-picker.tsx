@@ -237,8 +237,6 @@ export const ModePicker: FC<{
   // 之前调用，否则 threadId 从空到有会改变 hook 数量（React #310 崩主区）。
   const sandboxSettings = useSandboxSettings();
 
-  if (!threadId) return null;
-
   const current = permissionOption(snap);
   const CurrentIcon = current.icon;
   // 底栏胶囊统一「无底色 + 弱化文本色（悬停转前景色）」（与模型选择器同款
@@ -255,6 +253,7 @@ export const ModePicker: FC<{
     : "text-muted-foreground hover:text-foreground";
 
   const applyLevel = (level: ApprovalLevel) => {
+    if (!threadId) return;
     setBusy(true);
     // 权限项里没有 mode：能力档位是正交的另一维，切权限时原样沿用**当前**档位。
     // 传 o.mode（曾经是硬编码的 "agent"）等于顺手把会话踢出问答/计划/目标档——
@@ -297,6 +296,10 @@ export const ModePicker: FC<{
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [enableCycleShortcut, open, busy, confirmFullAccess, threadId, current, snap.mode]);
+
+  // 所有 hook 必须先于早退：threadId 从空到有会重渲染，hook 数量不能变
+  // （React #310）。Shift+Tab 的 effect 也在早退之前，effect 内再判 threadId。
+  if (!threadId) return null;
 
   return (
     <>

@@ -986,10 +986,10 @@ export const enSettings: typeof zhSettings = {
   },
   backgroundTasks: {
     title: "Background tasks",
-    desc: "Let Task run subtasks in the background: your turn ends immediately, and the report comes back to the chat when it finishes.",
+    desc: "Let Task run subtasks in the background: your turn ends immediately, and the report comes back to the chat when it finishes. On by default; turn it off here.",
     enabled: "Allow background subtasks",
     enabledDesc:
-      "Task gets the runInBackground parameter: subtasks outlive the current turn and deliver their report back to this chat when done.",
+      "Task gets the runInBackground parameter: subtasks outlive the current turn and deliver their report back to this chat when done (reports from the same turn are merged into one wake-up).",
     report: "Completion delivery",
     reportDesc:
       "How finished tasks come back; results land in the inbox only when the queue is paused manually or full.",
@@ -1220,6 +1220,8 @@ export const enSettings: typeof zhSettings = {
     tierDesc: "Off = no checks; Workspace = write isolation (recommended).",
     off: "Off",
     workspaceRecommended: "Workspace (recommended)",
+    envForcedHint: "Forced on by KOVA_SANDBOX=workspace; it cannot be turned off in the app.",
+    envDisabledHint: "Globally off via KOVA_SANDBOX=off; it cannot be turned on in the app.",
     network: "Network",
     networkDesc: "Deny cuts network for bash, WebFetch and WebSearch.",
     allow: "Allow",
