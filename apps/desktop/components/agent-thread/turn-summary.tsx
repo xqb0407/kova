@@ -161,6 +161,14 @@ export const TurnSlot: FC<{
     const message = idx >= 0 ? s.thread.messages[idx] : undefined;
     return message ? isModelChangeOnlyMessage(message) : false;
   });
+  // 同轮相邻 assistant 块：前一条也是 assistant 时说明这是过程续块。它不吃
+  // 消息组的 24px 间距——正在流式的轮末走 full 分支、没有 TurnProcess 的
+  // -mt-6 抵消，工具行与紧随的思考块之间会空出 24px（2026-12 实测反馈）。
+  // 用户气泡后的首条回复前一条是 user，保持正常间距。
+  const followsAssistant = useAuiState((s) => {
+    const idx = messageIndexById(s.thread.messages, messageId);
+    return idx > 0 && s.thread.messages[idx - 1]?.role === "assistant";
+  });
 
   useEffect(() => {
     if (isEditing && scopedKey) expandTurn(scopedKey);
@@ -201,7 +209,16 @@ export const TurnSlot: FC<{
   // 也走这里——它此刻就是最新一条，横幅（正在压缩上下文… → 已压缩）是这一段
   // 唯一的进度反馈，静默几十秒的摘要生成没有提示会像卡死；判定同 TurnWorkSummary
   // （轮内流状态为空窗，末轮要看线程级 isRunning）
-  if (presentation === "full") return <>{children}</>;
+  if (presentation === "full") {
+    // 过程续块压掉消息组间距；pt-2 与 TurnProcess 内层同款，块间视觉距离
+    // 稳定在 8px（而不是 24px）。首条回复不加，保留用户气泡后的呼吸感；
+    // 轮首 user 消息（含并入续段）也保持正常间距。
+    return followsAssistant && !slot.isTurnStart ? (
+      <div className="-mt-6 pt-2">{children}</div>
+    ) : (
+      <>{children}</>
+    );
+  }
   // 正在进行的轮：过程照常展开。
   // 合并成一条消息的时代，「正在跑的那一步可见」天然成立——轮末整条渲染，而一轮
   // 只有那一条消息。投影侧按 part 数切块后，一轮会有多条过程消息，不放开的话除

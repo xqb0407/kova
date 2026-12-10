@@ -165,6 +165,9 @@ function ToolGroupTrigger({
           "group-data-[variant=muted]/tool-group-root:font-medium",
           "group-data-[variant=outline]/tool-group-root:grow",
           "group-data-[variant=muted]/tool-group-root:grow",
+          // 运行中组头扫光：active 之前只被接收、没有落到视觉上（注释承诺
+          // 「由标签扫光表达」但类名一直缺失）。减弱动效/高对比行为同 .shimmer
+          active && "shimmer",
         )}
       >
         {label}
