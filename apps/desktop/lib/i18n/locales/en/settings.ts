@@ -2618,8 +2618,9 @@ export const enSettings: typeof zhSettings = {
     new: "New",
     scopeSystem: "System",
     scopeWorkspace: "Workspace",
+    scopeBuiltin: "Built-in",
     pickWorkspaceFirst: "Select a workspace in the workspace section first",
-    builtinBadge: "Built-in · read-only",
+    builtinBadge: "Built-in",
     modelPrefix: "Model {model} (local setting)",
     memoryPrefix: "Memory {memory}",
     skillLabel: "Skills",
@@ -2638,10 +2639,16 @@ export const enSettings: typeof zhSettings = {
     edit: "Edit",
     delete: "Delete",
     confirmDelete: "Confirm delete",
+    resetDefault: "Reset to factory definition",
+    confirmReset: "Confirm reset to factory definition",
+    builtinNameLocked:
+      "Built-in agents cannot be renamed; use “Copy as system” for a new name.",
+    builtinYamlNameLocked:
+      "Built-in agents cannot be renamed: the YAML name must stay {name} (use Copy for a new name).",
     enableAria: "Enable {name}",
     sectionBuiltin: "Built-in",
     sectionBuiltinDesc:
-      "Built-in delegates: toggle and pick a model; body is read-only.",
+      "Built-in delegates: editable (customizations are stored locally and can be reset), toggle and model selection included.",
     sectionSystem: "System",
     sectionSystemDesc:
       "Stored in app data subagents/; applies to all workspaces.",

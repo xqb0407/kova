@@ -7,6 +7,7 @@ import {
   BUILTIN_SUBAGENT_SPECS,
   SUBAGENT_AVATAR_MAX_LENGTH,
   builtinSubagents,
+  clearSubagentDefinitionOverride,
   deleteSubagentDefinition,
   emitSubagentYaml,
   loadSubagentDefinitions,
@@ -16,6 +17,7 @@ import {
   resetSubagentsForTest,
   saveSubagentDefinition,
   setSubagentAvatarOverride,
+  setSubagentDefinitionOverride,
   setSubagentEnabled,
   setSubagentModelOverride,
   subagentFileName,
@@ -240,9 +242,10 @@ describe("loadSubagentDefinitions（三层发现 / 开关）", () => {
     const names = loaded.definitions.map((d) => d.name);
     expect(names).toContain("linter");
     expect(names).toContain("Explorer");
-    // 内置 + 系统都进清单，内置 editable=false
+    // 内置 + 系统都进清单：内置现在可编辑（保存写 kv 覆盖），插件层才只读
     const explorer = loaded.entries.find((e) => e.name === "Explorer")!;
-    expect(explorer.editable).toBe(false);
+    expect(explorer.editable).toBe(true);
+    expect(explorer.overridden).toBeUndefined();
     expect(explorer.enabled).toBe(true);
     const linter = loaded.entries.find((e) => e.name === "linter")!;
     expect(linter.scope).toBe("system");
@@ -722,5 +725,69 @@ describe("知识源格式守卫", () => {
     if (!parsed.ok) return;
     expect(parsed.definition.knowledge?.[0]?.path).toBe("./docs/旧手册.pdf");
     expect(parsed.warnings.join("\n")).toMatch(/non-text/);
+  });
+});
+
+describe("内置定义覆盖（设置页「编辑内置」）", () => {
+  test("保存覆盖后生效并标记 overridden；清除后恢复出厂定义", async () => {
+    resetSubagentsForTest();
+    const shipped = builtinSubagents().find((d) => d.name === "Explorer")!;
+    await setSubagentDefinitionOverride({
+      ...draft({ name: "Explorer", maxTurns: 120 }),
+      tools: ["read", "glob", "grep", "bash"],
+      prompt: "自定义 Explorer 提示词",
+    });
+    const loaded = await loadSubagentDefinitions();
+    const entry = loaded.entries.find((e) => e.name === "Explorer")!;
+    expect(entry.overridden).toBe(true);
+    expect(entry.maxTurns).toBe(120);
+    expect(entry.prompt).toBe("自定义 Explorer 提示词");
+    // 挂载进 Task 工具组的那份也必须是覆盖后的定义
+    expect(
+      loaded.definitions.find((d) => d.name === "Explorer")!.maxTurns,
+    ).toBe(120);
+    expect(entry.raw).toContain("maxTurns: 120");
+
+    await clearSubagentDefinitionOverride("Explorer");
+    const restored = await loadSubagentDefinitions();
+    const entryBack = restored.entries.find((e) => e.name === "Explorer")!;
+    expect(entryBack.overridden).toBeUndefined();
+    expect(entryBack.maxTurns).toBe(shipped.maxTurns);
+    expect(entryBack.prompt).toBe(shipped.prompt);
+  });
+
+  test("内置不允许改名；非内置名被拒", async () => {
+    resetSubagentsForTest();
+    await expect(
+      setSubagentDefinitionOverride(draft({ name: "Explorer-2" }), {
+        originalName: "Explorer",
+      }),
+    ).rejects.toThrow(/不支持改名/);
+    await expect(
+      setSubagentDefinitionOverride(draft({ name: "NoSuchAgent" })),
+    ).rejects.toThrow(/不存在/);
+  });
+});
+
+describe("内置覆盖的模型偏好", () => {
+  test("保存覆盖时模型同步到 kv；恢复出厂定义后模型偏好保留", async () => {
+    resetSubagentsForTest();
+    await setSubagentDefinitionOverride({
+      ...draft({ name: "Explorer", maxTurns: 80 }),
+      tools: ["read", "glob", "grep", "bash"],
+      model: "provider/model-a",
+    });
+    const loaded = await loadSubagentDefinitions();
+    const entry = loaded.entries.find((e) => e.name === "Explorer")!;
+    expect(entry.model).toBe("provider/model-a");
+
+    await clearSubagentDefinitionOverride("Explorer");
+    const restored = await loadSubagentDefinitions();
+    const back = restored.entries.find((e) => e.name === "Explorer")!;
+    // 模型是独立的本机偏好：清定义覆盖不应把它一起抹掉
+    expect(back.model).toBe("provider/model-a");
+    expect(back.maxTurns).toBe(
+      builtinSubagents().find((def) => def.name === "Explorer")!.maxTurns,
+    );
   });
 });

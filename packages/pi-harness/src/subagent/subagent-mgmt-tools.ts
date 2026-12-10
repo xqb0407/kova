@@ -54,7 +54,7 @@ function errorMessage(err: unknown): string {
 function badScope(scope: unknown): string | null {
   return scope === "system" || scope === "workspace"
     ? null
-    : 'scope 需为 "system" 或 "workspace"（内置定义只读，不可创建或删除，只能在设置页开关）';
+    : 'scope 需为 "system" 或 "workspace"（内置定义由用户在设置页编辑/开关，工具层不可创建或删除）';
 }
 
 export function buildSubagentMgmtTools(
@@ -184,7 +184,7 @@ export function buildSubagentMgmtTools(
     name: SUBAGENT_MGMT_TOOL_NAMES.delete,
     label: "删除子智能体定义",
     description: [
-      "删除一份系统级或工作区级子智能体定义（内置只读不可删；要停用内置请用户在设置页用开关）。",
+      "删除一份系统级或工作区级子智能体定义（内置由用户在设置页编辑或开关，工具层不可删）。",
       "删除即热生效：Task 列表下一轮更新；运行中的委派不受影响，跑完照常投递报告。",
       "先 subagents_list 确认 scope 与名称，别凭记忆删。",
     ].join("\n\n"),

@@ -59,6 +59,7 @@ import {
   ProjectFolderClosedIcon,
   ProjectFolderOpenIcon,
 } from "@/components/icons/project-folder-icons";
+import { WorktreeIcon } from "@/components/icons/worktree-icon";
 import { motion, useReducedMotion } from "framer-motion";
 import { EASE_OUT, SPRING_LAYOUT } from "@/lib/motion/ease";
 import { useT } from "@/lib/i18n";
@@ -2402,7 +2403,7 @@ export const ThreadListItem: FC = () => {
       data-slot="aui_thread-list-item-delegated"
       title={t("chat.threadList.delegatedBadge")}
       aria-label={t("chat.threadList.delegatedBadge")}
-      className="text-sky-600 dark:text-sky-400 pointer-events-none me-1 inline-flex shrink-0 items-center"
+      className="text-muted-foreground pointer-events-none me-1 inline-flex shrink-0 items-center"
     >
       <CornerDownRightIcon className="size-3.5" />
     </span>
@@ -2550,8 +2551,9 @@ export const ThreadListItem: FC = () => {
           // 与库的切换动作合并执行（createActionButton 的 composeEventHandlers）：
           // 点击瞬间高亮先动，真实切换随后按原路径进行
           onClick={() => markPendingThreadSelection(itemId)}
-          // 右侧槽位常驻 pe-[4.75rem](76px)：容纳用时（如「1234天」「23小时」）
-          // 与挂起徽标，hover 时右侧还有「更多」按钮，标题截断在任何状态下不跳动
+          // 右侧槽位常驻 pe-[4.75rem](76px)：容纳用时（如「1234天」「23小时」，
+          // 恒右对齐占最右；worktree 行为 WT 图标 + 用时/挂起徽标的一组）、
+          // 挂起徽标，hover 时右侧还有「更多」按钮，标题截断在任何状态下不跳动
           className={cn(
             "group focus-visible:ring-ring/50 flex h-full min-w-0 flex-1 items-center rounded-md pe-[4.75rem] text-start text-sm outline-none focus-visible:ring-1",
             // 行首让出「状态/图钉槽」（w-5）：未读点、hover 图钉共用，
@@ -2608,7 +2610,6 @@ export const ThreadListItem: FC = () => {
           >
             {liveTitle ?? <ThreadListItemPrimitive.Title fallback={t("common.newChat")} />}
           </HoverScrollText>
-          {worktreeId && <span className="text-muted-foreground ms-1.5 shrink-0 text-2xs" title={t("chat.worktree.ready")}>WT</span>}
           {showRunning && <span className="sr-only">Running</span>}
         </ThreadListItemPrimitive.Trigger>
       )}
@@ -2662,9 +2663,10 @@ export const ThreadListItem: FC = () => {
       {/* 运行指示/用时与挂起徽标/置顶/更多共用右侧槽位（end-1.5 绝对定位），
           选中行也显示。运行中把 loading 画在 more 按钮的位置：默认显示，
           hover / 键盘焦点 / 菜单展开时隐藏，让位给 more，双方瞬时切换、
-          不带透明度过渡，避免交叉淡出期间两个同时可见。trigger 常驻
-          pe-[4.75rem] 为该槽位留宽，标题截断在任何状态下不跳动。
-          批量模式下 pin/用时/菜单全部让位勾选流 */}
+          不带透明度过渡，避免交叉淡出期间两个同时可见。用时（刚刚 / N小时 /
+          N天）恒右对齐占最右；worktree 行的 WT 图标内联在用时/挂起文字左侧，
+          随单元一起给 more 让位；运行轮 WT 独立挂在 loading 左侧
+          （end-2.1rem，hover 时紧贴 more）。批量模式下全部让位勾选流 */}
       {!batchActive && !pendingBadge && showRunning && (
         <span
           aria-hidden
@@ -2675,13 +2677,24 @@ export const ThreadListItem: FC = () => {
           <DotMatrix state="loading" className="text-muted-foreground size-4" />
         </span>
       )}
+      {worktreeId && !batchActive && showRunning && (
+        <span
+          aria-hidden
+          data-slot="aui_thread-list-item-worktree"
+          title={t("chat.worktree.ready")}
+          className="text-muted-foreground pointer-events-none absolute end-[2.1rem] top-1/2 grid size-4 -translate-y-1/2 place-items-center"
+        >
+          <WorktreeIcon className="size-4" />
+        </span>
+      )}
       {!batchActive && !pendingBadge && !showRunning && elapsed && (
         <span
           data-slot="aui_thread-list-item-elapsed"
           title="距最后一条消息的时间"
-          className="text-muted-foreground pointer-events-none absolute end-1.5 top-1/2 -translate-y-1/2 text-xs leading-none tabular-nums opacity-100 group-hover:opacity-0 group-has-focus-visible:opacity-0 group-has-data-[state=open]:opacity-0"
+          className="text-muted-foreground pointer-events-none absolute end-1.5 top-1/2 flex -translate-y-1/2 items-center gap-[3px] text-xs leading-none tabular-nums opacity-100 group-hover:opacity-0 group-has-focus-visible:opacity-0 group-has-data-[state=open]:opacity-0"
         >
-          {elapsed}
+          {worktreeId && <WorktreeIcon className="size-4 shrink-0" />}
+          <span>{elapsed}</span>
         </span>
       )}
       {/* 挂起徽标与用时同位、互斥出图，并同样给 more 按钮让位（hover /
@@ -2691,9 +2704,10 @@ export const ThreadListItem: FC = () => {
         <span
           data-slot="aui_thread-list-item-pending"
           title={pendingBadge.title}
-          className="text-amber-600 dark:text-amber-400 pointer-events-none absolute end-1.5 top-1/2 -translate-y-1/2 text-xs leading-none whitespace-nowrap group-hover:opacity-0 group-has-focus-visible:opacity-0 group-has-data-[state=open]:opacity-0"
+          className="text-amber-600 dark:text-amber-400 pointer-events-none absolute end-1.5 top-1/2 flex -translate-y-1/2 items-center gap-[3px] text-xs leading-none whitespace-nowrap group-hover:opacity-0 group-has-focus-visible:opacity-0 group-has-data-[state=open]:opacity-0"
         >
-          {pendingBadge.label}
+          {worktreeId && <WorktreeIcon className="size-4 shrink-0" />}
+          <span>{pendingBadge.label}</span>
         </span>
       )}
       {!batchActive && !rowMenu.isNew && <ThreadListItemMore items={rowMenu.items} />}

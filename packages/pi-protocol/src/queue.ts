@@ -38,8 +38,9 @@ export const queueSnapshotItemSchema = z.looseObject({
   text: z.string(),
   createdAt: z.string(),
   attachments: z.array(queueAttachmentSchema).optional(),
-  /** 条目来源：task = 后台任务完成报告（UI 渲染「N 个后台任务已完成」，不显示正文） */
-  source: z.enum(["user", "task"]).optional(),
+  /** 条目来源：task = 后台任务完成报告；session-report = 派发会话终态回投。
+   *  两者都是给模型看的内部注入，UI 只渲染「已结束」摘要行，不显示哨兵正文。 */
+  source: z.enum(["user", "task", "session-report"]).optional(),
   /** source=task 时的任务数（合批投递的行文案用；P0 恒为 1） */
   taskCount: z.number().optional(),
 });

@@ -548,8 +548,10 @@ async function deliverReport(operation: SessionControlOperation): Promise<void> 
     threadId,
     sessionId: parentId,
     // 内部注入：跳过用户钩子，UI 按 [[subagent-report]] 哨兵隐藏（与后台
-    // 子代理报告同一判据）。
+    // 子代理报告同一判据）。source=session-report 让队列条渲染「派发会话
+    // 已结束」摘要行，而不是把给模型看的哨兵正文当用户排队消息展示。
     internal: true,
+    source: "session-report",
   });
   if (!enqueued.ok) return;
   operation.delivered = true;

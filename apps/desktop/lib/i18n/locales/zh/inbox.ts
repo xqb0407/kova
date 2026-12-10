@@ -227,7 +227,6 @@ export const zhInbox = {
       commit: "Commit",
     },
     sendToAgent: "交给 Agent",
-    ask: "询问",
     sentBadge: "已交给 Agent",
     openAgentThread: "查看会话",
     agentThreadMissing: "会话已不存在，请在会话列表里查看",
@@ -264,7 +263,6 @@ export const zhInbox = {
     relatedSessions: "相关会话：",
     unknownAuthor: "未知作者",
     sentToAgent: "已交给 Agent 处理",
-    askReady: "已填入问题上下文，继续输入你的问题",
     fillManually: "已填入输入框，请手动发送",
   },
   /** PR/MR 只读评审面 */

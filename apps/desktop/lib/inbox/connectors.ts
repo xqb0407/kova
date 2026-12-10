@@ -170,6 +170,45 @@ export async function syncInboxConnector(
   return result;
 }
 
+/**
+ * 收件箱手动刷新：对全部启用连接器发起一次即时同步（真拉上游，不等轮询）。
+ * 主进程侧自带 in-flight 去重与 15s HTTP 超时；这里并发发起、失败静默——
+ * 拉取成功会经 inbox_external_sync 推进 sidecar，由 list_inbox 读回列表。
+ * 只在桌面壳有意义：浏览器/纯前端没有连接器 IPC。
+ *
+ * 节流两层：
+ * - 同轮复用：按钮虽然会禁用，但失败数百毫秒就返回，连点会叠出多轮请求；
+ *   进行中的那轮直接复用，不重复打平台 API。
+ * - 冷却窗口：一轮结束后 MANUAL_SYNC_COOLDOWN_MS 内再点只重读投影。
+ *   期间列表照常刷新，只是不触发上游拉取。
+ */
+const MANUAL_SYNC_COOLDOWN_MS = 15_000;
+let syncPending: Promise<void> | null = null;
+let lastManualSyncAt = 0;
+
+export function syncEnabledInboxConnectors(): Promise<void> {
+  if (!isDesktop()) return Promise.resolve();
+  if (syncPending) return syncPending;
+  if (Date.now() - lastManualSyncAt < MANUAL_SYNC_COOLDOWN_MS) {
+    return Promise.resolve();
+  }
+  syncPending = (async () => {
+    // 首屏配置还没拉到（挂载早期就点刷新）：先补一次，否则会漏同步
+    if (!current.loaded) await refresh().catch(() => {});
+    const ids = current.connectors
+      .filter((connector) => connector.enabled)
+      .map((connector) => connector.id);
+    if (ids.length === 0) return;
+    await Promise.allSettled(ids.map((id) => syncInboxConnector(id)));
+  })().finally(() => {
+    // 冷却从「一轮结束」起算：慢同步（多页/多连接器）跑过 15s 时，
+    // 结束后仍要停满一个窗口，否则刚一完成就又能点出一轮上游
+    lastManualSyncAt = Date.now();
+    syncPending = null;
+  });
+  return syncPending;
+}
+
 /** 可订阅来源（repo/项目/team）；触发器表单「选代替填」的下拉数据。 */
 export type InboxConnectorSource = { id: string; label?: string };
 
@@ -248,4 +287,7 @@ export function resetInboxConnectorsForTest(): void {
   initPromise = null;
   current = EMPTY;
   listeners.clear();
+  // 节流状态是模块级单例：不归零会让后续用例的第 2 次调用被冷却窗口吞掉
+  syncPending = null;
+  lastManualSyncAt = 0;
 }

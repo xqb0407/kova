@@ -322,6 +322,38 @@ describe("threadState", () => {
     ]);
   });
 
+  it("keeps session-report source across a snapshot rebuild", () => {
+    // 派发会话终态回投：source 丢了队列条会把 [[subagent-report]] 哨兵正文
+    // 当普通排队消息展示（2026-12 实测反馈）
+    const s = apply(createPiThreadState("t1"), {
+      type: "snapshot",
+      snapshot: {
+        metadata: {
+          id: "t1",
+          status: "idle",
+          queuedMessages: [
+            {
+              id: "session-report:parent:call-1",
+              mode: "followUp",
+              content: "[[subagent-report]] …",
+              source: "session-report",
+            },
+          ],
+        },
+        messages: [],
+      },
+      threadId: "t1",
+      seq: 0,
+    } as unknown as PiClientEvent);
+    expect(s.queue.followUp).toEqual([
+      {
+        id: "session-report:parent:call-1",
+        content: "[[subagent-report]] …",
+        source: "session-report",
+      },
+    ]);
+  });
+
   it("updates queue from queue_update", () => {
     const s = apply(
       createPiThreadState("t1"),

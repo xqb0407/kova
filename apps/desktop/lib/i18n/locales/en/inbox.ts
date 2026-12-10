@@ -223,7 +223,6 @@ export const enInbox: typeof zhInbox = {
       commit: "Commit",
     },
     sendToAgent: "Send to agent",
-    ask: "Ask",
     sentBadge: "Sent to agent",
     openAgentThread: "Open thread",
     agentThreadMissing: "Thread is gone; look for it in the session list",
@@ -260,7 +259,6 @@ export const enInbox: typeof zhInbox = {
     relatedSessions: "Related threads:",
     unknownAuthor: "Unknown author",
     sentToAgent: "Sent to agent",
-    askReady: "Issue context added; type your question",
     fillManually: "Added to the composer; send it manually",
   },
   pr: {

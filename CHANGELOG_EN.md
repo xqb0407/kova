@@ -7,6 +7,34 @@ are recorded in git tags and GitHub Releases.
 
 Release process: [docs/versioning.md](docs/versioning.md).
 
+## [1.3.3] - 2026-12-10
+
+### Added
+
+- Built-in subagent definitions are now editable: changes are stored as KV
+  overrides and can be restored to factory defaults
+- Subagent panels collapse by conversation turn: process folds away while the
+  report stays visible, sharing the main chat's disclosure motion and summary copy
+
+### Changed
+
+- Delegated-session results return as an internal "Dispatched session <id> · status"
+  report row, so the prompt queue no longer shows sentinel text meant for the model;
+  session tool rows expand into structured details
+- Running tool groups and thinking labels now sweep with the shimmer animation;
+  spacing between process blocks in the same turn is tightened
+- Worktree session rows now use a persistent icon instead of text WT markers
+
+### Fixed
+
+- `kb_write` is used only for explicit library intent; ordinary docs go to the
+  workspace, and the design-theme tool gate now shares one switch with the prompt
+- Inbox manual refresh now pulls external sources, reuses in-flight syncs with a
+  15s cooldown, and tightens detail interactions
+- Worktree session file trees can switch to the project's extra folders instead
+  of staying pinned to a single root
+- Canceling a `session_wait` now shows "wait canceled" instead of "waiting"
+
 ## [1.3.2] - 2026-12-09
 
 ### Added

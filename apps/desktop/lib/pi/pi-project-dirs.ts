@@ -38,11 +38,35 @@ export async function fetchProjectDirs(
   cwd: string,
   projectId?: string,
 ): Promise<ProjectDirsInfo> {
-  const worktree = [...piSessionWorktreeMap.values()].find((entry) => entry.path === cwd);
-  if (worktree) return {
-    main: cwd, roots: [{ path: cwd, label: "Worktree" }], dirs: [],
-    missing: worktree.status === "active" ? [] : [cwd],
-  };
+  // worktree 会话：主根 = worktree 目录；附加根沿用原项目（repoRoot 归属）
+  // 的清单——附加目录是宿主上的共享目录，不在 worktree 内，主进程
+  // resolveRoot 本来就放行项目 folders，文件树可以照常切换浏览。
+  // 此前直接短路成单根（label "Worktree"），多项目工作区的附加目录在
+  // worktree 会话里永远切不过去。
+  const worktree = [...piSessionWorktreeMap.values()].find(
+    (entry) => entry.path === cwd,
+  );
+  if (worktree) {
+    const base = await piRequest<PiProjectDirsResponse>({
+      type: "get_project_dirs",
+      cwd: worktree.repoRoot,
+    }).catch(() => null);
+    const info = base ? toInfo(base) : null;
+    // 附加根：原项目的生效附加目录（排除 worktree 自身与原主目录，原主目录
+    // 是另一份检出，混进切换器容易改错树）
+    const extra = (info?.dirs ?? []).filter((dir) => dir.path !== cwd);
+    const missing = new Set(info?.missing ?? []);
+    if (worktree.status !== "active") missing.add(cwd);
+    return {
+      main: cwd,
+      roots: [
+        { path: cwd, label: worktree.branch ?? "Worktree" },
+        ...extra,
+      ],
+      dirs: extra,
+      missing: [...missing],
+    };
+  }
   const res = await piRequest<PiProjectDirsResponse>({
     type: "get_project_dirs",
     cwd,

@@ -197,6 +197,8 @@ function ReasoningTrigger({
         data-slot="reasoning-trigger-label"
         className={cn(
           "aui-reasoning-trigger-label-wrapper inline-block leading-none tabular-nums",
+          // 流式思考期间标签扫光（active 此前只接收未使用，视觉上没有进行态）
+          active && "shimmer",
         )}
       >
       思考{durationText}
