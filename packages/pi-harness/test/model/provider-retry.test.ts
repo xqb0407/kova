@@ -17,6 +17,7 @@ import {
   makeUiRetryController,
   PROVIDER_RATE_LIMIT_MAX_RETRIES,
   PROVIDER_TRANSIENT_MAX_RETRIES,
+  providerFetchForApi,
   providerRateLimitDelayMs,
   providerSetupRetryDelayMs,
   stripOutputLimitFields,
@@ -263,6 +264,33 @@ describe("provider rate-limit retry", () => {
     expect(snapshot?.status).toBe(429);
     await expect(wrapped("https://provider.invalid", {})).rejects.toThrow("fetch failed");
     expect(snapshot).toBeUndefined();
+  });
+
+  it("leaves the Bedrock adapter's fetch untouched, wraps every other API", () => {
+    const snapshots: unknown[] = [];
+    const customFetch = (async () => new Response("ok")) as unknown as Parameters<
+      typeof captureProviderResponse
+    >[0];
+
+    // pi-ai 1.9.0 起 Bedrock 适配器对自定义 fetch 直接报错（AWS SDK 自管请求通道），
+    // 包装函数必须在到达适配器前原样透传，否则 Bedrock 模型全部失败。
+    expect(
+      providerFetchForApi({ api: "bedrock-converse-stream" } as any, undefined, (r) =>
+        snapshots.push(r),
+      ),
+    ).toBeUndefined();
+    expect(
+      providerFetchForApi({ api: "bedrock-converse-stream" } as any, customFetch, (r) =>
+        snapshots.push(r),
+      ),
+    ).toBe(customFetch);
+
+    const wrapped = providerFetchForApi({ api: "openai-completions" } as any, undefined, (r) =>
+      snapshots.push(r),
+    );
+    expect(wrapped).toBeDefined();
+    expect(wrapped).not.toBe(customFetch);
+    expect(wrapped).not.toBe(globalThis.fetch);
   });
 
   it("rejects an abortable retry delay without waiting for the timer", async () => {

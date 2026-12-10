@@ -66,12 +66,12 @@ import {
 import { effectiveAppMode } from "../agent/app-mode";
 import { isInside, realResolve } from "../agent/workspace-boundary";
 import {
-  captureProviderResponse,
   carriesRetryDelayHeaders,
   createProviderRetryStream,
   createRetryBudget,
   logOpenCodeResponseHeaders,
   makeUiRetryController,
+  providerFetchForApi,
 } from "../model/provider-retry";
 import { imageModelKey, stripImagesFromContext } from "../model/image-rejection";
 import { placeholderImagesForTextModel } from "../model/image-refs";
@@ -1882,8 +1882,8 @@ export async function resolveSession(
           ? { cacheRetention: "long" as const }
           : {}),
         // 捕获失败响应的 status/头（pi-ai 的 onResponse 不暴露失败 429），
-        // 供分类与 Retry-After 退避使用
-        fetch: captureProviderResponse(options?.fetch, (response) => {
+        // 供分类与 Retry-After 退避使用；Bedrock 走 SDK 自有通道，不能注入 fetch
+        fetch: providerFetchForApi(m, options?.fetch, (response) => {
           run.retryCapture.status = response?.status;
           run.retryCapture.headers = carriesRetryDelayHeaders(response?.status)
             ? response?.headers
