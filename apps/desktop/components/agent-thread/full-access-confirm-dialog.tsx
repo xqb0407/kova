@@ -14,7 +14,9 @@
  * 本组件不持有业务状态。
  */
 import type { FC } from "react";
+import { useEffect, useState } from "react";
 import { TriangleAlertIcon } from "lucide-react";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -49,9 +51,18 @@ export const FullAccessConfirmDialog: FC<{
   /** 确认请求在途：禁用两个按钮，避免连点重复下发 */
   busy?: boolean;
   onCancel: () => void;
-  onConfirm: () => void;
-}> = ({ open, busy = false, onCancel, onConfirm }) => {
+  /** sandboxLift 为 true = 用户勾了「同时解除工作区沙箱」（仅沙箱开启时出现勾选框） */
+  onConfirm: (sandboxLift: boolean) => void;
+  /** 工作区沙箱档是否开启：开启时弹窗额外提供「解除写限制」勾选框 */
+  sandboxEnabled?: boolean;
+}> = ({ open, busy = false, onCancel, onConfirm, sandboxEnabled = false }) => {
   const t = useT();
+  // 每次打开重置为默认勾选（主流程 = 放开写限制，与文案承诺一致）；
+  // 关闭态不重置，避免收起动画期间勾选状态闪变。
+  const [liftSandbox, setLiftSandbox] = useState(true);
+  useEffect(() => {
+    if (open) setLiftSandbox(true);
+  }, [open]);
   return (
     <AlertDialog
       open={open}
@@ -87,11 +98,38 @@ export const FullAccessConfirmDialog: FC<{
           {t("chat.fullAccess.warning")}
         </p>
 
+        {sandboxEnabled ? (
+          // 沙箱与审批正交：这一档只免审批，越界写仍被工作区沙箱物理拦截。
+          // 主流做法是完全访问连带解除沙箱；默认勾选（承诺与行为一致），
+          // 取消勾选则保留沙箱——弹窗文案如实说明"仍会被拦"。
+          <label
+            className="hover:bg-muted/50 flex cursor-pointer items-start gap-2 rounded-lg p-2.5 text-xs leading-relaxed transition-colors"
+          >
+            <Checkbox
+              checked={liftSandbox}
+              onCheckedChange={(v) => setLiftSandbox(v === true)}
+              className="mt-0.5"
+              aria-label={t("chat.fullAccess.liftSandboxLabel")}
+            />
+            <span className="text-muted-foreground">
+              <span className="text-foreground font-medium">
+                {t("chat.fullAccess.liftSandboxLabel")}
+              </span>
+              <br />
+              {t("chat.fullAccess.liftSandboxDetail")}
+            </span>
+          </label>
+        ) : null}
+
         <AlertDialogFooter>
           <AlertDialogCancel size="default" disabled={busy} onClick={onCancel}>
             {t("common.action.cancel")}
           </AlertDialogCancel>
-          <AlertDialogAction size="default" disabled={busy} onClick={onConfirm}>
+          <AlertDialogAction
+            size="default"
+            disabled={busy}
+            onClick={() => onConfirm(sandboxEnabled && liftSandbox)}
+          >
             {t("chat.fullAccess.confirm")}
           </AlertDialogAction>
         </AlertDialogFooter>

@@ -35,6 +35,11 @@ import {
   type SessionMode,
 } from "@/lib/pi/pi-session-mode";
 import { FullAccessConfirmDialog } from "@/components/agent-thread/full-access-confirm-dialog";
+import {
+  getSandboxSettings,
+  saveSandboxSettings,
+  useSandboxSettings,
+} from "@/lib/pi/sandbox";
 
 /**
  * 会话模式切换器（composer 区）——**只列权限档位**（按「问多少」从紧到松排）。
@@ -229,6 +234,9 @@ export const ModePicker: FC<{
 
   if (!threadId) return null;
 
+  // 沙箱档镜像：勾选框只在「工作区」档开启时出现；hook 必须在提前 return 之前调用
+  const sandboxSettings = useSandboxSettings();
+
   const current = permissionOption(snap);
   const CurrentIcon = current.icon;
   // 底栏胶囊统一「无底色 + 弱化文本色（悬停转前景色）」（与模型选择器同款
@@ -380,9 +388,17 @@ export const ModePicker: FC<{
       <FullAccessConfirmDialog
         open={confirmFullAccess}
         busy={busy}
+        sandboxEnabled={sandboxSettings.tier === "workspace"}
         onCancel={() => setConfirmFullAccess(false)}
-        onConfirm={() => {
+        onConfirm={(sandboxLift) => {
           setConfirmFullAccess(false);
+          // 勾了「解除沙箱写限制」：把工作区档降为 off（全局设置，设置页可改回）。
+          // 失败不阻断切档——沙箱只是没解除，行为退回正交现状。
+          if (sandboxLift && sandboxSettings.tier === "workspace") {
+            saveSandboxSettings({ ...sandboxSettings, tier: "off" }).catch(
+              (err) => console.error("set_sandbox failed:", err),
+            );
+          }
           applyLevel("auto");
         }}
       />
