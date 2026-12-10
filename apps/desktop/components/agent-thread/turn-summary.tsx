@@ -11,7 +11,7 @@
 import { MessagePrimitive, useAuiState } from "@assistant-ui/react";
 import { ChevronDownIcon } from "lucide-react";
 import type { FC, ReactNode } from "react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible";
 import { useT } from "@/lib/i18n";
 import { AssistantMessage } from "./assistant-message";
@@ -39,27 +39,14 @@ import {
   useTurnCollapsed,
   useTurnDurationMs,
 } from "@/lib/panels/turn-collapse";
-import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-
-/** 展开/收起：时长与缓动和 reasoning / 工具组同一套（globals.css 的
- *  collapsible-down/up 高度关键帧按这个时长跑，chevron 与内层淡入淡出同拍） */
-const PROCESS_ANIMATION_MS = 200;
-const PROCESS_EASE = "ease-drawer";
-
-/**
- * 中文时长（对齐 Codex 的「已工作 4 分 8 秒」）：秒级不带前缀，分秒才给分。
- * 词典 chat.duration.*，按当前语言取模板（调用时解析，组件经 useT 订阅重渲染）。
- */
-function formatDuration(ms: number): string {
-  const totalSeconds = Math.max(0, Math.round(ms / 1000));
-  const hours = Math.floor(totalSeconds / 3600);
-  const minutes = Math.floor((totalSeconds % 3600) / 60);
-  const seconds = totalSeconds % 60;
-  if (hours > 0) return t("chat.duration.hoursMinutes", { hours, minutes });
-  if (minutes > 0) return t("chat.duration.minutesSeconds", { minutes, seconds });
-  return t("chat.duration.seconds", { seconds });
-}
+import {
+  LiveElapsed,
+  PROCESS_ANIMATION_MS,
+  PROCESS_EASE,
+  TurnRule,
+  formatDuration,
+} from "./turn-parts";
 
 /**
  * 轮内「过程」区：与 reasoning 同款的展开动画（Base UI Collapsible 的高度
@@ -174,6 +161,14 @@ export const TurnSlot: FC<{
     const message = idx >= 0 ? s.thread.messages[idx] : undefined;
     return message ? isModelChangeOnlyMessage(message) : false;
   });
+  // 同轮相邻 assistant 块：前一条也是 assistant 时说明这是过程续块。它不吃
+  // 消息组的 24px 间距——正在流式的轮末走 full 分支、没有 TurnProcess 的
+  // -mt-6 抵消，工具行与紧随的思考块之间会空出 24px（2026-12 实测反馈）。
+  // 用户气泡后的首条回复前一条是 user，保持正常间距。
+  const followsAssistant = useAuiState((s) => {
+    const idx = messageIndexById(s.thread.messages, messageId);
+    return idx > 0 && s.thread.messages[idx - 1]?.role === "assistant";
+  });
 
   useEffect(() => {
     if (isEditing && scopedKey) expandTurn(scopedKey);
@@ -214,7 +209,16 @@ export const TurnSlot: FC<{
   // 也走这里——它此刻就是最新一条，横幅（正在压缩上下文… → 已压缩）是这一段
   // 唯一的进度反馈，静默几十秒的摘要生成没有提示会像卡死；判定同 TurnWorkSummary
   // （轮内流状态为空窗，末轮要看线程级 isRunning）
-  if (presentation === "full") return <>{children}</>;
+  if (presentation === "full") {
+    // 过程续块压掉消息组间距；pt-2 与 TurnProcess 内层同款，块间视觉距离
+    // 稳定在 8px（而不是 24px）。首条回复不加，保留用户气泡后的呼吸感；
+    // 轮首 user 消息（含并入续段）也保持正常间距。
+    return followsAssistant && !slot.isTurnStart ? (
+      <div className="-mt-6 pt-2">{children}</div>
+    ) : (
+      <>{children}</>
+    );
+  }
   // 正在进行的轮：过程照常展开。
   // 合并成一条消息的时代，「正在跑的那一步可见」天然成立——轮末整条渲染，而一轮
   // 只有那一条消息。投影侧按 part 数切块后，一轮会有多条过程消息，不放开的话除
@@ -230,73 +234,6 @@ export const TurnSlot: FC<{
 };
 
 /** 一行工作摘要：耗时 · 工具 · 文件，兼作收起/展开开关 */
-/** 运行中的秒表：每秒只重渲染这一小段文字。
- *  原先 tick 挂在 TurnWorkSummary 上，每秒会把整块摘要（连同 packTurnSummary
- *  选区解析）一起重渲染；dev 实测长会话里每次 1Hz tick 触发约 90ms 的 React
- *  任务，流式期间就是稳定掉帧。 */
-const LiveElapsed: FC<{ running: boolean; startedAt: number | undefined }> = ({
-  running,
-  startedAt,
-}) => {
-  const t = useT();
-  const [, setTick] = useState(0);
-  useEffect(() => {
-    if (!running || startedAt === undefined) return;
-    const timer = setInterval(() => setTick((n) => n + 1), 1000);
-    return () => clearInterval(timer);
-  }, [running, startedAt]);
-
-  const elapsedMs =
-    running && startedAt !== undefined ? Date.now() - startedAt : undefined;
-  // 只让不变的「工作中」扫光，逐秒变化的数字放在外面：文字长度每帧变化
-  // 会打断扫光节奏，也让读秒显得闪烁。
-  if (elapsedMs === undefined || elapsedMs < 1000) {
-    return (
-      <span className="tabular-nums shimmer">
-        {t("chat.turnSummary.working")}
-      </span>
-    );
-  }
-  return (
-    <span className="tabular-nums">
-      <span className="shimmer">{t("chat.turnSummary.working")}</span>
-      {` ${formatDuration(elapsedMs)}`}
-    </span>
-  );
-};
-
-/**
- * 摘要行下方的分隔线：1px 细线，运行中叠一道扫光，结束后回到静态。
- *
- * 动效只用 background + transform：Windows 高 DPI 下 mask / filter 会把 1px
- * 细线合成进独立图层再画，容易发虚（同 shimmer 的 mask 教训）；颜色不用
- * color-mix(var())，后者构建期可能被展平成不透明色。具体样式与减弱动效/
- * 高对比度回退在 globals.css 的 .aui-turn-rule-*。
- */
-const TurnRule: FC<{ running: boolean }> = ({ running }) => {
-  if (!running) {
-    return (
-      <div
-        aria-hidden
-        data-slot="aui_turn-rule"
-        className="aui-turn-rule-static absolute inset-x-0 bottom-0 h-px"
-      />
-    );
-  }
-  return (
-    <div
-      aria-hidden
-      data-slot="aui_turn-rule"
-      className="absolute inset-x-0 bottom-0 h-px"
-    >
-      <div className="aui-turn-rule-track absolute inset-0" />
-      {/* overflow-hidden 只把扫光裁在线段内，不是 mask */}
-      <div className="absolute inset-0 overflow-hidden">
-        <span className="aui-turn-rule-comet" />
-      </div>
-    </div>
-  );
-};
 
 const TurnWorkSummary: FC<{
   slot: TurnSlotInfo;

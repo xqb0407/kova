@@ -269,7 +269,7 @@ export type PiClientTransport = {
     /** 内部注入（后台任务报告重放）：sidecar 据此跳过用户发言路径 */
     internal?: boolean;
     /** 条目来源（队列条渲染/恢复标记） */
-    source?: "user" | "task";
+    source?: "user" | "task" | "session-report";
   }): Promise<void>;
   /** 中断线程的运行轮 */
   abort(threadId: string): Promise<void>;
@@ -1394,7 +1394,7 @@ export class PiClientBase implements PiClient {
         text: string;
         sessionId?: string;
         attachments?: QueueAttachment[];
-        source?: "user" | "task";
+        source?: "user" | "task" | "session-report";
         taskCount?: number;
       } | null;
     } & PiResponse>({ type: "queue_pop", threadId });

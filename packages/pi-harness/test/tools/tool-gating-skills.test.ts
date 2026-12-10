@@ -15,6 +15,7 @@ import {
   workspaceSkillsDir,
 } from "../../src/skills/skills";
 import { buildTools } from "../../src/tools/tools";
+import { setDesignThemeToolRegisteredForTest } from "../../src/design-md/use-design-theme-tool";
 
 const tmp = mkdtempSync(join(tmpdir(), "pi-agent-skill-gate-"));
 const ws = join(tmp, "repo");
@@ -50,6 +51,20 @@ afterAll(() => {
 function toolNames(): string[] {
   return buildTools(ws, "t-skill-gate").map((tool) => tool.name);
 }
+
+describe("条件注入：use_design_theme", () => {
+  test("设计模式 UI 下线期间不注册；开关打开才注入（提示词与管理工具读同一开关）", () => {
+    try {
+      setDesignThemeToolRegisteredForTest(false);
+      expect(toolNames()).not.toContain("use_design_theme");
+      setDesignThemeToolRegisteredForTest(true);
+      expect(toolNames()).toContain("use_design_theme");
+    } finally {
+      // 断言失败也要复位：开关是模块级单例，泄漏会让后续文件看到"工具已注册"
+      setDesignThemeToolRegisteredForTest(false);
+    }
+  });
+});
 
 describe("条件注入：use_skill", () => {
   test("没有任何生效技能不注入；新增技能后注入", async () => {

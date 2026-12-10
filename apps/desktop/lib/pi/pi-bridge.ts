@@ -397,8 +397,10 @@ export type PiSubagentEntry = {
   avatar?: string;
   /** 当前是否挂载到 Task 工具组（开关 + 工作区信任共同决定） */
   enabled: boolean;
-  /** 内置只读：不可编辑/删除，只能开关与复制 */
+  /** 设置页是否允许编辑（内置可编辑：保存进 kv 覆盖；插件层只读） */
   editable: boolean;
+  /** 内置存在本机自定义覆盖（「恢复默认」入口据此显示） */
+  overridden?: boolean;
   /** scope = "plugin" 时来源插件身份 */
   pluginId?: string;
 };

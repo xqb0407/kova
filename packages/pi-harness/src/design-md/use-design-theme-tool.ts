@@ -23,6 +23,23 @@ import {
 
 export const USE_DESIGN_THEME_TOOL_NAME = "use_design_theme";
 
+/**
+ * 工具注册开关：设计模式 UI 下线期间为 false——不注册 use_design_theme，避免给
+ * 所有会话凭空多一个用不上的只读工具。提示词（design 段主题句）与设计主题管理
+ * 工具的文案都读这个开关，保证「文案提到某个工具」与「工具真的在表里」一致。
+ * 恢复设计模式 UI 时把它改回 true 即可（tools.ts 的注入点已按开关常开）。
+ * 测试用 setDesignThemeToolRegisteredForTest 临时切换。
+ */
+let registered = false;
+
+export function designThemeToolRegistered(): boolean {
+  return registered;
+}
+
+export function setDesignThemeToolRegisteredForTest(value: boolean): void {
+  registered = value;
+}
+
 /** fnv-1a 正文指纹（附长度）：短路判定只关心「同一段全文是否还在上下文」 */
 function contentFingerprint(s: string): string {
   let h = 0x811c9dc5;

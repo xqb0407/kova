@@ -52,3 +52,26 @@ export function previewQueueContent(content: string): QueueContentPreview {
     codeComments: commentBlock.comments,
   };
 }
+
+/** 派发会话终态（报告正文里的英文状态 → 行内中文标签） */
+const SESSION_REPORT_STATUS_LABEL: Record<string, string> = {
+  completed: "已完成",
+  failed: "失败",
+  interrupted: "已中断",
+};
+
+/**
+ * 派发会话回投行的摘要：队列项正文是 [[subagent-report]] 哨兵原文（给模型
+ * 看的），队列条只取会话短 id + 终态压成一行；格式认不出时回落中性文案，
+ * 绝不把哨兵正文原样展示。
+ */
+export function sessionReportSummary(content: string): string {
+  const m = /Dispatched conversation (\S+) finished with status (\w+)/.exec(content);
+  const id = m?.[1];
+  const status = m?.[2];
+  if (!id) return "派发会话已结束";
+  const statusLabel = status
+    ? (SESSION_REPORT_STATUS_LABEL[status] ?? status)
+    : "已结束";
+  return `派发会话 ${id} · ${statusLabel}`;
+}
