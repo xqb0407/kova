@@ -24,6 +24,7 @@
     "e2e:mcp-app": "node scripts/e2e-mcp-app.mjs",
     "e2e:background-task": "node scripts/e2e-background-task.mjs",
     "e2e:session-control": "node scripts/e2e-session-control.mjs",
+    "e2e:preview-rail": "node scripts/e2e-preview-rail.mjs",
     "e2e:checkpoint-isolation": "node scripts/e2e-checkpoint-isolation.mjs",
     "e2e:crash-recovery": "node scripts/e2e-crash-recovery.mjs",
     "e2e:crash-recovery:required": "node scripts/e2e-crash-recovery-suite.mjs auto tool appquit",
