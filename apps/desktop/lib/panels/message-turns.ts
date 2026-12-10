@@ -72,6 +72,107 @@ export function getTurnIndex(messages: readonly ThreadMessage[]): TurnIndex {
   return built;
 }
 
+/**
+ * 消息窗口（message-window）的初始挂载预算：切会话时先只挂最近这些轮，
+ * 其余历史在空闲时分批补挂。只影响「首帧挂多少」，不卸载任何已挂消息。
+ */
+export const INITIAL_VISIBLE_TURNS = 8;
+/** 单次补挂的轮数 */
+export const BACKFILL_TURNS = 8;
+/** 首屏窗口最多挂多少条消息：单轮超长（一次回复拆出几十条消息）时按整轮
+ *  继续往前藏，避免首帧又被拖成几百毫秒 */
+export const MAX_MOUNTED_MESSAGES = 48;
+
+/** 初始要藏在顶部的轮数：最近 INITIAL_VISIBLE_TURNS 轮，且挂载条数不超预算 */
+export function initialHiddenTurns(messages: readonly ThreadMessage[]): number {
+  const turns = getTurnIndex(messages).turns;
+  if (turns.length === 0) return 0;
+  let hidden = Math.max(0, turns.length - INITIAL_VISIBLE_TURNS);
+  // 隐藏更多轮 = 挂载更少；至少保留最后一轮（切过去必须能看到最新一轮，
+  // 它的 user 气泡是钉顶/刻度的锚点）
+  while (
+    hidden < turns.length - 1 &&
+    messages.length - turns[hidden]!.start > MAX_MOUNTED_MESSAGES
+  ) {
+    hidden += 1;
+  }
+  return hidden;
+}
+
+/**
+ * 顶部隐藏 hiddenTurns 轮后，首条要挂载的消息下标。
+ * 只看轮边界，不会把一轮从中间切开：轮首 user 气泡是钉顶锚点，切掉会让
+ * 置顶/刻度失去目标。
+ *
+ * 收缩保护：hidden 超过当前轮数（重发截断/手动压缩把历史改短）时**全挂**，
+ * 不夹到最后一轮——夹取会让已挂载的历史消息成批消失，观感就是「消息丢了」。
+ * 窗口在收缩后宁可多挂，下一批空闲再按新轮数重新收。
+ */
+export function windowStartIndex(
+  messages: readonly ThreadMessage[],
+  hiddenTurns: number,
+): number {
+  const turns = getTurnIndex(messages).turns;
+  if (turns.length === 0) return 0;
+  const hidden = Math.max(0, Math.trunc(hiddenTurns));
+  if (hidden >= turns.length) return 0;
+  return turns[hidden]!.start;
+}
+
+/**
+ * 窗口切片的唯一入口：把 id 列表按轮窗口切出可见后缀。
+ *
+ * `ids` 来自 unstable_useThreadMessageIds（与 messages 同源同序），这里仍按
+ * `messages.length` 做防御性夹取，长度不一致时交给 auditMessageWindow 报告。
+ */
+export function windowSlice(
+  ids: readonly string[],
+  messages: readonly ThreadMessage[],
+  hiddenTurns: number,
+): { start: number; visibleIds: readonly string[] } {
+  const start = Math.min(windowStartIndex(messages, hiddenTurns), ids.length);
+  return { start, visibleIds: start === 0 ? ids : ids.slice(start) };
+}
+
+/**
+ * 窗口一致性审计：返回空数组表示「可见集是全量 id 的正确后缀」。
+ * 只供开发构建与测试调用，生产不参与渲染。
+ */
+export function auditMessageWindow(
+  ids: readonly string[],
+  messages: readonly ThreadMessage[],
+  hiddenTurns: number,
+): string[] {
+  const issues: string[] = [];
+  if (ids.length !== messages.length) {
+    issues.push(`ids 与 messages 长度不一致：${ids.length} vs ${messages.length}`);
+  } else {
+    for (let i = 0; i < ids.length; i++) {
+      const messageId = String(messages[i]!.id);
+      if (ids[i] !== messageId) {
+        issues.push(`ids 与 messages 在第 ${i} 位分叉：${ids[i]} vs ${messageId}`);
+        break;
+      }
+    }
+  }
+  const { start, visibleIds } = windowSlice(ids, messages, hiddenTurns);
+  if (start < 0 || start > ids.length) {
+    issues.push(`start 越界：${start}/${ids.length}`);
+  }
+  if (visibleIds.length !== ids.length - start) {
+    issues.push(`可见集不是后缀：${visibleIds.length} vs ${ids.length - start}`);
+  } else if (ids.length > 0 && visibleIds[0] !== ids[start]) {
+    issues.push(`可见集首条不是 ids[${start}]`);
+  }
+  if (hiddenTurns <= 0 && visibleIds.length !== ids.length) {
+    issues.push(`hidden=0 但只挂载 ${visibleIds.length}/${ids.length}`);
+  }
+  if (messages.length > 0 && visibleIds.length === 0) {
+    issues.push("窗口为空：消息非空但可见集为空");
+  }
+  return issues;
+}
+
 export function buildTurnIndex(messages: readonly ThreadMessage[]): TurnIndex {
   const turns: Turn[] = [];
   let start = -1;

@@ -81,6 +81,10 @@ const RAIL_TEXT_GAP = 16;
 /** 消息增删的合并窗口：流式期间 markdown 新块落 DOM 会成串触发 childList，
  *  逐个重建刻度是纯浪费；预览文本已改为悬停现取，延迟重建不影响预览新鲜度 */
 const SYNC_DEBOUNCE_MS = 180;
+/** 激活刻度判定的节流窗口（ms）。每次判定都要做一次命中测试（强制布局），
+ *  滚动里逐帧做就是持续占用主线程的来源；~90ms 一判观感上仍然跟手，
+ *  滚动停稳后的尾随任务会按最终位置再判一次。 */
+const ACTIVE_THROTTLE_MS = 90;
 
 type Preview = { label: string; description?: string };
 
@@ -111,6 +115,17 @@ export function ThreadPreviewRail() {
   const syncFrameRef = useRef<number | undefined>(undefined);
   const syncTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const activeFrameRef = useRef<number | undefined>(undefined);
+  /** 节流的尾随任务：窗口内最后一次滚动后的补偿判定 */
+  const activeTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const activeLastRunRef = useRef(0);
+  /** 视口矩形缓存（命中测试只取中心点）：滚动改的是视口内部，矩形本身不变，
+   *  只在视口尺寸/位置变化时重测，滚动帧里不再读 getBoundingClientRect */
+  const viewportRectRef = useRef<{
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  } | null>(null);
   // 元素 → 稳定刻度 id（跨同步保持不变，避免流式输出时预览卡跳动）
   const idMapRef = useRef(new WeakMap<HTMLElement, string>());
   const idCounterRef = useRef(0);
@@ -164,18 +179,34 @@ export function ThreadPreviewRail() {
     setRailBottomInset((current) => (current === inset ? current : inset));
   }, []);
 
+  /** 重测视口矩形（命中测试用）。滚动不会改变它，只在视口尺寸/位置变化时调用 */
+  const measureViewportRect = useCallback(() => {
+    const viewport = viewportRef.current;
+    if (!viewport) return;
+    const rect = viewport.getBoundingClientRect();
+    viewportRectRef.current = {
+      left: rect.left,
+      top: rect.top,
+      width: rect.width,
+      height: rect.height,
+    };
+  }, []);
+
   const updateActiveItem = useCallback(() => {
     const viewport = viewportRef.current;
     const ordered = orderedRef.current;
     if (!viewport || ordered.length === 0) return;
 
-    if (viewport.scrollTop <= ACTIVE_EDGE_THRESHOLD) {
+    // 一次读齐滚动几何：都是读操作，最多触发一次布局；判定已按
+    // ACTIVE_THROTTLE_MS 节流，不再是滚动帧的逐帧成本
+    const scrollTop = viewport.scrollTop;
+    if (scrollTop <= ACTIVE_EDGE_THRESHOLD) {
       const firstId = ordered[0]!.id;
       setActiveId((current) => (current === firstId ? current : firstId));
       return;
     }
     const distanceFromEnd =
-      viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight;
+      viewport.scrollHeight - scrollTop - viewport.clientHeight;
     if (distanceFromEnd <= ACTIVE_EDGE_THRESHOLD) {
       const lastId = ordered.at(-1)!.id;
       setActiveId((current) => (current === lastId ? current : lastId));
@@ -183,21 +214,31 @@ export function ThreadPreviewRail() {
     }
 
     // 激活刻度 = 视口中心所在的消息所属轮次。用一次命中测试代替逐锚点
-    // getBoundingClientRect：长会话里后者每次停稳要测几十到几百个锚点，
+    // getBoundingClientRect：长会话里后者每次判定要测几十到几百个锚点，
     // content-visibility 下每个查询都可能强制屏外子树布局，直接产出长任务。
     // 命中点落在消息间隙/浮层上时保留当前刻度，等下一拍再判。
-    const rect = viewport.getBoundingClientRect();
+    const rect = viewportRectRef.current;
+    if (!rect) return;
     const hit = document.elementFromPoint(
       rect.left + rect.width / 2,
       rect.top + rect.height / 2,
     );
-    const message = hit?.closest("[data-message-id]");
+    // 缓存矩形过期时命中点可能落在视口外（别的面板/浮层）：不判定
+    if (!hit || !viewport.contains(hit)) return;
+    const message = hit.closest("[data-message-id]");
     const messageId = message?.getAttribute("data-message-id");
     const index = messageId ? roundIndexRef.current.get(messageId) : undefined;
     const nearestId = index === undefined ? undefined : ordered[index]?.id;
     if (!nearestId) return;
     setActiveId((current) => (current === nearestId ? current : nearestId));
   }, []);
+
+  /** 真正跑一次激活判定，并记账节流时间戳 */
+  const runActive = useCallback(() => {
+    if (isResizing()) return;
+    activeLastRunRef.current = performance.now();
+    span("刻度条-测激活", updateActiveItem);
+  }, [updateActiveItem]);
 
   /** 重建刻度列表；返回锚点集合是否发生变化（新增/移除/换位） */
   const syncItems = useCallback((): boolean => {
@@ -308,9 +349,9 @@ export function ThreadPreviewRail() {
       // 松手后由 resize-settled 统一补一次终态
       if (isResizing()) return;
       // 锚点集合没变（纯流式文本）⇒ 不必重建刻度
-      if (span("刻度条-重建", syncItems)) span("刻度条-测激活", updateActiveItem);
+      if (span("刻度条-重建", syncItems)) runActive();
     });
-  }, [syncItems, updateActiveItem]);
+  }, [syncItems, runActive]);
 
   /** 消息增删抖动的合并入口：流式期间 markdown 落块成串触发，攒一拍再重建 */
   const scheduleSyncDebounced = useCallback(() => {
@@ -320,13 +361,27 @@ export function ThreadPreviewRail() {
     }, SYNC_DEBOUNCE_MS);
   }, [scheduleSync]);
 
+  /** 激活判定入口：按 ACTIVE_THROTTLE_MS 节流。窗口内的滚动事件合并成一枚
+   *  尾随任务——它在窗口结束时读的是当时的最新位置，因此滚动停稳后一定
+   *  会按终态再判一次，不会停在半路。 */
   const scheduleActive = useCallback(() => {
-    if (activeFrameRef.current) cancelAnimationFrame(activeFrameRef.current);
-    activeFrameRef.current = requestAnimationFrame(() => {
-      if (isResizing()) return;
-      span("刻度条-测激活", updateActiveItem);
-    });
-  }, [updateActiveItem]);
+    if (isResizing()) return;
+    if (activeTimerRef.current) return;
+    const elapsed = performance.now() - activeLastRunRef.current;
+    if (elapsed >= ACTIVE_THROTTLE_MS) {
+      // 与同帧的其它滚动事件合并到一次判定
+      if (activeFrameRef.current) return;
+      activeFrameRef.current = requestAnimationFrame(() => {
+        activeFrameRef.current = undefined;
+        runActive();
+      });
+      return;
+    }
+    activeTimerRef.current = setTimeout(() => {
+      activeTimerRef.current = undefined;
+      runActive();
+    }, ACTIVE_THROTTLE_MS - elapsed);
+  }, [runActive]);
 
   // 视口监听：锚点元素增删 → 重建刻度；滚动/尺寸变化 → 更新激活项。
   // 只监听 childList，不监听 characterData：流式文本逐 token 变更曾让每次变更
@@ -338,6 +393,8 @@ export function ThreadPreviewRail() {
     const viewport = findViewport();
     if (!viewport) return;
 
+    // 命中测试用的视口矩形先量一次；之后只在尺寸/位置变化时重测
+    measureViewportRect();
     scheduleSync();
 
     const mutationObserver = new MutationObserver((records) => {
@@ -361,18 +418,21 @@ export function ThreadPreviewRail() {
       subtree: true,
     });
 
-    // 尺寸变化不改锚点集合，但消息位置全变 ⇒ 重建映射后重判激活项
+    // 尺寸变化不改锚点集合，但消息位置全变 ⇒ 重建映射后重判激活项；
+    // 同时重测视口矩形（窗口/面板尺寸变了，中心点也会跟着变）
     const resizeObserver =
       typeof ResizeObserver === "undefined"
         ? null
         : new ResizeObserver(() => {
             if (isResizing()) return;
+            measureViewportRect();
             scheduleSync();
             scheduleActive();
           });
     resizeObserver?.observe(viewport);
     // 拖拽期间被跳过的重建/激活判定，松手后补一拍
     const offSettled = onResizeSettled(() => {
+      measureViewportRect();
       scheduleSync();
       scheduleActive();
     });
@@ -404,9 +464,11 @@ export function ThreadPreviewRail() {
       if (syncFrameRef.current) cancelAnimationFrame(syncFrameRef.current);
       if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
       if (activeFrameRef.current) cancelAnimationFrame(activeFrameRef.current);
+      if (activeTimerRef.current) clearTimeout(activeTimerRef.current);
     };
   }, [
     findViewport,
+    measureViewportRect,
     scheduleSync,
     scheduleSyncDebounced,
     scheduleActive,
@@ -449,6 +511,8 @@ export function ThreadPreviewRail() {
       scheduleActive();
       // 覆盖层自身高度变了（窗口 resize），页脚顶缘的让位量要跟着重算
       measureRailBottom();
+      // 视口矩形可能随窗口/面板一起位移，命中测试的缓存要同步更新
+      measureViewportRect();
     };
     const observer = new ResizeObserver(() => {
       // 拖拽调宽期间跳过逐帧 setState/测量，松手后 offSettled 补一次
@@ -461,7 +525,7 @@ export function ThreadPreviewRail() {
       observer.disconnect();
       offSettled();
     };
-  }, [measureRailBottom, scheduleActive]);
+  }, [measureRailBottom, measureViewportRect, scheduleActive]);
 
   const scrollToItem = useCallback(
     (item: PreviewRailItem) => {
@@ -535,22 +599,30 @@ export function ThreadPreviewRail() {
   const railScrollable = showRail && railContentHeight > railBoxHeight + 1;
 
   // 盒内滚动时激活刻度必须跟手：滚动后高亮的那枚若被滚出盒子，接口就没意义了。
-  // 直接写 scrollTop（不用 scrollIntoView——它会连带滚动祖先，把消息列表也带跑）
+  // 直接写 scrollTop（不用 scrollIntoView——它会连带滚动祖先，把消息列表也带跑）。
+  // 刻度是均匀网格（nav 铺满内容盒 + content-center 居中 + py-1），第 i 枚的中心
+  // 可直接算出：innerH/2 + (i - (n-1)/2) × itemSize。旧实现按 activeId 查 DOM
+  // 再读 tick.offsetTop/offsetHeight，每次激活项切换都顺带一次强制布局——滚动时
+  // 这笔开销正好叠加在命中测试之后，是刻度跟手的卡顿来源之一。
   useEffect(() => {
     if (!railScrollable || !activeId) return;
+    const index = items.findIndex((item) => item.id === activeId);
+    if (index < 0) return;
     const host = rootRef.current?.querySelector<HTMLElement>(
       '[data-slot="preview-rail-scroll"]',
     );
-    const tick = host?.querySelector<HTMLElement>(
-      `[data-item-id="${CSS.escape(activeId)}"]`,
-    );
-    if (!host || !tick) return;
-    // tick.offsetTop 相对绝对的 nav，而 nav 铺满内容盒 ⇒ 与宿主内容坐标同系
-    const target = tick.offsetTop + tick.offsetHeight / 2 - host.clientHeight / 2;
-    const max = Math.max(0, host.scrollHeight - host.clientHeight);
-    const next = Math.max(0, Math.min(target, max));
+    if (!host) return;
+    // 宿主高度/内容高度以实际盒为准（PreviewRail 自带 min-h-80，未必等于
+    // 覆盖层高度）；这里只读宿主自身，不再逐枚测刻度
+    const hostH = host.clientHeight;
+    const innerH = host.scrollHeight;
+    if (innerH <= hostH + 1) return;
+    const center =
+      innerH / 2 + (index - (items.length - 1) / 2) * itemSize;
+    const max = innerH - hostH;
+    const next = Math.max(0, Math.min(center - hostH / 2, max));
     if (Math.abs(host.scrollTop - next) > 4) host.scrollTop = next;
-  }, [railScrollable, activeId, items.length, itemSize]);
+  }, [railScrollable, activeId, items, itemSize]);
 
   // 预览卡与 DefaultPreview 同结构（data-slot 对齐 previewClassName 的样式钩子），
   // 文本取自悬停当下的实时 DOM

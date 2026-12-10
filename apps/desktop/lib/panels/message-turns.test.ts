@@ -2,10 +2,12 @@ import { describe, expect, test } from "bun:test";
 
 import type { ThreadMessage } from "@assistant-ui/react";
 import {
+  auditMessageWindow,
   buildTurnIndex,
   collectProcessTexts,
   getTurnIndex,
   getTurnParts,
+  initialHiddenTurns,
   isModelChangeOnlyMessage,
   isTurnEndMessage,
   messageIndexById,
@@ -14,6 +16,9 @@ import {
   parseTurnSlot,
   parseTurnSummary,
   resolveTurnSlotPresentation,
+  windowSlice,
+  windowStartIndex,
+  MAX_MOUNTED_MESSAGES,
 } from "./message-turns";
 
 type Stub = { id: string; role: string; content?: unknown[]; metadata?: unknown };
@@ -367,6 +372,96 @@ describe("resolveTurnSlotPresentation", () => {
     if (!slot) throw new Error("no slot");
     expect(slot.dividerOnly).toBe(true);
     expect(resolveTurnSlotPresentation(slot, base)).toBe("collapsible");
+  });
+});
+
+describe("消息窗口（分帧挂载）", () => {
+  /** 每轮 user + assistant 两条 */
+  const rounds = (n: number): ThreadMessage[] =>
+    Array.from({ length: n }, (_, i) => [
+      msg(`u${i}`, "user"),
+      msg(`a${i}`, "assistant"),
+    ]).flat();
+
+  test("初始隐藏轮数 = 总轮数 - 首屏窗口", () => {
+    expect(initialHiddenTurns(rounds(20))).toBe(12);
+    expect(initialHiddenTurns(rounds(8))).toBe(0);
+    expect(initialHiddenTurns([])).toBe(0);
+  });
+
+  test("起始下标落在轮边界，且至少保留最后一轮", () => {
+    const messages = rounds(20);
+    expect(windowStartIndex(messages, 0)).toBe(0);
+    expect(windowStartIndex(messages, 12)).toBe(24);
+    // 超出总轮数：夹到最后一轮的轮首
+    // 超过总轮数（收缩）时全挂，不夹到最后一轮——夹取会让已挂历史成批消失
+    expect(windowStartIndex(messages, 999)).toBe(0);
+  });
+
+  test("单轮超长时按整轮继续前藏，但绝不少于最后一轮", () => {
+    // 最后一轮塞满预算之外的 assistant 消息
+    const longTurn: ThreadMessage[] = [
+      msg("lu", "user"),
+      ...Array.from({ length: MAX_MOUNTED_MESSAGES + 5 }, (_, i) =>
+        msg(`la-${i}`, "assistant"),
+      ),
+    ];
+    expect(initialHiddenTurns(longTurn)).toBe(0);
+
+    const base = rounds(4);
+    const mixed = [...base, ...longTurn];
+    const hidden = initialHiddenTurns(mixed);
+    // 只剩最后一轮可见（前面的轮次不足以把挂载量压到预算内）
+    expect(windowStartIndex(mixed, hidden)).toBe(base.length);
+    // 且隐藏轮数不超过总轮数 - 1
+    expect(hidden).toBeLessThanOrEqual(4);
+  });
+
+  test("追加新轮不改已定的起始下标（窗口只向右长）", () => {
+    const messages = rounds(20);
+    const hidden = initialHiddenTurns(messages);
+    const start = windowStartIndex(messages, hidden);
+    const appended = [
+      ...messages,
+      ...Array.from({ length: 3 }, (_, i) => [
+        msg(`nu${i}`, "user"),
+        msg(`na${i}`, "assistant"),
+      ]).flat(),
+    ];
+    expect(windowStartIndex(appended, hidden)).toBe(start);
+  });
+
+  test("windowSlice 取出的可见集始终是全量 id 的后缀", () => {
+    const messages = rounds(20);
+    const ids = messages.map((m) => String(m.id));
+    for (const hidden of [0, 1, 12, 19, 999]) {
+      const { start, visibleIds } = windowSlice(ids, messages, hidden);
+      expect(start).toBeGreaterThanOrEqual(0);
+      expect(start).toBeLessThanOrEqual(ids.length);
+      expect(visibleIds).toEqual(ids.slice(start));
+    }
+  });
+
+  test("auditMessageWindow 对同源同序的列表无告警", () => {
+    const messages = rounds(20);
+    const ids = messages.map((m) => String(m.id));
+    expect(auditMessageWindow(ids, messages, 0)).toEqual([]);
+    expect(auditMessageWindow(ids, messages, initialHiddenTurns(messages))).toEqual([]);
+  });
+
+  test("auditMessageWindow 能报出长度、顺序与空窗口问题", () => {
+    const messages = rounds(4);
+    const ids = messages.map((m) => String(m.id));
+    // 长度不一致
+    expect(
+      auditMessageWindow(ids.slice(0, -1), messages, 0).join("|"),
+    ).toContain("长度不一致");
+    // 顺序分叉
+    const swapped = [...ids];
+    [swapped[0], swapped[1]] = [swapped[1]!, swapped[0]!];
+    expect(auditMessageWindow(swapped, messages, 0).join("|")).toContain("分叉");
+    // hidden=0 却只给空 ids（模拟调用方截断错误）
+    expect(auditMessageWindow([], messages, 0).join("|")).toContain("窗口为空");
   });
 });
 
