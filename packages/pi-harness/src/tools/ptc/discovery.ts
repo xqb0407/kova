@@ -14,10 +14,43 @@ import {
   DISCOVERY_GLOBALS,
   discover,
   type DiscoveryCatalog,
+  type DiscoveryGlobal,
   type DiscoveryNamespace,
 } from "@earendil-works/pi-codemode/discovery";
 import type { CodemodeTool } from "@earendil-works/pi-codemode";
 import { MCP_DIRECT_TOOL_PREFIX } from "../../mcp/tool-name";
+
+/**
+ * 发现全局的说明与签名：沙箱注入与工具声明块共用这一份，避免两处漂移。
+ * 签名按 pi-codemode 1.9 `discover()` 的参数/返回形状写。
+ */
+const DISCOVERY_GLOBAL_META: Record<
+  DiscoveryGlobal,
+  { description: string; signature: string }
+> = {
+  api: {
+    description:
+      "Look up tool signatures, namespaces, or search tools by intent; never calls a tool.",
+    signature:
+      '(...lookups: (string | { query: string; namespace?: string; limit?: number })[]): Promise<string>',
+  },
+  searchTools: {
+    description:
+      "Search the tool catalog and return matching tools with their declarations.",
+    signature:
+      "(query: string, options?: { limit?: number; namespace?: string }): Promise<{ name: string; description: string }[]>",
+  },
+  describeTool: {
+    description: "Return one tool's full declaration by name, or undefined.",
+    signature: "(name: string): Promise<string | undefined>",
+  },
+  describeNamespace: {
+    description:
+      "Return a namespace with its description and tool names, or undefined.",
+    signature:
+      "(name: string): Promise<{ name: string; description?: string; instructions?: string; tools: string[] } | undefined>",
+  },
+};
 
 /**
  * 直连 MCP 工具的命名空间：`mcp__<server>__<tool>` → `mcp__<server>`。
@@ -71,39 +104,26 @@ export function createDiscoveryGlobals(
   tools: readonly CodemodeTool[],
 ): CodemodeTool[] {
   let catalog: DiscoveryCatalog | undefined;
-  const meta: Record<
-    string,
-    { description: string; signature: string }
-  > = {
-    api: {
-      description:
-        "Look up tools without calling them: a namespace or tool name in any spelling, or `{ query, namespace?, limit? }` for a search. Answers in compact TypeScript.",
-      signature:
-        "(...lookups: (string | { query: string; namespace?: string; limit?: number })[]): Promise<string>",
-    },
-    searchTools: {
-      description: "Ranked search over the catalog's tools; hits carry a full sample.",
-      signature:
-        "(query: string, options?: { namespace?: string; limit?: number }): Promise<{ name: string; description: string }[]>",
-    },
-    describeTool: {
-      description: "One tool's declaration with its whole description.",
-      signature: "(name: string): Promise<string | undefined>",
-    },
-    describeNamespace: {
-      description: "A namespace's description and the identifiers of its tools.",
-      signature:
-        "(name: string): Promise<{ name: string; description?: string; tools: string[] } | undefined>",
-    },
-  };
   return DISCOVERY_GLOBALS.map((name) => ({
     name,
+    ...DISCOVERY_GLOBAL_META[name],
     spread: true,
-    description: meta[name]?.description,
-    signature: meta[name]?.signature,
     execute: (args) => {
       catalog ??= buildDiscoveryCatalog(tools);
       return discover(catalog, name, args as unknown[]);
     },
+  }));
+}
+
+/**
+ * 声明块渲染用的发现全局：只带签名/说明，`execute` 不会被调用。
+ * 与 createDiscoveryGlobals 共用 DISCOVERY_GLOBAL_META，签名不会漂移。
+ */
+export function renderDiscoveryGlobals(): CodemodeTool[] {
+  return DISCOVERY_GLOBALS.map((name) => ({
+    name,
+    ...DISCOVERY_GLOBAL_META[name],
+    spread: true,
+    execute: async () => undefined,
   }));
 }
