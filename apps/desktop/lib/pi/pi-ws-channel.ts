@@ -620,8 +620,8 @@ export class WsPiChannel implements PiChannel {
     goalMaxDurationMinutes?: number;
     /** 后台任务报告重放：sidecar 按 internal 跳过用户发言路径 */
     internal?: boolean;
-    /** 条目来源（task = 后台任务报告） */
-    source?: "user" | "task";
+    /** 条目来源（task = 后台任务报告；session-report = 派发会话终态回投） */
+    source?: "user" | "task" | "session-report";
   }): boolean {
     if (this.closedByUser) return false;
     if (this.promptOutbox.size >= PROMPT_OUTBOX_LIMIT) return false;

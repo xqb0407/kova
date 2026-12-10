@@ -1,6 +1,7 @@
 "use client";
 
 import { useAui, useAuiState } from "@assistant-ui/react";
+import { SUBAGENT_REPORT_PREFIX } from "pi-protocol";
 import {
   usePiController,
   usePiQueue,
@@ -8,7 +9,7 @@ import {
   type PiQueueEntry,
   type SteerDelivery,
 } from "@/lib/pi/pi-runtime";
-import { previewQueueContent } from "@/lib/pi/queue-preview";
+import { previewQueueContent, sessionReportSummary } from "@/lib/pi/queue-preview";
 import { isImageMimeOk } from "@/lib/attachments/prompt-attachments";
 import {
   mergeQueueRows,
@@ -758,10 +759,17 @@ const QueueRow: FC<{
 }) => {
   // ghost = 并入成功后临时保留的确认行：不在真实队列里，不可拖动、不参与操作
   const isGhost = realIndex < 0;
-  // 后台任务完成报告行：正文是 [[task-report]] 哨兵原文（给模型的），行内只出
-  // 「后台任务已完成」摘要；不可拖动/并入/编辑（编辑会把哨兵文本退回输入框）
+  // 内部报告行：task = 后台任务完成报告，session-report = 派发会话终态回投。
+  // 正文都是给模型看的哨兵原文，行内只出摘要；不可拖动/并入/编辑
+  //（编辑会把哨兵文本退回输入框）。
   const isTaskReport = item.source === "task";
-  const showHandle = itemCount > 1 && !isTaskReport;
+  // 旧队列项可能没有 source（升级前入队/旧快照）：按哨兵导语兜底识别，
+  // 避免历史报告条继续把给模型看的正文展示出来。
+  const isSessionReport =
+    item.source === "session-report" ||
+    item.content.startsWith(`${SUBAGENT_REPORT_PREFIX}Dispatched conversation`);
+  const isReport = isTaskReport || isSessionReport;
+  const showHandle = itemCount > 1 && !isReport;
   const showStatus = deliveryPhase !== null || steerPhase !== null;
   const statusLabel = deliveryPhase
     ? deliveryPhase === "submitting"
@@ -791,19 +799,22 @@ const QueueRow: FC<{
   // 纯引用只出徽标；纯附件回退成 [图片]/[文件]；隐藏块/引用原文都不回落到队列行
   //（item.content 可能含给模型看的 prompt 原文）
   // 报告可能是 completed/failed/timeout：队列条不显示具体状态（状态在报告正文
-  // 里），用中性「已结束」避免把失败任务说成「已完成」
+  // 里），用中性「已结束」避免把失败任务说成「已完成」；派发会话回投行取
+  // 会话短 id + 终态做摘要（格式认不出时仍回落中性文案）。
   const shownText = isTaskReport
     ? (item.taskCount ?? 1) > 1
       ? `${item.taskCount} 个后台任务已结束`
       : "后台任务已结束"
-    : body ||
-      (preview.quote
-        ? ""
-        : images.length > 0
-          ? `[图片${images.length > 1 ? ` ×${images.length}` : ""}]`
-          : fileCount > 0
-            ? `[文件${fileCount > 1 ? ` ×${fileCount}` : ""}]`
-            : "");
+    : isSessionReport
+      ? sessionReportSummary(item.content)
+      : body ||
+        (preview.quote
+          ? ""
+          : images.length > 0
+            ? `[图片${images.length > 1 ? ` ×${images.length}` : ""}]`
+            : fileCount > 0
+              ? `[文件${fileCount > 1 ? ` ×${fileCount}` : ""}]`
+              : "");
   return (
     <div
       data-queue-row={isGhost ? undefined : item.id}
@@ -816,11 +827,11 @@ const QueueRow: FC<{
         isDropTarget && "ring-1 ring-[var(--drop-line)]",
         isGhost && "bg-muted-foreground/[0.04]",
       )}
-      onDragOver={isGhost || isTaskReport ? undefined : (event) => actions.dragOver(item, event)}
+      onDragOver={isGhost || isReport ? undefined : (event) => actions.dragOver(item, event)}
       onDragLeave={
-        isGhost || isTaskReport ? undefined : (event) => actions.dragLeave(item, event)
+        isGhost || isReport ? undefined : (event) => actions.dragLeave(item, event)
       }
-      onDrop={isGhost || isTaskReport ? undefined : (event) => actions.drop(item, event)}
+      onDrop={isGhost || isReport ? undefined : (event) => actions.drop(item, event)}
     >
       {showHandle ? (
         isGhost ? (
@@ -857,7 +868,7 @@ const QueueRow: FC<{
           className="text-muted-foreground size-3.5 shrink-0"
         />
       )}
-      {preview.quote && !isTaskReport && <AskQuoteBadge />}
+      {preview.quote && !isReport && <AskQuoteBadge />}
       {shownText ? (
         <div
           className={cn(
@@ -866,9 +877,9 @@ const QueueRow: FC<{
             // 会覆盖父级 truncate 的 nowrap，大段 HTML/多行文本就把行撑高。
             // 这里对所有 span 收回 nowrap，溢出交给 truncate + 跑马灯。
             "min-w-0 flex-1 overflow-hidden whitespace-nowrap text-sm text-foreground/80 [&_span]:whitespace-nowrap",
-            isTaskReport && "text-muted-foreground",
+            isReport && "text-muted-foreground",
           )}
-          onMouseEnter={isGhost || isTaskReport ? undefined : startMarquee(item.id)}
+          onMouseEnter={isGhost || isReport ? undefined : startMarquee(item.id)}
           onMouseLeave={stopMarquee}
         >
           <div
@@ -888,7 +899,7 @@ const QueueRow: FC<{
       ) : (
         <span className="min-w-0 flex-1" />
       )}
-      {deferred && !showStatus && !isTaskReport && (
+      {deferred && !showStatus && !isReport && (
         <span role="status" className="shrink-0 text-xs text-muted-foreground">
           {paused ? "等待继续" : "将在本轮结束后发送"}
         </span>
@@ -911,7 +922,7 @@ const QueueRow: FC<{
           )}
           {statusLabel}
         </span>
-      ) : isTaskReport ? (
+      ) : isReport ? (
         // 报告行只留「立即发送 / 删除」且常显（hover 藏操作会让人找不到怎么
         // 处置一条不是自己发的消息）；拖动/并入/编辑对报告行无意义
         <div className="flex shrink-0 items-center gap-0.5">
@@ -923,7 +934,11 @@ const QueueRow: FC<{
             <ZapIcon className="size-3.5" />
           </QueueIconButton>
           <QueueIconButton
-            label="删除（不把报告发进对话）"
+            label={
+              isSessionReport
+                ? "删除（不把结果发进对话）"
+                : "删除（不把报告发进对话）"
+            }
             disabled={busy}
             className="hover:text-destructive"
             onClick={() => actions.cancel(item.id)}

@@ -2403,7 +2403,7 @@ export const ThreadListItem: FC = () => {
       data-slot="aui_thread-list-item-delegated"
       title={t("chat.threadList.delegatedBadge")}
       aria-label={t("chat.threadList.delegatedBadge")}
-      className="text-sky-600 dark:text-sky-400 pointer-events-none me-1 inline-flex shrink-0 items-center"
+      className="text-muted-foreground pointer-events-none me-1 inline-flex shrink-0 items-center"
     >
       <CornerDownRightIcon className="size-3.5" />
     </span>
