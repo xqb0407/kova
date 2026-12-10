@@ -55,7 +55,16 @@ export const FullAccessConfirmDialog: FC<{
   onConfirm: (sandboxLift: boolean) => void;
   /** 工作区沙箱档是否开启：开启时弹窗额外提供「解除写限制」勾选框 */
   sandboxEnabled?: boolean;
-}> = ({ open, busy = false, onCancel, onConfirm, sandboxEnabled = false }) => {
+  /** 沙箱被 KOVA_SANDBOX=workspace 强开：应用内无法解除，只显示说明 */
+  sandboxForced?: boolean;
+}> = ({
+  open,
+  busy = false,
+  onCancel,
+  onConfirm,
+  sandboxEnabled = false,
+  sandboxForced = false,
+}) => {
   const t = useT();
   // 每次打开重置为默认勾选（主流程 = 放开写限制，与文案承诺一致）；
   // 关闭态不重置，避免收起动画期间勾选状态闪变。
@@ -98,7 +107,12 @@ export const FullAccessConfirmDialog: FC<{
           {t("chat.fullAccess.warning")}
         </p>
 
-        {sandboxEnabled ? (
+        {sandboxEnabled && sandboxForced ? (
+          <p className="text-amber-600 dark:text-amber-400 text-xs leading-relaxed">
+            {t("chat.fullAccess.sandboxForced")}
+          </p>
+        ) : null}
+        {sandboxEnabled && !sandboxForced ? (
           // 沙箱与审批正交：这一档只免审批，越界写仍被工作区沙箱物理拦截。
           // 主流做法是完全访问连带解除沙箱；默认勾选（承诺与行为一致），
           // 取消勾选则保留沙箱——弹窗文案如实说明"仍会被拦"。
@@ -120,6 +134,11 @@ export const FullAccessConfirmDialog: FC<{
             </span>
           </label>
         ) : null}
+        {sandboxEnabled && !sandboxForced && !liftSandbox ? (
+          <p className="text-amber-600 dark:text-amber-400 text-xs leading-relaxed">
+            {t("chat.fullAccess.sandboxKept")}
+          </p>
+        ) : null}
 
         <AlertDialogFooter>
           <AlertDialogCancel size="default" disabled={busy} onClick={onCancel}>
@@ -128,7 +147,9 @@ export const FullAccessConfirmDialog: FC<{
           <AlertDialogAction
             size="default"
             disabled={busy}
-            onClick={() => onConfirm(sandboxEnabled && liftSandbox)}
+            onClick={() =>
+              onConfirm(sandboxEnabled && !sandboxForced && liftSandbox)
+            }
           >
             {t("chat.fullAccess.confirm")}
           </AlertDialogAction>

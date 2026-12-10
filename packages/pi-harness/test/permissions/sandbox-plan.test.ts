@@ -5,6 +5,10 @@ import path from "node:path";
 import { DEFAULT_SANDBOX_CONFIG, realResolve } from "pi-sandbox";
 import type { Running } from "../../src/types";
 import {
+  resetProjectsForTest,
+  seedProjectsForTest,
+} from "../../src/agent/projects";
+import {
   initSandboxConfig,
   resetSandboxConfigForTest,
   setSandboxConfig,
@@ -164,5 +168,68 @@ describe("sandboxPlanForRun", () => {
     expect(explicit!.writeRoots).toContain(realResolve(extraDir));
     await setSandboxConfig({ ...DEFAULT_SANDBOX_CONFIG, tier: "off" });
     invalidateSandboxPlans();
+  });
+
+  test("worktree 会话：原项目附加目录进入写根，原主目录与 worktree 自身排除", async () => {
+    resetSandboxConfigForTest();
+    await initSandboxConfig();
+    await setSandboxConfig({
+      ...DEFAULT_SANDBOX_CONFIG,
+      tier: "workspace",
+      allowPackageCaches: false,
+    });
+    const repoRoot = mkdtempSync(path.join(tmpdir(), "pi-agent-sandbox-repo-"));
+    const extraDir = mkdtempSync(path.join(tmpdir(), "pi-agent-sandbox-extra2-"));
+    const worktreeDir = mkdtempSync(path.join(tmpdir(), "pi-agent-sandbox-wt2-"));
+    const explicitDir = mkdtempSync(path.join(tmpdir(), "pi-agent-sandbox-exp-"));
+    seedProjectsForTest([
+      {
+        id: "proj-1",
+        displayName: null,
+        nameIsCustom: false,
+        appearanceJson: null,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        archived: false,
+        showWhenEmpty: true,
+        hiddenFromSidebar: false,
+        folders: [
+          { path: repoRoot, sortOrder: 0, isPrimary: true },
+          { path: extraDir, sortOrder: 1, isPrimary: false },
+        ],
+      },
+    ]);
+    const run = {
+      cwd: worktreeDir,
+      sessionId: "sandbox-wt-derived",
+      projectId: "proj-1",
+      // 显式附加根（应保留）+ 原主目录（必须被隔离排除，即使被显式带进来）
+      externalDirs: [
+        { path: repoRoot, label: "source-checkout" },
+        { path: explicitDir, label: "explicit" },
+      ],
+      worktreeId: "wt-2",
+      worktree: {
+        id: "wt-2",
+        repoRoot,
+        path: worktreeDir,
+        base: "main",
+        baseCommit: "0000000",
+        status: "active",
+      },
+    } as unknown as Running;
+    invalidateSandboxPlans();
+    try {
+      const plan = await sandboxPlanForRun(run);
+      expect(plan).not.toBeNull();
+      expect(plan!.writeRoots).toContain(realResolve(worktreeDir));
+      expect(plan!.writeRoots).toContain(realResolve(extraDir));
+      expect(plan!.writeRoots).toContain(realResolve(explicitDir));
+      expect(plan!.writeRoots).not.toContain(realResolve(repoRoot));
+    } finally {
+      resetProjectsForTest();
+      await setSandboxConfig({ ...DEFAULT_SANDBOX_CONFIG, tier: "off" });
+      invalidateSandboxPlans();
+    }
   });
 });

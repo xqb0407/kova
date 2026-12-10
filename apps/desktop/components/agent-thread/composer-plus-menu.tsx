@@ -37,7 +37,12 @@ import {
 } from "lucide-react";
 import { LibraryReferencePicker } from "@/components/files/library-reference-picker";
 import { FullAccessConfirmDialog } from "@/components/agent-thread/full-access-confirm-dialog";
-import { useSandboxSettings, saveSandboxSettings } from "@/lib/pi/sandbox";
+import {
+  useSandboxSettings,
+  getSandboxSettings,
+  isSandboxActive,
+  saveSandboxSettings,
+} from "@/lib/pi/sandbox";
 import { useAddAttachments } from "@/components/agent-thread/use-add-attachments";
 import {
   DropdownMenu,
@@ -297,19 +302,26 @@ export const ComposerPlusMenu: FC<{
       </DropdownMenu>
       <FullAccessConfirmDialog
         open={pendingFullAccess !== null}
-        sandboxEnabled={sandboxSettings.tier === "workspace"}
+        sandboxEnabled={isSandboxActive(sandboxSettings)}
+        sandboxForced={sandboxSettings.envForced === true}
         onCancel={() => setPendingFullAccess(null)}
         onConfirm={(sandboxLift) => {
-          // 勾了「解除沙箱写限制」：把工作区档降为 off（全局设置，设置页可改回）。
-          // 失败不阻断确认动作——沙箱只是没解除，行为退回正交现状。
-          if (sandboxLift && sandboxSettings.tier === "workspace") {
-            saveSandboxSettings({ ...sandboxSettings, tier: "off" }).catch(
-              (err) => console.error("set_sandbox failed:", err),
-            );
-          }
           const pending = pendingFullAccess;
           setPendingFullAccess(null);
-          pending?.commit();
+          // 先等沙箱解除落地再执行待确认动作：避免切档后的首个工具调用
+          // 仍按旧 plan 被拦截；失败不阻断动作（仅沙箱未解除）。
+          void (async () => {
+            const settings = getSandboxSettings();
+            if (sandboxLift && settings.tier === "workspace") {
+              try {
+                await saveSandboxSettings({ ...settings, tier: "off" });
+              } catch (err) {
+                console.error("set_sandbox failed:", err);
+                toast.error("解除工作区沙箱失败，仍按沙箱限制执行");
+              }
+            }
+            pending?.commit();
+          })();
         }}
       />
     </>

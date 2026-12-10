@@ -131,9 +131,6 @@ export function isProjectRegistryAvailable(): boolean {
   return registryAvailable;
 }
 
-/** 项目注册表是否可用（内部模块判断用：不可用时按目录归属的回退逻辑走） */
-export const projectsRegistryReady = (): boolean => registryAvailable;
-
 function applyProject(project: Project): Project {
   projects.set(project.id, project);
   initialized = true;

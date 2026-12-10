@@ -208,7 +208,11 @@ export const enChat: typeof zhChat = {
       "Only enable this when you trust the current task and context. This mode amplifies the impact of mistakes, sensitive-data exposure, and prompt injection; you can switch back at any time.",
     liftSandboxLabel: "Also lift the workspace sandbox write restriction",
     liftSandboxDetail:
-      "When checked, writes are no longer limited to the workspace (including remembered directories) and the whole device becomes writable. Unchecked keeps the sandbox: writes outside the workspace are still blocked. You can change this back in Settings at any time.",
+      "When checked, writes are no longer limited to the workspace (including remembered directories) and the whole device becomes writable. This is a global setting that also affects other sessions and unattended tasks; you can change it in Settings at any time. Unchecked keeps the sandbox: writes outside the workspace are still blocked.",
+    sandboxKept: "Unchecked: the workspace sandbox stays on, so writes outside its allowed roots are still blocked.",
+    sandboxForced:
+      "The sandbox is forced on by KOVA_SANDBOX=workspace and cannot be lifted from the app; full access is still limited to the sandbox write roots.",
+    liftSandboxFailed: "Could not lift the workspace sandbox; sandbox limits still apply",
     confirm: "Enable full access",
   },
   appModeSwitch: {
@@ -223,6 +227,10 @@ export const enChat: typeof zhChat = {
     deleteDesc:
       "This permanently deletes \"{title}\" and all of its messages. This cannot be undone.",
     delegatedBadge: "Dispatched by another conversation",
+    pendingApproval: "Approval",
+    pendingApprovalTitle: "Waiting for your approval before running a tool",
+    pendingQuestion: "Question",
+    pendingQuestionTitle: "The agent is waiting for your answer",
   },
   workspaceDialog: {
     title: "New workspace",
