@@ -647,7 +647,7 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
       data-slot="aui_message-checkpoint"
       className={cn("animate-in fade-in-0 duration-200")}
     >
-      <div className="bg-card border-border rounded-xl border text-ui">
+      <div className="bg-card border-border/60 rounded-xl border text-ui">
         {/* 整行头部即折叠开关：hover 底色铺满整行（含撤销按钮一侧），
             按压时底色加深；右侧操作区 stopPropagation 不触发开合 */}
         <div
@@ -656,8 +656,10 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
           aria-expanded={expanded}
           className={cn(
             // 通栏底色块不做按压缩放：缩放会让行宽缩 1%，两侧露出卡片底色成缝，
-            // 按压反馈只走底色加深
-            "hover:bg-muted/60 active:bg-muted/80 flex cursor-pointer items-center gap-x-2.5 p-2 transition-colors focus-visible:ring-ring/40 focus-visible:ring-2 focus-visible:outline-none",
+            // 按压反馈只走底色加深。
+            // min-h 钉住「有操作按钮时」的高度：右侧只有审查/撤销时才到 h-7，
+            // 无按钮的卡片头部不能随之矮一截（p-2 ×2 + h-7 = 2.75rem）。
+            "hover:bg-muted/60 active:bg-muted/80 flex min-h-[2.75rem] cursor-pointer items-center gap-x-2.5 p-2 transition-colors focus-visible:ring-ring/40 focus-visible:ring-2 focus-visible:outline-none",
             // 展开时底色块下沿改直角，与逐文件面板连成一片；收起时四角全圆
             expanded ? "rounded-t-xl rounded-b-none" : "rounded-xl",
           )}
