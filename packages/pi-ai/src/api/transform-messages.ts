@@ -9,6 +9,7 @@ import type {
 	ToolResultMessage,
 } from "../types.ts";
 
+// KOVA: 图片能力三态与统一省略说明，见 UPSTREAM.md。
 /** 模型明确不支持图片输入时，请求侧统一使用的说明句。 */
 export const MEDIA_OMITTED_NOTE =
 	"[Media omitted from provider request because the selected model does not support image input.]";
