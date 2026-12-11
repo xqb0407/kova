@@ -978,10 +978,10 @@ export const zhSettings = {
   },
   backgroundTasks: {
     title: "后台任务",
-    desc: "让 Task 把子任务放到后台跑：父轮立即结束，完成后报告自动回到会话。",
+    desc: "让 Task 把子任务放到后台跑：父轮立即结束，完成后报告自动回到会话。默认开启，可在此关闭。",
     enabled: "允许后台子任务",
     enabledDesc:
-      "Task 获得 runInBackground 参数：子任务脱离当前轮继续跑，跑完后把报告投回这个会话。",
+      "Task 获得 runInBackground 参数：子任务脱离当前轮继续跑，跑完后把报告投回这个会话（同一轮的多个报告会合并成一次唤醒）。",
     report: "完成回投",
     reportDesc: "任务完成时如何回到对话；手动暂停队列或队列已满时只进收件箱。",
     report_auto: "自动续一轮",
@@ -1213,6 +1213,8 @@ export const zhSettings = {
     tierDesc: "关闭 = 不校验；工作区 = 写隔离（推荐）。",
     off: "关闭",
     workspaceRecommended: "工作区（推荐）",
+    envForcedHint: "已由环境变量 KOVA_SANDBOX=workspace 强制开启，应用内无法解除。",
+    envDisabledHint: "已由环境变量 KOVA_SANDBOX=off 全局关闭，应用内无法开启。",
     network: "网络",
     networkDesc: "禁止后 bash 与 WebFetch/WebSearch 断网。",
     allow: "允许",

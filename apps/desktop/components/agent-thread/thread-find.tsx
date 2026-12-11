@@ -26,6 +26,7 @@ import {
   parseTurnSlot,
   type TurnSlotInfo,
 } from "@/lib/panels/message-turns";
+import { requestRevealAllMessages } from "@/lib/panels/message-window-store";
 import { useAuiState } from "@assistant-ui/react";
 import type { ThreadMessage } from "@assistant-ui/react";
 import { ChevronDownIcon, ChevronUpIcon, SearchIcon, XIcon } from "lucide-react";
@@ -47,6 +48,15 @@ const SNIPPET_BEFORE = 24;
 const SNIPPET_AFTER = 72;
 /** 单次高亮的 Range 上限：长会话里点一个高频词不该把整屏都染色 */
 const MAX_RANGES = 400;
+/** 查找跳转等待全量挂载的截止时间与轮询间隔：目标可能还在窗口外（见
+ *  message-window），先请求全量挂载再轮询等待提交。按截止时间而非固定次数
+ *  ——大历史一次挂回几百条消息可能跨多个渲染切片，旧实现固定 4 次（200ms）
+ *  会在大会话/慢机上提前放弃，表现为「查找跳转偶发没反应」。
+ *  注：深链定位另有 5s 预算（thread.tsx NavigateIntentSlot），两者语义不同
+ *  不共用——这里的目标一定已在本地历史里、只等挂载提交；深链还要容忍历史
+ *  仍在从 sidecar 到达，所以耐心更长。改其中一个时对照另一个的注释。 */
+const REVEAL_WAIT_MS = 2000;
+const REVEAL_RETRY_MS = 50;
 
 type FindHit = {
   messageId: string;
@@ -298,6 +308,26 @@ function highlightMatches(root: HTMLElement, rawQuery: string) {
   registry.set(HIGHLIGHT_NAME, new Highlight(...ranges));
 }
 
+/** 投影的稳定消息锚点：seq → 消息 id（`pi-msg:<seq>`，见 messageProjection.ts） */
+const messageIdForSeq = (seq: number) => `pi-msg:${seq}`;
+
+/** 视口与目标消息元素一次取齐；视口/目标任一缺失返回 null。
+ *  目标消息的 DOM 查找集中在这里——锚点属性/选择器只维护这一份，将来换
+ *  锚点（如 data-message-seq）只改本函数与 messageIdForSeq。 */
+function messageElement(
+  messageId: string,
+): { viewport: HTMLElement; target: HTMLElement } | null {
+  const viewport = document.querySelector<HTMLElement>(VIEWPORT_SELECTOR);
+  if (!viewport) return null;
+  const target = viewport.querySelector<HTMLElement>(
+    `[data-message-id="${CSS.escape(messageId)}"]`,
+  );
+  return target ? { viewport, target } : null;
+}
+
+/** seq 版查找（深链/补锚走投影锚点） */
+const messageElBySeq = (seq: number) => messageElement(messageIdForSeq(seq));
+
 /**
  * 供全局搜索定位用：把消息滚动进视口并高亮 query（复用本文件的
  * TreeWalker + Custom Highlight 管线，注册名与 Ctrl+F 共享——后到者覆盖）。
@@ -305,12 +335,9 @@ function highlightMatches(root: HTMLElement, rawQuery: string) {
  * 消息不在已加载窗（分页裁掉）时静默返回 false，调用方可回落仅滚动。
  */
 export function highlightMessageBySeq(seq: number, query: string): boolean {
-  const viewport = document.querySelector<HTMLElement>(VIEWPORT_SELECTOR);
-  if (!viewport) return false;
-  const target = viewport.querySelector<HTMLElement>(
-    `[data-message-id="${CSS.escape(`pi-msg:${seq}`)}"]`,
-  );
-  if (!target) return false;
+  const found = messageElBySeq(seq);
+  if (!found) return false;
+  const { viewport, target } = found;
   yieldViewportScroll();
   const viewportRect = viewport.getBoundingClientRect();
   const targetRect = target.getBoundingClientRect();
@@ -324,10 +351,40 @@ export function highlightMessageBySeq(seq: number, query: string): boolean {
 
 export { clearHighlight as clearThreadFindHighlight };
 
+/** 目标消息是否已与视口相交（深链补锚用）：已在视野里就不再做二次定位，
+ *  让用户当口的滚动优先；被滚动管理器拉出视野才补锚。页面不可见/未挂载
+ *  一律返回 false（由调用方的重试路径兜底）。 */
+export function isMessageInViewport(seq: number): boolean {
+  const found = messageElBySeq(seq);
+  if (!found) return false;
+  const viewportRect = found.viewport.getBoundingClientRect();
+  const targetRect = found.target.getBoundingClientRect();
+  return targetRect.bottom > viewportRect.top && targetRect.top < viewportRect.bottom;
+}
+
+/** 只修补目标消息的高亮、不滚动：深链补锚用——落点已在视野内时不该再拉
+ *  视口，但目标若在补锚窗口内被重渲，CSS Custom Highlight 的 Range 会绑到
+ *  已分离的文本节点而失效，需要无条件重放一次染色（旧实现靠
+ *  highlightMessageBySeq 顺带修复，拆开滚动判定后必须单独保留这一步）。 */
+export function highlightMessageBySeqWithoutScroll(
+  seq: number,
+  query: string,
+): boolean {
+  const found = messageElBySeq(seq);
+  if (!found) return false;
+  highlightMatches(found.target, query);
+  return true;
+}
+
 export const ThreadFind: FC = () => {
-  const messages = useAuiState((state) => state.thread.messages);
-  const threadRunning = useAuiState((state) => state.thread.isRunning);
   const [open, setOpen] = useState(false);
+  // 关闭时不订阅消息列表：流式期间 messages 每帧换引用，闭着也订阅会让本组件
+  // 跟着每帧重渲（Cmd+F 的按键处理因此排在流式渲染后面）。关闭态返回恒量，
+  // 选择器值不变就不会触发重渲。
+  const messages = useAuiState((state) =>
+    open ? state.thread.messages : null,
+  );
+  const threadRunning = useAuiState((state) => state.thread.isRunning);
   const [query, setQuery] = useState("");
   /** 结果目录里当前选中的那条（-1 = 无） */
   const [active, setActive] = useState(-1);
@@ -335,26 +392,81 @@ export const ThreadFind: FC = () => {
   // 流式期间 messages 每帧都变：查询滞后一拍再搜，避免每落一个 token 全量扫一遍
   const deferredQuery = useDeferredValue(query);
   const hits = useMemo(
-    () => (open ? buildHits(messages, deferredQuery, threadRunning) : []),
+    () =>
+      open && messages ? buildHits(messages, deferredQuery, threadRunning) : [],
     [open, messages, deferredQuery, threadRunning],
   );
   // 流式期间命中集合会缩：把选中项夹回当前范围内，避免出现「3 / 2」
   const activeIndex = hits.length === 0 ? -1 : Math.min(active, hits.length - 1);
 
+  /** 目标消息不在 DOM 时的挂载等待：目标 + 截止时间 + 唯一一枚轮询计时器。
+   *  换目标撤销旧计时器并重开窗口；命中、关闭查找栏、卸载时一并撤销，保证
+   *  同一时刻只有一枚计时器在跑。 */
+  const revealRetryRef = useRef<{
+    messageId: string;
+    deadline: number;
+    /** window.setTimeout 的句柄（DOM 返回 number） */
+    timer?: number;
+  }>({ messageId: "", deadline: 0 });
+  const clearRevealRetry = useCallback(() => {
+    const retry = revealRetryRef.current;
+    if (retry.timer !== undefined) {
+      window.clearTimeout(retry.timer);
+      retry.timer = undefined;
+    }
+  }, []);
+  const resetRevealRetry = useCallback(() => {
+    clearRevealRetry();
+    revealRetryRef.current = { messageId: "", deadline: 0 };
+  }, [clearRevealRetry]);
+
   const close = useCallback(() => {
     setOpen(false);
     setActive(-1);
     clearHighlight();
-  }, []);
+    resetRevealRetry();
+  }, [resetRevealRetry]);
+
+  // 查询变了：为上一个命中挂起的等待窗口作废（用户已在看新结果集）
+  useEffect(() => {
+    resetRevealRetry();
+  }, [deferredQuery, resetRevealRetry]);
+
+  // 卸载时撤销挂起的轮询计时器
+  useEffect(() => resetRevealRetry, [resetRevealRetry]);
 
   const jumpTo = useCallback(
-    (hit: FindHit, index: number) => {
-      const viewport = document.querySelector<HTMLElement>(VIEWPORT_SELECTOR);
-      if (!viewport) return;
-      const target = viewport.querySelector<HTMLElement>(
-        `[data-message-id="${CSS.escape(hit.messageId)}"]`,
-      );
-      if (!target) return;
+    (hit: FindHit, index: number, retryDeadline?: number) => {
+      const found = messageElement(hit.messageId);
+      if (!found) {
+        // 目标可能还在窗口之外（切会话只挂最近若干轮，见 message-window）：
+        // 请求一次性全量挂载，轮询到截止时间。用户主动跳转（无 retryDeadline）
+        // 每次重开等待窗口——重按 Enter 能续等；计时器续等沿用同一截止时间，
+        // 不会无限拉长。
+        if (retryDeadline === undefined) {
+          clearRevealRetry();
+          revealRetryRef.current = {
+            messageId: hit.messageId,
+            deadline: performance.now() + REVEAL_WAIT_MS,
+          };
+        } else if (revealRetryRef.current.messageId !== hit.messageId) {
+          // 续等必须仍是同一目标的窗口：目标名变了说明调用方串了（窗口已被
+          // 撤销/替换），直接放弃——绝不给陈旧目标悄悄重开一次长轮询。
+          return;
+        }
+        if (performance.now() >= revealRetryRef.current.deadline) return;
+        requestRevealAllMessages();
+        const pending = revealRetryRef.current;
+        if (pending.timer === undefined) {
+          pending.timer = window.setTimeout(() => {
+            pending.timer = undefined;
+            jumpTo(hit, index, pending.deadline);
+          }, REVEAL_RETRY_MS);
+        }
+        return;
+      }
+      resetRevealRetry();
+      const { viewport, target } = found;
       // 跳转是用户意图：ViewportScrollManager 收不到手势，显式让它放开跟随
       yieldViewportScroll();
       setActive(index);
@@ -369,7 +481,7 @@ export const ThreadFind: FC = () => {
       });
       highlightMatches(target, deferredQuery);
     },
-    [deferredQuery],
+    [deferredQuery, clearRevealRetry, resetRevealRetry],
   );
 
   const step = useCallback(

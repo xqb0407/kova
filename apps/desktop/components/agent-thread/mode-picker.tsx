@@ -35,7 +35,13 @@ import {
   type SessionMode,
 } from "@/lib/pi/pi-session-mode";
 import { FullAccessConfirmDialog } from "@/components/agent-thread/full-access-confirm-dialog";
-
+import { toast } from "@/components/ui/toast";
+import {
+  getSandboxSettings,
+  isSandboxActive,
+  saveSandboxSettings,
+  useSandboxSettings,
+} from "@/lib/pi/sandbox";
 /**
  * 会话模式切换器（composer 区）——**只列权限档位**（按「问多少」从紧到松排）。
  * 能力形态（问答/计划/目标）不在这里：它们是正交的另一个维度，切了之后由
@@ -227,7 +233,9 @@ export const ModePicker: FC<{
     setConfirmFullAccess(false);
   }, [threadId]);
 
-  if (!threadId) return null;
+  // 沙箱档镜像：勾选框只在「工作区」档开启时出现。hook 必须在提前 return
+  // 之前调用，否则 threadId 从空到有会改变 hook 数量（React #310 崩主区）。
+  const sandboxSettings = useSandboxSettings();
 
   const current = permissionOption(snap);
   const CurrentIcon = current.icon;
@@ -245,6 +253,7 @@ export const ModePicker: FC<{
     : "text-muted-foreground hover:text-foreground";
 
   const applyLevel = (level: ApprovalLevel) => {
+    if (!threadId) return;
     setBusy(true);
     // 权限项里没有 mode：能力档位是正交的另一维，切权限时原样沿用**当前**档位。
     // 传 o.mode（曾经是硬编码的 "agent"）等于顺手把会话踢出问答/计划/目标档——
@@ -287,6 +296,10 @@ export const ModePicker: FC<{
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [enableCycleShortcut, open, busy, confirmFullAccess, threadId, current, snap.mode]);
+
+  // 所有 hook 必须先于早退：threadId 从空到有会重渲染，hook 数量不能变
+  // （React #310）。Shift+Tab 的 effect 也在早退之前，effect 内再判 threadId。
+  if (!threadId) return null;
 
   return (
     <>
@@ -380,10 +393,25 @@ export const ModePicker: FC<{
       <FullAccessConfirmDialog
         open={confirmFullAccess}
         busy={busy}
+        sandboxEnabled={isSandboxActive(sandboxSettings)}
+        sandboxForced={sandboxSettings.envForced === true}
         onCancel={() => setConfirmFullAccess(false)}
-        onConfirm={() => {
+        onConfirm={(sandboxLift) => {
           setConfirmFullAccess(false);
-          applyLevel("auto");
+          // 先等沙箱解除落地再切档：两个设置各自走协议，先切档后解除会让
+          // 紧接着的工具调用仍按旧 plan 被拦截。失败不阻断切档（仅沙箱未解除）。
+          void (async () => {
+            const settings = getSandboxSettings();
+            if (sandboxLift && settings.tier === "workspace") {
+              try {
+                await saveSandboxSettings({ ...settings, tier: "off" });
+              } catch (err) {
+                console.error("set_sandbox failed:", err);
+                toast.error(t("chat.fullAccess.liftSandboxFailed"));
+              }
+            }
+            applyLevel("auto");
+          })();
         }}
       />
     </>

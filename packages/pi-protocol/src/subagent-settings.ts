@@ -11,6 +11,10 @@ export const SUBAGENT_MAX_CONCURRENCY_MAX = 16;
 
 /* ---------------------- 后台任务设置 ---------------------- */
 
+/** 后台任务总开关默认值：默认开启（只下发参数，是否后台仍由模型按任务决定）。
+ *  sidecar 判定与桌面设置页镜像共用这一份，避免两端各自硬编码后漂移。 */
+export const BACKGROUND_TASKS_ENABLED_DEFAULT = true;
+
 /**
  * 后台任务（Task runInBackground）完成回投方式：
  * - auto：owner 线程的会话在空闲时自动续一轮，把报告送进对话流（消耗一次

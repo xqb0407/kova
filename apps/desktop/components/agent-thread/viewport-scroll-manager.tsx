@@ -226,9 +226,11 @@ export const ViewportScrollManager = () => {
       // 程序写入（钉顶/贴尾）那两处
       lastSeenTop = viewport.scrollTop;
       lastScrollAt = performance.now();
-      // 只做接管不做让位：贴回底部就恢复跟随，让位由手势决定。这里读实时
-      // 高度而不是缓存值——缓存落后于流式增长时会误判"还在底部"而回抢。
-      maxTop = viewport.scrollHeight - viewport.clientHeight;
+      // 贴底上限走缓存：内容高度变化由 group 的 ResizeObserver 在 settle 前
+      // 刷新（每帧至多一次）。滚动帧里不再读 scrollHeight——流式时布局每帧
+      // 都是脏的，这一读会把整棵子树的布局同步拉到滚动事件里。
+      // 缓存最多落后一帧（几 px）：夹取判定与接管判定都带 TOL_PX 容差，
+      // 差一帧只会让接管/暂停晚一拍，不会误判到「离底还远」的状态。
       // 内容变矮导致 scrollTop 被夹到新 max：这是重发截断/折叠的收缩信号。
       // 立刻钉顶会把视口再拽一次（上一下、下一下），暂停钉顶让跟随接管。
       if (
@@ -271,11 +273,16 @@ export const ViewportScrollManager = () => {
 
     /** 钉顶阶段：垫片还在吃高度（正文还没超过视口）——框架的置顶只在
      *  anchorId 变化那一刻做一次，丢了就整轮不置顶，这里按内容节拍补。
-     *  读 style 字符串不触发布局（垫片高度是框架写的内联样式）。 */
+     *  读 style 字符串不触发布局（垫片高度是框架写的内联样式）。
+     *  元素缓存复用：垫片在一轮内是同一个节点，逐拍 querySelector 会在
+     *  几百条消息的 DOM 上重复扫描；只有断开（换轮/被拆）时才重新查。 */
+    let reserve: HTMLElement | null = null;
     const inPinPhase = (): boolean => {
-      const reserve = viewport.querySelector<HTMLElement>(
-        "[data-aui-top-anchor-reserve]",
-      );
+      if (!reserve?.isConnected) {
+        reserve = viewport.querySelector<HTMLElement>(
+          "[data-aui-top-anchor-reserve]",
+        );
+      }
       return !!reserve && reserve.style.height !== "0px";
     };
 
@@ -296,15 +303,16 @@ export const ViewportScrollManager = () => {
         resumeResetPinSuppression = false;
         pinSuppressedUntilRef.current = 0;
       }
-      maxTop = viewport.scrollHeight - viewport.clientHeight;
 
-      // 「正在流的那条消息自己在长」才算流式增长。展开折叠轮、检查点卡出现、
-      // 图片加载、折叠收放都会让内容变高，但那不是流式输出：把视口补到底部
-      // 会把用户消息顶出视野（"展开折叠轮把用户消息往上推"就是这么来的）。
-      const targetHeight = measureTargetHeight();
-      const targetGrew =
-        lastTargetHeight > 0 && targetHeight > lastTargetHeight + GROW_TOL_PX;
-      if (targetHeight > 0) lastTargetHeight = targetHeight;
+      // 两个阶段都不可能动作时直接返回：用户在读历史（手势已让位、也不在
+      // 跟随位）与轮结束后是滚动帧的绝大多数，此前这些帧还要读 scrollHeight、
+      // 量目标消息高度、扫垫片、查选区——全是入帧的布局/DOM 成本，而结果
+      // 必然是"什么都不做"。贴底上限改由 group 的 ResizeObserver 在 settle
+      // 之前刷新（见下方 observer），这里不再逐拍读。
+      const liveNow = liveRef.current;
+      const pinPossible = (liveNow || justResumed) && !yielded;
+      const followPossible = followed && liveNow;
+      if (!pinPossible && !followPossible) return;
 
       // 划词期间不抢滚动：SelectionToolbar 挂在 document scroll 上，任何
       // 程序化贴尾/钉顶都会让刚弹出的「询问 / 辅助会话」气泡收起。
@@ -319,8 +327,7 @@ export const ViewportScrollManager = () => {
       // 恰恰最需要这次补钉——框架那次一次性置顶被空窗吃掉就没人再来补，
       // 表现就是"有时顶上去、有时不"（贴尾先接管会让它整轮顶不上去）。
       if (
-        (liveRef.current || justResumed) &&
-        !yielded &&
+        pinPossible &&
         performance.now() >= pinSuppressedUntilRef.current &&
         inPinPhase()
       ) {
@@ -347,20 +354,19 @@ export const ViewportScrollManager = () => {
       }
 
       // 贴尾阶段：正文长过视口之后，每帧把差值补掉，让最新输出留在视野里。
-      if (followed) {
+      if (followPossible) {
+        // 「正在流的那条消息自己在长」才算流式增长。展开折叠轮、检查点卡出现、
+        // 图片加载、折叠收放都会让内容变高，但那不是流式输出：把视口补到底部
+        // 会把用户消息顶出视野（"展开折叠轮把用户消息往上推"就是这么来的）。
+        // 度量放在真正要用它的分支：钉顶阶段与历史阅读不再逐帧量目标消息。
+        const targetHeight = measureTargetHeight();
+        const targetGrew =
+          lastTargetHeight > 0 && targetHeight > lastTargetHeight + GROW_TOL_PX;
+        if (targetHeight > 0) lastTargetHeight = targetHeight;
+
         const slack = maxTop - viewport.scrollTop;
-        if (slack > TOL_PX) {
+        if (slack > TOL_PX && targetGrew) {
           noteCount("视口-节拍-有差值");
-          // 两道闸：只在流式进行中（轮结束后展开折叠轮不能被拽走），且高出来
-          // 的必须是正在流的那条消息自己（流式中展开别处的块同理）
-          if (!liveRef.current) {
-            noteCount("视口-跳跟随-非流式");
-            return;
-          }
-          if (!targetGrew) {
-            noteCount("视口-跳跟随-非目标增长");
-            return;
-          }
           span("视口-贴尾写", () => {
             viewport.scrollTop += slack;
             traceJump("贴尾写");
@@ -380,9 +386,23 @@ export const ViewportScrollManager = () => {
     viewport.addEventListener("touchmove", yieldToUser, { passive: true });
     viewport.addEventListener("pointerdown", onPointerDown);
     viewport.addEventListener("keydown", onKeyDown);
-    const observer = new ResizeObserver(settle);
+    // 内容高度变化时先刷新贴底上限，再跑内容节拍：滚动帧只比缓存的
+    // scrollTop，不再读 scrollHeight（流式时每次读都会同步整棵子树布局）。
+    // 同时观察视口本身：窗口缩放、终端坞开合、分栏拖拽只改视口高度，
+    // 内容 group 尺寸不变——只观察 group 会让 maxTop 无限期过期（接管
+    // 判定与收缩夹取都基于它）。
+    const observer = new ResizeObserver(() => {
+      maxTop = viewport.scrollHeight - viewport.clientHeight;
+      settle();
+    });
     observer.observe(group);
-    const offSettled = onResizeSettled(settle);
+    observer.observe(viewport);
+    // resize 停稳回调同样先刷一次上限再 settle：RO 与停稳事件之间有间隙
+    const offSettled = onResizeSettled(() => {
+      maxTop = viewport.scrollHeight - viewport.clientHeight;
+      settle();
+    });
+    maxTop = viewport.scrollHeight - viewport.clientHeight;
     settle();
     return () => {
       disposed = true;

@@ -17,6 +17,12 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { toast } from "@/components/ui/toast";
 import { FullAccessConfirmDialog } from "@/components/agent-thread/full-access-confirm-dialog";
+import {
+  useSandboxSettings,
+  getSandboxSettings,
+  isSandboxActive,
+  saveSandboxSettings,
+} from "@/lib/pi/sandbox";
 import { setSessionMode, useSessionMode } from "@/lib/pi/pi-session-mode";
 import { usePiQueue } from "@/lib/pi/pi-runtime";
 import {
@@ -614,13 +620,26 @@ const AutonomyPopover: FC<{ threadId: string; goal: GoalSnapshot }> = ({
   const [open, setOpen] = useState(false);
   /** 完全访问待确认：确认弹窗打开期间不切档，取消则保持当前档 */
   const [confirmFullAccess, setConfirmFullAccess] = useState(false);
-  const commit = () => {
+  // 沙箱档镜像：弹窗的「解除沙箱」勾选框只在 workspace 档出现
+  const sandboxSettings = useSandboxSettings();
+  const commit = (sandboxLift = false) => {
     setOpen(false);
     setConfirmFullAccess(false);
-    void setSessionMode(threadId, "goal", "auto").then(() => {
-      if (goal.status !== "active") return resumeGoalNow(threadId);
-      return undefined;
-    });
+    // 先等沙箱解除落地再切档：避免首个工具调用仍按旧 plan 被拦截。
+    // 失败不阻断切档（仅沙箱未解除）。
+    void (async () => {
+      const settings = getSandboxSettings();
+      if (sandboxLift && settings.tier === "workspace") {
+        try {
+          await saveSandboxSettings({ ...settings, tier: "off" });
+        } catch (err) {
+          console.error("set_sandbox failed:", err);
+          toast.error("解除工作区沙箱失败，仍按沙箱限制执行");
+        }
+      }
+      await setSessionMode(threadId, "goal", "auto");
+      if (goal.status !== "active") await resumeGoalNow(threadId);
+    })();
   };
   // 换目标/线程时收起未确认的完全访问（动作绑定的是上一个目标）
   useEffect(() => {
@@ -665,6 +684,8 @@ const AutonomyPopover: FC<{ threadId: string; goal: GoalSnapshot }> = ({
       </Popover>
       <FullAccessConfirmDialog
         open={confirmFullAccess}
+        sandboxEnabled={isSandboxActive(sandboxSettings)}
+        sandboxForced={sandboxSettings.envForced === true}
         onCancel={() => setConfirmFullAccess(false)}
         onConfirm={commit}
       />
@@ -1054,6 +1075,8 @@ export const GoalStrip: FC = () => {
   const [busy, setBusy] = useState(false);
   /** 验收确认卡选了完全访问：先弹确认，确认后才提交「确认并开始」 */
   const [confirmCriteriaFullAccess, setConfirmCriteriaFullAccess] = useState(false);
+  // 沙箱档镜像：验收卡确认弹窗的「解除沙箱」勾选框只在 workspace 档出现
+  const sandboxSettings = useSandboxSettings();
   /** 队列里等用户决定是否并入当前轮的用户消息（steer 车道已注入，不再提示） */
   const queuedFollowUps = queue.followUp;
 
@@ -1262,10 +1285,24 @@ export const GoalStrip: FC = () => {
       <FullAccessConfirmDialog
         open={confirmCriteriaFullAccess}
         busy={busy}
+        sandboxEnabled={isSandboxActive(sandboxSettings)}
+        sandboxForced={sandboxSettings.envForced === true}
         onCancel={() => setConfirmCriteriaFullAccess(false)}
-        onConfirm={() => {
+        onConfirm={(sandboxLift) => {
           setConfirmCriteriaFullAccess(false);
-          act((id) => confirmGoalCriteriaNow(id, "auto"));
+          // 先等沙箱解除落地再提交「确认并开始」；失败不阻断确认动作。
+          void (async () => {
+            const settings = getSandboxSettings();
+            if (sandboxLift && settings.tier === "workspace") {
+              try {
+                await saveSandboxSettings({ ...settings, tier: "off" });
+              } catch (err) {
+                console.error("set_sandbox failed:", err);
+                toast.error("解除工作区沙箱失败，仍按沙箱限制执行");
+              }
+            }
+            act((id) => confirmGoalCriteriaNow(id, "auto"));
+          })();
         }}
       />
       {turnBusy ? (

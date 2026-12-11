@@ -8,7 +8,7 @@
  * 子代理延迟 1.2s 完成，随后 owner 会话应自动续一轮报告。
  *
  * 覆盖：
- *  1. 协议层开启后台任务总开关（set_subagent_settings）；
+ *  1. 断言后台任务默认开启（get_subagent_settings；不显式写开关）；
  *  2. 真实 UI 发一句 → mock 调 Task runInBackground → 父轮先结束；
  *  3. 子代理完成后报告轮自动出现（assistant 回执可见）；
  *  4. [[task-report]] 哨兵不渲染成用户气泡；
@@ -348,12 +348,12 @@ async function injectMockModel(page, baseUrl) {
   });
   assert(added?.provider, "mock provider injection failed");
   await piRequest(page, { type: "set_model", provider: added.provider, modelId: "mock-model" });
-  // 开启后台任务总开关（默认关；关 = Task 不下发 runInBackground 参数）
-  const settings = await piRequest(page, {
-    type: "set_subagent_settings",
-    settings: { backgroundTasksEnabled: true },
-  });
-  assert(settings?.settings?.backgroundTasksEnabled === true, "background tasks toggle failed");
+  // 后台任务现在默认开启：这里不写设置，直接断言默认值（隔离数据目录 = 无历史 kv）。
+  const settings = await piRequest(page, { type: "get_subagent_settings" });
+  assert(
+    settings?.settings?.backgroundTasksEnabled === true,
+    "background tasks default is not enabled",
+  );
   return added;
 }
 
@@ -527,13 +527,18 @@ async function run() {
     }
     mock.server.close();
     stopDevServer();
-    if (ok && !keep) {
-      try {
-        rmSync(dataDir, { recursive: true, force: true });
-      } catch {
-        /* 清扫失败非致命 */
+    if (ok) {
+      if (!keep) {
+        try {
+          rmSync(dataDir, { recursive: true, force: true });
+        } catch {
+          /* 清扫失败非致命 */
+        }
       }
-      console.log(`[e2e] PASS — screenshots: ${shotsDir}`);
+      // KEEP=1 只是保留现场，不代表失败：成功时也必须打印 PASS。
+      console.log(
+        `[e2e] PASS — screenshots: ${shotsDir}${keep ? `; data: ${dataDir}` : ""}`,
+      );
     } else {
       console.log(`[e2e] FAIL — kept data: ${dataDir}; shots: ${shotsDir}`);
     }

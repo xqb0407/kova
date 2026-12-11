@@ -14,40 +14,47 @@ import {
   type AssistantState,
   ThreadPrimitive,
   BranchPickerPrimitive,
+  useAui,
   useAuiState,
 } from "@assistant-ui/react";
 import { ArrowDownIcon, ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
-import { memo, useEffect, type FC } from "react";
+import { memo, useCallback, useEffect, useRef, type FC } from "react";
 
 // Import other components
 import { ThreadWelcome } from "./thread-welcome";
 import { ThreadSuggestions } from "./thread-suggestions";
-import { Composer, EditComposer } from "./composer";
-import { AssistantMessage, WaitingRow } from "./assistant-message";
+import { Composer } from "./composer";
 import {
-  CompactionDataUI,
-  LiveCompactionMarker,
-  ManualCompactionTailAfter,
-} from "./compaction-banner";
+  SILENT_THINKING_AFTER_SECONDS,
+  useSilentSeconds,
+  WaitingRow,
+} from "./assistant-message";
+import { CompactionDataUI, LiveCompactionMarker } from "./compaction-banner";
 import { ModelChangeDataUI } from "./model-change-banner";
 import { RetryMarker, useRetryState } from "./retry-marker";
 import { ImageDataUI } from "@/components/assistant-ui/elements/image-data";
-import { UserMessage } from "./user-message";
 import { BranchPicker } from "./branch-picker";
 import { CheckpointTail } from "./checkpoint-card";
 import { ShareSelectionToolbar } from "./share/share-selection-bar";
 import { ThreadPreviewRail } from "./thread-preview-rail";
-import { ThreadFind, highlightMessageBySeq } from "./thread-find";
+import {
+  ThreadFind,
+  highlightMessageBySeq,
+  highlightMessageBySeqWithoutScroll,
+  isMessageInViewport,
+} from "./thread-find";
 import {
   isIntentFresh,
   peekThreadNavigateIntent,
   takeThreadNavigateIntent,
 } from "@/lib/pi/pi-thread-navigate";
 import { piSessionIdForThread } from "@/lib/pi/pi-thread-adapter";
+import { requestRevealAllMessages } from "@/lib/panels/message-window-store";
 import { ThreadViewport } from "./thread-viewport";
 import { DelegationSourceNote } from "./delegation-source-note";
 import { RunRecoveryNote } from "./run-recovery-note";
-import { TurnSlot, TurnTimingRecorder } from "./turn-summary";
+import { TurnTimingRecorder } from "./turn-summary";
+import { MessageWindow } from "./message-window";
 import { ViewportScrollManager } from "./viewport-scroll-manager";
 import { PromoteTopAnchor } from "./promote-top-anchor";
 import { RenderProbe } from "@/components/debug/render-probe";
@@ -118,12 +125,16 @@ const ThreadWorkingIndicator: FC = () => {
   const compaction = usePiThreadState((s) => s.compaction);
   // hook 必须无条件调用（不能进下面的短路条件）
   const retrying = useRetryState() !== null;
-  if (
-    lastRole !== "user" ||
-    !isRunning ||
-    liveCompactionBannerData(compaction) !== null ||
-    retrying
-  ) {
+  const active =
+    lastRole === "user" &&
+    isRunning &&
+    liveCompactionBannerData(compaction) === null &&
+    !retrying;
+  // 这条占位覆盖「请求已发、消息未建」的空窗——深度思考端点的 TTFT 常有
+  // 20s+，恒定的「连接中」同样读作假死，静默超阈值就升级成计时文案
+  const t = useT();
+  const silentSeconds = useSilentSeconds(active);
+  if (!active) {
     return null;
   }
   return (
@@ -133,7 +144,13 @@ const ThreadWorkingIndicator: FC = () => {
       // 这行会被消息级占位原地替换，任何尺寸差都表现为「连接中」上下跳一下
       className="mx-auto flex w-full max-w-(--thread-max-width) items-center px-2"
     >
-      <WaitingRow />
+      <WaitingRow
+        note={
+          silentSeconds >= SILENT_THINKING_AFTER_SECONDS
+            ? t("chat.message.thinking", { seconds: silentSeconds })
+            : undefined
+        }
+      />
     </div>
   );
 };
@@ -171,6 +188,45 @@ const ComposerSlot: FC<{ empty?: boolean }> = ({ empty = false }) => {
 const NavigateIntentSlot: FC = () => {
   const messageCount = useAuiState((s) => s.thread.messages.length);
   const mainThreadId = useAuiState((s) => s.threads.mainThreadId);
+  const aui = useAui();
+  // 定位后的补锚定时器：消息数变化会让主 effect 反复重建，定时器挂在 ref 上
+  // 才不会被下一次 effect 的 cleanup 提前清掉；换会话（mainThreadId 变化）
+  // 时统一撤销，避免旧会话的补锚把新会话滚到同 seq 的消息上。
+  const reanchorTimersRef = useRef<number[]>([]);
+  const clearReanchorTimers = useCallback(() => {
+    for (const timer of reanchorTimersRef.current) window.clearTimeout(timer);
+    reanchorTimersRef.current = [];
+  }, []);
+  useEffect(() => clearReanchorTimers, [clearReanchorTimers]);
+  useEffect(() => clearReanchorTimers, [mainThreadId, clearReanchorTimers]);
+
+  /** 深链命中后的两次补锚：滚动管理器随后才建立跟随态，可能把刚跳到的
+   *  历史位置拉回底部。补锚前校验会话没切走（旧定时器不能把新会话滚到
+   *  同 seq 消息上）。落点是否已在视野内只决定「要不要再滚」——高亮无论如何
+   *  重放一次：目标在补锚窗口内被重渲会让 Custom Highlight 的 Range 失效。 */
+  const scheduleReanchor = useCallback(
+    (sessionKey: string, seq: number, query: string) => {
+      clearReanchorTimers();
+      for (const delay of [250, 700]) {
+        reanchorTimersRef.current.push(
+          window.setTimeout(() => {
+            const currentId = aui.threads.getState().mainThreadId;
+            const currentKey = piSessionIdForThread(currentId) ?? currentId;
+            if (currentKey !== sessionKey) return;
+            if (!isMessageInViewport(seq)) {
+              // 被管理器拉出去了：滚动 + 高亮一起重放
+              highlightMessageBySeq(seq, query);
+              return;
+            }
+            // 落点已正确：只修补高亮（不滚动，用户当口的滚动优先）
+            highlightMessageBySeqWithoutScroll(seq, query);
+          }, delay),
+        );
+      }
+    },
+    [aui, clearReanchorTimers],
+  );
+
   useEffect(() => {
     const intent = peekThreadNavigateIntent();
     if (!intent) return;
@@ -188,10 +244,30 @@ const NavigateIntentSlot: FC = () => {
     }
     if (highlightMessageBySeq(intent.seq, intent.query ?? "")) {
       takeThreadNavigateIntent();
+      scheduleReanchor(intent.sessionKey, intent.seq, intent.query ?? "");
       return;
     }
-    // 目标消息不在当前投影里：等历史继续到达（消息数变化驱动下一次 effect）
-  }, [messageCount, mainThreadId]);
+    // 目标可能还在窗口之外（切会话只挂最近若干轮，见 message-window）：
+    // 请求一次性全量挂载，随后逐帧重试到命中或 5s 兜底。固定几帧不够——
+    // 200 轮会话一次挂回几百条消息要跨多个提交，重试早退后 messageCount
+    // 不变、effect 不会再被驱动，深链就只挂载不定位。
+    // 预算比查找栏的 2s（thread-find 的 REVEAL_WAIT_MS）长：这里还要容忍
+    // 历史仍在从 sidecar 到达；两个入口语义不同，不共用常量，改动时对照。
+    requestRevealAllMessages();
+    let tries = 0;
+    const deadline = performance.now() + 5000;
+    let raf = requestAnimationFrame(function retry() {
+      if (highlightMessageBySeq(intent.seq, intent.query ?? "")) {
+        takeThreadNavigateIntent();
+        scheduleReanchor(intent.sessionKey, intent.seq, intent.query ?? "");
+        return;
+      }
+      if (++tries < 300 && performance.now() < deadline) {
+        raf = requestAnimationFrame(retry);
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [messageCount, mainThreadId, scheduleReanchor]);
   return null;
 };
 
@@ -204,6 +280,8 @@ export const Thread = memo(function Thread({
 } = {}) {
   const t = useT();
   const isNewChat = useAuiState(isNewChatView);
+  // 会话 id：消息窗口按它重置（切会话先只挂最近若干轮，见 message-window）
+  const threadId = useAuiState((s) => s.threads.mainThreadId);
   const isEmpty = hideWelcome ? false : isNewChat;
   // 空闲时预建热点语言的 Shiki 缓存，消掉流式中首个代码块的高亮停顿。
   // Shiki 模块本身也走空闲动态 import：不占首屏 chunk，等应用壳落定后再拉。
@@ -288,33 +366,7 @@ export const Thread = memo(function Thread({
               回复」提示同位置（用户明确要求）。只由快照 metadata 驱动，不进
               转录与模型上下文。 */}
           <DelegationSourceNote />
-          <ThreadPrimitive.Messages>
-            {({ message }) => {
-              const inner =
-                message.composer.isEditing ? (
-                  <EditComposer />
-                ) : message.role === "user" ? (
-                  <UserMessage />
-                ) : (
-                  <AssistantMessage />
-                );
-              // 手动压缩的即时分隔线：按锚点钉在压缩发生时那条消息之后（Messages 内部，
-              // 与消息同布局），后续新消息排在其下，重新装载历史后由重建的分隔线接管。
-              // 包在 TurnSlot 外层：TurnSlot 的轮末分支不渲染 children（过程/正文
-              // 整体重建），包在内层的话锚点消息（= 空闲时的轮末消息）的 banner
-              // 永远不会挂载——手动压缩恰发生在空闲边界
-              return (
-                <ManualCompactionTailAfter messageId={String(message.id)}>
-                  <TurnSlot
-                    messageId={String(message.id)}
-                    isEditing={!!message.composer.isEditing}
-                  >
-                    {inner}
-                  </TurnSlot>
-                </ManualCompactionTailAfter>
-              );
-            }}
-          </ThreadPrimitive.Messages>
+          <MessageWindow key={threadId} />
           {/* 自动压缩进行中的实时分隔线：轮前压缩发生在 agent.prompt 之前，
               压缩期间消息流里的进度信号（用户气泡已在 start 帧上屏） */}
           <LiveCompactionMarker />

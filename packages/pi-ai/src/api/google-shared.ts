@@ -30,7 +30,7 @@ import { collapseSystemMessages, withoutInitialSystemMessage } from "../utils/tr
 import { getJsonSchemaToolParameters, resolveJsonSchemaStrictSampling } from "./constrained-sampling.ts";
 import { resolveImageCapability, transformMessages } from "./transform-messages.ts";
 
-type GoogleApiType = "google-generative-ai" | "google-vertex";
+type GoogleApiType = "google-generative-ai" | "google-vertex" | "google-interactions";
 
 /**
  * Thinking level for Gemini models that use `thinkingLevel` instead of `thinkingBudget`.
@@ -340,6 +340,7 @@ export function convertMessages<T extends GoogleApiType>(model: Model<T>, contex
 			// Extract text and image content
 			const textContent = msg.content.filter((c): c is TextContent => c.type === "text");
 			const textResult = textContent.map((c) => c.text).join("\n");
+			// KOVA: 图片能力三态——未知（null/缺省）不预剥，明确不支持才降级。
 			const imageContent = resolveImageCapability(model) !== false
 				? msg.content.filter((c): c is ImageContent => c.type === "image")
 				: [];
