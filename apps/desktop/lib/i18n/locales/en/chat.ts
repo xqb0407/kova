@@ -100,6 +100,7 @@ export const enChat: typeof zhChat = {
   },
   message: {
     connecting: "Connecting...",
+    thinking: "Thinking for {seconds}s...",
     retry: "Retry",
     turnInterrupted: "This turn was interrupted by an error",
     turnStopped: "Response stopped by you.",
