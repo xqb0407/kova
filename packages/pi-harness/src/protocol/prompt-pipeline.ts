@@ -57,6 +57,7 @@ import {
 import { invalidateGitSnapshots } from "../agent/git-prompt";
 import { pauseGoalOnTurnError, syncGoalOnUserPrompt } from "../goal/goal";
 import { emitPlanningState } from "../agent/modes";
+import { settleStalePlanApprovals } from "../sessions/plan-approval";
 import { cancelPendingMcpApprovals } from "../mcp/mcp-tools";
 import { cancelPendingMcpElicitations } from "../mcp/elicitation";
 import { cancelPendingMcpTasks } from "../mcp/mcp-tasks";
@@ -1217,7 +1218,11 @@ async function runTurnBody(
   // Stop 钩子要求继续工作的预算同款按轮重置
   run.stopHookContinues = 0;
   // 逐工具审批（含 plan_exit 确认）/挂起提问/MCP 审批理论上不会跨 turn 遗留
-  // （abort 已结算），兜底清理防挂起：新用户输入时未决的 plan_exit 按拒绝结算
+  // （abort 已结算），兜底清理防挂起：新用户输入时未决的 plan_exit 按拒绝结算。
+  // 先清陈旧 plan_exit：重启后它没有活 Promise，只在台账里；只落行会让本轮
+  // 带着悬空 assistant(toolCall) 发请求。settleStalePlanApprovals 会补一条
+  // 与 live 完全一致的 cleared toolResult，再交给下面的实时清理。
+  settleStalePlanApprovals(run);
   clearPendingToolApprovals(run);
   cancelPendingQuestions(threadId);
   cancelPendingMcpApprovals(threadId);
@@ -1930,6 +1935,9 @@ export function abortRun(
       hookRunOptions(run),
     );
   }
+  // 空闲 run 上还挂着重启遗留的 plan_exit 卡：Stop 也要像 live Stop 一样
+  // 把它结算掉（活动轮上的 live 条目交给下面的 clearPendingToolApprovals）。
+  if (!isTurnBusy(run.threadId)) settleStalePlanApprovals(run);
   clearPendingToolApprovals(run);
   cancelPendingQuestions(threadId);
   cancelPendingMcpApprovals(threadId);
