@@ -225,6 +225,8 @@ export const zhChat = {
     pendingApprovalTitle: "工具执行前等待你批准",
     pendingQuestion: "等待回答",
     pendingQuestionTitle: "Agent 提问等待你作答",
+    recoverable: "可继续",
+    recoverableTitle: "上次执行被中断，打开会话后可继续",
   },
   workspaceDialog: {
     title: "新建工作区",

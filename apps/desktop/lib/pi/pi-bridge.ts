@@ -11,6 +11,7 @@ import type {
   McpPromptMeta,
   McpResourceMeta,
   McpResourceTemplateMeta,
+  RecoverableSessionInfo,
   RunResumeResult,
   SessionSummary,
   UsageTotals,
@@ -1504,6 +1505,8 @@ export type PiAutomationTemplatesResponse = {
 
 export type PiResponse =
   | { type: "sessions"; sessions: PiSessionSummary[] }
+  /** 侧栏「可继续」徽标种子：可恢复的中断轮（不物化会话，见 sidecar handler） */
+  | { type: "recoverable"; items: RecoverableSessionInfo[] }
   | { type: "trace_live_query"; runs: PiTraceRun[] }
   // 全局会话搜索应答（sidecar search 命令；§search）：标题/首条命中 +
   // 内容命中 + 产物/资料库文件命中 + 项目域（带 projectCwd 时）
