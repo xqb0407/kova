@@ -14,10 +14,11 @@ import {
   type AssistantState,
   ThreadPrimitive,
   BranchPickerPrimitive,
+  useAui,
   useAuiState,
 } from "@assistant-ui/react";
 import { ArrowDownIcon, ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
-import { memo, useEffect, useRef, type FC } from "react";
+import { memo, useCallback, useEffect, useRef, type FC } from "react";
 
 // Import other components
 import { ThreadWelcome } from "./thread-welcome";
@@ -36,7 +37,12 @@ import { BranchPicker } from "./branch-picker";
 import { CheckpointTail } from "./checkpoint-card";
 import { ShareSelectionToolbar } from "./share/share-selection-bar";
 import { ThreadPreviewRail } from "./thread-preview-rail";
-import { ThreadFind, highlightMessageBySeq } from "./thread-find";
+import {
+  ThreadFind,
+  highlightMessageBySeq,
+  highlightMessageBySeqWithoutScroll,
+  isMessageInViewport,
+} from "./thread-find";
 import {
   isIntentFresh,
   peekThreadNavigateIntent,
@@ -182,16 +188,45 @@ const ComposerSlot: FC<{ empty?: boolean }> = ({ empty = false }) => {
 const NavigateIntentSlot: FC = () => {
   const messageCount = useAuiState((s) => s.thread.messages.length);
   const mainThreadId = useAuiState((s) => s.threads.mainThreadId);
-  // 定位后的补锚定时器：effect 会随 messageCount 反复重建，定时器挂在 ref 上
-  // 才不会被下一次 effect 的 cleanup 提前清掉
+  const aui = useAui();
+  // 定位后的补锚定时器：消息数变化会让主 effect 反复重建，定时器挂在 ref 上
+  // 才不会被下一次 effect 的 cleanup 提前清掉；换会话（mainThreadId 变化）
+  // 时统一撤销，避免旧会话的补锚把新会话滚到同 seq 的消息上。
   const reanchorTimersRef = useRef<number[]>([]);
-  useEffect(
-    () => () => {
-      for (const timer of reanchorTimersRef.current) window.clearTimeout(timer);
-      reanchorTimersRef.current = [];
+  const clearReanchorTimers = useCallback(() => {
+    for (const timer of reanchorTimersRef.current) window.clearTimeout(timer);
+    reanchorTimersRef.current = [];
+  }, []);
+  useEffect(() => clearReanchorTimers, [clearReanchorTimers]);
+  useEffect(() => clearReanchorTimers, [mainThreadId, clearReanchorTimers]);
+
+  /** 深链命中后的两次补锚：滚动管理器随后才建立跟随态，可能把刚跳到的
+   *  历史位置拉回底部。补锚前校验会话没切走（旧定时器不能把新会话滚到
+   *  同 seq 消息上）。落点是否已在视野内只决定「要不要再滚」——高亮无论如何
+   *  重放一次：目标在补锚窗口内被重渲会让 Custom Highlight 的 Range 失效。 */
+  const scheduleReanchor = useCallback(
+    (sessionKey: string, seq: number, query: string) => {
+      clearReanchorTimers();
+      for (const delay of [250, 700]) {
+        reanchorTimersRef.current.push(
+          window.setTimeout(() => {
+            const currentId = aui.threads.getState().mainThreadId;
+            const currentKey = piSessionIdForThread(currentId) ?? currentId;
+            if (currentKey !== sessionKey) return;
+            if (!isMessageInViewport(seq)) {
+              // 被管理器拉出去了：滚动 + 高亮一起重放
+              highlightMessageBySeq(seq, query);
+              return;
+            }
+            // 落点已正确：只修补高亮（不滚动，用户当口的滚动优先）
+            highlightMessageBySeqWithoutScroll(seq, query);
+          }, delay),
+        );
+      }
     },
-    [],
+    [aui, clearReanchorTimers],
   );
+
   useEffect(() => {
     const intent = peekThreadNavigateIntent();
     if (!intent) return;
@@ -209,28 +244,22 @@ const NavigateIntentSlot: FC = () => {
     }
     if (highlightMessageBySeq(intent.seq, intent.query ?? "")) {
       takeThreadNavigateIntent();
+      scheduleReanchor(intent.sessionKey, intent.seq, intent.query ?? "");
       return;
     }
     // 目标可能还在窗口之外（切会话只挂最近若干轮，见 message-window）：
     // 请求一次性全量挂载，随后逐帧重试到命中或 5s 兜底。固定几帧不够——
     // 200 轮会话一次挂回几百条消息要跨多个提交，重试早退后 messageCount
     // 不变、effect 不会再被驱动，深链就只挂载不定位。
+    // 预算比查找栏的 2s（thread-find 的 REVEAL_WAIT_MS）长：这里还要容忍
+    // 历史仍在从 sidecar 到达；两个入口语义不同，不共用常量，改动时对照。
     requestRevealAllMessages();
     let tries = 0;
     const deadline = performance.now() + 5000;
     let raf = requestAnimationFrame(function retry() {
       if (highlightMessageBySeq(intent.seq, intent.query ?? "")) {
         takeThreadNavigateIntent();
-        // 深链定位发生在切会话当口：新会话的滚动管理器随后才建立跟随态，
-        // 可能把刚跳到的历史位置拉回底部。定位完成后再补两次锚定（间隔
-        // 覆盖管理器建立与首批补挂），让落点稳定在目标消息上。
-        for (const delay of [250, 700]) {
-          reanchorTimersRef.current.push(
-            window.setTimeout(() => {
-              highlightMessageBySeq(intent.seq, intent.query ?? "");
-            }, delay),
-          );
-        }
+        scheduleReanchor(intent.sessionKey, intent.seq, intent.query ?? "");
         return;
       }
       if (++tries < 300 && performance.now() < deadline) {
@@ -238,7 +267,7 @@ const NavigateIntentSlot: FC = () => {
       }
     });
     return () => cancelAnimationFrame(raf);
-  }, [messageCount, mainThreadId]);
+  }, [messageCount, mainThreadId, scheduleReanchor]);
   return null;
 };
 

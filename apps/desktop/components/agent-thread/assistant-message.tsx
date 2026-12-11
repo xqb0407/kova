@@ -301,13 +301,16 @@ const TurnErrorCard: FC<{ data: unknown }> = ({ data }) => {
 /** 「连接中」升级为「思考中 Ns...」的静默阈值：内容为空超过它就开始显示
  *  已等待秒数。深度思考端点常见 20s~数分钟的无增量思考期，恒定的
  *  「连接中」观感就是会话假死（harness 侧 provider-stream: first-delta /
- *  provider-stream: done 打点即为此而来，两侧秒数可直接对账）。 */
+ *  provider-stream: done 打点即为此而来）。对账口径：同一尝试内两侧秒数
+ *  可直接比；重试会让两侧各自从头计时，超阈值文案只反映「本次尝试」的静默。
+ */
 export const SILENT_THINKING_AFTER_SECONDS = 10;
 
 /** 内容为空已持续的秒数：active 期间每秒跳一格，转 false 归零。消息级
  *  （AssistantWorkingIndicator）与线程级（ThreadWorkingIndicator）占位行
- *  共用同一口径。取 performance.now() 差值（单调钟），系统时间被 NTP 回拨
- *  时计数不会倒退。 */
+ *  共用同一口径——两边的 active 都必须把「重试 / 自动压缩顶替」算进去，
+ *  否则退避时间会被记成模型静默期。取 performance.now() 差值（单调钟），
+ *  系统时间被 NTP 回拨时计数不会倒退。 */
 export function useSilentSeconds(active: boolean): number {
   const [seconds, setSeconds] = useState(0);
   useEffect(() => {
@@ -356,6 +359,11 @@ const AssistantWorkingIndicator: FC = () => {
   const t = useT();
   const compaction = usePiThreadState((s) => s.compaction);
   const compacting = liveCompactionBannerData(compaction) !== null;
+  const retrying = useRetryState() !== null;
+  // 计时的 active 必须与「这一行是否真的在显示」同口径：重试（RetryMarker
+  // 顶替）与自动压缩（LiveCompactionBanner 顶替）期间本行不渲染，计时也要
+  // 归零，否则退避/压缩耗时会被累进「思考中 Ns」，与线程级占位对不上。
+  const waiting = isEmpty && !retrying && !compacting;
   // 随机加载文案：挂载时定一条、每 5 秒换一条。绝不能在 render 里现摇——
   // 父组件 AssistantMessage 未 memo，工具进度/排队数变化都会让它重渲染，
   // 现摇会让这行文案每帧跳字，扫光扫到一半换字观感更糊。
@@ -365,10 +373,10 @@ const AssistantWorkingIndicator: FC = () => {
     const timer = setInterval(() => setPhrase(randomLoadingPhrase()), 5000);
     return () => clearInterval(timer);
   }, []);
-  // 静默计时只认「内容为空」的等待期；出料后归零，转工具间隙的加载文案
-  const silentSeconds = useSilentSeconds(isEmpty);
+  // 静默计时只认「内容为空且没有被重试/压缩占位顶替」的等待期
+  const silentSeconds = useSilentSeconds(waiting);
   // 重试进行中时不显示（RetryMarker 顶替这条状态行，参照示例 base.tsx）
-  if (useRetryState()) return null;
+  if (retrying) return null;
   // 自动压缩进行中让位：状态由 LiveCompactionBanner 承担（同线程级
   // ThreadWorkingIndicator 的口径），避免「连接中...」压在「正在压缩上下文…」上面
   if (compacting) return null;
