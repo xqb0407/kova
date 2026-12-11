@@ -66,12 +66,12 @@ import {
 import { effectiveAppMode } from "../agent/app-mode";
 import { isInside, realResolve } from "../agent/workspace-boundary";
 import {
-  captureProviderResponse,
   carriesRetryDelayHeaders,
   createProviderRetryStream,
   createRetryBudget,
   logOpenCodeResponseHeaders,
   makeUiRetryController,
+  providerFetchForApi,
 } from "../model/provider-retry";
 import { imageModelKey, stripImagesFromContext } from "../model/image-rejection";
 import { placeholderImagesForTextModel } from "../model/image-refs";
@@ -147,7 +147,7 @@ import {
   restoreGoal,
 } from "../goal/goal";
 import { recordGoalToolResult } from "../goal/goal-evidence";
-import { logErr } from "../log";
+import { logAt, logErr } from "../log";
 import { sessionPath } from "../storage/storage";
 import {
   kvGet,
@@ -1882,8 +1882,8 @@ export async function resolveSession(
           ? { cacheRetention: "long" as const }
           : {}),
         // 捕获失败响应的 status/头（pi-ai 的 onResponse 不暴露失败 429），
-        // 供分类与 Retry-After 退避使用
-        fetch: captureProviderResponse(options?.fetch, (response) => {
+        // 供分类与 Retry-After 退避使用；Bedrock 走 SDK 自有通道，不能注入 fetch
+        fetch: providerFetchForApi(m, options?.fetch, (response) => {
           run.retryCapture.status = response?.status;
           run.retryCapture.headers = carriesRetryDelayHeaders(response?.status)
             ? response?.headers
@@ -1926,6 +1926,11 @@ export async function resolveSession(
           samplingKind: "sampling",
         }),
       );
+      const requestStartedAt = performance.now();
+      // 出料画像的尝试维度：total= 覆盖整个逻辑请求（含重试退避 sleep），
+      // lastAttemptMs= 只反映最后一次尝试——区分「退避拖大 total」与「真卡死」
+      let attempts = 0;
+      let lastAttemptStartedAt = requestStartedAt;
       const stream = createProviderRetryStream(
         m,
         effectiveContext,
@@ -1935,6 +1940,21 @@ export async function resolveSession(
           // 拒图修复重试成功出流：记账 sticky，后续轮次入口预剥图
           onImageFallbackRecovered: () => {
             (run.imageRejectionModels ??= new Set()).add(imageKey);
+          },
+          // 首个内容增量到达（TTFT 口径）：与 provider-request 行对账即可量出
+          // 「请求挂着但零出料」的假死窗口；重试后每次尝试各报一条
+          onFirstDelta: ({ sinceRequestMs, deltaType }) => {
+            logAt(
+              "event",
+              "provider-stream: first-delta",
+              `${m.provider}/${m.id}`,
+              `${sinceRequestMs}ms`,
+              deltaType,
+            );
+          },
+          onAttemptStart: () => {
+            attempts += 1;
+            lastAttemptStartedAt = performance.now();
           },
         }),
       );
@@ -1956,6 +1976,44 @@ export async function resolveSession(
       void stream
         .result()
         .then((message) => {
+          // 诊断日志（event 级：默认可见，PI_LOG_LEVEL=error 可静音）：一次
+          // 模型请求的出料画像。与 `provider-stream: first-delta` 对账——
+          // lastAttemptMs 大且 text/thinking/toolCalls 全零 = 流卡死；只有
+          // toolCall = 模型在憋大参数（工具调用增量不渲染，观感同为假死）；
+          // text/thinking 有量 = 正常流式。total= 含重试退避，attempts>1 时
+          // 以 lastAttemptMs 为准；attempts=0 表示流还没建立就被中止（停止/
+          // 超时），此时 lastAttemptMs 没有意义，打 "-" 免被读成一次尝试耗时。
+          // 中止/失败的残包同样照记。
+          const totalMs = Math.round(performance.now() - requestStartedAt);
+          const lastAttemptMs =
+            attempts > 0
+              ? `${Math.round(performance.now() - lastAttemptStartedAt)}ms`
+              : "-";
+          let textChars = 0;
+          let thinkingChars = 0;
+          let toolCalls = 0;
+          for (const part of message.content) {
+            if (part.type === "text") textChars += part.text.length;
+            else if (part.type === "thinking") {
+              thinkingChars += part.thinking.length;
+            } else if (part.type === "toolCall") {
+              toolCalls += 1;
+            }
+          }
+          logAt(
+            "event",
+            "provider-stream: done",
+            `${m.provider}/${m.id}`,
+            `total=${totalMs}ms`,
+            `attempts=${attempts}`,
+            `lastAttemptMs=${lastAttemptMs}`,
+            `text=${textChars}`,
+            `thinking=${thinkingChars}`,
+            `toolCalls=${toolCalls}`,
+            `stop=${message.stopReason}`,
+            // logAt 是 console.error 直传，条件参数用展开注入，避免打出字面 undefined
+            ...(message.errorMessage ? [`error=${message.errorMessage}`] : []),
+          );
           const failed = message.stopReason === "error" || Boolean(message.errorMessage);
           const cancelled = options?.signal?.aborted === true || run.stopRequested;
           fireHookEvent(

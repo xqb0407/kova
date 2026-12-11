@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import {
-  nearestRoundAnchorIndex,
+  buildRoundIndexByMessage,
   pickRoundAnchors,
 } from "./message-round-anchors";
 
@@ -44,29 +44,63 @@ describe("pickRoundAnchors", () => {
   });
 });
 
-describe("nearestRoundAnchorIndex", () => {
-  test("空数组：-1（调用方据此跳过更新）", () => {
-    expect(nearestRoundAnchorIndex([], 100)).toBe(-1);
+const msg = (slot: string, messageId: string) => ({ slot, messageId });
+
+describe("buildRoundIndexByMessage", () => {
+  test("多轮：user 各占一格，其后的 assistant 归到该轮", () => {
+    const index = buildRoundIndexByMessage(
+      [
+        msg(USER, "u1"),
+        msg(ASSISTANT, "a1"),
+        msg(ASSISTANT, "a2"),
+        msg(USER, "u2"),
+        msg(ASSISTANT, "a3"),
+      ],
+      2,
+    );
+    expect(index.get("u1")).toBe(0);
+    expect(index.get("a1")).toBe(0);
+    expect(index.get("a2")).toBe(0);
+    expect(index.get("u2")).toBe(1);
+    expect(index.get("a3")).toBe(1);
   });
 
-  test("落在两项之间取更近者", () => {
-    const centers = [0, 100, 200];
-    expect(nearestRoundAnchorIndex(centers, 49)).toBe(0);
-    expect(nearestRoundAnchorIndex(centers, 51)).toBe(1);
-    // 等距取前一项（与"滚动到下一轮才切换"的稳定预期一致）
-    expect(nearestRoundAnchorIndex(centers, 150)).toBe(1);
+  test("开场 assistant 段归到开场刻度，首条 user 顺延", () => {
+    const index = buildRoundIndexByMessage(
+      [
+        msg(ASSISTANT, "a0"),
+        msg(ASSISTANT, "a1"),
+        msg(USER, "u1"),
+        msg(ASSISTANT, "a2"),
+      ],
+      2,
+    );
+    expect(index.get("a0")).toBe(0);
+    expect(index.get("a1")).toBe(0);
+    expect(index.get("u1")).toBe(1);
+    expect(index.get("a2")).toBe(1);
   });
 
-  test("越界夹取首/尾项", () => {
-    const centers = [40, 100, 200];
-    expect(nearestRoundAnchorIndex(centers, -1_000)).toBe(0);
-    expect(nearestRoundAnchorIndex(centers, 9_999)).toBe(2);
+  test("纯 assistant（无 user）：全部归到唯一刻度", () => {
+    const index = buildRoundIndexByMessage(
+      [msg(ASSISTANT, "a0"), msg(ASSISTANT, "a1")],
+      1,
+    );
+    expect(index.get("a0")).toBe(0);
+    expect(index.get("a1")).toBe(0);
   });
 
-  test("单项与重复坐标不崩", () => {
-    expect(nearestRoundAnchorIndex([50], 0)).toBe(0);
-    // 重复坐标（同高锚点）等距时取最后一项：结果稳定，不随二分细节抖动
-    expect(nearestRoundAnchorIndex([0, 0, 0], 0)).toBe(2);
-    expect(nearestRoundAnchorIndex([0, 0, 0], 10)).toBe(2);
+  test("缺 messageId 或下标越界的锚点不写入", () => {
+    const index = buildRoundIndexByMessage(
+      [{ slot: USER }, msg(USER, "u1"), msg(USER, "u2")],
+      1,
+    );
+    expect(index.size).toBe(1);
+    expect(index.get("u1")).toBe(0);
+    expect(index.has("u2")).toBe(false);
+  });
+
+  test("空列表返回空映射", () => {
+    expect(buildRoundIndexByMessage([], 0).size).toBe(0);
   });
 });

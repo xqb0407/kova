@@ -244,7 +244,7 @@ export const ArtifactCard: FC<{ artifact: MessageArtifact }> = ({
   return (
     <div
       data-slot="aui_artifact-card"
-      className="bg-card border-border flex items-center gap-3 rounded-xl border px-3 py-2.5"
+      className="bg-card border-border/60 flex items-center gap-3 rounded-xl border px-3 py-2.5"
     >
       <FileTypeIcon path={artifact.path} className="size-8 shrink-0" />
       <div className="min-w-0 flex-1">
@@ -375,7 +375,7 @@ const ArtifactFold: FC<{ artifacts: MessageArtifact[] }> = ({ artifacts }) => {
       open={open}
       onOpenChange={setOpen}
       data-slot="aui_artifact-fold"
-      className="bg-card border-border rounded-xl border text-ui"
+      className="bg-card border-border/60 rounded-xl border text-ui"
       style={{
         ["--animation-duration" as string]: `${FOLD_ANIMATION_MS}ms`,
       }}

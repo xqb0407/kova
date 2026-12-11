@@ -49,6 +49,17 @@ export function decideCompletion(body) {
       .map((m) => textOf(m.content))
       .at(-1) ?? "";
 
+  // 压缩摘要请求：尾部追加的是摘要指令（agent/context.ts 的
+  // compactionSummaryInstruction），只允许纯文本——返回 tool call 会被调用方
+  // 判为「summarization attempted to call a tool」而整体失败
+  if (
+    lastUserText.startsWith("The conversation above is the session so far.") ||
+    lastUserText.startsWith(
+      "The summary at the start of this conversation is out of date:",
+    )
+  ) {
+    return { text: "## Summary\n- E2E 压缩摘要：保留关键结论与未完成事项。" };
+  }
   if (systemText.includes("生成简短会话标题") || userText.startsWith("User Prompt:")) {
     if (lastUserText.includes(CHILD_MARKER)) return { text: "E2E 子会话" };
     // 运行中切回复现用例：两个快速会话各自稳定标题，便于侧栏按标题定位

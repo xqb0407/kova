@@ -165,6 +165,33 @@ async function waitFor(fn, label, timeoutMs = 60_000, intervalMs = 250) {
 const bodyText = (page) => page.evaluate(() => document.body.innerText);
 const containsText = async (page, needle) => (await bodyText(page)).includes(needle);
 
+/** 重载后先等主输入框挂载：慢 CI 上首屏/会话快照可能晚于固定 sleep。 */
+async function waitForComposerReady(page) {
+  const composer = page.locator('[data-slot="aui-cm-input"] .cm-content').last();
+  await composer.waitFor({ state: "visible", timeout: 30_000 }).catch(() => {});
+}
+
+/**
+ * 等恢复提示。CI 失败现场没有截图，超时前把正文与最近 run_state 打进日志，
+ * 区分「提示没渲染」和「快照还没到/被 auto resume 抢先」。
+ */
+async function waitForRecoveryNote(page, label, dataDir, timeoutMs = 45_000) {
+  try {
+    await waitFor(() => containsText(page, label), label, timeoutMs);
+  } catch (error) {
+    const body = await bodyText(page).catch(() => "");
+    console.log(`[e2e] ${label} missing; body=${body.slice(0, 2_000)}`);
+    try {
+      console.log(
+        `[e2e] run states (tail)=${JSON.stringify(readRunStates(dataDir).slice(-8), null, 2)}`,
+      );
+    } catch (diagError) {
+      console.log(`[e2e] run states unavailable: ${diagError}`);
+    }
+    throw error;
+  }
+}
+
 function sendSse(res, payload) {
   res.write(`data: ${JSON.stringify(payload)}\n\n`);
 }
@@ -602,6 +629,7 @@ async function main() {
 
     // 重开 A 会话并不应触发任何新的 mock 请求；这里直接刷新页面，让快照重新物化。
     await page.reload({ waitUntil: "domcontentloaded" });
+    await waitForComposerReady(page);
     await sleep(2500);
     await page.evaluate(() => {
       for (const el of Array.from(document.querySelectorAll("div.fixed.inset-0"))) {
@@ -636,6 +664,7 @@ async function main() {
       process.kill(pid, "SIGKILL");
       await waitFor(async () => (await page.evaluate(() => window.__e2e.piExit)) > 0, "pi-exit", 20_000);
       await page.reload({ waitUntil: "domcontentloaded" });
+    await waitForComposerReady(page);
       await sleep(2500);
       await page.evaluate(() => {
         for (const el of Array.from(document.querySelectorAll("div.fixed.inset-0"))) {
@@ -649,7 +678,7 @@ async function main() {
         mock.state.manualRequests === 1,
         `manual mode auto-resumed: ${mock.state.manualRequests}`,
       );
-      await waitFor(() => containsText(page, "上次执行被中断"), "manual recovery note", 20_000);
+      await waitForRecoveryNote(page, "上次执行被中断", dataDir);
       const continueBtn = page
         .locator('[data-slot="aui_run-recovery-note"] button')
         .first();
@@ -675,6 +704,7 @@ async function main() {
       process.kill(pid, "SIGKILL");
       await waitFor(async () => (await page.evaluate(() => window.__e2e.piExit)) > 0, "pi-exit", 20_000);
       await page.reload({ waitUntil: "domcontentloaded" });
+    await waitForComposerReady(page);
       await sleep(2500);
       await removeOverlays(page);
       // 会话必须真的重新加载出来，否则「无提示/无账本」可能是空页面假通过
@@ -724,11 +754,7 @@ async function main() {
         mock.state.appquitRequests === 1,
         `app_quit auto-resumed: ${mock.state.appquitRequests}`,
       );
-      await waitFor(
-        () => containsText(page, "上次在应用退出时中断"),
-        "app_quit recovery note",
-        30_000,
-      );
+      await waitForRecoveryNote(page, "上次在应用退出时中断", dataDir);
       const continueBtn = page
         .locator('[data-slot="aui_run-recovery-note"] button')
         .first();
@@ -789,6 +815,7 @@ async function main() {
       process.kill(pid, "SIGKILL");
       await waitFor(async () => (await page.evaluate(() => window.__e2e.piExit)) > 0, "pi-exit", 20_000);
       await page.reload({ waitUntil: "domcontentloaded" });
+    await waitForComposerReady(page);
       await sleep(2500);
       await removeOverlays(page);
       await sleep(3000);
@@ -796,7 +823,7 @@ async function main() {
         mock.state.toolRequests === 1,
         `tool run auto-resumed: ${mock.state.toolRequests}`,
       );
-      await waitFor(() => containsText(page, "上次执行被中断"), "tool recovery note", 20_000);
+      await waitForRecoveryNote(page, "上次执行被中断", dataDir);
       const continueBtn = page
         .locator('[data-slot="aui_run-recovery-note"] button')
         .first();

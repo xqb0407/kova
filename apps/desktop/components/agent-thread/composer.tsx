@@ -272,6 +272,15 @@ const ImeEnterGuard: FC<{
   );
 };
 
+/** 草稿失效引用守卫的订阅边界：草稿文本每按一个键就变，但只有这条校验需要它。
+ *  挂在 Composer 顶层会让整张输入卡（附件条/菜单/模式与模型选择器）随每次
+ *  按键重渲，这部分开销直接算进键盘交互的 INP processing。 */
+const LibraryRefGuard: FC<{ threadId: string }> = ({ threadId }) => {
+  const draftText = useAuiState((s) => s.composer.text);
+  useLibraryRefGuard(threadId, draftText);
+  return null;
+};
+
 export const Composer: FC<{ empty?: boolean }> = ({ empty = false }) => {
   // 划词辅助会话：composer 收敛成「输入 + 发送」——workspace/附件入口/模式与
   // 模型等选择器全部让位（模型与目录随创建继承自父会话），见 SideChatScope。
@@ -285,10 +294,6 @@ export const Composer: FC<{ empty?: boolean }> = ({ empty = false }) => {
   const threadId = useAuiState((s) => s.threads.mainThreadId);
   // 队列容量守卫的数据源：排队条已满时拦截发送（ImeEnterGuard 同口径）
   const { queue: queueState } = usePiQueue();
-  // 资料库引用失效守卫：草稿变化/聚焦/watcher 变更时校验，缺失引用会在
-  // 输入框上方出琥珀条并拦截发送（见 library-ref-guard / MissingReferencesBar）
-  const draftText = useAuiState((s) => s.composer.text);
-  useLibraryRefGuard(threadId, draftText);
   // 发送拦截只看当前线程：旧线程残留的失效状态不阻塞当前对话
   const missingRefs = useMissingLibraryRefs(threadId).length > 0;
   // 查询键必须是 sessionId：本会话新建的线程 mainThreadId 是 __LOCALID_ 草稿
@@ -469,6 +474,7 @@ export const Composer: FC<{ empty?: boolean }> = ({ empty = false }) => {
                 <div className="aui-optimize-blob aui-optimize-blob-3" />
               </div>
             )}
+            <LibraryRefGuard threadId={threadId} />
             <ComposerQuotePreview />
             <ComposerAttachments />
             <LibraryAutoHintsBar hidden={optimizing} />

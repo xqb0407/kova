@@ -87,8 +87,8 @@ describe("set/get/init", () => {
 });
 
 describe("后台任务设置（enabled / report）", () => {
-  test("默认关 + auto（总开关显式打开才生效，避免无人值守额度消耗）", () => {
-    expect(getBackgroundTasksEnabled()).toBe(false);
+  test("默认开 + auto（模型仍按任务选择 runInBackground，用户可在设置页关闭）", () => {
+    expect(getBackgroundTasksEnabled()).toBe(true);
     expect(getBackgroundTaskReportMode()).toBe(BACKGROUND_TASK_REPORT_MODE_DEFAULT);
   });
 
@@ -106,12 +106,12 @@ describe("后台任务设置（enabled / report）", () => {
     expect(bad.report).toBe("auto");
   });
 
-  test("启动恢复读回 kv", async () => {
-    await setBackgroundTaskSettings({ enabled: true, report: "inbox" });
+  test("启动恢复读回 kv（显式关闭的老用户不被默认值覆盖）", async () => {
+    await setBackgroundTaskSettings({ enabled: false, report: "inbox" });
     resetSubagentSettingsForTest();
-    expect(getBackgroundTasksEnabled()).toBe(false);
+    expect(getBackgroundTasksEnabled()).toBe(true); // 未加载 kv 前的默认值
     await initSubagentSettings();
-    expect(getBackgroundTasksEnabled()).toBe(true);
+    expect(getBackgroundTasksEnabled()).toBe(false);
     expect(getBackgroundTaskReportMode()).toBe("inbox");
   });
 });

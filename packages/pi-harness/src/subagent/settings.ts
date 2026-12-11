@@ -3,8 +3,9 @@
  *
  * 事实源在 SQLite kv（pi.subagentMaxConcurrency / pi.backgroundTasks*）；
  * 工具执行时实时读内存配置，不重建工具表。并发默认 8、范围 [1, 16]，
- * 后台任务总开关默认关（用户显式打开，避免无人值守额度消耗）——值域由
- * pi-protocol 的常量统一约束，桌面端和 sidecar 用同一份边界。
+ * 后台任务总开关默认开（只是把 runInBackground 参数下发给模型，是否后台由
+ * 模型按任务决定；用户仍可在设置页关闭）——值域由 pi-protocol 的常量统一
+ * 约束，桌面端和 sidecar 用同一份边界。
  */
 import {
   kvGet,
@@ -13,6 +14,7 @@ import {
 import { logErr } from "../log";
 import {
   BACKGROUND_TASK_REPORT_MODE_DEFAULT,
+  BACKGROUND_TASKS_ENABLED_DEFAULT,
   normalizeBackgroundTaskReportMode,
   SUBAGENT_MAX_CONCURRENCY_DEFAULT,
   SUBAGENT_MAX_CONCURRENCY_MAX,
@@ -25,7 +27,7 @@ export const BACKGROUND_TASKS_ENABLED_KV_KEY = "pi.backgroundTasksEnabled";
 export const BACKGROUND_TASK_REPORT_KV_KEY = "pi.backgroundTaskReport";
 
 let current = SUBAGENT_MAX_CONCURRENCY_DEFAULT;
-let backgroundTasksEnabled = false;
+let backgroundTasksEnabled = BACKGROUND_TASKS_ENABLED_DEFAULT;
 let backgroundTaskReport: BackgroundTaskReportMode = BACKGROUND_TASK_REPORT_MODE_DEFAULT;
 let stateLoad: Promise<void> | undefined;
 
@@ -154,7 +156,7 @@ export async function setBackgroundTaskSettings(
 /** 测试辅助：清内存与装载缓存，不删 kv */
 export function resetSubagentSettingsForTest(): void {
   current = SUBAGENT_MAX_CONCURRENCY_DEFAULT;
-  backgroundTasksEnabled = false;
+  backgroundTasksEnabled = BACKGROUND_TASKS_ENABLED_DEFAULT;
   backgroundTaskReport = BACKGROUND_TASK_REPORT_MODE_DEFAULT;
   stateLoad = undefined;
 }

@@ -1130,6 +1130,10 @@ export type PiSandboxConfig = {
   network: "allow" | "deny";
   allowPackageCaches: boolean;
   onUnavailable: "deny" | "allow";
+  /** 只读：sidecar 环境变量 KOVA_SANDBOX=workspace 强开（不落 kv，设置页也解不掉） */
+  envForced?: boolean;
+  /** 只读：sidecar 环境变量 KOVA_SANDBOX=off 全局关闭（物理上无沙箱） */
+  envDisabled?: boolean;
 };
 
 /** 单条生命周期钩子配置（事实源在 sidecar kv，经 set_hooks/get_hooks 推拉） */
@@ -1616,7 +1620,7 @@ export type PiResponse =
   | { type: "auto_review"; settings: PiAutoReviewSettings }
   | { type: "question_settings"; settings: PiQuestionSettings }
   | { type: "subagent_settings"; settings: PiSubagentSettings }
-  | { type: "sandbox"; settings: PiSandboxConfig }
+  | { type: "sandbox"; settings: PiSandboxConfig; envForced?: boolean; envDisabled?: boolean }
   | PiMemoryFilesResponse
   | { type: "memory_file"; file: string; content: string }
   | {
