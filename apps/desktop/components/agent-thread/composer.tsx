@@ -447,14 +447,15 @@ export const Composer: FC<{ empty?: boolean }> = ({ empty = false }) => {
           className={cn(
             // z-10：底栏灰带向上垫到卡片圆角后面（见下方 footer 的 -mt），
             // 卡片必须盖在灰带上，圆角缺口里透出的才是灰而不是被灰盖住
-            "relative z-10 flex w-full cursor-text flex-col rounded-(--composer-radius) transition-[background-color,border-color]",
-            // 两种状态各一层很淡的投影：空会话（欢迎页）只压底影，让整张卡从
-            // 背景上浮起来；进入对话后换成四周环境影（参考主流输入框），
-            // 卡片四周都有极轻的边界感，而不是只在下方拖一条影子
+            "relative z-10 flex w-full cursor-text flex-col rounded-(--composer-radius) transition-[background-color,border-color,box-shadow]",
+            // 只留 1px 近影：弥散影在 24px 圆角外侧会沿下沿晕出一圈灰边
+            // （下面还贴着灰底栏，等于把影子画在灰上），这里把外扩直接砍掉
             empty
-              ? "shadow-[0_2px_12px_rgb(0_0_0/0.06)]"
-              : "shadow-[0_0_8px_rgb(0_0_0/0.05)]",
-            "gap-1.5 border border-border bg-background p-(--composer-padding)",
+              ? "shadow-[0_1px_1px_rgb(0_0_0/0.04)]"
+              : "shadow-[0_1px_1px_rgb(0_0_0/0.03)]",
+            // 描边走 --composer-hairline（前景 6% 透明黑），聚焦提一档到 10%；
+            // 内边距 7/6/9 对齐 agy：左右更窄、底部多 2px 把工具行压稳
+            "gap-2 border border-(--composer-hairline) bg-background p-[7px_6px_9px] focus-within:border-(--composer-hairline-focus)",
           )}
         >
           {/* 内层面板：display:contents，盒子不生成，正文照旧归外壳的 flex/gap 排。
@@ -497,7 +498,7 @@ export const Composer: FC<{ empty?: boolean }> = ({ empty = false }) => {
                     ? t("chat.composer.followUpPlaceholder")
                     : (gate.hint ?? t("chat.composer.mainPlaceholder"))
                 }
-                className={`aui-composer-input relative min-h-14 w-full px-2 py-1 text-base leading-6 [&_.cm-editor]:bg-transparent [&_.cm-editor]:outline-none [&_.cm-editor]:max-h-48 [&_.cm-scroller]:overscroll-contain [&_.cm-scroller]:overflow-y-auto [&_.cm-placeholder]:text-[0.9375rem] [&_.cm-placeholder]:pointer-events-none [&_.cm-placeholder]:truncate ${directiveChipVariants}`}
+                className={`aui-composer-input relative min-h-11 w-full px-2 py-1 text-[0.9375rem] leading-6 [&_.cm-editor]:bg-transparent [&_.cm-editor]:outline-none [&_.cm-editor]:max-h-48 [&_.cm-scroller]:overscroll-contain [&_.cm-scroller]:overflow-y-auto [&_.cm-placeholder]:pointer-events-none [&_.cm-placeholder]:truncate ${directiveChipVariants}`}
               />
             </ImeEnterGuard>
             <ComposerAction
@@ -508,20 +509,21 @@ export const Composer: FC<{ empty?: boolean }> = ({ empty = false }) => {
             {optimizing && <PromptOptimizeOverlay onCancel={handleCancelOptimize} />}
           </div>
         </div>
-        {/* 工作目录 / 分支底栏：卡片正下方的一条同宽浅灰带，下缘跟卡片同圆角
-            （参考设计：白输入卡 + 灰底「选择文件夹」条）。谁在哪个目录里跑是
+        {/* 工作目录 / 分支底栏：卡片正下方的一条同宽行，下缘跟卡片同圆角。
+            底色已改成透明（不再铺 --muted 灰带）：24px 大圆角下，卡片下角
+            内收会把灰带露出来，加上投影在灰上更显眼，左右下角各有一道灰月牙；
+            透明后圆角缺口里透出的就是页面底色，看不出接缝。谁在哪个目录里跑是
             这一轮的运行上下文、不是输入内容，所以仍挂在卡片外面，只是视觉上
-            贴成一张卡的下沿。-mt-5 把灰带顶端垫进卡片底部 20px，卡片 z-10
-            盖在上面，圆角缺口里透出灰带而不是白底；pt-7 里除这 20px 外还留
-            8px 的空隙，目录行不贴着卡片底边。empty:hidden：两个胶囊都
-            让位时（已有消息 / 网页端）整条灰带连高度一起消失，不给 composer
-            留幽灵空隙。目录与分支都只在开聊前的空会话显示；对话页整条不出现 */}
+            贴成一张卡的下沿。-mt-5 把这条行顶端垫进卡片底部 20px，卡片 z-10
+            盖在上面；pt-7 里除这 20px 外还留 8px 空隙，目录行不贴着卡片底边。
+            empty:hidden：两个胶囊都让位时（已有消息 / 网页端）整条连高度一起
+            消失，不给 composer 留幽灵空隙。目录与分支只在开聊前的空会话显示 */}
         {sideChat ? null : (
           <div
             data-slot="aui-composer-footer"
             className={cn(
               "empty:hidden relative -mt-5 flex w-full items-center gap-1",
-              "rounded-b-(--composer-radius) bg-muted px-4 pt-7 pb-2",
+              "rounded-b-(--composer-radius) bg-transparent px-4 pt-7 pb-2",
               "transition-colors",
             )}
           >
@@ -1027,10 +1029,12 @@ const AdaptiveSendButton: FC<{ blocked?: boolean }> = ({ blocked = false }) => {
             type="button"
             variant="default"
             size="icon"
-            className="aui-composer-cancel size-7 bg-primary rounded-xl hover:bg-primary/80"
+            className="aui-composer-cancel size-7 rounded-full bg-primary! hover:bg-primary/85"
             aria-label={t("chat.composer.stop")}
           >
-            <div className="size-3 fill-current bg-white " />
+            {/* 停止符：圆角小方块，用 primary-foreground（深色主题下 primary 是浅色，
+                bg-white 会直接溶进按钮里）；不用 size-3 的直角块——在 28px 圆里太满 */}
+            <div className="bg-primary-foreground size-2.5 rounded-[2px]" />
           </TooltipIconButton>
         </ComposerPrimitive.Cancel>
       </span>
@@ -1257,7 +1261,9 @@ const ComposerAction: FC<{
     // @container：本行自任容器——收成纯图标态的判据是「这条工具栏还剩多宽」，
     // 而栏宽随右面板开合/对话宽度档变化，跟窗口宽不是一回事，视口断点会判错；
     // 各按钮的文字在这个容器 < 42rem 时隐藏（@max-2xl:hidden），只留图标
-    <div className="aui-composer-action-wrapper @container relative flex flex-wrap items-center justify-between gap-y-1.5">
+    // 间距对齐 agy 的 surface-composer-card：输入区到工具行 18px（父级 gap-2
+    // 只负责其余子节点，这里补 10px），工具行左右各留 4px（+ 外壳 6px = 10px）
+    <div className="aui-composer-action-wrapper @container relative mt-2.5 flex flex-wrap items-center justify-between gap-y-1.5 px-1">
       <div className="flex items-center gap-1.5">
         {sideChat ? (
           // 副屏：只留权限胶囊（主动询问～完全访问）——下拉只有权限档位，
