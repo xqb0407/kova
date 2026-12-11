@@ -506,6 +506,7 @@ function buildChatPayload(
 	const payload: MistralChatPayload = {
 		model: model.id,
 		stream: true,
+		// KOVA: 图片能力三态，未知（null/缺省）不预剥。
 		messages: toChatMessages(messages, resolveImageCapability(model) !== false),
 	};
 

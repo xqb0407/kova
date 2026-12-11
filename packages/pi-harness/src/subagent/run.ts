@@ -21,12 +21,12 @@ import {
 import { KOVA_CLIENT_IDENTITY } from "../model/client-identity";
 import { logErr } from "../log";
 import {
-  captureProviderResponse,
   carriesRetryDelayHeaders,
   claimRetry,
   createProviderRetryStream,
   createRetryBudget,
   logOpenCodeResponseHeaders,
+  providerFetchForApi,
   providerRetryMaxRetries,
 } from "../model/provider-retry";
 import { imageModelKey, stripImagesFromContext } from "../model/image-rejection";
@@ -217,7 +217,7 @@ export class SubagentRun {
               ...makeSessionAffinityHeaders(this.opts.sessionId),
             },
             ...cacheRetentionOption(),
-            fetch: captureProviderResponse(options?.fetch, (response) => {
+            fetch: providerFetchForApi(m, options?.fetch, (response) => {
               this.retryCapture.status = response?.status;
               this.retryCapture.headers = carriesRetryDelayHeaders(
                 response?.status,

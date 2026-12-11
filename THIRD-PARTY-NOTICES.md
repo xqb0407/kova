@@ -3,7 +3,7 @@
 由安装树自动生成，以 bun.lock 解析集合为准。本项目主许可 Apache-2.0（见 LICENSE）。
 重新生成：`node scripts/generate-third-party-notices.mjs`（改依赖后重跑）。
 
-生成时间：2026-12-02；依赖包总数：1473
+生成时间：2026-12-10；依赖包总数：1473
 
 ## 需逐项确认（copyleft）（1）
 
@@ -163,9 +163,9 @@
 - `@dnd-kit/utilities@3.2.2` — MIT — https://github.com/clauderic/dnd-kit
 - `@dotenvx/dotenvx@1.75.1` — BSD-3-Clause — https://github.com/dotenvx/dotenvx
 - `@dotenvx/primitives@0.8.0` — BSD-3-Clause — https://github.com/dotenvx/dotenvx
-- `@earendil-works/pi-codemode@1.7.0` — MIT — https://github.com/earendil-works/pi
-- `@earendil-works/pi-schema@1.7.0` — MIT — https://github.com/earendil-works/pi
-- `@earendil-works/pi-telemetry@1.7.0` — MIT — https://github.com/earendil-works/pi
+- `@earendil-works/pi-codemode@1.9.0` — MIT — https://github.com/earendil-works/pi
+- `@earendil-works/pi-schema@1.9.0` — MIT — https://github.com/earendil-works/pi
+- `@earendil-works/pi-telemetry@1.9.0` — MIT — https://github.com/earendil-works/pi
 - `@electron-internal/extract-zip@1.0.5` — BSD-2-Clause — https://github.com/electron/extract-zip
 - `@electron/asar@3.4.1` — MIT — https://github.com/electron/asar
 - `@electron/fuses@1.8.0` — MIT — https://github.com/electron/fuses#readme

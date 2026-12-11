@@ -10,6 +10,13 @@ import {
   type SandboxPlan,
 } from "pi-sandbox";
 import type { Running } from "../types";
+import {
+  isProjectRegistryAvailable,
+  projectById,
+  projectFolderDirs,
+  projectsContaining,
+  samePath,
+} from "../agent/projects";
 import { activePlugins, currentPluginsStateVersion, pluginDataRootFor } from "../plugins/plugins";
 import { loadWriteRoots } from "./write-roots";
 import { getSandboxConfig, sandboxConfigVersion } from "./sandbox-config";
@@ -78,9 +85,37 @@ export async function sandboxPlanForRun(run: Running): Promise<SandboxPlan | nul
     writeRoots.push(pluginDataRootFor(plugin.pluginId));
   }
 
+  // worktree 会话的 run.externalDirs 刻意为空（防止把另一份检出当成附加目录），
+  // 但项目级附加目录是宿主上的共享目录，不在 worktree 内——文件树已经按原项目
+  // 清单放行切换浏览（见 desktop pi-project-dirs 的 worktree 分支），沙箱写根
+  // 必须与那个展示口径对齐，否则「看得见、写不进」。仍排除原主目录（另一份
+  // 检出）与 worktree 自身；repoRoot 不属于任何项目时自然得到空清单。
+  // run.externalDirs 只做并集保留：worktree 会话若经显式改目录挂过附加根，
+  // 不能因为项目反查失败被静默丢掉。
+  let externalForPlan = run.externalDirs;
+  if (run.worktreeId && run.worktree) {
+    const project = run.projectId ? projectById(run.projectId) : null;
+    const source =
+      project ??
+      (isProjectRegistryAvailable()
+        ? projectsContaining(run.worktree.repoRoot)[0]
+        : null);
+    const derived = source
+      ? projectFolderDirs(source).filter(
+          (dir) =>
+            !samePath(dir.path, run.cwd) && !samePath(dir.path, run.worktree!.repoRoot),
+        )
+      : [];
+    // 并集后仍兜底排除 repoRoot：worktree 的隔离前提是不改另一份检出，
+    // 即使 run.externalDirs 被显式改目录路径带进了原主目录也不能放行。
+    externalForPlan = [...run.externalDirs, ...derived].filter(
+      (dir) => !samePath(dir.path, run.worktree!.repoRoot),
+    );
+  }
+
   const plan = buildSandboxPlan({
     cwd: run.cwd,
-    externalDirs: run.externalDirs.map((dir) => dir.path),
+    externalDirs: externalForPlan.map((dir) => dir.path),
     writeRoots,
     tempRoot: sandboxTempRoot(run.sessionId),
     config,

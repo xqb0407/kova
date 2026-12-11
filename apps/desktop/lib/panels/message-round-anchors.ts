@@ -29,30 +29,45 @@ export function pickRoundAnchors<T extends { dataset: { slot?: string } }>(
   return kept;
 }
 
+/** 刻度映射所需的最小锚点信息（由 thread-preview-rail 从 DOM 提取） */
+export type MessageAnchor = { slot?: string; messageId?: string };
+
 /**
- * 刻度激活项：在「锚点中心的内容坐标」有序数组里找离 target 最近的一项。
+ * 消息 id → 刻度下标（滚动帧用视口中心命中的消息反查本轮刻度）。
  *
- * 滚动/流式过程中只有这套缓存坐标可用——逐锚点 getBoundingClientRect 在
- * content-visibility 下会强制每个屏外子树布局，长会话里每次滚动都是一次
- * 全量同步布局（几百轮 = 每帧几百次，直接产出秒级 long task）。
- * centers 必须非降序（文档序布局）；空数组返回 -1。
+ * 文档序上 user 消息各占一个刻度，其后的 assistant 消息归到该轮；首条 user
+ * 之前的 assistant 段归到开场刻度——与 pickRoundAnchors 的兜底口径一致。
+ * 属于同一轮的 process 消息与正文共用消息根，因此 id 相同、映射结果一致。
  */
-export function nearestRoundAnchorIndex(
-  centers: readonly number[],
-  target: number,
-): number {
-  if (centers.length === 0) return -1;
-  // 二分找最后一个 center <= target
-  let lo = 0;
-  let hi = centers.length - 1;
-  while (lo < hi) {
-    const mid = (lo + hi + 1) >> 1;
-    if (centers[mid]! <= target) lo = mid;
-    else hi = mid - 1;
+export function buildRoundIndexByMessage(
+  anchors: readonly MessageAnchor[],
+  keptCount: number,
+): Map<string, number> {
+  const leadingAssistant =
+    anchors[0]?.slot === "aui_assistant-message-content";
+  const hasUser = anchors.some(
+    (anchor) => anchor.slot === "aui_user-message-root",
+  );
+  const userOffset = leadingAssistant && hasUser ? 1 : 0;
+  const index = new Map<string, number>();
+  let usersSeen = 0;
+  for (const anchor of anchors) {
+    if (!anchor.messageId) continue;
+    if (anchor.slot === "aui_user-message-root") {
+      const itemIndex = userOffset + usersSeen;
+      usersSeen += 1;
+      if (itemIndex < keptCount) index.set(anchor.messageId, itemIndex);
+    } else {
+      const itemIndex =
+        usersSeen > 0
+          ? userOffset + usersSeen - 1
+          : leadingAssistant
+            ? 0
+            : -1;
+      if (itemIndex >= 0 && itemIndex < keptCount) {
+        index.set(anchor.messageId, itemIndex);
+      }
+    }
   }
-  // 与后一项比较取更近者（target 落在第 0 项之前时 lo=0 也走这里）
-  const next = Math.min(lo + 1, centers.length - 1);
-  return Math.abs(centers[next]! - target) < Math.abs(centers[lo]! - target)
-    ? next
-    : lo;
+  return index;
 }

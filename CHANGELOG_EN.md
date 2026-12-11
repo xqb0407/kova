@@ -7,6 +7,51 @@ are recorded in git tags and GitHub Releases.
 
 Release process: [docs/versioning.md](docs/versioning.md).
 
+## [1.3.4] - 2026-12-11
+
+### Added
+
+- `run_code` tool discovery (`api` / `searchTools` / `describeTool` /
+  `describeNamespace`): the model can inspect tool signatures and docs before
+  calling — read-only catalog, outside the approval chain, no sub-call budget
+- Background tasks on by default: `Task` runs in the background unless the model
+  decides otherwise per task; reports from the same turn are batched into one wake-up
+- New model-request diagnostics (`provider-stream: first-delta` / `done`):
+  first-delta latency, attempt count, last-attempt duration and text / thinking /
+  tool-call output for reconciling "request hangs with zero output" session freezes
+
+### Changed
+
+- Long-session switching now mounts in windows: the latest 8 turns render first,
+  older history backfills in 8→16→32 batches; scrolling, find and deep links still
+  reach all history, and switching / typing feel snappier
+- The waiting row upgrades from a fixed "Connecting..." to a ticking
+  "Thinking for Ns..." — deep-thinking endpoints no longer look frozen during
+  long silent periods
+- Find jumps and deep links wait for mounting before locating (2s for find, 5s for
+  deep links); when the target is already in view only the highlight is repaired,
+  without yanking the viewport back
+- Upstream pi synced to 1.9.0: 66 models added / 22 removed, Google AI Ultra
+  provider data added (not registered yet)
+- Bedrock requests work again: no custom fetch is injected for that channel
+- worktree sandboxes can now write to the project's extra folders
+- The full-access dialog can opt out of sandbox write limits (checked by default),
+  matching what the dialog promises
+
+### Fixed
+
+- Find jumps no longer go silent when the target is not yet mounted: the wait
+  window is deadline-based, resets per target, and timers are cleared on
+  close / unmount
+- Deep-link re-anchoring no longer yanks the viewport back once the user has
+  scrolled the target into view; in-view targets only get their highlight replayed
+- Fixed ModePicker's Shift+Tab hook order after an early threadId return (React #310)
+- Fixed overlapping worktree / suspended badge icons in session rows; badge copy localized
+- Fixed sandbox control visibility and copy when the environment forces
+  `KOVA_SANDBOX=workspace` / `off`
+- Checkpoint and artifact card borders unified to a lighter tier with equal
+  header height, even without action buttons
+
 ## [1.3.3] - 2026-12-10
 
 ### Added

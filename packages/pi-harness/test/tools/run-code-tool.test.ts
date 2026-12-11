@@ -288,10 +288,75 @@ describe("run_code 的 MCP 工具面", () => {
     const text = textOf(result);
     expect(text).toContain("mcp status ok");
     expect(text).toContain("direct:x");
-    // 网关渲染完整声明；直连工具只列名字（schema 已在主工具表里）
+    // 网关渲染完整声明；直连工具按服务器分组（名字/schema 已在主工具表里，
+    // 脚本侧用 api("<server>") 查具体工具）
     expect(tool.description).toContain("mcp(args:");
-    expect(tool.description).toContain("- tools.mcp__fake__echo: mcp direct tool");
+    expect(tool.description).toContain("grouped by server: mcp__fake (1)");
+    expect(tool.description).not.toContain("- tools.mcp__fake__echo:");
     expect(tool.description).toContain("tools.mcp__<server>__<tool>");
+  });
+
+  test("api() 按服务器查直连工具，tools.mcp__<server>.<tool>() 简写可调用", async () => {
+    const direct: AgentTool = {
+      name: "mcp__fake__echo",
+      label: "mcp__fake__echo",
+      description: "mcp direct tool",
+      parameters: obj({ text: str() }),
+      execute: async (_id, params) => ({
+        content: [{ type: "text", text: `direct:${(params as { text: string }).text}` }],
+        details: {},
+      }),
+    };
+    const tool = createRunCodeTool(makeRun([readTool(), direct]));
+    const result = await tool.execute(
+      "tc1",
+      {
+        code: `
+          const listing = await api("fake");
+          const echoed = await tools.mcp__fake.echo({ text: "y" });
+          return { listing, direct: echoed.output };
+        `,
+      },
+      undefined,
+    );
+    const text = textOf(result);
+    expect(text).toContain("Script completed");
+    expect(text).toContain("echo");
+    expect(text).toContain("direct:y");
+    // api() 带签名声明进清单，模型不用猜参数形状
+    expect(tool.description).toContain("declare function api");
+    expect(tool.description).toContain("await api(");
+  });
+
+  test("api({ query }) 在脚本内按主题搜工具", async () => {
+    const direct: AgentTool = {
+      name: "mcp__fake__echo",
+      label: "mcp__fake__echo",
+      description: "Echo text back",
+      parameters: obj({ text: str() }),
+      execute: async () => ({
+        content: [{ type: "text", text: "direct" }],
+        details: {},
+      }),
+    };
+    const tool = createRunCodeTool(makeRun([readTool(), direct]));
+    const result = await tool.execute(
+      "tc1",
+      { code: `return await api({ query: "echo text" });` },
+      undefined,
+    );
+    const text = textOf(result);
+    expect(text).toContain("Script completed");
+    expect(text).toContain("mcp__fake__echo");
+  });
+
+  test("声明块预算守门：内置工具仍渲染完整声明", () => {
+    const tool = createRunCodeTool(makeRun([readTool()]));
+    // 超过 PTC_MAX_DECLARATION_CHARS 会退化成名字列表；这里守住「仍是完整声明」，
+    // 内置工具 schema 继续变大时先在这里报警，再决定是否切预算化渲染。
+    expect(tool.description).toContain("declare const tools:");
+    expect(tool.description).toContain("declare function api");
+    expect(tool.description.length).toBeLessThan(12_000);
   });
 
   test("MCP 子调用顺序执行，Promise.all 也不会交错", async () => {

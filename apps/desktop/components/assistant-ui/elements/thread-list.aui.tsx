@@ -383,12 +383,18 @@ const formatElapsed = (at: number, now: number): string => {
 // 互斥出图，不叠字。
 // ---------------------------------------------------------------------------
 
-const PENDING_BADGE: Record<
+const PENDING_BADGE_KEY: Record<
   PendingInteractionKind,
-  { label: string; title: string }
+  { labelKey: string; titleKey: string }
 > = {
-  approval: { label: "等待审批", title: "工具执行前等待你批准" },
-  question: { label: "等待回答", title: "Agent 提问等待你作答" },
+  approval: {
+    labelKey: "chat.threadList.pendingApproval",
+    titleKey: "chat.threadList.pendingApprovalTitle",
+  },
+  question: {
+    labelKey: "chat.threadList.pendingQuestion",
+    titleKey: "chat.threadList.pendingQuestionTitle",
+  },
 };
 
 // ---------------------------------------------------------------------------
@@ -2384,7 +2390,12 @@ export const ThreadListItem: FC = () => {
   // 挂起交互徽标：台账键 = sessionId = 本行 remoteId，后台会话卡在审批上时
   // 侧边栏同样点亮（行不必被打开）。徽标比用时优先，两者互斥。
   const pendingKind = usePendingInteractionKind(remoteId);
-  const pendingBadge = pendingKind ? PENDING_BADGE[pendingKind] : null;
+  const pendingBadge = pendingKind
+    ? {
+        label: t(PENDING_BADGE_KEY[pendingKind].labelKey),
+        title: t(PENDING_BADGE_KEY[pendingKind].titleKey),
+      }
+    : null;
   const [renameOpen, setRenameOpen] = useState(false);
   // 删除二次确认：菜单里的「删除」只打开 AlertDialog，确认后才真正调 delete
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -2548,9 +2559,24 @@ export const ThreadListItem: FC = () => {
       ) : (
         <ThreadListItemPrimitive.Trigger
           data-slot="aui_thread-list-item-trigger"
-          // 与库的切换动作合并执行（createActionButton 的 composeEventHandlers）：
-          // 点击瞬间高亮先动，真实切换随后按原路径进行
-          onClick={() => markPendingThreadSelection(itemId)}
+          // 点击先上屏：库的默认动作会在同一个点击任务里同步切线程——新会话
+          // 的整段历史一次性挂载（200 轮实测 click processing ≈700ms，切会话
+          // 因此是最差 INP）。这里用 preventDefault 拦下库的 action（Radix
+          // composeEventHandlers 默认检查 defaultPrevented），高亮交给 pending，
+          // 让点击反馈先绘制一帧，再把切换放到下一轮任务。
+          // 语义仍是库自己的 switchTo，只改执行时机；期间又点了别的行则作废，
+          // 由后一次点击接管。
+          onClick={(event) => {
+            event.preventDefault();
+            markPendingThreadSelection(itemId);
+            // rAF 在绘制前执行，套一层 setTimeout 才落在这次绘制之后
+            requestAnimationFrame(() => {
+              window.setTimeout(() => {
+                if (pendingThreadSelection() !== itemId) return;
+                aui.threadListItem.switchTo();
+              }, 0);
+            });
+          }}
           // 右侧槽位常驻 pe-[4.75rem](76px)：容纳用时（如「1234天」「23小时」，
           // 恒右对齐占最右；worktree 行为 WT 图标 + 用时/挂起徽标的一组）、
           // 挂起徽标，hover 时右侧还有「更多」按钮，标题截断在任何状态下不跳动
@@ -2677,7 +2703,10 @@ export const ThreadListItem: FC = () => {
           <DotMatrix state="loading" className="text-muted-foreground size-4" />
         </span>
       )}
-      {worktreeId && !batchActive && showRunning && (
+      {/* 运行中的独立 WT 图标只给 loading 圆点让位；挂起徽标已带自己的
+          WT 图标（见下方 pending 分支），两者同时出图会在右侧槽位叠字。
+          所以 pendingBadge 存在时不再画这枚独立图标。 */}
+      {worktreeId && !batchActive && !pendingBadge && showRunning && (
         <span
           aria-hidden
           data-slot="aui_thread-list-item-worktree"

@@ -37,6 +37,12 @@ import {
 } from "lucide-react";
 import { LibraryReferencePicker } from "@/components/files/library-reference-picker";
 import { FullAccessConfirmDialog } from "@/components/agent-thread/full-access-confirm-dialog";
+import {
+  useSandboxSettings,
+  getSandboxSettings,
+  isSandboxActive,
+  saveSandboxSettings,
+} from "@/lib/pi/sandbox";
 import { useAddAttachments } from "@/components/agent-thread/use-add-attachments";
 import {
   DropdownMenu,
@@ -196,6 +202,9 @@ export const ComposerPlusMenu: FC<{
   useEffect(() => {
     setPendingFullAccess(null);
   }, [threadId]);
+  // 沙箱档镜像：完全访问确认弹窗的「解除沙箱」勾选框只在 workspace 档出现。
+  // hook 必须在提前 return 之前调用。
+  const sandboxSettings = useSandboxSettings();
   // 分类面板的互斥登记（见 PanelGroupContext）
   const panelGroup = useMemo(createPanelGroup, []);
   // 菜单一关就把登记清掉，否则下次打开会认为自己还占着位
@@ -293,11 +302,26 @@ export const ComposerPlusMenu: FC<{
       </DropdownMenu>
       <FullAccessConfirmDialog
         open={pendingFullAccess !== null}
+        sandboxEnabled={isSandboxActive(sandboxSettings)}
+        sandboxForced={sandboxSettings.envForced === true}
         onCancel={() => setPendingFullAccess(null)}
-        onConfirm={() => {
+        onConfirm={(sandboxLift) => {
           const pending = pendingFullAccess;
           setPendingFullAccess(null);
-          pending?.commit();
+          // 先等沙箱解除落地再执行待确认动作：避免切档后的首个工具调用
+          // 仍按旧 plan 被拦截；失败不阻断动作（仅沙箱未解除）。
+          void (async () => {
+            const settings = getSandboxSettings();
+            if (sandboxLift && settings.tier === "workspace") {
+              try {
+                await saveSandboxSettings({ ...settings, tier: "off" });
+              } catch (err) {
+                console.error("set_sandbox failed:", err);
+                toast.error("解除工作区沙箱失败，仍按沙箱限制执行");
+              }
+            }
+            pending?.commit();
+          })();
         }}
       />
     </>

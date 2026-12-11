@@ -28,6 +28,10 @@ import { useT } from "@/lib/i18n";
 export const SandboxSettingsPanel: FC = () => {
   const t = useT();
   const settings = useSandboxSettings();
+  const envForced = settings.envForced === true;
+  const envDisabled = settings.envDisabled === true;
+  // 环境变量压过 kv：显示实际生效档位，而不是 kv 里的旧值。
+  const effectiveTier = envForced ? "workspace" : envDisabled ? "off" : settings.tier;
 
   const save = (patch: Partial<SandboxSettings>) => {
     saveSandboxSettings({ ...settings, ...patch }).catch(() => {
@@ -47,7 +51,8 @@ export const SandboxSettingsPanel: FC = () => {
       <div className="bg-muted/50 mt-1 flex flex-col gap-1 rounded-2xl p-2">
         <SettingRow label={t("settings.sandbox.tier")} desc={t("settings.sandbox.tierDesc")}>
           <Select
-            value={settings.tier}
+            value={effectiveTier}
+            disabled={envForced || envDisabled}
             onValueChange={(v) => save({ tier: v as SandboxSettings["tier"] })}
             items={[
               { value: "off", label: t("settings.sandbox.off") },
@@ -63,6 +68,17 @@ export const SandboxSettingsPanel: FC = () => {
             </SelectContent>
           </Select>
         </SettingRow>
+
+        {(envForced || envDisabled) && (
+          <p
+            data-slot="settings-sandbox-env-lock"
+            className="text-muted-foreground px-2 text-xs leading-relaxed"
+          >
+            {envForced
+              ? t("settings.sandbox.envForcedHint")
+              : t("settings.sandbox.envDisabledHint")}
+          </p>
+        )}
 
         <SettingRow label={t("settings.sandbox.network")} desc={t("settings.sandbox.networkDesc")}>
           <Select

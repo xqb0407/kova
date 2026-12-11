@@ -3,6 +3,7 @@
 import { useSyncExternalStore } from "react";
 import {
   BACKGROUND_TASK_REPORT_MODE_DEFAULT,
+  BACKGROUND_TASKS_ENABLED_DEFAULT,
   CRASH_RECOVERY_MODE_DEFAULT,
   SUBAGENT_MAX_CONCURRENCY_DEFAULT,
   SUBAGENT_MAX_CONCURRENCY_MAX,
@@ -20,7 +21,7 @@ export type SubagentSettings = PiSubagentSettings;
 
 export const SUBAGENT_SETTINGS_DEFAULT: SubagentSettings = {
   maxConcurrency: SUBAGENT_MAX_CONCURRENCY_DEFAULT,
-  backgroundTasksEnabled: false,
+  backgroundTasksEnabled: BACKGROUND_TASKS_ENABLED_DEFAULT,
   backgroundTaskReport: BACKGROUND_TASK_REPORT_MODE_DEFAULT,
   crashRecovery: CRASH_RECOVERY_MODE_DEFAULT,
 };
