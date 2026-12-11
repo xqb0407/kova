@@ -100,6 +100,7 @@ export const zhChat = {
   },
   message: {
     connecting: "连接中...",
+    thinking: "思考中 {seconds}s...",
     retry: "重试",
     turnInterrupted: "本回合因错误中断",
     turnStopped: "回复已被你终止。",
