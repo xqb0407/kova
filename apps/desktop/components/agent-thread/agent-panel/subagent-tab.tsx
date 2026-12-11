@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, type FC } from "react";
-import { BotIcon, LoaderCircleIcon, SquareIcon } from "lucide-react";
+import { BotIcon, LoaderCircleIcon } from "lucide-react";
 import {
   stopSubagent,
   subagentElapsedSeconds,
@@ -16,6 +16,8 @@ import type { PanelTab } from "@/lib/panels/panel-tabs";
 import { SubagentComposer } from "./subagent-composer";
 import { SubagentConversation } from "./subagent-conversation";
 import { TabEmpty } from "./tab-empty";
+import { useModelDisplayName, usePiModels } from "@/lib/pi/pi-models";
+import { ProviderIcon } from "@/components/custom-ui/provider-icon";
 
 /**
  * 子智能体运行过程 tab：Task 委派行唤起的专属视图。
@@ -40,6 +42,15 @@ const RunHeader: FC<{ run: SubagentRunState }> = ({ run }) => {
   // 也不再起每秒计时器（defaultState 的 status 仍是 running）。
   const running = run.status === "running" && !run.expired;
   const avatar = useSubagentAvatar(run.agentName);
+  // 本次委派实际使用的模型（快照/绑定带回）：只读，由子代理定义固定。
+  // 挂在头部第二行而不是输入框底栏——输入卡底栏只留发送键，模型是「这次跑的
+  // 是谁」的运行元信息，和「几轮 · 几次工具调用」同属一行
+  const modelLabel = useModelDisplayName(run.modelId);
+  // 模型目录还没加载（web 预览/首次拉取中）时 model 为 undefined，只降级成纯文字
+  const models = usePiModels();
+  const model = modelLabel
+    ? models.find((m) => m.id === run.modelId)
+    : undefined;
   // 运行中每秒一拍刷新用时
   const [, setTick] = useState(0);
   const [stopping, setStopping] = useState(false);
@@ -105,7 +116,10 @@ const RunHeader: FC<{ run: SubagentRunState }> = ({ run }) => {
           />
         ) : null}
         <span className="text-muted-foreground ml-auto shrink-0 text-xs">{statusSuffix}</span>
-        {/* 停止按钮只在 running 显示：detached 必需，attached 与 TaskStop 等价 */}
+        {/* 停止按钮只在 running 显示：detached 必需，attached 与 TaskStop 等价。
+            实心墨色圆 + 反色小方块（与主输入框停止键同款），比之前那个描边
+            SquareIcon 更像「停止」——描边方框在浅色下行里读起来像未勾选的复选框；
+            hover 才转语义红，避免常驻红色抢注意力 */}
         {running ? (
           <button
             type="button"
@@ -113,14 +127,36 @@ const RunHeader: FC<{ run: SubagentRunState }> = ({ run }) => {
             disabled={stopping}
             aria-label="停止子智能体"
             title={stopping ? "正在停止…" : "停止这个子智能体"}
-            className="text-muted-foreground hover:text-destructive focus-visible:ring-ring/40 inline-flex size-6 shrink-0 items-center justify-center rounded-md transition-colors focus-visible:ring-2 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
+            className="bg-foreground text-background hover:bg-destructive hover:text-destructive-foreground focus-visible:ring-ring/40 inline-flex size-6 shrink-0 items-center justify-center rounded-full transition-colors focus-visible:ring-2 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
           >
-            <SquareIcon className="size-3" />
+            <span aria-hidden className="size-2 rounded-[1.5px] bg-current" />
           </button>
         ) : null}
       </div>
-      <p className="text-muted-foreground mt-1 text-xs tabular-nums">
-        {run.turns} 轮 · {run.toolCalls} 工具调用
+      <p className="text-muted-foreground mt-1 flex min-w-0 items-center gap-1.5 text-xs tabular-nums">
+        <span className="shrink-0">
+          {run.turns} 轮 · {run.toolCalls} 工具调用
+        </span>
+        {modelLabel ? (
+          <>
+            <span aria-hidden className="opacity-50">
+              ·
+            </span>
+            <span className="flex min-w-0 items-center gap-1">
+              {model ? (
+                <ProviderIcon
+                  provider={model.provider}
+                  modelId={model.id}
+                  providerName={model.providerName}
+                  className="size-3 shrink-0"
+                />
+              ) : null}
+              <span className="truncate font-mono" title={run.modelId}>
+                {modelLabel}
+              </span>
+            </span>
+          </>
+        ) : null}
       </p>
     </div>
   );
