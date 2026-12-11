@@ -1981,8 +1981,14 @@ export async function resolveSession(
           // lastAttemptMs 大且 text/thinking/toolCalls 全零 = 流卡死；只有
           // toolCall = 模型在憋大参数（工具调用增量不渲染，观感同为假死）；
           // text/thinking 有量 = 正常流式。total= 含重试退避，attempts>1 时
-          // 以 lastAttemptMs 为准。中止/失败的残包同样照记。
+          // 以 lastAttemptMs 为准；attempts=0 表示流还没建立就被中止（停止/
+          // 超时），此时 lastAttemptMs 没有意义，打 "-" 免被读成一次尝试耗时。
+          // 中止/失败的残包同样照记。
           const totalMs = Math.round(performance.now() - requestStartedAt);
+          const lastAttemptMs =
+            attempts > 0
+              ? `${Math.round(performance.now() - lastAttemptStartedAt)}ms`
+              : "-";
           let textChars = 0;
           let thinkingChars = 0;
           let toolCalls = 0;
@@ -2000,7 +2006,7 @@ export async function resolveSession(
             `${m.provider}/${m.id}`,
             `total=${totalMs}ms`,
             `attempts=${attempts}`,
-            `lastAttemptMs=${Math.round(performance.now() - lastAttemptStartedAt)}ms`,
+            `lastAttemptMs=${lastAttemptMs}`,
             `text=${textChars}`,
             `thinking=${thinkingChars}`,
             `toolCalls=${toolCalls}`,
