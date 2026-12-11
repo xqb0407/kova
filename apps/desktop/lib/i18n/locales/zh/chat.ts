@@ -100,6 +100,7 @@ export const zhChat = {
   },
   message: {
     connecting: "连接中...",
+    thinking: "思考中 {seconds}s...",
     retry: "重试",
     turnInterrupted: "本回合因错误中断",
     turnStopped: "回复已被你终止。",
@@ -200,6 +201,13 @@ export const zhChat = {
     scopeNetworkDetail: "访问网页，并调用已启用的插件、MCP 与连接应用",
     warning:
       "只在信任当前任务与上下文时开启。该档会放大误操作、敏感数据暴露和提示注入的影响，随时可以切回其他档位。",
+    liftSandboxLabel: "同时解除工作区沙箱的写限制",
+    liftSandboxDetail:
+      "勾选后写入不再被限制在工作区（含「允许并记住」的目录）内，整个设备都可写。这是全局设置，会影响其他会话与无人值守任务，设置页可随时改回。取消勾选则保留沙箱：写工作区之外仍会被拦截。",
+    sandboxKept: "未勾选：工作区沙箱仍然生效，不在沙箱写根内的写入仍会被拦截。",
+    sandboxForced:
+      "沙箱由环境变量 KOVA_SANDBOX=workspace 强制开启，应用内无法解除；完全访问仍受沙箱写根限制。",
+    liftSandboxFailed: "解除工作区沙箱失败，仍按沙箱限制执行",
     confirm: "开启完全访问",
   },
   appModeSwitch: {
@@ -213,6 +221,10 @@ export const zhChat = {
     projectEmptyHint: "还没有会话，点击新建",
     projectSessionsPinned: "会话已置顶，可在上方查看",
     delegatedBadge: "由其他会话派发",
+    pendingApproval: "等待审批",
+    pendingApprovalTitle: "工具执行前等待你批准",
+    pendingQuestion: "等待回答",
+    pendingQuestionTitle: "Agent 提问等待你作答",
   },
   workspaceDialog: {
     title: "新建工作区",

@@ -171,6 +171,22 @@ export type ProviderRetryController = {
    * sticky 集合（Running.imageRejectionModels），后续轮次入口预剥图免必败首请求。
    */
   onImageFallbackRecovered?: () => void;
+  /**
+   * 首个内容增量（text/thinking/toolcall delta 任意一个）到达时回调，每次
+   * 尝试至多一次；sinceRequestMs 从本次尝试建立流算起。诊断「会话假死」用：
+   * 请求出去多久才开始出料——深度思考端点的静默思考期与流卡死在 message
+   * 生命周期日志（message_start/end）里区分不出来，靠这个打点对账。
+   */
+  onFirstDelta?: (input: {
+    sinceRequestMs: number;
+    deltaType: "text_delta" | "thinking_delta" | "toolcall_delta";
+  }) => void;
+  /**
+   * 每次尝试（含首次与重试）建立流之前回调：调用方据此区分「逻辑请求总耗时
+   * （含重试退避）」与「最后一次尝试的出料时延」——退避 sleep 会把前者撑大，
+   * 全零出料的 total 大不再必然是流卡死。
+   */
+  onAttemptStart?: () => void;
   /** 测试钩子；生产走下面的可中止定时器。 */
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
 };
@@ -396,6 +412,21 @@ export function captureProviderResponse(
 }
 
 /**
+ * 按 API 决定是否包装 fetch：Bedrock 适配器走 AWS SDK 自己的 request handler，
+ * 从 1.9.0 起对自定义 fetch 直接报错（`Custom fetch is not supported by the
+ * Amazon Bedrock adapter`）。该通道本来也拿不到响应头（包装函数从未被调用），
+ * 跳过注入不改变任何既有行为，其余 API 照旧捕获。
+ */
+export function providerFetchForApi(
+  model: Pick<Model<Api>, "api">,
+  fetchFn: FetchFunction | undefined,
+  onResponse: (response?: ProviderResponseSnapshot) => void,
+): FetchFunction | undefined {
+  if (model.api === "bedrock-converse-stream") return fetchFn;
+  return captureProviderResponse(fetchFn, onResponse);
+}
+
+/**
  * OpenCode 网关在响应头里带 `x-opencode-log-id` 与 `cf-ray`。流中途被掐断时
  * 错误体拿不到，但这两个 id 足以让 OpenCode 侧定位具体请求/节点；记进
  * kova-worker.log 方便用户直接拿去找支持。
@@ -498,7 +529,11 @@ export function claimRetry(
  */
 export function makeUiRetryController(
   run: Running,
-  hooks?: { onImageFallbackRecovered?: () => void },
+  hooks?: {
+    onImageFallbackRecovered?: () => void;
+    onFirstDelta?: ProviderRetryController["onFirstDelta"];
+    onAttemptStart?: ProviderRetryController["onAttemptStart"];
+  },
 ): ProviderRetryController {
   const settle = () => {
     // 轨迹的重试区间收口：无论有没有 UI 卡片（providerRetryActive），只要有
@@ -523,6 +558,8 @@ export function makeUiRetryController(
     headers: () => run.retryCapture.headers,
     status: () => run.retryCapture.status,
     onImageFallbackRecovered: hooks?.onImageFallbackRecovered,
+    onFirstDelta: hooks?.onFirstDelta,
+    onAttemptStart: hooks?.onAttemptStart,
     onRetry: ({ error, attempt, delayMs }) => {
       run.providerRetryActive = true;
       // 轨迹打点在 stopRequested 短路之前：Stop 抑制 UI 但重试事实照记
@@ -585,6 +622,8 @@ export function createProviderRetryStream(
     let effectiveContext = context;
     for (;;) {
       if (options.signal?.aborted) throw requestAbortedError();
+      const attemptStartedAt = performance.now();
+      controller.onAttemptStart?.();
       const inner = createStream(
         {
           ...(limitRepairTried ? withoutDerivedOutputLimit(options) : options),
@@ -593,6 +632,7 @@ export function createProviderRetryStream(
         effectiveContext,
       );
       let sawStart = false;
+      let firstDeltaSeen = false;
       let retry:
         | { error: ClassifiedAgentError; attempt: number }
         | undefined;
@@ -600,6 +640,18 @@ export function createProviderRetryStream(
       let imageRejection: ClassifiedAgentError | undefined;
 
       for await (const event of inner) {
+        if (
+          !firstDeltaSeen &&
+          (event.type === "text_delta" ||
+            event.type === "thinking_delta" ||
+            event.type === "toolcall_delta")
+        ) {
+          firstDeltaSeen = true;
+          controller.onFirstDelta?.({
+            sinceRequestMs: Math.round(performance.now() - attemptStartedAt),
+            deltaType: event.type,
+          });
+        }
         if (event.type === "start") {
           sawStart = true;
           // 新请求真的开始出流了：收起可能挂着倒计时的重试卡片

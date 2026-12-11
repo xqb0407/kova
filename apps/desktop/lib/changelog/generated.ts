@@ -4,6 +4,44 @@ import type { ChangelogEntry } from "./types";
 
 export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
   {
+    "version": "1.3.4",
+    "date": "2026-12-11",
+    "intro": null,
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "run_code 接入工具发现（api / searchTools / describeTool / describeNamespace）：模型可先查工具签名与说明再调用，只读目录、不进审批链、不占子调用预算",
+          "后台任务默认开启：Task 默认以后台方式运行（是否后台仍由模型按任务决定）；同轮多份子任务报告合批为一次唤醒",
+          "模型请求新增出料画像诊断（provider-stream: first-delta / done）：首增量时延、尝试次数、最后一次尝试耗时与文本/思考/工具调用产出量可对账，用于定位「请求挂着零出料」的会话假死"
+        ]
+      },
+      {
+        "title": "Changed",
+        "items": [
+          "长会话切换改为窗口挂载：先上屏最近 8 轮，其余历史按 8→16→32 分批补挂；滚动、查找、深链仍可到达全部历史，切换与输入更跟手",
+          "等待回复从恒定「连接中」升级为「思考中 Ns...」计时：深度思考端点长时间无增量输出时不再是假死观感",
+          "查找跳转与深链定位：目标未挂载时等到挂载完成再定位（查找 2s、深链 5s），落点已在视野内时只修补高亮、不再把视口拽回",
+          "上游 pi 同步至 1.9.0：模型数据新增 66 / 下架 22 个模型，新增 Google AI Ultra 供应商数据（暂不注册）",
+          "Bedrock 请求恢复可用：不再向该通道注入自定义 fetch",
+          "worktree 沙箱写根补上项目附加目录，附加目录不再「看得见、写不进」",
+          "完全访问联动沙箱：确认弹窗可勾选解除写限制（默认勾选），弹窗承诺与实际行为一致"
+        ]
+      },
+      {
+        "title": "Fixed",
+        "items": [
+          "修复查找跳转在目标尚未挂载时偶发无反应：等待窗口改按截止时间、换目标重置、关闭/卸载撤销计时器",
+          "修复深链补锚在用户已把目标滚进视野后仍把视口拽回：改为只在目标被拉出视野时补锚，视野内只重放高亮",
+          "修复 ModePicker 在 threadId 早退后的 Shift+Tab hook 顺序（React #310）",
+          "修复会话行 worktree / 挂起徽标图标重叠；挂起徽标文案接入 i18n",
+          "修复沙箱环境强开（KOVA_SANDBOX=workspace/off）时的控件显隐与提示文案边界",
+          "检查点卡与产物卡外边框统一调淡、头部等高，无按钮时不再矮一截"
+        ]
+      }
+    ]
+  },
+  {
     "version": "1.3.3",
     "date": "2026-12-10",
     "intro": null,
@@ -715,6 +753,44 @@ export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
 ];
 
 export const CHANGELOG_ENTRIES_EN: readonly ChangelogEntry[] = [
+  {
+    "version": "1.3.4",
+    "date": "2026-12-11",
+    "intro": null,
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "`run_code` tool discovery (`api` / `searchTools` / `describeTool` / `describeNamespace`): the model can inspect tool signatures and docs before calling — read-only catalog, outside the approval chain, no sub-call budget",
+          "Background tasks on by default: `Task` runs in the background unless the model decides otherwise per task; reports from the same turn are batched into one wake-up",
+          "New model-request diagnostics (`provider-stream: first-delta` / `done`): first-delta latency, attempt count, last-attempt duration and text / thinking / tool-call output for reconciling \"request hangs with zero output\" session freezes"
+        ]
+      },
+      {
+        "title": "Changed",
+        "items": [
+          "Long-session switching now mounts in windows: the latest 8 turns render first, older history backfills in 8→16→32 batches; scrolling, find and deep links still reach all history, and switching / typing feel snappier",
+          "The waiting row upgrades from a fixed \"Connecting...\" to a ticking \"Thinking for Ns...\" — deep-thinking endpoints no longer look frozen during long silent periods",
+          "Find jumps and deep links wait for mounting before locating (2s for find, 5s for deep links); when the target is already in view only the highlight is repaired, without yanking the viewport back",
+          "Upstream pi synced to 1.9.0: 66 models added / 22 removed, Google AI Ultra provider data added (not registered yet)",
+          "Bedrock requests work again: no custom fetch is injected for that channel",
+          "worktree sandboxes can now write to the project's extra folders",
+          "The full-access dialog can opt out of sandbox write limits (checked by default), matching what the dialog promises"
+        ]
+      },
+      {
+        "title": "Fixed",
+        "items": [
+          "Find jumps no longer go silent when the target is not yet mounted: the wait window is deadline-based, resets per target, and timers are cleared on close / unmount",
+          "Deep-link re-anchoring no longer yanks the viewport back once the user has scrolled the target into view; in-view targets only get their highlight replayed",
+          "Fixed ModePicker's Shift+Tab hook order after an early threadId return (React #310)",
+          "Fixed overlapping worktree / suspended badge icons in session rows; badge copy localized",
+          "Fixed sandbox control visibility and copy when the environment forces `KOVA_SANDBOX=workspace` / `off`",
+          "Checkpoint and artifact card borders unified to a lighter tier with equal header height, even without action buttons"
+        ]
+      }
+    ]
+  },
   {
     "version": "1.3.3",
     "date": "2026-12-10",

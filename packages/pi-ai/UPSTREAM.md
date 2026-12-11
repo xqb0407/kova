@@ -1,7 +1,7 @@
 # UPSTREAM — Kova modifications over the vendored pi source
 
-This package is vendored from earendil-works/pi `v1.8.0` at
-`867444aa64f64a5dd69efe74a620530fa5fd37ea` (2026-12-03). This file tracks every local
+This package is vendored from earendil-works/pi `v1.9.0` at
+`1a6ac0bd5f435e21e35f1f9314ac24765664820d` (2026-12-09). This file tracks every local
 change so a re-vendor can replay them, and so they can be turned into upstream PRs.
 
 ## How to re-vendor a newer upstream version
@@ -14,7 +14,7 @@ change so a re-vendor can replay them, and so they can be turned into upstream P
 3. Re-extract `src/providers/data/` from the **matching-version npm tarball**
    (`dist/providers/data/`, including `.manifest.json`) after verifying its integrity.
    These JSONs are gitignored upstream and not in git. The current code and model data
-   both come from `1.8.0`; a checkout's HEAD can contain unreleased fixes with the same
+   both come from `1.9.0`; a checkout's HEAD can contain unreleased fixes with the same
    package version, so always pin the source commit explicitly.
 4. Compare the merged source against the target upstream tree and review every local
    difference, including changes not yet recorded below. Preserve the image capability
@@ -29,7 +29,7 @@ change so a re-vendor can replay them, and so they can be turned into upstream P
    ES2023 library declarations for upstream's `Array.findLast` (Bun supports it).
    Restart the app to load the rebuilt worker.
 
-## Kova changes (1.8.0 base)
+## Kova changes (1.9.0 base)
 
 ### packages/pi-ai
 
@@ -65,10 +65,10 @@ change so a re-vendor can replay them, and so they can be turned into upstream P
    labeled text placeholders using `MEDIA_OMITTED_NOTE`, only in provider requests.
    The provider-specific tool-result conversions use the same capability check.
 
-> The local changes span nine source files. Between the 1.7.0 and 1.8.0 vendor bases upstream
-> changed `retry.ts` / `types.ts` / `google-shared.ts` / `openai-completions.ts` (Kova hunks
-> re-applied on top), while `src/utils/estimate.ts`, `src/api/anthropic-messages.ts`,
-> `src/api/transform-messages.ts`, `src/api/mistral-conversations.ts` and
+> The local changes span nine source files. Between the 1.8.0 and 1.9.0 vendor bases upstream
+> changed `retry.ts` / `types.ts` / `google-shared.ts` (Kova hunks re-applied on top), while
+> `src/utils/estimate.ts`, `src/api/anthropic-messages.ts`, `src/api/transform-messages.ts`,
+> `src/api/mistral-conversations.ts`, `src/api/openai-completions.ts` and
 > `src/api/openai-responses-shared.ts` are unchanged upstream and carried over verbatim.
 > Sidecar regression coverage includes `test/api/transform-images.test.ts`,
 > `test/api/malformed-content.test.ts`, and `test/agent/agent-errors.test.ts`.
@@ -100,6 +100,26 @@ None yet.
   `configuration_update` (#12269), honors `maxTokens`, and reconnects at the 60-minute
   WebSocket limit (#12124); Mistral strict tools are opt-in (#12148); both providers
   expose `openai_input_transformations` diagnostics for replayed reasoning items
+
+## Upstream 1.9.0 notes
+
+- Added the Google AI Ultra plan provider on a new `google-interactions` API. It is **not**
+  in `builtinProviders()`: Google approves each app's OAuth client separately, so a host must
+  register `googleAiUltraProvider({ clientId, clientSecret })` itself. Kova does not ship a
+  Google client, so the provider stays out of `list_models` until one is configured.
+- Added optional `Model.rank` / `Model.label` for demoting secondary entries and labeling
+  where a model comes from; purely additive for Kova.
+- Added `OAuthAuth.signedInLabel`; only the new provider sets it.
+- Bedrock now rejects a custom (`options.fetch`) stream option with an error instead of
+  silently ignoring it; Kova's harness therefore skips its retry-capture fetch wrapper for
+  `bedrock-converse-stream` (`providerFetchForApi` in `packages/pi-harness/src/model/provider-retry.ts`),
+  since the AWS SDK never called that wrapper in the first place.
+- Retry recognition adds Google AI Ultra allowance/quota sentences (monthly allowance,
+  model not included in the plan); kept alongside Kova's Zhipu 1310 patterns.
+- `packages/ai/catalog/` is not vendored (Kova consumes generated model data only); the
+  new `google-ai-ultra` catalog entry needs no local counterpart.
+- Model data refreshed from the 1.9.0 npm tarball: new `google-ai-ultra.json` plus 23
+  updated provider files.
 
 ## Upstream 1.8.0 notes
 
