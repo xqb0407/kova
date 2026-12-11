@@ -2494,26 +2494,38 @@ export const InboxView: FC = () => {
                       }
                     >
                     <span
-                      className={cn(
-                        "grid size-7 shrink-0 place-items-center rounded-md border",
-                        selectMode && selected
-                          ? "border-primary bg-primary text-primary-foreground"
-                          : "border-border/60 bg-background text-muted-foreground",
-                      )}
+                      className="grid size-7 shrink-0 place-items-center"
                       aria-hidden
                     >
                       {selectMode ? (
-                        selected ? <CheckIcon className="size-3.5" /> : null
-                      ) : item.kind === "external" ? (
-                        <ProviderMark
-                          provider={item.external?.provider ?? ""}
-                          className="size-3.5"
-                        />
+                        // 槽位保持 28px（与类型图标同列，进出批量模式文字不横移），
+                        // 但勾选指示缩到 16px：之前是把整块 28px 类型图标底涂成主色，
+                        // 比行内 12px/14px 文字大一圈，读起来像按钮而不是复选框。
+                        // 尺寸/描边对齐 components/ui/checkbox（页头全选用同一个）。
+                        <span
+                          className={cn(
+                            "grid size-4 place-items-center rounded-xs border transition-colors",
+                            selected
+                              ? "border-primary bg-primary text-primary-foreground"
+                              : "border-input bg-transparent",
+                          )}
+                        >
+                          {selected ? <CheckIcon className="size-3.5" /> : null}
+                        </span>
                       ) : (
-                        (() => {
-                          const Icon = KIND_ICONS[item.kind] ?? InboxIcon;
-                          return <Icon className="size-3.5" />;
-                        })()
+                        <span className="border-border/60 bg-background text-muted-foreground grid size-7 place-items-center rounded-md border">
+                          {item.kind === "external" ? (
+                            <ProviderMark
+                              provider={item.external?.provider ?? ""}
+                              className="size-3.5"
+                            />
+                          ) : (
+                            (() => {
+                              const Icon = KIND_ICONS[item.kind] ?? InboxIcon;
+                              return <Icon className="size-3.5" />;
+                            })()
+                          )}
+                        </span>
                       )}
                     </span>
                     <div className="flex min-w-0 flex-1 items-center gap-2">
