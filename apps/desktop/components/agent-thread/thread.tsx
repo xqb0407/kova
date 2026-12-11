@@ -312,9 +312,9 @@ export const Thread = memo(function Thread({
         ["--thread-max-width" as string]: "var(--chat-width, 52.5rem)",
         ["--composer-bg" as string]:
           "color-mix(in oklab, var(--color-background) 85%, transparent)",
-        // 输入卡圆角跟随全局外观「圆角」设置（--radius → --radius-xl），
-        // 不再写死 1rem；回退值保持旧的 1rem
-        ["--composer-radius" as string]: "var(--radius-xl, 1rem)",
+        // 输入卡圆角对齐 agy 的 24px（比外观设置里的 --radius-xl 大一档）；
+        // 队列条 / 底栏灰带 / 编辑输入框共用此变量，一起跟着变圆
+        ["--composer-radius" as string]: "24px",
         ["--composer-padding" as string]: "8px",
       }}
     >
@@ -360,7 +360,13 @@ export const Thread = memo(function Thread({
 
         <div
           data-slot="aui_message-group"
-          className="mb-14 flex flex-col gap-y-6 empty:hidden"
+          // mb-14 只属于「有消息时」的尾部留白：空会话里 MessageWindow 仍会挂一个
+          // 空的 div.contents，容器永远不满足 :empty，empty:hidden 拦不住这 56px，
+          // 白吃一段间距把问候语和输入卡推开
+          className={cn(
+            "flex flex-col gap-y-6 empty:hidden",
+            !isEmpty && "mb-14",
+          )}
         >
           {/* 派发来源提示：贴首条用户气泡上方、右侧同一列——与「已并入当前
               回复」提示同位置（用户明确要求）。只由快照 metadata 驱动，不进

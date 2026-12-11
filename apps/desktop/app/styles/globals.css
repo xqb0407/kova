@@ -216,7 +216,7 @@
 
   /* 提示词优化进行中遮罩（prompt-optimize-overlay）：
      星标上下浮动 / 芯片外发光脉冲（透遮罩呼吸）；边框流光的 keyframes
-     与 .aui-optimize-ring 在文件末尾（@property 需顶级注册） */
+     与 .aui-optimize-ring 在文件末尾 */
   @keyframes optimize-float {
     0%,
     100% {
@@ -362,34 +362,21 @@
   --page-width: 80rem;
   --radius: 0.625rem;
   /* 提示词优化遮罩配色（两层两套色，见文件末尾 .aui-optimize-flow / .aui-optimize-ring）：
-     候选 A「蓝紫晨雾」：
-     - 边框贪吃蛇：青蓝 → 天青 → 长春花 → 淡紫（绕色轮顺序推进，相邻色永远相邻，
-       叠色不会发灰；蛇头淡紫近白，最亮）；
-     - 卡内壁纸：同一家族的**淡彩**（高明度低彩度，苹果壁纸那种"洗过"的柔色）。 */
-  --optimize-hue-1: oklch(0.75 0.11 195);
-  --optimize-hue-2: oklch(0.7 0.15 230);
-  --optimize-hue-3: oklch(0.64 0.19 265);
-  --optimize-hue-4: oklch(0.6 0.17 300);
-  /* 卡内光团基色（浅色主题 = 中等浓度，三个光团各取一色）：
-     太淡则动感不可感知（实测反馈），彩度取在淡彩与边框饱和色之间。
+     「银灰晨雾」：
+     - 边框流光：石墨 → 银 → 亮银（中性灰只走明度：色相固定 100、彩度近 0，
+       绕圈转动时只有明暗在流动，不再有彩色轮盘的跳色感）；
+     - 卡内壁纸：同一中性家族的浅灰雾（高明度低彩度，像纸上的一层薄光）。 */
+  --optimize-ring-1: oklch(0.62 0.004 100);
+  --optimize-ring-2: oklch(0.74 0.004 100);
+  --optimize-ring-3: oklch(0.86 0.003 100);
+  --optimize-ring-4: oklch(0.7 0.004 100);
+  /* 卡内光团基色（三团各取一档浅灰，靠透明度叠出层次）：
      注意：**透明度直接写进颜色**（oklch(… / a)），不要用 color-mix——Tailwind/
      Lightning CSS 构建时会把 color-mix(in oklab, var(--x) N%, transparent)
-     简化成不透明的 var(--x)，alpha 全丢（线上实测：蛇尾变满色、显得又粗又重）。 */
-  --optimize-flow-1: oklch(0.86 0.1 195);
-  --optimize-flow-2: oklch(0.84 0.12 230);
-  --optimize-flow-3: oklch(0.82 0.13 265);
-  --optimize-flow-4: oklch(0.82 0.11 300);
-  /* 边框贪吃蛇的渐隐尾/亮头/外发光（同色族，预计算 alpha 与白色混合） */
-  --optimize-ring-1: oklch(0.75 0.11 195 / 0.55);
-  --optimize-ring-2: oklch(0.7 0.15 230 / 0.85);
-  --optimize-ring-3: oklch(0.64 0.19 265);
-  --optimize-ring-4: oklch(0.6 0.17 300);
-  --optimize-ring-head: oklch(0.86 0.06 300);
-  --optimize-ring-glow-1: oklch(0.64 0.19 265 / 0.75);
-  --optimize-ring-glow-2: oklch(0.6 0.17 300 / 0.6);
-  --optimize-blob-1-color: oklch(0.86 0.1 195 / 0.95);
-  --optimize-blob-2-color: oklch(0.82 0.13 265 / 0.92);
-  --optimize-blob-3-color: oklch(0.82 0.11 300 / 0.7);
+     简化成不透明的 var(--x)，alpha 全丢（线上实测：光团会糊成实色块）。 */
+  --optimize-blob-1-color: oklch(0.9 0.003 100 / 0.9);
+  --optimize-blob-2-color: oklch(0.86 0.003 100 / 0.85);
+  --optimize-blob-3-color: oklch(0.94 0.002 100 / 0.7);
   /* 细线宽度：2x 屏用 0.5px（正好 1 物理像素），1x/125%/150% 用 1px */
   --hairline: 1px;
   /* 聊天正文的整数字号/行高；由 ui-prefs 按字号档位覆盖 */
@@ -419,6 +406,10 @@
      真身由 thread.tsx 按主题合成 85% 薄纱后经内联样式挂在会话根上；这里只是兜底，
      免得任何没挂到会话根的渲染场景（预览页、独立挂载的 composer）底色直接落空 */
   --composer-bg: var(--background);
+  /* 输入卡描边（agy 同款做法）：不用 --border 的实心灰线，改成前景色的极淡透明黑，
+     白卡上像一层"哈气"；聚焦只提一档，不抢正文视线 */
+  --composer-hairline: oklch(0 0 0 / 0.06);
+  --composer-hairline-focus: oklch(0 0 0 / 0.1);
   --card: oklch(1 0 0);
   --card-foreground: oklch(0.145 0 0);
   --popover: oklch(1 0 0);
@@ -429,9 +420,9 @@
   --secondary-foreground: oklch(0.205 0 0);
   --muted: oklch(0.97 0 0);
   --muted-foreground: oklch(0.50 0 0);
-  /* 占位符单独一档：比正文弱、又不至于像禁用态。取 0.66 让浅色底上的
-     提示文案更淡，和输入后的正文拉开层次。 */
-  --placeholder: oklch(0.66 0 0);
+  /* 占位符单独一档：只做「这是提示文案」的灰，不参与正文层次。0.78 与
+     palette.ts 的 mixFg(40) 口径对齐（这里只是没挂主题运行时的兜底） */
+  --placeholder: oklch(0.78 0 0);
   --accent: oklch(0.97 0 0);
   --accent-foreground: oklch(0.205 0 0);
   --destructive: oklch(0.577 0.245 27.325);
@@ -518,6 +509,9 @@
 
 .dark {
   --background: oklch(0.145 0 0);
+  /* 深色下输入卡描边换成透明白：透黑在深底上等于消失 */
+  --composer-hairline: oklch(1 0 0 / 0.09);
+  --composer-hairline-focus: oklch(1 0 0 / 0.14);
   --foreground: oklch(0.985 0 0);
   --card: oklch(0.205 0 0);
   --card-foreground: oklch(0.985 0 0);
@@ -529,7 +523,7 @@
   --secondary-foreground: oklch(0.985 0 0);
   --muted: oklch(0.269 0 0);
   --muted-foreground: oklch(0.708 0 0);
-  --placeholder: oklch(0.82 0 0);
+  --placeholder: oklch(0.58 0 0);
   --accent: oklch(0.269 0 0);
   --accent-foreground: oklch(0.985 0 0);
   --destructive: oklch(0.704 0.191 22.216);
@@ -1192,14 +1186,18 @@ html[data-wallpaper] [data-chat-card] {
   opacity: 0.38;
   transition: opacity 0.2s ease;
 }
+/* 优化进行中：卡片自己的灰描边让位——边框区改由流光的色盘充当唯一描边
+   （不透明 border-border 压在半透明边光下面会把颜色洗灰） */
+[data-optimizing="true"] {
+  border-color: transparent;
+}
 
 /* 提示词优化遮罩的两层动效（用户点名要的效果）：
-   ① 卡内 = 多色晕染（网格渐变）：三团不同色相的模糊光团各自漂移缩放，
-      颜色像在水里化开——比"一条色带平移"更接近苹果壁纸的多团颜色；
+   ① 卡内 = 浅灰雾（三团模糊光团各自漂移缩放，明暗像光在纸上化开）；
       容器垫在正文下面（composer.tsx shell 首个子节点），文字不被染色。
-   ② 边框 = 贪吃蛇式渐变描边（同色族长尾渐入 + 亮头绕边跑）。
-   色相独立于主题色板（中性主题的 chart 系列是灰阶，出不来壁纸感），
-   靠透明度与 .dark 覆盖适配明暗。 */
+   ② 边框 = 雾化流光描边（整圈 conic 色盘旋转，mask 只留贴边柔光带）。
+   整套用的是中性银灰、不跟主题色板走：主题是无彩的中性灰阶，彩色流光会跳脱，
+   纸感的明暗流动更贴；深浅两套由 .dark 覆盖。 */
 
 /* 三团光团各自的漂移路径（时长/方向/缩放/明暗都不同，互不同步 → 有机感）。
    幅度按"一次优化（2~4 秒）之内就能看出在动"标定：时长 3.5/4.5/5.5s、
@@ -1249,7 +1247,7 @@ html[data-wallpaper] [data-chat-card] {
   border-radius: 50%;
   filter: blur(10px);
 }
-/* 色团 1：青（左上起漂，放大离场） */
+/* 色团 1：浅银（左上起漂，放大离场） */
 .aui-optimize-blob-1 {
   width: 62%;
   height: 150%;
@@ -1258,7 +1256,7 @@ html[data-wallpaper] [data-chat-card] {
   background: radial-gradient(closest-side, var(--optimize-blob-1-color), transparent);
   animation: optimize-blob-1 3.5s ease-in-out infinite alternate;
 }
-/* 色团 2：紫（右上起漂，收缩离场） */
+/* 色团 2：中银（右上起漂，收缩离场） */
 .aui-optimize-blob-2 {
   width: 58%;
   height: 150%;
@@ -1267,7 +1265,7 @@ html[data-wallpaper] [data-chat-card] {
   background: radial-gradient(closest-side, var(--optimize-blob-2-color), transparent);
   animation: optimize-blob-2 4.5s ease-in-out infinite alternate;
 }
-/* 色团 3：淡紫（底部升起，最淡，垫底兜住下缘） */
+/* 色团 3：亮银（底部升起，最淡，垫底兜住下缘） */
 .aui-optimize-blob-3 {
   width: 70%;
   height: 160%;
@@ -1276,64 +1274,80 @@ html[data-wallpaper] [data-chat-card] {
   background: radial-gradient(closest-side, var(--optimize-blob-3-color), transparent);
   animation: optimize-blob-3 5.5s ease-in-out infinite alternate;
 }
-/* 深色主题：淡彩在深底上会发灰白，光团改回同色族的饱和色并整体压淡 */
+/* 深色主题：灰雾要比深底亮才看得见（浅色档位的 0.86~0.94 在深底上会糊成一片白），
+   整体压淡一档 */
 .dark {
-  --optimize-blob-1-color: oklch(0.75 0.11 195 / 0.95);
-  --optimize-blob-2-color: oklch(0.64 0.19 265 / 0.92);
-  --optimize-blob-3-color: oklch(0.6 0.17 300 / 0.7);
+  --optimize-blob-1-color: oklch(0.46 0.003 100 / 0.9);
+  --optimize-blob-2-color: oklch(0.4 0.003 100 / 0.85);
+  --optimize-blob-3-color: oklch(0.52 0.002 100 / 0.6);
 }
 .dark .aui-optimize-flow {
   opacity: 0.5;
 }
 
-/* 提示词优化的边框贪吃蛇：conic 长尾从透明渐入三色、蛇头最亮，收口一刀切，
-   from var(--optimize-angle) 旋转 = 蛇沿边框跑圈。
-   @property 注册角度变量使其可插值（Safari 16.4+ / Chromium 111+；不支持时
-   蛇静止在初始角，仍有可见高光边）。mask 双层 + exclude 挖空内部，
-   只留 2px 细边带；双层 drop-shadow 给边带近光 + 弥散外发光。宿主是遮罩层
-   （rounded-[inherit]），所以 border-radius: inherit 跟卡片同圆角。 */
-@property --optimize-angle {
-  syntax: "<angle>";
-  inherits: false;
-  initial-value: 0deg;
-}
+/* 提示词优化的边框流光（雾化 conic，参考 agy 的 composer glow）：
+   不给边框本身涂渐变，而是在底层叠一张远大于卡片的 conic 色盘，再用四向
+   线性渐变的 mask 只保留贴边约 16px 的柔光带（中间整块挖空），配 overflow:
+   hidden 裁成卡片圆角——转动色盘 = 颜色沿整圈边框缓慢流动，贴边最浓、向内
+   16px 淡出，得到"雾化的光边"而不是一圈实色描边（mask 多层默认取并集）。
+   色阶复用 --optimize-ring-*（中性灰四档）；整体浓度只由图层 opacity 统一压，逐色不写
+   alpha（见上方 color-mix 的 alpha 会被构建简化掉的说明）。
+   宿主是遮罩层（rounded-[inherit]），所以 border-radius: inherit 跟卡片同圆角。 */
 @keyframes optimize-ring-spin {
+  from {
+    transform: translate(-50%, -50%) rotate(0deg);
+  }
   to {
-    --optimize-angle: 360deg;
+    transform: translate(-50%, -50%) rotate(1turn);
   }
 }
 .aui-optimize-ring {
   position: absolute;
+  /* 外扩 1px：盖住 shell 自己的 border-border，边光成为唯一的描边 */
   inset: -1px;
   border-radius: inherit;
-  padding: 2px;
+  overflow: hidden;
   pointer-events: none;
-  background: conic-gradient(
-    from var(--optimize-angle),
-    transparent 0deg,
-    transparent 195deg,
-    var(--optimize-ring-1) 240deg,
-    var(--optimize-ring-2) 272deg,
-    var(--optimize-ring-3) 304deg,
-    var(--optimize-ring-4) 328deg,
-    var(--optimize-ring-head) 341deg,
-    transparent 348deg
-  );
+  /* 色盘按容器长边取正方（150% 长边足以盖住任意长宽比的卡片）；不用百分比，
+     否则宽扁卡片的色盘会被压成椭圆，旋转时色带在四角忽快忽慢 */
+  container-type: size;
+  opacity: 0.7;
+  /* 四向雾化衰减：从边往里 16px 收干净，正文区不着色 */
+  --optimize-mist: #000, #0009 4px, #0003 10px, transparent 16px;
   -webkit-mask:
-    linear-gradient(#000 0 0) content-box,
-    linear-gradient(#000 0 0);
-  -webkit-mask-composite: xor;
+    linear-gradient(to right, var(--optimize-mist)),
+    linear-gradient(to left, var(--optimize-mist)),
+    linear-gradient(to bottom, var(--optimize-mist)),
+    linear-gradient(to top, var(--optimize-mist));
   mask:
-    linear-gradient(#000 0 0) content-box,
-    linear-gradient(#000 0 0);
-  mask-composite: exclude;
-  /* 双层外发光：亮头带一圈近光 + 一圈弥散光，边界从卡片底色里"跳"出来 */
-  filter: drop-shadow(0 0 5px var(--optimize-ring-glow-1))
-    drop-shadow(0 0 16px var(--optimize-ring-glow-2));
-  animation: optimize-ring-spin 2.4s linear infinite;
+    linear-gradient(to right, var(--optimize-mist)),
+    linear-gradient(to left, var(--optimize-mist)),
+    linear-gradient(to bottom, var(--optimize-mist)),
+    linear-gradient(to top, var(--optimize-mist));
+}
+.aui-optimize-ring::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: max(150cqw, 150cqh);
+  height: max(150cqw, 150cqh);
+  transform: translate(-50%, -50%);
+  /* 首尾同色闭环 = 转起来没有接缝；oklab 插值让明度过渡更顺 */
+  background: conic-gradient(
+    from 0deg in oklab,
+    var(--optimize-ring-1) 0deg,
+    var(--optimize-ring-2) 90deg,
+    var(--optimize-ring-3) 180deg,
+    var(--optimize-ring-4) 270deg,
+    var(--optimize-ring-1) 360deg
+  );
+  will-change: transform;
+  /* 整圈同亮，转速比旧贪吃蛇慢一档：满圈颜色一起转，太快会像 loading 转盘 */
+  animation: optimize-ring-spin 3.2s linear infinite;
 }
 
-/* 系统减弱动效偏好：优化遮罩只留静态态（渐变流动停、蛇停跑、星标不浮动、
+/* 系统减弱动效偏好：优化遮罩只留静态态（渐变流动停、流光停转、星标不浮动、
    芯片不脉冲），胶囊与视觉锁定仍在——告知不中断（同 codehike.css 惯例） */
 @media (prefers-reduced-motion: reduce) {
   /* 光团与边框环不压：它们是"优化进行中"的功能性指示（同 spinner 语义），
