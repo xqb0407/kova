@@ -48,6 +48,7 @@ import {
   PinIcon,
   PinOffIcon,
   PlusIcon,
+  RotateCcwIcon,
   SquareCheckBigIcon,
   TrashIcon,
   TriangleAlertIcon,
@@ -107,6 +108,7 @@ import {
 } from "@/lib/pi/pi-projects";
 import { threadListEmptyState } from "@/lib/pi/pi-thread-list-empty";
 import { isSessionRunning, usePiSessionRunning } from "@/lib/pi/pi-running";
+import { usePiSessionRecoverable } from "@/lib/pi/pi-recoverable";
 import {
   getUnreadSessions,
   markSessionRead,
@@ -2396,6 +2398,16 @@ export const ThreadListItem: FC = () => {
         title: t(PENDING_BADGE_KEY[pendingKind].titleKey),
       }
     : null;
+  // 可恢复中断徽标：崩溃/重启后后台会话的「继续」入口提示。与挂起审批
+  // 互斥显示，审批优先（那张卡才是当下真正的阻塞点）；点进会话后走原有
+  // auto/manual 恢复链路，这里只做可发现性。
+  const recoverable = usePiSessionRecoverable(remoteId);
+  const recoverableBadge = recoverable
+    ? {
+        label: t("chat.threadList.recoverable"),
+        title: t("chat.threadList.recoverableTitle"),
+      }
+    : null;
   const [renameOpen, setRenameOpen] = useState(false);
   // 删除二次确认：菜单里的「删除」只打开 AlertDialog，确认后才真正调 delete
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -2716,7 +2728,20 @@ export const ThreadListItem: FC = () => {
           <WorktreeIcon className="size-4" />
         </span>
       )}
-      {!batchActive && !pendingBadge && !showRunning && elapsed && (
+      {!batchActive && !pendingBadge && !showRunning && recoverableBadge && (
+        <span
+          data-slot="aui_thread-list-item-recoverable"
+          title={recoverableBadge.title}
+          aria-label={recoverableBadge.title}
+          className="text-muted-foreground pointer-events-none absolute end-1.5 top-1/2 flex -translate-y-1/2 items-center gap-[3px] text-xs leading-none whitespace-nowrap group-hover:opacity-0 group-has-focus-visible:opacity-0 group-has-data-[state=open]:opacity-0"
+        >
+          {worktreeId && <WorktreeIcon aria-hidden className="size-4 shrink-0" />}
+          <RotateCcwIcon aria-hidden className="size-3.5 shrink-0" />
+          {/* 可见文本保留可读：aria-label 在无 role 的 span 上并非所有读屏器都暴露 */}
+          <span>{recoverableBadge.label}</span>
+        </span>
+      )}
+      {!batchActive && !pendingBadge && !showRunning && !recoverableBadge && elapsed && (
         <span
           data-slot="aui_thread-list-item-elapsed"
           title="距最后一条消息的时间"

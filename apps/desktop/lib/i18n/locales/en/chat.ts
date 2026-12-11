@@ -232,6 +232,8 @@ export const enChat: typeof zhChat = {
     pendingApprovalTitle: "Waiting for your approval before running a tool",
     pendingQuestion: "Question",
     pendingQuestionTitle: "The agent is waiting for your answer",
+    recoverable: "Resume",
+    recoverableTitle: "The previous run was interrupted — open the session to continue",
   },
   workspaceDialog: {
     title: "New workspace",
