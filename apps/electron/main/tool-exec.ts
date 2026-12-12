@@ -1747,13 +1747,26 @@ export async function handleTool(id: string, p: any): Promise<any> {
       case "browser_dialog":
       case "browser_back":
       case "browser_forward":
-      case "browser_reload": {
+      case "browser_reload":
+      // 感知类（P2）：控制台与网络摘要走同一条定靶逻辑（tabId 可选）
+      case "browser_console":
+      case "browser_network":
+      // 登录填表（P3b）：fill-only，密码不回传
+      case "browser_fill_login": {
         const mod = await import("./browser");
         return mod.runTool(name, inner, envelopeOwner, guard);
       }
       case "browser_shot": {
         const mod = await import("./browser");
         return mod.captureLive(inner, envelopeOwner, guard);
+      }
+      // 标签层（P1）：列表 / 新建 / 关闭 / 激活，由渲染端 store 执行，主进程等回执
+      case "browser_tabs":
+      case "browser_open_tab":
+      case "browser_close_tab":
+      case "browser_focus_tab": {
+        const mod = await import("./browser");
+        return mod.runTabTool(name, inner, envelopeOwner);
       }
       default:
         throw new Error(`unknown host tool: ${name}`);

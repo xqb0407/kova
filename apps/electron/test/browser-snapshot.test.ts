@@ -1,8 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import {
+  FRAME_OFFSET_JS,
   SNAPSHOT_JS,
   SNAPSHOT_MAX_LINES,
   checkScript,
+  clickScript,
   focusScript,
   formatSnapshot,
   probeScript,
@@ -10,6 +12,7 @@ import {
   resolveScript,
   selectScript,
   selectTextScript,
+  splitFrameRef,
   typeTextScript,
   type BrowserSnapshotData,
 } from "../main/browser-snapshot";
@@ -117,6 +120,31 @@ describe("snapshot formatting", () => {
     expect(out.empty).toBe(true);
     expect(out.output).toContain("（无）");
   });
+
+  test("iframe：列出帧清单，子框架元素/正文带帧键", () => {
+    const out = formatSnapshot(
+      base({
+        frames: [
+          { key: "f3", url: "https://pay.example/checkout" },
+          { key: "f7", url: "https://ads.example/slot" },
+        ],
+        framesSkipped: 2,
+        elements: [
+          input,
+          { ...checkbox, ref: "f3:e1", frame: "f3", name: "Pay now" },
+        ],
+        dom: [{ tag: "p", depth: 0, inViewport: true, text: "Total 9.99", frame: "f3" }],
+      }),
+    );
+    expect(out.output).toContain("iframe: 2");
+    expect(out.output).toContain("- f3 https://pay.example/checkout");
+    expect(out.output).toContain("[ref=f3:e1]");
+    // 超出帧预算要如实说明，否则模型会以为 iframe 里没内容
+    expect(out.output).toContain("另有 2 个 iframe");
+    expect(out.output).toContain('- p (f3) "Total 9.99"');
+    // 主框架元素不受影响：ref 不带前缀
+    expect(out.output).toContain("[ref=e2]");
+  });
 });
 
 describe("snapshot scripts", () => {
@@ -163,5 +191,34 @@ describe("snapshot scripts", () => {
     expect(script).toContain("does not accept text");
     expect(script).toContain("before: before");
     expect(script).toContain("value: after");
+  });
+
+  test("resolveScript 回传视口内左上角：iframe 里要用它叠 frame 偏移", () => {
+    const script = resolveScript("e10");
+    expect(script).toContain("left: r.left");
+    expect(script).toContain("top: r.top");
+  });
+
+  test("iframe：ref 前缀按 frameTreeNodeId 拆分，无前缀归主框架", () => {
+    expect(splitFrameRef("f12:e1ab")).toEqual({ frameKey: "f12", bare: "e1ab" });
+    expect(splitFrameRef("e1ab")).toEqual({ frameKey: null, bare: "e1ab" });
+    // 帧里的 ref 自身可能含冒号之外的内容，不能被误拆
+    expect(splitFrameRef("frame:e1")).toEqual({ frameKey: null, bare: "frame:e1" });
+  });
+
+  test("FRAME_OFFSET_JS 跨域时返回 cross-origin 而不是猜位置", () => {
+    expect(FRAME_OFFSET_JS).toContain("window.frameElement");
+    expect(FRAME_OFFSET_JS).toContain("cross-origin");
+    // 内容框原点：要减掉边框，否则点偏
+    expect(FRAME_OFFSET_JS).toContain("borderLeftWidth");
+  });
+
+  test("clickScript 走页面内 click，且不依赖 userGesture", () => {
+    const script = clickScript("f3:e5");
+    expect(script).toContain('map.get("f3:e5")');
+    expect(script).toContain("el.click()");
+    expect(script).toContain("scrollIntoView");
+    // 跨域 frame 的弹窗拦不住：这里不能出现 confirm/alert 触发点
+    expect(script).not.toContain("userGesture");
   });
 });
