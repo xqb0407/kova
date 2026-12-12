@@ -296,6 +296,9 @@ export type ToolRowProps = {
   output?: string;
   /** 展开区内容覆写（edit/write 用 @pierre/diffs 视图替掉原始输出文本） */
   expandedContent?: ReactNode;
+  /** 运行中是否自动摊开（默认 true）。展开内容是静态信息的行（如 run_code
+   *  的脚本）可关掉：与非终端工具组一致，默认收起，点开才看。 */
+  autoOpenOnRun?: boolean;
   /** 展开内容顶部的命令行（终端用：`$ 完整命令`），与输出共用一个框 */
   expandedHeader?: ReactNode;
   /** 打开右侧面板；有输出时是行尾悬浮小按钮，无输出时整行即此动作 */
@@ -319,6 +322,7 @@ export const ToolRow: FC<ToolRowProps> = ({
   failed,
   output,
   expandedContent,
+  autoOpenOnRun = true,
   expandedHeader,
   onOpenPanel,
   showMeta = true,
@@ -350,7 +354,7 @@ export const ToolRow: FC<ToolRowProps> = ({
   // 状态落一帧再翻 open——Base UI 对"挂载时就是开着"的面板会抑制高度动画
   // （shouldPreventMountAnimation），直接就位是一帧内的硬跳（消息瞬间拉高）；
   // 晚一帧（layout effect，绘制前完成，看不到收起帧）才拿到 0→内容高度的动画
-  const autoOpen = running === true && canExpand;
+  const autoOpen = autoOpenOnRun && running === true && canExpand;
   const [autoArmed, setAutoArmed] = useState(false);
   useLayoutEffect(() => {
     if (autoOpen && !autoArmed) setAutoArmed(true);
@@ -2178,6 +2182,7 @@ const RunCodeToolUI: ToolCallMessagePartComponent = ({
       badge={<RunCodeStatusPips calls={calls} />}
       running={running}
       failed={failed}
+      autoOpenOnRun={false}
       expandedContent={
         <RunCodeExpanded
           code={code}

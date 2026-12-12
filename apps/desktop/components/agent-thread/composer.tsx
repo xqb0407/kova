@@ -513,21 +513,20 @@ export const Composer: FC<{ empty?: boolean }> = ({ empty = false }) => {
             {optimizing && <PromptOptimizeOverlay onCancel={handleCancelOptimize} />}
           </div>
         </div>
-        {/* 工作目录 / 分支底栏：卡片正下方的一条同宽行，下缘跟卡片同圆角。
-            底色已改成透明（不再铺 --muted 灰带）：24px 大圆角下，卡片下角
-            内收会把灰带露出来，加上投影在灰上更显眼，左右下角各有一道灰月牙；
-            透明后圆角缺口里透出的就是页面底色，看不出接缝。谁在哪个目录里跑是
-            这一轮的运行上下文、不是输入内容，所以仍挂在卡片外面，只是视觉上
-            贴成一张卡的下沿。-mt-5 把这条行顶端垫进卡片底部 20px，卡片 z-10
-            盖在上面；pt-7 里除这 20px 外还留 8px 空隙，目录行不贴着卡片底边。
-            empty:hidden：两个胶囊都让位时（已有消息 / 网页端）整条连高度一起
-            消失，不给 composer 留幽灵空隙。目录与分支只在开聊前的空会话显示 */}
+        {/* 工作目录 / 分支底栏：卡片正下方的一条同宽浅灰带（参考设计：白输入卡
+            + 灰底「选择文件夹」条），下缘跟卡片同圆角。灰带顶端用 -mt-5 垫进
+            卡片底部 20px，卡片 z-10 盖在上面，卡片下圆角缺口里透出的是灰带；
+            pt-7 里除这 20px 外再留 8px 空隙，目录行不贴着卡片底边。谁在哪个
+            目录里跑是这一轮的运行上下文、不是输入内容，所以仍挂在卡片外面，
+            只是视觉上贴成一张卡的下沿。empty:hidden：两个胶囊都让位时（已有
+            消息 / 网页端）整条连高度一起消失，不给 composer 留幽灵空隙。
+            目录与分支只在开聊前的空会话显示 */}
         {sideChat ? null : (
           <div
             data-slot="aui-composer-footer"
             className={cn(
               "empty:hidden relative -mt-5 flex w-full items-center gap-1",
-              "rounded-b-(--composer-radius) bg-transparent px-4 pt-7 pb-2",
+              "rounded-b-(--composer-radius) bg-muted px-4 pt-7 pb-2",
               "transition-colors",
             )}
           >
