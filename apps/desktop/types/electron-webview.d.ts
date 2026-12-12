@@ -24,6 +24,47 @@ export interface ElectronWebviewElement extends HTMLElement {
   canGoForward(): boolean;
   goBack(): void;
   goForward(): void;
+  /** 页内查找：返回 requestId；结果经 found-in-page 事件回 */ 
+  findInPage(text: string, options?: { forward?: boolean; findNext?: boolean }): number;
+  stopFindInPage(action: "clearSelection" | "keepSelection" | "activateSelection"): void;
+  /** 页面缩放（per-origin，由 Chromium 自己记住） */
+  setZoomFactor(factor: number): void;
+  getZoomFactor(): number;
+  /** 调起系统打印对话框；返回 Promise（渲染进程侧异步完成，失败 reject） */
+  print(options?: {
+    silent?: boolean;
+    printBackground?: boolean;
+    deviceName?: string;
+    color?: boolean;
+    margins?: {
+      marginType?: "default" | "none" | "printableArea" | "custom";
+      top?: number;
+      bottom?: number;
+      left?: number;
+      right?: number;
+    };
+    landscape?: boolean;
+    scaleFactor?: number;
+    pagesPerSheet?: number;
+    collate?: boolean;
+    copies?: number;
+    pageRanges?: { from: number; to: number }[];
+    header?: string;
+    footer?: string;
+    pageSize?:
+      | "A3"
+      | "A4"
+      | "A5"
+      | "Legal"
+      | "Letter"
+      | "Tabloid"
+      | { width: number; height: number };
+  }): Promise<void>;
+  /** 截图（当前页面可见区域）；返回带 toDataURL 的 NativeImage */
+  capturePage(rect?: { x: number; y: number; width: number; height: number }): Promise<{
+    toDataURL(): string;
+    isEmpty(): boolean;
+  }>;
 }
 
 type WebviewProps = DetailedHTMLProps<

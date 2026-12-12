@@ -13,6 +13,7 @@ export {
   focusPanelTabFor,
   focusPluginPanelFor,
   getCurrentPanelThreadId,
+  setActivePanelTabFor,
 } from "@/lib/panels/panel-tabs";
 export type { PanelTabType, PanelTabExtra } from "@/lib/panels/panel-tabs";
 

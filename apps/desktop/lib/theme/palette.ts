@@ -190,8 +190,10 @@ export function resolveTheme(
     "--secondary-foreground": foreground,
     "--muted": mixFg(mutedPct),
     "--muted-foreground": mixFg(mutedFgPct),
-    // 输入框占位文案：比 muted 压深一档，浅色底上 ≥4.5:1（实测 3.54 → 约 4.9）
-    "--placeholder": mixFg(light ? 60 : 67),
+    // 输入框占位文案：明显弱于正文的一档提示灰。先后取过 60/67（约 4.9:1）与
+    // 54/61（约 4.2:1），用户仍反馈太深，2026-12 再降到 40/48（约 2.8:1）——
+    // 占位符是提示不是必读正文，这里优先「一眼就知道是灰提示」
+    "--placeholder": mixFg(light ? 40 : 48),
     "--accent": mixFg(mutedPct),
     "--accent-foreground": foreground,
     "--destructive": light

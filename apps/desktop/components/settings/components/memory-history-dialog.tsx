@@ -205,7 +205,7 @@ export const MemoryHistoryDialog: FC<{
                     {t("settings.memoryHistory.loadingContent")}
                   </div>
                 ) : content.trim() ? (
-                  <MarkdownText text={content} className="aui-md-panel" />
+                  <MarkdownText text={content} linkTarget="system" className="aui-md-panel" />
                 ) : (
                   <p className="text-muted-foreground text-sm leading-relaxed">
                     {t("settings.memoryHistory.emptyVersion")}

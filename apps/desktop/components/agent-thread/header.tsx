@@ -31,7 +31,9 @@ import { RenameTaskDialog } from "@/components/agent-thread/rename-task-dialog";
 import { openHandoffDialog } from "@/components/agent-thread/handoff-dialog";
 import { TerminalToggleButton } from "@/components/agent-thread/terminal-toggle-button";
 import { QuickViewToggleButton } from "@/components/agent-thread/quick-view-popover";
+import { OpenWithButton } from "@/components/files/open-with/open-with";
 import { usePanelActivity } from "@/lib/panels/panel-activity";
+import { useTaskWorkspaceRoot } from "@/lib/workspace/task-workspace";
 import { useThreadTodos } from "@/lib/pi/pi-todo";
 import { useThreadTitle } from "@/lib/pi/pi-thread-titles";
 import {
@@ -258,6 +260,26 @@ const WorkspaceBadge: FC<{ running: boolean }> = ({ running }) => {
   );
 };
 
+/** 顶栏「打开方式」按钮：把**目录**交给文件管理器 / 已安装编辑器 / 终端打开，
+ *  主按钮按上次选择、chevron 展开完整列表。
+ *  目标目录两选一：选了项目目录 = 工作区根目录；全局会话（未选目录）= 任务
+ *  产物目录（<appData>/task-workspace，启动时 ensureTaskWorkspaceRoot 已建好，
+ *  agent 的产物就落在它下面），与面板/文件树同源，不用会话子目录是因为纯聊天
+ *  会话那个目录还没落盘，reveal 会直接报 not-found。
+ *  远程工作区由 OpenWithButton 自身退化为不显示（本机应用打不开远端路径）。 */
+const WorkspaceOpenWithButton: FC = () => {
+  const workspace = useWorkspace();
+  const taskRoot = useTaskWorkspaceRoot();
+  const dir = workspace ?? taskRoot?.root ?? null;
+  if (!dir) return null;
+  return (
+    <OpenWithButton
+      target={{ path: dir, pathKind: "directory" }}
+      className="shrink-0"
+    />
+  );
+};
+
 export const Header: FC<{
   sidebarCollapsed: boolean;
   onToggleSidebar: () => void;
@@ -360,6 +382,7 @@ export const Header: FC<{
     >
       {pageMode || searchOpen ? null : (
         <>
+          <WorkspaceOpenWithButton />
           <TerminalToggleButton />
           <QuickViewToggleButton />
           <PanelToggleSlot

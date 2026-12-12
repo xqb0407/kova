@@ -296,6 +296,9 @@ export type ToolRowProps = {
   output?: string;
   /** 展开区内容覆写（edit/write 用 @pierre/diffs 视图替掉原始输出文本） */
   expandedContent?: ReactNode;
+  /** 运行中是否自动摊开（默认 true）。展开内容是静态信息的行（如 run_code
+   *  的脚本）可关掉：与非终端工具组一致，默认收起，点开才看。 */
+  autoOpenOnRun?: boolean;
   /** 展开内容顶部的命令行（终端用：`$ 完整命令`），与输出共用一个框 */
   expandedHeader?: ReactNode;
   /** 打开右侧面板；有输出时是行尾悬浮小按钮，无输出时整行即此动作 */
@@ -319,6 +322,7 @@ export const ToolRow: FC<ToolRowProps> = ({
   failed,
   output,
   expandedContent,
+  autoOpenOnRun = true,
   expandedHeader,
   onOpenPanel,
   showMeta = true,
@@ -350,7 +354,7 @@ export const ToolRow: FC<ToolRowProps> = ({
   // 状态落一帧再翻 open——Base UI 对"挂载时就是开着"的面板会抑制高度动画
   // （shouldPreventMountAnimation），直接就位是一帧内的硬跳（消息瞬间拉高）；
   // 晚一帧（layout effect，绘制前完成，看不到收起帧）才拿到 0→内容高度的动画
-  const autoOpen = running === true && canExpand;
+  const autoOpen = autoOpenOnRun && running === true && canExpand;
   const [autoArmed, setAutoArmed] = useState(false);
   useLayoutEffect(() => {
     if (autoOpen && !autoArmed) setAutoArmed(true);
@@ -443,19 +447,18 @@ export const ToolRow: FC<ToolRowProps> = ({
   ) : null;
 
   // 展开框：顶部可选命令行（$ 完整命令）+ 下方输出；样式对齐运行中的滚动
-  // 预览（灰底无边框），输出限高折叠（内部滚动），命令行常驻
+  // 预览（灰底无边框），输出限高折叠（内部滚动），命令行常驻（超长时自带
+  // 「展开命令」内层折叠，见 CommandHeaderBlock）
   const outputBox = (
     <div className="bg-background border rounded-md px-3 py-2 font-mono text-xs leading-relaxed">
       {expandedHeader ? (
-        <div className="text-foreground/90 break-all whitespace-pre-wrap">
-          {expandedHeader}
-        </div>
+        <CommandHeaderBlock>{expandedHeader}</CommandHeaderBlock>
       ) : null}
       {output ? (
         <pre
           className={cn(
             "max-h-40 overflow-auto whitespace-pre-wrap",
-            expandedHeader && "mt-2  pt-2",
+            expandedHeader && "border-border/40 mt-2 border-t pt-2",
             failed ? "text-destructive" : "text-muted-foreground",
           )}
         >
@@ -466,20 +469,19 @@ export const ToolRow: FC<ToolRowProps> = ({
   );
 
   // 运行中的实时视口：命令行常驻（别被输出滚走——运行中行上不显示命令，这里
-  // 是唯一提示），输出区底部吸附跟最新一行；结束后换回可自由回看的静态框
+  // 是唯一提示；同样限 3 行、超出可单独展开），输出区底部吸附跟最新一行；
+  // 结束后换回可自由回看的静态框
   const liveBox =
     expandedHeader || output ? (
       <div className="bg-background border rounded-md px-3 py-2 font-mono text-xs leading-relaxed">
         {expandedHeader ? (
-          <div className="text-foreground/90 break-all whitespace-pre-wrap">
-            {expandedHeader}
-          </div>
+          <CommandHeaderBlock>{expandedHeader}</CommandHeaderBlock>
         ) : null}
         {output ? (
           <ScrollingText
             className={cn(
               "max-h-40 whitespace-pre-wrap",
-              expandedHeader && "mt-2 pt-2",
+              expandedHeader && "border-border/40 mt-2 border-t pt-2",
               failed ? "text-destructive" : "text-muted-foreground",
             )}
           >
@@ -591,6 +593,57 @@ export const ToolRow: FC<ToolRowProps> = ({
         </span>
       </div>
     </div>
+  );
+};
+
+/** 展开框顶部的命令行容器：默认只露 3 行，超出时给「展开命令/收起命令」——
+ *  多行 heredoc、拼接的 rg/find 长命令不再把整个框撑高、把输出挤到视口外；
+ *  命令这一层折叠与下方输出互相独立（输出自己限高滚动）。
+ *  是否超长按高度实测（命令折行数随窗口宽度变，字数阈值不准）：收起态量
+ *  scrollHeight 与 clientHeight 的差；展开态两者必然相等、量不出结论，所以
+ *  展开后沿用收起时的判定，开关才不会自己消失、收不回去。 */
+const CommandHeaderBlock: FC<{ children: ReactNode }> = ({ children }) => {
+  const [open, setOpen] = useState(false);
+  const [clipped, setClipped] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (open) return;
+    const el = ref.current;
+    if (!el) return;
+    const measure = () => setClipped(el.scrollHeight - el.clientHeight > 1);
+    measure();
+    // 依赖 children：命令流式增长时高度可能被 clamp 吃掉、容器尺寸不变，
+    // 只靠 ResizeObserver 会漏掉"从 3 行涨到 4 行"这一步
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [open, children]);
+
+  return (
+    <>
+      <div
+        ref={ref}
+        className={cn(
+          "text-foreground/90 break-all whitespace-pre-wrap",
+          !open && "line-clamp-3",
+        )}
+      >
+        {children}
+      </div>
+      {open || clipped ? (
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen((v) => !v)}
+          className="text-muted-foreground hover:text-foreground mt-1 inline-flex cursor-pointer items-center gap-1 font-sans text-3xs transition-colors"
+        >
+          {open ? "收起命令" : "展开命令"}
+          <ChevronDownIcon
+            className={cn("size-3 transition-transform", open && "rotate-180")}
+          />
+        </button>
+      ) : null}
+    </>
   );
 };
 
@@ -2129,6 +2182,7 @@ const RunCodeToolUI: ToolCallMessagePartComponent = ({
       badge={<RunCodeStatusPips calls={calls} />}
       running={running}
       failed={failed}
+      autoOpenOnRun={false}
       expandedContent={
         <RunCodeExpanded
           code={code}

@@ -1,9 +1,8 @@
 "use client";
 
-import { useId, useRef, useState, type FC } from "react";
+import { useRef, useState, type FC } from "react";
 import { ArrowUpIcon, LoaderCircleIcon } from "lucide-react";
 import { useT } from "@/lib/i18n";
-import { useModelDisplayName } from "@/lib/pi/pi-models";
 import {
   sendSubagentMessage,
   type SubagentRunState,
@@ -47,13 +46,9 @@ const SendButton: FC<{
 export const SubagentComposer: FC<{ run: SubagentRunState }> = ({ run }) => {
   const t = useT();
   const [text, setText] = useState("");
-  // 本次委派实际使用的模型（快照/绑定带回）：发送键左侧只读展示——
-  // 子代理模型由定义固定，不可在此切换
-  const modelLabel = useModelDisplayName(run.modelId);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | undefined>();
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const hintId = useId();
   const expired = run.expired;
   const running = run.status === "running";
   // 终态但没留下历史 = 续聊只会凭空重开（模型看不到之前做过什么），
@@ -83,10 +78,6 @@ export const SubagentComposer: FC<{ run: SubagentRunState }> = ({ run }) => {
     }
   };
 
-  const hint = running
-    ? "发送后将在子智能体下一步送达"
-    : "发送将以此会话的上下文继续运行";
-
   // 终态但无存档 / 记录已过期：不摆一个发不出去的输入框，直接说明无法续聊
   if (expired || (!running && cannotResume)) {
     return (
@@ -106,19 +97,12 @@ export const SubagentComposer: FC<{ run: SubagentRunState }> = ({ run }) => {
 
   return (
     <div className="px-3 py-2">
-      {/* 提示挪到卡片上方一行小字（底栏只留发送键，与主 Composer 的底栏
-          分工一致）；卡内不再放说明文案。面板里没有 --thread-max-width 时
-          回退主对话默认宽度，窄面板下自然收缩 */}
+      {/* 卡内不放说明文案：底栏只留发送键，与主 Composer 的分工一致；
+          面板里没有 --thread-max-width 时回退主对话默认宽度，窄面板下自然收缩 */}
       <div className="mx-auto w-full max-w-[var(--thread-max-width,52.5rem)]">
-        <p
-          id={hintId}
-          className="text-muted-foreground mb-1 px-1 text-[0.6875rem] leading-4"
-        >
-          {hint}
-        </p>
         {/* 与搜索框同一产品要求：聚焦不显示 focus ring/边框高亮（光标即提示） */}
         <div
-          className="cursor-text rounded-[var(--composer-radius,var(--radius-xl,1rem))] border border-border bg-background p-2 shadow-[0_2px_12px_rgb(0_0_0/0.06),0_1px_2px_rgb(0_0_0/0.04)]"
+          className="cursor-text rounded-[var(--composer-radius,24px)] border border-(--composer-hairline) bg-background p-[7px_6px_9px] shadow-[0_1px_1px_rgb(0_0_0/0.03)] focus-within:border-(--composer-hairline-focus)"
           onClick={() => inputRef.current?.focus()}
         >
           <textarea
@@ -129,20 +113,12 @@ export const SubagentComposer: FC<{ run: SubagentRunState }> = ({ run }) => {
             disabled={sending}
             rows={1}
             aria-label="给子智能体发送消息"
-            aria-describedby={hintId}
             placeholder={running ? "插话给子智能体…" : "继续对话…"}
-            className="placeholder:text-muted-foreground max-h-48 min-h-14 w-full resize-none bg-transparent px-2 py-1 text-base leading-6 outline-none [field-sizing:content] disabled:opacity-50"
+            className="placeholder:text-(--placeholder) max-h-48 min-h-11 w-full resize-none bg-transparent px-2 py-1 text-[0.9375rem] leading-6 outline-none [field-sizing:content] disabled:opacity-50"
           />
-          <div className="mt-0.5 flex items-center gap-2">
-            {modelLabel ? (
-              <span
-                className="text-muted-foreground min-w-0 truncate text-xs"
-                title={run.modelId}
-              >
-                {modelLabel}
-              </span>
-            ) : null}
-            <span className="min-w-0 flex-1" />
+          {/* 底栏只留发送键：模型名移到 RunHeader 第二行（与轮次/工具调用同级），
+              不再和发送键挤在一行 */}
+          <div className="mt-[18px] flex items-center justify-end">
             <SendButton
               sending={sending}
               disabled={sending || !text.trim()}

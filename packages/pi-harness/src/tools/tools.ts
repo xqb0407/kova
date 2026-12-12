@@ -808,6 +808,19 @@ export function buildTools(
       return undefined;
     }
   })();
+  // 截图类工具的下发门（browser_shot / screenshot）：模型明确看不了图时，图片
+  // 块会在请求侧被剥成一句"媒体已省略"（pi-ai transform-messages 的
+  // resolveImageCapability），模型既看不到像素也学不到东西，只会反复截。
+  // 判据与请求侧同源：supportsImage===null（自定义端点未声明）= 未知，不禁用；
+  // undefined 回退 input 里有没有 image。开了视觉辅助时图片会变成 imageId
+  // 占位、模型可再用 see_image 读回来，那条桥存在时截图仍然有意义，照常下发。
+  const modelSeesImages = (() => {
+    if (!mainModel) return true;
+    if (mainModel.supportsImage === null) return true;
+    if (typeof mainModel.supportsImage === "boolean") return mainModel.supportsImage;
+    return modelAcceptsImages(mainModel);
+  })();
+  const imagesReadable = modelSeesImages || getVisionToolConfig().enabled;
   // 条件注入（与记忆/视觉/浏览器同一原则：关闭 = 工具表里不存在）：
   // - MCP 网关：没有任何已启用服务器时不下发（避免白调一次拿空清单）
   // - 附加目录检索：项目没有附加目录时不下发
@@ -956,13 +969,13 @@ export function buildTools(
       ? buildBrowserTools(threadId).filter(
           (tool) =>
             tool.name !== "browser_shot" ||
-            getBrowserConfig().pixelShot,
+            (getBrowserConfig().pixelShot && imagesReadable),
         )
       : []),
     // 屏幕截图：执行转发 Rust 宿主（tool_exec.rs，macOS only），结果 image 块
     // 走正规投影链路上屏（image-parts.ts 闸门 + 前端 data-image 渲染）；
-    // 隐私硬要求，未显式开启时不注册。
-    ...(getBrowserConfig().screenShot ? [buildScreenshotTool(cwd)] : []),
+    // 隐私硬要求，未显式开启时不注册；模型看不了图时也不注册（见 imagesReadable）。
+    ...(getBrowserConfig().screenShot && imagesReadable ? [buildScreenshotTool(cwd)] : []),
     // 文生图（OpenAI 兼容 images 协议，见 imagegen-tool.ts）：开关关闭时不注册；
     // 开启但缺模型时保留工具，execute 内给出配置提示。
     ...(getImageGenConfig().enabled

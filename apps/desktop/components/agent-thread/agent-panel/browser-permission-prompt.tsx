@@ -30,6 +30,10 @@ const PERMISSION_LABELS: Record<string, string> = {
   "top-level-storage-access": "跨站存储",
   keyboardLock: "键盘锁定",
   fileSystem: "文件系统",
+  // agent 浏览器能力的站点级授权（P4）：键名与主进程 browser-debug-policy 一致
+  "agent.evaluate": "在该页面执行脚本（browser_evaluate）",
+  "agent.console": "读取该页面的控制台（browser_console）",
+  "agent.network": "读取该页面的网络请求（browser_network）",
 };
 
 const TIMEOUT_SECONDS = 20;

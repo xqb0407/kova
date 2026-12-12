@@ -7,13 +7,25 @@
  * - 打开 DevTools 前显式 release（同一 webContents 只能挂一个 debugger）；
  * - guest 崩溃先 detach（destroyed 后再碰 debugger 会 UAF）；
  * - 订阅 `Page.javascriptDialogOpening/Closed`，给 browser_dialog 提供状态；
+ * - attach 时顺带 `Network.enable`，把请求摘要喂给 browser-network.ts；
  * - 有未决 dialog 或在飞命令时不空闲释放。
  *
  * 只依赖传入的 host 对象，不 import electron，bun test 可用 fake 驱动。
  */
+import { recordNetworkEvent } from "./browser-network";
 
 const CDP_TIMEOUT_MS = 10_000;
-const IDLE_RELEASE_MS = 30_000;
+/** 空闲释放：0 = 不释放。
+ *  为什么不能省：JS dialog（alert/confirm/prompt）只有在 CDP attach 期间才能被
+ *  `Page.javascriptDialogOpening` 拦下；一旦 detach，Chromium 退回 Electron 原生
+ *  模态框——它盖在主窗口上并阻塞主进程，agent 打开的任何页面都能借此卡死界面
+ *  （实测表现为后续 IPC 抛 "UnknownVizError"）。因此 guest 存活期间保持 attach，
+ *  guest 销毁时统一 detachCdp。 */
+const IDLE_RELEASE_MS = 0;
+/** dialog 无人处理时的自动放行等待。必须明显长于 CDP_TIMEOUT_MS：触发 dialog 的
+ *  Runtime.evaluate 会挂到 CDP 超时才把控制权还给调用方，模型要在这个窗口里看到
+ *  dialog 状态并调 browser_dialog；自动放行只做"彻底没人管"的兜底。 */
+const DIALOG_AUTO_DISMISS_MS = 120_000;
 const RELEASE_WAIT_MS = 2_000;
 
 /** 用类型而不是错误文案判断超时：页面/命令自己抛出的 "timed out" 不应触发
@@ -56,6 +68,8 @@ export interface CdpHostLike {
 interface CdpState {
   attached: boolean;
   idleTimer: ReturnType<typeof setTimeout> | null;
+  /** dialog 无人处理时的自动放行定时器（见 DIALOG_AUTO_DISMISS_MS） */
+  dialogTimer: ReturnType<typeof setTimeout> | null;
   inFlight: number;
   queue: Promise<unknown>;
   dialog: BrowserDialogInfo | null;
@@ -80,6 +94,7 @@ function stateFor(host: CdpHostLike): CdpState {
     inFlight: 0,
     queue: Promise.resolve(),
     dialog: null,
+    dialogTimer: null,
     onMessage: null,
   };
   states.set(host, state);
@@ -108,6 +123,11 @@ function wireDialogEvents(host: CdpHostLike, state: CdpState): void {
     }
   }
   const onMessage = (_event: unknown, method: string, params: unknown): void => {
+    // 网络摘要（P2）：只留 method/url/status/耗时/失败原因，见 browser-network.ts
+    if (method.startsWith("Network.")) {
+      recordNetworkEvent(host, method, params);
+      return;
+    }
     if (method === "Page.javascriptDialogOpening") {
       const data = (params ?? {}) as {
         type?: string;
@@ -121,8 +141,29 @@ function wireDialogEvents(host: CdpHostLike, state: CdpState): void {
           ? { defaultPrompt: data.defaultPrompt }
           : {}),
       };
+      // 没人处理（模型没调 browser_dialog、用户也没点）时自动按"取消"放行，
+      // 否则页面会一直停在对话框上，后续动作全部超时
+      if (state.dialogTimer) clearTimeout(state.dialogTimer);
+      state.dialogTimer = setTimeout(() => {
+        state.dialogTimer = null;
+        if (!state.dialog) return;
+        try {
+          void host.debugger
+            .sendCommand("Page.handleJavaScriptDialog", { accept: false })
+            .catch(() => {
+              /* 会话已断开：忽略 */
+            });
+        } catch {
+          /* 已 detach：忽略 */
+        }
+      }, DIALOG_AUTO_DISMISS_MS);
+      state.dialogTimer.unref?.();
     } else if (method === "Page.javascriptDialogClosed") {
       state.dialog = null;
+      if (state.dialogTimer) {
+        clearTimeout(state.dialogTimer);
+        state.dialogTimer = null;
+      }
     }
   };
   state.onMessage = onMessage;
@@ -130,6 +171,8 @@ function wireDialogEvents(host: CdpHostLike, state: CdpState): void {
 }
 
 function scheduleIdleRelease(host: CdpHostLike, state: CdpState): void {
+  // 常驻 attach（见 IDLE_RELEASE_MS 的注释）：这里不再安排 detach
+  if (IDLE_RELEASE_MS <= 0) return;
   if (state.idleTimer) clearTimeout(state.idleTimer);
   state.idleTimer = null;
   // 有未决 dialog 时不释放：detach 会把 dialog 的生命周期和事件一起丢掉。
@@ -197,6 +240,10 @@ export async function ensureCdp(host: CdpHostLike): Promise<void> {
     // Page 域 enable 是 per-session 的：每次 re-attach 都要重放，否则
     // dialog 事件黑洞、getDialog 恒 null。
     await rawSend(host, "Page.enable");
+    // Network 域同理会随 detach 失效：在这里开，动作期间发生的请求才留得下摘要
+    // （browser_network 要回答的是"刚才这次提交为什么失败"）。失败不致命——
+    // 拿不到网络视图，其余能力照常。
+    await rawSend(host, "Network.enable").catch(() => undefined);
   } catch (err) {
     detachCdp(host);
     throw new Error(`browser CDP Page.enable failed: ${String((err as Error)?.message ?? err)}`);
@@ -318,6 +365,8 @@ export function detachCdp(host: CdpHostLike): void {
   if (!state) return;
   if (state.idleTimer) clearTimeout(state.idleTimer);
   state.idleTimer = null;
+  if (state.dialogTimer) clearTimeout(state.dialogTimer);
+  state.dialogTimer = null;
   if (state.onMessage) {
     try {
       host.debugger.removeListener("message", state.onMessage);
@@ -359,15 +408,30 @@ export async function handlePendingDialog(
 ): Promise<void> {
   const state = states.get(host);
   if (!state?.dialog) {
-    throw new Error("no JavaScript dialog is currently open");
+    throw new Error(
+      "no JavaScript dialog is currently open (alert/confirm raised during agent actions are " +
+        "auto-dismissed by the host without any window — check the notes in browser_state; " +
+        "only prompt/beforeunload-style dialogs stay pending)",
+    );
   }
   // 不走 sendCdp：触发 dialog 的 Runtime.evaluate 会一直挂起并占着队首，
   // handle 若排在其后会白等 CDP_TIMEOUT_MS（实测 CDP 本身允许 evaluate
   // 挂起时并发处理 dialog）。dialog 处理必须插队。
-  await sendNow(host, state, "Page.handleJavaScriptDialog", {
-    accept,
-    ...(promptText !== undefined ? { promptText } : {}),
-  });
+  try {
+    await sendNow(host, state, "Page.handleJavaScriptDialog", {
+      accept,
+      ...(promptText !== undefined ? { promptText } : {}),
+    });
+  } catch (err) {
+    // 弹窗已经没了（页面重挂/已处理/Chromium 侧本就未开）：清掉陈旧状态，
+    // 给一句能指导下一步的话，而不是把 CDP 的 UnknownVizError 原样抛给上层。
+    state.dialog = null;
+    throw new Error(
+      `the dialog is already gone (handled elsewhere, or the page was replaced mid-flight): ${String(
+        (err as Error)?.message ?? err,
+      )}`,
+    );
+  }
   state.dialog = null;
   // sendNow 的 finally 里 dialog 还没清空，scheduleIdleRelease 会直接跳过；
   // 这里补一次，否则 click 触发的弹窗处理完可能一直保持 attach。

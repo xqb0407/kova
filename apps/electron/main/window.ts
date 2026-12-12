@@ -2,7 +2,7 @@
  * 主窗口创建（对齐 旧桌面壳配置 windows[0] + gpu.rs create_windows +
  * lib.rs on_page_load 首帧显窗 + 5s 兜底 show）。
  */
-import { BrowserWindow, shell } from "electron";
+import { BrowserWindow, shell, systemPreferences } from "electron";
 import { onHiddenToTray } from "./tray";
 import { join } from "node:path";
 import { trackWindow } from "./ipc";
@@ -90,6 +90,52 @@ export function createMainWindow(devUrl: string | null): BrowserWindow {
       win.webContents.send("kova-event", { event: "window-resized", payload: { width: b.width, height: b.height } });
     }
   });
+
+  // 语音输入需要麦克风：只对应用自身页面放行 `media`（且仅 audio），
+  // 其它权限维持默认放行（通知/全屏/剪贴板等不经过这里时行为不变）。
+  // 面板内置浏览器走独立 partition（browser-permissions 另有一套站点策略），
+  // 不会吃到这条规则。macOS 首次使用由系统 TCC 弹授权框。
+  const ownOrigin = devUrl ? new URL(devUrl).origin : "kova://app";
+  const isOwnPage = (url: string | undefined): boolean => {
+    try {
+      const parsed = new URL(url ?? "");
+      return devUrl
+        ? parsed.origin === ownOrigin
+        : parsed.protocol === "kova:" && parsed.hostname === "app";
+    } catch {
+      return false;
+    }
+  };
+  win.webContents.session.setPermissionRequestHandler(
+    (contents, permission, callback, details) => {
+      if (permission !== "media") {
+        callback(true);
+        return;
+      }
+      const mediaTypes =
+        (details as { mediaTypes?: readonly string[] })?.mediaTypes ?? [];
+      const wantsAudio = mediaTypes.length === 0 || mediaTypes.includes("audio");
+      const allowed = wantsAudio && isOwnPage(details?.requestingUrl);
+      if (!allowed) {
+        callback(false);
+        return;
+      }
+      if (process.platform === "darwin") {
+        void systemPreferences
+          .askForMediaAccess("microphone")
+          .then((granted) => callback(granted))
+          .catch(() => callback(false));
+        return;
+      }
+      callback(true);
+    },
+  );
+  win.webContents.session.setPermissionCheckHandler(
+    (contents, permission, requestingOrigin) => {
+      if (permission !== "media") return true;
+      return isOwnPage(requestingOrigin);
+    },
+  );
 
   // Windows/macOS：关窗 = 收进托盘（Headless v1 统一语义，⌘Q/托盘退出走
   // __quitting）；macOS 保留 Dock 图标，点 Dock 经 activate → focusMainWindow 唤回。

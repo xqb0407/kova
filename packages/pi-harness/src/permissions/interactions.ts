@@ -14,7 +14,16 @@ import {
   resolveQuestionAnswer,
   type QuestionAnswerItem,
 } from "../tools/question-tools";
-import { settleInteraction } from "../sessions/pending-interactions";
+import {
+  getInteraction,
+  settleInteraction,
+} from "../sessions/pending-interactions";
+import {
+  continueStalePlanApproval,
+  type PlanApprovalDispatch,
+} from "../sessions/plan-approval-recovery";
+import { planExitPayloadOf } from "../sessions/plan-approval";
+import { isTurnBusy } from "../sessions/prompt-queue";
 
 export type ToolConfirmInput = {
   threadId: string;
@@ -32,8 +41,18 @@ export function parseRememberScope(value: unknown): McpRememberScope | undefined
   return value === "session" || value === "project" || value === "user" ? value : undefined;
 }
 
-/** 逐工具审批结算；陈旧条目走 settleInteraction 只落行解禁（同 interactive.ts 旧路径） */
-export async function applyToolConfirm(input: ToolConfirmInput): Promise<void> {
+/**
+ * 逐工具审批结算。live 条目唤醒挂起 Promise（同轮继续）；陈旧条目（重启/驱逐后
+ * 无活 Promise）落行解禁，并额外处理 plan_exit——它的结算语义本身就是给模型的
+ * 输入（批准=实施、拒绝理由=修订），必须补进上下文并续跑，否则决定会丢，
+ * 下一次物化还会把这条 plan_exit 当成 interrupted 工具调用。
+ * 普通工具审批的陈旧条目只落行：重启后点一下卡片不应该自动重放副作用工具。
+ */
+export async function applyToolConfirm(
+  input: ToolConfirmInput,
+  /** 仅测试注入续跑派发；生产走 protocol 的 dispatchPrompt */
+  deps: { dispatchPrompt?: PlanApprovalDispatch } = {},
+): Promise<void> {
   const approvalId = input.approvalId;
   const approved = input.approved;
   const remember = input.remember === true;
@@ -41,10 +60,23 @@ export async function applyToolConfirm(input: ToolConfirmInput): Promise<void> {
     typeof input.reason === "string" ? input.reason.trim().slice(0, 4000) : "";
   if (resolveMcpApproval(approvalId, approved, remember, input.rememberScope)) return;
   const run = await resolveSession(input.threadId, input.sessionId);
-  if (!resolveToolApproval(run, approvalId, approved, remember, reason)) {
-    if (!settleInteraction(approvalId, approved ? "approved" : "denied")) {
-      throw new Error(`no pending tool approval: ${approvalId}`);
-    }
+  if (resolveToolApproval(run, approvalId, approved, remember, reason)) return;
+  // 结算前取载荷（settleInteraction 会删台账条目）
+  const stale = getInteraction(approvalId);
+  const stalePlanExit = planExitPayloadOf(stale);
+  // 忙轮保护：陈旧 plan_exit 的决策不能静默丢。起轮时的
+  // settleStalePlanApprovals 已覆盖「先发消息再点卡」的正常路径；这里只拦
+  // 竞态窗口，保持台账与卡片（前端本地移除后，下次 list_pending 会重新拉回）。
+  if (stalePlanExit && isTurnBusy(run.threadId)) {
+    throw new Error(
+      "no pending tool approval: plan approval is waiting for the current turn to finish",
+    );
+  }
+  if (!settleInteraction(approvalId, approved ? "approved" : "denied")) {
+    throw new Error(`no pending tool approval: ${approvalId}`);
+  }
+  if (stalePlanExit) {
+    await continueStalePlanApproval(run, stale!, { approved, reason }, deps);
   }
 }
 

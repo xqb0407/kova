@@ -240,9 +240,10 @@ if (!gotLock) {
     // GPU 特性/设备留痕：3D/WebGL 页面卡顿靠这行区分「驱动回退到软件渲染」与
     // 「主进程同步阻塞」。异步读，不挡启动。
     void logGpuStatus();
-    // 主密钥必须在 ready 之后初始化（Linux safeStorage 依赖 ready），且要早于
-    // 任何会 encrypt/decrypt 的 IPC/命令注册。迁移把历史明文行原地加密。
-    initSecretCipher();
+    // 主密钥必须在 ready 之后初始化（safeStorage 异步 API 同样要求 ready），且要
+    // await 完成后再迁移/注册 IPC——否则 encrypt/decrypt 会拿到未就绪的密钥。
+    // 迁移把历史明文行原地加密。
+    await initSecretCipher();
     if (isSecretCipherReady()) {
       try {
         const migrated = migrateSecretsToEncrypted(getDb(), encrypt);

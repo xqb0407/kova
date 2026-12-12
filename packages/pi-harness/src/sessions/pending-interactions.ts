@@ -130,6 +130,11 @@ export function settleInteraction(
   return true;
 }
 
+/** 按 id 读未结算条目（结算前取载荷用；结算后即删，返回 undefined）。 */
+export function getInteraction(interactionId: string): PendingInteraction | undefined {
+  return byId.get(interactionId)?.interaction;
+}
+
 /** 会话的未结算交互清单（list_pending 应答 / isEvictable 判定共用） */
 export function listPendingForSession(sessionId: string): PendingInteraction[] {
   return [...byId.values()]

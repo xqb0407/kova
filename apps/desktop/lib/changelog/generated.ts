@@ -4,6 +4,52 @@ import type { ChangelogEntry } from "./types";
 
 export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
   {
+    "version": "1.3.5",
+    "date": "2026-12-12",
+    "intro": null,
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "语音输入（听写 / 语音转文字）：输入框麦克风按钮、实时波形与边说边出字，能量 VAD 按句切分；支持本地开源模型（Qwen3-ASR / SenseVoice / Dolphin / Whisper Base+Tiny）与 OpenAI 兼容远程接口（OpenAI / Groq / SiliconFlow / 自定义端点），设置页可下载/切换模型、配置下载镜像与 Key、测试转写；麦克风权限仅对自身页面放行，远程 Key 走加密凭据存储",
+          "侧栏「可继续」徽标：提示存在可恢复中断的会话（排队输入/挂起审批等），30 天窗口；点进会话仍走原有恢复链路",
+          "会话顶栏「打开方式」：按上次选择打开项目目录或任务产物目录，chevron 可选择文件管理器与已安装编辑器；远程工作区/未解析目录不显示",
+          "空态墨水背景：跨画布共享的动态墨水交互，并收紧空会话消息组底部间距",
+          "内置浏览器面板补齐日常操作：「⋯」菜单（页内查找与 ⌘F/⌘G、打印、复制链接、系统浏览器打开、缩放、设备工具栏、控制台、开发者工具、截图进对话、清浏览数据）、Codex 风格空态与多标签切换",
+          "「设置 → 浏览器」页：站点授权列表（会话内临时授权可单独撤销）、已存密码管理、从 Chrome / Edge / Brave 导入 Cookie 与密码、像素截图与浏览器驱动开关",
+          "浏览器调试面：标签列表/新建/关闭/聚焦，控制台与网络请求观测，用系统钥匙串里已存的密码登录当前站点"
+        ]
+      },
+      {
+        "title": "Changed",
+        "items": [
+          "Electron 升级至 45.7.0（Chromium 156 / Node 24.23）：合入 4 个 Chromium 大版本的上游修复，IPC 分发与原生调用开销降低；最低系统仍为 macOS 13",
+          "凭据存储迁移到 Electron 异步 safeStorage API：兼容旧版写入的 `master.key.safe`，并支持系统钥匙串密钥轮换后的自动重包裹",
+          "输入卡视觉更新：24px 圆角、发丝描边、银灰晨雾流光、灰阶占位符与圆形停止键；子智能体输入卡同步，委派模型名移到运行头部",
+          "工具行超长命令默认折叠 3 行，可展开/收起，长 heredoc 不再把输出挤出视口",
+          "收件箱批量勾选改为 16px 行内复选框，进出批量模式时类型图标不再横移",
+          "浏览器面板的页面截图改为直接进入对话输入框当附件，不再下载到磁盘",
+          "`agent.evaluate` 的站点授权不再因「自动化进行中」被自动放行，agent 动作一律走站点询问",
+          "run_code 卡片折叠重构：运行中不再自动展开，脚本与输出默认收起（多段共用一个限高滚动框），输入卡底部工作区选择栏恢复灰底",
+          "聊天里的 http(s) 链接默认在内置浏览器新标签打开（⌘/Ctrl/Shift/Alt 或中键仍交给系统浏览器）；文件预览、设置里的 Markdown 预览与收件箱/市场等非对话页回退系统浏览器，面板挂不出来时不再点击无反应"
+        ]
+      },
+      {
+        "title": "Fixed",
+        "items": [
+          "ACP `initialize` 的 `agentInfo.version` 改为报告真实应用版本，不再输出过期的 `1.1.25-preview`；同时记录客户端协议版本，协议仍为 ACP v1",
+          "插件 MCP 定义含无法展开的占位符（如无工作区时的 `${WORKSPACE}`）时不再以字面量路径拉起 server，避免在 sidecar 目录生成伪运行时文件",
+          "重启后陈旧 `plan_exit` 审批的批准/拒绝决定会补落为 toolResult：批准立即实施、拒绝留在 plan 修订、无意见按停止；新轮/abort 结算遗留卡片，避免残缺序列发给 provider",
+          "修正跨域 iframe 内的点击落在顶层文档（顶层没有该 ref 即报 stale，同构元素则点错）：现在保留帧前缀并在子帧内执行",
+          "修正多标签下省略 `tabId` 会跳回第一个浏览器标签，改为优先复用当前活动标签",
+          "agent 动作期间页面的 alert/confirm 不再弹出原生弹窗：主机代答（confirm 返回 false）并在 `browser_state` 与快照头部留痕",
+          "修正站点权限存储在初始化期间写入被覆盖的竞态；切到「每次询问」时同步撤销会话内临时授权；授权弹窗期间页面跳转不再把批准用到新 origin",
+          "导入 Cookie/密码时钥匙串只读一次并改用异步调用，主进程不再被系统授权弹窗阻塞；网络/控制台/标签输出统一截断超长 URL"
+        ]
+      }
+    ]
+  },
+  {
     "version": "1.3.4",
     "date": "2026-12-11",
     "intro": null,
@@ -753,6 +799,52 @@ export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
 ];
 
 export const CHANGELOG_ENTRIES_EN: readonly ChangelogEntry[] = [
+  {
+    "version": "1.3.5",
+    "date": "2026-12-12",
+    "intro": null,
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "Voice input (dictation / speech-to-text): microphone button in the composer, live waveform and as-you-speak transcription with energy-based VAD sentence splitting; local open models (Qwen3-ASR / SenseVoice / Dolphin / Whisper Base+Tiny) or OpenAI-compatible remote endpoints (OpenAI / Groq / SiliconFlow / custom), with model download/selection, mirror, API key and test controls in Settings; microphone permission is limited to the app's own pages and remote keys use encrypted credential storage",
+          "\"Continue\" badge in the sidebar for sessions with recoverable interruptions (queued input / pending approval, etc.), 30-day window; opening a session still uses the existing recovery path",
+          "\"Open with\" button in the session header: opens the project or task-artifact directory using the last choice; the chevron lists file managers and installed editors; hidden for remote or unresolved workspaces",
+          "Empty-state ink field: shared dynamic ink interaction across canvases, with tighter empty-session spacing",
+          "Built-in browser panel gains day-to-day controls: a single \"⋯\" menu (find in page with ⌘F/⌘G, print, copy link, open in system browser, zoom, device toolbar, console, devtools, screenshot into the chat, clear browsing data), a Codex-style empty state and multi-tab switching",
+          "New \"Settings → Browser\" page: site-authorization list (with per-session grants revocable separately), saved-password management, Cookie/password import from Chrome / Edge / Brave, and pixel-screenshot / browser-driver toggles",
+          "Browser debugging surface: tab list/create/close/focus, console and network observation, and signing in with a password already stored in the system keychain"
+        ]
+      },
+      {
+        "title": "Changed",
+        "items": [
+          "Upgraded Electron to 45.7.0 (Chromium 156 / Node 24.23): picks up upstream fixes from four Chromium majors and reduces IPC dispatch / native call overhead; the minimum OS remains macOS 13",
+          "Credential storage now uses Electron's async safeStorage API: existing `master.key.safe` files remain readable and keychain key rotation is handled by re-wrapping the master key",
+          "Composer visual refresh: 24px radius, hairline border, misty shimmer, muted placeholder and a round stop button; the subagent composer follows suit and the delegated model name moves to the run header",
+          "Long tool commands collapse to 3 lines by default with expand/collapse; long heredocs no longer push output out of view",
+          "Inbox bulk selection uses an inline 16px checkbox; type icons no longer shift when entering or leaving bulk mode",
+          "Page screenshots from the browser panel now go straight into the composer as attachments instead of being downloaded",
+          "`agent.evaluate` site authorization is no longer auto-granted while \"an automation is running\"; agent actions always ask per site",
+          "`run_code` card folding reworked: it no longer auto-expands while running; script and output stay collapsed by default (multiple segments share one height-limited scroll box), and the composer's workspace bar regains its gray background",
+          "Chat http(s) links open in a new built-in-browser tab by default (⌘/Ctrl/Shift/Alt or middle-click still hands off to the system browser); file previews, Markdown previews in Settings and non-chat views such as Inbox / Marketplace fall back to the system browser, so clicks are no longer dead when the panel is unavailable"
+        ]
+      },
+      {
+        "title": "Fixed",
+        "items": [
+          "ACP `initialize` now reports the real app version in `agentInfo.version` instead of the stale `1.1.25-preview`, and logs the client protocol version; the protocol remains ACP v1",
+          "Plugin MCP definitions with unexpanded placeholders (such as `${WORKSPACE}` without a workspace) no longer spawn servers using the literal path, avoiding pseudo runtime files under the sidecar directory",
+          "Stale `plan_exit` approvals after a restart now persist their approve/reject decision as a toolResult: approve takes effect immediately, reject stays in plan revision, and no comment counts as stop; new turns / aborts settle leftover cards so incomplete sequences are not sent to the provider",
+          "Clicks inside cross-origin iframes used to run in the top document (stale ref when the top document lacks it, wrong element when an identical one exists); the frame prefix is now kept and the click runs inside the frame",
+          "Omitting `tabId` no longer jumps back to the first browser tab; the active tab is preferred",
+          "Page alert/confirm no longer opens a native window while an agent is driving the page: the host answers it (confirm returns false) and leaves a note in `browser_state` and the snapshot header",
+          "Site-permission writes made while the store was initializing were lost; the \"ask every time\" switch now also revokes session grants; a navigation during the auth prompt no longer applies the approval to a different origin",
+          "Cookie/password import reads the keychain once and asynchronously, so the main process is no longer blocked by the system prompt; network/console/tab output truncates oversized URLs"
+        ]
+      }
+    ]
+  },
   {
     "version": "1.3.4",
     "date": "2026-12-11",
