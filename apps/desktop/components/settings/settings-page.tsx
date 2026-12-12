@@ -13,6 +13,7 @@ import { FluidHoverRow } from "@/components/fluid-hover-row";
 import { WindowControls } from "@/components/window-controls";
 import {
   ArchiveIcon,
+  AppWindowIcon,
   BellIcon,
   BotIcon,
   BoxesIcon,
@@ -41,6 +42,7 @@ import {
 import { GeneralSettings } from "./components/general-settings";
 import { NotificationsSettings } from "./components/notifications-settings";
 import { AgentConfigSettings } from "./components/agent-config-settings";
+import { BrowserSettings } from "./components/browser-settings";
 import { WebSearchSettings } from "./components/websearch-settings";
 import { VoiceSettings } from "./components/voice-settings";
 import { AccessAccelSettings } from "./components/access-accel-settings";
@@ -107,6 +109,9 @@ const GROUPS: {
       { id: "models", labelKey: "settings.sections.models", icon: BoxesIcon },
       // 语音输入独立入口：本地开源模型下载与远程接口配置都在这一页
       { id: "voice", labelKey: "settings.sections.voice", icon: MicIcon },
+      // 浏览器：能力开关、登录态导入、数据清理与逐站点授权都在这一页
+      // （原来塞在智能体配置里，四个面挤一屏；独立成入口才对得上"我放开了多少"）
+      { id: "browser", labelKey: "settings.sections.browser", icon: AppWindowIcon },
       // 智能体配置：电脑控制（能碰本机哪些能力）与 AI 审查（自动动手前谁判风险）
       // 合在一页——两件事都只在回答"我放开了多少"，分成两个入口要拼两次才看得全。
       // 归「智能体」组而不是「系统」——授权的对象是 agent，不是这台机器
@@ -518,6 +523,7 @@ export const SettingsPage: FC<{
           {section === "inbox-sources" && <InboxSourcesSettings />}
           {section === "hooks" && <HooksSettings />}
           {section === "agent-config" && <AgentConfigSettings />}
+          {section === "browser" && <BrowserSettings />}
           {section === "uhp" && <UhpSettings />}
           {section === "websearch" && <WebSearchSettings />}
           {section === "voice" && <VoiceSettings />}

@@ -11,20 +11,31 @@ import {
 import {
   ArrowLeftIcon,
   ArrowRightIcon,
+  CameraIcon,
   CheckIcon,
   ChevronDownIcon,
+  ChevronUpIcon,
   CopyIcon,
   ExternalLinkIcon,
   GlobeIcon,
   Loader2Icon,
+  MoreHorizontalIcon,
   MousePointer2Icon,
+  PrinterIcon,
+  RotateCcwIcon,
   RotateCwIcon,
+  SearchIcon,
+  SettingsIcon,
   SmartphoneIcon,
   TerminalIcon,
+  Trash2Icon,
   WrenchIcon,
+  XIcon,
+  ZoomInIcon,
 } from "lucide-react";
 import { useAui } from "@assistant-ui/react";
 import { openExternal } from "@/lib/external-link";
+import { requestSettingsSection } from "@/lib/connector-nav";
 import { isResizing, onResizeSettled } from "@/lib/ui/resize-session";
 import { putElementRef } from "@/lib/element-refs";
 import { toast } from "@/components/ui/toast";
@@ -32,9 +43,22 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { updatePanelTabFor, type PanelTab } from "@/lib/panels/panel-tabs";
+import { withScheme } from "@/lib/panels/browser-url";
+import { useT } from "@/lib/i18n";
 import { isDesktop } from "@/lib/desktop-env";
 import { cn } from "@/lib/utils";
 import type { ElectronWebviewElement } from "@/types/electron-webview";
@@ -44,14 +68,15 @@ import {
 } from "./browser-device-toolbar";
 import { BrowserConsolePanel } from "./browser-console-panel";
 import { BrowserPermissionPrompt } from "./browser-permission-prompt";
+import { useAddAttachments } from "../use-add-attachments";
 
-/** 无协议输入补 https://;非法输入返回 null。file:// 放行（产物浏览器预览本地文件） */
+/** 无协议输入补 http/https（本地地址补 http，规则与空态同源，见 lib/panels/
+ *  browser-url）；非法输入返回 null。file:// 放行（产物浏览器预览本地文件） */
 function normalizeUrl(raw: string): string | null {
-  const t = raw.trim();
-  if (!t) return null;
-  const withScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(t) ? t : `https://${t}`;
+  const text = raw.trim();
+  if (!text) return null;
   try {
-    const u = new URL(withScheme);
+    const u = new URL(withScheme(text));
     if (
       u.protocol !== "http:" &&
       u.protocol !== "https:" &&
@@ -92,12 +117,12 @@ const desktopCore = () => import("@/desktop-bridge/core");
  * 默认面板就是 Elements/Styles），不摆重复项，改成独立的「控制台」。
  */
 const TOOLS_ITEMS = [
-  { kind: "pick", label: "选择元素", icon: MousePointer2Icon },
+  { kind: "pick", labelKey: "chat.agentPanel.browser.pickElement", icon: MousePointer2Icon },
   // 设备工具栏是**应用自己的**开关（不是 DevTools 的）：开=固定尺寸模式并显示
   // 设备行（预设/W×H/旋转/拖拽手柄），关=回自适应并收起整行
-  { kind: "device", label: "设备工具栏", icon: SmartphoneIcon },
-  { kind: "command", command: "console", label: "控制台", icon: TerminalIcon },
-  { kind: "command", command: "open", label: "开发者工具", icon: WrenchIcon },
+  { kind: "device", labelKey: "chat.agentPanel.browser.deviceToolbar", icon: SmartphoneIcon },
+  { kind: "command", command: "console", labelKey: "chat.agentPanel.browser.console", icon: TerminalIcon },
+  { kind: "command", command: "open", labelKey: "chat.agentPanel.browser.devtools", icon: WrenchIcon },
 ] as const;
 
 /** 设备工具栏默认档（开启时用；之后记住最后一次用过的尺寸） */
@@ -174,6 +199,7 @@ export const BrowserView: FC<{
   selected: boolean;
 }> = ({ tab, hidden = false, ownerThreadId, selected }) => {
   const initial = tab.url ? normalizeUrl(tab.url) : null;
+  const t = useT();
   const [url, setUrl] = useState<string | null>(initial);
   const [input, setInput] = useState(tab.url ?? "");
   const [loading, setLoading] = useState(false);
@@ -182,6 +208,8 @@ export const BrowserView: FC<{
   /** 页面元素拾取进行中（提示条 + 取消入口） */
   const [picking, setPicking] = useState(false);
   const aui = useAui();
+  /** 截图入对话：复用 composer 附件管线（类型校验 + 单条图片张数闸门） */
+  const { addFiles } = useAddAttachments();
   /** 视口模式（主进程为事实源，经 browser:viewport 事件同步；AI resize 同一状态） */
   const [vp, setVp] = useState<ViewportState>({
     mode: "fill",
@@ -190,6 +218,8 @@ export const BrowserView: FC<{
   });
   /** 设备舞台尺寸：算缩放比用（固定尺寸大于舞台时按比例缩小显示） */
   const stageRef = useRef<HTMLDivElement | null>(null);
+  /** 面板根节点：⌘F/⌘G 只在焦点落在这里面时接管（对话输入框不归浏览器管） */
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const [stage, setStage] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   /** 拖拽期间冻结的缩放（手放开置 null 回落到自动缩放） */
   const [dragScale, setDragScale] = useState<number | null>(null);
@@ -299,8 +329,16 @@ export const BrowserView: FC<{
       bindGuest();
       syncHistory();
     };
+    /** 同一标签内导航（点链接/重定向/回车）后，上一页的命中数不再有意义：
+     *  清零即可——查找条保持打开，用户按回车就会在新页面里重新查（不清查询，
+     *  免得用户刚输的词被导航吃掉）。跨标签的查找状态由下面的 tab.id 效应重置 */
+    const resetFindHits = () =>
+      setFindHits((hits) =>
+        hits.active === 0 && hits.total === 0 ? hits : { active: 0, total: 0 },
+      );
     const onStartLoad = () => {
       setLoading(true);
+      resetFindHits();
     };
     const onStopLoad = () => {
       setLoading(false);
@@ -315,6 +353,7 @@ export const BrowserView: FC<{
     const onNavigate = (e: Event) => {
       const u = String((e as unknown as { url?: string }).url ?? "");
       if (u) record(u);
+      resetFindHits();
       syncHistory();
     };
     const onTitle = (e: Event) => {
@@ -409,12 +448,15 @@ export const BrowserView: FC<{
             if (!payload?.name || payload.tabId !== tab.id) return;
             if (payload.state === "started") {
               toast.add({
-                title: `开始下载 ${payload.name}`,
+                title: t("chat.agentPanel.browser.downloadStarted", { name: payload.name }),
                 description: payload.path,
                 type: "info",
               });
             } else if (payload.state === "completed") {
-              toast.add({ title: `下载完成 ${payload.name}`, type: "success" });
+              toast.add({
+                title: t("chat.agentPanel.browser.downloadDone", { name: payload.name }),
+                type: "success",
+              });
             }
           },
         ),
@@ -442,11 +484,11 @@ export const BrowserView: FC<{
           const url = e.payload?.url ?? "";
           if (!url || url === "about:blank") return;
           toast.add({
-            title: "无法打开这个地址",
+            title: t("chat.agentPanel.browser.openFailedTitle"),
             description:
               /^file:/i.test(url)
-                ? "本地文件仅支持工作区、资料库或项目目录内的路径"
-                : `不支持的协议：${url.slice(0, 80)}`,
+                ? t("chat.agentPanel.browser.openFailedLocalFile")
+                : t("chat.agentPanel.browser.openFailedProtocol", { url: url.slice(0, 80) }),
             type: "warning",
           });
         }),
@@ -539,6 +581,214 @@ export const BrowserView: FC<{
     if (canOpenInBrowser) openExternal(pageUrl);
   };
 
+  /* ------------------------- 地址栏「⋯」菜单（仿 Chrome/Codex） -------------------------
+   * 这一层全是**渲染端就能做**的浏览器动作：页内查找、打印、缩放、截图都由
+   * `<webview>` 的公开方法完成；只有「清除浏览数据」要回主进程（session 清理
+   * 必须在主进程做，见 browser.ts 的 browserClearData）。 */
+
+  /** 缩放档位：菜单打开时从 webview 读回真实值（Chromium 按 origin 记忆） */
+  const [zoom, setZoom] = useState(1);
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
+  const [findHits, setFindHits] = useState<{ active: number; total: number }>({
+    active: 0,
+    total: 0,
+  });
+  const [confirmClearData, setConfirmClearData] = useState(false);
+
+  // 页内查找的结果计数：Electron 在 webview 上以 found-in-page 事件回 result
+  useEffect(() => {
+    const el = webviewRef.current;
+    if (!el || !isDesktop()) return;
+    const onFound = (event: Event) => {
+      const result = (event as unknown as {
+        result?: { activeMatchOrdinal?: number; matches?: number };
+      }).result;
+      setFindHits({ active: result?.activeMatchOrdinal ?? 0, total: result?.matches ?? 0 });
+    };
+    el.addEventListener("found-in-page", onFound);
+    return () => el.removeEventListener("found-in-page", onFound);
+  }, []);
+
+  /** 页内查找动作：空查询即清选区。只读 ref、只调 setState，引用恒定——
+   *  订阅类效应可以放心地把它排除在"会重跑"的原因之外 */
+  const runFind = useCallback((raw: string, forward = true, findNext = false) => {
+    const el = webviewRef.current;
+    if (!el) return;
+    const text = raw.trim();
+    if (!text) {
+      el.stopFindInPage("clearSelection");
+      setFindHits({ active: 0, total: 0 });
+      return;
+    }
+    el.findInPage(text, { forward, findNext });
+  }, []);
+
+  // ⌘F 打开查找条；⌘G / ⇧⌘G 前后跳（Chrome 同款）。
+  // 作用域必须收在"这个浏览器面板可见、且焦点在面板内"：所有浏览器 pane 都是常驻
+  // 挂载的，仅看 selected 的话，用户在对话输入框里按 ⌘F 也会被这里接走（连查的是
+  // 后台那个页面都不知道）。焦点在 webview 内部时事件不会冒泡到宿主文档，这里
+  // 收不到——要让页内按 ⌘F 也生效，得在主进程用 before-input-event 转发，另做。
+  useEffect(() => {
+    if (!isDesktop() || !selected || hidden) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey)) return;
+      const target = e.target as Node | null;
+      if (!target || !rootRef.current?.contains(target)) return;
+      const key = e.key.toLowerCase();
+      if (key === "f") {
+        e.preventDefault();
+        setFindOpen(true);
+        return;
+      }
+      if (key === "g" && findOpen && findQuery.trim().length > 0) {
+        e.preventDefault();
+        runFind(findQuery, !e.shiftKey, true);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [selected, hidden, findOpen, findQuery, runFind]);
+
+  // 切标签时收起查找条（旧查询属于旧页面）
+  useEffect(() => {
+    setFindOpen(false);
+    setFindQuery("");
+    setFindHits({ active: 0, total: 0 });
+  }, [tab.id]);
+
+  /** 主进程转发过来的页内 ⌘F/⌘G 需要读到的"最新查找状态"：
+   *  open = 查找条开着、query = 当前查询、live = 面板可见（常驻的隐藏 pane 不响应）。
+   *  在渲染后同步，供只订阅一次的监听回调读取。 */
+  const findStateRef = useRef({ open: false, query: "", live: false });
+  useEffect(() => {
+    findStateRef.current = { open: findOpen, query: findQuery, live: !hidden };
+  });
+
+  // 页内 ⌘F/⌘G：焦点在 webview 里时浏览器把它交给 guest，宿主文档收不到 window
+  // 事件，所以由主进程 before-input-event 拦下转发，这里按 webContentsId 认领。
+  //
+  // **只订阅一次**（依赖数组恒定）：listen() 是异步的，早先把 findOpen/findQuery
+  // 放进依赖，每敲一个字符 effect 就重跑一次，而 cleanup 执行时 unlisten 往往还没
+  // 赋值 → 旧监听注销不掉，快速输入/切面板就会残留多个监听、一次按键跑多次。现在
+  // 回调里读 findStateRef 取最新状态；alive 兜住晚到的 resolve（拿到的 unlisten
+  // 立刻注销，不留孤儿）。
+  useEffect(() => {
+    if (!isDesktop()) return;
+    let alive = true;
+    let unlisten: (() => void) | undefined;
+    import("@/desktop-bridge/event")
+      .then(({ listen }) =>
+        listen<{ webContentsId?: number; kind?: string }>("browser:find-shortcut", (e) => {
+          if (!alive || !findStateRef.current.live) return;
+          const el = webviewRef.current;
+          if (!el) return;
+          let ownId = -1;
+          try {
+            ownId = el.getWebContentsId();
+          } catch {
+            return; // guest 未 attach：不是本页
+          }
+          if (typeof e.payload.webContentsId === "number" && e.payload.webContentsId !== ownId) return;
+          if (e.payload.kind === "find") {
+            setFindOpen(true);
+            return;
+          }
+          const { open, query } = findStateRef.current;
+          if (!open || query.trim().length === 0) return;
+          runFind(query, e.payload.kind === "next", true);
+        }),
+      )
+      .then((fn) => {
+        if (alive) unlisten = fn;
+        else fn();
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+      unlisten?.();
+    };
+  }, [runFind]);
+
+  const closeFind = () => {
+    setFindOpen(false);
+    setFindQuery("");
+    setFindHits({ active: 0, total: 0 });
+    try {
+      webviewRef.current?.stopFindInPage("clearSelection");
+    } catch {
+      /* 页面已销毁：忽略 */
+    }
+  };
+
+  const setZoomTo = (next: number) => {
+    const clamped = Math.min(3, Math.max(0.25, Math.round(next * 100) / 100));
+    try {
+      webviewRef.current?.setZoomFactor(clamped);
+      setZoom(clamped);
+    } catch {
+      /* 页面未就绪：忽略 */
+    }
+  };
+
+  /** 打印（调系统打印对话框）：`<webview>.print()` 返回 Promise，且元素未 attach
+   *  时会**同步抛错**——两条失败路径都收口成一条可见提示，不留 unhandled rejection */
+  const printPage = () => {
+    const el = webviewRef.current;
+    if (!el) return;
+    const failed = () => toast.error(t("chat.agentPanel.browser.printFailed"));
+    try {
+      void el.print().catch(failed);
+    } catch {
+      failed();
+    }
+  };
+
+  /** 截取当前页面可见区域，直接作为图片附件进聊天输入框（不再落下载目录：
+   *  这个入口的意义是"让 AI 看这一屏"）。校验与张数闸门复用 composer 附件管线。 */
+  const captureShot = async () => {
+    const el = webviewRef.current;
+    if (!el) return;
+    try {
+      const image = await el.capturePage();
+      if (image.isEmpty()) {
+        toast.error(t("chat.agentPanel.browser.captureNotReady"));
+        return;
+      }
+      const dataUrl = image.toDataURL();
+      const base64 = dataUrl.slice(dataUrl.indexOf(",") + 1);
+      const bytes = Uint8Array.from(atob(base64), (ch) => ch.charCodeAt(0));
+      const host = (() => {
+        try {
+          return new URL(pageUrl).hostname || "page";
+        } catch {
+          return "page";
+        }
+      })();
+      const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "");
+      const added = await addFiles([
+        new File([bytes], `${host}-${stamp}.png`, { type: "image/png" }),
+      ]);
+      if (added > 0) {
+        toast.add({ title: t("chat.agentPanel.browser.captureDone"), type: "success" });
+      }
+    } catch {
+      toast.error(t("chat.agentPanel.browser.captureFailed"));
+    }
+  };
+
+  /** 清站点数据必须在主进程：session 被它占着，渲染端删不干净 */
+  const clearBrowsingData = async () => {
+    try {
+      const { invoke } = await desktopCore();
+      await invoke("browser_clear_data");
+      setConfirmClearData(false);
+      toast.add({ title: t("chat.agentPanel.browser.clearDataDone"), type: "success" });
+    } catch {
+      toast.error(t("chat.agentPanel.browser.clearDataFailed"));
+    }
+  };
+
   /** 浏览器工具下拉：主进程把 DevTools 打开并转发前端快捷键 */
   const runDevtoolsCommand = (command: string) => {
     if (!isDesktop()) return;
@@ -583,7 +833,9 @@ export const BrowserView: FC<{
       const { invoke } = await desktopCore();
       const res = await invoke<PickResult>("browser_pick_element", { tabId: tab.id, threadId: ownerThreadId });
       if (!res || res.ok !== true) {
-        if (res?.timeout) toast.add({ title: "选择元素超时，已取消", type: "warning" });
+        if (res?.timeout) {
+          toast.add({ title: t("chat.agentPanel.browser.pickTimeout"), type: "warning" });
+        }
         return; // 用户取消（Esc）不打扰
       }
       const label = pickChipLabel(res);
@@ -611,9 +863,12 @@ export const BrowserView: FC<{
       aui.composer.setText(
         current.trim() ? `${current.trimEnd()} ${token}` : token,
       );
-      toast.add({ title: `已添加元素 ${label} 到输入框`, type: "success" });
+      toast.add({
+        title: t("chat.agentPanel.browser.pickAdded", { label }),
+        type: "success",
+      });
     } catch {
-      toast.add({ title: "选择元素失败（面板未就绪？）", type: "warning" });
+      toast.add({ title: t("chat.agentPanel.browser.pickFailed"), type: "warning" });
     } finally {
       setPicking(false);
     }
@@ -785,6 +1040,7 @@ export const BrowserView: FC<{
 
   return (
     <div
+      ref={rootRef}
       className={cn(
         "flex h-full min-w-0 flex-col",
         hidden && "invisible pointer-events-none",
@@ -794,8 +1050,8 @@ export const BrowserView: FC<{
       <div className="flex h-11 shrink-0 items-center gap-1 border-b border-border/50 px-2">
         <button
           type="button"
-          aria-label="后退"
-          title="后退"
+          aria-label={t("chat.agentPanel.browser.back")}
+          title={t("chat.agentPanel.browser.back")}
           disabled={!canGoBack}
           onClick={() => go(-1)}
           className={cn(navBtn)}
@@ -804,8 +1060,8 @@ export const BrowserView: FC<{
         </button>
         <button
           type="button"
-          aria-label="前进"
-          title="前进"
+          aria-label={t("chat.agentPanel.browser.forward")}
+          title={t("chat.agentPanel.browser.forward")}
           disabled={!canGoForward}
           onClick={() => go(1)}
           className={cn(navBtn)}
@@ -816,8 +1072,12 @@ export const BrowserView: FC<{
             原先地址栏右侧还有一个独立加载图标，已并入这里 */}
         <button
           type="button"
-          aria-label={loading ? "加载中，点击刷新" : "刷新"}
-          title="刷新"
+          aria-label={
+            loading
+              ? t("chat.agentPanel.browser.reloadLoading")
+              : t("chat.agentPanel.browser.reload")
+          }
+          title={t("chat.agentPanel.browser.reload")}
           disabled={!url}
           onClick={reload}
           className={cn(navBtn)}
@@ -833,7 +1093,7 @@ export const BrowserView: FC<{
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onFocus={(e) => e.currentTarget.select()}
-            placeholder="输入网址后回车"
+            placeholder={t("chat.agentPanel.browser.addressPlaceholder")}
             spellCheck={false}
             /* 不要 focus 激活态（用户点名）：聚焦不换底色、不加 ring，
                鼠标点进来与静止时完全一致。pr-16 给右侧悬浮工具留位 */
@@ -851,8 +1111,16 @@ export const BrowserView: FC<{
             >
               <button
                 type="button"
-                aria-label={copied ? "已复制" : "复制地址"}
-                title={copied ? "已复制" : "复制地址"}
+                aria-label={
+                  copied
+                    ? t("chat.agentPanel.browser.copied")
+                    : t("chat.agentPanel.browser.copyAddress")
+                }
+                title={
+                  copied
+                    ? t("chat.agentPanel.browser.copied")
+                    : t("chat.agentPanel.browser.copyAddress")
+                }
                 onClick={copyAddress}
                 className="text-muted-foreground hover:text-foreground hover:bg-muted inline-flex size-6 shrink-0 items-center justify-center rounded-md transition-colors"
               >
@@ -865,8 +1133,8 @@ export const BrowserView: FC<{
               {canOpenInBrowser ? (
                 <button
                   type="button"
-                  aria-label="在浏览器中打开"
-                  title="在浏览器中打开"
+                  aria-label={t("chat.agentPanel.browser.openInSystem")}
+                  title={t("chat.agentPanel.browser.openInSystem")}
                   onClick={openInSystemBrowser}
                   className="text-muted-foreground hover:text-foreground hover:bg-muted inline-flex size-6 shrink-0 items-center justify-center rounded-md transition-colors"
                 >
@@ -876,27 +1144,115 @@ export const BrowserView: FC<{
             </div>
           ) : null}
         </form>
-        {/* 地址栏右侧浏览器工具（仿 Trae）：DOM 下拉天然盖在 webview 之上
-            （这正是迁 <webview> 换来的能力，旧的浮层让位机制已退役） */}
-        <DropdownMenu>
+        {/* 地址栏右侧唯一菜单（⋯）：页面动作 + 调试面板都在这里。
+            原先 ⌄（DevTools 工具）与 ⋯（页面动作）分两个按钮，用户要记两处；
+            现在按 Chrome 的口径合成一个，分组只靠分隔线。DOM 下拉天然盖在
+            webview 之上（这正是迁 <webview> 换来的能力，旧的浮层让位机制已退役） */}
+        <DropdownMenu
+          onOpenChange={(open) => {
+            if (!open) return;
+            try {
+              setZoom(webviewRef.current?.getZoomFactor?.() ?? 1);
+            } catch {
+              /* 页面未就绪：保持上一次的值 */
+            }
+          }}
+        >
           <DropdownMenuTrigger
             render={
               <button
                 type="button"
-                aria-label="浏览器工具"
-                title="浏览器工具"
+                data-testid="browser-more"
+                aria-label={t("chat.agentPanel.browser.more")}
+                title={t("chat.agentPanel.browser.more")}
                 className={cn(navBtn)}
               >
-                <ChevronDownIcon className="size-4" />
+                <MoreHorizontalIcon className="size-4" />
               </button>
             }
           />
-          <DropdownMenuContent align="end" sideOffset={6} className="w-48">
+          <DropdownMenuContent align="end" sideOffset={6} className="w-56">
+            <DropdownMenuItem
+              className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm outline-none select-none"
+              onClick={() => {
+                setFindOpen(true);
+                runFind(findQuery);
+              }}
+            >
+              <SearchIcon className="size-4" />
+              {t("chat.agentPanel.browser.find")}
+              <span className="text-muted-foreground ml-auto text-3xs">⌘F</span>
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              data-testid="browser-print"
+              className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm outline-none select-none"
+              onClick={printPage}
+            >
+              <PrinterIcon className="size-4" />
+              {t("chat.agentPanel.browser.print")}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm outline-none select-none"
+              onClick={copyAddress}
+            >
+              <CopyIcon className="size-4" />
+              {t("chat.agentPanel.browser.copyLink")}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              disabled={!canOpenInBrowser}
+              className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm outline-none select-none"
+              onClick={openInSystemBrowser}
+            >
+              <ExternalLinkIcon className="size-4" />
+              {t("chat.agentPanel.browser.openInSystem")}
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            {/* 缩放：−  100%  +  ↺（重置）；Chromium 按 origin 记忆缩放 */}
+            <div className="flex items-center justify-between px-2.5 py-1.5 text-sm select-none">
+              <span className="flex items-center gap-2">
+                <ZoomInIcon className="size-4" />
+                {t("chat.agentPanel.browser.zoom")}
+              </span>
+              <span className="flex items-center gap-0.5">
+                <button
+                  type="button"
+                  data-testid="browser-zoom-out"
+                  aria-label={t("chat.agentPanel.browser.zoomOut")}
+                  onClick={() => setZoomTo(zoom - 0.1)}
+                  className="text-muted-foreground hover:bg-muted hover:text-foreground inline-flex size-6 items-center justify-center rounded-md text-sm"
+                >
+                  −
+                </button>
+                <span className="text-muted-foreground w-11 text-center text-xs tabular-nums">
+                  {Math.round(zoom * 100)}%
+                </span>
+                <button
+                  type="button"
+                  data-testid="browser-zoom-in"
+                  aria-label={t("chat.agentPanel.browser.zoomIn")}
+                  onClick={() => setZoomTo(zoom + 0.1)}
+                  className="text-muted-foreground hover:bg-muted hover:text-foreground inline-flex size-6 items-center justify-center rounded-md text-sm"
+                >
+                  +
+                </button>
+                <button
+                  type="button"
+                  data-testid="browser-zoom-reset"
+                  aria-label={t("chat.agentPanel.browser.zoomReset")}
+                  onClick={() => setZoomTo(1)}
+                  className="text-muted-foreground hover:bg-muted hover:text-foreground ml-0.5 inline-flex size-6 items-center justify-center rounded-md"
+                >
+                  <RotateCcwIcon className="size-3.5" />
+                </button>
+              </span>
+            </div>
+            <DropdownMenuSeparator />
+            {/* 调试面板（原 ⌄ 菜单）：选择元素 / 设备工具栏 / 控制台 / 开发者工具 */}
             {TOOLS_ITEMS.map((item) => {
               const Icon = item.icon;
               return (
                 <DropdownMenuItem
-                  key={item.label}
+                  key={item.labelKey}
                   className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm outline-none select-none"
                   onClick={() => {
                     if (item.kind === "pick") void pickElement();
@@ -905,13 +1261,96 @@ export const BrowserView: FC<{
                   }}
                 >
                   <Icon className="size-4" />
-                  {item.label}
+                  {t(item.labelKey)}
                 </DropdownMenuItem>
               );
             })}
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              data-testid="browser-capture"
+              className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm outline-none select-none"
+              onClick={() => void captureShot()}
+            >
+              <CameraIcon className="size-4" />
+              {t("chat.agentPanel.browser.capture")}
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm outline-none select-none"
+              onClick={() => setConfirmClearData(true)}
+            >
+              <Trash2Icon className="size-4" />
+              {t("chat.agentPanel.browser.clearData")}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm outline-none select-none"
+              onClick={() => requestSettingsSection("browser")}
+            >
+              <SettingsIcon className="size-4" />
+              {t("chat.agentPanel.browser.settings")}
+            </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
+      {/* 页内查找条：Enter 下一个、Shift+Enter 上一个、Esc 关闭并清选区 */}
+      {findOpen ? (
+        <div className="border-border/50 flex h-9 shrink-0 items-center gap-2 border-b px-2">
+          <SearchIcon className="text-muted-foreground size-3.5 shrink-0" />
+          <input
+            autoFocus
+            data-testid="browser-find-input"
+            value={findQuery}
+            onChange={(e) => {
+              setFindQuery(e.target.value);
+              runFind(e.target.value, true, false);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") runFind(findQuery, !e.shiftKey, true);
+              else if (e.key === "Escape") closeFind();
+            }}
+            placeholder={t("chat.agentPanel.browser.findPlaceholder")}
+            spellCheck={false}
+            className="bg-muted h-7 min-w-0 flex-1 rounded-full px-3 text-xs outline-none"
+          />
+          <span
+            data-testid="browser-find-count"
+            className="text-muted-foreground w-12 shrink-0 text-center text-xs tabular-nums"
+          >
+            {findQuery.trim().length === 0
+              ? ""
+              : findHits.total > 0
+                ? t("chat.agentPanel.browser.findCount", {
+                    active: findHits.active,
+                    total: findHits.total,
+                  })
+                : t("chat.agentPanel.browser.findNoResult")}
+          </span>
+          <button
+            type="button"
+            aria-label={t("chat.agentPanel.browser.findPrev")}
+            onClick={() => runFind(findQuery, false, true)}
+            className={cn(navBtn, "size-6")}
+          >
+            <ChevronUpIcon className="size-3.5" />
+          </button>
+          <button
+            type="button"
+            aria-label={t("chat.agentPanel.browser.findNext")}
+            onClick={() => runFind(findQuery, true, true)}
+            className={cn(navBtn, "size-6")}
+          >
+            <ChevronDownIcon className="size-3.5" />
+          </button>
+          <button
+            type="button"
+            aria-label={t("chat.agentPanel.browser.findClose")}
+            onClick={closeFind}
+            className={cn(navBtn, "size-6")}
+          >
+            <XIcon className="size-3.5" />
+          </button>
+        </div>
+      ) : null}
       {/* 设备工具栏（仿 DevTools 设备模式）：独立开关，不常驻——⌄ 菜单进入、
           行上 ✕ 退出；行内选「自适应（填满面板）」只改视口，不收行 */}
       {deviceToolbar ? (
@@ -993,7 +1432,7 @@ export const BrowserView: FC<{
                 {/* 右缘 */}
                 <div
                   onPointerDown={startResize("e", null)}
-                  title="拖动调整尺寸"
+                  title={t("chat.agentPanel.browser.resizeHandle")}
                   className="group/rz text-foreground/40 hover:text-foreground absolute top-3 bottom-3 -right-2 flex w-4 cursor-ew-resize items-center justify-end"
                 >
                   <span className="flex h-10 w-2 items-center justify-center">
@@ -1003,7 +1442,7 @@ export const BrowserView: FC<{
                 {/* 左缘 */}
                 <div
                   onPointerDown={startResize("w", null)}
-                  title="拖动调整尺寸"
+                  title={t("chat.agentPanel.browser.resizeHandle")}
                   className="group/rz text-foreground/40 hover:text-foreground absolute top-3 bottom-3 -left-2 flex w-4 cursor-ew-resize items-center justify-start"
                 >
                   <span className="flex h-10 w-2 items-center justify-center">
@@ -1013,7 +1452,7 @@ export const BrowserView: FC<{
                 {/* 下缘 */}
                 <div
                   onPointerDown={startResize(null, "s")}
-                  title="拖动调整尺寸"
+                  title={t("chat.agentPanel.browser.resizeHandle")}
                   className="group/rz text-foreground/40 hover:text-foreground absolute right-3 left-3 -bottom-2 flex h-4 cursor-ns-resize items-end justify-center"
                 >
                   <span className="flex h-2 w-10 items-center justify-center">
@@ -1023,14 +1462,14 @@ export const BrowserView: FC<{
                 {/* 左下 / 右下两角（顶部两角不设） */}
                 <div
                   onPointerDown={startResize("e", "s")}
-                  title="拖动调整尺寸"
+                  title={t("chat.agentPanel.browser.resizeHandle")}
                   className="group/rz text-foreground/40 hover:text-foreground absolute -right-2.5 -bottom-2.5 flex size-5 cursor-nwse-resize items-center justify-center"
                 >
                   <GripDots cols={2} rows={2} />
                 </div>
                 <div
                   onPointerDown={startResize("w", "s")}
-                  title="拖动调整尺寸"
+                  title={t("chat.agentPanel.browser.resizeHandle")}
                   className="group/rz text-foreground/40 hover:text-foreground absolute -bottom-2.5 -left-2.5 flex size-5 cursor-nesw-resize items-center justify-center"
                 >
                   <GripDots cols={2} rows={2} />
@@ -1042,9 +1481,11 @@ export const BrowserView: FC<{
         {!url ? (
           <div className="bg-background text-muted-foreground absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 text-center text-sm">
             <GlobeIcon className="size-10" />
-            <p className="font-medium text-foreground/80">浏览器</p>
+            <p className="font-medium text-foreground/80">
+              {t("chat.agentPanel.browser.emptyTitle")}
+            </p>
             <p className="text-muted-foreground text-xs">
-              粘贴或输入 URL 以打开网页，AI 也可通过 browser 工具驱动。
+              {t("chat.agentPanel.browser.emptyDesc")}
             </p>
           </div>
         ) : null}
@@ -1054,19 +1495,42 @@ export const BrowserView: FC<{
         {picking ? (
           <div className="bg-foreground/90 text-background absolute top-2 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1.5 rounded-full px-3 py-1 text-xs shadow-lg">
             <MousePointer2Icon className="size-3.5" />
-            点击页面中的元素以选中（Esc 取消）
+            {t("chat.agentPanel.browser.pickHint")}
             <button
               type="button"
               onClick={cancelPick}
               className="hover:bg-background/20 ml-1 rounded-full px-1.5 py-0.5"
             >
-              取消
+              {t("chat.agentPanel.browser.cancel")}
             </button>
           </div>
         ) : null}
       </div>
       {/* 底部控制台（替代原视口档位条）：日志列表 / 级别过滤 / 清除 / 添加到对话 */}
       <BrowserConsolePanel pageUrl={pageUrl} tabId={tab.id} threadId={ownerThreadId} />
+      {/* 「清除浏览数据」二次确认：不可撤销、所有站点退出登录 */}
+      <AlertDialog open={confirmClearData} onOpenChange={setConfirmClearData}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("chat.agentPanel.browser.clearDataConfirmTitle")}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {t("chat.agentPanel.browser.clearDataConfirmDesc")}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel size="default">
+              {t("chat.agentPanel.browser.cancel")}
+            </AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              size="default"
+              onClick={() => void clearBrowsingData()}
+            >
+              {t("chat.agentPanel.browser.clearDataConfirm")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 };
