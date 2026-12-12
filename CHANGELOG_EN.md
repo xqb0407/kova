@@ -93,6 +93,9 @@ Release process: [docs/versioning.md](docs/versioning.md).
 - Cookie/password import reads the keychain once and asynchronously, so the
   main process is no longer blocked by the system prompt; network/console/tab
   output truncates oversized URLs
+- macOS in-app update could hang at "Starting installer" because the app never
+  quit and Squirrel's ShipIt kept waiting; the app now quits 1s after the
+  handoff and force-exits if it is still alive 12s later
 
 ## [1.3.4] - 2026-12-11
 
