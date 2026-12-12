@@ -7,7 +7,7 @@ are recorded in git tags and GitHub Releases.
 
 Release process: [docs/versioning.md](docs/versioning.md).
 
-## [Unreleased]
+## [1.3.5] - 2026-12-12
 
 ### Added
 
@@ -57,6 +57,15 @@ Release process: [docs/versioning.md](docs/versioning.md).
   attachments instead of being downloaded
 - `agent.evaluate` site authorization is no longer auto-granted while "an
   automation is running"; agent actions always ask per site
+- `run_code` card folding reworked: it no longer auto-expands while running;
+  script and output stay collapsed by default (multiple segments share one
+  height-limited scroll box), and the composer's workspace bar regains its gray
+  background
+- Chat http(s) links open in a new built-in-browser tab by default
+  (⌘/Ctrl/Shift/Alt or middle-click still hands off to the system browser);
+  file previews, Markdown previews in Settings and non-chat views such as
+  Inbox / Marketplace fall back to the system browser, so clicks are no longer
+  dead when the panel is unavailable
 
 ### Fixed
 
