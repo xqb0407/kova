@@ -43,7 +43,15 @@ asar: true
 # 1.1.x 起走 prebuilds/<plat>-<arch>/，不做显式解包时它可能被塞进 asar。
 asarUnpack:
   - "**/node_modules/node-pty/**"
+  # sherpa-onnx-node 的 N-API 产物 + 同目录 libsherpa-onnx / onnxruntime 动态库
+  # 必须留在 asar 外：dlopen 只认真实文件路径，且平台包（sherpa-onnx-darwin-* 等）
+  # 与主包分开安装，两处一起解包。
+  - "**/node_modules/sherpa-onnx-node/**"
+  - "**/node_modules/sherpa-onnx-*/**"
 afterPack: scripts/after-pack.cjs
+# 本地语音原生依赖（sherpa-onnx）由 beforePack 收集到 native/，随 extraResources
+# 放到 Resources/native；bun 的 workspace 符号链接不会进 electron-builder 依赖树。
+beforePack: scripts/before-pack.cjs
 npmRebuild: false
 # 国内打包镜像：Electron 二进制走 npmmirror，摆脱 github 直连。
 electronDownload:
