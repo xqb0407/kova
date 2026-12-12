@@ -236,13 +236,16 @@ export const NewTabMenu: FC = () => {
     >
       <DropdownMenuTrigger
         render={
+          // 与标签胶囊同形（对齐 Codex 的「+ 新标签页」）：浅底圆角、图标+文案，
+          // 而不是孤零零一个 + 图标——一排胶囊里它一眼就是"再开一个"
           <button
             type="button"
             aria-label="新标签"
             title="新标签"
-            className="text-muted-foreground hover:bg-muted hover:text-foreground size-7 shrink-0 rounded-md"
+            className="text-muted-foreground hover:bg-muted hover:text-foreground flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2 text-xs transition-colors"
           >
-            <PlusIcon className="mx-auto size-4" />
+            <PlusIcon className="size-3.5 shrink-0" />
+            <span className="whitespace-nowrap">新标签页</span>
           </button>
         }
       />

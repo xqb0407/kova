@@ -6,6 +6,7 @@ import {
   Maximize2Icon,
   Minimize2Icon,
   PanelRightCloseIcon,
+  SearchIcon,
 } from "lucide-react";
 import {
   closePanelTab,
@@ -13,16 +14,17 @@ import {
   openPanelTab,
   usePanelTabs,
   useAllThreadTabs,
-  isBrowserTabLive,
+  isBrowserTabKept,
   getPanelTabsFor,
 } from "@/lib/panels/panel-tabs";
 import { newTerminalTab } from "@/lib/shell";
+import { withScheme } from "@/lib/panels/browser-url";
 import { isDesktop } from "@/lib/desktop-env";
+import { useT } from "@/lib/i18n";
 import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
 import { WindowControls } from "@/components/window-controls";
 import { cn } from "@/lib/utils";
 import { NewTabMenu, TabBar } from "./tab-bar";
-import { PanelStarfield } from "./empty-starfield";
 import { TAB_META, TabContentView, tabTitle, useGitPanelAvailability, useVisiblePanelTabTypes } from "./tab-registry";
 import { BrowserView } from "./browser-view";
 import { ErrorBoundary } from "@/components/ui/error-boundary";
@@ -32,47 +34,155 @@ import { PanelIcon } from "@/components/icons/panel-icons";
  * Codex 桌面端风格的右侧 Agent 面板:一个可拖宽、可折叠的标签容器。
  * 标签类型(活动/计划/审查/文件树/终端/浏览器/Git)见 tab-registry,全部支持多开
  * (终端一个标签=一个会话,会话列表并入顶部标签栏);
- * 无标签时展示"打开标签页"卡片网格空态(此时不渲染标签栏)。
+ * 无标签时展示「新标签页」空态（搜索/URL 输入框 + 打开卡片，对齐 Codex 同形），
+ * 此时标签栏不渲染，只保留顶栏（拖拽区 + 新标签菜单 + 右缘动作）。
  * 标签集合与激活项持久化;宽度/折叠由 base.tsx 管(收起走 Header 开关)。
  */
 
-/** 空态:居中卡片网格,点击即开对应标签(对齐 Codex 的"打开标签页")。
- *  面板宽度是容器尺寸而非视口尺寸，media query 感知不到收窄——用容器查询：
- *  窄(<@sm)一行一个(单列列表)，宽面板(@sm+)收拢为 2/3 列九宫格 */
+/**
+ * 空态（对齐 Codex 的「新标签页」）：上方一个「输入网址或搜索」输入框，
+ * 下方「打开」横排卡片；窄面板单列、宽面板 @sm+ 两列。
+ *
+ * 输入框的两种语义：
+ * - 看起来像 URL（带 scheme、域名形态、localhost:端口 或 IP 字面量）→ 回车直接
+ *   开浏览器标签；
+ * - 其余当关键词过滤卡片（中文标签 / 类型名包含即命中），回车开第一个命中项；
+ *   一个都没命中就去网上搜。
+ * 没有文件检索后端，所以这里刻意不假装能搜文件——输入框只承诺"网址或搜索"，
+ * 卡片区只承诺"选择下方的面板"。
+ */
+const looksLikeUrl = (raw: string): boolean => {
+  const q = raw.trim();
+  if (q.length === 0 || /\s/.test(q)) return false;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(q)) return true;
+  if (/^localhost(:\d+)?(\/|$)/i.test(q)) return true;
+  // IP 字面量（IPv4 或 [::1] 形式，端口/路径可选）：本地服务几乎只会是这类地址，
+  // 不当 URL 就会被当成关键词去网上搜
+  if (/^\d{1,3}(\.\d{1,3}){3}(:\d+)?([/?#]|$)/.test(q)) return true;
+  if (/^\[[0-9a-f:]+\](:\d+)?([/?#]|$)/i.test(q)) return true;
+  // 域名形态：至少一个点且顶域是字母（避免把「1.2」这类数字当 URL）
+  return /^[\w-]+(\.[\w-]+)*\.[a-z]{2,}([:/?#]|$)/i.test(q);
+};
+
+/**
+ * 默认搜索入口（面板内的「在网上搜索」建议行用它）。选 Bing 是因为它在
+ * 国内可直连；要换成别家只改这一行。
+ */
+const WEB_SEARCH_URL = "https://www.bing.com/search?q=";
+
 const EmptyTabsScreen: FC = () => {
+  const t = useT();
   const types = useVisiblePanelTabTypes();
+  const [query, setQuery] = useState("");
+  const raw = query.trim();
+  const keyword = raw.toLowerCase();
+  const urlLike = raw.length > 0 && looksLikeUrl(raw);
+  const matches = keyword
+    ? types.filter(
+        (type) =>
+          TAB_META[type].label.toLowerCase().includes(keyword) ||
+          type.toLowerCase().includes(keyword),
+      )
+    : types;
+  const open = (type: (typeof types)[number]) =>
+    type === "shell" ? newTerminalTab() : openPanelTab(type);
+  // 建议行（对齐 Codex 的 omnibox）：像 URL 给「打开」，否则给「在网上搜索」。
+  // 只有"没有任何面板卡片命中"时才出搜索建议——否则用户输「终端」会看到一条
+  // 「在网上搜索终端」，回车还抢在卡片前面，纯属误导。
+  const suggestion = !raw
+    ? null
+    : urlLike
+      ? {
+          kind: "open" as const,
+          label: t("chat.agentPanel.openUrl", { url: withScheme(raw) }),
+        }
+      : matches.length === 0
+        ? {
+            kind: "search" as const,
+            label: t("chat.agentPanel.webSearch", { query: raw }),
+          }
+        : null;
+  const submit = () => {
+    if (!raw) return;
+    if (urlLike) {
+      openPanelTab("browser", { url: withScheme(raw), title: raw });
+      return;
+    }
+    if (matches.length > 0) {
+      open(matches[0]);
+      return;
+    }
+    openPanelTab("browser", {
+      url: `${WEB_SEARCH_URL}${encodeURIComponent(raw)}`,
+      title: t("chat.agentPanel.searchTabTitle", { query: raw }),
+    });
+  };
+
   return (
-  <div className="@container relative isolate flex h-full flex-col items-center justify-center gap-6 overflow-hidden p-6">
-    {/* 背景星点网格：随鼠标视差 + 光标处亮起（装饰层，不参与命中） */}
-    <PanelStarfield />
-    <div className="relative z-10 text-center">
-      <h2 className="text-base font-semibold text-foreground">打开标签页</h2>
-      <p className="mt-1 text-sm text-muted-foreground">
-        选择要在侧边面板中打开的标签。
-      </p>
-    </div>
-    {/* 窄面板:单列一行一个;宽面板(@sm+):2/3 列宫格 */}
-    <div className="relative z-10 mx-auto grid w-full max-w-80 grid-cols-1 gap-2 @sm:grid-cols-2 @xl:grid-cols-3">
-      {types.map((type) => {
-        const meta = TAB_META[type];
-        const Icon = meta.icon;
-        // 单列(窄面板):图标在左、文字随右的行式布局;宫格(@sm+):上下堆叠
-        return (
-          <button
-            key={type}
-            type="button"
-            title={meta.description}
-            // shell 新标签即新会话(带上限),其余类型直接新开
-            onClick={() =>
-              type === "shell" ? newTerminalTab() : openPanelTab(type)
-            }
-            className="bg-muted/40 hover:bg-muted hover:border-border/80 flex h-12 w-full flex-row items-center justify-start gap-3 rounded-xl border border-transparent px-4 text-sm text-foreground/90 transition-colors @sm:h-20 @sm:flex-col @sm:justify-center @sm:gap-2 @sm:px-0"
-          >
-            <Icon className="size-4 text-muted-foreground" />
-            <span>{meta.label}</span>
-          </button>
-        );
-      })}
+  // 内容不垂直居中：贴着上方（16vh 起），大屏下面板很高时居中会显得空得发飘
+  <div className="@container relative isolate flex h-full flex-col items-center justify-start gap-5 overflow-hidden px-6 pt-[16vh] pb-6">
+    <div className="relative z-10 flex w-full max-w-96 flex-col gap-3">
+      <div className="relative">
+        <SearchIcon className="text-muted-foreground pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2" />
+        <input
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => {
+            // 输入法组合中（中文候选词还没上屏）的回车是"确认候选"，不是"提交"：
+            // 直接放行给 IME，否则打拼音按回车就开出一个标签
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+            if (e.key === "Enter") submit();
+            if (e.key === "Escape") setQuery("");
+          }}
+          placeholder={t("chat.agentPanel.searchPlaceholder")}
+          spellCheck={false}
+          autoComplete="off"
+          className="bg-background placeholder:text-muted-foreground/80 focus-visible:border-border h-10 w-full rounded-full border border-border/60 pr-4 pl-10 text-sm outline-none"
+        />
+      </div>
+      {suggestion ? (
+        // 与输入框同形的胶囊，点/回车即执行；文案里的 URL 用等宽感的中性色
+        <button
+          type="button"
+          onClick={submit}
+          className="bg-background hover:bg-muted/60 flex h-10 w-full items-center gap-3 rounded-full border border-border/60 px-3.5 text-left text-sm transition-colors"
+        >
+          <SearchIcon className="text-muted-foreground size-4 shrink-0" />
+          <span className="truncate">{suggestion.label}</span>
+        </button>
+      ) : null}
+      {matches.length > 0 ? (
+        <div className="flex items-baseline justify-between px-1">
+          <span className="text-muted-foreground text-xs">{t("chat.agentPanel.open")}</span>
+        </div>
+      ) : null}
+      {/* 关键词一个面板都没命中：如实说一句，别让用户以为卡片区加载失败 */}
+      {raw && !urlLike && matches.length === 0 ? (
+        <p className="text-muted-foreground px-1 text-xs">{t("chat.agentPanel.noMatch")}</p>
+      ) : null}
+      {/* 窄面板单列一行一个；宽面板 @sm+ 两列。卡片样式照 Codex：浅底圆角、
+          图标在上、文字在下，鼠标悬停才显出底色变化。没有命中项时整段收起——
+          只剩上面那条「在网上搜索」，避免空标题 + 空网格 */}
+      {matches.length > 0 ? (
+        <div className="grid w-full grid-cols-2 gap-2">
+          {matches.map((type) => {
+            const meta = TAB_META[type];
+            const Icon = meta.icon;
+            return (
+              <button
+                key={type}
+                type="button"
+                title={meta.description}
+                onClick={() => open(type)}
+                className="bg-muted/50 hover:bg-muted flex h-16 flex-col items-start justify-between rounded-xl px-3 py-2.5 text-left transition-colors"
+              >
+                <Icon className="text-muted-foreground size-4" />
+                <span className="text-sm text-foreground/90">{meta.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
     </div>
   </div>
   );
@@ -283,9 +393,9 @@ const PanelShell: FC<{
       {tabs.length > 0 ? (
         <TabBar tabs={tabs} activeId={activeId} actions={barActions} />
       ) : (
-        // 无标签时不渲染标签条:默认即"打开标签页"空态(Codex 同形),
-        // 但顶栏（拖拽区 + "+"新标签菜单 + 右缘动作）常驻——
-        // 零标签也能直接开标签/插件面板,不必先靠下方卡片网格
+        // 无标签时不渲染标签条:默认即「新标签页」空态(搜索/URL 框 + 打开卡片,
+        // Codex 同形)，但顶栏（拖拽区 + "+"新标签菜单 + 右缘动作）常驻——
+        // 零标签也能直接开标签/插件面板,不必先靠下方卡片
         <div
           data-drag-region={desktop ? "deep" : undefined}
           className="border-border/80 flex h-12 shrink-0 items-center justify-end gap-1 border-none pr-4"
@@ -342,11 +452,13 @@ const PanelShell: FC<{
                 </div>
               );
             })}
-          {/* 常驻浏览器 pane：非活动时绝对覆盖 + visibility 隐藏（不销毁元素，
-              guest 页面状态得以保留；切回即原样显示，无需重新加载） */}
+          {/* 常驻浏览器 pane（按会话保活）：会话桶里有浏览器标签就挂载，与它是否
+              正在显示无关——后台会话的 agent 也要有 guest 可打。非当前显示时绝对
+              覆盖 + visibility 隐藏（不销毁元素，guest 页面状态得以保留；切回即原
+              样显示，无需重新加载）。保活上限与 LRU 驱逐见 panel-tabs 的保活台账 */}
           {threadTabs.slice().sort((a, b) => a.threadId.localeCompare(b.threadId)).flatMap(({ threadId, tabs: ownedTabs }) => {
             const selected = getPanelTabsFor(threadId).activeId;
-            const browsers = ownedTabs.filter((tab) => tab.type === "browser" && isBrowserTabLive(tab.id));
+            const browsers = ownedTabs.filter((tab) => tab.type === "browser" && isBrowserTabKept(tab.id));
             const target = browsers.find((tab) => tab.id === selected) ?? browsers[0];
             return browsers.map((tab) => {
               const hidden = threadId !== panelThreadId || active?.id !== tab.id;

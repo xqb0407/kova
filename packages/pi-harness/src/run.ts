@@ -61,6 +61,7 @@ import { initBrowserConfig } from "./tools/browser-config";
 import { initImageGenConfig } from "./tools/imagegen-config";
 import { initVisionToolConfig } from "./tools/vision-tool-config";
 import { initWebSearchConfig } from "./tools/websearch/config";
+import { initSttConfig } from "./voice/config";
 import { initConstrainedSamplingConfig } from "./tools/constrained-sampling-config";
 import { initToolProfile } from "./tools/tool-profile";
 import { initQuestionSettings } from "./tools/question-settings";
@@ -307,6 +308,9 @@ export async function runHarness(options: HarnessOptions = {}): Promise<void> {
     // 网页搜索配置同走 kv：总开关决定 WebSearch 是否进工具表，必须在首批
     // 会话物化前就位；provider 顺序/端点/超时由工具每次调用实时读
     await initWebSearchConfig();
+    // 语音输入配置同走 kv：只影响管理命令与远程代理，不进工具表；
+    // 启动载入后设置页/转写命令直接读内存
+    await initSttConfig();
     // constrained sampling 总开关同走 kv（edit 工具的 schema 采样约束读这份内存配置；
     // 必须在会话物化前就位，首批工具表即生效）
     await initConstrainedSamplingConfig();

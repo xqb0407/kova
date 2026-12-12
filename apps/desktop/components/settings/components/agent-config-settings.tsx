@@ -23,7 +23,7 @@ import { useT } from "@/lib/i18n";
  *
  * 各区块仍各自成文件：subagent-concurrency-settings（子智能体并发）、
  * background-tasks-settings（后台任务）、
- * computer-control-settings（浏览器/屏幕三条授权）、auto-review-settings
+ * computer-control-settings（屏幕截图）、auto-review-settings
  * （审查模型与超时）、question-settings（提问是否等待回答）、
  * context-budget-settings（大输出外置/重复失败提醒）、sandbox-settings
  * （沙箱档位）。这里只出页面骨架与顺序。

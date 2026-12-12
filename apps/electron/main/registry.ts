@@ -32,6 +32,7 @@ import { setupShareCommands } from "./share";
 import { setupUhpCommands } from "./uhp";
 import { setupImCommands } from "./im/im-commands";
 import { setupInboxConnectorCommands } from "./inbox-connectors";
+import { setupVoiceCommands } from "./voice/ipc";
 import { setupQuitCommands } from "./quit";
 import { setImRouterTap } from "./pi-agent";
 import { handleAgentFrame } from "./im/router";
@@ -77,6 +78,7 @@ export function registerAllCommands(): void {
   setupUhpCommands(register);
   setupImCommands(register);
   setupInboxConnectorCommands(register);
+  setupVoiceCommands(register);
   setupQuitCommands(register);
 
   /* IM 回程 tap：sidecar 无 id 帧旁路给 im/router 聚合回复 */

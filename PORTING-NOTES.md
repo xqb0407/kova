@@ -210,9 +210,11 @@ host_cancel 12:41:30.853 → tool_execution_end 12:41:30.858 → `sleep 300` 进
   `list_credentials` 被请求级 REMOTE_DENIED 拒绝（带原 id 与 code）、停止收尾。
 - 浏览器端到端（`apps/electron/scripts/e2e-browser.mjs`，开发构建 + 已打开会话）：
   `browser_open_panel` 开标签 → guest 属主绑定 → 结构化快照 → CDP 可信点击 →
-  evaluate → 地理权限默认拒绝 → confirm 弹窗由 CDP 观察并经 browser_dialog 接受 →
-  活页面截图。`browser_debug_state` / `browser_debug_tool` 仅开发构建可用。
-  Playwright 注入运行时/跨源 iframe 快照仍未移植（快照为主框架结构化 DOM）。
+  同源 + **跨域 iframe** 点击（ref 保留 `f<n>:`，脚本在子帧内执行）→ evaluate →
+  地理权限默认拒绝 → alert/confirm 在 agent 动作期间由主进程**代答**（不弹原生框，
+  页面拿到 false，state 里留 `note: auto-dismissed …`）→ 活页面截图 →
+  省略 tabId 的默认定靶 → fill_login / console / network → 工具栏（查找/缩放/截图入对话）。
+  `browser_debug_state` / `browser_debug_tool` 仅开发构建可用。
 - Git 端到端（`apps/electron/scripts/e2e-git.mjs`，临时仓库）：probe/status/log/graph/branches/
   checkpoint_create 全绿；"检查点之后再改动"场景下 checkpoint diff 正确列出 M/A 文件与 patch，
   restore 后新文件被移除、改动文件回退、diff 归零。

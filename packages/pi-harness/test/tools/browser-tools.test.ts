@@ -10,6 +10,7 @@ import {
 } from "../../src/tools/browser-config";
 import { buildTools } from "../../src/tools/tools";
 import { resetSkillsForTest } from "../../src/skills/skills";
+import { setActiveReqId } from "../../src/protocol/stream";
 
 const tmp = mkdtempSync(join(tmpdir(), "pi-agent-browser-tools-"));
 const prevSkillsDir = process.env.PI_SKILLS_DIR;
@@ -43,6 +44,10 @@ afterAll(() => {
 
 const NAMES = [
   "browser_navigate",
+  "browser_tabs",
+  "browser_open_tab",
+  "browser_close_tab",
+  "browser_focus_tab",
   "browser_snapshot",
   "browser_resize",
   "browser_click",
@@ -56,6 +61,9 @@ const NAMES = [
   "browser_evaluate",
   "browser_wait_for",
   "browser_state",
+  "browser_console",
+  "browser_network",
+  "browser_fill_login",
   "browser_dialog",
   "browser_back",
   "browser_forward",
@@ -103,6 +111,22 @@ describe("buildBrowserTools", () => {
     // browser_shot 不收 url：相机只拍面板眼前这一页，模型传的 URL 是它
     // "记得"的位置，用户可能早就手动跳走了
     expect(schemaOf(byName.get("browser_shot")!).required ?? []).toEqual([]);
+  });
+
+  test("多标签：动作工具的 tabId 可选，close/focus 的 tabId 必填", () => {
+    const byName = new Map(buildBrowserTools("t-browser").map((t) => [t.name, t]));
+    // 动作工具统一带「目标标签」可选参数（省略 = 该会话活动标签）
+    for (const n of ["browser_navigate", "browser_snapshot", "browser_click", "browser_console"]) {
+      const props = schemaOf(byName.get(n)!).properties ?? {};
+      expect(props.tabId).toBeTruthy();
+      expect(schemaOf(byName.get(n)!).required ?? []).not.toContain("tabId");
+    }
+    // 标签层工具自己就是定靶工具：关闭/激活必须点名 tabId
+    expect(schemaOf(byName.get("browser_close_tab")!).required).toContain("tabId");
+    expect(schemaOf(byName.get("browser_focus_tab")!).required).toContain("tabId");
+    // browser_tabs 不收参数，open_tab 的 url 可选（空白标签）
+    expect(schemaOf(byName.get("browser_tabs")!).required ?? []).toEqual([]);
+    expect(schemaOf(byName.get("browser_open_tab")!).required ?? []).toEqual([]);
   });
 
   test("browser_type.submit 与 browser_scroll.amount 为可选参数", () => {
@@ -157,5 +181,70 @@ describe("buildBrowserTools", () => {
       expect(byName.get(n)!.description).toContain("browser_shot");
     }
     resetBrowserConfigForTest();
+  });
+});
+
+/**
+ * 面板唤起 chunk 的 url 契约：只有 browser_navigate 允许把 url 写进
+ * data-panelOpen——前端收到 url 就会导航当前标签，其余工具带的 url 另有语义
+ * （browser_shot 是临时窗口拍照、browser_fill_login 是站点定位），不该顶走
+ * 用户正看的页面。宿主调用必然失败（测试里没有宿主传输），但 chunk 在它之前
+ * 就发出去了，抓住那行即可断言。
+ */
+describe("data-panelOpen 只透传 browser_navigate 的 url", () => {
+  const captured: string[] = [];
+  let origWrite: typeof process.stdout.write;
+
+  beforeAll(() => {
+    origWrite = process.stdout.write.bind(process.stdout);
+    (process.stdout as unknown as { write: (c: unknown) => boolean }).write = (c: unknown) => {
+      captured.push(String(c));
+      return true;
+    };
+    setActiveReqId("t-panel", "req-panel");
+  });
+
+  afterAll(() => {
+    setActiveReqId("t-panel", null);
+    (process.stdout as unknown as { write: (c: unknown) => boolean }).write =
+      origWrite as unknown as (c: unknown) => boolean;
+    resetBrowserConfigForTest();
+  });
+
+  /** 取本次调用发出的 data-panelOpen 载荷（没有则 null） */
+  const panelOpenData = (): Record<string, unknown> | null => {
+    for (const line of captured) {
+      if (!line.includes("data-panelOpen")) continue;
+      const parsed = JSON.parse(line) as { chunk: { data: Record<string, unknown> } };
+      return parsed.chunk.data;
+    }
+    return null;
+  };
+
+  /** execute 必然因"没有宿主传输"失败；只关心它之前发的 chunk */
+  const run = async (name: string, params: Record<string, unknown>) => {
+    captured.length = 0;
+    const tool = buildBrowserTools("t-panel").find((t) => t.name === name)!;
+    await tool.execute("call-1", params).catch(() => null);
+    return panelOpenData();
+  };
+
+  test("browser_navigate 带 url（含 tabId 定靶）", async () => {
+    const data = await run("browser_navigate", { url: "https://a.dev/x", tabId: "tab-1" });
+    expect(data).toEqual({ type: "browser", url: "https://a.dev/x", tabId: "tab-1" });
+  });
+
+  test("browser_shot { url } 只开面板，不导航当前标签", async () => {
+    setBrowserConfigForTest({ pixelShot: true });
+    const data = await run("browser_shot", { url: "https://shot.dev" });
+    expect(data).toEqual({ type: "browser" });
+  });
+
+  test("browser_fill_login 即使被塞 url 也不进 payload", async () => {
+    const data = await run("browser_fill_login", {
+      url: "https://login.dev",
+      username: "me",
+    });
+    expect(data).toEqual({ type: "browser" });
   });
 });

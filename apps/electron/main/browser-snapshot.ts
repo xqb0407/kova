@@ -3,9 +3,12 @@
  * - elements：可交互元素，带 ref / role / accessible name / value / checked /
  *   disabled / selector / rect / inViewport / parentRef / 有界属性；
  * - dom：可见语义节点（heading/paragraph/list/table/image…），供模型读正文；
- * - ref 存在 window.__kovaRefs（每次快照重建），不再向页面写 data-xr-ref——
- *   旧 ref 立即失效，也不会污染页面 DOM；
- * - 主进程把结构格式化成有界文本（400 行 / 20k 字符），截断在格式化阶段生效。
+ * - ref 存在 window.__kovaRefs（每次快照重建）。ref 由 `role|name|selector` 的
+ *   FNV-1a 哈希派生（**跨快照稳定**），所以主进程能拿两次快照做增量 diff
+ *   （browser-snapshot-diff.ts）；元素真被换掉时 selector 变化 → ref 变化 → 旧 ref
+ *   报 stale。不向页面写 data-xr-ref，也不污染页面 DOM；
+ * - 主进程把结构格式化成有界文本（400 行 / 20k 字符），截断在格式化阶段生效；
+ *   首次/导航后/显式 full 回全量，其余只回 delta。
  *
  * 脚本是注入页面的纯 JS 字符串；bun test 只覆盖格式化与脚本常量。
  */
@@ -24,6 +27,8 @@ export interface BrowserSnapshotElement {
   inViewport: boolean;
   parentRef?: string;
   attributes?: Record<string, string>;
+  /** 子框架键（`f<n>`）：主框架的元素没有这个字段，子框架的元素 ref 也带同前缀 */
+  frame?: string;
 }
 
 export interface BrowserSnapshotDomNode {
@@ -34,6 +39,16 @@ export interface BrowserSnapshotDomNode {
   role?: string;
   name?: string;
   text?: string;
+  /** 子框架键（`f<n>`），同 BrowserSnapshotElement.frame */
+  frame?: string;
+}
+
+/** 合并后的快照里出现的子框架（iframe）。页面脚本只管一个 frame；主进程逐帧
+ *  执行再合并，这样模型能读到 iframe 里的表单与正文。 */
+export interface BrowserSnapshotFrameInfo {
+  /** 元素 ref 前缀（去掉冒号）：动作按它路由回对应 frame */
+  key: string;
+  url: string;
 }
 
 export interface BrowserSnapshotData {
@@ -49,6 +64,10 @@ export interface BrowserSnapshotData {
   dom?: BrowserSnapshotDomNode[];
   elementsTruncated?: boolean;
   domTruncated?: boolean;
+  /** 仅合并后的快照带：主框架之外的可读 iframe */
+  frames?: BrowserSnapshotFrameInfo[];
+  /** 因超出帧预算而未采集的 iframe 数 */
+  framesSkipped?: number;
 }
 
 export const MAX_SNAPSHOT_ELEMENTS = 200;
@@ -191,9 +210,43 @@ export const SNAPSHOT_JS = `(() => {
       return out;
     }
 
+    // 采集根：文档 + 所有**开放** shadow root。web components / 部分设计系统
+    // 把可交互元素放在 shadow 树里，document.querySelectorAll 完全看不到；
+    // 关闭的 shadow root 取不到（这是浏览器语义，不是我们的限制），跳过。
+    var roots = [document];
+    var hostBudget = 20000;
+    for (var ri = 0; ri < roots.length && roots.length < 64 && hostBudget > 0; ri++) {
+      var hostNodes = roots[ri].querySelectorAll('*');
+      for (var hi = 0; hi < hostNodes.length && hostBudget > 0; hi++) {
+        hostBudget -= 1;
+        var sr = hostNodes[hi].shadowRoot;
+        if (sr && roots.indexOf(sr) < 0) roots.push(sr);
+      }
+    }
+
     var elements = [];
     var elRef = new WeakMap();
-    var nodes = document.querySelectorAll(ACTION_SEL);
+    var nodes = [];
+    // ref 必须跨快照稳定，否则增量 diff 无从谈起：由 role|name|selector 派生
+    // （FNV-1a 32 位哈希，冲突时追加序号兜底）。同一元素位置不变就还是同一个 ref，
+    // 这也是 stale-ref 判定仍然有效的根据——元素真被换掉时 selector 会变。
+    var refSeen = {};
+    var stableRef = function (role, name, selector) {
+      var s = role + '\u0001' + name + '\u0001' + selector;
+      var h = 0x811c9dc5;
+      for (var si = 0; si < s.length; si++) {
+        h ^= s.charCodeAt(si);
+        h = (h * 0x01000193) >>> 0;
+      }
+      var base = 'e' + h.toString(16);
+      var seen = refSeen[base] || 0;
+      refSeen[base] = seen + 1;
+      return seen === 0 ? base : base + '-' + (seen + 1);
+    };
+    for (var rn = 0; rn < roots.length; rn++) {
+      var found = roots[rn].querySelectorAll(ACTION_SEL);
+      for (var fi = 0; fi < found.length; fi++) nodes.push(found[fi]);
+    }
     var elementsTruncated = false;
     var SCAN_CAP = 8000;
     for (var i = 0; i < nodes.length; i++) {
@@ -203,7 +256,9 @@ export const SNAPSHOT_JS = `(() => {
       if (elements.length >= MAX_ELEMENTS) { elementsTruncated = true; break; }
       var tag = el.tagName.toLowerCase();
       var role = roleOf(el, tag);
-      var ref = 'e' + (elements.length + 1);
+      var nameText = accessibleName(el, tag);
+      var selector = selectorOf(el);
+      var ref = stableRef(role, nameText, selector);
       refs.set(ref, el);
       elRef.set(el, ref);
       var r = el.getBoundingClientRect();
@@ -211,8 +266,8 @@ export const SNAPSHOT_JS = `(() => {
         ref: ref,
         tag: tag,
         role: role,
-        name: accessibleName(el, tag),
-        selector: selectorOf(el),
+        name: nameText,
+        selector: selector,
         rect: { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) },
         inViewport: r.top < vh && r.bottom > 0 && r.left < vw && r.right > 0
       };
@@ -235,7 +290,11 @@ export const SNAPSHOT_JS = `(() => {
 
     var dom = [];
     var domTruncated = false;
-    var domNodes = document.querySelectorAll(DOM_SEL);
+    var domNodes = [];
+    for (var dn2 = 0; dn2 < roots.length; dn2++) {
+      var domFound = roots[dn2].querySelectorAll(DOM_SEL);
+      for (var dfi = 0; dfi < domFound.length; dfi++) domNodes.push(domFound[dfi]);
+    }
     for (var d = 0; d < domNodes.length; d++) {
       var node = domNodes[d];
       if (d >= SCAN_CAP) { domTruncated = true; break; }
@@ -313,6 +372,10 @@ export function resolveScript(ref: string, scroll = true): string {
       cy: cy,
       ax: Math.round(r.left + (window.scrollX || 0)),
       ay: Math.round(r.top + (window.scrollY || 0)),
+      // 视口内左上角（未取整）：iframe 里的元素要拿它叠上 frame 偏移换算成
+      // 顶层视口坐标，用 ax（已经含本 frame 的滚动）会重复计算滚动。
+      left: r.left,
+      top: r.top,
       width: Math.round(r.width),
       height: Math.round(r.height)
     };
@@ -321,6 +384,53 @@ export function resolveScript(ref: string, scroll = true): string {
   }
 })()`;
 }
+
+/** 子框架元素的 ref 形如 `f12:e1ab2`（前缀 = frameTreeNodeId）。拆回
+ *  frame 键与页面内 ref；没有前缀就是主框架。 */
+export function splitFrameRef(ref: string): { frameKey: string | null; bare: string } {
+  const m = /^f(\d+):(.*)$/.exec(ref);
+  return m ? { frameKey: `f${m[1]}`, bare: m[2] } : { frameKey: null, bare: ref };
+}
+
+/** 合成点击（跨域 iframe 的退路）：拿不到可信坐标时在元素所在 frame 里直接
+ *  派发 click。刻意不带 userGesture——跨进程的 dialog 拦不住，宁可少一点
+ *  页面激活能力，也不要卡出一个没人能关的模态框。 */
+export function clickScript(ref: string): string {
+  return `(() => {
+  try {
+    var map = window.__kovaRefs;
+    var el = map && map.get(${JSON.stringify(ref)});
+    if (!el || !el.isConnected) return { ok: false, error: "stale ref: ${ref.replace(/"/g, "")} not found — take a new snapshot" };
+    if (el.disabled === true) return { ok: false, error: "element is disabled" };
+    el.scrollIntoView({ block: "center", inline: "center" });
+    if (typeof el.click === "function") el.click();
+    else el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+})()`;
+}
+
+/** 子框架内容框原点（父文档视口坐标）：iframe 里的元素只能拿到本 frame 的
+ *  rect，要换算成顶层视口坐标必须逐层叠加这个偏移。
+ *  跨域时 `window.frameElement` 是 null（规范如此），调用方据此判定
+ *  "拿不到可信坐标"。 */
+export const FRAME_OFFSET_JS = `(() => {
+  try {
+    var fe = window.frameElement;
+    if (!fe) return { ok: false, error: "cross-origin" };
+    var r = fe.getBoundingClientRect();
+    var cs = getComputedStyle(fe);
+    return {
+      ok: true,
+      x: r.left + (parseFloat(cs.borderLeftWidth) || 0),
+      y: r.top + (parseFloat(cs.borderTopWidth) || 0)
+    };
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+})()`;
 
 export function selectScript(ref: string, values: readonly string[]): string {
   return `(() => {
@@ -542,9 +652,27 @@ export function formatSnapshot(data: BrowserSnapshotData): FormattedSnapshot {
       `viewport=${Number(data.innerWidth ?? 0)}x${Number(data.innerHeight ?? 0)}`,
   );
 
+  // 子框架：先列一份清单，元素行里靠 ref 的 `f<n>:` 前缀对应回这里。
+  const frames = Array.isArray(data.frames) ? data.frames : [];
+  const framesSkipped = Number(data.framesSkipped ?? 0) || 0;
+  if (frames.length > 0 || framesSkipped > 0) {
+    push(`iframe: ${frames.length}（ref 前缀 = iframe 键）`);
+    for (const frame of frames) {
+      push(`- ${frame.key} ${clampText(String(frame.url ?? ""), 200)}`);
+    }
+    if (framesSkipped) {
+      push(`（另有 ${framesSkipped} 个 iframe 超出采集预算未读取：内容可能在那里）`);
+    }
+  }
+
   push("交互元素：");
   if (elements.length === 0) {
     push("（无）");
+    // P2.4：空快照时给模型一条可执行的下一步，而不是让它猜页面是空白还是画出来的
+    push(
+      "（页面没有可访问的可交互元素时：若它用 canvas/WebGL 绘制，开启「设置 → " +
+        "浏览器 → 像素截图」后用 browser_shot 看图；否则这份空快照就是真实答案。）",
+    );
   } else {
     for (const el of elements) {
       const role = el.role || el.tag || "element";
@@ -568,7 +696,10 @@ export function formatSnapshot(data: BrowserSnapshotData): FormattedSnapshot {
         const indent = "  ".repeat(Math.min(Number(node.depth) || 0, 6));
         const label = node.text || node.name || node.role || "";
         const refSuffix = node.ref ? ` [ref=${node.ref}]` : "";
-        const line = `${indent}- ${node.tag}${refSuffix}${label ? ` "${clampText(String(label), 160)}"` : ""}`;
+        // 子框架的正文行带帧键：模型据此知道这段文字在 iframe 里（那里的元素
+        // 不能直接用顶层坐标点）
+        const frameSuffix = node.frame ? ` (${node.frame})` : "";
+        const line = `${indent}- ${node.tag}${refSuffix}${frameSuffix}${label ? ` "${clampText(String(label), 160)}"` : ""}`;
         if (!push(line)) break;
       }
     }

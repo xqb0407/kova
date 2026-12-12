@@ -64,6 +64,9 @@ export const SIDECAR_BUDGET_MS: Record<string, number> = {
   delete_project: 30_000,
   restore_project: 30_000,
   set_session_project: 30_000,
+  /** 远程语音转写 / 测试：一次 provider 请求（配置上限 120s + 通道余量） */
+  transcribe: 127_000,
+  test_stt: 127_000,
 };
 
 /** 该命令在侧车侧可能的最长耗时 */

@@ -11,6 +11,10 @@ import {
   resetBrowserSitePermissionsForTest,
   writeBrowserSitePermission,
 } from "../main/browser-site-permissions";
+import type {
+  BrowserSitePermissionRecord,
+  BrowserSitePermissionStore,
+} from "../main/browser-site-permissions";
 
 const dirs: string[] = [];
 
@@ -50,6 +54,44 @@ describe("browser site permissions", () => {
     await clearBrowserSitePermissions();
     expect(getBrowserSitePermissionSnapshot()).toEqual({});
     expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({});
+  });
+
+  test("初始化期间写入不被 load 结果覆盖（先排队、load 后回放）", async () => {
+    const persisted: BrowserSitePermissionRecord[] = [];
+    let resolveLoad: ((record: BrowserSitePermissionRecord) => void) | null = null;
+    const loadGate = new Promise<BrowserSitePermissionRecord>((resolve) => {
+      resolveLoad = resolve;
+    });
+    const warnings: string[] = [];
+    const store: BrowserSitePermissionStore = {
+      load: () => loadGate,
+      persist: async (record) => {
+        persisted.push(structuredClone(record));
+      },
+    };
+
+    const init = initBrowserSitePermissions({
+      store,
+      logger: { warn: (msg) => warnings.push(msg) },
+    });
+    // load 还在途：这期间 write 不能直接落内存（会被随后铺底的旧记录覆盖），
+    // 必须先排队；此刻读到的仍是"无记录"（fail-open 到每次询问，不误放行）
+    const writing = writeBrowserSitePermission("https://example.com", "agent.evaluate", "allow");
+    expect(getBrowserSitePermission("https://example.com", "agent.evaluate")).toBeUndefined();
+
+    resolveLoad!({ "https://example.com": { geolocation: "deny" } });
+    await init;
+    await writing;
+
+    // 磁盘上的旧记录与新写入的决策同时在：load 结果铺底、pending 按序回放
+    expect(getBrowserSitePermissionSnapshot()).toEqual({
+      "https://example.com": { geolocation: "deny", "agent.evaluate": "allow" },
+    });
+    expect(persisted.length).toBeGreaterThan(0);
+    expect(persisted[persisted.length - 1]).toEqual({
+      "https://example.com": { geolocation: "deny", "agent.evaluate": "allow" },
+    });
+    expect(warnings).toEqual([]);
   });
 
   test("脏 JSON / 非法值按空记录处理，不会错误放行", async () => {

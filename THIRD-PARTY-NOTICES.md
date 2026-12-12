@@ -3,7 +3,7 @@
 由安装树自动生成，以 bun.lock 解析集合为准。本项目主许可 Apache-2.0（见 LICENSE）。
 重新生成：`node scripts/generate-third-party-notices.mjs`（改依赖后重跑）。
 
-生成时间：2026-12-10；依赖包总数：1473
+生成时间：2026-12-11；依赖包总数：1475
 
 ## 需逐项确认（copyleft）（1）
 
@@ -42,7 +42,7 @@
 - `@splinetool/runtime@1.12.98` — (none) — https://github.com/splinetool/spline
 - `khroma@2.1.0` — (none) — github:fabiospampinato/khroma
 
-## 宽松许可（MIT/ISC/Apache/BSD 等）（1458）
+## 宽松许可（MIT/ISC/Apache/BSD 等）（1460）
 
 - `@agentclientprotocol/sdk@1.3.0` — Apache-2.0 — https://github.com/agentclientprotocol/typescript-sdk#readme
 - `@ai-sdk/gateway@4.0.111` — Apache-2.0 — https://ai-sdk.dev/docs
@@ -743,7 +743,7 @@
 - `electron-to-chromium@1.5.453` — ISC — https://github.com/Kilian/electron-to-chromium
 - `electron-updater@6.8.11` — MIT — https://github.com/electron-userland/electron-builder
 - `electron-winstaller@5.4.0` — MIT — https://github.com/electron/windows-installer
-- `electron@44.9.0` — MIT — https://github.com/electron/electron
+- `electron@45.7.0` — MIT — https://github.com/electron/electron
 - `emoji-mart@5.6.0` — MIT — https://missiveapp.com/open/emoji-mart
 - `emoji-regex@10.6.0` — MIT — https://mths.be/emoji-regex
 - `emoji-regex@8.0.0` — MIT — https://mths.be/emoji-regex
@@ -1329,6 +1329,8 @@
 - `sharp@0.35.5` — Apache-2.0 — https://sharp.pixelplumbing.com
 - `shebang-command@2.0.0` — MIT — kevva/shebang-command
 - `shebang-regex@3.0.0` — MIT — sindresorhus/shebang-regex
+- `sherpa-onnx-darwin-arm64@2.0.4` — Apache-2.0 — https://github.com/csukuangfj/sherpa-onnx#readme
+- `sherpa-onnx-node@2.0.4` — Apache-2.0 — https://github.com/csukuangfj/sherpa-onnx#readme
 - `shiki@3.23.0` — MIT — https://github.com/shikijs/shiki#readme
 - `shiki@4.5.0` — MIT — https://github.com/shikijs/shiki#readme
 - `side-channel-list@1.0.1` — MIT — https://github.com/ljharb/side-channel-list#readme

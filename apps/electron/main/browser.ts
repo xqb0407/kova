@@ -14,13 +14,23 @@
  *   产生 isTrusted 输入，React/Vue 受控组件与内部滚动容器都能用；
  * - 快照是结构化 DOM（browser-snapshot.ts）：ref 存页面内 Map、每次重建，
  *   带 accessible name/value/checked/disabled/selector/rect；
- * - JS 弹窗由 CDP Page.javascriptDialogOpening 观察，browser_dialog 接受/拒绝；
+ * - JS 弹窗：agent 动作期间 alert/confirm 由主进程代答（不弹任何原生框，confirm
+ *   返回 false，note 进 state/快照）；prompt/beforeunload 仍由 CDP
+ *   Page.javascriptDialogOpening 观察，browser_dialog 接受/拒绝；
  * - 权限走 browser-permissions.ts 的白名单 + 面板内询问 + 站点记录。
  */
-import { WebContents, session, webContents, nativeImage, app, NativeImage } from "electron";
+import {
+  WebContents,
+  WebFrameMain,
+  session,
+  webContents,
+  nativeImage,
+  app,
+  NativeImage,
+} from "electron";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { emitToWindow } from "./ipc";
+import { emitToWindow, emitToWindows } from "./ipc";
 import { logDebug, logInfo, logWarn } from "./logging";
 import { appDataDir } from "./paths";
 import { noteMainOp } from "./slow-ops";
@@ -30,18 +40,57 @@ import {
   imageSizeFromBuffer,
   screenshotScaleForMaxDim,
 } from "./browser-image";
-import { formatEvaluatedValue } from "./browser-format";
+import {
+  formatEvaluatedValue,
+  MODEL_TITLE_MAX_CHARS,
+  MODEL_URL_MAX_CHARS,
+  truncateText,
+  truncateUrl,
+} from "./browser-format";
 import { ConsoleMessageBudget } from "./browser-console-budget";
+import {
+  clearNetworkEntries,
+  networkEntries,
+  NETWORK_URL_MAX_CHARS,
+  truncateNetworkUrl,
+} from "./browser-network";
+import { buildLoginFillScript, normalizeOrigin } from "./browser-login-store";
+import {
+  diffSnapshots,
+  formatSnapshotDelta,
+  snapshotTextLines,
+  type SnapshotElementLike,
+  type SnapshotFrame,
+} from "./browser-snapshot-diff";
 import { parseBrowserUrl, isAllowedBrowserUrl } from "./browser-urls";
 import { beginBrowserAutomation } from "./browser-automation";
 import { resolveGuestOwner } from "./browser-owner";
 import {
   BROWSER_PARTITION,
   clearBrowserPermissions,
+  requestBrowserPermissionPrompt,
   resolveBrowserPermissionPrompt,
 } from "./browser-permissions";
 import {
+  agentDebugDeniedMessage,
+  agentDebugGrantKey,
+  agentDebugNoOriginMessage,
+  agentDebugOrigin,
+  AGENT_DEBUG_PERMISSION,
+  isAgentDebugPermission,
+  resolveAgentDebugDecision,
+  type AgentDebugCapability,
+} from "./browser-debug-policy";
+import {
+  ensureSitePermissionsReady,
+  getBrowserSitePermission,
+  getBrowserSitePermissionSnapshot,
+  removeBrowserSitePermission,
+  writeBrowserSitePermission,
+} from "./browser-site-permissions";
+import {
   bindBrowserDialogGuest,
+  consumeBrowserDialogNotes,
   installBrowserDialogHandler,
   unbindBrowserDialogGuest,
 } from "./browser-dialog";
@@ -56,8 +105,10 @@ import {
   sendCdpRacingDialog,
 } from "./browser-cdp";
 import {
+  FRAME_OFFSET_JS,
   SNAPSHOT_JS,
   checkScript,
+  clickScript,
   focusScript,
   formatSnapshot,
   probeScript,
@@ -65,8 +116,10 @@ import {
   resolveScript,
   selectScript,
   selectTextScript,
+  splitFrameRef,
   typeTextScript,
   type BrowserSnapshotData,
+  type BrowserSnapshotFrameInfo,
 } from "./browser-snapshot";
 import {
   dispatchClick,
@@ -91,8 +144,11 @@ const SHOT_INLINE_BUDGET_BYTES = 1_800_000;
 /** panelOpen 帧 → 渲染端挂载 <webview> → did-attach 上报之间隔着 IPC 竞态，
  *  工具侧等 guest 出现的窗口 */
 const PANEL_WAIT_MS = 5_000;
-/** 「面板没开」的统一错误口径（工具错误串历史上被模型按字面理解，别改） */
-const PANEL_NOT_OPEN = "browser panel is not open: call browser_navigate first";
+/** 没有可驱动的页面时的统一口径：**不要求面板可见**（后台会话保活也有页），
+ *  只说清缺什么、下一步怎么恢复 */
+const PANEL_NOT_OPEN =
+  "browser page is not attached for this conversation yet: no browser tab is mounted here. " +
+  "Retry browser_navigate (it opens the browser tab); if it keeps failing, ask the user to open the browser panel in this conversation.";
 
 type CancelGuardLike = { isCancelled?: () => boolean };
 
@@ -116,6 +172,8 @@ export async function browserClearData(): Promise<null> {
   // 站点权限记录与会话数据同生命周期：清数据即回到「每次询问」，避免
   // 已清空的站点仍凭旧记录继续拿到摄像头/定位。
   await clearBrowserPermissions();
+  // agent 能力的会话内临时授权一并作废（记录已删，内存里的也要清）
+  agentDebugSessionGrants.clear();
   for (const { wc } of pages.values()) {
     try {
       wc.reload();
@@ -128,12 +186,17 @@ export async function browserClearData(): Promise<null> {
 
 /** 程序化打开浏览器面板（e2e 与未来“在面板中打开”入口）：
  *  渲染端按当前会话开一个浏览器标签；URL 走同一白名单。 */
-function browserOpenPanel(args: { url?: unknown }): null {
+function browserOpenPanel(args: { url?: unknown; threadId?: unknown }): null {
   const raw = typeof args?.url === "string" ? args.url.trim() : "";
   if (raw.length > 0 && !isAllowedBrowserUrl(raw)) {
     throw new Error(`browser_open_panel: blocked unsupported url: ${raw}`);
   }
-  emitToWindow("main", "browser:open-panel", raw.length > 0 ? { url: raw } : {});
+  // 显式 threadId 是给 E2E 用的：沙箱实例没有真实会话，否则落桶键为空、绑不上 guest
+  const threadId = typeof args?.threadId === "string" ? args.threadId.trim() : "";
+  emitToWindow("main", "browser:open-panel", {
+    ...(raw.length > 0 ? { url: raw } : {}),
+    ...(threadId ? { threadId } : {}),
+  });
   return null;
 }
 
@@ -244,6 +307,136 @@ async function pageState(): Promise<any> {
 
 async function evalAction(js: string, what: string): Promise<any> {
   const v = await evalJson(js);
+  if (v?.ok === false) throw new Error(`${what} failed: ${v.error ?? "unknown error"}`);
+  return v;
+}
+
+/* ------------------------------ 子框架（iframe） ------------------------------ */
+
+/** 单次快照最多采集多少个 iframe：广告/挂件会堆出几十个 frame，逐帧注入脚本
+ *  会让一次快照变成几十次跨进程 IPC。 */
+const MAX_SNAPSHOT_FRAMES = 12;
+
+interface SnapshotFrameTarget {
+  /** ref 前缀（`f<n>`，n 取 frameTreeNodeId，跨快照稳定） */
+  key: string;
+  frame: WebFrameMain;
+  url: string;
+}
+
+/** 最近一次快照里的子框架：动作按 ref 的 `f<n>:` 前缀反查到这里，才能把脚本
+ *  送进元素真正所在的 frame（每个 frame 有自己的一份 window.__kovaRefs）。 */
+let lastFrameTargets: SnapshotFrameTarget[] = [];
+
+/** 该元素的位置算不出可信坐标（跨域 iframe）：坐标类动作要能区分它和
+ *  "ref 过期"之类的真错误，只有它才允许退到页面内合成点击。 */
+class CrossOriginFrameError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "CrossOriginFrameError";
+  }
+}
+
+function subFrames(wc: WebContents): WebFrameMain[] {
+  try {
+    const top = wc.mainFrame;
+    return top.framesInSubtree.filter((f) => f !== top && f.detached !== true);
+  } catch {
+    // guest 正在销毁/换进程：这一轮没有可读的子框架
+    return [];
+  }
+}
+
+/** 在指定 frame 里执行脚本。跨域 iframe 同样可用——Electron 直接把脚本派发到
+ *  该 frame 所在的渲染进程。userGesture 只在需要页面激活时打开：跨进程的
+ *  dialog 事件到不了我们的 CDP 会话，拦不住的弹窗会卡住页面。 */
+async function evalInFrame(
+  frame: WebFrameMain,
+  js: string,
+  userGesture = false,
+): Promise<any> {
+  const timeout = new Promise<never>((_, rej) =>
+    setTimeout(() => rej(new Error("browser eval timeout")), EVAL_TIMEOUT_MS),
+  );
+  try {
+    return parseEvalResult(await Promise.race([frame.executeJavaScript(js, userGesture), timeout]));
+  } catch (e: any) {
+    if (String(e?.message ?? e).includes("timeout")) throw e;
+    throw new Error(
+      `browser iframe script failed (${frame.url || "unknown frame"}): ${String(e?.message ?? e)}`,
+    );
+  }
+}
+
+/** ref → 目标 frame（主框架返回 null）。帧已不在（导航/卸载）时报 stale。 */
+function frameForRef(ref: string): { bare: string; frame: WebFrameMain | null } {
+  const { frameKey, bare } = splitFrameRef(ref);
+  if (!frameKey) return { bare, frame: null };
+  const target = lastFrameTargets.find((t) => t.key === frameKey);
+  if (!target || target.frame.detached) {
+    throw new Error(
+      `stale ref: iframe ${frameKey} is no longer mounted — take a new browser_snapshot`,
+    );
+  }
+  return { bare, frame: target.frame };
+}
+
+/** 子框架内容框原点（顶层视口坐标）：逐层叠加每一级 iframe 在父文档里的位置。
+ *  跨域那一级读不到 frameElement，抛 CrossOriginFrameError 交给调用方决定退路。 */
+async function frameViewportOffset(frame: WebFrameMain): Promise<{ x: number; y: number }> {
+  const offset = { x: 0, y: 0 };
+  let node: WebFrameMain | null = frame;
+  while (node) {
+    const parent: WebFrameMain | null = node.parent;
+    if (!parent) break;
+    const rect = await evalInFrame(node, FRAME_OFFSET_JS);
+    if (!rect || rect.ok === false || typeof rect.x !== "number" || typeof rect.y !== "number") {
+      throw new CrossOriginFrameError(
+        `this element lives inside a cross-origin iframe (${node.url || "unknown"}), so its ` +
+          "position in the page cannot be computed from script. Only page-script actions work " +
+          "there (browser_type / browser_select / browser_check / browser_click); for " +
+          "coordinate-based actions pass explicit x/y.",
+      );
+    }
+    offset.x += Number(rect.x) || 0;
+    offset.y += Number(rect.y) || 0;
+    node = parent;
+  }
+  return offset;
+}
+
+/** 顶层文档滚动（clip 坐标是页面坐标，要把它加回去）。 */
+async function topScroll(): Promise<{ x: number; y: number }> {
+  const v = await evalJson(`JSON.stringify({ x: window.scrollX || 0, y: window.scrollY || 0 })`).catch(
+    () => null,
+  );
+  return { x: Number((v as any)?.x) || 0, y: Number((v as any)?.y) || 0 };
+}
+
+/** ref 脚本路由：主框架仍走 CDP（dialog 竞速在那边），子框架直接派发到该 frame。
+ *  子框架一律**不带 userGesture**：跨进程 iframe 的 dialog 事件到不了我们的 CDP
+ *  会话，拦不住的模态框会退回 Electron 原生对话框并阻塞主进程（就是历史上
+ *  `UnknownVizError` 的成因）。这些动作本身也不需要页面激活。 */
+async function evalRefGesture(
+  ref: string,
+  script: (bare: string) => string,
+  what: string,
+): Promise<any> {
+  const { bare, frame } = frameForRef(ref);
+  if (!frame) return await evalGestureAction(script(bare), what);
+  const v = await evalInFrame(frame, script(bare));
+  if (v?.ok === false) throw new Error(`${what} failed: ${v.error ?? "unknown error"}`);
+  return v;
+}
+
+async function evalRefAction(
+  ref: string,
+  script: (bare: string) => string,
+  what: string,
+): Promise<any> {
+  const { bare, frame } = frameForRef(ref);
+  if (!frame) return await evalAction(script(bare), what);
+  const v = await evalInFrame(frame, script(bare));
   if (v?.ok === false) throw new Error(`${what} failed: ${v.error ?? "unknown error"}`);
   return v;
 }
@@ -478,7 +671,10 @@ function wireConsole(wc: WebContents): void {
   // DevTools 默认行为：主框架导航即清空（保留日志关）；否则错误会带着旧页的
   // 上下文一路累积，面板上的统计失去意义
   wc.on("did-start-navigation", (_e, _url, isInPlace, isMainFrame) => {
-    if (isMainFrame && !isInPlace) clearConsole();
+    if (!isMainFrame || isInPlace) return;
+    clearConsole();
+    // 网络摘要同口径：新文档的请求不该和上一页混在一张表里
+    clearNetworkEntries(wc);
   });
   // 细滚动条：导航后重注入（insertCSS 随文档走），当前文档则立即注入一次
   wc.on("did-finish-load", () => {
@@ -509,6 +705,89 @@ function browserConsoleGet(): any {
 function browserConsoleClear(): null {
   clearConsole();
   return null;
+}
+
+/** agent 侧的控制台读取（browser_console 工具）：只回最近的若干条，带级别过滤。
+ *  与 UI 的全量拉取分开：模型不该被整页日志灌满上下文。 */
+function browserConsoleRead(args: { level?: unknown; limit?: unknown; clear?: unknown }): { output: string } {
+  const level = typeof args?.level === "string" ? args.level : "";
+  let entries = consoleEntries.slice();
+  if (level && level !== "all") entries = entries.filter((e) => e.level === level);
+  const limit =
+    typeof args?.limit === "number" && Number.isFinite(args.limit)
+      ? Math.max(1, Math.min(Math.trunc(args.limit), 200))
+      : 40;
+  const picked = entries.slice(-limit);
+  // 来源（脚本 URL）是页面可控内容：同一段内联脚本可以被写成几十 KB 的 data:/带
+  // 长 query 的 url，逐条铺进工具结果会直接吃掉预算，先截断再拼。
+  let sourceClipped = false;
+  const header =
+    entries.length === 0
+      ? `console: no${level && level !== "all" ? ` ${level}` : ""} messages captured yet. ` +
+        "Messages appear only while this page is loaded (the buffer clears on navigation)."
+      : `console: last ${picked.length} of ${entries.length}${level && level !== "all" ? ` ${level}` : ""} message(s):\n` +
+        picked
+          .map((e) => {
+            const source = truncateUrl(e.source);
+            if (source !== e.source) sourceClipped = true;
+            const where = e.source ? ` (${source}:${e.line})` : "";
+            return `- [${e.level}] ${e.message}${where}`;
+          })
+          .join("\n") +
+        (sourceClipped ? `\n(已省略：来源 url 上限 ${MODEL_URL_MAX_CHARS} 字符)` : "");
+
+  if (args?.clear === true) clearConsole();
+  return { output: header };
+}
+
+/** agent 侧的网络摘要（browser_network 工具）：CDP Network 事件的有界缓冲，
+ *  只给摘要。filter failed = 失败与 4xx/5xx，xhr = Fetch/XHR，all = 全部。 */
+async function browserNetwork(args: {
+  filter?: unknown;
+  limit?: unknown;
+  clear?: unknown;
+}): Promise<{ output: string }> {
+  const wc = ensureGuest();
+  if (!wc) throw new Error(PANEL_NOT_OPEN);
+  // 让 CDP 附着起来（缓冲在 attach 期间持续录入；重 attach 需要重新 enable）
+  await sendCdp(wc, "Network.enable").catch(() => undefined);
+  const filter = typeof args?.filter === "string" ? args.filter : "all";
+  const limit =
+    typeof args?.limit === "number" && Number.isFinite(args.limit)
+      ? Math.max(1, Math.min(Math.trunc(args.limit), 100))
+      : 30;
+  const all = networkEntries(wc);
+  const matched = all.filter((entry) => {
+    if (filter === "failed") {
+      return Boolean(entry.failed) || (entry.status !== null && entry.status >= 400);
+    }
+    if (filter === "xhr") return /xhr|fetch/i.test(entry.resourceType);
+    return true;
+  });
+  const picked = matched.slice(-limit);
+  if (args?.clear === true) clearNetworkEntries(wc);
+  if (picked.length === 0) {
+    return {
+      output:
+        `network: no ${filter === "all" ? "" : `${filter} `}requests captured yet ` +
+        `(${all.length} recorded). Recording starts when the page is driven or fetched — ` +
+        "reload the page (browser_reload) to capture a full load.",
+    };
+  }
+  const lines = picked.map((entry) => {
+    const status = entry.failed ? `FAILED ${entry.failed}` : entry.status === null ? "pending" : String(entry.status);
+    const ms = entry.durationMs === null ? "" : ` ${entry.durationMs}ms`;
+    // 入库时已截断；这里再截一次是兜底（旧缓冲/别的写入路径），口径一致
+    const url = truncateNetworkUrl(entry.url);
+    return `- ${entry.method} ${url} → ${status}${ms}${entry.resourceType ? ` [${entry.resourceType}]` : ""}`;
+  });
+  const truncated = picked.some((entry) => entry.urlTruncated || truncateNetworkUrl(entry.url) !== entry.url);
+  return {
+    output:
+      `network: last ${picked.length} of ${matched.length} ${filter === "all" ? "" : `${filter} `}request(s):\n` +
+      (truncated ? `(urls truncated to ${NETWORK_URL_MAX_CHARS} chars)\n` : "") +
+      lines.join("\n"),
+  };
 }
 
 /* ------------------------------ guest 生命周期 ------------------------------ */
@@ -569,6 +848,19 @@ function holdGuest(wc: WebContents, owner: string | null): WebContents {
     wc.on("did-redirect-navigation", (_e, url, isInPlace, isMainFrame) => {
       if (!isMainFrame || isInPlace) return;
       logInfo(`[browser] nav redirect -> ${redactUrlForLog(String(url ?? ""))}`);
+    });
+    // 页内快捷键转发：焦点在 webview 里时键事件不会冒泡到宿主文档，渲染端的
+    // ⌘F/⌘G 监听收不到。这一层拦下来转给渲染端（按 webContentsId 定靶），
+    // 并 preventDefault 掉，避免同时触发页面自己的 Ctrl+F 处理。
+    wc.on("before-input-event", (event, input) => {
+      if (input.type !== "keyDown") return;
+      const accel = process.platform === "darwin" ? input.meta : input.control;
+      if (!accel) return;
+      const key = String(input.key ?? "").toLowerCase();
+      const kind = key === "f" ? "find" : key === "g" ? (input.shift ? "prev" : "next") : "";
+      if (!kind) return;
+      event.preventDefault();
+      emitToWindows("browser:find-shortcut", { webContentsId: wc.id, kind });
     });
     wc.on("did-navigate", (_e, url, httpResponseCode) => {
       logInfo(
@@ -972,13 +1264,95 @@ async function browserDevtoolsCommand(args: { command?: string | null }): Promis
 
 /* ------------------------------ 快照与 agent 动作 ------------------------------ */
 
-async function snapshotOutput(): Promise<any> {
-  const v = (await evalJson(SNAPSHOT_JS)) as BrowserSnapshotData;
-  if (v?.ok === false) throw new Error(`snapshot failed: ${v.error ?? "unknown error"}`);
+/** 上一份快照（增量 diff 的对端）与序号：动作之间默认只回"变了什么"，
+ *  显式 `full: true`、首次快照、页面导航之后才回全量（跨文档 ref 不可比） */
+let lastSnapshotFrame: SnapshotFrame | null = null;
+let snapshotSeq = 0;
+
+/** 合并主框架 + 子框架的快照：每个 frame 跑同一份 SNAPSHOT_JS，子框架元素的
+ *  ref 加 `f<n>:` 前缀（n = frameTreeNodeId，跨快照稳定）。读不到的 frame
+ *  （跨域 + 尚未提交文档 + 已 detach）整帧跳过，不影响主框架结果。 */
+async function collectSnapshot(wc: WebContents): Promise<BrowserSnapshotData> {
+  const main = (await evalJson(SNAPSHOT_JS)) as BrowserSnapshotData;
+  if (main?.ok === false) throw new Error(`snapshot failed: ${main.error ?? "unknown error"}`);
+  const frames = subFrames(wc);
+  const picked = frames.slice(0, MAX_SNAPSHOT_FRAMES);
+  const merged: BrowserSnapshotData = {
+    ...main,
+    elements: [...(main.elements ?? [])],
+    dom: [...(main.dom ?? [])],
+  };
+  if (picked.length === 0) {
+    lastFrameTargets = [];
+    return merged;
+  }
+  const results = await Promise.all(
+    picked.map(async (frame) => {
+      try {
+        const data = (await evalInFrame(frame, SNAPSHOT_JS)) as BrowserSnapshotData;
+        return data && data.ok !== false ? { frame, data } : null;
+      } catch {
+        // 单帧失败（跨域限制/正在导航/渲染进程忙）不拖累整份快照
+        return null;
+      }
+    }),
+  );
+  const targets: SnapshotFrameTarget[] = [];
+  const frameList: BrowserSnapshotFrameInfo[] = [];
+  for (const entry of results) {
+    if (!entry) continue;
+    const { frame, data } = entry;
+    const key = `f${frame.frameTreeNodeId}`;
+    targets.push({ key, frame, url: String(data.url ?? frame.url ?? "") });
+    frameList.push({ key, url: String(data.url ?? frame.url ?? "") });
+    for (const el of data.elements ?? []) {
+      merged.elements!.push({ ...el, ref: `${key}:${el.ref}`, frame: key });
+    }
+    for (const node of data.dom ?? []) {
+      merged.dom!.push({
+        ...node,
+        ...(node.ref ? { ref: `${key}:${node.ref}` } : {}),
+        frame: key,
+      });
+    }
+    if (data.elementsTruncated) merged.elementsTruncated = true;
+    if (data.domTruncated) merged.domTruncated = true;
+  }
+  lastFrameTargets = targets;
+  if (frameList.length > 0) merged.frames = frameList;
+  if (frames.length > picked.length) merged.framesSkipped = frames.length - picked.length;
+  return merged;
+}
+
+async function snapshotOutput(options?: { full?: boolean }): Promise<any> {
+  const wc = ensureGuest();
+  if (!wc) throw new Error(PANEL_NOT_OPEN);
+  const v = await collectSnapshot(wc);
   const formatted = formatSnapshot(v ?? {});
   const url = String(v?.url ?? "");
   const title = String(v?.title ?? "");
-  let out = formatted.output;
+  const next: SnapshotFrame = {
+    id: ++snapshotSeq,
+    url,
+    title,
+    elements: (Array.isArray(v?.elements) ? v.elements : []) as SnapshotElementLike[],
+    // 可见文本行也进 diff：纯文本/标题变化（例如点了"展开"只改正文）此前会被
+    // 判成"页面没有变化"，把模型带偏。与 elements 一样是快照时算好的最小集合。
+    text: snapshotTextLines(v?.dom as any),
+  };
+  const prev = lastSnapshotFrame;
+  lastSnapshotFrame = next;
+  // 空页面也走全量：增量说"没有变化"会让模型以为页面还有内容
+  const full = options?.full === true || !prev || prev.url !== url || formatted.empty;
+  let out = full
+    ? formatted.output
+    : formatSnapshotDelta(diffSnapshots(prev, next), {
+        id: next.id,
+        url,
+        title,
+        total: next.elements.length,
+      });
+  let truncated = full ? formatted.truncated : false;
   if (formatted.empty) {
     out +=
       url.length === 0 || url === "about:blank"
@@ -995,8 +1369,13 @@ async function snapshotOutput(): Promise<any> {
     const note = downloadNotes.shift();
     if (note) notes.push(note);
   }
+  // 自动化期间被主进程代答的弹窗（不弹原生框）：必须在模型看到的头部留痕，
+  // 否则页面"什么都没发生"会被误读成页面没响应。
+  if (!wc.isDestroyed()) {
+    for (const note of consumeBrowserDialogNotes(wc)) notes.push(`⚠ ${note}`);
+  }
   if (notes.length > 0) out = `${notes.join("\n")}\n\n${out}`;
-  return { output: out, url, title, truncated: formatted.truncated };
+  return { output: out, url, title, truncated, snapshotId: next.id };
 }
 
 async function currentUrl(): Promise<string> {
@@ -1043,15 +1422,38 @@ async function resolvePoint(
   width: number;
   height: number;
 }> {
-  const v = await evalJson(resolveScript(ref, options?.scroll !== false));
+  const { bare, frame } = frameForRef(ref);
+  const script = resolveScript(bare, options?.scroll !== false);
+  // 子框架不带 userGesture：只是 scrollIntoView + 量 rect，不需要页面激活；
+  // 跨进程 dialog 我们拦不住（见 evalRefGesture 的注释）。
+  const v = frame ? await evalInFrame(frame, script) : await evalJson(script);
   if (v?.ok === false) throw new Error(String(v.error ?? `stale ref: ${ref}`));
+  const width = Number(v.width);
+  const height = Number(v.height);
+  // 主框架：脚本给的 ax/ay 已经是页面坐标，直接用。
+  if (!frame) {
+    return {
+      cx: Number(v.cx),
+      cy: Number(v.cy),
+      ax: Number(v.ax),
+      ay: Number(v.ay),
+      width,
+      height,
+    };
+  }
+  // 子框架：rect 是 frame 内视口坐标，叠上 frame 偏移后才是顶层视口坐标；
+  // clip 用的是顶层页面坐标，再加顶层滚动。
+  const offset = await frameViewportOffset(frame);
+  const scroll = await topScroll();
+  const left = Number(v.left);
+  const top = Number(v.top);
   return {
-    cx: Number(v.cx),
-    cy: Number(v.cy),
-    ax: Number(v.ax),
-    ay: Number(v.ay),
-    width: Number(v.width),
-    height: Number(v.height),
+    cx: Math.round(offset.x + left + width / 2),
+    cy: Math.round(offset.y + top + height / 2),
+    ax: Math.round(offset.x + left + scroll.x),
+    ay: Math.round(offset.y + top + scroll.y),
+    width,
+    height,
   };
 }
 
@@ -1163,6 +1565,40 @@ async function pointFromArgs(p: any): Promise<{ x: number; y: number }> {
   throw new Error("missing param: ref (or x+y)");
 }
 
+/** 点击落点：显式坐标 > ref；跨域 iframe 里 ref 算不出可信坐标，左键单击退到
+ *  页面内合成点击（右键/双击没有等价的退路，如实报错）。 */
+async function clickTarget(
+  p: any,
+): Promise<
+  { kind: "point"; point: { x: number; y: number } } | { kind: "js"; ref: string; note: string }
+> {
+  const x = numberParam(p?.x);
+  const y = numberParam(p?.y);
+  if (x != null && y != null) return { kind: "point", point: { x, y } };
+  const ref = typeof p?.ref === "string" ? p.ref : "";
+  if (!ref) throw new Error("missing param: ref (or x+y)");
+  try {
+    const r = await resolvePoint(ref);
+    return { kind: "point", point: { x: r.cx, y: r.cy } };
+  } catch (err) {
+    if (!(err instanceof CrossOriginFrameError)) throw err;
+    const leftClick = p?.button !== "right" && p?.button !== "middle" && p?.doubleClick !== true;
+    if (!leftClick) throw err;
+    // ref 必须**保留 `f{n}:` 前缀**：evalRefAction 靠它把脚本派发进那个子框架。
+    // 早先这里剥成 bare，脚本就落在顶层文档上——顶层没有这个 ref 会报 stale，
+    // 若顶层恰好有同 role|name|selector 的元素则会点错元素。
+    return {
+      kind: "js",
+      ref,
+      note:
+        "note: the target is inside a cross-origin iframe — it was clicked with a page-script " +
+        "click inside that frame (synthetic, no user activation). If nothing changed, this page " +
+        "may require a trusted click; take a snapshot and look for an equivalent control outside " +
+        "the iframe.",
+    };
+  }
+}
+
 function pendingDialogHint(wc: WebContents): string | null {
   const dialog = getPendingDialog(wc);
   if (!dialog) return null;
@@ -1219,6 +1655,47 @@ async function pageDeviceScaleFactor(wc: WebContents): Promise<number> {
     return 1;
   } finally {
     if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+/**
+ * 纯色帧判定（截图空白守卫）：缩到 32×32，数"与中心像素明显不同"的点占比。
+ *
+ * 整个视口/整页截图里，正常页面总有百分之几的像素与中心色不同（文字、边框、
+ * 图片）；隐藏标签（面板切走时 `<webview>` 只是 visibility:hidden）或还没渲染
+ * 完的页面拿到的是纯色帧，占比≈0。只看 32×32 是刻意的：判据只需要"有没有
+ * 内容"，缩略图解码是这条路径的唯一新增成本。
+ *
+ * 只在用户没指定 clip/ref 时用——一块显式指定的区域本来就可能真是纯色。
+ */
+function looksBlankImage(base64: string): boolean {
+  try {
+    const image = nativeImage.createFromBuffer(Buffer.from(base64, "base64"));
+    if (image.isEmpty()) return false;
+    const size = image.getSize();
+    if (size.width < 8 || size.height < 8) return false;
+    const thumb = image.resize({ width: 32, height: 32, quality: "good" });
+    const bitmap = thumb.toBitmap();
+    const pixels = 32 * 32;
+    if (bitmap.length < pixels * 4) return false;
+    // 参考色取中心点而不是左上角：左上角常是圆角/边框/透明区域
+    const mid = (16 * 32 + 16) * 4;
+    let differing = 0;
+    for (let i = 0; i < pixels; i++) {
+      const o = i * 4;
+      if (
+        Math.abs(bitmap[o] - bitmap[mid]) +
+          Math.abs(bitmap[o + 1] - bitmap[mid + 1]) +
+          Math.abs(bitmap[o + 2] - bitmap[mid + 2]) >
+        36
+      ) {
+        differing += 1;
+      }
+    }
+    // 32×32 里不到 5 个点与中心色不同 = 纯色帧
+    return differing / pixels < 0.005;
+  } catch {
+    return false;
   }
 }
 
@@ -1444,6 +1921,24 @@ async function captureLiveShot(wc: WebContents, p: any): Promise<any> {
       bytes = fit.encoded.length;
     }
   }
+  // 空白帧守卫：整页/视口截图拍到纯色帧，多半是该标签当前不可见（面板切走、
+  // webview 只是 visibility:hidden）或页面还没渲染完。等一拍重拍一次；仍白就
+  // 给结果打 blank 标记，工具层会明说"这张图不可信"，不把白图当成功交给模型。
+  let blank = false;
+  if (base64 && !p?.clip && !p?.ref && looksBlankImage(base64)) {
+    await sleep(200);
+    try {
+      const retry = await captureAt(1, quality);
+      if (retry && !looksBlankImage(retry)) {
+        base64 = retry;
+        bytes = base64DecodedBytes(retry);
+      } else {
+        blank = true;
+      }
+    } catch {
+      blank = true;
+    }
+  }
   if (!base64) throw new Error("screenshot produced no output");
   if (bytes > SHOT_INLINE_BUDGET_BYTES) {
     logWarn(
@@ -1466,6 +1961,8 @@ async function captureLiveShot(wc: WebContents, p: any): Promise<any> {
     width: size.width,
     height: size.height,
     url: wc.getURL(),
+    // 重拍后仍是纯色帧：页面确实没内容（或该标签不可见），别让模型把白图当页面
+    ...(blank ? { blank: true } : {}),
   };
 }
 
@@ -1663,7 +2160,8 @@ async function runTool(
 
     switch (name) {
       case "browser_snapshot":
-        return await snapshotOutput();
+        // 默认增量（只列出变了什么）；full: true 才回完整结构
+        return await snapshotOutput({ full: p?.full === true });
       case "browser_resize": {
         const fill = p?.fill === true;
         const w = p?.width;
@@ -1685,16 +2183,24 @@ async function runTool(
         // user activation，Chromium 会压掉无激活的 confirm/alert——这反而是
         // 优点（agent 的点击不会弹一个没人点的模态框把主进程冻住）。
         // 需要触发弹窗流程时用 browser_evaluate 显式 el.click() + browser_dialog。
-        const point = await pointFromArgs(p);
-        const button =
-          p?.button === "right" || p?.button === "middle" ? p.button : "left";
-        await dispatchClick(activeGuest, point, {
-          button,
-          doubleClick: p?.doubleClick === true,
-          modifiers: Array.isArray(p?.modifiers) ? p.modifiers : undefined,
-        });
+        // 唯一的例外是跨域 iframe：那里算不出可信坐标（见 clickTarget）。
+        const target = await clickTarget(p);
+        if (target.kind === "js") {
+          await evalRefAction(target.ref, (bare) => clickScript(bare), "click");
+        } else {
+          const button =
+            p?.button === "right" || p?.button === "middle" ? p.button : "left";
+          await dispatchClick(activeGuest, target.point, {
+            button,
+            doubleClick: p?.doubleClick === true,
+            modifiers: Array.isArray(p?.modifiers) ? p.modifiers : undefined,
+          });
+        }
         await settleAction(activeGuest, guard);
-        return await actionOutput(activeGuest);
+        return await actionOutput(
+          activeGuest,
+          target.kind === "js" ? { note: target.note } : undefined,
+        );
       }
       case "browser_type": {
         const ref = p?.ref;
@@ -1705,7 +2211,7 @@ async function runTool(
         // <webview> 上按浏览器焦点路由，宿主聊天框聚焦时字会写进聊天框
         // （见 focusGuestForKeyboard）。页面内写入不依赖焦点，也不会把用户
         // 正在输入的光标从聊天框抢走。
-        const typed = await evalGestureAction(typeTextScript(ref, text), "type");
+        const typed = await evalRefGesture(ref, (bare) => typeTextScript(bare, text), "type");
         const before = typeof typed?.before === "string" ? typed.before : "";
         let after = typeof typed?.value === "string" ? typed.value : "";
         if (!typeLanded(after, before, text)) {
@@ -1718,7 +2224,7 @@ async function runTool(
                 "Click the browser panel and retry, or use browser_evaluate.",
             );
           }
-          await evalGestureAction(selectTextScript(ref), "focus");
+          await evalRefGesture(ref, (bare) => selectTextScript(bare), "focus");
           try {
             await insertText(activeGuest, text);
           } catch (err) {
@@ -1726,7 +2232,7 @@ async function runTool(
             if (hint) throw new Error(hint);
             throw err;
           }
-          const read = await evalAction(readValueScript(ref), "type");
+          const read = await evalRefAction(ref, (bare) => readValueScript(bare), "type");
           after = typeof read?.value === "string" ? read.value : "";
           if (!typeLanded(after, before, text)) {
             throw new Error(
@@ -1766,7 +2272,7 @@ async function runTool(
           );
         }
         if (typeof p?.ref === "string" && p.ref) {
-          await evalGestureAction(focusScript(p.ref), "focus");
+          await evalRefGesture(p.ref, (bare) => focusScript(bare), "focus");
         }
         await dispatchKey(
           activeGuest,
@@ -1826,7 +2332,7 @@ async function runTool(
           ? p.values.filter((v: unknown): v is string => typeof v === "string")
           : [];
         if (values.length === 0) throw new Error("missing param: values (non-empty string[])");
-        await evalGestureAction(selectScript(ref, values), "select");
+        await evalRefGesture(ref, (bare) => selectScript(bare, values), "select");
         await settleAction(activeGuest, guard);
         return await actionOutput(activeGuest);
       }
@@ -1834,7 +2340,7 @@ async function runTool(
         const ref = typeof p?.ref === "string" ? p.ref : "";
         if (!ref) throw new Error("missing param: ref");
         const checked = p?.checked !== false;
-        await evalGestureAction(checkScript(ref, checked), "check");
+        await evalRefGesture(ref, (bare) => checkScript(bare, checked), "check");
         await settleAction(activeGuest, guard);
         return await actionOutput(activeGuest);
       }
@@ -1914,18 +2420,33 @@ async function runTool(
         }
         const timeout = clamp(Number(p?.timeoutMs) || 10_000, 500, 30_000);
         const script = probeScript({ selector, text, textGone });
+        // 命中判定：主框架 + 子框架（iframe 里的表单/正文是真页面的一部分，
+        // 只在顶层找会把"已经加载好了"误报成超时）。
+        const hit = (v: any): boolean =>
+          (selector.length > 0 && v?.selectorFound === true) ||
+          (text.length > 0 && v?.textFound === true) ||
+          (textGone.length > 0 && v?.textGone === true);
+        const probeAnyFrame = async (): Promise<boolean> => {
+          const main = await evalJson(script);
+          if (main?.ok === false) {
+            throw new Error(`wait_for probe failed: ${main.error ?? "unknown"}`);
+          }
+          if (hit(main)) return true;
+          for (const frame of subFrames(activeGuest).slice(0, MAX_SNAPSHOT_FRAMES)) {
+            try {
+              if (hit(await evalInFrame(frame, script))) return true;
+            } catch {
+              /* 单帧读不到：继续看下一帧 */
+            }
+          }
+          return false;
+        };
         const deadline = Date.now() + timeout;
         for (;;) {
           if (cancelled(guard)) throw new Error("browser action cancelled");
           const hint = pendingDialogHint(activeGuest);
           if (hint) throw new Error(hint);
-          const v = await evalJson(script);
-          if (v?.ok === false) throw new Error(`wait_for probe failed: ${v.error ?? "unknown"}`);
-          const matched =
-            (selector.length > 0 && v?.selectorFound === true) ||
-            (text.length > 0 && v?.textFound === true) ||
-            (textGone.length > 0 && v?.textGone === true);
-          if (matched) {
+          if (await probeAnyFrame()) {
             await waitStable(ACTION_SETTLE_MS, false, "", guard);
             return await snapshotOutput();
           }
@@ -1952,19 +2473,46 @@ async function runTool(
             /* 页面正在导航：仅回 URL/历史/弹窗 */
           }
         }
+        const frames = subFrames(activeGuest);
+        // url/title 是站点可控内容（超长 query、堆词 title）：逐字段进模型上下文前先截断
+        const rawUrl = activeGuest.getURL();
+        const rawTitle = activeGuest.getTitle();
+        const url = truncateUrl(rawUrl);
+        const title = truncateText(rawTitle, MODEL_TITLE_MAX_CHARS);
+        const topFrames = frames.slice(0, 3);
+        const frameUrls = topFrames.map((f) => truncateUrl(f.url || "about:blank"));
+        const clipped =
+          url !== rawUrl ||
+          title !== rawTitle ||
+          topFrames.some((f, i) => frameUrls[i] !== (f.url || "about:blank"));
         return {
           output: [
-            `url: ${activeGuest.getURL()}`,
-            `title: ${activeGuest.getTitle()}`,
+            `url: ${url}`,
+            `title: ${title}`,
             `canGoBack: ${history.canGoBack()}`,
             `canGoForward: ${history.canGoForward()}`,
             `scroll: ${scroll.sx},${scroll.sy}`,
             `viewport: ${viewport.w}x${viewport.h}`,
+            `iframes: ${frames.length}${
+              frames.length > 0
+                ? ` (${frameUrls.join(", ")}${frames.length > 3 ? ", …" : ""})`
+                : ""
+            }`,
             `dialog: ${
               dialog
                 ? `${dialog.type} ${JSON.stringify(dialog.message.slice(0, 200))}`
                 : "none"
             }`,
+            // 自动化期间 alert/confirm 由主进程代答、不弹原生框：把最近几条写进
+            // state，模型才知道页面弹过什么（页面拿到的 confirm 结果是 false）。
+            ...(activeGuest.isDestroyed()
+              ? []
+              : consumeBrowserDialogNotes(activeGuest).map((note) => `note: ${note}`)),
+            ...(clipped
+              ? [
+                  `(已省略：url 上限 ${MODEL_URL_MAX_CHARS} 字符、title 上限 ${MODEL_TITLE_MAX_CHARS} 字符)`,
+                ]
+              : []),
           ].join("\n"),
         };
       }
@@ -2034,8 +2582,8 @@ function download(item: Electron.DownloadItem) {
       notify("browser:download", { name, path, state });
     });
 }
-  return { browserBindGuest, browserConsoleGet, browserConsoleClear, browserOpenDevtools,
-    browserPickElement, browserPickCancel, browserDevtoolsCommand, browserViewportGet,
+  return { browserBindGuest, browserConsoleGet, browserConsoleClear, browserConsoleRead, browserNetwork,
+    browserOpenDevtools, browserPickElement, browserPickCancel, browserDevtoolsCommand, browserViewportGet,
     browserViewportSet, captureLive, runTool, download };
 }
 
@@ -2066,20 +2614,54 @@ function bindPage(args: any, sender?: WebContents) {
   return null;
 }
 
-function selectedPage(owner: string) {
-  const matches = [...pages.values()].filter((p) => p.owner === owner && p.selected && !p.wc.isDestroyed());
-  return matches.length === 1 ? matches[0] : undefined;
+/** 调试命令（browser_debug_*）的可用性：判据与 index.ts 的 DEV 一致。
+ *  只看 `app.isPackaged` 会把"打包外壳里跑的 dev 实例"误判成发布版，让 E2E
+ *  直接撞在"dev-only"上；反过来，发布版不带 `--dev`，仍然一律拒绝。 */
+function browserDebugAllowed(): boolean {
+  return !app.isPackaged || process.argv.includes("--dev");
+}
+
+/** 属主名下的可驱动页面：tabId 给定即按标签定靶（**必须同属主**，否则跨会话
+ *  串控会从 tabId 漏出去）；否则优先 selected（渲染端把该会话当前激活的浏览器
+ *  标签标成 selected），再退到该会话唯一的页——后台保活页在隐藏时可能既没有
+ *  selected 也不可见，旧口径「恰好一个 selected」会把它误判成「面板没开」。 */
+function targetPage(owner: string, tabId = "") {
+  const owned = [...pages.values()].filter((p) => p.owner === owner && !p.wc.isDestroyed());
+  if (tabId) return owned.find((p) => p.tabId === tabId);
+  const selected = owned.filter((p) => p.selected);
+  if (selected.length === 1) return selected[0];
+  if (owned.length === 1) return owned[0];
+  return undefined;
 }
 
 export async function runTool(name: string, params: any, owner = "", guard?: CancelGuardLike) {
   if (!owner) throw new Error("browser tool call has no conversation owner");
+  const tabId = typeof params?.tabId === "string" ? params.tabId.trim() : "";
+  // 页面由渲染端按会话保活挂载：任何动作都可能撞上「pane 刚被驱动、guest 还在
+  // attach」的窗口（后台会话首次驱动、被 LRU 驱逐后重新唤起），统一等一段，
+  // 而不是只对 browser_navigate 等（其余动作过去会直接报面板没开）
   const deadline = Date.now() + PANEL_WAIT_MS;
-  let page = selectedPage(owner);
-  while (!page && name === "browser_navigate" && Date.now() < deadline && !guard?.isCancelled?.()) {
+  let page = targetPage(owner, tabId);
+  while (!page && Date.now() < deadline && !guard?.isCancelled?.()) {
     await new Promise((resolve) => setTimeout(resolve, 50));
-    page = selectedPage(owner);
+    page = targetPage(owner, tabId);
+  }
+  if (!page && tabId) {
+    throw new Error(
+      `browser tab ${tabId} is not available in this conversation: it is not mounted here. ` +
+        "Call browser_tabs to list the tabs of this conversation, then retry with a valid tabId (or omit tabId to use the active tab).",
+    );
   }
   if (!page) throw new Error(PANEL_NOT_OPEN);
+  // 站点级授权（P4）：console/network 只读默认放行，evaluate 首次要问一次
+  if (name === "browser_evaluate") await ensureAgentDebugConsent(page, "evaluate");
+  else if (name === "browser_console") await ensureAgentDebugConsent(page, "console");
+  else if (name === "browser_network") await ensureAgentDebugConsent(page, "network");
+  // 感知类工具（console / network）不是页面动作：直接读该页的缓冲
+  if (name === "browser_console") return page.api.browserConsoleRead(params ?? {});
+  if (name === "browser_network") return page.api.browserNetwork(params ?? {});
+  // 登录填表（P3b）：密码只进页面，返回值只有"填了哪个账号"
+  if (name === "browser_fill_login") return fillSavedLogin(page, params ?? {});
   return page.api.runTool(name, params, owner, guard);
 }
 
@@ -2088,15 +2670,417 @@ export async function captureLive(params: any, owner: string, guard?: CancelGuar
     const shot = await import("./browser-shot");
     return shot.capture(params.url.trim(), params.maxDim ?? null, params.quality ?? null, guard);
   }
-  const page = owner && selectedPage(owner);
+  const tabId = typeof params?.tabId === "string" ? params.tabId.trim() : "";
+  const page = owner ? targetPage(owner, tabId) : undefined;
   if (!page) throw new Error(PANEL_NOT_OPEN);
   return page.api.captureLive(params, owner, guard);
+}
+
+/* ------------------------------ 多标签（P1） ------------------------------ */
+
+/** 渲染端上报的浏览器标签索引。pages 表只有已 attach 的 guest，而标签可能还没
+ *  挂载（面板收起、恢复存档、被保活预算驱逐），browser_tabs 得能列出它们。 */
+type BrowserTabRow = { tabId: string; url: string; title: string; active: boolean };
+const tabIndex = new Map<string, { activeId: string | null; tabs: BrowserTabRow[] }>();
+
+/** 渲染端标签集合/激活项变化的镜像（Base 常驻订阅，推的是全部会话桶） */
+function browserSyncTabs(args: any): null {
+  const threadId = typeof args?.threadId === "string" ? args.threadId.trim() : "";
+  if (!threadId) throw new Error("browser_tab_sync: threadId is required");
+  const activeId = typeof args?.activeId === "string" ? args.activeId : null;
+  const tabs = Array.isArray(args?.tabs) ? args.tabs : [];
+  tabIndex.set(threadId, {
+    activeId,
+    tabs: tabs.flatMap((raw: any): BrowserTabRow[] => {
+      const tabId = typeof raw?.tabId === "string" ? raw.tabId : "";
+      if (!tabId) return [];
+      return [
+        {
+          tabId,
+          url: typeof raw?.url === "string" ? raw.url : "",
+          title: typeof raw?.title === "string" ? raw.title : "",
+          active: tabId === activeId,
+        },
+      ];
+    }),
+  });
+  return null;
+}
+
+/** 标签清单（agent 用）：索引为底，已 attach 的页补真实 URL 与 mounted 标记 */
+function browserTabRows(owner: string) {
+  const index = tabIndex.get(owner);
+  const mounted = new Map(
+    [...pages.values()]
+      .filter((p) => p.owner === owner && !p.wc.isDestroyed())
+      .map((p) => [p.tabId, p] as const),
+  );
+  const rows = (index?.tabs ?? []).map((tab) => {
+    const page = mounted.get(tab.tabId);
+    let url = tab.url;
+    if (page) {
+      try {
+        url = page.wc.getURL() || url;
+      } catch {
+        /* 正在销毁：沿用索引里的 URL */
+      }
+    }
+    return {
+      tabId: tab.tabId,
+      url,
+      title: tab.title,
+      active: tab.tabId === (index?.activeId ?? ""),
+      mounted: Boolean(page),
+    };
+  });
+  // 索引还没上报（刚开面板、渲染端 sync 未到）：退到已挂载的页
+  if (rows.length === 0) {
+    for (const page of mounted.values()) {
+      let url = "";
+      try {
+        url = page.wc.getURL();
+      } catch {
+        /* ignore */
+      }
+      rows.push({ tabId: page.tabId, url, title: "", active: page.selected, mounted: true });
+    }
+  }
+  return rows;
+}
+
+function formatTabRows(rows: ReturnType<typeof browserTabRows>, note: string): string {
+  if (rows.length === 0) {
+    return (
+      "No browser tabs in this conversation yet. Call browser_open_tab to open one " +
+      "(or browser_navigate, which opens a tab if needed)."
+    );
+  }
+  const lines = rows.map((t) => {
+    const flags = [t.active ? "active" : "", t.mounted ? "mounted" : "not mounted"]
+      .filter(Boolean)
+      .join(", ");
+    // 标签标题/URL 都是站点可控内容：一屏标签全带上超长 url 会白吃上下文
+    const title = t.title ? `"${truncateText(t.title, MODEL_TITLE_MAX_CHARS)}" ` : "";
+    return `- ${t.tabId} ${title}${truncateUrl(t.url) || "(blank)"} [${flags}]`;
+  });
+  const clipped = rows.some(
+    (t) =>
+      t.title.length > MODEL_TITLE_MAX_CHARS || truncateUrl(t.url) !== (t.url || ""),
+  );
+  return (
+    `${rows.length} browser tab(s) in this conversation (actions default to the active tab; ` +
+    `refs are derived per tab, so the same ref in another tab may point at a different element):\n` +
+    lines.join("\n") +
+    (clipped
+      ? `\n(已省略：url 上限 ${MODEL_URL_MAX_CHARS} 字符、title 上限 ${MODEL_TITLE_MAX_CHARS} 字符)`
+      : "") +
+    (note ? `\n${note}` : "")
+  );
+}
+
+/** 让渲染端执行标签操作（建/关/激活），主进程不做 DOM 侧决定 */
+function emitBrowserTabOp(payload: Record<string, unknown>): void {
+  emitToWindow("main", "browser:tab-op", payload);
+}
+
+/** 等渲染端把索引更新到满足 condition（建/关/激活都是异步的 IPC 往返） */
+async function waitForTabs(
+  owner: string,
+  condition: (index: { activeId: string | null; tabs: BrowserTabRow[] }) => boolean,
+  deadline: number,
+): Promise<boolean> {
+  for (;;) {
+    const index = tabIndex.get(owner) ?? { activeId: null, tabs: [] };
+    if (condition(index)) return true;
+    if (Date.now() >= deadline) return false;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
+/**
+ * agent 浏览器能力的站点级授权（P4）：console/network 只读默认放行，evaluate
+ * 首次在某 origin 使用要问一次（复用网页权限气泡，20s 未答按拒绝）。
+ *
+ * 这里**不认自动化标记**：`beginBrowserAutomation()` 是每个普通动作都会打的
+ * 运行时标记（结束后还留 3 秒），拿它当"免询问"等于同一轮相邻调用或并发动作
+ * 都能把 evaluate 放行，并把临时授权写进整个应用会话。E2E 需要免询问时走
+ * `browser_debug_consent_set` 显式写入站点记录（它本来就是"用户点了始终允许"）。
+ */
+const agentDebugSessionGrants = new Set<string>();
+
+async function ensureAgentDebugConsent(page: Page, capability: AgentDebugCapability): Promise<void> {
+  // 弹窗可能挂 20 秒，期间页面可以导航走：origin 必须在放行**之前**重读一次，
+  // 否则批准的是 A 站、脚本却跑在 B 站（TOCTOU）。
+  const origin = agentDebugOrigin(safePageUrl(page.wc));
+  const grantKey = agentDebugGrantKey(origin, capability);
+  const decision = resolveAgentDebugDecision({
+    capability,
+    recorded: origin ? getBrowserSitePermission(origin, AGENT_DEBUG_PERMISSION[capability]) : undefined,
+    sessionGranted: origin ? agentDebugSessionGrants.has(grantKey) : false,
+  });
+  if (decision === "allow") return;
+  if (decision === "deny") throw new Error(agentDebugDeniedMessage(origin, capability));
+  // ask：拿不到 origin（还没导航/空白页/非 http 或 file 文档）——与"用户拒绝"分开说
+  if (!origin) throw new Error(agentDebugNoOriginMessage(capability));
+  const action = await requestBrowserPermissionPrompt({
+    origin,
+    permission: AGENT_DEBUG_PERMISSION[capability],
+  });
+  // 用户答话期间页面可能已经换站：origin 变了就作废这次授权，要求重新询问
+  const after = agentDebugOrigin(safePageUrl(page.wc));
+  if (after !== origin) {
+    throw new Error(
+      `browser ${capability}: the page navigated to ${after ?? "another document"} while the ` +
+        `permission prompt for ${origin} was open — the grant was for ${origin}, so it was not ` +
+        "applied. Retry on the current page.",
+    );
+  }
+  if (action === "allow-always") {
+    await writeBrowserSitePermission(origin, AGENT_DEBUG_PERMISSION[capability], "allow");
+    return;
+  }
+  if (action === "allow-session") {
+    agentDebugSessionGrants.add(grantKey);
+    return;
+  }
+  if (action === "block-always") {
+    await writeBrowserSitePermission(origin, AGENT_DEBUG_PERMISSION[capability], "deny");
+  }
+  throw new Error(agentDebugDeniedMessage(origin, capability));
+}
+
+/** page 的当前 URL（取不到时返回空串） */
+function safePageUrl(wc: WebContents): string {
+  try {
+    return wc.getURL() || "";
+  } catch {
+    return "";
+  }
+}
+
+/** 站点授权清单（UI）：只列 agent 能力键，与网页权限分开呈现。
+ *  `sessionGrants` 是本次会话内的临时允许（allow-session，只在内存里），
+ *  必须单独给 UI 看——否则用户改了持久记录却发现"还是放行"，无从判断原因。 */
+async function listAgentDebugConsents(): Promise<{
+  grants: { origin: string; capability: string; state: "allow" | "deny" }[];
+  sessionGrants: { origin: string; capability: string }[];
+}> {
+  // 读之前等初始化完成：否则刚启动就读，会拿到空记录（真的记录还在磁盘上）
+  await ensureSitePermissionsReady();
+  const grants: { origin: string; capability: string; state: "allow" | "deny" }[] = [];
+  for (const [origin, permissions] of Object.entries(getBrowserSitePermissionSnapshot())) {
+    for (const [permission, state] of Object.entries(permissions)) {
+      if (isAgentDebugPermission(permission)) grants.push({ origin, capability: permission, state });
+    }
+  }
+  return { grants, sessionGrants: listAgentDebugSessionGrants() };
+}
+
+/** 本次会话的临时授权（allow-session）：只读导出给渲染端展示，不含任何决策能力 */
+export function listAgentDebugSessionGrants(): { origin: string; capability: string }[] {
+  const rows: { origin: string; capability: string }[] = [];
+  const capabilities = Object.keys(AGENT_DEBUG_PERMISSION) as AgentDebugCapability[];
+  for (const key of agentDebugSessionGrants) {
+    const at = key.lastIndexOf("|");
+    if (at <= 0) continue;
+    const origin = key.slice(0, at);
+    const permission = key.slice(at + 1);
+    const capability = capabilities.find((c) => AGENT_DEBUG_PERMISSION[c] === permission);
+    if (capability) rows.push({ origin, capability });
+  }
+  return rows;
+}
+
+/** 站点授权改判（UI）：decision=clear 时删除该记录，回到默认（evaluate 再问一次）。
+ *  deny/ask 都要连内存里的会话授权一起撤掉：只删持久记录的话，本会话里先前的
+ *  allow-session 仍然放行，用户改了设置却被继续放行。 */
+async function setAgentDebugConsent(args: {
+  origin?: unknown;
+  capability?: unknown;
+  decision?: unknown;
+}): Promise<null> {
+  const origin = agentDebugOrigin(String(args?.origin ?? ""));
+  // capability 可能是能力名（evaluate）或权限键（agent.evaluate）：两种入口都认，
+  // 但撤销会话授权只认能力名（它才是 agentDebugGrantKey 的一段）。
+  const rawCapability = String(args?.capability ?? "");
+  const grantCapability = isAgentDebugPermission(rawCapability)
+    ? (Object.keys(AGENT_DEBUG_PERMISSION) as AgentDebugCapability[]).find(
+        (c) => AGENT_DEBUG_PERMISSION[c] === rawCapability,
+      )
+    : (rawCapability as AgentDebugCapability);
+  const permission = grantCapability ? AGENT_DEBUG_PERMISSION[grantCapability] : undefined;
+  if (!origin || !permission || !grantCapability) {
+    throw new Error("browser_debug_consent_set: origin and capability are required");
+  }
+  const decision = args?.decision;
+  if (decision === "allow" || decision === "deny") {
+    await writeBrowserSitePermission(origin, permission, decision);
+  } else {
+    await removeBrowserSitePermission(origin, permission);
+  }
+  agentDebugSessionGrants.delete(agentDebugGrantKey(origin, grantCapability));
+  return null;
+}
+
+/** 标签层工具名：这些不进 per-page runTool，统一走 runTabTool */
+export const TAB_TOOL_NAMES = new Set([
+  "browser_tabs",
+  "browser_open_tab",
+  "browser_close_tab",
+  "browser_focus_tab",
+]);
+
+/** 标签类工具的入口（tool-exec 的 browser_tabs / browser_open_tab / ... 分支） */
+export async function runTabTool(name: string, params: any, owner = "") {
+  if (!owner) throw new Error("browser tab tool call has no conversation owner");
+  if (name === "browser_tabs") {
+    return { output: formatTabRows(browserTabRows(owner), "") };
+  }
+  if (name === "browser_open_tab") {
+    const raw = typeof params?.url === "string" ? params.url.trim() : "";
+    if (raw.length > 0 && !isAllowedBrowserUrl(raw)) {
+      throw new Error(`browser_open_tab: blocked unsupported url: ${raw}`);
+    }
+    const before = new Set((tabIndex.get(owner)?.tabs ?? []).map((t) => t.tabId));
+    emitBrowserTabOp({ action: "open", threadId: owner, ...(raw ? { url: raw } : {}) });
+    const ok = await waitForTabs(
+      owner,
+      (index) => index.tabs.some((t) => !before.has(t.tabId)),
+      Date.now() + PANEL_WAIT_MS,
+    );
+    if (!ok) {
+      throw new Error(
+        "browser_open_tab: the browser panel did not create a tab. " +
+          "The panel must be mounted in this app window; ask the user to open it, then retry.",
+      );
+    }
+    return { output: formatTabRows(browserTabRows(owner), "Opened a new tab.") };
+  }
+  const tabId = typeof params?.tabId === "string" ? params.tabId.trim() : "";
+  if (!tabId) throw new Error(`${name}: tabId is required (call browser_tabs to list tabs)`);
+  if (name === "browser_close_tab") {
+    emitBrowserTabOp({ action: "close", threadId: owner, tabId });
+    const ok = await waitForTabs(
+      owner,
+      (index) => !index.tabs.some((t) => t.tabId === tabId),
+      Date.now() + PANEL_WAIT_MS,
+    );
+    if (!ok) throw new Error(`browser_close_tab: tab ${tabId} did not close (is it from another conversation?)`);
+    return { output: formatTabRows(browserTabRows(owner), `Closed ${tabId}.`) };
+  }
+  if (name === "browser_focus_tab") {
+    emitBrowserTabOp({ action: "focus", threadId: owner, tabId });
+    const ok = await waitForTabs(owner, (index) => index.activeId === tabId, Date.now() + PANEL_WAIT_MS);
+    if (!ok) throw new Error(`browser_focus_tab: tab ${tabId} is not in this conversation (call browser_tabs)`);
+    return { output: formatTabRows(browserTabRows(owner), `Activated ${tabId}.`) };
+  }
+  throw new Error(`unknown browser tab tool: ${name}`);
+}
+
+/**
+ * 登录填表（P3b,fill-only）：按**当前页 origin**取一条已存凭据，注入账号/密码框。
+ * 凭据 origin 只认 `wc.getURL()`：早先允许 `params.url` 兜底，等于让调用方自选
+ * 凭据——在 file:// 或任意受控页面上传 `url: "https://bank.com"` 就能把别的站
+ * 密码注进当前文档，再随表单提交走。现在没有任何入口可以替换目标 origin。
+ * **密码永不出现在返回值里**（工具结果会被写进转录交给模型），只回报"填了哪个
+ * 账号、下一步做什么"。表单提交交给 browser_click / browser_press——填表不做提交，
+ * 也不绕过任何验证码/二次验证。
+ *
+ * **有意的授权例外**：它用 CDP `Runtime.evaluate` 直接注入填表脚本，**不经过**
+ * `agent.evaluate` 那条"首次在某 origin 使用要问一次"的按站授权（见
+ * ensureAgentDebugConsent）。理由是这条路径能做的比 evaluate 窄得多：只填
+ * "当前页 origin 精确匹配"的已存凭据（origin 只认 `wc.getURL()`，无可替换入口），
+ * 只回布尔结论、密码永不返回，所以不再叠一层"填自己的密码"确认。
+ * 残余风险说清楚：这是**软约束不是安全边界**——脚本注入之后页面文档里就有密码
+ * 明文，agent 随后用 browser_evaluate 或任何能读 DOM 的工具都能读回密码框内容，
+ * 这里不拦也拦不住。真正的边界是"用户有没有导入凭据"。
+ */
+async function fillSavedLogin(page: Page, params: any) {
+  const { findSavedLogin } = await import("./browser-logins");
+  let pageUrl = "";
+  try {
+    pageUrl = page.wc.getURL();
+  } catch {
+    /* 正在销毁 */
+  }
+  const origin = normalizeOrigin(pageUrl);
+  if (!origin) {
+    throw new Error(
+      "browser_fill_login: the page has no http(s) origin yet (blank or still loading) — " +
+        "navigate to the login page first; credentials are only filled on the origin they were saved for.",
+    );
+  }
+  const username = typeof params?.username === "string" ? params.username : undefined;
+  const saved = findSavedLogin(origin, username);
+  if (!saved) {
+    return {
+      output:
+        `No saved login for ${origin}. Ask the user to import passwords (设置 → 浏览器 → 已存密码) ` +
+        "or sign in once inside the panel; then retry. Do not guess credentials.",
+    };
+  }
+  const raw = (await sendCdp(page.wc, "Runtime.evaluate", {
+    expression: buildLoginFillScript({ username: saved.username, password: saved.password }),
+    returnByValue: true,
+    awaitPromise: true,
+    // 部分站点用 isTrusted/user activation 判断"是人在填"，没有它填了也不生效
+    userGesture: true,
+  })) as {
+    result?: { value?: { ok?: boolean; step?: string; filledUsername?: boolean; error?: string } };
+    exceptionDetails?: { text?: string; exception?: { description?: string } };
+  };
+  if (raw?.exceptionDetails) {
+    throw new Error(
+      `browser_fill_login failed: ${
+        raw.exceptionDetails.exception?.description ??
+        raw.exceptionDetails.text ??
+        "unknown error"
+      }`,
+    );
+  }
+  const value = raw?.result?.value;
+  if (!value?.ok) {
+    return {
+      output:
+        `Could not fill the login form on ${origin}: ${value?.error ?? "no fillable field"} — ` +
+        "this page does not look like a sign-in page. Take a browser_snapshot to see what the form " +
+        "actually looks like; if it is an iframe or a different step, handle that step manually and retry.",
+    };
+  }
+  if (value.step === "username") {
+    return {
+      output:
+        `Filled the account field on ${origin} (username: ${saved.username}). Submit it, then call ` +
+        "browser_fill_login again for the password step. The password is never returned.",
+    };
+  }
+  return {
+    output:
+      `Filled the login form on ${origin} (username: ${saved.username}` +
+      `${value.filledUsername === false ? "; the page has no separate account field" : ""}). ` +
+      "Submit with browser_click or browser_press Enter. The password is never returned — do not try " +
+      "to read it back with browser_evaluate.",
+  };
 }
 
 export function setupBrowserCommands(register: (name: string, fn: (args: any, ctx: {sender?: WebContents}) => any) => void): void {
   installBrowserDialogHandler();
   session.fromPartition(BROWSER_PARTITION).on("will-download", (_event, item, wc) => pages.get(wc.id)?.api.download(item));
   register("browser_bind_guest", (a, ctx) => bindPage(a, ctx?.sender));
+  register("browser_tab_sync", (a) => browserSyncTabs(a));
+  // 登录态导入（P3a）：只做 UI 命令，不给 agent 工具——agent 不该能自己
+  // 把真实身份搬进它可驱动的浏览器
+  register("browser_import_cookies", async (a) => (await import("./browser-import")).browserImportCookies(a ?? {}));
+  // 密码导入（P3b）：同口径只做 UI 命令；agent 侧只有 fill-only 的 browser_fill_login
+  register("browser_import_logins", async (a) => (await import("./browser-logins")).browserImportLogins(a ?? {}));
+  register("browser_logins_list", async () => (await import("./browser-logins")).listSavedLogins());
+  register("browser_clear_logins", async () => (await import("./browser-logins")).clearSavedLogins());
+  // 密码库健康状况（UI 命令，不需要 dev-only）：文件读不出来/JSON 损坏时
+  // load() 按空库处理，设置页据此显式提示"已存密码按空库处理"，不再无声消失
+  register("browser_logins_status", async () => (await import("./browser-logins")).savedLoginsStatus());
+  // agent 浏览器能力的站点级授权（P4）：设置页读/改判；清站点数据时随之撤销
+  register("browser_debug_consent_list", () => listAgentDebugConsents());
+  register("browser_debug_consent_set", (a) => setAgentDebugConsent(a ?? {}));
   register("browser_open_panel", browserOpenPanel);
   register("browser_clear_cache", browserClearCache);
   register("browser_clear_data", browserClearData);
@@ -2120,13 +3104,24 @@ export function setupBrowserCommands(register: (name: string, fn: (args: any, ct
     });
   }
   register("browser_debug_state", (a, ctx) => {
-    if (app.isPackaged) throw new Error("browser_debug_state is dev-only");
+    if (!browserDebugAllowed()) throw new Error("browser_debug_state is dev-only");
     const page = uiPage(a, ctx?.sender);
     return { owner: page?.owner ?? null, guestId: page?.wc.id ?? null, url: page?.wc.getURL() ?? "" };
   });
   register("browser_debug_tool", (a, ctx) => {
-    if (app.isPackaged) throw new Error("browser_debug_tool is dev-only");
+    if (!browserDebugAllowed()) throw new Error("browser_debug_tool is dev-only");
     const owner = a.threadId ?? uiPage(a, ctx?.sender)?.owner ?? "";
-    return a.name === "browser_shot" ? captureLive(a.params, owner) : runTool(a.name, a.params, owner);
+    const name = String(a?.name ?? "");
+    // 标签层工具走 runTabTool（与 tool-exec 的分支一致），per-page runTool 不认识它们
+    if (TAB_TOOL_NAMES.has(name)) return runTabTool(name, a.params, owner);
+    return name === "browser_shot" ? captureLive(a.params, owner) : runTool(name, a.params, owner);
+  });
+  // E2E（dev-only）：给 http(s) origin 灌一条测试凭据，让 browser_fill_login 可断言。
+  // 走 browser-logins 的同一套 safeStorage 加密 + 原子写，只回 `{ ok: true }`——
+  // 密码不进返回值、不写日志。`clear: true` 精确删掉这一条（E2E 收尾不能用
+  // browser_clear_logins，那会清掉用户已导入的真实密码）。
+  register("browser_debug_seed_login", async (a) => {
+    if (!browserDebugAllowed()) throw new Error("browser_debug_seed_login is dev-only");
+    return (await import("./browser-logins")).seedSavedLogin(a ?? {});
   });
 }

@@ -59,7 +59,16 @@ import { setThreadNavigateIntent } from "@/lib/pi/pi-thread-navigate";
 import { piSessionRegistry } from "@/lib/pi/pi-thread-adapter";
 import { LIBRARY_OPEN_REQUEST_EVENT } from "@/lib/workspace/knowledge-link";
 import { beginResizeSession, endResizeSession } from "@/lib/ui/resize-session";
-import { focusPanelTabFor, getPanelTabsFor, setCurrentPanelThread } from "@/lib/panels/panel-tabs";
+import {
+  closePanelTabFor,
+  focusPanelTabFor,
+  getAllThreadTabs,
+  getPanelTabsFor,
+  openPanelTabFor,
+  setActivePanelTabFor,
+  setCurrentPanelThread,
+  subscribePanelTabs,
+} from "@/lib/panels/panel-tabs";
 import { closeTerminalDock, toggleTerminalDock } from "@/lib/terminal/dock";
 import {
   panelResizeContradictsState,
@@ -599,15 +608,118 @@ export const Base: FC = () => {
     return () => window.removeEventListener("agent-panel:open", open);
   }, [applyUserPanelOpen, panelGate]);
 
-  // 主进程 browser_open_panel（e2e / 未来“在面板中打开”入口）：Base 常驻，
-  // 面板当前收起也能落桶并展开。落桶键用当前会话指针（与 data-panelOpen 一致）。
+  // 主进程 browser_tab_op（agent 的 browser_open_tab / close_tab / focus_tab）：
+  // 标签模型的事实源在渲染端 store，主进程只发意图，等渲染端把索引同步回去。
+  // 后台会话的标签照常落它自己的桶（用户切过去才看到），不抢当前视线。
   useEffect(() => {
     let alive = true;
     let unlisten: (() => void) | undefined;
     import("@/desktop-bridge/event")
       .then(({ listen }) =>
-        listen<{ url?: string }>("browser:open-panel", (e) => {
-          const owner = panelScopeKeyRef.current;
+        listen<{ action?: string; threadId?: string; tabId?: string; url?: string }>(
+          "browser:tab-op",
+          (e) => {
+            const p = e.payload ?? {};
+            const threadId = typeof p.threadId === "string" ? p.threadId : "";
+            if (!threadId) return;
+            if (p.action === "open") {
+              openPanelTabFor(
+                threadId,
+                "browser",
+                typeof p.url === "string" && p.url ? { url: p.url } : undefined,
+              );
+            } else if (p.action === "close" && p.tabId) {
+              closePanelTabFor(threadId, p.tabId);
+            } else if (p.action === "focus" && p.tabId) {
+              setActivePanelTabFor(threadId, p.tabId);
+            } else {
+              return;
+            }
+            if (threadId === panelScopeKeyRef.current) {
+              window.dispatchEvent(new Event("agent-panel:open"));
+            }
+          },
+        ),
+      )
+      .then((fn) => {
+        if (alive) unlisten = fn;
+        else fn();
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+      unlisten?.();
+    };
+  }, []);
+
+  // 浏览器标签索引上报：主进程的 browser_tabs / tabId 定靶靠它（pages 表只有已
+  // attach 的 guest，标签可能还没挂载）。每次 store 变更镜像全部会话桶；桶删除
+  // 后补一条空清单清账，免得主进程对着已不存在的标签定靶。
+  useEffect(() => {
+    let alive = true;
+    let queued = false;
+    let known: string[] = [];
+    type TabSync = {
+      threadId: string;
+      activeId: string | null;
+      tabs: { tabId: string; url: string; title: string }[];
+    };
+    const push = async () => {
+      queued = false;
+      const payloads: TabSync[] = [];
+      for (const bucket of getAllThreadTabs()) {
+        const browserTabs = bucket.tabs.filter((t) => t.type === "browser");
+        if (browserTabs.length === 0) continue;
+        const activeId = getPanelTabsFor(bucket.threadId).activeId;
+        payloads.push({
+          threadId: bucket.threadId,
+          activeId: browserTabs.some((t) => t.id === activeId) ? activeId : null,
+          tabs: browserTabs.map((t) => ({
+            tabId: t.id,
+            url: t.url ?? "",
+            title: t.title ?? "",
+          })),
+        });
+      }
+      const ids = payloads.map((p) => p.threadId);
+      for (const knownThread of known) {
+        if (!ids.includes(knownThread)) payloads.push({ threadId: knownThread, activeId: null, tabs: [] });
+      }
+      known = ids;
+      if (!alive || payloads.length === 0) return;
+      try {
+        const { invoke } = await import("@/desktop-bridge/core");
+        for (const payload of payloads) void invoke("browser_tab_sync", payload).catch(() => {});
+      } catch {
+        /* 网页端没有宿主：标签模型只在桌面端有意义 */
+      }
+    };
+    // 同一轮里的多次 commit 合并成一次上报
+    const schedule = () => {
+      if (queued) return;
+      queued = true;
+      void Promise.resolve().then(push);
+    };
+    const unsubscribe = subscribePanelTabs(schedule);
+    schedule();
+    return () => {
+      alive = false;
+      unsubscribe();
+    };
+  }, []);
+
+  // 主进程 browser_open_panel（e2e / 未来"在面板中打开"入口）：Base 常驻，
+  // 面板当前收起也能落桶并展开。落桶键默认取当前会话指针（与 data-panelOpen 一致）；
+  // payload 带 threadId 时按它落桶——E2E 的沙箱实例没有真实会话，否则无处可落。
+  useEffect(() => {
+    let alive = true;
+    let unlisten: (() => void) | undefined;
+    import("@/desktop-bridge/event")
+      .then(({ listen }) =>
+        listen<{ url?: string; threadId?: string }>("browser:open-panel", (e) => {
+          const explicit =
+            typeof e.payload?.threadId === "string" ? e.payload.threadId.trim() : "";
+          const owner = explicit || panelScopeKeyRef.current;
           if (!owner) return;
           const url = typeof e.payload?.url === "string" ? e.payload.url : "";
           focusPanelTabFor(owner, "browser", url ? { url } : undefined);

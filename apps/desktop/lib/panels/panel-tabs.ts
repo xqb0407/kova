@@ -260,10 +260,105 @@ function persist(): void {
   } catch {}
 }
 
-// Runtime-only: restoring saved tabs must not load every historical website on startup.
-const liveBrowserTabs = new Set<string>();
-export function isBrowserTabLive(id: string): boolean {
-  return liveBrowserTabs.has(id);
+// ---------------------------------------------------------------------------
+// 浏览器 webview 保活(P0)
+//
+// 语义:会话桶里有 browser 标签就保活(常驻挂载 `<webview>`),与「该会话是否
+// 正在显示」解耦。后台会话的 agent 调 browser_navigate 时既有落桶(见
+// pi-client-base 的 data-panelOpen 消费),又必须有 guest 可打——旧实现把
+// 「存活」读成「当前显示且激活」,恢复出来的后台标签永远等不到 webview,
+// 主进程等满 PANEL_WAIT_MS 后只能报 panel is not open。
+//
+// 进保活集合只有三个来源(其余时刻集合不动,避免启动时把所有历史站点拉起来):
+//   1. 新开 / 聚焦浏览器标签(openTabIn / focusTabIn,含 agent 每个动作的
+//      data-panelOpen 定靶);
+//   2. 会话成为当前显示会话(setCurrentPanelThread 恢复它整组浏览器标签);
+//   3. 当前显示会话里被激活的标签(rebuildAllSnapshot 兜底,绝不给用户看白板)。
+//
+// 预算:每个保活 webview 是一个渲染进程,无上限会随会话数线性吃内存。超出
+// MAX_KEEP_ALIVE_BROWSER_TABS 按 LRU 驱逐——摘掉集合项,pane 卸载、guest 随
+// 元素销毁(标签本身留着,url/title 仍在,复活即按记录重新加载)。被驱逐的标签
+// 不会自动复活,只有重新打开/聚焦或所属会话回到前台才重新进集合。
+// 同一会话同样有上限(MAX_KEEP_ALIVE_BROWSER_TABS_PER_THREAD):当前显示会话
+// 不是豁免区——否则 agent 反复 browser_open_tab 就能让渲染进程无上限增长。
+// 唯一免驱逐的是**当前显示会话的激活标签**:用户正看着它,摘掉就是一块白板。
+// 最近 keepAliveProtectMs 内被驱动过的标签只在排序上优先保留(它是主进程
+// actionBusy 的渲染端近似),但不再是无上限的免死金牌——预算必须先守住。
+// ---------------------------------------------------------------------------
+
+const MAX_KEEP_ALIVE_BROWSER_TABS = 4;
+/** 单个会话的保活上限：同一会话的浏览器标签也要遵守预算 */
+const MAX_KEEP_ALIVE_BROWSER_TABS_PER_THREAD = 4;
+/** in-flight 优先窗口:最近这个窗口内被打开/聚焦/写回过的标签优先保留 */
+let keepAliveProtectMs = 30_000;
+
+const keepAliveBrowserTabs = new Set<string>();
+/** 最近使用台账(seq 排序 LRU,at 判 in-flight 保护) */
+const browserTabTouched = new Map<string, { at: number; seq: number }>();
+let browserTouchSeq = 0;
+
+/** 保活判定:pane 是否常驻挂载(与是否正在显示无关) */
+export function isBrowserTabKept(id: string): boolean {
+  return keepAliveBrowserTabs.has(id);
+}
+
+/** 测试用:压窄 in-flight 保护窗口(默认 30s 内刚碰过的标签不驱逐,用例里
+ *  的连续操作都落在窗口内,不压窄就测不出驱逐) */
+export function setKeepAliveProtectMsForTest(ms: number): void {
+  keepAliveProtectMs = ms;
+}
+
+function touchBrowserTab(id: string): void {
+  browserTabTouched.set(id, { at: Date.now(), seq: ++browserTouchSeq });
+}
+
+/** 进保活并刷新使用台账(重新打开 = 撤销此前的驱逐) */
+function keepBrowserTabAlive(id: string): void {
+  keepAliveBrowserTabs.add(id);
+  touchBrowserTab(id);
+}
+
+/** 预算执行:按 LRU 摘掉超出上限的保活标签,摘掉的进驱逐台账。
+ *  当前显示会话的激活标签绝对保留;其余(含同一会话的其他标签)一律参与预算,
+ *  最近使用/在 in-flight 窗口内的排在前面优先保留。 */
+function enforceKeepAliveBudget(present: Map<string, string>): void {
+  const now = Date.now();
+  const activeId = currentThreadId ? (byThread[currentThreadId]?.activeId ?? null) : null;
+  const keep = new Set<string>();
+  const candidates: string[] = [];
+  for (const id of keepAliveBrowserTabs) {
+    if (!present.has(id)) continue; // rebuild 里已随桶收敛,防御
+    if (id === activeId) keep.add(id);
+    else candidates.push(id);
+  }
+  const inFlight = (id: string): boolean => {
+    const touched = browserTabTouched.get(id);
+    return !!touched && now - touched.at < keepAliveProtectMs;
+  };
+  const seqOf = (id: string): number => browserTabTouched.get(id)?.seq ?? 0;
+  // 保留优先级:刚被驱动过的 > 最近使用过的;越靠后越先被驱逐
+  candidates.sort((a, b) => {
+    const fa = inFlight(a) ? 1 : 0;
+    const fb = inFlight(b) ? 1 : 0;
+    if (fa !== fb) return fb - fa;
+    return seqOf(b) - seqOf(a);
+  });
+  // 激活标签已占一个名额(它属于当前会话)
+  const perThread = new Map<string, number>();
+  if (currentThreadId && activeId) perThread.set(currentThreadId, 1);
+  for (const id of candidates) {
+    const threadId = present.get(id) ?? "";
+    const used = perThread.get(threadId) ?? 0;
+    if (
+      keep.size >= MAX_KEEP_ALIVE_BROWSER_TABS ||
+      used >= MAX_KEEP_ALIVE_BROWSER_TABS_PER_THREAD
+    ) {
+      keepAliveBrowserTabs.delete(id);
+      continue;
+    }
+    keep.add(id);
+    perThread.set(threadId, used + 1);
+  }
 }
 
 function rebuildAllSnapshot(): void {
@@ -273,15 +368,25 @@ function rebuildAllSnapshot(): void {
     if (bucket && bucket.tabs.length > 0)
       next.push({ threadId: id, tabs: bucket.tabs });
   }
-  const valid = new Set<string>();
+  // 台账随桶收敛:关标签 / 会话删除后不留幽灵条目(否则驱逐预算被死 id 占住)
+  const present = new Map<string, string>();
   for (const bucket of next) {
     for (const tab of bucket.tabs) {
-      if (tab.type !== "browser") continue;
-      valid.add(tab.id);
-      if (bucket.threadId === currentThreadId && byThread[bucket.threadId]?.activeId === tab.id) liveBrowserTabs.add(tab.id);
+      if (tab.type === "browser") present.set(tab.id, bucket.threadId);
     }
   }
-  for (const id of liveBrowserTabs) if (!valid.has(id)) liveBrowserTabs.delete(id);
+  for (const id of keepAliveBrowserTabs) if (!present.has(id)) keepAliveBrowserTabs.delete(id);
+  for (const id of browserTabTouched.keys()) if (!present.has(id)) browserTabTouched.delete(id);
+
+  // 当前显示会话的激活浏览器标签一律保活:用户正看着它,驱逐了就是一块白板
+  if (currentThreadId) {
+    const bucket = byThread[currentThreadId];
+    const active = bucket?.tabs.find((t) => t.id === bucket.activeId);
+    if (active?.type === "browser") {
+      keepAliveBrowserTabs.add(active.id);
+    }
+  }
+  enforceKeepAliveBudget(present);
   allSnapshot = next;
 }
 
@@ -340,7 +445,7 @@ function mutateCurrent(next: (state: PanelTabsState) => PanelTabsState): void {
 
 function openTabIn(threadId: string, type: PanelTabType, extra?: PanelTabExtra): string {
   const id = `tab-${crypto.randomUUID()}`;
-  if (type === "browser") liveBrowserTabs.add(id);
+  if (type === "browser") keepBrowserTabAlive(id);
   mutateThread(threadId, (s) => ({
     tabs: [...s.tabs, { id, type, ...extra }],
     activeId: id,
@@ -349,9 +454,15 @@ function openTabIn(threadId: string, type: PanelTabType, extra?: PanelTabExtra):
 }
 
 function focusTabIn(threadId: string, type: PanelTabType, extra?: PanelTabExtra): string {
-  const existing = getPanelTabsFor(threadId).tabs.find((t) => t.type === type);
+  // 优先复用**当前活动**的同型标签：浏览器标签天然有多个，`.find()` 会永远选中
+  // 桶里第一个，导致"省略 tabId = 当前活动标签"实际跳回第一个（agent 新建并激活
+  // 了 tab B，随后的无 tabId 动作却打到 tab A）。没有活动同型标签时才退回第一项。
+  const state = getPanelTabsFor(threadId);
+  const existing =
+    state.tabs.find((t) => t.id === state.activeId && t.type === type) ??
+    state.tabs.find((t) => t.type === type);
   if (existing) {
-    if (type === "browser") liveBrowserTabs.add(existing.id);
+    if (type === "browser") keepBrowserTabAlive(existing.id);
     mutateThread(threadId, (s) => ({
       tabs: s.tabs.map((t) => (t.id === existing.id ? { ...t, ...extra } : t)),
       activeId: existing.id,
@@ -416,7 +527,10 @@ function closeTabIn(threadId: string, id: string): void {
 
 function updateTabIn(threadId: string, id: string, patch: Partial<PanelTab>): void {
   // 目标标签不在该桶：no-op 早退——既无变更通知，也不为后台属主凭空建空桶
-  if (!getPanelTabsFor(threadId).tabs.some((t) => t.id === id)) return;
+  const target = getPanelTabsFor(threadId).tabs.find((t) => t.id === id);
+  if (!target) return;
+  // 浏览器标签的 url/title 写回即「这个页面在被使用」:刷新 LRU 与 in-flight 窗口
+  if (target.type === "browser") touchBrowserTab(id);
   mutateThread(threadId, (s) => ({
     ...s,
     tabs: s.tabs.map((t) => (t.id === id ? { ...t, ...patch } : t)),
@@ -449,7 +563,14 @@ export function setCurrentPanelThread(threadId: string | null): void {
   ensureHydrated();
   if (currentThreadId === threadId) return;
   currentThreadId = threadId;
-  if (threadId) touch(threadId);
+  if (threadId) {
+    touch(threadId);
+    // 切到这个会话 = 用户要看它的标签组：浏览器标签一律复活(含此前被预算
+    // 驱逐的),重建的 guest 按标签记录里的 url 自己加载回原页面
+    for (const tab of byThread[threadId]?.tabs ?? []) {
+      if (tab.type === "browser") keepBrowserTabAlive(tab.id);
+    }
+  }
   commit();
 }
 
@@ -867,6 +988,20 @@ export function focusPluginPanelFor(
 /** 属主版 closePanelTab */
 export function closePanelTabFor(threadId: string, id: string): void {
   closeTabIn(threadId, id);
+}
+
+/**
+ * 属主版激活（P1 tab 定靶的落点）：主进程 browser_tab_op 让 agent 指定某个
+ * 后台会话的某个标签成为活动项，用户在切回该会话时看到的就是它。浏览器标签
+ * 顺带进保活（被预算驱逐过的标签先复活再激活，避免"激活了却没页面"）。
+ */
+export function setActivePanelTabFor(threadId: string, id: string): void {
+  ensureHydrated();
+  const tab = byThread[threadId]?.tabs.find((t) => t.id === id);
+  if (!tab) return;
+  if (tab.type === "browser") keepBrowserTabAlive(id);
+  // 恒提交一次：即使已是活动项，保活台账刚被刷新也要重建跨会话快照
+  mutateThread(threadId, (s) => ({ tabs: s.tabs, activeId: id }));
 }
 
 /** 属主版 updatePanelTab */

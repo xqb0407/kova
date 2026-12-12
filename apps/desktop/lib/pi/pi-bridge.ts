@@ -11,8 +11,14 @@ import type {
   McpPromptMeta,
   McpResourceMeta,
   McpResourceTemplateMeta,
+  RecoverableSessionInfo,
   RunResumeResult,
   SessionSummary,
+  SttDefaults,
+  SttKeyStatus,
+  SttPreset,
+  SttSettings,
+  SttTestResult,
   UsageTotals,
 } from "pi-protocol";
 
@@ -1504,6 +1510,8 @@ export type PiAutomationTemplatesResponse = {
 
 export type PiResponse =
   | { type: "sessions"; sessions: PiSessionSummary[] }
+  /** 侧栏「可继续」徽标种子：可恢复的中断轮（不物化会话，见 sidecar handler） */
+  | { type: "recoverable"; items: RecoverableSessionInfo[] }
   | { type: "trace_live_query"; runs: PiTraceRun[] }
   // 全局会话搜索应答（sidecar search 命令；§search）：标题/首条命中 +
   // 内容命中 + 产物/资料库文件命中 + 项目域（带 projectCwd 时）
@@ -1610,6 +1618,21 @@ export type PiResponse =
       masked: string;
     }
   | { type: "websearch_tested"; result: PiWebSearchTestResult }
+  | {
+      type: "stt";
+      settings: SttSettings;
+      keys: Record<string, SttKeyStatus>;
+      presets: SttPreset[];
+      defaults: SttDefaults;
+    }
+  | {
+      type: "stt_key";
+      providerId: string;
+      hasKey: boolean;
+      masked: string;
+    }
+  | { type: "stt_tested"; result: SttTestResult }
+  | { type: "transcription"; text: string; durationMs: number }
   | { type: "tool_profile"; settings: PiToolProfileSettings }
   | { type: "auto_verify"; settings: PiAutoVerifySettings }
   | PiSecretsResponse

@@ -22,6 +22,7 @@ import { memo, useCallback, useEffect, useRef, type FC } from "react";
 
 // Import other components
 import { ThreadWelcome } from "./thread-welcome";
+import { EmptyInkField } from "./empty-ink-field";
 import { ThreadSuggestions } from "./thread-suggestions";
 import { Composer } from "./composer";
 import {
@@ -312,12 +313,15 @@ export const Thread = memo(function Thread({
         ["--thread-max-width" as string]: "var(--chat-width, 52.5rem)",
         ["--composer-bg" as string]:
           "color-mix(in oklab, var(--color-background) 85%, transparent)",
-        // 输入卡圆角跟随全局外观「圆角」设置（--radius → --radius-xl），
-        // 不再写死 1rem；回退值保持旧的 1rem
-        ["--composer-radius" as string]: "var(--radius-xl, 1rem)",
+        // 输入卡圆角对齐 agy 的 24px（比外观设置里的 --radius-xl 大一档）；
+        // 队列条 / 底栏灰带 / 编辑输入框共用此变量，一起跟着变圆
+        ["--composer-radius" as string]: "24px",
         ["--composer-padding" as string]: "8px",
       }}
     >
+        {/* 新对话页背景：一块随手可搅的墨，铺满空白会话区（纯装饰、不参与命中）。
+            仅空态挂载，发出第一条消息即卸载，静止后自己停帧 */}
+        {isEmpty ? <EmptyInkField /> : null}
         {/* 注册 data-compaction 渲染器（自身不可见），横幅随对应 assistant 消息出现 */}
         <CompactionDataUI />
         {/* 全局搜索内容命中的定位+高亮消费端（自身不可见） */}
@@ -360,7 +364,9 @@ export const Thread = memo(function Thread({
 
         <div
           data-slot="aui_message-group"
-          className="mb-14 flex flex-col gap-y-6 empty:hidden"
+          // 空会话里这个组没有任何可见消息，但它仍是空元素（内有 contents 包装，
+          // :empty 不成立），底部的 mb-14 会凭空把问候语和输入卡推开——空态去掉
+          className={cn("flex flex-col gap-y-6 empty:hidden", isEmpty ? "mb-0" : "mb-14")}
         >
           {/* 派发来源提示：贴首条用户气泡上方、右侧同一列——与「已并入当前
               回复」提示同位置（用户明确要求）。只由快照 metadata 驱动，不进

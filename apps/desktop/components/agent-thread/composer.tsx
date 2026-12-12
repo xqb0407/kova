@@ -19,6 +19,10 @@ import { hydrateCodeComments } from "@/lib/composer/code-comment-store";
 import { countRunningDetachedRuns } from "@/lib/subagent/subagent-runs";
 import { codeCommentsFromContent } from "./code-comment-message";
 import { useT } from "@/lib/i18n";
+import { useSttSettings } from "@/lib/settings/stt-config";
+import { motion, useReducedMotion } from "motion/react";
+import { SPRING_LAYOUT, SPRING_SWAP } from "@/lib/motion/ease";
+import { useVoiceRecording } from "@/lib/voice/recording-state";
 import { directiveChipVariants } from "@/components/assistant-ui/elements/directive-text.aui";
 import { ElementRefDialogHost } from "./element-ref-dialog";
 import { CodeCommentDialogHost } from "./code-comment-dialog";
@@ -447,14 +451,15 @@ export const Composer: FC<{ empty?: boolean }> = ({ empty = false }) => {
           className={cn(
             // z-10：底栏灰带向上垫到卡片圆角后面（见下方 footer 的 -mt），
             // 卡片必须盖在灰带上，圆角缺口里透出的才是灰而不是被灰盖住
-            "relative z-10 flex w-full cursor-text flex-col rounded-(--composer-radius) transition-[background-color,border-color]",
-            // 两种状态各一层很淡的投影：空会话（欢迎页）只压底影，让整张卡从
-            // 背景上浮起来；进入对话后换成四周环境影（参考主流输入框），
-            // 卡片四周都有极轻的边界感，而不是只在下方拖一条影子
+            "relative z-10 flex w-full cursor-text flex-col rounded-(--composer-radius) transition-[background-color,border-color,box-shadow]",
+            // 只留 1px 近影：弥散影在 24px 圆角外侧会沿下沿晕出一圈灰边
+            // （下面还贴着灰底栏，等于把影子画在灰上），这里把外扩直接砍掉
             empty
-              ? "shadow-[0_2px_12px_rgb(0_0_0/0.06)]"
-              : "shadow-[0_0_8px_rgb(0_0_0/0.05)]",
-            "gap-1.5 border border-border bg-background p-(--composer-padding)",
+              ? "shadow-[0_1px_1px_rgb(0_0_0/0.04)]"
+              : "shadow-[0_1px_1px_rgb(0_0_0/0.03)]",
+            // 描边走 --composer-hairline（前景 6% 透明黑），聚焦提一档到 10%；
+            // 内边距 7/6/9 对齐 agy：左右更窄、底部多 2px 把工具行压稳
+            "gap-2 border border-(--composer-hairline) bg-background p-[7px_6px_9px] focus-within:border-(--composer-hairline-focus)",
           )}
         >
           {/* 内层面板：display:contents，盒子不生成，正文照旧归外壳的 flex/gap 排。
@@ -497,7 +502,7 @@ export const Composer: FC<{ empty?: boolean }> = ({ empty = false }) => {
                     ? t("chat.composer.followUpPlaceholder")
                     : (gate.hint ?? t("chat.composer.mainPlaceholder"))
                 }
-                className={`aui-composer-input relative min-h-14 w-full px-2 py-1 text-base leading-6 [&_.cm-editor]:bg-transparent [&_.cm-editor]:outline-none [&_.cm-editor]:max-h-48 [&_.cm-scroller]:overscroll-contain [&_.cm-scroller]:overflow-y-auto [&_.cm-placeholder]:text-[0.9375rem] [&_.cm-placeholder]:pointer-events-none [&_.cm-placeholder]:truncate ${directiveChipVariants}`}
+                className={`aui-composer-input relative min-h-11 w-full px-2 py-1 text-[0.9375rem] leading-6 [&_.cm-editor]:bg-transparent [&_.cm-editor]:outline-none [&_.cm-editor]:max-h-48 [&_.cm-scroller]:overscroll-contain [&_.cm-scroller]:overflow-y-auto [&_.cm-placeholder]:pointer-events-none [&_.cm-placeholder]:truncate ${directiveChipVariants}`}
               />
             </ImeEnterGuard>
             <ComposerAction
@@ -508,14 +513,14 @@ export const Composer: FC<{ empty?: boolean }> = ({ empty = false }) => {
             {optimizing && <PromptOptimizeOverlay onCancel={handleCancelOptimize} />}
           </div>
         </div>
-        {/* 工作目录 / 分支底栏：卡片正下方的一条同宽浅灰带，下缘跟卡片同圆角
-            （参考设计：白输入卡 + 灰底「选择文件夹」条）。谁在哪个目录里跑是
-            这一轮的运行上下文、不是输入内容，所以仍挂在卡片外面，只是视觉上
-            贴成一张卡的下沿。-mt-5 把灰带顶端垫进卡片底部 20px，卡片 z-10
-            盖在上面，圆角缺口里透出灰带而不是白底；pt-7 里除这 20px 外还留
-            8px 的空隙，目录行不贴着卡片底边。empty:hidden：两个胶囊都
-            让位时（已有消息 / 网页端）整条灰带连高度一起消失，不给 composer
-            留幽灵空隙。目录与分支都只在开聊前的空会话显示；对话页整条不出现 */}
+        {/* 工作目录 / 分支底栏：卡片正下方的一条同宽浅灰带（参考设计：白输入卡
+            + 灰底「选择文件夹」条），下缘跟卡片同圆角。灰带顶端用 -mt-5 垫进
+            卡片底部 20px，卡片 z-10 盖在上面，卡片下圆角缺口里透出的是灰带；
+            pt-7 里除这 20px 外再留 8px 空隙，目录行不贴着卡片底边。谁在哪个
+            目录里跑是这一轮的运行上下文、不是输入内容，所以仍挂在卡片外面，
+            只是视觉上贴成一张卡的下沿。empty:hidden：两个胶囊都让位时（已有
+            消息 / 网页端）整条连高度一起消失，不给 composer 留幽灵空隙。
+            目录与分支只在开聊前的空会话显示 */}
         {sideChat ? null : (
           <div
             data-slot="aui-composer-footer"
@@ -1027,10 +1032,12 @@ const AdaptiveSendButton: FC<{ blocked?: boolean }> = ({ blocked = false }) => {
             type="button"
             variant="default"
             size="icon"
-            className="aui-composer-cancel size-7 bg-primary rounded-xl hover:bg-primary/80"
+            className="aui-composer-cancel size-7 rounded-full bg-primary! hover:bg-primary/85"
             aria-label={t("chat.composer.stop")}
           >
-            <div className="size-3 fill-current bg-white " />
+            {/* 停止符：圆角小方块，用 primary-foreground（深色主题下 primary 是浅色，
+                bg-white 会直接溶进按钮里）；不用 size-3 的直角块——在 28px 圆里太满 */}
+            <div className="bg-primary-foreground size-2.5 rounded-[2px]" />
           </TooltipIconButton>
         </ComposerPrimitive.Cancel>
       </span>
@@ -1236,6 +1243,60 @@ const AskNeedsWorkCard: FC = () => {
   );
 };
 
+/**
+ * 录音波形：细条镜像居中、固定宽度右侧对齐；新电平从右侧进入，旧条被
+ * motion layout 动画持续推向左边。每根条带一点确定性「纹理抖动」，纯电平
+ * 平滑后的波形会显得过于整齐（假）；抖动只影响视觉高度，不改音频数据。
+ *
+ * 订阅在组件内部：录音中每 60ms 一个电平，只有这 97px 的波形重渲，
+ * 工具栏其余按钮不跟着动。
+ */
+const RECORDING_WAVE_BARS = 20;
+
+const RecordingWaveform: FC = () => {
+  const { levels, seq } = useVoiceRecording();
+  const reduced = useReducedMotion();
+  const windowLevels = levels.slice(-RECORDING_WAVE_BARS);
+  const entries = windowLevels.map((level, index) => {
+    // 确定性抖动：同一根条在相邻两帧高度连续，但相邻条不齐平
+    const jitter = 0.82 + ((index * 31 + seq * 17) % 97) / 97 * 0.36;
+    return {
+      // seq 单调递增：同一窗口滑动时 key 稳定，布局动画才能把旧条推向左边
+      key: seq - (windowLevels.length - 1 - index),
+      height: Math.min(22, Math.round(4 + level * 16 * jitter)),
+      opacity: 0.55 + (index / Math.max(1, windowLevels.length - 1)) * 0.45,
+    };
+  });
+
+  return (
+    <span
+      className="flex h-6 w-[97px] shrink-0 items-center justify-end overflow-hidden"
+      aria-hidden
+    >
+      <motion.span
+        layout
+        className="flex items-center gap-[3px]"
+        transition={reduced ? { duration: 0 } : SPRING_LAYOUT}
+      >
+        {entries.map((entry) => (
+          <motion.span
+            key={entry.key}
+            layout
+            initial={reduced ? false : { opacity: 0, scaleX: 0.4 }}
+            animate={{
+              opacity: entry.opacity,
+              scaleX: 1,
+              height: entry.height,
+            }}
+            transition={reduced ? { duration: 0 } : SPRING_SWAP}
+            className="bg-current w-[2px] shrink-0 rounded-full"
+          />
+        ))}
+      </motion.span>
+    </span>
+  );
+};
+
 const ComposerAction: FC<{
   /** 提示词优化进行中（发送键进禁用态，全锁的视觉一部分） */
   optimizing: boolean;
@@ -1251,13 +1312,20 @@ const ComposerAction: FC<{
   // 其中），切档发 set_mode{mode:当前档, approvalLevel}，副屏守卫（仅 agent/ask）
   // 天然放行；plan/goal 的入口仍不存在，服务端守卫兜底。
   const sideChat = useSideChatScope() != null;
+  // 语音输入总开关关闭时隐藏麦克风；网页端选本地模型也无法工作，一并隐藏
+  const stt = useSttSettings();
+  const sttReady =
+    stt.settings.enabled &&
+    (stt.settings.provider !== "local" || isDesktop());
   return (
     // flex-wrap：窄对话列（小窗口 + 右面板展开）时两组按钮各自成行，
     // 避免固有宽度撑破消息流（超长内容一律走截断，不靠横向滚动）
     // @container：本行自任容器——收成纯图标态的判据是「这条工具栏还剩多宽」，
     // 而栏宽随右面板开合/对话宽度档变化，跟窗口宽不是一回事，视口断点会判错；
     // 各按钮的文字在这个容器 < 42rem 时隐藏（@max-2xl:hidden），只留图标
-    <div className="aui-composer-action-wrapper @container relative flex flex-wrap items-center justify-between gap-y-1.5">
+    // 间距对齐 agy 的 surface-composer-card：输入区到工具行 18px（父级 gap-2
+    // 只负责其余子节点，这里补 10px），工具行左右各留 4px（+ 外壳 6px = 10px）
+    <div className="aui-composer-action-wrapper @container relative mt-2.5 flex flex-wrap items-center justify-between gap-y-1.5 px-1">
       <div className="flex items-center gap-1.5">
         {sideChat ? (
           // 副屏：只留权限胶囊（主动询问～完全访问）——下拉只有权限档位，
@@ -1288,12 +1356,12 @@ const ComposerAction: FC<{
             思考强度已并入模型选择面板底部（两级合并菜单）；
             各能力档都显示（档位与模式正交，见上方注释） */}
         <ModelPicker />
-        {sideChat ? null : (
+        {sideChat || !sttReady ? null : (
         <AuiIf condition={(s) => s.thread.capabilities.dictation}>
           <AuiIf condition={(s) => s.composer.dictation == null}>
             <ComposerPrimitive.Dictate asChild>
               <TooltipIconButton
-                tooltip="Voice input"
+                tooltip={t("chat.composer.voiceInput")}
                 side="bottom"
                 type="button"
                 variant="ghost"
@@ -1306,19 +1374,24 @@ const ComposerAction: FC<{
             </ComposerPrimitive.Dictate>
           </AuiIf>
           <AuiIf condition={(s) => s.composer.dictation != null}>
-            <ComposerPrimitive.StopDictation asChild>
-              <TooltipIconButton
-                tooltip="Stop dictation"
-                side="bottom"
-                type="button"
-                variant="ghost"
-                size="icon"
-                className="aui-composer-stop-dictation text-destructive size-8 rounded-lg"
-                aria-label={t("chat.composer.stopVoiceInput")}
-              >
-                <SquareIcon className="aui-composer-stop-dictation-icon size-3.5 animate-pulse fill-current" />
-              </TooltipIconButton>
-            </ComposerPrimitive.StopDictation>
+            <span className="flex items-center gap-1.5">
+              <span className="text-destructive flex h-8 items-center">
+                <RecordingWaveform />
+              </span>
+              <ComposerPrimitive.StopDictation asChild>
+                <TooltipIconButton
+                  tooltip={t("chat.composer.stopVoiceInput")}
+                  side="bottom"
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="aui-composer-stop-dictation text-destructive bg-destructive/10 hover:bg-destructive/15 size-8 shrink-0 rounded-full"
+                  aria-label={t("chat.composer.stopVoiceInput")}
+                >
+                  <SquareIcon className="aui-composer-stop-dictation-icon size-3.5 fill-current" />
+                </TooltipIconButton>
+              </ComposerPrimitive.StopDictation>
+            </span>
           </AuiIf>
         </AuiIf>
         )}
