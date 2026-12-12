@@ -22,7 +22,7 @@
  *    通过），未公证的首次打开仍需一次 GUI 引导。
  */
 const { execFileSync } = require("node:child_process");
-const { chmodSync, existsSync, readdirSync } = require("node:fs");
+const { chmodSync, cpSync, existsSync, readdirSync } = require("node:fs");
 const path = require("node:path");
 
 /** 宿主实际拉起的 sidecar 稳定别名；新增 sidecar 时同步维护这份清单 */
@@ -124,6 +124,54 @@ function checkPackagedBinaries(context) {
   console.log(`[after-pack] binaries 校验通过（仅稳定别名、架构匹配）：${entries.join("、")}`);
 }
 
+/**
+ * 本地语音依赖：beforePack 收集到 native/，这里在签名前实拷到 Resources/native。
+ *
+ * 为什么不用 extraResources：bun workspace 下该目录在 beforePack 才生成，
+ * electron-builder 对 extraResources 的源路径在配置阶段就解析，目录里含
+ * node_modules 时实测拷不进去（构建日志只打 "copying" 但包内为空）。
+ * 放在 afterPack 里同步拷贝，既绕开这个时序问题，也保证随后的 ad-hoc/正式
+ * 签名把 .node 与 dylib 一起封进 bundle。
+ */
+function ensureVoiceNative(context) {
+  const resourcesDir = context.packager.getResourcesDir(context.appOutDir);
+  const dest = path.join(resourcesDir, "native");
+  const src = path.join(__dirname, "..", "native");
+  if (!existsSync(dest) && existsSync(src)) {
+    cpSync(src, dest, { recursive: true, dereference: true });
+    console.log("[after-pack] 本地语音原生依赖已拷入 Resources/native");
+  }
+}
+
+/**
+ * 校验本地语音依赖落位：主进程从 Resources/native/node_modules 加载 N-API
+ * 模块。缺了不影响启动，但语音输入一切换到本地模型就报错——这里前置拦下。
+ */
+function checkVoiceNative(context) {
+  const resourcesDir = context.packager.getResourcesDir(context.appOutDir);
+  const nativeModules = path.join(resourcesDir, "native", "node_modules");
+  const osName = context.electronPlatformName === "win32" ? "win" : context.electronPlatformName;
+  const archName = context.arch === 1 ? "x64" : context.arch === 3 ? "arm64" : null;
+  const platformDir = archName
+    ? path.join(nativeModules, `sherpa-onnx-${osName}-${archName}`)
+    : null;
+  const missing = [];
+  // 主包是 JS 包装（.node 在平台包里），这里只校验入口与平台二进制
+  if (!existsSync(path.join(nativeModules, "sherpa-onnx-node", "addon.js"))) {
+    missing.push("native/node_modules/sherpa-onnx-node/addon.js");
+  }
+  if (platformDir && !existsSync(path.join(platformDir, "sherpa-onnx.node"))) {
+    missing.push(`native/node_modules/sherpa-onnx-${osName}-${archName}/sherpa-onnx.node`);
+  }
+  if (missing.length > 0) {
+    throw new Error(
+      `[after-pack] 本地语音原生依赖没进包：${missing.join("、")}。` +
+        `检查 electron-builder extraResources 的 native 规则与 beforePack 收集结果`,
+    );
+  }
+  console.log("[after-pack] 本地语音原生依赖校验通过");
+}
+
 /** 是否配置了正式签名身份：有的话交给 electron-builder 在 afterPack 之后签 */
 function hasSigningIdentity(context) {
   if (process.env.CSC_LINK?.trim() || process.env.CSC_NAME?.trim()) return true;
@@ -132,6 +180,8 @@ function hasSigningIdentity(context) {
 
 exports.default = async function afterPack(context) {
   checkPackagedBinaries(context);
+  ensureVoiceNative(context);
+  checkVoiceNative(context);
   fixSpawnHelperPerms(context);
   if (context.electronPlatformName !== "darwin") return;
   if (hasSigningIdentity(context)) {

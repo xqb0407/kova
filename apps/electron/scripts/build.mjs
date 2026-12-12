@@ -18,7 +18,9 @@ const common = {
   sourcemap: true,
   // IM 平台 SDK（飞书/钉钉/企微）直接打进 main.cjs：目标机器无需
   // node_modules 解析即可运行（Windows 全新克隆曾因缺依赖启动失败）。
-  external: ["electron", "node-pty", "ws", "better-sqlite3", "electron-updater"],
+  // sherpa-onnx-node 是 N-API 原生模块（含平台 dylib），不能进 bundle，
+  // 运行时从 asar 外解包的 node_modules 加载。
+  external: ["electron", "node-pty", "ws", "better-sqlite3", "electron-updater", "sherpa-onnx-node"],
 };
 
 const entries = [

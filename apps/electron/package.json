@@ -32,6 +32,8 @@
     "e2e:crash-recovery:nightly": "node scripts/e2e-crash-recovery-suite.mjs manual off",
     "e2e:crash-recovery:all": "node scripts/e2e-crash-recovery-suite.mjs auto tool appquit manual off",
     "e2e:storage": "bun scripts/e2e-storage.mjs",
+    "e2e:voice-smoke": "node scripts/e2e-voice-smoke.mjs",
+    "e2e:voice": "node scripts/e2e-voice.mjs",
     "dist": "electron-builder",
     "dist:dev": "electron-builder --config electron-builder.dev.yml"
   },
@@ -42,6 +44,7 @@
     "pi-edit-match": "workspace:*",
     "pi-protocol": "workspace:*",
     "pi-sandbox": "workspace:*",
+    "sherpa-onnx-node": "^2.0.4",
     "uhp-protocol": "workspace:*",
     "ws": "^8.18.0"
   },
