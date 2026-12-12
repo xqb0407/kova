@@ -531,7 +531,7 @@ export const ExternalIssueDetail: FC<Props> = ({
 
   const bodySection = detail?.body ? (
     <div className="max-w-[72ch] text-[length:var(--chat-font-size)] leading-7">
-      <MarkdownText text={emojifyGithubMarkdown(detail.body)} />
+      <MarkdownText text={emojifyGithubMarkdown(detail.body)} linkTarget="system" />
     </div>
   ) : !state.loading && !state.error ? (
     <div className="text-muted-foreground text-sm leading-6">
@@ -595,7 +595,7 @@ export const ExternalIssueDetail: FC<Props> = ({
                 ) : null}
               </div>
               <div className="mt-1.5 max-w-full text-sm leading-6">
-                <MarkdownText text={emojifyGithubMarkdown(comment.body)} />
+                <MarkdownText text={emojifyGithubMarkdown(comment.body)} linkTarget="system" />
               </div>
             </div>
           ))}
