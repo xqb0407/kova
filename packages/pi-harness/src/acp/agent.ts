@@ -19,7 +19,7 @@ import * as acp from "@agentclientprotocol/sdk";
 import { cleanupSessionResources } from "@earendil-works/pi-ai";
 import { logErr } from "../log";
 import { getCurrentThinkingLevel, THINKING_LEVELS, type ThinkingLevel } from "../model/state";
-import { ACP_AGENT_INFO } from "./config";
+import { ACP_AGENT_INFO, resolveAcpAgentVersion } from "./config";
 import { AcpInternalError, type AcpBridge } from "./bridge";
 import { replayHistory, type SnapshotMessage } from "./history";
 import {
@@ -629,7 +629,21 @@ export function createKovaAcpAgent(options: {
   const app = acp.agent({ name: "kova-worker" });
 
   app.onRequest(acp.methods.agent.initialize, async (ctx) => {
-    void ctx.params;
+    // ACP 版本协商：客户端在 initialize 里声明它支持的最新协议版本，agent
+    // 必须回自己支持的最新版本（这里固定 v1）。版本不一致只记录，不拒绝——
+    // 客户端接不接受由客户端决定。
+    const clientInfo = ctx.params.clientInfo;
+    const requestedVersion = ctx.params.protocolVersion;
+    logErr(
+      `[acp] initialize client=${clientInfo?.name ?? "?"}@${clientInfo?.version ?? "?"} ` +
+        `requestProtocol=v${requestedVersion} agentProtocol=v${acp.PROTOCOL_VERSION}`,
+    );
+    if (requestedVersion !== acp.PROTOCOL_VERSION) {
+      logErr(
+        `[acp] protocol version mismatch: client requested v${requestedVersion}, ` +
+          `agent supports v${acp.PROTOCOL_VERSION}; responding with agent version`,
+      );
+    }
     // JetBrains 初始化级斜杠命令（客户端扩展字段，带 inputSchema）：标准
     // available_commands_update 仍按会话推送，这里只是让编辑器启动期就渲染
     // `/` 菜单。目录闸门未放行时最多等 2.5s，超时只走会话级推送。
@@ -672,7 +686,11 @@ export function createKovaAcpAgent(options: {
       }>;
     } = {
       protocolVersion: acp.PROTOCOL_VERSION,
-      agentInfo: { name: ACP_AGENT_INFO.name, title: "Kova", version: ACP_AGENT_INFO.version },
+      agentInfo: {
+        name: ACP_AGENT_INFO.name,
+        title: ACP_AGENT_INFO.title,
+        version: resolveAcpAgentVersion(),
+      },
       agentCapabilities: {
         loadSession: true,
         promptCapabilities: {
