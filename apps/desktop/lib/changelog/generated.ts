@@ -44,7 +44,8 @@ export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
           "修正多标签下省略 `tabId` 会跳回第一个浏览器标签，改为优先复用当前活动标签",
           "agent 动作期间页面的 alert/confirm 不再弹出原生弹窗：主机代答（confirm 返回 false）并在 `browser_state` 与快照头部留痕",
           "修正站点权限存储在初始化期间写入被覆盖的竞态；切到「每次询问」时同步撤销会话内临时授权；授权弹窗期间页面跳转不再把批准用到新 origin",
-          "导入 Cookie/密码时钥匙串只读一次并改用异步调用，主进程不再被系统授权弹窗阻塞；网络/控制台/标签输出统一截断超长 URL"
+          "导入 Cookie/密码时钥匙串只读一次并改用异步调用，主进程不再被系统授权弹窗阻塞；网络/控制台/标签输出统一截断超长 URL",
+          "macOS 站内更新：下载完成后应用未退出，Squirrel 的 ShipIt 一直等待，界面卡在「正在启动安装程序」；现在交接后 1s 主动退出，12s 仍未退出则强退兜底"
         ]
       }
     ]
@@ -840,7 +841,8 @@ export const CHANGELOG_ENTRIES_EN: readonly ChangelogEntry[] = [
           "Omitting `tabId` no longer jumps back to the first browser tab; the active tab is preferred",
           "Page alert/confirm no longer opens a native window while an agent is driving the page: the host answers it (confirm returns false) and leaves a note in `browser_state` and the snapshot header",
           "Site-permission writes made while the store was initializing were lost; the \"ask every time\" switch now also revokes session grants; a navigation during the auth prompt no longer applies the approval to a different origin",
-          "Cookie/password import reads the keychain once and asynchronously, so the main process is no longer blocked by the system prompt; network/console/tab output truncates oversized URLs"
+          "Cookie/password import reads the keychain once and asynchronously, so the main process is no longer blocked by the system prompt; network/console/tab output truncates oversized URLs",
+          "macOS in-app update could hang at \"Starting installer\" because the app never quit and Squirrel's ShipIt kept waiting; the app now quits 1s after the handoff and force-exits if it is still alive 12s later"
         ]
       }
     ]
