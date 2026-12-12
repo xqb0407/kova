@@ -2,7 +2,9 @@
 
 import {
   type ComponentProps,
+  createContext,
   useDeferredValue,
+  useContext,
   useEffect,
   Fragment,
   type FC,
@@ -309,6 +311,13 @@ const LazyCodeBlock: FC<ComponentProps<typeof defaultComponents.code>> = (
   );
 };
 
+/**
+ * 外链打开方式。默认 "panel"：应用内阅读（聊天消息/收件箱/市场文档等）的链接
+ * 开内置浏览器的**新标签**。文件预览用 "system"——用户已经在面板里看文件，
+ * 再在同一个面板里叠浏览器标签没有意义，文档里的引用链接就该去系统浏览器。
+ */
+const LinkTargetContext = createContext<"panel" | "system">("panel");
+
 const sharedComponents = {
   // 代码块：近视口才升级高亮（见上方 LazyCodeBlock 注释）
   code: LazyCodeBlock,
@@ -318,6 +327,7 @@ const sharedComponents = {
   // ⌘/Ctrl/Shift/Alt 或中键 = 用户明确要用系统浏览器，走 openExternal。
   // 非 http(s)（页内锚点/mailto/相对路径）维持原样。
   a: ({ children, href, ...props }) => {
+    const linkTarget = useContext(LinkTargetContext);
     // 知识引用（kb_read 返回的 cite）：资料库笔记 / 项目文件，渲染成来源芯片
     const knowledge = href ? parseKnowledgeHref(href) : null;
     if (knowledge) {
@@ -376,8 +386,10 @@ const sharedComponents = {
         href={href}
         title={href}
         onClick={(e) => {
-          // 修饰点击/中键 = 交给系统浏览器（应用内开不了带登录态的站点时这也是逃生口）
+          // 文件预览等「已在面板里」的场景，或修饰点击/中键（需要登录态的站点
+          // 也用这个逃生口）→ 交给系统浏览器
           if (
+            linkTarget === "system" ||
             e.button !== 0 ||
             e.metaKey ||
             e.ctrlKey ||
@@ -622,39 +634,44 @@ export function preserveReportLineBreaks(text: string): string {
 const MarkdownTextImpl = ({
   text,
   className,
+  linkTarget = "panel",
 }: {
   text?: string;
   className?: string;
+  /** 外链打开方式：默认 "panel"（内置浏览器新标签）；文件预览传 "system" */
+  linkTarget?: "panel" | "system";
 }) => {
   const plugins = useMarkdownPlugins();
   // frontmatter 只在整篇现成文本里拆（流式分支取的是消息 part 上下文，没有整篇 text）
   const fm = useMemo(() => (text ? splitFrontmatter(text) : null), [text]);
   return (
-    <div
-      className={cn(
-        "aui-markdown",
-        "overflow-hidden wrap-break-word",
-        "[&_li>p]:inline [&_li>p]:mb-0",
-        className,
-      )}
-    >
-      {text === undefined ? (
-        <StreamdownPart plugins={plugins} />
-      ) : (
-        // 现成的完整文本（非消息流，如压缩摘要）：不走 part 上下文，直接渲染
-        <>
-          {fm ? <FrontmatterCard entries={fm.entries} /> : null}
-          <Streamdown
-            plugins={plugins?.shared}
-            className="aui-md text-[length:var(--chat-font-size)] leading-[length:var(--chat-line-height)]"
-            components={sharedComponents}
-            parseIncompleteMarkdown={false}
-          >
-            {fm ? fm.body : text}
-          </Streamdown>
-        </>
-      )}
-    </div>
+    <LinkTargetContext.Provider value={linkTarget}>
+      <div
+        className={cn(
+          "aui-markdown",
+          "overflow-hidden wrap-break-word",
+          "[&_li>p]:inline [&_li>p]:mb-0",
+          className,
+        )}
+      >
+        {text === undefined ? (
+          <StreamdownPart plugins={plugins} />
+        ) : (
+          // 现成的完整文本（非消息流，如压缩摘要）：不走 part 上下文，直接渲染
+          <>
+            {fm ? <FrontmatterCard entries={fm.entries} /> : null}
+            <Streamdown
+              plugins={plugins?.shared}
+              className="aui-md text-[length:var(--chat-font-size)] leading-[length:var(--chat-line-height)]"
+              components={sharedComponents}
+              parseIncompleteMarkdown={false}
+            >
+              {fm ? fm.body : text}
+            </Streamdown>
+          </>
+        )}
+      </div>
+    </LinkTargetContext.Provider>
   );
 };
 
