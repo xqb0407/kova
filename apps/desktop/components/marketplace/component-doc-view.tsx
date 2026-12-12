@@ -48,7 +48,7 @@ const ComponentDocView: FC<ComponentDocViewProps> = ({ markdown, content }) => {
         </TabsTrigger>
       </TabsList>
       <TabsContent value="rendered" className="mt-3">
-        <MarkdownText text={content} />
+        <MarkdownText text={content} linkTarget="system" />
       </TabsContent>
       <TabsContent value="raw" className="mt-3">
         <RawView content={content} />
