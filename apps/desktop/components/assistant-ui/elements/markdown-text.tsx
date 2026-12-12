@@ -40,6 +40,7 @@ import {
   openOrFocusFileTab,
   openPanelTabFor,
 } from "@/lib/panels/panel-tabs";
+import { isAgentPanelOpenable } from "@/lib/panels/panel-availability";
 import {
   parseKnowledgeHref,
   requestOpenLibraryFile,
@@ -402,8 +403,10 @@ const sharedComponents = {
           }
           e.preventDefault();
           const owner = getCurrentPanelThreadId();
-          // 没有当前会话（理论上不该发生）：退回系统浏览器
-          if (!owner) {
+          // 没有当前会话，或当前不在对话页（收件箱/市场/设置等面板挂不出来）：
+          // 退回系统浏览器。会话指针离开对话页不会清空，只判断 owner 会把标签塞进
+          // 用户看不见的桶里，点击看起来毫无反应。
+          if (!owner || !isAgentPanelOpenable()) {
             openExternal(href);
             return;
           }

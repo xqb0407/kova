@@ -69,6 +69,7 @@ import {
   setCurrentPanelThread,
   subscribePanelTabs,
 } from "@/lib/panels/panel-tabs";
+import { setAgentPanelOpenable } from "@/lib/panels/panel-availability";
 import { closeTerminalDock, toggleTerminalDock } from "@/lib/terminal/dock";
 import {
   panelResizeContradictsState,
@@ -552,6 +553,13 @@ export const Base: FC = () => {
     !searchOpen &&
     (threadHasContent || panelRequestedEmpty);
   const panelShown = panelOpen && panelGate;
+  // 面板外入口（Markdown 链接点击等）据此决定「开内置面板」还是「回退系统浏览器」：
+  // 非对话页里面板挂不出来，往会话桶塞标签只会让点击看起来没反应
+  useEffect(() => {
+    setAgentPanelOpenable(view === "chat" && activeMenu === "" && !searchOpen);
+  }, [view, activeMenu, searchOpen]);
+  // 卸载即视为「面板挂不出来」：避免离开对话页后残留 true 让链接继续往死桶里塞标签
+  useEffect(() => () => setAgentPanelOpenable(false), []);
   const panelRef = usePanelRef();
   // ── 面板全屏：收起聊天列，Agent 面板平铺主区 ─────────────────────────
   // 聊天列做成可折叠（collapsedSize=0），进全屏把它的宽度动画到 0 后 collapse()
