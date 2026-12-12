@@ -18,6 +18,7 @@ export * from "./interactions";
 export * from "./inbox";
 export * from "./inbox-connectors";
 export * from "./mcp";
+export * from "./stt";
 export * from "./errors";
 export * from "./payloads";
 export * from "./timeouts";
