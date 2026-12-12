@@ -1,18 +1,22 @@
 /**
  * 浏览器驱动工具（browser_navigate / browser_snapshot / browser_click /
- * browser_type / browser_scroll / browser_back）：schema 留本侧，执行转发
- * Rust 宿主（browser.rs）驱动面板子 webview——渲染载体是 unstable 多 webview，
- * 前端 browser-view 只负责定位与显示，控制回路全部走 hostdb（host_query），
- * 不经过前端中转。每个动作的结果都带渲染后的页面快照（可交互树 + ref），
- * 模型按 ref 决策下一步，无需单独再取快照。
- * 动作开始时顺带发 data-panelOpen chunk：前端把浏览器 tab 推到前台并展开
- * 收起的面板，用户能实时看到 agent 的操作（pi-transport 消费）。
- * 快照 ref 与页面状态绑定，页面一变即失效（宿主报 stale ref，让模型重新快照）。
+ * browser_type / browser_scroll / browser_back）：schema 留本侧，执行经
+ * hostdb（hostToolCall）转发到 Electron 主进程 `apps/electron/main/browser.ts`，
+ * 由它驱动渲染端按会话保活挂载的 `<webview>` 面板页——不是 Rust 宿主，也不是
+ * unstable 多 webview；控制回路全部走 hostdb，不经过前端中转。
+ * 每个动作的结果都带渲染后的页面快照（可交互树 + ref），模型按 ref 决策下一步，
+ * 无需单独再取快照。
+ * 动作开始时顺带发 data-panelOpen chunk：渲染端把浏览器 tab 落进**属主会话**
+ * 的标签桶并保活挂载（后台会话静默落桶，不抢用户当前视线；只有属主=当前显示
+ * 会话时才展开面板）。
+ * 快照 ref 由 `role|name|selector` 哈希派生，**跨快照稳定**：同一元素在两次快照
+ * 里 ref 不变（增量 diff 依赖这一点），只有元素被替换/移除才 stale（宿主报错，
+ * 让模型重新快照）。
  * 设置开关（browser-config.ts，get/set_browser 协议）：buildTools 按开关条件
  * 注册（总开关关→本组全部不注入；pixelShot 关→browser_shot 不注入），设置
  * 变更时重建活会话工具表；execute 内仍实时门控作第二道防线。
  */
-import { arr, bool, num, obj, opt, str } from "@earendil-works/pi-schema";
+import { arr, bool, num, obj as rawObj, opt, str } from "@earendil-works/pi-schema";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { hostToolCall } from "../storage/hostdb";
 import { sendEventChunk } from "../protocol/stream";
@@ -21,6 +25,10 @@ import { getBrowserConfig } from "./browser-config";
 
 const LABELS: Record<string, string> = {
   browser_navigate: "Browser Navigate",
+  browser_tabs: "Browser Tabs",
+  browser_open_tab: "Browser Open Tab",
+  browser_close_tab: "Browser Close Tab",
+  browser_focus_tab: "Browser Focus Tab",
   browser_snapshot: "Browser Snapshot",
   browser_resize: "Browser Resize",
   browser_click: "Browser Click",
@@ -34,6 +42,9 @@ const LABELS: Record<string, string> = {
   browser_evaluate: "Browser Evaluate",
   browser_wait_for: "Browser Wait For",
   browser_state: "Browser State",
+  browser_console: "Browser Console",
+  browser_network: "Browser Network",
+  browser_fill_login: "Browser Fill Login",
   browser_dialog: "Browser Dialog",
   browser_back: "Browser Back",
   browser_forward: "Browser Forward",
@@ -41,11 +52,43 @@ const LABELS: Record<string, string> = {
   browser_shot: "Browser Screenshot",
 };
 
+/** 标签层工具：它们自己经主进程 browser:tab-op 驱动建/关/激活，不走
+ *  data-panelOpen（否则 open_tab 会被前端按「同型复用」顶成同一个标签） */
+const TAB_TOOLS = new Set([
+  "browser_tabs",
+  "browser_open_tab",
+  "browser_close_tab",
+  "browser_focus_tab",
+]);
+
 /** 与 tools.ts textResult 同形（AgentToolResult.details 必填） */
 const textResult = (text: string) => ({
   content: [{ type: "text" as const, text }],
   details: undefined,
 });
+
+/**
+ * 动作类工具统一的「目标标签」可选参数：省略 = 该会话当前激活的浏览器标签。
+ * ref 与标签绑定，但跨标签用同一个 ref **不一定报错**——ref 由 `role|name|selector`
+ * 派生，两个结构相同的页面会命出同一个 ref，于是"点到了错误元素"却一切正常。
+ * 描述里必须说清，否则模型会拿着 A 标签的 ref 去点 B 标签。
+ */
+const withTab = <const P extends Parameters<typeof rawObj>[0]>(properties: P) =>
+  rawObj({
+    ...properties,
+    tabId: opt(
+      str({
+        description:
+          "Target browser tab id (from browser_tabs). Omit to use this conversation's active tab. " +
+          "Refs are per tab: a ref is a hash of role|name|selector, so two structurally identical " +
+          "pages can produce the same ref — a ref from another tab will not be rejected, it may " +
+          "silently hit a different element. Pass tabId whenever you act.",
+      }),
+    ),
+  });
+
+/** 本文件所有动作工具的 schema 都自动带 tabId；标签工具本身仍用 rawObj 精确表达 */
+const obj = withTab;
 
 function browserTool(
   name: string,
@@ -67,7 +110,7 @@ function browserTool(
       if (subSwitch && !cfg[subSwitch]) {
         return textResult(
           subSwitch === "pixelShot"
-            ? "Page screenshots are disabled in Settings (智能体配置 → 电脑控制 → 像素截图). " +
+            ? "Page screenshots are disabled in Settings (设置 → 浏览器 → 像素截图). " +
                 "Do not retry; the DOM tools still work, but you cannot see canvas/WebGL " +
                 "pixels. Report what the snapshot says instead of guessing at the picture."
             : "This capability is disabled in Settings.",
@@ -75,21 +118,31 @@ function browserTool(
       }
       if (!cfg.enabled && subSwitch !== "pixelShot") {
         return textResult(
-          "Browser tools are disabled in Settings (智能体配置 → 电脑控制 → 浏览器驱动). " +
+          "Browser tools are disabled in Settings (设置 → 浏览器 → 浏览器驱动). " +
             "Do not retry; use WebFetch for read-only page content instead.",
         );
       }
-      // 面板唤起：浏览器 tab 推到前台（无 tab 则新开）；navigate 带 url 直达
-      const url =
-        typeof (params as { url?: unknown })?.url === "string"
-          ? (params as { url: string }).url
-          : undefined;
-      // 第三参带上属主 sessionId：缺它时前端按「当前显示会话」兜底落桶——
-      // 后台会话的浏览器会错开在用户正看的会话里
-      sendEventChunk(threadId, {
-        type: "data-panelOpen",
-        data: { type: "browser", ...(url ? { url } : {}) },
-      }, sessionForThread(threadId));
+      if (!TAB_TOOLS.has(name)) {
+        // 面板唤起：按属主会话落桶并保活挂载（无 tab 则新开）；navigate 带 url 直达，
+        // 指定 tabId 时让前端激活那个标签（而不是复写当前活动标签）。
+        // url 只认 browser_navigate：前端拿到 url 就会导航当前标签，而其余工具带的
+        // url 另有含义、不该碰面板——browser_shot { url } 是在临时窗口拍照（面板页面
+        // 原样不动），browser_fill_login 之类即使被塞了 url 也不该把用户正看的页面顶走。
+        const p = params as { url?: unknown; tabId?: unknown };
+        const url =
+          name === "browser_navigate" && typeof p?.url === "string" ? p.url : undefined;
+        const targetTab = typeof p?.tabId === "string" && p.tabId ? p.tabId : undefined;
+        // 第三参带上属主 sessionId：缺它时前端按「当前显示会话」兜底落桶——
+        // 后台会话的浏览器会错开在用户正看的会话里
+        sendEventChunk(threadId, {
+          type: "data-panelOpen",
+          data: {
+            type: "browser",
+            ...(url ? { url } : {}),
+            ...(targetTab ? { tabId: targetTab } : {}),
+          },
+        }, sessionForThread(threadId));
+      }
       const data = await hostToolCall(
         name,
         "",
@@ -116,11 +169,18 @@ function browserTool(
           typeof data.bytes === "number"
             ? `${Math.max(1, Math.round(data.bytes / 1024))} KB`
             : "未知大小";
+        // 空白帧（隐藏标签/页面未渲染）：宿主重拍后仍是纯色才标记。不把白图当
+        // 页面交给模型——否则它会据"白屏"下结论，或反复重截。
+        const blankNote =
+          data.blank === true
+            ? "（疑似空白帧：该标签可能不可见或页面尚未渲染。先 browser_state 确认 URL，" +
+              "必要时 focus 到该标签再重截，别据此判断页面内容）"
+            : "";
         return {
           content: [
             {
               type: "text" as const,
-              text: `页面像素照（${sizeNote}JPEG ${kb}）`,
+              text: `页面像素照（${sizeNote}JPEG ${kb}）${blankNote}`,
             },
             {
               type: "image" as const,
@@ -128,7 +188,7 @@ function browserTool(
               mimeType: data.mimeType,
             },
           ],
-          details: { bytes: data.bytes },
+          details: { bytes: data.bytes, ...(data.blank === true ? { blank: true } : {}) },
         };
       }
       // 非图片工具的正常文本回程；宿主信封异常（缺 output）时兜底为可读文本，
@@ -154,8 +214,12 @@ export function buildBrowserTools(threadId: string): AgentTool[] {
       "Drive the built-in browser panel (the one the user can see) to a URL and return a " +
         "structured DOM snapshot of the rendered page. Workflow: browser_navigate → read the " +
         "snapshot → act on elements by ref (browser_click / browser_type); every action returns " +
-        "a fresh snapshot and refs from older snapshots become stale. Redirects (http→https, " +
-        "login pages) are normal results; the output notes the final URL. If the snapshot comes " +
+        "a fresh snapshot (usually just the delta against the previous one). Refs are stable " +
+        "across snapshots: the same element keeps its ref from one snapshot to the next, so a " +
+        "ref you already have still works; it only becomes stale when that element is replaced " +
+        "or removed from the page — then the call reports a stale ref and you take a new " +
+        "snapshot. Redirects (http→https, login pages) are normal results; the output notes the " +
+        "final URL. If the snapshot comes " +
         "back empty, the page draws with canvas/WebGL and has no accessible elements — that is " +
         "a real answer, not a failure. " +
         (pixelShot
@@ -170,17 +234,78 @@ export function buildBrowserTools(threadId: string): AgentTool[] {
       }),
     ),
     browserTool(
+      "browser_tabs",
+      threadId,
+      "List the browser tabs of this conversation: tabId, url, title, which one is active, and " +
+        "whether it is currently mounted. Use it when a conversation drives more than one page, " +
+        "then pass tabId to any action tool to target a specific tab (omit tabId to use the " +
+        "active tab). Tabs of other conversations are invisible and unusable here.",
+      rawObj({}),
+    ),
+    browserTool(
+      "browser_open_tab",
+      threadId,
+      "Open a new browser tab in this conversation (optionally at a URL) and return the updated " +
+        "tab list. Use it to work on two pages in parallel (e.g. read docs in one tab, fill a form " +
+        "in another) — tabs run independently, so a page that keeps polling does not block the " +
+        "other. Opening a tab does not steal the user's attention when this conversation is not " +
+        "the one on screen.",
+      rawObj({
+        url: opt(
+          str({
+            description:
+              "Absolute URL to open in the new tab (http(s)://… or a workspace file:/// path). " +
+              "Omit for a blank tab.",
+          }),
+        ),
+      }),
+    ),
+    browserTool(
+      "browser_close_tab",
+      threadId,
+      "Close one browser tab of this conversation by tabId and return the remaining tabs. " +
+        "Closing releases the page (and its login state in memory); use browser_tabs to get ids.",
+      rawObj({
+        tabId: str({ description: "Tab id from browser_tabs" }),
+      }),
+    ),
+    browserTool(
+      "browser_focus_tab",
+      threadId,
+      "Make one browser tab of this conversation the active one (the tab the user sees when " +
+        "they look at this conversation, and the default target of action tools without tabId). " +
+        "Use it before a sequence of actions on a tab so the user can follow along.",
+      rawObj({
+        tabId: str({ description: "Tab id from browser_tabs" }),
+      }),
+    ),
+    browserTool(
       "browser_snapshot",
       threadId,
       "Capture the built-in browser's current page as a structured DOM snapshot. Interactive " +
-        "elements carry [ref=eN], their accessible name, current value/checked/disabled state " +
-        "and a CSS selector; use refs with browser_click / browser_type. Covers the main frame " +
-        "only (iframe contents are not included). An empty snapshot means the page is drawn " +
-        "with canvas" +
+        "elements carry [ref=eHASH], their accessible name, current value/checked/disabled state " +
+        "and a CSS selector; use refs with browser_click / browser_type. Refs are stable across " +
+        "snapshots of the same element, so a ref taken earlier still works while the element " +
+        "exists. Every action already returns a snapshot: after the first one you get a **delta** " +
+        "(added / removed / changed only) to keep the context small — pass full: true to force the " +
+        "complete tree. Open shadow DOM is included, and so are iframes — cross-origin ones too: " +
+        "their elements carry refs like [ref=f12:eHASH] whose prefix names the iframe (and its " +
+        "URL) listed in the header. Ref-based actions work inside those frames as well; " +
+        "coordinate-based actions (x/y click, hover, drag) degrade inside a cross-origin frame, " +
+        "so prefer refs there. " +
+        "An empty snapshot " +
+        "means the page is drawn with canvas" +
         (pixelShot
           ? " — use browser_shot to see it."
           : " and has no accessible elements."),
-      obj({}),
+      obj({
+        full: opt(
+          bool({
+            description:
+              "Return the complete interactive tree instead of the delta against the previous snapshot",
+          }),
+        ),
+      }),
     ),
     browserTool(
       "browser_resize",
@@ -349,8 +474,11 @@ export function buildBrowserTools(threadId: string): AgentTool[] {
         "value. Runs in the web page only (no Node, no app APIs). Use it to read runtime state that " +
         "the snapshot does not expose (localStorage, JS variables, computed values), or to drive " +
         "flows that need user activation — e.g. `el.click()` on a button that opens a confirm/alert. " +
-        "NOTE: Chromium suppresses page dialogs while the app window is occluded/backgrounded, so " +
-        "the dialog may not open (confirm just returns false); that is a real answer, not a failure.",
+        "NOTE: alert()/confirm() do not open a window while you drive the page — the host answers " +
+        "them itself (confirm gets false) and records a `note:` in browser_state, so a dismissed " +
+        "dialog is a real answer, not a failure. " +
+        "Never use it to read passwords, cookies or tokens out of a page — logins are filled by " +
+        "browser_fill_login and secrets must stay out of the conversation.",
       obj({
         expression: str({
           description: "JavaScript expression; promises are awaited, result must be JSON-serializable",
@@ -381,10 +509,58 @@ export function buildBrowserTools(threadId: string): AgentTool[] {
       obj({}),
     ),
     browserTool(
+      "browser_console",
+      threadId,
+      "Read console messages captured from the page: JS errors, warnings and logs the DOM " +
+        "snapshot cannot show. Newest last; filter by level. The buffer keeps the recent ~300 " +
+        "messages of the current page and is cleared on navigation, so read it after the action " +
+        "that misbehaved rather than at the end of a long flow. Pass clear:true to reset it.",
+      obj({
+        level: opt(str({ description: "error | warning | info | debug | all (default all)" })),
+        limit: opt(num({ description: "How many newest messages to return (1-200, default 40)" })),
+        clear: opt(bool({ description: "Clear the buffer after reading (default false)" })),
+      }),
+    ),
+    browserTool(
+      "browser_network",
+      threadId,
+      "Read a summary of the page's network requests: method, URL, status, duration and failure " +
+        "reason (bodies and headers are deliberately not captured). Use filter failed to see " +
+        "broken API calls, xhr for Fetch/XHR only, all for everything. Recording covers requests " +
+        "made while the page is being driven; browser_reload then read it to capture a full page " +
+        "load. Pass clear:true to reset the buffer.",
+      obj({
+        filter: opt(str({ description: "failed | xhr | all (default all)" })),
+        limit: opt(num({ description: "How many newest requests to return (1-100, default 30)" })),
+        clear: opt(bool({ description: "Clear the buffer after reading (default false)" })),
+      }),
+    ),
+    browserTool(
+      "browser_fill_login",
+      threadId,
+      "Fill the login form on the current page with a credential the user imported from their " +
+        "browser (fill-only). It does run a fill script inside the page, but only with credentials " +
+        "saved for that page's exact current origin — nothing you pass can point it at another " +
+        "site. The password is never returned to you: it is injected into the page only, and you " +
+        "get back which account was filled plus what to do next. Submit with " +
+        "browser_click / browser_press afterwards; never read the password field back with " +
+        "browser_evaluate. If nothing is saved for this site, ask the user to import or sign in " +
+        "manually — do not guess credentials.",
+      obj({
+        username: opt(
+          str({
+            description: "Pick this saved account when the site has several (default: most recent)",
+          }),
+        ),
+      }),
+    ),
+    browserTool(
       "browser_dialog",
       threadId,
-      "Accept or dismiss the JavaScript dialog currently blocking the page (alert/confirm/prompt/" +
-        "beforeunload). If other browser actions report an open dialog, call this first. For prompt, " +
+      "Accept or dismiss a JavaScript dialog that is still blocking the page (prompt / " +
+        "beforeunload / HTTP auth). alert() and confirm() are NOT left open during agent " +
+        "actions — the host answers them itself (confirm gets false) and reports a note in " +
+        "browser_state, so there is nothing to handle for those. For prompt, pass the text " +
         "pass promptText. Returns a fresh snapshot when possible.",
       obj({
         accept: bool({ description: "true = accept/OK, false = dismiss/cancel" }),

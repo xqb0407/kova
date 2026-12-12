@@ -415,8 +415,12 @@
  *                   重放缓冲里，刷新重放会复活已结算的卡；本帧入同一条缓冲让重放序列 begin→
  *                   resolved 收敛为空，question/逐工具/MCP/plan_exit 四类挂起卡通治。
  *                   无活跃请求时不发，转录行始终是事实源）
- *                 面板唤起：{ id, chunk: { type: "data-panelOpen", data: { type: "browser", url? } } }
- *                 （browser_* 工具动作时发起，前端把浏览器 tab 推到前台并展开面板）
+ *                 面板唤起：{ id, chunk: { type: "data-panelOpen", data: { type: "browser", url?, tabId? } } }
+ *                 （browser_* 工具动作时发起：前端把该会话的浏览器标签保活挂载并激活
+ *                   ——带 tabId 时激活那个标签（多标签定靶），否则同型复用一个浏览器标签；
+ *                   后台会话只落桶，不抢用户当前视线。标签层工具 browser_tabs /
+ *                   browser_open_tab / browser_close_tab / browser_focus_tab 不发本帧，
+ *                   改由主进程 browser:tab-op 事件驱动渲染端）
  *                 面板唤起（文件）：{ id, chunk: { type: "data-panelOpen", data: { type: "file", path, cwd } } }
  *                 （open_file 工具发起；path = workspace 相对路径或绝对路径，前端把「文件」tab
  *                   推到前台、按磁盘实时模式加载，与文件树点击同款）
@@ -511,6 +515,7 @@ import { handlers as optimizeHandlers } from "./handlers/optimize";
 import { handlers as capabilitiesHandlers } from "./handlers/capabilities";
 import { handlers as sshHandlers } from "./handlers/ssh";
 import { handlers as remoteFsHandlers } from "./handlers/remote-fs";
+import { handlers as voiceHandlers } from "./handlers/voice";
 import type { CommandHandler } from "./command";
 
 /** 启动初始化闸门：模型目录就绪（自定义提供商注册/覆盖合并）之前到达的命令先缓冲，
@@ -552,6 +557,7 @@ const registry: Record<string, CommandHandler> = {
   ...capabilitiesHandlers,
   ...sshHandlers,
   ...remoteFsHandlers,
+  ...voiceHandlers,
 };
 
 export async function dispatch(reqId: string, msg: Record<string, unknown>) {

@@ -89,6 +89,11 @@ export type PendingRunInfo = {
 	restarts: number;
 };
 
+/** `list_recoverable_sessions` 应答项：会话级恢复建议（侧栏「可继续」徽标用）。
+ *  与 thread_snapshot.metadata.pendingRun 同源分类，只是批量预取，避免为了
+ *  一行提示物化全部会话。 */
+export type RecoverableSessionInfo = PendingRunInfo & { sessionId: string };
+
 /** run_resume 的受理结果（sidecar → desktop）。 */
 export type RunResumeResult =
 	| "started"

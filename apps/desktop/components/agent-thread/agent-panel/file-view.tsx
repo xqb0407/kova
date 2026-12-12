@@ -655,7 +655,7 @@ const FileBody: FC<{
                 <SvgPreview text={source} path={part.path} />
               ) : (
                 <div className="px-4 py-3">
-                  <MarkdownText text={source} />
+                  <MarkdownText text={source} linkTarget="system" />
                 </div>
               )}
             </div>

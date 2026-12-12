@@ -1,4 +1,5 @@
 import { generateId, type AttachmentAdapter } from "@assistant-ui/react";
+import { sttDictationAdapter } from "@/lib/voice/dictation-adapter";
 import {
   PROMPT_ATTACHMENT_ACCEPT,
   docMimeFromName,
@@ -140,7 +141,12 @@ export const piPromptAttachmentAdapter: AttachmentAdapter = {
  * 挂进 usePiRuntime options 的 adapters 字段（store 会原样透传给
  * ExternalStoreRuntime）。模块级稳定引用：store 的 useMemo 把 adapters 列为
  * 依赖，每渲染新建对象会让 store（乃至 runtime 内部状态）每渲染重建。
+ *
+ * dictation：语音输入（本地 sherpa-onnx 模型 / 远程 OpenAI 兼容接口）。
+ * 这个 key 一旦存在，ExternalStoreRuntime 就把 `capabilities.dictation`
+ * 置 true，composer 的麦克风按钮（ComposerPrimitive.Dictate）随之出现。
  */
 export const piRuntimeAdapters = {
   attachments: piPromptAttachmentAdapter,
+  dictation: sttDictationAdapter,
 } as const;

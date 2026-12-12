@@ -101,7 +101,7 @@ const MarkdownEditDialog: FC<{
           <TabsContent value="preview" className="min-h-0">
             <div className="bg-muted/60 h-full overflow-y-auto overscroll-contain rounded-lg border p-4">
               {text.trim() ? (
-                <MarkdownText text={text} className="aui-md-panel" />
+                <MarkdownText text={text} linkTarget="system" className="aui-md-panel" />
               ) : (
                 <p className="text-muted-foreground text-sm leading-relaxed">暂无内容</p>
               )}

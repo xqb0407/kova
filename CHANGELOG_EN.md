@@ -7,6 +7,93 @@ are recorded in git tags and GitHub Releases.
 
 Release process: [docs/versioning.md](docs/versioning.md).
 
+## [1.3.5] - 2026-12-12
+
+### Added
+
+- Voice input (dictation / speech-to-text): microphone button in the composer,
+  live waveform and as-you-speak transcription with energy-based VAD sentence
+  splitting; local open models (Qwen3-ASR / SenseVoice / Dolphin /
+  Whisper Base+Tiny) or OpenAI-compatible remote endpoints (OpenAI / Groq /
+  SiliconFlow / custom), with model download/selection, mirror, API key and
+  test controls in Settings; microphone permission is limited to the app's own
+  pages and remote keys use encrypted credential storage
+- "Continue" badge in the sidebar for sessions with recoverable interruptions
+  (queued input / pending approval, etc.), 30-day window; opening a session
+  still uses the existing recovery path
+- "Open with" button in the session header: opens the project or task-artifact
+  directory using the last choice; the chevron lists file managers and installed
+  editors; hidden for remote or unresolved workspaces
+- Empty-state ink field: shared dynamic ink interaction across canvases, with
+  tighter empty-session spacing
+- Built-in browser panel gains day-to-day controls: a single "⋯" menu (find in
+  page with ⌘F/⌘G, print, copy link, open in system browser, zoom, device
+  toolbar, console, devtools, screenshot into the chat, clear browsing data),
+  a Codex-style empty state and multi-tab switching
+- New "Settings → Browser" page: site-authorization list (with per-session
+  grants revocable separately), saved-password management, Cookie/password
+  import from Chrome / Edge / Brave, and pixel-screenshot / browser-driver
+  toggles
+- Browser debugging surface: tab list/create/close/focus, console and network
+  observation, and signing in with a password already stored in the system
+  keychain
+
+### Changed
+
+- Upgraded Electron to 45.7.0 (Chromium 156 / Node 24.23): picks up upstream
+  fixes from four Chromium majors and reduces IPC dispatch / native call
+  overhead; the minimum OS remains macOS 13
+- Credential storage now uses Electron's async safeStorage API: existing
+  `master.key.safe` files remain readable and keychain key rotation is handled
+  by re-wrapping the master key
+- Composer visual refresh: 24px radius, hairline border, misty shimmer, muted
+  placeholder and a round stop button; the subagent composer follows suit and
+  the delegated model name moves to the run header
+- Long tool commands collapse to 3 lines by default with expand/collapse; long
+  heredocs no longer push output out of view
+- Inbox bulk selection uses an inline 16px checkbox; type icons no longer shift
+  when entering or leaving bulk mode
+- Page screenshots from the browser panel now go straight into the composer as
+  attachments instead of being downloaded
+- `agent.evaluate` site authorization is no longer auto-granted while "an
+  automation is running"; agent actions always ask per site
+- `run_code` card folding reworked: it no longer auto-expands while running;
+  script and output stay collapsed by default (multiple segments share one
+  height-limited scroll box), and the composer's workspace bar regains its gray
+  background
+- Chat http(s) links open in a new built-in-browser tab by default
+  (⌘/Ctrl/Shift/Alt or middle-click still hands off to the system browser);
+  file previews, Markdown previews in Settings and non-chat views such as
+  Inbox / Marketplace fall back to the system browser, so clicks are no longer
+  dead when the panel is unavailable
+
+### Fixed
+
+- ACP `initialize` now reports the real app version in `agentInfo.version`
+  instead of the stale `1.1.25-preview`, and logs the client protocol version;
+  the protocol remains ACP v1
+- Plugin MCP definitions with unexpanded placeholders (such as `${WORKSPACE}`
+  without a workspace) no longer spawn servers using the literal path, avoiding
+  pseudo runtime files under the sidecar directory
+- Stale `plan_exit` approvals after a restart now persist their approve/reject
+  decision as a toolResult: approve takes effect immediately, reject stays in
+  plan revision, and no comment counts as stop; new turns / aborts settle
+  leftover cards so incomplete sequences are not sent to the provider
+- Clicks inside cross-origin iframes used to run in the top document (stale ref
+  when the top document lacks it, wrong element when an identical one exists);
+  the frame prefix is now kept and the click runs inside the frame
+- Omitting `tabId` no longer jumps back to the first browser tab; the active
+  tab is preferred
+- Page alert/confirm no longer opens a native window while an agent is driving
+  the page: the host answers it (confirm returns false) and leaves a note in
+  `browser_state` and the snapshot header
+- Site-permission writes made while the store was initializing were lost; the
+  "ask every time" switch now also revokes session grants; a navigation during
+  the auth prompt no longer applies the approval to a different origin
+- Cookie/password import reads the keychain once and asynchronously, so the
+  main process is no longer blocked by the system prompt; network/console/tab
+  output truncates oversized URLs
+
 ## [1.3.4] - 2026-12-11
 
 ### Added

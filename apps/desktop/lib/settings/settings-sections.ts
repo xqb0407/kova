@@ -24,8 +24,10 @@ export type SettingsSection =
   | "inbox-sources"
   | "hooks"
   | "agent-config"
+  | "browser"
   | "uhp"
   | "websearch"
+  | "voice"
   | "secrets"
   | "access-accel"
   | "network-proxy"
@@ -46,8 +48,10 @@ export const SETTINGS_SECTION_LABEL_KEYS: Record<SettingsSection, string> = {
   storage: "settings.sections.storage",
   models: "settings.sections.models",
   "agent-config": "settings.sections.agentConfig",
+  browser: "settings.sections.browser",
   uhp: "settings.sections.uhp",
   websearch: "settings.sections.webSearch",
+  voice: "settings.sections.voice",
   memory: "settings.sections.memory",
   artifacts: "settings.sections.artifacts",
   hooks: "settings.sections.hooks",

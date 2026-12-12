@@ -109,6 +109,7 @@ AGENTS.md.backup.20261010_120137.085e28af42defddd030030c24d79d69d82f636e073cd8e2
 
 # Electron 版构建产物（新仓）
 apps/electron/binaries/
+apps/electron/native/
 apps/electron/renderer-out/
 apps/electron/dist/
 apps/electron/release/

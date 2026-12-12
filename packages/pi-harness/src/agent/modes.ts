@@ -828,6 +828,33 @@ function emitPlanPanelOpen(run: Running): void {
   );
 }
 
+/** plan_exit 的四种结算结果（live 挂起与重启后的陈旧结算共用，防两套措辞漂移）。
+ *  denied 分两种：带修改意见 = 同轮修订后再次申请；不带 = 按停止处理。 */
+export type PlanExitOutcome = "approved" | "revision" | "dismissed" | "cleared";
+
+/**
+ * plan_exit 结算后的 toolResult 文案。前端 plan-exit-tool-row 按
+ * REJECT_PREFIX / "User approved the plan" 等前缀解析，改措辞时要同步核对
+ * （live 挂起与重启恢复共用本函数，保证两条路径留痕一致）。
+ */
+export function planExitResultText(
+  outcome: PlanExitOutcome,
+  opts: { feedback?: string; filePath?: string } = {},
+): string {
+  switch (outcome) {
+    case "approved": {
+      const file = opts.filePath ? ` Plan file: ${opts.filePath}` : "";
+      return `User approved the plan. You are back in Agent mode with the full tool set — implement the plan now.${file}`;
+    }
+    case "revision":
+      return `User rejected the plan with this feedback:\n${opts.feedback ?? ""}\n\nRevise the plan file with plan_write to address the feedback, then call plan_exit again for approval. Stay in Plan mode; do not implement anything yet.`;
+    case "dismissed":
+      return "User dismissed the plan approval without feedback. This turn is stopping; the session stays in Plan mode. The plan file is kept for revision. Do not continue working.";
+    case "cleared":
+      return "Plan approval was cleared (user stopped or sent a new request). Stay in Plan mode; the plan file is kept for revision.";
+  }
+}
+
 /** 计划三件套（构建时捕获 run 引用；run.agent 在构造后回填） */
 function buildPlanTools(run: Running): AgentTool[] {
   const enterTool: AgentTool = {
@@ -956,30 +983,27 @@ function buildPlanTools(run: Running): AgentTool[] {
         if (explicit && feedback) {
           // 用户拒绝并留下修改意见：本轮不停止，计划保留，模型按意见修订后
           // 再次 plan_exit。这里不能 abort——abort 会把「继续说」也一起掐掉
-          return textResult(
-            `User rejected the plan with this feedback:\n${feedback}\n\nRevise the plan file with plan_write to address the feedback, then call plan_exit again for approval. Stay in Plan mode; do not implement anything yet.`,
-            { approved: false },
-          );
+          return textResult(planExitResultText("revision", { feedback }), {
+            approved: false,
+          });
         }
         if (explicit) {
           // 拒绝但没留意见：按停止处理（等价于 composer 的 Stop）。计划文件
           // 保留——用户可能只是想先停下，下一轮还能接着改；只有 plan_enter
           // 开新一轮时才重置路径
           run.agent.abort();
-          return textResult(
-            "User dismissed the plan approval without feedback. This turn is stopping; the session stays in Plan mode. The plan file is kept for revision. Do not continue working.",
-            { approved: false },
-          );
+          return textResult(planExitResultText("dismissed"), {
+            approved: false,
+          });
         }
-        return textResult(
-          "Plan approval was cleared (user stopped or sent a new request). Stay in Plan mode; the plan file is kept for revision.",
-          { approved: false },
-        );
+        return textResult(planExitResultText("cleared"), {
+          approved: false,
+        });
       }
       applyMode(run, "agent");
       emitPlanningState(run);
       return textResult(
-        `User approved the plan. You are back in Agent mode with the full tool set — implement the plan now. Plan file: ${run.planFilePath}`,
+        planExitResultText("approved", { filePath: run.planFilePath }),
         { approved: true, filePath: run.planFilePath },
       );
     },

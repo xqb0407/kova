@@ -27,10 +27,33 @@ export type AcpPaths = {
   libraryRoot: string;
 };
 
-/** initialize 响应里的 agentInfo（协议当前可选，未来会强制）：版本需与
- *  apps/electron/package.json 的 version 手工同步——sidecar 是独立编译产物，
- *  构建图里拿不到宿主的 package.json。 */
-export const ACP_AGENT_INFO = { name: "kova-worker", version: "1.1.25-preview" } as const;
+/**
+ * 构建期注入的版本（sidecar 的 build-sidecar.ts 从 apps/electron/package.json
+ * 读取后通过 `bun build --define` 注入）。源码直跑/测试没有该常量，用 typeof
+ * 守卫避免 ReferenceError。
+ */
+declare const KOVA_APP_VERSION: string | undefined;
+
+/** 没有宿主 env、也不是构建产物时的兜底（源码直跑/测试） */
+const DEV_VERSION = "0.0.0-dev";
+
+/**
+ * initialize 响应里的 agentInfo.version：
+ *   1. KOVA_VERSION：桌面壳拉起 sidecar 时传入（app.getVersion()）
+ *   2. KOVA_APP_VERSION：ACP/standalone 独立二进制构建时注入
+ *   3. DEV_VERSION：源码直跑/测试兜底
+ */
+export function resolveAcpAgentVersion(): string {
+  const fromEnv = process.env.KOVA_VERSION?.trim();
+  if (fromEnv) return fromEnv;
+  if (typeof KOVA_APP_VERSION === "string" && KOVA_APP_VERSION.trim()) {
+    return KOVA_APP_VERSION.trim();
+  }
+  return DEV_VERSION;
+}
+
+/** initialize 响应里的 agentInfo（协议当前可选，未来会强制） */
+export const ACP_AGENT_INFO = { name: "kova-worker", title: "Kova" } as const;
 
 export function isAcpMode(
   argv: readonly string[] = process.argv,

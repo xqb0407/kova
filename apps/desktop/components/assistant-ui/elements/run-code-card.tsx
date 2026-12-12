@@ -14,16 +14,25 @@
  * 外置回执只留一句路径。
  */
 
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type FC } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type FC,
+} from "react";
 import { code as shikiCode, type HighlightResult } from "@streamdown/code";
 import {
   CheckIcon,
-  ChevronDownIcon,
-  ChevronUpIcon,
+  Code2Icon,
   LoaderCircleIcon,
+  SquareTerminalIcon,
   XIcon,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { ReasoningChevron, ReasoningRoot } from "./reasoning";
 import type { RunCodeOutputSection } from "./run-code-output";
 
 export type PtcChildCallView = {
@@ -194,25 +203,19 @@ const TOKEN_COLOR_CLASS =
   "text-[var(--sdm-c,inherit)] dark:text-[var(--shiki-dark,var(--sdm-c,inherit))]";
 
 /** 高亮脚本块：高亮范围恒为前 8 KiB（超长全文 tokenize 会顿主线程），
- *  其余行以灰文本渲染在同一个 pre 里，展开/收起只改变可见范围。 */
+ *  其余行以灰文本接在同一个 pre 里。脚本框自身不做折叠——整张卡片由
+ *  工具行标题收起；框内 max-h 滚动下改行数/文案的「折叠」只会显得像假按钮。 */
 export const RunCodeScriptBlock: FC<{ code: string }> = ({ code }) => {
-  const [expanded, setExpanded] = useState(false);
-  const lines = useMemo(() => code.split("\n"), [code]);
-  // 高亮窗口：折叠 = 前 12 行；展开 = 前 HIGHLIGHT_MAX_CHARS 字符（按行对齐）
+  // 高亮窗口：前 HIGHLIGHT_MAX_CHARS 字符（按行对齐，不把半行切开）
   const highlightLimit = useMemo(() => {
-    if (expanded) {
-      let end = Math.min(code.length, HIGHLIGHT_MAX_CHARS);
-      const nl = code.indexOf("\n", end);
-      if (nl !== -1) end = nl;
-      return end;
-    }
-    return lines.slice(0, 12).join("\n").length;
-  }, [expanded, code, lines]);
-  const visible = expanded ? code : lines.slice(0, 12).join("\n");
+    let end = Math.min(code.length, HIGHLIGHT_MAX_CHARS);
+    const nl = code.indexOf("\n", end);
+    if (nl !== -1) end = nl;
+    return end;
+  }, [code]);
   const highlightedSource = code.slice(0, highlightLimit);
   const tailSource = code.slice(highlightLimit);
   const state = useShikiTokens(highlightedSource);
-  const hiddenCount = lines.length - 12;
 
   return (
     <div className="bg-background overflow-hidden rounded-md border">
@@ -240,33 +243,83 @@ export const RunCodeScriptBlock: FC<{ code: string }> = ({ code }) => {
             {tailSource ? <span className="text-muted-foreground">{tailSource}</span> : null}
           </>
         ) : (
-          visible
+          code
         )}
       </pre>
-      {lines.length > 12 || code.length > HIGHLIGHT_MAX_CHARS ? (
-        <button
-          type="button"
-          onClick={() => setExpanded((x) => !x)}
-          className="text-muted-foreground hover:text-foreground flex w-full items-center justify-center gap-1 border-t px-3 py-1 text-xs transition-colors"
-        >
-          {expanded ? (
-            <>
-              <ChevronUpIcon className="size-3" />
-              收起
-            </>
-          ) : (
-            <>
-              <ChevronDownIcon className="size-3" />
-              其余 {Math.max(hiddenCount, 0)} 行，运行时全文执行
-            </>
-          )}
-        </button>
-      ) : null}
     </div>
   );
 };
 
 /* ------------------------------ 展开详情 ------------------------------ */
+
+/** 脚本/输出组头：与「思考」触发行同款（图标 + 标题 + 悬浮箭头） */
+const SECTION_TRIGGER_CLASS =
+  "group/trigger text-muted-foreground hover:text-foreground flex max-w-[85%] origin-left items-center gap-2 py-1.5 text-sm transition-[color,scale]";
+
+/** 组内容折叠：与 reasoning/tool-group 同款高度动画 */
+const SECTION_FOLD_CLASS = cn(
+  "relative overflow-hidden outline-none",
+  "ease-drawer motion-reduce:animate-none",
+  "data-closed:animate-collapsible-up data-open:animate-collapsible-down",
+  "data-closed:fill-mode-forwards data-closed:pointer-events-none",
+  "[--tw-duration:200ms]",
+);
+
+/** 输出组内容：失败子调用明细 + 分段结果。
+ *  多段共用一个外框、整体 max-h 滚动——一段一框会在长输出里堆出十几个
+ *  圆角盒子，逐段 max-h 又会叠出多层滚动条。 */
+const RunCodeOutputDetails: FC<{
+  failedCalls: PtcChildCallView[];
+  sections: RunCodeOutputSection[];
+  failed: boolean;
+}> = ({ failedCalls, sections, failed }) => (
+  <div className="flex flex-col gap-1.5 pt-1.5">
+    {failedCalls.length > 0 ? (
+      <div className="flex flex-col gap-1">
+        {failedCalls.map((call, callIndex) => (
+          <div
+            key={call.id ?? `${call.name}-${call.args ?? ""}-${callIndex}`}
+            className="flex min-w-0 items-start gap-2"
+          >
+            <span className="mt-0.5">
+              <XIcon className="text-destructive size-3 shrink-0" />
+            </span>
+            <span className="shrink-0 font-mono text-xs">{call.name}</span>
+            <span className="text-muted-foreground min-w-0 flex-1 truncate font-mono text-xs">
+              {call.args ?? ""}
+            </span>
+            <span className="text-destructive min-w-0 max-w-[45%] truncate text-xs">
+              {call.error ?? (call.status === "cancelled" ? "已取消" : "")}
+            </span>
+          </div>
+        ))}
+      </div>
+    ) : null}
+
+    {sections.length > 0 ? (
+      <div className="bg-background divide-border/60 flex max-h-80 flex-col divide-y overflow-auto overscroll-contain rounded-md border">
+        {sections.map((section, index) => (
+          <div key={index} className="flex flex-col">
+            {section.kind === "console" ? (
+              <div className="text-muted-foreground px-3 pt-2 text-sm">
+                控制台
+              </div>
+            ) : null}
+            <pre
+              className={cn(
+                "px-3 font-mono text-xs whitespace-pre-wrap break-words",
+                section.kind === "console" ? "py-1.5" : "py-2",
+                failed ? "text-destructive" : "text-muted-foreground",
+              )}
+            >
+              {runCodeOutputPreview(section.text)}
+            </pre>
+          </div>
+        ))}
+      </div>
+    ) : null}
+  </div>
+);
 
 export const RunCodeExpanded: FC<{
   code: string;
@@ -284,64 +337,67 @@ export const RunCodeExpanded: FC<{
   const errorCount = failedCalls.length;
   if (errorCount > 0) summaryParts.push(`${errorCount} 失败/取消`);
 
+  // 子调用摘要并进输出组头：展开卡里少一行灰字，失败计数仍能在组头看到；
+  // 失败明细随输出一起收在组内，展开才铺开
+  const detailsTitle = [
+    sections.length > 0 ? `输出 · ${sections.length} 段` : null,
+    calls.length > 0
+      ? `子调用 ${calls.length} 次${summaryParts.length > 0 ? ` · ${summaryParts.join(" · ")}` : ""}`
+      : null,
+  ]
+    .filter((part): part is string => part != null)
+    .join(" · ");
+  // 没有可展开的内容（只有全部成功的子调用汇总）时不要做成空折叠：
+  // 一律降级成普通摘要行，点开是空的比不折叠更糟
+  const hasDetails = failedCalls.length > 0 || sections.length > 0;
+
   return (
-    <div className="flex flex-col gap-2.5">
-      <div className="flex flex-col gap-1">
-        <div className="text-muted-foreground text-xs">
-          脚本{code ? ` · ${code.split("\n").length} 行` : ""}
-        </div>
-        <RunCodeScriptBlock code={code} />
-      </div>
-
-      {calls.length > 0 ? (
-        <div className="flex flex-col gap-1">
-          <div className="text-muted-foreground text-xs">
-            子调用 {calls.length} 次
-            {summaryParts.length > 0 ? ` · ${summaryParts.join(" · ")}` : ""}
+    <div className="border-border/60 flex flex-col gap-1 border-s ps-3">
+      {/* 脚本区与「思考」同构：图标 + 标题 + 悬浮箭头，默认收起，点标题展开 */}
+      <ReasoningRoot variant="ghost" data-slot="run-code-script">
+        <CollapsibleTrigger className={SECTION_TRIGGER_CLASS}>
+          <Code2Icon className="size-4 shrink-0" />
+          <span className="inline-block leading-none tabular-nums">
+            脚本{code ? ` · ${code.split("\n").length} 行` : ""}
+          </span>
+          <ReasoningChevron />
+        </CollapsibleTrigger>
+        <CollapsibleContent className={SECTION_FOLD_CLASS}>
+          <div className="pt-1.5">
+            <RunCodeScriptBlock code={code} />
           </div>
-          {failedCalls.map((call, callIndex) => (
-            <div
-              key={call.id ?? `${call.name}-${call.args ?? ""}-${callIndex}`}
-              className="flex min-w-0 items-start gap-2"
-            >
-              <span className="mt-0.5">
-                {call.status === "running" ? (
-                  <LoaderCircleIcon className="text-muted-foreground size-3 shrink-0 animate-spin" />
-                ) : (
-                  <XIcon className="text-destructive size-3 shrink-0" />
-                )}
-              </span>
-              <span className="shrink-0 font-mono text-xs">{call.name}</span>
-              <span className="text-muted-foreground min-w-0 flex-1 truncate font-mono text-xs">
-                {call.args ?? ""}
-              </span>
-              <span className="text-destructive min-w-0 max-w-[45%] truncate text-xs">
-                {call.error ?? (call.status === "cancelled" ? "已取消" : "")}
-              </span>
-            </div>
-          ))}
-        </div>
-      ) : null}
+        </CollapsibleContent>
+      </ReasoningRoot>
 
-      {sections.length > 0 ? (
-        <div className="flex flex-col gap-1">
-          <div className="text-muted-foreground text-xs">输出</div>
-          {sections.map((section, index) => (
-            <div key={index} className="flex flex-col gap-0.5">
-              {section.kind === "console" ? (
-                <div className="text-muted-foreground text-2xs">控制台</div>
-              ) : null}
-              <pre
-                className={cn(
-                  "bg-background max-h-48 overflow-auto rounded-md border px-3 py-2 font-mono text-xs whitespace-pre-wrap break-words",
-                  failed ? "text-destructive" : "text-muted-foreground",
-                )}
+      {detailsTitle ? (
+        hasDetails ? (
+          <ReasoningRoot variant="ghost" data-slot="run-code-output">
+            <CollapsibleTrigger className={SECTION_TRIGGER_CLASS}>
+              <SquareTerminalIcon className="size-4 shrink-0" />
+              <span
+                className="inline-block min-w-0 truncate leading-none tabular-nums"
+                title={detailsTitle}
               >
-                {runCodeOutputPreview(section.text)}
-              </pre>
-            </div>
-          ))}
-        </div>
+                {detailsTitle}
+              </span>
+              <ReasoningChevron />
+            </CollapsibleTrigger>
+            <CollapsibleContent className={SECTION_FOLD_CLASS}>
+              <RunCodeOutputDetails
+                failedCalls={failedCalls}
+                sections={sections}
+                failed={failed}
+              />
+            </CollapsibleContent>
+          </ReasoningRoot>
+        ) : (
+          <div className="text-muted-foreground flex items-center gap-2 py-1.5 text-sm">
+            <SquareTerminalIcon className="size-4 shrink-0" />
+            <span className="min-w-0 truncate tabular-nums" title={detailsTitle}>
+              {detailsTitle}
+            </span>
+          </div>
+        )
       ) : null}
 
       {references.length > 0 ? (

@@ -36,6 +36,7 @@ import { projectContextInfo } from "../../sessions/sessions";
 import {
   compactionStrategyOf,
   handoffFromOf,
+  readRunTail,
   readTranscript,
   readTranscriptHeaderMeta,
   raiseTranscriptSeqFloor,
@@ -56,6 +57,7 @@ import {
   isTaskReportMessage,
   stripImGroupPrompt,
   RUN_RESTART_LIMIT,
+  type RecoverableSessionInfo,
   type RunResumeResult,
 } from "pi-protocol";
 import { classifyRecovery, pendingRunFor, messageHasToolCalls } from "../../durability/run-state";
@@ -986,6 +988,49 @@ export const handlers: Record<string, CommandHandler> = {
       sessionIds: listActiveTurnSessions(),
       turns: listActiveTurnDetails(),
     });
+  },
+
+  list_recoverable_sessions: async (reqId) => {
+    // 侧栏「可继续」徽标的种子：只读每个会话文件尾（run_state + 末条消息），
+    // 不物化会话、不全文扫描。分类与 thread_snapshot.metadata.pendingRun 同源
+    // （pendingRunFor）；正在跑的轮、有排队输入的会话都不算「中断可恢复」。
+    // 挂起审批/提问同 thread_snapshot 口径：有卡等人时不提示「可继续」
+    // （侧栏另有审批/提问徽标），避免同一条会话同时亮两个动作提示。
+    const mode = getCrashRecoveryMode();
+    const active = new Set(listActiveTurnSessions());
+    const items: RecoverableSessionInfo[] = [];
+    /** 线程键可能漂移（草稿 id / 刷新后 sessionId）：队列与 thread_snapshot 同款两键都查 */
+    const hasQueuedInput = (sessionId: string): boolean => {
+      const ownerThreadId = findRunBySession(sessionId)?.threadId ?? sessionId;
+      const keys = ownerThreadId === sessionId ? [ownerThreadId] : [ownerThreadId, sessionId];
+      return keys.some((key) => queueSnapshot(key).length > 0);
+    };
+    // 徽标只对近期中断有意义：更老的中断打开会话时仍会看到恢复提示/继续按钮，
+    // 不必让一次侧栏种子去扫几个月前的文件。
+    const HINT_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+    const now = Date.now();
+    let scanned = 0;
+    for (const row of await sessionList()) {
+      if (row.kind === "side_chat" || row.archived === 1 || row.message_count <= 0) continue;
+      if (active.has(row.id)) continue;
+      const updatedAt = Date.parse(row.updated_at);
+      if (!Number.isFinite(updatedAt) || updatedAt < now - HINT_MAX_AGE_MS) continue;
+      if (hasQueuedInput(row.id)) continue;
+      const tail = readRunTail(row.id);
+      if (tail.pendingInteraction) continue;
+      // 尾读窗口可能只截到大参数审批行的尾部（write/plan_exit 的 input 可含大段
+      // 文件/计划正文），JSON 解析失败 → pendingInteraction 假阴性。phase 停在
+      // tool_exec 时精确回扫一次，避免把「等人点卡」误亮成「可继续」。
+      if (tail.runState?.phase === "tool_exec" && scanTranscript(row.id).pending.length > 0) {
+        continue;
+      }
+      const info = pendingRunFor(tail.runState, tail.tailRole, mode, tail.tailHasToolCalls);
+      if (info) items.push({ sessionId: row.id, ...info });
+      // 不让一次种子把 sidecar 事件循环钉住：每扫 25 个会话让出一拍
+      scanned += 1;
+      if (scanned % 25 === 0) await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    send({ id: reqId, type: "recoverable", items });
   },
 
   get_subagent_activity: async (reqId, msg) => {

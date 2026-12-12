@@ -32,20 +32,46 @@ Use the browser only when the task genuinely needs a live, rendered page:
 
 ## Tool surface
 
+- Tabs: `browser_tabs` (list), `browser_open_tab` (optional `url`),
+  `browser_close_tab` (required `tabId`), `browser_focus_tab` (required
+  `tabId`).
 - Navigation: `browser_navigate`, `browser_back`, `browser_forward`,
   `browser_reload`.
-- Observation: `browser_snapshot`, `browser_state`, `browser_shot` (pixel
-  screenshot; only when the setting is enabled).
+- Observation: `browser_snapshot`, `browser_state`, `browser_console` (JS
+  errors/warnings/logs), `browser_network` (request summaries),
+  `browser_shot` (pixel screenshot; only when the setting is enabled).
 - Interaction: `browser_click`, `browser_type`, `browser_press`,
   `browser_hover`, `browser_scroll`, `browser_select`, `browser_check`,
   `browser_drag`, `browser_evaluate`.
+- Credentials: `browser_fill_login` (fills a login form with a credential the
+  user imported; the password is never returned).
 - Viewport: `browser_resize`.
 - Waiting: `browser_wait_for`.
 - Dialogs: `browser_dialog`.
 
-Every action returns, or can be followed by, a fresh snapshot. Refs such as
-`e12` belong to one snapshot; after the page changes they are stale. Never
-reuse a ref from an older snapshot.
+Every action tool accepts an optional `tabId` (omit it to target this
+conversation's active tab). The tab tools themselves take no `tabId` except
+`close`/`focus`, which must name one.
+
+## Refs and snapshots
+
+- A ref looks like `e12`, or `f3:e12` for elements inside an iframe (the
+  prefix names the frame listed in the snapshot header).
+- Refs are derived from the element's role / accessible name / selector, so
+  they are **stable across snapshots**: a ref taken earlier still works while
+  that same element is still there.
+- A ref is only stale when the element itself was replaced (its selector
+  changed) or the page navigated / its iframe was unmounted. Then take a new
+  snapshot — never retry the same stale ref.
+- A ref is scoped to one page and one frame. Pages built from the same
+  template can produce the **same** ref for structurally identical elements,
+  so a ref left over from another tab may silently hit a different element:
+  always pass `tabId` when more than one tab is in play, and re-snapshot the
+  tab you are about to drive instead of trusting a ref from another tab.
+- Every action returns a snapshot: after the first one it is a **delta**
+  (added / removed / changed only). Pass `full: true` when you need the
+  complete tree (e.g. to confirm page text); the first snapshot after open or
+  navigation is full automatically.
 
 ## Core workflow
 
@@ -56,16 +82,39 @@ reuse a ref from an older snapshot.
 3. Act by ref: `browser_click`, `browser_type`, `browser_press`, etc. Do one
    state-changing action, then observe again before the next action.
 4. After the action, take the cheapest observation that answers the next
-   question: a targeted `browser_wait_for`, `browser_state`, or a fresh
-   `browser_snapshot`.
-5. If an action may open a dialog, check with `browser_state` and handle it
-   with `browser_dialog` before continuing.
+   question: the returned delta snapshot, a targeted `browser_wait_for`,
+   `browser_state`, `browser_console`, or `browser_network`.
+5. `alert()` / `confirm()` never open a window while you drive the page: the host
+   answers them itself (`confirm` gets `false`) and records a `note:` line in
+   `browser_state` / the snapshot header. Only `prompt` / `beforeunload` can stay
+   pending — check with `browser_state` and handle those with `browser_dialog`.
 6. Repeat until the task is done, then take a final snapshot/state that proves
    the result.
+
+## Multiple tabs
+
+- `browser_tabs` lists the tabs of this conversation with `tabId`, url, title,
+  which one is active and whether it is mounted. Tabs of other conversations
+  are neither visible nor usable.
+- `browser_open_tab` (optionally with a `url`) adds a tab, `browser_focus_tab`
+  makes one active, `browser_close_tab` releases it. Use a second tab when the
+  user should keep watching the first page, or to work on two pages in
+  parallel — tabs render independently, so a polling page does not block the
+  other.
+- Pass `tabId` to any action/observation tool to target a tab that is not the
+  active one; that works even while the tab is hidden.
+- Each tab is an isolated browsing context: cookies/session behaviour of the
+  app is shared, but page state (JS globals, forms) is not.
 
 ## Observation rules
 
 - `browser_snapshot` is the default way to read the page and build refs.
+- `browser_console` shows JS errors/warnings/logs the snapshot cannot; read it
+  right after the action that misbehaved (the buffer is cleared on
+  navigation). `browser_network` shows request summaries (method, URL, status,
+  duration, failure reason — no bodies or headers); `filter: "failed"` is the
+  quickest way to see a broken API call. Reload the page first if the buffer is
+  empty, since recording only covers requests made while the page is driven.
 - Use `browser_shot` only when visual confirmation actually matters: layout or
   styling checks, the user asked for a screenshot, or the target is
   canvas/WebGL/custom-drawn and has no accessible elements.
@@ -73,6 +122,12 @@ reuse a ref from an older snapshot.
   canvas/WebGL). Report that honestly rather than claiming the page is blank.
 - Avoid requesting both a snapshot and a screenshot for the same step unless
   the task genuinely needs both.
+- If `browser_shot` (or `screenshot`) is not in your tool list, that is
+  deliberate: either the setting is off or the current model cannot read image
+  input. Do not look for another screenshot tool and do not retry — read the
+  page with `browser_snapshot` / `browser_evaluate` instead, and tell the user
+  when a visual check would require a vision model or the pixel-screenshot
+  setting.
 
 ## Local HTML preview
 
@@ -99,6 +154,10 @@ Only do this when the user asked to preview the file.
 - Do not expose secrets in screenshots or page output.
 - `browser_evaluate` runs page code and may change state; use normal actions
   first. Do not use it to bypass a UI flow unless the user asked for it.
+- `browser_fill_login` only fills a form with a credential the user already
+  imported from their browser; the password is never returned to you. Submit
+  with `browser_click` / `browser_press` afterwards and never read the password
+  field back.
 - Page dialogs (alert/confirm/prompt) block the page; handle them with
   `browser_dialog` and do not leave them open.
 
@@ -108,5 +167,9 @@ Only do this when the user asked to preview the file.
   yet; navigate first.
 - If a locator is not found, re-snapshot instead of waiting on a guessed
   selector.
+- If an action reports a stale ref, the element was replaced (or its iframe
+  unmounted): re-snapshot the same `tabId` and rebuild the target. A ref from
+  another tab is not authority — pages with the same template can reuse the
+  same ref for a different element.
 - If a page draws with canvas/WebGL, use `browser_shot` (when enabled) or
   report that the snapshot cannot see the content.

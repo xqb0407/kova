@@ -559,6 +559,12 @@ describe("市场与安装全链路", () => {
     expect(demoServer!.pluginId).toBe("demo-pack@" + record.id);
     const claudeServer = mcp.defs.find((d) => d.name === "claude-server");
     expect(claudeServer).toBeDefined();
+    // 无工作区加载：${WORKSPACE} 无法展开的插件服务器必须标记不可用，
+    // 否则会被 warmCatalog 用字面量路径拉起（plan 插件 runtime.json 现场）
+    const probeNoWs = mcp.defs.find((d) => d.name === "probe-server");
+    expect(probeNoWs).toBeDefined();
+    expect(probeNoWs!.manifestDisabled).toBe(true);
+    expect(mcp.enabledBy.get("probe-server")).toBe(false);
 
     // —— 插件层占位符展开：${BUN}/${PLUGIN_ROOT}/${WORKSPACE}（仅 plugin 层）——
     const wsDir = path.join(tmp, "ws");
@@ -574,6 +580,9 @@ describe("市场与安装全链路", () => {
     expect(probe!.env?.BUN_BE_BUN).toBe("1");
     expect(probe!.env?.KOVA_WORKSPACE).toBe(wsDir);
     expect(probe!.env?.PLAIN).toBe("keep");
+    // 有工作区：占位符全部展开，服务器恢复可用
+    expect(probe!.manifestDisabled).toBeFalsy();
+    expect(expanded.enabledBy.get("probe-server")).toBe(true);
     // 用户层（工作区标准层）不展开：字面量保持，语义不意外
     writeFileSync(
       path.join(wsDir, ".mcp.json"),

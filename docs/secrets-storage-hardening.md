@@ -26,7 +26,10 @@ UI 上“AES-256-GCM + 系统钥匙串”的文案与实现不一致。MCP 也�
   `master.key.safe`（`safe:v1:<base64>`）
 - `safeStorage` 不可用（或 Linux `basic_text`）时，退化为 `master.key`
   （`key:v1:<base64>`，权限 0600），并记录 `backend=local-key-file`
-- `initSecretCipher()` 在 `app.whenReady()` 后、`setupIpc()` 前调用
+- `initSecretCipher()` 在 `app.whenReady()` 后、`setupIpc()` 前调用；
+  Electron 45 起 `safeStorage` 走异步 API（`isAsyncEncryptionAvailable` /
+  `encryptStringAsync` / `decryptStringAsync`），初始化处需 `await`，
+  `encrypt/decrypt` 仍保持同步
 - `encrypt/decrypt` 保持同步 API：
   - `aes:v1:` → 用主密钥解密
   - `enc:v1:` → 返回不可解错误
@@ -98,6 +101,32 @@ app.whenReady()
   - 备份恢复同机可用；换机后密钥显示“无法解密，需重填”
   - `read` 一个包含密钥的文件，输出为 `[REDACTED:NAME]`
 - `bun run typecheck`、`bun run build:renderer`、Electron 测试通过
+
+## safeStorage 异步 API 迁移（2026-12-12）
+
+Electron 45 将同步 `safeStorage` API 标记 deprecated、46 移除，已迁到异步：
+
+- `initSecretCipher()` 改为 async，`apps/electron/main/index.ts` 在 ready 后
+  `await` 完成再迁移明文/注册 IPC
+- `readSafeKey` 用 `decryptStringAsync`；返回 `shouldReEncrypt=true`（系统钥匙串
+  轮换）时用 `encryptStringAsync` 重包裹并原子写回 `master.key.safe`
+- `writeSafeKey` 返回是否真正写入；写失败时保留 0600 `master.key` 回退，
+  不再出现“包裹失败却删除明文密钥”
+- 新增测试：`test/secret-keychain-rotation.test.ts`（轮换重包裹）、
+  `test/secret-keychain-fallback.test.ts`（异步不可用回退）、
+  `test/secret-keychain-migrate.test.ts`（raw→safe 迁移与包裹失败保留）
+
+### 已知边界（2026-12-12 二次审查）
+
+- **Linux 异步 provider**：无 secret service 时会退到 Chromium 的
+  `PosixKeyProvider`（弱加密）。Electron 没有暴露异步 provider 的检测 API，
+  现有 `getSelectedStorageBackend() === "basic_text"` 只是保守代理；
+  Linux 发版前需真机确认，必要时在 Linux 上禁用异步钥匙串、固定 0600 文件。
+- **Keychain 授权会挡住启动**：签名身份变化（ad-hoc 开发包、钥匙串锁定）会弹
+  系统授权框；当前启动顺序是 `await initSecretCipher()` 完成后才
+  `createMainWindow`，授权未响应时窗口不会出现。已用同证书的已安装正式版
+  验证可无提示访问；真实升级仍建议真机确认一次，若需要加固可提前建 splash
+  窗或把建窗移到 await 之前。
 
 ## 执行记录（2026-10-21）
 

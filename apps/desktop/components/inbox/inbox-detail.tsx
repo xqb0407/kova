@@ -472,7 +472,7 @@ export const InboxDetailPanel: FC<{
                 // 与「子智能体」面板同源渲染；纯文本报告 Streamdown 也照常显示
                 <div className="bg-muted/40 border-border/60 rounded-lg border p-3">
                   <div className="max-w-[72ch] text-sm leading-7">
-                    <MarkdownText text={preserveReportLineBreaks(detail.report)} />
+                    <MarkdownText text={preserveReportLineBreaks(detail.report)} linkTarget="system" />
                   </div>
                 </div>
               ) : (

@@ -57,6 +57,7 @@ import {
   getCurrentPanelThreadId,
   refreshFileTree,
   resyncPiRunning,
+  setActivePanelTabFor,
 } from "@/lib/host-effects";
 import {
   getTurnTiming,
@@ -912,15 +913,19 @@ export class PiClientBase implements PiClient {
     }
     if (chunkData?.type === "data-panelOpen") {
       const d = chunkData.data as
-        | { type?: unknown; url?: unknown; path?: unknown; cwd?: unknown }
+        | { type?: unknown; url?: unknown; path?: unknown; cwd?: unknown; tabId?: unknown }
         | undefined;
       const owner = sid ?? getCurrentPanelThreadId();
       if (!owner) return;
       const displayed = owner === getCurrentPanelThreadId();
       if (d && d.type === "browser") {
+        const tabId = typeof d.tabId === "string" && d.tabId ? d.tabId : "";
         const url =
           typeof d.url === "string" && d.url ? { url: d.url } : undefined;
-        focusPanelTabFor(owner, "browser", url);
+        // 指定了 tabId（agent 多标签定靶）：激活那个标签，别把当前活动标签复写成它；
+        // 没指定：沿用同型复用（一个会话只有一个浏览器标签时即老行为）
+        if (tabId) setActivePanelTabFor(owner, tabId);
+        else focusPanelTabFor(owner, "browser", url);
         if (displayed) window.dispatchEvent(new Event("agent-panel:open"));
         return;
       }
