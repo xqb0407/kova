@@ -17,9 +17,12 @@ mock.module("electron", () => ({
     setPath: () => {},
   },
   safeStorage: {
-    isEncryptionAvailable: () => true,
-    encryptString: (value: string) => Buffer.from(`wrapped:${value}`, "utf8"),
-    decryptString: (buf: Buffer) => buf.toString("utf8").replace(/^wrapped:/, ""),
+    isAsyncEncryptionAvailable: async () => true,
+    encryptStringAsync: async (value: string) => Buffer.from(`wrapped:${value}`, "utf8"),
+    decryptStringAsync: async (buf: Buffer) => ({
+      result: buf.toString("utf8").replace(/^wrapped:/, ""),
+      shouldReEncrypt: false,
+    }),
   },
 }));
 
@@ -71,9 +74,12 @@ function makeDb(): Db {
 
 describe("resolveMcpSecretEnv（宿主解密路径）", () => {
   test("按 envName 返回解密值；缺失/不可解条目跳过", async () => {
-    const { initSecretCipher, encrypt } = await import("../main/secret");
+    const { __resetSecretCipherForTests, initSecretCipher, encrypt } = await import(
+      "../main/secret"
+    );
     const { resolveMcpSecretEnv } = await import("../main/secret-env");
-    initSecretCipher(dataDir);
+    __resetSecretCipherForTests();
+    await initSecretCipher(dataDir);
 
     const db = makeDb();
     db.exec("CREATE TABLE secrets(name TEXT, scope TEXT, value TEXT, PRIMARY KEY(name, scope))");
