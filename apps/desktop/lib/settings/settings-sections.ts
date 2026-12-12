@@ -26,6 +26,7 @@ export type SettingsSection =
   | "agent-config"
   | "uhp"
   | "websearch"
+  | "voice"
   | "secrets"
   | "access-accel"
   | "network-proxy"
@@ -48,6 +49,7 @@ export const SETTINGS_SECTION_LABEL_KEYS: Record<SettingsSection, string> = {
   "agent-config": "settings.sections.agentConfig",
   uhp: "settings.sections.uhp",
   websearch: "settings.sections.webSearch",
+  voice: "settings.sections.voice",
   memory: "settings.sections.memory",
   artifacts: "settings.sections.artifacts",
   hooks: "settings.sections.hooks",

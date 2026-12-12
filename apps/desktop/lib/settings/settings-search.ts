@@ -24,6 +24,7 @@ const NAMESPACE_TO_SECTION: Record<string, SettingsSection> = {
   shortcuts: "shortcuts",
   models: "models",
   webSearch: "websearch",
+  voice: "voice",
   agentConfig: "agent-config",
   subagentConcurrency: "agent-config",
   ptc: "agent-config",

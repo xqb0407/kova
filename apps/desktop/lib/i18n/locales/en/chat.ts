@@ -385,6 +385,22 @@ export const enChat: typeof zhChat = {
     switchToCode: "Switch to Coding",
     voiceInput: "Voice input",
     stopVoiceInput: "Stop voice input",
+    recording: "Recording",
+    stopRecording: "Stop",
+    noSpeechTitle: "No speech detected",
+    noSpeechDesc: "Try speaking closer to the microphone",
+    voiceDisabledHint: "Voice input is off — enable it in Settings → Voice",
+    voiceLocalWebHint:
+      "Local models are unavailable on the web app — use a remote endpoint in Settings → Voice",
+    voiceModelDownloading: "The local speech model is still downloading — hang on",
+    voiceModelMissing:
+      "Local speech model not downloaded — get it in Settings → Voice",
+    transcribeFailed: "Transcription failed: {error}",
+    micPermissionDenied:
+      "Microphone access was denied — allow Kova to use the microphone in system settings",
+    micNotFound: "No microphone found",
+    micBusy: "The microphone is in use by another app",
+    micUnsupported: "Microphone capture is not supported here",
   },
   /** Question card / answered transcript row */
   question: {

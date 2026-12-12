@@ -14,6 +14,11 @@ import type {
   RecoverableSessionInfo,
   RunResumeResult,
   SessionSummary,
+  SttDefaults,
+  SttKeyStatus,
+  SttPreset,
+  SttSettings,
+  SttTestResult,
   UsageTotals,
 } from "pi-protocol";
 
@@ -1613,6 +1618,21 @@ export type PiResponse =
       masked: string;
     }
   | { type: "websearch_tested"; result: PiWebSearchTestResult }
+  | {
+      type: "stt";
+      settings: SttSettings;
+      keys: Record<string, SttKeyStatus>;
+      presets: SttPreset[];
+      defaults: SttDefaults;
+    }
+  | {
+      type: "stt_key";
+      providerId: string;
+      hasKey: boolean;
+      masked: string;
+    }
+  | { type: "stt_tested"; result: SttTestResult }
+  | { type: "transcription"; text: string; durationMs: number }
   | { type: "tool_profile"; settings: PiToolProfileSettings }
   | { type: "auto_verify"; settings: PiAutoVerifySettings }
   | PiSecretsResponse
