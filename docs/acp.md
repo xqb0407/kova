@@ -127,6 +127,16 @@ ACP 模式没有 Electron 宿主，**强制走本地 SQLite**。即使设置了
 | `session/request_permission` | ✅ | 映射内部逐工具审批 |
 | `fs/*` / `terminal/*` | ❌ | sidecar 自带 read/write/edit/bash，不使用 client 能力 |
 
+### 版本与协商
+
+- 协议版本固定 ACP v1：`initialize` 总是返回 `protocolVersion: 1`；客户端接不接受
+  由客户端决定，agent 不主动拒绝。
+- `agentInfo.version` 来源优先级：`KOVA_VERSION`（桌面壳拉起 sidecar 时传入的
+  `app.getVersion()`）→ 构建注入的 `KOVA_APP_VERSION`（`build-sidecar.ts` 从
+  `apps/electron/package.json` 读取）→ 源码直跑兜底 `0.0.0-dev`。
+- `initialize` 会在 stderr 记录客户端的 `clientInfo` 与 `protocolVersion`；
+  版本不一致只记录，不改变响应。
+
 ### 内部工具
 
 | 工具 | ACP 模式 |

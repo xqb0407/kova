@@ -1,8 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import {
   EVALUATED_VALUE_MAX_CHARS,
+  MODEL_TITLE_MAX_CHARS,
+  MODEL_URL_MAX_CHARS,
   boundedJsonText,
   formatEvaluatedValue,
+  truncateText,
+  truncateUrl,
 } from "../main/browser-format";
 
 describe("boundedJsonText", () => {
@@ -55,6 +59,65 @@ describe("boundedJsonText", () => {
     }
     expect(text).not.toBe("THREW");
     expect(text).toContain("Unserializable");
+  });
+});
+
+describe("truncateText（标题这类非 URL 文本）", () => {
+  test("刚好等于上限：原样返回，不无谓改写", () => {
+    const exact = "标".repeat(MODEL_TITLE_MAX_CHARS);
+    expect(truncateText(exact, MODEL_TITLE_MAX_CHARS)).toBe(exact);
+  });
+
+  test("远超上限：截到上限长度并补省略号", () => {
+    const out = truncateText("x".repeat(MODEL_TITLE_MAX_CHARS * 50), MODEL_TITLE_MAX_CHARS);
+    expect(out.length).toBe(MODEL_TITLE_MAX_CHARS);
+    expect(out.endsWith("…")).toBe(true);
+  });
+
+  test("空串与未超限的短文本原样返回", () => {
+    expect(truncateText("", MODEL_TITLE_MAX_CHARS)).toBe("");
+    expect(truncateText("登录 - 示例站", MODEL_TITLE_MAX_CHARS)).toBe("登录 - 示例站");
+  });
+
+  test("max 非法（<=0）时返回空串而不是抛错", () => {
+    expect(truncateText("anything", 0)).toBe("");
+    expect(truncateText("anything", -5)).toBe("");
+    // max=1 时只剩省略号，长度仍受约束
+    expect(truncateText("anything", 1)).toBe("…");
+  });
+});
+
+describe("truncateUrl（保留 scheme+host）", () => {
+  test("刚好等于上限：原样返回", () => {
+    const url = `https://example.com/${"a".repeat(MODEL_URL_MAX_CHARS - "https://example.com/".length)}`;
+    expect(url.length).toBe(MODEL_URL_MAX_CHARS);
+    expect(truncateUrl(url)).toBe(url);
+  });
+
+  test("远超上限：只在路径/查询截断，origin 完整保留", () => {
+    const url = `https://example.com/path?q=${"b".repeat(50_000)}`;
+    const out = truncateUrl(url);
+    expect(out.length).toBe(MODEL_URL_MAX_CHARS);
+    expect(out.endsWith("…")).toBe(true);
+    expect(out.startsWith("https://example.com/")).toBe(true);
+  });
+
+  test("origin 本身超过 max：退化按字符截断，不抛错", () => {
+    const url = `https://${"h".repeat(100)}.example.com/x`;
+    const out = truncateUrl(url, 20);
+    expect(out.length).toBe(20);
+    expect(out.endsWith("…")).toBe(true);
+  });
+
+  test("无 scheme 的文本按字符截断（不当作 URL 处理）", () => {
+    const text = "VM123:" + "z".repeat(5_000);
+    const out = truncateUrl(text, 100);
+    expect(out).toBe(`${"VM123:".padEnd(99, "z")}…`);
+    expect(truncateUrl("about:blank")).toBe("about:blank");
+  });
+
+  test("空串原样返回", () => {
+    expect(truncateUrl("")).toBe("");
   });
 });
 

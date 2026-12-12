@@ -15,6 +15,7 @@ import { applyBrowserPermissionPolicy, type BrowserPermissionAction, type Browse
 import {
   clearBrowserSitePermissions,
   createBrowserSitePermissionStore,
+  ensureSitePermissionsReady,
   getBrowserSitePermission,
   getBrowserSitePermissionSnapshot,
   initBrowserSitePermissions,
@@ -112,7 +113,9 @@ export function installBrowserSessionGuards(): void {
   const target = session.fromPartition(BROWSER_PARTITION);
 
   // 先挂 handler（同步），再异步加载站点记录：加载窗口内退化为「每次询问」，
-  // 不会误放行已记录的 allow。
+  // 不会误放行已记录的 allow。窗口内的写入由 browser-site-permissions 的
+  // pending 队列兜住（load 完成后回放），所以这里的 void 不会丢决策。
+  // 需要"加载完成"状态的调用方 await ensureSitePermissionsReady()。
   // Electron 的 Session 方法签名比策略层声明的窄（DisplayMedia 的 Streams 等），
   // 策略层只用到共同面，这里按结构断言接入。
   applyBrowserPermissionPolicy(target as unknown as BrowserPermissionSessionLike, {
@@ -133,8 +136,9 @@ export function installBrowserSessionGuards(): void {
     .catch((err) => logWarn(`[browser] permission store init failed: ${String(err)}`));
 }
 
-/** 站点权限快照（设置页/诊断用）。 */
-export function browserSitePermissions(): unknown {
+/** 站点权限快照（设置页/诊断用）。先等初始化完成，否则刚启动会读到空记录。 */
+export async function browserSitePermissions(): Promise<unknown> {
+  await ensureSitePermissionsReady();
   return { record: getBrowserSitePermissionSnapshot() };
 }
 

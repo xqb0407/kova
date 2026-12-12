@@ -105,6 +105,14 @@ describe("ACP server e2e", () => {
       );
       expect(init.result?.protocolVersion).toBe(1);
       expect(init.result?.agentCapabilities).toMatchObject({ loadSession: true });
+      // agentInfo.version 必须来自运行时/构建注入，不能是历史硬编码值
+      const agentInfo = init.result?.agentInfo as
+        | { name?: string; version?: string }
+        | undefined;
+      expect(agentInfo?.name).toBe("kova-worker");
+      expect(typeof agentInfo?.version).toBe("string");
+      expect(agentInfo?.version?.length).toBeGreaterThan(0);
+      expect(agentInfo?.version).not.toBe("1.1.25-preview");
       // JetBrains 初始化级斜杠命令扩展（目录闸门 2.5s 内就绪时下发；
       // 未就绪则缺席，会话级 available_commands_update 仍会推送）
       const commands = init.result?.availableCommands;

@@ -4,6 +4,8 @@
  * - 数据行：aes:v1:<base64(nonce|tag|ciphertext)>，AES-256-GCM，主密钥 32 字节
  * - 主密钥优先由 Electron safeStorage（macOS Keychain / Windows DPAPI）包裹，
  *   写入 master.key.safe；钥匙串不可用时退化为 0600 的 master.key
+ * - safeStorage 走异步 API（Electron 45 起同步 API deprecated、46 移除）；
+ *   decryptStringAsync 返回 shouldReEncrypt 时在钥匙串轮换后用新密钥重包裹
  * - 旧 Rust 的 enc:v1: 密文没有原主密钥，继续按“不可解密”处理
  * - 无前缀的旧明文由 secret-migration 在启动时原地加密
  *
@@ -62,9 +64,11 @@ function keyFromBase64(text: string): Buffer | null {
  * Electron 运行时，顶层 `import { safeStorage }` 直接炸掉整个模块图。
  */
 type SafeStorageLike = {
-  isEncryptionAvailable: () => boolean;
-  encryptString: (text: string) => Buffer;
-  decryptString: (buf: Buffer) => string;
+  isAsyncEncryptionAvailable: () => Promise<boolean>;
+  encryptStringAsync: (text: string) => Promise<Buffer>;
+  decryptStringAsync: (
+    buf: Buffer,
+  ) => Promise<{ result: string; shouldReEncrypt?: boolean }>;
   getSelectedStorageBackend?: () => string;
 };
 
@@ -85,11 +89,25 @@ function safeStorage(): SafeStorageLike | null {
  */
 const FORCE_FILE_BACKEND = process.env.KOVA_SECRET_BACKEND === "file";
 
-/** Linux 的 basic_text 后端只是可逆混淆，不当作系统钥匙串 */
-function safeStorageUsable(): boolean {
-  if (FORCE_FILE_BACKEND) return false;
+/** 取「异步加密可用」的 safeStorage 句柄；不可用/初始化失败时返回 null */
+async function asyncSafeStorage(): Promise<SafeStorageLike | null> {
   const ss = safeStorage();
-  if (!ss || !ss.isEncryptionAvailable()) return false;
+  if (!ss || typeof ss.isAsyncEncryptionAvailable !== "function") return null;
+  try {
+    return (await ss.isAsyncEncryptionAvailable()) ? ss : null;
+  } catch (e) {
+    logWarn(
+      `[secret] safeStorage async availability check failed: ${e instanceof Error ? e.message : e}`,
+    );
+    return null;
+  }
+}
+
+/** Linux 的 basic_text 后端只是可逆混淆，不当作系统钥匙串 */
+async function safeStorageUsable(): Promise<boolean> {
+  if (FORCE_FILE_BACKEND) return false;
+  const ss = await asyncSafeStorage();
+  if (!ss) return false;
   if (process.platform === "linux") {
     if (typeof ss.getSelectedStorageBackend === "function" && ss.getSelectedStorageBackend() === "basic_text") {
       return false;
@@ -98,24 +116,42 @@ function safeStorageUsable(): boolean {
   return true;
 }
 
-function readSafeKey(path: string): Buffer | null {
+async function readSafeKey(path: string): Promise<Buffer | null> {
   if (FORCE_FILE_BACKEND) {
     if (existsSync(path)) {
       logWarn("[secret] KOVA_SECRET_BACKEND=file: ignoring master.key.safe");
     }
     return null;
   }
-  const ss = safeStorage();
   if (!existsSync(path)) return null;
-  if (!ss || !ss.isEncryptionAvailable()) {
+  const ss = await asyncSafeStorage();
+  if (!ss) {
     logWarn("[secret] master.key.safe exists but system keychain is unavailable");
     return null;
   }
   try {
     const raw = readFileSync(path, "utf8").trim();
     const payload = raw.startsWith(SAFE_PREFIX) ? raw.slice(SAFE_PREFIX.length) : raw;
-    const keyText = ss.decryptString(Buffer.from(payload, "base64"));
-    return keyFromBase64(keyText);
+    const decrypted = await ss.decryptStringAsync(Buffer.from(payload, "base64"));
+    const keyText = typeof decrypted?.result === "string" ? decrypted.result : "";
+    const key = keyFromBase64(keyText);
+    if (!key) {
+      logWarn("[secret] unwrapped master key has invalid length");
+      return null;
+    }
+    if (decrypted.shouldReEncrypt) {
+      // 系统钥匙串做了密钥轮换：用新密钥重新包裹并原子写回（失败不影响本次启动）
+      try {
+        const rewrapped = await ss.encryptStringAsync(keyText);
+        writeAtomic(path, `${SAFE_PREFIX}${rewrapped.toString("base64")}`, 0o600);
+        logInfo("[secret] master key re-wrapped after keychain rotation");
+      } catch (e) {
+        logWarn(
+          `[secret] master key re-wrap failed: ${e instanceof Error ? e.message : e}`,
+        );
+      }
+    }
+    return key;
   } catch (e) {
     logWarn(`[secret] cannot unwrap master.key.safe: ${e instanceof Error ? e.message : e}`);
     return null;
@@ -141,14 +177,21 @@ function writeAtomic(path: string, content: string, mode: number): void {
   renameSync(tmp, path);
 }
 
-function writeSafeKey(path: string, key: Buffer): void {
-  const ss = safeStorage();
-  if (!ss || !ss.isEncryptionAvailable()) {
+/** 返回是否真的写入；失败时调用方必须保留 0600 明文主密钥回退 */
+async function writeSafeKey(path: string, key: Buffer): Promise<boolean> {
+  const ss = await asyncSafeStorage();
+  if (!ss) {
     logWarn("[secret] cannot wrap master key: system keychain is unavailable");
-    return;
+    return false;
   }
-  const wrapped = ss.encryptString(key.toString("base64"));
-  writeAtomic(path, `${SAFE_PREFIX}${wrapped.toString("base64")}`, 0o600);
+  try {
+    const wrapped = await ss.encryptStringAsync(key.toString("base64"));
+    writeAtomic(path, `${SAFE_PREFIX}${wrapped.toString("base64")}`, 0o600);
+    return true;
+  } catch (e) {
+    logWarn(`[secret] cannot wrap master key: ${e instanceof Error ? e.message : e}`);
+    return false;
+  }
 }
 
 function writeRawKey(path: string, key: Buffer): void {
@@ -156,16 +199,18 @@ function writeRawKey(path: string, key: Buffer): void {
 }
 
 /**
- * 在 app.whenReady() 之后调用（safeStorage 在 Linux 上要求 ready）。
+ * 在 app.whenReady() 之后调用（safeStorage 异步 API 同样要求 ready）。
  * 幂等：重复调用返回同一 backend。
  */
-export function initSecretCipher(dataDir: string = appDataDir()): SecretCipherBackend {
+export async function initSecretCipher(
+  dataDir: string = appDataDir(),
+): Promise<SecretCipherBackend> {
   if (masterKey) return backend;
   const safePath = join(dataDir, SAFE_FILE);
   const rawPath = join(dataDir, RAW_FILE);
   const safeExists = existsSync(safePath);
 
-  const fromSafe = readSafeKey(safePath);
+  const fromSafe = await readSafeKey(safePath);
   if (fromSafe) {
     masterKey = fromSafe;
     backend = "system-keychain";
@@ -176,9 +221,8 @@ export function initSecretCipher(dataDir: string = appDataDir()): SecretCipherBa
   const fromRaw = readRawKey(rawPath);
   if (fromRaw) {
     masterKey = fromRaw;
-    if (safeStorageUsable()) {
-      try {
-        writeSafeKey(safePath, fromRaw);
+    if (await safeStorageUsable()) {
+      if (await writeSafeKey(safePath, fromRaw)) {
         try {
           rmSync(rawPath, { force: true });
         } catch (e) {
@@ -186,9 +230,9 @@ export function initSecretCipher(dataDir: string = appDataDir()): SecretCipherBa
         }
         backend = "system-keychain";
         logInfo("[secret] master key migrated to system keychain");
-      } catch (e) {
+      } else {
         backend = "local-key-file";
-        logWarn(`[secret] keychain wrap failed, keeping 0600 master.key: ${e}`);
+        logWarn("[secret] keychain wrap failed, keeping 0600 master.key");
       }
     } else {
       backend = "local-key-file";
@@ -205,17 +249,15 @@ export function initSecretCipher(dataDir: string = appDataDir()): SecretCipherBa
     return backend;
   }
 
-  if (safeStorageUsable()) {
+  if (await safeStorageUsable()) {
     const key = randomSecretKey();
-    try {
-      writeSafeKey(safePath, key);
+    if (await writeSafeKey(safePath, key)) {
       masterKey = key;
       backend = "system-keychain";
       logInfo("[secret] generated new master key in system keychain");
       return backend;
-    } catch (e) {
-      logWarn(`[secret] keychain write failed, falling back to 0600 file: ${e}`);
     }
+    logWarn("[secret] keychain write failed, falling back to 0600 file");
   }
 
   const key = randomSecretKey();
@@ -232,6 +274,12 @@ export function getSecretCipherBackend(): SecretCipherBackend {
 
 export function isSecretCipherReady(): boolean {
   return masterKey !== null;
+}
+
+/** 仅测试用：清空模块级密钥状态，供 bun test 同进程多场景隔离 */
+export function __resetSecretCipherForTests(): void {
+  masterKey = null;
+  backend = "unavailable";
 }
 
 /** 是否为已知密文（含不可解的旧 Rust 密文） */

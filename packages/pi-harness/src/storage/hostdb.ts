@@ -714,6 +714,8 @@ export const hostToolCall = (
     base64?: string; mimeType?: string; bytes?: number;
     /** browser_shot 成功信封附加（browser_shot.rs）：像素照尺寸 */
     width?: number; height?: number;
+    /** 重拍后仍是纯色帧（隐藏标签/页面未渲染）：结果不可当页面内容用 */
+    blank?: boolean;
     /** bash 超时转后台（tool-exec.ts）：诊断码与模型指引共用 */
     cancelled?: boolean; timedOut?: boolean; taskId?: number; running?: boolean;
     /** bash 截断全量落盘（tool-exec.ts）：suffix 给路径，details 透传给 UI */

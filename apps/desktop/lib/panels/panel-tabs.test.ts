@@ -8,6 +8,7 @@
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { fakeLocalStorage, removeFakeWindow } from "./panel-tabs.test-window";
 import {
+  activatePanelTab,
   closeAllPanelTabs,
   closePanelTab,
   closePanelTabFor,
@@ -17,7 +18,7 @@ import {
   focusPluginPanelFor,
   getAllThreadTabs,
   getCurrentPanelThreadId,
-  isBrowserTabLive,
+  isBrowserTabKept,
   getPanelTabs,
   getPanelTabsFor,
   openOrFocusFileTab,
@@ -29,6 +30,7 @@ import {
   purgeThreadPanelTabs,
   rekeyPanelThread,
   setCurrentPanelThread,
+  setKeepAliveProtectMsForTest,
   updatePanelTabFor,
 } from "@/lib/panels/panel-tabs";
 
@@ -37,13 +39,13 @@ test("切会话保留网页，关闭与删除只回收所属页面", () => {
   const a = openPanelTab("browser");
   setCurrentPanelThread("B");
   const b = focusPanelTabFor("B", "browser");
-  expect(isBrowserTabLive(a)).toBe(true);
-  expect(isBrowserTabLive(b)).toBe(true);
+  expect(isBrowserTabKept(a)).toBe(true);
+  expect(isBrowserTabKept(b)).toBe(true);
   closePanelTabFor("A", a);
-  expect(isBrowserTabLive(a)).toBe(false);
-  expect(isBrowserTabLive(b)).toBe(true);
+  expect(isBrowserTabKept(a)).toBe(false);
+  expect(isBrowserTabKept(b)).toBe(true);
   purgeThreadPanelTabs("B");
-  expect(isBrowserTabLive(b)).toBe(false);
+  expect(isBrowserTabKept(b)).toBe(false);
 });
 
 afterAll(removeFakeWindow);
@@ -53,6 +55,83 @@ afterEach(() => {
   for (const bucket of getAllThreadTabs()) purgeThreadPanelTabs(bucket.threadId);
   closeAllPanelTabs();
   setCurrentPanelThread(null);
+  // 用例可能压窄过 in-flight 保护窗口，复原默认值
+  setKeepAliveProtectMsForTest(30_000);
+});
+
+describe("浏览器 webview 保活（P0）", () => {
+  test("后台会话的浏览器标签保活，不需要它正在显示", () => {
+    setCurrentPanelThread("k1");
+    const kept = focusPanelTabFor("k2", "browser", { url: "https://bg.dev" });
+    // k2 从未被显示过：标签在桶里就该有 guest 可打
+    expect(getCurrentPanelThreadId()).toBe("k1");
+    expect(isBrowserTabKept(kept)).toBe(true);
+  });
+
+  test("超出预算按 LRU 驱逐，切回该会话即复活", () => {
+    setKeepAliveProtectMsForTest(0);
+    const ids: string[] = [];
+    for (let i = 0; i < 5; i++) {
+      const thread = `budget-${i}`;
+      setCurrentPanelThread(thread);
+      ids.push(openPanelTab("browser"));
+    }
+    // 预算 4：最早开的那一个被驱逐，其余保活
+    expect(isBrowserTabKept(ids[0]!)).toBe(false);
+    for (const id of ids.slice(1)) expect(isBrowserTabKept(id)).toBe(true);
+
+    // 切回被驱逐的会话：它的浏览器标签复活（pane 重挂载，按记录里的 url 重载）
+    setCurrentPanelThread("budget-0");
+    expect(isBrowserTabKept(ids[0]!)).toBe(true);
+  });
+
+  test("当前显示会话的激活标签不被驱逐；非浏览器标签不占预算", () => {
+    setKeepAliveProtectMsForTest(0);
+    setCurrentPanelThread("budget-cur");
+    const mine = openPanelTab("browser");
+    for (let i = 0; i < 6; i++) {
+      openPanelTab("activity"); // 同类标签多开也只算一个标签，且不是浏览器
+      setCurrentPanelThread(`bg-${i}`);
+      openPanelTab("browser");
+    }
+    setCurrentPanelThread("budget-cur");
+    expect(isBrowserTabKept(mine)).toBe(true);
+  });
+
+  test("同一会话也遵守预算：超出按最近使用驱逐最早的，激活标签除外", () => {
+    setKeepAliveProtectMsForTest(0);
+    setCurrentPanelThread("one-thread");
+    const ids: string[] = [];
+    for (let i = 0; i < 6; i++) ids.push(openPanelTab("browser"));
+    // 预算 4 对同一会话同样生效：agent 反复开标签不能换来无上限的渲染进程
+    expect(isBrowserTabKept(ids[5]!)).toBe(true); // 当前激活
+    expect(isBrowserTabKept(ids[4]!)).toBe(true);
+    expect(isBrowserTabKept(ids[3]!)).toBe(true);
+    expect(isBrowserTabKept(ids[2]!)).toBe(true);
+    expect(isBrowserTabKept(ids[1]!)).toBe(false);
+    expect(isBrowserTabKept(ids[0]!)).toBe(false);
+  });
+
+  test("激活最旧的标签时它照样保活（改从次旧的开始驱逐）", () => {
+    setKeepAliveProtectMsForTest(0);
+    setCurrentPanelThread("keep-active");
+    const ids: string[] = [];
+    for (let i = 0; i < 6; i++) ids.push(openPanelTab("browser"));
+    // 激活最早那个（activatePanelTab 不刷新 LRU）：它必须重新保活，
+    // 而预算要由别的标签来满足
+    activatePanelTab(ids[0]!);
+    expect(isBrowserTabKept(ids[0]!)).toBe(true);
+    expect(isBrowserTabKept(ids[5]!)).toBe(true);
+    expect(isBrowserTabKept(ids[2]!)).toBe(false);
+  });
+
+  test("关闭标签即释放保活（不为已关的标签留渲染进程）", () => {
+    setCurrentPanelThread("k-close");
+    const tab = openPanelTab("browser");
+    expect(isBrowserTabKept(tab)).toBe(true);
+    closePanelTab(tab);
+    expect(isBrowserTabKept(tab)).toBe(false);
+  });
 });
 
 describe("按会话分桶", () => {
@@ -105,6 +184,41 @@ describe("按会话分桶", () => {
     expect(getPanelTabs().activeId).toBe(t2);
     closePanelTab(t2);
     expect(getPanelTabs().activeId).toBe(t1);
+  });
+});
+
+describe("focusTabIn：优先复用当前活动的同型标签", () => {
+  test("同会话里 B 是活动标签时，focusPanelTab 复用 B 而不是首项 A", () => {
+    setCurrentPanelThread("focus-active");
+    const a = openPanelTab("browser", { url: "https://a.dev" });
+    const b = openPanelTab("browser", { url: "https://b.dev" });
+    expect(getPanelTabs().activeId).toBe(b);
+
+    const reused = focusPanelTab("browser", { url: "https://b.dev/next" });
+    // 复用活动项，而不是桶里第一个：否则「省略 tabId = 当前活动标签」会跳回 A，
+    // agent 新建并激活了 B 之后的无 tabId 动作却打到 A
+    expect(reused).toBe(b);
+    const state = getPanelTabs();
+    expect(state.tabs).toHaveLength(2);
+    expect(state.activeId).toBe(b);
+    expect(state.tabs.find((t) => t.id === b)!.url).toBe("https://b.dev/next");
+    expect(state.tabs.find((t) => t.id === a)!.url).toBe("https://a.dev");
+  });
+
+  test("没有活动同型标签时退回首项", () => {
+    setCurrentPanelThread("focus-fallback");
+    const first = openPanelTab("review", { focus: "first" });
+    const second = openPanelTab("review", { focus: "second" });
+    const other = openPanelTab("activity");
+    expect(getPanelTabs().activeId).toBe(other);
+
+    const reused = focusPanelTab("review", { focus: "third" });
+    expect(reused).toBe(first);
+    const state = getPanelTabs();
+    expect(state.activeId).toBe(first);
+    expect(state.tabs.find((t) => t.id === first)!.focus).toBe("third");
+    // 第二个同型标签原样留着（只复用/激活，不吞并）
+    expect(state.tabs.find((t) => t.id === second)!.focus).toBe("second");
   });
 });
 

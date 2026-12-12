@@ -128,6 +128,7 @@ const AttachmentUI: FC = () => {
       <TooltipProvider>
         <Tooltip>
           <AttachmentPrimitive.Root
+            data-testid={isComposer ? "composer-attachment" : undefined}
             className={cn(
               "aui-attachment-root flex items-center gap-1",
               isComposer &&
@@ -192,6 +193,7 @@ const AttachmentUI: FC = () => {
     <TooltipProvider>
       <Tooltip>
         <AttachmentPrimitive.Root
+          data-testid={isComposer ? "composer-attachment" : undefined}
           className={cn(
             "aui-attachment-root relative",
             isComposer &&

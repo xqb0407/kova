@@ -794,7 +794,16 @@ function isCodexPluginKind(kind: PluginManifestKind | undefined): boolean {
  */
 export { expandPluginValue };
 
-/** 就地展开一个插件层 stdio 定义；缺展开值的占位符保留原样并记诊断 */
+/**
+ * 就地展开一个插件层 stdio 定义；缺展开值的占位符保留原样并记诊断。
+ *
+ * 缺值（典型：全局/无工作区上下文里的 `${WORKSPACE}`）时同时把 def 标记为
+ * manifestDisabled——否则 `warmCatalog`/`ensureConnected` 会把字面量
+ * `${WORKSPACE}` 当相对路径拉起进程，在工作区之外造出
+ * `<cwd>/${WORKSPACE}/...`（计划看板插件的 runtime.json 落盘现场）。
+ * 有工作区/插件根的加载分支会正常展开，不受影响；用户同名配置接管时
+ * mergeEntry 整条替换，不会继承这个禁用位。
+ */
 function expandPluginDef(def: McpServerDef, ctx: PluginLayerCtx, diagnostics: string[]): void {
   if (def.transport !== "stdio") return;
   const missing = new Set<string>();
@@ -819,9 +828,15 @@ function expandPluginDef(def: McpServerDef, ctx: PluginLayerCtx, diagnostics: st
     def.env = next;
   }
   if (usedBun) def.env = { ...(def.env ?? {}), BUN_BE_BUN: "1" };
+  if (missing.size > 0) {
+    // 带字面量占位符启动等于在错误目录里跑一个 server：标记为不可用，
+    // 让 enabledBy / warmCatalog / ensureConnected 全部跳过它。
+    def.manifestDisabled = true;
+  }
   for (const m of missing) {
     diagnostics.push(
-      `[${def.name}] 占位符 ${m} 无展开值（工作区未就绪或插件根缺失），保持原样`,
+      `[${def.name}] 占位符 ${m} 无展开值（工作区未就绪或插件根缺失），` +
+        `服务器标记为不可用（不会启动）`,
     );
   }
 }

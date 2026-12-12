@@ -515,6 +515,170 @@ export function windowTranscriptMessages<T extends { seq: number }>(
   };
 }
 
+/** 侧栏「可恢复中断」提示的轻量读数：不全文扫转录，只从文件尾向前读
+ *  `run_state` 与最后一条可见消息。run_state 每轮收尾写在文件尾（中断轮
+ * 写在相位变化处），末条消息紧邻其后，64KB 通常一次就命中；遇到大 toolCall
+ * 参数等跨块行时向后多读几块，4MB 封顶（超限视为旧会话/不提示）。 */
+export type RunTailSnapshot = {
+  runState: RunStateRow | null;
+  tailRole: "user" | "assistant" | "toolResult" | "system" | null;
+  /** 末条 assistant 是否带未执行/待补的 toolCall（恢复分类用） */
+  tailHasToolCalls: boolean;
+  /** 尾段内是否有未结算的挂起交互（审批/提问卡还在等人）。
+   *  挂起态会挡住自动恢复，调用方应跳过该会话（卡片另有徽标）；
+   *  尾段外的旧交互不在这里配对——挂起交互会阻塞后续消息，实际总在文件尾。 */
+  pendingInteraction: boolean;
+};
+
+const RUN_TAIL_CHUNK_BYTES = 64 * 1024;
+/** 有 run_state 时最多向前读 4MB（大 toolCall 参数行需要拼完整才能认末条消息） */
+const RUN_TAIL_MAX_BYTES = 4 * 1024 * 1024;
+/** 尾段看不到 run_state 就按「旧会话/无账本」收手：run_state 总在中断轮末尾，
+ *  不向前无限翻文件（570 个历史会话 × 全文会拖慢侧栏种子）。 */
+const RUN_TAIL_STATE_MAX_BYTES = 128 * 1024;
+/** 尾读结果缓存（key=文件路径，按 size+mtime 失效）：一次启动/换代可能多次
+ *  拉种子，会话文件没变时不重复读盘。用路径而不是 sessionId，避免不同
+ *  sessions 目录（测试/切换存储根）里同 id 碰撞。 */
+const RUN_TAIL_CACHE_LIMIT = 2000;
+const runTailCache = new Map<
+  string,
+  { size: number; mtimeMs: number; snapshot: RunTailSnapshot }
+>();
+
+function hasToolCallBlocks(message: { content?: unknown } | undefined): boolean {
+  return (
+    Array.isArray(message?.content) &&
+    message.content.some((block) => (block as { type?: string })?.type === "toolCall")
+  );
+}
+
+export function readRunTail(sessionId: string): RunTailSnapshot {
+  const empty: RunTailSnapshot = {
+    runState: null,
+    tailRole: null,
+    tailHasToolCalls: false,
+    pendingInteraction: false,
+  };
+  const file = sessionPath(sessionId);
+  let stat: ReturnType<typeof statSync>;
+  try {
+    stat = statSync(file);
+  } catch {
+    return empty;
+  }
+  const cached = runTailCache.get(file);
+  if (cached && cached.size === stat.size && cached.mtimeMs === stat.mtimeMs) {
+    return cached.snapshot;
+  }
+  let fd: number;
+  try {
+    fd = openSync(file, "r");
+  } catch {
+    return empty;
+  }
+  try {
+    const size = stat.size;
+    let pos = size;
+    /** 未消费的尾部字节（新块前插）；最后统一 Buffer 拼接再解码，
+     *  避免块边界把多字节 UTF-8 字符拆成替换符。 */
+    const chunks: Buffer[] = [];
+    let runState: RunStateRow | null = null;
+    let tailRole: RunTailSnapshot["tailRole"] = null;
+    let tailHasToolCalls = false;
+    const pendingIds = new Set<string>();
+    while (pos > 0 && chunks.reduce((n, c) => n + c.length, 0) < RUN_TAIL_MAX_BYTES) {
+      const chunkSize = Math.min(RUN_TAIL_CHUNK_BYTES, pos);
+      pos -= chunkSize;
+      const buf = Buffer.alloc(chunkSize);
+      const read = readSync(fd, buf, 0, chunkSize, pos);
+      chunks.unshift(buf.subarray(0, read));
+      const text = Buffer.concat(chunks).toString("utf8");
+      const lines = text.split("\n");
+      // 只丢「累计缓冲的首行」：它可能从行中间开始。块边界恰好落在换行后时
+      // 首行是完整的，丢掉会少解析一条（极端情况下正是最后一个 run_state）；
+      // 探一下边界前 1 字节确定是否换行。
+      let firstLineComplete = false;
+      if (pos > 0) {
+        const probe = Buffer.alloc(1);
+        const probed = readSync(fd, probe, 0, 1, pos - 1);
+        firstLineComplete = probed > 0 && probe[0] === 0x0a;
+      }
+      const start = firstLineComplete ? 0 : 1;
+      for (let i = start; i < lines.length; i += 1) {
+        const line = lines[i].trim();
+        if (!line) continue;
+        let row: {
+          type?: unknown;
+          agent?: { role?: unknown; content?: unknown };
+          hidden?: unknown;
+          runId?: unknown;
+          phase?: unknown;
+          updatedAt?: unknown;
+          restarts?: unknown;
+          interaction?: { interactionId?: unknown };
+          interactionId?: unknown;
+        };
+        try {
+          row = JSON.parse(line);
+        } catch {
+          continue; // 撕裂行/坏行
+        }
+        if (row?.type === "pending_interaction") {
+          const id = row.interaction?.interactionId;
+          if (typeof id === "string") pendingIds.add(id);
+          continue;
+        }
+        if (row?.type === "interaction_resolved") {
+          if (typeof row.interactionId === "string") pendingIds.delete(row.interactionId);
+          continue;
+        }
+        if (
+          row?.type === "run_state" &&
+          typeof row.runId === "string" &&
+          typeof row.phase === "string" &&
+          typeof row.updatedAt === "number" &&
+          typeof row.restarts === "number"
+        ) {
+          runState = row as unknown as RunStateRow;
+          continue;
+        }
+        if (row?.type === "message" && row.hidden !== true) {
+          const agent = row.agent;
+          const role = agent?.role;
+          if (role === "user" || role === "assistant" || role === "toolResult" || role === "system") {
+            tailRole = role;
+            tailHasToolCalls =
+              role === "assistant" ? hasToolCallBlocks(agent) : false;
+          }
+        }
+      }
+      // 两个目标都命中即可停：last-wins 已覆盖本缓冲内更晚的行
+      if (runState && tailRole !== null) break;
+      const buffered = chunks.reduce((n, c) => n + c.length, 0);
+      if (!runState && buffered >= RUN_TAIL_STATE_MAX_BYTES) break;
+    }
+    const snapshot: RunTailSnapshot = {
+      runState,
+      tailRole,
+      tailHasToolCalls,
+      pendingInteraction: pendingIds.size > 0,
+    };
+    runTailCache.delete(file);
+    runTailCache.set(file, {
+      size: stat.size,
+      mtimeMs: stat.mtimeMs,
+      snapshot,
+    });
+    if (runTailCache.size > RUN_TAIL_CACHE_LIMIT) {
+      const oldest = runTailCache.keys().next().value;
+      if (typeof oldest === "string") runTailCache.delete(oldest);
+    }
+    return snapshot;
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /** 从 JSONL 读全部消息行（跳过撕裂尾行；ui 可为 null；返回带 seq 供恢复端按边界过滤）。
  * 去重/排序语义见 scanTranscript。 */
 export function readTranscript(

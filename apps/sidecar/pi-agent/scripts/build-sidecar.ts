@@ -18,7 +18,14 @@
  * 旧二进制被照单全收、编出来启动即崩。没有这一步，这些都要等到用户发出第一
  * 条消息才以"助手没反应"的形式暴露出来，而那时人已经在查模型/网络了。
  */
-import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+} from "node:fs";
 import { join, resolve } from "node:path";
 
 /** platform/arch → rustc 三元组（产物命名；交叉编译时也用它选目标） */
@@ -68,6 +75,18 @@ const pkgRoot = resolve(import.meta.dir, "..");
 // Electron 壳：产物进 apps/electron/binaries/（宿主按稳定别名拉起）
 const outfileDir = resolve(pkgRoot, "../../electron/binaries");
 const aliasExt = process.platform === "win32" ? ".exe" : "";
+
+// ACP initialize 的 agentInfo.version 权威源：apps/electron/package.json。
+// sidecar 是独立编译产物，运行时拿不到宿主 package.json，所以构建时注入常量；
+// KOVA_VERSION（桌面壳拉起时传入）仍优先，见 acp/config.ts。
+const appVersion = (() => {
+  const pkgPath = resolve(pkgRoot, "../../../apps/electron/package.json");
+  const doc = JSON.parse(readFileSync(pkgPath, "utf8")) as { version?: unknown };
+  if (typeof doc.version !== "string" || !doc.version.trim()) {
+    throw new Error(`无法从 ${pkgPath} 读取 version`);
+  }
+  return doc.version.trim();
+})();
 
 interface BuiltBinary {
   name: string;
@@ -186,6 +205,8 @@ function buildBinary(
       pkgRoot,
       "--outfile",
       outfile,
+      "--define",
+      `KOVA_APP_VERSION=${JSON.stringify(appVersion)}`,
     ],
     {
       cwd: pkgRoot,
@@ -404,6 +425,9 @@ async function acpSmokeCheck(
       ...process.env,
       PI_SESSIONS_DIR: undefined,
       KOVA_ACP_DATA_DIR: sandbox,
+      // 清掉外部 KOVA_VERSION，确保冒烟验证的是编译期 --define 注入的版本，
+      // 而不是恰好从构建 shell 继承来的同名环境变量。
+      KOVA_VERSION: undefined,
     },
   });
   let stderr = "";
@@ -436,7 +460,10 @@ async function acpSmokeCheck(
         let parsed: {
           jsonrpc?: string;
           id?: number;
-          result?: { protocolVersion?: number };
+          result?: {
+            protocolVersion?: number;
+            agentInfo?: { version?: string };
+          };
         } | null = null;
         try {
           parsed = JSON.parse(line);
@@ -448,7 +475,14 @@ async function acpSmokeCheck(
           fail(`ACP stdout 出现非 JSON-RPC 行：${line.slice(0, 200)}`);
         }
         if (parsed.id === 1 && parsed.result?.protocolVersion === 1) {
-          console.log(`sidecar ACP smoke check ok (${host})`);
+          const version = parsed.result.agentInfo?.version;
+          if (version !== appVersion) {
+            fail(
+              `ACP initialize agentInfo.version=${JSON.stringify(version)}，` +
+                `期望 ${JSON.stringify(appVersion)}（--define 版本注入失效？）`,
+            );
+          }
+          console.log(`sidecar ACP smoke check ok (${host}, version=${appVersion})`);
           return;
         }
       }

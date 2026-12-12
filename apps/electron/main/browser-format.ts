@@ -1,5 +1,5 @@
 /**
- * browser_evaluate 结果的有界格式化（纯函数、无 electron 依赖）。
+ * 模型可见输出的有界格式化（纯函数、无 electron 依赖）。
  *
  * 旧实现把 `Runtime.evaluate(returnByValue)` 拿到的值整包 `JSON.stringify(.., null, 2)`
  * 之后才截断——对象大时这一下就在**主进程主线程**上分配整份字符串；页面上随便一个
@@ -8,9 +8,22 @@
  *
  * 注意：工具结果里只保留这段文本，不再回传原始 `value`（见 browser.ts）——
  * 原始值下游没人用，却要再走一遍 redact / JSON.stringify / stdio。
+ *
+ * 另外两个小工具 `truncateUrl` / `truncateText` 给 browser_state、标签清单、
+ * console 摘要这类"逐字段铺进工具结果"的输出用：它们不走 JSON 预算，但也同样
+ * 不该被一个超长 url/title 撑爆上下文。
  */
+import { truncateNetworkUrl } from "./browser-network";
 
 export const EVALUATED_VALUE_MAX_CHARS = 20_000;
+
+/** 模型可见文本里的 URL 上限：与 browser_network 的 NETWORK_URL_MAX_CHARS 同口径，
+ *  免得同一个面板在两处工具结果里给出不同长度的 URL。 */
+export const MODEL_URL_MAX_CHARS = 2_000;
+
+/** 标题这类非 URL 文本的上限：页面 `<title>` 可以被站点写成几 KB（SEO 堆词、
+ *  内联 base64），整条进上下文没有意义，留够辨认即可。 */
+export const MODEL_TITLE_MAX_CHARS = 200;
 
 const MAX_DEPTH = 6;
 const MAX_ARRAY_ITEMS = 200;
@@ -20,6 +33,21 @@ const MAX_STRING_CHARS = 2_000;
 export interface BoundedJsonText {
   text: string;
   truncated: boolean;
+}
+
+/** 非 URL 文本按字符截断，末尾补省略号（结果长度不超过 max）。
+ *  `text` 为普通标题/来源字符串，不做任何 URL 语义处理。 */
+export function truncateText(text: string, max: number): string {
+  if (max <= 0) return "";
+  if (text.length <= max) return text;
+  return `${text.slice(0, max - 1)}…`;
+}
+
+/** URL 按 browser_network 的口径截断：scheme+host 完整保留（否则看不出是哪个站），
+ *  只在路径/查询部分截断并补省略号。没有 `://` 的文本（`about:blank`、脚本 id）
+ *  退化成按字符截断，调用方不用先判断形态。 */
+export function truncateUrl(url: string, max = MODEL_URL_MAX_CHARS): string {
+  return truncateNetworkUrl(url, max);
 }
 
 /** 有界、容错的 JSON 化。输出不保证是合法 JSON（截断/循环/函数会带标记）。 */
