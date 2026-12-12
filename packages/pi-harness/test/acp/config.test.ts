@@ -1,7 +1,12 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { dataDirArg, isAcpMode, resolveAcpPaths } from "../../src/acp/config";
+import {
+  dataDirArg,
+  isAcpMode,
+  resolveAcpAgentVersion,
+  resolveAcpPaths,
+} from "../../src/acp/config";
 
 describe("ACP 模式识别", () => {
   test("--acp 与 KOVA_ACP=1 都识别", () => {
@@ -35,5 +40,24 @@ describe("ACP 路径解析", () => {
 
     const def = resolveAcpPaths(["bun"], {});
     expect(def.dataDir).toBe(join(homedir(), ".kova", "acp"));
+  });
+});
+
+describe("ACP agent 版本解析", () => {
+  const previous = process.env.KOVA_VERSION;
+
+  afterEach(() => {
+    if (previous === undefined) delete process.env.KOVA_VERSION;
+    else process.env.KOVA_VERSION = previous;
+  });
+
+  test("KOVA_VERSION 优先（桌面壳拉起 sidecar 的场景）", () => {
+    process.env.KOVA_VERSION = "9.9.9-acp-test";
+    expect(resolveAcpAgentVersion()).toBe("9.9.9-acp-test");
+  });
+
+  test("没有 env 且未注入构建常量时回退 0.0.0-dev", () => {
+    delete process.env.KOVA_VERSION;
+    expect(resolveAcpAgentVersion()).toBe("0.0.0-dev");
   });
 });
