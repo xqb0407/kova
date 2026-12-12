@@ -74,6 +74,17 @@ jobs:
         # sidecar 构建脚本读 `rustc -vV` 的 host 三元组给产物命名（bun --compile 不需要 cargo）
       - name: Install deps
         run: bun install
+      - name: Ensure x64 sherpa-onnx prebuilt (mac dual-arch)
+        # macos-15 runner 是 arm64：bun install 只会装 sherpa-onnx-darwin-arm64，
+        # 但 electron-builder 的 --x64 目标还需要 darwin-x64 预编译包。这里补一份
+        # 到 workspace 的 node_modules，before-pack 从 apps/electron 解析得到它。
+        run: |
+          version=$(node -p 'require("./apps/electron/package.json").dependencies["sherpa-onnx-node"].replace(/^[^0-9]*/, "")')
+          curl -fsSL "https://registry.npmmirror.com/sherpa-onnx-darwin-x64/-/sherpa-onnx-darwin-x64-${version}.tgz" -o /tmp/sherpa-x64.tgz
+          mkdir -p /tmp/sherpa-x64 node_modules/sherpa-onnx-darwin-x64
+          tar -xzf /tmp/sherpa-x64.tgz -C /tmp/sherpa-x64
+          cp -R /tmp/sherpa-x64/package/. node_modules/sherpa-onnx-darwin-x64/
+          node -e 'const path=require("path");const {createRequire}=require("module");const req=createRequire(path.join(process.cwd(),"apps/electron/package.json"));console.log("x64 sherpa:", req.resolve("sherpa-onnx-darwin-x64/package.json"))'
       - name: Ensure node-pty native binary
         # node-pty 1.1.x 自带 prebuilds/<plat>-<arch>/pty.node（N-API 跨 ABI 通用），
         # 正常无需编译；脚本先校验三个加载位置，缺失才走包自身的 install/postinstall。
