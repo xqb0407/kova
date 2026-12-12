@@ -3,7 +3,7 @@
 由安装树自动生成，以 bun.lock 解析集合为准。本项目主许可 Apache-2.0（见 LICENSE）。
 重新生成：`node scripts/generate-third-party-notices.mjs`（改依赖后重跑）。
 
-生成时间：2026-12-10；依赖包总数：1473
+生成时间：2026-12-11；依赖包总数：1473
 
 ## 需逐项确认（copyleft）（1）
 
@@ -743,7 +743,7 @@
 - `electron-to-chromium@1.5.453` — ISC — https://github.com/Kilian/electron-to-chromium
 - `electron-updater@6.8.11` — MIT — https://github.com/electron-userland/electron-builder
 - `electron-winstaller@5.4.0` — MIT — https://github.com/electron/windows-installer
-- `electron@44.9.0` — MIT — https://github.com/electron/electron
+- `electron@45.7.0` — MIT — https://github.com/electron/electron
 - `emoji-mart@5.6.0` — MIT — https://missiveapp.com/open/emoji-mart
 - `emoji-regex@10.6.0` — MIT — https://mths.be/emoji-regex
 - `emoji-regex@8.0.0` — MIT — https://mths.be/emoji-regex
