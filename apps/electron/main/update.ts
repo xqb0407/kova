@@ -15,7 +15,7 @@
  */
 import { spawnSync } from "node:child_process";
 import { dirname } from "node:path";
-import { app, shell } from "electron";
+import { app, BrowserWindow, shell } from "electron";
 import { kvGet, kvSet, kvDelete } from "./store";
 import { emitToWindows } from "./ipc";
 import { logInfo, logWarn } from "./logging";
@@ -442,12 +442,32 @@ async function installInAppUpdate(): Promise<null> {
         /* 收尾兜底，失败不阻断安装 */
       }
       emitProgress("install", 0, 0, "正在启动安装程序，请按提示完成安装…");
+      // 本应用关窗 = 收进托盘；交接前把窗口标记为真退出，避免 Electron
+      // CloseAllWindows 被 close 拦截后又把窗口藏回去。
+      for (const win of BrowserWindow.getAllWindows()) {
+        (win as any).__quitting = true;
+      }
       // isSilent=false：Windows 上让 NSIS 显示安装进度页。静默模式 (/S) 会把
       // 整个替换过程藏起来，用户只能等应用自己重启，不知道装到哪一步。
       // --updated 会跳过许可/目录页，只保留安装进度与完成页；macOS 由
       // Squirrel 处理，该参数不会产生额外 UI。
       autoUpdater.quitAndInstall(false, true);
       handedOff = true;
+      if (process.platform === "darwin") {
+        // 实测 Squirrel 的 relaunchToInstallUpdate 有时只启动 ShipIt、不触发
+        // terminate：应用一直存活，ShipIt 空等，界面卡在「正在启动安装程序」。
+        // 交接后主动走一次应用退出链路（before-quit 收尾 → app.exit）；再留
+        // 兜底强退，避免收尾卡住时 ShipIt 永远等不到进程结束。
+        // Windows 由 NSIS 自己 taskkill，不需要这一步。
+        setTimeout(() => {
+          logWarn("[update] Squirrel handoff did not quit the app; quitting explicitly");
+          app.quit();
+        }, 1_000).unref();
+        setTimeout(() => {
+          logWarn("[update] app still alive 12s after update handoff; forcing exit");
+          app.exit(0);
+        }, 12_000).unref();
+      }
       return null;
     } finally {
       autoUpdater.removeListener("download-progress", onProgress);
