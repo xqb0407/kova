@@ -1381,22 +1381,6 @@ body.share-selecting .aui-user-action-bar-wrapper {
   display: none;
 }
 
-/* 滑杆最高档的「彗星流线」：流线行从右向左循环掠过，透明度两头淡出。 */
-@keyframes kova-slider-comet-flow {
-  0% {
-    transform: translateX(104%);
-    opacity: 0;
-  }
-  15%,
-  80% {
-    opacity: 0.45;
-  }
-  100% {
-    transform: translateX(-4%);
-    opacity: 0;
-  }
-}
-
 /* Token 活动地形图（ActivityTerrain）的强度色阶：跟随主题强调色（--primary）
    做明暗阶梯（与旧 3D 视图的蓝系色带同语义，只是换成主题色）；悬浮高亮用
    前景色，保证在蓝阶上依旧醒目。组件用 canvas 像素解析，任意 CSS 颜色皆可。 */
