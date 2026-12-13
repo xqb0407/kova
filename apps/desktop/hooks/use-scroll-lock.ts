@@ -1,5 +1,6 @@
 "use client";
 
+import { useAui } from "@assistant-ui/react";
 import { useEffect, useRef, type RefObject } from "react";
 import { suspendViewportScroll } from "@/components/agent-thread/viewport-scroll-manager";
 import { recomputeTopAnchorReserve } from "@/lib/ui/top-anchor-reserve";
@@ -29,6 +30,8 @@ export const useScrollLock = <T extends HTMLElement = HTMLElement>(
 ): (() => void) => {
   const scrollContainerRef = useRef<HTMLElement | null>(null);
   const cleanupRef = useRef<(() => void) | null>(null);
+  // 读线程运行态：锁只在运行期介入（见下方门控）
+  const aui = useAui();
 
   useEffect(
     () => () => {
@@ -63,6 +66,12 @@ export const useScrollLock = <T extends HTMLElement = HTMLElement>(
     const isChatViewport = scrollContainer.matches(
       '[data-slot="aui_thread-viewport"]',
     );
+    // 轮已结束：视口归用户，一点都不碰。
+    // 锁存在的唯一理由是「那 200ms 里内容在长/在收，阅读位置得有人守」，
+    // 也就是运行中。结束后展开只是回看一段写完的过程，没有任何东西会把
+    // 阅读位置顶走，这时还逐帧钉位，观感就是「点了展开，视口却像被人按着」。
+    // 轮末的自动收起也走这里：结束时视口本来就在底部，收缩夹取交给浏览器。
+    if (isChatViewport && !aui.thread.getState().isRunning) return;
     if (isChatViewport) {
       suspendViewportScroll(animationDuration + 32);
     }
