@@ -14,6 +14,15 @@ import type {
   ThreadMessage,
 } from "@assistant-ui/react";
 
+/** 工具调用输入里的文件路径（edit/write 用 snake_case 的 file_path）。
+ *  放在这里而不是展示聚合模块（work-summary）：轮次索引是下层，反向依赖
+ *  「工作块汇总」只为拿一个取值函数会把依赖方向拧过来。 */
+export function toolFilePath(input: unknown): string | undefined {
+  if (!input || typeof input !== "object") return undefined;
+  const path = (input as { file_path?: unknown }).file_path;
+  return typeof path === "string" ? path : undefined;
+}
+
 export type Turn = {
   /** 首条消息 id：轮次身份键（折叠状态与耗时都用它） */
   key: string;
@@ -55,20 +64,146 @@ export type TurnIndex = {
 
 const indexCache = new WeakMap<readonly ThreadMessage[], TurnIndex>();
 
+/**
+ * 结构复用（流式热路径）：每来一个 token，框架都会换一个新 messages 数组身份，
+ * WeakMap 必然穿透——于是「每 token 重建一次索引」。实测（4096 条消息）重建
+ * ≈ 290 µs，其中约 200 µs 花在每条消息三张 Map 的插入上，内容扫描只占
+ * ~36 µs；按 token 付一次就白烧。
+ *
+ * 但绝大多数 token 只改末条消息里的正文文本：轮次切分、answerTail、running、
+ * interrupted 一位都没变，索引产物完全相同。所以这里留最近两棵树的快照，新
+ * 数组若与某棵「只差末条消息的非结构性内容」就直接复用那棵树（连 Map 都是
+ * 同一批对象，零分配）。
+ *
+ * 判据（任一命中即全量重建）：
+ *  - 长度不同（追加/删除消息）；
+ *  - 前缀 [0, len-1) 出现不同引用（任何一条消息被替换）；
+ *  - 末条的 role / id / status / 可见性 / 中止标记 / 是否纯分隔线 不同。
+ * 前两条是指针比较（4096 条 ~5 µs），第三条只看末条一条消息。
+ *
+ * 前提：消息对象不可变——「引用相同即内容相同」。这是全文件既有的约定（索引
+ * 本身按数组身份缓存，原地改内容而不换数组同样会读到旧值）；上游若改成原地
+ * 改写消息对象，这里必须一并改成按内容签名比较，否则会复用到陈旧索引。
+ */
+type IndexSnapshot = {
+  /** 弱引用：快照只是加速手段，不能把已切走/已关闭会话的消息数组钉在内存里 */
+  messages: WeakRef<readonly ThreadMessage[]>;
+  /** 快照树的末条消息结构签名 */
+  tailSignature: string;
+};
+const RECENT_INDEXES: IndexSnapshot[] = [];
+/** 快照槽位数：必须 ≥ 并发流式的会话数。实测 3 条流同时流式时，2 槽会被互相
+ *  驱逐到命中率 0%（每 token 退回全量重建）；主会话 + 子智能体面板 + 后台
+ *  会话预览已能凑到 3 条，留 8 槽兜住（一条流一个槽，弱引用不持有对象图）。 */
+const RECENT_INDEXES_LIMIT = 8;
+
+/**
+ * 开发环境计数器：结构复用到底生效没有，靠单测只能证明「分支正确」，证明不了
+ * 「流式时真的每次都复用了」。流式期间应该是「重建 ≈ 0、复用 ≈ token 速率」，
+ * 重建数跟 token 数同量级就说明复用判据没命中（签名漏了某个结构位）。
+ * 生产构建里 NODE_ENV 被内联，自增分支整段摇掉。
+ */
+export const turnIndexStats = { builds: 0, reuses: 0 };
+
+/** 末条消息的结构签名（无消息为空串）。每个新数组只算这一次，复用判定与记账共用 */
+function tailStructureSignature(messages: readonly ThreadMessage[]): string {
+  const tail = messages.at(-1);
+  return tail ? structureSignature(tail) : "";
+}
+
+/** 索引真正依赖的「结构位」——正文/思考文本的增长不算结构变化 */
+function structureSignature(message: ThreadMessage): string {
+  const stopped = message.content.some(
+    (part) =>
+      part.type === "data" && (part as { name?: string }).name === "stopped",
+  );
+  return [
+    message.role,
+    String(message.id),
+    message.status?.type ?? "",
+    hasVisibleContent(message) ? 1 : 0,
+    stopped ? 1 : 0,
+    isDividerOnlyMessage(message) ? 1 : 0,
+  ].join("|");
+}
+
+/** 命中返回可整棵复用的索引；不命中返回 undefined（调用方全量重建） */
+function reuseIndexIfSameStructure(
+  messages: readonly ThreadMessage[],
+  tailSignature: string,
+): TurnIndex | undefined {
+  if (messages.length === 0) return undefined;
+  const tail = messages[messages.length - 1];
+  for (const snapshot of RECENT_INDEXES) {
+    const prev = snapshot.messages.deref();
+    if (!prev || prev.length !== messages.length) continue;
+    let samePrefix = true;
+    for (let i = 0; i < messages.length - 1; i++) {
+      if (prev[i] !== messages[i]) {
+        samePrefix = false;
+        break;
+      }
+    }
+    if (!samePrefix) continue;
+    if (prev[prev.length - 1] !== tail) {
+      if (tailSignature !== snapshot.tailSignature) continue;
+    }
+    // 索引本体仍挂在 indexCache 上（WeakMap，随数组一起回收）：快照只认数组身份
+    return indexCache.get(prev);
+  }
+  return undefined;
+}
+
+/** 记住最近建成的树（只记真正构建成功的，fail-open 的空树不进快照） */
+function rememberIndex(
+  messages: readonly ThreadMessage[],
+  tailSignature: string,
+): void {
+  // 顺手清掉已被回收的快照，槽位不被死弱引用占着
+  for (let i = RECENT_INDEXES.length - 1; i >= 0; i--) {
+    const kept = RECENT_INDEXES[i]!.messages.deref();
+    if (!kept || kept === messages) RECENT_INDEXES.splice(i, 1);
+  }
+  RECENT_INDEXES.unshift({ messages: new WeakRef(messages), tailSignature });
+  if (RECENT_INDEXES.length > RECENT_INDEXES_LIMIT) RECENT_INDEXES.pop();
+}
+
 /** 轮次索引（缓存命中即返回，选择器里可放心调用）。
  *  构建失败一律 fail-open：返回空索引 ⇒ 每条消息都拿不到槽位 ⇒ 全部按正常方式
  *  渲染（折叠失效但内容不丢）。对齐 dsh-message-fold 的原则：无法确认的结构
- *  一律保留原样，绝不让展示层把消息吞掉。 */
+ *  一律保留原样，绝不让展示层把消息吞掉。空索引只给本次兜底、不进快照：否则
+ *  后续结构相同的新数组会「命中」这棵空树，折叠会静默失效一整个会话。 */
 export function getTurnIndex(messages: readonly ThreadMessage[]): TurnIndex {
   const cached = indexCache.get(messages);
   if (cached) return cached;
-  let built: TurnIndex;
+  let built: TurnIndex | undefined;
+  let tailSignature = "";
+  const isDev = process.env.NODE_ENV !== "production";
   try {
-    built = buildTurnIndex(messages);
+    tailSignature = tailStructureSignature(messages);
+    const reused = reuseIndexIfSameStructure(messages, tailSignature);
+    if (reused) {
+      if (isDev) turnIndexStats.reuses += 1;
+      built = reused;
+    } else {
+      if (isDev) turnIndexStats.builds += 1;
+      built = buildTurnIndex(messages);
+    }
   } catch {
-    built = { turns: [], slots: new Map(), byId: new Map(), turnByKey: new Map() };
+    built = undefined;
+  }
+  if (!built) {
+    const fallback: TurnIndex = {
+      turns: [],
+      slots: new Map(),
+      byId: new Map(),
+      turnByKey: new Map(),
+    };
+    indexCache.set(messages, fallback);
+    return fallback;
   }
   indexCache.set(messages, built);
+  rememberIndex(messages, tailSignature);
   return built;
 }
 
@@ -656,13 +791,25 @@ export type TurnSummary = {
   hasContent: boolean;
   /** 本轮最后一条 assistant 消息的结束时刻（ms）；仅本轮直播结束后才有 */
   timingEnd: number | null;
+  /** 轮首消息的时间戳（ms）：台账缺 start 时算耗时的兜底开始时刻 */
+  timingStart: number | null;
 };
 
-/** 从工具调用输入里取文件路径（edit/write 用 snake_case 的 file_path） */
-function toolFilePath(input: unknown): string | undefined {
-  if (!input || typeof input !== "object") return undefined;
-  const path = (input as { file_path?: unknown }).file_path;
-  return typeof path === "string" ? path : undefined;
+/** 消息时间戳 → epoch ms；Date 与字符串两种形态都要认（见 artifacts.ts）。
+ *  投影在消息缺 timestamp 时给的是 `new Date(0)`（messageProjection 的
+ *  createdAtOf），1970 与「真的没有时间」无法区分：拿来当耗时起点会得到
+ *  几十万小时的荒谬读数、当终点又会算出 0 而被判成「算不出」。所以低于
+ *  2000 年的一律按缺失处理。 */
+const EPOCH_FLOOR = Date.UTC(2000, 0, 1);
+
+function toEpoch(raw: unknown): number {
+  const ms =
+    raw instanceof Date
+      ? raw.getTime()
+      : typeof raw === "string"
+        ? Date.parse(raw)
+        : Number.NaN;
+  return Number.isFinite(ms) && ms >= EPOCH_FLOOR ? ms : Number.NaN;
 }
 
 /**
@@ -680,6 +827,10 @@ export function packTurnSummary(messages: readonly ThreadMessage[], turnKey: str
   let hasAssistant = false;
   let hasContent = false;
   let timingEnd: number | null = null;
+  // 台账缺 start（首条内容出现前就结束、或旧转录）时用轮首消息的时间戳兜底，
+  // 否则中断/快速轮永远算不出时长，只能显示「本轮过程」。
+  const firstTs = toEpoch(messages[turn.start]?.createdAt);
+  const timingStart = Number.isFinite(firstTs) ? firstTs : null;
   const files = new Set<string>();
 
   for (let i = turn.start; i < turn.end; i++) {
@@ -711,6 +862,17 @@ export function packTurnSummary(messages: readonly ThreadMessage[], turnKey: str
     const timing = message.metadata?.timing;
     if (timing?.totalStreamTime !== undefined) {
       timingEnd = timing.streamStartTime + timing.totalStreamTime;
+    } else {
+      // 框架没 finalize（手动停止/中断/旧转录）时用轮内最后一条消息的时间戳
+      // 兜底：这类轮此前恒显示「本轮过程」而不是「已工作 X」——转录里的开始
+      // 时刻早就在台账里，缺的只是结束时刻。（运行中的轮由
+      // computeTurnDurationMs 直接返回 undefined，不会被这里的临时值影响）
+      // createdAt 在部分路径上是字符串（见 artifacts.ts 的同字段处理），两种
+      // 形态都要认，否则兜底会被静默跳过。
+      const ts = toEpoch(message.createdAt);
+      if (Number.isFinite(ts)) {
+        timingEnd = timingEnd === null ? ts : Math.max(timingEnd, ts);
+      }
     }
     // 末条（含 streaming 中的最新文本）作回答摘要
     for (let j = message.content.length - 1; j >= 0; j--) {
@@ -769,6 +931,8 @@ export function packTurnSummary(messages: readonly ThreadMessage[], turnKey: str
     hasContent ? 1 : 0,
     userText,
     answerText,
+    // 追加在末尾：中途插入会让 parseTurnSummary 的既有下标全部错位
+    timingStart ?? -1,
   ].join("\u0000");
 }
 
@@ -784,6 +948,7 @@ export function parseTurnSummary(packed: string): TurnSummary {
     hasContent,
     userText,
     answerText,
+    timingStart,
   ] = packed.split("\u0000");
   return {
     messageCount: Number(messageCount) || 0,
@@ -796,5 +961,6 @@ export function parseTurnSummary(packed: string): TurnSummary {
     hasContent: hasContent === "1",
     userText: userText ?? "",
     answerText: answerText ?? "",
+    timingStart: Number(timingStart) >= 0 ? Number(timingStart) : null,
   };
 }
