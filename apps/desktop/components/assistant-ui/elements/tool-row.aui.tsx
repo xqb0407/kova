@@ -296,9 +296,6 @@ export type ToolRowProps = {
   output?: string;
   /** 展开区内容覆写（edit/write 用 @pierre/diffs 视图替掉原始输出文本） */
   expandedContent?: ReactNode;
-  /** 运行中是否自动摊开（默认 true）。展开内容是静态信息的行（如 run_code
-   *  的脚本）可关掉：与非终端工具组一致，默认收起，点开才看。 */
-  autoOpenOnRun?: boolean;
   /** 展开内容顶部的命令行（终端用：`$ 完整命令`），与输出共用一个框 */
   expandedHeader?: ReactNode;
   /** 打开右侧面板；有输出时是行尾悬浮小按钮，无输出时整行即此动作 */
@@ -322,7 +319,6 @@ export const ToolRow: FC<ToolRowProps> = ({
   failed,
   output,
   expandedContent,
-  autoOpenOnRun = true,
   expandedHeader,
   onOpenPanel,
   showMeta = true,
@@ -342,24 +338,16 @@ export const ToolRow: FC<ToolRowProps> = ({
   const compact = appMode === "work" || askMode;
   const hasOutput = !compact && !!output;
   // 运行中的实时视口（终端）：命令行 + 已在流出的输出即时可看，且底部吸附跟最新
-  // 一行；行运行一结束自动收回，结束态另按 hasOutput 展开回看
+  // 一行
   const liveOutput =
     !compact && running === true && (!!expandedHeader || !!output);
   // 可展开 = 运行中有实时视口；或结束后有输出/自定义展开区（edit/write 的差异视图）
   const canExpand =
     liveOutput || hasOutput || (!compact && expandedContent != null);
-  // 运行中自动摊开：过程进行时把输出视口打开，运行结束自动收回；用户手动开合过
-  // 就以用户为准（对齐思考块的 streaming 语义）。
-  // autoArmed 是硬跳的解法：挂载即"该展开"（终端行随工具调用出现）时，先以收起
-  // 状态落一帧再翻 open——Base UI 对"挂载时就是开着"的面板会抑制高度动画
-  // （shouldPreventMountAnimation），直接就位是一帧内的硬跳（消息瞬间拉高）；
-  // 晚一帧（layout effect，绘制前完成，看不到收起帧）才拿到 0→内容高度的动画
-  const autoOpen = autoOpenOnRun && running === true && canExpand;
-  const [autoArmed, setAutoArmed] = useState(false);
-  useLayoutEffect(() => {
-    if (autoOpen && !autoArmed) setAutoArmed(true);
-  }, [autoOpen, autoArmed]);
-  const open = userOpen ?? (autoOpen && autoArmed);
+  // 默认不展开：运行中也不自动摊开，输出视口要用户点了才开（2026-12-13 反馈：
+  // 终端跑起来就把行撑开，长任务里整页被输出占满）。运行中可展开、点开即实时
+  // 跟随最新一行；开合之后由用户接管，运行状态切换不再改动它。
+  const open = userOpen ?? false;
   // 展开内容顶部已有 `$ 命令` 时，行上的命令文本收起（终端行展开后只剩「终端」+箭头）
   const hideTexts = open && !!expandedHeader;
 
@@ -2182,7 +2170,6 @@ const RunCodeToolUI: ToolCallMessagePartComponent = ({
       badge={<RunCodeStatusPips calls={calls} />}
       running={running}
       failed={failed}
-      autoOpenOnRun={false}
       expandedContent={
         <RunCodeExpanded
           code={code}
