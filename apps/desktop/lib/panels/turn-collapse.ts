@@ -83,6 +83,23 @@ export function scopedTurnKey(threadId: string | undefined, turnKey: string): st
 
 const collapseOverrides = makeMapStore<boolean>();
 
+/** 自动策略里的「默认展开」名单：只对没有用户覆盖的轮生效。
+ *  用于「摘要行被撤掉、但这一轮确实有过程」的情形——那种轮不能收，
+ *  却也不该冒充用户点过（写了覆盖之后用户再也撤不掉，而开关又不在了）。 */
+const defaultExpandedTurns = makeMapStore<boolean>();
+
+/** 标记某轮默认展开（不写用户覆盖；用户一旦手动点过，这条就不再生效） */
+export function markTurnDefaultExpanded(scopedKey: string): void {
+  if (defaultExpandedTurns.get(scopedKey) === true) return;
+  defaultExpandedTurns.set(scopedKey, true);
+}
+
+/** 撤销「默认展开」：耗时后来能解析出来、摘要行重新出现时，回到默认收起 */
+export function clearTurnDefaultExpanded(scopedKey: string): void {
+  if (defaultExpandedTurns.get(scopedKey) !== true) return;
+  defaultExpandedTurns.set(scopedKey, false);
+}
+
 /** 用户显式展开/收起某轮（覆盖自动策略） */
 export function setTurnCollapsed(scopedKey: string, collapsed: boolean): void {
   if (collapseOverrides.get(scopedKey) === collapsed) return;
@@ -106,7 +123,12 @@ export function useTurnCollapsed(scopedKey: string, autoExpanded: boolean): bool
     () => collapseOverrides.get(scopedKey),
     () => undefined,
   );
-  return override ?? !autoExpanded;
+  const expandedByDefault = useSyncExternalStore(
+    defaultExpandedTurns.subscribe,
+    () => defaultExpandedTurns.get(scopedKey) === true,
+    () => false,
+  );
+  return override ?? !(autoExpanded || expandedByDefault);
 }
 
 /* ------------------------------ 耗时台账 ------------------------------ */
@@ -264,9 +286,11 @@ export function computeTurnDurationMs(
   timing: TurnTiming | undefined,
   timingEnd: number | null,
   running: boolean,
+  /** 台账缺 start 时的兜底开始时刻（轮首消息时间戳） */
+  startFallback?: number | null,
 ): number | undefined {
   if (running) return undefined;
-  const start = timing?.start;
+  const start = timing?.start ?? startFallback ?? undefined;
   const end = timingEnd ?? timing?.end;
   if (start === undefined || end === undefined) return undefined;
   const duration = end - start;
@@ -277,13 +301,14 @@ export function useTurnDurationMs(
   scopedKey: string,
   timingEnd: number | null,
   running: boolean,
+  startFallback?: number | null,
 ): number | undefined {
   const timing = useSyncExternalStore(
     turnTimings.subscribe,
     () => turnTimings.get(scopedKey),
     () => undefined,
   );
-  return computeTurnDurationMs(timing, timingEnd, running);
+  return computeTurnDurationMs(timing, timingEnd, running, startFallback);
 }
 
 /**

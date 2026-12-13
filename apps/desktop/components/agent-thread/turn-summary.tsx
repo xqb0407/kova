@@ -29,6 +29,8 @@ import {
 } from "@/lib/panels/message-turns";
 import {
   expandTurn,
+  markTurnDefaultExpanded,
+  clearTurnDefaultExpanded,
   getTurnTiming,
   noteTurnEnd,
   noteTurnStart,
@@ -44,7 +46,6 @@ import {
   LiveElapsed,
   PROCESS_ANIMATION_MS,
   PROCESS_EASE,
-  TurnRule,
   formatDuration,
 } from "./turn-parts";
 
@@ -102,6 +103,7 @@ const TurnProcess: FC<{ collapsed: boolean; children: ReactNode }> = ({
             "transform-gpu",
             PROCESS_EASE,
             "motion-reduce:animate-none",
+            // 内层位移 + 淡入淡出 + 极轻 blur，与轮结束后摘要行的观感保持一致
             "group-data-open/collapsible-content:animate-in",
             "group-data-closed/collapsible-content:animate-out",
             "group-data-open/collapsible-content:fade-in-0",
@@ -250,20 +252,42 @@ const TurnWorkSummary: FC<{
   // 它就为 true，拿它判会把所有历史轮的耗时一起判成"进行中"→ undefined，
   // 行面文案从「已工作 X」集体退回「本轮过程」（实测：发新消息后上一轮的
   // 大折叠时间变成本轮过程）。slot.turnRunning 只描述本轮。
-  const durationMs = useTurnDurationMs(scopedKey, summary.timingEnd, slot.turnRunning);
+  const durationMs = useTurnDurationMs(
+    scopedKey,
+    summary.timingEnd,
+    slot.turnRunning,
+    summary.timingStart,
+  );
 
   // 「还在进行」看轮内流状态 + 线程状态（见 TurnSlot 的注释：线程级标志有空窗）
   const running = slot.turnRunning || (slot.isLastTurn && threadRunning);
   const startedAt = getTurnTiming(scopedKey)?.start;
 
+  // 算不出工时时这一行会整行撤掉（见下方 early return），而它是这一轮唯一的
+  // 展开开关：折叠默认收起、面板整块卸载，没有开关就等于把过程藏死。这类轮
+  // 改成「默认展开」而不是写用户覆盖——覆盖是永久的，开关又不在了，用户再也
+  // 撤不掉。
+  // 只在整条线程空闲后做：线程级 isRunning 有空窗（排队准备段、上一轮中止的
+  // 收尾），空窗里「算不出耗时 + 已结束」会同时成立，提前展开等于替这一轮
+  // 留下了不该有的展开态。
+  useEffect(() => {
+    if (threadRunning || running) return;
+    // 耗时回来之后摘要行也回来了，撤销「没开关」时的临时展开
+    if (durationMs !== undefined) {
+      clearTurnDefaultExpanded(scopedKey);
+      return;
+    }
+    if (!summary.hasProcess) return;
+    markTurnDefaultExpanded(scopedKey);
+  }, [threadRunning, running, durationMs, summary.hasProcess, scopedKey]);
+
   // 行面只放耗时（对齐 Codex 的「已工作 4 分 8 秒 ›」）；工具/文件计数挪到
-  // 悬停提示，信息不丢又不堆在行上。耗时缺失时统一退回「本轮过程」：权威
-  // 工时由 sidecar 的 turn_timing 行提供，缺失只说明旧转录/尚未收尾，不再用
-  // 「N 条较早消息」这种容易被当成消息条数的计数文案。
+  // 悬停提示，信息不丢又不堆在行上。算不出耗时（旧转录、台账缺打点）时整行
+  // 撤掉：留着「本轮过程」这种没信息量的兜底文案只会误导。
   const label =
-    durationMs !== undefined
-      ? t("chat.turnSummary.workedFor", { time: formatDuration(durationMs) })
-      : t("chat.turnSummary.processFallback");
+    durationMs === undefined
+      ? null
+      : t("chat.turnSummary.workedFor", { time: formatDuration(durationMs) });
   const details: string[] = [];
   if (summary.toolCount > 0) details.push(t("chat.turnSummary.toolsCount", { count: summary.toolCount }));
   if (summary.fileCount > 0) details.push(t("chat.turnSummary.filesCount", { count: summary.fileCount }));
@@ -272,25 +296,27 @@ const TurnWorkSummary: FC<{
     ...details,
   ].join(t("chat.turnSummary.titleJoin"));
 
-  // 运行中的折叠箭头只在轮中真有独立消息时才有语义（compaction/bashExecution
-  // 等旁支行投影成独立 assistant 消息、包在 TurnProcess 里可收可开）。pi 投影
-  // 把一轮的 assistant+toolResult 合并成一条消息：过程正整条实时渲染（TurnSlot
-  // 只在轮次结束后才拆「过程+回答」），箭头无处可作用，点击还会悄悄写下折叠
-  // 覆盖、收尾后这轮被意外展开——这种时候渲染成纯进度行，无箭头不可点。
-  const hasMidTurnMessages = summary.messageCount > 2;
-  // 首 token 前只有「连接中」：大折叠行不占位，避免两个 loading 叠在一起。
+  // 运行中一律是纯进度行：不带箭头、不可点。
+  // 这一轮的「过程面」要等轮结束才拆出来（pi 投影把 assistant+toolResult 合在
+  // 一条消息里实时渲染），此刻没有任何东西可收；给箭头就是「点了没反应」的
+  // 假开关（2026-12-13 反馈）。轮中确实有旁支消息时也没必要为它单开一个开关：
+  // 收起来的观感收益远小于「有箭头却没反应」的困惑。
+  // 首 token 前只有「连接中」：这行也不占位，避免两个 loading 叠在一起。
   // 内容一出现摘要行再出现，计时台账也在内容出现时才开始打点。
-  if (running && !hasMidTurnMessages && !summary.hasContent) return null;
-  if (running && !hasMidTurnMessages) {
+  if (running && !summary.hasContent) return null;
+  if (running) {
     return (
       <div
         data-slot="aui_turn-summary"
-        className="relative mx-auto -mt-3 w-full max-w-(--thread-max-width) px-2 pb-3"
+        // 运行态这行后面通常紧跟思考/工具块：去掉 pb-3，否则「组内 gap-6(24px)
+        // + 本行 pb-3(12px) + 下一块的自身间距」三份叠在一起，观感上就是一条
+        // 空得莫名其妙的缝（2026-12-13 反馈）。收起态那条摘要行仍保留 pb-3，
+        // 因为它是这一轮的视觉结尾，需要和下面的回答拉开。
+        className="relative mx-auto -mt-3 w-full max-w-(--thread-max-width) px-2"
       >
         <div className="text-muted-foreground flex w-fit cursor-default items-center gap-1.5 rounded-md py-0.5 text-sm">
           <LiveElapsed running startedAt={startedAt} />
         </div>
-        <TurnRule running />
       </div>
     );
   }
@@ -299,6 +325,8 @@ const TurnWorkSummary: FC<{
   // 时占位——纯聊天轮（无思考、无工具）过程面是空的，耗时再准也留不下内容，
   // 那就整行撤掉，而不是留一个点开空白的开关等用户刷新页面
   if (!running && !summary.hasProcess) return null;
+  // 有过程但算不出工时：同样不占位（没有可显示的内容，箭头点开也没有新信息）
+  if (!running && durationMs === undefined) return null;
 
   return (
     <div
@@ -317,11 +345,7 @@ const TurnWorkSummary: FC<{
           "focus-visible:ring-ring focus-visible:ring-2 focus-visible:outline-none",
         )}
       >
-        {running ? (
-          <LiveElapsed running startedAt={startedAt} />
-        ) : (
-          <span className="tabular-nums">{label}</span>
-        )}
+        <span className="tabular-nums">{label}</span>
         {/* 收起时右指、展开时下指：与过程区的高度动画同一时长/缓动（reasoning 同款） */}
         <ChevronDownIcon
           className={cn(
@@ -332,7 +356,6 @@ const TurnWorkSummary: FC<{
           aria-hidden
         />
       </button>
-      <TurnRule running={running} />
     </div>
   );
 };
