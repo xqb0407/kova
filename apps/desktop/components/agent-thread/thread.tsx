@@ -311,8 +311,14 @@ export const Thread = memo(function Thread({
         // 外观设置「对话宽度」由 ui-prefs 内联 --chat-width（rem 上限，100% = 平铺）；
         // 回退值是设置页的默认档 52.5rem（840px），改这里即改默认宽度
         ["--thread-max-width" as string]: "var(--chat-width, 52.5rem)",
+        // 输入卡族（卡片/队列条/目标条/分享条/编辑框）共用的磨砂底：74% 底色薄纱 +
+        // 各自 backdrop-blur（Codex 那一路：白玻璃本身几乎不染色，靠模糊 + 细描边 +
+        // 一层软投影把卡片"抬"起来）。
+        // 别掺前景色调灰——试过 7%/5.5%，都会把卡片压成一块灰板，不像玻璃。
+        // 透过率留在 ~26%：太实（85%）卡下正文透不出来，太透（>45%）正文轮廓
+        // 会重新显出来、和输入内容打架。
         ["--composer-bg" as string]:
-          "color-mix(in oklab, var(--color-background) 85%, transparent)",
+          "color-mix(in oklab, var(--color-background) 74%, transparent)",
         // 输入卡圆角对齐 agy 的 24px（比外观设置里的 --radius-xl 大一档）；
         // 队列条 / 底栏灰带 / 编辑输入框共用此变量，一起跟着变圆
         ["--composer-radius" as string]: "24px",
