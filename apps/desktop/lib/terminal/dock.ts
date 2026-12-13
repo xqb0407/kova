@@ -3,12 +3,28 @@
 import { useSyncExternalStore } from "react";
 import { isDesktop } from "@/lib/desktop-env";
 import {
+  commandInputForPty,
   ensureShellTabBridge,
   isShellCapacityFull,
   registerShellDock,
   spawnShellSession,
   sweepUnboundShells,
+  writeShellInput,
 } from "@/lib/shell";
+import {
+  closeTerminalPane,
+  countTerminalPanes,
+  createTerminalPane,
+  findTerminalPane,
+  firstTerminalPane,
+  normalizeTerminalPaneNode,
+  setTerminalPaneSession,
+  setTerminalSplitRatio,
+  splitTerminalPane,
+  terminalPaneSessionIds,
+  type TerminalPaneNode,
+  type TerminalSplitDirection,
+} from "@/lib/terminal/layout";
 
 /**
  * 底部终端坞（VSCode 集成终端形态）：聊天列卡片底缘一条可拖高的横条，
@@ -31,10 +47,14 @@ import {
 
 export type DockTab = {
   id: string;
-  /** 绑定的终端会话 id（lib/shell.ts）；悬空 = 会话已随刷新消失 */
+  /** 首个窗格的终端会话 id（兼容旧入口）；窗格树为准 */
   sessionId: string | null;
   /** 标签名：cwd 目录名起底，shell 上报 OSC 标题后跟随（切目录即变） */
   title: string;
+  /** 一个标签内的终端窗格树（可左右/上下分屏） */
+  panes?: TerminalPaneNode;
+  /** 当前聚焦窗格 id */
+  activePaneId?: string;
 };
 
 type DockState = {
@@ -85,11 +105,25 @@ function load(): void {
               !!t && typeof t.id === "string" && typeof t.title === "string",
           )
           .slice(0, MAX_DOCK_TABS)
-          .map((t) => ({
-            id: t.id,
-            title: t.title,
-            sessionId: typeof t.sessionId === "string" ? t.sessionId : null,
-          }))
+          .map((t) => {
+            const panes =
+              normalizeTerminalPaneNode(t.panes) ??
+              createTerminalPane(
+                typeof t.sessionId === "string" ? t.sessionId : null,
+              );
+            const active =
+              findTerminalPane(panes, t.activePaneId) ??
+              firstTerminalPane(panes);
+            return {
+              id: t.id,
+              title: t.title,
+              sessionId:
+                firstTerminalPane(panes).sessionId ??
+                (typeof t.sessionId === "string" ? t.sessionId : null),
+              panes,
+              activePaneId: active.id,
+            };
+          })
       : [];
     state = {
       open: parsed.open === true && tabs.length > 0,
@@ -245,26 +279,50 @@ function updateDockTab(id: string, patch: Partial<DockTab>): void {
   commit();
 }
 
+/** 坞内是否还能再开一个标签（会话池/坞标签上限都会拒绝） */
+export function canOpenDockTab(): boolean {
+  ensureHydrated();
+  return state.tabs.length < MAX_DOCK_TABS;
+}
+
 /**
  * 新开一个坞内终端：标签即刻落地（视口先渲染加载态），异步拉起会话后
- * 回绑标题。返回标签 id；非桌面端/已达上限（坞限额或会话池上限）返回 null。
+ * 回绑标题。initialCommand：快捷命令等入口用，拉起完成后写入并回车。
+ * 返回标签 id；非桌面端/已达上限（坞限额或会话池上限）返回 null。
  */
-export function newDockTerminal(): string | null {
+export function newDockTerminal(
+  options: { initialCommand?: string } = {},
+): string | null {
   ensureHydrated();
   if (!isDesktop() || isShellCapacityFull()) return null;
   if (state.tabs.length >= MAX_DOCK_TABS) return null;
   ensureShellTabBridge();
   const tabId = crypto.randomUUID();
   const sessionId = crypto.randomUUID();
+  const pane = createTerminalPane(sessionId);
   state = {
     open: true,
     height: state.height,
-    tabs: [...state.tabs, { id: tabId, sessionId, title: "终端" }],
+    tabs: [
+      ...state.tabs,
+      {
+        id: tabId,
+        sessionId,
+        title: "终端",
+        panes: pane,
+        activePaneId: pane.id,
+      },
+    ],
     activeId: tabId,
   };
   commit();
-  void spawnShellSession(sessionId, tabId, "dock")
-    .then((s) => claimDockTitle(tabId, s.title))
+  void spawnShellSession(sessionId, tabId, "dock", pane.id)
+    .then((s) => {
+      claimDockTitle(tabId, s.title);
+      if (options.initialCommand?.trim()) {
+        writeShellInput(s.id, commandInputForPty(options.initialCommand));
+      }
+    })
     .catch(() => {
       // 连 xterm 都没加载起来：不留空标签（期间用户已关则 no-op）
       removeDockTab(tabId);
@@ -278,18 +336,122 @@ function claimDockTitle(tabId: string, title: string): void {
     updateDockTab(tabId, { title });
 }
 
-/** 重启标签的会话（刷新后悬空、进程退出后重开、启动失败重试） */
+/** 重启标签的会话（刷新后悬空、进程退出后重开、启动失败重试）。
+ * 旧入口只重启首个窗格；分屏视图按窗格调用 restartDockPane。 */
 export function restartDockTerminal(tabId: string): void {
   ensureHydrated();
   if (!isDesktop() || isShellCapacityFull()) return;
-  if (!state.tabs.some((t) => t.id === tabId)) return;
+  const tab = state.tabs.find((t) => t.id === tabId);
+  if (!tab) return;
+  const pane =
+    tab.panes
+      ? firstTerminalPane(tab.panes)
+      : createTerminalPane(tab.sessionId);
+  restartDockPane(tabId, pane.id);
+}
+
+/** 重启指定窗格：只把该 leaf 的 sessionId 换新，其余窗格不动 */
+export function restartDockPane(tabId: string, paneId: string): void {
+  ensureHydrated();
+  if (!isDesktop() || isShellCapacityFull()) return;
+  const tab = state.tabs.find((t) => t.id === tabId);
+  if (!tab) return;
+  // 旧存档没有 panes：用首个 leaf 补上再重启（也是迁移后的兜底）
+  const panes = tab.panes ?? createTerminalPane(tab.sessionId);
+  const targetId = tab.panes ? paneId : firstTerminalPane(panes).id;
+  if (!findTerminalPane(panes, targetId)) return;
   ensureShellTabBridge();
   const sessionId = crypto.randomUUID();
-  updateDockTab(tabId, { sessionId, title: "终端" });
-  void spawnShellSession(sessionId, tabId, "dock")
+  const nextPanes = setTerminalPaneSession(panes, targetId, sessionId);
+  updateDockTab(tabId, {
+    panes: nextPanes,
+    activePaneId: targetId,
+    sessionId: firstTerminalPane(nextPanes).sessionId ?? null,
+    title: "终端",
+  });
+  void spawnShellSession(sessionId, tabId, "dock", targetId)
     .then((s) => claimDockTitle(tabId, s.title))
-    // 拉起失败（动态导入炸了）：标签停在悬空态，出"重新启动"卡，吞掉即可
+    // 拉起失败（动态导入炸了）：标签停在悬空态，出“重新启动”卡，吞掉即可
     .catch(() => {});
+}
+
+/** 聚焦某个窗格（点击视口/分屏后调用） */
+export function setActiveDockPane(tabId: string, paneId: string): void {
+  ensureHydrated();
+  const tab = state.tabs.find((t) => t.id === tabId);
+  if (!tab?.panes || !findTerminalPane(tab.panes, paneId)) return;
+  if (tab.activePaneId === paneId) return;
+  updateDockTab(tabId, { activePaneId: paneId });
+}
+
+/**
+ * 左右/上下分屏：在目标窗格后插一个新 leaf，拉起新会话并聚焦。
+ * 达到会话池上限/目标不存在返回 null。
+ */
+export function splitDockPane(
+  tabId: string,
+  paneId: string,
+  direction: TerminalSplitDirection,
+): string | null {
+  ensureHydrated();
+  if (!isDesktop() || isShellCapacityFull()) return null;
+  const tab = state.tabs.find((t) => t.id === tabId);
+  if (!tab) return null;
+  const panes = tab.panes ?? createTerminalPane(tab.sessionId);
+  const target = findTerminalPane(panes, paneId);
+  if (!target) return null;
+  ensureShellTabBridge();
+  const sessionId = crypto.randomUUID();
+  const pane = createTerminalPane(sessionId);
+  const nextPanes = splitTerminalPane(panes, paneId, direction, pane);
+  updateDockTab(tabId, {
+    panes: nextPanes,
+    activePaneId: pane.id,
+    sessionId: firstTerminalPane(nextPanes).sessionId ?? null,
+  });
+  void spawnShellSession(sessionId, tabId, "dock", pane.id)
+    .then((s) => claimDockTitle(tabId, s.title))
+    .catch(() => closeDockPane(tabId, pane.id));
+  return pane.id;
+}
+
+/** 关闭指定窗格：父 split 折叠成兄弟；只剩一个窗格时关闭整个标签 */
+export function closeDockPane(tabId: string, paneId: string): void {
+  ensureHydrated();
+  const tab = state.tabs.find((t) => t.id === tabId);
+  if (!tab) return;
+  if (!tab.panes) {
+    removeDockTab(tabId);
+    return;
+  }
+  const panes = closeTerminalPane(tab.panes, paneId);
+  if (!panes) {
+    removeDockTab(tabId);
+    return;
+  }
+  const nextActive =
+    tab.activePaneId === paneId
+      ? firstTerminalPane(panes).id
+      : (tab.activePaneId ?? firstTerminalPane(panes).id);
+  updateDockTab(tabId, {
+    panes,
+    activePaneId: nextActive,
+    sessionId: firstTerminalPane(panes).sessionId ?? null,
+  });
+}
+
+/** 拖动分隔条落位：写回 split 比例 */
+export function resizeDockSplit(
+  tabId: string,
+  splitId: string,
+  ratio: number,
+): void {
+  ensureHydrated();
+  const tab = state.tabs.find((t) => t.id === tabId);
+  if (!tab?.panes) return;
+  const panes = setTerminalSplitRatio(tab.panes, splitId, ratio);
+  if (panes === tab.panes) return;
+  updateDockTab(tabId, { panes });
 }
 
 /**
@@ -332,9 +494,26 @@ export function closeAllDockTabs(): void {
 registerShellDock({
   boundSessionIds: () => {
     const ids: string[] = [];
-    for (const t of state.tabs) if (t.sessionId) ids.push(t.sessionId);
+    for (const t of state.tabs) {
+      if (t.panes) ids.push(...terminalPaneSessionIds(t.panes));
+      else if (t.sessionId) ids.push(t.sessionId);
+    }
     return ids;
   },
-  setTitle: (tabId, title) => updateDockTab(tabId, { title }),
+  setTitle: (tabId, title, paneId) => {
+    const tab = state.tabs.find((t) => t.id === tabId);
+    if (!tab) return;
+    // 多窗格时标题只跟当前聚焦窗格；后台窗格的 OSC 变化不改标签名
+    if (
+      paneId &&
+      tab.panes &&
+      countTerminalPanes(tab.panes) > 1 &&
+      tab.activePaneId !== paneId
+    ) {
+      return;
+    }
+    updateDockTab(tabId, { title });
+  },
+  closePane: (tabId, paneId) => closeDockPane(tabId, paneId),
   closeTab: (tabId) => removeDockTab(tabId),
 });
