@@ -3,7 +3,7 @@
 import { useSyncExternalStore } from "react";
 import { Channel, invoke } from "@/desktop-bridge/core";
 import type { FitAddon } from "@xterm/addon-fit";
-import type { ITheme, Terminal } from "@xterm/xterm";
+import type { Terminal } from "@xterm/xterm";
 import { isDesktop, isMacPlatform } from "@/lib/desktop-env";
 import { getUiPrefs, subscribeUiPrefs } from "@/lib/settings/ui-prefs";
 import { resolveFonts } from "@/lib/theme/palette";
@@ -14,12 +14,27 @@ import {
 } from "@/lib/workspace/remote-projects";
 import { attachTerminalClipboardKeys } from "@/lib/terminal/clipboard";
 import {
+  resolveTerminalTheme,
+  subscribeTerminalTheme,
+} from "@/lib/terminal/theme";
+import {
+  closeTerminalPane,
+  countTerminalPanes,
+  createTerminalPane,
+  findTerminalPane,
+  firstTerminalPane,
+  setTerminalPaneSession,
+  setTerminalSplitRatio,
+  splitTerminalPane,
+  terminalPaneSessionIds,
+  type TerminalSplitDirection,
+} from "@/lib/terminal/layout";
+import {
   closePanelTabFor,
   getAllThreadTabs,
   getPanelTabsFor,
   openPanelTab,
   subscribePanelTabs,
-  updatePanelTab,
   updatePanelTabFor,
   type PanelTab,
 } from "@/lib/panels/panel-tabs";
@@ -68,6 +83,8 @@ export type ShellSession = {
   cwd: string | null;
   /** 所属标签 id（回写标题、进程退出关标签用），靶面由 surface 决定 */
   tabId: string | null;
+  /** 所属窗格 id（分屏后一个标签有多个会话；关闭/重启按窗格定靶） */
+  paneId: string | null;
   /** 标签所在入口面：标题回写与退出关标签按此分流 */
   surface: ShellSurface;
   terminal: Terminal;
@@ -91,8 +108,10 @@ export type ShellSession = {
 export type ShellDockHooks = {
   /** 坞内全部标签绑定的会话 id：桥回收判定的并集来源之一 */
   boundSessionIds(): Iterable<string>;
-  /** OSC 标题上报回写坞标签 */
-  setTitle(tabId: string, title: string): void;
+  /** OSC 标题上报回写坞标签（paneId 用于多窗格时只跟聚焦窗格） */
+  setTitle(tabId: string, title: string, paneId?: string): void;
+  /** 进程退出（或会话回收）关闭指定窗格 */
+  closePane(tabId: string, paneId: string): void;
   /** 进程退出（或会话回收）关闭坞标签 */
   closeTab(tabId: string): void;
 };
@@ -102,34 +121,6 @@ let dockHooks: ShellDockHooks | null = null;
 export function registerShellDock(hooks: ShellDockHooks): void {
   dockHooks = hooks;
 }
-
-// xterm 自带解析器只认 hex/rgb，无法消费主题的 oklch 变量 → 手挑等价色
-const SHELL_THEMES: Record<"dark" | "light", ITheme> = {
-  dark: {
-    background: "#18181b",
-    foreground: "#e4e4e7",
-    cursor: "#e4e4e7",
-    cursorAccent: "#18181b",
-    selectionBackground: "#3f3f46",
-  },
-  light: {
-    background: "#ffffff",
-    foreground: "#18181b",
-    cursor: "#18181b",
-    cursorAccent: "#ffffff",
-    selectionBackground: "#d4d4d8",
-    // 亮底下 ANSI 黑/白会隐身或刺眼，压成中灰；彩色 ANSI 维持默认
-    black: "#52525b",
-    white: "#3f3f46",
-    brightBlack: "#71717a",
-    brightWhite: "#3f3f46",
-  },
-};
-
-const currentShellTheme = (): ITheme =>
-  document.documentElement.classList.contains("dark")
-    ? SHELL_THEMES.dark
-    : SHELL_THEMES.light;
 
 let list: ShellSession[] = [];
 // useSyncExternalStore 快照必须引用稳定：仅在集合变化时重建
@@ -163,6 +154,21 @@ function terminalFont(): { fontFamily: string; fontSize: number } {
   });
 }
 
+// 终端配色变化（含 follow 模式下应用深浅切换）实时重刷所有活会话
+{
+  let appliedTheme = "";
+  subscribeTerminalTheme(() => {
+    const theme = resolveTerminalTheme();
+    const key = JSON.stringify(theme);
+    if (key === appliedTheme) return;
+    appliedTheme = key;
+    for (const session of list) {
+      if (session.disposed) continue;
+      session.terminal.options.theme = theme;
+    }
+  });
+}
+
 function commit(): void {
   snapshot = { list };
   for (const l of listeners) l();
@@ -187,18 +193,6 @@ export function findShell(id: string | undefined): ShellSession | null {
   return list.find((s) => s.id === id) ?? null;
 }
 
-// 主题切换实时重刷：.dark 类挂在 <html> 上（layout.tsx/ui-prefs 维护），
-// 观察同一个类，所有活会话立即换色
-if (typeof document !== "undefined") {
-  new MutationObserver(() => {
-    const theme = currentShellTheme();
-    for (const s of list) s.terminal.options.theme = theme;
-  }).observe(document.documentElement, {
-    attributes: true,
-    attributeFilter: ["class"],
-  });
-}
-
 // ---- 标签 ↔ 会话桥：标签（两个入口面）是会话生命周期的单一事实源 ----
 
 /**
@@ -210,8 +204,14 @@ if (typeof document !== "undefined") {
 export function sweepUnboundShells(): void {
   const bound = new Set<string>();
   for (const bucket of getAllThreadTabs()) {
-    for (const t of bucket.tabs)
-      if (t.type === "shell" && t.sessionId) bound.add(t.sessionId);
+    for (const t of bucket.tabs) {
+      if (t.type !== "shell") continue;
+      if (t.panes) {
+        for (const id of terminalPaneSessionIds(t.panes)) bound.add(id);
+      } else if (t.sessionId) {
+        bound.add(t.sessionId);
+      }
+    }
   }
   if (dockHooks) for (const id of dockHooks.boundSessionIds()) bound.add(id);
   for (const s of [...list]) if (!bound.has(s.id)) closeShell(s.id);
@@ -229,6 +229,28 @@ function tabOwnerThread(tabId: string): string | null {
     getAllThreadTabs().find((b) => b.tabs.some((t) => t.id === tabId))
       ?.threadId ?? null
   );
+}
+
+/** 面板终端 OSC 标题回写：多窗格时只跟当前聚焦窗格，后台窗格不抢标签名 */
+function updatePanelShellTitle(
+  tabId: string,
+  paneId: string | null,
+  title: string,
+): void {
+  const owner = tabOwnerThread(tabId);
+  if (!owner) return;
+  const tab = getPanelTabsFor(owner).tabs.find((t) => t.id === tabId);
+  if (!tab) return;
+  if (
+    paneId &&
+    tab.panes &&
+    tab.activePaneId &&
+    tab.activePaneId !== paneId &&
+    countTerminalPanes(tab.panes) > 1
+  ) {
+    return;
+  }
+  updatePanelTabFor(owner, tabId, { title });
 }
 
 let bridgeInstalled = false;
@@ -277,6 +299,7 @@ async function spawnShell(
   id: string,
   tabId: string,
   surface: ShellSurface,
+  paneId: string | null,
 ): Promise<ShellSession> {
   const [{ Terminal }, { FitAddon }] = await Promise.all([
     import("@xterm/xterm"),
@@ -290,7 +313,7 @@ async function spawnShell(
     lineHeight: 1.15,
     cursorBlink: true,
     scrollback: 5000,
-    theme: currentShellTheme(),
+    theme: resolveTerminalTheme(),
   });
   const fit = new FitAddon();
   terminal.loadAddon(fit);
@@ -306,6 +329,7 @@ async function spawnShell(
     title: nextSessionTitle((cwd ? pathBasename(cwd) : "") || "主目录"),
     cwd,
     tabId,
+    paneId,
     surface,
     terminal,
     fit,
@@ -335,11 +359,10 @@ async function spawnShell(
     session.title = next;
     commit();
     if (surface === "dock") {
-      dockHooks?.setTitle(tabId, next);
+      dockHooks?.setTitle(tabId, next, paneId ?? undefined);
       return;
     }
-    const owner = tabOwnerThread(tabId);
-    if (owner) updatePanelTabFor(owner, tabId, { title: next });
+    updatePanelShellTitle(tabId, paneId, next);
   });
   // 远程项目：本地 cwd 是远端路径，pty 会在本地 spawn 失败（Windows 上
   // 直接 error 268）——改开 SSH 交互会话，cwd 不再下传
@@ -357,10 +380,18 @@ async function spawnShell(
       // 靶面按 surface 分流：面板面按属主桶关闭（后台会话的进程退出不得
       // 关掉显示会话里的标签），坞面直接交出坞模块。
       if (session.tabId) {
-        if (session.surface === "dock") dockHooks?.closeTab(session.tabId);
-        else {
+        if (session.surface === "dock") {
+          if (session.paneId) dockHooks?.closePane(session.tabId, session.paneId);
+          else dockHooks?.closeTab(session.tabId);
+        } else {
           const owner = tabOwnerThread(session.tabId);
-          if (owner) closePanelTabFor(owner, session.tabId);
+          if (owner) {
+            if (session.paneId) {
+              closePanelShellPaneFor(owner, session.tabId, session.paneId);
+            } else {
+              closePanelTabFor(owner, session.tabId);
+            }
+          }
         }
       }
       return;
@@ -395,10 +426,11 @@ export async function spawnShellSession(
   id: string,
   tabId: string,
   surface: ShellSurface,
+  paneId: string | null = null,
 ): Promise<ShellSession> {
   pendingIds.add(id);
   try {
-    return await spawnShell(id, tabId, surface);
+    return await spawnShell(id, tabId, surface, paneId);
   } finally {
     pendingIds.delete(id);
     sweepUnboundShells();
@@ -414,14 +446,26 @@ function claimTabTitle(tabId: string, title: string): void {
   if (cur && cur.title === "终端") updatePanelTabFor(owner, tabId, { title });
 }
 
-/** 新开一个终端标签：标签即刻落地（视图先渲染加载态），异步拉起会话后回绑标题 */
-export function newTerminalTab(): void {
+/** 新开一个终端标签：标签即刻落地（视图先渲染加载态），异步拉起会话后回绑标题。
+ * initialCommand：Action 等入口用，拉起完成后把命令写入交互 shell 并回车。 */
+export function newTerminalTab(options: { initialCommand?: string } = {}): void {
   if (!isDesktop() || isShellCapacityFull()) return;
   ensureShellTabBridge();
   const id = crypto.randomUUID();
-  const tabId = openPanelTab("shell", { sessionId: id, title: "终端" });
-  void spawnShellSession(id, tabId, "panel")
-    .then((s) => claimTabTitle(tabId, s.title))
+  const pane = createTerminalPane(id);
+  const tabId = openPanelTab("shell", {
+    sessionId: id,
+    title: "终端",
+    panes: pane,
+    activePaneId: pane.id,
+  });
+  void spawnShellSession(id, tabId, "panel", pane.id)
+    .then((s) => {
+      claimTabTitle(tabId, s.title);
+      if (options.initialCommand?.trim()) {
+        writeShellInput(s.id, commandInputForPty(options.initialCommand));
+      }
+    })
     .catch(() => {
       // 连 xterm 都没加载起来：不留空标签（期间用户已关则反查落空 no-op）
       const owner = tabOwnerThread(tabId);
@@ -429,20 +473,155 @@ export function newTerminalTab(): void {
     });
 }
 
+/** 把命令正文转换成 PTY 输入：多行按回车逐行执行，结尾补一个 Enter。
+ * 终端发送的是 \r（xterm 的 Enter），不是 \n；转换后用户在命令里写的
+ * 多行脚本与手打效果一致。 */
+export function commandInputForPty(command: string): string {
+  const text = command.replace(/\r\n?/g, "\n").replace(/\n/g, "\r").replace(/\r+$/u, "");
+  return `${text}\r`;
+}
+
+/** 向已拉起的终端会话写入输入（Action 执行用）。
+ * 返回 false = 会话不存在/已退出；调用方按失败处理，不静默吞掉。 */
+export function writeShellInput(id: string | null | undefined, data: string): boolean {
+  if (!id) return false;
+  const session = list.find((s) => s.id === id);
+  if (!session || session.disposed || !session.alive) return false;
+  void invoke("pty_write", { id, data }).catch(() => {});
+  return true;
+}
+
+/** 按标签 id 反查属主桶里的 shell 标签（分屏操作共用） */
+function panelShellTab(
+  tabId: string,
+): { owner: string; tab: PanelTab } | null {
+  const owner = tabOwnerThread(tabId);
+  if (!owner) return null;
+  const tab = getPanelTabsFor(owner).tabs.find((t) => t.id === tabId);
+  return tab?.type === "shell" ? { owner, tab } : null;
+}
+
 /**
  * 重启标签的会话（进程退出后重开、刷新恢复、启动失败重试）。
- * 直接把标签指向新会话 id：旧会话若还滞留在 store 里（死壳缓冲），
- * 本次 updatePanelTab 的提交即被桥回收，无需手动杀。
+ * 旧入口只重启首个窗格；分屏视图按窗格调用 restartPanelShellPane。
  */
 export function restartShellTab(tab: PanelTab): void {
   if (!isDesktop() || isShellCapacityFull()) return;
+  const current = panelShellTab(tab.id)?.tab ?? tab;
+  const pane = current.panes
+    ? firstTerminalPane(current.panes)
+    : createTerminalPane(current.sessionId ?? null);
+  restartPanelShellPane(current, pane.id);
+}
+
+/** 重启指定窗格：只替换该 leaf 的会话 id，其余窗格不动 */
+export function restartPanelShellPane(tab: PanelTab, paneId: string): void {
+  if (!isDesktop() || isShellCapacityFull()) return;
+  // 以 store 为准而不是调用方闭包里的 tab 快照：分屏/关窗格后旧闭包可能
+  // 指向被替换前的树，直接拿它回写会丢掉后来新增的窗格。
+  const found = panelShellTab(tab.id);
+  if (!found) return;
+  const current = found.tab;
+  const panes = current.panes ?? createTerminalPane(current.sessionId ?? null);
+  const targetId = current.panes ? paneId : firstTerminalPane(panes).id;
+  if (!findTerminalPane(panes, targetId)) return;
   ensureShellTabBridge();
-  const id = crypto.randomUUID();
-  updatePanelTab(tab.id, { sessionId: id, title: "终端" });
-  void spawnShellSession(id, tab.id, "panel")
-    .then((s) => claimTabTitle(tab.id, s.title))
+  const sessionId = crypto.randomUUID();
+  const nextPanes = setTerminalPaneSession(panes, targetId, sessionId);
+  updatePanelTabFor(found.owner, current.id, {
+    panes: nextPanes,
+    activePaneId: targetId,
+    sessionId: firstTerminalPane(nextPanes).sessionId ?? current.sessionId,
+    title: "终端",
+  });
+  void spawnShellSession(sessionId, current.id, "panel", targetId)
+    .then((s) => claimTabTitle(current.id, s.title))
     // 拉起失败（动态导入炸了）：标签停在 sessionId 悬空态,出“重新启动”卡,吞掉即可
     .catch(() => {});
+}
+
+/** 聚焦某个窗格（点击视口/分屏后调用） */
+export function setPanelShellActivePane(tabId: string, paneId: string): void {
+  const found = panelShellTab(tabId);
+  if (!found?.tab.panes || !findTerminalPane(found.tab.panes, paneId)) return;
+  if (found.tab.activePaneId === paneId) return;
+  updatePanelTabFor(found.owner, tabId, { activePaneId: paneId });
+}
+
+/**
+ * 面板终端左右/上下分屏：在目标窗格后插新 leaf，拉起新会话并聚焦。
+ * 达到会话池上限/目标不存在返回 null。
+ */
+export function splitPanelTerminal(
+  tabId: string,
+  paneId: string,
+  direction: TerminalSplitDirection,
+): string | null {
+  if (!isDesktop() || isShellCapacityFull()) return null;
+  const found = panelShellTab(tabId);
+  if (!found) return null;
+  const panes = found.tab.panes ?? createTerminalPane(found.tab.sessionId ?? null);
+  if (!findTerminalPane(panes, paneId)) return null;
+  ensureShellTabBridge();
+  const sessionId = crypto.randomUUID();
+  const pane = createTerminalPane(sessionId);
+  const nextPanes = splitTerminalPane(panes, paneId, direction, pane);
+  updatePanelTabFor(found.owner, tabId, {
+    panes: nextPanes,
+    activePaneId: pane.id,
+    sessionId: firstTerminalPane(nextPanes).sessionId ?? found.tab.sessionId,
+  });
+  void spawnShellSession(sessionId, tabId, "panel", pane.id)
+    .then((s) => claimTabTitle(tabId, s.title))
+    .catch(() => closePanelShellPaneFor(found.owner, tabId, pane.id));
+  return pane.id;
+}
+
+/** 关闭指定窗格：父 split 折叠成兄弟；只剩一个窗格时关闭整个标签 */
+export function closePanelShellPaneFor(
+  threadId: string,
+  tabId: string,
+  paneId: string,
+): void {
+  const tab = getPanelTabsFor(threadId).tabs.find((t) => t.id === tabId);
+  if (!tab || tab.type !== "shell") return;
+  if (!tab.panes) {
+    closePanelTabFor(threadId, tabId);
+    return;
+  }
+  const panes = closeTerminalPane(tab.panes, paneId);
+  if (!panes) {
+    closePanelTabFor(threadId, tabId);
+    return;
+  }
+  const nextActive =
+    tab.activePaneId === paneId
+      ? firstTerminalPane(panes).id
+      : (tab.activePaneId ?? firstTerminalPane(panes).id);
+  updatePanelTabFor(threadId, tabId, {
+    panes,
+    activePaneId: nextActive,
+    sessionId: firstTerminalPane(panes).sessionId ?? undefined,
+  });
+}
+
+/** 当前显示的 shell 标签关窗格（工具条 X / 进程退出兜底） */
+export function closePanelShellPane(tabId: string, paneId: string): void {
+  const owner = tabOwnerThread(tabId);
+  if (owner) closePanelShellPaneFor(owner, tabId, paneId);
+}
+
+/** 拖动分隔条落位：写回 split 比例 */
+export function resizePanelShellSplit(
+  tabId: string,
+  splitId: string,
+  ratio: number,
+): void {
+  const found = panelShellTab(tabId);
+  if (!found?.tab.panes) return;
+  const panes = setTerminalSplitRatio(found.tab.panes, splitId, ratio);
+  if (panes === found.tab.panes) return;
+  updatePanelTabFor(found.owner, tabId, { panes });
 }
 
 /** 杀壳 + dispose xterm + 摘除宿主（幂等；正常由桥在标签关闭时调用） */
