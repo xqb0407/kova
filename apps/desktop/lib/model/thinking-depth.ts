@@ -13,7 +13,7 @@ export function thinkingDepthZone(level: ThinkingLevel): number | undefined {
 
 /**
  * 思考深度滑杆的彗星强度：关闭档为 0，第二档起至少 0.25，随档位升高递增，
- * 最后一档为 1。滑块条数与渐变透明度都按这个值缩放。
+ * 最后一档为 1。云团与星点数量、渐变透明度都按这个值缩放。
  */
 export function thinkingCometLevel(shownIndex: number, levelCount: number): number {
   if (shownIndex <= 0 || levelCount <= 1) return 0;
