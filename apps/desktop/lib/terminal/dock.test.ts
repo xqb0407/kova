@@ -53,6 +53,7 @@ mock.module("@/lib/shell", () => ({
     writes.push({ id, data });
     return true;
   },
+  waitShellReady: async () => true,
   spawnShellSession: (
     id: string,
     tabId: string,

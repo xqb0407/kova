@@ -9,6 +9,7 @@ import {
   registerShellDock,
   spawnShellSession,
   sweepUnboundShells,
+  waitShellReady,
   writeShellInput,
 } from "@/lib/shell";
 import {
@@ -317,9 +318,10 @@ export function newDockTerminal(
   };
   commit();
   void spawnShellSession(sessionId, tabId, "dock", pane.id)
-    .then((s) => {
+    .then(async (s) => {
       claimDockTitle(tabId, s.title);
       if (options.initialCommand?.trim()) {
+        await waitShellReady(s.id);
         writeShellInput(s.id, commandInputForPty(options.initialCommand));
       }
     })
