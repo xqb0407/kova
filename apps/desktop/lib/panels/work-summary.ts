@@ -1,0 +1,98 @@
+import type { PartState } from "@assistant-ui/react";
+import { toolCategory } from "@/lib/tools/tool-category";
+import { toolFilePath } from "./message-turns";
+
+/**
+ * 不在过程块里逐条渲染的工具：todo 的进度在右侧面板「计划」标签呈现，
+ * code_review_comment 有自己的留痕位置。挂出来只是倾倒原始 JSON 噪音。
+ */
+export const HIDDEN_TOOL_NAMES = new Set(["todo", "code_review_comment"]);
+
+/**
+ * 工作块的类别汇总：父层已订阅 message.parts，顺着 GroupedParts 给的 indices
+ * 算一次传下去——块内不再各挂一个 useAuiState（流式期间每 token 的 store
+ * 订阅数从「组数」降到 0）。
+ *
+ * 用具名字段而不是拼接串：字段是跨渲染边界的契约，拼接串一旦两侧少改一处就
+ * 会静默错位（组头显示别人的计数或 NaN）。
+ *
+ * 口径：隐藏工具（见 {@link HIDDEN_TOOL_NAMES}）不计入；「改动文件」按
+ * file_path 去重（4 次编辑落在 2 个文件上显示 2），拿不到路径时退回调用次数。
+ */
+export type WorkSummary = {
+  inspect: number;
+  terminal: number;
+  /** run_code（PTC 代码模式）：不归命令，也不算「其他」 */
+  code: number;
+  /** 去重后的文件数 + 拿不到路径的调用次数（那几次无法去重，按次计） */
+  modify: number;
+  browser: number;
+  skill: number;
+  opened: number;
+  other: number;
+  thoughts: number;
+};
+
+export function packWorkSummary(
+  parts: readonly PartState[],
+  indices: readonly number[],
+): WorkSummary {
+  let inspect = 0;
+  let terminal = 0;
+  let code = 0;
+  /** 拿不到 file_path 的编辑调用（去重口径算不进集合，退化成调用次数） */
+  let noPathCalls = 0;
+  let browser = 0;
+  let skill = 0;
+  let opened = 0;
+  let other = 0;
+  let thoughts = 0;
+  const modifiedFiles = new Set<string>();
+
+  for (const i of indices) {
+    const p = parts[i];
+    if (!p) continue;
+    if (p.type === "reasoning") {
+      thoughts += 1;
+      continue;
+    }
+    if (p.type !== "tool-call") continue;
+    if (HIDDEN_TOOL_NAMES.has(p.toolName)) continue;
+    switch (toolCategory(p.toolName)) {
+      case "terminal":
+        terminal += 1;
+        break;
+      case "browser":
+        browser += 1;
+        break;
+      case "modify": {
+        const path = toolFilePath(p.args);
+        if (path) modifiedFiles.add(path);
+        else noPathCalls += 1;
+        break;
+      }
+      case "inspect":
+        inspect += 1;
+        break;
+      default:
+        // 兜底桶之前只有「已调用 N 个工具」，但它和整个块同义（块里全是工具
+        // 调用）——两类高频动作单列成可读的名字：加载技能、往面板里打开文件。
+        if (p.toolName === "use_skill") skill += 1;
+        else if (p.toolName === "open_file") opened += 1;
+        else if (p.toolName === "run_code") code += 1;
+        else other += 1;
+    }
+  }
+
+  return {
+    inspect,
+    terminal,
+    code,
+    modify: modifiedFiles.size + noPathCalls,
+    browser,
+    skill,
+    opened,
+    other,
+    thoughts,
+  };
+}

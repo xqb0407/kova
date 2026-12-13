@@ -84,7 +84,7 @@ import { openExternal } from "@/lib/external-link";
 import { fileChangeHunks, fileChangeStatsFor } from "@/lib/panels/panel-activity";
 import { parseWebSearchResults, type WebSearchItem } from "@/lib/pi/web-search";
 import { browserToolLabel, browserToolSummary } from "@/lib/tools/browser-tool-summary";
-import { toolCategory, type ToolCategory } from "./tool-category";
+import { toolCategory, type ToolCategory } from "@/lib/tools/tool-category";
 import { ImageGeneration } from "@/components/agents/image-generation";
 import { PanelFileDiff } from "@/components/code/panel-diff";
 import { SiteIcon } from "@/components/custom-ui/site-icon";
@@ -440,7 +440,7 @@ export const ToolRow: FC<ToolRowProps> = ({
   const metaSlot = showMeta ? (
     <span
       title={metaTitle}
-      className="text-muted-foreground min-w-14 shrink-0 text-right font-mono text-xs tabular-nums"
+      className="aui-tool-row-meta text-muted-foreground min-w-14 shrink-0 text-right font-mono text-xs tabular-nums"
     >
       {metaText}
     </span>
@@ -506,7 +506,7 @@ export const ToolRow: FC<ToolRowProps> = ({
     return (
       <Collapsible
         data-slot="aui_tool-row"
-        className="min-w-0 text-sm"
+        className="aui-tool-row min-w-0 text-sm"
         open={open}
         onOpenChange={(v) => setUserOpen(v)}
         style={{ "--animation-duration": "350ms" } as CSSProperties}
@@ -571,7 +571,7 @@ export const ToolRow: FC<ToolRowProps> = ({
   // 按钮撑到列宽之外（compact 档下所有行都走本分支，实测顶破消息列），
   // 必须显式 w-full 锁回容器宽，primary 的 truncate 才有边界可截
   return (
-    <div data-slot="aui_tool-row" className="min-w-0 text-sm">
+    <div data-slot="aui_tool-row" className="aui-tool-row min-w-0 text-sm">
       <div className="group/row flex min-w-0 items-center">
         {onOpenPanel ? (
           <button
