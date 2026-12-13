@@ -95,6 +95,9 @@ export type ShellSession = {
   alive: boolean;
   /** closeShell 后置真：拦截 onData/通道回写与标题上报的清理窗口竞态 */
   disposed: boolean;
+  /** shell 首次输出（提示符/启动横幅）后 resolve；快捷命令等它再写入，
+   *  避免在提示符就绪前打字出现重复回显 */
+  ready: Promise<void>;
   lastCols: number;
   lastRows: number;
 };
@@ -324,6 +327,16 @@ async function spawnShell(
   // h-full w-full(非 absolute):随视口容器的 padding 留出边距——绝对定位子元素
   // 对齐 padding box 会无视内边距;fit 量的是本元素 clientWidth/Height,天然扣除
   host.className = "h-full w-full";
+  let resolveReady!: () => void;
+  const ready = new Promise<void>((resolve) => {
+    resolveReady = resolve;
+  });
+  let readyDone = false;
+  const markReady = () => {
+    if (readyDone) return;
+    readyDone = true;
+    resolveReady();
+  };
   const session: ShellSession = {
     id,
     title: nextSessionTitle((cwd ? pathBasename(cwd) : "") || "主目录"),
@@ -337,6 +350,7 @@ async function spawnShell(
     opened: false,
     alive: true,
     disposed: false,
+    ready,
     lastCols: 0,
     lastRows: 0,
   };
@@ -372,6 +386,7 @@ async function spawnShell(
   channel.onmessage = (bytes) => {
     if (session.disposed) return;
     if (!bytes || bytes.length === 0) {
+      markReady();
       if (!session.alive) return;
       session.alive = false;
       commit();
@@ -396,6 +411,7 @@ async function spawnShell(
       }
       return;
     }
+    markReady();
     terminal.write(Uint8Array.from(bytes));
   };
   try {
@@ -409,6 +425,7 @@ async function spawnShell(
     });
   } catch (e) {
     // 启动失败不自动关标签：错误文本写进视口让用户看到原因,手动关标签重试
+    markReady();
     session.alive = false;
     terminal.write(`\r\n\x1b[31m终端启动失败: ${String(e)}\x1b[0m\r\n`);
     commit();
@@ -460,9 +477,10 @@ export function newTerminalTab(options: { initialCommand?: string } = {}): void 
     activePaneId: pane.id,
   });
   void spawnShellSession(id, tabId, "panel", pane.id)
-    .then((s) => {
+    .then(async (s) => {
       claimTabTitle(tabId, s.title);
       if (options.initialCommand?.trim()) {
+        await waitShellReady(s.id);
         writeShellInput(s.id, commandInputForPty(options.initialCommand));
       }
     })
@@ -489,6 +507,26 @@ export function writeShellInput(id: string | null | undefined, data: string): bo
   if (!session || session.disposed || !session.alive) return false;
   void invoke("pty_write", { id, data }).catch(() => {});
   return true;
+}
+
+/**
+ * 等 shell 首次输出后再写初始命令：刚 `pty_open` 成功时提示符可能还没
+ * ready，立刻 write 会让 zsh 把输入在提示符前后重复回显（实报）。
+ * 超时也放行（有些壳启动横幅/静默配置不产生首包）。
+ */
+export async function waitShellReady(
+  id: string,
+  timeoutMs = 1500,
+): Promise<boolean> {
+  const session = list.find((s) => s.id === id);
+  if (!session) return false;
+  await Promise.race([
+    session.ready,
+    new Promise<void>((resolve) => {
+      window.setTimeout(resolve, timeoutMs);
+    }),
+  ]);
+  return session.alive && !session.disposed;
 }
 
 /** 按标签 id 反查属主桶里的 shell 标签（分屏操作共用） */
