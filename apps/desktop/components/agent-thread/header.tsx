@@ -30,6 +30,7 @@ import {
 import { RenameTaskDialog } from "@/components/agent-thread/rename-task-dialog";
 import { openHandoffDialog } from "@/components/agent-thread/handoff-dialog";
 import { TerminalToggleButton } from "@/components/agent-thread/terminal-toggle-button";
+import { HeaderTerminalActions } from "@/components/agent-thread/header-terminal-actions";
 import { QuickViewToggleButton } from "@/components/agent-thread/quick-view-popover";
 import { OpenWithButton } from "@/components/files/open-with/open-with";
 import { usePanelActivity } from "@/lib/panels/panel-activity";
@@ -383,6 +384,7 @@ export const Header: FC<{
       {pageMode || searchOpen ? null : (
         <>
           <WorkspaceOpenWithButton />
+          <HeaderTerminalActions />
           <TerminalToggleButton />
           <QuickViewToggleButton />
           <PanelToggleSlot

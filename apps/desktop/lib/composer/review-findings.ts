@@ -36,6 +36,11 @@ type PartLike = {
   toolName?: string;
   toolCallId?: string;
   args?: unknown;
+  /** 增强态（message.parts）才有；内容态（message.content）没有 */
+  status?: { type?: string };
+  /** 投影给内容态 tool-call 的失败/直播标记（见 messageProjection.ts） */
+  isError?: boolean;
+  isPreliminary?: boolean;
 };
 
 type MessageLike = { content?: unknown };
@@ -84,9 +89,13 @@ function findingsFromToolCall(part: PartLike): ReviewFinding[] {
   if (part.type !== "tool-call" || part.toolName !== "code_review_comment") {
     return [];
   }
-  // 工具失败/不完整：args 可能只是半截，不作为 finding 展示
-  const status = (part as { status?: { type?: string } }).status;
-  if (status?.type === "incomplete") return [];
+  // 工具未落定：args 在流式期是部分解析（file/title 先到、body 后到），按
+  // finding 展示会让行内卡片与汇总卡边跑边长、半截文案闪变；失败/中止同理。
+  // 增强态（message.parts）有 status；内容态（message.content）没有，但投影
+  // 会带 isError/isPreliminary——汇总卡走的正是内容态，必须同时拒绝这两个，
+  // 不能只靠 status（否则这里是个空操作）。
+  if (part.isError === true || part.isPreliminary === true) return [];
+  if (part.status && part.status.type !== "complete") return [];
   const args =
     part.args && typeof part.args === "object"
       ? (part.args as Record<string, unknown>)
@@ -94,7 +103,10 @@ function findingsFromToolCall(part: PartLike): ReviewFinding[] {
   const path = typeof args.file === "string" ? args.file.trim() : "";
   const title = typeof args.title === "string" ? args.title.trim() : "";
   const body = typeof args.body === "string" ? args.body.trim() : "";
-  if (!path || (!title && !body)) return [];
+  // code_review_comment 的契约要求 file/title/body 三者齐全（见
+  // review-comment-tool.ts）；缺 body 的流式半截 args 在失败/中止后仍会
+  // 留在内容态里，按完整性兜底，不能拿“有标题就算”放行。
+  if (!path || !title || !body) return [];
   const startLine = readLine(args.startLine);
   const endLine = readLine(args.endLine) ?? startLine;
   const severity = readSeverity(args.severity);

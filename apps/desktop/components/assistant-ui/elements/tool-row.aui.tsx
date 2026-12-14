@@ -15,6 +15,8 @@ import {
 } from "react";
 import type { ToolCallMessagePartComponent } from "@assistant-ui/react";
 import { isResizing, onResizeSettled } from "@/lib/ui/resize-session";
+import { useScrollLock } from "@/hooks/use-scroll-lock";
+import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
 import { t } from "@/lib/i18n";
 import { McpAppDialog } from "./mcp-app-dialog";
 import { openMcpAppPanel } from "@/lib/panels/mcp-app-panel";
@@ -84,7 +86,7 @@ import { openExternal } from "@/lib/external-link";
 import { fileChangeHunks, fileChangeStatsFor } from "@/lib/panels/panel-activity";
 import { parseWebSearchResults, type WebSearchItem } from "@/lib/pi/web-search";
 import { browserToolLabel, browserToolSummary } from "@/lib/tools/browser-tool-summary";
-import { toolCategory, type ToolCategory } from "./tool-category";
+import { toolCategory, type ToolCategory } from "@/lib/tools/tool-category";
 import { ImageGeneration } from "@/components/agents/image-generation";
 import { PanelFileDiff } from "@/components/code/panel-diff";
 import { SiteIcon } from "@/components/custom-ui/site-icon";
@@ -296,9 +298,6 @@ export type ToolRowProps = {
   output?: string;
   /** 展开区内容覆写（edit/write 用 @pierre/diffs 视图替掉原始输出文本） */
   expandedContent?: ReactNode;
-  /** 运行中是否自动摊开（默认 true）。展开内容是静态信息的行（如 run_code
-   *  的脚本）可关掉：与非终端工具组一致，默认收起，点开才看。 */
-  autoOpenOnRun?: boolean;
   /** 展开内容顶部的命令行（终端用：`$ 完整命令`），与输出共用一个框 */
   expandedHeader?: ReactNode;
   /** 打开右侧面板；有输出时是行尾悬浮小按钮，无输出时整行即此动作 */
@@ -306,6 +305,9 @@ export type ToolRowProps = {
   /** false = 不显示耗时/token 元信息（如 Task 行已有子智能体自己的计时） */
   showMeta?: boolean;
 };
+
+/** 工具行展开/收起的高度动画时长；锁与点击闸共用 */
+const ROW_FOLD_ANIMATION_MS = 350;
 
 export const ToolRow: FC<ToolRowProps> = ({
   label,
@@ -322,12 +324,14 @@ export const ToolRow: FC<ToolRowProps> = ({
   failed,
   output,
   expandedContent,
-  autoOpenOnRun = true,
   expandedHeader,
   onOpenPanel,
   showMeta = true,
 }) => {
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
+  const foldRef = useRef<HTMLDivElement>(null);
+  const lockScroll = useScrollLock(foldRef, ROW_FOLD_ANIMATION_MS);
+  const allowToggle = useFoldToggleGuard(ROW_FOLD_ANIMATION_MS);
   // 统一由 assistant-message 分发处注入；无 meta 时（独立复用 ToolRow）为 null
   const meta = useToolCallMeta();
   const metaText = toolCallMetaText(meta);
@@ -342,24 +346,16 @@ export const ToolRow: FC<ToolRowProps> = ({
   const compact = appMode === "work" || askMode;
   const hasOutput = !compact && !!output;
   // 运行中的实时视口（终端）：命令行 + 已在流出的输出即时可看，且底部吸附跟最新
-  // 一行；行运行一结束自动收回，结束态另按 hasOutput 展开回看
+  // 一行
   const liveOutput =
     !compact && running === true && (!!expandedHeader || !!output);
   // 可展开 = 运行中有实时视口；或结束后有输出/自定义展开区（edit/write 的差异视图）
   const canExpand =
     liveOutput || hasOutput || (!compact && expandedContent != null);
-  // 运行中自动摊开：过程进行时把输出视口打开，运行结束自动收回；用户手动开合过
-  // 就以用户为准（对齐思考块的 streaming 语义）。
-  // autoArmed 是硬跳的解法：挂载即"该展开"（终端行随工具调用出现）时，先以收起
-  // 状态落一帧再翻 open——Base UI 对"挂载时就是开着"的面板会抑制高度动画
-  // （shouldPreventMountAnimation），直接就位是一帧内的硬跳（消息瞬间拉高）；
-  // 晚一帧（layout effect，绘制前完成，看不到收起帧）才拿到 0→内容高度的动画
-  const autoOpen = autoOpenOnRun && running === true && canExpand;
-  const [autoArmed, setAutoArmed] = useState(false);
-  useLayoutEffect(() => {
-    if (autoOpen && !autoArmed) setAutoArmed(true);
-  }, [autoOpen, autoArmed]);
-  const open = userOpen ?? (autoOpen && autoArmed);
+  // 默认不展开：运行中也不自动摊开，输出视口要用户点了才开（2026-12-13 反馈：
+  // 终端跑起来就把行撑开，长任务里整页被输出占满）。运行中可展开、点开即实时
+  // 跟随最新一行；开合之后由用户接管，运行状态切换不再改动它。
+  const open = userOpen ?? false;
   // 展开内容顶部已有 `$ 命令` 时，行上的命令文本收起（终端行展开后只剩「终端」+箭头）
   const hideTexts = open && !!expandedHeader;
 
@@ -440,7 +436,7 @@ export const ToolRow: FC<ToolRowProps> = ({
   const metaSlot = showMeta ? (
     <span
       title={metaTitle}
-      className="text-muted-foreground min-w-14 shrink-0 text-right font-mono text-xs tabular-nums"
+      className="aui-tool-row-meta text-muted-foreground min-w-14 shrink-0 text-right font-mono text-xs tabular-nums"
     >
       {metaText}
     </span>
@@ -505,13 +501,22 @@ export const ToolRow: FC<ToolRowProps> = ({
   if (canExpand)
     return (
       <Collapsible
+        ref={foldRef}
         data-slot="aui_tool-row"
-        className="min-w-0 text-sm"
+        className="aui-tool-row min-w-0 text-sm"
         open={open}
-        onOpenChange={(v) => setUserOpen(v)}
-        style={{ "--animation-duration": "350ms" } as CSSProperties}
+        onOpenChange={(v) => {
+          if (!allowToggle()) return;
+          lockScroll();
+          setUserOpen(v);
+        }}
+        style={
+          {
+            "--animation-duration": `${ROW_FOLD_ANIMATION_MS}ms`,
+          } as CSSProperties
+        }
       >
-        <div className="group/row flex min-w-0 items-center">
+        <div className="group/row flex w-fit max-w-full min-w-0 items-center">
           {/* 触发器样式对齐 reasoning 的 trigger：灰字 hover 变深、无背景色块、按压微缩放 */}
           <CollapsibleTrigger className="group/trigger text-muted-foreground hover:text-foreground flex min-w-0 flex-1 origin-left cursor-pointer items-center gap-2 py-1.5 text-sm transition-[color,scale] ">
             {content}
@@ -566,12 +571,14 @@ export const ToolRow: FC<ToolRowProps> = ({
     );
 
   // 无输出无预览（多为运行中）：有面板目标则整行开面板，否则纯展示行；
-  // 视觉同款 reasoning trigger。button 的 width:auto 是 fit-content（不像 div
-  // 那样撑满父容器），这里的父级是普通块盒，flex-1 无处生效——长命令会把
-  // 按钮撑到列宽之外（compact 档下所有行都走本分支，实测顶破消息列），
-  // 必须显式 w-full 锁回容器宽，primary 的 truncate 才有边界可截
+  // 视觉同款 reasoning trigger。行宽口径（对齐 reasoning 触发行）：w-fit
+  // 随内容、max-w-full 顶到消息列，self-start 不被父 flex 拉伸——短命令
+  // 不再独占一整行空白；primary 的 truncate 在 max-w-full 内仍有边界可截。
   return (
-    <div data-slot="aui_tool-row" className="min-w-0 text-sm">
+    <div
+      data-slot="aui_tool-row"
+      className="aui-tool-row w-fit max-w-full min-w-0 self-start text-sm"
+    >
       <div className="group/row flex min-w-0 items-center">
         {onOpenPanel ? (
           <button
@@ -606,6 +613,8 @@ const CommandHeaderBlock: FC<{ children: ReactNode }> = ({ children }) => {
   const [open, setOpen] = useState(false);
   const [clipped, setClipped] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  // 命令行的展开/收起同样是折叠，连续点击会反复改行高
+  const allowToggle = useFoldToggleGuard(200);
   useLayoutEffect(() => {
     if (open) return;
     const el = ref.current;
@@ -634,7 +643,10 @@ const CommandHeaderBlock: FC<{ children: ReactNode }> = ({ children }) => {
         <button
           type="button"
           aria-expanded={open}
-          onClick={() => setOpen((v) => !v)}
+          onClick={() => {
+            if (!allowToggle()) return;
+            setOpen((v) => !v);
+          }}
           className="text-muted-foreground hover:text-foreground mt-1 inline-flex cursor-pointer items-center gap-1 font-sans text-3xs transition-colors"
         >
           {open ? "收起命令" : "展开命令"}
@@ -2182,7 +2194,6 @@ const RunCodeToolUI: ToolCallMessagePartComponent = ({
       badge={<RunCodeStatusPips calls={calls} />}
       running={running}
       failed={failed}
-      autoOpenOnRun={false}
       expandedContent={
         <RunCodeExpanded
           code={code}

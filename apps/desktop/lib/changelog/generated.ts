@@ -4,6 +4,44 @@ import type { ChangelogEntry } from "./types";
 
 export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
   {
+    "version": "1.4.0",
+    "date": "2026-12-14",
+    "intro": null,
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "终端快捷命令：把常用命令保存成一条快捷命令（图标、名称、命令），全应用共享；顶栏下拉点选即在新底部终端执行，支持新增、编辑、删除与图标/配色选择",
+          "终端分屏与配色：左右/上下分屏、标签重排；配色支持跟随主题、浅色、深色与自定义四色（背景/前景/光标/选区），可一键重置",
+          "思考与相邻工具合并成工作块：一段连续的「思考 + 工具调用」只出一个折叠块，组头按真实发生的类别汇总（如「已查阅 4 项，已执行 3 命令」），纯思考段不再套外层折叠壳",
+          "思考深度滑杆改用 canvas 云气动画：fbm 噪声薄纱 + 稀疏星点，取主题色着色；减少动效时只绘制静态帧",
+          "发送后用户气泡瞬时钉顶：首条与第二条消息发出后立即把用户气泡钉在视口顶部；排队发送不提前登记，避免看门狗在排队期过期"
+        ]
+      },
+      {
+        "title": "Changed",
+        "items": [
+          "思考折叠态预览与耗时：预览按行滚动（同一行加字不滚、换行才滚），超长行截尾；收起主聊天也能显示「思考 · 持续 N 秒」；等待行改为「等待回复」；工具组按运行/完成双态文案并收紧行距；轮末状态行补贯穿线",
+          "折叠开合统一节流：全应用同时只允许一段折叠高度动画（动画时长 + 32ms），连续点击、跨折叠连点与自动收起不再叠加；回看旧轮次时折叠块在视口上方才补偿滚动位置，在视口内就地开合，流式收尾按可视内容判断，不再出现可见跳动",
+          "终端工具行运行中不再自动展开输出，点开后由用户接管；输出仍实时跟随最新一行",
+          "输入卡：有消息时使用磨砂底纱，空态改实心背景；聚焦只留光标提示，不再加深描边",
+          "交接会话标题统一加「（交接）」前缀，链式交接自动剥掉旧前缀，避免堆叠",
+          "轮次索引按结构复用：流式期间不再逐 token 重建索引，长会话输出更顺畅"
+        ]
+      },
+      {
+        "title": "Fixed",
+        "items": [
+          "审查汇总卡只收落定的工具调用：拒绝 isError/进行中与参数不全的调用；审批卡落在同轮其它切块时也不提前出卡",
+          "运行中的轮次摘要只显示进度行：去掉不可点的折叠箭头；算不出耗时时整行撤掉并临时默认展开，耗时能解析后再撤销",
+          "无会话编辑的检查点卡不再占消息流（未归属改动交给 Git 面板）；files=0 但有归属路径的卡保留并更新文案",
+          "终端在没有工作区时落在主目录，并等提示符出现后再执行快捷命令",
+          "轮结束后展开折叠块不再被滚动锁按住（空闲回看不再逐帧重写 scrollTop）"
+        ]
+      }
+    ]
+  },
+  {
     "version": "1.3.5",
     "date": "2026-12-12",
     "intro": null,
@@ -800,6 +838,44 @@ export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
 ];
 
 export const CHANGELOG_ENTRIES_EN: readonly ChangelogEntry[] = [
+  {
+    "version": "1.4.0",
+    "date": "2026-12-14",
+    "intro": null,
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "Terminal quick actions: save frequently used commands (icon, name, command) into a global list; pick one from the header dropdown to run it in a new bottom terminal, with add/edit/delete plus icon and color selection",
+          "Terminal split view and color themes: horizontal/vertical splits and tab rearrangement; themes follow the app, light, dark or a custom four-color palette (background, foreground, cursor, selection) with one-click reset",
+          "Work blocks: a continuous stretch of reasoning + tool calls folds into a single block whose header summarizes what actually happened (e.g. \"inspected 4, ran 3 commands\"); pure-reasoning stretches no longer get an extra wrapper",
+          "Thinking-depth slider uses a canvas cloud animation: an fbm noise veil and sparse stars tinted by the theme; reduced motion renders a static frame only",
+          "The user bubble pins to the top instantly after sending: the first and second messages pin immediately; queued sends are not armed early, so the watchdog cannot expire while the item waits in the queue"
+        ]
+      },
+      {
+        "title": "Changed",
+        "items": [
+          "Reasoning preview and timing: the collapsed preview scrolls by line (same-line appends do not scroll, new lines do) and very long lines are tail-truncated; \"Thought for N s\" is available even when the main chat is collapsed; the waiting row now reads \"Waiting for reply\"; tool-group labels switch between running and done wording with tighter spacing; the turn-end status row gets a full-width rule",
+          "Folding toggles are throttled globally: only one height animation at a time (duration + 32 ms), so repeated clicks, cross-fold clicks and automatic collapses cannot stack; when reviewing older turns, scrollTop is compensated only when the fold sits above the viewport, folds inside the viewport open in place, and stream completion is judged by visible content, so no visible jump",
+          "Terminal tool rows stay collapsed while running; opening them hands control to the user while output keeps following the latest line",
+          "Composer: frosted background once a conversation has messages, solid background on the empty state; focus only shows the caret and no longer darkens the outline",
+          "Handoff session titles get a \"(handoff)\" prefix; chained handoffs strip the old prefix instead of stacking",
+          "The turn index is reused by structure: streaming no longer rebuilds it per token, keeping long conversations responsive"
+        ]
+      },
+      {
+        "title": "Fixed",
+        "items": [
+          "The review summary card only collects settled tool calls: calls that errored, are still preliminary or lack file/title/body are rejected, and the card no longer appears early when an approval card lives in another part of the turn",
+          "Running turn summaries show only the progress row: the non-functional fold arrow is gone; when duration is unknown the row is removed and the turn is temporarily expanded, then restored once timing is available",
+          "Checkpoint cards with no session edits no longer take up the message stream (unattributed changes move to the Git panel); cards with owned paths keep their place with updated wording",
+          "The terminal falls back to the home directory when no workspace is set and waits for the prompt before running a quick action",
+          "Folding blocks no longer feel pinned after a turn ends (idle review no longer rewrites scrollTop every frame)"
+        ]
+      }
+    ]
+  },
   {
     "version": "1.3.5",
     "date": "2026-12-12",

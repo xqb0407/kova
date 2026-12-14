@@ -7,6 +7,65 @@ are recorded in git tags and GitHub Releases.
 
 Release process: [docs/versioning.md](docs/versioning.md).
 
+## [1.4.0] - 2026-12-14
+
+### Added
+
+- Terminal quick actions: save frequently used commands (icon, name, command)
+  into a global list; pick one from the header dropdown to run it in a new
+  bottom terminal, with add/edit/delete plus icon and color selection
+- Terminal split view and color themes: horizontal/vertical splits and tab
+  rearrangement; themes follow the app, light, dark or a custom four-color
+  palette (background, foreground, cursor, selection) with one-click reset
+- Work blocks: a continuous stretch of reasoning + tool calls folds into a
+  single block whose header summarizes what actually happened (e.g.
+  "inspected 4, ran 3 commands"); pure-reasoning stretches no longer get an
+  extra wrapper
+- Thinking-depth slider uses a canvas cloud animation: an fbm noise veil and
+  sparse stars tinted by the theme; reduced motion renders a static frame only
+- The user bubble pins to the top instantly after sending: the first and second
+  messages pin immediately; queued sends are not armed early, so the watchdog
+  cannot expire while the item waits in the queue
+
+### Changed
+
+- Reasoning preview and timing: the collapsed preview scrolls by line (same-line
+  appends do not scroll, new lines do) and very long lines are tail-truncated;
+  "Thought for N s" is available even when the main chat is collapsed; the
+  waiting row now reads "Waiting for reply"; tool-group labels switch between
+  running and done wording with tighter spacing; the turn-end status row gets
+  a full-width rule
+- Folding toggles are throttled globally: only one height animation at a time
+  (duration + 32 ms), so repeated clicks, cross-fold clicks and automatic
+  collapses cannot stack; when reviewing older turns, scrollTop is compensated
+  only when the fold sits above the viewport, folds inside the viewport open in
+  place, and stream completion is judged by visible content, so no visible jump
+- Terminal tool rows stay collapsed while running; opening them hands control to
+  the user while output keeps following the latest line
+- Composer: frosted background once a conversation has messages, solid
+  background on the empty state; focus only shows the caret and no longer
+  darkens the outline
+- Handoff session titles get a "(handoff)" prefix; chained handoffs strip the
+  old prefix instead of stacking
+- The turn index is reused by structure: streaming no longer rebuilds it per
+  token, keeping long conversations responsive
+
+### Fixed
+
+- The review summary card only collects settled tool calls: calls that errored,
+  are still preliminary or lack file/title/body are rejected, and the card no
+  longer appears early when an approval card lives in another part of the turn
+- Running turn summaries show only the progress row: the non-functional fold
+  arrow is gone; when duration is unknown the row is removed and the turn is
+  temporarily expanded, then restored once timing is available
+- Checkpoint cards with no session edits no longer take up the message stream
+  (unattributed changes move to the Git panel); cards with owned paths keep
+  their place with updated wording
+- The terminal falls back to the home directory when no workspace is set and
+  waits for the prompt before running a quick action
+- Folding blocks no longer feel pinned after a turn ends (idle review no longer
+  rewrites scrollTop every frame)
+
 ## [1.3.5] - 2026-12-12
 
 ### Added

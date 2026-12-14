@@ -4,6 +4,7 @@
  */
 import { register, makeChannelPusher, isChannelArg, setWatchedSessions, type CmdCtx } from "./ipc";
 import { setupStoreCommands } from "./store";
+import { setupTerminalActionCommands } from "./terminal-actions";
 import { setupLoggingCommands } from "./logging";
 import { setupFsCommands } from "./fs-cmds";
 import { setupEditorsCommands } from "./editors";
@@ -41,6 +42,7 @@ import * as pi from "./pi-agent";
 
 export function registerAllCommands(): void {
   setupStoreCommands(register);
+  setupTerminalActionCommands(register);
   setupLoggingCommands(register);
   setupFsCommands(register);
   setupEditorsCommands(register);

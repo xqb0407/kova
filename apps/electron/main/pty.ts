@@ -72,8 +72,13 @@ export async function ptyOpen(
     if (worktree && sessionWorktree(worktree).status !== "active") {
       throw new Error("Worktree 工作目录不可用，请先恢复后再打开终端");
     }
-    spawnCwd =
-      requested && existsSync(requested) ? requested : requested ? homedir() : undefined;
+    // 没传 cwd（全局会话/尚未选工作区）时明确落在主目录；不能留 undefined
+    // 让 node-pty 继承 Electron 主进程的 cwd（会跑进 apps/electron）。
+    spawnCwd = requested
+      ? existsSync(requested)
+        ? requested
+        : homedir()
+      : homedir();
     if (requested && spawnCwd === homedir()) {
       logWarn(`[pty] cwd missing, falling back to home: ${requested}`);
     }
