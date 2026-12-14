@@ -4,8 +4,8 @@ import type { ChangelogEntry } from "./types";
 
 export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
   {
-    "version": "1.4.0",
-    "date": "2026-12-14",
+    "version": "1.3.6",
+    "date": "2026-12-15",
     "intro": null,
     "sections": [
       {
@@ -839,8 +839,8 @@ export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
 
 export const CHANGELOG_ENTRIES_EN: readonly ChangelogEntry[] = [
   {
-    "version": "1.4.0",
-    "date": "2026-12-14",
+    "version": "1.3.6",
+    "date": "2026-12-15",
     "intro": null,
     "sections": [
       {
