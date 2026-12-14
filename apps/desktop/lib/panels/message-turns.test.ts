@@ -16,6 +16,7 @@ import {
   parseTurnSlot,
   parseTurnSummary,
   resolveTurnSlotPresentation,
+  turnHasPendingAction,
   windowSlice,
   windowStartIndex,
   MAX_MOUNTED_MESSAGES,
@@ -950,5 +951,28 @@ describe("collectProcessTexts", () => {
   test("相邻正文合并后的结果不受影响：多段回答段按位置切", () => {
     const parts = [text("过程一"), tool, text("回答一"), reasoning, text("回答二")];
     expect(collected(parts)).toEqual(["过程:过程一", "过程:回答一", "回答:回答二"]);
+  });
+});
+
+describe("turnHasPendingAction", () => {
+  test("轮内任一 assistant 切块 requires-action 都算挂起", () => {
+    const messages = [
+      msg("u1", "user"),
+      textMsg("a1", "第一段", "complete"),
+      textMsg("a2", "第二段", "requires-action"),
+      textMsg("a3", "第三段", "complete"),
+    ];
+    const key = getTurnIndex(messages).turns[0]!.key;
+    expect(turnHasPendingAction(messages, key)).toBe(true);
+  });
+
+  test("整轮都 complete 时不挂起", () => {
+    const messages = [
+      msg("u1", "user"),
+      textMsg("a1", "第一段", "complete"),
+      textMsg("a2", "第二段", "complete"),
+    ];
+    const key = getTurnIndex(messages).turns[0]!.key;
+    expect(turnHasPendingAction(messages, key)).toBe(false);
   });
 });
