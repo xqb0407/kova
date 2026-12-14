@@ -86,6 +86,9 @@ export const enChat: typeof zhChat = {
   turnSummary: {
     workedFor: "Worked for {time}",
     working: "Working",
+    // Interrupted-turn status-line copy: elapsed time reads like a normal
+    // finish for a turn that actually stopped halfway.
+    stopped: "Stopped",
     processFallback: "Turn activity",
     expandTitle: "Expand turn activity",
     collapseTitle: "Collapse turn activity",
@@ -100,7 +103,9 @@ export const enChat: typeof zhChat = {
   },
   message: {
     connecting: "Connecting...",
-    thinking: "Thinking for {seconds}s...",
+    waitingReply: "Waiting for reply {seconds}s...",
+    thinkingLabel: "Thinking",
+    thinkingDuration: "Thought for {seconds}s",
     retry: "Retry",
     turnInterrupted: "This turn was interrupted by an error",
     turnStopped: "Response stopped by you.",
@@ -117,14 +122,24 @@ export const enChat: typeof zhChat = {
     steeredNote: "Merged into the current reply",
   },
   toolGroup: {
-    workInspect: "Reviewed {count} items",
-    workTerminal: "Ran {count} commands",
-    workCode: "Ran {count} code blocks",
-    workModify: "Modified {count} files",
-    workBrowser: "Browsed {count} times",
-    workSkill: "Loaded {count} skills",
-    workOpen: "Opened {count} files",
-    workOther: "Called {count} other tools",
+    // Dual-state labels (aligned with ZCode's summaryGroup): running turns use
+    // bare verbs, completed turns switch to the past-tense variants below.
+    workInspect: "Reviewing {count} items",
+    workTerminal: "Running {count} commands",
+    workCode: "Running {count} code blocks",
+    workModify: "Modifying {count} files",
+    workBrowser: "Browsing {count} times",
+    workSkill: "Loading {count} skills",
+    workOpen: "Opening {count} files",
+    workOther: "Calling {count} other tools",
+    workInspectDone: "Reviewed {count} items",
+    workTerminalDone: "Ran {count} commands",
+    workCodeDone: "Ran {count} code blocks",
+    workModifyDone: "Modified {count} files",
+    workBrowserDone: "Browsed {count} times",
+    workSkillDone: "Loaded {count} skills",
+    workOpenDone: "Opened {count} files",
+    workOtherDone: "Called {count} other tools",
     workJoin: ", ",
   },
   greeting: {

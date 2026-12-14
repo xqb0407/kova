@@ -26,7 +26,7 @@ import { EmptyInkField } from "./empty-ink-field";
 import { ThreadSuggestions } from "./thread-suggestions";
 import { Composer } from "./composer";
 import {
-  SILENT_THINKING_AFTER_SECONDS,
+  SILENT_WAIT_AFTER_SECONDS,
   useSilentSeconds,
   WaitingRow,
 } from "./assistant-message";
@@ -132,7 +132,7 @@ const ThreadWorkingIndicator: FC = () => {
     liveCompactionBannerData(compaction) === null &&
     !retrying;
   // 这条占位覆盖「请求已发、消息未建」的空窗——深度思考端点的 TTFT 常有
-  // 20s+，恒定的「连接中」同样读作假死，静默超阈值就升级成计时文案
+  // 20s+，恒定的「连接中」同样读作假死，静默超阈值就升级成中性的等待计时
   const t = useT();
   const silentSeconds = useSilentSeconds(active);
   if (!active) {
@@ -147,8 +147,8 @@ const ThreadWorkingIndicator: FC = () => {
     >
       <WaitingRow
         note={
-          silentSeconds >= SILENT_THINKING_AFTER_SECONDS
-            ? t("chat.message.thinking", { seconds: silentSeconds })
+          silentSeconds >= SILENT_WAIT_AFTER_SECONDS
+            ? t("chat.message.waitingReply", { seconds: silentSeconds })
             : undefined
         }
       />
@@ -385,7 +385,7 @@ export const Thread = memo(function Thread({
           {/* 检查点卡兜底尾：仅渲染锚点未知的条目；正常轮次由消息体内的 MessageCheckpoint 挂载 */}
           <CheckpointTail />
           <ThreadWorkingIndicator />
-          {/* 立即发送：气泡上屏那一帧临时充当顶部锚点 target，让框架立刻建垫片
+          {/* 发送后的临时顶部锚点 target：气泡上屏那一帧让框架立刻建垫片
               并直接钉到顶部（见 promote-top-anchor.tsx） */}
           <PromoteTopAnchor />
           {/* 直播轮耗时打点（渲染 null），见 turn-summary.tsx */}

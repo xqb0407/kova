@@ -499,7 +499,7 @@ export const ToolRow: FC<ToolRowProps> = ({
         onOpenChange={(v) => setUserOpen(v)}
         style={{ "--animation-duration": "350ms" } as CSSProperties}
       >
-        <div className="group/row flex min-w-0 items-center">
+        <div className="group/row flex w-fit max-w-full min-w-0 items-center">
           {/* 触发器样式对齐 reasoning 的 trigger：灰字 hover 变深、无背景色块、按压微缩放 */}
           <CollapsibleTrigger className="group/trigger text-muted-foreground hover:text-foreground flex min-w-0 flex-1 origin-left cursor-pointer items-center gap-2 py-1.5 text-sm transition-[color,scale] ">
             {content}
@@ -554,12 +554,14 @@ export const ToolRow: FC<ToolRowProps> = ({
     );
 
   // 无输出无预览（多为运行中）：有面板目标则整行开面板，否则纯展示行；
-  // 视觉同款 reasoning trigger。button 的 width:auto 是 fit-content（不像 div
-  // 那样撑满父容器），这里的父级是普通块盒，flex-1 无处生效——长命令会把
-  // 按钮撑到列宽之外（compact 档下所有行都走本分支，实测顶破消息列），
-  // 必须显式 w-full 锁回容器宽，primary 的 truncate 才有边界可截
+  // 视觉同款 reasoning trigger。行宽口径（对齐 reasoning 触发行）：w-fit
+  // 随内容、max-w-full 顶到消息列，self-start 不被父 flex 拉伸——短命令
+  // 不再独占一整行空白；primary 的 truncate 在 max-w-full 内仍有边界可截。
   return (
-    <div data-slot="aui_tool-row" className="aui-tool-row min-w-0 text-sm">
+    <div
+      data-slot="aui_tool-row"
+      className="aui-tool-row w-fit max-w-full min-w-0 self-start text-sm"
+    >
       <div className="group/row flex min-w-0 items-center">
         {onOpenPanel ? (
           <button
