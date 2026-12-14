@@ -16,6 +16,12 @@ import {
   normalizeReviewPath,
   type ReviewFinding,
 } from "@/lib/composer/review-findings";
+import {
+  getTurnParts,
+  packTurnSlot,
+  parseTurnSlot,
+  turnHasPendingAction,
+} from "@/lib/panels/message-turns";
 
 function pathLeaf(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
@@ -42,9 +48,18 @@ function severityClass(severity: number | undefined): string {
 }
 
 /**
- * 本轮 Agent 审查意见汇总卡（checkpoint 式）：和检查点卡一样挂在 assistant
- * 消息体内，按轮收口「这轮留了几条审查意见」；详情仍以代码行内联卡片为准，
- * 这里只做入口与逐条定位，不再往右侧审查面板顶部堆汇总区。
+ * 本轮 Agent 审查意见汇总卡（checkpoint 式）：挂在 assistant 消息体内，按轮
+ * 收口「这轮留了几条审查意见」；详情仍以代码行内联卡片为准，这里只做入口与
+ * 逐条定位，不再往右侧审查面板顶部堆汇总区。
+ *
+ * 出现时机与产物卡/检查点卡同口径——**整轮落定后**才出：
+ * - 轮内还在流式（含线程级 isRunning 空窗）、或挂着待处理的审批/提问时不出。
+ *   `code_review_comment` 的参数在流式期是部分解析，提前挂卡会边跑边长、半截
+ *   标题闪变，也会让用户误以为任务已经收尾；
+ * - 只在轮末/答案尾挂一次：投影会把一轮切成多条过程消息（MAX_PARTS_PER_OUTPUT），
+ *   逐条挂会重复出卡；轮中过程消息收起时也不该埋着结论。
+ * - finding 按**整轮** parts 收集：审查调用可能落在任意一条切块消息里，只读
+ *   当前消息会漏掉大部分意见。
  *
  * 视觉直接复用检查点卡：`bg-card` + `border-border` + `rounded-xl`，
  * 展开行通栏 hover，字号沿用 `text-ui` / `text-sm`；只把图标换成本轮语义。
@@ -52,13 +67,35 @@ function severityClass(severity: number | undefined): string {
 export const AgentReviewSummary: FC = () => {
   const t = useT();
   const workspace = useWorkspace();
-  const parts = useAuiState((s) => s.message.parts);
   const [expanded, setExpanded] = useState(false);
+  // gate 回 packTurnSlot 的稳定串（含轮键）：非轮末/答案尾、轮未落定、纯分隔线
+  // 消息一律空串。下面据此取整轮 parts。
+  const gate = useAuiState((s) => {
+    if (s.message.role !== "assistant") return "";
+    // 等审批/提问：任务只是暂停，不是结束，结论卡先压住
+    if (s.message.status?.type === "requires-action") return "";
+    const packed = packTurnSlot(s.thread.messages, String(s.message.id));
+    const slot = parseTurnSlot(packed);
+    if (!slot || slot.dividerOnly) return "";
+    if (!slot.isTurnEnd && !slot.isAnswerTail) return "";
+    // 轮内仍在流式（slot.turnRunning 覆盖轮内切块；最新轮叠加线程级状态，
+    // 兜住消息状态位为空窗的挤压/排队准备段）
+    if (slot.turnRunning || (slot.isLastTurn && s.thread.isRunning)) return "";
+    // 审批/提问若落在同轮其它切块，当前消息的 status 看不到；按整轮再扫一次
+    if (turnHasPendingAction(s.thread.messages, slot.turnKey)) return "";
+    return packed;
+  });
+  const slot = useMemo(() => (gate ? parseTurnSlot(gate) : null), [gate]);
+  const parts = useAuiState((s) =>
+    slot ? getTurnParts(s.thread.messages, slot.turnKey) : null,
+  );
   const findings = useMemo(
     () =>
-      collectReviewFindings([{ content: parts }]).filter(
-        (finding) => finding.source === "agent",
-      ),
+      parts
+        ? collectReviewFindings([{ content: parts }]).filter(
+            (finding) => finding.source === "agent",
+          )
+        : [],
     [parts],
   );
   if (findings.length === 0) return null;

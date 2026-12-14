@@ -766,6 +766,22 @@ export function getTurnParts(
   return frozen;
 }
 
+/** 轮内任一 assistant 切块挂着 requires-action（审批/提问）：AgentReviewSummary
+ *  的 gate 不能只看当前消息——长轮会被投影切成多条，审批卡可能落在别的切块，
+ *  只看当前消息会在整轮真正暂停时提前出结论卡。 */
+export function turnHasPendingAction(
+  messages: readonly ThreadMessage[],
+  turnKey: string,
+): boolean {
+  const turn = getTurnIndex(messages).turnByKey.get(turnKey);
+  if (!turn) return false;
+  for (let i = turn.start; i < turn.end; i += 1) {
+    const status = (messages[i] as { status?: { type?: string } }).status;
+    if (status?.type === "requires-action") return true;
+  }
+  return false;
+}
+
 /** 摘要行需要展示的轮次数据（只在真正渲染摘要行时提取，不进流式选择器） */
 export type TurnSummary = {
   /** 本轮消息条数 */
