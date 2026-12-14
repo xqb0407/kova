@@ -16,6 +16,7 @@ import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible";
 import { useT } from "@/lib/i18n";
 import { AssistantMessage } from "./assistant-message";
 import { useScrollLock } from "@/hooks/use-scroll-lock";
+import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
 import {
   getTurnIndex,
   isModelChangeOnlyMessage,
@@ -244,6 +245,15 @@ const TurnWorkSummary: FC<{
   collapsed: boolean;
 }> = ({ slot, scopedKey, collapsed }) => {
   const t = useT();
+  // 高度动画结束前吞掉后续点击：连续开合会让过程面板与滚动锁各叠一套
+  const allowToggle = useFoldToggleGuard(PROCESS_ANIMATION_MS);
+  // 自动收起（轮结束）也占住同一个窗口，避免用户刚好在那一刻点击叠加动画
+  const prevCollapsed = useRef(collapsed);
+  useLayoutEffect(() => {
+    if (prevCollapsed.current === collapsed) return;
+    prevCollapsed.current = collapsed;
+    allowToggle.mark();
+  }, [collapsed, allowToggle]);
   const packed = useAuiState((s) =>
     packTurnSummary(s.thread.messages, slot.turnKey),
   );
@@ -350,7 +360,10 @@ const TurnWorkSummary: FC<{
           type="button"
           aria-expanded={!collapsed}
           title={title}
-          onClick={() => setTurnCollapsed(scopedKey, !collapsed)}
+          onClick={() => {
+            if (!allowToggle()) return;
+            setTurnCollapsed(scopedKey, !collapsed);
+          }}
           className={cn(
             "text-muted-foreground hover:text-foreground group/turn-summary flex w-fit cursor-pointer items-center gap-1.5 rounded-md py-0.5 pb-2 text-sm transition-colors",
             "focus-visible:ring-ring focus-visible:ring-2 focus-visible:outline-none",

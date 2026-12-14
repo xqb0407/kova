@@ -302,6 +302,10 @@ export const ViewportScrollManager = () => {
       if (justResumed) {
         resumeResetPinSuppression = false;
         pinSuppressedUntilRef.current = 0;
+        // 挂起期间用户开合折叠块把目标消息撑高了：那是用户动作，不是流式
+        // 输出。恢复前先把高度基线对齐到当前值，否则恢复后的第一拍会把它
+        // 当成 targetGrew，直接贴一次底——观感就是动画结束后又跳一下。
+        if (followed) lastTargetHeight = measureTargetHeight();
       }
 
       // 两个阶段都不可能动作时直接返回：用户在读历史（手势已让位、也不在

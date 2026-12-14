@@ -12,6 +12,7 @@ import {
 import { ChevronDownIcon } from "lucide-react";
 import { cva, type VariantProps } from "class-variance-authority";
 import { useScrollLock } from "@/hooks/use-scroll-lock";
+import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
 import {
   Collapsible,
   CollapsibleContent,
@@ -63,6 +64,7 @@ function ToolGroupRoot({
   const initialOpenRef = useRef(defaultOpen);
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
   const lockScroll = useScrollLock(collapsibleRef, ANIMATION_DURATION);
+  const allowToggle = useFoldToggleGuard(ANIMATION_DURATION);
 
   const isControlled = controlledOpen !== undefined;
   // 挂载即流式（组随第二条终端调用出现）时先落一帧收起再翻 open：Base UI 对
@@ -84,19 +86,23 @@ function ToolGroupRoot({
     // 流式收尾的自动收起也有高度动画，同样要钉住滚动位置；只有静止态本就是
     // 收起（没默认展开、用户没碰过）时展开态才会变化，其余过渡不需要锁
     if (!isControlled && userOpen === null && !initialOpenRef.current) {
+      // 自动收尾也占住节流窗口：用户在动画期间点开合不该再叠一段
+      allowToggle.mark();
       lockScroll();
     }
-  }, [streaming, isControlled, userOpen, lockScroll]);
+  }, [streaming, isControlled, userOpen, lockScroll, allowToggle]);
 
   const handleOpenChange = useCallback(
     (open: boolean) => {
+      // 高度动画期间吞掉后续开合：两套 scroll 补偿叠加会上下抖
+      if (!allowToggle()) return;
       lockScroll();
       if (!isControlled) {
         setUserOpen(open);
       }
       controlledOnOpenChange?.(open);
     },
-    [lockScroll, isControlled, controlledOnOpenChange],
+    [allowToggle, lockScroll, isControlled, controlledOnOpenChange],
   );
 
   return (

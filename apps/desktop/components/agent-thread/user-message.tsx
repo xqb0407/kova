@@ -24,6 +24,8 @@ import { CmComposerInput } from "./cm-composer-input";
 import { MessageSelectToggle } from "./share/message-select-toggle";
 import { CheckIcon, ChevronDownIcon, PencilIcon } from "lucide-react";
 import { isResizing, onResizeSettled } from "@/lib/ui/resize-session";
+import { useScrollLock } from "@/hooks/use-scroll-lock";
+import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
 import { messageTimeMs } from "@/lib/ui/message-time";
 import { useT } from "@/lib/i18n";
 import { MessageTimestamp } from "./message-timestamp";
@@ -192,6 +194,7 @@ export const UserMessage: FC = () => {
 };
 
 const USER_MESSAGE_COLLAPSED_HEIGHT = 144;
+const USER_MESSAGE_FOLD_ANIMATION_MS = 200;
 
 const CollapsibleUserMessageContent: FC<{ children: ReactNode }> = ({
   children,
@@ -200,6 +203,13 @@ const CollapsibleUserMessageContent: FC<{ children: ReactNode }> = ({
   const [expanded, setExpanded] = useState(false);
   const [contentHeight, setContentHeight] = useState(0);
   const [isLong, setIsLong] = useState(false);
+  // 长消息开合也会改文档流高度：接同一套滚动锁，折叠块在视口上方时守阅读
+  // 位置，在视口内时就地展开，避免聊天视口被推着上下跑。
+  const lockScroll = useScrollLock(
+    contentRef,
+    USER_MESSAGE_FOLD_ANIMATION_MS,
+  );
+  const allowToggle = useFoldToggleGuard(USER_MESSAGE_FOLD_ANIMATION_MS);
 
   useEffect(() => {
     const element = contentRef.current;
@@ -258,7 +268,11 @@ const CollapsibleUserMessageContent: FC<{ children: ReactNode }> = ({
             type="button"
             aria-expanded={expanded}
             aria-label={expanded ? "Collapse message" : "Expand message"}
-            onClick={() => setExpanded((value) => !value)}
+            onClick={() => {
+              if (!allowToggle()) return;
+              lockScroll();
+              setExpanded((value) => !value);
+            }}
             className={cn(
               "absolute bottom-0 left-1/2 z-10 flex size-8 -translate-x-1/2 translate-y-1/2 items-center justify-center rounded-full border border-border bg-background text-muted-foreground shadow-sm transition-colors hover:bg-accent hover:text-foreground",
             )}
