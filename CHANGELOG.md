@@ -6,7 +6,7 @@
 
 发版口径见 [docs/versioning.md](docs/versioning.md)。
 
-## [1.4.0] - 2026-12-14
+## [1.3.6] - 2026-12-15
 
 ### Added
 
