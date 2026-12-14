@@ -16,6 +16,7 @@ import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible";
 import { useT } from "@/lib/i18n";
 import { AssistantMessage } from "./assistant-message";
 import { useScrollLock } from "@/hooks/use-scroll-lock";
+import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
 import {
   getTurnIndex,
   isModelChangeOnlyMessage,
@@ -29,6 +30,8 @@ import {
 } from "@/lib/panels/message-turns";
 import {
   expandTurn,
+  markTurnDefaultExpanded,
+  clearTurnDefaultExpanded,
   getTurnTiming,
   noteTurnEnd,
   noteTurnStart,
@@ -102,6 +105,7 @@ const TurnProcess: FC<{ collapsed: boolean; children: ReactNode }> = ({
             "transform-gpu",
             PROCESS_EASE,
             "motion-reduce:animate-none",
+            // 内层位移 + 淡入淡出 + 极轻 blur，与轮结束后摘要行的观感保持一致
             "group-data-open/collapsible-content:animate-in",
             "group-data-closed/collapsible-content:animate-out",
             "group-data-open/collapsible-content:fade-in-0",
@@ -241,6 +245,15 @@ const TurnWorkSummary: FC<{
   collapsed: boolean;
 }> = ({ slot, scopedKey, collapsed }) => {
   const t = useT();
+  // 高度动画结束前吞掉后续点击：连续开合会让过程面板与滚动锁各叠一套
+  const allowToggle = useFoldToggleGuard(PROCESS_ANIMATION_MS);
+  // 自动收起（轮结束）也占住同一个窗口，避免用户刚好在那一刻点击叠加动画
+  const prevCollapsed = useRef(collapsed);
+  useLayoutEffect(() => {
+    if (prevCollapsed.current === collapsed) return;
+    prevCollapsed.current = collapsed;
+    allowToggle.mark();
+  }, [collapsed, allowToggle]);
   const packed = useAuiState((s) =>
     packTurnSummary(s.thread.messages, slot.turnKey),
   );
@@ -250,20 +263,49 @@ const TurnWorkSummary: FC<{
   // 它就为 true，拿它判会把所有历史轮的耗时一起判成"进行中"→ undefined，
   // 行面文案从「已工作 X」集体退回「本轮过程」（实测：发新消息后上一轮的
   // 大折叠时间变成本轮过程）。slot.turnRunning 只描述本轮。
-  const durationMs = useTurnDurationMs(scopedKey, summary.timingEnd, slot.turnRunning);
+  const durationMs = useTurnDurationMs(
+    scopedKey,
+    summary.timingEnd,
+    slot.turnRunning,
+    summary.timingStart,
+  );
 
   // 「还在进行」看轮内流状态 + 线程状态（见 TurnSlot 的注释：线程级标志有空窗）
   const running = slot.turnRunning || (slot.isLastTurn && threadRunning);
   const startedAt = getTurnTiming(scopedKey)?.start;
 
-  // 行面只放耗时（对齐 Codex 的「已工作 4 分 8 秒 ›」）；工具/文件计数挪到
-  // 悬停提示，信息不丢又不堆在行上。耗时缺失时统一退回「本轮过程」：权威
-  // 工时由 sidecar 的 turn_timing 行提供，缺失只说明旧转录/尚未收尾，不再用
-  // 「N 条较早消息」这种容易被当成消息条数的计数文案。
-  const label =
-    durationMs !== undefined
-      ? t("chat.turnSummary.workedFor", { time: formatDuration(durationMs) })
-      : t("chat.turnSummary.processFallback");
+  // 行面文案：中断/停止轮显示状态而不是耗时（workStatus.interrupted 口径）——
+  // 「已工作 5 分」读起来像正常收尾，实际停在了半路。本轮 answerTail 带
+  // data-stopped（用户手动停止 / 直播 abort）→「已停止」；其余显示耗时，算不出
+  // 耗时（旧转录、台账缺打点）时整行撤掉。
+  // 不再有「已被新消息中断」：这类轮（continuedBySteer）的轮首走 full 渲染，
+  // 且 answerTail=-1 没有可折叠过程，TurnWorkSummary 根本不会挂到它上面。
+  const label = slot.interrupted
+    ? t("chat.turnSummary.stopped")
+    : durationMs === undefined
+      ? null
+      : t("chat.turnSummary.workedFor", { time: formatDuration(durationMs) });
+
+  // 算不出工时时这一行会整行撤掉（见下方 early return），而它是这一轮唯一的
+  // 展开开关：折叠默认收起、面板整块卸载，没有开关就等于把过程藏死。这类轮
+  // 改成「默认展开」而不是写用户覆盖——覆盖是永久的，开关又不在了，用户再也
+  // 撤不掉。
+  // 判据用 label === null（这一行是否真的不存在），不能再用 durationMs ===
+  // undefined：中断/停止轮即使算不出耗时也有状态行可点，按耗时缺失默认展开
+  // 会平白把过程摊开。
+  // 只在整条线程空闲后做：线程级 isRunning 有空窗（排队准备段、上一轮中止的
+  // 收尾），空窗里「没有状态行 + 已结束」会同时成立，提前展开等于替这一轮
+  // 留下了不该有的展开态。
+  useEffect(() => {
+    if (threadRunning || running) return;
+    // 状态行在场（有耗时或中断文案）就有开关，撤销「没开关」时的临时展开
+    if (label !== null) {
+      clearTurnDefaultExpanded(scopedKey);
+      return;
+    }
+    if (!summary.hasProcess) return;
+    markTurnDefaultExpanded(scopedKey);
+  }, [threadRunning, running, label, summary.hasProcess, scopedKey]);
   const details: string[] = [];
   if (summary.toolCount > 0) details.push(t("chat.turnSummary.toolsCount", { count: summary.toolCount }));
   if (summary.fileCount > 0) details.push(t("chat.turnSummary.filesCount", { count: summary.fileCount }));
@@ -272,67 +314,76 @@ const TurnWorkSummary: FC<{
     ...details,
   ].join(t("chat.turnSummary.titleJoin"));
 
-  // 运行中的折叠箭头只在轮中真有独立消息时才有语义（compaction/bashExecution
-  // 等旁支行投影成独立 assistant 消息、包在 TurnProcess 里可收可开）。pi 投影
-  // 把一轮的 assistant+toolResult 合并成一条消息：过程正整条实时渲染（TurnSlot
-  // 只在轮次结束后才拆「过程+回答」），箭头无处可作用，点击还会悄悄写下折叠
-  // 覆盖、收尾后这轮被意外展开——这种时候渲染成纯进度行，无箭头不可点。
-  const hasMidTurnMessages = summary.messageCount > 2;
-  // 首 token 前只有「连接中」：大折叠行不占位，避免两个 loading 叠在一起。
-  // 内容一出现摘要行再出现，计时台账也在内容出现时才开始打点。
-  if (running && !hasMidTurnMessages && !summary.hasContent) return null;
-  if (running && !hasMidTurnMessages) {
+  // 状态行（成熟聊天端的 AssistantHistoryStatus 口径）：文字在上、一条 1px 贯穿线
+  // 在下，运行中扫光、结束后只剩静态线当轮次分隔。运行中不可点——这一轮的
+  // 「过程面」要等轮结束才拆出来（pi 投影把 assistant+toolResult 合在一条消息里
+  // 实时渲染），此刻没有任何东西可收；给箭头就是「点了没反应」的假开关
+  // （2026-12-13 反馈）。首 token 前只有「连接中」：这行也不占位，避免两个
+  // loading 叠在一起；内容一出现摘要行再出现，计时台账也在内容出现时才打点。
+  if (running && !summary.hasContent) return null;
+  if (running) {
     return (
       <div
         data-slot="aui_turn-summary"
-        className="relative mx-auto -mt-3 w-full max-w-(--thread-max-width) px-2 pb-3"
+        // 运行态这行后面通常紧跟思考/工具块：去掉 pb-3，否则「组内 gap-6(24px)
+        // + 本行 pb-3(12px) + 下一块的自身间距」三份叠在一起，观感上就是一条
+        // 空得莫名其妙的缝（2026-12-13 反馈）。收起态那条摘要行仍保留 pb-3，
+        // 因为它是这一轮的视觉结尾，需要和下面的回答拉开。
+        className="relative mx-auto -mt-3 w-full max-w-(--thread-max-width) px-2"
       >
-        <div className="text-muted-foreground flex w-fit cursor-default items-center gap-1.5 rounded-md py-0.5 text-sm">
+        <div className="text-muted-foreground flex w-fit cursor-default items-center gap-1.5 rounded-md py-0.5 pb-2 text-sm">
           <LiveElapsed running startedAt={startedAt} />
         </div>
+        {/* 贯穿列宽的轮次进行线：贴在外层行容器（w-full）底部，文字行与线之间
+            用 pb-2 留出呼吸空隙——线贴在文字小盒底下会挤成一团（2026-12-14 反馈）。 */}
         <TurnRule running />
       </div>
     );
   }
 
-  // 运行中一律显示（发出消息就有这一行）；已结束的轮只在「真有过程可展开」
-  // 时占位——纯聊天轮（无思考、无工具）过程面是空的，耗时再准也留不下内容，
-  // 那就整行撤掉，而不是留一个点开空白的开关等用户刷新页面
-  if (!running && !summary.hasProcess) return null;
+  // 已结束的轮只在「真有过程可展开」时占位——纯聊天轮（无思考、无工具）
+  // 过程面是空的，耗时再准也留不下内容，那就整行撤掉，而不是留一个点开
+  // 空白的开关等用户刷新页面
+  if (!summary.hasProcess) return null;
+  // 中断/停止轮有状态文案可显示，不依赖耗时；正常轮才算不出工时撤行
+  if (label === null) return null;
 
   return (
     <div
       data-slot="aui_turn-summary"
-      className="relative mx-auto -mt-3 w-full max-w-(--thread-max-width) px-2 pb-3"
+      className="relative mx-auto -mt-3 w-full max-w-(--thread-max-width) pb-3"
       // 动画时长变量落在行容器上：chevron 的 transition 与过程区高度动画同拍
       style={{ ["--animation-duration" as string]: `${PROCESS_ANIMATION_MS}ms` }}
     >
-      <button
-        type="button"
-        aria-expanded={!collapsed}
-        title={title}
-        onClick={() => setTurnCollapsed(scopedKey, !collapsed)}
-        className={cn(
-          "text-muted-foreground hover:text-foreground group/turn-summary flex w-fit cursor-pointer items-center gap-1.5 rounded-md py-0.5 text-sm transition-colors",
-          "focus-visible:ring-ring focus-visible:ring-2 focus-visible:outline-none",
-        )}
-      >
-        {running ? (
-          <LiveElapsed running startedAt={startedAt} />
-        ) : (
-          <span className="tabular-nums">{label}</span>
-        )}
-        {/* 收起时右指、展开时下指：与过程区的高度动画同一时长/缓动（reasoning 同款） */}
-        <ChevronDownIcon
+      <div className="px-2">
+        <button
+          type="button"
+          aria-expanded={!collapsed}
+          title={title}
+          onClick={() => {
+            if (!allowToggle()) return;
+            setTurnCollapsed(scopedKey, !collapsed);
+          }}
           className={cn(
-            "size-3.5 shrink-0 transition-transform duration-(--animation-duration) motion-reduce:transition-none",
-            PROCESS_EASE,
-            collapsed ? "-rotate-90" : "rotate-0",
+            "text-muted-foreground hover:text-foreground group/turn-summary flex w-fit cursor-pointer items-center gap-1.5 rounded-md py-0.5 pb-2 text-sm transition-colors",
+            "focus-visible:ring-ring focus-visible:ring-2 focus-visible:outline-none",
           )}
-          aria-hidden
-        />
-      </button>
-      <TurnRule running={running} />
+        >
+          <span className="tabular-nums">{label}</span>
+          {/* 收起时右指、展开时下指：与过程区的高度动画同一时长/缓动（reasoning 同款） */}
+          <ChevronDownIcon
+            className={cn(
+              "size-3.5 shrink-0 transition-transform duration-(--animation-duration) motion-reduce:transition-none",
+              PROCESS_EASE,
+              collapsed ? "-rotate-90" : "rotate-0",
+            )}
+            aria-hidden
+          />
+        </button>
+      </div>
+      {/* 完成态也带贯穿线（对齐成熟聊天端状态行：文字 + border-b）。px-2 只包
+          文字行，线本身贯穿整个消息列，和运行态 TurnRule 的 inset-x-0 同宽。 */}
+      <div aria-hidden className="border-border/60 h-px w-full border-b" />
     </div>
   );
 };

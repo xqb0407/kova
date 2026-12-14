@@ -48,6 +48,8 @@ import {
 } from "@/components/assistant-ui/elements/directive-text.aui";
 import { toast } from "@/components/ui/toast";
 import { armPromoteAnchor, clearPromoteAnchor } from "@/lib/ui/promote-anchor";
+import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
+import { useMainSessionId } from "@/lib/pi/pi-interaction-session";
 import { cn } from "@/lib/utils";
 
 // DirectiveText 运行时签名就是 ({ text })（memo 导出被放宽成 TextMessagePartComponent
@@ -134,11 +136,18 @@ type SteerFlash = {
 export const PromptQueueBar: FC = () => {
   const aui = useAui();
   const threadId = useAuiState((s) => s.threads.mainThreadId);
-  // 「立即发送」的接管基线：点击时最后一条消息的 id（新气泡上屏后 id 必变，
-  // 见 lib/ui/promote-anchor 与 promote-top-anchor.tsx）
-  const lastMessageId = useAuiState((s) =>
-    String(s.thread.messages.at(-1)?.id ?? ""),
-  );
+  // 意图 store 按 pi sessionId 记账（ThreadController 同一口径）；草稿线程
+  // 还没有 sessionId 时回退 mainThreadId。
+  const sessionId = useMainSessionId();
+  // 「立即发送」的接管基线：点击时最后一条**用户**消息的 id。新气泡上屏后
+  // 用户 id 必变；assistant 占位同帧出现也不影响（见 lib/ui/promote-anchor）。
+  const lastUserId = useAuiState((s) => {
+    for (let i = s.thread.messages.length - 1; i >= 0; i -= 1) {
+      const message = s.thread.messages[i];
+      if (message?.role === "user") return String(message.id);
+    }
+    return null;
+  });
   // 运行态不订阅渲染值：下降沿（泵孤儿队列）在下方订阅控制器逐次观察；
   // 泵内部自己读 aui.thread.getState().isRunning。渲染值会被 React 批处理
   // 合并，本轮收尾与下一轮立即派发同批到达时看不到 false 瞬间。
@@ -160,6 +169,7 @@ export const PromptQueueBar: FC = () => {
   const [busy, setBusy] = useState(false);
   // 折叠态：只收条目列表，头部（暂停/清空）常驻
   const [open, setOpen] = useState(true);
+  const allowToggle = useFoldToggleGuard(200);
   // hover 跑马灯：条目文本溢出时，hover 触发横向滚动到末端停住
   //（--queue-marquee-shift = 溢出像素，滚速 22px/s，keyframes 见 styles/animate.css）
   const [marqueeId, setMarqueeId] = useState<string | null>(null);
@@ -481,13 +491,17 @@ export const PromptQueueBar: FC = () => {
     promote: (id) => {
       // 登记「这一条上屏时直接钉到顶部锚点」：框架的顶部锚点要等回复消息出现
       // 才成立，不提前接管就是「气泡先落底部、等首个 token 再平滑拉上去」
-      if (threadId) armPromoteAnchor(threadId, lastMessageId);
+      const threadKey = sessionId ?? threadId;
+      if (threadKey) armPromoteAnchor(threadKey, lastUserId, id);
       void act(async () => {
         try {
           await promote(id);
         } catch (error) {
-          // RPC 失败：这条不会起跑，撤掉意图，别让下一次发送误用
-          clearPromoteAnchor();
+          // RPC 失败：这条不会起跑，撤掉意图，别让下一次发送误用；
+          // 按 armId 只清本次登记（更新的发送/同基线的并发发送不受影响）
+          if (threadKey) {
+            clearPromoteAnchor(threadKey, { armId: id });
+          }
           throw error;
         }
       });
@@ -574,7 +588,10 @@ export const PromptQueueBar: FC = () => {
             <button
               type="button"
               aria-expanded={open}
-              onClick={() => setOpen((value) => !value)}
+              onClick={() => {
+                if (!allowToggle()) return;
+                setOpen((value) => !value);
+              }}
               className="text-muted-foreground hover:text-foreground focus-visible:ring-ring/40 -ml-1 flex min-w-0 flex-1 cursor-pointer items-center gap-1 rounded-sm py-1 text-left text-xs tabular-nums transition-colors focus-visible:ring-2 focus-visible:outline-none"
             >
               <ChevronDownIcon

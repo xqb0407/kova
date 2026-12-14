@@ -22,32 +22,9 @@ import { SPRING_GLIDE } from "@/lib/ease";
 import { type SliderOptions, snapSliderValue, useSlider } from "@/hooks/use-slider";
 import { capturePointer, releasePointer, TOUCH_GESTURE_CLASS } from "@/lib/motion/touch";
 import { cn } from "@/lib/utils";
+import { EffortCloudCanvas } from "./effort-cloud-canvas";
 
 const STOP_COUNT = 10;
-// 「彗星流线」种子：细长亮线、角度错落、速度与透明度错峰。
-// 固定数组避免重渲染重新随机（每项 = 纵向位置/长度/透明度/倾角/时长/负延迟）。
-const COMET_STREAKS = [
-  { top: 3, width: 18, opacity: 0.62, rotate: -1.5, duration: 2.6, delay: -0.4 },
-  { top: 8, width: 10, opacity: 0.4, rotate: 1.2, duration: 3.2, delay: -2.1 },
-  { top: 5, width: 22, opacity: 0.48, rotate: -1, duration: 2.8, delay: -1.1 },
-  { top: 12, width: 12, opacity: 0.34, rotate: 1.6, duration: 3.6, delay: -0.8 },
-  { top: 2, width: 14, opacity: 0.52, rotate: 0.8, duration: 3.0, delay: -2.5 },
-  { top: 9, width: 8, opacity: 0.36, rotate: -1.4, duration: 3.4, delay: -1.7 },
-  { top: 6, width: 16, opacity: 0.56, rotate: 1.1, duration: 3.1, delay: -0.9 },
-  { top: 14, width: 9, opacity: 0.3, rotate: -0.9, duration: 2.9, delay: -2.3 },
-  { top: 4, width: 12, opacity: 0.46, rotate: 1.5, duration: 3.5, delay: -0.2 },
-  { top: 11, width: 19, opacity: 0.38, rotate: -1.2, duration: 3.3, delay: -1.2 },
-  { top: 7, width: 6, opacity: 0.5, rotate: 0.6, duration: 2.5, delay: -1.9 },
-  { top: 13, width: 15, opacity: 0.32, rotate: -1.7, duration: 3.8, delay: -0.6 },
-  { top: 1, width: 11, opacity: 0.44, rotate: 1.3, duration: 2.7, delay: -2.8 },
-  { top: 10, width: 20, opacity: 0.36, rotate: -0.7, duration: 3.7, delay: -1.4 },
-  { top: 16, width: 7, opacity: 0.28, rotate: 1.8, duration: 2.9, delay: -0.1 },
-  { top: 5, width: 13, opacity: 0.42, rotate: -1, duration: 3.4, delay: -2.6 },
-  { top: 8, width: 9, opacity: 0.34, rotate: 1.4, duration: 3.6, delay: -1.6 },
-  { top: 15, width: 17, opacity: 0.26, rotate: -1.3, duration: 3.2, delay: -0.9 },
-  { top: 3, width: 8, opacity: 0.4, rotate: 0.9, duration: 2.8, delay: -2.2 },
-  { top: 12, width: 14, opacity: 0.3, rotate: -1.6, duration: 3.5, delay: -1.3 },
-];
 const HANDLE_START = 8;
 const HANDLE_END_INSET = 12;
 const TEXT_INSET = 20;
@@ -88,8 +65,9 @@ export interface InlineSliderProps extends SliderOptions {
   /** 纯轨道模式：不渲染内嵌的 label/读数（标题与当前值由调用方放在滑杆外）。
    *  刻度、吸附停靠点、弹簧拖动不变；aria-label 需由调用方显式给。 */
   bare?: boolean;
-  /** 「流动彗星」：填充层叠加蓝→绿渐变 + 横向漂移的气泡；true = 满强度，
-   *  0..1 = 按比例增加流星数量与渐变强度（思考深度从第二档起渐强）。 */
+  /** 「流动云气」：填充层叠加主题色渐变 + canvas fbm 噪声薄纱与稀疏星点；
+   *  true = 满强度，0..1 = 按比例增加噪声/星点强度与渐变透明度
+   *  （思考深度从第二档起渐强）。 */
   comet?: boolean | number;
   /** 拇指形态：line = 可被内嵌文字分开的竖线（默认）；ring = 白芯 + 强调色
    *  描边的圆形旋钮，直径跟随轨道高度。ring 模式不再参与内嵌文字避让。 */
@@ -111,7 +89,7 @@ export function InlineSlider({
   ...options
 }: InlineSliderProps) {
   const reduce = useReducedMotion();
-  // 数值 comet：0..1 映射成渐变透明度 + 流星条数；true 视作满强度。
+  // 数值 comet：0..1 映射成渐变透明度 + canvas 噪声/星点强度；true 视作满强度。
   // 非有限数（NaN/Infinity）按 0 处理，避免 opacity: NaN 落到 DOM。
   const cometIntensity =
     comet === true
@@ -119,13 +97,6 @@ export function InlineSlider({
       : comet === false || !Number.isFinite(comet)
         ? 0
         : Math.min(1, Math.max(0, comet));
-  const cometStreaks =
-    cometIntensity > 0
-      ? COMET_STREAKS.slice(
-          0,
-          Math.max(1, Math.round(COMET_STREAKS.length * cometIntensity)),
-        )
-      : [];
   const step = options.step && options.step > 0 ? options.step : 1;
   const precision = step.toFixed(6).replace(/0+$/, "").split(".")[1]?.length ?? 0;
   const { current, min, max, commit, trackProps, sliderProps } = useSlider({
@@ -395,35 +366,9 @@ export function InlineSlider({
               opacity: cometIntensity,
             }}
           />
-          {/* 彗星流线：每行一条细长亮线从右向左掠过；渐变亮头在左、尾迹
-              向右淡出（与移动方向一致），倾角错落出风切感。
-              条数随 comet 强度增加；减少动效时整组不渲染 */}
-          {cometIntensity > 0 && !reduce ? (
-            <span className="absolute inset-0">
-              {cometStreaks.map((streak, index) => (
-                <span
-                  key={index}
-                  className="absolute inset-x-0"
-                  style={{
-                    top: streak.top,
-                    animation: `kova-slider-comet-flow ${streak.duration}s linear ${streak.delay}s infinite`,
-                  }}
-                >
-                  <span
-                    className="block rounded-full"
-                    style={{
-                      width: streak.width,
-                      height: 1.5,
-                      opacity: streak.opacity,
-                      transform: `rotate(${streak.rotate}deg)`,
-                      background:
-                        "linear-gradient(90deg, rgba(255,255,255,0.95), rgba(255,255,255,0.05))",
-                    }}
-                  />
-                </span>
-              ))}
-            </span>
-          ) : null}
+          {/* Hextaui 口径的填充动画：渐变上叠一层 fbm 噪声薄纱 + 稀疏星点。
+              canvas 自己处理 DPR、降档缓动和减少动效；这里不再挂 DOM 云团。 */}
+          <EffortCloudCanvas level={cometIntensity} />
         </motion.div>
       </div>
       <div aria-hidden="true" className="pointer-events-none absolute inset-0 text-foreground">

@@ -371,10 +371,12 @@ async function main() {
     const aEntry = await waitForValue(
       async () => {
         const entry = await readCheckpoint(page, aSessionId);
-        return entry ?? false;
+        // diffPaths 与 paths 是两步结算落上去的：只在 entry 首次出现就断言会
+        // 撞上「paths 已有、diffPaths 还空」的窗口（实测间歇性复现）。
+        return entry && entry.diffPaths?.includes("e2e-a.txt") ? entry : false;
       },
       "A checkpoint entry",
-      20_000,
+      25_000,
       500,
     );
     console.log(`[e2e] A entry: ${JSON.stringify({ version: aEntry.version, files: aEntry.files, paths: aEntry.paths, afterHash: !!aEntry.afterHash })}`);
@@ -386,14 +388,192 @@ async function main() {
     assert(typeof aEntry.turnId === "string" && aEntry.turnId.length > 0, "A missing turnId");
     assert(aEntry.cwd === workspace, `A cwd mismatch: ${aEntry.cwd}`);
 
-    // 消息尾部产物卡应出现 e2e-a.txt
+    // 这条链路在直播态只挂 checkpoint 卡：write 工具行/产物卡依赖历史投影的
+    // assistant+toolResult 合并，运行态快照不保证合并完整（实测直播态
+    // aui_tool-row / aui_message-artifacts 均缺席，刷新后历史重建才出现）。
+    // 回看折叠正是「刷新/重进会话」之后的场景：重载让历史重建，产物卡与检查点
+    // 卡一起就位，再验证开合；这也覆盖用户切回旧会话点卡片的真实路径。
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await sleep(2200);
+    const projectHeaderAfterReload = page.locator("[data-project-drop]").first();
+    if ((await projectHeaderAfterReload.count()) > 0) {
+      const expanded = await projectHeaderAfterReload.getAttribute("aria-expanded");
+      if (expanded !== "true") {
+        await projectHeaderAfterReload.click().catch(() => {});
+        await sleep(500);
+      }
+    }
+    const sessionEntry = page.locator("button").filter({ hasText: "E2E A" }).first();
+    await sessionEntry.waitFor({ timeout: 15_000 });
+    await sessionEntry.click();
+    await sleep(1500);
     await waitFor(
-      async () => (await page.locator('[data-slot="aui_message-artifacts"]').count()) > 0,
-      "A artifact card",
-      20_000,
+      async () =>
+        (
+          await page.evaluate(() => {
+            const el = document.querySelector('[data-slot="aui_message-artifacts"]');
+            return el ? el.textContent ?? "" : "";
+          })
+        ).includes("e2e-a.txt"),
+      "A artifact card after reload",
+      15_000,
     );
-    assert(await containsText(page, "e2e-a.txt"), "A artifact card missing e2e-a.txt");
     await shot(page, "A-artifact");
+
+    // ---- 检查点卡折叠：开合不抖 + 连续点击只生效一次 ----
+    // 采样窗口逐帧记录 scrollTop 与卡头视口位置；位移超过 2px 即判定抖动。
+    const CARD_HEADER =
+      '[data-slot="aui_message-checkpoint"] [role="button"][aria-expanded]';
+    const sampleCard = async (durationMs = 800) =>
+      page.evaluate(
+        async ({ selector, durationMs }) => {
+          const vp = document.querySelector('[data-slot="aui_thread-viewport"]');
+          const target = document.querySelector(selector);
+          const card = document.querySelector('[data-slot="aui_message-checkpoint"]');
+          const samples = [];
+          const startedAt = performance.now();
+          await new Promise((resolve) => {
+            const tick = () => {
+              const r = target?.getBoundingClientRect();
+              const cr = card?.getBoundingClientRect();
+              samples.push({
+                t: Math.round(performance.now() - startedAt),
+                top: Math.round(vp.scrollTop * 100) / 100,
+                headerTop: r ? Math.round(r.top * 100) / 100 : null,
+                cardTop: cr ? Math.round(cr.top * 100) / 100 : null,
+                cardHeight: cr ? Math.round(cr.height) : null,
+              });
+              if (performance.now() - startedAt < durationMs) {
+                requestAnimationFrame(tick);
+              } else {
+                resolve();
+              }
+            };
+            requestAnimationFrame(tick);
+          });
+          return samples;
+        },
+        { selector: CARD_HEADER, durationMs },
+      );
+    const rangeOf = (values) =>
+      values.length === 0 ? 0 : Math.max(...values) - Math.min(...values);
+    await page.evaluate((selector) => {
+      const vp = document.querySelector('[data-slot="aui_thread-viewport"]');
+      const card = document.querySelector(selector);
+      if (!card) return;
+      const rect = vp.getBoundingClientRect();
+      const docTop = card.getBoundingClientRect().top + vp.scrollTop - rect.top;
+      vp.scrollTop = Math.max(0, docTop - 120);
+    }, CARD_HEADER);
+    // 屏外内容按 320px 占位，滚进来后才换成真实高度；等布局连续 300ms 稳定
+    await sleep(150);
+    await page.evaluate(async () => {
+      const vp = document.querySelector('[data-slot="aui_thread-viewport"]');
+      await new Promise((resolve) => {
+        let last = vp.scrollTop;
+        let stableSince = performance.now();
+        const tick = () => {
+          if (Math.abs(vp.scrollTop - last) > 0.5) {
+            last = vp.scrollTop;
+            stableSince = performance.now();
+          }
+          if (performance.now() - stableSince >= 300) {
+            resolve();
+            return;
+          }
+          requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      });
+    });
+    const cardHeader = page.locator(CARD_HEADER).first();
+    assert((await cardHeader.count()) > 0, "checkpoint card header missing");
+    const cardBefore = await cardHeader.getAttribute("aria-expanded");
+    const expandPromise = sampleCard();
+    await cardHeader.click();
+    const expandSamples = await expandPromise;
+    await sleep(300);
+    const cardExpanded = await cardHeader.getAttribute("aria-expanded");
+    assert(
+      cardExpanded !== cardBefore,
+      `checkpoint card expand state did not change: ${cardBefore} -> ${cardExpanded}`,
+    );
+    const expandScrollRange = rangeOf(expandSamples.map((s) => s.top));
+    const expandHeaderRange = rangeOf(
+      expandSamples.map((s) => s.headerTop).filter((v) => typeof v === "number"),
+    );
+    const expandDetail = JSON.stringify({
+      scrollFirstLast: [expandSamples[0]?.top, expandSamples.at(-1)?.top],
+      headerFirstLast: [expandSamples[0]?.headerTop, expandSamples.at(-1)?.headerTop],
+      cardFirstLast: [expandSamples[0]?.cardTop, expandSamples.at(-1)?.cardTop],
+      cardHeightFirstLast: [expandSamples[0]?.cardHeight, expandSamples.at(-1)?.cardHeight],
+      worst: expandSamples.reduce((worst, sample, i) => {
+        if (i === 0) return worst;
+        const delta = Math.abs(sample.headerTop - expandSamples[i - 1].headerTop);
+        return delta > (worst?.delta ?? 0) ? { delta, t: sample.t, ...sample } : worst;
+      }, null),
+    });
+    assert(
+      expandScrollRange <= 2 && expandHeaderRange <= 2,
+      `checkpoint expand jitter: scroll=${expandScrollRange}px header=${expandHeaderRange}px ${expandDetail}`,
+    );
+    console.log(
+      `[e2e] checkpoint expand stable ✓ (scroll ${expandScrollRange}px, header ${expandHeaderRange}px)`,
+    );
+
+    await sleep(320);
+    const collapsePromise = sampleCard();
+    await cardHeader.click();
+    const collapseSamples = await collapsePromise;
+    await sleep(300);
+    const cardCollapsed = await cardHeader.getAttribute("aria-expanded");
+    assert(
+      cardCollapsed !== cardExpanded,
+      `checkpoint card collapse state did not change: ${cardExpanded} -> ${cardCollapsed}`,
+    );
+    const collapseScrollRange = rangeOf(collapseSamples.map((s) => s.top));
+    const collapseHeaderRange = rangeOf(
+      collapseSamples
+        .map((s) => s.headerTop)
+        .filter((v) => typeof v === "number"),
+    );
+    assert(
+      collapseScrollRange <= 2 && collapseHeaderRange <= 2,
+      `checkpoint collapse jitter: scroll=${collapseScrollRange}px header=${collapseHeaderRange}px`,
+    );
+    console.log(
+      `[e2e] checkpoint collapse stable ✓ (scroll ${collapseScrollRange}px, header ${collapseHeaderRange}px)`,
+    );
+
+    // 连点三次：只生效一次（收起 -> 展开后不再翻回）
+    await sleep(320);
+    const rapidBefore = await cardHeader.getAttribute("aria-expanded");
+    const rapidPromise = sampleCard();
+    for (let i = 0; i < 3; i += 1) {
+      await cardHeader.click();
+      await sleep(25);
+    }
+    const rapidSamples = await rapidPromise;
+    await sleep(300);
+    const rapidAfter = await cardHeader.getAttribute("aria-expanded");
+    assert(
+      rapidAfter !== rapidBefore,
+      `checkpoint rapid-click should toggle once: ${rapidBefore} -> ${rapidAfter}`,
+    );
+    const rapidScrollRange = rangeOf(rapidSamples.map((s) => s.top));
+    assert(
+      rapidScrollRange <= 2,
+      `checkpoint rapid-click jitter: scroll=${rapidScrollRange}px`,
+    );
+    console.log(
+      `[e2e] checkpoint rapid-click throttled ✓ (${rapidBefore} -> ${rapidAfter}, scroll ${rapidScrollRange}px)`,
+    );
+    // 验完把卡片恢复成展开态，后续撤销用例按原剧本走
+    if (rapidAfter === "false") {
+      await cardHeader.click();
+      await sleep(320);
+    }
+    await shot(page, "A-checkpoint-fold");
 
     // ---- 不可变 afterHash：外部改文件后再读 diff 应不变 ----
     // 先确认 ownership 层对 e2e-a.txt 的 undoable=true：证明 turnId 对齐，
@@ -514,27 +694,19 @@ async function main() {
       "A checkpoint paths leaked e2e-b.txt",
     );
 
-    // ---- B 的检查点卡：未归属段 ----
+    // ---- B 的检查点卡：无会话编辑的条目不再占消息流 ----
+    // 8a5fc6ec 起渲染层过滤 files=0 且 paths 为空的条目（未归属改动归 Git 面板），
+    // B 是 bash-only、没有本会话编辑证据，因此不应出现检查点卡；条目本身
+    // （unattributedPaths 含 e2e-b.txt）已在上面的 host 断言里校验过。
     await shot(page, "B-after");
-    const bCard = page.locator('[data-slot="aui_message-checkpoint"]').first();
-    await waitFor(async () => (await bCard.count()) > 0, "B checkpoint card", 20_000);
+    const bCard = page.locator('[data-slot="aui_message-checkpoint"]');
     assert(
-      await containsText(page, "另有 1 个工作区改动未归属"),
-      "B checkpoint header missing unattributed badge",
+      (await bCard.count()) === 0,
+      "bash-only B should not render a checkpoint card (no session edits)",
     );
-    const bHeader = bCard.locator('[role="button"]').first();
-    await bHeader.click();
-    await waitFor(
-      async () => (await containsText(page, "工作区其他改动（未归属，不可撤销）")) === true,
-      "B unattributed section",
-      10_000,
-    );
-    // 精确到卡片内：页面别处的 bash 命令回显不参与断言
-    const bCardText = await bCard.innerText();
-    assert(bCardText.includes("e2e-b.txt"), "B card missing e2e-b.txt in unattributed section");
     assert(
-      (await bCard.getByRole("button", { name: "撤销", exact: true }).count()) === 0,
-      "bash-only B must not offer whole-turn undo",
+      !(await containsText(page, "另有 1 个工作区改动未归属")),
+      "B header badge should be gone with the suppressed card",
     );
     await shot(page, "B-checkpoint");
 

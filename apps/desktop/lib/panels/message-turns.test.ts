@@ -16,6 +16,7 @@ import {
   parseTurnSlot,
   parseTurnSummary,
   resolveTurnSlotPresentation,
+  turnHasPendingAction,
   windowSlice,
   windowStartIndex,
   MAX_MOUNTED_MESSAGES,
@@ -26,6 +27,16 @@ type Stub = { id: string; role: string; content?: unknown[]; metadata?: unknown 
 /** 造消息桩：buildTurnIndex 只读 id/role，摘要打包额外读 content/metadata */
 const msg = (id: string, role: string): ThreadMessage =>
   ({ id, role, content: [], metadata: {} }) as unknown as ThreadMessage;
+
+/** 带正文与状态的消息桩：结构复用判据要读 content / status */
+const textMsg = (id: string, text: string, status: string): ThreadMessage =>
+  ({
+    id,
+    role: "assistant",
+    content: text ? [{ type: "text", text }] : [],
+    metadata: {},
+    status: { type: status },
+  }) as unknown as ThreadMessage;
 
 describe("packTurnSlot / parseTurnSlot", () => {
   const message = (id: string, role: string) =>
@@ -592,10 +603,42 @@ describe("buildTurnIndex", () => {
     expect(index.slots.size).toBe(0);
   });
 
-  test("getTurnIndex 按数组身份缓存", () => {
+  test("getTurnIndex 按数组身份缓存；结构相同的副本复用同一棵树", () => {
     const messages = [msg("u1", "user")];
     expect(getTurnIndex(messages)).toBe(getTurnIndex(messages));
-    expect(getTurnIndex([...messages])).not.toBe(getTurnIndex(messages));
+    // 副本：长度相同、前缀与末条引用相同 ⇒ 结构没变，整棵复用（零重建）
+    expect(getTurnIndex([...messages])).toBe(getTurnIndex(messages));
+  });
+
+  test("结构复用：流式只增长末条正文时不重建（流式热路径）", () => {
+    const head = msg("u1", "user");
+    const index = getTurnIndex([head, textMsg("a1", "你", "complete")]);
+    // 同一个 id / 状态，只有正文变长：轮次切分与标记一位都没变
+    const streamed = [head, textMsg("a1", "你好，这是回答", "complete")];
+    expect(getTurnIndex(streamed)).toBe(index);
+  });
+
+  test("结构复用：末条从空到有正文（answerTail 变化）必须重建", () => {
+    const head = msg("u1", "user");
+    const empty = getTurnIndex([head, textMsg("a1", "", "running")]);
+    expect(empty.turns[0]!.answerTail).toBe(-1);
+    const answered = [head, textMsg("a1", "答", "running")];
+    const rebuilt = getTurnIndex(answered);
+    expect(rebuilt).not.toBe(empty);
+    expect(rebuilt.turns[0]!.answerTail).toBe(1);
+  });
+
+  test("结构复用：长度变化（追加消息）或前缀被替换时重建", () => {
+    const head = msg("u1", "user");
+    const base = [head, textMsg("a1", "答", "complete")];
+    const index = getTurnIndex(base);
+    // 追加一条消息
+    expect(getTurnIndex([...base, msg("u2", "user")])).not.toBe(index);
+    // 前缀换了对象引用（同 id 但不同实例）
+    const replacedHead = [msg("u1", "user"), textMsg("a1", "答", "complete")];
+    const rebuilt = getTurnIndex(replacedHead);
+    expect(rebuilt).not.toBe(index);
+    expect(rebuilt.slots.get("a1")?.turnIndex).toBe(0);
   });
 
   test("messageIndexById：命中返回下标，未知 id 返回 -1（对齐 findIndex 语义）", () => {
@@ -641,8 +684,34 @@ describe("packTurnSummary", () => {
     expect(summary.hasAssistant).toBe(true);
   });
 
-  test("collapsedCount 混合口径：reasoning 与 tool-call 一并计数，text 不计", () => {
-    const messages = [
+  test("时间戳兜底：1970 占位时间不算有效起点/终点", () => {
+    // 投影在消息缺 timestamp 时给 new Date(0)（messageProjection 的 createdAtOf）：
+    // 拿它当起点会算出几十万小时，当终点又会把整行判成「算不出」
+    const epoch = (id: string, role: string) => ({
+      ...message(id, role, [{ type: "text", text: "x" }]),
+      createdAt: new Date(0),
+    });
+    const summary = parseTurnSummary(
+      packTurnSummary([epoch("u1", "user"), epoch("a1", "assistant")], "u1"),
+    );
+    expect(summary.timingStart).toBeNull();
+    expect(summary.timingEnd).toBeNull();
+  });
+
+  test("时间戳兜底：有真实 createdAt 时作为耗时起点", () => {
+    const at = Date.UTC(2026, 0, 2, 3, 4, 5);
+    const withTime = (id: string, role: string) => ({
+      ...message(id, role, [{ type: "text", text: "x" }]),
+      createdAt: new Date(at),
+    });
+    const summary = parseTurnSummary(
+      packTurnSummary([withTime("u1", "user"), withTime("a1", "assistant")], "u1"),
+    );
+    expect(summary.timingStart).toBe(at);
+    expect(summary.timingEnd).toBe(at);
+  });
+
+  test("collapsedCount 混合口径：reasoning 与 tool-call 一并计数，text 不计", () => {    const messages = [
       message("u1", "user", [{ type: "text", text: "查一下" }]),
       message("a1", "assistant", [
         { type: "reasoning", text: "先想" },
@@ -882,5 +951,28 @@ describe("collectProcessTexts", () => {
   test("相邻正文合并后的结果不受影响：多段回答段按位置切", () => {
     const parts = [text("过程一"), tool, text("回答一"), reasoning, text("回答二")];
     expect(collected(parts)).toEqual(["过程:过程一", "过程:回答一", "回答:回答二"]);
+  });
+});
+
+describe("turnHasPendingAction", () => {
+  test("轮内任一 assistant 切块 requires-action 都算挂起", () => {
+    const messages = [
+      msg("u1", "user"),
+      textMsg("a1", "第一段", "complete"),
+      textMsg("a2", "第二段", "requires-action"),
+      textMsg("a3", "第三段", "complete"),
+    ];
+    const key = getTurnIndex(messages).turns[0]!.key;
+    expect(turnHasPendingAction(messages, key)).toBe(true);
+  });
+
+  test("整轮都 complete 时不挂起", () => {
+    const messages = [
+      msg("u1", "user"),
+      textMsg("a1", "第一段", "complete"),
+      textMsg("a2", "第二段", "complete"),
+    ];
+    const key = getTurnIndex(messages).turns[0]!.key;
+    expect(turnHasPendingAction(messages, key)).toBe(false);
   });
 });

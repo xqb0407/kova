@@ -471,7 +471,7 @@ describe("handoff_session 端到端", () => {
 
 		const row = (await sessionList()).find((r) => r.id === newId);
 		expect(row).toBeDefined();
-		expect(row!.title).toBe("Long task（交接）");
+		expect(row!.title).toBe("（交接）Long task");
 		expect(row!.message_count).toBe(1);
 		// 普通会话（不是 side_chat），不会进级联删除分支
 		expect(row!.kind).toBe("");

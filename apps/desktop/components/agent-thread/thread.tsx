@@ -26,7 +26,7 @@ import { EmptyInkField } from "./empty-ink-field";
 import { ThreadSuggestions } from "./thread-suggestions";
 import { Composer } from "./composer";
 import {
-  SILENT_THINKING_AFTER_SECONDS,
+  SILENT_WAIT_AFTER_SECONDS,
   useSilentSeconds,
   WaitingRow,
 } from "./assistant-message";
@@ -132,7 +132,7 @@ const ThreadWorkingIndicator: FC = () => {
     liveCompactionBannerData(compaction) === null &&
     !retrying;
   // 这条占位覆盖「请求已发、消息未建」的空窗——深度思考端点的 TTFT 常有
-  // 20s+，恒定的「连接中」同样读作假死，静默超阈值就升级成计时文案
+  // 20s+，恒定的「连接中」同样读作假死，静默超阈值就升级成中性的等待计时
   const t = useT();
   const silentSeconds = useSilentSeconds(active);
   if (!active) {
@@ -147,8 +147,8 @@ const ThreadWorkingIndicator: FC = () => {
     >
       <WaitingRow
         note={
-          silentSeconds >= SILENT_THINKING_AFTER_SECONDS
-            ? t("chat.message.thinking", { seconds: silentSeconds })
+          silentSeconds >= SILENT_WAIT_AFTER_SECONDS
+            ? t("chat.message.waitingReply", { seconds: silentSeconds })
             : undefined
         }
       />
@@ -311,8 +311,14 @@ export const Thread = memo(function Thread({
         // 外观设置「对话宽度」由 ui-prefs 内联 --chat-width（rem 上限，100% = 平铺）；
         // 回退值是设置页的默认档 52.5rem（840px），改这里即改默认宽度
         ["--thread-max-width" as string]: "var(--chat-width, 52.5rem)",
+        // 输入卡族（卡片/队列条/目标条/分享条/编辑框）共用的磨砂底：74% 底色薄纱 +
+        // 各自 backdrop-blur（Codex 那一路：白玻璃本身几乎不染色，靠模糊 + 细描边 +
+        // 一层软投影把卡片"抬"起来）。
+        // 别掺前景色调灰——试过 7%/5.5%，都会把卡片压成一块灰板，不像玻璃。
+        // 透过率留在 ~26%：太实（85%）卡下正文透不出来，太透（>45%）正文轮廓
+        // 会重新显出来、和输入内容打架。
         ["--composer-bg" as string]:
-          "color-mix(in oklab, var(--color-background) 85%, transparent)",
+          "color-mix(in oklab, var(--color-background) 74%, transparent)",
         // 输入卡圆角对齐 agy 的 24px（比外观设置里的 --radius-xl 大一档）；
         // 队列条 / 底栏灰带 / 编辑输入框共用此变量，一起跟着变圆
         ["--composer-radius" as string]: "24px",
@@ -379,7 +385,7 @@ export const Thread = memo(function Thread({
           {/* 检查点卡兜底尾：仅渲染锚点未知的条目；正常轮次由消息体内的 MessageCheckpoint 挂载 */}
           <CheckpointTail />
           <ThreadWorkingIndicator />
-          {/* 立即发送：气泡上屏那一帧临时充当顶部锚点 target，让框架立刻建垫片
+          {/* 发送后的临时顶部锚点 target：气泡上屏那一帧让框架立刻建垫片
               并直接钉到顶部（见 promote-top-anchor.tsx） */}
           <PromoteTopAnchor />
           {/* 直播轮耗时打点（渲染 null），见 turn-summary.tsx */}

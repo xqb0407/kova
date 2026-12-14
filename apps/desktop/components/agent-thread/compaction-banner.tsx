@@ -20,6 +20,7 @@ import {
   useManualCompactionMarker,
 } from "@/lib/pi/pi-compaction-marker";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
 import { MarkdownText } from "@/components/assistant-ui/elements/markdown-text";
 import { useT } from "@/lib/i18n";
 import { Marker, MarkerContent, MarkerIcon } from "../ui/marker";
@@ -109,9 +110,16 @@ export function CompactionBanner({ data }: { data: CompactionData }) {
 const HandoffBanner: FC<{ data: CompactionData }> = ({ data }) => {
   const t = useT();
   const [open, setOpen] = useState(false);
+  const allowToggle = useFoldToggleGuard(200);
   const title = data.handoffFrom?.title;
   return (
-    <Collapsible open={open} onOpenChange={setOpen}>
+    <Collapsible
+      open={open}
+      onOpenChange={(next) => {
+        if (!allowToggle()) return;
+        setOpen(next);
+      }}
+    >
       <Marker variant="separator">
         <MarkerIcon>
           <ArrowRightLeftIcon className="size-3.5 shrink-0" />

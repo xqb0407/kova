@@ -298,13 +298,13 @@
   }
 }
 
-/* 轮次摘要行下方的运行指示线（components/agent-thread/turn-summary.tsx）：
-   1px 细线（与结束态同重），运行中叠一道 2s 周期的扫光。
+/* 轮次摘要行下方的运行指示线（components/agent-thread/turn-parts.tsx 的
+   TurnRule）：1px 细线 + 2s 周期的扫光，只在轮次运行中出现；结束态不再画线
+   （没有文案依附的静态细线会被误读成孤立横线）。
    Windows 适配：动效只用 background + transform，不用 mask / filter——细线
    被合进独立图层后，高 DPI 下容易发虚（同 shimmer 的 mask 教训）；颜色不用
    color-mix(var())，后者构建期可能被展平成不透明色。扫光两端由渐变自身淡出，
    不需要遮罩。 */
-.aui-turn-rule-static,
 .aui-turn-rule-track {
   background: var(--border);
   opacity: 0.6;
@@ -346,7 +346,6 @@
 /* Windows 高对比度：背景色会被系统强制成 Canvas（线就消失了），显式退回
    CanvasText；扫光用 Highlight */
 @media (forced-colors: active) {
-  .aui-turn-rule-static,
   .aui-turn-rule-track {
     background: CanvasText;
     opacity: 0.45;
@@ -1379,22 +1378,6 @@ body.share-selecting .aui-assistant-message-root {
 }
 body.share-selecting .aui-user-action-bar-wrapper {
   display: none;
-}
-
-/* 滑杆最高档的「彗星流线」：流线行从右向左循环掠过，透明度两头淡出。 */
-@keyframes kova-slider-comet-flow {
-  0% {
-    transform: translateX(104%);
-    opacity: 0;
-  }
-  15%,
-  80% {
-    opacity: 0.45;
-  }
-  100% {
-    transform: translateX(-4%);
-    opacity: 0;
-  }
 }
 
 /* Token 活动地形图（ActivityTerrain）的强度色阶：跟随主题强调色（--primary）

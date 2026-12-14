@@ -22,8 +22,15 @@ const disk = new Map<string, string>();
   clearTimeout: (id: number) => globalThis.clearTimeout(id),
 };
 
-type SpawnCall = { id: string; tabId: string; surface: string };
+type SpawnCall = {
+  id: string;
+  tabId: string;
+  surface: string;
+  paneId?: string | null;
+};
 const spawns: SpawnCall[] = [];
+/** Action 初始命令写入记录（newDockTerminal({initialCommand}) 用） */
+const writes: { id: string; data: string }[] = [];
 /** 让 spawn 悬挂，验证"创建中"期间标签已在场（pending 语义） */
 let holdSpawn = false;
 const heldResolvers: (() => void)[] = [];
@@ -40,8 +47,20 @@ mock.module("@/lib/shell", () => ({
   isShellCapacityFull: () => capacityFull,
   registerShellDock: () => {},
   sweepUnboundShells: () => void swept.push(1),
-  spawnShellSession: (id: string, tabId: string, surface: string) => {
-    spawns.push({ id, tabId, surface });
+  commandInputForPty: (command: string) =>
+    `${command.replace(/\r\n?/g, "\n").replace(/\n/g, "\r").replace(/\r+$/u, "")}\r`,
+  writeShellInput: (id: string, data: string) => {
+    writes.push({ id, data });
+    return true;
+  },
+  waitShellReady: async () => true,
+  spawnShellSession: (
+    id: string,
+    tabId: string,
+    surface: string,
+    paneId?: string | null,
+  ) => {
+    spawns.push({ id, tabId, surface, paneId });
     if (!holdSpawn) return Promise.resolve({ id, title: "kovaelectron" });
     return new Promise((resolve) => {
       heldResolvers.push(() => resolve({ id, title: "kovaelectron" }));
@@ -51,15 +70,20 @@ mock.module("@/lib/shell", () => ({
 
 const {
   closeAllDockTabs,
+  closeDockPane,
   closeDockTab,
   DOCK_DEFAULT_HEIGHT,
   DOCK_MIN_HEIGHT,
   getTerminalDock,
   newDockTerminal,
+  resizeDockSplit,
+  restartDockPane,
   restartDockTerminal,
+  setActiveDockPane,
   setActiveDockTab,
   setTerminalDockHeight,
   setTerminalDockOpen,
+  splitDockPane,
   toggleTerminalDock,
 } = await import("@/lib/terminal/dock");
 
@@ -72,6 +96,7 @@ afterEach(() => {
   closeAllDockTabs();
   setTerminalDockHeight(DOCK_DEFAULT_HEIGHT);
   spawns.length = 0;
+  writes.length = 0;
   swept.length = 0;
   capacityFull = false;
   holdSpawn = false;
@@ -138,6 +163,70 @@ describe("标签编排", () => {
     // 关激活项：就近切到相邻（原索引位置上的下一个）
     closeDockTab(first);
     expect(getTerminalDock().activeId).toBe(third);
+  });
+
+  test("带 initialCommand 的标签在拉起完成后写入并回车", async () => {
+    const tabId = newDockTerminal({ initialCommand: "npm run dev" })!;
+    await Promise.resolve();
+    await Promise.resolve();
+    const tab = getTerminalDock().tabs.find((t) => t.id === tabId)!;
+    expect(writes).toHaveLength(1);
+    expect(writes[0]!.id).toBe(tab.sessionId!);
+    expect(writes[0]!.data).toBe("npm run dev\r");
+  });
+
+  test("分屏：同一标签生成 split 树、聚焦新窗格", async () => {
+    const tabId = newDockTerminal()!;
+    const tab = getTerminalDock().tabs.find((t) => t.id === tabId)!;
+    const firstPane = tab.activePaneId!;
+    const splitPane = splitDockPane(tabId, firstPane, "row")!;
+    await Promise.resolve();
+    const next = getTerminalDock().tabs.find((t) => t.id === tabId)!;
+    expect(next.panes).toMatchObject({
+      kind: "split",
+      direction: "row",
+    });
+    expect(next.activePaneId).toBe(splitPane);
+    expect(spawns).toHaveLength(2);
+    expect(spawns[1]!.tabId).toBe(tabId);
+    expect(spawns[1]!.paneId).toBe(splitPane);
+
+    // 拖比例 + 切聚焦
+    resizeDockSplit(tabId, (next.panes as any).id, 0.3);
+    expect((getTerminalDock().tabs.find((t) => t.id === tabId)!.panes as any).ratio).toBe(0.3);
+    setActiveDockPane(tabId, firstPane);
+    expect(getTerminalDock().tabs.find((t) => t.id === tabId)!.activePaneId).toBe(firstPane);
+  });
+
+  test("关窗格折叠 split；关最后一个窗格收起坞", () => {
+    const tabId = newDockTerminal()!;
+    const tab = getTerminalDock().tabs.find((t) => t.id === tabId)!;
+    const firstPane = tab.activePaneId!;
+    const secondPane = splitDockPane(tabId, firstPane, "column")!;
+    closeDockPane(tabId, secondPane);
+    const next = getTerminalDock().tabs.find((t) => t.id === tabId)!;
+    expect(next.panes).toMatchObject({ kind: "leaf", id: firstPane });
+    expect(next.activePaneId).toBe(firstPane);
+    closeDockPane(tabId, firstPane);
+    expect(getTerminalDock().tabs).toHaveLength(0);
+    expect(getTerminalDock().open).toBe(false);
+  });
+
+  test("重启单个窗格只换该 leaf 的会话", () => {
+    const tabId = newDockTerminal()!;
+    const tab = getTerminalDock().tabs.find((t) => t.id === tabId)!;
+    const firstPane = tab.activePaneId!;
+    const secondPane = splitDockPane(tabId, firstPane, "row")!;
+    const before = getTerminalDock().tabs.find((t) => t.id === tabId)!;
+    const firstSession = (before.panes as any).first.sessionId;
+    const secondSession = (before.panes as any).second.sessionId;
+    spawns.length = 0;
+    restartDockPane(tabId, firstPane);
+    const after = getTerminalDock().tabs.find((t) => t.id === tabId)!;
+    expect((after.panes as any).first.sessionId).not.toBe(firstSession);
+    expect((after.panes as any).second.sessionId).toBe(secondSession);
+    expect(spawns).toHaveLength(1);
+    expect(spawns[0]!.paneId).toBe(firstPane);
   });
 
   test("标签关光时坞一并收起", () => {
