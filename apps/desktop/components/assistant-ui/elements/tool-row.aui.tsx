@@ -15,6 +15,8 @@ import {
 } from "react";
 import type { ToolCallMessagePartComponent } from "@assistant-ui/react";
 import { isResizing, onResizeSettled } from "@/lib/ui/resize-session";
+import { useScrollLock } from "@/hooks/use-scroll-lock";
+import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
 import { t } from "@/lib/i18n";
 import { McpAppDialog } from "./mcp-app-dialog";
 import { openMcpAppPanel } from "@/lib/panels/mcp-app-panel";
@@ -304,6 +306,9 @@ export type ToolRowProps = {
   showMeta?: boolean;
 };
 
+/** 工具行展开/收起的高度动画时长；锁与点击闸共用 */
+const ROW_FOLD_ANIMATION_MS = 350;
+
 export const ToolRow: FC<ToolRowProps> = ({
   label,
   icon,
@@ -324,6 +329,9 @@ export const ToolRow: FC<ToolRowProps> = ({
   showMeta = true,
 }) => {
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
+  const foldRef = useRef<HTMLDivElement>(null);
+  const lockScroll = useScrollLock(foldRef, ROW_FOLD_ANIMATION_MS);
+  const allowToggle = useFoldToggleGuard(ROW_FOLD_ANIMATION_MS);
   // 统一由 assistant-message 分发处注入；无 meta 时（独立复用 ToolRow）为 null
   const meta = useToolCallMeta();
   const metaText = toolCallMetaText(meta);
@@ -493,11 +501,20 @@ export const ToolRow: FC<ToolRowProps> = ({
   if (canExpand)
     return (
       <Collapsible
+        ref={foldRef}
         data-slot="aui_tool-row"
         className="aui-tool-row min-w-0 text-sm"
         open={open}
-        onOpenChange={(v) => setUserOpen(v)}
-        style={{ "--animation-duration": "350ms" } as CSSProperties}
+        onOpenChange={(v) => {
+          if (!allowToggle()) return;
+          lockScroll();
+          setUserOpen(v);
+        }}
+        style={
+          {
+            "--animation-duration": `${ROW_FOLD_ANIMATION_MS}ms`,
+          } as CSSProperties
+        }
       >
         <div className="group/row flex w-fit max-w-full min-w-0 items-center">
           {/* 触发器样式对齐 reasoning 的 trigger：灰字 hover 变深、无背景色块、按压微缩放 */}
@@ -596,6 +613,8 @@ const CommandHeaderBlock: FC<{ children: ReactNode }> = ({ children }) => {
   const [open, setOpen] = useState(false);
   const [clipped, setClipped] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  // 命令行的展开/收起同样是折叠，连续点击会反复改行高
+  const allowToggle = useFoldToggleGuard(200);
   useLayoutEffect(() => {
     if (open) return;
     const el = ref.current;
@@ -624,7 +643,10 @@ const CommandHeaderBlock: FC<{ children: ReactNode }> = ({ children }) => {
         <button
           type="button"
           aria-expanded={open}
-          onClick={() => setOpen((v) => !v)}
+          onClick={() => {
+            if (!allowToggle()) return;
+            setOpen((v) => !v);
+          }}
           className="text-muted-foreground hover:text-foreground mt-1 inline-flex cursor-pointer items-center gap-1 font-sans text-3xs transition-colors"
         >
           {open ? "收起命令" : "展开命令"}

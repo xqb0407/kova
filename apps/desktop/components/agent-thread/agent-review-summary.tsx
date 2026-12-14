@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useT } from "@/lib/i18n";
+import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
 import { useWorkspace } from "@/lib/workspace/workspace-store";
 import { openOrFocusFileTab } from "@/lib/panels/panel-tabs";
 import {
@@ -68,6 +69,7 @@ export const AgentReviewSummary: FC = () => {
   const t = useT();
   const workspace = useWorkspace();
   const [expanded, setExpanded] = useState(false);
+  const allowToggle = useFoldToggleGuard(200);
   // gate 回 packTurnSlot 的稳定串（含轮键）：非轮末/答案尾、轮未落定、纯分隔线
   // 消息一律空串。下面据此取整轮 parts。
   const gate = useAuiState((s) => {
@@ -127,7 +129,10 @@ export const AgentReviewSummary: FC = () => {
         <button
           type="button"
           aria-expanded={expanded}
-          onClick={() => setExpanded((value) => !value)}
+          onClick={() => {
+            if (!allowToggle()) return;
+            setExpanded((value) => !value);
+          }}
           className={cn(
             "hover:bg-muted/60 active:bg-muted/80 flex w-full cursor-pointer items-center gap-x-2.5 p-2 text-left transition-colors focus-visible:ring-ring/40 focus-visible:ring-2 focus-visible:outline-none",
             expanded ? "rounded-t-xl rounded-b-none" : "rounded-xl",

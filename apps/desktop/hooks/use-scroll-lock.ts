@@ -10,7 +10,7 @@ const REPIN_TOLERANCE_PX = 2;
 
 /**
  * 本地替换 `@assistant-ui/react` 的 `useScrollLock`：签名与激活语义一致
- * （高度动画期间钉住最近滚动祖先的 scrollTop），但不做滚动条补偿。
+ * （高度动画期间守住最近滚动祖先的阅读位置），但不做滚动条补偿。
  *
  * 库版本在动画期间对滚动容器执行 `scrollbar-width: none` 并把实测滚动条宽度
  * 加进 `paddingRight`，假定隐藏一定生效。WKWebView（Electron）不支持
@@ -18,11 +18,12 @@ const REPIN_TOLERANCE_PX = 2;
  * 仍占着布局空间，padding 补偿却照常叠加——整个对话列右侧凭空宽 6px，
  * 动画结束还原时再弹回，即展开/收起时的 margin 闪烁。
  *
- * 这里只钉滚动位置：赋值走 `scrollTo({ behavior: "instant" })`，
- * 绕过容器的 `scroll-behavior: smooth`，保证同帧钉住而非平滑回滚。
+ * 位置写入走 `scrollTo({ behavior: "instant" })`，绕过容器的
+ * `scroll-behavior: smooth`，保证同帧钉住而非平滑回滚。
  *
- * 钉的是聊天视口时先 `yieldViewportScroll()` 让流式跟随交权（见下方注释）：
- * 展开动画把正在流的消息撑高，管理器会把这截当流式增长补到底，与钉位对打。
+ * 聊天视口在运行中还要先 `suspendViewportScroll()` 让流式跟随交权（见下方
+ * 注释）：展开动画把正在流的消息撑高，管理器会把这截当流式增长补到底，与
+ * 钉位对打；空闲态管理器不写位置，本钩子自己补偿折叠造成的高度差。
  */
 export const useScrollLock = <T extends HTMLElement = HTMLElement>(
   animatedElementRef: RefObject<T | null>,
@@ -30,7 +31,8 @@ export const useScrollLock = <T extends HTMLElement = HTMLElement>(
 ): (() => void) => {
   const scrollContainerRef = useRef<HTMLElement | null>(null);
   const cleanupRef = useRef<(() => void) | null>(null);
-  // 读线程运行态：锁只在运行期介入（见下方门控）
+  // 读线程运行态：运行中动画期间要让 ViewportScrollManager 挂起；空闲期
+  // 管理器本来就不写位置，只需本钩子自己守阅读位置。
   const aui = useAui();
 
   useEffect(
@@ -63,110 +65,134 @@ export const useScrollLock = <T extends HTMLElement = HTMLElement>(
     // 只认聊天视口：面板内卡片（checkpoint/artifact）的锁不越权交还对话滚动权。
     // 只让位一个动画时长（+余量），不是整轮：思考块自动收起后管理器要能继续补钉，
     // 否则折叠把 scrollTop 夹低一次就没人复位（表现是用户消息被往下推后停住）。
+    //
+    // 空闲态也要守阅读位置：管理器不写位置不代表折叠可以随便改布局——聊天视口
+    // 关掉了原生 scroll anchoring（globals.css），没有本钩子补偿时，回看老轮次
+    // 展开/收起会把下方内容直接推走。这里只对「折叠块整体在视口上方」的情况
+    // 补偿 scrollTop；折叠块在视口内时就地开合，不抢位置。
     const isChatViewport = scrollContainer.matches(
       '[data-slot="aui_thread-viewport"]',
     );
-    // 轮已结束：视口归用户，一点都不碰。
-    // 锁存在的唯一理由是「那 200ms 里内容在长/在收，阅读位置得有人守」，
-    // 也就是运行中。结束后展开只是回看一段写完的过程，没有任何东西会把
-    // 阅读位置顶走，这时还逐帧钉位，观感就是「点了展开，视口却像被人按着」。
-    // 轮末的自动收起也走这里：结束时视口本来就在底部，收缩夹取交给浏览器。
-    if (isChatViewport && !aui.thread.getState().isRunning) return;
-    if (isChatViewport) {
+    const threadLive = isChatViewport && aui.thread.getState().isRunning;
+    if (threadLive) {
       suspendViewportScroll(animationDuration + 32);
     }
 
     /** 视口稳定器（仅聊天视口）：
-     *  折叠面板的高度变化不在框架 reserve 的观察范围内，两种阅读位置要分开处理：
+     *  折叠面板的高度变化不在框架 reserve 的观察范围内，聊天视口又关掉了
+     *  原生 scroll anchoring，所以阅读位置只能由这里守。分两种阅读位置：
      *  1) 用户消息贴顶、内容又短于一屏：scrollTop 会被夹低、整屏下移。
      *     按「锚点位置 + 一屏」补垫片，保证 scrollTop 不被夹。
-     *     只在这种贴顶态补垫片——其他位置补垫片等于把内容整体往下推，
-     *     收尾再撤掉就是「上下动、又被拉回去」。
-     *  2) 用户已经滚进回复里读：补垫片没用，直接按内容高度变化补偿 scrollTop，
-     *     让正在读的那段文字原位不动。贴底时浏览器会把 scrollTop 随高度夹住，
-     *     底部本来就稳定，这里不重复补偿（否则底部会缩两次）。 */
+     *  2) 折叠块整体在视口上方：高度变化发生在阅读位置上方，按内容高度差
+     *     补偿 scrollTop，让正在读的那段文字原位不动。
+     *  折叠块在视口内时不动滚动：展开/收起就该在点击位置就地发生；旧实现
+     *  按总高度差无条件补偿，会把点击的折叠块自己顶走（即「上下动」）。
+     *  贴底时也不额外补偿：浏览器收缩夹取会把底部钉住，展开则让内容在
+     *  点击位置下方自然长出来。 */
     let stopAnchorSync: (() => void) | null = null;
     if (isChatViewport) {
       const reserve = scrollContainer.querySelector<HTMLElement>(
         "[data-aui-top-anchor-reserve]",
       );
-      if (reserve) {
-        // 动画期间钉住的就是这个位置；垫片按它 + 一屏高补
-        const pinnedTop = scrollContainer.scrollTop;
-        let prevContentHeight: number | null = null;
-        const isAnchorAtTop = () => {
-          const anchor = scrollContainer.querySelector<HTMLElement>(
-            "[data-aui-top-anchor-user]",
-          );
-          if (!anchor) return false;
-          const delta =
-            anchor.getBoundingClientRect().top -
-            scrollContainer.getBoundingClientRect().top;
-          return Math.abs(delta) <= 2;
-        };
-        const syncReserve = () => {
-          if (!reserve.isConnected) return;
-          const contentHeight =
-            scrollContainer.scrollHeight - reserve.offsetHeight;
-          // 模式在动画开始时就锁定，不能每帧重判：收缩第一帧会把锚点夹下去，
-          // 再按「非贴顶」切换到补偿模式，两种策略当场交替，就是抖动本身。
-          if (startsPinned) {
-            const needed = Math.max(
-              0,
-              pinnedTop + scrollContainer.clientHeight - contentHeight,
-            );
-            const next = `${Math.round(needed)}px`;
-            if (reserve.style.height !== next) reserve.style.height = next;
-            if (scrollContainer.scrollTop !== pinnedTop) {
-              scrollContainer.scrollTo({ top: pinnedTop, behavior: "instant" });
-            }
-          } else if (prevContentHeight !== null) {
-            const delta = contentHeight - prevContentHeight;
-            const maxTop =
-              scrollContainer.scrollHeight - scrollContainer.clientHeight;
-            // 只有不贴底时才补偿；贴底交给浏览器的夹取，避免缩两次
-            if (delta !== 0 && scrollContainer.scrollTop < maxTop - 1) {
-              scrollContainer.scrollTo({
-                top: scrollContainer.scrollTop + delta,
-                behavior: "instant",
-              });
-            }
-          }
-          prevContentHeight = contentHeight;
-        };
-        // 动画开始时的阅读位置决定整段动画用哪种策略（见 syncReserve 注释）
-        const startsPinned = isAnchorAtTop();
-        syncReserve();
-        const group = scrollContainer.querySelector<HTMLElement>(
-          '[data-slot="aui_message-group"]',
+      // 动画开始时的阅读位置决定整段动画用哪种策略（见上）
+      const pinnedTop = scrollContainer.scrollTop;
+      const viewportRect = scrollContainer.getBoundingClientRect();
+      const animatedRect = animatedElementRef.current?.getBoundingClientRect();
+      const foldAboveViewport = Boolean(
+        animatedRect && animatedRect.bottom <= viewportRect.top + 1,
+      );
+      const isAnchorAtTop = () => {
+        const anchor = scrollContainer.querySelector<HTMLElement>(
+          "[data-aui-top-anchor-user]",
         );
-        const observer =
-          typeof ResizeObserver === "undefined"
-            ? null
-            : new ResizeObserver(syncReserve);
-        const observed = group ?? animatedElementRef.current;
-        if (observer && observed) observer.observe(observed);
-        let stopped = false;
-        stopAnchorSync = () => {
-          if (stopped) return;
-          stopped = true;
-          observer?.disconnect();
-          // 交接前先判定当前阅读位置：贴顶才需要「拉回顶部」，读到中途的
-          // scrollTop 是补偿过的，不能按起始值复位。
-          const wasPinnedAtTop = startsPinned;
-          // 框架内部的 reserve 状态还停在旧值：按最终布局重算一次
-          recomputeTopAnchorReserve();
-          syncReserve();
-          if (
-            wasPinnedAtTop &&
-            scrollContainer.scrollTop !== pinnedTop
-          ) {
+        if (!anchor) return false;
+        const delta =
+          anchor.getBoundingClientRect().top -
+          scrollContainer.getBoundingClientRect().top;
+        return Math.abs(delta) <= 2;
+      };
+      const startsPinned = isAnchorAtTop();
+      // 动画期间用户自己滚了：后续帧不再抢位置（空闲回看尤其重要）
+      let userInterrupted = false;
+      let disposed = false;
+      let prevContentHeight: number | null = null;
+      const markUserIntent = () => {
+        userInterrupted = true;
+      };
+      const contentHeight = () =>
+        scrollContainer.scrollHeight -
+        (reserve?.isConnected ? reserve.offsetHeight : 0);
+      const syncReserve = () => {
+        if (disposed) return;
+        const height = contentHeight();
+        if (startsPinned && reserve) {
+          const needed = Math.max(
+            0,
+            pinnedTop + scrollContainer.clientHeight - height,
+          );
+          const next = `${Math.round(needed)}px`;
+          if (reserve.style.height !== next) reserve.style.height = next;
+          // 贴顶态只补垫片；scrollTop 被浏览器夹低时拉回起始值。用户动手
+          // 滚过就放手，避免「点了展开却像被按住」。
+          if (!userInterrupted && scrollContainer.scrollTop !== pinnedTop) {
             scrollContainer.scrollTo({ top: pinnedTop, behavior: "instant" });
           }
-          // 等框架的 apply 落下来（两拍），贴顶态兜底重钉，吸收亚像素误差
+        } else if (prevContentHeight !== null && foldAboveViewport) {
+          const delta = height - prevContentHeight;
+          const maxTop =
+            scrollContainer.scrollHeight - scrollContainer.clientHeight;
+          // 收缩贴底时浏览器已经把 scrollTop 夹到新 max：再补一次 delta
+          // 会多退一截（底部往上跳），只在「没贴底」时补偿。
+          if (
+            delta !== 0 &&
+            !userInterrupted &&
+            scrollContainer.scrollTop < maxTop - 1
+          ) {
+            const next = Math.min(
+              maxTop,
+              Math.max(0, scrollContainer.scrollTop + delta),
+            );
+            if (Math.abs(next - scrollContainer.scrollTop) > 0.5) {
+              scrollContainer.scrollTo({ top: next, behavior: "instant" });
+            }
+          }
+        }
+        prevContentHeight = height;
+      };
+      syncReserve();
+      const group = scrollContainer.querySelector<HTMLElement>(
+        '[data-slot="aui_message-group"]',
+      );
+      const observer =
+        typeof ResizeObserver === "undefined"
+          ? null
+          : new ResizeObserver(syncReserve);
+      const observed = group ?? animatedElementRef.current;
+      if (observer && observed) observer.observe(observed);
+      scrollContainer.addEventListener("wheel", markUserIntent, {
+        passive: true,
+      });
+      scrollContainer.addEventListener("touchstart", markUserIntent, {
+        passive: true,
+      });
+      scrollContainer.addEventListener("pointerdown", markUserIntent);
+      stopAnchorSync = () => {
+        if (disposed) return;
+        observer?.disconnect();
+        scrollContainer.removeEventListener("wheel", markUserIntent);
+        scrollContainer.removeEventListener("touchstart", markUserIntent);
+        scrollContainer.removeEventListener("pointerdown", markUserIntent);
+        // 框架内部的 reserve 状态还停在旧值：按最终布局重算一次。空闲态也
+        // 要做——否则垫片停在旧高度，下一次折叠收缩会把用户消息夹下去。
+        recomputeTopAnchorReserve();
+        // 清理前最后同步一帧（此时 disposed 仍为 false）
+        syncReserve();
+        disposed = true;
+        // 等框架的 apply 落下来（两拍），贴顶态兜底重钉，吸收亚像素误差
+        if (startsPinned && !userInterrupted) {
           requestAnimationFrame(() => {
             requestAnimationFrame(() => {
-              if (!scrollContainer.isConnected || !wasPinnedAtTop) return;
+              if (!scrollContainer.isConnected) return;
               const liveAnchor = scrollContainer.querySelector<HTMLElement>(
                 "[data-aui-top-anchor-user]",
               );
@@ -179,8 +205,8 @@ export const useScrollLock = <T extends HTMLElement = HTMLElement>(
               }
             });
           });
-        };
-      }
+        }
+      };
     }
 
     const scrollPosition = scrollContainer.scrollTop;

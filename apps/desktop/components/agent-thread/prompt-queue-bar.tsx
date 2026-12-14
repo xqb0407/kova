@@ -48,6 +48,7 @@ import {
 } from "@/components/assistant-ui/elements/directive-text.aui";
 import { toast } from "@/components/ui/toast";
 import { armPromoteAnchor, clearPromoteAnchor } from "@/lib/ui/promote-anchor";
+import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
 import { useMainSessionId } from "@/lib/pi/pi-interaction-session";
 import { cn } from "@/lib/utils";
 
@@ -168,6 +169,7 @@ export const PromptQueueBar: FC = () => {
   const [busy, setBusy] = useState(false);
   // 折叠态：只收条目列表，头部（暂停/清空）常驻
   const [open, setOpen] = useState(true);
+  const allowToggle = useFoldToggleGuard(200);
   // hover 跑马灯：条目文本溢出时，hover 触发横向滚动到末端停住
   //（--queue-marquee-shift = 溢出像素，滚速 22px/s，keyframes 见 styles/animate.css）
   const [marqueeId, setMarqueeId] = useState<string | null>(null);
@@ -586,7 +588,10 @@ export const PromptQueueBar: FC = () => {
             <button
               type="button"
               aria-expanded={open}
-              onClick={() => setOpen((value) => !value)}
+              onClick={() => {
+                if (!allowToggle()) return;
+                setOpen((value) => !value);
+              }}
               className="text-muted-foreground hover:text-foreground focus-visible:ring-ring/40 -ml-1 flex min-w-0 flex-1 cursor-pointer items-center gap-1 rounded-sm py-1 text-left text-xs tabular-nums transition-colors focus-visible:ring-2 focus-visible:outline-none"
             >
               <ChevronDownIcon

@@ -22,6 +22,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible";
 import { useScrollLock } from "@/hooks/use-scroll-lock";
+import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
 import {
   gitCheckpointRestore,
   gitErrorCode,
@@ -494,12 +495,19 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
   // 内容整体推走时不钉住的话视口会跟着乱跳
   const panelRef = useRef<HTMLDivElement>(null);
   const lockScroll = useScrollLock(panelRef, CP_ANIMATION_MS);
+  const allowToggle = useFoldToggleGuard(CP_ANIMATION_MS);
+  const toggleExpanded = () => {
+    if (!allowToggle()) return;
+    setExpanded((v) => !v);
+  };
   const prevExpanded = useRef(expanded);
   useLayoutEffect(() => {
     if (prevExpanded.current === expanded) return;
     prevExpanded.current = expanded;
+    // 程序化展开（如 diff 到达后自动铺开）也占住节流窗口
+    allowToggle.mark();
     lockScroll();
-  }, [expanded, lockScroll]);
+  }, [expanded, lockScroll, allowToggle]);
 
   const revert = async () => {
     // v2 才有无歧义的结算刻 patch；v1/降级/共享/含未归属文件一律不提供整轮撤销
@@ -675,11 +683,11 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
             // 展开时底色块下沿改直角，与逐文件面板连成一片；收起时四角全圆
             expanded ? "rounded-t-xl rounded-b-none" : "rounded-xl",
           )}
-          onClick={() => setExpanded((v) => !v)}
+          onClick={toggleExpanded}
           onKeyDown={(e) => {
             if (e.key === "Enter" || e.key === " ") {
               e.preventDefault();
-              setExpanded((v) => !v);
+              toggleExpanded();
             }
           }}
         >

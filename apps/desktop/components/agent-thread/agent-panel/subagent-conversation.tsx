@@ -44,6 +44,7 @@ import {
 } from "@/lib/subagent/subagent-transcript";
 import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible";
 import { useScrollLock } from "@/hooks/use-scroll-lock";
+import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
 import { useT } from "@/lib/i18n";
 import { setTurnCollapsed, useTurnCollapsed } from "@/lib/panels/turn-collapse";
 import { cn } from "@/lib/utils";
@@ -205,6 +206,7 @@ const clock = (ms: number | undefined): string | undefined => {
  *  同款观感；那份是 user-message 私有件，这里就地镜像，避免把面板拖进
  *  CodeMirror 等重依赖） */
 const BUBBLE_COLLAPSED_HEIGHT = 144;
+const BUBBLE_FOLD_ANIMATION_MS = 200;
 
 const CollapsibleBubbleContent: FC<{ children: ReactNode }> = ({
   children,
@@ -213,6 +215,9 @@ const CollapsibleBubbleContent: FC<{ children: ReactNode }> = ({
   const [expanded, setExpanded] = useState(false);
   const [contentHeight, setContentHeight] = useState(0);
   const [isLong, setIsLong] = useState(false);
+  // 与主会话同款：开合期间守住面板阅读位置，别让折叠高度把内容推上推下。
+  const lockScroll = useScrollLock(contentRef, BUBBLE_FOLD_ANIMATION_MS);
+  const allowToggle = useFoldToggleGuard(BUBBLE_FOLD_ANIMATION_MS);
 
   useEffect(() => {
     const element = contentRef.current;
@@ -260,7 +265,11 @@ const CollapsibleBubbleContent: FC<{ children: ReactNode }> = ({
             type="button"
             aria-expanded={expanded}
             aria-label={expanded ? "折叠消息" : "展开消息"}
-            onClick={() => setExpanded((v) => !v)}
+            onClick={() => {
+              if (!allowToggle()) return;
+              lockScroll();
+              setExpanded((v) => !v);
+            }}
             className="border-border bg-background text-muted-foreground hover:bg-accent hover:text-foreground absolute bottom-0 left-1/2 z-10 flex size-8 -translate-x-1/2 translate-y-1/2 items-center justify-center rounded-full border shadow-sm transition-colors"
           >
             <ChevronDownIcon
@@ -458,6 +467,14 @@ const SegmentSummary: FC<{
   onToggle: () => void;
 }> = ({ collapsed, running, startedAt, elapsedMs, tools, turns, onToggle }) => {
   const t = useT();
+  const allowToggle = useFoldToggleGuard(PROCESS_ANIMATION_MS);
+  // 自动收起（段运行结束）也占住同一个窗口，避免与手动点击叠加
+  const prevCollapsed = useRef(collapsed);
+  useLayoutEffect(() => {
+    if (prevCollapsed.current === collapsed) return;
+    prevCollapsed.current = collapsed;
+    allowToggle.mark();
+  }, [collapsed, allowToggle]);
   const label =
     elapsedMs !== undefined
       ? t("chat.turnSummary.workedFor", { time: formatDuration(elapsedMs) })
@@ -483,7 +500,10 @@ const SegmentSummary: FC<{
         type="button"
         aria-expanded={!collapsed}
         title={title}
-        onClick={onToggle}
+        onClick={() => {
+          if (!allowToggle()) return;
+          onToggle();
+        }}
         className={cn(
           "text-muted-foreground hover:text-foreground group/turn-summary flex w-fit cursor-pointer items-center gap-1.5 rounded-md py-0.5 text-sm transition-colors",
           "focus-visible:ring-ring focus-visible:ring-2 focus-visible:outline-none",

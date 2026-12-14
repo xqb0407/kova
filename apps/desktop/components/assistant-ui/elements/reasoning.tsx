@@ -20,6 +20,7 @@ import {
 import { cn } from "@/lib/utils";
 import { useT } from "@/lib/i18n";
 import { isResizing, onResizeSettled } from "@/lib/ui/resize-session";
+import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
 import { SummaryRollText } from "./summary-roll-text";
 
 export const ANIMATION_DURATION = 200;
@@ -129,6 +130,7 @@ function ReasoningRoot({
 }: ReasoningRootProps) {
   const initialOpenRef = useRef(defaultOpen);
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
+  const allowToggle = useFoldToggleGuard(ANIMATION_DURATION);
 
   const isControlled = controlledOpen !== undefined;
   const isOpen = isControlled
@@ -202,19 +204,23 @@ function ReasoningRoot({
     // A streaming transition only animates the panel when the resting state
     // is collapsed; with `defaultOpen` the disclosure stays open across it.
     if (!isControlled && !initialOpenRef.current) {
+      // 自动收尾也占住节流窗口：用户在动画期间点开合不该再叠一段
+      allowToggle.mark();
       onAnimationStart?.();
     }
-  }, [streaming, isControlled, userOpen, onAnimationStart]);
+  }, [streaming, isControlled, userOpen, onAnimationStart, allowToggle]);
 
   const handleOpenChange = useCallback(
     (open: boolean) => {
+      // 高度动画期间吞掉后续开合：两套 scroll 补偿叠加会上下抖
+      if (!allowToggle()) return;
       onAnimationStart?.();
       if (!isControlled) {
         setUserOpen(open);
       }
       controlledOnOpenChange?.(open);
     },
-    [onAnimationStart, isControlled, controlledOnOpenChange],
+    [allowToggle, onAnimationStart, isControlled, controlledOnOpenChange],
   );
 
   return (
