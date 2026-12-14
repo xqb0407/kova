@@ -8,6 +8,7 @@ import { openDb, type Db } from "./db";
 import { dbPath, sessionsDir } from "./paths";
 import { initTables } from "./data";
 import { initTables as initWebhookTables } from "./webhook";
+import { initTerminalActionTables } from "./terminal-actions-db";
 import { isMirroredKvKey } from "./credential-mirror-keys";
 import { scheduleCredentialFileSync } from "./credential-file-sync";
 import { logError, logInfo } from "./logging";
@@ -29,6 +30,7 @@ export function initStore(): void {
   backupBeforeProjectMigration(db);
   initTables(db);
   initWebhookTables(db);
+  initTerminalActionTables(db);
   backfillMessageCounts(db);
   // 注意：共享凭据文件镜像（~/.kova/credentials.json）不在这里同步——
   // 此时主密钥尚未初始化（initSecretCipher 在 app.whenReady 后），decrypt

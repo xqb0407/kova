@@ -72,6 +72,7 @@ import { isImageMimeOk } from "@/lib/attachments/prompt-attachments";
 import { projectFolderFor } from "@/lib/workspace/library-save-note";
 import { piSessionCwdMap } from "@/lib/pi/pi-thread-adapter";
 import { isLibraryAutoRecallEnabled } from "@/lib/settings/library-recall-pref";
+import { armPromoteAnchor, clearPromoteAnchor } from "@/lib/ui/promote-anchor";
 import { noteSpan } from "@/components/debug/perf-store";
 import {
   responseForApproval,
@@ -627,6 +628,11 @@ export class PiThreadController implements PiThreadControllerLike {
       revealed: boolean;
       /** 发送时状态里的 user 行数：起跑前快照若已带回回显，据此避免重复上屏 */
       baseUserMessages: number;
+      /** 本次发送登记的锚点基线：失败清理时只清自己那一条，不误清更新的发送 */
+      baselineLastUserId: string | null;
+      /** followUp 排队发送：发送时先不 arm，等 start 帧/气泡上屏再 arm——
+       *  队列可能等几分钟，62s 看门狗会把还没起跑的意图提前过期掉。 */
+      queued: boolean;
     }
   >();
   /** finish 后等待回显接管的宽限清理计时器（见 PENDING_PROMPT_FINISH_GRACE_MS） */
@@ -986,7 +992,7 @@ export class PiThreadController implements PiThreadControllerLike {
     const hasVisibleDraft =
       input.content.trim().length > 0 || (input.attachments?.length ?? 0) > 0;
     if (behavior !== "steer" && !optimisticMirror && hasVisibleDraft) {
-      this.rememberPendingPrompt(requestId, input);
+      this.rememberPendingPrompt(requestId, input, isQueuedSend);
     }
 
     if (isQueuedSend) {
@@ -995,8 +1001,10 @@ export class PiThreadController implements PiThreadControllerLike {
         clearCodeComments(commentIds);
         return result;
       } catch (error) {
-        // 入队失败（上限/传输异常）：本条不会起跑，撤掉待上屏登记
+        // 入队失败（上限/传输异常）：本条不会起跑，撤掉待上屏登记；
+        // 锚点意图按 requestId 只清本次登记，别误清同线程更新的一次发送
         this.pendingPromptMessages.delete(requestId);
+        clearPromoteAnchor(this.threadId, { armId: requestId });
         throw error;
       }
     }
@@ -1011,6 +1019,7 @@ export class PiThreadController implements PiThreadControllerLike {
         await this.client.sendMessage(this.threadId, input);
       } catch (error) {
         this.pendingPromptMessages.delete(requestId);
+        clearPromoteAnchor(this.threadId, { armId: requestId });
         this.setState({ ...this.state, lastError: errorText(error) });
         throw error;
       }
@@ -1359,19 +1368,43 @@ export class PiThreadController implements PiThreadControllerLike {
   }
 
   /** 登记「已发出、等起跑」的用户消息。上限兜底：start/end 通知若因传输
-   *  异常丢失，台账也不会随发送次数无限增长。 */
+   *  异常丢失，台账也不会随发送次数无限增长。
+   *
+   *  顺带登记顶部锚点接管（armPromoteAnchor）：气泡挂载时 assistant 回复还不
+   *  存在，框架的顶部锚点三元组不齐、垫片建不出来——气泡先停在列表末尾，等
+   *  首个 token 才被框架的 smooth 滚动拉到视口顶部（「先出去、再慢慢拉上去」
+   *  的来源）。这里在发送时把**当前投影里的最后一条用户消息 id**作为基线交
+   *  出去，PromoteTopAnchor 据此在新气泡上屏那一帧建临时 target + instant 钉
+   *  顶，抢在框架 smooth 之前。不能用最后一条消息 id：上一条 assistant 会让
+   *  激活条件永远不成立，assistant 占位也可能和用户气泡同帧出现。
+   *
+   *  followUp 排队发送（queued=true）不在这里 arm：队列可能等几分钟，62s
+   *  看门狗会把还没起跑的意图提前过期。基线仍存进台账，等 start 帧真正
+   *  上屏时由 revealPendingUserMessage 再 arm。 */
   private rememberPendingPrompt(
     requestId: string,
     input: PiSendMessageInput,
+    queued = false,
   ) {
+    let baselineLastUserId: string | null = null;
+    for (let i = this.projectedMessages.length - 1; i >= 0; i -= 1) {
+      const message = this.projectedMessages[i];
+      if (message?.role === "user") {
+        baselineLastUserId = String(message.id);
+        break;
+      }
+    }
+    const optimisticId = `pi-optimistic:${++this.optimisticUserSeq}`;
     this.pendingPromptMessages.set(requestId, {
-      message: optimisticUserMessageFromInput(
-        input,
-        `pi-optimistic:${++this.optimisticUserSeq}`,
-      ),
+      message: optimisticUserMessageFromInput(input, optimisticId),
       revealed: false,
       baseUserMessages: countUserMessages(this.state.messages),
+      baselineLastUserId,
+      queued,
     });
+    if (!queued) {
+      armPromoteAnchor(this.threadId, baselineLastUserId, requestId);
+    }
     while (this.pendingPromptMessages.size > 20) {
       const oldest = this.pendingPromptMessages.keys().next().value;
       if (oldest === undefined) break;
@@ -1390,6 +1423,12 @@ export class PiThreadController implements PiThreadControllerLike {
     const pending = this.pendingPromptMessages.get(requestId);
     if (!pending || pending.revealed) return;
     pending.revealed = true;
+    // 排队发送的意图等起跑帧再 arm：发送时 arm 会被 62s 看门狗在排队期间
+    // 提前过期（见 rememberPendingPrompt 注释）。此时基线仍是排队前的
+    // 最后一条用户消息，新气泡/回显的 id 必变，激活口径照常成立。
+    if (pending.queued) {
+      armPromoteAnchor(this.threadId, pending.baselineLastUserId, requestId);
+    }
     if (
       hasNewUserEcho(
         this.state.messages,

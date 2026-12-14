@@ -22,6 +22,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible";
 import { useScrollLock } from "@/hooks/use-scroll-lock";
+import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
 import {
   gitCheckpointRestore,
   gitErrorCode,
@@ -494,12 +495,19 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
   // 内容整体推走时不钉住的话视口会跟着乱跳
   const panelRef = useRef<HTMLDivElement>(null);
   const lockScroll = useScrollLock(panelRef, CP_ANIMATION_MS);
+  const allowToggle = useFoldToggleGuard(CP_ANIMATION_MS);
+  const toggleExpanded = () => {
+    if (!allowToggle()) return;
+    setExpanded((v) => !v);
+  };
   const prevExpanded = useRef(expanded);
   useLayoutEffect(() => {
     if (prevExpanded.current === expanded) return;
     prevExpanded.current = expanded;
+    // 程序化展开（如 diff 到达后自动铺开）也占住节流窗口
+    allowToggle.mark();
     lockScroll();
-  }, [expanded, lockScroll]);
+  }, [expanded, lockScroll, allowToggle]);
 
   const revert = async () => {
     // v2 才有无歧义的结算刻 patch；v1/降级/共享/含未归属文件一律不提供整轮撤销
@@ -590,6 +598,18 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
     unattributedSet.has(file.path),
   );
 
+  /** 头部主文案：files 只统整轮快照（影子仓库 diff）里对本会话可见的编辑。
+   *  files=0 但 paths 非空时（gitignored 文件、本轮改完又改回等），编辑记录
+   *  仍在所有权层、展开后能逐文件回滚，这时再说「本轮无会话编辑」就与展开
+   *  内容自相矛盾了。 */
+  const ownedPathCount = cp.paths?.length ?? 0;
+  const headerLabel =
+    cp.files > 0
+      ? `${cp.files} 个文件已更改`
+      : ownedPathCount > 0
+        ? `${ownedPathCount} 个文件编辑未进入快照`
+        : "本轮无会话编辑";
+
   /** 所有权层里影子仓库覆盖不到的记录：降级卡（after 快照失败/缺失）虽然
    *  拿不到整轮 diff，但这些记录仍可逐文件回滚，不能跟着降级提示一起藏掉。
    *  `afterContent` 控制顶部是否加分隔线（上方有 diff 行/降级说明时）。 */
@@ -663,11 +683,11 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
             // 展开时底色块下沿改直角，与逐文件面板连成一片；收起时四角全圆
             expanded ? "rounded-t-xl rounded-b-none" : "rounded-xl",
           )}
-          onClick={() => setExpanded((v) => !v)}
+          onClick={toggleExpanded}
           onKeyDown={(e) => {
             if (e.key === "Enter" || e.key === " ") {
               e.preventDefault();
-              setExpanded((v) => !v);
+              toggleExpanded();
             }
           }}
         >
@@ -679,7 +699,7 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
           />
           <GitCompareArrowsIcon className="text-muted-foreground size-4 shrink-0" />
           <span className="text-foreground/90 shrink-0 text-sm font-medium">
-            {cp.files > 0 ? `${cp.files} 个文件已更改` : "本轮无会话编辑"}
+            {headerLabel}
           </span>
           {cp.files > 0 ? (
             <DiffStats
@@ -925,6 +945,19 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
 };
 
 /**
+ * 条目是否值得出卡：本会话没有任何归属编辑时（files=0 且无归属路径），
+ * 卡片头部只剩「本轮无会话编辑」，展开也只有一条只读的「工作区其他改动
+ * （未归属，不可撤销）」——没有可审查/可撤销的内容，却占一条消息流。
+ * 这类条目只为记录「本轮工作区有别的来源改过东西」而存在（bash/脚本/
+ * 并发会话），这份信息属于 Git 面板，不该在每一轮对话里长一张空卡。
+ * 保留 paths 非空的情况：所有权层里有 gitignored 文件编辑等不在影子
+ * diff 里的记录，展开后仍能逐文件回滚。
+ */
+function hasSessionEdits(cp: CheckpointEntry): boolean {
+  return cp.files > 0 || (cp.paths?.length ?? 0) > 0;
+}
+
+/**
  * 消息内挂载：渲染在 assistant-message.tsx 的产物卡之后、操作栏之上——
  * 卡片属于本轮消息本体。命中判定：当前消息是本轮末条 assistant 消息，
  * 且本轮由 user 消息触发（锚点=该 user 消息下标）。挂轮末而不是「首条
@@ -962,10 +995,12 @@ export const MessageCheckpoint: FC = () => {
   if (!threadId || !slot || anchorUserIndex < 0) return null;
   // 锚点匹配：稳定 id（pi-msg:<seq>）优先，跨 compaction/截断等列表变化不漂移；
   // 任一侧没有 id（老条目/未落盘行）回落渲染下标
-  const mine = entries.filter((e) =>
-    anchorUserId && e.anchorMessageId
-      ? e.anchorMessageId === anchorUserId
-      : e.anchorIndex === anchorUserIndex,
+  const mine = entries.filter(
+    (e) =>
+      hasSessionEdits(e) &&
+      (anchorUserId && e.anchorMessageId
+        ? e.anchorMessageId === anchorUserId
+        : e.anchorIndex === anchorUserIndex),
   );
   if (mine.length === 0) return null;
   // 轮在跑时只认稳定 id 命中（= 本轮确实结算过至少一段 run）。这样 goal
@@ -998,7 +1033,9 @@ export const CheckpointTail: FC = () => {
   const isRunning = useAuiState((s) => s.thread.isRunning);
   if (appMode !== "code") return null;
   if (!threadId || isRunning) return null;
-  const orphans = entries.filter((e) => e.anchorIndex === null);
+  const orphans = entries.filter(
+    (e) => e.anchorIndex === null && hasSessionEdits(e),
+  );
   if (orphans.length === 0) return null;
   return (
     <div className="mx-auto mt-2 flex w-full max-w-(--thread-max-width) flex-col gap-2 px-2">

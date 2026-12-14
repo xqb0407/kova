@@ -77,12 +77,55 @@ export function decideCompletion(body) {
   if (lastUserText.includes("E2E_QUICK_B")) return { text: "B ready" };
   // 慢轮：持续输出几十秒，用于「切走 >30s 后后台起跑、再切回」的 UI 复现
   if (lastUserText.includes("E2E_SLOW_RUN")) return { slow: true };
-
+  // 折叠 E2E：先流式输出 reasoning（前端会挂出可折叠的思考块），再流式输出正文。
+  // 用于「AI 正在回复 + 用户滚动旧消息 + 手动开合 + 收尾自动收起」场景。
+  if (lastUserText.includes("E2E_FOLD_STREAM")) return { foldStream: true };
   const assistantCalls = messages
     .filter((m) => m?.role === "assistant" && Array.isArray(m.tool_calls))
     .flatMap((m) => m.tool_calls)
     .map((call) => call?.function?.name);
   const toolMessages = messages.filter((m) => m?.role === "tool");
+
+  // 子智能体折叠 E2E：delegate 先调一次 bash（形成可折叠的过程段），
+  // 再输出报告；父会话的 Task 只发一次（assistantCalls 判重）。
+  if (lastUserText.includes("E2E_FOLD_TASK_SUB")) {
+    if (!assistantCalls.includes("bash")) {
+      return {
+        toolCall: {
+          name: "bash",
+          arguments: { command: "echo e2e-sub" },
+        },
+      };
+    }
+    return {
+      text: [
+        "子智能体报告：折叠验证完成。",
+        "",
+        "检查项：",
+        ...Array.from(
+          { length: 12 },
+          (_, i) => `- 第 ${i + 1} 项：折叠开合后，标题与可视内容保持原位。`,
+        ),
+      ].join("\n"),
+    };
+  }
+
+  // 子智能体折叠 E2E：派一次 Explorer，拿到报告后收尾。
+  if (lastUserText.includes("E2E_FOLD_TASK")) {
+    if (!assistantCalls.includes("Task")) {
+      return {
+        toolCall: {
+          name: "Task",
+          arguments: {
+            agent: "Explorer",
+            task: "E2E_FOLD_TASK_SUB 检查折叠开合时标题与可视内容是否保持原位。",
+            description: "折叠验证",
+          },
+        },
+      };
+    }
+    return { text: "父会话完成：子智能体已报告。" };
+  }
 
   // 检查点会话隔离用例：A 用 write 产出 e2e-a.txt；B 用 bash touch 产出
   // e2e-b.txt（bash-only，没有 write/edit 所有权证据）。
@@ -173,7 +216,13 @@ export function startMockOpenAI({ log = () => {} } = {}) {
       }
       const decision = decideCompletion(body);
       log(
-        `[mock-openai] ${decision.toolCall ? `tool:${decision.toolCall.name}` : `text:${decision.text}`}`,
+        `[mock-openai] ${
+          decision.foldStream
+            ? "fold-stream"
+            : decision.toolCall
+              ? `tool:${decision.toolCall.name}`
+              : `text:${decision.text}`
+        }`,
       );
       res.writeHead(200, {
         "content-type": "text/event-stream; charset=utf-8",
@@ -200,6 +249,40 @@ export function startMockOpenAI({ log = () => {} } = {}) {
               { index: 0, delta: { content: `chunk ${i} ` }, finish_reason: null },
             ]);
             await new Promise((r) => setTimeout(r, 400));
+          }
+          if (!res.writableEnded) {
+            send([{ index: 0, delta: {}, finish_reason: "stop" }]);
+            res.write("data: [DONE]\n\n");
+            res.end();
+          }
+        } catch {
+          /* 客户端中止 */
+        }
+        return;
+      }
+      if (decision.foldStream) {
+        try {
+          for (let i = 0; i < 30 && !res.writableEnded && !res.destroyed; i += 1) {
+            send([
+              {
+                index: 0,
+                delta: {
+                  reasoning_content: `流式思考步骤 ${i + 1}：检查布局与滚动锚点。\n`,
+                },
+                finish_reason: null,
+              },
+            ]);
+            await new Promise((r) => setTimeout(r, 60));
+          }
+          for (let i = 0; i < 12 && !res.writableEnded && !res.destroyed; i += 1) {
+            send([
+              {
+                index: 0,
+                delta: { content: `流式回答 ${i + 1}：折叠与滚动位置保持稳定。\n` },
+                finish_reason: null,
+              },
+            ]);
+            await new Promise((r) => setTimeout(r, 120));
           }
           if (!res.writableEnded) {
             send([{ index: 0, delta: {}, finish_reason: "stop" }]);

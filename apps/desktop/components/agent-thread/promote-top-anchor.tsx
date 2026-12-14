@@ -10,8 +10,10 @@ import {
 } from "@/lib/ui/top-anchor-target";
 import {
   clearPromoteAnchor,
-  usePromoteAnchorBaseline,
+  usePromoteAnchorIntent,
+  type PromoteAnchorIntent,
 } from "@/lib/ui/promote-anchor";
+import { useMainSessionId } from "@/lib/pi/pi-interaction-session";
 
 const VIEWPORT_SELECTOR = '[data-slot="aui_thread-viewport"]';
 const GROUP_SELECTOR = '[data-slot="aui_message-group"]';
@@ -37,51 +39,82 @@ const INTERACTIVE_SELECTOR =
   "button, a, input, textarea, select, label, summary, [role='button'], [contenteditable]";
 
 /**
- * 「立即发送」时的临时顶部锚点 target。
+ * 发送后的临时顶部锚点 target（普通发送 / 队列立即发送 / 接力泵重发共用）。
  *
  * 框架的顶部锚点要等 assistant 消息（target）挂载才成立，垫片（把用户消息顶到
- * 视口顶部所需的空白）也随之才有。promote 的气泡上屏时回复还没开始，于是：
- * 气泡先落在底部 → 首个 token 到达 → 框架建垫片并做一次 smooth 置顶。
- * 用户看到的「先出去、再慢慢拉到视口」就是后半段。
+ * 视口顶部所需的空白）也随之才有。气泡上屏时回复还没开始，于是：气泡先落在
+ * 底部 → 首个 token 到达 → 框架建垫片并做一次 smooth 置顶。用户看到的
+ * 「先出去、再慢慢拉到视口」就是后半段。
  *
  * 这里在气泡上屏的那一帧先登记一个零高 target，让框架立刻把垫片建出来；
  * 下一帧（框架写垫片之后、paint 之前）直接把视口写到顶部锚点位置，抢在
- * 框架的 smooth 滚动之前——目标一致时它不会再补动画。回复消息一出现，临时
- * target 让位给真正的 assistant 消息，垫片与后续跟随交还框架。
+ * 框架的 smooth 滚动之前——目标一致时它不会再补动画。
  *
- * 等待窗口里上一轮过程折叠 / 队列行消失会挪动锚点，用 ResizeObserver 保持
- * 钉位；用户一动手（滚轮/触摸/翻页键/拖滚动条）立即交还。
+ * 临时 target 留到本轮结束、线程空闲（IDLE_CLEAR_MS）或用户滚动接管再撤：
+ * 早撤（比如首个 assistant 帧就让位）会让框架在 assistant 还没成为正式 target
+ * 时把气泡放回文档流——实测已有上一轮回复的会话里，第二条消息会在回复落地后
+ * 回到底部；保留 target 则整轮都钉在顶部。用户一动手（滚轮/触摸/翻页键/拖
+ * 滚动条）立即交还。
+ *
+ * 意图按「最后一条用户消息 id」登记：ThreadController 用 pi sessionId，组件
+ * 同时接受 aui mainThreadId；新建会话两者不同值（__LOCALID_ 草稿 id）。
  */
 export const PromoteTopAnchor = () => {
   const store = useThreadViewportStore();
   const threadId = useAuiState((s) => s.threads.mainThreadId);
-  const lastRole = useAuiState((s) => s.thread.messages.at(-1)?.role);
-  const lastMessageId = useAuiState((s) =>
-    String(s.thread.messages.at(-1)?.id ?? ""),
-  );
+  // ThreadController 按 pi sessionId 登记发送意图；新建会话的 mainThreadId 是
+  // __LOCALID_ 草稿 id，两个值不同。这里把 sessionId 一并交给 store 匹配。
+  const sessionId = useMainSessionId();
+  const lastUserId = useAuiState((s) => {
+    const messages = s.thread.messages;
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      if (messages[i]?.role === "user") return String(messages[i]!.id);
+    }
+    return null;
+  });
   const isRunning = useAuiState((s) => s.thread.isRunning);
-  // baseline = 点击 promote 时的最后一条消息 id：只有它换成新气泡才接管
-  //（压缩分隔线等插入不会误触发，见 lib/ui/promote-anchor）
-  const baselineLastId = usePromoteAnchorBaseline(threadId);
-  const armed = baselineLastId !== null;
+  // baseline = 登记时的最后一条用户消息 id：新气泡上屏后用户 id 必变。
+  const intent = usePromoteAnchorIntent(threadId, sessionId);
+  const armed = intent !== null;
   const active =
-    armed && lastMessageId !== baselineLastId && lastRole === "user";
+    armed && lastUserId !== null && lastUserId !== intent.baselineLastUserId;
   const spacerRef = useRef<HTMLDivElement>(null);
+  /** 本轮是否真的起跑过：没起跑的空窗不能走 2s 空闲清理（压缩/排队可能
+   *  让 prompt_start 晚到几十秒，提前清掉会让气泡在起跑时失去锚点）。 */
+  const wasRunningRef = useRef(false);
+  const lastIntentRef = useRef<PromoteAnchorIntent | null>(null);
 
-  // 真正的 assistant 消息出现：target 让位，锚点交还框架
   useEffect(() => {
-    if (armed && lastRole === "assistant") clearPromoteAnchor();
-  }, [armed, lastRole]);
+    if (intent !== lastIntentRef.current) {
+      lastIntentRef.current = intent;
+      wasRunningRef.current = false;
+    }
+    if (!active) {
+      wasRunningRef.current = false;
+      return;
+    }
+    if (isRunning) wasRunningRef.current = true;
+  }, [active, intent, isRunning]);
 
-  // 起跑后线程回到空闲（无回复的失败路径）：别把临时锚点/空白常驻下去
+  // 本轮起跑过、随后回到空闲（无回复的失败路径）：别把临时锚点/空白常驻
+  // 下去；还没起跑的空窗交给 62s 看门狗。
   useEffect(() => {
-    if (!active || isRunning) return;
-    const timer = window.setTimeout(clearPromoteAnchor, IDLE_CLEAR_MS);
+    if (!active || isRunning || !wasRunningRef.current) return;
+    const threadKey = intent?.threadKey;
+    const armId = intent?.armId;
+    if (!threadKey || !armId) return;
+    const timer = window.setTimeout(
+      () => clearPromoteAnchor(threadKey, { armId }),
+      IDLE_CLEAR_MS,
+    );
     return () => window.clearTimeout(timer);
-  }, [active, isRunning]);
+  }, [active, intent, isRunning]);
 
   useLayoutEffect(() => {
     if (!active) return;
+    const threadKey = intent?.threadKey;
+    const armId = intent?.armId;
+    if (!threadKey || !armId) return;
     const spacer = spacerRef.current;
     if (!spacer) return;
     const viewport = spacer.closest<HTMLElement>(VIEWPORT_SELECTOR);
@@ -113,6 +146,8 @@ export const PromoteTopAnchor = () => {
     let yielded = false;
     const yieldToUser = () => {
       yielded = true;
+      // 用户接管：立刻交还框架，别让临时 target 一直占着锚点槽位
+      clearPromoteAnchor(threadKey, { armId });
     };
     const onWheel = (event: WheelEvent) => {
       if (event.deltaY !== 0) yieldToUser();
@@ -154,7 +189,7 @@ export const PromoteTopAnchor = () => {
           pinned = true;
           stable = 0;
         } else if (pinned && ++stable >= 2) {
-          return; // 连续两帧到位：后续由框架的锚点校验接管
+          return; // 连续两帧到位：停止回写，target 留到本轮结束再交还
         }
       }
       frames += 1;
@@ -200,9 +235,9 @@ export const PromoteTopAnchor = () => {
       unregisterTarget();
       if (!frameworkOwnsTarget) unregisterAnchor?.();
     };
-    // lastMessageId：乐观气泡被真实回显替换时节点会换，重跑一次把锚点
-    // 登记指到新节点（同 id 内的流式更新不触发）
-  }, [active, lastMessageId, store]);
+    // lastUserId：乐观气泡被真实回显替换时用户节点会换，重跑一次把锚点
+    // 登记指到新节点（assistant 消息的 id 变化不需要重跑）
+  }, [active, intent?.armId, intent?.threadKey, lastUserId, store]);
 
   return active ? (
     <div
