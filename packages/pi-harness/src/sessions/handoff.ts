@@ -333,11 +333,11 @@ export type HandoffSessionInput = {
 	archiveSource?: boolean;
 };
 
-/** 新会话里的交接卡标题后缀（与 fork 的「（分支）」同款事实源：后端拼接）。
- *  链式交接（交接会话再交接）剥掉上一次的后缀，避免「X（交接）（交接）」堆叠。 */
+/** 新会话里的交接卡标题前缀（与 fork 的「（分支）」同款事实源：后端拼接）。
+ *  链式交接（交接会话再交接）剥掉上一次的前缀，避免「（交接）（交接）X」堆叠。 */
 function handoffTitle(sourceTitle: string): string {
-	const base = sourceTitle.replace(/(?:（交接）)+$/u, "").trim() || sourceTitle;
-	return `${base}（交接）`;
+	const base = sourceTitle.replace(/^(?:（交接）)+/u, "").trim() || sourceTitle;
+	return `（交接）${base}`;
 }
 
 /** 继承源会话的模型/思考/审批/工作模式/设计主题；goal 模式降级为 agent
