@@ -205,7 +205,9 @@ export function browserToolSummary(
       return { primary: from && to ? `${from} → ${to}` : (from ?? to) };
     }
     case "browser_evaluate":
-      return { primary: previewText(strArg(args, "expression") ?? "") };
+      // 脚本参数是代码（常见形态 `() => { … }`），首行基本没有信息量、
+      // 还会把一行日志撑成一段代码——行上只留「执行脚本」这个动作名。
+      return {};
     case "browser_wait_for": {
       const selector = strArg(args, "selector");
       const text = strArg(args, "text");

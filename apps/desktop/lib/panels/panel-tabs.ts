@@ -4,6 +4,13 @@ import { useSyncExternalStore } from "react";
 import { getPiChannel } from "@/lib/pi/pi-channel";
 import { clearPendingSideChatQuote } from "@/lib/side-chat/pending-quote";
 import type { McpAppLaunch } from "@/lib/mcp/mcp";
+import {
+  createTerminalPane,
+  findTerminalPane,
+  firstTerminalPane,
+  normalizeTerminalPaneNode,
+  type TerminalPaneNode,
+} from "@/lib/terminal/layout";
 
 /**
  * Agent 面板标签页 store(Codex 侧边面板同款形态),**按会话(线程)分桶**:
@@ -81,6 +88,11 @@ export type PanelTab = {
    * 单一事实源：关标签即回收会话，刷新后 id 悬空则视图提示重启。
    */
   sessionId?: string;
+  /** shell 标签的窗格树：一个标签内可左右/上下分屏；旧存档只有 sessionId
+   *  时由 load 迁移成单 leaf。非 shell 标签不填。 */
+  panes?: TerminalPaneNode;
+  /** shell 标签当前聚焦窗格 id（分屏/关闭/新建都作用于它） */
+  activePaneId?: string;
   /** subagent 标签绑定的委派 id（lib/subagent-runs store 的键） */
   delegationId?: string;
   /** plugin 标签：面板所属插件 id（`<name>@<mktId>`），与 panelId 组成复合定位键 */
@@ -144,6 +156,23 @@ function validTab(raw: unknown): raw is PanelTab {
     typeof t?.type === "string" &&
     VALID_TYPES.has(t.type as PanelTabType)
   );
+}
+
+/** 旧 shell 存档只有 sessionId：水合成单 leaf；坏 panes 静默回退。
+ *  迁移只在 load 时做一次，运行时以 panes 为准。 */
+function migrateShellTab(tab: PanelTab): PanelTab {
+  if (tab.type !== "shell") return tab;
+  const panes =
+    normalizeTerminalPaneNode(tab.panes) ??
+    createTerminalPane(tab.sessionId ?? null);
+  const activePane =
+    findTerminalPane(panes, tab.activePaneId) ?? firstTerminalPane(panes);
+  return {
+    ...tab,
+    panes,
+    activePaneId: activePane.id,
+    sessionId: firstTerminalPane(panes).sessionId ?? tab.sessionId,
+  };
 }
 
 /** 本次页面加载是否为「刷新」(reload)而非冷启动/首次进入。
@@ -210,7 +239,9 @@ function load(): void {
       // 就会被顶掉」的半脏状态（关掉应用时正在看的文件应稳定留在标签里）
       const restored = (
         isPageReload() ? tabs.filter((t) => t.type !== "browser") : tabs
-      ).map((t) => (t.preview ? { ...t, preview: undefined } : t));
+      ).map((t) =>
+        t.preview ? migrateShellTab({ ...t, preview: undefined }) : migrateShellTab(t),
+      );
       if (restored.length === 0) continue;
       const activeId =
         typeof bucket.activeId === "string" &&
@@ -658,6 +689,8 @@ export type PanelTabExtra = Pick<
   | "line"
   | "lineNonce"
   | "sessionId"
+  | "panes"
+  | "activePaneId"
   | "delegationId"
   | "pluginId"
   | "panelId"

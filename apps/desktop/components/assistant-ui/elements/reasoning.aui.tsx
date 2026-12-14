@@ -12,6 +12,7 @@ import {
   ReasoningContent,
   ReasoningText,
   reasoningVariants,
+  resolveReasoningStreamingSummary,
   type ReasoningRootProps,
 } from "./reasoning";
 
@@ -79,4 +80,5 @@ export {
   ReasoningContent,
   ReasoningText,
   reasoningVariants,
+  resolveReasoningStreamingSummary,
 };

@@ -44,6 +44,7 @@ import { usePanelCwd } from "@/lib/workspace/use-panel-cwd";
 import { fsOpen, fsReveal } from "@/lib/workspace/fs";
 import { isDesktop } from "@/lib/desktop-env";
 import { useScrollLock } from "@/hooks/use-scroll-lock";
+import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
 import {
   Collapsible,
   CollapsibleContent,
@@ -362,18 +363,23 @@ const ArtifactFold: FC<{ artifacts: MessageArtifact[] }> = ({ artifacts }) => {
   // 内容整体推走，不钉住的话视口会跟着乱跳
   const panelRef = useRef<HTMLDivElement>(null);
   const lockScroll = useScrollLock(panelRef, FOLD_ANIMATION_MS);
+  const allowToggle = useFoldToggleGuard(FOLD_ANIMATION_MS);
   const prevOpen = useRef(open);
   useLayoutEffect(() => {
     if (prevOpen.current === open) return;
     prevOpen.current = open;
+    allowToggle.mark();
     lockScroll();
-  }, [open, lockScroll]);
+  }, [open, lockScroll, allowToggle]);
 
   return (
     <Collapsible
       ref={panelRef}
       open={open}
-      onOpenChange={setOpen}
+      onOpenChange={(next) => {
+        if (!allowToggle()) return;
+        setOpen(next);
+      }}
       data-slot="aui_artifact-fold"
       className="bg-card border-border/60 rounded-xl border text-ui"
       style={{

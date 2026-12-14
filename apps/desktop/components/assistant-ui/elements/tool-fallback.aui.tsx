@@ -2,7 +2,7 @@
 
 import type { ToolCallMessagePartComponent } from "@assistant-ui/react";
 import { GlobeIcon } from "lucide-react";
-import { toolCategory } from "./tool-category";
+import { toolCategory } from "@/lib/tools/tool-category";
 import { SandboxBadge, ToolRow } from "./tool-row.aui";
 
 /** 浏览器工具正常走 BrowserToolUI（resolveToolUI 按前缀分发）；这里保留图标兜底，

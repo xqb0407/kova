@@ -17,14 +17,20 @@ import {
 } from "lucide-react";
 import {
   closeAllDockTabs,
+  canOpenDockTab,
+  closeDockPane,
   closeDockTab,
   closeTerminalDock,
   DOCK_DEFAULT_HEIGHT,
   DOCK_MIN_HEIGHT,
   newDockTerminal,
+  resizeDockSplit,
+  restartDockPane,
   restartDockTerminal,
+  setActiveDockPane,
   setActiveDockTab,
   setTerminalDockHeight,
+  splitDockPane,
   useTerminalDock,
   type DockTab,
 } from "@/lib/terminal/dock";
@@ -35,11 +41,17 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { findShell } from "@/lib/shell";
+import { findShell, isShellCapacityFull, useShellStore } from "@/lib/shell";
+import {
+  findTerminalPane,
+  firstTerminalPane,
+} from "@/lib/terminal/layout";
 import { beginResizeSession, endResizeSession } from "@/lib/ui/resize-session";
 import { isDesktop } from "@/lib/desktop-env";
 import { cn } from "@/lib/utils";
 import { ShellViewport } from "./agent-panel/shell-viewport";
+import { TerminalPaneView } from "./agent-panel/terminal-pane-view";
+import { TerminalPaneToolbar } from "./terminal-pane-toolbar";
 
 /**
  * 底部终端坞：聊天列卡片下缘的横条（VSCode 集成终端形态），只占对话区
@@ -111,7 +123,17 @@ const HEADER_PX = 48;
 
 export const TerminalDock: FC = () => {
   const { open, height, tabs, activeId } = useTerminalDock();
+  useShellStore(); // 会话池容量变化时刷新分屏/新建按钮的禁用态
   const active = tabs.find((t) => t.id === activeId) ?? tabs[0] ?? null;
+  const activePaneId = active?.panes
+    ? (active.activePaneId &&
+        findTerminalPane(active.panes, active.activePaneId)?.id) ??
+      firstTerminalPane(active.panes).id
+    : null;
+  const activeLeaf =
+    active?.panes && activePaneId
+      ? findTerminalPane(active.panes, activePaneId)
+      : null;
   // rootRef 指坞本体（拖拽起点读 offsetHeight）；wrapperRef 指开合动画
   // 外层，它的父级才是聊天卡片——高度上限必须量卡片，量外层会把动画
   // 高度反馈成上限，逐帧自我收缩
@@ -178,11 +200,13 @@ export const TerminalDock: FC = () => {
   }, [open]);
 
   // 展开即聚焦终端：视口常驻（收起时不卸载，保 xterm 尺寸/缓冲），
-  // 焦点归还只能由这里补
+  // 焦点归还只能由这里补。多窗格时聚焦当前 active pane。
   useEffect(() => {
     if (!open) return;
-    findShell(active?.sessionId ?? undefined)?.terminal.focus();
-  }, [open, active?.sessionId]);
+    findShell(
+      activeLeaf?.sessionId ?? active?.sessionId ?? undefined,
+    )?.terminal.focus();
+  }, [open, activeLeaf?.sessionId, active?.sessionId]);
 
   // 顶缘拖高：拖拽期间挂 resize 会话（重测量组件跳过中间帧、xterm 冻结
   // fit），松手一次落位；高度写回 store（节流落盘）
@@ -300,15 +324,25 @@ export const TerminalDock: FC = () => {
               <DockTabChip key={t.id} tab={t} active={t.id === active?.id} />
             ))}
           </div>
-          <button
-            type="button"
-            aria-label="新建终端"
-            title="新建终端"
-            onClick={() => newDockTerminal()}
-            className="text-muted-foreground hover:bg-muted hover:text-foreground flex size-6 shrink-0 items-center justify-center rounded-md transition-colors"
-          >
-            <PlusIcon className="size-3.5" />
-          </button>
+          <TerminalPaneToolbar
+            canSplit={!isShellCapacityFull() && !!activePaneId}
+            canNew={!isShellCapacityFull() && canOpenDockTab()}
+            canClose={!!activePaneId}
+            onSplitRight={() => {
+              if (active && activePaneId) {
+                splitDockPane(active.id, activePaneId, "row");
+              }
+            }}
+            onSplitDown={() => {
+              if (active && activePaneId) {
+                splitDockPane(active.id, activePaneId, "column");
+              }
+            }}
+            onNew={() => newDockTerminal()}
+            onClose={() => {
+              if (active && activePaneId) closeDockPane(active.id, activePaneId);
+            }}
+          />
           <DropdownMenu>
             <DropdownMenuTrigger
               render={
@@ -323,7 +357,10 @@ export const TerminalDock: FC = () => {
               <ChevronDownIcon className="size-3.5" />
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" side="top" className="min-w-44">
-              <DropdownMenuItem onClick={() => newDockTerminal()}>
+              <DropdownMenuItem
+                disabled={isShellCapacityFull() || !canOpenDockTab()}
+                onClick={() => newDockTerminal()}
+              >
                 <PlusIcon className="text-muted-foreground size-3.5 shrink-0" />
                 新建终端
               </DropdownMenuItem>
@@ -340,9 +377,23 @@ export const TerminalDock: FC = () => {
           </DropdownMenu>
         </div>
 
-        {/* 视口：当前标签的 xterm 宿主（会话对象活在 shell store，切标签只换挂载） */}
+        {/* 视口：当前标签的窗格树（会话对象活在 shell store，切标签只换挂载） */}
         <div className="relative min-h-0 flex-1 overflow-hidden">
-          {active ? (
+          {active?.panes && activePaneId ? (
+            <TerminalPaneView
+              key={active.id}
+              panes={active.panes}
+              activePaneId={activePaneId}
+              visible={open}
+              onActivatePane={(paneId) => setActiveDockPane(active.id, paneId)}
+              onRestartPane={(paneId) => restartDockPane(active.id, paneId)}
+              onResizeSplit={(splitId, ratio) =>
+                resizeDockSplit(active.id, splitId, ratio)
+              }
+              className="h-full min-h-0"
+              viewportClassName="relative h-full min-h-0 overflow-hidden px-2 py-1"
+            />
+          ) : active ? (
             <ShellViewport
               key={active.id}
               sessionId={active.sessionId}

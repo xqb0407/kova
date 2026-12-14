@@ -42,6 +42,7 @@ import {
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
 import { useScrollLock } from "@/hooks/use-scroll-lock";
+import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
 import { SubagentAvatar } from "@/components/custom-ui/subagent-avatar";
 import { NumberTicker } from "@/components/custom-ui/number-ticker";
 import { cn } from "@/lib/utils";
@@ -423,13 +424,17 @@ export const DelegationGroup: FC<{
   const initialOpenRef = useRef(defaultOpen);
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
   const lockScroll = useScrollLock(groupRef, 220);
+  const allowToggle = useFoldToggleGuard(220);
   // 运行起落自动开合时钉住视口，避免组高度变化把消息区顶走；手动开合也锁
   const prevLive = useRef(running || pending);
   useLayoutEffect(() => {
     const live = running || pending;
-    if (prevLive.current !== live && userOpen === null) lockScroll();
+    if (prevLive.current !== live && userOpen === null) {
+      allowToggle.mark();
+      lockScroll();
+    }
     prevLive.current = live;
-  }, [running, pending, userOpen, lockScroll]);
+  }, [running, pending, userOpen, lockScroll, allowToggle]);
 
   // 单张不成组，但调用方给的宽度约束仍要生效（消息流里单卡也是 max-w-sm）
   if (items.length <= 1) {
@@ -448,6 +453,7 @@ export const DelegationGroup: FC<{
       data-slot="delegation-group"
       open={open}
       onOpenChange={(next) => {
+        if (!allowToggle()) return;
         lockScroll();
         setUserOpen(next);
       }}
