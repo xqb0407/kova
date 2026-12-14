@@ -108,7 +108,10 @@ function ToolGroupRoot({
       onOpenChange={handleOpenChange}
       className={cn(
         toolGroupVariants({ variant }),
-        "group/tool-group-root my-1",
+        // my-1 已去掉：消息正文的 part 间距统一由 assistant-message-content 的
+        // gap 承担（2026-12-14 收紧到 gap-1），折叠组再自带上下 4px 外距会和它
+        // 叠加，工作块组头与正文之间就多出一截对不齐的空隙。
+        "group/tool-group-root",
         className,
       )}
       style={
@@ -214,17 +217,15 @@ function ToolGroupContent({
           "flex flex-col",
           // ghost（消息内分组，唯一在用）：缩进 + 左侧引导线，行内容与触发器
           // 文字错位分层（border-border/60 只给颜色，宽度在 border-s；ps-3 让行
-          // 内容退到线后）。组内行距 gap-2 与消息正文的 part 间距对齐——组内外
+          // 内容退到线后）。组内行距 gap-1 与消息正文的 part 间距对齐——组内外
           // 必须是同一个值，否则折叠组一开合节奏就跳。
-          "group-data-[variant=ghost]/tool-group-root:gap-2 group-data-[variant=ghost]/tool-group-root:border-border/60 group-data-[variant=ghost]/tool-group-root:border-s group-data-[variant=ghost]/tool-group-root:ps-3 group-data-[variant=ghost]/tool-group-root:py-0.5",
+          "group-data-[variant=ghost]/tool-group-root:gap-1 group-data-[variant=ghost]/tool-group-root:border-border/60 group-data-[variant=ghost]/tool-group-root:border-s group-data-[variant=ghost]/tool-group-root:ps-3 group-data-[variant=ghost]/tool-group-root:py-0.5",
           "group-data-[variant=outline]/tool-group-root:mt-3 group-data-[variant=outline]/tool-group-root:border-t group-data-[variant=outline]/tool-group-root:px-4 group-data-[variant=outline]/tool-group-root:pt-3",
           "group-data-[variant=muted]/tool-group-root:mt-3 group-data-[variant=muted]/tool-group-root:border-t group-data-[variant=muted]/tool-group-root:px-4 group-data-[variant=muted]/tool-group-root:pt-3",
-          "[&>*]:animate-in [&>*]:fade-in-0 [&>*]:blur-in-[2px] [&>*]:slide-in-from-top-1 [&>*]:animation-duration-(--animation-duration) [&>*]:ease-drawer",
-          "[&>*]:motion-reduce:animate-none",
-          "[&>*:nth-child(2)]:[animation-delay:40ms]",
-          "[&>*:nth-child(3)]:[animation-delay:80ms]",
-          "[&>*:nth-child(4)]:[animation-delay:120ms]",
-          "[&>*:nth-child(n+5)]:[animation-delay:160ms]",
+          // 子行不再逐条做入场动画（fade + slide + blur + 40/80/120/160ms 错峰）：
+          // 工作块动辄十几行，逐行波浪从上往下刷一遍（2026-12-14 反馈「一个个
+          // 高亮往下、不自然」），且 blur-in 给每行各建一层滤镜。展开本身已有
+          // 高度动画，行内容直接就位。
         )}
       >
         {children}

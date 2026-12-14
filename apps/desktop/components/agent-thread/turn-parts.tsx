@@ -23,9 +23,12 @@ const GLYPH_CIRCLE_B =
 /**
  * 中文时长（对齐 Codex 的「已工作 4 分 8 秒」）：秒级不带前缀，分秒才给分。
  * 词典 chat.duration.*，按当前语言取模板（调用时解析，组件经 useT 订阅重渲染）。
+ * 口径对齐成熟聊天端（formatConversationWorkDuration）：秒向最近取整、至少
+ * 1 秒——「已工作 0 秒」是台账亚秒误差造出的假数字；两段封顶（1 小时 3 分
+ * 不再带秒），秒数在更高档位存在时被吃掉属预期。
  */
 export function formatDuration(ms: number): string {
-  const totalSeconds = Math.max(0, Math.round(ms / 1000));
+  const totalSeconds = Math.max(1, Math.round(ms / 1000));
   const hours = Math.floor(totalSeconds / 3600);
   const minutes = Math.floor((totalSeconds % 3600) / 60);
   const seconds = totalSeconds % 60;
@@ -107,7 +110,7 @@ export const LiveElapsed: FC<{
     running && startedAt !== undefined ? Date.now() - startedAt : undefined;
   // 只让不变的「工作中」扫光，逐秒变化的数字放在外面：文字长度每帧变化
   // 会打断扫光节奏，也让读秒显得闪烁。
-  // 行首加转圈图标（对齐 External 的运行态：图标 + 「工作中 N 秒」），
+  // 行首加转圈图标（对齐成熟聊天端运行态：图标 + 「工作中 N 秒」），
   // 取代原来行下那道扫光横线——横线只在运行时有意义，图标已经表达了「在跑」，
   // 两条一起上是重复信号。
   if (elapsedMs === undefined || elapsedMs < 1000) {
@@ -132,9 +135,9 @@ export const LiveElapsed: FC<{
 /**
  * 摘要行下方的运行指示线：1px 细线 + 一道扫光，只在「本轮还在跑」时出现。
  *
- * 结束态的静态线已去掉：摘要行文字本身就是这一轮的下边界，再加一条没有文案
- * 依附的 1px 细线，在收起后看上去就是一条来源不明的孤立横线（实测反馈）。
- * 也就是说这个零件现在纯属进度指示——没有运行就没有线，行不渲染更不会有线。
+ * 结束态的静态线不在本组件：完成态的「状态行 + 下边界」在 turn-summary 的
+ * 完成分支（文字行 + 1px border-b，两者同宽贯穿消息列）。这里只负责运行中的
+ * 扫光——没有运行就没有线，行不渲染更不会有线。
  *
  * 动效只用 background + transform：Windows 高 DPI 下 mask / filter 会把 1px
  * 细线合成进独立图层再画，容易发虚（同 shimmer 的 mask 教训）；颜色不用

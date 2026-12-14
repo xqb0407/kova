@@ -28,6 +28,7 @@ import {
   ReasoningRoot,
   ReasoningText,
   ReasoningTrigger,
+  resolveReasoningStreamingSummary,
 } from "@/components/assistant-ui/elements/reasoning.aui";
 import {
   AuiIf,
@@ -94,6 +95,7 @@ import { toast } from "@/components/ui/toast";
 import {
   HIDDEN_TOOL_NAMES,
   packWorkSummary,
+  workSectionHasVisibleContent,
   type WorkSummary,
 } from "@/lib/panels/work-summary";
 
@@ -144,23 +146,34 @@ const WorkSection: FC<{
     inspect + terminal + code + modify + browser + skill + opened + other;
   // useT 放在所有提前 return 之前：平铺/折叠两条渲染路径的 hooks 数量必须一致
   const t = useT();
-  if (total + thoughts === 0) return null;
+  // 空判据用「实际会渲染的行数」而不是组头类别和：委派（Task/TaskWait/…）
+  // 不计入组头，但它的工具行必须上屏；只看类别和会把纯委派块整块吞掉。
+  if (!workSectionHasVisibleContent(summary)) return null;
   // 纯思考段（没有工具）：直接交给内层 group-reasoning 自己折叠，外层不再套
   // 一层「思考」壳——否则展开要先点两次，且两层标题都叫「思考」。
   if (total === 0) return <>{children}</>;
   if (total === 1 && thoughts === 0) return <>{children}</>;
-  // 组头 = 一行类别汇总（「已查阅 4 项，已执行 3 命令，已修改 4 文件」）：
-  // 只列真正发生过的类别，顺序固定，语言切换经 useT 即时生效
+  // 组头 = 一行类别汇总（「查阅 4 项，执行 3 命令」→ 收尾后「已查阅 4 项…」）：
+  // 文案随 closed 双态切换（summaryGroup completed 口径），只列
+  // 真正发生过的类别，顺序固定，语言切换经 useT 即时生效
+  const done = !active;
+  const keyFor = (base: string) => (done ? `${base}Done` : base);
   const segments: string[] = [];
-  if (inspect) segments.push(t("chat.toolGroup.workInspect", { count: inspect }));
+  if (inspect)
+    segments.push(t(keyFor("chat.toolGroup.workInspect"), { count: inspect }));
   if (terminal)
-    segments.push(t("chat.toolGroup.workTerminal", { count: terminal }));
-  if (code) segments.push(t("chat.toolGroup.workCode", { count: code }));
-  if (modify) segments.push(t("chat.toolGroup.workModify", { count: modify }));
-  if (browser) segments.push(t("chat.toolGroup.workBrowser", { count: browser }));
-  if (skill) segments.push(t("chat.toolGroup.workSkill", { count: skill }));
-  if (opened) segments.push(t("chat.toolGroup.workOpen", { count: opened }));
-  if (other) segments.push(t("chat.toolGroup.workOther", { count: other }));
+    segments.push(t(keyFor("chat.toolGroup.workTerminal"), { count: terminal }));
+  if (code) segments.push(t(keyFor("chat.toolGroup.workCode"), { count: code }));
+  if (modify)
+    segments.push(t(keyFor("chat.toolGroup.workModify"), { count: modify }));
+  if (browser)
+    segments.push(t(keyFor("chat.toolGroup.workBrowser"), { count: browser }));
+  if (skill)
+    segments.push(t(keyFor("chat.toolGroup.workSkill"), { count: skill }));
+  if (opened)
+    segments.push(t(keyFor("chat.toolGroup.workOpen"), { count: opened }));
+  if (other)
+    segments.push(t(keyFor("chat.toolGroup.workOther"), { count: other }));
   const label = segments.join(t("chat.toolGroup.workJoin"));
   return (
     <ToolGroupRoot
@@ -283,13 +296,14 @@ const TurnErrorCard: FC<{ data: unknown }> = ({ data }) => {
   );
 };
 
-/** 「连接中」升级为「思考中 Ns...」的静默阈值：内容为空超过它就开始显示
+/** 「连接中」升级为「等待回复 Ns...」的静默阈值：内容为空超过它就开始显示
  *  已等待秒数。深度思考端点常见 20s~数分钟的无增量思考期，恒定的
  *  「连接中」观感就是会话假死（harness 侧 provider-stream: first-delta /
  *  provider-stream: done 打点即为此而来）。对账口径：同一尝试内两侧秒数
  *  可直接比；重试会让两侧各自从头计时，超阈值文案只反映「本次尝试」的静默。
- */
-export const SILENT_THINKING_AFTER_SECONDS = 10;
+ *  文案刻意不下「思考中」的结论：客户端在首个增量前看不到模型在做什么，
+ *  静默既可能是深度思考，也可能是流卡住/排队，能观测到的只有「还没有回复」。 */
+export const SILENT_WAIT_AFTER_SECONDS = 10;
 
 /** 内容为空已持续的秒数：active 期间每秒跳一格，转 false 归零。消息级
  *  （AssistantWorkingIndicator）与线程级（ThreadWorkingIndicator）占位行
@@ -322,7 +336,7 @@ export function useSilentSeconds(active: boolean): number {
  * 内容上下跳一下（发送后「连接中 → 思考」的跳动即此）。
  * 线程级占位与消息级占位共用本组件，连点阵状态和文案都一致，替换时
  * 视觉上是原地切换而不是「一闪而过换了一行」。
- * `note`：静默思考计时文案（「思考中 Ns...」），缺省仍为「连接中」。
+ * `note`：静默等待计时文案（「等待回复 Ns...」），缺省仍为「连接中」。
  */
 export const WaitingRow: FC<{ note?: string }> = ({ note }) => {
   const t = useT();
@@ -331,7 +345,12 @@ export const WaitingRow: FC<{ note?: string }> = ({ note }) => {
       data-slot="aui_waiting-row"
       className="text-muted-foreground inline-flex h-7.5 items-center gap-2 align-middle"
     >
-      <DotMatrix state="connecting" aria-hidden />
+      <DotMatrix
+        // 进入等待计时后换成省略号态：文案已从「连接中」变成「等待回复」，
+        // 点阵还持续画连接波纹会让两个信号对不上。
+        state={note ? "waiting" : "connecting"}
+        aria-hidden
+      />
       <span className="text-muted-foreground text-sm">
         {note ?? t("chat.message.connecting")}
       </span>
@@ -366,13 +385,13 @@ const AssistantWorkingIndicator: FC = () => {
   // ThreadWorkingIndicator 的口径），避免「连接中...」压在「正在压缩上下文…」上面
   if (compacting) return null;
   // 内容为空走等待行（与线程级占位同款，见 WaitingRow 注释）；空超过阈值
-  // 升级成「思考中 Ns...」，把假死观感变成可读的等待进度
+  // 升级成「等待回复 Ns...」，把假死观感变成可读的等待进度
   if (isEmpty) {
     return (
       <WaitingRow
         note={
-          silentSeconds >= SILENT_THINKING_AFTER_SECONDS
-            ? t("chat.message.thinking", { seconds: silentSeconds })
+          silentSeconds >= SILENT_WAIT_AFTER_SECONDS
+            ? t("chat.message.waitingReply", { seconds: silentSeconds })
             : undefined
         }
       />
@@ -483,8 +502,18 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
   // 成图画廊按组 indices 回查成员 part：与 GroupedParts 同源取 parts
   // （content 的增强态，带 status/result/data）
   const msgParts = useAuiState((s) => s.message.parts);
+  // 思考计时的跨挂载身份：消息 id + 组内首个 part 下标。轮结束切渲染面时
+  // ReasoningRoot 会重挂，timingKey 让耗时从模块级台账读回。
+  const messageId = useAuiState((s) => String(s.message.id));
   // 本消息是否还在流式（思考块"是否还在进行"要用它，见 group-reasoning）
   const selfRunning = useAuiState((s) => s.message.status?.type === "running");
+  // 工作块组头的「进行中」判定（groupRunning 口径）：整轮还在跑
+  // 且本消息就是本轮末条（跳过分隔线后到 user 之前没有别的正文）。组内工具
+  // 暂时全部结束 ≠ 组闭合——轮还在跑时组头要继续显示进行态，否则「已查阅 N 项」
+  // 的完成文案会在两步工具的间隙里闪现。
+  const groupRunning = useAuiState((s) =>
+    selfRunning && isTurnEndMessage(s.thread.messages, String(s.message.id)),
+  );
   // 折叠面切分（full 面不过滤）：更早步骤的过程叙述归过程面，答案面只留
   // 最后一次动手之后的正文。见 collectProcessTexts 的注释。
   const processTexts = useMemo(
@@ -541,11 +570,12 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
           ? "aui_assistant-process-content"
           : "aui_assistant-message-content"
       }
-      // gap-2 是消息正文**唯一**的 part 间距来源：工具行 / 思考 / 工具组
+      // gap-1 是消息正文**唯一**的 part 间距来源：工具行 / 思考 / 工具组
       // 各自不再带 my-*、工具组内容不再带 gap-*，否则同一个屏里会同时存在
       // 「文字→工具行」和「工具行→工具行」两套距离（实测 33px vs 55px），
-      // 节奏全乱。改节奏只改这里一处。
-      className="text-foreground flex flex-col gap-2 px-2 leading-relaxed wrap-break-word"
+      // 节奏全乱。改节奏只改这里一处。（2026-12-14：gap-2 → gap-1，
+      // 过程叙述与工具行交替的整段被拉开得太散，用户要更紧的节奏。）
+      className="text-foreground flex flex-col gap-1 px-2 leading-relaxed wrap-break-word"
     >
       {/* 重试状态行：只渲染一次，attempt 原地更新（data part 本身就地不渲染） */}
       <MessagePrimitive.GroupedParts groupBy={groupBy}>
@@ -581,7 +611,7 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
                 return (
                   <WorkSection
                     summary={packWorkSummary(msgParts, part.indices)}
-                    active={part.status.type === "running"}
+                    active={groupRunning}
                   >
                     {children}
                   </WorkSection>
@@ -597,14 +627,52 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
                 const lastIndex = part.indices[part.indices.length - 1] ?? -1;
                 const trailing = lastIndex === msgParts.length - 1;
                 const streaming = running && trailing && selfRunning;
+                // 折叠态流式预览 + 展开正文，都取自一次拼接：
+                //  - preview：最后一段有内容的 reasoning 的**最后一行非空文本**，
+                //    行头不加省略号——整行滚动本身就表达了「后面还有」；
+                //  - fullText：整组思考拼接。按纯文本展示（ReasoningText）：
+                //    思考稿可能极长且流式追加，走 MarkdownText 意味着每个 chunk
+                //    都重跑 remark/rehype + 高亮队列（成熟聊天端的既有性能教训）；
+                //    思考是给模型看的草稿，不含需要 markdown 语义的结构，
+                //    纯文本保留换行足够。展开/收尾后 trigger 不渲染 preview。
+                let streamingSummary:
+                  | { key: string; text: string }
+                  | undefined;
+                let fullText = "";
+                for (let i = 0; i < part.indices.length; i++) {
+                  const p = msgParts[part.indices[i]!];
+                  if (p?.type !== "reasoning") continue;
+                  fullText += (fullText ? "\n\n" : "") + (p.text ?? "");
+                  if (streaming) {
+                    // 取最后一段有内容的 reasoning：组内若有多个块，预览
+                    // 跟着最新块走（此前遇到第一个非空块就停，和注释口径不符）。
+                    // key 带上段序号：行首偏移只在同一段内唯一，跨段同偏移
+                    // 不能误判成「同一行加字」。
+                    const summary = resolveReasoningStreamingSummary(p.text ?? "");
+                    if (summary) {
+                      streamingSummary = {
+                        key: `${i}:${summary.key}`,
+                        text: summary.text,
+                      };
+                    }
+                  }
+                }
                 return (
                   // 不传 streaming：思考流式期间也保持收起（此前 streaming 会强制
                   // 展开），只在标签上留扫光表示还在想；要跟最新内容自己点开，
                   // 展开后新 token 照常追加
-                  <ReasoningRoot variant="ghost">
-                    <ReasoningTrigger active={streaming} />
+                  <ReasoningRoot
+                    variant="ghost"
+                    timingActive={streaming}
+                    timingKey={`${messageId}:${part.indices[0] ?? -1}`}
+                  >
+                    <ReasoningTrigger
+                      active={streaming}
+                      preview={streaming ? streamingSummary?.text : undefined}
+                      previewKey={streaming ? streamingSummary?.key : undefined}
+                    />
                     <ReasoningContent aria-busy={streaming}>
-                      <ReasoningText>{children}</ReasoningText>
+                      <ReasoningText text={fullText} />
                     </ReasoningContent>
                   </ReasoningRoot>
                 );

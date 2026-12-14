@@ -81,9 +81,7 @@ const ThinkingBlockView: FC<{ block: TextishBlock }> = ({ block }) => {
     <ReasoningRoot variant="ghost" streaming={streaming}>
       <ReasoningTrigger active={streaming} />
       <ReasoningContent aria-busy={streaming}>
-        <ReasoningText>
-          <MarkdownText text={block.text} />
-        </ReasoningText>
+        <ReasoningText text={block.text} />
       </ReasoningContent>
     </ReasoningRoot>
   );
