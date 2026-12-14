@@ -1,5 +1,6 @@
 # 崩溃恢复 E2E（真实 Electron + 真实 sidecar + mock OpenAI）：
 # - 必跑：auto / tool / appquit（workflow_dispatch 与 nightly 都跑）
+# - 必跑：审查汇总卡出现时机（e2e-review-summary，复用同一套 Electron/dev 环境）
 # - 夜间：manual / off（仅 schedule，或手动勾选 include_nightly）
 #
 # 与 ci.yml 同一取舍：不挂 push / pull_request，日常零记录；发版前手动
@@ -49,6 +50,13 @@ jobs:
         run: bun run --filter kova-electron-main build
       - name: E2E required modes
         run: bun run --filter kova-electron-main e2e:crash-recovery:required
+        env:
+          # 保留套件拉起的 dev server 给下一步复用：两个步骤之间停启同一端口会
+          # 有「旧进程还占着 3108」的交接窗口。作业结束时 runner 会收掉进程。
+          KEEP_DEV_SERVER: "1"
+      # 审查汇总卡：轮中不出、轮末出一张（回归旧实现「工具调用一落地就提前挂卡」）。
+      - name: E2E review summary timing
+        run: bun run --filter kova-electron-main e2e:review-summary
 
   nightly:
     name: nightly (manual + off)
