@@ -443,10 +443,12 @@ export const Composer: FC<{ empty?: boolean }> = ({ empty = false }) => {
         {/* 拖拽附件反馈由整窗全屏遮罩承担（chat-file-drop.tsx）：别在这里挂
             AttachmentDropzone——它靠自己的 drop/dragleave 复位 data-dragging，
             而整窗 capture 会先拦下文件 drop，状态会卡住、虚线描边不消失。 */}
-        {/* 磨砂卡：底色用 --composer-bg（会话根上合成的浅灰玻璃）+ 背景模糊，
-            消息滚到卡片下方时透出虚化的毛玻璃，而不是在卡沿被硬切一刀；
-            与排队条/目标条/分享条同一套底纱口径（都是 --composer-bg + backdrop-blur）。
-            模糊只发生在卡片自身范围内，卡外（上沿/两侧）的正文保持清晰。 */}
+        {/* 磨砂卡：有消息时底色用 --composer-bg（会话根上合成的浅灰玻璃）+
+            背景模糊，消息滚到卡片下方时透出虚化的毛玻璃，而不是在卡沿被硬切
+            一刀；与排队条/目标条/分享条同一套底纱口径。
+            空态（欢迎页）没有正文会滚到卡片下方：底纱只会把欢迎页的点阵底纹
+            糊成一块灰，看起来像无端多了一层磨砂；空态改为实心 --background，
+            开聊后才启用玻璃。模糊只发生在卡片自身范围内，卡外正文保持清晰。 */}
         <div
           data-slot="aui_composer-shell"
           data-optimizing={optimizing ? "true" : undefined}
@@ -457,10 +459,7 @@ export const Composer: FC<{ empty?: boolean }> = ({ empty = false }) => {
             // 只留 1px 近影：弥散影在 24px 圆角外侧会沿下沿晕出一圈灰边
             // （下面还贴着灰底栏，等于把影子画在灰上），这里把外扩直接砍掉。
             // 别为了"悬浮感"加大投影——白卡 + 白底上，扩散开的影子会在左下/右下
-            // 圆角外侧糊出两块脏灰；层次交给底纱的模糊和描边承担
-            empty
-              ? "shadow-[0_1px_1px_rgb(0_0_0/0.04)]"
-              : "shadow-[0_1px_1px_rgb(0_0_0/0.03)]",
+            // 圆角外侧糊出两块脏灰；层次交给底纱的模糊和描边承担。
             // 描边走 --composer-hairline（前景 6% 透明黑），聚焦**不**再提一档：
             // 那一下提深在白卡上就是一道"聚焦环"，产品上只要光标提示，不要描边响应。
             // 底纱半透明后，卡内所有留白处的正文都要能被"哈气"蒙住，所以
@@ -468,7 +467,10 @@ export const Composer: FC<{ empty?: boolean }> = ({ empty = false }) => {
             // 模糊半径只给 xl、不加 saturate：这张卡长期压在滚动正文上，每帧都在
             // 重新采样底下的内容，半径与滤镜条数都直接是流式时的合成成本
             // （与折叠动画里删掉 blur 的理由同一个）。
-            "gap-2 border border-(--composer-hairline) bg-(--composer-bg) p-[7px_6px_9px] backdrop-blur-xl",
+            empty
+              ? "bg-background shadow-[0_1px_1px_rgb(0_0_0/0.04)]"
+              : "bg-(--composer-bg) shadow-[0_1px_1px_rgb(0_0_0/0.03)] backdrop-blur-xl",
+            "gap-2 border border-(--composer-hairline) p-[7px_6px_9px]",
           )}
         >
           {/* 内层面板：display:contents，盒子不生成，正文照旧归外壳的 flex/gap 排。
