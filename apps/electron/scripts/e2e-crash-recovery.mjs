@@ -781,14 +781,25 @@ async function main() {
       await page.keyboard.type("E2E_CRASH_RECOVERY_TOOL 请回答工具恢复测试", { delay: 10 });
       await page.keyboard.press("Enter");
 
+      // ask 档下 bash 必须先过审批卡。运行账本的 tool_exec 在 beforeToolCall **之前**
+      // 就写了（pi-agent-core 先 emit tool_execution_start，再 prepareToolCall →
+      // beforeToolCall），所以「账本已是 tool_exec」不等于「审批已过」：慢机上卡片
+      // 晚挂载，单次 count 会漏点，命令一直挂在审批态，15s 探针超时（本地把渲染层
+      // CPU 限速 8x 可稳定复现，CI 慢机同形）。这里先等卡片出现再点；若本轮不需要
+      // 审批（策略已放行），副作用会先落地，同样放行。
       const approval = page.getByRole("button", { name: /批准|仅这一次/ }).first();
+      const toolMarkerWritten = () => {
+        try {
+          return readFileSync(toolMarkerFile, "utf8").includes("run");
+        } catch {
+          return false;
+        }
+      };
       await waitFor(
-        async () =>
-          readRunStates(dataDir).some((r) => r.phase === "tool_exec") ||
-          (await approval.count()) > 0,
-        "tool start or approval card",
+        async () => toolMarkerWritten() || (await approval.count()) > 0,
+        "tool approval card or side-effect",
         30_000,
-        300,
+        200,
       );
       if ((await approval.count()) > 0) await approval.click();
       await waitFor(
@@ -799,15 +810,9 @@ async function main() {
       );
       // 先证明 bash 真的执行过一次（写入探针文件），再杀 sidecar
       await waitFor(
-        () => {
-          try {
-            return readFileSync(toolMarkerFile, "utf8").includes("run");
-          } catch {
-            return false;
-          }
-        },
+        toolMarkerWritten,
         "tool side-effect marker",
-        15_000,
+        30_000,
         200,
       );
       const pid = await waitSidecarPid(marker);
