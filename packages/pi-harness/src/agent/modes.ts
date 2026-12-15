@@ -246,7 +246,7 @@ export const VERIFICATION_POLICY = [
 const ASK_MODE_PROMPT = [
   "You are operating in Ask mode. The user is asking a question and wants an answer, not work performed on their project.",
   "Answer directly. Read files when the answer genuinely depends on them, then reply in prose. Do not run commands, do not modify anything, and do not narrate a plan you are about to carry out.",
-  "A question is not a task: never create a todo, never delegate to a subagent, never treat answering as the first step of a larger job.",
+  "A question is not a task: never create a plan or todo list, never delegate to a subagent, never treat answering as the first step of a larger job.",
   "Project files cannot be modified in Ask mode — the system blocks it. If the request really does require changing the project, say so in one sentence and call ask_needs_work to offer switching to Agent mode; do not attempt the work yourself.",
 ].join("\n");
 
@@ -613,8 +613,8 @@ export function queuePromptUpdates(run: Running, updates: readonly PromptUpdate[
 export function renderPromptUpdate(key: string, text: string): string {
   const trimmed = text.trim();
   // 日期不是系统段替换，而是一条当前事实：直接原样投递，避免“替换 date 段”这种
-  // 不存在的段落措辞。
-  if (key === "environment-date") {
+  // 不存在的段落措辞。任务清单同理：它是当前状态，不是提示词分段。
+  if (key === "environment-date" || key === "todo-state") {
     return trimmed ? `${PROMPT_UPDATE_MARKER} ${trimmed}` : "";
   }
   const label = PROMPT_BLOCK_LABELS[key as SystemPromptBlockKey] ?? key;

@@ -126,6 +126,14 @@ export const enChat: typeof zhChat = {
     exportMarkdown: "Export as Markdown",
     steeredNote: "Merged into the current reply",
   },
+  /** Task list (the projection of TodoWrite/TodoRead) */
+  todo: {
+    priority: {
+      high: "High priority",
+      medium: "Medium priority",
+      low: "Low priority",
+    },
+  },
   toolGroup: {
     // Dual-state labels (aligned with ZCode's summaryGroup): running turns use
     // bare verbs, completed turns switch to the past-tense variants below.
@@ -176,6 +184,12 @@ export const enChat: typeof zhChat = {
     fullscreen: "Fullscreen panel (hide messages)",
     exitFullscreen: "Exit fullscreen (restore messages)",
     collapse: "Collapse Agent panel",
+    plan: {
+      label: "Plan",
+      title: "Plan",
+      description: "The agent task list and its progress",
+      empty: "Once the agent creates a task list, its progress shows up here",
+    },
     browser: {
       more: "More",
       find: "Find in page",

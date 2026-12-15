@@ -43,7 +43,11 @@ import {
 import { applyAskNeedsWorkChunk } from "@/lib/pi/pi-ask-needs-work";
 import { updateMcpTaskProgress } from "@/lib/pi/pi-mcp-tasks";
 import { applyPlanningChunk } from "@/lib/pi/pi-session-mode";
-import { applyTodoChunk, fetchTodoState } from "@/lib/pi/pi-todo";
+import {
+  applyTodoChunk,
+  fetchTodoState,
+  normalizeTodoPayload,
+} from "@/lib/pi/pi-todo";
 import { applyGoalChunk, fetchGoalState } from "@/lib/pi/pi-goal";
 import { applyRetryChunk, clearRetryState } from "@/lib/pi/pi-retry-state";
 import { refreshContextMirror } from "@/lib/pi/pi-context";
@@ -889,7 +893,10 @@ export class PiClientBase implements PiClient {
         return;
       }
       if (chunkData?.type === "data-todo") {
-        applyTodoChunk(sid, chunkData.data);
+        // 结构校验放在拦截口：外层形状不对整帧丢弃，任务项缺 priority 按
+        // medium 归一、写了非法 priority 的整项丢弃（归一幂等，store 侧
+        // 再校验一次不冲突）
+        applyTodoChunk(sid, normalizeTodoPayload(chunkData.data));
         return;
       }
       // ---- 目标状态（goal 档常驻条）：同为 per-thread store 直更

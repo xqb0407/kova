@@ -78,7 +78,8 @@ describe("packWorkSummary", () => {
   });
 
   test("WorkSection 空判据：隐藏工具不算，委派与思考算", () => {
-    expect(workSectionHasVisibleContent(pack([tool("todo")]))).toBe(false);
+    expect(workSectionHasVisibleContent(pack([tool("TodoWrite")]))).toBe(false);
+    expect(workSectionHasVisibleContent(pack([tool("TodoRead")]))).toBe(false);
     expect(
       workSectionHasVisibleContent(pack([tool("code_review_comment")])),
     ).toBe(false);
@@ -96,7 +97,8 @@ describe("packWorkSummary", () => {
     const s = pack([
       reasoning(),
       reasoning(),
-      tool("todo"),
+      tool("TodoWrite"),
+      tool("TodoRead"),
       tool("code_review_comment"),
       text(),
       text("\n\n"),

@@ -112,3 +112,52 @@ describe("任务清单的键归一", () => {
     expect(next.nextId).toBe(3);
   });
 });
+
+describe("任务项归一（priority 契约）", () => {
+  test("缺 priority 的旧载荷按 medium 补齐", () => {
+    reset();
+    applyTodoChunk(SESSION, {
+      tasks: [{ id: 1, subject: "改键空间", status: "in_progress" }],
+      nextId: 2,
+    });
+    expect(todoSnapshotForTest(SESSION).tasks[0]?.priority).toBe("medium");
+  });
+
+  test("写了非法 priority 的项整项丢弃，其余项照常入库", () => {
+    reset();
+    applyTodoChunk(SESSION, {
+      tasks: [
+        { id: 1, subject: "合法", status: "pending", priority: "high" },
+        { id: 2, subject: "非法", status: "pending", priority: "urgent" },
+      ],
+      nextId: 3,
+    });
+    const tasks = todoSnapshotForTest(SESSION).tasks;
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0]?.subject).toBe("合法");
+    expect(tasks[0]?.priority).toBe("high");
+  });
+
+  test("旧字段（blockedBy/owner/metadata）不再向下游透出", () => {
+    reset();
+    applyTodoChunk(SESSION, {
+      tasks: [
+        {
+          id: 1,
+          subject: "旧任务",
+          status: "pending",
+          blockedBy: [2],
+          owner: "agent",
+          metadata: { note: "x" },
+        },
+      ],
+      nextId: 2,
+    });
+    expect(todoSnapshotForTest(SESSION).tasks[0]).toEqual({
+      id: 1,
+      subject: "旧任务",
+      status: "pending",
+      priority: "medium",
+    });
+  });
+});

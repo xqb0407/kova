@@ -638,6 +638,11 @@ export type Running = {
    * 按 key 去重；轮初或循环继续时投递，投递即清空。
    */
   pendingPromptUpdates?: { key: string; text: string }[];
+  /** 恢复会话时的权威任务清单：轮首投递一次（投递完即清）。
+   *  为什么不直接 queuePromptUpdates：轮首的 syncRunPrompt 会整体重写首条
+   *  system 并清空待投递队列，早排队的更新会被吃掉——「当前事实」类更新
+   *  只能排到投递点（见 prompt-pipeline 的 environment-date 那一段）。 */
+  pendingTodoInjection?: string;
   /** 上次投递的宿主日历日（YYYY-MM-DD）：跨天才追加日期提醒。 */
   lastEnvDate?: string;
   /** Task 委派工具组（仅 agent 模式挂载） */

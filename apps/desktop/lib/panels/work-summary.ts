@@ -3,10 +3,18 @@ import { toolCategory } from "@/lib/tools/tool-category";
 import { toolFilePath } from "./message-turns";
 
 /**
- * 不在过程块里逐条渲染的工具：todo 的进度在右侧面板「计划」标签呈现，
- * code_review_comment 有自己的留痕位置。挂出来只是倾倒原始 JSON 噪音。
+ * 不在过程块里逐条渲染的工具：任务清单的进度在右侧面板「计划」标签呈现
+ * （模型面工具名是 TodoWrite/TodoRead），code_review_comment 有自己的留痕位置。
+ * 挂出来只是倾倒原始 JSON 噪音。
  */
-export const HIDDEN_TOOL_NAMES = new Set(["todo", "code_review_comment"]);
+export const HIDDEN_TOOL_NAMES = new Set([
+  "TodoWrite",
+  "TodoRead",
+  // 旧版 todo 工具：模型面已下线，但历史会话里还留着它的调用记录，
+  // 回放时不该渲染成一行看不懂的兜底行。这是显示过滤，不是工具表。
+  "todo",
+  "code_review_comment",
+]);
 
 /**
  * 委派子智能体的工具名：Task 是委派本体；TaskWait/TaskStop/SendMessage 是对

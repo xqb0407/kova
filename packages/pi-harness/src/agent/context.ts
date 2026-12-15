@@ -53,6 +53,8 @@ import {
   type CompactionRow,
 } from "../sessions/transcript";
 import { logAt, logErr } from "../log";
+import { formatTodoStateForModel } from "../todo/todo-state";
+import { getTodoState } from "../todo/todo-store";
 import { buildHookPayload, fireHookEvent, hookRunOptions } from "./hooks";
 import { classifyAgentError } from "./agent-errors";
 import { EFFECT_FREE_TOOL_NAMES } from "./tool-diagnostics";
@@ -1230,6 +1232,11 @@ export async function runCompaction(
       throughSeq = start > 0 ? rows[start - 1]!.seq : rows[0]!.seq - 1;
     }
   }
+
+  // 压缩后历史只剩摘要：把当前计划一起写进摘要，否则模型醒来不知道自己
+  // 在做什么（清单本身在转录里，但不进上下文）。
+  const planText = formatTodoStateForModel(getTodoState(run.threadId).tasks);
+  if (planText) summary = `${summary}\n\n### Current Plan\n${planText}`;
 
   const generation = run.compactionGeneration + 1;
   appendCompactionRow(run.sessionId, {

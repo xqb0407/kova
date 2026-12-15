@@ -1,7 +1,7 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
-import { piRequest } from "@/lib/pi/pi-bridge";
+import { piRequest, type PiTodoTask } from "@/lib/pi/pi-bridge";
 import {
   piSessionIdForThread,
   piStoreKeyForThread,
@@ -12,18 +12,22 @@ import {
  * - 事实源在 sidecar（todo.ts 的 per-thread 槽，事件溯源回放恢复）
  * - prompt 流里的 data-todo chunk 经 pi-transport 拦截进来（不进消息流）
  * - 切线程/刷新用 get_todo_state 水合；面板渲染在 components/agent-thread/agent-panel
+ *
+ * 工具面是 TodoWrite（全量替换）+ TodoRead；清单只有一份快照，UI 只是它的投影。
  */
-export type TodoStatus = "pending" | "in_progress" | "completed" | "deleted";
+export type TodoStatus = "pending" | "in_progress" | "completed";
 
+/** 优先级：旧载荷缺该字段时按 medium 归一（迁移口径，见 normalizeTask） */
+export type TodoPriority = "high" | "medium" | "low";
+
+/** 归一后的任务项（priority 一定存在；blockedBy/owner/metadata 已随全量替换下线） */
 export type TodoTask = {
   id: number;
   subject: string;
   description?: string;
   activeForm?: string;
   status: TodoStatus;
-  blockedBy?: number[];
-  owner?: string;
-  metadata?: Record<string, unknown>;
+  priority: TodoPriority;
 };
 
 export type TodoSnapshot = { tasks: TodoTask[]; nextId: number };
@@ -67,16 +71,52 @@ function setSnapshot(threadId: string, snap: TodoSnapshot) {
   notify();
 }
 
-function validTask(raw: unknown): raw is TodoTask {
-  const t = raw as Partial<TodoTask>;
-  return (
-    typeof t?.id === "number" &&
-    typeof t.subject === "string" &&
-    (t.status === "pending" ||
-      t.status === "in_progress" ||
-      t.status === "completed" ||
-      t.status === "deleted")
-  );
+const TASK_STATUSES: readonly TodoStatus[] = [
+  "pending",
+  "in_progress",
+  "completed",
+];
+const TASK_PRIORITIES: readonly TodoPriority[] = ["high", "medium", "low"];
+
+/**
+ * 任务项归一：结构不合法的整项丢弃（不猜、不补造）；priority 缺失按 medium
+ *  处理（旧载荷没有该字段，迁移也走这个缺省），写了非法值则整项丢弃——
+ *  与「未知字段忽略」分开：未知字段照旧忽略，非法枚举值不可解释。
+ *  归一后的对象只保留已知字段，blockedBy/owner/metadata 不再向下游透出。
+ */
+function normalizeTask(raw: unknown): TodoTask | null {
+  if (!raw || typeof raw !== "object") return null;
+  const t = raw as Partial<PiTodoTask>;
+  if (typeof t.id !== "number" || !Number.isFinite(t.id)) return null;
+  if (typeof t.subject !== "string") return null;
+  if (!TASK_STATUSES.includes(t.status as TodoStatus)) return null;
+  const priority = t.priority === undefined ? "medium" : t.priority;
+  if (!TASK_PRIORITIES.includes(priority as TodoPriority)) return null;
+  return {
+    id: t.id,
+    subject: t.subject,
+    ...(typeof t.description === "string" ? { description: t.description } : {}),
+    ...(typeof t.activeForm === "string" ? { activeForm: t.activeForm } : {}),
+    status: t.status as TodoStatus,
+    priority: priority as TodoPriority,
+  };
+}
+
+/**
+ * 载荷 → 归一快照：外层形状不对（无 tasks / nextId 非数）整帧丢弃。
+ * 幂等——已归一的快照再过一次得到同样的结果，拦截层与 store 层各校验一次不冲突。
+ */
+export function normalizeTodoPayload(data: unknown): TodoSnapshot | null {
+  if (!data || typeof data !== "object") return null;
+  const d = data as { tasks?: unknown; nextId?: unknown };
+  if (!Array.isArray(d.tasks)) return null;
+  if (typeof d.nextId !== "number" || !Number.isFinite(d.nextId)) return null;
+  return {
+    tasks: d.tasks
+      .map(normalizeTask)
+      .filter((task): task is TodoTask => task !== null),
+    nextId: d.nextId,
+  };
 }
 
 function applyTodoSnapshot(
@@ -84,15 +124,10 @@ function applyTodoSnapshot(
   data: unknown,
   reopen: boolean,
 ): void {
-  if (!data || typeof data !== "object") return;
-  const d = data as Partial<TodoSnapshot>;
-  if (!Array.isArray(d.tasks)) return;
-  if (typeof d.nextId !== "number" || !Number.isFinite(d.nextId)) return;
+  const snap = normalizeTodoPayload(data);
+  if (!snap) return;
   if (reopen && dismissed.delete(storeKey(threadId))) notify();
-  setSnapshot(threadId, {
-    tasks: d.tasks.filter(validTask),
-    nextId: d.nextId,
-  });
+  setSnapshot(threadId, snap);
 }
 
 /** 消费 prompt 流里的 data-todo chunk（pi-transport 调用）：AI 活动会重新打开面板 */
@@ -122,7 +157,7 @@ export function fetchTodoState(threadId: string): void {
   const sessionId = piSessionIdForThread(threadId);
   if (!sessionId) return;
   inflight.add(key);
-  piRequest<{ type: "todo_state"; tasks: unknown[]; nextId: number }>({
+  piRequest<{ type: "todo_state"; tasks: PiTodoTask[]; nextId: number }>({
     type: "get_todo_state",
     threadId,
     sessionId,

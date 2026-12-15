@@ -36,6 +36,7 @@ import { repoFromStatus } from "@/lib/git/repo-model";
 import { useCurrentAppMode } from "@/lib/pi/pi-session-app-mode";
 import { useIsAskMode } from "@/lib/pi/pi-session-mode";
 import { isDesktop } from "@/lib/desktop-env";
+import { useT, type TFunc } from "@/lib/i18n";
 import type { PanelTab, PanelTabType } from "@/lib/panels/panel-tabs";
 import { ActivityView } from "./activity-view";
 import { PlanSection } from "./plan-section";
@@ -134,7 +135,14 @@ export function useVisiblePanelTabTypes(): PanelTabType[] {
 
 export const TAB_META: Record<
   PanelTabType,
-  { label: string; description: string; icon: FC<{ className?: string }> }
+  {
+    label: string;
+    description: string;
+    icon: FC<{ className?: string }>;
+    /** 已迁 i18n 的文案 key；没写的标签仍用上面的中文常量 */
+    labelKey?: string;
+    descriptionKey?: string;
+  }
 > = {
   activity: {
     label: "活动",
@@ -143,7 +151,9 @@ export const TAB_META: Record<
   },
   plan: {
     label: "计划",
+    labelKey: "chat.agentPanel.plan.label",
     description: "agent 任务清单与进度",
+    descriptionKey: "chat.agentPanel.plan.description",
     icon: ListTodoIcon,
   },
   review: {
@@ -213,19 +223,33 @@ export const TAB_META: Record<
   },
 };
 
-export function tabTitle(tab: PanelTab): string {
+/** 标签标题文案：有 i18n key 的走当前语言，其余标签仍留中文常量 */
+export function tabLabel(type: PanelTabType, t: TFunc): string {
+  const meta = TAB_META[type];
+  return meta.labelKey ? t(meta.labelKey) : meta.label;
+}
+
+/** 标签说明文案（key 优先，中文常量兜底） */
+export function tabDescription(type: PanelTabType, t: TFunc): string {
+  const meta = TAB_META[type];
+  return meta.descriptionKey ? t(meta.descriptionKey) : meta.description;
+}
+
+export function tabTitle(tab: PanelTab, t: TFunc): string {
   if (tab.type === "side-chat") {
     return tab.ordinal ? `辅助会话 ${tab.ordinal}` : "辅助会话";
   }
-  return tab.title ?? TAB_META[tab.type].label;
+  return tab.title ?? tabLabel(tab.type, t);
 }
 
 const PlanTab: FC = () => {
+  const t = useT();
   const threadId = useAuiState((s) => s.threads.mainThreadId);
   const snap = useThreadTodos(threadId ?? undefined);
-  const hasPlan = snap.tasks.some((t) => t.status !== "deleted");
+  // 清单没有墓碑态了（TodoWrite 全量替换）：非空即有计划
+  const hasPlan = snap.tasks.length > 0;
   if (!hasPlan)
-    return <TabEmpty icon={ListTodoIcon} text="agent 建立任务清单后,进度会显示在这里" />;
+    return <TabEmpty icon={ListTodoIcon} text={t("chat.agentPanel.plan.empty")} />;
   return (
     <div className="h-full overflow-y-auto p-3">
       <PlanSection />
