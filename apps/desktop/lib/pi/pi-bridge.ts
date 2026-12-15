@@ -1544,6 +1544,8 @@ export type PiResponse =
   | { type: "forked"; sessionId: string }
   /** 交接至新对话：新会话 id + 源会话是否已归档 */
   | { type: "handoff_created"; sessionId: string; archived?: boolean }
+  /** 解除 Worktree 绑定：会话已迁回原项目目录 */
+  | { type: "worktree_detached"; sessionId: string; cwd: string }
   | { type: "side_session_created"; sessionId: string }
   /** 单条会话摘要（分页后按需补齐；辅助会话 tab 挂载前确认子会话仍存在） */
   | { type: "session_summary"; summary?: PiSessionSummary }

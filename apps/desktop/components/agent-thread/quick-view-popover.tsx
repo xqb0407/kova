@@ -30,6 +30,7 @@ import {
   Settings2Icon,
   SquareIcon,
   SquareTerminalIcon,
+  UnlinkIcon,
   XIcon,
 } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
@@ -53,6 +54,7 @@ import { useWorkspace } from "@/lib/workspace/workspace-store";
 import { useGitStatus } from "@/lib/git/git-status";
 import { focusPanelTab } from "@/lib/panels/panel-tabs";
 import {
+  detachPiSessionWorktree,
   piSessionIdForThread,
   piSessionWorktreeMap,
   refreshSessionPrefs,
@@ -564,15 +566,21 @@ const WorktreeSection: FC<{ threadId: string }> = ({ threadId }) => {
   const worktree = sessionId ? piSessionWorktreeMap.get(sessionId) : undefined;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [detachConfirm, setDetachConfirm] = useState(false);
 
   // 会话切换/恢复/管理页操作后刷新关联快照（收起时不挂载，不轮询）
   useEffect(() => {
     setError(null);
+    setDetachConfirm(false);
     if (sessionId) void refreshSessionPrefs();
   }, [sessionId]);
 
   if (!isDesktop() || !worktree) return null;
   const unavailable = worktree.status !== "active";
+  // exists 缺省（旧宿主）按未知处理：trashed 仍给恢复入口；missing 或明确
+  // 不存在时不再展示一个必然失败的「恢复」按钮。
+  const lost = worktree.status === "missing" || worktree.exists === false;
+  const restorable = worktree.status === "trashed" && !lost;
 
   const restore = async () => {
     setBusy(true);
@@ -584,6 +592,32 @@ const WorktreeSection: FC<{ threadId: string }> = ({ threadId }) => {
       refreshFileTree(worktree.path);
       window.dispatchEvent(new Event("kova:worktrees-changed"));
     } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** 解除绑定：两段点击确认；后端只允许 Worktree 不可用时执行。 */
+  const detach = async () => {
+    if (!sessionId) return;
+    if (!detachConfirm) {
+      setDetachConfirm(true);
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const target = await detachPiSessionWorktree(sessionId);
+      toast.add({ title: t("chat.worktree.detached"), type: "success" });
+      if (target) {
+        refreshGitStatus(target);
+        refreshFileTree(target);
+      }
+      window.dispatchEvent(new Event("kova:worktrees-changed"));
+      closeQuickView(threadId);
+    } catch (err) {
+      setDetachConfirm(false);
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
@@ -619,10 +653,10 @@ const WorktreeSection: FC<{ threadId: string }> = ({ threadId }) => {
         </p>
         {unavailable ? (
           <p className="text-destructive px-2 pb-0.5 text-xs">
-            {t("chat.worktree.unavailable")}
+            {lost ? t("chat.worktree.missing") : t("chat.worktree.unavailable")}
           </p>
         ) : null}
-        {worktree.status === "trashed" ? (
+        {restorable ? (
           <button
             type="button"
             disabled={busy}
@@ -636,6 +670,29 @@ const WorktreeSection: FC<{ threadId: string }> = ({ threadId }) => {
             )}
             <span className="min-w-0 flex-1 truncate">
               {t("chat.worktree.restore")}
+            </span>
+          </button>
+        ) : null}
+        {unavailable ? (
+          <button
+            type="button"
+            disabled={busy}
+            title={t("chat.worktree.detachHint")}
+            onClick={() => void detach()}
+            className={cn(
+              "hover:bg-muted/70 flex h-8 w-full min-w-0 items-center gap-2.5 rounded-lg px-2 text-left text-sm transition-colors hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60",
+              detachConfirm ? "text-destructive" : "text-foreground/90",
+            )}
+          >
+            {busy ? (
+              <LoaderCircleIcon className="text-muted-foreground size-4 shrink-0 animate-spin" />
+            ) : (
+              <UnlinkIcon className="text-muted-foreground size-4 shrink-0" />
+            )}
+            <span className="min-w-0 flex-1 truncate">
+              {detachConfirm
+                ? t("chat.worktree.detachConfirm")
+                : t("chat.worktree.detach")}
             </span>
           </button>
         ) : null}

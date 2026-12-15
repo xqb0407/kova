@@ -901,6 +901,8 @@ function localDispatch(
       // 落到下面的 unknown 分支会让本地/ACP/standalone 每轮都在 stderr 打一段堆栈。
       case "worktree_session_lease":
         return undefined;
+      case "worktree_unbind_session":
+        return undefined;
       case "worktree_session_prepare":
       case "worktree_session_commit":
         throw new Error("受管 Worktree 需要桌面宿主，请在桌面应用中创建任务");
@@ -1223,6 +1225,13 @@ function localDispatch(
         return {};
       case "session_update_cwd":
         db.query("UPDATE sessions SET cwd = ? WHERE id = ?").run(str(p.cwd), s("sessionId"));
+        return {};
+      case "session_detach_worktree":
+        db.query("UPDATE sessions SET cwd = ?, worktree_id = NULL, project_id = ? WHERE id = ?").run(
+          str(p.cwd),
+          typeof p.projectId === "string" && p.projectId ? p.projectId : null,
+          s("sessionId"),
+        );
         return {};
       case "session_rename":
         db.query("UPDATE sessions SET title = ? WHERE id = ?").run(s("name"), s("sessionId"));

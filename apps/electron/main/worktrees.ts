@@ -316,12 +316,19 @@ export function worktreeForSession(cwd: string, id?: string | null): WorktreeRec
 }
 
 export function sessionWorktree(record: WorktreeRecord): SessionWorktree {
+  // trashed 的可用性看 trash 目录（restoreWorktree 也按它判断），active/missing
+  // 看执行目录里的 .git 指针。外部把 trash 清掉后仍报 active/trashed 的旧形状
+  // 会让前端显示一个必然失败的「恢复」按钮。
+  const exists = record.status === "trashed"
+    ? record.trashPath ? existsSync(record.trashPath) : false
+    : existsSync(join(record.path, ".git"));
   return {
     id: record.id, repoRoot: record.repoRoot, path: record.path,
     base: record.base, baseCommit: record.baseCommit,
     ...(record.branch ? { branch: record.branch } : {}),
     status: record.status === "trashed" ? "trashed"
-      : !existsSync(join(record.path, ".git")) ? "missing" : "active",
+      : exists ? "active" : "missing",
+    exists,
   };
 }
 
@@ -352,7 +359,7 @@ export function worktreeSessionFields(db: Db, row: { id?: unknown; cwd?: unknown
     warn(`worktree session association invalid: ${String(err)}`);
   }
   if (!record) return id ? { worktreeId: id, worktree: {
-    id, path: cwd, repoRoot: "", base: "", baseCommit: "", status: "missing" as const,
+    id, path: cwd, repoRoot: "", base: "", baseCommit: "", status: "missing" as const, exists: false,
   } } : {};
   let projectId: string | undefined;
   try { projectId = worktreeProjectId(db, record, typeof row.project_id === "string" ? row.project_id : undefined); }
@@ -810,6 +817,13 @@ export async function bindSession(id: string, sessionId: string, completeCreatio
   return loadRegistry().worktrees.find((w) => w.id === id)!;
 }
 
+/** 解除会话与 Worktree 的绑定：会话已回到原项目目录后，从保护名单里摘除。
+ *  不删除 Worktree 记录；目录已缺失/进 trash 的由设置页或清扫处理。 */
+export async function unbindSession(id: string, sessionId: string): Promise<void> {
+  await mutate((reg) => ({ ...reg, worktrees: reg.worktrees.map((w) => w.id === id
+    ? { ...w, sessionIds: w.sessionIds.filter((sid) => sid !== sessionId) } : w) }));
+}
+
 async function worktreeBusy(record: WorktreeRecord): Promise<boolean> {
   const ids = new Set(record.sessionIds);
   if ([...ids].some((id) => executionLeases.has(id))) return true;
@@ -970,11 +984,20 @@ async function sweepOrphanWorktrees(): Promise<number> {
 /** 启动清扫（index ready 调用）：清 trash + 剔除死记录 + 孤儿目录 + 数量上限清理 */
 export async function worktreesStartupSweep(): Promise<void> {
   // 先对账会话再清理：旧版只记 cwd、或绑定落盘中断的任务同样需要保护。
+  // referencedWorktrees = sessions 表仍在引用的 worktree id。不能只信
+  // registry.sessionIds：绑定写盘失败/旧版本数据里它可能为空，而会话行还
+  // 指着这个 worktree——按空 sessionIds 删记录会把 repoRoot/baseCommit 一起
+  // 丢掉，之后即使目录重建也无法再把会话接回去。DB 不可用时保持 null，
+  // 退回旧的 sessionIds 口径（见下方 dead 过滤）。
+  let referencedWorktrees: Set<string> | null = null;
   try {
     const db = store()?.getDb?.();
     if (db) {
+      referencedWorktrees = new Set();
       const rows = db.prepare("SELECT id,cwd,project_id,worktree_id FROM sessions").all();
       for (const row of rows) {
+        const worktreeId = (row as { worktree_id?: unknown }).worktree_id;
+        if (typeof worktreeId === "string" && worktreeId) referencedWorktrees.add(worktreeId);
         const fields = worktreeSessionFields(db, row);
         if (fields.worktree?.status === "active") await bindSession(fields.worktree.id, String(row.id));
       }
@@ -985,7 +1008,11 @@ export async function worktreesStartupSweep(): Promise<void> {
   } catch (err) { warn(`worktree startup reconcile skipped: ${String(err)}`); }
   await sweepTrash();
   const registry = loadRegistry();
-  const dead = registry.worktrees.filter((w) => w.status === "active" && !existsSync(w.path) && !w.creating && w.sessionIds.length === 0);
+  const dead = registry.worktrees.filter((w) => w.status === "active" && !existsSync(w.path) && !w.creating
+    && w.sessionIds.length === 0
+    // DB 可用时必须确认 sessions 表也不再引用；DB 不可用时退回旧的
+    // sessionIds 口径（与历史行为一致，避免启动早期误判）。
+    && (referencedWorktrees === null || !referencedWorktrees.has(w.id)));
   for (const wt of dead) {
     warn(`worktree missing on disk, dropping record: ${wt.id} (${wt.path})`);
     await mutate((reg) => ({ ...reg, worktrees: reg.worktrees.filter((w) => w.id !== wt.id) }));

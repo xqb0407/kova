@@ -213,6 +213,25 @@ export async function handoffPiSession(
 }
 
 /**
+ * 解除会话与 Worktree 的绑定（仅限 Worktree 已不可用时）。
+ * 后端把 cwd 迁回原项目、清空 worktree_id 并丢弃驻留 run；这里同步前端镜像，
+ * 避免下一次发送仍带着已删除的 worktree cwd。
+ */
+export async function detachPiSessionWorktree(remoteId: string): Promise<string | null> {
+  const res = await piRequest<{ type: "worktree_detached"; sessionId: string; cwd: string }>(
+    { type: "detach_worktree_session", sessionId: remoteId },
+    60_000,
+  );
+  piSessionWorktreeMap.delete(remoteId);
+  piSessionWorktreeIdMap.delete(remoteId);
+  if (res.cwd) piSessionCwdMap.set(remoteId, res.cwd);
+  window.dispatchEvent(new Event("pi:session-bound"));
+  // 会话列表/偏好里的 worktree 字段随 DB 清空；失败由下次整表刷新兜底
+  void refreshSessionPrefs();
+  return res.cwd ?? null;
+}
+
+/**
  * 划词辅助会话：复制父会话已落盘转录为 model-only 上下文，建一个隐藏子会话
  * （kind=side_chat，不进主列表）。调用方随后在右侧面板打开 side-chat tab，
  * 把选区作为引用预填到副屏 composer。

@@ -110,7 +110,7 @@ type SnapshotReply = { type: "thread_snapshot"; snapshot: PiThreadSnapshot };
 /** 原始 NDJSON 行的解析形状：thread_event 帧或带 requestId 的 chunk 帧 */
 type WireMsg = {
   id?: string | null;
-  chunk?: { type?: string };
+  chunk?: { type?: string; errorText?: string };
   type?: string;
   sessionId?: string;
   eventSeq?: number;
@@ -284,6 +284,14 @@ export type PiClientTransport = {
   watchSessions?(sessionIds: string[]): void;
 };
 
+export type PiClientOptions = {
+  /** 「轮未起跑就被拒绝」的上报口：错误发生在用户消息/助手错误行落盘之前，
+   *  转录里没有可渲染的错误卡，只能由 UI 层接住（目前接运行时 onError 的
+   *  toast 去重通道）。起跑后（start 帧已到）的错误不走这里，由转录里的
+   *  assistant 错误行呈现，避免一次失败同时弹 toast 又画错误卡。 */
+  onPromptError?: (error: Error) => void;
+};
+
 /** queue_update 事件里的排队 reqId 集合（两条车道都算；条目 id = 真实 reqId，
  *  与 inflight 台账同键）。 */
 const queuedRequestIdsOf = (body: Record<string, unknown>): Set<string> => {
@@ -348,10 +356,14 @@ export class PiClientBase implements PiClient {
   private eventWatcher: Promise<void> | null = null;
   /** 上次上报给桌面壳的观看集合指纹（只在集合真变时发命令） */
   private watchedKey = "";
+  /** 已收到 start 帧的在飞 prompt：error 帧时据此区分「起跑前被拒」与
+   *  「起跑后失败」——前者没有转录行，错误必须主动上报给 UI。 */
+  private readonly startedPrompts = new Set<string>();
 
   constructor(
     private readonly transport: PiClientTransport,
     checkpoints?: TurnCheckpointObserver,
+    private readonly options: PiClientOptions = {},
   ) {
     this.checkpoints =
       checkpoints ??
@@ -981,6 +993,7 @@ export class PiClientBase implements PiClient {
     // 那条幽灵永远等不到 queue_update 来清——气泡已渲染、队列条还挂着它。
     if (type === "start") {
       const sessionId = this.inflight.get(requestId)!;
+      this.startedPrompts.add(requestId);
       // 新轮开跑即清重试态：store 里最多允许残留到上一轮收尾（idle chunk 是
       // 主动清台，这里是被动的二道闸）
       clearRetryState(sessionId);
@@ -996,6 +1009,18 @@ export class PiClientBase implements PiClient {
     if (type === "finish" || type === "error") {
       const sessionId = this.inflight.get(requestId)!;
       this.inflight.delete(requestId);
+      if (type === "error") {
+        // 起跑前被拒（worktree 已清理/模型未配置/队列满等）：用户消息与
+        // assistant 错误行都还没落盘，快照里没有任何可渲染的错误。只结束
+        // 本轮会让界面看起来「发了没反应」（输入框清空、无消息、无提示），
+        // 所以把错误交给 UI 层提示；起跑后的失败仍由转录错误卡呈现。
+        const errorText =
+          typeof parsed.chunk?.errorText === "string" ? parsed.chunk.errorText : "";
+        if (errorText && !this.startedPrompts.has(requestId)) {
+          this.reportPromptError(errorText);
+        }
+      }
+      this.startedPrompts.delete(requestId);
       // 轮收尾清重试态：倒计时是纯直播呈现，结算后不留痕
       clearRetryState(sessionId);
       this.notifyPromptEnd(sessionId, requestId);
@@ -1009,12 +1034,16 @@ export class PiClientBase implements PiClient {
     // 清掉乐观消息，再把失败原因写进线程错误位，避免消息无声消失。
     if (!type && parsed.type === "error") {
       const sessionId = this.inflight.get(requestId)!;
+      const started = this.startedPrompts.has(requestId);
       this.inflight.delete(requestId);
+      this.startedPrompts.delete(requestId);
       this.notifyPromptEnd(sessionId, requestId);
       const errorText =
         typeof parsed.errorText === "string" && parsed.errorText
           ? parsed.errorText
           : "消息发送失败";
+      // 与 chunk error 同口径：起跑前被拒没有转录行，错误必须主动提示
+      if (!started) this.reportPromptError(errorText);
       void this.refreshNow(sessionId, true).then(() => {
         const event = {
           type: "error",
@@ -1134,6 +1163,7 @@ export class PiClientBase implements PiClient {
         for (const [requestId, sid] of this.inflight) {
           if (sid === sessionId && !queued?.has(requestId)) {
             this.inflight.delete(requestId);
+            this.startedPrompts.delete(requestId);
             this.notifyPromptEnd(sessionId, requestId);
           }
         }
@@ -1314,6 +1344,7 @@ export class PiClientBase implements PiClient {
       });
     } catch (err) {
       this.inflight.delete(requestId);
+      this.startedPrompts.delete(requestId);
       throw err;
     }
   }
@@ -1499,7 +1530,10 @@ export class PiClientBase implements PiClient {
       if (key.startsWith(`${threadId}:`)) this.autoResumedRuns.delete(key);
     }
     for (const [reqId, sid] of this.inflight) {
-      if (sid === threadId) this.inflight.delete(reqId);
+      if (sid === threadId) {
+        this.inflight.delete(reqId);
+        this.startedPrompts.delete(reqId);
+      }
     }
   }
 
@@ -1515,6 +1549,7 @@ export class PiClientBase implements PiClient {
       queuedIds: this.queuedIds.size,
       autoResumedRuns: this.autoResumedRuns.size,
       inflight: this.inflight.size,
+      startedPrompts: this.startedPrompts.size,
       lastPrompts: this.lastPrompts.size,
       promptStartListeners: this.promptStartListeners.size,
       promptEndListeners: this.promptEndListeners.size,
@@ -1595,6 +1630,16 @@ export class PiClientBase implements PiClient {
     if (key === this.watchedKey) return;
     this.watchedKey = key;
     report(ids);
+  }
+
+  /** 起跑前失败的 UI 上报：回调由应用层提供，抛错不能截断同一批剩余的
+   *  wire 行（否则一条 toast 异常会顺带丢 finish/事件帧）。 */
+  private reportPromptError(errorText: string): void {
+    try {
+      this.options.onPromptError?.(new Error(errorText));
+    } catch (err) {
+      console.error("[PiClientBase] onPromptError threw", err);
+    }
   }
 
   /** prompt 终结（finish/error 帧）：通知观察席一次。调用点已先删 inflight，
