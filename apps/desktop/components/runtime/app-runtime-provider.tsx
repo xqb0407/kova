@@ -272,7 +272,12 @@ function DesktopRuntimeProvider({ children }: { children: React.ReactNode }) {
   // react-pi 迁移阶段 2c：渲染链路切到 usePiRuntime（快照权威 + 降级轮询订阅）。
   // 线程身份 = pi sessionId；旧 AI SDK 链路（PiTransport + createPiThreadListAdapter）
   // 保留未删，仅服务回滚（revert 本 commit 即整体还原）。
-  const client = useMemo(() => new DesktopPiClient(), []);
+  // 起跑前被拒（worktree 已清理/会话已删/模型未配置等）没有转录行可渲染，
+  // 错误必须经这条 UI 通道提示；否则表现为「发送后什么都没发生」。
+  const client = useMemo(
+    () => new DesktopPiClient(undefined, { onPromptError: reportPiRuntimeError }),
+    [],
+  );
 
   // dev-only 台账探针（控制台敲 window.__kovaPerf()）：控制器注册表驻留、
   // prompt 台账、Map store 增长这类问题的验证出口；生产构建不装

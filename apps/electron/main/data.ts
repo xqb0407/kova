@@ -12,7 +12,7 @@ import { decrypt, encrypt, getSecretCipherBackend, isEncrypted } from "./secret"
 import { libraryRoot } from "./library";
 import { logWarn } from "./logging";
 import { measureSync } from "./slow-ops";
-import { bindSession, failWorktreeSession, leaseWorktreeSession, prepareWorktreeSession, sessionWorktree, worktreeForSession, worktreeProjectId, worktreeSessionFields } from "./worktrees";
+import { bindSession, failWorktreeSession, leaseWorktreeSession, prepareWorktreeSession, sessionWorktree, unbindSession, worktreeForSession, worktreeProjectId, worktreeSessionFields } from "./worktrees";
 import {
   initProjectTables,
   projectDelete,
@@ -544,6 +544,10 @@ export async function dispatchHostQuery(db: Db, msg: any): Promise<string> {
     } else if (kind === "worktree_session_lease") {
       leaseWorktreeSession(db, params.sessionId, params.leaseId, params.acquire === true);
       data = {};
+    } else if (kind === "worktree_unbind_session") {
+      // 解除 Worktree 绑定后摘除保护名单（异步串行 registry 写）
+      await unbindSession(String(params.id ?? ""), String(params.sessionId ?? ""));
+      data = {};
     } else if (kind === "worktree_session_commit") {
       const row = db.prepare("SELECT id, cwd, worktree_id FROM sessions WHERE id=?").get(params.sessionId) as Row | undefined;
       if (!row) throw new Error("worktree session not found");
@@ -829,6 +833,16 @@ export function handleHostQuery(db: Db, kind: string, p: any): unknown {
     }
     case "session_update_cwd": {
       db.prepare("UPDATE sessions SET cwd = ?1 WHERE id = ?2").run(strParam(p, "cwd"), strParam(p, "sessionId"));
+      return {};
+    }
+    case "session_detach_worktree": {
+      // 解除 Worktree 绑定：cwd 回到原项目目录，worktree_id 清空。
+      // 只由 detach_worktree_session 命令在 Worktree 不可用时调用。
+      db.prepare("UPDATE sessions SET cwd = ?1, worktree_id = NULL, project_id = ?2 WHERE id = ?3").run(
+        strParam(p, "cwd"),
+        typeof p?.projectId === "string" && p.projectId ? p.projectId : null,
+        strParam(p, "sessionId"),
+      );
       return {};
     }
     case "session_touch": {

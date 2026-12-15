@@ -91,6 +91,10 @@
  *       交接至新对话：把源会话压成结构化交接摘要，创建一个只带摘要、不复制
  *       历史消息的新会话（checkpoint 行 details.strategy="handoff"）；可选 notes
  *       作为摘要补充说明，archiveSource=true 时交接成功后归档源会话。
+ *   { "type": "detach_worktree_session", "id", "sessionId" }
+ *                                       → { id, type: "worktree_detached", sessionId, cwd }
+ *       解除已不可用 Worktree 与会话的绑定：cwd 迁回原项目目录、清空 worktree_id，
+ *       丢弃驻留 run，下一轮按普通项目会话重建；健康 Worktree 拒绝解绑。
  *   { "type": "create_side_session", "id", "sessionId" }     → { id, type: "side_session_created", sessionId }
  *       划词辅助会话：复制父会话已落盘转录为 hidden 的 model-only 上下文（UI 不展示），
  *       建一个 kind=side_chat 的隐藏子会话；goal/todo/queue/pending 不继承，

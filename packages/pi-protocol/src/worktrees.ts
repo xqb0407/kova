@@ -9,6 +9,10 @@ export const sessionWorktreeSchema = z.looseObject({
   baseCommit: z.string(),
   branch: z.string().optional(),
   status: z.enum(["active", "trashed", "missing", "creating"]),
+  /** 执行目录/回收站目录是否仍在磁盘上。trashed 但 exists=false 表示
+   *  trash 已被外部清理（或目录是外部删除后登记的），此时不可恢复；
+   *  旧宿主不返回该字段（undefined = 未知，按可恢复处理）。 */
+  exists: z.boolean().optional(),
 });
 
 export type SessionWorktree = z.infer<typeof sessionWorktreeSchema>;

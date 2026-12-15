@@ -1011,12 +1011,32 @@ async function runTurnBody(
     run = await task;
     if (run.worktreeId) {
       const row = await sessionGet(run.sessionId);
-      if (!row?.worktree || row.worktree.status !== "active") {
-        throw new Error("Worktree 工作目录已被清理或不可用，请先在任务中恢复目录再继续。");
+      const worktree = row?.worktree;
+      if (!worktree) {
+        // 记录被 purge / 宿主关联损坏：目录即使还在也不再受信，不能猜测
+        // 主目录继续执行（隔离前提是注册表精确路径）。
+        throw new Error("Worktree 记录不存在或已失效；请新建对话后继续。");
+      }
+      const worktreeStatus = worktree.status;
+      // exists=false 覆盖两种「已经没救」：内部删除后又把 trash 目录弄丢、
+      // 以及外部删除后补登记为 trashed 的记录。旧宿主不返回 exists（undefined）
+      // 时按状态判定，与旧行为一致。
+      const lost = worktreeStatus === "missing" || worktree.exists === false;
+      if (lost || worktreeStatus !== "active") {
+        // 外部删除（rm -rf / 另一份 git worktree remove）与 App 内删除的
+        // 恢复路径不同：前者没有 trash 目录可恢复，提示「先恢复」会让用户
+        // 找不到入口。按宿主回报的状态给出各自的收尾方式。
+        throw new Error(
+          lost
+            ? "Worktree 工作目录已在磁盘上被删除（可能是外部删除），无法从回收站恢复；请在快速查看中解除 Worktree 绑定，或新建对话/重新创建工作树。"
+            : worktreeStatus === "trashed"
+              ? "Worktree 已移入回收站，请先恢复工作目录，或在快速查看中解除 Worktree 绑定后继续。"
+              : "Worktree 工作目录已被清理或不可用，请先在任务中恢复目录再继续。",
+        );
       }
       await leaseWorktreeSession(run.sessionId, reqId, true);
       worktreeLeaseSessions.set(reqId, run.sessionId);
-      run.worktree = row.worktree;
+      run.worktree = worktree;
     }
   } catch (err) {
     const errorText = err instanceof Error ? err.message : String(err);

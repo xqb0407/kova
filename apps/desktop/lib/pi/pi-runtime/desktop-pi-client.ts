@@ -12,7 +12,11 @@
 import { invoke } from "@/desktop-bridge/core";
 import { listen } from "@/desktop-bridge/event";
 import { piRequest, type PiResponse } from "@/lib/pi/pi-bridge";
-import { PiClientBase, type PiClientTransport } from "./pi-client-base";
+import {
+  PiClientBase,
+  type PiClientOptions,
+  type PiClientTransport,
+} from "./pi-client-base";
 import type { TurnCheckpointObserver } from "./turn-checkpoints";
 
 /** pi-chunk-batch 载荷的一行（镜像 pi_agent.rs ChunkLine，pi-channel 未导出） */
@@ -64,7 +68,10 @@ const desktopTransport: PiClientTransport = {
 };
 
 export class DesktopPiClient extends PiClientBase {
-  constructor(checkpoints?: TurnCheckpointObserver) {
-    super(desktopTransport, checkpoints);
+  constructor(
+    checkpoints?: TurnCheckpointObserver,
+    options?: PiClientOptions,
+  ) {
+    super(desktopTransport, checkpoints, options);
   }
 }
