@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { initStorage } from "../../src/storage/storage";
-import { appendModelChangeRow } from "../../src/sessions/transcript";
+import { appendModelChangeRow, appendTodoRow } from "../../src/sessions/transcript";
 import { getModels } from "../../src/model/model-catalog";
 import { dispatch } from "../../src/protocol/protocol";
 import { contextInfo } from "../../src/agent/context";
@@ -25,8 +25,8 @@ import {
   trackSessionRun,
   whenThreadIdle,
 } from "../../src/sessions/sessions";
-import { getTodoState, replayTodoFromMessages } from "../../src/todo/todo";
-import { TODO_TOOL_NAME } from "../../src/todo/todo-state";
+import { getTodoState, writeTodoState } from "../../src/todo/todo-store";
+import { renderPromptUpdate } from "../../src/agent/modes";
 import { isPromptActive, setActiveReqId } from "../../src/protocol/stream";
 import { toolsForMode } from "../../src/agent/modes";
 // 设计主题管理三件套注入已随设计模式 UI 一起下线（恢复时随 resolve.ts 注入点
@@ -311,20 +311,47 @@ describe("sessions：刷新改绑（rebindRunThread）", () => {
   test("改绑迁移 todo 槽位：清单挂到新键、旧键清空", async () => {
     const run = await resolveSession("rb-todo", undefined, tmp);
     const sid = run.sessionId;
-    replayTodoFromMessages("rb-todo", [
+    writeTodoState(
+      "rb-todo",
       {
-        role: "toolResult",
-        toolName: TODO_TOOL_NAME,
-        details: {
-          tasks: [{ id: 1, subject: "t", status: "pending" }],
-          nextId: 2,
-        },
+        tasks: [{ id: 1, subject: "t", status: "pending", priority: "medium" }],
+        nextId: 2,
       },
-    ]);
+      undefined,
+    );
     expect(getTodoState("rb-todo").tasks.length).toBe(1);
     await resolveSession(sid, sid, tmp);
     expect(getTodoState(sid).tasks.length).toBe(1);
     expect(getTodoState("rb-todo").tasks.length).toBe(0);
+    dropRun(sid);
+  });
+
+  test("恢复时把清单注入一次给模型（todo-state 待投递）", async () => {
+    const run = await resolveSession("rb-todo-inject", undefined, tmp);
+    const sid = run.sessionId;
+    // 转录里落一条 todos 行（权威清单）
+    appendTodoRow(sid, {
+      tasks: [
+        { id: 1, subject: "读代码", status: "in_progress", priority: "high" },
+      ],
+      nextId: 2,
+    });
+    // 驱逐要按真实 thread 键（run 挂在 "rb-todo-inject" 下，不是 sid）：
+    // 留着它的话下一次 resolve 会走「反查找回驻留 run」的改绑路径，
+    // 根本不会重新物化，也就没有恢复注入。
+    dropRun("rb-todo-inject");
+    const restored = await resolveSession(sid, sid, tmp);
+    // 权威清单挂在一次性注入槽上：轮首投递一次（不能早排——轮首的
+    // syncRunPrompt 会整体重写首条 system 并清空待投递队列）
+    const injection = restored.pendingTodoInjection;
+    expect(injection).toBeDefined();
+    expect(injection!).toContain("[in_progress][high] 读代码");
+    // 投递形态与 environment-date 同款：原样一条，不套「替换某段」措辞
+    expect(renderPromptUpdate("todo-state", injection!)).toContain(
+      "[in_progress][high] 读代码",
+    );
+    // 清单本体也水合进 store（模型、UI 共用这一份）
+    expect(getTodoState(sid).tasks).toHaveLength(1);
     dropRun(sid);
   });
 

@@ -126,6 +126,14 @@ export const zhChat = {
     exportMarkdown: "导出为 Markdown",
     steeredNote: "已并入当前回复",
   },
+  /** 任务清单（TodoWrite/TodoRead 的投影） */
+  todo: {
+    priority: {
+      high: "高优先级",
+      medium: "中优先级",
+      low: "低优先级",
+    },
+  },
   toolGroup: {
     workInspect: "查阅 {count} 项",
     workTerminal: "执行 {count} 命令",
@@ -174,6 +182,12 @@ export const zhChat = {
     fullscreen: "全屏面板（收起消息列表）",
     exitFullscreen: "退出全屏（恢复消息列表）",
     collapse: "收起 Agent 面板",
+    plan: {
+      label: "计划",
+      title: "计划",
+      description: "agent 任务清单与进度",
+      empty: "agent 建立任务清单后，进度会显示在这里",
+    },
     browser: {
       more: "更多",
       find: "在页面中查找",

@@ -1508,6 +1508,25 @@ export type PiAutomationTemplatesResponse = {
   templates: PiAutomationTemplate[];
 };
 
+/* ------------------------------ 任务清单（todo） ------------------------------ */
+
+/** 任务项状态：只有这三种（删除墓碑已随 TodoWrite 全量替换下线） */
+export type PiTodoTaskStatus = "pending" | "in_progress" | "completed";
+
+/** 任务优先级：缺失按 medium 处理（旧载荷迁移口径，见 lib/pi/pi-todo.ts） */
+export type PiTodoTaskPriority = "high" | "medium" | "low";
+
+/** 任务清单单项（模型面工具 TodoWrite/TodoRead 的载荷形状）。
+ *  priority 可缺省：旧载荷没有该字段，渲染侧归一为 medium */
+export type PiTodoTask = {
+  id: number;
+  subject: string;
+  description?: string;
+  activeForm?: string;
+  status: PiTodoTaskStatus;
+  priority?: PiTodoTaskPriority;
+};
+
 export type PiResponse =
   | { type: "sessions"; sessions: PiSessionSummary[] }
   /** 侧栏「可继续」徽标种子：可恢复的中断轮（不物化会话，见 sidecar handler） */
@@ -1756,7 +1775,7 @@ export type PiResponse =
   | PiPluginOpAccepted
   | { type: "usage_stats"; stats: PiUsageStats }
   | { type: "trace_query"; runs: PiTraceRun[] }
-  | { type: "todo_state"; tasks: unknown[]; nextId: number }
+  | { type: "todo_state"; tasks: PiTodoTask[]; nextId: number }
   | { type: "bg_tasks"; tasks: unknown[] }
   | { type: "bg_task_stop_result"; ok: boolean }
   | {

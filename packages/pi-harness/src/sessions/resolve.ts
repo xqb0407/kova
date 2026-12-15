@@ -63,6 +63,7 @@ import {
   syncRunPrompt,
   toolsForMode,
 } from "../agent/modes";
+import { formatTodoStateForModel, type TaskState } from "../todo/todo-state";
 import { effectiveAppMode } from "../agent/app-mode";
 import { isInside, realResolve } from "../agent/workspace-boundary";
 import {
@@ -137,7 +138,7 @@ import {
   trackSessionRun,
 } from "./registry";
 import { isImThread } from "./im-thread";
-import { migrateTodoState, replayTodoFromMessages } from "../todo/todo";
+import { hydrateTodoState, migrateTodoState } from "../todo/todo-store";
 import { migrateBgTasks, reassignBgTasksOwner } from "../tools/bg-tasks";
 import {
   migrateGoal,
@@ -1294,6 +1295,8 @@ export async function resolveSession(
   /** UHP harness 附加系统提示词：恢复会话从 header 读回，新建会话用请求值 */
   let resolvedHarnessPrompt: string | null = null;
   let restoredMessages: import("@earendil-works/pi-ai").Message[] = [];
+  /** 恢复出来的任务清单（权威状态）：run 建好后注入一次给模型 */
+  let restoredTodoState: TaskState | undefined;
   /** 未结算挂起交互行（§4）：物化后重放进台账，挂起卡跨重启不丢 */
   let restoredPending: PendingInteraction[] = [];
   let persistedSeq = 0;
@@ -1412,10 +1415,11 @@ export async function resolveSession(
         logErr("side session meta self-heal failed:", error);
       }
     }
-    // 任务清单恢复：事件溯源回放转录里最后一个 todo 快照（见 todo.ts）。
-    // 辅助会话的转录含继承的父历史，回放会把父会话 todo 复活到副屏——跳过。
+    // 任务清单恢复：从转录的 todos 行水合（老会话先做 legacy 迁移，见
+    // todo-store.ts）。辅助会话的转录含继承的父历史，水合会把父会话的
+    // 计划复活到副屏——跳过。
     if (restoredRow?.kind !== "side_chat") {
-      replayTodoFromMessages(threadId, restoredMessages);
+      restoredTodoState = hydrateTodoState(sessionId!, threadId, scan);
     }
     // 目标恢复：同款事件溯源（goal_state 行，last-wins）。回放出的 active 由
     // restoreGoal 内部降级为 paused——驱动那个循环的 run 随进程一起没了，原样
@@ -1775,6 +1779,12 @@ export async function resolveSession(
     pendingToolApprovals: new Map(),
     lastSeenAt: Date.now(),
   };
+
+  // 恢复后的清单是权威状态：轮首注入一次给模型（空清单不注入）。
+  // 不注入的话，模型在恢复后只看到旧的增量快照，容易把已完成的任务重做一遍。
+  if (restoredTodoState && restoredTodoState.tasks.length > 0) {
+    run.pendingTodoInjection = formatTodoStateForModel(restoredTodoState.tasks);
+  }
 
   // prompt cache 保活器：streamFn 每次会话请求喂 start，轮收尾喂 onAgentSettled，
   // 会话驱逐经 dropRun cancel（见 agent/cache-warmer.ts）

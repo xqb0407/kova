@@ -48,7 +48,7 @@ import { isImThread } from "../sessions/im-thread";
 import { buildWebTools } from "./http-tools";
 import { activeGitAccelEnv } from "./mirror-config";
 import { buildQuestionTool } from "./question-tools";
-import { buildTodoTool } from "../todo/todo";
+import { buildTodoReadTool, buildTodoWriteTool } from "../todo/todo";
 import { buildMemoryTools, getMemoryConfig } from "../agent/memory";
 import { buildKnowledgeTools } from "./knowledge-tools";
 import { buildSkillUseTool, type SkillLoadedCallback } from "../skills/skill-use-tool";
@@ -1005,8 +1005,10 @@ export function buildTools(
     // getMode 让执行档把「替审批卡要授权」的提问拦下来。IM 会话没有答题卡，
     // 不注入（execute 里还有一道「立即取消」的兜底，见 question-tools.ts）。
     ...(imSession ? [] : [buildQuestionTool(threadId, getMode)]),
-    // todo：不触盘不触网，只维护会话内任务清单（per-thread 槽见 todo.ts）
-    buildTodoTool(threadId),
+    // todo：不触盘不触网，只维护会话内任务清单（per-thread 槽见 todo-store.ts）。
+    // TodoWrite 一次提交完整列表（模型面只有这一个写入口），TodoRead 只读。
+    buildTodoWriteTool(threadId, getSessionId),
+    buildTodoReadTool(threadId),
     // 记忆三件套（write/read/search）：按总开关**条件注册**——关闭时整组不下发，
     // 模型看不见工具，记忆能力就是不存在（比"给了再拒绝"干净，也没有误报成功的余地）。
     // 开关翻转由 reloadMemoryTools 整表重建活动会话；工具表只在用户拨开关那一次变化，
@@ -1114,12 +1116,13 @@ export const SYSTEM_PROMPT_CORE_SEGMENTS = {
   ].join("\n"),
   taskTracking: [
     "Task tracking:",
-    "- Use `todo` only for genuinely multi-step work - three or more concrete steps the user can name. Never create tasks for questions, explanations, or work you can finish in one or two tool calls; answering a question is not a task.",
-    "- Mark a task in_progress (pass activeForm) BEFORE beginning work; mark it completed IMMEDIATELY when done - never batch completions. Exactly one task in_progress at a time.",
-    "- Never mark a task completed while tests are failing, the work is partial, or errors are unresolved - keep it in_progress and create a new task for the blocker instead.",
-    "- Task status is a 4-state machine: pending -> in_progress -> completed, plus deleted as a tombstone. To change status call update with the task id and target status.",
-    "- Use blockedBy for dependencies (additive merge on update via addBlockedBy/removeBlockedBy); cycles are rejected.",
-    "- Subject must be short and imperative; description is for long-form detail; activeForm is the present-continuous label shown while in_progress.",
+    "- Use `TodoWrite` only for genuinely multi-step work - three or more concrete steps the user can name. Never create a task list for questions, explanations, or work you can finish in one or two tool calls; answering a question is not a task.",
+    "- `TodoWrite` replaces the whole list: submit every task that should still be on it, not only the changed ones; omit a task to drop it.",
+    "- Every task needs content (short imperative), status (pending / in_progress / completed) and priority (high / medium / low); add activeForm while a task is in_progress (e.g. 'writing tests') and use description for long-form detail.",
+    "- Several tasks may be in_progress at the same time, but mark a task completed the moment that work is actually done - never batch completions.",
+    "- Never mark a task completed while tests are failing, the work is partial, or errors are unresolved - keep it in_progress and add a new task for the blocker instead.",
+    "- When the user adds work or changes the scope, update the list in the same turn before continuing: the list is the plan the user reads.",
+    "- `TodoRead` returns the current list and never changes it.",
   ].join("\n"),
   subagents: [
     "Subagents:",

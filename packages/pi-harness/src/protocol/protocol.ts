@@ -340,6 +340,7 @@
  *   { "type": "trace_query", "id", "sessionId", "limit"?, "detail"? } → { id, type: "trace_query", runs }（Agent 调用轨迹：traces/<sessionId>.jsonl 的末尾 limit 个 run，文件序即时间序；limit 默认 50 上限 200。detail:false 去掉 span 正文，只回结构/时序/attrs，供输出速度等轻量查询）
  *   { "type": "trace_live_query", "id", "sessionId" }         → { id, type: "trace_live_query", runs }（在飞的 run：traces/<sessionId>.live.jsonl 按 traceId 分组拼回。返回的记录 partial=true；outcome.reason="interrupted" 表示进程中断的残留，无 outcome 表示正在跑。与 trace_query 分开是为了只读小文件，供面板按秒轮询）
  *   { "type": "get_todo_state", "id", "threadId", "sessionId"? } → { id, type: "todo_state", tasks, nextId }（任务清单水合，只读）
+ *     tasks 项形状：{ id, subject, description?, activeForm?, status, priority }，priority 缺失按 medium
  *   { "type": "get_bg_tasks", "id", "threadId", "sessionId"? } → { id, type: "bg_tasks", tasks }（后台任务台账水合，只读；先与宿主任务表对账，实时增量走 thread_event 同名事件）
  *   { "type": "stop_bg_task", "id", "threadId", "taskId" }    → { id, type: "bg_task_stop_result", ok: true }（快速查看「停止」按钮：停单个后台任务；结算走本地台账 + bg_task_exit 推送幂等，失败抛错转错误应答）
  *   { "type": "stop_subagent", "id", "delegationId" }         → { id, type: "subagent_stop_result", delegationId, ok: true }（面板/Inbox 急停一条子代理委派，detached 后台任务的常规停止入口；已终态幂等 ok，失败抛错转错误应答）

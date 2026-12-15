@@ -8,7 +8,8 @@ import {
   resetCapabilitySettingsForTest,
   setCapabilitySettingsForTest,
 } from "../../src/agent/assembly/settings";
-import { buildTodoTool, clearTodoState } from "../../src/todo/todo";
+import { buildTodoWriteTool } from "../../src/todo/todo";
+import { clearTodoState } from "../../src/todo/todo-store";
 
 /**
  * 回合级行为提醒（silent-turn / todo-stale）：连续静默与任务清单停更的
@@ -112,78 +113,204 @@ describe("silent-turn-reminder 能力", () => {
 });
 
 describe("todo-stale-reminder 能力", () => {
-  async function todoPlan(threshold = 2) {
-    return planFor("todo-stale-reminder", todoStaleReminderCapability, { threshold });
+  /**
+   * 提醒的投递点是「下一次请求的回合装配」（reminder 贡献者），不是轮末排队：
+   * 轮末排的那份会随轮末丢弃，普通对话里一个请求一个回合，攒不满阈值。
+   * 所以这里用同一个 registry 反复装配回合来模拟连续几次请求。
+   */
+  async function todoRegistry(threshold = 2) {
+    setCapabilitySettingsForTest({
+      enabled: { "todo-stale-reminder": true },
+      params: { "todo-stale-reminder": { threshold } },
+    });
+    const registry = new CapabilityRegistry();
+    registry.register(todoStaleReminderCapability());
+    await registry.installAll();
+    registry.setEnabled("todo-stale-reminder", true);
+    return registry;
+  }
+
+  /** 装配一次回合计划（等价于一次用户请求的开头） */
+  const assemble = (registry: CapabilityRegistry, turnId = "run-1") =>
+    registry.assembleTurn(snapshotOf("session-r", turnId));
+
+  function todoEnd(plan: TurnPlan) {
+    return plan.hooks.turnEnd.find((h) => h.capabilityId === "todo-stale-reminder")!.handler;
   }
 
   function todoObserve(plan: TurnPlan) {
     return plan.hooks.toolAfter.find((h) => h.capabilityId === "todo-stale-reminder")!.handler;
   }
 
-  function todoCall(isError = false): AfterToolCallContext {
+  function todoCall(isError = false, name = "TodoWrite"): AfterToolCallContext {
     return {
       assistantMessage: { role: "assistant", content: [], timestamp: 0 },
-      toolCall: { type: "toolCall", id: "c-todo", name: "todo", arguments: { action: "update" } },
-      args: { action: "update" },
+      toolCall: { type: "toolCall", id: "c-todo", name, arguments: { todos: [] } },
+      args: { todos: [] },
       result: { content: [{ type: "text", text: "ok" }] },
       isError,
       context: {},
     } as unknown as AfterToolCallContext;
   }
 
-  test("有 in_progress 任务 + 连续停更达到阈值 → 提醒一次", async () => {
-    const plan = await todoPlan(2);
-    const end = plan.hooks.turnEnd[0].handler;
-    const queued: string[] = [];
-    const info = () => endInfo({ queueReminder: (t) => queued.push(t) });
+  /** 走真实工具写入一份清单 */
+  async function seedTodo(
+    threadId: string,
+    todos: { content: string; status: string; priority: string }[],
+  ) {
+    const tool = buildTodoWriteTool(threadId);
+    await tool.execute("seed", { todos } as never);
+  }
 
-    // 种一个 in_progress 任务（走真实 todo 工具：create 恒为 pending，再 update）
-    const todo = buildTodoTool("session-r");
-    await todo.execute("seed", { action: "create", subject: "work" } as never);
-    await todo.execute("seed", { action: "update", id: 1, status: "in_progress" } as never);
+  test("连续停更达到阈值 → 下一次请求投出一次提醒（不再要求有 in_progress 任务）", async () => {
+    const registry = await todoRegistry(2);
+    const plan = await assemble(registry);
+    const end = todoEnd(plan);
 
-    await end(info(), plan.snapshot);
-    await end(info(), plan.snapshot);
-    expect(queued).toHaveLength(1);
-    await end(info(), plan.snapshot);
-    expect(queued).toHaveLength(1);
+    // 只有 pending：旧语义下不计数，新语义下照样提醒
+    await seedTodo("session-r", [
+      { content: "待办", status: "pending", priority: "medium" },
+    ]);
+
+    await end(endInfo(), plan.snapshot);
+    // 还没攒够：下一次请求开头没有提醒
+    expect((await assemble(registry)).reminders).toHaveLength(0);
+    await end(endInfo(), plan.snapshot);
+    // 攒够了：下一次请求开头投出
+    expect((await assemble(registry)).reminders).toHaveLength(1);
+    // 投过就不再有（同一轮不重复）
+    expect((await assemble(registry)).reminders).toHaveLength(0);
   });
 
-  test("成功的 todo 写入重置计数；失败的写入不重置", async () => {
-    const plan = await todoPlan(2);
+  test("提醒附当前清单（模型不用先 TodoRead）", async () => {
+    const registry = await todoRegistry(1);
+    const plan = await assemble(registry);
+
+    await seedTodo("session-r", [
+      { content: "读代码", status: "in_progress", priority: "high" },
+    ]);
+
+    await todoEnd(plan)(endInfo(), plan.snapshot);
+    const nudged = await assemble(registry);
+    expect(nudged.reminders).toHaveLength(1);
+    expect(nudged.reminders[0]?.text).toContain("[in_progress][high] 读代码");
+  });
+
+  test("成功的 TodoWrite 重置计数；失败的写入不清零", async () => {
+    const registry = await todoRegistry(2);
+    const plan = await assemble(registry);
     const observe = todoObserve(plan);
-    const end = plan.hooks.turnEnd[0].handler;
-    const queued: string[] = [];
-    const info = () => endInfo({ queueReminder: (t) => queued.push(t) });
+    const end = todoEnd(plan);
 
-    const todo = buildTodoTool("session-r");
-    await todo.execute("seed", { action: "create", subject: "work" } as never);
-    await todo.execute("seed", { action: "update", id: 1, status: "in_progress" } as never);
-
-    await end(info(), plan.snapshot);
+    // 有清单才计数（没清单的会话不计数，见下面那条用例）
+    await seedTodo("session-r", [
+      { content: "待办", status: "pending", priority: "medium" },
+    ]);
+    await end(endInfo(), plan.snapshot);
     // 成功写入 → 计数清零
     await observe(todoCall(false), plan.snapshot);
-    await end(info(), plan.snapshot);
-    expect(queued).toHaveLength(0);
+    await end(endInfo(), plan.snapshot);
+    expect((await assemble(registry)).reminders).toHaveLength(0);
 
-    // 失败的写入不清零：再一轮就到阈值
+    // 失败写入不清零：再一轮就到阈值
     await observe(todoCall(true), plan.snapshot);
-    await end(info(), plan.snapshot);
-    expect(queued).toHaveLength(1);
+    await end(endInfo(), plan.snapshot);
+    expect((await assemble(registry)).reminders).toHaveLength(1);
   });
 
-  test("没有 in_progress 任务时不计数也不提醒", async () => {
-    const plan = await todoPlan(1);
-    const end = plan.hooks.turnEnd[0].handler;
-    const queued: string[] = [];
-    const info = () => endInfo({ queueReminder: (t) => queued.push(t) });
+  test("TodoRead 是只读，不清零写入计数", async () => {
+    const registry = await todoRegistry(2);
+    const plan = await assemble(registry);
 
-    const todo = buildTodoTool("session-r");
-    // 只有 completed，无 in_progress
-    await todo.execute("seed", { action: "create", subject: "done work", status: "completed" } as never);
+    await seedTodo("session-r", [
+      { content: "待办", status: "pending", priority: "medium" },
+    ]);
+    await todoEnd(plan)(endInfo(), plan.snapshot);
+    await todoObserve(plan)(todoCall(false, "TodoRead"), plan.snapshot);
+    await todoEnd(plan)(endInfo(), plan.snapshot);
+    // 计数没被清零：这一轮就到阈值
+    expect((await assemble(registry)).reminders).toHaveLength(1);
+  });
 
-    await end(info(), plan.snapshot);
-    await end(info(), plan.snapshot);
-    expect(queued).toHaveLength(0);
+  test("提醒后要再等一个阈值才会再次提醒", async () => {
+    const registry = await todoRegistry(2);
+    const plan = await assemble(registry);
+    const end = todoEnd(plan);
+
+    await seedTodo("session-r", [
+      { content: "待办", status: "pending", priority: "medium" },
+    ]);
+    await end(endInfo(), plan.snapshot);
+    await end(endInfo(), plan.snapshot);
+    expect((await assemble(registry)).reminders).toHaveLength(1);
+
+    // 提醒位刚清零：还要再等一个阈值
+    await end(endInfo(), plan.snapshot);
+    expect((await assemble(registry)).reminders).toHaveLength(0);
+    await end(endInfo(), plan.snapshot);
+    expect((await assemble(registry)).reminders).toHaveLength(1);
+  });
+
+  test("没有清单的会话不计数（普通问答不吃这条提醒）", async () => {
+    const registry = await todoRegistry(2);
+    const plan = await assemble(registry);
+    const end = todoEnd(plan);
+
+    // 从没用过 TodoWrite：门槛再低也不该提醒
+    for (let i = 0; i < 6; i += 1) {
+      await end(endInfo(), plan.snapshot);
+    }
+    expect((await assemble(registry)).reminders).toHaveLength(0);
+  });
+
+  test("清单被清空后也不再提醒（没有可更新的计划就别提）", async () => {
+    const registry = await todoRegistry(1);
+    const plan = await assemble(registry);
+    const end = todoEnd(plan);
+
+    await seedTodo("session-r", [
+      { content: "待办", status: "pending", priority: "medium" },
+    ]);
+    await end(endInfo(), plan.snapshot);
+    // 模型把清单清空了：待发提醒作废
+    clearTodoState("session-r");
+    expect((await assemble(registry)).reminders).toHaveLength(0);
+  });
+
+  test("只读档位（ask/plan）不计数也不提醒：那档没有 TodoWrite 可用", async () => {
+    const registry = await todoRegistry(2);
+    await seedTodo("session-r", [
+      { content: "待办", status: "pending", priority: "medium" },
+    ]);
+    const askSnapshot = { ...snapshotOf("session-r", "run-ask"), mode: "ask" as const };
+    const askPlan = await registry.assembleTurn(askSnapshot);
+    const askEnd = todoEnd(askPlan);
+    for (let i = 0; i < 5; i += 1) {
+      await askEnd(endInfo(), askPlan.snapshot);
+    }
+    // ask 档提醒到了也执行不了 → 不投
+    expect((await registry.assembleTurn(askSnapshot)).reminders).toHaveLength(0);
+
+    // 切回 agent 档：ask 档的回合不算漂移，计数从零开始
+    const agentSnapshot = snapshotOf("session-r", "run-agent");
+    const agentPlan = await registry.assembleTurn(agentSnapshot);
+    await todoEnd(agentPlan)(endInfo(), agentPlan.snapshot);
+    expect((await registry.assembleTurn(agentSnapshot)).reminders).toHaveLength(0);
+  });
+
+  test("计数按会话累计，不按请求清零（跨请求仍能攒到阈值）", async () => {
+    const registry = await todoRegistry(3);
+    const first = await assemble(registry, "req-1");
+    const end = todoEnd(first);
+    await seedTodo("session-r", [
+      { content: "待办", status: "pending", priority: "medium" },
+    ]);
+    await end(endInfo(), first.snapshot);
+    await end(endInfo(), first.snapshot);
+
+    // 换一个请求（新的 turnId）：计数不清零
+    const second = await assemble(registry, "req-2");
+    await end(endInfo(), second.snapshot);
+    expect((await assemble(registry, "req-3")).reminders).toHaveLength(1);
   });
 });

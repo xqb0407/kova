@@ -119,7 +119,8 @@ export function toolKindFor(toolName: string, input?: unknown): ToolKind {
   if (name === "glob" || name === "grep" || name === "search_external_files") return "search";
   if (name === "webfetch" || name === "websearch") return "fetch";
   if (name === "plan_enter" || name === "plan_exit") return "switch_mode";
-  if (name === "todo") return "think";
+  // 任务清单工具算「思考」类：todo 是旧名（历史会话里还有），新名是 TodoWrite/TodoRead
+  if (name === "todo" || name === "todowrite" || name === "todoread") return "think";
   if (name === "task" || name.startsWith("task_")) return "other";
   return "other";
 }
@@ -175,6 +176,10 @@ export function toolTitleFor(toolName: string, input: unknown): string {
       const tool = typeof record.tool === "string" ? record.tool : "";
       return server && tool ? `MCP ${server}.${tool}` : "MCP tool call";
     }
+    case "TodoWrite":
+      return "Update task list";
+    case "TodoRead":
+      return "Read task list";
     case "todo":
       return "Update task list";
     case "plan_enter":
@@ -495,6 +500,7 @@ export class StreamTranslator {
           ? ((chunk.data as { tasks: unknown[] }).tasks as Record<string, unknown>[])
           : [];
         const entries = tasks
+          // 旧载荷可能还带 deleted 墓碑（新迁移已丢弃，这里仍挡一道）
           .filter((task) => task?.status !== "deleted")
           .map((task) => ({
             content: String(task.subject ?? task.activeForm ?? task.id ?? "task"),

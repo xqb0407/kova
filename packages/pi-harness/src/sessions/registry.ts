@@ -11,7 +11,7 @@ import {
   hasPendingInteractions,
   rememberThreadSession,
 } from "./pending-interactions";
-import { clearTodoState } from "../todo/todo";
+import { clearTodoState } from "../todo/todo-store";
 import { clearGoal } from "../goal/goal";
 import { clearLoadedSkills } from "../secrets/secrets";
 import { forgetSessionMcpApprovals } from "../mcp/session-approvals";

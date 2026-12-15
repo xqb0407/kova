@@ -35,6 +35,7 @@ import {
 } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
+import { TodoPriorityDot } from "@/components/custom-ui/todo-list";
 import { toast } from "@/components/ui/toast";
 import { cn } from "@/lib/utils";
 import { isDesktop } from "@/lib/desktop-env";
@@ -823,9 +824,9 @@ const GitSection: FC = () => {
 
 /* ------------------------------ 进度 ------------------------------ */
 
-/** 任务进度：todo 快照渲染。状态图标与右侧面板计划清单同款（见
- *  TodoStatusGlyph）：细环勾 / 进度弧 / 虚线圈。点条目跳面板的计划标签。
- *  空清单保留分区（副标题提示） */
+/** 任务进度：任务清单快照渲染。状态图标与右侧面板计划清单同款（见
+ *  TodoStatusGlyph）：细环勾 / 进度弧 / 虚线圈；行尾带优先级色点。
+ *  点条目跳面板的计划标签。空清单保留分区（副标题提示） */
 const TodoSection: FC<{ threadId: string }> = ({ threadId }) => {
   const snap = useThreadTodos(threadId);
   // 开卡水合（浮层收起时不挂载、不发请求）
@@ -865,6 +866,8 @@ const TodoSection: FC<{ threadId: string }> = ({ threadId }) => {
                 >
                   {row.text}
                 </span>
+                {/* 优先级色点与面板清单同款（见 custom-ui/todo-list） */}
+                <TodoPriorityDot priority={row.priority} />
               </button>
             </li>
           ))}

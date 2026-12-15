@@ -225,7 +225,7 @@ const { runCompaction, defaultSummarize } = await import("../src/agent/context")
 const { readCompaction, readTranscript, STEER_PREFIX } = await import("../src/sessions/transcript");
 const { initCapabilities } = await import("../src/agent/assembly");
 const { installLocalHost } = await import("../src/local-host");
-const { clearTodoState } = await import("../src/todo/todo");
+const { clearTodoState } = await import("../src/todo/todo-store");
 const {
   isQueuePaused,
   isTurnBusy,

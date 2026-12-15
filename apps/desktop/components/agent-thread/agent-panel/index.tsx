@@ -25,7 +25,15 @@ import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-ic
 import { WindowControls } from "@/components/window-controls";
 import { cn } from "@/lib/utils";
 import { NewTabMenu, TabBar } from "./tab-bar";
-import { TAB_META, TabContentView, tabTitle, useGitPanelAvailability, useVisiblePanelTabTypes } from "./tab-registry";
+import {
+  TAB_META,
+  TabContentView,
+  tabDescription,
+  tabLabel,
+  tabTitle,
+  useGitPanelAvailability,
+  useVisiblePanelTabTypes,
+} from "./tab-registry";
 import { BrowserView } from "./browser-view";
 import { ErrorBoundary } from "@/components/ui/error-boundary";
 import { PanelIcon } from "@/components/icons/panel-icons";
@@ -80,7 +88,7 @@ const EmptyTabsScreen: FC = () => {
   const matches = keyword
     ? types.filter(
         (type) =>
-          TAB_META[type].label.toLowerCase().includes(keyword) ||
+          tabLabel(type, t).toLowerCase().includes(keyword) ||
           type.toLowerCase().includes(keyword),
       )
     : types;
@@ -172,12 +180,14 @@ const EmptyTabsScreen: FC = () => {
               <button
                 key={type}
                 type="button"
-                title={meta.description}
+                title={tabDescription(type, t)}
                 onClick={() => open(type)}
                 className="bg-muted/50 hover:bg-muted flex h-16 flex-col items-start justify-between rounded-xl px-3 py-2.5 text-left transition-colors"
               >
                 <Icon className="text-muted-foreground size-4" />
-                <span className="text-sm text-foreground/90">{meta.label}</span>
+                <span className="text-sm text-foreground/90">
+                  {tabLabel(type, t)}
+                </span>
               </button>
             );
           })}
@@ -282,6 +292,7 @@ const PanelShell: FC<{
   onToggleFullscreen,
   flush = false,
 }) => {
+  const t = useT();
   // 浏览器面板已迁 `<webview>`：guest 随元素走，切标签/关标签/页面刷新都由
   // DOM 生命周期接管，旧的「browser_detach {destroy}」兜底（防原生子视图
   // 悬浮残留）整段退役。
@@ -425,7 +436,7 @@ const PanelShell: FC<{
               组件内状态标签私有；边界接管同一个 key——某个标签崩了只坏那一个）。
               MCP App 走下面的常驻 pane，避免切标签销毁 iframe。 */}
           {active && active.type !== "browser" && active.type !== "mcp-app" ? (
-            <ErrorBoundary key={active.id} label={`面板标签「${tabTitle(active)}」`}>
+            <ErrorBoundary key={active.id} label={`面板标签「${tabTitle(active, t)}」`}>
               <TabContentView tab={active} />
             </ErrorBoundary>
           ) : null}
@@ -446,7 +457,7 @@ const PanelShell: FC<{
                     hidden && "invisible pointer-events-none absolute inset-0",
                   )}
                 >
-                  <ErrorBoundary label={`面板标签「${tabTitle(tab)}」`}>
+                  <ErrorBoundary label={`面板标签「${tabTitle(tab, t)}」`}>
                     <TabContentView tab={tab} />
                   </ErrorBoundary>
                 </div>
