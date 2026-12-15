@@ -159,6 +159,8 @@ const WorkSection: FC<{
   const done = !active;
   const keyFor = (base: string) => (done ? `${base}Done` : base);
   const segments: string[] = [];
+  if (thoughts)
+    segments.push(t(keyFor("chat.toolGroup.workThink"), { count: thoughts }));
   if (inspect)
     segments.push(t(keyFor("chat.toolGroup.workInspect"), { count: inspect }));
   if (terminal)
@@ -178,6 +180,9 @@ const WorkSection: FC<{
   return (
     <ToolGroupRoot
       variant="ghost"
+      // live：组还在长 ⇒ 展开开在末尾并跟随新行（限高后就地滚动，不跟尾
+      // 的话新行全落在折叠线以下，列表看起来不动）。
+      live={active}
       // 不传 streaming：任务运行期间也默认收起，不随流式自动摊开（块头的
       // active 扫光仍表达「还在跑」）；要跟过程就自己点开，展开后新到的行
       // 照常实时追加。
@@ -803,7 +808,7 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
                 // 失效时直接渲染正文
                 return <Reasoning {...part} />;
               case "tool-call": {
-                // todo 不渲染；Question 已答以折叠条目留痕（提问中归 composer 卡片）；
+                // TodoWrite/TodoRead 不渲染；Question 已答以折叠条目留痕（提问中归 composer 卡片）；
                 // plan_exit 结束后同样留痕：批准 / 拒绝理由 / 未填理由停止
                 if (part.toolName === "Question") return <QuestionToolRow {...part} />;
                 if (part.toolName === "plan_exit") return <PlanExitToolRow {...part} />;

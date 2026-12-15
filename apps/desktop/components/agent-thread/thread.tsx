@@ -340,14 +340,30 @@ export const Thread = memo(function Thread({
       <ImageDataUI />
 
       <ThreadViewport
-        // top 锚定（勿改回 "bottom"）：发送后新用户消息钉在视口顶部、更早的历史
-        // 滚出上方，回复在其下方流式展开。框架侧连带口径（见
-        // useThreadViewportAutoScroll）：autoScroll 随 "top" 默认变 false（不贴底
-        // 跟随，定位交给锚点 reserve）；scrollToBottomOnRunStart 对 top 直接空转。
+        // 顶部锚定：发送后新用户消息钉在视口顶部、更早的历史滚出上方，
+        // 回复在其下方流式展开。框架侧连带口径（见 useThreadViewportAutoScroll）：
+        // autoScroll 随 "top" 默认变 false（不贴底跟随，定位交给锚点 reserve）；
+        // scrollToBottomOnRunStart 对 top 直接空转。
         // reserve 会按需在流式消息后插垫片顶住锚点；但它的置顶是一次性的，
         // 本应用的 isRunning 空窗会把它吃掉，且正文长过视口后框架不再接管——
-        // 由 ViewportScrollManager 兜住这两段（重放置顶 + 贴尾跟随）
+        // 由 ViewportScrollManager 兜住这两段（重放置顶 + 贴尾跟随）。
+        //
+        // autoScroll 显式关掉：框架那条每帧贴底只认位置，折叠动画期间会把
+        // 视口拖到底，与 useScrollLock 的阅读位置钉住对打（两个写源同帧 =
+        // 上下抖）。
+        //
+        // 滚动位置单一所有权：本视口的滚动由自有体系负责——
+        //   · 框架 top-anchor：垫片与一次性置顶（reserve）；
+        //   · PromoteTopAnchor：发送后抢跑钉顶（气泡上屏那一帧就钉住）；
+        //   · ViewportScrollManager：置顶兜底重放 + 贴尾跟随；
+        //   · useScrollLock：折叠动画期间钉住阅读位置；
+        //   · 浏览器原生 scroll anchoring 已关（globals.css）。
+        // 切回贴底（"bottom"）只需改这一行：框架那一整套由 turnAnchor 决定，
+        // 另外两处各自判模式（见 promote-top-anchor.tsx / thread-viewport.tsx /
+        // viewport-scroll-manager.tsx），改完自动降级为纯贴尾跟随。
         turnAnchor="top"
+        autoScroll
+        // autoScroll={false}
         data-slot="aui_thread-viewport"
         className={cn(
           // 消息流禁止横向滚动：超长内容（工具行、composer 工具条等）应在各自层

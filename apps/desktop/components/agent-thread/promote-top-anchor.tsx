@@ -61,6 +61,10 @@ const INTERACTIVE_SELECTOR =
  */
 export const PromoteTopAnchor = () => {
   const store = useThreadViewportStore();
+  // 只在顶部锚定下成立：贴底模式下钉顶会把新消息拽到视口顶部（而不是让它
+  // 跟着底部走），还抢掉整轮的跟随权。模式是静态配置（viewport store 创建
+  // 时读一次），读一次即可。
+  const topAnchorMode = store.getState().turnAnchor === "top";
   const threadId = useAuiState((s) => s.threads.mainThreadId);
   // ThreadController 按 pi sessionId 登记发送意图；新建会话的 mainThreadId 是
   // __LOCALID_ 草稿 id，两个值不同。这里把 sessionId 一并交给 store 匹配。
@@ -77,7 +81,20 @@ export const PromoteTopAnchor = () => {
   const intent = usePromoteAnchorIntent(threadId, sessionId);
   const armed = intent !== null;
   const active =
-    armed && lastUserId !== null && lastUserId !== intent.baselineLastUserId;
+    topAnchorMode &&
+    armed &&
+    lastUserId !== null &&
+    lastUserId !== intent.baselineLastUserId;
+
+  // 贴底模式：发送时登记的接管意图没人消费（顶锚机制整体关闭），直接撤掉，
+  // 别让它在 store 里挂到 62s 看门狗超时。
+  useEffect(() => {
+    if (topAnchorMode) return;
+    const threadKey = intent?.threadKey;
+    const armId = intent?.armId;
+    if (!threadKey || !armId) return;
+    clearPromoteAnchor(threadKey, { armId });
+  }, [topAnchorMode, intent?.threadKey, intent?.armId]);
   const spacerRef = useRef<HTMLDivElement>(null);
   /** 本轮是否真的起跑过：没起跑的空窗不能走 2s 空闲清理（压缩/排队可能
    *  让 prompt_start 晚到几十秒，提前清掉会让气泡在起跑时失去锚点）。 */

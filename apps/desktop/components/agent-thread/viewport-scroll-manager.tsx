@@ -29,9 +29,10 @@
 // 探针（dev 构建计时，生产零开销）：视口-节拍 / 视口-贴尾写 / 视口-钉顶写 +
 // 计数（有差值 / 让位 / 接管 / 钉顶真滚），累计量走 perf-store 供对照实验读取。
 
-import { useAuiState } from "@assistant-ui/react";
+import { useAuiState, useThreadViewportStore } from "@assistant-ui/react";
 import { useEffect, useRef } from "react";
 import { isResizing, onResizeSettled } from "@/lib/ui/resize-session";
+import { getTurnIndex } from "@/lib/panels/message-turns";
 import { reportFrontendWarning } from "@/lib/frontend-logging";
 import {
   noteCount,
@@ -62,6 +63,35 @@ const SCROLL_KEYS = new Set([
 /** 交互元素内的 pointerdown 不算「用户要滚视图」（点按钮/开合折叠/点输入框） */
 const INTERACTIVE_SELECTOR =
   "button, a, input, textarea, select, label, summary, [role='button'], [contenteditable]";
+
+/**
+ * 这次滚轮是不是被某个内层滚动容器吃掉了（而不是滚动聊天视口）。
+ *
+ * 判据：从事件目标往上找第一个能滚的祖先（跳过视口自身），看它此刻
+ * 还有没有可滚余量。有余量 = 滚轮作用在它身上（列表限高后就地滚动），
+ * 视口不会动；没余量 = 滚轮溢出后会串给视口，视口确实在滚。
+ *
+ * 为什么要分清：视口管理器把「向上滚」当成用户要读历史，整轮交权
+ * （钉顶 + 贴尾全停）。用户在过程列表里往上翻时视口一动不动，若照样
+ * 交权，正在流的回复就再也不自动跟随了。
+ */
+const innerScrollerConsumes = (
+  event: WheelEvent,
+  viewport: HTMLElement,
+): boolean => {
+  let el = event.target instanceof Element ? event.target : null;
+  while (el && el !== viewport) {
+    if (el.hasAttribute("data-inner-scroll")) {
+      const canScroll =
+        event.deltaY < 0
+          ? el.scrollTop > 0
+          : el.scrollTop + el.clientHeight < el.scrollHeight - 1;
+      return canScroll;
+    }
+    el = el.parentElement;
+  }
+  return false;
+};
 
 /** 视口内有非空文本选区：用户正在划词（询问/辅助会话/复制）。此时暂停一切
  *  程序化 scrollTop 写入——流式贴尾/钉顶会把选区滚出视野，并触发
@@ -95,6 +125,10 @@ const span = <T,>(label: string, fn: () => T): T => {
 /** 让位入口（模块级）：视口外的程序化跳转也是用户意图，但手势监听收不到。
  *  刻度条的"跳到第 N 轮"这类跳转在跳之前调一次，跟随就交还给用户。 */
 const yielders = new Set<() => void>();
+/** 只让「贴尾跟随」让位的入口：用户手动开合折叠块时用。折叠展开是「我要停在
+ *  这里读折叠内容」，但顶部锚定模式下钉顶是该模式的核心（用户气泡要钉在视口
+ *  顶），不能被一次开合掐掉——所以这条只收跟随权，钉顶继续。 */
+const followYielders = new Set<() => void>();
 /** 视口挂起（临时）：折叠动画期间管理器不写位置，结束后自动恢复。
  *  与 yieldViewportScroll 的整轮让位不同，这里只借出一次动画时长，
  *  收尾后仍由管理器兜底钉顶/贴尾。 */
@@ -117,6 +151,13 @@ export const yieldViewportScroll = (): void => {
   for (const yieldNow of yielders) yieldNow();
 };
 
+/** 只让贴尾跟随让位（钉顶不受影响）：手动开合折叠块时用——用户要在原地读
+ *  展开的内容，不希望视口被拽走；但顶部锚定模式下钉顶要继续（问题钉在视口顶
+ *  是这个模式的核心）。贴底模式下没有钉顶分支，这条等价于整轮让位。 */
+export const yieldViewportFollow = (): void => {
+  for (const yieldNow of followYielders) yieldNow();
+};
+
 /** 「该轮还在跑」：线程级 ∨ 消息级。线程级有排队准备段/中止收尾的空窗（见
  *  message-turns 的 Turn.running 注释），消息级在压缩期间没有消息在流。 */
 const useTurnLive = () =>
@@ -126,15 +167,18 @@ const useTurnLive = () =>
       s.thread.messages.at(-1)?.status?.type === "running",
   );
 
-/** 本轮锚点（末两条 = 用户 + 回复时的用户消息 id），与框架 getActiveTopAnchorTurn
- *  同口径，但不带 isRunning——空窗正是要靠它兜住的时刻。 */
+/** 本轮锚点 = 最后一个 user 轮的轮首消息 id。不能要求「末两条恰好是
+ *  user + assistant」：投影会在长轮里把过程切块，末两条可能都是 assistant
+ *  （或 assistant 之后还有分隔线），那样 anchorId 会变成空串、管理器整轮
+ *  被卸载，yielded 复位后又开始贴尾——运行中插入工具调用/展开折叠时上下跳
+ *  的根因之一。轮次索引已按消息数组身份缓存，选择器里取仍然是 O(1)。 */
 const useAnchorId = () =>
   useAuiState((s) => {
-    const anchor = s.thread.messages.at(-2);
-    return anchor?.role === "user" &&
-      s.thread.messages.at(-1)?.role === "assistant"
-      ? String(anchor.id)
-      : "";
+    const messages = s.thread.messages;
+    if (messages.at(-1)?.role !== "assistant") return "";
+    const turn = getTurnIndex(messages).turns.at(-1);
+    const start = turn ? messages[turn.start] : undefined;
+    return start?.role === "user" ? String(start.id) : "";
   });
 
 /** 正在流的那条 assistant 消息 id：贴尾只认「它自己在长」——投影切块会在一轮内
@@ -152,6 +196,13 @@ export const ViewportScrollManager = () => {
   const live = useTurnLive();
   const anchorId = useAnchorId();
   const targetId = useTargetId();
+  // 贴底模式（turnAnchor="bottom"）：框架 autoScroll 已关闭，跟随只由这里
+  // 一套负责；此模式下跟随「任何内容增长」而不只目标消息自身（收尾时
+  // 过程收起/答案面切换、检查点卡出现都要贴回底部）。用户手势与手动展开
+  // 折叠已通过 yieldToUser/yieldViewportScroll 让位，不会误跟。
+  const viewportStore = useThreadViewportStore();
+  // store 的 turnAnchor 是静态配置，读一次即可
+  const bottomAnchor = viewportStore.getState().turnAnchor === "bottom";
   // live 变化不重建监听：重建会把「用户已让位」的状态一起丢掉
   const liveRef = useRef(live);
   useEffect(() => {
@@ -184,6 +235,18 @@ export const ViewportScrollManager = () => {
      *  廉价属性读，不触发布局；查不到返回 -1，此时不认为有流式增长 */
     let target: HTMLElement | null = null;
     let lastTargetHeight = 0;
+    /** 上一次测量的目标消息 id：投影切块会在一轮内换末尾消息，换 id 时目标
+     *  高度天然不可比（新块可能比旧块矮/高），必须重建基线，否则一次切块
+     *  就会被当成「流式增长」补一次底——运行中插入工具调用时的上下跳即此形。 */
+    let lastTargetId = "";
+    /** 本次节拍目标消息是否换了 id（投影切块）：换块时基线已重建，但若用户
+     *  正在贴底跟随，仍要把新块带来的高度差补到底，不能停在半空。 */
+    let targetIdChanged = false;
+    /** 最近一次「本轮还在跑」的时刻：贴底模式在收尾那一拍 liveNow 已落下，
+     *  但最终布局（过程收起/答案面切换/卡片落地）还要贴回底部。用 1.5s 窗口
+     *  区分「刚流式完的收尾」与「空闲时用户手动展开折叠」——后者绝不能跟，
+     *  否则展开的历史块会把视口拽到底（e2e 实测 95px 跳）。 */
+    let lastLiveAt = 0;
     /** 最近一次滚动事件（框架 smooth 置顶、浏览器 scroll anchoring、用户手势
      *  都算）：钉顶写入只在它静默后做，避免与框架动画互相拉扯。 */
     let lastScrollAt = performance.now();
@@ -217,7 +280,14 @@ export const ViewportScrollManager = () => {
           `[data-message-id="${CSS.escape(targetIdRef.current)}"]`,
         );
       }
-      return target ? target.getBoundingClientRect().height : -1;
+      const height = target ? target.getBoundingClientRect().height : -1;
+      // 目标换了（投影新切块/新消息）：只重建基线，不与旧块高度比较
+      if (targetIdRef.current !== lastTargetId) {
+        lastTargetId = targetIdRef.current;
+        lastTargetHeight = height > 0 ? height : 0;
+        targetIdChanged = true;
+      }
+      return height;
     };
 
     const onScroll = () => {
@@ -250,15 +320,29 @@ export const ViewportScrollManager = () => {
       noteCount("视口-滚动补判");
       settle();
     };
-    /** 用户滚动意图入口 */
+    /** 用户滚动意图入口：手势滚动＝整轮交权（钉顶 + 贴尾都停——用户离开
+     *  当前轮去读历史了，钉顶继续会把他们拽回来） */
     const yieldToUser = () => {
       if (!yielded) noteCount("视口-让位");
       yielded = true;
       followed = false;
     };
+    /** 只让贴尾让位：钉顶继续（顶部锚定模式的核心行为不受手动开合影响） */
+    const yieldFollow = () => {
+      followed = false;
+    };
     const onWheel = (event: WheelEvent) => {
       // 只认向上：向下滚是"我要回底部"，由位置判定接管
-      if (event.deltaY < 0) yieldToUser();
+      if (event.deltaY >= 0) return;
+      // 滚轮被内层滚动容器吃掉时（工作块列表限高后就地滚动），视口根本没动：
+      // 这不是"用户去读历史"，不该交出整轮（钉顶也停）。但贴尾跟随要停——
+      // 视口继续追底部会把用户正在读的那块列表从眼前拽走。只让跟随、
+      // 钉顶继续（与手动开合折叠同一口径）。
+      if (innerScrollerConsumes(event, viewport)) {
+        yieldFollow();
+        return;
+      }
+      yieldToUser();
     };
     const onPointerDown = (event: PointerEvent) => {
       // 目标就是视口本身 = 点在滚动条或内边距上（拖滚动条）；点消息内容不算
@@ -314,8 +398,15 @@ export const ViewportScrollManager = () => {
       // 必然是"什么都不做"。贴底上限改由 group 的 ResizeObserver 在 settle
       // 之前刷新（见下方 observer），这里不再逐拍读。
       const liveNow = liveRef.current;
+      if (liveNow) lastLiveAt = performance.now();
+      const recentlyLive =
+        bottomAnchor && performance.now() - lastLiveAt < 1500;
       const pinPossible = (liveNow || justResumed) && !yielded;
-      const followPossible = followed && liveNow;
+      // 贴底模式：跟随不要求「本轮还在跑」——收尾那一拍 liveNow 已经落下，
+      // 但最终布局（过程收起/答案面切换/卡片落地）还要贴回底部。只认「最近
+      // 1.5s 内跑过」的窗口；空闲时用户手动展开历史折叠不跟（followed 会因
+      // useScrollLock 让位而 false，这里再加一道时间闸）。
+      const followPossible = followed && (liveNow || recentlyLive);
       if (!pinPossible && !followPossible) return;
 
       // 划词期间不抢滚动：SelectionToolbar 挂在 document scroll 上，任何
@@ -367,9 +458,18 @@ export const ViewportScrollManager = () => {
         const targetGrew =
           lastTargetHeight > 0 && targetHeight > lastTargetHeight + GROW_TOL_PX;
         if (targetHeight > 0) lastTargetHeight = targetHeight;
+        if (targetIdChanged) {
+          targetIdChanged = false;
+          // 贴底跟随中换块：新块高度不可比，但底部仍应贴住
+          if (followed && maxTop - viewport.scrollTop > TOL_PX) {
+            viewport.scrollTop += maxTop - viewport.scrollTop;
+          }
+        }
 
         const slack = maxTop - viewport.scrollTop;
-        if (slack > TOL_PX && targetGrew) {
+        // 钉顶模式只跟「正在流的那条消息自己在长」；贴底模式跟任何增长
+        // （收尾布局、卡片、图片都算），用户手势/手动开合已让位。
+        if (slack > TOL_PX && (targetGrew || recentlyLive)) {
           noteCount("视口-节拍-有差值");
           span("视口-贴尾写", () => {
             viewport.scrollTop += slack;
@@ -383,6 +483,7 @@ export const ViewportScrollManager = () => {
     };
 
     yielders.add(yieldToUser);
+    followYielders.add(yieldFollow);
     settlers.add(settle);
     viewport.addEventListener("scroll", onScroll, { passive: true });
     viewport.addEventListener("wheel", onWheel, { passive: true });
@@ -412,6 +513,7 @@ export const ViewportScrollManager = () => {
       disposed = true;
       if (idleSettleTimer) clearTimeout(idleSettleTimer);
       yielders.delete(yieldToUser);
+      followYielders.delete(yieldFollow);
       settlers.delete(settle);
       offSettled();
       viewport.removeEventListener("scroll", onScroll);
@@ -422,7 +524,7 @@ export const ViewportScrollManager = () => {
       viewport.removeEventListener("keydown", onKeyDown);
       observer.disconnect();
     };
-  }, [anchorId]);
+  }, [anchorId, bottomAnchor]);
 
   return null;
 };

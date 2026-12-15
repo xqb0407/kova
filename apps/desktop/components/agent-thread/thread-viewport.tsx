@@ -10,6 +10,7 @@ import {
   type FC,
 } from "react";
 import { ThreadPrimitive, useThreadViewportStore } from "@assistant-ui/react";
+import { reportFrontendWarning } from "@/lib/frontend-logging";
 import { isResizing, onResizeSettled } from "@/lib/ui/resize-session";
 import { registerTopAnchorReserveRecomputer } from "@/lib/ui/top-anchor-reserve";
 import {
@@ -23,21 +24,83 @@ type ThreadViewportProps = Omit<
   "ref" | "topAnchorMessageClamp"
 >;
 
+/** 视口 DOM（框架登记在 store 里；兜底用选择器） */
+const VIEWPORT_SELECTOR = '[data-slot="aui_thread-viewport"]';
+
 /**
- * 同步顶部锚点的长消息 clamp。
+ * 同步顶部锚定的长消息 clamp（**视口内**渲染，模式以 viewport store 为准）。
  *
- * 框架的 viewport store 只在创建时读一次 `topAnchorMessageClamp`（provider 用
- * useState 初始化），之后再改 prop 不会生效，所以这里改在 target 注册后直接
- * 重新登记一次数值配置：
- *   · target 出现时（每轮 assistant 消息挂载）；
- *   · 视口可用高度变化时（窗口/面板/多行 composer）。
- * 只覆盖 `element.target` 与 `targetConfig`，不碰视口/滚动状态。
+ * 为什么必须住在视口里：模式（turnAnchor）由框架的 viewport store 在**挂载时
+ * 读一次就冻结**（ThreadViewportProvider 里 makeThreadViewportStore(options)，
+ * 注释写明「Viewport options are initial configuration」）——它是初始配置，
+ * 改 prop 不会热更新。视口外的组件拿不到这个 store，只能读 prop；prop 改了
+ * 而 store 没改（开发时热更新）时两边就打架：一半以为在顶部锚定、框架以为在
+ * 贴底，行为拧着。视口内的组件读 store，和框架同一份事实源，不会分叉。
+ *
+ * 框架默认 `tallerThan = 10em`、`visibleHeight = 6em`：用户消息只要超过
+ * 约 160px 就只保留最后约 96px——哪怕视口完全放得下整条消息，顶部也会被
+ * 裁掉，表现就是发完长消息后要往上滚才能看全。
+ *
+ * 这里量出「视口高度 - sticky composer 高度」作为真正可用的阅读高度：
+ *   · 消息放得下 → 不裁切，顶部锚定后整条可见；
+ *   · 确实超过视口 → 才保留底部一段（可视区 60%），给回复和状态留 40%。
  */
-const TopAnchorClampSync: FC<{ usableHeight: number }> = ({ usableHeight }) => {
+const TopAnchorClampSync: FC<{ declaredAnchor?: "top" | "bottom" }> = ({
+  declaredAnchor,
+}) => {
   const store = useThreadViewportStore();
+  // 模式只认 store（和框架同一份事实源）
+  const topAnchorMode = store.getState().turnAnchor === "top";
+  const [usableHeight, setUsableHeight] = useState(0);
+
+  // 声明的模式与 store 不一致 = 改了 turnAnchor 但视口没有重新挂载。
+  // 框架的视口配置是初始配置，热更新切不了模式——不报出来就成了「行为不对
+  // 但说不清哪里不对」。提醒一句：重启应用（或重挂视口）才生效。
+  useEffect(() => {
+    if (declaredAnchor === undefined) return;
+    const actual = store.getState().turnAnchor;
+    if (declaredAnchor === actual) return;
+    reportFrontendWarning(
+      `[thread-viewport] turnAnchor 已改成 "${declaredAnchor}"，但视口 store 仍是 "${actual}"：框架的视口配置在挂载时冻结，热更新切不了模式，需重启应用才生效。`,
+    );
+  }, [declaredAnchor, store]);
+
+  // 可用高度测量：视口本身 + sticky composer 页脚（composer 是多行输入，
+  // 页脚会自己长高——不跟着观察的话，可用高度会偏大）。
+  useLayoutEffect(() => {
+    if (!topAnchorMode) return;
+    const viewport =
+      store.getState().element.viewport ??
+      document.querySelector<HTMLElement>(VIEWPORT_SELECTOR);
+    if (!viewport) return;
+
+    const measure = () => {
+      // 拖拽调宽期间逐帧测量会与布局互相踩踏；松手后由 resize-settled 补一次
+      if (isResizing()) return;
+      const next = Math.round(viewportUsableHeight(viewport));
+      setUsableHeight((current) => (current === next ? current : next));
+    };
+
+    measure();
+    const observer =
+      typeof ResizeObserver === "undefined"
+        ? null
+        : new ResizeObserver(measure);
+    observer?.observe(viewport);
+    const footer = viewport.querySelector<HTMLElement>(THREAD_FOOTER_SELECTOR);
+    if (footer) observer?.observe(footer);
+    const offSettled = onResizeSettled(measure);
+
+    return () => {
+      observer?.disconnect();
+      offSettled();
+    };
+  }, [store, topAnchorMode]);
+
   const config = useMemo(() => clampFor(usableHeight), [usableHeight]);
 
   useEffect(() => {
+    if (!topAnchorMode) return;
     if (usableHeight <= 0) return;
 
     const apply = () => {
@@ -67,63 +130,29 @@ const TopAnchorClampSync: FC<{ usableHeight: number }> = ({ usableHeight }) => {
       offRecompute();
       unsubscribe();
     };
-  }, [store, config, usableHeight]);
+  }, [store, config, usableHeight, topAnchorMode]);
 
   return null;
 };
 
 /**
- * 视口包装：把框架顶部锚点的长消息 clamp 改成按视口实际可用高度动态计算。
+ * 视口包装：把框架顶部锚定的长消息 clamp 改成按视口实际可用高度动态计算。
  *
- * 框架默认 `tallerThan = 10em`、`visibleHeight = 6em`：用户消息只要超过
- * 约 160px 就只保留最后约 96px——哪怕视口完全放得下整条消息，顶部也会被
- * 裁掉，表现就是发完长消息后要往上滚才能看全。
- *
- * 这里量出「视口高度 - sticky composer 高度」作为真正可用的阅读高度：
- *   · 消息放得下 → 不裁切，顶部锚定后整条可见；
- *   · 确实超过视口 → 才保留底部一段（可视区 60%），给回复和状态留 40%。
- *
- * 滚动定位仍由框架的 top-anchor 逻辑和 ViewportScrollManager 负责。
+ * 滚动定位仍由框架的 top-anchor 逻辑和 ViewportScrollManager 负责；
+ * 模式（turnAnchor）是视口的初始配置，改了要重启应用才生效（见
+ * {@link TopAnchorClampSync} 里的说明）。
  */
 export const ThreadViewport: FC<ThreadViewportProps> = ({
   children,
   ...props
 }) => {
   const viewportRef = useRef<HTMLDivElement>(null);
-  const [usableHeight, setUsableHeight] = useState(0);
-
-  useLayoutEffect(() => {
-    const viewport = viewportRef.current;
-    if (!viewport) return;
-
-    const measure = () => {
-      // 拖拽调宽期间逐帧测量会与布局互相踩踏；松手后由 resize-settled 补一次
-      if (isResizing()) return;
-      const next = Math.round(viewportUsableHeight(viewport));
-      setUsableHeight((current) => (current === next ? current : next));
-    };
-
-    measure();
-    const observer =
-      typeof ResizeObserver === "undefined"
-        ? null
-        : new ResizeObserver(measure);
-    observer?.observe(viewport);
-    // composer 是多行输入，页脚会自己长高——不跟着观察的话，可用高度会偏大
-    const footer = viewport.querySelector<HTMLElement>(THREAD_FOOTER_SELECTOR);
-    if (footer) observer?.observe(footer);
-    const offSettled = onResizeSettled(measure);
-
-    return () => {
-      observer?.disconnect();
-      offSettled();
-    };
-  }, []);
 
   return (
     <ThreadPrimitive.Viewport ref={viewportRef} {...props}>
       {children}
-      <TopAnchorClampSync usableHeight={usableHeight} />
+      {/* clamp 的模式闸在组件内部（读 store），这里无条件挂载 */}
+      <TopAnchorClampSync declaredAnchor={props.turnAnchor} />
     </ThreadPrimitive.Viewport>
   );
 };

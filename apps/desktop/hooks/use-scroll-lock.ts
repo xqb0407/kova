@@ -2,11 +2,18 @@
 
 import { useAui } from "@assistant-ui/react";
 import { useEffect, useRef, type RefObject } from "react";
-import { suspendViewportScroll } from "@/components/agent-thread/viewport-scroll-manager";
+import { suspendViewportScroll, yieldViewportFollow } from "@/components/agent-thread/viewport-scroll-manager";
+import { hasRecentUserFoldIntent } from "@/hooks/use-fold-toggle-guard";
 import { recomputeTopAnchorReserve } from "@/lib/ui/top-anchor-reserve";
 
 /** 重钉的亚像素余量 */
 const REPIN_TOLERANCE_PX = 2;
+/**
+ * 消息内部的局部滚动容器标记（工具组列表限高后就地滚动）。
+ * 滚动锁找「最近滚动祖先」时跳过这类层：锁要落在真正被读的容器上
+ * （聊天视口 / 面板滚动区），落在这里会让视口的钉位与让位整段失效。
+ */
+const INNER_SCROLL_ATTR = "data-inner-scroll";
 
 /**
  * 本地替换 `@assistant-ui/react` 的 `useScrollLock`：签名与激活语义一致
@@ -46,12 +53,19 @@ export const useScrollLock = <T extends HTMLElement = HTMLElement>(
     cleanupRef.current?.();
 
     if (!scrollContainerRef.current && animatedElementRef.current) {
+      // 找「最近的滚动祖先」——但跳过标记为 data-inner-scroll 的层。
+      // 那类容器（工作块列表限高后就地滚动）是消息内部的局部滚动区：把
+      // 它当锁定目标会让 isChatViewport 判否 → 视口的钉位/让位整段失效，
+      // 折叠动画期间视口被管理器拽走。跳过它，锁继续落在真正的阅读容器
+      // （聊天视口 / 面板滚动区）上，与加内层滚动之前的行为一致。
       let el: HTMLElement | null = animatedElementRef.current;
       while (el) {
-        const { overflowY } = getComputedStyle(el);
-        if (overflowY === "scroll" || overflowY === "auto") {
-          scrollContainerRef.current = el;
-          break;
+        if (!el.hasAttribute(INNER_SCROLL_ATTR)) {
+          const { overflowY } = getComputedStyle(el);
+          if (overflowY === "scroll" || overflowY === "auto") {
+            scrollContainerRef.current = el;
+            break;
+          }
         }
         el = el.parentElement;
       }
@@ -74,8 +88,21 @@ export const useScrollLock = <T extends HTMLElement = HTMLElement>(
       '[data-slot="aui_thread-viewport"]',
     );
     const threadLive = isChatViewport && aui.thread.getState().isRunning;
-    if (threadLive) {
-      suspendViewportScroll(animationDuration + 32);
+    const userFoldIntent = isChatViewport ? hasRecentUserFoldIntent() : false;
+    if (isChatViewport) {
+      // 用户主动开合（useFoldToggleGuard 的 allow 刚记过意图）：本轮的「贴尾
+      // 跟随」权归用户（滚回底部会自动接管回来），并让管理器只挂起一个动画
+      // 时长——动画期间不让它把视口贴回底部。
+      // 只让跟随、不让钉顶：顶部锚定模式下钉顶是核心行为（用户气泡钉在视口
+      // 顶），一次开合折叠不该把整轮的钉顶掐掉。
+      // 注意这里不提前 return：下面的稳定器继续跑，负责在动画期间把位置钉住
+      // （顶部锚定模式尤其需要——管理器正被挂起，没有它这一帧就没人钉了）。
+      if (threadLive && userFoldIntent) {
+        yieldViewportFollow();
+      }
+      if (threadLive) {
+        suspendViewportScroll(animationDuration + 32);
+      }
     }
 
     /** 视口稳定器（仅聊天视口）：

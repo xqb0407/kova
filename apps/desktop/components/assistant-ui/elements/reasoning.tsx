@@ -21,6 +21,7 @@ import { cn } from "@/lib/utils";
 import { useT } from "@/lib/i18n";
 import { isResizing, onResizeSettled } from "@/lib/ui/resize-session";
 import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
+import { useScrollLock } from "@/hooks/use-scroll-lock";
 import { SummaryRollText } from "./summary-roll-text";
 
 export const ANIMATION_DURATION = 200;
@@ -130,6 +131,10 @@ function ReasoningRoot({
 }: ReasoningRootProps) {
   const initialOpenRef = useRef(defaultOpen);
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
+  // 折叠根（面板高度在此动画）：动画期间钉住滚动位置——与工具组、轮过程区
+  // 同款。思考块原先没接锁，展开/收起时视口会被跟随逻辑拽走。
+  const collapsibleRef = useRef<HTMLDivElement>(null);
+  const lockScroll = useScrollLock(collapsibleRef, ANIMATION_DURATION);
   const allowToggle = useFoldToggleGuard(ANIMATION_DURATION);
 
   const isControlled = controlledOpen !== undefined;
@@ -206,25 +211,32 @@ function ReasoningRoot({
     if (!isControlled && !initialOpenRef.current) {
       // 自动收尾也占住节流窗口：用户在动画期间点开合不该再叠一段
       allowToggle.mark();
+      // 自动收尾同样有高度动画：钉住滚动位置（自动动作不置用户意图，
+      // 跟随权不交还——流式还在跑，位置该跟还是跟）
+      lockScroll();
       onAnimationStart?.();
     }
-  }, [streaming, isControlled, userOpen, onAnimationStart, allowToggle]);
+  }, [streaming, isControlled, userOpen, onAnimationStart, allowToggle, lockScroll]);
 
   const handleOpenChange = useCallback(
     (open: boolean) => {
       // 高度动画期间吞掉后续开合：两套 scroll 补偿叠加会上下抖
       if (!allowToggle()) return;
+      // 高度动画期间钉住阅读位置：手动开合还会通过 useFoldToggleGuard 记下
+      // 用户意图，useScrollLock 据此把本轮滚动权交还用户（滚回底部自动接管）
+      lockScroll();
       onAnimationStart?.();
       if (!isControlled) {
         setUserOpen(open);
       }
       controlledOnOpenChange?.(open);
     },
-    [allowToggle, onAnimationStart, isControlled, controlledOnOpenChange],
+    [allowToggle, lockScroll, onAnimationStart, isControlled, controlledOnOpenChange],
   );
 
   return (
     <Collapsible
+      ref={collapsibleRef}
       data-slot="reasoning-root"
       data-variant={variant}
       open={isOpen}
@@ -392,15 +404,18 @@ function ReasoningTrigger({
   const [overflowing, setOverflowing] = useState(false);
   // 思考耗时：显式 prop（历史快照）优先，否则取 Root 的本地计时。运行中不
   // 在标签里显示逐秒数字——每秒变化的文字会打断扫光节奏，也让人盯着读秒；
-  // 结束后一次性出现「思考 · 持续 N 秒」（对齐成熟聊天端的文案分层）。
+  // 结束后一次性出现「思考完成 · 持续 N 秒」（对齐成熟聊天端的文案分层）。
   const contextDuration = useContext(ReasoningDurationContext);
   const effectiveDuration = duration ?? contextDuration;
   const t = useT();
+  // 标签是状态词而不是静态类别名：思考行说「此刻在做什么」——流式中
+  // 「正在思考」，结束后「思考完成」。静态的「思考」看不出这段过程是否
+  // 还在跑，过程列表里混着工具行时更读不出进度。
   const labelText = active
-    ? `${t("chat.message.thinkingLabel")}${durationText}`
+    ? `${t("chat.message.thinkingLive")}${durationText}`
     : effectiveDuration !== undefined
-      ? t("chat.message.thinkingDuration", { seconds: effectiveDuration })
-      : t("chat.message.thinkingLabel");
+      ? t("chat.message.thinkingDoneDuration", { seconds: effectiveDuration })
+      : t("chat.message.thinkingDone");
 
   const summaryText = preview ?? "";
   const hasPreview = active === true && Boolean(preview);
@@ -468,7 +483,7 @@ function ReasoningTrigger({
           ref={viewportRef}
           aria-hidden
           data-slot="reasoning-trigger-preview"
-          className="aui-reasoning-trigger-preview group-data-panel-open/trigger:hidden pointer-events-none relative flex min-w-0 flex-1 select-none items-center overflow-x-auto text-ui leading-none text-muted-foreground/85 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          className="aui-reasoning-trigger-preview group-data-panel-open/trigger:hidden pointer-events-none relative flex min-w-0 flex-1 select-none items-center overflow-x-auto overflow-y-hidden text-ui leading-none text-muted-foreground/85 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden max-h-(--text-ui--line-height)"
           style={getReasoningSummaryMaskStyle(overflowing)}
         >
           {/* 换行滚动（QueuedSummaryContent 式队列滚动口径）：最后一行变化时
@@ -647,6 +662,11 @@ function ReasoningText({ text, children, className, ...props }: ReasoningTextPro
     <div
       ref={scrollRef}
       data-slot="reasoning-text"
+      // data-inner-scroll：思考正文早就是「限高 + 就地滚动」（max-h-64），
+      // 是消息内部的局部滚动区。标记它，视口滚动管理器才认得：在正文里
+      // 翻阅不等于「用户去读历史」，不该把整轮滚动权交出去（钉顶也跟着
+      // 停，正在流的回复就不跟随了）。没标记前它被当成视口滚动。
+      data-inner-scroll=""
       onScroll={updateMask}
       className={cn(
         "aui-reasoning-text relative z-0 max-h-64 overflow-y-auto  pt-2 pb-2 leading-relaxed",
