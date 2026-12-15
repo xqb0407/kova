@@ -47,6 +47,12 @@ export type ToolGroupRootProps = Omit<
      * 完成后收起；第一次手动开合一旦发生就永久接管，不再自动跟随。
      */
     streaming?: boolean;
+    /**
+     * 组里的内容还在长（运行中）：展开时开在末尾并跟随新行。
+     * 限高后就地滚动时，新行全落在折叠线以下——列表看起来「不动」。
+     * 已结束的组是历史记录，开在开头从头读。
+     */
+    live?: boolean;
   };
 
 function ToolGroupRoot({
@@ -56,6 +62,7 @@ function ToolGroupRoot({
   onOpenChange: controlledOnOpenChange,
   defaultOpen = false,
   streaming,
+  live,
   children,
   ...props
 }: ToolGroupRootProps) {
@@ -110,6 +117,9 @@ function ToolGroupRoot({
       ref={collapsibleRef}
       data-slot="tool-group-root"
       data-variant={variant ?? "outline"}
+      // 「这组还在长吗」用 DOM 属性传给内容层：内容层不依赖 React 上下文
+      // （它也可能被渲染在 agent 面板里，那儿没有 assistant-ui 运行时）。
+      data-live={live ? "true" : "false"}
       open={isOpen}
       onOpenChange={handleOpenChange}
       className={cn(
@@ -203,6 +213,61 @@ function ToolGroupContent({
   children,
   ...props
 }: React.ComponentProps<typeof CollapsibleContent>) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const rowsRef = useRef<HTMLDivElement>(null);
+
+  // 限高后就地滚动 ⇒ 直播时新行落在折叠线以下，列表看起来「不动」。
+  // 跟尾：贴底时把滚动容器拉到底；用户往上翻过（离开底部）就放手，
+  // 不把他正在读的那一段拽走。
+  useLayoutEffect(() => {
+    const scroller = scrollRef.current;
+    const rows = rowsRef.current;
+    if (!scroller || !rows) return;
+
+    // 「这组还在长吗」走 DOM 属性而不是 React 上下文：内容层也可能被渲染在
+    // agent 面板里（那儿没有 assistant-ui 运行时，用 useAui 会炸）。
+    const isLive = () => scroller.closest('[data-live="true"]') !== null;
+    const scrollToEnd = () => {
+      scroller.scrollTo({ top: scroller.scrollHeight, behavior: "instant" });
+    };
+
+    let following = true;
+    const onScroll = () => {
+      following =
+        scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 4;
+    };
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+
+    // 内容层是随面板展开才挂载的（Base UI 收起时卸载内容），所以「挂载」
+    // 就是「展开」这一拍：运行中的组开在末尾；已结束的组天然从开头
+    // （新建的滚动容器 scrollTop=0），从头读。
+    if (isLive()) scrollToEnd();
+
+    // 新行追加用 MutationObserver 判定（只有「真多了行」才拉底）：
+    // ResizeObserver 在面板展开那一刻也会触发，那时拉底等于「一展开就跳到
+    // 末尾」；只看追加就没有这个副作用。
+    let frame = 0;
+    const stick = () => {
+      frame = 0;
+      if (!following) return;
+      scrollToEnd();
+    };
+    const observer = new MutationObserver((records) => {
+      if (!records.some((record) => record.addedNodes.length > 0)) return;
+      if (!isLive()) return;
+      if (frame) return;
+      // 布局还没更新：等一帧再拉底，否则 scrollTop 用的是旧高度
+      frame = requestAnimationFrame(stick);
+    });
+    observer.observe(rows, { childList: true });
+
+    return () => {
+      if (frame) cancelAnimationFrame(frame);
+      observer.disconnect();
+      scroller.removeEventListener("scroll", onScroll);
+    };
+  }, []);
+
   return (
     <CollapsibleContent
       data-slot="tool-group-content"
@@ -219,22 +284,47 @@ function ToolGroupContent({
       {...props}
     >
       <div
+        ref={scrollRef}
+        // data-inner-scroll：标出「自己就是滚动容器」的层。两处消费它：
+        //  · 视口滚动管理器：区分「滚轮被这层吃掉（视口没动）」与「滚轮滚的是
+        //    视口」——前者不该被当成用户去读历史（否则整轮交权，正在流的回复
+        //    不再跟随）。
+        //  · useScrollLock：找「最近滚动祖先」时跳过它——锁要落在真正被读的
+        //    容器（聊天视口）上，落在内层列表会让视口的钉位/让位整段失效。
+        data-inner-scroll=""
         className={cn(
-          "flex flex-col",
-          // ghost（消息内分组，唯一在用）：缩进 + 左侧引导线，行内容与触发器
-          // 文字错位分层（border-border/60 只给颜色，宽度在 border-s；ps-3 让行
-          // 内容退到线后）。组内行距 gap-1 与消息正文的 part 间距对齐——组内外
-          // 必须是同一个值，否则折叠组一开合节奏就跳。
-          "group-data-[variant=ghost]/tool-group-root:gap-1 group-data-[variant=ghost]/tool-group-root:border-border/60 group-data-[variant=ghost]/tool-group-root:border-s group-data-[variant=ghost]/tool-group-root:ps-3 group-data-[variant=ghost]/tool-group-root:py-0.5",
-          "group-data-[variant=outline]/tool-group-root:mt-3 group-data-[variant=outline]/tool-group-root:border-t group-data-[variant=outline]/tool-group-root:px-4 group-data-[variant=outline]/tool-group-root:pt-3",
-          "group-data-[variant=muted]/tool-group-root:mt-3 group-data-[variant=muted]/tool-group-root:border-t group-data-[variant=muted]/tool-group-root:px-4 group-data-[variant=muted]/tool-group-root:pt-3",
-          // 子行不再逐条做入场动画（fade + slide + blur + 40/80/120/160ms 错峰）：
-          // 工作块动辄十几行，逐行波浪从上往下刷一遍（2026-12-14 反馈「一个个
-          // 高亮往下、不自然」），且 blur-in 给每行各建一层滤镜。展开本身已有
-          // 高度动画，行内容直接就位。
+          // ghost（消息内分组，唯一在用）：限高 + 就地滚动。一轮动辄十几条
+          // 思考/命令，不限高的话展开后正文被顶到很远、视口也拉不到头。
+          // 上限跟视口走（min(60dvh, 28rem)）：窗口矮时少露几行，宽时多露。
+          // overflow-x-hidden：CSS 规定 overflow-y 非 visible 时 overflow-x
+          // 会从 visible 变成 auto（可能多出一条横向滚动条）；行内文本本来
+          // 就 truncate 截断，这里只是把那条多余的横条掐掉。
+          // 不加 overscroll-contain：滚到内层尽头后继续滚要能串到聊天视口，
+          // 否则用户「读完这段继续往下」的动作会被内层吞掉。
+          "group-data-[variant=ghost]/tool-group-root:max-h-[min(60dvh,28rem)] group-data-[variant=ghost]/tool-group-root:overflow-y-auto group-data-[variant=ghost]/tool-group-root:overflow-x-hidden",
+          // 左侧引导线画在滚动容器上（不是行容器上）：线要一直贯穿可见的
+          // 那一段，行容器比容器高，线跟着内容滚走后下半段会缺一截。
+          "group-data-[variant=ghost]/tool-group-root:border-border/60 group-data-[variant=ghost]/tool-group-root:border-s",
         )}
       >
-        {children}
+        <div
+          ref={rowsRef}
+          className={cn(
+            "flex flex-col",
+            // ghost（消息内分组，唯一在用）：缩进，行内容与触发器文字错位分层
+            // （ps-3 让行内容退到引导线后）。组内行距 gap-1 与消息正文的 part
+            // 间距对齐——组内外必须是同一个值，否则折叠组一开合节奏就跳。
+            "group-data-[variant=ghost]/tool-group-root:gap-1 group-data-[variant=ghost]/tool-group-root:ps-3 group-data-[variant=ghost]/tool-group-root:py-0.5",
+            "group-data-[variant=outline]/tool-group-root:mt-3 group-data-[variant=outline]/tool-group-root:border-t group-data-[variant=outline]/tool-group-root:px-4 group-data-[variant=outline]/tool-group-root:pt-3",
+            "group-data-[variant=muted]/tool-group-root:mt-3 group-data-[variant=muted]/tool-group-root:border-t group-data-[variant=muted]/tool-group-root:px-4 group-data-[variant=muted]/tool-group-root:pt-3",
+            // 子行不再逐条做入场动画（fade + slide + blur + 40/80/120/160ms 错峰）：
+            // 工作块动辄十几行，逐行波浪从上往下刷一遍（2026-12-14 反馈「一个个
+            // 高亮往下、不自然」），且 blur-in 给每行各建一层滤镜。展开本身已有
+            // 高度动画，行内容直接就位。
+          )}
+        >
+          {children}
+        </div>
       </div>
     </CollapsibleContent>
   );

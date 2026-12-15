@@ -17,7 +17,7 @@ import type { ToolCallMessagePartComponent } from "@assistant-ui/react";
 import { isResizing, onResizeSettled } from "@/lib/ui/resize-session";
 import { useScrollLock } from "@/hooks/use-scroll-lock";
 import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
-import { t } from "@/lib/i18n";
+import { t, useT, type TFunc } from "@/lib/i18n";
 import { McpAppDialog } from "./mcp-app-dialog";
 import { openMcpAppPanel } from "@/lib/panels/mcp-app-panel";
 import type { McpAppLaunch } from "@/lib/mcp/mcp";
@@ -336,6 +336,9 @@ export const ToolRow: FC<ToolRowProps> = ({
   const meta = useToolCallMeta();
   const metaText = toolCallMetaText(meta);
   const metaTitle = toolCallMetaTitle(meta);
+  // 行内状态词走 useT：locale 变化要能触发重渲染（模块级 t() 只在调用时取语言，
+  // 组件不订阅变化）。
+  const t = useT();
   // 两个档位 hook 必须各自无条件调用：写成 `useCurrentAppMode() === "work" || useIsAskMode()`
   // 会让 useIsAskMode 的 hook 数量随档位短路变化，切档（工作 ⇄ 代码/设计）即触发
   // React #310（Rendered more hooks than during the previous render，生产环境直接崩主区）
@@ -422,7 +425,7 @@ export const ToolRow: FC<ToolRowProps> = ({
       {failed ? (
         <span
           aria-hidden
-          title="失败"
+          title={t("chat.toolStatus.failed")}
           className="bg-destructive size-1.5 shrink-0 rounded-full"
         />
       ) : null}
@@ -683,9 +686,17 @@ const BashToolUI: ToolCallMessagePartComponent = ({
   const lines = command ? command.split("\n") : [];
   const output = resultText(result);
   const running = status?.type === "running";
+  const failed = isError === true || (!!output && FAILED_RE.test(output));
+  const t = useT();
   return (
     <ToolRow
-      label="终端"
+      label={
+        running
+          ? t("chat.toolStatus.terminal.running")
+          : failed
+            ? t("chat.toolStatus.terminal.failed")
+            : t("chat.toolStatus.terminal.done")
+      }
       badge={
         <SandboxBadge artifact={artifact} result={result} isError={isError} />
       }
@@ -694,7 +705,7 @@ const BashToolUI: ToolCallMessagePartComponent = ({
       secondary={lines.length > 1 ? `…+${lines.length - 1}` : undefined}
       mono
       running={running}
-      failed={isError === true || (!!output && FAILED_RE.test(output))}
+      failed={failed}
       output={output}
       expandedHeader={
         command ? <TerminalCommandLine command={command} /> : undefined
@@ -713,9 +724,42 @@ function strArg(args: unknown, key: string): string | null {
   return typeof v === "string" ? v : null;
 }
 
+/**
+ * 行内标签按状态给词：静态类别名（查看/编辑/写入）不表达「此刻在做什么」，
+ * 过程列表的行标签换成状态词后，一眼能看出这行是在跑、跑完了还是失败了。
+ * 失败态说「X失败」而不是完成态——「已写入完成」写在失败行上是假的。
+ */
+type RowStateLabels = { running: string; done: string; failed: string };
+
+/**
+ * 行内状态词的类别（决定取哪一组词条）：读一行一组，写/改一行一组。
+ * 词条与折叠组头同一套动词（终端 Ran / 读 Read / 写 Done）——组头已经 i18n，
+ * 行标签还写死中文的话，英文界面就是中英混排。模块级不能调 useT：词条在
+ * 渲染时翻译。
+ */
+type RowStateKind = "read" | "write";
+
+const rowStateLabels = (t: TFunc, kind: RowStateKind): RowStateLabels =>
+  kind === "read"
+    ? {
+        running: t("chat.toolStatus.read.running"),
+        done: t("chat.toolStatus.read.done"),
+        failed: t("chat.toolStatus.read.failed"),
+      }
+    : {
+        running: t("chat.toolStatus.write.running"),
+        done: t("chat.toolStatus.write.done"),
+        failed: t("chat.toolStatus.write.failed"),
+      };
+
 const fileToolUI =
-  (toolName: "read" | "edit" | "write", label: string): ToolCallMessagePartComponent =>
+  (
+    toolName: "read" | "edit" | "write",
+    kind: RowStateKind,
+  ): ToolCallMessagePartComponent =>
   ({ toolCallId, args, result, status, isError, artifact }) => {
+    const t = useT();
+    const labels = rowStateLabels(t, kind);
     const path = strArg(args, "file_path") ?? "";
     const { dir, base } = splitPath(path);
     const output = resultText(result);
@@ -762,7 +806,7 @@ const fileToolUI =
       ) : undefined;
     return (
       <ToolRow
-        label={label}
+        label={running ? labels.running : failed ? labels.failed : labels.done}
         badge={
           <SandboxBadge artifact={artifact} result={result} isError={isError} />
         }
@@ -808,15 +852,16 @@ const InstructionReadToolUI: ToolCallMessagePartComponent = ({
 }) => {
   const path = strArg(args, "file_path") ?? "";
   const { dir, base } = splitPath(path);
+  const t = useT();
   return (
     <ToolRow
-      label="读取指令"
+      label={t("chat.toolStatus.readInstruction")}
       icon={<BookMarkedIcon className="size-4 shrink-0" />}
       fileIcon={path ? <FileTypeIcon path={path} /> : undefined}
       primary={<span className="font-medium text-blue-400">{base}</span>}
       secondary={dir}
       primaryAsLink
-      primaryTitle={`指令文件 · ${path}`}
+      primaryTitle={t("chat.toolStatus.instructionFile", { path })}
       running={status?.type === "running"}
       failed={isError === true}
       onOpenPanel={
@@ -828,7 +873,7 @@ const InstructionReadToolUI: ToolCallMessagePartComponent = ({
   );
 };
 
-const FileReadToolUI = fileToolUI("read", "查看");
+const FileReadToolUI = fileToolUI("read", "read");
 
 /** read 分发：指令文件走独立行，其余保持普通「查看」行 */
 const ReadToolUI: ToolCallMessagePartComponent = (props) => {
@@ -2232,8 +2277,8 @@ export const AGENT_TOOL_UI: Record<string, ToolCallMessagePartComponent> = {
   screenshot: ScreenshotToolUI,
   echo_image: EchoImageToolUI,
   read: ReadToolUI,
-  edit: fileToolUI("edit", "编辑"),
-  write: fileToolUI("write", "写入"),
+  edit: fileToolUI("edit", "write"),
+  write: fileToolUI("write", "write"),
   WebSearch: WebSearchToolUI,
   WebFetch: WebFetchToolUI,
   glob: searchToolUI("文件检索", <SearchIcon className="size-4 shrink-0" />),

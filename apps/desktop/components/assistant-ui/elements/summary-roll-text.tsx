@@ -5,9 +5,14 @@
 // 不带 secondary/trailing 槽位。
 //
 // 解决的问题：折叠态思考预览逐 token 硬切，文字每帧「闪变」。这里把新内容
-// 排队，旧文本向上滚出、新文本从下滚入（0.8em 位移 + 淡入淡出）；播放期间
-// 到达的新快照只保留「下一条 + 可插队条」两格（SUMMARY_ROLL_MAX_PENDING），
-// 主线程卡顿导致 timer 晚到超过 250ms 时直接跳到最新一条，不逐条补播过期状态。
+// 排队，换行时旧文本淡出、新文本原地淡入；播放期间到达的新快照只保留
+// 「下一条 + 可插队条」两格（SUMMARY_ROLL_MAX_PENDING），主线程卡顿导致 timer
+// 晚到超过 250ms 时直接跳到最新一条，不逐条补播过期状态。
+//
+// 这里不做纵向位移（原本是旧字上滚出 0.8em、新字下滚入）：预览是**单行**行盒，
+// 纵向位移会让两层各露半行压在同一个盒子里（退场层被 popLayout 绝对定位在盒
+// 内，入场层在流内），看起来像字叠字/上下错位。原地交叉淡入淡出没有这个
+// 叠加，行高也稳定在单行（外层还有 max-h 兜底）。
 
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useEffect, useRef, useState } from "react";
@@ -179,9 +184,9 @@ function AnimatedSummaryRoll({
         <motion.span
           key={rendered.key}
           className={className}
-          initial={{ y: "0.8em", opacity: 0 }}
-          animate={{ y: 0, opacity: 1 }}
-          exit={{ y: "-0.8em", opacity: 0 }}
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
           transition={SUMMARY_ROLL_TRANSITION}
         >
           {rendered.text}

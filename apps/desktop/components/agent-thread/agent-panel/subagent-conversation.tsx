@@ -117,13 +117,14 @@ const ToolGroupView: FC<{ tools: SubagentToolBlock[] }> = ({ tools }) => {
   const label = single
     ? `${meta?.label ?? single} · ${tools.length}`
     : `${tools.length} 个工具调用`;
+  const running = tools.some((t) => !t.done);
   return (
-    <ToolGroupRoot variant="ghost">
+    <ToolGroupRoot variant="ghost" live={running}>
       <ToolGroupTrigger
         count={tools.length}
         label={label}
         icon={<Icon className="size-4 shrink-0" />}
-        active={tools.some((t) => !t.done)}
+        active={running}
       />
       <ToolGroupContent>
         {tools.map((t) => (
@@ -523,6 +524,7 @@ const SegmentSummary: FC<{
           aria-hidden
         />
       </button>
+      {/* 与主会话同款的分隔线：线保留，扫光动画已去掉。 */}
       <TurnRule running={running} />
     </div>
   );
