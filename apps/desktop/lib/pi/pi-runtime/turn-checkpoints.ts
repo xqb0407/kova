@@ -25,6 +25,7 @@ import {
   pushRunCheckpoint,
   saveRunHash,
 } from "@/lib/pi/pi-checkpoints";
+import { clearTurnShotsForSession } from "@/lib/pi/pi-turn-shots";
 import {
   fetchTurnEditStatus,
   isPrimaryTurnEdit,
@@ -704,6 +705,8 @@ export class TurnCheckpointTracker {
   forgetSession(sessionId: string): void {
     this.turnBase.delete(sessionId);
     clearRunCheckpointsForSession(sessionId);
+    // 轮尾截图台账与检查点卡同寿命（卡片按检查点条目锚定，台账本身只存 ref）
+    clearTurnShotsForSession(sessionId);
   }
 }
 

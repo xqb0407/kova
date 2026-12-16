@@ -228,6 +228,9 @@
  *       本轮结构化编辑（write/edit）的所有权清单（见 checkpoint/store.ts）：主根文件按 rel 匹配影子仓库 diff 行，
  *       项目附加根文件（primary=false）单列；只给 undoable 的文件挂单文件回滚。shared = 本轮与同 cwd
  *       其它会话并发过（影子仓库整仓 diff 不可归因，桌面只展示本会话编辑的文件并禁用整轮撤销）
+ *   { "type": "turn_shot_read", "id", "sessionId", "ref" } → { id, type: "turn_shot_read", sessionId, ref, base64, mimeType } | { …, error: "no-shot" }
+ *       轮尾截图按需取回（浏览器轮尾截图卡）：ref 来自 data-turnShot 帧，只认本会话
+ *       turn-shots 目录内的 basename（sessions/turn-shots.ts），越界/缺失 error 应答
  *   { "type": "checkpoint_diff", "id", "sessionId", "cwd", "turnId", "rel", "root"? } → { id, type: "checkpoint_diff", ..., original, current, binary, tooLarge, exact } | { ..., error: "no-diff" }
  *   { "type": "checkpoint_undo", "id", "sessionId", "cwd", "turnId", "rel", "root"? } → { id, type: "checkpoint_undone", sessionId, turnId, root?, rel, ok, error? }
  *       单文件回滚到该轮首次编辑前的基线；root 省略 = 会话 cwd（兼容旧端）。第三方动过/无边界/符号链接一律拒绝
@@ -432,6 +435,10 @@
  *                 工具图片投影：{ id, chunk: { type: "data-image", id: "img-<toolCallId>-<n>", data: PiImagePartData } }
  *                 （tool_execution_end 里 ≤2MiB 栅格 image 块随流投影，data 见 types.ts；
  *                   get_history 按同 id 重建同构 part，闸门与拼装单点在 image-parts.ts）
+ *                 轮尾截图：{ id, sessionId, chunk: { type: "data-turnShot", data: { turnId?, ref, mimeType, bytes, width?, height?, url? } } }
+ *                 （agent_end 里本轮用过 browser_* 工具时对激活标签补拍，字节落 sessions/
+ *                   turn-shots 目录、帧只带 ref，采集与失败静默见 turn-shot-capture.ts；
+ *                   渲染端按 turnId 与检查点条目配对、经 turn_shot_read 按需取回）
  *
  * prompt 流（stdout）：{ "id": "<reqId>", "chunk": { ...AI SDK UIMessageChunk } }
  *   状态同步 chunk（data-queue-state / data-planningState）行形加盖事件水印：
@@ -516,6 +523,7 @@ import { handlers as interactiveHandlers } from "./handlers/interactive";
 import { handlers as inboxHandlers } from "./handlers/inbox";
 import { handlers as gitHandlers } from "./handlers/git";
 import { handlers as checkpointHandlers } from "./handlers/checkpoint";
+import { handlers as turnShotHandlers } from "./handlers/turn-shot";
 import { handlers as optimizeHandlers } from "./handlers/optimize";
 import { handlers as capabilitiesHandlers } from "./handlers/capabilities";
 import { handlers as sshHandlers } from "./handlers/ssh";
@@ -559,6 +567,7 @@ const registry: Record<string, CommandHandler> = {
   ...inboxHandlers,
   ...gitHandlers,
   ...checkpointHandlers,
+  ...turnShotHandlers,
   ...capabilitiesHandlers,
   ...sshHandlers,
   ...remoteFsHandlers,

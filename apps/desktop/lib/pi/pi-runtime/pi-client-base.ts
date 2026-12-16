@@ -81,6 +81,10 @@ import {
 import { taskWorkspaceSessionDir } from "@/lib/workspace/task-workspace";
 import { pruneRunCheckpoints } from "@/lib/pi/pi-checkpoints";
 import {
+  pruneTurnShots,
+  recordTurnShot,
+} from "@/lib/pi/pi-turn-shots";
+import {
   TurnCheckpointTracker,
   type TurnCheckpointObserver,
 } from "./turn-checkpoints";
@@ -826,7 +830,8 @@ export class PiClientBase implements PiClient {
       raw.includes('"data-retry"') ||
       raw.includes('"data-panelOpen"') ||
       raw.includes('"data-pluginOpen"') ||
-      raw.includes('"data-mcpTask"');
+      raw.includes('"data-mcpTask"') ||
+      raw.includes('"data-turnShot"');
     if (
       !looksEvent &&
       !looksBypass &&
@@ -930,6 +935,44 @@ export class PiClientBase implements PiClient {
       // 老版 sidecar 的 data-retry 行没有 sessionId，键不了桶也不能乱挂
       if (chunkData?.type === "data-retry") {
         if (sid) applyRetryChunk(sid, chunkData.data);
+        return;
+      }
+      // ---- 轮尾截图（浏览器轮尾截图卡）：行带 sessionId 盖章，无章行丢弃。
+      // turnId 缺失（老 sidecar）也无法与轮次配对，同样丢弃；字节不在帧里，
+      // 卡片挂载时经 turn_shot_read 按需取回（pi-turn-shots.ts）
+      if (chunkData?.type === "data-turnShot") {
+        const d = chunkData.data as
+          | {
+              turnId?: unknown;
+              ref?: unknown;
+              mimeType?: unknown;
+              bytes?: unknown;
+              width?: unknown;
+              height?: unknown;
+              url?: unknown;
+            }
+          | undefined;
+        if (
+          sid &&
+          d &&
+          typeof d.turnId === "string" &&
+          d.turnId.length > 0 &&
+          typeof d.ref === "string" &&
+          d.ref.length > 0 &&
+          typeof d.mimeType === "string" &&
+          d.mimeType.length > 0
+        ) {
+          recordTurnShot(sid, {
+            turnId: d.turnId,
+            ref: d.ref,
+            mimeType: d.mimeType,
+            ...(typeof d.bytes === "number" ? { bytes: d.bytes } : {}),
+            ...(typeof d.width === "number" ? { width: d.width } : {}),
+            ...(typeof d.height === "number" ? { height: d.height } : {}),
+            ...(typeof d.url === "string" && d.url ? { url: d.url } : {}),
+            capturedAt: Date.now(),
+          });
+        }
         return;
       }
     }
@@ -1225,6 +1268,8 @@ export class PiClientBase implements PiClient {
     // 检查点持久层 GC：清掉已归档太久的会话卡片，避免 localStorage 随会话数
     // 无限增长（只动归档超期项；副屏/列表外会话保守保留）
     pruneRunCheckpoints(sessionsRes.sessions);
+    // 轮尾截图台账 GC 同规（台账只有 ref，条目极小，但仍随归档清理）
+    pruneTurnShots(sessionsRes.sessions);
     const running = new Set(runningRes.sessionIds);
     return sessionsRes.sessions.map((s) => ({
       id: s.sessionId,

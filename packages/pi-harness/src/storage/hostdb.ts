@@ -724,8 +724,8 @@ export const hostToolCall = (
     sandbox?: HostSandboxInfo;
     /** read 命中图片时 Rust 附加（≤2MiB）：sidecar 转成 image 内容块 */
     base64?: string; mimeType?: string; bytes?: number;
-    /** browser_shot 成功信封附加（browser_shot.rs）：像素照尺寸 */
-    width?: number; height?: number;
+    /** browser_shot 成功信封附加（browser_shot.rs）：像素照尺寸与页面地址 */
+    width?: number; height?: number; url?: string;
     /** 重拍后仍是纯色帧（隐藏标签/页面未渲染）：结果不可当页面内容用 */
     blank?: boolean;
     /** bash 超时转后台（tool-exec.ts）：诊断码与模型指引共用 */
