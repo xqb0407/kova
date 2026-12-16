@@ -158,7 +158,7 @@ describe("noticeAppendedText", () => {
 
 /* ------------------------------ 文档附件（落盘通道） ------------------------------ */
 
-import { docSaveDir, PROMPT_DOC_MAX_COUNT, PROMPT_DOC_MAX_BYTES, PROMPT_ATTACH_TOTAL_MAX_BYTES } from "../../src/protocol/prompt-attachments";
+import { docSaveDir, PROMPT_DOC_MAX_COUNT_ENV, promptDocMaxCount, PROMPT_DOC_MAX_BYTES, PROMPT_ATTACH_TOTAL_MAX_BYTES } from "../../src/protocol/prompt-attachments";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -212,16 +212,39 @@ describe("preparePromptAttachments 文档分支", () => {
     expect(noticeLines[0]).toContain("PDF 文档");
   });
 
-  test("单条最多 2 个文档：收满后其余拒收说明", async () => {
+  test("默认不限文档个数：4 个文档全部进入上下文", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "pi-att-"));
-    const items = Array.from({ length: PROMPT_DOC_MAX_COUNT + 1 }, (_, i) =>
+    const items = Array.from({ length: 4 }, (_, i) =>
       attach(tinyDocx, docxMime, `d${i}.docx`),
     );
     const { noticeLines } = await prep({ attachments: items }, { cwd });
-    // 前两个成功落盘各得一条"已保存"说明，第三个被数量闸门拒收
-    expect(noticeLines).toHaveLength(3);
-    expect(noticeLines[2]).toContain("d2.docx");
-    expect(noticeLines[2]).toContain("最多 2 个文档");
+    expect(noticeLines).toHaveLength(4);
+    expect(noticeLines.every((line) => !line.includes("已省略"))).toBe(true);
+    expect(noticeLines[3]).toContain("d3.docx");
+  });
+
+  test("数量上限可配置：maxDocs / PI_PROMPT_DOC_MAX_COUNT，超限者拒收说明", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "pi-att-"));
+    const items = Array.from({ length: 3 }, (_, i) =>
+      attach(tinyDocx, docxMime, `d${i}.docx`),
+    );
+    const byOption = await prep({ attachments: items }, { cwd, maxDocs: 2 });
+    expect(byOption.noticeLines).toHaveLength(3);
+    expect(byOption.noticeLines[2]).toContain("d2.docx");
+    expect(byOption.noticeLines[2]).toContain("最多 2 个文档");
+
+    const prev = process.env[PROMPT_DOC_MAX_COUNT_ENV];
+    process.env[PROMPT_DOC_MAX_COUNT_ENV] = "1";
+    try {
+      expect(promptDocMaxCount()).toBe(1);
+      const byEnv = await prep({ attachments: items }, { cwd });
+      expect(byEnv.noticeLines).toHaveLength(3);
+      expect(byEnv.noticeLines[1]).toContain("最多 1 个文档");
+      expect(byEnv.noticeLines[2]).toContain("最多 1 个文档");
+    } finally {
+      if (prev === undefined) delete process.env[PROMPT_DOC_MAX_COUNT_ENV];
+      else process.env[PROMPT_DOC_MAX_COUNT_ENV] = prev;
+    }
   });
 
   test("超 8MiB 文档拒收说明", async () => {
