@@ -4,7 +4,7 @@
  * 桌面 host、本地直跑、ACP 都算“有”（ACP 的工具裁剪另见 acp/runtime.ts，两套
  * 集合不完全相同）；standalone 没有 Electron 壳，工具装配层据此过滤掉只对桌面
  * UI 有意义的工具（browser_ 前缀、screenshot、open_file、open_plugin_panel、
- * code_review_comment）。
+ * code_comment）。
  *
  * ask 档的出口工具 ask_needs_work 不在裁剪范围内：它只发一个 chip、不依赖宿主，
  * 由 toolsForMode 的 ask 分支单独挂载（与桌面、ACP 同一条路径），chip 经 NDJSON

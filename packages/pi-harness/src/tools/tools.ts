@@ -42,7 +42,7 @@ import { modelAcceptsImages } from "../model/image-refs";
 import { getBrowserConfig } from "./browser-config";
 import { getImageGenConfig } from "./imagegen-config";
 import { buildOpenFileTool } from "./open-file-tool";
-import { buildCodeReviewCommentTool } from "./review-comment-tool";
+import { buildCodeCommentTool } from "./code-comment-tool";
 import { buildOpenPanelTool, maybeAutoOpenPanel } from "./open-panel-tool";
 import { isImThread } from "../sessions/im-thread";
 import { buildWebTools } from "./http-tools";
@@ -738,12 +738,12 @@ function isAcpUnsupportedTool(name: string): boolean {
 
 /**
  * 背后没有桌面 UI 的运行形态（standalone）下不注册的工具：除 ACP 那组外，
- * 再加上只对桌面审查面板有意义的 code_review_comment。ACP 行为保持不变
+ * 再加上只对桌面代码面板有意义的 code_comment。ACP 行为保持不变
  * （仍用 isAcpUnsupportedTool）。
  */
 const NO_DESKTOP_UI_TOOLS = new Set([
   ...ACP_UNSUPPORTED_TOOLS,
-  "code_review_comment",
+  "code_comment",
 ]);
 
 function isUnsupportedWithoutDesktopUi(name: string): boolean {
@@ -995,9 +995,9 @@ export function buildTools(
     // 面板打开文件：只发 data-panelOpen chunk（文件标签磁盘实时模式），
     // 无 IO 无副作用（见 open-file-tool.ts）。IM 会话没有可见面板，不注入。
     ...(imSession ? [] : [buildOpenFileTool(cwd, threadId)]),
-    // 代码审查 finding：只读、无审批；参数随 tool-call 持久化，前端「审查」面板
-    // 直接消费（按文件/行号分组），不再往正文塞私有指令。IM 会话没有审查面，不注入。
-    ...(imSession ? [] : [buildCodeReviewCommentTool(cwd)]),
+    // 行级评论：只读、无审批；参数随 tool-call 持久化，前端代码面板直接消费
+    // （按文件/行号分组），不再往正文塞私有指令。IM 会话没有可见面板，不注入。
+    ...(imSession ? [] : [buildCodeCommentTool(cwd)]),
     // 面板唤起插件 UI：只发 data-pluginOpen chunk（通用原语，插件无关，
     // 面板存在性经插件 store 校验；见 open-panel-tool.ts）。IM 会话同上不注入。
     ...(imSession ? [] : [buildOpenPanelTool(cwd, threadId)]),

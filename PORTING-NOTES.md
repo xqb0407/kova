@@ -315,7 +315,7 @@ Kova Dev.app）一切正常，数据完好（本仓只读过它，未写入）�
   推导（缺省 `~/.kova/standalone`）。形态优先级 `--acp` > `--standalone` > `PI_SESSIONS_DIR`；
   standalone 会主动清掉 `PI_SESSIONS_DIR`——它是宿主模式开关，残留时自动化会改走指向宿主的
   远程代理而全部失效。没有桌面 UI 的工具（`browser_*`/`screenshot`/`open_file`/
-  `open_plugin_panel`/`code_review_comment`）在 standalone 不注册；桌面与 ACP 的工具表
+  `open_plugin_panel`/`code_comment`）在 standalone 不注册；桌面与 ACP 的工具表
   不变。细节见 `docs/standalone.md`。
 - **standalone 的退出语义**：桌面形态的退出由宿主掌管（发 `shutdown`、超时再杀进程树），
   standalone 没有宿主，所以 `SIGINT`/`SIGTERM` 接到同一条 `shutdown` 路径上，退出前经

@@ -4,7 +4,7 @@
  *   node apps/electron/scripts/e2e-review-summary.mjs
  *   或 bun run --filter kova-electron-main e2e:review-summary
  *
- * 回归目标（2026-12-14）：Agent 的 `code_review_comment` 审查意见在**任务跑完
+ * 回归目标（2026-12-14）：Agent 的 `code_comment` 行级评论在**任务跑完
  * 之后**才汇总成聊天里的审查卡（与产物卡/检查点卡同口径），不再随着工具调用
  * 流式落地就提前挂出来。
  *
@@ -37,8 +37,8 @@ const devPort = Number(process.env.KOVA_E2E_PORT ?? 3108);
 const devUrl = process.env.KOVA_DEV_URL ?? `http://localhost:${devPort}`;
 const keep = process.env.KEEP === "1";
 
-const PROMPT = "E2E_REVIEW_SUMMARY 请审查这段代码并留意见";
-const REVIEW_TITLE = "E2E 审查意见";
+const PROMPT = "E2E_REVIEW_SUMMARY 请在 src/e2e-review.ts 的第 3 行留一条评论";
+const REVIEW_TITLE = "E2E 评论";
 const SUMMARY_SELECTOR = '[data-slot="aui_message-review-summary"]';
 /** 挂起第二次请求的时长：足够慢机把「运行中」态渲染出来并完成断言 */
 const HOLD_RELEASE_TIMEOUT_MS = 60_000;
@@ -166,7 +166,7 @@ function textOf(content) {
 
 /**
  * 审查场景 mock：
- *  1. 带标记的第一条请求 → 回一个 code_review_comment 工具调用；
+ *  1. 带标记的第一条请求 → 回一个 code_comment 工具调用；
  *  2. 工具执行后的第二次请求 → 先发一段正文（让「运行中」可见），挂起等
  *     releaseReview()，再发最终回答收尾。挂起窗口就是断言「轮中无审查卡」的
  *     观察窗：旧实现会在这里渲染出半成品汇总卡。
@@ -241,7 +241,7 @@ function startReviewMock(log = () => {}) {
     if (userText.includes("E2E_REVIEW_SUMMARY")) {
       state.reviewRequests += 1;
       if (state.reviewRequests === 1) {
-        log("[mock] review request #1 -> code_review_comment tool call");
+        log("[mock] review request #1 -> code_comment tool call");
         sendSse(
           res,
           chunk(id, created, {
@@ -251,11 +251,11 @@ function startReviewMock(log = () => {}) {
                 id: "call_e2e_review_1",
                 type: "function",
                 function: {
-                  name: "code_review_comment",
+                  name: "code_comment",
                   arguments: JSON.stringify({
                     file: "src/e2e-review.ts",
                     title: REVIEW_TITLE,
-                    body: "这条 finding 用来验证汇总卡只在任务结束后出现。",
+                    body: "这条评论用来验证汇总卡只在任务结束后出现。",
                     startLine: 3,
                     severity: 2,
                   }),
@@ -444,7 +444,8 @@ async function main() {
     const summary = page.locator(SUMMARY_SELECTOR).first();
     const header = await summary.innerText();
     assert(
-      /(1 条审查意见|1 review finding)/u.test(header),
+      // 汇总卡头是「N 条评论」（原「N 条审查意见」，随工具去 review 化一并改）
+      /(1 条评论|1 comment)/u.test(header),
       `review summary header missing count: ${header}`,
     );
     // 展开后才能看到 finding 本体：标题 + P2 徽标

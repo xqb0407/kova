@@ -605,7 +605,7 @@ export const enChat: typeof zhChat = {
     open: "Open {path}",
     sourceAgent: "Agent",
     sent: "Sent",
-    agentReviewOne: "1 review finding",
-    agentReviewMany: "{count} review findings",
+    agentCommentOne: "1 comment",
+    agentCommentMany: "{count} comments",
   },
 };

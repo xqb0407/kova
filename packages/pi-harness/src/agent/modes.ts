@@ -100,7 +100,7 @@ import {
 } from "pi-protocol";
 import { sendEventChunk, isPromptActive } from "../protocol/stream";
 import { displayPath } from "../tools/open-file-tool";
-import { CODE_REVIEW_COMMENT_TOOL } from "../tools/review-comment-tool";
+import { CODE_COMMENT_TOOL } from "../tools/code-comment-tool";
 import {
   GOAL_TOOL_NAMES,
   isContractUnsettled,
@@ -189,15 +189,20 @@ const GOAL_NEGOTIATION_MUTATING_TOOLS = new Set([
  */
 const GOAL_WORK_EXEMPT_TOOLS = new Set(["Question"]);
 
-/** plan 模式允许的工具：只读（含联网勘察 WebFetch/WebSearch）+ bash（承诺仅用于勘察，靠提示词约束）+ Question（规划正需要澄清提问）+ use_skill（加载技能指令，只读动作）+ kb_search/kb_read（知识检索，只读）+ see_image（视觉辅助看图，只读动作；开关关闭时工具不在 baseTools，本名单对过滤结果无影响）+ code_review_comment（只读审查意见，不写盘） */
-const CONTRACT_TOOL_NAMES = new Set(["read", "glob", "grep", "bash", "WebFetch", "WebSearch", "Question", SKILL_USE_TOOL_NAME, "kb_search", "kb_read", "see_image", CODE_REVIEW_COMMENT_TOOL]);
+/** plan 模式允许的工具：只读（含联网勘察 WebFetch/WebSearch）+ bash（承诺仅用于勘察，靠提示词约束）+ Question（规划正需要澄清提问）+ use_skill（加载技能指令，只读动作）+ kb_search/kb_read（知识检索，只读）+ see_image（视觉辅助看图，只读动作；开关关闭时工具不在 baseTools，本名单对过滤结果无影响）+ code_comment（只读行级评论，不写盘） */
+const CONTRACT_TOOL_NAMES = new Set(["read", "glob", "grep", "bash", "WebFetch", "WebSearch", "Question", SKILL_USE_TOOL_NAME, "kb_search", "kb_read", "see_image", CODE_COMMENT_TOOL]);
 
 /** 问答模式允许的工具：CONTRACT 去掉 bash。bash 能写工作区，留着就破了只读边界——
  *  问答档的安全保证是"结构性的"（工具表里根本没有写类工具），不是靠提示词自觉。
  *  保留 read/glob/grep 是因为"这个函数在哪调的""这个报错什么意思"这类问题
- *  必须能读代码才能答（对齐 Cursor 的 Ask / Claude Code 的 Manual 档：只读，非无工具） */
+ *  必须能读代码才能答（对齐 Cursor 的 Ask / Claude Code 的 Manual 档：只读，非无工具）。
+ *  code_comment 同样摘掉：问答档的交付物是文字答案，落评论会在会话里
+ *  留下产物（行内卡 + 轮尾汇总卡），而且模型会拿它替代正文回答——"这段代码有没有
+ *  问题"该直接答，不该顺手留一串意见。 */
 const ASK_TOOL_NAMES = new Set(
-  [...CONTRACT_TOOL_NAMES].filter((n) => n !== "bash"),
+  [...CONTRACT_TOOL_NAMES].filter(
+    (n) => n !== "bash" && n !== CODE_COMMENT_TOOL,
+  ),
 );
 
 /** 仅问答模式可用的出口工具（见 buildAskTools） */
@@ -219,7 +224,7 @@ const PLAN_MODE_PROMPT = [
 
 const AGENT_MODE_PROMPT =
   "You are operating in Agent mode: carry out the requested work with the available tools and report the result clearly. When a task is large or ambiguous, enter Plan mode via plan_enter to research and draft an implementation plan; the plan needs user approval via plan_exit before you implement. " +
-  "When the user asks for review comments or annotations on code lines, call code_review_comment for each actionable finding instead of editing the file to add explanatory comments. " +
+  "When the user asks for comments or annotations on code lines, call code_comment for each comment instead of editing the file to add explanatory comments. " +
   "Independent conversations: `session_create` opens a separate persistent conversation in this project and `session_send` continues one. Use them only when the user explicitly asks to create or contact another conversation, or wants work to continue in a separate thread — for work that should return in this turn, use Task instead. `session_wait` is the only completion signal; `needs_attention` means the other conversation is waiting for the user, so report it and never answer for them. A conversation you create cannot create further conversations.";
 export { AGENT_MODE_PROMPT };
 

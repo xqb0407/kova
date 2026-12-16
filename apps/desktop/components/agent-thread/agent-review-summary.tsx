@@ -49,17 +49,17 @@ function severityClass(severity: number | undefined): string {
 }
 
 /**
- * 本轮 Agent 审查意见汇总卡（checkpoint 式）：挂在 assistant 消息体内，按轮
- * 收口「这轮留了几条审查意见」；详情仍以代码行内联卡片为准，这里只做入口与
- * 逐条定位，不再往右侧审查面板顶部堆汇总区。
+ * 本轮 Agent 评论汇总卡（checkpoint 式）：挂在 assistant 消息体内，按轮
+ * 收口「这轮留了几条评论」；详情仍以代码行内联卡片为准，这里只做入口与
+ * 逐条定位，不再往右侧面板顶部堆汇总区。
  *
  * 出现时机与产物卡/检查点卡同口径——**整轮落定后**才出：
  * - 轮内还在流式（含线程级 isRunning 空窗）、或挂着待处理的审批/提问时不出。
- *   `code_review_comment` 的参数在流式期是部分解析，提前挂卡会边跑边长、半截
+ *   `code_comment` 的参数在流式期是部分解析，提前挂卡会边跑边长、半截
  *   标题闪变，也会让用户误以为任务已经收尾；
  * - 只在轮末/答案尾挂一次：投影会把一轮切成多条过程消息（MAX_PARTS_PER_OUTPUT），
  *   逐条挂会重复出卡；轮中过程消息收起时也不该埋着结论。
- * - finding 按**整轮** parts 收集：审查调用可能落在任意一条切块消息里，只读
+ * - finding 按**整轮** parts 收集：评论调用可能落在任意一条切块消息里，只读
  *   当前消息会漏掉大部分意见。
  *
  * 视觉直接复用检查点卡：`bg-card` + `border-border` + `rounded-xl`，
@@ -117,8 +117,8 @@ export const AgentReviewSummary: FC = () => {
 
   const title =
     findings.length === 1
-      ? t("chat.codeComment.agentReviewOne")
-      : t("chat.codeComment.agentReviewMany", { count: findings.length });
+      ? t("chat.codeComment.agentCommentOne")
+      : t("chat.codeComment.agentCommentMany", { count: findings.length });
 
   return (
     <div

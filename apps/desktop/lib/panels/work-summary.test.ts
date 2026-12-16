@@ -81,6 +81,10 @@ describe("packWorkSummary", () => {
     expect(workSectionHasVisibleContent(pack([tool("TodoWrite")]))).toBe(false);
     expect(workSectionHasVisibleContent(pack([tool("TodoRead")]))).toBe(false);
     expect(
+      workSectionHasVisibleContent(pack([tool("code_comment")])),
+    ).toBe(false);
+    // 改名前的工具名（历史会话）同样不占工具行
+    expect(
       workSectionHasVisibleContent(pack([tool("code_review_comment")])),
     ).toBe(false);
     expect(workSectionHasVisibleContent(pack([tool("Task")]))).toBe(true);
@@ -99,6 +103,7 @@ describe("packWorkSummary", () => {
       reasoning(),
       tool("TodoWrite"),
       tool("TodoRead"),
+      tool("code_comment"),
       tool("code_review_comment"),
       text(),
       text("\n\n"),

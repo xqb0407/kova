@@ -861,7 +861,7 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
             <MessageArtifacts />
             {/* 轮尾截图卡：本轮驱动过浏览器的最终状态定格（整轮最后一张卡） */}
             <TurnShotCard />
-            {/* 本轮 Agent 审查意见汇总卡（checkpoint 式）：详情仍在代码行内联 */}
+            {/* 本轮 Agent 评论汇总卡（checkpoint 式）：详情仍在代码行内联 */}
             <AgentReviewSummary />
             {/* 检查点卡：本轮 git 改动的汇总与撤销入口，隶属消息本体（操作栏之上） */}
             <MessageCheckpoint />

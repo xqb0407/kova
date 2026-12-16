@@ -585,7 +585,7 @@ export const zhChat = {
     open: "打开 {path}",
     sourceAgent: "Agent",
     sent: "已发送",
-    agentReviewOne: "1 条审查意见",
-    agentReviewMany: "{count} 条审查意见",
+    agentCommentOne: "1 条评论",
+    agentCommentMany: "{count} 条评论",
   },
 };

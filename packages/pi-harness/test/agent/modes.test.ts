@@ -73,7 +73,7 @@ const BASE_NAMES = [
   "WebFetch",
   "WebSearch",
   "Question",
-  "code_review_comment",
+  "code_comment",
 ];
 
 // 个性化身份文件实时读盘：钉到空目录，提示词基线不受开发者真实 ~/.kova/ 影响
@@ -247,12 +247,23 @@ describe("toolsForMode", () => {
 
   test("plan 模式 = 只读子集 + plan_write/plan_exit，无写入工具与 plan_enter", () => {
     const names = toolsForMode(makeRun("plan")).map((t) => t.name);
-    for (const n of ["read", "glob", "grep", "bash", PLAN_TOOL_NAMES.write, PLAN_TOOL_NAMES.exit, "code_review_comment"]) {
+    for (const n of ["read", "glob", "grep", "bash", PLAN_TOOL_NAMES.write, PLAN_TOOL_NAMES.exit, "code_comment"]) {
       expect(names).toContain(n);
     }
     for (const n of ["write", "edit", "task", PLAN_TOOL_NAMES.enter]) {
       expect(names).not.toContain(n);
     }
+  });
+
+  test("ask 模式 = 只读子集，无 bash 与 code_comment（问答档交付物是文字答案）", () => {
+    const names = toolsForMode(makeRun("ask")).map((t) => t.name);
+    for (const n of ["read", "glob", "grep"]) {
+      expect(names).toContain(n);
+    }
+    // bash 能写工作区；code_comment 会在会话里落评论（行内卡 +
+    // 轮尾汇总卡），并让模型拿它替代正文回答——两者都不该出现在问答档
+    expect(names).not.toContain("bash");
+    expect(names).not.toContain("code_comment");
   });
 
   test("goal 模式 = 完整基础集 + Task 组 + 按契约阶段给的出口，无 plan 三件套", () => {
