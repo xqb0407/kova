@@ -477,44 +477,6 @@ describe("DesktopPiClient 事件路由", () => {
     unsubscribe();
   });
 
-  test("起跑前被拒的 error chunk 上报 onPromptError；起跑后失败不上报", async () => {
-    snapshotReply = { type: "thread_snapshot", snapshot: runningSnapshot("x") };
-    const cbIndex = chunkCbs.length;
-    const errors: Error[] = [];
-    const client = new DesktopPiClient(undefined, {
-      onPromptError: (error) => errors.push(error),
-    });
-    client.subscribe("s1", () => {});
-    await tick();
-    const feed = (lines: WireLine[]) => chunkCbs[cbIndex]?.({ payload: lines });
-
-    // 起跑前被拒（worktree 已清理/会话已删等）：转录里没有可渲染的错误行
-    await client.sendMessage("s1", { content: "hi" });
-    const rejectedId = String((promptArgs as { requestId: string }).requestId);
-    feed([{ i: null, l: JSON.stringify({ id: rejectedId, chunk: { type: "error", errorText: "Worktree 工作目录已被清理" } }) }]);
-    expect(errors.map((error) => error.message)).toEqual([
-      "Worktree 工作目录已被清理",
-    ]);
-
-    // 起跑后的失败由转录里的 assistant 错误卡呈现，不再重复弹 toast
-    await client.sendMessage("s1", { content: "again" });
-    const failedId = String((promptArgs as { requestId: string }).requestId);
-    feed([
-      { i: null, l: JSON.stringify({ id: failedId, chunk: { type: "start" } }) },
-      { i: null, l: JSON.stringify({ id: failedId, chunk: { type: "error", errorText: "provider down" } }) },
-    ]);
-    expect(errors).toHaveLength(1);
-
-    // 顶层错误帧（网关转发失败，无 chunk）同样按起跑前失败上报
-    await client.sendMessage("s1", { content: "third" });
-    const gatewayId = String((promptArgs as { requestId: string }).requestId);
-    feed([{ i: null, l: JSON.stringify({ id: gatewayId, type: "error", errorText: "gateway down" }) }]);
-    expect(errors.map((error) => error.message)).toEqual([
-      "Worktree 工作目录已被清理",
-      "gateway down",
-    ]);
-  });
-
   test("agent_end 收口 inflight 时补发 onPromptEnd（正常轮也走兜底）", async () => {
     snapshotReply = { type: "thread_snapshot", snapshot: runningSnapshot("x") };
     const { client, feed } = subscribeAndSettle();

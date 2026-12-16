@@ -15,19 +15,11 @@
  */
 import type { PiResponse } from "@/lib/pi/pi-bridge";
 import type { WsPiChannel } from "@/lib/pi/pi-ws-channel";
-import {
-  PiClientBase,
-  type PiClientOptions,
-  type PiClientTransport,
-} from "./pi-client-base";
+import { PiClientBase, type PiClientTransport } from "./pi-client-base";
 import type { TurnCheckpointObserver } from "./turn-checkpoints";
 
 export class WsPiClient extends PiClientBase {
-  constructor(
-    channel: WsPiChannel,
-    checkpoints?: TurnCheckpointObserver,
-    options?: PiClientOptions,
-  ) {
+  constructor(channel: WsPiChannel, checkpoints?: TurnCheckpointObserver) {
     const transport: PiClientTransport = {
       request: async <T extends PiResponse>(
         payload: Record<string, unknown>,
@@ -59,6 +51,6 @@ export class WsPiClient extends PiClientBase {
         };
       },
     };
-    super(transport, checkpoints, options);
+    super(transport, checkpoints);
   }
 }

@@ -44,8 +44,6 @@ import {
   appendRunState,
   historyToUiMessages,
   isTruncationStoppedRow,
-  readGoalState,
-  rewriteTranscriptHeaderCwd,
   setSessionName,
   windowTranscriptMessages,
 } from "../../sessions/transcript";
@@ -65,7 +63,7 @@ import {
 import { classifyRecovery, pendingRunFor, messageHasToolCalls } from "../../durability/run-state";
 import { DURABILITY_BOOT_AT } from "../../durability/boot";
 import { getCrashRecoveryMode } from "../../durability/settings";
-import { dropSessionInteractions, hasPendingInteractions } from "../../sessions/pending-interactions";
+import { dropSessionInteractions } from "../../sessions/pending-interactions";
 import { setInboxItemsArchivedForSession } from "../../inbox/store";
 import { getQueueStateForThread, isTurnBusy, queuePauseReason, queueSnapshot, resumeQueue, cancelAllEntriesForSession } from "../../sessions/prompt-queue";
 import { steerDeliveriesFor, clearSteerDeliveries } from "../../sessions/steer-delivery";
@@ -77,7 +75,6 @@ import {
   failWorktreeSession,
   prepareWorktreeSession,
   sessionDelete,
-  sessionDetachWorktree,
   sessionGet,
   sessionInsert,
   sessionList,
@@ -86,7 +83,6 @@ import {
   sessionSetArchived,
   sessionSetProject,
   sessionTouch,
-  unbindWorktreeSession,
   type SessionRow,
 } from "../../storage/hostdb";
 import {
@@ -167,7 +163,6 @@ import {
   projectFolderDirs,
   projectHasFolder,
   projectHasExecutionFolder,
-  projectIdForCwd,
   projectRootsForCwd,
   projectsContaining,
   saveProject as saveProjectRecord,
@@ -1227,80 +1222,6 @@ export const handlers: Record<string, CommandHandler> = {
       sessionId: result.sessionId,
       archived: result.archived,
     });
-  },
-
-  /**
-   * 解除会话与 Worktree 的绑定：仅允许在 Worktree 已不可用时（外部删除/
-   * 已进回收站），把会话 cwd 换回原项目目录并清空 worktree_id，下一轮按
-   * 普通项目会话重新物化。健康 Worktree 不允许解绑，避免绕过隔离。
-   *
-   * 不原地重建工具/提示词：直接 dropRun，让下一次 prompt 走完整 resolve。
-   * 前置条件全部拒绝“仍有在途状态”：运行中轮、队列、后台任务、审批/提问、
-   * active goal——这些状态都按旧 worktree 路径烘焙，迁移会串目录。
-   */
-  detach_worktree_session: async (reqId, msg) => {
-    const sessionId = String(msg.sessionId ?? "");
-    if (!sessionId) throw new Error("sessionId required");
-    // 本命令由 handleLine 统一放进管理队列（非只读命令），这里不能再嵌套
-    // enqueueMgmt——那会排在自己等待的队尾后面。
-    const row = await sessionGet(sessionId);
-    if (!row) throw new Error(`session not found: ${sessionId}`);
-    if (!row.worktreeId) throw new Error("会话没有绑定 Worktree");
-    const worktree = row.worktree;
-    const usable = worktree?.status === "active" && worktree.exists !== false;
-    if (usable) {
-      throw new Error("Worktree 仍可用，不能解除绑定；请先删除该 Worktree");
-    }
-    const owner = findRunBySession(sessionId);
-    const threadId = owner?.run.threadId ?? sessionId;
-    if (isTurnBusy(threadId) || isPromptActive(threadId)) {
-      throw new Error("会话正在运行，请先停止当前轮再解除绑定");
-    }
-    if (owner?.run.compactionPromise) {
-      throw new Error("正在压缩上下文，请稍后再解除绑定");
-    }
-    if (queueSnapshot(threadId).length > 0) {
-      throw new Error("还有排队消息，请先清空队列再解除绑定");
-    }
-    if (bgTasksSnapshot(threadId).some((task) => task.running)) {
-      throw new Error("还有后台任务在运行，请先停止再解除绑定");
-    }
-    if (hasPendingInteractions(sessionId)) {
-      throw new Error("还有待处理的审批或问题，请先处理再解除绑定");
-    }
-    if (readGoalState(sessionId)?.status === "active") {
-      throw new Error("目标模式进行中，请先暂停目标再解除绑定");
-    }
-    const project = row.projectId ? projectById(row.projectId) : null;
-    const target = worktree?.repoRoot && existsSync(worktree.repoRoot)
-      ? worktree.repoRoot
-      : primaryFolder(project);
-    if (!target || !existsSync(target)) {
-      throw new Error("找不到原项目目录，无法解除绑定；请新建对话");
-    }
-    // 原项目仍在用它的 id；项目已删除时按目标目录重新推导
-    const projectId = project ? row.projectId ?? null : projectIdForCwd(target) ?? null;
-    await sessionDetachWorktree(sessionId, target, projectId);
-    try {
-      rewriteTranscriptHeaderCwd(sessionId, target);
-    } catch (err) {
-      // header 只是展示/兜底，DB 索引已改；损坏/只读不阻断解除
-      logErr("detach-worktree: header rewrite skipped", sessionId, String(err));
-    }
-    try {
-      await unbindWorktreeSession(row.worktreeId, sessionId);
-    } catch (err) {
-      // 记录可能已被移除；绑定摘除失败不影响会话迁移
-      logErr("detach-worktree: registry unbind skipped", row.worktreeId, String(err));
-    }
-    // 丢掉按旧 worktree 烘焙的 run：下一轮由 resolveSession 用新 cwd 重建。
-    // 按 sessionId 全表扫（不只反查索引），避免遗留一条无索引的驻留 run
-    // 继续用旧 worktree 路径跑工具。
-    for (const [tid, run] of running) {
-      if (run.sessionId === sessionId) dropRun(tid);
-    }
-    sendSessionsChanged("updated", sessionId);
-    send({ id: reqId, type: "worktree_detached", sessionId, cwd: target });
   },
 
   /**

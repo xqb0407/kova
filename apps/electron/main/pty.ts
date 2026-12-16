@@ -69,13 +69,8 @@ export async function ptyOpen(
     // 本地 cwd 不存在（目录被删/远端路径误传）同样会让 spawn 失败：回落主目录
     const requested = args.cwd?.trim();
     const worktree = requested ? worktreeForSession(requested) : undefined;
-    const worktreeState = worktree ? sessionWorktree(worktree) : undefined;
-    if (worktreeState && worktreeState.status !== "active") {
-      throw new Error(
-        worktreeState.status === "missing"
-          ? "Worktree 工作目录已在磁盘上被删除（可能是外部删除），无法打开终端"
-          : "Worktree 已移入回收站，请恢复后再打开终端",
-      );
+    if (worktree && sessionWorktree(worktree).status !== "active") {
+      throw new Error("Worktree 工作目录不可用，请先恢复后再打开终端");
     }
     // 没传 cwd（全局会话/尚未选工作区）时明确落在主目录；不能留 undefined
     // 让 node-pty 继承 Electron 主进程的 cwd（会跑进 apps/electron）。

@@ -76,10 +76,7 @@ export function RemoteRuntimeProvider({
 
   // 新链路（迁移阶段 5c）：channel 变化即换客户端（旧连接已 close，controller
   // 随 provider 重挂重建）
-  const client = useMemo(
-    () => new WsPiClient(channel, undefined, { onPromptError: reportPiRuntimeError }),
-    [channel],
-  );
+  const client = useMemo(() => new WsPiClient(channel), [channel]);
   // 与桌面端同款：运行时操作失败经 onError 呈现，不静默吞错。
   // 提示走去重出口：网关不可达时每个刷新都失败一次，逐条弹 toast/console.error
   // 的观感就是"页面崩了"（dev 下 overlay 更是逐条糊满屏）；真实状态由上面的断连条承担

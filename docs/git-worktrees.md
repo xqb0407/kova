@@ -20,7 +20,7 @@
 - Settings 管理：「Worktree」设置区，按仓库分组管理（新建/新会话/创建分支/删除/恢复/清空 trash）。
 
 **非目标**：
-- Handoff（会话在本地 ↔ worktree 搬移）、后台任务专用 worktree（后续）。例外：Worktree 已不可用（`missing`/`trashed`）时允许单向「解除绑定」，把会话 cwd 迁回原项目目录继续（见 §5），不支持健康 Worktree 的搬移。
+- Handoff（会话在本地 ↔ worktree 搬移）、后台任务专用 worktree（后续）。
 - 自动 merge / PR 创建（用户在 worktree 里用 git 自行收尾；GitHub PR 工作流另立）。
 - 双向目录交接、自动环境初始化与远程 worktree 本轮不实现。
 - 非 git 目录、worktree 嵌套 worktree。
@@ -62,7 +62,6 @@
 - 「删除」：确认后整目录 rename 到 `<worktreesRoot>/.trash/<id>-<ts>`（**不 prune**——trash 里的 `.git` 指针要留着支持恢复），registry 置 `trashed`。
 - 「恢复」：trash 目录 rename 回原位（被占用则失败提示）。
 - 「彻底删除」：rm trash 目录 + 主仓库 `git worktree prune` 清元数据。
-- 「解除绑定」（仅 Worktree 不可用时）：`detach_worktree_session` 把会话 cwd 迁回 `repoRoot`（记录缺失时用项目主目录），清空 `worktree_id`、摘除注册表绑定并丢弃驻留 run；下一轮按普通项目会话重建。运行中轮次、队列、后台任务、待处理审批/提问、active goal 或压缩进行中一律拒绝。历史消息里的旧绝对路径与旧 checkpoint 可能失效，需在 UI 明示。
 - trash 自动清理：启动与每次删除后，检查 7 天前的条目；有未保存成果、运行占用或无法检查 Git 状态的目录继续保留。
 
 ## 6. UI（Settings → Worktree）
@@ -73,8 +72,7 @@
 - 「新建会话」复用聊天入口：`new_session { worktree: { requestId, worktreeId } }`，宿主预留身份 → sidecar 建会话 → 完成绑定 → 跳转，前端不再单独执行绑定。
 - 聊天入口：选项目 → 「本地 / Worktree」→ 起始分支与未提交选项 → 发送。选择基线不检出主仓库分支；首条发送使用宿主返回的执行目录。
 - 侧栏在原项目下展示并标记 `WT`；无唯一项目的旧任务按目录兜底显示。空 Worktree 会话也出现在列表。
-- 会话的 Worktree 状态放在右上角「快速查看」面板：显示分支/基线、执行路径、查看改动、恢复、解除绑定与管理入口；已清理目录阻止新轮次和终端执行，不回退主目录。输入框下方不再常驻状态行。
-- 外部删除（直接 `rm -rf` 或另一个客户端 `git worktree remove`）与 App 内删除是两种状态：前者记录保留但目录不存在，会话状态为 `missing`，不进入 trash，因此没有「恢复」入口；新轮次/终端被拒绝，错误提示会区分 `trashed`（可恢复）与 `missing`（只能解除绑定、重建或新建对话）。宿主的 `SessionWorktree.exists` 标明目录是否仍在磁盘；`trashed` 但 `exists=false` 表示 trash 已被外部清掉，前端不再展示必然失败的恢复按钮。不可用状态下可在快速查看里「解除 Worktree 绑定」，会话迁回原项目目录继续；历史消息里的旧路径与旧检查点可能失效。记录仍保留 `repoRoot/baseCommit/branch` 时，也可在原 path 手动重建 worktree 继续原会话；记录被 purge 后只能解除绑定或新建对话。
+- 会话的 Worktree 状态放在右上角「快速查看」面板：显示分支/基线、执行路径、查看改动、恢复与管理入口；已清理目录阻止新轮次和终端执行，不回退主目录。输入框下方不再常驻状态行。
 
 ## 7. 验收
 

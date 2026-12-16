@@ -8,7 +8,7 @@ import { initProjectTables, projectSave } from "../main/projects-db";
 import {
   bindSession, createWorktree, failWorktreeSession, leaseWorktreeSession, listWorktrees,
   prepareWorktreeSession, removeWorktree, resetWorktreesForTest, restoreWorktree,
-  setWorktreeSettings, sweepActiveBeyondLimit, sweepTrash, unbindSession, worktreeSessionFields,
+  setWorktreeSettings, sweepActiveBeyondLimit, sweepTrash, worktreeSessionFields,
   __setLiveSessionsForTest,
 } from "../main/worktrees";
 
@@ -105,12 +105,9 @@ describe("worktree 任务生命周期", () => {
     expect(fields.projectId).toBe("project");
     expect(fields.worktreeId).toBe(record.id);
     expect(fields.worktree?.status).toBe("active");
-    expect(fields.worktree?.exists).toBe(true);
     await bindSession(record.id, "legacy");
     await removeWorktree(record.id);
-    const trashed = worktreeSessionFields(db, { id: "legacy", cwd: record.path, worktree_id: record.id }).worktree;
-    expect(trashed?.status).toBe("trashed");
-    expect(trashed?.exists).toBe(true);
+    expect(worktreeSessionFields(db, { id: "legacy", cwd: record.path, worktree_id: record.id }).worktree?.status).toBe("trashed");
     await restoreWorktree(record.id);
     expect(worktreeSessionFields(db, { id: "legacy", cwd: record.path, worktree_id: record.id }).worktree?.status).toBe("active");
   });
@@ -124,34 +121,6 @@ describe("worktree 任务生命周期", () => {
     leaseWorktreeSession(db, prepared.sessionId, "turn", false);
     await removeWorktree(prepared.worktree.id);
     expect(() => leaseWorktreeSession(db, prepared.sessionId, "next", true)).toThrow("worktree-unavailable");
-  });
-
-  test("外部删除目录：会话按 missing 呈现且不能再执行", async () => {
-    const { record } = await createWorktree({ repoRoot: repo, base: "main" });
-    insert("external", record.path, record.id);
-    await bindSession(record.id, "external");
-    // 绕过 App 的删除入口，直接从磁盘移除（rm -rf / git worktree remove）
-    rmSync(record.path, { recursive: true, force: true });
-    const fields = worktreeSessionFields(db, { id: "external", cwd: record.path, worktree_id: record.id });
-    // 与 App 内删除（trashed、可恢复）区分：外部删除没有 trash 目录
-    expect(fields.worktree?.status).toBe("missing");
-    expect(fields.worktree?.exists).toBe(false);
-    expect(() => leaseWorktreeSession(db, "external", "next", true)).toThrow("worktree-unavailable");
-    // 外部删除后又在设置里「删除」：落成 trashed 但没有 trashPath，
-    // exists=false 让前端不再显示必然失败的「恢复」按钮。
-    await removeWorktree(record.id);
-    const trashed = worktreeSessionFields(db, { id: "external", cwd: record.path, worktree_id: record.id }).worktree;
-    expect(trashed?.status).toBe("trashed");
-    expect(trashed?.exists).toBe(false);
-  });
-
-  test("解除绑定只摘除目标会话，worktree 记录保留", async () => {
-    const { record } = await createWorktree({ repoRoot: repo, base: "main" });
-    await bindSession(record.id, "a");
-    await bindSession(record.id, "b");
-    await unbindSession(record.id, "a");
-    expect(listWorktrees()[0]?.sessionIds).toEqual(["b"]);
-    expect(listWorktrees()[0]?.status).toBe("active");
   });
 
   test("未提交成果不会自动清理，回收站到期仍可恢复", async () => {
