@@ -1,178 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import type { ThreadMessage } from "@assistant-ui/react";
-import { createPanelActivityStore } from "@/lib/panels/panel-activity";
-import { isDeliverable, threadArtifacts, toFileUrl } from "@/lib/panels/artifacts";
-
-/* ------------------------------ 消息构造器 ------------------------------ */
-
-type ToolPart = {
-  type: "tool-call";
-  toolCallId: string;
-  toolName: string;
-  args?: Record<string, unknown>;
-  result?: unknown;
-  isError?: boolean;
-};
-
-function tool(
-  toolCallId: string,
-  toolName: string,
-  args: Record<string, unknown> = {},
-  result?: unknown,
-  isError?: boolean,
-): ToolPart {
-  const p: ToolPart = { type: "tool-call", toolCallId, toolName, args };
-  if (result !== undefined) p.result = result;
-  if (isError !== undefined) p.isError = isError;
-  return p;
-}
-
-function msg(id: string, role: "user" | "assistant", parts: ToolPart[]): ThreadMessage {
-  return { id, role, content: parts } as unknown as ThreadMessage;
-}
-
-/** 走真实 panel-activity 派生链路拿文件变更组（产物标签页的数据源形状） */
-function deriveFiles(messages: ThreadMessage[]) {
-  const store = createPanelActivityStore();
-  return store.derive(messages).files;
-}
-
-/* ------------------------------ threadArtifacts ------------------------------ */
-
-describe("threadArtifacts", () => {
-  test("write 交付物进清单：文件名/大小/快照锚点来自 write 条目", () => {
-    const files = deriveFiles([
-      msg("m1", "assistant", [
-        tool("w1", "write", { file_path: "index.html", content: "<html>你好</html>" }, "ok"),
-      ]),
-    ]);
-    const artifacts = threadArtifacts(files);
-    expect(artifacts).toHaveLength(1);
-    expect(artifacts[0]).toEqual({
-      toolCallId: "w1",
-      path: "index.html",
-      base: "index.html",
-      size: new TextEncoder().encode("<html>你好</html>").length,
-    });
-  });
-
-  test("非交付物扩展名不收录（与消息产物卡同一白名单）", () => {
-    const files = deriveFiles([
-      msg("m1", "assistant", [
-        tool("w1", "write", { file_path: "src/app.ts", content: "export {};" }, "ok"),
-      ]),
-    ]);
-    expect(threadArtifacts(files)).toHaveLength(0);
-  });
-
-  test("write 后再 edit：仍收录，锚点/大小停留在最后一次 write", () => {
-    const files = deriveFiles([
-      msg("m1", "assistant", [
-        tool("w1", "write", { file_path: "page.html", content: "<p>a</p>" }, "ok"),
-      ]),
-      msg("m2", "assistant", [
-        tool(
-          "e1",
-          "edit",
-          { file_path: "page.html", old_string: "<p>a</p>", new_string: "<p>bbbb</p>" },
-          "ok",
-        ),
-      ]),
-    ]);
-    const artifacts = threadArtifacts(files);
-    expect(artifacts).toHaveLength(1);
-    expect(artifacts[0]?.toolCallId).toBe("w1");
-    expect(artifacts[0]?.size).toBe(new TextEncoder().encode("<p>a</p>").length);
-  });
-
-  test("只有 edit 没有过 write 的路径不收录", () => {
-    const files = deriveFiles([
-      msg("m1", "assistant", [
-        tool(
-          "e1",
-          "edit",
-          { file_path: "notes.md", old_string: "a", new_string: "b" },
-          "ok",
-        ),
-      ]),
-    ]);
-    expect(threadArtifacts(files)).toHaveLength(0);
-  });
-
-  test("在途与失败的 write 不收录；早前成功的 write 仍是当前版本", () => {
-    const files = deriveFiles([
-      msg("m1", "assistant", [
-        tool("w1", "write", { file_path: "a.html", content: "<p>v1</p>" }, "ok"),
-      ]),
-      msg("m2", "assistant", [
-        tool("w2", "write", { file_path: "a.html", content: "<p>v2</p>" }),
-        tool("w3", "write", { file_path: "b.html", content: "<p>x</p>" }, "boom", true),
-      ]),
-    ]);
-    const artifacts = threadArtifacts(files);
-    expect(artifacts).toHaveLength(1);
-    expect(artifacts[0]?.toolCallId).toBe("w1");
-    expect(artifacts[0]?.path).toBe("a.html");
-  });
-
-  test("同路径跨消息重写：最后一次成功 write 胜出", () => {
-    const files = deriveFiles([
-      msg("m1", "assistant", [
-        tool("w1", "write", { file_path: "index.html", content: "<p>v1</p>" }, "ok"),
-      ]),
-      msg("m2", "assistant", [
-        tool("w2", "write", { file_path: "index.html", content: "<p>v2-longer</p>" }, "ok"),
-      ]),
-    ]);
-    const artifacts = threadArtifacts(files);
-    expect(artifacts).toHaveLength(1);
-    expect(artifacts[0]?.toolCallId).toBe("w2");
-    expect(artifacts[0]?.size).toBe(new TextEncoder().encode("<p>v2-longer</p>").length);
-  });
-
-  test("多路径按最新产出排序（倒序输出，新的在上）；子目录路径取 basename", () => {
-    const files = deriveFiles([
-      msg("m1", "assistant", [
-        tool("w1", "write", { file_path: "docs/readme.md", content: "# r" }, "ok"),
-      ]),
-      msg("m2", "assistant", [
-        tool("w2", "write", { file_path: "site/index.html", content: "<p>1</p>" }, "ok"),
-      ]),
-    ]);
-    const artifacts = threadArtifacts(files);
-    expect(artifacts.map((a) => a.base)).toEqual(["index.html", "readme.md"]);
-    expect(artifacts.map((a) => a.toolCallId)).toEqual(["w2", "w1"]);
-  });
-
-  test("md/txt 等文本交付物同样收录（isDeliverable 口径）", () => {
-    expect(isDeliverable("report.md")).toBe(true);
-    expect(isDeliverable("data.csv")).toBe(true);
-    const files = deriveFiles([
-      msg("m1", "assistant", [
-        tool("w1", "write", { file_path: "report.md", content: "# 报告" }, "ok"),
-      ]),
-    ]);
-    expect(threadArtifacts(files)).toHaveLength(1);
-  });
-
-  test("svg 动画/图形是文本 write 可产出的交付物，且走浏览器预览", () => {
-    expect(isDeliverable("pelican-ride-bike.svg")).toBe(true);
-    expect(isDeliverable("icon.SVG")).toBe(true);
-    const files = deriveFiles([
-      msg("m1", "assistant", [
-        tool(
-          "w1",
-          "write",
-          { file_path: "pelican-ride-bike.svg", content: "<svg xmlns='http://www.w3.org/2000/svg'/>" },
-          "ok",
-        ),
-      ]),
-    ]);
-    const artifacts = threadArtifacts(files);
-    expect(artifacts).toHaveLength(1);
-    expect(artifacts[0]?.base).toBe("pelican-ride-bike.svg");
-  });
-});
+import {
+  finalizeArtifactCandidates,
+  mergeArtifactCandidates,
+  toFileUrl,
+  turnEditsToArtifactCandidates,
+  writeEditToolCallIdsByPath,
+  type ArtifactCandidate,
+  type TurnEditFile,
+} from "@/lib/panels/artifacts";
+import type { FsStatEntry } from "@/lib/workspace/fs";
 
 /* ------------------------------ toFileUrl ------------------------------ */
 
@@ -195,5 +32,168 @@ describe("toFileUrl", () => {
     expect(toFileUrl("/home/u/my ws", "我的 页面.html")).toBe(
       "file:///home/u/my%20ws/%E6%88%91%E7%9A%84%20%E9%A1%B5%E9%9D%A2.html",
     );
+  });
+});
+
+/* ------------------------------ writeEditToolCallIdsByPath ------------------------------ */
+
+const CWD = "/workspace";
+
+function toolPart(toolCallId: string, toolName: string, args: Record<string, unknown>, result?: unknown, isError?: boolean) {
+  return {
+    type: "tool-call" as const,
+    toolCallId,
+    toolName,
+    args,
+    ...(result !== undefined ? { result } : {}),
+    ...(isError !== undefined ? { isError } : {}),
+  };
+}
+
+describe("writeEditToolCallIdsByPath", () => {
+  test("相对路径按 cwd 归一；同路径取最后一次成功调用", () => {
+    const map = writeEditToolCallIdsByPath(
+      [
+        toolPart("w1", "write", { file_path: "a.html", content: "1" }, "ok"),
+        toolPart("w2", "write", { file_path: "/workspace/a.html", content: "2" }, "ok"),
+        toolPart("w3", "write", { file_path: "b.html", content: "3" }, "ok"),
+      ] as never,
+      CWD,
+    );
+    expect(map.get("/workspace/a.html")).toBe("w2");
+    expect(map.get("/workspace/b.html")).toBe("w3");
+  });
+
+  test("在途与失败调用不是写入证据，不进指数", () => {
+    const map = writeEditToolCallIdsByPath(
+      [
+        toolPart("w1", "write", { file_path: "a.md", content: "1" }),
+        toolPart("w2", "write", { file_path: "b.md", content: "1" }, "[exit code: 1]"),
+        toolPart("w3", "edit", { file_path: "c.md", old_string: "a", new_string: "b" }, "ok", true),
+      ] as never,
+      CWD,
+    );
+    expect(map.size).toBe(0);
+  });
+});
+
+/* ------------------------------ turnEditsToArtifactCandidates ------------------------------ */
+
+function turnEdit(overrides: Partial<TurnEditFile> = {}): TurnEditFile {
+  return {
+    root: CWD,
+    rel: "report.md",
+    primary: true,
+    status: "added",
+    additions: 12,
+    deletions: 0,
+    exact: true,
+    undoable: true,
+    ...overrides,
+  };
+}
+
+describe("turnEditsToArtifactCandidates", () => {
+  test("主根文件：path 用 rel，status added→write / modified→edit，行数原样携带", () => {
+    const candidates = turnEditsToArtifactCandidates({
+      edits: [
+        turnEdit({ rel: "index.html", status: "added", additions: 30 }),
+        turnEdit({ rel: "tsconfig.json", status: "modified", additions: 1, deletions: 2 }),
+      ],
+      cwd: CWD,
+      orderBase: 0,
+    });
+    expect(candidates.map((c) => c.path)).toEqual(["tsconfig.json", "index.html"]);
+    expect(candidates.map((c) => c.source)).toEqual(["edit", "write"]);
+    expect(candidates[0]?.added).toBe(1);
+    expect(candidates[0]?.removed).toBe(2);
+    expect(candidates[0]?.absPath).toBe("/workspace/tsconfig.json");
+    expect(candidates[0]?.relPath).toBe("tsconfig.json");
+    expect(candidates.every((c) => c.touched)).toBe(true);
+  });
+
+  test("附加根文件：路径用绝对形态，工作区外 relPath 为 null", () => {
+    const candidates = turnEditsToArtifactCandidates({
+      edits: [turnEdit({ root: "/external/dir", rel: "notes.md", primary: false })],
+      cwd: CWD,
+      orderBase: 0,
+    });
+    expect(candidates).toHaveLength(1);
+    expect(candidates[0]?.absPath).toBe("/external/dir/notes.md");
+    expect(candidates[0]?.relPath).toBeNull();
+    expect(candidates[0]?.path).toBe("/external/dir/notes.md");
+  });
+
+  test("toolCallId 按 absPath 对照回填；对照不上不带 id（收口时退回合成 id）", () => {
+    const candidates = turnEditsToArtifactCandidates({
+      edits: [turnEdit({ rel: "index.html" }), turnEdit({ rel: "orphan.md" })],
+      cwd: CWD,
+      orderBase: 0,
+      toolCallIdByAbsPath: new Map([["/workspace/index.html", "w1"]]),
+    });
+    expect(candidates.find((c) => c.base === "index.html")?.toolCallId).toBe("w1");
+    expect(candidates.find((c) => c.base === "orphan.md")?.toolCallId).toBeUndefined();
+  });
+});
+
+/* ------------------------------ 合并与收口携带行数 ------------------------------ */
+
+describe("mergeArtifactCandidates（行数携带）", () => {
+  test("同路径消息流 write 与所有权 edit 合并：write 胜出，行数从落选方补位", () => {
+    const base: Omit<ArtifactCandidate, "source" | "order"> = {
+      path: "report.md",
+      absPath: "/workspace/report.md",
+      relPath: "report.md",
+      base: "report.md",
+      touched: true,
+    };
+    const merged = mergeArtifactCandidates([
+      {
+        ...base,
+        source: "edit",
+        order: 5,
+        added: 12,
+        removed: 3,
+        exact: true,
+      },
+      { ...base, source: "write", order: 1, toolCallId: "w1" },
+    ]);
+    expect(merged).toHaveLength(1);
+    expect(merged[0]?.source).toBe("write");
+    expect(merged[0]?.toolCallId).toBe("w1");
+    expect(merged[0]?.added).toBe(12);
+    expect(merged[0]?.removed).toBe(3);
+  });
+});
+
+describe("finalizeArtifactCandidates（行数透传）", () => {
+  function stat(path: string, options: Partial<FsStatEntry> = {}): FsStatEntry {
+    return {
+      path,
+      exists: true,
+      isFile: true,
+      size: 100,
+      mtimeMs: 0,
+      ...options,
+    };
+  }
+
+  test("所有权候选经 stat 收口后行数与 exact 透传到产物", () => {
+    const [candidate] = turnEditsToArtifactCandidates({
+      edits: [turnEdit({ rel: "index.html", additions: 30, deletions: 4, exact: false })],
+      cwd: CWD,
+      orderBase: 0,
+    });
+    const artifacts = finalizeArtifactCandidates(
+      [candidate!],
+      new Map([["/workspace/index.html", stat("/workspace/index.html", { size: 4096 })]]),
+      {},
+    );
+    expect(artifacts).toHaveLength(1);
+    expect(artifacts[0]?.size).toBe(4096);
+    expect(artifacts[0]?.added).toBe(30);
+    expect(artifacts[0]?.removed).toBe(4);
+    expect(artifacts[0]?.exact).toBe(false);
+    expect(artifacts[0]?.source).toBe("write");
   });
 });

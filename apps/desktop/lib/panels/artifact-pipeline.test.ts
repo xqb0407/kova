@@ -10,7 +10,6 @@ import {
   openModeFor,
   type ArtifactCandidate,
 } from "@/lib/panels/artifacts";
-import { extractArtifactFileReferences } from "@/lib/panels/artifact-file-references";
 import type { FsStatEntry } from "@/lib/workspace/fs";
 
 const CWD = "/workspace";
@@ -47,10 +46,6 @@ function edit(toolCallId: string, filePath: string, result: unknown = "ok") {
   };
 }
 
-function text(value: string) {
-  return { type: "text" as const, text: value };
-}
-
 function task(toolCallId: string) {
   return {
     type: "tool-call" as const,
@@ -83,15 +78,30 @@ function stat(
 }
 
 describe("collectTurnArtifactCandidates", () => {
-  test("edit-only 的交付文件也进候选（deck/表格逐页续写的主路径）", () => {
+  test("edit-only 的文件也进候选（deck/表格逐页续写的主路径）", () => {
     const candidates = collectTurnArtifactCandidates({
       parts: partsOf([edit("e1", "deck.deck.canvas.json")]),
       cwd: CWD,
-      turnStartMs: TURN_START,
     });
     expect(candidates).toHaveLength(1);
     expect(candidates[0]?.source).toBe("edit");
     expect(candidates[0]?.absPath).toBe("/workspace/deck.deck.canvas.json");
+  });
+
+  test("不挑扩展名：代码/配置文件同样是本轮改动（对齐参考实现口径）", () => {
+    const candidates = collectTurnArtifactCandidates({
+      parts: partsOf([
+        write("w1", "src/app.ts", "export {}"),
+        write("w2", "package.json", "{}"),
+        write("w3", "Makefile", "all:"),
+      ]),
+      cwd: CWD,
+    });
+    expect(candidates.map((c) => c.base).sort()).toEqual([
+      "Makefile",
+      "app.ts",
+      "package.json",
+    ]);
   });
 
   test("write 后再 edit：同路径只留一个候选，write 的 toolCallId 保留，order 取最新", () => {
@@ -101,7 +111,6 @@ describe("collectTurnArtifactCandidates", () => {
         edit("e1", "report.md"),
       ]),
       cwd: CWD,
-      turnStartMs: TURN_START,
     });
     expect(candidates).toHaveLength(1);
     expect(candidates[0]?.source).toBe("write");
@@ -116,7 +125,6 @@ describe("collectTurnArtifactCandidates", () => {
         { ...edit("e1", "rejected.md"), isError: true },
       ]),
       cwd: CWD,
-      turnStartMs: TURN_START,
     });
     expect(candidates).toHaveLength(0);
   });
@@ -125,43 +133,10 @@ describe("collectTurnArtifactCandidates", () => {
     const candidates = collectTurnArtifactCandidates({
       parts: partsOf([task("t1")]),
       cwd: CWD,
-      turnStartMs: TURN_START,
       subagentPaths: new Map([["t1", ["notes.md", "slides.pptx"]]]),
     });
     expect(candidates.map((c) => c.base).sort()).toEqual(["notes.md", "slides.pptx"]);
     expect(candidates.every((c) => c.source === "subagent")).toBe(true);
-  });
-
-  test("正文引用：Markdown 链接、file://、绝对路径都能解析", () => {
-    const candidates = collectTurnArtifactCandidates({
-      parts: partsOf([
-        text(
-          "报告见 [季度报告](reports/q3.pdf)，幻灯片 file:///tmp/deck.pptx，图片 /tmp/chart.png",
-        ),
-      ]),
-      cwd: CWD,
-      turnStartMs: TURN_START,
-    });
-    const paths = candidates.map((c) => c.absPath).sort();
-    expect(paths).toEqual([
-      "/tmp/chart.png",
-      "/tmp/deck.pptx",
-      "/workspace/reports/q3.pdf",
-    ]);
-    expect(candidates.every((c) => c.source === "text")).toBe(true);
-  });
-
-  test("同一路径多次出现：保留最后一次（正文越靠后越接近最终交付）", () => {
-    const candidates = collectTurnArtifactCandidates({
-      parts: partsOf([
-        text("[初版](report.md)"),
-        text("[终版](report.md)"),
-      ]),
-      cwd: CWD,
-      turnStartMs: TURN_START,
-    });
-    expect(candidates).toHaveLength(1);
-    expect(candidates[0]?.order).toBeGreaterThan(0.999);
   });
 
   test("同路径多次 write：保留最后一次 write 的 toolCallId", () => {
@@ -171,7 +146,6 @@ describe("collectTurnArtifactCandidates", () => {
         write("w2", "report.md", "# v2"),
       ]),
       cwd: CWD,
-      turnStartMs: TURN_START,
     });
     expect(candidates).toHaveLength(1);
     expect(candidates[0]?.toolCallId).toBe("w2");
@@ -184,7 +158,6 @@ describe("collectTurnArtifactCandidates", () => {
     const candidates = collectTurnArtifactCandidates({
       parts: partsOf(writes),
       cwd: CWD,
-      turnStartMs: TURN_START,
     });
     expect(candidates).toHaveLength(ARTIFACT_CANDIDATE_LIMIT);
     expect(candidates[0]?.base).toBe("file-19.md");
@@ -192,7 +165,7 @@ describe("collectTurnArtifactCandidates", () => {
 });
 
 describe("mergeArtifactCandidates", () => {
-  test("来源优先级 write > edit > subagent > text", () => {
+  test("来源优先级 write > edit > subagent > checkpoint", () => {
     const base: Omit<ArtifactCandidate, "source" | "order"> = {
       path: "report.md",
       absPath: "/workspace/report.md",
@@ -201,7 +174,7 @@ describe("mergeArtifactCandidates", () => {
       touched: true,
     };
     const merged = mergeArtifactCandidates([
-      { ...base, source: "text", order: 9, touched: false },
+      { ...base, source: "checkpoint", order: 10 },
       { ...base, source: "subagent", order: 8 },
       { ...base, source: "edit", order: 7 },
       { ...base, source: "write", order: 1, toolCallId: "w1" },
@@ -209,7 +182,7 @@ describe("mergeArtifactCandidates", () => {
     expect(merged).toHaveLength(1);
     expect(merged[0]?.source).toBe("write");
     expect(merged[0]?.toolCallId).toBe("w1");
-    expect(merged[0]?.order).toBe(9);
+    expect(merged[0]?.order).toBe(10);
   });
 });
 
@@ -243,7 +216,6 @@ describe("checkpointFilesToCandidates", () => {
     const sync = collectTurnArtifactCandidates({
       parts: partsOf([write("w1", "report.md", "# v1")]),
       cwd: CWD,
-      turnStartMs: TURN_START,
     });
     const checkpoint = checkpointFilesToCandidates({
       cwd: CWD,
@@ -259,7 +231,7 @@ describe("checkpointFilesToCandidates", () => {
 });
 
 describe("mergeArtifactCandidates（会话级）", () => {
-  test("保留候选所属轮次的 turnStartMs，并支持自定义上限", () => {
+  test("支持自定义上限，order 大者在前", () => {
     const candidates = Array.from({ length: 20 }, (_, index) => ({
       path: `file-${index}.md`,
       absPath: `/workspace/file-${index}.md`,
@@ -302,119 +274,16 @@ describe("finalizeArtifactCandidates", () => {
         candidate({ path: "missing.md", absPath: "/workspace/missing.md" }),
       ],
       stats,
-      { turnStartMs: TURN_START },
+      {},
     );
     expect(artifacts).toHaveLength(1);
     expect(artifacts[0]?.size).toBe(4096);
   });
 
-  test("正文引用的文本类文件：旧 mtime 且本轮没动过 → 丢弃", () => {
-    const stats = new Map([
-      [
-        "/workspace/README.md",
-        stat("/workspace/README.md", { mtimeMs: TURN_START - 10 * 60_000 }),
-      ],
-    ]);
-    const artifacts = finalizeArtifactCandidates(
-      [
-        candidate({
-          path: "README.md",
-          absPath: "/workspace/README.md",
-          source: "text",
-          touched: false,
-        }),
-      ],
-      stats,
-      { turnStartMs: TURN_START },
-    );
-    expect(artifacts).toHaveLength(0);
-  });
-
-  test("正文引用的文本类文件：mtime 在本轮内 → 保留（bash 刚生成的 html）", () => {
-    const stats = new Map([
-      [
-        "/workspace/report.html",
-        stat("/workspace/report.html", { mtimeMs: TURN_START + 1000 }),
-      ],
-    ]);
-    const artifacts = finalizeArtifactCandidates(
-      [
-        candidate({
-          path: "report.html",
-          absPath: "/workspace/report.html",
-          source: "text",
-          touched: false,
-        }),
-      ],
-      stats,
-      { turnStartMs: TURN_START },
-    );
-    expect(artifacts).toHaveLength(1);
-    expect(artifacts[0]?.openMode).toBe("browser");
-  });
-
-  test("跨轮汇总：用候选自带的 turnStartMs，而不是汇总入口的默认值", () => {
-    const stats = new Map([
-      [
-        "/workspace/README.md",
-        stat("/workspace/README.md", { mtimeMs: TURN_START + 5_000 }),
-      ],
-    ]);
-    const artifacts = finalizeArtifactCandidates(
-      [
-        candidate({
-          path: "README.md",
-          absPath: "/workspace/README.md",
-          source: "text",
-          touched: false,
-          turnStartMs: TURN_START,
-        }),
-      ],
-      stats,
-      { turnStartMs: 0 },
-    );
-    expect(artifacts).toHaveLength(1);
-  });
-
-  test("正文引用的 Office/PDF/媒体：二进制类无法用 mtime 证明来源 → 丢弃", () => {
-    const stats = new Map([
-      ["/workspace/deck.pptx", stat("/workspace/deck.pptx", { mtimeMs: TURN_START + 1000 })],
-      ["/workspace/report.pdf", stat("/workspace/report.pdf", { mtimeMs: TURN_START + 1000 })],
-    ]);
-    const artifacts = finalizeArtifactCandidates(
-      [
-        candidate({
-          path: "deck.pptx",
-          absPath: "/workspace/deck.pptx",
-          base: "deck.pptx",
-          source: "text",
-          touched: false,
-        }),
-        candidate({
-          path: "report.pdf",
-          absPath: "/workspace/report.pdf",
-          base: "report.pdf",
-          source: "text",
-          touched: false,
-        }),
-      ],
-      stats,
-      { turnStartMs: TURN_START },
-    );
-    expect(artifacts).toHaveLength(0);
-  });
-
-  test("没有 Host stat（Web 模式）：保留 write/edit，丢弃正文引用/子代理/checkpoint", () => {
+  test("没有 Host stat（Web 模式）：保留 write/edit，丢弃子代理/checkpoint", () => {
     const artifacts = finalizeArtifactCandidates(
       [
         candidate({ fallbackSize: 42 }),
-        candidate({
-          path: "report.pdf",
-          absPath: "/workspace/report.pdf",
-          base: "report.pdf",
-          source: "text",
-          touched: false,
-        }),
         candidate({
           path: "notes.md",
           absPath: "/workspace/notes.md",
@@ -431,7 +300,7 @@ describe("finalizeArtifactCandidates", () => {
         }),
       ],
       null,
-      { turnStartMs: TURN_START },
+      {},
     );
     expect(artifacts).toHaveLength(1);
     expect(artifacts[0]?.size).toBe(42);
@@ -450,9 +319,7 @@ describe("finalizeArtifactCandidates", () => {
     const stats = new Map(
       candidates.map((entry) => [entry.absPath, stat(entry.absPath)]),
     );
-    const artifacts = finalizeArtifactCandidates(candidates, stats, {
-      turnStartMs: TURN_START,
-    });
+    const artifacts = finalizeArtifactCandidates(candidates, stats, {});
     expect(artifacts).toHaveLength(ARTIFACT_VISIBLE_LIMIT);
   });
 });
@@ -465,39 +332,5 @@ describe("openModeFor", () => {
     expect(openModeFor("chart.png")).toBe("file");
     expect(openModeFor("deck.pptx")).toBe("system");
     expect(openModeFor("clip.mp4")).toBe("system");
-  });
-});
-
-describe("extractArtifactFileReferences", () => {
-  const isDeliverable = (path: string) => /\.(md|pdf|pptx|html)$/i.test(path);
-
-  test("相对路径以 workspace 为锚，绝对路径原样保留", () => {
-    const refs = extractArtifactFileReferences(
-      "见 [报告](reports/q3.pdf) 与 /tmp/deck.pptx",
-      CWD,
-      { isDeliverable },
-    );
-    expect(refs.map((ref) => ref.path).sort()).toEqual([
-      "/tmp/deck.pptx",
-      "/workspace/reports/q3.pdf",
-    ]);
-  });
-
-  test("拒绝 ../ 越界与 http 链接", () => {
-    const refs = extractArtifactFileReferences(
-      "[a](../outside.md) [b](https://example.com/x.pdf)",
-      CWD,
-      { isDeliverable },
-    );
-    expect(refs).toHaveLength(0);
-  });
-
-  test("代码块里的示例不参与抽取", () => {
-    const refs = extractArtifactFileReferences(
-      "```md\n[示例](report.md)\n```\n真实文件 [报告](report.md)",
-      CWD,
-      { isDeliverable },
-    );
-    expect(refs).toHaveLength(1);
   });
 });

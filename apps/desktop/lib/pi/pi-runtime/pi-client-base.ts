@@ -109,6 +109,21 @@ import type {
   PiThreadSnapshot,
 } from "./types";
 
+/**
+ * 活跃轮 turnId 的模块级台账（sessionId → 最近 prompt requestId，与
+ * DesktopPiClient.sessionTurn 同步维护）：产物卡/轮尾截图卡在检查点条目缺失时
+ * （非 git 工作区、快照链竞态导致 settle 没落条目）按它给**活跃轮**配对
+ * 所有权清单（checkpoint_status）与轮尾截图。历史轮没有活跃映射，只能靠
+ * 检查点条目（pi-checkpoints）——两条路互补，见 artifact-card / turn-shot-card。
+ */
+const liveTurnIds = new Map<string, string>();
+
+/** 该会话最近发起的 prompt requestId；无活跃映射（历史轮/会话已删）返回 null */
+export function getLiveTurnId(threadId: string | null | undefined): string | null {
+  if (!threadId) return null;
+  return liveTurnIds.get(threadId) ?? null;
+}
+
 
 /** thread_snapshot 应答载荷 */
 type SnapshotReply = { type: "thread_snapshot"; snapshot: PiThreadSnapshot };
@@ -1314,6 +1329,7 @@ export class PiClientBase implements PiClient {
     // 运行中发送 = followUp（sidecar 自动排队）；steer 显式并入当前轮
     this.inflight.set(requestId, threadId);
     this.sessionTurn.set(threadId, requestId);
+    liveTurnIds.set(threadId, requestId);
     // 过程性状态信号（不在 AGENT_EVENT_REGISTRY，不触发弹窗/提示音/webhook）：
     // 桌宠等氛围消费者据此进入"工作中"态
     emitAgentEvent("agent.turn.started", { threadId });
@@ -1538,6 +1554,7 @@ export class PiClientBase implements PiClient {
     // lastPrompts 与 inflight 不在其作用域——会话没了就一并摘
     this.lastPrompts.delete(threadId);
     this.sessionTurn.delete(threadId);
+    liveTurnIds.delete(threadId);
     this.queuedIds.delete(threadId);
     for (const key of this.autoResumedRuns) {
       if (key.startsWith(`${threadId}:`)) this.autoResumedRuns.delete(key);

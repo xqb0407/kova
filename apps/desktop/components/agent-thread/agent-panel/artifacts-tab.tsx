@@ -51,7 +51,7 @@ export const ArtifactsTab: FC = () => {
     return (
       <TabEmpty
         icon={PackageIcon}
-        text="agent 写出网页、文档等交付文件后，会汇总在这里，随时重新打开"
+        text="agent 改动的文件会汇总在这里，随时重新打开"
       />
     );
   }
