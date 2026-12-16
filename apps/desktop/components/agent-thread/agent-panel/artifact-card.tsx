@@ -432,7 +432,9 @@ const ArtifactFold: FC<{ artifacts: MessageArtifact[] }> = ({ artifacts }) => {
       {/* 整行头部即折叠开关；展开时下沿改直角，与明细连成一片 */}
       <CollapsibleTrigger
         className={cn(
-          "hover:bg-muted/60 active:bg-muted/80 flex w-full cursor-pointer items-center gap-x-2.5 p-2 text-left transition-colors focus-visible:ring-ring/40 focus-visible:ring-2 focus-visible:outline-none",
+          // min-h 与检查点卡头对齐（p-2 ×2 + h-7 操作按钮 = 2.75rem）：两张卡
+          // 同款折叠头，高度不能一高一矮
+          "hover:bg-muted/60 active:bg-muted/80 flex min-h-[2.75rem] w-full cursor-pointer items-center gap-x-2.5 p-2 text-left transition-colors focus-visible:ring-ring/40 focus-visible:ring-2 focus-visible:outline-none",
           open ? "rounded-t-xl rounded-b-none" : "rounded-xl",
         )}
       >
@@ -447,7 +449,11 @@ const ArtifactFold: FC<{ artifacts: MessageArtifact[] }> = ({ artifacts }) => {
           {artifacts.length} 个产物
         </span>
         {hasLineStats ? (
-          <DiffStats added={totalAdded} removed={totalRemoved} />
+          <DiffStats
+            added={totalAdded}
+            removed={totalRemoved}
+            className="text-sm"
+          />
         ) : null}
         <span className="text-muted-foreground shrink-0 text-xs tabular-nums">
           {formatBytes(total)}
