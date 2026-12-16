@@ -135,7 +135,7 @@ const GitFileCard: FC<{
   ) => boolean;
   /** 评论 store 的归属路径（workspace 相对，和芯片插入时一致） */
   commentPath?: string;
-  /** 消息里的历史评论/Agent 审查意见（只读，按行号内联） */
+  /** 消息里的历史评论/Agent 评论（只读，按行号内联） */
   reviewComments?: readonly CodeCommentEntry[];
 }> = ({ f, loadFiles, focused, onComment, commentPath, reviewComments }) => {
   const [open, setOpen] = useState(false);

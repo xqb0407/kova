@@ -26,7 +26,7 @@ describe("审查 findings 聚合（用户评论 + Agent 工具）", () => {
           },
           {
             type: "tool-call",
-            toolName: "code_review_comment",
+            toolName: "code_comment",
             toolCallId: "t1",
             args: {
               file: "src/b.ts",
@@ -64,31 +64,31 @@ describe("审查 findings 聚合（用户评论 + Agent 工具）", () => {
         content: [
           {
             type: "tool-call",
-            toolName: "code_review_comment",
+            toolName: "code_comment",
             toolCallId: "t1",
             args: { file: "src/a.ts", title: "A", body: "a" },
           },
           {
             type: "tool-call",
-            toolName: "code_review_comment",
+            toolName: "code_comment",
             toolCallId: "t1",
             args: { file: "src/a.ts", title: "A", body: "a" },
           },
           {
             type: "tool-call",
-            toolName: "code_review_comment",
+            toolName: "code_comment",
             toolCallId: "t2",
             args: { title: "missing path", body: "x" },
           },
           {
             type: "tool-call",
-            toolName: "code_review_comment",
+            toolName: "code_comment",
             toolCallId: "t2b",
             args: { file: "src/a.ts", body: "missing title" },
           },
           {
             type: "tool-call",
-            toolName: "code_review_comment",
+            toolName: "code_comment",
             toolCallId: "t2c",
             args: { file: "src/a.ts", title: "missing body" },
           },
@@ -110,7 +110,7 @@ describe("审查 findings 聚合（用户评论 + Agent 工具）", () => {
         content: [
           {
             type: "tool-call",
-            toolName: "code_review_comment",
+            toolName: "code_comment",
             toolCallId: "t1",
             args: {
               file: "src/a.ts",
@@ -133,7 +133,7 @@ describe("审查 findings 聚合（用户评论 + Agent 工具）", () => {
         content: [
           {
             type: "tool-call",
-            toolName: "code_review_comment",
+            toolName: "code_comment",
             toolCallId: "t-failed",
             status: { type: "incomplete" },
             args: {
@@ -155,7 +155,7 @@ describe("审查 findings 聚合（用户评论 + Agent 工具）", () => {
         content: [
           {
             type: "tool-call",
-            toolName: "code_review_comment",
+            toolName: "code_comment",
             toolCallId: "t-running",
             status: { type: "running" },
             // 流式期 args 是部分解析：file/title 先到、body 后到
@@ -171,14 +171,14 @@ describe("审查 findings 聚合（用户评论 + Agent 工具）", () => {
     const content = [
       {
         type: "tool-call",
-        toolName: "code_review_comment",
+        toolName: "code_comment",
         toolCallId: "t-error",
         isError: true,
         args: { file: "src/a.ts", title: "A", body: "a" },
       },
       {
         type: "tool-call",
-        toolName: "code_review_comment",
+        toolName: "code_comment",
         toolCallId: "t-live",
         isPreliminary: true,
         args: { file: "src/a.ts", title: "B", body: "b" },
@@ -193,7 +193,7 @@ describe("审查 findings 聚合（用户评论 + Agent 工具）", () => {
         content: [
           {
             type: "tool-call",
-            toolName: "code_review_comment",
+            toolName: "code_comment",
             toolCallId: "t-ok",
             args: { file: "src/a.ts", title: "A", body: "a" },
           },
@@ -208,7 +208,7 @@ describe("审查 findings 聚合（用户评论 + Agent 工具）", () => {
         content: [
           {
             type: "tool-call",
-            toolName: "code_review_comment",
+            toolName: "code_comment",
             toolCallId: "t-partial",
             args: { file: "src/a.ts", title: "半截标题" },
           },
@@ -224,7 +224,7 @@ describe("审查 findings 聚合（用户评论 + Agent 工具）", () => {
         content: [
           {
             type: "tool-call",
-            toolName: "code_review_comment",
+            toolName: "code_comment",
             toolCallId: "t1",
             args: {
               file: "/repo/src/a.ts",
@@ -236,7 +236,7 @@ describe("审查 findings 聚合（用户评论 + Agent 工具）", () => {
           },
           {
             type: "tool-call",
-            toolName: "code_review_comment",
+            toolName: "code_comment",
             toolCallId: "t2",
             args: { file: "/repo/src/b.ts", title: "B", body: "b" },
           },
@@ -264,6 +264,29 @@ describe("审查 findings 聚合（用户评论 + Agent 工具）", () => {
     // 没有行号（t2）无法内联
     expect(reviewFindingsToCodeComments(findings, "src/b.ts", "/repo")).toEqual(
       [],
+    );
+  });
+
+  it("兼容改名前的工具名：历史会话里的 code_review_comment 仍算 Agent 评论", () => {
+    const findings = collectReviewFindings([
+      {
+        content: [
+          {
+            type: "tool-call",
+            toolName: "code_review_comment",
+            toolCallId: "legacy",
+            args: { file: "src/a.ts", title: "Legacy", body: "旧名" },
+          },
+        ],
+      },
+    ]);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]).toEqual(
+      expect.objectContaining({
+        source: "agent",
+        id: "legacy",
+        path: "src/a.ts",
+      }),
     );
   });
 });

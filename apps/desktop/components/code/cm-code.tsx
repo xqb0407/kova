@@ -332,7 +332,7 @@ export const CodeMirrorCode: FC<{
   commentAction?: CodeCommentAction;
   /** 评论归属的 workspace 相对路径（用于回显待发送评论卡片） */
   commentPath?: string;
-  /** 消息里的历史评论/Agent 审查意见（只读，按行号内联） */
+  /** 消息里的历史评论/Agent 评论（只读，按行号内联） */
   reviewComments?: readonly CodeCommentEntry[];
   /** 去掉主题实色底（编辑器+行号槽），透出所在容器背景（右侧面板文件视图用） */
   transparentBg?: boolean;

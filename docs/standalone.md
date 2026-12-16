@@ -170,7 +170,7 @@ standalone 无条件安装进程内工具执行器（`src/local-host`，与 ACP 
 |---|---|
 | `browser_*` | 需要桌面面板 webview |
 | `screenshot` / `open_file` / `open_plugin_panel` | 桌面 UI 专属 |
-| `code_review_comment` | 审查意见由前端按工具参数渲染成行内卡片/汇总卡，standalone 没有这样的界面 |
+| `code_comment` | 行级评论由前端按工具参数渲染成行内卡片/汇总卡，standalone 没有这样的界面 |
 
 保留的 ask 档出口工具：ask 模式下模型可以调 `ask_needs_work`，表示「这个问题需要
 改项目，建议切到 Agent 模式」——standalone 里它照常注册，chip
