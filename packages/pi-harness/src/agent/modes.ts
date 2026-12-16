@@ -101,6 +101,7 @@ import {
 import { sendEventChunk, isPromptActive } from "../protocol/stream";
 import { displayPath } from "../tools/open-file-tool";
 import { CODE_COMMENT_TOOL } from "../tools/code-comment-tool";
+import { hasDesktopUi } from "../runtime-mode";
 import {
   GOAL_TOOL_NAMES,
   isContractUnsettled,
@@ -216,6 +217,8 @@ const ASK_MODE_MUTATING_TOOLS = new Set(["write", "edit", "bash", "kb_write"]);
 
 const PLAN_MODE_PROMPT = [
   "You are operating in Plan mode. The deliverable of this mode is the session plan file, not a chat answer: research with the read-only tools, then call plan_write with the complete implementation plan in Markdown (written in the user's language), then call plan_exit to request approval.",
+  "Explore before you ask: read the workspace first, and do not ask the user for facts you can look up yourself. Do not guess when a decision is still open — ask about every open decision in one round, and if you do assume a default, write it into the plan as an explicit assumption.",
+  "Do not end a turn by saying you will plan it now — research first, then either ask a question, or write the plan with plan_write and then call plan_exit to request approval.",
   "Project files cannot be modified in Plan mode — write/edit are blocked by the system, and plan_write stores the plan at a system-chosen path (you never pass a file path).",
   "Bash must not modify project files here either — no redirection, heredocs or sed -i.",
   "Include a verification section in the plan: the exact commands to run after implementation, what each covers, and whether a full build is necessary. If the project defines its own verification commands, use those.",
@@ -223,7 +226,7 @@ const PLAN_MODE_PROMPT = [
 ].join("\n");
 
 const AGENT_MODE_PROMPT =
-  "You are operating in Agent mode: carry out the requested work with the available tools and report the result clearly. When a task is large or ambiguous, enter Plan mode via plan_enter to research and draft an implementation plan; the plan needs user approval via plan_exit before you implement. " +
+  "You are operating in Agent mode: carry out the requested work with the available tools and report the result clearly. " +
   "When the user asks for comments or annotations on code lines, call code_comment for each comment instead of editing the file to add explanatory comments. " +
   "Independent conversations: `session_create` opens a separate persistent conversation in this project and `session_send` continues one. Use them only when the user explicitly asks to create or contact another conversation, or wants work to continue in a separate thread — for work that should return in this turn, use Task instead. `session_wait` is the only completion signal; `needs_attention` means the other conversation is waiting for the user, so report it and never answer for them. A conversation you create cannot create further conversations.";
 export { AGENT_MODE_PROMPT };
@@ -700,17 +703,21 @@ export function toolsForMode(run: Running): AgentTool[] {
     return [...run.baseTools, ...run.subagentTools, ...buildGoalTools(run), ...ptcToolsFor(run)];
   }
   const planTools = buildPlanTools(run);
+  // 计划三件套的出口是模式级 HITL：要有人点批准。standalone 没有桌面交互面，
+  // 没人应答 → 进去就是挂死，所以那一档不挂计划工具（入口也不给，模型无从
+  // 切进去）。ACP 有编辑器能答，保持原样。
+  const planToolsForUi = hasDesktopUi() ? planTools : [];
   if (run.mode === "agent") {
     return [
       ...run.baseTools,
       ...run.subagentTools,
-      ...planTools.filter((t) => t.name === PLAN_TOOL_NAMES.enter),
+      ...planToolsForUi.filter((t) => t.name === PLAN_TOOL_NAMES.enter),
       ...ptcToolsFor(run),
     ];
   }
   return [
     ...run.baseTools.filter((t) => CONTRACT_TOOL_NAMES.has(t.name)),
-    ...planTools.filter((t) => t.name !== PLAN_TOOL_NAMES.enter),
+    ...planToolsForUi.filter((t) => t.name !== PLAN_TOOL_NAMES.enter),
   ];
 }
 
@@ -866,7 +873,11 @@ function buildPlanTools(run: Running): AgentTool[] {
     name: PLAN_TOOL_NAMES.enter,
     label: "Enter Plan Mode",
     description:
-      "Switch this session into Plan mode: read-only research, write the implementation plan to the session plan file via plan_write, then request user approval with plan_exit. Must be the only tool call in your message.",
+      "Switch this session into Plan mode: research read-only, write the implementation plan to the session plan file via plan_write, then request user approval with plan_exit. Must be the only tool call in your message. " +
+      "Use it before an implementation worth agreeing on first: the change spans several files, several designs would satisfy the request, the request is still ambiguous, or the work would be expensive to redo. " +
+      "Skip it for a small change that is already specified, for a question or a search rather than an implementation, and when the user has already given the exact steps. " +
+      "In Plan mode project files cannot change: explore, settle the open questions, then write the plan and ask for approval. " +
+      "If the task is genuinely ambiguous, prefer planning over starting work: an approved plan is cheaper than redoing it.",
     parameters: obj({}),
     execute: async () => {
       applyMode(run, "plan");
