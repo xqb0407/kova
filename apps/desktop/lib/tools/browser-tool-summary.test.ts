@@ -4,8 +4,18 @@ import { browserToolLabel, browserToolSummary } from "./browser-tool-summary";
 describe("browserToolLabel", () => {
   test("已知动作走中文标签，未知 browser_* 只留后缀", () => {
     expect(browserToolLabel("browser_navigate")).toBe("打开网页");
-    expect(browserToolLabel("browser_new_action")).toBe("new_action");
+    expect(browserToolLabel("browser_new_action")).toBe("new action");
     expect(browserToolLabel("browser_")).toBe("浏览器操作");
+  });
+
+  test("标签页那几个工具都有中文标签（曾经露出 open_tab 原始名）", () => {
+    expect(browserToolLabel("browser_tabs")).toBe("标签页列表");
+    expect(browserToolLabel("browser_open_tab")).toBe("打开标签页");
+    expect(browserToolLabel("browser_close_tab")).toBe("关闭标签页");
+    expect(browserToolLabel("browser_focus_tab")).toBe("切换标签页");
+    expect(browserToolLabel("browser_console")).toBe("控制台日志");
+    expect(browserToolLabel("browser_network")).toBe("网络请求");
+    expect(browserToolLabel("browser_fill_login")).toBe("填写登录");
   });
 });
 
