@@ -2,7 +2,8 @@
 
 import { type FC, useEffect, useMemo, useState } from "react";
 import { useAuiState } from "@assistant-ui/react";
-import { GlobeIcon, ImageIcon } from "lucide-react";
+import { GlobeIcon, ZoomInIcon } from "lucide-react";
+import { ImageQuickLook } from "@/components/assistant-ui/elements/image-quick-look";
 import { focusPanelTab } from "@/lib/panels/panel-tabs";
 import {
   packTurnSlot,
@@ -12,9 +13,9 @@ import {
 import { useRunCheckpoints } from "@/lib/pi/pi-checkpoints";
 import { useMainSessionId } from "@/lib/pi/pi-interaction-session";
 import { loadTurnShotImage, useTurnShots } from "@/lib/pi/pi-turn-shots";
+import { formatTurnShotUrl } from "@/lib/ui/turn-shot-url";
 import { getLiveTurnId } from "@/lib/pi/pi-runtime/pi-client-base";
 import { usePanelCwd } from "@/lib/workspace/use-panel-cwd";
-import { cn } from "@/lib/utils";
 
 /**
  * 浏览器轮尾截图卡：本轮驱动过内置浏览器的已结算轮，轮末对激活标签补拍的
@@ -84,7 +85,7 @@ export const TurnShotCard: FC = () => {
   const pairingTurnId = entryTurnId ?? (isLastAssistant ? getLiveTurnId(threadId) : null);
   const shot = pairingTurnId ? (shots.get(pairingTurnId) ?? undefined) : undefined;
   const [dataUrl, setDataUrl] = useState<string | null>(null);
-  const [expanded, setExpanded] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
   useEffect(() => {
     let cancelled = false;
     setDataUrl(null);
@@ -105,51 +106,65 @@ export const TurnShotCard: FC = () => {
   }
   const openInBrowser = () => {
     if (!shot.url || !cwd) return;
-    focusPanelTab("browser", { url: shot.url, title: shot.url });
+    focusPanelTab("browser", {
+      url: shot.url,
+      title: formatTurnShotUrl(shot.url) || shot.url,
+    });
     window.dispatchEvent(new Event("agent-panel:open"));
   };
   return (
+    /* 卡就是图：不加标题条（标题与地址条都在重复图本身的信息，地址条又是
+       点图之外的第二条同义入口）。预览取消息列宽的一半，图区固定 16:9 横向
+       矩形；点图看大图，点角标去右侧浏览器面板看真实页面。 */
     <div
       data-slot="aui_turn-shot-card"
-      className="bg-card border-border/60 overflow-hidden rounded-xl border"
+      className="bg-card border-border/60 group relative w-1/2 min-w-[220px] max-w-[560px] overflow-hidden rounded-xl border"
     >
-      <div className="text-muted-foreground flex h-9 items-center gap-2 px-2.5">
-        <ImageIcon className="size-3.5 shrink-0" />
-        <span className="min-w-0 truncate text-xs">浏览器 · 本轮最终状态</span>
-        {shot.url ? (
+      {dataUrl ? (
+        <>
+          {/* 点图看大图：与工具产图、附件共用 image-quick-look.tsx。
+              图区固定 16:9 横向矩形：整张按 contain 缩进框内（竖长源图两侧留白，
+              不裁内容）；要看整页原尺寸点图进大图预览。 */}
           <button
             type="button"
-            onClick={openInBrowser}
-            className="hover:bg-muted hover:text-foreground ml-auto flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-xs transition-colors"
-            aria-label="在浏览器中打开"
-            title="在浏览器中打开"
+            onClick={() => setPreviewOpen(true)}
+            className="group/shot relative block aspect-video w-full cursor-zoom-in overflow-hidden"
+            title="点击查看大图"
+            aria-label="查看大图"
           >
-            <GlobeIcon className="size-3" />
-            <span className="max-w-48 truncate">{shot.url}</span>
+            <img
+              src={dataUrl}
+              alt="本轮浏览器最终状态"
+              className="block h-full w-full object-contain"
+            />
+            <span className="absolute right-1.5 bottom-1.5 inline-flex items-center gap-1 rounded-md bg-black/55 px-1.5 py-0.5 font-mono text-2xs text-white opacity-0 transition-opacity group-hover/shot:opacity-100">
+              <ZoomInIcon className="size-3" />
+              放大
+            </span>
           </button>
-        ) : null}
-      </div>
-      <button
-        type="button"
-        onClick={() => setExpanded((prev) => !prev)}
-        className={cn(
-          "bg-muted/30 block w-full cursor-zoom-in border-border/60 border-t",
-          !dataUrl && "h-16 animate-pulse",
-        )}
-        aria-label={expanded ? "收起截图" : "展开截图"}
-        title={expanded ? "收起截图" : "展开截图"}
-      >
-        {dataUrl ? (
-          <img
+          {/* 页面本体在右侧浏览器面板：单独一个角标，不与「放大」混在一起 */}
+          {shot.url ? (
+            <button
+              type="button"
+              onClick={openInBrowser}
+              className="absolute bottom-1.5 left-1.5 rounded-md bg-black/55 p-1 text-white opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
+              title="在浏览器面板中打开"
+              aria-label={`在浏览器面板中打开 ${shot.url}`}
+            >
+              <GlobeIcon className="size-3.5" />
+            </button>
+          ) : null}
+          <ImageQuickLook
+            open={previewOpen}
+            onOpenChange={setPreviewOpen}
             src={dataUrl}
             alt="本轮浏览器最终状态"
-            className={cn(
-              "w-full object-contain object-top transition-[max-height] duration-200",
-              expanded ? "max-h-[560px]" : "max-h-[220px]",
-            )}
+            downloadName={shot.ref.split("/").pop()}
           />
-        ) : null}
-      </button>
+        </>
+      ) : (
+        <div className="bg-muted/30 h-40 w-full animate-pulse" />
+      )}
     </div>
   );
 };
