@@ -19,6 +19,7 @@
 // 见 thread-viewport.tsx），补滚会与它打架。
 
 import { useAuiState } from "@assistant-ui/react";
+import { noteFoldWrite } from "@/lib/ui/fold-jitter-probe";
 import { useEffect } from "react";
 import { noteRender, noteSpanAccum } from "@/components/debug/perf-store";
 
@@ -105,6 +106,7 @@ export const TopAnchorKeeper = () => {
         viewport.getBoundingClientRect().top;
       if (delta <= TOLERANCE_PX) return;
       span("顶锚点兜底-写", () => {
+        noteFoldWrite("pin");
         viewport.scrollTo({
           top: viewport.scrollTop + delta,
           behavior: "smooth",
