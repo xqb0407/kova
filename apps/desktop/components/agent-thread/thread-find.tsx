@@ -40,6 +40,7 @@ import {
   type FC,
 } from "react";
 import { yieldViewportScroll } from "./viewport-scroll-manager";
+import { noteFoldWrite } from "@/lib/ui/fold-jitter-probe";
 
 const VIEWPORT_SELECTOR = '[data-slot="aui_thread-viewport"]';
 const HIGHLIGHT_NAME = "thread-find";
@@ -341,6 +342,7 @@ export function highlightMessageBySeq(seq: number, query: string): boolean {
   yieldViewportScroll();
   const viewportRect = viewport.getBoundingClientRect();
   const targetRect = target.getBoundingClientRect();
+  noteFoldWrite("user");
   viewport.scrollTo({
     top: Math.max(0, viewport.scrollTop + targetRect.top - viewportRect.top - 16),
     behavior: "smooth",
@@ -472,6 +474,7 @@ export const ThreadFind: FC = () => {
       setActive(index);
       const viewportRect = viewport.getBoundingClientRect();
       const targetRect = target.getBoundingClientRect();
+      noteFoldWrite("user");
       viewport.scrollTo({
         top: Math.max(
           0,

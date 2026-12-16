@@ -4,6 +4,8 @@ import {
   clampFor,
   clampForViewport,
   layoutOffsetTop,
+  publishTopAnchorClamp,
+  readTopAnchorClamp,
   topAnchorScrollTop,
 } from "./top-anchor-target";
 
@@ -72,5 +74,34 @@ describe("topAnchorScrollTop（目标滚动位置）", () => {
     (tall as unknown as { offsetHeight: number }).offsetHeight = 900;
     // 900 > 892 → 保留 540 → 目标 = 50 + (900 - 540) = 410
     expect(topAnchorScrollTop(viewport, tall)).toBe(410);
+  });
+
+  it("传入框架登记的那份 clamp 时用它，不传才按当前视口现算", () => {
+    const footer = { offsetHeight: 100 } as HTMLElement;
+    const viewport = {
+      clientHeight: 1000,
+      offsetTop: 0,
+      offsetParent: null,
+      querySelector: () => footer,
+    } as unknown as HTMLElement;
+
+    const tall = fakeEl(50, viewport);
+    (tall as unknown as { offsetHeight: number }).offsetHeight = 900;
+
+    // 现算：可用高度 900 → tallerThan 892、visibleHeight 540 → 目标 410
+    expect(topAnchorScrollTop(viewport, tall)).toBe(410);
+
+    // 登记另一份 clamp（visibleHeight 更小）→ 目标更靠下（50 + 700）
+    publishTopAnchorClamp({ tallerThan: 892, visibleHeight: 200 });
+    expect(readTopAnchorClamp()).toEqual({
+      tallerThan: 892,
+      visibleHeight: 200,
+    });
+    expect(topAnchorScrollTop(viewport, tall, readTopAnchorClamp())).toBe(750);
+
+    // 没登记（或传 null）→ 回落到现算
+    expect(topAnchorScrollTop(viewport, tall, null)).toBe(410);
+    publishTopAnchorClamp(null);
+    expect(readTopAnchorClamp()).toBeNull();
   });
 });
