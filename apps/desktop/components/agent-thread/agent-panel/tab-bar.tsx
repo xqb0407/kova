@@ -50,7 +50,13 @@ import { usePluginPanels } from "@/lib/plugins/plugin-panels";
 import { useSubagentRun } from "@/lib/subagent/subagent-runs";
 import { useSubagentAvatar } from "@/lib/subagent/subagents";
 import { SubagentAvatar } from "@/components/custom-ui/subagent-avatar";
-import { TAB_META, tabTitle, useVisiblePanelTabTypes } from "./tab-registry";
+import {
+  TAB_META,
+  tabLabel,
+  tabTitle,
+  useVisiblePanelTabTypes,
+} from "./tab-registry";
+import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 // 与 ui/tabs 指示器同款的 no-overshoot spring（beui 参考曲线）。
@@ -96,6 +102,7 @@ const TabChip: FC<{
   count: number;
   pillLayoutId: string;
 }> = ({ tab, active, index, count, pillLayoutId }) => {
+  const t = useT();
   const meta = TAB_META[tab.type];
   const Icon = meta.icon;
   const reduce = useReducedMotion();
@@ -106,7 +113,7 @@ const TabChip: FC<{
           <div
             role="button"
             tabIndex={0}
-            title={tabTitle(tab)}
+            title={tabTitle(tab, t)}
             onClick={() => setActivePanelTab(tab.id)}
             onContextMenu={() => setActivePanelTab(tab.id)}
             onMouseDown={(e) => {
@@ -150,7 +157,7 @@ const TabChip: FC<{
                 tab.preview && "italic",
               )}
             >
-              {tabTitle(tab)}
+              {tabTitle(tab, t)}
             </span>
             <button
               type="button"
@@ -205,6 +212,7 @@ const TabChip: FC<{
  * TabBar 与空态顶栏共用——零标签时也有开标签/插件面板的入口。
  */
 export const NewTabMenu: FC = () => {
+  const t = useT();
   const types = useVisiblePanelTabTypes();
   const { panels } = usePluginPanels();
   // 辅助会话找回：当前父会话的隐藏子会话清单（标签被关掉后从这里重开）
@@ -264,7 +272,7 @@ export const NewTabMenu: FC = () => {
                 }
               >
                 <Icon className="text-muted-foreground size-3.5 shrink-0" />
-                <span>{meta.label}</span>
+                <span>{tabLabel(type, t)}</span>
               </DropdownMenuItem>
             );
           })}
@@ -348,6 +356,7 @@ export const TabBar: FC<{
   /** 右缘动作（收起入口 + 窗口控件） */
   actions?: ReactNode;
 }> = ({ tabs, activeId, actions }) => {
+  const t = useT();
   const pillLayoutId = useId();
   return (
     <div
@@ -375,15 +384,15 @@ export const TabBar: FC<{
                 暂无标签
               </div>
             ) : (
-              tabs.map((t) => {
-                const Icon = TAB_META[t.type].icon;
+              tabs.map((tab) => {
+                const Icon = TAB_META[tab.type].icon;
                 return (
                   <DropdownMenuItem
-                    key={t.id}
-                    onClick={() => setActivePanelTab(t.id)}
+                    key={tab.id}
+                    onClick={() => setActivePanelTab(tab.id)}
                   >
                     <Icon className="text-muted-foreground size-3.5 shrink-0" />
-                    <span className="truncate">{tabTitle(t)}</span>
+                    <span className="truncate">{tabTitle(tab, t)}</span>
                   </DropdownMenuItem>
                 );
               })

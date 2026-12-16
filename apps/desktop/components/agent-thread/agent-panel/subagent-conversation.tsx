@@ -117,13 +117,14 @@ const ToolGroupView: FC<{ tools: SubagentToolBlock[] }> = ({ tools }) => {
   const label = single
     ? `${meta?.label ?? single} · ${tools.length}`
     : `${tools.length} 个工具调用`;
+  const running = tools.some((t) => !t.done);
   return (
-    <ToolGroupRoot variant="ghost">
+    <ToolGroupRoot variant="ghost" live={running}>
       <ToolGroupTrigger
         count={tools.length}
         label={label}
         icon={<Icon className="size-4 shrink-0" />}
-        active={tools.some((t) => !t.done)}
+        active={running}
       />
       <ToolGroupContent>
         {tools.map((t) => (
@@ -216,7 +217,7 @@ const CollapsibleBubbleContent: FC<{ children: ReactNode }> = ({
   const [contentHeight, setContentHeight] = useState(0);
   const [isLong, setIsLong] = useState(false);
   // 与主会话同款：开合期间守住面板阅读位置，别让折叠高度把内容推上推下。
-  const lockScroll = useScrollLock(contentRef, BUBBLE_FOLD_ANIMATION_MS);
+  const lockScroll = useScrollLock(contentRef, BUBBLE_FOLD_ANIMATION_MS, "子智能体气泡");
   const allowToggle = useFoldToggleGuard(BUBBLE_FOLD_ANIMATION_MS);
 
   useEffect(() => {
@@ -523,6 +524,7 @@ const SegmentSummary: FC<{
           aria-hidden
         />
       </button>
+      {/* 与主会话同款的分隔线：线保留，扫光动画已去掉。 */}
       <TurnRule running={running} />
     </div>
   );
@@ -534,7 +536,7 @@ const SegmentProcess: FC<{ collapsed: boolean; children: ReactNode }> = ({
   children,
 }) => {
   const rootRef = useRef<HTMLDivElement>(null);
-  const lockScroll = useScrollLock(rootRef, PROCESS_ANIMATION_MS);
+  const lockScroll = useScrollLock(rootRef, PROCESS_ANIMATION_MS, "子智能体过程");
   const prevCollapsed = useRef(collapsed);
   useLayoutEffect(() => {
     if (prevCollapsed.current === collapsed) return;

@@ -34,7 +34,9 @@ export const SUBAGENT_TOOL_META: Record<string, SubagentToolMeta> = {
   WebSearch: { label: "网络搜索", icon: SearchIcon },
   WebFetch: { label: "抓取网页", icon: GlobeIcon },
   use_skill: { label: "调用技能", icon: BookOpenIcon },
-  todo: { label: "任务清单", icon: ClipboardListIcon },
+  // 任务清单：模型面工具是 TodoWrite（全量替换）+ TodoRead（读取）
+  TodoWrite: { label: "更新清单", icon: ClipboardListIcon },
+  TodoRead: { label: "读取清单", icon: ClipboardListIcon },
   memory_write: { label: "记忆写入", icon: PencilLineIcon },
   memory_read: { label: "记忆读取", icon: DatabaseIcon },
   memory_search: { label: "记忆检索", icon: SearchCheckIcon },

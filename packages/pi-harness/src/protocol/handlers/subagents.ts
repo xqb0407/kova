@@ -3,6 +3,7 @@
  * 定义三层发现与落盘在 subagent/subagent-definitions.ts，重载在 sessions。
  */
 import { send } from "../stream";
+import { logAt } from "../../log";
 import { scopedCwd, scopedProjectId } from "./workspace-cwd";
 import { reloadSubagents } from "../../sessions/sessions";
 import {
@@ -66,12 +67,25 @@ export const handlers: Record<string, CommandHandler> = {
       const d = (msg.definition ?? {}) as Record<string, unknown>;
       // 工具名归一走 canonicalToolName（解析器同一条路）：WebFetch 是 CamelCase
       // 注册名，无条件 toLowerCase 会让它永远匹配不上会话工具表
+      const declaredTools = Array.isArray(d.tools)
+        ? d.tools.map((t) => String(t))
+        : [];
+      // 声明了但不在 GRANTABLE_TOOLS 的工具（旧版 todo 等）不下发：
+      // 子代理只拿被显式授予的能力，父线程的计划不在其中。留一条诊断，
+      // 让用户知道声明被丢了（静默丢弃会让人以为「声明了但没生效」）。
+      const droppedTools = declaredTools.filter((t) => !canonicalToolName(t));
+      if (droppedTools.length) {
+        logAt(
+          "event",
+          `subagents: drop ungranted tools from definition "${String(d.name ?? "")}": ${droppedTools.join(", ")}`,
+        );
+      }
       draft = {
         name: String(d.name ?? ""),
         description: String(d.description ?? ""),
-        tools: Array.isArray(d.tools)
-          ? (d.tools.map((t) => canonicalToolName(String(t))).filter((t): t is string => !!t))
-          : [],
+        tools: declaredTools
+          .map((t) => canonicalToolName(t))
+          .filter((t): t is string => !!t),
         prompt: String(d.prompt ?? ""),
         ...(typeof d.maxTurns === "number" ? { maxTurns: d.maxTurns } : {}),
         ...(typeof d.model === "string" && d.model.trim() ? { model: d.model.trim() } : {}),

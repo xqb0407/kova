@@ -159,9 +159,9 @@ export const GRANTABLE_TOOLS: readonly string[] = [
   // 网络（http-tools.ts）
   "WebFetch",
   "WebSearch",
-  // 能力授予目标（skill-use-tool.ts / todo-state.ts）
+  // 能力授予目标（skill-use-tool.ts）
+  // todo 刻意不在表内：计划是父会话的权威状态，子代理不许改父线程的计划。
   "use_skill",
-  "todo",
 ];
 
 /** 声明名（大小写不敏感）→ 规范注册名；不在表内返回 undefined */

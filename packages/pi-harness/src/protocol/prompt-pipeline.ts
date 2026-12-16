@@ -42,7 +42,6 @@ import {
   emptyTurnPlan,
   getCapabilityRegistry,
   reminderMessages,
-  renderReminders,
   type TurnSnapshot,
 } from "../agent/assembly";
 import {
@@ -1182,6 +1181,14 @@ async function runTurnBody(
     queuePromptUpdates(run, [{ key: "environment-date", text: environmentTurnLine() }]);
     run.lastEnvDate = today;
   }
+  // 恢复会话时的任务清单：投递一次就够（之后由 TodoWrite/TodoRead 保持同步）。
+  // 必须排在这里：上一行的 syncRunPrompt 会整体重写首条 system 并清空队列。
+  if (run.pendingTodoInjection) {
+    queuePromptUpdates(run, [
+      { key: "todo-state", text: run.pendingTodoInjection },
+    ]);
+    run.pendingTodoInjection = undefined;
+  }
   const promptUpdateTexts = drainPromptUpdates(run).map((update) =>
     renderPromptUpdate(update.key, update.text),
   );
@@ -1564,7 +1571,11 @@ async function runTurnBody(
     persistPromptOnStop = false,
   ) => {
     await runStep(text, images, updates, persistPromptOnStop);
-    await recoverOverflow(() => runStep(text, images));
+    // 溢出重跑要带上同一批前置更新：压缩成功时历史被整段换成摘要，前置更新
+    // （日期/技能段/恢复时的任务清单/能力提醒）会被一起折掉；不带重发的话，
+    // 这些「一次性」内容就永远到不了模型面前（提醒更是装配即消费，丢了要
+    // 再等一个阈值才重来）。
+    await recoverOverflow(() => runStep(text, images, updates));
     await recoverStreamBreak();
   };
 
@@ -1618,7 +1629,6 @@ async function runTurnBody(
           taskInstructions,
           turnCapabilities.userPrefix,
           basePromptText,
-          renderReminders(turnCapabilities.reminders),
         ]
           .filter(Boolean)
           .join("\n\n");
@@ -1648,10 +1658,17 @@ async function runTurnBody(
       return;
     }
     beginHostTurnEvents(run);
+    // 能力提醒走前置消息而不是拼进用户文本：带哨兵前缀，UI 投影按前缀隐藏，
+    // 用户气泡里不会出现系统自己说的话（拼进用户文本时它会跟着气泡一起显示）。
+    const leadingUpdates = [
+      ...promptUpdateTexts,
+      ...turnCapabilities.reminders.map((reminder) => reminder.text),
+      ...(sessionStartContext ? [sessionStartContext] : []),
+    ];
     await runStepWithRecovery(
       promptText,
       promptAttachments.images,
-      sessionStartContext ? [...promptUpdateTexts, sessionStartContext] : promptUpdateTexts,
+      leadingUpdates,
       true,
     );
     // 整轮循环：委派收敛 → Stop 钩子（block 可要求继续）→ 直到自然结束。

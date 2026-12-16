@@ -43,7 +43,11 @@ import {
 import { applyAskNeedsWorkChunk } from "@/lib/pi/pi-ask-needs-work";
 import { updateMcpTaskProgress } from "@/lib/pi/pi-mcp-tasks";
 import { applyPlanningChunk } from "@/lib/pi/pi-session-mode";
-import { applyTodoChunk, fetchTodoState } from "@/lib/pi/pi-todo";
+import {
+  applyTodoChunk,
+  fetchTodoState,
+  normalizeTodoPayload,
+} from "@/lib/pi/pi-todo";
 import { applyGoalChunk, fetchGoalState } from "@/lib/pi/pi-goal";
 import { applyRetryChunk, clearRetryState } from "@/lib/pi/pi-retry-state";
 import { refreshContextMirror } from "@/lib/pi/pi-context";
@@ -74,7 +78,12 @@ import {
   piSessionWorktreeMap,
   piSessionWorktreeIdMap,
 } from "@/lib/pi/pi-thread-adapter";
+import { taskWorkspaceSessionDir } from "@/lib/workspace/task-workspace";
 import { pruneRunCheckpoints } from "@/lib/pi/pi-checkpoints";
+import {
+  pruneTurnShots,
+  recordTurnShot,
+} from "@/lib/pi/pi-turn-shots";
 import {
   TurnCheckpointTracker,
   type TurnCheckpointObserver,
@@ -103,6 +112,22 @@ import type {
   PiThreadMetadata,
   PiThreadSnapshot,
 } from "./types";
+
+/**
+ * 活跃轮 turnId 的模块级台账（sessionId → 最近 prompt requestId，与
+ * DesktopPiClient.sessionTurn 同步维护）：产物卡/轮尾截图卡在检查点条目缺失时
+ * （非 git 工作区、快照链竞态导致 settle 没落条目）按它给**活跃轮**配对
+ * 所有权清单（checkpoint_status）与轮尾截图。历史轮没有活跃映射，只能靠
+ * 检查点条目（pi-checkpoints）——两条路互补，见 artifact-card / turn-shot-card。
+ */
+const liveTurnIds = new Map<string, string>();
+
+/** 该会话最近发起的 prompt requestId；无活跃映射（历史轮/会话已删）返回 null */
+export function getLiveTurnId(threadId: string | null | undefined): string | null {
+  if (!threadId) return null;
+  return liveTurnIds.get(threadId) ?? null;
+}
+
 
 /** thread_snapshot 应答载荷 */
 type SnapshotReply = { type: "thread_snapshot"; snapshot: PiThreadSnapshot };
@@ -358,6 +383,10 @@ export class PiClientBase implements PiClient {
       new TurnCheckpointTracker({
         fetchSnapshot: (sessionId) =>
           this.fetchSnapshot(sessionId).catch(() => undefined),
+        // 无目录会话的任务目录兜底：与 usePanelCwd 第三级同源，保证 settle 的
+        // ownership 查询 cwd 与 sidecar manifest cwd（taskSessionCwd）一致
+        resolveTaskSessionCwd: (sessionId) =>
+          taskWorkspaceSessionDir(sessionId),
       });
   }
 
@@ -789,7 +818,8 @@ export class PiClientBase implements PiClient {
       raw.includes('"data-retry"') ||
       raw.includes('"data-panelOpen"') ||
       raw.includes('"data-pluginOpen"') ||
-      raw.includes('"data-mcpTask"');
+      raw.includes('"data-mcpTask"') ||
+      raw.includes('"data-turnShot"');
     if (
       !looksEvent &&
       !looksBypass &&
@@ -816,7 +846,23 @@ export class PiClientBase implements PiClient {
         if (body.type === "agent_start" || body.type === "agent_end") {
           if (this.listeners.has(sid) || this.lastPrompts.has(sid)) {
             if (body.type === "agent_start") {
-              this.checkpoints.begin(sid, this.sessionTurn.get(sid) ?? null);
+              // turnId 以帧内 sidecar 权威值为准（= 本轮 prompt requestId）：
+              // 本实例的 sessionTurn 只记录「经我发起」的 prompt，多窗口/HMR
+              // 残留实例会停在旧轮——拿旧 turnId 查所有权会把旧轮的文件挂到
+              // 新轮卡上（产物卡/检查点卡串轮，实测 148/154/167 轮全带旧轮
+              // turnId）。帧内缺 turnId（旧 sidecar）才回落本实例台账。
+              const wireTurnId =
+                typeof body.turnId === "string" && body.turnId.length > 0
+                  ? body.turnId
+                  : null;
+              if (wireTurnId) {
+                this.sessionTurn.set(sid, wireTurnId);
+                liveTurnIds.set(sid, wireTurnId);
+              }
+              this.checkpoints.begin(
+                sid,
+                wireTurnId ?? this.sessionTurn.get(sid) ?? null,
+              );
               // 排队项派发即见：引擎派发在 agent.prompt 落转录之后，
               // agent_start 拉一次快照把排队 user 消息补进列表（否则要
               // 等本轮 finish 帧才可见）；顺带自愈运行起点前的转录漂移
@@ -877,7 +923,10 @@ export class PiClientBase implements PiClient {
         return;
       }
       if (chunkData?.type === "data-todo") {
-        applyTodoChunk(sid, chunkData.data);
+        // 结构校验放在拦截口：外层形状不对整帧丢弃，任务项缺 priority 按
+        // medium 归一、写了非法 priority 的整项丢弃（归一幂等，store 侧
+        // 再校验一次不冲突）
+        applyTodoChunk(sid, normalizeTodoPayload(chunkData.data));
         return;
       }
       // ---- 目标状态（goal 档常驻条）：同为 per-thread store 直更
@@ -890,6 +939,44 @@ export class PiClientBase implements PiClient {
       // 老版 sidecar 的 data-retry 行没有 sessionId，键不了桶也不能乱挂
       if (chunkData?.type === "data-retry") {
         if (sid) applyRetryChunk(sid, chunkData.data);
+        return;
+      }
+      // ---- 轮尾截图（浏览器轮尾截图卡）：行带 sessionId 盖章，无章行丢弃。
+      // turnId 缺失（老 sidecar）也无法与轮次配对，同样丢弃；字节不在帧里，
+      // 卡片挂载时经 turn_shot_read 按需取回（pi-turn-shots.ts）
+      if (chunkData?.type === "data-turnShot") {
+        const d = chunkData.data as
+          | {
+              turnId?: unknown;
+              ref?: unknown;
+              mimeType?: unknown;
+              bytes?: unknown;
+              width?: unknown;
+              height?: unknown;
+              url?: unknown;
+            }
+          | undefined;
+        if (
+          sid &&
+          d &&
+          typeof d.turnId === "string" &&
+          d.turnId.length > 0 &&
+          typeof d.ref === "string" &&
+          d.ref.length > 0 &&
+          typeof d.mimeType === "string" &&
+          d.mimeType.length > 0
+        ) {
+          recordTurnShot(sid, {
+            turnId: d.turnId,
+            ref: d.ref,
+            mimeType: d.mimeType,
+            ...(typeof d.bytes === "number" ? { bytes: d.bytes } : {}),
+            ...(typeof d.width === "number" ? { width: d.width } : {}),
+            ...(typeof d.height === "number" ? { height: d.height } : {}),
+            ...(typeof d.url === "string" && d.url ? { url: d.url } : {}),
+            capturedAt: Date.now(),
+          });
+        }
         return;
       }
     }
@@ -1167,6 +1254,8 @@ export class PiClientBase implements PiClient {
     // 检查点持久层 GC：清掉已归档太久的会话卡片，避免 localStorage 随会话数
     // 无限增长（只动归档超期项；副屏/列表外会话保守保留）
     pruneRunCheckpoints(sessionsRes.sessions);
+    // 轮尾截图台账 GC 同规（台账只有 ref，条目极小，但仍随归档清理）
+    pruneTurnShots(sessionsRes.sessions);
     const running = new Set(runningRes.sessionIds);
     return sessionsRes.sessions.map((s) => ({
       id: s.sessionId,
@@ -1271,6 +1360,7 @@ export class PiClientBase implements PiClient {
     // 运行中发送 = followUp（sidecar 自动排队）；steer 显式并入当前轮
     this.inflight.set(requestId, threadId);
     this.sessionTurn.set(threadId, requestId);
+    liveTurnIds.set(threadId, requestId);
     // 过程性状态信号（不在 AGENT_EVENT_REGISTRY，不触发弹窗/提示音/webhook）：
     // 桌宠等氛围消费者据此进入"工作中"态
     emitAgentEvent("agent.turn.started", { threadId });
@@ -1494,6 +1584,7 @@ export class PiClientBase implements PiClient {
     // lastPrompts 与 inflight 不在其作用域——会话没了就一并摘
     this.lastPrompts.delete(threadId);
     this.sessionTurn.delete(threadId);
+    liveTurnIds.delete(threadId);
     this.queuedIds.delete(threadId);
     for (const key of this.autoResumedRuns) {
       if (key.startsWith(`${threadId}:`)) this.autoResumedRuns.delete(key);

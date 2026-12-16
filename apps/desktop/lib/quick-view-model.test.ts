@@ -13,14 +13,14 @@ import {
 const task = (over: Partial<TodoTask> & { id: number }): TodoTask => ({
   subject: `任务 ${over.id}`,
   status: "pending",
+  priority: "medium",
   ...over,
 });
 
 describe("todoRows", () => {
-  test("deleted 墓碑剔除，状态与文案按面板口径映射", () => {
+  test("状态与文案按面板口径映射", () => {
     const rows = todoRows([
       task({ id: 1, status: "completed" }),
-      task({ id: 2, status: "deleted" }),
       task({ id: 3, status: "in_progress", subject: "重构页面", activeForm: "正在重构页面" }),
       task({ id: 4, status: "pending" }),
     ]);
@@ -29,6 +29,15 @@ describe("todoRows", () => {
       [3, "正在重构页面", "active"],
       [4, "任务 4", "pending"],
     ]);
+  });
+
+  test("优先级随行透出（旧载荷缺省 medium）", () => {
+    const rows = todoRows([
+      task({ id: 1, priority: "high" }),
+      task({ id: 2, priority: "low" }),
+      task({ id: 3 }),
+    ]);
+    expect(rows.map((r) => r.priority)).toEqual(["high", "low", "medium"]);
   });
 
   test("activeForm 缺省回落 subject；快照原序保留（不按状态重排）", () => {

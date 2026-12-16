@@ -41,7 +41,8 @@ describe("tool profile 的工具面收敛", () => {
       "edit",
       "glob",
       "grep",
-      "todo",
+      "TodoWrite",
+      "TodoRead",
       "WebFetch",
     ]) {
       expect(names).toContain(kept);

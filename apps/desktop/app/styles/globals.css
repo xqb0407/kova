@@ -298,65 +298,6 @@
   }
 }
 
-/* 轮次摘要行下方的运行指示线（components/agent-thread/turn-parts.tsx 的
-   TurnRule）：1px 细线 + 2s 周期的扫光，只在轮次运行中出现；结束态不再画线
-   （没有文案依附的静态细线会被误读成孤立横线）。
-   Windows 适配：动效只用 background + transform，不用 mask / filter——细线
-   被合进独立图层后，高 DPI 下容易发虚（同 shimmer 的 mask 教训）；颜色不用
-   color-mix(var())，后者构建期可能被展平成不透明色。扫光两端由渐变自身淡出，
-   不需要遮罩。 */
-.aui-turn-rule-track {
-  background: var(--border);
-  opacity: 0.6;
-}
-.aui-turn-rule-comet {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 0;
-  width: 30%;
-  background-image: linear-gradient(
-    90deg,
-    transparent 0%,
-    currentColor 18%,
-    currentColor 82%,
-    transparent 100%
-  );
-  color: var(--foreground);
-  opacity: 0.6;
-  animation: turn-rule-sweep 2s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
-  will-change: transform;
-}
-@keyframes turn-rule-sweep {
-  0% {
-    transform: translateX(-115%);
-  }
-  /* 100% 必须让 30% 宽的元素完全越过右端（≥333%），否则收尾会残留一截
-     在右边、循环重开时"啪"地消失 */
-  100% {
-    transform: translateX(340%);
-  }
-}
-/* 减弱动效：不扫光，只留 1px 静态线 */
-@media (prefers-reduced-motion: reduce) {
-  .aui-turn-rule-comet {
-    display: none;
-  }
-}
-/* Windows 高对比度：背景色会被系统强制成 Canvas（线就消失了），显式退回
-   CanvasText；扫光用 Highlight */
-@media (forced-colors: active) {
-  .aui-turn-rule-track {
-    background: CanvasText;
-    opacity: 0.45;
-  }
-  .aui-turn-rule-comet {
-    background-image: none;
-    background-color: Highlight;
-    opacity: 1;
-  }
-}
-
 :root {
   --page-width: 80rem;
   --radius: 0.625rem;
@@ -943,8 +884,8 @@ html[data-wallpaper] [data-chat-card] {
    屏内内容向下推，原生补偿逐帧写 scrollTop「保持锚点视觉不动」，而
    useScrollLock 逐帧把位置钉回动画开始值——两个写源同帧对打，观感是整个消息
    框上下抖（与是否流式无关，管理器让位也拦不住它，因为写入方是浏览器自己）。
-   本视口的滚动位置全部由自有体系拥有：框架 turn 锚定 + ViewportScrollManager
-   （钉顶/贴尾）+ 动画锁钉位，原生锚定介入只会添乱；同口径先例见
+   本视口的滚动位置全部由自有体系拥有：ViewportScrollManager（贴尾）+ 框架的
+   一次性落底（初始化 / 发送后跳底）+ 动画锁钉位，原生锚定介入只会添乱；同口径先例见
    custom-ui/message-scroller 的 [overflow-anchor:none]。320px 屏外占位的
    尺寸突变同样会诱发它反复校正（manager 头注点名过的跳变源）。 */
 [data-slot="aui_thread-viewport"] {

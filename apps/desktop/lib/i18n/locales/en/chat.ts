@@ -104,8 +104,9 @@ export const enChat: typeof zhChat = {
   message: {
     connecting: "Connecting...",
     waitingReply: "Waiting for reply {seconds}s...",
-    thinkingLabel: "Thinking",
-    thinkingDuration: "Thought for {seconds}s",
+    thinkingLive: "Thinking",
+    thinkingDone: "Thought",
+    thinkingDoneDuration: "Thought for {seconds}s",
     retry: "Retry",
     turnInterrupted: "This turn was interrupted by an error",
     turnStopped: "Response stopped by you.",
@@ -121,9 +122,18 @@ export const enChat: typeof zhChat = {
     exportMarkdown: "Export as Markdown",
     steeredNote: "Merged into the current reply",
   },
+  /** Task list (the projection of TodoWrite/TodoRead) */
+  todo: {
+    priority: {
+      high: "High priority",
+      medium: "Medium priority",
+      low: "Low priority",
+    },
+  },
   toolGroup: {
     // Dual-state labels (aligned with ZCode's summaryGroup): running turns use
     // bare verbs, completed turns switch to the past-tense variants below.
+    workThink: "Thinking {count} times",
     workInspect: "Reviewing {count} items",
     workTerminal: "Running {count} commands",
     workCode: "Running {count} code blocks",
@@ -132,6 +142,7 @@ export const enChat: typeof zhChat = {
     workSkill: "Loading {count} skills",
     workOpen: "Opening {count} files",
     workOther: "Calling {count} other tools",
+    workThinkDone: "Thought {count} times",
     workInspectDone: "Reviewed {count} items",
     workTerminalDone: "Ran {count} commands",
     workCodeDone: "Ran {count} code blocks",
@@ -141,6 +152,15 @@ export const enChat: typeof zhChat = {
     workOpenDone: "Opened {count} files",
     workOtherDone: "Called {count} other tools",
     workJoin: ", ",
+  },
+  /** Row status words: same verbs as the group headers (Ran / Read / Done) */
+  toolStatus: {
+    terminal: { running: "Running", done: "Ran", failed: "Run failed" },
+    read: { running: "Reading", done: "Read", failed: "Read failed" },
+    write: { running: "Writing", done: "Done", failed: "Write failed" },
+    failed: "Failed",
+    readInstruction: "Read instructions",
+    instructionFile: "Instruction file · {path}",
   },
   greeting: {
     morning: "Good morning",
@@ -171,6 +191,12 @@ export const enChat: typeof zhChat = {
     fullscreen: "Fullscreen panel (hide messages)",
     exitFullscreen: "Exit fullscreen (restore messages)",
     collapse: "Collapse Agent panel",
+    plan: {
+      label: "Plan",
+      title: "Plan",
+      description: "The agent task list and its progress",
+      empty: "Once the agent creates a task list, its progress shows up here",
+    },
     browser: {
       more: "More",
       find: "Find in page",
@@ -574,7 +600,7 @@ export const enChat: typeof zhChat = {
     open: "Open {path}",
     sourceAgent: "Agent",
     sent: "Sent",
-    agentReviewOne: "1 review finding",
-    agentReviewMany: "{count} review findings",
+    agentCommentOne: "1 comment",
+    agentCommentMany: "{count} comments",
   },
 };

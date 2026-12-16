@@ -104,8 +104,9 @@ export const zhChat = {
   message: {
     connecting: "连接中...",
     waitingReply: "等待回复 {seconds}s...",
-    thinkingLabel: "思考",
-    thinkingDuration: "思考 · 持续 {seconds} 秒",
+    thinkingLive: "正在思考",
+    thinkingDone: "思考完成",
+    thinkingDoneDuration: "思考完成 · 持续 {seconds} 秒",
     retry: "重试",
     turnInterrupted: "本回合因错误中断",
     turnStopped: "回复已被你终止。",
@@ -121,7 +122,16 @@ export const zhChat = {
     exportMarkdown: "导出为 Markdown",
     steeredNote: "已并入当前回复",
   },
+  /** 任务清单（TodoWrite/TodoRead 的投影） */
+  todo: {
+    priority: {
+      high: "高优先级",
+      medium: "中优先级",
+      low: "低优先级",
+    },
+  },
   toolGroup: {
+    workThink: "思考 {count} 次",
     workInspect: "查阅 {count} 项",
     workTerminal: "执行 {count} 命令",
     workCode: "运行 {count} 段代码",
@@ -130,6 +140,7 @@ export const zhChat = {
     workSkill: "加载 {count} 个技能",
     workOpen: "打开 {count} 个文件",
     workOther: "调用 {count} 个其他工具",
+    workThinkDone: "已思考 {count} 次",
     workInspectDone: "已查阅 {count} 项",
     workTerminalDone: "已执行 {count} 命令",
     workCodeDone: "已运行 {count} 段代码",
@@ -139,6 +150,17 @@ export const zhChat = {
     workOpenDone: "已打开 {count} 个文件",
     workOtherDone: "已调用 {count} 个其他工具",
     workJoin: "，",
+  },
+  /** 工具行内状态词：与组头同一套动词口径（终端 已执行 / 读 已读取 / 写 已完成） */
+  toolStatus: {
+    terminal: { running: "正在执行", done: "已执行", failed: "执行失败" },
+    read: { running: "正在读取", done: "已读取", failed: "读取失败" },
+    write: { running: "写入中", done: "已完成", failed: "写入失败" },
+    /** 通用状态词（行尾失败点等） */
+    failed: "失败",
+    /** 指令文件行（AGENTS.md / CLAUDE.md） */
+    readInstruction: "读取指令",
+    instructionFile: "指令文件 · {path}",
   },
   greeting: {
     morning: "早上好",
@@ -169,6 +191,12 @@ export const zhChat = {
     fullscreen: "全屏面板（收起消息列表）",
     exitFullscreen: "退出全屏（恢复消息列表）",
     collapse: "收起 Agent 面板",
+    plan: {
+      label: "计划",
+      title: "计划",
+      description: "agent 任务清单与进度",
+      empty: "agent 建立任务清单后，进度会显示在这里",
+    },
     browser: {
       more: "更多",
       find: "在页面中查找",
@@ -552,7 +580,7 @@ export const zhChat = {
     open: "打开 {path}",
     sourceAgent: "Agent",
     sent: "已发送",
-    agentReviewOne: "1 条审查意见",
-    agentReviewMany: "{count} 条审查意见",
+    agentCommentOne: "1 条评论",
+    agentCommentMany: "{count} 条评论",
   },
 };

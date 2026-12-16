@@ -41,7 +41,13 @@ import {
 } from "../../src/sessions/pending-interactions";
 import { buildTools } from "../../src/tools/tools";
 import { setActiveReqId } from "../../src/protocol/stream";
-import { scanTranscript, AUTO_CONTINUE_PREFIX } from "../../src/sessions/transcript";
+import {
+  scanTranscript,
+  appendTodoRow,
+  AUTO_CONTINUE_PREFIX,
+} from "../../src/sessions/transcript";
+import { clearTodoState, writeTodoState } from "../../src/todo/todo-store";
+import { buildTodoWriteTool } from "../../src/todo/todo";
 import { discoveryFingerprint } from "../../src/model/dynamic-discovery";
 import {
   getModels,
@@ -1349,6 +1355,100 @@ describe("dispatch: todo state", () => {
       tasks: [],
       nextId: 1,
     });
+  });
+
+  test("get_todo_state 返回带 priority 的清单", async () => {
+    await dispatch("td4", { type: "new_session", threadId: "th-todo-p", cwd: tmp });
+    const sessionId = last().sessionId as string;
+    writeTodoState("th-todo-p", {
+      tasks: [
+        { id: 1, subject: "读代码", status: "in_progress", priority: "high" },
+        { id: 2, subject: "写测试", status: "pending", priority: "low" },
+      ],
+      nextId: 3,
+    });
+    try {
+      await dispatch("td5", {
+        type: "get_todo_state",
+        threadId: "th-todo-p",
+        sessionId,
+      });
+      expect(last()).toEqual({
+        id: "td5",
+        type: "todo_state",
+        tasks: [
+          { id: 1, subject: "读代码", status: "in_progress", priority: "high" },
+          { id: 2, subject: "写测试", status: "pending", priority: "low" },
+        ],
+        nextId: 3,
+      });
+    } finally {
+      clearTodoState("th-todo-p");
+    }
+  });
+
+  test("get_todo_state 不给副屏（side_chat）复活父会话的计划", async () => {
+    const sessionId = "sid-todo-side";
+    // 副屏会话：转录含继承的父历史（父会话的 todos 行会一起被复制过来）
+    await sessionInsert(sessionId, tmp, {
+      kind: "side_chat",
+      parentSession: "sid-parent",
+    });
+    appendTodoRow(sessionId, {
+      tasks: [
+        { id: 1, subject: "父会话的任务", status: "in_progress", priority: "high" },
+      ],
+      nextId: 2,
+    });
+    try {
+      await dispatch("td-side", {
+        type: "get_todo_state",
+        threadId: "th-todo-side",
+        sessionId,
+      });
+      expect(last()).toEqual({
+        id: "td-side",
+        type: "todo_state",
+        tasks: [],
+        nextId: 1,
+      });
+    } finally {
+      clearTodoState("th-todo-side");
+    }
+  });
+
+  test("TodoWrite 成功后推 data-todo chunk（面板即时刷新）", async () => {
+    const threadId = "th-todo-event";
+    const sessionId = "sid-todo-event";
+    setActiveReqId(threadId, "req-todo-event");
+    lines.length = 0;
+    try {
+      const tool = buildTodoWriteTool(threadId, () => sessionId);
+      await tool.execute("tc-1", {
+        todos: [
+          { content: "读代码", status: "in_progress", priority: "high" },
+          { content: "写测试", status: "pending", priority: "medium" },
+        ],
+      } as never);
+      const chunk = lines
+        .map((line) => {
+          try {
+            return JSON.parse(line) as Record<string, any>;
+          } catch {
+            return null;
+          }
+        })
+        .find((row) => row?.chunk?.type === "data-todo");
+      expect(chunk).toBeDefined();
+      expect(chunk!.chunk.data.tasks).toEqual([
+        { id: 1, subject: "读代码", status: "in_progress", priority: "high" },
+        { id: 2, subject: "写测试", status: "pending", priority: "medium" },
+      ]);
+      expect(chunk!.chunk.data.nextId).toBe(3);
+    } finally {
+      setActiveReqId(threadId, null);
+      clearTodoState(threadId);
+    }
   });
 
   test("get_todo_state without thread or sessionId rejects", async () => {

@@ -9,6 +9,7 @@
  * 老会话/恢复桥里缺 turnId 的条目返回空 Map——卡片自然退化为现状（只有整轮撤销），
  * 一切失败静默降级，绝不把检查点故障传染到对话。
  */
+import { useEffect, useMemo, useState } from "react";
 import { piRequest, type PiResponse } from "./pi-bridge";
 
 /** 应答类型 = pi-bridge 判别联合里登记的两个 checkpoint 变体（单一事实源） */
@@ -128,4 +129,109 @@ export function turnEditUndoError(code: string | undefined): string {
     default:
       return `回滚失败：${code ?? "未知错误"}`;
   }
+}
+
+/* ---------------------- 所有权清单的 React 绑定（产物卡/页签数据源） ---------------------- */
+
+/** 模块级去重缓存：同 (session, cwd, turnId, 代次) 的并发查询共享一个 Promise。
+ *  查询失败不缓存（fetchTurnEditStatus 内部吞错返回空集，这里按结果区分），
+ *  下次挂载还能重试。代次（refreshKey）来自消费方的检查点条目键：活轮在轮中途
+ *  首查的结果会随后续写入过期，settle 落条目/续段覆盖时代次变化 → 强制重取。
+ *  上限 200 条，超出淘汰最旧（Map 保序），防长会话场景无限增长。 */
+const turnEditsCache = new Map<string, Promise<TurnEdit[]>>();
+const TURN_EDITS_CACHE_LIMIT = 200;
+
+function turnEditsCacheKey(
+  sessionId: string,
+  cwd: string,
+  turnId: string,
+  refreshKey: string,
+): string {
+  return `${sessionId}\u0000${cwd}\u0000${turnId}\u0000${refreshKey}`;
+}
+
+async function loadTurnEdits(
+  sessionId: string,
+  cwd: string,
+  turnId: string,
+  refreshKey: string,
+): Promise<TurnEdit[]> {
+  const key = turnEditsCacheKey(sessionId, cwd, turnId, refreshKey);
+  const hit = turnEditsCache.get(key);
+  if (hit) return hit;
+  const promise = (async () => {
+    try {
+      const status = await fetchTurnEditStatus(sessionId, cwd, turnId);
+      return [...status.edits.values()];
+    } catch {
+      return [];
+    }
+  })();
+  turnEditsCache.set(key, promise);
+  while (turnEditsCache.size > TURN_EDITS_CACHE_LIMIT) {
+    const oldest = turnEditsCache.keys().next().value;
+    if (oldest === undefined || oldest === key) break;
+    turnEditsCache.delete(oldest);
+  }
+  void promise.then((list) => {
+    // 空清单不长期缓存：可能是瞬时失败，也可能路径随后被写入（在途轮），
+    // 保留短周期重试能力
+    if (list.length === 0) turnEditsCache.delete(key);
+  });
+  return promise;
+}
+
+/**
+ * 拉一组轮次的所有权清单（产物卡/产物页签的主数据源）。
+ * settled=false 期间消费方按「还没数据」处理——渲染端与 stat 收口的既有约定
+ * 一致：先不渲染，避免先闪一批再被替换。查询失败/空清单都算 settled（值为
+ * 空数组），调用方据此回落消息流推导。
+ */
+export function useTurnEdits(
+  sessionId: string | null | undefined,
+  cwd: string | null,
+  turnIds: readonly (string | null | undefined)[],
+  /** 查询代次：settle 落条目/续段覆盖时变化，驱动活轮中途缓存的过期重取 */
+  refreshKey = "",
+): { byTurn: Map<string, TurnEdit[]>; settled: boolean } {
+  // 内容 key：turnIds 数组身份每次渲染都换（ledger 是外部 store），只认内容
+  const turnIdsKey = useMemo(
+    () =>
+      turnIds
+        .filter((id): id is string => typeof id === "string" && id.length > 0)
+        .join("\u0001"),
+    [turnIds],
+  );
+  // state key 必须含 sessionId+cwd：消费方（产物卡）挂载时 cwd 常为 null
+  // （usePanelCwd 异步解析），先把查询当空 settle；cwd 到位后 key 变化，
+  // effect 重跑并换 state——只按 turnIds 判 bailout 会把新结果吞掉
+  const key = `${sessionId ?? ""}\u0000${cwd ?? ""}\u0000${turnIdsKey}\u0000${refreshKey}`;
+  const [state, setState] = useState<{
+    key: string;
+    byTurn: Map<string, TurnEdit[]>;
+  } | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    const ids = turnIdsKey ? turnIdsKey.split("\u0001") : [];
+    if (!sessionId || !cwd || ids.length === 0) {
+      setState({ key, byTurn: new Map() });
+      return;
+    }
+    void Promise.all(ids.map((id) => loadTurnEdits(sessionId, cwd, id, refreshKey))).then(
+      (lists) => {
+        if (cancelled) return;
+        const byTurn = new Map<string, TurnEdit[]>();
+        ids.forEach((id, index) => byTurn.set(id, lists[index] ?? []));
+        // 同 key 重入（结果一致）时保持旧引用 bailout，避免消费方逐帧重渲
+        setState((previous) =>
+          previous?.key === key ? previous : { key, byTurn },
+        );
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionId, cwd, key, turnIdsKey, refreshKey]);
+  if (!state || state.key !== key) return { byTurn: new Map(), settled: false };
+  return { byTurn: state.byTurn, settled: true };
 }

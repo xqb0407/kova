@@ -224,6 +224,9 @@
  *       本轮结构化编辑（write/edit）的所有权清单（见 checkpoint/store.ts）：主根文件按 rel 匹配影子仓库 diff 行，
  *       项目附加根文件（primary=false）单列；只给 undoable 的文件挂单文件回滚。shared = 本轮与同 cwd
  *       其它会话并发过（影子仓库整仓 diff 不可归因，桌面只展示本会话编辑的文件并禁用整轮撤销）
+ *   { "type": "turn_shot_read", "id", "sessionId", "ref" } → { id, type: "turn_shot_read", sessionId, ref, base64, mimeType } | { …, error: "no-shot" }
+ *       轮尾截图按需取回（浏览器轮尾截图卡）：ref 来自 data-turnShot 帧，只认本会话
+ *       turn-shots 目录内的 basename（sessions/turn-shots.ts），越界/缺失 error 应答
  *   { "type": "checkpoint_diff", "id", "sessionId", "cwd", "turnId", "rel", "root"? } → { id, type: "checkpoint_diff", ..., original, current, binary, tooLarge, exact } | { ..., error: "no-diff" }
  *   { "type": "checkpoint_undo", "id", "sessionId", "cwd", "turnId", "rel", "root"? } → { id, type: "checkpoint_undone", sessionId, turnId, root?, rel, ok, error? }
  *       单文件回滚到该轮首次编辑前的基线；root 省略 = 会话 cwd（兼容旧端）。第三方动过/无边界/符号链接一律拒绝
@@ -336,6 +339,7 @@
  *   { "type": "trace_query", "id", "sessionId", "limit"?, "detail"? } → { id, type: "trace_query", runs }（Agent 调用轨迹：traces/<sessionId>.jsonl 的末尾 limit 个 run，文件序即时间序；limit 默认 50 上限 200。detail:false 去掉 span 正文，只回结构/时序/attrs，供输出速度等轻量查询）
  *   { "type": "trace_live_query", "id", "sessionId" }         → { id, type: "trace_live_query", runs }（在飞的 run：traces/<sessionId>.live.jsonl 按 traceId 分组拼回。返回的记录 partial=true；outcome.reason="interrupted" 表示进程中断的残留，无 outcome 表示正在跑。与 trace_query 分开是为了只读小文件，供面板按秒轮询）
  *   { "type": "get_todo_state", "id", "threadId", "sessionId"? } → { id, type: "todo_state", tasks, nextId }（任务清单水合，只读）
+ *     tasks 项形状：{ id, subject, description?, activeForm?, status, priority }，priority 缺失按 medium
  *   { "type": "get_bg_tasks", "id", "threadId", "sessionId"? } → { id, type: "bg_tasks", tasks }（后台任务台账水合，只读；先与宿主任务表对账，实时增量走 thread_event 同名事件）
  *   { "type": "stop_bg_task", "id", "threadId", "taskId" }    → { id, type: "bg_task_stop_result", ok: true }（快速查看「停止」按钮：停单个后台任务；结算走本地台账 + bg_task_exit 推送幂等，失败抛错转错误应答）
  *   { "type": "stop_subagent", "id", "delegationId" }         → { id, type: "subagent_stop_result", delegationId, ok: true }（面板/Inbox 急停一条子代理委派，detached 后台任务的常规停止入口；已终态幂等 ok，失败抛错转错误应答）
@@ -427,6 +431,10 @@
  *                 工具图片投影：{ id, chunk: { type: "data-image", id: "img-<toolCallId>-<n>", data: PiImagePartData } }
  *                 （tool_execution_end 里 ≤2MiB 栅格 image 块随流投影，data 见 types.ts；
  *                   get_history 按同 id 重建同构 part，闸门与拼装单点在 image-parts.ts）
+ *                 轮尾截图：{ id, sessionId, chunk: { type: "data-turnShot", data: { turnId?, ref, mimeType, bytes, width?, height?, url? } } }
+ *                 （agent_end 里本轮用过 browser_* 工具时对激活标签补拍，字节落 sessions/
+ *                   turn-shots 目录、帧只带 ref，采集与失败静默见 turn-shot-capture.ts；
+ *                   渲染端按 turnId 与检查点条目配对、经 turn_shot_read 按需取回）
  *
  * prompt 流（stdout）：{ "id": "<reqId>", "chunk": { ...AI SDK UIMessageChunk } }
  *   状态同步 chunk（data-queue-state / data-planningState）行形加盖事件水印：
@@ -511,6 +519,7 @@ import { handlers as interactiveHandlers } from "./handlers/interactive";
 import { handlers as inboxHandlers } from "./handlers/inbox";
 import { handlers as gitHandlers } from "./handlers/git";
 import { handlers as checkpointHandlers } from "./handlers/checkpoint";
+import { handlers as turnShotHandlers } from "./handlers/turn-shot";
 import { handlers as optimizeHandlers } from "./handlers/optimize";
 import { handlers as capabilitiesHandlers } from "./handlers/capabilities";
 import { handlers as sshHandlers } from "./handlers/ssh";
@@ -554,6 +563,7 @@ const registry: Record<string, CommandHandler> = {
   ...inboxHandlers,
   ...gitHandlers,
   ...checkpointHandlers,
+  ...turnShotHandlers,
   ...capabilitiesHandlers,
   ...sshHandlers,
   ...remoteFsHandlers,

@@ -303,14 +303,16 @@ describe("TurnCheckpointTracker", () => {
     expect(log.some((l) => l.startsWith("push:"))).toBe(false);
   });
 
-  test("无 cwd（非 git/未定工作区）：静默跳过，无 create 无 diff", async () => {    const { tracker, log } = makeTracker(snapshotAt([user("hi")], null));
+  test("无 cwd（非 git/未定工作区）：begin 保留 run，settle 补解析失败后干净退出", async () => {
+    const { tracker, log } = makeTracker(snapshotAt([user("hi")], null));
     tracker.begin("s1", "turn-1");
     await tick();
     expect(log).toEqual(["fetch:s1"]);
     tracker.settle("s1");
     await tick();
-    // settle：begin 打不出快照（null）→ 台账已摘除 → 走复用路径 load（无残留）
-    expect(log).toEqual(["fetch:s1", "load:s1", "save:s1:null"]);
+    // begin 时 workspacePath 未绑定不再摘除 run：settle 无条件补拉快照重解析
+    // cwd（仍无）→ ownership 查询（cwd 缺失 = 空结果）→ 干净退出，不落卡
+    expect(log).toEqual(["fetch:s1", "save:s1:null", "fetch:s1", "edits"]);
   });
 
   test("同 run 重复 agent_start 只打一次快照", async () => {

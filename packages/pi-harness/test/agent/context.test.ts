@@ -19,6 +19,7 @@ import {
   type SummarizeFn,
 } from "../../src/agent/context";
 import { EFFECT_FREE_TOOL_NAMES } from "../../src/agent/tool-diagnostics";
+import { clearTodoState, writeTodoState } from "../../src/todo/todo-store";
 import { makeMidTurnCompactionHook } from "../../src/protocol/prompt-pipeline";
 import { PROMPT_UPDATE_MARKER } from "pi-protocol";
 import { COMPACTION_SUMMARY_PREFIX } from "../../src/vendor/pi-harness/compaction";
@@ -203,6 +204,34 @@ describe("runCompaction", () => {
     );
     expect(lastLine.type).toBe("compaction");
     expect(lastLine.seq).toBe(cp.seq);
+  });
+
+  test("压缩摘要带上当前计划：醒来仍知道在做什么", async () => {
+    const run = makeRun([userMsg("question"), assistantMsg("answer")]);
+    run.threadId = "ctx-todo-plan";
+    writeTodoState("ctx-todo-plan", {
+      tasks: [
+        { id: 1, subject: "读代码", status: "in_progress", priority: "high" },
+      ],
+      nextId: 2,
+    });
+    try {
+      const outcome = await runCompaction(run, "threshold", {
+        summarize: async () => "THE SUMMARY",
+      });
+      expect(outcome.ok).toBe(true);
+      // 检查点摘要与模型上下文都带着计划
+      const cp = readCompaction(run.sessionId)!;
+      expect(cp.summary).toContain("THE SUMMARY");
+      expect(cp.summary).toContain("### Current Plan");
+      expect(cp.summary).toContain("[in_progress][high] 读代码");
+      const messages = run.agent.state.messages as unknown as Message[];
+      const text = (messages[0] as unknown as { content: { text: string }[] })
+        .content[0].text;
+      expect(text).toContain("### Current Plan");
+    } finally {
+      clearTodoState("ctx-todo-plan");
+    }
   });
 
   test("Stop 中止摘要：provider 不响应 abort 也立即退出且不写 checkpoint", async () => {

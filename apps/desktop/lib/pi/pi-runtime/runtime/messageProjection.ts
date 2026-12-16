@@ -64,10 +64,14 @@ import {
   isSubagentAlertMessage,
   isSubagentReportMessage,
   isTaskReportMessage,
+  PROMPT_DOC_TYPES,
   stripImGroupPrompt,
 } from "pi-protocol";
 import { imageSizeFromBase64 } from "@/lib/pi/image-size";
-import { stripLibraryContextBlocks } from "@/lib/pi/prompt-notices";
+import {
+  parseUserAttachmentNotice,
+  stripLibraryContextBlocks,
+} from "@/lib/pi/prompt-notices";
 import { extractCodeCommentsBlock } from "@/lib/composer/code-comment";
 import type { CodeCommentEntry } from "@/lib/composer/code-comment-store";
 import { approvalForRequest, splitHostUiRequests } from "./hostUi";
@@ -313,6 +317,13 @@ export const splitLeadingQuoteBlock = (
  * transcript.ts 的 image-N.ext（jpeg 归一 jpg）。传 attachmentIdPrefix 才走
  * 附件模式；不传保持 image 内容 part 内联（custom 消息是 assistant 角色，
  * fromThreadMessageLike 只允许 user 消息带 attachments）。 */
+/** 按扩展名反查文档 MIME（白名单单源在 pi-protocol）；未知后缀退通用二进制 */
+const docMimeOfName = (name: string): string => {
+  const dot = name.lastIndexOf(".");
+  const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
+  return PROMPT_DOC_TYPES[ext]?.mime ?? "application/octet-stream";
+};
+
 const projectUserContent = (
   content: PiUserMessage["content"],
   attachmentIdPrefix?: string,
@@ -412,6 +423,61 @@ const projectUserContent = (
     }
   }
 
+  // 文档附件门禁：sidecar 把每个被接收的文档折算成一行
+  // `[用户附件：name（类型，大小）位于 path，请用文件工具读取处理]` 拼进
+  // prompt 正文落盘（模型靠它用文件工具读路径），展示层必须把这行从气泡
+  // 正文剥离，并还原成文档附件卡（与图片卡同形）——路径不进用户气泡。
+  const docAttachments: ProjectedAttachment[] = [];
+  for (let pi = 0; pi < parts.length; pi += 1) {
+    const part = parts[pi];
+    if (part?.type !== "text") continue;
+    const lines = part.text.split("\n");
+    const kept: string[] = [];
+    for (const line of lines) {
+      const notice = parseUserAttachmentNotice(line);
+      if (!notice) {
+        kept.push(line);
+        continue;
+      }
+      if (attachmentIdPrefix !== undefined) {
+        const mime = docMimeOfName(notice.name);
+        // 绝对路径（桌面 path 模式）带 file part：气泡外卡片只需 name/mime，
+        // 重发（truncate reload）还能按原路径还原文档引用；工作区相对路径
+        // （.kova/attachments/… data 回退模式）无法在展示层还原字节，只留卡片。
+        const restorable = /^(?:\/|[A-Za-z]:[\\/]|\\\\)/.test(
+          notice.location,
+        );
+        docAttachments.push({
+          id: `${attachmentIdPrefix}-doc-${docAttachments.length + 1}`,
+          type: "document",
+          name: notice.name,
+          contentType: mime,
+          status: { type: "complete" },
+          content: restorable
+            ? [
+                {
+                  type: "file",
+                  data: notice.location,
+                  mimeType: mime,
+                  filename: notice.name,
+                },
+              ]
+            : [],
+        });
+      }
+    }
+    if (kept.length === lines.length) continue;
+    const text = kept.join("\n").replace(/\n+$/, "").trimEnd();
+    if (text) parts[pi] = { ...part, text };
+    else {
+      parts.splice(pi, 1);
+      pi -= 1;
+    }
+  }
+  const allAttachments = docAttachments.length
+    ? [...attachments, ...docAttachments]
+    : attachments;
+
   return {
     parts: codeComments.length
       ? [
@@ -419,7 +485,7 @@ const projectUserContent = (
           { type: "data", name: "codeComments", data: { comments: codeComments } },
         ]
       : parts,
-    attachments,
+    attachments: allAttachments,
     ...(quote !== undefined ? { quote } : {}),
   };
 };

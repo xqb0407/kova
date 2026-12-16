@@ -334,6 +334,85 @@ describe("messageProjection", () => {
     ]);
   });
 
+  it("hides document attachment notice lines and projects document attachment cards", () => {
+    const docA =
+      "[用户附件：AgentChatMessageDO.java（Java 源码，3KB）位于 C:\\tmp\\a.java，请用文件工具读取处理]";
+    const docB =
+      "[用户附件：AgentChatMessageMongoService.java（Java 源码，1KB）位于 C:\\tmp\\b.java，请用文件工具读取处理]";
+    const out = projectPiThreadMessages(
+      input([
+        {
+          role: "user",
+          content: `看看这两个文件\n${docA}\n${docB}`,
+          timestamp: 1,
+        },
+      ]),
+    );
+    expect(out).toHaveLength(1);
+    expect(out[0]!.content).toEqual([{ type: "text", text: "看看这两个文件" }]);
+    expect(out[0]!.attachments).toEqual([
+      {
+        id: "pi-msg-idx:0-doc-1",
+        type: "document",
+        name: "AgentChatMessageDO.java",
+        contentType: "text/x-java",
+        status: { type: "complete" },
+        content: [
+          {
+            type: "file",
+            data: "C:\\tmp\\a.java",
+            mimeType: "text/x-java",
+            filename: "AgentChatMessageDO.java",
+          },
+        ],
+      },
+      {
+        id: "pi-msg-idx:0-doc-2",
+        type: "document",
+        name: "AgentChatMessageMongoService.java",
+        contentType: "text/x-java",
+        status: { type: "complete" },
+        content: [
+          {
+            type: "file",
+            data: "C:\\tmp\\b.java",
+            mimeType: "text/x-java",
+            filename: "AgentChatMessageMongoService.java",
+          },
+        ],
+      },
+    ]);
+    // 路径文本不出现在投影结果里
+    expect(JSON.stringify(out)).not.toContain("C:\\tmp\\a.java");
+  });
+
+  it("pure document message has no text part but still shows its document card", () => {
+    const doc =
+      "[用户附件：AgentChatTurnDO.java（Java 源码，2KB）位于 C:\\tmp\\turn.java，请用文件工具读取处理]";
+    const out = projectPiThreadMessages(
+      input([{ role: "user", content: doc, timestamp: 1 }]),
+    );
+    expect(out).toHaveLength(1);
+    expect(out[0]!.content).toEqual([]);
+    expect(out[0]!.attachments).toEqual([
+      {
+        id: "pi-msg-idx:0-doc-1",
+        type: "document",
+        name: "AgentChatTurnDO.java",
+        contentType: "text/x-java",
+        status: { type: "complete" },
+        content: [
+          {
+            type: "file",
+            data: "C:\\tmp\\turn.java",
+            mimeType: "text/x-java",
+            filename: "AgentChatTurnDO.java",
+          },
+        ],
+      },
+    ]);
+  });
+
   it("does not touch text that merely contains the steer sentinel later on", () => {
     const out = projectPiThreadMessages(
       input([

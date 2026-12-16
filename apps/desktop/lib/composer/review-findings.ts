@@ -1,9 +1,11 @@
 /**
- * 审查 finding 聚合：把「用户评论」与「Agent 审查意见」收进同一份数据模型。
+ * finding 聚合：把「用户评论」与「Agent 评论」收进同一份数据模型。
  *
  * 数据源：
  * - 用户评论：消息投影里的 `data.codeComments`（发送时写入的 `[[code-comments]]` 块）；
- * - Agent 评论：`code_review_comment` 工具调用的 args（结构化 tool-call，随消息持久化）。
+ * - Agent 评论：`code_comment` 工具调用的 args（结构化 tool-call，随消息持久化）。
+ *   工具 2026-12 改名前叫 `code_review_comment`，历史会话里的旧名一并认，
+ *   否则老会话的行内评论会整片消失。
  *
  * 两者在代码查看器/审查 diff 的**原始行号**处内联展示；聊天里只留紧凑入口。
  * 这里保持纯函数，UI 只负责过滤/分组/定位。
@@ -85,8 +87,11 @@ function findingsFromUserData(part: PartLike): ReviewFinding[] {
   return out;
 }
 
+/** Agent 评论工具名：现名 code_comment，旧名 code_review_comment（改名前） */
+const AGENT_COMMENT_TOOL_NAMES = new Set(["code_comment", "code_review_comment"]);
+
 function findingsFromToolCall(part: PartLike): ReviewFinding[] {
-  if (part.type !== "tool-call" || part.toolName !== "code_review_comment") {
+  if (part.type !== "tool-call" || !AGENT_COMMENT_TOOL_NAMES.has(part.toolName ?? "")) {
     return [];
   }
   // 工具未落定：args 在流式期是部分解析（file/title 先到、body 后到），按
@@ -103,8 +108,8 @@ function findingsFromToolCall(part: PartLike): ReviewFinding[] {
   const path = typeof args.file === "string" ? args.file.trim() : "";
   const title = typeof args.title === "string" ? args.title.trim() : "";
   const body = typeof args.body === "string" ? args.body.trim() : "";
-  // code_review_comment 的契约要求 file/title/body 三者齐全（见
-  // review-comment-tool.ts）；缺 body 的流式半截 args 在失败/中止后仍会
+  // code_comment 的契约要求 file/title/body 三者齐全（见
+  // code-comment-tool.ts）；缺 body 的流式半截 args 在失败/中止后仍会
   // 留在内容态里，按完整性兜底，不能拿“有标题就算”放行。
   if (!path || !title || !body) return [];
   const startLine = readLine(args.startLine);

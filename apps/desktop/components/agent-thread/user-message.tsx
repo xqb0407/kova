@@ -208,6 +208,7 @@ const CollapsibleUserMessageContent: FC<{ children: ReactNode }> = ({
   const lockScroll = useScrollLock(
     contentRef,
     USER_MESSAGE_FOLD_ANIMATION_MS,
+    "长消息",
   );
   const allowToggle = useFoldToggleGuard(USER_MESSAGE_FOLD_ANIMATION_MS);
 

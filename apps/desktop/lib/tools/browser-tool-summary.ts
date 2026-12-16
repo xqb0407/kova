@@ -9,6 +9,16 @@ export type BrowserToolSummary = { primary?: string; secondary?: string };
 
 const BROWSER_TOOL_LABELS: Record<string, string> = {
   browser_navigate: "打开网页",
+  // 标签页组：harness 侧另有 browser_tabs / open_tab / close_tab / focus_tab
+  // （见 packages/pi-harness/src/tools/browser-tools.ts 的 LABELS）。这里曾经
+  // 漏了这几个，行上就露出剥掉前缀的原始名（open_tab），像一串代码。
+  browser_tabs: "标签页列表",
+  browser_open_tab: "打开标签页",
+  browser_close_tab: "关闭标签页",
+  browser_focus_tab: "切换标签页",
+  browser_console: "控制台日志",
+  browser_network: "网络请求",
+  browser_fill_login: "填写登录",
   browser_snapshot: "页面快照",
   browser_resize: "调整视口",
   browser_click: "点击元素",
@@ -98,10 +108,12 @@ function previewText(text: string): string | undefined {
     : first;
 }
 
-/** 工具名 → 动作标签；未知的 browser_* 只保留后缀，避免“浏览器 · browser_x” */
+/** 工具名 → 动作标签；未知的 browser_* 只保留后缀，避免“浏览器 · browser_x”。
+ *  后缀里的下划线换成空格：UI 里露出 open_tab 这种内部命名像一段代码。 */
 export function browserToolLabel(toolName: string): string {
   const label =
-    BROWSER_TOOL_LABELS[toolName] ?? toolName.replace(/^browser_/, "");
+    BROWSER_TOOL_LABELS[toolName] ??
+    toolName.replace(/^browser_/, "").replace(/_/g, " ");
   return label || "浏览器操作";
 }
 
@@ -113,6 +125,8 @@ export function browserToolSummary(
   const raw = args as Record<string, unknown> | undefined;
   switch (toolName) {
     case "browser_navigate":
+      return { primary: strArg(args, "url") ?? undefined };
+    case "browser_open_tab":
       return { primary: strArg(args, "url") ?? undefined };
     case "browser_resize": {
       const width = numArg(args, "width");

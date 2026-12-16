@@ -354,7 +354,7 @@ const FileBody: FC<{
   const commentPath = referencePath
     ? toWorkspaceRelative(referencePath, commentCwd ?? getWorkspace())
     : undefined;
-  // 已发送的用户评论 + Agent 审查意见：回到文件原始行号内联展示
+  // 已发送的用户评论 + Agent 评论：回到文件原始行号内联展示
   const reviewFindings = useReviewFindings();
   const reviewComments = useMemo(
     () =>

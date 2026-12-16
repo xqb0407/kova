@@ -11,7 +11,7 @@
  *  4. 输入框出现同一条 `:comment[...]` 芯片（草稿态双向一致）。
  *
  * 发送后的持久化链路由以下测试覆盖，不在这里依赖真实模型：
- *  - sidecar 协议 e2e：test/e2e/code-review-comment.e2e.test.ts；
+ *  - sidecar 协议 e2e：test/e2e/code-comment.e2e.test.ts；
  *  - 投影/历史合并单测：lib/pi/.../messageProjection.test.ts、lib/composer/*.test.ts。
  *
  * 隔离性同 e2e-file-tree：mkdtemp 的 KOVA_DATA_DIR；优先复用已跑的 next dev。

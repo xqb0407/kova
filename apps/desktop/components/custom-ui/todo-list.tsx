@@ -19,6 +19,8 @@ import {
   SPRING_LAYOUT,
   SPRING_SWAP,
 } from "@/lib/motion/ease";
+import { useT } from "@/lib/i18n";
+import type { TodoPriority } from "@/lib/pi/pi-todo";
 import { cn } from "@/lib/utils";
 
 export type TodoItemStatus =
@@ -33,6 +35,8 @@ export interface TodoItem {
   status?: TodoItemStatus;
   progress?: number;
   detail?: ReactNode;
+  /** 优先级（缺省不画标记） */
+  priority?: TodoPriority;
 }
 
 export interface TodoListProps {
@@ -53,6 +57,47 @@ function statusLabel(status: TodoItemStatus) {
   if (status === "completed") return "Completed";
   if (status === "cancelled") return "Cancelled";
   return "Pending";
+}
+
+/** 优先级色点：高=玫瑰 / 中=琥珀 / 低=中性（沿用面板既有的状态色语汇） */
+const PRIORITY_DOT_CLASS: Record<TodoPriority, string> = {
+  high: "bg-rose-500 dark:bg-rose-400",
+  medium: "bg-amber-500 dark:bg-amber-400",
+  low: "bg-muted-foreground/50",
+};
+
+/**
+ * 优先级标记：一枚色点 + 一句读屏文字（光靠颜色对色觉障碍读者不可辨）。
+ * 面板清单与快速查看浮层共用这份画法，避免两边各画一套。
+ */
+export function TodoPriorityDot({
+  priority,
+  className,
+}: {
+  priority: TodoPriority;
+  className?: string;
+}) {
+  const t = useT();
+  // 三档各写一个字面量 key：词典守卫只认字面量 t("ns.key")，模板拼出来的 key
+  // 不受它保护（键名拼错要到运行时才炸）。
+  const label =
+    priority === "high"
+      ? t("chat.todo.priority.high")
+      : priority === "medium"
+        ? t("chat.todo.priority.medium")
+        : t("chat.todo.priority.low");
+  return (
+    <span
+      className={cn("inline-flex shrink-0 items-center", className)}
+      title={label}
+    >
+      <span
+        aria-hidden="true"
+        className={cn("size-1.5 rounded-full", PRIORITY_DOT_CLASS[priority])}
+      />
+      <span className="sr-only">{label}</span>
+    </span>
+  );
 }
 
 function TodoHeaderIcon({ complete }: { complete: boolean }) {
@@ -354,6 +399,9 @@ export function TodoList({
                     className="flex min-h-9 items-center gap-2.5 rounded-xl px-1.5 py-1"
                   >
                     <TodoStatusIcon status={status} progress={item.progress} />
+                    {item.priority ? (
+                      <TodoPriorityDot priority={item.priority} />
+                    ) : null}
                     <span className="sr-only">{statusLabel(status)}: </span>
                     <span
                       className={cn(

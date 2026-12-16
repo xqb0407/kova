@@ -34,6 +34,7 @@ import {
 } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
+import { TodoPriorityDot } from "@/components/custom-ui/todo-list";
 import { toast } from "@/components/ui/toast";
 import { cn } from "@/lib/utils";
 import { isDesktop } from "@/lib/desktop-env";
@@ -766,9 +767,9 @@ const GitSection: FC = () => {
 
 /* ------------------------------ 进度 ------------------------------ */
 
-/** 任务进度：todo 快照渲染。状态图标与右侧面板计划清单同款（见
- *  TodoStatusGlyph）：细环勾 / 进度弧 / 虚线圈。点条目跳面板的计划标签。
- *  空清单保留分区（副标题提示） */
+/** 任务进度：任务清单快照渲染。状态图标与右侧面板计划清单同款（见
+ *  TodoStatusGlyph）：细环勾 / 进度弧 / 虚线圈；行尾带优先级色点。
+ *  点条目跳面板的计划标签。空清单保留分区（副标题提示） */
 const TodoSection: FC<{ threadId: string }> = ({ threadId }) => {
   const snap = useThreadTodos(threadId);
   // 开卡水合（浮层收起时不挂载、不发请求）
@@ -808,6 +809,8 @@ const TodoSection: FC<{ threadId: string }> = ({ threadId }) => {
                 >
                   {row.text}
                 </span>
+                {/* 优先级色点与面板清单同款（见 custom-ui/todo-list） */}
+                <TodoPriorityDot priority={row.priority} />
               </button>
             </li>
           ))}
@@ -930,8 +933,8 @@ const BgTasksSection: FC<{ threadId: string }> = ({ threadId }) => {
 
 /* ------------------------------ 交付物 ------------------------------ */
 
-/** 会话交付文件：按「preview（可浏览器预览）」「workspace（其余）」分组，
- *  行点击复用产物页签的打开语义（预览标签 / 文件标签 / 系统打开） */
+/** 最近一轮的交付文件（不跨轮累计）：按「preview（可浏览器预览）」
+ *  「workspace（其余）」分组，行点击复用产物页签的打开语义 */
 const ArtifactsSection: FC = () => {
   const messages = useAuiState((s) => s.thread.messages);
   const cwd = usePanelCwd();
@@ -951,7 +954,7 @@ const ArtifactsSection: FC = () => {
       trailing={total > 0 ? total : undefined}
     >
       {total === 0 ? (
-        <SectionHint text="agent 写出交付文件后会汇总在这里" />
+        <SectionHint text="最近一轮写出的交付文件会显示在这里" />
       ) : (
         <div className="flex flex-col">
           {groups.preview.length > 0 ? (

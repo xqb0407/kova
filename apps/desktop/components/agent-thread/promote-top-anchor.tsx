@@ -3,11 +3,12 @@
 import { useAuiState, useThreadViewportStore } from "@assistant-ui/react";
 import { useEffect, useLayoutEffect, useRef } from "react";
 import {
-  clampFor,
+  clampForViewport,
+  readTopAnchorClamp,
   THREAD_FOOTER_SELECTOR,
   topAnchorScrollTop,
-  viewportUsableHeight,
 } from "@/lib/ui/top-anchor-target";
+import { noteFoldWrite } from "@/lib/ui/fold-jitter-probe";
 import {
   clearPromoteAnchor,
   usePromoteAnchorIntent,
@@ -61,6 +62,10 @@ const INTERACTIVE_SELECTOR =
  */
 export const PromoteTopAnchor = () => {
   const store = useThreadViewportStore();
+  // 只在顶部锚定下成立：贴底模式下钉顶会把新消息拽到视口顶部（而不是让它
+  // 跟着底部走），还抢掉整轮的跟随权。模式是静态配置（viewport store 创建
+  // 时读一次），读一次即可。
+  const topAnchorMode = store.getState().turnAnchor === "top";
   const threadId = useAuiState((s) => s.threads.mainThreadId);
   // ThreadController 按 pi sessionId 登记发送意图；新建会话的 mainThreadId 是
   // __LOCALID_ 草稿 id，两个值不同。这里把 sessionId 一并交给 store 匹配。
@@ -77,7 +82,20 @@ export const PromoteTopAnchor = () => {
   const intent = usePromoteAnchorIntent(threadId, sessionId);
   const armed = intent !== null;
   const active =
-    armed && lastUserId !== null && lastUserId !== intent.baselineLastUserId;
+    topAnchorMode &&
+    armed &&
+    lastUserId !== null &&
+    lastUserId !== intent.baselineLastUserId;
+
+  // 贴底模式：发送时登记的接管意图没人消费（顶锚机制整体关闭），直接撤掉，
+  // 别让它在 store 里挂到 62s 看门狗超时。
+  useEffect(() => {
+    if (topAnchorMode) return;
+    const threadKey = intent?.threadKey;
+    const armId = intent?.armId;
+    if (!threadKey || !armId) return;
+    clearPromoteAnchor(threadKey, { armId });
+  }, [topAnchorMode, intent?.threadKey, intent?.armId]);
   const spacerRef = useRef<HTMLDivElement>(null);
   /** 本轮是否真的起跑过：没起跑的空窗不能走 2s 空闲清理（压缩/排队可能
    *  让 prompt_start 晚到几十秒，提前清掉会让气泡在起跑时失去锚点）。 */
@@ -135,12 +153,14 @@ export const PromoteTopAnchor = () => {
     };
     if (!resolveAnchor()) return;
 
-    // 临时 target：框架据此建立垫片（anchor + target + clamp 齐全才生效）
+    // 临时 target：框架据此建立垫片（anchor + target + clamp 齐全才生效）。
+    // clamp 用框架登记的那一份（与折叠锁同源）：现算值在窗口缩放/composer
+    // 变高后的那一两帧里会差一截，两个写方各算各的，垫片每帧来回覆盖。
     const unregisterTarget = store
       .getState()
       .registerAnchorTargetElement(
         spacer,
-        clampFor(viewportUsableHeight(viewport)),
+        readTopAnchorClamp() ?? clampForViewport(viewport),
       );
 
     let yielded = false;
@@ -179,12 +199,15 @@ export const PromoteTopAnchor = () => {
       if (yielded || !viewport.isConnected) return;
       const anchor = resolveAnchor();
       if (!anchor) return;
-      const target = Math.round(topAnchorScrollTop(viewport, anchor));
+      const target = Math.round(
+        topAnchorScrollTop(viewport, anchor, readTopAnchorClamp()),
+      );
       // 垫片还没写出来时目标不可达：等下一拍，别先写一个被夹住的位置
       const reachable =
         target <= viewport.scrollHeight - viewport.clientHeight + TOL_PX;
       if (reachable) {
         if (Math.abs(viewport.scrollTop - target) > TOL_PX) {
+          noteFoldWrite("pin");
           viewport.scrollTop = target;
           pinned = true;
           stable = 0;
@@ -205,12 +228,15 @@ export const PromoteTopAnchor = () => {
       if (yielded || !pinned) return;
       const anchor = resolveAnchor();
       if (!anchor) return;
-      const target = Math.round(topAnchorScrollTop(viewport, anchor));
+      const target = Math.round(
+        topAnchorScrollTop(viewport, anchor, readTopAnchorClamp()),
+      );
       // 目标暂不可达（页脚刚变、垫片还没补）：等框架补完垫片引发的下一拍
       if (target > viewport.scrollHeight - viewport.clientHeight + TOL_PX) {
         return;
       }
       if (Math.abs(viewport.scrollTop - target) > TOL_PX) {
+        noteFoldWrite("pin");
         viewport.scrollTop = target;
       }
     });

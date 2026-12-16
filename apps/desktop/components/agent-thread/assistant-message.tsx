@@ -61,6 +61,7 @@ import { liveCompactionBannerData } from "@/lib/pi/pi-live-compaction";
 import { MessageTimestamp } from "./message-timestamp";
 import { LiveCompactionBanner } from "./compaction-banner";
 import { MessageArtifacts } from "./agent-panel/artifact-card";
+import { TurnShotCard } from "./turn-shot-card";
 import { MessageSources } from "./message-sources";
 import { MessageCheckpoint } from "./checkpoint-card";
 import { AgentReviewSummary } from "./agent-review-summary";
@@ -159,6 +160,8 @@ const WorkSection: FC<{
   const done = !active;
   const keyFor = (base: string) => (done ? `${base}Done` : base);
   const segments: string[] = [];
+  if (thoughts)
+    segments.push(t(keyFor("chat.toolGroup.workThink"), { count: thoughts }));
   if (inspect)
     segments.push(t(keyFor("chat.toolGroup.workInspect"), { count: inspect }));
   if (terminal)
@@ -178,6 +181,9 @@ const WorkSection: FC<{
   return (
     <ToolGroupRoot
       variant="ghost"
+      // live：组还在长 ⇒ 展开开在末尾并跟随新行（限高后就地滚动，不跟尾
+      // 的话新行全落在折叠线以下，列表看起来不动）。
+      live={active}
       // 不传 streaming：任务运行期间也默认收起，不随流式自动摊开（块头的
       // active 扫光仍表达「还在跑」）；要跟过程就自己点开，展开后新到的行
       // 照常实时追加。
@@ -803,7 +809,7 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
                 // 失效时直接渲染正文
                 return <Reasoning {...part} />;
               case "tool-call": {
-                // todo 不渲染；Question 已答以折叠条目留痕（提问中归 composer 卡片）；
+                // TodoWrite/TodoRead 不渲染；Question 已答以折叠条目留痕（提问中归 composer 卡片）；
                 // plan_exit 结束后同样留痕：批准 / 拒绝理由 / 未填理由停止
                 if (part.toolName === "Question") return <QuestionToolRow {...part} />;
                 if (part.toolName === "plan_exit") return <PlanExitToolRow {...part} />;
@@ -853,7 +859,9 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
             <MessageSources />
             {/* 消息尾部产物卡：agent 用 write 产出的交付文件（HTML 报告/文档等） */}
             <MessageArtifacts />
-            {/* 本轮 Agent 审查意见汇总卡（checkpoint 式）：详情仍在代码行内联 */}
+            {/* 轮尾截图卡：本轮驱动过浏览器的最终状态定格（整轮最后一张卡） */}
+            <TurnShotCard />
+            {/* 本轮 Agent 评论汇总卡（checkpoint 式）：详情仍在代码行内联 */}
             <AgentReviewSummary />
             {/* 检查点卡：本轮 git 改动的汇总与撤销入口，隶属消息本体（操作栏之上） */}
             <MessageCheckpoint />

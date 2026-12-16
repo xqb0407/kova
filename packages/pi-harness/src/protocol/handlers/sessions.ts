@@ -19,6 +19,7 @@ import {
   stopBgTasksForSession,
 } from "../../tools/bg-tasks";
 import { removeSessionArtifacts } from "../../sessions/artifact-store";
+import { removeSessionTurnShots } from "../../sessions/turn-shots";
 import {
   copyTranscriptForBranch,
   SIDE_CHAT_BOUNDARY_TEXT,
@@ -37,7 +38,6 @@ import {
   compactionStrategyOf,
   handoffFromOf,
   readRunTail,
-  readTranscript,
   readTranscriptHeaderMeta,
   raiseTranscriptSeqFloor,
   scanTranscript,
@@ -98,7 +98,11 @@ import {
   setSessionCwd,
   taskSessionDirSharedWithOtherSessions,
 } from "../../sessions/sessions";
-import { getTodoState, replayTodoFromMessages } from "../../todo/todo";
+import {
+  getTodoState,
+  hasTodoState,
+  hydrateTodoState,
+} from "../../todo/todo-store";
 import {
   recentArtifacts,
   refreshArtifactsIndex,
@@ -335,6 +339,10 @@ async function deleteOneSession(sessionId: string): Promise<void> {
   await removeSessionArtifacts(sessionId).catch((err) =>
     logErr("delete_session: artifact cleanup failed:", err),
   );
+  // 轮尾截图随会话删除（turn-shots.ts 的 LRU 只限单会话体积，跨会话靠这里）
+  await removeSessionTurnShots(sessionId).catch((err) =>
+    logErr("delete_session: turn-shot cleanup failed:", err),
+  );
   checkpointForget(sessionId); // 编辑检查点随会话走（影子仓库归 Electron 侧 LRU）
   // provider 会话资源随会话走（Anthropic message threads 续传状态、Codex
   // websocket 等）：删掉的会话不会再发请求，留着只会占内存/连接。
@@ -565,11 +573,22 @@ export const handlers: Record<string, CommandHandler> = {
       const sessionId =
         typeof msg.sessionId === "string" ? msg.sessionId : "";
       if (!sessionId) throw new Error(`session not found: ${threadId}`);
-      // 内存没有该线程：只读回放转录重建槽位（后续 prompt 直接续用）
-      replayTodoFromMessages(
-        threadId,
-        readTranscript(sessionId).map((e) => e.agent),
-      );
+      // 辅助会话（副屏）的转录含继承的父历史：水合会把父会话的计划复活到
+      // 副屏——先排掉（与 resolve.ts 的恢复路径同口径）。
+      // 索引行读不到时按普通会话处理（fail open）：读不到只是不知道，
+      // 不能让面板的水合直接失败。
+      let sideChat = false;
+      try {
+        sideChat = (await sessionGet(sessionId))?.kind === "side_chat";
+      } catch {
+        sideChat = false;
+      }
+      if (!sideChat && !hasTodoState(threadId)) {
+        // 内存没有该线程：从转录的 todos 行水合（老会话顺带做 legacy 迁移）。
+        // 内存已有快照时不水合：水合是无条件覆写，回灌一份可能更旧的转录
+        // 快照会把活清单回滚（转录没 todos 行时更会直接清空）。
+        hydrateTodoState(sessionId, threadId);
+      }
     }
     const state = getTodoState(threadId);
     send({

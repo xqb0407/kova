@@ -300,6 +300,9 @@ const PlanExitRow: FC<{
           <p className="text-muted-foreground mt-1.5 text-xs leading-relaxed">
             填写理由后提交，Agent
             会按意见修订计划并再次确认；留空提交则直接停止本轮（计划文件保留）。
+            <span className="text-muted-foreground/90">
+              会话仍停在计划模式（只读）——要直接动手，点底栏「计划模式」胶囊退出。
+            </span>
           </p>
           <div className="mt-2.5 flex justify-end gap-2">
             <Button

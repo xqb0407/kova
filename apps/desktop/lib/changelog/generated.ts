@@ -4,6 +4,47 @@ import type { ChangelogEntry } from "./types";
 
 export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
   {
+    "version": "1.3.7",
+    "date": "2026-12-17",
+    "intro": null,
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "任务清单改为全量替换并持久化为会话状态：TodoWrite 每次提交完整清单（id 稳定、删项即消失），TodoRead 读回当前清单与优先级；清单写入转录，恢复会话按 thread 水合并兼容旧格式；压缩摘要带上当前计划，恢复时注入权威清单；桌面端新增「计划」面板与带优先级标记的清单卡片，工具行回退渲染同步支持 TodoWrite/TodoRead",
+          "浏览器任务轮尾截图卡：用过浏览器工具的已结算轮在轮末补拍激活标签；截图按会话保存（每会话最多 12 张，随会话删除/归档清理），轮尾卡片固定 16:9 只留图片，点图看大图，左下角角标在右侧浏览器面板打开",
+          "产物改接检查点所有权清单：产物卡与产物页签共用检查点的逐文件归属与真实行级增删（+X -Y，非精确时悬停提示），移除正文引用与扩展名启发式误报来源；产物页签只显示最近一轮，不再跨轮累计",
+          "顶栏滚动锚定做成设置项（设置 → 通用 → 滚动）：顶部锚定 / 贴底跟随即时切换，默认改为贴底跟随",
+          "文档附件数量上限改为可配置：`PI_PROMPT_DOC_MAX_COUNT`（默认不限制，0 为不限）"
+        ]
+      },
+      {
+        "title": "Changed",
+        "items": [
+          "文档附件说明行不再出现在用户气泡：展示层剥离并还原为文档附件卡，重发仍保留文件引用；附件卡固定宽度、删除按钮内嵌、换行对齐且与图片缩略图等高",
+          "检查点逐文件「打开」改为下拉菜单：在面板中打开、二级「打开方式」子菜单（文件管理器与已安装编辑器）、复制相对路径；行内操作按钮统一带边框并调为 h-7",
+          "评论工具去审查化并改名：`code_review_comment` → `code_comment`，描述改为行级评论语义，问答档不挂载；桌面端兼容历史旧工具名，汇总文案改为「N 条评论」",
+          "计划模式收紧：`plan_enter` 补充该进/不该进的判据，计划档增加「先勘察再问、不默默猜、不以『我先规划』收尾」纪律，`plan_write` 与 `plan_exit` 必须分批发；standalone 没有桌面交互面，不再提供计划入口",
+          "浏览器工具标签补全：`open_tab` 等工具行显示可读名称，不再露出原始工具名；工具行状态词与顶部锚定相关文案接入 i18n",
+          "折叠抖动修复收尾：滚动垫片与框架同源、按真实内容高写入，去掉思考块的重复滚动锁，探针归因区分用户手势与浏览器夹取；会话内查找跳转按用户动作标记，开发构建逐帧探针写入 web.log",
+          "图片生成工具兼容不支持 `output_format` 的网关：400 且响应提示该字段时自动去掉字段重试一次（后续 edits 回落同样沿用）"
+        ]
+      },
+      {
+        "title": "Fixed",
+        "items": [
+          "折叠开合时整条消息不再上下抖动：先补垫片再回钉，钉位不可达时本段动画放手，不再硬写会被浏览器夹掉的值；折叠面板改用稳定标记定位展开区",
+          "检查点本轮 turnId 以 `agent_start` 帧内记录为权威，防止残留客户端实例/多窗口把旧轮 turnId 串到新轮；污染台账读取时自愈只保留最早一条",
+          "检查点结算链补解析 cwd：`agent_start` 快照缺工作区路径时仍能在结算阶段解析，无目录会话的检查点台账正常落盘",
+          "无项目主目录行的检查点卡不再显示会话目录 UUID",
+          "产物页签活跃轮 turnId 回退增加 running 门控，避免非运行轮误配上一轮",
+          "文档附件说明行纳入注记门禁，历史会话与升级前消息同样不再泄漏原始路径",
+          "计划审批卡与未批准留痕明确提示会话仍处于计划模式（只读）及退出入口"
+        ]
+      }
+    ]
+  },
+  {
     "version": "1.3.6",
     "date": "2026-12-15",
     "intro": null,
@@ -838,6 +879,47 @@ export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
 ];
 
 export const CHANGELOG_ENTRIES_EN: readonly ChangelogEntry[] = [
+  {
+    "version": "1.3.7",
+    "date": "2026-12-17",
+    "intro": null,
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "Task list is now full-replacement and persisted as session state: TodoWrite submits the complete list each time (stable ids, removed items disappear), and TodoRead returns the current list with priorities; the list is written to the transcript, hydrated per thread on restore with legacy results migrated; compaction summaries include Current Plan and restores inject the authoritative list; the desktop adds a Plan panel and a priority list card, and tool-row fallback rendering supports TodoWrite/TodoRead",
+          "End-of-turn screenshot card for browser tasks: settled turns that used the browser capture the active tab; screenshots are stored per session (up to 12 per session, cleaned up with deletion/archival); the card is a fixed 16:9 image only, click to open the full-size preview, and the bottom-left badge opens the page in the browser panel",
+          "Artifacts now use the checkpoint ownership manifest: artifact cards and the artifacts tab share per-turn file ownership with real line additions and deletions (+X -Y, hover note when inexact), removing the body-reference and extension heuristics; the artifacts tab shows only the latest turn instead of accumulating across turns",
+          "Scroll anchoring is now a setting (Settings → General → Scroll): top anchoring and follow-bottom switch instantly, with follow-bottom as default",
+          "Document attachment count is configurable via `PI_PROMPT_DOC_MAX_COUNT` (unlimited by default; 0 means unlimited)"
+        ]
+      },
+      {
+        "title": "Changed",
+        "items": [
+          "Document attachment notices no longer appear in the user bubble: the renderer strips them and restores document attachment cards, and resend keeps the file reference; attachment cards use a fixed width, inline delete button, wrapped text and match image thumbnail height",
+          "Checkpoint per-file Open is now a dropdown: open in panel, an Open with submenu (file manager and installed editors), copy relative path; row actions use bordered buttons sized to h-7",
+          "Comment tool de-reviewed and renamed: `code_review_comment` → `code_comment`, described as inline line comments and omitted in ask mode; the desktop understands the legacy tool name in history and the summary reads \"N comments\"",
+          "Plan mode tightened: `plan_enter` documents when to use it and when not, Plan mode adds discipline to explore before asking, not guess silently, and not end with \"I'll plan first\"; `plan_write` and `plan_exit` must be in separate batches; standalone has no desktop interaction surface and no longer exposes plan tools",
+          "Browser tool labels completed: `open_tab` and other tool rows show readable names instead of raw tool names; tool-row status words and top-anchor copy are localized",
+          "Fold jitter fixes wrapped up: scroll reserve matches the framework and uses the real content height, the duplicate reasoning scroll lock is removed, probe attribution separates user gestures from browser clamping; in-session find jumps are marked as user actions, and dev builds write per-frame probes to web.log",
+          "Image generation works with gateways that reject `output_format`: on a 400 mentioning that field it retries once without it (and the edits fallback keeps the omission)"
+        ]
+      },
+      {
+        "title": "Fixed",
+        "items": [
+          "Opening/closing folds no longer makes the whole message jump: the reserve is updated before re-pinning, unreachable pin positions release the animation instead of writing a value the browser clamps away; fold panels use a stable marker to locate their content",
+          "Checkpoint turnId for the current turn is taken from the `agent_start` frame, preventing stale client instances or multiple windows from assigning the previous turn's id to a new turn; polluted ledgers self-heal by keeping only the earliest entry",
+          "Checkpoint settlement resolves cwd when the `agent_start` snapshot lacks a workspace path, so sessions without a workspace still persist their ledger",
+          "Primary-directory rows in checkpoint cards no longer show the session directory UUID",
+          "Active-turn turnId fallback in the artifacts tab is gated by running, so non-running turns no longer pick up the previous turn",
+          "Document attachment notices are covered by the notice gate, so historical and pre-upgrade messages no longer leak raw paths either",
+          "Plan approval cards and unapproved trace rows state that the session is still in Plan mode (read-only) and how to exit"
+        ]
+      }
+    ]
+  },
   {
     "version": "1.3.6",
     "date": "2026-12-15",

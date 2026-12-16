@@ -40,7 +40,7 @@ function isFailedOutput(text: string): boolean {
 }
 
 /**
- * 未注册专属渲染的工具（子代理、todo 等，以及未覆盖的未知工具）的通用行：
+ * 未注册专属渲染的工具（子代理、TodoWrite/TodoRead 等，以及未覆盖的未知工具）的通用行：
  * 与 tool-row.aui 的专属行同形（扁平、行内展开输出），只是没有
  * 「点击开面板」动作。分发入口见 assistant-message.tsx + resolveToolUI；
  * browser_* 会先被 BrowserToolUI 接走，不会落到这里。

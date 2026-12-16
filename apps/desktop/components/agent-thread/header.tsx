@@ -176,9 +176,8 @@ const PanelToggleButton: FC<{
   const { runningCount } = usePanelActivity();
   const threadId = useAuiState((s) => s.threads.mainThreadId);
   const snap = useThreadTodos(threadId ?? undefined);
-  const hasUnfinishedPlan = snap.tasks.some(
-    (t) => t.status !== "deleted" && t.status !== "completed",
-  );
+  // 清单没有墓碑态了（TodoWrite 全量替换）：只剩未完成项算「有活」
+  const hasUnfinishedPlan = snap.tasks.some((t) => t.status !== "completed");
   const badge = runningCount > 0 || hasUnfinishedPlan;
 
   return (

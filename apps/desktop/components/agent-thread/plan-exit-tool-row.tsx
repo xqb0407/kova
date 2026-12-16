@@ -153,7 +153,7 @@ export const PlanExitToolRow: ToolCallMessagePartComponent = ({
       <ToolRow
         label="计划未批准"
         icon={<LogOutIcon className="size-4 shrink-0" />}
-        primary="未填写理由 · 本轮已停止"
+        primary="未填写理由 · 本轮已停止 · 会话仍在计划模式（只读）"
       />
     );
   }
@@ -163,7 +163,7 @@ export const PlanExitToolRow: ToolCallMessagePartComponent = ({
       <ToolRow
         label="计划审批已取消"
         icon={<LogOutIcon className="size-4 shrink-0" />}
-        primary="用户停止或发送了新消息"
+        primary="用户停止或发送了新消息 · 会话仍在计划模式（只读）"
       />
     );
   }
