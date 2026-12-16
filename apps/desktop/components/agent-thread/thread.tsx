@@ -340,28 +340,29 @@ export const Thread = memo(function Thread({
       <ImageDataUI />
 
       <ThreadViewport
-        // 顶部锚定：发送后新用户消息钉在视口顶部、更早的历史滚出上方，
-        // 回复在其下方流式展开。框架侧连带口径（见 useThreadViewportAutoScroll）：
-        // autoScroll 随 "top" 默认变 false（不贴底跟随，定位交给锚点 reserve）；
-        // scrollToBottomOnRunStart 对 top 直接空转。
-        // reserve 会按需在流式消息后插垫片顶住锚点；但它的置顶是一次性的，
-        // 本应用的 isRunning 空窗会把它吃掉，且正文长过视口后框架不再接管——
-        // 由 ViewportScrollManager 兜住这两段（重放置顶 + 贴尾跟随）。
+        // 贴底模式（"bottom"）：视口始终跟着最新内容走。
         //
-        // autoScroll 显式关掉：框架那条每帧贴底只认位置，折叠动画期间会把
-        // 视口拖到底，与 useScrollLock 的阅读位置钉住对打（两个写源同帧 =
-        // 上下抖）。
+        // **这是与顶部锚定（"top"）的对照实验**：切到 "bottom" 后，框架那一
+        // 整套顶锚机制全部关闭——垫片被移除、一次性置顶不再发生、夹取后的
+        // restore 也不做了（见 mountTopAnchorReserve：非 top 时 reserve.remove()）。
+        // 连带空转的还有：PromoteTopAnchor（发送后抢跑钉顶）、TopAnchorKeeper
+        // （置顶兜底重放）、TopAnchorClampSync（长消息 clamp 登记）。
+        // 跟随由 ViewportScrollManager 一套负责（bottomAnchor 分支：跟随任何
+        // 内容增长，不只目标消息自身）。
         //
-        // 滚动位置单一所有权：本视口的滚动由自有体系负责——
-        //   · 框架 top-anchor：垫片与一次性置顶（reserve）；
-        //   · PromoteTopAnchor：发送后抢跑钉顶（气泡上屏那一帧就钉住）；
-        //   · ViewportScrollManager：置顶兜底重放 + 贴尾跟随；
-        //   · useScrollLock：折叠动画期间钉住阅读位置；
-        //   · 浏览器原生 scroll anchoring 已关（globals.css）。
-        // 切回贴底（"bottom"）只需改这一行：框架那一整套由 turnAnchor 决定，
-        // 另外两处各自判模式（见 promote-top-anchor.tsx / thread-viewport.tsx /
-        // viewport-scroll-manager.tsx），改完自动降级为纯贴尾跟随。
-        turnAnchor="top"
+        // 折叠锁这边同样降级：没有锚点元素就没有"钉位"，startsPinned 恒为
+        // false，垫片补偿整段不执行；折叠块在视口上方时才按内容高度差补偿
+        // scrollTop（use-scroll-lock.ts 的 foldAboveViewport 分支）。
+        //
+        // 切回顶部锚定：把下面这一行改回 turnAnchor="top" 并**重启应用**
+        // ——turnAnchor 是视口的初始配置，框架在挂载时读一次就冻结，改 prop
+        // 不会热更新（thread-viewport.tsx 里有对应告警）。
+        //
+        // 另注：autoScroll 目前是开着的，框架那条每帧贴底在 "bottom" 下不再
+        // 让位（它只在 top 模式且有活动锚点时让位），会与
+        // ViewportScrollManager 一起跟——若对照数据里出现双跟随打架，把
+        // autoScroll 关掉（下面那行注释）再测一轮。
+        turnAnchor="bottom"
         autoScroll
         // autoScroll={false}
         data-slot="aui_thread-viewport"
