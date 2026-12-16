@@ -214,6 +214,17 @@ function parseStored(raw: string | null): CheckpointEntry[] | null {
         if (e.shared === true) next.shared = true;
         else delete next.shared;
         return next;
+      })
+      .filter((entry, index, all) => {
+        // 一个 turnId（prompt requestId）只属于一个渲染轮；同轮续段共享同一
+        // anchorMessageId，push 时已按锚去重。同一 turnId 出现在多个不同锚点
+        // = 旧版残留实例把旧轮 turnId 记到了后续轮（旧轮文件挂到没写文件的
+        // 新轮卡上）。保留最早一条，自愈已污染的持久层。
+        if (!entry.turnId) return true;
+        for (let prev = 0; prev < index; prev += 1) {
+          if (all[prev]?.turnId === entry.turnId) return false;
+        }
+        return true;
       });
     return list.length ? list : null;
   } catch {

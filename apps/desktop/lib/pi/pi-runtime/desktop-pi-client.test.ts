@@ -769,6 +769,57 @@ describe("DesktopPiClient 检查点卡观察（缺口2）", () => {
     await tick();
     expect(snapshotCalls).toBe(2);
   });
+
+  test("agent_start 帧内 turnId 为权威值（本实例旧 sessionTurn 不串轮）", async () => {
+    snapshotCalls = 0;
+    snapshotReply = { type: "thread_snapshot", snapshot: runningSnapshot("x") };
+    const beginTurnIds: Array<string | null> = [];
+    const observer = {
+      begin: (_sid: string, turnId: string | null = null) =>
+        beginTurnIds.push(turnId),
+      settle: () => {},
+    };
+    const cbIndex = chunkCbs.length;
+    const client = new DesktopPiClient(observer);
+    client.subscribe("s1", () => {});
+    const feed = (lines: WireLine[]) => chunkCbs[cbIndex]?.({ payload: lines });
+    await tick();
+    const { getLiveTurnId } = await import("@/lib/pi/pi-runtime/pi-client-base");
+
+    // 旧轮（本实例最后发起的 prompt）残留：多窗口/HMR 残留实例的 sessionTurn
+    await client.sendMessage("s1", { content: "old", requestId: "pi-old" });
+    expect(getLiveTurnId("s1")).toBe("pi-old");
+
+    // 新轮由别的实例/窗口发起：帧内 turnId 才是本轮真实 turnId
+    feed([
+      threadEvent("s1", 60, {
+        type: "agent_start",
+        turnId: "pi-wire-new",
+      }),
+    ]);
+    expect(beginTurnIds).toEqual(["pi-wire-new"]);
+    // 活跃轮台账同步纠偏（产物卡活跃轮回退同源）
+    expect(getLiveTurnId("s1")).toBe("pi-wire-new");
+  });
+
+  test("agent_start 缺 turnId（旧 sidecar）回落本实例 sessionTurn", async () => {
+    snapshotCalls = 0;
+    snapshotReply = { type: "thread_snapshot", snapshot: runningSnapshot("x") };
+    const beginTurnIds: Array<string | null> = [];
+    const observer = {
+      begin: (_sid: string, turnId: string | null = null) =>
+        beginTurnIds.push(turnId),
+      settle: () => {},
+    };
+    const cbIndex = chunkCbs.length;
+    const client = new DesktopPiClient(observer);
+    client.subscribe("s1", () => {});
+    const feed = (lines: WireLine[]) => chunkCbs[cbIndex]?.({ payload: lines });
+    await tick();
+    await client.sendMessage("s1", { content: "legacy", requestId: "pi-legacy" });
+    feed([threadEvent("s1", 61, { type: "agent_start" })]);
+    expect(beginTurnIds).toEqual(["pi-legacy"]);
+  });
 });
 
 describe("DesktopPiClient worktree 执行目录", () => {

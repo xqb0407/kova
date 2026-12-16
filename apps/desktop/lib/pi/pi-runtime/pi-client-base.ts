@@ -858,7 +858,23 @@ export class PiClientBase implements PiClient {
         if (body.type === "agent_start" || body.type === "agent_end") {
           if (this.listeners.has(sid) || this.lastPrompts.has(sid)) {
             if (body.type === "agent_start") {
-              this.checkpoints.begin(sid, this.sessionTurn.get(sid) ?? null);
+              // turnId 以帧内 sidecar 权威值为准（= 本轮 prompt requestId）：
+              // 本实例的 sessionTurn 只记录「经我发起」的 prompt，多窗口/HMR
+              // 残留实例会停在旧轮——拿旧 turnId 查所有权会把旧轮的文件挂到
+              // 新轮卡上（产物卡/检查点卡串轮，实测 148/154/167 轮全带旧轮
+              // turnId）。帧内缺 turnId（旧 sidecar）才回落本实例台账。
+              const wireTurnId =
+                typeof body.turnId === "string" && body.turnId.length > 0
+                  ? body.turnId
+                  : null;
+              if (wireTurnId) {
+                this.sessionTurn.set(sid, wireTurnId);
+                liveTurnIds.set(sid, wireTurnId);
+              }
+              this.checkpoints.begin(
+                sid,
+                wireTurnId ?? this.sessionTurn.get(sid) ?? null,
+              );
               // 排队项派发即见：引擎派发在 agent.prompt 落转录之后，
               // agent_start 拉一次快照把排队 user 消息补进列表（否则要
               // 等本轮 finish 帧才可见）；顺带自愈运行起点前的转录漂移
