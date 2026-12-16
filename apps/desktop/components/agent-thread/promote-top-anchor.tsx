@@ -4,9 +4,11 @@ import { useAuiState, useThreadViewportStore } from "@assistant-ui/react";
 import { useEffect, useLayoutEffect, useRef } from "react";
 import {
   clampForViewport,
+  readTopAnchorClamp,
   THREAD_FOOTER_SELECTOR,
   topAnchorScrollTop,
 } from "@/lib/ui/top-anchor-target";
+import { noteFoldWrite } from "@/lib/ui/fold-jitter-probe";
 import {
   clearPromoteAnchor,
   usePromoteAnchorIntent,
@@ -151,10 +153,15 @@ export const PromoteTopAnchor = () => {
     };
     if (!resolveAnchor()) return;
 
-    // 临时 target：框架据此建立垫片（anchor + target + clamp 齐全才生效）
+    // 临时 target：框架据此建立垫片（anchor + target + clamp 齐全才生效）。
+    // clamp 用框架登记的那一份（与折叠锁同源）：现算值在窗口缩放/composer
+    // 变高后的那一两帧里会差一截，两个写方各算各的，垫片每帧来回覆盖。
     const unregisterTarget = store
       .getState()
-      .registerAnchorTargetElement(spacer, clampForViewport(viewport));
+      .registerAnchorTargetElement(
+        spacer,
+        readTopAnchorClamp() ?? clampForViewport(viewport),
+      );
 
     let yielded = false;
     const yieldToUser = () => {
@@ -192,12 +199,15 @@ export const PromoteTopAnchor = () => {
       if (yielded || !viewport.isConnected) return;
       const anchor = resolveAnchor();
       if (!anchor) return;
-      const target = Math.round(topAnchorScrollTop(viewport, anchor));
+      const target = Math.round(
+        topAnchorScrollTop(viewport, anchor, readTopAnchorClamp()),
+      );
       // 垫片还没写出来时目标不可达：等下一拍，别先写一个被夹住的位置
       const reachable =
         target <= viewport.scrollHeight - viewport.clientHeight + TOL_PX;
       if (reachable) {
         if (Math.abs(viewport.scrollTop - target) > TOL_PX) {
+          noteFoldWrite("pin");
           viewport.scrollTop = target;
           pinned = true;
           stable = 0;
@@ -218,12 +228,15 @@ export const PromoteTopAnchor = () => {
       if (yielded || !pinned) return;
       const anchor = resolveAnchor();
       if (!anchor) return;
-      const target = Math.round(topAnchorScrollTop(viewport, anchor));
+      const target = Math.round(
+        topAnchorScrollTop(viewport, anchor, readTopAnchorClamp()),
+      );
       // 目标暂不可达（页脚刚变、垫片还没补）：等框架补完垫片引发的下一拍
       if (target > viewport.scrollHeight - viewport.clientHeight + TOL_PX) {
         return;
       }
       if (Math.abs(viewport.scrollTop - target) > TOL_PX) {
+        noteFoldWrite("pin");
         viewport.scrollTop = target;
       }
     });

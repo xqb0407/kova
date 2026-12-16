@@ -325,6 +325,7 @@ export const useScrollLock = <T extends HTMLElement = HTMLElement>(
                 liveAnchor.getBoundingClientRect().top -
                 scrollContainer.getBoundingClientRect().top;
               if (delta > REPIN_TOLERANCE_PX) {
+                noteFoldWrite("lock");
                 scrollContainer.scrollTop += delta;
               }
             });
@@ -336,6 +337,7 @@ export const useScrollLock = <T extends HTMLElement = HTMLElement>(
     const scrollPosition = scrollContainer.scrollTop;
     const resetPosition = () => {
       if (scrollContainer.scrollTop !== scrollPosition) {
+        noteFoldWrite("lock");
         scrollContainer.scrollTo({ top: scrollPosition, behavior: "instant" });
       }
     };

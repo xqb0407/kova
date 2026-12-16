@@ -197,10 +197,12 @@ export const ViewportScrollManager = () => {
   const live = useTurnLive();
   const anchorId = useAnchorId();
   const targetId = useTargetId();
-  // 贴底模式（turnAnchor="bottom"）：框架 autoScroll 已关闭，跟随只由这里
-  // 一套负责；此模式下跟随「任何内容增长」而不只目标消息自身（收尾时
-  // 过程收起/答案面切换、检查点卡出现都要贴回底部）。用户手势与手动展开
-  // 折叠已通过 yieldToUser/yieldViewportScroll 让位，不会误跟。
+  // 贴底模式（turnAnchor="bottom"）：框架那条 autoScroll 也开着（thread.tsx
+  // 里 autoScroll 是显式打开的），它按「位置在不在底部」跟，两套跟的落点
+  // 相同（都是底部），不打架；这里这一套负责「任何内容增长」而不只目标
+  // 消息自身（收尾时过程收起/答案面切换、检查点卡出现都要贴回底部）。
+  // 用户手势与手动展开折叠已通过 yieldToUser/yieldViewportScroll 让位，
+  // 不会误跟。
   const viewportStore = useThreadViewportStore();
   // store 的 turnAnchor 是静态配置，读一次即可
   const bottomAnchor = viewportStore.getState().turnAnchor === "bottom";
@@ -473,6 +475,7 @@ export const ViewportScrollManager = () => {
           targetIdChanged = false;
           // 贴底跟随中换块：新块高度不可比，但底部仍应贴住
           if (followed && maxTop - viewport.scrollTop > TOL_PX) {
+            noteFoldWrite("follow");
             viewport.scrollTop += maxTop - viewport.scrollTop;
           }
         }
