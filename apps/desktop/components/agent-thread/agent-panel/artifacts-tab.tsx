@@ -37,10 +37,9 @@ const iconBtn =
   "text-muted-foreground hover:bg-muted hover:text-foreground size-8 shrink-0 grid place-items-center rounded-lg transition-colors";
 
 /**
- * 「产物」标签页：当前会话的交付文件汇总。
- * 与消息尾部产物卡同源：write/edit/子代理 write/edit/正文引用 → Host stat →
- * 路径去重（最新轮胜出）。定位是常驻的回收入口：浏览器/文件标签被关掉后，
- * 从这里随时重新打开。
+ * 「产物」标签页：最近一轮的交付文件（不跨轮累计，与消息尾部产物卡同源同口径）。
+ * 数据源是检查点所有权清单（最新一轮的 turnId）→ Host stat；最新一轮没写文件
+ * 就是空态。定位是常驻的回收入口：浏览器/文件标签被关掉后，从这里随时重新打开。
  */
 export const ArtifactsTab: FC = () => {
   const messages = useAuiState((s) => s.thread.messages);
@@ -51,7 +50,7 @@ export const ArtifactsTab: FC = () => {
     return (
       <TabEmpty
         icon={PackageIcon}
-        text="agent 改动的文件会汇总在这里，随时重新打开"
+        text="最近一轮 agent 改动的文件会列在这里，随时重新打开"
       />
     );
   }
