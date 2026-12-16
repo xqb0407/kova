@@ -78,6 +78,7 @@ import {
   piSessionWorktreeMap,
   piSessionWorktreeIdMap,
 } from "@/lib/pi/pi-thread-adapter";
+import { taskWorkspaceSessionDir } from "@/lib/workspace/task-workspace";
 import { pruneRunCheckpoints } from "@/lib/pi/pi-checkpoints";
 import {
   TurnCheckpointTracker,
@@ -107,6 +108,7 @@ import type {
   PiThreadMetadata,
   PiThreadSnapshot,
 } from "./types";
+
 
 /** thread_snapshot 应答载荷 */
 type SnapshotReply = { type: "thread_snapshot"; snapshot: PiThreadSnapshot };
@@ -374,6 +376,10 @@ export class PiClientBase implements PiClient {
       new TurnCheckpointTracker({
         fetchSnapshot: (sessionId) =>
           this.fetchSnapshot(sessionId).catch(() => undefined),
+        // 无目录会话的任务目录兜底：与 usePanelCwd 第三级同源，保证 settle 的
+        // ownership 查询 cwd 与 sidecar manifest cwd（taskSessionCwd）一致
+        resolveTaskSessionCwd: (sessionId) =>
+          taskWorkspaceSessionDir(sessionId),
       });
   }
 

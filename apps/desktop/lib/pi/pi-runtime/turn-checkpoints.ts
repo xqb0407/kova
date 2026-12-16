@@ -55,6 +55,11 @@ export interface TurnCheckpointDeps {
   } | null>;
   refreshStatus(cwd: string): void;
   resolveCwd(snapshot: PiThreadSnapshot): string | null;
+  /** 无目录会话的任务目录兜底：<task-workspace>/<sessionId>（与 usePanelCwd
+   *  第三级同源）。begin/settle 时快照 metadata 常缺 workspacePath（任务目录
+   *  形态的首轮），ownership 查询（checkpoint_status）的 cwd 必须与 manifest
+   *  cwd（sidecar 的 taskSessionCwd）一致，否则整条结算链静默空转。 */
+  resolveTaskSessionCwd?(sessionId: string): Promise<string | null>;
   fetchSnapshot(sessionId: string): Promise<PiThreadSnapshot | undefined>;
   saveHash: typeof saveRunHash;
   loadHash: typeof loadRunHash;
@@ -123,6 +128,7 @@ export const defaultTurnCheckpointDeps = (): TurnCheckpointDeps => ({
   diff: (cwd, hash, opts) => gitCheckpointDiff(cwd, hash, opts),
   refreshStatus: (cwd) => refreshGitStatus(cwd),
   resolveCwd: (snapshot) => snapshot.metadata.workspacePath ?? getWorkspace(),
+  resolveTaskSessionCwd: async () => null,
   fetchSnapshot: async () => undefined, // 由 DesktopPiClient 注入自有快照通道
   saveHash: saveRunHash,
   loadHash: loadRunHash,
@@ -341,13 +347,9 @@ export class TurnCheckpointTracker {
       return hash;
     })();
     this.runs.set(sessionId, entry);
-    // 打不出快照（无 cwd）的 run 从台账摘除；有 cwd 但影子快照失败
-    // （非 git 主目录）要留到 settle——附加根可能仍有逐文件检查点。
-    void entry.promise.then((hash) => {
-      if (!hash && !entry.cwd && this.runs.get(sessionId) === entry) {
-        this.runs.delete(sessionId);
-      }
-    });
+    // run 一律留到 settle：begin 时 workspacePath 可能尚未绑定（任务目录会话
+    // 的首轮），cwd 拿不到不代表 settle 拿不到——settle 会按结算刻快照补解析
+    // （见 settle 开头）；解析不了时 settle 自行干净退出，不留垃圾条目。
   }
 
   /** run 结束（含 aborted/error：半途改动也需要 keep/revert 出口）：
@@ -383,13 +385,27 @@ export class TurnCheckpointTracker {
         anchor = run.anchor;
         turnId = run.turnId;
         turnStartedAt = run.startedAt;
+        // settle 无条件补拉快照：begin 时 workspacePath 可能尚未绑定（任务目录
+        // 会话的首轮，metadata 在转录落盘后才写），run.cwd 为空会让 ownership
+        // 查询拿不到 cwd、整条结算链静默断掉（检查点卡与产物卡都没有条目）。
+        // 这里按结算刻快照补解析 cwd；锚点重算吃同一份快照，不多拉一次。
+        const fresh = await this.deps
+          .fetchSnapshot(sessionId)
+          .catch(() => undefined);
+        if (!cwd && fresh) {
+          const resolvedCwd = this.deps.resolveCwd(fresh);
+          if (resolvedCwd) cwd = resolvedCwd;
+        }
+        if (!cwd) {
+          // 任务目录兜底：无目录会话的 manifest cwd = sidecar taskSessionCwd，
+          // 快照 metadata 不镜像它（见 resolveTaskSessionCwd 注释）。
+          const taskDir = await this.deps.resolveTaskSessionCwd?.(sessionId);
+          if (taskDir) cwd = taskDir;
+        }
         // 锚点重算：begin 的 anchor 在 agent_start 算，可能早于本轮 user 行
         // 落盘而锚到上一轮。settle 时转录必已含触发行，按 begin 记录的
         // triggerSeq / baseline 重定位；定位不到（快照失败等）回落 begin 值。
         if (cwd) {
-          const fresh = await this.deps
-            .fetchSnapshot(sessionId)
-            .catch(() => undefined);
           const resolved = fresh ? resolveTurnAnchor(fresh.messages, run) : null;
           if (resolved) {
             anchor = resolved.anchorIndex;
