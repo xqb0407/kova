@@ -7,8 +7,10 @@
  *
  * - 缩放/转码注记只是模型的坐标换算提示（`[图片已缩放：…坐标乘以 N…]`、
  *   `[图片已从 a 转为 b]`）→ 显示层直接隐藏；
- * - 「已省略」表示图片**根本没发出去**（张数/体积/解码失败）→ 不能藏，改成
- *   气泡下方的系统提示，让用户知道模型没收到图。
+ * - 文档附件的 `[用户附件：name（类型，大小）位于 <path>，请用文件工具读取处理]`
+ *   是给模型读路径用的，展示层剥离并还原成附件卡（见 messageProjection）；
+ * - 「已省略」表示图片/文档**根本没发出去**（张数/体积/解码失败）→ 不能藏，
+ *   改成气泡下方的系统提示，让用户知道模型没收到。
  *
  * 只在渲染层做（历史消息同样生效）；落盘文本保持原样，模型侧语义不变。
  */
@@ -28,6 +30,61 @@ const HIDDEN_LINE_RES = [
   /^\[图片已从 .+ 转为 .+\]$/,
 ];
 const WARNING_LINE_RE = /^\[.+已省略：.+\]$/;
+
+/** 文档附件说明行：`[用户附件：name（类型，大小）位于 <path>，请用文件工具读取处理]`
+ *  （path 模式）或 `…已保存到 .kova/attachments/<fname>…`（data 内联回退）。 */
+export type UserAttachmentNotice = {
+  name: string;
+  /** 给模型看的类型标签，如 "Java 源码" */
+  label: string;
+  /** 格式化后的体积文本，如 "3KB" / "1.0MiB" */
+  sizeText: string;
+  /** path 模式为绝对路径，data 模式为 `.kova/attachments/<fname>` */
+  location: string;
+  savedToWorkspace: boolean;
+};
+
+const USER_ATTACHMENT_NOTICE_RE =
+  /^\[用户附件：(.*)（([^（）]+)，(\d+(?:\.\d+)?(?:KB|MiB))）(?:位于 (.+)|已保存到 \.kova\/attachments\/(.+))，请用文件工具读取处理\]$/;
+const USER_ATTACHMENT_LINE_RE = /^\[用户附件：.*请用文件工具读取处理\]$/;
+
+/** 解析一行文档附件说明；不是该格式返回 null。 */
+export function parseUserAttachmentNotice(
+  line: string,
+): UserAttachmentNotice | null {
+  const m = USER_ATTACHMENT_NOTICE_RE.exec(line.trim());
+  if (!m) return null;
+  const [, name, label, sizeText, rawPath, savedName] = m;
+  if (!name || !label || !sizeText) return null;
+  if (rawPath !== undefined) {
+    return {
+      name,
+      label,
+      sizeText,
+      location: rawPath,
+      savedToWorkspace: false,
+    };
+  }
+  if (savedName !== undefined) {
+    return {
+      name,
+      label,
+      sizeText,
+      location: `.kova/attachments/${savedName}`,
+      savedToWorkspace: true,
+    };
+  }
+  return null;
+}
+
+/** 是否为给模型看的文档附件说明行（兼容更早的宽口径行，防旧转录泄漏） */
+export function isUserAttachmentNoticeLine(line: string): boolean {
+  const trimmed = line.trim();
+  return (
+    parseUserAttachmentNotice(trimmed) !== null ||
+    USER_ATTACHMENT_LINE_RE.test(trimmed)
+  );
+}
 
 /** 资料库上下文隐藏块（发送端 buildPiSendInput 追加，带随机边界；兼容旧的无
  *  边界格式）。块内是给模型的引用路径/笔记正文/自动召回提示，用户气泡只该
@@ -92,7 +149,10 @@ export function splitPromptNotices(input: string): PromptNotices {
   const warnings: string[] = [];
   for (const line of input.split("\n")) {
     const trimmed = line.trim();
-    if (HIDDEN_LINE_RES.some((re) => re.test(trimmed))) {
+    if (
+      HIDDEN_LINE_RES.some((re) => re.test(trimmed)) ||
+      isUserAttachmentNoticeLine(trimmed)
+    ) {
       hidden.push(trimmed);
       continue;
     }

@@ -67,6 +67,12 @@ import {
 import { stripDirectiveTokens, summarizeSessionTitle } from "./session-title-summarize";
 import { logErr } from "../log";
 import { sanitizeRemoteForHeader, type Running, type RemoteTarget, type UIMessage } from "../types";
+import {
+  LEGACY_TODO_TOOL_NAME,
+  TODO_WRITE_TOOL_NAME,
+  normalizeLegacyTaskState,
+  type TaskState,
+} from "../todo/todo-state";
 
 /** 压缩检查点行（与模型上下文的投射解耦：恢复端只需要最后一条） */
 export type CompactionRow = {
@@ -242,6 +248,13 @@ export type TranscriptScan = {
   turnTimings: TurnTimingRow[];
   /** 最后一条运行账本行（last-wins；null = 旧会话或从未记录） */
   runState: RunStateRow | null;
+  /** 任务清单快照（todos 行，last-wins；null = 旧会话还没有该行） */
+  todos: TaskState | null;
+  /**
+   * 旧形态清单快照（6 action 的 todo 工具结果，last-wins；null = 没有旧记录）。
+   * 恢复时的 legacy 迁移直接用它，不必为迁移再读一遍转录。
+   */
+  legacyTodos: TaskState | null;
 };
 
 /**
@@ -290,6 +303,8 @@ export function scanTranscript(sessionId: string): TranscriptScan {
       modelChanges: [],
       turnTimings: [],
       runState: null,
+      todos: null,
+      legacyTodos: null,
       header: {},
     };
   const bySeq = new Map<
@@ -305,6 +320,8 @@ export function scanTranscript(sessionId: string): TranscriptScan {
   let thinkingLevel: string | null = null;
   let name: string | null = null;
   let runState: RunStateRow | null = null;
+  let todos: TaskState | null = null;
+  let legacyTodos: TaskState | null = null;
   /** 文件序上已出现过的最大转录 seq（设定行不占号段，锚点用） */
   let lastSeq: number | null = null;
   for (const line of readFileSync(file, "utf8").split("\n")) {
@@ -378,6 +395,12 @@ export function scanTranscript(sessionId: string): TranscriptScan {
         }
         continue;
       }
+      // 任务清单快照（不占 seq）：last-wins；旧形态/坏行由 normalizeLegacyTaskState 过滤。
+      if (row?.type === "todos") {
+        const state = normalizeLegacyTaskState(row);
+        if (state) todos = state;
+        continue;
+      }
       // 运行账本行（不占 seq）：last-wins；形状不符的坏行忽略。
       if (row?.type === "run_state") {
         if (
@@ -418,6 +441,26 @@ export function scanTranscript(sessionId: string): TranscriptScan {
   const messages = [...bySeq.entries()]
     .sort((a, b) => a[0] - b[0])
     .map(([seq, row]) => ({ seq, ...row }));
+  // 旧形态清单快照（6 action 的 todo 工具结果）：恢复时的 legacy 迁移用。
+  // 工具结果行在上面的扫描里已经解析过——迁移不必再把转录读一遍。
+  // 取全量而非「压缩后窗口」：清单是权威状态，压缩前的最后一份快照也比
+  // 压缩后窗口里没有快照强（新会话走 todos 行，不受这条影响）。
+  for (const row of messages) {
+    const msg = row.agent as {
+      role?: string;
+      toolName?: string;
+      details?: unknown;
+    };
+    if (msg?.role !== "toolResult") continue;
+    if (
+      msg.toolName !== LEGACY_TODO_TOOL_NAME &&
+      msg.toolName !== TODO_WRITE_TOOL_NAME
+    ) {
+      continue;
+    }
+    const state = normalizeLegacyTaskState(msg.details);
+    if (state) legacyTodos = state;
+  }
   // 只有切换后真正发过消息，切换才算一次可见的分隔：切完还没发的尾部分切换
   // 不渲染（用户可能只是在试模型）；同一「下一条消息」之前的连续切换只留最后
   // 一次（A→B→C 后直接发送时，B 没有处理过任何消息）。
@@ -458,6 +501,8 @@ export function scanTranscript(sessionId: string): TranscriptScan {
       (a, b) => a.anchorSeq - b.anchorSeq,
     ),
     runState,
+    todos,
+    legacyTodos,
     header: headerMeta,
   };
 }
@@ -690,6 +735,24 @@ export function readTranscript(
 /** 读最后一条压缩检查点行（无检查点返回 undefined） */
 export function readCompaction(sessionId: string): CompactionRow | undefined {
   return scanTranscript(sessionId).compactions.at(-1);
+}
+
+/** 读最后一条任务清单快照（无行返回 undefined） */
+export function readTodoState(sessionId: string): TaskState | undefined {
+  return scanTranscript(sessionId).todos ?? undefined;
+}
+
+/** 追加一条任务清单快照（不占 seq；last-wins）。 */
+export function appendTodoRow(sessionId: string, state: TaskState): void {
+  appendFileSync(
+    sessionPath(sessionId),
+    JSON.stringify({
+      type: "todos",
+      tasks: state.tasks,
+      nextId: state.nextId,
+      updatedAt: Date.now(),
+    }) + "\n",
+  );
 }
 
 /** 读全部压缩检查点行（文件序） */

@@ -24,14 +24,19 @@
    推送当前分支与 tag。
 3. tag 推送触发 `.github/workflows/release.yml`：构建 macOS dmg 与 Windows
    安装包，产物上传到 **Draft Release**（对公众不可见）。
-4. 维护者检查 Draft（产物、说明、大小），确认后手动 Publish 对外发布。
-5. **发布更新清单**（Cloudflare KV 存储，`dl.openkova.site` Worker 只读转发）：
+4. 构建全部完成后，流水线的 `publish` job 会校验产物齐全、从 CHANGELOG 生成
+   中英文 Release 说明、把草稿自动发布为正式 Release（`--latest`），并把
+   stable / preview 两个渠道的更新清单写进 Cloudflare KV。
+   - 自动写 KV 需要仓库 Secrets 配置 `CLOUDFLARE_API_TOKEN`（Workers KV 写入
+     权限）；未配置时该步会给出 warning 并跳过，Release 仍会自动发布。
+5. 手动补写 / 重跑更新清单（本地 wrangler 登录或已配置 token 时）：
 
    ```bash
-   node scripts/publish-update.mjs --version 1.2.0 \
-     --notes-file NOTES.md \
-     --electron-dmg Kova_1.2.0_arm64.dmg \
-     --electron-exe Kova_1.2.0_x64-setup.exe
+   node scripts/publish-update.mjs --version 1.3.7 \
+     --notes-file release-notes.md \
+     --electron-dmg Kova_1.3.7_arm64.dmg \
+     --electron-dmg-x64 Kova_1.3.7_x64.dmg \
+     --electron-exe Kova_1.3.7_x64-setup.exe
    # 正式版默认写 stable 渠道；再跑一次加 --channel preview，
    # 让 preview 渠道的存量用户也收到升级提示
    ```

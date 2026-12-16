@@ -29,6 +29,7 @@ import {
   type ContinuationReason,
 } from "../agent/context";
 import { continueGoalTurn } from "../goal/goal";
+import { captureBrowserTurnShot } from "./turn-shot-capture";
 import type { Running, UIMessageChunk } from "../types";
 
 /**
@@ -143,6 +144,13 @@ type ThreadStreamState = {
 
 const streamStates = new Map<string, ThreadStreamState>();
 
+/**
+ * 本轮用过 browser_* 工具的线程（浏览器轮尾截图打标，见 turn-shot-capture.ts）：
+ * agent_start 清残留（崩溃轮的标记不串场），agent_end 无条件消费——Stop/错误
+ * 收尾的轮也不保留，避免标记漂到后续无关轮次上。
+ */
+const browserTurnThreads = new Set<string>();
+
 function stateFor(threadId: string): ThreadStreamState {
   let s = streamStates.get(threadId);
   if (!s) {
@@ -180,6 +188,7 @@ export async function onAgentEvent(event: AgentEvent, run: Running): Promise<voi
   if (event.type === "agent_start") {
     run.trace?.settle("error");
     run.trace = createTraceRunRecorder(run.sessionId, reqId ? "ui" : "automation");
+    browserTurnThreads.delete(threadId);
   }
   run.trace?.handle(event);
   // 首响应打点：大折叠耗时从 AI 真正开始回复起算（不含「连接中」等待）。
@@ -550,6 +559,10 @@ export async function onAgentEvent(event: AgentEvent, run: Running): Promise<voi
     case "tool_execution_start": {
       // 工具开始执行说明重试轮已进入正常可见工作，不再允许用户消息抢占。
       run.activeTurnIsStreamRetry = false;
+      // 浏览器轮尾截图打标：本轮驱动过内置浏览器 → 轮末对激活标签补最终状态图
+      if (event.toolName.startsWith("browser_")) {
+        browserTurnThreads.add(threadId);
+      }
       // 运行账本：记录在飞工具与 replay 分类。崩溃发生在工具执行中时，
       // 恢复分类只会提示「继续」，绝不自动重跑副作用工具。
       if (!run.stopRequested) {
@@ -658,6 +671,15 @@ export async function onAgentEvent(event: AgentEvent, run: Running): Promise<voi
         } catch (error) {
           logErr("auto-verify inject failed (ignored):", error);
         }
+      }
+      // 浏览器轮尾截图：本轮驱动过浏览器的已结算轮 → 对激活标签补一张「最终
+      // 状态」图。必须 await：subscribe 会等本监听器，帧赶在 finish 帧清掉活跃
+      // 请求之前发出——fire-and-forget 会与收尾竞速，晚到的帧被 sendEventChunk
+      // 静默丢弃。采集失败/无宿主执行内部静默（见 turn-shot-capture.ts）；标记
+      // 无条件消费——Stop/错误轮不采集，也不让标记漂到后续轮次
+      const browserTurn = browserTurnThreads.delete(threadId);
+      if (reqId && settledOk && browserTurn && typeof run.turnId === "string" && run.turnId) {
+        await captureBrowserTurnShot({ threadId, sessionId: run.sessionId, turnId: run.turnId });
       }
       // 轨迹结算：handle(agent_end) 已记账完，这里落盘并清引用
       run.trace?.settle();

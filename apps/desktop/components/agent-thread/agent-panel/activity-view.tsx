@@ -45,7 +45,8 @@ export const ActivityView: FC<{ focusToolCallId?: string }> = ({
   const citeMatch = /^cite(?:@\d+)?:(.+)$/.exec(focus);
   const citeUrl = citeMatch ? citeMatch[1] : undefined;
 
-  const hasPlan = snap.tasks.some((t) => t.status !== "deleted");
+  // 清单没有墓碑态了（TodoWrite 全量替换）：非空即有计划
+  const hasPlan = snap.tasks.length > 0;
   const isEmpty =
     activity.terminal.length === 0 &&
     activity.files.length === 0 &&

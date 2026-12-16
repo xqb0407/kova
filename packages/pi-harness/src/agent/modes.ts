@@ -100,7 +100,8 @@ import {
 } from "pi-protocol";
 import { sendEventChunk, isPromptActive } from "../protocol/stream";
 import { displayPath } from "../tools/open-file-tool";
-import { CODE_REVIEW_COMMENT_TOOL } from "../tools/review-comment-tool";
+import { CODE_COMMENT_TOOL } from "../tools/code-comment-tool";
+import { hasDesktopUi } from "../runtime-mode";
 import {
   GOAL_TOOL_NAMES,
   isContractUnsettled,
@@ -189,15 +190,20 @@ const GOAL_NEGOTIATION_MUTATING_TOOLS = new Set([
  */
 const GOAL_WORK_EXEMPT_TOOLS = new Set(["Question"]);
 
-/** plan 模式允许的工具：只读（含联网勘察 WebFetch/WebSearch）+ bash（承诺仅用于勘察，靠提示词约束）+ Question（规划正需要澄清提问）+ use_skill（加载技能指令，只读动作）+ kb_search/kb_read（知识检索，只读）+ see_image（视觉辅助看图，只读动作；开关关闭时工具不在 baseTools，本名单对过滤结果无影响）+ code_review_comment（只读审查意见，不写盘） */
-const CONTRACT_TOOL_NAMES = new Set(["read", "glob", "grep", "bash", "WebFetch", "WebSearch", "Question", SKILL_USE_TOOL_NAME, "kb_search", "kb_read", "see_image", CODE_REVIEW_COMMENT_TOOL]);
+/** plan 模式允许的工具：只读（含联网勘察 WebFetch/WebSearch）+ bash（承诺仅用于勘察，靠提示词约束）+ Question（规划正需要澄清提问）+ use_skill（加载技能指令，只读动作）+ kb_search/kb_read（知识检索，只读）+ see_image（视觉辅助看图，只读动作；开关关闭时工具不在 baseTools，本名单对过滤结果无影响）+ code_comment（只读行级评论，不写盘） */
+const CONTRACT_TOOL_NAMES = new Set(["read", "glob", "grep", "bash", "WebFetch", "WebSearch", "Question", SKILL_USE_TOOL_NAME, "kb_search", "kb_read", "see_image", CODE_COMMENT_TOOL]);
 
 /** 问答模式允许的工具：CONTRACT 去掉 bash。bash 能写工作区，留着就破了只读边界——
  *  问答档的安全保证是"结构性的"（工具表里根本没有写类工具），不是靠提示词自觉。
  *  保留 read/glob/grep 是因为"这个函数在哪调的""这个报错什么意思"这类问题
- *  必须能读代码才能答（对齐 Cursor 的 Ask / Claude Code 的 Manual 档：只读，非无工具） */
+ *  必须能读代码才能答（对齐 Cursor 的 Ask / Claude Code 的 Manual 档：只读，非无工具）。
+ *  code_comment 同样摘掉：问答档的交付物是文字答案，落评论会在会话里
+ *  留下产物（行内卡 + 轮尾汇总卡），而且模型会拿它替代正文回答——"这段代码有没有
+ *  问题"该直接答，不该顺手留一串意见。 */
 const ASK_TOOL_NAMES = new Set(
-  [...CONTRACT_TOOL_NAMES].filter((n) => n !== "bash"),
+  [...CONTRACT_TOOL_NAMES].filter(
+    (n) => n !== "bash" && n !== CODE_COMMENT_TOOL,
+  ),
 );
 
 /** 仅问答模式可用的出口工具（见 buildAskTools） */
@@ -211,6 +217,8 @@ const ASK_MODE_MUTATING_TOOLS = new Set(["write", "edit", "bash", "kb_write"]);
 
 const PLAN_MODE_PROMPT = [
   "You are operating in Plan mode. The deliverable of this mode is the session plan file, not a chat answer: research with the read-only tools, then call plan_write with the complete implementation plan in Markdown (written in the user's language), then call plan_exit to request approval.",
+  "Explore before you ask: read the workspace first, and do not ask the user for facts you can look up yourself. Do not guess when a decision is still open — ask about every open decision in one round, and if you do assume a default, write it into the plan as an explicit assumption.",
+  "Do not end a turn by saying you will plan it now — research first, then either ask a question, or write the plan with plan_write and then call plan_exit to request approval.",
   "Project files cannot be modified in Plan mode — write/edit are blocked by the system, and plan_write stores the plan at a system-chosen path (you never pass a file path).",
   "Bash must not modify project files here either — no redirection, heredocs or sed -i.",
   "Include a verification section in the plan: the exact commands to run after implementation, what each covers, and whether a full build is necessary. If the project defines its own verification commands, use those.",
@@ -218,8 +226,8 @@ const PLAN_MODE_PROMPT = [
 ].join("\n");
 
 const AGENT_MODE_PROMPT =
-  "You are operating in Agent mode: carry out the requested work with the available tools and report the result clearly. When a task is large or ambiguous, enter Plan mode via plan_enter to research and draft an implementation plan; the plan needs user approval via plan_exit before you implement. " +
-  "When the user asks for review comments or annotations on code lines, call code_review_comment for each actionable finding instead of editing the file to add explanatory comments. " +
+  "You are operating in Agent mode: carry out the requested work with the available tools and report the result clearly. " +
+  "When the user asks for comments or annotations on code lines, call code_comment for each comment instead of editing the file to add explanatory comments. " +
   "Independent conversations: `session_create` opens a separate persistent conversation in this project and `session_send` continues one. Use them only when the user explicitly asks to create or contact another conversation, or wants work to continue in a separate thread — for work that should return in this turn, use Task instead. `session_wait` is the only completion signal; `needs_attention` means the other conversation is waiting for the user, so report it and never answer for them. A conversation you create cannot create further conversations.";
 export { AGENT_MODE_PROMPT };
 
@@ -246,7 +254,7 @@ export const VERIFICATION_POLICY = [
 const ASK_MODE_PROMPT = [
   "You are operating in Ask mode. The user is asking a question and wants an answer, not work performed on their project.",
   "Answer directly. Read files when the answer genuinely depends on them, then reply in prose. Do not run commands, do not modify anything, and do not narrate a plan you are about to carry out.",
-  "A question is not a task: never create a todo, never delegate to a subagent, never treat answering as the first step of a larger job.",
+  "A question is not a task: never create a plan or todo list, never delegate to a subagent, never treat answering as the first step of a larger job.",
   "Project files cannot be modified in Ask mode — the system blocks it. If the request really does require changing the project, say so in one sentence and call ask_needs_work to offer switching to Agent mode; do not attempt the work yourself.",
 ].join("\n");
 
@@ -613,8 +621,8 @@ export function queuePromptUpdates(run: Running, updates: readonly PromptUpdate[
 export function renderPromptUpdate(key: string, text: string): string {
   const trimmed = text.trim();
   // 日期不是系统段替换，而是一条当前事实：直接原样投递，避免“替换 date 段”这种
-  // 不存在的段落措辞。
-  if (key === "environment-date") {
+  // 不存在的段落措辞。任务清单同理：它是当前状态，不是提示词分段。
+  if (key === "environment-date" || key === "todo-state") {
     return trimmed ? `${PROMPT_UPDATE_MARKER} ${trimmed}` : "";
   }
   const label = PROMPT_BLOCK_LABELS[key as SystemPromptBlockKey] ?? key;
@@ -695,17 +703,21 @@ export function toolsForMode(run: Running): AgentTool[] {
     return [...run.baseTools, ...run.subagentTools, ...buildGoalTools(run), ...ptcToolsFor(run)];
   }
   const planTools = buildPlanTools(run);
+  // 计划三件套的出口是模式级 HITL：要有人点批准。standalone 没有桌面交互面，
+  // 没人应答 → 进去就是挂死，所以那一档不挂计划工具（入口也不给，模型无从
+  // 切进去）。ACP 有编辑器能答，保持原样。
+  const planToolsForUi = hasDesktopUi() ? planTools : [];
   if (run.mode === "agent") {
     return [
       ...run.baseTools,
       ...run.subagentTools,
-      ...planTools.filter((t) => t.name === PLAN_TOOL_NAMES.enter),
+      ...planToolsForUi.filter((t) => t.name === PLAN_TOOL_NAMES.enter),
       ...ptcToolsFor(run),
     ];
   }
   return [
     ...run.baseTools.filter((t) => CONTRACT_TOOL_NAMES.has(t.name)),
-    ...planTools.filter((t) => t.name !== PLAN_TOOL_NAMES.enter),
+    ...planToolsForUi.filter((t) => t.name !== PLAN_TOOL_NAMES.enter),
   ];
 }
 
@@ -861,7 +873,11 @@ function buildPlanTools(run: Running): AgentTool[] {
     name: PLAN_TOOL_NAMES.enter,
     label: "Enter Plan Mode",
     description:
-      "Switch this session into Plan mode: read-only research, write the implementation plan to the session plan file via plan_write, then request user approval with plan_exit. Must be the only tool call in your message.",
+      "Switch this session into Plan mode: research read-only, write the implementation plan to the session plan file via plan_write, then request user approval with plan_exit. Must be the only tool call in your message. " +
+      "Use it before an implementation worth agreeing on first: the change spans several files, several designs would satisfy the request, the request is still ambiguous, or the work would be expensive to redo. " +
+      "Skip it for a small change that is already specified, for a question or a search rather than an implementation, and when the user has already given the exact steps. " +
+      "In Plan mode project files cannot change: explore, settle the open questions, then write the plan and ask for approval. " +
+      "If the task is genuinely ambiguous, prefer planning over starting work: an approved plan is cheaper than redoing it.",
     parameters: obj({}),
     execute: async () => {
       applyMode(run, "plan");

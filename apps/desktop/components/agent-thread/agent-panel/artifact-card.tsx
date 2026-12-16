@@ -24,12 +24,15 @@ import {
   formatBytes,
   mergeArtifactCandidates,
   openModeFor,
-  resolveTurnStartMs,
   toFileUrl,
+  turnEditsToArtifactCandidates,
+  writeEditToolCallIdsByPath,
   type MessageArtifact,
 } from "@/lib/panels/artifacts";
 import { useResolvedArtifacts } from "@/lib/panels/use-artifacts";
-import { useRunCheckpoints } from "@/lib/pi/pi-checkpoints";
+import { useTurnEdits } from "@/lib/pi/pi-edits";
+import { getLiveTurnId } from "@/lib/pi/pi-runtime/pi-client-base";
+import { checkpointEntryKey, useRunCheckpoints } from "@/lib/pi/pi-checkpoints";
 import { useMainSessionId } from "@/lib/pi/pi-interaction-session";
 import {
   getTurnParts,
@@ -39,10 +42,10 @@ import {
 } from "@/lib/panels/message-turns";
 import { focusPanelTab, focusPluginPanel } from "@/lib/panels/panel-tabs";
 import { findPanelForFile, usePluginPanels } from "@/lib/plugins/plugin-panels";
+import { DiffStats } from "./section-shell";
 import { getSubagentArtifactPaths, useSubagentArtifactVersion } from "@/lib/subagent/subagent-runs";
 import { usePanelCwd } from "@/lib/workspace/use-panel-cwd";
 import { fsOpen, fsReveal } from "@/lib/workspace/fs";
-import { isDesktop } from "@/lib/desktop-env";
 import { useScrollLock } from "@/hooks/use-scroll-lock";
 import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
 import {
@@ -255,8 +258,22 @@ export const ArtifactCard: FC<{ artifact: MessageArtifact }> = ({
         >
           {artifact.base}
         </div>
-        <div className="text-muted-foreground text-xs">
-          {formatBytes(artifact.size)}
+        <div className="text-muted-foreground flex items-center gap-2 text-xs">
+          <span>{formatBytes(artifact.size)}</span>
+          {artifact.added != null || artifact.removed != null ? (
+            <span
+              title={
+                artifact.exact === false
+                  ? "本轮被第三方改动过，行数含外力"
+                  : undefined
+              }
+            >
+              <DiffStats
+                added={artifact.added ?? 0}
+                removed={artifact.removed ?? 0}
+              />
+            </span>
+          ) : null}
         </div>
       </div>
       <button
@@ -327,6 +344,20 @@ const ArtifactRow: FC<{ artifact: MessageArtifact }> = ({ artifact }) => {
       <span className="text-muted-foreground shrink-0 text-xs tabular-nums">
         {formatBytes(artifact.size)}
       </span>
+      {artifact.added != null || artifact.removed != null ? (
+        <span
+          title={
+            artifact.exact === false
+              ? "本轮被第三方改动过，行数含外力"
+              : undefined
+          }
+        >
+          <DiffStats
+            added={artifact.added ?? 0}
+            removed={artifact.removed ?? 0}
+          />
+        </span>
+      ) : null}
       <RowActions actions={actions} />
     </div>
   );
@@ -358,11 +389,23 @@ const ArtifactFold: FC<{ artifacts: MessageArtifact[] }> = ({ artifacts }) => {
     () => artifacts.reduce((sum, a) => sum + a.size, 0),
     [artifacts],
   );
+  // 行级统计只在所有权清单路径有；消息流降级没有，头部就不展示
+  const hasLineStats = artifacts.some(
+    (a) => a.added != null || a.removed != null,
+  );
+  const totalAdded = useMemo(
+    () => artifacts.reduce((sum, a) => sum + (a.added ?? 0), 0),
+    [artifacts],
+  );
+  const totalRemoved = useMemo(
+    () => artifacts.reduce((sum, a) => sum + (a.removed ?? 0), 0),
+    [artifacts],
+  );
 
   // 高度动画期间钉住滚动位置（检查点卡同款）：折叠组在消息末尾，展开会把下方
   // 内容整体推走，不钉住的话视口会跟着乱跳
   const panelRef = useRef<HTMLDivElement>(null);
-  const lockScroll = useScrollLock(panelRef, FOLD_ANIMATION_MS);
+  const lockScroll = useScrollLock(panelRef, FOLD_ANIMATION_MS, "产物");
   const allowToggle = useFoldToggleGuard(FOLD_ANIMATION_MS);
   const prevOpen = useRef(open);
   useLayoutEffect(() => {
@@ -389,7 +432,9 @@ const ArtifactFold: FC<{ artifacts: MessageArtifact[] }> = ({ artifacts }) => {
       {/* 整行头部即折叠开关；展开时下沿改直角，与明细连成一片 */}
       <CollapsibleTrigger
         className={cn(
-          "hover:bg-muted/60 active:bg-muted/80 flex w-full cursor-pointer items-center gap-x-2.5 p-2 text-left transition-colors focus-visible:ring-ring/40 focus-visible:ring-2 focus-visible:outline-none",
+          // min-h 与检查点卡头对齐（p-2 ×2 + h-7 操作按钮 = 2.75rem）：两张卡
+          // 同款折叠头，高度不能一高一矮
+          "hover:bg-muted/60 active:bg-muted/80 flex min-h-[2.75rem] w-full cursor-pointer items-center gap-x-2.5 p-2 text-left transition-colors focus-visible:ring-ring/40 focus-visible:ring-2 focus-visible:outline-none",
           open ? "rounded-t-xl rounded-b-none" : "rounded-xl",
         )}
       >
@@ -403,6 +448,13 @@ const ArtifactFold: FC<{ artifacts: MessageArtifact[] }> = ({ artifacts }) => {
         <span className="text-foreground/90 shrink-0 text-sm font-medium">
           {artifacts.length} 个产物
         </span>
+        {hasLineStats ? (
+          <DiffStats
+            added={totalAdded}
+            removed={totalRemoved}
+            className="text-sm"
+          />
+        ) : null}
         <span className="text-muted-foreground shrink-0 text-xs tabular-nums">
           {formatBytes(total)}
         </span>
@@ -455,12 +507,16 @@ const ArtifactFold: FC<{ artifacts: MessageArtifact[] }> = ({ artifacts }) => {
  * 一条纯分隔线消息，轮末身份归它，但产物属于答案面，不能被折叠过程区带走。
  * 数据仍取本轮全部 assistant parts（折叠轮里轮中消息不挂载，交付物必须保留）。
  *
+ * 数据源：本轮 v2 检查点条目的所有权清单（checkpoint_status，write/edit 执行
+ * 时抓的真实前后快照，行级统计与第三方改动标记都来自它）优先；老会话没有
+ * v2 条目、清单为空或查询失败时回落消息流推导（write/edit/Task 子代理路径）。
+ *
  * 单个产物 = 一张卡；多个 = 一个折叠组（摘要一行，展开是紧凑清单）。
  */
 export const MessageArtifacts: FC = () => {
   const cwd = usePanelCwd();
   const subagentVersion = useSubagentArtifactVersion();
-  // 选择器只回稳定字符串：packed slot + turnStartMs。对象/数组会破坏
+  // 选择器只回稳定字符串：packed slot + anchor user id。对象/数组会破坏
   // useSyncExternalStore 的身份比较，流式期间反复重渲。
   // running 不在 selector 拦——running 轮是否渲染由下方「本轮是否已有
   // 检查点条目（稳定 id 命中）」判定（同 MessageCheckpoint）。
@@ -471,35 +527,27 @@ export const MessageArtifacts: FC = () => {
     if (!slot || slot.dividerOnly || (!slot.isTurnEnd && !slot.isAnswerTail)) {
       return "";
     }
-    const createdAt = (s.message as { createdAt?: Date | string }).createdAt;
-    // 选择器必须返回稳定值：没有 createdAt 时用 0 兜底，不能在这里调
-    // Date.now()（每次 getSnapshot 都变会让 useSyncExternalStore 反复重渲）。
-    const fallbackMs =
-      createdAt instanceof Date
-        ? createdAt.getTime()
-        : typeof createdAt === "string"
-          ? Date.parse(createdAt)
-          : 0;
-    const startMs = resolveTurnStartMs(
-      s.thread.messages,
-      slot.anchorUserIndex,
-      Number.isFinite(fallbackMs) ? fallbackMs : 0,
-    );
-    // 第三段 = 触发 user 消息的稳定 id（pi-msg:<seq>）：检查点条目匹配优先按
+    // 第二段 = 触发 user 消息的稳定 id（pi-msg:<seq>）：检查点条目匹配优先按
     // 它，跨 compaction/截断等列表变化不漂移
-    return `${packed}\u0001${startMs}\u0001${turnAnchorUserId(s.thread.messages, slot)}`;
+    // 第三段 = 本消息是否是线程最后一条 assistant：活跃轮 turnId 回退只对它生效
+    let isLastAssistant = false;
+    const messages = s.thread.messages;
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const m = messages[i]!;
+      if ((m.role ?? "") === "assistant") {
+        isLastAssistant = String(m.id) === String(s.message.id);
+        break;
+      }
+      if ((m.role ?? "") === "user") break;
+    }
+    return `${packed}\u0001${turnAnchorUserId(s.thread.messages, slot)}\u0001${isLastAssistant ? "1" : "0"}`;
   });
-  const { slot, turnStartMs, anchorUserId } = useMemo(() => {
-    const [packed = "", rawStart = "", anchorId = ""] = gate.split("\u0001");
+  const { slot, anchorUserId, isLastAssistant } = useMemo(() => {
+    const [packed = "", anchorId = "", lastFlag = ""] = gate.split("\u0001");
     return {
       slot: packed ? parseTurnSlot(packed) : null,
-      // 禁止 Date.now() 兜底：useMemo 随 gate 变化重跑，Date.now() 会让
-      // turnStartMs 每次渲染都不同 → checkpoint 请求内容逐帧变化 → 候选/
-      // stat/publish 全链路逐帧 setState（不稳定快照泵的燃料）。
-      // 0 兜底与会话级 resolveTurnStartMs(…, 0) 同口径；生产数据里
-      // 触发 user 行恒带真实时间戳，此分支不可达。
-      turnStartMs: Number(rawStart) || 0,
       anchorUserId: anchorId,
+      isLastAssistant: lastFlag === "1",
     };
   }, [gate]);
   // 选择器回的是缓存过的 parts 数组（按 messages 数组身份 + 轮次键缓存，
@@ -534,23 +582,59 @@ export const MessageArtifacts: FC = () => {
     }
     return null;
   }, [checkpoints, slot?.anchorUserIndex, anchorUserId]);
+  // 所有权清单按 turnId 查询：优先检查点条目（paths 为空的纯讨论轮不值得一次
+  // 往返，直接走消息流降级）；条目缺失时（非 git 工作区、快照链竞态）回退活跃
+  // 轮 turnId——只对线程最后一条 assistant 生效（历史轮没有活跃映射）
+  const entryTurnId =
+    checkpointEntry?.version === 2 &&
+    typeof checkpointEntry.turnId === "string" &&
+    checkpointEntry.turnId.length > 0 &&
+    (checkpointEntry.paths?.length ?? 0) > 0
+      ? checkpointEntry.turnId
+      : null;
+  const turnId = entryTurnId ?? (isLastAssistant ? getLiveTurnId(threadId) : null);
+  // 查询代次 = 命中的检查点条目键：settle 落卡/同轮续段覆盖都会换键，驱动
+  // 活轮中途缓存的过期重取（无条目时退化为常量，靠活跃轮首查）
+  const refreshKey = checkpointEntry
+    ? checkpointEntryKey(checkpointEntry)
+    : "live";
+  const { byTurn: editsByTurn, settled: editsSettled } = useTurnEdits(
+    threadId,
+    cwd,
+    turnId ? [turnId] : [],
+    refreshKey,
+  );
+  // 所有权清单没有工具身份；write 快照降级（hasSnapshot）要靠消息流对照回填
+  const toolCallIdByAbsPath = useMemo(
+    () =>
+      parts && cwd
+        ? writeEditToolCallIdsByPath(parts, cwd)
+        : new Map<string, string>(),
+    [parts, cwd],
+  );
+  const turnEdits = turnId ? editsByTurn.get(turnId) : undefined;
   const candidates = useMemo(() => {
     if (!parts || !cwd) return [];
-    // 产物只认本会话写入证据（write/edit/Task 子代理/正文引用）。
+    if (turnId && editsSettled && turnEdits && turnEdits.length > 0) {
+      return turnEditsToArtifactCandidates({
+        edits: turnEdits,
+        cwd,
+        orderBase: 0,
+        toolCallIdByAbsPath,
+      });
+    }
+    // 降级：v1 条目 / 无条目 / 清单为空 / 查询失败 → 消息流推导。
     // 检查点 diff 是工作区级别的「这段时间变过什么」，不属于本会话产物：
     // 共享工作区里会把别的会话文件算进来（bash/脚本产物改在检查点卡展示）。
     return mergeArtifactCandidates(
-      collectTurnArtifactCandidates({
-        parts,
-        cwd,
-        turnStartMs,
-        subagentPaths,
-        includeTextReferences: isDesktop(),
-      }),
+      collectTurnArtifactCandidates({ parts, cwd, subagentPaths }),
       ARTIFACT_CANDIDATE_LIMIT,
     );
-  }, [parts, cwd, turnStartMs, subagentPaths]);
-  const { artifacts, settled } = useResolvedArtifacts(candidates, cwd);
+  }, [parts, cwd, turnId, editsSettled, turnEdits, toolCallIdByAbsPath, subagentPaths]);
+  const { artifacts, settled: statSettled } = useResolvedArtifacts(candidates, cwd);
+  // 所有权清单在途时先不渲染：先闪消息流清单再被替换比晚一拍出现更糟
+  // （与 stat 收口「settled 前不渲染」同一约定）
+  const settled = statSettled && (!turnId || editsSettled);
   if (!slot) return null;
   // 轮在跑时只认稳定 id 命中的检查点条目（= 本轮已结算过至少一段 run）：
   // goal 续跑的新轮末消息直接接住卡片，不再收卡/重现（闪现）；Question 挂起、

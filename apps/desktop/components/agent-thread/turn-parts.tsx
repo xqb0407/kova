@@ -1,7 +1,7 @@
 "use client";
 
 // 轮次摘要的共享零件：主会话的「已工作 X」大折叠（turn-summary）与子智能体
-// 面板共用同一套时间文案、分隔线扫光与展开节奏，两处观感/动效保持一致。
+// 面板共用同一套时间文案、分隔线与展开节奏，两处观感/动效保持一致。
 
 import { useEffect, useState, type FC } from "react";
 import { LoaderCircleIcon } from "lucide-react";
@@ -133,16 +133,16 @@ export const LiveElapsed: FC<{
 };
 
 /**
- * 摘要行下方的运行指示线：1px 细线 + 一道扫光，只在「本轮还在跑」时出现。
+ * 轮次状态行下方的分隔线：1px 静态细线，只在「本轮还在跑」时出现。
  *
- * 结束态的静态线不在本组件：完成态的「状态行 + 下边界」在 turn-summary 的
- * 完成分支（文字行 + 1px border-b，两者同宽贯穿消息列）。这里只负责运行中的
- * 扫光——没有运行就没有线，行不渲染更不会有线。
+ * 线本身保留，去掉的是扫光动画：原先线上有一道 2s 循环的高光在跑，现在只留
+ * 静态细线——跑动状态由行首的转圈图标和「工作中 N 秒」表达，线负责分隔，
+ * 不负责表演。
  *
- * 动效只用 background + transform：Windows 高 DPI 下 mask / filter 会把 1px
- * 细线合成进独立图层再画，容易发虚（同 shimmer 的 mask 教训）；颜色不用
- * color-mix(var())，后者构建期可能被展平成不透明色。具体样式与减弱动效/
- * 高对比度回退在 globals.css 的 .aui-turn-rule-*。
+ * 画法用真实的 border-b（不是 background）：forced-colors 下系统会把
+ * border-color 强制成 CanvasText，线仍然可见；而 background 会被强制成
+ * Canvas，线会整条消失（这也是当年 .aui-turn-rule-track 要单独写
+ * forced-colors 回退的原因）。
  */
 export const TurnRule: FC<{ running: boolean }> = ({ running }) => {
   if (!running) return null;
@@ -150,13 +150,7 @@ export const TurnRule: FC<{ running: boolean }> = ({ running }) => {
     <div
       aria-hidden
       data-slot="aui_turn-rule"
-      className="absolute inset-x-0 bottom-0 h-px"
-    >
-      <div className="aui-turn-rule-track absolute inset-0" />
-      {/* overflow-hidden 只把扫光裁在线段内，不是 mask */}
-      <div className="absolute inset-0 overflow-hidden">
-        <span className="aui-turn-rule-comet" />
-      </div>
-    </div>
+      className="border-border/60 absolute inset-x-0 bottom-0 h-px border-b"
+    />
   );
 };

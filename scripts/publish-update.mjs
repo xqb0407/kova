@@ -18,7 +18,7 @@
  *        [--electron-dmg <Kova_x_arm64.dmg>] [--electron-exe <Kova_x_x64-setup.exe>] \
  *        [--channel preview|stable] [--repo <owner/name>] \
  *        [--release-base <资产前缀>] [--page-url <release 页>] \
- *        [--namespace-id <KV id>] [--dry-run]
+ *        [--namespace-id <KV id>] [--account-id <CF 账号 id>] [--dry-run]
  */
 import { execFileSync } from "node:child_process";
 import { basename, join } from "node:path";
@@ -48,6 +48,8 @@ if (channel !== "preview" && channel !== "stable") {
 }
 // KV 命名空间（cloudfleare/kova-update/wrangler.toml 的 binding UPDATES）
 const namespaceId = arg("namespace-id", "e7cba5852a25481a906bae6613831d42");
+// CI 里只传 CLOUDFLARE_API_TOKEN 时，wrangler 还需要账号 id（本地 OAuth 可省略）
+const accountId = arg("account-id", "04a5a6f19b2f5c26013892ccada25f93");
 const repo = arg("repo", "xqb0407/kova");
 const pageUrl = arg("page-url", `https://github.com/${repo}/releases/tag/v${version}`);
 const releaseBase = arg(
@@ -121,8 +123,15 @@ function put(key, doc) {
   console.log(`>> kv put ${key}`);
   execFileSync(
     "npx",
-    ["wrangler", "kv", "key", "put", key, "--namespace-id", namespaceId, "--path", path, "--remote"],
-    { stdio: "inherit", env: { ...process.env, WRANGLER_SEND_METRICS: "false" } },
+    ["--yes", "wrangler", "kv", "key", "put", key, "--namespace-id", namespaceId, "--path", path, "--remote"],
+    {
+      stdio: "inherit",
+      env: {
+        ...process.env,
+        WRANGLER_SEND_METRICS: "false",
+        CLOUDFLARE_ACCOUNT_ID: process.env.CLOUDFLARE_ACCOUNT_ID || accountId,
+      },
+    },
   );
 }
 

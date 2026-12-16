@@ -35,6 +35,11 @@ import {
   setLibraryAutoRecallEnabled,
   useLibraryAutoRecallEnabled,
 } from "@/lib/settings/library-recall-pref";
+import {
+  setScrollAnchorMode,
+  useScrollAnchorMode,
+  type ScrollAnchorMode,
+} from "@/lib/settings/scroll-anchor-pref";
 import { FolderSearchIcon, Loader2Icon } from "lucide-react";
 import { listen } from "@/desktop-bridge/event";
 import { open as openDialog } from "@/desktop-bridge/plugin-dialog";
@@ -70,6 +75,7 @@ export const GeneralSettings: FC = () => {
   const { reopen: reopenOnboarding } = useOnboardingGate();
   const libraryRoot = useLibraryRoot();
   const autoRecall = useLibraryAutoRecallEnabled();
+  const scrollAnchor = useScrollAnchorMode();
 
   /** 换资料库位置：选文件夹 → 落库；不搬移已有文件（文案已说明） */
   const pickLibraryRoot = async () => {
@@ -233,6 +239,45 @@ export const GeneralSettings: FC = () => {
                 <SelectContent>
                   <SelectItem value="code">{t("settings.general.modeCodeDefault")}</SelectItem>
                   <SelectItem value="work">{t("settings.general.modeWork")}</SelectItem>
+                </SelectContent>
+              </Select>
+            </SettingRow>
+          </div>
+        </section>
+
+        <section className="flex flex-col gap-3">
+          <h2 className="text-base font-semibold">
+            {t("settings.general.scrollTitle")}
+          </h2>
+          <div className="bg-muted/50 flex flex-col gap-1 rounded-2xl p-2">
+            <SettingRow
+              label={t("settings.general.scrollAnchor")}
+              desc={t("settings.general.scrollAnchorDesc")}
+            >
+              <Select
+                value={scrollAnchor}
+                onValueChange={(v) => setScrollAnchorMode(v as ScrollAnchorMode)}
+                items={[
+                  {
+                    value: "top",
+                    label: t("settings.general.scrollAnchorTop"),
+                  },
+                  {
+                    value: "bottom",
+                    label: t("settings.general.scrollAnchorBottom"),
+                  },
+                ]}
+              >
+                <SelectTrigger size="sm" className="w-44 border bg-background">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="top">
+                    {t("settings.general.scrollAnchorTop")}
+                  </SelectItem>
+                  <SelectItem value="bottom">
+                    {t("settings.general.scrollAnchorBottom")}
+                  </SelectItem>
                 </SelectContent>
               </Select>
             </SettingRow>

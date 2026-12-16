@@ -58,7 +58,8 @@ const CONTENT = "hello standalone";
 const NO_DESKTOP_UI_TOOLS = [
   "open_file",
   "open_plugin_panel",
-  "code_review_comment",
+  "code_comment",
+  "plan_enter",
 ];
 
 // 取请求里的 system 文本（可能放在 system 或 developer 消息里）

@@ -268,7 +268,7 @@ const {
 } = await import("../src/sessions/session-control");
 const { initCapabilities } = await import("../src/agent/assembly");
 const { installLocalHost } = await import("../src/local-host");
-const { clearTodoState } = await import("../src/todo/todo");
+const { clearTodoState } = await import("../src/todo/todo-store");
 
 const tmp = mkdtempSync(join(tmpdir(), "kova-e2e-session-control-"));
 const ws = join(tmp, "ws");

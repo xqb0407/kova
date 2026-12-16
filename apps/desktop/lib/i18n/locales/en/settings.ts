@@ -25,6 +25,12 @@ export const enSettings: typeof zhSettings = {
     modeCodeDefault: "Coding (default)",
     modeWork: "Work",
     modeDesign: "Design",
+    scrollTitle: "Scrolling",
+    scrollAnchor: "Scroll anchor",
+    scrollAnchorDesc:
+      "Top anchor pins your message at the top of the viewport with the reply below; bottom follows the latest content (default). Switching reloads the thread viewport (scroll position resets, expanded folds collapse, the composer is rebuilt — draft kept, cursor reset).",
+    scrollAnchorTop: "Top anchor",
+    scrollAnchorBottom: "Follow bottom",
     attachmentsTitle: "Attachments",
     retention: "Pasted file retention",
     retentionDesc:

@@ -13,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import {
+  AGENT_MODE_PROMPT,
   APPROVAL_REQUIRED_TOOLS,
   ASK_NEEDS_WORK_TOOL_NAME,
   PLAN_TOOL_NAMES,
@@ -73,7 +74,7 @@ const BASE_NAMES = [
   "WebFetch",
   "WebSearch",
   "Question",
-  "code_review_comment",
+  "code_comment",
 ];
 
 // 个性化身份文件实时读盘：钉到空目录，提示词基线不受开发者真实 ~/.kova/ 影响
@@ -247,12 +248,23 @@ describe("toolsForMode", () => {
 
   test("plan 模式 = 只读子集 + plan_write/plan_exit，无写入工具与 plan_enter", () => {
     const names = toolsForMode(makeRun("plan")).map((t) => t.name);
-    for (const n of ["read", "glob", "grep", "bash", PLAN_TOOL_NAMES.write, PLAN_TOOL_NAMES.exit, "code_review_comment"]) {
+    for (const n of ["read", "glob", "grep", "bash", PLAN_TOOL_NAMES.write, PLAN_TOOL_NAMES.exit, "code_comment"]) {
       expect(names).toContain(n);
     }
     for (const n of ["write", "edit", "task", PLAN_TOOL_NAMES.enter]) {
       expect(names).not.toContain(n);
     }
+  });
+
+  test("ask 模式 = 只读子集，无 bash 与 code_comment（问答档交付物是文字答案）", () => {
+    const names = toolsForMode(makeRun("ask")).map((t) => t.name);
+    for (const n of ["read", "glob", "grep"]) {
+      expect(names).toContain(n);
+    }
+    // bash 能写工作区；code_comment 会在会话里落评论（行内卡 +
+    // 轮尾汇总卡），并让模型拿它替代正文回答——两者都不该出现在问答档
+    expect(names).not.toContain("bash");
+    expect(names).not.toContain("code_comment");
   });
 
   test("goal 模式 = 完整基础集 + Task 组 + 按契约阶段给的出口，无 plan 三件套", () => {
@@ -483,6 +495,18 @@ describe("applyMode", () => {
 });
 
 describe("plan_enter 执行", () => {
+  test("进入判据写在工具描述里，agent 档提示词不再重复同一句", () => {
+    const enter = toolsForMode(makeRun("agent")).find((t) => t.name === PLAN_TOOL_NAMES.enter)!;
+    const desc = enter.description ?? "";
+    // 该进/不该进两类判据都要在描述里，模型才不用猜
+    expect(desc).toContain("several files");
+    expect(desc).toContain("Skip it");
+    expect(desc).toContain("plan_write");
+    // 判据只写一处：agent 档系统提示词里不再挂进入引导，也不留旧判据措辞
+    expect(AGENT_MODE_PROMPT).not.toContain("plan_enter");
+    expect(AGENT_MODE_PROMPT).not.toContain("large or ambiguous");
+  });
+
   test("切到 plan 模式并重置计划文件路径", async () => {
     const run = makeRun("agent");
     run.planFilePath = "/tmp/stale.md";
@@ -1538,6 +1562,16 @@ describe("系统提示词结构（缓存友好）", () => {
     expect(prompt).toContain(PLAN_TOOL_NAMES.exit);
     expect(prompt).not.toContain("SubmitPlan");
     expect(prompt).not.toContain("SubmitGoal");
+  });
+
+  test("plan 模式提示词带工作纪律（先勘察再问、别猜、别用散文收尾）", () => {
+    const prompt = composeModeSystemPrompt("plan", CWD, "code");
+    expect(prompt).toContain("Explore before you ask");
+    expect(prompt).toContain("explicit assumption");
+    expect(prompt).toContain("Do not end a turn by saying you will plan it now");
+    // 纪律只属于计划档：执行档不该背这些（提示词按档分段，不串味）
+    expect(composeModeSystemPrompt("agent", CWD, "code")).not.toContain("Explore before you ask");
+    expect(composeModeSystemPrompt("ask", CWD, "code")).not.toContain("Explore before you ask");
   });
 
   test("PTC 开启时执行档追加 run_code 纪律；关闭与问答档不追加", () => {

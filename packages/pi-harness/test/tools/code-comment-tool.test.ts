@@ -3,15 +3,15 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
-  CODE_REVIEW_COMMENT_TOOL,
-  buildCodeReviewCommentTool,
-} from "../../src/tools/review-comment-tool";
+  CODE_COMMENT_TOOL,
+  buildCodeCommentTool,
+} from "../../src/tools/code-comment-tool";
 import { buildTools } from "../../src/tools/tools";
 
 const textOf = (result: { content: unknown }) =>
   (result.content as Array<{ text: string }>)[0]?.text ?? "";
 
-describe("code_review_comment tool", () => {
+describe("code_comment tool", () => {
   const dir = mkdtempSync(path.join(tmpdir(), "pi-review-comment-"));
 
   beforeAll(() => {
@@ -24,7 +24,7 @@ describe("code_review_comment tool", () => {
   });
 
   test("记录一条行级 finding：路径归一、行号/严重级进回执", async () => {
-    const tool = buildCodeReviewCommentTool(dir);
+    const tool = buildCodeCommentTool(dir);
     const result = await tool.execute("c1", {
       file: path.join(dir, "src", "a.ts"),
       title: "Loop bound",
@@ -40,7 +40,7 @@ describe("code_review_comment tool", () => {
   });
 
   test("end < start 收紧到 start，不产生反向区间", async () => {
-    const tool = buildCodeReviewCommentTool(dir);
+    const tool = buildCodeCommentTool(dir);
     const result = await tool.execute("c2", {
       file: "src/a.ts",
       title: "t",
@@ -53,7 +53,7 @@ describe("code_review_comment tool", () => {
   });
 
   test("缺 file/title/body：回文本错误，不抛异常", async () => {
-    const tool = buildCodeReviewCommentTool(dir);
+    const tool = buildCodeCommentTool(dir);
     expect(textOf(await tool.execute("c3", { title: "t", body: "b" }))).toContain(
       "缺少 file",
     );
@@ -66,7 +66,7 @@ describe("code_review_comment tool", () => {
   });
 
   test("文件不存在（远程/已删除）：仍记录，回执带本地未找到提示", async () => {
-    const tool = buildCodeReviewCommentTool(dir);
+    const tool = buildCodeCommentTool(dir);
     const text = textOf(
       await tool.execute("c6", {
         file: "src/nope.ts",
@@ -79,7 +79,7 @@ describe("code_review_comment tool", () => {
   });
 
   test("目标是目录：回文本错误", async () => {
-    const tool = buildCodeReviewCommentTool(dir);
+    const tool = buildCodeCommentTool(dir);
     expect(
       textOf(
         await tool.execute("c7", { file: "src", title: "t", body: "b" }),
@@ -87,9 +87,18 @@ describe("code_review_comment tool", () => {
     ).toContain("是目录");
   });
 
-  test("buildTools 装配 code_review_comment", () => {
+  test("buildTools 装配 code_comment", () => {
     expect(buildTools("/tmp", "t-wire").map((t) => t.name)).toContain(
-      CODE_REVIEW_COMMENT_TOOL,
+      CODE_COMMENT_TOOL,
     );
+  });
+
+  // 描述是模型唯一能看到的使用条件：只写「什么时候用」会把普通审查请求
+  // 也吸进评论通道（模型拿它替代正文回答）。负向边界进描述，才能拦住。
+  test("描述带负向边界：普通审查请求走正文，不进评论通道", () => {
+    const description = buildCodeCommentTool(dir).description;
+    expect(description).toContain("only when the user asked for comments");
+    expect(description).toContain("comment channel, not the review itself");
+    expect(description).toContain("report the findings in your reply");
   });
 });

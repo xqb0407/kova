@@ -66,7 +66,7 @@ const TurnProcess: FC<{ collapsed: boolean; children: ReactNode }> = ({
   children,
 }) => {
   const rootRef = useRef<HTMLDivElement>(null);
-  const lockScroll = useScrollLock(rootRef, PROCESS_ANIMATION_MS);
+  const lockScroll = useScrollLock(rootRef, PROCESS_ANIMATION_MS, "轮次摘要");
   const prevCollapsed = useRef(collapsed);
   useLayoutEffect(() => {
     if (prevCollapsed.current === collapsed) return;
@@ -314,12 +314,15 @@ const TurnWorkSummary: FC<{
     ...details,
   ].join(t("chat.turnSummary.titleJoin"));
 
-  // 状态行（成熟聊天端的 AssistantHistoryStatus 口径）：文字在上、一条 1px 贯穿线
-  // 在下，运行中扫光、结束后只剩静态线当轮次分隔。运行中不可点——这一轮的
-  // 「过程面」要等轮结束才拆出来（pi 投影把 assistant+toolResult 合在一条消息里
-  // 实时渲染），此刻没有任何东西可收；给箭头就是「点了没反应」的假开关
-  // （2026-12-13 反馈）。首 token 前只有「连接中」：这行也不占位，避免两个
-  // loading 叠在一起；内容一出现摘要行再出现，计时台账也在内容出现时才打点。
+  // 状态行（成熟聊天端的 AssistantHistoryStatus 口径）：文字在上、一条 1px 贯穿
+  // 细线在下。线本身两种状态都有（运行中 / 结束），区别只在运行中的那条原本
+  // 还带一道 2s 循环的扫光——扫光已去掉，只留静态线：线负责分隔轮次，
+  // 「在跑」由行首的转圈图标和「工作中 N 秒」表达。
+  // 运行中不可点——这一轮的「过程面」要等轮结束才拆出来（pi 投影把
+  // assistant+toolResult 合在一条消息里实时渲染），此刻没有任何东西可收；
+  // 给箭头就是「点了没反应」的假开关（2026-12-13 反馈）。首 token 前只有
+  // 「连接中」：这行也不占位，避免两个 loading 叠在一起；内容一出现摘要行再
+  // 出现，计时台账也在内容出现时才打点。
   if (running && !summary.hasContent) return null;
   if (running) {
     return (
@@ -334,8 +337,9 @@ const TurnWorkSummary: FC<{
         <div className="text-muted-foreground flex w-fit cursor-default items-center gap-1.5 rounded-md py-0.5 pb-2 text-sm">
           <LiveElapsed running startedAt={startedAt} />
         </div>
-        {/* 贯穿列宽的轮次进行线：贴在外层行容器（w-full）底部，文字行与线之间
-            用 pb-2 留出呼吸空隙——线贴在文字小盒底下会挤成一团（2026-12-14 反馈）。 */}
+        {/* 贯穿列宽的分隔线：贴在外层行容器（w-full）底部，文字行与线之间
+            用 pb-2 留出呼吸空隙——线贴在文字小盒底下会挤成一团（2026-12-14 反馈）。
+            只留静态线，扫光动画已去掉。 */}
         <TurnRule running />
       </div>
     );
@@ -381,8 +385,8 @@ const TurnWorkSummary: FC<{
           />
         </button>
       </div>
-      {/* 完成态也带贯穿线（对齐成熟聊天端状态行：文字 + border-b）。px-2 只包
-          文字行，线本身贯穿整个消息列，和运行态 TurnRule 的 inset-x-0 同宽。 */}
+      {/* 完成态带一条静态贯穿线当轮次分隔（对齐成熟聊天端状态行：文字 + border-b）。
+          px-2 只包文字行，线本身贯穿整个消息列；运行态是同一条线，只是没有扫光。 */}
       <div aria-hidden className="border-border/60 h-px w-full border-b" />
     </div>
   );

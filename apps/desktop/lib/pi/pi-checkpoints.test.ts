@@ -135,6 +135,32 @@ describe("持久层：跨应用重启存活", () => {
     expect(list[0]?.anchorMessageId).toBe("pi-msg:5");
   });
 
+  test("同一 turnId 出现在多个锚点（旧实例串轮污染）：读取时只保留最早一条", () => {
+    const thread = "t-dup-turnid";
+    const entry = (anchorIndex: number, anchorMessageId: string) => ({
+      cwd: "/w",
+      hash: "",
+      files: 6,
+      added: 528,
+      removed: 0,
+      turnId: "pi-turn-A",
+      anchorIndex,
+      anchorMessageId,
+    });
+    local.setItem(
+      `pi-run-cp:${thread}`,
+      JSON.stringify([
+        entry(22, "pi-msg:126"),
+        entry(24, "pi-msg:148"),
+        entry(27, "pi-msg:154"),
+      ]),
+    );
+    resetRunCheckpointsForTest();
+    const list = runCheckpointsForTest(thread);
+    expect(list).toHaveLength(1);
+    expect(list[0]?.anchorMessageId).toBe("pi-msg:126");
+  });
+
   test("v2 字段落盘/回读：afterHash、空 paths、diffPaths、unattributedPaths", () => {
     const thread = "t-v2-cp";
     pushRunCheckpoint(

@@ -42,13 +42,13 @@ import { modelAcceptsImages } from "../model/image-refs";
 import { getBrowserConfig } from "./browser-config";
 import { getImageGenConfig } from "./imagegen-config";
 import { buildOpenFileTool } from "./open-file-tool";
-import { buildCodeReviewCommentTool } from "./review-comment-tool";
+import { buildCodeCommentTool } from "./code-comment-tool";
 import { buildOpenPanelTool, maybeAutoOpenPanel } from "./open-panel-tool";
 import { isImThread } from "../sessions/im-thread";
 import { buildWebTools } from "./http-tools";
 import { activeGitAccelEnv } from "./mirror-config";
 import { buildQuestionTool } from "./question-tools";
-import { buildTodoTool } from "../todo/todo";
+import { buildTodoReadTool, buildTodoWriteTool } from "../todo/todo";
 import { buildMemoryTools, getMemoryConfig } from "../agent/memory";
 import { buildKnowledgeTools } from "./knowledge-tools";
 import { buildSkillUseTool, type SkillLoadedCallback } from "../skills/skill-use-tool";
@@ -738,12 +738,15 @@ function isAcpUnsupportedTool(name: string): boolean {
 
 /**
  * 背后没有桌面 UI 的运行形态（standalone）下不注册的工具：除 ACP 那组外，
- * 再加上只对桌面审查面板有意义的 code_review_comment。ACP 行为保持不变
+ * 再加上只对桌面代码面板有意义的 code_comment。ACP 行为保持不变
  * （仍用 isAcpUnsupportedTool）。
+ *
+ * 计划三件套不在这里裁：它们不是基础工具，由 toolsForMode 按「有没有桌面 UI」
+ * 单独挂载（plan_exit 是模式级 HITL，standalone 没人应答）。
  */
 const NO_DESKTOP_UI_TOOLS = new Set([
   ...ACP_UNSUPPORTED_TOOLS,
-  "code_review_comment",
+  "code_comment",
 ]);
 
 function isUnsupportedWithoutDesktopUi(name: string): boolean {
@@ -995,9 +998,9 @@ export function buildTools(
     // 面板打开文件：只发 data-panelOpen chunk（文件标签磁盘实时模式），
     // 无 IO 无副作用（见 open-file-tool.ts）。IM 会话没有可见面板，不注入。
     ...(imSession ? [] : [buildOpenFileTool(cwd, threadId)]),
-    // 代码审查 finding：只读、无审批；参数随 tool-call 持久化，前端「审查」面板
-    // 直接消费（按文件/行号分组），不再往正文塞私有指令。IM 会话没有审查面，不注入。
-    ...(imSession ? [] : [buildCodeReviewCommentTool(cwd)]),
+    // 行级评论：只读、无审批；参数随 tool-call 持久化，前端代码面板直接消费
+    // （按文件/行号分组），不再往正文塞私有指令。IM 会话没有可见面板，不注入。
+    ...(imSession ? [] : [buildCodeCommentTool(cwd)]),
     // 面板唤起插件 UI：只发 data-pluginOpen chunk（通用原语，插件无关，
     // 面板存在性经插件 store 校验；见 open-panel-tool.ts）。IM 会话同上不注入。
     ...(imSession ? [] : [buildOpenPanelTool(cwd, threadId)]),
@@ -1005,8 +1008,10 @@ export function buildTools(
     // getMode 让执行档把「替审批卡要授权」的提问拦下来。IM 会话没有答题卡，
     // 不注入（execute 里还有一道「立即取消」的兜底，见 question-tools.ts）。
     ...(imSession ? [] : [buildQuestionTool(threadId, getMode)]),
-    // todo：不触盘不触网，只维护会话内任务清单（per-thread 槽见 todo.ts）
-    buildTodoTool(threadId),
+    // todo：不触盘不触网，只维护会话内任务清单（per-thread 槽见 todo-store.ts）。
+    // TodoWrite 一次提交完整列表（模型面只有这一个写入口），TodoRead 只读。
+    buildTodoWriteTool(threadId, getSessionId),
+    buildTodoReadTool(threadId),
     // 记忆三件套（write/read/search）：按总开关**条件注册**——关闭时整组不下发，
     // 模型看不见工具，记忆能力就是不存在（比"给了再拒绝"干净，也没有误报成功的余地）。
     // 开关翻转由 reloadMemoryTools 整表重建活动会话；工具表只在用户拨开关那一次变化，
@@ -1114,12 +1119,13 @@ export const SYSTEM_PROMPT_CORE_SEGMENTS = {
   ].join("\n"),
   taskTracking: [
     "Task tracking:",
-    "- Use `todo` only for genuinely multi-step work - three or more concrete steps the user can name. Never create tasks for questions, explanations, or work you can finish in one or two tool calls; answering a question is not a task.",
-    "- Mark a task in_progress (pass activeForm) BEFORE beginning work; mark it completed IMMEDIATELY when done - never batch completions. Exactly one task in_progress at a time.",
-    "- Never mark a task completed while tests are failing, the work is partial, or errors are unresolved - keep it in_progress and create a new task for the blocker instead.",
-    "- Task status is a 4-state machine: pending -> in_progress -> completed, plus deleted as a tombstone. To change status call update with the task id and target status.",
-    "- Use blockedBy for dependencies (additive merge on update via addBlockedBy/removeBlockedBy); cycles are rejected.",
-    "- Subject must be short and imperative; description is for long-form detail; activeForm is the present-continuous label shown while in_progress.",
+    "- Use `TodoWrite` only for genuinely multi-step work - three or more concrete steps the user can name. Never create a task list for questions, explanations, or work you can finish in one or two tool calls; answering a question is not a task.",
+    "- `TodoWrite` replaces the whole list: submit every task that should still be on it, not only the changed ones; omit a task to drop it.",
+    "- Every task needs content (short imperative), status (pending / in_progress / completed) and priority (high / medium / low); add activeForm while a task is in_progress (e.g. 'writing tests') and use description for long-form detail.",
+    "- Several tasks may be in_progress at the same time, but mark a task completed the moment that work is actually done - never batch completions.",
+    "- Never mark a task completed while tests are failing, the work is partial, or errors are unresolved - keep it in_progress and add a new task for the blocker instead.",
+    "- When the user adds work or changes the scope, update the list in the same turn before continuing: the list is the plan the user reads.",
+    "- `TodoRead` returns the current list and never changes it.",
   ].join("\n"),
   subagents: [
     "Subagents:",

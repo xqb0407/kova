@@ -7,7 +7,7 @@
  * 的委派字段提取，三处口径在此各有一份镜像，改动要三边对齐。
  */
 
-import type { TodoTask } from "@/lib/pi/pi-todo";
+import type { TodoPriority, TodoTask } from "@/lib/pi/pi-todo";
 import {
   openModeFor,
   type ArtifactOpenMode,
@@ -18,18 +18,19 @@ import {
 
 export type QuickTodoRow = {
   id: string;
-  /** 徽标序号 = 任务自身 id（todo 工具的 1-based 递增序，deleted 墓碑会留洞） */
+  /** 徽标序号 = 任务自身 id（TodoWrite 全量替换后是 1-based 递增序） */
   badge: number;
   text: string;
   state: "done" | "active" | "pending";
+  /** 优先级（store 已归一，旧载荷缺省 medium） */
+  priority: TodoPriority;
 };
 
-/** 任务快照 → 渲染行：deleted 墓碑剔除；进行中优先显示 activeForm；
- *  保留快照原序（计划区块同款：按状态重排会让清单在完成时跳位） */
+/** 任务快照 → 渲染行：进行中优先显示 activeForm；保留快照原序（计划区块同款：
+ *  按状态重排会让清单在完成时跳位） */
 export function todoRows(tasks: readonly TodoTask[]): QuickTodoRow[] {
   const rows: QuickTodoRow[] = [];
   for (const task of tasks) {
-    if (task.status === "deleted") continue;
     rows.push({
       id: String(task.id),
       badge: task.id,
@@ -43,6 +44,7 @@ export function todoRows(tasks: readonly TodoTask[]): QuickTodoRow[] {
           : task.status === "in_progress"
             ? "active"
             : "pending",
+      priority: task.priority ?? "medium",
     });
   }
   return rows;

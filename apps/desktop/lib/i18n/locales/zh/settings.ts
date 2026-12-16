@@ -23,6 +23,12 @@ export const zhSettings = {
     modeCodeDefault: "编码（默认）",
     modeWork: "工作",
     modeDesign: "设计",
+    scrollTitle: "滚动",
+    scrollAnchor: "滚动锚定",
+    scrollAnchorDesc:
+      "顶部锚定：发完消息后你的问题钉在视口顶部，回复在下方展开；贴底跟随：视口始终跟着最新内容走（默认）。切换会重载对话视口（滚动位置复位、已展开的折叠块收起、输入框重建——草稿保留、光标位置重置）。",
+    scrollAnchorTop: "顶部锚定",
+    scrollAnchorBottom: "贴底跟随",
     attachmentsTitle: "附件",
     retention: "粘贴文件保留期限",
     retentionDesc: "超期自动删除；「不清理」则永久保留",

@@ -92,13 +92,24 @@ beforeAll(async () => {
       agent: {
         role: "toolResult",
         toolCallId: "todo-1",
-        toolName: "todo",
+        toolName: "TodoWrite",
         content: [],
         details: {
-          tasks: [{ id: "1", status: "pending", content: "parent todo" }],
+          tasks: [
+            { id: 1, subject: "parent todo", status: "pending", priority: "medium" },
+          ],
           nextId: 2,
         },
       },
+    },
+    // 任务清单快照行（不占 seq）：计划是父会话的权威状态，不随复制进副屏
+    {
+      type: "todos",
+      tasks: [
+        { id: 1, subject: "parent todo", status: "pending", priority: "medium" },
+      ],
+      nextId: 2,
+      updatedAt: 1,
     },
   ];
   writeFileSync(
@@ -139,6 +150,8 @@ describe("create_side_session", () => {
 
     const body = file.slice(1).map((line) => JSON.parse(line) as Record<string, any>);
     expect(body.some((r) => r.type === "goal_state")).toBe(false);
+    // 计划同理：父会话的清单不复活到副屏
+    expect(body.some((r) => r.type === "todos")).toBe(false);
     const messages = body.filter((r) => r.type === "message");
     // 父会话 3 条消息 + 1 条边界提醒
     expect(messages).toHaveLength(4);

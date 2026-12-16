@@ -64,6 +64,7 @@ import { useShareState } from "@/lib/share/share-store";
 import { usePiThreadState } from "@/lib/pi/pi-runtime";
 import { liveCompactionBannerData } from "@/lib/pi/pi-live-compaction";
 import { useT } from "@/lib/i18n";
+import { useScrollAnchorMode } from "@/lib/settings/scroll-anchor-pref";
 
 // Startup exposes a loading placeholder thread; treat it as a new chat so
 // the composer mounts centered. Loads after startup keep the docked layout.
@@ -280,6 +281,8 @@ export const Thread = memo(function Thread({
   hideWelcome?: boolean;
 } = {}) {
   const t = useT();
+  // 滚动锚定模式（设置 → 通用 → 滚动）：顶部锚定 / 贴底跟随
+  const scrollAnchor = useScrollAnchorMode();
   const isNewChat = useAuiState(isNewChatView);
   // 会话 id：消息窗口按它重置（切会话先只挂最近若干轮，见 message-window）
   const threadId = useAuiState((s) => s.threads.mainThreadId);
@@ -340,14 +343,34 @@ export const Thread = memo(function Thread({
       <ImageDataUI />
 
       <ThreadViewport
-        // top 锚定（勿改回 "bottom"）：发送后新用户消息钉在视口顶部、更早的历史
-        // 滚出上方，回复在其下方流式展开。框架侧连带口径（见
-        // useThreadViewportAutoScroll）：autoScroll 随 "top" 默认变 false（不贴底
-        // 跟随，定位交给锚点 reserve）；scrollToBottomOnRunStart 对 top 直接空转。
-        // reserve 会按需在流式消息后插垫片顶住锚点；但它的置顶是一次性的，
-        // 本应用的 isRunning 空窗会把它吃掉，且正文长过视口后框架不再接管——
-        // 由 ViewportScrollManager 兜住这两段（重放置顶 + 贴尾跟随）
-        turnAnchor="top"
+        // 滚动锚定模式由设置控制（设置 → 通用 → 滚动），默认贴底跟随：
+        //   "bottom" 贴底跟随——视口始终跟着最新内容走；框架不插垫片、不做
+        //            一次性置顶，折叠开合时视口直接跟着内容高度走。
+        //   "top"    顶部锚定——发送后新用户消息钉在视口顶部，更早的历史滚出
+        //            上方，回复在其下方流式展开。框架在视口下方插一块垫片
+        //            （reserve）顶住锚点，折叠块开合期间靠它守住阅读位置。
+        //
+        // **key 必须跟着模式走**：turnAnchor 是视口的初始配置，框架在视口挂载
+        // 时读一次就冻结（ThreadViewportProvider 用 useState 惰性初始化建视口
+        // store），改 prop 不会热更新——只有重挂视口才能换模式。设置一改，
+        // key 变 → 视口重挂 → 即时生效，不用重启应用。
+        //
+        // 重挂代价：滚动位置复位、消息 DOM 重建、视口内组件本地状态回初始值
+        // （折叠块开合状态重置）。切换是低频操作。
+        //
+        // 两种模式下的连带影响（各自判模式，见 promote-top-anchor.tsx /
+        // thread-viewport.tsx / viewport-scroll-manager.tsx）：
+        //   · bottom：PromoteTopAnchor（发送后抢跑钉顶）、TopAnchorKeeper
+        //     （置顶兜底重放）、TopAnchorClampSync（长消息 clamp 登记）空转；
+        //     折叠锁没有锚点元素就没有"钉位"，startsPinned 恒为 false，垫片
+        //     补偿整段不执行，折叠块在视口上方时才按内容高度差补偿 scrollTop。
+        //   · autoScroll 一直开着：框架那条贴底在「top 模式且有活动锚点」
+        //     时让位，其余情况（含 bottom）都跟；bottom 下它与
+        //     ViewportScrollManager 一起跟，落点相同（都是底部）不打架。
+        key={scrollAnchor}
+        turnAnchor={scrollAnchor}
+        autoScroll
+        // autoScroll={false}
         data-slot="aui_thread-viewport"
         className={cn(
           // 消息流禁止横向滚动：超长内容（工具行、composer 工具条等）应在各自层

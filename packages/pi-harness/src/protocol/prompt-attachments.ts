@@ -58,8 +58,16 @@ export const PROMPT_DOC_MAX_BYTES = 20 * 1024 * 1024;
 /** 单个文档字节上限（data 内联回退：网页端无本地 FS，受请求体/重放缓冲约束） */
 export const PROMPT_DOC_INLINE_MAX_BYTES = 8 * 1024 * 1024;
 
-/** 单条 prompt 允许携带的文档上限（两种模式共用，防说明行刷屏） */
-export const PROMPT_DOC_MAX_COUNT = 2;
+/** 单条 prompt 文档数上限的环境变量名：缺省不按数量截断（0/未设置）——
+ *  桌面 path 模式每个文档只占一行路径说明、不再复制落盘，单文档体积与内联
+ *  总体积红线已够用；需要防说明行刷屏的部署可配正整数上限。 */
+export const PROMPT_DOC_MAX_COUNT_ENV = "PI_PROMPT_DOC_MAX_COUNT";
+
+/** 生效的文档数量上限；0 = 不限（未设置/非法值） */
+export function promptDocMaxCount(): number {
+  const raw = Number(process.env[PROMPT_DOC_MAX_COUNT_ENV]);
+  return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0;
+}
 
 /** 单条 prompt 内联附件（图片+data 文档）裸字节合计上限（base64 后 ~14.7MiB，
  *  低于 Rust 重放缓冲 16MiB；path 模式不占帧体积，不计入） */
@@ -110,6 +118,8 @@ export type PreparePromptAttachmentsOptions = {
   model?: ImageLimitModel;
   /** undefined = 用默认 Photon；null = 禁用处理（降级回旧内联闸门） */
   processor?: ImageProcessor | null;
+  /** 单条 prompt 文档数上限覆盖；undefined = 读 PI_PROMPT_DOC_MAX_COUNT（缺省不限） */
+  maxDocs?: number;
 };
 
 /** 原始 prompt 文本 + 拒收说明行 → 模态文本（空行分隔，无说明时原样返回） */
@@ -197,8 +207,8 @@ export function stageQueuedDocData(
 /**
  * prompt 消息 → 可进模型的 ImageContent 列表 + 拒收/落盘说明行。
  * 图片按序收满 PROMPT_IMAGE_MAX_COUNT 张；超限图先归一化到模型/内联限制，
- * 处理不了才降级说明；文档按序收满 PROMPT_DOC_MAX_COUNT 个（opts.cwd 提供时
- * 落盘并说明路径，缺省拒收）；其余与非法项各得一行说明。
+ * 处理不了才降级说明；文档按序收满生效上限（opts.maxDocs / PI_PROMPT_DOC_MAX_COUNT，
+ * 缺省不限）个（opts.cwd 提供时落盘并说明路径，缺省拒收）；其余与非法项各得一行说明。
  */
 export async function preparePromptAttachments(
   msg: Record<string, unknown>,
@@ -208,6 +218,7 @@ export async function preparePromptAttachments(
   if (raw.length === 0) return { images: [], noticeLines: [] };
 
   const processorOption = opts?.processor;
+  const maxDocs = opts?.maxDocs ?? promptDocMaxCount();
   const limits = imageLimitsForModel(opts?.model);
   const noticeLines: string[] = [];
   const images: ImageContent[] = [];
@@ -306,8 +317,8 @@ export async function preparePromptAttachments(
     const name = rawName || `附件${i + 1}`;
 
     if (docType) {
-      if (docsSaved >= PROMPT_DOC_MAX_COUNT) {
-        noticeLines.push(`[${name} 已省略：单条消息最多 ${PROMPT_DOC_MAX_COUNT} 个文档]`);
+      if (maxDocs > 0 && docsSaved >= maxDocs) {
+        noticeLines.push(`[${name} 已省略：单条消息最多 ${maxDocs} 个文档]`);
         continue;
       }
       const cwd = opts?.cwd;

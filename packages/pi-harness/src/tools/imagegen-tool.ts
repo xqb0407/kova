@@ -411,6 +411,9 @@ export function buildImageGenTool(deps: ImageGenDeps = {}): AgentTool {
         ]);
       let res: Response;
       let text: string;
+      /** 网关不认 output_format（例如只支持文生图队列的聚合网关）：400 后去掉
+       *  该字段重试一次，后续 edits 回落也沿用。 */
+      let omitOutputFormat = false;
       try {
         res = await fetch(req.url, {
           method: "POST",
@@ -419,6 +422,24 @@ export function buildImageGenTool(deps: ImageGenDeps = {}): AgentTool {
           signal: mkSignal(),
         });
         text = await res.text();
+        if (
+          !res.ok &&
+          res.status === 400 &&
+          /output_format/i.test(text) &&
+          "output_format" in req.body
+        ) {
+          omitOutputFormat = true;
+          const { output_format: _drop, ...retryBody } = req.body;
+          res = await fetch(req.url, {
+            method: "POST",
+            headers: req.headers,
+            body: JSON.stringify(
+              input ? attachImageToBody(retryBody, input.b64) : retryBody,
+            ),
+            signal: mkSignal(),
+          });
+          text = await res.text();
+        }
       } catch (err) {
         if (signal?.aborted) throw err; // 用户中断：照抛，走既有取消路径
         const why = err instanceof Error ? err.message : String(err);
@@ -435,6 +456,7 @@ export function buildImageGenTool(deps: ImageGenDeps = {}): AgentTool {
           Buffer.from(input.b64, "base64"),
           input.mime,
         );
+        if (omitOutputFormat) edits.form.delete("output_format");
         try {
           res = await fetch(edits.url, {
             method: "POST",
