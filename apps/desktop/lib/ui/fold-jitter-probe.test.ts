@@ -232,6 +232,33 @@ describe("折叠抖动逐帧探针", () => {
     expect(summary).not.toContain("lock:1");
   });
 
+  it("归因：用户手势与内容变矮同时发生时算用户的", () => {
+    installRaf();
+    const lines: string[] = [];
+    setFoldProbeSink((line) => lines.push(line));
+
+    const viewport = fakeViewport(100, 1000, 500);
+    beginFoldProbe({
+      label: "测试",
+      viewport: asElement(viewport),
+      animated: null,
+      reading: null,
+      durationMs: 0,
+    });
+    flush();
+
+    // 用户往上滚，同一帧内容也变矮了 → 是用户动的，不是浏览器夹的
+    noteFoldWrite("user");
+    viewport.scrollTop = 80;
+    viewport.scrollHeight = 996;
+    flush();
+
+    endFoldProbe();
+    const summary = lines.join("\n");
+    expect(summary).toContain("user:1");
+    expect(summary).not.toContain("clamp:1");
+  });
+
   it("写入记录：记实际生效的值，被夹掉的写标出请求值", () => {
     installRaf();
     const lines: string[] = [];
