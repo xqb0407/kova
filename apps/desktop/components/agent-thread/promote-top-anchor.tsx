@@ -3,10 +3,9 @@
 import { useAuiState, useThreadViewportStore } from "@assistant-ui/react";
 import { useEffect, useLayoutEffect, useRef } from "react";
 import {
-  clampFor,
+  clampForViewport,
   THREAD_FOOTER_SELECTOR,
   topAnchorScrollTop,
-  viewportUsableHeight,
 } from "@/lib/ui/top-anchor-target";
 import {
   clearPromoteAnchor,
@@ -155,10 +154,7 @@ export const PromoteTopAnchor = () => {
     // 临时 target：框架据此建立垫片（anchor + target + clamp 齐全才生效）
     const unregisterTarget = store
       .getState()
-      .registerAnchorTargetElement(
-        spacer,
-        clampFor(viewportUsableHeight(viewport)),
-      );
+      .registerAnchorTargetElement(spacer, clampForViewport(viewport));
 
     let yielded = false;
     const yieldToUser = () => {

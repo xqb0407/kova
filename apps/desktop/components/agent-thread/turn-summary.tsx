@@ -66,7 +66,7 @@ const TurnProcess: FC<{ collapsed: boolean; children: ReactNode }> = ({
   children,
 }) => {
   const rootRef = useRef<HTMLDivElement>(null);
-  const lockScroll = useScrollLock(rootRef, PROCESS_ANIMATION_MS);
+  const lockScroll = useScrollLock(rootRef, PROCESS_ANIMATION_MS, "轮次摘要");
   const prevCollapsed = useRef(collapsed);
   useLayoutEffect(() => {
     if (prevCollapsed.current === collapsed) return;

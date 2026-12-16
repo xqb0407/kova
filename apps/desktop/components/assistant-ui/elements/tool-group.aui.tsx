@@ -70,7 +70,7 @@ function ToolGroupRoot({
   // defaultOpen 只取挂载时那一份：之后流式起落不再改变静止态
   const initialOpenRef = useRef(defaultOpen);
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
-  const lockScroll = useScrollLock(collapsibleRef, ANIMATION_DURATION);
+  const lockScroll = useScrollLock(collapsibleRef, ANIMATION_DURATION, "工作块");
   const allowToggle = useFoldToggleGuard(ANIMATION_DURATION);
 
   const isControlled = controlledOpen !== undefined;
