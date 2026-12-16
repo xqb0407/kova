@@ -19,6 +19,7 @@ import {
   stopBgTasksForSession,
 } from "../../tools/bg-tasks";
 import { removeSessionArtifacts } from "../../sessions/artifact-store";
+import { removeSessionTurnShots } from "../../sessions/turn-shots";
 import {
   copyTranscriptForBranch,
   SIDE_CHAT_BOUNDARY_TEXT,
@@ -342,6 +343,10 @@ async function deleteOneSession(sessionId: string): Promise<void> {
   // 外置的工具输出随会话删除；失败只记日志（目录残留有保留策略兜底）
   await removeSessionArtifacts(sessionId).catch((err) =>
     logErr("delete_session: artifact cleanup failed:", err),
+  );
+  // 轮尾截图随会话删除（turn-shots.ts 的 LRU 只限单会话体积，跨会话靠这里）
+  await removeSessionTurnShots(sessionId).catch((err) =>
+    logErr("delete_session: turn-shot cleanup failed:", err),
   );
   checkpointForget(sessionId); // 编辑检查点随会话走（影子仓库归 Electron 侧 LRU）
   // provider 会话资源随会话走（Anthropic message threads 续传状态、Codex

@@ -1744,6 +1744,15 @@ export type PiResponse =
       ok: boolean;
       error?: string;
     }
+  | {
+      type: "turn_shot_read";
+      sessionId: string;
+      ref: string;
+      /** 命中时的图片载荷（sidecar 封顶 8MB，见 sessions/turn-shots.ts） */
+      base64?: string;
+      mimeType?: string;
+      error?: string;
+    }
   | PiSubagentsResponse
   | PiSkillsResponse
   | PiProjectDirsResponse
