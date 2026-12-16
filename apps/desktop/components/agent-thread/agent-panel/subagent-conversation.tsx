@@ -217,7 +217,7 @@ const CollapsibleBubbleContent: FC<{ children: ReactNode }> = ({
   const [contentHeight, setContentHeight] = useState(0);
   const [isLong, setIsLong] = useState(false);
   // 与主会话同款：开合期间守住面板阅读位置，别让折叠高度把内容推上推下。
-  const lockScroll = useScrollLock(contentRef, BUBBLE_FOLD_ANIMATION_MS);
+  const lockScroll = useScrollLock(contentRef, BUBBLE_FOLD_ANIMATION_MS, "子智能体气泡");
   const allowToggle = useFoldToggleGuard(BUBBLE_FOLD_ANIMATION_MS);
 
   useEffect(() => {
@@ -536,7 +536,7 @@ const SegmentProcess: FC<{ collapsed: boolean; children: ReactNode }> = ({
   children,
 }) => {
   const rootRef = useRef<HTMLDivElement>(null);
-  const lockScroll = useScrollLock(rootRef, PROCESS_ANIMATION_MS);
+  const lockScroll = useScrollLock(rootRef, PROCESS_ANIMATION_MS, "子智能体过程");
   const prevCollapsed = useRef(collapsed);
   useLayoutEffect(() => {
     if (prevCollapsed.current === collapsed) return;

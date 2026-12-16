@@ -41,6 +41,17 @@ export const viewportUsableHeight = (viewport: HTMLElement): number =>
         0),
   );
 
+/** 元素相对文档的纵向偏移（与框架 getDocumentOffsetTop 同口径） */
+const documentOffsetTop = (element: HTMLElement): number => {
+  let top = 0;
+  let current: HTMLElement | null = element;
+  while (current) {
+    top += current.offsetTop;
+    current = current.offsetParent as HTMLElement | null;
+  }
+  return top;
+};
+
 /** 元素在视口滚动内容里的纵向偏移（与框架 getLayoutOffsetTop 同口径：
  *  只累加到视口本身，视口自己的 padding/offset 不算进去） */
 export const layoutOffsetTop = (
@@ -53,8 +64,20 @@ export const layoutOffsetTop = (
     top += current.offsetTop;
     current = current.offsetParent as HTMLElement | null;
   }
-  return top;
+  if (current === ancestor) return top;
+  // 兜底与框架同口径：offsetParent 链没走到祖先时，按文档偏移差算
+  return documentOffsetTop(element) - documentOffsetTop(ancestor);
 };
+
+/** 顶锚 clamp 的唯一口径：可用高度先取整再算。
+ *
+ *  框架侧登记给顶锚的 config（thread-viewport.tsx 的 TopAnchorClampSync）
+ *  用的就是 `Math.round` 之后的可用高度。应用侧要复刻框架算出来的绝对值
+ *  （垫片高度、目标滚动位置）就必须用同一个取整口径——差 0.5px 就足以让
+ *  「两个写方各写一次同一块垫片」变成每帧互相覆盖：滚动范围每帧抖一下，
+ *  浏览器夹取后又被回钉 → 整条消息上下轻抖。 */
+export const clampForViewport = (viewport: HTMLElement) =>
+  clampFor(Math.round(viewportUsableHeight(viewport)));
 
 /** 与框架 computeTopAnchorTargetScrollTop 同口径：普通高度气泡钉到视口顶；
  *  超高气泡只保留底部 visibleHeight（动态 clamp 与 thread-viewport 一致）。 */
@@ -65,7 +88,7 @@ export const topAnchorScrollTop = (
   const usable = viewportUsableHeight(viewport);
   const anchorTop = layoutOffsetTop(anchor, viewport);
   if (usable <= 0) return anchorTop;
-  const { tallerThan, visibleHeight } = clampFor(usable);
+  const { tallerThan, visibleHeight } = clampForViewport(viewport);
   const anchorHeight = anchor.offsetHeight;
   return (
     anchorTop +

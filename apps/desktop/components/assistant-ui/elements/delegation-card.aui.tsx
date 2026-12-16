@@ -423,7 +423,7 @@ export const DelegationGroup: FC<{
   const groupRef = useRef<HTMLDivElement>(null);
   const initialOpenRef = useRef(defaultOpen);
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
-  const lockScroll = useScrollLock(groupRef, 220);
+  const lockScroll = useScrollLock(groupRef, 220, "委派");
   const allowToggle = useFoldToggleGuard(220);
   // 运行起落自动开合时钉住视口，避免组高度变化把消息区顶走；手动开合也锁
   const prevLive = useRef(running || pending);

@@ -134,7 +134,7 @@ function ReasoningRoot({
   // 折叠根（面板高度在此动画）：动画期间钉住滚动位置——与工具组、轮过程区
   // 同款。思考块原先没接锁，展开/收起时视口会被跟随逻辑拽走。
   const collapsibleRef = useRef<HTMLDivElement>(null);
-  const lockScroll = useScrollLock(collapsibleRef, ANIMATION_DURATION);
+  const lockScroll = useScrollLock(collapsibleRef, ANIMATION_DURATION, "思考");
   const allowToggle = useFoldToggleGuard(ANIMATION_DURATION);
 
   const isControlled = controlledOpen !== undefined;

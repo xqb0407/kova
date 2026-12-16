@@ -405,7 +405,7 @@ const ArtifactFold: FC<{ artifacts: MessageArtifact[] }> = ({ artifacts }) => {
   // 高度动画期间钉住滚动位置（检查点卡同款）：折叠组在消息末尾，展开会把下方
   // 内容整体推走，不钉住的话视口会跟着乱跳
   const panelRef = useRef<HTMLDivElement>(null);
-  const lockScroll = useScrollLock(panelRef, FOLD_ANIMATION_MS);
+  const lockScroll = useScrollLock(panelRef, FOLD_ANIMATION_MS, "产物");
   const allowToggle = useFoldToggleGuard(FOLD_ANIMATION_MS);
   const prevOpen = useRef(open);
   useLayoutEffect(() => {

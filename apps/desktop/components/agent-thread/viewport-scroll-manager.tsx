@@ -34,6 +34,7 @@ import { useEffect, useRef } from "react";
 import { isResizing, onResizeSettled } from "@/lib/ui/resize-session";
 import { getTurnIndex } from "@/lib/panels/message-turns";
 import { reportFrontendWarning } from "@/lib/frontend-logging";
+import { noteFoldWrite } from "@/lib/ui/fold-jitter-probe";
 import {
   noteCount,
   noteSpan,
@@ -332,6 +333,8 @@ export const ViewportScrollManager = () => {
       followed = false;
     };
     const onWheel = (event: WheelEvent) => {
+      // 用户手势：探针用来区分"位置是用户滚的"还是"程序写的"
+      noteFoldWrite("user");
       // 只认向上：向下滚是"我要回底部"，由位置判定接管
       if (event.deltaY >= 0) return;
       // 滚轮被内层滚动容器吃掉时（工作块列表限高后就地滚动），视口根本没动：
@@ -345,11 +348,18 @@ export const ViewportScrollManager = () => {
       yieldToUser();
     };
     const onPointerDown = (event: PointerEvent) => {
+      noteFoldWrite("user");
       // 目标就是视口本身 = 点在滚动条或内边距上（拖滚动条）；点消息内容不算
       if (event.target === viewport) yieldToUser();
     };
+    /** 触摸手势：同样算用户动作（探针用来区分"用户滚的"与"程序写的"） */
+    const onUserGesture = () => {
+      noteFoldWrite("user");
+      yieldToUser();
+    };
     const onKeyDown = (event: KeyboardEvent) => {
       if (!SCROLL_KEYS.has(event.key)) return;
+      noteFoldWrite("user");
       const target = event.target as Element | null;
       if (target?.closest?.(INTERACTIVE_SELECTOR)) return;
       yieldToUser();
@@ -441,6 +451,7 @@ export const ViewportScrollManager = () => {
             anchor.getBoundingClientRect().top -
             viewport.getBoundingClientRect().top;
           if (delta <= TOL_PX) return; // 负值 = 已在上方（用户在往下读），不抢
+          noteFoldWrite("pin");
           viewport.scrollTop += delta;
           traceJump("钉顶写");
           noteCount("视口-钉顶真滚");
@@ -472,6 +483,7 @@ export const ViewportScrollManager = () => {
         if (slack > TOL_PX && (targetGrew || recentlyLive)) {
           noteCount("视口-节拍-有差值");
           span("视口-贴尾写", () => {
+            noteFoldWrite("follow");
             viewport.scrollTop += slack;
             traceJump("贴尾写");
           });
@@ -487,8 +499,8 @@ export const ViewportScrollManager = () => {
     settlers.add(settle);
     viewport.addEventListener("scroll", onScroll, { passive: true });
     viewport.addEventListener("wheel", onWheel, { passive: true });
-    viewport.addEventListener("touchstart", yieldToUser, { passive: true });
-    viewport.addEventListener("touchmove", yieldToUser, { passive: true });
+    viewport.addEventListener("touchstart", onUserGesture, { passive: true });
+    viewport.addEventListener("touchmove", onUserGesture, { passive: true });
     viewport.addEventListener("pointerdown", onPointerDown);
     viewport.addEventListener("keydown", onKeyDown);
     // 内容高度变化时先刷新贴底上限，再跑内容节拍：滚动帧只比缓存的
@@ -518,8 +530,8 @@ export const ViewportScrollManager = () => {
       offSettled();
       viewport.removeEventListener("scroll", onScroll);
       viewport.removeEventListener("wheel", onWheel);
-      viewport.removeEventListener("touchstart", yieldToUser);
-      viewport.removeEventListener("touchmove", yieldToUser);
+      viewport.removeEventListener("touchstart", onUserGesture);
+      viewport.removeEventListener("touchmove", onUserGesture);
       viewport.removeEventListener("pointerdown", onPointerDown);
       viewport.removeEventListener("keydown", onKeyDown);
       observer.disconnect();

@@ -25,7 +25,7 @@ function ReasoningRoot({
   ...props
 }: ReasoningRootProps) {
   const collapsibleRef = useRef<HTMLDivElement | null>(null);
-  const lockScroll = useScrollLock(collapsibleRef, ANIMATION_DURATION);
+  const lockScroll = useScrollLock(collapsibleRef, ANIMATION_DURATION, "思考");
 
   const handleAnimationStart = useCallback(() => {
     lockScroll();
