@@ -159,7 +159,7 @@ const CheckpointOpenMenu: FC<{
             type="button"
             size="sm"
             variant="outline"
-            className="border-border/60 bg-background hover:bg-muted/60 h-8 gap-1.5 rounded-lg border px-3 text-ui"
+            className="border-border/60 bg-background hover:bg-muted/60 h-7 gap-1.5 rounded-lg border px-3 text-ui"
           />
         }
       >
@@ -283,7 +283,7 @@ const CheckpointFileRow: FC<{
             type="button"
             size="sm"
             variant="outline"
-            className="border-border/60 bg-background hover:bg-muted/60 h-8 gap-1.5 rounded-lg border px-3 text-ui"
+            className="border-border/60 bg-background hover:bg-muted/60 h-7 gap-1.5 rounded-lg border px-3 text-ui"
             disabled={undoing}
             onClick={() => onUndo(file.path)}
             title={
@@ -306,7 +306,7 @@ const CheckpointFileRow: FC<{
             type="button"
             size="sm"
             variant="outline"
-            className="border-border/60 bg-background hover:bg-muted/60 h-8 gap-1.5 rounded-lg border px-3 text-ui"
+            className="border-border/60 bg-background hover:bg-muted/60 h-7 gap-1.5 rounded-lg border px-3 text-ui"
             onClick={review}
           >
             <EyeIcon className="size-4" />
@@ -332,7 +332,10 @@ const ExternalCheckpointRow: FC<{
   edit: TurnEdit;
   undoing?: boolean;
   onUndo: (root: string, rel: string) => void;
-}> = ({ edit, undoing, onUndo }) => {
+  /** 是否显示根目录徽标：主目录行（detachedPrimaryEdits）已有分组标题，
+   *  不再把 cwd 的 basename 贴出来（无项目任务会话会露出一串 session UUID） */
+  showRootLabel?: boolean;
+}> = ({ edit, undoing, onUndo, showRootLabel = true }) => {
   const { dir, base } = splitPath(edit.rel);
   const status = editStatusLetter(edit.status);
   const rootLabel =
@@ -352,9 +355,11 @@ const ExternalCheckpointRow: FC<{
         {base}
       </span>
       <span className="text-muted-foreground min-w-0 flex-1 truncate">
-        <span className="bg-muted mr-1 rounded px-1 text-2xs leading-4">
-          {rootLabel}
-        </span>
+        {showRootLabel ? (
+          <span className="bg-muted mr-1 rounded px-1 text-2xs leading-4">
+            {rootLabel}
+          </span>
+        ) : null}
         {dir}
       </span>
       {edit.additions >= 0 ? (
@@ -370,7 +375,7 @@ const ExternalCheckpointRow: FC<{
             type="button"
             size="sm"
             variant="outline"
-            className="border-border/60 bg-background hover:bg-muted/60 h-8 gap-1.5 rounded-lg border px-3 text-ui"
+            className="border-border/60 bg-background hover:bg-muted/60 h-7 gap-1.5 rounded-lg border px-3 text-ui"
             disabled={undoing}
             onClick={() => onUndo(edit.root, edit.rel)}
             title={
@@ -695,6 +700,7 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
               key={edit.rel}
               edit={edit}
               undoing={undoingRel === edit.rel}
+              showRootLabel={false}
               onUndo={(_root, rel) => void undoFile(rel)}
             />
           ))}
