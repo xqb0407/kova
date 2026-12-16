@@ -185,18 +185,6 @@ export const failWorktreeSession = (sessionId: string) =>
 export const leaseWorktreeSession = (sessionId: string, leaseId: string, acquire: boolean) =>
   query<void>("worktree_session_lease", { sessionId, leaseId, acquire });
 
-/** 解除会话的 Worktree 绑定：cwd 改到原项目目录并清空 worktree_id。
- *  与 sessionUpdateCwd 分开，避免普通换目录路径误清守护隔离。 */
-export const sessionDetachWorktree = (
-  sessionId: string,
-  cwd: string,
-  projectId: string | null,
-) => query("session_detach_worktree", { sessionId, cwd, projectId });
-
-/** 从 Worktree 注册表的 sessionIds 中移除会话（解除绑定后不再保护其目录） */
-export const unbindWorktreeSession = (id: string, sessionId: string) =>
-  query("worktree_unbind_session", { id, sessionId });
-
 /** 补写会话绑定目录（建会话时未选目录、后来选了：见 sessions.ts rebindRunCwd） */
 export const sessionUpdateCwd = (sessionId: string, cwd: string) =>
   query("session_update_cwd", { sessionId, cwd });
