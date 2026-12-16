@@ -446,7 +446,9 @@ export const beginFoldProbe = (options: {
         // 说明「有人写过」，不代表这次位置变化就是它造成的；写入被浏览器夹掉
         // 时位置同样变小，先认标记会把夹取数淹没（实测 writers 里 lock 十几、
         // clamp 零，实际每帧都被夹）。
-        if (d < 0 && dMx < -0.5) w = "clamp";
+        // 唯一例外是用户手势：用户自己滚的就算用户的，哪怕同一帧内容也变矮了。
+        if (current.pending === "user") w = "user";
+        else if (d < 0 && dMx < -0.5) w = "clamp";
         else if (current.pending !== "-") w = current.pending;
         else w = "external";
       } else if (Math.abs(dMx) > 0.5) {
