@@ -12,7 +12,9 @@ import {
 import { useAuiState } from "@assistant-ui/react";
 import {
   ChevronDownIcon,
+  CopyIcon,
   EyeIcon,
+  FolderOpenIcon,
   GitCompareArrowsIcon,
   Loader2Icon,
   SquareArrowOutUpRightIcon,
@@ -20,6 +22,18 @@ import {
   Undo2Icon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { OpenWithMenuItems } from "@/components/files/open-with/open-with";
+import { toast } from "@/components/ui/toast";
 import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible";
 import { useScrollLock } from "@/hooks/use-scroll-lock";
 import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
@@ -122,6 +136,67 @@ function loadCheckpointDiff(cp: CheckpointEntry): Promise<GitDiffResult | null> 
   }).catch(() => null);
 }
 
+/** 逐文件「打开」下拉菜单：在面板打开 + 二级「打开方式」子菜单（文件管理器
+ *  与已安装编辑器）。入口收在行内一个「打开 ⌄」按钮上。 */
+const CheckpointOpenMenu: FC<{
+  cwd: string;
+  rel: string;
+  onOpenPanel: () => void;
+}> = ({ cwd, rel, onOpenPanel }) => {
+  const copyRelativePath = async () => {
+    try {
+      await navigator.clipboard.writeText(rel);
+      toast.add({ title: "已复制相对路径", type: "success" });
+    } catch {
+      toast.add({ title: "复制失败", type: "warning" });
+    }
+  };
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="border-border/60 bg-background hover:bg-muted/60 h-8 gap-1.5 rounded-lg border px-3 text-ui"
+          />
+        }
+      >
+        <SquareArrowOutUpRightIcon className="size-4" />
+        打开
+        <ChevronDownIcon className="size-4" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" sideOffset={4} className="w-72">
+        <DropdownMenuItem onClick={onOpenPanel}>
+          <SquareArrowOutUpRightIcon className="size-4" />
+          在面板中打开
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        {/* 二级菜单：打开方式（文件管理器 + 已安装编辑器），避免一级菜单
+            被编辑器列表撑成一长条 */}
+        <DropdownMenuSub>
+          <DropdownMenuSubTrigger>
+            <FolderOpenIcon className="size-4" />
+            打开方式
+          </DropdownMenuSubTrigger>
+          <DropdownMenuSubContent className="w-72">
+            <OpenWithMenuItems
+              target={{ cwd, path: rel, pathKind: "file" }}
+              variant="dropdown"
+            />
+          </DropdownMenuSubContent>
+        </DropdownMenuSub>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onClick={() => void copyRelativePath()}>
+          <CopyIcon className="size-4" />
+          复制相对路径
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+};
+
 /** 展开区的逐文件行：状态徽标 + 路径 + 行数统计 + 审查/打开（+ 单文件回滚） */
 const CheckpointFileRow: FC<{
   cwd: string;
@@ -207,8 +282,8 @@ const CheckpointFileRow: FC<{
           <Button
             type="button"
             size="sm"
-            variant="ghost"
-            className="text-muted-foreground hover:text-foreground h-6 gap-1 px-2 text-ui"
+            variant="outline"
+            className="border-border/60 bg-background hover:bg-muted/60 h-8 gap-1.5 rounded-lg border px-3 text-ui"
             disabled={undoing}
             onClick={() => onUndo(file.path)}
             title={
@@ -219,9 +294,9 @@ const CheckpointFileRow: FC<{
             }
           >
             {undoing ? (
-              <Loader2Icon className="size-3.5 animate-spin" />
+              <Loader2Icon className="size-4 animate-spin" />
             ) : (
-              <Undo2Icon className="size-3.5" />
+              <Undo2Icon className="size-4" />
             )}
             回滚
           </Button>
@@ -230,24 +305,19 @@ const CheckpointFileRow: FC<{
           <Button
             type="button"
             size="sm"
-            variant="ghost"
-            className="text-muted-foreground hover:text-foreground h-6 gap-1 px-2 text-ui"
+            variant="outline"
+            className="border-border/60 bg-background hover:bg-muted/60 h-8 gap-1.5 rounded-lg border px-3 text-ui"
             onClick={review}
           >
-            <EyeIcon className="size-3.5" />
+            <EyeIcon className="size-4" />
             审查
           </Button>
         )}
-        <Button
-          type="button"
-          size="sm"
-          variant="ghost"
-          className="text-muted-foreground hover:text-foreground h-6 gap-1 px-2 text-ui"
-          onClick={openInPanel}
-        >
-          <SquareArrowOutUpRightIcon className="size-3.5" />
-          打开
-        </Button>
+        <CheckpointOpenMenu
+          cwd={cwd}
+          rel={file.path}
+          onOpenPanel={openInPanel}
+        />
       </span>
     </div>
   );
@@ -299,8 +369,8 @@ const ExternalCheckpointRow: FC<{
           <Button
             type="button"
             size="sm"
-            variant="ghost"
-            className="text-muted-foreground hover:text-foreground h-6 gap-1 px-2 text-ui"
+            variant="outline"
+            className="border-border/60 bg-background hover:bg-muted/60 h-8 gap-1.5 rounded-lg border px-3 text-ui"
             disabled={undoing}
             onClick={() => onUndo(edit.root, edit.rel)}
             title={
@@ -310,23 +380,18 @@ const ExternalCheckpointRow: FC<{
             }
           >
             {undoing ? (
-              <Loader2Icon className="size-3.5 animate-spin" />
+              <Loader2Icon className="size-4 animate-spin" />
             ) : (
-              <Undo2Icon className="size-3.5" />
+              <Undo2Icon className="size-4" />
             )}
             回滚
           </Button>
         ) : null}
-        <Button
-          type="button"
-          size="sm"
-          variant="ghost"
-          className="text-muted-foreground hover:text-foreground h-6 gap-1 px-2 text-ui"
-          onClick={openFile}
-        >
-          <SquareArrowOutUpRightIcon className="size-3.5" />
-          打开
-        </Button>
+        <CheckpointOpenMenu
+          cwd={edit.root}
+          rel={edit.rel}
+          onOpenPanel={openFile}
+        />
       </span>
     </div>
   );
@@ -494,7 +559,7 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
   // 高度动画期间钉住滚动位置（轮次折叠同款）：卡片在消息流中段，展开把下方
   // 内容整体推走时不钉住的话视口会跟着乱跳
   const panelRef = useRef<HTMLDivElement>(null);
-  const lockScroll = useScrollLock(panelRef, CP_ANIMATION_MS);
+  const lockScroll = useScrollLock(panelRef, CP_ANIMATION_MS, "检查点");
   const allowToggle = useFoldToggleGuard(CP_ANIMATION_MS);
   const toggleExpanded = () => {
     if (!allowToggle()) return;
