@@ -179,7 +179,10 @@ export function useThreadArtifacts(
     (checkpointEntry.paths?.length ?? 0) > 0
       ? checkpointEntry.turnId
       : null;
-  const turnId = entryTurnId ?? getLiveTurnId(threadId);
+  // 活跃轮回退只给非运行态：流式期间 scanMessages 是进入运行前的快照（lastTurn
+  // 是上一轮），而 getLiveTurnId 已是新跑那一轮的 requestId——不门控会把新轮的
+  // 所有权清单和上一轮的候选混在一个列表里
+  const turnId = entryTurnId ?? (running ? null : getLiveTurnId(threadId));
 
   const { byTurn, settled: editsSettled } = useTurnEdits(
     threadId,
