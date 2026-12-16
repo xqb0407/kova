@@ -34,10 +34,8 @@ export type HistoryMessage = {
 /** 一次发送最多回翻的条数：长会话不必把整段转录都变成历史，够用即可 */
 export const PROMPT_HISTORY_LIMIT = 100;
 
-/** 发送端追加的文档附件说明行（`[用户附件：name（PDF…）位于 …]`） */
-const ATTACHMENT_NOTICE_RE = /^\[用户附件：.*\]$/;
-
-/** 单条用户消息可回填的正文；null = 这条消息没有可当输入的文本。 */
+/** 单条用户消息可回填的正文；null = 这条消息没有可当输入的文本。
+ *  注记行（含 `[用户附件：…]` 说明行）统一由 splitPromptNotices 剥离。 */
 export function promptHistoryText(message: HistoryMessage): string | null {
   if (message.role !== "user" || !Array.isArray(message.content)) return null;
   const raw = message.content
@@ -45,11 +43,7 @@ export function promptHistoryText(message: HistoryMessage): string | null {
     .map((part) => part.text as string)
     .join("\n");
   if (!raw) return null;
-  const text = splitPromptNotices(raw)
-    .text.split("\n")
-    .filter((line) => !ATTACHMENT_NOTICE_RE.test(line.trim()))
-    .join("\n")
-    .trim();
+  const text = splitPromptNotices(raw).text.trim();
   return text.length > 0 ? text : null;
 }
 
