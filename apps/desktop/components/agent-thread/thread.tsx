@@ -343,12 +343,12 @@ export const Thread = memo(function Thread({
       <ImageDataUI />
 
       <ThreadViewport
-        // 滚动锚定模式由设置控制（设置 → 通用 → 滚动）：
+        // 滚动锚定模式由设置控制（设置 → 通用 → 滚动），默认贴底跟随：
+        //   "bottom" 贴底跟随——视口始终跟着最新内容走；框架不插垫片、不做
+        //            一次性置顶，折叠开合时视口直接跟着内容高度走。
         //   "top"    顶部锚定——发送后新用户消息钉在视口顶部，更早的历史滚出
         //            上方，回复在其下方流式展开。框架在视口下方插一块垫片
         //            （reserve）顶住锚点，折叠块开合期间靠它守住阅读位置。
-        //   "bottom" 贴底跟随——视口始终跟着最新内容走；框架不插垫片、不做
-        //            一次性置顶，折叠开合时视口直接跟着内容高度走。
         //
         // **key 必须跟着模式走**：turnAnchor 是视口的初始配置，框架在视口挂载
         // 时读一次就冻结（ThreadViewportProvider 用 useState 惰性初始化建视口
@@ -364,9 +364,9 @@ export const Thread = memo(function Thread({
         //     （置顶兜底重放）、TopAnchorClampSync（长消息 clamp 登记）空转；
         //     折叠锁没有锚点元素就没有"钉位"，startsPinned 恒为 false，垫片
         //     补偿整段不执行，折叠块在视口上方时才按内容高度差补偿 scrollTop。
-        //   · autoScroll 目前开着：框架那条每帧贴底在 bottom 下不再让位
-        //     （它只在 top 模式且有活动锚点时让位），会与
-        //     ViewportScrollManager 一起跟。
+        //   · autoScroll 一直开着：框架那条贴底在「top 模式且有活动锚点」
+        //     时让位，其余情况（含 bottom）都跟；bottom 下它与
+        //     ViewportScrollManager 一起跟，落点相同（都是底部）不打架。
         key={scrollAnchor}
         turnAnchor={scrollAnchor}
         autoScroll
