@@ -15,6 +15,7 @@ import { isResizing, onResizeSettled } from "@/lib/ui/resize-session";
 import { registerTopAnchorReserveRecomputer } from "@/lib/ui/top-anchor-reserve";
 import {
   clampFor,
+  publishTopAnchorClamp,
   THREAD_FOOTER_SELECTOR,
   viewportUsableHeight,
 } from "@/lib/ui/top-anchor-target";
@@ -98,6 +99,17 @@ const TopAnchorClampSync: FC<{ declaredAnchor?: "top" | "bottom" }> = ({
   }, [store, topAnchorMode]);
 
   const config = useMemo(() => clampFor(usableHeight), [usableHeight]);
+
+  // 发布当前 clamp 给折叠锁：框架算垫片用的是 store 里登记的那份，
+  // 折叠锁要复刻同一个数，否则两个写方各算各的（见 top-anchor-target.ts）。
+  useEffect(() => {
+    if (!topAnchorMode) {
+      publishTopAnchorClamp(null);
+      return;
+    }
+    publishTopAnchorClamp(config);
+    return () => publishTopAnchorClamp(null);
+  }, [config, topAnchorMode]);
 
   useEffect(() => {
     if (!topAnchorMode) return;

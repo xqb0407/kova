@@ -2,10 +2,8 @@
 
 import { memo, useCallback, useRef } from "react";
 import type { ReasoningMessagePartComponent } from "@assistant-ui/react";
-import { useScrollLock } from "@/hooks/use-scroll-lock";
 import { MarkdownText } from "@/components/assistant-ui/elements/markdown-text";
 import {
-  ANIMATION_DURATION,
   ReasoningRoot as ReasoningRootBase,
   ReasoningTrigger,
   ReasoningChevron,
@@ -25,12 +23,12 @@ function ReasoningRoot({
   ...props
 }: ReasoningRootProps) {
   const collapsibleRef = useRef<HTMLDivElement | null>(null);
-  const lockScroll = useScrollLock(collapsibleRef, ANIMATION_DURATION, "思考");
-
+  // 滚动锁只有一把：基础组件（./reasoning）自己在开合与自动收尾时调
+  // useScrollLock。这里再挂一把会让同一次折叠跑两套锁定 + 两份探针采样
+  // （日志里出现过数据完全相同的两条「思考#N」）。
   const handleAnimationStart = useCallback(() => {
-    lockScroll();
     onAnimationStart?.();
-  }, [lockScroll, onAnimationStart]);
+  }, [onAnimationStart]);
 
   const composedRef = useCallback(
     (node: HTMLDivElement | null) => {

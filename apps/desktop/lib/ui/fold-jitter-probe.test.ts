@@ -47,6 +47,43 @@ const fakeViewport = (
 
 const asElement = (v: FakeViewport) => v as unknown as HTMLElement;
 
+/**
+ * 最小 DOM 桩：写入拦截器要 Element.prototype.scrollTop 的存取器，
+ * bun test 没有 DOM，这里手搓一个——并且按浏览器的规矩把超出上限的写入
+ * 夹到上限（这正是「被夹取」）。
+ */
+class FakeElement {
+  private value = 0;
+  max = Infinity;
+  scrollHeight = 1000;
+  clientHeight = 500;
+  get scrollTop(): number {
+    return this.value;
+  }
+  set scrollTop(next: number) {
+    this.value = Math.max(0, Math.min(next, this.max));
+  }
+  scrollTo(optionsOrX?: ScrollToOptions | number, y?: number): void {
+    const top =
+      typeof optionsOrX === "number"
+        ? optionsOrX
+        : typeof optionsOrX?.top === "number"
+          ? optionsOrX.top
+          : this.value;
+    this.scrollTop = top;
+  }
+}
+
+const withFakeDom = <T,>(fn: () => T): T => {
+  const original = (globalThis as { Element?: unknown }).Element;
+  (globalThis as { Element?: unknown }).Element = FakeElement;
+  try {
+    return fn();
+  } finally {
+    (globalThis as { Element?: unknown }).Element = original;
+  }
+};
+
 afterEach(() => {
   endFoldProbe();
   setFoldProbeSink(null);
@@ -166,6 +203,63 @@ describe("折叠抖动逐帧探针", () => {
     expect(summary).toContain("rev=1");
     expect(summary).toContain("clamp:1");
     expect(summary).toContain("follow:1");
+  });
+
+  it("归因：写入被浏览器夹掉时记夹取，不记成写入方", () => {
+    installRaf();
+    const lines: string[] = [];
+    setFoldProbeSink((line) => lines.push(line));
+
+    const viewport = fakeViewport(100, 1000, 500);
+    beginFoldProbe({
+      label: "测试",
+      viewport: asElement(viewport),
+      animated: null,
+      reading: null,
+      durationMs: 0,
+    });
+    flush();
+
+    // 回钉写了，但内容同时变矮 → 位置被浏览器夹回上限
+    noteFoldWrite("lock");
+    viewport.scrollTop = 96;
+    viewport.scrollHeight = 996;
+    flush();
+
+    endFoldProbe();
+    const summary = lines.join("\n");
+    expect(summary).toContain("clamp:1");
+    expect(summary).not.toContain("lock:1");
+  });
+
+  it("写入记录：记实际生效的值，被夹掉的写标出请求值", () => {
+    installRaf();
+    const lines: string[] = [];
+    setFoldProbeSink((line) => lines.push(line));
+
+    withFakeDom(() => {
+      const viewport = new FakeElement();
+      viewport.max = 100;
+      beginFoldProbe({
+        label: "测试",
+        viewport: viewport as unknown as HTMLElement,
+        animated: null,
+        reading: null,
+        durationMs: 0,
+      });
+      flush();
+
+      // 写一个超出可滚动上限的值 → 浏览器夹到 100
+      viewport.scrollTop = 500;
+      flush();
+
+      endFoldProbe();
+    });
+
+    const writes = lines.join("\n");
+    // 实际生效的是 100（不是请求的 500）
+    expect(writes).toContain("→100");
+    expect(writes).toContain("请求500被夹");
   });
 
   it("多层折叠：后开的采样不截断先开的（各留一份完整数据）", () => {

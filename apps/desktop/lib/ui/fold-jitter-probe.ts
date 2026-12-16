@@ -29,7 +29,12 @@
  * 不会把前一份截断（截断会把"动画结束后才发生的那段"正好切掉，那段恰恰
  * 是最关键的）。
  *
- * 只在开发构建收集：生产构建直接返回，零开销。
+ * 只在开发构建收集：生产构建直接返回，零开销（短路同时放在调用点——
+ * 函数体内的短路拦不住实参求值，那次 closest 遍历照样要付）。
+ *
+ * 代价（知道就行）：采样每帧要读 scrollHeight + 两个 getBoundingClientRect，
+ * 都会强制一次同步布局——探针自己会把动画帧拖慢一点，帧数与真实运行时
+ * 略有出入，位置/夹取这类结论不受影响。
  */
 
 import { reportFrontendWarning } from "@/lib/frontend-logging";
@@ -73,9 +78,11 @@ interface FoldWrite {
   where: string;
   /** 写法：scrollTop= 还是 scrollTo() */
   kind: string;
-  /** 写前 / 写后的 scrollTop */
+  /** 写前 / 写后的 scrollTop（after 是**实际生效**的值） */
   before: number;
   after: number;
+  /** 请求写入的值；与 after 不同 = 这次写被浏览器夹掉了 */
+  requested?: number;
 }
 
 interface ProbeRun {
@@ -90,14 +97,22 @@ interface ProbeRun {
   pending: FoldWriter;
   /** 采样窗口内拦截到的 scrollTop 写入 */
   writes: FoldWrite[];
+  /** 写入记录超过上限被截断（日志里要标出来，否则「谁写的」会缺一段） */
+  writesTruncated: boolean;
   raf: number;
 }
 
 /** 并发采样：多层折叠时外层与内层各留一份，互不截断 */
 const runs = new Map<number, ProbeRun>();
 let nextId = 1;
-/** 写入拦截器全局只有一份（多份采样共用同一��口） */
-let interceptor: { restore: () => void } | null = null;
+/**
+ * 写入拦截器：按元素装（同一元素只装一次），采样结束按元素回收。
+ *
+ * 早先只有一份全局拦截器、且只装在首次采样的那个元素上——换视口（模式切换
+ * 会重挂视口）或折叠发生在另一个滚动容器里时，新元素完全不被拦截，日志却
+ * 照样输出「(无 JS 写入)」，把「没人写」和「没采到」混为一谈。
+ */
+const interceptors = new Map<HTMLElement, { restore: () => void }>();
 
 /** 输出出口：默认写前端日志（落 web.log）；测试里换成收集器。 */
 type FoldProbeSink = (line: string) => void;
@@ -113,6 +128,8 @@ export const setFoldProbeSink = (fn: FoldProbeSink | null): void => {
 const TAIL_MS = 420;
 /** 帧表最多留多少帧（日志行有限） */
 const MAX_FRAMES = 48;
+/** 写入记录最多留多少条（超了截断并标记） */
+const MAX_WRITES = 40;
 
 const round1 = (v: number) => Math.round(v * 10) / 10;
 
@@ -128,6 +145,8 @@ const rangeOf = (values: number[]) =>
 export const noteFoldWrite = (
   writer: Exclude<FoldWriter, "-" | "external" | "clamp" | "extent">,
 ): void => {
+  // 没有采样在跑（生产构建恒为这条）→ 什么都不用记
+  if (runs.size === 0) return;
   for (const r of runs.values()) r.pending = writer;
 };
 
@@ -177,13 +196,18 @@ const installWriteInterceptor = (
       const before = desc.get!.call(this);
       const { who, where } = classifyStack();
       desc.set!.call(this, value);
+      // 记**实际生效**的值，不是请求写入的值：超出可滚动范围的写入会被
+      // 浏览器同步夹到上限（Element.scrollTop 的写入是同步夹取），
+      // 记请求值会把「被夹掉的写」误报成「写成功」——这次排查就被这条
+      // 带偏过（实测：请求 483，实际停在 457）。
       onWrite({
         t: 0,
         who,
         where,
         kind: "scrollTop=",
         before: Math.round(before * 10) / 10,
-        after: Math.round(value * 10) / 10,
+        after: Math.round(desc.get!.call(this) * 10) / 10,
+        requested: Math.round(value * 10) / 10,
       });
     },
   });
@@ -199,6 +223,12 @@ const installWriteInterceptor = (
       typeof optionsOrX === "number"
         ? originalScrollTo(optionsOrX, y ?? 0)
         : originalScrollTo(optionsOrX ?? {});
+    const requestedTop =
+      typeof optionsOrX === "number"
+        ? optionsOrX
+        : typeof optionsOrX?.top === "number"
+          ? optionsOrX.top
+          : undefined;
     onWrite({
       t: 0,
       who,
@@ -206,6 +236,10 @@ const installWriteInterceptor = (
       kind: "scrollTo",
       before: Math.round(before * 10) / 10,
       after: Math.round(viewport.scrollTop * 10) / 10,
+      requested:
+        requestedTop === undefined
+          ? undefined
+          : Math.round(requestedTop * 10) / 10,
     });
     return result;
   }) as HTMLElement["scrollTo"];
@@ -231,9 +265,10 @@ const finishRun = (id: number): void => {
   if (!current) return;
   runs.delete(id);
   if (current.raf) cancelAnimationFrame(current.raf);
-  if (runs.size === 0) {
-    interceptor?.restore();
-    interceptor = null;
+  // 这个视口上还有别的采样在跑就不回收（多份采样共用一个拦截器）
+  if (![...runs.values()].some((r) => r.viewport === current.viewport)) {
+    interceptors.get(current.viewport)?.restore();
+    interceptors.delete(current.viewport);
   }
   const frames = current.frames;
   if (frames.length === 0) return;
@@ -277,11 +312,16 @@ const finishRun = (id: number): void => {
     .join(",");
 
   // 写入清单：谁在动 scrollTop（栈归类 + 文件:行）
+  // after 是**实际生效**的值；与 requested 不同 = 这次写被浏览器夹掉了
   const writeText = current.writes
     .map((w) => {
       const m = /([^/\\]+\.(?:ts|tsx|js|mjs)):(\d+)/.exec(w.where);
       const at = m ? `${m[1]}:${m[2]}` : w.where.slice(0, 40);
-      return `${w.who}/${at} ${w.kind} ${w.before}→${w.after}`;
+      const clamped =
+        w.requested !== undefined && Math.abs(w.requested - w.after) > 0.5
+          ? ` 请求${w.requested}被夹`
+          : "";
+      return `${w.who}/${at} ${w.kind} ${w.before}→${w.after}${clamped}`;
     })
     .join(" | ");
 
@@ -301,7 +341,7 @@ const finishRun = (id: number): void => {
   sink(
     `[fold-probe] ${current.label}#${current.id} writes ${
       writeText || "(无 JS 写入)"
-    }`,
+    }${current.writesTruncated ? " …(写入记录已截断)" : ""}`,
   );
 
   sink(
@@ -345,20 +385,25 @@ export const beginFoldProbe = (options: {
     frames: [],
     pending: "-",
     writes: [],
+    writesTruncated: false,
     raf: 0,
   };
   runs.set(id, current);
 
-  // 拦截器全局一份：多份采样共用，写入记录同时喂给所有活跃采样
-  if (!interceptor) {
-    interceptor = {
+  // 拦截器按视口装：同一视口上多份采样共用一个，写入记录喂给所有活跃采样
+  if (!interceptors.has(options.viewport)) {
+    interceptors.set(options.viewport, {
       restore: installWriteInterceptor(options.viewport, (write) => {
-        const t = Math.round(performance.now() - current.startedAt);
         for (const r of runs.values()) {
-          if (r.writes.length < 40) r.writes.push({ ...write, t });
+          if (r.writes.length >= MAX_WRITES) {
+            r.writesTruncated = true;
+            continue;
+          }
+          const t = Math.round(performance.now() - r.startedAt);
+          r.writes.push({ ...write, t });
         }
       }),
-    };
+    });
   }
 
   let prev: FoldFrame | null = null;
@@ -389,10 +434,13 @@ export const beginFoldProbe = (options: {
       const d = st - prev.st;
       const dMx = mx - prev.mx;
       if (Math.abs(d) > 0.5) {
-        // 位置变了：先认写入方标记（变大变小都算——回钉也会把位置改小）；
-        // 没有标记时，若内容同时变矮且位置被回收 = 浏览器收缩夹取。
-        if (current.pending !== "-") w = current.pending;
-        else if (d < 0 && dMx < -0.5) w = "clamp";
+        // 位置变了。**先判浏览器夹取**：位置变小 + 可滚动范围同时变小 = 位置
+        // 被浏览器回收了（内容变矮导致），不管上一帧有没有写入方标记——标记只
+        // 说明「有人写过」，不代表这次位置变化就是它造成的；写入被浏览器夹掉
+        // 时位置同样变小，先认标记会把夹取数淹没（实测 writers 里 lock 十几、
+        // clamp 零，实际每帧都被夹）。
+        if (d < 0 && dMx < -0.5) w = "clamp";
+        else if (current.pending !== "-") w = current.pending;
         else w = "external";
       } else if (Math.abs(dMx) > 0.5) {
         // 位置没动、可滚动上限变了：内容高度变了（夹取被回写抵消，或本来就不在底部）
