@@ -990,8 +990,8 @@ const BgTasksSection: FC<{ threadId: string }> = ({ threadId }) => {
 
 /* ------------------------------ 交付物 ------------------------------ */
 
-/** 会话交付文件：按「preview（可浏览器预览）」「workspace（其余）」分组，
- *  行点击复用产物页签的打开语义（预览标签 / 文件标签 / 系统打开） */
+/** 最近一轮的交付文件（不跨轮累计）：按「preview（可浏览器预览）」
+ *  「workspace（其余）」分组，行点击复用产物页签的打开语义 */
 const ArtifactsSection: FC = () => {
   const messages = useAuiState((s) => s.thread.messages);
   const cwd = usePanelCwd();
@@ -1011,7 +1011,7 @@ const ArtifactsSection: FC = () => {
       trailing={total > 0 ? total : undefined}
     >
       {total === 0 ? (
-        <SectionHint text="agent 写出交付文件后会汇总在这里" />
+        <SectionHint text="最近一轮写出的交付文件会显示在这里" />
       ) : (
         <div className="flex flex-col">
           {groups.preview.length > 0 ? (

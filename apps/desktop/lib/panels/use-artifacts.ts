@@ -20,6 +20,7 @@ import {
 import { useMainSessionId } from "@/lib/pi/pi-interaction-session";
 import { checkpointEntryKey, useRunCheckpoints } from "@/lib/pi/pi-checkpoints";
 import { useTurnEdits } from "@/lib/pi/pi-edits";
+import { getLiveTurnId } from "@/lib/pi/pi-runtime/pi-client-base";
 
 /**
  * 候选 → Host stat → 最终列表。
@@ -109,17 +110,14 @@ export function useResolvedArtifacts(
 }
 
 /**
- * 会话级产物（面板「产物」标签页的数据源）：
+ * 最近一轮的产物（面板「产物」标签页与快速查看浮层的数据源）：
+ * **不跨轮累计**——只取当前线程最后一轮的产物（与消息尾部产物卡同源同口径），
+ * 最新一轮没写文件就是空（空态提示），不会把上一轮的文件带下来。
  *
- * 主数据源是条目所有权层——逐 v2 检查点条目拉 `checkpoint_status` 清单
- * （write/edit 的真实前后快照归属，含子代理写入），行级统计随候选携带；
- * 消息流推导降级保留：没有 v2 条目的老会话整段走旧路径，混合历史里
- * 消息流候选只补所有权清单漏掉的路径（同路径所有权优先，order 抬高）。
- *
- * 正文引用 + mtime 启发式已移除（误报根源，见 artifacts.ts 头注释）；
- * bash/脚本/MCP 产物只留在检查点卡的「未归属」段，不进入这里。
- *
- * 消费方以 files 引用做 useMemo，派生廉价。
+ * 主数据源是条目所有权层（按最新一轮的 turnId 查 `checkpoint_status`）；
+ * 消息流推导降级保留（取最后一轮的 parts）。正文引用 + mtime 启发式已移除
+ * （误报根源，见 artifacts.ts 头注释）；bash/脚本/MCP 产物只留在检查点卡的
+ * 「未归属」段，不进入这里。
  */
 export function useThreadArtifacts(
   messages: readonly ThreadMessage[],
@@ -128,31 +126,11 @@ export function useThreadArtifacts(
   const subagentVersion = useSubagentArtifactVersion();
   const threadId = useMainSessionId();
   const checkpoints = useRunCheckpoints(threadId ?? undefined);
-  // 有归属内容的 v2 条目（时间序）：paths 为空的条目（纯讨论轮）不触发查询
-  const turnIds = useMemo(
-    () =>
-      checkpoints
-        .filter(
-          (entry) =>
-            entry.version === 2 &&
-            typeof entry.turnId === "string" &&
-            entry.turnId.length > 0 &&
-            (entry.paths?.length ?? 0) > 0,
-        )
-        .map((entry) => entry.turnId!),
-    [checkpoints],
-  );
   // 查询代次：最后一条条目的键（新条目/续段覆盖都变化），驱动活轮缓存的过期重取
   const refreshKey = useMemo(() => {
     const last = checkpoints[checkpoints.length - 1];
     return last ? checkpointEntryKey(last) : "";
   }, [checkpoints]);
-  const { byTurn, settled: editsSettled } = useTurnEdits(
-    threadId,
-    cwd,
-    turnIds,
-    refreshKey,
-  );
 
   // 流式期间 messages 每个 token 换新身份；产物页签不需要逐 token 重扫全线程，
   // 用进入运行前的快照，run 结束后再整体重算一次。
@@ -163,66 +141,97 @@ export function useThreadArtifacts(
   }, [messages, running]);
   const scanMessages = running ? scanMessagesRef.current : messages;
 
-  const legacyCandidates = useMemo(() => {
-    if (!cwd) return [];
+  // 最新一轮：轮索引的最后一段（纯分隔线/无 assistant 内容的尾轮不在其中时，
+  // 取到的 parts 为空 → 候选为空 → 页签空态，与「不累计」口径一致）
+  const lastTurn = useMemo(() => {
     const index = getTurnIndex(scanMessages);
-    const all: ArtifactCandidate[] = [];
-    index.turns.forEach((turn, turnIndex) => {
-      const parts = getTurnParts(scanMessages, turn.key);
-      if (!parts.length) return;
-      const subagentPaths = new Map<string, string[]>();
-      for (const part of parts) {
-        if (part.type !== "tool-call" || part.toolName !== "Task") continue;
-        const paths = getSubagentArtifactPaths(part.toolCallId);
-        if (paths.length > 0) subagentPaths.set(part.toolCallId, paths);
-      }
-      const list = collectTurnArtifactCandidates({ parts, cwd, subagentPaths });
-      // 跨轮序放大器：同路径被后轮重写时，合并必须取后轮的 toolCallId/排序
-      // （所有权候选的轮序由 orderBase 编码，这里与它同规）
-      for (const candidate of list) {
-        all.push({
-          ...candidate,
-          order: turnIndex * 1_000_000 + candidate.order,
-        });
-      }
-    });
-    return all;
-  }, [scanMessages, cwd, subagentVersion]);
+    const turn = index.turns[index.turns.length - 1];
+    if (!turn) return null;
+    const anchorUserIndex =
+      scanMessages[turn.start]?.role === "user" ? turn.start : -1;
+    const anchorUserId =
+      anchorUserIndex >= 0
+        ? String(scanMessages[anchorUserIndex]?.id ?? "")
+        : "";
+    return { key: turn.key, anchorUserIndex, anchorUserId };
+  }, [scanMessages]);
 
-  // 全线程 write/edit 指数：同路径取最后一次成功调用（页签行展示「当前版本」，
-  // 文件面板 write 快照降级据此定位）
-  const toolCallIdByAbsPath = useMemo(() => {
-    const merged = new Map<string, string>();
-    if (!cwd) return merged;
-    for (const message of scanMessages) {
-      for (const [absPath, id] of writeEditToolCallIdsByPath(
-        message.content,
-        cwd,
-      )) {
-        merged.set(absPath, id);
+  // 最新一轮命中的检查点条目（按锚定 user 消息 id / 下标匹配，与产物卡同口径）
+  const checkpointEntry = useMemo(() => {
+    if (!lastTurn) return null;
+    for (let index = checkpoints.length - 1; index >= 0; index -= 1) {
+      const entry = checkpoints[index]!;
+      if (lastTurn.anchorUserId && entry.anchorMessageId) {
+        if (entry.anchorMessageId === lastTurn.anchorUserId) return entry;
+        continue;
       }
+      if (entry.anchorIndex === lastTurn.anchorUserIndex) return entry;
     }
-    return merged;
-  }, [scanMessages, cwd]);
+    return null;
+  }, [checkpoints, lastTurn]);
 
-  const waiting = turnIds.length > 0 && !editsSettled;
+  // 最新一轮的 turnId：检查点条目（v2 且有归属内容）优先；条目缺失时回退
+  // 活跃轮 turnId（最近一次 prompt requestId）
+  const entryTurnId =
+    checkpointEntry?.version === 2 &&
+    typeof checkpointEntry.turnId === "string" &&
+    checkpointEntry.turnId.length > 0 &&
+    (checkpointEntry.paths?.length ?? 0) > 0
+      ? checkpointEntry.turnId
+      : null;
+  const turnId = entryTurnId ?? getLiveTurnId(threadId);
+
+  const { byTurn, settled: editsSettled } = useTurnEdits(
+    threadId,
+    cwd,
+    turnId ? [turnId] : [],
+    refreshKey,
+  );
+
+  const lastTurnParts = useMemo(
+    () =>
+      lastTurn && cwd ? getTurnParts(scanMessages, lastTurn.key) : [],
+    [scanMessages, cwd, lastTurn],
+  );
+
+  const legacyCandidates = useMemo(() => {
+    if (!cwd || lastTurnParts.length === 0) return [];
+    const subagentPaths = new Map<string, string[]>();
+    for (const part of lastTurnParts) {
+      if (part.type !== "tool-call" || part.toolName !== "Task") continue;
+      const paths = getSubagentArtifactPaths(part.toolCallId);
+      if (paths.length > 0) subagentPaths.set(part.toolCallId, paths);
+    }
+    return collectTurnArtifactCandidates({
+      parts: lastTurnParts,
+      cwd,
+      subagentPaths,
+    });
+  }, [lastTurnParts, cwd, subagentVersion]);
+
+  // 最新一轮 write/edit 的 toolCallId 指数（同路径取最后一次成功调用）
+  const toolCallIdByAbsPath = useMemo(
+    () => (cwd ? writeEditToolCallIdsByPath(lastTurnParts, cwd) : new Map<string, string>()),
+    [lastTurnParts, cwd],
+  );
+
+  const waiting = turnId !== null && !editsSettled;
   const candidates = useMemo(() => {
     if (!cwd || waiting) return [];
-    if (turnIds.length === 0) return mergeArtifactCandidates(legacyCandidates, 60);
-    // 最新轮优先：ledger 按时间序追加，序号越大越新
-    const ownership = turnIds.flatMap((turnId, index) =>
-      turnEditsToArtifactCandidates({
-        edits: byTurn.get(turnId) ?? [],
+    const turnEdits = turnId ? byTurn.get(turnId) : undefined;
+    if (turnId && editsSettled && turnEdits && turnEdits.length > 0) {
+      const ownership = turnEditsToArtifactCandidates({
+        edits: turnEdits,
         cwd,
-        orderBase: (index + 1) * 1_000_000,
+        orderBase: 0,
         toolCallIdByAbsPath,
         limit: 60,
-      }),
-    );
-    // 混合历史（部分轮次没有 v2 条目）：消息流候选补位；同路径所有权 order
-    // 更大必然胜出，统计与 toolCallId 不因合并丢失
-    return mergeArtifactCandidates([...ownership, ...legacyCandidates], 60);
-  }, [cwd, waiting, turnIds, byTurn, legacyCandidates, toolCallIdByAbsPath]);
+      });
+      // 所有权清单漏掉的路径（如纯子代理写入）用消息流候选补位
+      return mergeArtifactCandidates([...ownership, ...legacyCandidates], 60);
+    }
+    return mergeArtifactCandidates(legacyCandidates, 60);
+  }, [cwd, waiting, turnId, byTurn, editsSettled, legacyCandidates, toolCallIdByAbsPath]);
 
   const resolved = useResolvedArtifacts(candidates, cwd, { visibleLimit: 60 });
   return waiting ? { artifacts: [], settled: false } : resolved;
