@@ -23,8 +23,10 @@ src/agent/assembly/
   settings.ts         kv pi.capabilities 的规整/恢复/应用
   assemble.ts         提醒渲染、tool:before/after 钩子链、turn:end 钩子
   capabilities/
-    tool-budget.ts    超限工具输出外置
-    loop-guard.ts     同一失败调用反复出现时注入一次提醒
+    tool-budget.ts         超限工具输出外置
+    loop-guard.ts          同一失败调用反复出现时注入一次提醒
+    silent-turn-reminder.ts  连续静默回合后提醒模型汇报进展
+    todo-stale-reminder.ts   任务清单长期未更新时提醒模型重排
   index.ts            内置能力注册与启动初始化
 src/sessions/artifact-store.ts   工具输出落盘（<sessionsDir>/artifacts/）
 src/protocol/handlers/capabilities.ts   get_capabilities / set_capabilities
@@ -71,6 +73,8 @@ kv 键 `pi.capabilities`：
   输出外置对长会话是净收益，关闭入口在设置页「上下文预算」或协议层），
   loop-guard 默认关闭（实验性，UI 开启时联动 `mode:"steer"`）。显式存的值永远
   压过默认。
+- 两个提醒类能力（silent-turn / todo-stale）默认开启：它们都有明确的触发场景
+  （连续静默、清单停更），不投等于少一道兜底；关掉不影响主流程。
 - `loop-guard.mode`：`shadow`（默认，只记录）或 `steer`（排入一条提醒，经
   `prepareNextTurnWithContext` 在循环继续时注入；最终轮不会泄漏到下一次用户 prompt）。
 - `tool-budget` 默认阈值 32KB，超限文本外置到 `<sessionsDir>/artifacts/`；写失败

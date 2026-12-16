@@ -13,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import {
+  AGENT_MODE_PROMPT,
   APPROVAL_REQUIRED_TOOLS,
   ASK_NEEDS_WORK_TOOL_NAME,
   PLAN_TOOL_NAMES,
@@ -494,6 +495,18 @@ describe("applyMode", () => {
 });
 
 describe("plan_enter 执行", () => {
+  test("进入判据写在工具描述里，agent 档提示词不再重复同一句", () => {
+    const enter = toolsForMode(makeRun("agent")).find((t) => t.name === PLAN_TOOL_NAMES.enter)!;
+    const desc = enter.description ?? "";
+    // 该进/不该进两类判据都要在描述里，模型才不用猜
+    expect(desc).toContain("several files");
+    expect(desc).toContain("Skip it");
+    expect(desc).toContain("plan_write");
+    // 判据只写一处：agent 档系统提示词里不再挂进入引导，也不留旧判据措辞
+    expect(AGENT_MODE_PROMPT).not.toContain("plan_enter");
+    expect(AGENT_MODE_PROMPT).not.toContain("large or ambiguous");
+  });
+
   test("切到 plan 模式并重置计划文件路径", async () => {
     const run = makeRun("agent");
     run.planFilePath = "/tmp/stale.md";
@@ -1549,6 +1562,16 @@ describe("系统提示词结构（缓存友好）", () => {
     expect(prompt).toContain(PLAN_TOOL_NAMES.exit);
     expect(prompt).not.toContain("SubmitPlan");
     expect(prompt).not.toContain("SubmitGoal");
+  });
+
+  test("plan 模式提示词带工作纪律（先勘察再问、别猜、别用散文收尾）", () => {
+    const prompt = composeModeSystemPrompt("plan", CWD, "code");
+    expect(prompt).toContain("Explore before you ask");
+    expect(prompt).toContain("explicit assumption");
+    expect(prompt).toContain("Do not end a turn by saying you will plan it now");
+    // 纪律只属于计划档：执行档不该背这些（提示词按档分段，不串味）
+    expect(composeModeSystemPrompt("agent", CWD, "code")).not.toContain("Explore before you ask");
+    expect(composeModeSystemPrompt("ask", CWD, "code")).not.toContain("Explore before you ask");
   });
 
   test("PTC 开启时执行档追加 run_code 纪律；关闭与问答档不追加", () => {

@@ -740,6 +740,9 @@ function isAcpUnsupportedTool(name: string): boolean {
  * 背后没有桌面 UI 的运行形态（standalone）下不注册的工具：除 ACP 那组外，
  * 再加上只对桌面代码面板有意义的 code_comment。ACP 行为保持不变
  * （仍用 isAcpUnsupportedTool）。
+ *
+ * 计划三件套不在这里裁：它们不是基础工具，由 toolsForMode 按「有没有桌面 UI」
+ * 单独挂载（plan_exit 是模式级 HITL，standalone 没人应答）。
  */
 const NO_DESKTOP_UI_TOOLS = new Set([
   ...ACP_UNSUPPORTED_TOOLS,
