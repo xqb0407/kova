@@ -5,7 +5,10 @@ import { useEffect, useRef, type RefObject } from "react";
 import { suspendViewportScroll, yieldViewportFollow } from "@/components/agent-thread/viewport-scroll-manager";
 import { hasRecentUserFoldIntent } from "@/hooks/use-fold-toggle-guard";
 import { recomputeTopAnchorReserve } from "@/lib/ui/top-anchor-reserve";
-import { topAnchorScrollTop } from "@/lib/ui/top-anchor-target";
+import {
+  readTopAnchorClamp,
+  topAnchorScrollTop,
+} from "@/lib/ui/top-anchor-target";
 import { decideFoldRepin } from "@/lib/ui/fold-scroll-decision";
 import {
   beginFoldProbe,
@@ -61,23 +64,6 @@ export const useScrollLock = <T extends HTMLElement = HTMLElement>(
   return () => {
     cleanupRef.current?.();
 
-    /** 折叠面板当前高度（收起后为 0）。
-     *
-     *  收起动画期间这段高度就是「内容还会少掉多少」——垫片要靠它预留，
-     *  否则会漏掉一帧的补偿（见 syncReserve）。面板用
-     *  data-collapsible-panel 定位（data-slot 会被各组件改写，不能用）：
-     *  工作块组、工具行、思考块的展开区都套在这一层里。 */
-    const panelHeight = (): number => {
-      const root = animatedElementRef.current;
-      if (!root) return 0;
-      const panel = root.querySelector<HTMLElement>(
-        "[data-collapsible-panel]",
-      );
-      return panel ? panel.getBoundingClientRect().height : 0;
-    };
-    // 动画开始前量一次：收起时它就是这段折叠的总高度
-    const panelHeightAtStart = panelHeight();
-
     if (!scrollContainerRef.current && animatedElementRef.current) {
       // 找「最近的滚动祖先」——但跳过标记为 data-inner-scroll 的层。
       // 那类容器（工作块列表限高后就地滚动）是消息内部的局部滚动区：把
@@ -102,13 +88,18 @@ export const useScrollLock = <T extends HTMLElement = HTMLElement>(
     // 逐帧探针（只诊断，不改行为）：折叠动画期间谁动了 scrollTop、动了多少、
     // 什么方向。采样结果落 web.log（见 fold-jitter-probe.ts），排查折叠抖动
     // 时不用开 devtools。
-    beginFoldProbe({
-      label: label ?? "折叠",
-      viewport: scrollContainer,
-      animated: animatedElementRef.current,
-      reading: foldReadingAnchor(animatedElementRef.current),
-      durationMs: animationDuration,
-    });
+    // 生产短路放在**调用点**：函数体内的短路拦不住实参求值
+    // （foldReadingAnchor 会做两次 closest 遍历），生产构建里那次折叠
+    // 仍要付这个钱。
+    if (process.env.NODE_ENV !== "production") {
+      beginFoldProbe({
+        label: label ?? "折叠",
+        viewport: scrollContainer,
+        animated: animatedElementRef.current,
+        reading: foldReadingAnchor(animatedElementRef.current),
+        durationMs: animationDuration,
+      });
+    }
 
     // 聊天视口：展开/收起折叠块是用户明确的「停在这里读」意图，先让 ViewportScrollManager
     // 的贴尾/钉顶写让位，否则高度动画期间两个写源同帧对打（锁往回钉、管理器往下补），
@@ -202,14 +193,19 @@ export const useScrollLock = <T extends HTMLElement = HTMLElement>(
           "[data-aui-top-anchor-user]",
         );
         if (!anchor) return null;
-        return topAnchorScrollTop(scrollContainer, anchor);
+        // 用框架登记的那份 clamp（不是现算值）：框架算垫片用的是 store
+        // 里的 targetConfig，现算值在窗口缩放 / composer 变高后的那一两帧
+        // 里会差一截（长用户消息时差几十 px），两个写方就又各算各的。
+        return topAnchorScrollTop(
+          scrollContainer,
+          anchor,
+          readTopAnchorClamp(),
+        );
       };
       const syncReserve = () => {
         if (disposed) return;
         const reserve = liveReserve();
-        // 先量面板高度再量内容高：读 rect 会强制一次 layout，之后的
-        // scrollHeight 落在同一次 layout 里，余量与内容高度才是同一时刻的数
-        const panelNow = panelHeight();
+        // 内容高 = 视口总高 − 垫片高度（框架算垫片用的是同一个口径）
         const height =
           scrollContainer.scrollHeight -
           (reserve?.isConnected ? reserve.offsetHeight : 0);
@@ -217,26 +213,23 @@ export const useScrollLock = <T extends HTMLElement = HTMLElement>(
           // 垫片高度必须与框架逐位一致（公式、输入、精度全一致）：
           // 框架 mountTopAnchorReserve.apply() 每帧按
           //   max(0, (目标滚动位置 + clientHeight) - 内容高)
-          // 写这块垫片。口径不一致 → 同一帧两个写方各写一次同一个元素、
-          // 值差不到 1px → 可滚动范围每帧抖一下 → 浏览器夹取后又被回钉 →
-          // 整条消息上下轻抖（流式期间内容一直在长，所以只在流式时抖）。
+          // 写这块垫片——但它写的值天然滞后一帧（rAF 里读的是上一次布局），
+          // 收起动画期间内容一帧掉几十像素（实测 57~75px），这一帧里可滚动
+          // 范围先缩水、浏览器先把 scrollTop 夹掉。
+          //
+          // 这里写的是**当前内容高**该有的高度：框架下一帧算出来与我们
+          // 这次写的完全相同 → 它写的时候值没变 → 不会多排一帧 apply。
+          // （早先这里额外加过一段「还没收起来的高度」，两个写方值不一样，
+          // 每帧来回覆盖同一块垫片，可滚动范围每帧抖一下。）
+          //
           // 目标滚动位置由 anchorTargetTop() 算（与框架同口径），这里不
           // 另起一套公式。
           const target = anchorTargetTop();
           if (target !== null) {
-            // **把「还没收起来的那段高度」提前垫进去**：
-            // 垫片按精确值算天然滞后一帧——收起动画期间内容一帧掉几十像素
-            // （实测 57~75px），这一帧里可滚动范围先缩水、浏览器先把
-            // scrollTop 夹掉，下一帧垫片补回来再钉回去 → 整条消息上下抖
-            // 一截。把剩余待减高度垫进去，范围全程不缩水 → 浏览器没有夹取
-            // → 阅读位置一动不动。
-            // 只有收起方向要余量：展开时内容在变长，范围只会变大不会缩。
-            // 判据是面板高度相对动画开始时在不在变矮（收起中面板从满高缩到 0，
-            // 展开时面板从 0 长起来）。
-            const slack = panelNow < panelHeightAtStart ? panelNow : 0;
-            const needed =
-              Math.max(0, target + scrollContainer.clientHeight - height) +
-              slack;
+            const needed = Math.max(
+              0,
+              target + scrollContainer.clientHeight - height,
+            );
             const next = `${needed}px`;
             if (reserve.style.height !== next) reserve.style.height = next;
           }

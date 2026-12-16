@@ -20,6 +20,32 @@ const ASSISTANT_RESERVE_RATIO = 0.4;
 /** 视口上下留一点余量，避免消息边缘贴死 */
 const EDGE_MARGIN_PX = 8;
 
+/** 顶锚 clamp 配置（px）：框架侧的 tallerThan / visibleHeight */
+export interface TopAnchorClamp {
+  tallerThan: number;
+  visibleHeight: number;
+}
+
+/**
+ * 框架登记进 viewport store 的那份 clamp（targetConfig）的当前值。
+ *
+ * 框架算垫片用的是**登记值**，不是现算值：mountTopAnchorReserve.apply()
+ * 拿 state.targetConfig 去算。应用侧要复刻同一个数才能和框架逐位一致——
+ * 现算的话，窗口缩放或 composer 变高后的那一两帧里两边会差一截（长用户
+ * 消息时 visibleHeight 随可用高度变，能差几十 px），两个写方就又各写各的。
+ *
+ * 由 TopAnchorClampSync（视口内、能拿到 store 的那处）发布，折叠锁读同一份。
+ */
+let publishedClamp: TopAnchorClamp | null = null;
+
+/** 发布当前生效的 clamp（视口内那处调用；传 null = 没有顶锚） */
+export const publishTopAnchorClamp = (clamp: TopAnchorClamp | null): void => {
+  publishedClamp = clamp;
+};
+
+/** 读当前生效的 clamp（没人发布过 = null） */
+export const readTopAnchorClamp = (): TopAnchorClamp | null => publishedClamp;
+
 /** 可用高度 → 框架顶部锚点的数值配置（px） */
 export const clampFor = (usableHeight: number) => ({
   tallerThan: Math.max(0, usableHeight - EDGE_MARGIN_PX),
@@ -84,11 +110,13 @@ export const clampForViewport = (viewport: HTMLElement) =>
 export const topAnchorScrollTop = (
   viewport: HTMLElement,
   anchor: HTMLElement,
+  /** 框架登记的那份 clamp；不给就按当前视口现算 */
+  clamp?: TopAnchorClamp | null,
 ): number => {
   const usable = viewportUsableHeight(viewport);
   const anchorTop = layoutOffsetTop(anchor, viewport);
   if (usable <= 0) return anchorTop;
-  const { tallerThan, visibleHeight } = clampForViewport(viewport);
+  const { tallerThan, visibleHeight } = clamp ?? clampForViewport(viewport);
   const anchorHeight = anchor.offsetHeight;
   return (
     anchorTop +
