@@ -7,6 +7,83 @@ are recorded in git tags and GitHub Releases.
 
 Release process: [docs/versioning.md](docs/versioning.md).
 
+## [1.3.7] - 2026-12-17
+
+### Added
+
+- Task list is now full-replacement and persisted as session state: TodoWrite
+  submits the complete list each time (stable ids, removed items disappear),
+  and TodoRead returns the current list with priorities; the list is written
+  to the transcript, hydrated per thread on restore with legacy results
+  migrated; compaction summaries include Current Plan and restores inject the
+  authoritative list; the desktop adds a Plan panel and a priority list card,
+  and tool-row fallback rendering supports TodoWrite/TodoRead
+- End-of-turn screenshot card for browser tasks: settled turns that used the
+  browser capture the active tab; screenshots are stored per session (up to 12
+  per session, cleaned up with deletion/archival); the card is a fixed 16:9
+  image only, click to open the full-size preview, and the bottom-left badge
+  opens the page in the browser panel
+- Artifacts now use the checkpoint ownership manifest: artifact cards and the
+  artifacts tab share per-turn file ownership with real line additions and
+  deletions (+X -Y, hover note when inexact), removing the body-reference and
+  extension heuristics; the artifacts tab shows only the latest turn instead
+  of accumulating across turns
+- Scroll anchoring is now a setting (Settings → General → Scroll): top
+  anchoring and follow-bottom switch instantly, with follow-bottom as default
+- Document attachment count is configurable via `PI_PROMPT_DOC_MAX_COUNT`
+  (unlimited by default; 0 means unlimited)
+
+### Changed
+
+- Document attachment notices no longer appear in the user bubble: the
+  renderer strips them and restores document attachment cards, and resend
+  keeps the file reference; attachment cards use a fixed width, inline delete
+  button, wrapped text and match image thumbnail height
+- Checkpoint per-file Open is now a dropdown: open in panel, an Open with
+  submenu (file manager and installed editors), copy relative path; row
+  actions use bordered buttons sized to h-7
+- Comment tool de-reviewed and renamed: `code_review_comment` →
+  `code_comment`, described as inline line comments and omitted in ask mode;
+  the desktop understands the legacy tool name in history and the summary
+  reads "N comments"
+- Plan mode tightened: `plan_enter` documents when to use it and when not,
+  Plan mode adds discipline to explore before asking, not guess silently, and
+  not end with "I'll plan first"; `plan_write` and `plan_exit` must be in
+  separate batches; standalone has no desktop interaction surface and no
+  longer exposes plan tools
+- Browser tool labels completed: `open_tab` and other tool rows show readable
+  names instead of raw tool names; tool-row status words and top-anchor copy
+  are localized
+- Fold jitter fixes wrapped up: scroll reserve matches the framework and uses
+  the real content height, the duplicate reasoning scroll lock is removed,
+  probe attribution separates user gestures from browser clamping; in-session
+  find jumps are marked as user actions, and dev builds write per-frame probes
+  to web.log
+- Image generation works with gateways that reject `output_format`: on a 400
+  mentioning that field it retries once without it (and the edits fallback
+  keeps the omission)
+
+### Fixed
+
+- Opening/closing folds no longer makes the whole message jump: the reserve is
+  updated before re-pinning, unreachable pin positions release the animation
+  instead of writing a value the browser clamps away; fold panels use a
+  stable marker to locate their content
+- Checkpoint turnId for the current turn is taken from the `agent_start`
+  frame, preventing stale client instances or multiple windows from assigning
+  the previous turn's id to a new turn; polluted ledgers self-heal by keeping
+  only the earliest entry
+- Checkpoint settlement resolves cwd when the `agent_start` snapshot lacks a
+  workspace path, so sessions without a workspace still persist their ledger
+- Primary-directory rows in checkpoint cards no longer show the session
+  directory UUID
+- Active-turn turnId fallback in the artifacts tab is gated by running, so
+  non-running turns no longer pick up the previous turn
+- Document attachment notices are covered by the notice gate, so historical
+  and pre-upgrade messages no longer leak raw paths either
+- Plan approval cards and unapproved trace rows state that the session is
+  still in Plan mode (read-only) and how to exit
+
 ## [1.3.6] - 2026-12-15
 
 ### Added
