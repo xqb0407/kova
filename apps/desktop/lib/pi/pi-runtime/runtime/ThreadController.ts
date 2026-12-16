@@ -432,11 +432,10 @@ const optimisticUserMessageFromInput = (
   __optimisticId: optimisticId,
 });
 
-/** 重发用：把投影出的 user 消息还原为 AppendMessage。图片现在投在
+/** 重发用：把投影出的 user 消息还原为 AppendMessage。图片与文档都投在
  * message.attachments（气泡外附件卡），重发时从 attachments 的 content 里
- * 还原回 image（data URL）parts——文档附件在投影里本就不存在，无法随重发
- * 还原（truncate/edit 的已知保真度限制，编辑路径不受影响：core 给 onEdit
- * 的是 composer 的完整 AppendMessage）。 */
+ * 还原回 image（data URL）/ file（文档原路径）parts——文档行本身已被投影
+ * 门禁从正文剥离，必须靠 file part 还原，否则重发会丢掉文档附件。 */
 const appendMessageFromUserProjection = (
   message: ThreadMessageLike,
 ): AppendMessage => {
@@ -444,7 +443,8 @@ const appendMessageFromUserProjection = (
   // 显式可写的 part 联合，再整体赋值（结构上可赋给 readonly 成员）。
   type ResendPart =
     | { type: "text"; text: string }
-    | { type: "image"; image: string };
+    | { type: "image"; image: string }
+    | { type: "file"; data: string; mimeType: string; filename?: string };
   const parts: ResendPart[] = [];
   if (typeof message.content === "string") {
     parts.push({ type: "text", text: message.content });
@@ -466,6 +466,13 @@ const appendMessageFromUserProjection = (
         part.mimeType.startsWith("image/")
       ) {
         parts.push({ type: "image", image: part.data });
+      } else if (part.type === "file") {
+        parts.push({
+          type: "file",
+          data: part.data,
+          mimeType: part.mimeType,
+          ...(part.filename ? { filename: part.filename } : {}),
+        });
       }
     }
   }

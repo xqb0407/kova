@@ -139,7 +139,13 @@ const AttachmentUI: FC = () => {
               render={
                 <div
                   className={cn(
-                    "aui-attachment-card bg-muted/40 border-border/60 hover:bg-muted focus-visible:ring-ring/50 relative flex max-w-56 cursor-pointer items-center gap-2.5 overflow-hidden rounded-xl border px-3 py-2 text-left transition-colors outline-none focus-visible:ring-1 active:scale-[0.96] motion-reduce:transition-none",
+                    "aui-attachment-card bg-muted/40 border-border/60 hover:bg-muted focus-visible:ring-ring/50 relative flex cursor-pointer items-center overflow-hidden border text-left transition-colors outline-none focus-visible:ring-1 active:scale-[0.96] motion-reduce:transition-none",
+                    // 输入框里与图片缩略图同高（图片 size-14）：固定 w-44、
+                    // 删除按钮收进卡片内，换行后列对齐；消息气泡外保留
+                    // 带类型/大小副行的矩形卡（w-56）。
+                    isComposer
+                      ? "h-14 w-44 gap-2 rounded-lg pl-2 pr-1"
+                      : "w-56 gap-2.5 rounded-xl px-3 py-2",
                     isError && "border-destructive/60",
                   )}
                   role="button"
@@ -150,13 +156,26 @@ const AttachmentUI: FC = () => {
                 >
                   <FileTypeIcon path={attName} className="size-8 shrink-0" />
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-sm font-medium text-foreground/90">
+                    <div
+                      className={cn(
+                        "truncate font-medium text-foreground/90",
+                        isComposer ? "text-xs" : "text-sm",
+                      )}
+                    >
                       {attName}
                     </div>
-                    <div className="text-muted-foreground truncate text-xs">
+                    <div
+                      className={cn(
+                        "text-muted-foreground truncate",
+                        isComposer ? "text-[11px]" : "text-xs",
+                      )}
+                    >
                       {metaLabel}
                     </div>
                   </div>
+                  {/* 删除按钮收进卡片内：不再挂在卡片外把布局撑出一截，
+                      固定宽度下整行 chip 对齐 */}
+                  {isComposer && <AttachmentRemoveInline />}
                   {isUploading && (
                     <div
                       aria-hidden="true"
@@ -176,7 +195,6 @@ const AttachmentUI: FC = () => {
                 </div>
               }
             />
-            {isComposer && <AttachmentRemoveInline />}
           </AttachmentPrimitive.Root>
           <TooltipContent side="top">
             <AttachmentPrimitive.Name />
@@ -284,7 +302,7 @@ const AttachmentRemoveInline: FC = () => {
       render={
         <TooltipIconButton
           tooltip="删除文件"
-          className="text-muted-foreground hover:text-foreground hover:bg-muted size-6 shrink-0 rounded-full active:scale-[0.96] motion-reduce:transition-none"
+          className="text-muted-foreground hover:text-foreground hover:bg-muted size-5 shrink-0 rounded-full active:scale-[0.96] motion-reduce:transition-none"
           side="top"
         />
       }
@@ -296,7 +314,7 @@ const AttachmentRemoveInline: FC = () => {
 
 export const UserMessageAttachments: FC = () => {
   return (
-    <div className="aui-user-message-attachments-end col-span-full col-start-1 row-start-1 flex w-full flex-row justify-end gap-2">
+    <div className="aui-user-message-attachments-end col-span-full col-start-1 row-start-1 flex w-full flex-row flex-wrap justify-end gap-2">
       <MessagePrimitive.Attachments>
         {() => <AttachmentUI />}
       </MessagePrimitive.Attachments>
@@ -306,7 +324,7 @@ export const UserMessageAttachments: FC = () => {
 
 export const ComposerAttachments: FC = () => {
   return (
-    <div className="aui-composer-attachments flex w-full flex-row items-center gap-2 overflow-x-auto empty:hidden">
+    <div className="aui-composer-attachments flex w-full flex-row flex-wrap items-center gap-1.5 empty:hidden">
       <ComposerPrimitive.Attachments>
         {() => <AttachmentUI />}
       </ComposerPrimitive.Attachments>

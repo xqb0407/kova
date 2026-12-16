@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import {
+  parseUserAttachmentNotice,
   splitPromptNotices,
   stripLibraryContextBlocks,
 } from "./prompt-notices";
@@ -107,5 +108,38 @@ describe("splitPromptNotices × 资料库内联块", () => {
   it("只有内联块 → 正文为空", () => {
     const text = "[[library-notes]]\n正文\n[[/library-notes]]";
     expect(splitPromptNotices(text).text).toBe("");
+  });
+});
+
+describe("文档附件说明行门禁", () => {
+  const pathLine =
+    "[用户附件：AgentChatMessageDO.java（Java 源码，3KB）位于 C:\\Users\\herther\\AppData\\Roaming\\com.kova.assistant\\attachments\\tid\\abc.java，请用文件工具读取处理]";
+  const savedLine =
+    "[用户附件：报告.docx（Word 文档，12KB）已保存到 .kova/attachments/20261216-101500-000-报告.docx，请用文件工具读取处理]";
+
+  it("splitPromptNotices 从气泡正文剥离并归入 hidden，不产生告警", () => {
+    const notices = splitPromptNotices(`看下这两个文件\n${pathLine}\n${savedLine}`);
+    expect(notices.text).toBe("看下这两个文件");
+    expect(notices.hidden).toEqual([pathLine, savedLine]);
+    expect(notices.warnings).toEqual([]);
+  });
+
+  it("parseUserAttachmentNotice 还原 path 模式与 .kova 落盘模式", () => {
+    expect(parseUserAttachmentNotice(pathLine)).toEqual({
+      name: "AgentChatMessageDO.java",
+      label: "Java 源码",
+      sizeText: "3KB",
+      location:
+        "C:\\Users\\herther\\AppData\\Roaming\\com.kova.assistant\\attachments\\tid\\abc.java",
+      savedToWorkspace: false,
+    });
+    expect(parseUserAttachmentNotice(savedLine)).toEqual({
+      name: "报告.docx",
+      label: "Word 文档",
+      sizeText: "12KB",
+      location: ".kova/attachments/20261216-101500-000-报告.docx",
+      savedToWorkspace: true,
+    });
+    expect(parseUserAttachmentNotice("[用户附件：不是说明行]")).toBeNull();
   });
 });
