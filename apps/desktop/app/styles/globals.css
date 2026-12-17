@@ -102,6 +102,7 @@
   --color-sidebar-primary: var(--sidebar-primary);
   --color-sidebar-foreground: var(--sidebar-foreground);
   --color-sidebar: var(--sidebar);
+  --color-surface: var(--surface);
   --color-chart-5: var(--chart-5);
   --color-chart-4: var(--chart-4);
   --color-chart-3: var(--chart-3);
@@ -711,10 +712,10 @@ html[data-window-effect] [data-chat-card] {
    默认取 --muted 实色（参考实现的灰窗底）；窗口材质开启时改为 55% 半透明
    ——系统材质从灰环透出。 */
 :root {
-  --shell-veil: var(--muted);
+  --shell-veil: var(--surface, var(--muted));
 }
 html[data-window-effect] {
-  --shell-veil: color-mix(in oklab, var(--muted) 55%, transparent);
+  --shell-veil: color-mix(in oklab, var(--surface, var(--muted)) 55%, transparent);
 }
 [data-shell-root] {
   background-color: var(--shell-veil);
@@ -727,6 +728,17 @@ html[data-window-effect] {
    - 浮层的 overflow-hidden 仍把内容裁进圆角外形，圆角不丢。 */
 html[data-window-effect] [data-shell-sidebar] {
   background: color-mix(in oklab, var(--background) 72%, transparent);
+}
+/* 壳层/侧栏/标题栏/设置页在普通模式铺主题 surface（Monocode shell 色）；
+   毛玻璃模式保留半透明让系统材质透出。 */
+html[data-window-effect] [data-wallpaper-surface="rail"],
+html[data-window-effect] [data-wallpaper-surface="chrome"],
+html[data-window-effect] [data-content-backdrop],
+html[data-window-effect] [data-slot="settings-page"] {
+  background: color-mix(in oklab, var(--surface) 72%, transparent);
+}
+html[data-window-effect] [data-content-main] {
+  background: color-mix(in oklab, var(--surface) 55%, transparent);
 }
 html[data-window-effect] [data-shell-card] {
   background: transparent;

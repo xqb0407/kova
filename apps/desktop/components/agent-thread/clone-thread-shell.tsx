@@ -406,7 +406,7 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
           // 静止，只有 aside 的盒宽和合成器上的 transform 在动。
           // 拖动中的可见宽度由 ElasticRailHandle 直接写内联 width；松手
           // 弹簧落定后提交 railW，再把内联值交还给类/变量以便折叠动画。
-          "bg-muted/55 relative hidden h-full shrink-0 flex-col overflow-hidden border-r min-[900px]:flex",
+          "bg-surface relative hidden h-full shrink-0 flex-col overflow-hidden border-r min-[900px]:flex",
           "transition-[width] duration-300 ease-drawer motion-reduce:transition-none",
           railClassName,
           sidebarCollapsed ? "w-0" : "w-[var(--rail-w,18.25rem)]",
@@ -831,7 +831,7 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
           data-wallpaper-surface={winDesktop ? "content" : undefined}
           className={cn(
             "relative h-full w-full overflow-hidden",
-            isDesktop() && isWindowsPlatform() && "bg-muted/55",
+            isDesktop() && isWindowsPlatform() && "bg-surface",
           )}
         >
           {children}
