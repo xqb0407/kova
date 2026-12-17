@@ -161,7 +161,7 @@ export const WindowsTitlebar: FC<{
       // overflow-hidden：壁纸伪元素的 inset 会按模糊半径向外扩（防边缘发虚），
       // 不裁的话会越过标题栏下缘、以"没盖染色的原图"压在内容区顶部，壁纸下
       // 标题栏就成了一条亮色带（与侧栏/会话卡片的裁切口径保持一致）
-      className="bg-muted/55 relative z-30 flex h-12 w-full shrink-0 items-center overflow-hidden pl-2 select-none"
+      className="bg-surface relative z-30 flex h-12 w-full shrink-0 items-center overflow-hidden pl-2 select-none"
     >
       {/* 只放品牌图标：标题栏右端要给窗口三键留位，文字品牌留给侧栏/欢迎页 */}
       <div className="hidden min-[560px]:flex">

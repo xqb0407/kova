@@ -1535,7 +1535,7 @@ export const Base: FC = () => {
             // 会透出"muted 灰 + 壁纸"的二次压灰，壁纸明显发闷
             data-content-main
             className={cn(
-              "bg-muted/40 relative flex-1 overflow-hidden ",
+              "bg-surface relative flex-1 overflow-hidden ",
               !compact && panelGone && "pr-0", !sidebarCollapsed && "pl-0"
             )}
           >

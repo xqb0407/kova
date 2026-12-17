@@ -246,7 +246,7 @@ export const AppearanceSettings: FC = () => {
               <AccentPicker
                 value={prefs.accent}
                 custom={prefs.accentCustom}
-                presetAccent={preset.accent}
+                presetAccent={preset[editMode].accent ?? preset.accent}
                 onSelect={(accent) =>
                   patchUiPrefs({ accent, accentCustom: null })
                 }

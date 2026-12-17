@@ -15,7 +15,7 @@ import {
 
 const prefs: UiPrefs = {
   ...DEFAULT_PREFS,
-  themePreset: "mist",
+  themePreset: "harbor",
   themeOverrides: {
     light: { background: "#101820", foreground: "#eef3f8" },
     dark: {},
@@ -39,7 +39,7 @@ describe("buildThemeFile / serializeThemeFile", () => {
     expect(file.$schema).toBe(THEME_SCHEMA_URL);
     expect(file.format).toBe("kova-theme");
     expect(file.version).toBe(1);
-    expect(file.theme.preset).toBe("mist");
+    expect(file.theme.preset).toBe("harbor");
     expect(file.theme.accentCustom).toBe("#7c5cff");
     expect(file.wallpaper?.image).toBe(IMAGE);
     // 声音设置不外带
@@ -138,13 +138,26 @@ describe("parseThemeFile", () => {
     });
     expect(parseThemeFile(raw).ok).toBe(false);
   });
+
+  test("旧版导出文件的已下线 preset 按别名迁移到现行预设", () => {
+    const raw = JSON.stringify({
+      format: "kova-theme",
+      version: 1,
+      theme: { preset: "atlassian", accent: "default" },
+    });
+    const result = parseThemeFile(raw);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.file.theme.preset).toBe("harbor");
+    expect(themeFileToPatch(result.file).patch.themePreset).toBe("harbor");
+  });
 });
 
 describe("themeFileToPatch", () => {
   test("导入后映射为 prefs 补丁与壁纸动作", () => {
     const file = buildThemeFile(prefs, IMAGE);
     const { patch, wallpaper } = themeFileToPatch(file);
-    expect(patch.themePreset).toBe("mist");
+    expect(patch.themePreset).toBe("harbor");
     expect(patch.themeOverrides?.light.background).toBe("#101820");
     expect(patch.chatWidth).toBe(60);
     expect(patch.fontFamily).toBe("inter");
