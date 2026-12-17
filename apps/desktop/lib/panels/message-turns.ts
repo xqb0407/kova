@@ -209,7 +209,8 @@ export function getTurnIndex(messages: readonly ThreadMessage[]): TurnIndex {
 
 /**
  * 消息窗口（message-window）的初始挂载预算：切会话时先只挂最近这些轮，
- * 其余历史在空闲时分批补挂。只影响「首帧挂多少」，不卸载任何已挂消息。
+ * 更早的历史等用户往上读到顶部附近再一批一批补挂（按需，见 message-window）。
+ * 只影响「挂多少」，不卸载任何已挂消息。
  */
 export const INITIAL_VISIBLE_TURNS = 8;
 /** 单次补挂的轮数 */
