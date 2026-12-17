@@ -125,6 +125,7 @@ export type ArtifactSource =
   | "write"
   | "edit"
   | "subagent"
+  | "turnFiles"
   | "checkpoint";
 export type ArtifactOpenMode = "browser" | "file" | "system";
 
@@ -399,6 +400,9 @@ const SOURCE_PRIORITY: Record<ArtifactSource, number> = {
   write: 4,
   edit: 3,
   subagent: 2,
+  // turnFiles = 非 git 工作区轮目录增量（脚本/插件写盘）：低于写工具证据，
+  // 高于 checkpoint（后者只从 git 未归属段补）
+  turnFiles: 1,
   // checkpoint 只兜底：同路径只要有 write/edit/子代理证据，就用更高优先级的。
   checkpoint: 0,
 };
@@ -548,6 +552,36 @@ export function checkpointDeliverableCandidates(input: {
   return mergeArtifactCandidates(candidates, input.limit ?? 60);
 }
 
+/**
+ * 非 git 工作区轮目录增量（data-turnFiles）→ 交付物候选：脚本/插件直接写盘的
+ * PDF/图片/网页等不经 write/edit 所有权层、也没有影子快照，靠轮边界目录索引
+ * 差集兜底。只收交付物，越界/绝对路径丢弃（侧车给的是 cwd 相对路径）。
+ */
+export function turnFilesToArtifactCandidates(input: {
+  paths: readonly string[];
+  cwd: string;
+  orderBase: number;
+  limit?: number;
+}): ArtifactCandidate[] {
+  const candidates: ArtifactCandidate[] = [];
+  input.paths.forEach((rawPath, index) => {
+    if (typeof rawPath !== "string" || !rawPath.trim()) return;
+    if (rawPath.startsWith("/") || /^[A-Za-z]:[\\/]/.test(rawPath)) return;
+    if (rawPath.split(/[\\/]+/).includes("..")) return;
+    if (!isArtifactDeliverable(rawPath)) return;
+    candidates.push(
+      makeCandidate({
+        path: rawPath,
+        cwd: input.cwd,
+        source: "turnFiles",
+        order: input.orderBase + Math.min((index + 1) / 1000, 0.999),
+        touched: true,
+      }),
+    );
+  });
+  return mergeArtifactCandidates(candidates, input.limit ?? 60);
+}
+
 export interface CollectTurnArtifactCandidatesInput {
   parts: ThreadMessage["content"];
   cwd: string;
@@ -641,6 +675,7 @@ export function finalizeArtifactCandidates(
       // "工具成功返回"这一条证据，保留（write 降级用 args.content 计大小）。
       if (
         candidate.source === "checkpoint" ||
+        candidate.source === "turnFiles" ||
         candidate.source === "subagent"
       ) {
         continue;

@@ -27,6 +27,7 @@ import {
   openModeFor,
   toFileUrl,
   turnEditsToArtifactCandidates,
+  turnFilesToArtifactCandidates,
   writeEditToolCallIdsByPath,
   type MessageArtifact,
 } from "@/lib/panels/artifacts";
@@ -34,6 +35,7 @@ import { useResolvedArtifacts } from "@/lib/panels/use-artifacts";
 import { useTurnEdits } from "@/lib/pi/pi-edits";
 import { getLiveTurnId } from "@/lib/pi/pi-runtime/pi-client-base";
 import { checkpointEntryKey, useRunCheckpoints } from "@/lib/pi/pi-checkpoints";
+import { useTurnFiles } from "@/lib/pi/pi-turn-files";
 import { useMainSessionId } from "@/lib/pi/pi-interaction-session";
 import {
   getTurnParts,
@@ -627,6 +629,27 @@ export const MessageArtifacts: FC = () => {
       orderBase: 0,
     });
   }, [checkpointEntry, cwd]);
+  // 非 git 工作区轮文件增量（data-turnFiles）：脚本/插件直接写盘的交付物兜底。
+  // 同锚点优先（跨刷新也能配对），其次按本轮 turnId（检查点条目 / 活跃轮）
+  const turnFilesMap = useTurnFiles(threadId ?? undefined);
+  const turnFileEntry = useMemo(() => {
+    if (turnFilesMap.size === 0) return undefined;
+    if (anchorUserId) {
+      for (const entry of turnFilesMap.values()) {
+        if (entry.anchorMessageId === anchorUserId) return entry;
+      }
+    }
+    return turnId ? turnFilesMap.get(turnId) : undefined;
+  }, [turnFilesMap, anchorUserId, turnId]);
+  const turnFileDeliverables = useMemo(() => {
+    const paths = turnFileEntry?.paths;
+    if (!paths || paths.length === 0 || !cwd) return [];
+    return turnFilesToArtifactCandidates({
+      paths,
+      cwd,
+      orderBase: 0,
+    });
+  }, [turnFileEntry, cwd]);
   const candidates = useMemo(() => {
     if (!parts || !cwd) return [];
     const ownership =
@@ -638,9 +661,10 @@ export const MessageArtifacts: FC = () => {
             toolCallIdByAbsPath,
           })
         : [];
+    const external = [...checkpointDeliverables, ...turnFileDeliverables];
     if (ownership.length > 0) {
       return mergeArtifactCandidates(
-        [...ownership, ...checkpointDeliverables],
+        [...ownership, ...external],
         ARTIFACT_CANDIDATE_LIMIT,
       );
     }
@@ -648,9 +672,9 @@ export const MessageArtifacts: FC = () => {
     // 检查点整仓 diff 只认「未归属工作区改动」里的交付物（上文），不整份当
     // 产物——共享工作区里会把别的会话文件算进来。
     const legacy = collectTurnArtifactCandidates({ parts, cwd, subagentPaths });
-    if (checkpointDeliverables.length > 0) {
+    if (external.length > 0) {
       return mergeArtifactCandidates(
-        [...checkpointDeliverables, ...legacy],
+        [...external, ...legacy],
         ARTIFACT_CANDIDATE_LIMIT,
       );
     }
@@ -664,6 +688,7 @@ export const MessageArtifacts: FC = () => {
     toolCallIdByAbsPath,
     subagentPaths,
     checkpointDeliverables,
+    turnFileDeliverables,
   ]);
   const { artifacts, settled: statSettled } = useResolvedArtifacts(candidates, cwd);
   // 所有权清单在途时先不渲染：先闪消息流清单再被替换比晚一拍出现更糟
