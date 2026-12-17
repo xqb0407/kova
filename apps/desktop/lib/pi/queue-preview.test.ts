@@ -4,10 +4,7 @@ import {
   buildCodeCommentsBlock,
 } from "@/lib/composer/code-comment";
 import { createCodeCommentEntry } from "@/lib/composer/code-comment-store";
-import {
-  previewQueueContent,
-  sessionReportSummary,
-} from "./queue-preview";
+import { previewQueueContent } from "./queue-preview";
 
 describe("previewQueueContent（队列条引用/正文拆分）", () => {
   test("引用 + 正文", () => {
@@ -115,23 +112,4 @@ describe("previewQueueContent（队列条引用/正文拆分）", () => {
     ]);
   });
 
-  test("派发会话回投摘要：短 id + 终态，不回显哨兵正文", () => {
-    const completed =
-      "[[subagent-report]] Dispatched conversation b4f7c965 finished with status completed.\n\nResult:\n\n2";
-    expect(sessionReportSummary(completed)).toBe("派发会话 b4f7c965 · 已完成");
-    expect(
-      sessionReportSummary(
-        "[[subagent-report]] Dispatched conversation abcd1234 finished with status failed.\n\nReason: boom",
-      ),
-    ).toBe("派发会话 abcd1234 · 失败");
-    expect(
-      sessionReportSummary(
-        "[[subagent-report]] Dispatched conversation abcd1234 finished with status interrupted.",
-      ),
-    ).toBe("派发会话 abcd1234 · 已中断");
-    // 正文格式漂移/缺失 id：回落中性文案，绝不把原文当队列正文展示
-    expect(sessionReportSummary("[[subagent-report]] 格式不认识")).toBe(
-      "派发会话已结束",
-    );
-  });
 });

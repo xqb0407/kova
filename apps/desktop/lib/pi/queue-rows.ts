@@ -35,6 +35,43 @@ export function mergeQueueRows<T extends { id: string }>(
   return rows;
 }
 
+/** 内部自动续轮报告（后台子代理 task / 派发会话 session-report）：由队列引擎
+ *  照常派发，但不应当作「用户排队消息」出现在队列条或目标条的计数里。 */
+export function isInternalReportEntry(entry: { source?: string }): boolean {
+  return entry.source === "task" || entry.source === "session-report";
+}
+
+export function withoutInternalReportEntries<T extends { source?: string }>(
+  items: readonly T[],
+): readonly T[] {
+  if (!items.some(isInternalReportEntry)) return items;
+  return items.filter((item) => !isInternalReportEntry(item));
+}
+
+/** 队列暂停且可见行只剩内部报告时，队列条仍需露出最小继续入口 */
+export function isPausedHiddenInternalQueue(
+  items: readonly { source?: string }[],
+  paused: boolean,
+  visibleCount: number,
+  deliveryCount: number,
+): boolean {
+  return (
+    paused &&
+    visibleCount === 0 &&
+    deliveryCount === 0 &&
+    items.some(isInternalReportEntry)
+  );
+}
+
+/** 暂停隐藏条文案：按内部报告来源区分，避免把派发会话说成后台任务 */
+export function pausedHiddenInternalLabel(
+  items: readonly { source?: string }[],
+): string {
+  return items.some((item) => item.source === "task")
+    ? "后台任务待继续 · 已暂停"
+    : "派发会话待继续 · 已暂停";
+}
+
 /** 投递等待行优先：同 requestId 的普通队列行在等待行存在时隐藏，避免
  *  「正在提交 + 排队中」同一内容两行。等待行撤掉后队列行自然出现。 */
 export function withoutSteerDeliveryIds<T extends { id: string }>(

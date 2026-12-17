@@ -2,6 +2,7 @@ import { describe, test, expect, beforeAll, afterAll } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { toolRpcTimeoutMs } from "../../src/storage/hostdb/transport";
 import {
   initLocalStorage,
   initHostTransport,
@@ -320,5 +321,24 @@ describe("local mode: artifact_search LIKE 转义", () => {
     const again = await artifactSearch("kb-like", "%", 10);
     expect(again.hits.map((h) => h.rel)).toEqual(["100%.md"]);
     await searchArtifactsDelete("kb-like");
+  });
+});
+
+describe("toolRpcTimeoutMs：bash yield 与 task_output waitMs 预算", () => {
+  test("默认 15s + slack；env 可覆写；显式 timeout / waitMs 均钳制上限", () => {
+    const previous = process.env.PI_BASH_YIELD_MS;
+    try {
+      delete process.env.PI_BASH_YIELD_MS;
+      expect(toolRpcTimeoutMs("bash", {})).toBe(30_000);
+      process.env.PI_BASH_YIELD_MS = "2000";
+      expect(toolRpcTimeoutMs("bash", {})).toBe(17_000);
+      expect(toolRpcTimeoutMs("bash", { timeout: 9_999_999 })).toBe(615_000);
+      expect(toolRpcTimeoutMs("task_output", {})).toBe(15_000);
+      expect(toolRpcTimeoutMs("task_output", { waitMs: 30_000 })).toBe(45_000);
+      expect(toolRpcTimeoutMs("task_output", { waitMs: 99_999_999 })).toBe(45_000);
+    } finally {
+      if (previous === undefined) delete process.env.PI_BASH_YIELD_MS;
+      else process.env.PI_BASH_YIELD_MS = previous;
+    }
   });
 });

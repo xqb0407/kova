@@ -511,7 +511,7 @@ export const zhChat = {
     optimizingAria: "正在优化提示词",
     stopWithQueue: "停止当前回复（排队消息保留；后台任务不受影响）",
     stop: "停止当前回复（后台任务不受影响）",
-    stopBackgroundInline: "还有 {count} 个后台任务在运行",
+    stopBackgroundInline: "还有 {count} 个后台任务在运行（可在快速查看或子智能体面板停止）",
     sendQueued: "发送（当前回复完成后自动排队）· ⌥/Alt 点击并入当前回复",
     send: "发送消息",
     questionTitle: "这题可能要动项目",

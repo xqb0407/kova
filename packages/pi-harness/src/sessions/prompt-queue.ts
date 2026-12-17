@@ -325,7 +325,14 @@ export function shouldQueue(threadId: string): boolean {
   return busyThreads.has(threadId) || (engines.get(threadId)?.items.length ?? 0) > 0;
 }
 
+/** 内部自动续轮报告（后台子代理 / 派发会话）：不占用户排队容量 */
+function isInternalQueueSource(msg: Record<string, unknown>): boolean {
+  return msg.source === "task" || msg.source === "session-report";
+}
+
 /** 入队；按线程限流，超限返回 false（调用方回 error chunk）。
+ *  用户消息的容量只数用户消息（内部报告占的队列项不计入，避免用户看不到
+ *  队列行却被「排队已满」拦住）；内部报告入队仍按总条目数防止无限堆积。
  *  force：steer 回收回队专用旁路——条目是用户已发送且注入 RPC 已受理的消息，
  *  限额只防新增入队（queue_add）无限堆积，不能反过来丢弃已受理的消息；
  *  force 下本函数不再有失败分支（恒 ok）。 */
@@ -336,7 +343,10 @@ export function enqueueTurn(
   opts: { force?: boolean } = {},
 ): { ok: true; item: QueueItem } | { ok: false } {
   const q = engineFor(threadId);
-  if (!opts.force && q.items.length >= PROMPT_QUEUE_LIMIT) return { ok: false };
+  const counted = isInternalQueueSource(msg)
+    ? q.items.length
+    : q.items.filter((item) => !isInternalQueueSource(item.msg)).length;
+  if (!opts.force && counted >= PROMPT_QUEUE_LIMIT) return { ok: false };
   // data 内联文档先落盘换 path：快照按行持久化，base64 留在队列里会让
   // session JSONL 随每次队列变更成倍膨胀（见 stageQueuedDocData）
   const storedMsg = stageQueuedDocData(msg);
