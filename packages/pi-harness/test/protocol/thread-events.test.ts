@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { hasRunningDelegations, isPartialAlreadyPersisted } from "../../src/protocol/thread-events";
+import {
+  hasRunningDelegations,
+  isPartialAlreadyPersisted,
+  wireSessionEvents,
+} from "../../src/protocol/thread-events";
+import { setFrameSink } from "../../src/protocol/stream";
 import type { Running } from "../../src/types";
 
 /**
@@ -79,5 +84,65 @@ describe("isPartialAlreadyPersisted", () => {
         user("hi", 5),
       ),
     ).toBe(false);
+  });
+});
+
+describe("流中断自动续跑期间的契约 error 事件", () => {
+  const makeHarness = (patch: Partial<Running> = {}) => {
+    const frames: unknown[] = [];
+    let listener!: (event: unknown) => void;
+    const run = {
+      sessionId: "s-stream-retry",
+      threadId: "t-stream-retry",
+      delegations: new Map(),
+      agent: {
+        subscribe: (fn: (event: unknown) => void) => {
+          listener = fn;
+          return () => {};
+        },
+        state: { model: { contextWindow: 128_000 }, messages: [] },
+      },
+      ...patch,
+    } as unknown as Running;
+    wireSessionEvents(run);
+    setFrameSink((frame) => frames.push(frame));
+    return {
+      run,
+      frames,
+      emit: (event: Record<string, unknown>) => listener(event),
+    };
+  };
+
+  test("stream.ts 暂缓错误等待自动续跑：message_end 不带出 error 事件", () => {
+    const h = makeHarness({ deferredStreamError: { message: "ECONNRESET" } });
+    try {
+      h.emit({
+        type: "message_end",
+        message: { role: "assistant", stopReason: "error", errorMessage: "ECONNRESET", content: [] },
+      });
+      const events = h.frames.map((f) => (f as { event?: { type?: string } }).event?.type);
+      expect(events).toEqual(["message_end"]);
+    } finally {
+      setFrameSink(null);
+    }
+  });
+
+  test("非暂缓的真实错误：照常发 error 事件", () => {
+    const h = makeHarness();
+    try {
+      h.emit({
+        type: "message_end",
+        message: { role: "assistant", stopReason: "error", errorMessage: "401 unauthorized", content: [] },
+      });
+      const events = h.frames.map((f) => {
+        const frame = f as { event?: { type?: string; error?: string } };
+        return frame.event?.type === "error"
+          ? `error:${frame.event.error}`
+          : frame.event?.type;
+      });
+      expect(events).toEqual(["message_end", "error:401 unauthorized"]);
+    } finally {
+      setFrameSink(null);
+    }
   });
 });

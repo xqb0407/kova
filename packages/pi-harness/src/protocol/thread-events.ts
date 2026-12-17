@@ -258,10 +258,19 @@ export function wireSessionEvents(run: Running): void {
         partials.delete(sessionId);
         emitThreadEvent(sessionId, { type: "message_end", message: event.message });
         // 失败消息 → 契约 error 事件（reducer 记 lastError；溢出除外——
-        // 恢复路径压缩后同文本重跑，置 failed 会误报中断）
+        // 恢复路径压缩后同文本重跑，置 failed 会误报中断）。
+        // 可重试的流中断（stream.ts 暂缓错误、随后 harness 级自动续跑）同样
+        // 不算终局：这时发 error 会把前端 runStatus 打成 failed（输入框退回
+        // 发送键、看起来像会话停了），但 sidecar 宿主轮仍在重试/干活——侧边栏
+        // 的运行指示照常亮着，两边状态分叉。预算耗尽/不可重试的终局错误不在
+        // 暂缓态，仍照常发 error 事件。
         const m = event.message as { stopReason?: string; errorMessage?: string };
+        const retryDeferred =
+          run.deferredStreamError !== undefined ||
+          run.pendingOverflowRecovery === true;
         if (
           m?.stopReason === "error" &&
+          !retryDeferred &&
           !isContextOverflow(event.message as Parameters<typeof isContextOverflow>[0], run.agent.state.model?.contextWindow)
         ) {
           emitThreadEvent(sessionId, {
