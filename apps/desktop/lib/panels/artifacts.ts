@@ -152,11 +152,21 @@ const PROJECT_CONFIG_BASENAMES = new Set([
   "jsconfig.json",
 ]);
 
-/** 产物（交付物）判定：交付物类型且非工程配置清单。普通源码文件（.ts/.tsx/.jsx/
- *  .css…）只算「本轮改动」进检查点卡，不进产物卡——否则改一行代码就多出一张
- *  产物卡，和检查点卡同一文件重复展示。 */
+/** Kova 自己在工作区里维护的内部目录（`.kova/plan/runtime.json`、`.kova/plans/`、
+ *  `.kova/memory/` 等）：是运行时状态/配置，不是用户交付物，不能进产物卡。 */
+function isKovaInternalPath(path: string): boolean {
+  return path
+    .replace(/\\/g, "/")
+    .split("/")
+    .some((segment) => segment === ".kova");
+}
+
+/** 产物（交付物）判定：交付物类型、非工程配置清单、非 Kova 内部 .kova 目录。
+ *  普通源码文件（.ts/.tsx/.jsx/.css…）只算「本轮改动」进检查点卡，不进产物卡
+ *  ——否则改一行代码就多出一张产物卡，和检查点卡同一文件重复展示。 */
 export function isArtifactDeliverable(path: string): boolean {
   if (!isDeliverable(path)) return false;
+  if (isKovaInternalPath(path)) return false;
   const base =
     path.replace(/\\/g, "/").split("/").pop()?.toLowerCase() ?? "";
   if (base.startsWith(".")) return false;

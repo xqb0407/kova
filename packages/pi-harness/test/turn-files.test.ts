@@ -27,6 +27,8 @@ describe("scanWorkspaceIndex", () => {
       mkdirSync(join(dir, "out"), { recursive: true });
       mkdirSync(join(dir, "node_modules", "pkg"), { recursive: true });
       mkdirSync(join(dir, ".git"), { recursive: true });
+      mkdirSync(join(dir, ".kova", "plan"), { recursive: true });
+      writeFileSync(join(dir, ".kova", "plan", "runtime.json"), "{}");
       writeFileSync(join(dir, "out", "report.pdf"), "%PDF-1.4");
       writeFileSync(join(dir, "notes.md"), "# hi");
       writeFileSync(join(dir, "node_modules", "pkg", "index.js"), "x");
@@ -44,6 +46,7 @@ describe("scanWorkspaceIndex", () => {
       ]);
       expect(index?.get("out/report.pdf")?.size).toBe(8);
       expect(index?.has("link.md")).toBe(false);
+      expect(index?.has(".kova/plan/runtime.json")).toBe(false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

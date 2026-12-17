@@ -114,6 +114,19 @@ describe("turnEditsToArtifactCandidates", () => {
     expect(candidates.every((c) => c.touched)).toBe(true);
   });
 
+  test("Kova 内部 .kova 目录（runtime.json / plans 等）不进产物", () => {
+    const candidates = turnEditsToArtifactCandidates({
+      edits: [
+        turnEdit({ rel: ".kova/plan/runtime.json", status: "modified" }),
+        turnEdit({ rel: ".kova/plans/2026-12-17-plan-x.md", status: "added" }),
+        turnEdit({ rel: "docs/report.md", status: "added" }),
+      ],
+      cwd: CWD,
+      orderBase: 0,
+    });
+    expect(candidates.map((c) => c.path)).toEqual(["docs/report.md"]);
+  });
+
   test("源码文件与工程配置清单不进产物（只保留交付物）", () => {
     const candidates = turnEditsToArtifactCandidates({
       edits: [
