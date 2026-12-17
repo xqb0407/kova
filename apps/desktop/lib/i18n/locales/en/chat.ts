@@ -527,7 +527,8 @@ export const enChat: typeof zhChat = {
     stopWithQueue:
       "Stop this reply (queued messages are kept; background tasks keep running)",
     stop: "Stop this reply (background tasks keep running)",
-    stopBackgroundInline: "{count} background task(s) still running",
+    stopBackgroundInline:
+      "{count} background task(s) still running (stop them from Quick View or the subagent panel)",
     sendQueued:
       "Send (queues after the current reply) · ⌥/Alt click to merge into the current reply",
     send: "Send message",

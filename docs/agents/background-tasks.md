@@ -105,7 +105,7 @@ provider 要求 toolResult 紧跟 toolCall；用户消息插队后无法再补�
 
 - `TASK_REPORT_PREFIX = "[[task-report]] "` + `isTaskReportText/Message`；`isInternalAgentReportText/Message` = subagent-report ∪ task-report 的统一判定。派生文本与两端投影（历史 `toUiMessage`/`historyToUiMessages`、thread_snapshot、标题、搜索、复制、desktop `messageProjection`/`pi-client-base`）全部换用统一判定，新增同类哨兵只改 pi-protocol。
 - `queueSnapshotItemSchema` 增加 `source: "user"|"task"` 与 `taskCount`（loose）；sidecar `snapshotOf` / `queue_update` followUp / `adoptRestoredQueue` 三处随行；pi-runtime `PiQueueEntry` 同形透传（frame→event 是整帧展开，天然保留）。
-- 队列条（`prompt-queue-bar.tsx`）：`source==="task"` 的行渲染中性文案「后台任务已结束」（合批时「N 个后台任务已结束」——报告可能是 failed/timeout，别把失败说成「已完成」），常显「立即发送/删除」，隐藏拖动/并入/编辑（编辑会把哨兵文本退回输入框）。
+- 队列条（`prompt-queue-bar.tsx`）：`source==="task"` 的后台报告（以及 `session-report` 派发会话回投）是内部自动续轮条目，**不在队列条/目标条里作为用户排队消息展示**（`withoutInternalReportEntries` 过滤；引擎仍照常入队与自动续轮，不改变调度/恢复链）。用户队列容量只计用户消息（`enqueueTurn` 按 source 过滤，内部报告仍按总条数限流）。若队列暂停（如 Stop 后冻结）且只剩内部报告，队列条保留一个最小「后台任务/派发会话待继续 · 已暂停」继续入口（按来源显示），避免报告卡在不可见队列里。普通用户消息的队列展示、容量守卫与恢复逻辑保持不变。
 - **队列恢复链**（审查修正）：`thread_snapshot` 的 `queuedMessages` 与 `queue_pop` 出队载荷都带 `source/taskCount`；前端 `queuePop` 映射进 `PiQueueEntry`，`queueResend` 据此恢复 `internal`；sidecar `adoptRestoredQueue` 对 `source=task` 的恢复项也补 `internal:true`。少了任一处，重启后排队中的报告会被当成用户发言（goal/library 污染）且在队列条显示哨兵正文。
 - **报告轮边界**（真机修正）：隐藏的 task-report user 行不能整行丢掉——AUI 按 user 行分轮，丢掉后父轮与报告轮并成一轮，父轮正文会被收进新轮的「本轮过程」（真机截图实测）。sidecar 快照为 task-report 下落一条无正文边界消息 `{role:"user", content:[data taskReport]}`（哨兵文本不进快照），投影把直播哨兵行同款转换为该 data part；`UserMessage` 渲染成「后台任务已结束」分隔线。父轮正文留在上一轮，报告轮单独成组，哨兵不泄漏。
 

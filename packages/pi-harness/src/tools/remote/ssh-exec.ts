@@ -22,7 +22,8 @@ import type { RemoteTarget } from "../../types";
 const CONNECT_TIMEOUT_S = 8;
 const KEEPALIVE_INTERVAL_S = 15;
 const KEEPALIVE_COUNT_MAX = 3;
-/** 默认命令超时（bash 工具同款默认 120s） */
+/** 远端前台 bash 默认超时（本地 bash 已改 15s 短 yield；远端自动 yield 尚未实现，
+ *  超时仍 kill，见 docs/agents/bash-background.md） */
 export const REMOTE_DEFAULT_TIMEOUT_MS = 120_000;
 /** 命令超时上限（bash 工具同款 600s） */
 export const REMOTE_MAX_TIMEOUT_MS = 600_000;

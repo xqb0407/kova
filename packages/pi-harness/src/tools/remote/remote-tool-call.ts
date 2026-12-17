@@ -76,6 +76,7 @@ type RemoteBgTask = {
 const bgTasks = new Map<number, RemoteBgTask>();
 let nextBgTaskId = 1;
 const BG_OUTPUT_CAP = 256 * 1024;
+const REMOTE_TASK_OUTPUT_WAIT_MAX_MS = 30_000;
 
 function evictDoneBgTasks(): void {
   if (bgTasks.size <= 32) return;
@@ -141,11 +142,27 @@ async function remoteBash(
   };
 }
 
-function remoteTaskOutput(params: Record<string, unknown>, owner: string): RemoteToolResult {
+async function remoteTaskOutput(
+  params: Record<string, unknown>,
+  owner: string,
+  signal?: AbortSignal,
+): Promise<RemoteToolResult> {
   const taskId = Number(params.taskId);
   const task = bgTasks.get(taskId);
   if (!task || task.owner !== owner) {
     throw new Error(`task not found: ${taskId}`);
+  }
+  const rawWait = Number(params.waitMs);
+  const waitMs = Number.isFinite(rawWait)
+    ? Math.max(0, Math.min(Math.trunc(rawWait), REMOTE_TASK_OUTPUT_WAIT_MAX_MS))
+    : 0;
+  if (waitMs > 0 && !task.done) {
+    const deadline = Date.now() + waitMs;
+    while (!task.done && bgTasks.get(taskId) === task && !signal?.aborted) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      await new Promise((r) => setTimeout(r, Math.min(50, remaining)));
+    }
   }
   const body = task.chunks.join("");
   const tail = body.length > BG_OUTPUT_CAP ? body.slice(body.length - BG_OUTPUT_CAP) : body;
@@ -387,7 +404,7 @@ export async function remoteToolCall(
     case "edit":
       return remoteEdit(target, cwd, params, signal);
     case "task_output":
-      return remoteTaskOutput(params, owner);
+      return remoteTaskOutput(params, owner, signal);
     case "task_stop":
       return remoteTaskStop(params, owner);
     default:

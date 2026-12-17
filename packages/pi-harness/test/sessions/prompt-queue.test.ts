@@ -158,6 +158,30 @@ describe("prompt-queue state machine", () => {
     resetQueueForTests();
   });
 
+  test("内部自动续轮报告不占用户排队容量；内部报告仍按总条数限流", () => {
+    resetQueueForTests();
+    expect(
+      enqueueTurn("task-report-1", "t-limit-internal", {
+        text: "[[task-report]] done",
+        source: "task",
+        internal: true,
+      }).ok,
+    ).toBe(true);
+    for (let i = 0; i < PROMPT_QUEUE_LIMIT; i++) {
+      expect(enqueueTurn(`iu${i}`, "t-limit-internal", { text: `u${i}` }).ok).toBe(true);
+    }
+    expect(enqueueTurn("iu-overflow", "t-limit-internal", { text: "x" }).ok).toBe(false);
+    // 内部报告仍受总队列保护，不无限堆积
+    expect(
+      enqueueTurn("task-report-2", "t-limit-internal", {
+        text: "[[task-report]] again",
+        source: "task",
+        internal: true,
+      }).ok,
+    ).toBe(false);
+    resetQueueForTests();
+  });
+
   test("force 入队旁路限流（steer 回收回队兜底：满队也必须收下）", () => {
     resetQueueForTests();
     for (let i = 0; i < PROMPT_QUEUE_LIMIT; i++) {

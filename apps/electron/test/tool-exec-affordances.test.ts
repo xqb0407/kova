@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   handleTool,
+  cancelTool,
   cancelToolsByOwner,
   listBgTasks,
   reownBgTasks,
@@ -269,8 +270,8 @@ describe("read 截断带续读路标", () => {
   });
 });
 
-describe("bash 超时自动转后台（兜底：转换失败回落杀进程）", () => {
-  test("超时不杀进程：降级为后台任务，taskId 可续读可停止", async () => {
+describe("bash 等待窗口到点自动转后台（兜底：转换失败回落杀进程）", () => {
+  test("窗口到点不杀进程：降级为后台任务，taskId 可续读可停止", async () => {
     const dir = tempDir();
     const owner = "aff-thread-timeout";
     const started = Date.now();
@@ -287,6 +288,8 @@ describe("bash 超时自动转后台（兜底：转换失败回落杀进程）",
     expect(result.running).toBe(true);
     expect(result.timedOut).toBe(true); // 诊断码数据源：timeout_backgrounded
     expect(result.output).toContain("converted to background task");
+    expect(result.output).toContain("still running after 1s");
+    expect(result.output).not.toContain("timeout after");
     expect(result.output).not.toContain("output above is what was collected before the kill");
     // 后台任务还活着：task_output 可读且仍在跑
     const out = (await handleTool("o1", {
@@ -317,7 +320,119 @@ describe("bash 超时自动转后台（兜底：转换失败回落杀进程）",
     expect(result.timedOut === true).toBe(false);
   });
 
-  test("显式 runInBackground 不带 timedOut（与超时转后台区分）", async () => {
+  test("不传 timeout：走默认短 yield 窗口，到点自动转后台", async () => {
+    const dir = tempDir();
+    const owner = "aff-thread-yield";
+    const previous = process.env.PI_BASH_YIELD_MS;
+    process.env.PI_BASH_YIELD_MS = "200";
+    try {
+      const started = Date.now();
+      const result = (await handleTool("y1", {
+        name: "bash",
+        cwd: dir,
+        owner,
+        params: { command: "sleep 3 && echo done" },
+      })) as { output: string; taskId: number; running: boolean; timedOut?: boolean };
+      expect(Date.now() - started).toBeLessThan(2_000);
+      expect(result.taskId).toBeGreaterThan(0);
+      expect(result.running).toBe(true);
+      expect(result.timedOut).toBe(true);
+      expect(result.output).toContain("still running after 200ms");
+      expect(result.output).not.toContain("timeout after");
+      const stop = (await handleTool("y2", {
+        name: "task_stop",
+        owner,
+        params: { taskId: result.taskId },
+      })) as { output: string };
+      expect(stop.output).toContain("killed");
+    } finally {
+      if (previous === undefined) delete process.env.PI_BASH_YIELD_MS;
+      else process.env.PI_BASH_YIELD_MS = previous;
+    }
+  });
+
+  test("显式 timeout 覆盖默认 yield 窗口：本轮多等直接拿完整结果", async () => {
+    const dir = tempDir();
+    const previous = process.env.PI_BASH_YIELD_MS;
+    process.env.PI_BASH_YIELD_MS = "150";
+    try {
+      const result = (await handleTool("y3", {
+        name: "bash",
+        cwd: dir,
+        params: { command: "sleep 0.4 && echo done", timeout: 2_000 },
+      })) as { output: string; taskId?: number; exitCode?: number | null };
+      expect(result.output).toContain("done");
+      expect(result.exitCode).toBe(0);
+      expect(result.taskId).toBeUndefined();
+    } finally {
+      if (previous === undefined) delete process.env.PI_BASH_YIELD_MS;
+      else process.env.PI_BASH_YIELD_MS = previous;
+    }
+  });
+
+  test("task_output waitMs：等到任务退出立即返回；超时仍返回 running", async () => {
+    const dir = tempDir();
+    const owner = "aff-thread-wait";
+    const quick = (await handleTool("w1", {
+      name: "bash",
+      cwd: dir,
+      owner,
+      params: { command: "sleep 0.35 && echo finished", runInBackground: true },
+    })) as { taskId: number };
+    const began = Date.now();
+    const waited = (await handleTool("w2", {
+      name: "task_output",
+      owner,
+      params: { taskId: quick.taskId, waitMs: 2_000 },
+    })) as { output: string; running: boolean; exitCode?: number | null };
+    expect(waited.running).toBe(false);
+    expect(waited.exitCode).toBe(0);
+    expect(waited.output).toContain("finished");
+    expect(waited.output).toContain("exited cleanly");
+    expect(Date.now() - began).toBeLessThan(2_000);
+
+    const long = (await handleTool("w3", {
+      name: "bash",
+      cwd: dir,
+      owner,
+      params: { command: "sleep 3", runInBackground: true },
+    })) as { taskId: number };
+    const began2 = Date.now();
+    const snapshot = (await handleTool("w4", {
+      name: "task_output",
+      owner,
+      params: { taskId: long.taskId, waitMs: 150 },
+    })) as { running: boolean };
+    expect(snapshot.running).toBe(true);
+    expect(Date.now() - began2).toBeGreaterThanOrEqual(100);
+    // 等待期间被取消：循环及时退出，不空等满 5s
+    const cancelStarted = Date.now();
+    const pending = handleTool("w4b", {
+      name: "task_output",
+      owner,
+      params: { taskId: long.taskId, waitMs: 5_000 },
+    }) as Promise<{ running: boolean }>;
+    setTimeout(() => cancelTool("w4b"), 80);
+    const cancelledSnapshot = await pending;
+    expect(cancelledSnapshot.running).toBe(true);
+    expect(Date.now() - cancelStarted).toBeLessThan(1_500);
+    const stop = (await handleTool("w5", {
+      name: "task_stop",
+      owner,
+      params: { taskId: long.taskId },
+    })) as { output: string };
+    expect(stop.output).toContain("killed");
+    // 等退出事件落地，别让下一个用例（bg_task_exit 监听）收到迟到的终态通知
+    const deadline = Date.now() + 2_000;
+    while (
+      Date.now() < deadline &&
+      listBgTasks(owner).find((t) => t.taskId === long.taskId)?.running !== false
+    ) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+  });
+
+  test("显式 runInBackground 不带 timedOut（与等待窗口转后台区分）", async () => {
     const dir = tempDir();
     const result = (await handleTool("b3", {
       name: "bash",
