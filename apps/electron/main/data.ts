@@ -837,11 +837,17 @@ export function handleHostQuery(db: Db, kind: string, p: any): unknown {
       const title = typeof p?.title === "string" ? p.title : "";
       const firstMessage = typeof p?.firstMessage === "string" ? p.firstMessage : "";
       const added = typeof p?.added === "number" ? Math.trunc(p.added) : 0;
+      // 有新增内容就顺带解除归档：自动归档可能把长期无人值守的 IM 会话也
+      // 收进归档，而 IM 绑定一直指向同一个会话——只 touch 不复活的话，
+      // 侧栏（默认不显示归档会话）里就再也看不到这条对话。added=0 的纯元数据
+      // touch（委派标题、handoff 占位）不动归档位。
       db.prepare(
         `UPDATE sessions SET updated_at = ?1,
          title = CASE WHEN title = '' THEN ?2 ELSE title END,
          first_message = CASE WHEN first_message = '' THEN ?3 ELSE first_message END,
-         message_count = COALESCE(message_count, 0) + ?5
+         message_count = COALESCE(message_count, 0) + ?5,
+         archived = CASE WHEN ?5 > 0 THEN 0 ELSE archived END,
+         archived_at = CASE WHEN ?5 > 0 THEN NULL ELSE archived_at END
          WHERE id = ?4`,
       ).run(now, title, firstMessage, id, added);
       return {};

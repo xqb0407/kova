@@ -1233,15 +1233,28 @@ function localDispatch(
           s("sessionId"),
         );
         return {};
-      case "session_touch":
+      case "session_touch": {
+        // 有新增内容就解除归档（与 Electron 宿主 data.ts 同口径）：自动归档
+        // 会把长期无人值守的 IM 会话收进归档，而 IM 绑定始终指向同一个会话，
+        // 只 touch 不复活就会让侧栏（默认隐藏归档）永远看不到这条对话。
+        const added = num(p.added);
         db.query(
           "UPDATE sessions SET updated_at = ?, " +
             "title = CASE WHEN title = '' THEN ? ELSE title END, " +
             "first_message = CASE WHEN first_message = '' THEN ? ELSE first_message END, " +
-            "message_count = COALESCE(message_count, 0) + ? " +
+            "message_count = COALESCE(message_count, 0) + ?, " +
+            "archived = CASE WHEN ? > 0 THEN 0 ELSE archived END " +
             "WHERE id = ?",
-        ).run(s("now"), str(p.title), str(p.firstMessage), num(p.added), s("sessionId"));
+        ).run(
+          s("now"),
+          str(p.title),
+          str(p.firstMessage),
+          added,
+          added,
+          s("sessionId"),
+        );
         return {};
+      }
       case "credential_get": {
         const row = db
           .query<{ api_key: string }, [string]>("SELECT api_key FROM credentials WHERE provider = ?")
