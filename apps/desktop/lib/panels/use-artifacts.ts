@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useAuiState, type ThreadMessage } from "@assistant-ui/react";
 import {
+  checkpointDeliverableCandidates,
   collectTurnArtifactCandidates,
   finalizeArtifactCandidates,
   mergeArtifactCandidates,
@@ -218,6 +219,19 @@ export function useThreadArtifacts(
     [lastTurnParts, cwd],
   );
 
+  // 检查点条目里「未归属」的交付物（git 仓库内脚本/插件直接写盘的 PDF 等）
+  const checkpointDeliverables = useMemo(() => {
+    const paths = checkpointEntry?.unattributedPaths;
+    if (!paths || paths.length === 0) return [];
+    const base = checkpointEntry?.cwd || cwd;
+    if (!base) return [];
+    return checkpointDeliverableCandidates({
+      unattributedPaths: paths,
+      cwd: base,
+      orderBase: 0,
+    });
+  }, [checkpointEntry, cwd]);
+
   const waiting = turnId !== null && !editsSettled;
   const candidates = useMemo(() => {
     if (!cwd || waiting) return [];
@@ -233,11 +247,29 @@ export function useThreadArtifacts(
       // 所有权清单漏掉的交付物（如纯子代理写入）用消息流候选补位；
       // 清单里的源码/配置改动已被过滤，只剩交付物
       if (ownership.length > 0) {
-        return mergeArtifactCandidates([...ownership, ...legacyCandidates], 60);
+        return mergeArtifactCandidates(
+          [...ownership, ...checkpointDeliverables, ...legacyCandidates],
+          60,
+        );
       }
     }
+    if (checkpointDeliverables.length > 0) {
+      return mergeArtifactCandidates(
+        [...checkpointDeliverables, ...legacyCandidates],
+        60,
+      );
+    }
     return mergeArtifactCandidates(legacyCandidates, 60);
-  }, [cwd, waiting, turnId, byTurn, editsSettled, legacyCandidates, toolCallIdByAbsPath]);
+  }, [
+    cwd,
+    waiting,
+    turnId,
+    byTurn,
+    editsSettled,
+    legacyCandidates,
+    toolCallIdByAbsPath,
+    checkpointDeliverables,
+  ]);
 
   const resolved = useResolvedArtifacts(candidates, cwd, { visibleLimit: 60 });
   return waiting ? { artifacts: [], settled: false } : resolved;

@@ -519,6 +519,35 @@ export function collectTurnArtifactCandidates(
   return mergeArtifactCandidates(candidates);
 }
 
+/**
+ * 检查点条目里「未归属」的工作区改动 → 交付物候选（git 仓库内由 bash 脚本/
+ * 插件直接写盘的 PDF/图片/网页等）。影子快照 base→after 只覆盖本轮窗口，
+ * 且 shared 轮次 unattributedPaths 恒为空（不混入并发会话文件），所以这里
+ * 只收交付物类型、沿用产物判定，不把源码/配置改动带进来。
+ */
+export function checkpointDeliverableCandidates(input: {
+  unattributedPaths: readonly string[];
+  cwd: string;
+  orderBase: number;
+  limit?: number;
+}): ArtifactCandidate[] {
+  const candidates: ArtifactCandidate[] = [];
+  input.unattributedPaths.forEach((path, index) => {
+    if (typeof path !== "string" || !path.trim()) return;
+    if (!isArtifactDeliverable(path)) return;
+    candidates.push(
+      makeCandidate({
+        path,
+        cwd: input.cwd,
+        source: "checkpoint",
+        order: input.orderBase + Math.min((index + 1) / 1000, 0.999),
+        touched: true,
+      }),
+    );
+  });
+  return mergeArtifactCandidates(candidates, input.limit ?? 60);
+}
+
 export interface CollectTurnArtifactCandidatesInput {
   parts: ThreadMessage["content"];
   cwd: string;

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { ThreadMessage } from "@assistant-ui/react";
 import {
+  checkpointDeliverableCandidates,
   finalizeArtifactCandidates,
   mergeArtifactCandidates,
   toFileUrl,
@@ -156,6 +157,31 @@ describe("turnEditsToArtifactCandidates", () => {
 });
 
 /* ------------------------------ 合并与收口携带行数 ------------------------------ */
+
+describe("checkpointDeliverableCandidates（检查点未归属交付物）", () => {
+  test("只收交付物：脚本写出的 PDF/图片/网页进候选，源码与配置清单不进", () => {
+    const candidates = checkpointDeliverableCandidates({
+      unattributedPaths: [
+        "out/report.pdf",
+        "assets/cover.png",
+        "pages/index.html",
+        "src/App.jsx",
+        "package.json",
+      ],
+      cwd: CWD,
+      orderBase: 0,
+    });
+    expect(candidates.map((c) => c.path).sort()).toEqual([
+      "assets/cover.png",
+      "out/report.pdf",
+      "pages/index.html",
+    ]);
+    expect(candidates.every((c) => c.source === "checkpoint")).toBe(true);
+    expect(candidates.find((c) => c.path === "out/report.pdf")?.absPath).toBe(
+      "/workspace/out/report.pdf",
+    );
+  });
+});
 
 describe("mergeArtifactCandidates（行数携带）", () => {
   test("同路径消息流 write 与所有权 edit 合并：write 胜出，行数从落选方补位", () => {
