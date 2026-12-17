@@ -265,6 +265,36 @@ describe("TurnCheckpointTracker", () => {
   });
 
   test("影子快照失败但附加根有编辑：仍落空 hash 卡（只保留逐文件回滚）", async () => {
+    const edits = new Map<string, TurnEdit>([
+      [
+        "e",
+        {
+          root: "/ext",
+          rel: "z.ts",
+          primary: false,
+          status: "modified",
+          additions: 2,
+          deletions: 0,
+          exact: true,
+          undoable: true,
+        },
+      ],
+    ]);
+    const { tracker, log } = makeTracker(snapshotAt([user("hi"), assistant()]), {
+      create: async () => null,
+      turnStatus: { edits, shared: false },
+      edits: { files: 1, added: 2, removed: 0 },
+    });
+    tracker.begin("s1", "turn-1");
+    await tick();
+    tracker.settle("s1");
+    await tick();
+    await tick();
+    expect(log.at(-1)).toBe("push:s1:0:1:2:0");
+  });
+
+  test("影子快照失败且只有主根编辑（非 git 主目录）：不出检查点卡", async () => {
+    // 默认 turnStatus 是主根 /w 的 a.ts（primary=true）
     const { tracker, log } = makeTracker(snapshotAt([user("hi"), assistant()]), {
       create: async () => null,
       edits: { files: 1, added: 2, removed: 0 },
@@ -274,7 +304,7 @@ describe("TurnCheckpointTracker", () => {
     tracker.settle("s1");
     await tick();
     await tick();
-    expect(log.at(-1)).toBe("push:s1:0:1:2:0");
+    expect(log.some((l) => l.startsWith("push:"))).toBe(false);
   });
 
   test("cwd 无改动但附加根有编辑：仍落卡，聚合来自所有权层", async () => {
@@ -311,8 +341,8 @@ describe("TurnCheckpointTracker", () => {
     tracker.settle("s1");
     await tick();
     // begin 时 workspacePath 未绑定不再摘除 run：settle 无条件补拉快照重解析
-    // cwd（仍无）→ ownership 查询（cwd 缺失 = 空结果）→ 干净退出，不落卡
-    expect(log).toEqual(["fetch:s1", "save:s1:null", "fetch:s1", "edits"]);
+    // cwd（仍无）→ ownership 查询（cwd 缺失 = 空结果）→ 无附加根编辑 → 干净退出，不落卡
+    expect(log).toEqual(["fetch:s1", "save:s1:null", "fetch:s1"]);
   });
 
   test("同 run 重复 agent_start 只打一次快照", async () => {
