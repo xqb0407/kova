@@ -2,7 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
   OdometerNumber,
+  OdometerText,
   resolveRollDirection,
+  splitOdometerSegments,
 } from "@/components/ui/odometer-number";
 
 /**
@@ -42,5 +44,33 @@ describe("OdometerNumber", () => {
     expect(
       renderToStaticMarkup(<OdometerNumber value={-4} />),
     ).toContain('class="sr-only">0<');
+  });
+});
+
+/**
+ * OdometerText：耗时/数量文案里的数字段单独滚，单位词与语序不动。
+ */
+describe("OdometerText", () => {
+  test("切成静态文字 + 数字段", () => {
+    expect(splitOdometerSegments("已工作 1 分 3 秒")).toEqual([
+      { text: "已工作 " },
+      { text: "1", value: 1 },
+      { text: " 分 " },
+      { text: "3", value: 3 },
+      { text: " 秒" },
+    ]);
+  });
+
+  test("前导零的段保持字面，不参与滚动", () => {
+    expect(splitOdometerSegments("03 秒")).toEqual([
+      { text: "03" },
+      { text: " 秒" },
+    ]);
+  });
+
+  test("渲染时文字原样、数字段进入滚动组件", () => {
+    const html = renderToStaticMarkup(<OdometerText text="3 条结果" />);
+    expect(html).toContain(" 条结果");
+    expect(html).toContain('class="sr-only">3<');
   });
 });

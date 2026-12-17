@@ -44,6 +44,7 @@ import {
   useTurnDurationMs,
 } from "@/lib/panels/turn-collapse";
 import { cn } from "@/lib/utils";
+import { OdometerText } from "@/components/ui/odometer-number";
 import {
   LiveElapsed,
   PROCESS_ANIMATION_MS,
@@ -441,7 +442,10 @@ const TurnWorkSummary: FC<{
             "focus-visible:ring-ring focus-visible:ring-2 focus-visible:outline-none",
           )}
         >
-          <span className="tabular-nums">{label}</span>
+          {/* 耗时里的数字走里程表：运行中的读秒与收尾后的「已工作」同一套滚动 */}
+          <span className="tabular-nums">
+            <OdometerText text={label} />
+          </span>
           {/* 收起时右指、展开时下指：与过程区的高度动画同一时长/缓动（reasoning 同款） */}
           <ChevronDownIcon
             className={cn(

@@ -22,6 +22,7 @@ import { isResizing, onResizeSettled } from "@/lib/ui/resize-session";
 import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
 import { useScrollLock } from "@/hooks/use-scroll-lock";
 import { SummaryRollText } from "./summary-roll-text";
+import { OdometerText } from "@/components/ui/odometer-number";
 
 export const ANIMATION_DURATION = 200;
 
@@ -424,7 +425,8 @@ function ReasoningTrigger({
           active && "shimmer",
         )}
       >
-      {labelText}
+      {/* 「思考完成 · 持续 8 秒」的秒数走里程表，与轮次耗时的读秒同一套动效 */}
+      <OdometerText text={labelText} />
       </span>
       {active && preview ? (
         <span

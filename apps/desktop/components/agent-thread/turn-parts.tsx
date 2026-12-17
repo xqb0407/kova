@@ -4,6 +4,7 @@
 // 面板共用同一套时间文案、分隔线与展开节奏，两处观感/动效保持一致。
 
 import { useEffect, useState, type FC } from "react";
+import { OdometerText } from "@/components/ui/odometer-number";
 import { t, useT } from "@/lib/i18n";
 
 /** 展开/收起：时长与缓动和 reasoning / 工具组同一套（globals.css 的
@@ -60,8 +61,9 @@ export const LiveElapsed: FC<{
   return (
     <span className="inline-flex items-center gap-1.5 tabular-nums">
       <span>
-        <span className="shimmer">{t("chat.turnSummary.working")}</span>
-        {` ${formatDuration(elapsedMs)}`}
+        <span className="shimmer">{t("chat.turnSummary.working")}</span>{" "}
+        {/* 读秒走里程表数字：每秒一格，和组头的计数同一套动效 */}
+        <OdometerText text={formatDuration(elapsedMs)} />
       </span>
     </span>
   );

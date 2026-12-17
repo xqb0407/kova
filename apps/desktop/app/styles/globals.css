@@ -945,6 +945,28 @@ html[data-wallpaper] [data-chat-card] {
   }
 }
 
+/* 新步骤入场：从 4px 下方、4px 模糊里浮起（参考实现 380ms、延迟 60ms）。
+   只在 live 组里生效——打开一条历史消息时不播，回看不会整块闪一遍。 */
+@keyframes step-arrive {
+  from {
+    opacity: 0;
+    filter: blur(4px);
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    filter: none;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .aui-tool-group-root[data-live="true"] .aui-tool-row,
+  .aui-tool-group-root[data-live="true"] .aui-reasoning-root {
+    animation: step-arrive 380ms cubic-bezier(0.16, 1, 0.3, 1) 60ms both;
+  }
+}
+
 /* 提示词优化进行中：composer 卡片上的芯片透遮罩呼吸发光——视觉上直接说明
    「芯片我不动」。data-optimizing 在 composer.tsx 的 shell 上。 */
 [data-optimizing="true"] .aui-directive-chip,
