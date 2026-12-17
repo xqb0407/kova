@@ -52,6 +52,11 @@ import {
 } from "./turn-parts";
 
 /**
+ * 聊天视口（与 viewport-scroll-manager / message-window 同一选择器）。
+ */
+const VIEWPORT_SELECTOR = '[data-slot="aui_thread-viewport"]';
+
+/**
  * 轮内「过程」区：与 reasoning 同款的展开动画（Base UI Collapsible 的高度
  * 关键帧 + 同款缓动 + 内层 fade/slide/blur + 动画期间钉住视口滚动），收起后
  * 面板整体卸载，DOM 收益与之前「直接不渲染」一致。
@@ -177,6 +182,43 @@ export const TurnSlot: FC<{
   useEffect(() => {
     if (isEditing && scopedKey) expandTurn(scopedKey);
   }, [isEditing, scopedKey]);
+
+  // 轮末自动拆分（full → split）在一次提交里把整轮过程收起，并换掉答案面的
+  // 节点（markdown 重新解析）：内容在阅读位置上方变矮一截。聊天视口关掉了
+  // 原生 scroll anchoring（globals.css），贴底时浏览器会把 scrollTop 夹到新
+  // 上限、底部天然不动；但在上面读历史时没人补偿，正在读的文字会被整段推
+  // 下去——观感就是"塌一下再贴回"。这里按内容高度差补一次 scrollTop。
+  // 切换前的读数只能在提交前取：等 layout effect 跑起来，DOM 已经是新面了。
+  const prevPresentationRef = useRef(presentation);
+  const preSwitchViewportRef = useRef<{ top: number; height: number } | null>(
+    null,
+  );
+  if (prevPresentationRef.current !== presentation) {
+    const viewport =
+      typeof document === "undefined"
+        ? null
+        : document.querySelector<HTMLElement>(VIEWPORT_SELECTOR);
+    preSwitchViewportRef.current = viewport
+      ? { top: viewport.scrollTop, height: viewport.scrollHeight }
+      : null;
+  }
+  useLayoutEffect(() => {
+    const prev = prevPresentationRef.current;
+    if (prev === presentation) return;
+    prevPresentationRef.current = presentation;
+    const before = preSwitchViewportRef.current;
+    preSwitchViewportRef.current = null;
+    if (!before || prev !== "full" || presentation !== "split") return;
+    const viewport = document.querySelector<HTMLElement>(VIEWPORT_SELECTOR);
+    if (!viewport) return;
+    const height = viewport.scrollHeight;
+    const delta = height - before.height;
+    // 只处理收缩；贴底那次的夹取由浏览器兜底，重复补偿会多退一截
+    if (delta > -4) return;
+    const maxTop = height - viewport.clientHeight;
+    if (before.top >= maxTop - 1) return;
+    viewport.scrollTop = Math.max(0, Math.min(maxTop, before.top + delta));
+  }, [presentation]);
 
   if (!slot || !presentation) return <>{children}</>;
   if (presentation === "summary") {

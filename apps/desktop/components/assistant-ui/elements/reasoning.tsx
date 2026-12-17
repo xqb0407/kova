@@ -9,7 +9,6 @@ import {
   useRef,
   useState,
 } from "react";
-import type { CSSProperties } from "react";
 import { cva, type VariantProps } from "class-variance-authority";
 import { BrainIcon, ChevronDownIcon } from "lucide-react";
 import {
@@ -303,8 +302,10 @@ function ReasoningChevron({ className }: { className?: string }) {
  * 流式折叠预览对齐成熟聊天端的 reasoning 实现：
  *  - 摘要取「最后一行非空文本」而不是整段压平——思考稿天然按行组织，最后一行
  *    就是正在写的句子，比“尾部 240 字”更可读；
- *  - 只在文本确实溢出可用宽度后才加两侧渐隐 mask（ResizeObserver 实测）；
- *  - 视口每次内容增长都把 scrollLeft 推到末尾，让旧内容向左移、新 token 始终可见。
+ *  - 视口每次内容增长都把 scrollLeft 推到末尾，让旧内容向左移、新 token 始终可见；
+ *  - 溢出部分纯裁剪（不用两侧 mask）：mask-image 在 Windows 高 DPI 下会让
+ *    文字发虚、逐帧重绘时闪（shimmer 从 mask 改 background-clip 的同一教训），
+ *    而且遮罩层还要求每次增长都测一次溢出。
  * 纯函数拆出来便于单测。
  */
 /**
@@ -354,36 +355,6 @@ export function resolveReasoningStreamingSummary(
   return null;
 }
 
-export function isReasoningSummaryOverflowing({
-  clientWidth,
-  scrollWidth,
-}: Pick<HTMLElement, "clientWidth" | "scrollWidth">) {
-  return scrollWidth > clientWidth + 1;
-}
-
-export function scrollReasoningSummaryToEnd(
-  viewport: Pick<HTMLElement, "scrollLeft" | "scrollWidth">,
-) {
-  viewport.scrollLeft = viewport.scrollWidth;
-}
-
-const REASONING_SUMMARY_MASK =
-  "linear-gradient(to right, transparent 0, black 16px, black calc(100% - 16px), transparent 100%)";
-
-export function getReasoningSummaryMaskStyle(isOverflowing: boolean): CSSProperties | undefined {
-  if (!isOverflowing) {
-    return undefined;
-  }
-  return {
-    WebkitMaskImage: REASONING_SUMMARY_MASK,
-    maskImage: REASONING_SUMMARY_MASK,
-    WebkitMaskRepeat: "no-repeat",
-    maskRepeat: "no-repeat",
-    WebkitMaskSize: "100% 100%",
-    maskSize: "100% 100%",
-  };
-}
-
 function ReasoningTrigger({
   active,
   duration,
@@ -401,7 +372,6 @@ function ReasoningTrigger({
 }) {
   const durationText = duration ? ` (${duration}s)` : "";
   const viewportRef = useRef<HTMLSpanElement>(null);
-  const [overflowing, setOverflowing] = useState(false);
   // 思考耗时：显式 prop（历史快照）优先，否则取 Root 的本地计时。运行中不
   // 在标签里显示逐秒数字——每秒变化的文字会打断扫光节奏，也让人盯着读秒；
   // 结束后一次性出现「思考完成 · 持续 N 秒」（对齐成熟聊天端的文案分层）。
@@ -418,39 +388,17 @@ function ReasoningTrigger({
       : t("chat.message.thinkingDone");
 
   const summaryText = preview ?? "";
-  const hasPreview = active === true && Boolean(preview);
 
-  // 溢出检测 + 贴尾同步：内容增长时做一次测量/写入。
-  const syncSummaryViewport = useCallback(() => {
+  // 贴尾：内容增长后把单行视口推到末尾，让旧内容向左移、最新 token 始终可见。
+  // 只在布局阶段写一次（每次提交最多一次），不再逐 token 同步写 scrollLeft、
+  // 也不再按溢出状态切 mask——遮罩每次增长都要重新测量溢出，且 mask-image
+  // 在 Windows 高 DPI 下会让文字发虚、逐帧重绘时闪。现在溢出部分纯裁剪。
+  useLayoutEffect(() => {
     const viewport = viewportRef.current;
-    if (!viewport) return;
-    const next = isReasoningSummaryOverflowing(viewport);
-    // 连续同步更新时，函数 updater 即使返回旧值也可能留下待处理更新。
-    // 溢出状态未变就不 dispatch；只有遮罩实际切换时才更新 React state。
-    setOverflowing((previous) => (previous === next ? previous : next));
-    // 流式摘要超过可用宽度后，普通 overflow-hidden 会固定显示旧前缀，
-    // 最新 token 被裁在右侧。每次内容增长后把单行视口推到末尾，让旧内容向左移。
-    scrollReasoningSummaryToEnd(viewport);
-  }, []);
-
-  // 每来一个 token 只做一次测量 + 贴尾，不重建 observer。
-  useEffect(() => {
-    if (!summaryText) return;
-    syncSummaryViewport();
-  }, [summaryText, syncSummaryViewport]);
-
-  // 视口尺寸变化（触发器随内容变宽、窗口/面板 resize）：observer 只在预览
-  // 真正挂载时建一次，不跟 token 走（此前每个 token disconnect + new 一次）。
-  useEffect(() => {
-    if (!hasPreview) return;
-    const viewport = viewportRef.current;
-    if (!viewport) return;
-    syncSummaryViewport();
-    if (typeof ResizeObserver === "undefined") return;
-    const resizeObserver = new ResizeObserver(syncSummaryViewport);
-    resizeObserver.observe(viewport);
-    return () => resizeObserver.disconnect();
-  }, [hasPreview, syncSummaryViewport]);
+    if (!viewport || !summaryText) return;
+    const max = viewport.scrollWidth - viewport.clientWidth;
+    if (max > 0 && viewport.scrollLeft !== max) viewport.scrollLeft = max;
+  }, [summaryText]);
 
   return (
     <CollapsibleTrigger
@@ -483,8 +431,10 @@ function ReasoningTrigger({
           ref={viewportRef}
           aria-hidden
           data-slot="reasoning-trigger-preview"
-          className="aui-reasoning-trigger-preview group-data-panel-open/trigger:hidden pointer-events-none relative flex min-w-0 flex-1 select-none items-center overflow-x-auto overflow-y-hidden text-ui leading-none text-muted-foreground/85 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden max-h-(--text-ui--line-height)"
-          style={getReasoningSummaryMaskStyle(overflowing)}
+          // overflow-hidden（而不是 overflow-x-auto）：贴尾靠上面的 layout
+          // effect 写 scrollLeft，不需要滚动手势/滚动条；隐藏容器同样能被
+          // 程序化滚动，且不会因为悬停手势把预览拽走。
+          className="aui-reasoning-trigger-preview group-data-panel-open/trigger:hidden pointer-events-none relative flex min-w-0 flex-1 select-none items-center overflow-hidden text-ui leading-none text-muted-foreground/85 max-h-(--text-ui--line-height)"
         >
           {/* 换行滚动（QueuedSummaryContent 式队列滚动口径）：最后一行变化时
               旧文本上滚出、新文本下滚入，而不是逐 token 硬切闪变。contentKey
