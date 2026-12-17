@@ -18,7 +18,14 @@ import {
   useAuiState,
 } from "@assistant-ui/react";
 import { ArrowDownIcon, ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
-import { memo, useCallback, useEffect, useRef, type FC } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  type FC,
+} from "react";
 
 // Import other components
 import { ThreadWelcome } from "./thread-welcome";
@@ -68,9 +75,34 @@ import { useScrollAnchorMode } from "@/lib/settings/scroll-anchor-pref";
 
 // Startup exposes a loading placeholder thread; treat it as a new chat so
 // the composer mounts centered. Loads after startup keep the docked layout.
-export const isNewChatView = (s: AssistantState) =>
-  s.thread.messages.length === 0 &&
-  (!s.thread.isLoading || s.threads.isLoading);
+//
+// 「已经聊过」闩锁：按 mainThreadId 记，只增不清。发送首条消息时运行时会
+// 重建一次线程快照（消息列表瞬时读空）并触发会话列表 reload（threads.isLoading
+// 同时为真），只看快照会把这一刻判回「新对话」——空态布局（composer 居中 +
+// 墨底）重新挂上、下一帧再拆掉，观感就是输入框「先下来、弹回居中、又下来」。
+// 草稿会话的 id 是新的 __LOCALID_ 且在本会话内不变（只有刷新恢复的线程才与
+// 真实会话同 id），所以按 id 记既挡得住发送瞬间的空窗，点「新对话」拿到新
+// 草稿 id 时又会正常回到居中。
+const dockedThreads = new Set<string>();
+
+export const isNewChatView = (s: AssistantState) => {
+  const threadId = s.threads.mainThreadId ?? "";
+  if (s.thread.messages.length > 0) {
+    dockedThreads.add(threadId);
+    return false;
+  }
+  if (dockedThreads.has(threadId)) return false;
+  // 跑到一半的轮一律不是「新对话页」：用户在空态按下发送时，运行时先把
+  // draft 清空、消息要晚一拍才乐观上屏——只认消息就会让「居中 + 问候」
+  // 多活一帧，那一帧里输入卡因为清空草稿变矮、居中的整块跟着下移一小段，
+  // 观感是「先动一下、再往下滑」（2026-12 实测）。isRunning 和清空草稿
+  // 同一次提交，所以这里提前贴底，落座动画能从发送前的位置一气滑到底。
+  if (s.thread.isRunning) {
+    dockedThreads.add(threadId);
+    return false;
+  }
+  return !s.thread.isLoading || s.threads.isLoading;
+};
 
 // A switched thread that is still fetching its history: skeleton, not welcome.
 export const isHistoryLoadingView = (s: AssistantState) =>
@@ -78,6 +110,47 @@ export const isHistoryLoadingView = (s: AssistantState) =>
   s.thread.isLoading &&
   !s.thread.isDisabled &&
   !s.threads.isLoading;
+
+/**
+ * 新对话「落座」：空态（composer 居中、问候 + 推荐区在它周围）切到贴底
+ * （composer 落到 footer 末位、推荐区卸载）是一次纯布局切换——`justify-center`、
+ * `margin: auto`、`position: sticky` 都不可过渡，同一次提交也是硬跳。这里用
+ * FLIP 补上位移的连续性：提交前（渲染期，DOM 还是旧样式）记下位置，提交后在
+ * layout effect 里把新位置反向偏回去、再让 WAAPI 把 transform 归零——视觉上是
+ * 一段「滑到底」，布局仍是同一次提交完成，不会出现中间停一帧。
+ *
+ * 同时包进这次位移的还有那一刻冒出来的免责声明（视口外、压缩视口高度）：
+ * 量的是切换前后的真实位置差，所以这类同时发生的位移会被一起吸收进这段动画。
+ */
+function useDockFlip(empty: boolean) {
+  const ref = useRef<HTMLDivElement>(null);
+  const prevEmpty = useRef(empty);
+  const beforeTop = useRef<number | null>(null);
+  // 上一段动画：连续两次切换（发送后马上点新对话）时先收掉，免得两段 transform
+  // 抢同一个属性
+  const animRef = useRef<Animation | null>(null);
+  if (prevEmpty.current !== empty) {
+    prevEmpty.current = empty;
+    // 渲染期读旧 DOM 量切换前的位置（此刻新样式还没提交）
+    beforeTop.current = ref.current?.getBoundingClientRect().top ?? null;
+  }
+  useLayoutEffect(() => {
+    const before = beforeTop.current;
+    beforeTop.current = null;
+    const el = ref.current;
+    if (before === null || !el) return;
+    const dy = before - el.getBoundingClientRect().top;
+    // 切会话/重挂时量不到旧位置（null），差几像素也不必做成动画
+    if (Math.abs(dy) < 4) return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    animRef.current?.cancel();
+    animRef.current = el.animate(
+      [{ transform: `translateY(${dy}px)` }, { transform: "translateY(0)" }],
+      { duration: 280, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+    );
+  }, [empty]);
+  return ref;
+}
 
 const ThreadHistorySkeleton: FC = () => (
   <div
@@ -287,6 +360,8 @@ export const Thread = memo(function Thread({
   // 会话 id：消息窗口按它重置（切会话先只挂最近若干轮，见 message-window）
   const threadId = useAuiState((s) => s.threads.mainThreadId);
   const isEmpty = hideWelcome ? false : isNewChat;
+  // 新对话 → 贴底那一下的落座动画（FLIP，见 useDockFlip）
+  const composerDockRef = useDockFlip(isEmpty);
   // 空闲时预建热点语言的 Shiki 缓存，消掉流式中首个代码块的高亮停顿。
   // Shiki 模块本身也走空闲动态 import：不占首屏 chunk，等应用壳落定后再拉。
   useEffect(() => {
@@ -382,11 +457,12 @@ export const Thread = memo(function Thread({
           isEmpty && "justify-center",
         )}
       >
-        {hideWelcome ? null : (
-          <AuiIf condition={isNewChatView}>
-            <ThreadWelcome />
-          </AuiIf>
-        )}
+        {/* 欢迎页/推荐区都改用父层已算好的 isEmpty 卸载，不再各自 AuiIf 订阅
+            一次：推荐区挂在 composer **下方**，它的卸载只要比 isEmpty 晚一次
+            提交，贴底那一帧它就还占着位置——输入框先停在「离底还差一截」，
+            下一帧推荐区卸掉才落到底（2026-12 实测的「下来一点，然后再到底部」）。
+            同一个值 ⇒ 同一次提交，发送瞬间一步到位。 */}
+        {isEmpty ? <ThreadWelcome /> : null}
         <AuiIf condition={isHistoryLoadingView}>
           <ThreadHistorySkeleton />
         </AuiIf>
@@ -440,18 +516,20 @@ export const Thread = memo(function Thread({
           <RetryMarker />
           {/* 分享选择模式：composer 上方的全选/生成分享条（空闲时渲染 null） */}
           <ShareSelectionToolbar />
-          <ComposerSlot empty={isEmpty} />
-          {hideWelcome ? null : (
-            <AuiIf condition={isNewChatView}>
-              {/* 推荐常驻（不随 composer 为空/非空起落）：它是"接下来还能做什么"的
-                  入口，填入提示词后仍要能换个案例；离开新对话页时整块让位 */}
-              {/* 占位高度不再由这里兜底：推荐区自身恒定占位（分类行 + 列表满高），
-                  点选/收起不会改变这块的高度 */}
-              <div className="aui-thread-welcome-suggestions-shell">
-                <ThreadSuggestions />
-              </div>
-            </AuiIf>
-          )}
+          {/* 空态的输入卡外面多一层量尺（落座动画用，见 useDockFlip）：布局
+              上只是一个满宽块，footer 的 gap-4 间距不变 */}
+          <div ref={composerDockRef} className="w-full">
+            <ComposerSlot empty={isEmpty} />
+          </div>
+          {isEmpty ? (
+            // 推荐常驻（不随 composer 为空/非空起落）：它是"接下来还能做什么"的
+            // 入口，填入提示词后仍要能换个案例；离开新对话页时整块让位
+            // 占位高度不再由这里兜底：推荐区自身恒定占位（分类行 + 列表满高），
+            // 点选/收起不会改变这块的高度
+            <div className="aui-thread-welcome-suggestions-shell">
+              <ThreadSuggestions />
+            </div>
+          ) : null}
           {/* AI 生成内容免责声明已移出视口（见下方 </ThreadViewport> 之后）：
               它原来挂在 sticky footer 里，footer 透明，消息滚过去会从输入卡
               下沿和声明行之间透出来；铺底色又会在壁纸/主题下切出色块。
