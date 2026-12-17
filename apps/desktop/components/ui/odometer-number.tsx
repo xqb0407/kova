@@ -22,6 +22,7 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
   memo,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type FC,
@@ -144,6 +145,51 @@ export const OdometerNumber = memo(function OdometerNumber({
           })}
         </AnimatePresence>
       </span>
+    </span>
+  );
+});
+
+/** 把文案切成「静态文字 / 数字段」：数字段交给里程表数字滚动，单位词、标点、
+ *  语序原样保留（「已工作 1 分 3 秒」里只有 1 和 3 会滚）。
+ *  前导零的段（"03"）不参与滚动：按数值渲染会丢掉零，宁可不动也不改字面。 */
+export function splitOdometerSegments(
+  text: string,
+): Array<{ text: string; value?: number }> {
+  const segments: Array<{ text: string; value?: number }> = [];
+  let cursor = 0;
+  for (const match of text.matchAll(/\d+/g)) {
+    const start = match.index ?? 0;
+    if (start > cursor) segments.push({ text: text.slice(cursor, start) });
+    const run = match[0];
+    segments.push(
+      /^0\d/.test(run) ? { text: run } : { text: run, value: Number(run) },
+    );
+    cursor = start + run.length;
+  }
+  if (cursor < text.length) segments.push({ text: text.slice(cursor) });
+  return segments;
+}
+
+/** 任意文案的里程表版本：里面的数字段按位滚动，其余字符原样输出。
+ *  用在耗时（「工作中 12 秒」「已工作 1 分 3 秒」「持续 8 秒」）和数量
+ *  （「3 条结果」）这类文案里——文案仍由 i18n 拼，滚动只发生在数字上。 */
+export const OdometerText = memo(function OdometerText({
+  text,
+  className,
+}: {
+  text: string;
+  className?: string;
+}) {
+  const segments = useMemo(() => splitOdometerSegments(text), [text]);
+  return (
+    <span className={className}>
+      {segments.map((segment, index) =>
+        segment.value === undefined ? (
+          segment.text
+        ) : (
+          <OdometerNumber key={index} value={segment.value} />
+        ),
+      )}
     </span>
   );
 });
