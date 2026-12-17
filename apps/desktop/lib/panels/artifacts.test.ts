@@ -98,18 +98,37 @@ describe("turnEditsToArtifactCandidates", () => {
     const candidates = turnEditsToArtifactCandidates({
       edits: [
         turnEdit({ rel: "index.html", status: "added", additions: 30 }),
-        turnEdit({ rel: "tsconfig.json", status: "modified", additions: 1, deletions: 2 }),
+        turnEdit({ rel: "report.md", status: "modified", additions: 1, deletions: 2 }),
       ],
       cwd: CWD,
       orderBase: 0,
     });
-    expect(candidates.map((c) => c.path)).toEqual(["tsconfig.json", "index.html"]);
+    expect(candidates.map((c) => c.path)).toEqual(["report.md", "index.html"]);
     expect(candidates.map((c) => c.source)).toEqual(["edit", "write"]);
     expect(candidates[0]?.added).toBe(1);
     expect(candidates[0]?.removed).toBe(2);
-    expect(candidates[0]?.absPath).toBe("/workspace/tsconfig.json");
-    expect(candidates[0]?.relPath).toBe("tsconfig.json");
+    expect(candidates[0]?.absPath).toBe("/workspace/report.md");
+    expect(candidates[0]?.relPath).toBe("report.md");
     expect(candidates.every((c) => c.touched)).toBe(true);
+  });
+
+  test("源码文件与工程配置清单不进产物（只保留交付物）", () => {
+    const candidates = turnEditsToArtifactCandidates({
+      edits: [
+        turnEdit({ rel: "src/pages/LayerPanel.jsx", status: "modified" }),
+        turnEdit({ rel: "src/utils/helper.ts", status: "modified" }),
+        turnEdit({ rel: "tsconfig.json", status: "modified" }),
+        turnEdit({ rel: "package.json", status: "modified" }),
+        turnEdit({ rel: "README.md", status: "modified" }),
+        turnEdit({ rel: "index.html", status: "added" }),
+      ],
+      cwd: CWD,
+      orderBase: 0,
+    });
+    expect(candidates.map((c) => c.path).sort()).toEqual([
+      "README.md",
+      "index.html",
+    ]);
   });
 
   test("附加根文件：路径用绝对形态，工作区外 relPath 为 null", () => {

@@ -230,8 +230,11 @@ export function useThreadArtifacts(
         toolCallIdByAbsPath,
         limit: 60,
       });
-      // 所有权清单漏掉的路径（如纯子代理写入）用消息流候选补位
-      return mergeArtifactCandidates([...ownership, ...legacyCandidates], 60);
+      // 所有权清单漏掉的交付物（如纯子代理写入）用消息流候选补位；
+      // 清单里的源码/配置改动已被过滤，只剩交付物
+      if (ownership.length > 0) {
+        return mergeArtifactCandidates([...ownership, ...legacyCandidates], 60);
+      }
     }
     return mergeArtifactCandidates(legacyCandidates, 60);
   }, [cwd, waiting, turnId, byTurn, editsSettled, legacyCandidates, toolCallIdByAbsPath]);

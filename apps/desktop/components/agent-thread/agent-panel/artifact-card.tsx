@@ -616,14 +616,17 @@ export const MessageArtifacts: FC = () => {
   const candidates = useMemo(() => {
     if (!parts || !cwd) return [];
     if (turnId && editsSettled && turnEdits && turnEdits.length > 0) {
-      return turnEditsToArtifactCandidates({
+      // 所有权清单里没有交付物（如本轮只改源码）时落到降级路径——子代理
+      // 写出的交付物可能不在主根所有权清单里
+      const ownership = turnEditsToArtifactCandidates({
         edits: turnEdits,
         cwd,
         orderBase: 0,
         toolCallIdByAbsPath,
       });
+      if (ownership.length > 0) return ownership;
     }
-    // 降级：v1 条目 / 无条目 / 清单为空 / 查询失败 → 消息流推导。
+    // 降级：v1 条目 / 无条目 / 清单为空 / 查询失败 / 清单无交付物 → 消息流推导。
     // 检查点 diff 是工作区级别的「这段时间变过什么」，不属于本会话产物：
     // 共享工作区里会把别的会话文件算进来（bash/脚本产物改在检查点卡展示）。
     return mergeArtifactCandidates(
