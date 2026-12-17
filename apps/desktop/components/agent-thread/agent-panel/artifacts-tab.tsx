@@ -50,7 +50,7 @@ export const ArtifactsTab: FC = () => {
     return (
       <TabEmpty
         icon={PackageIcon}
-        text="最近一轮 agent 改动的文件会列在这里，随时重新打开"
+        text="最近一轮产出的交付文件会列在这里，随时重新打开"
       />
     );
   }

@@ -23,8 +23,12 @@ import type { FsStatEntry } from "@/lib/workspace/fs";
  *
  * 消息流推导（{@link collectTurnArtifactCandidates}）降级保留：老会话没有 v2
  * 检查点条目、或所有权清单为空时兜底。它只认本会话自己的写入证据
- * （write/edit/Task 子代理路径），**不挑扩展名**——产物卡语义是「本轮改动了
- * 哪些文件」（对齐参考实现），交付物语义由打开方式（openModeFor）承载。
+ * （write/edit/Task 子代理路径）。
+ *
+ * 两条路径都只收**交付物**（{@link isArtifactDeliverable}：文档/网页/图片/
+ * 数据/办公/媒体，排除工程配置清单与普通源码文件）——产物卡/页签是「本轮
+ * 产出的交付文件」入口；源码改动（.ts/.jsx/.css…）属于「本轮改动」，由检查
+ * 点卡展示（含逐文件回滚/审查），两边不重复。
  * 正文引用 + mtime 启发式已随所有权层接入而移除：正文没有工具级归属，
  * 「120s 内被同工作区其它会话写入就误认」是误报的历史根源。
  *
@@ -133,9 +137,31 @@ export function extOf(path: string): string {
   return base.slice(dot + 1).toLowerCase();
 }
 
-/** 是否交付物（文本 + 办公/PDF/图片/媒体）；产物卡/页签不再用它过滤 */
+/** 是否交付物（文本 + 办公/PDF/图片/媒体） */
 export function isDeliverable(path: string): boolean {
   return DELIVERABLE_EXT.has(extOf(path));
+}
+
+/** 工程脚手架/工具配置：json 虽在交付物类型里，但这些是项目配置不是产物，也不是源码改动 */
+const PROJECT_CONFIG_BASENAMES = new Set([
+  "package.json",
+  "package-lock.json",
+  "npm-shrinkwrap.json",
+  "tsconfig.json",
+  "jsconfig.json",
+]);
+
+/** 产物（交付物）判定：交付物类型且非工程配置清单。普通源码文件（.ts/.tsx/.jsx/
+ *  .css…）只算「本轮改动」进检查点卡，不进产物卡——否则改一行代码就多出一张
+ *  产物卡，和检查点卡同一文件重复展示。 */
+export function isArtifactDeliverable(path: string): boolean {
+  if (!isDeliverable(path)) return false;
+  const base =
+    path.replace(/\\/g, "/").split("/").pop()?.toLowerCase() ?? "";
+  if (base.startsWith(".")) return false;
+  if (PROJECT_CONFIG_BASENAMES.has(base)) return false;
+  // tsconfig.app.json / tsconfig.node.json 这类拆分配置
+  return !/^tsconfig\.[^/]+\.json$/.test(base);
 }
 
 /**
@@ -345,6 +371,9 @@ export function turnEditsToArtifactCandidates(input: {
 }): ArtifactCandidate[] {
   const candidates: ArtifactCandidate[] = [];
   input.edits.forEach((edit, index) => {
+    // 只收交付物：源码文件（.jsx/.ts/.css…）的修改属于「本轮改动」，
+    // 由检查点卡展示；进产物卡会和检查点卡同一文件重复两张。
+    if (!isArtifactDeliverable(edit.rel)) return;
     const absPath = toAbsolutePath(edit.root, edit.rel);
     const path = edit.primary ? edit.rel : absPath;
     const toolCallId = input.toolCallIdByAbsPath?.get(absPath);
@@ -451,7 +480,7 @@ export function collectTurnArtifactCandidates(
           const failedText = resultText(part.result) ?? "";
           if (!FAILED_RE.test(failedText)) {
             const pair = fileChangePair(part.toolName, part.args);
-            if (pair) {
+            if (pair && isArtifactDeliverable(pair.path)) {
               candidates.push(
                 makeCandidate({
                   path: pair.path,
@@ -471,6 +500,7 @@ export function collectTurnArtifactCandidates(
       } else if (part.toolName === "Task" && input.subagentPaths) {
         const paths = input.subagentPaths.get(part.toolCallId) ?? [];
         paths.forEach((path, index) => {
+          if (!isArtifactDeliverable(path)) return;
           candidates.push(
             makeCandidate({
               path,
