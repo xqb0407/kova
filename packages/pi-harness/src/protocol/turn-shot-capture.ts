@@ -1,5 +1,5 @@
 /**
- * 浏览器轮尾截图采集（External browser_turn_end 同型）：本轮用过 browser_* 工具
+ * 浏览器轮尾截图采集本轮用过 browser_* 工具
  * 的轮次，在 agent_end 对该会话当前激活标签补一张「最终状态」截图。
  *
  * - 触发判定在 stream.ts（tool_execution_start 打标），本模块只做采集：
