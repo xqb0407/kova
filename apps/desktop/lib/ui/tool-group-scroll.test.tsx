@@ -34,6 +34,9 @@ describe("ToolGroupContent", () => {
     // 左侧引导线画在滚动容器上：线要贯穿可见的那一段，画在行容器上会
     // 跟着内容滚走后半段缺一截。
     expect(html).toContain("border-s");
+    // 引导线往里挂一档（8px）：贴着消息列左缘时它读起来像消息面板的分隔线，
+    // 挂进去才是「组头下面的子树」。用逻辑属性 ms-*，RTL 下跟着 border-s 翻。
+    expect(html).toContain("group-data-[variant=ghost]/tool-group-root:ms-1");
     // 行容器独立：缩进与行距在行容器上，不在滚动容器上。
     expect(html).toContain("ps-3");
   });
