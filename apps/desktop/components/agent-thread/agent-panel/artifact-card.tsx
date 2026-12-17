@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import {
   ARTIFACT_CANDIDATE_LIMIT,
+  checkpointDeliverableCandidates,
   collectTurnArtifactCandidates,
   formatBytes,
   mergeArtifactCandidates,
@@ -613,27 +614,57 @@ export const MessageArtifacts: FC = () => {
     [parts, cwd],
   );
   const turnEdits = turnId ? editsByTurn.get(turnId) : undefined;
+  // 交付物不一定经 write/edit：git 仓库里由 bash 脚本/插件直接写盘的 PDF/图片
+  // 只会出现在检查点条目的「未归属工作区改动」清单（shared 轮恒为空，安全）
+  const checkpointDeliverables = useMemo(() => {
+    const paths = checkpointEntry?.unattributedPaths;
+    if (!paths || paths.length === 0) return [];
+    const base = checkpointEntry?.cwd || cwd;
+    if (!base) return [];
+    return checkpointDeliverableCandidates({
+      unattributedPaths: paths,
+      cwd: base,
+      orderBase: 0,
+    });
+  }, [checkpointEntry, cwd]);
   const candidates = useMemo(() => {
     if (!parts || !cwd) return [];
-    if (turnId && editsSettled && turnEdits && turnEdits.length > 0) {
-      // 所有权清单里没有交付物（如本轮只改源码）时落到降级路径——子代理
-      // 写出的交付物可能不在主根所有权清单里
-      const ownership = turnEditsToArtifactCandidates({
-        edits: turnEdits,
-        cwd,
-        orderBase: 0,
-        toolCallIdByAbsPath,
-      });
-      if (ownership.length > 0) return ownership;
+    const ownership =
+      turnId && editsSettled && turnEdits && turnEdits.length > 0
+        ? turnEditsToArtifactCandidates({
+            edits: turnEdits,
+            cwd,
+            orderBase: 0,
+            toolCallIdByAbsPath,
+          })
+        : [];
+    if (ownership.length > 0) {
+      return mergeArtifactCandidates(
+        [...ownership, ...checkpointDeliverables],
+        ARTIFACT_CANDIDATE_LIMIT,
+      );
     }
     // 降级：v1 条目 / 无条目 / 清单为空 / 查询失败 / 清单无交付物 → 消息流推导。
-    // 检查点 diff 是工作区级别的「这段时间变过什么」，不属于本会话产物：
-    // 共享工作区里会把别的会话文件算进来（bash/脚本产物改在检查点卡展示）。
-    return mergeArtifactCandidates(
-      collectTurnArtifactCandidates({ parts, cwd, subagentPaths }),
-      ARTIFACT_CANDIDATE_LIMIT,
-    );
-  }, [parts, cwd, turnId, editsSettled, turnEdits, toolCallIdByAbsPath, subagentPaths]);
+    // 检查点整仓 diff 只认「未归属工作区改动」里的交付物（上文），不整份当
+    // 产物——共享工作区里会把别的会话文件算进来。
+    const legacy = collectTurnArtifactCandidates({ parts, cwd, subagentPaths });
+    if (checkpointDeliverables.length > 0) {
+      return mergeArtifactCandidates(
+        [...checkpointDeliverables, ...legacy],
+        ARTIFACT_CANDIDATE_LIMIT,
+      );
+    }
+    return mergeArtifactCandidates(legacy, ARTIFACT_CANDIDATE_LIMIT);
+  }, [
+    parts,
+    cwd,
+    turnId,
+    editsSettled,
+    turnEdits,
+    toolCallIdByAbsPath,
+    subagentPaths,
+    checkpointDeliverables,
+  ]);
   const { artifacts, settled: statSettled } = useResolvedArtifacts(candidates, cwd);
   // 所有权清单在途时先不渲染：先闪消息流清单再被替换比晚一拍出现更糟
   // （与 stat 收口「settled 前不渲染」同一约定）
