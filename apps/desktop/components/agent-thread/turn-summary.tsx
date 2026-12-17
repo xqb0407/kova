@@ -19,6 +19,7 @@ import { useScrollLock } from "@/hooks/use-scroll-lock";
 import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
 import {
   getTurnIndex,
+  hasProcessContent,
   isModelChangeOnlyMessage,
   messageIndexById,
   packTurnSlot,
@@ -66,10 +67,14 @@ const VIEWPORT_SELECTOR = '[data-slot="aui_thread-viewport"]';
  * 24px，与不加包裹时完全一致），展开时行与过程之间视觉仍是 24px——两端都
  * 不跳；若把 padding 放 root 上，收起后会多出 24px 空档。
  */
-const TurnProcess: FC<{ collapsed: boolean; children: ReactNode }> = ({
-  collapsed,
-  children,
-}) => {
+const TurnProcess: FC<{
+  collapsed: boolean;
+  /** 入场（展开态）动画：流式期间关掉——面板此时是首次挂载且 collapsed 恒
+   *  false，`data-open` 的入场关键帧会在挂载那一帧把面板从 0 高度拉出来，
+   *  每轮开头都白抖一下。收起动画（轮末那一次）不受影响。 */
+  animateOpen?: boolean;
+  children: ReactNode;
+}> = ({ collapsed, animateOpen = true, children }) => {
   const rootRef = useRef<HTMLDivElement>(null);
   const lockScroll = useScrollLock(rootRef, PROCESS_ANIMATION_MS, "轮次摘要");
   const prevCollapsed = useRef(collapsed);
@@ -93,7 +98,7 @@ const TurnProcess: FC<{ collapsed: boolean; children: ReactNode }> = ({
           PROCESS_EASE,
           "motion-reduce:animate-none",
           "data-closed:animate-collapsible-up",
-          "data-open:animate-collapsible-down",
+          animateOpen && "data-open:animate-collapsible-down",
           "data-closed:fill-mode-forwards",
           "data-closed:pointer-events-none",
           "[--tw-duration:var(--animation-duration)]",
@@ -110,17 +115,19 @@ const TurnProcess: FC<{ collapsed: boolean; children: ReactNode }> = ({
             "transform-gpu",
             PROCESS_EASE,
             "motion-reduce:animate-none",
-            // 内层位移 + 淡入淡出 + 极轻 blur，与轮结束后摘要行的观感保持一致
-            "group-data-open/collapsible-content:animate-in",
             "group-data-closed/collapsible-content:animate-out",
-            "group-data-open/collapsible-content:fade-in-0",
             "group-data-closed/collapsible-content:fade-out-0",
-            "group-data-open/collapsible-content:slide-in-from-top-2",
             "group-data-closed/collapsible-content:slide-out-to-top-2",
-            "group-data-open/collapsible-content:blur-in-[2px]",
             "group-data-closed/collapsible-content:blur-out-[2px]",
-            "group-data-open/collapsible-content:animation-duration-(--animation-duration)",
             "group-data-closed/collapsible-content:animation-duration-(--animation-duration)",
+            // 内层位移 + 淡入淡出 + 极轻 blur，与轮结束后摘要行的观感保持一致
+            animateOpen && [
+              "group-data-open/collapsible-content:animate-in",
+              "group-data-open/collapsible-content:fade-in-0",
+              "group-data-open/collapsible-content:slide-in-from-top-2",
+              "group-data-open/collapsible-content:blur-in-[2px]",
+              "group-data-open/collapsible-content:animation-duration-(--animation-duration)",
+            ],
           )}
         >
           {children}
@@ -154,9 +161,17 @@ export const TurnSlot: FC<{
   const threadRunning = useAuiState((s) => s.thread.isRunning);
   const slot = useMemo(() => parseTurnSlot(packed), [packed]);
   const scopedKey = slot ? scopedTurnKey(threadId, slot.turnKey) : "";
+  // 本条消息里有没有过程零件（工具/思考/分隔线等）：没有就不套过程面板
+  const hasProcess = useAuiState((s) => hasProcessContent(s.message.content));
+  // 轮内还在跑（末轮的空窗靠线程级 isRunning 兜住）：过程面强制展开，与
+  // forced 分支同口径——跑的过程中过程内容必须看得见
+  const streamingTurn = slot
+    ? slot.turnRunning || (slot.isLastTurn && threadRunning)
+    : false;
   // 默认收起（对齐 dsh-message-fold / Codex）：收的是"已经结束的中间步骤"，
   // 不是正在跑的那一步——跑的过程中旧步骤收起成一行，当前这条照常实时渲染
-  // （见下面的拆分条件：流式中的轮末整条渲染，正在跑的工具行看得见）。
+  // （见下方的拆分条件：流式中的轮末走 split 但过程面强制展开，正在跑的工具
+  // 行看得见）。
   // 用户的显式开合优先，自动策略不翻回去。
   const collapsed = useTurnCollapsed(scopedKey, false);
   // 分支顺序是行为的一部分（锁在 resolveTurnSlotPresentation 的单测里）
@@ -171,8 +186,8 @@ export const TurnSlot: FC<{
     return message ? isModelChangeOnlyMessage(message) : false;
   });
   // 同轮相邻 assistant 块：前一条也是 assistant 时说明这是过程续块。它不吃
-  // 消息组的 24px 间距——正在流式的轮末走 full 分支、没有 TurnProcess 的
-  // -mt-6 抵消，工具行与紧随的思考块之间会空出 24px（2026-12 实测反馈）。
+  // 消息组的 24px 间距——整条渲染（编辑态等）没有 TurnProcess 的 -mt-6 抵消，
+  // 工具行与紧随的思考块之间会空出 24px（2026-12 实测反馈）。
   // 用户气泡后的首条回复前一条是 user，保持正常间距。
   const followsAssistant = useAuiState((s) => {
     const idx = messageIndexById(s.thread.messages, messageId);
@@ -183,11 +198,12 @@ export const TurnSlot: FC<{
     if (isEditing && scopedKey) expandTurn(scopedKey);
   }, [isEditing, scopedKey]);
 
-  // 轮末自动拆分（full → split）在一次提交里把整轮过程收起，并换掉答案面的
-  // 节点（markdown 重新解析）：内容在阅读位置上方变矮一截。聊天视口关掉了
-  // 原生 scroll anchoring（globals.css），贴底时浏览器会把 scrollTop 夹到新
-  // 上限、底部天然不动；但在上面读历史时没人补偿，正在读的文字会被整段推
-  // 下去——观感就是"塌一下再贴回"。这里按内容高度差补一次 scrollTop。
+  // 呈现面切换（full → split）会在一次提交里换掉答案面的节点：内容在阅读位置
+  // 上方变矮一截。轮末已经不再走这条切换（流式期间就是 split，见下），剩下的
+  // 是编辑态：编辑中整条渲染、退出编辑切回两面，同样会把内容顶走。聊天视口
+  // 关掉了原生 scroll anchoring（globals.css），贴底时浏览器会把 scrollTop 夹
+  // 到新上限、底部天然不动；但在上面读历史时没人补偿，正在读的文字会被整段
+  // 推下去——观感就是"塌一下再贴回"。这里按内容高度差补一次 scrollTop。
   // 切换前的读数只能在提交前取：等 layout effect 跑起来，DOM 已经是新面了。
   const prevPresentationRef = useRef(presentation);
   const preSwitchViewportRef = useRef<{ top: number; height: number } | null>(
@@ -235,8 +251,10 @@ export const TurnSlot: FC<{
   // 可见）」。最后一条消息里夹带的工具调用/思考归过程面，收起后不再漏在外面；
   // process 面与 answer 面在两种状态下位置都不变（只是面板开合），开合平滑、
   // 正文不会重挂。中断轮不参与"最新轮保持展开"（流已结束，可安全拆分）。
-  // 轮末：「已结束的」才拆成 过程（可收起）+ 正文；还在流式的整条渲染
-  // （正文与工具的交错不重排，正在跑的工具行也看得见）
+  // 流式中的轮末同样是这两面（过程面强制展开）：轮结束时只换面板开合，答案面
+  // 原地不动——不重解析 markdown、不重建操作栏/产物卡，长回答在轮末不再
+  // 「塌一下 + 重解析」。正文与工具的交错由切分保持：流式中关掉兜底（见
+  // collectProcessTexts 注释），过程叙述始终留在过程面、排在工具行之前。
   // isAnswerTail：空闲/手动压缩在轮末留下一列独立的分隔线消息，轮末身份归
   // 分隔线，但答案面同样要拆出来——否则答案成了轮中消息，收起后连带消失
   // dividerOnly：纯分隔线消息没有答案面，不进拆分（空 answer 面会多留一个
@@ -244,17 +262,25 @@ export const TurnSlot: FC<{
   if (presentation === "split") {
     return (
       <>
-        <TurnProcess collapsed={collapsed}>
-          <AssistantMessage variant="process" />
-        </TurnProcess>
+        {/* 没有过程零件的轮（纯文本回答）不套空面板：面板内层带 8px 内边距，
+            收起后随内容消失，会让最常见的一问一答在轮末白抖一下。答案面在
+            两个分支里都是同一个子位置，hasProcess 翻转不会让它重挂。 */}
+        {hasProcess && (
+          <TurnProcess
+            collapsed={streamingTurn ? false : collapsed}
+            animateOpen={!streamingTurn}
+          >
+            <AssistantMessage variant="process" />
+          </TurnProcess>
+        )}
         <AssistantMessage variant="answer" />
       </>
     );
   }
-  // 整条渲染：流式中的轮末（正文与工具交错不重排）。纯分隔线消息在压缩进行中
-  // 也走这里——它此刻就是最新一条，横幅（正在压缩上下文… → 已压缩）是这一段
-  // 唯一的进度反馈，静默几十秒的摘要生成没有提示会像卡死；判定同 TurnWorkSummary
-  // （轮内流状态为空窗，末轮要看线程级 isRunning）
+  // 整条渲染：编辑中 / 并入续段轮首 / 压缩进行中的纯分隔线消息。后者此刻
+  // 就是最新一条，横幅（正在压缩上下文… → 已压缩）是这一段唯一的进度反馈，
+  // 静默几十秒的摘要生成没有提示会像卡死；判定同 TurnWorkSummary（轮内流
+  // 状态为空窗，末轮要看线程级 isRunning）
   if (presentation === "full") {
     // 过程续块压掉消息组间距；pt-2 与 TurnProcess 内层同款，块间视觉距离
     // 稳定在 8px（而不是 24px）。首条回复不加，保留用户气泡后的呼吸感；

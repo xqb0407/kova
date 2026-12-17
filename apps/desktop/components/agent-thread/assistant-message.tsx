@@ -50,6 +50,7 @@ import {
 } from "./truncation-marker";
 import {
   collectProcessTexts,
+  hasProcessContent,
   isTurnEndMessage,
   packTurnSlot,
   parseTurnSlot,
@@ -522,9 +523,21 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
   );
   // 折叠面切分（full 面不过滤）：更早步骤的过程叙述归过程面，答案面只留
   // 最后一次动手之后的正文。见 collectProcessTexts 的注释。
+  // 流式中关掉兜底：轮末从流式第一帧起就有 process/answer 两面（答案面排在
+  // 过程面之后），兜底会把最后一段叙述判成回答、让它从工具行上方跳到下方。
   const processTexts = useMemo(
-    () => (variant === "full" ? null : collectProcessTexts(msgParts)),
-    [variant, msgParts],
+    () =>
+      variant === "full"
+        ? null
+        : collectProcessTexts(msgParts, { fallback: !selfRunning }),
+    [variant, msgParts, selfRunning],
+  );
+  // 本条消息有没有过程零件（工具/思考/分隔线）：轮末拆分时答案面要靠它决定
+  // 运行指示器归谁——过程面在场就由过程面画（工具行下方），过程面不在
+  // （纯连接阶段 parts 还是空的、纯文本回答）时答案面是唯一挂着的面。
+  const hasProcessParts = useMemo(
+    () => hasProcessContent(msgParts),
+    [msgParts],
   );
   // 分组函数提成稳定身份：库侧把它的身份作为组树 useMemo 的依赖，内联箭头
   // 每帧换新 ⇒ 每次重渲都要重建整棵分组树（见 PartGroupBy 注释）。
@@ -607,8 +620,20 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
           // 把注册的数据 UI（compaction 横幅 / 工具成图）又渲染回来——两个面
           // 就各出现一份。这里要的是「这一面确实不画」
           if (onlyProcess && onAnswerSide && !foldedText) return <></>;
-          // answer 面只保留回答正文与错误占位；工具/思考/成图/其他 data 归过程面
-          if (onlyAnswer && (!onAnswerSide || foldedText)) return <></>;
+          // answer 面只保留回答正文与错误占位；工具/思考/成图/其他 data 归过程面。
+          // 例外是运行指示器（GroupedParts 注入的合成 part，点阵 + 文案）：它
+          // 要落在「消息可见的末尾」那一面——有过程零件时归过程面（工具行下方，
+          // 与流式里的活动位置一致），没有过程零件时归答案面。纯连接阶段一条
+          // part 都还没有，过程面根本不挂，不放行就等于整轮开头什么都不动
+          // （2026-12 实测：轮末拆分后「连接中」的点阵消失）。
+          const answerSideIndicator =
+            part.type === "indicator" && onlyAnswer && !hasProcessParts;
+          if (
+            onlyAnswer &&
+            !answerSideIndicator &&
+            (!onAnswerSide || foldedText)
+          )
+            return <></>;
           // 空白正文（工具间隙的 "\n\n"）不画：它归在 group-work 里只为不断段，
           // 本身渲染不出内容，留着只会在块内多一行空行 / 多一个 flex 间距。
           if (part.type === "text" && !(part.text ?? "").trim()) return <></>;
