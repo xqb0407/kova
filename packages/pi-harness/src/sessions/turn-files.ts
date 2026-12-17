@@ -19,6 +19,9 @@ export type WorkspaceIndex = Map<string, WorkspaceFileEntry>;
 /** 扫描跳过目录：依赖/缓存/版本库/虚拟环境等噪音，不是交付物来源 */
 const SKIP_DIRS = new Set([
   ".git",
+  // Kova 工作区内部状态/配置目录（.kova/plan/runtime.json、plans、memory…），
+  // 不是用户交付物；不扫也不上报
+  ".kova",
   "node_modules",
   ".next",
   ".nuxt",
