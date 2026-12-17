@@ -8,6 +8,7 @@ import {
   finalizeArtifactCandidates,
   mergeArtifactCandidates,
   turnEditsToArtifactCandidates,
+  turnFilesToArtifactCandidates,
   writeEditToolCallIdsByPath,
   type ArtifactCandidate,
   type MessageArtifact,
@@ -20,6 +21,7 @@ import {
 } from "@/lib/subagent/subagent-runs";
 import { useMainSessionId } from "@/lib/pi/pi-interaction-session";
 import { checkpointEntryKey, useRunCheckpoints } from "@/lib/pi/pi-checkpoints";
+import { useTurnFiles } from "@/lib/pi/pi-turn-files";
 import { useTurnEdits } from "@/lib/pi/pi-edits";
 import { getLiveTurnId } from "@/lib/pi/pi-runtime/pi-client-base";
 
@@ -232,10 +234,33 @@ export function useThreadArtifacts(
     });
   }, [checkpointEntry, cwd]);
 
+  // 非 git 工作区轮文件增量（data-turnFiles）：脚本/插件写盘的交付物兜底；
+  // 同锚点优先（跨刷新可配对），其次按最新一轮 turnId（检查点条目 / 活跃轮）
+  const turnFilesMap = useTurnFiles(threadId ?? undefined);
+  const turnFileEntry = useMemo(() => {
+    if (turnFilesMap.size === 0 || !lastTurn) return undefined;
+    if (lastTurn.anchorUserId) {
+      for (const entry of turnFilesMap.values()) {
+        if (entry.anchorMessageId === lastTurn.anchorUserId) return entry;
+      }
+    }
+    return turnId ? turnFilesMap.get(turnId) : undefined;
+  }, [turnFilesMap, lastTurn, turnId]);
+  const turnFileDeliverables = useMemo(() => {
+    const paths = turnFileEntry?.paths;
+    if (!paths || paths.length === 0 || !cwd) return [];
+    return turnFilesToArtifactCandidates({
+      paths,
+      cwd,
+      orderBase: 0,
+    });
+  }, [turnFileEntry, cwd]);
+
   const waiting = turnId !== null && !editsSettled;
   const candidates = useMemo(() => {
     if (!cwd || waiting) return [];
     const turnEdits = turnId ? byTurn.get(turnId) : undefined;
+    const external = [...checkpointDeliverables, ...turnFileDeliverables];
     if (turnId && editsSettled && turnEdits && turnEdits.length > 0) {
       const ownership = turnEditsToArtifactCandidates({
         edits: turnEdits,
@@ -248,16 +273,13 @@ export function useThreadArtifacts(
       // 清单里的源码/配置改动已被过滤，只剩交付物
       if (ownership.length > 0) {
         return mergeArtifactCandidates(
-          [...ownership, ...checkpointDeliverables, ...legacyCandidates],
+          [...ownership, ...external, ...legacyCandidates],
           60,
         );
       }
     }
-    if (checkpointDeliverables.length > 0) {
-      return mergeArtifactCandidates(
-        [...checkpointDeliverables, ...legacyCandidates],
-        60,
-      );
+    if (external.length > 0) {
+      return mergeArtifactCandidates([...external, ...legacyCandidates], 60);
     }
     return mergeArtifactCandidates(legacyCandidates, 60);
   }, [
@@ -269,6 +291,7 @@ export function useThreadArtifacts(
     legacyCandidates,
     toolCallIdByAbsPath,
     checkpointDeliverables,
+    turnFileDeliverables,
   ]);
 
   const resolved = useResolvedArtifacts(candidates, cwd, { visibleLimit: 60 });

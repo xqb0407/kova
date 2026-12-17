@@ -6,6 +6,7 @@ import {
   mergeArtifactCandidates,
   toFileUrl,
   turnEditsToArtifactCandidates,
+  turnFilesToArtifactCandidates,
   writeEditToolCallIdsByPath,
   type ArtifactCandidate,
   type TurnEditFile,
@@ -177,6 +178,31 @@ describe("checkpointDeliverableCandidates（检查点未归属交付物）", () 
       "pages/index.html",
     ]);
     expect(candidates.every((c) => c.source === "checkpoint")).toBe(true);
+    expect(candidates.find((c) => c.path === "out/report.pdf")?.absPath).toBe(
+      "/workspace/out/report.pdf",
+    );
+  });
+});
+
+describe("turnFilesToArtifactCandidates（非 git 轮文件增量）", () => {
+  test("只收交付物；绝对路径与越界路径丢弃；source 为 turnFiles", () => {
+    const candidates = turnFilesToArtifactCandidates({
+      paths: [
+        "out/report.pdf",
+        "assets/cover.png",
+        "src/App.jsx",
+        "tsconfig.json",
+        "/tmp/escape.pdf",
+        "../outside.pdf",
+      ],
+      cwd: CWD,
+      orderBase: 0,
+    });
+    expect(candidates.map((c) => c.path).sort()).toEqual([
+      "assets/cover.png",
+      "out/report.pdf",
+    ]);
+    expect(candidates.every((c) => c.source === "turnFiles")).toBe(true);
     expect(candidates.find((c) => c.path === "out/report.pdf")?.absPath).toBe(
       "/workspace/out/report.pdf",
     );

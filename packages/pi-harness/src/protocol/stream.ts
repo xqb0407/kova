@@ -30,6 +30,7 @@ import {
 } from "../agent/context";
 import { continueGoalTurn } from "../goal/goal";
 import { captureBrowserTurnShot } from "./turn-shot-capture";
+import { beginTurnFileBaseline, finishTurnFiles } from "./turn-files-capture";
 import type { Running, UIMessageChunk } from "../types";
 
 /**
@@ -189,6 +190,16 @@ export async function onAgentEvent(event: AgentEvent, run: Running): Promise<voi
     run.trace?.settle("error");
     run.trace = createTraceRunRecorder(run.sessionId, reqId ? "ui" : "automation");
     browserTurnThreads.delete(threadId);
+    // 非 git 工作区轮文件增量基线（产物卡兜底来源，见 turn-files-capture.ts）：
+    // 只对带协议请求的 UI 轮做；同轮续段复用首段基线
+    if (reqId && threadId) {
+      beginTurnFileBaseline({
+        sessionId: run.sessionId,
+        turnId: run.turnId ?? reqId,
+        cwd: run.cwd,
+        remote: run.remoteTarget != null,
+      });
+    }
   }
   run.trace?.handle(event);
   // 首响应打点：大折叠耗时从 AI 真正开始回复起算（不含「连接中」等待）。
@@ -680,6 +691,19 @@ export async function onAgentEvent(event: AgentEvent, run: Running): Promise<voi
       const browserTurn = browserTurnThreads.delete(threadId);
       if (reqId && settledOk && browserTurn && typeof run.turnId === "string" && run.turnId) {
         await captureBrowserTurnShot({ threadId, sessionId: run.sessionId, turnId: run.turnId });
+      }
+      // 非 git 工作区轮文件增量：本轮工作区新增/修改且终态仍存在的文件（终态差集，
+      // 中间产物已删则不入）。Stop/错误收尾同样上报——已落盘的文件是事实。
+      // 必须 await：帧要赶在 finish 帧清掉活跃请求前发出。
+      if (reqId && threadId && typeof run.turnId === "string" && run.turnId) {
+        await finishTurnFiles({
+          threadId,
+          sessionId: run.sessionId,
+          turnId: run.turnId,
+          ...(typeof run.turnAnchorSeq === "number"
+            ? { anchorSeq: run.turnAnchorSeq }
+            : {}),
+        });
       }
       // 轨迹结算：handle(agent_end) 已记账完，这里落盘并清引用
       run.trace?.settle();
