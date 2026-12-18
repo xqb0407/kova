@@ -34,6 +34,8 @@ import { journalToolEnd, journalToolStart } from "./recovery-journal";
 import { currentTurnOf } from "../sessions/registry";
 import { checkpointCapture, checkpointPrepare } from "../checkpoint/store";
 import { buildBrowserTools } from "./browser-tools";
+import { buildComputerTools } from "./computer-tools";
+import { getComputerConfig } from "./computer-config";
 import { buildScreenshotTool } from "./screenshot-tool";
 import { buildImageGenTool } from "./imagegen-tool";
 import { buildSeeImageTool } from "./see-image-tool";
@@ -988,6 +990,13 @@ export function buildTools(
     // 走正规投影链路上屏（image-parts.ts 闸门 + 前端 data-image 渲染）；
     // 隐私硬要求，未显式开启时不注册；模型看不了图时也不注册（见 imagesReadable）。
     ...(getBrowserConfig().screenShot && imagesReadable ? [buildScreenshotTool(cwd)] : []),
+    // 电脑控制（computer_windows/observe/act）：总开关关闭时整组不进工具表——
+    // 它读的是用户的真实桌面、act 还会移动光标，默认关是硬要求（见 computer-config.ts）。
+    // act 还会在 modes.ts 的审批表里逐次确认，这里是"能不能出现"的门。
+    // imagesReadable 传下去：模型读不了图时 observe 降级成纯文本，别塞 image 块。
+    ...(getComputerConfig().enabled
+      ? buildComputerTools(threadId, { imagesReadable })
+      : []),
     // 文生图（OpenAI 兼容 images 协议，见 imagegen-tool.ts）：开关关闭时不注册；
     // 开启但缺模型时保留工具，execute 内给出配置提示。
     ...(getImageGenConfig().enabled

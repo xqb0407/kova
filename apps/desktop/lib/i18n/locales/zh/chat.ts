@@ -230,7 +230,7 @@ export const zhChat = {
         "删除内置浏览器里的 Cookie、站点数据与缓存，所有网站将退出登录。此操作不可撤销。",
       clearDataConfirm: "清除",
       cancel: "取消",
-      settings: "浏览器设置",
+      settings: "电脑控制设置",
       back: "后退",
       forward: "前进",
       reload: "刷新",

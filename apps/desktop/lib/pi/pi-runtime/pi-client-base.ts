@@ -1040,7 +1040,7 @@ export class PiClientBase implements PiClient {
     }
     if (chunkData?.type === "data-panelOpen") {
       const d = chunkData.data as
-        | { type?: unknown; url?: unknown; path?: unknown; cwd?: unknown; tabId?: unknown }
+        | { type?: unknown; url?: unknown; path?: unknown; cwd?: unknown; tabId?: unknown; rootId?: unknown }
         | undefined;
       const owner = sid ?? getCurrentPanelThreadId();
       if (!owner) return;
@@ -1053,6 +1053,14 @@ export class PiClientBase implements PiClient {
         // 没指定：沿用同型复用（一个会话只有一个浏览器标签时即老行为）
         if (tabId) setActivePanelTabFor(owner, tabId);
         else focusPanelTabFor(owner, "browser", url);
+        if (displayed) window.dispatchEvent(new Event("agent-panel:open"));
+        return;
+      }
+      // 电脑控制唤起（computer-tools.ts）：把「电脑」标签落到属主会话并带上
+      // 目标窗口 rootId，用户能立刻看到 agent 在操作哪个窗口。
+      if (d && d.type === "computer") {
+        const rootId = typeof d.rootId === "string" && d.rootId ? d.rootId : undefined;
+        focusPanelTabFor(owner, "computer", rootId ? { rootId } : undefined);
         if (displayed) window.dispatchEvent(new Event("agent-panel:open"));
         return;
       }

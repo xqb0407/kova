@@ -25,6 +25,7 @@ import { toast } from "@/components/ui/toast";
 import { useT } from "@/lib/i18n";
 import { saveBrowserConfig, useBrowserConfig } from "@/lib/settings/browser-config";
 import { isDesktop } from "@/lib/desktop-env";
+import { ComputerControlSettings } from "./computer-control-settings";
 
 const desktopCore = () => import("@/desktop-bridge/core");
 
@@ -119,12 +120,13 @@ function parseConsentList(raw: unknown): {
 }
 
 /**
- * 浏览器控制页（设置 → 智能体 → 浏览器）。
+ * 电脑控制页（设置 → 智能体 → 电脑控制）。
  *
- * 从「电脑控制」里独立出来：浏览器是这个应用里唯一一个"AI 在应用自己的窗口里
- * 操作第三方网页"的面，能力开关、登录态导入、数据清理与逐站点授权是同一件事的
- * 四个面，放一起用户才看得全"我到底放开了多少"。屏幕截图留在电脑控制页——
- * 那条越的是应用边界，授权对象不是网页。
+ * 把「AI 能操作什么」收在同一页：应用内的浏览器（网页）与本机桌面窗口。
+ * 上半屏是本机桌面授权（屏幕截图、只读投屏总开关，见 computer-control-settings），
+ * 下半屏是浏览器这个"AI 在应用自己的窗口里操作第三方网页"的面——能力开关、
+ * 登录态导入、数据清理与逐站点授权是同一件事的四个面，放一起用户才看得全
+ * "我到底放开了多少"。
  *
  * 事实源：能力开关在 sidecar（SQLite kv，browser_* 工具 execute 实时门控，这里
  * 只做镜像）；导入摘要、已存密码与站点授权都来自主进程命令。
@@ -318,6 +320,10 @@ export const BrowserSettings: FC = () => {
             {t("settings.browserControl.desc")}
           </p>
         </div>
+
+        {/* 本机桌面：投屏总开关与屏幕截图（越的是应用边界，授权对象不是网页，
+            所以单独一节放在浏览器能力之前） */}
+        <ComputerControlSettings />
 
         {/* 能力开关：浏览器驱动与像素截图。像素截图另起无头 Chrome 拍页面画面，
             只读 URL、不碰桌面，所以和浏览器驱动同组。 */}

@@ -118,7 +118,7 @@ export const enSettings: typeof zhSettings = {
     storage: "Storage",
     models: "Models",
     agentConfig: "Agent config",
-    browser: "Browser",
+    browser: "Computer control",
     uhp: "Agent Services",
     webSearch: "Web Search",
     voice: "Voice",
@@ -1210,8 +1210,8 @@ export const enSettings: typeof zhSettings = {
     saveFailed: "Save failed. Try again.",
   },
   browserControl: {
-    title: "Browser control",
-    desc: "The agent drives web pages in the browser panel with live, visible actions; manage its capabilities, sign-in state and site permissions here.",
+    title: "Computer control",
+    desc: "Two surfaces the agent can operate: the in-app browser (web pages) and local desktop windows. This page decides what it can see and how far it can act.",
     ability: "Capabilities",
     browserDrive: "Browser driver",
     browserDriveDesc: "Allows navigation, clicks, typing and scrolling.",
@@ -1278,8 +1278,17 @@ export const enSettings: typeof zhSettings = {
     actionFailed: "Action failed — try again",
   },
   computerControl: {
-    title: "Screen",
-    desc: "Reads the real desktop — the only capability beyond the app.",
+    title: "Desktop",
+    beta: "Beta",
+    computerUse: "Computer control",
+    computerUseDesc:
+      "Lets the side panel preview local windows and hands computer_windows / computer_observe / computer_act to the model. Off by default; with only this on, the model can list windows — no images, no pointer movement.",
+    foreground: "Allow foreground control",
+    foregroundDesc:
+      "Lets the model actually click, type and scroll — it moves your pointer and brings the target window to the front. This build has no zero-focus path, so acting requires this switch. Every action is written to the audit log (computer-audit.jsonl in the data directory).",
+    observeImage: "Allow image sharing",
+    observeImageDesc:
+      "Lets window captures reach the model. When off, the model only gets window titles and sizes — what you see in the panel does not enter the context.",
     screenShot: "Screen capture",
     screenShotDesc:
       "Allows full-screen captures to debug desktop or visual issues.",

@@ -13,7 +13,6 @@ import { FluidHoverRow } from "@/components/fluid-hover-row";
 import { WindowControls } from "@/components/window-controls";
 import {
   ArchiveIcon,
-  AppWindowIcon,
   BellIcon,
   BotIcon,
   BoxesIcon,
@@ -29,6 +28,7 @@ import {
   KeyRoundIcon,
   KeyboardIcon,
   MicIcon,
+  MonitorIcon,
   // PaletteIcon, // 设计主题分区已随设计模式 UI 一起下线（恢复时取消注释）
   PackageIcon,
   PaintbrushIcon,
@@ -109,9 +109,9 @@ const GROUPS: {
       { id: "models", labelKey: "settings.sections.models", icon: BoxesIcon },
       // 语音输入独立入口：本地开源模型下载与远程接口配置都在这一页
       { id: "voice", labelKey: "settings.sections.voice", icon: MicIcon },
-      // 浏览器：能力开关、登录态导入、数据清理与逐站点授权都在这一页
-      // （原来塞在智能体配置里，四个面挤一屏；独立成入口才对得上"我放开了多少"）
-      { id: "browser", labelKey: "settings.sections.browser", icon: AppWindowIcon },
+      // 电脑控制：本机桌面授权（投屏/截图）与浏览器控制同页——两者都是
+      // "AI 能操作什么、能看多少"（原来浏览器独占一入口、屏幕挤在智能体配置里）
+      { id: "browser", labelKey: "settings.sections.browser", icon: MonitorIcon },
       // 智能体配置：电脑控制（能碰本机哪些能力）与 AI 审查（自动动手前谁判风险）
       // 合在一页——两件事都只在回答"我放开了多少"，分成两个入口要拼两次才看得全。
       // 归「智能体」组而不是「系统」——授权的对象是 agent，不是这台机器

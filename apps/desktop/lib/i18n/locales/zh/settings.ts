@@ -111,7 +111,7 @@ export const zhSettings = {
     storage: "存储空间",
     models: "模型",
     agentConfig: "智能体配置",
-    browser: "浏览器",
+    browser: "电脑控制",
     uhp: "智能体服务",
     webSearch: "网页搜索",
     voice: "语音",
@@ -1196,8 +1196,8 @@ export const zhSettings = {
     saveFailed: "保存失败，请重试",
   },
   browserControl: {
-    title: "浏览器控制",
-    desc: "AI 在浏览器面板中操作网页，动作实时可见；这里管理它的能力、登录状态与站点授权。",
+    title: "电脑控制",
+    desc: "AI 能操作的两个面：应用内的浏览器（网页）与本机桌面窗口。这里决定它能看到什么、能操作到什么程度。",
     ability: "能力",
     browserDrive: "浏览器驱动",
     browserDriveDesc: "允许导航、点击、输入与滚动。",
@@ -1262,8 +1262,17 @@ export const zhSettings = {
     actionFailed: "操作失败，请重试",
   },
   computerControl: {
-    title: "屏幕",
-    desc: "读取真实桌面画面，是唯一越过应用边界的能力。",
+    title: "本机桌面",
+    beta: "Beta",
+    computerUse: "电脑控制",
+    computerUseDesc:
+      "允许面板投屏本机窗口，并把 computer_windows / computer_observe / computer_act 交给 AI。默认关闭；只开这一项时 AI 只能看窗口清单，既不发图也不动鼠标。",
+    foreground: "允许前台控制",
+    foregroundDesc:
+      "允许 AI 真的点击、输入、滚动：会移动你的鼠标并把目标窗口抢到前台。本版没有零焦点通道，所以要操作就必须开这一项；每次操作都会写入审计日志（数据目录 computer-audit.jsonl）。",
+    observeImage: "允许看图",
+    observeImageDesc:
+      "允许把窗口截图发给模型。关闭时 AI 只能拿到窗口标题与尺寸，面板里你看到的画面不会进上下文。",
     screenShot: "屏幕截图",
     screenShotDesc:
       "允许 AI 截取整块屏幕以排查桌面或视觉问题。",
