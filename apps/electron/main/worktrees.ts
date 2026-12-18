@@ -3,12 +3,12 @@
  *
  * 语义（对齐 Codex managed worktrees 的实用子集）：
  * - 创建：受信 git 仓库 + 基线（默认分支/指定分支/当前分支含未提交改动）→
- *   `git worktree add --detach`；未提交改动（tracked diff + untracked 拷贝）
- *   与 `.worktreeinclude`（ignored 拷贝）跟随进 worktree。
+ *   `git worktree add -b kova/<slug>`（创建即建任务分支并检出，目录 `kova-<slug>`）；
+ *   未提交改动（tracked diff + untracked 拷贝）与 `.worktreeinclude`（ignored 拷贝）跟随进 worktree。
  * - 会话绑定：worktree 会话的 cwd 即 worktree；信任面（git/fs）以本模块
  *   注册表的精确路径放行（见 git.ts resolveWorkspace / fs-cmds resolveRoot）。
- * - 收尾：「创建分支」（kova/<slug>）固定成果；「删除」整目录进 trash 可恢复，
- *   trash 7 天自动清理。
+ * - 收尾：「创建分支」把任务分支重命名为用户指定名（缺省沿用创建时的 kova/<slug>）；
+ *   「删除」整目录进 trash 可恢复，trash 7 天自动清理。
  *
  * 安全约束：
  * - 信任判定只认注册表里的精确 realpath（及其子树），不做父目录推断；
@@ -301,10 +301,39 @@ function slugify(name: string): string {
   const s = name
     .trim()
     .replace(/[^\p{L}\p{N}._-]+/gu, "-")
+    // git 分支名不允许连续点、也不允许以点/连字符结尾，组件还不能以 .lock 结尾
+    .replace(/\.{2,}/g, ".")
     .replace(/^-+|-+$/g, "")
     .slice(0, 40)
-    .replace(/^-+|-+$/g, "");
+    .replace(/(?:\.lock)+$/i, "")
+    .replace(/^[.-]+|[.-]+$/g, "");
   return s.length > 0 ? s : "task";
+}
+
+async function branchExists(repoRoot: string, branch: string): Promise<boolean> {
+  const o = await gitRun(gitIn(repoRoot, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`]));
+  return o.ok;
+}
+
+/** `kova/<slug>` 唯一化：与已有本地分支重名时追加 -2、-3…（keep 为自身旧名时直接复用） */
+async function uniqueBranchName(repoRoot: string, slug: string, keep?: string): Promise<string> {
+  for (let i = 1; i <= 100; i += 1) {
+    const branch = `${BRANCH_PREFIX}${i === 1 ? slug : `${slug}-${i}`}`;
+    if (branch === keep) return branch;
+    if (!(await branchExists(repoRoot, branch))) return branch;
+  }
+  throw new Error(`worktree-branch-failed: 分支名冲突过多：${BRANCH_PREFIX}${slug}`);
+}
+
+/** 目录名唯一化：文件系统与注册表（含 trash 占位路径）都不复用 */
+function uniqueWorktreePath(name: string): string {
+  const root = worktreesRoot();
+  const registry = loadRegistry();
+  const taken = (p: string): boolean =>
+    existsSync(p) || registry.worktrees.some((w) => w.path === p || w.trashPath === p);
+  let path = join(root, name);
+  for (let i = 2; taken(path) && i <= 100; i += 1) path = join(root, `${name}-${i}`);
+  return path;
 }
 
 /** 目录关联只从宿主注册表推导，不信任渲染层自行声明的项目路径。 */
@@ -684,14 +713,16 @@ async function createWorktreeInner(
 
   const registry = loadRegistry();
   let id = `wt-${randomUUID().replace(/-/g, "").slice(0, 8)}`;
-  const root = worktreesRoot();
-  let path = join(root, id);
-  while (existsSync(path) || registry.worktrees.some((w) => w.path === path)) {
+  while (registry.worktrees.some((w) => w.id === id)) {
     id = `wt-${randomUUID().replace(/-/g, "").slice(0, 8)}`;
-    path = join(root, id);
   }
+  // Codex 风格：创建即建 `kova/<slug>` 分支并检出，agent 的提交直接落在任务分支上；
+  // 目录名与分支同名（`kova-<slug>`），重名分别追加 -2、-3…
+  const slug = slugify(input.name?.trim() || `task-${id.slice(3)}`);
+  const branch = await uniqueBranchName(repoRoot, slug);
+  const path = uniqueWorktreePath(`kova-${branch.slice(BRANCH_PREFIX.length)}`);
 
-  const add = await gitRun(gitIn(repoRoot, ["worktree", "add", "--detach", path, baseCommit]));
+  const add = await gitRun(gitIn(repoRoot, ["worktree", "add", "-b", branch, path, baseCommit]));
   if (!add.ok) {
     throw new Error(`worktree-add-failed: ${add.stderr}`);
   }
@@ -703,6 +734,7 @@ async function createWorktreeInner(
     ...(input.name?.trim() ? { name: input.name.trim().slice(0, 80) } : {}),
     base,
     baseCommit,
+    branch,
     includeUncommitted: input.includeUncommitted === true,
     createdAt: Date.now(),
     sessionIds: [],
@@ -717,10 +749,11 @@ async function createWorktreeInner(
     }
     await copyWorktreeInclude(repoRoot, record.path, warnings);
   } catch (err) {
-    // 半成品清理：目录与注册表都不留
+    // 半成品清理：目录、刚建的任务分支与注册表都不留
     try {
       rmSyncForce(record.path);
       await gitRun(gitIn(repoRoot, ["worktree", "prune"]));
+      await gitRun(gitIn(repoRoot, ["branch", "-D", branch]));
     } catch {
       /* 清理失败仅记录 */
     }
@@ -792,9 +825,19 @@ export async function createBranch(id: string, name?: string): Promise<WorktreeR
   const wt = registry.worktrees.find((w) => w.id === id && w.status === "active");
   if (!wt) throw new Error(`worktree-branch-failed: not found: ${id}`);
   const slug = slugify(name?.trim() || wt.name?.trim() || `task-${id.slice(3)}`);
-  const branch = `${BRANCH_PREFIX}${slug}`;
-  const o = await gitRun(gitIn(wt.path, ["checkout", "-q", "-b", branch]));
+  const branch = await uniqueBranchName(wt.repoRoot, slug, wt.branch);
+  // 已是目标名且分支仍存在：幂等返回；分支被手工删除/改名则继续走重建。
+  if (branch === wt.branch && (await branchExists(wt.repoRoot, branch))) return wt;
+  // 创建期已建任务分支：优先重命名（成果不变）；旧记录（detached）或旧名已失效则新建。
+  const renamed = wt.branch ? await gitRun(gitIn(wt.path, ["branch", "-m", wt.branch, branch])) : null;
+  const o = renamed?.ok ? renamed : await gitRun(gitIn(wt.path, ["checkout", "-q", "-b", branch]));
   if (!o.ok) throw new Error(`worktree-branch-failed: ${o.stderr}`);
+  // 重命名不会移动游离的 HEAD：兜底把 HEAD 落到记录的分支上，避免记录与实际不一致。
+  const head = await gitRun(gitIn(wt.path, ["symbolic-ref", "--quiet", "--short", "HEAD"]));
+  if (!head.ok || head.stdout.toString("utf8").trim() !== branch) {
+    const co = await gitRun(gitIn(wt.path, ["checkout", "-q", branch]));
+    if (!co.ok) throw new Error(`worktree-branch-failed: ${co.stderr}`);
+  }
   wt.branch = branch;
   await mutate((reg) => ({ ...reg, worktrees: reg.worktrees.map((w) => (w.id === id ? wt : w)) }));
   return wt;
@@ -839,7 +882,7 @@ async function worktreeBusy(record: WorktreeRecord): Promise<boolean> {
   return false;
 }
 
-/** 自动删除只处理无改动且 HEAD 已有分支引用的目录；失败时保守保留。 */
+/** 自动删除只处理无改动且 HEAD 已被其他分支引用（已合并/已推送）的目录；失败时保守保留。 */
 async function hasUnsavedWork(record: WorktreeRecord, path = record.path): Promise<boolean> {
   if (!existsSync(path)) return false;
   const status = await gitRun(gitIn(path, ["status", "--porcelain", "--untracked-files=all"]));
@@ -848,7 +891,14 @@ async function hasUnsavedWork(record: WorktreeRecord, path = record.path): Promi
   if (!head.ok) return true;
   if (head.stdout.toString("utf8").trim() === record.baseCommit) return false;
   const branches = await gitRun(gitIn(path, ["for-each-ref", "--contains=HEAD", "--format=%(refname)", "refs/heads", "refs/remotes"]));
-  return !branches.ok || branches.stdout.toString("utf8").trim().length === 0;
+  if (!branches.ok) return true;
+  // 创建期自带的 kova/<slug> 任务分支不算"成果已保存"：目录清掉后分支容易被遗忘。
+  const ownBranch = record.branch ? `refs/heads/${record.branch}` : null;
+  return branches.stdout
+    .toString("utf8")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && line !== ownBranch).length === 0;
 }
 
 export async function removeWorktree(id: string): Promise<WorktreeRecord> {
@@ -935,7 +985,7 @@ export async function sweepTrash(retentionMs: number = TRASH_RETENTION_MS): Prom
 
 /**
  * 孤儿目录清理（崩溃安全）：创建流程在 `git worktree add` 与注册表落盘之间
- * 崩溃会留下未登记的 `wt-*` 目录。启动时把它们移入 trash（可恢复），
+ * 崩溃会留下未登记的 `wt-*` / `kova-*` 目录。启动时把它们移入 trash（可恢复），
  * 避免磁盘上留下看不见的悬挂目录。
  */
 async function sweepOrphanWorktrees(): Promise<number> {
@@ -943,7 +993,7 @@ async function sweepOrphanWorktrees(): Promise<number> {
   let names: string[] = [];
   try {
     names = readdirSync(root, { withFileTypes: true })
-      .filter((d) => d.isDirectory() && d.name.startsWith("wt-"))
+      .filter((d) => d.isDirectory() && (d.name.startsWith("wt-") || d.name.startsWith("kova-")))
       .map((d) => d.name);
   } catch {
     return 0;
