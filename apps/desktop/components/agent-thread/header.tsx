@@ -378,6 +378,14 @@ export const Header: FC<{
       className={cn(
         "flex shrink-0 items-center gap-1",
         !titlebarSlot && "ml-auto",
+        // 标题栏（Win 自绘 chrome）里只给两个组合按钮补描边：「打开方式」与
+        // 「终端快捷命令」是带底色的分段控件，压在淡灰 chrome 上需要一圈轮廓
+        // 界定边界；终端 / 快速查看 / 面板开关是 ghost 图标按钮，保持无框。
+        // 两者同构（ButtonGroup + outline 按钮），所以按组内 button 命中即可：
+        // 只改描边颜色不动宽度，接缝那条左边框已由 ButtonGroup 去掉，
+        // 整组读作一圈而不是两圈
+        titlebarSlot &&
+          "[&_[data-slot=button-group]>button]:border-border/70",
       )}
     >
       {pageMode || searchOpen ? null : (
