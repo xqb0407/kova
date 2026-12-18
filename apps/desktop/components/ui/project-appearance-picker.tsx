@@ -271,7 +271,9 @@ export const ProjectAppearancePicker: FC<{
             {hasProjectAppearance(appearance) ? (
               <ProjectBadge
                 appearance={appearance}
-                className="size-4 rounded-md [&>svg]:size-5"
+                // 只定容器（24px）：徽章内部按 100%/80% 自适应两套图标的画布比例，
+                // 不要再传 [&>svg]:size-*（只命中 Lucide，会把两者拉歪）
+                className="size-6 rounded-md"
               />
             ) : (
               <ProjectFolderClosedIcon className="text-muted-foreground size-4" />
