@@ -450,6 +450,13 @@
 
 .dark {
   --background: oklch(0.145 0 0);
+  /* 壳层/侧栏/标题栏底色。窗口材质那套半透明层统一取
+     var(--surface, var(--muted))，此前 --surface 在本文件里没有定义过——只在
+     "没选主题预设"时回落到 --muted(0.269)，比 sidebar/card(0.205) 都亮。
+     注意：选了主题预设时 palette.ts 会把 --surface 内联写在 <html> 上（内联
+     优先），这里只是无预设时的兜底，取一档夹在 background 与 card 之间的值，
+     保证材质纱层有正常的"窗框 < 侧栏 < 卡片"梯度。 */
+  --surface: oklch(0.19 0 0);
   /* 深色下输入卡描边换成透明白：透黑在深底上等于消失 */
   --composer-hairline: oklch(1 0 0 / 0.09);
   --composer-hairline-focus: oklch(1 0 0 / 0.14);
@@ -742,6 +749,28 @@ html[data-window-effect] [data-content-main] {
 }
 html[data-window-effect] [data-shell-card] {
   background: transparent;
+}
+
+/* 暗色 + 窗口材质（口径参考 Codex 的暗色：平、实、用发丝线分区，而不是靠
+   半透明程度叠层次）。深色材质本身就很暗，上面那套 72% / 55% 两档纱在暗色里
+   只折出三块相近又互不相等的深灰——看着是"脏"而不是"分层"。这里：
+   - 侧栏 / 标题栏 / 主区统一到 92% surface（几乎实色，只留一点材质）；
+   - 聊天卡片用 88% background 比壳层深一档，读作"内容面板"；
+   - 分区交给既有的 border-r / 边框线，不再靠色差。 */
+html.dark[data-window-effect] [data-wallpaper-surface="rail"],
+html.dark[data-window-effect] [data-wallpaper-surface="chrome"],
+html.dark[data-window-effect] [data-content-backdrop],
+html.dark[data-window-effect] [data-slot="settings-page"],
+html.dark[data-window-effect] [data-content-main] {
+  background: color-mix(in oklab, var(--surface) 92%, transparent);
+}
+html.dark[data-window-effect] [data-chat-card] {
+  background: color-mix(in oklab, var(--background) 88%, transparent);
+}
+/* 壳层底（圆角缺口、面板之间的缝）比面板本身再深一档：缝才读作分隔，
+   而不是比两边都亮的一道浅带 */
+html.dark[data-window-effect] {
+  --shell-veil: color-mix(in oklab, var(--background) 88%, transparent);
 }
 
 /* 笔记编辑器的吸顶工具栏（资料库 / 产物面板里的 Plate 编辑器）：
