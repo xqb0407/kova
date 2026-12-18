@@ -144,9 +144,12 @@
   margin-bottom: 0.75rem;
 }
 
+/* 代码块正文字号回到上游 streamdown 的 text-sm（0.875rem/1.25rem）。
+   这里曾硬压 12px：12px 中文笔画只有 1 物理像素，Windows 抗锯齿把墨迹摊成
+   灰边，整块"发虚"；用 rem 才能随字号档位（根 15/16/18px）缩放 */
 .aui-markdown [data-streamdown="code-block"] pre,
 .aui-markdown [data-streamdown="code-block"] code {
-  font-size: 12px;
+  font-size: 0.875rem;
   background: transparent;
 }
 
