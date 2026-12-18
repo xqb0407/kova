@@ -86,73 +86,76 @@ export const HeaderTerminalActions: FC = () => {
         }}
       >
         {/* 访达式组合按钮：左侧只显示当前命令图标（点击直接执行），
-            右侧 chevron 打开列表/管理/添加；不占文字宽度。没有命令时
-            左侧显示加号。与「打开方式」组合按钮同构（ButtonGroup + outline
-            按钮）：底色、圆角、接缝都由同一套组件产出，并排的两个分段控件
-            不会长出「整高竖线 / 短分隔线」两种风格 */}
-        <ButtonGroup orientation="horizontal" className="h-8 shrink-0">
-          <Button
-            type="button"
-            data-slot="terminal-command-run"
-            variant="outline"
-            size="icon"
-            aria-label={
-              primary
-                ? `${t("chat.terminalAction.actionsLabel")}: ${primary.name}`
-                : t("chat.terminalAction.actionsLabel")
-            }
-            title={primary?.name ?? t("chat.terminalAction.actionsLabel")}
-            onClick={() => {
-              if (primary) run(primary);
-              else openAdd();
-            }}
-            className="h-8 w-auto px-2.5"
-          >
-            {primary ? (
+            右侧 chevron 打开列表/管理/添加；不占文字宽度。没有命令时**不出
+            组合按钮**——一枚加号配一条分隔线会被读成「新建 + 菜单」，和旁边
+            的 ghost 图标按钮也不是一个形态；此时退化成单枚加号图标按钮，
+            菜单入口不变。有命令时才出组合，与「打开方式」同构（ButtonGroup
+            + outline 按钮）：底色、圆角、接缝都由同一套组件产出 */}
+        {primary ? (
+          <ButtonGroup orientation="horizontal" className="h-8 shrink-0">
+            <Button
+              type="button"
+              data-slot="terminal-command-run"
+              variant="outline"
+              size="icon"
+              aria-label={`${t("chat.terminalAction.actionsLabel")}: ${primary.name}`}
+              title={primary.name}
+              onClick={() => run(primary)}
+              className="h-8 w-auto px-2.5"
+            >
               <TerminalActionIcon icon={primary.icon} className="size-4" />
-            ) : (
-              <PlusIcon className="size-4 shrink-0" />
-            )}
-          </Button>
+            </Button>
+            <DropdownMenuTrigger
+              render={
+                <Button
+                  type="button"
+                  data-slot="terminal-command-menu"
+                  variant="outline"
+                  size="icon"
+                  aria-label={t("chat.terminalAction.actionsLabel")}
+                  title={t("chat.terminalAction.actionsLabel")}
+                  className="h-8 w-6 px-0"
+                />
+              }
+            >
+              <ChevronDownIcon className="text-muted-foreground size-3.5" />
+            </DropdownMenuTrigger>
+          </ButtonGroup>
+        ) : (
           <DropdownMenuTrigger
             render={
-              <Button
+              <button
                 type="button"
-                data-slot="terminal-command-menu"
-                variant="outline"
-                size="icon"
-                aria-label={t("chat.terminalAction.actionsLabel")}
-                title={t("chat.terminalAction.actionsLabel")}
-                className="h-8 w-6 px-0"
+                data-slot="terminal-command-empty"
+                aria-label={t("chat.terminalAction.add")}
+                title={t("chat.terminalAction.add")}
+                className="hover:bg-foreground/6! inline-flex size-8 shrink-0 items-center justify-center rounded-md transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
               />
             }
           >
-            <ChevronDownIcon className="text-muted-foreground size-3.5" />
+            <PlusIcon className="size-4 shrink-0" />
           </DropdownMenuTrigger>
-        </ButtonGroup>
+        )}
         <DropdownMenuContent
           align="end"
           side="bottom"
           sideOffset={6}
           className="max-h-[min(70vh,20rem)] min-w-56 overflow-y-auto"
         >
-          {actions.length === 0 ? (
-            <div className="text-muted-foreground px-2 py-2 text-xs leading-5">
-              {t("chat.terminalAction.empty")}
-            </div>
-          ) : (
-            actions.map((action) => (
-              <DropdownMenuItem
-                key={action.id}
-                onClick={() => run(action)}
-                title={action.command}
-              >
-                <TerminalActionIcon icon={action.icon} className="size-4" />
-                <span className="min-w-0 flex-1 truncate">{action.name}</span>
-              </DropdownMenuItem>
-            ))
-          )}
-          <DropdownMenuSeparator />
+          {/* 空态不出占位行：没有命令时菜单里只剩「管理 / 添加」两项，
+              一条说明文字反而把本来两步的入口撑成三段；有命令时列表在上、
+              分隔线只在这时出现（空态顶部不该有一条悬空细线） */}
+          {actions.map((action) => (
+            <DropdownMenuItem
+              key={action.id}
+              onClick={() => run(action)}
+              title={action.command}
+            >
+              <TerminalActionIcon icon={action.icon} className="size-4" />
+              <span className="min-w-0 flex-1 truncate">{action.name}</span>
+            </DropdownMenuItem>
+          ))}
+          {actions.length > 0 ? <DropdownMenuSeparator /> : null}
           <DropdownMenuItem onClick={() => setManagerOpen(true)}>
             <Settings2Icon className="text-muted-foreground size-4 shrink-0" />
             <span className="flex-1">{t("chat.terminalAction.managerTitle")}</span>
