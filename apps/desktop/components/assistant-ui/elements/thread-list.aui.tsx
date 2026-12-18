@@ -362,7 +362,7 @@ const TreeRow: FC<{
 /** 侧栏项目图标槽：有外观（徽章）与无外观（文件夹图标）共用同一槽位，
  *  保证多项目列表里标题起始位置一致 */
 const PROJECT_ICON_SLOT = "size-4 shrink-0";
-const PROJECT_BADGE_CLASS = cn(PROJECT_ICON_SLOT, "rounded-md [&>svg]:size-4");
+const PROJECT_BADGE_CLASS = cn(PROJECT_ICON_SLOT, "rounded-md");
 
 // ---------------------------------------------------------------------------
 // 会话行右侧「距最后一条消息多久」的粗粒度显示：不足 1 小时一律「刚刚」，
