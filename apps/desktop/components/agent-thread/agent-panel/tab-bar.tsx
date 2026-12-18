@@ -149,6 +149,11 @@ const TabChip: FC<{
             ) : (
               <Icon className="size-3.5 shrink-0" />
             )}
+            {meta.badge ? (
+              <span className="bg-muted text-muted-foreground shrink-0 rounded px-1 text-[0.625rem] font-medium leading-4">
+                {meta.badge}
+              </span>
+            ) : null}
             <span
               className={cn(
                 "min-w-0 flex-1 truncate",
@@ -273,6 +278,11 @@ export const NewTabMenu: FC = () => {
               >
                 <Icon className="text-muted-foreground size-3.5 shrink-0" />
                 <span>{tabLabel(type, t)}</span>
+                {meta.badge ? (
+                  <span className="bg-muted text-muted-foreground ml-auto shrink-0 rounded px-1 text-[0.625rem] font-medium leading-4">
+                    {meta.badge}
+                  </span>
+                ) : null}
               </DropdownMenuItem>
             );
           })}
@@ -386,6 +396,7 @@ export const TabBar: FC<{
             ) : (
               tabs.map((tab) => {
                 const Icon = TAB_META[tab.type].icon;
+                const badge = TAB_META[tab.type].badge;
                 return (
                   <DropdownMenuItem
                     key={tab.id}
@@ -393,6 +404,11 @@ export const TabBar: FC<{
                   >
                     <Icon className="text-muted-foreground size-3.5 shrink-0" />
                     <span className="truncate">{tabTitle(tab, t)}</span>
+                    {badge ? (
+                      <span className="bg-muted text-muted-foreground ml-auto shrink-0 rounded px-1 text-[0.625rem] font-medium leading-4">
+                        {badge}
+                      </span>
+                    ) : null}
                   </DropdownMenuItem>
                 );
               })

@@ -9,6 +9,7 @@ import { trackWindow } from "./ipc";
 import { applyDevDockIcon, watchWindow } from "./crash";
 import { restore as restoreAppearance } from "./appearance";
 import { restoreDevMode } from "./about";
+import { isRendererCaptureArmed } from "./computer/capture-gate";
 
 // CJS 打包（esbuild）下 __dirname 即 dist/ 目录
 const here = __dirname;
@@ -115,7 +116,15 @@ export function createMainWindow(devUrl: string | null): BrowserWindow {
       const mediaTypes =
         (details as { mediaTypes?: readonly string[] })?.mediaTypes ?? [];
       const wantsAudio = mediaTypes.length === 0 || mediaTypes.includes("audio");
-      const allowed = wantsAudio && isOwnPage(details?.requestingUrl);
+      if (!wantsAudio) {
+        // video-only：只有「面板刚申请过渲染端帧流」之后的短时间窗才放行。
+        // 桌面直采（chromeMediaSource: "desktop"）是 video-only 的，以前被这条
+        // 规则一直拒到现在只能走主进程 JPEG 回退；但无条件放行又等于连摄像头
+        // 一起开了，所以用 capture-gate 的短时授权收口（见该文件注释）。
+        callback(isOwnPage(details?.requestingUrl) && isRendererCaptureArmed());
+        return;
+      }
+      const allowed = isOwnPage(details?.requestingUrl);
       if (!allowed) {
         callback(false);
         return;

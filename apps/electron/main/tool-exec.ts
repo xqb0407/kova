@@ -1793,6 +1793,17 @@ export async function handleTool(id: string, p: any): Promise<any> {
         const mod = await import("./browser");
         return mod.runTabTool(name, inner, envelopeOwner);
       }
+      // 电脑控制（computer_*）：与面板 cu_* 命令共用同一份门控执行面
+      // （总开关 → 前台档 → 发图，见 computer/tools.ts），这里只做转发。
+      case "computer_windows":
+      case "computer_observe":
+      case "computer_act": {
+        const mod = await import("./computer/tools");
+        const ctx = { source: "tool" as const, threadId: envelopeOwner };
+        if (name === "computer_windows") return mod.runWindowsList(ctx);
+        if (name === "computer_observe") return mod.runObserve(inner, ctx);
+        return mod.runAct(inner, ctx);
+      }
       default:
         throw new Error(`unknown host tool: ${name}`);
     }

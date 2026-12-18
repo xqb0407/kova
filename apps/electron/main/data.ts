@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { appDataDir } from "./paths";
 import type { Db, Row } from "./db";
 import { isMirroredKvKey } from "./credential-mirror-keys";
+import { assertRendererWritableKvKey } from "./computer/kv-key";
 import { decrypt, encrypt, getSecretCipherBackend, isEncrypted } from "./secret";
 import { libraryRoot } from "./library";
 import { logWarn } from "./logging";
@@ -1057,6 +1058,8 @@ export function handleHostQuery(db: Db, kind: string, p: any): unknown {
     }
     case "kv_set": {
       const key = strParam(p, "key");
+      // 电脑控制开关只认设置页那条路（见 computer/config.ts 注释）
+      assertRendererWritableKvKey(key);
       const value = strParam(p, "value");
       db.prepare(
         "INSERT INTO kv(key, value) VALUES(?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",

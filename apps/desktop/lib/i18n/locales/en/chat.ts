@@ -230,7 +230,7 @@ export const enChat: typeof zhChat = {
         "Deletes cookies, site data, and cache in the built-in browser; all sites will be signed out. This cannot be undone.",
       clearDataConfirm: "Clear",
       cancel: "Cancel",
-      settings: "Browser settings",
+      settings: "Computer control settings",
       back: "Back",
       forward: "Forward",
       reload: "Reload",

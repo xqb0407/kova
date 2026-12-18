@@ -10,6 +10,7 @@ import { initTables } from "./data";
 import { initTables as initWebhookTables } from "./webhook";
 import { initTerminalActionTables } from "./terminal-actions-db";
 import { isMirroredKvKey } from "./credential-mirror-keys";
+import { assertRendererWritableKvKey } from "./computer/kv-key";
 import { scheduleCredentialFileSync } from "./credential-file-sync";
 import { logError, logInfo } from "./logging";
 
@@ -115,6 +116,8 @@ export function setupStoreCommands(register: (name: string, fn: (args: any) => a
   register("kv_get", (a) => kvGet(String(a.key)));
   register("kv_set", (a) => {
     const key = String(a.key);
+    // 电脑控制开关只认设置页那条路（见 computer/config.ts 注释）
+    assertRendererWritableKvKey(key);
     kvSet(key, String(a.value));
     // 默认模型/发现缓存进共享镜像（sidecar/ACP 读它们）；其余 kv 与镜像无关
     if (isMirroredKvKey(key)) scheduleCredentialFileSync(getDb());
