@@ -21,6 +21,8 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { Button } from "@/components/ui/button";
+import { ButtonGroup } from "@/components/ui/button-group";
 import { toast } from "@/components/ui/toast";
 import { TerminalActionIcon } from "@/components/ui/terminal-action-icon";
 import {
@@ -85,11 +87,15 @@ export const HeaderTerminalActions: FC = () => {
       >
         {/* 访达式组合按钮：左侧只显示当前命令图标（点击直接执行），
             右侧 chevron 打开列表/管理/添加；不占文字宽度。没有命令时
-            左侧显示加号。 */}
-        <div className="bg-muted/50 flex h-8 shrink-0 items-center rounded-full">
-          <button
+            左侧显示加号。与「打开方式」组合按钮同构（ButtonGroup + outline
+            按钮）：底色、圆角、接缝都由同一套组件产出，并排的两个分段控件
+            不会长出「整高竖线 / 短分隔线」两种风格 */}
+        <ButtonGroup orientation="horizontal" className="h-8 shrink-0">
+          <Button
             type="button"
             data-slot="terminal-command-run"
+            variant="outline"
+            size="icon"
             aria-label={
               primary
                 ? `${t("chat.terminalAction.actionsLabel")}: ${primary.name}`
@@ -100,29 +106,30 @@ export const HeaderTerminalActions: FC = () => {
               if (primary) run(primary);
               else openAdd();
             }}
-            className="hover:bg-muted flex h-8 items-center justify-center rounded-l-full px-2.5 transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none"
+            className="h-8 w-auto px-2.5"
           >
             {primary ? (
               <TerminalActionIcon icon={primary.icon} className="size-4" />
             ) : (
               <PlusIcon className="size-4 shrink-0" />
             )}
-          </button>
-          <span aria-hidden className="bg-border/60 h-4 w-px shrink-0" />
+          </Button>
           <DropdownMenuTrigger
             render={
-              <button
+              <Button
                 type="button"
                 data-slot="terminal-command-menu"
+                variant="outline"
+                size="icon"
                 aria-label={t("chat.terminalAction.actionsLabel")}
                 title={t("chat.terminalAction.actionsLabel")}
-                className="hover:bg-muted flex h-8 w-6 shrink-0 items-center justify-center rounded-r-full transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none"
+                className="h-8 w-6 px-0"
               />
             }
           >
-            <ChevronDownIcon className="size-3.5 opacity-60" />
+            <ChevronDownIcon className="text-muted-foreground size-3.5" />
           </DropdownMenuTrigger>
-        </div>
+        </ButtonGroup>
         <DropdownMenuContent
           align="end"
           side="bottom"
