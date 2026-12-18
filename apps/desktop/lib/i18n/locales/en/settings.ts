@@ -2583,6 +2583,8 @@ export const enSettings: typeof zhSettings = {
     builtinManaged: "Built-in",
     builtinManagedHint:
       "This built-in skill ships with the app. Edits here are overwritten when the app updates; copy it to a workspace skill for lasting customization.",
+    builtinManagedLocked:
+      "This built-in skill ships with the app: it cannot be edited, deleted, or disabled here (a deleted one is restored on the next sync). Copy it to a workspace skill to customize.",
     noDescription: "No description",
     noContent: "No content",
     preview: "Preview {name}",

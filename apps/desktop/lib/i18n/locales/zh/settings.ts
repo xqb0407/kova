@@ -2544,6 +2544,8 @@ export const zhSettings = {
     builtinManaged: "内置托管",
     builtinManagedHint:
       "这是随应用分发的内置技能。应用升级时会覆盖此处的编辑；如需长期自定义，请复制到工作区技能。",
+    builtinManagedLocked:
+      "内置托管技能随应用分发：不支持编辑、删除或禁用（删除会被下次同步补回）；如需自定义，请复制到工作区技能。",
     noDescription: "未填写描述",
     noContent: "暂无正文",
     preview: "预览 {name}",
