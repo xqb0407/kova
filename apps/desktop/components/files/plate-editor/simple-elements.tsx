@@ -13,6 +13,7 @@ import {
   useEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type MouseEvent as ReactMouseEvent,
 } from "react";
 import {
@@ -73,8 +74,58 @@ import {
 import { usePlateEditorBridge } from "./editor-context";
 import { CodeLanguagePicker } from "./pickers";
 
+/**
+ * 输入法组合态的全局镜像。段落的 DOM 事件拿不到：`PlateElement` 不透传 DOM
+ * 属性，也没有段落级 ref。而组合期间 Slate 的值仍是空串（组合文字只活在 DOM
+ * 里），占位文案的判据会一直为真，于是引导文字压在拼音下面。这里把
+ * compositionstart / compositionend 挂在 document 上采一份——同时只可能有一个
+ * 输入法在组合，全局一份就够，段落各自订阅。
+ */
+let imeComposing = false;
+const imeListeners = new Set<() => void>();
+
+function emitImeComposing(next: boolean) {
+  if (imeComposing === next) return;
+  imeComposing = next;
+  for (const listener of imeListeners) listener();
+}
+
+function onImeStart() {
+  emitImeComposing(true);
+}
+
+function onImeEnd() {
+  emitImeComposing(false);
+}
+
+function subscribeImeComposing(listener: () => void) {
+  if (imeListeners.size === 0 && typeof document !== "undefined") {
+    document.addEventListener("compositionstart", onImeStart, true);
+    document.addEventListener("compositionend", onImeEnd, true);
+  }
+  imeListeners.add(listener);
+  return () => {
+    imeListeners.delete(listener);
+    if (imeListeners.size === 0 && typeof document !== "undefined") {
+      document.removeEventListener("compositionstart", onImeStart, true);
+      document.removeEventListener("compositionend", onImeEnd, true);
+    }
+  };
+}
+
+/** 正在输入法组合中（服务端渲染恒为 false，占位照常出） */
+function useImeComposing(): boolean {
+  return useSyncExternalStore(
+    subscribeImeComposing,
+    () => imeComposing,
+    () => false,
+  );
+}
+
 export function ParagraphElement(props: PlateElementProps) {
   const t = useT();
+  // 组合中先不画引导文案，否则拼音候选与占位文字糊在一起
+  const composing = useImeComposing();
   // 空段落获得焦点时显示引导文案；空白新文档即使未聚焦也显示。
   const showPlaceholder = useEditorSelector((editor) => {
     if (NodeApi.string(props.element) !== "") return false;
@@ -89,7 +140,7 @@ export function ParagraphElement(props: PlateElementProps) {
 
   return (
     <PlateElement {...props} className="relative m-0 py-1">
-      {showPlaceholder ? (
+      {showPlaceholder && !composing ? (
         <span
           contentEditable={false}
           aria-hidden

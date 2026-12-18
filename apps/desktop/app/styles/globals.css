@@ -744,6 +744,19 @@ html[data-window-effect] [data-shell-card] {
   background: transparent;
 }
 
+/* 笔记编辑器的吸顶工具栏（资料库 / 产物面板里的 Plate 编辑器）：
+   普通模式铺实底，正文从下面滚过去不留残影；窗口材质模式下正文与四周都是
+   半透明薄纱，工具栏若继续铺自己的底就叠出第二条色阶——实测是一条明显更白
+   （深色主题更暗）的横带，和正文对不上。材质模式下改为**不铺色、只做模糊**：
+   颜色直接等于它下面的那张表皮，滚过去的字被糊开，不再多一层白。 */
+[data-note-toolbar] {
+  background: var(--background);
+}
+html[data-window-effect] [data-note-toolbar] {
+  background: transparent;
+  backdrop-filter: blur(18px);
+}
+
 /* Windows 自绘标题栏：右侧「会话按钮槽」为空时（整页视图/搜索页不挂
    终端/面板按钮），不要在旁边留一条孤零零的分割线 */
 [data-slot="titlebar-actions"]:empty + [data-titlebar-divider] {
