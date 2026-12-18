@@ -33,7 +33,10 @@ export const TerminalToggleButton: FC<{ className?: string }> = ({
       aria-pressed={open}
       onClick={() => toggleTerminalDock()}
       className={cn(
-        "size-8 shrink-0",
+        // 标题栏底色是 bg-surface，而亮色下 --surface 回落到 --muted：ghost 按钮
+        // 自带的 hover:bg-muted 会和底同色，悬浮看不出反馈。这里叠一层前景色薄纱
+        // （深色=白 6%，浅色=黑 6%），在任何底色上都读得出来
+        "size-8 shrink-0 hover:bg-foreground/6!",
         open && "bg-muted text-foreground",
         className,
       )}
