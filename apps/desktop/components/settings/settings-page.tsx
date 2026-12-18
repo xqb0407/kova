@@ -194,8 +194,10 @@ function scrollToSettingLabel(label: string): void {
     const target = rows.find((row) => row.dataset.settingLabel === label);
     if (target) {
       target.scrollIntoView({ block: "center", behavior: "smooth" });
-      target.classList.add("bg-muted");
-      window.setTimeout(() => target.classList.remove("bg-muted"), 1200);
+      // 定位闪烁同样不能用 bg-muted：设置页底色是 bg-surface（亮色下等于
+      // muted），加了也看不出来；用前景色薄纱那档（与侧栏选中同款）
+      target.classList.add("bg-active");
+      window.setTimeout(() => target.classList.remove("bg-active"), 1200);
       return;
     }
     // 目标页可能要先拉配置再渲染行，留约 2.4s 重试窗口
@@ -378,7 +380,7 @@ export const SettingsPage: FC<{
                     key={hit.id}
                     type="button"
                     onClick={() => goToSearchHit(hit)}
-                    className="hover:bg-muted flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left"
+                    className="hover:bg-hover flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left"
                   >
                     <SearchIcon className="text-muted-foreground mt-0.5 size-4 shrink-0" />
                     <span className="min-w-0 flex-1">
@@ -399,6 +401,10 @@ export const SettingsPage: FC<{
                   弹簧滑到目标行。session 恒为 0 → 不随鼠标进出重新淡入淡出，
                   只在首挂载淡入、此后只滑位置。渲染在 hover 高亮之前：同层
                   绝对定位，鼠标悬停高亮叠在选中高亮之上。 */}
+              {/* 选中项高亮用 bg-active（前景色薄纱，7%/10%）而不是 bg-muted：
+                  侧栏底色是 bg-surface，亮色下 --surface 回落到 --muted，
+                  bg-muted 与底同色 → 选中完全看不见；bg-active 也保证选中
+                  （7%）比 hover（bg-hover 4%）强一档 */}
               <FluidHoverHighlight
                 rect={
                   navHover.isMeasured && activeNavIndex !== undefined
@@ -406,7 +412,7 @@ export const SettingsPage: FC<{
                     : null
                 }
                 session={0}
-                className="bg-muted rounded-md"
+                className="bg-active rounded-md"
                 // 跨行位移比悬停跟随远得多，用与 ui/tabs 指示器同款的
                 // no-overshoot spring（beui 参考曲线），而非 80ms 的 spring.fast。
                 transition={{ type: "spring", stiffness: 170, damping: 30, mass: 1.2 }}
