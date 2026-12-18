@@ -690,7 +690,9 @@ export const ComputerTab: FC<{ tab: PanelTab }> = ({ tab }) => {
               </button>
             }
           />
-          <DropdownMenuContent align="start" className="max-h-96 min-w-52 overflow-y-auto">
+          {/* 菜单默认 w-max：窗口标题很长时会顶到可用宽度，撑满整个面板；
+              限个上限，配合 item 里的 truncate 才会真正截断 */}
+          <DropdownMenuContent align="start" className="max-h-96 max-w-80 min-w-52 overflow-y-auto">
             {/* Base UI 要求 GroupLabel 必须在 Group/RadioGroup 内，裸放会抛
                 MenuGroupContext is missing */}
             <DropdownMenuGroup>
