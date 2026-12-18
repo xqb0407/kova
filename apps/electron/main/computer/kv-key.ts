@@ -1,11 +1,10 @@
 /**
- * 电脑控制开关在 SQLite kv 里的键 + 「渲染层通用 kv_set 不许写它」的守卫。
+ * 电脑控制开关在 SQLite kv 里的键 + 「**渲染层**通用 kv_set 不许写它」的守卫。
  *
- * 独立成无依赖模块的原因有两个：
- * 1. store.ts / data.ts 的 kv_set 都要校验，而它们处在依赖环的中间
- *    （store → data → computer/config → store），引这里不会成环；
- * 2. 键名只能有一份：主进程与 harness 读的是同一行 `pi.computer`
- *    （harness 侧常量见 packages/pi-harness/src/tools/computer-config.ts）。
+ * 只挡渲染层（store.ts 的 kv_set 命令）：主进程与 harness 读的是同一行
+ * `pi.computer`（harness 侧常量见 packages/pi-harness/src/tools/computer-config.ts），
+ * 而 sidecar 的 host_query kv_set（data.ts）是唯一合法写入口——`set_computer`
+ * → `applyComputerConfig` → `kvSet` 走的就是它，不能一并拦（拦了开关永远落不了库）。
  */
 export const COMPUTER_KV_KEY = "pi.computer";
 

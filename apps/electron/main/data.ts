@@ -8,7 +8,6 @@ import { join } from "node:path";
 import { appDataDir } from "./paths";
 import type { Db, Row } from "./db";
 import { isMirroredKvKey } from "./credential-mirror-keys";
-import { assertRendererWritableKvKey } from "./computer/kv-key";
 import { decrypt, encrypt, getSecretCipherBackend, isEncrypted } from "./secret";
 import { libraryRoot } from "./library";
 import { logWarn } from "./logging";
@@ -1058,8 +1057,11 @@ export function handleHostQuery(db: Db, kind: string, p: any): unknown {
     }
     case "kv_set": {
       const key = strParam(p, "key");
-      // 电脑控制开关只认设置页那条路（见 computer/config.ts 注释）
-      assertRendererWritableKvKey(key);
+      // 这里**不能**套渲染层的 `pi.computer` 保护：host_query 只有 sidecar 能发
+      // （dispatchHostQuery 直连 pi-agent 的 stdout RPC），而设置页开关落库
+      // （set_computer → applyComputerConfig → kvSet）正是走这条路。拦下来
+      // 会让开关永远写不进库、主进程 readCuConfig 始终是默认关——面板列表
+      // 便永远全空。渲染层直写的拦截在 store.ts 的 kv_set 命令里。
       const value = strParam(p, "value");
       db.prepare(
         "INSERT INTO kv(key, value) VALUES(?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
