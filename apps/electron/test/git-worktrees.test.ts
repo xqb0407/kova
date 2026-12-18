@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import {
   createBranch,
@@ -78,20 +78,21 @@ describe("受管 worktree", () => {
   beforeEach(() => setup());
   afterAll(teardown);
 
-  test("创建（clean）：detached HEAD、文件就位、注册表持久化", async () => {
+  test("创建（clean）：建 kova/<slug> 分支并检出、目录 kova-<slug>、注册表持久化", async () => {
     writeFileSync(join(repo, "a.txt"), "hello");
     git(repo, "add", "-A");
     git(repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "add a");
 
     const { record } = await createWorktree({ repoRoot: repo, base: "main" });
     expect(record.status).toBe("active");
-    expect(record.branch).toBeUndefined();
+    expect(record.branch).toMatch(/^kova\//);
+    expect(basename(record.path)).toBe(`kova-${record.branch!.slice("kova/".length)}`);
     expect(existsSync(join(record.path, "a.txt"))).toBe(true);
     expect(existsSync(join(record.path, ".git"))).toBe(true);
 
-    // detached：无当前分支
+    // 创建即检出任务分支（不再 detached）
     const r = spawnSync("git", ["-C", record.path, "symbolic-ref", "--short", "-q", "HEAD"]);
-    expect(r.status === 0).toBe(false);
+    expect(r.stdout.toString().trim()).toBe(record.branch);
 
     // 注册表持久化（缓存重置后仍可读回）
     resetWorktreesForTest();
@@ -158,16 +159,17 @@ describe("受管 worktree", () => {
     expect(listWorktrees()).toHaveLength(0);
   });
 
-  test("收尾：创建分支 kova/<slug>；删除→trash→恢复→彻底删除", async () => {
+  test("收尾：重命名创建期的 kova/<slug> 分支；删除→trash→恢复→彻底删除", async () => {
     writeFileSync(join(repo, "f.txt"), "x");
     git(repo, "add", "-A");
     git(repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "f");
     const { record } = await createWorktree({ repoRoot: repo, base: "main", name: "我的任务!" });
+    expect(record.branch).toBe("kova/我的任务");
 
-    const branched = await createBranch(record.id);
-    expect(branched.branch).toBe("kova/我的任务");
+    const branched = await createBranch(record.id, "改个名");
+    expect(branched.branch).toBe("kova/改个名");
     const r = spawnSync("git", ["-C", record.path, "rev-parse", "--abbrev-ref", "HEAD"]);
-    expect(r.stdout.toString().trim()).toBe("kova/我的任务");
+    expect(r.stdout.toString().trim()).toBe("kova/改个名");
 
     const removed = await removeWorktree(record.id);
     expect(removed.status).toBe("trashed");
@@ -185,6 +187,31 @@ describe("受管 worktree", () => {
     // 彻底删除后主仓库元数据被 prune：worktree list 不再含该路径
     const wl = spawnSync("git", ["-C", repo, "worktree", "list", "--porcelain"]);
     expect(wl.stdout.toString()).not.toContain(record.path);
+  });
+
+  test("重名唯一化与 .lock 清洗：分支/目录各自追加后缀", async () => {
+    const a = (await createWorktree({ repoRoot: repo, base: "main", name: "dup" })).record;
+    const b = (await createWorktree({ repoRoot: repo, base: "main", name: "dup" })).record;
+    expect(a.branch).toBe("kova/dup");
+    expect(b.branch).toBe("kova/dup-2");
+    expect(basename(a.path)).toBe("kova-dup");
+    expect(basename(b.path)).toBe("kova-dup-2");
+
+    // git 不允许分支组件以 .lock 结尾：名称清洗后创建仍可用
+    const locked = (await createWorktree({ repoRoot: repo, base: "main", name: "test.lock" })).record;
+    expect(locked.branch).toBe("kova/test");
+  });
+
+  test("任务分支被手工删除且 HEAD 游离时，命名分支会重建而不是静默成功", async () => {
+    const { record } = await createWorktree({ repoRoot: repo, base: "main", name: "mine" });
+    // 模拟用户手工操作：脱离分支并删除任务分支
+    git(record.path, "checkout", "-q", "--detach");
+    git(repo, "branch", "-D", "kova/mine");
+
+    const rebuilt = await createBranch(record.id, "mine");
+    expect(rebuilt.branch).toBe("kova/mine");
+    const r = spawnSync("git", ["-C", record.path, "rev-parse", "--abbrev-ref", "HEAD"]);
+    expect(r.stdout.toString().trim()).toBe("kova/mine");
   });
 
   test("恢复后的 worktree 元数据完好：remove 阶段不 prune", async () => {
@@ -464,16 +491,24 @@ describe("崩溃安全的孤儿目录", () => {
   beforeEach(() => setup());
   afterAll(teardown);
 
-  test("启动清扫把未登记的 wt-* 目录移入 trash（可恢复，不静默删）", async () => {
-    const orphan = join(worktreesDir, "wt-orphan123");
-    mkdirSync(orphan, { recursive: true });
-    writeFileSync(join(orphan, "leftover.txt"), "x");
+  test("启动清扫把未登记的 wt-* / kova-* 目录移入 trash（可恢复，不静默删）", async () => {
+    const orphans = [
+      join(worktreesDir, "wt-orphan123"),
+      join(worktreesDir, "kova-orphan123"),
+    ];
+    for (const orphan of orphans) {
+      mkdirSync(orphan, { recursive: true });
+      writeFileSync(join(orphan, "leftover.txt"), "x");
+    }
     await worktreesStartupSweep();
-    expect(existsSync(orphan)).toBe(false);
     const trashRoot = join(worktreesDir, ".trash");
-    const moved = readdirSync(trashRoot).filter((n) => n.startsWith("orphan-wt-orphan123-"));
-    expect(moved).toHaveLength(1);
-    expect(existsSync(join(trashRoot, moved[0]!, "leftover.txt"))).toBe(true);
+    for (const orphan of orphans) {
+      expect(existsSync(orphan)).toBe(false);
+      const name = basename(orphan);
+      const moved = readdirSync(trashRoot).filter((n) => n.startsWith(`orphan-${name}-`));
+      expect(moved).toHaveLength(1);
+      expect(existsSync(join(trashRoot, moved[0]!, "leftover.txt"))).toBe(true);
+    }
   });
 
   test("已登记目录不会被当作孤儿移走", async () => {

@@ -16,7 +16,7 @@
 - 会话 ↔ worktree 绑定：`projectId` 保留原项目归属、`worktreeId` 指向受管记录、`cwd` 是实际执行目录；会话列表和快照都携带关联。
 - 新对话选择本地 Git 项目后，可在输入框选择「本地 / Worktree」；首条发送统一完成目录创建、会话绑定和执行，失败保留草稿选项与请求标识。
 - 未提交改动跟随：tracked diff apply + untracked 文件拷贝；`.worktreeinclude` 语义（ignored 文件拷贝、跳过 symlink、不覆盖已存在、自动含 `AGENTS.override.md`）。
-- 收尾：「创建分支」（`kova/<slug>`）只创建并切换分支，未提交内容仍需在 Git 面板提交；「删除」进 trash，7 天后只自动清理没有未保存成果的目录。
+- 收尾：「创建分支」把创建期已建的任务分支（`kova/<slug>`）重命名为用户指定名，未提交内容仍需在 Git 面板提交；「删除」进 trash，7 天后只自动清理没有未保存成果的目录。
 - Settings 管理：「Worktree」设置区，按仓库分组管理（新建/新会话/创建分支/删除/恢复/清空 trash）。
 
 **非目标**：
@@ -40,12 +40,12 @@
 1. 校验 repoRoot 是受信仓库：受信根本身，或**受信根的直接子目录**且自身是 git 仓库
    （多仓库工作区的常见形态；信任面仍收在一层以内）。受管 worktree 里不允许再建。
 2. 若设置「创建前获取上游更新」开启：先 `git fetch --all --prune`（失败仅告警，不阻断）。
-3. `base` 解析为 commit（`rev-parse <base>`）；`git worktree add --detach <path> <commit>`。
+3. `base` 解析为 commit（`rev-parse <base>`）；`git worktree add -b kova/<slug> <path> <commit>`（创建即建任务分支并检出，不再 detached）。
 4. `includeUncommitted`：
    - tracked：`git -C repo diff HEAD --binary` → worktree `git apply`；失败即整体失败并清理半成品。
    - untracked：`git ls-files --others --exclude-standard` 拷贝（跳过 symlink、上限 500 文件）。
 5. `.worktreeinclude`（仓库根，gitignore 风格行）：`git ls-files --others --ignored --exclude-standard -- <patterns…> AGENTS.override.md` 命中者拷入（跳过 symlink、不覆盖已存在、单文件上限 64MB）。
-6. 命名：目录 `wt-<id 前 8>`；分支收尾时才建（`kova/<slug>`），创建期 detached HEAD。
+6. 命名：分支 `kova/<slug>`、目录 `kova-<slug>`（slug 取名称，缺省 `task-<随机 8 位>`）；分支或目录重名时分别追加 `-2`、`-3`…。
 
 ## 4.1 自动清理（设置）
 
@@ -58,7 +58,7 @@
 
 ## 5. 收尾与清理
 
-- 「创建分支」：`git -C worktree checkout -b kova/<slug>`，记录 branch。
+- 「创建分支」：把创建期已建的任务分支重命名为 `kova/<slug>`（`git -C worktree branch -m <旧> <新>`），记录 branch；旧记录（无分支 / detached）仍走 `checkout -b`。
 - 「删除」：确认后整目录 rename 到 `<worktreesRoot>/.trash/<id>-<ts>`（**不 prune**——trash 里的 `.git` 指针要留着支持恢复），registry 置 `trashed`。
 - 「恢复」：trash 目录 rename 回原位（被占用则失败提示）。
 - 「彻底删除」：rm trash 目录 + 主仓库 `git worktree prune` 清元数据。
@@ -89,7 +89,7 @@
 | 信任放行过宽 | 只认注册表精确路径（realpath），不做目录前缀推断；测试覆盖越界拒绝 |
 | worktree `.git` 文件指向主仓库 `.git/worktrees`（绝对路径） | 受管根不参与 task-workspace 迁移；文档提示不要手动搬移 |
 | 大仓库/依赖安装 | worktree 不含 `node_modules`（gitignored 不拷贝，`.worktreeinclude` 可按需加）；文档说明 |
-| 分支占用冲突 | 创建期一律 detached；收尾才建分支，命名带 `kova/` 前缀 |
+| 分支占用冲突 | 分支名 `kova/<slug>` 自动唯一化（重名追加 `-2`）；沿用 `kova/` 前缀与用户分支区分 |
 | 并发写 registry | 原子写 + mtime 缓存；写操作经模块内串行队列 |
 | 创建中途崩溃留下孤儿目录 | 启动清扫把未登记 `wt-*` 移入 trash（可恢复） |
 

@@ -138,7 +138,7 @@ describe("worktree 任务生命周期", () => {
     expect(readFileSync(join(repo, "file.txt"), "utf8")).toBe("baseline\n");
   });
 
-  test("detached HEAD 的独有提交不会随自动清理丢失", async () => {
+  test("任务分支上的独有提交不会随自动清理丢失", async () => {
     const { record } = await createWorktree({ repoRoot: repo, base: "main" });
     writeFileSync(join(record.path, "file.txt"), "committed work\n");
     git(record.path, "add", ".");
