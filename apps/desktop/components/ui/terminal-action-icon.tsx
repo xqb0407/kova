@@ -18,6 +18,7 @@ import {
   Suspense,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type FC,
 } from "react";
@@ -51,22 +52,24 @@ export type TerminalActionIconChoice = {
   key: string;
   Icon: LucideIcon;
   label: string;
+  /** Lucide 的 kebab 名：全量列表按它排序/去重，也决定翻页里的位置 */
+  lucideName: string;
 };
 
 export const TERMINAL_ACTION_ICONS: readonly TerminalActionIconChoice[] = [
-  { key: "play", Icon: Play, label: "运行" },
-  { key: "squareterminal", Icon: SquareTerminal, label: "终端" },
-  { key: "layoutgrid", Icon: LayoutGrid, label: "网格" },
-  { key: "code", Icon: Code, label: "代码" },
-  { key: "image", Icon: ImageIcon, label: "图片" },
-  { key: "gitbranch", Icon: GitBranch, label: "Git" },
-  { key: "columns2", Icon: Columns2, label: "分屏" },
-  { key: "bell", Icon: Bell, label: "通知" },
-  { key: "package", Icon: Package, label: "包" },
-  { key: "shield", Icon: Shield, label: "安全" },
-  { key: "database", Icon: Database, label: "数据库" },
-  { key: "filetext", Icon: FileText, label: "文件" },
-  { key: "zap", Icon: Zap, label: "闪电" },
+  { key: "play", Icon: Play, label: "运行", lucideName: "play" },
+  { key: "squareterminal", Icon: SquareTerminal, label: "终端", lucideName: "square-terminal" },
+  { key: "layoutgrid", Icon: LayoutGrid, label: "网格", lucideName: "layout-grid" },
+  { key: "code", Icon: Code, label: "代码", lucideName: "code" },
+  { key: "image", Icon: ImageIcon, label: "图片", lucideName: "image" },
+  { key: "gitbranch", Icon: GitBranch, label: "Git", lucideName: "git-branch" },
+  { key: "columns2", Icon: Columns2, label: "分屏", lucideName: "columns-2" },
+  { key: "bell", Icon: Bell, label: "通知", lucideName: "bell" },
+  { key: "package", Icon: Package, label: "包", lucideName: "package" },
+  { key: "shield", Icon: Shield, label: "安全", lucideName: "shield" },
+  { key: "database", Icon: Database, label: "数据库", lucideName: "database" },
+  { key: "filetext", Icon: FileText, label: "文件", lucideName: "file-text" },
+  { key: "zap", Icon: Zap, label: "闪电", lucideName: "zap" },
 ];
 
 export const TERMINAL_ACTION_ICON_BY_KEY: Record<
@@ -129,10 +132,15 @@ const CELL_ON =
   "bg-foreground/[0.06] after:pointer-events-none after:absolute after:inset-0 after:rounded-[inherit] after:ring-2 after:ring-inset after:ring-foreground/40 after:content-['']";
 
 /**
- * 搜索结果上限：每格图标都是一次独立 `import()`，全量 1.5k 一起挂会瞬间打出
- * 上千个请求。够用就好——确实要找的那个名字，多敲两个字母就落到这几十个里。
+ * 一页多少格：每格都是一次独立 `import()`，一次挂太多屏外的图标等于白下载。
+ * 滚到底再续一页（IntersectionObserver），所以「能翻完」和「不一次拉 1.5k」
+ * 可以同时成立。
  */
-const MAX_RESULTS = 96;
+const PAGE_SIZE = 64;
+
+/** 常用档按 Lucide 名索引：全量列表把它们排最前，翻页里不再重复出现 */
+const CURATED_BY_LUCIDE: Record<string, TerminalActionIconChoice> =
+  Object.fromEntries(TERMINAL_ACTION_ICONS.map((c) => [c.lucideName, c]));
 
 /** 添加/编辑弹窗里的图标选择器：常用 13 个 + 全量 Lucide 搜索（按需加载） */
 export const TerminalActionIconPicker: FC<{
@@ -144,6 +152,10 @@ export const TerminalActionIconPicker: FC<{
   const t = useT();
   const [query, setQuery] = useState("");
   const [catalog, setCatalog] = useState<LucideCatalog | null>(null);
+  // 分页：滚到底续页（见下方哨兵），换关键词重置
+  const [pages, setPages] = useState(1);
+  const gridRef = useRef<HTMLDivElement>(null);
+  const sentinelRef = useRef<HTMLDivElement>(null);
   // 全量表在弹层打开后拉一次（模块缓存后其它选择器直接命中）
   useEffect(() => {
     let alive = true;
@@ -155,10 +167,37 @@ export const TerminalActionIconPicker: FC<{
     };
   }, []);
   const q = query.trim().toLowerCase();
-  const results = useMemo(() => {
-    if (!catalog || !q) return null;
-    return catalog.iconNames.filter((name) => name.includes(q)).slice(0, MAX_RESULTS);
+  // 列表 = 常用 13 个（排最前，静态图标）+ 其余全量名。全量表还没到就先只给常用档
+  const names = useMemo(() => {
+    if (!catalog) return TERMINAL_ACTION_ICONS.map((c) => c.lucideName);
+    const all = [
+      ...TERMINAL_ACTION_ICONS.map((c) => c.lucideName),
+      ...catalog.iconNames.filter((name) => !(name in CURATED_BY_LUCIDE)),
+    ];
+    return q ? all.filter((name) => name.includes(q)) : all;
   }, [catalog, q]);
+  // 换关键词回到第一页
+  useEffect(() => setPages(1), [q]);
+  const shown = useMemo(
+    () => names.slice(0, pages * PAGE_SIZE),
+    [names, pages],
+  );
+  const hasMore = names.length > shown.length;
+  // 滚到底续页：IntersectionObserver 比 scroll 监听便宜，root 用网格自己的
+  // 滚动容器（翻页只在它内部滚，不牵动弹层）
+  useEffect(() => {
+    const root = gridRef.current;
+    const target = sentinelRef.current;
+    if (!root || !target || !hasMore) return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) setPages((n) => n + 1);
+      },
+      { root, rootMargin: "120px" },
+    );
+    io.observe(target);
+    return () => io.disconnect();
+  }, [hasMore, shown.length, q]);
 
   const pickRandom = () => {
     // 表还没到就只在常用档里抽，不要为了随机去等一次网络
@@ -224,47 +263,43 @@ export const TerminalActionIconPicker: FC<{
           />
         </div>
         <div
+          ref={gridRef}
           role="group"
           aria-label={t("chat.terminalAction.iconLabel")}
           className="mt-2 grid max-h-56 grid-cols-8 justify-items-center gap-1.5 overflow-y-auto p-1"
         >
-          {results === null
-            ? TERMINAL_ACTION_ICONS.map(({ key, Icon, label }) => {
-                const active = value === key;
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    title={label}
-                    aria-label={label}
-                    aria-pressed={active}
-                    onClick={() => onChange(key)}
-                    className={cn(CELL_BASE, active ? CELL_ON : CELL_IDLE)}
-                  >
-                    <Icon className="size-[18px]" />
-                  </button>
-                );
-              })
-            : results.map((name) => {
-                const active = value === name;
-                return (
-                  <button
-                    key={name}
-                    type="button"
-                    title={name}
-                    aria-label={name}
-                    aria-pressed={active}
-                    onClick={() => onChange(name)}
-                    className={cn(CELL_BASE, active ? CELL_ON : CELL_IDLE)}
-                  >
-                    {catalog ? (
-                      <catalog.DynamicIcon name={name} className="size-[18px]" />
-                    ) : null}
-                  </button>
-                );
-              })}
+          {shown.map((name) => {
+            const choice = CURATED_BY_LUCIDE[name];
+            // 常用档存的是旧 key（play 等），全量档存 Lucide 名，两种都要能选中
+            const active = choice ? value === choice.key : value === name;
+            const label = choice?.label ?? name;
+            return (
+              <button
+                key={name}
+                type="button"
+                title={label}
+                aria-label={label}
+                aria-pressed={active}
+                onClick={() => onChange(choice ? choice.key : name)}
+                className={cn(CELL_BASE, active ? CELL_ON : CELL_IDLE)}
+              >
+                {choice ? (
+                  <choice.Icon className="size-[18px]" />
+                ) : catalog ? (
+                  <catalog.DynamicIcon
+                    name={name as keyof typeof catalog.dynamicIconImports}
+                    className="size-[18px]"
+                  />
+                ) : null}
+              </button>
+            );
+          })}
+          {/* 续页哨兵：进视口就再加一页，滚不到底不会继续拉 */}
+          {hasMore ? (
+            <div ref={sentinelRef} aria-hidden className="col-span-8 h-px" />
+          ) : null}
         </div>
-        {results !== null && results.length === 0 ? (
+        {names.length === 0 ? (
           <p className="text-muted-foreground mt-1 px-1 text-xs">
             {t("chat.terminalAction.iconEmpty")}
           </p>
