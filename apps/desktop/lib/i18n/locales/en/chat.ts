@@ -274,6 +274,8 @@ export const enChat: typeof zhChat = {
     nameLabel: "Name",
     namePlaceholder: "e.g. Start dev server",
     iconLabel: "Icon",
+    iconSearch: "Search all Lucide icons",
+    iconEmpty: "No matching icon",
     commandLabel: "Command",
     commandPlaceholder: "e.g. npm run dev",
     commandHint: "Multi-line commands are supported; Enter is sent automatically.",

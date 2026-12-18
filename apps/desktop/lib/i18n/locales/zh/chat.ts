@@ -271,6 +271,8 @@ export const zhChat = {
     nameLabel: "名称",
     namePlaceholder: "例如：启动开发服务",
     iconLabel: "图标",
+    iconSearch: "搜索全部 Lucide 图标",
+    iconEmpty: "没有匹配的图标",
     commandLabel: "命令",
     commandPlaceholder: "例如：npm run dev",
     commandHint: "支持多行；执行时会自动回车。",
