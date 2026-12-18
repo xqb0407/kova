@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { trackWindow } from "./ipc";
 import { applyDevDockIcon, watchWindow } from "./crash";
 import { restore as restoreAppearance } from "./appearance";
-import { restoreDevMode } from "./about";
+import { restoreDevMode, watchDevToolsClosed } from "./about";
 import { isRendererCaptureArmed } from "./computer/capture-gate";
 
 // CJS 打包（esbuild）下 __dirname 即 dist/ 目录
@@ -168,6 +168,8 @@ export function createMainWindow(devUrl: string | null): BrowserWindow {
   // 外观 / 开发者模式恢复（setup 顺序：appearance.restore → about.restore）
   restoreAppearance(win);
   restoreDevMode(win);
+  // 用户直接关 DevTools 窗口时把持久化开关一起关掉（否则下次启动又自动开）
+  watchDevToolsClosed(win);
   return win;
 }
 
