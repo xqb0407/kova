@@ -9,7 +9,11 @@
  * 色板行（默认 + 9 预设，仅图标档）→ 图标网格（8 列）。
  *
  * 图标目录与资料库笔记图标同源（lib/ui/dicebear-icons）：图标档 =
- * 12 矢量吉祥物 + 146 个 Bootstrap 线条图标（着色跟随主色，可滚动）；
+ * 12 矢量吉祥物 + 146 个 Bootstrap 线条图标（着色跟随主色，可滚动）。
+ * 两套图标的画布留白不同（Bootstrap 字形占 16/24，Lucide 占 20/24），
+ * 直接同尺寸渲染会一大一小一粗一细：Bootstrap 用 24px 盒（字形 16px、
+ * 线约 1px），Lucide 用 19px 盒 + strokeWidth 1.25（字形约 16px、线约
+ * 1px），两者光学尺寸与笔画重量才一致；
  * 头像档 = 「经典（Gaze）/ 趣味 / 机器人 / 涂鸦 / 像素」五档，全部走
  * 同一条 DiceBear 风格管线（dicebear:<style>:<bg>:<seed>，见
  * project-avatars）：按 seed 生成 32 张、「换一批」翻 roll 换 seed（与
@@ -416,7 +420,13 @@ export const ProjectAppearancePicker: FC<{
                       className={cn(CELL_BASE, active ? CELL_ON : CELL_IDLE)}
                     >
                       {Icon ? (
-                        <Icon className="size-[18px]" style={iconTint} />
+                        // 19px 盒 + 1.25 描边：字形约 16px、线约 1px，对齐
+                        // Bootstrap 图标（24px 盒）的光学尺寸
+                        <Icon
+                          className="size-[19px]"
+                          strokeWidth={1.25}
+                          style={iconTint}
+                        />
                       ) : null}
                     </button>
                   );
@@ -437,7 +447,9 @@ export const ProjectAppearancePicker: FC<{
                     >
                       <span
                         aria-hidden
-                        className="size-[18px] [&>svg]:size-full [&>svg]:shrink-0"
+                        // 24px 盒：Bootstrap 字形在 24 viewBox 中只占 16（平移
+                        // 4），显示字形 16px、笔画约 1px，与上方吉祥物对齐
+                        className="size-6 [&>svg]:size-full [&>svg]:shrink-0"
                         style={iconTint}
                         // eslint-disable-next-line react/no-danger -- SVG 由本地打包的静态数据集生成（见 lib/ui/dicebear-icons），非用户输入
                         dangerouslySetInnerHTML={{ __html: dicebearIconSvg(name) }}

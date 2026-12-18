@@ -97,12 +97,15 @@ export const ProjectBadge: FC<{
   const inner = dicebearGlyph ? (
     <span
       aria-hidden
-      className="size-3.5 [&>svg]:size-full [&>svg]:shrink-0"
+      // 17px 盒：Bootstrap 字形在 24 viewBox 中占 16（平移 4），显示字形约
+      // 11.3px、笔画约 0.7px；吉祥物 14px 盒（字形约 11.7px）+ strokeWidth
+      // 1.25（笔画约 0.7px）——两套图标大小与粗细对齐
+      className="size-[17px] [&>svg]:size-full [&>svg]:shrink-0"
       // eslint-disable-next-line react/no-danger -- SVG 由本地打包的静态数据集生成（见 lib/ui/dicebear-icons），非用户输入
       dangerouslySetInnerHTML={{ __html: dicebearIconSvg(dicebearGlyph) }}
     />
   ) : GlyphIcon ? (
-    <GlyphIcon className="size-3.5" />
+    <GlyphIcon className="size-3.5" strokeWidth={1.25} />
   ) : null;
   // 颜色是"给图标上色"用的：没有吉祥物/头像/图片时不画东西，调用方改为把
   // 颜色套在默认文件夹图标上（见项目分组头），语义一致也避免出现孤零零的色块
