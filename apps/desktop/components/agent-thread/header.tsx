@@ -192,7 +192,9 @@ const PanelToggleButton: FC<{
       aria-hidden={!shown}
       tabIndex={shown ? undefined : -1}
       className={cn(
-        "relative size-8 shrink-0 transition-opacity duration-150",
+        // 与终端按钮同款：标题栏底色 = bg-surface，亮色下与 hover:bg-muted 同色，
+        // 悬浮看不出反馈，改成前景色薄纱
+        "relative size-8 shrink-0 transition-opacity duration-150 hover:bg-foreground/6!",
         shown ? "pointer-events-auto" : "pointer-events-none opacity-0",
       )}
     >
