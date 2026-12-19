@@ -7,6 +7,105 @@ are recorded in git tags and GitHub Releases.
 
 Release process: [docs/versioning.md](docs/versioning.md).
 
+## [1.3.8] - 2026-12-19
+
+### Added
+
+- Computer control (Beta) is now a complete loop: a settings switch and a
+  Computer panel, with `computer_windows` / `computer_observe` /
+  `computer_act` for window listing, single-frame observation and
+  click/type/key/scroll; `act` asks for approval every time and writes an
+  audit log, coordinates are bound to the observed frame size, and turning
+  the master switch off hides the entry and closes open tabs
+- Computer tools now sit behind a built-in `computer-use` skill gate: while
+  the skill is active but has not been loaded with `use_skill` in the
+  thread, `computer_*` is not exposed, so merely mentioning an app no longer
+  opens a capture; missing, disabled or shadowed skills fall back to the old
+  behavior; the black-screen window before the first frame shows a boot
+  self-test sequence
+- `run_code` supports PTC pending MCP namespaces: `expose: "direct"` servers
+  that have not connected yet on a first session or reconnect are listed as
+  pending under `mcp__<server>`; scripts can call them directly and the
+  bridge waits up to 60 seconds for the handshake, while the tool table
+  snapshot and prompt cache stay unchanged and discovery marks connecting
+  servers
+- Creating a worktree now creates a `kova/<slug>` task branch with a
+  matching directory and numeric suffixes on collisions; "Create branch"
+  renames the task branch, and a deleted branch or detached HEAD is rebuilt
+  automatically
+- Threads can be dragged across list sections: pinned, tasks and projects
+  share one drag controller, and global threads without a cwd can be dropped
+  on a project header to move them; remote projects and worktree sessions
+  reject drops per the backend limits
+- Chat numbers use odometer digit rolls: seconds and "N results" roll in
+  place, file tool rows become chips, and new steps in the live group fade
+  in with a small rise; reduced motion falls back to static text
+- Terminal quick-command icons can search the full Lucide set: the common
+  set is imported statically while the full set loads on demand, and the
+  picker pages 64 icons at a time as you scroll
+- Non-git workspaces get artifact cards from per-turn file deltas, and
+  deliverables not owned by the checkpoint are merged in; the internal
+  `.kova` directory is excluded so `runtime.json` is no longer treated as an
+  artifact
+- Short `bash` yields move to the background automatically: local commands
+  wait 15 seconds by default before backgrounding without killing the
+  process, `task_output` accepts `waitMs`, and background tasks no longer
+  use the user's queue slots
+- Upstream pi synced to 1.10.0: GPT-6.3 Astra reaches `openai` /
+  `openai-codex`, the Qwen Token Plan thinking toggle is fixed, and the
+  `radius` default model becomes `deepseek-v4.1-flash`
+
+### Changed
+
+- Artifact cards now contain deliverables only and leave source edits to
+  checkpoint cards; engineering config files are excluded from deliverable
+  types, and the message-flow fallback still applies when the ownership
+  manifest has no deliverables
+- Built-in managed skills are read-only: edit/delete are hidden, the toggle
+  is disabled, and bulk toggles skip them
+- Migrated the Monocode layout theme and trimmed the built-in presets; dark
+  window material switches to flat layering, settings highlights use a
+  foreground veil, `sm` buttons are 32px tall, titlebar combo buttons share
+  the ButtonGroup form, and icon-button hover uses a foreground veil
+- Badge icons render proportionally to their container, and the workspace
+  icon picker aligns Bootstrap and Lucide glyph ratios and stroke weights
+- Chat details: user message timestamps show on hover, image caption rows
+  are removed, the code block body returns to 0.875rem, the fold throttle
+  window extends to 560ms, and work-block header counts use rolling digits
+- Long-session rendering cost is reduced: message windows mount on demand,
+  streaming text uses rAF frame throttling, reasoning previews are clipped
+  and pinned to the tail, and the answer surface is no longer remounted at
+  turn end
+- The terminal shows a single plus button when there are no quick commands;
+  the file viewer's quote button gains a label; tag editing supports
+  consecutive adds and backspace-delete on empty input; sticky note toolbars
+  follow the window material and placeholders stay hidden during IME
+  composition
+- Dropdown menus cap their width and truncate long content instead of
+  filling the panel
+- IM sessions unarchive when new messages arrive and no longer disappear
+  from the sidebar
+
+### Fixed
+
+- The computer control switch could never persist: `kv_set` over
+  `host_query` can now write `pi.computer`, while direct renderer writes are
+  still guarded
+- Capture now draws to the panel canvas with device-pixel resampling, fixing
+  blurry Retina output, missing redraws after layout changes and late frames
+  reattaching; the window picker gains search, keyboard navigation and a
+  count
+- Closing the DevTools window clears the developer mode flag so it does not
+  reopen on the next launch
+- Non-git primary directories no longer produce empty checkpoint cards,
+  while per-file rollback for extra roots (project virtual directories) is
+  preserved
+- The composer now slides straight to the bottom after sending in a new chat
+  instead of moving in two steps
+- Stream-break self-healing no longer emits a contract error event
+  prematurely
+- The ghost tool-group variant gets left padding
+
 ## [1.3.7] - 2026-12-17
 
 ### Added

@@ -21,6 +21,24 @@ let lockedUntil = 0;
  *  ViewportScrollManager 贴回流式底部。自动收起走 mark()，不置用户意图。 */
 let userIntentAt = 0;
 
+/**
+ * 节流窗口下限（ms），窗口 = max(下限, 动画时长 + 32)。
+ *
+ * 为什么光按动画时长算不够：动画停下来不等于收尾做完——面板内容卸载、反向
+ * 占位/尺寸重算（ResizeObserver）、滚动管理器重新贴底、顶部垫片重算都排在
+ * 动画结束后的 1~3 帧，折叠块的最终高度在这一段才定下来。窗口只有
+ * 200 + 32 = 232ms 时，用户在收尾还没跑完时再点一下（轮末自动收起之后最
+ * 容易发生），新的开合就叠在没稳定的布局上：两套滚动锁、两次垫片重算互相
+ * 拉扯，观感是折叠块自己上下抖。560ms 覆盖「动画 + 收尾 + 一次误触」，
+ * 同时仍在「点下去就有反应」的阈值内（不做延迟补触发，超窗的点击直接生效）。
+ */
+const MIN_TOGGLE_WINDOW_MS = 560;
+/** 动画时长之外的余量：动画结束那一帧到高度真正确认之间至少跨一帧 */
+const AFTER_ANIMATION_MS = 32;
+
+const windowFor = (animationDuration: number): number =>
+  Math.max(animationDuration + AFTER_ANIMATION_MS, MIN_TOGGLE_WINDOW_MS);
+
 /** 同一拍里可能有多个折叠锁（展开一轮会同时打开多条过程消息），
  *  这里只读时间窗、不消费：让它们都按「用户手动开合」处理。 */
 export const hasRecentUserFoldIntent = (withinMs = 120): boolean =>
@@ -36,14 +54,14 @@ export const useFoldToggleGuard = (
   animationDuration: number,
 ): FoldToggleGuard => {
   const mark = useCallback(() => {
-    const next = performance.now() + animationDuration + 32;
+    const next = performance.now() + windowFor(animationDuration);
     if (next > lockedUntil) lockedUntil = next;
   }, [animationDuration]);
 
   const allow = useCallback(() => {
     const now = performance.now();
     if (now < lockedUntil) return false;
-    lockedUntil = now + animationDuration + 32;
+    lockedUntil = now + windowFor(animationDuration);
     // 手动开合：记下用户意图，交给 useScrollLock 让位
     userIntentAt = now;
     return true;

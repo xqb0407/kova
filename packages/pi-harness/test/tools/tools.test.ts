@@ -186,6 +186,25 @@ describe("工具描述（引导模型用专用文件工具）", () => {
     expect(BASH_TOOL_DESCRIPTION).toContain("bypass the read state");
   });
 
+  test("bash：本地 15s 短 yield，远端 SSH 仍 120s 超时 kill；描述如实区分", () => {
+    expect(BASH_TOOL_DESCRIPTION).toContain("local sessions foreground commands wait up to 15s by default");
+    expect(BASH_TOOL_DESCRIPTION).toContain("moves to the background");
+    expect(BASH_TOOL_DESCRIPTION).toContain("remote SSH sessions the foreground timeout defaults to 120s");
+    expect(BASH_TOOL_DESCRIPTION).toContain("timeout kills the remote command");
+    expect(BASH_TOOL_DESCRIPTION).toContain("NOT killed");
+    expect(BASH_TOOL_DESCRIPTION).toContain("do NOT pass a larger timeout just to keep a long command synchronous");
+    const tools = buildTools("/tmp/ws", "t-bash-bg");
+    const bash = tools.find((t) => t.name === "bash");
+    const schema = JSON.stringify(bash?.parameters);
+    expect(schema).toContain("Local default 15000");
+    expect(schema).toContain("Remote SSH default 120000");
+    expect(schema).toContain("NOT killed");
+    const taskOutput = tools.find((t) => t.name === "task_output");
+    expect(taskOutput?.description).toContain("moved to the background");
+    expect(taskOutput?.description).toContain("waitMs");
+    expect(JSON.stringify(taskOutput?.parameters)).toContain("30000");
+  });
+
   test("bash：大文件追加指到 write append；临时脚本指到绝对 /tmp 路径", () => {
     expect(BASH_TOOL_DESCRIPTION).toContain('mode "append"');
     expect(BASH_TOOL_DESCRIPTION).toContain("absolute /tmp paths");

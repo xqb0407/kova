@@ -209,7 +209,8 @@ export function getTurnIndex(messages: readonly ThreadMessage[]): TurnIndex {
 
 /**
  * 消息窗口（message-window）的初始挂载预算：切会话时先只挂最近这些轮，
- * 其余历史在空闲时分批补挂。只影响「首帧挂多少」，不卸载任何已挂消息。
+ * 更早的历史等用户往上读到顶部附近再一批一批补挂（按需，见 message-window）。
+ * 只影响「挂多少」，不卸载任何已挂消息。
  */
 export const INITIAL_VISIBLE_TURNS = 8;
 /** 单次补挂的轮数 */
@@ -616,8 +617,10 @@ export function parseTurnSlot(packed: string): TurnSlotInfo | null {
  * 只剩最后一块可见。
  *
  *  - summary：轮首，正文 + 工作摘要行
- *  - split：已结束的轮末/答案尾，过程面（可收起）+ 回答面（常显）
- *  - full：流式轮末 / 编辑中，整条渲染
+ *  - split：轮末/答案尾，过程面（可收起）+ 回答面（常显）——**流式中也是这一
+ *    面**，只是过程面强制展开：结构在「跑」与「跑完」之间不变，轮末只换面板
+ *    开合，答案面不重挂（不重解析 markdown、不重建操作栏/产物卡）
+ *  - full：压缩分隔线（横幅是那段唯一的进度反馈）/ 编辑中 / 并入续段轮首
  *  - forced：本轮仍在跑，过程恒展开（不受折叠态影响）
  *  - collapsible：普通过程消息（含工具成图），跟随折叠态
  */
@@ -637,21 +640,22 @@ export function resolveTurnSlotPresentation(
     // 「已并入」user 气泡应相邻，摘要归真正有回复的下一轮。
     return slot.continuedBySteer ? "full" : "summary";
   }
+  // 轮末从流式第一帧起就走两面结构：轮结束时只是把过程面板从「强制展开」
+  // 换成「按用户开合」，答案面原地不动。此前流式走 full、结束切 split，等于
+  // 把答案面整棵重挂一遍（markdown 重解析 + 操作栏/产物卡重建 + 高度突变）。
   if (
     (slot.isTurnEnd || slot.isAnswerTail) &&
     !slot.dividerOnly &&
-    !ctx.isEditing &&
-    !slot.turnRunning
+    !ctx.isEditing
   ) {
     return "split";
   }
   // 纯分隔线消息在压缩进行中也要整条渲染：横幅是那段唯一的进度反馈
-  const streamingTurnEnd =
+  const streamingDividerEnd =
     slot.isTurnEnd &&
-    (!slot.dividerOnly ||
-      slot.turnRunning ||
-      (slot.isLastTurn && ctx.threadRunning));
-  if (streamingTurnEnd || ctx.isEditing) return "full";
+    slot.dividerOnly &&
+    (slot.turnRunning || (slot.isLastTurn && ctx.threadRunning));
+  if (streamingDividerEnd || ctx.isEditing) return "full";
   if (slot.turnRunning || (slot.isLastTurn && ctx.threadRunning)) {
     return "forced";
   }
@@ -690,10 +694,19 @@ export function turnAnchorUserId(
  * （part client 的浅记忆化 subject），按身份判是 O(1) 且无下标扫描。
  * 认不出（身份不成立）时集合为空 ⇒ 正文全部留在答案面，退回改动前的行为：
  * 宁可不折叠，不吞正文。
+ *
+ * `fallback`（默认开）：最后一次动手之后没有正文时，「最后一次开口说的话」算
+ * 回答——中断的轮也该看得见它停在哪句话上。**流式中必须关掉**：轮末从流式
+ * 第一帧起就是 process/answer 两面结构（见 resolveTurnSlotPresentation），
+ * 而答案面排在过程面之后，兜底会把最后一段过程叙述判成回答、让它从工具行
+ * 上方跳到下方（交错顺序被重排）。流式里没有「回答」就是没有，过程面收着
+ * 叙述即可；轮结束后（含中断）再由兜底定案。
  */
 export function collectProcessTexts(
   parts: readonly { type?: string; text?: string }[],
+  options: { fallback?: boolean } = {},
 ): WeakSet<object> {
+  const fallback = options.fallback ?? true;
   // 「有内容的正文」才算数：投影会留下只有空白的 text part（工具间隙的换行），
   // 拿它当回答会让收起态看起来是空的
   const hasText = (part: { type?: string; text?: string } | undefined) =>
@@ -712,7 +725,7 @@ export function collectProcessTexts(
       break;
     }
   }
-  if (!hasAnswerText) {
+  if (!hasAnswerText && fallback) {
     let lastText = -1;
     for (let i = 0; i < parts.length; i++) {
       if (hasText(parts[i])) lastText = i;
@@ -729,6 +742,23 @@ export function collectProcessTexts(
     if (i < answerFrom || !hasText(part)) processTexts.add(part);
   }
   return processTexts;
+}
+
+/**
+ * 消息是否带「过程面」内容：工具调用 / 思考 / 非答案的 data part（成图、压缩线、
+ * 模型切换线、扩展块）。答案面只认正文与错误占位，其余都归过程面。
+ *
+ * 两个用途：轮末拆分时决定要不要套过程面板（纯文本回答套了就是一块空面板），
+ * 以及决定运行指示器（GroupedParts 注入的合成 part）落在哪一面。
+ */
+export function hasProcessContent(
+  parts: readonly { type?: string; name?: string }[],
+): boolean {
+  for (const part of parts) {
+    if (part.type === "tool-call" || part.type === "reasoning") return true;
+    if (part.type === "data" && part.name !== "errorAttribution") return true;
+  }
+  return false;
 }
 
 /**

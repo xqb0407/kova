@@ -121,19 +121,56 @@ describe("resolveTheme", () => {
     expect(tokens["--app-font-sans"]).toContain("Songti SC");
     expect(tokens["--app-font-sans"]).not.toContain("Noto Serif SC");
     expect(tokens["--app-font-mono"]).toContain("Cascadia Mono");
-    const midnight = resolveTheme(
-      { ...base, themePreset: "midnight" },
+    const harbor = resolveTheme({ ...base, themePreset: "harbor" }, "light");
+    expect(harbor["--app-font-mono"]).toContain("Cascadia Mono");
+  });
+
+  test("迁移主题带完整色板：surface/panelSolid、链接/标题与语法色落 token", () => {
+    const dark = resolveTheme({ ...base, themePreset: "harbor" }, "dark");
+    expect(dark["--background"]).toBe("#121a26");
+    expect(dark["--surface"]).toBe("#0b1018");
+    expect(dark["--sidebar"]).toBe("#0b1018");
+    expect(dark["--popover"]).toBe("#0b1018");
+    expect(dark["--card"]).toContain("color-mix");
+    expect(dark["--foreground"]).toBe("#dbe4f0");
+    expect(dark["--primary"]).toBe("#5b9cf2");
+
+    const light = resolveTheme({ ...base, themePreset: "harbor" }, "light");
+    expect(light["--background"]).toBe("#ffffff");
+    expect(light["--surface"]).toBe("#eef2f7");
+    expect(light["--sidebar"]).toBe("#eef2f7");
+    expect(light["--popover"]).toBe("#eef2f7");
+    expect(light["--card"]).toContain("color-mix");
+    expect(light["--primary"]).toBe("#2f6fd0");
+  });
+
+  test("Markdown 专用色不再输出 token（保持 Kova 原有 Markdown 配色）", () => {
+    const tokens = resolveTheme({ ...base, themePreset: "harbor" }, "light");
+    expect(tokens["--link"]).toBeUndefined();
+    expect(tokens["--markdown-heading"]).toBeUndefined();
+    expect(tokens["--syntax-keyword"]).toBeUndefined();
+  });
+
+  test("用户覆盖背景后，迁移主题的侧栏表面不再停在预设 surface", () => {
+    const tokens = resolveTheme(
+      {
+        ...base,
+        themePreset: "harbor",
+        themeOverrides: { light: { background: "#101010" }, dark: {} },
+      },
       "light",
     );
-    expect(midnight["--app-font-mono"]).toContain("JetBrains Mono");
+    expect(tokens["--background"]).toBe("#101010");
+    expect(tokens["--sidebar"]).toContain("color-mix");
+    expect(tokens["--surface"]).toContain("color-mix");
   });
 });
 
 describe("resolveFonts", () => {
   test("跟随主题时取预设字体，自定义后以其为准", () => {
-    expect(resolveFonts({ ...base, themePreset: "mist" }).ui).toBe("inter");
+    expect(resolveFonts({ ...base, themePreset: "harbor" }).ui).toBe("default");
     expect(
-      resolveFonts({ ...base, themePreset: "mist", fontFamily: "serif" }).ui,
+      resolveFonts({ ...base, themePreset: "harbor", fontFamily: "serif" }).ui,
     ).toBe("serif");
     // paper 预设改走系统衬线（无字重补偿）；500 补偿改用显式思源黑体验证
     expect(resolveFonts({ ...base, themePreset: "paper" }).weight).toBeNull();

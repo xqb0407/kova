@@ -1,19 +1,25 @@
 "use client";
 
-// 消息列表的窗口挂载（分帧补挂）。
+// 消息列表的窗口挂载（按需补挂）。
 //
 // 切会话时，框架会在同一次提交里挂载整段历史：200 轮实测点击任务里
 // processing ≈ 700ms（[perf] interaction 日志）。这里先把首帧压到「最近
-// 若干轮」，其余历史在空闲时分批补挂——只增不减，不卸载任何已挂消息，
-// 因此滚动、刻度、锚点语义都不变，只是把一次长任务拆成多个短任务。
+// 若干轮」，更早的历史等用户真的往上读时才一批一批补挂——只增不减，
+// 不卸载任何已挂消息，因此滚动、刻度、锚点语义都不变。
+//
+// 为什么不是「空闲就补到底」：那只是把一次长任务拆成多段，上百轮的会话
+// 切进去一两秒后仍然全量挂载，切换后的主线程/内存成本一点没省。改成按需
+// 之后，常驻量 ≈ 首屏窗口（最近 8 轮 / 最多 48 条）。
 //
 // 关键点：
 // - 列表改用 unstable_useThreadMessageIds + Unstable_MessageById 按 id 挂载；
 // - 窗口按「轮」隐藏（见 message-turns 的 initialHiddenTurns/windowStartIndex），
 //   不会把一轮从中间切开（轮首 user 气泡是钉顶/刻度锚点）；
 // - 聊天视口是 overflow-anchor:none，向上插入后必须手动补 scrollTop；
+// - 补挂触发只认「用户手势 + 已贴近顶部」：切会话时 scrollTop 还是 0（框架
+//   尚未把视口摆到锚点位），只看位置会把初始状态误判成「用户要读更早的历史」；
 // - 查找栏/深链定位的目标可能还没挂载：经 message-window-store 请求一次性
-//   全量挂载后重试。
+//   全量挂载后重试（刻度条跳转同样走这条通道）。
 
 import {
   ThreadPrimitive,
@@ -30,13 +36,13 @@ import {
 } from "react";
 import {
   auditMessageWindow,
-  BACKFILL_TURNS,
   initialHiddenTurns,
   windowSlice,
 } from "@/lib/panels/message-turns";
 import { reportFrontendWarning } from "@/lib/frontend-logging";
 import {
   consumeRevealAllMessages,
+  noteHiddenHistory,
   useRevealAllRequest,
 } from "@/lib/panels/message-window-store";
 import { AssistantMessage } from "./assistant-message";
@@ -47,20 +53,21 @@ import { UserMessage } from "./user-message";
 import { suspendViewportScroll } from "./viewport-scroll-manager";
 
 const VIEWPORT_SELECTOR = '[data-slot="aui_thread-viewport"]';
-/** idle 兜底超时：后台会话在流式时 idle 会被长期饿死，超时保证补挂继续推进 */
-const BACKFILL_IDLE_TIMEOUT_MS = 300;
-/** 用户最近滚动过的静默窗口：这段内补挂让位，不与阅读抢帧 */
-const BACKFILL_SCROLL_IDLE_MS = 250;
-/** 滚到这个离顶距离内就继续补挂（用户已经在等更早的历史，让位反而卡住） */
+/** 滚到这个离顶距离内才继续补挂（用户已经在等更早的历史） */
 const BACKFILL_NEAR_TOP_PX = 200;
 /** 补挂期间临时挂起滚动管理器：覆盖本批提交 + 滚动补偿，避免同帧对打 */
 const BACKFILL_SUSPEND_MS = 120;
 /** 有会话在流式时每批减半：流式渲染本身也占主线程，批间要留出交互余地 */
-const STREAMING_BATCH = Math.max(1, Math.floor(BACKFILL_TURNS / 2));
-/** 补挂批次上限：每批按 8→16→32 倍增。空闲回调经常拖到 timeout 才执行，
- *  固定 8 轮一批时 200 轮要 7s+ 才能收敛；倍增后压到 2s 量级，单批挂载量
- *  仍与首屏同量级（≤32 轮） */
-const BACKFILL_MAX_BATCH = 32;
+const STREAMING_BATCH = 2;
+/** 补挂批量：起步 4 轮，按上一批的提交耗时自适应（见 layout effect）。
+ *  固定批量在重内容会话里会失控：422 轮 / 每轮上万字的会话，一次提交 32 轮
+ *  = 13 万 px 新内容，实测主线程冻结 4.8s（[卡顿] longtask 日志） */
+const BACKFILL_MIN_BATCH = 1;
+const BACKFILL_START_BATCH = 4;
+const BACKFILL_MAX_BATCH = 8;
+/** 一批太重就减半（>80ms 已是一帧预算的十倍），够轻才翻倍 */
+const BACKFILL_SLOW_MS = 80;
+const BACKFILL_FAST_MS = 25;
 
 /** 单条消息的包装：在 MessageByIdProvider 内读状态，与旧
  *  ThreadPrimitive.Messages 渲染回调的分支一一对应（编辑态优先） */
@@ -111,18 +118,6 @@ export const MessageWindow: FC = () => {
     runningRef.current = running;
   }, [running]);
 
-  /** 最近一次滚动时间：补挂批次据此让位（滚动中不插队） */
-  const lastScrollAtRef = useRef(0);
-  useEffect(() => {
-    const vp = rootRef.current?.closest<HTMLElement>(VIEWPORT_SELECTOR) ?? null;
-    if (!vp) return;
-    const onScroll = () => {
-      lastScrollAtRef.current = performance.now();
-    };
-    vp.addEventListener("scroll", onScroll, { passive: true });
-    return () => vp.removeEventListener("scroll", onScroll);
-  }, []);
-
   /** 视口元素（滚动补偿与挂起都按它） */
   const viewport = () =>
     rootRef.current?.closest<HTMLElement>(VIEWPORT_SELECTOR) ?? null;
@@ -131,6 +126,9 @@ export const MessageWindow: FC = () => {
   // 因此用户看到的正文在整个补挂过程中保持原位（补偿按提交时的实时位置，
   // 补挂与用户滚动同时发生也不会把位置拽回去）。
   const growRef = useRef<number | null>(null);
+  /** 本批补挂的发起时刻（layout effect 里据此算提交耗时，自适应批量用） */
+  const stepAtRef = useRef(0);
+  const batchRef = useRef(BACKFILL_START_BATCH);
   const recordGrow = () => {
     const vp = viewport();
     if (vp) growRef.current = vp.scrollHeight;
@@ -143,52 +141,82 @@ export const MessageWindow: FC = () => {
     if (!vp) return;
     const delta = vp.scrollHeight - height;
     if (delta > 0) vp.scrollTop += delta;
+    // 自适应批量：用「上一次补挂提交」的耗时决定下一批挂几轮。重内容会话
+    // （单轮正文上万字）一次挂多了就是主线程长任务，减半比固定批量安全。
+    const startedAt = stepAtRef.current;
+    if (startedAt === 0) return;
+    stepAtRef.current = 0;
+    const cost = performance.now() - startedAt;
+    if (cost > BACKFILL_SLOW_MS) {
+      batchRef.current = Math.max(
+        BACKFILL_MIN_BATCH,
+        Math.floor(batchRef.current / 2),
+      );
+    } else if (cost < BACKFILL_FAST_MS) {
+      batchRef.current = Math.min(
+        BACKFILL_MAX_BATCH,
+        batchRef.current + 1,
+      );
+    }
   }, [hidden]);
 
-  // 分帧补挂：每批只减一批轮数（批次逐步倍增），批间重新排队（idle 优先，
-  // 超时兜底）。用户正在滚动时直接让位——补挂是后台工作，不能和阅读抢帧。
-  const batchRef = useRef(BACKFILL_TURNS);
+  // 上报「还有未挂载的历史」：刻度条的刻度取自 DOM 锚点，按需补挂后它只管
+  // 已挂载那一段；用户点到最上面那枚刻度时再请求全挂（见 thread-preview-rail）。
+  useEffect(() => {
+    noteHiddenHistory(hidden > 0);
+  }, [hidden]);
+  // 组件卸载（切会话）时把标记收回，避免下一个线程读到上一个线程的残留
+  useEffect(() => () => noteHiddenHistory(false), []);
+
+  // 按需补挂：只有「用户手势 + 已贴近顶部」才继续往更早的历史长。
+  // 手势是必需的闸门：切会话那一刻 scrollTop 还是 0（框架还没把视口摆到
+  // 锚点位），只看位置会把初始状态当成「用户要读更早的历史」，一进来又补
+  // 回全量。滚轮/触摸/拖滚动条/翻页键都算手势；用户已经停在顶部时 wheel
+  // 不产生 scroll 事件，所以手势本身也要能触发一批。
   useEffect(() => {
     if (hidden <= 0) {
       if (revealAll) consumeRevealAllMessages();
       return;
     }
+    const vp = viewport();
+    if (!vp) return;
     let cancelled = false;
-    let handle = 0;
-    const hasIdle = typeof window.requestIdleCallback === "function";
-    const arm = () => {
-      if (cancelled) return;
-      handle = hasIdle
-        ? window.requestIdleCallback(step, {
-            timeout: BACKFILL_IDLE_TIMEOUT_MS,
-          })
-        : window.setTimeout(step, 60);
-    };
+    let frame = 0;
+    let armed = false;
+    let userIntent = false;
+    const nearTop = () => vp.scrollTop <= BACKFILL_NEAR_TOP_PX;
     const step = () => {
-      if (cancelled) return;
-      // 最近刚滚过：让位，下一拍再试（连续滚动时补挂自动暂停）。
-      // 例外是已经滚到顶部附近——这时用户需要的就是更早的历史，继续补。
-      const vp = viewport();
-      const nearTop = vp ? vp.scrollTop <= BACKFILL_NEAR_TOP_PX : false;
-      if (
-        !nearTop &&
-        performance.now() - lastScrollAtRef.current <
-          BACKFILL_SCROLL_IDLE_MS
-      ) {
-        arm();
-        return;
-      }
+      armed = false;
+      if (cancelled || !userIntent || !nearTop()) return;
       recordGrow();
       suspendViewportScroll(BACKFILL_SUSPEND_MS);
       const batch = runningRef.current ? STREAMING_BATCH : batchRef.current;
-      batchRef.current = Math.min(BACKFILL_MAX_BATCH, batchRef.current * 2);
+      stepAtRef.current = performance.now();
       setHidden((current) => Math.max(0, current - batch));
     };
-    arm();
+    // 合帧：滚动事件每拍都来，补挂要落在帧边界，且一帧只排一次
+    const arm = () => {
+      if (armed) return;
+      armed = true;
+      frame = requestAnimationFrame(step);
+    };
+    const onIntent = () => {
+      userIntent = true;
+      if (nearTop()) arm();
+    };
+    vp.addEventListener("scroll", onIntent, { passive: true });
+    vp.addEventListener("wheel", onIntent, { passive: true });
+    vp.addEventListener("touchstart", onIntent, { passive: true });
+    vp.addEventListener("pointerdown", onIntent);
+    vp.addEventListener("keydown", onIntent);
     return () => {
       cancelled = true;
-      if (hasIdle) window.cancelIdleCallback(handle);
-      else window.clearTimeout(handle);
+      cancelAnimationFrame(frame);
+      vp.removeEventListener("scroll", onIntent);
+      vp.removeEventListener("wheel", onIntent);
+      vp.removeEventListener("touchstart", onIntent);
+      vp.removeEventListener("pointerdown", onIntent);
+      vp.removeEventListener("keydown", onIntent);
     };
   }, [hidden, revealAll]);
 

@@ -36,7 +36,6 @@ import { FileTypeIcon } from "@/components/agent-thread/agent-panel/file-type-ic
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { FileEmptyArt } from "@/components/ui/empty-illustrations";
-import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
 import { FileManagerIcon } from "./file-manager-icon";
 import { OpenWithButton } from "./open-with/open-with";
 import { toast } from "@/components/ui/toast";
@@ -526,18 +525,20 @@ const ViewerBody: FC<{
           <span className="min-w-0 flex-1" />
         )}
         {onReference && (
-          <TooltipIconButton
-            tooltip={t("library.common.reference")}
-            side="bottom"
+          /* 带字的「引用」按钮：原来只有一枚 @ 图标，认不出是干什么的（要悬浮
+             看 tooltip 才知道）。这里保留 @ 作为图形锚点，把动作名写出来 */
+          <Button
             variant="ghost"
-            size="icon"
-            className="size-8 shrink-0"
+            size="sm"
+            className="h-8 shrink-0 gap-1 px-1.5 text-xs font-normal"
+            title={t("library.common.reference")}
             aria-label={t("library.common.reference")}
             disabled={load.status === "error"}
             onClick={() => void referenceWhole()}
           >
             <AtSignIcon className="size-4" />
-          </TooltipIconButton>
+            {t("library.common.reference")}
+          </Button>
         )}
         <OpenWithButton
           target={{ cwd, path: rel, pathKind: "file" }}

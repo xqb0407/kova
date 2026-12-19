@@ -43,6 +43,8 @@ describe("active 目标块", () => {
     const block = goalPromptBlock(goal({ turnCount: 4 }));
     expect(block).toContain("把 README 补全");
     expect(block).toContain("Goal id:");
+    // 短 yield：验证命令必须显式给足 timeout，自动转后台不算完成证据
+    expect(block).toContain("pass an explicit bash timeout");
   });
 
   test("跨轮字节稳定：轮次计数不得进系统块（前缀缓存回归）", () => {

@@ -230,7 +230,7 @@ export const enChat: typeof zhChat = {
         "Deletes cookies, site data, and cache in the built-in browser; all sites will be signed out. This cannot be undone.",
       clearDataConfirm: "Clear",
       cancel: "Cancel",
-      settings: "Browser settings",
+      settings: "Computer control settings",
       back: "Back",
       forward: "Forward",
       reload: "Reload",
@@ -274,6 +274,8 @@ export const enChat: typeof zhChat = {
     nameLabel: "Name",
     namePlaceholder: "e.g. Start dev server",
     iconLabel: "Icon",
+    iconSearch: "Search all Lucide icons",
+    iconEmpty: "No matching icon",
     commandLabel: "Command",
     commandPlaceholder: "e.g. npm run dev",
     commandHint: "Multi-line commands are supported; Enter is sent automatically.",
@@ -527,7 +529,8 @@ export const enChat: typeof zhChat = {
     stopWithQueue:
       "Stop this reply (queued messages are kept; background tasks keep running)",
     stop: "Stop this reply (background tasks keep running)",
-    stopBackgroundInline: "{count} background task(s) still running",
+    stopBackgroundInline:
+      "{count} background task(s) still running (stop them from Quick View or the subagent panel)",
     sendQueued:
       "Send (queues after the current reply) · ⌥/Alt click to merge into the current reply",
     send: "Send message",

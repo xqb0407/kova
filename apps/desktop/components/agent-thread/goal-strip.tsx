@@ -1077,8 +1077,11 @@ export const GoalStrip: FC = () => {
   const [confirmCriteriaFullAccess, setConfirmCriteriaFullAccess] = useState(false);
   // 沙箱档镜像：验收卡确认弹窗的「解除沙箱」勾选框只在 workspace 档出现
   const sandboxSettings = useSandboxSettings();
-  /** 队列里等用户决定是否并入当前轮的用户消息（steer 车道已注入，不再提示） */
-  const queuedFollowUps = queue.followUp;
+  /** 队列里等用户决定是否并入当前轮的用户消息（steer 车道已注入，
+   *  task / session-report 内部报告由引擎自动续轮，不作为用户排队消息计数） */
+  const queuedFollowUps = queue.followUp.filter(
+    (entry) => entry.source !== "task" && entry.source !== "session-report",
+  );
 
   // 挂载/换线程时水合（刷新后本地 store 为空，sidecar 的 goal_state 行才是事实源）
   useEffect(() => {

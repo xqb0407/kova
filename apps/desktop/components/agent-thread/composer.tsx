@@ -17,6 +17,8 @@ import { PromptOptimizeOverlay } from "@/components/agent-thread/prompt-optimize
 import { toast } from "@/components/ui/toast";
 import { hydrateCodeComments } from "@/lib/composer/code-comment-store";
 import { countRunningDetachedRuns } from "@/lib/subagent/subagent-runs";
+import { useRunningBgTaskCount } from "@/lib/pi/pi-bg-tasks";
+import { withoutInternalReportEntries } from "@/lib/pi/queue-rows";
 import { codeCommentsFromContent } from "./code-comment-message";
 import { useT } from "@/lib/i18n";
 import { useSttSettings } from "@/lib/settings/stt-config";
@@ -172,8 +174,10 @@ const ImeEnterGuard: FC<{
   hasMissingRefs: boolean;
   /** 优化进行中：Enter/Escape 全吞，自定义发送组合只拦键不发送 */
   blocked?: boolean;
-  /** 排队条当前条数：队列容量守卫用（见 pi-queue-limit） */
+  /** 排队条用户可见条数：队列容量守卫用（见 pi-queue-limit） */
   queueCount: number;
+  /** 队列里是否有任意条目（含不可见的内部报告）：决定发送是否会进排队车道 */
+  queueHasAny: boolean;
 }> = ({
   children,
   send,
@@ -183,6 +187,7 @@ const ImeEnterGuard: FC<{
   hasMissingRefs,
   blocked = false,
   queueCount,
+  queueHasAny,
 }) => {
   const t = useT();
   const ref = useRef<HTMLDivElement>(null);
@@ -248,7 +253,7 @@ const ImeEnterGuard: FC<{
         if (
           aui.composer.getState().canSend &&
           blockSendIfQueueFull(
-            aui.thread.getState().isRunning || queueCount > 0,
+            aui.thread.getState().isRunning || queueHasAny,
             queueCount,
           )
         ) {
@@ -268,7 +273,7 @@ const ImeEnterGuard: FC<{
       el.removeEventListener("compositionstart", onCompositionStart, true);
       el.removeEventListener("compositionend", onCompositionEnd, true);
     };
-  }, [aui, interceptSend, noModel, noModelHint, hasMissingRefs, send, blocked, queueCount, t]);
+  }, [aui, interceptSend, noModel, noModelHint, hasMissingRefs, send, blocked, queueCount, queueHasAny, t]);
   return (
     <div ref={ref} style={{ display: "contents" }}>
       {children}
@@ -501,7 +506,8 @@ export const Composer: FC<{ empty?: boolean }> = ({ empty = false }) => {
               noModelHint={gate.hint}
               hasMissingRefs={missingRefs}
               blocked={optimizing}
-              queueCount={queueState.followUp.length}
+              queueCount={withoutInternalReportEntries(queueState.followUp).length}
+              queueHasAny={queueState.followUp.length > 0}
             >
               <CmComposerInput
                 submitMode={submitMode}
@@ -992,12 +998,17 @@ const AdaptiveSendButton: FC<{ blocked?: boolean }> = ({ blocked = false }) => {
   const gate = useModelGate();
   const noModel = !gate.usable;
   const gateHint = gate.hint;
+  // bash 自动/显式转后台的任务（快速查看浮层台账）：Stop 当前轮不会杀它们
+  const runningBgTasks = useRunningBgTaskCount(threadId);
   // 资料库引用失效守卫：有失效引用（上方琥珀条）就拦下点击，bar 里一键移除
   const missingRefs = useMissingLibraryRefs(threadId);
   const hasMissingRefs = missingRefs.length > 0;
   // 改动（4a）：队列数据源换 react-pi state.queue（条目 id = 真实 reqId）
   const { queue } = usePiQueue();
   const queueItems = queue.followUp;
+  const visibleQueueCount = withoutInternalReportEntries(queueItems).length;
+  // 内部自动续轮报告不作为用户排队消息展示
+  const hasVisibleQueue = visibleQueueCount > 0;
 
   // 优化进行中（在遮罩之下仍渲染禁用态，透模糊可辨）：任何状态下都不发送
   if (blocked) {
@@ -1016,13 +1027,14 @@ const AdaptiveSendButton: FC<{ blocked?: boolean }> = ({ blocked = false }) => {
   }
   if (isRunning && !canSend) {
     return (
-      // onClickCapture：停止按钮只停当前回复，后台（detached）任务不受影响。
-      // 点下去时若还有后台任务在跑，提示用户去子智能体面板停止——capture 阶段
-      // 触发，不干扰 Cancel 自身的停止逻辑（asChild 的事件合并不参与）
+      // onClickCapture：停止按钮只停当前回复，后台任务（detached 子代理与
+      // bash 后台命令）不受影响。点下去时若还有在跑的，提示用户去对应入口停止
+      // （bash 在快速查看浮层，子代理在子智能体面板）——capture 阶段触发，
+      // 不干扰 Cancel 自身的停止逻辑（asChild 的事件合并不参与）
       <span
         className="inline-flex"
         onClickCapture={() => {
-          const count = countRunningDetachedRuns();
+          const count = countRunningDetachedRuns() + runningBgTasks;
           if (count > 0) {
             // 短提示走顶部居中的 message：右下角 notice 会压住右侧子智能体
             // 面板的 Composer
@@ -1035,7 +1047,7 @@ const AdaptiveSendButton: FC<{ blocked?: boolean }> = ({ blocked = false }) => {
         <ComposerPrimitive.Cancel asChild>
           <TooltipIconButton
             tooltip={
-              queueItems.length > 0
+              hasVisibleQueue
                 ? t("chat.composer.stopWithQueue")
                 : t("chat.composer.stop")
             }
@@ -1082,7 +1094,7 @@ const AdaptiveSendButton: FC<{ blocked?: boolean }> = ({ blocked = false }) => {
             if (
               blockSendIfQueueFull(
                 !isRunning && queueItems.length > 0,
-                queueItems.length,
+                visibleQueueCount,
               )
             ) {
               return;
@@ -1092,7 +1104,7 @@ const AdaptiveSendButton: FC<{ blocked?: boolean }> = ({ blocked = false }) => {
           }
           // 队列容量守卫（见 pi-queue-limit）：运行中点击 = 进排队车道，
           // 排队已满则拦下提示（sidecar 静默拒绝 + 草稿已清 = 丢一条消息）
-          if (blockSendIfQueueFull(true, queueItems.length)) {
+          if (blockSendIfQueueFull(true, visibleQueueCount)) {
             return;
           }
           aui.composer.send({ steer: false });
@@ -1166,7 +1178,7 @@ const AdaptiveSendButton: FC<{ blocked?: boolean }> = ({ blocked = false }) => {
     <ComposerPrimitive.Send
       asChild
       onClick={(e) => {
-        if (blockSendIfQueueFull(queueItems.length > 0, queueItems.length)) {
+        if (blockSendIfQueueFull(queueItems.length > 0, visibleQueueCount)) {
           e.preventDefault();
         }
       }}

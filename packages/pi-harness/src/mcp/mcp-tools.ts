@@ -48,6 +48,8 @@ import { getMcpTask } from "./mcp-task-store";
 import type { ApprovalLevel } from "../types";
 import type { JsonValue } from "@earendil-works/pi-ai";
 import { mcpManager } from "./mcp-manager";
+import { findToolNamed } from "@earendil-works/pi-codemode/names";
+import type { CodemodeJsonSchema } from "@earendil-works/pi-codemode";
 import {
   boundMcpResult,
   guardMcpText,
@@ -597,32 +599,196 @@ export function buildDirectMcpTools(
   getApprovalLevel?: () => ApprovalLevel,
   getReviewFacts?: () => ReviewSessionFacts,
 ): AgentTool[] {
-  return selectDirectTools(cwd).map(({ def, tool, name }) => {
-    const fullName = mcpToolFullName(def.name, tool.name);
-    const description = truncateUtf8(
-      `${tool.description?.trim() || `${def.name}: ${tool.name}`} (MCP server ${def.name})`,
-      DIRECT_TOOL_DESCRIPTION_MAX_BYTES,
-    );
-    return {
-      name,
-      label: tool.name,
-      description,
-      parameters: directToolSchema(tool.inputSchema),
-      execute: async (toolCallId, input, signal) =>
-        callMcpToolByFullName({
-          cwd,
-          threadId,
-          toolCallId,
-          fullName,
-          args:
-            typeof input === "object" && input !== null && !Array.isArray(input)
-              ? (input as Record<string, unknown>)
-              : {},
-          signal,
-          getApprovalLevel,
-          getReviewFacts,
-        }),
+  return selectDirectTools(cwd).map(({ def, tool, name }) =>
+    directMcpAgentTool({ cwd, threadId, def, tool, name, getApprovalLevel, getReviewFacts }),
+  );
+}
+
+/** 单条直连工具的 AgentTool 形状：装配与 pending 解析共用，避免两处漂移。 */
+function directMcpAgentTool(input: {
+  cwd: string;
+  threadId: string;
+  def: McpServerDef;
+  tool: McpToolMeta;
+  name: string;
+  getApprovalLevel?: () => ApprovalLevel;
+  getReviewFacts?: () => ReviewSessionFacts;
+}): AgentTool {
+  const { cwd, threadId, def, tool, name, getApprovalLevel, getReviewFacts } = input;
+  const fullName = mcpToolFullName(def.name, tool.name);
+  const description = truncateUtf8(
+    `${tool.description?.trim() || `${def.name}: ${tool.name}`} (MCP server ${def.name})`,
+    DIRECT_TOOL_DESCRIPTION_MAX_BYTES,
+  );
+  return {
+    name,
+    label: tool.name,
+    description,
+    parameters: directToolSchema(tool.inputSchema),
+    execute: async (toolCallId, args, signal) =>
+      callMcpToolByFullName({
+        cwd,
+        threadId,
+        toolCallId,
+        fullName,
+        args:
+          typeof args === "object" && args !== null && !Array.isArray(args)
+            ? (args as Record<string, unknown>)
+            : {},
+        signal,
+        getApprovalLevel,
+        getReviewFacts,
+      }),
+  };
+}
+
+/** pending 命名空间等待上限：与上游 codemode 的 1 分钟一致。 */
+const PENDING_NAMESPACE_WAIT_MS = 60_000;
+/** 缺工具文案里最多列出多少个工具名。 */
+const PENDING_TOOL_LIST_MAX = 12;
+
+function pendingServerName(namespace: string): string {
+  if (!namespace.startsWith(MCP_DIRECT_TOOL_PREFIX)) {
+    throw new Error(`"${namespace}" is not a direct MCP namespace.`);
+  }
+  return namespace.slice(MCP_DIRECT_TOOL_PREFIX.length);
+}
+
+/** 直接暴露、当前还没有任何工具缓存的服务器：脚本启动时它们可能是 pending 命名空间。 */
+function pendingDirectDefs(cwd: string): McpServerDef[] {
+  const { defs, enabledBy } = loadMcpServersSync(cwd);
+  return defs.filter(
+    (def) =>
+      enabledBy.get(def.name) === true &&
+      def.expose === "direct" &&
+      def.layer !== "workspace" &&
+      directToolsOf(def).length === 0,
+  );
+}
+
+/**
+ * run_code 启动时尚未装配任何直连工具的命名空间（`mcp__<server>`）。
+ * 工具表保持快照不变（前缀缓存优先），脚本对这些命名空间的调用走 executePending。
+ */
+export function pendingDirectMcpNamespaces(cwd: string): string[] {
+  return pendingDirectDefs(cwd)
+    .map((def) => `${MCP_DIRECT_TOOL_PREFIX}${def.name}`)
+    .sort();
+}
+
+/** 已连上的直连命名空间当前工具声明；未连上返回 null（发现目录据此显示 connecting）。 */
+export function liveDirectMcpNamespaceTools(input: {
+  cwd: string;
+  namespace: string;
+}): Array<{ name: string; description?: string; inputSchema: CodemodeJsonSchema }> | null {
+  const server = pendingServerName(input.namespace);
+  const { defs, enabledBy } = loadMcpServersSync(input.cwd);
+  const def = defs.find((candidate) => candidate.name === server);
+  if (!def || enabledBy.get(def.name) !== true || def.expose !== "direct") return null;
+  const tools = mcpManager.getLiveTools(def);
+  if (!tools) return null;
+  return tools
+    .filter(isToolVisibleToModel)
+    .map((tool) => ({
+      name: mcpDirectToolName(def.name, tool.name),
+      description: tool.description,
+      inputSchema: tool.inputSchema as CodemodeJsonSchema,
+    }));
+}
+
+function waitForPending<T>(
+  promise: Promise<T>,
+  signal: AbortSignal | undefined,
+  label: string,
+): Promise<T> {
+  if (signal?.aborted) return Promise.reject(new Error("Operation aborted"));
+  return new Promise<T>((resolve, reject) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (settle: () => void) => {
+      if (timer !== undefined) clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      settle();
     };
+    const onAbort = () => finish(() => reject(new Error("Operation aborted")));
+    signal?.addEventListener("abort", onAbort, { once: true });
+    timer = setTimeout(
+      () => finish(() => reject(new Error(`${label} is still connecting after a minute`))),
+      PENDING_NAMESPACE_WAIT_MS,
+    );
+    promise.then(
+      (value) => finish(() => resolve(value)),
+      (error) => finish(() => reject(error)),
+    );
+  });
+}
+
+/** 等待一个 pending 直连命名空间完成握手（带 abort 与一分钟上限）。 */
+export async function connectDirectMcpNamespace(input: {
+  cwd: string;
+  namespace: string;
+  signal?: AbortSignal;
+}): Promise<void> {
+  const server = pendingServerName(input.namespace);
+  const def = await findServerDef(input.cwd, server);
+  if (!def) {
+    throw new Error(
+      `MCP server "${server}" is disabled or unconfigured. Ask the user to check Settings → MCP.`,
+    );
+  }
+  if (def.expose !== "direct") {
+    throw new Error(`MCP server "${server}" does not expose direct tools.`);
+  }
+  await waitForPending(mcpManager.ensureConnected(def), input.signal, `MCP server "${server}"`);
+}
+
+/**
+ * 解析 pending 命名空间里的一次调用：等握手 → 在服务器当前工具里按名字匹配
+ * （大小写/标点归一，与 codemode prelude 同口径）→ 返回可直接执行的直连工具。
+ */
+export async function resolvePendingDirectMcpTool(input: {
+  cwd: string;
+  namespace: string;
+  name: string;
+  threadId: string;
+  signal?: AbortSignal;
+  getApprovalLevel?: () => ApprovalLevel;
+  getReviewFacts?: () => ReviewSessionFacts;
+}): Promise<AgentTool> {
+  const server = pendingServerName(input.namespace);
+  const def = await findServerDef(input.cwd, server);
+  if (!def) {
+    throw new Error(
+      `MCP server "${server}" is disabled or unconfigured. Ask the user to check Settings → MCP.`,
+    );
+  }
+  if (def.expose !== "direct") {
+    throw new Error(`MCP server "${server}" does not expose direct tools.`);
+  }
+  await waitForPending(mcpManager.ensureConnected(def), input.signal, `MCP server "${server}"`);
+  const tools = (mcpManager.getLiveTools(def) ?? getValidTools(def) ?? []).filter(
+    isToolVisibleToModel,
+  );
+  const candidates = tools.map((tool) => ({
+    name: mcpDirectToolName(def.name, tool.name),
+    tool,
+  }));
+  const found = findToolNamed(candidates, input.name);
+  if (!found) {
+    const listed = candidates.slice(0, PENDING_TOOL_LIST_MAX).map((candidate) => candidate.name);
+    const suffix = candidates.length > listed.length ? ", ..." : "";
+    throw new Error(
+      `Tool "${input.name}" is not available: MCP server "${server}" has no such tool.` +
+        (listed.length > 0 ? ` Its tools: ${listed.join(", ")}${suffix}.` : " It exposes no tools."),
+    );
+  }
+  return directMcpAgentTool({
+    cwd: input.cwd,
+    threadId: input.threadId,
+    def,
+    tool: found.tool,
+    name: found.name,
+    getApprovalLevel: input.getApprovalLevel,
+    getReviewFacts: input.getReviewFacts,
   });
 }
 

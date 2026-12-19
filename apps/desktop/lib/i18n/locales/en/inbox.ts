@@ -435,6 +435,8 @@ export const enInbox: typeof zhInbox = {
     openExternal: "Open in browser",
     command: "Command",
     exitCode: "Exit code",
+    backgroundSourceExplicit: "Explicit background",
+    backgroundSourceTimeout: "Auto-backgrounded after wait window",
     unknown: "—",
     delete: "Delete",
     deleteTitle: "Permanently delete this item?",

@@ -1,10 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import type { ThreadMessage } from "@assistant-ui/react";
 import {
+  checkpointDeliverableCandidates,
   finalizeArtifactCandidates,
   mergeArtifactCandidates,
   toFileUrl,
   turnEditsToArtifactCandidates,
+  turnFilesToArtifactCandidates,
   writeEditToolCallIdsByPath,
   type ArtifactCandidate,
   type TurnEditFile,
@@ -98,18 +100,50 @@ describe("turnEditsToArtifactCandidates", () => {
     const candidates = turnEditsToArtifactCandidates({
       edits: [
         turnEdit({ rel: "index.html", status: "added", additions: 30 }),
-        turnEdit({ rel: "tsconfig.json", status: "modified", additions: 1, deletions: 2 }),
+        turnEdit({ rel: "report.md", status: "modified", additions: 1, deletions: 2 }),
       ],
       cwd: CWD,
       orderBase: 0,
     });
-    expect(candidates.map((c) => c.path)).toEqual(["tsconfig.json", "index.html"]);
+    expect(candidates.map((c) => c.path)).toEqual(["report.md", "index.html"]);
     expect(candidates.map((c) => c.source)).toEqual(["edit", "write"]);
     expect(candidates[0]?.added).toBe(1);
     expect(candidates[0]?.removed).toBe(2);
-    expect(candidates[0]?.absPath).toBe("/workspace/tsconfig.json");
-    expect(candidates[0]?.relPath).toBe("tsconfig.json");
+    expect(candidates[0]?.absPath).toBe("/workspace/report.md");
+    expect(candidates[0]?.relPath).toBe("report.md");
     expect(candidates.every((c) => c.touched)).toBe(true);
+  });
+
+  test("Kova 内部 .kova 目录（runtime.json / plans 等）不进产物", () => {
+    const candidates = turnEditsToArtifactCandidates({
+      edits: [
+        turnEdit({ rel: ".kova/plan/runtime.json", status: "modified" }),
+        turnEdit({ rel: ".kova/plans/2026-12-17-plan-x.md", status: "added" }),
+        turnEdit({ rel: "docs/report.md", status: "added" }),
+      ],
+      cwd: CWD,
+      orderBase: 0,
+    });
+    expect(candidates.map((c) => c.path)).toEqual(["docs/report.md"]);
+  });
+
+  test("源码文件与工程配置清单不进产物（只保留交付物）", () => {
+    const candidates = turnEditsToArtifactCandidates({
+      edits: [
+        turnEdit({ rel: "src/pages/LayerPanel.jsx", status: "modified" }),
+        turnEdit({ rel: "src/utils/helper.ts", status: "modified" }),
+        turnEdit({ rel: "tsconfig.json", status: "modified" }),
+        turnEdit({ rel: "package.json", status: "modified" }),
+        turnEdit({ rel: "README.md", status: "modified" }),
+        turnEdit({ rel: "index.html", status: "added" }),
+      ],
+      cwd: CWD,
+      orderBase: 0,
+    });
+    expect(candidates.map((c) => c.path).sort()).toEqual([
+      "README.md",
+      "index.html",
+    ]);
   });
 
   test("附加根文件：路径用绝对形态，工作区外 relPath 为 null", () => {
@@ -137,6 +171,56 @@ describe("turnEditsToArtifactCandidates", () => {
 });
 
 /* ------------------------------ 合并与收口携带行数 ------------------------------ */
+
+describe("checkpointDeliverableCandidates（检查点未归属交付物）", () => {
+  test("只收交付物：脚本写出的 PDF/图片/网页进候选，源码与配置清单不进", () => {
+    const candidates = checkpointDeliverableCandidates({
+      unattributedPaths: [
+        "out/report.pdf",
+        "assets/cover.png",
+        "pages/index.html",
+        "src/App.jsx",
+        "package.json",
+      ],
+      cwd: CWD,
+      orderBase: 0,
+    });
+    expect(candidates.map((c) => c.path).sort()).toEqual([
+      "assets/cover.png",
+      "out/report.pdf",
+      "pages/index.html",
+    ]);
+    expect(candidates.every((c) => c.source === "checkpoint")).toBe(true);
+    expect(candidates.find((c) => c.path === "out/report.pdf")?.absPath).toBe(
+      "/workspace/out/report.pdf",
+    );
+  });
+});
+
+describe("turnFilesToArtifactCandidates（非 git 轮文件增量）", () => {
+  test("只收交付物；绝对路径与越界路径丢弃；source 为 turnFiles", () => {
+    const candidates = turnFilesToArtifactCandidates({
+      paths: [
+        "out/report.pdf",
+        "assets/cover.png",
+        "src/App.jsx",
+        "tsconfig.json",
+        "/tmp/escape.pdf",
+        "../outside.pdf",
+      ],
+      cwd: CWD,
+      orderBase: 0,
+    });
+    expect(candidates.map((c) => c.path).sort()).toEqual([
+      "assets/cover.png",
+      "out/report.pdf",
+    ]);
+    expect(candidates.every((c) => c.source === "turnFiles")).toBe(true);
+    expect(candidates.find((c) => c.path === "out/report.pdf")?.absPath).toBe(
+      "/workspace/out/report.pdf",
+    );
+  });
+});
 
 describe("mergeArtifactCandidates（行数携带）", () => {
   test("同路径消息流 write 与所有权 edit 合并：write 胜出，行数从落选方补位", () => {

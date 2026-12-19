@@ -13,7 +13,6 @@ import { FluidHoverRow } from "@/components/fluid-hover-row";
 import { WindowControls } from "@/components/window-controls";
 import {
   ArchiveIcon,
-  AppWindowIcon,
   BellIcon,
   BotIcon,
   BoxesIcon,
@@ -29,6 +28,7 @@ import {
   KeyRoundIcon,
   KeyboardIcon,
   MicIcon,
+  MonitorIcon,
   // PaletteIcon, // 设计主题分区已随设计模式 UI 一起下线（恢复时取消注释）
   PackageIcon,
   PaintbrushIcon,
@@ -109,9 +109,9 @@ const GROUPS: {
       { id: "models", labelKey: "settings.sections.models", icon: BoxesIcon },
       // 语音输入独立入口：本地开源模型下载与远程接口配置都在这一页
       { id: "voice", labelKey: "settings.sections.voice", icon: MicIcon },
-      // 浏览器：能力开关、登录态导入、数据清理与逐站点授权都在这一页
-      // （原来塞在智能体配置里，四个面挤一屏；独立成入口才对得上"我放开了多少"）
-      { id: "browser", labelKey: "settings.sections.browser", icon: AppWindowIcon },
+      // 电脑控制：本机桌面授权（投屏/截图）与浏览器控制同页——两者都是
+      // "AI 能操作什么、能看多少"（原来浏览器独占一入口、屏幕挤在智能体配置里）
+      { id: "browser", labelKey: "settings.sections.browser", icon: MonitorIcon },
       // 智能体配置：电脑控制（能碰本机哪些能力）与 AI 审查（自动动手前谁判风险）
       // 合在一页——两件事都只在回答"我放开了多少"，分成两个入口要拼两次才看得全。
       // 归「智能体」组而不是「系统」——授权的对象是 agent，不是这台机器
@@ -194,8 +194,10 @@ function scrollToSettingLabel(label: string): void {
     const target = rows.find((row) => row.dataset.settingLabel === label);
     if (target) {
       target.scrollIntoView({ block: "center", behavior: "smooth" });
-      target.classList.add("bg-muted");
-      window.setTimeout(() => target.classList.remove("bg-muted"), 1200);
+      // 定位闪烁同样不能用 bg-muted：设置页底色是 bg-surface（亮色下等于
+      // muted），加了也看不出来；用前景色薄纱那档（与侧栏选中同款）
+      target.classList.add("bg-active");
+      window.setTimeout(() => target.classList.remove("bg-active"), 1200);
       return;
     }
     // 目标页可能要先拉配置再渲染行，留约 2.4s 重试窗口
@@ -305,7 +307,7 @@ export const SettingsPage: FC<{
   };
 
   return (
-    <div data-slot="settings-page" className="bg-muted/55 flex h-full w-full">
+    <div data-slot="settings-page" className="bg-surface flex h-full w-full">
       {/* 二级侧边栏 */}
       <nav
         data-slot="settings-nav"
@@ -378,7 +380,7 @@ export const SettingsPage: FC<{
                     key={hit.id}
                     type="button"
                     onClick={() => goToSearchHit(hit)}
-                    className="hover:bg-muted flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left"
+                    className="hover:bg-hover flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left"
                   >
                     <SearchIcon className="text-muted-foreground mt-0.5 size-4 shrink-0" />
                     <span className="min-w-0 flex-1">
@@ -399,6 +401,10 @@ export const SettingsPage: FC<{
                   弹簧滑到目标行。session 恒为 0 → 不随鼠标进出重新淡入淡出，
                   只在首挂载淡入、此后只滑位置。渲染在 hover 高亮之前：同层
                   绝对定位，鼠标悬停高亮叠在选中高亮之上。 */}
+              {/* 选中项高亮用 bg-active（前景色薄纱，7%/10%）而不是 bg-muted：
+                  侧栏底色是 bg-surface，亮色下 --surface 回落到 --muted，
+                  bg-muted 与底同色 → 选中完全看不见；bg-active 也保证选中
+                  （7%）比 hover（bg-hover 4%）强一档 */}
               <FluidHoverHighlight
                 rect={
                   navHover.isMeasured && activeNavIndex !== undefined
@@ -406,7 +412,7 @@ export const SettingsPage: FC<{
                     : null
                 }
                 session={0}
-                className="bg-muted rounded-md"
+                className="bg-active rounded-md"
                 // 跨行位移比悬停跟随远得多，用与 ui/tabs 指示器同款的
                 // no-overshoot spring（beui 参考曲线），而非 80ms 的 spring.fast。
                 transition={{ type: "spring", stiffness: 170, damping: 30, mass: 1.2 }}

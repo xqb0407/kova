@@ -15,6 +15,7 @@ import {
   Loader2Icon,
   LayoutPanelTopIcon,
   MessageCircleIcon,
+  MonitorIcon,
   PackageIcon,
   PlugIcon,
   SquareTerminalIcon,
@@ -35,6 +36,10 @@ import type { GitRepoRef } from "@/lib/git/git";
 import { repoFromStatus } from "@/lib/git/repo-model";
 import { useCurrentAppMode } from "@/lib/pi/pi-session-app-mode";
 import { useIsAskMode } from "@/lib/pi/pi-session-mode";
+import {
+  useComputerConfigHydrated,
+  useComputerUseEnabled,
+} from "@/lib/settings/computer-use-config";
 import { isDesktop } from "@/lib/desktop-env";
 import { useT, type TFunc } from "@/lib/i18n";
 import type { PanelTab, PanelTabType } from "@/lib/panels/panel-tabs";
@@ -53,6 +58,7 @@ import { ArtifactsTab } from "./artifacts-tab";
 import { PluginPanelHost } from "./plugin-panel-host";
 import { McpAppTab } from "./mcp-app-tab";
 import { SideChatTab } from "./side-chat-tab";
+import { ComputerTab } from "./computer-view";
 import { ZoomableImage } from "./image-viewer";
 import { TabEmpty } from "./tab-empty";
 import { blobUrlFor } from "@/lib/pi/image-blob-url";
@@ -70,6 +76,7 @@ export const PANEL_TAB_TYPES: readonly PanelTabType[] = [
   "shell",
   "browser",
   "git",
+  "computer",
 ];
 
 /**
@@ -114,6 +121,22 @@ export function useGitPanelAvailability(): {
   };
 }
 
+/**
+ * 电脑控制面板是否可用（空态卡片网格 / "+" 菜单 / 自动关闭三处共用）：
+ * 总开关没开时整块入口不出现；配置还没水合时卡片先不显示（默认关），
+ * 但自动关闭要等 hydrated，避免启动瞬间把已启用用户恢复出来的标签误关。
+ */
+export function useComputerPanelAvailability(): {
+  visible: boolean;
+  hydrated: boolean;
+} {
+  const enabled = useComputerUseEnabled();
+  const hydrated = useComputerConfigHydrated();
+  const ask = useIsAskMode();
+  // 电脑控制只有桌面宿主才有系统窗口；问答档也不操作用户桌面
+  return { visible: isDesktop() && !ask && enabled, hydrated };
+}
+
 export function useVisiblePanelTabTypes(): PanelTabType[] {
   const workspace = useWorkspace();
   // 问答档是只读的：终端和 Git 面板在这里没有可回滚的对象，显隐与 code 档的
@@ -125,9 +148,11 @@ export function useVisiblePanelTabTypes(): PanelTabType[] {
   // 「没有仓库」——此时卡片要留着，否则切会话瞬间 Git 会从网格里消失、
   // 再随扫描结果跳回来（多文件夹/多仓库项目尤其明显）。
   const git = useGitPanelAvailability();
+  const computer = useComputerPanelAvailability();
   return PANEL_TAB_TYPES.filter((t) => {
     if (t === "explorer") return isDesktop() && !remote;
     if (t === "shell") return isDesktop() && !ask;
+    if (t === "computer") return computer.visible;
     if (t === "git") return git.visible || git.loading;
     return true;
   });
@@ -142,6 +167,8 @@ export const TAB_META: Record<
     /** 已迁 i18n 的文案 key；没写的标签仍用上面的中文常量 */
     labelKey?: string;
     descriptionKey?: string;
+    /** 标签旁的小徽标（目前只有电脑控制是 Beta） */
+    badge?: string;
   }
 > = {
   activity: {
@@ -220,6 +247,13 @@ export const TAB_META: Record<
     label: "辅助会话",
     description: "划词派生出的隐藏子会话，与主会话并排提问",
     icon: MessageCircleIcon,
+  },
+  computer: {
+    label: "电脑",
+    description: "把本机某个窗口的实时画面投到面板里（默认只读，需先在设置里开启）",
+    icon: MonitorIcon,
+    // 只有 Windows 前台档能真操作，macOS 的注入通道还没接——先标 Beta
+    badge: "Beta",
   },
 };
 
@@ -459,6 +493,9 @@ export const TabContentView: FC<{ tab: PanelTab }> = ({ tab }) => {
     case "side-chat":
       // 划词辅助会话：嵌套 runtime + 独立 composer（tab.parentSessionId/childSessionId）
       return <SideChatTab tab={tab} />;
+    case "computer":
+      // 电脑控制（M1 只读投屏）：tab.rootId 绑定 desktopCapturer 窗口
+      return <ComputerTab tab={tab} />;
     default:
       return null;
   }

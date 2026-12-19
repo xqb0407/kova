@@ -16,6 +16,7 @@ import {
 } from "@/lib/pi/composer-history";
 import { usePiQueue } from "@/lib/pi/pi-runtime";
 import { blockSendIfQueueFull } from "@/lib/pi/pi-queue-limit";
+import { withoutInternalReportEntries } from "@/lib/pi/queue-rows";
 import { hasMissingLibraryRefs } from "@/lib/workspace/library-ref-guard";
 import { useWorkspace } from "@/lib/workspace/workspace-store";
 import { useMcpServers } from "@/lib/mcp/mcp";
@@ -243,15 +244,16 @@ export const CmComposerInput: FC<CmComposerInputProps> = ({
   const noModelHint = gate.hint;
   // 队列容量守卫的数据源：排队条已满时拦截发送（发送键同一口径）
   const { queue: queueState } = usePiQueue();
-  const queueCount = queueState.followUp.length;
+  const queueCount = withoutInternalReportEntries(queueState.followUp).length;
+  const queueHasAny = queueState.followUp.length > 0;
 
   const ariaComp = useRef(new Compartment()).current;
   const placeholderComp = useRef(new Compartment()).current;
   const editableComp = useRef(new Compartment()).current;
 
   // 闭包镜像：view 创建后 handler 里读最新 props/runtime（避免重建 view）
-  const latestRef = useRef({ submitMode, cancelOnEscape, standalone, blocked, canSend, isDisabled, aui, registry, popoverRoot, setText, send, threadId, noModel, noModelHint, queueCount, queueGuard, recallHistory });
-  latestRef.current = { submitMode, cancelOnEscape, standalone, blocked, canSend, isDisabled, aui, registry, popoverRoot, setText, send, threadId, noModel, noModelHint, queueCount, queueGuard, recallHistory };
+  const latestRef = useRef({ submitMode, cancelOnEscape, standalone, blocked, canSend, isDisabled, aui, registry, popoverRoot, setText, send, threadId, noModel, noModelHint, queueCount, queueHasAny, queueGuard, recallHistory });
+  latestRef.current = { submitMode, cancelOnEscape, standalone, blocked, canSend, isDisabled, aui, registry, popoverRoot, setText, send, threadId, noModel, noModelHint, queueCount, queueHasAny, queueGuard, recallHistory };
   const valueRef = useRef(value);
   valueRef.current = value;
   const placeholderRef = useRef(placeholder);
@@ -468,7 +470,7 @@ export const CmComposerInput: FC<CmComposerInputProps> = ({
           // 队列容量守卫（见 pi-queue-limit）：此刻发送进排队车道且已满 →
           // 拦下提示——sidecar 静默拒绝 + 草稿已清 = 丢一条消息。
           // steer 车道（上一分支）不占队列容量，不做守卫
-          const willQueue = thread.isRunning || s.queueCount > 0;
+          const willQueue = thread.isRunning || s.queueHasAny;
           if (
             s.queueGuard &&
             s.canSend &&

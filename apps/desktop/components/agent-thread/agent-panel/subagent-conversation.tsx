@@ -43,6 +43,7 @@ import {
   type SubagentTranscriptSegment,
 } from "@/lib/subagent/subagent-transcript";
 import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible";
+import { OdometerText } from "@/components/ui/odometer-number";
 import { useScrollLock } from "@/hooks/use-scroll-lock";
 import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
 import { useT } from "@/lib/i18n";
@@ -513,7 +514,9 @@ const SegmentSummary: FC<{
         {running ? (
           <LiveElapsed running startedAt={startedAt} />
         ) : (
-          <span className="tabular-nums">{label}</span>
+          <span className="tabular-nums">
+            <OdometerText text={label} />
+          </span>
         )}
         <ChevronDownIcon
           className={cn(

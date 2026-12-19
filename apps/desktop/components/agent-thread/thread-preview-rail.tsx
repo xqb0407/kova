@@ -19,6 +19,10 @@ import {
 import { isResizing, onResizeSettled } from "@/lib/ui/resize-session";
 import { cn } from "@/lib/utils";
 import { noteRender } from "@/components/debug/perf-store";
+import {
+  hasHiddenHistory,
+  requestRevealAllMessages,
+} from "@/lib/panels/message-window-store";
 import { yieldViewportScroll } from "./viewport-scroll-manager";
 
 /** 计时探针：这段几何测量是候选卡顿源（窗口/探测内对锚点
@@ -532,6 +536,14 @@ export function ThreadPreviewRail() {
       const viewport = viewportRef.current;
       const target = targetsRef.current.get(item.id);
       if (!viewport || !target) return;
+
+      // 点最上面那枚刻度 = 想往更早读：刻度只覆盖已挂载的轮次（按需补挂），
+      // 这里先把更早的历史补挂上来（与查找栏、深链定位同一条通道），下一次
+      // 点击就能跳到那里。只在点最上面那枚时触发——点别的刻度不该顺带把
+      // 整段历史挂回来（那正是切会话卡顿的来源）。
+      if (items[0]?.id === item.id && hasHiddenHistory()) {
+        requestRevealAllMessages();
+      }
 
       // 跳转是用户意图，但发生在视口之外：手势监听收不到，显式让位给
       // ViewportScrollManager（否则流式跟随会在下一帧把人拽回底部）

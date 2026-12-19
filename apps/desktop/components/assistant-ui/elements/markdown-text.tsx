@@ -3,7 +3,7 @@
 import {
   type ComponentProps,
   createContext,
-  useDeferredValue,
+  useCallback,
   useContext,
   useEffect,
   Fragment,
@@ -512,9 +512,10 @@ const EMPTY_TEXT_PART = Object.freeze({
 
 /**
  * 消息流分支：等价于 StreamdownTextPrimitive 的默认路径
- * （消息 part 上下文 → defer → 尾部 remend；Streamdown 内置
+ * （消息 part 上下文 → 帧节流快照 → 尾部 remend；Streamdown 内置
  *  `parseIncompleteMarkdown` 显式关闭，避免同段文本每 token 修复两遍），
- * 只是把 plugins 原样透传，让 renderers 生效（见上方注释）。
+ * 只是把 plugins 原样透传，让 renderers 生效（见上方注释）。上游用
+ * `useDeferredValue` 做降级，这里换成 rAF 快照（见 useRafText）。
  *
  * 流式分支刻意不开 `useSmooth`（逐字打字机）：它的渲染快照永远是
  * `slice(0, n)` 的字符级前缀，揭示位置必然切进语法构造内部——`## ` 切在
@@ -535,8 +536,8 @@ const EMPTY_TEXT_PART = Object.freeze({
 const ANIMATION_MAX_CHARS = 20_000;
 
 /** 流式动画配置：必须是模块级常量。Streamdown 的外层 memo 用引用比较
- *  `animated`，每次渲染新建对象会让整棵 Streamdown 重新执行、分块 memo
- *  的收益全部落空（每个 token 都会走两趟：紧急渲染 + deferred 渲染）。 */
+ *  `animated`，每次渲染新建对象会让整棵 Streamdown 重新执行，分块 memo
+ *  的收益全部落空。 */
 const STREAM_ANIMATION: Exclude<
   ComponentProps<typeof Streamdown>["animated"],
   boolean | undefined
@@ -548,6 +549,54 @@ const STREAM_ANIMATION: Exclude<
   maxBacklogMs: 450,
 };
 
+/**
+ * 流式正文的显示快照：每个动画帧最多提交一次文本，Markdown 每帧至多解析一遍。
+ *
+ * 不用 `useDeferredValue`：它会让同一个 chunk 走两趟——先紧急渲染（文本还是
+ * 旧的，Streamdown 外层 memo 只比 plugins/animated 的引用，挡不住这次整树
+ * diff），再在低优先级渲染里换成新文本。正文越长这趟白解析越贵，帧内两次
+ * 提交还会让已完成块的 DOM 各走一遍 diff。
+ *
+ * 流式期间 token 只写 ref，帧回调里才 setState（同一帧多个 chunk 合并成一次
+ * 解析）；不再流式时立即对齐真实文本——rAF 在窗口最小化/后台会被暂停，不能
+ * 指望它兜底最后一截文本。
+ */
+function useRafText(text: string, streaming: boolean): string {
+  const [snapshot, setSnapshot] = useState(text);
+  const latestRef = useRef(text);
+  const frameRef = useRef<number | null>(null);
+  latestRef.current = text;
+
+  const cancel = useCallback(() => {
+    if (frameRef.current === null) return;
+    cancelAnimationFrame(frameRef.current);
+    frameRef.current = null;
+  }, []);
+
+  useEffect(() => {
+    if (!streaming) {
+      // 历史消息/已收尾：不节流，保持与源文本逐字同步
+      cancel();
+      setSnapshot((prev) =>
+        prev === latestRef.current ? prev : latestRef.current,
+      );
+      return;
+    }
+    // 本帧已排队：token 只更新 ref，等这一帧统一提交
+    if (frameRef.current !== null) return;
+    frameRef.current = requestAnimationFrame(() => {
+      frameRef.current = null;
+      setSnapshot((prev) =>
+        prev === latestRef.current ? prev : latestRef.current,
+      );
+    });
+  }, [text, streaming, cancel]);
+
+  useEffect(() => cancel, [cancel]);
+
+  return streaming ? snapshot : text;
+}
+
 const StreamdownPart = ({ plugins }: { plugins: LazyPlugins | null }) => {
   const part = useAuiState((s) =>
     s.part.type === "text" || s.part.type === "reasoning"
@@ -556,23 +605,29 @@ const StreamdownPart = ({ plugins }: { plugins: LazyPlugins | null }) => {
   );
   const { text, status } = part;
   const running = status.type === "running";
-  // 对齐 primitive 的 defer：解析降到低优先级，token 到达不阻塞输入/滚动
-  const deferredText = useDeferredValue(text);
+  // 每帧最多解析一次（见 useRafText 注释）
+  const displayedText = useRafText(text, running);
   // 与 primitive 默认管线一致：tail remend 补行内尾部语法。这里已经把
   // 修复做完了，所以下面必须把 Streamdown 的 parseIncompleteMarkdown 关掉
   // ——上游 StreamdownText 在启用 tailBoundedRemend 时同样把该项解析为
   // false（`resolvedParseIncomplete`）。否则同一段文本每 token 会被 remend
   // 全量扫描两遍，流式正文越长重复开销越大。
   const repairedText = useMemo(
-    () => tailBoundedRemend(deferredText),
-    [deferredText],
+    () => tailBoundedRemend(displayedText),
+    [displayedText],
   );
   // 完成态一律 static：Streamdown 的 streaming 模式带 remend/block state
   // 更新循环，历史消息挂在上面只会白付成本（对齐 react-pi 上游的
-  // resolveMessageStreamdownMode 语义）。动画同理：只在「还在跑且文本
-  // 足够短」时开，word 分词（char 的动画节点数 = 新增字符数，实测最坏帧
-  // 是 word 的 4 倍，见 git 历史 d9f24e1 的回退记录）。
-  const animate = running && deferredText.length <= ANIMATION_MAX_CHARS;
+  // resolveMessageStreamdownMode 语义）。动画同理：只在「还在跑、文本
+  // 足够短、且没有代码围栏」时开，word 分词（char 的动画节点数 = 新增
+  // 字符数，实测最坏帧是 word 的 4 倍，见 git 历史 d9f24e1 的回退记录）。
+  // 围栏代码块在流式里逐行闭合，块边界一变就会让相邻块的节点重新入场——
+  // 表现为整段正文"闪一下"，代码块本身又不需要入场动画，直接关掉更稳。
+  const animate =
+    running &&
+    displayedText.length <= ANIMATION_MAX_CHARS &&
+    !displayedText.includes("```") &&
+    !displayedText.includes("~~~");
   return (
     <div data-status={status.type}>
       <Streamdown

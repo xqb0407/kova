@@ -122,7 +122,7 @@ export const UserMessage: FC = () => {
     <MessagePrimitive.Root
       data-slot="aui_user-message-root"
       data-role="user"
-      className="fade-in slide-in-from-bottom-1 animate-in aui-user-message-root relative mx-auto grid w-full max-w-(--thread-max-width) auto-rows-auto grid-cols-[minmax(72px,1fr)_auto] content-start gap-y-2 px-2 duration-150 [&:where(>*)]:col-start-2"
+      className="fade-in slide-in-from-bottom-1 animate-in aui-user-message-root group/user-message relative mx-auto grid w-full max-w-(--thread-max-width) auto-rows-auto grid-cols-[minmax(72px,1fr)_auto] content-start gap-y-2 px-2 duration-150 [&:where(>*)]:col-start-2"
     >
       <MessageSelectToggle />
       <UserMessageAttachments />
@@ -173,12 +173,13 @@ export const UserMessage: FC = () => {
           </div>
         ) : null}
         {/* 发送时刻：绝对定位贴气泡右下，不占布局高度（短气泡不会被时间文本
-            拉宽，左侧悬浮编辑按钮的 top-1/2 也仍对气泡居中）。发送时间属于
-            消息本身，常显——也避免纯键盘用户没有 hover 入口可触发 */}
+            拉宽，左侧悬浮编辑按钮的 top-1/2 也仍对气泡居中）。显示时机与回答
+            侧时间戳、左侧编辑按钮一致——悬浮该条消息才淡入；focus-within 兜住
+            纯键盘路径（Tab 到编辑按钮时同样可见） */}
         {sentAtMs > 0 ? (
           <div
             data-slot="aui_user-message-time-row"
-            className="absolute top-full right-1 mt-1 flex"
+            className="absolute top-full right-1 mt-1 flex opacity-0 transition-opacity duration-150 group-hover/user-message:opacity-100 group-focus-within/user-message:opacity-100 motion-reduce:transition-none"
           >
             <MessageTimestamp at={sentAtMs} variant="user" />
           </div>

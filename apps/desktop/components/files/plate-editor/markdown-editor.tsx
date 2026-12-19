@@ -782,7 +782,10 @@ export const PlateMarkdownEditor = forwardRef<
             onValueChange={({ editor: current }) => emitChange(current)}
           >
             <PlateRedecorateBridge target={redecorateRef} />
-            <div className="bg-background/95 sticky top-0 z-30 backdrop-blur">
+            {/* 底色/模糊统一交给 globals.css 的 [data-note-toolbar]：普通模式
+                实底，窗口材质模式不铺色只模糊——两行样式各自写死会和正文那层
+                薄纱叠出第二条色阶（更白的一条横带） */}
+            <div className="sticky top-0 z-30 backdrop-blur" data-note-toolbar>
               <PlateToolbar end={toolbarEnd} />
             </div>
             <PlateFloatingToolbar searching={searching} />

@@ -2,7 +2,13 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { configureToolOutputDir, disposeLocalHost, handleTool, setReadStateCapForTests } from "../../src/local-host/tool-exec";
+import {
+  cancelTool,
+  configureToolOutputDir,
+  disposeLocalHost,
+  handleTool,
+  setReadStateCapForTests,
+} from "../../src/local-host/tool-exec";
 
 const dirs: string[] = [];
 
@@ -234,6 +240,83 @@ describe("local-host bash/task/http", () => {
     const out = await call("task_output", dir, { taskId });
     expect(String(out.output)).toContain("bg-output");
     const stopped = await call("task_stop", dir, { taskId });
+    expect(String(stopped.output)).toContain("killed");
+  });
+
+  test("不传 timeout：走默认短 yield 窗口，到点自动转后台", async () => {
+    const dir = tempDir();
+    const previous = process.env.PI_BASH_YIELD_MS;
+    process.env.PI_BASH_YIELD_MS = "200";
+    try {
+      const started = Date.now();
+      const result = await call("bash", dir, { command: "sleep 3 && echo done" });
+      expect(Date.now() - started).toBeLessThan(2_000);
+      const taskId = Number(result.taskId);
+      expect(taskId).toBeGreaterThan(0);
+      expect(result.running).toBe(true);
+      expect(result.timedOut).toBe(true);
+      expect(String(result.output)).toContain("still running after 200ms");
+      expect(String(result.output)).not.toContain("timeout after");
+      const stopped = await call("task_stop", dir, { taskId });
+      expect(String(stopped.output)).toContain("killed");
+    } finally {
+      if (previous === undefined) delete process.env.PI_BASH_YIELD_MS;
+      else process.env.PI_BASH_YIELD_MS = previous;
+    }
+  });
+
+  test("显式 timeout 覆盖默认 yield 窗口：本轮多等直接拿完整结果", async () => {
+    const dir = tempDir();
+    const previous = process.env.PI_BASH_YIELD_MS;
+    process.env.PI_BASH_YIELD_MS = "150";
+    try {
+      const result = await call("bash", dir, {
+        command: "sleep 0.4 && echo done",
+        timeout: 2_000,
+      });
+      expect(String(result.output)).toContain("done");
+      expect(result.exitCode).toBe(0);
+      expect(result.taskId).toBeUndefined();
+    } finally {
+      if (previous === undefined) delete process.env.PI_BASH_YIELD_MS;
+      else process.env.PI_BASH_YIELD_MS = previous;
+    }
+  });
+
+  test("task_output waitMs：等到任务退出立即返回；超时仍返回 running", async () => {
+    const dir = tempDir();
+    const quick = await call("bash", dir, {
+      command: "sleep 0.35 && echo finished",
+      runInBackground: true,
+    });
+    const quickId = Number(quick.taskId);
+    const waited = await call("task_output", dir, { taskId: quickId, waitMs: 2_000 });
+    expect(waited.running).toBe(false);
+    expect(waited.exitCode).toBe(0);
+    expect(String(waited.output)).toContain("finished");
+    expect(String(waited.output)).toContain("exited cleanly");
+
+    const long = await call("bash", dir, {
+      command: "sleep 3",
+      runInBackground: true,
+    });
+    const longId = Number(long.taskId);
+    const began = Date.now();
+    const snapshot = await call("task_output", dir, { taskId: longId, waitMs: 150 });
+    expect(snapshot.running).toBe(true);
+    expect(Date.now() - began).toBeGreaterThanOrEqual(100);
+    // 等待期间被取消：循环及时退出，不空等满 5s
+    const cancelStarted = Date.now();
+    const pending = handleTool("lh-wait-cancel", {
+      name: "task_output",
+      cwd: dir,
+      params: { taskId: longId, waitMs: 5_000 },
+    }) as Promise<{ running: boolean }>;
+    setTimeout(() => cancelTool("lh-wait-cancel"), 80);
+    const cancelledSnapshot = await pending;
+    expect(cancelledSnapshot.running).toBe(true);
+    expect(Date.now() - cancelStarted).toBeLessThan(1_500);
+    const stopped = await call("task_stop", dir, { taskId: longId });
     expect(String(stopped.output)).toContain("killed");
   });
 

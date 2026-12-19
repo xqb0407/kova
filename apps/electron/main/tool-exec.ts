@@ -41,8 +41,19 @@ const MAX_BASH_COLLECT_BYTES = 10 * 1024 * 1024;
 /** 全量落盘文件的保留期（写入时惰性清理） */
 const FULL_OUTPUT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_READ_BYTES = 64 * 1024;
-const DEFAULT_BASH_TIMEOUT_MS = 120_000;
+/** 前台 bash 默认同步等待窗口：窗口内没退出就自动转后台（不杀进程）。 */
+const DEFAULT_BASH_YIELD_MS = 15_000;
 const MAX_BASH_TIMEOUT_MS = 600_000;
+/** 生效的默认 yield 窗口：`PI_BASH_YIELD_MS` 测试缝可覆写，非法值回落默认。 */
+function defaultBashYieldMs(): number {
+  const raw = Number(process.env.PI_BASH_YIELD_MS);
+  if (!Number.isFinite(raw) || raw <= 0) return DEFAULT_BASH_YIELD_MS;
+  return Math.max(1, Math.min(Math.trunc(raw), MAX_BASH_TIMEOUT_MS));
+}
+/** 等待窗口文案：默认 15s 显示 "15s"；子秒测试缝显示 "200ms"，不写成 0s。 */
+function waitWindowLabel(timeoutMs: number): string {
+  return timeoutMs < 1000 ? `${timeoutMs}ms` : `${Math.floor(timeoutMs / 1000)}s`;
+}
 const READER_JOIN_GRACE_MS = 2_000;
 const DEFAULT_HTTP_TIMEOUT_MS = 30_000;
 const MAX_HTTP_TIMEOUT_MS = 120_000;
@@ -51,6 +62,7 @@ const MAX_RESPONSE_BYTES_CAP = 10 * 1024 * 1024;
 const READ_STATE_CAP = 4096;
 const MAX_BG_OUTPUT = 256 * 1024;
 const MAX_BG_TASKS = 32;
+const TASK_OUTPUT_WAIT_MAX_MS = 30_000;
 const SCREENSHOT_DEFAULT_MAX_DIM = 1920;
 const SCREENSHOT_DEFAULT_QUALITY = 70;
 const SCREENSHOT_INLINE_BUDGET_BYTES = 1_800_000;
@@ -151,7 +163,7 @@ export function cancelTool(id: string): void {
 
 /**
  * 按线程取消在飞的前台工具（pi_abort 联动）：用户在界面点"停止"时，光结束模型流
- * 不够——宿主里正在跑的 bash 会继续跑到自身超时（实测 120s 命令会挂满全程）。
+ * 不够——宿主里正在跑的 bash 会继续跑到自身等待窗口到点（默认 15s，长命令会挂满全程）。
  * owner 由 sidecar 随工具信封带上（envelope.owner = 发起线程 id）。
  * threadId=null 表示全局中断 → 收掉全部前台工具；runInBackground 的任务在
  * 独立的 bgTasks 表里，按设计跨回合存活，不受此影响。
@@ -376,8 +388,8 @@ async function runBash(
   const chunks: Buffer[] = [];
   let totalBytes = 0;
   let killedByOverflow = false;
-  // 纯超时（非输出超限杀进程）：诊断码 timeout_backgrounded/timeout_killed 的
-  // 数据源。killedByOverflow 时不置位——输出超限杀进程不是超时。
+  // 纯等待窗口到点（非输出超限杀进程）：诊断码 timeout_backgrounded/timeout_killed 的
+  // 数据源。killedByOverflow 时不置位——输出超限杀进程不是等待窗口到点。
   let timedOut = false;
   const collect = (buf: Buffer) => {
     // 收集上限 = 杀进程阈值（10MB）：30KB..10MB 之间的输出照常收集，
@@ -402,7 +414,7 @@ async function runBash(
     });
   });
 
-  // 轮询取消/超时（镜像 Rust try_wait 循环：15ms 步进）
+  // 轮询取消/等待窗口（镜像 Rust try_wait 循环：15ms 步进）
   const start = Date.now();
   let cancelled = guard.isCancelled();
   for (;;) {
@@ -418,10 +430,10 @@ async function runBash(
         break;
       }
       timedOut = true;
-      // 超时不杀：长 build/测试前功尽弃，模型只能原样重跑。降级为后台任务——
+      // 等待窗口到点不杀：长 build/测试前功尽弃，模型只能原样重跑。降级为后台任务——
       // 已收集的输出与进程都保留，模型稍后 task_output 续读（对齐"显式
       // runInBackground 跨回合存活"的语义；owner 随行，task_output/task_stop
-      // 的线程归属检查不受影响）。兜底：转换本身出错才回落旧的杀进程路径。
+      // 的线程归属检查不受影响）。兜底：转换本身出错才回落杀进程路径。
       try {
         child.stdout?.off("data", collect);
         child.stderr?.off("data", collect);
@@ -458,7 +470,7 @@ async function runBash(
         const out = redact(Buffer.concat(chunks).toString("utf8"), secrets);
         return {
           output:
-            `${out}\n[timeout after ${Math.floor(timeoutMs / 1000)}s — the process was NOT killed; ` +
+            `${out}\n[still running after ${waitWindowLabel(timeoutMs)} — the process was NOT killed; ` +
             `it was converted to background task ${id} and keeps running across turns. ` +
             `The output above is partial. Read collected output and status with task_output (taskId=${id}); ` +
             `kill it with task_stop (taskId=${id}) if it is no longer needed.]`,
@@ -471,7 +483,7 @@ async function runBash(
           sandbox: sandboxInfo(sandbox, backend),
         };
       } catch (e: any) {
-        logWarn(`bash timeout backgrounding failed, falling back to kill: ${e?.message ?? e}`);
+        logWarn(`bash backgrounding after yield window failed, falling back to kill: ${e?.message ?? e}`);
         killTree(child.pid!);
         break;
       }
@@ -513,7 +525,7 @@ async function runBash(
         ? killedByOverflow
           ? `\n[killed: output exceeded the ${Math.floor(MAX_BASH_COLLECT_BYTES / 1024 / 1024)}MB collection cap — the process was stopped mid-run. Its state is unknown; do not assume it completed. The collected portion is in the full-output file whose path appears at the end of this result; split the work into smaller steps or pass runInBackground:true and poll with task_output.]`
           : timedOut
-            ? `\n[timeout after ${Math.floor(timeoutMs / 1000)}s — output above is what was collected before the kill. For long-running commands pass runInBackground:true and poll with task_output, or split the work into shorter steps.]`
+            ? `\n[could not be moved to background after ${waitWindowLabel(timeoutMs)} — the process was killed before completion. Output above is what was collected before the kill. For long-running commands pass runInBackground:true and poll with task_output, or split the work into shorter steps.]`
             : `\n[terminated by signal after ${elapsedSeconds}s — exit code unavailable. Output above is what was collected. If this was intentional, ignore; otherwise check the command for a stray kill/self-termination.]`
         : `\n[exit code: ${exitCode}]`;
   const sandboxHint =
@@ -547,8 +559,8 @@ async function runBash(
     truncated,
     exitCode,
     cancelled,
-    // 超时后杀进程回落（转后台失败）才带 timedOut；输出超限杀进程与用户取消
-    // 都不是超时。cancelled 优先：用户中断语义压过超时。
+    // 等待窗口到点后转后台失败回落杀进程才带 timedOut；输出超限杀进程与用户取消
+    // 都不是。cancelled 优先：用户中断语义压过等待窗口到点。
     timedOut: timedOut && !cancelled,
     ...(fullOutputPath ? { fullOutputPath } : {}),
     sandbox: sandboxInfo(sandbox, backend, sandboxDenied ? "write" : undefined),
@@ -574,7 +586,7 @@ interface BgTask {
   exitCode: number | null;
   secrets: SecretPair[];
   owner: string;
-  /** explicit = 模型主动 runInBackground；timeout = 超时自动转后台 */
+  /** explicit = 模型主动 runInBackground；timeout = 等待窗口到点自动转后台 */
   source: "explicit" | "timeout";
   startedAt: number;
 }
@@ -1002,10 +1014,23 @@ function ownedTask(id: number, owner: string): BgTask {
   return task;
 }
 
-function handleTaskOutput(inner: any, owner: string): any {
+async function handleTaskOutput(inner: any, owner: string, guard: CancelGuard): Promise<any> {
   const id = Number(inner?.taskId);
   if (!Number.isFinite(id) || id <= 0) throw new Error("taskId is required");
-  const task = ownedTask(Math.trunc(id), owner);
+  const taskId = Math.trunc(id);
+  const task = ownedTask(taskId, owner);
+  const rawWait = Number(inner?.waitMs);
+  const waitMs = Number.isFinite(rawWait)
+    ? Math.max(0, Math.min(Math.trunc(rawWait), TASK_OUTPUT_WAIT_MAX_MS))
+    : 0;
+  if (waitMs > 0 && task.running) {
+    const deadline = Date.now() + waitMs;
+    while (task.running && bgTasks.get(taskId) === task && !guard.isCancelled()) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      await sleep(Math.min(50, remaining));
+    }
+  }
   const out = redact(Buffer.concat(task.chunks).toString("utf8"), task.secrets);
   const status = task.running
     ? "\n[still running]"
@@ -1710,11 +1735,11 @@ export async function handleTool(id: string, p: any): Promise<any> {
         const timeoutMs =
           typeof inner?.timeout === "number" && Number.isFinite(inner.timeout)
             ? Math.max(1_000, Math.min(Math.trunc(inner.timeout), MAX_BASH_TIMEOUT_MS))
-            : DEFAULT_BASH_TIMEOUT_MS;
+            : defaultBashYieldMs();
         return runBash(cwd, command, timeoutMs, guard, secrets, accel, envelopeOwner, sandbox);
       }
       case "task_output":
-        return handleTaskOutput(inner, envelopeOwner);
+        return handleTaskOutput(inner, envelopeOwner, guard);
       case "task_stop":
         return handleTaskStop(inner, envelopeOwner);
       case "read":
@@ -1767,6 +1792,17 @@ export async function handleTool(id: string, p: any): Promise<any> {
       case "browser_focus_tab": {
         const mod = await import("./browser");
         return mod.runTabTool(name, inner, envelopeOwner);
+      }
+      // 电脑控制（computer_*）：与面板 cu_* 命令共用同一份门控执行面
+      // （总开关 → 前台档 → 发图，见 computer/tools.ts），这里只做转发。
+      case "computer_windows":
+      case "computer_observe":
+      case "computer_act": {
+        const mod = await import("./computer/tools");
+        const ctx = { source: "tool" as const, threadId: envelopeOwner };
+        if (name === "computer_windows") return mod.runWindowsList(ctx);
+        if (name === "computer_observe") return mod.runObserve(inner, ctx);
+        return mod.runAct(inner, ctx);
       }
       default:
         throw new Error(`unknown host tool: ${name}`);

@@ -43,6 +43,7 @@ import {
   localPathToFileUrl,
 } from "@/lib/attachments/prompt-attachments";
 import { previewQueueContent } from "@/lib/pi/queue-preview";
+import { withoutInternalReportEntries } from "@/lib/pi/queue-rows";
 import { hydrateCodeComments } from "@/lib/composer/code-comment-store";
 import {
   responseForToolApproval,
@@ -534,7 +535,7 @@ const usePiThreadStore = (
   // （中止当前轮并执行该项，语义与 queue_promote 一致），edit = 删旧项重发。
   const queue = useMemo<ExternalThreadQueueAdapter>(
     () => ({
-      items: state.queue.followUp.map((entry) => ({
+      items: withoutInternalReportEntries(state.queue.followUp).map((entry) => ({
         id: entry.id,
         prompt: entry.content,
         parts: [{ type: "text" as const, text: entry.content }],
