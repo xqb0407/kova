@@ -36,6 +36,10 @@ import type { GitRepoRef } from "@/lib/git/git";
 import { repoFromStatus } from "@/lib/git/repo-model";
 import { useCurrentAppMode } from "@/lib/pi/pi-session-app-mode";
 import { useIsAskMode } from "@/lib/pi/pi-session-mode";
+import {
+  useComputerConfigHydrated,
+  useComputerUseEnabled,
+} from "@/lib/settings/computer-use-config";
 import { isDesktop } from "@/lib/desktop-env";
 import { useT, type TFunc } from "@/lib/i18n";
 import type { PanelTab, PanelTabType } from "@/lib/panels/panel-tabs";
@@ -117,6 +121,22 @@ export function useGitPanelAvailability(): {
   };
 }
 
+/**
+ * 电脑控制面板是否可用（空态卡片网格 / "+" 菜单 / 自动关闭三处共用）：
+ * 总开关没开时整块入口不出现；配置还没水合时卡片先不显示（默认关），
+ * 但自动关闭要等 hydrated，避免启动瞬间把已启用用户恢复出来的标签误关。
+ */
+export function useComputerPanelAvailability(): {
+  visible: boolean;
+  hydrated: boolean;
+} {
+  const enabled = useComputerUseEnabled();
+  const hydrated = useComputerConfigHydrated();
+  const ask = useIsAskMode();
+  // 电脑控制只有桌面宿主才有系统窗口；问答档也不操作用户桌面
+  return { visible: isDesktop() && !ask && enabled, hydrated };
+}
+
 export function useVisiblePanelTabTypes(): PanelTabType[] {
   const workspace = useWorkspace();
   // 问答档是只读的：终端和 Git 面板在这里没有可回滚的对象，显隐与 code 档的
@@ -128,11 +148,11 @@ export function useVisiblePanelTabTypes(): PanelTabType[] {
   // 「没有仓库」——此时卡片要留着，否则切会话瞬间 Git 会从网格里消失、
   // 再随扫描结果跳回来（多文件夹/多仓库项目尤其明显）。
   const git = useGitPanelAvailability();
+  const computer = useComputerPanelAvailability();
   return PANEL_TAB_TYPES.filter((t) => {
     if (t === "explorer") return isDesktop() && !remote;
     if (t === "shell") return isDesktop() && !ask;
-    // 电脑控制只有桌面宿主才有系统窗口；问答档也不操作用户桌面
-    if (t === "computer") return isDesktop() && !ask;
+    if (t === "computer") return computer.visible;
     if (t === "git") return git.visible || git.loading;
     return true;
   });
