@@ -32,6 +32,13 @@ import {
 } from "./child-bridge";
 import { isMcpDirectToolName } from "../../mcp/tool-name";
 import {
+  connectDirectMcpNamespace,
+  liveDirectMcpNamespaceTools,
+  pendingDirectMcpNamespaces,
+  resolvePendingDirectMcpTool,
+} from "../../mcp/mcp-tools";
+import { reviewFactsOf } from "../../permissions/auto-review";
+import {
   createDiscoveryGlobals,
   mcpToolNamespace,
   renderDiscoveryGlobals,
@@ -220,12 +227,36 @@ async function executeRunCode(
     );
   }
 
-  bridge = createPtcChildBridge({
+  // 启动时还没有工具可装配的直连 MCP 服务器：工具表保持快照不变（前缀缓存优先），
+  // 脚本对它们的调用走 pending namespace，执行时再等握手、解析、审批。
+  const pendingNamespaces = pendingDirectMcpNamespaces(run.cwd);
+  const childBridge = createPtcChildBridge({
     run,
     parentToolCallId: toolCallId,
     parentDescription: description,
     onChange: publish,
+    pending:
+      pendingNamespaces.length > 0
+        ? {
+            names: pendingNamespaces,
+            waitFor: (namespace, waitSignal) =>
+              connectDirectMcpNamespace({ cwd: run.cwd, namespace, signal: waitSignal }),
+            resolve: (namespace, name, resolveSignal) =>
+              resolvePendingDirectMcpTool({
+                cwd: run.cwd,
+                namespace,
+                name,
+                threadId: run.threadId,
+                signal: resolveSignal,
+                getApprovalLevel: () => run.approvalLevel,
+                getReviewFacts: () => reviewFactsOf(run),
+              }),
+            liveTools: (namespace) =>
+              liveDirectMcpNamespaceTools({ cwd: run.cwd, namespace }),
+          }
+        : undefined,
   });
+  bridge = childBridge;
   // 让卡片在第一个子调用之前就进入 running 态（计时从脚本开始算）。
   publish();
 
@@ -247,14 +278,25 @@ async function executeRunCode(
   let result: CodemodeResult;
   try {
     sandbox = new CodemodeSandbox({
-      tools: bridge.tools,
-      globals: createDiscoveryGlobals(bridge.tools),
+      tools: childBridge.tools,
+      globals:
+        childBridge.pendingNamespaces.length > 0
+          ? createDiscoveryGlobals(childBridge.tools, {
+              state: () => childBridge.pendingDiscovery(),
+              waitFor: (names, waitSignal) => childBridge.waitForPending(names, waitSignal),
+            })
+          : createDiscoveryGlobals(childBridge.tools),
       timeoutMs: Math.max(1, Math.round(timeoutMs - waitedMs)),
       memoryLimitBytes: PTC_MEMORY_LIMIT_BYTES,
       wasm: await loadCodemodeWasm(),
       workerUrl: codemodeWorkerUrl(),
     });
-    result = await sandbox.execute(params.code, { signal });
+    result = await sandbox.execute(params.code, {
+      signal,
+      pendingNamespaces: childBridge.pendingNamespaces,
+      executePending: (name, args, context) =>
+        childBridge.executePending(name, args, context.signal),
+    });
   } catch (error) {
     bridge.finalize();
     const message = error instanceof Error ? error.message : String(error);
@@ -303,6 +345,9 @@ function buildDescription(run: Running): string {
           .map(([name, count]) => `${name} (${count})`)
           .join(", ")
       : "";
+  // 连接还没完成的直连服务器：工具表里没有它们的工具，但脚本可以点名调用，
+  // 调用会等握手（见 pending namespaces 接线）。这里只报命名空间，不猜工具。
+  const pendingMcpNamespaces = pendingDirectMcpNamespaces(run.cwd);
   // 直连工具不渲染完整声明：它们的 schema 已在同一请求的主工具表里，重复一遍
   // 只是白烧 token；脚本侧只需知道名字可调，参数照主工具表写。
   const declarationTools = childTools.filter((tool) => !isMcpDirectToolName(tool.name));
@@ -321,6 +366,9 @@ function buildDescription(run: Running): string {
       : "",
     directMcpTools.length > 0
       ? `- ${directMcpTools.length} MCP tools exposed directly by their servers are callable as \`tools.mcp__<server>__<tool>\` (also \`tools.mcp__<server>.<tool>\`; \`tools.mcp\` itself is the gateway), grouped by server: ${directNamespaceLine}. Parameters match the same-named tool in the main tool list; \`await api("<server>")\` lists a server's tools.`
+      : "",
+    pendingMcpNamespaces.length > 0
+      ? `- MCP servers still connecting: ${pendingMcpNamespaces.map((name) => `\`${name}\``).join(", ")}. Their tools are not listed yet, but a call as \`tools.mcp__<server>__<tool>\` waits for the server and runs once it connects; \`await api("<server>")\` waits and lists them.`
       : "",
   ].filter(Boolean);
   const header = [
