@@ -26,6 +26,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type FC,
@@ -189,6 +190,49 @@ const DisabledHint: FC = () => (
     </SecondaryButton>
   </HintBlock>
 );
+
+/** 开机自检逐行出现的间隔：三行 + 光标共约 450ms，首帧先到就立即整块卸载 */
+const BOOT_STEP_MS = 150;
+
+/**
+ * 开机自检（POST）风启动画面：流已建立、首帧未到的黑屏窗口期盖在 stage 上。
+ * 纯过场——首帧一到立即整块卸载，绝不拦在画面前面；行文是真实状态
+ * （流已接通、在等首帧），不是装样子的假自检。prefers-reduced-motion
+ * 免 stagger、光标静止。
+ */
+const StageBoot: FC<{ title: string | null }> = ({ title }) => {
+  const [step, setStep] = useState(0);
+  useEffect(() => {
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      setStep(3);
+      return;
+    }
+    const timers = [1, 2, 3].map((n) => setTimeout(() => setStep(n), n * BOOT_STEP_MS));
+    return () => timers.forEach((timer) => clearTimeout(timer));
+  }, []);
+  return (
+    <div className="min-w-0 flex-1 px-5 font-mono text-xs leading-6 text-muted-foreground">
+      <p>KOVA VIDEO BIOS</p>
+      {step >= 1 ? (
+        // truncate 含 white-space:nowrap 会和 pre 打架（空格塌缩、列不齐）：
+        // 这里用 pre + overflow/ellipsis 组合，等宽空格保留、超长标题仍截断
+        <p className="overflow-hidden text-ellipsis whitespace-pre">
+          {"SOURCE  "}
+          {title ?? "…"}
+        </p>
+      ) : null}
+      {step >= 2 ? <p className="whitespace-pre">STREAM  LINKED</p> : null}
+      {step >= 3 ? (
+        <p className="whitespace-pre">
+          {"FRAME   "}
+          <span className="animate-[boot-cursor_1.1s_linear_infinite] motion-reduce:animate-none">
+            ▊
+          </span>
+        </p>
+      ) : null}
+    </div>
+  );
+};
 
 const RootPicker: FC<{
   roots: readonly CuRoot[];
@@ -670,8 +714,10 @@ export const ComputerTab: FC<{ tab: PanelTab }> = ({ tab }) => {
     return () => video.removeEventListener("resize", onResize);
   }, [renderMode, stream, syncVideoSize]);
 
-  // 画面尺寸 / 面板尺寸 / fit 切换 → 重算设备像素版面并重画当前帧
-  useEffect(() => {
+  // 画面尺寸 / 面板尺寸 / fit 切换 → 重算设备像素版面并重画当前帧。
+  // useLayoutEffect：首帧到达时 canvas 要在绘制前就拿到位图尺寸——用 passive
+  // effect 会先以默认 300×150 绘制一帧再放大，开机画面换入时会闪一下小黑框。
+  useLayoutEffect(() => {
     applyCanvasLayout();
   }, [applyCanvasLayout, frameSize, stream]);
 
@@ -1168,12 +1214,20 @@ export const ComputerTab: FC<{ tab: PanelTab }> = ({ tab }) => {
                   : "bg-muted min-h-0 flex-1 overflow-auto p-2"
               }
             >
-              <canvas
-                ref={canvasRef}
-                onPointerDown={onSurfacePointerDown}
-                className="bg-black ring-border shrink-0 rounded-md ring-1"
-                style={{ cursor: "crosshair" }}
-              />
+              {stream && !frameSize ? (
+                // 首帧未到：黑屏窗口期放开机自检画面（同一块「显示器」形制，
+                // 首帧到达这帧直接换 canvas，不闪空档）
+                <div className="bg-black ring-border flex h-full w-full items-center rounded-md ring-1">
+                  <StageBoot title={currentRoot?.title ?? null} />
+                </div>
+              ) : (
+                <canvas
+                  ref={canvasRef}
+                  onPointerDown={onSurfacePointerDown}
+                  className="bg-black ring-border shrink-0 rounded-md ring-1"
+                  style={{ cursor: "crosshair" }}
+                />
+              )}
             </div>
           </>
         ) : paused ? (
