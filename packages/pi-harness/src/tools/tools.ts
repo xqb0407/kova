@@ -34,6 +34,7 @@ import { journalToolEnd, journalToolStart } from "./recovery-journal";
 import { currentTurnOf } from "../sessions/registry";
 import { checkpointCapture, checkpointPrepare } from "../checkpoint/store";
 import { buildBrowserTools } from "./browser-tools";
+import { buildComputerTools } from "./computer-tools";
 import { buildScreenshotTool } from "./screenshot-tool";
 import { buildImageGenTool } from "./imagegen-tool";
 import { buildSeeImageTool } from "./see-image-tool";
@@ -54,6 +55,7 @@ import { buildKnowledgeTools } from "./knowledge-tools";
 import { buildSkillUseTool, type SkillLoadedCallback } from "../skills/skill-use-tool";
 import { skillsSnapshot } from "../skills/skills";
 import { browserToolsAllowed } from "./browser-skill";
+import { computerToolsAllowed } from "./computer-skill";
 // 设计主题加载工具：注册受 designThemeToolRegistered() 控制（设计模式 UI 下线期间
 // 不注册）。提示词与管理工具文案读同一开关，避免要求模型调用不存在的工具。
 import {
@@ -643,7 +645,7 @@ export const BASH_TOOL_DESCRIPTION = [
   "Run a shell command in the workspace and return combined stdout/stderr.",
   "Use bash for commands (tests, lint, typecheck, git, formatters, codegen, builds, process control). For project files use read/glob/grep, not cat/head/tail/sed/awk; sed/awk are only for processing command output in a pipeline. Hand-editing project files with sed -i, redirection, heredoc or tee is blocked — use edit/write; to extend a large file use write with mode \"append\". Scratch files and logs go to absolute /tmp paths — do not cd into a temp dir and redirect to a relative name, and never redirect into the workspace. File contents and hand edits belong to read/write/edit; cat and sed bypass the read state the host checks before write/edit.",
   "Output is capped — when truncated, the full collected output is saved to a file and the result includes its path: read that file for the rest. Still prefer narrower commands over dumping large files.",
-  "Default timeout 120s — pass a larger timeout (up to 600000ms) for slow commands, or prefer runInBackground:true for long-running processes (dev servers, builds, watchers): it returns immediately with a taskId and the process keeps running across turns (not killed when a turn is cancelled); read output later with task_output, kill with task_stop.",
+  "On local sessions foreground commands wait up to 15s by default; if still running at the window end the process is NOT killed — it moves to the background as a task and you get a taskId plus the output collected so far. Leave `timeout` unset for normal commands (sleeps, builds, tests, dev servers): do NOT pass a larger timeout just to keep a long command synchronous — automatic backgrounding at 15s is the expected behavior. Pass a larger timeout (up to 600000ms) only when the task explicitly requires the command to finish synchronously in this turn (for example a Goal-mode verification command cited as evidence). On remote SSH sessions the foreground timeout defaults to 120s and a timeout kills the remote command. Use runInBackground:true to detach immediately; background processes keep running across turns and are not killed when a turn is cancelled. Read output later with task_output (pass waitMs to wait up to 30s for exit), kill with task_stop.",
   "Never discard output with >/dev/null — invisible progress looks like a hang.",
   "Windows runs Git Bash when available (cmd.exe fallback) — do not use PowerShell-only syntax like backtick escapes.",
 ].join(" ");
@@ -845,13 +847,24 @@ export function buildTools(
     threadId,
     snapshot: skillSnapshot,
   });
+  // 电脑控制工具同款技能门控（computer-use）：它读的是用户的真实桌面、
+  // act 还会移动光标，常驻工具表会让模型"动不动就触发"——先 use_skill 再给工具。
+  const computerAllowed = computerToolsAllowed({
+    cwd,
+    externalDirs: externalPaths,
+    threadId,
+    snapshot: skillSnapshot,
+  });
   const tools: AgentTool[] = [
     hostTool("bash", cwd, threadId,
       BASH_TOOL_DESCRIPTION,
       obj({
         command: str({ description: "The shell command to run" }),
         timeout: opt(
-          num({ description: "Timeout in ms (default 120000, max 600000); ignored with runInBackground" }),
+          num({
+            description:
+              "Leave unset normally: Local default 15000 means a command still running after the wait window moves to the background and is NOT killed — do not raise timeout just to block on a long command. Pass a larger value (max 600000) only when the command must finish synchronously in this turn. Remote SSH default 120000 (timeout kills the remote command). Ignored with runInBackground",
+          }),
         ),
         runInBackground: opt(
           bool({ description: "Run detached and return a taskId immediately (for dev servers, builds, watchers)" }),
@@ -881,11 +894,17 @@ export function buildTools(
       "task_output",
       cwd,
       threadId,
-      "Read collected output and status of a background task started with bash runInBackground:true. " +
+      "Read collected output and status of a background task (started with bash runInBackground:true or moved to the background when a foreground bash command exceeded its wait window). " +
         "Returns everything the process printed so far (tail, up to 256KB) plus whether it is still running. " +
-        "Check after doing other work rather than polling in a tight loop.",
+        "Pass waitMs to wait up to 30s for it to exit before returning; otherwise check after doing other work rather than polling in a tight loop.",
       obj({
         taskId: num({ description: "The taskId returned when the background task started" }),
+        waitMs: opt(
+          num({
+            description:
+              "Wait up to this many ms for the task to exit before returning (default 0, max 30000). Returns as soon as it exits; does not kill the task when the wait ends.",
+          }),
+        ),
       }),
       undefined,
       undefined,
@@ -897,7 +916,7 @@ export function buildTools(
       "task_stop",
       cwd,
       threadId,
-      "Kill a background task's whole process tree (started with bash runInBackground:true). " +
+      "Kill a background task's whole process tree (started with bash runInBackground:true or auto-backgrounded after the foreground wait window). " +
         "Use when the task is no longer needed or stuck.",
       obj({
         taskId: num({ description: "The taskId of the background task to kill" }),
@@ -979,6 +998,11 @@ export function buildTools(
     // 走正规投影链路上屏（image-parts.ts 闸门 + 前端 data-image 渲染）；
     // 隐私硬要求，未显式开启时不注册；模型看不了图时也不注册（见 imagesReadable）。
     ...(getBrowserConfig().screenShot && imagesReadable ? [buildScreenshotTool(cwd)] : []),
+    // 电脑控制（computer_windows/observe/act）：总开关是硬门，其上再受内置
+    // computer-use 技能门控（生效未加载不下发；技能缺失/禁用回退旧行为，
+    // 见 computer-skill.ts）。act 还会在 modes.ts 的审批表里逐次确认。
+    // imagesReadable 传下去：模型读不了图时 observe 降级成纯文本，别塞 image 块。
+    ...(computerAllowed ? buildComputerTools(threadId, { imagesReadable }) : []),
     // 文生图（OpenAI 兼容 images 协议，见 imagegen-tool.ts）：开关关闭时不注册；
     // 开启但缺模型时保留工具，execute 内给出配置提示。
     ...(getImageGenConfig().enabled

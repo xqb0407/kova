@@ -22,6 +22,7 @@ import {
 } from "@/components/assistant-ui/elements/tool-group.aui";
 import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
 import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker";
+import { OdometerNumber } from "@/components/ui/odometer-number";
 import {
   Reasoning,
   ReasoningContent,
@@ -50,6 +51,7 @@ import {
 } from "./truncation-marker";
 import {
   collectProcessTexts,
+  hasProcessContent,
   isTurnEndMessage,
   packTurnSlot,
   parseTurnSlot,
@@ -156,28 +158,45 @@ const WorkSection: FC<{
   if (total === 1 && thoughts === 0) return <>{children}</>;
   // 组头 = 一行类别汇总（「查阅 4 项，执行 3 命令」→ 收尾后「已查阅 4 项…」）：
   // 文案随 closed 双态切换（summaryGroup completed 口径），只列
-  // 真正发生过的类别，顺序固定，语言切换经 useT 即时生效
+  // 真正发生过的类别，顺序固定，语言切换经 useT 即时生效。
+  // 计数走里程表数字：每多一次思考/工具调用，组头的读数就顺方向滚一格——
+  // 运行中每秒都在变的就是这几个数字，硬切看不出「又走了一步」。
+  // 模板切段：t 只替换传入的参数，缺参占位原样保留，所以传空对象拿到的就是
+  // 「思考 {count} 次」原文，再按占位符切成「前文 + 数字 + 后文」。
   const done = !active;
   const keyFor = (base: string) => (done ? `${base}Done` : base);
-  const segments: string[] = [];
-  if (thoughts)
-    segments.push(t(keyFor("chat.toolGroup.workThink"), { count: thoughts }));
-  if (inspect)
-    segments.push(t(keyFor("chat.toolGroup.workInspect"), { count: inspect }));
-  if (terminal)
-    segments.push(t(keyFor("chat.toolGroup.workTerminal"), { count: terminal }));
-  if (code) segments.push(t(keyFor("chat.toolGroup.workCode"), { count: code }));
-  if (modify)
-    segments.push(t(keyFor("chat.toolGroup.workModify"), { count: modify }));
-  if (browser)
-    segments.push(t(keyFor("chat.toolGroup.workBrowser"), { count: browser }));
-  if (skill)
-    segments.push(t(keyFor("chat.toolGroup.workSkill"), { count: skill }));
-  if (opened)
-    segments.push(t(keyFor("chat.toolGroup.workOpen"), { count: opened }));
-  if (other)
-    segments.push(t(keyFor("chat.toolGroup.workOther"), { count: other }));
-  const label = segments.join(t("chat.toolGroup.workJoin"));
+  const segments: ReactNode[] = [];
+  const pushCount = (key: string, count: number) => {
+    const templateKey = keyFor(key);
+    const parts = t(templateKey, {}).split("{count}");
+    segments.push(
+      <span key={key}>
+        {/* 模板必须恰好有一个 {count} 才切得开；切开不了（译者漏写或写重）就退回
+            已插值的普通文本——宁可没有滚动，也不能把读数弄丢或漏出字面占位符 */}
+        {parts.length === 2 ? (
+          <>
+            {parts[0]}
+            <OdometerNumber value={count} />
+            {parts[1]}
+          </>
+        ) : (
+          t(templateKey, { count })
+        )}
+      </span>,
+    );
+  };
+  if (thoughts) pushCount("chat.toolGroup.workThink", thoughts);
+  if (inspect) pushCount("chat.toolGroup.workInspect", inspect);
+  if (terminal) pushCount("chat.toolGroup.workTerminal", terminal);
+  if (code) pushCount("chat.toolGroup.workCode", code);
+  if (modify) pushCount("chat.toolGroup.workModify", modify);
+  if (browser) pushCount("chat.toolGroup.workBrowser", browser);
+  if (skill) pushCount("chat.toolGroup.workSkill", skill);
+  if (opened) pushCount("chat.toolGroup.workOpen", opened);
+  if (other) pushCount("chat.toolGroup.workOther", other);
+  const label = segments.flatMap((segment, index) =>
+    index === 0 ? [segment] : [t("chat.toolGroup.workJoin"), segment],
+  );
   return (
     <ToolGroupRoot
       variant="ghost"
@@ -522,9 +541,21 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
   );
   // 折叠面切分（full 面不过滤）：更早步骤的过程叙述归过程面，答案面只留
   // 最后一次动手之后的正文。见 collectProcessTexts 的注释。
+  // 流式中关掉兜底：轮末从流式第一帧起就有 process/answer 两面（答案面排在
+  // 过程面之后），兜底会把最后一段叙述判成回答、让它从工具行上方跳到下方。
   const processTexts = useMemo(
-    () => (variant === "full" ? null : collectProcessTexts(msgParts)),
-    [variant, msgParts],
+    () =>
+      variant === "full"
+        ? null
+        : collectProcessTexts(msgParts, { fallback: !selfRunning }),
+    [variant, msgParts, selfRunning],
+  );
+  // 本条消息有没有过程零件（工具/思考/分隔线）：轮末拆分时答案面要靠它决定
+  // 运行指示器归谁——过程面在场就由过程面画（工具行下方），过程面不在
+  // （纯连接阶段 parts 还是空的、纯文本回答）时答案面是唯一挂着的面。
+  const hasProcessParts = useMemo(
+    () => hasProcessContent(msgParts),
+    [msgParts],
   );
   // 分组函数提成稳定身份：库侧把它的身份作为组树 useMemo 的依赖，内联箭头
   // 每帧换新 ⇒ 每次重渲都要重建整棵分组树（见 PartGroupBy 注释）。
@@ -607,8 +638,20 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
           // 把注册的数据 UI（compaction 横幅 / 工具成图）又渲染回来——两个面
           // 就各出现一份。这里要的是「这一面确实不画」
           if (onlyProcess && onAnswerSide && !foldedText) return <></>;
-          // answer 面只保留回答正文与错误占位；工具/思考/成图/其他 data 归过程面
-          if (onlyAnswer && (!onAnswerSide || foldedText)) return <></>;
+          // answer 面只保留回答正文与错误占位；工具/思考/成图/其他 data 归过程面。
+          // 例外是运行指示器（GroupedParts 注入的合成 part，点阵 + 文案）：它
+          // 要落在「消息可见的末尾」那一面——有过程零件时归过程面（工具行下方，
+          // 与流式里的活动位置一致），没有过程零件时归答案面。纯连接阶段一条
+          // part 都还没有，过程面根本不挂，不放行就等于整轮开头什么都不动
+          // （2026-12 实测：轮末拆分后「连接中」的点阵消失）。
+          const answerSideIndicator =
+            part.type === "indicator" && onlyAnswer && !hasProcessParts;
+          if (
+            onlyAnswer &&
+            !answerSideIndicator &&
+            (!onAnswerSide || foldedText)
+          )
+            return <></>;
           // 空白正文（工具间隙的 "\n\n"）不画：它归在 group-work 里只为不断段，
           // 本身渲染不出内容，留着只会在块内多一行空行 / 多一个 flex 间距。
           if (part.type === "text" && !(part.text ?? "").trim()) return <></>;

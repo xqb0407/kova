@@ -21,7 +21,7 @@ import {
 import {
   ACCENT_VALUES,
   THEME_PRESETS,
-  THEME_PRESET_IDS,
+  normalizeThemePresetName,
 } from "../theme/presets";
 import type {
   AccentName,
@@ -229,11 +229,8 @@ export function migratePrefs(raw: unknown): UiPrefs {
   return {
     ...DEFAULT_PREFS,
     theme: oneOf<ThemeMode>(["system", "light", "dark"], source.theme, "system"),
-    themePreset: oneOf<ThemePresetName>(
-      THEME_PRESET_IDS,
-      source.themePreset,
-      "kova",
-    ),
+    // 旧版主题 id（mist/atlassian/antd 等）按别名映射到精简后的 13 套预设
+    themePreset: normalizeThemePresetName(source.themePreset),
     themeOverrides: {
       light: sanitizeOverride(overrides.light),
       dark: sanitizeOverride(overrides.dark),

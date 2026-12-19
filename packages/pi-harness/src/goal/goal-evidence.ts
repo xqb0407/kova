@@ -48,6 +48,8 @@ export type GoalEvidenceEntry = {
   command?: string;
   path?: string;
   exitCode?: number;
+  /** 失败诊断码（如 timeout_backgrounded）：用于给模型可操作的证据失败提示 */
+  diagnostic?: string;
   /** write/edit 成功后的文件内容哈希（大文件缺省） */
   contentHash?: string;
 };
@@ -118,10 +120,14 @@ function numberOrUndefined(value: unknown): number | undefined {
  * `isError=false`（文本里带标签、details 里带码）。对证据台账来说它们都不是
  * 「成功调用」：超时/被 Stop 的命令、被取消的写入不能拿来证明验收标准。
  */
-function hasFailureDiagnostic(details: unknown): boolean {
-  if (!details || typeof details !== "object") return false;
+function failureDiagnostic(details: unknown): string | undefined {
+  if (!details || typeof details !== "object") return undefined;
   const diagnostic = (details as { diagnostic?: unknown }).diagnostic;
-  return typeof diagnostic === "string" && diagnostic.length > 0;
+  return typeof diagnostic === "string" && diagnostic.length > 0 ? diagnostic : undefined;
+}
+
+function hasFailureDiagnostic(details: unknown): boolean {
+  return failureDiagnostic(details) !== undefined;
 }
 
 function stringArg(args: Record<string, unknown>, key: string): string | undefined {
@@ -196,6 +202,7 @@ export async function recordGoalToolResult(
   // 但它的文件可能只写了一半，哈希对上了也不能证明什么。远程会话的文件在远端，
   // 本地 hash 没有意义（read 失败时也不该误读同名本地文件）。
   const failed = context.isError || hasFailureDiagnostic(details);
+  const diagnostic = failureDiagnostic(details);
   const contentHash =
     !failed && !run.remoteTarget && (toolName === "write" || toolName === "edit") && path
       ? await hashFileAsync(resolve(run.cwd, path))
@@ -208,6 +215,7 @@ export async function recordGoalToolResult(
     ...(command ? { command } : {}),
     ...(path ? { path } : {}),
     ...(exitCode !== undefined ? { exitCode } : {}),
+    ...(diagnostic ? { diagnostic } : {}),
     ...(contentHash ? { contentHash } : {}),
   });
 }
@@ -302,14 +310,16 @@ export function restoreGoalEvidence(threadId: string, sessionId: string, goal: G
       details && typeof details === "object"
         ? numberOrUndefined((details as Record<string, unknown>).exitCode)
         : undefined;
+    const diagnostic = failureDiagnostic(details);
     pushEntry(threadId, {
       toolCallId,
       toolName,
       at: parseTimestamp(agent.timestamp) ?? Date.now(),
-      isError: agent.isError === true || hasFailureDiagnostic(details),
+      isError: agent.isError === true || diagnostic !== undefined,
       ...(command ? { command } : {}),
       ...(path ? { path } : {}),
       ...(exitCode !== undefined ? { exitCode } : {}),
+      ...(diagnostic ? { diagnostic } : {}),
     });
   }
 }
@@ -395,12 +405,22 @@ function verifyOne(
     const recorded = [...new Set(entries.filter((e) => e.command).map((e) => e.command!))]
       .slice(-5)
       .map((c) => `"${c}"`);
+    const backgrounded = entries.some(
+      (e) =>
+        e.toolName === "bash" &&
+        e.command !== undefined &&
+        e.diagnostic === "timeout_backgrounded" &&
+        normalizeCommand(e.command) === wanted,
+    );
     return {
       ref,
       ok: false,
       error:
         `no successful run of "${ref.command}" was recorded during this goal` +
-        (recorded.length ? `; recorded commands: ${recorded.join(", ")}` : ""),
+        (recorded.length ? `; recorded commands: ${recorded.join(", ")}` : "") +
+        (backgrounded
+          ? " — the command was moved to the background when the bash wait window ended before it finished; re-run it with an explicit timeout large enough to complete synchronously"
+          : ""),
     };
   }
   if (ref.kind === "tool") {

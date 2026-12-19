@@ -862,6 +862,19 @@ export type PiBrowserConfig = {
   screenShot: boolean;
 };
 
+/** 电脑控制开关整包（设置 → 智能体 → 电脑控制；sidecar 持久化于 SQLite kv
+ *  pi.computer，主进程与 sidecar 读同一行）。三项互不替代：总开关决定
+ *  computer_* 工具存不存在，foreground 决定能不能真的操作，observeImage 决定
+ *  画面能不能进模型上下文。 */
+export type PiComputerConfig = {
+  /** 总开关：关闭时 computer_* 工具不注册、cu_* 命令一律拒绝 */
+  enabled: boolean;
+  /** 前台档：允许移动系统光标 / 抢前台（本版唯一的注入通道） */
+  foreground: boolean;
+  /** 允许把窗口画面发给模型（面板里看得见 ≠ 进上下文） */
+  observeImage: boolean;
+};
+
 /** 能力装配层开关整包（设置 → 智能体 → 智能体配置 → 上下文预算；sidecar 持久化于
  *  SQLite kv pi.capabilities）。set_capabilities 是全量覆盖——写入前必须从
  *  get_capabilities 拿到整包再合并改动的 key，否则会清掉其它能力与参数。 */
@@ -1612,6 +1625,7 @@ export type PiResponse =
   | { type: "memory"; settings: PiMemoryConfig }
   | { type: "ptc"; settings: PiPtcSettings }
   | { type: "browser"; settings: PiBrowserConfig }
+  | { type: "computer"; settings: PiComputerConfig }
   | {
       type: "capabilities";
       lifecycle: string;

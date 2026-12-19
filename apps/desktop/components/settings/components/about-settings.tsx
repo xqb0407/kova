@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState, type FC } from "react";
 import { invoke } from "@/desktop-bridge/core";
+import { listen, type UnlistenFn } from "@/desktop-bridge/event";
 import { getName, getRuntimeVersion, getVersion } from "@/desktop-bridge/app";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/custom-ui/segmented";
@@ -70,12 +71,43 @@ export const AboutSettings: FC = () => {
           getRuntimeVersion(),
         ]);
         setInfo({ name, version, runtime });
-        const dev = await invoke<string | null>("kv_get", { key: "dev.mode" });
-        setDevMode(dev === "1");
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
       }
     })();
+  }, [desktop]);
+
+  // 开发者模式开关的状态属于主进程（dev.mode + DevTools 窗口）：挂载时读一次，
+  // 之后靠 dev-mode-changed 跟随（用户直接关掉 DevTools 窗口也要跳到「关」）。
+  // 监听建好之后再读初始值：两个 IPC 并发时，慢的 kv_get 会把事件刚落下的
+  // 新状态覆盖回旧值。
+  useEffect(() => {
+    if (!desktop) return;
+    let disposed = false;
+    let off: UnlistenFn | undefined;
+    let eventSeen = false;
+    void listen<{ enabled?: boolean }>("dev-mode-changed", (event) => {
+      if (disposed) return;
+      eventSeen = true;
+      setDevMode(Boolean(event.payload?.enabled));
+    }).then(async (fn) => {
+      if (disposed) {
+        fn();
+        return;
+      }
+      off = fn;
+      if (eventSeen) return;
+      try {
+        const dev = await invoke<string | null>("kv_get", { key: "dev.mode" });
+        if (!disposed && !eventSeen) setDevMode(dev === "1");
+      } catch {
+        /* 读不到就保持关：开关点下去时 set_dev_mode 会给出真实错误 */
+      }
+    });
+    return () => {
+      disposed = true;
+      off?.();
+    };
   }, [desktop]);
 
   const openLogs = useCallback(async () => {

@@ -23,8 +23,12 @@ import type { FsStatEntry } from "@/lib/workspace/fs";
  *
  * 消息流推导（{@link collectTurnArtifactCandidates}）降级保留：老会话没有 v2
  * 检查点条目、或所有权清单为空时兜底。它只认本会话自己的写入证据
- * （write/edit/Task 子代理路径），**不挑扩展名**——产物卡语义是「本轮改动了
- * 哪些文件」（对齐参考实现），交付物语义由打开方式（openModeFor）承载。
+ * （write/edit/Task 子代理路径）。
+ *
+ * 两条路径都只收**交付物**（{@link isArtifactDeliverable}：文档/网页/图片/
+ * 数据/办公/媒体，排除工程配置清单与普通源码文件）——产物卡/页签是「本轮
+ * 产出的交付文件」入口；源码改动（.ts/.jsx/.css…）属于「本轮改动」，由检查
+ * 点卡展示（含逐文件回滚/审查），两边不重复。
  * 正文引用 + mtime 启发式已随所有权层接入而移除：正文没有工具级归属，
  * 「120s 内被同工作区其它会话写入就误认」是误报的历史根源。
  *
@@ -121,6 +125,7 @@ export type ArtifactSource =
   | "write"
   | "edit"
   | "subagent"
+  | "turnFiles"
   | "checkpoint";
 export type ArtifactOpenMode = "browser" | "file" | "system";
 
@@ -133,9 +138,41 @@ export function extOf(path: string): string {
   return base.slice(dot + 1).toLowerCase();
 }
 
-/** 是否交付物（文本 + 办公/PDF/图片/媒体）；产物卡/页签不再用它过滤 */
+/** 是否交付物（文本 + 办公/PDF/图片/媒体） */
 export function isDeliverable(path: string): boolean {
   return DELIVERABLE_EXT.has(extOf(path));
+}
+
+/** 工程脚手架/工具配置：json 虽在交付物类型里，但这些是项目配置不是产物，也不是源码改动 */
+const PROJECT_CONFIG_BASENAMES = new Set([
+  "package.json",
+  "package-lock.json",
+  "npm-shrinkwrap.json",
+  "tsconfig.json",
+  "jsconfig.json",
+]);
+
+/** Kova 自己在工作区里维护的内部目录（`.kova/plan/runtime.json`、`.kova/plans/`、
+ *  `.kova/memory/` 等）：是运行时状态/配置，不是用户交付物，不能进产物卡。 */
+function isKovaInternalPath(path: string): boolean {
+  return path
+    .replace(/\\/g, "/")
+    .split("/")
+    .some((segment) => segment === ".kova");
+}
+
+/** 产物（交付物）判定：交付物类型、非工程配置清单、非 Kova 内部 .kova 目录。
+ *  普通源码文件（.ts/.tsx/.jsx/.css…）只算「本轮改动」进检查点卡，不进产物卡
+ *  ——否则改一行代码就多出一张产物卡，和检查点卡同一文件重复展示。 */
+export function isArtifactDeliverable(path: string): boolean {
+  if (!isDeliverable(path)) return false;
+  if (isKovaInternalPath(path)) return false;
+  const base =
+    path.replace(/\\/g, "/").split("/").pop()?.toLowerCase() ?? "";
+  if (base.startsWith(".")) return false;
+  if (PROJECT_CONFIG_BASENAMES.has(base)) return false;
+  // tsconfig.app.json / tsconfig.node.json 这类拆分配置
+  return !/^tsconfig\.[^/]+\.json$/.test(base);
 }
 
 /**
@@ -345,6 +382,9 @@ export function turnEditsToArtifactCandidates(input: {
 }): ArtifactCandidate[] {
   const candidates: ArtifactCandidate[] = [];
   input.edits.forEach((edit, index) => {
+    // 只收交付物：源码文件（.jsx/.ts/.css…）的修改属于「本轮改动」，
+    // 由检查点卡展示；进产物卡会和检查点卡同一文件重复两张。
+    if (!isArtifactDeliverable(edit.rel)) return;
     const absPath = toAbsolutePath(edit.root, edit.rel);
     const path = edit.primary ? edit.rel : absPath;
     const toolCallId = input.toolCallIdByAbsPath?.get(absPath);
@@ -370,6 +410,9 @@ const SOURCE_PRIORITY: Record<ArtifactSource, number> = {
   write: 4,
   edit: 3,
   subagent: 2,
+  // turnFiles = 非 git 工作区轮目录增量（脚本/插件写盘）：低于写工具证据，
+  // 高于 checkpoint（后者只从 git 未归属段补）
+  turnFiles: 1,
   // checkpoint 只兜底：同路径只要有 write/edit/子代理证据，就用更高优先级的。
   checkpoint: 0,
 };
@@ -451,7 +494,7 @@ export function collectTurnArtifactCandidates(
           const failedText = resultText(part.result) ?? "";
           if (!FAILED_RE.test(failedText)) {
             const pair = fileChangePair(part.toolName, part.args);
-            if (pair) {
+            if (pair && isArtifactDeliverable(pair.path)) {
               candidates.push(
                 makeCandidate({
                   path: pair.path,
@@ -471,6 +514,7 @@ export function collectTurnArtifactCandidates(
       } else if (part.toolName === "Task" && input.subagentPaths) {
         const paths = input.subagentPaths.get(part.toolCallId) ?? [];
         paths.forEach((path, index) => {
+          if (!isArtifactDeliverable(path)) return;
           candidates.push(
             makeCandidate({
               path,
@@ -487,6 +531,65 @@ export function collectTurnArtifactCandidates(
   }
 
   return mergeArtifactCandidates(candidates);
+}
+
+/**
+ * 检查点条目里「未归属」的工作区改动 → 交付物候选（git 仓库内由 bash 脚本/
+ * 插件直接写盘的 PDF/图片/网页等）。影子快照 base→after 只覆盖本轮窗口，
+ * 且 shared 轮次 unattributedPaths 恒为空（不混入并发会话文件），所以这里
+ * 只收交付物类型、沿用产物判定，不把源码/配置改动带进来。
+ */
+export function checkpointDeliverableCandidates(input: {
+  unattributedPaths: readonly string[];
+  cwd: string;
+  orderBase: number;
+  limit?: number;
+}): ArtifactCandidate[] {
+  const candidates: ArtifactCandidate[] = [];
+  input.unattributedPaths.forEach((path, index) => {
+    if (typeof path !== "string" || !path.trim()) return;
+    if (!isArtifactDeliverable(path)) return;
+    candidates.push(
+      makeCandidate({
+        path,
+        cwd: input.cwd,
+        source: "checkpoint",
+        order: input.orderBase + Math.min((index + 1) / 1000, 0.999),
+        touched: true,
+      }),
+    );
+  });
+  return mergeArtifactCandidates(candidates, input.limit ?? 60);
+}
+
+/**
+ * 非 git 工作区轮目录增量（data-turnFiles）→ 交付物候选：脚本/插件直接写盘的
+ * PDF/图片/网页等不经 write/edit 所有权层、也没有影子快照，靠轮边界目录索引
+ * 差集兜底。只收交付物，越界/绝对路径丢弃（侧车给的是 cwd 相对路径）。
+ */
+export function turnFilesToArtifactCandidates(input: {
+  paths: readonly string[];
+  cwd: string;
+  orderBase: number;
+  limit?: number;
+}): ArtifactCandidate[] {
+  const candidates: ArtifactCandidate[] = [];
+  input.paths.forEach((rawPath, index) => {
+    if (typeof rawPath !== "string" || !rawPath.trim()) return;
+    if (rawPath.startsWith("/") || /^[A-Za-z]:[\\/]/.test(rawPath)) return;
+    if (rawPath.split(/[\\/]+/).includes("..")) return;
+    if (!isArtifactDeliverable(rawPath)) return;
+    candidates.push(
+      makeCandidate({
+        path: rawPath,
+        cwd: input.cwd,
+        source: "turnFiles",
+        order: input.orderBase + Math.min((index + 1) / 1000, 0.999),
+        touched: true,
+      }),
+    );
+  });
+  return mergeArtifactCandidates(candidates, input.limit ?? 60);
 }
 
 export interface CollectTurnArtifactCandidatesInput {
@@ -582,6 +685,7 @@ export function finalizeArtifactCandidates(
       // "工具成功返回"这一条证据，保留（write 降级用 args.content 计大小）。
       if (
         candidate.source === "checkpoint" ||
+        candidate.source === "turnFiles" ||
         candidate.source === "subagent"
       ) {
         continue;

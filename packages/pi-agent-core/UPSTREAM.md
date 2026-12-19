@@ -1,7 +1,7 @@
 # UPSTREAM — Kova modifications over the vendored pi source
 
-This package is vendored from earendil-works/pi `v1.9.0` at
-`1a6ac0bd5f435e21e35f1f9314ac24765664820d` (2026-12-09). This file tracks every local
+This package is vendored from earendil-works/pi `v1.10.0` at
+`23b38e60d3506a7fefc2b31db65e680f4d7a8350` (2026-12-11). This file tracks every local
 change so a re-vendor can replay them, and so they can be turned into upstream PRs.
 
 ## How to re-vendor a newer upstream version
@@ -18,11 +18,16 @@ change so a re-vendor can replay them, and so they can be turned into upstream P
    and `bun run build:sidecar`. Automation-core tests are under the sidecar's
    `test/automation` directory and included in its test suite.
 
-## Kova changes (1.9.0 base)
+## Kova changes (1.10.0 base)
 
 - 无。流中断自愈已收口到 `pi-harness`（`protocol/stream.ts` 置位 +
   `protocol/prompt-pipeline.ts` 的 `recoverStreamBreak` 重跑），不再改写
   `agent-loop.ts` 的 followUp 排空时序。
+
+## Upstream 1.10.0 notes
+
+- `packages/agent` source has no changes between v1.9.0 and v1.10.0 (v1.9.1 included); only
+  version bumps (`pi-ai` / `pi-schema` → 1.10.0) and the CHANGELOG headings.
 
 ## Upstream 1.9.0 notes
 

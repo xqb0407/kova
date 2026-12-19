@@ -116,8 +116,10 @@ function resolveAccent(
   if (namedTokens) return namedTokens;
 
   const preset = THEME_PRESETS[input.themePreset] ?? THEME_PRESETS.kova;
-  if (preset.accent) {
-    const primary = adaptAccent(preset.accent, mode) ?? preset.accent;
+  // 完整色板主题按模式给独立强调色（深/浅各自调过亮度），旧预设回落单一 accent
+  const presetAccent = normalizeHex(preset[mode].accent ?? "") ?? normalizeHex(preset.accent ?? "");
+  if (presetAccent) {
+    const primary = adaptAccent(presetAccent, mode) ?? presetAccent;
     return {
       primary,
       primaryForeground:
@@ -142,6 +144,8 @@ export function resolveTheme(
   mode: ColorMode,
 ): ThemeTokens {
   const { background, foreground } = resolveBaseColors(input, mode);
+  const preset = THEME_PRESETS[input.themePreset] ?? THEME_PRESETS.kova;
+  const presetColors = preset[mode];
   const surfaceBase = background;
   const light = mode === "light";
   const k = 0.4 + (clamp(input.contrast, 0, 100) / 100) * 1.2;
@@ -161,7 +165,6 @@ export function resolveTheme(
   const inputPct = light ? 9 : 16;
 
   const fonts = resolveFonts(input);
-  const preset = THEME_PRESETS[input.themePreset] ?? THEME_PRESETS.kova;
   const radiusPx = clamp(input.radius ?? preset.radius, 0, 24);
 
   const accent = resolveAccent(
@@ -177,12 +180,25 @@ export function resolveTheme(
   const activeBase = light ? 7 : 10;
   const overlay = light ? "0 0 0" : "255 255 255";
 
+  // 完整色板主题按 Monocode 的角色落 token：
+  //   surface（壳层/侧栏/菜单）→ --surface / --sidebar / --popover
+  //   panelSolid（工作区卡片）→ --background（resolveBaseColors 已取）
+  // 旧版 Kova 预设没有 surface：壳层/弹出层仍走原有派生，保持旧观感。
+  // 用户覆盖底色后壳层回退派生，避免侧栏停在预设 surface 与新底色错位。
+  const userBackground = normalizeHex(input.themeOverrides?.[mode]?.background ?? "");
+  const explicitSurface = normalizeHex(presetColors.surface ?? "");
+  const hasExplicitSurface = !userBackground && explicitSurface !== null;
+  const surface = hasExplicitSurface ? explicitSurface : mixFg(sidebarPct);
+  const sidebar = hasExplicitSurface ? explicitSurface : mixFg(sidebarPct);
+  const card = mixFg(cardPct);
+  const popover = hasExplicitSurface ? explicitSurface : card;
+
   return {
     "--background": background,
     "--foreground": foreground,
-    "--card": mixFg(cardPct),
+    "--card": card,
     "--card-foreground": foreground,
-    "--popover": mixFg(cardPct),
+    "--popover": popover,
     "--popover-foreground": foreground,
     "--primary": accent.primary,
     "--primary-foreground": accent.primaryForeground,
@@ -203,7 +219,8 @@ export function resolveTheme(
     "--border": alphaFg(borderPct),
     "--input": alphaFg(inputPct),
     "--ring": accent.ring,
-    "--sidebar": mixFg(sidebarPct),
+    "--surface": surface,
+    "--sidebar": sidebar,
     "--sidebar-foreground": foreground,
     "--sidebar-primary": accent.primary,
     "--sidebar-primary-foreground": accent.primaryForeground,
@@ -230,7 +247,7 @@ export function resolveTheme(
 }
 
 /** 首帧缓存口径版本：字段语义变更时递增，预绘制脚本据此决定是否套用对应字段 */
-export const BOOT_CACHE_VERSION = 4;
+export const BOOT_CACHE_VERSION = 5;
 
 /** 首帧缓存：两套模式各一份令牌 + 非令牌字段，供 layout 预绘制脚本直接套用 */
 export type BootThemeCache = {

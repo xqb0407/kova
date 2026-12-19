@@ -54,7 +54,9 @@ export type PanelTabType =
   /** MCP App：工具结果 _meta.ui.resourceUri 对应的交互界面（工具行唤起，不进 + 菜单） */
   | "mcp-app"
   /** 划词辅助会话：右侧并排一个隐藏子会话（区分/沿用父会话标签桶） */
-  | "side-chat";
+  | "side-chat"
+  /** 电脑控制：把本机某个窗口的实时画面投到面板里（默认只读，M1） */
+  | "computer";
 
 export type PanelTab = {
   id: string;
@@ -113,6 +115,9 @@ export type PanelTab = {
    *  参数/工具结果）。只活在当前进程：工具结果快照不落 localStorage（参数可
    *  能含敏感值，且过期结果不该回放），重启后从工具行重新打开。 */
   mcpApp?: McpAppLaunch;
+  /** computer 标签：投屏的目标窗口 id（desktopCapturer 的 `window:<id>:0`）。
+   *  只记窗口，不记流——streamId 是进程内资源，重启后由视图重新申请。 */
+  rootId?: string;
 };
 
 export type PanelTabsState = { tabs: PanelTab[]; activeId: string | null };
@@ -147,6 +152,7 @@ const VALID_TYPES = new Set<PanelTabType>([
   "plugin",
   "side-chat",
   "mcp-app",
+  "computer",
 ]);
 
 function validTab(raw: unknown): raw is PanelTab {
@@ -696,6 +702,7 @@ export type PanelTabExtra = Pick<
   | "panelId"
   | "preview"
   | "mcpApp"
+  | "rootId"
 >;
 
 /** 打开一个新标签并激活(所有类型均可多开)；extra 携带视图数据上下文 */

@@ -171,6 +171,8 @@
  *   { "type": "set_ptc", "id", "settings" }                   → { id, type: "ptc", settings }（落 SQLite kv；已有会话保持原快照，新会话生效）
  *   { "type": "get_browser", "id" }                           → { id, type: "browser", settings }（浏览器驱动开关：browser_* 工具是否可用）
  *   { "type": "set_browser", "id", "settings" }               → { id, type: "browser", settings }（落 SQLite kv 即生效，工具 execute 实时门控）
+ *   { "type": "get_computer", "id" }                          → { id, type: "computer", settings }（电脑控制三项开关：enabled/foreground/observeImage）
+ *   { "type": "set_computer", "id", "settings" }              → { id, type: "computer", settings }（落 SQLite kv `pi.computer`；主进程 cu_* 读同一行）
  *   { "type": "get_mirror", "id" }                            → { id, type: "mirror", settings }（访问加速：总开关/GitHub 加速前缀/git insteadOf 子开关/自定义规则）
  *   { "type": "set_mirror", "id", "settings" }                → { id, type: "mirror", settings }（落 SQLite kv 即生效，WebFetch 与 bash 的 git 注入每次调用实时读）
  *   { "type": "get_imagegen", "id" }                           → { id, type: "imagegen", settings }（文生图：总开关/默认生图模型 provider+modelId/默认尺寸）

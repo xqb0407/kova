@@ -1,7 +1,6 @@
 "use client";
 
 import type { FC } from "react";
-import { ComputerControlSettings } from "./computer-control-settings";
 import { AutoReviewSettings } from "./auto-review-settings";
 import { QuestionSettings } from "./question-settings";
 import { ContextBudgetSettings } from "./context-budget-settings";
@@ -22,11 +21,11 @@ import { useT } from "@/lib/i18n";
  * 和"谁放行"在同一屏里对照。
  *
  * 各区块仍各自成文件：subagent-concurrency-settings（子智能体并发）、
- * background-tasks-settings（后台任务）、
- * computer-control-settings（屏幕截图）、auto-review-settings
+ * background-tasks-settings（后台任务）、auto-review-settings
  * （审查模型与超时）、question-settings（提问是否等待回答）、
  * context-budget-settings（大输出外置/重复失败提醒）、sandbox-settings
- * （沙箱档位）。这里只出页面骨架与顺序。
+ * （沙箱档位）。电脑控制（屏幕截图 + 只读投屏）在「电脑控制」页与浏览器
+ * 授权同屏，不在这里。这里只出页面骨架与顺序。
  */
 export const AgentConfigSettings: FC = () => {
   const t = useT();
@@ -42,7 +41,6 @@ export const AgentConfigSettings: FC = () => {
         <CrashRecoverySettings />
         <PtcSettings />
         <ToolProfileSettings />
-        <ComputerControlSettings />
         <AutoReviewSettings />
         <QuestionSettings />
         <ContextBudgetSettings />

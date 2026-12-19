@@ -26,6 +26,7 @@ import {
   saveRunHash,
 } from "@/lib/pi/pi-checkpoints";
 import { clearTurnShotsForSession } from "@/lib/pi/pi-turn-shots";
+import { clearTurnFilesForSession } from "@/lib/pi/pi-turn-files";
 import {
   fetchTurnEditStatus,
   isPrimaryTurnEdit,
@@ -478,9 +479,17 @@ export class TurnCheckpointTracker {
       // 用本轮编辑清单（正常路径 diff 已是全仓，不需要筛）
       const evidencePaths = shared ? scopedPaths : ownPrimaryPaths;
 
-      // 影子快照失败（非 git 主目录等）时，附加根的逐文件检查点仍可能有效：
-      // 用空 hash 落卡，卡片隐藏整轮撤销，只保留逐文件回滚入口。
+      // 影子快照失败（非 git 主目录等）：主根编辑不再落检查点卡——非 git 目录
+      // 没有 git 改动可看，产物卡经所有权层/turnFiles 照样展示交付物（最初口径：
+      // 非 git 不出检查点卡）。仅附加根（项目虚拟目录）的逐文件回滚只有这里能
+      // 承载：有非主根编辑时仍用空 hash 落卡（隐藏整轮撤销，只保留逐文件回滚）。
+      const hasExternalEdits = ownership
+        ? [...ownership.edits.values()].some(
+            (edit) => !isPrimaryTurnEdit(edit, cwd),
+          )
+        : false;
       if (!hash) {
+        if (!hasExternalEdits) return;
         const ext = await this.deps
           .editsSummary(sessionId, cwd, turnId)
           .catch(() => null);
@@ -707,6 +716,7 @@ export class TurnCheckpointTracker {
     clearRunCheckpointsForSession(sessionId);
     // 轮尾截图台账与检查点卡同寿命（卡片按检查点条目锚定，台账本身只存 ref）
     clearTurnShotsForSession(sessionId);
+    clearTurnFilesForSession(sessionId);
   }
 }
 

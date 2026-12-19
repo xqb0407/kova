@@ -85,6 +85,10 @@ import {
   recordTurnShot,
 } from "@/lib/pi/pi-turn-shots";
 import {
+  pruneTurnFiles,
+  recordTurnFiles,
+} from "@/lib/pi/pi-turn-files";
+import {
   TurnCheckpointTracker,
   type TurnCheckpointObserver,
 } from "./turn-checkpoints";
@@ -819,7 +823,8 @@ export class PiClientBase implements PiClient {
       raw.includes('"data-panelOpen"') ||
       raw.includes('"data-pluginOpen"') ||
       raw.includes('"data-mcpTask"') ||
-      raw.includes('"data-turnShot"');
+      raw.includes('"data-turnShot"') ||
+      raw.includes('"data-turnFiles"');
     if (
       !looksEvent &&
       !looksBypass &&
@@ -979,6 +984,41 @@ export class PiClientBase implements PiClient {
         }
         return;
       }
+      // ---- 轮文件增量（非 git 工作区产物卡兜底）：行带 sessionId 盖章；paths 是
+      // 工作区相对路径、只含终态仍存在的本轮新增/修改文件；anchorSeq 为触发
+      // user 行的转录 seq → 投影 id pi-msg:<seq>（跨刷新按锚匹配轮次）
+      if (chunkData?.type === "data-turnFiles") {
+        const d = chunkData.data as
+          | {
+              turnId?: unknown;
+              anchorSeq?: unknown;
+              paths?: unknown;
+            }
+          | undefined;
+        if (
+          sid &&
+          d &&
+          typeof d.turnId === "string" &&
+          d.turnId.length > 0 &&
+          Array.isArray(d.paths)
+        ) {
+          const paths = d.paths.filter(
+            (p): p is string => typeof p === "string" && p.length > 0,
+          );
+          if (paths.length > 0) {
+            recordTurnFiles(sid, {
+              turnId: d.turnId,
+              ...(typeof d.anchorSeq === "number" &&
+              Number.isFinite(d.anchorSeq)
+                ? { anchorMessageId: `pi-msg:${d.anchorSeq}` }
+                : {}),
+              paths,
+              capturedAt: Date.now(),
+            });
+          }
+        }
+        return;
+      }
     }
     // ---- 面板唤起（4d）：browser_*/open_file/open_plugin_panel 发起的
     // UI 副作用（形状校验与 pi-transport tap 同款）。按帧属主定靶落桶：
@@ -1000,7 +1040,7 @@ export class PiClientBase implements PiClient {
     }
     if (chunkData?.type === "data-panelOpen") {
       const d = chunkData.data as
-        | { type?: unknown; url?: unknown; path?: unknown; cwd?: unknown; tabId?: unknown }
+        | { type?: unknown; url?: unknown; path?: unknown; cwd?: unknown; tabId?: unknown; rootId?: unknown }
         | undefined;
       const owner = sid ?? getCurrentPanelThreadId();
       if (!owner) return;
@@ -1013,6 +1053,14 @@ export class PiClientBase implements PiClient {
         // 没指定：沿用同型复用（一个会话只有一个浏览器标签时即老行为）
         if (tabId) setActivePanelTabFor(owner, tabId);
         else focusPanelTabFor(owner, "browser", url);
+        if (displayed) window.dispatchEvent(new Event("agent-panel:open"));
+        return;
+      }
+      // 电脑控制唤起（computer-tools.ts）：把「电脑」标签落到属主会话并带上
+      // 目标窗口 rootId，用户能立刻看到 agent 在操作哪个窗口。
+      if (d && d.type === "computer") {
+        const rootId = typeof d.rootId === "string" && d.rootId ? d.rootId : undefined;
+        focusPanelTabFor(owner, "computer", rootId ? { rootId } : undefined);
         if (displayed) window.dispatchEvent(new Event("agent-panel:open"));
         return;
       }
@@ -1256,6 +1304,8 @@ export class PiClientBase implements PiClient {
     pruneRunCheckpoints(sessionsRes.sessions);
     // 轮尾截图台账 GC 同规（台账只有 ref，条目极小，但仍随归档清理）
     pruneTurnShots(sessionsRes.sessions);
+    // 轮文件增量台账 GC 同规
+    pruneTurnFiles(sessionsRes.sessions);
     const running = new Set(runningRes.sessionIds);
     return sessionsRes.sessions.map((s) => ({
       id: s.sessionId,

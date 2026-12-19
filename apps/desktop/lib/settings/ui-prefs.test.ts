@@ -46,6 +46,16 @@ describe("migratePrefs", () => {
     expect(p.codeThemeLight).toBe("default");
   });
 
+  test("旧主题 id 按别名迁到精简后的预设", () => {
+    expect(migratePrefs({ themePreset: "atlassian" }).themePreset).toBe("harbor");
+    expect(migratePrefs({ themePreset: "midnight" }).themePreset).toBe("harbor");
+    expect(migratePrefs({ themePreset: "mist" }).themePreset).toBe("glacier");
+    expect(migratePrefs({ themePreset: "antd" }).themePreset).toBe("harbor");
+    expect(migratePrefs({ themePreset: "kaizen" }).themePreset).toBe("orchid");
+    expect(migratePrefs({ themePreset: "graphite" }).themePreset).toBe("ink");
+    expect(migratePrefs({ themePreset: "harbor" }).themePreset).toBe("harbor");
+  });
+
   test("自定义配色只保留合法 hex", () => {
     const p = migratePrefs({
       themeOverrides: {

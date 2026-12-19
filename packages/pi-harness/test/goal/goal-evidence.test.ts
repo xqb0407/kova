@@ -283,6 +283,21 @@ describe("证据台账的失败态与边界", () => {
     dropGoalEvidence(t);
   });
 
+  test("等待窗口到点自动转后台的命令不算完成证据，并提示显式 timeout 重跑", async () => {
+    const t = threadId();
+    clearGoalEvidence(t);
+    await recordGoalToolResult(
+      run(t),
+      context("bash", { command: "pnpm test" }, { diagnostic: "timeout_backgrounded" }),
+    );
+    const v = verifyEvidenceRefs(t, scratch, [{ kind: "command", command: "pnpm test" }]);
+    expect(v.ok).toBe(false);
+    expect(v.errors.join(" ")).toContain("no successful run");
+    expect(v.errors.join(" ")).toContain("moved to the background");
+    expect(v.errors.join(" ")).toContain("explicit timeout");
+    dropGoalEvidence(t);
+  });
+
   test("Question 不记台账，不能充当机器可验证证据", async () => {
     const t = threadId();
     clearGoalEvidence(t);

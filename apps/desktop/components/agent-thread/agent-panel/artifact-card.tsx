@@ -20,12 +20,14 @@ import {
 } from "lucide-react";
 import {
   ARTIFACT_CANDIDATE_LIMIT,
+  checkpointDeliverableCandidates,
   collectTurnArtifactCandidates,
   formatBytes,
   mergeArtifactCandidates,
   openModeFor,
   toFileUrl,
   turnEditsToArtifactCandidates,
+  turnFilesToArtifactCandidates,
   writeEditToolCallIdsByPath,
   type MessageArtifact,
 } from "@/lib/panels/artifacts";
@@ -33,6 +35,7 @@ import { useResolvedArtifacts } from "@/lib/panels/use-artifacts";
 import { useTurnEdits } from "@/lib/pi/pi-edits";
 import { getLiveTurnId } from "@/lib/pi/pi-runtime/pi-client-base";
 import { checkpointEntryKey, useRunCheckpoints } from "@/lib/pi/pi-checkpoints";
+import { useTurnFiles } from "@/lib/pi/pi-turn-files";
 import { useMainSessionId } from "@/lib/pi/pi-interaction-session";
 import {
   getTurnParts,
@@ -613,24 +616,80 @@ export const MessageArtifacts: FC = () => {
     [parts, cwd],
   );
   const turnEdits = turnId ? editsByTurn.get(turnId) : undefined;
+  // 交付物不一定经 write/edit：git 仓库里由 bash 脚本/插件直接写盘的 PDF/图片
+  // 只会出现在检查点条目的「未归属工作区改动」清单（shared 轮恒为空，安全）
+  const checkpointDeliverables = useMemo(() => {
+    const paths = checkpointEntry?.unattributedPaths;
+    if (!paths || paths.length === 0) return [];
+    const base = checkpointEntry?.cwd || cwd;
+    if (!base) return [];
+    return checkpointDeliverableCandidates({
+      unattributedPaths: paths,
+      cwd: base,
+      orderBase: 0,
+    });
+  }, [checkpointEntry, cwd]);
+  // 非 git 工作区轮文件增量（data-turnFiles）：脚本/插件直接写盘的交付物兜底。
+  // 同锚点优先（跨刷新也能配对），其次按本轮 turnId（检查点条目 / 活跃轮）
+  const turnFilesMap = useTurnFiles(threadId ?? undefined);
+  const turnFileEntry = useMemo(() => {
+    if (turnFilesMap.size === 0) return undefined;
+    if (anchorUserId) {
+      for (const entry of turnFilesMap.values()) {
+        if (entry.anchorMessageId === anchorUserId) return entry;
+      }
+    }
+    return turnId ? turnFilesMap.get(turnId) : undefined;
+  }, [turnFilesMap, anchorUserId, turnId]);
+  const turnFileDeliverables = useMemo(() => {
+    const paths = turnFileEntry?.paths;
+    if (!paths || paths.length === 0 || !cwd) return [];
+    return turnFilesToArtifactCandidates({
+      paths,
+      cwd,
+      orderBase: 0,
+    });
+  }, [turnFileEntry, cwd]);
   const candidates = useMemo(() => {
     if (!parts || !cwd) return [];
-    if (turnId && editsSettled && turnEdits && turnEdits.length > 0) {
-      return turnEditsToArtifactCandidates({
-        edits: turnEdits,
-        cwd,
-        orderBase: 0,
-        toolCallIdByAbsPath,
-      });
+    const ownership =
+      turnId && editsSettled && turnEdits && turnEdits.length > 0
+        ? turnEditsToArtifactCandidates({
+            edits: turnEdits,
+            cwd,
+            orderBase: 0,
+            toolCallIdByAbsPath,
+          })
+        : [];
+    const external = [...checkpointDeliverables, ...turnFileDeliverables];
+    if (ownership.length > 0) {
+      return mergeArtifactCandidates(
+        [...ownership, ...external],
+        ARTIFACT_CANDIDATE_LIMIT,
+      );
     }
-    // 降级：v1 条目 / 无条目 / 清单为空 / 查询失败 → 消息流推导。
-    // 检查点 diff 是工作区级别的「这段时间变过什么」，不属于本会话产物：
-    // 共享工作区里会把别的会话文件算进来（bash/脚本产物改在检查点卡展示）。
-    return mergeArtifactCandidates(
-      collectTurnArtifactCandidates({ parts, cwd, subagentPaths }),
-      ARTIFACT_CANDIDATE_LIMIT,
-    );
-  }, [parts, cwd, turnId, editsSettled, turnEdits, toolCallIdByAbsPath, subagentPaths]);
+    // 降级：v1 条目 / 无条目 / 清单为空 / 查询失败 / 清单无交付物 → 消息流推导。
+    // 检查点整仓 diff 只认「未归属工作区改动」里的交付物（上文），不整份当
+    // 产物——共享工作区里会把别的会话文件算进来。
+    const legacy = collectTurnArtifactCandidates({ parts, cwd, subagentPaths });
+    if (external.length > 0) {
+      return mergeArtifactCandidates(
+        [...external, ...legacy],
+        ARTIFACT_CANDIDATE_LIMIT,
+      );
+    }
+    return mergeArtifactCandidates(legacy, ARTIFACT_CANDIDATE_LIMIT);
+  }, [
+    parts,
+    cwd,
+    turnId,
+    editsSettled,
+    turnEdits,
+    toolCallIdByAbsPath,
+    subagentPaths,
+    checkpointDeliverables,
+    turnFileDeliverables,
+  ]);
   const { artifacts, settled: statSettled } = useResolvedArtifacts(candidates, cwd);
   // 所有权清单在途时先不渲染：先闪消息流清单再被替换比晚一拍出现更糟
   // （与 stat 收口「settled 前不渲染」同一约定）

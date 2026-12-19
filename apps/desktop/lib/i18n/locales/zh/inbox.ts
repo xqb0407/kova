@@ -438,6 +438,8 @@ export const zhInbox = {
     openExternal: "在浏览器中打开",
     command: "命令",
     exitCode: "退出码",
+    backgroundSourceExplicit: "显式后台",
+    backgroundSourceTimeout: "等待窗口到点自动转后台",
     unknown: "—",
     delete: "删除",
     deleteTitle: "永久删除这条记录？",

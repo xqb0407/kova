@@ -13,7 +13,11 @@ import {
   type CodeFontFamilyName,
   type FontFamilyName,
 } from "./fonts";
-import { ACCENT_VALUES, THEME_PRESET_IDS } from "./presets";
+import {
+  ACCENT_VALUES,
+  LEGACY_THEME_PRESET_ALIASES,
+  THEME_PRESET_IDS,
+} from "./presets";
 import type {
   AccentName,
   PaletteOverride,
@@ -182,7 +186,20 @@ export function parseThemeFile(raw: string): ParseThemeResult {
       error: `不是扣瓦主题文件：缺少 format: "${THEME_FILE_FORMAT}"${keys ? `（顶层键：${keys}）` : ""}。请先用「导出主题」复制内容，再粘贴导入。`,
     };
   }
-  const parsed = themeFileSchema.safeParse(value);
+  // 旧版导出文件里的已下线 preset（mist/atlassian/antd…）先按别名归一到现行预设，
+  // schema 的枚举只列现行 id（与 THEME_PRESET_IDS 防漂移单测保持一致）
+  const normalizedValue = (() => {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) return value;
+    const root = value as Record<string, unknown>;
+    const theme = root.theme;
+    if (typeof theme !== "object" || theme === null || Array.isArray(theme)) return value;
+    const themeObj = theme as Record<string, unknown>;
+    if (typeof themeObj.preset !== "string") return value;
+    const mapped = LEGACY_THEME_PRESET_ALIASES[themeObj.preset];
+    if (!mapped) return value;
+    return { ...root, theme: { ...themeObj, preset: mapped } };
+  })();
+  const parsed = themeFileSchema.safeParse(normalizedValue);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
     const path = issue?.path.join(".");

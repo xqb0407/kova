@@ -130,16 +130,8 @@ export const ImagePartCard: FC<{ data: PiImagePartData; compact?: boolean }> = (
             : "放大"}
         </span>
       </button>
-      {!compact && (
-        <div className="text-muted-foreground flex min-w-0 items-center gap-2 text-xs">
-          <span className="min-w-0 max-w-[28rem] truncate" title={label}>
-            {label}
-          </span>
-          {data.toolName ? (
-            <span className="shrink-0 font-mono opacity-70">{data.toolName}</span>
-          ) : null}
-        </div>
-      )}
+      {/* 不渲染题注行（alt/toolName，如「Image attached: …」+ read）：图片
+          自解释，hover 徽标已有大小/放大提示；label 仍给 alt 与下载文件名 */}
       {/* Apple「快速查看」式预览：与附件预览共用 image-quick-look.tsx */}
       <ImageQuickLook
         open={zoomed}

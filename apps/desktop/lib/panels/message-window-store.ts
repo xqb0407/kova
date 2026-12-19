@@ -38,6 +38,24 @@ export function isRevealAllRequested(): boolean {
   return requested;
 }
 
+/**
+ * 是否还有「未挂载的更早历史」。message-window 在窗口变化时上报：刻度条
+ * 的刻度是从 DOM 锚点里采集的，按需补挂后它只代表已挂载的那一段——用户
+ * 一旦显式去操作刻度条（点击/滚轮），说明他要导航整段对话，此时再请求
+ * 全量挂载，避免刻度条「只剩最近几轮」。
+ */
+let hiddenHistory = false;
+
+export function noteHiddenHistory(hidden: boolean): void {
+  if (hiddenHistory === hidden) return;
+  hiddenHistory = hidden;
+  notify();
+}
+
+export function hasHiddenHistory(): boolean {
+  return hiddenHistory;
+}
+
 export function useRevealAllRequest(): boolean {
   return useSyncExternalStore(
     (listener) => {
@@ -54,5 +72,6 @@ export function useRevealAllRequest(): boolean {
 /** 测试缝：用例之间隔离 */
 export function resetMessageWindowStoreForTest(): void {
   requested = false;
+  hiddenHistory = false;
   listeners.clear();
 }

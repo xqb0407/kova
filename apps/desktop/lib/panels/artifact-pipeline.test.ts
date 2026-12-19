@@ -88,19 +88,21 @@ describe("collectTurnArtifactCandidates", () => {
     expect(candidates[0]?.absPath).toBe("/workspace/deck.deck.canvas.json");
   });
 
-  test("不挑扩展名：代码/配置文件同样是本轮改动（对齐参考实现口径）", () => {
+  test("只收交付物：源码/工程配置清单不进产物（源码改动走检查点卡）", () => {
     const candidates = collectTurnArtifactCandidates({
       parts: partsOf([
-        write("w1", "src/app.ts", "export {}"),
+        write("w1", "src/app.tsx", "export {}"),
         write("w2", "package.json", "{}"),
-        write("w3", "Makefile", "all:"),
+        write("w3", "tsconfig.json", "{}"),
+        write("w4", "Makefile", "all:"),
+        write("w5", "index.html", "<html/>"),
+        write("w6", "report.md", "# hi"),
       ]),
       cwd: CWD,
     });
     expect(candidates.map((c) => c.base).sort()).toEqual([
-      "Makefile",
-      "app.ts",
-      "package.json",
+      "index.html",
+      "report.md",
     ]);
   });
 

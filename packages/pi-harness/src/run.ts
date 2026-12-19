@@ -58,6 +58,7 @@ import { initAppMode } from "./agent/app-mode";
 import { initMemory } from "./agent/memory";
 import { initPtc } from "./tools/ptc-config";
 import { initBrowserConfig } from "./tools/browser-config";
+import { initComputerConfig } from "./tools/computer-config";
 import { initImageGenConfig } from "./tools/imagegen-config";
 import { initVisionToolConfig } from "./tools/vision-tool-config";
 import { initWebSearchConfig } from "./tools/websearch/config";
@@ -300,6 +301,9 @@ export async function runHarness(options: HarnessOptions = {}): Promise<void> {
     await initPtc();
     // 浏览器驱动开关同走 kv（browser_* 工具 execute 门控读这份内存配置）
     await initBrowserConfig();
+    // 电脑控制开关同走 kv（computer_* 工具条件注册读这份内存配置；主进程 cu_*
+    // 读的是同一行 pi.computer，所以设置一改两侧同时生效）
+    await initComputerConfig();
     // 文生图配置同走 kv（generate_image 工具 execute 门控读这份内存配置）
     await initImageGenConfig();
     // 视觉辅助开关同走 kv（see_image 条件注册 + streamFn 占位替换都读这份内存配置；

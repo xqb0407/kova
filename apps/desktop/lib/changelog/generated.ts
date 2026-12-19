@@ -4,6 +4,54 @@ import type { ChangelogEntry } from "./types";
 
 export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
   {
+    "version": "1.3.8",
+    "date": "2026-12-19",
+    "intro": null,
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "电脑控制（Beta）完整闭环：设置页开关与「电脑」面板，`computer_windows` / `computer_observe` / `computer_act` 支持窗口枚举、单帧观察、点击/输入/按键/ 滚动；`act` 逐次审批并写审计日志，坐标绑定观察帧尺寸，总开关关闭时隐藏入口并关闭已开标签",
+          "电脑控制新增内置 `computer-use` 技能门控：技能生效但本线程未 `use_skill` 加载时不下发 `computer_*`，避免任务里提到某个应用就自动投屏；技能缺失、被禁用或被同名技能遮蔽时回退旧行为；投屏首帧未到的黑屏窗口期显示开局自检过场",
+          "`run_code` 接入 PTC pending MCP 命名空间：首次会话/重连时尚未连上的 `expose: \"direct\"` 服务器按 `mcp__<server>` 进入 pending 列表，脚本可直接调用并在 60 秒内等待握手；工具表保持快照、前缀缓存不变，发现目录把在连的服务器标成 connecting",
+          "工作树创建即建 `kova/<slug>` 任务分支，目录与分支同名、重名追加序号；「创建分支」改为重命名任务分支，旧分支被删或 HEAD 游离时自动重建",
+          "对话列表支持跨分区拖拽：置顶/任务/项目共用一套拖拽控制器，无 cwd 的全局对话可拖到项目组头移动；远程项目与 worktree 会话按后端限制禁止落点",
+          "聊天数字接入里程表滚动：秒数与「N 条结果」按位滚动，文件工具行改为 chip，live 组新步骤带上浮淡入；减弱动效时退化为静态文本",
+          "终端快捷命令图标可搜索整套 Lucide：常用档静态引入、全量档按需加载，选择器按 64 格滚动续页",
+          "非 git 工作区按轮文件增量兜底产物卡，检查点未归属的交付物也并入产物卡；`.kova` 内部目录排除，`runtime.json` 不再被当成产物",
+          "`bash` 短 yield 自动转后台：本地命令默认等 15 秒后转后台且不杀进程，`task_output` 支持 `waitMs`，后台队列不再占用用户排队容量",
+          "上游 pi 同步至 1.10.0：GPT-6.3 Astra 进入 `openai` / `openai-codex`，Qwen Token Plan thinking 开关修复，`radius` 默认模型改为 `deepseek-v4.1-flash`"
+        ]
+      },
+      {
+        "title": "Changed",
+        "items": [
+          "产物卡只收交付物，源码改动留给检查点卡；交付物类型排除工程配置清单，所有权清单无交付物时仍回落消息流路径",
+          "内置托管技能改为只读：隐藏编辑/删除、开关置灰，批量开关跳过这些条目",
+          "迁移 Monocode 新 layout 主题并精简内置预设；暗色窗口材质改为平实分层，设置页高亮改用前景色薄纱；`sm` 按钮统一到 32px，标题栏组合按钮统一为 ButtonGroup 形态，图标按钮悬浮反馈改用前景色薄纱",
+          "徽章两套图标按容器比例渲染，工作区图标选择器对齐 Bootstrap 与 Lucide 的字形占比与描边",
+          "聊天细节：用户消息时间戳改为悬浮显示，去掉图片底部题注，代码块正文字号回到 0.875rem，折叠开合节流窗口延长到 560ms，工作块组头计数改用滚动数字",
+          "长会话渲染开销收敛：消息窗口按需补挂、流式正文改用 rAF 帧节流、思考预览改为纯裁剪贴尾，轮末不再重挂答案面",
+          "终端无快捷命令时退化为单枚加号按钮；文件查看器「引用」按钮补上文字；标签编辑支持连续添加与空输入退格删除；笔记吸顶工具栏跟随窗口材质，输入法组合期间不渲染占位",
+          "下拉菜单限制最大宽度，过长内容截断，不再撑满整个面板",
+          "IM 会话有新消息时自动解除归档，不再从侧栏消失"
+        ]
+      },
+      {
+        "title": "Fixed",
+        "items": [
+          "电脑控制开关无法落库：`host_query` 的 `kv_set` 允许写 `pi.computer`，渲染层直写仍被守卫拦截",
+          "投屏画面统一画到面板 canvas 并按设备像素重采样，修复 Retina 发糊、改版面后不重画与迟到帧回挂；窗口选择器补搜索、键盘导航与计数",
+          "关闭 DevTools 窗口时清掉开发者模式开关，下次启动不再自动弹出",
+          "非 git 主目录不再生成空检查点卡，附加根（项目虚拟目录）的逐文件回滚保留",
+          "新对话发送后输入卡一段滑到底，不再出现两段位移",
+          "流中断自动续跑期间不再提前发契约错误事件",
+          "工具组幽灵变体补左侧内边距"
+        ]
+      }
+    ]
+  },
+  {
     "version": "1.3.7",
     "date": "2026-12-17",
     "intro": null,
@@ -879,6 +927,54 @@ export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
 ];
 
 export const CHANGELOG_ENTRIES_EN: readonly ChangelogEntry[] = [
+  {
+    "version": "1.3.8",
+    "date": "2026-12-19",
+    "intro": null,
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "Computer control (Beta) is now a complete loop: a settings switch and a Computer panel, with `computer_windows` / `computer_observe` / `computer_act` for window listing, single-frame observation and click/type/key/scroll; `act` asks for approval every time and writes an audit log, coordinates are bound to the observed frame size, and turning the master switch off hides the entry and closes open tabs",
+          "Computer tools now sit behind a built-in `computer-use` skill gate: while the skill is active but has not been loaded with `use_skill` in the thread, `computer_*` is not exposed, so merely mentioning an app no longer opens a capture; missing, disabled or shadowed skills fall back to the old behavior; the black-screen window before the first frame shows a boot self-test sequence",
+          "`run_code` supports PTC pending MCP namespaces: `expose: \"direct\"` servers that have not connected yet on a first session or reconnect are listed as pending under `mcp__<server>`; scripts can call them directly and the bridge waits up to 60 seconds for the handshake, while the tool table snapshot and prompt cache stay unchanged and discovery marks connecting servers",
+          "Creating a worktree now creates a `kova/<slug>` task branch with a matching directory and numeric suffixes on collisions; \"Create branch\" renames the task branch, and a deleted branch or detached HEAD is rebuilt automatically",
+          "Threads can be dragged across list sections: pinned, tasks and projects share one drag controller, and global threads without a cwd can be dropped on a project header to move them; remote projects and worktree sessions reject drops per the backend limits",
+          "Chat numbers use odometer digit rolls: seconds and \"N results\" roll in place, file tool rows become chips, and new steps in the live group fade in with a small rise; reduced motion falls back to static text",
+          "Terminal quick-command icons can search the full Lucide set: the common set is imported statically while the full set loads on demand, and the picker pages 64 icons at a time as you scroll",
+          "Non-git workspaces get artifact cards from per-turn file deltas, and deliverables not owned by the checkpoint are merged in; the internal `.kova` directory is excluded so `runtime.json` is no longer treated as an artifact",
+          "Short `bash` yields move to the background automatically: local commands wait 15 seconds by default before backgrounding without killing the process, `task_output` accepts `waitMs`, and background tasks no longer use the user's queue slots",
+          "Upstream pi synced to 1.10.0: GPT-6.3 Astra reaches `openai` / `openai-codex`, the Qwen Token Plan thinking toggle is fixed, and the `radius` default model becomes `deepseek-v4.1-flash`"
+        ]
+      },
+      {
+        "title": "Changed",
+        "items": [
+          "Artifact cards now contain deliverables only and leave source edits to checkpoint cards; engineering config files are excluded from deliverable types, and the message-flow fallback still applies when the ownership manifest has no deliverables",
+          "Built-in managed skills are read-only: edit/delete are hidden, the toggle is disabled, and bulk toggles skip them",
+          "Migrated the Monocode layout theme and trimmed the built-in presets; dark window material switches to flat layering, settings highlights use a foreground veil, `sm` buttons are 32px tall, titlebar combo buttons share the ButtonGroup form, and icon-button hover uses a foreground veil",
+          "Badge icons render proportionally to their container, and the workspace icon picker aligns Bootstrap and Lucide glyph ratios and stroke weights",
+          "Chat details: user message timestamps show on hover, image caption rows are removed, the code block body returns to 0.875rem, the fold throttle window extends to 560ms, and work-block header counts use rolling digits",
+          "Long-session rendering cost is reduced: message windows mount on demand, streaming text uses rAF frame throttling, reasoning previews are clipped and pinned to the tail, and the answer surface is no longer remounted at turn end",
+          "The terminal shows a single plus button when there are no quick commands; the file viewer's quote button gains a label; tag editing supports consecutive adds and backspace-delete on empty input; sticky note toolbars follow the window material and placeholders stay hidden during IME composition",
+          "Dropdown menus cap their width and truncate long content instead of filling the panel",
+          "IM sessions unarchive when new messages arrive and no longer disappear from the sidebar"
+        ]
+      },
+      {
+        "title": "Fixed",
+        "items": [
+          "The computer control switch could never persist: `kv_set` over `host_query` can now write `pi.computer`, while direct renderer writes are still guarded",
+          "Capture now draws to the panel canvas with device-pixel resampling, fixing blurry Retina output, missing redraws after layout changes and late frames reattaching; the window picker gains search, keyboard navigation and a count",
+          "Closing the DevTools window clears the developer mode flag so it does not reopen on the next launch",
+          "Non-git primary directories no longer produce empty checkpoint cards, while per-file rollback for extra roots (project virtual directories) is preserved",
+          "The composer now slides straight to the bottom after sending in a new chat instead of moving in two steps",
+          "Stream-break self-healing no longer emits a contract error event prematurely",
+          "The ghost tool-group variant gets left padding"
+        ]
+      }
+    ]
+  },
   {
     "version": "1.3.7",
     "date": "2026-12-17",

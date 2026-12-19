@@ -35,9 +35,9 @@ const explicitBgData = (taskId: number) => ({
   sandbox: { backend: "none" },
 });
 
-/** 超时转后台的宿主返回形状：显式 running:true + exitCode:null + timedOut（诊断码数据源） */
+/** 等待窗口到点自动转后台的宿主返回形状：显式 running:true + exitCode:null + timedOut（诊断码数据源） */
 const timeoutBgData = (taskId: number) => ({
-  output: `[timeout after 120s — converted to background task ${taskId}]`,
+  output: `[still running after 15s — converted to background task ${taskId}]`,
   taskId,
   running: true,
   timedOut: true,
@@ -47,7 +47,7 @@ const timeoutBgData = (taskId: number) => ({
 });
 
 describe("observeBgToolResult", () => {
-  test("bash 结果注册任务：runInBackground 与超时转后台区分来源", () => {
+  test("bash 结果注册任务：runInBackground 与等待窗口转后台区分来源", () => {
     resetBgTasksForTest();
     // 用宿主真实返回形状（显式后台不带 running 字段）——回归覆盖：
     // 注册逻辑曾写成 data.running === true，显式后台任务被错记成已结束

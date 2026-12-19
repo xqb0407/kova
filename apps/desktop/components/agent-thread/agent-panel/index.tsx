@@ -31,6 +31,7 @@ import {
   tabDescription,
   tabLabel,
   tabTitle,
+  useComputerPanelAvailability,
   useGitPanelAvailability,
   useVisiblePanelTabTypes,
 } from "./tab-registry";
@@ -238,6 +239,16 @@ const AgentPanelImpl: FC<{
       if (tab.type === "git") closePanelTab(tab.id);
     }
   }, [git.visible, git.loading, tabs]);
+
+  // 电脑控制总开关关闭（或切到问答档）时，入口隐藏之外还要把已恢复/已打开的
+  // 「电脑」标签收掉；配置未水合时先不动，避免启动瞬间误关已启用用户的标签。
+  const computer = useComputerPanelAvailability();
+  useEffect(() => {
+    if (!computer.hydrated || computer.visible) return;
+    for (const tab of tabs) {
+      if (tab.type === "computer") closePanelTab(tab.id);
+    }
+  }, [computer.hydrated, computer.visible, tabs]);
 
   return (
     // 渲染耗时自检（仅开发构建）：与消息流各挂一个 label，见 render-probe.tsx

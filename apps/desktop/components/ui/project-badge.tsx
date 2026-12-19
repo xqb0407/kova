@@ -97,12 +97,17 @@ export const ProjectBadge: FC<{
   const inner = dicebearGlyph ? (
     <span
       aria-hidden
-      className="size-3.5 [&>svg]:size-full [&>svg]:shrink-0"
+      // 两套图标用「容器比例」而不是固定 px：Bootstrap 字形在 24 viewBox 中
+      // 占 16（平移 4），填满容器时视觉内容 = 容器 × 2/3；Lucide 占 20/24，
+      // 80% 容器时也是 × 2/3，且两边笔画都是容器/24（Lucide strokeWidth
+      // 1.25 ≈ Bootstrap 的 1 单位）。外部因此只需要改容器尺寸，不要再传
+      // `[&>svg]:size-*`——那只命中 Lucide 的直接 svg，会把两套拉歪。
+      className="size-full [&>svg]:size-full [&>svg]:shrink-0"
       // eslint-disable-next-line react/no-danger -- SVG 由本地打包的静态数据集生成（见 lib/ui/dicebear-icons），非用户输入
       dangerouslySetInnerHTML={{ __html: dicebearIconSvg(dicebearGlyph) }}
     />
   ) : GlyphIcon ? (
-    <GlyphIcon className="size-3.5" />
+    <GlyphIcon className="size-[80%]" strokeWidth={1.25} />
   ) : null;
   // 颜色是"给图标上色"用的：没有吉祥物/头像/图片时不画东西，调用方改为把
   // 颜色套在默认文件夹图标上（见项目分组头），语义一致也避免出现孤零零的色块

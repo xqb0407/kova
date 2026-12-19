@@ -99,3 +99,62 @@ describe("PTC discovery catalog", () => {
     expect(await describeNamespace?.execute(["missing"], {} as never)).toBeUndefined();
   });
 });
+
+describe("PTC discovery pending namespaces", () => {
+  test("buildDiscoveryCatalog marks connecting namespaces", () => {
+    const catalog = buildDiscoveryCatalog([], ["mcp__docs"]);
+    expect(catalog.namespaces).toEqual([
+      expect.objectContaining({
+        name: "mcp__docs",
+        aliases: ["docs"],
+        pending: true,
+      }),
+    ]);
+  });
+
+  test("a lookup naming a pending namespace waits, then answers from the refreshed catalog", async () => {
+    let connected = false;
+    const waits: string[][] = [];
+    const context = { signal: new AbortController().signal } as never;
+    const globals = createDiscoveryGlobals([], {
+      state: () =>
+        connected
+          ? {
+              names: [],
+              tools: [
+                {
+                  name: "mcp__docs__search",
+                  description: "Search docs",
+                  inputSchema: { type: "object", properties: {} },
+                },
+              ],
+            }
+          : { names: ["mcp__docs"], tools: [] },
+      waitFor: async (names) => {
+        waits.push([...names]);
+        connected = true;
+      },
+    });
+    const api = globals.find((global) => global.name === "api");
+
+    const answer = String(await api?.execute(["docs"], context));
+    expect(waits).toEqual([["mcp__docs"]]);
+    expect(answer).toContain("search");
+  });
+
+  test("a cross-namespace search does not wait and reports connecting namespaces", async () => {
+    const waits: string[][] = [];
+    const context = { signal: new AbortController().signal } as never;
+    const globals = createDiscoveryGlobals([], {
+      state: () => ({ names: ["mcp__docs"], tools: [] }),
+      waitFor: async (names) => {
+        waits.push([...names]);
+      },
+    });
+    const api = globals.find((global) => global.name === "api");
+
+    const answer = String(await api?.execute([{ query: "docs" }], context));
+    expect(waits).toEqual([]);
+    expect(answer).toContain("still connecting");
+  });
+});

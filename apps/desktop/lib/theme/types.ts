@@ -7,25 +7,22 @@ import type { CodeFontFamilyName, FontFamilyName } from "./fonts";
 export type ThemePresetName =
   | "kova"
   | "paper"
-  | "mist"
-  | "forest"
-  | "sunset"
-  | "sakura"
+  | "default"
+  | "harbor"
+  | "moss"
+  | "ember"
+  | "orchid"
+  | "tidepool"
+  | "dune"
+  | "rosewood"
+  | "glacier"
+  | "arcade"
+  | "ink"
   | "china"
   | "qinghua"
   | "celadon"
   | "mowen"
-  | "lacquer"
-  | "midnight"
-  | "graphite"
-  | "atlassian"
-  | "executor"
-  | "quiverai"
-  | "oxide"
-  | "food"
-  | "juspay"
-  | "kaizen"
-  | "antd";
+  | "lacquer";
 
 export type ColorMode = "light" | "dark";
 
@@ -44,9 +41,37 @@ export type PaletteOverride = {
   foreground?: string;
 };
 
+/** 代码语法高亮色（与 workspaceThemes 的单源色板同构，10 档） */
+export type ThemeSyntaxColors = {
+  keyword: string;
+  callable: string;
+  string: string;
+  type: string;
+  tag: string;
+  number: string;
+  comment: string;
+  property: string;
+  meta: string;
+  invalid: string;
+};
+
 export type ThemeColors = {
+  /** 主内容/工作区卡片底色（Monocode panelSolid；Kova 主卡片背景用它） */
   background: string;
+  /** 正文色（Monocode content） */
   foreground: string;
+  /** 壳层/侧栏/菜单底色（Monocode surface）；省略 = 由 background/foreground 派生 */
+  surface?: string;
+  /** 深色玻璃面板底色（Monocode panel）；随包主题保留原始值，供后续玻璃面板复用 */
+  panel?: string;
+  /** 当前模式的强调色；省略 = ThemePreset.accent */
+  accent?: string;
+  /** Markdown 链接色；省略 = 强调色 */
+  link?: string;
+  /** Markdown 标题色；省略 = 正文色 */
+  heading?: string;
+  /** 代码语法高亮色；省略 = 沿用内置 Shiki 默认主题 */
+  syntax?: ThemeSyntaxColors;
 };
 
 export type WallpaperMode = "both" | "light" | "dark";

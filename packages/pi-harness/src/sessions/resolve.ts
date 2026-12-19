@@ -33,6 +33,7 @@ import {
   BROWSER_TOOL_MARKER,
   CONTROL_BROWSER_SKILL,
 } from "../tools/browser-skill";
+import { computerToolsAllowed, COMPUTER_TOOL_MARKER, CONTROL_COMPUTER_SKILL } from "../tools/computer-skill";
 import type { SkillLoadedCallback } from "../skills/skill-use-tool";
 import { buildSessionControlTools } from "../tools/session-tools";
 import { controlDepthOf } from "./session-control";
@@ -377,7 +378,7 @@ async function rebindRunCwd(
     () => run.sessionId,
     () => run.projectId,
     () => run.persistedCwd,
-    rebuildOnBrowserSkillLoaded(run),
+    rebuildOnBuiltinSkillLoaded(run),
     { getMainModel: () => run.agent.state.model },
   ));
   run.subagentTools = buildAgentExtensions(run, run.baseTools, definitions);
@@ -495,7 +496,7 @@ export async function rebindRunThread(
     () => run.sessionId,
     () => run.projectId,
     () => run.persistedCwd,
-    rebuildOnBrowserSkillLoaded(run),
+    rebuildOnBuiltinSkillLoaded(run),
     { getMainModel: () => run.agent.state.model },
   ));
   const { definitions } = await loadSubagentDefinitions({ cwd: configCwdFor(run.cwd, run.projectId), extraDirs: projectExtraDirs(run.cwd, run.projectId) });
@@ -521,13 +522,16 @@ export async function reloadSubagents(): Promise<void> {
 }
 
 /**
- * use_skill 加载 control-browser 后的工具表重建回调：浏览器工具在加载前
- * 不注册，加载成功后把当前 run 的工具表换成含 browser_* 的版本。
- * keepPrompt=true：技能目录本来就在首条 system 里，不动前缀缓存。
+ * use_skill 加载内置门控技能（control-browser / computer-use）后的工具表
+ * 重建回调：对应工具在加载前不注册，加载成功后把当前 run 的工具表换成
+ * 含 browser_* / computer_* 的版本。keepPrompt=true：技能目录本来就在首条
+ * system 里，不动前缀缓存。
  */
-function rebuildOnBrowserSkillLoaded(run: Running): SkillLoadedCallback {
+function rebuildOnBuiltinSkillLoaded(run: Running): SkillLoadedCallback {
   return async (info) => {
-    if (info.name !== CONTROL_BROWSER_SKILL) return;
+    if (info.name !== CONTROL_BROWSER_SKILL && info.name !== CONTROL_COMPUTER_SKILL) {
+      return;
+    }
     await rebuildRunTools(run, { keepPrompt: true });
   };
 }
@@ -559,7 +563,7 @@ async function rebuildRunTools(
     () => run.sessionId,
     () => run.projectId,
     () => run.persistedCwd,
-    rebuildOnBrowserSkillLoaded(run),
+    rebuildOnBuiltinSkillLoaded(run),
     { getMainModel: () => run.agent.state.model },
   ));
   const { definitions } = await loadSubagentDefinitions({ cwd: configCwdFor(run.cwd, run.projectId), extraDirs: projectExtraDirs(run.cwd, run.projectId) });
@@ -715,8 +719,9 @@ export async function reloadSkills(): Promise<void> {
     await ensureSkillsLoaded(run.cwd || undefined, external);
     // use_skill 按「是否有生效技能」条件注册：从 0 到 1 / 从 1 到 0 时重建
     // 工具表；只换工具、不重写首条 system（技能目录仍走尾部隐藏更新）。
-    // 浏览器工具还受内置 control-browser 技能门控：技能启用/禁用、seed 出现/
-    // 消失都会改变 browser_* 的注册条件，同样按工具表现状与期望值比对重建。
+    // browser_* / computer_* 还各受一个内置门控技能（control-browser /
+    // computer-use）：技能启用/禁用、seed 出现/消失都会改变注册条件，
+    // 同样按工具表现状与期望值比对重建。
     const present = run.baseTools.some((tool) => tool.name === "use_skill");
     const snapshot = skillsSnapshot(run.cwd || undefined, external);
     const wanted = snapshot.activeSkills.length > 0;
@@ -727,7 +732,18 @@ export async function reloadSkills(): Promise<void> {
       threadId: run.threadId,
       snapshot,
     });
-    if (present !== wanted || browserPresent !== browserWanted) {
+    const computerPresent = run.baseTools.some((tool) => tool.name === COMPUTER_TOOL_MARKER);
+    const computerWanted = computerToolsAllowed({
+      cwd: run.cwd || "",
+      externalDirs: external,
+      threadId: run.threadId,
+      snapshot,
+    });
+    if (
+      present !== wanted ||
+      browserPresent !== browserWanted ||
+      computerPresent !== computerWanted
+    ) {
       await rebuildRunTools(run, { keepPrompt: true });
     }
     syncRunPrompt(run, run.agent.state.model);
@@ -1704,7 +1720,9 @@ export async function resolveSession(
     () => run.persistedCwd,
     // seedTools 构造时 run 还没声明；运行期按 threadId 从驻留表取回同一个 run。
     (info) => {
-      if (info.name !== CONTROL_BROWSER_SKILL) return;
+      if (info.name !== CONTROL_BROWSER_SKILL && info.name !== CONTROL_COMPUTER_SKILL) {
+        return;
+      }
       const current = running.get(threadId);
       if (!current) return;
       return rebuildRunTools(current, { keepPrompt: true });

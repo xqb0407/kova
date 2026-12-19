@@ -322,10 +322,9 @@ describe("resolveTurnSlotPresentation", () => {
         threadRunning: true,
       }),
     ).toBe("forced");
-    // 轮内已有消息在流：同样强制展开、整条渲染
-    expect(
-      resolveTurnSlotPresentation(runningSlot("a3"), base),
-    ).toBe("full");
+    // 轮内已有消息在流：轮末同样是 split——两面结构从流式第一帧起就成立，
+    // 轮结束只换过程面板的开合，答案面不重挂（过程面展开由 UI 层按 running 给）
+    expect(resolveTurnSlotPresentation(runningSlot("a3"), base)).toBe("split");
     // 线程还在跑、轮内暂无流式消息：末轮的分块仍强制展开
     expect(
       resolveTurnSlotPresentation(runningSlot("a2"), base),
@@ -888,8 +887,8 @@ describe("collectProcessTexts", () => {
   const reasoning = { type: "reasoning" };
 
   /** 断言哪些正文被判成「过程叙述」（按对象身份） */
-  const collected = (parts: unknown[]) => {
-    const set = collectProcessTexts(parts as never);
+  const collected = (parts: unknown[], opts?: { fallback?: boolean }) => {
+    const set = collectProcessTexts(parts as never, opts);
     return parts
       .filter((p) => p && (p as { type?: string }).type === "text")
       .map((p) => {
@@ -935,6 +934,16 @@ describe("collectProcessTexts", () => {
     expect(collected([text("我先跑一下测试"), tool])).toEqual([
       "回答:我先跑一下测试",
     ]);
+  });
+
+  test("流式中关掉兜底：停在工具上时叙述仍归过程面，不抬到答案面", () => {
+    // 轮末流式期间就是 process/answer 两面结构，答案面排在过程面之后；
+    // 兜底会把这段叙述搬到工具行下面（交错顺序被重排）
+    expect(
+      collected([text("先扫一遍依赖图。"), tool, text("正在跑扫描…"), tool], {
+        fallback: false,
+      }),
+    ).toEqual(["过程:先扫一遍依赖图。", "过程:正在跑扫描…"]);
   });
 
   test("整轮没写过正文：没有过程叙述，收起后只剩摘要行", () => {

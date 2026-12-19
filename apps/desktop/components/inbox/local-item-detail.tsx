@@ -438,7 +438,13 @@ export const LocalItemDetail: FC<{
         <div className="flex flex-col gap-5">
           {detail?.kind === "background_task" ? (
             <div className="grid grid-cols-2 gap-x-8 gap-y-4">
-              <KV label={t("inbox.detail.source")}>{detail.task.source}</KV>
+              <KV label={t("inbox.detail.source")}>
+                {detail.task.source === "explicit"
+                  ? t("inbox.detail.backgroundSourceExplicit")
+                  : detail.task.source === "timeout"
+                    ? t("inbox.detail.backgroundSourceTimeout")
+                    : detail.task.source}
+              </KV>
               <KV label={t("inbox.detail.exitCode")}>
                 {detail.task.exitCode === null
                   ? t("inbox.detail.unknown")

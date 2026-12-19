@@ -88,6 +88,7 @@ import { parseWebSearchResults, type WebSearchItem } from "@/lib/pi/web-search";
 import { browserToolLabel, browserToolSummary } from "@/lib/tools/browser-tool-summary";
 import { toolCategory, type ToolCategory } from "@/lib/tools/tool-category";
 import { ImageGeneration } from "@/components/agents/image-generation";
+import { OdometerText } from "@/components/ui/odometer-number";
 import { PanelFileDiff } from "@/components/code/panel-diff";
 import { SiteIcon } from "@/components/custom-ui/site-icon";
 import {
@@ -362,45 +363,64 @@ export const ToolRow: FC<ToolRowProps> = ({
   // 展开内容顶部已有 `$ 命令` 时，行上的命令文本收起（终端行展开后只剩「终端」+箭头）
   const hideTexts = open && !!expandedHeader;
 
+  // 文件名（primary）的渲染：链接态/普通态共用一份，文件行会把它和类型图标
+  // 一起包进 chip（见 content 里的 chipped 分支）。
+  const primaryNode = !hideTexts && primary ? (
+    primaryAsLink && onOpenPanel ? (
+      // 标题即面板入口：默认观感同普通文本，悬浮出超链接态；
+      // 点击截在 span 内（stopPropagation），不触发整行的展开/收起
+      <span
+        title={primaryTitle}
+        onClick={(e) => {
+          e.stopPropagation();
+          e.preventDefault();
+          onOpenPanel();
+        }}
+        className={cn(
+          "min-w-0 cursor-pointer truncate decoration-1 underline-offset-2 hover:text-primary hover:underline",
+          mono && "font-mono text-xs",
+        )}
+      >
+        {primary}
+      </span>
+    ) : (
+      <span
+        title={primaryTitle}
+        className={cn("min-w-0 truncate", mono && "font-mono text-xs")}
+      >
+        {primary}
+      </span>
+    )
+  ) : null;
+  // 文件行：类型图标 + 文件名合成一个小 chip，把「做了什么」与「对哪个文件」
+  // 在视觉上拆开；其余行保持原来的「图标 + 文字」直排。
+  const chipped = fileIcon != null && primaryNode !== null;
+
   const content = (
     <>
       {icon}
       {/* 运行中标签保持静态：同一轮已有分隔线扫光作为运行信号，
           工具行大量并发时不额外堆动画 */}
-      <span className="shrink-0">
-        {label}
-      </span>
+      {/* 运行中的这一步带扫光（参考实现：最新一步 shimmer），其余行保持静态 */}
+      <span className={cn("shrink-0", running && "shimmer")}>{label}</span>
       {badge ? <span className="shrink-0">{badge}</span> : null}
-      {fileIcon ? (
-        <span className="inline-flex shrink-0 items-center">{fileIcon}</span>
-      ) : null}
-      {!hideTexts && primary ? (
-        primaryAsLink && onOpenPanel ? (
-          // 标题即面板入口：默认观感同普通文本，悬浮出超链接态；
-          // 点击截在 span 内（stopPropagation），不触发整行的展开/收起
-          <span
-            title={primaryTitle}
-            onClick={(e) => {
-              e.stopPropagation();
-              e.preventDefault();
-              onOpenPanel();
-            }}
-            className={cn(
-              "min-w-0 cursor-pointer truncate decoration-1 underline-offset-2 hover:text-primary hover:underline",
-              mono && "font-mono text-xs",
-            )}
-          >
-            {primary}
+      {chipped ? (
+        // 文件 chip：无描边的 muted 底（参考实现的样式），图标收到 size-3，
+        // 行高 h-5 与 20px 文字行同高，不把步骤行撑高
+        <span className="bg-muted text-foreground/80 inline-flex h-5 max-w-full min-w-0 items-center gap-1 rounded-md px-1.5 font-mono text-[11px]">
+          <span className="text-muted-foreground inline-flex shrink-0 items-center [&_svg]:size-3">
+            {fileIcon}
           </span>
-        ) : (
-          <span
-            title={primaryTitle}
-            className={cn("min-w-0 truncate", mono && "font-mono text-xs")}
-          >
-            {primary}
-          </span>
-        )
-      ) : null}
+          {primaryNode}
+        </span>
+      ) : (
+        <>
+          {fileIcon ? (
+            <span className="inline-flex shrink-0 items-center">{fileIcon}</span>
+          ) : null}
+          {primaryNode}
+        </>
+      )}
       {/* secondary 限宽 45%：长摘要（如技能正文预览、文件行的长目录）不再
           挤掉 primary——主文本优先保位，次文本自己截断 */}
       {!hideTexts && secondary ? (
@@ -947,7 +967,9 @@ const WebSearchToolUI: ToolCallMessagePartComponent = ({
       }
       icon={<SearchIcon className="size-4 shrink-0" />}
       primary={query}
-      secondary={items ? `${items.length} 条结果` : undefined}
+      secondary={
+        items ? <OdometerText text={`${items.length} 条结果`} /> : undefined
+      }
       running={status?.type === "running"}
       failed={failed}
       output={output}

@@ -37,7 +37,7 @@ import { upsertInboxItem } from "../inbox/store";
 export type BgTaskInfo = {
   taskId: number;
   command: string;
-  /** explicit = 模型主动 runInBackground；timeout = 超时自动转后台 */
+  /** explicit = 模型主动 runInBackground；timeout = 等待窗口到点自动转后台 */
   source: "explicit" | "timeout";
   startedAt: number;
   running: boolean;

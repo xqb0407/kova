@@ -124,12 +124,28 @@ export function resolveHostResult(msg: Record<string, unknown>): boolean {
   else waiter.reject(new Error(String(msg.error ?? "host_query failed")));
   return true;
 }
-/** 工具类 RPC 的超时 = 工具自身超时 + 余量：bash 默认 120s、http 默认 30s（上限 120s），
+const BASH_TIMEOUT_MAX_MS = 600_000;
+/** 与 tool-exec 同口径：默认 bash 同步等待窗口（`PI_BASH_YIELD_MS` 测试缝可覆写） */
+function defaultBashYieldMs(): number {
+  const raw = Number(process.env.PI_BASH_YIELD_MS);
+  if (!Number.isFinite(raw) || raw <= 0) return 15_000;
+  return Math.max(1, Math.min(Math.trunc(raw), BASH_TIMEOUT_MAX_MS));
+}
+
+/** 工具类 RPC 的超时 = 工具自身超时 + 余量：bash 默认同步等待 15s、http 默认 30s（上限 120s），
  *  不能让它们在宿主还在正常执行时先吃 15s 的通用超时。仅 host 模式的工具调用出口使用 */
 export function toolRpcTimeoutMs(name: string, params: Record<string, unknown>): number {
   const num = (v: unknown): number | undefined =>
     typeof v === "number" && Number.isFinite(v) && v > 0 ? v : undefined;
-  if (name === "bash") return (num(params.timeout) ?? 120_000) + TOOL_RPC_SLACK_MS;
+  if (name === "bash") {
+    const waitRaw = num(params.timeout) ?? defaultBashYieldMs();
+    return Math.min(waitRaw, BASH_TIMEOUT_MAX_MS) + TOOL_RPC_SLACK_MS;
+  }
+  if (name === "task_output") {
+    const waitRaw = num(params.waitMs);
+    const waitMs = waitRaw === undefined ? 0 : Math.min(Math.trunc(waitRaw), 30_000);
+    return waitMs + TOOL_RPC_SLACK_MS;
+  }
   if (name === "http") return (num(params.timeoutMs) ?? 30_000) + TOOL_RPC_SLACK_MS;
   // browser_shot：冷启动一个无头 Chrome 再导航，比面板动作重得多，
   // 但 Rust 侧自己封在 25s（SHOT_TIMEOUT），这里必须比它大

@@ -31,10 +31,9 @@
       "properties": {
         "preset": {
           "enum": [
-            "kova", "paper", "mist", "forest", "sunset", "sakura",
-            "china", "qinghua", "celadon", "mowen", "lacquer",
-            "midnight", "graphite", "atlassian", "executor", "quiverai",
-            "oxide", "food", "juspay", "kaizen", "antd"
+            "kova", "paper", "default", "harbor", "moss", "ember",
+            "orchid", "tidepool", "dune", "rosewood", "glacier", "arcade",
+            "ink", "china", "qinghua", "celadon", "mowen", "lacquer"
           ],
           "description": "内置主题预设 id；派生配色/圆角/字体的基底。"
         },

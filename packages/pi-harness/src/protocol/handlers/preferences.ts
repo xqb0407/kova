@@ -66,6 +66,7 @@ import {
 } from "../../durability/settings";
 import { recordRunTermination } from "../../durability/run-state";
 import { applyBrowserConfig, getBrowserConfig } from "../../tools/browser-config";
+import { applyComputerConfig, getComputerConfig } from "../../tools/computer-config";
 import { applyMirrorConfig, getMirrorConfig } from "../../tools/mirror-config";
 import { applyImageGenConfig, getImageGenConfig } from "../../tools/imagegen-config";
 import {
@@ -477,6 +478,27 @@ export const handlers: Record<string, CommandHandler> = {
       await reloadCapabilityTools();
     }
     send({ id: reqId, type: "browser", settings });
+  },
+
+  get_computer: async (reqId) => {
+    send({ id: reqId, type: "computer", settings: getComputerConfig() });
+  },
+
+  set_computer: async (reqId, msg) => {
+    // 局部更新语义：设置页每拨一个开关只发那一项，合并交给这里做（sidecar 内存里
+    // 的值才是权威）。前端镜像一旦没水合（sidecar 刚起/断线重连），整包提交会把
+    // 用户已经开过的其它项静默写回 false。
+    const merged = { ...getComputerConfig(), ...((msg.settings ?? {}) as Record<string, unknown>) };
+    // computer_* 工具按总开关条件注册：enabled 翻转要整表重建活动会话，
+    // 关掉后立即从工具表消失（不再白调一次）。
+    // foreground / observeImage 不重建：execute 内实时读，改完下一次调用即生效。
+    const before = getComputerConfig().enabled;
+    const settings = await applyComputerConfig(merged);
+    if (settings.enabled !== before) {
+      const { reloadCapabilityTools } = await import("../../sessions/resolve");
+      await reloadCapabilityTools();
+    }
+    send({ id: reqId, type: "computer", settings });
   },
 
   get_mirror: async (reqId) => {

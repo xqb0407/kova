@@ -113,13 +113,29 @@ describe("stream break self-heal e2e", () => {
 
     // 自愈期间不能先发 error chunk：前端收到 error 会删 inflight，
     // 后续续跑文本会被整段丢弃（UI 看似又失败）
-    const errorChunks = agent.harness
-      .framesSnapshot()
-      .filter(
-        (frame) =>
-          ((frame.chunk as { type?: string } | undefined)?.type ?? "") === "error",
-      );
+    const frames = agent.harness.framesSnapshot();
+    const errorChunks = frames.filter(
+      (frame) =>
+        ((frame.chunk as { type?: string } | undefined)?.type ?? "") === "error",
+    );
     expect(errorChunks).toHaveLength(0);
+    // 契约 error 事件也不能先发：前端 reducer 会据此把 runStatus 置 failed
+    // （输入框退回发送键、看起来像会话停了），但宿主轮还在自动续跑、侧边栏
+    // 运行指示继续亮着——两边状态分叉（2026-12-17 现场：ECONNRESET 重试期间）
+    const errorEvents = frames.filter(
+      (frame) =>
+        frame.type === "thread_event" &&
+        (frame.event as { type?: string } | undefined)?.type === "error",
+    );
+    expect(errorEvents).toHaveLength(0);
+    // 重试直播态照常下发（前端 RetryMarker 据此在 composer 上方显示「重试中」）
+    const retryFrames = frames.filter((frame) => {
+      const chunk = frame.chunk as
+        | { type?: string; data?: { phase?: string } }
+        | undefined;
+      return chunk?.type === "data-retry" && chunk.data?.phase === "retrying";
+    });
+    expect(retryFrames.length).toBeGreaterThan(0);
 
     // 自愈后的 prompt 正常完成（harness.prompt 已等到 finish）
     expect(agent.mock.requests.length).toBeGreaterThanOrEqual(2);
@@ -157,6 +173,15 @@ describe("stream break self-heal e2e", () => {
           ((frame.chunk as { type?: string } | undefined)?.type ?? "") === "error",
       );
     expect(errorChunks).toHaveLength(1);
+    // 只有终局（预算耗尽）才发契约 error 事件；前三次续跑期间不发
+    const errorEvents = agent.harness
+      .framesSnapshot()
+      .filter(
+        (frame) =>
+          frame.type === "thread_event" &&
+          (frame.event as { type?: string } | undefined)?.type === "error",
+      );
+    expect(errorEvents).toHaveLength(1);
 
     // 重试耗尽 = 本轮失败：运行账本终态必须是 failed（outcome 交给
     // automation/session-control 时不能记成成功）。

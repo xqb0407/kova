@@ -119,13 +119,13 @@ export const NoteTagsEditor: FC<{
   const addTag = (raw?: string) => {
     const value = (raw ?? input).trim();
     setInput("");
-    setAdding(false);
     if (!value) return;
     if (load.status !== "ready") return;
     const before = load.tags;
     const next = normalizeNoteTags([...before, value]);
     // 归一化后没有新增（重复标签/纯符号）→ 不写库
     if (next.length === before.length) return;
+    // 输入态不关（Notion 同款）：加完一个继续接着加，Esc / 失焦才收
     save(next);
   };
 
@@ -302,7 +302,15 @@ export const NoteTagsEditor: FC<{
                   setInput("");
                   setAdding(false);
                 } else if (e.key === "Backspace" && !input) {
-                  setAdding(false);
+                  // Notion 同款：空输入框退格删掉最后一颗标签，并留在输入态；
+                  // 没有标签可删才收起。这一步不弹撤销 toast——连续退格会刷屏
+                  const rest = tagsRef.current.slice(0, -1);
+                  if (rest.length < tagsRef.current.length) {
+                    e.preventDefault();
+                    save(rest);
+                  } else {
+                    setAdding(false);
+                  }
                 }
               }}
               onBlur={() => {
@@ -313,14 +321,17 @@ export const NoteTagsEditor: FC<{
                   setAdding(false);
                   return;
                 }
-                // 失焦视为提交：有内容就加，没内容就收起
+                // 失焦视为提交：有内容就加，没内容就收起。addTag 不再自己
+                // 关输入态（那是有焦点时连着加的做法），失焦必须显式收
                 if (input.trim()) addTag();
-                else setAdding(false);
+                setAdding(false);
               }}
               aria-label={t("library.noteTags.addAria")}
               placeholder={t("library.noteTags.placeholder")}
               spellCheck={false}
-              className="text-foreground placeholder:text-muted-foreground field-sizing-content min-w-28 max-w-64 bg-transparent px-1 text-xs outline-none focus-visible:ring-1 focus-visible:ring-ring/40 focus-visible:rounded-sm"
+              // 不要再给输入框自己一圈焦点环：外层虚线框已经表达了「正在输入」，
+              // 内外两层描边叠在一起就是那圈"很奇怪"的框
+              className="text-foreground placeholder:text-muted-foreground field-sizing-content min-w-28 max-w-64 bg-transparent px-1 text-xs outline-none"
             />
           </span>
         ) : (

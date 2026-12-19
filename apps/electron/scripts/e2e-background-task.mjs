@@ -111,16 +111,34 @@ function startMockProvider() {
           text:
             subagentCount === 1
               ? "bg-report: real-app ok"
-              : "bg-report-two: slow ok",
-          delayMs: subagentCount === 1 ? 1_200 : 2_500,
+              : subagentCount === 3
+                ? "bg-report-three: hidden queue ok"
+                : "bg-report-two: slow ok",
+          delayMs: subagentCount === 1 ? 1_200 : subagentCount === 3 ? 500 : 2_500,
         };
       } else if (lastUser.startsWith("[[task-report]]")) {
         reply = {
           kind: "text",
-          text: lastUser.includes("bg-report-two")
-            ? "BG-ACK2: 第二份报告已处理"
-            : "BG-ACK: 报告已处理",
+          text: lastUser.includes("bg-report-three")
+            ? "BG-ACK3: 隐藏排队已续轮"
+            : lastUser.includes("bg-report-two")
+              ? "BG-ACK2: 第二份报告已处理"
+              : "BG-ACK: 报告已处理",
         };
+      } else if (lastUser.includes("排队隐藏测试") && delegationCount < 3) {
+        // 第三阶段：父轮保持运行期间后台报告入队，队列条不应显示内部报告
+        reply = {
+          kind: "tool",
+          name: "Task",
+          args: {
+            agent: "explorer",
+            task: "在后台检查一次工作区并汇报（隐藏排队验证）。",
+            runInBackground: true,
+          },
+        };
+      } else if (lastUser.includes("排队隐藏测试")) {
+        // 父轮慢回复 5s：窗口内后台报告入队但不显示在队列条
+        reply = { kind: "text", text: "父轮慢回复：仍在回复中", delayMs: 5_000 };
       } else if (lastUser.includes("保持运行") && delegationCount < 2) {
         // 第二阶段：再派一个后台任务（历史里的第一次 Delegation 不算本轮）
         reply = {
@@ -497,6 +515,53 @@ async function run() {
       "stop hint / post-stop report missing",
     );
     await shot(page, "stop-then-report");
+
+    // 5b) 第三阶段：父轮正在回复时后台报告入队 —— 队列条不得出现「后台任务已结束」；
+    // 父轮自然结束后仍应自动续轮处理报告。
+    await page.locator(".cm-content").first().click();
+    await page.keyboard.type("排队隐藏测试：后台检查并保持父轮运行", { delay: 12 });
+    await page.keyboard.press("Enter");
+    {
+      const deadline = Date.now() + 20_000;
+      while (
+        Date.now() < deadline &&
+        !mock.requests.some(
+          (body) =>
+            lastUserTextOf(body).includes("排队隐藏测试") &&
+            (toolTextOf(body).match(/Delegation /g)?.length ?? 0) >= 3,
+        )
+      ) {
+        await sleep(200);
+      }
+      assert(
+        mock.requests.some(
+          (body) =>
+            lastUserTextOf(body).includes("排队隐藏测试") &&
+            (toolTextOf(body).match(/Delegation /g)?.length ?? 0) >= 3,
+        ),
+        "third Task was not dispatched",
+      );
+    }
+    // 子代理 500ms 后完成、报告已入队；父轮 5s 慢回复仍在跑。
+    await sleep(2_000);
+    const queueBar = page.locator('[data-slot="aui-prompt-queue-bar"]');
+    const queueHidden =
+      (await queueBar.count()) === 0 ||
+      (await queueBar.first().getAttribute("aria-hidden")) === "true";
+    assert(queueHidden, "hidden background report leaked into prompt queue bar");
+    const queueBarText =
+      (await queueBar.count()) > 0 ? await queueBar.first().innerText() : "";
+    assert(
+      !queueBarText.includes("后台任务已结束"),
+      "background report row rendered in queue while parent reply is running",
+    );
+    await shot(page, "queue-hidden-while-busy");
+    // 父轮自然结束后报告自动续轮，无需用户操作
+    await page
+      .getByText("BG-ACK3: 隐藏排队已续轮", { exact: false })
+      .first()
+      .waitFor({ timeout: 45_000 });
+    await shot(page, "auto-continue-after-hidden-queue");
     await shot(page, "final");
 
     // 6) 打开子智能体面板，截图核对面板对话/Composer 的 UI（与主对话同构）。

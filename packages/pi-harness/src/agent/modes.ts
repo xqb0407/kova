@@ -1039,6 +1039,10 @@ export const APPROVAL_REQUIRED_TOOLS = new Set([
   "bash",
   "write",
   "edit",
+  // 操作用户的真实桌面：移动系统光标、抢前台、往别的应用里输入。副作用在
+  // 本应用之外且不可撤销，与 bash 同级逐次确认（auto-edit 档豁免，与其它工具一致）。
+  // 这里只管"要不要问"，能不能操作还有 computer.foreground 开关在前一道。
+  "computer_act",
   // 资料库在 workspace 之外：写笔记与 write/edit 同级逐次确认（auto-edit 档同样豁免）
   "kb_write",
   SUBAGENT_MGMT_TOOL_NAMES.save,

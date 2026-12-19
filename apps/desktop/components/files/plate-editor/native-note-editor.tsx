@@ -386,7 +386,9 @@ export const NativeNoteEditor = forwardRef<
               scheduleToc();
             }}
           >
-            <div className="sticky top-0 z-30 bg-background">
+            {/* 底色/模糊统一交给 globals.css 的 [data-note-toolbar]，别在这儿
+                铺实底：窗口材质模式下会比正文那层薄纱亮一档，成一条横带 */}
+            <div className="sticky top-0 z-30" data-note-toolbar>
               <PlateToolbar end={toolbarEnd} />
             </div>
             <PlateFloatingToolbar searching={false} />

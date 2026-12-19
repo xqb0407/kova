@@ -199,4 +199,5 @@ const GOAL_RULES = [
   "- Call goal_complete only once every requirement is implemented and verified. Partial work, a passing subset, or a plan for the rest is not completion.",
   "- Call goal_blocked only at a true impasse: the same blocker has survived at least three separate turns and you have concrete evidence that the user or an external party must act.",
   "- If you cannot finish but a later external event would unblock you, say so in your reply and keep making whatever progress is still possible; the system decides whether to keep going.",
+  "- A bash command that moves to the background at its wait window has not finished and cannot count as completed evidence: for verification commands (tests, builds), pass an explicit bash timeout large enough so the command completes synchronously before citing it in refs.",
 ].join("\n");

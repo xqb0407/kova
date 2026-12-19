@@ -23,6 +23,8 @@ import {
   buildDirectMcpTools,
   mcpSurfaceSignatureOfTools,
   mcpToolSurfaceSignature,
+  pendingDirectMcpNamespaces,
+  resolvePendingDirectMcpTool,
   type ToolIndexEntry,
 } from "../../src/mcp/mcp-tools";
 import { mcpManager } from "../../src/mcp/mcp-manager";
@@ -1038,6 +1040,50 @@ describe("直接暴露（expose: direct）", () => {
     const names = buildDirectMcpTools(tmp, "thread-test").map((entry) => entry.name);
     expect(names).not.toContain("mcp__fake__huge");
     expect(names).toEqual([]);
+  });
+
+  test("pending 命名空间：未连接时列出，调用时等待并按归一名字解析", async () => {
+    writeFileSync(
+      systemConfig,
+      JSON.stringify({
+        mcpServers: {
+          pendingfake: {
+            type: "stdio",
+            command: process.execPath,
+            args: [FAKE_SERVER],
+            description: "pending fake server",
+            expose: "direct",
+          },
+        },
+      }),
+      "utf8",
+    );
+    // 本用例独享服务器名：缓存为空，直连工具还没进工具表，但脚本可以按
+    // pending 命名空间调用，握手后再解析。
+    expect(pendingDirectMcpNamespaces(tmp)).toEqual(["mcp__pendingfake"]);
+    expect(buildDirectMcpTools(tmp, "thread-test")).toEqual([]);
+
+    const resolved = await resolvePendingDirectMcpTool({
+      cwd: tmp,
+      namespace: "mcp__pendingfake",
+      name: "mcp__pendingfake__ECHO",
+      threadId: "thread-test",
+    });
+    expect(resolved.name).toBe("mcp__pendingfake__echo");
+
+    setActiveReqId("thread-test", "req-pending");
+    const pending = resolved.execute("pending-1", { text: "hi" });
+    await waitForApproval("pending-1:mcp");
+    expect(resolveMcpApproval("pending-1:mcp", true)).toBe(true);
+    const result = (await pending) as ToolResult;
+    setActiveReqId("thread-test", null);
+    expect(textOf(result)).toBe("echo:hi");
+
+    // 握手/缓存落地后不再是 pending，后续会话按普通直连工具装配。
+    expect(pendingDirectMcpNamespaces(tmp)).toEqual([]);
+    expect(buildDirectMcpTools(tmp, "thread-test").map((entry) => entry.name)).toContain(
+      "mcp__pendingfake__echo",
+    );
   });
 });
 

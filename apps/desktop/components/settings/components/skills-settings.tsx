@@ -511,6 +511,8 @@ const SkillViewDialog: FC<{
     setConfirmingDelete(false);
   }, [entry?.scope, entry?.name, open]);
   if (!entry) return null;
+  // 与卡片同口径：内置托管整卡只读（编辑/删除/禁用都不生效，见 SkillCard）
+  const locked = entry.builtinManaged === true;
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="flex h-[calc(100dvh-6rem)] max-h-[860px] w-full flex-col gap-0 overflow-hidden p-0 sm:max-w-5xl">
@@ -570,10 +572,19 @@ const SkillViewDialog: FC<{
         {/* 页脚：左侧启用/禁用与删除，右侧关闭与编辑（与参考图同层级） */}
         <div className="flex flex-wrap items-center justify-between gap-2 px-6 py-4">
           <div className="flex items-center gap-2">
-            <Button variant="outline" size="sm" onClick={() => onToggle(!entry.enabled)}>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={locked}
+              title={
+                locked ? t("settings.skills.builtinManagedLocked") : undefined
+              }
+              onClick={() => onToggle(!entry.enabled)}
+            >
               {entry.enabled ? t("settings.skills.disable") : t("settings.skills.enable")}
             </Button>
-            {(entry.editable || entry.managed) &&
+            {!locked &&
+              (entry.editable || entry.managed) &&
               (confirmingDelete ? (
                 <Button
                   variant="destructive"
@@ -602,7 +613,7 @@ const SkillViewDialog: FC<{
             <Button variant="outline" size="sm" onClick={() => onOpenChange(false)}>
               {t("settings.skills.close")}
             </Button>
-            {entry.editable && (
+            {entry.editable && !locked && (
               <Button size="sm" onClick={onEdit}>
                 <PencilIcon className="size-3.5" />
                 {t("settings.skills.edit")}
@@ -647,6 +658,10 @@ const SkillCard: FC<{
 }) => {
   const t = useT();
   const compatTag = COMPAT_TAG[entry.scope];
+  // 内置托管：文件随应用分发，启动时按 manifest 写回（builtin-sync）——删除会
+  // 被下次同步补回、编辑升级时被覆盖、禁用则等于把浏览器工具门控退回旧行为。
+  // 三者都没有长期意义，整卡按只读处理，只留预览入口。
+  const locked = entry.builtinManaged === true;
   return (
     <article
       className={cn(
@@ -737,12 +752,13 @@ const SkillCard: FC<{
       {/* 右侧：开关常驻，行内操作 hover/聚焦时提亮（不打断两行描述的节奏） */}
       <div className="flex shrink-0 items-center gap-1.5 self-center">
         <div className="flex items-center gap-0.5 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
-          {!entry.editable && (
+          {(!entry.editable || locked) && (
             <Button variant="ghost" size="icon" className="size-7" onClick={onView} aria-label={t("settings.skills.viewContent")} title={t("settings.skills.viewContent")}>
               <EyeIcon className="size-3.5" />
             </Button>
           )}
           {entry.editable &&
+            !locked &&
             (confirmingDelete ? (
               <Button
                 variant="destructive"
@@ -773,6 +789,10 @@ const SkillCard: FC<{
         <Switch
           checked={entry.enabled}
           onCheckedChange={onToggle}
+          disabled={locked}
+          title={
+            locked ? t("settings.skills.builtinManagedLocked") : undefined
+          }
           aria-label={t("settings.skills.enableAria", { name: entry.name })}
         />
       </div>
@@ -966,9 +986,13 @@ export const SkillsSettings: FC<{ embedded?: boolean }> = ({ embedded = false })
     ).catch(() => {});
   };
 
-  /** 批量开关：一次请求把当前筛选结果全部置为目标状态 */
+  /** 批量开关：一次请求把当前筛选结果全部置为目标状态。
+   *  内置托管技能卡上开关是锁的（见 SkillCard），批量路径也必须跳过，
+   *  否则「批量禁用」会把它们一起关掉、绕开只读约束 */
   const batchToggle = (enabled: boolean) => {
-    const targets = visible.map((e) => ({ scope: e.scope, name: e.name }));
+    const targets = visible
+      .filter((e) => !e.builtinManaged)
+      .map((e) => ({ scope: e.scope, name: e.name }));
     if (targets.length === 0 || batchBusy) return;
     setBatchBusy(true);
     void setSkillsEnabled(targets, enabled, viewingCwd)
@@ -1065,8 +1089,11 @@ export const SkillsSettings: FC<{ embedded?: boolean }> = ({ embedded = false })
                 : t("settings.skills.visibleCount", { count: visible.length })}
             </span>
             <div className="ml-auto flex items-center gap-2">
+              {/* ring-inset：这一行是滚动容器的第一个子项（嵌入模式 px-0 py-0，
+                  见上面容器），Input 默认的焦点环画在盒子外侧 1px，上边那条正好
+                  落在 overflow 的裁切线上被切掉——改用内描边，四边一样宽 */}
               <Input
-                className="h-8 w-64 bg-muted/50"
+                className="h-8 w-64 bg-muted/50 focus-visible:ring-inset"
                 placeholder={t("settings.skills.searchPlaceholder")}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
