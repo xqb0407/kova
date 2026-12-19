@@ -98,6 +98,11 @@ describe("pruneDirsByNewestMtime", () => {
     const oldDir = join(root, "old");
     mkdirSync(join(oldDir, "objects"), { recursive: true });
     writeAt(join(oldDir, "objects", "x"), "old", NOW - 60 * DAY);
+    // 目录自身的 mtime 也做旧：创建目录用真实时钟，NOW 是固定值，随着真实时间
+    // 越过 NOW - 30 天，只靠文件 mtime 会让 old 被目录创建时间拖住而永不过期。
+    const oldDirSecs = (NOW - 60 * DAY) / 1000;
+    utimesSync(join(oldDir, "objects"), oldDirSecs, oldDirSecs);
+    utimesSync(oldDir, oldDirSecs, oldDirSecs);
     const activeDir = join(root, "active");
     mkdirSync(activeDir);
     writeAt(join(activeDir, "refs"), "new", NOW - DAY);
