@@ -6,7 +6,9 @@
  * 安装动作（PORTING-NOTES 差异）：旧桌面壳用 minisign 包原地替换，格式与
  * Electron 产物不通用。现在 Windows 与 macOS 都走 electron-updater：从清单
  * 里的安装包直链推导 Release 目录，拉 latest.yml / latest-mac.yml → 下载 →
- * sha512 校验 → 安装（Windows 显示 NSIS 安装进度页）→ 自动重启。
+ * sha512 校验 → 安装（Windows 显示 NSIS 安装进度页）→ 自动重启。下载由
+ * `update-download.ts` 接管为 Range 断点续传：electron-updater 自己失败时
+ * 会清空 pending 目录，这里把分片存在独立缓存里，网络中断自动重试续传。
  *
  * macOS 走 Squirrel.Mac，它要求更新包的 designated requirement 与当前运行
  * 的应用一致。ad-hoc 签名的 requirement 是随构建变化的 cdhash，所以只有
@@ -14,12 +16,21 @@
  * （本地构建、旧版本）回退网页下载。
  */
 import { spawnSync } from "node:child_process";
-import { dirname } from "node:path";
-import { app, BrowserWindow, shell } from "electron";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { app, BrowserWindow, net, shell } from "electron";
 import { kvGet, kvSet, kvDelete } from "./store";
 import { emitToWindows } from "./ipc";
 import { logInfo, logWarn } from "./logging";
 import { releaseDirUrl } from "./update-feed";
+import {
+  downloadWithResume,
+  DownloadError,
+  isRetryableDownloadError,
+  pruneResumeCache,
+  type CancellationLike,
+  type DownloadProgress,
+} from "./update-download";
 
 const ENDPOINT_KV_KEY = "update.endpoint";
 /** 缓存与节流按渠道分 key：preview / stable 互不覆盖 */
@@ -206,6 +217,8 @@ function buildInfo(current: string, m: CachedManifest | null, fromCache: boolean
 
 export async function updateCheck(args: { force?: boolean | null }): Promise<any> {
   const force = Boolean(args?.force);
+  // 失败后放弃的续传分片不应永久占缓存：每次检查顺手回收 7 天前的残留
+  void pruneResumeCache(join(appCacheDir(), RESUME_CACHE_DIR)).catch(() => {});
   const current = app.getVersion();
   const channel = channelOf(current);
   const last = lastCheckedAt(channel);
@@ -339,6 +352,93 @@ function isAdHocSigned(): boolean {
   }
 }
 
+/** 断点续传失败后的自动重试：次数与退避（毫秒），总窗口约 67s */
+const DOWNLOAD_ATTEMPTS = 6;
+const DOWNLOAD_RETRY_DELAYS_MS = [2_000, 5_000, 10_000, 20_000, 30_000];
+/** 续传分片放在系统缓存目录，跨应用重启保留 */
+const RESUME_CACHE_DIR = "kova-updater";
+
+/** 当前这一轮下载是否命中续传（只影响进度文案） */
+let resumingDownload = false;
+
+/** 系统缓存目录：与 electron-updater 的 getAppCacheDir 同口径 */
+function appCacheDir(): string {
+  if (process.platform === "win32") {
+    return process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local");
+  }
+  if (process.platform === "darwin") return join(homedir(), "Library", "Caches");
+  return process.env.XDG_CACHE_HOME || join(homedir(), ".cache");
+}
+
+/** electron-updater 的 DownloadOptions 子集（内部 API，不引入 builder-util-runtime 类型） */
+type UpdaterDownloadOptions = {
+  headers?: Record<string, string | string[] | number | undefined> | null;
+  sha2?: string | null;
+  sha512?: string | null;
+  cancellationToken?: CancellationLike | null;
+  onProgress?: (progress: DownloadProgress) => void;
+};
+
+type UpdaterHttpExecutor = {
+  download: (
+    url: URL,
+    destination: string,
+    options: UpdaterDownloadOptions,
+  ) => Promise<string>;
+  __kovaResumePatch?: boolean;
+};
+
+/**
+ * 给 electron-updater 的 httpExecutor 换上支持 Range 续传的下载实现。
+ *
+ * electron-updater 在下载失败时会清空 pending 目录，自己不做续传；这里只在
+ * 实例上替换 `download`：feed 解析、差分下载、Windows 签名校验与 NSIS /
+ * Squirrel 安装流程仍由它负责，sha512 校验由续传模块按原语义完成。
+ */
+function enableResumableDownload(updater: {
+  httpExecutor?: UpdaterHttpExecutor | null;
+}): void {
+  const executor = updater?.httpExecutor;
+  if (!executor || typeof executor.download !== "function") {
+    logWarn("[update] electron-updater httpExecutor unavailable, using native download");
+    return;
+  }
+  if (executor.__kovaResumePatch) return;
+  // 老 Electron 没有 net.fetch 时保持原生下载，避免把更新链路弄断
+  if (typeof net?.fetch !== "function") {
+    logWarn("[update] net.fetch unavailable, resumable download disabled");
+    return;
+  }
+  const fallback = executor.download.bind(executor);
+  const cacheDir = join(appCacheDir(), RESUME_CACHE_DIR);
+  executor.__kovaResumePatch = true;
+  executor.download = async (url, destination, options) => {
+    try {
+      await downloadWithResume({
+        url: url.toString(),
+        destination,
+        cacheDir,
+        sha512: options?.sha512 ?? null,
+        sha2: options?.sha2 ?? null,
+        headers: options?.headers ?? null,
+        cancellationToken: options?.cancellationToken ?? null,
+        onProgress: options?.onProgress,
+        onResume: (transferred) => {
+          if (transferred > 0) resumingDownload = true;
+        },
+        fetchImpl: (input, init) => net.fetch(input, init),
+        log: (message) => logInfo(`[update] ${message}`),
+      });
+      return destination;
+    } catch (err) {
+      if (err instanceof DownloadError) throw err;
+      // 缓存目录/宿主 API 等意外问题：退回原生下载，保证升级仍可用
+      logWarn(`[update] resumable downloader unavailable, fallback: ${errorText(err)}`);
+      return fallback(url, destination, options);
+    }
+  };
+}
+
 /**
  * Windows / macOS 应用内升级：electron-updater。
  * latest.yml（Windows）与 latest-mac.yml（macOS）由 electron-builder 随包
@@ -375,12 +475,21 @@ async function installInAppUpdate(): Promise<null> {
     // 挂在 exports 上（ESM 具名导出识别不到）；宿主 bundle 本身是 CJS，直接
     // require 最稳，也避开 asar 内动态 import 的解析差异。
     const { autoUpdater } = require("electron-updater") as typeof import("electron-updater");
+    // 只替换实例上的下载实现；失败重试与进度文案仍由这里统一控制
+    enableResumableDownload(
+      autoUpdater as unknown as { httpExecutor?: UpdaterHttpExecutor | null },
+    );
+    // 重试等待期间沿用最后一次字节数，进度条不会因为重连被打回 0
+    let downloadDone = 0;
+    let downloadTotal = 0;
     const onProgress = (p: { transferred?: number; total?: number }) => {
+      downloadDone = Math.max(0, p.transferred ?? 0);
+      downloadTotal = Math.max(0, p.total ?? 0);
       emitProgress(
         "download",
-        Math.max(0, p.transferred ?? 0),
-        Math.max(0, p.total ?? 0),
-        "正在下载更新",
+        downloadDone,
+        downloadTotal,
+        resumingDownload ? "正在续传更新" : "正在下载更新",
       );
     };
     autoUpdater.autoDownload = false;
@@ -417,11 +526,65 @@ async function installInAppUpdate(): Promise<null> {
         return openDownloadPage(m, current);
       }
       emitProgress("download", 0, 0, "开始下载更新…");
-      try {
-        await autoUpdater.downloadUpdate(check.cancellationToken);
-      } catch (err) {
-        logWarn(`[update] download failed: ${errorText(err)}`);
-        throw new Error("更新包下载或校验失败，请重试或使用网页下载");
+      resumingDownload = false;
+      downloadDone = 0;
+      downloadTotal = 0;
+      let downloadFailure: unknown = null;
+      let checksumRetried = false;
+      for (let attempt = 1; attempt <= DOWNLOAD_ATTEMPTS; attempt++) {
+        resumingDownload = false;
+        try {
+          await autoUpdater.downloadUpdate(check.cancellationToken);
+          downloadFailure = null;
+          break;
+        } catch (err) {
+          downloadFailure = err;
+          const checksumMismatch =
+            err instanceof DownloadError && err.code === "ERR_CHECKSUM_MISMATCH";
+          // 校验失败时续传模块已经删掉分片；允许自动重下一次，连续不匹配
+          // 说明发布产物或链路有问题，继续重试只会重复消耗带宽
+          if (checksumMismatch) {
+            if (checksumRetried || attempt === DOWNLOAD_ATTEMPTS) break;
+            checksumRetried = true;
+            logWarn(`[update] checksum mismatch, retrying download once: ${errorText(err)}`);
+            emitProgress("download", 0, 0, "更新包校验失败，正在重新下载…");
+            await new Promise((resolve) => setTimeout(resolve, 1_000));
+            continue;
+          }
+          // 只有网络中断/服务器 5xx 这类可恢复错误才自动重试；签名失败、
+          // feed 缺文件等确定性错误重试只会再失败一次
+          if (!isRetryableDownloadError(err) || attempt === DOWNLOAD_ATTEMPTS) break;
+          const delay = DOWNLOAD_RETRY_DELAYS_MS[attempt - 1] ?? 30_000;
+          logWarn(
+            `[update] download attempt ${attempt}/${DOWNLOAD_ATTEMPTS} failed, resuming in ${delay}ms: ${errorText(err)}`,
+          );
+          resumingDownload = true;
+          emitProgress(
+            "download",
+            downloadDone,
+            downloadTotal,
+            `${Math.ceil(delay / 1_000)} 秒后自动续传…`,
+          );
+          await new Promise((resolve) => setTimeout(resolve, delay));
+        }
+      }
+      if (downloadFailure) {
+        logWarn(`[update] download failed: ${errorText(downloadFailure)}`);
+        const pct =
+          downloadTotal > 0 ? Math.floor((downloadDone / downloadTotal) * 100) : null;
+        // 只有网络类失败才保证分片还在；校验失败等错误会清掉分片，不能承诺续传
+        const kept =
+          isRetryableDownloadError(downloadFailure) && pct !== null && pct > 0
+            ? `（已下载 ${pct}%，重试会从断点继续）`
+            : "";
+        const checksumMismatch =
+          downloadFailure instanceof DownloadError &&
+          downloadFailure.code === "ERR_CHECKSUM_MISMATCH";
+        throw new Error(
+          checksumMismatch
+            ? "更新包完整性校验失败，请重试或使用网页下载"
+            : `更新包下载失败${kept}，请重试或使用网页下载`,
+        );
       }
       // Windows：NSIS 的 --updated 模式发现主进程仍存活时，约 1.3s 后会
       // taskkill；macOS：Squirrel 在应用退出后替换 bundle。两边都先立即收掉
