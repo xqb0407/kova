@@ -1,7 +1,7 @@
 # UPSTREAM — Kova modifications over the vendored pi source
 
-This package is vendored from earendil-works/pi `v1.9.0` at
-`1a6ac0bd5f435e21e35f1f9314ac24765664820d` (2026-12-09). This file tracks every local
+This package is vendored from earendil-works/pi `v1.10.0` at
+`23b38e60d3506a7fefc2b31db65e680f4d7a8350` (2026-12-11). This file tracks every local
 change so a re-vendor can replay them, and so they can be turned into upstream PRs.
 
 ## How to re-vendor a newer upstream version
@@ -14,7 +14,7 @@ change so a re-vendor can replay them, and so they can be turned into upstream P
 3. Re-extract `src/providers/data/` from the **matching-version npm tarball**
    (`dist/providers/data/`, including `.manifest.json`) after verifying its integrity.
    These JSONs are gitignored upstream and not in git. The current code and model data
-   both come from `1.9.0`; a checkout's HEAD can contain unreleased fixes with the same
+   both come from `1.10.0`; a checkout's HEAD can contain unreleased fixes with the same
    package version, so always pin the source commit explicitly.
 4. Compare the merged source against the target upstream tree and review every local
    difference, including changes not yet recorded below. Preserve the image capability
@@ -29,7 +29,7 @@ change so a re-vendor can replay them, and so they can be turned into upstream P
    ES2023 library declarations for upstream's `Array.findLast` (Bun supports it).
    Restart the app to load the rebuilt worker.
 
-## Kova changes (1.9.0 base)
+## Kova changes (1.10.0 base)
 
 ### packages/pi-ai
 
@@ -65,13 +65,13 @@ change so a re-vendor can replay them, and so they can be turned into upstream P
    labeled text placeholders using `MEDIA_OMITTED_NOTE`, only in provider requests.
    The provider-specific tool-result conversions use the same capability check.
 
-> The local changes span nine source files. Between the 1.8.0 and 1.9.0 vendor bases upstream
-> changed `retry.ts` / `types.ts` / `google-shared.ts` (Kova hunks re-applied on top), while
-> `src/utils/estimate.ts`, `src/api/anthropic-messages.ts`, `src/api/transform-messages.ts`,
-> `src/api/mistral-conversations.ts`, `src/api/openai-completions.ts` and
-> `src/api/openai-responses-shared.ts` are unchanged upstream and carried over verbatim.
-> Sidecar regression coverage includes `test/api/transform-images.test.ts`,
-> `test/api/malformed-content.test.ts`, and `test/agent/agent-errors.test.ts`.
+> The local changes span nine source files. Between the 1.9.0 and 1.10.0 vendor bases upstream
+> changed only `src/api/anthropic-messages.ts` (the `claudeCodeToolNames` change renames the
+> flag threaded through `convertMessages` and the tool-name mapping). Kova's two
+> malformed-block hunks in the same function were re-applied with a clean three-way merge; the
+> other eight files are unchanged upstream and carried over verbatim. Sidecar regression
+> coverage includes `test/api/transform-images.test.ts`, `test/api/malformed-content.test.ts`,
+> and `test/agent/agent-errors.test.ts`.
 
 ### packages/pi-agent-core
 
@@ -100,6 +100,27 @@ None yet.
   `configuration_update` (#12269), honors `maxTokens`, and reconnects at the 60-minute
   WebSocket limit (#12124); Mistral strict tools are opt-in (#12148); both providers
   expose `openai_input_transformations` diagnostics for replayed reasoning items
+
+## Upstream 1.10.0 notes
+
+- Added the `claudeCodeToolNames` option: with an Anthropic OAuth token, tools keep their
+  request names instead of Claude Code's (`read` instead of `Read`). Default stays renamed,
+  so Kova's behavior is unchanged. Exposable per provider (`anthropicProvider(settings?)`,
+  `anthropicMessagesApi(settings?)`) or per request; `AnthropicMessagesSettings` is exported.
+  **Kova deliberately does not wire it yet**: `credentialStore` persists API keys only and
+  there is no Anthropic OAuth login, so the option stays at the upstream default. Revisit
+  when Claude Pro/Max OAuth login (equivalent to `pi`'s `/login anthropic`) is implemented.
+- Added `gpt-6.3-astra` to the OpenAI and OpenAI Codex catalog entries; it rejects reasoning
+  effort `none`/`minimal`, so thinking `off` is unavailable. Model data carries it to the
+  same providers.
+- Fixed Qwen Token Plan thinking toggles: `off` is no longer clamped to `low`, and
+  toggle-only models are capped with `thinking_budget` instead of `reasoning_effort`.
+- Model data refreshed from the 1.10.0 npm tarball: 19 provider files updated, no provider
+  file added or removed, 33 models added and 41 removed. Radius now defaults to
+  `deepseek-v4.1-flash` (the `balanced`/`cheap`/`precise` virtual models retired); the
+  `gpt-6.3-astra` entries land in `openai`, `azure`, `openai-codex`, `opencode`,
+  `openrouter`, and `vercel-ai-gateway`.
+- `packages/agent` (pi-agent-core) has no source changes between 1.9.0 and 1.10.0.
 
 ## Upstream 1.9.0 notes
 
