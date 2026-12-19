@@ -1,5 +1,5 @@
 /**
- * PTC 的脚本内工具发现：接 pi-codemode 1.9 的 `discovery` 模块。
+ * PTC 的脚本内工具发现：接 pi-codemode 1.10 的 `discovery` 模块。
  *
  * 模型在 run_code 里写 `await api("...")` / `await api({ query })` 按名字或
  * 主题查工具签名，`searchTools` / `describeTool` / `describeNamespace` 保留给
@@ -13,6 +13,7 @@
 import {
   DISCOVERY_GLOBALS,
   discover,
+  namedNamespaces,
   type DiscoveryCatalog,
   type DiscoveryGlobal,
   type DiscoveryNamespace,
@@ -22,7 +23,7 @@ import { MCP_DIRECT_TOOL_PREFIX } from "../../mcp/tool-name";
 
 /**
  * 发现全局的说明与签名：沙箱注入与工具声明块共用这一份，避免两处漂移。
- * 签名按 pi-codemode 1.9 `discover()` 的参数/返回形状写。
+ * 签名按 pi-codemode 1.10 `discover()` 的参数/返回形状写。
  */
 const DISCOVERY_GLOBAL_META: Record<
   DiscoveryGlobal,
@@ -67,9 +68,19 @@ export function mcpToolNamespace(toolName: string): string | undefined {
   return `${MCP_DIRECT_TOOL_PREFIX}${rest.slice(0, separator)}`;
 }
 
-/** 由脚本可见的工具表建发现目录；没有直连 MCP 工具时命名空间为空。 */
+/** 发现目录只需要声明形状；pending 命名空间连上后补列的工具不需要可执行。 */
+export type DiscoveryToolLike = Pick<
+  CodemodeTool,
+  "name" | "description" | "inputSchema" | "outputSchema"
+>;
+
+/**
+ * 由脚本可见的工具表建发现目录；没有直连 MCP 工具时命名空间为空。
+ * `pendingNamespaces` 里的命名空间工具还没到齐，标成 connecting，查询时先等待。
+ */
 export function buildDiscoveryCatalog(
-  tools: readonly CodemodeTool[],
+  tools: readonly DiscoveryToolLike[],
+  pendingNamespaces: readonly string[] = [],
 ): DiscoveryCatalog {
   const namespaces = new Map<string, DiscoveryNamespace>();
   const catalogTools = tools.map((tool) => {
@@ -90,6 +101,16 @@ export function buildDiscoveryCatalog(
       namespace,
     };
   });
+  for (const name of pendingNamespaces) {
+    if (namespaces.has(name)) continue;
+    const server = name.slice(MCP_DIRECT_TOOL_PREFIX.length);
+    namespaces.set(name, {
+      name,
+      description: `Tools exposed directly by the "${server}" MCP server (still connecting).`,
+      aliases: [server],
+      pending: true,
+    });
+  }
   return { tools: catalogTools, namespaces: [...namespaces.values()] };
 }
 
@@ -100,17 +121,41 @@ export function buildDiscoveryCatalog(
  * `signature`/`description` 供 `renderDeclarations` 把它们声明进脚本可见
  * 的 API 清单，模型不用猜参数形状。
  */
+export interface PendingDiscoverySource {
+  /** 实时状态：仍 connecting 的命名空间 + 已连上命名空间补列的工具声明。 */
+  state(): { names: readonly string[]; tools: readonly DiscoveryToolLike[] };
+  /** 等这些命名空间握手；失败不抛出（discover 会把命名空间标回 connecting）。 */
+  waitFor(names: readonly string[], signal?: AbortSignal): Promise<void>;
+}
+
 export function createDiscoveryGlobals(
   tools: readonly CodemodeTool[],
+  pending?: PendingDiscoverySource,
 ): CodemodeTool[] {
   let catalog: DiscoveryCatalog | undefined;
+  const current = (): DiscoveryCatalog => {
+    if (!pending) {
+      catalog ??= buildDiscoveryCatalog(tools);
+      return catalog;
+    }
+    const state = pending.state();
+    return buildDiscoveryCatalog([...tools, ...state.tools], state.names);
+  };
   return DISCOVERY_GLOBALS.map((name) => ({
     name,
     ...DISCOVERY_GLOBAL_META[name],
     spread: true,
-    execute: (args) => {
-      catalog ??= buildDiscoveryCatalog(tools);
-      return discover(catalog, name, args as unknown[]);
+    execute: async (args, context) => {
+      const before = current();
+      if (pending) {
+        // 查询点名了 pending 命名空间：先等它（与上游一致，最多一分钟），
+        // 再按最新状态回答；跨命名空间搜索不等待，直接列出仍在 connecting 的。
+        const wanted = namedNamespaces(before, name, args as unknown[])
+          .filter((namespace) => namespace.pending === true)
+          .map((namespace) => namespace.name);
+        if (wanted.length > 0) await pending.waitFor(wanted, context?.signal);
+      }
+      return discover(current(), name, args as unknown[]);
     },
   }));
 }

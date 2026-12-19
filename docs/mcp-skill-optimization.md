@@ -171,3 +171,22 @@
   不切开代理对。
 
 验证：sidecar 194 个测试文件全绿、desktop 1480 用例全绿、双 typecheck 干净。
+
+## 11. PTC pending 命名空间（2026-12-19，pi-codemode 1.10）
+
+`run_code` 的工具表仍是执行开始时的快照（前缀缓存优先）：首次会话/重连且缓存为空的
+`expose: "direct"` 服务器不会为了"可能出现"的工具改工具表。接入 pi-codemode 1.10 的
+pending namespaces 后：
+
+- 这些服务器按 `mcp__<server>` 进入 `pendingNamespaces`；run_code 描述与发现目录会把
+  它们标成 connecting。
+- 脚本照常写 `tools.mcp__<server>__<tool>(args)`：桥等 `mcpManager.ensureConnected`
+  （一分钟上限 + abort），在服务器当前工具里按 codemode 的归一规则匹配名字，再走
+  `runToolCall`（模式门控、审批、子调用记录、预算）与既有的 MCP 审批/审计/输出防护。
+- `api("<server>")` / `describeNamespace` 等查询会先等点名的 pending 命名空间；
+  跨命名空间搜索不等待，直接列出仍在 connecting 的命名空间。
+- 服务器连上后不再出现在 pending 列表；下一次会话装配时按普通直连工具进入工具表。
+
+覆盖：`test/tools/ptc-pending.test.ts`、`test/tools/ptc-discovery.test.ts` 的 pending
+用例，以及 `test/mcp/mcp-tools.test.ts` 用 fake MCP server 跑的
+「未连接时列出 → 调用等待 → 归一名字解析 → 连上后转普通直连」集成用例。

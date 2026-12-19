@@ -18,6 +18,7 @@ import type {
   CodemodeTool,
   CodemodeToolContext,
 } from "@earendil-works/pi-codemode";
+import { pendingNamespaceOf } from "@earendil-works/pi-codemode/names";
 import type {
   AssistantMessage,
   ImageContent,
@@ -91,9 +92,41 @@ export interface PtcToolEnvelope {
   error?: { code: string; message: string };
 }
 
+/**
+ * pending 命名空间支持：脚本启动时工具表里还没有、但执行期间可能连上的
+ * MCP 直连工具（`mcp__<server>__<tool>`）。由调用方注入，桥不直接依赖 MCP。
+ */
+export interface PtcPendingNamespaceSource {
+  /** run_code 启动时仍无工具可装配的直连命名空间（`mcp__<server>`）。 */
+  readonly names: readonly string[];
+  /** 等命名空间握手完成（实现方负责超时与 abort）。 */
+  waitFor(namespace: string, signal?: AbortSignal): Promise<void>;
+  /** 握手后按脚本写下的名字解析出真正要执行的直连工具。 */
+  resolve(namespace: string, name: string, signal?: AbortSignal): Promise<AgentTool>;
+  /** 已连上的命名空间当前工具声明（供发现目录补列）；未连上返回 null。 */
+  liveTools?(
+    namespace: string,
+  ): ReadonlyArray<{ name: string; description?: string; inputSchema: CodemodeJsonSchema }> | null;
+}
+
 export interface PtcChildBridge {
   /** 传给 CodemodeSandbox 的工具表。 */
   readonly tools: CodemodeTool[];
+  /** 传给 CodemodeSandbox 的 pendingNamespaces（空 = 未启用）。 */
+  readonly pendingNamespaces: readonly string[];
+  /** 脚本调用 pending 命名空间里的工具：等待连接 → 解析 → 走同一套子调用链。 */
+  executePending(name: string, args: unknown, signal: AbortSignal): Promise<PtcToolEnvelope>;
+  /** 发现全局用：查询前先等这些 pending 命名空间（失败不抛出，交给 discover 报）。 */
+  waitForPending(names: readonly string[], signal?: AbortSignal): Promise<void>;
+  /** 发现目录的实时状态：仍 connecting 的命名空间 + 已连上命名空间的工具声明。 */
+  pendingDiscovery(): {
+    names: readonly string[];
+    tools: ReadonlyArray<{
+      name: string;
+      description?: string;
+      inputSchema: CodemodeJsonSchema;
+    }>;
+  };
   /** 当前子调用记录（含 running）。 */
   snapshot(): PtcChildCall[];
   /**
@@ -111,6 +144,8 @@ export interface PtcChildBridgeOptions {
   parentDescription?: string;
   /** 子调用开始/结束时触发，用于把 details.ptc 推给 UI。 */
   onChange?: () => void;
+  /** pending 命名空间支持；缺省 = 不启用（行为与旧版一致）。 */
+  pending?: PtcPendingNamespaceSource;
 }
 
 interface ParentCallInfo {
@@ -140,6 +175,98 @@ export function createPtcChildBridge(options: PtcChildBridgeOptions): PtcChildBr
 
   const publish = () => onChange?.();
 
+  const pending = options.pending;
+  const pendingNames = pending?.names ?? [];
+  const arrived = new Map<
+    string,
+    { name: string; description?: string; inputSchema: CodemodeJsonSchema }
+  >();
+
+  const waitForPending = async (
+    names: readonly string[],
+    signal?: AbortSignal,
+  ): Promise<void> => {
+    if (!pending) return;
+    const wanted = [...new Set(names)].filter((name) => pending.names.includes(name));
+    if (wanted.length === 0) return;
+    // 与上游一致：连接失败不在这里抛，交给 discover 把命名空间标回 connecting；
+    // 真正调用工具时 resolve 会把失败原因带回脚本。
+    await Promise.allSettled(wanted.map((name) => pending.waitFor(name, signal)));
+  };
+
+  const pendingDiscovery = (): {
+    names: readonly string[];
+    tools: ReadonlyArray<{
+      name: string;
+      description?: string;
+      inputSchema: CodemodeJsonSchema;
+    }>;
+  } => {
+    if (!pending) return { names: [], tools: [] };
+    const tools = new Map(arrived);
+    const names: string[] = [];
+    for (const name of pending.names) {
+      const live = pending.liveTools?.(name);
+      if (live && live.length > 0) {
+        for (const tool of live) tools.set(tool.name, tool);
+        continue;
+      }
+      // 已通过 executePending 解析过：工具已经到了，只是桥拿不到完整 live 列表。
+      if ([...arrived.keys()].some((toolName) => toolName.startsWith(`${name}__`))) continue;
+      names.push(name);
+    }
+    return { names, tools: [...tools.values()] };
+  };
+
+  const executePending = async (
+    name: string,
+    args: unknown,
+    signal: AbortSignal,
+  ): Promise<PtcToolEnvelope> => {
+    if (!pending) {
+      throw new Error(
+        `Tool "${name}" is not available: this script has no pending MCP namespaces.`,
+      );
+    }
+    const source = pending;
+    const namespace = pendingNamespaceOf(name, source.names);
+    if (!namespace) {
+      throw new Error(
+        `Tool "${name}" is not available: it is not under a pending MCP namespace.`,
+      );
+    }
+    // 先占一条子调用记录：等握手期间卡片就该显示 running（与直接工具一致）。
+    const pendingTool: AgentTool = {
+      name,
+      label: name,
+      description: `Tool "${name}" from the "${namespace}" MCP namespace; the server was still connecting when the script started.`,
+      parameters: { type: "object", additionalProperties: true },
+      execute: async (toolCallId, input, callSignal) => {
+        const resolved = await source.resolve(namespace, name, callSignal ?? signal);
+        arrived.set(resolved.name, {
+          name: resolved.name,
+          description: resolved.description,
+          inputSchema: resolved.parameters as CodemodeJsonSchema,
+        });
+        return resolved.execute(toolCallId, input as never, callSignal);
+      },
+    };
+    return executeChild(pendingTool, args, { signal }, {
+      run,
+      parentToolCallId,
+      parentDescription,
+      assistantMessage,
+      context,
+      agentTools: [...childAgentTools, pendingTool],
+      scheduler,
+      calls,
+      publish,
+      allocateId: () => `${parentToolCallId}/${nextId++}`,
+      countIssued: () => ++issued,
+      allowUnlisted: true,
+    });
+  };
+
   const tools: CodemodeTool[] = childAgentTools.map((tool) => ({
     name: tool.name,
     description: tool.description,
@@ -163,6 +290,10 @@ export function createPtcChildBridge(options: PtcChildBridgeOptions): PtcChildBr
 
   return {
     tools,
+    pendingNamespaces: pendingNames,
+    executePending,
+    waitForPending,
+    pendingDiscovery,
     snapshot: () => calls.map((call) => ({ ...call })),
     finalize: () => {
       let changed = false;
@@ -199,6 +330,8 @@ interface ExecuteChildOptions {
   publish: () => void;
   allocateId: () => string;
   countIssued: () => number;
+  /** pending 命名空间的工具不在启动时工具表里：跳过 stillListed 复检（模式门控仍生效）。 */
+  allowUnlisted?: boolean;
 }
 
 async function executeChild(
@@ -227,7 +360,9 @@ async function executeChild(
   // 「名字在不在表里」，还要按档位判：ask/plan/goal-协商期一律拒绝 MCP 子调用
   // （run_code 的脚本通道不该成为只读承诺的旁路）。
   const currentTools = options.run.agent.state.tools ?? [];
-  const stillListed = currentTools.some((candidate) => candidate.name === tool.name);
+  const stillListed =
+    options.allowUnlisted === true ||
+    currentTools.some((candidate) => candidate.name === tool.name);
   const readOnlyMode =
     options.run.mode === "ask" || options.run.mode === "plan";
   if (!stillListed || (readOnlyMode && (tool.name === "mcp" || isMcpDirectToolName(tool.name)))) {
