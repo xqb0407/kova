@@ -20,6 +20,9 @@ mock.module("electron", () => ({
     setName: () => {},
     setPath: () => {},
   },
+  // mock.module 是进程级全局的：先注册的壳会被后续测试文件继承，data.ts 的
+  // `import { shell }` 要求这里也补齐，否则整包测试后段会报 Export named 'shell'。
+  shell: { openPath: async () => "", openExternal: async () => {} },
   safeStorage: {
     isAsyncEncryptionAvailable: async () => true,
     encryptStringAsync: async (value: string) => {

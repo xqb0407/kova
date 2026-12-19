@@ -13,8 +13,16 @@ import { tmpdir } from "node:os";
 
 // data.ts 只在处理个别 kind 时摸 electron（shell/app）；这里给它一个空壳，
 // 免得 bun 解析到 electron 包的入口（只导出可执行文件路径，没有具名导出）。
+// mock.module 是进程级全局的：后续 uhp-server.test.ts 会 import main/paths 并调
+// app.setName，空壳必须补齐 paths.ts 用到的成员，否则整包测试按文件顺序跑时被污染。
 mock.module("electron", () => ({
-  app: { getPath: () => tmpdir() },
+  app: {
+    getPath: () => tmpdir(),
+    getAppPath: () => tmpdir(),
+    isPackaged: false,
+    setName: () => {},
+    setPath: () => {},
+  },
   shell: { openPath: async () => "", openExternal: async () => {} },
 }));
 
