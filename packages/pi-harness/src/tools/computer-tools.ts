@@ -90,9 +90,12 @@ export function buildComputerTools(
       name: "computer_windows",
       label: "Computer Windows",
       description:
-        "List the local windows this app is allowed to see and control (title + rootId). " +
-        "Use it when the task is about what is on the user's desktop or in another app — " +
-        "not for the page inside the built-in browser (use browser_* there). " +
+        "List the local windows this app is allowed to capture (title + rootId). " +
+        "Gate it hard: call it ONLY when the user explicitly asks you to look at, watch, or " +
+        'operate a window of another desktop app ("看一下我的 XX 窗口", "帮我在 XX 里点…"). ' +
+        "Never proactively, and never just because the task mentions an app, a file in one, or " +
+        "the desktop — if the request can be done with read / shell / browser_*, do it there " +
+        "instead; this is screen capture and the user sees the panel open. " +
         "Follow up with computer_observe to look at one window; act with computer_act only " +
         "if the user asked for it, because acting moves their real pointer.",
       parameters: obj({}),
@@ -106,12 +109,14 @@ export function buildComputerTools(
       name: "computer_observe",
       label: "Computer Observe",
       description:
-        "Look at one local window: capture a single frame and (when the user allowed image " +
-        "sharing) return it as an image you can see. The result tells you the frame pixel " +
-        "size — coordinates for computer_act are in exactly that pixel space. " +
-        "This is a snapshot, not a live stream; capture again after the window changes. " +
-        "If the result says the picture was not sent, the user has image sharing off: do not " +
-        "guess what the window shows.",
+        "Look at one local window (screen capture; the capture panel opens on screen): " +
+        "capture a single frame and (when the user allowed image sharing) return it as an " +
+        "image you can see. Only use it as a follow-up to that same explicit user request — " +
+        "do not chain it from computer_windows out of curiosity or \"to understand the " +
+        "desktop\". The result tells you the frame pixel size — coordinates for computer_act " +
+        "are in exactly that pixel space. This is a snapshot, not a live stream; capture again " +
+        "after the window changes. If the result says the picture was not sent, the user has " +
+        "image sharing off: do not guess what the window shows.",
       parameters: obj({
         rootId: str({
           description: "Window id from computer_windows, e.g. \"window:131234:0\"",
@@ -141,11 +146,12 @@ export function buildComputerTools(
       description:
         "Perform input actions on a local window: click at a point, type text, press keys, " +
         "scroll. Coordinates are pixels in the frame returned by computer_observe — pass the " +
-        "same frameWidth/frameHeight you got there. The user's pointer moves and the window " +
-        "is brought to the front, so only do this when the user asked you to act; every call " +
-        "is shown to them and written to the audit log. After acting, observe again to verify " +
-        "— a delivery receipt is not proof the UI changed. Prefer one action per call unless " +
-        "no observation is needed in between.",
+        "same frameWidth/frameHeight you got there. This moves the user's real pointer and " +
+        "brings the window to the front, so reserve it for requests where the user explicitly " +
+        "asked you to operate that app — never to explore or demonstrate; every call is shown " +
+        "to them and written to the audit log. After acting, observe again to verify — a " +
+        "delivery receipt is not proof the UI changed. Prefer one action per call unless no " +
+        "observation is needed in between.",
       parameters: obj({
         rootId: str({ description: "Window id from computer_windows / computer_observe" }),
         actions: arr(

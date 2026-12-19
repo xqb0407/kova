@@ -1014,6 +1014,19 @@ html[data-wallpaper] [data-chat-card] {
   }
 }
 
+/* 投屏启动画面（BIOS/POST）的方块光标：硬闪烁（steps 心智，不淡入淡出）。
+   只用于 computer-view 的开机过场；消费侧带 motion-reduce:animate-none */
+@keyframes boot-cursor {
+  0%,
+  49% {
+    opacity: 1;
+  }
+  50%,
+  100% {
+    opacity: 0;
+  }
+}
+
 @media (prefers-reduced-motion: no-preference) {
   .aui-tool-group-root[data-live="true"] .aui-tool-row,
   .aui-tool-group-root[data-live="true"] .aui-reasoning-root {

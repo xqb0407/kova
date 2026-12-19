@@ -35,7 +35,6 @@ import { currentTurnOf } from "../sessions/registry";
 import { checkpointCapture, checkpointPrepare } from "../checkpoint/store";
 import { buildBrowserTools } from "./browser-tools";
 import { buildComputerTools } from "./computer-tools";
-import { getComputerConfig } from "./computer-config";
 import { buildScreenshotTool } from "./screenshot-tool";
 import { buildImageGenTool } from "./imagegen-tool";
 import { buildSeeImageTool } from "./see-image-tool";
@@ -56,6 +55,7 @@ import { buildKnowledgeTools } from "./knowledge-tools";
 import { buildSkillUseTool, type SkillLoadedCallback } from "../skills/skill-use-tool";
 import { skillsSnapshot } from "../skills/skills";
 import { browserToolsAllowed } from "./browser-skill";
+import { computerToolsAllowed } from "./computer-skill";
 // 设计主题加载工具：注册受 designThemeToolRegistered() 控制（设计模式 UI 下线期间
 // 不注册）。提示词与管理工具文案读同一开关，避免要求模型调用不存在的工具。
 import {
@@ -847,6 +847,14 @@ export function buildTools(
     threadId,
     snapshot: skillSnapshot,
   });
+  // 电脑控制工具同款技能门控（computer-use）：它读的是用户的真实桌面、
+  // act 还会移动光标，常驻工具表会让模型"动不动就触发"——先 use_skill 再给工具。
+  const computerAllowed = computerToolsAllowed({
+    cwd,
+    externalDirs: externalPaths,
+    threadId,
+    snapshot: skillSnapshot,
+  });
   const tools: AgentTool[] = [
     hostTool("bash", cwd, threadId,
       BASH_TOOL_DESCRIPTION,
@@ -990,13 +998,11 @@ export function buildTools(
     // 走正规投影链路上屏（image-parts.ts 闸门 + 前端 data-image 渲染）；
     // 隐私硬要求，未显式开启时不注册；模型看不了图时也不注册（见 imagesReadable）。
     ...(getBrowserConfig().screenShot && imagesReadable ? [buildScreenshotTool(cwd)] : []),
-    // 电脑控制（computer_windows/observe/act）：总开关关闭时整组不进工具表——
-    // 它读的是用户的真实桌面、act 还会移动光标，默认关是硬要求（见 computer-config.ts）。
-    // act 还会在 modes.ts 的审批表里逐次确认，这里是"能不能出现"的门。
+    // 电脑控制（computer_windows/observe/act）：总开关是硬门，其上再受内置
+    // computer-use 技能门控（生效未加载不下发；技能缺失/禁用回退旧行为，
+    // 见 computer-skill.ts）。act 还会在 modes.ts 的审批表里逐次确认。
     // imagesReadable 传下去：模型读不了图时 observe 降级成纯文本，别塞 image 块。
-    ...(getComputerConfig().enabled
-      ? buildComputerTools(threadId, { imagesReadable })
-      : []),
+    ...(computerAllowed ? buildComputerTools(threadId, { imagesReadable }) : []),
     // 文生图（OpenAI 兼容 images 协议，见 imagegen-tool.ts）：开关关闭时不注册；
     // 开启但缺模型时保留工具，execute 内给出配置提示。
     ...(getImageGenConfig().enabled

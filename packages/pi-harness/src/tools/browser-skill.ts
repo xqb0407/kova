@@ -25,7 +25,7 @@ export const BROWSER_TOOL_MARKER = "browser_navigate";
 type SkillEntry = SkillsSnapshot["entries"][number];
 
 /** 系统层同名技能很多是用户手工创建的；只认 seed 写入的 managed 标记。 */
-function hasBuiltinMarker(entry: SkillEntry): boolean {
+export function hasBuiltinSkillMarker(entry: SkillEntry): boolean {
   try {
     return existsSync(join(dirname(entry.path), BUILTIN_SKILL_MARKER));
   } catch {
@@ -33,21 +33,32 @@ function hasBuiltinMarker(entry: SkillEntry): boolean {
   }
 }
 
-/** 找到生效的内置 control-browser 系统技能条目（启用、未被遮蔽、带 managed 标记）。 */
-export function findControlBrowserSkillEntry(
+/**
+ * 按名字找「生效的内置系统技能」条目（启用、未被遮蔽、带 managed 标记）。
+ * browser / computer 两套工具门控共用；名字不同、规则相同。
+ */
+export function findBuiltinSkillEntry(
   snapshot: SkillsSnapshot,
+  name: string,
 ): SkillEntry | null {
   return (
     snapshot.entries.find(
       (entry) =>
         entry.scope === "system" &&
-        entry.name === CONTROL_BROWSER_SKILL &&
+        entry.name === name &&
         entry.enabled &&
         !entry.shadowed &&
         !entry.disableModelInvocation &&
-        hasBuiltinMarker(entry),
+        hasBuiltinSkillMarker(entry),
     ) ?? null
   );
+}
+
+/** 找到生效的内置 control-browser 系统技能条目（启用、未被遮蔽、带 managed 标记）。 */
+export function findControlBrowserSkillEntry(
+  snapshot: SkillsSnapshot,
+): SkillEntry | null {
+  return findBuiltinSkillEntry(snapshot, CONTROL_BROWSER_SKILL);
 }
 
 /** 内置 control-browser 技能是否处于“生效”状态（启用、未被遮蔽、由本应用 seed）。 */
@@ -78,12 +89,9 @@ export function browserToolsAllowed(input: {
   snapshot?: SkillsSnapshot;
 }): boolean {
   if (!getBrowserConfig().enabled) return false;
-  const snapshot =
-    input.snapshot ?? skillsSnapshot(input.cwd, input.externalDirs);
+  const snapshot = input.snapshot ?? skillsSnapshot(input.cwd, input.externalDirs);
   // 没有内置门控技能：保持旧行为（兼容未 seed / 用户禁用 / 同名遮蔽）。
-  const entry = findControlBrowserSkillEntry(
-    input.snapshot ?? skillsSnapshot(input.cwd, input.externalDirs),
-  );
+  const entry = findControlBrowserSkillEntry(snapshot);
   if (!entry) return true;
   return controlBrowserSkillLoaded(input.threadId, entry.path);
 }

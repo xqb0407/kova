@@ -362,13 +362,22 @@ macOS 侧脚本尚未编译验证（当前机器无 macOS 环境），M3 前需�
 | `apps/electron/main/computer/audit.ts` | `computer-audit.jsonl`（只存元数据，typeText 只记字符数；2MB 轮转） |
 | `packages/pi-harness/src/tools/computer-config.ts` | 开关镜像（同一行 kv），`set_computer` 写入 |
 | `packages/pi-harness/src/tools/computer-tools.ts` | `computer_windows` / `computer_observe` / `computer_act` 三工具 |
+| `packages/pi-harness/src/tools/computer-skill.ts` | 触发门：内置 `computer-use` 技能生效且已 `use_skill` 才放行工具（回退规则同 browser-skill.ts） |
+| `packages/pi-harness/builtin-skills/computer-use/SKILL.md` | 技能源：何时用/不用、前置开关、坐标契约、安全边界（构建进 builtin.generated.ts 随应用打包） |
 | `apps/desktop/lib/settings/computer-use-config.ts` | 设置页镜像（get/set_computer） |
 
-门控与授权（三道，缺一不可）：
+门控与授权（四道，缺一不可）：
 
 1. 总开关 `enabled` —— 关掉时 `computer_*` 不进工具表、`cu_*` 全部拒绝；
-2. 前台档 `foreground` —— `computer_act` 专用；没开就回 `foreground-required`；
-3. 发图 `observeImage` —— 关掉时 `computer_observe` 只回标题/尺寸，画面进不了上下文；
+2. 内置技能 `computer-use` —— 总开关其上的**触发门**（与 browser_* 的
+   `control-browser` 同款机制，见 `src/tools/computer-skill.ts`）：技能生效但
+   本线程还没 `use_skill` 加载时，`computer_*` 不进工具表——模型没有常驻
+   诱发面，"任务提到某个应用"不会再变成投屏；只有用户明确要求看/操作窗口、
+   模型主动加载技能后工具才出现。技能缺失/被禁用/被同名工作区技能遮蔽时
+   回退旧行为（总开关开着工具就常驻，兼容未 seed 的环境）。子代理工具面按
+   定义白名单从 baseTools 挑选，不会经委派链意外拿到 `computer_*`；
+3. 前台档 `foreground` —— `computer_act` 专用；没开就回 `foreground-required`；
+4. 发图 `observeImage` —— 关掉时 `computer_observe` 只回标题/尺寸，画面进不了上下文；
    即便打开，模型读不了图（`imagesReadable=false`）时工具结果仍降级成纯文本。
 
 审批：`computer_act` 进了 `APPROVAL_REQUIRED_TOOLS`（`packages/pi-harness/src/agent/modes.ts`），
