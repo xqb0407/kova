@@ -18,6 +18,7 @@ import {
   pendingThreadSelection,
   usePendingThreadSelection,
 } from "@/lib/thread-list/pending-selection";
+import { sessionDropTarget, canStartSessionDrag } from "@/lib/thread-list/session-drop";
 import {
   AuiIf,
   ThreadListItemPrimitive,
@@ -1161,6 +1162,7 @@ const ThreadListItemGroupsInner: FC<{
   openDirs?: Set<string>;
   onOpenDirsChange?: (next: Set<string>) => void;
 }> = ({ searchQuery = "", registerItem, openDirs, onOpenDirsChange }) => {
+  const aui = useAui();
   const {
     threadIds,
     filteredIndices,
@@ -1170,6 +1172,74 @@ const ThreadListItemGroupsInner: FC<{
     projectGroups,
   } = useThreadListGroups(searchQuery);
   const query = searchQuery.trim();
+
+  // 拖拽移动到项目：控制器挂在列表层，置顶 / 任务 / 项目三个分区的行都能
+  // 作为拖拽源；落点统一是项目组头（data-project-drop）。之前只挂在项目区，
+  // 任务区的「全局对话」（无 cwd）行拿不到控制器，恰好是最需要拖进工作区的一群。
+  // 落组先弹确认框，确认后走与「移动到项目…」对话框同一条链路——换绑 cwd、
+  // 刷新列表，当前打开的会话同步工作目录胶囊；目标组由 pi:session-moved
+  // 事件自动展开
+  const [pendingDrop, setPendingDrop] = useState<{
+    sessionId: string;
+    title: string;
+    targetCwd: string;
+    targetProjectId?: string;
+  } | null>(null);
+  const [movingDrop, setMovingDrop] = useState(false);
+  const moveByDrop = async (
+    sessionId: string,
+    targetCwd: string,
+    targetProjectId?: string,
+  ) => {
+    try {
+      const result = await moveSessionToDirectory(
+        sessionId,
+        targetCwd,
+        targetProjectId,
+      );
+      if (result.kind === "same-dir") return;
+      // await 期间用户可能已切走：以**结算时**的当前会话决定胶囊跟随——
+      // 渲染期捕获的 mainThreadId 是唤起瞬间值，切走后会把旧会话的 cwd
+      // 套给新当前会话
+      if (
+        piSessionIdForThread(aui.threads.getState().mainThreadId) === sessionId
+      )
+        setWorkspace(result.cwd, "session", piSessionProjectIdMap.get(sessionId) ?? null);
+      try {
+        await aui.threads.reload();
+      } catch (err) {
+        // 移动已经生效；列表刷新失败由 sessions_changed 兜底，不报成移动失败
+        console.error("threads.reload after move failed:", err);
+      }
+      toast.add({
+        title: `已移动到「${projectLabelFor(result.cwd)}」`,
+        type: "success",
+      });
+    } catch (err) {
+      toast.add({
+        title: "移动失败",
+        description: err instanceof Error ? err.message : String(err),
+        type: "error",
+      });
+    }
+  };
+  const dragApi = useSessionDragController(
+    (sessionId, targetCwd, title, targetProjectId) => {
+      setPendingDrop({ sessionId, title, targetCwd, targetProjectId });
+    },
+  );
+  const confirmDrop = () => {
+    if (!pendingDrop || movingDrop) return;
+    setMovingDrop(true);
+    void moveByDrop(
+      pendingDrop.sessionId,
+      pendingDrop.targetCwd,
+      pendingDrop.targetProjectId,
+    ).finally(() => {
+      setMovingDrop(false);
+      setPendingDrop(null);
+    });
+  };
 
   // 任务区分页：默认渲染最近 10 条，尾部的「查看更多」每点一次放出一页。
   // 不做滚动自动加载——会话多时侧栏会变成无限流，想定位旧会话反而更难；
@@ -1286,6 +1356,8 @@ const ThreadListItemGroupsInner: FC<{
   const pinnedCount = mergedPinnedIndices.length + pinnedProjectGroups.length;
 
   return (
+    // 三分区的行共用同一拖拽控制器：任务区（全局对话）也能拖到项目组头
+    <SessionDragContext.Provider value={dragApi}>
     <>
       {/* 置顶分区：任务置顶、项目会话置顶与项目置顶合并，独立灰底卡片展示；
           平铺会话注册进 fluid hover 槽位，置顶项目用项目卡（自带嵌套作用域） */}
@@ -1429,6 +1501,32 @@ const ThreadListItemGroupsInner: FC<{
       {/* 拖拽悬浮牌：全局挂一份（项目区与置顶项目卡共用同一拖拽 store） */}
       <SessionDragGhost />
     </>
+    {/* 拖拽落组的二次确认：松手不直接移动，确认后才换绑（防误拖） */}
+    <AlertDialog
+      open={pendingDrop != null}
+      onOpenChange={(open) => {
+        if (!open) setPendingDrop(null);
+      }}
+    >
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>移动会话到项目？</AlertDialogTitle>
+          <AlertDialogDescription>
+            {pendingDrop &&
+              `将把「${
+                pendingDrop.title || "新对话"
+              }」移动到项目「${pathBasename(pendingDrop.targetCwd)}」。会话 ID 与历史保持不变；历史消息中的绝对路径与旧检查点仍指向原项目。`}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel size="default">取消</AlertDialogCancel>
+          <AlertDialogAction size="default" disabled={movingDrop} onClick={confirmDrop}>
+            {movingDrop ? "移动中…" : "移动"}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+    </SessionDragContext.Provider>
   );
 };
 
@@ -1924,79 +2022,17 @@ const ProjectGroupsSection: FC<{
     }
   };
 
-  // 拖拽落组：先弹确认框，确认后走与「移动到项目…」对话框同一条链路——
-  // 换绑 cwd、刷新列表，当前打开的会话同步工作目录胶囊；目标组由
-  // pi:session-moved 事件自动展开
-  const [pendingDrop, setPendingDrop] = useState<{
-    sessionId: string;
-    title: string;
-    targetCwd: string;
-    targetProjectId?: string;
-  } | null>(null);
-  const [movingDrop, setMovingDrop] = useState(false);
-  const moveByDrop = async (
-    sessionId: string,
-    targetCwd: string,
-    targetProjectId?: string,
-  ) => {
-    try {
-      const result = await moveSessionToDirectory(
-        sessionId,
-        targetCwd,
-        targetProjectId,
-      );
-      if (result.kind === "same-dir") return;
-      // await 期间用户可能已切走：以**结算时**的当前会话决定胶囊跟随——
-      // 渲染期捕获的 mainThreadId 是唤起瞬间值，切走后会把旧会话的 cwd
-      // 套给新当前会话
-      if (
-        piSessionIdForThread(aui.threads.getState().mainThreadId) === sessionId
-      )
-        setWorkspace(result.cwd, "session", piSessionProjectIdMap.get(sessionId) ?? null);
-      try {
-        await aui.threads.reload();
-      } catch (err) {
-        // 移动已经生效；列表刷新失败由 sessions_changed 兜底，不报成移动失败
-        console.error("threads.reload after move failed:", err);
-      }
-      toast.add({
-        title: `已移动到「${projectLabelFor(result.cwd)}」`,
-        type: "success",
-      });
-    } catch (err) {
-      toast.add({
-        title: "移动失败",
-        description: err instanceof Error ? err.message : String(err),
-        type: "error",
-      });
-    }
-  };
-  const dragApi = useSessionDragController(
-    (sessionId, targetCwd, title, targetProjectId) => {
-      setPendingDrop({ sessionId, title, targetCwd, targetProjectId });
-    },
-  );
+  // 拖拽状态：控制器与落组确认框在列表层（ThreadListItemGroupsInner），
+  // 这里只订阅全局拖拽 store 画组头高亮
   const dragOverCwd = useSessionDragOverCwd();
   const dragOverProjectId = useSessionDragOverProjectId();
-  const confirmDrop = () => {
-    if (!pendingDrop || movingDrop) return;
-    setMovingDrop(true);
-    void moveByDrop(
-      pendingDrop.sessionId,
-      pendingDrop.targetCwd,
-      pendingDrop.targetProjectId,
-    ).finally(() => {
-      setMovingDrop(false);
-      setPendingDrop(null);
-    });
-  };
 
   // 渲染序即注册序：组头与其子行连续跟上（置顶的项目会话在分区分组层的
   // 置顶卡里，不在这里渲染）
   let nextSlot = 0;
 
   return (
-    <SessionDragContext.Provider value={dragApi}>
+    <>
     <FluidHoverScope>
       {projectGroups.map((group) => {
         // 组内行数超过上限时默认截断 5 条，尾部「查看更多」每点放出 5 条，
@@ -2024,6 +2060,8 @@ const ProjectGroupsSection: FC<{
         const hasUnread = group.indices.some((i) =>
           unreadIds.has(threadIds[i]),
         );
+        // 拖拽落点：远程组头与空 cwd 兜底组不接收（判定见 lib/thread-list/session-drop）
+        const dropTarget = sessionDropTarget(group);
         return (
           <Collapsible
             key={group.key}
@@ -2046,12 +2084,13 @@ const ProjectGroupsSection: FC<{
                       title={group.cwd}
                       // 拖拽落点：会话行拖到组头松开即移动到该项目
                       //（命中检测 elementFromPoint + closest，见 session-drag.tsx）
-                      data-project-drop={group.cwd}
-                      data-project-drop-id={group.projectId}
+                      data-project-drop={dropTarget?.cwd}
+                      data-project-drop-id={dropTarget?.projectId}
                       data-drag-over={
-                        dragOverCwd === group.cwd &&
-                        (group.projectId
-                          ? dragOverProjectId === group.projectId
+                        dropTarget &&
+                        dragOverCwd === dropTarget.cwd &&
+                        (dropTarget.projectId
+                          ? dragOverProjectId === dropTarget.projectId
                           : dragOverProjectId == null)
                           ? "true"
                           : undefined
@@ -2061,7 +2100,11 @@ const ProjectGroupsSection: FC<{
                       className={cn(
                         "h-8 justify-start gap-2 px-2.5 text-sm font-normal hover:bg-transparent dark:hover:bg-transparent group-hover/proj:pe-14 aria-expanded:bg-transparent active:not-aria-[haspopup]:translate-y-0",
                         // 拖拽悬停高亮：属性选择器特异性高于 hover:bg-transparent
-                        "data-[drag-over=true]:bg-accent data-[drag-over=true]:ring-2 data-[drag-over=true]:ring-primary/50",
+                        // 用内收 outline 而非 ring：组头是满宽贴着分区
+                        // CollapsibleContent 的 overflow-hidden 边缘，ring 画在
+                        // 盒子外，左右两侧会被裁掉；负偏移把描边画进行内，
+                        // 上下左右都完整。outline-solid 显式盖掉基线的 outline-none
+                        "data-[drag-over=true]:bg-accent data-[drag-over=true]:outline-2 data-[drag-over=true]:outline-solid data-[drag-over=true]:-outline-offset-2 data-[drag-over=true]:outline-primary/60",
                       )}
                     >
                       {/* file-tree 同款箭头：开合时弹簧旋转 90° */}
@@ -2304,32 +2347,7 @@ const ProjectGroupsSection: FC<{
         if (group) void removeFromSidebar(group);
       }}
     />
-    {/* 拖拽落组的二次确认：松手不直接移动，确认后才换绑（防误拖） */}
-    <AlertDialog
-      open={pendingDrop != null}
-      onOpenChange={(open) => {
-        if (!open) setPendingDrop(null);
-      }}
-    >
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>移动会话到项目？</AlertDialogTitle>
-          <AlertDialogDescription>
-            {pendingDrop &&
-              `将把「${
-                pendingDrop.title || "新对话"
-              }」移动到项目「${pathBasename(pendingDrop.targetCwd)}」。会话 ID 与历史保持不变；历史消息中的绝对路径与旧检查点仍指向原项目。`}
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel size="default">取消</AlertDialogCancel>
-          <AlertDialogAction size="default" disabled={movingDrop} onClick={confirmDrop}>
-            {movingDrop ? "移动中…" : "移动"}
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
-    </SessionDragContext.Provider>
+    </>
   );
 };
 
@@ -2440,6 +2458,7 @@ export const ThreadListItem: FC = () => {
     onAskDelete: () => setDeleteOpen(true),
     running: showRunning,
     hasPending: pendingKind != null,
+    worktreeId,
   });
   // 右键落点（虚拟锚点）：null = 菜单关闭。批量模式与草稿行不唤起
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null);
@@ -2454,11 +2473,22 @@ export const ThreadListItem: FC = () => {
   const inPinnedSection = useContext(PinnedRowContext);
   // 任务区行：缩进让出行首状态槽（ps-2.5），行首模式图标保留
   const taskIndented = useContext(IndentedRowContext);
-  // 拖拽移动到项目：仅项目 tab 提供控制器（任务 tab 无可见落点，不可拖）；
-  // 与「移动到项目…」菜单项同口径，桌面端专属
+  // 拖拽移动到项目：控制器挂在列表层（三分区行共用）；与「移动到项目…」
+  // 菜单项同口径，桌面端专属
   const dragApi = useContext(SessionDragContext);
   const dragged = useIsSessionDragged(remoteId);
   const desktop = isDesktop();
+  // 拖拽源门控：桌面、非批量、已落盘、未运行、无挂起、非 worktree
+  //（判定见 lib/thread-list/session-drop 的 canStartSessionDrag）
+  const canDrag = canStartSessionDrag({
+    hasController: dragApi != null,
+    desktop,
+    batchActive,
+    sessionId: remoteId,
+    running: showRunning,
+    hasPendingInteraction: pendingKind != null,
+    worktreeId,
+  });
 
   const confirmDelete = async () => {
     if (deleting) return;
@@ -2486,15 +2516,14 @@ export const ThreadListItem: FC = () => {
       // hover 反馈由列表容器的 FluidHoverHighlight 负责，行不再自画
       // hover:bg-muted；focus/open/active 底色保留（盖在高亮之上）；
       // data-pending：乐观选中（点击到 store 追平之间的即时高亮）
-      // 拖拽源：按下即登记（位移过阈值才真正进入拖拽），运行中/挂起/批量
-      // 模式不进入拖拽，行保持原点击行为
+      // 拖拽源：门控见 canStartSessionDrag（桌面、非批量、已落盘、未运行、
+      // 无挂起、非 worktree）；位移过阈值才真正进入拖拽，行保持原点击行为
       onPointerDown={
-        dragApi && desktop && remoteId && !batchActive
+        canDrag && dragApi && remoteId
           ? (event) =>
               dragApi.onRowPointerDown(event, {
                 sessionId: remoteId,
                 title: title || "新对话",
-                blocked: showRunning || pendingKind != null,
               })
           : undefined
       }
@@ -2899,6 +2928,7 @@ const useThreadRowMenu = ({
   onAskDelete,
   running,
   hasPending,
+  worktreeId,
 }: {
   onRename: () => void;
   onAskDelete: () => void;
@@ -2906,6 +2936,8 @@ const useThreadRowMenu = ({
   running: boolean;
   /** 有挂起的审批/问题：移动会把按旧目录审阅的操作带到新目录，先结算 */
   hasPending: boolean;
+  /** worktree 会话：后端拒绝换目录（resolve.ts setSessionCwd），移动项禁用 */
+  worktreeId?: string;
 }): { items: ThreadRowMenuItem[]; isNew: boolean } => {
   const t = useT();
   const aui = useAui();
@@ -3006,7 +3038,7 @@ const useThreadRowMenu = ({
    * 运行中/有挂起交互时菜单项直接置灰——见 items 里的 disabled 与 label。
    */
   const askMove = () => {
-    if (!remoteId || running || hasPending) return;
+    if (!remoteId || running || hasPending || worktreeId) return;
     openMoveSessionDialog(remoteId);
   };
 
@@ -3014,7 +3046,9 @@ const useThreadRowMenu = ({
     ? "运行中"
     : hasPending
       ? "先处理挂起"
-      : null;
+      : worktreeId
+        ? "Worktree 会话"
+        : null;
 
   const desktop = isDesktop();
 
