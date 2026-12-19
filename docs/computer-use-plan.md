@@ -314,8 +314,11 @@ macOS 侧脚本尚未编译验证（当前机器无 macOS 环境），M3 前需�
 
 1. **帧源不是 helper**：主路径是**渲染端直采**——`cu_frame_start` 只做门控并返回授权，
    渲染端用 `getUserMedia({ video: { mandatory: { chromeMediaSource: "desktop",
-   chromeMediaSourceId } } })` 拿原生桌面流，`<video>` 直接播放（WGC/DXGI 视频管线，
-   接近原生清晰度、CPU 很低，`maxFrameRate` 流畅 15 / 清晰 30）。
+   chromeMediaSourceId } } })` 拿原生桌面流（WGC/DXGI 视频管线，`maxFrameRate`
+   流畅 15 / 清晰 30），解码到隐藏 `<video>` 后统一画到面板 `<canvas>`：canvas
+   位图按**设备像素**设（`apps/desktop/lib/computer/stage-layout.ts`：fit 缩进
+   面板可用设备像素、actual 按 `srcPx / dpr` 折算 CSS 尺寸），避免高 DPI 下
+   `<video>` 被 CSS 缩放或「原始大小」被放大 2× 发糊。
    直采失败（老内核/权限/平台限制）才回退主进程 `desktopCapturer` 抓 JPEG 帧：
    它每 tick 抓一遍所有顶层窗口（不支持单窗），默认 `3fps / quality 72`，
    抓帧尺寸按面板物理像素宽的 2× 超采样取 `1280–1920`，并按单帧耗时自适应降频（上限 2s/帧）。
@@ -330,8 +333,10 @@ macOS 侧脚本尚未编译验证（当前机器无 macOS 环境），M3 前需�
    `cu_act` / `cu_observe` 属 M2，未注册。
 6. **不向模型发图**：harness 侧没有任何 `computer_*` 工具入口，帧只到渲染层面板。
 
-面板控件（M1）：窗口下拉/刷新/筛选、流畅·清晰切换、暂停·继续、停止、全部中止、
-适应面板 / 原始大小、坐标显示。
+面板控件（M1）：窗口搜索（面板内选择器，↑↓/回车/中文输入法）+ 窗口下拉、刷新、
+流畅·清晰切换、暂停·继续、停止、全部中止、适应面板 / 原始大小、坐标显示。
+总开关关闭时「电脑」入口整个隐藏（空态卡片 / + 菜单），已打开的电脑标签
+随配置水合后自动关闭（同 Git 标签的自动关闭口径，未水合前不动以免误关）。
 
 **性能约束（M1 实测反馈后补）**：`document.hidden`（窗口最小化/切走）时自动停流，
 回到前台重建；回退路径的 canvas 2D 上下文缓存复用；窗口清单在主进程缓存 1s
