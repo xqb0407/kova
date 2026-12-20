@@ -12,16 +12,15 @@
  * 版式（对齐插件市场的卡片网格）：整页滚动 + 居中定宽内容区 + 搜索/批量/新建
  * 工具行 + 按来源分区的卡片网格（生态兼容 / 工作区级 / 系统级）。三个来源同屏
  * 呈现，不再用页签把其中两类藏起来；每张卡 = 首字母色块 + 名称/来源徽标/描述 +
- * 底部路径与行内操作 + Switch。技能常几十个，搜索仍是第一交互；批量既有全局
- * 「全部技能」，每个分区标题右侧也有只作用于本区的「批量」。
+ * 底部路径与行内操作 + Switch。技能常几十个，搜索仍是第一交互；批量作用于
+ * 当前页签搜索后的全部可见条目。
  * 嵌入管理页（插件/专家/技能 → 管理）时页面身份在管理页页头，这里不再重复大标题。
  */
-import { useEffect, useMemo, useState, type FC, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type FC, type ReactNode } from "react";
 import dynamic from "next/dynamic";
 import {
   CheckIcon,
   ChevronDownIcon,
-  ChevronRightIcon,
   EyeIcon,
   FolderGit2Icon,
   PencilIcon,
@@ -36,6 +35,7 @@ import { cn } from "@/lib/utils";
 import { Segmented } from "@/components/custom-ui/segmented";
 import { ProjectScopeMenu } from "@/components/settings/components/project-scope-menu";
 import { LetterAvatar } from "@/components/custom-ui/letter-avatar";
+import { DiagnosticsBanner } from "./diagnostics-banner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -78,34 +78,34 @@ import {
   type SkillEntry,
 } from "@/lib/skills/skills";
 import { t, useT } from "@/lib/i18n";
+import { reorderSkillKeys } from "@/lib/skills/skill-order";
 
 /** 与 sidecar MAX_SKILL_BYTES 对齐（128 KB） */
 const MAX_SKILL_BYTES = 128 * 1024;
 
-/** 分区折叠状态：按分区标题持久化（本机 UI 偏好，不写技能文件） */
-const SECTION_OPEN_KEY = "kova.skills.sections-open";
+/**
+ * 手动排序偏好（本机 UI 偏好，不写技能文件）：数组是"排过序"的 key 序列，
+ * 前面的排前面；不在数组里的技能按名称跟在后面。只影响设置页显示——模型
+ * 读的技能目录顺序由 sidecar 决定，与这里无关。
+ */
+const SKILL_ORDER_KEY = "kova.skills.order";
 
-function readSectionOpen(title: string): boolean {
-  if (typeof window === "undefined") return true;
+function readSkillOrder(): string[] {
+  if (typeof window === "undefined") return [];
   try {
-    const raw = window.localStorage.getItem(SECTION_OPEN_KEY);
-    if (!raw) return true;
-    const map = JSON.parse(raw) as Record<string, boolean>;
-    return map[title] !== false;
+    const raw = window.localStorage.getItem(SKILL_ORDER_KEY);
+    const list = raw ? (JSON.parse(raw) as unknown) : [];
+    return Array.isArray(list) ? list.filter((k): k is string => typeof k === "string") : [];
   } catch {
-    return true;
+    return [];
   }
 }
 
-function persistSectionOpen(title: string, open: boolean): void {
-  if (typeof window === "undefined") return;
+function writeSkillOrder(order: string[]): void {
   try {
-    const raw = window.localStorage.getItem(SECTION_OPEN_KEY);
-    const map = raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
-    map[title] = open;
-    window.localStorage.setItem(SECTION_OPEN_KEY, JSON.stringify(map));
+    window.localStorage.setItem(SKILL_ORDER_KEY, JSON.stringify(order));
   } catch {
-    // 隐私模式/配额满：折叠偏好不可用就不记忆
+    // 隐私模式/配额满：排序不可用就不记忆
   }
 }
 
@@ -128,6 +128,18 @@ const MarkdownText = dynamic(
 );
 
 const SCOPE_LABEL = SKILL_SCOPE_LABEL_KEY;
+
+/** 作用域页签 → 标题/说明的词典键（字面量，键位守卫测试要求） */
+const TAB_LABEL: Record<"compat" | "workspace" | "system", string> = {
+  compat: "settings.skills.sectionCompat",
+  workspace: "settings.skills.sectionWorkspace",
+  system: "settings.skills.sectionSystem",
+};
+const TAB_HINT: Record<"compat" | "workspace" | "system", string> = {
+  compat: "settings.skills.sectionCompatHint",
+  workspace: "settings.skills.sectionWorkspaceHint",
+  system: "settings.skills.sectionSystemHint",
+};
 
 /** 生态兼容区的来源徽标（同一区里混排用户层与工作区层） */
 const COMPAT_TAG: Partial<Record<SkillEntry["scope"], string>> = {
@@ -274,12 +286,6 @@ const SkillEditorDialog: FC<{
   );
   const rawBytes = byteLength(raw);
   const byteCount = isImport ? rawBytes : docBytes;
-  const headerName =
-    target.mode === "edit"
-      ? target.entry.name
-      : isImport
-        ? fallbackName.trim() || t("settings.skills.importFallback")
-        : form.name.trim() || t("settings.skills.newFallback");
 
   const setField = <K extends keyof FormDraft>(key: K, value: FormDraft[K]) =>
     setForm((f) => ({ ...f, [key]: value }));
@@ -310,11 +316,8 @@ const SkillEditorDialog: FC<{
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="flex h-[calc(100dvh-6rem)] max-h-[860px] w-full flex-col gap-0 overflow-hidden p-0 sm:max-w-4xl">
-        {/* 页头：与预览弹窗同款（图标 + 标题 + 保存位置），正文滚动时保持可见 */}
-        <div className="flex shrink-0 items-start gap-4 px-6 py-5 pr-14">
-          <div className="size-12 shrink-0 overflow-hidden rounded-2xl">
-            <LetterAvatar name={headerName} className="text-xl" />
-          </div>
+        {/* 页头：标题 + 保存位置，无图标（对齐 MCP 编辑弹窗），正文滚动时保持可见 */}
+        <div className="flex shrink-0 items-start px-6 py-5 pr-14">
           <div className="min-w-0 flex-1">
             <DialogTitle className="truncate text-md font-semibold tracking-tight">
               {target.mode === "create"
@@ -517,11 +520,8 @@ const SkillViewDialog: FC<{
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="flex h-[calc(100dvh-6rem)] max-h-[860px] w-full flex-col gap-0 overflow-hidden p-0 sm:max-w-5xl">
         <div className="flex min-h-0 flex-1 flex-col gap-4 p-6">
-          {/* 头部：首字母色块 + 名称 + 来源/路径（关闭键由 DialogContent 提供） */}
-          <div className="flex items-start gap-4 pr-8">
-            <div className="size-12 shrink-0 overflow-hidden rounded-2xl">
-              <LetterAvatar name={entry.name} className="text-xl" />
-            </div>
+          {/* 头部：名称 + 来源/路径，无图标（关闭键由 DialogContent 提供） */}
+          <div className="flex items-start pr-8">
             <div className="min-w-0 flex-1">
               <DialogTitle className="truncate text-xl font-semibold tracking-tight">
                 {skillDisplayName(entry)}
@@ -804,113 +804,6 @@ const SkillCard: FC<{
 // 分区容器
 // ---------------------------------------------------------------------------
 
-const SkillSection: FC<{
-  title: string;
-  count: number;
-  hint?: string;
-  actions?: ReactNode;
-  children: ReactNode;
-}> = ({ title, count, hint, actions, children }) => {
-  const t = useT();
-  const [open, setOpen] = useState(() => readSectionOpen(title));
-  const toggle = () =>
-    setOpen((v) => {
-      persistSectionOpen(title, !v);
-      return !v;
-    });
-  return (
-    <section className="flex flex-col gap-2">
-      {/* Codex 风格分区头：小字号标题 + 计数 + 灰色说明，整行可折叠 */}
-      <div className="flex items-center gap-2 px-1">
-        <button
-          type="button"
-          onClick={toggle}
-          aria-expanded={open}
-          title={
-            open
-              ? t("settings.skills.collapseSection", { title })
-              : t("settings.skills.expandSection", { title })
-          }
-          className="hover:text-foreground flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
-        >
-          <span className="text-muted-foreground grid size-4 shrink-0 place-items-center">
-            {open ? (
-              <ChevronDownIcon className="size-3.5" />
-            ) : (
-              <ChevronRightIcon className="size-3.5" />
-            )}
-          </span>
-          <span role="heading" aria-level={2} className="text-ui leading-5 font-semibold">
-            {title}
-          </span>
-          <span className="text-muted-foreground text-xs leading-5 tabular-nums">{count}</span>
-          {hint && (
-            <span className="text-muted-foreground hidden min-w-0 truncate text-xs leading-5 sm:inline">
-              · {hint}
-            </span>
-          )}
-        </button>
-        {actions && <div className="flex shrink-0 items-center gap-1">{actions}</div>}
-      </div>
-      {open && children}
-    </section>
-  );
-};
-
-/** 分区批量：只对当前分区（且经过搜索筛选）的条目生效，不碰其他来源 */
-const SectionBatchMenu: FC<{
-  label: string;
-  entries: SkillEntry[];
-  cwd: string | null;
-}> = ({ label, entries, cwd }) => {
-  const t = useT();
-  const [busy, setBusy] = useState(false);
-  const enabledCount = entries.filter((e) => e.enabled).length;
-  const disabledCount = entries.length - enabledCount;
-  const apply = (enabled: boolean) => {
-    if (busy || entries.length === 0) return;
-    setBusy(true);
-    void setSkillsEnabled(
-      entries.map((e) => ({ scope: e.scope, name: e.name })),
-      enabled,
-      cwd,
-    )
-      .catch(() => {})
-      .finally(() => setBusy(false));
-  };
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger
-        render={
-          <Button
-            variant="ghost"
-            size="sm"
-            className="text-muted-foreground h-7 shrink-0 gap-1 px-2 text-ui leading-5"
-            disabled={busy || entries.length === 0}
-            title={t("settings.skills.sectionBatchTitle", { label })}
-          />
-        }
-      >
-        {busy ? t("settings.skills.processing") : t("settings.skills.batch")}
-        <ChevronDownIcon className="size-3 opacity-60" />
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="min-w-44">
-        <div className="text-muted-foreground px-2 py-1.5 text-ui leading-5 font-normal">
-          {t("settings.skills.sectionCount", { label, count: entries.length })}
-        </div>
-        <DropdownMenuItem onClick={() => apply(false)} disabled={enabledCount === 0}>
-          <ToggleLeftIcon className="size-4" />
-          {t("settings.skills.disableAll", { count: enabledCount })}
-        </DropdownMenuItem>
-        <DropdownMenuItem onClick={() => apply(true)} disabled={disabledCount === 0}>
-          <ToggleRightIcon className="size-4" />
-          {t("settings.skills.enableAll", { count: disabledCount })}
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-};
-
 // ---------------------------------------------------------------------------
 // 页面
 // ---------------------------------------------------------------------------
@@ -930,6 +823,18 @@ export const SkillsSettings: FC<{ embedded?: boolean }> = ({ embedded = false })
   const snap = useSkills(viewingCwd);
   const [query, setQuery] = useState("");
   const [refreshing, setRefreshing] = useState(false);
+  // 手动排序（拖拽）：localStorage 里的 key 序列，排过序的排前面
+  const [skillOrder, setSkillOrder] = useState<string[]>(() => readSkillOrder());
+  // 键盘排序后的读屏播报（id 递增保证同一张卡连续上移也能重新播报）
+  const [reorderAnnouncement, setReorderAnnouncement] = useState({ text: "", id: 0 });
+  useEffect(() => {
+    // 多窗口/多实例时另一处改了排序，storage 事件同步过来
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === SKILL_ORDER_KEY) setSkillOrder(readSkillOrder());
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
   const [editor, setEditor] = useState<{ open: boolean; target: EditorTarget | null }>({
     open: false,
     target: null,
@@ -946,7 +851,8 @@ export const SkillsSettings: FC<{ embedded?: boolean }> = ({ embedded = false })
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [batchBusy, setBatchBusy] = useState(false);
 
-  /** 按来源分区 + 搜索过滤（一次遍历；各分区内部按名称稳定排序） */
+  /** 按来源分区 + 搜索过滤（一次遍历）；组内先按手动排序（排过的在前、
+   *  按存下的先后），没排过的按名称稳定排序 */
   const groups = useMemo(() => {
     const q = query.trim().toLowerCase();
     const matches = (e: SkillEntry) =>
@@ -956,22 +862,49 @@ export const SkillsSettings: FC<{ embedded?: boolean }> = ({ embedded = false })
         .some((v) => String(v).toLowerCase().includes(q));
     const byName = (a: SkillEntry, b: SkillEntry) =>
       a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+    const orderIndex = new Map(skillOrder.map((key, i) => [key, i]));
     const pick = (...scopes: SkillEntry["scope"][]) =>
-      snap.skills.filter((e) => scopes.includes(e.scope) && matches(e)).sort(byName);
+      snap.skills
+        .filter((e) => scopes.includes(e.scope) && matches(e))
+        .sort((a, b) => {
+          const ia = orderIndex.get(skillEntryKey(a)) ?? Number.MAX_SAFE_INTEGER;
+          const ib = orderIndex.get(skillEntryKey(b)) ?? Number.MAX_SAFE_INTEGER;
+          if (ia !== ib) return ia - ib;
+          return byName(a, b);
+        });
     return {
       system: pick("system"),
       workspace: pick("workspace"),
       compat: pick("compat", "compat-workspace"),
-      // 外部目录层（多目录项目的附加目录）在本页没有对应分区：不进 visible，
-      // 否则批量开关会把不可见的 scope 一起提交，命中 sidecar 的 scope 校验
-      all: snap.skills.filter((e) => e.scope !== "external" && matches(e)),
     };
-  }, [snap.skills, query]);
+  }, [snap.skills, query, skillOrder]);
 
   const hasQuery = query.trim().length > 0;
-  const visible = groups.all;
+  // 作用域页签（对齐 MCP/子智能体页）：生态兼容 / 工作区 / 系统级，一次只看一组。
+  // 未手动选择时落到第一个非空页签——元数据就绪前先按 compat 渲染，加载完自动
+  // 切到有内容的组，避免打开技能页先看到一片空态。
+  const [scopeTabChoice, setScopeTabChoice] = useState<
+    "compat" | "workspace" | "system" | null
+  >(null);
+  const defaultScopeTab =
+    groups.compat.length > 0
+      ? "compat"
+      : groups.system.length > 0
+        ? "system"
+        : "workspace";
+  const scopeTab = scopeTabChoice ?? defaultScopeTab;
+  const visible = groups[scopeTab];
+  // 搜索无结果时提示其他页签的命中数（点一下直接切过去），避免「搜不到」
+  // 其实只是搜错了页签
+  const otherMatches = useMemo(() => {
+    if (!hasQuery) return [];
+    return (["compat", "workspace", "system"] as const)
+      .filter((tab) => tab !== scopeTab)
+      .map((tab) => ({ tab, count: groups[tab].length }))
+      .filter(({ count }) => count > 0);
+  }, [hasQuery, groups, scopeTab]);
   const enabledCount = snap.skills.filter((e) => e.enabled).length;
-  // 批量快捷的计数口径 = 当前搜索筛选后的可见列表（所见即所得）
+  // 批量快捷的计数口径 = 当前页签搜索筛选后的可见列表（所见即所得）
   const enabledVisible = visible.filter((e) => e.enabled).length;
   const disabledVisible = visible.length - enabledVisible;
 
@@ -1024,21 +957,118 @@ export const SkillsSettings: FC<{ embedded?: boolean }> = ({ embedded = false })
   const openImport = (scope: "system" | "workspace") =>
     setEditor({ open: true, target: { mode: "import", scope } });
 
+  // 拖拽排序：拖动卡片放到另一张卡上，按落点在前半/后半插到目标前/后。
+  // HTML5 DnD 原生实现：click 与 drag 天然区分（未过阈值不触发 drag），
+  // 卡内的开关/按钮/预览点击不受影响。
+  const dragKey = useRef<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<string | null>(null);
+  const applyReorder = (
+    draggedKey: string,
+    targetKey: string,
+    before: boolean,
+    tabEntries: SkillEntry[],
+  ) => {
+    const next = reorderSkillKeys({
+      order: skillOrder,
+      tabKeys: tabEntries.map(skillEntryKey),
+      draggedKey,
+      targetKey,
+      before,
+      liveKeys: new Set(snap.skills.map(skillEntryKey)),
+    });
+    if (!next) return;
+    writeSkillOrder(next);
+    setSkillOrder(next);
+  };
+
+  /** 键盘排序：Alt+↑/↓ 在当前可见列表里移动一位（搜索时也是所见即所得） */
+  const moveByKeyboard = (entry: SkillEntry, delta: -1 | 1) => {
+    const key = skillEntryKey(entry);
+    const at = visible.findIndex((item) => skillEntryKey(item) === key);
+    const target = visible[at + delta];
+    if (at < 0 || !target) return;
+    // 排序底仍用完整页签清单，避免把搜索隐藏的条目挤乱
+    applyReorder(key, skillEntryKey(target), delta < 0, groups[scopeTab]);
+    setReorderAnnouncement((prev) => ({
+      text: t(
+        delta < 0 ? "settings.skills.reorderMovedUp" : "settings.skills.reorderMovedDown",
+        { name: skillDisplayName(entry) },
+      ),
+      id: prev.id + 1,
+    }));
+  };
+
   /** 每张卡片同一套开关/查看/编辑/删除回调 */
   const renderCards = (entries: SkillEntry[]) => (
     <div className="grid grid-cols-[repeat(auto-fill,minmax(340px,1fr))] gap-x-6 gap-y-2">
-      {entries.map((entry) => (
-        <SkillCard
-          key={skillEntryKey(entry)}
-          entry={entry}
-          confirmingDelete={confirmDelete === skillEntryKey(entry)}
-          onToggle={(enabled) => toggle(entry, enabled)}
-          onView={() => setViewingKey(skillEntryKey(entry))}
-          onEdit={() => setEditor({ open: true, target: { mode: "edit", entry } })}
-          onDelete={() => setConfirmDelete(skillEntryKey(entry))}
-          onConfirmDelete={() => remove(entry)}
-        />
-      ))}
+      {entries.map((entry) => {
+        const key = skillEntryKey(entry);
+        return (
+          <div
+            key={key}
+            draggable
+            onKeyDown={(e) => {
+              // Alt+↑/↓：键盘替代拖拽（焦点在卡内任意按钮/开关上都能触发）
+              if (!e.altKey) return;
+              if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+              e.preventDefault();
+              e.stopPropagation();
+              moveByKeyboard(entry, e.key === "ArrowUp" ? -1 : 1);
+            }}
+            onDragStart={(e) => {
+              dragKey.current = key;
+              e.dataTransfer.effectAllowed = "move";
+              // 必须写入数据：否则部分 Chromium 场景会退化成"拖文本选择"，
+              // 把整页内容快照成拖拽残影（实报：卡片/工具栏整套重影）
+              e.dataTransfer.setData("text/plain", key);
+              // 显式限定残影为当前卡片：滚动容器里默认快照可能取到整层内容
+              e.dataTransfer.setDragImage(e.currentTarget, 24, 24);
+            }}
+            onDragOver={(e) => {
+              if (dragKey.current === null) return;
+              e.preventDefault();
+              e.dataTransfer.dropEffect = "move";
+              setDropTarget(key);
+            }}
+            onDragLeave={() => setDropTarget((t) => (t === key ? null : t))}
+            onDrop={(e) => {
+              e.preventDefault();
+              const rect = e.currentTarget.getBoundingClientRect();
+              applyReorder(
+                dragKey.current ?? "",
+                key,
+                e.clientX < rect.left + rect.width / 2,
+                // 用页签的完整清单（不受搜索过滤影响）做排序底，避免搜索状态下
+                // 拖动把隐藏条目挤到预期之外的位置
+                groups[scopeTab],
+              );
+              dragKey.current = null;
+              setDropTarget(null);
+            }}
+            onDragEnd={() => {
+              dragKey.current = null;
+              setDropTarget(null);
+            }}
+            className={cn(
+              // select-none：卡内文字不可选中，避免按下拖拽变成"拖选文本"，
+              // 把整页文字都卷进拖拽残影
+              "rounded-xl transition-shadow select-none",
+              // 落点指示：悬停目标卡亮一圈（内描边，避免被滚动容器裁切）
+              dropTarget === key && dragKey.current !== key && "ring-2 ring-ring/40 ring-inset",
+            )}
+          >
+            <SkillCard
+              entry={entry}
+              confirmingDelete={confirmDelete === key}
+              onToggle={(enabled) => toggle(entry, enabled)}
+              onView={() => setViewingKey(key)}
+              onEdit={() => setEditor({ open: true, target: { mode: "edit", entry } })}
+              onDelete={() => setConfirmDelete(key)}
+              onConfirmDelete={() => remove(entry)}
+            />
+          </div>
+        );
+      })}
     </div>
   );
 
@@ -1078,8 +1108,34 @@ export const SkillsSettings: FC<{ embedded?: boolean }> = ({ embedded = false })
         )}
 
         <section className="flex flex-col gap-5">
-          {/* 工具行：左侧计数，右侧搜索 + 批量/刷新/新建（参考图：搜索贴右） */}
+          {/* 工具行：作用域页签（对齐 MCP/子智能体页）+ 计数 + 诊断，右侧搜索/批量/刷新/新建 */}
           <div className="flex flex-wrap items-center gap-3">
+            <Segmented
+              value={scopeTab}
+              onChange={setScopeTabChoice}
+              options={[
+                { value: "compat", label: t("settings.skills.sectionCompat") },
+                { value: "workspace", label: t("settings.skills.sectionWorkspace") },
+                { value: "system", label: t("settings.skills.sectionSystem") },
+              ]}
+            />
+            {scopeTab === "workspace" && (
+              <ProjectScopeMenu
+                value={viewingCwd}
+                selectedProjectId={viewingProjectId}
+                following={!overrideCwd}
+                onChange={(dir, projectId) => {
+                  const following =
+                    dir === workspace && projectId === workspaceProjectId;
+                  setOverrideCwd(following ? null : dir);
+                  setOverrideProjectId(following ? null : projectId);
+                }}
+                onFollowCurrent={() => {
+                  setOverrideCwd(null);
+                  setOverrideProjectId(null);
+                }}
+              />
+            )}
             <span className="text-muted-foreground text-ui leading-relaxed">
               {visible.length > 0
                 ? t("settings.skills.visibleEnabled", {
@@ -1088,6 +1144,15 @@ export const SkillsSettings: FC<{ embedded?: boolean }> = ({ embedded = false })
                   })
                 : t("settings.skills.visibleCount", { count: visible.length })}
             </span>
+            {/* 加载诊断：工具行里的一枚小胶囊，点开 Popover 看明细（非致命，不与清单争版面） */}
+            <DiagnosticsBanner
+              label={t("settings.skills.diagnostics")}
+              hint={t("settings.skills.diagnosticsHint")}
+              items={snap.diagnostics.map((d, i) => {
+                const { message, path } = splitDiagnostic(d);
+                return { key: `${i}:${d}`, message, path };
+              })}
+            />
             <div className="ml-auto flex items-center gap-2">
               {/* ring-inset：这一行是滚动容器的第一个子项（嵌入模式 px-0 py-0，
                   见上面容器），Input 默认的焦点环画在盒子外侧 1px，上边那条正好
@@ -1166,154 +1231,63 @@ export const SkillsSettings: FC<{ embedded?: boolean }> = ({ embedded = false })
             </div>
           </div>
 
+          {/* 页签说明：原分区标题下的 hint，页签化后放到工具行下方 */}
+          <p className="text-muted-foreground px-1 text-xs leading-5">
+            {t(TAB_HINT[scopeTab])}
+          </p>
+
+          {/* 键盘排序的读屏播报：同一张卡连续移动也能重新播报 */}
+          <span className="sr-only" aria-live="polite" key={reorderAnnouncement.id}>
+            {reorderAnnouncement.text}
+          </span>
+
           {snap.error ? (
             <div className="text-muted-foreground rounded-2xl border border-dashed px-4 py-6 text-sm">
               {t("settings.skills.loadFailed", { error: snap.error })}
             </div>
+          ) : visible.length > 0 ? (
+            renderCards(visible)
           ) : (
-            <>
-              {hasQuery && visible.length === 0 && (
-                <EmptyState
-                  illustration={<SkillsEmptyArt className="w-36" />}
-                  title={t("settings.skills.noMatch", { query: query.trim() })}
-                  className="py-10"
-                />
+            <div className="flex flex-col gap-2">
+              {emptyCard(
+                hasQuery
+                  ? t("settings.skills.noMatch", { query: query.trim() })
+                  : scopeTab === "compat"
+                    ? viewingCwd
+                      ? t("settings.skills.compatEmptyWithCwd")
+                      : t("settings.skills.compatEmptyNoCwd")
+                    : scopeTab === "workspace"
+                      ? viewingCwd
+                        ? t("settings.skills.workspaceEmpty")
+                        : t("settings.skills.workspaceEmptyNoCwd")
+                      : t("settings.skills.systemEmpty"),
               )}
-
-              {/* 生态兼容：用户层恒可见，工作区层跟随所选工作区 */}
-              {(!hasQuery || groups.compat.length > 0) && (
-                <SkillSection
-                  title={t("settings.skills.sectionCompat")}
-                  count={groups.compat.length}
-                  hint={t("settings.skills.sectionCompatHint")}
-                  actions={
-                    <SectionBatchMenu
-                      label={t("settings.skills.sectionCompat")}
-                      entries={groups.compat}
-                      cwd={viewingCwd}
-                    />
-                  }
-                >
-                  {groups.compat.length > 0
-                    ? renderCards(groups.compat)
-                    : emptyCard(
-                        viewingCwd
-                          ? t("settings.skills.compatEmptyWithCwd")
-                          : t("settings.skills.compatEmptyNoCwd"),
-                      )}
-                </SkillSection>
-              )}
-
-              {/* 工作区级：目录选择器常驻分区标题右侧；未选工作区也能直接挑最近目录或浏览 */}
-              {(!hasQuery || groups.workspace.length > 0) && (
-                <SkillSection
-                  title={t("settings.skills.sectionWorkspace")}
-                  count={groups.workspace.length}
-                  hint={t("settings.skills.sectionWorkspaceHint")}
-                  actions={
-                    <>
-                      <ProjectScopeMenu
-                        value={viewingCwd}
-                        selectedProjectId={viewingProjectId}
-                        following={!overrideCwd}
-                        onChange={(dir, projectId) => {
-                          const following =
-                            dir === workspace &&
-                            projectId === workspaceProjectId;
-                          setOverrideCwd(following ? null : dir);
-                          setOverrideProjectId(following ? null : projectId);
-                        }}
-                        onFollowCurrent={() => {
-                          setOverrideCwd(null);
-                          setOverrideProjectId(null);
-                        }}
-                      />
-                      <SectionBatchMenu
-                        label={t("settings.skills.sectionWorkspace")}
-                        entries={groups.workspace}
-                        cwd={viewingCwd}
-                      />
-                    </>
-                  }
-                >
-                  {groups.workspace.length > 0
-                    ? renderCards(groups.workspace)
-                    : emptyCard(
-                        viewingCwd
-                          ? t("settings.skills.workspaceEmpty")
-                          : t("settings.skills.workspaceEmptyNoCwd"),
-                      )}
-                </SkillSection>
-              )}
-
-              {/* 系统级：应用数据目录，所有工作区可用 */}
-              {(!hasQuery || groups.system.length > 0) && (
-                <SkillSection
-                  title={t("settings.skills.sectionSystem")}
-                  count={groups.system.length}
-                  hint={t("settings.skills.sectionSystemHint")}
-                  actions={
-                    <SectionBatchMenu
-                      label={t("settings.skills.sectionSystem")}
-                      entries={groups.system}
-                      cwd={viewingCwd}
-                    />
-                  }
-                >
-                  {groups.system.length > 0
-                    ? renderCards(groups.system)
-                    : emptyCard(t("settings.skills.systemEmpty"))}
-                </SkillSection>
-              )}
-
-              {/* 规则脚注：遮蔽顺序与只读语义（有内容时才占位置） */}
-              {snap.skills.length > 0 && (
-                <p className="text-muted-foreground px-1 text-xs leading-5">
-                  {t("settings.skills.shadowHint")}
+              {/* 搜不到时提示其他页签的命中，点一下直接切过去 */}
+              {otherMatches.length > 0 && (
+                <p className="text-muted-foreground flex flex-wrap items-center gap-x-2 gap-y-1 px-1 text-xs leading-5">
+                  {t("settings.skills.otherTabMatches")}
+                  {otherMatches.map(({ tab, count }) => (
+                    <button
+                      key={tab}
+                      type="button"
+                      onClick={() => setScopeTabChoice(tab)}
+                      className="text-foreground underline-offset-2 hover:underline"
+                    >
+                      {t(TAB_LABEL[tab])} {count}
+                    </button>
+                  ))}
                 </p>
               )}
-            </>
+            </div>
           )}
 
-          {/* 加载诊断：琥珀色告警面板，折叠放置，不与清单争视觉（坏文件警告不致命） */}
-          {snap.diagnostics.length > 0 && (
-            <details className="group border-amber-500/20 bg-amber-500/5 overflow-hidden rounded-xl border text-ui leading-5">
-              <summary className="hover:bg-amber-500/10 flex cursor-pointer list-none items-center gap-2 px-3.5 py-2.5 transition-colors [&::-webkit-details-marker]:hidden">
-                <TriangleAlertIcon className="size-4 shrink-0 text-amber-600 dark:text-amber-400" />
-                <span className="text-foreground font-medium">{t("settings.skills.diagnostics")}</span>
-                <Badge
-                  variant="secondary"
-                  className="bg-amber-500/10 text-amber-700 dark:text-amber-300 px-1.5 py-0 text-3xs font-medium"
-                >
-                  {snap.diagnostics.length}
-                </Badge>
-                <span className="text-muted-foreground hidden text-ui leading-5 sm:inline">
-                  {t("settings.skills.diagnosticsHint")}
-                </span>
-                <ChevronRightIcon className="text-muted-foreground ml-auto size-3.5 shrink-0 transition-transform group-open:rotate-90" />
-              </summary>
-              <ul className="border-amber-500/15 flex flex-col gap-1.5 border-t px-3.5 py-3">
-                {snap.diagnostics.map((d) => {
-                  const { message, path } = splitDiagnostic(d);
-                  return (
-                    <li
-                      key={d}
-                      className="bg-background/70 border-amber-500/10 flex min-w-0 items-start gap-2 rounded-lg border px-3 py-2"
-                    >
-                      <span className="mt-1.5 size-1 shrink-0 rounded-full bg-amber-500/70" />
-                      <span className="min-w-0">
-                        <span className="block text-ui leading-5 break-all">{message}</span>
-                        {path && (
-                          <span className="text-muted-foreground mt-0.5 block font-mono text-3xs leading-4 break-all">
-                            {path}
-                          </span>
-                        )}
-                      </span>
-                    </li>
-                  );
-                })}
-              </ul>
-            </details>
+          {/* 规则脚注：遮蔽顺序与只读语义 + 排序提示（有内容时才占位置） */}
+          {snap.skills.length > 0 && (
+            <p className="text-muted-foreground px-1 text-xs leading-5">
+              {t("settings.skills.shadowHint")}
+              {" · "}
+              {t("settings.skills.reorderHint")}
+            </p>
           )}
         </section>
       </div>
