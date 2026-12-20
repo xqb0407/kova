@@ -47,6 +47,8 @@ export type PanelTabType =
   | "explorer"
   /** 子智能体运行过程：消息里 Task 委派行唤起（不进 + 菜单,只能从行进入） */
   | "subagent"
+  /** Agent 团队：队长会话的团队盘面（成员/任务/验收合并状态；+ 菜单与 /team 命令） */
+  | "team"
   /** Agent 循环视图（trace_query 按迭代切）：header「更多」唤起（不进 + 菜单），sessionId 绑定 sidecar 会话 */
   | "loop"
   /** UI 插件面板：已装启用插件的面板贡献（agent open_plugin_panel 工具 / + 菜单 / 产物卡唤起） */
@@ -148,6 +150,7 @@ const VALID_TYPES = new Set<PanelTabType>([
   "image",
   "explorer",
   "subagent",
+  "team",
   "loop",
   "plugin",
   "side-chat",

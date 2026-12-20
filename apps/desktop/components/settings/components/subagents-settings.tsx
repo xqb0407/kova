@@ -56,10 +56,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import {
-  pathBasename,
-  useWorkspaceProjectId,
-} from "@/lib/workspace/workspace-store";
+import { useWorkspaceProjectId } from "@/lib/workspace/workspace-store";
 import { useProjectWorkspaceDir } from "@/lib/pi/pi-projects";
 import {
   deleteSubagent,
@@ -77,6 +74,8 @@ import {
 } from "./subagent-editor-page";
 import { useT } from "@/lib/i18n";
 import { ProjectScopeMenu } from "@/components/settings/components/project-scope-menu";
+import { Segmented } from "@/components/custom-ui/segmented";
+import { DiagnosticsBanner } from "./diagnostics-banner";
 
 // ---------------------------------------------------------------------------
 // 行内模型控件
@@ -202,7 +201,7 @@ const SubagentRow: FC<{
   return (
     <div className="group bg-background border-border/50 hover:bg-muted/40 flex flex-col rounded-xl border transition-colors">
       <div className="relative flex items-start gap-3.5 px-3 py-3">
-        {/* 头像即选择器入口：没设头像时回落名称散列色块 + Bot 图标（内置条目也能彼此区分） */}
+        {/* 头像即选择器入口：没设头像时显示按名称派生的 Aora 角色（内置条目也能彼此区分） */}
         <SubagentAvatarPicker
           name={entry.name}
           avatar={entry.avatar}
@@ -379,6 +378,10 @@ export const SubagentsSettings: FC<{
     [snap.agents],
   );
 
+  // 作用域页签（对齐 MCP 页）：内置 / 系统级 / 工作区，一次只看一组
+  const [scopeTab, setScopeTab] = useState<keyof typeof groups>("builtin");
+  const visibleAgents = groups[scopeTab];
+
   const toggle = (entry: SubagentEntry, enabled: boolean) => {
     void setSubagentEnabled(
       entry.scope,
@@ -446,47 +449,35 @@ export const SubagentsSettings: FC<{
   };
 
   const renderSection = (
-    title: string,
-    desc: string,
     entries: SubagentEntry[],
-    actions?: ReactNode,
     empty?: ReactNode,
   ) => (
-    <section className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex min-w-0 items-baseline gap-2">
-          <h2 className="shrink-0 text-sm font-semibold">{title}</h2>
-          {/* <span className="text-muted-foreground min-w-0 text-ui leading-5">{desc}</span> */}
-        </div>
-        {actions}
-      </div>
-      {/* 列表：与技能/连接器同一套行卡与间距 */}
-      <div className="grid grid-cols-[repeat(auto-fill,minmax(340px,1fr))] gap-x-6 gap-y-2">
-        {entries.length === 0 ? (
-          <EmptyState
-            illustration={<SubagentsEmptyArt className="w-32" />}
-            title={empty ?? t("settings.subagents.empty")}
-            className="col-span-full py-8"
+    // 页签已表达作用域（对齐 MCP 页）：正文只有清单网格，不再重复小节标题
+    <div className="grid grid-cols-[repeat(auto-fill,minmax(340px,1fr))] gap-x-6 gap-y-2">
+      {entries.length === 0 ? (
+        <EmptyState
+          illustration={<SubagentsEmptyArt className="w-32" />}
+          title={empty ?? t("settings.subagents.empty")}
+          className="col-span-full py-8"
+        />
+      ) : (
+        entries.map((entry) => (
+          <SubagentRow
+            key={`${entry.scope}:${entry.name}`}
+            entry={entry}
+            workspaceCwd={snap.workspaceCwd}
+            confirmingDelete={confirmDelete === `${entry.scope}:${entry.name}`}
+            onToggle={(enabled) => toggle(entry, enabled)}
+            onEdit={() => openEditor({ mode: "edit", entry })}
+            onCopy={() => openEditor({ mode: "copy", entry })}
+            onDelete={() => setConfirmDelete(`${entry.scope}:${entry.name}`)}
+            onConfirmDelete={() => remove(entry)}
+            onModelChange={(model) => changeModel(entry, model)}
+            onAvatarChange={(avatar) => changeAvatar(entry, avatar)}
           />
-        ) : (
-          entries.map((entry) => (
-            <SubagentRow
-              key={`${entry.scope}:${entry.name}`}
-              entry={entry}
-              workspaceCwd={snap.workspaceCwd}
-              confirmingDelete={confirmDelete === `${entry.scope}:${entry.name}`}
-              onToggle={(enabled) => toggle(entry, enabled)}
-              onEdit={() => openEditor({ mode: "edit", entry })}
-              onCopy={() => openEditor({ mode: "copy", entry })}
-              onDelete={() => setConfirmDelete(`${entry.scope}:${entry.name}`)}
-              onConfirmDelete={() => remove(entry)}
-              onModelChange={(model) => changeModel(entry, model)}
-              onAvatarChange={(avatar) => changeAvatar(entry, avatar)}
-            />
-          ))
-        )}
-      </div>
-    </section>
+        ))
+      )}
+    </div>
   );
 
   // 编辑态：整页换成编辑器（与列表同一容器，返回即回到原处）
@@ -552,23 +543,48 @@ export const SubagentsSettings: FC<{
           </div>
         )}
 
-        {/* 工具行：左侧计数，右侧刷新/新建 */}
+        {/* 工具行：作用域页签（对齐 MCP 页）+ 工作区选择 + 计数，右侧刷新/新建 */}
         <div className="flex flex-wrap items-center gap-3">
-          {embedded && (
-            <span
-              className={cn(
-                "text-muted-foreground text-ui leading-relaxed",
-                snap.error && "text-destructive",
-              )}
-            >
-              {snap.error
-                ? t("settings.subagents.loadFailedShort")
-                : t("settings.subagents.count", {
-                    count: snap.agents.length,
-                    enabled: snap.agents.filter((e) => e.enabled).length,
-                  })}
-            </span>
+          <Segmented
+            value={scopeTab}
+            onChange={setScopeTab}
+            options={[
+              { value: "builtin", label: t("settings.subagents.scopeBuiltin") },
+              { value: "system", label: t("settings.subagents.scopeSystem") },
+              { value: "workspace", label: t("settings.subagents.scopeWorkspace") },
+            ]}
+          />
+          {scopeTab === "workspace" && (
+            <ProjectScopeMenu
+              value={viewingCwd}
+              selectedProjectId={viewingProjectId}
+              following={overrideCwd === null}
+              onChange={switchWorkspaceView}
+              onFollowCurrent={() => {
+                setOverrideCwd(null);
+                setOverrideProjectId(null);
+              }}
+            />
           )}
+          <span
+            className={cn(
+              "text-muted-foreground text-ui leading-relaxed",
+              snap.error && "text-destructive",
+            )}
+          >
+            {snap.error
+              ? t("settings.subagents.loadFailedShort")
+              : t("settings.subagents.count", {
+                  count: visibleAgents.length,
+                  enabled: visibleAgents.filter((e) => e.enabled).length,
+                })}
+          </span>
+          {/* 加载诊断：工具行里的纯图标按钮，点开 Popover 看明细（非致命） */}
+          <DiagnosticsBanner
+            label={t("settings.subagents.diagnostics")}
+            items={snap.diagnostics.map((d, i) => ({ key: `${i}:${d}`, message: d }))}
+            mono
+          />
           <div className="ml-auto flex shrink-0 items-center gap-2">
             <Button
               variant="ghost"
@@ -619,65 +635,12 @@ export const SubagentsSettings: FC<{
           </div>
         )}
 
+        {/* 当前页签的清单：一次只看一组（内置 / 系统级 / 工作区） */}
         {renderSection(
-          t("settings.subagents.sectionBuiltin"),
-          t("settings.subagents.sectionBuiltinDesc"),
-          groups.builtin,
-        )}
-        {renderSection(
-          t("settings.subagents.sectionSystem"),
-          t("settings.subagents.sectionSystemDesc"),
-          groups.system,
-        )}
-        {renderSection(
-          viewingCwd
-            ? t("settings.subagents.sectionWorkspaceNamed", { name: pathBasename(viewingCwd) })
-            : t("settings.subagents.sectionWorkspace"),
-          viewingCwd
-            ? t("settings.subagents.sectionWorkspaceDesc", { cwd: viewingCwd })
-            : t("settings.subagents.sectionWorkspaceNoCwd"),
-          groups.workspace,
-          <ProjectScopeMenu
-            value={viewingCwd}
-            selectedProjectId={viewingProjectId}
-            following={overrideCwd === null}
-            onChange={switchWorkspaceView}
-            onFollowCurrent={() => {
-              setOverrideCwd(null);
-              setOverrideProjectId(null);
-            }}
-          />,
-          viewingCwd
-            ? undefined
-            : t("settings.subagents.workspaceEmptyNoCwd"),
-        )}
-
-        {/* 加载诊断：琥珀色告警面板，折叠放置，不与清单争视觉（坏文件警告不致命） */}
-        {snap.diagnostics.length > 0 && (
-          <details className="group border-amber-500/20 bg-amber-500/5 overflow-hidden rounded-xl border text-ui leading-5">
-            <summary className="hover:bg-amber-500/10 flex cursor-pointer list-none items-center gap-2 px-3.5 py-2.5 transition-colors [&::-webkit-details-marker]:hidden">
-              <TriangleAlertIcon className="size-4 shrink-0 text-amber-600 dark:text-amber-400" />
-              <span className="text-foreground font-medium">{t("settings.subagents.diagnostics")}</span>
-              <Badge
-                variant="secondary"
-                className="bg-amber-500/10 text-amber-700 dark:text-amber-300 px-1.5 py-0 text-3xs font-medium"
-              >
-                {snap.diagnostics.length}
-              </Badge>
-              <ChevronRightIcon className="text-muted-foreground ml-auto size-3.5 shrink-0 transition-transform group-open:rotate-90" />
-            </summary>
-            <ul className="border-amber-500/15 flex flex-col gap-1.5 border-t px-3.5 py-3">
-              {snap.diagnostics.map((d) => (
-                <li
-                  key={d}
-                  className="bg-background/70 border-amber-500/10 flex min-w-0 items-start gap-2 rounded-lg border px-3 py-2"
-                >
-                  <span className="mt-1.5 size-1 shrink-0 rounded-full bg-amber-500/70" />
-                  <span className="min-w-0 font-mono text-ui leading-5 break-all">{d}</span>
-                </li>
-              ))}
-            </ul>
-          </details>
+          groups[scopeTab],
+          scopeTab === "workspace" && !viewingCwd
+            ? t("settings.subagents.workspaceEmptyNoCwd")
+            : undefined,
         )}
       </div>
     </div>

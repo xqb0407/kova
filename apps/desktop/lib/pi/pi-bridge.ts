@@ -399,7 +399,7 @@ export type PiSubagentEntry = {
   path?: string;
   /** YAML 原文（编辑器"YAML 视图"与 raw 保存回读用） */
   raw?: string;
-  /** 头像（本机 kv 覆盖）：`builtin:<id>` 指内置 Clay 预设，或图片 data URL；缺省=默认图标 */
+  /** 头像（本机 kv 覆盖）：`builtin:<id>` 预设（Clay/Aora）或图片 data URL；缺省=按名称自动的 Aora 角色 */
   avatar?: string;
   /** 当前是否挂载到 Task 工具组（开关 + 工作区信任共同决定） */
   enabled: boolean;
@@ -1842,7 +1842,7 @@ export type PiResponse =
   | { type: "provider_filter"; provider: string; models: string[] | null }
   | {
       type: "mode_changed" | "planning_state";
-      mode: "agent" | "plan" | "ask" | "goal";
+      mode: "agent" | "plan" | "ask" | "goal" | "team";
       approvalLevel?: ApprovalLevel;
       planning: "inactive" | "planning";
     }
@@ -1906,6 +1906,27 @@ export type PiResponse =
       type: "subagent_stop_result";
       delegationId: string;
       ok: boolean;
+    }
+  | {
+      type: "team_snapshot";
+      team: import("pi-protocol").Team | null;
+    }
+  | {
+      type: "team_message_result";
+      member: string;
+      requestId: string;
+      delivery: string;
+    }
+  | {
+      type: "team_stop_result";
+      stopped: string[];
+    }
+  | {
+      type: "team_action_result";
+      action: string;
+      ok: boolean;
+      result?: unknown;
+      error?: string;
     };
 
 /**

@@ -231,7 +231,8 @@ export function setSubagentModel(
 
 /**
  * 设头像。与模型覆盖同一条 kv 链路：四层作用域（含只读的内置/插件）都能设；
- * 值是 `builtin:<id>`（内置预设）或图片 data URL，空串清除（回落默认图标）。
+ * 值是 `builtin:<id>`（Clay/Aora 预设）或图片 data URL，空串清除（回落按名称
+ * 自动的 Aora 角色）。
  * 纯展示层：sidecar 不重载工具组，应答即新清单。
  */
 export function setSubagentAvatar(
@@ -274,7 +275,8 @@ export function useSubagentEntry(
 
 /**
  * 按名称查子代理头像（聊天侧轻量订阅：只读镜像，不触发清单刷新——store 已在
- * bundle 加载时按当前工作区水合）。找不到/未设返回 undefined，调用方画默认图标。
+ * bundle 加载时按当前工作区水合）。找不到/未设返回 undefined，调用方画按名称
+ * 自动的 Aora 角色。
  */
 export function useSubagentAvatar(name: string | undefined | null): string | undefined {
   return useSubagentEntry(name)?.avatar;
@@ -283,7 +285,7 @@ export function useSubagentAvatar(name: string | undefined | null): string | und
 /**
  * 非 React 场景按名取头像值（CodeMirror 指令芯片装饰在编辑器视图层画 DOM，
  * 不在 React 树里）：读 store 当前快照。清单未加载/未设返回 undefined，
- * 调用方落按名默认脸。
+ * 调用方落按名称自动的 Aora 脸。
  */
 export function getSubagentAvatarByName(name: string): string | undefined {
   const norm = name?.trim().toLowerCase();

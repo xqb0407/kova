@@ -19,11 +19,31 @@ function initialOf(name: string): string {
 
 export const LetterAvatar: FC<{
   name: string;
-  /** 字号/文本色等覆盖；圆角继承父容器（父容器负责 size 与 rounded-*） */
+  /**
+   * hue = 按名称散列彩色底（默认，插件市场/技能卡这种"条目多且匿名、靠色相
+   * 区分"的列表用）；neutral = 中性灰底墨字——页面里已有品牌 logo 等彩色
+   * 角色时（如 MCP 卡），彩色首字母会与之打架，占位块应当退后。
+   * 字号/文本色等覆盖；圆角继承父容器（父容器负责 size 与 rounded-*）
+   */
+  tone?: "hue" | "neutral";
   className?: string;
-}> = ({ name, className }) => {
+}> = ({ name, tone = "hue", className }) => {
   const initial = initialOf(name);
   if (!initial) return null;
+  if (tone === "neutral") {
+    return (
+      <span
+        aria-hidden
+        className={cn(
+          "bg-muted text-foreground grid size-full shrink-0 place-items-center rounded-[inherit] font-semibold",
+          "text-sm",
+          className,
+        )}
+      >
+        {initial}
+      </span>
+    );
+  }
   return (
     <span
       aria-hidden

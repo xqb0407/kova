@@ -21,6 +21,7 @@ import {
   useSubagentRunsByToolCalls,
 } from "@/lib/subagent/subagent-runs";
 import { useSubagentEntry } from "@/lib/subagent/subagents";
+import { subagentAvatarRunState } from "@/lib/subagent/aora-avatars";
 import { useModelDisplayName } from "@/lib/pi/pi-models";
 import {
   DelegationCardView,
@@ -123,6 +124,7 @@ export const TaskDelegationCard: ToolCallMessagePartComponent = ({
       elapsedSeconds={elapsedSeconds}
       errorText={errorText}
       avatar={entry?.avatar}
+      avatarState={subagentAvatarRunState(run)}
       onOpen={
         delegationId
           ? () => openSubagentTab(delegationId, description || agentName)

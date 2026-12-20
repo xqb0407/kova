@@ -267,6 +267,37 @@ describe("toolsForMode", () => {
     expect(names).not.toContain("code_comment");
   });
 
+  test("team 模式（队长档）= 只读子集 + team 工具，无 write/edit/bash/Task", () => {
+    const run = makeRun("team");
+    run.subagentTools = [fakeTool("task"), fakeTool("team")];
+    const names = toolsForMode(run).map((t) => t.name);
+    for (const n of ["read", "glob", "grep", "team"]) {
+      expect(names).toContain(n);
+    }
+    // 队长纯编排：写/跑命令/Task 套娃都由成员干，结构性缺席
+    for (const n of ["write", "edit", "bash", "task", "task_wait"]) {
+      expect(names).not.toContain(n);
+    }
+  });
+
+  test("team 模式结构性拦截：write/edit/bash/Task 组即便带旧 schema 也被 modeBeforeToolCall 拦下", async () => {
+    const { gateToolCall } = await import("../../src/agent/modes");
+    const run = makeRun("team");
+    for (const name of ["write", "edit", "bash", "Task", "SendMessage", "session_create"]) {
+      const result = await gateToolCall(run, {
+        toolCall: { name, args: {} },
+        assistantMessage: { content: [{ type: "toolCall", name }] },
+      } as never);
+      expect(result?.block).toBe(true);
+    }
+    // 只读工具不拦
+    const read = await gateToolCall(run, {
+      toolCall: { name: "read", args: {} },
+      assistantMessage: { content: [{ type: "toolCall", name: "read" }] },
+    } as never);
+    expect(read?.block).toBeFalsy();
+  });
+
   test("goal 模式 = 完整基础集 + Task 组 + 按契约阶段给的出口，无 plan 三件套", () => {
     // 必须用独立 threadId：目标槽位是模块级 Map，而 makeRun 的 threadId 是固定的，
     // 复用会把目标泄漏给同文件后续用例（下面那条「还没有目标」就会假失败）
@@ -1519,14 +1550,15 @@ describe("系统提示词结构（缓存友好）", () => {
       plan: "Plan mode",
       ask: "Ask mode",
       goal: "Goal mode",
+      team: "Team-lead mode",
     };
-    // 问答档的静态核心是子集（剔掉任务追踪与子代理两段），其余档用全量核心；
-    // 四档共有的不变式是"静态核心在最前、模式段居中、cwd 行在最尾"
+    // 问答/团队档的静态核心是子集（剔掉任务追踪与子代理两段），其余档用全量核心；
+    // 各档共有的不变式是"静态核心在最前、模式段居中、cwd 行在最尾"
     const coreFor = (mode: SessionMode): string =>
-      mode === "ask"
+      mode === "ask" || mode === "team"
         ? systemPromptCore(["identity", "discipline", "communication"])
         : SYSTEM_PROMPT_CORE;
-    for (const mode of ["agent", "plan", "ask", "goal"] as const) {
+    for (const mode of ["agent", "plan", "ask", "goal", "team"] as const) {
       const prompt = composeModeSystemPrompt(mode, CWD, "code");
       const coreEnd = prompt.indexOf(coreFor(mode));
       const modePos = prompt.indexOf(modeMarker[mode]);

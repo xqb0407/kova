@@ -46,6 +46,8 @@ import { ptcParentOf } from "../tools/ptc/child-bridge";
 import { fileDate, sanitizeFileName } from "./artifact-naming";
 import { kvSet, sessionPrefsSet } from "../storage/hostdb";
 import { beginInteraction, settleInteraction } from "../sessions/pending-interactions";
+import { noteSessionToolActivity } from "../sessions/session-activity";
+import { summarizeToolArgs } from "../subagent/delegation";
 import { SUBAGENT_MGMT_TOOL_NAMES } from "../subagent/subagent-mgmt-tools";
 import { SKILL_MGMT_TOOL_NAMES } from "../skills/skill-mgmt-tools";
 import { DESIGN_THEME_MGMT_TOOL_NAMES } from "../design-md/mgmt-tools";
@@ -130,11 +132,11 @@ export const PLAN_TOOL_NAMES = {
   exit: "plan_exit",
 } as const;
 
-/** 四档字面量的宽松规整：库里的偏好值、协议消息、投影行都经这里收口。
+/** 五档字面量的宽松规整：库里的偏好值、协议消息、投影行都经这里收口。
  *  加枚举值时只改这一处——散落各处的 `x === "a" || x === "b"` 白名单是这类
  *  改动最典型的静默漏改点（新值不报错，只是被悄悄丢成旧档） */
 export function normalizeSessionMode(raw: unknown): SessionMode {
-  return raw === "plan" || raw === "ask" || raw === "goal" ? raw : "agent";
+  return raw === "plan" || raw === "ask" || raw === "goal" || raw === "team" ? raw : "agent";
 }
 
 /** 问答档唯一的出口工具：模型调用它只是**提议**切回编码档，不自己切。
@@ -209,6 +211,39 @@ const ASK_TOOL_NAMES = new Set(
 /** 仅问答模式可用的出口工具（见 buildAskTools） */
 const ASK_ONLY_TOOL_NAMES = new Set([ASK_NEEDS_WORK_TOOL_NAME]);
 
+/** 团队档（队长）的 wire 名：teams/tools 的常量不能 import 进来（teams/control →
+ *  subagent/delegation 的依赖链与 modes 有成环风险），字面量 + 注释对齐。 */
+const TEAM_MODE_TOOL_NAME = "team";
+
+/** 团队档（队长）允许的基础工具：同 ASK 的只读子集（read/glob/grep/WebFetch/
+ *  WebSearch/Question/skill_use/kb/see_image），外加 team 工具（subagentTools 过滤）。
+ *  队长的产出是编排动作与汇总文本，不落工作区文件；write/edit/bash/Task/
+ *  session_* 全部结构性缺席。 */
+const TEAM_LEAD_TOOL_NAMES = new Set(ASK_TOOL_NAMES);
+
+/** 团队模式结构性拦截的写类工具：工具表已不下发，这里是第二道闸——
+ *  轮中切档前模型可能还带着旧 schema（与 plan/ask 同一理由）。Task 组也拦：
+ *  队长用 Task 套娃 = 绕过 worktree 隔离。 */
+const TEAM_MODE_MUTATING_TOOLS = new Set([
+  "write",
+  "edit",
+  "bash",
+  "kb_write",
+  "computer_act",
+  "session_create",
+  "session_send",
+  "session_fork",
+  "session_rename",
+  "session_archive",
+  "session_interrupt",
+  // Task / TaskWait / TaskList / TaskStop / SendMessage（见 subagent/delegation.ts）
+  "Task",
+  "TaskWait",
+  "TaskList",
+  "TaskStop",
+  "SendMessage",
+]);
+
 /** 问答模式结构性拦截的写类工具：工具表里已不下发，这里是第二道闸——
  *  轮中切换前模型可能仍带着旧 schema（与 plan 模式同一理由） */
 const ASK_MODE_MUTATING_TOOLS = new Set(["write", "edit", "bash", "kb_write"]);
@@ -228,8 +263,27 @@ const PLAN_MODE_PROMPT = [
 const AGENT_MODE_PROMPT =
   "You are operating in Agent mode: carry out the requested work with the available tools and report the result clearly. " +
   "When the user asks for comments or annotations on code lines, call code_comment for each comment instead of editing the file to add explanatory comments. " +
+  "Parallel teammates: when the user asks to split work across multiple parallel agents/teammates (multi-agent, 并行, 团队), prefer the `team` tool over several Task calls — team delegates each piece to a full conversation in its own managed git worktree (real isolation), then you review, accept, and merge. " +
+  "If the `team` tool is absent, or delegate fails because the workspace is not a git repository, say exactly that and how to fix it (agent teams need a git repo: git init + an initial commit, or register the folder as a project, then retry) — and label any shared-workspace Task parallelism you fall back on as `no isolation` in plain words. " +
   "Independent conversations: `session_create` opens a separate persistent conversation in this project and `session_send` continues one. Use them only when the user explicitly asks to create or contact another conversation, or wants work to continue in a separate thread — for work that should return in this turn, use Task instead. `session_wait` is the only completion signal; `needs_attention` means the other conversation is waiting for the user, so report it and never answer for them. A conversation you create cannot create further conversations.";
 export { AGENT_MODE_PROMPT };
+
+/**
+ * 团队模式（队长档）：与 Claude agent teams 的 delegate mode 同型——队长被
+ * 限制为纯编排，不自己改代码/跑命令；活由成员在各自受管 worktree 里干。
+ * 工具表结构性收窄（toolsForMode 的 team 分支），这里的提示词只讲纪律与流程。
+ */
+const TEAM_MODE_PROMPT = [
+  "You are operating in Team-lead mode: you coordinate a Kova agent team and do NOT modify code or run commands yourself.",
+  "Before creating a team, check that the request needs at least two independent code-changing tasks that can own disjoint files and benefit from separate worktrees. If it is read-only research, an audit, a single small edit, or the tasks overlap, do not delegate: say why and suggest switching back to Agent mode (Task subagents or direct edits are cheaper and faster).",
+  "Members work in their own managed git worktrees with their own conversations and approvals. Split the goal into independent tasks with the `team` tool, delegate, then track progress:",
+  "- `team status` / `team wait` to follow progress and read reports; `team message` to correct or unblock a member (urgent only when truly time-sensitive). For dependent work, add tasks with task_add + dependsOn and spawn them only after those dependencies complete; delegate is only for independent parallel tasks.",
+  "- When a member reports done: review its report and diff summary, then `team accept` (commits on the member's branch) and `team merge` (merges into this workspace's branch). Merge conflicts STOP the merge — never resolve conflicts yourself; list the conflicting files and tell the user.",
+  "- A member showing needs_attention is waiting for the USER (approval/question). Never answer for them; tell the user to open that member's session.",
+  "- `team done` ends the team after everything is accepted/merged; it also returns you to Agent mode, where you run the project's checks, then summarize: goal, per-member outcomes, merged commits, verification results, and remaining risks.",
+  "Rules: do not spawn Task subagents or raw sessions for the team's work; do not edit/write/bash (the toolset is restricted and calls are blocked); keep tasks independent so members never touch the same files; if the user asks for work outside the team, suggest switching back to Agent mode.",
+].join(" ");
+export { TEAM_MODE_PROMPT };
 
 /** run_code 开启时的执行纪律：默认把多步工具调用收进一个脚本，而不是多轮直调。 */
 const PTC_PROMPT_BLOCK = [
@@ -368,9 +422,9 @@ export function composeModeSystemPromptParts(
    *  程序化工具调用纪律，引导模型把多步调用收进一个脚本。 */
   ptcEnabled = false,
 ): SystemPromptParts {
-  // 问答档换掉静态核心的取段（剔任务追踪与子代理），其余模式沿用全量核心——
-  // 全量拼接与拆分前逐字节相同，缓存不变式不受影响
-  const core = mode === "ask" ? systemPromptCore(ASK_CORE_SEGMENTS) : SYSTEM_PROMPT_CORE;
+  // 问答档与团队档（队长）换掉静态核心的取段（剔任务追踪与子代理）：全量核心里的
+  // Task 委派纪律对这两个档是错误指引。全量拼接与拆分前逐字节相同，缓存不变式不受影响
+  const core = mode === "ask" || mode === "team" ? systemPromptCore(ASK_CORE_SEGMENTS) : SYSTEM_PROMPT_CORE;
   const extra =
     mode === "plan"
       ? PLAN_MODE_PROMPT
@@ -378,8 +432,11 @@ export function composeModeSystemPromptParts(
         ? ASK_MODE_PROMPT
         : mode === "goal"
           ? GOAL_MODE_PROMPT
-          : AGENT_MODE_PROMPT;
-  // 执行档只带验证策略；plan 用计划里的 verification section，ask 不能跑命令。
+          : mode === "team"
+            ? TEAM_MODE_PROMPT
+            : AGENT_MODE_PROMPT;
+  // 执行档只带验证策略；plan 用计划里的 verification section，ask 不能跑命令，
+  // team 队长自己不跑验证（成员在各自 worktree 验证，队长汇总其报告）。
   const executionPolicy =
     mode === "agent" || mode === "goal" ? VERIFICATION_POLICY : "";
   const configRoot = configCwd || cwd;
@@ -621,8 +678,8 @@ export function queuePromptUpdates(run: Running, updates: readonly PromptUpdate[
 export function renderPromptUpdate(key: string, text: string): string {
   const trimmed = text.trim();
   // 日期不是系统段替换，而是一条当前事实：直接原样投递，避免“替换 date 段”这种
-  // 不存在的段落措辞。任务清单同理：它是当前状态，不是提示词分段。
-  if (key === "environment-date" || key === "todo-state") {
+  // 不存在的段落措辞。任务清单/团队盘面同理：它们是当前状态，不是提示词分段。
+  if (key === "environment-date" || key === "todo-state" || key === "team-state") {
     return trimmed ? `${PROMPT_UPDATE_MARKER} ${trimmed}` : "";
   }
   const label = PROMPT_BLOCK_LABELS[key as SystemPromptBlockKey] ?? key;
@@ -684,12 +741,22 @@ function buildAskTools(run: Running): AgentTool[] {
 
 /** 按模式重建工具目录：agent = 基础 + Task 组 + plan_enter；plan = 只读子集 + plan_write/plan_exit；
  *  ask = 纯只读子集（无 bash）+ 出口工具，不带 plan 三件套与子代理组；
- *  goal = 基础全集 + Task 组 + 按契约阶段给的出口工具，不带 plan 三件套 */
+ *  goal = 基础全集 + Task 组 + 按契约阶段给的出口工具，不带 plan 三件套；
+ *  team = 队长档：只读检查子集 + team 工具（不给自己 write/edit/bash/Task/session_*） */
 export function toolsForMode(run: Running): AgentTool[] {
   if (run.mode === "ask") {
     return [
       ...run.baseTools.filter((t) => ASK_TOOL_NAMES.has(t.name)),
       ...buildAskTools(run),
+    ];
+  }
+  // 团队档（队长）：纯编排——活由成员在各自受管 worktree 里干，队长自己动手
+  // （写文件/跑命令/Task 套娃/裸会话）都会绕过隔离，结构性不给。
+  // Question 保留：队长可以向用户提问（拆活前澄清目标）。
+  if (run.mode === "team") {
+    return [
+      ...run.baseTools.filter((t) => TEAM_LEAD_TOOL_NAMES.has(t.name)),
+      ...run.subagentTools.filter((t) => t.name === TEAM_MODE_TOOL_NAME),
     ];
   }
   // 目标档拿完整工具集（含 write/edit/bash），不含 plan 三件套：目标模式的价值是
@@ -1064,6 +1131,24 @@ export const APPROVAL_REQUIRED_TOOLS = new Set([
   "session_archive",
 ]);
 
+/**
+ * 审批判定（含动作级）：`team` 是单工具多动作，只有 accept/merge 有写副作用
+ * （在成员分支提交、合并进当前工作区），其余只读/编排动作不该每次弹卡。
+ */
+export function approvalRequiredForTool(name: string, args: unknown): boolean {
+  if (APPROVAL_REQUIRED_TOOLS.has(name)) return true;
+  if (name === "team") {
+    const action = (args as { action?: unknown } | undefined)?.action;
+    return action === "accept" || action === "merge";
+  }
+  return false;
+}
+
+/** 团队工具里需要审批的动作（auto-edit 档也不豁免：合并会改主工作区）。 */
+function isTeamApprovalAction(name: string, args: unknown): boolean {
+  return name === "team" && approvalRequiredForTool(name, args);
+}
+
 /** plan 模式下结构性拦截的副作用工具（计划文件由 plan_write 自己落盘，不走这里、无需审批）。
  *  跨会话操作也拦：轮中切模式后模型可能还带着旧 schema，不能靠工具表是否新鲜。 */
 const PLAN_MODE_MUTATING_TOOLS = new Set([
@@ -1173,6 +1258,17 @@ export function modeBeforeToolCall(
       ),
     };
   }
+  // 团队档（队长）只编排：写文件/跑命令/Task 套娃都由成员在自己 worktree 里干。
+  // 与 plan/ask 同款第二道闸（轮中切档前的旧 schema 兜底）。
+  if (run.mode === "team" && TEAM_MODE_MUTATING_TOOLS.has(name)) {
+    return {
+      block: true,
+      reason: tagDiagnostic(
+        "Team-lead mode is coordination-only: delegate the work with the team tool (members work in their own worktrees) instead of editing files, running commands, or spawning Task subagents. Suggest switching back to Agent mode for hands-on work.",
+        "policy_denied",
+      ),
+    };
+  }
   // 目标契约还没落定（协商中 / 已提议等用户确认）：这一轮只读。与 plan/ask 同款
   // 结构性保证，不依赖工具表或提示词是否新鲜。只在**目标已存在**时生效——goal 档下
   // 空白消息不建目标（syncGoalOnUserPrompt 跳过），那一轮是普通请求，不该被这条拦住
@@ -1277,6 +1373,17 @@ export async function gateToolCall(
   context: BeforeToolCallContext,
   opts: { captureLoopContext?: boolean; delegationId?: string } = {},
 ): Promise<BeforeToolCallResult | undefined> {
+  // 会话级工具活动登记（团队成员卡「当前在干什么」）：O(1) 内存写，
+  // 失败绝不影响门控。放在最前面——被拦截的调用也算"正在尝试"。
+  try {
+    noteSessionToolActivity(
+      run.sessionId,
+      context.toolCall.name,
+      summarizeToolArgs(context.args),
+    );
+  } catch {
+    /* 活动登记是旁路 */
+  }
   // 捕获本轮循环的活上下文：applyMode 据此在轮中热换工具表/系统提示词。
   // **子代理的调用绝不能写这里**（captureLoopContext=false）：那会把父会话的
   // 活循环上下文换成子代理自己的，父会话轮中切模式就换不动工具表了
@@ -1337,7 +1444,7 @@ export async function gateToolCall(
   // 与配置类工具（子代理/技能/主题/插件增删）一律放行——写得到工作区外，
   // 与交互式同名档位的语义差着一整条边界
   const autoPolicy = getAutomationPolicy(run.threadId);
-  if (autoPolicy && APPROVAL_REQUIRED_TOOLS.has(context.toolCall.name)) {
+  if (autoPolicy && approvalRequiredForTool(context.toolCall.name, context.args)) {
     if (autoPolicy === "full") return undefined;
     if (
       context.toolCall.name === "bash" &&
@@ -1375,7 +1482,7 @@ export async function gateToolCall(
     };
   }
   if (run.approvalLevel === "auto") return undefined;
-  if (!APPROVAL_REQUIRED_TOOLS.has(context.toolCall.name)) return undefined;
+  if (!approvalRequiredForTool(context.toolCall.name, context.args)) return undefined;
   // workspace-write：工作区内 + 清单内的 write/edit 免确认。
   // 判不了就是不放行——bash 与配置类工具在这里一律落到下面的挂起审批
   if (run.approvalLevel === "workspace-write" && isPathBearingWrite(context.toolCall.name)) {
@@ -1415,8 +1522,9 @@ export async function gateToolCall(
     run.approvalLevel === "auto-edit" &&
     context.toolCall.name !== "bash" &&
     // 改全局人设/规则是持续注入系统提示词，不能随「编辑免确认」静默写入；
-    // 其余管理工具保持 auto-edit 既有语义
-    context.toolCall.name !== PERSONALIZATION_TOOL_NAMES.update
+    // 团队验收/合并会写成员分支与当前工作区，同样不随 auto-edit 豁免
+    context.toolCall.name !== PERSONALIZATION_TOOL_NAMES.update &&
+    !isTeamApprovalAction(context.toolCall.name, context.args)
   ) {
     return undefined;
   }
@@ -1807,6 +1915,7 @@ const PLANNING_BY_MODE: Record<SessionMode, PlanningState> = {
   plan: "planning",
   ask: "inactive",
   goal: "inactive",
+  team: "inactive",
 };
 
 /**
@@ -1824,7 +1933,8 @@ export function applyMode(
   options: { persistGlobal?: boolean } = {},
 ): void {
   if (run.mode === "goal" && mode !== "goal") pauseGoalOnModeExit(run);
-  const enteringReadOnly = mode === "ask" || mode === "plan";
+  // 团队档也是"只读编排"：切进去时把切换前的写授权一并清掉（同 ask/plan 理由）
+  const enteringReadOnly = mode === "ask" || mode === "plan" || mode === "team";
   run.mode = mode;
   run.planning = PLANNING_BY_MODE[mode];
   if (enteringReadOnly) {

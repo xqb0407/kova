@@ -76,6 +76,7 @@ import { useCurrentAppMode } from "@/lib/pi/pi-session-app-mode";
 import { useIsAskMode } from "@/lib/pi/pi-session-mode";
 import { SubagentAvatar } from "@/components/custom-ui/subagent-avatar";
 import { useSubagentAvatar } from "@/lib/subagent/subagents";
+import { subagentAvatarRunState } from "@/lib/subagent/aora-avatars";
 import {
   openSubagentTab,
   parseDelegationIdFromResult,
@@ -106,6 +107,7 @@ import {
   toolCallMetaTitle,
   useToolCallMeta,
 } from "./tool-call-meta";
+import { TeamToolCard } from "./team-card.aui";
 
 /**
  * 消息里的工具调用扁平行（bash/read/edit/write/WebSearch/WebFetch/glob/grep/Submit*）：
@@ -1375,8 +1377,10 @@ const TaskToolUI: ToolCallMessagePartComponent = ({ toolCallId, args, result }) 
           name={agentName || "委派"}
           avatar={avatar}
           fallback="plain"
-          className="size-4 rounded-full"
-          iconClassName="size-4"
+          className="size-6 rounded-full"
+          iconClassName="size-6"
+          characterState={subagentAvatarRunState(run)}
+          animated={running}
         />
       }
       // agent 名加高亮底：一眼区分「派给了哪个子智能体」，与灰色描述语拉开层次
@@ -2278,6 +2282,7 @@ const RunCodeToolUI: ToolCallMessagePartComponent = ({
 export const AGENT_TOOL_UI: Record<string, ToolCallMessagePartComponent> = {
   bash: BashToolUI,
   run_code: RunCodeToolUI,
+  team: TeamToolCard,
   Task: TaskToolUI,
   TaskWait: subagentOpToolUI("等待子智能体", delegationTargets),
   TaskList: subagentOpToolUI("子智能体列表"),

@@ -7,6 +7,43 @@ are recorded in git tags and GitHub Releases.
 
 Release process: [docs/versioning.md](docs/versioning.md).
 
+## [1.3.9] - 2026-12-20
+
+### Added
+
+- Agent Teams (Beta): a complete parallel development team loop — the
+  `team` tool with full actions (delegate / spawn / wait / message / pause /
+  resume / retry / stop / accept / merge / summary / done), each member in
+  its own managed worktree and session, task dependency `dependsOn` gating,
+  lifecycle reconciliation (completion / interruption / failure / stop sync
+  task status), orphan worktree and session cleanup; desktop team panel with
+  a lead card, indented member tree, task board (pending / in progress /
+  completed groups), acceptance and merge bar, and a read-only pending
+  approval banner; compact team cards in the chat stream; `/team` entry;
+  after done the session returns to Agent mode for project checks
+- Resource page: storage category map with one-click cleanup, visualized by
+  category (transcripts / artifacts / checkpoints / caches) with per-category
+  cleanup
+- In-app upgrade now supports resume from breakpoint and automatic retry:
+  interrupted downloads continue from where they left off, network jitter
+  triggers automatic retry instead of restarting from scratch
+- Connector marketplace grouped by category; management page width aligned
+  with the main view
+- Settings: subagent / skill / MCP scope tabbed with list interaction
+  improvements
+- Subagent avatar selector single-row album scroll with compact layout;
+  inbox subagent rows use Aora avatars with status mapping
+
+### Fixed
+
+- Automations title input focus hint changed to underline
+- Sidebar no longer shows empty project cards named after deleted worktree
+  directories (migration skip + startup sweep + removal-time cleanup)
+- Pure browser (Next dev / dev-preview) `pi_request` no longer waits 15 s
+  for a timeout; it fails immediately with a clear error
+- `lib/i18n.tsx` shadowing `lib/i18n/index.ts` caused project-wide
+  typecheck / test hangs — moved to `locale-provider.tsx` and updated refs
+
 ## [1.3.8] - 2026-12-19
 
 ### Added

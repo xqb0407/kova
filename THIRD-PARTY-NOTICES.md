@@ -3,7 +3,7 @@
 由安装树自动生成，以 bun.lock 解析集合为准。本项目主许可 Apache-2.0（见 LICENSE）。
 重新生成：`node scripts/generate-third-party-notices.mjs`（改依赖后重跑）。
 
-生成时间：2026-12-19；依赖包总数：1475
+生成时间：2026-12-19；依赖包总数：1477
 
 ## 需逐项确认（copyleft）（1）
 
@@ -42,7 +42,7 @@
 - `@splinetool/runtime@1.12.98` — (none) — https://github.com/splinetool/spline
 - `khroma@2.1.0` — (none) — github:fabiospampinato/khroma
 
-## 宽松许可（MIT/ISC/Apache/BSD 等）（1460）
+## 宽松许可（MIT/ISC/Apache/BSD 等）（1462）
 
 - `@agentclientprotocol/sdk@1.3.0` — Apache-2.0 — https://github.com/agentclientprotocol/typescript-sdk#readme
 - `@ai-sdk/gateway@4.0.111` — Apache-2.0 — https://ai-sdk.dev/docs
@@ -58,6 +58,8 @@
 - `@ant-design/react-slick@2.0.0` — MIT — https://react-slick.neostack.com
 - `@antfu/install-pkg@2.1.0` — MIT — https://github.com/antfu-collective/install-pkg#readme
 - `@anthropic-ai/sdk@0.129.0` — MIT — github:anthropics/anthropic-sdk-typescript
+- `@aora-bot/engine@0.3.0` — MIT — https://aora-bot.vercel.app
+- `@aora-bot/react@0.3.0` — MIT — https://aora-bot.vercel.app
 - `@assistant-ui/core@0.3.27` — MIT — https://www.assistant-ui.com/
 - `@assistant-ui/react-markdown@0.14.22` — MIT — https://www.assistant-ui.com/
 - `@assistant-ui/react-o11y@0.0.45` — MIT — https://www.assistant-ui.com/

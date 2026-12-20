@@ -65,6 +65,7 @@ import { classifyRecovery, pendingRunFor, messageHasToolCalls } from "../../dura
 import { DURABILITY_BOOT_AT } from "../../durability/boot";
 import { getCrashRecoveryMode } from "../../durability/settings";
 import { dropSessionInteractions } from "../../sessions/pending-interactions";
+import { clearSessionToolActivity } from "../../sessions/session-activity";
 import { setInboxItemsArchivedForSession } from "../../inbox/store";
 import { getQueueStateForThread, isTurnBusy, queuePauseReason, queueSnapshot, resumeQueue, cancelAllEntriesForSession } from "../../sessions/prompt-queue";
 import { steerDeliveriesFor, clearSteerDeliveries } from "../../sessions/steer-delivery";
@@ -302,6 +303,12 @@ async function deleteOneSession(sessionId: string): Promise<void> {
       new Promise<void>((resolve) => setTimeout(resolve, 1500)),
     ]);
   }
+  // Agent Teams：此会话作为队长/成员时，先把名下团队成员中止并标记 abandoned，
+  // 否则删掉会话后成员轮次仍在跑、团队资产还挂着一个不存在的队长。
+  await import("../../teams/control")
+    .then((m) => m.abandonTeamsForSession(sessionId))
+    .catch((err) => logErr("delete_session: team cleanup failed:", err));
+  clearSessionToolActivity(sessionId);
   await sessionDelete(sessionId);
   dropEventSeq(sessionId); // 水印计数器随会话删除（防 per-session Map 泄漏）
   dropSessionInteractions(sessionId); // 挂起交互台账同清（§4，行随文件消失）
@@ -355,6 +362,11 @@ async function deleteOneSession(sessionId: string): Promise<void> {
     logErr("delete_session: session resource cleanup failed:", err);
   }
   sendSessionsChanged("deleted", sessionId);
+}
+
+/** 团队 spawn 失败清理：删除一个刚创建、尚未真正跑起来的会话（含转录/产物）。 */
+export async function deleteSessionCompletely(sessionId: string): Promise<void> {
+  await deleteOneSession(sessionId);
 }
 
 /** 索引行 → 会话摘要（list_sessions / session_summary 共用单源）。

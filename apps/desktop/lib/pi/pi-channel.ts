@@ -321,6 +321,12 @@ export class DesktopPiChannel implements PiChannel {
     payload: Record<string, unknown>,
     timeoutMs?: number,
   ): Promise<PiResponse> {
+    // 纯浏览器（Next dev / dev-preview / 远程网页）没有桌面宿主：直接失败，
+    // 不要走 15s 超时。否则页面里任何残留的订阅/请求都会在控制台报
+    // "pi-agent request timed out"，把「没接宿主」伪装成「sidecar 超时」。
+    if (!desktopChannelAvailable()) {
+      throw new Error("pi-agent unavailable: not running inside the Kova desktop shell");
+    }
     // 超时预算取自协议表（pi-protocol/timeouts）：慢命令（MCP 握手/授权受理/优化）
     // 的侧车侧上限远大于默认 15s，调用方写短的（或压根不写）都会被抬到预算——
     // 压住它只会让这一层白报超时、侧车继续跑（"全应用假死"的观感来源）。

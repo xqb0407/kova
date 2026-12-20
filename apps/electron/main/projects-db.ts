@@ -372,6 +372,9 @@ export function backfillWorkspaceDirsAsProjects(db: Db): number {
       "UPDATE projects SET show_when_empty=1 WHERE show_when_empty=0",
     ).run();
     for (const dir of candidates) {
+      // 受管 worktree 目录属于原项目；不要因为它在 workspace.recents 里
+      // 就补成一张空项目卡（删除 worktree 后侧栏会残留 kova-team-… / wt-…）。
+      if (/[/\\]worktrees[/\\](?:kova-|wt-)/.test(dir)) continue;
       const key = migratePathKey(dir);
       if (!key || known.has(key) || remotePaths.has(key)) continue;
       // 只迁移真实存在的目录；被删/移走的旧历史不建空卡
