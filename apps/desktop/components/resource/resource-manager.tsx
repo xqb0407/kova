@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useRef, type FC } from "react";
-import { RefreshCwIcon } from "lucide-react";
+import { useEffect, useRef, useState, type FC } from "react";
+import { LayoutGridIcon, ListIcon, RefreshCwIcon } from "lucide-react";
 import { Segmented } from "@/components/custom-ui/segmented";
 import { Button } from "@/components/ui/button";
 import {
@@ -15,6 +15,7 @@ import type { Category, ResourceTab, Sample, Storage } from "@/lib/resource/type
 import { cn } from "@/lib/utils";
 import { MetricTiles, type MetricTile } from "./metric-tiles";
 import { ProcessTable } from "./process-table";
+import { StorageMap } from "./storage-map";
 import { StorageTable } from "./storage-panel";
 
 const TABS: { value: ResourceTab; label: string }[] = [
@@ -22,6 +23,9 @@ const TABS: { value: ResourceTab; label: string }[] = [
   { value: "mem", label: "内存" },
   { value: "storage", label: "存储" },
 ];
+
+/** 存储区的两种看法：精确表格 / 类目地图 */
+type StorageView = "list" | "map";
 
 /**
  * 资源管理器视图（纯展示）：数据、页签与所有回调都由调用方传入。
@@ -45,6 +49,8 @@ export const ResourceManagerView: FC<{
   storageError: string | null;
   onRescan: () => void;
   onClean: (category: Category) => void;
+  /** 一键清理所有可清理类目（确认后由页面逐类目执行） */
+  onCleanAll: (categories: Category[]) => void;
   onReveal: (category: Category) => void;
   cleaningId: string | null;
   notice: string | null;
@@ -63,6 +69,7 @@ export const ResourceManagerView: FC<{
   storageError,
   onRescan,
   onClean,
+  onCleanAll,
   onReveal,
   cleaningId,
   notice,
@@ -71,6 +78,8 @@ export const ResourceManagerView: FC<{
 }) => {
   const appName = sample?.appName ?? storage?.appName ?? "Kova";
   const scrollRef = useRef<HTMLDivElement>(null);
+  // 存储页默认先给地图：第一眼先看"空间被哪类内容吃掉"，需要路径/清理时再切列表
+  const [storageView, setStorageView] = useState<StorageView>("map");
   // 切页签把滚动位置归零：三页是并列视图，不共享滚动位置——否则从滚到一半的
   // 进程表切到存储页，会把该页顶部的工具栏顶出视野，看起来像页面缺了一块
   useEffect(() => {
@@ -85,7 +94,7 @@ export const ResourceManagerView: FC<{
         : storage?.dataDir
           ? shortenHome(storage.dataDir)
           : "尚未统计"
-      : sample
+        : sample
         ? `${sample.processCount} 个进程`
         : "正在采样…";
 
@@ -108,8 +117,8 @@ export const ResourceManagerView: FC<{
             </p>
           </div>
         ) : tab === "storage" ? (
-          <div className="flex flex-col gap-4">
-            <MetricTiles tiles={storage ? storageTiles(storage) : []} />
+          <div className="flex min-h-full flex-col gap-4">
+            <MetricTiles tiles={storage ? storageTiles(storage, cleaningId, onCleanAll) : []} />
 
             <div className="flex flex-wrap items-center gap-3">
               <Button size="sm" variant="outline" disabled={storageLoading} onClick={onRescan}>
@@ -123,15 +132,43 @@ export const ResourceManagerView: FC<{
               )}
               {notice && <span className="text-muted-foreground text-xs">{notice}</span>}
               {storageError && <span className="text-destructive text-xs">{storageError}</span>}
+              <div className="ml-auto">
+                <Segmented
+                  value={storageView}
+                  options={[
+                    {
+                      value: "list",
+                      label: "列表",
+                      icon: <ListIcon className="size-3.5" />,
+                    },
+                    {
+                      value: "map",
+                      label: "地图",
+                      icon: <LayoutGridIcon className="size-3.5" />,
+                    },
+                  ]}
+                  onChange={setStorageView}
+                  ariaLabel="存储展示方式"
+                />
+              </div>
             </div>
 
             {storage ? (
-              <StorageTable
-                storage={storage}
-                onClean={onClean}
-                onReveal={onReveal}
-                cleaningId={cleaningId}
-              />
+              storageView === "map" ? (
+                <StorageMap
+                  storage={storage}
+                  onClean={onClean}
+                  onReveal={onReveal}
+                  cleaningId={cleaningId}
+                />
+              ) : (
+                <StorageTable
+                  storage={storage}
+                  onClean={onClean}
+                  onReveal={onReveal}
+                  cleaningId={cleaningId}
+                />
+              )
             ) : (
               <div className="text-muted-foreground py-6 text-sm">
                 {storageLoading ? "正在统计各目录占用…" : "点「重新计算」开始统计。"}
@@ -224,12 +261,18 @@ function tilesFor(
       ];
 }
 
-/** 存储页的磁贴：总占用 / 所在卷 / 可清理（可清理项对应表里所有带「清理」按钮的类目） */
-function storageTiles(storage: Storage): MetricTile[] {
+/**
+ * 存储页的磁贴：总占用 / 所在卷 / 可清理。「可清理」是这一页的行动项：
+ * 红色数值 + 一键清理按钮（对齐原型），可清理项对应表里所有带「清理」按钮的类目。
+ */
+function storageTiles(
+  storage: Storage,
+  cleaningId: string | null,
+  onCleanAll: (categories: Category[]) => void,
+): MetricTile[] {
   const used = diskUsedPct(storage.disk);
-  const cleanable = storage.categories
-    .filter((c) => c.cleanable)
-    .reduce((sum, c) => sum + c.bytes, 0);
+  const cleanableItems = storage.categories.filter((c) => c.cleanable);
+  const cleanable = cleanableItems.reduce((sum, c) => sum + c.bytes, 0);
   return [
     {
       id: "total",
@@ -252,6 +295,18 @@ function storageTiles(storage: Storage): MetricTile[] {
       label: "可清理",
       value: formatBytes(cleanable),
       hint: "缓存 / 日志 / 轨迹 / 检查点 / 附件",
+      tone: cleanable > 0 ? "destructive" : undefined,
+      action:
+        cleanable > 0 ? (
+          <Button
+            size="xs"
+            variant="destructive"
+            disabled={cleaningId !== null || storage.totalBytes === 0}
+            onClick={() => onCleanAll(cleanableItems)}
+          >
+            一键清理可清理项
+          </Button>
+        ) : undefined,
     },
   ];
 }
