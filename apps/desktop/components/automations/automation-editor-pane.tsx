@@ -591,7 +591,7 @@ export const AutomationEditorPane: FC<{
               placeholder={t("automation.editor.namePlaceholder")}
               spellCheck={false}
               autoComplete="off"
-              className="text-foreground min-w-0 flex-1 rounded-none bg-transparent text-lg font-semibold leading-tight outline-none focus-visible:ring-1 focus-visible:ring-ring/40 placeholder:text-muted-foreground "
+              className="text-foreground placeholder:text-muted-foreground min-w-0 flex-1 rounded-none border-b border-transparent bg-transparent text-lg font-semibold leading-tight outline-none transition-colors focus-visible:border-ring/60"
             />
             <div className="flex shrink-0 items-center gap-1.5">
               {task && onReset ? (

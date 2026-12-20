@@ -36,6 +36,16 @@ const PROMPT_SEEN_LIMIT = 1024;
 
 /** authed 后禁止远程转发的消息类型（桌面专属管理面，见 remote.rs 同名单） */
 const REMOTE_DENIED_TYPES = new Set([
+  // Agent Teams 写操作（spawn/accept/merge/暂停等走 team 工具或桌面面板，
+  // 桌面专属；远程端只读 team_snapshot + 收 team_changed 通知）
+  "team_message",
+  "team_stop",
+  "team_pause",
+  "team_resume",
+  "team_retry",
+  "team_accept",
+  "team_merge",
+  "team_done",
   "set_credential",
   "delete_credential",
   "list_credentials",
@@ -140,6 +150,8 @@ const BROADCAST_TYPES = new Set([
   "projects_changed",
   "inbox_changed",
   "context_changed",
+  // Agent Teams：面板按会话防抖重拉 team_snapshot（无 id 自发通知）
+  "team_changed",
   "design_themes",
   "design_theme_set",
   "thread_event",

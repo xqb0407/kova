@@ -84,6 +84,7 @@ import {
 } from "@/components/agent-thread/mode-picker";
 import { requestConnectorManage } from "@/lib/connector-nav";
 import { insertIntoComposer } from "@/components/agent-thread/cm-composer-input";
+import { openPanelTab } from "@/lib/panels/panel-tabs";
 import { useHtmlDark } from "@/lib/settings/use-html-dark";
 
 /**
@@ -429,7 +430,7 @@ const ModeSub: FC<{
 
   const apply = (
     key: string,
-    mode: "agent" | "ask" | "plan" | "goal",
+    mode: "agent" | "ask" | "plan" | "goal" | "team",
     approvalLevel?: ApprovalLevel,
   ) => {
     if (!threadId) return;
@@ -439,6 +440,11 @@ const ModeSub: FC<{
         toast.error(`切换失败：${err instanceof Error ? err.message : String(err)}`),
       )
       .finally(() => setBusy(false));
+    // 团队模式：切档即开团队面板（与 /team 命令同语义）
+    if (mode === "team") {
+      openPanelTab("team");
+      window.dispatchEvent(new Event("agent-panel:open"));
+    }
   };
 
   const pickPermission = (o: (typeof VISIBLE_PERMISSION_OPTIONS)[number]) => {
@@ -981,8 +987,8 @@ const AgentSub: FC = () => {
             name={item.name}
             avatar={item.avatar}
             fallback="plain"
-            className="size-3.5 rounded-full"
-            iconClassName="text-muted-foreground size-3.5"
+            className="size-4 rounded-full"
+            iconClassName="text-muted-foreground size-4"
           />
           <span className="truncate">{item.name}</span>
         </PanelRow>

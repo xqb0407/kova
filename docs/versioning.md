@@ -59,6 +59,10 @@
   `electron-updater`：从清单里的安装包直链推导 Release 目录，Windows 拉
   `latest.yml`、macOS 拉 `latest-mac.yml` → 下载 → sha512 校验 → 安装
   （Windows 显示 NSIS 安装进度页）→ 自动重启（NSIS / Squirrel.Mac）。
+  整包下载支持**断点续传**：分片与元数据存放在系统缓存目录
+  （`kova-updater/`，Windows 为 `%LOCALAPPDATA%`、macOS 为
+  `~/Library/Caches`），网络中断会自动重试并从断点继续，应用重启后重试也
+  不会从 0 开始；只有 sha512 校验通过的完整文件才会交给安装器。
   - macOS 的 Squirrel.Mac 会比对更新包与当前应用的 designated requirement，
     所以只有**固定证书签名**的包能走站内更新；ad-hoc 包（本地构建、旧版本）
     自动回退打开下载直链，由用户手动安装一次。从 ad-hoc 升级到第一个固定
@@ -70,7 +74,9 @@
   `*.blockmap` 一并上传用于差分下载，缺了只会退化为整包下载。macOS 的 `zip`
   与 `latest-mac.yml` 同样由 workflow 自动上传。Release 缺 feed 清单（或 feed
   版本不比当前新）时，站内升级会自动回退到网页下载。
-- **实现**：`apps/electron/main/update.ts`（清单拉取/节流/缓存 + 安装分流）。
+- **实现**：`apps/electron/main/update.ts`（清单拉取/节流/缓存 + 安装分流 +
+  失败重试）、`apps/electron/main/update-download.ts`（Range 断点续传与
+  sha512 校验）。
 
 ## macOS 代码签名
 

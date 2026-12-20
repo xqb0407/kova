@@ -19,6 +19,7 @@ import {
   PackageIcon,
   PlugIcon,
   SquareTerminalIcon,
+  UsersIcon,
   WaypointsIcon,
 } from "lucide-react";
 import { usePanelActivity } from "@/lib/panels/panel-activity";
@@ -53,6 +54,7 @@ import { ShellTab } from "./shell-tab";
 import { FileTab } from "./file-view";
 import { FileTreeTab } from "./file-tree-tab";
 import { SubagentTab } from "./subagent-tab";
+import { TeamTab } from "./team-tab";
 import { LoopTab } from "./loop-tab";
 import { ArtifactsTab } from "./artifacts-tab";
 import { PluginPanelHost } from "./plugin-panel-host";
@@ -76,6 +78,7 @@ export const PANEL_TAB_TYPES: readonly PanelTabType[] = [
   "shell",
   "browser",
   "git",
+  "team",
   "computer",
 ];
 
@@ -154,6 +157,8 @@ export function useVisiblePanelTabTypes(): PanelTabType[] {
     if (t === "shell") return isDesktop() && !ask;
     if (t === "computer") return computer.visible;
     if (t === "git") return git.visible || git.loading;
+    // 团队面板：桌面宿主才有受管 worktree（remote/ask 不隐藏——快照只读）
+    if (t === "team") return isDesktop();
     return true;
   });
 }
@@ -227,6 +232,13 @@ export const TAB_META: Record<
     label: "子智能体",
     description: "Task 委派的运行过程",
     icon: BotIcon,
+  },
+  team: {
+    label: "团队",
+    labelKey: "chat.team.tabLabel",
+    description: "Agent 团队：成员、任务板与验收合并状态",
+    descriptionKey: "chat.team.tabDescription",
+    icon: UsersIcon,
   },
   loop: {
     label: "链路追踪",
@@ -481,6 +493,9 @@ export const TabContentView: FC<{ tab: PanelTab }> = ({ tab }) => {
     case "subagent":
       // 一个委派一个 tab（delegationId 绑定 lib/subagent-runs store 条目）
       return <SubagentTab tab={tab} />;
+    case "team":
+      // 团队盘面（当前会话的 team_snapshot；+ 菜单 / /team 命令唤起）
+      return <TeamTab />;
     case "loop":
       // 链路追踪：瀑布/迭代双视图，tab.sessionId 绑定 sidecar 会话（header「更多」唤起）
       return <LoopTab tab={tab} />;

@@ -87,6 +87,8 @@ export default function ResourcePage() {
   const [cleaningId, setCleaningId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [pendingClean, setPendingClean] = useState<Category | null>(null);
+  // 一键清理：待确认的类目清单（非空时弹批量确认框）
+  const [pendingCleanAll, setPendingCleanAll] = useState<Category[] | null>(null);
   // CPU 采样历史（顶部磁贴的走势）：只留最近 40 拍（2s 一拍 ≈ 80 秒）
   const [history, setHistory] = useState<{ appCpu: number[]; sysCpu: number[] }>({
     appCpu: [],
@@ -188,6 +190,29 @@ export default function ResourcePage() {
     }
   }, [pendingClean, rescan]);
 
+  /** 一键清理：逐类目调同一份白名单清理，失败项汇总进提示（不中断其余类目） */
+  const runCleanAll = useCallback(async () => {
+    const categories = pendingCleanAll;
+    if (!categories || categories.length === 0) return;
+    setPendingCleanAll(null);
+    setCleaningId(`all:${categories.map((c) => c.id).join(",")}`);
+    setNotice(null);
+    try {
+      const result = await cleanStorage(categories.map((c) => c.id));
+      const freed = result?.freedBytes ?? 0;
+      const failed = (result?.entries ?? []).reduce((sum, e) => sum + e.failed.length, 0);
+      const parts = [`已清理 ${categories.length} 个类目，释放 ${formatBytes(freed)}`];
+      if (failed > 0) parts.push(`${failed} 项未能删除（可能正被占用）`);
+      if (result?.warnings?.length) parts.push(result.warnings[0]);
+      setNotice(parts.join("；"));
+      await rescan();
+    } catch (err) {
+      setStorageError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCleaningId(null);
+    }
+  }, [pendingCleanAll, rescan]);
+
   const toggleGroup = useCallback((id: string) => {
     setExpandedGroups((prev) => ({ ...prev, [id]: !prev[id] }));
   }, []);
@@ -218,6 +243,7 @@ export default function ResourcePage() {
         storageError={storageError}
         onRescan={() => void rescan()}
         onClean={setPendingClean}
+        onCleanAll={setPendingCleanAll}
         onReveal={(category) => void revealCategory(category)}
         cleaningId={cleaningId}
         notice={notice}
@@ -226,33 +252,67 @@ export default function ResourcePage() {
       />
 
       <AlertDialog
-        open={pendingClean !== null}
+        open={pendingClean !== null || pendingCleanAll !== null}
         onOpenChange={(open) => {
-          if (!open) setPendingClean(null);
+          if (!open) {
+            setPendingClean(null);
+            setPendingCleanAll(null);
+          }
         }}
       >
         <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>清理「{pendingClean?.label ?? ""}」？</AlertDialogTitle>
-            <AlertDialogDescription>
-              {CLEAN_PROMPT[pendingClean?.id ?? ""] ?? "此操作无法撤销。"}
-              {pendingClean && pendingClean.bytes > 0
-                ? `预计释放 ${formatBytes(pendingClean.bytes)}。`
-                : ""}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel size="default">取消</AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              size="default"
-              onClick={() => {
-                void runClean();
-              }}
-            >
-              清理
-            </AlertDialogAction>
-          </AlertDialogFooter>
+          {pendingCleanAll ? (
+            <>
+              <AlertDialogHeader>
+                <AlertDialogTitle>一键清理 {pendingCleanAll.length} 个可清理类目？</AlertDialogTitle>
+                <AlertDialogDescription>
+                  将逐类目清理缓存、日志、调用轨迹、检查点、附件中转等内容，各目录的保留期与单独清理相同；
+                  {pendingCleanAll.some((c) => c.bytes > 0)
+                    ? `预计释放 ${formatBytes(
+                        pendingCleanAll.reduce((sum, c) => sum + c.bytes, 0),
+                      )}。`
+                    : ""}
+                  正在写入的文件会保留，此操作无法撤销。
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel size="default">取消</AlertDialogCancel>
+                <AlertDialogAction
+                  variant="destructive"
+                  size="default"
+                  onClick={() => {
+                    void runCleanAll();
+                  }}
+                >
+                  全部清理
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </>
+          ) : (
+            <>
+              <AlertDialogHeader>
+                <AlertDialogTitle>清理「{pendingClean?.label ?? ""}」？</AlertDialogTitle>
+                <AlertDialogDescription>
+                  {CLEAN_PROMPT[pendingClean?.id ?? ""] ?? "此操作无法撤销。"}
+                  {pendingClean && pendingClean.bytes > 0
+                    ? `预计释放 ${formatBytes(pendingClean.bytes)}。`
+                    : ""}
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel size="default">取消</AlertDialogCancel>
+                <AlertDialogAction
+                  variant="destructive"
+                  size="default"
+                  onClick={() => {
+                    void runClean();
+                  }}
+                >
+                  清理
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </>
+          )}
         </AlertDialogContent>
       </AlertDialog>
     </>

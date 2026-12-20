@@ -44,6 +44,11 @@ import {
 import { useScrollLock } from "@/hooks/use-scroll-lock";
 import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
 import { SubagentAvatar } from "@/components/custom-ui/subagent-avatar";
+import type { CharacterState } from "@aora-bot/react";
+import {
+  subagentAvatarAnimated,
+  subagentAvatarState,
+} from "@/lib/subagent/aora-avatars";
 import { NumberTicker } from "@/components/custom-ui/number-ticker";
 import { cn } from "@/lib/utils";
 
@@ -248,6 +253,8 @@ export type DelegationCardViewProps = {
   /** 启动失败等错误原因（渲染成卡片内的红框，代替描述下方留白） */
   errorText?: string;
   avatar?: string;
+  /** 运行 store 的细分动作（读/搜/写/思考）；缺省按 status 粗映射 */
+  avatarState?: CharacterState;
   /** 有目标时整卡可点（打开子智能体运行过程 tab） */
   onOpen?: () => void;
   className?: string;
@@ -262,6 +269,7 @@ export const DelegationCardView: FC<DelegationCardViewProps> = ({
   elapsedSeconds,
   errorText,
   avatar,
+  avatarState,
   onOpen,
   className,
 }) => {
@@ -321,7 +329,9 @@ export const DelegationCardView: FC<DelegationCardViewProps> = ({
         <SubagentAvatar
           name={agentName}
           avatar={avatar}
-          className="size-7 rounded-full"
+          className="size-8 rounded-full"
+          characterState={avatarState ?? subagentAvatarState(status)}
+          animated={subagentAvatarAnimated(status)}
         />
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
           <span className="max-w-[60%] min-w-0 truncate text-sm leading-5 font-medium">

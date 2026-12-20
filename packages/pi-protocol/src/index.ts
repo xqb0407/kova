@@ -5,6 +5,7 @@
  * 出帧 dev/test parse-throw、prod 记 report 放行；入帧同款策略。
  */
 export * from "./worktrees";
+export * from "./teams";
 export * from "./queue";
 export * from "./prompt-attachments";
 export * from "./steer";

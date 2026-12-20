@@ -34,7 +34,7 @@ import { gitRun } from "./git-exec";
 import { appDataDir, sessionsDir } from "./paths";
 import type { PreparedWorktreeSession, SessionWorktree, WorktreeSessionRequest } from "pi-protocol";
 import type { Db } from "./db";
-import { projectList } from "./projects-db";
+import { projectList, projectPurge } from "./projects-db";
 import { isTrustedRepoPath, trustedGitRepoRoots } from "./trusted-repos";
 import { logWarn } from "./logging";
 
@@ -295,6 +295,75 @@ function within(child: string, root: string): boolean {
     child.startsWith(root + "/") ||
     (process.platform === "win32" && child.startsWith(root + "\\"))
   );
+}
+
+/**
+ * 旧 workspace 迁移会把 worktree 目录误建成「空项目卡」（kova-team-… / wt-…）。
+ * worktree 删除/清扫时清掉这些空项目；有会话绑定的真实项目不碰。
+ */
+function purgeEmptyManagedWorktreeProjects(): void {
+  let db: Db | undefined;
+  try {
+    db = store()?.getDb?.();
+  } catch {
+    return;
+  }
+  if (!db) return;
+  const root = resolve(worktreesRoot());
+  let projects;
+  try {
+    projects = projectList(db, true);
+  } catch {
+    return;
+  }
+  for (const project of projects) {
+    if (!project.folders.some((folder) => within(resolve(folder.path), root))) continue;
+    try {
+      const row = db
+        .prepare("SELECT COUNT(*) AS n FROM sessions WHERE project_id=?")
+        .get(project.id) as { n?: number } | undefined;
+      if (Number(row?.n ?? 0) > 0) continue;
+      projectPurge(db, project.id);
+    } catch {
+      /* 清理失败不影响启动 */
+    }
+  }
+}
+
+function purgeEmptyWorktreeProjects(...paths: Array<string | undefined>): void {
+  let db: Db | undefined;
+  try {
+    db = store()?.getDb?.();
+  } catch {
+    return;
+  }
+  if (!db) return;
+  const roots = paths
+    .filter((path): path is string => Boolean(path))
+    .map((path) => resolve(path));
+  if (roots.length === 0) return;
+  let projects;
+  try {
+    projects = projectList(db, true);
+  } catch {
+    return;
+  }
+  for (const project of projects) {
+    const matches = project.folders.some((folder) => {
+      const folderPath = resolve(folder.path);
+      return roots.some((root) => folderPath === root || within(folderPath, root));
+    });
+    if (!matches) continue;
+    try {
+      const row = db
+        .prepare("SELECT COUNT(*) AS n FROM sessions WHERE project_id=?")
+        .get(project.id) as { n?: number } | undefined;
+      if (Number(row?.n ?? 0) > 0) continue;
+      projectPurge(db, project.id);
+    } catch {
+      /* 清理空项目失败不影响 worktree 删除 */
+    }
+  }
 }
 
 function slugify(name: string): string {
@@ -922,6 +991,7 @@ export async function removeWorktree(id: string): Promise<WorktreeRecord> {
   wt.status = "trashed";
   wt.trashedAt = Date.now();
   await mutate((reg) => ({ ...reg, worktrees: reg.worktrees.map((w) => (w.id === id ? wt : w)) }));
+  purgeEmptyWorktreeProjects(wt.path, wt.trashPath);
   void sweepTrash();
   return wt;
 }
@@ -954,6 +1024,7 @@ export async function purgeWorktree(id: string): Promise<void> {
     /* 主仓库不可达：悬空登记由后续 git worktree prune 自清 */
   }
   await mutate((reg) => ({ ...reg, worktrees: reg.worktrees.filter((w) => w.id !== id) }));
+  purgeEmptyWorktreeProjects(wt.path, wt.trashPath);
 }
 
 /** trash 过期清理（启动与每次删除后调用）；retention 可注入供测试。返回清理条数 */
@@ -979,6 +1050,7 @@ export async function sweepTrash(retentionMs: number = TRASH_RETENTION_MS): Prom
       }
     }
     await mutate((reg) => ({ ...reg, worktrees: reg.worktrees.filter((w) => w.id !== wt.id) }));
+    purgeEmptyWorktreeProjects(wt.path, wt.trashPath);
   }
   return removed;
 }
@@ -1019,6 +1091,12 @@ async function sweepOrphanWorktrees(): Promise<number> {
 
 /** 启动清扫（index ready 调用）：清 trash + 剔除死记录 + 孤儿目录 + 数量上限清理 */
 export async function worktreesStartupSweep(): Promise<void> {
+  // 旧迁移给 worktree 目录建的空项目卡：启动时统一清掉（有会话绑定的不动）。
+  // 先按 worktrees 根目录扫（兼容 registry 已清、项目卡还在的旧数据）。
+  purgeEmptyManagedWorktreeProjects();
+  for (const wt of loadRegistry().worktrees) {
+    purgeEmptyWorktreeProjects(wt.path, wt.trashPath);
+  }
   // 先对账会话再清理：旧版只记 cwd、或绑定落盘中断的任务同样需要保护。
   try {
     const db = store()?.getDb?.();

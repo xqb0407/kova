@@ -38,7 +38,9 @@
    Release 目录 → `latest.yml` → 下载/sha512 校验 → 静默安装 → 自动重启；
    macOS 同样走 `electron-updater`（`latest-mac.yml` + zip，Squirrel.Mac），
    但要求应用用固定证书签名；ad-hoc 包自动回退下载直链。前端错误分支
-   （"去网页下载"）语义不变。
+   （"去网页下载"）语义不变。整包下载由 `update-download.ts` 接管为 Range
+   断点续传（分片存 `<系统缓存>/kova-updater`，失败自动重试、跨应用重启保留），
+   下载完整并通过 sha512 后才交回 `electron-updater` 做签名校验与安装。
 2. **单实例锁**：Electron 的 `requestSingleInstanceLock` 按 userData 目录；旧版按
    应用 id。行为等价（第二次启动唤回主窗），但 `KOVA_DATA_DIR` 沙箱实例可与真实实例并存
    （这是 e2e 需要的能力，也意味着"同目录双开"仍由用户自行避免）。

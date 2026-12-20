@@ -49,6 +49,7 @@ import {
 import { usePluginPanels } from "@/lib/plugins/plugin-panels";
 import { useSubagentRun } from "@/lib/subagent/subagent-runs";
 import { useSubagentAvatar } from "@/lib/subagent/subagents";
+import { subagentAvatarRunState } from "@/lib/subagent/aora-avatars";
 import { SubagentAvatar } from "@/components/custom-ui/subagent-avatar";
 import {
   TAB_META,
@@ -89,8 +90,9 @@ const SubagentTabIcon: FC<{ delegationId: string | undefined }> = ({ delegationI
       name={run?.agentName || "子智能体"}
       avatar={avatar}
       fallback="plain"
-      className="size-3.5 shrink-0 rounded-full"
-      iconClassName="size-3.5"
+      className="size-4 shrink-0 rounded-full"
+      iconClassName="size-4"
+      characterState={subagentAvatarRunState(run)}
     />
   );
 };

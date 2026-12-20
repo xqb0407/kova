@@ -20,7 +20,7 @@ import {
   SUBAGENT_REPORT_PREFIX,
 } from "pi-protocol";
 import type { SessionRow } from "../storage/hostdb";
-import { sessionList } from "../storage/hostdb";
+import { sessionGet, sessionList } from "../storage/hostdb";
 import { currentTurnOf, findRunBySession, listActiveTurnSessions } from "./registry";
 import { hasPendingInteractions } from "./pending-interactions";
 import {
@@ -48,8 +48,11 @@ import { isAcpRuntime } from "../acp/runtime";
 import {
   getSessionControlBridge,
   type SessionPromptOutcome,
+  type TeammateSessionRequest,
+  type TeammateSessionResult,
 } from "./session-control-bridge";
 import type { Running } from "../types";
+import type { WorktreeSessionRequest } from "pi-protocol";
 
 const MAX_ACTIVE_OPERATIONS_PER_PARENT = 4;
 const MAX_OPERATIONS_PER_PARENT = 512;
@@ -90,7 +93,7 @@ export type SessionControlOperation = {
 };
 
 export type SessionCreateInput = { prompt: string; retryOf?: string };
-export type SessionSendInput = { sessionId: string; prompt: string; retryOf?: string };
+export type SessionSendInput = { sessionId: string; prompt: string; retryOf?: string; urgent?: boolean };
 export type SessionWaitInput = {
   operations: { sessionId: string; requestId: string }[];
   mode: "any" | "all";
@@ -139,6 +142,29 @@ export type SessionSendResult = {
   threadId: string;
   admission: "accepted" | "rejected" | "unknown";
   delivery: "start_now" | "queued" | "none" | "unknown";
+  reason?: string;
+};
+
+/** 团队 teammate 的启动请求：建受管 worktree + 独立会话 + 派首轮。 */
+export type TeammateSpawnInput = {
+  /** 幂等键：同一次工具重试复用同一 worktree/session */
+  requestId: string;
+  worktree: WorktreeSessionRequest;
+  /** 首轮任务书；函数形式可拿到真实 worktree 路径/分支后再生成 */
+  prompt: string | ((session: TeammateSessionResult) => string);
+  model?: { provider: string; modelId: string } | null;
+  /** settle 回调（团队资产据此落成员终态；在 operation.outcome 之后调用） */
+  onOutcome?: (outcome: SessionPromptOutcome) => void;
+};
+
+export type TeammateSpawnResult = {
+  requestId: string;
+  sessionId: string;
+  threadId: string;
+  admission: "accepted" | "rejected" | "unknown";
+  delivery: "start_now" | "queued" | "none" | "unknown";
+  worktree?: TeammateSessionResult["worktree"];
+  warnings?: string[];
   reason?: string;
 };
 
@@ -470,6 +496,34 @@ function lastAssistantText(sessionId: string): string | undefined {
 
 const REPORT_DELIVERY_DELAY_MS = 300;
 
+/** 目标会话的实时运行态（团队快照/状态轮询用；不读转录）。 */
+export async function sessionRuntimeStatus(
+  sessionId: string,
+): Promise<"idle" | "running" | "needs_attention" | "unknown"> {
+  if (!sessionId) return "unknown";
+  if (hasPendingInteractions(sessionId)) return "needs_attention";
+  if (listActiveTurnSessions().includes(sessionId)) return "running";
+  if (findRunBySession(sessionId)) return "idle";
+  // 冷会话（重启/被驱逐）：索引行在就是可继续的闲置会话，不是 unknown。
+  return (await sessionGet(sessionId)) ? "idle" : "unknown";
+}
+
+/** 单次已登记操作的当前状态（团队 wait/status 用；找不到返回 undefined）。 */
+export function sessionOperationSnapshot(
+  parentSessionId: string,
+  sessionId: string,
+  requestId: string,
+): SessionWaitSnapshot | undefined {
+  const operation = operationFor(parentSessionId, requestId);
+  if (!operation || operation.sessionId !== sessionId) return undefined;
+  return statusSnapshot(operation);
+}
+
+/** 最近一条 assistant 文本（终态报告的唯一正文来源；无文本返回 undefined）。 */
+export function sessionLastAssistantText(sessionId: string): string | undefined {
+  return lastAssistantText(sessionId);
+}
+
 function reportRequestId(operation: SessionControlOperation): string {
   return `session-report:${operation.parentSessionId}:${operation.requestId}`;
 }
@@ -690,35 +744,70 @@ export async function createSession(
   return result;
 }
 
-export async function sendToSession(
+/**
+ * 启动一个团队 teammate：受管 worktree + 独立会话 + 首轮派发。
+ *
+ * 与 createSession 的差别只在建会话那一步（bridge.createTeammateSession 负责
+ * worktree 准备与绑定）；之后的登记/派发/回投完全复用同一条 session-control
+ * 链路，所以 team_wait/team_interrupt 与 session_* 语义一致。
+ */
+export async function spawnTeammate(
   run: Running,
-  input: SessionSendInput,
+  input: TeammateSpawnInput,
   toolCallId: string,
-): Promise<SessionSendResult> {
-  const prompt = input.prompt?.trim();
-  if (!prompt) throw new SessionControlError("prompt must not be empty");
-  const requestId = input.retryOf ?? toolCallId;
-  const cached = getReceipt<SessionSendResult>(run.sessionId, requestId);
+): Promise<TeammateSpawnResult> {
+  if (typeof input.prompt !== "function" && !input.prompt?.trim()) {
+    throw new SessionControlError("prompt must not be empty");
+  }
+  const requestId = input.requestId?.trim() || toolCallId;
+  const cached = getReceipt<TeammateSpawnResult>(run.sessionId, requestId);
   if (cached) return cached;
-  if (input.retryOf) {
+  assertCapacity(run.sessionId);
+  const bridge = requireBridge();
+  if (!bridge.createTeammateSession) {
     throw new SessionControlError(
-      "retryOf does not match a request this process still tracks. Start a new request without retryOf.",
+      "Agent teams need the desktop host: managed git worktrees are unavailable in this runtime.",
     );
   }
-  assertCapacity(run.sessionId);
-  await assertTarget(run, input.sessionId);
-  const bridge = requireBridge();
-  const target = await bridge.resolveExistingSession(input.sessionId);
-  const operation = registerOperation(
-    run.sessionId,
-    target.sessionId,
-    target.threadId,
-    requestId,
-  );
-  const delivery: SessionSendResult["delivery"] = shouldQueue(target.threadId)
+  let target: TeammateSessionResult;
+  try {
+    target = await bridge.createTeammateSession(run, {
+      worktree: input.worktree,
+      ...(input.model ? { model: input.model } : {}),
+    });
+  } catch (error) {
+    const result: TeammateSpawnResult = {
+      requestId,
+      sessionId: "",
+      threadId: "",
+      admission: "rejected",
+      delivery: "none",
+      reason: messageOf(error),
+    };
+    putReceipt(run.sessionId, requestId, result);
+    return result;
+  }
+  const prompt =
+    typeof input.prompt === "function" ? input.prompt(target).trim() : input.prompt.trim();
+  if (!prompt) {
+    const result: TeammateSpawnResult = {
+      requestId,
+      sessionId: target.sessionId,
+      threadId: target.threadId,
+      admission: "rejected",
+      delivery: "none",
+      worktree: target.worktree,
+      reason: "teammate prompt is empty",
+    };
+    putReceipt(run.sessionId, requestId, result);
+    return result;
+  }
+  await seedDelegatedSessionTitle(target.sessionId, prompt).catch(() => undefined);
+  const operation = registerOperation(run.sessionId, target.sessionId, target.threadId, requestId);
+  const delivery: TeammateSpawnResult["delivery"] = shouldQueue(target.threadId)
     ? "queued"
     : "start_now";
-  let admission: SessionSendResult["admission"] = "accepted";
+  let admission: TeammateSpawnResult["admission"] = "accepted";
   let reason: string | undefined;
   try {
     watchDispatch(operation, () =>
@@ -732,11 +821,90 @@ export async function sendToSession(
         },
         (outcome) => {
           operation.outcome = outcome;
+          try {
+            input.onOutcome?.(outcome);
+          } catch {
+            /* 团队资产落盘失败不能反向影响轮次结算 */
+          }
         },
       ),
     );
   } catch (error) {
     operation.outcome = { ok: false, errorText: messageOf(error) };
+    admission = "rejected";
+    reason = messageOf(error);
+  }
+  const result: TeammateSpawnResult = {
+    requestId,
+    sessionId: target.sessionId,
+    threadId: target.threadId,
+    admission,
+    delivery: admission === "accepted" ? delivery : "none",
+    worktree: target.worktree,
+    ...(target.warnings.length ? { warnings: target.warnings } : {}),
+    ...(reason ? { reason } : {}),
+  };
+  putReceipt(run.sessionId, requestId, result);
+  return result;
+}
+
+export async function sendToSession(
+  run: Running,
+  input: SessionSendInput,
+  toolCallId: string,
+  opts: {
+    /** false = 不登记操作（团队 urgent 并入不产生可等待的终态） */
+    track?: boolean;
+    onOutcome?: (outcome: SessionPromptOutcome) => void;
+  } = {},
+): Promise<SessionSendResult> {
+  const prompt = input.prompt?.trim();
+  if (!prompt) throw new SessionControlError("prompt must not be empty");
+  const requestId = input.retryOf ?? toolCallId;
+  const cached = getReceipt<SessionSendResult>(run.sessionId, requestId);
+  if (cached) return cached;
+  if (input.retryOf) {
+    throw new SessionControlError(
+      "retryOf does not match a request this process still tracks. Start a new request without retryOf.",
+    );
+  }
+  const track = opts.track !== false;
+  if (track) assertCapacity(run.sessionId);
+  await assertTarget(run, input.sessionId);
+  const bridge = requireBridge();
+  const target = await bridge.resolveExistingSession(input.sessionId);
+  const operation = track
+    ? registerOperation(run.sessionId, target.sessionId, target.threadId, requestId)
+    : undefined;
+  const delivery: SessionSendResult["delivery"] = shouldQueue(target.threadId)
+    ? "queued"
+    : "start_now";
+  let admission: SessionSendResult["admission"] = "accepted";
+  let reason: string | undefined;
+  try {
+    const dispatch = () =>
+      bridge.dispatch(
+        requestId,
+        {
+          type: "prompt",
+          threadId: target.threadId,
+          sessionId: target.sessionId,
+          text: prompt,
+          ...(input.urgent === true ? { steer: true } : {}),
+        },
+        (outcome) => {
+          if (operation) operation.outcome = outcome;
+          try {
+            opts.onOutcome?.(outcome);
+          } catch {
+            /* 回调失败不影响轮次结算 */
+          }
+        },
+      );
+    if (operation) watchDispatch(operation, dispatch);
+    else void dispatch().catch(() => undefined);
+  } catch (error) {
+    if (operation) operation.outcome = { ok: false, errorText: messageOf(error) };
     admission = "rejected";
     reason = messageOf(error);
   }
@@ -748,7 +916,7 @@ export async function sendToSession(
     delivery: admission === "accepted" ? delivery : "none",
     ...(reason ? { reason } : {}),
   };
-  putReceipt(run.sessionId, requestId, result);
+  if (track) putReceipt(run.sessionId, requestId, result);
   return result;
 }
 

@@ -237,7 +237,7 @@
  *   { "type": "delete_subagent", "id", "scope", "name", "cwd"? } → 删文件（scope=builtin 时清除 kv 覆盖、恢复出厂定义）+ 热重载 → 同款 subagents 应答
  *   { "type": "set_subagent_enabled", "id", "scope", "name", "cwd"?, "enabled" } → 开关落 kv + 热重载 → 同款 subagents 应答
  *   { "type": "set_subagent_model", "id", "scope", "name", "cwd"?, "model" } → 模型覆盖落 kv（"provider/modelId"，空串=清除）+ 热重载 → 同款 subagents 应答；只读层（内置/插件）靠它选模型
- *   { "type": "set_subagent_avatar", "id", "scope", "name", "cwd"?, "pluginId"?, "avatar" } → 头像落 kv（"builtin:<id>" 或 image data URL，空串=清除）→ 同款 subagents 应答；纯展示层不重载工具组
+ *   { "type": "set_subagent_avatar", "id", "scope", "name", "cwd"?, "pluginId"?, "avatar" } → 头像落 kv（"builtin:<id>"——Clay/Aora 预设——或 image data URL，空串=清除）→ 同款 subagents 应答；纯展示层不重载工具组
  *   { "type": "automation_list", "id" }                        → { id, type: "automation_list", tasks }
  *   { "type": "automation_save", "id", "task" }                → 无 task.id 建 / 有则全量覆盖（排期经 resolveScheduledTaskDefinition 校验）→ automation_list 应答
  *   { "type": "automation_delete", "id", "taskId" }            → 删任务 → automation_list 应答
@@ -527,6 +527,7 @@ import { handlers as capabilitiesHandlers } from "./handlers/capabilities";
 import { handlers as sshHandlers } from "./handlers/ssh";
 import { handlers as remoteFsHandlers } from "./handlers/remote-fs";
 import { handlers as voiceHandlers } from "./handlers/voice";
+import { handlers as teamHandlers } from "./handlers/teams";
 import type { CommandHandler } from "./command";
 
 /** 启动初始化闸门：模型目录就绪（自定义提供商注册/覆盖合并）之前到达的命令先缓冲，
@@ -570,6 +571,7 @@ const registry: Record<string, CommandHandler> = {
   ...sshHandlers,
   ...remoteFsHandlers,
   ...voiceHandlers,
+  ...teamHandlers,
 };
 
 export async function dispatch(reqId: string, msg: Record<string, unknown>) {
@@ -607,6 +609,9 @@ const READ_ONLY_COMMANDS = new Set([
   "trace_live_query",
   "get_project_dirs",
   "get_queue_state",
+  // 团队快照：只读（实时状态对账可能做轻量 patch，但不读大转录/不扫网络盘）；
+  // 面板轮询走这里，进串行队列会把其它管理命令拖慢
+  "team_snapshot",
 ]);
 
 export function handleLine(raw: string) {

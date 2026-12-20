@@ -13,6 +13,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@aora-bot/react": "0.3.0",
     "@assistant-ui/core": "^0.3.21",
     "@assistant-ui/react": "^0.15.22",
     "@assistant-ui/react-o11y": "0.0.45",
@@ -28,6 +29,7 @@
     "@codemirror/view": "^6.43.12",
     "@dicebear/core": "10.7.0",
     "@dicebear/styles": "10.6.0",
+    "@floating-ui/dom": "^1.8.1",
     "@fontsource-variable/geist": "^5.3.0",
     "@fontsource/inter": "^5.3.0",
     "@fontsource/jetbrains-mono": "^5.3.0",

@@ -904,6 +904,9 @@ function localDispatch(
       case "worktree_session_prepare":
       case "worktree_session_commit":
         throw new Error("受管 Worktree 需要桌面宿主，请在桌面应用中创建任务");
+      case "worktree_session_discard":
+        // 本地模式没有受管 Worktree；spawn 失败清理是 best-effort，直接成功。
+        return undefined;
       case "session_insert": {
         if (p.worktreeId) throw new Error("受管 Worktree 需要桌面宿主验证");
         const now = s("now");

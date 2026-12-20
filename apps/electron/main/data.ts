@@ -12,7 +12,7 @@ import { decrypt, encrypt, getSecretCipherBackend, isEncrypted } from "./secret"
 import { libraryRoot } from "./library";
 import { logWarn } from "./logging";
 import { measureSync } from "./slow-ops";
-import { bindSession, failWorktreeSession, leaseWorktreeSession, prepareWorktreeSession, sessionWorktree, worktreeForSession, worktreeProjectId, worktreeSessionFields } from "./worktrees";
+import { bindSession, failWorktreeSession, leaseWorktreeSession, prepareWorktreeSession, removeWorktree, sessionWorktree, worktreeForSession, worktreeProjectId, worktreeSessionFields } from "./worktrees";
 import {
   initProjectTables,
   projectDelete,
@@ -544,6 +544,10 @@ export async function dispatchHostQuery(db: Db, msg: any): Promise<string> {
     } else if (kind === "worktree_session_lease") {
       leaseWorktreeSession(db, params.sessionId, params.leaseId, params.acquire === true);
       data = {};
+    } else if (kind === "worktree_session_discard") {
+      const worktreeId = typeof params.worktreeId === "string" ? params.worktreeId : "";
+      if (!worktreeId) throw new Error("worktree_session_discard: worktreeId required");
+      data = { worktree: await removeWorktree(worktreeId) };
     } else if (kind === "worktree_session_commit") {
       const row = db.prepare("SELECT id, cwd, worktree_id FROM sessions WHERE id=?").get(params.sessionId) as Row | undefined;
       if (!row) throw new Error("worktree session not found");

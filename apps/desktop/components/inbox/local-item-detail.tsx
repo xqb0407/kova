@@ -30,7 +30,10 @@ import {
   MarkdownText,
   preserveReportLineBreaks,
 } from "@/components/assistant-ui/elements/markdown-text";
+import { SubagentAvatar } from "@/components/custom-ui/subagent-avatar";
 import { relativeTime } from "@/lib/inbox/format";
+import { subagentAvatarState } from "@/lib/subagent/aora-avatars";
+import { useSubagentAvatar } from "@/lib/subagent/subagents";
 import { formatGoalPauseReason } from "@/lib/pi/pi-goal";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
@@ -177,6 +180,15 @@ export const LocalItemDetail: FC<{
       ? ApprovalShieldIcon
       : (KIND_ICONS[item.kind] ?? MessageSquareIcon);
   const status = itemStatus(item, detail);
+  const agentName =
+    detail?.kind === "subagent"
+      ? detail.record.agentName
+      : typeof item.meta?.agentName === "string"
+        ? item.meta.agentName
+        : "";
+  const agentAvatar = useSubagentAvatar(
+    item.kind === "subagent" ? agentName : undefined,
+  );
   const canArchive = !item.archivedAt && item.actions.includes("archive");
   const canUnarchive = Boolean(item.archivedAt);
   const canDelete = item.state !== "open";
@@ -208,7 +220,17 @@ export const LocalItemDetail: FC<{
   return (
     <div className="mx-auto flex w-full max-w-5xl flex-col px-4 py-7 sm:px-8">
       <div className="relative flex items-start gap-3">
-        <Icon className={cn("mt-0.5 size-10 rounded-md border p-2 shrink-0", glyphTone)} />
+        {item.kind === "subagent" ? (
+          <SubagentAvatar
+            name={agentName || "子智能体"}
+            avatar={agentAvatar}
+            className="mt-0.5 size-10 shrink-0 rounded-full"
+            iconClassName="size-5"
+            characterState={subagentAvatarState(status)}
+          />
+        ) : (
+          <Icon className={cn("mt-0.5 size-10 rounded-md border p-2 shrink-0", glyphTone)} />
+        )}
         <div className="min-w-0 flex-1 pr-9">
           <div className="text-muted-foreground flex flex-wrap items-center gap-2 text-xs">
             <span className="text-foreground font-medium">
