@@ -2537,8 +2537,9 @@ export const enSettings: typeof zhSettings = {
     copyLink: "Copy link",
     workspaceUnavailable:
       "No workspace selected; pick one to see its .mcp.json and .kova/mcp.json.",
-    emptyNoMatchPlugin: "No matching servers in this scope; plugin MCPs have matches.",
+    emptyNoMatchPlugin: "No matching servers in this scope; the Plugins tab has matches.",
     emptyNoMatch: "No servers match \"{query}\".",
+    emptyPlugin: "No plugins provide MCP servers right now; install a plugin with MCP and it shows up here.",
     emptyWorkspace:
       "No MCP servers in this workspace; create one or import the repo's .mcp.json.",
     emptySystem:
@@ -2669,6 +2670,10 @@ export const enSettings: typeof zhSettings = {
       "Workspace wins on name conflicts; ecosystem dirs are read-only, toggles local.",
     diagnostics: "Load diagnostics",
     diagnosticsHint: "Some skill files failed validation and were skipped",
+    reorderHint: "Drag cards, or press Alt+↑/↓ to reorder (affects the settings page order only)",
+    reorderMovedUp: "{name} moved up",
+    reorderMovedDown: "{name} moved down",
+    otherTabMatches: "Matches in other tabs:",
     selectWorkspace: "Select workspace",
     browseTitle: "Browse workspace skills directory",
     noRecent: "No recent directories",

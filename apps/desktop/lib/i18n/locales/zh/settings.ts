@@ -2499,8 +2499,9 @@ export const zhSettings = {
     copyLink: "复制链接",
     workspaceUnavailable:
       "未选择工作区；选择后显示该项目的 .mcp.json 与 .kova/mcp.json。",
-    emptyNoMatchPlugin: "当前作用域没有匹配的服务器，插件 MCP 中有匹配项。",
+    emptyNoMatchPlugin: "当前作用域没有匹配的服务器，插件页签中有匹配项。",
     emptyNoMatch: "没有匹配「{query}」的服务器。",
+    emptyPlugin: "当前插件没有提供 MCP 服务器；安装带 MCP 的插件后会出现在这里。",
     emptyWorkspace:
       "该工作区还没有 MCP 服务器；可创建或导入仓库的 .mcp.json。",
     emptySystem: "还没有系统级 MCP 服务器。点右上角「创建」添加（支持 JSON 批量导入）。",
@@ -2627,6 +2628,10 @@ export const zhSettings = {
       "同名时工作区优先；生态目录只读，开关存本机。",
     diagnostics: "加载诊断",
     diagnosticsHint: "部分技能文件未通过校验，已跳过",
+    reorderHint: "拖动卡片，或按 Alt+↑/↓ 调整排序（仅影响设置页的显示顺序）",
+    reorderMovedUp: "{name} 已上移",
+    reorderMovedDown: "{name} 已下移",
+    otherTabMatches: "其他页签有匹配：",
     selectWorkspace: "选择工作区",
     browseTitle: "浏览工作区技能目录",
     noRecent: "暂无记录",

@@ -10,7 +10,7 @@
  * 变更命令（清单应答自带连接状态）。工作区标准层 .mcp.json 是共享文件：
  * 条目可被覆盖层接管编辑，但不从设置页直接改写（sidecar 拒绝并解释）。
  */
-import { useEffect, useMemo, useState, type FC, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type FC, type ReactNode } from "react";
 import {
   BracesIcon,
   CheckIcon,
@@ -77,6 +77,7 @@ import dynamic from "next/dynamic";
 import { connectorById } from "@/lib/connectors/catalog";
 import { PluginIcon } from "@/components/marketplace/plugin-icon";
 import { LetterAvatar } from "@/components/custom-ui/letter-avatar";
+import { DiagnosticsBanner } from "./diagnostics-banner";
 import { useProjectWorkspaceDir } from "@/lib/pi/pi-projects";
 import {
   authorizeMcpServer,
@@ -111,7 +112,7 @@ import { Label } from "@/components/ui/label";
 import { toast } from "@/components/ui/toast";
 import { getLocale, t, useT } from "@/lib/i18n";
 
-type ScopeTab = "system" | "workspace";
+type ScopeTab = "system" | "workspace" | "plugin";
 
 const LIFECYCLE_LABEL: Record<"lazy" | "eager" | "keep-alive", string> = {
   lazy: "settings.mcp.lifecycleLazy",
@@ -478,22 +479,8 @@ const McpEditorDialog: FC<{
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="flex h-[calc(100dvh-6rem)] max-h-[860px] w-full flex-col gap-0 overflow-hidden p-0 sm:max-w-3xl">
-        {/* 页头：协议图标 + 标题 + 保存位置（与技能编辑弹窗同款） */}
-        <div className="flex shrink-0 items-start gap-4 px-6 py-5 pr-14">
-          <div
-            className={cn(
-              "grid size-12 shrink-0 place-items-center rounded-2xl",
-              form.transport === "http"
-                ? "bg-sky-500/10 text-sky-600 dark:text-sky-400"
-                : "bg-violet-500/10 text-violet-600 dark:text-violet-400",
-            )}
-          >
-            {form.transport === "http" ? (
-              <ServerIcon className="size-6" />
-            ) : (
-              <SquareTerminalIcon className="size-6" />
-            )}
-          </div>
+        {/* 页头：标题 + 保存位置（无图标，标题行直接开场） */}
+        <div className="flex shrink-0 items-start px-6 py-5 pr-14">
           <div className="min-w-0 flex-1">
             <DialogTitle className="truncate text-md font-semibold tracking-tight">
               {target.mode === "create"
@@ -1332,17 +1319,16 @@ const McpRow: FC<{
   const target = entry.transport === "http" ? entry.url : entry.command;
   // 连接器身份：目录安装的服务器（connectorId）亮官方图标与名称
   const connector = connectorById(entry.connectorId);
-  // 工具清单展开（ready 行才有触发器）：首次展开才拉，行内缓存
-  const [toolsOpen, setToolsOpen] = useState(false);
-  const [capabilityTab, setCapabilityTab] = useState<McpCapabilityTab | null>(null);
+  // 工具/资源/提示详情弹窗（ready 行才有入口）：打开时拉一次工具清单，
+  // 行内缓存复用——重开不重复拉，失败后重开会重试。展开改弹窗是因为卡片
+  // 在网格里：内联展开会把一张卡撑出几十行，整列卡片全被打乱。
+  const [detailTab, setDetailTab] = useState<"tools" | McpCapabilityTab | null>(null);
   const [tools, setTools] = useState<McpToolInfo[] | null>(null);
   const [toolsBusy, setToolsBusy] = useState(false);
   const [toolsError, setToolsError] = useState<string | null>(null);
-  const toggleTools = () => {
-    const next = !toolsOpen;
-    setToolsOpen(next);
-    if (next) setCapabilityTab(null);
-    if (next && tools === null && !toolsBusy) {
+  const openDetail = (tab: "tools" | McpCapabilityTab) => {
+    setDetailTab(tab);
+    if (tab === "tools" && tools === null && !toolsBusy) {
       setToolsBusy(true);
       setToolsError(null);
       fetchMcpServerTools(
@@ -1354,10 +1340,6 @@ const McpRow: FC<{
         .catch((err) => setToolsError(err instanceof Error ? err.message : String(err)))
         .finally(() => setToolsBusy(false));
     }
-  };
-  const toggleCapability = (tab: McpCapabilityTab) => {
-    setToolsOpen(false);
-    setCapabilityTab((current) => (current === tab ? null : tab));
   };
   // 与插件市场/已装插件同一套行卡：border-border/50 + 悬停浅底
   return (
@@ -1441,46 +1423,28 @@ const McpRow: FC<{
               <>
                 <button
                   type="button"
-                  onClick={toggleTools}
+                  onClick={() => openDetail("tools")}
                   className="text-emerald-600 dark:text-emerald-400 hover:underline shrink-0 cursor-pointer text-ui leading-5"
-                  title={toolsOpen ? t("settings.mcp.collapseTools") : t("settings.mcp.expandTools")}
+                  title={t("settings.mcp.expandTools")}
                 >
                   {t("settings.mcp.toolsCount", { count: status.toolCount })}
-                  <ChevronDownIcon
-                    className={cn(
-                      "mb-[2px] inline size-3 transition-transform",
-                      toolsOpen && "rotate-180",
-                    )}
-                  />
                 </button>
                 {status.capabilities?.resources ? (
                   <button
                     type="button"
-                    onClick={() => toggleCapability("resources")}
+                    onClick={() => openDetail("resources")}
                     className="text-muted-foreground hover:text-foreground shrink-0 cursor-pointer text-ui leading-5 hover:underline"
                   >
                     {t("settings.mcp.resourcesCount", { count: status.resourceCount ?? 0 })}
-                    <ChevronDownIcon
-                      className={cn(
-                        "mb-[2px] inline size-3 transition-transform",
-                        capabilityTab === "resources" && "rotate-180",
-                      )}
-                    />
                   </button>
                 ) : null}
                 {status.capabilities?.prompts ? (
                   <button
                     type="button"
-                    onClick={() => toggleCapability("prompts")}
+                    onClick={() => openDetail("prompts")}
                     className="text-muted-foreground hover:text-foreground shrink-0 cursor-pointer text-ui leading-5 hover:underline"
                   >
                     {t("settings.mcp.promptsCount", { count: status.promptCount ?? 0 })}
-                    <ChevronDownIcon
-                      className={cn(
-                        "mb-[2px] inline size-3 transition-transform",
-                        capabilityTab === "prompts" && "rotate-180",
-                      )}
-                    />
                   </button>
                 ) : null}
               </>
@@ -1636,46 +1600,97 @@ const McpRow: FC<{
         />
       </div>
 
-      {toolsOpen && (
-        <div className="bg-muted/40 mx-3 mb-3 rounded-xl border px-3 py-1.5">
-          {toolsBusy ? (
-            <p className="text-muted-foreground py-2 text-ui leading-5">
-              {t("settings.mcp.toolsLoading")}
-            </p>
-          ) : toolsError ? (
-            <p className="text-destructive py-2 text-ui leading-5">
-              {t("settings.mcp.toolsLoadFailed", { error: toolsError })}
-            </p>
-          ) : tools && tools.length > 0 ? (
-            <ul className="divide-border/50 flex flex-col divide-y">
-              {tools.map((tool) => (
-                <li key={tool.name} className="flex flex-col gap-0.5 py-1.5">
-                  <span className="font-mono text-ui leading-5 font-medium">{tool.name}</span>
-                  {tool.description ? (
-                    <span className="text-muted-foreground line-clamp-2 text-ui leading-5">
-                      {tool.description}
-                    </span>
-                  ) : null}
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="text-muted-foreground py-2 text-ui leading-5">
-              {t("settings.mcp.noTools")}
-            </p>
+      {/* 工具/资源/提示详情弹窗：卡片在网格里，内联展开会把一张卡撑出几十行。
+          页头与编辑弹窗同构：标题 + 说明行，不放图标 */}
+      <Dialog open={detailTab !== null} onOpenChange={(open) => !open && setDetailTab(null)}>
+        <DialogContent className="flex max-h-[calc(100dvh-6rem)] w-full flex-col gap-0 overflow-hidden p-0 sm:max-w-3xl">
+          <div className="flex shrink-0 items-start px-6 py-5 pr-14">
+            <div className="min-w-0 flex-1">
+              <DialogTitle className="flex flex-wrap items-center gap-2 text-md font-semibold tracking-tight">
+                <span className="truncate">{entry.name}</span>
+                <Badge variant="outline" className="shrink-0 font-mono text-ui leading-5">
+                  {entry.transport}
+                </Badge>
+              </DialogTitle>
+              <DialogDescription className="mt-1 truncate">
+                {entry.description || entry.source || t("settings.mcp.noTarget")}
+              </DialogDescription>
+            </div>
+          </div>
+          {/* 能力页签：只有工具一种能力时不渲染（孤零零一个页签很怪），计数已在卡片入口 */}
+          {(status.capabilities?.resources || status.capabilities?.prompts) && (
+            <div className="flex shrink-0 items-center px-6 pb-3">
+              <Segmented
+                value={detailTab ?? "tools"}
+                onChange={(tab) => openDetail(tab)}
+                options={[
+                  {
+                    value: "tools",
+                    label: t("settings.mcp.toolsCount", { count: status.toolCount }),
+                  },
+                  ...(status.capabilities?.resources
+                    ? [
+                        {
+                          value: "resources" as const,
+                          label: t("settings.mcp.resourcesCount", {
+                            count: status.resourceCount ?? 0,
+                          }),
+                        },
+                      ]
+                    : []),
+                  ...(status.capabilities?.prompts
+                    ? [
+                        {
+                          value: "prompts" as const,
+                          label: t("settings.mcp.promptsCount", {
+                            count: status.promptCount ?? 0,
+                          }),
+                        },
+                      ]
+                    : []),
+                ]}
+              />
+            </div>
           )}
-        </div>
-      )}
-
-      {capabilityTab ? (
-        <div className="bg-muted/40 mx-3 mb-3 rounded-xl border px-3 py-1.5">
-          <McpCapabilityBrowser
-            serverName={entry.name}
-            cwd={entry.layer === "system" ? undefined : workspaceCwd}
-            tab={capabilityTab}
-          />
-        </div>
-      ) : null}
+          <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-5">
+            {detailTab === "tools" ? (
+              toolsBusy ? (
+                <p className="text-muted-foreground py-3 text-ui leading-5">
+                  {t("settings.mcp.toolsLoading")}
+                </p>
+              ) : toolsError ? (
+                <p className="text-destructive py-3 text-ui leading-5">
+                  {t("settings.mcp.toolsLoadFailed", { error: toolsError })}
+                </p>
+              ) : tools && tools.length > 0 ? (
+                <ul className="divide-border/50 flex flex-col divide-y">
+                  {tools.map((tool) => (
+                    <li key={tool.name} className="flex flex-col gap-0.5 py-2.5">
+                      <span className="font-mono text-ui leading-5 font-medium">{tool.name}</span>
+                      {tool.description ? (
+                        <span className="text-muted-foreground text-ui leading-5">
+                          {tool.description}
+                        </span>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-muted-foreground py-3 text-ui leading-5">
+                  {t("settings.mcp.noTools")}
+                </p>
+              )
+            ) : (
+              <McpCapabilityBrowser
+                key={detailTab}
+                serverName={entry.name}
+                cwd={entry.layer === "system" ? undefined : workspaceCwd}
+                tab={detailTab ?? "resources"}
+              />
+            )}
+          </div>
+        </DialogContent>
+      </Dialog>
 
     </div>
   );
@@ -1950,8 +1965,12 @@ export const McpSettings: FC<{ embedded?: boolean }> = ({ embedded = false }) =>
   const [configTarget, setConfigTarget] = useState<PluginConfigTarget | null>(null);
 
   const scopeServers = useMemo(
-    () => snap.servers.filter((e) => e.layer === scopeTab),
-    [snap.servers, scopeTab],
+    () =>
+      // 插件页签：清单来自插件镜像；系统/工作区页签仍按 layer 过滤
+      scopeTab === "plugin"
+        ? snap.pluginServers
+        : snap.servers.filter((e) => e.layer === scopeTab),
+    [snap.servers, snap.pluginServers, scopeTab],
   );
 
   const visible = useMemo(() => {
@@ -1964,7 +1983,7 @@ export const McpSettings: FC<{ embedded?: boolean }> = ({ embedded = false }) =>
     );
   }, [scopeServers, query]);
 
-  // 插件 MCP 与页签无关：跟工作区选择器一样按 query 过滤，始终单独成组
+  // 插件 MCP 已并入页签；system/workspace 页签搜索无结果时仍提示「插件里有匹配」
   const pluginVisible = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return snap.pluginServers;
@@ -2168,17 +2187,27 @@ export const McpSettings: FC<{ embedded?: boolean }> = ({ embedded = false }) =>
   };
 
   const openCreate = () => {
+    // 插件页签没有「创建」（定义归插件所有）；入口在页签上已禁用
+    if (scopeTab === "plugin") return;
     setEditor({ open: true, target: { mode: "create", layer: scopeTab } });
   };
 
   const openCreateJson = () => {
+    if (scopeTab === "plugin") return;
     setEditor({ open: true, target: { mode: "json", layer: scopeTab } });
   };
 
   const workspaceUnavailable = scopeTab === "workspace" && !viewingCwd;
 
+  // 切换作用域页签回到顶部：从几十条系统级列表切到插件页签时，不应停在
+  // 上一页的滚动位置（看起来像页面缺了一段）
+  const scrollRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    scrollRef.current?.scrollTo({ top: 0 });
+  }, [scopeTab]);
+
   return (
-    <div className="flex h-full flex-col overflow-y-auto">
+    <div ref={scrollRef} className="flex h-full flex-col overflow-y-auto">
       <div
         className={cn(
           "flex w-full flex-col",
@@ -2215,6 +2244,7 @@ export const McpSettings: FC<{ embedded?: boolean }> = ({ embedded = false }) =>
               options={[
                 { value: "system", label: t("settings.mcp.scopeSystem") },
                 { value: "workspace", label: t("settings.mcp.scopeWorkspace") },
+                { value: "plugin", label: t("settings.mcp.pluginBadge") },
               ]}
             />
             {scopeTab === "workspace" && (
@@ -2237,6 +2267,12 @@ export const McpSettings: FC<{ embedded?: boolean }> = ({ embedded = false }) =>
             <span className="text-muted-foreground text-sm leading-relaxed">
               {t("settings.mcp.serversCount", { count: visible.length })}
             </span>
+            {/* 加载诊断：工具行里的一枚小胶囊，点开 Popover 看明细 */}
+            <DiagnosticsBanner
+              label={t("settings.mcp.diagnostics")}
+              items={snap.diagnostics.map((d, i) => ({ key: `${i}:${d}`, message: d }))}
+              mono
+            />
             <div className="ml-auto flex items-center gap-2">
               <Input
                 className="h-8 w-56 bg-muted/50"
@@ -2257,7 +2293,10 @@ export const McpSettings: FC<{ embedded?: boolean }> = ({ embedded = false }) =>
               <DropdownMenu>
                 <DropdownMenuTrigger
                   render={
-                    <Button className="shrink-0 h-8 gap-1.5" disabled={workspaceUnavailable} />
+                    <Button
+                      className="shrink-0 h-8 gap-1.5"
+                      disabled={scopeTab === "plugin" || workspaceUnavailable}
+                    />
                   }
                 >
                   <PlusIcon className="size-4" />
@@ -2369,12 +2408,14 @@ export const McpSettings: FC<{ embedded?: boolean }> = ({ embedded = false }) =>
                 illustration={<McpEmptyArt className="w-36" />}
                 title={
                   query.trim()
-                    ? pluginVisible.length > 0
+                    ? scopeTab !== "plugin" && pluginVisible.length > 0
                       ? t("settings.mcp.emptyNoMatchPlugin")
                       : t("settings.mcp.emptyNoMatch", { query: query.trim() })
-                    : scopeTab === "workspace"
-                      ? t("settings.mcp.emptyWorkspace")
-                      : t("settings.mcp.emptySystem")
+                    : scopeTab === "plugin"
+                      ? t("settings.mcp.emptyPlugin")
+                      : scopeTab === "workspace"
+                        ? t("settings.mcp.emptyWorkspace")
+                        : t("settings.mcp.emptySystem")
                 }
                 className="col-span-full py-10"
               />
@@ -2382,13 +2423,27 @@ export const McpSettings: FC<{ embedded?: boolean }> = ({ embedded = false }) =>
               visible.map((entry) => (
                 <McpRow
                   key={`${entry.layer}:${entry.name}`}
+                  // 插件 MCP 定义归插件所有：并入页签后仍要按只读行渲染，
+                  // 只留连接/授权/日志/启停与装后配置，编辑删除在插件详情
+                  readOnly={entry.layer === "plugin"}
                   entry={entry}
                   workspaceCwd={snap.workspaceCwd}
                   projectId={commandProjectId(entry)}
                   testing={testingNames.has(entry.name)}
                   testResult={testResults[entry.name] ?? null}
                   authorizing={authorizingName === entry.name || pendingAuth?.name === entry.name}
-                  confirmingDelete={confirmDelete === `${entry.layer}:${entry.name}`}
+                  confirmingDelete={
+                    entry.layer !== "plugin" && confirmDelete === `${entry.layer}:${entry.name}`
+                  }
+                  onConfigure={
+                    entry.layer === "plugin" && entry.pluginId
+                      ? () =>
+                          setConfigTarget({
+                            pluginId: entry.pluginId!,
+                            name: entry.pluginId!.split("@")[0] ?? entry.pluginId!,
+                          })
+                      : undefined
+                  }
                   onToggle={(enabled) => toggle(entry, enabled)}
                   onTest={() => void test(entry)}
                   onAuthorize={() => void authorize(entry)}
@@ -2410,81 +2465,6 @@ export const McpSettings: FC<{ embedded?: boolean }> = ({ embedded = false }) =>
             )}
           </div>
 
-          {/* 插件 MCP：定义归插件所有，不参与系统/工作区页签；这里只做连接/授权、
-              日志与启停，编辑仍在插件详情（同一份 pluginServers 数据） */}
-          {!snap.error && pluginVisible.length > 0 && (
-            <div className="flex flex-col gap-2">
-              <div className="flex items-baseline gap-2">
-                <h2 className="text-base font-semibold">{t("settings.mcp.pluginSection")}</h2>
-                <span className="text-muted-foreground text-sm">
-                  {t("settings.mcp.serversCount", { count: pluginVisible.length })}
-                </span>
-              </div>
-              <p className="text-muted-foreground text-ui leading-5">
-                {t("settings.mcp.pluginSectionDesc")}
-              </p>
-              <div className="grid grid-cols-[repeat(auto-fill,minmax(340px,1fr))] items-start gap-x-6 gap-y-2">
-                {pluginVisible.map((entry) => (
-                  <McpRow
-                    key={`${entry.layer}:${entry.name}`}
-                    readOnly
-                    entry={entry}
-                    workspaceCwd={snap.workspaceCwd}
-                    projectId={commandProjectId(entry)}
-                    testing={testingNames.has(entry.name)}
-                    testResult={testResults[entry.name] ?? null}
-                    authorizing={
-                      authorizingName === entry.name ||
-                      pendingAuth?.name === entry.name
-                    }
-                    confirmingDelete={false}
-                    onToggle={(enabled) => toggle(entry, enabled)}
-                    onTest={() => void test(entry)}
-                    onAuthorize={() => void authorize(entry)}
-                    revoking={revokingName === entry.name}
-                    onRevoke={() => void revoke(entry)}
-                    onLog={() => setLogName(entry.name)}
-                    onConfigure={
-                      entry.pluginId
-                        ? () =>
-                            setConfigTarget({
-                              pluginId: entry.pluginId!,
-                              name: entry.pluginId!.split("@")[0] ?? entry.pluginId!,
-                            })
-                        : undefined
-                    }
-                  />
-                ))}
-              </div>
-            </div>
-          )}
-
-          {snap.diagnostics.length > 0 && (
-            <details className="group border-amber-500/20 bg-amber-500/5 overflow-hidden rounded-xl border text-ui leading-5">
-              <summary className="hover:bg-amber-500/10 flex cursor-pointer list-none items-center gap-2 px-3.5 py-2.5 transition-colors [&::-webkit-details-marker]:hidden">
-                <TriangleAlertIcon className="size-4 shrink-0 text-amber-600 dark:text-amber-400" />
-                <span className="text-foreground font-medium">{t("settings.mcp.diagnostics")}</span>
-                <Badge
-                  variant="secondary"
-                  className="bg-amber-500/10 text-amber-700 dark:text-amber-300 px-1.5 py-0 text-3xs font-medium"
-                >
-                  {snap.diagnostics.length}
-                </Badge>
-                <ChevronRightIcon className="text-muted-foreground ml-auto size-3.5 shrink-0 transition-transform group-open:rotate-90" />
-              </summary>
-              <ul className="border-amber-500/15 flex flex-col gap-1.5 border-t px-3.5 py-3">
-                {snap.diagnostics.map((d, i) => (
-                  <li
-                    key={i}
-                    className="bg-background/70 border-amber-500/10 flex min-w-0 items-start gap-2 rounded-lg border px-3 py-2"
-                  >
-                    <span className="mt-1.5 size-1 shrink-0 rounded-full bg-amber-500/70" />
-                    <span className="min-w-0 font-mono text-ui leading-5 break-all">{d}</span>
-                  </li>
-                ))}
-              </ul>
-            </details>
-          )}
         </section>
       </div>
 
