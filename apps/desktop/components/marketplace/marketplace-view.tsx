@@ -924,9 +924,10 @@ export const MarketplaceView: FC<{
               headerSlot,
             )
           : null}
-        {/* 页头：与内容同宽同轴（参考图：标题/说明在左、分段器在右） */}
+        {/* 页头：与内容同宽同轴（参考图：标题/说明在左、分段器在右）。
+            宽度跟主视图 / 插件连接器页一致（max-w-7xl），进入管理页不再变窄。 */}
         {!subagentEditing && (
-          <div className="mx-auto flex w-full max-w-5xl shrink-0 flex-wrap items-end justify-between gap-4 px-8 pt-8">
+          <div className="mx-auto flex w-full max-w-7xl shrink-0 flex-wrap items-end justify-between gap-4 px-8 pt-8">
             <div className="min-w-0">
               {/* 顶栏槽位不可用（非桌面壳/预览）时的兜底返回，避免管理页没有出口 */}
               {!headerSlot && (
@@ -982,7 +983,7 @@ export const MarketplaceView: FC<{
           </div>
         )}
         <div className="min-h-0 flex-1">
-          <div className="mx-auto h-full w-full max-w-5xl px-8 pt-6 pb-8">
+          <div className="mx-auto h-full w-full max-w-7xl px-8 pt-6 pb-8">
             {manageTab === "subagents" && (
               <SubagentsSettings embedded onEditingChange={setSubagentEditing} />
             )}
