@@ -386,9 +386,34 @@ export function countRunningDetachedRuns(): number {
   return count;
 }
 
-/** 历史重建兜底：Task 结果文本里的 8 位短 id（"Delegation abc12345 started"） */
+/**
+ * 工具结果 → 纯文本：字符串原样，`{ error }` 剥出原因，其余 JSON。
+ * Task 的启动失败原因与 delegationId 都从这份文本里读，和消息行保持同一口径。
+ */
+export function toolResultText(result: unknown): string {
+  if (result == null) return "";
+  if (typeof result === "string") return result;
+  if (typeof result === "object" && "error" in result) {
+    const err = (result as { error?: unknown }).error;
+    if (typeof err === "string") return err;
+  }
+  try {
+    return JSON.stringify(result, null, 2);
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * 历史重建兜底：Task 结果里的 delegationId。
+ * 新结果文本是 "Delegation abc12345 started"；部分历史结果只留下结构化
+ * `details.delegationId`（JSON 序列化后是完整 UUID），也一并认。
+ */
 export function parseDelegationIdFromResult(text: string): string | undefined {
-  return /Delegation ([0-9a-f]{8}) started/.exec(text)?.[1];
+  return (
+    /Delegation ([0-9a-f]{8}) started/i.exec(text)?.[1] ??
+    /"delegationId"\s*:\s*"([0-9a-f][0-9a-f-]{7,35})"/i.exec(text)?.[1]
+  );
 }
 
 /** 完整 id 直查；≥4 位前缀在已知条目里找唯一匹配（与 sidecar findDelegation 同语义） */

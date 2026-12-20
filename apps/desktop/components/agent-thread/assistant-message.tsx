@@ -20,6 +20,7 @@ import {
   ToolGroupRoot,
   ToolGroupTrigger,
 } from "@/components/assistant-ui/elements/tool-group.aui";
+import { TaskDelegationGroup } from "@/components/assistant-ui/elements/task-delegation-card.aui";
 import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
 import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker";
 import { OdometerNumber } from "@/components/ui/odometer-number";
@@ -57,6 +58,11 @@ import {
   parseTurnSlot,
 } from "@/lib/panels/message-turns";
 import { scopedTurnKey, useTurnEndAt } from "@/lib/panels/turn-collapse";
+import { delegationBridgePartIndices } from "@/lib/subagent/delegation-grouping";
+import {
+  parseDelegationIdFromResult,
+  toolResultText,
+} from "@/lib/subagent/subagent-runs";
 import { t, useT } from "@/lib/i18n";
 import { usePiThreadState } from "@/lib/pi/pi-runtime";
 import { liveCompactionBannerData } from "@/lib/pi/pi-live-compaction";
@@ -83,7 +89,7 @@ import {
   Share2Icon,
 } from "lucide-react";
 import type { FC, ReactNode } from "react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { randomLoadingPhrase } from "@/lib/panels/loading";
 import { requestOpenSession } from "@/lib/pi/open-session";
 import { useWorkspace } from "@/lib/workspace/workspace-store";
@@ -527,6 +533,18 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
   // 成图画廊按组 indices 回查成员 part：与 GroupedParts 同源取 parts
   // （content 的增强态，带 status/result/data）
   const msgParts = useAuiState((s) => s.message.parts);
+  // 连续 Task 之间夹着的 reasoning / 空白正文并进同一个委派组；groupBy 的
+  // 函数身份必须保持稳定（见 PartGroupBy 注释），所以用 ref 读最新集合。
+  const delegationBridgeParts = useMemo(() => {
+    const set = new WeakSet<object>();
+    for (const index of delegationBridgePartIndices(msgParts)) {
+      const part = msgParts[index];
+      if (part) set.add(part);
+    }
+    return set;
+  }, [msgParts]);
+  const delegationBridgeRef = useRef(delegationBridgeParts);
+  delegationBridgeRef.current = delegationBridgeParts;
   // 思考计时的跨挂载身份：消息 id + 组内首个 part 下标。轮结束切渲染面时
   // ReasoningRoot 会重挂，timingKey 让耗时从模块级台账读回。
   const messageId = useAuiState((s) => String(s.message.id));
@@ -581,6 +599,13 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
         return ["group-images"];
       // answer 面不分组：非正文 part 直接不渲染，分组容器会留下空标题
       if (onlyAnswer) return [];
+      // 夹在连续 Task 之间的思考/空白正文：并进委派组，别让「思考完成」
+      // 把每个 Task 拆成单子节点；空白正文本身不渲染，只是不能断组。
+      if (delegationBridgeRef.current.has(part)) {
+        return part.type === "reasoning"
+          ? ["group-work", "group-delegations", "group-reasoning"]
+          : ["group-work", "group-delegations"];
+      }
       // 工具间隙的空白正文（provider 常在 toolCall 前塞 "\n\n"）不算断段：
       // 它渲染不出任何东西，却会把一段过程劈成两个工作块。给它同一个路径，
       // 与两侧的思考/工具并进同一组；渲染侧对空白正文直接跳过（见 case text
@@ -590,8 +615,12 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
       // 只是父路径并进 group-work——外层工作块收起时它整块不挂载。
       if (part.type === "reasoning")
         return ["group-work", "group-reasoning"];
+      // Task 委派单独再分一层：同一条消息里连续派出的多个子智能体收进一个
+      // 可折叠组，避免三张 Task 行把过程区撑满；组头保留数量与运行态。
+      if (part.type === "tool-call" && part.toolName === "Task")
+        return ["group-work", "group-delegations"];
       // generate_image 已在上面并入画廊组（answer 面也在 517 行提前返回），
-      // 这里剩下的工具（含 Task 委派）都归工作块
+      // 这里剩下的工具都归工作块
       if (part.type === "tool-call") return ["group-work"];
       return [];
     },
@@ -665,6 +694,42 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
                     {children}
                   </WorkSection>
                 );
+              case "group-delegations": {
+                const toolCallIds: string[] = [];
+                const pendingToolCallIds: string[] = [];
+                const failedToolCallIds: string[] = [];
+                for (const index of part.indices) {
+                  const member = msgParts[index];
+                  if (
+                    member?.type !== "tool-call" ||
+                    member.toolName !== "Task" ||
+                    !member.toolCallId
+                  )
+                    continue;
+                  toolCallIds.push(member.toolCallId);
+                  if (member.status?.type === "running")
+                    pendingToolCallIds.push(member.toolCallId);
+                  // 启动失败没有 run：显式错误/中断/完成后仍解析不到
+                  // delegationId 的 Task 交给组头，组会自动展开而不是把错误藏住。
+                  if (
+                    member.isError === true ||
+                    member.status?.type === "incomplete" ||
+                    (member.status?.type === "complete" &&
+                      !parseDelegationIdFromResult(toolResultText(member.result)))
+                  ) {
+                    failedToolCallIds.push(member.toolCallId);
+                  }
+                }
+                return (
+                  <TaskDelegationGroup
+                    toolCallIds={toolCallIds}
+                    pendingToolCallIds={pendingToolCallIds}
+                    failedToolCallIds={failedToolCallIds}
+                  >
+                    {children}
+                  </TaskDelegationGroup>
+                );
+              }
               case "group-reasoning": {
                 // 思考是否还在进行：三个信号取合取，任一说"已结束"就收拢——
                 //  1) 组状态：思考 part 还在跑（库按"是否消息最后一个 part"折算）；
