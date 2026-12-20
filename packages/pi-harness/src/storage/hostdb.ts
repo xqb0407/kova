@@ -176,6 +176,10 @@ export const sessionInsert = (
 export const prepareWorktreeSession = (request: WorktreeSessionRequest, projectId?: string) =>
   query<PreparedWorktreeSession>("worktree_session_prepare", { request, projectId }, { timeoutMs: 90_000 });
 
+/** 团队 spawn 失败清理：把刚创建但没跑起来的 teammate worktree 移入 trash（可恢复）。 */
+export const discardWorktreeSession = (worktreeId: string) =>
+  query<{ worktree: SessionWorktree }>("worktree_session_discard", { worktreeId });
+
 export const commitWorktreeSession = (sessionId: string) =>
   query<{ worktree: SessionWorktree }>("worktree_session_commit", { sessionId });
 

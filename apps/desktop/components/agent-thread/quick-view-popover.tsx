@@ -85,6 +85,7 @@ import {
   type SubagentRunState,
 } from "@/lib/subagent/subagent-runs";
 import { useSubagentAvatar } from "@/lib/subagent/subagents";
+import { subagentAvatarRunState } from "@/lib/subagent/aora-avatars";
 import { SubagentAvatar } from "@/components/custom-ui/subagent-avatar";
 import {
   addCommitToComposer,
@@ -1164,8 +1165,10 @@ const SubagentRowItem: FC<{
           name={row.agentName || "委派"}
           avatar={avatar}
           fallback="plain"
-          className="size-4 rounded-full"
-          iconClassName="text-muted-foreground size-4"
+          className="size-5 rounded-full"
+          iconClassName="text-muted-foreground size-5"
+          characterState={subagentAvatarRunState(run)}
+          animated={isRunning}
         />
         <span className="min-w-0 flex-1 truncate">
           {row.agentName || "委派"}

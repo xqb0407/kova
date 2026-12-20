@@ -122,7 +122,12 @@ import {
   libraryRootGet,
   sessionTouch,
   sessionGet,
+  sessionPrefsSet,
   leaseWorktreeSession,
+  prepareWorktreeSession,
+  commitWorktreeSession,
+  failWorktreeSession,
+  discardWorktreeSession,
 } from "../storage/hostdb";
 import {
   attachedDelegations,
@@ -1189,6 +1194,13 @@ async function runTurnBody(
     ]);
     run.pendingTodoInjection = undefined;
   }
+  // 团队盘面：与 todo 同款「当前事实」注入点（syncRunPrompt 之后、drain 之前）。
+  if (run.pendingTeamInjection) {
+    queuePromptUpdates(run, [
+      { key: "team-state", text: run.pendingTeamInjection },
+    ]);
+    run.pendingTeamInjection = undefined;
+  }
   const promptUpdateTexts = drainPromptUpdates(run).map((update) =>
     renderPromptUpdate(update.key, update.text),
   );
@@ -2054,6 +2066,105 @@ installSessionControlBridge({
       applyMode(target, "agent", { persistGlobal: false });
     // 用 run 的真实驻留键：resolveSession 可能在反查/改绑后回填不同的键。
     return { sessionId: target.sessionId, threadId: target.threadId };
+  },
+  /**
+   * 团队 teammate：受管 worktree + 独立会话。
+   *
+   * worktree 的创建必须经宿主注册表（信任/回收/自动清理都挂在那里）；这里
+   * 只负责 prepare → resolveSession → commit 绑定这三步。prepare 是可能 90s
+   * 的宿主 RPC，刻意放在管理队列外，避免一个建树请求把会话管理串行队列堵死。
+   */
+  async createTeammateSession(parent, input) {
+    // 项目归属不再是硬前提：宿主的信任面（kv workspace + 项目 folders）会在
+    // prepare 里校验 repoRoot，非受信仓库在那里得到可读错误。这里只挡
+    // "在受管 worktree 里再开团队"（worktree 嵌套是宿主明确不支持的）。
+    if (parent.worktreeId) {
+      throw new Error(
+        "Start an agent team from the project workspace, not from inside a managed worktree.",
+      );
+    }
+    invalidateGitSnapshots();
+    const threadId = `team-${randomUUID()}`;
+    const depth = controlDepthOf(parent.sessionId) + 1;
+    const model =
+      input.model ??
+      (parent.agent.state.model
+        ? { provider: parent.agent.state.model.provider, modelId: parent.agent.state.model.id }
+        : null);
+    let prepared: Awaited<ReturnType<typeof prepareWorktreeSession>>;
+    try {
+      prepared = await prepareWorktreeSession(input.worktree, parent.projectId ?? undefined);
+    } catch (error) {
+      throw new Error(
+        `Unable to create the teammate worktree: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+    try {
+      const target = await enqueueMgmt(() =>
+        resolveSession(
+          threadId,
+          prepared.existing ? prepared.sessionId : undefined,
+          prepared.worktree.path,
+          undefined,
+          prepared.projectId ?? parent.projectId ?? undefined,
+          model,
+          null,
+          prepared,
+          depth,
+          parent.sessionId,
+        ),
+      );
+      setControlDepth(target.sessionId, depth);
+      if (target.mode !== "agent") {
+        applyMode(target, "agent", { persistGlobal: false });
+      }
+      // teammate 继承队长的审批档：用户在这个会话里已经选过信任级别，
+      // 成员在各自 worktree 里干活时再逐个弹审批会让团队停摆（Claude 的
+      // teammate 同样继承 lead 的 permission mode）。显式落会话偏好，
+      // 刷新/恢复后仍一致。
+      target.approvalLevel = parent.approvalLevel;
+      await sessionPrefsSet(target.sessionId, { approvalLevel: parent.approvalLevel });
+      if (target.worktreeId) await commitWorktreeSession(target.sessionId);
+      return {
+        sessionId: target.sessionId,
+        threadId: target.threadId,
+        worktree: prepared.worktree,
+        warnings: prepared.warnings,
+      };
+    } catch (error) {
+      await failWorktreeSession(prepared.sessionId).catch(() => undefined);
+      if (!prepared.existing) {
+        // 新建 worktree 后 resolveSession 失败：half-created 资源不能留给用户
+        // 一个看不见的 worktree/会话。先删预留会话，再移 trash（可恢复）。
+        try {
+          const { deleteSessionCompletely } = await import("./handlers/sessions");
+          await deleteSessionCompletely(prepared.sessionId);
+        } catch (cleanupError) {
+          logErr("teams: cleanup failed teammate session failed:", cleanupError);
+        }
+        await discardWorktreeSession(prepared.worktree.id).catch((cleanupError) =>
+          logErr("teams: cleanup failed teammate worktree failed:", cleanupError),
+        );
+      }
+      throw error;
+    }
+  },
+  async discardTeammateSession({ sessionId, worktreeId }) {
+    // 先删会话行/转录：worktreeBusy 会检查 sessionIds + 转录里的挂起交互，
+    // 先删再移 trash 才不会被 busy 挡住。两步都 best-effort，不能覆盖原始 spawn 错误。
+    try {
+      const { deleteSessionCompletely } = await import("./handlers/sessions");
+      await deleteSessionCompletely(sessionId);
+    } catch (error) {
+      logErr("teams: discard teammate session failed:", error);
+    }
+    if (worktreeId) {
+      await discardWorktreeSession(worktreeId).catch((error) =>
+        logErr("teams: discard teammate worktree failed:", error),
+      );
+    }
   },
   async resolveExistingSession(sessionId) {
     const resident = findRunBySession(sessionId);

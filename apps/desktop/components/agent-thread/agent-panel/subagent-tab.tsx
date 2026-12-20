@@ -9,6 +9,7 @@ import {
   type SubagentRunState,
 } from "@/lib/subagent/subagent-runs";
 import { useSubagentAvatar } from "@/lib/subagent/subagents";
+import { subagentAvatarRunState } from "@/lib/subagent/aora-avatars";
 import { SubagentAvatar } from "@/components/custom-ui/subagent-avatar";
 import { DotMatrix } from "@/components/ui/dot-matrix";
 import { toast } from "@/components/ui/toast";
@@ -93,8 +94,10 @@ const RunHeader: FC<{ run: SubagentRunState }> = ({ run }) => {
           name={run.agentName || "子智能体"}
           avatar={avatar}
           fallback="plain"
-          className="size-4 rounded-full"
-          iconClassName="size-4"
+          className="size-7 rounded-full"
+          iconClassName="size-7"
+          characterState={subagentAvatarRunState(run)}
+          animated
         />
         {/* 运行中的名字保持静态：同一轮已有分隔线扫光作为运行信号，
             避免面板里多处文字同时扫动 */}

@@ -64,6 +64,7 @@ import {
   MessageCircleQuestionIcon,
   SquareTerminalIcon,
   TargetIcon,
+  UsersIcon,
   ZapIcon,
 } from "lucide-react";
 
@@ -106,6 +107,7 @@ const ICON_MAP: Record<string, FC<{ className?: string }>> = {
   Target: TargetIcon,
   MessageCircleQuestion: MessageCircleQuestionIcon,
   ClipboardList: ClipboardListIcon,
+  Users: UsersIcon,
 };
 
 /** 面板类命令：开右侧面板标签 + 展开面板（模式同分支菜单的「Git 图谱」） */
@@ -123,13 +125,18 @@ const openPanel = (type: Parameters<typeof openPanelTab>[0]) => {
  */
 const switchMode = (
   threadId: string | undefined,
-  mode: "ask" | "plan" | "goal",
+  mode: "ask" | "plan" | "goal" | "team",
   label: string,
 ) => {
   if (!threadId) return;
   setSessionMode(threadId, mode).catch((err) =>
     console.error(`set_mode(${mode}) from ${label} failed:`, err),
   );
+  // 团队模式：切档即开团队面板——队长的编排盘面（成员/任务/验收）就在那里，
+  // 不开着面板的团队模式和普通 agent 没有可感知差别
+  if (mode === "team") {
+    openPanel("team");
+  }
 };
 
 type SlashCommandDef = {
@@ -166,6 +173,14 @@ const SLASH_COMMANDS: readonly SlashCommandDef[] = [
     description: "打开 Git 图谱面板",
     icon: "GitGraph",
     run: () => openPanel("git"),
+  },
+  {
+    id: "team",
+    label: "/team",
+    description: "团队模式：多个独立改代码任务并行（独立 Worktree，统一验收合并）",
+    icon: "Users",
+    desktopOnly: true,
+    run: ({ threadId }) => switchMode(threadId, "team", "/team"),
   },
   {
     id: "shell",
@@ -537,8 +552,8 @@ export function useComposerSlashMenu(
 
 /**
  * 子代理条目的专属图标：iconMap 按每个条目自己的键取组件，组件闭包捕获该代理
- * 的名字与头像值。有头像（显式或按名默认）渲染圆角小图；解析不到落回 Bot 线条
- * 图标（fallback="plain"，与旧行为一致）。组件工厂在 subagent-avatar.tsx
+ * 的名字与头像值。有头像（显式或按名称自动的 Aora）渲染圆角小图；解析不到落回
+ * Bot 线条图标（fallback="plain"，与旧行为一致）。组件工厂在 subagent-avatar.tsx
  * （JSX 不能出现在 .ts）。
  */
 const AGENT_AVATAR_KEY_PREFIX = "agent-avatar:";

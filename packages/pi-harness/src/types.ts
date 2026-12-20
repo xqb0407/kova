@@ -643,6 +643,12 @@ export type Running = {
    *  system 并清空待投递队列，早排队的更新会被吃掉——「当前事实」类更新
    *  只能排到投递点（见 prompt-pipeline 的 environment-date 那一段）。 */
   pendingTodoInjection?: string;
+  /**
+   * 团队盘面（队长会话）：团队状态变化时由 teams 模块写入，下一轮请求前作为
+   * 当前事实投递一次。与 todo 同款理由——不能进 system 首条（每轮变化会废掉
+   * 前缀缓存），也不能提前 queuePromptUpdates（轮首 syncRunPrompt 会清空队列）。
+   */
+  pendingTeamInjection?: string;
   /** 上次投递的宿主日历日（YYYY-MM-DD）：跨天才追加日期提醒。 */
   lastEnvDate?: string;
   /** Task 委派工具组（仅 agent 模式挂载） */
@@ -702,7 +708,7 @@ export type PendingToolApproval = {
 /* ------------------------------- 模式与审批 ------------------------------- */
 
 /** 会话模式：agent 正常执行；plan 只读勘察 + 编写实施计划（plan_exit 批准后回 agent 实施）；ask 纯问答（只读工具子集，不改工作区）；goal 自治目标（完整工具集 + 跨轮续跑，靠 goal_complete/goal_blocked 收尾） */
-export type SessionMode = "agent" | "plan" | "ask" | "goal";
+export type SessionMode = "agent" | "plan" | "ask" | "goal" | "team";
 
 /**
  * 逐工具审批级别（按"问多少"从紧到松排列）：

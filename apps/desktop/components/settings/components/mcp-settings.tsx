@@ -76,6 +76,7 @@ import {
 import dynamic from "next/dynamic";
 import { connectorById } from "@/lib/connectors/catalog";
 import { PluginIcon } from "@/components/marketplace/plugin-icon";
+import { LetterAvatar } from "@/components/custom-ui/letter-avatar";
 import { useProjectWorkspaceDir } from "@/lib/pi/pi-projects";
 import {
   authorizeMcpServer,
@@ -1362,18 +1363,12 @@ const McpRow: FC<{
   return (
     <div className="group bg-background border-border/50 hover:bg-muted/40 flex flex-col rounded-xl border transition-colors">
       <div className="relative flex items-start gap-3.5 px-3 py-3">
-        {/* 图标盒 + 连接状态点：transport 决定底色，扫一眼区分 HTTP / stdio */}
-        <div
-          className={cn(
-            "relative flex size-10 shrink-0 items-center justify-center rounded-lg",
-            // 品牌 logo 保持透明底，只有通用协议图标才用 transport 底色
-            status.icons?.length || connector?.iconUrl
-              ? null
-              : entry.transport === "http"
-                ? "bg-sky-500/10 text-sky-600 dark:text-sky-400"
-                : "bg-violet-500/10 text-violet-600 dark:text-violet-400",
-          )}
-        >
+        {/* 图标盒 + 连接状态点：有真实图标/品牌 logo 时透底展示；没有则用
+            中性首字母块（LetterAvatar neutral 档）——一律画同一个协议图标
+            没法区分条目，彩色首字母又会与品牌 logo/彩色徽标抢色，整页发花；
+            页面上品牌 logo 才是唯一的彩色图标角色，占位块退成中性灰。
+            transport 已在名称旁的 Badge 里，不再用底色重复表达。 */}
+        <div className="relative flex size-10 shrink-0 items-center justify-center rounded-lg">
           <McpProtocolIcon
             icons={status.icons}
             fallback={
@@ -1383,10 +1378,8 @@ const McpRow: FC<{
                   name={connector.title}
                   className="size-6"
                 />
-              ) : entry.transport === "http" ? (
-                <ServerIcon className="size-5" />
               ) : (
-                <SquareTerminalIcon className="size-5" />
+                <LetterAvatar name={entry.name} tone="neutral" />
               )
             }
           />

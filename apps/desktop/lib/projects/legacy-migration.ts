@@ -108,6 +108,9 @@ export async function migrateLegacyProjectMeta(): Promise<boolean> {
     // 第二条会在主目录唯一校验上永远失败并反复重试。元数据读取仍用原始 key。
     const seen = new Map<string, string>();
     for (const cwd of cwds) {
+      // 受管 worktree 目录属于原项目，不是独立工作空间；旧迁移曾把它建成
+      // 空项目卡，删除 worktree 后侧栏会残留 kova-team-… / wt-… 项目。
+      if (/[/\\]worktrees[/\\](?:kova-|wt-)/.test(cwd)) continue;
       const norm = cwd.trim().replace(/[\\/]+$/u, "").toLocaleLowerCase();
       if (seen.has(norm)) continue;
       seen.set(norm, cwd);

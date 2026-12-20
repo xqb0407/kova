@@ -202,7 +202,7 @@ const SubagentRow: FC<{
   return (
     <div className="group bg-background border-border/50 hover:bg-muted/40 flex flex-col rounded-xl border transition-colors">
       <div className="relative flex items-start gap-3.5 px-3 py-3">
-        {/* 头像即选择器入口：没设头像时回落名称散列色块 + Bot 图标（内置条目也能彼此区分） */}
+        {/* 头像即选择器入口：没设头像时显示按名称派生的 Aora 角色（内置条目也能彼此区分） */}
         <SubagentAvatarPicker
           name={entry.name}
           avatar={entry.avatar}

@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useSubagentAvatar } from "@/lib/subagent/subagents";
+import { subagentToolAvatarState } from "@/lib/subagent/aora-avatars";
 import { SubagentAvatar } from "@/components/custom-ui/subagent-avatar";
 import {
   ResizableHandle,
@@ -284,9 +285,25 @@ const NestedRun: FC<{
   onSelect: (stepId: string) => void;
 }> = ({ run, running, selectedId, filter, onSelect }) => {
   const total = runDuration(run, running) ?? 1;
-  // 委派目标（v2 trace 起带定义名）：有名字画头像（显式或按名默认），
+  // 委派目标（v2 trace 起带定义名）：有名字画头像（显式或按名称自动的 Aora），
   // 旧记录没名字回退通用机器人图标
   const avatar = useSubagentAvatar(run.agentName);
+  // 当前未结束的 step 决定表情：llm 生成→thinking，工具→按名字细分，retry→waiting
+  const activeStep = running
+    ? [...run.iterations]
+        .reverse()
+        .flatMap((iteration) => [...iteration.steps].reverse())
+        .find((step) => step.durationMs === null)
+    : undefined;
+  const characterState = activeStep
+    ? activeStep.kind === "llm"
+      ? "thinking"
+      : activeStep.kind === "tool"
+        ? subagentToolAvatarState(activeStep.name)
+        : "waiting"
+    : running
+      ? "working"
+      : undefined;
   return (
     <div className="border-primary/40 ml-3 border-l-2 pl-2.5">
       <div className="text-muted-foreground flex items-center gap-1.5 py-1 text-xs">
@@ -294,8 +311,10 @@ const NestedRun: FC<{
           name={run.agentName || "子代理"}
           avatar={avatar}
           fallback="plain"
-          className="size-3 shrink-0 rounded-full"
-          iconClassName="text-primary size-3"
+          className="size-4 shrink-0 rounded-full"
+          iconClassName="text-primary size-4"
+          characterState={characterState}
+          animated={running}
         />
         <span className="text-foreground font-medium">{run.agentName || "子代理"}</span>
         <span>{run.model}</span>
