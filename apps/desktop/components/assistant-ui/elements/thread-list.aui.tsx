@@ -79,6 +79,7 @@ import {
   piSessionProjectMap,
   piSessionRegistry,
   piSessionWorktreeIdMap,
+  piSessionWorktreeMap,
   useSessionPrefsVersion,
   useSessionSpawnedBy,
 } from "@/lib/pi/pi-thread-adapter";
@@ -953,7 +954,12 @@ export const useThreadListGroups = (searchQuery = ""): ThreadListGroups => {
         ? remoteByPath.get(cwd.replace(/\/+$/, ""))
         : undefined;
       const worktreeId = remoteId ? piSessionWorktreeIdMap.get(remoteId) : undefined;
-      if (!boundProjectId && !query && !remoteGroup && !imOrigin && !worktreeId) continue;
+      const worktree = remoteId ? piSessionWorktreeMap.get(remoteId) : undefined;
+      // worktree 被删除/回收后，会话行仍可能保留 worktreeId；不能再用它放行
+      // 一个以 worktree 目录命名的侧栏分组，否则删除后会留下空的「worktree
+      // 项目空间」。搜索时仍可按 cwd 找回这些会话。
+      const worktreeVisible = Boolean(worktreeId) && worktree?.status === "active";
+      if (!boundProjectId && !query && !remoteGroup && !imOrigin && !worktreeVisible) continue;
       filteredIndices.push(index);
       // 全局置顶是独立于项目置顶的：会话只要本身被置顶就平铺进置顶区，
       // 即使它所属的项目也被置顶（项目卡里不再重复画它）

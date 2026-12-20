@@ -18,7 +18,6 @@ import { useEffect, useMemo, useState, type FC } from "react";
 import dynamic from "next/dynamic";
 import {
   ChevronLeftIcon,
-  DicesIcon,
   FileTextIcon,
   LibraryIcon,
 } from "lucide-react";
@@ -34,7 +33,6 @@ import {
   saveSubagent,
   type PiKnowledgeSource,
 } from "@/lib/subagent/subagents";
-import { randomSubagentAvatar } from "@/lib/subagent/avatar";
 import { Segmented } from "@/components/custom-ui/segmented";
 import { LibraryPickerDialog } from "@/components/files/library-picker-dialog";
 import {
@@ -162,7 +160,7 @@ export const SubagentEditorPage: FC<{
   const [libraryOpen, setLibraryOpen] = useState(false);
   /**
    * 头像暂存：不在 FormDraft 里——它不进 YAML（两个页签共享同一份），随「保存」
-   * 一起经 save_subagent 落 kv。空串 = 默认图标。
+   * 一起经 save_subagent 落 kv。空串 = 按名称自动的 Aora 角色。
    */
   const [avatar, setAvatar] = useState("");
 
@@ -243,16 +241,6 @@ export const SubagentEditorPage: FC<{
         ? { ...f, knowledge: [...f.knowledge, ...extra] }
         : f;
     });
-  };
-
-  /** 头像行的「随机一张」：与弹层里的随机按钮同一生成器，不用先开弹层 */
-  const randomizeAvatar = () => {
-    try {
-      setAvatar(randomSubagentAvatar());
-    } catch (err) {
-      // 参数全在白名单枚举里，理论上到不了；兜底接住别让事件处理器裸抛
-      setError(err instanceof Error ? err.message : String(err));
-    }
   };
 
   // 知识源要靠 read 打开检索结果：提前提示，不等保存被拒
@@ -347,7 +335,7 @@ export const SubagentEditorPage: FC<{
                 各行用虚线分隔。行组件（ConfigRow/FieldRow）自带 py-4，
                 卡片不用再给纵向 padding。 */}
             <EditorSection title={t("settings.subagents.sectionBasic")}>
-              {/* 头像行：头像 + 标题/说明 + 行尾「随机一张」，与参考表单同构 */}
+              {/* 头像行：头像 + 标题/说明；颜色/相册在头像弹层里选 */}
               <div className="flex items-center gap-3 py-4">
                 <SubagentAvatarPicker
                   variant="profile"
@@ -362,16 +350,6 @@ export const SubagentEditorPage: FC<{
                     {t("settings.subagents.avatarRowHint")}
                   </div>
                 </div>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  className="h-8 shrink-0 gap-1.5 rounded-full px-3 text-ui leading-5"
-                  onClick={randomizeAvatar}
-                >
-                  <DicesIcon className="size-3.5" />
-                  {t("settings.subagents.avatar.random")}
-                </Button>
               </div>
               <FieldRow
                 label={t("settings.subagents.name")}

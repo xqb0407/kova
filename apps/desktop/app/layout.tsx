@@ -4,6 +4,8 @@ import type { Metadata } from "next";
 // scripts/build-fonts.mjs 复制到 public/fonts，FontCssLoader 在选中对应
 // 字体时才注入 <link>——避免 300KB font-face CSS 压首屏。
 import "@fontsource-variable/geist";
+// Aora Bot（团队 agent 吉祥物）：样式在 @layer 里，Kova 自己的规则照常覆盖
+import "@aora-bot/react/styles.css";
 import "./styles/globals.css";
 import { Toaster } from "@/components/ui/toast";
 import { PerfHud } from "@/components/debug/perf-hud";
@@ -59,6 +61,7 @@ const PLATFORM_TAG = `(function(){try{var u=navigator.userAgent,d=document.docum
  * isWebviewAbortNoise 一致，两处改动须同步。
  */
 const WEBVIEW_ABORT_GUARD = `(function(){try{window.addEventListener("unhandledrejection",function(e){var r=e&&e.reason,t=String((r&&r.message)||r||"");if(t.indexOf("GUEST_VIEW_MANAGER_CALL")===-1)return;if(t.indexOf("ERR_ABORTED")===-1&&t.indexOf("(-3)")===-1)return;e.preventDefault();e.stopImmediatePropagation();console.warn("[webview] 导航被顶掉（已折叠）: "+t);});}catch(e){}})();`;
+
 
 export default function RootLayout({
   children,

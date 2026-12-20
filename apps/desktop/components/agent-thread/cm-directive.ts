@@ -6,7 +6,7 @@
  * 并对外提供触发范围检测 / 插入落点计算两个纯函数。
  *
  * 视觉分流（与消息行同一语言）：
- * - `agent`  → 子代理头像（显式或按名默认，与列表/面板同一张脸）+ 高亮文本
+ * - `agent`  → 子代理头像（显式或按名称自动的 Aora，与列表/面板同一张脸）+ 高亮文本
  *   （不是芯片）；清单未加载时回退机器人图标；
  * - `skill`/`tool`/`library` → 图标与触发弹层里该条目的图标一致
  *   （资料库按文件名取彩色类型图标）；
@@ -31,7 +31,7 @@ import {
   commentIdFromDirectiveId,
   removeCodeComment,
 } from "@/lib/composer/code-comment-store";
-import { resolveSubagentAvatarSrc } from "@/lib/subagent/avatar";
+import { legacyClayId, resolveSubagentAvatarSrc } from "@/lib/subagent/avatar";
 import { getSubagentAvatarByName } from "@/lib/subagent/subagents";
 import {
   Decoration,
@@ -169,15 +169,79 @@ function chipTooltipText(type: string, label: string, id: string): string {
   return label;
 }
 
+/** 异步升级 / 重渲染共用的 Aora/Clay 静态帧缓存（键 = 显式头像值 + 名称） */
+const AGENT_AVATAR_CACHE_LIMIT = 64;
+const agentAvatarSrcCache = new Map<string, string>();
+const agentAvatarUpgrading = new Set<string>();
+
+function cacheAgentAvatar(key: string, src: string): void {
+  if (agentAvatarSrcCache.size >= AGENT_AVATAR_CACHE_LIMIT) {
+    const oldest = agentAvatarSrcCache.keys().next().value;
+    if (oldest) agentAvatarSrcCache.delete(oldest);
+  }
+  agentAvatarSrcCache.set(key, src);
+}
+
+function agentAvatarKey(label: string, explicit: string | undefined): string {
+  return `${explicit ?? ""}\u0000${label}`;
+}
+
+function agentAvatarImgHtml(src: string): string {
+  // data URL 来自 renderAvatarDataUrl/Clay，均为 percent/base64 编码，不含引号；
+  // 这里再兜一层，避免未来换生成器时把引号带进 innerHTML。
+  const safe = src.replace(/"/g, "&quot;");
+  return `<img src="${safe}" alt="" draggable="false" style="width:16px;height:16px;border-radius:50%;object-fit:cover;display:block">`;
+}
+
 /**
- * 智能体芯片图标：解析得到头像（显式设置的或按名称默认分配的）就画圆角小图，
- * 与列表/面板里的头像同一张脸；解析不到（清单还没加载）由调用方回退机器人。
- * 返回 null = 用 SVG 兜底。data URL 不含引号，内联进 innerHTML 安全。
+ * 智能体芯片图标：data URL 同步出图；Clay/Aora/默认值先显示 Bot 图标，
+ * 异步加载各自的渲染器后替换成 16px 静态帧（主题包也在这条链上按需安装）。
+ * 返回 null = 先用 Bot SVG 兜底。
  */
 function agentAvatarHtml(label: string): string | null {
-  const src = resolveSubagentAvatarSrc(getSubagentAvatarByName(label), label);
-  if (!src) return null;
-  return `<img src="${src}" alt="" draggable="false" style="width:16px;height:16px;border-radius:50%;object-fit:cover;display:block">`;
+  const explicit = getSubagentAvatarByName(label);
+  const immediate = resolveSubagentAvatarSrc(explicit);
+  if (immediate) return agentAvatarImgHtml(immediate);
+  const key = agentAvatarKey(label, explicit);
+  const cached = agentAvatarSrcCache.get(key);
+  if (!cached) return null;
+  // 触碰一下：Map 的插入序当 LRU 用
+  agentAvatarSrcCache.delete(key);
+  agentAvatarSrcCache.set(key, cached);
+  return agentAvatarImgHtml(cached);
+}
+
+function upgradeAgentAvatar(icon: HTMLElement, label: string): void {
+  const explicit = getSubagentAvatarByName(label);
+  const key = agentAvatarKey(label, explicit);
+  if (agentAvatarSrcCache.has(key) || agentAvatarUpgrading.has(key)) return;
+  agentAvatarUpgrading.add(key);
+
+  const clayId = legacyClayId(explicit);
+  const load: Promise<string | null> = clayId
+    ? import("@/lib/subagent/clay-avatar").then(({ builtinAvatarSrc }) =>
+        builtinAvatarSrc(clayId),
+      )
+    : import("@/lib/subagent/aora-render").then(({ renderAoraAvatarDataUrl }) =>
+        renderAoraAvatarDataUrl(explicit, label, { sizePx: 32 }),
+      );
+
+  void load
+    .then((src) => {
+      if (!src) return;
+      cacheAgentAvatar(key, src);
+      if (!icon.isConnected) return;
+      icon.innerHTML = agentAvatarImgHtml(src);
+      icon.style.width = "16px";
+      icon.style.height = "16px";
+      icon.style.lineHeight = "0";
+    })
+    .catch(() => {
+      // 引擎/主题加载失败：保留 Bot 图标，不阻塞输入
+    })
+    .finally(() => {
+      agentAvatarUpgrading.delete(key);
+    });
 }
 
 /** 可交互芯片（自己处理点击：打开详情 / 悬浮删除）；其余类型交给编辑器。
@@ -522,6 +586,10 @@ class ChipWidget extends WidgetType {
         icon.style.lineHeight = "0";
       }
       wrap.appendChild(icon);
+      // Aora/默认头像要等引擎 chunk：先保留 Bot 图标，异步生成后原位替换
+      if (this.directiveType === "agent" && !agentAvatar) {
+        upgradeAgentAvatar(icon, this.label);
+      }
       // DOM 顺序 [图标][叉][标题]：hover 时叉**顶替前置图标**（二选一，
       // 不放尾部），两者同尺寸同位置，切换时芯片宽度零跳动
       wrap.appendChild(createDeleteButton(this));

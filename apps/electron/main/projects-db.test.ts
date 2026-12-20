@@ -273,7 +273,8 @@ describe("项目实体存储", () => {
     const recent = join(root, "recent");
     const existing = join(root, "existing");
     const missing = join(root, "missing");
-    for (const dir of [current, recent, existing]) mkdirSync(dir, { recursive: true });
+    const worktree = join(root, "worktrees", "wt-backfill-test");
+    for (const dir of [current, recent, existing, worktree]) mkdirSync(dir, { recursive: true });
 
     const db = setupDb();
     // 先建项目表（此时还没有 workspace kv，补迁为空）
@@ -289,7 +290,7 @@ describe("项目实体存储", () => {
       "workspace",
       current,
     );
-    seedKv(db, "workspace.recents", [recent, existing, missing, "/remote/x"]);
+    seedKv(db, "workspace.recents", [recent, existing, missing, worktree, "/remote/x"]);
     seedKv(db, "remote.projects", [{ remotePath: "/remote/x" }]);
 
     const created = backfillWorkspaceDirsAsProjects(db);
@@ -302,6 +303,7 @@ describe("项目实体存储", () => {
     expect(dirs.has(recent)).toEqual(true);
     expect(dirs.has(existing)).toEqual(true);
     expect(dirs.has(missing)).toEqual(false);
+    expect(dirs.has(worktree)).toEqual(false);
     expect(dirs.has("/remote/x")).toEqual(false);
     // show_when_empty = 1：空项目卡也要出现
     const recentProject = projects.find((project) =>

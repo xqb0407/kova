@@ -151,10 +151,10 @@ export const sessionSummarySchema = z.looseObject({
    *  而非最后活动时间判断，避免「昨天刚归档、上次使用是一年前」被误清 */
   archivedAt: z.string().optional(),
   /** 会话级偏好（undefined = 从未变更过；切回会话时恢复选择用）。
-   *  四档必须与 sidecar 的 normalizeSessionMode / 桌面 pi-session-mode 同步——
+   *  五档必须与 sidecar 的 normalizeSessionMode / 桌面 pi-session-mode 同步——
    *  曾经漏过 "ask"，表现为切到问答档后偏好不落索引表、刷新回默认档。
    *  枚举扩容时三处一起改。 */
-  mode: z.enum(["agent", "plan", "ask", "goal"]).optional(),
+  mode: z.enum(["agent", "plan", "ask", "goal", "team"]).optional(),
   /** 五档与 APPROVAL_LEVELS 同一清单；布尔语义见 isApprovalLevel 的说明 */
   approvalLevel: z.enum(APPROVAL_LEVELS).optional(),
   modelProvider: z.string().optional(),

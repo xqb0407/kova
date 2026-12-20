@@ -36,6 +36,7 @@ import {
 import { computerToolsAllowed, COMPUTER_TOOL_MARKER, CONTROL_COMPUTER_SKILL } from "../tools/computer-skill";
 import type { SkillLoadedCallback } from "../skills/skill-use-tool";
 import { buildSessionControlTools } from "../tools/session-tools";
+import { buildTeamTools } from "../teams/tools";
 import { controlDepthOf } from "./session-control";
 import { getPtcConfig } from "../tools/ptc-config";
 import {
@@ -273,6 +274,9 @@ function buildAgentExtensions(
     // 跨会话调度：只挂主代理的扩展组，子代理按定义从 baseTools 取工具时拿不到；
     // plan/ask 的 toolsForMode 不含 subagentTools，因此也不会注册。
     ...buildSessionControlTools(run),
+    // 团队工具：与 session_* 同一组（主代理专属）。team 工具自检
+    // isTeamEligible（项目会话 + 桌面宿主 worktree 桥），不满足时不下发。
+    ...buildTeamTools(run),
   ];
 }
 

@@ -68,6 +68,22 @@ describe("desktopChannelAvailable", () => {
   });
 });
 
+describe("DesktopPiChannel 纯浏览器路径", () => {
+  test("无桌面标记时 request 立刻失败，不排队等 15s 超时", async () => {
+    setWindow({ location: { search: "" } });
+    const channel = new DesktopPiChannel();
+    const started = Date.now();
+    let message = "";
+    try {
+      await channel.request({ type: "list_running" });
+    } catch (error) {
+      message = String(error);
+    }
+    expect(message).toContain("not running inside the Kova desktop shell");
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+});
+
 describe("DesktopPiChannel 桌面路径", () => {
   test("桌面宿主：订阅落到 wire 传输，帧回调可达（防自递归回归）", async () => {
     setWindow({ __KOVA_DESKTOP__: {}, location: { search: "" } });

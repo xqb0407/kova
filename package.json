@@ -49,7 +49,8 @@
     "verify:goal": "bun run test && bun run --filter pi-edit-match test && bun run --filter kova-electron-main test && bun run test:desktop && bun run test:protocol && bun run test:uhp && bun run test:runtime && bun run typecheck && bun run check:type && bun run check:patches && bun run check:versions && bun run check:boundaries && bun run check:changelog && bun run check:builtin-skills",
     "dist": "bun run --filter kova-electron-main dist",
     "icons": "python3 scripts/icons.py build",
-    "icons:check": "python3 scripts/icons.py check"
+    "icons:check": "python3 scripts/icons.py check",
+    "test:teams": "bun run --filter pi-harness test:teams"
   },
   "patchedDependencies": {
     "@assistant-ui/core@0.3.27": "patches/@assistant-ui%2Fcore@0.3.27.patch"

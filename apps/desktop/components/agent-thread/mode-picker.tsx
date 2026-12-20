@@ -13,6 +13,7 @@ import {
   ShieldCheckIcon,
   SquarePenIcon,
   TargetIcon,
+  UsersIcon,
   type LucideIcon,
 } from "lucide-react";
 import {
@@ -158,9 +159,9 @@ export const PERMISSION_OPTIONS: PermissionOption[] = [
 export const VISIBLE_PERMISSION_OPTIONS = PERMISSION_OPTIONS.filter((o) => !o.hidden);
 
 /**
- * 能力模式：回答「能不能改、以什么形态干活」。这三项**不在下拉里**——切到其中之一时
+ * 能力模式：回答「能不能改、以什么形态干活」。这几项**不在下拉里**——切到其中之一时
  * 由底栏的分隔线右侧那行字显示（CapabilityModeChip），退出点那行字。
- * 入口是 `/` 指令菜单（/ask /plan /goal）与 composer 的「+」菜单。
+ * 入口是 `/` 指令菜单（/ask /plan /goal /team）与 composer 的「+」菜单。
  */
 export const CAPABILITY_OPTIONS: CapabilityOption[] = [
   {
@@ -183,6 +184,13 @@ export const CAPABILITY_OPTIONS: CapabilityOption[] = [
     description: "给一个目标，我跨轮把它做完。",
     icon: TargetIcon,
     mode: "goal",
+  },
+  {
+    key: "team",
+    label: "团队模式",
+    description: "多个独立改代码的任务并行做，各自在独立 Worktree；只读调研/单文件小改用 Agent 的子代理更快。",
+    icon: UsersIcon,
+    mode: "team",
   },
 ];
 
