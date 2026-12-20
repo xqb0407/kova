@@ -17,9 +17,9 @@ import {
  * - 终态 = 带存档历史 resume 续聊；
  * - 模型/审批/附件都由子代理定义与父会话决定，不该出现对应控件。
  *
- * 视觉规格对齐主对话 Composer（`composer.tsx`）：卡片圆角/边框/投影一致，
- * 底栏「左提示 + 右圆形发送」，输入区自动增高（field-sizing）。纯展示层，
- * 状态与语义都在本组件内，tab 只负责挂载。
+ * 视觉规格对齐主对话 Composer（`composer.tsx`）：单行胶囊输入 + 右侧圆形发送，
+ * 输入区自动增高（field-sizing），超过 `max-h-40` 后内部滚动，避免长文本把
+ * 右侧面板顶掉。纯展示层，状态与语义都在本组件内，tab 只负责挂载。
  */
 
 const SendButton: FC<{
@@ -33,7 +33,7 @@ const SendButton: FC<{
     disabled={disabled}
     aria-label="发送"
     title="发送（Enter）"
-    className="bg-primary text-primary-foreground hover:bg-primary/85 focus-visible:ring-ring/40 inline-flex size-7 shrink-0 items-center justify-center rounded-full shadow-sm transition-[background-color,opacity,transform] focus-visible:ring-2 focus-visible:outline-none active:scale-95 disabled:pointer-events-none disabled:opacity-40"
+    className="bg-primary text-primary-foreground hover:bg-primary/85 focus-visible:ring-ring/40 inline-flex size-8 shrink-0 items-center justify-center rounded-full shadow-sm transition-[background-color,opacity,transform] focus-visible:ring-2 focus-visible:outline-none active:scale-95 disabled:pointer-events-none disabled:opacity-40"
   >
     {sending ? (
       <LoaderCircleIcon className="size-4 animate-spin" />
@@ -100,9 +100,10 @@ export const SubagentComposer: FC<{ run: SubagentRunState }> = ({ run }) => {
       {/* 卡内不放说明文案：底栏只留发送键，与主 Composer 的分工一致；
           面板里没有 --thread-max-width 时回退主对话默认宽度，窄面板下自然收缩 */}
       <div className="mx-auto w-full max-w-[var(--thread-max-width,52.5rem)]">
-        {/* 与搜索框同一产品要求：聚焦不显示 focus ring/边框高亮（光标即提示） */}
+        {/* 与搜索框同一产品要求：聚焦不显示 focus ring/边框高亮（光标即提示）。
+            单行胶囊：输入区与发送键同排，输入变长时只向上撑高，发送键始终贴底 */}
         <div
-          className="cursor-text rounded-[var(--composer-radius,24px)] border border-(--composer-hairline) bg-background p-[7px_6px_9px] shadow-[0_1px_1px_rgb(0_0_0/0.03)] focus-within:border-(--composer-hairline-focus)"
+          className="flex cursor-text items-end gap-1.5 rounded-[var(--composer-radius,24px)] border border-(--composer-hairline) bg-background p-1.5 shadow-[0_1px_1px_rgb(0_0_0/0.03)] focus-within:border-(--composer-hairline-focus)"
           onClick={() => inputRef.current?.focus()}
         >
           <textarea
@@ -114,17 +115,13 @@ export const SubagentComposer: FC<{ run: SubagentRunState }> = ({ run }) => {
             rows={1}
             aria-label="给子智能体发送消息"
             placeholder={running ? "插话给子智能体…" : "继续对话…"}
-            className="placeholder:text-(--placeholder) max-h-48 min-h-11 w-full resize-none bg-transparent px-2 py-1 text-[0.9375rem] leading-6 outline-none [field-sizing:content] disabled:opacity-50"
+            className="placeholder:text-(--placeholder) max-h-40 min-h-9 w-full flex-1 resize-none overflow-y-auto overscroll-contain bg-transparent px-2 py-1.5 text-[0.9375rem] leading-6 outline-none [field-sizing:content] disabled:opacity-50"
           />
-          {/* 底栏只留发送键：模型名移到 RunHeader 第二行（与轮次/工具调用同级），
-              不再和发送键挤在一行 */}
-          <div className="mt-[18px] flex items-center justify-end">
-            <SendButton
-              sending={sending}
-              disabled={sending || !text.trim()}
-              onClick={() => void send()}
-            />
-          </div>
+          <SendButton
+            sending={sending}
+            disabled={sending || !text.trim()}
+            onClick={() => void send()}
+          />
         </div>
         {error ? <p className="text-destructive mt-1 px-1 text-xs">{error}</p> : null}
         <p

@@ -173,6 +173,19 @@ describe("绑定与条目", () => {
     );
     expect(getSubagentRun("11111111")?.agentName).toBe("Explore");
   });
+
+  test("结构化结果里的 delegationId 也能兜底解析", () => {
+    expect(
+      parseDelegationIdFromResult(
+        JSON.stringify({
+          details: { delegationId: "33333333-4444-5555-6666-777777777777" },
+        }),
+      ),
+    ).toBe("33333333-4444-5555-6666-777777777777");
+    expect(parseDelegationIdFromResult('{"delegationId":"abc12345"}')).toBe(
+      "abc12345",
+    );
+  });
 });
 
 describe("活动流合并", () => {
