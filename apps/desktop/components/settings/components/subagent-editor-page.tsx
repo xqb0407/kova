@@ -278,7 +278,7 @@ export const SubagentEditorPage: FC<{
         : t("settings.subagents.editorEditTitle", { name: target.entry.name });
 
   return (
-    <div className="mx-auto flex h-full min-h-0 w-full max-w-3xl flex-col">
+    <div className="mx-auto flex h-full min-h-0 w-full max-w-5xl flex-col">
       {/* 页头：返回键默认在页内；父级接管顶栏时只留标题与作用域 */}
       <div className="flex shrink-0 items-center gap-3 pb-4">
           {!hideBack && (

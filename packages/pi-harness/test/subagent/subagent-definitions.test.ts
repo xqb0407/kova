@@ -459,6 +459,13 @@ describe("头像（kv，四层统一；不进定义文件）", () => {
     expect(
       normalizeSubagentAvatar("builtin:aora-spring-festival-sf-waddle-scarf"),
     ).toBe("builtin:aora-spring-festival-sf-waddle-scarf");
+    expect(normalizeSubagentAvatar("builtin:aora-core-mochi-c2")).toBe(
+      "builtin:aora-core-mochi-c2",
+    );
+    // 最长主题卡 + 单字符色号 = 40，刚好在白名单上限
+    expect(
+      normalizeSubagentAvatar("builtin:aora-spring-festival-sf-lulu-crackers-ca"),
+    ).toBe("builtin:aora-spring-festival-sf-lulu-crackers-ca");
     expect(normalizeSubagentAvatar(PNG_1PX)).toBe(PNG_1PX);
     expect(normalizeSubagentAvatar("data:image/svg+xml;base64,PHN2Zy8+")).toBe(
       "data:image/svg+xml;base64,PHN2Zy8+",

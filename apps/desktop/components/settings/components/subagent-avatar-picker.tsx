@@ -1,8 +1,8 @@
 "use client";
 
 /**
- * 子智能体头像选择器：点头像弹出——按名称自动的 Aora 核心角色 + 七套 Aora
- * 主题相册，外加上传本地图片（按钮选文件或直接拖进来）。
+ * 子智能体头像选择器：点头像弹出——按名称默认的 Aora 核心角色 + 七套 Aora
+ * 主题相册，外加颜色调整。
  *
  * 相册页签只切换预览，点角色才写值（与同行的启用开关/模型选择器同款"改即存"）；
  * 浮层不自动关，背后那个头像实时换，用户可以连着试几个再点外面收起。
@@ -25,6 +25,8 @@ import type { FC } from "react";
 import {
   CameraIcon,
   CheckIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
   ImagePlusIcon,
   RotateCcwIcon,
 } from "lucide-react";
@@ -72,8 +74,50 @@ export const SubagentAvatarPicker: FC<{
   const [previewing, setPreviewing] = React.useState(false);
   const [album, setAlbum] = React.useState<AlbumId>(() => initialAlbum(avatar));
   const albumTabRefs = React.useRef<Partial<Record<AlbumId, HTMLButtonElement | null>>>({});
+  const albumTabListRef = React.useRef<HTMLDivElement | null>(null);
+  const [albumTabOverflow, setAlbumTabOverflow] = React.useState({
+    left: false,
+    right: false,
+  });
   // 列表里每行都有一个 picker；用实例 id 避免同时挂载时 tab/tabpanel id 冲突
   const albumPanelId = React.useId();
+
+  const syncAlbumTabOverflow = React.useCallback(() => {
+    const el = albumTabListRef.current;
+    if (!el) return;
+    setAlbumTabOverflow({
+      left: el.scrollLeft > 1,
+      right: el.scrollLeft + el.clientWidth < el.scrollWidth - 1,
+    });
+  }, []);
+
+  // 页签宽度随语言变化；挂载/切换语言后重新量一次，决定左右箭头显隐
+  React.useEffect(() => {
+    syncAlbumTabOverflow();
+    const el = albumTabListRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(syncAlbumTabOverflow);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [locale, syncAlbumTabOverflow]);
+
+  // 选中/键盘切换后把当前页签滚到可见位置（左右同理）
+  React.useEffect(() => {
+    albumTabRefs.current[album]?.scrollIntoView({
+      behavior: "smooth",
+      block: "nearest",
+      inline: "nearest",
+    });
+  }, [album]);
+
+  const scrollAlbumTabs = (direction: -1 | 1) => {
+    const el = albumTabListRef.current;
+    if (!el) return;
+    el.scrollBy({
+      left: direction * Math.max(120, el.clientWidth * 0.7),
+      behavior: "smooth",
+    });
+  };
 
   // 外部值变化（落库回来/切换条目）时把页签跟过去；只在值变化时触发，
   // 不会打断用户正在浏览但尚未选择的其他相册
@@ -168,6 +212,15 @@ export const SubagentAvatarPicker: FC<{
     })),
   ];
 
+  // 托盘固定 3 行（7 列 × 3 行 = 21 格）；超过时滚动并显示底部渐隐提示
+  const albumCardCount =
+    album === "auto"
+      ? 0
+      : album === "core"
+        ? AORA_CORE_ALBUM.cards.length
+        : (AORA_THEMES.find((theme) => theme.id === album)?.cards.length ?? 0);
+  const albumScrollable = albumCardCount > 21;
+
   /** tablist 的方向键/Home/End 导航：选中并移动 roving tabIndex 焦点 */
   const moveAlbumTab = (
     event: React.KeyboardEvent<HTMLButtonElement>,
@@ -205,13 +258,26 @@ export const SubagentAvatarPicker: FC<{
         sideOffset={6}
         className="max-h-[min(70vh,560px)] w-[360px] overflow-y-auto p-3"
       >
-        <div className="flex items-baseline justify-between gap-2">
+        <div className="flex items-center justify-between gap-2">
           <span className="shrink-0 text-sm font-medium">
             {t("settings.subagents.avatar.label")}
           </span>
-          <span className="text-muted-foreground text-ui min-w-0 truncate leading-5">
-            {statusText}
-          </span>
+          <div className="flex min-w-0 items-center gap-1">
+            <span className="text-muted-foreground text-ui min-w-0 truncate leading-5">
+              {statusText}
+            </span>
+            {avatar && (
+              <button
+                type="button"
+                title={t("settings.subagents.avatar.restoreDefault")}
+                aria-label={t("settings.subagents.avatar.restoreDefault")}
+                onClick={() => onChange("")}
+                className="text-muted-foreground hover:text-foreground grid size-5 shrink-0 place-items-center rounded-md transition-colors"
+              >
+                <RotateCcwIcon className="size-3.5" />
+              </button>
+            )}
+          </div>
         </div>
 
         {/* 旧版 Clay 当前值：选择器不再提供经典页签，但要让用户看到当前头像
@@ -238,56 +304,93 @@ export const SubagentAvatarPicker: FC<{
           </div>
         )}
 
-        {/* 相册页签：只切预览，点角色才写值 */}
-        <div
-          className="mt-2.5 flex flex-wrap gap-1"
-          role="tablist"
-          aria-label={t("settings.subagents.avatar.albumLabel")}
-        >
-          {albumTabs.map((tab, index) => (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              id={`${albumPanelId}-tab-${tab.id}`}
-              aria-selected={album === tab.id}
-              aria-controls={albumPanelId}
-              tabIndex={album === tab.id ? 0 : -1}
-              ref={(el) => {
-                albumTabRefs.current[tab.id] = el;
-              }}
-              onKeyDown={(event) => moveAlbumTab(event, index)}
-              onClick={() => setAlbum(tab.id)}
-              className={cn(
-                "text-muted-foreground hover:bg-hover inline-flex h-6 shrink-0 items-center rounded-md px-1.5 text-ui leading-5 transition-colors",
-                "focus-visible:ring-ring/40 rounded-md outline-none focus-visible:ring-2",
-                album === tab.id && "bg-selected text-foreground",
-              )}
-            >
-              {tab.label}
-            </button>
-          ))}
+        {/* 相册页签：单行横向滚动；左右箭头到边缘才出现 */}
+        <div className="relative mt-2.5">
+          <div
+            ref={albumTabListRef}
+            className="flex min-w-0 flex-nowrap gap-1 overflow-x-auto py-1 pr-6 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [scroll-padding-inline:1.75rem]"
+            role="tablist"
+            aria-label={t("settings.subagents.avatar.albumLabel")}
+            onScroll={syncAlbumTabOverflow}
+          >
+            {albumTabs.map((tab, index) => (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                id={`${albumPanelId}-tab-${tab.id}`}
+                aria-selected={album === tab.id}
+                aria-controls={albumPanelId}
+                tabIndex={album === tab.id ? 0 : -1}
+                ref={(el) => {
+                  albumTabRefs.current[tab.id] = el;
+                }}
+                onKeyDown={(event) => moveAlbumTab(event, index)}
+                onClick={() => setAlbum(tab.id)}
+                className={cn(
+                  "text-muted-foreground hover:bg-hover inline-flex h-6 shrink-0 items-center rounded-md px-1.5 text-ui leading-5 transition-colors",
+                  "focus-visible:ring-ring/40 rounded-md outline-none focus-visible:ring-2",
+                  album === tab.id && "bg-selected text-foreground",
+                )}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+          {albumTabOverflow.left && (
+            <>
+              <div
+                aria-hidden
+                className="from-popover pointer-events-none absolute inset-y-0 left-0 z-[1] w-7 bg-gradient-to-r to-transparent"
+              />
+              <button
+                type="button"
+                aria-label={t("settings.subagents.avatar.scrollLeft")}
+                onClick={() => scrollAlbumTabs(-1)}
+                className="text-muted-foreground hover:text-foreground absolute top-1/2 left-0 z-10 grid size-5 -translate-y-1/2 place-items-center"
+              >
+                <ChevronLeftIcon className="size-3.5" />
+              </button>
+            </>
+          )}
+          {albumTabOverflow.right && (
+            <>
+              <div
+                aria-hidden
+                className="from-popover pointer-events-none absolute inset-y-0 right-0 z-[1] w-7 bg-gradient-to-l to-transparent"
+              />
+              <button
+                type="button"
+                aria-label={t("settings.subagents.avatar.scrollRight")}
+                onClick={() => scrollAlbumTabs(1)}
+                className="text-muted-foreground hover:text-foreground absolute top-1/2 right-0 z-10 grid size-5 -translate-y-1/2 place-items-center"
+              >
+                <ChevronRightIcon className="size-3.5" />
+              </button>
+            </>
+          )}
         </div>
 
-        {/* 固定高度：主题相册 14–23 张、核心 roster 71 张。主题相册 7×4 行
-            正好放下；核心相册超出部分在托盘内滚动，弹层整体高度不跳。 */}
-        <div
-          id={albumPanelId}
-          role="tabpanel"
-          aria-labelledby={`${albumPanelId}-tab-${album}`}
-          className="mt-2.5 h-[200px] overflow-y-auto p-1"
-        >
+        {/* 固定 3 行高度：多数主题相册正好放满，23 张/核心 71 张在托盘内滚动，
+            弹层整体高度稳定且不再留一大片空白。 */}
+        <div className="relative mt-2.5">
+          <div
+            id={albumPanelId}
+            role="tabpanel"
+            aria-labelledby={`${albumPanelId}-tab-${album}`}
+            className="h-[145px] overflow-y-auto p-1 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          >
           {album === "auto" ? (
             <button
               type="button"
               onClick={() => onChange("")}
               aria-pressed={isAuto}
               className={cn(
-                // 自动页只有一张卡：用大预览把固定高度的托盘填满，
+                // 默认页只有一张卡：用大预览把固定高度的托盘填满，
                 // 不再是一行小图标悬在空白中间
                 // 用 border 不用 ring：卡片铺满固定高度，ring 画在盒外会被
                 // overflow-y-auto 的上下边缘裁掉；border 在盒内，四边完整
-                "relative flex h-full w-full flex-col items-center justify-center gap-3 rounded-xl border px-4 text-center transition-colors",
+                "relative flex h-full w-full flex-col items-center justify-center gap-2 rounded-xl border px-4 py-3 text-center transition-colors",
                 isAuto
                   ? "border-primary/60 bg-primary/[0.04]"
                   : "border-border/60 hover:bg-muted/40",
@@ -295,7 +398,7 @@ export const SubagentAvatarPicker: FC<{
             >
                 <SubagentAvatar
                   name={name}
-                  className="size-20 shrink-0 rounded-2xl"
+                  className="size-16 shrink-0 rounded-2xl"
                   iconClassName="text-muted-foreground size-8"
                   animated
                 />
@@ -320,16 +423,23 @@ export const SubagentAvatarPicker: FC<{
               onSelect={onChange}
             />
           )}
+          </div>
+          {albumScrollable && (
+            <div
+              aria-hidden
+              className="from-popover pointer-events-none absolute inset-x-0 bottom-0 h-3 bg-gradient-to-t to-transparent"
+            />
+          )}
         </div>
 
         {/* Aora 角色可改体色；自动/自定义图片/旧 Clay 没有可改的具体角色 */}
         {aora && (
-          <div className="mt-3">
-            <div className="text-muted-foreground text-ui leading-5">
+          <div className="mt-2.5 flex items-center gap-2 px-1">
+            <span className="text-muted-foreground text-ui shrink-0 leading-5">
               {t("settings.subagents.avatar.colorLabel")}
-            </div>
+            </span>
             <div
-              className="mt-1.5 flex flex-wrap gap-1.5"
+              className="flex min-w-0 flex-wrap gap-1.5"
               role="group"
               aria-label={t("settings.subagents.avatar.colorLabel")}
             >
@@ -368,27 +478,14 @@ export const SubagentAvatarPicker: FC<{
           </div>
         )}
         {isAuto && (
-          <p className="text-muted-foreground mt-2 text-ui leading-5">
+          <p className="text-muted-foreground mt-2 px-1 text-ui leading-5">
             {t("settings.subagents.avatar.colorAutoHint")}
           </p>
         )}
         {avatar && !aora && (
-          <p className="text-muted-foreground mt-2 text-ui leading-5">
+          <p className="text-muted-foreground mt-2 px-1 text-ui leading-5">
             {t("settings.subagents.avatar.colorUnavailable")}
           </p>
-        )}
-        {avatar && (
-          <div className="mt-3 flex items-center">
-            <Button
-              variant="ghost"
-              size="sm"
-              className="text-muted-foreground h-7 gap-1 text-ui leading-5"
-              onClick={() => onChange("")}
-            >
-              <RotateCcwIcon className="size-3.5" />
-              {t("settings.subagents.avatar.restoreDefault")}
-            </Button>
-          </div>
         )}
       </PopoverContent>
     </Popover>
