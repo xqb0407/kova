@@ -1,6 +1,6 @@
 "use client";
 
-import type { FC } from "react";
+import type { FC, ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { Sparkline } from "./sparkline";
 
@@ -15,6 +15,10 @@ export type MetricTile = {
   barPct?: number;
   /** 迷你走势（0..100，时间顺序）——速率类指标（CPU）用它，容量类（内存）用 barPct */
   series?: number[];
+  /** 值的颜色档：destructive 给"可清理"这类待处理量（红字提示有动作可做） */
+  tone?: "destructive";
+  /** 磁贴底部的操作按钮（如「一键清理可清理项」） */
+  action?: ReactNode;
 };
 
 /**
@@ -30,7 +34,12 @@ export const MetricTiles: FC<{ tiles: MetricTile[] }> = ({ tiles }) => (
       <div key={tile.id} className="bg-muted/50 flex flex-col gap-1.5 rounded-2xl px-4 py-3">
         <div className="text-muted-foreground truncate text-xs">{tile.label}</div>
         <div className="flex min-w-0 items-baseline gap-2">
-          <span className="text-2xl font-semibold whitespace-nowrap tabular-nums">
+          <span
+            className={cn(
+              "text-2xl font-semibold whitespace-nowrap tabular-nums",
+              tile.tone === "destructive" && "text-destructive",
+            )}
+          >
             {tile.value}
           </span>
           {tile.hint && (
@@ -54,6 +63,16 @@ export const MetricTiles: FC<{ tiles: MetricTile[] }> = ({ tiles }) => (
               />
             </div>
           ) : null}
+          {tile.action && (
+            <div
+              className={cn(
+                // 上面有走势/占比条时隔开一行；没有则直接贴住附注
+                (tile.series?.length ?? 0) > 0 || tile.barPct !== undefined ? "mt-2" : "mt-0",
+              )}
+            >
+              {tile.action}
+            </div>
+          )}
         </div>
       </div>
     ))}
