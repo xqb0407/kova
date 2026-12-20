@@ -6,6 +6,36 @@
 
 发版口径见 [docs/versioning.md](docs/versioning.md)。
 
+## [1.3.9] - 2026-12-20
+
+### Added
+
+- Agent Teams（Beta）：并行开发团队完整闭环——`team` 工具全动作
+  （delegate/spawn/wait/message/pause/resume/retry/stop/accept/merge/summary/done），
+  每个成员独立受管 worktree + 独立会话，任务依赖 `dependsOn` 门禁，
+  生命周期对账（完成/中断/失败/停止同步任务状态），孤儿 worktree/会话回收；
+  桌面团队面板：队长卡 + 成员缩进树 + 任务板（待开始/进行中/已完成分组）+
+  验收合并反色栏 + 待审批只读提示条；消息流团队卡紧凑编排；`/team` 入口；
+  done 后回 Agent 模式跑项目检查
+- 资源页新增存储类目地图与一键清理：按类目（转录 / 产物 / 检查点 / 缓存等）
+  可视化占用并逐类清理，`storage_map` 面板展示明细
+- 应用内升级支持断点续传与自动重试：下载中断后从断点继续，网络抖动自动
+  重试，不再从头下载
+- 连接器市场按分类分组展示，管理页宽度对齐主视图
+- 设置页子智能体 / 技能 / MCP 作用域页签化与列表交互优化
+- 子智能体头像选择器单行相册滚动与紧凑布局；收件箱子代理行使用 Aora 头像
+  与状态映射
+
+### Fixed
+
+- 自动化标题输入焦点提示改为下划线
+- worktree 删除后侧栏不再残留以 worktree 目录命名的空项目卡
+  （迁移跳过 + 启动清扫 + 删除时同步清理）
+- 纯浏览器（Next dev / dev-preview）`pi_request` 不再等 15 秒超时，
+  改为立即返回明确错误
+- `lib/i18n.tsx` 覆盖 `lib/i18n/index.ts` 导致全项目 typecheck / 测试挂起
+  ——移到 `locale-provider.tsx` 并更新引用
+
 ## [1.3.8] - 2026-12-19
 
 ### Added

@@ -4,6 +4,33 @@ import type { ChangelogEntry } from "./types";
 
 export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
   {
+    "version": "1.3.9",
+    "date": "2026-12-20",
+    "intro": null,
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "Agent Teams（Beta）：并行开发团队完整闭环——`team` 工具全动作（delegate/spawn/wait/message/pause/resume/retry/stop/accept/merge/summary/done），每个成员独立受管 worktree + 独立会话，任务依赖 `dependsOn` 门禁，生命周期对账（完成/中断/失败/停止同步任务状态），孤儿 worktree/会话回收；桌面团队面板：队长卡 + 成员缩进树 + 任务板（待开始/进行中/已完成分组）+ 验收合并反色栏 + 待审批只读提示条；消息流团队卡紧凑编排；`/team` 入口；done 后回 Agent 模式跑项目检查",
+          "资源页新增存储类目地图与一键清理：按类目（转录 / 产物 / 检查点 / 缓存等）可视化占用并逐类清理，`storage_map` 面板展示明细",
+          "应用内升级支持断点续传与自动重试：下载中断后从断点继续，网络抖动自动重试，不再从头下载",
+          "连接器市场按分类分组展示，管理页宽度对齐主视图",
+          "设置页子智能体 / 技能 / MCP 作用域页签化与列表交互优化",
+          "子智能体头像选择器单行相册滚动与紧凑布局；收件箱子代理行使用 Aora 头像与状态映射"
+        ]
+      },
+      {
+        "title": "Fixed",
+        "items": [
+          "自动化标题输入焦点提示改为下划线",
+          "worktree 删除后侧栏不再残留以 worktree 目录命名的空项目卡（迁移跳过 + 启动清扫 + 删除时同步清理）",
+          "纯浏览器（Next dev / dev-preview）`pi_request` 不再等 15 秒超时，改为立即返回明确错误",
+          "`lib/i18n.tsx` 覆盖 `lib/i18n/index.ts` 导致全项目 typecheck / 测试挂起——移到 `locale-provider.tsx` 并更新引用"
+        ]
+      }
+    ]
+  },
+  {
     "version": "1.3.8",
     "date": "2026-12-19",
     "intro": null,
@@ -927,6 +954,33 @@ export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
 ];
 
 export const CHANGELOG_ENTRIES_EN: readonly ChangelogEntry[] = [
+  {
+    "version": "1.3.9",
+    "date": "2026-12-20",
+    "intro": null,
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "Agent Teams (Beta): a complete parallel development team loop — the `team` tool with full actions (delegate / spawn / wait / message / pause / resume / retry / stop / accept / merge / summary / done), each member in its own managed worktree and session, task dependency `dependsOn` gating, lifecycle reconciliation (completion / interruption / failure / stop sync task status), orphan worktree and session cleanup; desktop team panel with a lead card, indented member tree, task board (pending / in progress / completed groups), acceptance and merge bar, and a read-only pending approval banner; compact team cards in the chat stream; `/team` entry; after done the session returns to Agent mode for project checks",
+          "Resource page: storage category map with one-click cleanup, visualized by category (transcripts / artifacts / checkpoints / caches) with per-category cleanup",
+          "In-app upgrade now supports resume from breakpoint and automatic retry: interrupted downloads continue from where they left off, network jitter triggers automatic retry instead of restarting from scratch",
+          "Connector marketplace grouped by category; management page width aligned with the main view",
+          "Settings: subagent / skill / MCP scope tabbed with list interaction improvements",
+          "Subagent avatar selector single-row album scroll with compact layout; inbox subagent rows use Aora avatars with status mapping"
+        ]
+      },
+      {
+        "title": "Fixed",
+        "items": [
+          "Automations title input focus hint changed to underline",
+          "Sidebar no longer shows empty project cards named after deleted worktree directories (migration skip + startup sweep + removal-time cleanup)",
+          "Pure browser (Next dev / dev-preview) `pi_request` no longer waits 15 s for a timeout; it fails immediately with a clear error",
+          "`lib/i18n.tsx` shadowing `lib/i18n/index.ts` caused project-wide typecheck / test hangs — moved to `locale-provider.tsx` and updated refs"
+        ]
+      }
+    ]
+  },
   {
     "version": "1.3.8",
     "date": "2026-12-19",
