@@ -95,6 +95,7 @@ import {
   PROVIDER_META,
   ProviderMark,
 } from "@/components/custom-ui/provider-glyph";
+import { SubagentAvatar } from "@/components/custom-ui/subagent-avatar";
 import { toast } from "@/components/ui/toast";
 import { requestSettingsSection } from "@/lib/connector-nav";
 import { openExternal } from "@/lib/external-link";
@@ -164,6 +165,8 @@ import {
 } from "@/lib/pi/pi-thread-adapter";
 import { useThreadItems } from "@/lib/thread-list/thread-items";
 import { setWorkspace } from "@/lib/workspace/workspace-store";
+import { subagentAvatarState } from "@/lib/subagent/aora-avatars";
+import { useSubagentAvatar } from "@/lib/subagent/subagents";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { snoozeUntil, type SnoozePreset } from "@/lib/inbox/snooze";
@@ -196,6 +199,38 @@ const KIND_ICONS: Record<InboxItem["kind"], LucideIcon> = {
   subagent: BotIcon,
   background_task: TerminalIcon,
   external: InboxIcon,
+};
+
+/** 子代理行图标：与聊天侧共用头像值与按名默认的 Aora 角色。 */
+const SubagentRowGlyph: FC<{ item: InboxItem }> = ({ item }) => {
+  const agentName =
+    typeof item.meta?.agentName === "string" ? item.meta.agentName : "";
+  const avatar = useSubagentAvatar(agentName);
+  const status =
+    typeof item.meta?.status === "string" ? item.meta.status : item.outcome;
+  return (
+    <SubagentAvatar
+      name={agentName || "子智能体"}
+      avatar={avatar}
+      className="size-6 rounded-full"
+      iconClassName="size-6"
+      characterState={subagentAvatarState(status)}
+    />
+  );
+};
+
+const InboxRowGlyph: FC<{ item: InboxItem }> = ({ item }) => {
+  if (item.kind === "external") {
+    return (
+      <ProviderMark
+        provider={item.external?.provider ?? ""}
+        className="size-3.5"
+      />
+    );
+  }
+  if (item.kind === "subagent") return <SubagentRowGlyph item={item} />;
+  const Icon = KIND_ICONS[item.kind] ?? InboxIcon;
+  return <Icon className="size-3.5" />;
 };
 
 type SourceTab = {
@@ -2514,17 +2549,7 @@ export const InboxView: FC = () => {
                         </span>
                       ) : (
                         <span className="border-border/60 bg-background text-muted-foreground grid size-7 place-items-center rounded-md border">
-                          {item.kind === "external" ? (
-                            <ProviderMark
-                              provider={item.external?.provider ?? ""}
-                              className="size-3.5"
-                            />
-                          ) : (
-                            (() => {
-                              const Icon = KIND_ICONS[item.kind] ?? InboxIcon;
-                              return <Icon className="size-3.5" />;
-                            })()
-                          )}
+                          <InboxRowGlyph item={item} />
                         </span>
                       )}
                     </span>
