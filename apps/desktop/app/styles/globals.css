@@ -1040,42 +1040,9 @@ html[data-wallpaper][data-wallpaper-targets~="sidebar"][data-wallpaper-targets~=
   border-top-left-radius: 0;
   border-bottom-left-radius: 0;
 }
-/* 未勾选的区域不能只靠撤掉壁纸层：窗口材质开启时这些底板本身是半透明的，
-   壁纸一层撤掉就只剩近白的 surface/background（或透出浅色材质），侧栏和
-   其他页面看起来像一片纯白。这里在壁纸启用但区域未选中时，明确回落到带
-   主题调的实色表面（不透明模式下）。 */
-html[data-wallpaper]:not([data-wallpaper-targets~="sidebar"]) [data-wallpaper-surface="rail"],
-html[data-wallpaper]:not([data-wallpaper-targets~="sidebar"]) [data-wallpaper-surface="chrome"] {
-  background-color: var(--surface-strong);
-}
-html[data-wallpaper]:not([data-wallpaper-targets~="chat"])
-  [data-wallpaper-view="chat"]
-  [data-content-solid],
-html[data-wallpaper]:not([data-wallpaper-targets~="chat"])
-  [data-wallpaper-view="chat"]
-  [data-chat-card],
-html[data-wallpaper]:not([data-wallpaper-targets~="pages"])
-  [data-wallpaper-view="pages"]
-  [data-content-solid],
-html[data-wallpaper]:not([data-wallpaper-targets~="pages"])
-  [data-wallpaper-view="pages"]
-  [data-chat-card] {
-  background-color: var(--surface-soft);
-}
-html[data-wallpaper]:not([data-wallpaper-targets~="chat"])
-  [data-wallpaper-view="chat"]
-  [data-content-main],
-html[data-wallpaper]:not([data-wallpaper-targets~="pages"])
-  [data-wallpaper-view="pages"]
-  [data-content-main],
-html[data-wallpaper]:not([data-wallpaper-targets~="chat"])
-  [data-win-wallpaper][data-wallpaper-view="chat"]
-  [data-content-backdrop],
-html[data-wallpaper]:not([data-wallpaper-targets~="pages"])
-  [data-win-wallpaper][data-wallpaper-view="pages"]
-  [data-content-backdrop] {
-  background-color: var(--surface-strong);
-}
+/* 未勾选的区域在普通（不透明）模式下保持原样：侧栏用 bg-surface、主卡用
+   bg-background，不额外覆盖。下面的带色半透明回落只在窗口材质开启时生效——
+   否则半透明底色叠在浅色材质上会变成一片纯白。 */
 /* 窗口材质开启时保留原来的半透明层级（尊重「窗口背景：高斯模糊」），
    只把颜色换成带主题调的 surface-strong/soft，让模糊透出来且不发白。 */
 html[data-window-effect][data-wallpaper]:not([data-wallpaper-targets~="sidebar"]) [data-wallpaper-surface="rail"],
