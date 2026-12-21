@@ -73,7 +73,6 @@ const RESERVED_FRONTEND_NAMES = new Set([
   "browser",
   "explorer",
   "activity",
-  "plan-panel",
   "review",
   "plan",
   "ask",

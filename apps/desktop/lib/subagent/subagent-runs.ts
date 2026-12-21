@@ -8,6 +8,7 @@ import {
   type SubagentRunStatus,
 } from "@/lib/pi/pi-channel";
 import { getPanelTabs, openPanelTab, setActivePanelTab } from "@/lib/panels/panel-tabs";
+import { piSessionIdForThread } from "@/lib/pi/pi-thread-adapter";
 
 /**
  * 子智能体运行状态 store（sidecar Task 委派的投影，面板 tab 与消息行的事实源）。
@@ -95,8 +96,47 @@ const MAX_LOCAL_BLOCKS = 1200;
 const runs = new Map<string, SubagentRunState>();
 /** toolCallId -> delegationId（data-subagentDelegation 绑定） */
 const bindings = new Map<string, string>();
+/**
+ * sessionId/草稿 threadId -> 委派 id 集合（会话归属索引）。
+ *
+ * 输入框上方的状态胶囊要常驻显示「本会话的委派运行数」，不能靠逐 token 扫
+ * 消息流（流式热路径），所以归属在 chunk 拦截口记账：data-subagentDelegation
+ * 随活跃请求流发出，拦截处拿得到帧上的 sessionId。键规则与 pi-bg-tasks 同款
+ * ——sidecar 对「本会话新建的线程」发的是草稿 threadId，读取侧经
+ * piSessionIdForThread 归一 + 惰性搬移（会话绑定完成后草稿键搬到会话键）。
+ */
+const sessionRuns = new Map<string, Set<string>>();
 const listeners = new Set<() => void>();
 const hydrating = new Set<string>();
+
+/** 把委派记到会话名下（chunk 拦截口调用；键 = 帧上的原始 sessionId/草稿 id） */
+function indexSession(sessionKey: string, delegationId: string): void {
+  let set = sessionRuns.get(sessionKey);
+  if (!set) {
+    set = new Set();
+    sessionRuns.set(sessionKey, set);
+  }
+  set.add(delegationId);
+}
+
+/**
+ * 读取侧的键归一 + 惰性搬移（pi-bg-tasks snapshotFor 同款）：草稿期落在草稿键
+ * 上的索引，在能换出 sessionId 后搬到会话键；不搬的话实时计数会永久 miss。
+ */
+function sessionSetFor(threadId: string): Set<string> | undefined {
+  const key = piSessionIdForThread(threadId) ?? threadId;
+  const hit = sessionRuns.get(key);
+  if (hit) return hit;
+  if (key !== threadId) {
+    const legacy = sessionRuns.get(threadId);
+    if (legacy) {
+      sessionRuns.delete(threadId);
+      sessionRuns.set(key, legacy);
+      return legacy;
+    }
+  }
+  return undefined;
+}
 /**
  * 产物卡只关心“有没有新的 write/edit 完成”，不关心思考/正文逐 token 增量。
  * 因此单独维护 artifactVersion：tool end 与结算时 +1，增量不 +1。
@@ -120,7 +160,10 @@ function notify() {
     notifyQueued = false;
     // 多行快照按"最近一次广播"缓存：广播后全部失效，下一次 getSnapshot 重建
     multiSnapshots.clear();
-    for (const l of listeners) l();
+    // 必须遍历快照：订阅者在回调里同步重渲时可能挂载新组件（新 listener 加进
+    // 同一个 Set），迭代活 Set 会把新加的也纳入本批，规模随数据量越大越容易
+    // 触发 React「Maximum update depth exceeded」
+    for (const l of [...listeners]) l();
   });
 }
 
@@ -349,8 +392,10 @@ function applyItemTo(draft: SubagentRunState, item: SubagentActivityItem): void 
   }
 }
 
-/** transport postTransform 拦截 data-subagentDelegation（旁路 chunk 不进消息流） */
-export function applyDelegationChunk(data: unknown): void {
+/** transport postTransform 拦截 data-subagentDelegation（旁路 chunk 不进消息流）。
+ *  sessionId = 帧上的会话 id（pi-client-base 传入）：委派由此记入会话归属索引，
+ *  胶囊的按会话计数依赖它；旧调用方不传 = 不归属（只影响胶囊计数，其余不变）。 */
+export function applyDelegationChunk(data: unknown, sessionId?: string): void {
   const d = data as {
     toolCallId?: unknown;
     delegationId?: unknown;
@@ -361,6 +406,7 @@ export function applyDelegationChunk(data: unknown): void {
   };
   if (typeof d?.toolCallId !== "string" || typeof d?.delegationId !== "string") return;
   bindings.set(d.toolCallId, d.delegationId);
+  if (sessionId) indexSession(sessionId, d.delegationId);
   const agentName = typeof d.agentName === "string" ? d.agentName : "";
   const modelId = typeof d.modelId === "string" ? d.modelId : undefined;
   const description = typeof d.description === "string" ? d.description : undefined;
@@ -385,6 +431,156 @@ export function countRunningDetachedRuns(): number {
   }
   return count;
 }
+
+/* --------------------- 按会话汇总（输入框上方胶囊） --------------------- */
+
+/** 单个会话的委派汇总（胶囊常驻计数的快照原语） */
+export type SubagentSessionSummary = {
+  /** 归属本会话的委派总数（含终态） */
+  total: number;
+  /** 运行中（未过期）数 */
+  running: number;
+  /** 运行中且 detached（后台子任务）数：Stop 提示的计数口径 */
+  detachedRunning: number;
+};
+
+const EMPTY_SUMMARY: SubagentSessionSummary = {
+  total: 0,
+  running: 0,
+  detachedRunning: 0,
+};
+
+/**
+ * 汇总缓存：notify 是 token 级批量，getSnapshot 每拍都会来读。数值没变就
+ * 返回同一引用（useSyncExternalStore 靠引用判变化），胶囊才不会随流式重渲。
+ * 与 multiSnapshots 不同：不随 notify 清空，靠数值对比自愈（条目集只增不减）。
+ * 容量上限 + 命中触达：打开过的会话再多也不会无限累积；当前订阅的会话
+ * 因 getSnapshot 频繁触达始终在最近端，不会被驱逐出缓存导致快照引用抖动。
+ */
+const SUMMARY_CACHE_LIMIT = 64;
+const summaryCache = new Map<string, SubagentSessionSummary>();
+
+/** 写入/触达缓存项并压到 limit 内（Map 插入序 = LRU 顺序） */
+function touchCache<K, V>(cache: Map<K, V>, key: K, value: V, limit: number): void {
+  cache.delete(key);
+  cache.set(key, value);
+  while (cache.size > limit) {
+    const oldest = cache.keys().next().value as K | undefined;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+}
+
+function computeSummary(threadId: string): SubagentSessionSummary {
+  const set = sessionSetFor(threadId);
+  if (!set || set.size === 0) return EMPTY_SUMMARY;
+  let total = 0;
+  let running = 0;
+  let detachedRunning = 0;
+  for (const id of set) {
+    const run = runs.get(id);
+    if (!run) continue;
+    total += 1;
+    if (run.status === "running" && !run.expired) {
+      running += 1;
+      if (run.mode === "detached") detachedRunning += 1;
+    }
+  }
+  const key = piSessionIdForThread(threadId) ?? threadId;
+  const cached = summaryCache.get(key);
+  if (
+    cached &&
+    cached.total === total &&
+    cached.running === running &&
+    cached.detachedRunning === detachedRunning
+  ) {
+    touchCache(summaryCache, key, cached, SUMMARY_CACHE_LIMIT);
+    return cached;
+  }
+  const next: SubagentSessionSummary = { total, running, detachedRunning };
+  touchCache(summaryCache, key, next, SUMMARY_CACHE_LIMIT);
+  return next;
+}
+
+/** 本会话的委派汇总（输入框上方「后台」胶囊的常驻订阅；数值不变不重渲） */
+export function useSubagentSessionSummary(
+  threadId: string | undefined,
+): SubagentSessionSummary {
+  useEffect(() => {
+    startSubagentRunsWatch();
+  }, []);
+  return useSyncExternalStore(
+    subscribeRuns,
+    () => (threadId ? computeSummary(threadId) : EMPTY_SUMMARY),
+    () => EMPTY_SUMMARY,
+  );
+}
+
+const EMPTY_RUNS_LIST: SubagentRunState[] = [];
+/** 缓存按「全部 id + 对应 run 引用」逐位比对（含 undefined 缺条目的情况）：
+ *  不能用「list 长度 === set.size」做前置判断——一旦索引里有缺 run 的 id，
+ *  长度永远不等，每次 getSnapshot 都新建数组，useSyncExternalStore 会无限
+ *  重渲（React「Maximum update depth exceeded」）。上限 8 个会话（每个条目
+ *  持有整份 run 数组；popover 打开期间当前会话被频繁触达不会被驱逐）。 */
+type RunsListCache = {
+  ids: string[];
+  entries: (SubagentRunState | undefined)[];
+  list: SubagentRunState[];
+};
+const RUNS_LIST_CACHE_LIMIT = 8;
+const runsListCache = new Map<string, RunsListCache>();
+
+/** 归属本会话的委派条目快照（按启动序）：胶囊展开后的行列表。
+ *  条目引用逐个对比，内容没变的批次返回同一数组（引用稳定）。 */
+function sessionRunsList(threadId: string): SubagentRunState[] {
+  const set = sessionSetFor(threadId);
+  if (!set || set.size === 0) return EMPTY_RUNS_LIST;
+  const key = piSessionIdForThread(threadId) ?? threadId;
+  const cached = runsListCache.get(key);
+  if (cached && cached.ids.length === set.size) {
+    let same = true;
+    for (let i = 0; i < cached.ids.length; i += 1) {
+      const id = cached.ids[i]!;
+      if (!set.has(id) || runs.get(id) !== cached.entries[i]) {
+        same = false;
+        break;
+      }
+    }
+    if (same) {
+      touchCache(runsListCache, key, cached, RUNS_LIST_CACHE_LIMIT);
+      return cached.list;
+    }
+  }
+  const ids = [...set];
+  const entries = ids.map((id) => runs.get(id));
+  const list = entries
+    .filter((run): run is SubagentRunState => !!run)
+    .sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0));
+  touchCache(runsListCache, key, { ids, entries, list }, RUNS_LIST_CACHE_LIMIT);
+  return list;
+}
+
+/** 本会话的委派条目列表（胶囊 popover 展开后的行；挂载期间随活动流更新） */
+export function useSubagentSessionRuns(
+  threadId: string | undefined,
+): SubagentRunState[] {
+  useEffect(() => {
+    startSubagentRunsWatch();
+  }, []);
+  return useSyncExternalStore(
+    subscribeRuns,
+    () => (threadId ? sessionRunsList(threadId) : EMPTY_RUNS_LIST),
+    () => EMPTY_RUNS_LIST,
+  );
+}
+
+/* ------------------------- 测试缝 ------------------------- */
+
+/** 测试钩子：绕开 React 直读会话汇总 / 条目列表（与 hook 同源计算） */
+export const subagentSessionSummaryForTest = (threadId: string): SubagentSessionSummary =>
+  computeSummary(threadId);
+export const subagentSessionRunsForTest = (threadId: string): SubagentRunState[] =>
+  sessionRunsList(threadId);
 
 /**
  * 工具结果 → 纯文本：字符串原样，`{ error }` 剥出原因，其余 JSON。
@@ -468,6 +664,10 @@ export async function hydrateSubagentSnapshot(idOrPrefix: string): Promise<void>
     if (canonical !== id) {
       const alias = runs.get(id);
       runs.delete(id);
+      // 会话归属索引同步搬移：别名条目记在哪个会话名下，canonical 就记到哪
+      for (const set of sessionRuns.values()) {
+        if (set.delete(id)) set.add(canonical);
+      }
       if (alias) {
         const cur = runs.get(canonical);
         runs.set(canonical, {

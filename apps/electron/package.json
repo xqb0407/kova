@@ -24,6 +24,8 @@
     "e2e:thinking-level": "node scripts/e2e-thinking-level.mjs",
     "e2e:mcp-app": "node scripts/e2e-mcp-app.mjs",
     "e2e:background-task": "node scripts/e2e-background-task.mjs",
+    "e2e:task-capsules": "node scripts/e2e-task-capsules.mjs",
+    "e2e:task-capsules-stress": "node scripts/e2e-task-capsules-stress.mjs",
     "e2e:bash-yield": "node scripts/e2e-bash-yield.mjs",
     "e2e:session-control": "node scripts/e2e-session-control.mjs",
     "e2e:session-drag": "node scripts/e2e-session-drag.mjs",

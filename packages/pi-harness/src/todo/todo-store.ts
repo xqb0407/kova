@@ -54,10 +54,14 @@ export function writeTodoState(
 ): void {
   if (sessionId) appendTodoRow(sessionId, state);
   states.set(threadId, state);
-  sendEventChunk(threadId, {
-    type: "data-todo",
-    data: { tasks: state.tasks, nextId: state.nextId },
-  });
+  // 事件行必须盖 sessionId：渲染层新链路按帧上的 `sessionId` 分发 data-* 旁路
+  // （不盖 = 落在无人消费的 legacy {id,chunk} 线形，面板实时刷新失效），与
+  // goal-state / askNeedsWork / interactionResolved 的盖章口径一致
+  sendEventChunk(
+    threadId,
+    { type: "data-todo", data: { tasks: state.tasks, nextId: state.nextId } },
+    sessionId,
+  );
 }
 
 /**
