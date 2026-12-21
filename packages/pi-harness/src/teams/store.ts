@@ -23,7 +23,7 @@ import {
   writeSync,
 } from "node:fs";
 import path from "node:path";
-import type { Team, TeamMember, TeamTask } from "pi-protocol";
+import type { Team, TeamMember, TeamNote, TeamTask } from "pi-protocol";
 import { logErr } from "../log";
 import { sessionsDirRoot } from "../storage/storage";
 
@@ -34,6 +34,8 @@ const MAX_GOAL_CHARS = 4_000;
 const MAX_TASK_SUBJECT_CHARS = 240;
 const MAX_TASK_DESCRIPTION_CHARS = 20_000;
 const MAX_REPORT_CHARS = 8_000;
+const MAX_NOTES = 100;
+const MAX_NOTE_CHARS = 4_000;
 
 /** 团队根目录：测试覆盖优先，否则跟会话根同生命周期。 */
 export function teamsRootDir(): string {
@@ -139,15 +141,29 @@ export function readTeam(teamId: string): Team | null {
 /** 某会话发起过的全部团队（含已结束；按创建时间倒序）。 */
 export function listTeamsForSession(sessionId: string): Team[] {
   if (!sessionId) return [];
+  return listAllTeams().filter((team) => team.leadSessionId === sessionId);
+}
+
+/** 全团队目录扫描（成员侧按 sessionId 反查团队用；单进程测试/小规模足够）。 */
+export function listAllTeams(): Team[] {
   const root = teamsRootDir();
   if (!existsSync(root)) return [];
   const out: Team[] = [];
   for (const entry of readdirSync(root, { withFileTypes: true })) {
     if (!entry.isDirectory() || !TEAM_ID_RE.test(entry.name)) continue;
     const team = readTeam(entry.name);
-    if (team && team.leadSessionId === sessionId) out.push(team);
+    if (team) out.push(team);
   }
   return out.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+/** teammate 会话 → 所属团队（用于成员侧 peer/黑板/认领工具的身份校验）。 */
+export function findTeamByMemberSession(sessionId: string): Team | null {
+  if (!sessionId) return null;
+  for (const team of listAllTeams()) {
+    if (team.members.some((member) => member.sessionId === sessionId)) return team;
+  }
+  return null;
 }
 
 /** 当前团队：active 与 paused 都算「还在这场运行里」——新 delegate 必须
@@ -169,6 +185,9 @@ export type CreateTeamInput = {
   repoRoot: string;
   base?: string;
   warnings?: string[];
+  /** 隔离方式：缺省 worktree（Git 受管 worktree）；copy = 非 Git 工作区目录快照 */
+  isolation?: Team["isolation"];
+  autoClaim?: boolean;
 };
 
 export function createTeam(input: CreateTeamInput): Team {
@@ -190,6 +209,8 @@ export function createTeam(input: CreateTeamInput): Team {
     leadSessionId: input.leadSessionId,
     ...(input.projectId ? { projectId: input.projectId } : {}),
     repoRoot: input.repoRoot,
+    ...(input.isolation === "copy" ? { isolation: "copy" as const } : {}),
+    ...(input.autoClaim ? { autoClaim: true } : {}),
     ...(input.base ? { base: input.base } : {}),
     createdAt: now,
     updatedAt: now,
@@ -209,10 +230,15 @@ const locks = new Map<string, Promise<unknown>>();
 function withTeamLock<T>(teamId: string, fn: () => T | Promise<T>): Promise<T> {
   const prev = locks.get(teamId) ?? Promise.resolve();
   const next = prev.then(fn, fn) as Promise<T>;
-  locks.set(
-    teamId,
-    next.catch(() => undefined),
+  const tail = next.then(
+    () => undefined,
+    () => undefined,
   );
+  locks.set(teamId, tail);
+  // 队列排空即从 map 移除（长驻进程不会为每个历史团队留一条链尾）。
+  void tail.then(() => {
+    if (locks.get(teamId) === tail) locks.delete(teamId);
+  });
   return next;
 }
 
@@ -239,6 +265,36 @@ export async function mutateTeam(
   mutator: (team: Team) => void,
 ): Promise<Team> {
   return updateTeam(team.teamId, mutator);
+}
+
+/* --------------------------------- 黑板 --------------------------------- */
+
+export async function addTeamNote(
+  teamId: string,
+  author: string,
+  text: string,
+): Promise<TeamNote> {
+  const body = String(text ?? "").trim();
+  if (!body) throw new Error("note text must not be empty");
+  let created: TeamNote | undefined;
+  await updateTeam(teamId, (team) => {
+    const note: TeamNote = {
+      id: `n-${randomBytes(4).toString("hex")}`,
+      author: String(author ?? "").trim() || "lead",
+      text: body.slice(0, MAX_NOTE_CHARS),
+      createdAt: nowIso(),
+    };
+    const notes = [...(team.notes ?? []), note];
+    team.notes = notes.slice(-MAX_NOTES);
+    created = note;
+  });
+  return created!;
+}
+
+export async function removeTeamNote(teamId: string, noteId: string): Promise<void> {
+  await updateTeam(teamId, (team) => {
+    team.notes = (team.notes ?? []).filter((note) => note.id !== noteId);
+  });
 }
 
 /* --------------------------------- 任务 --------------------------------- */

@@ -36,7 +36,7 @@ import {
 import { computerToolsAllowed, COMPUTER_TOOL_MARKER, CONTROL_COMPUTER_SKILL } from "../tools/computer-skill";
 import type { SkillLoadedCallback } from "../skills/skill-use-tool";
 import { buildSessionControlTools } from "../tools/session-tools";
-import { buildTeamTools } from "../teams/tools";
+import { buildTeamMemberTools, buildTeamTools } from "../teams/tools";
 import { controlDepthOf } from "./session-control";
 import { getPtcConfig } from "../tools/ptc-config";
 import {
@@ -277,6 +277,8 @@ function buildAgentExtensions(
     // 团队工具：与 session_* 同一组（主代理专属）。team 工具自检
     // isTeamEligible（项目会话 + 桌面宿主 worktree 桥），不满足时不下发。
     ...buildTeamTools(run),
+    // 成员协作工具：只挂给 teammate 会话（黑板/队友消息/认领任务）。
+    ...buildTeamMemberTools(run),
   ];
 }
 
@@ -1254,6 +1256,9 @@ export async function resolveSession(
   /** 派发来源会话 id（跨会话调度创建）：新会话索引行 kind=delegated、
    *  parent_session 记来源，供侧栏徽标与详情条读取。 */
   delegatedFrom?: string,
+  /** 团队 teammate 标记（仅 team 创建会话时传 true；避免给 session_create 子
+   *  会话也挂成员协作工具）。 */
+  teamMember?: boolean,
 ): Promise<Running> {
   const safeCwd = persistableCwd(cwd, sessionId);
   const existing = running.get(threadId);
@@ -1758,6 +1763,12 @@ export async function resolveSession(
     threadId,
     sessionId: sessionId!,
     sessionKind: restoredRow?.kind ?? "",
+    teamMember:
+      teamMember === true
+        ? true
+        : restoredRow?.kind === "delegated"
+          ? undefined
+          : false,
     cwd: resolvedCwd,
     persistedCwd,
     harnessSystemPrompt: resolvedHarnessPrompt,
@@ -2302,9 +2313,12 @@ export async function projectContextInfo(
   const stub = {
     sessionId,
     threadId,
+    sessionKind: row.kind,
+    teamMember: row.kind === "delegated" ? undefined : false,
     cwd: resolvedCwd,
     persistedCwd: row.cwd,
     projectId: row.projectId ?? null,
+    ...(row.worktreeId ? { worktreeId: row.worktreeId } : {}),
     remoteTarget: projectedRemote,
     harnessSystemPrompt: projectedHarnessPrompt,
     controlDepth: controlDepthOf(sessionId),

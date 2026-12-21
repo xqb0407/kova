@@ -21,6 +21,7 @@ import {
   teamMerge,
   teamMessage,
   teamPause,
+  teamNoteAdd,
   teamResume,
   teamRetryMember,
   teamStop,
@@ -164,6 +165,8 @@ export const handlers: Record<string, CommandHandler> = {
         teamAccept(run, {
           ...(typeof msg.teamId === "string" && msg.teamId ? { teamId: msg.teamId } : {}),
           ...(typeof msg.member === "string" && msg.member ? { member: msg.member } : {}),
+          // 面板对已停止/失败成员的「验收改动」走 force；后端仍拒绝仍在跑的成员。
+          ...(msg.force === true ? { force: true } : {}),
         }),
       sessionId,
     );
@@ -215,6 +218,23 @@ export const handlers: Record<string, CommandHandler> = {
       ...(msg.urgent === true ? { urgent: true } : {}),
     });
     send({ id: reqId, type: "team_message_result", ...result });
+  },
+
+  team_note_add: async (reqId, msg) => {
+    const sessionId = typeof msg.sessionId === "string" ? msg.sessionId : "";
+    if (!sessionId) throw new Error("team_note_add: sessionId is required");
+    const text = typeof msg.text === "string" ? msg.text : "";
+    if (!text.trim()) throw new Error("team_note_add: text is required");
+    await sendActionResult(
+      reqId,
+      "note_add",
+      (run) =>
+        teamNoteAdd(run, {
+          ...(typeof msg.teamId === "string" && msg.teamId ? { teamId: msg.teamId } : {}),
+          text,
+        }),
+      sessionId,
+    );
   },
 
   team_stop: async (reqId, msg) => {

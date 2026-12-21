@@ -129,6 +129,7 @@ import {
   failWorktreeSession,
   discardWorktreeSession,
 } from "../storage/hostdb";
+import { prepareCopyWorkspace, removeCopySnapshot } from "../teams/copy-isolation";
 import {
   attachedDelegations,
   delegationAlertText,
@@ -451,7 +452,7 @@ const MAX_STOP_HOOK_CONTINUES = 3;
 
 /** turn 结算结果（onOutcome 回传给调用方；错误以 chunk 下发、不抛出，
  *  无人值守 runner 需要程序化判定成败时经此回调观察） */
-export type PromptTurnOutcome = { ok: boolean; errorText?: string };
+export type PromptTurnOutcome = { ok: boolean; errorText?: string; steered?: boolean };
 
 /** 并入当前轮（steer）：把消息注入活跃 run（agent.steer），本请求走退化流
  *  start 后**挂起**——finish 不立即发：AI SDK 的 status 是单槽，流提前结束会把
@@ -723,7 +724,12 @@ export async function dispatchPrompt(
   // 并入当前轮（steer）：线程忙且显式标记时注入活跃轮，本请求退化流收尾；
   // 任何落空（空闲/收尾中/注入失败）落回下面的普通排队路径
   if (wasQueued && msg.steer === true && activeRun) {
-    if (await steerIntoActiveRun(activeRun, reqId, msg)) return;
+    if (await steerIntoActiveRun(activeRun, reqId, msg)) {
+      // 通知调用方「已并入活跃轮」：不产生独立轮次终态，但需要区分 steer 失败
+      // 回落普通排队的路径（团队 urgent 消息的 requestId 对账依赖这个信号）。
+      onOutcome?.({ ok: true, steered: true });
+      return;
+    }
   }
   if (wasQueued) {
     // 诊断：排队的真实原因（busy 位 / 队列残留），排查「看起来结束了却排队」
@@ -2091,6 +2097,67 @@ installSessionControlBridge({
       (parent.agent.state.model
         ? { provider: parent.agent.state.model.provider, modelId: parent.agent.state.model.id }
         : null);
+    // 非 Git 工作区伪隔离：复制快照目录作为会话 cwd，不经宿主 worktree 注册表。
+    if (input.isolation === "copy") {
+      if (!input.copyFrom || !input.copyTo) {
+        throw new Error("copy isolation needs copyFrom and copyTo directories");
+      }
+      try {
+        prepareCopyWorkspace(input.copyFrom, input.copyTo);
+      } catch (error) {
+        throw new Error(
+          `Unable to create the teammate workspace snapshot: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
+      try {
+        const target = await enqueueMgmt(() =>
+          resolveSession(
+            threadId,
+            undefined,
+            input.copyTo,
+            undefined,
+            undefined,
+            model,
+            null,
+            undefined,
+            depth,
+            parent.sessionId,
+            true,
+          ),
+        );
+        setControlDepth(target.sessionId, depth);
+        if (target.mode !== "agent") applyMode(target, "agent", { persistGlobal: false });
+        target.approvalLevel = parent.approvalLevel;
+        await sessionPrefsSet(target.sessionId, { approvalLevel: parent.approvalLevel });
+        return {
+          sessionId: target.sessionId,
+          threadId: target.threadId,
+          worktree: {
+            id: "",
+            repoRoot: input.copyFrom,
+            path: input.copyTo,
+            base: "copy",
+            baseCommit: "",
+            status: "active" as const,
+          },
+          warnings: [
+            "非 Git 工作区：使用目录快照伪隔离（无分支/提交；验收按文件差异同步回主工作区）。",
+          ],
+        };
+      } catch (error) {
+        try {
+          const { deleteSessionCompletely } = await import("./handlers/sessions");
+          const created = running.get(threadId);
+          if (created?.sessionId) await deleteSessionCompletely(created.sessionId);
+        } catch (cleanupError) {
+          logErr("teams: cleanup failed copy teammate session failed:", cleanupError);
+        }
+        removeCopySnapshot(input.copyTo);
+        throw error;
+      }
+    }
     let prepared: Awaited<ReturnType<typeof prepareWorktreeSession>>;
     try {
       prepared = await prepareWorktreeSession(input.worktree, parent.projectId ?? undefined);
@@ -2114,6 +2181,7 @@ installSessionControlBridge({
           prepared,
           depth,
           parent.sessionId,
+          true,
         ),
       );
       setControlDepth(target.sessionId, depth);
@@ -2151,7 +2219,7 @@ installSessionControlBridge({
       throw error;
     }
   },
-  async discardTeammateSession({ sessionId, worktreeId }) {
+  async discardTeammateSession({ sessionId, worktreeId, copyPath }) {
     // 先删会话行/转录：worktreeBusy 会检查 sessionIds + 转录里的挂起交互，
     // 先删再移 trash 才不会被 busy 挡住。两步都 best-effort，不能覆盖原始 spawn 错误。
     try {
@@ -2160,11 +2228,24 @@ installSessionControlBridge({
     } catch (error) {
       logErr("teams: discard teammate session failed:", error);
     }
-    if (worktreeId) {
+    if (copyPath) {
+      try {
+        removeCopySnapshot(copyPath);
+      } catch (error) {
+        logErr("teams: discard teammate snapshot failed:", error);
+      }
+    } else if (worktreeId) {
       await discardWorktreeSession(worktreeId).catch((error) =>
         logErr("teams: discard teammate worktree failed:", error),
       );
     }
+  },
+  async discardTeammateWorktree({ worktreeId, copyPath }) {
+    if (copyPath) {
+      removeCopySnapshot(copyPath);
+      return;
+    }
+    if (worktreeId) await discardWorktreeSession(worktreeId);
   },
   async resolveExistingSession(sessionId) {
     const resident = findRunBySession(sessionId);

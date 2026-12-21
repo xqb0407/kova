@@ -45,6 +45,7 @@ const REMOTE_DENIED_TYPES = new Set([
   "team_retry",
   "team_accept",
   "team_merge",
+  "team_note_add",
   "team_done",
   "set_credential",
   "delete_credential",
