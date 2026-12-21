@@ -90,8 +90,18 @@ const TASK_OUTPUT_WAIT_MAX_MS = 30_000;
 
 /* --------------------------- 阅读去重（read-state） --------------------------- */
 
-type ReadStateMap = { hashes: Map<string, string>; order: string[] };
-const readState: ReadStateMap = { hashes: new Map(), order: [] };
+type ReadStateEntry = {
+  hash: string;
+  /** 最近一次写入该记录的来源；只有 Read 的完整未截断视图参与去重 */
+  source: "read" | "write" | "edit";
+  /** 局部视图标记：Read 的 offset/limit 存在时记录，完整读时省略 */
+  offset?: number;
+  limit?: number;
+  /** Read 输出被 MAX_READ_BYTES 截断时标记，截断视图不参与去重 */
+  truncated?: boolean;
+};
+type ReadStateMap = { entries: Map<string, ReadStateEntry>; order: string[] };
+const readState: ReadStateMap = { entries: new Map(), order: [] };
 
 /** 驱逐容量（生产固定 4096；测试缝可调小以驱动真实驱逐路径） */
 let readStateCap = READ_STATE_CAP;
@@ -118,10 +128,14 @@ function readStateKey(full: string): string {
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 }
 
-function recordContent(full: string, bytes: Buffer): void {
+function recordContent(
+  full: string,
+  bytes: Buffer,
+  meta: { source: ReadStateEntry["source"]; offset?: number; limit?: number; truncated?: boolean },
+): void {
   const key = readStateKey(full);
-  const fresh = !readState.hashes.has(key);
-  readState.hashes.set(key, contentHash(bytes));
+  const fresh = !readState.entries.has(key);
+  readState.entries.set(key, { hash: contentHash(bytes), ...meta });
   if (fresh) {
     readState.order.push(key);
   } else {
@@ -135,7 +149,7 @@ function recordContent(full: string, bytes: Buffer): void {
   }
   while (readState.order.length > readStateCap) {
     const old = readState.order.shift();
-    if (old !== undefined) readState.hashes.delete(old);
+    if (old !== undefined) readState.entries.delete(old);
   }
 }
 
@@ -213,7 +227,7 @@ export function disposeLocalHost(): void {
     killTree(task.pid);
   }
   bgTasks.clear();
-  readState.hashes.clear();
+  readState.entries.clear();
   readState.order.length = 0;
 }
 
@@ -824,7 +838,7 @@ function handleRead(inner: any, sandbox?: SandboxPlan): any {
         sandbox: sandboxMeta,
       };
     }
-    recordContent(full, raw);
+    recordContent(full, raw, { source: "read" });
     return {
       output: `Image attached: ${mime}, ${Math.floor(raw.length / 1024)} KB`,
       base64: raw.toString("base64"),
@@ -836,14 +850,18 @@ function handleRead(inner: any, sandbox?: SandboxPlan): any {
   if (raw.subarray(0, Math.min(raw.length, 64 * 1024)).includes(0)) {
     throw new Error(`${filePath} is a binary file and cannot be read as text`);
   }
-  // 全文重读的显式纠偏：内容与上次记录一致且未带 offset/limit 时不重贴正文。
-  // 只拦无参全文重读——带 offset/limit 是有目的的分页/定位，一律放行；压缩后
-  // 早前 read 不在上下文里时，模型按提示带 offset 重读即可拿到内容（逃生通道）。
-  // 命中时不更新 read-state：内容没变，哈希仍然新鲜。
+  // 全文重读的显式纠偏：只有上一次「完整、未截断的 Read」且内容哈希一致时才
+  // 返回 Wasted call；Write/Edit 之后、局部读之后或上次输出被截断时，模型都
+  // 没有完整看过当前内容，必须正常返回正文。带 offset/limit 的读取一律放行。
+  const cached = readState.entries.get(readStateKey(full));
   if (
     inner?.offset === undefined &&
     inner?.limit === undefined &&
-    readState.hashes.get(readStateKey(full)) === contentHash(raw)
+    cached?.source === "read" &&
+    cached.offset === undefined &&
+    cached.limit === undefined &&
+    cached.truncated !== true &&
+    cached.hash === contentHash(raw)
   ) {
     return {
       output:
@@ -852,7 +870,6 @@ function handleRead(inner: any, sandbox?: SandboxPlan): any {
       sandbox: sandboxMeta,
     };
   }
-  recordContent(full, raw);
   const text = raw.toString("utf8");
   const allLines = text.split("\n");
   // offset 防护：非法值（NaN/垃圾字符串）回落 1；越界时不静默给空结果，
@@ -879,7 +896,9 @@ function handleRead(inner: any, sandbox?: SandboxPlan): any {
     .slice(start, end)
     .map((line, i) => `${start + i + 1}\t${line}`)
     .join("\n");
+  let truncated = false;
   if (Buffer.byteLength(slice, "utf8") > MAX_READ_BYTES) {
+    truncated = true;
     const buf = Buffer.from(slice, "utf8").subarray(0, MAX_READ_BYTES);
     const kept = buf.toString("utf8");
     // 续读路标：按保留文本的换行数推出下一行号（截断可能切在半行上，next 是
@@ -889,6 +908,12 @@ function handleRead(inner: any, sandbox?: SandboxPlan): any {
   }
   const more =
     end < allLines.length ? `\n…[${allLines.length - end} more lines, total ${allLines.length}]` : "";
+  const fullRead = inner?.offset === undefined && inner?.limit === undefined;
+  recordContent(full, raw, {
+    source: "read",
+    ...(fullRead ? {} : { offset, limit }),
+    ...(truncated ? { truncated: true } : {}),
+  });
   return { output: `${slice}${more}`, totalLines: allLines.length, sandbox: sandboxMeta };
 }
 
@@ -1019,7 +1044,7 @@ function handleWrite(inner: any, sandbox?: SandboxPlan): any {
       throw new Error(`failed to append ${filePath}: ${e?.message ?? e}`);
     }
     try {
-      recordContent(full, readFileSync(full));
+      recordContent(full, readFileSync(full), { source: "write" });
     } catch {
       /* ignore */
     }
@@ -1033,7 +1058,7 @@ function handleWrite(inner: any, sandbox?: SandboxPlan): any {
   } catch (e: any) {
     throw new Error(`failed to write ${filePath}: ${e?.message ?? e}`);
   }
-  recordContent(full, bytes);
+  recordContent(full, bytes, { source: "write" });
   return {
     output: `Wrote ${bytes.length} bytes to ${filePath}${FILE_STATE_FRESH_SUFFIX}`,
     sandbox: sandboxMeta,
@@ -1104,7 +1129,7 @@ function handleEdit(inner: any, sandbox?: SandboxPlan): any {
     } catch (e: any) {
       throw new Error(`failed to write ${filePath}: ${e?.message ?? e}`);
     }
-    recordContent(full, bytes);
+    recordContent(full, bytes, { source: "edit" });
     return {
       output: `Replaced ${count} occurrence(s) in ${filePath}${editMatchedNote(strategy)}${FILE_STATE_FRESH_SUFFIX}`,
       sandbox: sandboxMeta,
@@ -1120,7 +1145,7 @@ function handleEdit(inner: any, sandbox?: SandboxPlan): any {
   } catch (e: any) {
     throw new Error(`failed to write ${filePath}: ${e?.message ?? e}`);
   }
-  recordContent(full, bytes);
+  recordContent(full, bytes, { source: "edit" });
   const note = applied.notes.length > 0 ? ` (${applied.notes.join("; ")})` : "";
   return {
     output: `Successfully replaced ${applied.count} block(s) in ${filePath}${note}${FILE_STATE_FRESH_SUFFIX}`,

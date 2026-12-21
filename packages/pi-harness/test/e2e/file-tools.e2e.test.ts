@@ -47,6 +47,7 @@ describe("文件工具 e2e", () => {
     "bash 查看后直接 edit、未 read 直接 write 均成功；外部改动后按当前内容 edit",
     async () => {
       let workspace = "";
+      let noteReadBack = "";
       const calls: string[] = [];
       agent = await bootAgentSession({
         threadId: "t-file-tools",
@@ -81,6 +82,12 @@ describe("文件工具 e2e", () => {
             };
           }
           if (toolCount === 2) {
+            calls.push("read-after-edit");
+            return { kind: "tool", name: "read", args: { file_path: "note.txt" } };
+          }
+          if (toolCount === 3) {
+            // edit 后重读必须返回正文，而不是 Wasted call 存根
+            noteReadBack = textOf(messagesOf(body).filter((m) => m.role === "tool").at(-1)?.content ?? "");
             calls.push("write");
             return {
               kind: "tool",
@@ -88,11 +95,11 @@ describe("文件工具 e2e", () => {
               args: { file_path: "existing.txt", content: "new\n" },
             };
           }
-          if (toolCount === 3) {
+          if (toolCount === 4) {
             calls.push("read");
             return { kind: "tool", name: "read", args: { file_path: "stale.txt" } };
           }
-          if (toolCount === 4) {
+          if (toolCount === 5) {
             // read 之后外部修改文件，旧 oldText 应命中自愈式 not_found 提示
             writeFileSync(join(workspace, "stale.txt"), "v2\n");
             calls.push("edit-stale");
@@ -105,7 +112,7 @@ describe("文件工具 e2e", () => {
               },
             };
           }
-          if (toolCount === 5) {
+          if (toolCount === 6) {
             calls.push("edit-current");
             return {
               kind: "tool",
@@ -128,16 +135,19 @@ describe("文件工具 e2e", () => {
         text: "按流程修改这些文件",
       });
 
-      // 链路：bash 查看 → edit（没有提前 read）→ write → read → 旧内容失败 → 当前内容成功
+      // 链路：bash 查看 → edit（没有提前 read）→ edit 后 read 返回正文 → write → read → 旧内容失败 → 当前内容成功
       expect(calls).toEqual([
         "bash",
         "edit",
+        "read-after-edit",
         "write",
         "read",
         "edit-stale",
         "edit-current",
         "done",
       ]);
+      expect(noteReadBack).toContain("1\thi");
+      expect(noteReadBack).not.toContain("Wasted call");
       expect(readFileSync(join(workspace, "note.txt"), "utf8")).toBe("hi\n");
       expect(readFileSync(join(workspace, "existing.txt"), "utf8")).toBe("new\n");
       expect(readFileSync(join(workspace, "stale.txt"), "utf8")).toBe("v3\n");

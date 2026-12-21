@@ -124,13 +124,41 @@ describe("local-host read/write/edit", () => {
     expect(result.output).toContain("Wasted call");
   });
 
-  test("read 返回被截断时仍记录整档 read-state：再次全文 read 命中 Wasted call", async () => {
+  test("edit / write 后重读返回正文，不命中 Wasted call", async () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, "dedupe-edit.txt"), "before\n");
+    await call("read", dir, { file_path: "dedupe-edit.txt" });
+    await call("edit", dir, {
+      file_path: "dedupe-edit.txt",
+      edits: [{ oldText: "before", newText: "after" }],
+    });
+    const afterEdit = await call("read", dir, { file_path: "dedupe-edit.txt" });
+    expect(afterEdit.output).toContain("1\tafter");
+    expect(afterEdit.output).not.toContain("Wasted call");
+    await call("write", dir, { file_path: "dedupe-edit.txt", content: "rewritten\n" });
+    const afterWrite = await call("read", dir, { file_path: "dedupe-edit.txt" });
+    expect(afterWrite.output).toContain("1\trewritten");
+    expect(afterWrite.output).not.toContain("Wasted call");
+  });
+
+  test("局部 read 后完整 read 返回正文（视图不同不参与去重）", async () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, "dedupe-range.txt"), "one\ntwo\nthree\n");
+    await call("read", dir, { file_path: "dedupe-range.txt", offset: 2, limit: 1 });
+    const full = await call("read", dir, { file_path: "dedupe-range.txt" });
+    expect(full.output).toContain("1\tone");
+    expect(full.output).toContain("3\tthree");
+    expect(full.output).not.toContain("Wasted call");
+  });
+
+  test("read 返回被截断时不参与去重：再次 read 返回正文", async () => {
     const dir = tempDir();
     writeFileSync(join(dir, "e-trunc.txt"), "x".repeat(100_000));
     const read = await call("read", dir, { file_path: "e-trunc.txt" });
     expect(read.output).toContain("truncated");
     const again = await call("read", dir, { file_path: "e-trunc.txt" });
-    expect(again.output).toContain("Wasted call");
+    expect(again.output).toContain("truncated");
+    expect(again.output).not.toContain("Wasted call");
   });
 
   test("edit 精确替换且 replace_all 生效", async () => {
@@ -458,13 +486,17 @@ describe("local-host read-state LRU 驱逐", () => {
     setReadStateCapForTests(8);
     try {
       const dir = tempDir();
-      await call("write", dir, { file_path: "hot.txt", content: "v1" });
+      writeFileSync(join(dir, "hot.txt"), "v1");
+      await call("read", dir, { file_path: "hot.txt" });
       for (let i = 0; i < 7; i += 1) {
-        await call("write", dir, { file_path: `fill-${i}.txt`, content: `fill ${i}` });
+        writeFileSync(join(dir, `fill-${i}.txt`), `fill ${i}`);
+        await call("read", dir, { file_path: `fill-${i}.txt` });
       }
       for (let i = 0; i < 12; i += 1) {
-        await call("write", dir, { file_path: "hot.txt", content: `v${i + 2}` });
-        await call("write", dir, { file_path: `spill-${i}.txt`, content: `spill ${i}` });
+        writeFileSync(join(dir, "hot.txt"), `v${i + 2}`);
+        await call("read", dir, { file_path: "hot.txt" });
+        writeFileSync(join(dir, `spill-${i}.txt`), `spill ${i}`);
+        await call("read", dir, { file_path: `spill-${i}.txt` });
       }
       const hot = await call("read", dir, { file_path: "hot.txt" });
       expect(hot.output).toContain("Wasted call");

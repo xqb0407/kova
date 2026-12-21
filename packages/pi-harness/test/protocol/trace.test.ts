@@ -699,6 +699,120 @@ describe("live 增量落盘", () => {
     expect(readLiveRun(sid)).toHaveLength(0);
   });
 
+  test("在飞轮在 turn_end 前即可见：openTurn + openSpan 增量拼回，闭合后不重复", () => {
+    const sid = "sess-live-open-turn";
+    const rec = createTraceRunRecorder(sid, "ui");
+    rec.handle(ev("agent_start"));
+    rec.handle(ev("turn_start"));
+    rec.noteRequest({
+      systemPrompt: "s",
+      messages: [{ role: "user", content: "u".repeat(1000) }],
+    });
+    rec.handle(ev("message_start", { message: assistantMsg() }));
+    rec.handle(ev("message_end", { message: assistantMsg({ stopReason: "toolUse" }) }));
+    rec.handle(
+      ev("tool_execution_start", {
+        toolCallId: "open-tool",
+        toolName: "bash",
+        args: { command: "echo hi" },
+      }),
+    );
+
+    // 工具尚未结束：llm 已闭合，tool 仍在飞（endMs=0）
+    let live = readLiveRun(sid);
+    expect(live).toHaveLength(1);
+    expect(live[0]!.spans).toHaveLength(1);
+    const openTurn = live[0]!.spans[0]!;
+    expect(openTurn.endMs).toBe(0);
+    expect(openTurn.children?.map((s) => s.kind)).toEqual(["llm_call", "tool_call"]);
+    const runningTool = openTurn.children!.find((s) => s.kind === "tool_call")!;
+    expect(runningTool.endMs).toBe(0);
+
+    // 工具结束：同一 span 的 openSpan 快照覆盖（endMs/detail 更新），不产生重复子 span
+    rec.handle(
+      ev("tool_execution_end", {
+        toolCallId: "open-tool",
+        toolName: "bash",
+        isError: false,
+        result: { content: [{ type: "text", text: "hi" }] },
+      }),
+    );
+    live = readLiveRun(sid);
+    const turnAfterTool = live[0]!.spans[0]!;
+    expect(turnAfterTool.children).toHaveLength(2);
+    const doneTool = turnAfterTool.children!.find((s) => s.kind === "tool_call")!;
+    expect(doneTool.endMs).toBeGreaterThan(0);
+    expect(doneTool.detail?.response).toContain("hi");
+    // 在飞快照不携带大体积 request 正文（闭合轮行才带全量 detail）
+    const liveLines = readFileSync(liveFile(sid), "utf8")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as { kind?: string; span?: { detail?: { request?: string } } });
+    expect(
+      liveLines
+        .filter((l) => l.kind === "openSpan")
+        .every((l) => !l.span?.detail?.request),
+    ).toBe(true);
+
+    // turn_end：闭合轮取代开放轮快照，readLiveRun 仍只有一轮
+    rec.handle(ev("turn_end", { message: {}, toolResults: [] }));
+    live = readLiveRun(sid);
+    expect(live[0]!.spans).toHaveLength(1);
+    expect(live[0]!.spans[0]!.endMs).toBeGreaterThan(0);
+    expect(live[0]!.spans[0]!.children).toHaveLength(2);
+    // 闭合轮行恢复完整 detail.request
+    const closedLlm = live[0]!.spans[0]!.children!.find((s) => s.kind === "llm_call")!;
+    expect(closedLlm.detail?.request).toContain("[user]");
+
+    rec.handle(ev("agent_end", { messages: [] }));
+    rec.settle();
+  });
+
+  test("异 pid 残留只有 openTurn/openSpan（无闭合轮）时不返回也不抢救", () => {
+    const sid = "sess-live-open-dead";
+    const file = liveFile(sid);
+    mkdirS(path.dirname(file), { recursive: true });
+    writeFileSync(
+      file,
+      [
+        JSON.stringify({
+          kind: "run",
+          pid: 999_999,
+          traceId: "dead-open",
+          sessionId: sid,
+          source: "ui",
+          startMs: 1_000,
+        }),
+        JSON.stringify({
+          kind: "openTurn",
+          traceId: "dead-open",
+          turn: { spanId: "turn-open", kind: "turn", startMs: 1_000, endMs: 0, status: "ok", children: [] },
+        }),
+        JSON.stringify({
+          kind: "openSpan",
+          traceId: "dead-open",
+          turnSpanId: "turn-open",
+          span: {
+            spanId: "llm-open",
+            parentSpanId: "turn-open",
+            kind: "llm_call",
+            startMs: 1_001,
+            endMs: 0,
+            status: "ok",
+          },
+        }),
+      ].join("\n") + "\n",
+    );
+
+    expect(readLiveRun(sid)).toHaveLength(0);
+
+    const rec = createTraceRunRecorder(sid, "ui");
+    rec.handle(ev("agent_start"));
+    rec.handle(ev("agent_end", { messages: [] }));
+    rec.settle();
+    expect(readTraceRuns(sid, 10).some((r) => r.traceId === "dead-open")).toBe(false);
+  });
+
   test("崩溃残留（异 pid）被 promote 成 partial + interrupted，live 被清", () => {
     const sid = "sess-crash";
     const file = liveFile(sid);

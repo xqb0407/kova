@@ -143,6 +143,50 @@ describe("tool-exec write/read/edit 行为", () => {
     expect(result.output).toContain("Wasted call");
   });
 
+  test("edit / write 后重读返回正文，不命中 Wasted call", async () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, "dedupe-edit.txt"), "before\n");
+    await handleTool("r1", { name: "read", cwd: dir, params: { file_path: "dedupe-edit.txt" } });
+    await handleTool("e1", {
+      name: "edit",
+      cwd: dir,
+      params: { file_path: "dedupe-edit.txt", edits: [{ oldText: "before", newText: "after" }] },
+    });
+    const afterEdit = (await handleTool("r2", {
+      name: "read",
+      cwd: dir,
+      params: { file_path: "dedupe-edit.txt" },
+    })) as { output: string };
+    expect(afterEdit.output).toContain("1\tafter");
+    expect(afterEdit.output).not.toContain("Wasted call");
+    await writeCall("w1", dir, "dedupe-edit.txt", "rewritten\n");
+    const afterWrite = (await handleTool("r3", {
+      name: "read",
+      cwd: dir,
+      params: { file_path: "dedupe-edit.txt" },
+    })) as { output: string };
+    expect(afterWrite.output).toContain("1\trewritten");
+    expect(afterWrite.output).not.toContain("Wasted call");
+  });
+
+  test("局部 read 后完整 read 返回正文（视图不同不参与去重）", async () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, "dedupe-range.txt"), "one\ntwo\nthree\n");
+    await handleTool("r1", {
+      name: "read",
+      cwd: dir,
+      params: { file_path: "dedupe-range.txt", offset: 2, limit: 1 },
+    });
+    const full = (await handleTool("r2", {
+      name: "read",
+      cwd: dir,
+      params: { file_path: "dedupe-range.txt" },
+    })) as { output: string };
+    expect(full.output).toContain("1\tone");
+    expect(full.output).toContain("3\tthree");
+    expect(full.output).not.toContain("Wasted call");
+  });
+
   test("overwrite + append 分段写入成功", async () => {
     const dir = tempDir();
     await writeCall("w1", dir, "d.txt", "first");
@@ -155,7 +199,7 @@ describe("tool-exec write/read/edit 行为", () => {
     expect(readFileSync(join(dir, "d.txt"), "utf8")).toBe("firstsecond");
   });
 
-  test("read 返回被截断时仍记录整档 read-state", async () => {
+  test("read 返回被截断时不参与去重：再次 read 返回正文", async () => {
     const dir = tempDir();
     writeFileSync(join(dir, "e.txt"), "x".repeat(100_000));
     const read = (await handleTool("r1", {
@@ -169,7 +213,8 @@ describe("tool-exec write/read/edit 行为", () => {
       cwd: dir,
       params: { file_path: "e.txt" },
     })) as { output: string };
-    expect(again.output).toContain("Wasted call");
+    expect(again.output).toContain("truncated");
+    expect(again.output).not.toContain("Wasted call");
   });
 });
 
@@ -248,30 +293,28 @@ describe("tool-exec read-state LRU 驱逐", () => {
     setReadStateCapForTests(8);
     try {
       const dir = tempDir();
-      // 热点文件先登记（此时是 order 里最老的条目）
-      await writeCall("w-hot-0", dir, "hot.txt", "v1");
-      // 7 个填充文件占满容量（热点 + 7 = 8）
+      const read = (id: string, file: string) =>
+        handleTool(id, { name: "read", cwd: dir, params: { file_path: file } }) as Promise<{
+          output: string;
+        }>;
+      writeFileSync(join(dir, "hot.txt"), "v1");
+      await read("r-hot-0", "hot.txt");
       for (let i = 0; i < 7; i += 1) {
-        await writeCall(`f${i}`, dir, `fill-${i}.txt`, `fill ${i}`);
+        writeFileSync(join(dir, `fill-${i}.txt`), `fill ${i}`);
+        await read(`r-fill-${i}`, `fill-${i}.txt`);
       }
-      // 持续写热点（recordContent 应把它移到队尾）+ 新条目进队触发驱逐
+      // 热点内容变化后重新 read（recordContent 应把它移到队尾）+ 新条目进队触发驱逐
       for (let i = 0; i < 12; i += 1) {
-        await writeCall(`hu${i}`, dir, "hot.txt", `v${i + 2}`);
-        await writeCall(`x${i}`, dir, `spill-${i}.txt`, `spill ${i}`);
+        writeFileSync(join(dir, "hot.txt"), `v${i + 2}`);
+        await read(`r-hot-${i}`, "hot.txt");
+        writeFileSync(join(dir, `spill-${i}.txt`), `spill ${i}`);
+        await read(`r-spill-${i}`, `spill-${i}.txt`);
       }
-      // 热点仍在表里且哈希匹配最新内容 → 再 read 命中 Wasted call
-      const hot = (await handleTool("r-hot", {
-        name: "read",
-        cwd: dir,
-        params: { file_path: "hot.txt" },
-      })) as { output: string };
+      // 热点仍在表里且是完整未截断的 Read → 再 read 命中 Wasted call
+      const hot = await read("r-hot-final", "hot.txt");
       expect(hot.output).toContain("Wasted call");
       // 最老的填充文件已被挤出 → 再 read 返回正文
-      const evicted = (await handleTool("r-fill", {
-        name: "read",
-        cwd: dir,
-        params: { file_path: "fill-0.txt" },
-      })) as { output: string };
+      const evicted = await read("r-fill-final", "fill-0.txt");
       expect(evicted.output).toContain("1\tfill 0");
       expect(evicted.output).not.toContain("Wasted call");
     } finally {

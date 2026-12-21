@@ -152,7 +152,7 @@ export function decideCompletion(body) {
     return { text: "B done" };
   }
 
-  // 文件工具 E2E：bash 查看 → 直接 edit（不先 read）→ 未 read 直接 write
+  // 文件工具 E2E：bash 查看 → 直接 edit（不先 read）→ edit 后 read 返回正文 → 未 read 直接 write
   if (lastUserText.includes("E2E_FILE_TOOLS")) {
     if (!assistantCalls.includes("bash")) {
       return {
@@ -173,7 +173,22 @@ export function decideCompletion(body) {
         },
       };
     }
+    if (!assistantCalls.includes("read")) {
+      return {
+        toolCall: {
+          name: "read",
+          arguments: { file_path: "note.txt" },
+        },
+      };
+    }
     if (!assistantCalls.includes("write")) {
+      const readBack = textOf(toolMessages.at(-1)?.content);
+      if (readBack.includes("Wasted call")) {
+        return { text: "E2E_WASTED_CALL" };
+      }
+      if (!readBack.includes("hi")) {
+        return { text: "E2E_READ_BACK_MISSING" };
+      }
       return {
         toolCall: {
           name: "write",
