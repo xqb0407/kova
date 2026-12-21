@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+  accentTextOn,
   adaptAccent,
+  contrastRatio,
   hexToRgba,
   hexToRgb,
   normalizeHex,
@@ -71,6 +73,22 @@ describe("readableTextOn", () => {
     expect(readableTextOn("#7c5cff")).toBe("#111");
     expect(readableTextOn("#ffffff")).toBe("#111");
     expect(readableTextOn("#111111")).toBe("#fff");
+  });
+});
+
+describe("contrastRatio / accentTextOn", () => {
+  test("黑白对比度为 21", () => {
+    expect(contrastRatio("#000000", "#ffffff")).toBeCloseTo(21, 1);
+    expect(contrastRatio("nope", "#ffffff")).toBe(1);
+  });
+
+  test("彩色强调色优先反色：浅色背景给白、深色背景给深", () => {
+    expect(accentTextOn("#3d8a45", "#ffffff")).toBe("#ffffff");
+    expect(accentTextOn("#6fbf73", "#151b17")).toBe("#151b17");
+  });
+
+  test("过浅的强调色回落黑白选字", () => {
+    expect(accentTextOn("#ffd700", "#ffffff")).toBe("#111");
   });
 });
 

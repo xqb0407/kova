@@ -27,7 +27,14 @@ const prefs: UiPrefs = {
   chatWidth: 60,
   fontFamily: "inter",
   codeFontFamily: "jetbrains",
-  wallpaper: { enabled: true, opacity: 88, blur: 10, dim: 24, mode: "dark" },
+  wallpaper: {
+    enabled: true,
+    opacity: 88,
+    blur: 10,
+    dim: 24,
+    mode: "dark",
+    targets: ["chat", "pages"],
+  },
 };
 
 const IMAGE =
@@ -59,6 +66,7 @@ describe("buildThemeFile / serializeThemeFile", () => {
     if (!parsed.ok) return;
     expect(parsed.file.theme.contrast).toBe(64);
     expect(parsed.file.wallpaper?.mode).toBe("dark");
+    expect(parsed.file.wallpaper?.targets).toEqual(["chat", "pages"]);
   });
 
   test("随包 Schema 的枚举与注册表一致（防漂移）", async () => {
@@ -76,6 +84,9 @@ describe("buildThemeFile / serializeThemeFile", () => {
     expect(schema.properties.typography.properties.codeFont.enum).toEqual(
       CODE_FONT_OPTIONS.map((o) => o.value),
     );
+    expect(
+      schema.properties.wallpaper.oneOf[1].properties.targets.items.enum,
+    ).toEqual(["chat", "sidebar", "pages"]);
   });
 });
 
@@ -165,8 +176,38 @@ describe("themeFileToPatch", () => {
     expect(wallpaper).toEqual({
       type: "replace",
       image: IMAGE,
-      config: { enabled: true, opacity: 88, blur: 10, dim: 24, mode: "dark" },
+      config: {
+        enabled: true,
+        opacity: 88,
+        blur: 10,
+        dim: 24,
+        mode: "dark",
+        targets: ["chat", "pages"],
+      },
     });
+  });
+
+  test("旧版主题文件缺少 targets 时回退全部区域", () => {
+    const raw = JSON.stringify({
+      format: "kova-theme",
+      version: 1,
+      theme: { preset: "kova", accent: "default" },
+      wallpaper: {
+        enabled: true,
+        opacity: 80,
+        blur: 4,
+        dim: 10,
+        mode: "both",
+        image: IMAGE,
+      },
+    });
+    const parsed = parseThemeFile(raw);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const { wallpaper } = themeFileToPatch(parsed.file);
+    expect(wallpaper.type).toBe("replace");
+    if (wallpaper.type !== "replace") return;
+    expect(wallpaper.config.targets).toEqual(["chat", "sidebar", "pages"]);
   });
 
   test("wallpaper=null 表示移除", () => {

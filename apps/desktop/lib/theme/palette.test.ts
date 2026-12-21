@@ -81,12 +81,44 @@ describe("resolveTheme", () => {
     expect(low["--muted"]).toContain("1.4%");
   });
 
-  test("自定义强调色：primary 用自定义色，文字色按亮度取", () => {
+  test("自定义强调色：primary 用自定义色，文字走反色（浅色底白字）", () => {
     const tokens = resolveTheme({ ...base, accentCustom: "#ff0000" }, "light");
     expect(tokens["--primary"]).toBe("#ff0000");
-    // 纯红亮度 ≈0.213 > 0.179：黑字对比更高（旧阈值会错给白字）
-    expect(tokens["--primary-foreground"]).toBe("#111");
+    expect(tokens["--primary-foreground"]).toBe("#ffffff");
     expect(tokens["--ring"]).toBe("#ff0000");
+  });
+
+  test("彩色预设强调色在浅色下用反色文字，不再落成黑字", () => {
+    // 苔原浅色 accent #3d8a45：旧 readableTextOn 会按亮度判成 #111
+    const moss = resolveTheme({ ...base, themePreset: "moss" }, "light");
+    expect(moss["--primary"]).toBe("#3d8a45");
+    expect(moss["--primary-foreground"]).toBe("#ffffff");
+    const def = resolveTheme({ ...base, themePreset: "default" }, "light");
+    expect(def["--primary-foreground"]).toBe("#ffffff");
+    // 深色底上亮强调色仍走深色反色文字
+    const mossDark = resolveTheme({ ...base, themePreset: "moss" }, "dark");
+    expect(mossDark["--primary-foreground"]).toBe("#151b17");
+  });
+
+  test("过浅的自定义强调色仍回落黑白选字，避免白字压亮黄", () => {
+    const yellow = resolveTheme({ ...base, accentCustom: "#ffd700" }, "light");
+    expect(yellow["--primary-foreground"]).toBe("#111");
+  });
+
+  test("表单域底色 --field 按 popover 混前景派生（不再依赖 muted）", () => {
+    const light = resolveTheme({ ...base, themePreset: "moss" }, "light");
+    expect(light["--field"]).toBe(
+      "color-mix(in srgb, var(--foreground) 12%, var(--popover))",
+    );
+    const dark = resolveTheme({ ...base, themePreset: "moss" }, "dark");
+    expect(dark["--field"]).toBe(light["--field"]);
+    // 壁纸未覆盖区域的回落面板色也走主题令牌，便于首帧缓存/主题导出一致
+    expect(light["--surface-strong"]).toBe(
+      "color-mix(in oklab, var(--surface) 94%, var(--foreground))",
+    );
+    expect(light["--surface-soft"]).toBe(
+      "color-mix(in oklab, var(--surface-strong) 70%, var(--background))",
+    );
   });
 
   test("命名强调色沿用浅深两档", () => {
@@ -205,6 +237,7 @@ describe("buildBootCache", () => {
         blur: 12,
         dim: 30,
         mode: "light",
+        targets: ["chat", "sidebar"],
       },
     });
     expect(cache.v).toBe(BOOT_CACHE_VERSION);
@@ -215,6 +248,7 @@ describe("buildBootCache", () => {
     expect(cache.chatLineHeight).toBe("26px");
     expect(cache.chatWidth).toBe("64rem");
     expect(cache.wallpaper?.mode).toBe("light");
+    expect(cache.wallpaper?.targets).toEqual(["chat", "sidebar"]);
     expect(cache.wallpaper?.vars["--wallpaper-blur"]).toBe("12px");
     expect(cache.wallpaper?.vars["--wallpaper-dim"]).toBe("0.3");
     expect(cache.wallpaper?.vars["--wallpaper-veil"]).toBe("57.6%");
@@ -234,6 +268,7 @@ describe("buildBootCache", () => {
           blur: 0,
           dim: 0,
           mode: "both",
+          targets: ["chat", "sidebar", "pages"],
         },
         wallpaperImage,
       }).wallpaper;

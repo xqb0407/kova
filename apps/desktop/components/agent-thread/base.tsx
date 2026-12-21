@@ -1325,7 +1325,9 @@ export const Base: FC = () => {
   const chatColumn = (
     <div
       data-chat-card
-      data-wallpaper-surface="chat"
+      // 壁纸区域：会话页与收件箱/自动化/资料库等“其他页面”共用同一张主卡，
+      // 由 activeMenu 区分，CSS 按 html[data-wallpaper-targets] 决定是否铺壁纸。
+      data-wallpaper-surface={activeMenu === "" ? "chat" : "pages"}
       className={cn(
         "bg-background border-border/60 relative flex h-full min-w-0 flex-col overflow-hidden",
         // 面板打开时两列卡片贴边（把手 0 宽）；去掉聊天卡片右描边，
@@ -1473,6 +1475,9 @@ export const Base: FC = () => {
   return (
     <div
       className="relative isolate flex h-full w-full flex-col overflow-hidden"
+      // 当前主区视图（会话 / 其他页面）：Windows 整窗壁纸底层下，CSS 据此决定
+      // 哪些内容底板需要透明，避免未选区域的底层漏出。
+      data-wallpaper-view={activeMenu === "" ? "chat" : "pages"}
       // Win/Linux：壁纸改由这一层统一提供（见 globals.css 的
       // [data-wallpaper-underlay]）。各窗格自己的 fixed 背景在视口顶缘没有
       // 图可采，模糊后会把标题栏整条洗成窗底灰，和下方内容对不上。
