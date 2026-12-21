@@ -136,7 +136,26 @@ type LiveRunHeader = {
 /** live 文件里一轮闭合时追加的行。轮在 turn_end 已收口，之后不再变 */
 type LiveTurnLine = { kind: "turn"; traceId: string; turn: TraceSpan };
 
-type LiveLine = LiveRunHeader | LiveTurnLine;
+/**
+ * 在飞轮的增量视图（面板近实时可见）：
+ * - openTurn：轮骨架（子 span 为空），turn_start 时写入；
+ * - openSpan：当前开放轮顶层子 span 的最新快照（llm/tool/retry 的开始/收口各
+ *   追加一行，读取端按 spanId 覆盖，同一轮内保持首次出现顺序）。
+ * 闭合后由 turn_end 的完整轮行取代，读取端按 turn.spanId 去重。
+ */
+type LiveOpenTurnLine = { kind: "openTurn"; traceId: string; turn: TraceSpan };
+type LiveOpenSpanLine = {
+  kind: "openSpan";
+  traceId: string;
+  turnSpanId: string;
+  span: TraceSpan;
+};
+
+type LiveLine =
+  | LiveRunHeader
+  | LiveTurnLine
+  | LiveOpenTurnLine
+  | LiveOpenSpanLine;
 
 /** 单文件体积护栏：超过即重写为末尾 1MB（长会话不给磁盘埋炸弹） */
 const MAX_TRACE_FILE_BYTES = 5 * 1024 * 1024;
@@ -208,6 +227,14 @@ const clipMarked = (value: unknown, max: number): string | undefined => {
   if (s === undefined) return undefined;
   return s.length > max ? `${s.slice(0, max)}…[本条已截断]` : s;
 };
+
+/** 在飞快照去掉 request 正文（保留 response 等小字段）；闭合轮行仍带全量 detail */
+function stripRequestDetail(span: TraceSpan): TraceSpan {
+  if (!span.detail?.request) return span;
+  const { request: _request, ...detail } = span.detail;
+  const { detail: _detail, ...rest } = span;
+  return Object.keys(detail).length > 0 ? { ...rest, detail } : rest;
+}
 
 const num = (value: unknown): number | undefined =>
   typeof value === "number" && Number.isFinite(value) ? value : undefined;
@@ -529,6 +556,7 @@ export function createTraceRunRecorder(
         children: [],
       };
       r.turns.push(r.openTurn);
+      appendLiveOpenTurn(r);
     }
     return (r.openTurn.children ??= []);
   };
@@ -575,6 +603,7 @@ export function createTraceRunRecorder(
           children: [],
         };
         r.turns.push(r.openTurn);
+        appendLiveOpenTurn(r);
         break;
       }
       case "message_start": {
@@ -606,6 +635,7 @@ export function createTraceRunRecorder(
         if (prompt) r.promptCaptured = true;
         pendingRequest = null;
         children.push(r.openLlm);
+        appendLiveOpenSpan(r, r.openLlm);
         break;
       }
       case "message_end": {
@@ -622,6 +652,7 @@ export function createTraceRunRecorder(
           // toolResult/user 收口（正常已被 assistant 的 message_end 闭合）
           if (r.openLlm) {
             r.openLlm.endMs = Date.now();
+            appendLiveOpenSpan(r, r.openLlm);
             r.openLlm = null;
           }
           break;
@@ -673,6 +704,7 @@ export function createTraceRunRecorder(
         if (response) span.detail = { ...span.detail, response };
         // llm span 的 detail 是本 run 最大的一块（request 上限 64KB）
         registerDetail(r, span);
+        appendLiveOpenSpan(r, span);
         break;
       }
       case "tool_execution_start": {
@@ -692,6 +724,7 @@ export function createTraceRunRecorder(
         r.openTools.set(event.toolCallId, span);
         r.toolSpanIds.set(event.toolCallId, spanId);
         children.push(span);
+        appendLiveOpenSpan(r, span);
         break;
       }
       case "tool_execution_end": {
@@ -727,6 +760,7 @@ export function createTraceRunRecorder(
           res?.details?.exitCode ?? res?.details?.exit_code ?? res?.details?.code,
         );
         if (code != null) span.attrs = { ...span.attrs, exitCode: code };
+        appendLiveOpenSpan(r, span);
         break;
       }
       case "turn_end": {
@@ -764,6 +798,7 @@ export function createTraceRunRecorder(
     const atMs = Date.now();
     if (run.openRetry) {
       run.openRetry.endMs = atMs;
+      appendLiveOpenSpan(run, run.openRetry);
       run.openRetry = null;
     }
     const children = childrenOf(run);
@@ -782,11 +817,13 @@ export function createTraceRunRecorder(
       },
     };
     children.push(run.openRetry);
+    appendLiveOpenSpan(run, run.openRetry);
   };
 
   const noteRetrySettled = (): void => {
     if (!run?.openRetry) return;
     run.openRetry.endMs = Date.now();
+    appendLiveOpenSpan(run, run.openRetry);
     run.openRetry = null;
   };
 
@@ -831,6 +868,29 @@ export function createTraceRunRecorder(
       appendLive({ kind: "turn", traceId: r.traceId, turn: r.turns[i]! });
     }
     r.liveTurnsWritten = r.turns.length;
+  };
+
+  /** 在飞轮骨架（子 span 单独用 openSpan 增量落盘，避免每个事件重写整轮） */
+  const appendLiveOpenTurn = (r: OpenRun): void => {
+    if (!r.openTurn) return;
+    appendLive({
+      kind: "openTurn",
+      traceId: r.traceId,
+      turn: { ...r.openTurn, children: [] },
+    });
+  };
+
+  /** 在飞轮内单个子 span 的最新快照（按 spanId 覆盖）。
+   *  不带 detail.request 正文：请求上下文最大 128KB，开/收口/闭合各写一份会把
+   *  live 文件体量放大数倍并触发 5MB 裁剪；闭合轮行会随 turn_end 落全量 detail。 */
+  const appendLiveOpenSpan = (r: OpenRun, span: TraceSpan): void => {
+    if (!r.openTurn) return;
+    appendLive({
+      kind: "openSpan",
+      traceId: r.traceId,
+      turnSpanId: r.openTurn.spanId!,
+      span: span.detail?.request ? stripRequestDetail(span) : span,
+    });
   };
 
   /** 读 live 文件并按 traceId 分组（容错撕裂行） */
@@ -1031,13 +1091,15 @@ export function stripTraceRunDetail(run: TraceRunRecord): TraceRunRecord {
  * 读某会话当前在飞的 run（live 增量落盘的轮行拼回）。
  *
  * 与 readTraceRuns 分开是为了省 IO：readTraceRuns 要 readFileSync 整个主文件
- * （可达 5MB）并逐行 parse，面板 2 秒轮一次太浪费；live 文件只有一个在飞 run。
+ * （可达 5MB）并逐行 parse，面板 2 秒轮一次太浪费；live 文件只保留在飞 run 的增量行。
  *
  * 只读，不做 promote——抢救残留是写入端的职责（agent_start 时按 pid 判定）。
  * pid 与当前进程不同的组视为崩溃残留，也一并返回，标注 partial，让面板能显示
  * 「上次跑到哪就断了」，而不是等下次有新 run 才看到；异 pid 且一轮都没跑完的
  * 空组没有可回看的现场，不返回（等 promote 清掉）。
- * model/usage 头里没有（model 在 agent_start 后才学到），从已闭合的轮行派生。
+ * 在飞轮的开放轮由 openTurn 骨架 + openSpan 最新快照拼回；闭合轮优先于同 spanId
+ * 的开放快照。model/usage 头里没有（model 在 agent_start 后才学到），从已录到的
+ * 轮/span 派生。
  */
 export function readLiveRun(sessionId: string): TraceRunRecord[] {
   let raw: string;
@@ -1066,11 +1128,49 @@ export function readLiveRun(sessionId: string): TraceRunRecord[] {
   for (const [traceId, lines] of groups) {
     const header = lines.find((l): l is LiveRunHeader => l.kind === "run");
     if (!header) continue; // 无头部无法判定归属
-    const turns = lines.filter((l): l is LiveTurnLine => l.kind === "turn").map((l) => l.turn);
+    const closedTurns = lines
+      .filter((l): l is LiveTurnLine => l.kind === "turn")
+      .map((l) => l.turn);
+    const closedTurnIds = new Set(
+      closedTurns
+        .map((turn) => turn.spanId)
+        .filter((spanId): spanId is string => typeof spanId === "string"),
+    );
+    // 在飞轮：取最新的 openTurn 骨架 + 按 spanId 覆盖后的 openSpan 子 span
+    let latestOpenTurn: TraceSpan | undefined;
+    const openChildrenByTurn = new Map<string, Map<string, TraceSpan>>();
+    for (const line of lines) {
+      if (line.kind === "openTurn") {
+        latestOpenTurn = line.turn;
+      } else if (line.kind === "openSpan") {
+        let bySpan = openChildrenByTurn.get(line.turnSpanId);
+        if (!bySpan) {
+          bySpan = new Map();
+          openChildrenByTurn.set(line.turnSpanId, bySpan);
+        }
+        const spanId = line.span.spanId ?? `${line.turnSpanId}:${bySpan.size}`;
+        bySpan.set(spanId, line.span);
+      }
+    }
     const gone = header.pid !== process.pid;
     // 异 pid 且一轮都没跑完：没有可回看的现场，等下次 agent_start 的 promote 清掉
-    if (gone && turns.length === 0) continue;
-    const endMs = turns.reduce((m, t) => Math.max(m, t.endMs || t.startMs), header.startMs);
+    if (gone && closedTurns.length === 0) continue;
+    const spans = [...closedTurns];
+    if (
+      !gone &&
+      latestOpenTurn &&
+      !(latestOpenTurn.spanId && closedTurnIds.has(latestOpenTurn.spanId))
+    ) {
+      const children = latestOpenTurn.spanId
+        ? openChildrenByTurn.get(latestOpenTurn.spanId)
+        : undefined;
+      spans.push({
+        ...latestOpenTurn,
+        children: children ? [...children.values()] : [],
+      });
+    }
+    const flatSpans = spans.flatMap((turn) => [turn, ...(turn.children ?? [])]);
+    const endMs = flatSpans.reduce((m, s) => Math.max(m, s.endMs || s.startMs), header.startMs);
     out.push({
       traceId,
       runId: traceId,
@@ -1084,9 +1184,9 @@ export function readLiveRun(sessionId: string): TraceRunRecord[] {
       outcome: gone
         ? { reason: "interrupted", detail: "进程中断，只到最后一个闭合的轮" }
         : undefined,
-      // live 头写在 model 已知之前，且头里从不带 usage；从已闭合的轮补
-      ...deriveLiveMeta(turns, header.model),
-      spans: turns,
+      // live 头写在 model 已知之前，且头里从不带 usage；从已录到的轮/span 补
+      ...deriveLiveMeta(spans, header.model),
+      spans,
       partial: true,
     });
   }

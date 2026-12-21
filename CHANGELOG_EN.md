@@ -47,6 +47,12 @@ Release process: [docs/versioning.md](docs/versioning.md).
   with `bash` you can `edit` directly, and `write` can overwrite an unread
   file; `edit` matches the current file on disk and tells you to re-read on a
   mismatch, while `read` keeps its Wasted call dedupe
+- Fixed re-reading the same file after edit/write wrongly returning a Wasted
+  call: only complete, untruncated `read` views are deduplicated; partial or
+  truncated reads and reads after writes return content normally
+- Trace panel now shows the open turn and tool spans while a turn is still
+  running instead of waiting for the turn to finish, and its empty state
+  distinguishes load failures, an in-flight run, and no runs yet
 
 ## [1.3.8] - 2026-12-19
 
