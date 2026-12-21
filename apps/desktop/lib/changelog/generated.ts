@@ -31,7 +31,8 @@ export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
           "链路追踪在轮次进行中即可看到开放轮与工具 span，无需等本轮结束；面板空态区分读取失败、运行中与真正无轨迹",
           "修复拖动子智能体/团队头像等页面内图标时误触发整窗文件上传遮罩（区分页面内拖拽与外部文件拖入，头像自身也不再发起原生拖拽）",
           "输入框上方「后台」胶囊默认只显示一级分组，点击分组后再展开二级面板",
-          "检查点卡逐文件「打开」改为分段按钮：主按钮直接在右侧面板打开文件，下箭头独立弹出菜单（打开方式 / 复制相对路径）；旧记录（无归属清单/结算刻快照）只保留头部统计，不再显示无法展开的折叠面板"
+          "检查点卡逐文件「打开」改为分段按钮：主按钮直接在右侧面板打开文件，下箭头独立弹出菜单（打开方式 / 复制相对路径）；旧记录（无归属清单/结算刻快照）只保留头部统计，不再显示无法展开的折叠面板",
+          "修复右侧面板 diff 视图两处显示问题：横向滚动时 sticky 行号列背景不再透明，正文不会从行号下穿过造成重叠；行下评论编辑器改用与选中行一致的半透明底色，不再整块显示为实心亮蓝"
         ]
       }
     ]
@@ -988,7 +989,8 @@ export const CHANGELOG_ENTRIES_EN: readonly ChangelogEntry[] = [
           "Trace panel now shows the open turn and tool spans while a turn is still running instead of waiting for the turn to finish, and its empty state distinguishes load failures, an in-flight run, and no runs yet",
           "Fixed dragging in-page icons such as subagent/team avatars wrongly triggering the full-window file upload overlay (in-page drags are distinguished from external file drops, and avatars no longer start native drags)",
           "The background capsule above the composer now shows only the first-level groups by default; clicking a group opens its secondary panel",
-          "Checkpoint card per-file Open is now a split button: the main button opens the file in the right panel while the chevron opens the menu (Open with / Copy relative path); legacy records without an ownership list or settled snapshot keep only the header stats and no longer render an empty expandable panel"
+          "Checkpoint card per-file Open is now a split button: the main button opens the file in the right panel while the chevron opens the menu (Open with / Copy relative path); legacy records without an ownership list or settled snapshot keep only the header stats and no longer render an empty expandable panel",
+          "Fixed two right-panel diff rendering issues: horizontal scrolling no longer lets code pass under the transparent sticky line-number column and overlap it, and the inline comment editor now uses the same translucent selection tint as the selected line instead of a solid bright blue block"
         ]
       }
     ]

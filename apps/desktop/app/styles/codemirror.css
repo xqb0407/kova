@@ -110,12 +110,24 @@
   padding: 4px 8px 6px;
 }
 
-/* Git diff 的行下评论编辑器：沿用 diff 库的选区底色，让行与编辑器连成一片 */
+/* Git diff 的行下评论编辑器：与 diff 库选中行同底色并连成一片。
+   --diffs-selection-base 是不透明的强调色（库自身是按比例与底色混合后使用），
+   不能直接当 background-color，否则整块区域会糊成实心亮蓝。按库选中行的
+   配比（亮色 82% 透明底 + 18% 强调色，暗色 75% + 25%）混合出半透明底色。 */
 .code-comment-draft-surface {
   padding: 2px 8px 6px;
-  background-color: var(
-    --diffs-selection-base,
-    color-mix(in oklab, oklch(0.62 0.18 255) 12%, transparent)
+  background-color: color-mix(
+    in lab,
+    transparent 82%,
+    var(--diffs-selection-base, oklch(0.62 0.18 255))
+  );
+}
+
+.dark .code-comment-draft-surface {
+  background-color: color-mix(
+    in lab,
+    transparent 75%,
+    var(--diffs-selection-base, oklch(0.7 0.15 250))
   );
 }
 

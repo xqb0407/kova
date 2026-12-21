@@ -63,6 +63,10 @@ Release process: [docs/versioning.md](docs/versioning.md).
   file in the right panel while the chevron opens the menu (Open with / Copy
   relative path); legacy records without an ownership list or settled snapshot
   keep only the header stats and no longer render an empty expandable panel
+- Fixed two right-panel diff rendering issues: horizontal scrolling no longer
+  lets code pass under the transparent sticky line-number column and overlap
+  it, and the inline comment editor now uses the same translucent selection
+  tint as the selected line instead of a solid bright blue block
 
 ## [1.3.8] - 2026-12-19
 
