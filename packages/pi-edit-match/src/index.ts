@@ -243,6 +243,27 @@ export type EditApplyResult =
   | { ok: false; error: string };
 
 /**
+ * 字面出现次数：非重叠、自左向右，与 `content.split(search).length - 1` 同语义，
+ * 区别只在分配——不把全文切成数组。
+ *
+ * 空 search 是可达的退化命中：纯空白的 old_string 在文件里找不到该空白串时，
+ * line_trimmed 会命中所有空行，候选值全是 ""。此时 split("") 是逐字符切分，
+ * 而 indexOf("") 恒为 0 会死循环——必须按 split 语义折算
+ */
+function countOccurrences(content: string, search: string): number {
+  if (search.length === 0) return content.split("").length - 1;
+  let count = 0;
+  for (
+    let at = content.indexOf(search);
+    at !== -1;
+    at = content.indexOf(search, at + search.length)
+  ) {
+    count += 1;
+  }
+  return count;
+}
+
+/**
  * 三处 edit 调用点（桌面本地 / ACP 本地 / SSH 远程）共用的完整管线：
  * findEditMatch → actualString 出现次数歧义判定 → new_string 规范化
  * （escape 策略的转义还原 + 降级命中的弯引号回写与行尾适配）→ 执行替换。
@@ -263,8 +284,9 @@ export function applyEditMatch(input: EditApplyInput): EditApplyResult {
   if (match.status === "ambiguous") {
     return { ok: false, error: editAmbiguousMessage(match.candidateCount, filePath, oldString) };
   }
-  // 歧义以 actualString 的真实出现次数为准（模糊候选可能同值多现）
-  const occurrences = content.split(match.actualString).length - 1;
+  // 歧义以 actualString 的真实出现次数为准（模糊候选可能同值多现）；
+  // indexOf 逐段计数，不为计数把全文切成数组
+  const occurrences = countOccurrences(content, match.actualString);
   if (occurrences > 1 && !replaceAll) {
     return { ok: false, error: editAmbiguousMessage(occurrences, filePath, oldString) };
   }
@@ -283,10 +305,17 @@ export function applyEditMatch(input: EditApplyInput): EditApplyResult {
             normalizeReplacementForMatch(match.strategy, newString),
           ),
         );
-  // split/join 字面写回（单/多命中同路径）：String.replace 的 replacement 会
-  // 解释 $&/$'/$` 等模式串，模型输出里的字面 $ 会被静默改写——旧实现单命中
-  // 路径即有此问题，这里统一为字面语义
-  const body = content.split(match.actualString).join(replacement);
+  // 字面写回：String.replace 的 replacement 会解释 $&/$'/$` 等模式串，模型
+  // 输出里的字面 $ 会被静默改写——旧实现单命中路径即有此问题，这里统一为
+  // 字面语义。单命中（最常见）走 slice 拼接，不切数组、不提前展平全文；
+  // 多命中 replace_all 与空串退化命中仍走 split/join——结果与旧实现逐字节一致
+  let body: string;
+  if (occurrences === 1 && match.actualString.length > 0) {
+    const at = content.indexOf(match.actualString);
+    body = content.slice(0, at) + replacement + content.slice(at + match.actualString.length);
+  } else {
+    body = content.split(match.actualString).join(replacement);
+  }
   if (body === content) {
     return { ok: false, error: editNoChangeMessage(filePath) };
   }
@@ -391,7 +420,7 @@ export function applyBatchEdits(input: BatchEditApplyInput): BatchEditApplyResul
       continue;
     }
     // 歧义以 actualString 的真实出现次数为准（模糊候选可能同值多现）
-    const occurrences = content.split(match.actualString).length - 1;
+    const occurrences = countOccurrences(content, match.actualString);
     if (occurrences > 1) {
       failures.push({ index, error: editAmbiguousMessage(occurrences, filePath, oldText) });
       continue;

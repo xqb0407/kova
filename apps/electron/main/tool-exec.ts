@@ -5,9 +5,24 @@
  */
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID, createHash } from "node:crypto";
-import { lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, mkdirSync, appendFileSync, readdirSync } from "node:fs";
+import {
+  lstatSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+  mkdirSync,
+  appendFileSync,
+  readdirSync,
+  chmodSync,
+  renameSync,
+  readlinkSync,
+  type Stats,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve as resolveReal, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve as resolveReal, sep } from "node:path";
 import { unavailableMessage, type SandboxPlan } from "pi-sandbox";
 import { applyBatchEdits, applyEditMatch, editMatchedNote } from "pi-edit-match";
 import { envFromResolved, redact, takeResolved, type SecretPair } from "./secret-env";
@@ -266,14 +281,36 @@ function assertNoSymlinkEscape(cwd: string, full: string, action: string): void 
     return; // cwd 不存在：后续 write 自会失败，这里不做判定
   }
   let probe = lexical;
-  for (;;) {
+  // 自 probe 起尚未判定的尾段：上溯祖先时逐级摘下，解析悬空链接时接回其目标之后
+  const tail: string[] = [];
+  for (let links = 0; ; ) {
     let real: string;
     try {
       real = realpathSync(probe);
     } catch {
+      // probe 不存在。若它本身是悬空 symlink（目标不存在），写入会落到链接目标上——
+      // 必须先把目标解析出来接着判；直接上溯祖先放行的话，区内链接能把文件建到区外
+      let linkTarget: string | undefined;
+      try {
+        if (lstatSync(probe).isSymbolicLink()) linkTarget = readlinkSync(probe);
+      } catch {
+        linkTarget = undefined; // 普通的不存在（不是链接）
+      }
+      if (linkTarget !== undefined) {
+        if (++links > 40) {
+          throw new Error(`${action} refused: ${probe} is a symlink chain that is too deep or loops.`);
+        }
+        probe = join(
+          isAbsolute(linkTarget) ? resolveReal(linkTarget) : resolveReal(dirname(probe), linkTarget),
+          ...tail,
+        );
+        tail.length = 0;
+        continue;
+      }
       // 不存在：上溯到最近的现存祖先再判（写入时会沿该祖先创建）
       const parent = dirname(probe);
       if (parent === probe) return;
+      tail.unshift(basename(probe));
       probe = parent;
       continue;
     }
@@ -1172,6 +1209,77 @@ function guardJson(filePath: string, content: string): void {
   }
 }
 
+/**
+ * 原子写（与宿主 apps/electron/main/tool-exec.ts 同名函数逐字一致，见文件头同步纪律）：
+ * 同目录临时文件 + rename 替换——进程在写入途中被杀/崩溃时，目标要么是完整的
+ * 旧内容、要么是完整的新内容，不会是截断的半截文件。
+ *
+ * 以下情形退回「直接覆盖写」，与改动前行为逐字节一致：
+ * - 目标是 symlink：解析到真实文件后再原子替换，保持"写到链接指向的文件"；
+ *   悬空链接无法解析 → 沿链接原地创建目标
+ * - 目标不是普通文件（目录、FIFO、socket、设备）或有多个硬链接（nlink > 1）：
+ *   rename 会把它整个换成普通文件 / 让其它链接停在旧内容
+ * - 临时文件建不出来 / rename 被挡（EACCES/EPERM/EBUSY/ENAMETOOLONG：目录不可写、
+ *   sticky 目录下他人的文件、Windows 上目标被其它进程占用、文件名接近长度上限
+ *   放不下 .tmp- 后缀）——功能优先于原子性
+ *
+ * 写失败（抛错）会先删掉临时文件再报错，目标分毫未动。进程在临时文件写入途中
+ * 被杀（SIGKILL 等）则来不及清理，最多留下一个 `<目标>.tmp-*` 文件，目标不受影响。
+ */
+function writeFileAtomic(full: string, bytes: Buffer): void {
+  let target = full;
+  let existing: Stats | undefined;
+  try {
+    existing = lstatSync(full);
+  } catch {
+    existing = undefined; // 不存在：按新文件原子写
+  }
+  if (existing?.isSymbolicLink()) {
+    try {
+      target = realpathSync(full);
+      existing = statSync(target);
+    } catch {
+      writeFileSync(full, bytes); // 悬空链接：沿链接创建目标（旧行为）
+      return;
+    }
+  }
+  if (existing && (!existing.isFile() || existing.nlink > 1)) {
+    writeFileSync(target, bytes); // 非普通文件 / 多硬链接：原地写（旧行为）
+    return;
+  }
+  const tmp = `${target}.tmp-${process.pid}-${randomUUID().slice(0, 8)}`;
+  try {
+    writeFileSync(tmp, bytes);
+    // rename 换入的是新 inode：把原文件的权限位带过来（可执行脚本不能被改成 0644）。
+    // 走到这里 existing 要么不存在、要么是单链接的普通文件
+    if (existing) {
+      try {
+        chmodSync(tmp, existing.mode & 0o7777);
+      } catch {
+        chmodSync(tmp, existing.mode & 0o777);
+      }
+    }
+    renameSync(tmp, target);
+  } catch (e) {
+    try {
+      rmSync(tmp, { force: true });
+    } catch {
+      /* 清理失败不掩盖原始错误 */
+    }
+    if (isAtomicWriteBlocked(e)) {
+      writeFileSync(target, bytes);
+      return;
+    }
+    throw e;
+  }
+}
+
+/** 临时文件建不出来或 rename 被挡（目录权限 / 文件占用 / 文件名过长）：退回原地写 */
+function isAtomicWriteBlocked(e: unknown): boolean {
+  const code = (e as { code?: unknown } | null)?.code;
+  return code === "EACCES" || code === "EPERM" || code === "EBUSY" || code === "ENAMETOOLONG";
+}
+
 function handleWrite(inner: any, sandbox?: SandboxPlan): any {
   const filePath = strParam(inner, "file_path");
   const content = strParam(inner, "content");
@@ -1209,7 +1317,8 @@ function handleWrite(inner: any, sandbox?: SandboxPlan): any {
       throw new Error(`failed to create dirs for ${filePath}: ${e?.message ?? e}`);
     }
   }
-  const contentBytes = Buffer.byteLength(content, "utf8");
+  // 编码一次：字节数、落盘与 read-state 登记共用同一份 Buffer
+  const bytes = Buffer.from(content, "utf8");
   if (append) {
     try {
       appendFileSync(full, content, "utf8");
@@ -1222,18 +1331,18 @@ function handleWrite(inner: any, sandbox?: SandboxPlan): any {
       /* ignore */
     }
     return {
-      output: `Appended ${contentBytes} bytes to ${filePath}${FILE_STATE_FRESH_SUFFIX}`,
+      output: `Appended ${bytes.length} bytes to ${filePath}${FILE_STATE_FRESH_SUFFIX}`,
       sandbox: sandboxMeta,
     };
   }
   try {
-    writeFileSync(full, content, "utf8");
+    writeFileAtomic(full, bytes);
   } catch (e: any) {
     throw new Error(`failed to write ${filePath}: ${e?.message ?? e}`);
   }
-  recordContent(full, Buffer.from(content, "utf8"));
+  recordContent(full, bytes);
   return {
-    output: `Wrote ${contentBytes} bytes to ${filePath}${FILE_STATE_FRESH_SUFFIX}`,
+    output: `Wrote ${bytes.length} bytes to ${filePath}${FILE_STATE_FRESH_SUFFIX}`,
     sandbox: sandboxMeta,
   };
 }
@@ -1296,12 +1405,14 @@ function handleEdit(inner: any, sandbox?: SandboxPlan): any {
     if (!applied.ok) throw new Error(applied.error);
     const { updated, count, strategy } = applied;
     guardJson(filePath, updated);
+    // 编码一次：落盘与 read-state 登记共用同一份 Buffer
+    const bytes = Buffer.from(updated, "utf8");
     try {
-      writeFileSync(full, updated, "utf8");
+      writeFileAtomic(full, bytes);
     } catch (e: any) {
       throw new Error(`failed to write ${filePath}: ${e?.message ?? e}`);
     }
-    recordContent(full, Buffer.from(updated, "utf8"));
+    recordContent(full, bytes);
     return {
       output: `Replaced ${count} occurrence(s) in ${filePath}${editMatchedNote(strategy)}${FILE_STATE_FRESH_SUFFIX}`,
       sandbox: sandboxMeta,
@@ -1310,12 +1421,14 @@ function handleEdit(inner: any, sandbox?: SandboxPlan): any {
   const applied = applyBatchEdits({ content: text, filePath, edits: members });
   if (!applied.ok) throw new Error(applied.error);
   guardJson(filePath, applied.updated);
+  // 编码一次：落盘与 read-state 登记共用同一份 Buffer
+  const bytes = Buffer.from(applied.updated, "utf8");
   try {
-    writeFileSync(full, applied.updated, "utf8");
+    writeFileAtomic(full, bytes);
   } catch (e: any) {
     throw new Error(`failed to write ${filePath}: ${e?.message ?? e}`);
   }
-  recordContent(full, Buffer.from(applied.updated, "utf8"));
+  recordContent(full, bytes);
   const note = applied.notes.length > 0 ? ` (${applied.notes.join("; ")})` : "";
   return {
     output: `Successfully replaced ${applied.count} block(s) in ${filePath}${note}${FILE_STATE_FRESH_SUFFIX}`,
