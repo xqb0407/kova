@@ -409,7 +409,6 @@ export const Composer: FC<{ empty?: boolean }> = ({ empty = false }) => {
             幽灵间距。新加悬浮条请沿用 mb-2，别再引出第三种间距。
             层级约定：根元素必须 relative z-10——队列条的连体灰背板是定位元素，
             非定位的兄弟条会被它盖住顶边（composer 卡同样 z-10） */}
-        <PromptQueueBar />
         <McpTaskStrip />
         <MissingReferencesBar />
         {/* 审批卡是独立数据源渲染：单卡崩了不该带走整个主区，局部兜底后
@@ -446,9 +445,15 @@ export const Composer: FC<{ empty?: boolean }> = ({ empty = false }) => {
             审批卡讲的是「这一轮卡在哪等你」，两者同时在场时目标态在更下面一层，
             视线自然先落在阻塞上 */}
         <GoalStrip />
-        {/* 状态胶囊行（进度 / 后台，2026-12 自快速查看胶囊化迁来）：有数据才
-            展开（grid 0fr↔1fr），出现/消失不顶跳输入框；副屏内部自判不渲染 */}
+        {/* 输入框底簇（紧贴输入卡，自下而上）：
+            PromptQueueBar → 状态胶囊 → （上面是阻塞卡/目标条）
+            · 队列条与输入卡是「连体灰背板」造型，两者必须相邻——队列条放
+              最后，背板才能垫到输入卡圆角后面；
+            · 状态胶囊夹在队列条上方（没有队列时就是紧贴输入卡），不能被
+              顶到阻塞卡上面——那会离输入卡太远、和底簇割裂；
+            · 有数据才展开（grid 0fr↔1fr），副屏内部自判不渲染 */}
         <ComposerTaskCapsules />
+        <PromptQueueBar />
         {/* 拖拽附件反馈由整窗全屏遮罩承担（chat-file-drop.tsx）：别在这里挂
             AttachmentDropzone——它靠自己的 drop/dragleave 复位 data-dragging，
             而整窗 capture 会先拦下文件 drop，状态会卡住、虚线描边不消失。 */}
