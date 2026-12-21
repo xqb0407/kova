@@ -108,7 +108,11 @@ export const AoraSubagentAvatar: FC<{
   if (animated) {
     // 留 6% 内边距：带帽子/道具的主题角色比圆形/圆角容器宽，贴边会被裁掉
     return (
-      <span className="block size-full p-[6%]">
+      <span
+        className="block size-full p-[6%] select-none"
+        draggable={false}
+        onDragStart={(event) => event.preventDefault()}
+      >
         <CharacterMark
           shape={info.shape}
           color={info.color}
