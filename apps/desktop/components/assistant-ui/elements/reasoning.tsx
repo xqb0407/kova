@@ -621,7 +621,10 @@ function ReasoningText({ text, children, className, ...props }: ReasoningTextPro
       data-inner-scroll=""
       onScroll={updateMask}
       className={cn(
-        "aui-reasoning-text relative z-0 max-h-64 overflow-y-auto  pt-2 pb-2 leading-relaxed",
+        // [scrollbar-gutter:stable]：展开后正文超过 max-h-64 会出纵向滚动条
+        // （全局 ::-webkit-scrollbar 是占位的经典滚动条 6px），不预留槽位时
+        // 滚动条一出现正文可用宽度变窄 6px，整段文字会向左重排「动一下」
+        "aui-reasoning-text relative z-0 max-h-64 overflow-y-auto [scrollbar-gutter:stable] pt-2 pb-2 leading-relaxed",
         "transform-gpu transition-[transform,opacity] ease-drawer",
         "motion-reduce:animate-none",
         "group-data-open/collapsible-content:animate-in",

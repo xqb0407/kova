@@ -22,6 +22,7 @@ import {
   Undo2Icon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { ButtonGroup } from "@/components/ui/button-group";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -136,8 +137,9 @@ function loadCheckpointDiff(cp: CheckpointEntry): Promise<GitDiffResult | null> 
   }).catch(() => null);
 }
 
-/** 逐文件「打开」下拉菜单：在面板打开 + 二级「打开方式」子菜单（文件管理器
- *  与已安装编辑器）。入口收在行内一个「打开 ⌄」按钮上。 */
+/** 逐文件「打开」分段按钮：主按钮直接在右侧面板打开；下箭头单独弹出菜单
+ *  （打开方式子菜单 + 复制相对路径）。形态与顶栏终端动作、打开方式按钮同构
+ *  （ButtonGroup + outline 按钮）。 */
 const CheckpointOpenMenu: FC<{
   cwd: string;
   rel: string;
@@ -152,48 +154,56 @@ const CheckpointOpenMenu: FC<{
     }
   };
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger
-        render={
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            className="border-border/60 bg-background hover:bg-muted/60 h-7 gap-1.5 rounded-lg border px-3 text-ui"
-          />
-        }
+    <ButtonGroup orientation="horizontal" className="h-7 shrink-0">
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        className="border-border/60 bg-background hover:bg-muted/60 h-7 gap-1.5 border px-3 text-ui"
+        onClick={onOpenPanel}
+        title="在面板中打开"
       >
         <SquareArrowOutUpRightIcon className="size-4" />
         打开
-        <ChevronDownIcon className="size-4" />
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" sideOffset={4} className="w-72">
-        <DropdownMenuItem onClick={onOpenPanel}>
-          <SquareArrowOutUpRightIcon className="size-4" />
-          在面板中打开
-        </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        {/* 二级菜单：打开方式（文件管理器 + 已安装编辑器），避免一级菜单
-            被编辑器列表撑成一长条 */}
-        <DropdownMenuSub>
-          <DropdownMenuSubTrigger>
-            <FolderOpenIcon className="size-4" />
-            打开方式
-          </DropdownMenuSubTrigger>
-          <DropdownMenuSubContent className="w-72">
-            <OpenWithMenuItems
-              target={{ cwd, path: rel, pathKind: "file" }}
-              variant="dropdown"
+      </Button>
+      <DropdownMenu>
+        <DropdownMenuTrigger
+          render={
+            <Button
+              type="button"
+              size="icon-sm"
+              variant="outline"
+              className="border-border/60 bg-background hover:bg-muted/60 h-7 w-7 px-0 text-ui"
+              aria-label="更多打开方式"
+              title="更多打开方式"
             />
-          </DropdownMenuSubContent>
-        </DropdownMenuSub>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem onClick={() => void copyRelativePath()}>
-          <CopyIcon className="size-4" />
-          复制相对路径
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
+          }
+        >
+          <ChevronDownIcon className="text-muted-foreground size-3.5" />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" sideOffset={4} className="w-72">
+          {/* 二级菜单：打开方式（文件管理器 + 已安装编辑器），避免一级菜单
+              被编辑器列表撑成一长条 */}
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger>
+              <FolderOpenIcon className="size-4" />
+              打开方式
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent className="w-72">
+              <OpenWithMenuItems
+                target={{ cwd, path: rel, pathKind: "file" }}
+                variant="dropdown"
+              />
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onClick={() => void copyRelativePath()}>
+            <CopyIcon className="size-4" />
+            复制相对路径
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </ButtonGroup>
   );
 };
 
@@ -658,6 +668,8 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
 
   /** v1 旧条目：没有可归因清单与 after 快照，只能保留头部统计 */
   const legacy = cp.version !== 2;
+  /** 旧记录没有逐文件明细可展开：不渲染折叠开关与空的展开面板 */
+  const expandable = !legacy;
   /** v2 但 after 快照创建失败：读侧隐藏影子明细，避免把活工作区当结算刻；
    *  hash 为空（非 git 主目录）不算降级——附加根/所有权层文件仍要展示。 */
   const degraded = cp.version === 2 && cp.degraded === true;
@@ -739,35 +751,44 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
       className={cn("animate-in fade-in-0 duration-200")}
     >
       <div className="bg-card border-border/60 rounded-xl border text-ui">
-        {/* 整行头部即折叠开关：hover 底色铺满整行（含撤销按钮一侧），
-            按压时底色加深；右侧操作区 stopPropagation 不触发开合 */}
+        {/* 可展开记录的整行头部即折叠开关：hover 底色铺满整行（含撤销按钮一侧），
+            按压时底色加深；右侧操作区 stopPropagation 不触发开合。
+            旧记录（legacy）没有逐文件明细，只做普通头部，不显示折叠控件 */}
         <div
-          role="button"
-          tabIndex={0}
-          aria-expanded={expanded}
+          role={expandable ? "button" : undefined}
+          tabIndex={expandable ? 0 : undefined}
+          aria-expanded={expandable ? expanded : undefined}
           className={cn(
             // 通栏底色块不做按压缩放：缩放会让行宽缩 1%，两侧露出卡片底色成缝，
             // 按压反馈只走底色加深。
             // min-h 钉住「有操作按钮时」的高度：右侧只有审查/撤销时才到 h-7，
             // 无按钮的卡片头部不能随之矮一截（p-2 ×2 + h-7 = 2.75rem）。
-            "hover:bg-muted/60 active:bg-muted/80 flex min-h-[2.75rem] cursor-pointer items-center gap-x-2.5 p-2 transition-colors focus-visible:ring-ring/40 focus-visible:ring-2 focus-visible:outline-none",
+            "flex min-h-[2.75rem] items-center gap-x-2.5 p-2",
+            expandable &&
+              "hover:bg-muted/60 active:bg-muted/80 cursor-pointer transition-colors focus-visible:ring-ring/40 focus-visible:ring-2 focus-visible:outline-none",
             // 展开时底色块下沿改直角，与逐文件面板连成一片；收起时四角全圆
             expanded ? "rounded-t-xl rounded-b-none" : "rounded-xl",
           )}
-          onClick={toggleExpanded}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              toggleExpanded();
-            }
-          }}
+          onClick={expandable ? toggleExpanded : undefined}
+          onKeyDown={
+            expandable
+              ? (e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    toggleExpanded();
+                  }
+                }
+              : undefined
+          }
         >
-          <ChevronDownIcon
-            className={cn(
-              "text-muted-foreground size-4 shrink-0 transition-transform duration-200",
-              expanded && "rotate-180",
-            )}
-          />
+          {expandable ? (
+            <ChevronDownIcon
+              className={cn(
+                "text-muted-foreground size-4 shrink-0 transition-transform duration-200",
+                expanded && "rotate-180",
+              )}
+            />
+          ) : null}
           <GitCompareArrowsIcon className="text-muted-foreground size-4 shrink-0" />
           <span className="text-foreground/90 shrink-0 text-sm font-medium">
             {headerLabel}
@@ -862,7 +883,9 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
 
         {/* 展开/收起动画：轮次折叠（turn-summary）同款——Base UI Collapsible 的
             collapsible-down/up 高度关键帧 + 内层 fade/slide/blur 同拍；收起态
-            面板钉在高度 0 且不响应指针，逐文件列表照常按需加载。 */}
+            面板钉在高度 0 且不响应指针，逐文件列表照常按需加载。
+            旧记录没有可展开的明细，直接不渲染折叠容器。 */}
+        {expandable ? (
         <Collapsible
           ref={panelRef}
           open={expanded}
@@ -904,10 +927,6 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
                   <div className="text-muted-foreground flex items-center gap-1.5 px-2 py-1.5">
                     <Loader2Icon className="size-3.5 animate-spin" />
                     读取文件变更…
-                  </div>
-                ) : legacy ? (
-                  <div className="text-muted-foreground px-2 py-1.5">
-                    旧记录没有归属清单与结算刻快照，无法展开逐文件明细；只保留头部统计。
                   </div>
                 ) : degraded ? (
                   <div className="flex flex-col gap-0.5">
@@ -1003,6 +1022,7 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
             </div>
           </CollapsibleContent>
         </Collapsible>
+        ) : null}
         {/* 折叠态的撤销报错条：不进动画面板，常驻可见 */}
         {!expanded && error ? (
           <div className="text-destructive flex items-start gap-1.5 border-t border-border/60 px-3 py-1.5 leading-relaxed">

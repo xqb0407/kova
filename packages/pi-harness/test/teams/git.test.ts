@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   commitWorktreeChanges,
+  createPullRequest,
   currentBranch,
   diffSummary,
   dirtyPaths,
@@ -147,5 +148,62 @@ describe("teams git", () => {
     // 脏工作区直接拒绝
     writeFileSync(join(repo, "dirty.txt"), "x");
     expect(preflightMerge(repo, testGit)).rejects.toThrow(/未提交改动/);
+  });
+
+  test("mergeBranches auto-resolves conflicts with strategy ours/theirs", async () => {
+    const branchA = join(dir, "wt-ours-a");
+    const branchB = join(dir, "wt-ours-b");
+    run(repo, ["worktree", "add", "-b", "kova/o/a", branchA, "HEAD"]);
+    run(repo, ["worktree", "add", "-b", "kova/o/b", branchB, "HEAD"]);
+    writeFileSync(join(branchA, "shared.txt"), "from A\n");
+    await commitWorktreeChanges(branchA, "team: a", testGit);
+    writeFileSync(join(branchB, "shared.txt"), "from B\n");
+    await commitWorktreeChanges(branchB, "team: b", testGit);
+
+    const ours = await mergeBranches({
+      targetCwd: repo,
+      branches: [
+        { member: "a", branch: "kova/o/a" },
+        { member: "b", branch: "kova/o/b" },
+      ],
+      strategy: "ours",
+      git: testGit,
+    });
+    expect(ours.status).toBe("merged");
+    expect(ours.conflictStrategy).toBe("ours");
+    expect(ours.merged?.map((m) => m.member)).toEqual(["a", "b"]);
+    expect(await Bun.file(join(repo, "shared.txt")).text()).toBe("from A\n");
+  });
+
+  test("createPullRequest pushes the branch and parses gh PR output", async () => {
+    const calls: string[][] = [];
+    const fakeRunner = (kind: "git" | "gh"): TeamGitRunner => (_cwd, args) => {
+      calls.push([kind, ...args]);
+      if (kind === "gh" && args[0] === "pr" && args[1] === "create") {
+        return Promise.resolve({
+          code: 0,
+          stdout: "https://github.com/acme/repo/pull/17\n",
+          stderr: "",
+        });
+      }
+      return Promise.resolve({ code: 0, stdout: "", stderr: "" });
+    };
+    const pr = await createPullRequest({
+      cwd: repo,
+      branch: "kova/team/api",
+      base: "main",
+      title: "team: api",
+      body: "body",
+      git: fakeRunner("git"),
+      gh: fakeRunner("gh"),
+    });
+    expect(pr).toEqual({
+      branch: "kova/team/api",
+      base: "main",
+      url: "https://github.com/acme/repo/pull/17",
+      number: 17,
+    });
+    expect(calls[0]).toEqual(["git", "push", "-u", "origin", "kova/team/api"]);
+    expect(calls[1]?.slice(0, 5)).toEqual(["gh", "pr", "create", "--base", "main"]);
   });
 });

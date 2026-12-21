@@ -183,7 +183,7 @@ describe("工具描述（引导模型用专用文件工具）", () => {
     expect(BASH_TOOL_DESCRIPTION).not.toContain("grep/tail/head");
     expect(BASH_TOOL_DESCRIPTION).toContain("formatters, codegen");
     expect(BASH_TOOL_DESCRIPTION).toContain("not cat/head/tail/sed/awk");
-    expect(BASH_TOOL_DESCRIPTION).toContain("bypass the read state");
+    expect(BASH_TOOL_DESCRIPTION).toContain("Hand-editing project files with sed -i, redirection, heredoc or tee is blocked");
   });
 
   test("bash：本地 15s 短 yield，远端 SSH 仍 120s 超时 kill；描述如实区分", () => {
@@ -262,6 +262,14 @@ describe("工具描述（引导模型用专用文件工具）", () => {
     const editDescription = tools.find((t) => t.name === "edit")?.description ?? "";
     expect(editDescription).toContain("falls back through tolerant strategies");
     expect(editDescription).toContain("reports which strategy matched");
+    expect(editDescription).toContain("needs a current read state before editing");
+    const grepDescription = tools.find((t) => t.name === "grep")?.description ?? "";
+    expect(grepDescription).toContain("do not count as reading a file");
+  });
+
+  test("系统提示词要求编辑已有文件前先 read，并提醒文件变更后重读", () => {
+    expect(SYSTEM_PROMPT_CORE).toContain("Before editing an existing file, read it first");
+    expect(SYSTEM_PROMPT_CORE).toContain("if the file changed since you read it, read it again");
   });
 
   test("系统提示词点名编码风格：贴住周边代码的密度/命名/习语", () => {

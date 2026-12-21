@@ -5,10 +5,11 @@
  * 其余语义色（card/muted/border/sidebar…）全部由 palette.ts 派生，
  * 这样任意自定义色都能得到一套自洽的界面，而不是只换一个主色。
  */
-import type {
-  AccentName,
-  ThemePreset,
-  ThemePresetName,
+import {
+  WALLPAPER_TARGETS,
+  type AccentName,
+  type ThemePreset,
+  type ThemePresetName,
 } from "./types";
 
 export type AccentTokens = {
@@ -727,7 +728,14 @@ export const THEME_PRESETS: Record<ThemePresetName, ThemePreset> = {
     // 自带一幅淡墨山水：用户没设壁纸时兜底，上传图即覆盖
     wallpaper: {
       image: "/wallpapers/china-ink.svg",
-      config: { enabled: true, opacity: 100, blur: 0, dim: 0, mode: "both" },
+      config: {
+        enabled: true,
+        opacity: 100,
+        blur: 0,
+        dim: 0,
+        mode: "both",
+        targets: [...WALLPAPER_TARGETS],
+      },
     },
   },
   qinghua: {
@@ -742,7 +750,14 @@ export const THEME_PRESETS: Record<ThemePresetName, ThemePreset> = {
     fonts: { ui: "noto-sans-sc" },
     wallpaper: {
       image: "/wallpapers/qinghua-porcelain.svg",
-      config: { enabled: true, opacity: 100, blur: 0, dim: 0, mode: "both" },
+      config: {
+        enabled: true,
+        opacity: 100,
+        blur: 0,
+        dim: 0,
+        mode: "both",
+        targets: [...WALLPAPER_TARGETS],
+      },
     },
   },
   celadon: {
@@ -756,7 +771,14 @@ export const THEME_PRESETS: Record<ThemePresetName, ThemePreset> = {
     fonts: { ui: "kai" },
     wallpaper: {
       image: "/wallpapers/celadon-crackle.svg",
-      config: { enabled: true, opacity: 100, blur: 0, dim: 0, mode: "both" },
+      config: {
+        enabled: true,
+        opacity: 100,
+        blur: 0,
+        dim: 0,
+        mode: "both",
+        targets: [...WALLPAPER_TARGETS],
+      },
     },
   },
   mowen: {
@@ -771,7 +793,14 @@ export const THEME_PRESETS: Record<ThemePresetName, ThemePreset> = {
     fonts: { ui: "serif" },
     wallpaper: {
       image: "/wallpapers/mowen-bamboo.svg",
-      config: { enabled: true, opacity: 100, blur: 0, dim: 0, mode: "both" },
+      config: {
+        enabled: true,
+        opacity: 100,
+        blur: 0,
+        dim: 0,
+        mode: "both",
+        targets: [...WALLPAPER_TARGETS],
+      },
     },
   },
   lacquer: {
@@ -785,7 +814,14 @@ export const THEME_PRESETS: Record<ThemePresetName, ThemePreset> = {
     fonts: { ui: "wenkai" },
     wallpaper: {
       image: "/wallpapers/lacquer-gilt.svg",
-      config: { enabled: true, opacity: 100, blur: 0, dim: 0, mode: "both" },
+      config: {
+        enabled: true,
+        opacity: 100,
+        blur: 0,
+        dim: 0,
+        mode: "both",
+        targets: [...WALLPAPER_TARGETS],
+      },
     },
   }
 };

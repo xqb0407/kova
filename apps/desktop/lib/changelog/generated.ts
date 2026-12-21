@@ -4,19 +4,32 @@ import type { ChangelogEntry } from "./types";
 
 export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
   {
-    "version": "1.3.9",
-    "date": "2026-12-20",
+    "version": "1.3.10",
+    "date": "2026-12-22",
     "intro": null,
     "sections": [
       {
         "title": "Added",
         "items": [
           "Agent Teams（Beta）：并行开发团队完整闭环——`team` 工具全动作（delegate/spawn/wait/message/pause/resume/retry/stop/accept/merge/summary/done），每个成员独立受管 worktree + 独立会话，任务依赖 `dependsOn` 门禁，生命周期对账（完成/中断/失败/停止同步任务状态），孤儿 worktree/会话回收；桌面团队面板：队长卡 + 成员缩进树 + 任务板（待开始/进行中/已完成分组）+ 验收合并反色栏 + 待审批只读提示条；消息流团队卡紧凑编排；`/team` 入口；done 后回 Agent 模式跑项目检查",
+          "团队协作增强与 GA 收口：共享黑板、worker 自动认领、peer 消息、冲突策略、自动 PR、worktree/快照自动清理与非 Git 副本隔离；团队面板补内联审批、成员气泡芯片、黑板/成员消息 composer、NumberTicker 与连接线流光；加固 settle/urgent steer 的 requestId 关联、宿主会话工作区绑定反查、copy 符号链接安全与回滚、冷会话陈旧审批语义，补齐多 Agent 注入边界文档与真实 Electron 团队 UI E2E",
+          "输入框上方状态胶囊：快速查看的「进度 / 后台任务 / 子智能体」迁到输入框上方胶囊——进度独立，后台与子智能体合并为「正在执行/已结束」胶囊（一级菜单 + 二级 flyout，默认展开有运行项的分组）；目标模式运行态收进目标胶囊（停因进文案 + popover 全文/读数/操作），无目标态为「目标·待开始」胶囊 + 单个「目标配置」dialog；待确认验收标准仍走常驻条，独立「计划」tab 并入活动面板；历史会话重启后按消息流重建",
+          "子智能体连续委派折叠：相邻 Task 之间只隔着思考/空白正文时并入同一委派组，非空正文、其它工具与图片仍为边界；面板头像/布局与委派卡、工具行交互优化",
           "资源页新增存储类目地图与一键清理：按类目（转录 / 产物 / 检查点 / 缓存等）可视化占用并逐类清理，`storage_map` 面板展示明细",
           "应用内升级支持断点续传与自动重试：下载中断后从断点继续，网络抖动自动重试，不再从头下载",
+          "主题壁纸支持按区域铺设（聊天 / 侧栏 / 页面），带预览、JSON schema 与首帧缓存",
           "连接器市场按分类分组展示，管理页宽度对齐主视图",
           "设置页子智能体 / 技能 / MCP 作用域页签化与列表交互优化",
           "子智能体头像选择器单行相册滚动与紧凑布局；收件箱子代理行使用 Aora 头像与状态映射"
+        ]
+      },
+      {
+        "title": "Changed",
+        "items": [
+          "状态胶囊性能与数据链路：sidecar 的 `data-todo` / `data-subagentDelegation` 事件盖 `sessionId` 修复实时刷新断链，桌面端拦截口兜底 inflight 映射；`subagent-runs` 增加会话归属索引、稳定快照与 LRU 缓存，修掉 React Maximum update depth exceeded 两个根因；popover 长列表虚拟滚动（1500 条只渲染约 21 个可见行）并轮末补扫历史；胶囊贴队列条上方，保持输入底簇相连",
+          "主题派生：`--field` 修复浅色主题输入框背景不可见；彩色强调色按反色取文字，浅色主题按钮恢复白字；非透明窗口下未铺壁纸区域保持原主题底色",
+          "编辑/写入改为原子写入（临时文件 + rename，本地与 SSH 远程统一；非普通文件、多硬链接退回原地写），悬空符号链接按 `readlink` 目标判定越界；Bash 读命令解析修正双引号内反斜杠语义（`$`/反引号/双引号/反斜杠才转义，Windows 路径保留字面量）",
+          "思考块正文加 `scrollbar-gutter: stable` 预留滚动条槽位，展开超出 max-h-64 不再横向跳动"
         ]
       },
       {
@@ -24,8 +37,16 @@ export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
         "items": [
           "自动化标题输入焦点提示改为下划线",
           "worktree 删除后侧栏不再残留以 worktree 目录命名的空项目卡（迁移跳过 + 启动清扫 + 删除时同步清理）",
+          "修复 Electron 冷启动窗口显示空白：窗口显示触发从 dom-ready / did-finish-load 改为 ready-to-show，首帧绘制后再显示，Windows 非透明窗不再露白",
           "纯浏览器（Next dev / dev-preview）`pi_request` 不再等 15 秒超时，改为立即返回明确错误",
-          "`lib/i18n.tsx` 覆盖 `lib/i18n/index.ts` 导致全项目 typecheck / 测试挂起——移到 `locale-provider.tsx` 并更新引用"
+          "`lib/i18n.tsx` 覆盖 `lib/i18n/index.ts` 导致全项目 typecheck / 测试挂起——移到 `locale-provider.tsx` 并更新引用",
+          "编辑/写入已有文件恢复 read-state 校验：需先通过 `read` 或保守识别的单文件 Bash 读命令（`cat`/`head`/`tail`/`sed -n`/`grep`，成功后自动回填）了解文件，文件变更后要求重读；截断读/局部读不会误作为完整已读",
+          "修复编辑/写入后重读同一文件误报 Wasted call：仅完整且未截断的 `read` 记录参与去重，局部读/截断读与写入后的重读正常返回正文",
+          "链路追踪在轮次进行中即可看到开放轮与工具 span，无需等本轮结束；面板空态区分读取失败、运行中与真正无轨迹",
+          "修复拖动子智能体/团队头像等页面内图标时误触发整窗文件上传遮罩（区分页面内拖拽与外部文件拖入，头像自身也不再发起原生拖拽）",
+          "输入框上方「后台」胶囊默认只显示一级分组，点击分组后再展开二级面板",
+          "检查点卡逐文件「打开」改为分段按钮：主按钮直接在右侧面板打开文件，下箭头独立弹出菜单（打开方式 / 复制相对路径）；旧记录（无归属清单/结算刻快照）只保留头部统计，不再显示无法展开的折叠面板",
+          "修复右侧面板 diff 视图两处显示问题：横向滚动时 sticky 行号列背景不再透明，正文不会从行号下穿过造成重叠；行下评论编辑器改用与选中行一致的半透明底色，不再整块显示为实心亮蓝"
         ]
       }
     ]
@@ -955,19 +976,32 @@ export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
 
 export const CHANGELOG_ENTRIES_EN: readonly ChangelogEntry[] = [
   {
-    "version": "1.3.9",
-    "date": "2026-12-20",
+    "version": "1.3.10",
+    "date": "2026-12-22",
     "intro": null,
     "sections": [
       {
         "title": "Added",
         "items": [
           "Agent Teams (Beta): a complete parallel development team loop — the `team` tool with full actions (delegate / spawn / wait / message / pause / resume / retry / stop / accept / merge / summary / done), each member in its own managed worktree and session, task dependency `dependsOn` gating, lifecycle reconciliation (completion / interruption / failure / stop sync task status), orphan worktree and session cleanup; desktop team panel with a lead card, indented member tree, task board (pending / in progress / completed groups), acceptance and merge bar, and a read-only pending approval banner; compact team cards in the chat stream; `/team` entry; after done the session returns to Agent mode for project checks",
+          "Team collaboration enhancements and GA wrap-up: shared blackboard, worker auto-claim, peer messages, conflict policy, automatic PR, automatic worktree/snapshot cleanup and non-Git copy isolation; the team panel adds inline approvals, member bubble chips, blackboard/member message composers, rolling numbers and connection glow; hardened settle/urgent steer requestId correlation, host-session workspace binding lookup, copy symlink safety and rollback, and stale approval semantics for cold sessions, with multi-agent injection boundary docs and a real Electron team UI E2E",
+          "Status capsules above the composer: the Progress / Background Tasks / Subagents sections of Quick View move into capsules above the composer — Progress stays separate while Background Tasks and Subagents merge into a Running / Finished capsule (first-level menu + secondary flyout, with groups that have running items expanded by default); the goal-mode running state folds into the Goal capsule (stop reason in the label + full text, counters and actions in the popover), the idle goal state becomes a \"Goal · Not started\" capsule + a single Goal config dialog, the pending acceptance-criteria bar stays, and the standalone Plan tab merges into the activity panel; history is rebuilt from the message stream after restart",
+          "Consecutive subagent delegations collapse: adjacent Task calls separated only by reasoning/blank text join the same delegation group, while non-empty text, other tools and images remain boundaries; subagent panel avatars/layout plus delegation cards and tool rows get interaction polish",
           "Resource page: storage category map with one-click cleanup, visualized by category (transcripts / artifacts / checkpoints / caches) with per-category cleanup",
           "In-app upgrade now supports resume from breakpoint and automatic retry: interrupted downloads continue from where they left off, network jitter triggers automatic retry instead of restarting from scratch",
+          "Theme wallpaper can be assigned per region (chat / sidebar / pages) with a preview, JSON schema and first-frame cache",
           "Connector marketplace grouped by category; management page width aligned with the main view",
           "Settings: subagent / skill / MCP scope tabbed with list interaction improvements",
           "Subagent avatar selector single-row album scroll with compact layout; inbox subagent rows use Aora avatars with status mapping"
+        ]
+      },
+      {
+        "title": "Changed",
+        "items": [
+          "Status capsule performance and data flow: sidecar `data-todo` / `data-subagentDelegation` events now carry `sessionId`, fixing broken live refreshes, with an inflight mapping fallback at the desktop interceptor; `subagent-runs` gains a per-session ownership index, stable snapshots and an LRU cache, fixing two root causes of React Maximum update depth exceeded; long popover lists are virtualized (1500 entries render about 21 visible rows) with an end-of-turn history backfill; capsules sit just above the queue bar so the composer cluster stays connected",
+          "Theme derivation: `--field` fixes invisible input backgrounds in light themes; chromatic accents pick contrast text so light-theme buttons are white again; non-transparent windows keep the base theme color where no wallpaper is painted",
+          "Edits/writes now write atomically (temp file + rename, unified across local and SSH remote; falls back to in-place writes for non-regular files and multiply-linked files), and dangling symlinks are checked against their `readlink` target for escapes; Bash read parsing fixes backslash semantics inside double quotes (`$`, backticks, double quotes and backslashes escape; Windows paths keep literal backslashes)",
+          "Reasoning bodies reserve the scrollbar gutter (`scrollbar-gutter: stable`) so expanding past max-h-64 no longer shifts text horizontally"
         ]
       },
       {
@@ -975,8 +1009,16 @@ export const CHANGELOG_ENTRIES_EN: readonly ChangelogEntry[] = [
         "items": [
           "Automations title input focus hint changed to underline",
           "Sidebar no longer shows empty project cards named after deleted worktree directories (migration skip + startup sweep + removal-time cleanup)",
+          "Fixed the blank Electron window on cold start: showing the window now waits for `ready-to-show` instead of `dom-ready` / `did-finish-load`, so the first frame is painted before reveal and Windows non-transparent windows no longer flash white",
           "Pure browser (Next dev / dev-preview) `pi_request` no longer waits 15 s for a timeout; it fails immediately with a clear error",
-          "`lib/i18n.tsx` shadowing `lib/i18n/index.ts` caused project-wide typecheck / test hangs — moved to `locale-provider.tsx` and updated refs"
+          "`lib/i18n.tsx` shadowing `lib/i18n/index.ts` caused project-wide typecheck / test hangs — moved to `locale-provider.tsx` and updated refs",
+          "Editing/writing an existing file requires a current read state again: inspect it via `read` or a conservatively recognized single-file Bash read (`cat`/`head`/`tail`/`sed -n`/`grep`, auto-backfilled on success); if the file changed since, read it again; truncated or partial reads do not count as a complete read",
+          "Fixed re-reading the same file after edit/write wrongly returning a Wasted call: only complete, untruncated `read` views are deduplicated; partial or truncated reads and reads after writes return content normally",
+          "Trace panel now shows the open turn and tool spans while a turn is still running instead of waiting for the turn to finish, and its empty state distinguishes load failures, an in-flight run, and no runs yet",
+          "Fixed dragging in-page icons such as subagent/team avatars wrongly triggering the full-window file upload overlay (in-page drags are distinguished from external file drops, and avatars no longer start native drags)",
+          "The background capsule above the composer now shows only the first-level groups by default; clicking a group opens its secondary panel",
+          "Checkpoint card per-file Open is now a split button: the main button opens the file in the right panel while the chevron opens the menu (Open with / Copy relative path); legacy records without an ownership list or settled snapshot keep only the header stats and no longer render an empty expandable panel",
+          "Fixed two right-panel diff rendering issues: horizontal scrolling no longer lets code pass under the transparent sticky line-number column and overlap it, and the inline comment editor now uses the same translucent selection tint as the selected line instead of a solid bright blue block"
         ]
       }
     ]

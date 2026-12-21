@@ -81,6 +81,7 @@ import {
   openSubagentTab,
   parseDelegationIdFromResult,
   subagentElapsedSeconds,
+  toolResultText,
   useSubagentRunByToolCall,
 } from "@/lib/subagent/subagent-runs";
 import { openExternal } from "@/lib/external-link";
@@ -299,6 +300,10 @@ export type ToolRowProps = {
   failed?: boolean;
   /** 行内可展开的输出（空则无展开箭头、整行改为开面板） */
   output?: string;
+  /** 工作/问答档默认隐藏输出；启动失败等必须让用户看到原因时置 true */
+  showOutputInCompact?: boolean;
+  /** 输出出现时默认展开（启动失败原因首屏可见，不用再点一次） */
+  defaultOpen?: boolean;
   /** 展开区内容覆写（edit/write 用 @pierre/diffs 视图替掉原始输出文本） */
   expandedContent?: ReactNode;
   /** 展开内容顶部的命令行（终端用：`$ 完整命令`），与输出共用一个框 */
@@ -326,6 +331,8 @@ export const ToolRow: FC<ToolRowProps> = ({
   running,
   failed,
   output,
+  showOutputInCompact = false,
+  defaultOpen = false,
   expandedContent,
   expandedHeader,
   onOpenPanel,
@@ -350,7 +357,7 @@ export const ToolRow: FC<ToolRowProps> = ({
   // 本会话工作模式为「工作」与问答档：过程细节收敛——不渲染行内输出展开/流式预览，
   // 行只剩摘要（保留 ±N 统计与开面板动作）；详情走右侧面板
   const compact = appMode === "work" || askMode;
-  const hasOutput = !compact && !!output;
+  const hasOutput = (!compact || showOutputInCompact) && !!output;
   // 运行中的实时视口（终端）：命令行 + 已在流出的输出即时可看，且底部吸附跟最新
   // 一行
   const liveOutput =
@@ -361,7 +368,9 @@ export const ToolRow: FC<ToolRowProps> = ({
   // 默认不展开：运行中也不自动摊开，输出视口要用户点了才开（2026-12-13 反馈：
   // 终端跑起来就把行撑开，长任务里整页被输出占满）。运行中可展开、点开即实时
   // 跟随最新一行；开合之后由用户接管，运行状态切换不再改动它。
-  const open = userOpen ?? false;
+  // 例外：启动失败的原因（defaultOpen）在输出到达时自动展开，用户手动收起后
+  // 不再抢回去。
+  const open = userOpen ?? (defaultOpen && hasOutput);
   // 展开内容顶部已有 `$ 命令` 时，行上的命令文本收起（终端行展开后只剩「终端」+箭头）
   const hideTexts = open && !!expandedHeader;
 
@@ -1327,7 +1336,12 @@ function useDelegationView(toolCallId: string, result: unknown) {
  * status，而是订阅子智能体运行 store（delegationId 绑定/前缀认领见 subagent-runs）。
  * detached（runInBackground）在状态后缀前加「后台」标记，与面板徽标同词。
  */
-const TaskToolUI: ToolCallMessagePartComponent = ({ toolCallId, args, result }) => {
+const TaskToolUI: ToolCallMessagePartComponent = ({
+  toolCallId,
+  args,
+  result,
+  status,
+}) => {
   const agentName = strArg(args, "agent") ?? "";
   const description = strArg(args, "description") ?? "";
   const avatar = useSubagentAvatar(agentName);
@@ -1343,6 +1357,14 @@ const TaskToolUI: ToolCallMessagePartComponent = ({ toolCallId, args, result }) 
   }, [running]);
   const elapsed = subagentElapsedSeconds(run);
   const detachedMark = run?.mode === "detached" ? "后台" : undefined;
+  // 没有 run/delegationId 时，用工具 part 自己的状态区分「还在启动」和
+  // 「已经结束但没起来」。以前两种都显示空白，行看起来像坏了。
+  const pendingStart =
+    !run && !delegationId && status?.type === "running";
+  const notStarted =
+    !run &&
+    !delegationId &&
+    (status?.type === "complete" || status?.type === "incomplete");
   const statusSuffix = run
     ? run.expired
       ? "记录不可用"
@@ -1359,16 +1381,25 @@ const TaskToolUI: ToolCallMessagePartComponent = ({ toolCallId, args, result }) 
           ]
             .filter(Boolean)
             .join(" ")
-    : detachedMark;
+    : pendingStart
+      ? "启动中…"
+      : notStarted
+        ? "未启动"
+        : detachedMark;
   const failed =
     !!run &&
     (run.expired || (run.status !== "running" && run.status !== "completed"));
   // 委派没起来（模型无凭据、未知子智能体、并发超限等）：sidecar 以普通文本
   // 返回原因（isError 不置真），永远不会有 delegationId——此时整行既无面板
   // 入口也无输出可看，点/悬浮都毫无反应，看起来像坏了。把失败原因作为行内
-  // 输出展开并标红点，让这行诚实报错。
-  const startOutput = resultText(result);
+  // 输出展开并标红点，让这行诚实报错；工作/问答档也强制保留这个展开入口。
+  const startOutput = toolResultText(result);
   const startFailed = !run && !delegationId && !!startOutput;
+  const startMessage = startFailed
+    ? startOutput
+    : notStarted
+      ? "子智能体未启动，未返回错误信息。"
+      : undefined;
   return (
     <ToolRow
       label="子智能体"
@@ -1377,7 +1408,10 @@ const TaskToolUI: ToolCallMessagePartComponent = ({ toolCallId, args, result }) 
           name={agentName || "委派"}
           avatar={avatar}
           fallback="plain"
-          className="size-6 rounded-full"
+          // 24px 头像比普通 16px 工具图标宽 8px；抵消这段差额，让「子智能体」
+          // 和「思考完成」等类别标签落在同一列。Aora 画面自带 6% 内缩，
+          // 再左移 2px，让头像可见左缘和 16px 线框图标对齐。
+          className="-mr-2 -translate-x-0.5 size-6 rounded-full"
           iconClassName="size-6"
           characterState={subagentAvatarRunState(run)}
           animated={running}
@@ -1391,14 +1425,22 @@ const TaskToolUI: ToolCallMessagePartComponent = ({ toolCallId, args, result }) 
       }
       mono
       primaryAsLink
-      primaryTitle={delegationId ? `子智能体运行过程 · ${delegationId.slice(0, 8)}` : "子智能体"}
+      primaryTitle={
+        delegationId
+          ? `子智能体运行过程 · ${delegationId.slice(0, 8)}`
+          : startMessage
+            ? "子智能体未启动：点击展开原因"
+            : "子智能体"
+      }
       secondary={[description, statusSuffix].filter(Boolean).join(" · ") || undefined}
       running={running}
-      failed={failed || startFailed}
+      failed={failed || startFailed || notStarted}
       showMeta={false}
       // 成功启动的行无展开输出：整行即面板入口（委派详情在专属 tab 流式呈现）；
-      // 启动失败的行把 sidecar 返回的原因文本收进展开框，行尾红点
-      output={startFailed ? startOutput : undefined}
+      // 启动失败/未启动的行把原因收进展开框并默认摊开，行尾红点
+      output={startMessage}
+      showOutputInCompact={!!startMessage}
+      defaultOpen={!!startMessage}
       onOpenPanel={
         delegationId
           ? () => openSubagentTab(delegationId, description || agentName)
@@ -1442,6 +1484,9 @@ const subagentOpToolUI =
         // 等待超时也不是失败（sidecar 明确说明未完成的委派继续运行）
         failed={isError === true}
         output={output}
+        // 这里不再显示工具调用耗时：0ms 没信息量，TaskWait 的 600 多秒又和
+        // 各委派自己的计时重复；需要看时长就去子智能体面板。
+        showMeta={false}
       />
     );
   };

@@ -141,14 +141,14 @@ describe("按会话分桶", () => {
     const shellTab = openPanelTab("shell", { sessionId: "pty-1", title: "终端" });
     setCurrentPanelThread("tB");
     expect(getPanelTabs()).toEqual({ tabs: [], activeId: null });
-    const planTab = openPanelTab("plan");
+    const reviewTab = openPanelTab("review");
     expect(getPanelTabs().tabs).toHaveLength(1);
     setCurrentPanelThread("tA");
     const a = getPanelTabs();
     expect(a.tabs).toHaveLength(2);
     expect(a.activeId).toBe(shellTab);
     setCurrentPanelThread("tB");
-    expect(getPanelTabs().activeId).toBe(planTab);
+    expect(getPanelTabs().activeId).toBe(reviewTab);
   });
 
   test("focusPanelTab 同型复用只在会话内：跨会话各开各的", () => {
@@ -178,7 +178,7 @@ describe("按会话分桶", () => {
   test("closePanelTab 激活项被关时就近切换（既有语义回归）", () => {
     setCurrentPanelThread("tC");
     const t1 = openPanelTab("activity");
-    const t2 = openPanelTab("plan");
+    const t2 = openPanelTab("review");
     const t3 = openPanelTab("git");
     closePanelTab(t3);
     expect(getPanelTabs().activeId).toBe(t2);
@@ -241,7 +241,7 @@ describe("rekey / purge", () => {
     setCurrentPanelThread("tD");
     openPanelTab("activity");
     setCurrentPanelThread("tE");
-    openPanelTab("plan");
+    openPanelTab("review");
     expect(getAllThreadTabs()).toHaveLength(2);
     purgeThreadPanelTabs("tD");
     expect(getAllThreadTabs().map((b) => b.threadId)).toEqual(["tE"]);
@@ -315,7 +315,7 @@ describe("按属主定靶（For 变体：后台会话的写入方）", () => {
     const phantom = focusPanelTab("review");
     expect(phantom.startsWith("tab-")).toBe(true);
     expect(getAllThreadTabs()).toHaveLength(0);
-    const id = openPanelTabFor("tZ", "plan");
+    const id = openPanelTabFor("tZ", "review");
     expect(getPanelTabsFor("tZ").activeId).toBe(id);
     expect(getPanelTabs().tabs).toHaveLength(0);
   });

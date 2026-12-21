@@ -142,6 +142,17 @@ export function teamCardSummary(
       return "任务已添加";
     case "task_update":
       return "任务已更新";
+    case "note_add":
+    case "note_list":
+      return "共享黑板已更新";
+    case "pr": {
+      const prs = Array.isArray(data.prs) ? data.prs : [];
+      return prs.length ? `已创建 ${prs.length} 个 PR` : undefined;
+    }
+    case "cleanup": {
+      const cleaned = Array.isArray(data.cleaned) ? data.cleaned : [];
+      return cleaned.length ? `已清理 ${cleaned.length} 个成员目录` : undefined;
+    }
     case "summary":
       return "已生成团队汇总";
     case "status":

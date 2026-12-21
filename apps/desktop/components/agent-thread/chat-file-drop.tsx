@@ -1,12 +1,14 @@
 "use client";
 
-import { useCallback, useEffect, useState, type FC } from "react";
+import { useCallback, useEffect, useRef, useState, type FC } from "react";
 import { createPortal } from "react-dom";
 import { FileUpIcon } from "lucide-react";
 import { useT } from "@/lib/i18n";
 import { useAddAttachments } from "./use-add-attachments";
 
-/** 只接文件拖拽：会话拖拽（application/x-kova-*）、文本选区、图片拖拽都放行 */
+/** 只接外部文件拖拽：会话拖拽（application/x-kova-*）、文本选区与页面内元素拖拽
+ *  都放行。注意 Chromium 里拖动页面内 <img> 也可能在 types 里带 Files，不能只凭
+ *  types 判断，需结合 dragstart 判定拖拽来源。 */
 const hasFilePayload = (dataTransfer: DataTransfer | null): boolean =>
   Array.from(dataTransfer?.types ?? []).includes("Files");
 
@@ -50,6 +52,9 @@ export function useChatFileDrop(enabled: boolean): DropState {
   const { addDroppedFiles } = useAddAttachments();
   const [active, setActive] = useState(false);
   const reset = useCallback(() => setActive(false), []);
+  // 页面内拖拽（dragstart 在页面内触发）与外部文件拖入区分开：前者即使
+  // dataTransfer.types 带 Files（页面内图片/画布）也不能弹附件遮罩
+  const internalDragRef = useRef(false);
 
   // 拖拽途中 enabled 翻假（开搜索/进管理页/设置）：立刻收遮罩
   useEffect(() => {
@@ -67,7 +72,7 @@ export function useChatFileDrop(enabled: boolean): DropState {
     };
 
     const onDragEnter = (event: globalThis.DragEvent) => {
-      if (!hasFilePayload(event.dataTransfer)) return;
+      if (internalDragRef.current || !hasFilePayload(event.dataTransfer)) return;
       // 页面内自己的投放区（文件树导入）/ 弹窗打开：不接管这次拖拽
       if (isInsideFileDropzone(event.target) || hasOpenModal()) {
         stopDrag();
@@ -80,12 +85,12 @@ export function useChatFileDrop(enabled: boolean): DropState {
       setActive(true);
     };
     const onDragOver = (event: globalThis.DragEvent) => {
-      if (!fileDrag || isInsideFileDropzone(event.target)) return;
+      if (internalDragRef.current || !fileDrag || isInsideFileDropzone(event.target)) return;
       event.preventDefault();
       if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
     };
     const onDragLeave = (event: globalThis.DragEvent) => {
-      if (!fileDrag || isInsideFileDropzone(event.target)) return;
+      if (internalDragRef.current || !fileDrag || isInsideFileDropzone(event.target)) return;
       if (event.relatedTarget === null) {
         stopDrag();
         return;
@@ -94,6 +99,11 @@ export function useChatFileDrop(enabled: boolean): DropState {
       if (depth === 0) stopDrag();
     };
     const onDrop = (event: globalThis.DragEvent) => {
+      if (internalDragRef.current) {
+        // 页面内拖拽在窗口内落下：dragend 有时会被 drop 目标吞掉，这里顺手复位
+        internalDragRef.current = false;
+        return;
+      }
       if (!fileDrag || !hasFilePayload(event.dataTransfer)) return;
       if (isInsideFileDropzone(event.target)) {
         stopDrag();
@@ -127,16 +137,31 @@ export function useChatFileDrop(enabled: boolean): DropState {
   // Electron 默认的 file:// 导航。只 preventDefault 不 stopPropagation——
   // 资料库拖入导入等组件自己的 drop 处理器仍按原顺序先收到事件，照常工作。
   useEffect(() => {
-    const guard = (event: globalThis.DragEvent) => {
-      if (hasFilePayload(event.dataTransfer)) event.preventDefault();
+    const onDragStart = (event: globalThis.DragEvent) => {
+      // 在冒泡阶段（root 上的 React handler 之后）判断 defaultPrevented：
+      // 头像等元素主动 preventDefault 取消拖拽时不会触发 dragend，不能把标记留下
+      internalDragRef.current = !event.defaultPrevented;
+      if (internalDragRef.current) reset();
     };
+    const onDragEnd = () => {
+      internalDragRef.current = false;
+    };
+    const guard = (event: globalThis.DragEvent) => {
+      if (!internalDragRef.current && hasFilePayload(event.dataTransfer)) event.preventDefault();
+    };
+    // dragstart 用冒泡阶段：React 在 root 上的 onDragStart 先执行，能读到
+    // defaultPrevented（头像等取消拖拽时事件不会产生 dragend）
+    window.addEventListener("dragstart", onDragStart);
+    window.addEventListener("dragend", onDragEnd, true);
     window.addEventListener("dragover", guard);
     window.addEventListener("drop", guard);
     return () => {
+      window.removeEventListener("dragstart", onDragStart);
+      window.removeEventListener("dragend", onDragEnd, true);
       window.removeEventListener("dragover", guard);
       window.removeEventListener("drop", guard);
     };
-  }, []);
+  }, [reset]);
 
   return { active };
 }

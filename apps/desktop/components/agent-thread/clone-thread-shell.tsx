@@ -828,7 +828,9 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
           // winDesktop 下接管内容列的染色层：圆角缺口与卡片内部共用一层
           // 染色，缺口不会露出未染色的原图（看起来像一圈缝隙）
           data-content-backdrop
-          data-wallpaper-surface={winDesktop ? "content" : undefined}
+          // Windows 整窗底层直接画在 root 上，内容列这层负责罩染色膜；
+          // 与会话卡同套区域名，CSS 才能按 chat/pages 目标决定是否铺壁纸。
+          data-wallpaper-surface={winDesktop ? (activeMenu === "" ? "chat" : "pages") : undefined}
           className={cn(
             "relative h-full w-full overflow-hidden",
             isDesktop() && isWindowsPlatform() && "bg-surface",

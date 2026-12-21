@@ -12,15 +12,12 @@ import {
 } from "react";
 import { useAui, useAuiState } from "@assistant-ui/react";
 import {
-  BotIcon,
-  CheckIcon,
   ChevronDownIcon,
   FileDiffIcon,
   FileIcon,
   GitBranchIcon,
   GitCommitHorizontalIcon,
   GitGraphIcon,
-  ListTodoIcon,
   LoaderCircleIcon,
   MessageCircleIcon,
   MessageCirclePlusIcon,
@@ -28,26 +25,13 @@ import {
   PanelTopIcon,
   RotateCcwIcon,
   Settings2Icon,
-  SquareIcon,
-  SquareTerminalIcon,
-  XIcon,
 } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
-import { TodoPriorityDot } from "@/components/custom-ui/todo-list";
-import { toast } from "@/components/ui/toast";
 import { cn } from "@/lib/utils";
 import { isDesktop } from "@/lib/desktop-env";
 import { closeQuickView, toggleQuickView, useQuickViewOpen } from "@/lib/quick-view";
-import { groupArtifacts, taskDelegations, todoRows } from "@/lib/quick-view-model";
-import { fetchTodoState, useThreadTodos } from "@/lib/pi/pi-todo";
-import {
-  fetchBgTasks,
-  startBgTasksWatch,
-  stopBgTask,
-  useRunningBgTaskCount,
-  useThreadBgTasks,
-} from "@/lib/pi/pi-bg-tasks";
+import { groupArtifacts } from "@/lib/quick-view-model";
 import { useIsAskMode } from "@/lib/pi/pi-session-mode";
 import { useCurrentAppMode } from "@/lib/pi/pi-session-app-mode";
 import { useWorkspace } from "@/lib/workspace/workspace-store";
@@ -73,20 +57,7 @@ import type { PiSessionSummary } from "@/lib/pi/pi-bridge";
 import { useThreadArtifacts } from "@/lib/panels/use-artifacts";
 import { usePanelCwd } from "@/lib/workspace/use-panel-cwd";
 import { formatBytes, openModeFor, toFileUrl, type MessageArtifact } from "@/lib/panels/artifacts";
-import { resultText } from "@/lib/panels/panel-activity";
 import { fsOpen, fsReveal } from "@/lib/workspace/fs";
-import {
-  openSubagentTab,
-  parseDelegationIdFromResult,
-  startSubagentRunsWatch,
-  stopSubagent,
-  subagentElapsedSeconds,
-  useSubagentRunsByToolCalls,
-  type SubagentRunState,
-} from "@/lib/subagent/subagent-runs";
-import { useSubagentAvatar } from "@/lib/subagent/subagents";
-import { subagentAvatarRunState } from "@/lib/subagent/aora-avatars";
-import { SubagentAvatar } from "@/components/custom-ui/subagent-avatar";
 import {
   addCommitToComposer,
   GitGraphDialog,
@@ -94,13 +65,17 @@ import {
 
 /**
  * 快速查看（Header 上的「扫一眼」入口）：不开右侧面板即可查看会话的
- * Git 状态、任务进度、交付物与子智能体委派。
+ * Worktree、Git 状态、交付物与辅助会话。
  *
  * 形态是绝对定位的悬浮卡片（不是 Popover）：挂在聊天内容区右上、盖在正文
  * 上方，开合状态在 lib/quick-view（按 threadId 记录，切会话自动收起）；
  * 收起即整卡卸载——不订阅任何数据源、不拉水合，开卡才接上各分区自己的
- * store。各分区数据与右侧面板同源（todo/git/产物/子智能体四个 store 的
- * 只读消费），点击条目跳面板对应标签看细节，浮层自身不做写操作。
+ * store。各分区数据与右侧面板同源（git/产物等 store 的只读消费），点击
+ * 条目跳面板对应标签看细节，浮层自身不做写操作。
+ *
+ * 2026-12 胶囊化：原「进度 / 后台任务 / 子智能体」三区迁往输入框上方的
+ * 状态胶囊（task-capsules.tsx）——运行态离输入更近，快速查看留下的是
+ * 「环境与产物」。
  */
 
 /** 彩色文件图标（material-file-icons ~1.5MB）按需加载，别拉进首屏 chunk
@@ -116,17 +91,6 @@ const FileTypeIcon = dynamic(
   },
 );
 
-/** 委派终态中文短标签（与 tool-row.aui 的 DELEGATION_STATUS_LABEL 同款镜像；
- *  running 不显示文字，转圈即状态） */
-const DELEGATION_STATUS_LABEL: Record<string, string> = {
-  completed: "已完成",
-  failed: "失败",
-  truncated: "轮次超限",
-  aborted: "已中止",
-  stopped: "已停止",
-  interrupted: "已中断",
-};
-
 /** 面板收起时唤起（与 header 的链路追踪入口同一手法） */
 function openAgentPanel(): void {
   window.dispatchEvent(new Event("agent-panel:open"));
@@ -135,7 +99,8 @@ function openAgentPanel(): void {
 /* ------------------------------ Header 按钮 ------------------------------ */
 
 /** 快速查看开关：开启时点亮底色（aria-pressed），与终端开关同一套开合反馈。
- *  新对话（无消息）不显示——空会话没有可查看的进度与产物 */
+ *  新对话（无消息）不显示——空会话没有可查看的进度与产物。
+ *  （后台任务徽标已随 2026-12 胶囊化迁到输入框上方的「后台」胶囊） */
 export const QuickViewToggleButton: FC = () => {
   const threadId = useAuiState((s) => s.threads.mainThreadId);
   const isEmptyThread = useAuiState((s) => s.thread.messages.length === 0);
@@ -145,13 +110,6 @@ export const QuickViewToggleButton: FC = () => {
   // 也需要能打开快速面板查看执行位置或恢复目录。
   const hasWorktree = sessionId ? piSessionWorktreeMap.has(sessionId) : false;
   const open = useQuickViewOpen(threadId ?? undefined);
-  const runningBg = useRunningBgTaskCount(threadId ?? undefined);
-  // 徽标数据源：订阅拉起 + 切线程水合（失败静默，空清单是合法态）
-  useEffect(() => {
-    if (!threadId) return;
-    startBgTasksWatch();
-    fetchBgTasks(threadId);
-  }, [threadId]);
   if (!threadId || (isEmptyThread && !hasWorktree)) return null;
   return (
     <TooltipIconButton
@@ -164,14 +122,6 @@ export const QuickViewToggleButton: FC = () => {
       className={cn("relative size-8 shrink-0", open && "bg-muted text-foreground")}
     >
       <PanelTopIcon className="size-4" />
-      {runningBg > 0 ? (
-        <span
-          aria-label={`${runningBg} 个后台任务运行中`}
-          className="bg-foreground text-background absolute -right-1 -top-1 grid min-w-3.5 place-items-center rounded-full px-1 text-3xs font-medium tabular-nums"
-        >
-          {runningBg}
-        </span>
-      ) : null}
     </TooltipIconButton>
   );
 };
@@ -389,14 +339,13 @@ export const QuickViewCard: FC<{ threadId: string | null }> = ({ threadId }) => 
           }
         >
           {/* 唯一滚动容器（分区不再各自滚）：一条悬浮浮条 + 本层兜底滚动，
-              多分区展开时后续分区标题始终可达 */}
+              多分区展开时后续分区标题始终可达。
+              （进度 / 后台任务 / 子智能体三区 2026-12 胶囊化迁往输入框上方，
+              见 task-capsules.tsx） */}
           <QuickViewScroller>
             <WorktreeSection threadId={threadId} />
             <GitSection />
-            <TodoSection threadId={threadId} />
-            <BgTasksSection threadId={threadId} />
             <ArtifactsSection />
-            <SubagentsSection />
             <SideChatsSection threadId={threadId} />
           </QuickViewScroller>
         </motion.aside>
@@ -481,76 +430,6 @@ const QuickSection: FC<{
 const SectionHint: FC<{ text: string }> = ({ text }) => (
   <p className="text-muted-foreground px-1.5 py-1 text-sm">{text}</p>
 );
-
-/** 待办状态图标：与右侧面板计划清单（custom-ui/todo-list 的 TodoStatusIcon）
- *  同一套画法——完成 = 细环 + 勾（6% 淡底）；进行中 = 20% 淡底 + 68% 进度
- *  弧（面板里无显式进度时持续旋转，这里保持同款节奏）；待办 = 虚线环。
- *  纯静态 SVG（面板那份带 motion 编排，浮层不需要入场动画）。 */
-const TodoStatusGlyph: FC<{ state: "done" | "active" | "pending" }> = ({
-  state,
-}) => {
-  if (state === "done") {
-    return (
-      <svg
-        viewBox="0 0 24 24"
-        aria-hidden="true"
-        className="text-muted-foreground size-4 shrink-0 overflow-visible"
-      >
-        <circle cx="12" cy="12" r="9" fill="currentColor" fillOpacity="0.06" stroke="currentColor" strokeWidth="1.5" />
-        <path
-          d="M7.5 12.25 10.5 15.25 16.75 8.75"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-      </svg>
-    );
-  }
-  if (state === "active") {
-    return (
-      <svg
-        viewBox="0 0 24 24"
-        aria-hidden="true"
-        className="text-foreground size-4 shrink-0 animate-spin overflow-visible [animation-duration:1.1s]"
-      >
-        {/* 淡底盘 + 68% 进度弧（面板默认进度同值） */}
-        <circle cx="12" cy="12" r="9" fill="currentColor" className="opacity-20" />
-        <circle
-          cx="12"
-          cy="12"
-          r="9"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          pathLength={1}
-          strokeDasharray="0.68 1"
-          transform="rotate(-90 12 12)"
-        />
-      </svg>
-    );
-  }
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      aria-hidden="true"
-      className="text-muted-foreground size-4 shrink-0 overflow-visible"
-    >
-      <circle
-        cx="12"
-        cy="12"
-        r="9"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.5"
-        strokeDasharray="2 3"
-        strokeLinecap="round"
-      />
-    </svg>
-  );
-};
 
 /* ------------------------------ Worktree ------------------------------ */
 
@@ -766,172 +645,6 @@ const GitSection: FC = () => {
   );
 };
 
-/* ------------------------------ 进度 ------------------------------ */
-
-/** 任务进度：任务清单快照渲染。状态图标与右侧面板计划清单同款（见
- *  TodoStatusGlyph）：细环勾 / 进度弧 / 虚线圈；行尾带优先级色点。
- *  点条目跳面板的计划标签。空清单保留分区（副标题提示） */
-const TodoSection: FC<{ threadId: string }> = ({ threadId }) => {
-  const snap = useThreadTodos(threadId);
-  // 开卡水合（浮层收起时不挂载、不发请求）
-  useEffect(() => {
-    fetchTodoState(threadId);
-  }, [threadId]);
-  const rows = useMemo(() => todoRows(snap.tasks), [snap.tasks]);
-  const doneCount = rows.filter((r) => r.state === "done").length;
-
-  return (
-    <QuickSection
-      title="进度"
-      icon={ListTodoIcon}
-      trailing={rows.length > 0 ? `${doneCount}/${rows.length}` : undefined}
-    >
-      {rows.length === 0 ? (
-        <SectionHint text="跟踪较长任务的进度" />
-      ) : (
-        <ul className="flex flex-col gap-0.5">
-          {rows.map((row) => (
-            <li key={row.id}>
-              <button
-                type="button"
-                onClick={() => {
-                  focusPanelTab("plan");
-                  openAgentPanel();
-                }}
-                className="hover:bg-muted/70 flex min-h-8 w-full items-center gap-2.5 rounded-lg px-2 py-1 text-left text-sm transition-colors"
-                title={row.text}
-              >
-                <TodoStatusGlyph state={row.state} />
-                <span
-                  className={cn(
-                    "min-w-0 flex-1 truncate",
-                    row.state === "done" && "text-muted-foreground line-through",
-                  )}
-                >
-                  {row.text}
-                </span>
-                {/* 优先级色点与面板清单同款（见 custom-ui/todo-list） */}
-                <TodoPriorityDot priority={row.priority} />
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-    </QuickSection>
-  );
-};
-
-/* ------------------------------ 后台任务 ------------------------------ */
-
-/** 后台任务状态图标：运行中 = 旋转弧（进度行同款节奏）；干净退出 = 勾；
- *  非零/未知退出 = 叉。纯静态 SVG，与 TodoStatusGlyph 同一套画法。 */
-const BgTaskStatusGlyph: FC<{ running: boolean; exitCode: number | null }> = ({
-  running,
-  exitCode,
-}) => {
-  if (running) {
-    return (
-      <LoaderCircleIcon className="text-foreground size-4 shrink-0 animate-spin [animation-duration:1.1s]" />
-    );
-  }
-  const ok = exitCode === null || exitCode === 0;
-  return ok ? (
-    <CheckIcon className="text-muted-foreground size-4 shrink-0" />
-  ) : (
-    <XIcon className="text-destructive size-4 shrink-0" />
-  );
-};
-
-/**
- * 后台任务（bash runInBackground / 超时自动转后台）：事实源在宿主，sidecar
- * 记账后经 thread_event 推快照。运行中的行带「停止」按钮（浮层唯一的写操作，
- * 直发 stop_bg_task 杀进程组）；要看输出仍让模型跑 task_output。
- */
-const BgTasksSection: FC<{ threadId: string }> = ({ threadId }) => {
-  const tasks = useThreadBgTasks(threadId);
-  // 停止在途的 taskId 集合：点击即转圈防重复点击；终态由 thread_event 推回
-  // 后按钮随 running=false 消失，这里只负责失败时解除 pending。
-  const [stopping, setStopping] = useState<ReadonlySet<number>>(() => new Set());
-  // 开卡水合（浮层收起时不挂载、不发请求；徽标的订阅在按钮上常驻）
-  useEffect(() => {
-    startBgTasksWatch();
-    fetchBgTasks(threadId);
-  }, [threadId]);
-  const running = tasks.filter((t) => t.running).length;
-
-  const handleStop = (taskId: number) => {
-    setStopping((prev) => new Set(prev).add(taskId));
-    stopBgTask(threadId, taskId)
-      .catch((error) => {
-        // 归属拒绝/宿主忙等：透传真实原因（sidecar 已把错误写进应答）
-        toast.error(error instanceof Error ? error.message : String(error));
-      })
-      .finally(() => {
-        setStopping((prev) => {
-          const next = new Set(prev);
-          next.delete(taskId);
-          return next;
-        });
-      });
-  };
-
-  return (
-    <QuickSection
-      title="后台任务"
-      icon={SquareTerminalIcon}
-      trailing={tasks.length > 0 ? `${running}/${tasks.length}` : undefined}
-    >
-      {tasks.length === 0 ? (
-        <SectionHint text="长时间运行的命令会转到后台继续跑" />
-      ) : (
-        <ul className="flex flex-col gap-0.5">
-          {tasks.map((task) => (
-            <li
-              key={task.taskId}
-              className="hover:bg-muted/70 flex min-h-8 items-center gap-2.5 rounded-lg px-2 py-1 text-sm"
-              title={task.command}
-            >
-              <BgTaskStatusGlyph running={task.running} exitCode={task.exitCode} />
-              <span
-                className={cn(
-                  "min-w-0 flex-1 truncate",
-                  !task.running && "text-muted-foreground",
-                )}
-              >
-                {task.command || `后台任务 #${task.taskId}`}
-              </span>
-              <span className="text-muted-foreground shrink-0 text-xs tabular-nums">
-                {task.running
-                  ? "运行中"
-                  : task.exitCode === null || task.exitCode === 0
-                    ? "已结束"
-                    : `退出 ${task.exitCode}`}
-                <span className="ml-1 opacity-70">#{task.taskId}</span>
-              </span>
-              {task.running && (
-                <TooltipIconButton
-                  tooltip="停止任务"
-                  side="top"
-                  aria-label={`停止后台任务 #${task.taskId}`}
-                  className="text-muted-foreground hover:text-foreground size-6 shrink-0"
-                  disabled={stopping.has(task.taskId)}
-                  onClick={() => handleStop(task.taskId)}
-                >
-                  {stopping.has(task.taskId) ? (
-                    <LoaderCircleIcon className="size-3.5 animate-spin" />
-                  ) : (
-                    <SquareIcon className="size-3.5" />
-                  )}
-                </TooltipIconButton>
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
-    </QuickSection>
-  );
-};
-
 /* ------------------------------ 交付物 ------------------------------ */
 
 /** 最近一轮的交付文件（不跨轮累计）：按「preview（可浏览器预览）」
@@ -1038,170 +751,6 @@ const ArtifactRowItem: FC<{ artifact: MessageArtifact; cwd: string | null }> = (
     </button>
   </li>
 );
-
-/* ------------------------------ 子智能体 ------------------------------ */
-
-/** Task 委派运行列表：默认收起，标题右缘计数胶囊显示运行数（无运行显
- *  委派总数）。行 = 图标 + 名称/描述 + 状态（运行中转圈计时 / 终态标签）。
- *  点击打开该委派的子智能体标签（openSubagentTab 自带唤起面板）。
- *  无委派整区隐藏 */
-const SubagentsSection: FC = () => {
-  const messages = useAuiState((s) => s.thread.messages);
-  const running = useAuiState((s) => s.thread.isRunning);
-  // 流式期间 messages 每个 token 换身份；委派列表用进入运行前的快照，
-  // run 结束后再整体重算一次（与产物页签同一手法，避免逐 token 全量重扫）
-  const scanRef = useRef(messages);
-  useEffect(() => {
-    if (!running) scanRef.current = messages;
-  }, [messages, running]);
-  const scanMessages = running ? scanRef.current : messages;
-  const delegations = useMemo(() => taskDelegations(scanMessages), [scanMessages]);
-  const toolCallIds = useMemo(
-    () => delegations.map((row) => row.toolCallId),
-    [delegations],
-  );
-
-  useEffect(() => {
-    startSubagentRunsWatch();
-  }, []);
-  // 单次订阅取全部委派条目（run store 的活动广播驱动重渲：状态翻转/计时源）
-  const runs = useSubagentRunsByToolCalls(toolCallIds);
-  const runningCount = [...runs.values()].filter(
-    (run) => run?.status === "running" && !run.expired,
-  ).length;
-
-  if (delegations.length === 0) return null;
-
-  return (
-    <QuickSection
-      title="子智能体"
-      icon={BotIcon}
-      defaultOpen={false}
-      trailing={runningCount > 0 ? runningCount : delegations.length}
-    >
-      <ul className="flex flex-col gap-0.5">
-        {delegations.map((row) => (
-          <SubagentRowItem
-            key={row.toolCallId}
-            row={row}
-            run={runs.get(row.toolCallId)}
-          />
-        ))}
-      </ul>
-    </QuickSection>
-  );
-};
-
-const SubagentRowItem: FC<{
-  row: { toolCallId: string; agentName: string; description: string; result: unknown };
-  run: SubagentRunState | undefined;
-}> = ({ row, run }) => {
-  const isRunning = run?.status === "running" && !run.expired;
-  const avatar = useSubagentAvatar(row.agentName);
-  // 行内停止（后台任务不用先打开面板）：sidecar stop_subagent 幂等
-  const [stopping, setStopping] = useState(false);
-  // 运行中每秒一拍刷新用时，条目结算后自动停（Task 工具行同款；
-  // run store 的广播只按活动来，不按秒来）
-  const [, setTick] = useState(0);
-  useEffect(() => {
-    if (!isRunning) return;
-    const timer = window.setInterval(() => setTick((x) => x + 1), 1000);
-    return () => window.clearInterval(timer);
-  }, [isRunning]);
-  // 历史重建（无绑定 chunk）：从结果文本兜底解析短 id（Task 行同款）
-  const delegationId =
-    run?.delegationId ?? parseDelegationIdFromResult(resultText(row.result) ?? "");
-  const elapsed = isRunning && run ? subagentElapsedSeconds(run) : 0;
-
-  let statusNode: ReactNode;
-  if (run?.expired) {
-    statusNode = <span className="text-muted-foreground text-xs">记录不可用</span>;
-  } else if (isRunning) {
-    statusNode = (
-      <>
-        <LoaderCircleIcon className="text-muted-foreground size-3 shrink-0 animate-spin" />
-        {elapsed > 0 ? (
-          <span className="text-muted-foreground text-xs tabular-nums">{elapsed}s</span>
-        ) : null}
-      </>
-    );
-  } else if (run) {
-    const label = DELEGATION_STATUS_LABEL[run.status] ?? run.status;
-    statusNode = (
-      <span
-        className={cn(
-          "text-xs",
-          run.status === "completed"
-            ? "text-emerald-600 dark:text-emerald-400"
-            : "text-muted-foreground",
-        )}
-      >
-        {label}
-        {run.completedAt && run.startedAt
-          ? ` ${Math.max(0, Math.round((run.completedAt - run.startedAt) / 1000))}s`
-          : ""}
-      </span>
-    );
-  } else {
-    statusNode = (
-      <span className="text-muted-foreground text-xs">
-        {delegationId ? "已结束" : "未启动"}
-      </span>
-    );
-  }
-
-  return (
-    <li className="flex min-w-0 items-center gap-0.5">
-      <button
-        type="button"
-        disabled={!delegationId}
-        onClick={() => delegationId && openSubagentTab(delegationId, row.description || row.agentName)}
-        className={cn(
-          "flex min-h-8 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2 py-1 text-left text-sm transition-colors",
-          delegationId && "hover:bg-muted/70 cursor-pointer",
-        )}
-      >
-        <SubagentAvatar
-          name={row.agentName || "委派"}
-          avatar={avatar}
-          fallback="plain"
-          className="size-5 rounded-full"
-          iconClassName="text-muted-foreground size-5"
-          characterState={subagentAvatarRunState(run)}
-          animated={isRunning}
-        />
-        <span className="min-w-0 flex-1 truncate">
-          {row.agentName || "委派"}
-          {row.description ? (
-            <span className="text-muted-foreground"> · {row.description}</span>
-          ) : null}
-        </span>
-        {statusNode}
-      </button>
-      {/* 行内停止：不用先打开子智能体面板；只对运行中的委派显示 */}
-      {isRunning && delegationId ? (
-        <button
-          type="button"
-          aria-label="停止子智能体"
-          title={stopping ? "正在停止…" : "停止这个子智能体"}
-          disabled={stopping}
-          onClick={(event) => {
-            event.stopPropagation();
-            setStopping(true);
-            stopSubagent(delegationId)
-              .catch((error) => {
-                toast.error(error instanceof Error ? error.message : String(error));
-              })
-              .finally(() => setStopping(false));
-          }}
-          className="text-muted-foreground hover:text-destructive focus-visible:ring-ring/40 inline-flex size-6 shrink-0 items-center justify-center rounded-md transition-colors focus-visible:ring-2 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
-        >
-          <SquareIcon className="size-3" />
-        </button>
-      ) : null}
-    </li>
-  );
-};
 
 /** memo：浮层开合只影响挂载与否，卡片内容在开启期间不随 Header 的其它
  *  状态变化重渲染（threadId 不变时 props 恒定） */

@@ -21,12 +21,13 @@ import { Loader2Icon, RefreshCwIcon, WaypointsIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { toLoopRuns } from "@/lib/pi/loop-adapter";
 import { piRequest, type PiTraceRun } from "@/lib/pi/pi-bridge";
+import { piSessionIdForThread } from "@/lib/pi/pi-thread-adapter";
 import type { PanelTab } from "@/lib/panels/panel-tabs";
 import { LoopExplorer } from "./loop-view";
 import { TraceExplorer } from "./trace-view";
 import { TabEmpty } from "./tab-empty";
 
-/** 在飞时的轮询间隔。轮级粒度（turn_end 才落盘），2s 足够，不必更密 */
+/** 在飞时的轮询间隔：结构事件（轮/模型调用/工具）增量落盘，2s 足够 */
 const LIVE_POLL_MS = 2_000;
 
 type ViewMode = "trace" | "iteration";
@@ -68,10 +69,22 @@ const ViewSwitch: FC<{ mode: ViewMode; onChange: (mode: ViewMode) => void }> = (
 );
 
 export const LoopTab: FC<{ tab: PanelTab }> = ({ tab }) => {
-  const sessionId = tab.sessionId;
+  const mainThreadId = useAuiState((s) => s.threads.mainThreadId);
+  const [, bumpBindTick] = useState(0);
+  useEffect(() => {
+    const sync = () => bumpBindTick((n) => n + 1);
+    window.addEventListener("pi:session-bound", sync);
+    return () => window.removeEventListener("pi:session-bound", sync);
+  }, []);
+  // 标签打开时记录的 sidecar 会话优先（侧栏行菜单可定向查看其它会话的轨迹）；
+  // 缺省时回落到当前线程绑定的会话（草稿绑定更新后经 pi:session-bound 重算）
+  const sessionId =
+    tab.sessionId ?? (mainThreadId ? piSessionIdForThread(mainThreadId) : undefined);
   const [mode, setMode] = useState<ViewMode>("trace");
   const [records, setRecords] = useState<PiTraceRun[] | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const [liveFailed, setLiveFailed] = useState(false);
   // 线程是否在跑：决定「在飞」轮询与收尾后的历史重拉。不能用工具在途数——
   // 纯文本轮（没有工具调用）同样会产生 run，拿它当触发条件会漏掉这些 run
   const isRunning = useAuiState((s) => s.thread.isRunning);
@@ -88,18 +101,19 @@ export const LoopTab: FC<{ tab: PanelTab }> = ({ tab }) => {
         sessionId,
         limit: 200,
       });
+      setHistoryError(null);
       historyRef.current = res.runs;
       setRecords(mergeRecords(historyRef.current, liveRef.current));
-    } catch {
-      // sidecar 不可用：保留现状（首次失败视为无轨迹，不报错刷屏）
+    } catch (err) {
+      // 保留已有记录；首次失败不再伪装成「没有轨迹」，交给空态显示具体原因
+      setHistoryError(err instanceof Error ? err.message : String(err));
       setRecords((prev) => prev ?? []);
     } finally {
       setRefreshing(false);
     }
   }, [sessionId]);
 
-  // 在飞记录：只读小文件。命令在老 sidecar 上可能不存在（dev 模式热更新错配），
-  // 失败就静默停掉轮询，不能让 tab 崩
+  // 在飞记录：只读小文件；失败时标记实时不可用并停止轮询，不静默吞掉
   const loadLive = useCallback(async (): Promise<boolean> => {
     if (!sessionId) return false;
     try {
@@ -108,9 +122,11 @@ export const LoopTab: FC<{ tab: PanelTab }> = ({ tab }) => {
         sessionId,
       });
       liveRef.current = res.runs;
+      setLiveFailed(false);
       setRecords(mergeRecords(historyRef.current, liveRef.current));
       return true;
     } catch {
+      setLiveFailed(true);
       return false;
     }
   }, [sessionId]);
@@ -119,6 +135,8 @@ export const LoopTab: FC<{ tab: PanelTab }> = ({ tab }) => {
     liveRef.current = [];
     historyRef.current = [];
     setRecords(null);
+    setHistoryError(null);
+    setLiveFailed(false);
     void (async () => {
       await loadHistory();
       await loadLive();
@@ -180,6 +198,11 @@ export const LoopTab: FC<{ tab: PanelTab }> = ({ tab }) => {
       <span className="text-muted-foreground hidden text-2xs @[520px]:inline">
         {mode === "trace" ? "按时间查看 span 与回放" : "按迭代查看意图与工具"}
       </span>
+      {liveFailed ? (
+        <span className="text-muted-foreground text-2xs" title="trace_live_query 失败">
+          实时轨迹不可用
+        </span>
+      ) : null}
       <button
         type="button"
         onClick={() => void loadHistory().then(loadLive)}
@@ -192,22 +215,25 @@ export const LoopTab: FC<{ tab: PanelTab }> = ({ tab }) => {
     </>
   );
 
+  const emptyText =
+    historyError && records.length === 0
+      ? `读取轨迹失败：${historyError}。可点击上方刷新重试`
+      : isRunning && liveFailed
+        ? "本轮运行中，但实时轨迹读取失败；稍后点击刷新重试"
+        : isRunning && records.length === 0
+          ? "本轮运行中，轨迹正在生成，稍后会自动刷新"
+          : "本会话还没有运行轨迹：跑一轮对话后，每次 agent 运行都会记在这里";
+
   if (mode === "iteration") {
     return (
       <LoopExplorer
         runs={loopRuns}
         simulateLiveTraceId={loopRuns.find((r) => r.durationMs === null)?.traceId ?? null}
         toolbar={toolbar}
-        empty="本会话还没有运行轨迹：跑一轮对话后，每次 agent 运行都会记在这里"
+        empty={emptyText}
       />
     );
   }
 
-  return (
-    <TraceExplorer
-      records={records}
-      toolbar={toolbar}
-      empty="本会话还没有运行轨迹：跑一轮对话后，每次 agent 运行都会记在这里"
-    />
-  );
+  return <TraceExplorer records={records} toolbar={toolbar} empty={emptyText} />;
 };

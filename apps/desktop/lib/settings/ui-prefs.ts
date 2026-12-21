@@ -23,12 +23,14 @@ import {
   THEME_PRESETS,
   normalizeThemePresetName,
 } from "../theme/presets";
-import type {
-  AccentName,
-  PaletteOverride,
-  ThemePresetName,
-  WallpaperConfig,
-  WallpaperMode,
+import {
+  WALLPAPER_TARGETS,
+  type AccentName,
+  type PaletteOverride,
+  type ThemePresetName,
+  type WallpaperConfig,
+  type WallpaperMode,
+  type WallpaperTarget,
 } from "../theme/types";
 import {
   WALLPAPER_IMAGE_KEY,
@@ -44,6 +46,7 @@ export type {
   ThemePresetName,
   WallpaperConfig,
   WallpaperMode,
+  WallpaperTarget,
 };
 
 /**
@@ -191,6 +194,12 @@ function sanitizeOverride(raw: unknown): PaletteOverride {
   return out;
 }
 
+function sanitizeWallpaperTargets(raw: unknown): WallpaperTarget[] {
+  if (!Array.isArray(raw)) return [...WALLPAPER_TARGETS];
+  const picked = WALLPAPER_TARGETS.filter((target) => raw.includes(target));
+  return picked.length > 0 ? [...picked] : [...WALLPAPER_TARGETS];
+}
+
 function sanitizeWallpaper(raw: unknown): WallpaperConfig | null {
   if (!isRecord(raw)) return null;
   const num = (v: unknown, fallback: number) =>
@@ -201,6 +210,7 @@ function sanitizeWallpaper(raw: unknown): WallpaperConfig | null {
     blur: clamp(num(raw.blur, 0), 0, 40),
     dim: clamp(num(raw.dim, 20), 0, 80),
     mode: oneOf<WallpaperMode>(["both", "light", "dark"], raw.mode, "both"),
+    targets: sanitizeWallpaperTargets(raw.targets),
   };
 }
 
@@ -457,7 +467,17 @@ export function applyPrefs(p: UiPrefs) {
   }
 
   if (wallpaper) {
+    const targets = wallpaper.config.targets?.length
+      ? wallpaper.config.targets
+      : WALLPAPER_TARGETS;
     root.setAttribute("data-wallpaper", "");
+    root.setAttribute("data-wallpaper-targets", targets.join(" "));
+    // Windows 整窗底层无法避开未选中的窗格（会从半透明面板里透出来）：
+    // 只铺部分区域时改用各窗格自己的 fixed 底图，让底层让位给窗口材质。
+    root.toggleAttribute(
+      "data-wallpaper-partial",
+      targets.length < WALLPAPER_TARGETS.length,
+    );
     if (appliedWallpaperImage !== wallpaper.image) {
       root.style.setProperty("--wallpaper-image", `url("${wallpaper.image}")`);
       appliedWallpaperImage = wallpaper.image;
@@ -480,6 +500,8 @@ export function applyPrefs(p: UiPrefs) {
     );
   } else {
     root.removeAttribute("data-wallpaper");
+    root.removeAttribute("data-wallpaper-targets");
+    root.removeAttribute("data-wallpaper-partial");
     if (appliedWallpaperImage !== null) {
       root.style.removeProperty("--wallpaper-image");
       appliedWallpaperImage = null;

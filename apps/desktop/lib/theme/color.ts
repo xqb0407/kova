@@ -101,6 +101,26 @@ export function adaptAccent(hex: string, mode: "light" | "dark"): string | null 
   return rgbToHex(hslToRgb({ ...hsl, l }));
 }
 
+function relativeLuminance(rgb: Rgb): number {
+  const lin = (c: number) => {
+    const v = c / 255;
+    return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * lin(rgb.r) + 0.7152 * lin(rgb.g) + 0.0722 * lin(rgb.b);
+}
+
+/** 两色 WCAG 对比度；任一非法 hex 返回 1（视为不可辨） */
+export function contrastRatio(a: string, b: string): number {
+  const ra = hexToRgb(a);
+  const rb = hexToRgb(b);
+  if (!ra || !rb) return 1;
+  const l1 = relativeLuminance(ra);
+  const l2 = relativeLuminance(rb);
+  const hi = Math.max(l1, l2);
+  const lo = Math.min(l1, l2);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
 /**
  * 色块上用什么文字色可读（W3C 相对亮度，深浅二值）。
  * 阈值取黑白对比相等的交点 L≈0.179：高于它黑字对比更高，低于它白字更高。
@@ -109,11 +129,17 @@ export function adaptAccent(hex: string, mode: "light" | "dark"): string | null 
 export function readableTextOn(hex: string): string {
   const rgb = hexToRgb(hex);
   if (!rgb) return "#000";
-  const lin = (c: number) => {
-    const v = c / 255;
-    return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
-  };
-  const luminance =
-    0.2126 * lin(rgb.r) + 0.7152 * lin(rgb.g) + 0.0722 * lin(rgb.b);
-  return luminance > 0.179 ? "#111" : "#fff";
+  return relativeLuminance(rgb) > 0.179 ? "#111" : "#fff";
+}
+
+/**
+ * 强调色（按钮/选中态底色）上的文字色：优先「反色」——直接用当前模式的
+ * 背景色（浅色≈白，深色≈墨黑），与命名强调色预设的浅/深两档一致。
+ * 只有当强调色太浅、反色对比不足 2.5:1（例如自定义亮黄）时，才回落到
+ * 黑白二选一，避免白字压在亮色上完全读不出来。
+ */
+export function accentTextOn(primary: string, background: string): string {
+  return contrastRatio(primary, background) >= 2.5
+    ? background
+    : readableTextOn(primary);
 }

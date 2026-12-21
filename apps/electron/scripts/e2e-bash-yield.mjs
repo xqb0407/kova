@@ -468,19 +468,34 @@ async function run() {
       "BASH_YIELD_ACK: 自动转后台并停止成功",
       60_000,
     );
-    // 15s 后转后台期间：header 徽标 + 快速查看浮层必须能看到运行中的命令
+    // 15s 后转后台期间：输入框上方的「后台」胶囊必须能看到运行中的命令
+    // （2026-12 胶囊化：原 header 徽标 + 快速查看后台分区迁到胶囊，aria 口径不变；
+    //  后台命令分组在右侧二级面板：打开胶囊默认就展开运行中的分组 → 断言命令行）
     const bgUiVisible = (async () => {
+      const pill = page.locator('[aria-label="1 个后台任务运行中"]').first();
+      await pill.waitFor({ timeout: 30_000 });
+      await pill.click();
+      // 默认只显示一级分组；点击「后台命令」后右侧二级面板才展开
+      const bgMenu = page.locator('[data-slot="popover-content"][data-capsule-menu="1"]');
+      await bgMenu.getByRole("button", { name: /后台命令/ }).first().click();
       await page
-        .locator('[aria-label="1 个后台任务运行中"]')
-        .first()
-        .waitFor({ timeout: 30_000 });
-      await page.getByRole("button", { name: "快速查看" }).first().click();
+        .locator('[data-slot="popover-content"][data-capsule-sub="commands"]')
+        .waitFor({ timeout: 6_000 });
       await page
         .getByText("echo yield-start; sleep 30; echo yield-done", { exact: false })
         .first()
         .waitFor({ timeout: 6_000 });
-      await shot(page, "bg-task-in-quick-view");
-      await page.getByRole("button", { name: "快速查看" }).first().click();
+      // 运行中的命令行必须带显式「停止」按钮（手动停止能力，2026-12 胶囊化后回归）
+      const stopCmdBtn = page
+        .locator('[data-slot="popover-content"][data-capsule-sub="commands"]')
+        .getByRole("button", { name: /停止后台任务/ })
+        .first();
+      await stopCmdBtn.waitFor({ timeout: 6_000 });
+      assert((await stopCmdBtn.innerText()).includes("停止"), "stop button should show text 停止");
+      await shot(page, "bg-task-in-capsule");
+      await page.keyboard.press("Escape");
+      await sleep(150);
+      await page.keyboard.press("Escape");
     })();
     await Promise.all([ackWait, bgUiVisible]);
     const longElapsed = Date.now() - longStartedAt;

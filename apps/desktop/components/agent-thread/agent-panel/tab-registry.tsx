@@ -11,7 +11,6 @@ import {
   GitBranchIcon,
   GlobeIcon,
   ImageIcon,
-  ListTodoIcon,
   Loader2Icon,
   LayoutPanelTopIcon,
   MessageCircleIcon,
@@ -45,7 +44,6 @@ import { isDesktop } from "@/lib/desktop-env";
 import { useT, type TFunc } from "@/lib/i18n";
 import type { PanelTab, PanelTabType } from "@/lib/panels/panel-tabs";
 import { ActivityView } from "./activity-view";
-import { PlanSection } from "./plan-section";
 import { FilesSection } from "./files-section";
 import { GitReview } from "./git-files";
 import { GitView } from "./git-view";
@@ -71,7 +69,6 @@ import { blobUrlFor } from "@/lib/pi/image-blob-url";
  */
 export const PANEL_TAB_TYPES: readonly PanelTabType[] = [
   "activity",
-  "plan",
   "review",
   "artifacts",
   "explorer",
@@ -181,13 +178,6 @@ export const TAB_META: Record<
     description: "计划、文件变更与终端的汇总动态",
     icon: ActivityIcon,
   },
-  plan: {
-    label: "计划",
-    labelKey: "chat.agentPanel.plan.label",
-    description: "agent 任务清单与进度",
-    descriptionKey: "chat.agentPanel.plan.description",
-    icon: ListTodoIcon,
-  },
   review: {
     label: "审查",
     description: "文件变更与行级 diff",
@@ -287,21 +277,6 @@ export function tabTitle(tab: PanelTab, t: TFunc): string {
   }
   return tab.title ?? tabLabel(tab.type, t);
 }
-
-const PlanTab: FC = () => {
-  const t = useT();
-  const threadId = useAuiState((s) => s.threads.mainThreadId);
-  const snap = useThreadTodos(threadId ?? undefined);
-  // 清单没有墓碑态了（TodoWrite 全量替换）：非空即有计划
-  const hasPlan = snap.tasks.length > 0;
-  if (!hasPlan)
-    return <TabEmpty icon={ListTodoIcon} text={t("chat.agentPanel.plan.empty")} />;
-  return (
-    <div className="h-full overflow-y-auto p-3">
-      <PlanSection />
-    </div>
-  );
-};
 
 const ReviewTab: FC<{ tab: PanelTab }> = ({ tab }) => {
   // 数据源切换(git 集成 M1):workspace 是 git 仓库 → 真 `git diff HEAD`
@@ -467,8 +442,6 @@ export const TabContentView: FC<{ tab: PanelTab }> = ({ tab }) => {
     case "activity":
       // bash 工具行定位进活动页的终端小节（展开+滚动到位）
       return <ActivityView focusToolCallId={tab.focus} />;
-    case "plan":
-      return <PlanTab />;
     case "review":
       return <ReviewTab tab={tab} />;
     case "artifacts":

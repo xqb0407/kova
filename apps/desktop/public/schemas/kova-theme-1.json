@@ -150,6 +150,12 @@
               "enum": ["both", "light", "dark"],
               "description": "生效的明暗模式。"
             },
+            "targets": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": { "enum": ["chat", "sidebar", "pages"] },
+              "description": "壁纸铺设区域：chat=会话页，sidebar=侧边栏（Windows 含标题栏），pages=其他页面；省略=全部。"
+            },
             "image": {
               "oneOf": [{ "type": "null" }, { "$ref": "#/definitions/dataImage" }],
               "description": "裁剪后的壁纸图（png/jpeg/webp dataURL，≤8MB）；只随导出携带，省略 = 不带图。"
