@@ -57,6 +57,11 @@ Release process: [docs/versioning.md](docs/versioning.md).
 - Fixed dragging in-page icons such as subagent/team avatars wrongly triggering
   the full-window file upload overlay (in-page drags are distinguished from
   external file drops, and avatars no longer start native drags)
+- The background capsule above the composer now shows only the first-level
+  groups by default; clicking a group opens its secondary panel
+- Checkpoint card per-file Open is now a split button: the main button opens the
+  file in the right panel while the chevron opens the menu (Open with / Copy
+  relative path)
 
 ## [1.3.8] - 2026-12-19
 

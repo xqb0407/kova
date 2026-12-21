@@ -22,6 +22,7 @@ import {
   Undo2Icon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { ButtonGroup } from "@/components/ui/button-group";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -136,8 +137,9 @@ function loadCheckpointDiff(cp: CheckpointEntry): Promise<GitDiffResult | null> 
   }).catch(() => null);
 }
 
-/** 逐文件「打开」下拉菜单：在面板打开 + 二级「打开方式」子菜单（文件管理器
- *  与已安装编辑器）。入口收在行内一个「打开 ⌄」按钮上。 */
+/** 逐文件「打开」分段按钮：主按钮直接在右侧面板打开；下箭头单独弹出菜单
+ *  （打开方式子菜单 + 复制相对路径）。形态与顶栏终端动作、打开方式按钮同构
+ *  （ButtonGroup + outline 按钮）。 */
 const CheckpointOpenMenu: FC<{
   cwd: string;
   rel: string;
@@ -152,48 +154,56 @@ const CheckpointOpenMenu: FC<{
     }
   };
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger
-        render={
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            className="border-border/60 bg-background hover:bg-muted/60 h-7 gap-1.5 rounded-lg border px-3 text-ui"
-          />
-        }
+    <ButtonGroup orientation="horizontal" className="h-7 shrink-0">
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        className="border-border/60 bg-background hover:bg-muted/60 h-7 gap-1.5 border px-3 text-ui"
+        onClick={onOpenPanel}
+        title="在面板中打开"
       >
         <SquareArrowOutUpRightIcon className="size-4" />
         打开
-        <ChevronDownIcon className="size-4" />
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" sideOffset={4} className="w-72">
-        <DropdownMenuItem onClick={onOpenPanel}>
-          <SquareArrowOutUpRightIcon className="size-4" />
-          在面板中打开
-        </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        {/* 二级菜单：打开方式（文件管理器 + 已安装编辑器），避免一级菜单
-            被编辑器列表撑成一长条 */}
-        <DropdownMenuSub>
-          <DropdownMenuSubTrigger>
-            <FolderOpenIcon className="size-4" />
-            打开方式
-          </DropdownMenuSubTrigger>
-          <DropdownMenuSubContent className="w-72">
-            <OpenWithMenuItems
-              target={{ cwd, path: rel, pathKind: "file" }}
-              variant="dropdown"
+      </Button>
+      <DropdownMenu>
+        <DropdownMenuTrigger
+          render={
+            <Button
+              type="button"
+              size="icon-sm"
+              variant="outline"
+              className="border-border/60 bg-background hover:bg-muted/60 h-7 w-7 px-0 text-ui"
+              aria-label="更多打开方式"
+              title="更多打开方式"
             />
-          </DropdownMenuSubContent>
-        </DropdownMenuSub>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem onClick={() => void copyRelativePath()}>
-          <CopyIcon className="size-4" />
-          复制相对路径
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
+          }
+        >
+          <ChevronDownIcon className="text-muted-foreground size-3.5" />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" sideOffset={4} className="w-72">
+          {/* 二级菜单：打开方式（文件管理器 + 已安装编辑器），避免一级菜单
+              被编辑器列表撑成一长条 */}
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger>
+              <FolderOpenIcon className="size-4" />
+              打开方式
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent className="w-72">
+              <OpenWithMenuItems
+                target={{ cwd, path: rel, pathKind: "file" }}
+                variant="dropdown"
+              />
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onClick={() => void copyRelativePath()}>
+            <CopyIcon className="size-4" />
+            复制相对路径
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </ButtonGroup>
   );
 };
 

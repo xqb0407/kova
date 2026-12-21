@@ -475,7 +475,9 @@ async function run() {
       const pill = page.locator('[aria-label="1 个后台任务运行中"]').first();
       await pill.waitFor({ timeout: 30_000 });
       await pill.click();
-      // 打开胶囊即默认展开运行中的分组（后台命令）→ 右侧二级面板直接可见
+      // 默认只显示一级分组；点击「后台命令」后右侧二级面板才展开
+      const bgMenu = page.locator('[data-slot="popover-content"][data-capsule-menu="1"]');
+      await bgMenu.getByRole("button", { name: /后台命令/ }).first().click();
       await page
         .locator('[data-slot="popover-content"][data-capsule-sub="commands"]')
         .waitFor({ timeout: 6_000 });
