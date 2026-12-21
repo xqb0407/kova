@@ -142,7 +142,7 @@ ACP 模式没有 Electron 宿主，**强制走本地 SQLite**。即使设置了
 | 工具 | ACP 模式 |
 |---|---|
 | `bash` / `task_output` / `task_stop` | ✅ 本地执行（超时转后台、进程树 kill） |
-| `read` / `write` / `edit` | ✅ 本地执行（按当前磁盘内容匹配、JSON guard） |
+| `read` / `write` / `edit` | ✅ 本地执行（read-state 校验、JSON guard） |
 | `glob` / `grep` | ✅ sidecar 原生 |
 | `WebFetch` / `WebSearch` | ✅ 本地 fetch |
 | `mcp` 网关 | ✅ 走 `~/.kova/mcp.json` / 工作区 `.mcp.json` |

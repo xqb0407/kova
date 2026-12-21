@@ -26,7 +26,7 @@ export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
           "worktree 删除后侧栏不再残留以 worktree 目录命名的空项目卡（迁移跳过 + 启动清扫 + 删除时同步清理）",
           "纯浏览器（Next dev / dev-preview）`pi_request` 不再等 15 秒超时，改为立即返回明确错误",
           "`lib/i18n.tsx` 覆盖 `lib/i18n/index.ts` 导致全项目 typecheck / 测试挂起——移到 `locale-provider.tsx` 并更新引用",
-          "编辑已有文件不再强制先 `read`：`bash` 查看后可直接 `edit`，未读也可覆盖写；`edit` 按当前磁盘内容匹配，内容对不上时提示重读，`read` 的 Wasted call 去重保留",
+          "编辑/写入已有文件恢复 read-state 校验：需先通过 `read` 或保守识别的单文件 Bash 读命令（`cat`/`head`/`tail`/`sed -n`/`grep`，成功后自动回填）了解文件，文件变更后要求重读；截断读/局部读不会误作为完整已读",
           "修复编辑/写入后重读同一文件误报 Wasted call：仅完整且未截断的 `read` 记录参与去重，局部读/截断读与写入后的重读正常返回正文",
           "链路追踪在轮次进行中即可看到开放轮与工具 span，无需等本轮结束；面板空态区分读取失败、运行中与真正无轨迹"
         ]
@@ -980,7 +980,7 @@ export const CHANGELOG_ENTRIES_EN: readonly ChangelogEntry[] = [
           "Sidebar no longer shows empty project cards named after deleted worktree directories (migration skip + startup sweep + removal-time cleanup)",
           "Pure browser (Next dev / dev-preview) `pi_request` no longer waits 15 s for a timeout; it fails immediately with a clear error",
           "`lib/i18n.tsx` shadowing `lib/i18n/index.ts` caused project-wide typecheck / test hangs — moved to `locale-provider.tsx` and updated refs",
-          "Editing an existing file no longer requires a prior `read`: after inspecting with `bash` you can `edit` directly, and `write` can overwrite an unread file; `edit` matches the current file on disk and tells you to re-read on a mismatch, while `read` keeps its Wasted call dedupe",
+          "Editing/writing an existing file requires a current read state again: inspect it via `read` or a conservatively recognized single-file Bash read (`cat`/`head`/`tail`/`sed -n`/`grep`, auto-backfilled on success); if the file changed since, read it again; truncated or partial reads do not count as a complete read",
           "Fixed re-reading the same file after edit/write wrongly returning a Wasted call: only complete, untruncated `read` views are deduplicated; partial or truncated reads and reads after writes return content normally",
           "Trace panel now shows the open turn and tool spans while a turn is still running instead of waiting for the turn to finish, and its empty state distinguishes load failures, an in-flight run, and no runs yet"
         ]

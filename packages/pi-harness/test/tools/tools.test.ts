@@ -244,12 +244,12 @@ describe("工具描述（引导模型用专用文件工具）", () => {
   test("read：明确用 read + offset/limit 代替 cat/head/tail/sed -n", () => {
     expect(READ_TOOL_DESCRIPTION).toContain("instead of cat/head/tail/sed -n");
     expect(READ_TOOL_DESCRIPTION).toContain("offset/limit");
-    expect(READ_TOOL_DESCRIPTION).not.toContain("read state");
+    expect(READ_TOOL_DESCRIPTION).toContain("read state");
   });
 
-  test("write：说明输出预算分段，不再声称宿主超时", () => {
+  test("write：说明 read-state 与输出预算分段，不再声称宿主超时", () => {
     expect(WRITE_TOOL_DESCRIPTION).not.toContain("times out");
-    expect(WRITE_TOOL_DESCRIPTION).not.toContain("read state");
+    expect(WRITE_TOOL_DESCRIPTION).toContain("needs a current read state");
     expect(WRITE_TOOL_DESCRIPTION).toContain("write it in parts");
     expect(WRITE_TOOL_DESCRIPTION).toContain("response budget");
   });
@@ -262,14 +262,14 @@ describe("工具描述（引导模型用专用文件工具）", () => {
     const editDescription = tools.find((t) => t.name === "edit")?.description ?? "";
     expect(editDescription).toContain("falls back through tolerant strategies");
     expect(editDescription).toContain("reports which strategy matched");
-    expect(editDescription).not.toContain("read state");
+    expect(editDescription).toContain("needs a current read state before editing");
     const grepDescription = tools.find((t) => t.name === "grep")?.description ?? "";
-    expect(grepDescription).not.toContain("do not count as reading");
+    expect(grepDescription).toContain("do not count as reading a file");
   });
 
-  test("系统提示词要求先读再改，但不承诺 read-state 机械约束", () => {
-    expect(SYSTEM_PROMPT_CORE).toContain("Read the relevant code before making changes.");
-    expect(SYSTEM_PROMPT_CORE).not.toContain("read state");
+  test("系统提示词要求编辑已有文件前先 read，并提醒文件变更后重读", () => {
+    expect(SYSTEM_PROMPT_CORE).toContain("Before editing an existing file, read it first");
+    expect(SYSTEM_PROMPT_CORE).toContain("if the file changed since you read it, read it again");
   });
 
   test("系统提示词点名编码风格：贴住周边代码的密度/命名/习语", () => {

@@ -43,10 +43,11 @@ Release process: [docs/versioning.md](docs/versioning.md).
   for a timeout; it fails immediately with a clear error
 - `lib/i18n.tsx` shadowing `lib/i18n/index.ts` caused project-wide
   typecheck / test hangs — moved to `locale-provider.tsx` and updated refs
-- Editing an existing file no longer requires a prior `read`: after inspecting
-  with `bash` you can `edit` directly, and `write` can overwrite an unread
-  file; `edit` matches the current file on disk and tells you to re-read on a
-  mismatch, while `read` keeps its Wasted call dedupe
+- Editing/writing an existing file requires a current read state again: inspect
+  it via `read` or a conservatively recognized single-file Bash read
+  (`cat`/`head`/`tail`/`sed -n`/`grep`, auto-backfilled on success); if the
+  file changed since, read it again; truncated or partial reads do not count
+  as a complete read
 - Fixed re-reading the same file after edit/write wrongly returning a Wasted
   call: only complete, untruncated `read` views are deduplicated; partial or
   truncated reads and reads after writes return content normally

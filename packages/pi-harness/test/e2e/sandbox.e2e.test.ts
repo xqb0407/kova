@@ -221,27 +221,28 @@ describe("sandbox e2e: sidecar tools → host handleTool", () => {
     ).rejects.toThrow(/read denied/);
   });
 
-  test("read 工作区文件成功；外部修改后 edit 按当前磁盘内容匹配", async () => {
+  test("read 工作区文件成功；外部修改后 edit 要求重读，重读后可改", async () => {
     const { cwd } = fixture();
     const tools = build(cwd);
     const read = toolOf(tools, "read");
     const target = join(cwd, "e2e-read.txt");
     writeFileSync(target, "v1");
     await read.execute("t6", { file_path: target });
-    // 外部修改后不重读：用当前内容匹配的 edit 成功（编辑匹配最新磁盘内容）
+    // 外部修改后 stale 守卫拒绝，要求重读
     writeFileSync(target, "v2");
     const edit = toolOf(tools, "edit");
-    const res = await edit.execute("t7", {
+    await expect(
+      edit.execute("t7", { file_path: target, old_string: "v2", new_string: "v3" }),
+    ).rejects.toThrow(/changed since you last read/);
+    // 重读后用当前内容 edit 成功
+    await read.execute("t8", { file_path: target });
+    const res = await edit.execute("t9", {
       file_path: target,
       old_string: "v2",
       new_string: "v3",
     });
     expect((res as { content: { text: string }[] }).content[0].text).toContain("Replaced 1 occurrence");
     expect(readFileSync(target, "utf8")).toBe("v3");
-    // 用旧内容匹配则得到重读指引
-    await expect(
-      edit.execute("t8", { file_path: target, old_string: "v1", new_string: "x" }),
-    ).rejects.toThrow(/Re-read the file with read/);
   });
 
   test("tier=off 时同一调用放行到工作区外（沙箱关闭 = 旧行为）", async () => {

@@ -10,7 +10,7 @@
 | 命令路由/事件广播 | lib.rs + panic_guard | `main/ipc.ts` + `registry.ts` | 未知命令错误串同形：`command X not found` |
 | KV 存储/建表/回填 | store.rs + data.rs | `store.ts` + `data.ts` + `db.ts` | SQLite 用 `node:sqlite`（Electron 44 内建 Node 24）；`better-sqlite3` 为回退驱动 |
 | host_query 31 种 kind | data.rs | `data.ts` | sessions/credentials/secrets/custom_providers/models/usage/kv 全量 |
-| 工具执行 | tool_exec.rs | `tool-exec.ts` | bash（进程组整树杀、16KB 截断、cancel/timeout 文案）、read/write/edit（按当前磁盘内容匹配、read 去重、JSON 守门）、http、screenshot（macOS screencapture+sips 阶梯）、后台任务（owner 归属校验） |
+| 工具执行 | tool_exec.rs | `tool-exec.ts` | bash（进程组整树杀、16KB 截断、cancel/timeout 文案）、read/write/edit（read-state 校验、read 去重、JSON 守门）、http、screenshot（macOS screencapture+sips 阶梯）、后台任务（owner 归属校验） |
 | 密钥注入/脱敏 | secret_env.rs + secret.rs | `secret-env.ts` + `secret.ts` | 明文直通 + `enc:v1:` 判缺失；`[REDACTED:NAME]` + base64 变体 |
 | pi-agent 桥 | pi_agent.rs | `pi-agent.ts` | NDJSON、host_cancel/host_query、id 配对、20ms/64 行合帧、stderr 脱敏、shutdown 6s 宽限 |
 | 文件树/我的文件/附件 | fs.rs | `fs-cmds.ts` | 双可信根（workspace / task-workspace 子树）、`..`/符号链接逃逸防护、错误码字符串一致（`bad-path`、`too-large`…） |
