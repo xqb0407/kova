@@ -128,23 +128,15 @@ function WallpaperPreview({
       )}
       style={{ width: PREVIEW_WIDTH, height }}
     >
-      {/* 壁纸关闭/低强度时透出的窗格底色：侧栏和主区用主题回落色，与真实界面一致 */}
+      {/* 壁纸关闭/低强度时透出的窗格底色：与真实界面一致（侧栏 surface / 主区 background） */}
       <div className="absolute inset-0 flex">
         <div
           className="w-[24%]"
-          style={{
-            backgroundColor:
-              active && !sidebarOn
-                ? "var(--surface-strong)"
-                : "var(--surface)",
-          }}
+          style={{ backgroundColor: "var(--surface)" }}
         />
         <div
           className="flex-1"
-          style={{
-            backgroundColor:
-              active && !mainOn ? "var(--surface-soft)" : "var(--background)",
-          }}
+          style={{ backgroundColor: "var(--background)" }}
         />
       </div>
       {active && image ? (
