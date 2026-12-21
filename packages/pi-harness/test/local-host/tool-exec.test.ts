@@ -43,12 +43,54 @@ describe("local-host read/write/edit", () => {
     expect(readFileSync(join(dir, "a.txt"), "utf8")).toBe("two");
   });
 
-  test("外部创建的已存在文件未 read 就 write 被拒绝", async () => {
+  test("外部创建的已存在文件未 read 也可直接覆盖写", async () => {
     const dir = tempDir();
     writeFileSync(join(dir, "b.txt"), "outside");
-    await expect(call("write", dir, { file_path: "b.txt", content: "next" })).rejects.toThrow(
-      /read it first/,
-    );
+    const result = await call("write", dir, { file_path: "b.txt", content: "next" });
+    expect(result.output).toContain("Wrote 4 bytes");
+    expect(readFileSync(join(dir, "b.txt"), "utf8")).toBe("next");
+  });
+
+  test("未 read 也可直接 edit 已存在文件（单条 + 批量，按当前磁盘内容匹配）", async () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, "unread.txt"), "hello world");
+    const single = await call("edit", dir, {
+      file_path: "unread.txt",
+      edits: [{ oldText: "hello", newText: "hi" }],
+    });
+    expect(single.output).toContain("Replaced 1 occurrence");
+    expect(readFileSync(join(dir, "unread.txt"), "utf8")).toBe("hi world");
+
+    writeFileSync(join(dir, "batch-unread.txt"), "alpha\nbeta\ngamma\n");
+    const batch = await call("edit", dir, {
+      file_path: "batch-unread.txt",
+      edits: [
+        { oldText: "alpha", newText: "ALPHA" },
+        { oldText: "gamma", newText: "GAMMA" },
+      ],
+    });
+    expect(batch.output).toContain("Successfully replaced 2 block(s)");
+    expect(readFileSync(join(dir, "batch-unread.txt"), "utf8")).toBe("ALPHA\nbeta\nGAMMA\n");
+  });
+
+  test("read 后文件被外部改动：当前内容可 edit，旧内容得到重读指引", async () => {
+    const dir = tempDir();
+    const file = join(dir, "stale-edit.txt");
+    writeFileSync(file, "old line\n");
+    await call("read", dir, { file_path: "stale-edit.txt" });
+    writeFileSync(file, "new line\n");
+    await expect(
+      call("edit", dir, {
+        file_path: "stale-edit.txt",
+        edits: [{ oldText: "old line", newText: "x" }],
+      }),
+    ).rejects.toThrow(/Re-read the file with read/);
+    const result = await call("edit", dir, {
+      file_path: "stale-edit.txt",
+      edits: [{ oldText: "new line", newText: "edited" }],
+    });
+    expect(result.output).toContain("Replaced 1 occurrence");
+    expect(readFileSync(file, "utf8")).toBe("edited\n");
   });
 
   test("read 后 write 成功；重复全文 read 返回 wasted call", async () => {
@@ -60,6 +102,35 @@ describe("local-host read/write/edit", () => {
     expect(again.output).toContain("Wasted call");
     const write = await call("write", dir, { file_path: "c.txt", content: "changed" });
     expect(write.output).toContain("Wrote 7 bytes");
+  });
+
+  test("路径写法不同仍共享 read-state：相对 read + 带 .. 的绝对 read 命中 Wasted call", async () => {
+    const dir = tempDir();
+    mkdirSync(join(dir, "sub"));
+    writeFileSync(join(dir, "c-alt.txt"), "same content");
+    await call("read", dir, { file_path: "c-alt.txt" });
+    const alt = `${join(dir, "sub")}/../c-alt.txt`;
+    const result = await call("read", dir, { file_path: alt });
+    expect(result.output).toContain("Wasted call");
+  });
+
+  test("symlink 别名与真实路径共享 read-state（Wasted call）", async () => {
+    if (process.platform === "win32") return;
+    const dir = tempDir();
+    writeFileSync(join(dir, "real.txt"), "same content");
+    symlinkSync("real.txt", join(dir, "alias.txt"));
+    await call("read", dir, { file_path: "real.txt" });
+    const result = await call("read", dir, { file_path: "alias.txt" });
+    expect(result.output).toContain("Wasted call");
+  });
+
+  test("read 返回被截断时仍记录整档 read-state：再次全文 read 命中 Wasted call", async () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, "e-trunc.txt"), "x".repeat(100_000));
+    const read = await call("read", dir, { file_path: "e-trunc.txt" });
+    expect(read.output).toContain("truncated");
+    const again = await call("read", dir, { file_path: "e-trunc.txt" });
+    expect(again.output).toContain("Wasted call");
   });
 
   test("edit 精确替换且 replace_all 生效", async () => {
@@ -395,30 +466,28 @@ describe("local-host read-state LRU 驱逐", () => {
         await call("write", dir, { file_path: "hot.txt", content: `v${i + 2}` });
         await call("write", dir, { file_path: `spill-${i}.txt`, content: `spill ${i}` });
       }
-      const result = (await call("write", dir, { file_path: "hot.txt", content: "final" })) as {
-        output: string;
-      };
-      expect(result.output).toContain("Wrote 5 bytes");
+      const hot = await call("read", dir, { file_path: "hot.txt" });
+      expect(hot.output).toContain("Wasted call");
+      const evicted = await call("read", dir, { file_path: "fill-0.txt" });
+      expect(evicted.output).toContain("1\tfill 0");
+      expect(evicted.output).not.toContain("Wasted call");
     } finally {
       setReadStateCapForTests(4096);
     }
   });
 
-  test("未被刷新的旧文件先被驱逐：写入时要求重读", async () => {
+  test("未被刷新的旧文件被驱逐后：再次 read 返回正文而非 Wasted call", async () => {
     setReadStateCapForTests(4);
     try {
       const dir = tempDir();
-      await call("write", dir, { file_path: "stale.txt", content: "old" });
+      writeFileSync(join(dir, "stale.txt"), "old");
+      await call("read", dir, { file_path: "stale.txt" });
       for (let i = 0; i < 4; i += 1) {
         await call("write", dir, { file_path: `later-${i}.txt`, content: `later ${i}` });
       }
-      let message = "";
-      try {
-        await call("write", dir, { file_path: "stale.txt", content: "new" });
-      } catch (err) {
-        message = err instanceof Error ? err.message : String(err);
-      }
-      expect(message).toContain("read it first, then retry");
+      const result = await call("read", dir, { file_path: "stale.txt" });
+      expect(result.output).toContain("1\told");
+      expect(result.output).not.toContain("Wasted call");
     } finally {
       setReadStateCapForTests(4096);
     }

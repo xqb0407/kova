@@ -35,6 +35,9 @@
   改为立即返回明确错误
 - `lib/i18n.tsx` 覆盖 `lib/i18n/index.ts` 导致全项目 typecheck / 测试挂起
   ——移到 `locale-provider.tsx` 并更新引用
+- 编辑已有文件不再强制先 `read`：`bash` 查看后可直接 `edit`，未读也可覆盖写；
+  `edit` 按当前磁盘内容匹配，内容对不上时提示重读，`read` 的 Wasted call
+  去重保留
 
 ## [1.3.8] - 2026-12-19
 

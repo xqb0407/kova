@@ -26,7 +26,7 @@ function writeCall(id: string, dir: string, file: string, content: string) {
   }) as Promise<{ output: string }>;
 }
 
-describe("tool-exec write/read 的读前写约束", () => {
+describe("tool-exec write/read/edit 行为", () => {
   test("新文件 40KB 一次写入成功（宿主没有 16KB 输入上限）", async () => {
     const dir = tempDir();
     const content = "x".repeat(40_000);
@@ -35,7 +35,7 @@ describe("tool-exec write/read 的读前写约束", () => {
     expect(readFileSync(join(dir, "big.txt"), "utf8")).toBe(content);
   });
 
-  test("write 成功后记录 read-state：不重新 read 也能再次 write", async () => {
+  test("write 后再次覆盖写成功", async () => {
     const dir = tempDir();
     await writeCall("w1", dir, "a.txt", "first");
     const result = await writeCall("w2", dir, "a.txt", "second");
@@ -43,16 +43,68 @@ describe("tool-exec write/read 的读前写约束", () => {
     expect(readFileSync(join(dir, "a.txt"), "utf8")).toBe("second");
   });
 
-  test("外部创建的已存在文件未 read 就被拒绝", async () => {
+  test("外部创建的已存在文件未 read 也可直接覆盖写", async () => {
     const dir = tempDir();
     writeFileSync(join(dir, "b.txt"), "outside");
-    let message = "";
+    const result = await writeCall("w1", dir, "b.txt", "next");
+    expect(result.output).toContain("Wrote 4 bytes");
+    expect(readFileSync(join(dir, "b.txt"), "utf8")).toBe("next");
+  });
+
+  test("未 read 也可直接 edit 已存在文件（按当前磁盘内容匹配）", async () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, "unread.txt"), "hello world");
+    const result = (await handleTool("e1", {
+      name: "edit",
+      cwd: dir,
+      params: { file_path: "unread.txt", edits: [{ oldText: "hello", newText: "hi" }] },
+    })) as { output: string };
+    expect(result.output).toContain("Replaced 1 occurrence");
+    expect(readFileSync(join(dir, "unread.txt"), "utf8")).toBe("hi world");
+  });
+
+  test("未 read 也可批量 edit 已存在文件", async () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, "batch-unread.txt"), "alpha\nbeta\ngamma\n");
+    const result = (await handleTool("e1", {
+      name: "edit",
+      cwd: dir,
+      params: {
+        file_path: "batch-unread.txt",
+        edits: [
+          { oldText: "alpha", newText: "ALPHA" },
+          { oldText: "gamma", newText: "GAMMA" },
+        ],
+      },
+    })) as { output: string };
+    expect(result.output).toContain("Successfully replaced 2 block(s)");
+    expect(readFileSync(join(dir, "batch-unread.txt"), "utf8")).toBe("ALPHA\nbeta\nGAMMA\n");
+  });
+
+  test("read 后文件被外部改动：当前内容可 edit，旧内容得到重读指引", async () => {
+    const dir = tempDir();
+    const file = join(dir, "stale-edit.txt");
+    writeFileSync(file, "old line\n");
+    await handleTool("r1", { name: "read", cwd: dir, params: { file_path: "stale-edit.txt" } });
+    writeFileSync(file, "new line\n");
+    let staleMessage = "";
     try {
-      await writeCall("w1", dir, "b.txt", "next");
+      await handleTool("e1", {
+        name: "edit",
+        cwd: dir,
+        params: { file_path: "stale-edit.txt", edits: [{ oldText: "old line", newText: "x" }] },
+      });
     } catch (err) {
-      message = err instanceof Error ? err.message : String(err);
+      staleMessage = err instanceof Error ? err.message : String(err);
     }
-    expect(message).toContain("read it first");
+    expect(staleMessage).toContain("Re-read the file with read");
+    const result = (await handleTool("e2", {
+      name: "edit",
+      cwd: dir,
+      params: { file_path: "stale-edit.txt", edits: [{ oldText: "new line", newText: "edited" }] },
+    })) as { output: string };
+    expect(result.output).toContain("Replaced 1 occurrence");
+    expect(readFileSync(file, "utf8")).toBe("edited\n");
   });
 
   test("read 之后写入成功", async () => {
@@ -61,6 +113,34 @@ describe("tool-exec write/read 的读前写约束", () => {
     await handleTool("r1", { name: "read", cwd: dir, params: { file_path: "c.txt" } });
     const result = await writeCall("w1", dir, "c.txt", "next");
     expect(result.output).toContain("Wrote 4 bytes");
+  });
+
+  test("路径写法不同仍共享 read-state：相对 read + 带 .. 的绝对 read 命中 Wasted call", async () => {
+    const dir = tempDir();
+    mkdirSync(join(dir, "sub"));
+    writeFileSync(join(dir, "c-alt.txt"), "same content");
+    await handleTool("r1", { name: "read", cwd: dir, params: { file_path: "c-alt.txt" } });
+    const alt = `${join(dir, "sub")}/../c-alt.txt`;
+    const result = (await handleTool("r2", {
+      name: "read",
+      cwd: dir,
+      params: { file_path: alt },
+    })) as { output: string };
+    expect(result.output).toContain("Wasted call");
+  });
+
+  test("symlink 别名与真实路径共享 read-state（Wasted call）", async () => {
+    if (process.platform === "win32") return;
+    const dir = tempDir();
+    writeFileSync(join(dir, "real.txt"), "same content");
+    symlinkSync("real.txt", join(dir, "alias.txt"));
+    await handleTool("r1", { name: "read", cwd: dir, params: { file_path: "real.txt" } });
+    const result = (await handleTool("r2", {
+      name: "read",
+      cwd: dir,
+      params: { file_path: "alias.txt" },
+    })) as { output: string };
+    expect(result.output).toContain("Wasted call");
   });
 
   test("overwrite + append 分段写入成功", async () => {
@@ -84,8 +164,12 @@ describe("tool-exec write/read 的读前写约束", () => {
       params: { file_path: "e.txt" },
     })) as { output: string };
     expect(read.output).toContain("truncated");
-    const result = await writeCall("w1", dir, "e.txt", "next");
-    expect(result.output).toContain("Wrote 4 bytes");
+    const again = (await handleTool("r2", {
+      name: "read",
+      cwd: dir,
+      params: { file_path: "e.txt" },
+    })) as { output: string };
+    expect(again.output).toContain("Wasted call");
   });
 });
 
@@ -165,54 +249,42 @@ describe("tool-exec read-state LRU 驱逐", () => {
     try {
       const dir = tempDir();
       // 热点文件先登记（此时是 order 里最老的条目）
-      await handleTool("h1", {
-        name: "write",
-        cwd: dir,
-        params: { file_path: "hot.txt", content: "v1" },
-      });
+      await writeCall("w-hot-0", dir, "hot.txt", "v1");
       // 7 个填充文件占满容量（热点 + 7 = 8）
       for (let i = 0; i < 7; i += 1) {
-        await handleTool(`f${i}`, {
-          name: "write",
-          cwd: dir,
-          params: { file_path: `fill-${i}.txt`, content: `fill ${i}` },
-        });
+        await writeCall(`f${i}`, dir, `fill-${i}.txt`, `fill ${i}`);
       }
-      // 持续用工具写热点（recordContent 应把它移到队尾）+ 新条目进队触发驱逐
+      // 持续写热点（recordContent 应把它移到队尾）+ 新条目进队触发驱逐
       for (let i = 0; i < 12; i += 1) {
-        const content = `v${i + 2}`;
-        await handleTool(`hu${i}`, {
-          name: "write",
-          cwd: dir,
-          params: { file_path: "hot.txt", content },
-        });
-        await handleTool(`x${i}`, {
-          name: "write",
-          cwd: dir,
-          params: { file_path: `spill-${i}.txt`, content: `spill ${i}` },
-        });
+        await writeCall(`hu${i}`, dir, "hot.txt", `v${i + 2}`);
+        await writeCall(`x${i}`, dir, `spill-${i}.txt`, `spill ${i}`);
       }
-      // 旧实现里热点按首次登记序早已被挤出：这里 hash 应仍新鲜，直接可写
-      const result = (await handleTool("h2", {
-        name: "write",
+      // 热点仍在表里且哈希匹配最新内容 → 再 read 命中 Wasted call
+      const hot = (await handleTool("r-hot", {
+        name: "read",
         cwd: dir,
-        params: { file_path: "hot.txt", content: "final" },
+        params: { file_path: "hot.txt" },
       })) as { output: string };
-      expect(result.output).toContain("Wrote 5 bytes");
+      expect(hot.output).toContain("Wasted call");
+      // 最老的填充文件已被挤出 → 再 read 返回正文
+      const evicted = (await handleTool("r-fill", {
+        name: "read",
+        cwd: dir,
+        params: { file_path: "fill-0.txt" },
+      })) as { output: string };
+      expect(evicted.output).toContain("1\tfill 0");
+      expect(evicted.output).not.toContain("Wasted call");
     } finally {
       setReadStateCapForTests(4096);
     }
   });
 
-  test("未被刷新的旧文件先被驱逐：写入时要求重读", async () => {
+  test("未被刷新的旧文件被驱逐后：再次 read 返回正文而非 Wasted call", async () => {
     setReadStateCapForTests(4);
     try {
       const dir = tempDir();
-      await handleTool("a1", {
-        name: "write",
-        cwd: dir,
-        params: { file_path: "stale.txt", content: "old" },
-      });
+      writeFileSync(join(dir, "stale.txt"), "old");
+      await handleTool("r0", { name: "read", cwd: dir, params: { file_path: "stale.txt" } });
       // 4 个新条目把 stale.txt 挤出（它是最老的未刷新条目）
       for (let i = 0; i < 4; i += 1) {
         await handleTool(`b${i}`, {
@@ -221,17 +293,13 @@ describe("tool-exec read-state LRU 驱逐", () => {
           params: { file_path: `later-${i}.txt`, content: `later ${i}` },
         });
       }
-      let message = "";
-      try {
-        await handleTool("a2", {
-          name: "write",
-          cwd: dir,
-          params: { file_path: "stale.txt", content: "new" },
-        });
-      } catch (err) {
-        message = err instanceof Error ? err.message : String(err);
-      }
-      expect(message).toContain("read it first, then retry");
+      const result = (await handleTool("r1", {
+        name: "read",
+        cwd: dir,
+        params: { file_path: "stale.txt" },
+      })) as { output: string };
+      expect(result.output).toContain("1\told");
+      expect(result.output).not.toContain("Wasted call");
     } finally {
       setReadStateCapForTests(4096);
     }
