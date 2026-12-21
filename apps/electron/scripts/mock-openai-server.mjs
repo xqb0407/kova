@@ -152,6 +152,38 @@ export function decideCompletion(body) {
     return { text: "B done" };
   }
 
+  // 文件工具 E2E：bash 查看 → 直接 edit（不先 read）→ 未 read 直接 write
+  if (lastUserText.includes("E2E_FILE_TOOLS")) {
+    if (!assistantCalls.includes("bash")) {
+      return {
+        toolCall: {
+          name: "bash",
+          arguments: { command: "cat note.txt" },
+        },
+      };
+    }
+    if (!assistantCalls.includes("edit")) {
+      return {
+        toolCall: {
+          name: "edit",
+          arguments: {
+            file_path: "note.txt",
+            edits: [{ oldText: "hello", newText: "hi" }],
+          },
+        },
+      };
+    }
+    if (!assistantCalls.includes("write")) {
+      return {
+        toolCall: {
+          name: "write",
+          arguments: { file_path: "existing.txt", content: "new\n" },
+        },
+      };
+    }
+    return { text: "FILE_TOOLS_DONE" };
+  }
+
   if (assistantCalls.includes("session_wait")) return { text: "parent done" };
 
   if (assistantCalls.includes("session_create")) {

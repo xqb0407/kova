@@ -6,8 +6,8 @@
  * bash 永远不因非零退出码抛错（退出码进信封，命令失败是结果不是异常）；
  * 连接/认证失败抛 RemoteSshError（对模型呈现为工具错误）。
  *
- * 与本地 Rust 宿主的有意差异（v1 降级，见 docs/remote-ssh-projects.md）：
- * - 不维护 read-state 台账（edit 前必须先 read 的强制不生效，靠提示词约束）；
+ * 与本地宿主的有意差异（v1 降级，见 docs/remote-ssh-projects.md）：
+ * - 不维护 read-state 去重台账（重复全文 read 的 Wasted call 提示不生效）；
  * - 检查点由调用方（hostTool 分流处）跳过；
  * - 密钥注入/访问加速环境不生效（那些是 Rust 侧注入的本地派生 env）。
  */
@@ -352,8 +352,8 @@ async function remoteEdit(
   });
   const content = stdout;
   // 单成员走原单条管线（文案逐字节不变）；多成员走批量管线——读全文一次、
-  // 整批原子替换、写回一次，与本地 edit 同款原子语义。远程无 read-state 台账，
-  // 宽策略命中后的自愈提示更重要——模型需要知道实际写入与其输入有差异
+  // 整批原子替换、写回一次，与本地 edit 同款原子语义。宽策略命中后的
+  // 自愈提示更重要——模型需要知道实际写入与其输入有差异
   if (members.length === 1) {
     const { oldText: oldString, newText: newString } = members[0]!;
     const applied = applyEditMatch({ content, filePath: abs, oldString, newString, replaceAll });

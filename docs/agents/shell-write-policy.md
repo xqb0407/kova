@@ -3,11 +3,8 @@
 ## 目的
 
 Kova 的逐文件 diff / checkpoint 只覆盖 `write` / `edit`。如果模型用
-`sed -i`、重定向、heredoc、`tee` 直接改文件，会出现两个问题：
-
-- 改动没有逐文件 diff，回滚只能靠整轮快照；
-- shell 读取不进入 read-state，后续结构化编辑反而会被“read it first”挡住，
-  模型更容易继续用 shell 写。
+`sed -i`、重定向、heredoc、`tee` 直接改文件，改动没有逐文件 diff，
+回滚只能靠整轮快照。
 
 这份策略把“查看 / 验证 / 命令自身写 / 手工改 / 动态”分开，保证手工编辑
 必须走 `write` / `edit`，同时不误伤测试、构建、formatter、codegen。

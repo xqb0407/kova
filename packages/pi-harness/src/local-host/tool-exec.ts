@@ -4,7 +4,7 @@
  * sidecar 在本地 SQLite 模式下没有 Electron 宿主，`hostToolCall("tool")` 必须
  * 由本进程执行。这里移植桌面端核心路径：bash / task_output / task_stop /
  * read / write / edit / http，保持与宿主完全相同的信封形状与
- * read-state / 超时转后台 / 进程树 kill / 输出脱敏语义。
+ * read 去重 / 超时转后台 / 进程树 kill / 输出脱敏语义。
  *
  * 有意差异（ACP v1）：
  * - screenshot / browser_* 不提供（桌面 UI 专属，工具表已过滤，这里兜底报错）；
@@ -88,7 +88,7 @@ const MAX_BG_OUTPUT = 256 * 1024;
 const MAX_BG_TASKS = 32;
 const TASK_OUTPUT_WAIT_MAX_MS = 30_000;
 
-/* --------------------------- 读后写一致性（stale 守卫） --------------------------- */
+/* --------------------------- 阅读去重（read-state） --------------------------- */
 
 type ReadStateMap = { hashes: Map<string, string>; order: string[] };
 const readState: ReadStateMap = { hashes: new Map(), order: [] };
@@ -105,45 +105,37 @@ function contentHash(buf: Buffer): string {
   return createHash("sha256").update(buf).digest("hex");
 }
 
+/** read-state 键：把同一文件的不同路径写法归到同一项——相对/绝对、`..`、
+ *  分隔符、symlink 别名与 Windows 大小写（文件操作仍用原路径，只影响去重台账）。
+ *  否则同一文件换种写法会让 read 去重漏报 Wasted call。 */
+function readStateKey(full: string): string {
+  let resolved: string;
+  try {
+    resolved = realpathSync(full);
+  } catch {
+    resolved = resolveReal(full);
+  }
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
 function recordContent(full: string, bytes: Buffer): void {
-  const fresh = !readState.hashes.has(full);
-  readState.hashes.set(full, contentHash(bytes));
+  const key = readStateKey(full);
+  const fresh = !readState.hashes.has(key);
+  readState.hashes.set(key, contentHash(bytes));
   if (fresh) {
-    readState.order.push(full);
+    readState.order.push(key);
   } else {
     // 已登记的 key 移到队尾：按最近使用驱逐。热点文件反复 read/write 时
-    // 若不刷新位置，会按首次登记顺序被挤掉，后续 write/edit 误报 "read it first"
-    const index = readState.order.indexOf(full);
+    // 若不刷新位置，会按首次登记顺序被挤掉，后续 read 去重漏报 Wasted call
+    const index = readState.order.indexOf(key);
     if (index >= 0) {
       readState.order.splice(index, 1);
-      readState.order.push(full);
+      readState.order.push(key);
     }
   }
   while (readState.order.length > readStateCap) {
     const old = readState.order.shift();
     if (old !== undefined) readState.hashes.delete(old);
-  }
-}
-
-function ensureFreshReadBytes(full: string, filePath: string, verb: string, current: Buffer): void {
-  const known = readState.hashes.get(full);
-  if (known === contentHash(current)) return;
-  if (known !== undefined) {
-    throw new Error(
-      `refusing to ${verb} ${filePath}: it changed since you last read it. Read it again and retry.`,
-    );
-  }
-  throw new Error(
-    `refusing to ${verb} ${filePath}: read it first, then retry. (Never overwrite a file you have not read in this session.)`,
-  );
-}
-
-function ensureFreshRead(full: string, filePath: string, verb: string): void {
-  try {
-    ensureFreshReadBytes(full, filePath, verb, readFileSync(full));
-  } catch (e) {
-    if (e instanceof Error && e.message.startsWith("refusing")) throw e;
-    // 不存在/不可读：交给真正的写路径报错，守卫不抢答
   }
 }
 
@@ -851,7 +843,7 @@ function handleRead(inner: any, sandbox?: SandboxPlan): any {
   if (
     inner?.offset === undefined &&
     inner?.limit === undefined &&
-    readState.hashes.get(full) === contentHash(raw)
+    readState.hashes.get(readStateKey(full)) === contentHash(raw)
   ) {
     return {
       output:
@@ -998,7 +990,6 @@ function handleWrite(inner: any, sandbox?: SandboxPlan): any {
   } catch {
     isFile = false;
   }
-  if (isFile) ensureFreshRead(full, filePath, append ? "append to" : "overwrite");
   if (append && isFile) {
     // append 的片段单独 parse 必然失败（如 JSON 中段），要校验“已有内容 + 本次追加”
     let existing = "";
@@ -1095,7 +1086,6 @@ function handleEdit(inner: any, sandbox?: SandboxPlan): any {
   if (raw.subarray(0, Math.min(raw.length, 64 * 1024)).includes(0)) {
     throw new Error(`${filePath} is a binary file and cannot be edited as text`);
   }
-  ensureFreshReadBytes(full, filePath, "edit", raw);
   assertNoSymlinkEscape(cwd, full, "edit");
   const text = raw.toString("utf8");
   // 单成员（含 replace_all 语义）走原单条管线：文案与行为逐字节不变；

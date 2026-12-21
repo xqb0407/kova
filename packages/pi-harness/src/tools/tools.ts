@@ -636,25 +636,23 @@ function hostTool(
 }
 
 /** bash 的职责边界：命令归 bash，文件内容/修改归 read/write/edit。
- *  写明 cat/sed 读与改都不更新宿主 read-state 的后果——模型用 cat/sed -n 读、
- *  再 edit 会被「read it first」挡住，于是退回 sed -i；把这条因果放在调用点
- *  最省提示词。formatter/codegen 明确留在 bash 侧：它们本来就是“命令改文件”。
+ *  写明 shell 手写（sed -i/重定向/heredoc/tee）会被宿主拦截，引导发往 write/edit。
+ *  formatter/codegen 明确留在 bash 侧：它们本来就是“命令改文件”。
  *  追加引导 write append（被拦后的一步到位恢复）、临时脚本写绝对 /tmp 路径
  *  （cd 进临时目录再相对重定向是真实踩过的误拦形态）。 */
 export const BASH_TOOL_DESCRIPTION = [
   "Run a shell command in the workspace and return combined stdout/stderr.",
-  "Use bash for commands (tests, lint, typecheck, git, formatters, codegen, builds, process control). For project files use read/glob/grep, not cat/head/tail/sed/awk; sed/awk are only for processing command output in a pipeline. Hand-editing project files with sed -i, redirection, heredoc or tee is blocked — use edit/write; to extend a large file use write with mode \"append\". Scratch files and logs go to absolute /tmp paths — do not cd into a temp dir and redirect to a relative name, and never redirect into the workspace. File contents and hand edits belong to read/write/edit; cat and sed bypass the read state the host checks before write/edit.",
+  "Use bash for commands (tests, lint, typecheck, git, formatters, codegen, builds, process control). For project files use read/glob/grep, not cat/head/tail/sed/awk; sed/awk are only for processing command output in a pipeline. Hand-editing project files with sed -i, redirection, heredoc or tee is blocked — use edit/write; to extend a large file use write with mode \"append\". Scratch files and logs go to absolute /tmp paths — do not cd into a temp dir and redirect to a relative name, and never redirect into the workspace.",
   "Output is capped — when truncated, the full collected output is saved to a file and the result includes its path: read that file for the rest. Still prefer narrower commands over dumping large files.",
   "On local sessions foreground commands wait up to 15s by default; if still running at the window end the process is NOT killed — it moves to the background as a task and you get a taskId plus the output collected so far. Leave `timeout` unset for normal commands (sleeps, builds, tests, dev servers): do NOT pass a larger timeout just to keep a long command synchronous — automatic backgrounding at 15s is the expected behavior. Pass a larger timeout (up to 600000ms) only when the task explicitly requires the command to finish synchronously in this turn (for example a Goal-mode verification command cited as evidence). On remote SSH sessions the foreground timeout defaults to 120s and a timeout kills the remote command. Use runInBackground:true to detach immediately; background processes keep running across turns and are not killed when a turn is cancelled. Read output later with task_output (pass waitMs to wait up to 30s for exit), kill with task_stop.",
   "Never discard output with >/dev/null — invisible progress looks like a hang.",
   "Windows runs Git Bash when available (cmd.exe fallback) — do not use PowerShell-only syntax like backtick escapes.",
 ].join(" ");
 
-/** read 的描述：offset/limit 就是 sed -n 的替代；读文件必须走 read 才能记录
- *  宿主 write/edit 需要的 read-state，shell 文本工具不会更新它。 */
+/** read 的描述：offset/limit 就是 sed -n 的替代；模型应优先用 read 查看项目文件。 */
 export const READ_TOOL_DESCRIPTION = [
   "Read a text file. Returns up to 64KB with line numbers.",
-  "Use read instead of cat/head/tail/sed -n to inspect project files; offset/limit replaces line-range printing, and reading records the read state write/edit require.",
+  "Use read instead of cat/head/tail/sed -n to inspect project files; offset/limit replaces line-range printing.",
   "Use offset/limit to paginate large files.",
   "Image files (png/jpg/jpeg/gif/webp, up to 2MiB) are returned as an image you can see directly; larger images fail — downscale first (e.g. sips -Z 1600).",
 ].join(" ");
@@ -666,7 +664,6 @@ export const READ_TOOL_DESCRIPTION = [
 export const WRITE_TOOL_DESCRIPTION = [
   "Write (or create) a file with the given content; parent directories are created automatically.",
   "Use it to create a new file or replace a file completely — for targeted changes use edit.",
-  "An existing file needs a current read state: read it first, or it is already current because you wrote or edited it in this session.",
   "If the content is larger than roughly 300 lines / 16KB, write it in parts — mode \"overwrite\" first, then \"append\". The limit here is the model's response budget, not the host's ability to write the file.",
   "For .json files every write must leave the file valid JSON: write a valid skeleton first, then extend it with edit — append only works for plain text.",
 ].join(" ");

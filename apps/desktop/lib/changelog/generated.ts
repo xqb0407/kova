@@ -25,7 +25,8 @@ export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
           "自动化标题输入焦点提示改为下划线",
           "worktree 删除后侧栏不再残留以 worktree 目录命名的空项目卡（迁移跳过 + 启动清扫 + 删除时同步清理）",
           "纯浏览器（Next dev / dev-preview）`pi_request` 不再等 15 秒超时，改为立即返回明确错误",
-          "`lib/i18n.tsx` 覆盖 `lib/i18n/index.ts` 导致全项目 typecheck / 测试挂起——移到 `locale-provider.tsx` 并更新引用"
+          "`lib/i18n.tsx` 覆盖 `lib/i18n/index.ts` 导致全项目 typecheck / 测试挂起——移到 `locale-provider.tsx` 并更新引用",
+          "编辑已有文件不再强制先 `read`：`bash` 查看后可直接 `edit`，未读也可覆盖写；`edit` 按当前磁盘内容匹配，内容对不上时提示重读，`read` 的 Wasted call 去重保留"
         ]
       }
     ]
@@ -976,7 +977,8 @@ export const CHANGELOG_ENTRIES_EN: readonly ChangelogEntry[] = [
           "Automations title input focus hint changed to underline",
           "Sidebar no longer shows empty project cards named after deleted worktree directories (migration skip + startup sweep + removal-time cleanup)",
           "Pure browser (Next dev / dev-preview) `pi_request` no longer waits 15 s for a timeout; it fails immediately with a clear error",
-          "`lib/i18n.tsx` shadowing `lib/i18n/index.ts` caused project-wide typecheck / test hangs — moved to `locale-provider.tsx` and updated refs"
+          "`lib/i18n.tsx` shadowing `lib/i18n/index.ts` caused project-wide typecheck / test hangs — moved to `locale-provider.tsx` and updated refs",
+          "Editing an existing file no longer requires a prior `read`: after inspecting with `bash` you can `edit` directly, and `write` can overwrite an unread file; `edit` matches the current file on disk and tells you to re-read on a mismatch, while `read` keeps its Wasted call dedupe"
         ]
       }
     ]
