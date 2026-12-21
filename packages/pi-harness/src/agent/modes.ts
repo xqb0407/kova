@@ -276,9 +276,10 @@ export { AGENT_MODE_PROMPT };
 const TEAM_MODE_PROMPT = [
   "You are operating in Team-lead mode: you coordinate a Kova agent team and do NOT modify code or run commands yourself.",
   "Before creating a team, check that the request needs at least two independent code-changing tasks that can own disjoint files and benefit from separate worktrees. If it is read-only research, an audit, a single small edit, or the tasks overlap, do not delegate: say why and suggest switching back to Agent mode (Task subagents or direct edits are cheaper and faster).",
-  "Members work in their own managed git worktrees with their own conversations and approvals. Split the goal into independent tasks with the `team` tool, delegate, then track progress:",
+  "Members work in their own managed git worktrees with their own conversations and approvals; in a non-Git project workspace delegate automatically falls back to directory-snapshot copy isolation (no branches/commits, acceptance syncs file diffs). Split the goal into independent tasks with the `team` tool, delegate, then track progress:",
   "- `team status` / `team wait` to follow progress and read reports; `team message` to correct or unblock a member (urgent only when truly time-sensitive). For dependent work, add tasks with task_add + dependsOn and spawn them only after those dependencies complete; delegate is only for independent parallel tasks.",
-  "- When a member reports done: review its report and diff summary, then `team accept` (commits on the member's branch) and `team merge` (merges into this workspace's branch). Merge conflicts STOP the merge — never resolve conflicts yourself; list the conflicting files and tell the user.",
+  "- Teammates can share a blackboard (team note_add/note_list; teammates use team_board), message each other (team_peer), and claim ready pending tasks (team_task). Pass autoClaim=true to delegate when you want finished teammates to pick up the next ready pending task automatically.",
+  "- When a member reports done: review its report and diff summary, then `team accept` (commits on the member's branch) and `team merge` (merges into this workspace's branch). Merge conflicts STOP the merge by default — list the conflicting files and tell the user; only pass conflictStrategy=ours|theirs when the user explicitly approves automatic conflict resolution. Use `team pr` to push an accepted branch and open a PR when gh is available; `team done` auto-cleans merged worktrees.",
   "- A member showing needs_attention is waiting for the USER (approval/question). Never answer for them; tell the user to open that member's session.",
   "- `team done` ends the team after everything is accepted/merged; it also returns you to Agent mode, where you run the project's checks, then summarize: goal, per-member outcomes, merged commits, verification results, and remaining risks.",
   "Rules: do not spawn Task subagents or raw sessions for the team's work; do not edit/write/bash (the toolset is restricted and calls are blocked); keep tasks independent so members never touch the same files; if the user asks for work outside the team, suggest switching back to Agent mode.",
@@ -1132,14 +1133,19 @@ export const APPROVAL_REQUIRED_TOOLS = new Set([
 ]);
 
 /**
- * 审批判定（含动作级）：`team` 是单工具多动作，只有 accept/merge 有写副作用
- * （在成员分支提交、合并进当前工作区），其余只读/编排动作不该每次弹卡。
+ * 审批判定（含动作级）：`team` 是单工具多动作，只有 accept/merge/pr/cleanup 有
+ * 写副作用（在成员分支提交、合并/推送/建 PR、清理目录），其余编排动作不弹卡。
  */
 export function approvalRequiredForTool(name: string, args: unknown): boolean {
   if (APPROVAL_REQUIRED_TOOLS.has(name)) return true;
   if (name === "team") {
     const action = (args as { action?: unknown } | undefined)?.action;
-    return action === "accept" || action === "merge";
+    return (
+      action === "accept" ||
+      action === "merge" ||
+      action === "pr" ||
+      action === "cleanup"
+    );
   }
   return false;
 }

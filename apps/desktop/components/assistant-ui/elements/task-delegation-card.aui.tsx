@@ -135,27 +135,49 @@ export const TaskDelegationCard: ToolCallMessagePartComponent = ({
 };
 
 /**
- * 并行组容器：根据 toolCallId 绑定的运行条目的实时状态决定展开/收起。
- * - 有任一派在跑：默认展开；
- * - 全部结算：自动收起（用户手动开合后不再自动）；
- * - 历史/刚派发还没拿到运行条目：保持展开，避免刷新后整组不可见。
+ * 并行组容器：根据 toolCallId 绑定的运行条目的实时状态决定组头的运行态。
+ * 组保持可手动开合；只有失败/过期才自动展开，避免错误原因被折叠藏住。
  */
 export const TaskDelegationGroup: FC<{
   toolCallIds: readonly string[];
+  /** Task 仍在飞、run 条目还没到：组头显示运行态，但不强制展开 */
+  pendingToolCallIds?: readonly string[];
+  /** 启动阶段就失败、因此没有 run 的 Task：组头也要自动展开，别把原因藏住 */
+  failedToolCallIds?: readonly string[];
   children: ReactNode;
   className?: string;
-}> = ({ toolCallIds, children, className }) => {
+}> = ({
+  toolCallIds,
+  pendingToolCallIds,
+  failedToolCallIds,
+  children,
+  className,
+}) => {
   const runs = useSubagentRunsByToolCalls(toolCallIds);
   const running = toolCallIds.some((id) => {
     const run = runs.get(id);
     return run?.status === "running" && !run.expired;
   });
-  const pending = toolCallIds.some((id) => !runs.get(id));
+  // 失败/中断/记录过期时自动展开：原因和重试入口比节省一行更重要。
+  // 没有 run 的 Task 用调用方给的失败 id 兜底（未知子代理/并发超限等）。
+  const failedHints = new Set(failedToolCallIds ?? []);
+  const failed = toolCallIds.some((id) => {
+    const run = runs.get(id);
+    if (!run) return failedHints.has(id);
+    return (
+      run.expired ||
+      (run.status !== "running" && run.status !== "completed")
+    );
+  });
+  const pending = pendingToolCallIds
+    ? pendingToolCallIds.length > 0
+    : toolCallIds.some((id) => !runs.get(id));
   return (
     <DelegationGroup
       className={className}
-      running={running}
-      pending={pending}
+      count={toolCallIds.length}
+      running={running || pending}
+      failed={failed}
     >
       {children}
     </DelegationGroup>

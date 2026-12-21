@@ -26,7 +26,9 @@ export const TeamAgentAvatar: FC<{
   return (
     <span
       aria-hidden
-      className={`inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full ${className ?? ""}`}
+      draggable={false}
+      onDragStart={(event) => event.preventDefault()}
+      className={`inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full select-none ${className ?? ""}`}
       style={{ width: size, height: size }}
     >
       <AgentPortrait

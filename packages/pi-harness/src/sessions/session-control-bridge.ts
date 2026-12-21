@@ -17,12 +17,19 @@ export type ControlledSession = {
 export type SessionPromptOutcome = {
   ok: boolean;
   errorText?: string;
+  /** true = 消息已 steer 并入目标活跃轮，不产生独立轮次终态 */
+  steered?: boolean;
 };
 
-/** 团队 teammate 的建会话请求：受管 worktree + 独立会话。 */
+/** 团队 teammate 的建会话请求：受管 worktree（或非 Git 的目录快照）+ 独立会话。 */
 export type TeammateSessionRequest = {
   /** 宿主 worktree 请求（requestId 用于幂等重试） */
   worktree: WorktreeSessionRequest;
+  /** 隔离方式：缺省 worktree（Git 受管 worktree）；copy = 非 Git 工作区快照目录 */
+  isolation?: "worktree" | "copy";
+  /** copy 模式：快照来源目录（通常为团队 base 快照）与目标目录 */
+  copyFrom?: string;
+  copyTo?: string;
   /** 新会话初始模型（缺省继承父会话当前模型） */
   model?: { provider: string; modelId: string } | null;
 };
@@ -45,11 +52,17 @@ export interface SessionControlBridge {
     parent: Running,
     input: TeammateSessionRequest,
   ): Promise<TeammateSessionResult>;
-  /** 首轮投递被拒/成员没跑起来时回收刚建的 session + worktree（best-effort）。 */
+  /** 首轮投递被拒/成员没跑起来时回收刚建的 session + worktree/快照（best-effort）。 */
   discardTeammateSession?(input: {
     sessionId: string;
     threadId?: string;
     worktreeId?: string;
+    copyPath?: string;
+  }): Promise<void>;
+  /** 自动清理：团队结束/合并后回收成员的 worktree（移入 trash）或 copy 快照目录。 */
+  discardTeammateWorktree?(input: {
+    worktreeId?: string;
+    copyPath?: string;
   }): Promise<void>;
   /** 把已有会话解析成驻留 run；冷会话按需物化，不恢复用户界面。 */
   resolveExistingSession(sessionId: string): Promise<ControlledSession>;

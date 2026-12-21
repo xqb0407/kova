@@ -89,78 +89,82 @@ const RunHeader: FC<{ run: SubagentRunState }> = ({ run }) => {
   };
   return (
     <div className="px-4 py-2">
-      <div className="flex min-w-0 items-center gap-2">
+      <div className="flex min-w-0 items-center gap-3">
         <SubagentAvatar
           name={run.agentName || "子智能体"}
           avatar={avatar}
           fallback="plain"
-          className="size-7 rounded-full"
-          iconClassName="size-7"
+          className="size-12 shrink-0 rounded-full"
+          iconClassName="size-12"
           characterState={subagentAvatarRunState(run)}
           animated
         />
-        {/* 运行中的名字保持静态：同一轮已有分隔线扫光作为运行信号，
-            避免面板里多处文字同时扫动 */}
-        <span className="truncate font-mono text-sm">
-          {run.agentName || "子智能体"}
-        </span>
-        {/* 后台任务徽标：标记跨轮存活（用户 Stop 停不掉，要显式取消） */}
-        {run.mode === "detached" ? (
-          <span className="bg-muted text-muted-foreground shrink-0 rounded px-1 py-0.5 text-[0.625rem] leading-3 font-medium">
-            后台
-          </span>
-        ) : null}
-        {/* 运行指示与侧栏会话行同源（DotMatrix loading），不再用转圈图标 */}
-        {running ? (
-          <DotMatrix
-            aria-hidden
-            state="loading"
-            className="text-muted-foreground size-3.5 shrink-0"
-          />
-        ) : null}
-        <span className="text-muted-foreground ml-auto shrink-0 text-xs">{statusSuffix}</span>
-        {/* 停止按钮只在 running 显示：detached 必需，attached 与 TaskStop 等价。
-            实心墨色圆 + 反色小方块（与主输入框停止键同款），比之前那个描边
-            SquareIcon 更像「停止」——描边方框在浅色下行里读起来像未勾选的复选框；
-            hover 才转语义红，避免常驻红色抢注意力 */}
-        {running ? (
-          <button
-            type="button"
-            onClick={() => void stop()}
-            disabled={stopping}
-            aria-label="停止子智能体"
-            title={stopping ? "正在停止…" : "停止这个子智能体"}
-            className="bg-foreground text-background hover:bg-destructive hover:text-destructive-foreground focus-visible:ring-ring/40 inline-flex size-6 shrink-0 items-center justify-center rounded-full transition-colors focus-visible:ring-2 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
-          >
-            <span aria-hidden className="size-2 rounded-[1.5px] bg-current" />
-          </button>
-        ) : null}
-      </div>
-      <p className="text-muted-foreground mt-1 flex min-w-0 items-center gap-1.5 text-xs tabular-nums">
-        <span className="shrink-0">
-          {run.turns} 轮 · {run.toolCalls} 工具调用
-        </span>
-        {modelLabel ? (
-          <>
-            <span aria-hidden className="opacity-50">
-              ·
+        <div className="min-w-0 flex-1">
+          <div className="flex min-w-0 items-center gap-2">
+            {/* 运行中的名字保持静态：同一轮已有分隔线扫光作为运行信号，
+                避免面板里多处文字同时扫动 */}
+            <span className="truncate font-mono text-sm">
+              {run.agentName || "子智能体"}
             </span>
-            <span className="flex min-w-0 items-center gap-1">
-              {model ? (
-                <ProviderIcon
-                  provider={model.provider}
-                  modelId={model.id}
-                  providerName={model.providerName}
-                  className="size-3 shrink-0"
-                />
-              ) : null}
-              <span className="truncate font-mono" title={run.modelId}>
-                {modelLabel}
+            {/* 后台任务徽标：标记跨轮存活（用户 Stop 停不掉，要显式取消） */}
+            {run.mode === "detached" ? (
+              <span className="bg-muted text-muted-foreground shrink-0 rounded px-1 py-0.5 text-[0.625rem] leading-3 font-medium">
+                后台
               </span>
+            ) : null}
+            {/* 运行指示与侧栏会话行同源（DotMatrix loading），不再用转圈图标 */}
+            {running ? (
+              <DotMatrix
+                aria-hidden
+                state="loading"
+                className="text-muted-foreground size-3.5 shrink-0"
+              />
+            ) : null}
+            <span className="text-muted-foreground ml-auto shrink-0 text-xs">{statusSuffix}</span>
+            {/* 停止按钮只在 running 显示：detached 必需，attached 与 TaskStop 等价。
+                实心墨色圆 + 反色小方块（与主输入框停止键同款），比之前那个描边
+                SquareIcon 更像「停止」——描边方框在浅色下行里读起来像未勾选的复选框；
+                hover 才转语义红，避免常驻红色抢注意力 */}
+            {running ? (
+              <button
+                type="button"
+                onClick={() => void stop()}
+                disabled={stopping}
+                aria-label="停止子智能体"
+                title={stopping ? "正在停止…" : "停止这个子智能体"}
+                className="bg-foreground text-background hover:bg-destructive hover:text-destructive-foreground focus-visible:ring-ring/40 inline-flex size-6 shrink-0 items-center justify-center rounded-full transition-colors focus-visible:ring-2 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
+              >
+                <span aria-hidden className="size-2 rounded-[1.5px] bg-current" />
+              </button>
+            ) : null}
+          </div>
+          <p className="text-muted-foreground mt-1 flex min-w-0 items-center gap-1.5 text-xs tabular-nums">
+            <span className="shrink-0">
+              {run.turns} 轮 · {run.toolCalls} 工具调用
             </span>
-          </>
-        ) : null}
-      </p>
+            {modelLabel ? (
+              <>
+                <span aria-hidden className="opacity-50">
+                  ·
+                </span>
+                <span className="flex min-w-0 items-center gap-1">
+                  {model ? (
+                    <ProviderIcon
+                      provider={model.provider}
+                      modelId={model.id}
+                      providerName={model.providerName}
+                      className="size-3 shrink-0"
+                    />
+                  ) : null}
+                  <span className="truncate font-mono" title={run.modelId}>
+                    {modelLabel}
+                  </span>
+                </span>
+              </>
+            ) : null}
+          </p>
+        </div>
+      </div>
     </div>
   );
 };

@@ -865,7 +865,9 @@ export function buildSubagentTools(
         hookRunOptions(run),
       );
       // toolCallId ↔ delegationId 绑定：走本线程活跃请求流（刷新 attach 可回放，
-      // 前端 Task 消息行据此开面板 tab）；历史重建时前端另有结果文本解析兜底
+      // 前端 Task 消息行据此开面板 tab）；历史重建时前端另有结果文本解析兜底。
+      // 盖 sessionId（第三个参）：新链路渲染层按帧上的 sessionId 做会话归属
+      // （输入框上方「后台」胶囊的按会话计数），与 todo/goal-state 同一口径
       sendEventChunk(run.threadId, {
         type: "data-subagentDelegation",
         data: {
@@ -878,7 +880,7 @@ export function buildSubagentTools(
           // 停止当前轮时据此提示仍在运行的后台任务
           ...(detached ? { mode: "detached" as const } : {}),
         },
-      });
+      }, run.sessionId);
       try {
         launchSubagentRun({
           run,

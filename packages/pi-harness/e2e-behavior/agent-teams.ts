@@ -559,6 +559,14 @@ check(
   ),
   childRuns.map((r) => (r?.agent.state.tools ?? []).map((t) => t.name).join(",")),
 );
+check(
+  "member toolsets include team_board/team_peer/team_task",
+  childRuns.every((r) => {
+    const names = new Set((r?.agent.state.tools ?? []).map((t) => t.name));
+    return names.has("team_board") && names.has("team_peer") && names.has("team_task");
+  }),
+  childRuns.map((r) => (r?.agent.state.tools ?? []).map((t) => t.name).join(",")),
+);
 
 // 团队资产收敛：成员完成、任务完成、报告落盘
 const settled = readTeam(teamId);

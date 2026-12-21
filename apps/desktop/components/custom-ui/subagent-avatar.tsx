@@ -76,8 +76,10 @@ export const SubagentAvatar: FC<{
     return (
       <span
         aria-hidden
+        draggable={false}
+        onDragStart={(event) => event.preventDefault()}
         className={cn(
-          "relative grid shrink-0 place-items-center overflow-hidden rounded-[inherit]",
+          "relative grid shrink-0 place-items-center overflow-hidden rounded-[inherit] select-none",
           className,
         )}
       >
@@ -93,8 +95,10 @@ export const SubagentAvatar: FC<{
     return (
       <span
         aria-hidden
+        draggable={false}
+        onDragStart={(event) => event.preventDefault()}
         className={cn(
-          "relative grid shrink-0 place-items-center overflow-hidden rounded-[inherit]",
+          "relative grid shrink-0 place-items-center overflow-hidden rounded-[inherit] select-none",
           className,
         )}
       >
@@ -119,7 +123,12 @@ export const SubagentAvatar: FC<{
   return (
     <span
       aria-hidden
-      className={cn("relative grid shrink-0 place-items-center overflow-hidden rounded-[inherit]", className)}
+      draggable={false}
+      onDragStart={(event) => event.preventDefault()}
+      className={cn(
+        "relative grid shrink-0 place-items-center overflow-hidden rounded-[inherit] select-none",
+        className,
+      )}
     >
       {showImage ? (
         <img

@@ -16,7 +16,7 @@ import {
 import { PromptOptimizeOverlay } from "@/components/agent-thread/prompt-optimize-overlay";
 import { toast } from "@/components/ui/toast";
 import { hydrateCodeComments } from "@/lib/composer/code-comment-store";
-import { countRunningDetachedRuns } from "@/lib/subagent/subagent-runs";
+import { useSubagentSessionSummary } from "@/lib/subagent/subagent-runs";
 import { useRunningBgTaskCount } from "@/lib/pi/pi-bg-tasks";
 import { withoutInternalReportEntries } from "@/lib/pi/queue-rows";
 import { codeCommentsFromContent } from "./code-comment-message";
@@ -44,6 +44,7 @@ import {
   ModePicker,
 } from "@/components/agent-thread/mode-picker";
 import { GoalStrip } from "@/components/agent-thread/goal-strip";
+import { ComposerTaskCapsules } from "@/components/agent-thread/task-capsules";
 import { ComposerPlusMenu } from "@/components/agent-thread/composer-plus-menu";
 import { DesignThemePicker } from "@/components/agent-thread/design-theme-picker";
 import { ContextButton } from "@/components/agent-thread/context-button";
@@ -408,7 +409,6 @@ export const Composer: FC<{ empty?: boolean }> = ({ empty = false }) => {
             幽灵间距。新加悬浮条请沿用 mb-2，别再引出第三种间距。
             层级约定：根元素必须 relative z-10——队列条的连体灰背板是定位元素，
             非定位的兄弟条会被它盖住顶边（composer 卡同样 z-10） */}
-        <PromptQueueBar />
         <McpTaskStrip />
         <MissingReferencesBar />
         {/* 审批卡是独立数据源渲染：单卡崩了不该带走整个主区，局部兜底后
@@ -445,6 +445,15 @@ export const Composer: FC<{ empty?: boolean }> = ({ empty = false }) => {
             审批卡讲的是「这一轮卡在哪等你」，两者同时在场时目标态在更下面一层，
             视线自然先落在阻塞上 */}
         <GoalStrip />
+        {/* 输入框底簇（紧贴输入卡，自下而上）：
+            PromptQueueBar → 状态胶囊 → （上面是阻塞卡/目标条）
+            · 队列条与输入卡是「连体灰背板」造型，两者必须相邻——队列条放
+              最后，背板才能垫到输入卡圆角后面；
+            · 状态胶囊夹在队列条上方（没有队列时就是紧贴输入卡），不能被
+              顶到阻塞卡上面——那会离输入卡太远、和底簇割裂；
+            · 有数据才展开（grid 0fr↔1fr），副屏内部自判不渲染 */}
+        <ComposerTaskCapsules />
+        <PromptQueueBar />
         {/* 拖拽附件反馈由整窗全屏遮罩承担（chat-file-drop.tsx）：别在这里挂
             AttachmentDropzone——它靠自己的 drop/dragleave 复位 data-dragging，
             而整窗 capture 会先拦下文件 drop，状态会卡住、虚线描边不消失。 */}
@@ -998,8 +1007,11 @@ const AdaptiveSendButton: FC<{ blocked?: boolean }> = ({ blocked = false }) => {
   const gate = useModelGate();
   const noModel = !gate.usable;
   const gateHint = gate.hint;
-  // bash 自动/显式转后台的任务（快速查看浮层台账）：Stop 当前轮不会杀它们
+  // bash 自动/显式转后台的任务（输入框上方「后台」胶囊的台账）：Stop 当前轮不会杀它们
   const runningBgTasks = useRunningBgTaskCount(threadId);
+  // detached 子代理按会话计数（胶囊同源的会话索引）：别的会话的后台任务
+  // 不算进本会话的停止提示
+  const subSummary = useSubagentSessionSummary(threadId);
   // 资料库引用失效守卫：有失效引用（上方琥珀条）就拦下点击，bar 里一键移除
   const missingRefs = useMissingLibraryRefs(threadId);
   const hasMissingRefs = missingRefs.length > 0;
@@ -1029,12 +1041,12 @@ const AdaptiveSendButton: FC<{ blocked?: boolean }> = ({ blocked = false }) => {
     return (
       // onClickCapture：停止按钮只停当前回复，后台任务（detached 子代理与
       // bash 后台命令）不受影响。点下去时若还有在跑的，提示用户去对应入口停止
-      // （bash 在快速查看浮层，子代理在子智能体面板）——capture 阶段触发，
+      // （bash 与子智能体都在输入框上方的「后台」胶囊）——capture 阶段触发，
       // 不干扰 Cancel 自身的停止逻辑（asChild 的事件合并不参与）
       <span
         className="inline-flex"
         onClickCapture={() => {
-          const count = countRunningDetachedRuns() + runningBgTasks;
+          const count = subSummary.detachedRunning + runningBgTasks;
           if (count > 0) {
             // 短提示走顶部居中的 message：右下角 notice 会压住右侧子智能体
             // 面板的 Composer

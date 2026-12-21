@@ -239,6 +239,7 @@ async function teamAction<T>(
     | "team_retry"
     | "team_accept"
     | "team_merge"
+    | "team_note_add"
     | "team_done",
   extra: Record<string, unknown> = {},
 ): Promise<T> {
@@ -263,11 +264,21 @@ export const teamResume = (sessionId: string) =>
 export const teamRetryMember = (sessionId: string, member: string) =>
   teamAction<{ teamId: string; member: string }>(sessionId, "team_retry", { member });
 
-export const teamAccept = (sessionId: string, member?: string) =>
+export const teamAccept = (sessionId: string, member?: string, force = false) =>
   teamAction<{ accepted: Array<{ member: string; commit?: string; hadChanges: boolean }> }>(
     sessionId,
     "team_accept",
-    member ? { member } : {},
+    {
+      ...(member ? { member } : {}),
+      ...(force ? { force: true } : {}),
+    },
+  );
+
+export const teamNoteAdd = (sessionId: string, text: string) =>
+  teamAction<{ teamId: string; note: { id: string; author: string; text: string } }>(
+    sessionId,
+    "team_note_add",
+    { text },
   );
 
 export const teamMerge = (sessionId: string) =>

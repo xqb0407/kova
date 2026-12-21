@@ -384,21 +384,21 @@ async function run() {
     await sleep(700);
     await page.keyboard.press("Enter");
     await sleep(1200);
-    await page
-      .locator('[data-slot="aui-goal-strip"]')
-      .first()
-      .waitFor({ timeout: 10_000 });
+    // goal 档无目标态也是胶囊（目标 · 待开始）；点开是单个「目标配置」dialog
+    const goalEmptyCapsule = page.locator('[data-slot="aui-goal-capsule"]').first();
+    await goalEmptyCapsule.waitFor({ timeout: 10_000 });
+    await goalEmptyCapsule.click();
+    const goalDialog = page.locator('[data-slot="dialog-content"]').first();
+    await goalDialog.waitFor({ timeout: 6_000 });
     assert(
-      await page.getByText("描述你要完成的目标", { exact: false }).first().isVisible(),
-      "goal strip empty state not visible",
+      await goalDialog.getByText("目标配置", { exact: true }).first().isVisible(),
+      "goal config dialog not visible",
     );
-
-    // 手动验收标准
-    await page.locator('button[title="目标设置：验收标准模式与时长上限"]').first().click();
-    await sleep(500);
-    await page.getByText("手动确认", { exact: true }).first().click();
-    await sleep(400);
-    await page.keyboard.press("Escape");
+    await shot(page, "goal-config-dialog");
+    // 手动验收标准（同 dialog 内，无嵌套弹层）
+    await goalDialog.getByRole("radio", { name: "手动确认", exact: true }).click();
+    await sleep(300);
+    await goalDialog.getByRole("button", { name: "完成", exact: true }).click();
     await sleep(400);
     console.log("[e2e] goal mode + manual acceptance");
 
@@ -414,15 +414,13 @@ async function run() {
     await shot(page, "goal-proposed");
     console.log("[e2e] proposed");
 
-    // Inbox
+    // Inbox（列表行类型标签 = i18n inbox.kind.goal「目标更新」，详情卡标题 = 验收标准（待你确认））
     await page.getByText("收件箱", { exact: true }).first().click();
     await sleep(1500);
-    await page
-      .getByText("待确认验收标准", { exact: false })
-      .first()
-      .waitFor({ timeout: 20_000 });
+    const goalRow = page.getByText("目标更新", { exact: true }).first();
+    await goalRow.waitFor({ timeout: 20_000 });
     await shot(page, "inbox-list");
-    await page.getByText("待确认验收标准", { exact: false }).first().click();
+    await goalRow.click();
     await page.waitForTimeout(1500);
     await page
       .getByText("验收标准（待你确认）", { exact: false })
@@ -454,18 +452,13 @@ async function run() {
       }
     }
     await page.waitForTimeout(1000);
-    await page
-      .locator('[data-slot="aui-goal-strip"]')
-      .first()
-      .waitFor({ timeout: 15_000 });
+    // 确认后进入运行态：目标胶囊（2026-12 胶囊化：运行态从常驻条收进输入框上方胶囊）
+    const goalCapsule = page.locator('[data-slot="aui-goal-capsule"]').first();
+    await goalCapsule.waitFor({ timeout: 15_000 });
     // mock 原地打转 → 无进展暂停；等它停下来拍「继续」
     let paused = false;
     for (let i = 0; i < 30; i += 1) {
-      const text = await page
-        .locator('[data-slot="aui-goal-strip"]')
-        .first()
-        .innerText()
-        .catch(() => "");
+      const text = await goalCapsule.innerText().catch(() => "");
       if (text.includes("已暂停")) {
         paused = true;
         break;
@@ -473,6 +466,12 @@ async function run() {
       await sleep(500);
     }
     await shot(page, "goal-paused");
+    // 打开目标胶囊 popover：目标全文 + 停因 + 继续/清除操作
+    await goalCapsule.click();
+    const goalPop = page.locator('[data-slot="popover-content"]').first();
+    await goalPop.waitFor({ timeout: 6_000 });
+    await goalPop.getByRole("button", { name: /继续/ }).first().waitFor({ timeout: 6_000 });
+    await shot(page, "goal-paused-popover");
     console.log(`[e2e] goal ${paused ? "paused (no progress)" : "still running"}`);
     ok = true;
   } finally {

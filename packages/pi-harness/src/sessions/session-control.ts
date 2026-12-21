@@ -150,6 +150,10 @@ export type TeammateSpawnInput = {
   /** 幂等键：同一次工具重试复用同一 worktree/session */
   requestId: string;
   worktree: WorktreeSessionRequest;
+  /** 隔离方式与 copy 快照目录（非 Git 工作区伪隔离） */
+  isolation?: "worktree" | "copy";
+  copyFrom?: string;
+  copyTo?: string;
   /** 首轮任务书；函数形式可拿到真实 worktree 路径/分支后再生成 */
   prompt: string | ((session: TeammateSessionResult) => string);
   model?: { provider: string; modelId: string } | null;
@@ -657,6 +661,11 @@ export function isSessionControlEligible(run: Running): boolean {
   // controlDepth 由 resolveSession 写入；map 兜住「run 建好后补充登记」与会话
   // 驱逐后重新物化的场景。两个来源取较大值，0 不能被 ?? 当成缺省。
   if (Math.max(run.controlDepth ?? 0, controlDepthOf(run.sessionId)) > 0) return false;
+  // 受管 worktree 会话（teammate）与跨会话派发出来的会话（kind=delegated）同样
+  // 不允许再调度别的会话：controlDepth 是内存态，重启/驱逐后会丢，必须靠
+  // 持久化身份兜底（否则 teammate 重启后又拿到 session_* 工具）。
+  if (run.worktreeId) return false;
+  if (run.sessionKind === "delegated") return false;
   if (run.remoteTarget) return false;
   if (run.harnessSystemPrompt) return false;
   // 只读投影的占位 run 没有 threadId；它仍要装配同一份工具表参与 token 计量，
@@ -773,6 +782,9 @@ export async function spawnTeammate(
   try {
     target = await bridge.createTeammateSession(run, {
       worktree: input.worktree,
+      ...(input.isolation ? { isolation: input.isolation } : {}),
+      ...(input.copyFrom ? { copyFrom: input.copyFrom } : {}),
+      ...(input.copyTo ? { copyTo: input.copyTo } : {}),
       ...(input.model ? { model: input.model } : {}),
     });
   } catch (error) {
@@ -855,6 +867,9 @@ export async function sendToSession(
   opts: {
     /** false = 不登记操作（团队 urgent 并入不产生可等待的终态） */
     track?: boolean;
+    /** true = 跳过每父会话活跃操作上限检查（团队层自带成员并发上限，消息/续跑
+     *  不应被 4 个在飞操作的上限挡住） */
+    skipCapacity?: boolean;
     onOutcome?: (outcome: SessionPromptOutcome) => void;
   } = {},
 ): Promise<SessionSendResult> {
@@ -869,7 +884,7 @@ export async function sendToSession(
     );
   }
   const track = opts.track !== false;
-  if (track) assertCapacity(run.sessionId);
+  if (track && opts.skipCapacity !== true) assertCapacity(run.sessionId);
   await assertTarget(run, input.sessionId);
   const bridge = requireBridge();
   const target = await bridge.resolveExistingSession(input.sessionId);

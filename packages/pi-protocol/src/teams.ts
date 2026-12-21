@@ -12,6 +12,16 @@ import { z } from "zod";
 export const TEAM_STATUSES = ["active", "paused", "completed", "abandoned"] as const;
 export type TeamStatus = (typeof TEAM_STATUSES)[number];
 
+/** 黑板条目：团队内共享的短笔记（队长与成员都可读写）。 */
+export const teamNoteSchema = z.looseObject({
+  id: z.string(),
+  /** 作者：成员名，或 "lead"（队长） */
+  author: z.string(),
+  text: z.string(),
+  createdAt: z.string(),
+});
+export type TeamNote = z.infer<typeof teamNoteSchema>;
+
 export const TEAM_TASK_STATUSES = ["pending", "in_progress", "completed"] as const;
 export type TeamTaskStatus = (typeof TEAM_TASK_STATUSES)[number];
 
@@ -113,6 +123,11 @@ export const teamMemberSchema = z.looseObject({
   commit: z.string().optional(),
   /** 已合并进目标分支的时刻 */
   mergedAt: z.string().optional(),
+  /** 自动 PR 创建结果（`team pr` / merge createPr 写入） */
+  prUrl: z.string().optional(),
+  prNumber: z.number().optional(),
+  /** 合并后自动清理 worktree/快照目录完成的时刻 */
+  worktreeCleanedAt: z.string().optional(),
 });
 export type TeamMember = z.infer<typeof teamMemberSchema>;
 
@@ -129,6 +144,10 @@ export const teamMergeStateSchema = z.looseObject({
   merged: z.array(teamMergedEntrySchema).optional(),
   /** 冲突文件清单（冲突时停下，不自动解决） */
   conflicts: z.array(z.string()).optional(),
+  /** 自动解决（-X 或 copy 策略）时发生冲突又被自动处理的文件 */
+  resolvedConflicts: z.array(z.string()).optional(),
+  /** 本次合并采用的冲突策略（缺省 abort；ours/theirs 自动解决冲突块） */
+  conflictStrategy: z.enum(["abort", "ours", "theirs"]).optional(),
   error: z.string().optional(),
   updatedAt: z.string().optional(),
 });
@@ -144,12 +163,18 @@ export const teamSchema = z.looseObject({
   projectId: z.string().optional(),
   /** 团队所有 worktree 的来源仓库（主工作区） */
   repoRoot: z.string(),
+  /** 隔离方式：worktree（Git 受管 worktree，缺省）| copy（非 Git 工作区快照目录隔离） */
+  isolation: z.enum(["worktree", "copy"]).optional(),
+  /** 成员完成当前任务后自动认领下一个可认领任务（依赖已满足、无 owner） */
+  autoClaim: z.boolean().optional(),
   /** 基线（HEAD/分支名） */
   base: z.string().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
   members: z.array(teamMemberSchema),
   tasks: z.array(teamTaskSchema),
+  /** 共享黑板（按时间追加；截断保留最近条目） */
+  notes: z.array(teamNoteSchema).optional(),
   merge: teamMergeStateSchema.optional(),
   /** 创建期告警（例如主工作区不干净） */
   warnings: z.array(z.string()).optional(),

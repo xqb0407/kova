@@ -7,7 +7,7 @@ are recorded in git tags and GitHub Releases.
 
 Release process: [docs/versioning.md](docs/versioning.md).
 
-## [1.3.9] - 2026-12-20
+## [1.3.10] - 2026-12-22
 
 ### Added
 
@@ -21,12 +21,36 @@ Release process: [docs/versioning.md](docs/versioning.md).
   completed groups), acceptance and merge bar, and a read-only pending
   approval banner; compact team cards in the chat stream; `/team` entry;
   after done the session returns to Agent mode for project checks
+- Team collaboration enhancements and GA wrap-up: shared blackboard, worker
+  auto-claim, peer messages, conflict policy, automatic PR, automatic
+  worktree/snapshot cleanup and non-Git copy isolation; the team panel adds
+  inline approvals, member bubble chips, blackboard/member message composers,
+  rolling numbers and connection glow; hardened settle/urgent steer requestId
+  correlation, host-session workspace binding lookup, copy symlink safety and
+  rollback, and stale approval semantics for cold sessions, with multi-agent
+  injection boundary docs and a real Electron team UI E2E
+- Status capsules above the composer: the Progress / Background Tasks /
+  Subagents sections of Quick View move into capsules above the composer —
+  Progress stays separate while Background Tasks and Subagents merge into a
+  Running / Finished capsule (first-level menu + secondary flyout, with
+  groups that have running items expanded by default); the goal-mode running
+  state folds into the Goal capsule (stop reason in the label + full text,
+  counters and actions in the popover), the idle goal state becomes a
+  "Goal · Not started" capsule + a single Goal config dialog, the pending
+  acceptance-criteria bar stays, and the standalone Plan tab merges into the
+  activity panel; history is rebuilt from the message stream after restart
+- Consecutive subagent delegations collapse: adjacent Task calls separated
+  only by reasoning/blank text join the same delegation group, while
+  non-empty text, other tools and images remain boundaries; subagent panel
+  avatars/layout plus delegation cards and tool rows get interaction polish
 - Resource page: storage category map with one-click cleanup, visualized by
   category (transcripts / artifacts / checkpoints / caches) with per-category
   cleanup
 - In-app upgrade now supports resume from breakpoint and automatic retry:
   interrupted downloads continue from where they left off, network jitter
   triggers automatic retry instead of restarting from scratch
+- Theme wallpaper can be assigned per region (chat / sidebar / pages) with a
+  preview, JSON schema and first-frame cache
 - Connector marketplace grouped by category; management page width aligned
   with the main view
 - Settings: subagent / skill / MCP scope tabbed with list interaction
@@ -34,15 +58,66 @@ Release process: [docs/versioning.md](docs/versioning.md).
 - Subagent avatar selector single-row album scroll with compact layout;
   inbox subagent rows use Aora avatars with status mapping
 
+### Changed
+
+- Status capsule performance and data flow: sidecar `data-todo` /
+  `data-subagentDelegation` events now carry `sessionId`, fixing broken live
+  refreshes, with an inflight mapping fallback at the desktop interceptor;
+  `subagent-runs` gains a per-session ownership index, stable snapshots and an
+  LRU cache, fixing two root causes of React Maximum update depth exceeded;
+  long popover lists are virtualized (1500 entries render about 21 visible
+  rows) with an end-of-turn history backfill; capsules sit just above the queue
+  bar so the composer cluster stays connected
+- Theme derivation: `--field` fixes invisible input backgrounds in light
+  themes; chromatic accents pick contrast text so light-theme buttons are
+  white again; non-transparent windows keep the base theme color where no
+  wallpaper is painted
+- Edits/writes now write atomically (temp file + rename, unified across local
+  and SSH remote; falls back to in-place writes for non-regular files and
+  multiply-linked files), and dangling symlinks are checked against their
+  `readlink` target for escapes; Bash read parsing fixes backslash semantics
+  inside double quotes (`$`, backticks, double quotes and backslashes escape;
+  Windows paths keep literal backslashes)
+- Reasoning bodies reserve the scrollbar gutter (`scrollbar-gutter: stable`)
+  so expanding past max-h-64 no longer shifts text horizontally
+
 ### Fixed
 
 - Automations title input focus hint changed to underline
 - Sidebar no longer shows empty project cards named after deleted worktree
   directories (migration skip + startup sweep + removal-time cleanup)
+- Fixed the blank Electron window on cold start: showing the window now waits
+  for `ready-to-show` instead of `dom-ready` / `did-finish-load`, so the first
+  frame is painted before reveal and Windows non-transparent windows no longer
+  flash white
 - Pure browser (Next dev / dev-preview) `pi_request` no longer waits 15 s
   for a timeout; it fails immediately with a clear error
 - `lib/i18n.tsx` shadowing `lib/i18n/index.ts` caused project-wide
   typecheck / test hangs — moved to `locale-provider.tsx` and updated refs
+- Editing/writing an existing file requires a current read state again: inspect
+  it via `read` or a conservatively recognized single-file Bash read
+  (`cat`/`head`/`tail`/`sed -n`/`grep`, auto-backfilled on success); if the
+  file changed since, read it again; truncated or partial reads do not count
+  as a complete read
+- Fixed re-reading the same file after edit/write wrongly returning a Wasted
+  call: only complete, untruncated `read` views are deduplicated; partial or
+  truncated reads and reads after writes return content normally
+- Trace panel now shows the open turn and tool spans while a turn is still
+  running instead of waiting for the turn to finish, and its empty state
+  distinguishes load failures, an in-flight run, and no runs yet
+- Fixed dragging in-page icons such as subagent/team avatars wrongly triggering
+  the full-window file upload overlay (in-page drags are distinguished from
+  external file drops, and avatars no longer start native drags)
+- The background capsule above the composer now shows only the first-level
+  groups by default; clicking a group opens its secondary panel
+- Checkpoint card per-file Open is now a split button: the main button opens the
+  file in the right panel while the chevron opens the menu (Open with / Copy
+  relative path); legacy records without an ownership list or settled snapshot
+  keep only the header stats and no longer render an empty expandable panel
+- Fixed two right-panel diff rendering issues: horizontal scrolling no longer
+  lets code pass under the transparent sticky line-number column and overlap
+  it, and the inline comment editor now uses the same translucent selection
+  tint as the selected line instead of a solid bright blue block
 
 ## [1.3.8] - 2026-12-19
 

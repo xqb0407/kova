@@ -1,13 +1,28 @@
 /**
  * 主机工具执行（对齐 tool_exec.rs）：bash / task_output / task_stop / read /
- * write / edit / http / screenshot；read/write/edit 的"读后写"stale 守卫、
- * 输出脱敏、进程组整树杀掉、后台任务归属校验逐条镜像。
+ * write / edit / http / screenshot；read 的去重重读提示、输出脱敏、进程组
+ * 整树杀掉、后台任务归属校验逐条镜像。
  */
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID, createHash } from "node:crypto";
-import { lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, mkdirSync, appendFileSync, readdirSync } from "node:fs";
+import {
+  lstatSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+  mkdirSync,
+  appendFileSync,
+  readdirSync,
+  chmodSync,
+  renameSync,
+  readlinkSync,
+  type Stats,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve as resolveReal, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve as resolveReal, sep } from "node:path";
 import { unavailableMessage, type SandboxPlan } from "pi-sandbox";
 import { applyBatchEdits, applyEditMatch, editMatchedNote } from "pi-edit-match";
 import { envFromResolved, redact, takeResolved, type SecretPair } from "./secret-env";
@@ -67,10 +82,20 @@ const SCREENSHOT_DEFAULT_MAX_DIM = 1920;
 const SCREENSHOT_DEFAULT_QUALITY = 70;
 const SCREENSHOT_INLINE_BUDGET_BYTES = 1_800_000;
 
-/* --------------------------- 读后写一致性（stale 守卫） --------------------------- */
+/* --------------------------- 阅读去重（read-state） --------------------------- */
 
-type ReadStateMap = { hashes: Map<string, string>; order: string[] };
-const readState: ReadStateMap = { hashes: new Map(), order: [] };
+type ReadStateEntry = {
+  hash: string;
+  /** 最近一次写入该记录的来源；只有 Read 的完整未截断视图参与 Wasted call 去重 */
+  source: "read" | "write" | "edit" | "bash";
+  /** 局部视图标记：Read 的 offset/limit 存在时记录，完整读时省略 */
+  offset?: number;
+  limit?: number;
+  /** Read 输出被 MAX_READ_BYTES 截断时标记，截断视图不参与去重也不能作为写前依据 */
+  truncated?: boolean;
+};
+type ReadStateMap = { entries: Map<string, ReadStateEntry>; order: string[] };
+const readState: ReadStateMap = { entries: new Map(), order: [] };
 
 /** 驱逐容量（生产固定 4096；测试缝可调小以驱动真实驱逐路径） */
 let readStateCap = READ_STATE_CAP;
@@ -84,45 +109,331 @@ function contentHash(buf: Buffer): string {
   return createHash("sha256").update(buf).digest("hex");
 }
 
-function recordContent(full: string, bytes: Buffer): void {
-  const fresh = !readState.hashes.has(full);
-  readState.hashes.set(full, contentHash(bytes));
+/** read-state 键：把同一文件的不同路径写法归到同一项——相对/绝对、`..`、
+ *  分隔符、symlink 别名与 Windows 大小写（文件操作仍用原路径，只影响去重台账）。
+ *  否则同一文件换种写法会让 read 去重漏报 Wasted call。 */
+function readStateKey(full: string): string {
+  let resolved: string;
+  try {
+    resolved = realpathSync(full);
+  } catch {
+    resolved = resolveReal(full);
+  }
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function recordContent(
+  full: string,
+  bytes: Buffer,
+  meta: { source: ReadStateEntry["source"]; offset?: number; limit?: number; truncated?: boolean },
+): void {
+  const key = readStateKey(full);
+  const fresh = !readState.entries.has(key);
+  readState.entries.set(key, { hash: contentHash(bytes), ...meta });
   if (fresh) {
-    readState.order.push(full);
+    readState.order.push(key);
   } else {
     // 已登记的 key 移到队尾：按最近使用驱逐。热点文件反复 read/write 时
-    // 若不刷新位置，会按首次登记顺序被挤掉，后续 write/edit 误报 "read it first"
-    const index = readState.order.indexOf(full);
+    // 若不刷新位置，会按首次登记顺序被挤掉，后续 read 去重漏报 Wasted call
+    const index = readState.order.indexOf(key);
     if (index >= 0) {
       readState.order.splice(index, 1);
-      readState.order.push(full);
+      readState.order.push(key);
     }
   }
   while (readState.order.length > readStateCap) {
     const old = readState.order.shift();
-    if (old !== undefined) readState.hashes.delete(old);
+    if (old !== undefined) readState.entries.delete(old);
   }
 }
 
-function ensureFreshReadBytes(full: string, filePath: string, verb: string, current: Buffer): void {
-  const known = readState.hashes.get(full);
-  if (known === contentHash(current)) return;
-  if (known !== undefined) {
+/**
+ * 写前读状态守卫：已有文件必须在本进程内被完整读过（Read/Write/Edit 或可信的
+ * Bash 读命令回填的记录），且磁盘内容自那以后没有变化；未读或被截断的读视图
+ * 要求先重读，内容变更要求重读后再改。
+ */
+function ensureReadStateBytes(
+  full: string,
+  filePath: string,
+  verb: string,
+  current: Buffer,
+): void {
+  const entry = readState.entries.get(readStateKey(full));
+  if (!entry || entry.truncated) {
+    throw new Error(
+      `refusing to ${verb} ${filePath}: read it first, then retry. (Never overwrite a file you have not read in this session.)`,
+    );
+  }
+  if (entry.hash !== contentHash(current)) {
     throw new Error(
       `refusing to ${verb} ${filePath}: it changed since you last read it. Read it again and retry.`,
     );
   }
-  throw new Error(
-    `refusing to ${verb} ${filePath}: read it first, then retry. (Never overwrite a file you have not read in this session.)`,
-  );
 }
 
-function ensureFreshRead(full: string, filePath: string, verb: string): void {
+function ensureReadState(full: string, filePath: string, verb: string): void {
   try {
-    ensureFreshReadBytes(full, filePath, verb, readFileSync(full));
+    ensureReadStateBytes(full, filePath, verb, readFileSync(full));
   } catch (e) {
     if (e instanceof Error && e.message.startsWith("refusing")) throw e;
     // 不存在/不可读：交给真正的写路径报错，守卫不抢答
+  }
+}
+
+/* ---------------------- Bash 读命令回填 read-state ---------------------- */
+
+const MAX_BASH_BACKFILL_BYTES = 10 * 1024 * 1024;
+
+type BashReadSource = { filePath: string };
+
+function isConcreteReadPath(value: string | undefined): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value !== "-" &&
+    !/[*?[\]{}]/.test(value) &&
+    !value.includes("\0")
+  );
+}
+
+/**
+ * 把单条简单读命令拆成 argv：拒绝管道/重定向/命令链/变量展开/通配符/引号内
+ * 动态语法；支持单/双引号与反斜杠转义。只用于保守识别，解析不确定一律返回 null。
+ */
+function tokenizeSimpleReadCommand(command: string): string[] | null {
+  const tokens: string[] = [];
+  let current = "";
+  let inToken = false;
+  let quote: "'" | '"' | null = null;
+  const text = command.trim();
+  if (!text) return null;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]!;
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      else current += ch;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '"') {
+        quote = null;
+        continue;
+      }
+      if (ch === "\\" && i + 1 < text.length) {
+        const next = text[i + 1]!;
+        // 双引号内反斜杠只转义 $ ` " \ 换行；其余字符前的反斜杠是字面量（Windows 路径常见）
+        if (next === "$" || next === "`" || next === '"' || next === "\\") {
+          i += 1;
+          current += next;
+        } else if (next === "\n") {
+          i += 1;
+        } else {
+          current += ch;
+        }
+        continue;
+      }
+      if (ch === "$" || ch === "`") return null;
+      current += ch;
+      continue;
+    }
+    if (ch === "'") {
+      quote = "'";
+      inToken = true;
+      continue;
+    }
+    if (ch === '"') {
+      quote = '"';
+      inToken = true;
+      continue;
+    }
+    if (ch === "\\" && i + 1 < text.length) {
+      i += 1;
+      current += text[i]!;
+      inToken = true;
+      continue;
+    }
+    if (ch === " " || ch === "\t") {
+      if (inToken) {
+        tokens.push(current);
+        current = "";
+        inToken = false;
+      }
+      continue;
+    }
+    if ("|&;<>()\n\r`$".includes(ch)) return null;
+    if ("*?[{}~".includes(ch)) return null;
+    current += ch;
+    inToken = true;
+  }
+  if (quote !== null) return null;
+  if (inToken) tokens.push(current);
+  return tokens.length > 0 ? tokens : null;
+}
+
+function parseHeadTailArgs(
+  args: string[],
+  defaultCount: number,
+): { filePath: string; count: number } | null {
+  let count: number | undefined;
+  let filePath: string | undefined;
+  const positive = (v: string | undefined): number | null => {
+    if (v === undefined || !/^\d+$/.test(v)) return null;
+    const n = Number(v);
+    return n > 0 ? n : null;
+  };
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (arg === "-n" || arg === "--lines") {
+      const n = positive(args[++i]);
+      if (n === null) return null;
+      count = n;
+      continue;
+    }
+    if (arg.startsWith("--lines=")) {
+      const n = positive(arg.slice("--lines=".length));
+      if (n === null) return null;
+      count = n;
+      continue;
+    }
+    if (/^-n\d+$/.test(arg)) {
+      const n = positive(arg.slice(2));
+      if (n === null) return null;
+      count = n;
+      continue;
+    }
+    if (/^-\d+$/.test(arg)) {
+      const n = positive(arg.slice(1));
+      if (n === null) return null;
+      count = n;
+      continue;
+    }
+    if (arg.startsWith("-")) return null;
+    if (filePath !== undefined) return null;
+    filePath = arg;
+  }
+  if (!isConcreteReadPath(filePath)) return null;
+  return { filePath, count: count ?? defaultCount };
+}
+
+/**
+ * 保守识别单文件读命令：cat / head / tail / sed -n 'Np|A,Bp' / grep|egrep|fgrep。
+ * 仅支持无管道、无重定向、无命令链、无变量/通配符展开的字面量命令；不满足即放弃。
+ */
+function parseBashReadSources(command: string): BashReadSource[] {
+  const argv = tokenizeSimpleReadCommand(command);
+  if (!argv || argv.length < 2) return [];
+  const [name, ...args] = argv;
+  if (name === "cat") {
+    let filePath: string | undefined;
+    for (const arg of args) {
+      if (arg === "-n" || arg === "--number") continue;
+      if (arg.startsWith("-") || filePath !== undefined) return [];
+      filePath = arg;
+    }
+    return isConcreteReadPath(filePath) ? [{ filePath }] : [];
+  }
+  if (name === "head" || name === "tail") {
+    const parsed = parseHeadTailArgs(args, 10);
+    return parsed ? [{ filePath: parsed.filePath }] : [];
+  }
+  if (name === "sed") {
+    let quiet = false;
+    let script: string | undefined;
+    let filePath: string | undefined;
+    for (const arg of args) {
+      if (arg.startsWith("-")) {
+        if (arg.startsWith("--")) {
+          if (arg === "--in-place" || arg.startsWith("--in-place=")) return [];
+          if (arg === "--expression" || arg === "--file") return [];
+          if (arg === "--quiet" || arg === "--silent") {
+            quiet = true;
+            continue;
+          }
+          return [];
+        }
+        if (arg.includes("i") || arg === "-e" || arg === "-f") return [];
+        if (!/^-n+$/.test(arg)) return [];
+        quiet = true;
+        continue;
+      }
+      if (script === undefined) script = arg;
+      else if (filePath === undefined) filePath = arg;
+      else return [];
+    }
+    if (!quiet || script === undefined || !isConcreteReadPath(filePath)) return [];
+    if (!/^(?:\d+|\d+,\d+)p$/.test(script)) return [];
+    return [{ filePath }];
+  }
+  if (name === "grep" || name === "egrep" || name === "fgrep") {
+    const allowedLong = new Set([
+      "--line-number",
+      "--ignore-case",
+      "--word-regexp",
+      "--line-regexp",
+      "--extended-regexp",
+      "--fixed-strings",
+      "--basic-regexp",
+      "--perl-regexp",
+      "--with-filename",
+      "--no-filename",
+      "--color=never",
+      "--color=auto",
+    ]);
+    let pattern: string | undefined;
+    let filePath: string | undefined;
+    for (let i = 0; i < args.length; i += 1) {
+      const arg = args[i]!;
+      if (arg.startsWith("-") && arg !== "-") {
+        if (arg === "-A" || arg === "-B" || arg === "-C") {
+          const value = args[++i];
+          if (value === undefined || !/^\d+$/.test(value)) return [];
+          continue;
+        }
+        if (
+          /^-[ABC]\d+$/.test(arg) ||
+          /^--(?:after-context|before-context|context)=\d+$/.test(arg) ||
+          /^-[niwxEFGPHh]+$/.test(arg) ||
+          allowedLong.has(arg)
+        ) {
+          continue;
+        }
+        return [];
+      }
+      if (pattern === undefined) pattern = arg;
+      else if (filePath === undefined) filePath = arg;
+      else return [];
+    }
+    if (pattern === undefined || !isConcreteReadPath(filePath)) return [];
+    return [{ filePath }];
+  }
+  return [];
+}
+
+/** Bash 前台成功且输出未截断后，把保守识别的单文件读命令回填为已读状态 */
+function backfillReadStateFromBash(
+  cwd: string,
+  command: string,
+  sandbox?: SandboxPlan,
+): void {
+  let sources: BashReadSource[];
+  try {
+    sources = parseBashReadSources(command);
+  } catch {
+    return;
+  }
+  if (sources.length === 0) return;
+  for (const source of sources) {
+    try {
+      assertReadAllowed(sandbox, cwd, source.filePath);
+      const full = resolvePath(cwd, source.filePath);
+      const stat = statSync(full);
+      if (!stat.isFile() || stat.size > MAX_BASH_BACKFILL_BYTES) continue;
+      const bytes = readFileSync(full);
+      if (bytes.subarray(0, Math.min(bytes.length, 64 * 1024)).includes(0)) continue;
+      recordContent(full, bytes, { source: "bash" });
+    } catch {
+      // Bash 已返回，回填失败不能改变结果
+    }
   }
 }
 
@@ -266,14 +577,36 @@ function assertNoSymlinkEscape(cwd: string, full: string, action: string): void 
     return; // cwd 不存在：后续 write 自会失败，这里不做判定
   }
   let probe = lexical;
-  for (;;) {
+  // 自 probe 起尚未判定的尾段：上溯祖先时逐级摘下，解析悬空链接时接回其目标之后
+  const tail: string[] = [];
+  for (let links = 0; ; ) {
     let real: string;
     try {
       real = realpathSync(probe);
     } catch {
+      // probe 不存在。若它本身是悬空 symlink（目标不存在），写入会落到链接目标上——
+      // 必须先把目标解析出来接着判；直接上溯祖先放行的话，区内链接能把文件建到区外
+      let linkTarget: string | undefined;
+      try {
+        if (lstatSync(probe).isSymbolicLink()) linkTarget = readlinkSync(probe);
+      } catch {
+        linkTarget = undefined; // 普通的不存在（不是链接）
+      }
+      if (linkTarget !== undefined) {
+        if (++links > 40) {
+          throw new Error(`${action} refused: ${probe} is a symlink chain that is too deep or loops.`);
+        }
+        probe = join(
+          isAbsolute(linkTarget) ? resolveReal(linkTarget) : resolveReal(dirname(probe), linkTarget),
+          ...tail,
+        );
+        tail.length = 0;
+        continue;
+      }
       // 不存在：上溯到最近的现存祖先再判（写入时会沿该祖先创建）
       const parent = dirname(probe);
       if (parent === probe) return;
+      tail.unshift(basename(probe));
       probe = parent;
       continue;
     }
@@ -553,6 +886,9 @@ async function runBash(
     exitCode !== null &&
     exitCode !== 0 &&
     /Operation not permitted|Permission denied/i.test(out);
+  if (!cancelled && exitCode === 0 && !truncated) {
+    backfillReadStateFromBash(cwd, command, sandbox);
+  }
   guard.release();
   return {
     output: `${out}${status}${suffix}${sandboxHint}`,
@@ -1093,7 +1429,7 @@ function handleRead(inner: any, sandbox?: SandboxPlan): any {
         sandbox: sandboxMeta,
       };
     }
-    recordContent(full, raw);
+    recordContent(full, raw, { source: "read" });
     return {
       output: `Image attached: ${mime}, ${Math.floor(raw.length / 1024)} KB`,
       base64: raw.toString("base64"),
@@ -1105,14 +1441,18 @@ function handleRead(inner: any, sandbox?: SandboxPlan): any {
   if (raw.subarray(0, Math.min(raw.length, 64 * 1024)).includes(0)) {
     throw new Error(`${filePath} is a binary file and cannot be read as text`);
   }
-  // 全文重读的显式纠偏：内容与上次记录一致且未带 offset/limit 时不重贴正文。
-  // 只拦无参全文重读——带 offset/limit 是有目的的分页/定位，一律放行；压缩后
-  // 早前 read 不在上下文里时，模型按提示带 offset 重读即可拿到内容（逃生通道）。
-  // 命中时不更新 read-state：内容没变，哈希仍然新鲜。
+  // 全文重读的显式纠偏：只有上一次「完整、未截断的 Read」且内容哈希一致时才
+  // 返回 Wasted call；Write/Edit 之后、局部读之后或上次输出被截断时，模型都
+  // 没有完整看过当前内容，必须正常返回正文。带 offset/limit 的读取一律放行。
+  const cached = readState.entries.get(readStateKey(full));
   if (
     inner?.offset === undefined &&
     inner?.limit === undefined &&
-    readState.hashes.get(full) === contentHash(raw)
+    cached?.source === "read" &&
+    cached.offset === undefined &&
+    cached.limit === undefined &&
+    cached.truncated !== true &&
+    cached.hash === contentHash(raw)
   ) {
     return {
       output:
@@ -1121,7 +1461,6 @@ function handleRead(inner: any, sandbox?: SandboxPlan): any {
       sandbox: sandboxMeta,
     };
   }
-  recordContent(full, raw);
   const text = raw.toString("utf8");
   const allLines = text.split("\n");
   // offset 防护：非法值（NaN/垃圾字符串）回落 1；越界时不静默给空结果，
@@ -1148,7 +1487,9 @@ function handleRead(inner: any, sandbox?: SandboxPlan): any {
     .slice(start, end)
     .map((line, i) => `${start + i + 1}\t${line}`)
     .join("\n");
+  let truncated = false;
   if (Buffer.byteLength(slice, "utf8") > MAX_READ_BYTES) {
+    truncated = true;
     const buf = Buffer.from(slice, "utf8").subarray(0, MAX_READ_BYTES);
     const kept = buf.toString("utf8");
     // 续读路标：按保留文本的换行数推出下一行号（截断可能切在半行上，next 是
@@ -1158,6 +1499,12 @@ function handleRead(inner: any, sandbox?: SandboxPlan): any {
   }
   const more =
     end < allLines.length ? `\n…[${allLines.length - end} more lines, total ${allLines.length}]` : "";
+  const fullRead = inner?.offset === undefined && inner?.limit === undefined;
+  recordContent(full, raw, {
+    source: "read",
+    ...(fullRead ? {} : { offset, limit }),
+    ...(truncated ? { truncated: true } : {}),
+  });
   return { output: `${slice}${more}`, totalLines: allLines.length, sandbox: sandboxMeta };
 }
 
@@ -1170,6 +1517,77 @@ function guardJson(filePath: string, content: string): void {
       `${filePath} would not be valid JSON after this change (${e?.message ?? e}); write the whole file with corrected content instead of a partial edit`,
     );
   }
+}
+
+/**
+ * 原子写（与宿主 apps/electron/main/tool-exec.ts 同名函数逐字一致，见文件头同步纪律）：
+ * 同目录临时文件 + rename 替换——进程在写入途中被杀/崩溃时，目标要么是完整的
+ * 旧内容、要么是完整的新内容，不会是截断的半截文件。
+ *
+ * 以下情形退回「直接覆盖写」，与改动前行为逐字节一致：
+ * - 目标是 symlink：解析到真实文件后再原子替换，保持"写到链接指向的文件"；
+ *   悬空链接无法解析 → 沿链接原地创建目标
+ * - 目标不是普通文件（目录、FIFO、socket、设备）或有多个硬链接（nlink > 1）：
+ *   rename 会把它整个换成普通文件 / 让其它链接停在旧内容
+ * - 临时文件建不出来 / rename 被挡（EACCES/EPERM/EBUSY/ENAMETOOLONG：目录不可写、
+ *   sticky 目录下他人的文件、Windows 上目标被其它进程占用、文件名接近长度上限
+ *   放不下 .tmp- 后缀）——功能优先于原子性
+ *
+ * 写失败（抛错）会先删掉临时文件再报错，目标分毫未动。进程在临时文件写入途中
+ * 被杀（SIGKILL 等）则来不及清理，最多留下一个 `<目标>.tmp-*` 文件，目标不受影响。
+ */
+function writeFileAtomic(full: string, bytes: Buffer): void {
+  let target = full;
+  let existing: Stats | undefined;
+  try {
+    existing = lstatSync(full);
+  } catch {
+    existing = undefined; // 不存在：按新文件原子写
+  }
+  if (existing?.isSymbolicLink()) {
+    try {
+      target = realpathSync(full);
+      existing = statSync(target);
+    } catch {
+      writeFileSync(full, bytes); // 悬空链接：沿链接创建目标（旧行为）
+      return;
+    }
+  }
+  if (existing && (!existing.isFile() || existing.nlink > 1)) {
+    writeFileSync(target, bytes); // 非普通文件 / 多硬链接：原地写（旧行为）
+    return;
+  }
+  const tmp = `${target}.tmp-${process.pid}-${randomUUID().slice(0, 8)}`;
+  try {
+    writeFileSync(tmp, bytes);
+    // rename 换入的是新 inode：把原文件的权限位带过来（可执行脚本不能被改成 0644）。
+    // 走到这里 existing 要么不存在、要么是单链接的普通文件
+    if (existing) {
+      try {
+        chmodSync(tmp, existing.mode & 0o7777);
+      } catch {
+        chmodSync(tmp, existing.mode & 0o777);
+      }
+    }
+    renameSync(tmp, target);
+  } catch (e) {
+    try {
+      rmSync(tmp, { force: true });
+    } catch {
+      /* 清理失败不掩盖原始错误 */
+    }
+    if (isAtomicWriteBlocked(e)) {
+      writeFileSync(target, bytes);
+      return;
+    }
+    throw e;
+  }
+}
+
+/** 临时文件建不出来或 rename 被挡（目录权限 / 文件占用 / 文件名过长）：退回原地写 */
+function isAtomicWriteBlocked(e: unknown): boolean {
+  const code = (e as { code?: unknown } | null)?.code;
+  return code === "EACCES" || code === "EPERM" || code === "EBUSY" || code === "ENAMETOOLONG";
 }
 
 function handleWrite(inner: any, sandbox?: SandboxPlan): any {
@@ -1188,7 +1606,7 @@ function handleWrite(inner: any, sandbox?: SandboxPlan): any {
   } catch {
     isFile = false;
   }
-  if (isFile) ensureFreshRead(full, filePath, append ? "append to" : "overwrite");
+  if (isFile) ensureReadState(full, filePath, append ? "append to" : "overwrite");
   if (append && isFile) {
     // append 的片段单独 parse 必然失败（如 JSON 中段），要校验“已有内容 + 本次追加”
     let existing = "";
@@ -1209,7 +1627,8 @@ function handleWrite(inner: any, sandbox?: SandboxPlan): any {
       throw new Error(`failed to create dirs for ${filePath}: ${e?.message ?? e}`);
     }
   }
-  const contentBytes = Buffer.byteLength(content, "utf8");
+  // 编码一次：字节数、落盘与 read-state 登记共用同一份 Buffer
+  const bytes = Buffer.from(content, "utf8");
   if (append) {
     try {
       appendFileSync(full, content, "utf8");
@@ -1217,23 +1636,23 @@ function handleWrite(inner: any, sandbox?: SandboxPlan): any {
       throw new Error(`failed to append ${filePath}: ${e?.message ?? e}`);
     }
     try {
-      recordContent(full, readFileSync(full));
+      recordContent(full, readFileSync(full), { source: "write" });
     } catch {
       /* ignore */
     }
     return {
-      output: `Appended ${contentBytes} bytes to ${filePath}${FILE_STATE_FRESH_SUFFIX}`,
+      output: `Appended ${bytes.length} bytes to ${filePath}${FILE_STATE_FRESH_SUFFIX}`,
       sandbox: sandboxMeta,
     };
   }
   try {
-    writeFileSync(full, content, "utf8");
+    writeFileAtomic(full, bytes);
   } catch (e: any) {
     throw new Error(`failed to write ${filePath}: ${e?.message ?? e}`);
   }
-  recordContent(full, Buffer.from(content, "utf8"));
+  recordContent(full, bytes, { source: "write" });
   return {
-    output: `Wrote ${contentBytes} bytes to ${filePath}${FILE_STATE_FRESH_SUFFIX}`,
+    output: `Wrote ${bytes.length} bytes to ${filePath}${FILE_STATE_FRESH_SUFFIX}`,
     sandbox: sandboxMeta,
   };
 }
@@ -1284,7 +1703,7 @@ function handleEdit(inner: any, sandbox?: SandboxPlan): any {
   if (raw.subarray(0, Math.min(raw.length, 64 * 1024)).includes(0)) {
     throw new Error(`${filePath} is a binary file and cannot be edited as text`);
   }
-  ensureFreshReadBytes(full, filePath, "edit", raw);
+  ensureReadStateBytes(full, filePath, "edit", raw);
   assertNoSymlinkEscape(cwd, full, "edit");
   const text = raw.toString("utf8");
   // 单成员（含 replace_all 语义）走原单条管线：文案与行为逐字节不变；
@@ -1296,12 +1715,14 @@ function handleEdit(inner: any, sandbox?: SandboxPlan): any {
     if (!applied.ok) throw new Error(applied.error);
     const { updated, count, strategy } = applied;
     guardJson(filePath, updated);
+    // 编码一次：落盘与 read-state 登记共用同一份 Buffer
+    const bytes = Buffer.from(updated, "utf8");
     try {
-      writeFileSync(full, updated, "utf8");
+      writeFileAtomic(full, bytes);
     } catch (e: any) {
       throw new Error(`failed to write ${filePath}: ${e?.message ?? e}`);
     }
-    recordContent(full, Buffer.from(updated, "utf8"));
+    recordContent(full, bytes, { source: "edit" });
     return {
       output: `Replaced ${count} occurrence(s) in ${filePath}${editMatchedNote(strategy)}${FILE_STATE_FRESH_SUFFIX}`,
       sandbox: sandboxMeta,
@@ -1310,12 +1731,14 @@ function handleEdit(inner: any, sandbox?: SandboxPlan): any {
   const applied = applyBatchEdits({ content: text, filePath, edits: members });
   if (!applied.ok) throw new Error(applied.error);
   guardJson(filePath, applied.updated);
+  // 编码一次：落盘与 read-state 登记共用同一份 Buffer
+  const bytes = Buffer.from(applied.updated, "utf8");
   try {
-    writeFileSync(full, applied.updated, "utf8");
+    writeFileAtomic(full, bytes);
   } catch (e: any) {
     throw new Error(`failed to write ${filePath}: ${e?.message ?? e}`);
   }
-  recordContent(full, Buffer.from(applied.updated, "utf8"));
+  recordContent(full, bytes, { source: "edit" });
   const note = applied.notes.length > 0 ? ` (${applied.notes.join("; ")})` : "";
   return {
     output: `Successfully replaced ${applied.count} block(s) in ${filePath}${note}${FILE_STATE_FRESH_SUFFIX}`,

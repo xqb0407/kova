@@ -11,6 +11,11 @@ import {
 } from "@/components/assistant-ui/elements/directive-text.aui";
 import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
 import { Button } from "@/components/ui/button";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
 import {
   AuiIf,
@@ -22,7 +27,7 @@ import {
 } from "@assistant-ui/react";
 import { CmComposerInput } from "./cm-composer-input";
 import { MessageSelectToggle } from "./share/message-select-toggle";
-import { CheckIcon, ChevronDownIcon, PencilIcon } from "lucide-react";
+import { CheckIcon, ChevronDownIcon, PencilIcon, UsersIcon } from "lucide-react";
 import { isResizing, onResizeSettled } from "@/lib/ui/resize-session";
 import { useScrollLock } from "@/hooks/use-scroll-lock";
 import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
@@ -35,6 +40,7 @@ import { stripCodeCommentDirectives } from "@/lib/composer/code-comment";
 import type { TextMessagePartComponent } from "@assistant-ui/react";
 import { codeCommentsFromContent } from "./code-comment-message";
 import { UserCodeComments } from "./user-code-comments";
+import { parseTeamPromptChip } from "@/lib/teams/team-message-chip";
 
 /**
  * 「已并入当前回复」消息（data-steeredNote part 存在，仅历史重建路径产生）：
@@ -85,6 +91,21 @@ const selectHasQuote = (s: AssistantState): boolean =>
       ?.quote,
   );
 
+const selectRawText = (s: AssistantState): string =>
+  s.message.content
+    .filter((p) => p.type === "text")
+    .map((p) => (p as { text?: string }).text ?? "")
+    .join("\n");
+
+/** 团队内部消息（任务书/续派/队友消息）渲染为紧凑芯片，不再露出原始长提示词。 */
+const TEAM_CHIP_LABEL_KEY = {
+  brief: "chat.team.chip.brief",
+  continuation: "chat.team.chip.continuation",
+  auto_claim: "chat.team.chip.auto_claim",
+  peer: "chat.team.chip.peer",
+  message: "chat.team.chip.message",
+} as const;
+
 export const UserMessage: FC = () => {
   const t = useT();
   const steered = useAuiState(isSteeredNoteState);
@@ -92,6 +113,7 @@ export const UserMessage: FC = () => {
   const cleanText = useAuiState(selectCleanText);
   const codeComments = useAuiState(selectCodeComments);
   const hasQuote = useAuiState(selectHasQuote);
+  const rawText = useAuiState(selectRawText);
   // 后台任务报告的轮次边界（data-taskReport part，投影生成）：不是用户发言，
   // 渲染成分隔线；同时作为 AUI 的轮次锚点，让父轮正文留在上一轮而不是被
   // 收进新轮的「本轮过程」。
@@ -116,6 +138,84 @@ export const UserMessage: FC = () => {
         </span>
         <span aria-hidden className="bg-border/70 h-px flex-1" />
       </div>
+    );
+  }
+  const teamChip = parseTeamPromptChip(rawText);
+  if (teamChip) {
+    const meta = teamChip.member ?? teamChip.peerName ?? teamChip.teamId;
+    const detail = teamChip.subject ?? teamChip.summary;
+    const label = t(TEAM_CHIP_LABEL_KEY[teamChip.kind]);
+    return (
+      <MessagePrimitive.Root
+        data-slot="aui_user-message-root"
+        data-role="user"
+        className="fade-in slide-in-from-bottom-1 animate-in aui-user-message-root group/user-message relative mx-auto grid w-full max-w-(--thread-max-width) auto-rows-auto grid-cols-[minmax(72px,1fr)_auto] content-start gap-y-2 px-2 duration-150 [&:where(>*)]:col-start-2"
+      >
+        <MessageSelectToggle />
+        <div className="aui-user-message-content-wrapper relative col-start-2 min-w-0 max-w-full">
+          <Popover>
+            {/* 与普通 user 消息同一套气泡：右对齐、muted 底、圆角收右下角 */}
+            <div className="bg-muted text-foreground inline-flex max-w-[min(100%,32rem)] min-w-0 items-center gap-1.5 rounded-xl rounded-br-sm px-3 py-2 wrap-break-word">
+              <PopoverTrigger
+                render={
+                  <button
+                    type="button"
+                    data-slot="aui_team-prompt-chip"
+                    aria-label={label}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-xs bg-blue-100 py-0.5 pr-2 pl-1.5 text-ui leading-none font-medium text-blue-700 transition-colors hover:bg-blue-200/80 focus-visible:ring-ring/40 focus-visible:outline-none focus-visible:ring-2 dark:bg-blue-900/50 dark:text-blue-300 dark:hover:bg-blue-900/70"
+                  >
+                    <UsersIcon aria-hidden className="size-3.5" />
+                    {label}
+                  </button>
+                }
+              />
+              <span
+                className="text-muted-foreground min-w-0 truncate text-ui"
+                title={detail}
+              >
+                {meta}
+                {teamChip.taskId ? ` · #${teamChip.taskId}` : ""}
+                {detail ? ` · ${detail}` : ""}
+              </span>
+            </div>
+            <PopoverContent
+              align="start"
+              sideOffset={6}
+              className="max-w-[min(28rem,calc(100vw-3rem))] gap-2 p-3"
+            >
+              <div className="flex min-w-0 items-center gap-1.5 text-2xs">
+                <UsersIcon
+                  aria-hidden
+                  className="size-3.5 shrink-0 text-sky-600 dark:text-sky-400"
+                />
+                <span className="shrink-0 font-medium">{label}</span>
+                <span
+                  className="text-muted-foreground min-w-0 truncate font-mono"
+                  title={teamChip.teamId}
+                >
+                  {meta}
+                </span>
+                {teamChip.taskId ? (
+                  <span className="text-muted-foreground shrink-0 font-mono">
+                    #{teamChip.taskId}
+                  </span>
+                ) : null}
+              </div>
+              {detail ? (
+                <p className="text-ui leading-5 font-medium">{detail}</p>
+              ) : null}
+              {teamChip.kind === "brief" &&
+              teamChip.summary &&
+              teamChip.subject ? (
+                <p className="text-muted-foreground text-2xs">{teamChip.summary}</p>
+              ) : null}
+              <pre className="border-border/60 bg-muted/50 text-muted-foreground max-h-60 overflow-auto rounded-md border p-2 font-mono text-3xs leading-4 break-words whitespace-pre-wrap">
+                {teamChip.fullText}
+              </pre>
+            </PopoverContent>
+          </Popover>
+        </div>
+      </MessagePrimitive.Root>
     );
   }
   return (

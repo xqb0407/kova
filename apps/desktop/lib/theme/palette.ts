@@ -6,7 +6,7 @@
  * 百分比基准是现有中性主题反算出来的：对比度 50 时与旧观感基本一致；
  * 对比度滑杆只缩放这些比例，不改变色相。
  */
-import { adaptAccent, normalizeHex, readableTextOn } from "./color";
+import { accentTextOn, adaptAccent, normalizeHex } from "./color";
 import {
   CODE_FONT_STACKS,
   FONT_WEIGHT_BOOST,
@@ -17,12 +17,14 @@ import {
   type FontFamilyName,
 } from "./fonts";
 import { ACCENT_PRESETS, THEME_PRESETS } from "./presets";
-import type {
-  AccentName,
-  ColorMode,
-  PaletteOverride,
-  ThemePresetName,
-  WallpaperConfig,
+import {
+  WALLPAPER_TARGETS,
+  type AccentName,
+  type ColorMode,
+  type PaletteOverride,
+  type ThemePresetName,
+  type WallpaperConfig,
+  type WallpaperTarget,
 } from "./types";
 
 export type ThemeTokens = Record<string, string>;
@@ -105,7 +107,7 @@ function resolveAccent(
     const primary = adaptAccent(custom, mode) ?? custom;
     return {
       primary,
-      primaryForeground: readableTextOn(primary),
+      primaryForeground: accentTextOn(primary, background),
       ring: primary,
     };
   }
@@ -123,7 +125,8 @@ function resolveAccent(
     return {
       primary,
       primaryForeground:
-        normalizeHex(preset.accentForeground ?? "") ?? readableTextOn(primary),
+        normalizeHex(preset.accentForeground ?? "") ??
+        accentTextOn(primary, background),
       ring: primary,
     };
   }
@@ -218,8 +221,20 @@ export function resolveTheme(
     "--destructive-light": light ? "#fef2f2" : "#450a0a",
     "--border": alphaFg(borderPct),
     "--input": alphaFg(inputPct),
+    // 表单域底色：Input/Textarea/SelectTrigger/InputGroup 的 bg-muted/60 在控件
+    // 作用域内改读本令牌（globals.css）。--muted 混自 --background，浅色下比带色
+    // 的 surface 弹窗还亮、输入框会“消失”；这里以 --popover 为底叠前景，用 sRGB
+    // 混色（纯黑/纯白 surface 上不会像 oklab 那样被压得过暗），经组件 60% 透明度
+    // 合成后约剩 7% 明度差，深浅主题都能一眼看出输入区域。
+    "--field": "color-mix(in srgb, var(--foreground) 12%, var(--popover))",
     "--ring": accent.ring,
     "--surface": surface,
+    // 壁纸未覆盖区域的回落面板色（globals.css 兜底同值）：比 surface 略沉一档，
+    // 避免浅色主题 + 窗口材质下退成纯白；主内容卡用 soft，壳层/侧栏用 strong。
+    "--surface-strong":
+      "color-mix(in oklab, var(--surface) 94%, var(--foreground))",
+    "--surface-soft":
+      "color-mix(in oklab, var(--surface-strong) 70%, var(--background))",
     "--sidebar": sidebar,
     "--sidebar-foreground": foreground,
     "--sidebar-primary": accent.primary,
@@ -265,6 +280,7 @@ export type BootThemeCache = {
   chatWidth: string;
   wallpaper: null | {
     mode: WallpaperConfig["mode"];
+    targets: WallpaperTarget[];
     vars: Record<string, string>;
     /** 内置主题壁纸的随包 URL；用户壁纸走 localStorage（dataURL 不进缓存） */
     img?: string;
@@ -322,7 +338,14 @@ export function buildBootCache(
     chatLineHeight: input.chatLineHeight,
     chatWidth: formatChatWidth(input.chatWidth),
     wallpaper: wallpaper?.enabled
-      ? { mode: wallpaper.mode, vars: wallpaperVars ?? {}, ...themeImage }
+      ? {
+          mode: wallpaper.mode,
+          targets: wallpaper.targets?.length
+            ? [...wallpaper.targets]
+            : [...WALLPAPER_TARGETS],
+          vars: wallpaperVars ?? {},
+          ...themeImage,
+        }
       : null,
   };
 }

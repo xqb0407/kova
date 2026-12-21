@@ -88,6 +88,16 @@ type PanelDiffOptions = NonNullable<
   ComponentProps<typeof PatchDiff>["options"]
 >;
 
+// 注入 diff 组件 shadow DOM 的补充样式：
+// - 行号列 sticky 且底色取 --diffs-bg，而我们把 --diffs-bg 覆成 transparent
+//   让 diff 融进面板卡片；scroll 模式横向滚动时正文会从透明行号列下穿过，
+//   观感就是行号与代码叠在一起。这里给行号列铺上应用底色遮住滚过的文本。
+// - 默认 gutter utility 加号是库的蓝色，跟随应用 primary，与 CodeMirror 一致。
+const DIFF_UNSAFE_CSS = [
+  "[data-overflow=scroll] [data-gutter]{background-color:var(--background);}",
+  "[data-utility-button]{background-color:var(--primary);color:var(--primary-foreground);}",
+].join("\n");
+
 function useDiffOptions(
   loadFiles?: FileDiffContentsLoader,
   /** 强制换行：窄预览框专用，见 PanelFileDiff.wrap 的注释 */
@@ -116,6 +126,7 @@ function useDiffOptions(
       // patch 只带 3 行上下文，"N unmodified lines" 分隔条点击展开时
       // 由调用方的 loader 拉取文件全文做水合（省略 = 分隔条不可展开）。
       loadDiffFiles: loadFiles,
+      unsafeCSS: DIFF_UNSAFE_CSS,
       // 评论入口：库自带 gutter utility 的「+」与拖动范围选择；
       // 不传回调时保持只读 diff。
       ...(onGutterUtilityClick
@@ -130,9 +141,6 @@ function useDiffOptions(
                   onLineSelectionEnd,
                 }
               : {}),
-            // 默认 utility 是库的蓝色；跟随应用 primary，与 CodeMirror 的 + 一致
-            unsafeCSS:
-              "[data-utility-button]{background-color:var(--primary);color:var(--primary-foreground);}",
           }
         : {}),
     }),
