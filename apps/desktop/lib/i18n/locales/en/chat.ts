@@ -130,6 +130,25 @@ export const enChat: typeof zhChat = {
       low: "Low priority",
     },
   },
+  /** Status capsules above the composer (progress / background; moved from the quick view, 2026-12) */
+  capsules: {
+    progress: "Progress",
+    progressActive: "In progress",
+    progressDone: "Done",
+    background: "Running",
+    backgroundDone: "Ended",
+    backgroundTitle: "Background tasks",
+    subagents: "Subagents",
+    commands: "Background commands",
+    running: "Running",
+    runningCount: "{count} running",
+    subagentCount: "{count} subagents",
+    commandCount: "{count} background commands",
+    bgRunningAria: "{count} background tasks running",
+    taskFallback: "Background task #{id}",
+    exitCode: "exit {code}",
+    stopCommandAria: "Stop background task #{id}",
+  },
   toolGroup: {
     // Dual-state labels (aligned with External's summaryGroup): running turns use
     // bare verbs, completed turns switch to the past-tense variants below.
@@ -192,10 +211,7 @@ export const enChat: typeof zhChat = {
     exitFullscreen: "Exit fullscreen (restore messages)",
     collapse: "Collapse Agent panel",
     plan: {
-      label: "Plan",
       title: "Plan",
-      description: "The agent task list and its progress",
-      empty: "Once the agent creates a task list, its progress shows up here",
     },
     browser: {
       more: "More",
@@ -401,7 +417,7 @@ export const enChat: typeof zhChat = {
     light: "Light",
     dark: "Dark",
     custom: "Custom",
-    background: "Background",
+    background: "Running",
     foreground: "Text",
     cursor: "Cursor",
     selection: "Selection",
@@ -631,7 +647,7 @@ export const enChat: typeof zhChat = {
       "Stop this reply (queued messages are kept; background tasks keep running)",
     stop: "Stop this reply (background tasks keep running)",
     stopBackgroundInline:
-      "{count} background task(s) still running (stop them from Quick View or the subagent panel)",
+      "{count} background task(s) still running (stop them from the Background capsule above the composer or the subagent panel)",
     sendQueued:
       "Send (queues after the current reply) · ⌥/Alt click to merge into the current reply",
     send: "Send message",

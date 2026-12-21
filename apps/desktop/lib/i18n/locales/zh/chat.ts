@@ -130,6 +130,26 @@ export const zhChat = {
       low: "低优先级",
     },
   },
+  /** 输入框上方的状态胶囊（进度 / 后台；2026-12 自快速查看胶囊化迁来） */
+  capsules: {
+    progress: "进度",
+    /** 进行态胶囊标签（含未完成任务的运行态）：比「进度」更像在办事 */
+    progressActive: "正在处理",
+    progressDone: "已完成",
+    background: "正在执行",
+    backgroundDone: "已结束",
+    backgroundTitle: "后台任务",
+    subagents: "子智能体",
+    commands: "后台命令",
+    running: "运行中",
+    runningCount: "{count} 运行中",
+    subagentCount: "{count} 个子智能体",
+    commandCount: "{count} 条后台命令",
+    bgRunningAria: "{count} 个后台任务运行中",
+    taskFallback: "后台任务 #{id}",
+    exitCode: "退出 {code}",
+    stopCommandAria: "停止后台任务 #{id}",
+  },
   toolGroup: {
     workThink: "思考 {count} 次",
     workInspect: "查阅 {count} 项",
@@ -192,10 +212,7 @@ export const zhChat = {
     exitFullscreen: "退出全屏（恢复消息列表）",
     collapse: "收起 Agent 面板",
     plan: {
-      label: "计划",
       title: "计划",
-      description: "agent 任务清单与进度",
-      empty: "agent 建立任务清单后，进度会显示在这里",
     },
     browser: {
       more: "更多",
@@ -609,7 +626,7 @@ export const zhChat = {
     optimizingAria: "正在优化提示词",
     stopWithQueue: "停止当前回复（排队消息保留；后台任务不受影响）",
     stop: "停止当前回复（后台任务不受影响）",
-    stopBackgroundInline: "还有 {count} 个后台任务在运行（可在快速查看或子智能体面板停止）",
+    stopBackgroundInline: "还有 {count} 个后台任务在运行（可在输入框上方「后台」胶囊或子智能体面板停止）",
     sendQueued: "发送（当前回复完成后自动排队）· ⌥/Alt 点击并入当前回复",
     send: "发送消息",
     questionTitle: "这题可能要动项目",

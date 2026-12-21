@@ -31,7 +31,6 @@ import {
  */
 export type PanelTabType =
   | "activity"
-  | "plan"
   | "review"
   /** 真终端：PTY 交互会话（仅 桌面端,见 tab-registry 可见性过滤） */
   | "shell"
@@ -140,7 +139,6 @@ const MAX_THREADS = 30;
 
 const VALID_TYPES = new Set<PanelTabType>([
   "activity",
-  "plan",
   "review",
   "shell",
   "browser",

@@ -80,6 +80,8 @@ const {
   startSubagentRunsWatch,
   stopSubagent,
   subagentElapsedSeconds,
+  subagentSessionRunsForTest,
+  subagentSessionSummaryForTest,
 } = await import("@/lib/subagent/subagent-runs");
 
 /** stop_subagent 请求台账（急停命令的协议接线断言用） */
@@ -442,5 +444,77 @@ describe("后台任务（detached）", () => {
       at: Date.now(),
     });
     expect(countRunningDetachedRuns()).toBe(before);
+  });
+});
+
+describe("会话归属（胶囊计数）", () => {
+  const SESS_A = "sess-aaaaaaaa";
+  const SESS_B = "sess-bbbbbbbb";
+
+  test("chunk 带 sessionId 时记入会话索引；其他会话不串", () => {
+    const ID_A = "aaaa0000-0000-0000-0000-000000000001";
+    const ID_B = "bbbb0000-0000-0000-0000-000000000002";
+    applyDelegationChunk(
+      { toolCallId: "tc-sess-a", delegationId: ID_A, agentName: "A", mode: "detached" },
+      SESS_A,
+    );
+    applyDelegationChunk(
+      { toolCallId: "tc-sess-b", delegationId: ID_B, agentName: "B" },
+      SESS_B,
+    );
+
+    const summaryA = subagentSessionSummaryForTest(SESS_A);
+    expect(summaryA.total).toBe(1);
+    expect(summaryA.running).toBe(1);
+    expect(summaryA.detachedRunning).toBe(1);
+    const summaryB = subagentSessionSummaryForTest(SESS_B);
+    expect(summaryB.total).toBe(1);
+    expect(summaryB.detachedRunning).toBe(0); // 未带 mode = attached
+
+    // 未归属的委派（旧调用方不传 sid）不进任何会话
+    const runsListA = subagentSessionRunsForTest(SESS_A);
+    expect(runsListA.map((r) => r.delegationId)).toEqual([ID_A]);
+    expect(runsListA[0]!.agentName).toBe("A");
+  });
+
+  test("结算帧翻转载态；汇总引用稳定（数值不变返回同一对象）", () => {
+    const ID = "cccc0000-0000-0000-0000-000000000003";
+    applyDelegationChunk(
+      { toolCallId: "tc-sess-c", delegationId: ID, agentName: "C" },
+      SESS_A,
+    );
+    expect(subagentSessionSummaryForTest(SESS_A).running).toBe(2);
+
+    startSubagentRunsWatch();
+    emitActivity!(ID, {
+      kind: "status",
+      status: "completed",
+      turns: 1,
+      toolCalls: 0,
+      report: "done",
+      at: Date.now(),
+    });
+    const settled = subagentSessionSummaryForTest(SESS_A);
+    expect(settled.running).toBe(1);
+    expect(settled.detachedRunning).toBe(1);
+    // 引用稳定：同一数值返回缓存对象（胶囊不随无关批次重渲）
+    expect(subagentSessionSummaryForTest(SESS_A)).toBe(settled);
+  });
+
+  test("别名条目迁移（前缀水合）后会话索引跟着搬到 canonical", async () => {
+    const ALIAS = "dddd0000";
+    const CANON = "dddd0000-0000-0000-0000-000000000004";
+    applyDelegationChunk(
+      { toolCallId: "tc-sess-d", delegationId: ALIAS, agentName: "D" },
+      SESS_A,
+    );
+    snapshotResponses.set(
+      ALIAS,
+      snapshot(CANON, { delegationId: CANON, agentName: "D", status: "running" }),
+    );
+    await hydrateSubagentSnapshot(ALIAS);
+    const runsList = subagentSessionRunsForTest(SESS_A);
+    expect(runsList.some((r) => r.delegationId === CANON)).toBe(true);
+    expect(runsList.some((r) => r.delegationId === ALIAS)).toBe(false);
   });
 });

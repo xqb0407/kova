@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type FC, type ReactNode } from "react";
+import { useEffect, useRef, useState, type FC, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { useAuiState } from "@assistant-ui/react";
 import {
   ActivityIcon,
@@ -8,13 +8,21 @@ import {
   Loader2Icon,
   MergeIcon,
   PlayIcon,
-  Settings2Icon,
   ShieldAlertIcon,
   TargetIcon,
   XIcon,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { CAPSULE_PILL } from "@/components/agent-thread/capsule-ui";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { toast } from "@/components/ui/toast";
 import { FullAccessConfirmDialog } from "@/components/agent-thread/full-access-confirm-dialog";
 import {
@@ -67,16 +75,20 @@ import {
 } from "@/lib/pi/pi-goal";
 
 /**
- * 目标模式常驻条（composer 正上方）。
+ * 目标模式外壳：常驻条 + 状态胶囊（2026-12 胶囊化）。
  *
- * 为什么是「常驻」而不是弹出：goal 模式的两道停机阀（轮次上限、无进展）会让自治
- * 循环**静默停下**。用户离开十分钟回来，如果它们只在一条转瞬即逝的 toast 里出现过，
- * 他看到的就只是「模型突然不干活了」——看不出是自己设的上限到点了，还是模型卡住了。
- * 条必须一直在，停下来时一直显示停在哪一档。
+ * 运行态（进行中/已暂停/受阻/已完成/无目标待开始）收进输入框上方的「目标」
+ * 胶囊（GoalCapsule）；本文件的 GoalStrip 常驻条只保留两类状态：
+ * - 待确认验收标准（确认/驳回/跳过/完全访问二次确认是一组决策表单，属审批卡族）；
+ * - 以及全部副作用（水合/轮末补拉/替换提示），组件保持挂载。
  *
- * 另有一态是「goal 档但还没有目标」：此时条显示建目标提示。这是目标模式唯一的
- * 建目标入口——用户在 goal 档发的第一句话就是目标（sidecar syncGoalOnUserPrompt），
- * 所以这一行文字不是装饰性引导，是功能说明。
+ * 为什么停因必须写进胶囊文案：goal 模式的两道停机阀（轮次上限、无进展）会让自治
+ * 循环**静默停下**。用户离开十分钟回来，如果只在一条转瞬即逝的 toast 或藏进
+ * popover 的说明里，他看到的就只是「模型突然不干活了」——所以胶囊直接显示
+ * 「已暂停 · 轮次上限 / 时长上限 / 无进展」，点开再给完整原因与操作。
+ *
+ * 无目标态（goal 档还没发第一句话）：GoalCapsule 渲染「目标 · 待开始」chip，
+ * popover 里是说明与建目标前预设（首句话就是目标，唯一入口在此收拢展示）。
  */
 
 /**
@@ -132,7 +144,7 @@ const TurnLimitEditor: FC<{
 
   return (
     <div className="flex flex-col gap-2">
-      <InputGroup className="bg-background">
+      <InputGroup className="bg-background border-border/60">
         <InputGroupInput
           autoFocus
           type="number"
@@ -241,42 +253,6 @@ function formatTokens(n: number): string {
   return String(n);
 }
 
-/** 建目标前的上限预设（0 = 不限）；随第一条消息带给 sidecar */
-const TurnLimitDraftPicker: FC<{ threadId: string }> = ({ threadId }) => {
-  const draft = useGoalTurnDraft(threadId);
-  const [open, setOpen] = useState(false);
-
-  return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger
-        render={
-          <button
-            type="button"
-            title="这条目标的轮数上限（0 = 不限），随你的第一句话生效"
-            className="hover:text-foreground focus-visible:ring-ring shrink-0 rounded tabular-nums transition-colors focus-visible:ring-1 focus-visible:outline-none"
-          >
-            {draft === 0 ? "不限轮次" : `上限 ${draft} 轮`}
-          </button>
-        }
-      />
-      <PopoverContent align="end" className="w-60 p-3">
-        <div className="mb-2 text-xs font-medium">轮数上限</div>
-        {open && (
-          <TurnLimitEditor
-            initial={String(draft)}
-            hint="按任务估：小改动几十轮够，大重构可以几百。填 0 表示不限。"
-            onCommit={(value) => {
-              setOpen(false);
-              setGoalTurnDraft(value === null ? 0 : value, threadId);
-            }}
-            onCancel={() => setOpen(false)}
-          />
-        )}
-      </PopoverContent>
-    </Popover>
-  );
-};
-
 /** 时长编辑器（分钟；0 = 不限）。与轮数编辑器同构，只是单位不同。 */
 const DurationEditor: FC<{
   initial: string;
@@ -290,7 +266,7 @@ const DurationEditor: FC<{
 
   return (
     <div className="flex flex-col gap-2">
-      <InputGroup className="bg-background">
+      <InputGroup className="bg-background border-border/60">
         <InputGroupInput
           autoFocus
           type="number"
@@ -322,70 +298,6 @@ const DurationEditor: FC<{
         </Button>
       </div>
     </div>
-  );
-};
-
-/** 建目标前的验收模式/时长预设（随第一条消息生效） */
-const GoalSetupPopover: FC<{ threadId: string }> = ({ threadId }) => {
-  const mode = useGoalAcceptanceMode(threadId);
-  const duration = useGoalDurationDraft(threadId);
-  const [open, setOpen] = useState(false);
-  const modes: Array<{ value: GoalAcceptanceMode; label: string; hint: string }> = [
-    { value: "auto", label: "自动定标准", hint: "模型提完标准直接开始执行（推荐）" },
-    { value: "manual", label: "手动确认", hint: "提完标准停下来等你确认" },
-    { value: "skip", label: "不要标准", hint: "直接执行，完成时不做逐条对账" },
-  ];
-
-  return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger
-        render={
-          <button
-            type="button"
-            title="目标设置：验收标准模式与时长上限"
-            className="hover:text-foreground focus-visible:ring-ring shrink-0 rounded transition-colors focus-visible:ring-1 focus-visible:outline-none"
-          >
-            <Settings2Icon className="size-3.5" />
-          </button>
-        }
-      />
-      <PopoverContent align="end" className="w-72 p-3">
-        <div className="mb-2 text-xs font-medium">验收标准</div>
-        <div className="grid grid-cols-3 gap-1">
-          {modes.map((m) => (
-            <button
-              key={m.value}
-              type="button"
-              title={m.hint}
-              onClick={() => setGoalAcceptanceMode(m.value, threadId)}
-              className={cn(
-                "rounded border px-1.5 py-1 text-xs transition-colors",
-                mode === m.value
-                  ? "border-foreground/30 bg-foreground/5 font-medium"
-                  : "border-border/60 text-muted-foreground hover:text-foreground",
-              )}
-            >
-              {m.label}
-            </button>
-          ))}
-        </div>
-        <p className="text-muted-foreground mt-1 text-xs leading-relaxed">
-          {modes.find((m) => m.value === mode)?.hint}
-        </p>
-        <div className="mt-3 mb-2 text-xs font-medium">活跃时长上限</div>
-        {open && (
-          <DurationEditor
-            initial={String(duration)}
-            hint="按任务估。到点会暂停，可再调大继续；0 表示不限。默认 2 小时。"
-            onCommit={(minutes) => {
-              setOpen(false);
-              setGoalDurationDraft(minutes, threadId);
-            }}
-            onCancel={() => setOpen(false)}
-          />
-        )}
-      </PopoverContent>
-    </Popover>
   );
 };
 
@@ -881,16 +793,21 @@ const ObjectiveEditor: FC<{
 const ObjectiveText: FC<{
   goal: GoalSnapshot;
   disabled?: boolean;
+  /** 胶囊 popover 里展示全文（换行、不截断），返回原条上仍是单行省略 */
+  full?: boolean;
   onCommit: (objective: string) => void;
-}> = ({ goal, disabled, onCommit }) => {
+}> = ({ goal, disabled, full = false, onCommit }) => {
   const [open, setOpen] = useState(false);
   const editable = goal.status !== "complete";
   const voids =
     goal.acceptance?.status === "proposed" || goal.acceptance?.status === "confirmed";
+  const layout = full
+    ? "w-full whitespace-normal break-words text-left text-sm leading-relaxed text-foreground"
+    : "min-w-0 flex-1 truncate";
 
   if (!editable) {
     return (
-      <span className="min-w-0 flex-1 truncate" title={goal.objective}>
+      <span className={cn(layout, full && "block")} title={goal.objective}>
         {goal.objective}
       </span>
     );
@@ -904,7 +821,10 @@ const ObjectiveText: FC<{
             type="button"
             disabled={disabled}
             title="点这里改目标原文"
-            className="hover:text-foreground focus-visible:ring-ring min-w-0 flex-1 truncate rounded text-left transition-colors focus-visible:ring-1 focus-visible:outline-none disabled:opacity-50"
+            className={cn(
+              "hover:text-foreground focus-visible:ring-ring rounded text-left transition-colors focus-visible:ring-1 focus-visible:outline-none disabled:opacity-50",
+              layout,
+            )}
           >
             {goal.objective}
           </button>
@@ -1147,27 +1067,15 @@ export const GoalStrip: FC = () => {
       .finally(() => setBusy(false));
   };
 
-  if (!goal) {
-    return (
-      <div
-        data-slot="aui-goal-strip"
-        className={cn(
-          STRIP_SHELL,
-          "flex items-center gap-2 rounded-lg border border-dashed px-3 py-2 text-xs",
-        )}
-      >
-        <TargetIcon className="text-muted-foreground size-3.5 shrink-0" />
-        <span className="min-w-0 flex-1 text-muted-foreground">
-          描述你要完成的目标，我跨轮把它做完；撞上轮次上限或原地打转会自己停下。
-        </span>
-        {/* 目标还没建立时也要能定上限：第一句话即将成为目标，这个数就跟着它定下来 */}
-        <span className="text-muted-foreground flex shrink-0 items-center gap-2">
-          <TurnLimitDraftPicker threadId={threadId} />
-          <GoalSetupPopover threadId={threadId} />
-        </span>
-      </div>
-    );
-  }
+  // 无目标态（goal 档还没发第一条消息）：由 GoalCapsule 的「目标 · 待开始」
+  // 胶囊 + popover 承担（说明与上限/验收/时长预设都收在那里）
+  if (!goal) return null;
+
+  // 只有「待确认验收标准」还留在常驻条上（确认/驳回/跳过/完全访问确认是一组
+  // 决策表单，属审批卡族）；其余运行态（进行中/暂停/受阻/完成）收进输入框
+  // 上方的目标胶囊（GoalCapsule）。本组件保持挂载，水合/轮末补拉/替换提示等
+  // 副作用继续由这里承担。
+  if (!isGoalAwaitingConfirmation(goal)) return null;
 
   const hint = formatGoalPauseReason(goal.pauseReason);
   const view = displayState(goal);
@@ -1374,5 +1282,411 @@ export const GoalStrip: FC = () => {
         <span className="sr-only">清除</span>
       </Button>
     </div>
+  );
+};
+
+
+/**
+ * 目标配置 dialog（无目标态点「目标 · 待开始」打开）：轮数上限 / 验收标准 /
+ * 活跃时长上限 三项合在一个表单里，不再嵌套两级弹层；草稿随输入即时落 store，
+ * 随第一条消息生效。文案只留一句说明，不铺长提示。
+ */
+const GoalSetupDialog: FC<{
+  threadId: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}> = ({ threadId, open, onOpenChange }) => {
+  const acceptance = useGoalAcceptanceMode(threadId);
+  const turnDraft = useGoalTurnDraft(threadId);
+  const durationDraft = useGoalDurationDraft(threadId);
+  const [turnText, setTurnText] = useState(String(turnDraft));
+  const [durationText, setDurationText] = useState(String(durationDraft));
+  // 每次打开用 store 现值重置输入框（上次未提交的残留文本丢弃）
+  useEffect(() => {
+    if (!open) return;
+    setTurnText(String(turnDraft));
+    setDurationText(String(durationDraft));
+    // 仅在打开瞬间同步；打开期间的草稿变化来自本表单自身提交
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  const commitTurn = () => {
+    const n = Number.parseInt(turnText, 10);
+    if (Number.isNaN(n) || n < 0 || n > GOAL_TURN_DRAFT_MAX) {
+      setTurnText(String(turnDraft));
+      return;
+    }
+    if (n !== turnDraft) setGoalTurnDraft(n, threadId);
+    setTurnText(String(n));
+  };
+  const commitDuration = () => {
+    const n = Number.parseInt(durationText, 10);
+    if (Number.isNaN(n) || n < 0 || n > GOAL_DURATION_DRAFT_MAX) {
+      setDurationText(String(durationDraft));
+      return;
+    }
+    if (n !== durationDraft) setGoalDurationDraft(n, threadId);
+    setDurationText(String(n));
+  };
+  const modes: Array<{ value: GoalAcceptanceMode; label: string }> = [
+    { value: "auto", label: "自动定标准" },
+    { value: "manual", label: "手动确认" },
+    { value: "skip", label: "不要标准" },
+  ];
+  const commitOnEnter = (commit: () => void) => (e: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+    if (e.key === "Enter") {
+      commit();
+      e.currentTarget.blur();
+    }
+  };
+
+  const numberInputClass =
+    "text-right tabular-nums [&::-moz-appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none";
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-[25rem]">
+        <DialogHeader className="gap-1">
+          <DialogTitle>目标配置</DialogTitle>
+          <DialogDescription>发送第一条消息即开始目标</DialogDescription>
+        </DialogHeader>
+        <div className="flex flex-col gap-5">
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <label htmlFor="goal-turn-limit" className="block text-sm text-foreground">
+                轮数上限
+              </label>
+              <p className="text-muted-foreground mt-0.5 text-xs">0 表示不限</p>
+            </div>
+            <InputGroup className="bg-background border-border/60 w-32 shrink-0">
+              <InputGroupInput
+                id="goal-turn-limit"
+                type="number"
+                min={0}
+                max={GOAL_TURN_DRAFT_MAX}
+                inputMode="numeric"
+                value={turnText}
+                onChange={(e) => setTurnText(e.target.value)}
+                onBlur={commitTurn}
+                onKeyDown={commitOnEnter(commitTurn)}
+                className={numberInputClass}
+              />
+              <InputGroupAddon align="inline-end">轮</InputGroupAddon>
+            </InputGroup>
+          </div>
+          <div className="flex flex-col gap-2">
+            <span className="text-sm text-foreground">验收标准</span>
+            <div
+              role="radiogroup"
+              aria-label="验收标准"
+              className="bg-muted grid grid-cols-3 gap-1 rounded-lg p-1"
+            >
+              {modes.map((m) => (
+                <button
+                  key={m.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={acceptance === m.value}
+                  onClick={() => setGoalAcceptanceMode(m.value, threadId)}
+                  className={cn(
+                    "focus-visible:ring-ring/40 h-7 rounded-md border border-transparent text-xs transition-colors focus-visible:ring-2 focus-visible:outline-none",
+                    acceptance === m.value
+                      ? "border-border/60 bg-background font-medium text-foreground"
+                      : "text-muted-foreground hover:bg-hover hover:text-foreground",
+                  )}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <label htmlFor="goal-duration-limit" className="block text-sm text-foreground">
+                活跃时长上限
+              </label>
+              <p className="text-muted-foreground mt-0.5 text-xs">0 表示不限</p>
+            </div>
+            <InputGroup className="bg-background border-border/60 w-32 shrink-0">
+              <InputGroupInput
+                id="goal-duration-limit"
+                type="number"
+                min={0}
+                max={GOAL_DURATION_DRAFT_MAX}
+                inputMode="numeric"
+                value={durationText}
+                onChange={(e) => setDurationText(e.target.value)}
+                onBlur={commitDuration}
+                onKeyDown={commitOnEnter(commitDuration)}
+                className={numberInputClass}
+              />
+              <InputGroupAddon align="inline-end">分钟</InputGroupAddon>
+            </InputGroup>
+          </div>
+        </div>
+        <DialogFooter>
+          <Button size="sm" className="h-8 rounded-md px-4" onClick={() => onOpenChange(false)}>
+            完成
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+};
+
+/**
+ * 目标胶囊（输入框上方状态胶囊行）：
+ * - goal 档无目标：「◎ 目标 · 待开始」chip，popover 里是说明与建目标前预设
+ *   （上限/验收/时长）——原虚线提示条的唯一建目标入口收进这里，发送第一条
+ *   消息就是目标；
+ * - 目标运行态：「◎ 目标 · 状态 · 第 x/y 轮」，点开 popover 看全文、停因、
+ *   读数与操作；
+ * - 待确认验收标准（确认/驳回/跳过/完全访问二次确认）仍由 GoalStrip 常驻条
+ *   承担（决策表单属审批卡族），水合/轮末补拉/替换提示等副作用也留在那边。
+ *
+ * 停因直接写进胶囊文案（已暂停 · 轮次上限 / 时长上限 / 无进展）——延续原条
+ * 「静默停机必须一眼可见」的约束，不把原因藏进 popover。
+ */
+export const GoalCapsule: FC = () => {
+  const threadId = useAuiState((s) => s.threads.mainThreadId);
+  const { mode, approvalLevel } = useSessionMode(threadId);
+  const { goal } = useGoalState(threadId ?? undefined);
+  const { queue, steer } = usePiQueue();
+  const isRunning = useAuiState((s) => s.thread.isRunning);
+  const [busy, setBusy] = useState(false);
+  const [open, setOpen] = useState(false);
+
+  // 目标身份切换（无→有 / 新目标 / 清除）时收起：无目标 dialog 与有目标
+  // popover 共用同一个 open state，外部建目标时不能把 popover 直接顶开
+  const goalId = goal?.id;
+  useEffect(() => {
+    setOpen(false);
+  }, [goalId]);
+
+  if (!threadId) return null;
+  if (goal && isGoalAwaitingConfirmation(goal)) return null;
+  if (!goal && mode !== "goal") return null;
+
+  // 无目标态：胶囊点开单个配置 dialog（轮数上限/验收标准/活跃时长上限）
+  if (!goal) {
+    return (
+      <>
+        <button
+          type="button"
+          data-slot="aui-goal-capsule"
+          className={CAPSULE_PILL}
+          onClick={() => setOpen(true)}
+          title="目标配置"
+        >
+          <TargetIcon className="text-muted-foreground size-3.5 shrink-0" />
+          <span className="shrink-0">目标</span>
+          <span className="text-muted-foreground shrink-0">待开始</span>
+        </button>
+        <GoalSetupDialog threadId={threadId} open={open} onOpenChange={setOpen} />
+      </>
+    );
+  }
+
+  const act = (fn: (id: string) => Promise<void>) => {
+    setBusy(true);
+    fn(threadId)
+      .catch((err) => {
+        console.error("goal action failed:", err);
+        toast.error(
+          `目标操作失败：${err instanceof Error ? err.message : String(err)}`,
+        );
+      })
+      .finally(() => setBusy(false));
+  };
+
+  const queuedFollowUps = queue.followUp.filter(
+    (entry) => entry.source !== "task" && entry.source !== "session-report",
+  );
+  const steerFirstQueued = () => {
+    const item = queuedFollowUps[0];
+    if (!item) return;
+    setBusy(true);
+    void steer(item.id, item)
+      .then(() => toast.success("已并入当前轮，目标将暂停"))
+      .catch((err) => {
+        console.error("goal queue steer failed:", err);
+        toast.error(`并入失败：${err instanceof Error ? err.message : String(err)}`);
+      })
+      .finally(() => setBusy(false));
+  };
+
+  const hint = formatGoalPauseReason(goal.pauseReason);
+  const view = displayState(goal);
+  const running = view.live;
+  const turnBusy = isRunning && !running;
+  const reason = goal.pauseReason ?? "";
+  // 停因进胶囊文案：轮次上限/时长上限/无进展三档是最常见的静默停机
+  const statusText = stoppedByTurnLimit(goal)
+    ? `${STATUS_LABEL.paused} · 轮次上限`
+    : goal.status === "paused" && reason.startsWith("time budget reached")
+      ? `${STATUS_LABEL.paused} · 时长上限`
+      : goal.status === "paused" && reason.startsWith("no progress")
+        ? `${STATUS_LABEL.paused} · 无进展`
+        : view.label;
+  const unlimited = goal.maxAutoTurns === null;
+  const shownTurn = goal.status === "complete" ? goal.turnCount : goal.turnCount + 1;
+  const turnText = unlimited
+    ? `第 ${shownTurn} 轮`
+    : `第 ${shownTurn}/${goal.maxAutoTurns} 轮`;
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger
+        render={
+          <button
+            type="button"
+            data-slot="aui-goal-capsule"
+            className={CAPSULE_PILL}
+            title={hint ? `${goal.objective} · ${hint}` : goal.objective}
+          >
+            <TargetIcon className={cn("size-3.5 shrink-0", view.className)} />
+            <span className="shrink-0">目标</span>
+            <span className={cn("shrink-0", view.className)}>{statusText}</span>
+            <span className="text-muted-foreground shrink-0 tabular-nums">
+              {turnText}
+            </span>
+          </button>
+        }
+      />
+      <PopoverContent
+        align="start"
+        side="top"
+        sideOffset={8}
+        aria-label="目标"
+        className="w-88 max-h-[min(60dvh,24rem)] gap-0 overflow-y-auto rounded-xl p-0"
+      >
+        <div className="flex items-center gap-2 px-3 pt-2 pb-1">
+          <TargetIcon className={cn("size-3.5 shrink-0", view.className)} />
+          <span className="text-sm font-medium">目标</span>
+          <span className={cn("text-xs", view.className)}>{statusText}</span>
+          <span className="text-muted-foreground ml-auto text-xs tabular-nums">
+            {turnText}
+          </span>
+        </div>
+        <div className="flex flex-col gap-2 px-2 pt-1 pb-2">
+          <ObjectiveText
+            goal={goal}
+            disabled={busy}
+            full
+            onCommit={(objective) =>
+              act((id) => setGoalObjectiveNow(id, objective))
+            }
+          />
+          {hint && !running ? (
+            <p className="text-muted-foreground text-xs leading-relaxed">{hint}</p>
+          ) : null}
+          {turnBusy ? (
+            <p className="text-muted-foreground text-xs">正在处理这条消息</p>
+          ) : null}
+          {queue.paused && queuedFollowUps.length > 0 ? (
+            <p className="text-amber-600 dark:text-amber-400 text-xs">
+              有 {queuedFollowUps.length} 条消息已暂停发送 · 在下方队列条点「继续」
+            </p>
+          ) : null}
+          {goal.status === "complete" ? (
+            <p className="text-muted-foreground text-xs">
+              直接说下一件事就开始新目标
+            </p>
+          ) : null}
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            <TurnReadout
+              goal={goal}
+              disabled={busy}
+              raiseAndResume={stoppedByTurnLimit(goal)}
+              onCommit={(value) =>
+                act(async (id) => {
+                  await setGoalLimitNow(id, value);
+                  if (stoppedByTurnLimit(goal)) await resumeGoalNow(id);
+                })
+              }
+            />
+            <TimeReadout threadId={threadId} goal={goal} disabled={busy} />
+            <span
+              className="text-muted-foreground tabular-nums"
+              title="本目标消耗的 token，含子代理与工具往返（仅供参考，不参与停机判定）"
+            >
+              {formatTokens(goal.tokensUsed)} token
+            </span>
+            {goal.progress.length > 0 && (
+              <ProgressPopover progress={goal.progress} />
+            )}
+            <CriteriaPopover threadId={threadId} goal={goal} />
+            {goal.status === "complete" && <CompletionAuditPopover goal={goal} />}
+            {mode === "goal" &&
+              approvalLevel === "ask" &&
+              goal.status !== "complete" && (
+                <AutonomyPopover threadId={threadId} goal={goal} />
+              )}
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {running && queuedFollowUps.length > 0 ? (
+              <>
+                <span className="text-muted-foreground text-xs">
+                  有 {queuedFollowUps.length} 条消息排队
+                </span>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={busy}
+                  onClick={steerFirstQueued}
+                  title="把排队的第一条消息并入当前轮（会暂停目标）"
+                  className="h-6 shrink-0 px-2 text-xs"
+                >
+                  <MergeIcon className="size-3" />
+                  并入当前轮
+                </Button>
+              </>
+            ) : null}
+            {!running && view.resumable ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={busy}
+                onClick={() => act(resumeGoalNow)}
+                title={
+                  mode === "goal"
+                    ? "继续这个目标（轮次与停滞计数重新起算）"
+                    : "继续这个目标（会切回目标模式——它只在这一档跑）"
+                }
+                className="h-6 shrink-0 px-2"
+              >
+                {busy ? (
+                  <Loader2Icon className="size-3 animate-spin" />
+                ) : (
+                  <PlayIcon className="size-3" />
+                )}
+                <span>继续</span>
+              </Button>
+            ) : null}
+            {running ? (
+              <span
+                title="目标自治循环进行中"
+                className="text-muted-foreground flex shrink-0 items-center gap-1 text-xs"
+              >
+                <span className="size-1.5 animate-pulse rounded-full bg-emerald-500" />
+                目标自治循环进行中
+              </span>
+            ) : null}
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={busy}
+              onClick={() => act(clearGoalNow)}
+              title="清除目标（不影响已写到工作区的改动）"
+              className="ml-auto h-6 shrink-0 px-2"
+            >
+              <XIcon className="size-3" />
+              <span>清除</span>
+            </Button>
+          </div>
+        </div>
+      </PopoverContent>
+    </Popover>
   );
 };

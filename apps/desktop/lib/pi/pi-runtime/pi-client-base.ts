@@ -893,15 +893,22 @@ export class PiClientBase implements PiClient {
     const chunkData = parsed.chunk as
       | { type?: string; data?: unknown }
       | undefined;
+    // 旧端 sendChunk({ id, chunk }) 帧不带 sessionId：用本实例 inflight
+    // 台账（prompt requestId → sessionId）兜底，data-* 旁路仍能落到会话键
+    const chunkSid =
+      parsed.sessionId ??
+      (typeof parsed.id === "string" ? this.inflight.get(parsed.id) : undefined);
     if (chunkData?.type === "data-subagentDelegation") {
-      applyDelegationChunk(chunkData.data);
+      // 会话 sid 一起交给台账：委派记入会话归属索引（输入框上方胶囊的
+      // 按会话计数用）；确实取不到时退化为不归属，其余不变
+      applyDelegationChunk(chunkData.data, chunkSid);
       return;
     }
     // ---- 交互卡（4b）：审批/提问/结算广播。旧链路靠 transport tap 拦同一
     // chunk；新链路在此喂 pi-interactions（台账键 = 线上 sessionId，与卡片
     // 组件的 mainThreadId 同一命名空间），chunk 不进消息流。正常结算由
     // resolved 帧移除卡片；abort/异常残留由 agent_end 兜底清空
-    const sid = parsed.sessionId;
+    const sid = chunkSid;
     if (sid) {
       if (chunkData?.type === "data-toolApproval") {
         applyToolApprovalChunk(sid, chunkData.data);
