@@ -61,7 +61,8 @@ Release process: [docs/versioning.md](docs/versioning.md).
   groups by default; clicking a group opens its secondary panel
 - Checkpoint card per-file Open is now a split button: the main button opens the
   file in the right panel while the chevron opens the menu (Open with / Copy
-  relative path)
+  relative path); legacy records without an ownership list or settled snapshot
+  keep only the header stats and no longer render an empty expandable panel
 
 ## [1.3.8] - 2026-12-19
 
