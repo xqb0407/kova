@@ -16,7 +16,10 @@
 import { useEffect, useState, type FC } from "react";
 import {
   AlertTriangleIcon,
+  ArrowUpIcon,
+  BookmarkPlusIcon,
   CheckIcon,
+  ChevronDownIcon,
   CircleIcon,
   Clock3Icon,
   GitBranchIcon,
@@ -27,19 +30,24 @@ import {
   PauseIcon,
   PlayIcon,
   RotateCcwIcon,
+  ShieldAlertIcon,
   SquareIcon,
   TerminalIcon,
   UsersIcon,
+  XIcon,
 } from "lucide-react";
-import type { TeamMember, TeamTask } from "pi-protocol";
+import type { PendingInteraction, PermissionPayload, QuestionPayload, TeamMember, TeamTask } from "pi-protocol";
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { useT } from "@/lib/i18n";
 import { toast } from "@/components/ui/toast";
+import { piRequest } from "@/lib/pi/pi-bridge";
 import { requestOpenSession } from "@/lib/pi/open-session";
 import { openPanelTabFor } from "@/lib/panels/panel-tabs";
 import { useMainSessionId } from "@/lib/pi/pi-interaction-session";
 import { TabEmpty } from "./tab-empty";
 import { TeamAgentAvatar } from "@/components/teams/team-agent-avatar-lazy";
+import { NumberTicker } from "@/components/motion/number-ticker";
 import {
   diagnoseTeamSession,
   refreshTeamSnapshot,
@@ -47,6 +55,7 @@ import {
   teamDone,
   teamMerge,
   teamMessage,
+  teamNoteAdd,
   teamPause,
   teamResume,
   teamRetryMember,
@@ -59,7 +68,7 @@ import {
 const MEMBER_STATUS_LABEL_KEY: Record<string, string> = {
   starting: "chat.team.memberStatus.starting",
   running: "chat.team.memberStatus.running",
-  needs_attention: "chat.team.memberStatus.needsAttention",
+  needs_attention: "chat.team.memberStatus.needs_attention",
   idle: "chat.team.memberStatus.idle",
   paused: "chat.team.memberStatus.paused",
   completed: "chat.team.memberStatus.completed",
@@ -119,6 +128,67 @@ const RESUMABLE: ReadonlySet<string> = new Set([
   "stopped",
   "interrupted",
 ]);
+
+/** 已停止/失败/中断等终态成员的改动也允许验收（force），但仍在跑/等确认的不行。 */
+const FORCE_ACCEPTABLE: ReadonlySet<string> = new Set([
+  "paused",
+  "idle",
+  "failed",
+  "stopped",
+  "interrupted",
+]);
+
+/** 审批卡摘要：优先 note，其次命令/路径，最后截断 JSON。
+ *  命令里常见的 `cd "<worktree>" && ` 前缀会按当前成员路径剥掉，露出真正要执行的命令。 */
+function approvalPreview(input: unknown, worktreePath?: string): string {
+  if (!input || typeof input !== "object") return "";
+  const record = input as Record<string, unknown>;
+  const command = typeof record.command === "string" ? record.command : undefined;
+  const filePath =
+    typeof record.path === "string"
+      ? record.path
+      : typeof record.file_path === "string"
+        ? record.file_path
+        : undefined;
+  let text = command ?? filePath ?? "";
+  if (text && worktreePath) {
+    const prefixes = [
+      `cd "${worktreePath}" && `,
+      `cd '${worktreePath}' && `,
+      `cd ${worktreePath} && `,
+    ];
+    for (const prefix of prefixes) {
+      if (text.startsWith(prefix)) {
+        text = text.slice(prefix.length);
+        break;
+      }
+    }
+  }
+  if (!text) {
+    try {
+      text = JSON.stringify(input);
+    } catch {
+      text = "";
+    }
+  }
+  return text.length > 200 ? `${text.slice(0, 200)}…` : text;
+}
+
+/** 提问卡摘要：取第一个问题的标题。 */
+function questionPreview(payload: QuestionPayload): string | undefined {
+  const first = Array.isArray(payload.questions) ? payload.questions[0] : undefined;
+  if (!first || typeof first !== "object") return undefined;
+  const record = first as Record<string, unknown>;
+  const text =
+    typeof record.question === "string"
+      ? record.question
+      : typeof record.prompt === "string"
+        ? record.prompt
+        : typeof record.header === "string"
+          ? record.header
+          : undefined;
+  return text ? (text.length > 120 ? `${text.slice(0, 120)}…` : text) : undefined;
+}
 
 function compactNumber(n: number): string {
   if (n < 1000) return String(n);
@@ -204,7 +274,13 @@ const FlowSteps: FC<{ step: number }> = ({ step }) => {
               {label}
             </span>
             {index < steps.length - 1 ? (
-              <span aria-hidden className="bg-border h-px min-w-2 flex-1" />
+              <span
+                aria-hidden
+                className={cn(
+                  "h-0.5 min-w-2 flex-1 rounded-full",
+                  index < step ? "bg-foreground/35" : "bg-border",
+                )}
+              />
             ) : null}
           </div>
         );
@@ -234,6 +310,15 @@ const MemberCard: FC<{
   onMessage: (member: TeamMember) => void;
   onStop: (member: TeamMember) => void;
   onRetry: (member: TeamMember) => void;
+  onAccept: (member: TeamMember) => void;
+  /** undefined = list_pending 尚未返回；[] = 已同步但没有挂起项 */
+  pendingItems?: PendingInteraction[];
+  onRespondApproval: (
+    member: TeamMember,
+    interactionId: string,
+    approved: boolean,
+    remember?: boolean,
+  ) => void;
 }> = ({
   member,
   task,
@@ -247,6 +332,9 @@ const MemberCard: FC<{
   onMessage,
   onStop,
   onRetry,
+  onAccept,
+  pendingItems,
+  onRespondApproval,
 }) => {
   const t = useT();
   const active = member.status === "running" || member.status === "starting";
@@ -272,9 +360,9 @@ const MemberCard: FC<{
     : ticking
       ? now
       : member.activity?.at;
-  const elapsed =
+  const elapsedMs =
     startedAt !== undefined && endedAt !== undefined && endedAt > startedAt
-      ? formatElapsed(endedAt - startedAt)
+      ? endedAt - startedAt
       : undefined;
 
   return (
@@ -300,10 +388,16 @@ const MemberCard: FC<{
               status={member.status}
               label={t(MEMBER_STATUS_LABEL_KEY[member.status] ?? "chat.team.memberStatus.idle")}
             />
-            {elapsed ? (
-              <span className="text-muted-foreground ml-auto inline-flex shrink-0 items-center gap-1 font-mono text-3xs tabular-nums">
-                <Clock3Icon aria-hidden className="size-2.5" />
-                {elapsed}
+            {elapsedMs !== undefined ? (
+              <span className="text-muted-foreground ml-auto inline-flex shrink-0 items-center gap-1 font-mono text-2xs tabular-nums">
+                <Clock3Icon aria-hidden className="size-3" />
+                <NumberTicker
+                  value={Math.floor(elapsedMs / 1000)}
+                  format={(seconds) => formatElapsed(seconds * 1000)}
+                  duration={0.28}
+                  stagger={0}
+                  startOnView={false}
+                />
               </span>
             ) : null}
           </div>
@@ -384,7 +478,7 @@ const MemberCard: FC<{
             {t("chat.team.merged")}
           </span>
         ) : null}
-        {member.branch ? (
+        {member.branch || member.prUrl ? (
           <button
             type="button"
             onClick={() => onOpenChanges(member)}
@@ -392,6 +486,17 @@ const MemberCard: FC<{
           >
             {t("chat.team.viewChanges")}
           </button>
+        ) : null}
+        {member.prUrl ? (
+          <a
+            href={member.prUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="text-sky-700 dark:text-sky-400 shrink-0 font-mono text-2xs hover:underline"
+            title={member.prUrl}
+          >
+            PR{member.prNumber ? ` #${member.prNumber}` : ""}
+          </a>
         ) : null}
       </div>
 
@@ -451,6 +556,20 @@ const MemberCard: FC<{
               {t("chat.team.retryMember")}
             </button>
           ) : null}
+          {!member.acceptedAt &&
+          member.worktreePath &&
+          FORCE_ACCEPTABLE.has(member.status) ? (
+            <button
+              type="button"
+              onClick={() => onAccept(member)}
+              disabled={busy || teamPaused}
+              className={GHOST_BUTTON}
+              title={t("chat.team.acceptMember")}
+            >
+              <CheckIcon aria-hidden className="size-3" />
+              {t("chat.team.acceptMember")}
+            </button>
+          ) : null}
           {active ? (
             <button
               type="button"
@@ -464,7 +583,221 @@ const MemberCard: FC<{
           ) : null}
         </div>
       )}
+
+      {/* 成员挂起的审批/提问直接放在自己的成员卡里（样式对齐消息列表审批卡） */}
+      {!ended && member.status === "needs_attention" ? (
+        <div className="border-border/50 mt-2.5 border-t pt-2.5">
+          {pendingItems === undefined ? (
+            <p className="text-muted-foreground text-2xs">
+              {t("chat.team.pendingSyncing")}
+            </p>
+          ) : pendingItems.length === 0 ? (
+            <p className="text-muted-foreground text-2xs">
+              {t("chat.team.noPendingItems")}
+            </p>
+          ) : (
+            <div className="divide-border/50 flex flex-col divide-y">
+              {pendingItems.map((item) => {
+                if (item.kind === "permission") {
+                  const payload = item.payload as PermissionPayload;
+                  const preview = approvalPreview(payload.input, member.worktreePath);
+                  return (
+                    <div
+                      key={item.interactionId}
+                      className="flex flex-wrap items-start gap-x-2.5 gap-y-2 py-2 first:pt-0 last:pb-0"
+                    >
+                      <span className="mt-0.5 shrink-0 text-amber-500 [&_svg]:size-4">
+                        <ShieldAlertIcon aria-hidden />
+                      </span>
+                      <div className="min-w-0 flex-1 basis-48">
+                        <p className="text-sm font-medium">
+                          {t("chat.team.approvalRequestPrefix")}{" "}
+                          <span className="font-mono">{payload.toolName}</span>
+                        </p>
+                        {preview ? (
+                          <p
+                            className="text-muted-foreground mt-0.5 truncate font-mono text-xs"
+                            title={preview}
+                          >
+                            {preview}
+                          </p>
+                        ) : null}
+                        {payload.note ? (
+                          <p className="text-muted-foreground mt-1 text-xs leading-relaxed">
+                            {payload.note}
+                          </p>
+                        ) : null}
+                        {payload.canRemember && payload.rememberScopes?.length ? (
+                          <p className="text-muted-foreground mt-1 text-xs leading-relaxed">
+                            {t("chat.team.rememberInSessionHint")}
+                          </p>
+                        ) : null}
+                      </div>
+                      <div className="ml-auto flex shrink-0 flex-wrap justify-end gap-1.5">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          disabled={busy}
+                          onClick={() =>
+                            onRespondApproval(member, payload.approvalId, false)
+                          }
+                          className="h-8 rounded-full px-3"
+                        >
+                          <XIcon className="size-3.5" />
+                          {t("chat.team.reject")}
+                        </Button>
+                        {payload.canRemember && !payload.rememberScopes?.length ? (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={busy}
+                            onClick={() =>
+                              onRespondApproval(member, payload.approvalId, true, true)
+                            }
+                            className="h-8 rounded-full px-3"
+                          >
+                            <BookmarkPlusIcon className="size-3.5" />
+                            {t("chat.team.approveRemember")}
+                          </Button>
+                        ) : null}
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={busy}
+                          onClick={() =>
+                            onRespondApproval(member, payload.approvalId, true)
+                          }
+                          className="h-8 rounded-full px-3"
+                        >
+                          <CheckIcon className="size-3.5" />
+                          {payload.canRemember
+                            ? t("chat.team.approveOnce")
+                            : t("chat.team.approve")}
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                }
+                const question = questionPreview(item.payload as QuestionPayload);
+                return (
+                  <div
+                    key={item.interactionId}
+                    className="flex flex-wrap items-start gap-x-2.5 gap-y-2 py-2 first:pt-0 last:pb-0"
+                  >
+                    <span className="mt-0.5 shrink-0 text-amber-500 [&_svg]:size-4">
+                      <MessageSquareIcon aria-hidden />
+                    </span>
+                    <div className="min-w-0 flex-1 basis-48">
+                      <p className="text-sm font-medium">
+                        {t("chat.team.waitingQuestion")}
+                      </p>
+                      {question ? (
+                        <p className="text-muted-foreground mt-0.5 text-xs leading-relaxed">
+                          {question}
+                        </p>
+                      ) : null}
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => onOpen(member.sessionId)}
+                      className="ml-auto h-8 shrink-0 rounded-full px-3"
+                    >
+                      {t("chat.team.openToAnswer")}
+                    </Button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      ) : null}
     </article>
+  );
+};
+
+/** 成员卡下方内联弹出的消息输入框（对齐主 composer 样式）。 */
+const MemberMessageComposer: FC<{
+  member: TeamMember;
+  text: string;
+  busy: boolean;
+  onChange: (value: string) => void;
+  onSend: () => void;
+  onCancel: () => void;
+}> = ({ member, text, busy, onChange, onSend, onCancel }) => {
+  const t = useT();
+  return (
+    <div className="mt-2 flex flex-col gap-1.5">
+      <div className="text-muted-foreground flex items-center gap-1.5 px-1 text-2xs">
+        <TeamAgentAvatar
+          name={member.name}
+          status={member.status}
+          size={16}
+          animated={false}
+        />
+        <span className="min-w-0 truncate">
+          {t("chat.team.messageTo", { name: member.name })}
+        </span>
+      </div>
+      <div
+        className={cn(
+          "relative flex w-full flex-col",
+          "border-(--composer-hairline) bg-(--composer-bg) shadow-[0_1px_1px_rgb(0_0_0/0.03)] backdrop-blur-xl",
+          "rounded-[var(--composer-radius,1rem)] gap-1 border p-[7px_6px_9px]",
+        )}
+      >
+        <textarea
+          value={text}
+          onChange={(event) => onChange(event.target.value)}
+          onKeyDown={(event) => {
+            if (
+              event.key === "Enter" &&
+              !event.shiftKey &&
+              !event.nativeEvent.isComposing
+            ) {
+              event.preventDefault();
+              onSend();
+            }
+          }}
+          rows={2}
+          autoFocus
+          className="aui-composer-input placeholder:text-muted-foreground/75 min-h-9 w-full resize-none bg-transparent px-2 py-1 text-ui leading-6 focus:outline-none"
+          placeholder={t("chat.team.messagePlaceholder")}
+        />
+        <div className="flex items-center justify-between gap-2 px-1">
+          <span className="text-muted-foreground truncate text-2xs">
+            {t("chat.team.messageHint")}
+          </span>
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              onClick={onCancel}
+              className="text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-ring/40 inline-flex h-7 items-center rounded-md px-2 text-2xs focus-visible:ring-2 focus-visible:outline-none"
+            >
+              {t("common.action.cancel")}
+            </button>
+            <button
+              type="button"
+              onClick={onSend}
+              disabled={busy || !text.trim()}
+              aria-label={t("chat.team.send")}
+              title={t("chat.team.send")}
+              className={cn(
+                "aui-composer-send inline-flex size-7 shrink-0 items-center justify-center rounded-full transition-colors",
+                text.trim() && !busy
+                  ? "bg-foreground text-background hover:bg-foreground/85"
+                  : "bg-foreground/[0.06] text-muted-foreground",
+              )}
+            >
+              <ArrowUpIcon className="size-4" />
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
   );
 };
 
@@ -632,9 +965,57 @@ export const TeamTab: FC = () => {
   const [confirmDone, setConfirmDone] = useState(false);
   const [messageTarget, setMessageTarget] = useState<TeamMember | null>(null);
   const [messageText, setMessageText] = useState("");
+  const [noteText, setNoteText] = useState("");
   const [now, setNow] = useState(() => Date.now());
-  const [view, setView] = useState<"members" | "tasks">("members");
+  const [view, setView] = useState<"members" | "tasks" | "notes">("members");
   const [diagnosis, setDiagnosis] = useState<TeamSessionDiagnosis | null>(null);
+  const [pendingByMember, setPendingByMember] = useState<
+    Record<string, PendingInteraction[]>
+  >({});
+
+  // 待审批成员：用 list_pending 把每个成员当前挂起的审批/提问拉进面板，
+  // 用户可直接在团队 panel 批量处理审批，不必逐个点进成员会话。
+  const attentionKey = (team?.members ?? [])
+    .filter((member) => member.status === "needs_attention")
+    .map((member) => `${member.name}:${member.sessionId}:${member.threadId ?? ""}`)
+    .join("|");
+  useEffect(() => {
+    const members = (team?.members ?? []).filter(
+      (member) => member.status === "needs_attention",
+    );
+    if (members.length === 0) {
+      setPendingByMember({});
+      return undefined;
+    }
+    // 新一批待确认成员：先清空旧值，尚未返回的成员显示「正在同步」，
+    // 返回空数组表示确实没有挂起项（不再和加载中混淆）。
+    setPendingByMember({});
+    let alive = true;
+    const load = async () => {
+      const entries = await Promise.all(
+        members.map(async (member) => {
+          try {
+            const res = await piRequest<{ type: "pending"; items: PendingInteraction[] }>({
+              type: "list_pending",
+              sessionId: member.sessionId,
+              ...(member.threadId ? { threadId: member.threadId } : {}),
+            });
+            return [member.name, res.items] as const;
+          } catch {
+            return [member.name, [] as PendingInteraction[]] as const;
+          }
+        }),
+      );
+      if (alive) setPendingByMember(Object.fromEntries(entries));
+    };
+    void load();
+    const timer = setInterval(() => void load(), 3000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [attentionKey]);
 
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000);
@@ -713,6 +1094,50 @@ export const TeamTab: FC = () => {
     }
   };
 
+  const sendNote = async () => {
+    if (!sessionId || !noteText.trim()) return;
+    setBusy("note");
+    try {
+      await teamNoteAdd(sessionId, noteText.trim());
+      setNoteText("");
+      void refreshTeamSnapshot(sessionId);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  /** 在团队 panel 内直接结算成员审批（仍写入原成员的交互台账/审批链）。 */
+  const respondApproval = (
+    member: TeamMember,
+    interactionId: string,
+    approved: boolean,
+    remember = false,
+  ) => {
+    if (!member.threadId) {
+      openMember(member.sessionId);
+      return;
+    }
+    void runAction(`approval:${interactionId}`, async () => {
+      await piRequest<{ type: "tool_confirmed"; approvalId: string }>({
+        type: "tool_confirm",
+        approvalId: interactionId,
+        interactionId,
+        approved,
+        ...(approved && remember ? { remember: true } : {}),
+        threadId: member.threadId,
+        sessionId: member.sessionId,
+      });
+      setPendingByMember((prev) => ({
+        ...prev,
+        [member.name]: (prev[member.name] ?? []).filter(
+          (item) => item.interactionId !== interactionId,
+        ),
+      }));
+    });
+  };
+
   if (!loaded) {
     return (
       <div className="text-muted-foreground flex h-full items-center justify-center gap-1.5 text-2xs">
@@ -739,14 +1164,15 @@ export const TeamTab: FC = () => {
   ).length;
   const totalTokens = [...usageMap.values()].reduce((sum, usage) => sum + usage.usedTokens, 0);
   const completedMembers = team.members.filter((member) => member.status === "completed");
-  const needsAttentionMembers = team.members.filter(
-    (member) => member.status === "needs_attention",
-  );
   const acceptedMembers = team.members.filter((member) => member.acceptedAt);
+  const deliverableMembers = team.members.filter(
+    (member) => member.status === "completed" || member.acceptedAt,
+  );
   const unacceptedDone = completedMembers.filter((member) => !member.acceptedAt);
   const unmergedAccepted = acceptedMembers.filter((member) => !member.mergedAt);
   const canAccept = unacceptedDone.length > 0;
   const canMerge = unmergedAccepted.length > 0;
+  const showAcceptance = deliverableMembers.length > 0;
   const merge = team.merge;
   const terminated = team.status === "completed" || team.status === "abandoned";
 
@@ -912,39 +1338,26 @@ export const TeamTab: FC = () => {
         )}
       </article>
 
-      {/* 待审批：只读提示，不在面板里代答；跳成员会话处理 */}
-      {needsAttentionMembers.length > 0 ? (
-        <div className="mt-3 flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2">
-          <AlertTriangleIcon
-            aria-hidden
-            className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400"
-          />
-          <p className="min-w-0 flex-1 text-2xs text-amber-800 dark:text-amber-300">
-            {t("chat.team.pendingApprovals", { count: needsAttentionMembers.length })}
-          </p>
-          <button
-            type="button"
-            onClick={() => openMember(needsAttentionMembers[0]!.sessionId)}
-            className="inline-flex h-7 shrink-0 items-center rounded-md px-2 text-2xs font-medium text-amber-800 hover:bg-amber-500/10 focus-visible:ring-ring/40 focus-visible:ring-2 focus-visible:outline-none dark:text-amber-300"
-          >
-            {t("chat.team.openSession")}
-          </button>
-        </div>
-      ) : null}
-
-      {/* 成员 / 任务切换：成员是缩进树，任务是只读看板 */}
+      {/* 成员 / 任务 / 黑板：都在团队 panel 内切换 */}
       <div className="mt-4 flex items-center gap-2 px-1">
         <div
           className="bg-muted inline-flex rounded-full p-0.5"
           role="group"
           aria-label={t("chat.team.tabLabel")}
         >
-          {(["members", "tasks"] as const).map((nextView) => (
+          {(["members", "tasks", "notes"] as const).map((nextView) => (
             <button
               key={nextView}
               type="button"
               aria-pressed={view === nextView}
-              onClick={() => setView(nextView)}
+              onClick={() => {
+                setView(nextView);
+                // 切换视图收起成员消息框：任务板/黑板下不该继续挂着「发给某成员」的输入区
+                if (nextView !== "members") {
+                  setMessageTarget(null);
+                  setMessageText("");
+                }
+              }}
               className={cn(
                 "focus-visible:ring-ring/40 h-7 rounded-full px-3 text-2xs transition-colors focus-visible:ring-2 focus-visible:outline-none",
                 view === nextView
@@ -954,7 +1367,9 @@ export const TeamTab: FC = () => {
             >
               {nextView === "members"
                 ? t("chat.team.viewMembers")
-                : t("chat.team.viewTasks")}
+                : nextView === "tasks"
+                  ? t("chat.team.viewTasks")
+                  : t("chat.team.blackboardTitle")}
             </button>
           ))}
         </div>
@@ -964,7 +1379,9 @@ export const TeamTab: FC = () => {
                 active: activeCount,
                 total: team.members.length,
               })
-            : `${tasks.length} ${t("chat.team.stats.tasks")}`}
+            : view === "tasks"
+              ? `${tasks.length} ${t("chat.team.stats.tasks")}`
+              : `${team.notes?.length ?? 0} ${t("chat.team.blackboardTitle")}`}
         </span>
       </div>
 
@@ -979,19 +1396,19 @@ export const TeamTab: FC = () => {
               {index > 0 ? (
                 <span
                   aria-hidden
-                  className="bg-border absolute top-0 -left-5 h-7 w-px"
+                  className="bg-border line-flow-y text-foreground/50 absolute top-0 -left-5 h-7 w-px"
                 />
               ) : null}
               {/* 分支点 → 本卡底部（含与下一张卡之间的间距） */}
               {index < team.members.length - 1 ? (
                 <span
                   aria-hidden
-                  className="bg-border absolute top-7 bottom-0 -left-5 w-px"
+                  className="bg-border line-flow-y text-foreground/50 absolute top-7 bottom-0 -left-5 w-px"
                 />
               ) : null}
               <span
                 aria-hidden
-                className="bg-border absolute top-7 -left-5 h-px w-5"
+                className="bg-border line-flow text-foreground/50 absolute top-7 -left-5 h-px w-5"
               />
               <MemberCard
                 member={member}
@@ -1017,18 +1434,116 @@ export const TeamTab: FC = () => {
                     teamRetryMember(sessionId!, target.name),
                   )
                 }
+                onAccept={(target) =>
+                  void runAction(`accept:${target.name}`, () =>
+                    teamAccept(sessionId!, target.name, true),
+                  )
+                }
+                pendingItems={pendingByMember[member.name]}
+                onRespondApproval={respondApproval}
               />
+              {messageTarget?.name === member.name && view === "members" && !terminated ? (
+                <MemberMessageComposer
+                  member={member}
+                  text={messageText}
+                  busy={Boolean(busy)}
+                  onChange={setMessageText}
+                  onSend={() => void sendMessage()}
+                  onCancel={() => {
+                    setMessageTarget(null);
+                    setMessageText("");
+                  }}
+                />
+              ) : null}
             </div>
             ))}
           </div>
         )
-      ) : (
+      ) : view === "tasks" ? (
         <TaskBoard tasks={tasks} members={team.members} onOpen={openMember} />
+      ) : (
+        <div className="mt-2 flex flex-col gap-2">
+          {!team.notes || team.notes.length === 0 ? (
+            <p className="text-muted-foreground px-1 text-2xs">
+              {t("chat.team.notesEmpty")}
+            </p>
+          ) : (
+            team.notes.slice(-20).map((note) => (
+              <article
+                key={note.id}
+                className="border-border/60 bg-background rounded-md border px-2.5 py-2"
+              >
+                <div className="flex items-center gap-1.5">
+                  <TeamAgentAvatar
+                    name={note.author}
+                    status="idle"
+                    size={16}
+                    animated={false}
+                  />
+                  <span className="text-muted-foreground font-mono text-3xs">
+                    {note.author}
+                  </span>
+                </div>
+                <p className="mt-1 text-2xs leading-5 break-words whitespace-pre-wrap">
+                  {note.text}
+                </p>
+              </article>
+            ))
+          )}
+          {terminated ? null : (
+            // 参考主 composer 的磨砂输入卡：同款圆角/描边/近影/发送圆钮
+            <div
+              className={cn(
+                "relative flex w-full flex-col",
+                "border-(--composer-hairline) bg-(--composer-bg) shadow-[0_1px_1px_rgb(0_0_0/0.03)] backdrop-blur-xl",
+                "rounded-[var(--composer-radius,1rem)] gap-1 border p-[7px_6px_9px]",
+              )}
+            >
+              <textarea
+                value={noteText}
+                onChange={(event) => setNoteText(event.target.value)}
+                onKeyDown={(event) => {
+                  if (
+                    event.key === "Enter" &&
+                    !event.shiftKey &&
+                    !event.nativeEvent.isComposing
+                  ) {
+                    event.preventDefault();
+                    void sendNote();
+                  }
+                }}
+                rows={2}
+                className="aui-composer-input placeholder:text-muted-foreground/75 min-h-9 w-full resize-none bg-transparent px-2 py-1 text-ui leading-6 focus:outline-none"
+                placeholder={t("chat.team.notePlaceholder")}
+              />
+              <div className="flex items-center justify-between gap-2 px-1">
+                <span className="text-muted-foreground truncate text-2xs">
+                  {t("chat.team.noteHint")}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void sendNote()}
+                  disabled={Boolean(busy) || !noteText.trim()}
+                  aria-label={t("chat.team.noteSend")}
+                  title={t("chat.team.noteSend")}
+                  className={cn(
+                    "aui-composer-send inline-flex size-7 shrink-0 items-center justify-center rounded-full transition-colors",
+                    noteText.trim() && !busy
+                      ? "bg-foreground text-background hover:bg-foreground/85"
+                      : "bg-foreground/[0.06] text-muted-foreground",
+                  )}
+                >
+                  <ArrowUpIcon className="size-4" />
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
       )}
 
-      {/* 验收与合并：有完成成员时才出现反色交付栏 */}
+      {/* 验收与合并：有完成/已验收成员时才出现反色交付栏 */}
       <div className="mt-4">
-        {completedMembers.length === 0 ? (
+        {!showAcceptance ? (
           <>
             <div className="flex items-center gap-2 px-1">
               <GitMergeIcon aria-hidden className="text-muted-foreground size-3.5" />
@@ -1048,12 +1563,12 @@ export const TeamTab: FC = () => {
               <GitMergeIcon aria-hidden className="size-4 shrink-0" />
               <h4 className="text-ui font-medium">{t("chat.team.acceptanceTitle")}</h4>
               <span className="text-background text-2xs tabular-nums">
-                {acceptedMembers.length}/{completedMembers.length} {t("chat.team.accepted")}
+                {acceptedMembers.length}/{deliverableMembers.length} {t("chat.team.accepted")}
               </span>
             </div>
 
             <div className="mt-2 flex flex-col">
-              {completedMembers.map((member) => (
+              {deliverableMembers.map((member) => (
                 <div
                   key={member.name}
                   className="flex min-w-0 items-center gap-2 py-1 text-2xs"
@@ -1066,7 +1581,11 @@ export const TeamTab: FC = () => {
                   />
                   <span className="min-w-0 truncate font-mono text-ui">{member.name}</span>
                   <span className="min-w-0 truncate font-mono">
-                    {member.commit ? member.commit.slice(0, 7) : t("chat.team.noChanges")}
+                    {member.commit
+                      ? member.commit.slice(0, 7)
+                      : member.diff
+                        ? `${member.diff.files} files`
+                        : t("chat.team.noChanges")}
                   </span>
                   <span className="ml-auto shrink-0">
                     {member.mergedAt
@@ -1130,40 +1649,6 @@ export const TeamTab: FC = () => {
           </div>
         ) : null}
       </div>
-
-      {/* 消息：唯一一个带边框的输入面板 */}
-      {messageTarget && !terminated ? (
-        <div className="border-border/60 bg-background mt-4 rounded-lg border p-3">
-          <p className="text-muted-foreground mb-1.5 text-2xs">
-            {t("chat.team.messageTo", { name: messageTarget.name })}
-          </p>
-          <textarea
-            value={messageText}
-            onChange={(event) => setMessageText(event.target.value)}
-            rows={2}
-            autoFocus
-            className="bg-background focus-visible:ring-ring/40 w-full resize-none rounded-md border border-border px-2 py-1.5 text-ui focus-visible:ring-2 focus-visible:outline-none"
-            placeholder={t("chat.team.messagePlaceholder")}
-          />
-          <div className="mt-2 flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setMessageTarget(null)}
-              className="text-muted-foreground hover:text-foreground focus-visible:ring-ring/40 inline-flex h-8 items-center rounded-md px-3 text-ui hover:bg-muted focus-visible:ring-2 focus-visible:outline-none"
-            >
-              {t("common.action.cancel")}
-            </button>
-            <button
-              type="button"
-              onClick={() => void sendMessage()}
-              disabled={Boolean(busy) || !messageText.trim()}
-              className={primaryButton}
-            >
-              {t("chat.team.send")}
-            </button>
-          </div>
-        </div>
-      ) : null}
     </div>
   );
 };

@@ -407,6 +407,9 @@ export type Running = {
   cwd: string;
   /** 会话类型（索引行 kind）："" / undefined = 普通任务；"side_chat" = 划词辅助会话 */
   sessionKind?: string;
+  /** Agent Teams 成员身份：true = teammate（新会话显式传入）；false = 明确不是；
+   *  undefined = 从持久化会话恢复的 delegated 会话，需要按 team.json 反查。 */
+  teamMember?: boolean;
   /**
    * 跨会话调度深度：0/缺省 = 用户会话；1 = 由主代理创建的独立子会话，
    * 不再注册 session_* 工具，避免无限套娃。

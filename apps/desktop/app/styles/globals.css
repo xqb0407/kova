@@ -320,6 +320,75 @@
   }
 }
 
+/* 成员树连接线的流光扫光（沿主干向下、沿分支向右；不动卡片描边）。
+   颜色跟随调用点 currentColor；减弱动效时隐藏，高对比度下退回无渐变。 */
+@keyframes line-flow {
+  from {
+    transform: translateX(-120%);
+  }
+  to {
+    transform: translateX(260%);
+  }
+}
+@keyframes line-flow-y {
+  from {
+    transform: translateY(-120%);
+  }
+  to {
+    transform: translateY(260%);
+  }
+}
+.line-flow,
+.line-flow-y {
+  overflow: hidden;
+}
+.line-flow::after,
+.line-flow-y::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  animation: line-flow 1.8s linear infinite;
+  will-change: transform;
+}
+.line-flow::after {
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 42%;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in oklab, currentColor 55%, transparent),
+    transparent
+  );
+}
+.line-flow-y::after {
+  left: 0;
+  top: 0;
+  height: 42%;
+  width: 100%;
+  background: linear-gradient(
+    180deg,
+    transparent,
+    color-mix(in oklab, currentColor 55%, transparent),
+    transparent
+  );
+  animation-name: line-flow-y;
+}
+@media (prefers-reduced-motion: reduce) {
+  .line-flow::after,
+  .line-flow-y::after {
+    animation: none;
+    opacity: 0;
+  }
+}
+@media (forced-colors: active) {
+  .line-flow::after,
+  .line-flow-y::after {
+    display: none;
+  }
+}
+
 /* 减弱动效：停在调用点自己的文字色（背景初始位置只露出 0–33% 的强色段），
    文字仍可读，只是不再扫光 */
 @media (prefers-reduced-motion: reduce) {

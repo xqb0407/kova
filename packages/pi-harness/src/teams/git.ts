@@ -24,48 +24,61 @@ const MERGE_TIMEOUT_MS = 120_000;
 const MAX_DIFF_PATHS = 200;
 
 /** 生产 runner：无 shell、输出封顶、超时杀进程。 */
-export const defaultTeamGitRunner: TeamGitRunner = (cwd, args, opts = {}) =>
-  new Promise((resolve) => {
-    let child: ReturnType<typeof spawn>;
-    try {
-      child = spawn("git", args, {
-        cwd,
-        stdio: ["ignore", "pipe", "pipe"],
-        env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_PAGER: "cat", GIT_TERMINAL_PROMPT: "0" },
-      });
-    } catch (error) {
-      resolve({ code: null, stdout: "", stderr: error instanceof Error ? error.message : String(error) });
-      return;
-    }
-    let stdout = "";
-    let stderr = "";
-    const timer = setTimeout(() => {
+function spawnRunner(command: string): TeamGitRunner {
+  return (cwd, args, opts = {}) =>
+    new Promise((resolve) => {
+      let child: ReturnType<typeof spawn>;
       try {
-        child.kill("SIGKILL");
-      } catch {
-        /* 已退出 */
+        child = spawn(command, args, {
+          cwd,
+          stdio: ["ignore", "pipe", "pipe"],
+          env: {
+            ...process.env,
+            GIT_OPTIONAL_LOCKS: "0",
+            GIT_PAGER: "cat",
+            GIT_TERMINAL_PROMPT: "0",
+            GH_PROMPT_DISABLED: "1",
+          },
+        });
+      } catch (error) {
+        resolve({ code: null, stdout: "", stderr: error instanceof Error ? error.message : String(error) });
+        return;
       }
-    }, opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
-    timer.unref?.();
-    child.stdout?.on("data", (chunk: Buffer) => {
-      if (stdout.length < MAX_GIT_OUTPUT) stdout += chunk.toString("utf8");
-    });
-    child.stderr?.on("data", (chunk: Buffer) => {
-      if (stderr.length < 16_384) stderr += chunk.toString("utf8");
-    });
-    child.on("error", (error) => {
-      clearTimeout(timer);
-      resolve({
-        code: null,
-        stdout,
-        stderr: error.message.includes("ENOENT") ? "未找到 git 命令" : error.message,
+      let stdout = "";
+      let stderr = "";
+      const timer = setTimeout(() => {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          /* 已退出 */
+        }
+      }, opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+      timer.unref?.();
+      child.stdout?.on("data", (chunk: Buffer) => {
+        if (stdout.length < MAX_GIT_OUTPUT) stdout += chunk.toString("utf8");
+      });
+      child.stderr?.on("data", (chunk: Buffer) => {
+        if (stderr.length < 16_384) stderr += chunk.toString("utf8");
+      });
+      child.on("error", (error) => {
+        clearTimeout(timer);
+        resolve({
+          code: null,
+          stdout,
+          stderr: error.message.includes("ENOENT") ? `未找到 ${command} 命令` : error.message,
+        });
+      });
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        resolve({ code, stdout: stdout.trimEnd(), stderr: stderr.trimEnd() });
       });
     });
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      resolve({ code, stdout: stdout.trimEnd(), stderr: stderr.trimEnd() });
-    });
-  });
+}
+
+export const defaultTeamGitRunner: TeamGitRunner = spawnRunner("git");
+
+/** gh CLI runner（自动 PR；缺 gh 时返回可读错误而不是崩溃）。 */
+export const defaultGhRunner: TeamGitRunner = spawnRunner("gh");
 
 function failure(result: GitResult, args: string[]): Error {
   const detail = result.stderr || result.stdout || `exit ${result.code ?? "null"}`;
@@ -206,17 +219,20 @@ export type MergeInput = {
   /** 合并目标目录（队长当前工作区） */
   targetCwd: string;
   branches: { member: string; branch: string; commit?: string }[];
+  /** 冲突处理策略：缺省 abort（立即中止并报告冲突）；ours/theirs 用 git -X
+   *  自动解决冲突块（ours=目标分支侧，theirs=成员分支侧），仍保留非冲突改动。 */
+  strategy?: "abort" | "ours" | "theirs";
   git?: TeamGitRunner;
 };
 
-/**
- * 顺序合并 teammate 分支。冲突即中止并返回已合并部分 + 冲突文件。
- * 调用方负责把结果写回团队资产；本函数不抛冲突异常（只有前置条件错误会抛）。
- */
+/** 顺序合并 teammate 分支。缺省冲突即中止并返回已合并部分 + 冲突文件；
+ *  显式 strategy=ours/theirs 时交给 git -X 自动解决后继续（仍不抛冲突异常）。 */
 export async function mergeBranches(input: MergeInput): Promise<TeamMergeState> {
   const git = input.git ?? defaultTeamGitRunner;
   const { repoRoot, targetBranch } = await preflightMerge(input.targetCwd, git);
+  const strategy = input.strategy ?? "abort";
   const merged: { member: string; commit?: string; branch?: string }[] = [];
+  const strategyField = strategy === "abort" ? {} : { conflictStrategy: strategy };
   for (const item of input.branches) {
     const branch = safeBranchName(item.branch);
     const exists = await git(repoRoot, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]);
@@ -225,11 +241,15 @@ export async function mergeBranches(input: MergeInput): Promise<TeamMergeState> 
         status: "failed",
         targetBranch,
         merged,
+        ...strategyField,
         error: `分支不存在：${branch}`,
         updatedAt: new Date().toISOString(),
       };
     }
-    const merge = await git(input.targetCwd, ["merge", "--no-ff", "--no-edit", branch], {
+    const mergeArgs = ["merge", "--no-ff", "--no-edit"];
+    if (strategy !== "abort") mergeArgs.push("-X", strategy);
+    mergeArgs.push(branch);
+    const merge = await git(input.targetCwd, mergeArgs, {
       timeoutMs: MERGE_TIMEOUT_MS,
     });
     if (merge.code !== 0) {
@@ -238,12 +258,14 @@ export async function mergeBranches(input: MergeInput): Promise<TeamMergeState> 
         .split("\n")
         .map((line) => line.trim())
         .filter(Boolean);
-      // 冲突必须中止：留下 MERGE_HEAD 会让后续任何合并/提交都变得不可预测。
+      // 冲突（或 -X 后仍有树级冲突）必须中止：留下 MERGE_HEAD 会让后续任何
+      // 合并/提交都变得不可预测。
       await git(input.targetCwd, ["merge", "--abort"]).catch(() => undefined);
       return {
         status: "conflict",
         targetBranch,
         merged,
+        ...strategyField,
         ...(conflicts.length ? { conflicts } : {}),
         error: merge.stderr || "merge conflict",
         updatedAt: new Date().toISOString(),
@@ -252,5 +274,65 @@ export async function mergeBranches(input: MergeInput): Promise<TeamMergeState> 
     const head = await git(input.targetCwd, ["rev-parse", "HEAD"]);
     merged.push({ member: item.member, branch, ...(head.code === 0 ? { commit: head.stdout.trim() } : {}) });
   }
-  return { status: "merged", targetBranch, merged, updatedAt: new Date().toISOString() };
+  return {
+    status: "merged",
+    targetBranch,
+    merged,
+    ...strategyField,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export type CreatePullRequestInput = {
+  cwd: string;
+  branch: string;
+  base: string;
+  title: string;
+  body?: string;
+  git?: TeamGitRunner;
+  gh?: TeamGitRunner;
+};
+
+/** 推送成员分支并用 gh CLI 创建 PR（固定子命令；缺 gh/无 remote 时抛可读错误）。 */
+export async function createPullRequest(
+  input: CreatePullRequestInput,
+): Promise<{ branch: string; base: string; url?: string; number?: number }> {
+  const git = input.git ?? defaultTeamGitRunner;
+  const gh = input.gh ?? defaultGhRunner;
+  const branch = safeBranchName(input.branch);
+  const base = safeBranchName(input.base);
+  const push = await git(input.cwd, ["push", "-u", "origin", branch], {
+    timeoutMs: MERGE_TIMEOUT_MS,
+  });
+  if (push.code !== 0) {
+    throw new Error(`git push failed: ${push.stderr || push.stdout || `exit ${push.code ?? "null"}`}`);
+  }
+  const create = await gh(
+    input.cwd,
+    [
+      "pr",
+      "create",
+      "--base",
+      base,
+      "--head",
+      branch,
+      "--title",
+      input.title.slice(0, 200),
+      "--body",
+      (input.body?.trim() || input.title).slice(0, 8_000),
+    ],
+    { timeoutMs: MERGE_TIMEOUT_MS },
+  );
+  if (create.code !== 0) {
+    throw new Error(`gh pr create failed: ${create.stderr || create.stdout || `exit ${create.code ?? "null"}`}`);
+  }
+  const output = `${create.stdout}\n${create.stderr}`;
+  const url = output.match(/https?:\/\/\S+/)?.[0]?.replace(/[),.]+$/u, "");
+  const number = url?.match(/\/pull\/(\d+)/)?.[1];
+  return {
+    branch,
+    base,
+    ...(url ? { url } : {}),
+    ...(number ? { number: Number.parseInt(number, 10) } : {}),
+  };
 }

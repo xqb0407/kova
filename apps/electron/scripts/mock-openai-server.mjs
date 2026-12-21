@@ -71,6 +71,13 @@ export function decideCompletion(body) {
     return { text: "E2E 父会话" };
   }
   if (lastUserText.includes(CHILD_MARKER)) return { text: "42" };
+  // Agent Teams：成员任务书/继续任务提示（团队 UI E2E 与后续真团队冒烟）
+  if (
+    lastUserText.trimStart().startsWith("<kova-team-brief") ||
+    /^\[team\s+[^\]]+\]/.test(lastUserText.trimStart())
+  ) {
+    return { text: "E2E 团队成员完成：验证通过" };
+  }
   if (lastUserText.includes("E2E_QUICK_A")) return { text: "A ready" };
   if (lastUserText.includes("E2E_QUICK_B")) return { text: "B ready" };
   // 慢轮：持续输出几十秒，用于「切走 >30s 后后台起跑、再切回」的 UI 复现
@@ -272,7 +279,20 @@ export function startMockOpenAI({ log = () => {} } = {}) {
       } catch {
         /* 非法 JSON：按空请求处理，仍给确定性回复 */
       }
-      const decision = decideCompletion(body);
+      let decision;
+      try {
+        decision = decideCompletion(body);
+      } catch (error) {
+        // 请求体异常时返回可读 500 而不是挂死连接（否则客户端重试到超时）
+        log(`[mock-openai] decide error: ${error?.stack ?? error}`);
+        res.writeHead(500, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            error: { message: `mock decide error: ${error?.message ?? error}`, type: "invalid_request_error" },
+          }),
+        );
+        return;
+      }
       log(
         `[mock-openai] ${
           decision.foldStream

@@ -10,16 +10,23 @@
  * - 所有写团队资产的操作都广播 team_changed，并刷新队长下一轮的团队盘面。
  */
 import { randomUUID } from "node:crypto";
+import { existsSync, statSync } from "node:fs";
+import path from "node:path";
 import type {
   Team,
   TeamDiffSummary,
   TeamMember,
   TeamMemberStatus,
   TeamMergeState,
+  TeamNote,
   TeamTask,
 } from "pi-protocol";
 import type { Running } from "../types";
 import { logErr } from "../log";
+import { sessionGet } from "../storage/hostdb";
+import { findRunBySession } from "../sessions/registry";
+import { hasPendingInteractions } from "../sessions/pending-interactions";
+import { scanTranscript } from "../sessions/transcript";
 import { summarizeToolArgs } from "../subagent/delegation";
 import { sessionToolActivity, noteSessionToolActivity } from "../sessions/session-activity";
 import {
@@ -37,15 +44,19 @@ import {
 import {
   addMember,
   addTask,
+  addTeamNote,
   createTeam,
   deleteTeam,
   findActiveTeamForSession,
+  findTeamByMemberSession,
+  listAllTeams,
   listTeamsForSession,
   patchMember,
   patchTask,
   readTeam,
   sanitizeReport,
   sanitizeTeamSlug,
+  teamDirPath,
   teamDisplayName,
   updateTeam,
 } from "./store";
@@ -57,6 +68,7 @@ import {
 } from "./prompt";
 import {
   commitWorktreeChanges,
+  createPullRequest,
   currentBranch,
   diffSummary,
   dirtyPaths,
@@ -65,6 +77,12 @@ import {
   resolveRepoRoot,
   type TeamGitRunner,
 } from "./git";
+import {
+  applyCopySnapshot,
+  copyDiffSummary,
+  prepareCopyWorkspace,
+  removeCopySnapshot,
+} from "./copy-isolation";
 
 const MAX_ACTIVE_MEMBERS = 4;
 const MAX_TOTAL_MEMBERS = 6;
@@ -121,6 +139,8 @@ export function isTeamEligible(run: Running): boolean {
   if (run.remoteTarget) return false;
   if (run.harnessSystemPrompt) return false;
   if (run.worktreeId) return false;
+  // delegated 会话（跨会话派发/teammate）重启后 controlDepth 丢失时也不能建团队。
+  if (run.sessionKind === "delegated") return false;
   return typeof getSessionControlBridge()?.createTeammateSession === "function";
 }
 
@@ -170,6 +190,108 @@ function excerpt(text: string | undefined, max: number): string | undefined {
   const trimmed = neutralizeTeamMarkers(String(text ?? "")).trim();
   if (!trimmed) return undefined;
   return trimmed.length > max ? `${trimmed.slice(0, max)}…` : trimmed;
+}
+
+/**
+ * 运行中成员收到的 urgent 消息可能「steer 并入当前轮」，也可能 steer 失败回落
+ * 普通队列（两个 outcome 都异步）。这里记录待确认的 urgent 请求：
+ * - 收到 steered 信号 → 清掉，旧活跃轮照常结算；
+ * - 旧活跃轮 outcome 先到且仍有待确认 urgent → 不结算，把成员 requestId 指向
+ *   urgent 操作，等它真正跑完；
+ * - urgent 操作 outcome 到达 → 清掉并结算。
+ * 进程内内存态即可（操作台账本身也是内存态）。
+ */
+const pendingUrgentByMember = new Map<
+  string,
+  { teamId: string; memberName: string; requestId: string }
+>();
+
+function pendingUrgentFor(
+  teamId: string,
+  member: Pick<TeamMember, "name" | "sessionId">,
+): { teamId: string; memberName: string; requestId: string } | undefined {
+  const pending = pendingUrgentByMember.get(member.sessionId);
+  if (!pending || pending.teamId !== teamId || pending.memberName !== member.name) {
+    return undefined;
+  }
+  return pending;
+}
+
+function clearPendingUrgent(sessionId: string | undefined): void {
+  if (sessionId) pendingUrgentByMember.delete(sessionId);
+}
+
+/** 会话是否还有未结算交互：内存台账优先，重启/驱逐后回落到转录 pending 行。 */
+function hasUnsettledInteractionRecord(sessionId: string): boolean {
+  if (!sessionId) return false;
+  if (hasPendingInteractions(sessionId)) return true;
+  try {
+    return scanTranscript(sessionId).pending.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+/** copy 模式的成员目录必须位于本团队 members/ 下，防止 team.json 被改后
+ *  验收/合并/清理读写（尤其是 rmSync）任意目录。 */
+function copyMemberDir(team: Team, member: TeamMember): string {
+  const root = path.resolve(teamDirPath(team.teamId), "members");
+  const dir = path.resolve(member.worktreePath ?? "");
+  if (!member.worktreePath || !dir.startsWith(`${root}${path.sep}`)) {
+    throw new TeamError(
+      `Teammate "${member.name}" has an invalid copy isolation directory.`,
+    );
+  }
+  return dir;
+}
+
+/** 反查宿主会话索引，验证 team.json 里的成员工作区绑定没被篡改：
+ *  - session 行 cwd 必须等于成员 worktreePath；
+ *  - git 模式 worktreeId 必须与宿主登记的 worktree 一致（宿主返回 worktree 时
+ *    再校验 path/branch）。
+ *  copy 模式没有宿主 worktree 记录，只校验目录归属 + 会话 cwd。 */
+async function assertMemberWorkspace(team: Team, member: TeamMember): Promise<void> {
+  if (team.isolation === "copy") {
+    copyMemberDir(team, member);
+  } else if (!member.worktreeId || !member.worktreePath) {
+    throw new TeamError(`Teammate "${member.name}" has no managed worktree binding.`);
+  }
+  const row = await sessionGet(member.sessionId);
+  if (!row) {
+    throw new TeamError(`Teammate "${member.name}" session no longer exists.`);
+  }
+  const rowCwd = path.resolve(String(row.cwd ?? ""));
+  const memberPath = path.resolve(member.worktreePath ?? "");
+  if (rowCwd !== memberPath) {
+    throw new TeamError(
+      `Teammate "${member.name}" workspace mismatch with its session binding.`,
+    );
+  }
+  if (team.isolation === "copy") return;
+  if (row.worktreeId !== member.worktreeId) {
+    throw new TeamError(
+      `Teammate "${member.name}" worktree mismatch with its session binding.`,
+    );
+  }
+  const hostWorktree = (
+    row as { worktree?: { id?: string; path?: string; branch?: string } }
+  ).worktree;
+  if (
+    hostWorktree?.id &&
+    hostWorktree.id !== member.worktreeId
+  ) {
+    throw new TeamError(`Teammate "${member.name}" worktree id mismatch.`);
+  }
+  if (hostWorktree?.path && path.resolve(hostWorktree.path) !== memberPath) {
+    throw new TeamError(`Teammate "${member.name}" worktree path mismatch.`);
+  }
+  if (
+    hostWorktree?.branch &&
+    member.branch &&
+    hostWorktree.branch !== member.branch
+  ) {
+    throw new TeamError(`Teammate "${member.name}" branch mismatch.`);
+  }
 }
 
 function statusFromOperation(
@@ -238,6 +360,9 @@ export async function refreshTeamState(run: Running, team: Team): Promise<Team> 
     ) {
       continue;
     }
+    // urgent 消息可能已排队等待回落执行：旧轮完成/空闲期间保持 running 态，
+    // 等 urgent 操作自己的 outcome 来结算，避免提前标 completed/interrupted。
+    if (pendingUrgentFor(current.teamId, member)) continue;
     let next: TeamMemberStatus | null = null;
     if (member.requestId) {
       next = statusFromOperation(
@@ -248,13 +373,21 @@ export async function refreshTeamState(run: Running, team: Team): Promise<Team> 
       const runtime = await sessionRuntimeStatus(member.sessionId);
       if (runtime === "running") next = "running";
       else if (runtime === "needs_attention") next = "needs_attention";
-      else if (runtime === "idle") {
+      else if (runtime === "idle" || runtime === "unknown") {
         // running + 空闲 + 找不到操作登记 = sidecar 重启后的残留（本轮已经
         // 不在了），按 interrupted 显示；正常轮次运行中 runtime 会是 running，
-        // 不走到这里。
-        if (member.status === "starting" || member.status === "running") next = "interrupted";
-      } else if (runtime === "unknown") {
-        if (member.status === "starting" || member.status === "running") next = "interrupted";
+        // 不走到这里。needs_attention/重启后先查转录里的未结算交互：内存台账
+        // 重启后是空的，但转录 pending_interaction 行还在，不能误降级为中断。
+        const stillWaiting = hasUnsettledInteractionRecord(member.sessionId);
+        if (stillWaiting) {
+          next = "needs_attention";
+        } else if (
+          member.status === "starting" ||
+          member.status === "running" ||
+          member.status === "needs_attention"
+        ) {
+          next = "interrupted";
+        }
       }
     }
     if (!next || next === member.status) continue;
@@ -370,17 +503,28 @@ function assertTeamCapacity(team: Team, adding = 1): void {
   }
 }
 
-/** 找仓库根 + 生成团队创建告警（主工作区不干净时只提示，不阻断）。 */
+/** 找仓库根 + 生成团队创建告警（主工作区不干净时只提示，不阻断）。
+ *  不是 Git 仓库时退回目录快照伪隔离（isolation=copy）。 */
 async function resolveTeamRepo(
   run: Running,
   options: { base?: string; includeUncommitted?: boolean; git?: TeamGitRunner },
-): Promise<{ repoRoot: string; warnings: string[] }> {
+): Promise<{ repoRoot: string; isolation: "worktree" | "copy"; warnings: string[] }> {
   const git = options.git;
   const repoRoot = await resolveRepoRoot(run.cwd, git);
   if (!repoRoot) {
-    throw new TeamError(
-      "Agent teams require a Git repository — worktrees are the isolation boundary, and this workspace has none. Fix: run `git init` (then an initial commit) in the workspace and retry, or open the folder as a project conversation. Without git, use ordinary Task subagents instead (no isolation).",
-    );
+    const source = run.cwd || run.persistedCwd;
+    if (!source || !existsSync(source) || !statSync(source).isDirectory()) {
+      throw new TeamError(
+        "Agent teams require an existing workspace directory (or a Git repository for worktree isolation). Fix: open or register the project folder first.",
+      );
+    }
+    return {
+      repoRoot: source,
+      isolation: "copy",
+      warnings: [
+        "非 Git 工作区：使用目录快照伪隔离（没有分支/提交；验收按文件差异同步回主工作区，冲突同样停止不覆盖）。",
+      ],
+    };
   }
   const warnings: string[] = [];
   if (options.includeUncommitted !== true) {
@@ -395,7 +539,7 @@ async function resolveTeamRepo(
       /* 状态探测失败不阻断建团队 */
     }
   }
-  return { repoRoot, warnings };
+  return { repoRoot, isolation: "worktree", warnings };
 }
 
 export type DelegateTaskInput = {
@@ -409,6 +553,8 @@ export type DelegateInput = {
   tasks: DelegateTaskInput[];
   base?: string;
   includeUncommitted?: boolean;
+  /** 成员完成后自动认领下一个可认领的 pending 任务（依赖已满足/无 owner） */
+  autoClaim?: boolean;
   /** 可注入 git runner（测试；生产用 defaultTeamGitRunner） */
   git?: TeamGitRunner;
   /** 可注入 spawn 参数（测试；生产由 run.agent.state.model 决定） */
@@ -463,9 +609,24 @@ export async function delegate(run: Running, input: DelegateInput): Promise<Dele
     leadSessionId: run.sessionId,
     projectId: run.projectId,
     repoRoot: repo.repoRoot,
-    base: input.base?.trim() || "HEAD",
+    isolation: repo.isolation,
+    autoClaim: input.autoClaim === true,
+    base: repo.isolation === "worktree" ? input.base?.trim() || "HEAD" : "snapshot",
     warnings,
   });
+  if (repo.isolation === "copy") {
+    // 快照基线落在团队目录里（随 team.json 一起被删除/管理）。
+    try {
+      prepareCopyWorkspace(repo.repoRoot, path.join(teamDirPath(team.teamId), "base"));
+    } catch (error) {
+      await deleteTeam(team.teamId).catch(() => undefined);
+      throw new TeamError(
+        `Could not snapshot the workspace for copy isolation: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+  }
   setTeamPromptState(run, team);
   broadcastTeamChanged(team, "created");
   const created: DelegateResult["members"] = [];
@@ -554,12 +715,15 @@ async function spawnMember(
   const { task } = input;
   const worktreeName = `team-${team.teamId.replace(/^team-/, "").slice(0, 28)}-${input.name}`;
   const worktreeRequestId = `team-${team.teamId}-${input.name}-${task.id}`.slice(0, 150);
+  const isCopy = team.isolation === "copy";
+  const copyFrom = isCopy ? path.join(teamDirPath(team.teamId), "base") : undefined;
+  const copyTo = isCopy ? path.join(teamDirPath(team.teamId), "members", input.name) : undefined;
   const worktree = {
     requestId: worktreeRequestId,
     projectId: team.projectId,
     repoRoot: team.repoRoot,
-    base: input.base?.trim() || team.base || "HEAD",
-    includeUncommitted: input.includeUncommitted === true,
+    base: isCopy ? "snapshot" : input.base?.trim() || team.base || "HEAD",
+    includeUncommitted: !isCopy && input.includeUncommitted === true,
     name: worktreeName,
   };
   const result = await spawnTeammate(
@@ -567,6 +731,8 @@ async function spawnMember(
     {
       requestId: worktreeRequestId,
       worktree,
+      ...(isCopy ? { isolation: "copy" as const } : {}),
+      ...(copyFrom && copyTo ? { copyFrom, copyTo } : {}),
       prompt: (created) =>
         buildTeammateBrief({
           team,
@@ -589,8 +755,8 @@ async function spawnMember(
             }
           : {}),
       onOutcome: (outcome) => {
-        void settleMemberByOutcome(run, team.teamId, input.name, outcome).catch((error) =>
-          logErr("teams: settle member failed", error),
+        void settleMemberByOutcome(run, team.teamId, input.name, outcome, worktreeRequestId).catch(
+          (error) => logErr("teams: settle member failed", error),
         );
       },
     },
@@ -605,6 +771,7 @@ async function spawnMember(
             sessionId: result.sessionId,
             ...(result.threadId ? { threadId: result.threadId } : {}),
             ...(result.worktree?.id ? { worktreeId: result.worktree.id } : {}),
+            ...(isCopy && result.worktree?.path ? { copyPath: result.worktree.path } : {}),
           })
           .catch((error) => logErr("teams: discard rejected teammate failed", error));
       }
@@ -621,7 +788,7 @@ async function spawnMember(
     taskId: task.id,
     status: "running",
     worktreeId: result.worktree?.id ?? "",
-    worktreePath: result.worktree?.path ?? "",
+    worktreePath: result.worktree?.path ?? copyTo ?? "",
     ...(result.worktree?.branch ? { branch: result.worktree.branch } : {}),
     ...(result.worktree?.baseCommit ? { baseCommit: result.worktree.baseCommit } : {}),
     startedAt: new Date().toISOString(),
@@ -688,23 +855,46 @@ export async function spawnTeammateForTask(
   return { teamId: team.teamId, member, task: freshTask };
 }
 
-/** 成员 settle 回调：写终态/报告，任务完成时收口。用户 Stop 的终态不被覆盖。 */
+/** 成员 settle 回调：写终态/报告，任务完成时收口。用户 Stop 的终态不被覆盖。
+ *  requestId 必须匹配成员当前的派发操作：旧操作（排队消息之前的一轮、Stop/Pause
+ *  后的迟到 outcome）不能把已被新操作接管的成员写成终态。 */
 async function settleMemberByOutcome(
   run: Running,
   teamId: string,
   name: string,
   outcome: SessionPromptOutcome,
+  requestId: string,
 ): Promise<void> {
   const team = readTeam(teamId);
   if (!team) return;
   const member = team.members.find((item) => item.name === name);
+  if (!member || outcome.steered) return;
   if (
-    !member ||
     member.status === "stopped" ||
     member.status === "paused" ||
     member.status === "completed" ||
     member.status === "interrupted"
   ) {
+    if (pendingUrgentByMember.get(member.sessionId)?.requestId === requestId) {
+      pendingUrgentByMember.delete(member.sessionId);
+    }
+    return;
+  }
+  const pendingUrgent = pendingUrgentFor(teamId, member);
+  if (pendingUrgent) {
+    if (pendingUrgent.requestId === requestId) {
+      pendingUrgentByMember.delete(member.sessionId);
+    } else if (member.requestId === requestId) {
+      // 旧活跃轮结束，但 urgent 消息没有并入、已回落队列排队：把成员对账到
+      // 新操作上继续等，不能在这里把成员提前标 completed。
+      await patchMember(teamId, name, { requestId: pendingUrgent.requestId }).catch(
+        (error) => logErr("teams: switch member requestId to urgent fallback failed", error),
+      );
+      return;
+    } else {
+      return;
+    }
+  } else if (member.requestId !== requestId) {
     return;
   }
   const stopped = !outcome.ok && STOPPED_ERROR_RE.test(outcome.errorText ?? "");
@@ -738,8 +928,15 @@ async function settleMemberByOutcome(
   }
   const fresh = readTeam(teamId);
   if (fresh) {
+    if (outcome.ok) {
+      const claimed = await tryAutoClaimForMember(run, fresh, name).catch((error) => {
+        logErr("teams: auto-claim failed", error);
+        return false;
+      });
+      if (claimed) return;
+    }
     broadcastTeamChanged(fresh, "member");
-    setTeamPromptState(run, fresh);
+    refreshLeaderPrompt(fresh, run);
   }
 }
 
@@ -822,7 +1019,10 @@ export async function teamWait(
   const mode = input.mode === "any" ? "any" : "all";
   // 优先走 session-control 的 wait：它能消费终态报告、避免与自动回投重复。
   const operations = targets
-    .map((member) => ({ sessionId: member.sessionId, requestId: member.requestId }))
+    .map((member) => ({
+      sessionId: member.sessionId,
+      requestId: pendingUrgentFor(team.teamId, member)?.requestId ?? member.requestId,
+    }))
     .filter((op): op is { sessionId: string; requestId: string } => Boolean(op.requestId));
   const allKnown =
     operations.length === targets.length &&
@@ -837,11 +1037,14 @@ export async function teamWait(
     );
     team = readTeam(team.teamId) ?? team;
     const bySession = new Map(result.operations.map((op) => [op.sessionId, op]));
+    const targetNames = new Set(targets.map((item) => item.name));
     return {
       teamId: team.teamId,
       status: result.status,
-      members: targets.map((member) => {
-        const op = bySession.get(member.sessionId);
+      // 返回完整成员盘面（等待目标用操作终态，其余用当前成员状态/报告），
+      // 避免队长只看得到活跃成员、拿不到已完成成员的最终正文。
+      members: team.members.map((member) => {
+        const op = targetNames.has(member.name) ? bySession.get(member.sessionId) : undefined;
         const status =
           op?.status === "completed"
             ? "completed"
@@ -872,6 +1075,17 @@ export async function teamWait(
       const fresh = team.members.find((item) => item.name === member.name) ?? member;
       return { member: fresh, status: fresh.status };
     });
+    const statusByTarget = new Map(states.map((state) => [state.member.name, state.status]));
+    const memberRows = () =>
+      team.members.map((member) => {
+        const status = statusByTarget.get(member.name) ?? member.status;
+        return {
+          name: member.name,
+          status,
+          ...(member.report ? { report: excerpt(member.report, REPORT_EXCERPT_CHARS) } : {}),
+          ...(member.error ? { error: member.error } : {}),
+        };
+      });
     const satisfied =
       mode === "any"
         ? states.some((state) => SETTLED_MEMBER_STATUSES.has(state.status))
@@ -880,30 +1094,21 @@ export async function teamWait(
       return {
         teamId: team.teamId,
         status: "completed",
-        members: states.map(({ member, status }) => ({
-          name: member.name,
-          status,
-          ...(member.report ? { report: excerpt(member.report, REPORT_EXCERPT_CHARS) } : {}),
-          ...(member.error ? { error: member.error } : {}),
-        })),
+        members: memberRows(),
       };
     }
     if (signal?.aborted) {
       return {
         teamId: team.teamId,
         status: "cancelled",
-        members: states.map(({ member, status }) => ({ name: member.name, status })),
+        members: memberRows(),
       };
     }
     if (timeoutMs === 0 || Date.now() - startedAt >= timeoutMs) {
       return {
         teamId: team.teamId,
         status: "timed_out",
-        members: states.map(({ member, status }) => ({
-          name: member.name,
-          status,
-          ...(member.report ? { report: excerpt(member.report, REPORT_EXCERPT_CHARS) } : {}),
-        })),
+        members: memberRows(),
       };
     }
     await new Promise<void>((resolve) => {
@@ -935,29 +1140,58 @@ export async function teamMessage(
       `Teammate "${target.name}" is waiting for the user's approval or answer. Open its session or the Inbox; the leader cannot message past that interaction.`,
     );
   }
+  await assertMemberWorkspace(team, target);
   const wasRunning = target.status === "running" || target.status === "starting";
   const text = neutralizeTeamMarkers(input.text).trim();
   if (!text) throw new TeamError("message text must not be empty");
   const prompt = `[team ${team.teamId}] ${text}`;
   const requestId = `team-msg-${randomUUID()}`;
-  const result = await sendToSession(
-    run,
-    {
-      sessionId: target.sessionId,
-      prompt,
-      ...(input.urgent === true ? { urgent: true } : {}),
-    },
-    requestId,
-    {
-      track: input.urgent !== true,
-      onOutcome: (outcome) => {
-        void settleMemberByOutcome(run, team.teamId, target.name, outcome).catch((error) =>
-          logErr("teams: settle message outcome failed", error),
-        );
+  const urgentFallback = input.urgent === true && wasRunning;
+  clearPendingUrgent(target.sessionId);
+  if (urgentFallback) {
+    pendingUrgentByMember.set(target.sessionId, {
+      teamId: team.teamId,
+      memberName: target.name,
+      requestId,
+    });
+  }
+  const clearUrgent = () => {
+    if (pendingUrgentByMember.get(target.sessionId)?.requestId === requestId) {
+      pendingUrgentByMember.delete(target.sessionId);
+    }
+  };
+  let result: Awaited<ReturnType<typeof sendToSession>>;
+  try {
+    result = await sendToSession(
+      run,
+      {
+        sessionId: target.sessionId,
+        prompt,
+        ...(input.urgent === true ? { urgent: true } : {}),
       },
-    },
-  );
+      requestId,
+      {
+        // 团队已有自己的 4 人并发上限：普通排队消息不能再被 session-control 的
+        // 4 个在飞操作上限挡住（满编 4 人运行时给成员发消息会必失败）。
+        skipCapacity: true,
+        track: input.urgent !== true,
+        onOutcome: (outcome) => {
+          if (outcome.steered) {
+            clearUrgent();
+            return;
+          }
+          void settleMemberByOutcome(run, team.teamId, target.name, outcome, requestId).catch(
+            (error) => logErr("teams: settle message outcome failed", error),
+          );
+        },
+      },
+    );
+  } catch (error) {
+    clearUrgent();
+    throw error;
+  }
   if (result.admission === "rejected") {
+    clearUrgent();
     // 投递失败不能把成员/任务改成 failed：上一轮状态仍然有效。把原因抛给
     // UI/模型，让它们 toast 或换方式；不要静默返回 delivery:none。
     throw new TeamError(
@@ -974,12 +1208,9 @@ export async function teamMessage(
     completedAt: undefined,
     activity: undefined,
     // urgent 不登记可等待操作：并入活跃轮时原 requestId 仍是本轮身份（保留）；
-    // 空闲时被拉起的新轮没有操作登记，旧 requestId 会把它误判成已完成，清掉。
-    ...(input.urgent !== true
-      ? { requestId: result.requestId }
-      : wasRunning
-        ? {}
-        : { requestId: undefined }),
+    // 空闲时被拉起的新轮虽然没有操作登记，也记下 requestId 以便 outcome 对账
+    // （wait 会自动退回轮询实时状态）。
+    ...(input.urgent !== true || !wasRunning ? { requestId: result.requestId } : {}),
   });
   if (target.taskId) {
     const task = team.tasks.find((item) => item.id === target.taskId);
@@ -1023,6 +1254,7 @@ export async function teamPause(
   const paused: string[] = [];
   for (const member of team.members) {
     if (!ACTIVE_MEMBER_STATUSES.has(member.status)) continue;
+    clearPendingUrgent(member.sessionId);
     if (member.threadId) bridge?.abort(member.sessionId, member.threadId);
     await patchMember(team.teamId, member.name, {
       status: "paused",
@@ -1038,16 +1270,30 @@ export async function teamPause(
   return { teamId: team.teamId, paused };
 }
 
-/** 给一个成员发"继续"指令（resume/retry 共用）：会话历史还在，让它从断点继续。 */
+/** 给一个成员发"继续"指令（resume/retry 共用）：会话历史还在，让它从断点继续。
+ *  返回 false 表示任务已完成、没有需要续跑的（成员状态不动）。 */
 async function resumeMember(
   run: Running,
   team: Team,
   member: TeamMember,
-): Promise<void> {
+): Promise<boolean> {
+  clearPendingUrgent(member.sessionId);
+  await assertMemberWorkspace(team, member);
   const task = member.taskId
     ? team.tasks.find((item) => item.id === member.taskId)
     : undefined;
-  if (task?.status === "completed") return;
+  if (task?.status === "completed") return false;
+  const previousTask = task
+    ? { status: task.status, owner: task.owner, result: task.result }
+    : undefined;
+  const rollbackTask = async (): Promise<void> => {
+    if (!task || !previousTask) return;
+    await patchTask(team.teamId, task.id, {
+      status: previousTask.status,
+      owner: previousTask.owner ?? "",
+      result: previousTask.result ?? "",
+    }).catch(() => undefined);
+  };
   if (task) {
     // 失败/停止时任务可能被置回 pending 并清空 owner；继续时恢复归属
     await patchTask(team.teamId, task.id, {
@@ -1060,19 +1306,28 @@ async function resumeMember(
     `[team ${team.teamId}] Continue your assigned task${task ? ` #${task.id} (${task.subject})` : ""} from where you stopped.`,
     "Your worktree and conversation history are intact. Finish the remaining work, run the relevant checks, and report the result in the same format as before.",
   ].join(" ");
-  const result = await sendToSession(
-    run,
-    { sessionId: member.sessionId, prompt },
-    requestId,
-    {
-      onOutcome: (outcome) => {
-        void settleMemberByOutcome(run, team.teamId, member.name, outcome).catch((error) =>
-          logErr("teams: settle resumed member failed", error),
-        );
+  let result;
+  try {
+    result = await sendToSession(
+      run,
+      { sessionId: member.sessionId, prompt },
+      requestId,
+      {
+        // 重试/恢复的旧操作可能还在收尾（abort 异步），不能因 4 个在飞操作上限拒绝新的续跑。
+        skipCapacity: true,
+        onOutcome: (outcome) => {
+          void settleMemberByOutcome(run, team.teamId, member.name, outcome, requestId).catch(
+            (error) => logErr("teams: settle resumed member failed", error),
+          );
+        },
       },
-    },
-  );
+    );
+  } catch (error) {
+    await rollbackTask();
+    throw error;
+  }
   if (result.admission === "rejected") {
+    await rollbackTask();
     throw new TeamError(
       `Cannot resume teammate "${member.name}": ${result.reason ?? "target rejected the prompt"}`,
     );
@@ -1084,13 +1339,14 @@ async function resumeMember(
     completedAt: undefined,
     activity: undefined,
   });
+  return true;
 }
 
 /** 继续团队：paused → active，并给所有未完成成员发延续指令。 */
 export async function teamResume(
   run: Running,
   input: { teamId?: string } = {},
-): Promise<{ teamId: string; resumed: string[] }> {
+): Promise<{ teamId: string; resumed: string[]; failed: string[] }> {
   requireEligible(run);
   let team = getTeam(run, input.teamId);
   if (team.status === "completed" || team.status === "abandoned") {
@@ -1100,15 +1356,22 @@ export async function teamResume(
     draft.status = "active";
   });
   const resumed: string[] = [];
+  const failed: string[] = [];
   for (const member of [...team.members]) {
     if (!RESUMABLE_MEMBER_STATUSES.has(member.status)) continue;
-    await resumeMember(run, team, member);
-    resumed.push(member.name);
+    try {
+      if (await resumeMember(run, team, member)) resumed.push(member.name);
+    } catch (error) {
+      // 单个成员投递失败不能拖垮其余人的恢复：记在成员上，继续恢复其余成员。
+      const message = error instanceof Error ? error.message : String(error);
+      failed.push(member.name);
+      await patchMember(team.teamId, member.name, { error: message }).catch(() => undefined);
+    }
   }
   team = readTeam(team.teamId) ?? team;
   broadcastTeamChanged(team, "updated");
   setTeamPromptState(run, team);
-  return { teamId: team.teamId, resumed };
+  return { teamId: team.teamId, resumed, failed };
 }
 
 /** 重试单个失败/停止/暂停的成员（不改变团队整体状态）。 */
@@ -1132,8 +1395,20 @@ export async function teamRetryMember(
       `Teammate "${member.name}" is ${member.status}; only paused/failed/stopped/interrupted members can be retried.`,
     );
   }
+  const currentTask = member.taskId
+    ? team.tasks.find((item) => item.id === member.taskId)
+    : undefined;
+  if (currentTask?.status === "completed") {
+    throw new TeamError(
+      `Teammate "${member.name}" has no unfinished task to retry (its task is already completed).`,
+    );
+  }
   if (member.threadId) getSessionControlBridge()?.abort(member.sessionId, member.threadId);
-  await resumeMember(run, team, member);
+  if (!(await resumeMember(run, team, member))) {
+    throw new TeamError(
+      `Teammate "${member.name}" has no unfinished task to retry (its task is already completed).`,
+    );
+  }
   const fresh = readTeam(team.teamId) ?? team;
   broadcastTeamChanged(fresh, "member");
   setTeamPromptState(run, fresh);
@@ -1192,6 +1467,7 @@ export async function teamStop(
   const bridge = getSessionControlBridge();
   const stopped: string[] = [];
   for (const member of targets) {
+    clearPendingUrgent(member.sessionId);
     if (member.threadId) bridge?.abort(member.sessionId, member.threadId);
     await patchMember(team.teamId, member.name, {
       status: "stopped",
@@ -1240,6 +1516,12 @@ export async function teamAccept(
 ): Promise<AcceptResult> {
   requireEligible(run);
   let team = await refreshTeamState(run, getTeam(run, input.teamId));
+  if (team.status === "completed" || team.status === "abandoned") {
+    throw new TeamError(`Team ${team.teamId} is already ${team.status}.`);
+  }
+  if (team.status === "paused") {
+    throw new TeamError(`Team ${team.teamId} is paused. Resume it before accepting members.`);
+  }
   const targets = input.member
     ? [memberOrThrow(team, input.member)]
     : team.members.filter((member) => member.status === "completed" && !member.acceptedAt);
@@ -1250,37 +1532,61 @@ export async function teamAccept(
   }
   const accepted: AcceptResult["accepted"] = [];
   for (const member of targets) {
-    if (member.status !== "completed" && input.force !== true) {
+    await assertMemberWorkspace(team, member);
+    if (member.mergedAt) {
       throw new TeamError(
-        `Teammate "${member.name}" is ${member.status}, not completed. Use team wait or force=true only after inspecting it.`,
+        `Teammate "${member.name}" is already merged; changes after merge need a new team or manual commit.`,
       );
+    }
+    if (member.status !== "completed") {
+      if (input.force !== true) {
+        throw new TeamError(
+          `Teammate "${member.name}" is ${member.status}, not completed. Use team wait or force=true only after inspecting it.`,
+        );
+      }
+      if (ACTIVE_MEMBER_STATUSES.has(member.status)) {
+        // force 不能对还在跑的成员提交：成员仍在写 worktree，git add -A 会把
+        // 半成品提交甚至与写盘交错。必须先等它结束/停止，再验收修补。
+        throw new TeamError(
+          `Teammate "${member.name}" is still ${member.status}; wait for it to finish or stop it before accepting.`,
+        );
+      }
     }
     const task = member.taskId ? team.tasks.find((item) => item.id === member.taskId) : undefined;
     const subject = task ? `#${task.id} ${task.subject}` : member.name;
     const message = `team(${team.teamId}): ${subject}`;
     let commit: string | undefined;
     let hadChanges = false;
-    if (member.worktreePath) {
-      try {
-        const result = await commitWorktreeChanges(member.worktreePath, message, git);
-        hadChanges = result.hadChanges;
-        commit = result.commit;
-      } catch (error) {
-        throw new TeamError(
-          `Failed to commit teammate "${member.name}" changes: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        );
+    let diff: TeamDiffSummary;
+    if (team.isolation === "copy") {
+      const baseDir = path.join(teamDirPath(team.teamId), "base");
+      diff = member.worktreePath
+        ? copyDiffSummary(baseDir, copyMemberDir(team, member))
+        : { files: 0, added: 0, removed: 0 };
+      hadChanges = diff.files > 0;
+    } else {
+      if (member.worktreePath) {
+        try {
+          const result = await commitWorktreeChanges(member.worktreePath, message, git);
+          hadChanges = result.hadChanges;
+          commit = result.commit;
+        } catch (error) {
+          throw new TeamError(
+            `Failed to commit teammate "${member.name}" changes: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+        }
       }
+      diff = member.worktreePath
+        ? await diffSummary(member.worktreePath, member.baseCommit, git).catch((error) => ({
+            files: 0,
+            added: 0,
+            removed: 0,
+            error: error instanceof Error ? error.message : String(error),
+          }))
+        : { files: 0, added: 0, removed: 0 };
     }
-    const diff = member.worktreePath
-      ? await diffSummary(member.worktreePath, member.baseCommit, git).catch((error) => ({
-          files: 0,
-          added: 0,
-          removed: 0,
-          error: error instanceof Error ? error.message : String(error),
-        }))
-      : { files: 0, added: 0, removed: 0 };
     await patchMember(team.teamId, member.name, {
       acceptedAt: new Date().toISOString(),
       ...(commit ? { commit } : {}),
@@ -1313,11 +1619,22 @@ export type MergeResult = TeamMergeState & {
 
 export async function teamMerge(
   run: Running,
-  input: { teamId?: string; members?: string[]; dryRun?: boolean },
+  input: {
+    teamId?: string;
+    members?: string[];
+    dryRun?: boolean;
+    conflictStrategy?: "abort" | "ours" | "theirs";
+  },
   git?: TeamGitRunner,
 ): Promise<MergeResult> {
   requireEligible(run);
   let team = await refreshTeamState(run, getTeam(run, input.teamId));
+  if (team.status === "completed" || team.status === "abandoned") {
+    throw new TeamError(`Team ${team.teamId} is already ${team.status}.`);
+  }
+  if (team.status === "paused") {
+    throw new TeamError(`Team ${team.teamId} is paused. Resume it before merging.`);
+  }
   const explicit = input.members?.length ? new Set(input.members) : null;
   if (explicit) {
     const known = new Set(team.members.map((member) => member.name));
@@ -1349,6 +1666,79 @@ export async function teamMerge(
       "No accepted teammate to merge. Run team accept first (and check team status).",
     );
   }
+  const conflictStrategy = input.conflictStrategy ?? "abort";
+  for (const member of targets) {
+    await assertMemberWorkspace(team, member);
+  }
+  const persistMerge = async (result: TeamMergeState): Promise<Team> => {
+    const updated = await updateTeam(team.teamId, (draft) => {
+      // 部分成功（前序分支/成员已合并、后续冲突/失败）也要回填已合并成员：
+      // 否则它们在面板里仍显示未合并，重试 merge 时还会被再次当成待合并分支。
+      const cumulative = new Map<string, NonNullable<TeamMergeState["merged"]>[number]>();
+      for (const entry of draft.merge?.merged ?? []) cumulative.set(entry.member, entry);
+      for (const entry of result.merged ?? []) cumulative.set(entry.member, entry);
+      draft.merge = { ...result, merged: [...cumulative.values()] };
+      const mergedNames = new Set(cumulative.keys());
+      const now = new Date().toISOString();
+      for (const member of draft.members) {
+        if (mergedNames.has(member.name) && !member.mergedAt) member.mergedAt = now;
+      }
+    });
+    broadcastTeamChanged(updated, "merged");
+    setTeamPromptState(run, updated);
+    return updated;
+  };
+
+  if (team.isolation === "copy") {
+    const planned = targets.map((member) => ({ member: member.name, branch: "snapshot" }));
+    if (input.dryRun === true) {
+      if (!existsSync(team.repoRoot) || !statSync(team.repoRoot).isDirectory()) {
+        throw new TeamError(`Target workspace directory not found: ${team.repoRoot}`);
+      }
+      return {
+        teamId: team.teamId,
+        status: "idle",
+        targetBranch: "workspace",
+        merged: [],
+        planned,
+        updatedAt: new Date().toISOString(),
+      };
+    }
+    const baseDir = path.join(teamDirPath(team.teamId), "base");
+    const merged: NonNullable<TeamMergeState["merged"]> = [];
+    let conflicts: string[] = [];
+    let resolvedConflicts: string[] = [];
+    let error: string | undefined;
+    for (const member of targets) {
+      if (!member.worktreePath) continue;
+      const applied = applyCopySnapshot({
+        baseDir,
+        memberDir: copyMemberDir(team, member),
+        targetDir: team.repoRoot,
+        ...(conflictStrategy !== "abort" ? { strategy: conflictStrategy } : {}),
+      });
+      if (applied.resolved?.length) resolvedConflicts.push(...applied.resolved);
+      if (applied.status === "conflict") {
+        conflicts = applied.conflicts ?? [];
+        error =
+          `主工作区在基线后也改动了冲突文件，未覆盖：${conflicts.join(", ") || "(unknown)"}`;
+        break;
+      }
+      merged.push({ member: member.name });
+    }
+    const result: TeamMergeState = {
+      status: conflicts.length || error ? "conflict" : "merged",
+      targetBranch: "workspace",
+      merged,
+      ...(conflicts.length ? { conflicts } : {}),
+      ...(resolvedConflicts.length ? { resolvedConflicts: [...new Set(resolvedConflicts)] } : {}),
+      ...(error ? { error } : {}),
+      ...(conflictStrategy !== "abort" ? { conflictStrategy } : {}),
+      updatedAt: new Date().toISOString(),
+    };
+    team = await persistMerge(result);
+    return { ...result, teamId: team.teamId, planned };
+  }
   const branches: { member: string; branch: string; commit?: string }[] = [];
   for (const member of targets) {
     const branch =
@@ -1373,19 +1763,10 @@ export async function teamMerge(
   const result = await mergeBranches({
     targetCwd: team.repoRoot,
     branches,
+    ...(conflictStrategy !== "abort" ? { strategy: conflictStrategy } : {}),
     ...(git ? { git } : {}),
   });
-  team = await updateTeam(team.teamId, (draft) => {
-    draft.merge = result;
-    if (result.status === "merged") {
-      const mergedNames = new Set(result.merged?.map((entry) => entry.member));
-      for (const member of draft.members) {
-        if (mergedNames.has(member.name)) member.mergedAt = new Date().toISOString();
-      }
-    }
-  });
-  broadcastTeamChanged(team, "merged");
-  setTeamPromptState(run, team);
+  team = await persistMerge(result);
   return { ...result, teamId: team.teamId, planned: branches };
 }
 
@@ -1395,7 +1776,11 @@ export function formatTeamSummary(team: Team): string {
   const lines: string[] = [];
   lines.push(`Team ${team.teamId} (${team.status})`);
   lines.push(`Goal: ${team.goal}`);
-  lines.push(`Repo: ${team.repoRoot}${team.base ? ` @ ${team.base}` : ""}`);
+  lines.push(
+    `Repo: ${team.repoRoot}${team.base ? ` @ ${team.base}` : ""}${
+      team.isolation === "copy" ? " · isolation=copy (非 Git 目录快照)" : ""
+    }${team.autoClaim ? " · autoClaim" : ""}`,
+  );
   lines.push("");
   lines.push("Members:");
   if (team.members.length === 0) lines.push("- (none)");
@@ -1407,7 +1792,9 @@ export function formatTeamSummary(team: Team): string {
     lines.push(
       `- ${member.name} [${member.status}]${task ? ` · #${task.id} ${task.subject}` : ""}${
         member.branch ? ` · ${member.branch}` : ""
-      }${diff}${member.acceptedAt ? " · accepted" : ""}${member.mergedAt ? " · merged" : ""}`,
+      }${diff}${member.acceptedAt ? " · accepted" : ""}${member.mergedAt ? " · merged" : ""}${
+        member.prUrl ? ` · PR ${member.prUrl}` : ""
+      }`,
     );
     const report = excerpt(member.report, SUMMARY_REPORT_CHARS);
     if (report) {
@@ -1446,6 +1833,16 @@ export function formatTeamSummary(team: Team): string {
     }
     if (team.merge.error) lines.push(`- error: ${excerpt(team.merge.error, 400)}`);
   }
+  if (team.notes?.length) {
+    lines.push("");
+    lines.push("Blackboard:");
+    for (const note of team.notes.slice(-12)) {
+      const text = neutralizeTeamMarkers(note.text).replace(/\s+/g, " ");
+      lines.push(
+        `- [${neutralizeTeamMarkers(note.author)}] ${text.length > 300 ? `${text.slice(0, 300)}…` : text}`,
+      );
+    }
+  }
   lines.push("");
   lines.push(
     "Next: team done returns to Agent mode — run the project's verification checks there and report the results.",
@@ -1464,7 +1861,7 @@ export async function teamSummary(run: Running, teamId?: string): Promise<{ text
 export async function teamDone(
   run: Running,
   input: { teamId?: string; force?: boolean } = {},
-): Promise<{ teamId: string; stopped: string[]; summary: string }> {
+): Promise<{ teamId: string; stopped: string[]; cleaned: string[]; summary: string }> {
   requireEligible(run);
   let team = getTeam(run, input.teamId);
   // 防止模型在成员还在跑/任务没验收时直接 done，把团队“秒结束”成 0/2。
@@ -1492,6 +1889,29 @@ export async function teamDone(
   });
   setTeamPromptState(run, null);
   broadcastTeamChanged(team, "done");
+  // 自动清理：已合并成员的 worktree / 快照目录（工作已进主分支，不再需要目录；
+  // copy 模式删除快照目录，git 模式移入 trash 可恢复）。失败只记日志不阻断 done。
+  let cleaned: string[] = [];
+  try {
+    const result = await teamCleanup(run, { teamId: team.teamId });
+    cleaned = result.cleaned;
+    if (result.failed.length) {
+      logErr("teams: cleanup after done failed", result.failed);
+    }
+  } catch (error) {
+    logErr("teams: cleanup after done failed:", error);
+  }
+  if (team.isolation === "copy") {
+    // copy 模式的团队基线快照不再有用（已完成团队拒绝 accept/merge），随 done 释放。
+    try {
+      removeCopySnapshot(path.join(teamDirPath(team.teamId), "base"));
+    } catch (error) {
+      logErr("teams: cleanup copy base snapshot failed:", error);
+    }
+  }
+  // 清理可能广播 updated 并重新挂上团队盘面，done 后需要再清一次，避免下一轮
+  // Agent 模式还注入已完成团队的 board。
+  setTeamPromptState(run, null);
   // 团队档收尾即退回 agent 档：队长的编排使命结束，恢复完整工具面继续对话。
   // 失败静默（非交互路径没有模式切换语义），下一次 set_mode 也能手动退。
   if (run.mode === "team") {
@@ -1502,7 +1922,7 @@ export async function teamDone(
       logErr("teams: exit team mode after done failed:", error);
     }
   }
-  return { teamId: team.teamId, stopped: stopped.stopped, summary: formatTeamSummary(team) };
+  return { teamId: team.teamId, stopped: stopped.stopped, cleaned, summary: formatTeamSummary(team) };
 }
 
 /** 会话被删除：中止名下仍在跑的成员并标记团队 abandoned（不删资产）。 */
@@ -1512,6 +1932,7 @@ export async function abandonTeamsForSession(sessionId: string): Promise<void> {
     const bridge = getSessionControlBridge();
     for (const member of team.members) {
       if (!ACTIVE_MEMBER_STATUSES.has(member.status)) continue;
+      clearPendingUrgent(member.sessionId);
       if (member.threadId) bridge?.abort(member.sessionId, member.threadId);
       await patchMember(team.teamId, member.name, { status: "stopped" }).catch(() => undefined);
     }
@@ -1523,6 +1944,37 @@ export async function abandonTeamsForSession(sessionId: string): Promise<void> {
       draft.status = "abandoned";
     }).catch(() => null);
     if (updated) broadcastTeamChanged(updated, "done");
+  }
+  // 被删的是 teammate 会话（不是队长）：把成员标成 stopped、任务收回 pending，
+  // 团队继续活着，队长可重新指派/续聊，而不是留一个指向已删会话的幽灵成员。
+  for (const team of listAllTeams()) {
+    if (team.status !== "active" && team.status !== "paused") continue;
+    const member = team.members.find((item) => item.sessionId === sessionId);
+    if (!member) continue;
+    clearPendingUrgent(sessionId);
+    const task = member.taskId
+      ? team.tasks.find((item) => item.id === member.taskId)
+      : undefined;
+    await patchMember(team.teamId, member.name, {
+      status: "stopped",
+      error: "Teammate conversation was deleted.",
+      completedAt: new Date().toISOString(),
+      activity: undefined,
+    }).catch(() => undefined);
+    if (task && task.status !== "completed") {
+      await patchTask(team.teamId, task.id, {
+        status: "pending",
+        owner: "",
+        result: sanitizeReport(
+          "Teammate conversation was deleted; reassign or resume another teammate.",
+        ),
+      }).catch(() => undefined);
+    }
+    const fresh = readTeam(team.teamId);
+    if (fresh) {
+      broadcastTeamChanged(fresh, "member");
+      refreshLeaderPrompt(fresh);
+    }
   }
 }
 
@@ -1655,4 +2107,583 @@ export async function teamTaskUpdate(
   broadcastTeamChanged(fresh, "task");
   setTeamPromptState(run, fresh);
   return { teamId: team.teamId, task };
+}
+
+/* ------------------------- 共享黑板 / 协作 / 认领 ------------------------- */
+
+/** 队长会话不在调用方手里时（成员侧动作触发）也把盘面挂到队长的下一轮。 */
+function refreshLeaderPrompt(team: Team, fallbackRun?: Running): void {
+  if (fallbackRun && fallbackRun.sessionId === team.leadSessionId) {
+    setTeamPromptState(fallbackRun, team);
+    return;
+  }
+  const leader = findRunBySession(team.leadSessionId)?.run;
+  if (leader) setTeamPromptState(leader, team);
+}
+
+/** 构造发往团队会话的合成 run：父会话归属固定为队长（操作台账/回投都归队长），
+ *  作用域按目标会话的 cwd/projectId 对齐。 */
+function teamSendRun(team: Team, target?: TeamMember): Running {
+  const cwd = target?.worktreePath || team.repoRoot;
+  return {
+    sessionId: team.leadSessionId,
+    mode: "agent",
+    controlDepth: 0,
+    cwd,
+    persistedCwd: cwd,
+    ...(team.projectId && !target?.worktreePath ? { projectId: team.projectId } : {}),
+  } as unknown as Running;
+}
+
+function requireTeammate(run: Running): { team: Team; member: TeamMember } {
+  if (!run.sessionId) throw new TeamError("Missing session id.");
+  const team = findTeamByMemberSession(run.sessionId);
+  if (!team) {
+    throw new TeamError("This conversation is not a teammate in a Kova agent team.");
+  }
+  const member = team.members.find((item) => item.sessionId === run.sessionId);
+  if (!member) throw new TeamError("Teammate membership not found in the team asset.");
+  return { team, member };
+}
+
+/** 供 buildTeamMemberTools 判断是否给会话挂成员协作工具。
+ *  新 teammate 在 resolveSession 装配工具表时还没写进 team.json（addMember 在
+ *  spawnTeammate 返回后才发生），由创建路径显式传 teamMember=true；恢复出来的
+ *  delegated 会话没有这个内存标记，再按 sessionId 反查 team.json；session_create
+ *  派发的子会话 teamMember=false / 查不到成员，不会拿到成员工具。 */
+export function isTeammateSession(run: Running): boolean {
+  if (!run.sessionId) return false;
+  if (run.teamMember === true) return true;
+  if (run.teamMember === false) return false;
+  try {
+    return Boolean(findTeamByMemberSession(run.sessionId));
+  } catch {
+    // storage 未初始化（测试/独立挂载的工具表构建）时按非成员处理，不能因为
+    // 反查团队失败把工具表构建整个打崩。
+    return false;
+  }
+}
+
+export async function teamNoteAdd(
+  run: Running,
+  input: { teamId?: string; text: string },
+): Promise<{ teamId: string; note: TeamNote }> {
+  requireEligible(run);
+  const team = getTeam(run, input.teamId);
+  if (team.status === "completed" || team.status === "abandoned") {
+    throw new TeamError(`Team ${team.teamId} is already ${team.status}.`);
+  }
+  const text = neutralizeTeamMarkers(input.text).trim();
+  if (!text) throw new TeamError("note_add requires non-empty text");
+  const note = await addTeamNote(team.teamId, "lead", text);
+  const fresh = readTeam(team.teamId) ?? team;
+  broadcastTeamChanged(fresh, "updated");
+  setTeamPromptState(run, fresh);
+  return { teamId: team.teamId, note };
+}
+
+export function teamNoteList(
+  run: Running,
+  teamId?: string,
+): { teamId: string; notes: TeamNote[] } {
+  requireEligible(run);
+  const team = getTeam(run, teamId);
+  return { teamId: team.teamId, notes: team.notes ?? [] };
+}
+
+export function teammateBoardRead(run: Running): {
+  teamId: string;
+  member: string;
+  notes: TeamNote[];
+  tasks: Array<Pick<TeamTask, "id" | "subject" | "description" | "owner" | "status" | "dependsOn">>;
+  members: Array<{ name: string; status: TeamMemberStatus }>;
+} {
+  const { team, member } = requireTeammate(run);
+  return {
+    teamId: team.teamId,
+    member: member.name,
+    notes: team.notes ?? [],
+    tasks: team.tasks.map((task) => ({
+      id: task.id,
+      subject: task.subject,
+      ...(task.description ? { description: task.description } : {}),
+      ...(task.owner ? { owner: task.owner } : {}),
+      status: task.status,
+      ...(task.dependsOn?.length ? { dependsOn: task.dependsOn } : {}),
+    })),
+    members: team.members.map((item) => ({ name: item.name, status: item.status })),
+  };
+}
+
+export async function teammateBoardWrite(
+  run: Running,
+  text: string,
+): Promise<{ teamId: string; note: TeamNote }> {
+  const { team, member } = requireTeammate(run);
+  if (team.status === "completed" || team.status === "abandoned") {
+    throw new TeamError(`Team ${team.teamId} is already ${team.status}.`);
+  }
+  const body = neutralizeTeamMarkers(text).trim();
+  if (!body) throw new TeamError("team_board write requires non-empty text");
+  const note = await addTeamNote(team.teamId, member.name, body);
+  const fresh = readTeam(team.teamId) ?? team;
+  broadcastTeamChanged(fresh, "updated");
+  refreshLeaderPrompt(fresh, run);
+  return { teamId: team.teamId, note };
+}
+
+/** 队友 → 队友私聊：经队长操作台账排队/派发（回投与团队状态仍归队长）。 */
+export async function teammatePeerMessage(
+  run: Running,
+  input: { to: string; text: string; urgent?: boolean },
+): Promise<{ teamId: string; from: string; to: string; requestId: string; delivery: string }> {
+  const { team, member: sender } = requireTeammate(run);
+  if (team.status === "completed" || team.status === "abandoned") {
+    throw new TeamError(`Team ${team.teamId} is already ${team.status}.`);
+  }
+  if (team.status === "paused") {
+    throw new TeamError(`Team ${team.teamId} is paused. Resume it before messaging teammates.`);
+  }
+  const target = memberOrThrow(team, input.to);
+  if (target.name === sender.name) {
+    throw new TeamError("Cannot send a peer message to yourself.");
+  }
+  if (target.status === "needs_attention") {
+    throw new TeamError(
+      `Teammate "${target.name}" is waiting for the user's approval or answer. Open its session instead; peers cannot message past that interaction.`,
+    );
+  }
+  await assertMemberWorkspace(team, target);
+  const text = neutralizeTeamMarkers(input.text).trim();
+  if (!text) throw new TeamError("Peer message text must not be empty.");
+  const requestId = `team-peer-${randomUUID()}`;
+  const prompt = `[team ${team.teamId}] message from teammate ${sender.name}: ${text}`;
+  const wasRunning = target.status === "running" || target.status === "starting";
+  const urgentFallback = input.urgent === true && wasRunning;
+  clearPendingUrgent(target.sessionId);
+  if (urgentFallback) {
+    pendingUrgentByMember.set(target.sessionId, {
+      teamId: team.teamId,
+      memberName: target.name,
+      requestId,
+    });
+  }
+  const clearUrgent = () => {
+    if (pendingUrgentByMember.get(target.sessionId)?.requestId === requestId) {
+      pendingUrgentByMember.delete(target.sessionId);
+    }
+  };
+  let result: Awaited<ReturnType<typeof sendToSession>>;
+  try {
+    result = await sendToSession(
+      teamSendRun(team, target),
+      {
+        sessionId: target.sessionId,
+        prompt,
+        ...(input.urgent === true ? { urgent: true } : {}),
+      },
+      requestId,
+      {
+        skipCapacity: true,
+        track: input.urgent !== true,
+        onOutcome: (outcome) => {
+          if (outcome.steered) {
+            clearUrgent();
+            return;
+          }
+          void settleMemberByOutcome(run, team.teamId, target.name, outcome, requestId).catch(
+            (error) => logErr("teams: settle peer message outcome failed", error),
+          );
+        },
+      },
+    );
+  } catch (error) {
+    clearUrgent();
+    throw error;
+  }
+  if (result.admission === "rejected") {
+    clearUrgent();
+    throw new TeamError(
+      `Could not deliver peer message to "${target.name}": ${
+        result.reason ?? "target conversation rejected the prompt"
+      }`,
+    );
+  }
+  await patchMember(team.teamId, target.name, {
+    status: "running",
+    error: undefined,
+    completedAt: undefined,
+    activity: undefined,
+    ...(input.urgent !== true || !wasRunning ? { requestId: result.requestId } : {}),
+  });
+  if (target.taskId) {
+    const task = team.tasks.find((item) => item.id === target.taskId);
+    if (task && (task.status !== "in_progress" || task.owner !== target.name)) {
+      await patchTask(team.teamId, task.id, {
+        status: "in_progress",
+        owner: target.name,
+        ...(task.status === "completed" ? { result: "" } : {}),
+      }).catch(() => undefined);
+    }
+  }
+  const fresh = readTeam(team.teamId) ?? team;
+  broadcastTeamChanged(fresh, "member");
+  refreshLeaderPrompt(fresh, run);
+  return {
+    teamId: team.teamId,
+    from: sender.name,
+    to: target.name,
+    requestId: result.requestId,
+    delivery: result.delivery,
+  };
+}
+
+export function teammateTaskList(run: Running): {
+  teamId: string;
+  tasks: Array<Pick<TeamTask, "id" | "subject" | "owner" | "status" | "dependsOn">>;
+} {
+  const { team } = requireTeammate(run);
+  return {
+    teamId: team.teamId,
+    tasks: team.tasks.map((task) => ({
+      id: task.id,
+      subject: task.subject,
+      ...(task.owner ? { owner: task.owner } : {}),
+      status: task.status,
+      ...(task.dependsOn?.length ? { dependsOn: task.dependsOn } : {}),
+    })),
+  };
+}
+
+/** 原子认领：校验依赖/owner 后在团队锁内把任务派给自己。无 taskId 时取第一个
+ *  依赖已满足且无 owner 的 pending 任务。 */
+async function claimTaskForMember(
+  teamId: string,
+  memberName: string,
+  taskId?: string,
+  options: { activateMember?: boolean } = {},
+): Promise<{ team: Team; task: TeamTask } | null> {
+  let claimed: TeamTask | undefined;
+  const team = await updateTeam(teamId, (draft) => {
+    const member = draft.members.find((item) => item.name === memberName);
+    if (!member) throw new TeamError(`Unknown teammate "${memberName}".`);
+    const done = new Set(
+      draft.tasks.filter((item) => item.status === "completed").map((item) => item.id),
+    );
+    const depsReady = (task: TeamTask): boolean =>
+      (task.dependsOn ?? []).every((id) => done.has(id));
+    let task: TeamTask | undefined;
+    if (taskId) {
+      task = draft.tasks.find((item) => item.id === taskId);
+      if (!task) throw new TeamError(`Unknown task #${taskId}`);
+      if (task.status === "completed") throw new TeamError(`Task #${taskId} is already completed.`);
+      if (task.owner && task.owner !== memberName) {
+        throw new TeamError(`Task #${taskId} is already owned by ${task.owner}.`);
+      }
+      if (!depsReady(task)) {
+        const blocked = (task.dependsOn ?? []).filter((id) => !done.has(id));
+        throw new TeamError(
+          `Task #${taskId} is blocked by ${blocked.map((id) => `#${id}`).join(", ")}; complete dependencies first.`,
+        );
+      }
+    } else {
+      task = draft.tasks.find(
+        (item) => item.status === "pending" && !item.owner && depsReady(item),
+      );
+      if (!task) return;
+    }
+    // 当前任务还没完成时不能改绑到新任务：否则旧任务永久停在 in_progress@自己，
+    // 之后的 settle 只会收口新 taskId。自动认领发生在旧任务 completed 之后，不受影响。
+    const currentTask = member.taskId
+      ? draft.tasks.find((item) => item.id === member.taskId)
+      : undefined;
+    if (
+      currentTask &&
+      currentTask.id !== task.id &&
+      currentTask.status !== "completed" &&
+      currentTask.owner === memberName
+    ) {
+      throw new TeamError(
+        `You still have task #${currentTask.id} in progress; finish it before claiming another task.`,
+      );
+    }
+    if (task.status === "in_progress" && task.owner === memberName) {
+      claimed = task;
+      return;
+    }
+    const now = new Date().toISOString();
+    task.status = "in_progress";
+    task.owner = memberName;
+    delete task.result;
+    task.updatedAt = now;
+    member.taskId = task.id;
+    if (options.activateMember !== false) {
+      member.status = "running";
+      delete member.completedAt;
+      delete member.error;
+      delete member.activity;
+      delete member.report;
+    }
+    claimed = task;
+  });
+  if (!claimed) return null;
+  return { team, task: claimed };
+}
+
+export async function teammateClaimTask(
+  run: Running,
+  input: { taskId?: string } = {},
+): Promise<{ teamId: string; task: TeamTask; member: string }> {
+  const { team, member } = requireTeammate(run);
+  if (team.status === "completed" || team.status === "abandoned") {
+    throw new TeamError(`Team ${team.teamId} is already ${team.status}.`);
+  }
+  if (team.status === "paused") {
+    throw new TeamError(`Team ${team.teamId} is paused. Resume it before claiming tasks.`);
+  }
+  const claimed = await claimTaskForMember(team.teamId, member.name, input.taskId, {
+    activateMember: true,
+  });
+  if (!claimed) {
+    throw new TeamError(
+      "No claimable pending task (all pending tasks are owned or blocked by unfinished dependencies).",
+    );
+  }
+  const fresh = readTeam(team.teamId) ?? claimed.team;
+  broadcastTeamChanged(fresh, "member");
+  refreshLeaderPrompt(fresh, run);
+  return { teamId: team.teamId, task: claimed.task, member: member.name };
+}
+
+/** 成员正常完成后自动认领下一个可认领任务并续发任务书（team.autoClaim=true）。 */
+async function tryAutoClaimForMember(
+  run: Running,
+  team: Team,
+  memberName: string,
+): Promise<boolean> {
+  if (!team.autoClaim || team.status !== "active") return false;
+  const member = team.members.find((item) => item.name === memberName);
+  if (!member) return false;
+  const requestId = `team-claim-${randomUUID()}`;
+  const previous = {
+    taskId: member.taskId,
+    requestId: member.requestId,
+    report: member.report,
+    completedAt: member.completedAt,
+  };
+  const claimed = await claimTaskForMember(team.teamId, memberName, undefined, {
+    activateMember: false,
+  });
+  if (!claimed) return false;
+  await patchMember(team.teamId, memberName, {
+    status: "running",
+    requestId,
+    taskId: claimed.task.id,
+    completedAt: undefined,
+    error: undefined,
+    activity: undefined,
+    report: undefined,
+  });
+  const prompt = [
+    `[team ${team.teamId}] You completed your previous task and automatically claimed the next one.`,
+    buildTeammateBrief({
+      team: readTeam(team.teamId) ?? team,
+      memberName,
+      task: claimed.task,
+      worktreePath: member.worktreePath,
+      ...(member.branch ? { branch: member.branch } : {}),
+      ...(member.baseCommit ? { baseCommit: member.baseCommit } : {}),
+    }),
+  ].join("\n\n");
+  let result;
+  try {
+    result = await sendToSession(
+      teamSendRun(team, member),
+      { sessionId: member.sessionId, prompt },
+      requestId,
+      {
+        skipCapacity: true,
+        onOutcome: (outcome) => {
+          void settleMemberByOutcome(run, team.teamId, memberName, outcome, requestId).catch(
+            (error) => logErr("teams: settle auto-claimed task failed", error),
+          );
+        },
+      },
+    );
+  } catch (error) {
+    result = {
+      requestId,
+      sessionId: member.sessionId,
+      threadId: member.threadId ?? "",
+      admission: "rejected" as const,
+      delivery: "none" as const,
+      reason: error instanceof Error ? error.message : String(error),
+    };
+  }
+  if (result.admission === "rejected") {
+    await updateTeam(team.teamId, (draft) => {
+      const task = draft.tasks.find((item) => item.id === claimed.task.id);
+      if (task) {
+        task.status = "pending";
+        delete task.owner;
+        task.result = sanitizeReport(
+          `Could not start the next task: ${result.reason ?? "target rejected the prompt"}`,
+        );
+        task.updatedAt = new Date().toISOString();
+      }
+      const current = draft.members.find((item) => item.name === memberName);
+      if (current) {
+        current.taskId = previous.taskId;
+        current.requestId = previous.requestId;
+        current.status = "completed";
+        if (previous.report) current.report = previous.report;
+        if (previous.completedAt) current.completedAt = previous.completedAt;
+      }
+    }).catch((error) => logErr("teams: revert auto-claim failed", error));
+    return false;
+  }
+  const fresh = readTeam(team.teamId) ?? team;
+  broadcastTeamChanged(fresh, "member");
+  refreshLeaderPrompt(fresh, run);
+  return true;
+}
+
+/* ----------------------------------- PR ----------------------------------- */
+
+export async function teamPr(
+  run: Running,
+  input: { teamId?: string; member?: string; title?: string; body?: string },
+  git?: TeamGitRunner,
+  gh?: TeamGitRunner,
+): Promise<{
+  teamId: string;
+  prs: Array<{ member: string; branch: string; base: string; url?: string; number?: number }>;
+}> {
+  requireEligible(run);
+  const team = await refreshTeamState(run, getTeam(run, input.teamId));
+  if (team.status === "completed" || team.status === "abandoned") {
+    throw new TeamError(`Team ${team.teamId} is already ${team.status}.`);
+  }
+  if (team.isolation === "copy") {
+    throw new TeamError(
+      "Auto PR needs Git worktree isolation: a copy-isolated (non-Git) team has no branch or remote.",
+    );
+  }
+  const targets = input.member
+    ? [memberOrThrow(team, input.member)]
+    : team.members.filter((member) => member.acceptedAt && !member.prUrl);
+  if (targets.length === 0) {
+    throw new TeamError(
+      "No accepted teammate without an existing PR. Run team accept first or pass member explicitly.",
+    );
+  }
+  const base =
+    team.merge?.targetBranch ??
+    (await currentBranch(team.repoRoot, git)) ??
+    (team.base && team.base !== "HEAD" ? team.base : "main");
+  const prs: Array<{ member: string; branch: string; base: string; url?: string; number?: number }> = [];
+  for (const member of targets) {
+    await assertMemberWorkspace(team, member);
+    if (input.member && member.prUrl) {
+      throw new TeamError(
+        `Teammate "${member.name}" already has a PR: ${member.prUrl}. Refusing to create a duplicate.`,
+      );
+    }
+    if (!member.acceptedAt) {
+      throw new TeamError(
+        `Teammate "${member.name}" is not accepted yet. Run team accept before opening a PR.`,
+      );
+    }
+    const branch =
+      member.branch ?? (member.worktreePath ? await currentBranch(member.worktreePath, git) : null);
+    if (!branch) throw new TeamError(`Cannot resolve the branch for teammate "${member.name}".`);
+    if (branch === base) {
+      throw new TeamError(`Teammate "${member.name}" branch equals the base branch (${base}).`);
+    }
+    const task = member.taskId ? team.tasks.find((item) => item.id === member.taskId) : undefined;
+    const title =
+      input.title?.trim() ||
+      `team(${team.teamId}): ${task ? `#${task.id} ${task.subject}` : member.name}`;
+    const body =
+      input.body?.trim() ||
+      [
+        `Team: ${team.teamId}`,
+        `Goal: ${team.goal}`,
+        member.report ? `Report:\n${member.report}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+    const pr = await createPullRequest({
+      cwd: team.repoRoot,
+      branch,
+      base,
+      title,
+      body,
+      ...(git ? { git } : {}),
+      ...(gh ? { gh } : {}),
+    });
+    await patchMember(team.teamId, member.name, {
+      ...(pr.url ? { prUrl: pr.url } : {}),
+      ...(pr.number !== undefined ? { prNumber: pr.number } : {}),
+    });
+    prs.push({ member: member.name, branch, base, ...(pr.url ? { url: pr.url } : {}), ...(pr.number !== undefined ? { number: pr.number } : {}) });
+  }
+  const fresh = readTeam(team.teamId) ?? team;
+  broadcastTeamChanged(fresh, "updated");
+  setTeamPromptState(run, fresh);
+  return { teamId: team.teamId, prs };
+}
+
+/* ------------------------------ 自动清理 worktree ------------------------------ */
+
+export async function teamCleanup(
+  run: Running,
+  input: { teamId?: string; members?: string[] } = {},
+): Promise<{ teamId: string; cleaned: string[]; skipped: string[]; failed: Array<{ member: string; error: string }> }> {
+  const team = getTeam(run, input.teamId);
+  const explicit = input.members?.length ? new Set(input.members) : null;
+  if (explicit) {
+    const known = new Set(team.members.map((member) => member.name));
+    const unknown = [...explicit].filter((name) => !known.has(name));
+    if (unknown.length) throw new TeamError(`Unknown teammates: ${unknown.join(", ")}`);
+  }
+  const bridge = getSessionControlBridge();
+  const cleaned: string[] = [];
+  const skipped: string[] = [];
+  const failed: Array<{ member: string; error: string }> = [];
+  for (const member of team.members) {
+    if (explicit && !explicit.has(member.name)) continue;
+    // 只清理已合并成员的目录（未合并的工作还要留给人/后续验收）。
+    if (!member.mergedAt || member.worktreeCleanedAt) continue;
+    if (!member.worktreeId && !member.worktreePath) continue;
+    if (!bridge?.discardTeammateWorktree) {
+      skipped.push(member.name);
+      continue;
+    }
+    try {
+      await assertMemberWorkspace(team, member);
+      if (team.isolation === "copy") {
+        await bridge.discardTeammateWorktree({
+          copyPath: copyMemberDir(team, member),
+        });
+      } else {
+        await bridge.discardTeammateWorktree({ worktreeId: member.worktreeId });
+      }
+      await patchMember(team.teamId, member.name, {
+        worktreeCleanedAt: new Date().toISOString(),
+      });
+      cleaned.push(member.name);
+    } catch (error) {
+      failed.push({
+        member: member.name,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  if (cleaned.length > 0) {
+    const fresh = readTeam(team.teamId) ?? team;
+    broadcastTeamChanged(fresh, "updated");
+    refreshLeaderPrompt(fresh, run);
+  }
+  return { teamId: team.teamId, cleaned, skipped, failed };
 }

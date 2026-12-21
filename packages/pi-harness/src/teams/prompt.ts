@@ -9,7 +9,7 @@
 import type { Running } from "../types";
 import type { Team, TeamMember, TeamTask } from "pi-protocol";
 
-const MAX_BOARD_CHARS = 2_400;
+const MAX_BOARD_CHARS = 3_200;
 
 /** 把 teammate 产出/消息里的团队协议标记中和：只防伪造成本最低的一类注入。 */
 export function neutralizeTeamMarkers(text: string): string {
@@ -36,17 +36,32 @@ function taskLine(task: TeamTask): string {
   return `- #${task.id} [${task.status}]${owner} ${subject}`;
 }
 
+function noteLine(note: { author: string; text: string }): string {
+  const text = neutralizeTeamMarkers(note.text).replace(/\s+/g, " ");
+  return `- [${neutralizeTeamMarkers(note.author)}] ${text.length > 240 ? `${text.slice(0, 240)}…` : text}`;
+}
+
+function recentNotes(team: Team, max = 8): string[] {
+  const notes = team.notes ?? [];
+  return notes.slice(-max).map(noteLine);
+}
+
 /** 队长每轮可见的紧凑盘面（没有团队时不产生任何字节）。 */
 export function formatTeamBoard(team: Team): string {
   const lines = [
     "<kova-team-board>",
     `Team ${team.teamId} (${team.status}) — ${neutralizeTeamMarkers(team.goal)}`,
-    `Repo: ${neutralizeTeamMarkers(team.repoRoot)}${team.base ? ` @ ${neutralizeTeamMarkers(team.base)}` : ""}`,
+    `Repo: ${neutralizeTeamMarkers(team.repoRoot)}${team.base ? ` @ ${neutralizeTeamMarkers(team.base)}` : ""}${
+      team.isolation === "copy" ? " · isolation=copy (non-Git snapshots)" : ""
+    }${team.autoClaim ? " · autoClaim" : ""}`,
     "Members:",
     ...(team.members.length ? team.members.map(memberLine) : ["- (none)"]),
     "Tasks:",
     ...(team.tasks.length ? team.tasks.map(taskLine) : ["- (none)"]),
   ];
+  if (team.notes?.length) {
+    lines.push("Blackboard:", ...recentNotes(team));
+  }
   if (team.merge) {
     lines.push(
       `Merge: ${team.merge.status}${
@@ -83,6 +98,8 @@ export function buildTeammateBrief(input: {
   baseCommit?: string;
 }): string {
   const { team, memberName, task, worktreePath, branch, baseCommit } = input;
+  const isCopy = team.isolation === "copy";
+  const notes = recentNotes(team, 6);
   return [
     `<kova-team-brief team="${team.teamId}" member="${memberName}">`,
     `You are teammate "${memberName}" in a Kova agent team.`,
@@ -95,14 +112,20 @@ export function buildTeammateBrief(input: {
     `Workspace: ${neutralizeTeamMarkers(worktreePath)}`,
     branch ? `Branch: ${neutralizeTeamMarkers(branch)}` : "",
     baseCommit ? `Base commit: ${neutralizeTeamMarkers(baseCommit)}` : "",
-    "This managed git worktree is your only write scope. The leader and other teammates work in separate worktrees, so do not edit anything outside it.",
+    isCopy
+      ? "Isolation: copy (non-Git workspace snapshot). This directory is your only write scope; the leader syncs file diffs back after acceptance."
+      : "This managed git worktree is your only write scope. The leader and other teammates work in separate worktrees, so do not edit anything outside it.",
+    ...(notes.length ? ["", "Shared blackboard (read/write with team_board):", ...notes] : []),
     "",
     "Rules:",
-    "1. Work only on your task; do not pick up other tasks or edit outside this workspace.",
-    "2. Do not switch branches, commit, merge, rebase, or touch the main repository. The leader commits and merges after acceptance.",
-    "3. Run the relevant tests/checks inside this workspace when feasible; install dependencies here if the worktree lacks them.",
+    "1. Work only on your task; do not pick up other tasks unless you claim one with team_task (or your team has autoClaim enabled).",
+    isCopy
+      ? "2. No Git branches/commits here: edit files in this snapshot only; the leader computes the diff and syncs it after acceptance."
+      : "2. Do not switch branches, commit, merge, rebase, or touch the main repository. The leader commits and merges after acceptance.",
+    "3. Run the relevant tests/checks inside this workspace when feasible; install dependencies here if the workspace lacks them.",
     "4. When done, finish with a concise report: summary, files changed, verification commands and results, remaining risks or follow-ups.",
     "5. If you are blocked or need a user decision, say so explicitly in the report instead of guessing.",
+    "6. Collaboration tools: team_board (shared notes), team_peer (message another teammate by name), team_task (list/claim pending tasks whose dependencies are complete).",
     "</kova-team-brief>",
   ]
     .filter((line) => line !== "")
