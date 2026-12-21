@@ -535,3 +535,96 @@ describe("applyEditMatch 共享管线（三处 edit 调用点共用）", () => {
     if (r.ok) expect(r.strategy).toBe("block_anchor");
   });
 });
+
+describe("applyEditMatch 写回路径（单命中 slice 拼接 / 多命中 split-join）与计数", () => {
+  /** 旧实现的参照语义：split 计数 + split/join 字面替换 */
+  const legacy = (content: string, search: string, replacement: string) => ({
+    occurrences: content.split(search).length - 1,
+    body: content.split(search).join(replacement),
+  });
+
+  test("单命中在开头 / 中间 / 结尾：结果与 split/join 逐字节一致（字面 $ 不被解释）", () => {
+    for (const content of ["needle tail", "head needle tail", "head needle"]) {
+      for (const replaceAll of [false, true]) {
+        const r = applyEditMatch({ content, filePath: "f", oldString: "needle", newString: "N$&$`$'E", replaceAll });
+        expect(r.ok).toBe(true);
+        if (r.ok) {
+          expect(r.updated).toBe(legacy(content, "needle", "N$&$`$'E").body);
+          expect(r.count).toBe(1);
+        }
+      }
+    }
+  });
+
+  test("replace_all 多命中：仍走 split/join，相邻命中与字面 $ 结果一致、计数为非重叠真实次数", () => {
+    const content = "ab abab ab";
+    const r = applyEditMatch({ content, filePath: "f", oldString: "ab", newString: "$`x$'", replaceAll: true });
+    const ref = legacy(content, "ab", "$`x$'");
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(r.updated).toBe(ref.body);
+      expect(r.count).toBe(ref.occurrences);
+      expect(r.count).toBe(4);
+    }
+  });
+
+  test("replace_all 但全文只有一处：与单命中同结果", () => {
+    const r = applyEditMatch({ content: "one hit only", filePath: "f", oldString: "hit", newString: "HIT", replaceAll: true });
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(r.updated).toBe("one HIT only");
+      expect(r.count).toBe(1);
+    }
+  });
+
+  test("重叠型 search 的计数与 split 一致（非重叠、自左向右）", () => {
+    // "aaa" 里的 "aa" 非重叠只算 1 处 → 唯一命中可替换
+    const r = applyEditMatch({ content: "aaa", filePath: "f", oldString: "aa", newString: "X", replaceAll: false });
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(r.updated).toBe(legacy("aaa", "aa", "X").body);
+    expect("aaa".split("aa").join("X")).toBe("Xa");
+  });
+
+  test("三处以上命中且未 replace_all：歧义文案仍报真实出现次数", () => {
+    const r = applyEditMatch({ content: "x y x y x", filePath: "f", oldString: "x", newString: "z", replaceAll: false });
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toBe(editAmbiguousMessage(3, "f", "x"));
+  });
+
+  test("大文件单命中：几 MB 全文只改一处，结果与 split/join 逐字节一致", () => {
+    const filler = `${"const padding = 0; // ".repeat(8)}\n`;
+    const content = `${filler.repeat(120_000)}const target = 1;\n${filler.repeat(60_000)}`;
+    const r = applyEditMatch({ content, filePath: "big.ts", oldString: "const target = 1;", newString: "const target = 2;", replaceAll: false });
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(r.updated).toBe(legacy(content, "const target = 1;", "const target = 2;").body);
+      expect(r.updated.length).toBe(content.length + 0);
+    }
+  });
+});
+
+describe("空串退化命中（纯空白 old_string 命中空行）", () => {
+  // 文件里没有 4 个连续空格（exact 零命中），但有多个空行 → line_trimmed 把每个空行
+  // 都当候选，候选值全是 ""。旧实现在这里靠 split("") 的逐字符切分报出一个离谱的
+  // 歧义计数；计数改写成 indexOf 后若不特殊处理，indexOf("") 恒为 0 会死循环
+  const content = "a\n\n\nb\n";
+
+  test("可达性：findEditMatch 经 line_trimmed 返回空 actualString", () => {
+    const m = findEditMatch({ content, search: "    ", replaceAll: false });
+    expect(m.status).toBe("matched");
+    if (m.status === "matched") expect(m.actualString).toBe("");
+  });
+
+  test("applyEditMatch 不挂死：歧义文案与旧的 split(\"\") 计数一致", () => {
+    const r = applyEditMatch({ content, filePath: "f", oldString: "    ", newString: "x", replaceAll: false });
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toBe(editAmbiguousMessage(content.split("").length - 1, "f", "    "));
+  });
+
+  test("制表符 old_string 同样不挂死：计数按旧的 split(\"\") 语义折算", () => {
+    const tabContent = "x\n\n\ny\n";
+    const r = applyEditMatch({ content: tabContent, filePath: "f", oldString: "\t", newString: "z", replaceAll: false });
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toBe(editAmbiguousMessage(tabContent.split("").length - 1, "f", "\t"));
+  });
+});

@@ -130,3 +130,28 @@ describe("applyBatchEdits 原子失败", () => {
     expect(withPreview).toContain('old: "const a = 1;"');
   });
 });
+
+describe("applyBatchEdits 命中计数", () => {
+  test("三处以上命中：失败文案报真实出现次数", () => {
+    const r = applyBatchEdits({ content: "x y x y x\n", filePath: "f", edits: [{ oldText: "x", newText: "z" }] });
+    expect(r.ok).toBe(false);
+    if (r.ok) return;
+    expect(r.error).toContain("Found 3 candidate blocks");
+  });
+
+  test("重叠型 oldText 的计数与 split 一致：非重叠只算 1 处即可唯一命中", () => {
+    const r = applyBatchEdits({ content: "aaa\n", filePath: "f", edits: [{ oldText: "aa", newText: "X" }] });
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(r.updated).toBe("Xa\n");
+  });
+});
+
+describe("applyBatchEdits 空串退化命中", () => {
+  test("纯空白 oldText 命中多个空行：不挂死，失败文案报旧的 split(\"\") 计数", () => {
+    const content = "a\n\n\nb\n";
+    const r = applyBatchEdits({ content, filePath: "f", edits: [{ oldText: "    ", newText: "x" }] });
+    expect(r.ok).toBe(false);
+    if (r.ok) return;
+    expect(r.error).toContain(`Found ${content.split("").length - 1} candidate blocks`);
+  });
+});

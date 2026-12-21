@@ -255,6 +255,36 @@ async function remoteRead(
   };
 }
 
+/**
+ * 远程写回命令（write/edit 共用）：常规文件走「同目录临时文件 + mv」原子替换，
+ * SSH 连接在写入途中断开时，远端目标要么是完整的旧内容、要么是完整的新内容，
+ * 不会停在半截；chmod 还原原文件权限（cat > 新建文件拿到的是 umask 默认值，
+ * 会丢可执行位）。以下情形退回原地 cat >（与改动前逐字同语义）：
+ * - 目标是符号链接：写到链接指向的文件；
+ * - 目标不是普通文件（目录、FIFO、socket、设备）：mv 会把它整个换成普通文件；
+ * - 目标有多个硬链接：mv 会让其它链接停在旧内容；
+ * - 临时文件建不出来（目录不可写但文件可写、文件名放不下 .tmp- 后缀）：重定向
+ *   由 shell 在启动 cat 之前完成，失败时 stdin 一个字节都没被读，可以安全重放。
+ *
+ * 临时文件写到一半失败（磁盘满等）则删掉临时文件并非零退出——stdin 已被消费，
+ * 不能重放，但目标分毫未动。
+ *
+ * POSIX 假设与既有 cat/wc/mkdir 命令一致；stat 的 GNU(-c)/BSD(-f) 两种写法兜底。
+ * 导出仅为单测：用本机 sh -c 实跑这条命令验证 shell 语义。
+ */
+export function remoteWriteCommand(abs: string): string {
+  const file = quotePosixShellArg(abs);
+  const mode = `$(stat -c %a ${file} 2>/dev/null || stat -f %Lp ${file} 2>/dev/null || true)`;
+  const links = `$(stat -c %h ${file} 2>/dev/null || stat -f %l ${file} 2>/dev/null || echo 1)`;
+  return (
+    `m=${mode}; n=${links}; ` +
+    `if [ -h ${file} ] || [ "$n" -gt 1 ] 2>/dev/null || { [ -e ${file} ] && [ ! -f ${file} ]; }; then ` +
+    `cat > ${file}; else ` +
+    `t=${file}.tmp-$$ && cat > "$t" && { [ -z "$m" ] || chmod "$m" "$t"; } && mv -f "$t" ${file} ` +
+    `|| { [ -e "$t" ] && { rm -f "$t"; exit 1; }; cat > ${file}; }; fi`
+  );
+}
+
 async function remoteWrite(
   target: RemoteTarget,
   cwd: string,
@@ -275,7 +305,7 @@ async function remoteWrite(
   });
   await remoteExec(
     target,
-    `cat ${append ? ">>" : ">"} ${quotePosixShellArg(abs)}`,
+    append ? `cat >> ${quotePosixShellArg(abs)}` : remoteWriteCommand(abs),
     { cwd, signal, stdin: content, timeoutMs: 60_000 },
   );
   return {
@@ -329,7 +359,7 @@ async function remoteEdit(
     const applied = applyEditMatch({ content, filePath: abs, oldString, newString, replaceAll });
     if (!applied.ok) throw new Error(applied.error);
     const { updated, count, strategy } = applied;
-    await remoteExec(target, `cat > ${quotePosixShellArg(abs)}`, {
+    await remoteExec(target, remoteWriteCommand(abs), {
       cwd,
       signal,
       stdin: updated,
@@ -341,7 +371,7 @@ async function remoteEdit(
   }
   const applied = applyBatchEdits({ content, filePath: abs, edits: members });
   if (!applied.ok) throw new Error(applied.error);
-  await remoteExec(target, `cat > ${quotePosixShellArg(abs)}`, {
+  await remoteExec(target, remoteWriteCommand(abs), {
     cwd,
     signal,
     stdin: applied.updated,

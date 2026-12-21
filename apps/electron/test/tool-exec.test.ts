@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, closeSync, constants, openSync, readSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { configureToolOutputDir, handleTool, setReadStateCapForTests } from "../main/tool-exec";
 
 const dirs: string[] = [];
@@ -419,5 +421,230 @@ describe("tool-exec edit 批量（edits[]）", () => {
     })) as { output: string };
     expect(result.output).toContain("Replaced 1 occurrence(s) in f.txt");
     expect(readFileSync(join(dir, "f.txt"), "utf8")).toBe("modern\n");
+  });
+});
+
+describe("tool-exec write/edit 原子写", () => {
+  // 与 local-host 侧测试同形的调用入口：name + cwd + params
+  const call = (name: string, dir: string, params: Record<string, unknown>) =>
+    handleTool(`${name}-${Math.random()}`, { name, cwd: dir, params }) as Promise<Record<string, unknown> & { output?: string }>;
+  const tmpLeftovers = (dir: string) => readdirSync(dir).filter((name) => name.includes(".tmp-"));
+  const mode = (path: string) => statSync(path).mode & 0o777;
+
+  test("edit 改一行：可执行位保留，目录无临时文件残留", async () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, "run.sh"), "#!/bin/sh\\necho v1\\n");
+    chmodSync(join(dir, "run.sh"), 0o755);
+    await call("read", dir, { file_path: "run.sh" });
+    await call("edit", dir, { file_path: "run.sh", old_string: "echo v1", new_string: "echo v2" });
+    expect(readFileSync(join(dir, "run.sh"), "utf8")).toBe("#!/bin/sh\\necho v2\\n");
+    expect(mode(join(dir, "run.sh"))).toBe(0o755);
+    expect(tmpLeftovers(dir)).toEqual([]);
+  });
+
+  test("write 覆盖已有文件保留权限；新文件正常落盘", async () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, "secret.txt"), "old");
+    chmodSync(join(dir, "secret.txt"), 0o600);
+    await call("read", dir, { file_path: "secret.txt" });
+    await call("write", dir, { file_path: "secret.txt", content: "new" });
+    expect(readFileSync(join(dir, "secret.txt"), "utf8")).toBe("new");
+    expect(mode(join(dir, "secret.txt"))).toBe(0o600);
+
+    await call("write", dir, { file_path: "fresh.txt", content: "fresh" });
+    expect(readFileSync(join(dir, "fresh.txt"), "utf8")).toBe("fresh");
+    expect(tmpLeftovers(dir)).toEqual([]);
+  });
+
+  test("目标是工作区内的符号链接：写到真实文件，链接保持为链接", async () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, "real.txt"), "alpha beta");
+    symlinkSync("real.txt", join(dir, "link.txt"));
+    await call("read", dir, { file_path: "link.txt" });
+    await call("edit", dir, { file_path: "link.txt", old_string: "beta", new_string: "gamma" });
+    expect(readFileSync(join(dir, "real.txt"), "utf8")).toBe("alpha gamma");
+    expect(lstatSync(join(dir, "link.txt")).isSymbolicLink()).toBe(true);
+    expect(tmpLeftovers(dir)).toEqual([]);
+  });
+
+  test("悬空符号链接指向工作区内：write 沿链接创建目标", async () => {
+    const dir = tempDir();
+    symlinkSync("created.txt", join(dir, "dangling.txt"));
+    await call("write", dir, { file_path: "dangling.txt", content: "via link" });
+    expect(readFileSync(join(dir, "created.txt"), "utf8")).toBe("via link");
+    expect(lstatSync(join(dir, "dangling.txt")).isSymbolicLink()).toBe(true);
+  });
+
+  test("多硬链接：原地写，所有链接同步更新（旧行为）", async () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, "a.txt"), "one");
+    linkSync(join(dir, "a.txt"), join(dir, "b.txt"));
+    await call("read", dir, { file_path: "a.txt" });
+    await call("edit", dir, { file_path: "a.txt", old_string: "one", new_string: "two" });
+    expect(readFileSync(join(dir, "b.txt"), "utf8")).toBe("two");
+    expect(tmpLeftovers(dir)).toEqual([]);
+  });
+
+  test("目标是目录：原地写报错，不产生临时文件", async () => {
+    const dir = tempDir();
+    mkdirSync(join(dir, "sub"));
+    let error = "";
+    try {
+      await call("write", dir, { file_path: "sub", content: "x" });
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e);
+    }
+    expect(error).toMatch(/failed to write/);
+    expect(statSync(join(dir, "sub")).isDirectory()).toBe(true);
+    expect(tmpLeftovers(dir)).toEqual([]);
+  });
+
+  test("目录不可写但文件可写：退回原地写，不因建不出临时文件而失败", async () => {
+    if (process.getuid?.() === 0) return; // root 不受目录权限约束
+    const dir = tempDir();
+    const file = join(dir, "ro.txt");
+    writeFileSync(file, "before");
+    chmodSync(dir, 0o500);
+    try {
+      await call("read", dir, { file_path: "ro.txt" });
+      const result = await call("edit", dir, { file_path: "ro.txt", old_string: "before", new_string: "after" });
+      expect(result.output).toContain("Replaced 1 occurrence");
+      expect(readFileSync(file, "utf8")).toBe("after");
+    } finally {
+      chmodSync(dir, 0o700);
+    }
+  });
+});
+
+describe("tool-exec 原子写回归：写到一半失败", () => {
+  const TOOL_EXEC_SRC = join(dirname(fileURLToPath(import.meta.url)), "..", "main", "tool-exec.ts");
+
+  test("写到一半失败（进程文件大小上限）：目标文件保持完整旧内容", async () => {
+    if (process.platform === "win32") return; // ulimit -f 是 POSIX 机制
+    const dir = tempDir();
+    const file = join(dir, "big.ts");
+    // 约 16MB：远超下面给子进程设的写入上限（ulimit -f 2048）
+    const content = "// padding line to push the file past the write limit\n".repeat(300_000) + "export const target = 1;\n";
+    writeFileSync(file, content);
+    // 子进程走真实 handleTool（read → edit）。直接覆盖写在这里会先把原文件截空再写到超限，
+    // 目标只剩半截；原子写只损坏临时文件，目标分毫未动
+    const child = join(dir, "child.ts");
+    writeFileSync(
+      child,
+      [
+        `const { handleTool } = await import(${JSON.stringify(TOOL_EXEC_SRC)});`,
+        `const cwd = ${JSON.stringify(dir)};`,
+        `await handleTool("r", { name: "read", cwd, params: { file_path: "big.ts" } });`,
+        `await handleTool("e", { name: "edit", cwd, params: { file_path: "big.ts", old_string: "export const target = 1;", new_string: "export const target = 2;" } });`,
+      ].join("\n"),
+    );
+    const res = spawnSync("/bin/sh", ["-c", 'ulimit -f 2048; exec "$1" "$2"', "sh", process.execPath, child], {
+      env: { ...process.env, KOVA_DATA_DIR: dir },
+    });
+    expect(String(res.stderr)).toContain("failed to write big.ts"); // 子进程确实跑到了写入并超限失败
+    expect(res.status).not.toBe(0);
+    expect(readFileSync(file, "utf8")).toBe(content); // 原文件分毫未动
+    expect(readdirSync(dir).filter((name) => name.includes(".tmp-"))).toEqual([]); // 失败路径清理临时文件
+  });
+});
+
+describe("tool-exec 非普通文件 / 超长文件名：退回原地写", () => {
+  const tmpLeftovers = (dir: string) => readdirSync(dir).filter((name) => name.includes(".tmp-"));
+
+  // 与 local-host 侧测试同形的调用入口：name + cwd + params
+  const call = (name: string, dir: string, params: Record<string, unknown>) =>
+    handleTool(`${name}-${Math.random()}`, { name, cwd: dir, params }) as Promise<Record<string, unknown> & { output?: string }>;
+  test("目标是 FIFO：原地写入管道，不把 FIFO 换成普通文件", async () => {
+    const dir = tempDir();
+    const fifo = join(dir, "pipe");
+    try {
+      execFileSync("mkfifo", [fifo]);
+    } catch {
+      return; // 无 mkfifo（非 POSIX 环境）
+    }
+    // 先开一个读端（O_RDWR|O_NONBLOCK 不会阻塞）：否则写端 open 会一直等到有读端
+    const reader = openSync(fifo, constants.O_RDWR | constants.O_NONBLOCK);
+    try {
+      await call("write", dir, { file_path: "pipe", content: "payload" });
+      const buffer = Buffer.alloc(16);
+      const read = readSync(reader, buffer, 0, 16, null);
+      expect(buffer.subarray(0, read).toString()).toBe("payload"); // 数据真的进了管道
+      expect(lstatSync(fifo).isFIFO()).toBe(true); // FIFO 还是 FIFO
+      expect(tmpLeftovers(dir)).toEqual([]);
+    } finally {
+      closeSync(reader);
+    }
+  });
+
+  test("目标是设备文件（/dev/null）：原地写，不建临时文件", async () => {
+    if (process.platform === "win32") return;
+    const dir = tempDir();
+    const result = await call("write", dir, { file_path: "/dev/null", content: "void" });
+    expect(result.output).toContain("Wrote 4 bytes");
+  });
+
+  test("文件名接近长度上限：放不下 .tmp- 后缀时退回原地写", async () => {
+    if (process.platform === "win32") return;
+    const dir = tempDir();
+    const name = `${"x".repeat(251)}.txt`; // 255 字节
+    try {
+      writeFileSync(join(dir, name), ""); // 先确认本机文件系统接受这个长度，否则跳过
+      rmSync(join(dir, name));
+    } catch {
+      return;
+    }
+    const result = await call("write", dir, { file_path: name, content: "long name" });
+    expect(result.output).toContain("Wrote 9 bytes");
+    expect(readFileSync(join(dir, name), "utf8")).toBe("long name");
+    expect(tmpLeftovers(dir)).toEqual([]);
+  });
+});
+
+describe("tool-exec 悬空符号链接越界守卫", () => {
+    // 与 local-host 侧测试同形的调用入口：name + cwd + params
+  const call = (name: string, dir: string, params: Record<string, unknown>) =>
+    handleTool(`${name}-${Math.random()}`, { name, cwd: dir, params }) as Promise<Record<string, unknown> & { output?: string }>;
+  /** 返回拒绝文案；空串表示放行 */
+  const refusal = async (dir: string, params: Record<string, unknown>) => {
+    try {
+      await call("write", dir, params);
+      return "";
+    } catch (e) {
+      return e instanceof Error ? e.message : String(e);
+    }
+  };
+
+  test("悬空符号链接指向工作区外：write 被拒绝，区外不被创建", async () => {
+    const dir = tempDir();
+    const outside = mkdtempSync(join(tmpdir(), "kova-dangling-out-"));
+    try {
+      // 目标是区外的绝对路径
+      symlinkSync(join(outside, "escaped.txt"), join(dir, "dangling.txt"));
+      expect(await refusal(dir, { file_path: "dangling.txt", content: "x" })).toMatch(/refused/);
+      // 相对路径 ../ 逃出工作区
+      symlinkSync(join("..", basename(outside), "rel.txt"), join(dir, "rel.txt"));
+      expect(await refusal(dir, { file_path: "rel.txt", content: "x" })).toMatch(/refused/);
+      // 悬空链接出现在路径中间：mkdir -p 会沿链接把目录建到区外
+      symlinkSync(join(outside, "newdir"), join(dir, "dirlink"));
+      expect(await refusal(dir, { file_path: join("dirlink", "deep", "file.txt"), content: "x" })).toMatch(/refused/);
+      // append 模式同样拒绝
+      expect(await refusal(dir, { file_path: "dangling.txt", content: "x", mode: "append" })).toMatch(/refused/);
+      // 自指链接（环路）：拒绝，而不是死循环
+      symlinkSync("loop.txt", join(dir, "loop.txt"));
+      expect(await refusal(dir, { file_path: "loop.txt", content: "x" })).toMatch(/refused/);
+
+      expect(readdirSync(outside)).toEqual([]); // 区外什么都没被创建
+      expect(lstatSync(join(dir, "dangling.txt")).isSymbolicLink()).toBe(true); // 链接本身原样
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  test("悬空符号链接指向工作区内：照常沿链接创建目标", async () => {
+    const dir = tempDir();
+    mkdirSync(join(dir, "nested"));
+    symlinkSync(join("nested", "created.txt"), join(dir, "ok.txt"));
+    expect(await refusal(dir, { file_path: "ok.txt", content: "via link" })).toBe("");
+    expect(readFileSync(join(dir, "nested", "created.txt"), "utf8")).toBe("via link");
   });
 });
