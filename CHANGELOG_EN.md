@@ -54,6 +54,9 @@ Release process: [docs/versioning.md](docs/versioning.md).
 - Trace panel now shows the open turn and tool spans while a turn is still
   running instead of waiting for the turn to finish, and its empty state
   distinguishes load failures, an in-flight run, and no runs yet
+- Fixed dragging in-page icons such as subagent/team avatars wrongly triggering
+  the full-window file upload overlay (in-page drags are distinguished from
+  external file drops, and avatars no longer start native drags)
 
 ## [1.3.8] - 2026-12-19
 
