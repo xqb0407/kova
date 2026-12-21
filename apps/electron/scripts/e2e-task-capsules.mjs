@@ -472,8 +472,10 @@ async function run() {
     await capsules.getByRole("button", { name: "已结束" }).first().click();
     const bgPop = page.locator('[data-slot="popover-content"]');
     await bgPop.getByText("后台任务", { exact: true }).first().waitFor({ timeout: 6_000 });
-    // 打开胶囊即默认展开二级（子智能体在最左/唯一分组）→ 右侧二级面板直接可见
-    await bgPop.getByRole("button", { name: /子智能体/ }).first().waitFor({ timeout: 6_000 });
+    // 默认只显示一级分组；点击分组后右侧二级面板才展开
+    const subGroup = bgPop.getByRole("button", { name: /子智能体/ }).first();
+    await subGroup.waitFor({ timeout: 6_000 });
+    await subGroup.click();
     const subPop = page.locator(
       '[data-slot="popover-content"][data-capsule-sub="subagents"]',
     );
@@ -525,6 +527,7 @@ async function run() {
     await capsules2.getByRole("button", { name: "已结束" }).first().click();
     const bgPop2 = page2.locator('[data-slot="popover-content"]');
     await bgPop2.getByText("后台任务", { exact: true }).first().waitFor({ timeout: 6_000 });
+    await bgPop2.getByRole("button", { name: /子智能体/ }).first().click();
     const subPop2 = page2.locator(
       '[data-slot="popover-content"][data-capsule-sub="subagents"]',
     );

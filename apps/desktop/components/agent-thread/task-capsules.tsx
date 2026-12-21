@@ -607,16 +607,9 @@ const BackgroundPopoverBody: FC<{
   const subRuns = useSubagentSessionRuns(threadId);
   const toolCallIds = useMemo(() => history.map((row) => row.toolCallId), [history]);
   const runsByToolCall = useSubagentRunsByToolCalls(toolCallIds);
-  // 一级菜单内同一时刻只开一个二级面板（向右 flyout）。打开胶囊时默认就把
-  // 二级摊开——有运行项优先它，否则第一个有数据的分组；否则一级只孤零零
-  // 一条分组行，看起来像「后台任务没显示」
-  const [subOpen, setSubOpen] = useState<"subagents" | "commands" | null>(() => {
-    if (state.subRunning > 0) return "subagents";
-    if (state.cmdRunning > 0) return "commands";
-    if (history.length > 0) return "subagents";
-    if (tasks.length > 0) return "commands";
-    return null;
-  });
+  // 一级菜单内同一时刻只开一个二级面板（向右 flyout）。默认只显示一级分组行，
+  // 点击分组后才展开二级；避免打开胶囊就突然弹出二级面板。
+  const [subOpen, setSubOpen] = useState<"subagents" | "commands" | null>(null);
 
   // 合并行：历史委派按消息顺序，live 补状态/去掉已被历史覆盖的条目
   const subagentRows = useMemo(() => {

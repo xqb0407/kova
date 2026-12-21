@@ -29,7 +29,9 @@ export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
           "编辑/写入已有文件恢复 read-state 校验：需先通过 `read` 或保守识别的单文件 Bash 读命令（`cat`/`head`/`tail`/`sed -n`/`grep`，成功后自动回填）了解文件，文件变更后要求重读；截断读/局部读不会误作为完整已读",
           "修复编辑/写入后重读同一文件误报 Wasted call：仅完整且未截断的 `read` 记录参与去重，局部读/截断读与写入后的重读正常返回正文",
           "链路追踪在轮次进行中即可看到开放轮与工具 span，无需等本轮结束；面板空态区分读取失败、运行中与真正无轨迹",
-          "修复拖动子智能体/团队头像等页面内图标时误触发整窗文件上传遮罩（区分页面内拖拽与外部文件拖入，头像自身也不再发起原生拖拽）"
+          "修复拖动子智能体/团队头像等页面内图标时误触发整窗文件上传遮罩（区分页面内拖拽与外部文件拖入，头像自身也不再发起原生拖拽）",
+          "输入框上方「后台」胶囊默认只显示一级分组，点击分组后再展开二级面板",
+          "检查点卡逐文件「打开」改为分段按钮：主按钮直接在右侧面板打开文件，下箭头独立弹出菜单（打开方式 / 复制相对路径）"
         ]
       }
     ]
@@ -984,7 +986,9 @@ export const CHANGELOG_ENTRIES_EN: readonly ChangelogEntry[] = [
           "Editing/writing an existing file requires a current read state again: inspect it via `read` or a conservatively recognized single-file Bash read (`cat`/`head`/`tail`/`sed -n`/`grep`, auto-backfilled on success); if the file changed since, read it again; truncated or partial reads do not count as a complete read",
           "Fixed re-reading the same file after edit/write wrongly returning a Wasted call: only complete, untruncated `read` views are deduplicated; partial or truncated reads and reads after writes return content normally",
           "Trace panel now shows the open turn and tool spans while a turn is still running instead of waiting for the turn to finish, and its empty state distinguishes load failures, an in-flight run, and no runs yet",
-          "Fixed dragging in-page icons such as subagent/team avatars wrongly triggering the full-window file upload overlay (in-page drags are distinguished from external file drops, and avatars no longer start native drags)"
+          "Fixed dragging in-page icons such as subagent/team avatars wrongly triggering the full-window file upload overlay (in-page drags are distinguished from external file drops, and avatars no longer start native drags)",
+          "The background capsule above the composer now shows only the first-level groups by default; clicking a group opens its secondary panel",
+          "Checkpoint card per-file Open is now a split button: the main button opens the file in the right panel while the chevron opens the menu (Open with / Copy relative path)"
         ]
       }
     ]
