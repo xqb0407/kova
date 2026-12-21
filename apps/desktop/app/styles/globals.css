@@ -388,6 +388,15 @@
      白卡上像一层"哈气"；聚焦只提一档，不抢正文视线 */
   --composer-hairline: oklch(0 0 0 / 0.06);
   --composer-hairline-focus: oklch(0 0 0 / 0.1);
+  /* 表单域底色（Input/Textarea/SelectTrigger/InputGroup 的 bg-muted/60 消费）：
+     --muted 混自 --background，浅色下在带色 surface 弹窗上几乎不可见；这里以
+     --popover 为底叠一档前景。运行时由 palette.ts 同名令牌覆盖，此处仅兜底。 */
+  --field: color-mix(in srgb, var(--foreground) 12%, var(--popover));
+  /* 壁纸未覆盖区域的回落面板色：比 --surface 略沉一档，避免浅色主题下退成
+     纯白（窗口材质开启时半透明叠在浅色材质上也依然是带主题调的面板）。
+     --surface-soft 用于主内容卡，--surface-strong 用于壳层/侧栏/内容底板。 */
+  --surface-strong: color-mix(in oklab, var(--surface, var(--muted)) 94%, var(--foreground));
+  --surface-soft: color-mix(in oklab, var(--surface-strong) 70%, var(--background));
   --card: oklch(1 0 0);
   --card-foreground: oklch(0.145 0 0);
   --popover: oklch(1 0 0);
@@ -587,6 +596,22 @@
 
 /* 强调色不再通过 data-accent 属性切换：主题变量表（lib/theme/palette.ts）
    统一以 --primary/--ring 内联写入，这里的属性选择器不再需要。 */
+
+/* 表单域：控件自带的 bg-muted/60 把 --muted 当填充底；但 --muted 同时承担
+   hover/选中/卡片等大面底色，且浅色下混自背景色、在带色 surface 弹窗上会
+   和底色糊成一片。只在表单控件作用域内把 --muted 指向主题派生的 --field
+   （--popover 叠一档前景），聚焦/禁用的 --background/--input 等类照常生效。
+   后一行覆盖没走 ui/Input 的自建控件（同样写死 bg-muted/60 的 input/button）。 */
+[data-slot="input"],
+[data-slot="textarea"],
+[data-slot="select-trigger"],
+[data-slot="input-group"],
+input.bg-muted\/60,
+textarea.bg-muted\/60,
+button.bg-muted\/60,
+[role="combobox"].bg-muted\/60 {
+  --muted: var(--field);
+}
 
 /* 对话区宽度由 ui-prefs 直接内联 --chat-width（rem 固定上限，100% = 平铺）；
    thread.tsx 的 var(--chat-width, 60rem) 是首帧缓存缺失时的兜底，
@@ -858,15 +883,19 @@ html.dark[data-window-effect] {
   --selected: rgb(255 255 255 / 0.12);
 }
 
-/* 窗口壁纸（外观设置-壁纸）：铺在会话卡片与左侧栏两块窗格上，设置页不受影响。
-   图片用 background-attachment:fixed 挂到视口——两块窗格取同一套屏幕坐标，
+/* 窗口壁纸（外观设置-壁纸）：铺设区域由 html[data-wallpaper-targets] 控制
+   （空格分隔：chat=会话页 / sidebar=左侧栏+Windows 标题栏 / pages=其他页面）。
+   图片用 background-attachment:fixed 挂到视口——相邻窗格取同一套屏幕坐标，
    隔缝处图案连续，而不是各自按窗格比例裁一遍。窗格本身 overflow-hidden，
    伪元素自然被裁成圆角/直角；isolation 让 z-index:-1 的图片层落在窗格底色
    之上、内容之下。变量由 ui-prefs 内联在 html 上，这里只消费。 */
 [data-wallpaper-surface] {
   isolation: isolate;
 }
-html[data-wallpaper] [data-wallpaper-surface]::before {
+html[data-wallpaper][data-wallpaper-targets~="chat"] [data-wallpaper-surface="chat"]::before,
+html[data-wallpaper][data-wallpaper-targets~="pages"] [data-wallpaper-surface="pages"]::before,
+html[data-wallpaper][data-wallpaper-targets~="sidebar"] [data-wallpaper-surface="rail"]::before,
+html[data-wallpaper][data-wallpaper-targets~="sidebar"] [data-wallpaper-surface="chrome"]::before {
   content: "";
   position: absolute;
   inset: calc(-1 * var(--wallpaper-blur, 0px) - 2px);
@@ -883,7 +912,10 @@ html[data-wallpaper] [data-wallpaper-surface]::before {
 /* 染色层必须叠在图片之上：负 z-index 的 ::before 绘制在窗格自身背景之上，
    所以窗格底色压不住壁纸；这里用「遮罩 + 主题底色」二次合成，保证正文可读。
    --wallpaper-veil 由强度滑杆反比给出（强度越高越薄），base 值兜底 68%。 */
-html[data-wallpaper] [data-wallpaper-surface]::after {
+html[data-wallpaper][data-wallpaper-targets~="chat"] [data-wallpaper-surface="chat"]::after,
+html[data-wallpaper][data-wallpaper-targets~="pages"] [data-wallpaper-surface="pages"]::after,
+html[data-wallpaper][data-wallpaper-targets~="sidebar"] [data-wallpaper-surface="rail"]::after,
+html[data-wallpaper][data-wallpaper-targets~="sidebar"] [data-wallpaper-surface="chrome"]::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -899,7 +931,7 @@ html[data-wallpaper] [data-wallpaper-surface]::after {
 /* 壁纸铺满后侧栏与会话区只剩内容上的区别，补一条和 Header 同档的淡竖线。
    画在 veil 的 border 上：位于壁纸层之上、内容之下，不会被底图盖掉，也不会
    像卡片自身描边那样在白底上被稀释成一道白缝。 */
-html[data-wallpaper] [data-wallpaper-surface="rail"]::after {
+html[data-wallpaper][data-wallpaper-targets~="sidebar"] [data-wallpaper-surface="rail"]::after {
   border-right: 1px solid var(--border);
 }
 /* 未开壁纸时整窗底层不渲染（仍然挂着节点，用 display 去掉，避免当空
@@ -911,8 +943,8 @@ html[data-wallpaper] [data-wallpaper-surface="rail"]::after {
    原先每个窗格各自 background-attachment: fixed，标题栏贴着视口顶缘——
    固定背景在视口外没有图案，模糊结果把整条标题栏洗成窗底灰，与下方内容
    对不上。整窗底层把画布外扩到窗口之外，顶缘不再缺图；侧栏/内容/标题栏
-   也因此共用同一张连续底图。 */
-html[data-wallpaper] [data-win-wallpaper] > [data-wallpaper-underlay] {
+   也因此共用同一张连续底图。未选中的区域靠各自的实色底盖住这层底图。 */
+html[data-wallpaper]:not([data-wallpaper-partial]) [data-win-wallpaper] > [data-wallpaper-underlay] {
   display: block;
   position: absolute;
   inset: calc(-1 * var(--wallpaper-blur, 0px) - 2px);
@@ -926,54 +958,188 @@ html[data-wallpaper] [data-win-wallpaper] > [data-wallpaper-underlay] {
   pointer-events: none;
 }
 /* 图片由整窗底层提供：关掉各窗格自己的图片层，避免二次绘制与错位；
-   ::after 染色层照旧，各窗格的明暗层次不变 */
-html[data-wallpaper] [data-win-wallpaper] [data-wallpaper-surface]::before {
+   ::after 染色层照旧，各窗格的明暗层次不变。只铺部分区域（partial）时不走
+   整窗底层：整窗底层会把壁纸漏到未选中的半透明窗格后面，改由各窗格自己的
+   fixed 底图绘制。 */
+html[data-wallpaper]:not([data-wallpaper-partial]) [data-win-wallpaper] [data-wallpaper-surface]::before {
   content: none;
 }
 /* 侧栏/标题栏的 bg-muted/55 不能再叠在整窗底图上：图片原先画在窗格自己的
    背景之上，这层灰底是看不见的；改成整窗底层后它会把侧栏和标题栏压得比
    会话区更灰，接缝两侧对不上。底色让位给 ::after 染色层，窗格之间保持
-   同一张连续壁纸。 */
-html[data-wallpaper] [data-win-wallpaper] [data-wallpaper-surface="rail"],
-html[data-wallpaper] [data-win-wallpaper] [data-wallpaper-surface="chrome"] {
+   同一张连续壁纸。只在侧栏区域选中壁纸时才让位，否则实色底负责盖住底层。 */
+html[data-wallpaper][data-wallpaper-targets~="sidebar"] [data-win-wallpaper] [data-wallpaper-surface="rail"],
+html[data-wallpaper][data-wallpaper-targets~="sidebar"] [data-win-wallpaper] [data-wallpaper-surface="chrome"] {
   background-color: transparent;
 }
 /* 侧栏 ::after 的 1px 分界线正好压在整窗壁纸的接缝上，会被看成一条
-   "缝"。壁纸模式下两侧已是同一张连续底图 + 同一层染色，这条线没有
-   信息量，去掉后侧栏与内容完全连成一片。 */
-html[data-wallpaper] [data-win-wallpaper] [data-wallpaper-surface="rail"]::after {
+   "缝"。只有侧栏与当前内容区都铺了同一张壁纸时才去掉；否则保留分界。 */
+html[data-wallpaper][data-wallpaper-targets~="sidebar"][data-wallpaper-targets~="chat"]
+  [data-win-wallpaper][data-wallpaper-view="chat"]
+  [data-wallpaper-surface="rail"]::after,
+html[data-wallpaper][data-wallpaper-targets~="sidebar"][data-wallpaper-targets~="pages"]
+  [data-win-wallpaper][data-wallpaper-view="pages"]
+  [data-wallpaper-surface="rail"]::after {
   border-right-width: 0;
 }
 /* 壁纸透出来以后，侧栏里的灰字（会话时间、项目/任务分区头、菜单项等
    text-muted-foreground）会和底图的中间调糊在一起。这里把它们统一抬到
    72% 前景色：层级还在（仍弱于标题），但不再"隐身"；hover 时照旧走
    hover:text-foreground 的完整前景色。 */
-html[data-wallpaper] [data-wallpaper-surface="rail"]
+html[data-wallpaper][data-wallpaper-targets~="sidebar"] [data-wallpaper-surface="rail"]
   .text-muted-foreground:not(:hover) {
   color: color-mix(in oklab, var(--foreground) 72%, transparent);
 }
 /* 内容列的染色层接管会话卡那层：圆角缺口（内容卡矩形角与圆弧之间）在
    会话卡外面，原来不归任何染色层管，会露出没染色的原图，看起来像卡片
    外圈有一道缝隙。把内容列标成壁纸表面后，缺口与卡片内部共用同一层
-   染色；会话卡自己的那层 ::after 关掉，避免叠成两层。 */
+   染色；会话卡自己的底图与染色层关掉，避免同一张图叠两遍。 */
+html[data-wallpaper] [data-win-wallpaper] [data-chat-card]::before,
 html[data-wallpaper] [data-win-wallpaper] [data-chat-card]::after {
   content: none;
 }
 /* 内容底卡、会话卡与圆角缺口衬底改为透明，让整窗底层透出来；
-   可读性仍由会话卡/侧栏的 ::after 染色层负责 */
-html[data-wallpaper] [data-win-wallpaper] [data-content-solid],
-html[data-wallpaper] [data-win-wallpaper] [data-chat-card],
-html[data-wallpaper] [data-win-wallpaper] [data-content-main],
-html[data-wallpaper] [data-win-wallpaper] [data-content-backdrop] {
+   可读性仍由会话卡/侧栏的 ::after 染色层负责。只在当前激活的
+   页面区域（会话 / 其他页面）选中壁纸时透明，否则保持实色挡住底层。 */
+html[data-wallpaper][data-wallpaper-targets~="chat"]
+  [data-win-wallpaper][data-wallpaper-view="chat"]
+  [data-content-solid],
+html[data-wallpaper][data-wallpaper-targets~="chat"]
+  [data-win-wallpaper][data-wallpaper-view="chat"]
+  [data-chat-card],
+html[data-wallpaper][data-wallpaper-targets~="chat"]
+  [data-win-wallpaper][data-wallpaper-view="chat"]
+  [data-content-main],
+html[data-wallpaper][data-wallpaper-targets~="chat"]
+  [data-win-wallpaper][data-wallpaper-view="chat"]
+  [data-content-backdrop],
+html[data-wallpaper][data-wallpaper-targets~="pages"]
+  [data-win-wallpaper][data-wallpaper-view="pages"]
+  [data-content-solid],
+html[data-wallpaper][data-wallpaper-targets~="pages"]
+  [data-win-wallpaper][data-wallpaper-view="pages"]
+  [data-chat-card],
+html[data-wallpaper][data-wallpaper-targets~="pages"]
+  [data-win-wallpaper][data-wallpaper-view="pages"]
+  [data-content-main],
+html[data-wallpaper][data-wallpaper-targets~="pages"]
+  [data-win-wallpaper][data-wallpaper-view="pages"]
+  [data-content-backdrop] {
   background-color: transparent;
 }
 /* 壁纸模式下侧栏与会话窗格是同一张底图：卡片左缘的描边与左圆角会在接缝处
    切出一道 1px 亮线和两个白角。内缘统一成直角并与侧栏齐平（外缘保留卡片
-   原有圆角），两块窗格才连成一整块壁纸。 */
-html[data-wallpaper] [data-chat-card] {
+   原有圆角），两块窗格才连成一整块壁纸。仅侧栏与当前内容区都铺壁纸时生效。 */
+html[data-wallpaper][data-wallpaper-targets~="sidebar"][data-wallpaper-targets~="chat"]
+  [data-wallpaper-view="chat"]
+  [data-chat-card],
+html[data-wallpaper][data-wallpaper-targets~="sidebar"][data-wallpaper-targets~="pages"]
+  [data-wallpaper-view="pages"]
+  [data-chat-card] {
   border-left-width: 0;
   border-top-left-radius: 0;
   border-bottom-left-radius: 0;
+}
+/* 未勾选的区域不能只靠撤掉壁纸层：窗口材质开启时这些底板本身是半透明的，
+   壁纸一层撤掉就只剩近白的 surface/background（或透出浅色材质），侧栏和
+   其他页面看起来像一片纯白。这里在壁纸启用但区域未选中时，明确回落到带
+   主题调的实色表面（不透明模式下）。 */
+html[data-wallpaper]:not([data-wallpaper-targets~="sidebar"]) [data-wallpaper-surface="rail"],
+html[data-wallpaper]:not([data-wallpaper-targets~="sidebar"]) [data-wallpaper-surface="chrome"] {
+  background-color: var(--surface-strong);
+}
+html[data-wallpaper]:not([data-wallpaper-targets~="chat"])
+  [data-wallpaper-view="chat"]
+  [data-content-solid],
+html[data-wallpaper]:not([data-wallpaper-targets~="chat"])
+  [data-wallpaper-view="chat"]
+  [data-chat-card],
+html[data-wallpaper]:not([data-wallpaper-targets~="pages"])
+  [data-wallpaper-view="pages"]
+  [data-content-solid],
+html[data-wallpaper]:not([data-wallpaper-targets~="pages"])
+  [data-wallpaper-view="pages"]
+  [data-chat-card] {
+  background-color: var(--surface-soft);
+}
+html[data-wallpaper]:not([data-wallpaper-targets~="chat"])
+  [data-wallpaper-view="chat"]
+  [data-content-main],
+html[data-wallpaper]:not([data-wallpaper-targets~="pages"])
+  [data-wallpaper-view="pages"]
+  [data-content-main],
+html[data-wallpaper]:not([data-wallpaper-targets~="chat"])
+  [data-win-wallpaper][data-wallpaper-view="chat"]
+  [data-content-backdrop],
+html[data-wallpaper]:not([data-wallpaper-targets~="pages"])
+  [data-win-wallpaper][data-wallpaper-view="pages"]
+  [data-content-backdrop] {
+  background-color: var(--surface-strong);
+}
+/* 窗口材质开启时保留原来的半透明层级（尊重「窗口背景：高斯模糊」），
+   只把颜色换成带主题调的 surface-strong/soft，让模糊透出来且不发白。 */
+html[data-window-effect][data-wallpaper]:not([data-wallpaper-targets~="sidebar"]) [data-wallpaper-surface="rail"],
+html[data-window-effect][data-wallpaper]:not([data-wallpaper-targets~="sidebar"]) [data-wallpaper-surface="chrome"] {
+  background-color: color-mix(in oklab, var(--surface-strong) 72%, transparent);
+}
+html[data-window-effect][data-wallpaper]:not([data-wallpaper-targets~="chat"])
+  [data-wallpaper-view="chat"]
+  [data-content-solid],
+html[data-window-effect][data-wallpaper]:not([data-wallpaper-targets~="pages"])
+  [data-wallpaper-view="pages"]
+  [data-content-solid] {
+  background-color: transparent;
+}
+html[data-window-effect][data-wallpaper]:not([data-wallpaper-targets~="chat"])
+  [data-wallpaper-view="chat"]
+  [data-chat-card],
+html[data-window-effect][data-wallpaper]:not([data-wallpaper-targets~="pages"])
+  [data-wallpaper-view="pages"]
+  [data-chat-card] {
+  background-color: color-mix(in oklab, var(--surface-soft) 72%, transparent);
+}
+html[data-window-effect][data-wallpaper]:not([data-wallpaper-targets~="chat"])
+  [data-wallpaper-view="chat"]
+  [data-content-main],
+html[data-window-effect][data-wallpaper]:not([data-wallpaper-targets~="pages"])
+  [data-wallpaper-view="pages"]
+  [data-content-main] {
+  background-color: color-mix(in oklab, var(--surface-strong) 55%, transparent);
+}
+html[data-window-effect][data-wallpaper]:not([data-wallpaper-targets~="chat"])
+  [data-wallpaper-view="chat"]
+  [data-content-backdrop],
+html[data-window-effect][data-wallpaper]:not([data-wallpaper-targets~="pages"])
+  [data-wallpaper-view="pages"]
+  [data-content-backdrop] {
+  background-color: color-mix(in oklab, var(--surface-strong) 72%, transparent);
+}
+/* 暗色材质档位沿用原本的不透明度（92% / 88%），只换主题色调。 */
+html.dark[data-window-effect][data-wallpaper]:not([data-wallpaper-targets~="sidebar"])
+  [data-wallpaper-surface="rail"],
+html.dark[data-window-effect][data-wallpaper]:not([data-wallpaper-targets~="sidebar"])
+  [data-wallpaper-surface="chrome"],
+html.dark[data-window-effect][data-wallpaper]:not([data-wallpaper-targets~="chat"])
+  [data-wallpaper-view="chat"]
+  [data-content-main],
+html.dark[data-window-effect][data-wallpaper]:not([data-wallpaper-targets~="pages"])
+  [data-wallpaper-view="pages"]
+  [data-content-main],
+html.dark[data-window-effect][data-wallpaper]:not([data-wallpaper-targets~="chat"])
+  [data-wallpaper-view="chat"]
+  [data-content-backdrop],
+html.dark[data-window-effect][data-wallpaper]:not([data-wallpaper-targets~="pages"])
+  [data-wallpaper-view="pages"]
+  [data-content-backdrop] {
+  background-color: color-mix(in oklab, var(--surface-strong) 92%, transparent);
+}
+html.dark[data-window-effect][data-wallpaper]:not([data-wallpaper-targets~="chat"])
+  [data-wallpaper-view="chat"]
+  [data-chat-card],
+html.dark[data-window-effect][data-wallpaper]:not([data-wallpaper-targets~="pages"])
+  [data-wallpaper-view="pages"]
+  [data-chat-card] {
+  background-color: color-mix(in oklab, var(--surface-soft) 88%, transparent);
 }
   html.transitioning *, html.transitioning *::before, html.transitioning *::after {
     transition: border-radius 180ms ease-in-out, background-color 180ms ease-in-out, color 180ms ease-in-out, border-color 180ms ease-in-out, fill 180ms ease-in-out, stroke 180ms ease-in-out !important;}

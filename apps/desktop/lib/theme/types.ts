@@ -76,6 +76,10 @@ export type ThemeColors = {
 
 export type WallpaperMode = "both" | "light" | "dark";
 
+/** 壁纸铺设区域：chat=会话页主区 / sidebar=左侧栏（Windows 含标题栏） / pages=收件箱、自动化、资料库等其他页面 */
+export const WALLPAPER_TARGETS = ["chat", "sidebar", "pages"] as const;
+export type WallpaperTarget = (typeof WALLPAPER_TARGETS)[number];
+
 export type WallpaperConfig = {
   enabled: boolean;
   /** 壁纸图透明度 0–100 */
@@ -86,6 +90,8 @@ export type WallpaperConfig = {
   dim: number;
   /** 只在某个明暗模式下显示 */
   mode: WallpaperMode;
+  /** 铺设区域；至少保留一个，空/缺失按全部区域处理 */
+  targets: WallpaperTarget[];
 };
 
 export type ThemePreset = {

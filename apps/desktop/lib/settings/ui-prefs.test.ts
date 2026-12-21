@@ -97,8 +97,24 @@ describe("migratePrefs", () => {
       blur: 0,
       dim: 80,
       mode: "both",
+      targets: ["chat", "sidebar", "pages"],
     });
     expect(migratePrefs({ wallpaper: "yes" }).wallpaper).toBeNull();
+  });
+
+  test("壁纸铺设区域：过滤非法值、保序，空数组回退全部", () => {
+    const partial = migratePrefs({
+      wallpaper: { enabled: true, targets: ["pages", "bogus", "chat"] },
+    });
+    expect(partial.wallpaper?.targets).toEqual(["chat", "pages"]);
+    const empty = migratePrefs({
+      wallpaper: { enabled: true, targets: [] },
+    });
+    expect(empty.wallpaper?.targets).toEqual(["chat", "sidebar", "pages"]);
+    const notArray = migratePrefs({
+      wallpaper: { enabled: true, targets: "chat" },
+    });
+    expect(notArray.wallpaper?.targets).toEqual(["chat", "sidebar", "pages"]);
   });
 
   test("提示音/通知字段不受主题迁移影响", () => {
@@ -126,6 +142,7 @@ describe("resolveEffectiveWallpaper（测试环境无 localStorage，用户图�
       blur: 0,
       dim: 0,
       mode: "both",
+      targets: ["chat", "sidebar", "pages"],
     });
   });
 
@@ -156,6 +173,7 @@ describe("resolveEffectiveWallpaper（测试环境无 localStorage，用户图�
       blur: 0,
       dim: 30,
       mode: "dark",
+      targets: ["chat", "sidebar", "pages"],
     });
   });
 });

@@ -18,11 +18,13 @@ import {
   LEGACY_THEME_PRESET_ALIASES,
   THEME_PRESET_IDS,
 } from "./presets";
-import type {
-  AccentName,
-  PaletteOverride,
-  ThemePresetName,
-  WallpaperConfig,
+import {
+  WALLPAPER_TARGETS,
+  type AccentName,
+  type PaletteOverride,
+  type ThemePresetName,
+  type WallpaperConfig,
+  type WallpaperTarget,
 } from "./types";
 
 export const THEME_FILE_FORMAT = "kova-theme";
@@ -64,6 +66,17 @@ const wallpaperSchema = z.object({
   blur: z.number().min(0).max(40).default(0),
   dim: z.number().min(0).max(80).default(20),
   mode: z.enum(["both", "light", "dark"]).default("both"),
+  targets: z
+    .array(
+      z.enum(
+        [...WALLPAPER_TARGETS] as [
+          WallpaperTarget,
+          ...WallpaperTarget[],
+        ],
+      ),
+    )
+    .optional()
+    .default([...WALLPAPER_TARGETS]),
   image: dataImage.nullable().optional(),
 });
 
@@ -255,6 +268,9 @@ export function themeFileToPatch(file: ThemeFile): {
   if (file.wallpaper === null) {
     wallpaper = { type: "remove" };
   } else if (file.wallpaper) {
+    const picked = WALLPAPER_TARGETS.filter((target) =>
+      file.wallpaper!.targets.includes(target),
+    );
     wallpaper = {
       type: "replace",
       image: file.wallpaper.image ?? null,
@@ -264,6 +280,7 @@ export function themeFileToPatch(file: ThemeFile): {
         blur: file.wallpaper.blur,
         dim: file.wallpaper.dim,
         mode: file.wallpaper.mode,
+        targets: picked.length > 0 ? [...picked] : [...WALLPAPER_TARGETS],
       },
     };
   }

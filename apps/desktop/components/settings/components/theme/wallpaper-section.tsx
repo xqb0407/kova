@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type FC } from "react";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Segmented } from "@/components/custom-ui/segmented";
 import { SettingRow } from "@/components/custom-ui/setting-row";
 import { Switch } from "@/components/ui/switch";
@@ -13,7 +14,9 @@ import {
   useUiPrefs,
   type WallpaperConfig,
   type WallpaperMode,
+  type WallpaperTarget,
 } from "@/lib/settings/ui-prefs";
+import { WALLPAPER_TARGETS } from "@/lib/theme/types";
 import {
   clearWallpaperImages,
   dataUrlToBitmap,
@@ -41,12 +44,19 @@ const DEFAULT_WALLPAPER: WallpaperConfig = {
   blur: 0,
   dim: 20,
   mode: "both",
+  targets: [...WALLPAPER_TARGETS],
 };
 
 const MODE_OPTIONS: { value: WallpaperMode; labelKey: string }[] = [
   { value: "both", labelKey: "settings.appearance.modeBoth" },
   { value: "light", labelKey: "settings.appearance.modeLightOnly" },
   { value: "dark", labelKey: "settings.appearance.modeDarkOnly" },
+];
+
+const TARGET_OPTIONS: { value: WallpaperTarget; labelKey: string }[] = [
+  { value: "chat", labelKey: "settings.appearance.wallpaperTargetChat" },
+  { value: "sidebar", labelKey: "settings.appearance.wallpaperTargetSidebar" },
+  { value: "pages", labelKey: "settings.appearance.wallpaperTargetPages" },
 ];
 
 /** 预览块宽度；高度按窗口比例算，再夹在一个可用区间里 */
@@ -87,6 +97,19 @@ function WallpaperPreview({
   const previewBlur =
     config.blur * (PREVIEW_WIDTH / Math.max(1, viewportWidth));
   const veil = wallpaperVeil(config.opacity);
+  const targets =
+    config.targets?.length > 0 ? config.targets : WALLPAPER_TARGETS;
+  const sidebarOn = targets.includes("sidebar");
+  // 预览里主区画的是会话页；只选“其他页面”时主区同样会铺壁纸，按开启处理
+  const mainOn = targets.includes("chat") || targets.includes("pages");
+  const previewClip =
+    sidebarOn && mainOn
+      ? undefined
+      : sidebarOn
+        ? "inset(0 76% 0 0)"
+        : mainOn
+          ? "inset(0 0 0 24%)"
+          : "inset(100% 0 0 0)";
   const inactiveLabel = !image
     ? null
     : !config.enabled
@@ -105,13 +128,30 @@ function WallpaperPreview({
       )}
       style={{ width: PREVIEW_WIDTH, height }}
     >
-      {/* 壁纸关闭/低强度时透出的窗格底色：侧栏比会话卡略沉一档 */}
+      {/* 壁纸关闭/低强度时透出的窗格底色：侧栏和主区用主题回落色，与真实界面一致 */}
       <div className="absolute inset-0 flex">
-        <div className="bg-muted/55 w-[24%]" />
-        <div className="bg-background flex-1" />
+        <div
+          className="w-[24%]"
+          style={{
+            backgroundColor:
+              active && !sidebarOn
+                ? "var(--surface-strong)"
+                : "var(--surface)",
+          }}
+        />
+        <div
+          className="flex-1"
+          style={{
+            backgroundColor:
+              active && !mainOn ? "var(--surface-soft)" : "var(--background)",
+          }}
+        />
       </div>
       {active && image ? (
-        <>
+        <div
+          className="absolute inset-0"
+          style={previewClip ? { clipPath: previewClip } : undefined}
+        >
           <img
             src={image}
             alt=""
@@ -134,7 +174,7 @@ function WallpaperPreview({
             className="absolute inset-0"
             style={{ background: `rgb(0 0 0 / ${config.dim / 100})` }}
           />
-        </>
+        </div>
       ) : null}
       {image ? (
         <WallpaperPreviewMock />
@@ -205,6 +245,8 @@ export const WallpaperSection: FC = () => {
   const themeWallpaper = THEME_PRESETS[prefs.themePreset]?.wallpaper ?? null;
   const storedImage = useWallpaperImage();
   const config = prefs.wallpaper ?? themeWallpaper?.config ?? DEFAULT_WALLPAPER;
+  const targets =
+    config.targets?.length > 0 ? config.targets : [...WALLPAPER_TARGETS];
   // 服务端渲染时没有 localStorage；挂载后再显示图片，保证首帧 DOM 与服务端一致。
   // 否则壁纸缩略图会在水合时造成 img ↔ 占位图不一致，React 会整树重建。
   const [mounted, setMounted] = useState(false);
@@ -228,6 +270,17 @@ export const WallpaperSection: FC = () => {
 
   const patchWallpaper = (patch: Partial<WallpaperConfig>) => {
     patchUiPrefs({ wallpaper: { ...config, ...patch } });
+  };
+
+  /** 多选铺设区域：至少保留一个，避免出现“选了壁纸但哪都不显示” */
+  const toggleTarget = (value: WallpaperTarget, checked: boolean) => {
+    const next = WALLPAPER_TARGETS.filter((target) =>
+      checked
+        ? target === value || targets.includes(target)
+        : target !== value && targets.includes(target),
+    );
+    if (next.length === 0) return;
+    patchWallpaper({ targets: [...next] });
   };
 
   const setWallpaperPrefs = (next: WallpaperConfig) => {
@@ -274,7 +327,14 @@ export const WallpaperSection: FC = () => {
     // 主题自带壁纸时不能落回 null——那会让内置图立刻回来，要显式记一笔「已关闭」
     patchUiPrefs({
       wallpaper: themeWallpaper
-        ? { enabled: false, opacity: 100, blur: 0, dim: 0, mode: "both" }
+        ? {
+            enabled: false,
+            opacity: 100,
+            blur: 0,
+            dim: 0,
+            mode: "both",
+            targets: [...WALLPAPER_TARGETS],
+          }
         : null,
     });
     toast.success(t("settings.appearance.wallpaperRemoved"));
@@ -346,6 +406,36 @@ export const WallpaperSection: FC = () => {
                   patchWallpaper({ enabled: checked })
                 }
               />
+            </SettingRow>
+            <SettingRow
+              label={t("settings.appearance.wallpaperTargets")}
+              desc={t("settings.appearance.wallpaperTargetsDesc")}
+            >
+              <div
+                className="flex items-center gap-3"
+                role="group"
+                aria-label={t("settings.appearance.wallpaperTargets")}
+              >
+                {TARGET_OPTIONS.map((option) => {
+                  const checked = targets.includes(option.value);
+                  return (
+                    <label
+                      key={option.value}
+                      className="flex cursor-pointer items-center gap-1.5 text-ui leading-5 whitespace-nowrap"
+                    >
+                      <Checkbox
+                        checked={checked}
+                        disabled={checked && targets.length <= 1}
+                        onCheckedChange={(value) =>
+                          toggleTarget(option.value, value === true)
+                        }
+                        aria-label={t(option.labelKey)}
+                      />
+                      {t(option.labelKey)}
+                    </label>
+                  );
+                })}
+              </div>
             </SettingRow>
             <SettingRow label={t("settings.appearance.wallpaperBlur")} desc={t("settings.appearance.wallpaperBlurDesc")}>
               <SliderField
