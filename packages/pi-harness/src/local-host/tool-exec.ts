@@ -92,12 +92,12 @@ const TASK_OUTPUT_WAIT_MAX_MS = 30_000;
 
 type ReadStateEntry = {
   hash: string;
-  /** 最近一次写入该记录的来源；只有 Read 的完整未截断视图参与去重 */
-  source: "read" | "write" | "edit";
+  /** 最近一次写入该记录的来源；只有 Read 的完整未截断视图参与 Wasted call 去重 */
+  source: "read" | "write" | "edit" | "bash";
   /** 局部视图标记：Read 的 offset/limit 存在时记录，完整读时省略 */
   offset?: number;
   limit?: number;
-  /** Read 输出被 MAX_READ_BYTES 截断时标记，截断视图不参与去重 */
+  /** Read 输出被 MAX_READ_BYTES 截断时标记，截断视图不参与去重也不能作为写前依据 */
   truncated?: boolean;
 };
 type ReadStateMap = { entries: Map<string, ReadStateEntry>; order: string[] };
@@ -150,6 +150,288 @@ function recordContent(
   while (readState.order.length > readStateCap) {
     const old = readState.order.shift();
     if (old !== undefined) readState.entries.delete(old);
+  }
+}
+
+/**
+ * 写前读状态守卫：已有文件必须在本进程内被完整读过（Read/Write/Edit 或可信的
+ * Bash 读命令回填的记录），且磁盘内容自那以后没有变化；未读或被截断的读视图
+ * 要求先重读，内容变更要求重读后再改。
+ */
+function ensureReadStateBytes(
+  full: string,
+  filePath: string,
+  verb: string,
+  current: Buffer,
+): void {
+  const entry = readState.entries.get(readStateKey(full));
+  if (!entry || entry.truncated) {
+    throw new Error(
+      `refusing to ${verb} ${filePath}: read it first, then retry. (Never overwrite a file you have not read in this session.)`,
+    );
+  }
+  if (entry.hash !== contentHash(current)) {
+    throw new Error(
+      `refusing to ${verb} ${filePath}: it changed since you last read it. Read it again and retry.`,
+    );
+  }
+}
+
+function ensureReadState(full: string, filePath: string, verb: string): void {
+  try {
+    ensureReadStateBytes(full, filePath, verb, readFileSync(full));
+  } catch (e) {
+    if (e instanceof Error && e.message.startsWith("refusing")) throw e;
+    // 不存在/不可读：交给真正的写路径报错，守卫不抢答
+  }
+}
+
+/* ---------------------- Bash 读命令回填 read-state ---------------------- */
+
+const MAX_BASH_BACKFILL_BYTES = 10 * 1024 * 1024;
+
+type BashReadSource = { filePath: string };
+
+function isConcreteReadPath(value: string | undefined): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value !== "-" &&
+    !/[*?[\]{}]/.test(value) &&
+    !value.includes("\0")
+  );
+}
+
+/**
+ * 把单条简单读命令拆成 argv：拒绝管道/重定向/命令链/变量展开/通配符/引号内
+ * 动态语法；支持单/双引号与反斜杠转义。只用于保守识别，解析不确定一律返回 null。
+ */
+function tokenizeSimpleReadCommand(command: string): string[] | null {
+  const tokens: string[] = [];
+  let current = "";
+  let inToken = false;
+  let quote: "'" | '"' | null = null;
+  const text = command.trim();
+  if (!text) return null;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]!;
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      else current += ch;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '"') {
+        quote = null;
+        continue;
+      }
+      if (ch === "\\" && i + 1 < text.length) {
+        i += 1;
+        current += text[i]!;
+        continue;
+      }
+      if (ch === "$" || ch === "`") return null;
+      current += ch;
+      continue;
+    }
+    if (ch === "'") {
+      quote = "'";
+      inToken = true;
+      continue;
+    }
+    if (ch === '"') {
+      quote = '"';
+      inToken = true;
+      continue;
+    }
+    if (ch === "\\" && i + 1 < text.length) {
+      i += 1;
+      current += text[i]!;
+      inToken = true;
+      continue;
+    }
+    if (ch === " " || ch === "\t") {
+      if (inToken) {
+        tokens.push(current);
+        current = "";
+        inToken = false;
+      }
+      continue;
+    }
+    if ("|&;<>()\n\r`$".includes(ch)) return null;
+    if ("*?[{}~".includes(ch)) return null;
+    current += ch;
+    inToken = true;
+  }
+  if (quote !== null) return null;
+  if (inToken) tokens.push(current);
+  return tokens.length > 0 ? tokens : null;
+}
+
+function parseHeadTailArgs(
+  args: string[],
+  defaultCount: number,
+): { filePath: string; count: number } | null {
+  let count: number | undefined;
+  let filePath: string | undefined;
+  const positive = (v: string | undefined): number | null => {
+    if (v === undefined || !/^\d+$/.test(v)) return null;
+    const n = Number(v);
+    return n > 0 ? n : null;
+  };
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (arg === "-n" || arg === "--lines") {
+      const n = positive(args[++i]);
+      if (n === null) return null;
+      count = n;
+      continue;
+    }
+    if (arg.startsWith("--lines=")) {
+      const n = positive(arg.slice("--lines=".length));
+      if (n === null) return null;
+      count = n;
+      continue;
+    }
+    if (/^-n\d+$/.test(arg)) {
+      const n = positive(arg.slice(2));
+      if (n === null) return null;
+      count = n;
+      continue;
+    }
+    if (/^-\d+$/.test(arg)) {
+      const n = positive(arg.slice(1));
+      if (n === null) return null;
+      count = n;
+      continue;
+    }
+    if (arg.startsWith("-")) return null;
+    if (filePath !== undefined) return null;
+    filePath = arg;
+  }
+  if (!isConcreteReadPath(filePath)) return null;
+  return { filePath, count: count ?? defaultCount };
+}
+
+/**
+ * 保守识别单文件读命令：cat / head / tail / sed -n 'Np|A,Bp' / grep|egrep|fgrep。
+ * 仅支持无管道、无重定向、无命令链、无变量/通配符展开的字面量命令；不满足即放弃。
+ */
+function parseBashReadSources(command: string): BashReadSource[] {
+  const argv = tokenizeSimpleReadCommand(command);
+  if (!argv || argv.length < 2) return [];
+  const [name, ...args] = argv;
+  if (name === "cat") {
+    let filePath: string | undefined;
+    for (const arg of args) {
+      if (arg === "-n" || arg === "--number") continue;
+      if (arg.startsWith("-") || filePath !== undefined) return [];
+      filePath = arg;
+    }
+    return isConcreteReadPath(filePath) ? [{ filePath }] : [];
+  }
+  if (name === "head" || name === "tail") {
+    const parsed = parseHeadTailArgs(args, 10);
+    return parsed ? [{ filePath: parsed.filePath }] : [];
+  }
+  if (name === "sed") {
+    let quiet = false;
+    let script: string | undefined;
+    let filePath: string | undefined;
+    for (const arg of args) {
+      if (arg.startsWith("-")) {
+        if (arg.startsWith("--")) {
+          if (arg === "--in-place" || arg.startsWith("--in-place=")) return [];
+          if (arg === "--expression" || arg === "--file") return [];
+          if (arg === "--quiet" || arg === "--silent") {
+            quiet = true;
+            continue;
+          }
+          return [];
+        }
+        if (arg.includes("i") || arg === "-e" || arg === "-f") return [];
+        if (!/^-n+$/.test(arg)) return [];
+        quiet = true;
+        continue;
+      }
+      if (script === undefined) script = arg;
+      else if (filePath === undefined) filePath = arg;
+      else return [];
+    }
+    if (!quiet || script === undefined || !isConcreteReadPath(filePath)) return [];
+    if (!/^(?:\d+|\d+,\d+)p$/.test(script)) return [];
+    return [{ filePath }];
+  }
+  if (name === "grep" || name === "egrep" || name === "fgrep") {
+    const allowedLong = new Set([
+      "--line-number",
+      "--ignore-case",
+      "--word-regexp",
+      "--line-regexp",
+      "--extended-regexp",
+      "--fixed-strings",
+      "--basic-regexp",
+      "--perl-regexp",
+      "--with-filename",
+      "--no-filename",
+      "--color=never",
+      "--color=auto",
+    ]);
+    let pattern: string | undefined;
+    let filePath: string | undefined;
+    for (let i = 0; i < args.length; i += 1) {
+      const arg = args[i]!;
+      if (arg.startsWith("-") && arg !== "-") {
+        if (arg === "-A" || arg === "-B" || arg === "-C") {
+          const value = args[++i];
+          if (value === undefined || !/^\d+$/.test(value)) return [];
+          continue;
+        }
+        if (
+          /^-[ABC]\d+$/.test(arg) ||
+          /^--(?:after-context|before-context|context)=\d+$/.test(arg) ||
+          /^-[niwxEFGPHh]+$/.test(arg) ||
+          allowedLong.has(arg)
+        ) {
+          continue;
+        }
+        return [];
+      }
+      if (pattern === undefined) pattern = arg;
+      else if (filePath === undefined) filePath = arg;
+      else return [];
+    }
+    if (pattern === undefined || !isConcreteReadPath(filePath)) return [];
+    return [{ filePath }];
+  }
+  return [];
+}
+
+/** Bash 前台成功且输出未截断后，把保守识别的单文件读命令回填为已读状态 */
+function backfillReadStateFromBash(
+  cwd: string,
+  command: string,
+  sandbox?: SandboxPlan,
+): void {
+  let sources: BashReadSource[];
+  try {
+    sources = parseBashReadSources(command);
+  } catch {
+    return;
+  }
+  if (sources.length === 0) return;
+  for (const source of sources) {
+    try {
+      assertReadAllowed(sandbox, cwd, source.filePath);
+      const full = resolvePath(cwd, source.filePath);
+      const stat = statSync(full);
+      if (!stat.isFile() || stat.size > MAX_BASH_BACKFILL_BYTES) continue;
+      const bytes = readFileSync(full);
+      if (bytes.subarray(0, Math.min(bytes.length, 64 * 1024)).includes(0)) continue;
+      recordContent(full, bytes, { source: "bash" });
+    } catch {
+      // Bash 已返回，回填失败不能改变结果
+    }
   }
 }
 
@@ -617,6 +899,9 @@ async function runBash(
     exitCode !== null &&
     exitCode !== 0 &&
     /Operation not permitted|Permission denied/i.test(out);
+  if (!cancelled && exitCode === 0 && !truncated) {
+    backfillReadStateFromBash(cwd, command, sandbox);
+  }
   guard.release();
   return {
     output: `${out}${status}${suffix}${sandboxHint}`,
@@ -1015,6 +1300,7 @@ function handleWrite(inner: any, sandbox?: SandboxPlan): any {
   } catch {
     isFile = false;
   }
+  if (isFile) ensureReadState(full, filePath, append ? "append to" : "overwrite");
   if (append && isFile) {
     // append 的片段单独 parse 必然失败（如 JSON 中段），要校验“已有内容 + 本次追加”
     let existing = "";
@@ -1111,6 +1397,7 @@ function handleEdit(inner: any, sandbox?: SandboxPlan): any {
   if (raw.subarray(0, Math.min(raw.length, 64 * 1024)).includes(0)) {
     throw new Error(`${filePath} is a binary file and cannot be edited as text`);
   }
+  ensureReadStateBytes(full, filePath, "edit", raw);
   assertNoSymlinkEscape(cwd, full, "edit");
   const text = raw.toString("utf8");
   // 单成员（含 replace_all 语义）走原单条管线：文案与行为逐字节不变；

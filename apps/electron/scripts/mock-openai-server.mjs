@@ -38,16 +38,14 @@ export function decideCompletion(body) {
     .filter((m) => m?.role === "system")
     .map((m) => textOf(m.content))
     .join("\n");
-  const userText = messages
+  const userTexts = messages
     .filter((m) => m?.role === "user")
-    .map((m) => textOf(m.content))
-    .join("\n");
-  // 标记只看「最后一条用户消息」：多轮会话里早期 prompt 的标记不能命中本轮
+    .map((m) => textOf(m.content));
+  const userText = userTexts.join("\n");
+  // 标记只看「最后一条用户消息」：多轮会话里早期 prompt 的标记不能命中本轮。
+  // 跳过 harness 中途注入的 capability-reminder（如长时间运行提醒），它不是用户输入。
   const lastUserText =
-    messages
-      .filter((m) => m?.role === "user")
-      .map((m) => textOf(m.content))
-      .at(-1) ?? "";
+    [...userTexts].reverse().find((text) => !text.startsWith("[[capability-reminder]]")) ?? "";
 
   // 压缩摘要请求：尾部追加的是摘要指令（agent/context.ts 的
   // compactionSummaryInstruction），只允许纯文本——返回 tool call 会被调用方
@@ -152,7 +150,7 @@ export function decideCompletion(body) {
     return { text: "B done" };
   }
 
-  // 文件工具 E2E：bash 查看 → 直接 edit（不先 read）→ edit 后 read 返回正文 → 未 read 直接 write
+  // 文件工具 E2E：bash 查看 → 直接 edit（read-state 回填）→ edit 后 read 返回正文 → read 后 write
   if (lastUserText.includes("E2E_FILE_TOOLS")) {
     if (!assistantCalls.includes("bash")) {
       return {
@@ -173,7 +171,8 @@ export function decideCompletion(body) {
         },
       };
     }
-    if (!assistantCalls.includes("read")) {
+    const readCount = assistantCalls.filter((name) => name === "read").length;
+    if (readCount === 0) {
       return {
         toolCall: {
           name: "read",
@@ -181,13 +180,25 @@ export function decideCompletion(body) {
         },
       };
     }
-    if (!assistantCalls.includes("write")) {
+    if (readCount === 1) {
       const readBack = textOf(toolMessages.at(-1)?.content);
       if (readBack.includes("Wasted call")) {
         return { text: "E2E_WASTED_CALL" };
       }
       if (!readBack.includes("hi")) {
         return { text: "E2E_READ_BACK_MISSING" };
+      }
+      return {
+        toolCall: {
+          name: "read",
+          arguments: { file_path: "existing.txt" },
+        },
+      };
+    }
+    if (!assistantCalls.includes("write")) {
+      const readBack = textOf(toolMessages.at(-1)?.content);
+      if (readBack.includes("read it first") || readBack.includes("refusing")) {
+        return { text: "E2E_READ_EXISTING_FAILED" };
       }
       return {
         toolCall: {

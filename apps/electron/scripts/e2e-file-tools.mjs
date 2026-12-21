@@ -3,9 +3,10 @@
  * 文件工具真机端到端（mock OpenAI + 真实 Electron + 真实 sidecar + 真实宿主工具执行）：
  *   node apps/electron/scripts/e2e-file-tools.mjs
  *
- * 覆盖用户报障的两条链路：
- *  1. 模型先用 `bash cat` 查看文件，再直接 `edit`（不额外调用 `read`）→ 修改成功；
- *  2. 模型未 `read` 就 `write` 覆盖已有文件 → 覆盖成功。
+ * 覆盖文件工具读写链路：
+ *  1. 模型先用 `bash cat` 查看文件，再直接 `edit`（read-state 回填）→ 修改成功；
+ *  2. `edit` 后 `read` 返回正文而非 Wasted call；
+ *  3. `read` 已有文件后 `write` 覆盖成功。
  * 断言最终文件内容，并确认聊天记录里没有 “read it first” 之类拒绝文案。
  *
  * 隔离纪律：必须同时设 KOVA_DATA_DIR + KOVA_CREDENTIALS_FILE（脚本内部设置）。
@@ -251,7 +252,7 @@ async function main() {
     if (consoleErrors.length > 0) {
       console.warn(`[e2e] renderer errors: ${JSON.stringify(consoleErrors.slice(0, 8))}`);
     }
-    console.log("[e2e] PASS: bash 查看后直接 edit、未 read 直接 write 均成功");
+    console.log("[e2e] PASS: bash 回填后 edit、edit 后 read 返回正文、read 后 write 均成功");
   } catch (error) {
     failed = true;
     console.error(`[e2e] FAIL: ${error instanceof Error ? error.message : String(error)}`);

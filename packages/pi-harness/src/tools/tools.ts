@@ -263,7 +263,7 @@ function buildGrepTool(
       "Defaults to the workspace; pass `path` only to narrow the search. Avoid passing " +
       "the home directory, a filesystem root, or a parent of the workspace. " +
       "Skips node_modules, .git, hidden dirs and binary files. Use `include` to filter " +
-      "file names (glob). Returns up to 200 matches.",
+      "file names (glob). Returns up to 200 matches. Matches from this tool do not count as reading a file — call read before editing it.",
     parameters: obj({
       pattern: str({ description: "Regular expression (JavaScript syntax)" }),
       path: opt(
@@ -649,10 +649,10 @@ export const BASH_TOOL_DESCRIPTION = [
   "Windows runs Git Bash when available (cmd.exe fallback) — do not use PowerShell-only syntax like backtick escapes.",
 ].join(" ");
 
-/** read 的描述：offset/limit 就是 sed -n 的替代；模型应优先用 read 查看项目文件。 */
+/** read 的描述：offset/limit 就是 sed -n 的替代；read 记录写前校验需要的 read-state。 */
 export const READ_TOOL_DESCRIPTION = [
   "Read a text file. Returns up to 64KB with line numbers.",
-  "Use read instead of cat/head/tail/sed -n to inspect project files; offset/limit replaces line-range printing.",
+  "Use read instead of cat/head/tail/sed -n to inspect project files; offset/limit replaces line-range printing, and reading records the read state write/edit require (simple single-file bash reads such as cat/head/tail/sed -n/grep are also recognized).",
   "Use offset/limit to paginate large files.",
   "Image files (png/jpg/jpeg/gif/webp, up to 2MiB) are returned as an image you can see directly; larger images fail — downscale first (e.g. sips -Z 1600).",
 ].join(" ");
@@ -664,6 +664,7 @@ export const READ_TOOL_DESCRIPTION = [
 export const WRITE_TOOL_DESCRIPTION = [
   "Write (or create) a file with the given content; parent directories are created automatically.",
   "Use it to create a new file or replace a file completely — for targeted changes use edit.",
+  "An existing file needs a current read state: read it first (or write/edit it in this session), and if it changed since you read it, read it again before overwriting.",
   "If the content is larger than roughly 300 lines / 16KB, write it in parts — mode \"overwrite\" first, then \"append\". The limit here is the model's response budget, not the host's ability to write the file.",
   "For .json files every write must leave the file valid JSON: write a valid skeleton first, then extend it with edit — append only works for plain text.",
 ].join(" ");
@@ -671,7 +672,7 @@ export const WRITE_TOOL_DESCRIPTION = [
 /** edit 的描述：批量成员对**原文件**独立匹配（非增量）、邻近改动合并成一条；
  *  宽容降级策略与命中报告沿用 pi-edit-match 的契约。 */
 export const EDIT_TOOL_DESCRIPTION =
-  "Edit a file with targeted replacements. Each edits[].oldText must match a unique, non-overlapping region of the ORIGINAL file; edits are matched against the original file, not incrementally. If two changes touch the same block or nearby lines, merge them into one edit instead of emitting overlapping edits, and do not include large unchanged regions just to connect distant changes. If the exact string does not match, matching falls back through tolerant strategies (quotes/dashes/spacing, line-number prefixes, escapes, trimmed lines, block anchors); the result reports which strategy matched.";
+  "Edit a file with targeted replacements. Each edits[].oldText must match a unique, non-overlapping region of the ORIGINAL file; edits are matched against the original file, not incrementally. If two changes touch the same block or nearby lines, merge them into one edit instead of emitting overlapping edits, and do not include large unchanged regions just to connect distant changes. If the exact string does not match, matching falls back through tolerant strategies (quotes/dashes/spacing, line-number prefixes, escapes, trimmed lines, block anchors); the result reports which strategy matched. An existing file needs a current read state before editing: read it first (or write/edit it in this session), and if it changed since you read it, read it again.";
 
 /** edit 参数三层兜底（对齐 pi 的 prepareEditArguments）：edits 被吐成 JSON 字符串
  *  （Opus 4.6 / GLM-5.1 高频形态）、单个成员对象没包数组、旧形态
@@ -1120,7 +1121,7 @@ export const SYSTEM_PROMPT_CORE_SEGMENTS = {
     "You are a capable coding agent running inside the Kova desktop app.",
   discipline: [
     "Code change discipline:",
-    "- Read the relevant code before making changes.",
+    "- Read the relevant code before making changes. Before editing an existing file, read it first (a simple single-file bash read also records read state); if the file changed since you read it, read it again.",
     "- Make minimal diffs; no refactoring or extra abstractions unless asked.",
     "- Write code that reads like the surrounding code: match its comment density, naming, idiom and framework conventions.",
     "- Touch only files related to the task at hand.",

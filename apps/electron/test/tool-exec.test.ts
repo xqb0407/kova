@@ -43,18 +43,55 @@ describe("tool-exec write/read/edit 行为", () => {
     expect(readFileSync(join(dir, "a.txt"), "utf8")).toBe("second");
   });
 
-  test("外部创建的已存在文件未 read 也可直接覆盖写", async () => {
+  test("外部创建的已存在文件未 read 就被拒绝", async () => {
     const dir = tempDir();
     writeFileSync(join(dir, "b.txt"), "outside");
-    const result = await writeCall("w1", dir, "b.txt", "next");
-    expect(result.output).toContain("Wrote 4 bytes");
-    expect(readFileSync(join(dir, "b.txt"), "utf8")).toBe("next");
+    let message = "";
+    try {
+      await writeCall("w1", dir, "b.txt", "next");
+    } catch (err) {
+      message = err instanceof Error ? err.message : String(err);
+    }
+    expect(message).toContain("read it first");
   });
 
-  test("未 read 也可直接 edit 已存在文件（按当前磁盘内容匹配）", async () => {
+  test("未 read 直接 edit / 批量 edit 都被拒绝；bash cat 回填后可 edit", async () => {
     const dir = tempDir();
     writeFileSync(join(dir, "unread.txt"), "hello world");
-    const result = (await handleTool("e1", {
+    let message = "";
+    try {
+      await handleTool("e1", {
+        name: "edit",
+        cwd: dir,
+        params: { file_path: "unread.txt", edits: [{ oldText: "hello", newText: "hi" }] },
+      });
+    } catch (err) {
+      message = err instanceof Error ? err.message : String(err);
+    }
+    expect(message).toContain("read it first");
+
+    writeFileSync(join(dir, "batch-unread.txt"), "alpha\nbeta\ngamma\n");
+    let batchMessage = "";
+    try {
+      await handleTool("e-batch", {
+        name: "edit",
+        cwd: dir,
+        params: {
+          file_path: "batch-unread.txt",
+          edits: [
+            { oldText: "alpha", newText: "ALPHA" },
+            { oldText: "gamma", newText: "GAMMA" },
+          ],
+        },
+      });
+    } catch (err) {
+      batchMessage = err instanceof Error ? err.message : String(err);
+    }
+    expect(batchMessage).toContain("read it first");
+
+    // 保守识别的单文件 bash 读命令回填 read-state：cat 后可直接 edit
+    await handleTool("b1", { name: "bash", cwd: dir, params: { command: "cat unread.txt" } });
+    const result = (await handleTool("e2", {
       name: "edit",
       cwd: dir,
       params: { file_path: "unread.txt", edits: [{ oldText: "hello", newText: "hi" }] },
@@ -63,25 +100,79 @@ describe("tool-exec write/read/edit 行为", () => {
     expect(readFileSync(join(dir, "unread.txt"), "utf8")).toBe("hi world");
   });
 
-  test("未 read 也可批量 edit 已存在文件", async () => {
+  test("bash 读命令回填：head / tail / sed -n / grep 后均可 edit", async () => {
     const dir = tempDir();
-    writeFileSync(join(dir, "batch-unread.txt"), "alpha\nbeta\ngamma\n");
-    const result = (await handleTool("e1", {
-      name: "edit",
-      cwd: dir,
-      params: {
-        file_path: "batch-unread.txt",
-        edits: [
-          { oldText: "alpha", newText: "ALPHA" },
-          { oldText: "gamma", newText: "GAMMA" },
-        ],
-      },
-    })) as { output: string };
-    expect(result.output).toContain("Successfully replaced 2 block(s)");
-    expect(readFileSync(join(dir, "batch-unread.txt"), "utf8")).toBe("ALPHA\nbeta\nGAMMA\n");
+    const cases: Array<{ file: string; content: string; command: string }> = [
+      { file: "h.txt", content: "one\ntwo\nthree\n", command: "head -n 2 h.txt" },
+      { file: "t.txt", content: "one\ntwo\nthree\n", command: "tail -n 2 t.txt" },
+      { file: "s.txt", content: "one\ntwo\nthree\n", command: "sed -n '2,3p' s.txt" },
+      { file: "g.txt", content: "needle\nother\n", command: "grep needle g.txt" },
+    ];
+    for (const item of cases) {
+      writeFileSync(join(dir, item.file), item.content);
+      const bash = (await handleTool(`bash-${item.file}`, {
+        name: "bash",
+        cwd: dir,
+        params: { command: item.command },
+      })) as { output: string };
+      expect(bash.output).not.toContain("[exit code:");
+      const edited = (await handleTool(`edit-${item.file}`, {
+        name: "edit",
+        cwd: dir,
+        params: {
+          file_path: item.file,
+          edits: [{ oldText: item.file === "g.txt" ? "needle" : "two", newText: "changed" }],
+        },
+      })) as { output: string };
+      expect(edited.output).toContain("Replaced 1 occurrence");
+    }
   });
 
-  test("read 后文件被外部改动：当前内容可 edit，旧内容得到重读指引", async () => {
+  test("Bash 读命令回填拒绝复杂或不安全形态", async () => {
+    const dir = tempDir();
+    const commands = [
+      "cat a.txt | head -n 1",
+      "cat a.txt > out.txt",
+      'cat "$TARGET"',
+      "cat a.txt b.txt",
+      "sed -i 's/a/b/' a.txt",
+      "grep missing a.txt",
+      "head -n 0 a.txt",
+      "echo a.txt",
+    ];
+    for (let i = 0; i < commands.length; i += 1) {
+      writeFileSync(join(dir, `n${i}.txt`), "a\n");
+      // 每条命令作用于独立文件，避免前面的副作用；命令里的 a.txt 不能命中时用真实文件名替换
+      const command = commands[i]!.replaceAll("a.txt", `n${i}.txt`);
+      await handleTool(`bash-neg-${i}`, { name: "bash", cwd: dir, params: { command } });
+      let message = "";
+      try {
+        await handleTool(`edit-neg-${i}`, {
+          name: "edit",
+          cwd: dir,
+          params: { file_path: `n${i}.txt`, edits: [{ oldText: "a", newText: "b" }] },
+        });
+      } catch (err) {
+        message = err instanceof Error ? err.message : String(err);
+      }
+      expect(message).toContain("read it first");
+    }
+  });
+
+  test("bash 输出截断时不回填 read-state", async () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, "big.txt"), "x".repeat(40_000));
+    await handleTool("b1", { name: "bash", cwd: dir, params: { command: "cat big.txt" } });
+    let message = "";
+    try {
+      await writeCall("w1", dir, "big.txt", "next");
+    } catch (err) {
+      message = err instanceof Error ? err.message : String(err);
+    }
+    expect(message).toContain("read it first");
+  });
+
+  test("read 后文件被外部改动：要求重读，重读后可 edit", async () => {
     const dir = tempDir();
     const file = join(dir, "stale-edit.txt");
     writeFileSync(file, "old line\n");
@@ -92,12 +183,13 @@ describe("tool-exec write/read/edit 行为", () => {
       await handleTool("e1", {
         name: "edit",
         cwd: dir,
-        params: { file_path: "stale-edit.txt", edits: [{ oldText: "old line", newText: "x" }] },
+        params: { file_path: "stale-edit.txt", edits: [{ oldText: "new line", newText: "edited" }] },
       });
     } catch (err) {
       staleMessage = err instanceof Error ? err.message : String(err);
     }
-    expect(staleMessage).toContain("Re-read the file with read");
+    expect(staleMessage).toContain("it changed since you last read it");
+    await handleTool("r2", { name: "read", cwd: dir, params: { file_path: "stale-edit.txt" } });
     const result = (await handleTool("e2", {
       name: "edit",
       cwd: dir,
@@ -215,6 +307,47 @@ describe("tool-exec write/read/edit 行为", () => {
     })) as { output: string };
     expect(again.output).toContain("truncated");
     expect(again.output).not.toContain("Wasted call");
+  });
+
+  test("截断的 read 不能作为写前已读依据，按范围重读后可 edit", async () => {
+    const dir = tempDir();
+    const lines = Array.from({ length: 12_000 }, (_, i) => `line ${i}`);
+    writeFileSync(join(dir, "big-range.txt"), lines.join("\n"));
+    const full = (await handleTool("r1", {
+      name: "read",
+      cwd: dir,
+      params: { file_path: "big-range.txt" },
+    })) as { output: string };
+    expect(full.output).toContain("truncated");
+    let message = "";
+    try {
+      await handleTool("e1", {
+        name: "edit",
+        cwd: dir,
+        params: {
+          file_path: "big-range.txt",
+          edits: [{ oldText: "line 0\nline 1", newText: "changed 0\nchanged 1" }],
+        },
+      });
+    } catch (err) {
+      message = err instanceof Error ? err.message : String(err);
+    }
+    expect(message).toContain("read it first");
+    await handleTool("r2", {
+      name: "read",
+      cwd: dir,
+      params: { file_path: "big-range.txt", offset: 1, limit: 2 },
+    });
+    const edited = (await handleTool("e2", {
+      name: "edit",
+      cwd: dir,
+      params: {
+        file_path: "big-range.txt",
+        edits: [{ oldText: "line 0\nline 1", newText: "changed 0\nchanged 1" }],
+      },
+    })) as { output: string };
+    expect(edited.output).toContain("Replaced 1 occurrence");
+    expect(readFileSync(join(dir, "big-range.txt"), "utf8")).toContain("changed 0\nchanged 1");
   });
 });
 
@@ -634,8 +767,9 @@ describe("tool-exec 原子写回归：写到一半失败", () => {
     if (process.platform === "win32") return; // ulimit -f 是 POSIX 机制
     const dir = tempDir();
     const file = join(dir, "big.ts");
-    // 约 16MB：远超下面给子进程设的写入上限（ulimit -f 2048）
-    const content = "// padding line to push the file past the write limit\n".repeat(300_000) + "export const target = 1;\n";
+    // 约 48KB：小于 read 的 64KB 输出上限（不触发截断、可正常通过读守卫），
+    // 又超过下面给子进程设的写入上限（ulimit -f 40，约 40KB）
+    const content = "// padding line to push the file past the write limit\n".repeat(900) + "export const target = 1;\n";
     writeFileSync(file, content);
     // 子进程走真实 handleTool（read → edit）。直接覆盖写在这里会先把原文件截空再写到超限，
     // 目标只剩半截；原子写只损坏临时文件，目标分毫未动
@@ -649,7 +783,7 @@ describe("tool-exec 原子写回归：写到一半失败", () => {
         `await handleTool("e", { name: "edit", cwd, params: { file_path: "big.ts", old_string: "export const target = 1;", new_string: "export const target = 2;" } });`,
       ].join("\n"),
     );
-    const res = spawnSync("/bin/sh", ["-c", 'ulimit -f 2048; exec "$1" "$2"', "sh", process.execPath, child], {
+    const res = spawnSync("/bin/sh", ["-c", 'ulimit -f 40; exec "$1" "$2"', "sh", process.execPath, child], {
       env: { ...process.env, KOVA_DATA_DIR: dir },
     });
     expect(String(res.stderr)).toContain("failed to write big.ts"); // 子进程确实跑到了写入并超限失败
