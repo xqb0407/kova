@@ -74,15 +74,18 @@ export function createMainWindow(devUrl: string | null): BrowserWindow {
   // 打包版由 bundle 的 icon.icns 生效，无需干预（启动期崩溃路径也会调用）
   applyDevDockIcon();
 
-  // 首帧显示 + 5s 兜底（对齐 on_page_load Finished / setup 兜底线程）
+  // 首帧显示 + 5s 兜底：等 ready-to-show（首帧已绘制）再 show，而不是
+  // dom-ready/did-finish-load——后两者只表示 DOM/导航完成，首次合成帧可能
+  // 还没出，Windows 非透明窗会先露出 backgroundColor 的白色底（冷启动/慢磁盘
+  // 下是肉眼可见的一段空白）。ready-to-show 正常一定会发（paintWhenInitiallyHidden
+  // 默认 true）；5s 定时器只兜底加载失败/错误页，避免窗口永远不出现。
   let shown = false;
   const showOnce = () => {
     if (shown || win.isDestroyed()) return;
     shown = true;
     win.show();
   };
-  win.webContents.once("dom-ready", showOnce);
-  win.webContents.once("did-finish-load", showOnce);
+  win.once("ready-to-show", showOnce);
   setTimeout(showOnce, 5000).unref?.();
 
   win.on("resized", () => {
