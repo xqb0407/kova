@@ -130,6 +130,7 @@ describe("tool-exec write/read/edit 行为", () => {
 
   test("Bash 读命令回填拒绝复杂或不安全形态", async () => {
     const dir = tempDir();
+    writeFileSync(join(dir, "b.txt"), "b\n");
     const commands = [
       "cat a.txt | head -n 1",
       "cat a.txt > out.txt",

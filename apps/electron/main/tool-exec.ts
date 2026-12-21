@@ -220,8 +220,16 @@ function tokenizeSimpleReadCommand(command: string): string[] | null {
         continue;
       }
       if (ch === "\\" && i + 1 < text.length) {
-        i += 1;
-        current += text[i]!;
+        const next = text[i + 1]!;
+        // 双引号内反斜杠只转义 $ ` " \ 换行；其余字符前的反斜杠是字面量（Windows 路径常见）
+        if (next === "$" || next === "`" || next === '"' || next === "\\") {
+          i += 1;
+          current += next;
+        } else if (next === "\n") {
+          i += 1;
+        } else {
+          current += ch;
+        }
         continue;
       }
       if (ch === "$" || ch === "`") return null;
