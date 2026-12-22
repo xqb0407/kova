@@ -83,9 +83,12 @@ async function waitFor(fn, label, timeoutMs = 60_000, intervalMs = 250) {
 const bodyText = (page) => page.evaluate(() => document.body.innerText);
 const containsText = async (page, needle) => (await bodyText(page)).includes(needle);
 
-/** reload 默认 30s 超时在慢 CI 上不够（Electron 首屏 10~15s、缓存 compaction 40s+）。 */
+/**
+ * reload 只等 commit：CI 上 Next dev/HMR 偶发 domcontentloaded 迟迟不触发
+ * （本步骤曾卡满 90s 超时）；提交后由 composer 等待兜底页面就绪。
+ */
 async function reloadPage(page) {
-  await page.reload({ waitUntil: "domcontentloaded", timeout: 90_000 });
+  await page.reload({ waitUntil: "commit", timeout: 90_000 });
 }
 
 async function reachable(url) {

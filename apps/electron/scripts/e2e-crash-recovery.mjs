@@ -171,9 +171,13 @@ async function waitForComposerReady(page) {
   await composer.waitFor({ state: "visible", timeout: 30_000 }).catch(() => {});
 }
 
-/** reload 默认 30s 超时在慢 CI 上不够（Electron 首屏 10~15s、缓存 compaction 40s+）。 */
+/**
+ * reload 只等 commit：CI 上 Next dev/HMR 偶发 domcontentloaded 迟迟不触发
+ * （review-summary 步骤曾卡满 90s 超时）；提交后由 waitForComposerReady
+ * 与场景内文案等待兜底，90s 超时留给慢 CI 的实际导航/编译。
+ */
 async function reloadPage(page) {
-  await page.reload({ waitUntil: "domcontentloaded", timeout: 90_000 });
+  await page.reload({ waitUntil: "commit", timeout: 90_000 });
 }
 
 /**
