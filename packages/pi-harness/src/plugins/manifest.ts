@@ -1232,16 +1232,6 @@ export function parsePluginManifest(
       });
       if (config.length === 0) config = undefined;
     }
-    if (
-      schemaVersion === 2 &&
-      permissions &&
-      permissions.shell !== true &&
-      ((components.hooks?.length ?? 0) > 0 || (components.hooksInline?.length ?? 0) > 0)
-    ) {
-      diagnostics.push(
-        "hooks: 插件 permissions 未允许 shell（缺少 permissions.shell=true），命令型 hooks 运行时不会执行；mcp_tool 钩子不受影响",
-      );
-    }
     for (const key of Object.keys(doc)) {
       if (
         ![

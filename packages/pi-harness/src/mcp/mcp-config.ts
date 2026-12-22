@@ -1605,6 +1605,7 @@ export type PluginMcpEntry = {
 export async function listPluginMcpComponents(
   manifest: PluginManifest,
   pluginId: string,
+  workspace?: string,
 ): Promise<{ servers: PluginMcpEntry[]; diagnostics: string[] }> {
   await initMcpEnabledState();
   const ctx = {
@@ -1613,6 +1614,7 @@ export async function listPluginMcpComponents(
     manifestKind: manifest.manifestKind,
     ...(manifest.schemaVersion ? { schemaVersion: manifest.schemaVersion } : {}),
     ...(manifest.permissions ? { permissions: manifest.permissions } : {}),
+    ...(workspace ? { workspace } : {}),
   };
   const parsedList = resolvePluginComponents(manifest, "mcpServers").map((file) =>
     parseLayer(file, "plugin", true, ctx),

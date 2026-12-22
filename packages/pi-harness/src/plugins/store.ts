@@ -397,6 +397,14 @@ export function listPluginHookEntriesWithDiagnostics(
     ...(workspace ? { workspace } : {}),
   };
   const diagnostics = [...cached.parseDiagnostics];
+  if (
+    !pluginShellAllowed(plugin.manifest) &&
+    cached.raw.some((h) => h.type !== "mcp_tool")
+  ) {
+    diagnostics.push(
+      "hooks: 插件 permissions 未允许 shell（缺少 permissions.shell=true），命令型 hooks 运行时不会执行；mcp_tool 钩子不受影响",
+    );
+  }
   const expansionDiagnostics: string[] = [];
   const hooks: PluginHookEntry[] = [];
   for (const h of cached.raw) {

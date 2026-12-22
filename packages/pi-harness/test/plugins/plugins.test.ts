@@ -1316,7 +1316,7 @@ describe("本地安装（旁路市场）", () => {
     );
     const { plugin } = await installLocalPlugin(dir);
     expect(
-      plugin.manifest.diagnostics.some(
+      listPluginHookEntriesWithDiagnostics(plugin).diagnostics.some(
         (d) => d.includes("permissions.shell=true") && d.includes("hooks"),
       ),
     ).toBe(true);
@@ -1331,6 +1331,10 @@ describe("本地安装（旁路市场）", () => {
     const hooks = activePluginHooks().filter((h) => h.pluginId === plugin.pluginId);
     expect(hooks.some((h) => h.name === "cmd-hook")).toBe(false);
     expect(hooks.some((h) => h.name === "mcp-hook" && h.type === "mcp_tool")).toBe(true);
+    const payload = await pluginsPayload();
+    const entry = payload.plugins.find((p) => p.pluginId === plugin.pluginId);
+    expect(entry?.components.hooks.find((h) => h.name === "cmd-hook")?.enabled).toBe(false);
+    expect(entry?.components.hooks.find((h) => h.name === "mcp-hook")?.enabled).toBe(true);
     await uninstallPlugin(plugin.pluginId);
   });
 

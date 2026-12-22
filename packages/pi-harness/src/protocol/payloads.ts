@@ -6,6 +6,7 @@ import { logErr } from "../log";
 import { listInstalledPlugins, resolvePluginComponents, resolvePluginIconDataUrl, readPluginPanels, resolvePanelIconDataUrl, getMarketplaceCatalog, listMarketplaces, localMarketplaceEntry, listPluginHookEntriesWithDiagnostics, parsePluginManifest, resolveMarketplacePluginSourceAsync, cacheCatalogEntryMetadata, type InstalledPlugin } from "../plugins/plugins";
 import { getPluginConfigState } from "../plugins/plugin-config";
 import { hostBindingStaticState } from "../plugins/host-capabilities";
+import { pluginShellAllowed } from "../plugins/permissions";
 import { pluginDepsStatus } from "../plugins/plugin-deps";
 import { listPluginMcpComponents, loadMcpServers, loadMcpServersSync, activeMcpServers, type McpDraft } from "../mcp/mcp-config";
 import { computeConfigHash, dropServer } from "../mcp/mcp-cache";
@@ -226,7 +227,7 @@ export async function pluginsPayload(
           Promise.all(
             skillDirs.map((dir) => listPluginSkillEntries(dir, p.pluginId, p.manifest.name)),
           ),
-          listPluginMcpComponents(p.manifest, p.pluginId),
+          listPluginMcpComponents(p.manifest, p.pluginId, cwd),
         ]);
         const skills = skillLists.flat();
         const mcpServers = mcpComponents.servers;
@@ -257,8 +258,11 @@ export async function pluginsPayload(
           name: h.name,
           description: h.event,
           // 单条 enabled 与整包开关共同决定这条钩子当前是否真的会执行；
-          // 详情页行状态据此置灰，避免停用插件/停用钩子看起来仍在生效。
-          enabled: p.enabled && h.enabled,
+          // 显式 permissions 未允许 shell 时命令型钩子不会执行（mcp_tool 除外）。
+          enabled:
+            p.enabled &&
+            h.enabled &&
+            (h.type === "mcp_tool" || pluginShellAllowed(p.manifest)),
           event: h.event,
           ...(h.matcher ? { matcher: h.matcher } : {}),
           ...(h.type ? { type: h.type } : {}),
@@ -434,7 +438,7 @@ export async function marketplacePluginPreviewPayload(mktId: string, name: strin
         id: h.id,
         name: h.name,
         description: h.event,
-        enabled: true,
+        enabled: h.type === "mcp_tool" || pluginShellAllowed(manifest),
         event: h.event,
         ...(h.matcher ? { matcher: h.matcher } : {}),
         ...(h.type ? { type: h.type } : {}),
