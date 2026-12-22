@@ -44,6 +44,7 @@ import {
   resetComputerConfigForTest,
   setComputerConfigForTest,
 } from "../../src/tools/computer-config";
+import { resetImageGenConfigForTest } from "../../src/tools/imagegen-config";
 import { approvalRequiredForTool } from "../../src/agent/modes";
 
 const tmp = mkdtempSync(path.join(tmpdir(), "pi-agent-hostcap-"));
@@ -349,6 +350,108 @@ describe("Host Binding 工具暴露与安全边界", () => {
     });
     expect(restored).toHaveLength(1);
 
+    await uninstallPlugin(plugin.pluginId);
+  });
+
+  test("扩展能力 web.use / panel.open / imagegen.use：技能解锁 + 各自设置门控", async () => {
+    const dir = path.join(tmp, "hostcap-expanded");
+    rmSync(dir, { recursive: true, force: true });
+    mkdirSync(dir, { recursive: true });
+    writeFile(dir, ".kova-plugin/plugin.json", {
+      schemaVersion: 2,
+      name: "hostcap-expanded",
+      displayName: "Expanded Capabilities",
+      version: "1.0.0",
+      skills: ["skills"],
+      hostBindings: [
+        "bindings/web.binding.json",
+        "bindings/panel.binding.json",
+        "bindings/imagegen.binding.json",
+      ],
+    });
+    writeFile(
+      dir,
+      "skills/expanded-demo/SKILL.md",
+      "---\nname: expanded-demo\ndescription: Demo skill for expanded host capabilities.\n---\n\nLoad me.\n",
+    );
+    const binding = (bindingId: string, capabilityId: string) =>
+      makeBinding({
+        bindingId,
+        logicalToolName: `${capabilityId}.control`,
+        hostCapability: { id: capabilityId, version: 1 },
+        requiredSkills: ["expanded-demo"],
+      });
+    writeFile(dir, "bindings/web.binding.json", binding("web-control", "web.use"));
+    writeFile(dir, "bindings/panel.binding.json", binding("panel-control", "panel.open"));
+    writeFile(dir, "bindings/imagegen.binding.json", binding("imagegen-control", "imagegen.use"));
+
+    const { plugin } = await installLocalPlugin(dir);
+    resetImageGenConfigForTest();
+    resetSkillsForTest();
+    await ensureSkillsLoaded(cwd, []);
+    const snapshot = skillsSnapshot(cwd, []);
+    const entry = snapshot.entries.find(
+      (e) => e.scope === "plugin" && e.pluginId === plugin.pluginId && e.name === "expanded-demo",
+    );
+    expect(entry).toBeDefined();
+    noteSkillLoaded(threadId, "expanded-demo", entry!.path);
+
+    const build = () =>
+      buildHostCapabilityTools({
+        cwd,
+        threadId,
+        interactive: true,
+        imagesReadable: true,
+        skillSnapshot: snapshot,
+      });
+    let tools = build();
+    expect(tools.map((tool) => tool.name)).toEqual([
+      hostCapabilityToolName(plugin.name, "web-control"),
+      hostCapabilityToolName(plugin.name, "panel-control"),
+    ]);
+    const webTool = tools[0]!;
+    const panelTool = tools[1]!;
+    expect(webTool.description).toContain("fetch");
+    expect(panelTool.description).toContain("file | panel");
+    const unknownWeb = await webTool.execute(
+      "call-web",
+      { action: "nope", input: {} } as never,
+      undefined,
+    );
+    expect((unknownWeb.content[0] as { text?: string }).text).toContain("Unknown web action");
+    const unknownPanel = await panelTool.execute(
+      "call-panel",
+      { action: "nope", input: {} } as never,
+      undefined,
+    );
+    expect((unknownPanel.content[0] as { text?: string }).text).toContain(
+      "Unknown panel action",
+    );
+
+    // imagegen 默认关闭：binding 存在也不暴露；开启后重建出现
+    resetImageGenConfigForTest({
+      enabled: true,
+      provider: "test-provider",
+      modelId: "test-model",
+    });
+    tools = build();
+    expect(tools.map((tool) => tool.name)).toContain(
+      hostCapabilityToolName(plugin.name, "imagegen-control"),
+    );
+    const imageTool = tools.find(
+      (tool) => tool.name === hostCapabilityToolName(plugin.name, "imagegen-control"),
+    )!;
+    expect(imageTool.description).toContain("generate");
+    const unknownImage = await imageTool.execute(
+      "call-image",
+      { action: "nope", input: {} } as never,
+      undefined,
+    );
+    expect((unknownImage.content[0] as { text?: string }).text).toContain(
+      "Unknown imagegen action",
+    );
+
+    resetImageGenConfigForTest();
     await uninstallPlugin(plugin.pluginId);
   });
 });

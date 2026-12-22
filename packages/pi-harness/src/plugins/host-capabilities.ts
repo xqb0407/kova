@@ -34,6 +34,26 @@ export const HOST_CAPABILITY_CATALOG: readonly HostCapabilityCatalogEntry[] = [
     description: "复用 Kova 宿主电脑控制（窗口观察 / 前台输入）能力",
     settingsHint: "设置 → 智能体 → 电脑控制",
   },
+  {
+    id: "web.use",
+    version: 1,
+    title: "联网工具",
+    description: "复用宿主 WebFetch / WebSearch（网络层、镜像与搜索设置门控）",
+    settingsHint: "设置 → 智能体 → 网页搜索（search 动作）",
+  },
+  {
+    id: "panel.open",
+    version: 1,
+    title: "侧边面板",
+    description: "在用户侧边面板打开文件或已安装插件面板（只读 UI 动作）",
+  },
+  {
+    id: "imagegen.use",
+    version: 1,
+    title: "文生图",
+    description: "复用宿主文生图/图生图能力（按配置开关与模型凭据门控）",
+    settingsHint: "设置 → 模型 → 文生图",
+  },
 ];
 
 export function hostCapabilityKey(id: string, version: number): string {

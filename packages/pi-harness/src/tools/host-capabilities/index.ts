@@ -24,9 +24,13 @@ import {
 } from "../../plugins/host-capabilities";
 import { loadedSkillPaths } from "../../secrets/secrets";
 import { skillsSnapshot, type SkillsSnapshot } from "../../skills/discovery";
+import type { SandboxPlan } from "pi-sandbox";
 import type { HostCapabilityAdapter, HostCapabilityToolContext } from "./types";
 import { createBrowserHostAdapter } from "./browser";
 import { createComputerHostAdapter } from "./computer";
+import { createWebHostAdapter } from "./web";
+import { createPanelHostAdapter } from "./panel";
+import { createImageGenHostAdapter } from "./imagegen";
 
 export { isHostCapabilityToolName } from "../../plugins/host-capabilities";
 
@@ -35,13 +39,21 @@ function buildAdapter(
   version: number,
   ctx: HostCapabilityToolContext,
 ): HostCapabilityAdapter | undefined {
-  if (capabilityId === "browser.use" && version === 1) {
-    return createBrowserHostAdapter(ctx);
+  if (version !== 1) return undefined;
+  switch (capabilityId) {
+    case "browser.use":
+      return createBrowserHostAdapter(ctx);
+    case "computer.use":
+      return createComputerHostAdapter(ctx);
+    case "web.use":
+      return createWebHostAdapter(ctx);
+    case "panel.open":
+      return createPanelHostAdapter(ctx);
+    case "imagegen.use":
+      return createImageGenHostAdapter(ctx);
+    default:
+      return undefined;
   }
-  if (capabilityId === "computer.use" && version === 1) {
-    return createComputerHostAdapter(ctx);
-  }
-  return undefined;
 }
 
 /** binding 的 requiredSkills 在技能快照里对应的插件技能文件绝对路径 */
@@ -141,6 +153,7 @@ export function buildHostCapabilityTools(input: {
   interactive: boolean;
   imagesReadable: boolean;
   skillSnapshot: SkillsSnapshot;
+  getSandbox?: () => Promise<SandboxPlan | null> | SandboxPlan | null;
 }): AgentTool[] {
   // 清理停机/卸载/改绑后残留的旧工具审批元数据（只保留当前启用插件仍声明的 binding）
   pruneHostCapabilityToolRuntime((meta) =>
@@ -161,6 +174,8 @@ export function buildHostCapabilityTools(input: {
   const ctx: HostCapabilityToolContext = {
     threadId: input.threadId,
     imagesReadable: input.imagesReadable,
+    cwd: input.cwd,
+    ...(input.getSandbox ? { getSandbox: input.getSandbox } : {}),
   };
   const out: AgentTool[] = [];
   for (const plugin of activePlugins()) {
