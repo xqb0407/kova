@@ -171,6 +171,11 @@ async function waitForComposerReady(page) {
   await composer.waitFor({ state: "visible", timeout: 30_000 }).catch(() => {});
 }
 
+/** reload 默认 30s 超时在慢 CI 上不够（Electron 首屏 10~15s、缓存 compaction 40s+）。 */
+async function reloadPage(page) {
+  await page.reload({ waitUntil: "domcontentloaded", timeout: 90_000 });
+}
+
 /**
  * 等恢复提示。CI 失败现场没有截图，超时前把正文与最近 run_state 打进日志，
  * 区分「提示没渲染」和「快照还没到/被 auto resume 抢先」。
@@ -507,7 +512,10 @@ async function launchUi(dataDir, marker, consoleErrors, onLaunch) {
   page.on("pageerror", (e) => consoleErrors.push(`pageerror: ${String(e).slice(0, 300)}`));
   await page.waitForLoadState("domcontentloaded");
   await sleep(1500);
-  await page.evaluate((version) => {
+  // 界面语言固定中文：直接写 localStorage 再 reload 会被旧页 beforeunload 的
+  // 内存 prefs 落盘覆盖回 "system"（英文 CI 上变英文 UI，中文 selector 全
+  // 匹配不到）；addInitScript 在每次新文档执行脚本前写入，reload 后也生效。
+  await page.addInitScript((version) => {
     try {
       localStorage.setItem("onboarding.completed.v1", "1");
       localStorage.setItem("changelog.seenVersion.v1", version);
@@ -518,7 +526,7 @@ async function launchUi(dataDir, marker, consoleErrors, onLaunch) {
       /* ignore */
     }
   }, appVersion);
-  await page.reload({ waitUntil: "domcontentloaded" });
+  await reloadPage(page);
   // CI 上 Next dev 首编 + sidecar 启动比本地慢；固定 sleep 会在慢机上误判
   await sleep(500);
   // 只认主输入框的 CodeMirror，避免把其他 .cm-content 当成 composer
@@ -540,6 +548,11 @@ async function launchUi(dataDir, marker, consoleErrors, onLaunch) {
       .evaluate(() => document.body.innerText.slice(0, 400))
       .catch(() => "");
     fail(`composer not found; body=${body}`);
+  }
+  // 语言播种必须真的生效：UI 是英文时中文按钮/恢复提示断言会全部失效。
+  const uiLang = await page.evaluate(() => document.documentElement.lang).catch(() => "");
+  if (!uiLang.toLowerCase().startsWith("zh")) {
+    fail(`expected zh-CN UI after locale seed, got "${uiLang}"`);
   }
   return { app, page };
 }
@@ -604,11 +617,19 @@ async function main() {
 
     // ---------- B: 用户 Stop，重开不自动恢复 ----------
     // 新对话：点侧栏「新对话」按钮（避免复用 A 会话）
-    const newChat = page.getByRole("button", { name: /新对话/ }).first();
-    if ((await newChat.count()) > 0) {
-      await newChat.click();
-      await sleep(800);
-    }
+    const newChat = page.getByRole("button", { name: /新对话|New chat/ }).first();
+    // 不再静默跳过（找不到就等 60s STOP 超时，掩盖真实原因）
+    await newChat.waitFor({ state: "visible", timeout: 20_000 });
+    await newChat.click();
+    // 等真的切到新草稿（A 会话正文退场）再输入：慢 CI 上固定 sleep 不够时，
+    // STOP 消息会送进 A 会话。
+    await waitFor(
+      async () => !(await containsText(page, "E2E_CRASH_RECOVERY_A")),
+      "new chat draft",
+      20_000,
+      200,
+    );
+    await waitForComposerReady(page);
     await page.evaluate(() => document.querySelector('[data-slot="aui-cm-input"] .cm-content')?.focus?.());
     await page.keyboard.type("E2E_CRASH_RECOVERY_STOP 请回答停止测试", { delay: 10 });
     await page.keyboard.press("Enter");
@@ -628,7 +649,7 @@ async function main() {
     );
 
     // 重开 A 会话并不应触发任何新的 mock 请求；这里直接刷新页面，让快照重新物化。
-    await page.reload({ waitUntil: "domcontentloaded" });
+    await reloadPage(page);
     await waitForComposerReady(page);
     await sleep(2500);
     await page.evaluate(() => {
@@ -663,7 +684,7 @@ async function main() {
       console.log(`[e2e] killing sidecar pid=${pid}`);
       process.kill(pid, "SIGKILL");
       await waitFor(async () => (await page.evaluate(() => window.__e2e.piExit)) > 0, "pi-exit", 20_000);
-      await page.reload({ waitUntil: "domcontentloaded" });
+      await reloadPage(page);
     await waitForComposerReady(page);
       await sleep(2500);
       await page.evaluate(() => {
@@ -703,7 +724,7 @@ async function main() {
       console.log(`[e2e] killing sidecar pid=${pid}`);
       process.kill(pid, "SIGKILL");
       await waitFor(async () => (await page.evaluate(() => window.__e2e.piExit)) > 0, "pi-exit", 20_000);
-      await page.reload({ waitUntil: "domcontentloaded" });
+      await reloadPage(page);
     await waitForComposerReady(page);
       await sleep(2500);
       await removeOverlays(page);
@@ -787,7 +808,7 @@ async function main() {
       // 晚挂载，单次 count 会漏点，命令一直挂在审批态，15s 探针超时（本地把渲染层
       // CPU 限速 8x 可稳定复现，CI 慢机同形）。这里先等卡片出现再点；若本轮不需要
       // 审批（策略已放行），副作用会先落地，同样放行。
-      const approval = page.getByRole("button", { name: /批准|仅这一次/ }).first();
+      const approval = page.getByRole("button", { name: /批准|仅这一次|Approve|Just this once/i }).first();
       const toolMarkerWritten = () => {
         try {
           return readFileSync(toolMarkerFile, "utf8").includes("run");
@@ -819,7 +840,7 @@ async function main() {
       console.log(`[e2e] killing sidecar pid=${pid} during tool_exec`);
       process.kill(pid, "SIGKILL");
       await waitFor(async () => (await page.evaluate(() => window.__e2e.piExit)) > 0, "pi-exit", 20_000);
-      await page.reload({ waitUntil: "domcontentloaded" });
+      await reloadPage(page);
     await waitForComposerReady(page);
       await sleep(2500);
       await removeOverlays(page);

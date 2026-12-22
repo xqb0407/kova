@@ -83,6 +83,11 @@ async function waitFor(fn, label, timeoutMs = 60_000, intervalMs = 250) {
 const bodyText = (page) => page.evaluate(() => document.body.innerText);
 const containsText = async (page, needle) => (await bodyText(page)).includes(needle);
 
+/** reload 默认 30s 超时在慢 CI 上不够（Electron 首屏 10~15s、缓存 compaction 40s+）。 */
+async function reloadPage(page) {
+  await page.reload({ waitUntil: "domcontentloaded", timeout: 90_000 });
+}
+
 async function reachable(url) {
   try {
     const res = await fetch(url, { signal: AbortSignal.timeout(1500) });
@@ -358,7 +363,10 @@ async function launchUi(dataDir, marker, consoleErrors, onLaunch) {
   page.on("pageerror", (e) => consoleErrors.push(`pageerror: ${String(e).slice(0, 300)}`));
   await page.waitForLoadState("domcontentloaded");
   await sleep(1500);
-  await page.evaluate((version) => {
+  // 界面语言固定中文：直接写 localStorage 再 reload 会被旧页 beforeunload 的
+  // 内存 prefs 落盘覆盖回 "system"（英文 CI 上变英文 UI）；addInitScript 在
+  // 每次新文档执行脚本前写入，reload 后也生效。
+  await page.addInitScript((version) => {
     try {
       localStorage.setItem("onboarding.completed.v1", "1");
       localStorage.setItem("changelog.seenVersion.v1", version);
@@ -369,7 +377,7 @@ async function launchUi(dataDir, marker, consoleErrors, onLaunch) {
       /* ignore */
     }
   }, appVersion);
-  await page.reload({ waitUntil: "domcontentloaded" });
+  await reloadPage(page);
   await sleep(500);
   const composer = page.locator('[data-slot="aui-cm-input"] .cm-content').last();
   try {
@@ -388,6 +396,10 @@ async function launchUi(dataDir, marker, consoleErrors, onLaunch) {
       .evaluate(() => document.body.innerText.slice(0, 400))
       .catch(() => "");
     fail(`composer not found; body=${body}`);
+  }
+  const uiLang = await page.evaluate(() => document.documentElement.lang).catch(() => "");
+  if (!uiLang.toLowerCase().startsWith("zh")) {
+    fail(`expected zh-CN UI after locale seed, got "${uiLang}"`);
   }
   return { app, page };
 }
@@ -448,12 +460,15 @@ async function main() {
       /(1 条评论|1 comment)/u.test(header),
       `review summary header missing count: ${header}`,
     );
-    // 展开后才能看到 finding 本体：标题 + P2 徽标
+    // 展开后才能看到 finding 本体：标题 + P2 徽标。
+    // 轮末过程折叠会自动收起并 mark 折叠闸（useFoldToggleGuard 560ms 窗口），
+    // 汇总卡刚出现就点会被吞掉；等窗口过去再点。
+    await sleep(700);
     await summary.locator("button").first().click();
     await waitFor(
       async () => (await summary.innerText()).includes(REVIEW_TITLE),
       "review finding title",
-      10_000,
+      15_000,
     );
     const expanded = await summary.innerText();
     assert(expanded.includes("P2"), `review summary missing severity: ${expanded}`);
