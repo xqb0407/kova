@@ -35,6 +35,7 @@ import { currentTurnOf } from "../sessions/registry";
 import { checkpointCapture, checkpointPrepare } from "../checkpoint/store";
 import { buildBrowserTools } from "./browser-tools";
 import { buildComputerTools } from "./computer-tools";
+import { buildHostCapabilityTools } from "./host-capabilities";
 import { buildScreenshotTool } from "./screenshot-tool";
 import { buildImageGenTool } from "./imagegen-tool";
 import { buildSeeImageTool } from "./see-image-tool";
@@ -1001,6 +1002,15 @@ export function buildTools(
     // 见 computer-skill.ts）。act 还会在 modes.ts 的审批表里逐次确认。
     // imagesReadable 传下去：模型读不了图时 observe 降级成纯文本，别塞 image 块。
     ...(computerAllowed ? buildComputerTools(threadId, { imagesReadable }) : []),
+    // 原生 v2 Host Bindings（browser.use@1 / computer.use@1）：只在互动桌面面
+    // 暴露；binding 所需技能已加载 + 宿主设置允许才出现，具体见 host-capabilities。
+    ...buildHostCapabilityTools({
+      cwd,
+      threadId,
+      interactive: !imSession && hasDesktopUi() && !isAcpRuntime(),
+      imagesReadable,
+      skillSnapshot,
+    }),
     // 文生图（OpenAI 兼容 images 协议，见 imagegen-tool.ts）：开关关闭时不注册；
     // 开启但缺模型时保留工具，execute 内给出配置提示。
     ...(getImageGenConfig().enabled

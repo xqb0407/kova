@@ -26,6 +26,8 @@ import { noteSkillLoaded } from "../secrets/secrets";
 import type { ExternalDir } from "pi-protocol";
 import { truncateUtf8 } from "../utils/text";
 import { logErr } from "../log";
+import { listInstalledPlugins, pluginDataRootFor } from "../plugins/plugins";
+import { expandPluginScriptText } from "../plugins/expand";
 
 export const SKILL_USE_TOOL_NAME = "use_skill";
 
@@ -146,8 +148,22 @@ export function buildSkillUseTool(
         return errorResult(`技能 "${hit.name}" 解析失败：${parsed.errors.join("；")}`);
       }
       const fullContent = parsed.draft.content;
-      const content = truncateUtf8(fullContent, MAX_SKILL_BODY_BYTES);
-      const truncated = content.length < fullContent.length;
+      // 插件技能正文里的 $CODEX_PLUGIN_ROOT / ${CLAUDE_PLUGIN_ROOT} 等路径写法
+      // 在交给模型前按所属插件根/数据目录展开（技能正文不是 shell，模型不会自己设 env）
+      const expandedContent =
+        hit.scope === "plugin" && hit.pluginId
+          ? (() => {
+              const plugin = listInstalledPlugins().find((p) => p.pluginId === hit.pluginId);
+              return plugin
+                ? expandPluginScriptText(fullContent, {
+                    root: plugin.manifest.root,
+                    dataRoot: pluginDataRootFor(hit.pluginId!),
+                  })
+                : fullContent;
+            })()
+          : fullContent;
+      const content = truncateUtf8(expandedContent, MAX_SKILL_BODY_BYTES);
+      const truncated = content.length < expandedContent.length;
       const text = [
         `已加载技能 "${hit.qualifiedName ?? parsed.draft.name}"（${SCOPE_ZH[hit.scope]}）`,
         `技能文件：${hit.path}`,

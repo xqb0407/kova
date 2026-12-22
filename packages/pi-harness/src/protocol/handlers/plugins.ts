@@ -454,12 +454,16 @@ async function pluginOp(reqId: string, msg: Record<string, unknown>): Promise<vo
       const { type: _pType, ...pluginsData } = await pluginsPayload(cwd, scopedProjectId(msg.projectId));
       const { type: _mType, ...marketplacesData } = marketplacesPayload();
       // 安装类操作附带目标插件名（结果帧到达时前端 pending 可能尚未登记，
-      // 成功提示不依赖 key）：本地安装的清单校验保证 name === 目录 basename
+      // 成功提示不依赖 key）：优先用实际物化的 manifest.name（市场条目名/本地目录
+      // 名可能与清单 name 不同，用错会让装后配置引导按 name 查不到条目）。
+      const materializedName = materializedPluginId
+        ? materializedPluginId.slice(0, materializedPluginId.lastIndexOf("@"))
+        : "";
       const targetName =
         op === "install_plugin"
-          ? String(msg.name ?? "")
+          ? materializedName || String(msg.name ?? "")
           : op === "install_plugin_local"
-            ? basename(String(msg.path ?? ""))
+            ? materializedName || basename(String(msg.path ?? ""))
             : "";
       send({
         type: "plugin_op_result",

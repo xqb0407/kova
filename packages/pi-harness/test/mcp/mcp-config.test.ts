@@ -780,7 +780,8 @@ describe("Codex 插件 MCP 字段兼容", () => {
       const def = defs.find((entry) => entry.name === "claude-srv");
       expect(def?.cwd).toBeUndefined();
       expect(def?.envVars).toBeUndefined();
-      expect(def?.pluginDataRoot).toBeUndefined();
+      // PLUGIN_DATA 是跨生态统一提供的数据目录（不再只给 Codex）；cwd/env_vars 仍不套用
+      expect(def?.pluginDataRoot).toContain("plugin-data");
       const text = diagnostics.join("\n");
       expect(text).toContain('忽略未知字段 "cwd"');
       expect(text).toContain('忽略未知字段 "env_vars"');

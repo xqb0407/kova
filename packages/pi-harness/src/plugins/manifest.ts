@@ -6,6 +6,7 @@
  */
 import {
   existsSync,
+  readdirSync,
   readFileSync,
   statSync,
 } from "node:fs";
@@ -13,6 +14,8 @@ import { basename, isAbsolute, join, resolve, sep } from "node:path";
 import { homedir } from "node:os";
 import type { HookConfig, HookEventName } from "../agent/hooks";
 import { pluginDepsStatus } from "./plugin-deps";
+import { selectPluginManifest } from "./compat";
+import { SUPPORTED_AGENT_PLUGIN_SCHEMA_VERSIONS } from "./compat/types";
 
 // ---------------------------------------------------------------------------
 // 类型
@@ -47,7 +50,7 @@ export type PluginComponents = {
   apps?: string;
 };
 
-export type PluginConfigFieldType = "string" | "secret" | "enum";
+export type PluginConfigFieldType = "string" | "secret" | "enum" | "boolean";
 
 /**
  * 插件装后配置字段声明（清单 `config` 块规范化产物）。
@@ -72,9 +75,91 @@ export type PluginConfigField = {
   env?: string;
   /** 注入 http 服务器请求头的头名（secret 专用；走 mcp-secrets headers 绑定通道） */
   header?: string;
+  /** 兼容生态别名 env：同一配置值同时注入这些环境变量名（如 Codex/Claude 的 OPTION 命名） */
+  envAliases?: string[];
+};
+
+/** 插件展示/发现元数据（interface / extensions.com.openai.interface 归一产物） */
+export type PluginInterfaceMeta = {
+  displayName?: string;
+  shortDescription?: string;
+  longDescription?: string;
+  developerName?: string;
+  category?: string;
+  capabilities?: string[];
+  websiteURL?: string;
+  privacyPolicyURL?: string;
+  termsOfServiceURL?: string;
+  supportURL?: string;
+  defaultPrompt?: string[];
+  brandColor?: string;
+  composerIcon?: string;
+  logo?: string;
+  logoDark?: string;
+  screenshots?: string[];
+};
+
+/** App / Connector 声明（.app.json / apps 文件的归一产物） */
+export type PluginAppBinding = {
+  name: string;
+  /** 连接器 / App 身份：Codex 为 id，MiniMax 风格为 provider */
+  id?: string;
+  provider?: string;
+  sourcePath: string;
+};
+
+/** 原生 v2 Host Binding：声明式请求复用宿主已实现能力（不携带实现） */
+export type PluginHostBinding = {
+  schemaVersion: 1;
+  bindingId: string;
+  logicalToolName: string;
+  hostCapability: { id: string; version: number };
+  requiredSkills: string[];
+  allowedSurfaces: ["interactive"];
+  sourcePath: string;
+};
+
+/** 原生配置权限声明（安装前审查；默认拒绝未声明项） */
+export type PluginPermissions = {
+  filesystem?: {
+    workspaceRead?: boolean;
+    workspaceWrite?: boolean;
+    pluginData?: boolean;
+  };
+  network?: { hosts?: string[] };
+  shell?: boolean;
+  secrets?: string[];
+};
+
+/** Showcases 展示条目（showcases.json） */
+export type PluginShowcaseItem = {
+  id: string;
+  text: string;
+  query: string;
+  media?: {
+    type: "image" | "video";
+    path: string;
+    posterPath?: string;
+    alt?: string;
+  };
+};
+export type PluginShowcaseDecl = {
+  schemaVersion: 1;
+  items: PluginShowcaseItem[];
+};
+
+/** 结构化诊断（字符串 diagnostics 保留兼容） */
+export type PluginDiagnostic = {
+  code: string;
+  severity: "error" | "warning" | "unsupported" | "info";
+  message: string;
+  source?: string;
+  params?: Record<string, unknown>;
 };
 
 export type PluginManifest = {
+  /** 原生规范版本：缺省 = 1（旧清单）；2 = 原生 v2 */
+  schemaVersion?: 1 | 2;
   /** 稳定标识（ASCII，且须与目录名一致）：pluginId、cache 路径与状态键都用它 */
   name: string;
   /** 展示名（可中文）：UI 优先显示；缺省回退 name */
@@ -93,6 +178,26 @@ export type PluginManifest = {
   components: PluginComponents;
   /** 装后配置字段声明（无声明或缺省 = 插件无需配置） */
   config?: PluginConfigField[];
+  /** interface / extensions.com.openai.interface 归一后的完整展示元数据 */
+  interfaceMeta?: PluginInterfaceMeta;
+  /** Apps / Connector 绑定声明 */
+  apps?: PluginAppBinding[];
+  /** 安装后引导技能（SKILL.md 相对路径） */
+  onboardingSkill?: string;
+  /** 示例问题（≤3；Showcase 缺省时的详情页回退） */
+  exampleQueries?: string[];
+  /** Showcases 配置路径（相对插件根，原生/兼容可选） */
+  showcasesPath?: string;
+  /** Showcases 解析结果（原文缺省/为空时不出现） */
+  showcases?: PluginShowcaseDecl;
+  /** 原生 v2 Host Bindings（仅 kova 原生允许） */
+  hostBindings?: PluginHostBinding[];
+  /** MiniApp 清单路径（原生解析/展示；运行宿主后续里程碑） */
+  miniappPath?: string;
+  /** 原生 v2 权限声明 */
+  permissions?: PluginPermissions;
+  /** 结构化诊断（与 diagnostics 并行输出，兼容旧调用方） */
+  structuredDiagnostics?: PluginDiagnostic[];
   /** 生态清单里 v1 不支持的组件（agents 等），提示性诊断 */
   unsupported: string[];
   /** 清单级诊断（未知字段、组件路径不存在等；不阻断安装） */
@@ -110,6 +215,10 @@ export type InstalledPlugin = {
   /** git 来源的短 revision（目录来源为内容签名，仅展示用） */
   revision?: string;
   installedAt: string;
+  /** 内容摘要（安装时校验计算；链接安装或旧元数据缺省） */
+  contentDigest?: string;
+  /** 市场条目的认证策略（Codex policy.authentication；旧条目缺省） */
+  authPolicy?: "on_install" | "on_use";
   /** 来源市场已不在登记表中（插件保留可用，仅无更新通道） */
   sourceMissing: boolean;
   /** 链接安装（dev 模式，目录市场专属）：cache 条目是指向源目录的符号链接，
@@ -243,19 +352,6 @@ export const PLUGIN_NAME_RE = /^[a-z0-9][a-z0-9._-]{0,127}$/;
 /** Codex 生态名字：大小写字母/数字/`._-`，但点只能作为分隔符（不允许开头/结尾/连续点） */
 const ECOSYSTEM_NAME_RE = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$/;
 const AGENT_PLUGIN_NAME_RE = /^[a-z0-9](?:[a-z0-9.-]{0,62}[a-z0-9])?$/;
-/** Agent Plugins v1 清单规范（根 plugin.json 的 $schema） */
-const AGENT_PLUGIN_SCHEMA_PREFIX = "https://agent-plugins.org/schemas/";
-const AGENT_PLUGIN_SCHEMA_URI = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json";
-
-const MANIFEST_PROBES: Array<{ kind: PluginManifestKind; dir: string; file: string }> = [
-  // kova 原生永远最优先；生态内部按 Codex 的探测顺序（codex → claude → cursor）
-  { kind: "kova", dir: ".kova-plugin", file: "plugin.json" },
-  { kind: "codex", dir: ".codex-plugin", file: "plugin.json" },
-  { kind: "claude", dir: ".claude-plugin", file: "plugin.json" },
-  { kind: "cursor", dir: ".cursor-plugin", file: "plugin.json" },
-];
-
-const MANIFEST_NAME_KEY = "name";
 
 /** 组件字段 → 规范化后的路径数组（未声明返回空数组） */
 export function pluginComponentPaths(
@@ -288,12 +384,6 @@ function agentPluginNameError(name: string): string | undefined {
     return "name 只能包含小写字母、数字、`.`、`-`，且首尾必须是字母或数字";
   }
   return undefined;
-}
-
-/** 根 plugin.json 是否为 Agent Plugins v1 清单（只看 $schema 前缀，避免误吞普通文件） */
-function isAgentPluginManifestDoc(doc: Record<string, unknown>): boolean {
-  const schema = asString(doc.$schema);
-  return Boolean(schema && schema.startsWith(AGENT_PLUGIN_SCHEMA_PREFIX));
 }
 
 export function isRecord(v: unknown): v is Record<string, unknown> {
@@ -366,23 +456,35 @@ const CONFIG_TYPE_ALIASES: Record<string, PluginConfigFieldType> = {
   apikey: "secret",
   enum: "enum",
   select: "enum",
+  boolean: "boolean",
+  bool: "boolean",
+};
+
+type ConfigNormalizeOptions = {
+  /** 缺省注入 env 前缀（如 KOVA_PLUGIN_OPTION_ / CODEX_PLUGIN_OPTION_）
+   *  指定后，未写 env/header 的字段自动派生 `${prefix}${KEY}`，不再丢弃 */
+  defaultEnvPrefix?: string;
+  /** 兼容同义 env 前缀（如 CLAUDE_PLUGIN_OPTION_）：与主 env 同时注入 */
+  altEnvPrefixes?: string[];
 };
 
 /**
- * 归一配置声明。source 标签用于诊断（kova=config / codex=interface.userConfig）。
+ * 归一配置声明。source 标签用于诊断（kova=config / codex=userConfig）。
  * 非法整条丢弃并记诊断（不阻断安装）；返回 undefined = 无有效声明。
  * 生态形状宽容解析：数组或「key → 字段」映射均可，type 同义词归一
- * （password/token/apikey → secret、select → enum）。
+ * （password/token/apikey/secret + sensitive:true → secret、select → enum、
+ * bool/boolean → boolean）。未写 env/header 时按 options 派生默认 OPTION 环境变量。
  */
 function normalizePluginConfig(
   raw: unknown,
   source: string,
   diagnostics: string[],
+  options: ConfigNormalizeOptions = {},
 ): PluginConfigField[] | undefined {
   const items: unknown[] = Array.isArray(raw)
     ? raw
     : isRecord(raw)
-      ? Object.entries(raw).map(([key, v]) => ({ key, ...(isRecord(v) ? v : {}) }))
+      ? Object.entries(raw).map(([key, v]) => ({ ...(isRecord(v) ? v : {}), key }))
       : [];
   if (items.length === 0) {
     if (raw !== undefined) diagnostics.push(`${source}: 应为字段数组，已忽略`);
@@ -413,31 +515,55 @@ function normalizePluginConfig(
       continue;
     }
     const rawType = asString(item.type)?.toLowerCase();
-    const type: PluginConfigFieldType =
+    let type: PluginConfigFieldType =
       (rawType && CONFIG_TYPE_ALIASES[rawType]) || "string";
-    const options = Array.isArray(item.options)
+    // Codex/MiniMax 风格的 sensitive:true 归一为 secret（显式 enum 仍保留）
+    if (item.sensitive === true && type !== "enum") type = "secret";
+    const enumOptions = Array.isArray(item.options)
       ? item.options.filter((o): o is string => typeof o === "string" && o.trim().length > 0)
       : undefined;
-    if (type === "enum" && (!options || options.length === 0)) {
+    if (type === "enum" && (!enumOptions || enumOptions.length === 0)) {
       diagnostics.push(`${source}.${key}: enum 类型必须给 options，已忽略`);
       continue;
     }
     const title = asString(item.title) ?? asString(item.label) ?? key;
     const description = asString(item.description);
-    const env = asString(item.env);
+    let env = asString(item.env);
     const header = asString(item.header);
-    const def = asString(item.default);
+    const rawDefault = item.default;
+    let def =
+      typeof rawDefault === "string"
+        ? asString(rawDefault)
+        : typeof rawDefault === "boolean"
+          ? String(rawDefault)
+          : typeof rawDefault === "number" && Number.isFinite(rawDefault)
+            ? String(rawDefault)
+            : undefined;
     if (def && type === "secret") {
       diagnostics.push(`${source}.${key}: secret 类型禁止 default，已丢弃`);
+      def = undefined;
     }
-    if (def && type === "enum" && options && !options.includes(def)) {
+    if (def && type === "enum" && enumOptions && !enumOptions.includes(def)) {
       diagnostics.push(`${source}.${key}: default 不在 options 内，已丢弃`);
+      def = undefined;
     }
-    // 注入目标：env（stdio 进程环境变量）或 header（http 请求头）。两类类型
-    // 都二选一即可；与服务器 transport 的错配在注入/绑定层按 def.transport 路由
+    if (def && type === "boolean" && def !== "true" && def !== "false") {
+      diagnostics.push(`${source}.${key}: boolean 的 default 只能是 true/false，已丢弃`);
+      def = undefined;
+    }
+    // 注入目标：显式 env/header 优先；未声明时按生态约定派生默认 OPTION env
+    const keyEnvSegment = key.replace(/[^A-Za-z0-9]+/g, "_").toUpperCase();
+    let envAliases: string[] = [];
     if (!env && !header) {
-      diagnostics.push(`${source}.${key}: 缺少 env 或 header（配置值需要注入目标），已忽略`);
-      continue;
+      if (options.defaultEnvPrefix) {
+        env = `${options.defaultEnvPrefix}${keyEnvSegment}`;
+        envAliases = (options.altEnvPrefixes ?? [])
+          .map((prefix) => `${prefix}${keyEnvSegment}`)
+          .filter((name) => name !== env);
+      } else {
+        diagnostics.push(`${source}.${key}: 缺少 env 或 header（配置值需要注入目标），已忽略`);
+        continue;
+      }
     }
     if (env && !PLUGIN_CONFIG_ENV_RE.test(env)) {
       diagnostics.push(`${source}.${key}: env 名需匹配 ${PLUGIN_CONFIG_ENV_RE.source}，已忽略`);
@@ -453,10 +579,11 @@ function normalizePluginConfig(
       title,
       ...(description ? { description } : {}),
       type,
-      ...(type === "enum" && options ? { options } : {}),
+      ...(type === "enum" && enumOptions ? { options: enumOptions } : {}),
       ...(item.required === true ? { required: true } : {}),
       ...(def && type !== "secret" ? { default: def } : {}),
       ...(env ? { env } : {}),
+      ...(envAliases.length ? { envAliases } : {}),
       // header 对两类类型都有意义：非敏感 → http def.headers 直注入；
       // secret → mcp-secrets headers 绑定（握手时解密注入）
       ...(header ? { header } : {}),
@@ -470,6 +597,460 @@ function normalizePluginConfig(
  * 硬错误（无清单/坏 JSON/名字非法或与目录名不一致）抛出；
  * 软问题进 unsupported / diagnostics。
  */
+const HOST_BINDING_FIELDS = new Set([
+  "$schema",
+  "schemaVersion",
+  "bindingId",
+  "logicalToolName",
+  "hostCapability",
+  "requiredSkills",
+  "allowedSurfaces",
+]);
+const HOST_BINDING_IDENTIFIER_RE = /^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$/;
+const HOST_BINDING_PATH_RE = /^bindings\/[A-Za-z0-9._-]+\.binding\.json$/;
+
+const SHOWCASE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** 读取 showcases.json（结构宽松校验；非法条目跳过并记诊断） */
+export function readPluginShowcasesFile(
+  root: string,
+  rel: string,
+  diagnostics: string[],
+): PluginShowcaseDecl | undefined {
+  let doc: unknown;
+  try {
+    doc = JSON.parse(readFileSync(resolve(root, rel), "utf8"));
+  } catch (err) {
+    diagnostics.push(`${rel}: 解析失败（${err instanceof Error ? err.message : String(err)}）`);
+    return undefined;
+  }
+  if (!isRecord(doc) || doc.schemaVersion !== 1 || !Array.isArray(doc.items)) {
+    diagnostics.push(`${rel}: 需要 { schemaVersion: 1, items: [...] } 形状，已忽略`);
+    return undefined;
+  }
+  if (doc.items.length > 10) {
+    diagnostics.push(`${rel}: items 超过 10 项上限，截断`);
+  }
+  const items: PluginShowcaseItem[] = [];
+  const seen = new Set<string>();
+  for (const [i, raw] of doc.items.slice(0, 10).entries()) {
+    if (!isRecord(raw)) continue;
+    const id = asString(raw.id);
+    if (!id || !SHOWCASE_ID_RE.test(id) || seen.has(id)) {
+      diagnostics.push(`${rel}: items[${i}] id 缺失/非法/重复，已忽略`);
+      continue;
+    }
+    const text = asString(raw.text);
+    const query = asString(raw.query);
+    if (!text || !query) {
+      diagnostics.push(`${rel}: items[${i}] 缺少 text/query，已忽略`);
+      continue;
+    }
+    let media: PluginShowcaseItem["media"];
+    if (raw.media !== undefined) {
+      const m = raw.media;
+      if (!isRecord(m) || (m.type !== "image" && m.type !== "video")) {
+        diagnostics.push(`${rel}: items[${i}].media 类型非法，已忽略媒体`);
+      } else {
+        const pathRaw = asString(m.path);
+        const posterRaw = asString(m.posterPath);
+        const pathRel = pathRaw
+          ? containedRelPath(root, pathRaw, `showcases.items[${i}].media.path`, diagnostics)
+          : undefined;
+        if (!pathRel || !pathRel.startsWith("showcase/")) {
+          if (pathRaw) diagnostics.push(`${rel}: items[${i}].media.path 需位于 showcase/ 下，已忽略媒体`);
+        } else {
+          const posterRel =
+            m.type === "video" && posterRaw
+              ? containedRelPath(root, posterRaw, `showcases.items[${i}].media.posterPath`, diagnostics)
+              : undefined;
+          if (m.type === "video" && !posterRel) {
+            diagnostics.push(`${rel}: items[${i}] 视频缺少合法 posterPath，已忽略媒体`);
+          } else {
+            media = {
+              type: m.type,
+              path: pathRel,
+              ...(posterRel ? { posterPath: posterRel } : {}),
+              ...(asString(m.alt) ? { alt: asString(m.alt)!.slice(0, 512) } : {}),
+            };
+          }
+        }
+      }
+    }
+    seen.add(id);
+    items.push({
+      id,
+      text: text.slice(0, 4096),
+      query: query.slice(0, 4096),
+      ...(media ? { media } : {}),
+    });
+  }
+  return { schemaVersion: 1, items };
+}
+
+/** 轻量收集插件技能 frontmatter name（用于校验 hostBinding.requiredSkills 是否已声明） */
+function declaredPluginSkillNames(
+  root: string,
+  skillDirs: readonly string[] | undefined,
+): Set<string> {
+  const names = new Set<string>();
+  const readName = (file: string, fallback: string): void => {
+    try {
+      const raw = readFileSync(file, "utf8").replace(/^\uFEFF/, "");
+      const match = /^---\s*\n([\s\S]*?)\n---/.exec(raw);
+      const nameMatch = match
+        ? /^name:\s*["']?([^"'\n]+?)["']?\s*$/mu.exec(match[1] ?? "")
+        : null;
+      names.add((nameMatch?.[1]?.trim() || fallback).trim());
+    } catch {
+      names.add(fallback);
+    }
+  };
+  for (const rel of skillDirs ?? []) {
+    const dir = resolve(root, rel);
+    if (!existsSync(dir)) continue;
+    let isDir = false;
+    try {
+      isDir = statSync(dir).isDirectory();
+    } catch {
+      continue;
+    }
+    if (!isDir) {
+      if (dir.endsWith(".md")) {
+        readName(dir, basename(dir, ".md"));
+      }
+      continue;
+    }
+    let entries: string[];
+    try {
+      entries = readdirSync(dir);
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const full = join(dir, entry);
+      try {
+        if (statSync(full).isDirectory()) {
+          const skillFile = join(full, "SKILL.md");
+          if (existsSync(skillFile)) readName(skillFile, entry);
+        } else if (entry.endsWith(".md")) {
+          readName(full, entry.slice(0, -3));
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+  return names;
+}
+
+/** 解析原生 v2 权限声明；声明存在即按「未授权即拒绝」处理，非法声明回落空权限（不是放宽） */
+function readPluginPermissions(
+  raw: unknown,
+  diagnostics: string[],
+): PluginPermissions {
+  if (!isRecord(raw)) {
+    diagnostics.push("permissions: 必须是对象，已按空权限（默认拒绝）处理");
+    return {};
+  }
+  const out: PluginPermissions = {};
+  if (raw.filesystem !== undefined) {
+    if (isRecord(raw.filesystem)) {
+      const fs = raw.filesystem;
+      const next: NonNullable<PluginPermissions["filesystem"]> = {};
+      for (const key of ["workspaceRead", "workspaceWrite", "pluginData"] as const) {
+        if (fs[key] === true) next[key] = true;
+      }
+      if (Object.keys(next).length) out.filesystem = next;
+    } else {
+      diagnostics.push("permissions.filesystem: 必须是对象，已忽略");
+    }
+  }
+  if (raw.network !== undefined) {
+    if (isRecord(raw.network) && Array.isArray(raw.network.hosts)) {
+      const hosts = raw.network.hosts
+        .filter((h): h is string => typeof h === "string" && h.trim().length > 0)
+        .map((h) => h.trim())
+        .slice(0, 64);
+      if (hosts.length) out.network = { hosts };
+    } else {
+      diagnostics.push("permissions.network: 必须是 { hosts: string[] }，已忽略");
+    }
+  }
+  if (raw.shell !== undefined) {
+    if (typeof raw.shell === "boolean") out.shell = raw.shell;
+    else diagnostics.push("permissions.shell: 必须是布尔值，已忽略");
+  }
+  if (raw.secrets !== undefined) {
+    if (Array.isArray(raw.secrets)) {
+      const secrets = raw.secrets
+        .filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+        .map((s) => s.trim())
+        .slice(0, 64);
+      if (secrets.length) out.secrets = secrets;
+    } else {
+      diagnostics.push("permissions.secrets: 必须是字符串数组，已忽略");
+    }
+  }
+  return out;
+}
+
+/** 读取原生 v2 hostBindings 绑定文件（只允许 kova 原生；不存在/非法项记诊断并跳过） */
+export function readPluginHostBindings(
+  root: string,
+  rawPaths: unknown,
+  diagnostics: string[],
+): PluginHostBinding[] {
+  const values = Array.isArray(rawPaths) ? rawPaths : rawPaths === undefined ? [] : [rawPaths];
+  if (values.length > 64) {
+    diagnostics.push("hostBindings: 超过 64 项上限，截断");
+  }
+  const out: PluginHostBinding[] = [];
+  const seenIds = new Set<string>();
+  const seenTools = new Set<string>();
+  for (const [i, rawPath] of values.slice(0, 64).entries()) {
+    const label = values.length > 1 ? `hostBindings[${i}]` : "hostBindings";
+    if (typeof rawPath !== "string") {
+      diagnostics.push(`${label}: 必须为路径字符串，已忽略`);
+      continue;
+    }
+    const rel = containedRelPath(root, rawPath, label, diagnostics);
+    if (!rel) continue;
+    if (!HOST_BINDING_PATH_RE.test(rel)) {
+      diagnostics.push(`${label}: 路径需匹配 bindings/<name>.binding.json（"${rawPath}"），已忽略`);
+      continue;
+    }
+    if (!fileExists(root, rel)) {
+      diagnostics.push(`${label}: 声明的路径 "${rel}" 不存在或类型不符`);
+      continue;
+    }
+    let doc: unknown;
+    try {
+      doc = JSON.parse(readFileSync(resolve(root, rel), "utf8"));
+    } catch (err) {
+      diagnostics.push(`${rel}: 解析失败（${err instanceof Error ? err.message : String(err)}）`);
+      continue;
+    }
+    if (!isRecord(doc)) {
+      diagnostics.push(`${rel}: 顶层必须是对象，已忽略`);
+      continue;
+    }
+    for (const key of Object.keys(doc)) {
+      if (!HOST_BINDING_FIELDS.has(key)) {
+        diagnostics.push(`${rel}: 忽略未知字段 "${key}"`);
+      }
+    }
+    const readIdent = (value: unknown, field: string): string | undefined => {
+      if (typeof value !== "string" || value.length > 128 || !HOST_BINDING_IDENTIFIER_RE.test(value)) {
+        diagnostics.push(`${rel}: ${field} 非法（需匹配 ${HOST_BINDING_IDENTIFIER_RE.source}），已忽略`);
+        return undefined;
+      }
+      return value;
+    };
+    if (doc.schemaVersion !== 1) {
+      diagnostics.push(`${rel}: schemaVersion 必须为 1，已忽略`);
+      continue;
+    }
+    const bindingId = readIdent(doc.bindingId, "bindingId");
+    const logicalToolName = readIdent(doc.logicalToolName, "logicalToolName");
+    let hostCapability: PluginHostBinding["hostCapability"] | undefined;
+    if (!isRecord(doc.hostCapability)) {
+      diagnostics.push(`${rel}: hostCapability 必须是对象，已忽略`);
+    } else {
+      const id = readIdent(doc.hostCapability.id, "hostCapability.id");
+      const version = doc.hostCapability.version;
+      if (typeof version !== "number" || !Number.isInteger(version) || version < 1) {
+        diagnostics.push(`${rel}: hostCapability.version 必须为 >=1 的整数，已忽略`);
+      } else if (id) {
+        hostCapability = { id, version };
+      }
+    }
+    let requiredSkills: string[] | undefined;
+    if (!Array.isArray(doc.requiredSkills) || doc.requiredSkills.length === 0) {
+      diagnostics.push(`${rel}: requiredSkills 必须是非空字符串数组，已忽略`);
+    } else {
+      const skills: string[] = [];
+      for (const item of doc.requiredSkills) {
+        const name = readIdent(item, "requiredSkills[]");
+        if (name && !skills.includes(name)) skills.push(name);
+      }
+      if (skills.length === 0) diagnostics.push(`${rel}: requiredSkills 无有效项，已忽略`);
+      else requiredSkills = skills;
+    }
+    let allowedSurfaces: ["interactive"] | undefined;
+    if (
+      !Array.isArray(doc.allowedSurfaces) ||
+      doc.allowedSurfaces.length !== 1 ||
+      doc.allowedSurfaces[0] !== "interactive"
+    ) {
+      diagnostics.push(`${rel}: allowedSurfaces 仅支持 ["interactive"]，已忽略`);
+    } else {
+      allowedSurfaces = ["interactive"];
+    }
+    if (!bindingId || !logicalToolName || !hostCapability || !requiredSkills || !allowedSurfaces) {
+      continue;
+    }
+    if (seenIds.has(bindingId)) {
+      diagnostics.push(`${rel}: bindingId "${bindingId}" 重复，已忽略`);
+      continue;
+    }
+    if (seenTools.has(logicalToolName)) {
+      diagnostics.push(`${rel}: logicalToolName "${logicalToolName}" 重复，已忽略`);
+      continue;
+    }
+    seenIds.add(bindingId);
+    seenTools.add(logicalToolName);
+    out.push({
+      schemaVersion: 1,
+      bindingId,
+      logicalToolName,
+      hostCapability,
+      requiredSkills,
+      allowedSurfaces,
+      sourcePath: rel,
+    });
+  }
+  return out;
+}
+
+/** 解析 .app.json / apps 文件：`{ apps: { <name>: { id? , provider? } } }` */
+export function readPluginAppsFile(
+  root: string,
+  rel: string,
+  diagnostics: string[],
+): PluginAppBinding[] {
+  let doc: unknown;
+  try {
+    doc = JSON.parse(readFileSync(resolve(root, rel), "utf8"));
+  } catch (err) {
+    diagnostics.push(`${rel}: 解析失败（${err instanceof Error ? err.message : String(err)}）`);
+    return [];
+  }
+  if (!isRecord(doc) || !isRecord(doc.apps)) {
+    diagnostics.push(`${rel}: 需要 { apps: { ... } } 形状，已忽略`);
+    return [];
+  }
+  const out: PluginAppBinding[] = [];
+  for (const [name, raw] of Object.entries(doc.apps).slice(0, 256)) {
+    if (!isRecord(raw)) continue;
+    const id = asString(raw.id);
+    const provider = asString(raw.provider);
+    if (!id && !provider && !asString(raw.appId)) continue;
+    out.push({
+      name,
+      ...(id ?? asString(raw.appId) ? { id: id ?? asString(raw.appId) } : {}),
+      ...(provider ? { provider } : {}),
+      sourcePath: rel,
+    });
+  }
+  return out;
+}
+
+/** interface 元数据字段归一：展示名/图标/URL/颜色/截图都做安全过滤 */
+function readInterfaceMeta(
+  root: string,
+  raw: Record<string, unknown> | undefined,
+  fallback: {
+    privacyPolicyURL?: string;
+    termsOfServiceURL?: string;
+  },
+  diagnostics: string[],
+): PluginInterfaceMeta | undefined {
+  const out: PluginInterfaceMeta = {};
+  const str = (key: string): string | undefined => asString(raw?.[key]);
+  const url = (key: string): string | undefined => {
+    const value = str(key);
+    return value && /^https?:\/\//i.test(value) ? value : undefined;
+  };
+  const list = (value: unknown, max: number): string[] | undefined => {
+    if (!Array.isArray(value)) return undefined;
+    const items = value
+      .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+      .map((item) => item.trim())
+      .slice(0, max);
+    return items.length ? items : undefined;
+  };
+  const shownPath = (key: string): string | undefined => {
+    const value = str(key);
+    if (!value) return undefined;
+    if (/^(https?:|data:)/i.test(value)) return value;
+    const contained = containedRelPath(root, value, `interface.${key}`, diagnostics);
+    return contained;
+  };
+  const displayName = str("displayName")?.slice(0, 80);
+  if (displayName) out.displayName = displayName;
+  for (const key of [
+    "shortDescription",
+    "longDescription",
+    "developerName",
+    "category",
+  ] as const) {
+    const value = str(key);
+    if (value) out[key] = value.slice(0, key.endsWith("Description") ? 2000 : 160);
+  }
+  for (const key of [
+    "websiteURL",
+    "privacyPolicyURL",
+    "termsOfServiceURL",
+    "supportURL",
+  ] as const) {
+    const value = url(key) ?? (key === "websiteURL" ? url("websiteUrl") : undefined);
+    if (value) out[key] = value.slice(0, 2048);
+  }
+  if (!out.privacyPolicyURL && fallback.privacyPolicyURL) {
+    out.privacyPolicyURL = fallback.privacyPolicyURL;
+  }
+  if (!out.termsOfServiceURL && fallback.termsOfServiceURL) {
+    out.termsOfServiceURL = fallback.termsOfServiceURL;
+  }
+  const capabilities = list(raw?.capabilities, 16);
+  if (capabilities) out.capabilities = capabilities;
+  const defaultPrompt = list(raw?.defaultPrompt, 8)?.map((p) => p.slice(0, 2000));
+  if (defaultPrompt) out.defaultPrompt = defaultPrompt;
+  const brandColor = str("brandColor");
+  if (brandColor && /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(brandColor)) {
+    out.brandColor = brandColor;
+  }
+  for (const key of ["composerIcon", "logo", "logoDark"] as const) {
+    const value = shownPath(key);
+    if (value) out[key] = value;
+  }
+  if (Array.isArray(raw?.screenshots)) {
+    const shots: string[] = [];
+    for (const shot of raw.screenshots.slice(0, 16)) {
+      if (typeof shot !== "string" || !shot.trim()) continue;
+      const value = shot.trim();
+      if (/^(https?:|data:)/i.test(value)) shots.push(value);
+      else {
+        const contained = containedRelPath(root, value, "interface.screenshots", diagnostics);
+        if (contained) shots.push(contained);
+      }
+    }
+    if (shots.length) out.screenshots = shots;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** 原生/生态 manifest 中 exampleQueries 的宽松解析（≤3 项，非空） */
+function readExampleQueries(raw: unknown, diagnostics: string[]): string[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw)) {
+    diagnostics.push("exampleQueries: 必须是字符串数组，已忽略");
+    return undefined;
+  }
+  const out = raw
+    .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+    .map((item) => item.trim().slice(0, 4096))
+    .slice(0, 3);
+  return out.length ? out : undefined;
+}
+
+/**
+ * 解析插件根目录的清单（Kova 原生 + 兼容适配器归一）。
+ *
+ * 硬错误（无清单/坏 JSON/名字非法或与目录名不一致/不支持的便携 schema）抛出；
+ * 软问题进 unsupported / diagnostics。
+ */
 export function parsePluginManifest(
   root: string,
   options: { /** 测试注入：覆盖目录名一致性比对的基准名 */ dirName?: string } = {},
@@ -477,67 +1058,47 @@ export function parsePluginManifest(
   const diagnostics: string[] = [];
   const unsupported: string[] = [];
 
-  // 探测顺序：kova 原生 → 根 Agent Plugins v1 → codex → claude → cursor。
-  // Agent 清单只在根 plugin.json 带 agent-plugins.org schema 时成立，避免把
-  // 普通项目的 package/plugin.json 误认成清单。
-  const probes: Array<{ kind: PluginManifestKind; file: string; path: string }> = [];
-  const kovaProbe = MANIFEST_PROBES[0]!;
-  probes.push({
-    kind: kovaProbe.kind,
-    file: `${kovaProbe.dir}/${kovaProbe.file}`,
-    path: join(root, kovaProbe.dir, kovaProbe.file),
-  });
-  if (fileExists(root, "plugin.json")) {
-    try {
-      const candidate = JSON.parse(readFileSync(join(root, "plugin.json"), "utf8")) as unknown;
-      if (isRecord(candidate) && isAgentPluginManifestDoc(candidate)) {
-        probes.push({ kind: "agent", file: "plugin.json", path: join(root, "plugin.json") });
-      }
-    } catch {
-      // 根 plugin.json 坏掉不阻断其它生态清单探测
+  // 原生永远优先；原生缺失才探测生态（详见 plugins/compat/index.ts）
+  const selection = selectPluginManifest(root);
+  diagnostics.push(...selection.diagnostics);
+  const probeKind = selection.kind;
+  const probeFile = selection.file;
+  const doc = selection.doc;
+  const isKova = probeKind === "kova";
+  const openaiDoc = isKova ? undefined : selection.openai?.doc;
+
+  if (probeKind === "agent") {
+    if (!selection.schemaVersion) {
+      const supported = SUPPORTED_AGENT_PLUGIN_SCHEMA_VERSIONS.map(
+        (v) => `https://agent-plugins.org/schemas/${v}/plugin.schema.json`,
+      ).join(" / ");
+      throw new Error(
+        `${probeFile}: 不支持的 Agent Plugins schema（${selection.schemaUri ?? asString(doc.$schema) ?? "缺失"}；支持 ${supported}）`,
+      );
     }
   }
-  for (const p of MANIFEST_PROBES.slice(1)) {
-    probes.push({ kind: p.kind, file: `${p.dir}/${p.file}`, path: join(root, p.dir, p.file) });
-  }
-  const probe = probes.find((p) => existsSync(p.path));
-  if (!probe) {
-    throw new Error(
-      `${root}: 未找到插件清单（已探测 ${probes.map((p) => p.file).join(" / ")}）`,
-    );
-  }
-  let doc: unknown;
-  try {
-    doc = JSON.parse(readFileSync(probe.path, "utf8"));
-  } catch (err) {
-    throw new Error(
-      `${probe.file}: 解析失败（${err instanceof Error ? err.message : String(err)}）`,
-    );
-  }
-  if (!isRecord(doc)) throw new Error(`${probe.file}: 顶层必须是对象`);
 
   const dirName = options.dirName ?? basename(root);
-  const isKova = probe.kind === "kova";
-  let name = asString(doc[MANIFEST_NAME_KEY]);
+  let name = asString(doc.name);
   if (isKova) {
-    if (!name) throw new Error(`${probe.file}: 缺少 name`);
+    if (!name) throw new Error(`${probeFile}: 缺少 name`);
     if (!PLUGIN_NAME_RE.test(name)) {
-      throw new Error(`${probe.file}: name 需匹配 ${PLUGIN_NAME_RE.source}`);
+      throw new Error(`${probeFile}: name 需匹配 ${PLUGIN_NAME_RE.source}`);
     }
     if (dirName !== name) {
-      throw new Error(`${probe.file}: name（${name}）须与插件目录名（${dirName}）一致`);
+      throw new Error(`${probeFile}: name（${name}）须与插件目录名（${dirName}）一致`);
     }
   } else {
-    if (probe.kind === "agent") {
-      if (!name) throw new Error(`${probe.file}: 缺少 name`);
+    if (probeKind === "agent") {
+      if (!name) throw new Error(`${probeFile}: 缺少 name`);
       const error = agentPluginNameError(name);
-      if (error) throw new Error(`${probe.file}: ${error}（"${name}"）`);
+      if (error) throw new Error(`${probeFile}: ${error}（"${name}"）`);
     } else {
       // Codex/Claude/Cursor 允许 name 缺省（回退目录/条目名），也允许目录名与
       // 清单名不同（市场条目/下载目录经常如此）。身份以清单 name 为准。
       name = name ?? dirName;
       const error = ecosystemNameError(name);
-      if (error) throw new Error(`${probe.file}: ${error}（"${name}"）`);
+      if (error) throw new Error(`${probeFile}: ${error}（"${name}"）`);
       if (dirName !== name && options.dirName === undefined) {
         diagnostics.push(`name（${name}）与目录名（${dirName}）不一致，已按清单名处理`);
       }
@@ -545,8 +1106,11 @@ export function parsePluginManifest(
   }
   const pluginName = name ?? dirName;
 
-  const version = asString(doc.version) ?? "0.0.0";
-  const authorRaw = doc.author;
+  /** 主清单优先、overlay/extension 兜底的字段读取（仅非原生分支使用） */
+  const pick = (key: string): unknown =>
+    doc[key] !== undefined ? doc[key] : openaiDoc?.[key];
+  const version = asString(pick("version")) ?? "0.0.0";
+  const authorRaw = pick("author");
   const author = isRecord(authorRaw)
     ? { name: asString(authorRaw.name), url: asString(authorRaw.url) }
     : undefined;
@@ -555,13 +1119,17 @@ export function parsePluginManifest(
   const components: PluginComponents = {};
 
   /** 声明字段 → 规整后的相对路径数组；字符串或字符串数组都收，重复去重 */
-  const pathList = (key: string): string[] => {
-    const value = doc[key];
+  const pathList = (
+    key: string,
+    source: Record<string, unknown> = doc,
+    labelPrefix = key,
+  ): string[] => {
+    const value = source[key];
     if (value === undefined) return [];
     const values = Array.isArray(value) ? value : [value];
     const out: string[] = [];
     values.forEach((raw, i) => {
-      const label = values.length > 1 ? `${key}[${i}]` : key;
+      const label = values.length > 1 ? `${labelPrefix}[${i}]` : labelPrefix;
       if (typeof raw !== "string") {
         diagnostics.push(`${label}: 组件路径必须是字符串，已忽略`);
         return;
@@ -571,23 +1139,41 @@ export function parsePluginManifest(
     });
     return out;
   };
-  const pathOne = (key: string): string | undefined => {
-    const value = doc[key];
+  const pathOne = (
+    key: string,
+    source: Record<string, unknown> = doc,
+    label = key,
+  ): string | undefined => {
+    const value = source[key];
     if (value === undefined) return undefined;
     if (typeof value !== "string") {
-      diagnostics.push(`${key}: 组件路径必须是字符串，已忽略`);
+      diagnostics.push(`${label}: 组件路径必须是字符串，已忽略`);
       return undefined;
     }
-    return containedRelPath(root, value, key, diagnostics) ?? undefined;
+    return containedRelPath(root, value, label, diagnostics) ?? undefined;
   };
   const assignPaths = (key: PluginMultiComponentKind, paths: string[]): void => {
     if (paths.length) components[key] = paths;
   };
 
-  // 装后配置声明：kova 认清单 config 块；codex 认 interface.userConfig（归一同款 schema）
+  // 装后配置 / v2 元数据
   let config: PluginConfigField[] | undefined;
+  let hostBindings: PluginHostBinding[] | undefined;
+  let examples: string[] | undefined;
+  let showcasesPath: string | undefined;
+  let onboardingSkill: string | undefined;
+  let showcases: PluginShowcaseDecl | undefined;
+  let miniappPath: string | undefined;
+  let permissions: PluginPermissions | undefined;
+  let schemaVersion: 1 | 2 | undefined;
 
   if (isKova) {
+    if (doc.schemaVersion === 2) schemaVersion = 2;
+    else if (doc.schemaVersion !== undefined && doc.schemaVersion !== 1) {
+      diagnostics.push(
+        `schemaVersion: 仅支持 1 或 2（"${String(doc.schemaVersion)}"），已按 1 处理`,
+      );
+    }
     assignPaths("skills", pathList("skills"));
     if (isRecord(doc.mcpServers)) {
       diagnostics.push("mcpServers: kova 清单只支持文件路径，内联对象已忽略");
@@ -599,40 +1185,105 @@ export function parsePluginManifest(
     assignPaths("commands", pathList("commands"));
     const panels = pathOne("panels");
     if (panels) components.panels = panels;
-    config = normalizePluginConfig(doc.config, "config", diagnostics);
+    const appsPath = pathOne("apps");
+    if (appsPath) components.apps = appsPath;
+    config = normalizePluginConfig(doc.config, "config", diagnostics, {
+      defaultEnvPrefix: "KOVA_PLUGIN_OPTION_",
+    });
+    if (doc.hostBindings !== undefined) {
+      if (schemaVersion === 2) {
+        hostBindings = readPluginHostBindings(root, doc.hostBindings, diagnostics);
+      } else {
+        diagnostics.push("hostBindings: 仅原生 schemaVersion 2 支持，已忽略");
+      }
+    }
+    examples = readExampleQueries(doc.exampleQueries, diagnostics);
+    const showcasesRaw = pathOne("showcases");
+    if (showcasesRaw) {
+      showcasesPath = showcasesRaw;
+      if (!fileExists(root, showcasesRaw)) {
+        diagnostics.push(`showcases: 声明的路径 "${showcasesRaw}" 不存在或类型不符`);
+      }
+    }
+    const onboardingRaw = pathOne("onboardingSkill");
+    if (onboardingRaw) {
+      onboardingSkill = onboardingRaw;
+      if (!fileExists(root, onboardingRaw)) {
+        diagnostics.push(`onboardingSkill: 声明的路径 "${onboardingRaw}" 不存在或类型不符`);
+      }
+    }
+    const miniRaw = pathOne("miniapp");
+    if (miniRaw) miniappPath = miniRaw;
+    if (doc.permissions !== undefined) {
+      if (schemaVersion === 2) {
+        permissions = readPluginPermissions(doc.permissions, diagnostics);
+      } else {
+        diagnostics.push("permissions: 仅原生 schemaVersion 2 支持，已忽略");
+      }
+    }
+    // 显式 permissions.secrets 未授权的密钥配置项直接下线：避免 UI 要求填写、
+    // 保存又被拒绝，插件永远停在 configState=missing。
+    if (schemaVersion === 2 && permissions && config?.length) {
+      const allowedSecrets = permissions.secrets ?? [];
+      config = config.filter((field) => {
+        if (field.type !== "secret" || allowedSecrets.includes(field.key)) return true;
+        diagnostics.push(`config.${field.key}: secret 字段未在 permissions.secrets 中声明，已忽略`);
+        return false;
+      });
+      if (config.length === 0) config = undefined;
+    }
     for (const key of Object.keys(doc)) {
       if (
-        !["name", "displayName", "version", "description", "author", "icon", "category", "keywords",
-          "homepage", "license", "skills", "mcpServers", "hooks", "subagents",
-          "panels", "commands", "config"].includes(key)
+        ![
+          "name", "displayName", "version", "description", "author", "icon", "category",
+          "keywords", "homepage", "license", "skills", "mcpServers", "hooks", "subagents",
+          "panels", "commands", "config", "schemaVersion", "interface", "apps",
+          "onboardingSkill", "exampleQueries", "showcases", "hostBindings", "miniapp",
+          "permissions", "extensions",
+        ].includes(key)
       ) {
-        diagnostics.push(`${probe.file}: 忽略未知字段 "${key}"`);
+        diagnostics.push(`${probeFile}: 忽略未知字段 "${key}"`);
       }
     }
   } else {
     // ---- skills：声明优先 → 根级 skills/ → Codex 迁移命令技能 ----
-    let skills = pathList("skills");
+    let skills = pathList("skills", doc);
+    if (!skills.length && openaiDoc?.skills !== undefined) {
+      skills = pathList("skills", openaiDoc);
+    }
     if (!skills.length && dirExists(root, "skills")) skills = ["skills"];
-    if (probe.kind === "codex") {
+    if (probeKind === "codex" || (probeKind === "agent" && selection.openai?.source === "overlay")) {
       const migrated = ".codex-plugin/migrated-command-skills";
       if (dirExists(root, migrated) && !skills.includes(migrated)) skills.push(migrated);
     }
     assignPaths("skills", skills);
 
     // ---- mcpServers：路径（string/array）/ 内联对象 / 默认文件 ----
-    const rawMcp = doc.mcpServers;
+    const mcpSource =
+      doc.mcpServers !== undefined
+        ? doc
+        : openaiDoc?.mcpServers !== undefined
+          ? openaiDoc
+          : undefined;
+    const rawMcp = mcpSource?.mcpServers;
     if (isRecord(rawMcp)) {
       components.mcpServersInline = rawMcp;
-    } else if (rawMcp !== undefined) {
-      assignPaths("mcpServers", pathList("mcpServers"));
+    } else if (rawMcp !== undefined && mcpSource) {
+      assignPaths("mcpServers", pathList("mcpServers", mcpSource));
     } else {
-      const defaults = probe.kind === "agent" ? ["mcp.json", ".mcp.json"] : [".mcp.json"];
+      const defaults = probeKind === "agent" ? ["mcp.json", ".mcp.json"] : [".mcp.json"];
       const hit = defaults.find((p) => fileExists(root, p));
       if (hit) components.mcpServers = [hit];
     }
 
     // ---- hooks：路径/路径数组/内联对象/内联数组（数组可混排） ----
-    const rawHooks = doc.hooks;
+    const hooksSource =
+      doc.hooks !== undefined
+        ? doc
+        : openaiDoc?.hooks !== undefined
+          ? openaiDoc
+          : undefined;
+    const rawHooks = hooksSource?.hooks;
     if (rawHooks !== undefined) {
       const values = Array.isArray(rawHooks) ? rawHooks : [rawHooks];
       const hookPaths: string[] = [];
@@ -650,60 +1301,126 @@ export function parsePluginManifest(
       });
       assignPaths("hooks", hookPaths);
       if (inline.length) components.hooksInline = inline;
+    } else if (probeKind === "agent") {
+      const defaults: string[] = [];
+      if (fileExists(root, "hooks.json")) defaults.push("hooks.json");
+      if (fileExists(root, "hooks/hooks.json")) defaults.push("hooks/hooks.json");
+      if (defaults.length) components.hooks = defaults;
     } else if (fileExists(root, join("hooks", "hooks.json"))) {
       components.hooks = ["hooks/hooks.json"];
     }
 
     // ---- commands：显式声明；claude/cursor 认根级 commands/ ----
-    let commands = pathList("commands");
+    const commandsSource =
+      doc.commands !== undefined
+        ? doc
+        : openaiDoc?.commands !== undefined
+          ? openaiDoc
+          : undefined;
+    let commands = commandsSource ? pathList("commands", commandsSource) : [];
     if (
       !commands.length &&
-      (probe.kind === "claude" || probe.kind === "cursor") &&
+      (probeKind === "claude" || probeKind === "cursor") &&
       dirExists(root, "commands")
     ) {
       commands = ["commands"];
     }
     assignPaths("commands", commands);
 
-    // 生态清单此前完全忽略 subagents 声明；显式声明照收
-    assignPaths("subagents", pathList("subagents"));
+    // 生态清单显式声明的 subagents 照收
+    const subagentsSource =
+      doc.subagents !== undefined
+        ? doc
+        : openaiDoc?.subagents !== undefined
+          ? openaiDoc
+          : undefined;
+    assignPaths("subagents", subagentsSource ? pathList("subagents", subagentsSource) : []);
 
     // UI 面板是本应用原生概念：生态清单无默认位置，但显式声明照收
-    const panels = pathOne("panels");
+    const panels = pathOne("panels", doc);
     if (panels) components.panels = panels;
 
-    // Codex apps：先识别并记诊断，加载后续里程碑接入
-    const apps = pathOne("apps");
-    if (apps) {
-      components.apps = apps;
-      unsupported.push("apps: Codex app 声明暂不支持（后续里程碑接入）");
-    }
+    // Apps：Codex legacy / Agent extension、overlay 都归一到 .app.json 声明
+    const appsSource =
+      openaiDoc?.apps !== undefined
+        ? openaiDoc
+        : doc.apps !== undefined
+          ? doc
+          : undefined;
+    const appsRel = appsSource ? pathOne("apps", appsSource) : undefined;
+    if (appsRel) components.apps = appsRel;
 
-    if (dirExists(root, "agents") && probe.kind !== "agent") {
+    if (dirExists(root, "agents") && probeKind !== "agent") {
       unsupported.push(
         "agents: 生态 agents/ 元数据或子代理格式暂不支持（可在本应用内另建同名子智能体）",
       );
     }
 
-    // codex 的 interface.userConfig 归一为装后配置声明（同 kova config schema）；
-    // interface 其余块整段忽略，不逐字段告警
-    if (probe.kind === "codex" && isRecord(doc.interface)) {
-      config = normalizePluginConfig(doc.interface.userConfig, "interface.userConfig", diagnostics);
+    // userConfig：Codex legacy 顶层优先，兼容 interface.userConfig 与 Agent extension/overlay
+    const configCandidates: Array<{ raw: unknown; label: string }> = [];
+    if (probeKind === "codex") {
+      if (doc.userConfig !== undefined) configCandidates.push({ raw: doc.userConfig, label: "userConfig" });
+      if (isRecord(doc.interface) && doc.interface.userConfig !== undefined) {
+        configCandidates.push({ raw: doc.interface.userConfig, label: "interface.userConfig" });
+      }
+    } else {
+      if (openaiDoc?.userConfig !== undefined) {
+        configCandidates.push({
+          raw: openaiDoc.userConfig,
+          label: selection.openai?.source === "extension" ? "extensions.com.openai.userConfig" : "userConfig",
+        });
+      }
+      if (isRecord(openaiDoc?.interface) && openaiDoc.interface.userConfig !== undefined) {
+        configCandidates.push({
+          raw: openaiDoc.interface.userConfig,
+          label:
+            selection.openai?.source === "extension"
+              ? "extensions.com.openai.interface.userConfig"
+              : "interface.userConfig",
+        });
+      }
+      if (doc.userConfig !== undefined) configCandidates.push({ raw: doc.userConfig, label: "userConfig" });
+      if (isRecord(doc.interface) && doc.interface.userConfig !== undefined) {
+        configCandidates.push({ raw: doc.interface.userConfig, label: "interface.userConfig" });
+      }
     }
-    // Agent Plugins v1：components 走约定位置，extensions 里的 hooks/apps/onboarding
-    // 需要 Codex overlay 语义，当前记不支持的诊断而不是静默忽略；
-    // interface 是纯展示元数据，下面归一进同一份 manifest（不再丢图标/展示名）。
-    if (probe.kind === "agent" && isRecord(doc.extensions)) {
-      const extension = doc.extensions["com.openai"];
-      if (isRecord(extension)) {
-        for (const key of ["hooks", "apps", "onboardingSkill"]) {
-          if (extension[key] !== undefined) {
-            unsupported.push(`extensions["com.openai"].${key}: 暂不支持`);
-          }
+    const userConfigHit = configCandidates.find((c) => c.raw !== undefined);
+    if (userConfigHit) {
+      config = normalizePluginConfig(userConfigHit.raw, userConfigHit.label, diagnostics, {
+        defaultEnvPrefix: "CODEX_PLUGIN_OPTION_",
+        altEnvPrefixes: ["CLAUDE_PLUGIN_OPTION_"],
+      });
+    }
+
+    // extension 元数据/能力字段
+    const onboardCandidate =
+      openaiDoc?.onboardingSkill !== undefined ? openaiDoc.onboardingSkill : doc.onboardingSkill;
+    if (typeof onboardCandidate === "string") {
+      const rel = containedRelPath(root, onboardCandidate, "onboardingSkill", diagnostics);
+      if (rel) {
+        onboardingSkill = rel;
+        if (!fileExists(root, rel)) {
+          diagnostics.push(`onboardingSkill: 声明的路径 "${rel}" 不存在或类型不符`);
+        }
+      }
+    } else if (onboardCandidate !== undefined) {
+      diagnostics.push("onboardingSkill: 必须是相对路径字符串，已忽略");
+    }
+    examples = readExampleQueries(
+      doc.exampleQueries !== undefined ? doc.exampleQueries : openaiDoc?.exampleQueries,
+      diagnostics,
+    );
+    const showcasesCandidate = doc.showcases !== undefined ? doc.showcases : openaiDoc?.showcases;
+    if (typeof showcasesCandidate === "string") {
+      const rel = containedRelPath(root, showcasesCandidate, "showcases", diagnostics);
+      if (rel) {
+        showcasesPath = rel;
+        if (!fileExists(root, rel)) {
+          diagnostics.push(`showcases: 声明的路径 "${rel}" 不存在或类型不符`);
         }
       }
     }
-    if (probe.kind === "claude") {
+    if (probeKind === "claude") {
       for (const key of ["outputStyles", "lspServers", "monitors", "settings"]) {
         if (doc[key] !== undefined) unsupported.push(`${key}: 生态组件暂不支持`);
       }
@@ -713,7 +1430,12 @@ export function parsePluginManifest(
   // 声明了但实际不存在的组件路径：提示（安装照常，加载层自然为空）
   const checkPaths = (kind: PluginMultiComponentKind, dirs: boolean): void => {
     for (const rel of components[kind] ?? []) {
-      const ok = dirs ? dirExists(root, rel) : fileExists(root, rel);
+      const ok =
+        kind === "commands"
+          ? dirExists(root, rel) || fileExists(root, rel)
+          : dirs
+            ? dirExists(root, rel)
+            : fileExists(root, rel);
       if (!ok) {
         diagnostics.push(`${kind}: 声明的路径 "${rel}" 不存在或类型不符（${resolve(root, rel)}）`);
       }
@@ -729,16 +1451,44 @@ export function parsePluginManifest(
       `panels: 声明的路径 "${components.panels}" 不存在或类型不符（${resolve(root, components.panels)}）`,
     );
   }
-  if (components.apps && !fileExists(root, components.apps)) {
-    diagnostics.push(
-      `apps: 声明的路径 "${components.apps}" 不存在或类型不符（${resolve(root, components.apps)}）`,
-    );
+  let apps: PluginAppBinding[] | undefined;
+  if (components.apps) {
+    if (!fileExists(root, components.apps)) {
+      diagnostics.push(
+        `apps: 声明的路径 "${components.apps}" 不存在或类型不符（${resolve(root, components.apps)}）`,
+      );
+    } else {
+      const parsed = readPluginAppsFile(root, components.apps, diagnostics);
+      if (parsed.length) apps = parsed;
+    }
   }
-  // Codex 生态插件常用 package.json + node_modules 启动 MCP；Kova 不自动跑
-  // npm install，缺依赖时 MCP 会在 spawn 后 ERR_MODULE_NOT_FOUND。这里提前
-  // 给出可操作诊断（安装依赖是用户显式动作，不静默执行）。只看运行期依赖：
-  // 只有元数据的 package.json（无 dependencies）不需要 node_modules，否则
-  // 诊断永远消不掉，与 plugin-deps.ts 的 installable 判定保持一致。
+  if (onboardingSkill && !onboardingSkill.endsWith(".md")) {
+    diagnostics.push(`onboardingSkill: 应为 SKILL.md 路径（"${onboardingSkill}"）`);
+  }
+  if (miniappPath && !fileExists(root, miniappPath)) {
+    diagnostics.push(`miniapp: 声明的路径 "${miniappPath}" 不存在或类型不符`);
+  }
+
+  if (showcasesPath && fileExists(root, showcasesPath)) {
+    showcases = readPluginShowcasesFile(root, showcasesPath, diagnostics);
+  }
+  // hostBindings.requiredSkills 必须精确引用同清单声明的技能；缺失则丢弃该 binding
+  if (hostBindings?.length) {
+    const declaredSkills = declaredPluginSkillNames(root, components.skills);
+    hostBindings = hostBindings.filter((binding) => {
+      const missing = binding.requiredSkills.filter((name) => !declaredSkills.has(name));
+      if (missing.length > 0) {
+        diagnostics.push(
+          `hostBindings[${binding.bindingId}]: requiredSkills 引用了未声明技能 ${missing.join("、")}，已忽略该 binding`,
+        );
+        return false;
+      }
+      return true;
+    });
+    if (hostBindings.length === 0) hostBindings = undefined;
+  }
+
+  // 依赖诊断（仅非原生：原生插件无强制 npm 依赖约定）
   const deps = pluginDepsStatus(root);
   if (!isKova && deps.missing) {
     diagnostics.push(
@@ -746,53 +1496,66 @@ export function parsePluginManifest(
     );
   }
 
-  if (probe.kind === "agent") {
-    const schema = asString(doc.$schema);
-    if (schema !== AGENT_PLUGIN_SCHEMA_URI) {
-      throw new Error(
-        `${probe.file}: 不支持的 Agent Plugins schema（${schema ?? "缺失"}；支持 ${AGENT_PLUGIN_SCHEMA_URI}）`,
-      );
-    }
-  }
-
-  // Agent Plugins 把 Codex 的 UI overlay 放在 extensions["com.openai"].interface：
-  // 与顶层 interface 同形状，归一后图标/展示名/默认提示词不再丢失
-  const agentExtension =
-    probe.kind === "agent" && isRecord(doc.extensions)
-      ? doc.extensions["com.openai"]
+  // interface：原生/Codex interface 或 Agent extensions.com.openai.interface / overlay.interface
+  const interfaceDoc = isKova
+    ? isRecord(doc.interface)
+      ? doc.interface
+      : undefined
+    : isRecord(openaiDoc?.interface)
+      ? openaiDoc.interface
+      : isRecord(doc.interface)
+        ? doc.interface
+        : undefined;
+  const fallbackPrivacy =
+    asString(doc.privacyPolicyUrl) && /^https?:\/\//i.test(asString(doc.privacyPolicyUrl)!)
+      ? asString(doc.privacyPolicyUrl)
       : undefined;
-  const agentInterface =
-    isRecord(agentExtension) && isRecord(agentExtension.interface)
-      ? agentExtension.interface
+  const fallbackTerms =
+    asString(doc.termsOfServiceUrl) && /^https?:\/\//i.test(asString(doc.termsOfServiceUrl)!)
+      ? asString(doc.termsOfServiceUrl)
       : undefined;
-  const interfaceDoc = isRecord(doc.interface) ? doc.interface : agentInterface;
+  const interfaceMeta = readInterfaceMeta(
+    root,
+    interfaceDoc,
+    { privacyPolicyURL: fallbackPrivacy, termsOfServiceURL: fallbackTerms },
+    diagnostics,
+  );
+  const defaultInterfaceIcon = probeKind === "agent"
+    ? ["assets/icon.png", "assets/icon.svg", "assets/icon.webp", "assets/icon.jpg", "assets/icon.jpeg"]
+        .find((p) => fileExists(root, p))
+    : undefined;
   const rawIcon =
-    asString(doc.icon) ??
-    asString(interfaceDoc?.composerIcon) ??
-    asString(interfaceDoc?.logo) ??
-    asString(interfaceDoc?.logoDark);
-  const keywords = Array.isArray(doc.keywords)
-    ? (doc.keywords as unknown[]).filter((k): k is string => typeof k === "string").slice(0, 16)
+    asString(pick("icon")) ??
+    interfaceMeta?.composerIcon ??
+    interfaceMeta?.logo ??
+    interfaceMeta?.logoDark ??
+    defaultInterfaceIcon;
+  const keywordsRaw = pick("keywords");
+  const keywords = Array.isArray(keywordsRaw)
+    ? (keywordsRaw as unknown[])
+        .filter((k): k is string => typeof k === "string")
+        .slice(0, 16)
     : undefined;
   // 展示名：允许中文/空格，只做长度裁剪；name 仍是 ASCII 稳定标识
-  const displayName = (asString(doc.displayName) ?? asString(interfaceDoc?.displayName))
+  const displayName = (
+    asString(pick("displayName")) ?? interfaceMeta?.displayName
+  )
     ?.trim()
     .slice(0, 80);
   const description =
     asString(doc.description) ??
-    asString(interfaceDoc?.shortDescription) ??
-    asString(interfaceDoc?.longDescription);
-  const category = asString(doc.category) ?? asString(interfaceDoc?.category);
+    asString(openaiDoc?.description) ??
+    interfaceMeta?.shortDescription ??
+    interfaceMeta?.longDescription;
+  const category = asString(pick("category")) ?? interfaceMeta?.category;
   const homepage =
-    asString(doc.homepage) ??
-    asString(interfaceDoc?.websiteURL) ??
-    asString(interfaceDoc?.websiteUrl);
-  const developerName = asString(interfaceDoc?.developerName);
+    asString(pick("homepage")) ??
+    interfaceMeta?.websiteURL;
+  const developerName = interfaceMeta?.developerName;
   const finalAuthor: PluginManifest["author"] =
     author ?? (developerName ? { name: developerName } : undefined);
 
   // 图标：远程 URL（http/https/data）原样保留；相对路径做包含性校验后规整。
-  // Codex 生态的图标在 interface.composerIcon / interface.logo 里（顶层 icon 缺省时回退）。
   let icon: string | undefined;
   if (rawIcon) {
     if (/^(https?:|data:)/i.test(rawIcon)) {
@@ -803,7 +1566,21 @@ export function parsePluginManifest(
     }
   }
 
+  const structuredDiagnostics: PluginDiagnostic[] = [
+    ...diagnostics.map((message) => ({
+      code: "plugin.diagnostic",
+      severity: "warning" as const,
+      message,
+    })),
+    ...unsupported.map((message) => ({
+      code: "plugin.unsupported",
+      severity: "unsupported" as const,
+      message,
+    })),
+  ];
+
   return {
+    ...(schemaVersion ? { schemaVersion } : {}),
     name: pluginName,
     ...(displayName ? { displayName } : {}),
     version,
@@ -813,11 +1590,21 @@ export function parsePluginManifest(
     ...(category ? { category } : {}),
     ...(keywords?.length ? { keywords } : {}),
     ...(homepage ? { homepage } : {}),
-    ...(asString(doc.license) ? { license: asString(doc.license) } : {}),
-    manifestKind: probe.kind,
+    ...(asString(pick("license")) ? { license: asString(pick("license")) } : {}),
+    manifestKind: probeKind,
     root,
     components,
     ...(config?.length ? { config } : {}),
+    ...(interfaceMeta ? { interfaceMeta } : {}),
+    ...(apps?.length ? { apps } : {}),
+    ...(onboardingSkill ? { onboardingSkill } : {}),
+    ...(examples?.length ? { exampleQueries: examples } : {}),
+    ...(showcasesPath ? { showcasesPath } : {}),
+    ...(showcases?.items.length ? { showcases } : {}),
+    ...(hostBindings?.length ? { hostBindings } : {}),
+    ...(miniappPath ? { miniappPath } : {}),
+    ...(permissions ? { permissions } : {}),
+    ...(structuredDiagnostics.length ? { structuredDiagnostics } : {}),
     unsupported,
     diagnostics,
   };
@@ -846,43 +1633,104 @@ const KNOWN_HOOK_EVENTS: ReadonlySet<string> = new Set([
   "Interrupt",
 ]);
 
-export type PluginHookEntry = Pick<
-  HookConfig,
-  | "id"
-  | "name"
-  | "command"
-  | "args"
-  | "matcher"
-  | "timeoutMs"
-  | "event"
-  | "enabled"
-  | "type"
-  | "shell"
-  | "commandWindows"
-  | "onFailure"
-  | "cwd"
-  | "background"
-  | "statusMessage"
+export type PluginHookEntry = Omit<
+  Pick<
+    HookConfig,
+    | "id"
+    | "name"
+    | "command"
+    | "args"
+    | "matcher"
+    | "timeoutMs"
+    | "event"
+    | "enabled"
+    | "type"
+    | "shell"
+    | "commandWindows"
+    | "onFailure"
+    | "cwd"
+    | "background"
+    | "statusMessage"
+  >,
+  "type"
 > & {
+  /** command 的 shell/process，或 mcp_tool（直接调 MCP 工具） */
+  type?: HookConfig["type"] | "mcp_tool";
+  /** type=mcp_tool 时的目标与模板输入（服务端/工具在运行时解析） */
+  mcpTool?: {
+    server: string;
+    tool: string;
+    input?: Record<string, unknown>;
+  };
   /** 展开时命中 ${BUN}：执行层据此补 BUN_BE_BUN=1（编译态 sidecar 充当 bun CLI） */
   usedBun?: boolean;
+  /** 所属插件身份（store.activePluginHooks 填充；mcp_tool 解析同插件 MCP 优先） */
+  pluginId?: string;
   /** 插件根：执行层注入 CLAUDE_PLUGIN_ROOT / PLUGIN_ROOT 环境变量 */
   pluginRoot?: string;
   /** 插件数据目录：执行层注入 PLUGIN_DATA（Codex Agent Plugins 语义） */
   pluginDataRoot?: string;
 };
 
+function readMcpToolFields(
+  raw: Record<string, unknown>,
+  diagnostics: string[],
+): { server: string; tool: string; input?: Record<string, unknown> } | undefined {
+  const nested = isRecord(raw.mcpTool) ? raw.mcpTool : raw;
+  const server = asString(nested.server);
+  const tool = asString(nested.tool);
+  if (!server || !tool) {
+    diagnostics.push("hooks: mcp_tool handler 缺少 server 或 tool，已忽略");
+    return undefined;
+  }
+  if (nested.input !== undefined && !isRecord(nested.input)) {
+    diagnostics.push("hooks: mcp_tool handler 的 input 必须是对象，已忽略");
+    return undefined;
+  }
+  return {
+    server,
+    tool,
+    ...(isRecord(nested.input) ? { input: { ...nested.input } } : {}),
+  };
+}
+
 function readHooksOurs(doc: unknown, pluginId: string, diagnostics: string[]): PluginHookEntry[] {
   if (!Array.isArray(doc)) return [];
   const out: PluginHookEntry[] = [];
   doc.forEach((item, i) => {
-    if (!isRecord(item) || typeof item.command !== "string" || !item.command.trim()) {
-      diagnostics.push(`hooks[${i}]: 缺少 command，已忽略`);
-      return;
-    }
+    if (!isRecord(item)) return;
     const event = typeof item.event === "string" ? item.event : "";
     if (!KNOWN_HOOK_EVENTS.has(event)) {
       diagnostics.push(`hooks[${i}]: 未知事件 "${event}"，已忽略`);
+      return;
+    }
+    if (item.type === "mcp_tool") {
+      const mcpTool = readMcpToolFields(item, diagnostics);
+      if (!mcpTool) return;
+      out.push({
+        id: `${pluginId}:hook-${i}`,
+        name: typeof item.name === "string" && item.name.trim() ? item.name.trim() : `hook-${i + 1}`,
+        command: "",
+        mcpTool,
+        type: "mcp_tool",
+        event: event as HookEventName,
+        enabled: item.enabled !== false,
+        ...(typeof item.matcher === "string" && item.matcher.trim() ? { matcher: item.matcher.trim() } : {}),
+        ...(typeof item.timeoutMs === "number" && Number.isFinite(item.timeoutMs)
+          ? { timeoutMs: Math.min(Math.max(item.timeoutMs, 1_000), 120_000) }
+          : {}),
+        ...(item.async === true ? { background: true } : {}),
+        ...(item.onFailure === "block" || item.onFailure === "continue"
+          ? { onFailure: item.onFailure }
+          : {}),
+        ...(typeof item.statusMessage === "string" && item.statusMessage.trim()
+          ? { statusMessage: item.statusMessage.trim().slice(0, 200) }
+          : {}),
+      });
+      return;
+    }
+    if (typeof item.command !== "string" || !item.command.trim()) {
+      diagnostics.push(`hooks[${i}]: 缺少 command，已忽略`);
       return;
     }
     out.push({
@@ -911,9 +1759,11 @@ function readHooksOurs(doc: unknown, pluginId: string, diagnostics: string[]): P
 }
 
 /**
- * Claude hooks.json 形状：按事件名分组的对象
- * `{ "PreToolUse": [{ matcher?, hooks: [{ type: "command", command, timeout? }] }] }`。
- * timeout 是秒（Claude 语义）→ 毫秒钳制；非 command 类型条目忽略。
+ * Claude/Codex 形状：按事件名分组的对象
+ * `{ "PreToolUse": [{ matcher?, hooks: [{ type: "command", command, timeout? }] }] }`
+ * 以及 Agent Plugins 1.1 便携 hooks 的直接 handler：
+ * `{ "Stop": [{ command, args? }] }`（无嵌套 hooks 数组、无 type 字段）。
+ * timeout 是秒（Claude 语义）→ 毫秒钳制；非 command 类型只接受 mcp_tool。
  */
 function readHooksClaude(
   doc: unknown,
@@ -932,14 +1782,47 @@ function readHooksClaude(
     if (!Array.isArray(groups)) continue;
     for (const group of groups) {
       if (!isRecord(group)) continue;
-      const matcher =
+      const groupMatcher =
         typeof group.matcher === "string" && group.matcher.trim()
           ? group.matcher.trim()
           : undefined;
-      const inner = Array.isArray(group.hooks) ? group.hooks : [];
+      // 便携直接 handler：group 自身带 command 或 type=mcp_tool，没有嵌套 hooks 数组
+      const direct =
+        !Array.isArray(group.hooks) &&
+        (typeof group.command === "string" || group.type === "mcp_tool");
+      const inner = Array.isArray(group.hooks) ? group.hooks : direct ? [group] : [];
       for (const h of inner) {
         if (!isRecord(h)) continue;
-        if (h.type !== "command") {
+        const matcher = groupMatcher;
+        if (h.type === "mcp_tool") {
+          const mcpTool = readMcpToolFields(h, diagnostics);
+          if (!mcpTool) continue;
+          const timeoutSec =
+            typeof h.timeout === "number" && Number.isFinite(h.timeout) ? h.timeout : undefined;
+          out.push({
+            id: `${pluginId}:hook-${n}`,
+            name: `${pluginName}:${n + 1}`,
+            command: "",
+            mcpTool,
+            type: "mcp_tool",
+            event: event as HookEventName,
+            enabled: true,
+            ...(h.async === true ? { background: true } : {}),
+            ...(matcher ? { matcher } : {}),
+            ...(h.onFailure === "block" || h.onFailure === "continue"
+              ? { onFailure: h.onFailure }
+              : {}),
+            ...(typeof h.statusMessage === "string" && h.statusMessage.trim()
+              ? { statusMessage: h.statusMessage.trim().slice(0, 200) }
+              : {}),
+            ...(timeoutSec !== undefined
+              ? { timeoutMs: Math.min(Math.max(Math.round(timeoutSec * 1000), 1_000), 120_000) }
+              : {}),
+          });
+          n += 1;
+          continue;
+        }
+        if (h.type !== undefined && h.type !== "command") {
           diagnostics.push(
             `hooks: handler 类型 "${String(h.type ?? "未声明")}" 暂不支持，已忽略`,
           );
@@ -956,10 +1839,14 @@ function readHooksClaude(
           command: h.command,
           event: event as HookEventName,
           enabled: true,
-          // Claude 的 type:"command" 语义是整串交 shell 解释（引号/变量由 shell 处理），
-          // 对应 kova 的 type:"shell"；不映射会被当 process 走 argv 直执行，含引号与
-          // 空格参数的第三方命令串会整个找不到文件。其 shell 字段（Claude 默认用户 shell）一并透传。
-          type: "shell",
+          // Claude 嵌套形状的 type:"command" 语义是整串交 shell 解释（引号/变量由
+          // shell 处理），对应 kova 的 type:"shell"；Agent Plugins 1.1 便携直接
+          // handler `{command, args}` 是 command + args 新进程直执行（args 必须
+          // 生效），对应 type:"process"。其 shell 字段（Claude 默认用户 shell）一并透传。
+          type: direct ? "process" : "shell",
+          ...(Array.isArray(h.args)
+            ? { args: h.args.filter((a): a is string => typeof a === "string") }
+            : {}),
           ...(typeof h.shell === "string" && h.shell.trim() ? { shell: h.shell.trim() } : {}),
           ...(typeof h.commandWindows === "string" && h.commandWindows.trim()
             ? { commandWindows: h.commandWindows.trim() }
@@ -988,7 +1875,7 @@ function readHooksClaude(
  * 解析一份已读出的 hooks 值（文件内容或 manifest 内联对象共用）：
  * - 自有数组形状走 readHooksOurs；
  * - Claude/Codex 的 `{hooks: {事件名: [...]}}` 包装拆一层；
- * - 裸「事件名 → 分组数组」对象直接吃。
+ * - 裸「事件名 → 分组数组」对象直接吃（含 Agent Plugins 1.1 便携直接 handler）。
  */
 export function readPluginHooksValue(
   doc: unknown,

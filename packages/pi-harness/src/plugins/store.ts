@@ -173,6 +173,12 @@ export function scanInstalledSync(): InstalledPlugin[] {
           ...(catalogName ? { catalogName } : {}),
           version: asString(meta.version) ?? manifest.version,
           ...(typeof meta.revision === "string" && meta.revision ? { revision: meta.revision } : {}),
+          ...(typeof meta.contentDigest === "string" && meta.contentDigest
+            ? { contentDigest: meta.contentDigest }
+            : {}),
+          ...(meta.authPolicy === "on_install" || meta.authPolicy === "on_use"
+            ? { authPolicy: meta.authPolicy }
+            : {}),
           installedAt: typeof meta.installedAt === "string" ? meta.installedAt : "",
           sourceMissing: !isLocal && !mktNames.has(mktId),
           ...(linked ? { linked: true, sourcePath } : {}),
@@ -382,12 +388,11 @@ export function listPluginHookEntriesWithDiagnostics(
 } {
   const cached = loadPluginHookEntries(plugin);
   if (!cached) return { hooks: [], diagnostics: [], expansionDiagnostics: [] };
-  const codex =
-    plugin.manifest.manifestKind === "codex" ||
-    plugin.manifest.manifestKind === "agent";
   const ctx = {
     root: plugin.manifest.root,
-    ...(codex ? { dataRoot: pluginDataRootFor(plugin.pluginId) } : {}),
+    // 所有插件（原生与兼容）统一提供 PLUGIN_DATA / *_PLUGIN_DATA 展开值；
+    // 目录在首次使用/启动时创建（hooks.ts / mcp-manager）。
+    dataRoot: pluginDataRootFor(plugin.pluginId),
     ...(workspace ? { workspace } : {}),
   };
   const diagnostics = [...cached.parseDiagnostics];
@@ -440,20 +445,19 @@ export function listPluginHookEntries(
 export function activePluginHooks(workspace?: string): PluginHookEntry[] {
   return activePlugins()
     .flatMap((plugin) => {
-      // Codex / Agent Plugins hook 以插件根为进程 cwd（相对脚本/资源按此找），
-      // 并注入 PLUGIN_ROOT / PLUGIN_DATA；Claude/Kova 插件保持工作区 cwd。
-      const codex =
+      // Codex / Agent Plugins 与原生 v2 hook 以插件根为进程 cwd（相对脚本/资源
+      // 按此找），并注入 PLUGIN_ROOT / PLUGIN_DATA；Claude / 原生 v1 保持工作区 cwd。
+      const rootCwd =
         plugin.manifest.manifestKind === "codex" ||
-        plugin.manifest.manifestKind === "agent";
+        plugin.manifest.manifestKind === "agent" ||
+        (plugin.manifest.manifestKind === "kova" &&
+          plugin.manifest.schemaVersion === 2);
       return listPluginHookEntries(plugin, workspace).map((h) => ({
         ...h,
+        pluginId: plugin.pluginId,
         pluginRoot: plugin.manifest.root,
-        ...(codex
-          ? {
-              cwd: plugin.manifest.root,
-              pluginDataRoot: pluginDataRootFor(plugin.pluginId),
-            }
-          : {}),
+        pluginDataRoot: pluginDataRootFor(plugin.pluginId),
+        ...(rootCwd ? { cwd: plugin.manifest.root } : {}),
       }));
     })
     .filter((h) => h.enabled);

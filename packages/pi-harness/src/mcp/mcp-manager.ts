@@ -325,8 +325,20 @@ export function mcpChildEnv(
     const value = process.env[name];
     if (value !== undefined) env[name] = value;
   }
-  if (extras?.pluginRoot) env.PLUGIN_ROOT = extras.pluginRoot;
-  if (extras?.pluginDataRoot) env.PLUGIN_DATA = extras.pluginDataRoot;
+  if (extras?.pluginRoot) {
+    // 生态约定别名：Agent Plugins 用 PLUGIN_ROOT；Codex/Claude/Kova 生态各自
+    // 还有 CODEX_/CLAUDE_/KOVA_ 前缀（社区脚本直接读取）。统一注入同一路径。
+    env.PLUGIN_ROOT = extras.pluginRoot;
+    env.CLAUDE_PLUGIN_ROOT = extras.pluginRoot;
+    env.CODEX_PLUGIN_ROOT = extras.pluginRoot;
+    env.KOVA_PLUGIN_ROOT = extras.pluginRoot;
+  }
+  if (extras?.pluginDataRoot) {
+    env.PLUGIN_DATA = extras.pluginDataRoot;
+    env.CLAUDE_PLUGIN_DATA = extras.pluginDataRoot;
+    env.CODEX_PLUGIN_DATA = extras.pluginDataRoot;
+    env.KOVA_PLUGIN_DATA = extras.pluginDataRoot;
+  }
   return env;
 }
 

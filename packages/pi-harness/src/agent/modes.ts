@@ -53,6 +53,7 @@ import { SKILL_MGMT_TOOL_NAMES } from "../skills/skill-mgmt-tools";
 import { DESIGN_THEME_MGMT_TOOL_NAMES } from "../design-md/mgmt-tools";
 import { SKILL_USE_TOOL_NAME } from "../skills/skill-use-tool";
 import { PLUGIN_MGMT_TOOL_NAMES } from "../plugins/plugin-mgmt-tools";
+import { hostCapabilityApprovalRequired, isHostCapabilityToolName } from "../plugins/host-capabilities";
 import { PERSONALIZATION_TOOL_NAMES } from "./personalization-tool";
 import { getAutomationPolicy, automationDenyReason } from "../automation/policy";
 import {
@@ -1138,6 +1139,7 @@ export const APPROVAL_REQUIRED_TOOLS = new Set([
  */
 export function approvalRequiredForTool(name: string, args: unknown): boolean {
   if (APPROVAL_REQUIRED_TOOLS.has(name)) return true;
+  if (hostCapabilityApprovalRequired(name, args)) return true;
   if (name === "team") {
     const action = (args as { action?: unknown } | undefined)?.action;
     return (
@@ -1230,6 +1232,17 @@ export function modeBeforeToolCall(
     return {
       block: true,
       reason: `${[...MODE_EXCLUSIVE_TOOL_NAMES].join(", ")} must be the only tool call in the assistant message.`,
+    };
+  }
+  // 宿主能力（Host Binding 网关）涉及浏览器/电脑等副作用：只允许在交互执行档
+  // (agent/goal) 使用；plan/ask/team 下即使模型还带着旧 schema 也结构性拒绝。
+  if (isHostCapabilityToolName(name) && run.mode !== "agent" && run.mode !== "goal") {
+    return {
+      block: true,
+      reason: tagDiagnostic(
+        `Host capability tool "${name}" is only available in Agent/Goal mode.`,
+        "policy_denied",
+      ),
     };
   }
   // plan 模式只读是结构性保证：不依赖工具表是否新鲜（轮中切换前模型可能还带着

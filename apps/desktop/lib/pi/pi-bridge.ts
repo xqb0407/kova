@@ -583,8 +583,10 @@ export type PiPluginComponentEntry = {
   /** 钩子专用：触发事件与工具名匹配（matcher 为空 = 全部工具） */
   event?: PiHookEventName;
   matcher?: string;
-  /** 钩子专用：执行方式（shell 整串解释 / process argv 直执行） */
-  type?: "process" | "shell";
+  /** 钩子专用：执行方式（shell 整串解释 / process argv 直执行 / mcp_tool 直接调 MCP） */
+  type?: "process" | "shell" | "mcp_tool";
+  /** 钩子专用：mcp_tool 目标摘要 */
+  mcpTool?: { server: string; tool: string };
   path?: string;
 };
 
@@ -593,14 +595,90 @@ export type PiPluginConfigField = {
   key: string;
   title: string;
   description?: string;
-  type: "string" | "secret" | "enum";
+  type: "string" | "secret" | "enum" | "boolean";
   options?: string[];
   required?: boolean;
   default?: string;
   /** 注入插件 MCP 进程的环境变量名 */
   env?: string;
+  /** 兼容别名环境变量名（同时注入） */
+  envAliases?: string[];
   /** 注入 http 服务器请求头的头名（secret 专用） */
   header?: string;
+};
+
+/** interface / extensions.com.openai.interface 归一后的展示元数据 */
+export type PiPluginInterfaceMeta = {
+  displayName?: string;
+  shortDescription?: string;
+  longDescription?: string;
+  developerName?: string;
+  category?: string;
+  capabilities?: string[];
+  websiteURL?: string;
+  privacyPolicyURL?: string;
+  termsOfServiceURL?: string;
+  supportURL?: string;
+  defaultPrompt?: string[];
+  brandColor?: string;
+  composerIcon?: string;
+  logo?: string;
+  logoDark?: string;
+  screenshots?: string[];
+};
+
+/** App / Connector 绑定声明 */
+export type PiPluginAppBinding = {
+  name: string;
+  id?: string;
+  provider?: string;
+  sourcePath: string;
+};
+
+/** Host Binding 声明 + 静态状态 */
+export type PiPluginHostBindingEntry = {
+  schemaVersion: 1;
+  bindingId: string;
+  logicalToolName: string;
+  hostCapability: { id: string; version: number };
+  requiredSkills: string[];
+  allowedSurfaces: string[];
+  sourcePath: string;
+  status: "available" | "unsupported";
+};
+
+/** 原生 v2 权限声明 */
+export type PiPluginPermissions = {
+  filesystem?: { workspaceRead?: boolean; workspaceWrite?: boolean; pluginData?: boolean };
+  network?: { hosts?: string[] };
+  shell?: boolean;
+  secrets?: string[];
+};
+
+/** Showcases 展示条目（showcases.json） */
+export type PiPluginShowcaseItem = {
+  id: string;
+  text: string;
+  query: string;
+  media?: {
+    type: "image" | "video";
+    path: string;
+    posterPath?: string;
+    alt?: string;
+  };
+};
+
+/** 插件平台元数据（interface/apps/hostBindings/showcases/onboarding 等） */
+export type PiPluginPlatformMeta = {
+  schemaVersion?: 1 | 2;
+  interfaceMeta?: PiPluginInterfaceMeta;
+  apps?: PiPluginAppBinding[];
+  onboardingSkill?: string;
+  exampleQueries?: string[];
+  showcasesPath?: string;
+  showcases?: PiPluginShowcaseItem[];
+  hostBindings?: PiPluginHostBindingEntry[];
+  permissions?: PiPluginPermissions;
 };
 
 /** 装后配置状态：configured=就绪；missing=必填缺值；stale=值在但插件升级后
@@ -644,6 +722,10 @@ export type PiPluginEntry = {
   marketplaceName: string;
   version: string;
   revision?: string;
+  /** 安装包内容摘要（sha256-tree-v1:...；链接/旧条目缺省） */
+  contentDigest?: string;
+  /** 市场认证策略（Codex policy.authentication） */
+  authPolicy?: "on_install" | "on_use";
   installedAt: string;
   description?: string;
   icon?: string;
@@ -670,7 +752,7 @@ export type PiPluginEntry = {
   configSchema?: PiPluginConfigField[];
   configState?: PiPluginConfigState;
   diagnostics: string[];
-};
+} & PiPluginPlatformMeta;
 
 /** list_plugins / set_plugin_enabled / uninstall_plugin 应答 */
 export type PiPluginsResponse = {
@@ -798,7 +880,7 @@ export type PiMarketplacePluginPreviewResponse = {
   /** 装后配置声明（未安装条目没有 configState） */
   configSchema?: PiPluginConfigField[];
   diagnostics: string[];
-};
+} & PiPluginPlatformMeta;
 
 /** get/set_plugin_config 应答：schema + 掩码视图 + 三态（secret 值永不回传） */
 export type PiPluginConfigResponse = {

@@ -29,6 +29,7 @@ import {
 } from "../mcp/mcp-secrets";
 import { invalidateCaches } from "./store";
 import { loadMcpServers } from "../mcp/mcp-config";
+import { pluginSecretAllowed } from "./permissions";
 import type { McpServerDef } from "../mcp/mcp-config";
 import type { PluginConfigField, PluginManifest } from "./manifest";
 
@@ -91,6 +92,15 @@ async function persist(): Promise<void> {
 }
 
 /** loadSync 注入用（同步镜像读）：该插件的非敏感值注入表（env 与 header 分开） */
+/** 配置字段的所有 env 注入名（主名 + 兼容别名，如 CODEX_/CLAUDE_PLUGIN_OPTION_*） */
+export function pluginConfigEnvNames(field: PluginConfigField): string[] {
+  const names: string[] = [];
+  for (const name of [field.env, ...(field.envAliases ?? [])]) {
+    if (typeof name === "string" && name.trim() && !names.includes(name)) names.push(name);
+  }
+  return names;
+}
+
 function plainInjectionFor(
   pluginId: string,
   schema: PluginConfigField[] | undefined,
@@ -101,9 +111,16 @@ function plainInjectionFor(
   const headers: Record<string, string> = {};
   for (const field of schema) {
     if (field.type === "secret") continue; // secret 走绑定通道，不经 def
-    const v = bucket?.values?.[field.key] ?? field.default;
-    if (!v) continue;
-    if (field.env) env[field.env] = v;
+    const saved = bucket?.values?.[field.key] ?? field.default;
+    // 布尔字段缺省即 false，也要显式注入（脚本可能直接读 env 值）
+    const v =
+      saved === undefined || saved === ""
+        ? field.type === "boolean"
+          ? "false"
+          : undefined
+        : saved;
+    if (v === undefined) continue;
+    for (const name of pluginConfigEnvNames(field)) env[name] = v;
     if (field.header) headers[field.header] = v;
   }
   if (!Object.keys(env).length && !Object.keys(headers).length) return undefined;
@@ -146,8 +163,9 @@ async function secretFieldBound(
   for (const def of defs) {
     const binding = await mcpSecretBindingFor(def);
     if (!binding) continue;
-    const relevant = field.env
-      ? binding.env.some((e) => e.envName === field.env && e.name === secretName)
+    const envNames = pluginConfigEnvNames(field);
+    const relevant = envNames.length
+      ? binding.env.some((e) => envNames.includes(e.envName) && e.name === secretName)
       : field.header
         ? (binding.headers?.some((h) => h.envName === field.header && h.name === secretName) ??
           false)
@@ -178,6 +196,7 @@ export async function getPluginConfigState(
   // 下一次计算自然浮出 stale（重绑入口随后可用）。
   const canVerifyBindings = defs.length > 0;
   for (const field of schema) {
+    if (field.type === "boolean") continue; // 布尔恒有值（缺省 false）
     if (field.type === "secret") {
       const secretName = bucket.secrets?.[field.key];
       const exists = !!secretName && secretRows.some((r) => r.name === secretName && r.readable);
@@ -252,7 +271,18 @@ export async function savePluginConfig(
     if (field.type === "enum" && field.options && !field.options.includes(raw)) {
       throw new Error(`配置 "${field.key}" 不在候选值内`);
     }
+    if (field.type === "boolean") {
+      const normalized = raw.trim();
+      if (normalized !== "true" && normalized !== "false") {
+        throw new Error(`配置 "${field.key}" 布尔值只能是 "true" 或 "false"`);
+      }
+      nextValues[field.key] = normalized;
+      continue;
+    }
     if (field.type === "secret") {
+      if (!pluginSecretAllowed(manifest, field.key)) {
+        throw new Error(`配置 "${field.key}" 的密钥未在插件 permissions.secrets 中声明`);
+      }
       // 密钥名固定（按 key 派生）：重复保存 = 原地覆盖，轮换语义天然成立
       const name = pluginSecretName(pluginId, field.key);
       await secretSet(name, "global", raw);
@@ -307,6 +337,7 @@ async function rebindPluginSecrets(
   const allSecret: Array<{ field: PluginConfigField; name: string }> = [...secretFields];
   for (const field of manifest.config ?? []) {
     if (field.type !== "secret") continue;
+    if (!pluginSecretAllowed(manifest, field.key)) continue;
     if (allSecret.some((s) => s.field.key === field.key)) continue;
     const name = bucket.secrets?.[field.key];
     if (name) allSecret.push({ field, name });
@@ -321,8 +352,10 @@ async function rebindPluginSecrets(
     for (const { field, name } of allSecret) {
       if (def.transport === "http") {
         if (field.header) headerEntries.push({ headerName: field.header, name, scope: "global" });
-      } else if (field.env) {
-        envEntries.push({ envName: field.env, name, scope: "global" });
+      } else {
+        for (const envName of pluginConfigEnvNames(field)) {
+          envEntries.push({ envName, name, scope: "global" });
+        }
       }
     }
     if (def.transport === "http") {

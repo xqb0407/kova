@@ -5,6 +5,7 @@
 import { logErr } from "../log";
 import { listInstalledPlugins, resolvePluginComponents, resolvePluginIconDataUrl, readPluginPanels, resolvePanelIconDataUrl, getMarketplaceCatalog, listMarketplaces, localMarketplaceEntry, listPluginHookEntriesWithDiagnostics, parsePluginManifest, resolveMarketplacePluginSourceAsync, cacheCatalogEntryMetadata, type InstalledPlugin } from "../plugins/plugins";
 import { getPluginConfigState } from "../plugins/plugin-config";
+import { hostBindingStaticState } from "../plugins/host-capabilities";
 import { pluginDepsStatus } from "../plugins/plugin-deps";
 import { listPluginMcpComponents, loadMcpServers, loadMcpServersSync, activeMcpServers, type McpDraft } from "../mcp/mcp-config";
 import { computeConfigHash, dropServer } from "../mcp/mcp-cache";
@@ -18,7 +19,7 @@ import {
   listPluginSubagentEntries,
   loadSubagentDefinitions,
 } from "../subagent/subagent-definitions";
-import { reloadSkills, reloadSubagents, reloadMcpToolsIfPresenceChanged } from "../sessions/sessions";
+import { reloadSkills, reloadSubagents, reloadHostCapabilityTools, reloadMcpToolsIfPresenceChanged } from "../sessions/sessions";
 import { getWebSearchConfig } from "../tools/websearch/config";
 
 export function maskApiKey(key: string): string {
@@ -203,6 +204,7 @@ export async function reloadAllPluginComponents(
   await Promise.all([reloadSkills(), reloadSubagents()]);
   await reloadMcpConnections(cwd, projectId);
   await reloadMcpToolsIfPresenceChanged();
+  await reloadHostCapabilityTools();
 }
 
 /** 插件清单应答负载：市场页「已装插件」与变更命令共用同一形状 */
@@ -260,6 +262,9 @@ export async function pluginsPayload(
           event: h.event,
           ...(h.matcher ? { matcher: h.matcher } : {}),
           ...(h.type ? { type: h.type } : {}),
+          ...(h.mcpTool
+            ? { mcpTool: { server: h.mcpTool.server, tool: h.mcpTool.tool } }
+            : {}),
         }));
         // UI 面板贡献：entry 原文不消费方需要（前端走 get_plugin_panel_asset 现取），
         // 图标按清单图标同语义解析成可显示 src
@@ -279,6 +284,8 @@ export async function pluginsPayload(
           marketplaceName: p.mktName,
           version: p.version,
           ...(p.revision ? { revision: p.revision } : {}),
+          ...(p.contentDigest ? { contentDigest: p.contentDigest } : {}),
+          ...(p.authPolicy ? { authPolicy: p.authPolicy } : {}),
           installedAt: p.installedAt,
           ...(p.manifest.description ? { description: p.manifest.description } : {}),
           // 可显示 src：远程 URL 原样 / 本地文件已读成 data URL（无图标则缺省）
@@ -297,6 +304,24 @@ export async function pluginsPayload(
           components: { skills, mcpServers, subagents, hooks, panels },
           ...(p.manifest.config?.length ? { configSchema: p.manifest.config } : {}),
           ...(configState ? { configState } : {}),
+          ...(p.manifest.schemaVersion ? { schemaVersion: p.manifest.schemaVersion } : {}),
+          ...(p.manifest.interfaceMeta ? { interfaceMeta: p.manifest.interfaceMeta } : {}),
+          ...(p.manifest.apps?.length ? { apps: p.manifest.apps } : {}),
+          ...(p.manifest.onboardingSkill ? { onboardingSkill: p.manifest.onboardingSkill } : {}),
+          ...(p.manifest.exampleQueries?.length ? { exampleQueries: p.manifest.exampleQueries } : {}),
+          ...(p.manifest.showcasesPath ? { showcasesPath: p.manifest.showcasesPath } : {}),
+          ...(p.manifest.showcases?.items.length
+            ? { showcases: p.manifest.showcases.items }
+            : {}),
+          ...(p.manifest.hostBindings?.length
+            ? {
+                hostBindings: p.manifest.hostBindings.map((b) => ({
+                  ...b,
+                  status: hostBindingStaticState(b),
+                })),
+              }
+            : {}),
+          ...(p.manifest.permissions ? { permissions: p.manifest.permissions } : {}),
           diagnostics: [
             ...p.diagnostics,
             ...p.manifest.unsupported,
@@ -413,10 +438,31 @@ export async function marketplacePluginPreviewPayload(mktId: string, name: strin
         event: h.event,
         ...(h.matcher ? { matcher: h.matcher } : {}),
         ...(h.type ? { type: h.type } : {}),
+        ...(h.mcpTool
+          ? { mcpTool: { server: h.mcpTool.server, tool: h.mcpTool.tool } }
+          : {}),
       })),
       panels,
     },
     ...(manifest.config?.length ? { configSchema: manifest.config } : {}),
+    ...(manifest.schemaVersion ? { schemaVersion: manifest.schemaVersion } : {}),
+    ...(manifest.interfaceMeta ? { interfaceMeta: manifest.interfaceMeta } : {}),
+    ...(manifest.apps?.length ? { apps: manifest.apps } : {}),
+    ...(manifest.onboardingSkill ? { onboardingSkill: manifest.onboardingSkill } : {}),
+    ...(manifest.exampleQueries?.length ? { exampleQueries: manifest.exampleQueries } : {}),
+    ...(manifest.showcasesPath ? { showcasesPath: manifest.showcasesPath } : {}),
+    ...(manifest.showcases?.items.length
+      ? { showcases: manifest.showcases.items }
+      : {}),
+    ...(manifest.hostBindings?.length
+      ? {
+          hostBindings: manifest.hostBindings.map((b) => ({
+            ...b,
+            status: hostBindingStaticState(b),
+          })),
+        }
+      : {}),
+    ...(manifest.permissions ? { permissions: manifest.permissions } : {}),
     diagnostics: [
       ...manifest.diagnostics,
       ...manifest.unsupported,

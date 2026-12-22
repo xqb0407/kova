@@ -1236,6 +1236,50 @@ describe("本地安装（旁路市场）", () => {
     await uninstallPlugin(plugin.pluginId);
   });
 
+  test("原生 v2 插件：MCP / hooks 同样获得插件根 cwd 与 PLUGIN_DATA 展开", async () => {
+    const dir = path.join(tmp, "downloaded", "native-data-pack");
+    rmSync(dir, { recursive: true, force: true });
+    mkdirSync(path.join(dir, ".kova-plugin"), { recursive: true });
+    writeFileSync(
+      path.join(dir, ".kova-plugin", "plugin.json"),
+      JSON.stringify({
+        schemaVersion: 2,
+        name: "native-data-pack",
+        version: "1.0.0",
+        mcpServers: "mcp.json",
+        hooks: "hooks.json",
+      }),
+    );
+    writeFileSync(
+      path.join(dir, "mcp.json"),
+      JSON.stringify({
+        mcpServers: {
+          "native-srv": { command: "echo", args: ["${PLUGIN_DATA}/x", "${KOVA_PLUGIN_ROOT}"] },
+        },
+      }),
+    );
+    writeFileSync(
+      path.join(dir, "hooks.json"),
+      JSON.stringify([
+        { event: "PreCompact", command: "echo ${PLUGIN_DATA}/state.json" },
+      ]),
+    );
+    const { plugin } = await installLocalPlugin(dir);
+    const hook = activePluginHooks().find((entry) => entry.event === "PreCompact");
+    expect(hook).toBeDefined();
+    expect(hook!.cwd).toBe(plugin.manifest.root);
+    expect(hook!.pluginRoot).toBe(plugin.manifest.root);
+    expect(hook!.pluginDataRoot).toContain("plugin-data");
+    expect(hook!.command).toBe(`echo ${hook!.pluginDataRoot}/state.json`);
+
+    const { defs } = await loadMcpServers();
+    const def = defs.find((d) => d.pluginId === plugin.pluginId && d.name === "native-srv");
+    expect(def?.pluginRoot).toBe(plugin.manifest.root);
+    expect(def?.pluginDataRoot).toBe(hook!.pluginDataRoot);
+    expect(def?.args).toEqual([`${hook!.pluginDataRoot}/x`, plugin.manifest.root]);
+    await uninstallPlugin(plugin.pluginId);
+  });
+
   test("入参校验：目录缺失 / 无清单 / local 市场拒绝刷新 / 未装的 local 更新", async () => {
     await expect(installLocalPlugin(path.join(tmp, "nope"))).rejects.toThrow(/插件目录不存在/);
     const broken = path.join(tmp, "downloaded", "broken");

@@ -726,6 +726,13 @@ export const MarketplaceView: FC<{
         manifestKind: PluginEntry["manifestKind"];
         displayName?: string;
         icon?: string;
+        interfaceMeta?: PluginEntry["interfaceMeta"];
+        apps?: PluginEntry["apps"];
+        hostBindings?: PluginEntry["hostBindings"];
+        onboardingSkill?: PluginEntry["onboardingSkill"];
+        exampleQueries?: PluginEntry["exampleQueries"];
+        showcases?: PluginEntry["showcases"];
+        permissions?: PluginEntry["permissions"];
       }
     | { status: "error"; error: string }
     | null
@@ -758,6 +765,13 @@ export const MarketplaceView: FC<{
           manifestKind: res.manifestKind,
           ...(res.displayName ? { displayName: res.displayName } : {}),
           ...(res.icon ? { icon: res.icon } : {}),
+          ...(res.interfaceMeta ? { interfaceMeta: res.interfaceMeta } : {}),
+          ...(res.apps ? { apps: res.apps } : {}),
+          ...(res.hostBindings ? { hostBindings: res.hostBindings } : {}),
+          ...(res.onboardingSkill ? { onboardingSkill: res.onboardingSkill } : {}),
+          ...(res.exampleQueries ? { exampleQueries: res.exampleQueries } : {}),
+          ...(res.showcases ? { showcases: res.showcases } : {}),
+          ...(res.permissions ? { permissions: res.permissions } : {}),
         });
       })
       .catch((err) => {
@@ -804,6 +818,25 @@ export const MarketplaceView: FC<{
                   components: previewSource.components,
                   diagnostics: previewSource.diagnostics,
                   manifestKind: previewSource.manifestKind,
+                  ...(previewSource.interfaceMeta
+                    ? { interfaceMeta: previewSource.interfaceMeta }
+                    : {}),
+                  ...(previewSource.apps ? { apps: previewSource.apps } : {}),
+                  ...(previewSource.hostBindings
+                    ? { hostBindings: previewSource.hostBindings }
+                    : {}),
+                  ...(previewSource.onboardingSkill
+                    ? { onboardingSkill: previewSource.onboardingSkill }
+                    : {}),
+                  ...(previewSource.exampleQueries
+                    ? { exampleQueries: previewSource.exampleQueries }
+                    : {}),
+                  ...(previewSource.showcases
+                    ? { showcases: previewSource.showcases }
+                    : {}),
+                  ...(previewSource.permissions
+                    ? { permissions: previewSource.permissions }
+                    : {}),
                 }
               : previewSource?.status === "error"
                 ? { componentsError: previewSource.error }

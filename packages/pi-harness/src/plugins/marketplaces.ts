@@ -51,6 +51,10 @@ import {
   writeMarketplaceRecords,
 } from "./registry";
 import {
+  assertPluginPackageMatchesDigest,
+  assertValidPluginPackage,
+} from "./plugin-package-validator";
+import {
   invalidateCaches,
   readIconDataUrl,
   resolvePluginIconDataUrl,
@@ -95,7 +99,7 @@ function catalogCachePath(mktId: string): string {
 // 市场目录（marketplace.json 解析校验 + 目录缓存）
 // ---------------------------------------------------------------------------
 
-const MAX_CATALOG_PLUGINS = 128;
+const MAX_CATALOG_PLUGINS = 1024;
 
 /** 支持的 market 清单布局（相对市场根；顺序 = 探测优先级） */
 const MARKETPLACE_LAYOUTS = [
@@ -261,6 +265,9 @@ function parseMarketplaceCatalog(
   const plugins: CatalogPluginEntry[] = [];
   const diagnostics: string[] = [];
   const seen = new Set<string>();
+  if (rawPlugins.length > MAX_CATALOG_PLUGINS) {
+    diagnostics.push(`plugins: 目录条目超过 ${MAX_CATALOG_PLUGINS}，超出部分已截断`);
+  }
   for (const raw of rawPlugins.slice(0, MAX_CATALOG_PLUGINS)) {
     if (!isRecord(raw)) continue;
     const entryName = asString(raw.name);
@@ -1049,6 +1056,12 @@ async function installPluginUnlocked(mktId: string, name: string, opts: InstallO
   // 市场条目名与源目录名可以不同（Codex 市场很常见）；统一以条目名作为
   // dirName 基准，既支持单插件仓库的根 source，也支持 ./plugins/gitlab-src。
   const manifest = parsePluginManifest(sourceRoot, { dirName: entry.name });
+  // 拷贝安装前校验包（路径 containment/符号链接/大小/静态卫生）并计算内容摘要；
+  // 链接安装不复制内容，跳过全树扫描（源目录可能含 node_modules 等开发产物）。
+  const packageValidation =
+    opts.link === true
+      ? undefined
+      : assertValidPluginPackage(realpathSync(sourceRoot), manifest);
   cacheCatalogEntryMetadata(mktId, entry.name, manifest);
 
   // 同市场重装是“更新”；只有当前市场还没有这个插件时才检查其他市场。
@@ -1098,6 +1111,8 @@ async function installPluginUnlocked(mktId: string, name: string, opts: InstallO
     marketplaceName: record.name,
     version: entry.version ?? manifest.version,
     ...(revision ? { revision } : {}),
+    ...(packageValidation ? { contentDigest: packageValidation.contentDigest } : {}),
+    ...(entry.authPolicy ? { authPolicy: entry.authPolicy } : {}),
     ...(link ? { linked: true, sourcePath: resolve(sourceRoot) } : {}),
     installedAt,
   };
@@ -1146,6 +1161,14 @@ async function installPluginUnlocked(mktId: string, name: string, opts: InstallO
           return !src.split(sep).includes(".git") && !src.startsWith(copyWithSep + ".git");
         },
       });
+      // 拷贝/解引用后的落盘内容必须与安装前校验的摘要一致（防 TOCTOU/拷贝偏差）
+      if (packageValidation) {
+        assertPluginPackageMatchesDigest(
+          staging,
+          manifest,
+          packageValidation.contentDigest,
+        );
+      }
       writeFileSync(join(staging, "installed.json"), metaJson, "utf8");
     });
     // 从链接装切回拷贝装：清掉上一次链接模式留下的兄弟元数据（失败时保留）。
@@ -1289,6 +1312,7 @@ async function installLocalPluginUnlocked(sourceDir: string): Promise<InstallRes
   const realRoot = realpathSync(root);
   // 生态清单允许 name 缺省/与目录名不同；Kova 原生仍在 parse 内做严格校验。
   const manifest = parsePluginManifest(root, { dirName: basename(root) });
+  const packageValidation = assertValidPluginPackage(realRoot, manifest);
 
   const dest = installedPluginDir(LOCAL_MKT_ID, manifest.name);
   const updated = lstatExists(dest);
@@ -1306,6 +1330,7 @@ async function installLocalPluginUnlocked(sourceDir: string): Promise<InstallRes
     marketplaceName: LOCAL_MKT_NAME,
     version: manifest.version,
     revision,
+    ...(packageValidation ? { contentDigest: packageValidation.contentDigest } : {}),
     sourcePath: root,
     installedAt,
   };
@@ -1320,6 +1345,11 @@ async function installLocalPluginUnlocked(sourceDir: string): Promise<InstallRes
         return !src.split(sep).includes(".git") && !src.startsWith(realRoot + sep + ".git");
       },
     });
+    assertPluginPackageMatchesDigest(
+      staging,
+      manifest,
+      packageValidation.contentDigest,
+    );
     writeFileSync(join(staging, "installed.json"), metaJson, "utf8");
   });
   invalidateCaches();

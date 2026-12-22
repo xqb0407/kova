@@ -29,6 +29,11 @@ import { KOVA_CLIENT_IDENTITY } from "../model/client-identity";
 import { normalizeProviderId } from "../model/provider-id";
 import { buildTools } from "../tools/tools";
 import {
+  hasActiveHostBindings,
+  hostCapabilityNeedsRebuildForSkill,
+  isHostCapabilityToolName,
+} from "../tools/host-capabilities";
+import {
   browserToolsAllowed,
   BROWSER_TOOL_MARKER,
   CONTROL_BROWSER_SKILL,
@@ -254,9 +259,10 @@ function buildAgentExtensions(
       : []),
     ...buildSkillMgmtTools(run, reloadSkills),
     ...buildPluginMgmtTools(run, async () => {
-      // 插件安装影响技能与子智能体两条链；MCP 连接池 diff 由工具内部直接做
+      // 插件安装影响技能/子智能体/宿主能力三条链；MCP 连接池 diff 由工具内部直接做
       await reloadSkills();
       await reloadSubagents();
+      await reloadHostCapabilityTools();
     }),
     // 设计主题管理三件套（design_themes_list / design_theme_save /
     // design_theme_delete）已随设计模式 UI 一起下线；恢复时取消注释：
@@ -535,11 +541,38 @@ export async function reloadSubagents(): Promise<void> {
  */
 function rebuildOnBuiltinSkillLoaded(run: Running): SkillLoadedCallback {
   return async (info) => {
-    if (info.name !== CONTROL_BROWSER_SKILL && info.name !== CONTROL_COMPUTER_SKILL) {
+    if (
+      info.name !== CONTROL_BROWSER_SKILL &&
+      info.name !== CONTROL_COMPUTER_SKILL &&
+      !hostCapabilityNeedsRebuildForSkill(info)
+    ) {
       return;
     }
     await rebuildRunTools(run, { keepPrompt: true });
   };
+}
+
+/** 插件启停/更新后重建含 Host Binding 的工具表（技能加载/变更走各自回调） */
+export async function reloadHostCapabilityTools(): Promise<readonly RunToolsReloadFailure[]> {
+  const failures: RunToolsReloadFailure[] = [];
+  for (const run of running.values()) {
+    try {
+      const present = run.baseTools.some((tool) => tool.name.startsWith("hostcap_"));
+      if (!present && !hasActiveHostBindings()) continue;
+      await rebuildRunTools(run, { keepPrompt: true });
+    } catch (error) {
+      failures.push({
+        threadId: run.threadId,
+        sessionId: run.sessionId,
+        message: error instanceof Error ? error.message : String(error),
+      });
+      logErr(
+        `reloadHostCapabilityTools: rebuild failed for ${run.threadId} (${run.sessionId}):`,
+        error,
+      );
+    }
+  }
+  return failures;
 }
 
 /**
@@ -745,10 +778,18 @@ export async function reloadSkills(): Promise<void> {
       threadId: run.threadId,
       snapshot,
     });
+    // 宿主能力工具按 requiredSkills 的启用/遮蔽状态门控：技能开关变更后必须
+    // 重建，否则停用技能后旧 hostcap_* 仍留在工具表里。
+    const hostcapPresent = run.baseTools.some((tool) =>
+      isHostCapabilityToolName(tool.name),
+    );
+    const hostcapActive = hasActiveHostBindings();
     if (
       present !== wanted ||
       browserPresent !== browserWanted ||
-      computerPresent !== computerWanted
+      computerPresent !== computerWanted ||
+      hostcapPresent ||
+      hostcapActive
     ) {
       await rebuildRunTools(run, { keepPrompt: true });
     }

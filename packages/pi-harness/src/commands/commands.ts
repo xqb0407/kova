@@ -15,7 +15,8 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { activePlugins, resolvePluginComponents } from "../plugins/plugins";
+import { activePlugins, pluginDataRootFor, resolvePluginComponents } from "../plugins/plugins";
+import { expandPluginScriptText } from "../plugins/expand";
 import { projectExtraDirs } from "../agent/projects";
 
 export type CommandSource = "workspace" | "global" | "plugin" | "builtin";
@@ -118,8 +119,55 @@ function parseDoc(raw: string): {
   return { description, argumentHint, ...(icon ? { icon } : {}), body };
 }
 
+type CommandExpandCtx = { root: string; dataRoot: string };
+
+/** 读单个命令 .md（插件命令按所属插件展开路径占位符） */
+function readCommandFile(
+  full: string,
+  name: string,
+  source: CommandSource,
+  expand?: CommandExpandCtx,
+): CommandDef | undefined {
+  if (!NAME_RE.test(name)) return undefined;
+  try {
+    if (!statSync(full).isFile()) return undefined;
+    const raw = readFileSync(full, "utf8");
+    const parsed = parseDoc(expand ? expandPluginScriptText(raw, expand) : raw);
+    return {
+      name,
+      description: parsed.description ?? "",
+      ...(parsed.argumentHint ? { argumentHint: parsed.argumentHint } : {}),
+      ...(parsed.icon ? { icon: parsed.icon } : {}),
+      source,
+      body: parsed.body,
+    };
+  } catch {
+    /* 单个坏文件跳过 */
+    return undefined;
+  }
+}
+
+/** 读一个 *.md 文件命令（Codex/Agent 清单的 commands 可以是文件数组） */
+function scanFile(
+  file: string,
+  source: CommandSource,
+  expand?: CommandExpandCtx,
+): Map<string, CommandDef> {
+  const out = new Map<string, CommandDef>();
+  if (!file || !existsSync(file)) return out;
+  const base = file.replace(/\\/g, "/").split("/").pop() ?? "";
+  if (!base.endsWith(".md")) return out;
+  const def = readCommandFile(file, base.slice(0, -3), source, expand);
+  if (def) out.set(def.name, def);
+  return out;
+}
+
 /** 读一个目录下的 *.md 命令（目录缺失/不可读返回空） */
-function scanDir(dir: string, source: CommandSource): Map<string, CommandDef> {
+function scanDir(
+  dir: string,
+  source: CommandSource,
+  expand?: CommandExpandCtx,
+): Map<string, CommandDef> {
   const out = new Map<string, CommandDef>();
   if (!dir || !existsSync(dir)) return out;
   let entries: string[];
@@ -132,21 +180,8 @@ function scanDir(dir: string, source: CommandSource): Map<string, CommandDef> {
     if (!file.endsWith(".md")) continue;
     const name = file.slice(0, -3);
     if (!NAME_RE.test(name)) continue;
-    const full = join(dir, file);
-    try {
-      if (!statSync(full).isFile()) continue;
-      const parsed = parseDoc(readFileSync(full, "utf8"));
-      out.set(name, {
-        name,
-        description: parsed.description ?? "",
-        ...(parsed.argumentHint ? { argumentHint: parsed.argumentHint } : {}),
-        ...(parsed.icon ? { icon: parsed.icon } : {}),
-        source,
-        body: parsed.body,
-      });
-    } catch {
-      /* 单个坏文件跳过 */
-    }
+    const def = readCommandFile(join(dir, file), name, source, expand);
+    if (def) out.set(name, def);
   }
   return out;
 }
@@ -176,9 +211,22 @@ function discover(
   const defs = new Map<string, CommandDef>();
   for (const b of BUILTIN_COMMANDS) defs.set(b.name, { ...b });
   for (const plugin of activePlugins()) {
-    for (const dir of resolvePluginComponents(plugin.manifest, "commands")) {
-      if (!existsSync(dir)) continue;
-      for (const [, def] of scanDir(dir, "plugin")) {
+    const expand = {
+      root: plugin.manifest.root,
+      dataRoot: pluginDataRootFor(plugin.pluginId),
+    };
+    for (const entry of resolvePluginComponents(plugin.manifest, "commands")) {
+      if (!existsSync(entry)) continue;
+      let isDirectory = false;
+      try {
+        isDirectory = statSync(entry).isDirectory();
+      } catch {
+        continue;
+      }
+      const parsed = isDirectory
+        ? scanDir(entry, "plugin", expand)
+        : scanFile(entry, "plugin", expand);
+      for (const [, def] of parsed) {
         if (!RESERVED_FRONTEND_NAMES.has(def.name)) defs.set(def.name, def);
       }
     }

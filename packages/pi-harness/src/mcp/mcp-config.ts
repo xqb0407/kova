@@ -37,7 +37,8 @@ import {
   resolvePluginComponents,
 } from "../plugins/plugins";
 import { expandPluginValue } from "../plugins/expand";
-import { applyPluginConfigEnv, initPluginConfig } from "../plugins/plugin-config";
+import { applyPluginConfigEnv, initPluginConfig, pluginSecretName } from "../plugins/plugin-config";
+import { pluginHostAllowed } from "../plugins/permissions";
 import type {
   PluginConfigField,
   PluginManifest,
@@ -74,6 +75,8 @@ export type McpServerDef = {
   /** 插件层来源根（注入 PLUGIN_ROOT / PLUGIN_DATA，解析占位符用） */
   pluginRoot?: string;
   pluginDataRoot?: string;
+  /** 原生 v2 权限声明的密钥白名单（secret 名派生值；旧/兼容插件缺省 = 不限） */
+  allowedSecretNames?: string[];
   description?: string;
   /** lazy（默认，空闲断开）| eager / keep-alive（保持连接，不空闲回收） */
   lifecycle?: "lazy" | "eager" | "keep-alive";
@@ -502,7 +505,7 @@ function parseEntry(
     ...(isPlugin && opts.pluginRoot
       ? {
           pluginRoot: opts.pluginRoot,
-          ...(opts.pluginId && codexLike
+          ...(opts.pluginId
             ? { pluginDataRoot: pluginDataRootFor(opts.pluginId) }
             : {}),
         }
@@ -770,6 +773,9 @@ export type PluginLayerCtx = {
   root?: string;
   /** 清单类型：只有 Codex / Agent Plugins 启用 Codex 字段与插件根默认 cwd */
   manifestKind?: PluginManifestKind;
+  /** 原生 v2 清单版本与权限声明（HTTP host 白名单等权限执行使用） */
+  schemaVersion?: 1 | 2;
+  permissions?: import("../plugins/manifest").PluginPermissions;
   /** 会话工作区（loadSync 收到的 cwd）—— `${WORKSPACE}` 的展开值 */
   workspace?: string;
 };
@@ -839,6 +845,24 @@ function expandPluginDef(def: McpServerDef, ctx: PluginLayerCtx, diagnostics: st
         `服务器标记为不可用（不会启动）`,
     );
   }
+}
+
+/** 原生 v2 显式权限声明：密钥绑定只允许 permissions.secrets 列出的配置键 */
+function applyPluginSecretAllowlist(
+  def: McpServerDef,
+  plugin: PluginLayerCtx | undefined,
+): void {
+  if (
+    !plugin ||
+    plugin.manifestKind !== "kova" ||
+    plugin.schemaVersion !== 2 ||
+    !plugin.permissions
+  ) {
+    return;
+  }
+  def.allowedSecretNames = (plugin.permissions.secrets ?? []).map((key) =>
+    pluginSecretName(plugin.pluginId, key),
+  );
 }
 
 function parseLayer(
@@ -926,7 +950,18 @@ function parseLayer(
           warnings,
         );
     if (def) {
-      if (layer === "plugin" && plugin) expandPluginDef(def, plugin, diagnostics);
+      if (layer === "plugin" && plugin && def.transport === "http" && def.url) {
+        if (!pluginHostAllowed(plugin, def.url)) {
+          diagnostics.push(
+            `${path}: [${name}] HTTP 地址主机不在插件 permissions.network.hosts 白名单内，已停用该服务器`,
+          );
+          def.manifestDisabled = true;
+        }
+      }
+      if (layer === "plugin" && plugin) {
+        applyPluginSecretAllowlist(def, plugin);
+        expandPluginDef(def, plugin, diagnostics);
+      }
       defs.push(def);
     }
   }
@@ -965,6 +1000,13 @@ export function parseInlineMcpServers(
       warnings,
     );
     if (def) {
+      if (def.transport === "http" && def.url && !pluginHostAllowed(plugin, def.url)) {
+        diagnostics.push(
+          `${source}: [${name}] HTTP 地址主机不在插件 permissions.network.hosts 白名单内，已停用该服务器`,
+        );
+        def.manifestDisabled = true;
+      }
+      applyPluginSecretAllowlist(def, plugin);
       expandPluginDef(def, plugin, diagnostics);
       defs.push(def);
     }
@@ -1186,6 +1228,8 @@ function loadSync(cwd: string | undefined, extraDirs: readonly string[] = []): M
       pluginId: p.pluginId,
       root: p.manifest.root,
       manifestKind: p.manifest.manifestKind,
+      schemaVersion: p.manifest.schemaVersion,
+      permissions: p.manifest.permissions,
       files: resolvePluginComponents(p.manifest, "mcpServers").filter((file) => existsSync(file)),
       inline: p.manifest.components.mcpServersInline,
       config: p.manifest.config,
@@ -1238,6 +1282,8 @@ function loadSync(cwd: string | undefined, extraDirs: readonly string[] = []): M
       pluginId: p.pluginId,
       root: p.root,
       manifestKind: p.manifestKind,
+      ...(p.schemaVersion ? { schemaVersion: p.schemaVersion } : {}),
+      ...(p.permissions ? { permissions: p.permissions } : {}),
       workspace: cwd,
     };
     const parsedList = p.files.map((file) => parseLayer(file, "plugin", true, ctx));
@@ -1553,6 +1599,8 @@ export async function listPluginMcpComponents(
     pluginId,
     root: manifest.root,
     manifestKind: manifest.manifestKind,
+    ...(manifest.schemaVersion ? { schemaVersion: manifest.schemaVersion } : {}),
+    ...(manifest.permissions ? { permissions: manifest.permissions } : {}),
   };
   const parsedList = resolvePluginComponents(manifest, "mcpServers").map((file) =>
     parseLayer(file, "plugin", true, ctx),

@@ -1,0 +1,354 @@
+/**
+ * 宿主能力（Host Bindings）测试：
+ * - 原生 v2 binding 解析/校验；
+ * - 工具暴露矩阵（技能未加载 / 加载后 / 非交互 surface / 宿主设置关闭 / 插件停用）；
+ * - 逐调用审批标记（computer action=act）与网关错误路径；
+ * - 版本/能力目录与静态状态。
+ */
+import { describe, test, expect, beforeAll, afterAll } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import {
+  installLocalPlugin,
+  listInstalledPlugins,
+  parsePluginManifest,
+  resetPluginsForTest,
+  setPluginEnabled,
+  uninstallPlugin,
+} from "../../src/plugins/plugins";
+import {
+  resetSkillsForTest,
+  ensureSkillsLoaded,
+  setSkillEnabled,
+  skillsSnapshot,
+} from "../../src/skills/skills";
+import { noteSkillLoaded, resetSecretsForTest } from "../../src/secrets/secrets";
+import { initLocalStorage, resetStorageForTest } from "../../src/storage/hostdb";
+import {
+  buildHostCapabilityTools,
+  hasActiveHostBindings,
+  hostCapabilityNeedsRebuildForSkill,
+} from "../../src/tools/host-capabilities";
+import {
+  hostBindingStaticState,
+  hostCapabilityToolName,
+  isHostCapabilitySupported,
+} from "../../src/plugins/host-capabilities";
+import type { PluginHostBinding } from "../../src/plugins/manifest";
+import {
+  resetBrowserConfigForTest,
+  setBrowserConfigForTest,
+} from "../../src/tools/browser-config";
+import {
+  resetComputerConfigForTest,
+  setComputerConfigForTest,
+} from "../../src/tools/computer-config";
+import { approvalRequiredForTool } from "../../src/agent/modes";
+
+const tmp = mkdtempSync(path.join(tmpdir(), "pi-agent-hostcap-"));
+const prevPluginsDir = process.env.PI_PLUGINS_DIR;
+const threadId = "thread-hostcap";
+const cwd = path.join(tmp, "workspace");
+
+function writeFile(root: string, rel: string, content: string | object): void {
+  const full = path.join(root, rel);
+  mkdirSync(path.dirname(full), { recursive: true });
+  writeFileSync(full, typeof content === "string" ? content : JSON.stringify(content));
+}
+
+function makeBinding(overrides: Partial<Record<string, unknown>> = {}): Record<string, unknown> {
+  return {
+    schemaVersion: 1,
+    bindingId: "browser-control",
+    logicalToolName: "browser.control",
+    hostCapability: { id: "browser.use", version: 1 },
+    requiredSkills: ["browser-demo"],
+    allowedSurfaces: ["interactive"],
+    ...overrides,
+  };
+}
+
+function createPlugin(name: string, options?: { includeComputer?: boolean }): string {
+  const dir = path.join(tmp, name);
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  writeFile(dir, ".kova-plugin/plugin.json", {
+    schemaVersion: 2,
+    name,
+    displayName: "Capability Pack",
+    version: "1.0.0",
+    skills: ["skills"],
+    hostBindings: options?.includeComputer
+      ? ["bindings/browser.binding.json", "bindings/computer.binding.json"]
+      : ["bindings/browser.binding.json"],
+  });
+  writeFile(
+    dir,
+    "skills/browser-demo/SKILL.md",
+    "---\nname: browser-demo\ndescription: Demo skill for host capability.\n---\n\nLoad me.\n",
+  );
+  writeFile(dir, "bindings/browser.binding.json", makeBinding());
+  if (options?.includeComputer) {
+    writeFile(
+      dir,
+      "bindings/computer.binding.json",
+      makeBinding({
+        bindingId: "computer-control",
+        logicalToolName: "computer.control",
+        hostCapability: { id: "computer.use", version: 1 },
+      }),
+    );
+  }
+  return dir;
+}
+
+beforeAll(async () => {
+  process.env.PI_PLUGINS_DIR = path.join(tmp, "plugins");
+  mkdirSync(cwd, { recursive: true });
+  initLocalStorage(path.join(tmp, "state.db"));
+  resetPluginsForTest();
+  resetSkillsForTest();
+  resetSecretsForTest();
+  resetBrowserConfigForTest();
+  resetComputerConfigForTest();
+  setBrowserConfigForTest({ enabled: true, pixelShot: false });
+  setComputerConfigForTest({ enabled: true });
+  await ensureSkillsLoaded(cwd, []);
+});
+
+afterAll(() => {
+  resetPluginsForTest();
+  resetSkillsForTest();
+  resetSecretsForTest();
+  resetBrowserConfigForTest();
+  resetComputerConfigForTest();
+  resetStorageForTest();
+  if (prevPluginsDir === undefined) delete process.env.PI_PLUGINS_DIR;
+  else process.env.PI_PLUGINS_DIR = prevPluginsDir;
+  rmSync(tmp, { recursive: true, force: true });
+});
+
+describe("原生 v2 hostBindings 解析", () => {
+  test("合法 binding 归一为 PluginHostBinding，静态状态 available", () => {
+    const dir = createPlugin("hostcap-parse");
+    const m = parsePluginManifest(dir);
+    expect(m.schemaVersion).toBe(2);
+    expect(m.hostBindings).toHaveLength(1);
+    const b = m.hostBindings![0]!;
+    expect(b).toMatchObject({
+      schemaVersion: 1,
+      bindingId: "browser-control",
+      logicalToolName: "browser.control",
+      hostCapability: { id: "browser.use", version: 1 },
+      requiredSkills: ["browser-demo"],
+      allowedSurfaces: ["interactive"],
+      sourcePath: "bindings/browser.binding.json",
+    });
+    expect(isHostCapabilitySupported(b)).toBe(true);
+    expect(hostBindingStaticState(b)).toBe("available");
+  });
+
+  test("非法 binding / 未知能力只记诊断，不阻断插件；静态状态 unsupported", () => {
+    const dir = createPlugin("hostcap-invalid");
+    // 覆盖 binding 为未知能力 + 非法 surface 的第二条
+    writeFile(
+      dir,
+      "bindings/browser.binding.json",
+      makeBinding({ hostCapability: { id: "browser.use", version: 99 } }),
+    );
+    writeFile(dir, "bindings/extra.binding.json", makeBinding({ allowedSurfaces: ["subagent"] }));
+    writeFile(
+      dir,
+      ".kova-plugin/plugin.json",
+      {
+        schemaVersion: 2,
+        name: "hostcap-invalid",
+        version: "1.0.0",
+        skills: ["skills"],
+        hostBindings: [
+          "bindings/browser.binding.json",
+          "bindings/extra.binding.json",
+          "bindings/missing.binding.json",
+        ],
+      },
+    );
+    const m = parsePluginManifest(dir);
+    expect(m.hostBindings).toHaveLength(1);
+    const b: PluginHostBinding = m.hostBindings![0]!;
+    expect(b.hostCapability).toEqual({ id: "browser.use", version: 99 });
+    expect(isHostCapabilitySupported(b)).toBe(false);
+    expect(hostBindingStaticState(b)).toBe("unsupported");
+    expect(m.diagnostics.some((d) => d.includes("allowedSurfaces"))).toBe(true);
+    expect(m.diagnostics.some((d) => d.includes("missing.binding.json"))).toBe(true);
+  });
+});
+
+describe("Host Binding 工具暴露与安全边界", () => {
+  test("技能未加载不暴露；use_skill 台账登记后暴露；surface/设置/停用逐层门控", async () => {
+    const dir = createPlugin("hostcap-runtime", { includeComputer: true });
+    const { plugin } = await installLocalPlugin(dir);
+    resetSkillsForTest();
+    await ensureSkillsLoaded(cwd, []);
+    const snapshot = skillsSnapshot(cwd, []);
+    const entry = snapshot.entries.find(
+      (e) => e.scope === "plugin" && e.pluginId === plugin.pluginId && e.name === "browser-demo",
+    );
+    expect(entry).toBeDefined();
+    expect(entry!.path).toContain("browser-demo");
+
+    // 1) 技能尚未加载：不暴露
+    let tools = buildHostCapabilityTools({
+      cwd,
+      threadId,
+      interactive: true,
+      imagesReadable: true,
+      skillSnapshot: snapshot,
+    });
+    expect(tools).toHaveLength(0);
+    expect(hasActiveHostBindings()).toBe(true);
+    expect(hostCapabilityNeedsRebuildForSkill({ name: "browser-demo" })).toBe(true);
+    expect(hostCapabilityNeedsRebuildForSkill({ name: "unrelated" })).toBe(false);
+
+    // 2) 加载技能：两个 binding 暴露（browser + computer）
+    noteSkillLoaded(threadId, "browser-demo", entry!.path);
+    tools = buildHostCapabilityTools({
+      cwd,
+      threadId,
+      interactive: true,
+      imagesReadable: true,
+      skillSnapshot: snapshot,
+    });
+    expect(tools.map((t) => t.name)).toEqual([
+      hostCapabilityToolName(plugin.name, "browser-control"),
+      hostCapabilityToolName(plugin.name, "computer-control"),
+    ]);
+
+    // 3) 非交互 surface：全部不暴露
+    expect(
+      buildHostCapabilityTools({
+        cwd,
+        threadId,
+        interactive: false,
+        imagesReadable: true,
+        skillSnapshot: snapshot,
+      }),
+    ).toHaveLength(0);
+
+    // 4) 网关未知 action：返回可读错误，不触发宿主调用
+    const browserTool = tools[0]!;
+    const unknown = await browserTool.execute(
+      "call-1",
+      { action: "not-a-real-action", input: {} } as never,
+      undefined,
+    );
+    const text = (unknown.content[0] as { text?: string }).text ?? "";
+    expect(text).toContain("Unknown browser action");
+
+    // 5) 审批：computer act 需要逐次审批；其它动作/浏览器动作不额外审批
+    const computerTool = tools[1]!;
+    expect(approvalRequiredForTool(computerTool.name, { action: "act" })).toBe(true);
+    expect(approvalRequiredForTool(computerTool.name, { action: " act " })).toBe(true);
+    expect(approvalRequiredForTool(computerTool.name, { action: "windows" })).toBe(false);
+    expect(approvalRequiredForTool(browserTool.name, { action: "navigate" })).toBe(false);
+
+    // 6) 宿主设置关闭：重新构建不出现；旧工具每次调用再校验并拒绝
+    setBrowserConfigForTest({ enabled: false });
+    const afterDisable = buildHostCapabilityTools({
+      cwd,
+      threadId,
+      interactive: true,
+      imagesReadable: true,
+      skillSnapshot: snapshot,
+    });
+    expect(afterDisable.map((t) => t.name)).toEqual([
+      hostCapabilityToolName(plugin.name, "computer-control"),
+    ]);
+    const denied = await browserTool.execute(
+      "call-2",
+      { action: "navigate", input: {} } as never,
+      undefined,
+    );
+    expect((denied.content[0] as { text?: string }).text).toContain("disabled in Settings");
+    setBrowserConfigForTest({ enabled: true });
+
+    // 7) 插件停用：旧工具调用拒绝，重新构建为空
+    await setPluginEnabled(plugin.pluginId, false);
+    const stale = await browserTool.execute(
+      "call-3",
+      { action: "navigate", input: {} } as never,
+      undefined,
+    );
+    expect((stale.content[0] as { text?: string }).text).toContain("no longer enabled");
+    expect(
+      buildHostCapabilityTools({
+        cwd,
+        threadId,
+        interactive: true,
+        imagesReadable: true,
+        skillSnapshot: snapshot,
+      }),
+    ).toHaveLength(0);
+    expect(hasActiveHostBindings()).toBe(false);
+    // 插件停用重建后：旧工具名对应的审批元数据被清理（不残留在全局表里）
+    expect(approvalRequiredForTool(computerTool.name, { action: "act" })).toBe(false);
+
+    await uninstallPlugin(plugin.pluginId);
+    expect(listInstalledPlugins().find((p) => p.pluginId === plugin.pluginId)).toBeUndefined();
+  });
+
+  test("requiredSkills 被停用：工具立即消失，旧句柄执行被拒；重新启用后恢复", async () => {
+    const dir = createPlugin("hostcap-skill-toggle");
+    const { plugin } = await installLocalPlugin(dir);
+    resetSkillsForTest();
+    await ensureSkillsLoaded(cwd, []);
+    const snapshot = skillsSnapshot(cwd, []);
+    const entry = snapshot.entries.find(
+      (e) => e.scope === "plugin" && e.pluginId === plugin.pluginId && e.name === "browser-demo",
+    );
+    expect(entry).toBeDefined();
+    noteSkillLoaded(threadId, "browser-demo", entry!.path);
+
+    const tools = buildHostCapabilityTools({
+      cwd,
+      threadId,
+      interactive: true,
+      imagesReadable: true,
+      skillSnapshot: snapshot,
+    });
+    expect(tools).toHaveLength(1);
+    const oldTool = tools[0]!;
+
+    await setSkillEnabled("plugin", "browser-demo", false, undefined, plugin.pluginId);
+    const disabledSnapshot = skillsSnapshot(cwd, []);
+    expect(
+      buildHostCapabilityTools({
+        cwd,
+        threadId,
+        interactive: true,
+        imagesReadable: true,
+        skillSnapshot: disabledSnapshot,
+      }),
+    ).toHaveLength(0);
+    const denied = await oldTool.execute(
+      "call-denied",
+      { action: "navigate", input: { url: "https://example.com" } } as never,
+      undefined,
+    );
+    expect((denied.content[0] as { text?: string }).text).toContain(
+      "requires active loaded skill",
+    );
+
+    await setSkillEnabled("plugin", "browser-demo", true, undefined, plugin.pluginId);
+    const restored = buildHostCapabilityTools({
+      cwd,
+      threadId,
+      interactive: true,
+      imagesReadable: true,
+      skillSnapshot: skillsSnapshot(cwd, []),
+    });
+    expect(restored).toHaveLength(1);
+
+    await uninstallPlugin(plugin.pluginId);
+  });
+});
