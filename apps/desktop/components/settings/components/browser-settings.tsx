@@ -50,6 +50,8 @@ type ImportSummary = {
   totalImported: number;
   totalSkipped: number;
   notes: string[];
+  /** Windows 上浏览器运行时会独占锁住 cookie 库：true 表示"等用户退出浏览器" */
+  locked?: boolean;
 };
 
 /** 把两份摘要压成"涉及多少配置档、哪些站点"：只统计真正导入了内容的配置档，
@@ -226,8 +228,21 @@ export const BrowserSettings: FC = () => {
     setImporting(true);
     try {
       const { invoke } = await desktopCore();
-      const cookies = await invoke<ImportSummary>("browser_import_cookies", {});
-      const loginsSummary = await invoke<ImportSummary>("browser_import_logins", {});
+      let cookies = await invoke<ImportSummary>("browser_import_cookies", {});
+      let loginsSummary = await invoke<ImportSummary>("browser_import_logins", {});
+      // Windows 上浏览器会独占锁住 cookie 库（连读都 EBUSY）。这里不等用户再点一次：
+      // 提示一次后持续重试，用户按提示退出浏览器就会自动继续导入。
+      if (cookies.locked || loginsSummary.locked) {
+        toast.add({
+          title: t("settings.browserControl.importWaiting"),
+          description: t("settings.browserControl.importWaitingDesc"),
+        });
+      }
+      for (let attempt = 0; attempt < 12 && (cookies.locked || loginsSummary.locked); attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        cookies = await invoke<ImportSummary>("browser_import_cookies", {});
+        loginsSummary = await invoke<ImportSummary>("browser_import_logins", {});
+      }
       const notes = [...(cookies.notes ?? []), ...(loginsSummary.notes ?? [])];
       const scope = importScope(cookies, loginsSummary);
       const imported = cookies.totalImported + loginsSummary.totalImported;
@@ -586,7 +601,7 @@ export const BrowserSettings: FC = () => {
               </>
             ) : null}
             {/* 默认放行后，没有记录就没有行可改判——想收紧的人必须有个显式入口 */}
-            <div className="border-border/60 mt-1 flex flex-wrap items-center gap-2 border-t px-3 pt-2 pb-1">
+            <div className=" mt-1 flex flex-wrap items-center justify-between gap-2  px-3 pt-2 pb-1">
               <Input
                 value={newOrigin}
                 onChange={(e) => setNewOrigin(e.target.value)}
@@ -595,9 +610,10 @@ export const BrowserSettings: FC = () => {
                 }}
                 placeholder={t("settings.browserControl.consentOriginPlaceholder")}
                 aria-label={t("settings.browserControl.consentOriginLabel")}
-                className="bg-background h-8 min-w-0 flex-1 text-sm"
+                className="bg-background  h-8  flex-1 border-none! min-w-0 flex-1 text-sm"
               />
-              <Select
+          <div className="flex items-center flex-wrap gap-2">
+                <Select
                 value={newCapability}
                 onValueChange={(v) =>
                   setNewCapability(v as "evaluate" | "console" | "network")
@@ -607,7 +623,7 @@ export const BrowserSettings: FC = () => {
                   label: capabilityLabel(`agent.${capability}`),
                 }))}
               >
-                <SelectTrigger size="sm" className="bg-background w-32 border">
+                <SelectTrigger size="sm" className="bg-background  w-auto">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -627,7 +643,7 @@ export const BrowserSettings: FC = () => {
                   { value: "ask", label: t("settings.browserControl.consentAsk") },
                 ]}
               >
-                <SelectTrigger size="sm" className="bg-background w-28 border">
+                <SelectTrigger size="sm" className="bg-background border-none! w-32">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -645,12 +661,13 @@ export const BrowserSettings: FC = () => {
               <Button
                 variant="outline"
                 size="sm"
-                className="bg-background shrink-0"
+                className="bg-background ml-auto shrink-0"
                 disabled={!newOrigin.trim() || !isDesktop()}
                 onClick={() => void addConsent()}
               >
                 {t("settings.browserControl.consentAdd")}
               </Button>
+          </div>
             </div>
           </div>
         </section>

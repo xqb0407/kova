@@ -43,6 +43,8 @@ export type ImportSummary = {
   totalSkipped: number;
   /** 为什么有跳过/失败（模型与用户都需要能读懂） */
   notes: string[];
+  /** 有配置档因为浏览器正在运行（独占锁）读不出来：设置页据此等待用户退出后自动重试 */
+  locked?: boolean;
 };
 
 /**
@@ -71,16 +73,30 @@ export async function browserImportCookies(args: {
     totalSkipped: 0,
     notes: [],
   };
-  const sources = listCookieSources().filter(
+  // 先拿全量再看过滤：库找到了但读到 0 条（空库/读失败）与"根本没找到库"是两回事，
+  // 都报同一句"没有可导入的数据"会让用户无从排查。
+  const allSources = listCookieSources();
+  const inScope = allSources.filter(
     (s) =>
-      (!onlyBrowser || s.browser === onlyBrowser) &&
-      (!onlyProfile || s.profile === onlyProfile) &&
-      s.cookies > 0,
+      (!onlyBrowser || s.browser === onlyBrowser) && (!onlyProfile || s.profile === onlyProfile),
   );
+  const sources = inScope.filter((s) => s.cookies > 0);
+  // 读不出来的配置档与"有没有导入成功"无关：即使其它配置档可读也要上报，
+  // 否则多配置档时少导一个不会有任何提示，设置页也不会进入等待重试。
+  for (const source of inScope) {
+    if (!source.error) continue;
+    summary.notes.push(
+      `${source.browser}/${source.profile}: found ${source.path} but cannot read it — ${source.error}`,
+    );
+  }
+  if (inScope.some((source) => source.locked)) summary.locked = true;
   if (sources.length === 0) {
     summary.notes.push(
-      "no browser cookie database found (Chrome/Edge/Brave). Pass browser/profile to narrow, " +
-        "or sign in inside the panel once instead.",
+      allSources.length === 0
+        ? "no browser cookie database found (Chrome/Edge/Brave). Pass browser/profile to narrow, " +
+            "or sign in inside the panel once instead."
+        : `browser cookie database found (${allSources.length} profile(s)) but 0 cookies were readable. ` +
+            "Sign in inside the panel once instead.",
     );
     return summary;
   }

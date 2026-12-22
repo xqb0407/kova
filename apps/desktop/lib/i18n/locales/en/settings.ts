@@ -1265,6 +1265,9 @@ export const enSettings: typeof zhSettings = {
     consentAdd: "Add",
     consentOriginPlaceholder: "https://example.com",
     consentOriginLabel: "Site address",
+    importWaiting: "Waiting for the browser to quit",
+    importWaitingDesc:
+      "Chrome/Edge is running and holds a lock on its data files. Import continues automatically once you quit the browser completely.",
     consentAllow: "Allow",
     consentDeny: "Block",
     consentAsk: "Ask each time",

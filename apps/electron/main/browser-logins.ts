@@ -17,6 +17,8 @@ import { join } from "node:path";
 import {
   browserCookieRoots,
   beginImportKeychainRefresh,
+  describeImportReadError,
+  isImportLockError,
   readBrowserImportCipher,
 } from "./browser-cookie-store";
 import { normalizeOrigin, pickLogin, readLoginRows } from "./browser-login-store";
@@ -194,6 +196,8 @@ export type LoginImportSummary = {
   totalImported: number;
   totalSkipped: number;
   notes: string[];
+  /** 有配置档因为浏览器正在运行（独占锁）读不出来：设置页据此等待用户退出后自动重试 */
+  locked?: boolean;
 };
 
 /**
@@ -263,7 +267,8 @@ export async function browserImportLogins(args: {
       try {
         rows = readLoginRows(dbPath, cipher.key, cipher.mode);
       } catch (err) {
-        summary.notes.push(`${candidate.browser}/${profile}: ${String((err as Error)?.message ?? err)}`);
+        summary.notes.push(`${candidate.browser}/${profile}: ${describeImportReadError(err)}`);
+        if (isImportLockError(err)) summary.locked = true;
         summary.profiles.push(entry);
         continue;
       }

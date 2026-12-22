@@ -13,6 +13,7 @@ import {
   chromiumExpiryToUnix,
   decryptCookieValue,
   deriveCookieKey,
+  describeImportReadError,
   listCookieSources,
   readCookieRows,
   resetImportKeychainRefreshForTest,
@@ -109,6 +110,21 @@ describe("换算与映射", () => {
     expect(sameSiteFromChromium(1)).toBe("lax");
     expect(sameSiteFromChromium(2)).toBe("strict");
     expect(sameSiteFromChromium(-1)).toBe("unspecified");
+  });
+});
+
+describe("读取失败的说法", () => {
+  test("Windows 独占锁 → 让用户退出浏览器（可执行）", () => {
+    const busy = Object.assign(new Error("EBUSY: resource busy or locked, open 'Cookies'"), {
+      code: "EBUSY",
+    });
+    expect(describeImportReadError(busy)).toMatch(/quit it completely/);
+  });
+
+  test("其它错误保留原始信息（便于排查）", () => {
+    expect(describeImportReadError(new Error("database disk image is malformed"))).toBe(
+      "database disk image is malformed",
+    );
   });
 });
 

@@ -86,11 +86,10 @@ export function readCookieRows(dbPath: string): CookieRow[] {
   const copy = join(tmp, "Cookies");
   try {
     copyFileSync(dbPath, copy);
-    // 浏览器开着时最新写入可能还在 WAL：一并拷走，SQLite 打开拷贝后才会重放，
-    // 否则刚登录的站点恰好是「库里没有」那一条。
-    for (const suffix of ["-wal", "-shm"]) {
-      if (existsSync(`${dbPath}${suffix}`)) copyFileSync(`${dbPath}${suffix}`, `${copy}${suffix}`);
-    }
+    // 浏览器开着时最新写入可能还在 WAL：一并拷走，SQLite 打开拷贝后才会重放。
+    // **不拷 -shm**：它是共享内存索引，拷贝时必然与 -wal 存在时间差，陈旧的 shm 会让
+    // SQLite 判定库损坏；让它在临时目录里自己重建（目录可写）即可。
+    if (existsSync(`${dbPath}-wal`)) copyFileSync(`${dbPath}-wal`, `${copy}-wal`);
     const db = openDb(copy);
     try {
       const rows = db
@@ -356,6 +355,26 @@ async function runKeychainCommand(
   }
 }
 
+/** 是不是"浏览器正开着把库锁住了"这类错误（Windows 独占锁，拷/读都会 EBUSY） */
+export function isImportLockError(err: unknown): boolean {
+  const error = err as { code?: string; message?: string } | null;
+  if (error?.code === "EBUSY") return true;
+  return /EBUSY|resource busy|locked/i.test(String(error?.message ?? err ?? ""));
+}
+
+/** 把系统错误翻译成用户能照做的说法。
+ *  Windows 上浏览器运行时会**独占锁住** SQLite 库（读、拷贝都会 EBUSY），
+ *  这不是故障，而是「先退出浏览器」这一条可执行动作。 */
+export function describeImportReadError(err: unknown): string {
+  if (isImportLockError(err)) {
+    return (
+      "the browser is running and holds an exclusive lock on this database — " +
+      "quit it completely (including background processes) and import again"
+    );
+  }
+  return String((err as { message?: string } | null)?.message ?? err);
+}
+
 /** 列出可导入的配置档（Default / Profile N），带 cookie 条数。
  *  `roots` 仅供测试注入；生产调用走 browserCookieRoots()。 */
 export function listCookieSources(
@@ -365,8 +384,19 @@ export function listCookieSources(
   profile: string;
   path: string;
   cookies: number;
+  /** 库找到了但读不出来时的原因（计数为 0 的两回事：空库 vs 读失败） */
+  error?: string;
+  /** 读失败是因为浏览器正在运行并锁住了库（调用方据此提示"退出后自动继续"） */
+  locked?: boolean;
 }[] {
-  const out: { browser: string; profile: string; path: string; cookies: number }[] = [];
+  const out: {
+    browser: string;
+    profile: string;
+    path: string;
+    cookies: number;
+    error?: string;
+    locked?: boolean;
+  }[] = [];
   for (const candidate of roots) {
     if (!existsSync(candidate.root)) continue;
     let entries: string[] = [];
@@ -383,12 +413,23 @@ export function listCookieSources(
         .find((p) => existsSync(p));
       if (!dbPath) continue;
       let count = 0;
+      let error: string | undefined;
+      let locked = false;
       try {
         count = readCookieRows(dbPath).length;
-      } catch {
-        count = 0;
+      } catch (err) {
+        // 读失败与"库是空的"必须区分：都按 0 条上报会让用户只看到"没有可导入的数据"
+        error = describeImportReadError(err);
+        locked = isImportLockError(err);
       }
-      out.push({ browser: candidate.browser, profile: entry, path: dbPath, cookies: count });
+      out.push({
+        browser: candidate.browser,
+        profile: entry,
+        path: dbPath,
+        cookies: count,
+        ...(error ? { error } : {}),
+        ...(locked ? { locked } : {}),
+      });
     }
   }
   return out;

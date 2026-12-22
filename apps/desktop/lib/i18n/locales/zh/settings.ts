@@ -1252,6 +1252,9 @@ export const zhSettings = {
     consentAdd: "添加",
     consentOriginPlaceholder: "https://example.com",
     consentOriginLabel: "站点地址",
+    importWaiting: "等待浏览器退出",
+    importWaitingDesc:
+      "Chrome/Edge 正在运行并锁住了它的数据文件，完全退出浏览器后会自动继续导入。",
     consentAllow: "允许",
     consentDeny: "禁止",
     consentAsk: "每次询问",
