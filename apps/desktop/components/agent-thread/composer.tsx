@@ -34,6 +34,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { MenuHint } from "@/components/ui/menu-hint";
 import {
   notifyNoModelSelected,
   useModelGate,
@@ -828,7 +829,6 @@ const WorkspacePill: FC = () => {
                     // base-ui 条目只认 onClick（无 Radix 的 onSelect），选中后保持
                     // 菜单展开要靠 closeOnClick=false——工作空间是多选式速切，收起反打断
                     closeOnClick={false}
-                    title={entry.path}
                     onClick={() =>
                       setWorkspace(
                         entry.path,
@@ -852,6 +852,7 @@ const WorkspacePill: FC = () => {
                     <span className="text-muted-foreground max-w-40 min-w-0 shrink-0 truncate text-end font-mono text-3xs">
                       {entry.hint}
                     </span>
+                    <MenuHint text={entry.path} />
                   </DropdownMenuItem>
                 );
               })
@@ -869,7 +870,6 @@ const WorkspacePill: FC = () => {
                 <DropdownMenuItem
                   key={project.id}
                   closeOnClick={false}
-                  title={project.remotePath}
                   onClick={() => setWorkspace(project.remotePath)}
                   className="gap-2 pe-2"
                 >
@@ -885,6 +885,7 @@ const WorkspacePill: FC = () => {
                   <span className="text-muted-foreground max-w-40 min-w-0 shrink-0 truncate text-end font-mono text-3xs">
                     {project.remotePath}
                   </span>
+                  <MenuHint text={project.remotePath} />
                 </DropdownMenuItem>
               );
             })}

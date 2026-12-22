@@ -87,6 +87,7 @@ import { insertIntoComposer } from "@/components/agent-thread/cm-composer-input"
 import { openPanelTab } from "@/lib/panels/panel-tabs";
 import { useHtmlDark } from "@/lib/settings/use-html-dark";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { MenuHint } from "@/components/ui/menu-hint";
 
 /**
  * composer 的「+」菜单，取代原先只有一个「添加附件」的单按钮。一个下拉，
@@ -278,18 +279,20 @@ export const ComposerPlusMenu: FC<{
                     无模型/进行中禁用。动作直接执行，和附件同属直选段 */}
                 <DropdownMenuItem
                   disabled={!canOptimize || !onOptimize}
-                  title={
-                    optimizing
-                      ? "正在优化提示词"
-                      : !canOptimize || !onOptimize
-                        ? "输入内容并选择可用模型后可优化"
-                        : "优化提示词（保留技能/智能体芯片）"
-                  }
                   onClick={() => {
                     closeMenu();
                     onOptimize?.();
                   }}
                 >
+                  <MenuHint
+                    text={
+                      optimizing
+                        ? "正在优化提示词"
+                        : !canOptimize || !onOptimize
+                          ? "输入内容并选择可用模型后可优化"
+                          : "优化提示词（保留技能/智能体芯片）"
+                    }
+                  />
                   {optimizing ? (
                     <Loader2Icon className="text-muted-foreground size-3.5 shrink-0 animate-spin" />
                   ) : (
@@ -493,8 +496,8 @@ const ModeSub: FC<{
                   key={o.key}
                   value={o.key}
                   disabled={busy}
-                  title={o.description}
                 >
+                  <MenuHint text={o.description} />
                   <o.icon className="text-muted-foreground size-3.5 shrink-0" />
                   <span className="truncate">{o.label}</span>
                 </DropdownMenuRadioItem>
@@ -519,8 +522,8 @@ const ModeSub: FC<{
                   key={o.key}
                   value={o.key}
                   disabled={busy}
-                  title={o.description}
                 >
+                  <MenuHint text={o.description} />
                   <o.icon className="text-muted-foreground size-3.5 shrink-0" />
                   <span className="truncate">{o.label}</span>
                 </DropdownMenuRadioItem>
@@ -569,7 +572,7 @@ const PanelRow: FC<
     /** 键盘高亮（回车要点的行） */
     active?: boolean;
   }
-> = ({ leading, trailing, chevron, active, className, children, ...rest }) => (
+> = ({ leading, trailing, chevron, active, className, children, title, ...rest }) => (
   <button
     type="button"
     data-row=""
@@ -588,6 +591,7 @@ const PanelRow: FC<
     {chevron && (
       <ChevronRightIcon className="text-muted-foreground ms-auto size-3.5 shrink-0 rtl:rotate-180" />
     )}
+    {typeof title === "string" && title ? <MenuHint text={title} /> : null}
   </button>
 );
 

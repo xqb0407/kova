@@ -25,6 +25,7 @@ import {
 import { InlineSlider } from "@/components/custom-ui/range-slider-inline";
 import { ProviderIcon } from "@/components/custom-ui/provider-icon";
 import { HoverScrollText } from "@/components/ui/hover-scroll-text";
+import { TruncateWithTooltip } from "@/components/ui/truncate-with-tooltip";
 import { cn } from "@/lib/utils";
 import { refreshPiModels, usePiModels } from "@/lib/pi/pi-models";
 import { modelCapabilityBadges } from "@/lib/pi/pi-model-groups";
@@ -479,7 +480,6 @@ export const PiModelPicker: FC<{ showEffort?: boolean }> = ({
                   render={
                     <button
                       type="button"
-                      title={activeGroup?.title}
                       className="focus-visible:bg-foreground/[0.06] data-open:bg-foreground/[0.06] data-popup-open:bg-foreground/[0.06] flex w-full cursor-default items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm outline-hidden select-none"
                     >
                       {activeGroup && (
@@ -489,9 +489,10 @@ export const PiModelPicker: FC<{ showEffort?: boolean }> = ({
                           className="size-4"
                         />
                       )}
-                      <span className="min-w-0 flex-1 truncate">
-                        {activeGroup?.title ?? "选择服务"}
-                      </span>
+                      <TruncateWithTooltip
+                        text={activeGroup?.title ?? "选择服务"}
+                        className="min-w-0 flex-1 text-sm"
+                      />
                       {activeGroup && (
                         <ModelCountBadge count={activeGroup.models.length} />
                       )}
@@ -512,7 +513,6 @@ export const PiModelPicker: FC<{ showEffort?: boolean }> = ({
                         key={g.key}
                         // 只切换主面板浏览的服务，不关闭主菜单
                         closeOnClick={false}
-                        title={g.title}
                         onClick={() => {
                           setBrowseKey(g.key);
                           setProviderSubOpen(false);
@@ -524,7 +524,10 @@ export const PiModelPicker: FC<{ showEffort?: boolean }> = ({
                           providerName={g.title}
                           className="size-4"
                         />
-                        <span className="min-w-0 flex-1 truncate">{g.title}</span>
+                        <TruncateWithTooltip
+                          text={g.title}
+                          className="min-w-0 flex-1 text-sm"
+                        />
                         <ModelCountBadge count={g.models.length} />
                         {g.key === activeGroup?.key && (
                           <CheckIcon className="size-4 shrink-0" />
@@ -564,11 +567,9 @@ export const PiModelPicker: FC<{ showEffort?: boolean }> = ({
                       className={cn("gap-2", isSelected && "bg-muted/50")}
                     >
                       {/* 模型 id 动辄几十个字符：悬浮左滚展示全文（会话标题
-                          同款），原生 title 兜底；不再用 tooltip 遮相邻行 */}
-                      <HoverScrollText
-                        title={m.name || m.id}
-                        className="min-w-0 flex-1"
-                      >
+                          同款）；不再挂原生 title / Tooltip——滚动本身已展示全文，
+                          浮层还会遮住相邻行 */}
+                      <HoverScrollText className="min-w-0 flex-1">
                         {m.name || m.id}
                       </HoverScrollText>
                       {modelCapabilityBadges(m)}
@@ -655,7 +656,7 @@ export const PiModelPicker: FC<{ showEffort?: boolean }> = ({
  *  这里给的是真实信息——该服务下可用的模型数 */
 const ModelCountBadge: FC<{ count: number }> = ({ count }) => (
   <span
-    title={`${count} 个模型`}
+    aria-label={`${count} 个模型`}
     className="bg-muted text-muted-foreground shrink-0 rounded-full px-1.5 py-px text-3xs leading-4 font-medium tabular-nums"
   >
     {count}
