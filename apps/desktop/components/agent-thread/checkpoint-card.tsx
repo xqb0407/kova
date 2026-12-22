@@ -270,7 +270,10 @@ const CheckpointFileRow: FC<{
         />
       </span>
       <FileTypeIcon path={file.path} />
-      <span className="min-w-0 shrink-0 text-sm font-medium text-foreground/90">
+      <span
+        className="text-foreground/90 min-w-0 shrink truncate text-sm font-medium"
+        title={file.path}
+      >
         {base}
       </span>
       <span className="text-muted-foreground min-w-0 flex-1 truncate">
@@ -361,7 +364,10 @@ const ExternalCheckpointRow: FC<{
         <StatusLetter status={status} title={fileStatusTitle(status)} />
       </span>
       <FileTypeIcon path={edit.rel} />
-      <span className="min-w-0 shrink-0 text-sm font-medium text-foreground/90">
+      <span
+        className="text-foreground/90 min-w-0 shrink truncate text-sm font-medium"
+        title={edit.rel}
+      >
         {base}
       </span>
       <span className="text-muted-foreground min-w-0 flex-1 truncate">
