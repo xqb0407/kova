@@ -7,9 +7,29 @@ import { XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { OcclusionSlot } from "@/components/custom-ui/occlusion-slot";
+import {
+  DialogOpenStateProvider,
+  useDialogContentSnapshot,
+  useMirroredOpen,
+} from "@/components/ui/dialog-open-state";
 
-function Dialog({ ...props }: DialogPrimitive.Root.Props) {
-  return <DialogPrimitive.Root data-slot="dialog" {...props} />;
+function Dialog({
+  open,
+  defaultOpen,
+  onOpenChange,
+  ...props
+}: DialogPrimitive.Root.Props) {
+  const mirrored = useMirroredOpen(open, defaultOpen, onOpenChange);
+  return (
+    <DialogOpenStateProvider open={mirrored.open}>
+      <DialogPrimitive.Root
+        data-slot="dialog"
+        {...props}
+        open={mirrored.open}
+        onOpenChange={mirrored.handleOpenChange}
+      />
+    </DialogOpenStateProvider>
+  );
 }
 
 function DialogTrigger({ ...props }: DialogPrimitive.Trigger.Props) {
@@ -66,6 +86,7 @@ function DialogContent({
    *  Backdrop 判为 nested 并跳过，导致子弹窗浮在父弹窗上却没有遮罩。 */
   forceOverlay?: boolean;
 }) {
+  const stableChildren = useDialogContentSnapshot(children);
   return (
     <DialogPortal>
       <DialogOverlay forceRender={forceOverlay} />
@@ -77,7 +98,7 @@ function DialogContent({
         )}
         {...props}
       >
-        {children}
+        {stableChildren}
         {showCloseButton && (
           <DialogPrimitive.Close
             data-slot="dialog-close"

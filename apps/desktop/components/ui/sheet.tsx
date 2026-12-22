@@ -7,9 +7,29 @@ import { XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { OcclusionSlot } from "@/components/custom-ui/occlusion-slot";
+import {
+  DialogOpenStateProvider,
+  useDialogContentSnapshot,
+  useMirroredOpen,
+} from "@/components/ui/dialog-open-state";
 
-function Sheet({ ...props }: SheetPrimitive.Root.Props) {
-  return <SheetPrimitive.Root data-slot="sheet" {...props} />;
+function Sheet({
+  open,
+  defaultOpen,
+  onOpenChange,
+  ...props
+}: SheetPrimitive.Root.Props) {
+  const mirrored = useMirroredOpen(open, defaultOpen, onOpenChange);
+  return (
+    <DialogOpenStateProvider open={mirrored.open}>
+      <SheetPrimitive.Root
+        data-slot="sheet"
+        {...props}
+        open={mirrored.open}
+        onOpenChange={mirrored.handleOpenChange}
+      />
+    </DialogOpenStateProvider>
+  );
 }
 
 function SheetTrigger({ ...props }: SheetPrimitive.Trigger.Props) {
@@ -55,6 +75,7 @@ function SheetContent({
   side?: "top" | "right" | "bottom" | "left";
   showCloseButton?: boolean;
 }) {
+  const stableChildren = useDialogContentSnapshot(children);
   return (
     <SheetPortal>
       <SheetOverlay />
@@ -67,7 +88,7 @@ function SheetContent({
         )}
         {...props}
       >
-        {children}
+        {stableChildren}
         {showCloseButton && (
           <SheetPrimitive.Close
             data-slot="sheet-close"

@@ -6,8 +6,29 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import type { VariantProps } from "class-variance-authority";
 import { OcclusionSlot } from "@/components/custom-ui/occlusion-slot";
 import { X } from "lucide-react";
+import {
+  DialogOpenStateProvider,
+  useDialogContentSnapshot,
+  useMirroredOpen,
+} from "@/components/ui/dialog-open-state";
 
-const AlertDialogRoot = AlertDialog.Root;
+function AlertDialogRoot({
+  open,
+  defaultOpen,
+  onOpenChange,
+  ...props
+}: React.ComponentProps<typeof AlertDialog.Root>) {
+  const mirrored = useMirroredOpen(open, defaultOpen, onOpenChange);
+  return (
+    <DialogOpenStateProvider open={mirrored.open}>
+      <AlertDialog.Root
+        {...props}
+        open={mirrored.open}
+        onOpenChange={mirrored.handleOpenChange}
+      />
+    </DialogOpenStateProvider>
+  );
+}
 const AlertDialogTrigger = AlertDialog.Trigger;
 const AlertDialogPortal = ({
   children,
@@ -48,6 +69,7 @@ const AlertDialogContent = React.forwardRef<
   React.ComponentRef<typeof AlertDialog.Popup>,
   AlertDialogContentProps
 >(({ className, size = "default", forceOverlay = false, hideClose = false, children, ...props }, ref) => {
+  const stableChildren = useDialogContentSnapshot(children);
   const sizeClass = {
     sm: "max-w-sm",
     default: "max-w-lg",
@@ -78,7 +100,7 @@ const AlertDialogContent = React.forwardRef<
             <span className="sr-only">关闭</span>
           </AlertDialog.Close>
         )}
-        {children}
+        {stableChildren}
       </AlertDialog.Popup>
     </AlertDialogPortal>
   );
