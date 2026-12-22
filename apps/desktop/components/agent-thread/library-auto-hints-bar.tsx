@@ -27,6 +27,7 @@ import { useProjectWorkspaceDir } from "@/lib/pi/pi-projects";
 import { useLibraryAutoRecallEnabled } from "@/lib/settings/library-recall-pref";
 import { insertOrAppendDirective } from "./cm-composer-input";
 import { useT } from "@/lib/i18n";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 const DEBOUNCE_MS = 300;
 const MAX_HINTS = 3;
@@ -98,31 +99,48 @@ export const LibraryAutoHintsBar: FC<{ hidden?: boolean }> = ({ hidden }) => {
         {t("library.hints.label")}
       </span>
       {hits.map((hit) => (
-        <button
-          key={hit.rel}
-          type="button"
-          title={t("library.hints.referenceTitle", { path: hit.rel })}
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={() => insert(hit)}
-          className="bg-muted/50 text-muted-foreground hover:bg-muted hover:text-foreground inline-flex max-w-full items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] transition-colors"
-        >
-          <LibraryIcon className="size-3 shrink-0" />
-          <span className="max-w-44 truncate">{hit.title || hit.name}</span>
-        </button>
+        <Tooltip key={hit.rel}>
+          <TooltipTrigger
+            render={
+              <button
+                type="button"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => insert(hit)}
+                className="bg-muted/50 text-muted-foreground hover:bg-muted hover:text-foreground inline-flex max-w-full items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] transition-colors"
+              >
+                <LibraryIcon className="size-3 shrink-0" />
+                <span className="max-w-44 truncate">{hit.title || hit.name}</span>
+              </button>
+            }
+          />
+          <TooltipContent side="top">
+            <p className="break-all">
+              {t("library.hints.referenceTitle", { path: hit.rel })}
+            </p>
+          </TooltipContent>
+        </Tooltip>
       ))}
-      <button
-        type="button"
-        title={t("library.hints.dismissTitle")}
-        aria-label={t("library.hints.dismissAria")}
-        onMouseDown={(event) => event.preventDefault()}
-        onClick={() => {
-          setDismissed(query);
-          setHits([]);
-        }}
-        className="text-muted-foreground hover:text-foreground inline-flex size-5 items-center justify-center rounded-full transition-colors"
-      >
-        <XIcon className="size-3" />
-      </button>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <button
+              type="button"
+              aria-label={t("library.hints.dismissAria")}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => {
+                setDismissed(query);
+                setHits([]);
+              }}
+              className="text-muted-foreground hover:text-foreground inline-flex size-5 items-center justify-center rounded-full transition-colors"
+            >
+              <XIcon className="size-3" />
+            </button>
+          }
+        />
+        <TooltipContent side="top">
+          <p>{t("library.hints.dismissTitle")}</p>
+        </TooltipContent>
+      </Tooltip>
     </div>
   );
 };

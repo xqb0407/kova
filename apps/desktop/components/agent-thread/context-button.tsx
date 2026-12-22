@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type FC } from "react";
+import { useCallback, useEffect, useRef, useState, type FC, type ReactNode } from "react";
 import { useAuiState } from "@assistant-ui/react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { ChevronDownIcon, Loader2Icon, ArrowRightLeftIcon } from "lucide-react";
@@ -53,6 +53,36 @@ import { Separator } from "../ui/separator";
  */
 
 /** 占用圆环：18px 描边环，弧长按 已用/容量 比例，颜色随占用升温 */
+const TipSpan: FC<{
+  tip?: string;
+  className?: string;
+  children: ReactNode;
+}> = ({ tip, className, children }) => (
+  <Tooltip disabled={!tip}>
+    <TooltipTrigger render={<span className={className} />}>
+      {children}
+    </TooltipTrigger>
+    <TooltipContent side="top" className="max-w-xs">
+      <p className="break-all whitespace-pre-wrap">{tip}</p>
+    </TooltipContent>
+  </Tooltip>
+);
+
+const TipDiv: FC<{
+  tip?: string;
+  className?: string;
+  children: ReactNode;
+}> = ({ tip, className, children }) => (
+  <Tooltip disabled={!tip}>
+    <TooltipTrigger render={<div className={className} />}>
+      {children}
+    </TooltipTrigger>
+    <TooltipContent side="top" className="max-w-xs">
+      <p className="break-all whitespace-pre-wrap">{tip}</p>
+    </TooltipContent>
+  </Tooltip>
+);
+
 const UsageRing: FC<{ pct: number | null }> = ({ pct }) => {
   const r = 7;
   const c = 2 * Math.PI * r;
@@ -353,6 +383,23 @@ export const ContextButton: FC = () => {
       ]
     : [];
 
+  const footerTitle = info?.lastCompaction
+    ? info.lastCompaction.strategy === "handoff"
+      ? info.lastCompaction.handoffFrom
+        ? t("chat.handoff.provenance", {
+            title: info.lastCompaction.handoffFrom.title,
+            tokens: fmtTokens(info.lastCompaction.tokensBefore),
+          })
+        : t("chat.handoff.provenanceGeneric", {
+            tokens: fmtTokens(info.lastCompaction.tokensBefore),
+          })
+      : `最近一次压缩前 ${fmtTokens(info.lastCompaction.tokensBefore)} tokens${
+          info.lastCompaction.summarized
+            ? ""
+            : "（摘要失败，保留最近对话）"
+        }`
+    : undefined;
+
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
       <Tooltip>
@@ -398,41 +445,49 @@ export const ContextButton: FC = () => {
               {/* 摘要区：模型名 + 占用百分比（右侧）+ 占用条 + 已用。容量/
                   阈值/分项只在展开态出现，折叠后只留“用了多少”的最小读数 */}
               <div className="flex flex-col gap-2">
-                <button
-                  type="button"
-                  aria-expanded={!collapsed}
-                  title={collapsed ? "展开详情" : "收起详情"}
-                  onClick={() => setCollapsed((v) => !v)}
-                  className="-mx-1.5 flex w-[calc(100%+0.75rem)] cursor-pointer items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-                >
-                  <span className="sr-only">
-                    {collapsed ? "展开上下文详情" : "收起上下文详情"}
-                  </span>
-                  <span className="truncate text-sm font-medium text-foreground">
-                    {info.model?.name ?? "上下文"}
-                  </span>
-                  <span className="flex shrink-0 items-center gap-1.5">
-                    {!collapsed && (
-                      <span className="text-muted-foreground text-xs tabular-nums">
-                        容量 {fmtTokens(info.contextWindow)}
-                      </span>
-                    )}
-                    <span className="text-lg leading-none font-semibold text-foreground tabular-nums">
-                      <RollingDigits text={pctOf(parts.used, info.contextWindow)} />
-                    </span>
-                    <ChevronDownIcon
-                      aria-hidden
-                      className={cn(
-                        "text-muted-foreground size-4 shrink-0 transition-transform duration-200",
-                        collapsed && "-rotate-90",
-                      )}
-                    />
-                  </span>
-                </button>
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <button
+                        type="button"
+                        aria-expanded={!collapsed}
+                        onClick={() => setCollapsed((v) => !v)}
+                        className="-mx-1.5 flex w-[calc(100%+0.75rem)] cursor-pointer items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                      >
+                        <span className="sr-only">
+                          {collapsed ? "展开上下文详情" : "收起上下文详情"}
+                        </span>
+                        <span className="truncate text-sm font-medium text-foreground">
+                          {info.model?.name ?? "上下文"}
+                        </span>
+                        <span className="flex shrink-0 items-center gap-1.5">
+                          {!collapsed && (
+                            <span className="text-muted-foreground text-xs tabular-nums">
+                              容量 {fmtTokens(info.contextWindow)}
+                            </span>
+                          )}
+                          <span className="text-lg leading-none font-semibold text-foreground tabular-nums">
+                            <RollingDigits text={pctOf(parts.used, info.contextWindow)} />
+                          </span>
+                          <ChevronDownIcon
+                            aria-hidden
+                            className={cn(
+                              "text-muted-foreground size-4 shrink-0 transition-transform duration-200",
+                              collapsed && "-rotate-90",
+                            )}
+                          />
+                        </span>
+                      </button>
+                    }
+                  />
+                  <TooltipContent side="top">
+                    <p>{collapsed ? "展开详情" : "收起详情"}</p>
+                  </TooltipContent>
+                </Tooltip>
                 {/* 占用条：三段堆叠（= 请求总占用的分区），竖线为压缩阈值位置 */}
-                <div
+                <TipDiv
+                  tip={`请求总占用 ${pctOf(parts.used, info.contextWindow)} · 自动压缩阈值 ${fmtTokens(info.hardLimit)}`}
                   className="bg-muted relative h-2 w-full overflow-hidden rounded-full"
-                  title={`请求总占用 ${pctOf(parts.used, info.contextWindow)} · 自动压缩阈值 ${fmtTokens(info.hardLimit)}`}
                 >
                   {/* 段宽随数据刷新直接切换：宽度属于布局属性，不参与过渡 */}
                   <div className="absolute inset-0 flex">
@@ -455,7 +510,7 @@ export const ContextButton: FC = () => {
                       style={{ left: `${(info.hardLimit / Math.max(1, info.contextWindow)) * 100}%` }}
                     />
                   )}
-                </div>
+                </TipDiv>
                 {/* 折叠态也保留的用量读数：百分比在右上，已用 tokens 在条下；
                     有 trace 时右侧再带最近若干次调用的平均输出速度 */}
                 <div className="text-muted-foreground flex items-center justify-between gap-2 text-xs tabular-nums">
@@ -463,12 +518,12 @@ export const ContextButton: FC = () => {
                     已用 <RollingDigits text={parts.used.toLocaleString()} /> tokens
                   </span>
                   {speed ? (
-                    <span
+                    <TipSpan
+                      tip={`近 ${speed.calls} 次已完成 LLM 调用：Σ输出 ${speed.outputTokens.toLocaleString()} tokens / Σ耗时 ${(speed.durationMs / 1000).toFixed(1)}s（端到端平均，含首 token 等待）`}
                       className="shrink-0 whitespace-nowrap"
-                      title={`近 ${speed.calls} 次已完成 LLM 调用：Σ输出 ${speed.outputTokens.toLocaleString()} tokens / Σ耗时 ${(speed.durationMs / 1000).toFixed(1)}s（端到端平均，含首 token 等待）`}
                     >
                       平均 <RollingDigits text={fmtSpeed(speed.tokensPerSecond)} /> tok/s
-                    </span>
+                    </TipSpan>
                   ) : null}
                 </div>
               </div>
@@ -489,7 +544,7 @@ export const ContextButton: FC = () => {
                       <div className="flex flex-col gap-1.5">
                         {/* 图例行：阈值位置 | 余量（同一行分列在占用条两端下方） */}
                         <div className="text-muted-foreground flex items-center justify-between gap-2 text-xs tabular-nums">
-                          <span title={`自动压缩阈值 ${fmtTokens(info.hardLimit)} tokens`}>
+                          <TipSpan tip={`自动压缩阈值 ${fmtTokens(info.hardLimit)} tokens`}>
                             {info.hardLimit <= 0
                               ? "自动压缩阈值 —"
                               : `自动压缩 ${
@@ -497,7 +552,7 @@ export const ContextButton: FC = () => {
                                     ? `${thresholdPct}%`
                                     : fmtTokens(info.hardLimit)
                                 }`}
-                          </span>
+                          </TipSpan>
                           <span
                             className={cn(
                               info.needsCompaction && "text-amber-600 dark:text-amber-400",
@@ -547,13 +602,13 @@ export const ContextButton: FC = () => {
                   {/* 主数字 = 最近 N 轮 token 加权命中率：冷启动与偶发整段重算会
                       长期压低累计值，短窗才反映当前稳态。窗口写进标签——只写
                       「缓存命中率」会被读成会话平均（累计在下一行） */}
-                  <div
-                    className="flex items-center gap-2"
-                    title={
+                  <TipDiv
+                    tip={
                       info.cacheMisses?.recent?.requests
                         ? `最近 ${info.cacheMisses.recent.requests} 轮：ΣcacheRead / Σprompt（token 加权）`
                         : "全历史累计命中率"
                     }
+                    className="flex items-center gap-2"
                   >
                     <span className="size-1.5 shrink-0" />
                     <span className="text-muted-foreground flex-1 text-xs">
@@ -579,27 +634,27 @@ export const ContextButton: FC = () => {
                         />
                       )}
                     </span>
-                  </div>
+                  </TipDiv>
                   {/* 全历史累计：长会话里几乎不动，与近 N 轮并列看长期水位；
                       近 N 轮缺数据时主数字已回落到累计，这行不再重复 */}
                   {info.cacheHitRate != null &&
                   info.cacheMisses?.recent?.hitRate != null ? (
-                    <div
+                    <TipDiv
+                      tip="全历史累计：ΣcacheRead / Σprompt（含冷启动与压缩重建轮）"
                       className="flex items-center gap-2"
-                      title="全历史累计：ΣcacheRead / Σprompt（含冷启动与压缩重建轮）"
                     >
                       <span className="size-1.5 shrink-0" />
                       <span className="text-muted-foreground flex-1 text-xs">累计</span>
                       <span className="text-foreground/80 w-12 text-right text-xs tabular-nums">
                         <RollingDigits text={`${(info.cacheHitRate * 100).toFixed(1)}%`} />
                       </span>
-                    </div>
+                    </TipDiv>
                   ) : null}
                   {/* 最近一次请求：与近 10 轮/累计并列，便于和 pi-main 的 footer 口径对账 */}
                   {info.cacheMisses?.lastRequest ? (
-                    <div
+                    <TipDiv
+                      tip={`最近一次请求：${info.cacheMisses.lastRequest.cached.toLocaleString()} / ${info.cacheMisses.lastRequest.prompt.toLocaleString()} token 命中`}
                       className="flex items-center gap-2"
-                      title={`最近一次请求：${info.cacheMisses.lastRequest.cached.toLocaleString()} / ${info.cacheMisses.lastRequest.prompt.toLocaleString()} token 命中`}
                     >
                       <span className="size-1.5 shrink-0" />
                       <span className="text-muted-foreground flex-1 text-xs">最近一次</span>
@@ -608,13 +663,13 @@ export const ContextButton: FC = () => {
                           ? "-"
                           : `${(info.cacheMisses.lastRequest.hitRate * 100).toFixed(1)}%`}
                       </span>
-                    </div>
+                    </TipDiv>
                   ) : null}
                   {/* 缓存重算（pi 口径）：上一轮 prompt 里没被缓存读到的 token 量；
                       归因优先取最近一次有明确原因的重算串（过期/换模型），并带
                       连续轮数——只看最后一轮会把过期后的连带轮误报成「未归因」 */}
                   {info.cacheMisses?.missedTokens != null ? (
-                    <div className="flex items-center gap-2" title={missTitle}>
+                    <TipDiv tip={missTitle} className="flex items-center gap-2">
                       <span className="size-1.5 shrink-0" />
                       <span className="text-muted-foreground flex-1 text-xs">
                         缓存重算
@@ -632,11 +687,11 @@ export const ContextButton: FC = () => {
                           tokens
                         </span>
                       </span>
-                    </div>
+                    </TipDiv>
                   ) : (info.cacheMisses?.requests ?? 0) > 1 ? (
-                    <div
+                    <TipDiv
+                      tip={`单请求重处理 ≥2000 token 且 ≥5% 记一次 miss；已排除 ${info.cacheMisses?.rebuilds ?? 0} 次预期重建`}
                       className="flex items-center gap-2"
-                      title={`单请求重处理 ≥2000 token 且 ≥5% 记一次 miss；已排除 ${info.cacheMisses?.rebuilds ?? 0} 次预期重建`}
                     >
                       <span className="size-1.5 shrink-0" />
                       <span className="text-muted-foreground flex-1">
@@ -651,7 +706,7 @@ export const ContextButton: FC = () => {
                             (info.cacheMisses?.rebuilds ?? 0),
                         )}
                       </span>
-                    </div>
+                    </TipDiv>
                   ) : null}
                 </div>
               ) : null}
@@ -678,26 +733,9 @@ export const ContextButton: FC = () => {
 
               {/* 页脚：压缩状态 + 操作（阈值/余量已归图例行，这里不再重复） */}
               <div className="flex items-center justify-between gap-2">
-                <span
+                <TipSpan
+                  tip={footerTitle}
                   className="text-muted-foreground min-w-0 truncate text-xs"
-                  title={
-                    info.lastCompaction
-                      ? info.lastCompaction.strategy === "handoff"
-                        ? info.lastCompaction.handoffFrom
-                          ? t("chat.handoff.provenance", {
-                              title: info.lastCompaction.handoffFrom.title,
-                              tokens: fmtTokens(info.lastCompaction.tokensBefore),
-                            })
-                          : t("chat.handoff.provenanceGeneric", {
-                              tokens: fmtTokens(info.lastCompaction.tokensBefore),
-                            })
-                        : `最近一次压缩前 ${fmtTokens(info.lastCompaction.tokensBefore)} tokens${
-                            info.lastCompaction.summarized
-                              ? ""
-                              : "（摘要失败，保留最近对话）"
-                          }`
-                      : undefined
-                  }
                 >
                   {info.needsCompaction
                     ? "已越过压缩阈值 · 发送前自动压缩"
@@ -708,27 +746,37 @@ export const ContextButton: FC = () => {
                         ? `共 ${info.messageCount} 条消息 · 未压缩`
                         : `已压缩 ${info.generation} 次`}
                   {!cacheReporting ? " · 缓存未上报" : ""}
-                </span>
-                <Button
-                  size="sm"
-                  className="h-7 shrink-0 px-2.5 text-xs border! border-border/40 cursor-pointer"
-                  disabled={compacting || loading || isRunning}
-                  title={
-                    isRunning
-                      ? "回复进行中，完成后可手动压缩"
-                      : "手动压缩上下文"
-                  }
-                  onClick={() => void compact()}
-                >
-                  {compacting ? (
-                    <>
-                      <Loader2Icon className="size-3.5 animate-spin" />
-                      压缩中…
-                    </>
-                  ) : (
-                    "立即压缩"
-                  )}
-                </Button>
+                </TipSpan>
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <span tabIndex={0} className="inline-flex shrink-0">
+                        <Button
+                          size="sm"
+                          className="h-7 shrink-0 px-2.5 text-xs border! border-border/40 cursor-pointer"
+                          disabled={compacting || loading || isRunning}
+                          onClick={() => void compact()}
+                        >
+                          {compacting ? (
+                            <>
+                              <Loader2Icon className="size-3.5 animate-spin" />
+                              压缩中…
+                            </>
+                          ) : (
+                            "立即压缩"
+                          )}
+                        </Button>
+                      </span>
+                    }
+                  />
+                  <TooltipContent side="top">
+                    <p>
+                      {isRunning
+                        ? "回复进行中，完成后可手动压缩"
+                        : "手动压缩上下文"}
+                    </p>
+                  </TooltipContent>
+                </Tooltip>
               </div>
                     </div>
                   </motion.div>
