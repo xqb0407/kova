@@ -118,8 +118,10 @@ function useDiffOptions(
       themeType: dark ? "dark" : "light",
       diffStyle: "unified",
       disableFileHeader: !fileHeaders,
-      disableLineNumbers: !prefs.codeLineNumbers,
-      overflow: forceWrap || prefs.codeWrap ? "wrap" : "scroll",
+      // 行号恒开、换行只由调用方显式要求（forceWrap）：这两项已从「外观 →
+      // 代码设置」撤掉——换行改成各查看器顶栏的按钮，diff 保持横向滚动
+      disableLineNumbers: false,
+      overflow: forceWrap ? "wrap" : "scroll",
       // token 颜色走类名 + 一份共享样式表，而不是每个 span 内联 style：
       // 大 diff 展开时的样式重算量级下降（观感不变）。
       useCSSClasses: true,
@@ -148,8 +150,6 @@ function useDiffOptions(
       pair.light,
       pair.dark,
       dark,
-      prefs.codeLineNumbers,
-      prefs.codeWrap,
       forceWrap,
       fileHeaders,
       loadFiles,
@@ -366,11 +366,11 @@ export const PanelDiffPool: FC<{ children: ReactNode }> = ({ children }) => (
 );
 
 /** 从新旧全文渲染（活动标签：edit/write 工具的入参对）。
- *  wrap：强制长行换行，无视全局 codeWrap 设置。消息流里的展开框是窄预览
- *  （限高滚动），scroll 模式下长行会横向溢出，而行号列是 sticky 的、底色
- *  取 --diffs-bg——我们把它覆成了 transparent（diff 融卡片），横向滚一点
- *  文本就从行号底下穿出来，观感即"行号和文字重叠"。wrap 模式没有横向
- *  溢出、行号列也不 sticky，从源头消掉；面板全高视图仍跟随用户设置。 */
+ *  wrap：强制长行换行（diff 没有换行开关，窄预览框一律要求换行）。消息流里的
+ *  展开框是窄预览（限高滚动），scroll 模式下长行会横向溢出，而行号列是
+ *  sticky 的、底色取 --diffs-bg——我们把它覆成了 transparent（diff 融卡片），
+ *  横向滚一点文本就从行号底下穿出来，观感即"行号和文字重叠"。wrap 模式没有
+ *  横向溢出、行号列也不 sticky，从源头消掉；面板全高视图保持横向滚动。 */
 export const PanelFileDiff: FC<{
   name: string;
   oldText: string | null;

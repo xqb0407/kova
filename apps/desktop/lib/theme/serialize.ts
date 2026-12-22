@@ -112,8 +112,6 @@ const themeFileSchema = z.object({
     .object({
       themeLight: z.enum(["default", "vscode", "idea"]).optional(),
       themeDark: z.enum(["default", "vscode", "idea"]).optional(),
-      lineNumbers: z.boolean().optional(),
-      wrap: z.boolean().optional(),
     })
     .optional(),
   wallpaper: wallpaperSchema.nullable().optional(),
@@ -157,8 +155,6 @@ export function buildThemeFile(
     code: {
       themeLight: prefs.codeThemeLight,
       themeDark: prefs.codeThemeDark,
-      lineNumbers: prefs.codeLineNumbers,
-      wrap: prefs.codeWrap,
     },
     wallpaper,
   };
@@ -258,10 +254,6 @@ export function themeFileToPatch(file: ThemeFile): {
   if (file.code) {
     if (file.code.themeLight) patch.codeThemeLight = file.code.themeLight;
     if (file.code.themeDark) patch.codeThemeDark = file.code.themeDark;
-    if (typeof file.code.lineNumbers === "boolean") {
-      patch.codeLineNumbers = file.code.lineNumbers;
-    }
-    if (typeof file.code.wrap === "boolean") patch.codeWrap = file.code.wrap;
   }
 
   let wallpaper: WallpaperAction = { type: "keep" };

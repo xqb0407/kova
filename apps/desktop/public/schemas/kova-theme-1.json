@@ -120,9 +120,7 @@
         "themeDark": {
           "enum": ["default", "vscode", "idea"],
           "description": "深色代码主题。"
-        },
-        "lineNumbers": { "type": "boolean", "description": "代码块显示行号。" },
-        "wrap": { "type": "boolean", "description": "代码块自动换行。" }
+        }
       }
     },
     "wallpaper": {

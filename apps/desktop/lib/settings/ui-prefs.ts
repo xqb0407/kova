@@ -90,8 +90,6 @@ export type UiPrefs = {
   codeFontFamily: CodeFontFamilyName;
   codeThemeLight: CodeThemeName;
   codeThemeDark: CodeThemeName;
-  codeLineNumbers: boolean;
-  codeWrap: boolean;
   /** 代码字号（px）：独立于界面字号档位 */
   codeFontSize: number;
   wallpaper: WallpaperConfig | null;
@@ -128,8 +126,6 @@ export const DEFAULT_PREFS: UiPrefs = {
   codeFontFamily: "theme",
   codeThemeLight: "default",
   codeThemeDark: "default",
-  codeLineNumbers: true,
-  codeWrap: false,
   codeFontSize: 12,
   wallpaper: null,
   soundEnabled: true,
@@ -271,8 +267,6 @@ export function migratePrefs(raw: unknown): UiPrefs {
     ),
     codeThemeLight: oneOf<CodeThemeName>(codeTheme, source.codeThemeLight, "default"),
     codeThemeDark: oneOf<CodeThemeName>(codeTheme, source.codeThemeDark, "default"),
-    codeLineNumbers: typeof source.codeLineNumbers === "boolean" ? source.codeLineNumbers : true,
-    codeWrap: typeof source.codeWrap === "boolean" ? source.codeWrap : false,
     codeFontSize:
       typeof source.codeFontSize === "number"
         ? clamp(source.codeFontSize, 11, 24)

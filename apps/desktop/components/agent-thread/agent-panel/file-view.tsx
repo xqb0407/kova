@@ -42,7 +42,6 @@ import {
   removeCodeComment,
 } from "@/lib/composer/code-comment-store";
 import { useT } from "@/lib/i18n";
-import { useUiPrefsSelector } from "@/lib/settings/ui-prefs";
 import { getWorkspace } from "@/lib/workspace/workspace-store";
 import { useReviewFindings } from "./use-review-findings";
 import { reviewFindingsToCodeComments } from "@/lib/composer/review-findings";
@@ -330,11 +329,9 @@ const FileBody: FC<{
   commentCwd?: string;
 }> = ({ part, note, edit, focusLine, focusNonce, commentCwd }) => {
   const t = useT();
-  // 自动换行开关：默认跟随「外观 → 代码设置」，在本标签里点过就只覆盖当前
-  // 视图（不悄悄改用户的全局偏好；切标签重挂载后回到全局口径）
-  const globalWrap = useUiPrefsSelector((p) => p.codeWrap);
-  const [wrapOverride, setWrapOverride] = useState<boolean | null>(null);
-  const wrap = wrapOverride ?? globalWrap;
+  // 自动换行开关：默认不换行（长行横向滚动），点一下只影响当前视图——它不再
+  // 走「外观 → 代码设置」，切标签重挂载后回到默认
+  const [wrap, setWrap] = useState(false);
   const isMd = /\.mdx?$/i.test(part.path);
   const isSvg = /\.svg$/i.test(part.path);
   const previewable = isMd || isSvg;
@@ -630,7 +627,7 @@ const FileBody: FC<{
                 aria-pressed={wrap}
                 aria-label={wrap ? "关闭自动换行" : "开启自动换行"}
                 title={wrap ? "关闭自动换行" : "开启自动换行"}
-                onClick={() => setWrapOverride(!wrap)}
+                onClick={() => setWrap(!wrap)}
                 className={cn(
                   "shrink-0 text-muted-foreground hover:text-foreground",
                   wrap && "text-foreground",

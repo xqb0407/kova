@@ -38,7 +38,6 @@ import {
 import { THEME_PRESETS } from "@/lib/theme/presets";
 import type { ColorMode } from "@/lib/theme/types";
 import { CODE_THEME_DARK_OPTIONS, CODE_THEME_LIGHT_OPTIONS } from "@/lib/markdown/code-theme";
-import { Switch } from "@/components/ui/switch";
 import { CodeThemePreview } from "./code-theme-preview";
 import { AccentPicker } from "./theme/accent-picker";
 import { ColorField } from "./theme/color-field";
@@ -430,18 +429,6 @@ export const AppearanceSettings: FC = () => {
                 value={prefs.codeThemeDark}
                 options={CODE_THEME_DARK_OPTIONS}
                 onChange={(v) => setUiPref("codeThemeDark", v)}
-              />
-            </SettingRow>
-            <SettingRow label={t("settings.appearance.lineNumbers")} desc={t("settings.appearance.lineNumbersDesc")}>
-              <Switch
-                checked={prefs.codeLineNumbers}
-                onCheckedChange={(c) => setUiPref("codeLineNumbers", c)}
-              />
-            </SettingRow>
-            <SettingRow label={t("settings.appearance.wrap")} desc={t("settings.appearance.wrapDesc")}>
-              <Switch
-                checked={prefs.codeWrap}
-                onCheckedChange={(c) => setUiPref("codeWrap", c)}
               />
             </SettingRow>
           </div>

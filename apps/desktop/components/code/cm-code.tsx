@@ -64,6 +64,8 @@ import "@/app/styles/codemirror.css";
 /**
  * 代码设置（外观 → 代码设置）→ CodeMirror 渲染参数。
  * forceDark 供设置页"浅色/深色预览"双卡片强制指定配色，不跟随界面。
+ * 行号恒开、换行恒关：这两项不再做成设置项——换行由各查看器顶栏的开关
+ * 按视图临时切换（CodeMirrorCode 的 wrap 覆盖参数），行号没有关掉的理由。
  */
 function useCodeSettings(forceDark?: boolean) {
   // 逐字段订阅：外观页拖动滑杆（对话宽度/对比度等）时，CodeMirror 不跟着重渲染
@@ -71,8 +73,6 @@ function useCodeSettings(forceDark?: boolean) {
   const dark = forceDark ?? htmlDark;
   const codeThemeLight = useUiPrefsSelector((p) => p.codeThemeLight);
   const codeThemeDark = useUiPrefsSelector((p) => p.codeThemeDark);
-  const codeLineNumbers = useUiPrefsSelector((p) => p.codeLineNumbers);
-  const codeWrap = useUiPrefsSelector((p) => p.codeWrap);
   const codeFontSize = useUiPrefsSelector((p) => p.codeFontSize);
   const themeName = resolveCodeThemeName({ codeThemeLight, codeThemeDark }, dark);
   // memo：选区状态变化会触发本组件重渲染，返回值每次新对象会连带
@@ -81,11 +81,10 @@ function useCodeSettings(forceDark?: boolean) {
     () => ({
       dark,
       themeName,
-      lineNumbers: codeLineNumbers,
-      wrap: codeWrap,
+      lineNumbers: true,
       fontSize: codeFontSize,
     }),
-    [dark, themeName, codeLineNumbers, codeWrap, codeFontSize],
+    [dark, themeName, codeFontSize],
   );
 }
 
@@ -364,8 +363,8 @@ export const CodeMirrorCode: FC<{
   wrap,
 }) => {
   const settings = useCodeSettings(forceDark);
-  // 视图内开关优先；没动过就用「外观 → 代码设置」的全局值
-  const wrapEnabled = wrap ?? settings.wrap;
+  // 换行只看调用方传的开关（查看器顶栏按钮）；不传 = 不换行、长行横向滚动
+  const wrapEnabled = wrap === true;
   const lang = useLanguage(path);
   const t = useT();
   const [selection, setSelection] = useState<SelectionState | null>(null);
