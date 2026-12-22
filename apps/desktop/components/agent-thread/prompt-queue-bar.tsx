@@ -53,6 +53,7 @@ import { armPromoteAnchor, clearPromoteAnchor } from "@/lib/ui/promote-anchor";
 import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
 import { useMainSessionId } from "@/lib/pi/pi-interaction-session";
 import { cn } from "@/lib/utils";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 // DirectiveText 运行时签名就是 ({ text })（memo 导出被放宽成 TextMessagePartComponent
 // 才要求 part），排队条只有纯文本无 part，收窄回真实签名
@@ -854,18 +855,26 @@ const QueueRow: FC<{
           // ghost 与真实行同宽占位，保证打勾行和队列行缩进一致
           <span className="size-4 shrink-0" aria-hidden />
         ) : (
-          <button
-            type="button"
-            draggable={!busy && !showStatus}
-            disabled={busy || showStatus}
-            aria-label="拖动调整排队顺序"
-            title="拖动调整顺序"
-            onDragStart={(event) => actions.dragStart(item, event)}
-            onDragEnd={() => actions.dragEnd()}
-            className="text-muted-foreground hover:text-muted-foreground inline-flex size-4 shrink-0 cursor-grab items-center justify-center transition-colors disabled:cursor-not-allowed disabled:opacity-40 active:cursor-grabbing"
-          >
-            <GripVerticalIcon className="size-3.5" />
-          </button>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  draggable={!busy && !showStatus}
+                  disabled={busy || showStatus}
+                  aria-label="拖动调整排队顺序"
+                  onDragStart={(event) => actions.dragStart(item, event)}
+                  onDragEnd={() => actions.dragEnd()}
+                  className="text-muted-foreground hover:text-muted-foreground inline-flex size-4 shrink-0 cursor-grab items-center justify-center transition-colors disabled:cursor-not-allowed disabled:opacity-40 active:cursor-grabbing"
+                >
+                  <GripVerticalIcon className="size-3.5" />
+                </button>
+              }
+            />
+            <TooltipContent side="top">
+              <p>拖动调整顺序</p>
+            </TooltipContent>
+          </Tooltip>
         )
       ) : null}
       {images.length > 0 &&
@@ -1011,17 +1020,27 @@ const QueueIconButton: FC<{
   onClick: () => void;
   children: React.ReactNode;
 }> = ({ label, disabled, className, onClick, children }) => (
-  <button
-    type="button"
-    aria-label={label}
-    title={label}
-    disabled={disabled}
-    onClick={onClick}
-    className={cn(
-      "text-muted-foreground hover:text-foreground inline-flex size-6 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-muted-foreground/10 disabled:cursor-not-allowed disabled:opacity-50",
-      className,
-    )}
-  >
-    {children}
-  </button>
+  <Tooltip>
+    <TooltipTrigger
+      render={
+        <span tabIndex={disabled ? 0 : -1} className="inline-flex shrink-0">
+          <button
+            type="button"
+            aria-label={label}
+            disabled={disabled}
+            onClick={onClick}
+            className={cn(
+              "text-muted-foreground hover:text-foreground inline-flex size-6 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-muted-foreground/10 disabled:cursor-not-allowed disabled:opacity-50",
+              className,
+            )}
+          >
+            {children}
+          </button>
+        </span>
+      }
+    />
+    <TooltipContent side="top">
+      <p>{label}</p>
+    </TooltipContent>
+  </Tooltip>
 );

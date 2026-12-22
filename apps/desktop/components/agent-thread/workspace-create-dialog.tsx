@@ -29,6 +29,7 @@ import {
 import { invoke } from "@/desktop-bridge/core";
 import { ProjectFolderOpenIcon } from "@/components/icons/project-folder-icons";
 import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   Dialog,
   DialogContent,
@@ -950,12 +951,18 @@ export const WorkspaceCreateDialog: FC<{
                                 </span>
                               ) : null}
                             </div>
-                            <div
-                              className="text-muted-foreground truncate font-mono text-2xs"
-                              title={folder}
-                            >
-                              {folder}
-                            </div>
+                            <Tooltip>
+                              <TooltipTrigger
+                                render={
+                                  <div className="text-muted-foreground truncate font-mono text-2xs" />
+                                }
+                              >
+                                {folder}
+                              </TooltipTrigger>
+                              <TooltipContent side="bottom">
+                                <p className="break-all">{folder}</p>
+                              </TooltipContent>
+                            </Tooltip>
                           </div>
                           {/* 缺失目录：原位换到系统里的新位置（主/附角色不变） */}
                           {missingFolders.has(folder) ? (
@@ -980,20 +987,30 @@ export const WorkspaceCreateDialog: FC<{
                               {t("chat.workspaceDialog.setPrimary")}
                             </button>
                           ) : null}
-                          <button
-                            type="button"
-                            aria-label={t("chat.workspaceDialog.removeFolder", {
-                              name: workspaceFolderName(folder),
-                            })}
-                            title={t("chat.workspaceDialog.removeFolder", {
-                              name: workspaceFolderName(folder),
-                            })}
-                            disabled={busy}
-                            onClick={() => removeFolder(folder)}
-                            className="text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring flex size-5 shrink-0 items-center justify-center rounded opacity-0 transition-opacity group-hover/folder:opacity-100 focus-visible:opacity-100 disabled:opacity-0 max-sm:opacity-100"
-                          >
-                            <XIcon className="size-3.5" />
-                          </button>
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <button
+                                  type="button"
+                                  aria-label={t("chat.workspaceDialog.removeFolder", {
+                                    name: workspaceFolderName(folder),
+                                  })}
+                                  disabled={busy}
+                                  onClick={() => removeFolder(folder)}
+                                  className="text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring flex size-5 shrink-0 items-center justify-center rounded opacity-0 transition-opacity group-hover/folder:opacity-100 focus-visible:opacity-100 disabled:opacity-0 max-sm:opacity-100"
+                                >
+                                  <XIcon className="size-3.5" />
+                                </button>
+                              }
+                            />
+                            <TooltipContent>
+                              <p>
+                                {t("chat.workspaceDialog.removeFolder", {
+                                  name: workspaceFolderName(folder),
+                                })}
+                              </p>
+                            </TooltipContent>
+                          </Tooltip>
                         </div>
                       ))}
                     </div>
@@ -1212,12 +1229,18 @@ export const WorkspaceCreateDialog: FC<{
               {trustPending.map((folder) => (
                 <div key={folder} className="flex min-w-0 items-center gap-2">
                   <ProjectFolderOpenIcon className="text-muted-foreground size-4 shrink-0" />
-                  <span
-                    className="truncate font-mono text-xs"
-                    title={folder}
-                  >
-                    {folder}
-                  </span>
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <span className="truncate font-mono text-xs" />
+                      }
+                    >
+                      {folder}
+                    </TooltipTrigger>
+                    <TooltipContent side="bottom">
+                      <p className="break-all">{folder}</p>
+                    </TooltipContent>
+                  </Tooltip>
                 </div>
               ))}
             </div>

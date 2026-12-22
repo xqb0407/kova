@@ -727,62 +727,86 @@ const WorkspacePill: FC = () => {
           "hover:bg-foreground/[0.04]",
         )}
       >
-        <DropdownMenuTrigger
-          render={
-            <button
-              type="button"
-              title={
-                workspace
-                  ? workspaceSource === "session"
-                    ? `${workspace}\n${t("chat.composer.workspaceFollow")}`
-                    : workspace
-                  : t("chat.composer.pickWorkspace")
-              }
-              aria-label={t("chat.composer.pickWorkspace")}
-              className="inline-flex h-full items-center gap-2 rounded-l-lg pl-0 hover:text-foreground"
-            >
+        <Tooltip>
+          <DropdownMenuTrigger
+            render={
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    aria-label={t("chat.composer.pickWorkspace")}
+                    className="inline-flex h-full items-center gap-2 rounded-l-lg pl-0 hover:text-foreground"
+                  >
+                    {workspace ? (
+                      <ProjectFolderOpenIcon className="size-3.5 shrink-0 group-hover/pill:invisible" />
+                    ) : (
+                      <ProjectFolderClosedIcon className="size-3.5 shrink-0" />
+                    )}
+                    <span className="truncate">
+                      {workspace
+                        ? (entityLabel ?? workspaceLabel ?? pathBasename(workspace))
+                        : t("chat.composer.pickDirectory")}
+                    </span>
+                    {workspace && isRemoteWorkspace(workspace) && (
+                      <span
+                        data-slot="aui-composer-workspace-remote"
+                        className="rounded bg-emerald-500/10 px-1 text-2xs text-emerald-600 dark:text-emerald-400"
+                      >
+                        {t("chat.composer.remote")}
+                      </span>
+                    )}
+                    {workspace && workspaceSource === "session" && (
+                      <span
+                        data-slot="aui-composer-workspace-following"
+                        className="rounded bg-muted px-1 text-2xs text-muted-foreground"
+                      >
+                        {t("chat.composer.follow")}
+                      </span>
+                    )}
+                  </button>
+                }
+              />
+            }
+          />
+          <TooltipContent side="top">
+            <p className="break-all">
               {workspace ? (
-                <ProjectFolderOpenIcon className="size-3.5 shrink-0 group-hover/pill:invisible" />
+                workspaceSource === "session" ? (
+                  <>
+                    {workspace}
+                    <br />
+                    {t("chat.composer.workspaceFollow")}
+                  </>
+                ) : (
+                  workspace
+                )
               ) : (
-                <ProjectFolderClosedIcon className="size-3.5 shrink-0" />
+                t("chat.composer.pickWorkspace")
               )}
-              <span className="truncate">
-                {workspace
-                  ? (entityLabel ?? workspaceLabel ?? pathBasename(workspace))
-                  : t("chat.composer.pickDirectory")}
-              </span>
-              {workspace && isRemoteWorkspace(workspace) && (
-                <span
-                  data-slot="aui-composer-workspace-remote"
-                  className="rounded bg-emerald-500/10 px-1 text-2xs text-emerald-600 dark:text-emerald-400"
-                >
-                  {t("chat.composer.remote")}
-                </span>
-              )}
-              {workspace && workspaceSource === "session" && (
-                <span
-                  data-slot="aui-composer-workspace-following"
-                  className="rounded bg-muted px-1 text-2xs text-muted-foreground"
-                >
-                  {t("chat.composer.follow")}
-                </span>
-              )}
-            </button>
-          }
-        />
+            </p>
+          </TooltipContent>
+        </Tooltip>
         {/* × 占住文件夹图标那一格（参考设计：浅灰圆形徽标 + 灰叉）：绝对定位
             在图标中心，图标只做 visibility 隐藏，行内宽度不变，悬停时文字不跳。
             平时不接指针，免得看不见的叉吃掉「点图标打开最近目录」的那一下 */}
         {workspace && (
-          <button
-            type="button"
-            aria-label={t("chat.composer.clearWorkspace")}
-            title={t("chat.composer.clearWorkspaceTitle")}
-            onClick={clear}
-            className="bg-muted-foreground/15 text-muted-foreground hover:bg-muted-foreground/25 hover:text-foreground pointer-events-none absolute left-1 top-1/2 z-10 flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full opacity-0 transition-[opacity,background-color,color] duration-150 ease-out group-hover/pill:pointer-events-auto group-hover/pill:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100"
-          >
-            <XIcon className="size-3" />
-          </button>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  aria-label={t("chat.composer.clearWorkspace")}
+                  onClick={clear}
+                  className="bg-muted-foreground/15 text-muted-foreground hover:bg-muted-foreground/25 hover:text-foreground pointer-events-none absolute left-1 top-1/2 z-10 flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full opacity-0 transition-[opacity,background-color,color] duration-150 ease-out group-hover/pill:pointer-events-auto group-hover/pill:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100"
+                >
+                  <XIcon className="size-3" />
+                </button>
+              }
+            />
+            <TooltipContent side="top">
+              <p>{t("chat.composer.clearWorkspaceTitle")}</p>
+            </TooltipContent>
+          </Tooltip>
         )}
       </div>
       <DropdownMenuContent align="start" sideOffset={0} className="w-[21rem] p-0">
@@ -915,40 +939,48 @@ const WorkspaceSessionPill: FC = () => {
   return (
     <div
       data-slot="aui-composer-workspace-session"
-      title={workspace}
       className="min-w-0 max-w-[16rem] self-start"
     >
-      <button
-        type="button"
-        aria-expanded={expanded}
-        onClick={() => setExpanded((v) => !v)}
-        className={cn(
-          "text-foreground/90 hover:bg-foreground/5 hover:text-foreground",
-          "inline-flex h-7 max-w-full cursor-pointer items-center gap-1.5",
-          "rounded-lg pl-0 pr-1 text-sm transition-colors",
-        )}
-      >
-        <ProjectFolderOpenIcon className="size-3.5 shrink-0" />
-        <span className="truncate">
-          {entityLabel ?? workspaceLabel ?? pathBasename(workspace)}
-        </span>
-        {isRemoteWorkspace(workspace) && (
-          <span className="rounded bg-emerald-500/10 px-1 text-2xs text-emerald-600 dark:text-emerald-400">
-            远程
-          </span>
-        )}
-        {workspaceSource === "session" && (
-          <span className="rounded bg-muted px-1 text-2xs text-muted-foreground">
-            跟随
-          </span>
-        )}
-        <ChevronDownIcon
-          className={cn(
-            "size-3 shrink-0 transition-transform duration-200",
-            !expanded && "-rotate-90",
-          )}
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <button
+              type="button"
+              aria-expanded={expanded}
+              onClick={() => setExpanded((v) => !v)}
+              className={cn(
+                "text-foreground/90 hover:bg-foreground/5 hover:text-foreground",
+                "inline-flex h-7 max-w-full cursor-pointer items-center gap-1.5",
+                "rounded-lg pl-0 pr-1 text-sm transition-colors",
+              )}
+            >
+              <ProjectFolderOpenIcon className="size-3.5 shrink-0" />
+              <span className="truncate">
+                {entityLabel ?? workspaceLabel ?? pathBasename(workspace)}
+              </span>
+              {isRemoteWorkspace(workspace) && (
+                <span className="rounded bg-emerald-500/10 px-1 text-2xs text-emerald-600 dark:text-emerald-400">
+                  远程
+                </span>
+              )}
+              {workspaceSource === "session" && (
+                <span className="rounded bg-muted px-1 text-2xs text-muted-foreground">
+                  跟随
+                </span>
+              )}
+              <ChevronDownIcon
+                className={cn(
+                  "size-3 shrink-0 transition-transform duration-200",
+                  !expanded && "-rotate-90",
+                )}
+              />
+            </button>
+          }
         />
-      </button>
+        <TooltipContent side="top">
+          <p className="break-all">{workspace}</p>
+        </TooltipContent>
+      </Tooltip>
       {/* 滑盖：向下展开完整路径（grid 行高 0fr↔1fr 过渡） */}
       <div
         className={cn(

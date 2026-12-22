@@ -27,6 +27,7 @@ import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { SkillsEmptyArt } from "@/components/ui/empty-illustrations";
 import { Badge } from "@/components/ui/badge";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   Dialog,
   DialogContent,
@@ -355,26 +356,40 @@ const GithubSkillDetailDialog: FC<{
                 </Badge>
               )}
               {!installed && nameTaken && (
-                <Badge
-                  variant="outline"
-                  className="text-amber-700 dark:text-amber-400 shrink-0 font-normal"
-                  title={t("marketplace.skill.nameTakenHint")}
-                >
-                  {t("marketplace.skill.localTaken")}
-                </Badge>
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Badge
+                        variant="outline"
+                        className="text-amber-700 dark:text-amber-400 shrink-0 font-normal"
+                      />
+                    }
+                  >
+                    {t("marketplace.skill.localTaken")}
+                  </TooltipTrigger>
+                  <TooltipContent>
+                    <p>{t("marketplace.skill.nameTakenHint")}</p>
+                  </TooltipContent>
+                </Tooltip>
               )}
             </DialogTitle>
             <DialogDescription className="mt-1 flex min-w-0 flex-col gap-1.5">
               <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                 <span className="min-w-0 truncate">{repoKey(target)}</span>
                 {target.metaLoaded && (
-                  <span
-                    className="text-muted-foreground flex items-center gap-1 tabular-nums"
-                    title={t("marketplace.github.starsTitle")}
-                  >
-                    <StarIcon className="size-3" />
-                    {formatCount(target.stars)}
-                  </span>
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <span className="text-muted-foreground flex items-center gap-1 tabular-nums" />
+                      }
+                    >
+                      <StarIcon className="size-3" />
+                      {formatCount(target.stars)}
+                    </TooltipTrigger>
+                    <TooltipContent>
+                      <p>{t("marketplace.github.starsTitle")}</p>
+                    </TooltipContent>
+                  </Tooltip>
                 )}
                 <Badge variant="secondary" className="px-1.5 py-0 text-2xs font-normal">
                   {target.license ??
@@ -393,9 +408,14 @@ const GithubSkillDetailDialog: FC<{
                 </a>
               </span>
               {description && (
-                <span className="line-clamp-3" title={description}>
-                  {description}
-                </span>
+                <Tooltip>
+                  <TooltipTrigger render={<span className="line-clamp-3" />}>
+                    {description}
+                  </TooltipTrigger>
+                  <TooltipContent className="max-w-sm">
+                    <p>{description}</p>
+                  </TooltipContent>
+                </Tooltip>
               )}
             </DialogDescription>
           </div>
@@ -504,12 +524,18 @@ const GithubSkillDetailDialog: FC<{
                 </SelectContent>
               </Select>
             ) : null}
-            <span
-              className="text-muted-foreground min-w-0 flex-1 truncate font-mono text-3xs"
-              title={scopeHint[scope]}
-            >
-              {scopeHint[scope]}
-            </span>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <span className="text-muted-foreground min-w-0 flex-1 truncate font-mono text-3xs" />
+                }
+              >
+                {scopeHint[scope]}
+              </TooltipTrigger>
+              <TooltipContent side="bottom">
+                <p className="break-all">{scopeHint[scope]}</p>
+              </TooltipContent>
+            </Tooltip>
           </div>
           {workspaceMissing ? (
             <p className="text-muted-foreground text-ui leading-5">
@@ -534,15 +560,25 @@ const GithubSkillDetailDialog: FC<{
               {t("marketplace.common.close")}
             </Button>
             {rawSkillMd && (
-              <Button
-                variant={armed ? "destructive" : "default"}
-                disabled={workspaceMissing || busy}
-                title={installTitle}
-                onClick={install}
-              >
-                {busy && <Loader2Icon className="size-3.5 animate-spin" />}
-                {installLabel}
-              </Button>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <span tabIndex={0} className="inline-flex">
+                      <Button
+                        variant={armed ? "destructive" : "default"}
+                        disabled={workspaceMissing || busy}
+                        onClick={install}
+                      >
+                        {busy && <Loader2Icon className="size-3.5 animate-spin" />}
+                        {installLabel}
+                      </Button>
+                    </span>
+                  }
+                />
+                <TooltipContent>
+                  <p>{installTitle}</p>
+                </TooltipContent>
+              </Tooltip>
             )}
           </div>
         </DialogFooter>

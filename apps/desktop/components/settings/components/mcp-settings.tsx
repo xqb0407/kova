@@ -111,6 +111,7 @@ import { useHtmlDark } from "@/lib/settings/use-html-dark";
 import { Label } from "@/components/ui/label";
 import { toast } from "@/components/ui/toast";
 import { getLocale, t, useT } from "@/lib/i18n";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 type ScopeTab = "system" | "workspace" | "plugin";
 
@@ -609,22 +610,32 @@ const McpEditorDialog: FC<{
                     {t("settings.mcp.secretInjectDesc")}
                   </span>
                 </div>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="h-7 shrink-0 px-2 text-ui leading-5"
-                  onClick={addSecretRow}
-                  disabled={globalSecrets.length === 0}
-                  title={
-                    globalSecrets.length === 0
-                      ? t("settings.mcp.addSecretDisabled")
-                      : t("settings.mcp.addSecretTitle")
-                  }
-                >
-                  <PlusIcon className="size-3.5" />
-                  {t("settings.mcp.addSecret")}
-                </Button>
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <span tabIndex={0} className="inline-flex shrink-0">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-7 shrink-0 px-2 text-ui leading-5"
+                          onClick={addSecretRow}
+                          disabled={globalSecrets.length === 0}
+                        >
+                          <PlusIcon className="size-3.5" />
+                          {t("settings.mcp.addSecret")}
+                        </Button>
+                      </span>
+                    }
+                  />
+                  <TooltipContent>
+                    <p>
+                      {globalSecrets.length === 0
+                        ? t("settings.mcp.addSecretDisabled")
+                        : t("settings.mcp.addSecretTitle")}
+                    </p>
+                  </TooltipContent>
+                </Tooltip>
               </div>
 
               {form.secretEnv.length > 0 && (
@@ -661,16 +672,25 @@ const McpEditorDialog: FC<{
                           )}
                         </SelectContent>
                       </Select>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        className="text-muted-foreground hover:text-destructive size-7 shrink-0"
-                        onClick={() => removeSecretRow(index)}
-                        title={t("settings.mcp.removeSecret")}
-                      >
-                        <XIcon className="size-3.5" />
-                      </Button>
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              className="text-muted-foreground hover:text-destructive size-7 shrink-0"
+                              onClick={() => removeSecretRow(index)}
+                              aria-label={t("settings.mcp.removeSecret")}
+                            >
+                              <XIcon className="size-3.5" />
+                            </Button>
+                          }
+                        />
+                        <TooltipContent>
+                          <p>{t("settings.mcp.removeSecret")}</p>
+                        </TooltipContent>
+                      </Tooltip>
                     </div>
                   ))}
                 </div>

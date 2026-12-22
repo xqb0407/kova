@@ -86,6 +86,7 @@ import { requestConnectorManage } from "@/lib/connector-nav";
 import { insertIntoComposer } from "@/components/agent-thread/cm-composer-input";
 import { openPanelTab } from "@/lib/panels/panel-tabs";
 import { useHtmlDark } from "@/lib/settings/use-html-dark";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 /**
  * composer 的「+」菜单，取代原先只有一个「添加附件」的单按钮。一个下拉，
@@ -221,24 +222,32 @@ export const ComposerPlusMenu: FC<{
         onOpenChange={setLibraryPickerOpen}
       />
       <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
-        <DropdownMenuTrigger
-          render={
-            <button
-              type="button"
-              data-slot="aui-composer-plus"
-              aria-label="添加内容"
-              title="添加内容"
-              className={cn(
-                "text-muted-foreground hover:text-foreground hover:bg-muted",
-                "inline-flex size-8 items-center justify-center rounded-lg",
-                "transition-colors active:scale-[0.96] motion-reduce:transition-none",
-                "focus-visible:ring-ring/50 focus-visible:ring-[2px] focus-visible:outline-none",
-              )}
-            >
-              <PlusIcon className="size-4" />
-            </button>
-          }
-        />
+        <Tooltip>
+          <DropdownMenuTrigger
+            render={
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    data-slot="aui-composer-plus"
+                    aria-label="添加内容"
+                    className={cn(
+                      "text-muted-foreground hover:text-foreground hover:bg-muted",
+                      "inline-flex size-8 items-center justify-center rounded-lg",
+                      "transition-colors active:scale-[0.96] motion-reduce:transition-none",
+                      "focus-visible:ring-ring/50 focus-visible:ring-[2px] focus-visible:outline-none",
+                    )}
+                  >
+                    <PlusIcon className="size-4" />
+                  </button>
+                }
+              />
+            }
+          />
+          <TooltipContent side="top">
+            <p>添加内容</p>
+          </TooltipContent>
+        </Tooltip>
         {/*  composer 贴在窗口下沿，菜单必须朝上开  */}
         <DropdownMenuContent align="start" side="top" sideOffset={6} className="w-48">
           <MenuCloseContext.Provider value={closeMenu}>

@@ -38,6 +38,7 @@ import { LetterAvatar } from "@/components/custom-ui/letter-avatar";
 import { DiagnosticsBanner } from "./diagnostics-banner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Checkbox } from "@/components/ui/checkbox";
 import { EmptyState } from "@/components/ui/empty-state";
 import { SkillsEmptyArt } from "@/components/ui/empty-illustrations";
@@ -535,12 +536,18 @@ const SkillViewDialog: FC<{
                       ? ` · ${t("settings.skills.managed")}`
                       : ` · ${t("settings.skills.readonly")}`}
                 </span>
-                <span
-                  className="text-muted-foreground min-w-0 truncate font-mono text-ui leading-5"
-                  title={entry.path}
-                >
-                  {entry.path}
-                </span>
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <span className="text-muted-foreground min-w-0 truncate font-mono text-ui leading-5" />
+                    }
+                  >
+                    {entry.path}
+                  </TooltipTrigger>
+                  <TooltipContent side="bottom">
+                    <p className="break-all">{entry.path}</p>
+                  </TooltipContent>
+                </Tooltip>
               </DialogDescription>
             </div>
           </div>
@@ -572,17 +579,25 @@ const SkillViewDialog: FC<{
         {/* 页脚：左侧启用/禁用与删除，右侧关闭与编辑（与参考图同层级） */}
         <div className="flex flex-wrap items-center justify-between gap-2 px-6 py-4">
           <div className="flex items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={locked}
-              title={
-                locked ? t("settings.skills.builtinManagedLocked") : undefined
-              }
-              onClick={() => onToggle(!entry.enabled)}
-            >
-              {entry.enabled ? t("settings.skills.disable") : t("settings.skills.enable")}
-            </Button>
+            <Tooltip disabled={!locked}>
+              <TooltipTrigger
+                render={
+                  <span tabIndex={locked ? 0 : -1} className="inline-flex">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={locked}
+                      onClick={() => onToggle(!entry.enabled)}
+                    >
+                      {entry.enabled ? t("settings.skills.disable") : t("settings.skills.enable")}
+                    </Button>
+                  </span>
+                }
+              />
+              <TooltipContent>
+                <p>{t("settings.skills.builtinManagedLocked")}</p>
+              </TooltipContent>
+            </Tooltip>
             {!locked &&
               (entry.editable || entry.managed) &&
               (confirmingDelete ? (

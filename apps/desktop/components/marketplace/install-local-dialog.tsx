@@ -12,6 +12,7 @@
 import { useState, type FC } from "react";
 import { FolderOpenIcon, Loader2Icon } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Label } from "@/components/ui/label";
 import {
   InputGroup,
@@ -133,15 +134,23 @@ export const InstallLocalDialog: FC<{
               align="inline-end"
               className="h-full py-0 pr-1 has-[>button]:mr-0"
             >
-              <InputGroupButton
-                size="icon-sm"
-                onClick={() => void browse()}
-                disabled={busy}
-                aria-label={t("marketplace.installLocal.chooseDirAria")}
-                title={t("marketplace.installLocal.chooseDirAria")}
-              >
-                <FolderOpenIcon className="size-4" />
-              </InputGroupButton>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <InputGroupButton
+                      size="icon-sm"
+                      onClick={() => void browse()}
+                      disabled={busy}
+                      aria-label={t("marketplace.installLocal.chooseDirAria")}
+                    >
+                      <FolderOpenIcon className="size-4" />
+                    </InputGroupButton>
+                  }
+                />
+                <TooltipContent>
+                  <p>{t("marketplace.installLocal.chooseDirAria")}</p>
+                </TooltipContent>
+              </Tooltip>
             </InputGroupAddon>
           </InputGroup>
           {busy && !error && (

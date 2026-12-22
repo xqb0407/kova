@@ -15,6 +15,7 @@ import {
 import { cn } from "@/lib/utils";
 import { CAPSULE_PILL } from "@/components/agent-thread/capsule-ui";
 import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   Dialog,
   DialogContent,
@@ -73,6 +74,48 @@ import {
   type GoalSnapshot,
   type GoalTurnSummary,
 } from "@/lib/pi/pi-goal";
+
+/** 输入框上方这一簇的提示统一走 Tooltip，不再用原生 DOM title */
+const PopoverHintTrigger: FC<
+  Omit<React.ComponentProps<"button">, "title"> & { tip: string }
+> = ({ tip, ...buttonProps }) => (
+  <Tooltip>
+    <PopoverTrigger
+      render={
+        <TooltipTrigger render={<button type="button" {...buttonProps} />} />
+      }
+    />
+    <TooltipContent side="top" className="max-w-xs">
+      <p className="break-all whitespace-pre-wrap">{tip}</p>
+    </TooltipContent>
+  </Tooltip>
+);
+
+const HintButton: FC<
+  Omit<React.ComponentProps<typeof Button>, "title"> & { tip: string }
+> = ({ tip, ...buttonProps }) => (
+  <Tooltip>
+    <TooltipTrigger render={<Button {...buttonProps} />} />
+    <TooltipContent side="top" className="max-w-xs">
+      <p className="break-all whitespace-pre-wrap">{tip}</p>
+    </TooltipContent>
+  </Tooltip>
+);
+
+const HintSpan: FC<{
+  tip: string;
+  className?: string;
+  children: React.ReactNode;
+}> = ({ tip, className, children }) => (
+  <Tooltip>
+    <TooltipTrigger render={<span className={className} />}>
+      {children}
+    </TooltipTrigger>
+    <TooltipContent side="top" className="max-w-xs">
+      <p className="break-all whitespace-pre-wrap">{tip}</p>
+    </TooltipContent>
+  </Tooltip>
+);
 
 /**
  * 目标模式外壳：常驻条 + 状态胶囊（2026-12 胶囊化）。
@@ -209,22 +252,17 @@ const TurnReadout: FC<{
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger
-        render={
-          <button
-            type="button"
-            disabled={disabled}
-            title="点这里改这条目标的轮数上限（0 = 不限）"
-            className="hover:text-foreground focus-visible:ring-ring shrink-0 rounded tabular-nums transition-colors focus-visible:ring-1 focus-visible:outline-none disabled:opacity-50"
-          >
-            {raiseAndResume
-              ? "提高上限并继续"
-              : unlimited
-                ? `第 ${shownTurn} 轮`
-                : `第 ${shownTurn}/${goal.maxAutoTurns} 轮`}
-          </button>
-        }
-      />
+      <PopoverHintTrigger
+        disabled={disabled}
+        tip="点这里改这条目标的轮数上限（0 = 不限）"
+        className="hover:text-foreground focus-visible:ring-ring shrink-0 rounded tabular-nums transition-colors focus-visible:ring-1 focus-visible:outline-none disabled:opacity-50"
+      >
+        {raiseAndResume
+          ? "提高上限并继续"
+          : unlimited
+            ? `第 ${shownTurn} 轮`
+            : `第 ${shownTurn}/${goal.maxAutoTurns} 轮`}
+      </PopoverHintTrigger>
       <PopoverContent align="end" className="w-56 p-3">
         <div className="mb-2 text-xs font-medium">这条目标的轮数上限</div>
         {open && (
@@ -324,19 +362,14 @@ const TimeReadout: FC<{
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger
-        render={
-          <button
-            type="button"
-            disabled={disabled}
-            title="点这里改活跃时长上限（0 = 不限）"
-            className="hover:text-foreground focus-visible:ring-ring shrink-0 rounded tabular-nums transition-colors focus-visible:ring-1 focus-visible:outline-none disabled:opacity-50"
-          >
-            {formatGoalDuration(elapsed)}
-            {max === null ? " · 不限" : ` / ${formatGoalDuration(max)}`}
-          </button>
-        }
-      />
+      <PopoverHintTrigger
+        disabled={disabled}
+        tip="点这里改活跃时长上限（0 = 不限）"
+        className="hover:text-foreground focus-visible:ring-ring shrink-0 rounded tabular-nums transition-colors focus-visible:ring-1 focus-visible:outline-none disabled:opacity-50"
+      >
+        {formatGoalDuration(elapsed)}
+        {max === null ? " · 不限" : ` / ${formatGoalDuration(max)}`}
+      </PopoverHintTrigger>
       <PopoverContent align="end" className="w-60 p-3">
         <div className="mb-2 text-xs font-medium">活跃时长上限</div>
         {open && (
@@ -378,18 +411,13 @@ const ProgressPopover: FC<{ progress: GoalTurnSummary[] }> = ({ progress }) => {
   if (!last) return null;
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger
-        render={
-          <button
-            type="button"
-            title={formatProgressLine(last)}
-            className="hover:text-foreground focus-visible:ring-ring flex shrink-0 items-center gap-1 rounded transition-colors focus-visible:ring-1 focus-visible:outline-none"
-          >
-            <ActivityIcon className="size-3" />
-            <span className="hidden sm:inline">进度</span>
-          </button>
-        }
-      />
+      <PopoverHintTrigger
+        tip={formatProgressLine(last)}
+        className="hover:text-foreground focus-visible:ring-ring flex shrink-0 items-center gap-1 rounded transition-colors focus-visible:ring-1 focus-visible:outline-none"
+      >
+        <ActivityIcon className="size-3" />
+        <span className="hidden sm:inline">进度</span>
+      </PopoverHintTrigger>
       <PopoverContent align="end" className="w-80 p-3">
         <div className="mb-2 text-xs font-medium">最近 {Math.min(5, progress.length)} 轮</div>
         <div className="flex flex-col gap-2">
@@ -436,20 +464,15 @@ const CriteriaPopover: FC<{ threadId: string; goal: GoalSnapshot }> = ({
         if (!next) setEditing(false);
       }}
     >
-      <PopoverTrigger
-        render={
-          <button
-            type="button"
-            title={auto ? "标准已自动确认，点此查看或调整" : "查看验收标准"}
-            className="hover:text-foreground focus-visible:ring-ring flex shrink-0 items-center gap-1 rounded transition-colors focus-visible:ring-1 focus-visible:outline-none"
-          >
-            <ListChecksIcon className="size-3" />
-            <span className="hidden md:inline">
-              标准 {items.length} 条{auto ? " · 自动" : ""}
-            </span>
-          </button>
-        }
-      />
+      <PopoverHintTrigger
+        tip={auto ? "标准已自动确认，点此查看或调整" : "查看验收标准"}
+        className="hover:text-foreground focus-visible:ring-ring flex shrink-0 items-center gap-1 rounded transition-colors focus-visible:ring-1 focus-visible:outline-none"
+      >
+        <ListChecksIcon className="size-3" />
+        <span className="hidden md:inline">
+          标准 {items.length} 条{auto ? " · 自动" : ""}
+        </span>
+      </PopoverHintTrigger>
       <PopoverContent align="end" className="w-80 p-3">
         <div className="mb-2 flex items-center justify-between text-xs font-medium">
           <span>验收标准{auto ? "（自动确认）" : ""}</span>
@@ -565,18 +588,13 @@ const AutonomyPopover: FC<{ threadId: string; goal: GoalSnapshot }> = ({
   return (
     <>
       <Popover open={open} onOpenChange={setOpen}>
-        <PopoverTrigger
-          render={
-            <button
-              type="button"
-              title="当前每条命令都会确认；点这里选择放手跑的权限档"
-              className="text-amber-600 dark:text-amber-400 hover:text-amber-700 dark:hover:text-amber-300 focus-visible:ring-ring flex shrink-0 items-center gap-1 rounded transition-colors focus-visible:ring-1 focus-visible:outline-none"
-            >
-              <ShieldAlertIcon className="size-3" />
-              <span className="hidden lg:inline">每条命令都会确认</span>
-            </button>
-          }
-        />
+        <PopoverHintTrigger
+          tip="当前每条命令都会确认；点这里选择放手跑的权限档"
+          className="text-amber-600 dark:text-amber-400 hover:text-amber-700 dark:hover:text-amber-300 focus-visible:ring-ring flex shrink-0 items-center gap-1 rounded transition-colors focus-visible:ring-1 focus-visible:outline-none"
+        >
+          <ShieldAlertIcon className="size-3" />
+          <span className="hidden lg:inline">每条命令都会确认</span>
+        </PopoverHintTrigger>
         <PopoverContent align="end" className="w-72 p-3">
           <div className="mb-1 text-xs font-medium">放开权限，让目标自己跑</div>
           <p className="text-muted-foreground mb-2 text-xs leading-relaxed">
@@ -620,18 +638,13 @@ const CompletionAuditPopover: FC<{ goal: GoalSnapshot }> = ({ goal }) => {
   if (audit.length === 0) return null;
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger
-        render={
-          <button
-            type="button"
-            title="查看完成时的逐条核验结果"
-            className="hover:text-foreground focus-visible:ring-ring flex shrink-0 items-center gap-1 rounded transition-colors focus-visible:ring-1 focus-visible:outline-none"
-          >
-            <ListChecksIcon className="size-3" />
-            <span className="hidden lg:inline">核验 {audit.length} 条</span>
-          </button>
-        }
-      />
+      <PopoverHintTrigger
+        tip="查看完成时的逐条核验结果"
+        className="hover:text-foreground focus-visible:ring-ring flex shrink-0 items-center gap-1 rounded transition-colors focus-visible:ring-1 focus-visible:outline-none"
+      >
+        <ListChecksIcon className="size-3" />
+        <span className="hidden lg:inline">核验 {audit.length} 条</span>
+      </PopoverHintTrigger>
       <PopoverContent
         align="end"
         className="max-h-[70vh] w-[36rem] max-w-[calc(100vw-2rem)] overflow-y-auto p-3"
@@ -807,29 +820,24 @@ const ObjectiveText: FC<{
 
   if (!editable) {
     return (
-      <span className={cn(layout, full && "block")} title={goal.objective}>
+      <HintSpan tip={goal.objective} className={cn(layout, full && "block")}>
         {goal.objective}
-      </span>
+      </HintSpan>
     );
   }
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger
-        render={
-          <button
-            type="button"
-            disabled={disabled}
-            title="点这里改目标原文"
-            className={cn(
-              "hover:text-foreground focus-visible:ring-ring rounded text-left transition-colors focus-visible:ring-1 focus-visible:outline-none disabled:opacity-50",
-              layout,
-            )}
-          >
-            {goal.objective}
-          </button>
-        }
-      />
+      <PopoverHintTrigger
+        disabled={disabled}
+        tip="点这里改目标原文"
+        className={cn(
+          "hover:text-foreground focus-visible:ring-ring rounded text-left transition-colors focus-visible:ring-1 focus-visible:outline-none disabled:opacity-50",
+          layout,
+        )}
+      >
+        {goal.objective}
+      </PopoverHintTrigger>
       <PopoverContent align="start" className="w-96 p-3">
         {open && (
           <ObjectiveEditor
@@ -901,20 +909,27 @@ const CriteriaConfirmCard: FC<{
           </div>
           <div className="grid grid-cols-2 gap-1">
             {APPROVAL_LEVELS.map((l) => (
-              <button
-                key={l.value}
-                type="button"
-                title={l.hint}
-                onClick={() => setApprovalLevel(l.value)}
-                className={cn(
-                  "rounded border px-1.5 py-1 text-xs transition-colors",
-                  approvalLevel === l.value
-                    ? "border-foreground/30 bg-foreground/5 font-medium"
-                    : "border-border/60 text-muted-foreground hover:text-foreground",
-                )}
-              >
-                {l.label}
-              </button>
+              <Tooltip key={l.value}>
+                <TooltipTrigger
+                  render={
+                    <button
+                      type="button"
+                      onClick={() => setApprovalLevel(l.value)}
+                      className={cn(
+                        "rounded border px-1.5 py-1 text-xs transition-colors",
+                        approvalLevel === l.value
+                          ? "border-foreground/30 bg-foreground/5 font-medium"
+                          : "border-border/60 text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      {l.label}
+                    </button>
+                  }
+                />
+                <TooltipContent side="top" className="max-w-xs">
+                  <p>{l.hint}</p>
+                </TooltipContent>
+              </Tooltip>
             ))}
           </div>
           <p className="text-muted-foreground text-xs leading-relaxed">
@@ -930,16 +945,16 @@ const CriteriaConfirmCard: FC<{
             >
               驳回
             </Button>
-            <Button
+            <HintButton
               variant="ghost"
               size="sm"
               className="h-7 px-2.5"
               disabled={busy}
-              title="不要验收标准，直接开始干活"
+              tip="不要验收标准，直接开始干活"
               onClick={() => onSkip()}
             >
               跳过
-            </Button>
+            </HintButton>
             <Button
               size="sm"
               className="h-7 px-3"
@@ -1123,29 +1138,29 @@ export const GoalStrip: FC = () => {
         <span className="hidden shrink-0 sm:inline">
           <TimeReadout threadId={threadId} goal={goal} disabled={busy} />
         </span>
-        <span
+        <HintSpan
+          tip="本目标消耗的 token，含子代理与工具往返（仅供参考，不参与停机判定）"
           className="text-muted-foreground hidden shrink-0 tabular-nums md:inline"
-          title="本目标消耗的 token，含子代理与工具往返（仅供参考，不参与停机判定）"
         >
           {formatTokens(goal.tokensUsed)} token
-        </span>
+        </HintSpan>
       </span>
       {running && queuedFollowUps.length > 0 && (
         <>
           <span className="text-muted-foreground hidden shrink-0 md:inline">
             有 {queuedFollowUps.length} 条消息排队
           </span>
-          <Button
+          <HintButton
             variant="ghost"
             size="sm"
             disabled={busy}
             onClick={steerFirstQueued}
-            title="把排队的第一条消息并入当前轮（会暂停目标）"
+            tip="把排队的第一条消息并入当前轮（会暂停目标）"
             className="h-6 shrink-0 px-2 text-xs"
           >
             <MergeIcon className="size-3" />
             并入当前轮
-          </Button>
+          </HintButton>
         </>
       )}
       {goal.progress.length > 0 && <ProgressPopover progress={goal.progress} />}
@@ -1158,21 +1173,29 @@ export const GoalStrip: FC = () => {
           （确认/驳回/跳过）都在这张卡里，条上那个按钮只是它的入口 */}
       {awaiting && (
         <Popover>
-          <PopoverTrigger
-            render={
-              <Button
-                size="sm"
-                className="h-6 shrink-0 px-2 text-xs"
-                disabled={busy}
-                title="查看并确认验收标准"
-              >
-                确认标准
-                {goal.acceptance?.items.length
-                  ? `（${goal.acceptance.items.length} 条）`
-                  : ""}
-              </Button>
-            }
-          />
+          <Tooltip>
+            <PopoverTrigger
+              render={
+                <TooltipTrigger
+                  render={
+                    <Button
+                      size="sm"
+                      className="h-6 shrink-0 px-2 text-xs"
+                      disabled={busy}
+                    >
+                      确认标准
+                      {goal.acceptance?.items.length
+                        ? `（${goal.acceptance.items.length} 条）`
+                        : ""}
+                    </Button>
+                  }
+                />
+              }
+            />
+            <TooltipContent side="top">
+              <p>查看并确认验收标准</p>
+            </TooltipContent>
+          </Tooltip>
           <PopoverContent align="end" className="w-80 p-3">
             <CriteriaConfirmCard
               goal={goal}
@@ -1239,14 +1262,14 @@ export const GoalStrip: FC = () => {
         </span>
       )}
       {!running && view.resumable && (
-        <Button
+        <HintButton
           variant="ghost"
           size="sm"
           disabled={busy}
           onClick={() => act(resumeGoalNow)}
           // 不在目标档时，「继续」会顺手把档位切回目标模式（sidecar 的 ensureGoalMode：
           // 目标只在 goal 档跑）。按钮上直说这件事，别让用户发现自己的档位被换了
-          title={
+          tip={
             mode === "goal"
               ? "继续这个目标（轮次与停滞计数重新起算）"
               : "继续这个目标（会切回目标模式——它只在这一档跑）"
@@ -1260,27 +1283,27 @@ export const GoalStrip: FC = () => {
           )}
           <span className="hidden sm:inline">继续</span>
           <span className="sr-only sm:hidden">继续</span>
-        </Button>
+        </HintButton>
       )}
       {running && (
         // 这里原来是一个 PauseIcon——结果是「进行中」旁边挂着一个暂停符号，
         // 窄窗口下状态文字被 hidden 掉、只剩这个图标，读起来就是「已暂停，
         // 但对话还在跑」。运行中的指示点必须长得像「在跑」：实心圆点 + 呼吸。
-        <span title="目标自治循环进行中" className="flex shrink-0 items-center">
+        <HintSpan tip="目标自治循环进行中" className="flex shrink-0 items-center">
           <span className="size-1.5 animate-pulse rounded-full bg-emerald-500" />
-        </span>
+        </HintSpan>
       )}
-      <Button
+      <HintButton
         variant="ghost"
         size="sm"
         disabled={busy}
         onClick={() => act(clearGoalNow)}
-        title="清除目标（不影响已写到工作区的改动）"
+        tip="清除目标（不影响已写到工作区的改动）"
         className="h-6 shrink-0 px-2"
       >
         <XIcon className="size-3" />
         <span className="sr-only">清除</span>
-      </Button>
+      </HintButton>
     </div>
   );
 };
@@ -1472,17 +1495,25 @@ export const GoalCapsule: FC = () => {
   if (!goal) {
     return (
       <>
-        <button
-          type="button"
-          data-slot="aui-goal-capsule"
-          className={CAPSULE_PILL}
-          onClick={() => setOpen(true)}
-          title="目标配置"
-        >
-          <TargetIcon className="text-muted-foreground size-3.5 shrink-0" />
-          <span className="shrink-0">目标</span>
-          <span className="text-muted-foreground shrink-0">待开始</span>
-        </button>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <button
+                type="button"
+                data-slot="aui-goal-capsule"
+                className={CAPSULE_PILL}
+                onClick={() => setOpen(true)}
+              >
+                <TargetIcon className="text-muted-foreground size-3.5 shrink-0" />
+                <span className="shrink-0">目标</span>
+                <span className="text-muted-foreground shrink-0">待开始</span>
+              </button>
+            }
+          />
+          <TooltipContent side="top">
+            <p>目标配置</p>
+          </TooltipContent>
+        </Tooltip>
         <GoalSetupDialog threadId={threadId} open={open} onOpenChange={setOpen} />
       </>
     );
@@ -1537,23 +1568,18 @@ export const GoalCapsule: FC = () => {
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger
-        render={
-          <button
-            type="button"
-            data-slot="aui-goal-capsule"
-            className={CAPSULE_PILL}
-            title={hint ? `${goal.objective} · ${hint}` : goal.objective}
-          >
-            <TargetIcon className={cn("size-3.5 shrink-0", view.className)} />
-            <span className="shrink-0">目标</span>
-            <span className={cn("shrink-0", view.className)}>{statusText}</span>
-            <span className="text-muted-foreground shrink-0 tabular-nums">
-              {turnText}
-            </span>
-          </button>
-        }
-      />
+      <PopoverHintTrigger
+        data-slot="aui-goal-capsule"
+        className={CAPSULE_PILL}
+        tip={hint ? `${goal.objective} · ${hint}` : goal.objective}
+      >
+        <TargetIcon className={cn("size-3.5 shrink-0", view.className)} />
+        <span className="shrink-0">目标</span>
+        <span className={cn("shrink-0", view.className)}>{statusText}</span>
+        <span className="text-muted-foreground shrink-0 tabular-nums">
+          {turnText}
+        </span>
+      </PopoverHintTrigger>
       <PopoverContent
         align="start"
         side="top"
@@ -1607,12 +1633,12 @@ export const GoalCapsule: FC = () => {
               }
             />
             <TimeReadout threadId={threadId} goal={goal} disabled={busy} />
-            <span
+            <HintSpan
+              tip="本目标消耗的 token，含子代理与工具往返（仅供参考，不参与停机判定）"
               className="text-muted-foreground tabular-nums"
-              title="本目标消耗的 token，含子代理与工具往返（仅供参考，不参与停机判定）"
             >
               {formatTokens(goal.tokensUsed)} token
-            </span>
+            </HintSpan>
             {goal.progress.length > 0 && (
               <ProgressPopover progress={goal.progress} />
             )}
@@ -1630,26 +1656,26 @@ export const GoalCapsule: FC = () => {
                 <span className="text-muted-foreground text-xs">
                   有 {queuedFollowUps.length} 条消息排队
                 </span>
-                <Button
+                <HintButton
                   variant="ghost"
                   size="sm"
                   disabled={busy}
                   onClick={steerFirstQueued}
-                  title="把排队的第一条消息并入当前轮（会暂停目标）"
+                  tip="把排队的第一条消息并入当前轮（会暂停目标）"
                   className="h-6 shrink-0 px-2 text-xs"
                 >
                   <MergeIcon className="size-3" />
                   并入当前轮
-                </Button>
+                </HintButton>
               </>
             ) : null}
             {!running && view.resumable ? (
-              <Button
+              <HintButton
                 variant="ghost"
                 size="sm"
                 disabled={busy}
                 onClick={() => act(resumeGoalNow)}
-                title={
+                tip={
                   mode === "goal"
                     ? "继续这个目标（轮次与停滞计数重新起算）"
                     : "继续这个目标（会切回目标模式——它只在这一档跑）"
@@ -1662,28 +1688,28 @@ export const GoalCapsule: FC = () => {
                   <PlayIcon className="size-3" />
                 )}
                 <span>继续</span>
-              </Button>
+              </HintButton>
             ) : null}
             {running ? (
-              <span
-                title="目标自治循环进行中"
+              <HintSpan
+                tip="目标自治循环进行中"
                 className="text-muted-foreground flex shrink-0 items-center gap-1 text-xs"
               >
                 <span className="size-1.5 animate-pulse rounded-full bg-emerald-500" />
                 目标自治循环进行中
-              </span>
+              </HintSpan>
             ) : null}
-            <Button
+            <HintButton
               variant="ghost"
               size="sm"
               disabled={busy}
               onClick={() => act(clearGoalNow)}
-              title="清除目标（不影响已写到工作区的改动）"
+              tip="清除目标（不影响已写到工作区的改动）"
               className="ml-auto h-6 shrink-0 px-2"
             >
               <XIcon className="size-3" />
               <span>清除</span>
-            </Button>
+            </HintButton>
           </div>
         </div>
       </PopoverContent>

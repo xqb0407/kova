@@ -66,6 +66,7 @@ import {
 import { toast } from "@/components/ui/toast";
 import { getLocale, useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   ChevronDownIcon,
   FlaskConicalIcon,
@@ -352,31 +353,47 @@ const WebhookEditor: FC<{
           </div>
           <DialogFooter className="gap-3 sm:justify-between">
             <div className="flex items-center gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => void handleTest()}
-                disabled={testing || !isHttpUrl(urlValue)}
-                title={t("settings.webhooks.testTooltip")}
-              >
-                <FlaskConicalIcon className="size-3.5" />
-                {t("settings.webhooks.test")}
-              </Button>
-              {(testing || testResult) && (
-                <AnimatedBadge
-                  size="sm"
-                  status={
-                    testing
-                      ? "loading"
-                      : testResult!.ok
-                        ? "success"
-                        : "danger"
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <span tabIndex={0} className="inline-flex">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => void handleTest()}
+                        disabled={testing || !isHttpUrl(urlValue)}
+                      >
+                        <FlaskConicalIcon className="size-3.5" />
+                        {t("settings.webhooks.test")}
+                      </Button>
+                    </span>
                   }
-                  layout={false}
-                  title={testing ? undefined : testResult?.detail}
-                >
-                  {testing ? t("settings.webhooks.testing") : testResult!.ok ? t("settings.webhooks.success") : t("settings.webhooks.failure")}
-                </AnimatedBadge>
+                />
+                <TooltipContent>
+                  <p>{t("settings.webhooks.testTooltip")}</p>
+                </TooltipContent>
+              </Tooltip>
+              {(testing || testResult) && (
+                <Tooltip disabled={testing || !testResult?.detail}>
+                  <TooltipTrigger render={<span className="inline-flex" />}>
+                    <AnimatedBadge
+                      size="sm"
+                      status={
+                        testing
+                          ? "loading"
+                          : testResult!.ok
+                            ? "success"
+                            : "danger"
+                      }
+                      layout={false}
+                    >
+                      {testing ? t("settings.webhooks.testing") : testResult!.ok ? t("settings.webhooks.success") : t("settings.webhooks.failure")}
+                    </AnimatedBadge>
+                  </TooltipTrigger>
+                  <TooltipContent className="max-w-sm">
+                    <p>{testResult?.detail}</p>
+                  </TooltipContent>
+                </Tooltip>
               )}
             </div>
             <div className="flex items-center gap-3">

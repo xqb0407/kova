@@ -50,6 +50,7 @@ import {
   type ThinkingLevel,
 } from "@/lib/settings/thinking-settings";
 import type { PiModelSummary } from "@/lib/pi/pi-bridge";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 /**
  * 对话页模型选择器（两级合并菜单）：
@@ -337,20 +338,18 @@ export const PiModelPicker: FC<{ showEffort?: boolean }> = ({
           }
         }}
       >
-        <DropdownMenuTrigger
-          render={
-            <button
-              type="button"
-              // inline-flex items-center 不能少：原生 button 缺省是行内格式上下文，
-              // 图标/文字按基线排会撑高按钮盒、文字贴到边缘（旧选择器由
-              // ModelSelector.Trigger 的 size 变体自带这套布局，换成原生按钮后要显式给）
-              className="text-muted-foreground hover:text-foreground hover:bg-muted inline-flex h-8 max-w-60 items-center gap-1.5 rounded-lg px-2.5 text-sm transition-colors [&>span]:min-w-0 [&>svg]:size-3.5 @max-2xl:px-2"
-              title={
-                modelLocked
-                  ? "回复进行中：可查看模型，本轮与排队消息完成后才能切换"
-                  : selectedLabel
-              }
-            >
+        <Tooltip>
+          <DropdownMenuTrigger
+            render={
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    // inline-flex items-center 不能少：原生 button 缺省是行内格式上下文，
+                    // 图标/文字按基线排会撑高按钮盒、文字贴到边缘（旧选择器由
+                    // ModelSelector.Trigger 的 size 变体自带这套布局，换成原生按钮后要显式给）
+                    className="text-muted-foreground hover:text-foreground hover:bg-muted inline-flex h-8 max-w-60 items-center gap-1.5 rounded-lg px-2.5 text-sm transition-colors [&>span]:min-w-0 [&>svg]:size-3.5 @max-2xl:px-2"
+                  >
               {shown.provider && (
                 <ProviderIcon
                   provider={shown.provider}
@@ -423,9 +422,19 @@ export const PiModelPicker: FC<{ showEffort?: boolean }> = ({
                 )}
               </span>
               <ChevronDownIcon className="text-muted-foreground shrink-0 opacity-70" />
-            </button>
-          }
-        />
+                  </button>
+                }
+              />
+            }
+          />
+          <TooltipContent side="top">
+            <p>
+              {modelLocked
+                ? "回复进行中：可查看模型，本轮与排队消息完成后才能切换"
+                : selectedLabel}
+            </p>
+          </TooltipContent>
+        </Tooltip>
         {/* 最外层描边：全局默认 ring-border/30 在浅色/Windows 缩放下只剩 2.85%
             透明度，几乎看不见；这里用满强度 border token，只影响弹层外缘 */}
         <DropdownMenuContent align="end" className="w-80 p-1.5 ring-border">

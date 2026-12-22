@@ -62,6 +62,7 @@ import {
   addCommitToComposer,
   GitGraphDialog,
 } from "@/components/agent-thread/agent-panel/git-graph";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 /**
  * 快速查看（Header 上的「扫一眼」入口）：不开右侧面板即可查看会话的
@@ -254,22 +255,34 @@ const SideChatsSection: FC<{ threadId: string }> = ({ threadId }) => {
             <ul className="flex flex-col gap-0.5">
               {sides.map((side) => (
                 <li key={side.sessionId}>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void reopenAuxiliarySession(parentSessionId, side.sessionId);
-                    }}
-                    className="hover:bg-muted/70 flex min-h-8 w-full items-center gap-2.5 rounded-lg px-2 py-1 text-left text-sm transition-colors"
-                    title={`${side.name || "辅助会话"}\n${side.modified}`}
-                  >
-                    <MessageCircleIcon className="text-muted-foreground size-4 shrink-0" />
-                    <span className="min-w-0 flex-1 truncate">
-                      {side.name || "辅助会话"}
-                    </span>
-                    <span className="text-muted-foreground shrink-0 text-[0.6875rem] tabular-nums">
-                      {side.modified.slice(5, 16).replace("T", " ")}
-                    </span>
-                  </button>
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void reopenAuxiliarySession(parentSessionId, side.sessionId);
+                          }}
+                          className="hover:bg-muted/70 flex min-h-8 w-full items-center gap-2.5 rounded-lg px-2 py-1 text-left text-sm transition-colors"
+                        >
+                          <MessageCircleIcon className="text-muted-foreground size-4 shrink-0" />
+                          <span className="min-w-0 flex-1 truncate">
+                            {side.name || "辅助会话"}
+                          </span>
+                          <span className="text-muted-foreground shrink-0 text-[0.6875rem] tabular-nums">
+                            {side.modified.slice(5, 16).replace("T", " ")}
+                          </span>
+                        </button>
+                      }
+                    />
+                    <TooltipContent side="left" className="max-w-xs">
+                      <p className="break-all">
+                        {side.name || "辅助会话"}
+                        <br />
+                        {side.modified}
+                      </p>
+                    </TooltipContent>
+                  </Tooltip>
                 </li>
               ))}
             </ul>
@@ -478,26 +491,42 @@ const WorktreeSection: FC<{ threadId: string }> = ({ threadId }) => {
       trailing={unavailable ? t("chat.worktree.unavailableShort") : undefined}
     >
       <div className="flex flex-col gap-0.5">
-        <div
-          className="bg-background/70 mb-0.5 flex h-7 min-w-0 items-center gap-2 rounded-full px-2.5 text-sm"
-          title={`${worktree.path}\n${t("chat.worktree.base")}: ${worktree.base}`}
-        >
-          <GitBranchIcon className="text-muted-foreground size-3.5 shrink-0" />
-          <span className="min-w-0 flex-1 truncate">
-            {worktree.branch ?? worktree.base}
-          </span>
-          {unavailable ? (
-            <span className="text-destructive shrink-0 text-[0.6875rem]">
-              {t("chat.worktree.unavailableShort")}
-            </span>
-          ) : null}
-        </div>
-        <p
-          className="text-muted-foreground px-2 pb-0.5 text-xs break-all"
-          title={worktree.path}
-        >
-          {worktree.path}
-        </p>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <div className="bg-background/70 mb-0.5 flex h-7 min-w-0 items-center gap-2 rounded-full px-2.5 text-sm">
+                <GitBranchIcon className="text-muted-foreground size-3.5 shrink-0" />
+                <span className="min-w-0 flex-1 truncate">
+                  {worktree.branch ?? worktree.base}
+                </span>
+                {unavailable ? (
+                  <span className="text-destructive shrink-0 text-[0.6875rem]">
+                    {t("chat.worktree.unavailableShort")}
+                  </span>
+                ) : null}
+              </div>
+            }
+          />
+          <TooltipContent side="left" className="max-w-xs">
+            <p className="break-all">
+              {worktree.path}
+              <br />
+              {t("chat.worktree.base")}: {worktree.base}
+            </p>
+          </TooltipContent>
+        </Tooltip>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <p className="text-muted-foreground px-2 pb-0.5 text-xs break-all" />
+            }
+          >
+            {worktree.path}
+          </TooltipTrigger>
+          <TooltipContent side="left" className="max-w-sm">
+            <p className="break-all">{worktree.path}</p>
+          </TooltipContent>
+        </Tooltip>
         {unavailable ? (
           <p className="text-destructive px-2 pb-0.5 text-xs">
             {t("chat.worktree.unavailable")}
@@ -608,18 +637,27 @@ const GitSection: FC = () => {
         <div className="flex flex-col gap-0.5">
           {/* 分支胶囊（header 的 workspace 徽章同款语言）：底块里再嵌一枚
               背景色药丸，比裸行更像 kova 的 tag 体系 */}
-          <div
-            className="bg-background/70 mb-0.5 flex h-7 min-w-0 items-center gap-2 rounded-full px-2.5 text-sm"
-            title={`${status.branch}${dirty > 0 ? ` · ${dirty} 个未提交变更` : ""}`}
-          >
-            <GitBranchIcon className="text-muted-foreground size-3.5 shrink-0" />
-            <span className="min-w-0 flex-1 truncate">{status.branch}</span>
-            {dirty > 0 ? (
-              <span className="bg-muted-foreground/15 rounded-full px-1.5 text-[0.6875rem] tabular-nums">
-                {dirty}
-              </span>
-            ) : null}
-          </div>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <div className="bg-background/70 mb-0.5 flex h-7 min-w-0 items-center gap-2 rounded-full px-2.5 text-sm">
+                  <GitBranchIcon className="text-muted-foreground size-3.5 shrink-0" />
+                  <span className="min-w-0 flex-1 truncate">{status.branch}</span>
+                  {dirty > 0 ? (
+                    <span className="bg-muted-foreground/15 rounded-full px-1.5 text-[0.6875rem] tabular-nums">
+                      {dirty}
+                    </span>
+                  ) : null}
+                </div>
+              }
+            />
+            <TooltipContent side="left">
+              <p>
+                {status.branch}
+                {dirty > 0 ? ` · ${dirty} 个未提交变更` : ""}
+              </p>
+            </TooltipContent>
+          </Tooltip>
           {actions.map(({ icon: Icon, label, onClick }) => (
             <button
               key={label}
@@ -737,18 +775,26 @@ const ArtifactRowItem: FC<{ artifact: MessageArtifact; cwd: string | null }> = (
   cwd,
 }) => (
   <li>
-    <button
-      type="button"
-      onClick={() => openArtifact(artifact, cwd)}
-      className="hover:bg-muted/70 flex h-8 w-full min-w-0 items-center gap-2.5 rounded-lg px-2 text-left text-sm transition-colors"
-      title={artifact.path}
-    >
-      <FileTypeIcon path={artifact.path} className="size-4 shrink-0" />
-      <span className="min-w-0 flex-1 truncate">{artifact.base}</span>
-      <span className="text-muted-foreground shrink-0 text-xs tabular-nums">
-        {formatBytes(artifact.size)}
-      </span>
-    </button>
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <button
+            type="button"
+            onClick={() => openArtifact(artifact, cwd)}
+            className="hover:bg-muted/70 flex h-8 w-full min-w-0 items-center gap-2.5 rounded-lg px-2 text-left text-sm transition-colors"
+          >
+            <FileTypeIcon path={artifact.path} className="size-4 shrink-0" />
+            <span className="min-w-0 flex-1 truncate">{artifact.base}</span>
+            <span className="text-muted-foreground shrink-0 text-xs tabular-nums">
+              {formatBytes(artifact.size)}
+            </span>
+          </button>
+        }
+      />
+      <TooltipContent side="left" className="max-w-sm">
+        <p className="break-all">{artifact.path}</p>
+      </TooltipContent>
+    </Tooltip>
   </li>
 );
 

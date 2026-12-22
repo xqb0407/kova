@@ -115,6 +115,7 @@ import { cn } from "@/lib/utils";
 /** 「自定义」选项的 providerId：调用方据此区分内置厂商与自定义端点 */
 export { CUSTOM_PROVIDER_ID } from "@/components/settings/components/model-add-dialog-logic";
 import { CUSTOM_PROVIDER_ID } from "@/components/settings/components/model-add-dialog-logic";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 export type ModelAddProviderOption = { id: string; name: string };
 
@@ -1835,9 +1836,18 @@ const ModelAttrDialog: FC<{
           <span className="shrink-0">
             {t("settings.models.form.attrTitle")}
           </span>
-          <Badge variant="outline" title={edit.id} className="max-w-[360px]">
-            <span className="min-w-0 truncate">{edit.id}</span>
-          </Badge>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Badge variant="outline" className="max-w-[360px]" />
+              }
+            >
+              <span className="min-w-0 truncate">{edit.id}</span>
+            </TooltipTrigger>
+            <TooltipContent className="max-w-sm">
+              <p className="break-all">{edit.id}</p>
+            </TooltipContent>
+          </Tooltip>
         </DialogTitle>
         <AttrEditor
           draft={draft}

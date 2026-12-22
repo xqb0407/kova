@@ -8,6 +8,7 @@
 import { useState, type FC } from "react";
 import { FolderOpenIcon, Loader2Icon } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Label } from "@/components/ui/label";
 import {
   InputGroup,
@@ -116,15 +117,23 @@ export const AddMarketplaceDialog: FC<{
                   align="inline-end"
                   className="h-full py-0 pr-1 has-[>button]:mr-0"
                 >
-                  <InputGroupButton
-                    size="icon-sm"
-                    onClick={() => void browse()}
-                    disabled={busy}
-                    aria-label={t("marketplace.addSource.chooseDirAria")}
-                    title={t("marketplace.addSource.chooseDirAria")}
-                  >
-                    <FolderOpenIcon className="size-4" />
-                  </InputGroupButton>
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <InputGroupButton
+                          size="icon-sm"
+                          onClick={() => void browse()}
+                          disabled={busy}
+                          aria-label={t("marketplace.addSource.chooseDirAria")}
+                        >
+                          <FolderOpenIcon className="size-4" />
+                        </InputGroupButton>
+                      }
+                    />
+                    <TooltipContent>
+                      <p>{t("marketplace.addSource.chooseDirAria")}</p>
+                    </TooltipContent>
+                  </Tooltip>
                 </InputGroupAddon>
               </InputGroup>
             </div>

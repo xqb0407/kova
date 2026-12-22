@@ -32,6 +32,7 @@ import {
   type PendingToolApprovalView,
   type RememberScope,
 } from "@/lib/pi/pi-tool-approval";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Label } from "../ui/label";
 
 /**
@@ -186,20 +187,28 @@ const PlanExitRow: FC<{
           <span className="text-muted-foreground font-medium">计划内容</span>
         </div>
         {lastPlanWrite && (
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label="在面板中打开"
-            title="在面板中打开"
-            onClick={() =>
-              openToolCallPanel("plan_write", lastPlanWrite, {
-                title: info?.title || "计划",
-              })
-            }
-            className=" ml-auto shrink-0 transition-colors"
-          >
-            <SquareArrowOutUpRightIcon className="size-4" />
-          </Button>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label="在面板中打开"
+                  onClick={() =>
+                    openToolCallPanel("plan_write", lastPlanWrite, {
+                      title: info?.title || "计划",
+                    })
+                  }
+                  className="ml-auto shrink-0 transition-colors"
+                >
+                  <SquareArrowOutUpRightIcon className="size-4" />
+                </Button>
+              }
+            />
+            <TooltipContent side="top">
+              <p>在面板中打开</p>
+            </TooltipContent>
+          </Tooltip>
         )}
         {/* <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
@@ -459,28 +468,36 @@ const ApprovalRow: FC<{
               </DropdownMenuContent>
             </DropdownMenu>
           ) : (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={busy}
-              onClick={() => decide(true, true)}
-              title={
-                approval.toolName === "bash"
-                  ? "把这条命令的前缀（如前两个词）记进 .kova/permissions.local.json，之后同类命令不再询问"
-                  : approval.toolName === "mcp"
-                    ? "把这个 MCP 工具（server__tool）记进 .kova/permissions.local.json，之后本机再调它不再询问；同一服务器的其他工具仍会逐次问"
-                    : "把这次要写的目录记进 .kova/permissions.local.json，之后该目录不再询问"
-              }
-              className="h-8 rounded-full px-3.5"
-            >
-              <BookmarkPlusIcon className="size-3.5" />
-              {approval.toolName === "bash"
-                ? "允许并记住这类命令"
-                : approval.toolName === "mcp"
-                  ? "允许并记住这个工具"
-                  : "允许并记住"}
-            </Button>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => decide(true, true)}
+                    className="h-8 rounded-full px-3.5"
+                  >
+                    <BookmarkPlusIcon className="size-3.5" />
+                    {approval.toolName === "bash"
+                      ? "允许并记住这类命令"
+                      : approval.toolName === "mcp"
+                        ? "允许并记住这个工具"
+                        : "允许并记住"}
+                  </Button>
+                }
+              />
+              <TooltipContent side="top" className="max-w-sm">
+                <p>
+                  {approval.toolName === "bash"
+                    ? "把这条命令的前缀（如前两个词）记进 .kova/permissions.local.json，之后同类命令不再询问"
+                    : approval.toolName === "mcp"
+                      ? "把这个 MCP 工具（server__tool）记进 .kova/permissions.local.json，之后本机再调它不再询问；同一服务器的其他工具仍会逐次问"
+                      : "把这次要写的目录记进 .kova/permissions.local.json，之后该目录不再询问"}
+                </p>
+              </TooltipContent>
+            </Tooltip>
           ))}
         <Button
           type="button"

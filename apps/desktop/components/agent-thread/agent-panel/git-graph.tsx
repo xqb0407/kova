@@ -18,6 +18,7 @@ import {
   SearchIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { insertOrAppendDirective } from "@/components/agent-thread/cm-composer-input";
 import { buildCommitDirective } from "@/lib/composer/commit-reference";
 import {
@@ -698,15 +699,24 @@ export const GitGraphDialog: FC<{
         </DialogHeader>
 
         {/* 刷新：与右上角关闭按钮并排（关闭按钮由 DialogContent 自带） */}
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          title="刷新"
-          onClick={() => setTick((t) => t + 1)}
-          className="text-muted-foreground absolute top-4 right-12"
-        >
-          <RotateCwIcon />
-        </Button>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label="刷新"
+                onClick={() => setTick((t) => t + 1)}
+                className="text-muted-foreground absolute top-4 right-12"
+              >
+                <RotateCwIcon />
+              </Button>
+            }
+          />
+          <TooltipContent>
+            <p>刷新</p>
+          </TooltipContent>
+        </Tooltip>
 
         <div className="@container mx-4 my-3 min-h-0 flex-1 overflow-y-auto rounded-xl border border-border/60">
           <GraphList

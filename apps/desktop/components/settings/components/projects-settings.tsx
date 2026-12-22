@@ -33,6 +33,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Segmented } from "@/components/custom-ui/segmented";
@@ -946,12 +947,20 @@ export const ProjectsSettings: FC<{ onOpen?: () => void }> = ({ onOpen }) => {
                   <div className="truncate text-sm font-medium">
                     {projectDisplayName(pending.project)}
                   </div>
-                  <div
-                    className="text-muted-foreground truncate text-xs leading-5"
-                    title={projectPrimaryPath(pending.project)}
-                  >
-                    {projectPrimaryPath(pending.project)}
-                  </div>
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <div className="text-muted-foreground truncate text-xs leading-5" />
+                      }
+                    >
+                      {projectPrimaryPath(pending.project)}
+                    </TooltipTrigger>
+                    <TooltipContent side="bottom">
+                      <p className="break-all">
+                        {projectPrimaryPath(pending.project)}
+                      </p>
+                    </TooltipContent>
+                  </Tooltip>
                 </div>
                 <span className="text-muted-foreground shrink-0 text-xs tabular-nums">
                   {t("settings.projects.cardSessions", {

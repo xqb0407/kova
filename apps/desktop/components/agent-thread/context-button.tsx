@@ -32,6 +32,7 @@ import { outputSpeedFromTrace, type OutputSpeed } from "@/lib/pi/output-speed";
 import { useSessionPrefsVersion } from "@/lib/pi/pi-thread-adapter";
 import { useInteractionSessionId } from "@/lib/pi/pi-interaction-session";
 import { useT } from "@/lib/i18n";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Separator } from "../ui/separator";
 
 /**
@@ -354,34 +355,42 @@ export const ContextButton: FC = () => {
 
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
-      <PopoverTrigger
-        render={
-          <button
-            type="button"
-            data-slot="aui-composer-context"
-            aria-label={
-              usedPct === null
-                ? "Context usage"
-                : `Context usage ${(usedPct * 100).toFixed(1)}%`
-            }
-            title={
-              usedPct === null
-                ? "上下文占用"
-                : `上下文占用 ${(usedPct * 100).toFixed(1)}%${
-                    needsCompact
-                      ? " · 已越过自动压缩阈值"
-                      : remainingTokens !== null
-                        ? ` · 距阈值 ${fmtTokens(remainingTokens)}`
-                        : ""
-                  }`
-            }
-            className="hover:bg-muted inline-flex h-8 items-center rounded-full px-1.5 transition-colors"
-          >
-            {/* 只留占用环：弧长/颜色已表意，精确读数在 title 与弹层里 */}
-            <UsageRing pct={usedPct} />
-          </button>
-        }
-      />
+      <Tooltip>
+        <PopoverTrigger
+          render={
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  data-slot="aui-composer-context"
+                  aria-label={
+                    usedPct === null
+                      ? "Context usage"
+                      : `Context usage ${(usedPct * 100).toFixed(1)}%`
+                  }
+                  className="hover:bg-muted inline-flex h-8 items-center rounded-full px-1.5 transition-colors"
+                >
+                  {/* 只留占用环：弧长/颜色已表意，精确读数在 tooltip 与弹层里 */}
+                  <UsageRing pct={usedPct} />
+                </button>
+              }
+            />
+          }
+        />
+        <TooltipContent side="top">
+          <p>
+            {usedPct === null
+              ? "上下文占用"
+              : `上下文占用 ${(usedPct * 100).toFixed(1)}%${
+                  needsCompact
+                    ? " · 已越过自动压缩阈值"
+                    : remainingTokens !== null
+                      ? ` · 距阈值 ${fmtTokens(remainingTokens)}`
+                      : ""
+                }`}
+          </p>
+        </TooltipContent>
+      </Tooltip>
       <PopoverContent align="end" side="top" className="w-88 border-border/60">
         <div className="flex flex-col">
           {info && parts ? (

@@ -48,6 +48,7 @@ import {
   repoFromStatus,
   upstreamHint,
 } from "@/lib/git/repo-model";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   addCommitToComposer,
   GitGraphDialog,
@@ -184,11 +185,10 @@ export const WorkspaceGitBranchMenu: FC<{
 
   if (!isDesktop() || !gitVisible || !active) return null;
 
-  const trigger =
+  const triggerButton =
     variant === "header" ? (
       <button
         type="button"
-        title={`${active.name}\n${branch}`}
         aria-label={t("chat.composer.branch")}
         className="bg-muted text-muted-foreground hover:bg-muted/80 inline-flex h-6 max-w-[12rem] shrink-0 items-center gap-1 rounded-full px-2 text-sm transition-colors"
       >
@@ -205,7 +205,6 @@ export const WorkspaceGitBranchMenu: FC<{
       <button
         type="button"
         data-slot="aui-composer-branch"
-        title={`${active.name}\n${branch}`}
         aria-label={t("chat.composer.branch")}
         className={cn(
           "bg-muted/50 hover:bg-foreground/[0.04] hover:text-foreground inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-2.5 text-sm transition-colors",
@@ -237,7 +236,18 @@ export const WorkspaceGitBranchMenu: FC<{
         }
       }}
     >
-      <DropdownMenuTrigger render={trigger} />
+      <Tooltip>
+        <DropdownMenuTrigger
+          render={<TooltipTrigger render={triggerButton} />}
+        />
+        <TooltipContent side="bottom">
+          <p>
+            {active.name}
+            <br />
+            {branch}
+          </p>
+        </TooltipContent>
+      </Tooltip>
       <DropdownMenuContent
         align="start"
         side={variant === "composer" ? "top" : "bottom"}

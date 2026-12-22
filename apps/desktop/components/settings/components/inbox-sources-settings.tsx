@@ -27,6 +27,7 @@ import {
 } from "@/components/custom-ui/provider-glyph";
 import { AnimatedBadge } from "@/components/custom-ui/animated-badge";
 import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -1083,25 +1084,33 @@ export const InboxSourcesSettings: FC = () => {
                       : t("settings.inboxSources.test")}
                   </Button>
                   {testResult ? (
-                    <span
-                      className={cn(
-                        "min-w-0 truncate text-xs",
-                        testResult.ok
-                          ? "text-emerald-600"
-                          : "text-destructive",
-                      )}
-                      title={testResult.message}
-                    >
-                      {testResult.ok
-                        ? t("settings.inboxSources.testSuccess", {
-                            account:
-                              testResult.accountName ??
-                              t("settings.inboxSources.unknownAccount"),
-                            count: testResult.itemCount ?? 0,
-                          })
-                        : (testResult.message ??
-                          t("settings.inboxSources.testFailed"))}
-                    </span>
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <span
+                            className={cn(
+                              "min-w-0 truncate text-xs",
+                              testResult.ok
+                                ? "text-emerald-600"
+                                : "text-destructive",
+                            )}
+                          />
+                        }
+                      >
+                        {testResult.ok
+                          ? t("settings.inboxSources.testSuccess", {
+                              account:
+                                testResult.accountName ??
+                                t("settings.inboxSources.unknownAccount"),
+                              count: testResult.itemCount ?? 0,
+                            })
+                          : (testResult.message ??
+                            t("settings.inboxSources.testFailed"))}
+                      </TooltipTrigger>
+                      <TooltipContent side="bottom">
+                        <p className="break-all">{testResult.message}</p>
+                      </TooltipContent>
+                    </Tooltip>
                   ) : null}
                 </div>
                 <div className="flex items-center gap-2">

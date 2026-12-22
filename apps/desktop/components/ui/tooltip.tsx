@@ -53,7 +53,9 @@ function TooltipContent({
         alignOffset={alignOffset}
         side={side}
         sideOffset={sideOffset}
-        className="isolate z-50"
+        // 高于 Dialog(z-50)/AlertDialog(z-[100])/窗口控制(z-[120])：否则在
+        // 弹窗里用 Tooltip 会被弹窗盖住（与 motion/tooltip 的 z-[9999] 对齐）
+        className="isolate z-[9999]"
       >
         <TooltipPrimitive.Popup
           data-slot="tooltip-content"
