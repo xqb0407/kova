@@ -763,6 +763,15 @@ async function main() {
       await page.keyboard.type("E2E_CRASH_RECOVERY_APPQUIT 请回答退出恢复测试", { delay: 10 });
       await page.keyboard.press("Enter");
       await waitFor(() => mock.state.appquitRequests >= 1, "appquit first request", 60_000, 200);
+      // 关窗前等 pi-last-thread 指针落盘：重启靠它回切到被中断的会话。
+      // 慢 CI 上侧栏列表同步晚于 mock 请求，立即关窗会让重开停在空白新草稿，
+      // 恢复提示自然看不到。
+      await waitFor(
+        () => page.evaluate(() => Boolean(localStorage.getItem("pi-last-thread"))),
+        "last-thread pointer",
+        20_000,
+        200,
+      );
       console.log("[e2e] closing app gracefully");
       await app.close();
       app = undefined;
