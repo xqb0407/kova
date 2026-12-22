@@ -1854,6 +1854,8 @@ const SkillToolUI: ToolCallMessagePartComponent = ({
       running={status?.type === "running"}
       failed={failed}
       output={output}
+      // 技能加载是瞬时动作：行尾挂 0ms/几 ms 耗时没有信息量（同 Task 族）
+      showMeta={false}
     />
   );
 };
