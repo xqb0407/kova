@@ -50,13 +50,13 @@ jobs:
         run: bun run --filter kova-electron-main build
       - name: E2E required modes
         run: bun run --filter kova-electron-main e2e:crash-recovery:required
-        env:
-          # 保留套件拉起的 dev server 给下一步复用：两个步骤之间停启同一端口会
-          # 有「旧进程还占着 3108」的交接窗口。作业结束时 runner 会收掉进程。
-          KEEP_DEV_SERVER: "1"
       # 审查汇总卡：轮中不出、轮末出一张（回归旧实现「工具调用一落地就提前挂卡」）。
       - name: E2E review summary timing
         run: bun run --filter kova-electron-main e2e:review-summary
+        env:
+          # 不复用上一步的 dev server：跨步骤留下的 Next dev 会被 runner 清理
+          # 孤儿进程时打断（首屏还能出、reload 卡死 90s）。独立端口 + 自己拉起。
+          KOVA_E2E_PORT: "3109"
 
   nightly:
     name: nightly (manual + off)

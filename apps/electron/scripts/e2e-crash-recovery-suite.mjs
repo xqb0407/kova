@@ -100,9 +100,17 @@ async function main() {
     }
     console.log(`[e2e-suite] mode ${mode} passed`);
   }
+  const hadDevServer = nextProc !== null;
   stopDevServer();
-  // SIGTERM 后给 Next 一点退出时间，避免本地跑完留下孤儿 dev server
-  await sleep(500);
+  if (hadDevServer && !keepDevServer) {
+    // SIGTERM 后等 dev server 真正退出/释放端口与 Next 单实例锁：
+    // 下一步（review-summary）会起自己的 dev server，避免撞 EADDRINUSE / 锁。
+    for (let i = 0; i < 50; i += 1) {
+      if (!(await reachable())) break;
+      await sleep(100);
+    }
+    await sleep(300);
+  }
   process.exit(failed);
 }
 
