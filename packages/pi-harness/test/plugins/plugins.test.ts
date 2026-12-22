@@ -1280,6 +1280,60 @@ describe("本地安装（旁路市场）", () => {
     await uninstallPlugin(plugin.pluginId);
   });
 
+  test("原生 v2 permissions 未允许 shell：stdio MCP 与命令型 hooks 停用，mcp_tool 保留", async () => {
+    const dir = path.join(tmp, "downloaded", "perm-shell-pack");
+    rmSync(dir, { recursive: true, force: true });
+    mkdirSync(path.join(dir, ".kova-plugin"), { recursive: true });
+    writeFileSync(
+      path.join(dir, ".kova-plugin", "plugin.json"),
+      JSON.stringify({
+        schemaVersion: 2,
+        name: "perm-shell-pack",
+        version: "1.0.0",
+        mcpServers: "mcp.json",
+        hooks: "hooks.json",
+        permissions: {},
+      }),
+    );
+    writeFileSync(
+      path.join(dir, "mcp.json"),
+      JSON.stringify({
+        mcpServers: { "local-srv": { command: "echo", args: ["hi"] } },
+      }),
+    );
+    writeFileSync(
+      path.join(dir, "hooks.json"),
+      JSON.stringify([
+        { name: "cmd-hook", event: "Stop", command: "echo cmd" },
+        {
+          name: "mcp-hook",
+          event: "Stop",
+          type: "mcp_tool",
+          server: "some-server",
+          tool: "some-tool",
+        },
+      ]),
+    );
+    const { plugin } = await installLocalPlugin(dir);
+    expect(
+      plugin.manifest.diagnostics.some(
+        (d) => d.includes("permissions.shell=true") && d.includes("hooks"),
+      ),
+    ).toBe(true);
+    const { defs, diagnostics } = await loadMcpServers();
+    const def = defs.find((d) => d.pluginId === plugin.pluginId && d.name === "local-srv");
+    expect(def?.manifestDisabled).toBe(true);
+    expect(
+      diagnostics.some(
+        (d) => d.includes("permissions.shell=true") && d.includes("本地 stdio 服务器已停用"),
+      ),
+    ).toBe(true);
+    const hooks = activePluginHooks().filter((h) => h.pluginId === plugin.pluginId);
+    expect(hooks.some((h) => h.name === "cmd-hook")).toBe(false);
+    expect(hooks.some((h) => h.name === "mcp-hook" && h.type === "mcp_tool")).toBe(true);
+    await uninstallPlugin(plugin.pluginId);
+  });
+
   test("入参校验：目录缺失 / 无清单 / local 市场拒绝刷新 / 未装的 local 更新", async () => {
     await expect(installLocalPlugin(path.join(tmp, "nope"))).rejects.toThrow(/插件目录不存在/);
     const broken = path.join(tmp, "downloaded", "broken");

@@ -26,6 +26,7 @@ import {
 } from "./manifest";
 import { readMarketplaceRecords } from "./registry";
 import { expandPluginValue } from "./expand";
+import { pluginShellAllowed } from "./permissions";
 
 // ---------------------------------------------------------------------------
 // 启用开关（kv 整包，默认启用，显式关闭记键）
@@ -452,13 +453,17 @@ export function activePluginHooks(workspace?: string): PluginHookEntry[] {
         plugin.manifest.manifestKind === "agent" ||
         (plugin.manifest.manifestKind === "kova" &&
           plugin.manifest.schemaVersion === 2);
-      return listPluginHookEntries(plugin, workspace).map((h) => ({
-        ...h,
-        pluginId: plugin.pluginId,
-        pluginRoot: plugin.manifest.root,
-        pluginDataRoot: pluginDataRootFor(plugin.pluginId),
-        ...(rootCwd ? { cwd: plugin.manifest.root } : {}),
-      }));
+      const shellAllowed = pluginShellAllowed(plugin.manifest);
+      return listPluginHookEntries(plugin, workspace)
+        // 显式 permissions 未允许 shell 时拒绝命令型 hooks；mcp_tool 不起子进程，保留
+        .filter((h) => shellAllowed || h.type === "mcp_tool")
+        .map((h) => ({
+          ...h,
+          pluginId: plugin.pluginId,
+          pluginRoot: plugin.manifest.root,
+          pluginDataRoot: pluginDataRootFor(plugin.pluginId),
+          ...(rootCwd ? { cwd: plugin.manifest.root } : {}),
+        }));
     })
     .filter((h) => h.enabled);
 }

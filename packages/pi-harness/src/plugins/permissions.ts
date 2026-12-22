@@ -45,6 +45,15 @@ export function pluginWorkspaceAccess(
   };
 }
 
+/** 插件是否允许启动本地进程（stdio MCP / command hooks）；显式 permissions 但未授权 shell 时拒绝 */
+export function pluginShellAllowed(
+  manifest: PermissionCarrier,
+): boolean {
+  const perms = strictPermissions(manifest);
+  if (!perms) return true;
+  return perms.shell === true;
+}
+
 /** HTTP MCP 端点主机是否在 network.hosts 白名单内（支持精确 host 与 * / *.suffix） */
 export function pluginHostAllowed(
   manifest: PermissionCarrier,

@@ -6,6 +6,7 @@
  * - 版本/能力目录与静态状态。
  */
 import { describe, test, expect, beforeAll, afterAll } from "bun:test";
+import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -453,5 +454,155 @@ describe("Host Binding 工具暴露与安全边界", () => {
 
     resetImageGenConfigForTest();
     await uninstallPlugin(plugin.pluginId);
+  });
+
+  test("workspace.use@1：按 permissions.filesystem.workspaceRead/Write 限制动作", async () => {
+    const makeWorkspacePlugin = (name: string, permissions?: Record<string, unknown>) => {
+      const dir = path.join(tmp, name);
+      rmSync(dir, { recursive: true, force: true });
+      mkdirSync(dir, { recursive: true });
+      writeFile(dir, ".kova-plugin/plugin.json", {
+        schemaVersion: 2,
+        name,
+        version: "1.0.0",
+        skills: ["skills"],
+        hostBindings: ["bindings/ws.binding.json"],
+        ...(permissions !== undefined ? { permissions } : {}),
+      });
+      writeFile(
+        dir,
+        "skills/ws-demo/SKILL.md",
+        "---\nname: ws-demo\ndescription: Workspace host capability skill.\n---\n\nUse workspace.\n",
+      );
+      writeFile(
+        dir,
+        "bindings/ws.binding.json",
+        makeBinding({
+          bindingId: "ws-control",
+          logicalToolName: "workspace.control",
+          hostCapability: { id: "workspace.use", version: 1 },
+          requiredSkills: ["ws-demo"],
+        }),
+      );
+      return dir;
+    };
+    const mockTool = (name: string, seen: Array<{ name: string; input: unknown }>) =>
+      ({
+        name,
+        label: name,
+        description: name,
+        parameters: {} as never,
+        execute: async (_id: string, input: unknown) => {
+          seen.push({ name, input });
+          return {
+            content: [{ type: "text", text: `${name}:${JSON.stringify(input)}` }],
+            details: undefined,
+          };
+        },
+      }) as unknown as AgentTool;
+    const makeWorkspaceTools = (seen: Array<{ name: string; input: unknown }>) => ({
+      read: mockTool("read", seen),
+      write: mockTool("write", seen),
+      edit: mockTool("edit", seen),
+      glob: mockTool("glob", seen),
+      grep: mockTool("grep", seen),
+    });
+
+    // 只授权读：only read/glob/grep 出现在 action 中；写动作明确拒绝
+    const readOnly = await installLocalPlugin(
+      makeWorkspacePlugin("hostcap-ws-read", {
+        filesystem: { workspaceRead: true, workspaceWrite: false },
+      }),
+    );
+    expect(
+      hostBindingStaticState(
+        readOnly.plugin.manifest.hostBindings![0]!,
+        readOnly.plugin.manifest,
+      ),
+    ).toBe("available");
+    resetSkillsForTest();
+    await ensureSkillsLoaded(cwd, []);
+    let snapshot = skillsSnapshot(cwd, []);
+    const readSkill = snapshot.entries.find(
+      (e) => e.scope === "plugin" && e.pluginId === readOnly.plugin.pluginId,
+    );
+    noteSkillLoaded(threadId, "ws-demo", readSkill!.path);
+    const seen: Array<{ name: string; input: unknown }> = [];
+    const readTools = buildHostCapabilityTools({
+      cwd,
+      threadId,
+      interactive: true,
+      imagesReadable: true,
+      skillSnapshot: snapshot,
+      workspaceTools: makeWorkspaceTools(seen),
+    });
+    expect(readTools).toHaveLength(1);
+    expect(readTools[0]!.description).toContain("read | glob | grep");
+    expect(readTools[0]!.description).not.toContain("write");
+    const readResult = await readTools[0]!.execute(
+      "c-read",
+      { action: "read", input: { file_path: "a.txt" } } as never,
+      undefined,
+    );
+    expect((readResult.content[0] as { text?: string }).text).toContain(
+      'read:{"file_path":"a.txt"}',
+    );
+    const deniedWrite = await readTools[0]!.execute(
+      "c-write",
+      { action: "write", input: { file_path: "a.txt", content: "x" } } as never,
+      undefined,
+    );
+    expect((deniedWrite.content[0] as { text?: string }).text).toContain(
+      "filesystem.workspaceWrite",
+    );
+    await uninstallPlugin(readOnly.plugin.pluginId);
+
+    // 支持显式 permissions:{} → 默认拒绝，不暴露 workspace 能力
+    const denied = await installLocalPlugin(makeWorkspacePlugin("hostcap-ws-deny", {}));
+    expect(
+      hostBindingStaticState(
+        denied.plugin.manifest.hostBindings![0]!,
+        denied.plugin.manifest,
+      ),
+    ).toBe("needs-permission");
+    resetSkillsForTest();
+    await ensureSkillsLoaded(cwd, []);
+    snapshot = skillsSnapshot(cwd, []);
+    const denySkill = snapshot.entries.find(
+      (e) => e.scope === "plugin" && e.pluginId === denied.plugin.pluginId,
+    );
+    noteSkillLoaded(threadId, "ws-demo", denySkill!.path);
+    expect(
+      buildHostCapabilityTools({
+        cwd,
+        threadId,
+        interactive: true,
+        imagesReadable: true,
+        skillSnapshot: snapshot,
+        workspaceTools: makeWorkspaceTools(seen),
+      }),
+    ).toHaveLength(0);
+    await uninstallPlugin(denied.plugin.pluginId);
+
+    // 未显式声明 permissions 的原生 v2 保持兼容放行：读写动作全开
+    const legacy = await installLocalPlugin(makeWorkspacePlugin("hostcap-ws-legacy"));
+    resetSkillsForTest();
+    await ensureSkillsLoaded(cwd, []);
+    snapshot = skillsSnapshot(cwd, []);
+    const legacySkill = snapshot.entries.find(
+      (e) => e.scope === "plugin" && e.pluginId === legacy.plugin.pluginId,
+    );
+    noteSkillLoaded(threadId, "ws-demo", legacySkill!.path);
+    const legacyTools = buildHostCapabilityTools({
+      cwd,
+      threadId,
+      interactive: true,
+      imagesReadable: true,
+      skillSnapshot: snapshot,
+      workspaceTools: makeWorkspaceTools(seen),
+    });
+    expect(legacyTools).toHaveLength(1);
+    expect(legacyTools[0]!.description).toContain("read | glob | grep | write | edit");
+    await uninstallPlugin(legacy.plugin.pluginId);
   });
 });

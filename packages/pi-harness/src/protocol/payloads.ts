@@ -317,7 +317,7 @@ export async function pluginsPayload(
             ? {
                 hostBindings: p.manifest.hostBindings.map((b) => ({
                   ...b,
-                  status: hostBindingStaticState(b),
+                  status: hostBindingStaticState(b, p.manifest),
                 })),
               }
             : {}),
@@ -458,7 +458,7 @@ export async function marketplacePluginPreviewPayload(mktId: string, name: strin
       ? {
           hostBindings: manifest.hostBindings.map((b) => ({
             ...b,
-            status: hostBindingStaticState(b),
+            status: hostBindingStaticState(b, manifest),
           })),
         }
       : {}),

@@ -366,6 +366,7 @@ export const enMarketplace: typeof zhMarketplace = {
     hookMatcher: "Matches {matcher}",
     hostBindingRequires: "Requires skills: {skills}",
     hostBindingAvailable: "Available",
+    hostBindingNeedsPermission: "Missing permission",
     hostBindingUnsupported: "Unsupported",
     usePrompt: "Inserted into composer",
     promptCopied: "Copied to clipboard",

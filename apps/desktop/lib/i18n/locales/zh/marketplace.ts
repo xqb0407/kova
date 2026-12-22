@@ -359,6 +359,7 @@ export const zhMarketplace = {
     hookMatcher: "匹配 {matcher}",
     hostBindingRequires: "需要技能：{skills}",
     hostBindingAvailable: "可用",
+    hostBindingNeedsPermission: "缺少权限",
     hostBindingUnsupported: "不支持",
     usePrompt: "已填入输入框",
     promptCopied: "已复制到剪贴板",

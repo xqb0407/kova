@@ -763,7 +763,9 @@ export const PluginPreviewDialog: FC<{
                           <Pill>
                             {binding.status === "available"
                               ? t("marketplace.preview.hostBindingAvailable")
-                              : t("marketplace.preview.hostBindingUnsupported")}
+                              : binding.status === "needs-permission"
+                                ? t("marketplace.preview.hostBindingNeedsPermission")
+                                : t("marketplace.preview.hostBindingUnsupported")}
                           </Pill>
                         }
                       />

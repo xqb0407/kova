@@ -25,12 +25,18 @@ import {
 import { loadedSkillPaths } from "../../secrets/secrets";
 import { skillsSnapshot, type SkillsSnapshot } from "../../skills/discovery";
 import type { SandboxPlan } from "pi-sandbox";
-import type { HostCapabilityAdapter, HostCapabilityToolContext } from "./types";
+import { pluginWorkspaceAccess } from "../../plugins/permissions";
+import type {
+  HostCapabilityAdapter,
+  HostCapabilityToolContext,
+  WorkspaceToolMap,
+} from "./types";
 import { createBrowserHostAdapter } from "./browser";
 import { createComputerHostAdapter } from "./computer";
 import { createWebHostAdapter } from "./web";
 import { createPanelHostAdapter } from "./panel";
 import { createImageGenHostAdapter } from "./imagegen";
+import { createWorkspaceHostAdapter } from "./workspace";
 
 export { isHostCapabilityToolName } from "../../plugins/host-capabilities";
 
@@ -51,6 +57,8 @@ function buildAdapter(
       return createPanelHostAdapter(ctx);
     case "imagegen.use":
       return createImageGenHostAdapter(ctx);
+    case "workspace.use":
+      return createWorkspaceHostAdapter(ctx);
     default:
       return undefined;
   }
@@ -154,6 +162,7 @@ export function buildHostCapabilityTools(input: {
   imagesReadable: boolean;
   skillSnapshot: SkillsSnapshot;
   getSandbox?: () => Promise<SandboxPlan | null> | SandboxPlan | null;
+  workspaceTools?: WorkspaceToolMap;
 }): AgentTool[] {
   // 清理停机/卸载/改绑后残留的旧工具审批元数据（只保留当前启用插件仍声明的 binding）
   pruneHostCapabilityToolRuntime((meta) =>
@@ -193,10 +202,15 @@ export function buildHostCapabilityTools(input: {
       );
       // 声明缺失或本线程尚未加载：工具不出现（use_skill 后会重建工具表）
       if (!skillPaths || !skillsStillLoaded(skillPaths, input.threadId)) continue;
+      const pluginCtx: HostCapabilityToolContext = {
+        ...ctx,
+        workspaceAccess: pluginWorkspaceAccess(plugin.manifest),
+        ...(input.workspaceTools ? { workspaceTools: input.workspaceTools } : {}),
+      };
       const adapter = buildAdapter(
         binding.hostCapability.id,
         binding.hostCapability.version,
-        ctx,
+        pluginCtx,
       );
       if (!adapter) continue;
       if (!adapter.availability().ok) continue;

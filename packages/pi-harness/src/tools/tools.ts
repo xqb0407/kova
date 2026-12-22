@@ -854,6 +854,71 @@ export function buildTools(
     threadId,
     snapshot: skillSnapshot,
   });
+  // 工作区工具实例：除进入基础工具表，也注入 Host Capability（workspace.use@1）
+  // 复用同一份实现——沙箱、读态、检查点与自动开板逻辑不重复实现。
+  const readTool = hostTool("read", cwd, threadId,
+    READ_TOOL_DESCRIPTION,
+    obj({
+      file_path: str({ description: "Path (relative to workspace or absolute)" }),
+      offset: opt(num({ description: "1-based start line" })),
+      limit: opt(num({ description: "Max lines to return" })),
+    }),
+    undefined,
+    undefined,
+    getSandboxPlan,
+    getRemoteTarget,
+    "safe",
+  );
+  const writeTool = hostTool("write", cwd, threadId,
+    WRITE_TOOL_DESCRIPTION,
+    obj({
+      file_path: str({ description: "Path (relative to workspace or absolute)" }),
+      content: str({ description: "Full file content" }),
+      mode: opt(
+        union([lit("overwrite"), lit("append")], {
+          description:
+            "Default overwrite. Use append to extend an existing file in parts (large-file strategy).",
+        }),
+      ),
+    }),
+    undefined,
+    () => (getExternalDirs?.() ?? []).map((dir) => dir.path),
+    getSandboxPlan,
+    getRemoteTarget,
+  );
+  const editTool = hostTool("edit", cwd, threadId,
+    EDIT_TOOL_DESCRIPTION,
+    obj({
+      file_path: str({ description: "Path (relative to workspace or absolute)" }),
+      edits: arr(
+        obj({
+          oldText: str({ description: "Exact text of one targeted replacement (must be unique in the file)" }),
+          newText: str({ description: "Replacement text for this targeted edit." }),
+        }),
+        { description: "One or more targeted replacements, all matched against the original file." },
+      ),
+      replace_all: opt(
+        bool({ description: "Single-edit calls only (legacy old_string/new_string form): replace every occurrence. Batch edits must each match uniquely." }),
+      ),
+    }),
+    undefined,
+    () => (getExternalDirs?.() ?? []).map((dir) => dir.path),
+    getSandboxPlan,
+    getRemoteTarget,
+    undefined,
+    // cast 的 why：具体实现返回宽化的 Record，AgentTool 的钩子签名按
+    // TParameters 静态类型收窄——TS 无法表达「归一后必合 schema」这条约定
+    prepareEditArguments as AgentTool["prepareArguments"],
+  );
+  const globTool = buildGlobTool(cwd, getRemoteTarget, getExternalDirs);
+  const grepTool = buildGrepTool(cwd, getRemoteTarget, getExternalDirs);
+  const workspaceTools = {
+    read: readTool,
+    write: writeTool,
+    edit: editTool,
+    glob: globTool,
+    grep: grepTool,
+  };
   const tools: AgentTool[] = [
     hostTool("bash", cwd, threadId,
       BASH_TOOL_DESCRIPTION,
@@ -925,62 +990,11 @@ export function buildTools(
       undefined,
       getRemoteTarget,
     ),
-    hostTool("read", cwd, threadId,
-      READ_TOOL_DESCRIPTION,
-      obj({
-        file_path: str({ description: "Path (relative to workspace or absolute)" }),
-        offset: opt(num({ description: "1-based start line" })),
-        limit: opt(num({ description: "Max lines to return" })),
-      }),
-      undefined,
-      undefined,
-      getSandboxPlan,
-      getRemoteTarget,
-      "safe",
-    ),
-    hostTool("write", cwd, threadId,
-      WRITE_TOOL_DESCRIPTION,
-      obj({
-        file_path: str({ description: "Path (relative to workspace or absolute)" }),
-        content: str({ description: "Full file content" }),
-        mode: opt(
-          union([lit("overwrite"), lit("append")], {
-            description:
-              "Default overwrite. Use append to extend an existing file in parts (large-file strategy).",
-          }),
-        ),
-      }),
-      undefined,
-      () => (getExternalDirs?.() ?? []).map((dir) => dir.path),
-      getSandboxPlan,
-      getRemoteTarget,
-    ),
-    hostTool("edit", cwd, threadId,
-      EDIT_TOOL_DESCRIPTION,
-      obj({
-        file_path: str({ description: "Path (relative to workspace or absolute)" }),
-        edits: arr(
-          obj({
-            oldText: str({ description: "Exact text of one targeted replacement (must be unique in the file)" }),
-            newText: str({ description: "Replacement text for this targeted edit." }),
-          }),
-          { description: "One or more targeted replacements, all matched against the original file." },
-        ),
-        replace_all: opt(
-          bool({ description: "Single-edit calls only (legacy old_string/new_string form): replace every occurrence. Batch edits must each match uniquely." }),
-        ),
-      }),
-      undefined,
-      () => (getExternalDirs?.() ?? []).map((dir) => dir.path),
-      getSandboxPlan,
-      getRemoteTarget,
-      undefined,
-      // cast 的 why：具体实现返回宽化的 Record，AgentTool 的钩子签名按
-      // TParameters 静态类型收窄——TS 无法表达「归一后必合 schema」这条约定
-      prepareEditArguments as AgentTool["prepareArguments"],
-    ),
-    buildGlobTool(cwd, getRemoteTarget, getExternalDirs),
-    buildGrepTool(cwd, getRemoteTarget, getExternalDirs),
+    readTool,
+    writeTool,
+    editTool,
+    globTool,
+    grepTool,
     ...buildWebTools(cwd, getSandboxPlan),
     // 浏览器驱动：执行转发 Rust 宿主（browser.rs）驱动面板子 webview，
     // threadId 用于 data-panelOpen 面板唤起（见 browser-tools.ts）。
@@ -1011,6 +1025,7 @@ export function buildTools(
       imagesReadable,
       skillSnapshot,
       ...(getSandboxPlan ? { getSandbox: getSandboxPlan } : {}),
+      workspaceTools,
     }),
     // 文生图（OpenAI 兼容 images 协议，见 imagegen-tool.ts）：开关关闭时不注册；
     // 开启但缺模型时保留工具，execute 内给出配置提示。

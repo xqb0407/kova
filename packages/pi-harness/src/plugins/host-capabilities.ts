@@ -7,7 +7,8 @@
  * - 插件只通过原生 v2 `hostBindings` 声明复用宿主能力，不携带实现，也不因此
  *   获得任何权限；每次调用仍走宿主自己的设置/审批/审计。
  */
-import type { PluginHostBinding } from "./manifest";
+import type { PluginHostBinding, PluginManifest } from "./manifest";
+import { pluginWorkspaceAccess } from "./permissions";
 
 export type HostCapabilityCatalogEntry = {
   id: string;
@@ -54,6 +55,13 @@ export const HOST_CAPABILITY_CATALOG: readonly HostCapabilityCatalogEntry[] = [
     description: "复用宿主文生图/图生图能力（按配置开关与模型凭据门控）",
     settingsHint: "设置 → 模型 → 文生图",
   },
+  {
+    id: "workspace.use",
+    version: 1,
+    title: "工作区文件",
+    description: "复用宿主工作区 read/glob/grep 与 write/edit 工具（按 permissions.filesystem 授权）",
+    settingsHint: "插件 permissions.filesystem.workspaceRead / workspaceWrite",
+  },
 ];
 
 export function hostCapabilityKey(id: string, version: number): string {
@@ -78,10 +86,18 @@ export function isHostCapabilitySupported(
 }
 
 /** 绑定在 UI/诊断里的静态状态（不含当前线程/设置态；运行时再做可用性检查） */
-export type HostBindingStaticState = "available" | "unsupported";
+export type HostBindingStaticState = "available" | "needs-permission" | "unsupported";
 
-export function hostBindingStaticState(binding: PluginHostBinding): HostBindingStaticState {
-  return isHostCapabilitySupported(binding) ? "available" : "unsupported";
+export function hostBindingStaticState(
+  binding: PluginHostBinding,
+  manifest?: Pick<PluginManifest, "manifestKind" | "schemaVersion" | "permissions">,
+): HostBindingStaticState {
+  if (!isHostCapabilitySupported(binding)) return "unsupported";
+  if (binding.hostCapability.id === "workspace.use" && manifest) {
+    const access = pluginWorkspaceAccess(manifest);
+    if (!access.read && !access.write) return "needs-permission";
+  }
+  return "available";
 }
 
 /** hostBindings 里声明的技能名是否命中某次 use_skill 加载（用于触发工具表重建） */

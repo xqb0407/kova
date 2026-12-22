@@ -644,7 +644,7 @@ export type PiPluginHostBindingEntry = {
   requiredSkills: string[];
   allowedSurfaces: string[];
   sourcePath: string;
-  status: "available" | "unsupported";
+  status: "available" | "needs-permission" | "unsupported";
 };
 
 /** 原生 v2 权限声明 */

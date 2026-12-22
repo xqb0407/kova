@@ -38,7 +38,7 @@ import {
 } from "../plugins/plugins";
 import { expandPluginValue } from "../plugins/expand";
 import { applyPluginConfigEnv, initPluginConfig, pluginSecretName } from "../plugins/plugin-config";
-import { pluginHostAllowed } from "../plugins/permissions";
+import { pluginHostAllowed, pluginShellAllowed } from "../plugins/permissions";
 import type {
   PluginConfigField,
   PluginManifest,
@@ -959,6 +959,12 @@ function parseLayer(
         }
       }
       if (layer === "plugin" && plugin) {
+        if (def.transport === "stdio" && !pluginShellAllowed(plugin)) {
+          diagnostics.push(
+            `${path}: [${name}] 插件 permissions 未允许 shell（需要 permissions.shell=true），本地 stdio 服务器已停用`,
+          );
+          def.manifestDisabled = true;
+        }
         applyPluginSecretAllowlist(def, plugin);
         expandPluginDef(def, plugin, diagnostics);
       }
@@ -1000,6 +1006,12 @@ export function parseInlineMcpServers(
       warnings,
     );
     if (def) {
+      if (def.transport === "stdio" && !pluginShellAllowed(plugin)) {
+        diagnostics.push(
+          `${source}: [${name}] 插件 permissions 未允许 shell（需要 permissions.shell=true），本地 stdio 服务器已停用`,
+        );
+        def.manifestDisabled = true;
+      }
       if (def.transport === "http" && def.url && !pluginHostAllowed(plugin, def.url)) {
         diagnostics.push(
           `${source}: [${name}] HTTP 地址主机不在插件 permissions.network.hosts 白名单内，已停用该服务器`,

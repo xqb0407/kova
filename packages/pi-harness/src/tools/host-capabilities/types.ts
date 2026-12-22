@@ -24,13 +24,27 @@ export type HostCapabilityAdapter = {
   ): Promise<AgentToolResult<unknown>>;
 };
 
+export type WorkspaceToolMap = {
+  read: AgentTool;
+  write: AgentTool;
+  edit: AgentTool;
+  glob: AgentTool;
+  grep: AgentTool;
+};
+
+export type WorkspaceAccess = { read: boolean; write: boolean };
+
 export type HostCapabilityToolContext = {
   threadId: string;
   imagesReadable: boolean;
-  /** 当前会话工作区（联网/面板/生图等复用宿主工具时透传） */
+  /** 当前会话工作区（联网/面板/生图/工作区等复用宿主工具时透传） */
   cwd: string;
   /** 沙箱计划读取（联网/生图工具必须沿用会话自己的沙箱策略，不能绕过） */
   getSandbox?: () => Promise<SandboxPlan | null> | SandboxPlan | null;
+  /** 宿主工作区工具实例（由 buildTools 注入，避免复制/绕过检查点与沙箱逻辑） */
+  workspaceTools?: WorkspaceToolMap;
+  /** 当前插件 `permissions.filesystem` 的工作区读写授权 */
+  workspaceAccess?: WorkspaceAccess;
 };
 
 export type UnderlyingToolMap = Map<string, AgentTool>;
