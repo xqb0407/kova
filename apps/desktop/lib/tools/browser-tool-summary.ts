@@ -30,6 +30,7 @@ const BROWSER_TOOL_LABELS: Record<string, string> = {
   browser_check: "勾选控件",
   browser_drag: "拖拽",
   browser_evaluate: "执行脚本",
+  browser_inject_css: "注入样式",
   browser_wait_for: "等待页面",
   browser_state: "页面状态",
   browser_dialog: "处理对话框",
@@ -222,6 +223,20 @@ export function browserToolSummary(
       // 脚本参数是代码（常见形态 `() => { … }`），首行基本没有信息量、
       // 还会把一行日志撑成一段代码——行上只留「执行脚本」这个动作名。
       return {};
+    case "browser_inject_css": {
+      const id = strArg(args, "id");
+      const css = strArg(args, "css");
+      if (boolArg(args, "clear") === true) {
+        return { primary: id ? `清除 ${id}` : "清除全部", secondary: "撤销注入" };
+      }
+      return {
+        primary: id && id !== "default" ? id : previewText(css ?? "") ?? undefined,
+        secondary: joinMeta([
+          id && id !== "default" ? previewText(css ?? "") : null,
+          css ? `${css.length} 字符` : null,
+        ]),
+      };
+    }
     case "browser_wait_for": {
       const selector = strArg(args, "selector");
       const text = strArg(args, "text");

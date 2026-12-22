@@ -1260,8 +1260,11 @@ export const enSettings: typeof zhSettings = {
       "It is treated as an empty store for now, so saved passwords are unavailable; import again to overwrite and rebuild it — no manual file cleanup needed.",
     consent: "Agent site permissions",
     consentDesc:
-      "Console and network reads are allowed by default; running page scripts asks per site the first time.",
-    consentEmpty: "No per-site records yet — the browser panel asks the first time it runs a page script.",
+      "Page capabilities in the panel are allowed by default (running scripts, reading console and network). Tighten a site here to Block or Ask each time; style-only injection needs no permission.",
+    consentEmpty: "No per-site records yet — everything is allowed by default.",
+    consentAdd: "Add",
+    consentOriginPlaceholder: "https://example.com",
+    consentOriginLabel: "Site address",
     consentAllow: "Allow",
     consentDeny: "Block",
     consentAsk: "Ask each time",

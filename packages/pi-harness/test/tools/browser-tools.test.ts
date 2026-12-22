@@ -59,6 +59,7 @@ const NAMES = [
   "browser_check",
   "browser_drag",
   "browser_evaluate",
+  "browser_inject_css",
   "browser_wait_for",
   "browser_state",
   "browser_console",
@@ -98,6 +99,8 @@ describe("buildBrowserTools", () => {
     ]);
     expect(schemaOf(byName.get("browser_check")!).required).toContain("ref");
     expect(schemaOf(byName.get("browser_evaluate")!).required).toContain("expression");
+    // inject_css 的 css/clear 二选一（主进程侧校验），schema 里都不必填
+    expect(schemaOf(byName.get("browser_inject_css")!).required ?? []).toEqual([]);
     expect(schemaOf(byName.get("browser_dialog")!).required).toContain("accept");
     for (const n of [
       "browser_snapshot",

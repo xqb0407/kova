@@ -1246,8 +1246,12 @@ export const zhSettings = {
     loginsStoreCorruptedDesc:
       "当前按空库处理（已存密码暂时不可用）；重新导入一次即可覆盖重建，不需要手动删文件。",
     consent: "AI 站点授权",
-    consentDesc: "控制台与网络读取默认放行；在页面里执行脚本首次会按站点询问。",
-    consentEmpty: "还没有按站点的记录：首次执行页面脚本时会在浏览器面板里询问。",
+    consentDesc:
+      "面板里的页面能力默认放行（执行脚本、读控制台与网络）。需要收紧时在这里按站点改为「禁止」或「每次询问」；只改样式的注入不需要授权。",
+    consentEmpty: "还没有按站点的记录：全部默认放行。",
+    consentAdd: "添加",
+    consentOriginPlaceholder: "https://example.com",
+    consentOriginLabel: "站点地址",
     consentAllow: "允许",
     consentDeny: "禁止",
     consentAsk: "每次询问",

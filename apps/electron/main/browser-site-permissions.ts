@@ -2,10 +2,11 @@
  * 内置浏览器站点权限同意记录（对齐 X embeddedBrowserSitePermissions +
  * store 的最小版）：
  * - permission check handler 是同步的，记录必须常驻内存；写路径异步落盘；
- * - 设置页「清除浏览器数据」与决策链路读写同一份记录，口径一致；
+ * - 设置页「清除浏览器数据」只清网页权限记录；`agent.*` 的站点授权保留（它的默认
+ *   值已是放行，删掉 deny 等于静默解禁，见 browser-permissions 的 clearBrowserPermissions）；
  * - 独立 JSON（<appData>/browser-site-permissions.json）原子写（tmp + rename），
  *   不进全局 settings，避免与主题等跨窗口广播耦合；结构损坏按空记录重启
- *   （fail-open 到「每次询问」，不会错误放行）。
+ *   （网页权限落到「每次询问」，agent 能力落到各自默认值，见 browser-debug-policy）。
  * - **初始化竞态**：load 是异步的，窗口内的写入（E2E 先 write 再驱动工具就会踩）
  *   不进内存直接丢给磁盘，而是先进 pending 队列；load 完成后把结果铺底、再按顺序
  *   回放队列，随后统一落盘。因此"先写、后 load 出旧记录"不会覆盖新决策。
@@ -13,7 +14,9 @@
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
-export type BrowserSitePermissionState = "allow" | "deny";
+/** 站点记录值：allow / deny 是明确决策；ask 只由 agent 能力授权（`agent.*`）写入，
+ *  表示"这个站点的这个能力每次都问"（网页权限没有这个态，落 ask 等价于没记录）。 */
+export type BrowserSitePermissionState = "allow" | "deny" | "ask";
 export type BrowserSitePermissionRecord = {
   [origin: string]: { [permission: string]: BrowserSitePermissionState };
 };
@@ -41,7 +44,7 @@ export function createBrowserSitePermissionStore(filePath: string): BrowserSiteP
       if (!permissions || typeof permissions !== "object" || Array.isArray(permissions)) continue;
       const normalized: Record<string, BrowserSitePermissionState> = {};
       for (const [permission, state] of Object.entries(permissions as Record<string, unknown>)) {
-        if (state === "allow" || state === "deny") normalized[permission] = state;
+        if (state === "allow" || state === "deny" || state === "ask") normalized[permission] = state;
       }
       if (Object.keys(normalized).length > 0) record[origin] = normalized;
     }
@@ -82,7 +85,7 @@ type SitePermissionMutation =
   | { type: "remove-origin"; origin: string }
   | { type: "clear" };
 
-/** null = 初始化尚未完成。此窗口内的读一律按"无记录"（即每次询问，不放行）。 */
+/** null = 初始化尚未完成。此窗口内的读一律按"无记录"（网页权限即每次询问）。 */
 let memory: BrowserSitePermissionRecord | null = null;
 let store: BrowserSitePermissionStore | null = null;
 let logger: { warn(msg: string, ...args: unknown[]): void } | null = null;
@@ -163,7 +166,8 @@ export function getBrowserSitePermission(
   permission: string,
 ): BrowserSitePermissionState | undefined {
   // Electron 的 permission check handler 是同步的：这里不能 await。初始化窗口内
-  // memory 为 null，读到的就是"无记录"→ 每次询问（fail-open 到询问，不会误放行）。
+  // memory 为 null，读到的就是"无记录"→ 由调用方按各自默认值处理（网页权限询问，
+  // agent 能力按 browser-debug-policy 的默认值）。
   return memory?.[origin]?.[permission];
 }
 
@@ -214,7 +218,7 @@ async function persist(): Promise<void> {
   try {
     await store.persist(memory);
   } catch (err) {
-    // 内存记录已生效；落盘失败只降级为重启后回到「每次询问」，不阻塞决策。
+    // 内存记录已生效；落盘失败只降级为重启后回到默认值，不阻塞决策。
     logger?.warn("[browser-permission] site permission store persist failed:", err);
   }
 }

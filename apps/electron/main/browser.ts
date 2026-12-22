@@ -63,6 +63,7 @@ import {
   type SnapshotFrame,
 } from "./browser-snapshot-diff";
 import { parseBrowserUrl, isAllowedBrowserUrl } from "./browser-urls";
+import { AGENT_CSS_MAX_SHEETS, agentCssRejection } from "./browser-css";
 import { beginBrowserAutomation } from "./browser-automation";
 import { resolveGuestOwner } from "./browser-owner";
 import {
@@ -74,7 +75,6 @@ import {
 import {
   agentDebugDeniedMessage,
   agentDebugGrantKey,
-  agentDebugNoOriginMessage,
   agentDebugOrigin,
   AGENT_DEBUG_PERMISSION,
   isAgentDebugPermission,
@@ -169,10 +169,11 @@ export async function browserClearData(): Promise<null> {
   const s = session.fromPartition(PANEL_PARTITION);
   await s.clearStorageData();
   await s.clearCache();
-  // 站点权限记录与会话数据同生命周期：清数据即回到「每次询问」，避免
-  // 已清空的站点仍凭旧记录继续拿到摄像头/定位。
+  // 网页权限记录与会话数据同生命周期：清数据即回到「每次询问」，避免已清空的
+  // 站点仍凭旧记录继续拿到摄像头/定位。agent 能力的站点授权（agent.*）要保留：
+  // 它的默认值已是放行，删掉用户显式写的 deny 等于静默解禁。
   await clearBrowserPermissions();
-  // agent 能力的会话内临时授权一并作废（记录已删，内存里的也要清）
+  // agent 能力的会话内临时授权一并作废（它只是本次运行期的放行，不是用户决策）
   agentDebugSessionGrants.clear();
   for (const { wc } of pages.values()) {
     try {
@@ -637,6 +638,117 @@ function injectPanelScrollbars(wc: WebContents): void {
     });
 }
 
+/** agent 注入的页面样式（browser_inject_css）。
+ *
+ *  单独开一条通道而不是复用 browser_evaluate：样式只改外观、读不到页面数据，
+ *  所以不该背上 `agent.evaluate` 的按站授权（那会把"调个样式"变成一次打断）。
+ *  用 insertCSS(cssOrigin:"user") 压过页面自身样式；导航会清掉注入，由
+ *  did-finish-load 重放（与上面面板滚动条同一套机制）。
+ *  能注入什么由 browser-css.ts 判定（禁 @import、url() 只认 data:/#片段）。
+ */
+type AgentCssSheet = { id: string; css: string; key?: string };
+/** 样式表 id 的上限与允许字符：它会进工具结果，也是本页样式表的键 */
+const AGENT_CSS_MAX_ID_CHARS = 64;
+const AGENT_CSS_ID_RE = /^[A-Za-z0-9._-]+$/;
+const agentCssSheets = new WeakMap<WebContents, Map<string, AgentCssSheet>>();
+
+function agentCssMap(wc: WebContents): Map<string, AgentCssSheet> {
+  let map = agentCssSheets.get(wc);
+  if (!map) {
+    map = new Map();
+    agentCssSheets.set(wc, map);
+  }
+  return map;
+}
+
+function dropAgentCssSheet(wc: WebContents, sheet: AgentCssSheet): void {
+  if (!sheet.key || wc.isDestroyed()) return;
+  wc.removeInsertedCSS(sheet.key).catch(() => {
+    /* 文档已经换掉：没什么可撤的 */
+  });
+}
+
+/** 导航后重放（insertCSS 随文档走）：按注入顺序重放，key 一并更新。
+ *  重放是异步的，期间用户可能已经 clear 掉这张表——回调里必须再确认它仍在
+ *  当前页的表里，否则会拿到一个"已从记录中删除但样式确实生效"的孤儿表。 */
+function reapplyAgentCss(wc: WebContents): void {
+  const map = agentCssSheets.get(wc);
+  if (!map || map.size === 0 || wc.isDestroyed()) return;
+  for (const sheet of map.values()) {
+    sheet.key = undefined;
+    wc.insertCSS(sheet.css, { cssOrigin: "user" })
+      .then((key) => {
+        const current = agentCssSheets.get(wc);
+        if (wc.isDestroyed() || current?.get(sheet.id) !== sheet) {
+          // 页面已销毁，或这张表在重放期间被 clear/覆盖：撤销刚注入的样式
+          wc.removeInsertedCSS(key).catch(() => {});
+          return;
+        }
+        sheet.key = key;
+      })
+      .catch(() => {
+        /* 注入失败不拦浏览 */
+      });
+  }
+}
+
+/** browser_inject_css 的实现：只接受 CSS 文本，永不执行脚本 */
+async function injectAgentCss(wc: WebContents, params: any): Promise<{ output: string }> {
+  const map = agentCssMap(wc);
+  const rawId = typeof params?.id === "string" ? params.id.trim() : "";
+  // id 会进工具结果、也是本页样式表的键：限长 + 限字符，避免模型用超长串撑大结果
+  if (rawId.length > AGENT_CSS_MAX_ID_CHARS || (rawId && !AGENT_CSS_ID_RE.test(rawId))) {
+    throw new Error(
+      `browser_inject_css: invalid id (max ${AGENT_CSS_MAX_ID_CHARS} chars, ` +
+        "letters/digits/._- only). Use a short name like \"dark\" or omit it.",
+    );
+  }
+  if (params?.clear === true) {
+    if (rawId) {
+      const sheet = map.get(rawId);
+      if (sheet) {
+        dropAgentCssSheet(wc, sheet);
+        map.delete(rawId);
+      }
+      return { output: `Cleared injected CSS "${rawId}" (${map.size} sheet(s) left in this tab).` };
+    }
+    for (const sheet of map.values()) dropAgentCssSheet(wc, sheet);
+    map.clear();
+    return { output: "Cleared all injected CSS in this tab." };
+  }
+  const css = typeof params?.css === "string" ? params.css : "";
+  if (!css.trim()) throw new Error("missing param: css");
+  const rejection = agentCssRejection(css);
+  if (rejection) throw new Error(`browser_inject_css rejected: ${rejection}`);
+  // 同一 id 覆盖（重注入先撤旧 key，避免多层叠加）；id 缺省就是 "default"
+  const id = rawId || "default";
+  const existing = map.get(id);
+  if (!existing && map.size >= AGENT_CSS_MAX_SHEETS) {
+    throw new Error(
+      `too many injected stylesheets (${map.size}) in this tab; clear one first with ` +
+        `browser_inject_css { clear: true, id: "…" }`,
+    );
+  }
+  if (existing) dropAgentCssSheet(wc, existing);
+  let key = "";
+  try {
+    key = await wc.insertCSS(css, { cssOrigin: "user" });
+  } catch (err) {
+    throw new Error(
+      `browser_inject_css failed: ${String((err as Error)?.message ?? err)} — ` +
+        "the page may be navigating; retry after it settles",
+    );
+  }
+  map.set(id, { id, css, key });
+  const url = safePageUrl(wc);
+  return {
+    output:
+      `Injected CSS as "${id}" (${css.length} chars, user origin) into ${url || "the current page"}. ` +
+      "It stays applied across navigations in this tab until you clear it or close the tab. " +
+      "Use browser_shot to check how it looks; do not spend a browser_evaluate call on styling.",
+  };
+}
+
 /** Electron 在未打包构建里会给每个渲染进程打印安全提示；guest 是三方页面，
  *  CSP 由站点自行决定、应用既无法也不该改，这类提示对页面调试纯属噪声。
  *  只折叠 CSP 这一条（与 frontend-logging.ts 的「窄匹配宿主噪声」同款），
@@ -679,6 +791,8 @@ function wireConsole(wc: WebContents): void {
   // 细滚动条：导航后重注入（insertCSS 随文档走），当前文档则立即注入一次
   wc.on("did-finish-load", () => {
     injectPanelScrollbars(wc);
+    // agent 注入的样式同口径：导航换掉文档后重放，否则模型改过的外观会无声消失
+    reapplyAgentCss(wc);
     // 渲染后端留痕：Windows 上 WebGPU（Dawn/D3D12）的 pipeline 编译会把共享
     // GPU 进程按住几秒，表现为整窗冻结后自愈；同一页面切 WebGL2 就正常。
     // 只记能力与 DPR，不碰页面内容。
@@ -2411,6 +2525,9 @@ async function runTool(
         // dataURL 就是主进程的一次无谓大拷贝与内存峰值。
         return { output: formatEvaluatedValue(value) };
       }
+      case "browser_inject_css":
+        // 样式通道：只收 CSS、不执行脚本，所以不受 agent.* 站点授权约束
+        return await injectAgentCss(activeGuest, p ?? {});
       case "browser_wait_for": {
         const selector = typeof p?.selector === "string" ? p.selector : "";
         const text = typeof p?.text === "string" ? p.text : "";
@@ -2653,7 +2770,7 @@ export async function runTool(name: string, params: any, owner = "", guard?: Can
     );
   }
   if (!page) throw new Error(PANEL_NOT_OPEN);
-  // 站点级授权（P4）：console/network 只读默认放行，evaluate 首次要问一次
+  // 站点级授权（P4）：默认全部放行，用户在设置页按站点可改判为「禁止 / 每次询问」
   if (name === "browser_evaluate") await ensureAgentDebugConsent(page, "evaluate");
   else if (name === "browser_console") await ensureAgentDebugConsent(page, "console");
   else if (name === "browser_network") await ensureAgentDebugConsent(page, "network");
@@ -2798,13 +2915,13 @@ async function waitForTabs(
 }
 
 /**
- * agent 浏览器能力的站点级授权（P4）：console/network 只读默认放行，evaluate
- * 首次在某 origin 使用要问一次（复用网页权限气泡，20s 未答按拒绝）。
+ * agent 浏览器能力的站点级授权（P4）：三类能力**默认放行**，只有用户在设置页
+ * 显式改成 ask 的站点才会在这里弹一次气泡（复用网页权限气泡，20s 未答按拒绝）。
  *
  * 这里**不认自动化标记**：`beginBrowserAutomation()` 是每个普通动作都会打的
  * 运行时标记（结束后还留 3 秒），拿它当"免询问"等于同一轮相邻调用或并发动作
- * 都能把 evaluate 放行，并把临时授权写进整个应用会话。E2E 需要免询问时走
- * `browser_debug_consent_set` 显式写入站点记录（它本来就是"用户点了始终允许"）。
+ * 都能把显式 ask 的站点放行，并把临时授权写进整个应用会话。E2E 需要固定结果时走
+ * `browser_debug_consent_set` 显式写入站点记录。
  */
 const agentDebugSessionGrants = new Set<string>();
 
@@ -2820,8 +2937,8 @@ async function ensureAgentDebugConsent(page: Page, capability: AgentDebugCapabil
   });
   if (decision === "allow") return;
   if (decision === "deny") throw new Error(agentDebugDeniedMessage(origin, capability));
-  // ask：拿不到 origin（还没导航/空白页/非 http 或 file 文档）——与"用户拒绝"分开说
-  if (!origin) throw new Error(agentDebugNoOriginMessage(capability));
+  // 走到这里只可能是"用户显式要求每次询问"（ask 记录）——记录按 origin 存，
+  // 能读到 ask 就一定拿得到 origin，所以不再有"无站点"这条分支。
   const action = await requestBrowserPermissionPrompt({
     origin,
     permission: AGENT_DEBUG_PERMISSION[capability],
@@ -2862,12 +2979,12 @@ function safePageUrl(wc: WebContents): string {
  *  `sessionGrants` 是本次会话内的临时允许（allow-session，只在内存里），
  *  必须单独给 UI 看——否则用户改了持久记录却发现"还是放行"，无从判断原因。 */
 async function listAgentDebugConsents(): Promise<{
-  grants: { origin: string; capability: string; state: "allow" | "deny" }[];
+  grants: { origin: string; capability: string; state: "allow" | "deny" | "ask" }[];
   sessionGrants: { origin: string; capability: string }[];
 }> {
   // 读之前等初始化完成：否则刚启动就读，会拿到空记录（真的记录还在磁盘上）
   await ensureSitePermissionsReady();
-  const grants: { origin: string; capability: string; state: "allow" | "deny" }[] = [];
+  const grants: { origin: string; capability: string; state: "allow" | "deny" | "ask" }[] = [];
   for (const [origin, permissions] of Object.entries(getBrowserSitePermissionSnapshot())) {
     for (const [permission, state] of Object.entries(permissions)) {
       if (isAgentDebugPermission(permission)) grants.push({ origin, capability: permission, state });
@@ -2891,8 +3008,9 @@ export function listAgentDebugSessionGrants(): { origin: string; capability: str
   return rows;
 }
 
-/** 站点授权改判（UI）：decision=clear 时删除该记录，回到默认（evaluate 再问一次）。
- *  deny/ask 都要连内存里的会话授权一起撤掉：只删持久记录的话，本会话里先前的
+/** 站点授权改判（UI）：allow / deny / ask 三种都落盘（ask = 每次询问）；
+ *  其它值（含旧的 clear）删除该记录，回到默认放行。
+ *  三种改判都要连内存里的会话授权一起撤掉：只删持久记录的话，本会话里先前的
  *  allow-session 仍然放行，用户改了设置却被继续放行。 */
 async function setAgentDebugConsent(args: {
   origin?: unknown;
@@ -2913,7 +3031,7 @@ async function setAgentDebugConsent(args: {
     throw new Error("browser_debug_consent_set: origin and capability are required");
   }
   const decision = args?.decision;
-  if (decision === "allow" || decision === "deny") {
+  if (decision === "allow" || decision === "deny" || decision === "ask") {
     await writeBrowserSitePermission(origin, permission, decision);
   } else {
     await removeBrowserSitePermission(origin, permission);

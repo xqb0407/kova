@@ -40,6 +40,7 @@ const LABELS: Record<string, string> = {
   browser_check: "Browser Check",
   browser_drag: "Browser Drag",
   browser_evaluate: "Browser Evaluate",
+  browser_inject_css: "Browser Inject CSS",
   browser_wait_for: "Browser Wait For",
   browser_state: "Browser State",
   browser_console: "Browser Console",
@@ -483,6 +484,41 @@ export function buildBrowserTools(threadId: string): AgentTool[] {
         expression: str({
           description: "JavaScript expression; promises are awaited, result must be JSON-serializable",
         }),
+      }),
+    ),
+    browserTool(
+      "browser_inject_css",
+      threadId,
+      "Apply CSS to the page you are driving (styling only: no JavaScript runs, and it is " +
+        "not the same as browser_evaluate — this one needs no site authorization). Use it to " +
+        "restyle a page the user asked you to change: dark mode, bigger text, hide ads or " +
+        "chrome, widen a container. The sheet is injected with user origin so it beats the " +
+        "page's own rules, and it survives navigation in this tab until you clear it. Reusing " +
+        "the same id replaces that sheet instead of stacking another one. " +
+        "Accepted CSS is deliberately narrow: `@import`, backslash escapes, image-set(), and any " +
+        "url() other than data: urls / #fragment references are rejected, so injected styles " +
+        "cannot make the page fetch or exfiltrate anything. " +
+        "Never use it to mask, move or fake real controls so the user clicks something else — " +
+        "that is deception, not styling. Check the result with browser_shot.",
+      obj({
+        css: opt(
+          str({
+            description:
+              "CSS text to inject (e.g. `body{background:#111;color:#eee}`). Omit only with clear:true",
+          }),
+        ),
+        id: opt(
+          str({
+            description:
+              "Name of this sheet (default \"default\"). Reusing an id replaces that sheet; " +
+              "with clear:true an id clears just that one, omitting it clears all",
+          }),
+        ),
+        clear: opt(
+          bool({
+            description: "Remove injected CSS instead of adding it (default false)",
+          }),
+        ),
       }),
     ),
     browserTool(

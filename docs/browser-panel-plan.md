@@ -148,7 +148,7 @@ standalone / ACP / CLI 形态没有浏览器后端。
 
 - 新增 `apps/electron/main/browser-cookie-store.ts`（纯逻辑：v10/v11 解密、只读拷贝读库、时间戳/samesite 换算、浏览器目录探测、钥匙串取密钥）与 `browser-import.ts`（写入 Electron 分区并回报摘要）。
 - 命令 `browser_import_cookies { browser?, profile?, domains?, dryRun? }`：**只做 UI 命令，不给 agent 工具**——agent 不该能自己把真实身份搬进它可驱动的浏览器。返回值只有"每个配置档导入/跳过多少条、涉及哪些域名"，**永不含 cookie 值**；`dryRun` 只统计不写入。
-- v20（app-bound）与解不开的记录跳过并计数；钥匙串被拒/缺失时整体跳过并说明。macOS/Linux 支持；Windows 的 DPAPI 明确报"暂不支持"。
+- v20（app-bound）与解不开的记录跳过并计数；钥匙串被拒/缺失时整体跳过并说明。macOS/Linux 用钥匙串密码派生 AES-128-CBC；Windows 用 `Local State` 的 `os_crypt.encrypted_key` 经 DPAPI（PowerShell + `ProtectedData.Unprotect`）解出 32 字节 master key 走 AES-256-GCM。cookie 库同时兼容 `<Profile>/Network/Cookies`（Chrome 96+）与旧的 `<Profile>/Cookies`。
 - 单测 `apps/electron/test/browser-import.test.ts`：v10/v11 往返、错密钥抛错、v20 拒绝、时间戳与 samesite 换算、按 Chromium 表结构读库（含只读拷贝路径），8 pass。
 - 未做：设置页的勾选 UI（命令层已就绪，UI 另做）；3b 密码导入（fill-only）与 P4 未开始。
 
@@ -162,11 +162,13 @@ standalone / ACP / CLI 形态没有浏览器后端。
 
 **实现进度（P4：只做 per-host 授权，远程后端按用户决策不做）**
 
-- 新增 `apps/electron/main/browser-debug-policy.ts`（纯决策表）：`console` / `network` 只读能力**默认放行**；`evaluate`（能在页面里执行任意脚本）**首次在某 origin 使用要问一次**。记录复用 `browser-site-permissions.json`，键名 `agent.evaluate` / `agent.console` / `agent.network` 与网页权限同库不同维度（清站点数据一并撤销）。
-- 询问复用现有网页权限气泡（`browser:permission-request` / `browser_permission_resolve`，20s 未答按拒绝）：允许一次 → 会话内有效；始终允许 → 落盘 allow；不允许 → 落盘 deny；关闭/超时 → 本次拒绝且不记忆。**不认自动化标记**：`ensureAgentDebugConsent` 里 `isBrowserAutomationActive()` 的自动放行已删除（那个标记每个普通动作都会打、结束后还留 3 秒，拿它免询问等于相邻/并发动作都能放行 evaluate 并写进整个应用会话），任何 agent 动作都走站点询问；E2E 需要免询问时用 `browser_debug_consent_set` 预写站点记录（等价于用户点了"始终允许"）。
-- 拒绝文案点名站点 + "不要用别的工具绕过" + "请用户在面板里放开后重试"；`browser_clear_data` 同时清空内存里的会话授权。
+- 新增 `apps/electron/main/browser-debug-policy.ts`（纯决策表）：`evaluate` / `console` / `network` **默认全部放行**（对齐主流浏览器 agent：按站点授予访问权、之后不再逐次打断）。记录复用 `browser-site-permissions.json`，键名 `agent.evaluate` / `agent.console` / `agent.network` 与网页权限同库不同维度（清站点数据一并撤销）。
+- 收紧靠显式记录：设置页「AI 站点授权」按 origin + 能力改为 `deny`（该站禁用）或 `ask`（每次在面板里问一次），三种值都落盘；删除记录才回到默认放行。决策优先级 `deny` > `allow` > `ask` > 会话临时授权 > 默认放行——用户显式选「每次询问」时，会话内的临时放行不该把它盖掉。
+- `ask` 时询问复用现有网页权限气泡（`browser:permission-request` / `browser_permission_resolve`，20s 未答按拒绝）：允许一次 → 会话内有效；始终允许 → 落盘 allow；不允许 → 落盘 deny。**不认自动化标记**：`ensureAgentDebugConsent` 里 `isBrowserAutomationActive()` 的自动放行已删除（那个标记每个普通动作都会打、结束后还留 3 秒，拿它免询问等于相邻/并发动作都能放行 evaluate 并写进整个应用会话）；E2E 需要固定结果时用 `browser_debug_consent_set` 预写站点记录。
+- 拒绝文案点名站点 + "不要用别的工具绕过" + "请用户到设置页放开后重试"；`browser_clear_data` 同时清空内存里的会话授权。
 - 命令 `browser_debug_consent_list` / `browser_debug_consent_set { origin, capability, decision }` 供设置页读写；气泡文案表补了三个 `agent.*` 标签。
-- 单测 `apps/electron/test/browser-debug-policy.test.ts`：默认口径、显式 allow/deny 优先级、会话授权语义、origin 归一化、拒绝文案、授权键隔离，9 pass。
+- **样式通道不再走这道门**：`browser_inject_css { css, id?, clear? }` 只接受 CSS 文本（不执行脚本、读不到页面数据），默认放行；校验在 `apps/electron/main/browser-css.ts`（禁 `@import`，`url()` 只认 `data:` 与 `#片段`）。注入用 `insertCSS(cssOrigin:"user")`，导航后由 `did-finish-load` 重放，同一 `id` 覆盖、`clear` 撤销。
+- 单测 `apps/electron/test/browser-debug-policy.test.ts`（默认口径、deny/ask 优先级、会话授权语义、origin 归一化、拒绝文案、授权键隔离）与 `browser-css.test.ts`（注入校验）。
 - 未做（已与用户确认不做）：`remote-cdp` 后端抽象——它要新增"连本机 Chrome / standalone 也能用浏览器"的配置面，属于独立工程。
 
 
@@ -219,6 +221,7 @@ standalone / ACP / CLI 形态没有浏览器后端。
 
 - 数据源：`~/Library/Application Support/{Google/Chrome,Microsoft Edge,BraveSoftware/...}/{Default,Profile *}/Cookies`，只读拷贝打开（Chrome 运行时锁库）；
 - 解密：keychain `Chrome Safe Storage` → `PBKDF2-SHA1(password, "saltysalt", 1003, 16)` → AES-128-CBC（v10 前缀，iv = 16 空格）；
+- Windows 解密：`Local State` 的 `os_crypt.encrypted_key`（base64 去 `DPAPI` 前缀）经 DPAPI（PowerShell + `ProtectedData.Unprotect`）得到 32 字节 master key → AES-256-GCM（`v10` + 12B nonce + 密文 + 16B tag），cookie 与密码同一把 key；
 - 写入：`session.fromPartition(BROWSER_PARTITION).cookies.set(...)`，`expirationDate` 由 `expires_utc / 1e6 - 11644473600` 换算，SameSite 做映射；
 - 安全：导入前明示"全站身份将进入 agent 可驱动的浏览器"；支持按域名勾选；导入记录落盘可查并与 `browser_clear_data` 联动一键撤销；
 - 落点：新增 `apps/electron/main/browser-import.ts` + 命令 `browser_import_cookies`（主进程执行，渲染端只发指令）；

@@ -59,16 +59,18 @@ openPanelTabFor / focusPanelTabFor ──► tab 记录（id/url/title，持久�
 ## 五、权限边界（从外到内）
 
 1. **总开关**：`browser-config.ts` 的 `enabled` 关掉 → 整组工具不注入；`pixelShot` 关 → `browser_shot` 不注入。execute 内还有一道实时门控。
-2. **分区隔离**：面板用 `persist:browser-panel`，与用户真实浏览器完全隔离；`browser_clear_data` 清空存储、缓存、站点权限与内存授权。
+2. **分区隔离**：面板用 `persist:browser-panel`，与用户真实浏览器完全隔离；`browser_clear_data` 清空存储、缓存与网页权限记录，**保留 `agent.*` 站点授权**（默认已是放行，删掉用户显式写的 deny 等于静默解禁），内存里的会话级临时授权随之作废。
 3. **网页权限**（页面要摄像头/定位等）：`browser-permission-policy.ts` 默认拒绝，敏感权限走气泡（`browser:permission-request` → 用户四态 → `browser_permission_resolve`，20s 未答按拒绝），自动化期间直接拒绝。
 4. **agent 能力授权**（P4，站点维度）：记录在 `browser-site-permissions.json`，键名 `agent.evaluate` / `agent.console` / `agent.network`。
-   - `console` / `network` 只读，**默认放行**；
-   - `evaluate` 能在页面里执行任意脚本，**首次在某 origin 使用问一次**；允许一次=会话内有效，始终允许=落盘，拒绝=落盘，关闭/超时=本次拒绝；
-   - 本地 `file://` 页没有 http origin，按 `file://` 作为一个站点键参与同一套授权（否则本地 html 预览页永远用不了 evaluate）；
-   - 页面还没导航/是空白页时拿不到可授权站点，报错会明确要求先 `browser_navigate`，**不冒充"用户拒绝"**（两回事，文案分开）；
-   - **不认任何自动化标记**：`ensureAgentDebugConsent` 早先的 `isBrowserAutomationActive()` 自动放行已删除——那个标记每个普通动作都会打、结束后还留 3 秒，拿它当"免询问"等于相邻调用或并发动作都能放行 evaluate 并写进整个应用会话。所以任何 agent 动作（含 e2e 驱动）都走站点询问；E2E 需要免询问时用 `browser_debug_consent_set` 预写站点记录（与"用户点了始终允许"同一条路径）；
-   - 改判入口：`browser_debug_consent_list` / `browser_debug_consent_set`，设置页「智能体 → 浏览器 → AI 站点授权」已接（按 origin + 能力逐条 允许 / 禁止 / 每次询问）。
-   - **有意的例外**：`browser_fill_login` 自己用 CDP `Runtime.evaluate` 往页面里注入填表脚本（原生 setter + input/change 派发），**不经过上面 `agent.evaluate` 的按站授权**——否则填一次密码要先让用户给站点开"执行任意脚本"，等于为了小口子开大口子。约束是：只用**当前页 origin 精确匹配**的已存凭据（origin 只认 `page.wc.getURL()`，没有任何入参能替换目标站点），且**密码永不回传给模型**（返回值只有填了哪个账号 + 下一步）。残余风险：填表脚本跑过之后，若该站点授权过 `agent.evaluate`，模型能用 `browser_evaluate` 把密码框的值读回来——这是软约束（提示词 + 工具描述里禁止），**不是安全边界**。
+   - **默认全部放行**（对齐主流浏览器 agent：按站点授予访问权、之后不再逐次打断）。用户让 agent 驱动面板本身，就是对"在我看得见的这个页面上干活"的授权；
+   - 收紧靠显式记录：设置页「智能体 → 浏览器 → AI 站点授权」按 origin + 能力改为 `deny`（该站禁用）或 `ask`（每次在面板里问一次）。三种值都落盘；删除记录才回到默认放行；
+   - 决策优先级：`deny` > `allow` > `ask` > 会话临时授权（`allow-session`）> 默认放行——用户显式选了「每次询问」时，会话内的临时放行不该把它盖掉；
+   - 本地 `file://` 页没有 http origin，按 `file://` 作为一个站点键参与同一套授权（否则本地 html 预览页无处改判）；
+   - 页面还没导航/是空白页时拿不到站点，报错会明确要求先 `browser_navigate`，**不冒充"用户拒绝"**（两回事，文案分开）；
+   - **不认任何自动化标记**：`ensureAgentDebugConsent` 早先的 `isBrowserAutomationActive()` 自动放行已删除——那个标记每个普通动作都会打、结束后还留 3 秒，拿它当"免询问"等于相邻调用或并发动作都能放行 evaluate 并写进整个应用会话。E2E 需要固定结果时用 `browser_debug_consent_set` 预写站点记录；
+   - 改判入口：`browser_debug_consent_list` / `browser_debug_consent_set`，设置页已接（按 origin + 能力逐条 允许 / 禁止 / 每次询问，并有新增改判的表单——默认放行后没有记录就没有行可改）。
+   - **样式通道不走这道门**：`browser_inject_css` 只接受 CSS 文本、不执行脚本、读不到页面数据，所以默认放行；能注入什么由 `browser-css.ts` 判定——按「解析等价」而非字面量：禁 `@import`、禁反斜杠转义（`\75 rl(` 解析后就是 `url(`）、禁 `image-set()`（裸字符串参数本身就是 URL）、`url()` 只认 `data:` 与 `#片段`，从而堵掉「属性选择器 + 远程资源」的逐字符外带。注入用 `insertCSS(cssOrigin:"user")` 压过页面样式，导航后由 `did-finish-load` 重放；`id` 限 64 字符与安全字符集。
+   - **有意的例外**：`browser_fill_login` 自己用 CDP `Runtime.evaluate` 往页面里注入填表脚本（原生 setter + input/change 派发），**不经过上面 `agent.evaluate` 的按站授权**——否则填一次密码要先让用户给站点开"执行任意脚本"，等于为了小口子开大口子。约束是：只用**当前页 origin 精确匹配**的已存凭据（origin 只认 `page.wc.getURL()`，没有任何入参能替换目标站点），且**密码永不回传给模型**（返回值只有填了哪个账号 + 下一步）。残余风险：填表脚本跑过之后，模型能用 `browser_evaluate` 把密码框的值读回来——这是软约束（提示词 + 工具描述里禁止），**不是安全边界**。
 5. **登录凭据**（P3）：
    - cookie 导入与密码导入都**只挂 UI 命令，不给 agent 工具**；返回值只有计数与域名，永不含值；
    - 密码用 `safeStorage` 逐条加密落 `browser-logins.json`（0600），钥匙串不可用时**拒绝导入**；
@@ -79,8 +81,9 @@ openPanelTabFor / focusPanelTabFor ──► tab 记录（id/url/title，持久�
 
 - **iframe**：快照已逐帧合并（ref 前缀 `f<n>:` = frameTreeNodeId，n 跨快照稳定）；`browser_type` / `browser_select` / `browser_check` / 带 ref 的点击/滚动/截图按前缀路由到对应 frame。同源 iframe 的可信点击靠逐层 `window.frameElement` 叠偏移；**跨域 iframe 拿不到坐标**，`browser_click` 退到页面内合成点击（无 user activation），hover/drag 明确报错并建议显式 x/y。单次快照最多读 12 个 iframe，超出的在头部标注数量；
 - **增量快照**：已做（ref 稳定哈希 + `browser-snapshot-diff.ts`）；`browser_snapshot { full: true }` 回全量，首次/导航后自动回全量；
+- **样式注入范围**：`browser_inject_css` 走 `wc.insertCSS`，只作用于主框架文档——跨域 iframe 内部的样式改不到（iframe 有自己的文档）。手动导航/刷新由 `did-finish-load` 重放；标签被保活驱逐（guest 销毁）后注入记录一起消失，复活后需要重新注入。
 - **面板未挂载即无浏览器**：`<webview>` 只能活在渲染端，面板组件被卸载（如切到非聊天视图）时后台会话也打不了浏览器，工具会等到 `PANEL_WAIT_MS`（5s）后报错；
-- **Windows 密码导入**：DPAPI 解不了，明确报"暂不支持"；
+- **Windows 导入**（已支持）：cookie 与密码都是 `v10` + AES-256-GCM，密钥是 `Local State` 里 `os_crypt.encrypted_key`（base64 去 `DPAPI` 前缀）经当前用户 DPAPI 解出的 32 字节 master key；DPAPI 通过 PowerShell 调 `ProtectedData.Unprotect`（不引原生模块）。同一次导入里每个浏览器只取一次密钥。`Local State` 不可读/DPAPI 失败时页面与密码一起跳过并给出原因（要求与浏览器同一 Windows 用户）。cookie 库位置同时兼容 `<Profile>/Network/Cookies`（Chrome 96+）与旧的 `<Profile>/Cookies`；
 - **非桌面形态**（standalone / ACP）没有浏览器后端；
 - 设置页「智能体 → 浏览器」分区已接入上面全部命令（能力开关、导入 Chrome 登录状态、已存密码清单与清空、数据清理、AI 站点授权逐站点改判），原先"只有命令层"的记录已过期；
 - 标签管理只做了最小面（关闭当前 / 关闭其他）：拖动排序、固定/分组、重命名、复制标签、标签缩略图、下载列表、书签、最近访问均未做（理由见 `browser-panel-plan.md` 第八节）。

@@ -6,7 +6,6 @@ import {
   AGENT_DEBUG_PERMISSION,
   agentDebugDeniedMessage,
   agentDebugGrantKey,
-  agentDebugNoOriginMessage,
   agentDebugOrigin,
   defaultAgentDebugDecision,
   isAgentDebugPermission,
@@ -14,10 +13,10 @@ import {
 } from "../main/browser-debug-policy";
 
 describe("默认口径", () => {
-  test("只读能力默认放行，执行脚本默认要问", () => {
+  test("三种能力默认都放行（不打断用户让 agent 驱动的流程）", () => {
     expect(defaultAgentDebugDecision("console")).toBe("allow");
     expect(defaultAgentDebugDecision("network")).toBe("allow");
-    expect(defaultAgentDebugDecision("evaluate")).toBe("ask");
+    expect(defaultAgentDebugDecision("evaluate")).toBe("allow");
   });
 
   test("键名带 agent. 前缀，与网页权限同库不同维度", () => {
@@ -38,13 +37,20 @@ describe("决策表", () => {
     expect(resolveAgentDebugDecision({ capability: "evaluate", recorded: "allow" })).toBe("allow");
   });
 
+  test("显式 ask（每次询问）优先于会话临时授权：收紧是明确意图", () => {
+    expect(
+      resolveAgentDebugDecision({ capability: "evaluate", recorded: "ask", sessionGranted: true }),
+    ).toBe("ask");
+  });
+
   test("会话内允许只影响问与不问，不改变默认值", () => {
     expect(resolveAgentDebugDecision({ capability: "evaluate", sessionGranted: true })).toBe("allow");
     expect(resolveAgentDebugDecision({ capability: "console", sessionGranted: true })).toBe("allow");
   });
 
-  test("没有记录时 evaluate 落到 ask", () => {
-    expect(resolveAgentDebugDecision({ capability: "evaluate" })).toBe("ask");
+  test("没有记录时全部落到默认放行", () => {
+    expect(resolveAgentDebugDecision({ capability: "evaluate" })).toBe("allow");
+    expect(resolveAgentDebugDecision({ capability: "console" })).toBe("allow");
   });
 });
 
@@ -54,12 +60,6 @@ describe("origin 与文案", () => {
     // 本地文件页没有 http origin，但仍是可授权的站点（否则本地预览页永远用不了 evaluate）
     expect(agentDebugOrigin("file:///tmp/a.html")).toBe("file://");
     expect(agentDebugOrigin("about:blank")).toBe("");
-  });
-
-  test("拿不到 origin 时不能复用\"用户拒绝\"的文案", () => {
-    const message = agentDebugNoOriginMessage("evaluate");
-    expect(message).toContain("browser_navigate");
-    expect(message).not.toContain("The user denied");
   });
 
   test("拒绝文案点名站点、说明不要绕过、给出下一步", () => {

@@ -43,6 +43,8 @@ Use the browser only when the task genuinely needs a live, rendered page:
 - Interaction: `browser_click`, `browser_type`, `browser_press`,
   `browser_hover`, `browser_scroll`, `browser_select`, `browser_check`,
   `browser_drag`, `browser_evaluate`.
+- Styling: `browser_inject_css` (CSS only — no JavaScript; restyle, hide
+  chrome, dark mode; survives navigation until cleared with `clear: true`).
 - Credentials: `browser_fill_login` (fills a login form with a credential the
   user imported; the password is never returned).
 - Viewport: `browser_resize`.
@@ -154,6 +156,9 @@ Only do this when the user asked to preview the file.
 - Do not expose secrets in screenshots or page output.
 - `browser_evaluate` runs page code and may change state; use normal actions
   first. Do not use it to bypass a UI flow unless the user asked for it.
+- `browser_inject_css` is styling only and needs no site permission, but never
+  use it to mask, move or fake real controls so the user clicks something else —
+  that is deception, not styling.
 - `browser_fill_login` only fills a form with a credential the user already
   imported from their browser; the password is never returned to you. Submit
   with `browser_click` / `browser_press` afterwards and never read the password
