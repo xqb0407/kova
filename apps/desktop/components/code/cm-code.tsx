@@ -342,6 +342,9 @@ export const CodeMirrorCode: FC<{
   scrollNonce?: number;
   /** Ctrl+F 查找驱动（文件视图查找条用；不传 = 无查找高亮） */
   find?: CodeMirrorFind;
+  /** 覆盖「外观 → 代码设置」的自动换行开关（面板文件视图的换行按钮用；
+   *  不传 = 跟随全局设置） */
+  wrap?: boolean;
 }> = ({
   value,
   path,
@@ -358,8 +361,11 @@ export const CodeMirrorCode: FC<{
   scrollToLine,
   scrollNonce,
   find,
+  wrap,
 }) => {
   const settings = useCodeSettings(forceDark);
+  // 视图内开关优先；没动过就用「外观 → 代码设置」的全局值
+  const wrapEnabled = wrap ?? settings.wrap;
   const lang = useLanguage(path);
   const t = useT();
   const [selection, setSelection] = useState<SelectionState | null>(null);
@@ -600,7 +606,7 @@ export const CodeMirrorCode: FC<{
 
   const extensions = useMemo(
     () => [
-      ...(settings.wrap ? WRAP_EXTENSION : []),
+      ...(wrapEnabled ? WRAP_EXTENSION : []),
       ...lang,
       codeThemeExtension(settings.themeName, settings.dark),
       selectionExtension,
@@ -611,7 +617,7 @@ export const CodeMirrorCode: FC<{
       commentCardsExtension,
     ],
     [
-      settings.wrap,
+      wrapEnabled,
       settings.themeName,
       settings.dark,
       lang,

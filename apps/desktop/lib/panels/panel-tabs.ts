@@ -38,7 +38,8 @@ export type PanelTabType =
   | "git"
   /** 会话产物汇总：当前线程 write 出的交付文件清单，随时重新打开预览 */
   | "artifacts"
-  /** 文件内容预览：消息 read 工具行唤起（快照），或文件树标签唤起（tab.path=磁盘实时） */
+  /** 文件内容预览：消息 read 工具行唤起（快照），文件树标签唤起（tab.path=磁盘
+   *  实时），或消息附件芯片/粘贴文本唤起（tab.absPath=附件绝对路径） */
   | "file"
   /** 图片预览：用户消息里的图片点击唤起（不进 + 菜单；data URL 不持久化） */
   | "image"
@@ -80,6 +81,12 @@ export type PanelTab = {
   focus?: string;
   /** file 标签磁盘模式：workspace（tab.cwd）相对路径,实时读盘渲染（文件树点击） */
   path?: string;
+  /**
+   * file 标签的「附件」模式：绝对路径（数据目录附件区里的粘贴文本、消息里的
+   * 文档附件）。这类文件不在 workspace 可信根内，读盘走 attachment_read_base64，
+   * 只读展示。与 path/cwd 互斥（唤起方各自清对面残留）。
+   */
+  absPath?: string;
   /**
    * 预览标签（VS Code 语义）：文件树单击开出的临时标签，下一次单击会原地
    * 替换它的内容；双击/右键「在新标签页中打开」转为常驻（preview 清掉）。
@@ -693,6 +700,7 @@ export type PanelTabExtra = Pick<
   | "checkpointPaths"
   | "focus"
   | "path"
+  | "absPath"
   | "line"
   | "lineNonce"
   | "sessionId"
@@ -790,6 +798,32 @@ export function openOrFocusFileTab(
     focus: undefined,
     line,
     ...(line ? { lineNonce: Date.now() } : {}),
+  });
+}
+
+/**
+ * 打开「附件」查看（file 标签的 absPath 模式）：消息气泡里的文档附件芯片、
+ * 粘贴超长文本转成的附件芯片都指向数据目录附件区里的绝对路径——不在
+ * workspace 可信根内，用不了文件树的磁盘模式，改走 attachment_read_base64
+ * 只读渲染。同路径已开则聚焦；不新增任何常驻入口（+ 菜单与空态卡片网格都
+ * 不出现这个模式），只能从芯片点进来。
+ */
+export function openAttachmentFileTab(absPath: string, name: string): void {
+  ensureHydrated();
+  if (!currentThreadId) return;
+  const existing = getPanelTabs().tabs.find(
+    (t) => t.type === "file" && t.absPath === absPath,
+  );
+  if (existing) {
+    activatePanelTab(existing.id);
+    return;
+  }
+  openPanelTab("file", {
+    absPath,
+    title: name,
+    path: undefined,
+    cwd: undefined,
+    focus: undefined,
   });
 }
 

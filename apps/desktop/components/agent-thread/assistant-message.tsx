@@ -963,15 +963,16 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
         {/* 来源条/产物卡/检查点/错误/重试只归 answer 面（过程面重复渲染会出两套卡片） */}
         {!onlyProcess && (
           <>
-            {/* 来源条：本轮 WebSearch/WebFetch 引用的 favicon 堆叠（贴正文，产物卡之前） */}
+            {/* 来源条：本轮 WebSearch/WebFetch 引用的 favicon 堆叠（贴正文，卡片区之前） */}
             <MessageSources />
+            {/* 轮尾截图卡：本轮驱动过浏览器的最终状态定格（「结果」优先于文件清单） */}
+            <TurnShotCard />
             {/* 消息尾部产物卡：agent 用 write 产出的交付文件（HTML 报告/文档等） */}
             <MessageArtifacts />
-            {/* 轮尾截图卡：本轮驱动过浏览器的最终状态定格（整轮最后一张卡） */}
-            <TurnShotCard />
             {/* 本轮 Agent 评论汇总卡（checkpoint 式）：详情仍在代码行内联 */}
             <AgentReviewSummary />
-            {/* 检查点卡：本轮 git 改动的汇总与撤销入口，隶属消息本体（操作栏之上） */}
+            {/* 检查点卡：本轮 git 改动的汇总与撤销入口，隶属消息本体（操作栏之上），
+                固定排在卡片区的最后——它是「这一轮改了什么」，收尾读它最顺 */}
             <MessageCheckpoint />
             <MessageError />
           </>

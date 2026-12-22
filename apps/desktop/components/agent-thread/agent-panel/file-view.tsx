@@ -10,7 +10,8 @@ import {
   type ReactNode,
 } from "react";
 import { useAuiState } from "@assistant-ui/react";
-import { FileTextIcon, ImageOffIcon, Loader2Icon } from "lucide-react";
+import { FileTextIcon, ImageOffIcon, Loader2Icon, WrapTextIcon } from "lucide-react";
+import { invoke } from "@/desktop-bridge/core";
 import type { PanelTab } from "@/lib/panels/panel-tabs";
 import {
   fsErrorText,
@@ -41,6 +42,7 @@ import {
   removeCodeComment,
 } from "@/lib/composer/code-comment-store";
 import { useT } from "@/lib/i18n";
+import { useUiPrefsSelector } from "@/lib/settings/ui-prefs";
 import { getWorkspace } from "@/lib/workspace/workspace-store";
 import { useReviewFindings } from "./use-review-findings";
 import { reviewFindingsToCodeComments } from "@/lib/composer/review-findings";
@@ -55,11 +57,14 @@ import { TabEmpty } from "./tab-empty";
 import { FileRail } from "./file-rail";
 
 /**
- * 「文件」标签：单文件内容回看，三种数据源：
+ * 「文件」标签：单文件内容回看，四种数据源：
  * - 磁盘实时（tab.path，文件树标签点击唤起）：fs_read_file 现读盘上内容，
  *   与消息无关；重开/刷新后仍是最新内容；文本文件可就地编辑（CodeMirror
  *   editable），顶栏「● 未保存 + 保存」或 Cmd/Ctrl+S 走 fs_write_file 写盘；
  *   超 2MB 截断与二进制文件保持只读（截断缓冲保存会毁文件）；
+ * - 附件绝对路径（tab.absPath，消息气泡的文档/粘贴文本附件芯片唤起）：数据
+ *   目录附件区里的文件不在 workspace 可信根内，走 attachment_read_base64
+ *   只读查看（见 AttachmentFileView）；
  * - read 调用：tab.focus = read part 的 toolCallId（sidecar 带行号前缀，
  *   这里剥掉交给 CodeMirror 自己的行号栏），展示当次读取快照，非磁盘实时内容；
  * - plan_write（含历史 SubmitPlan/SubmitGoal）：tab.focus = 提交 part 的
@@ -84,7 +89,8 @@ import { FileRail } from "./file-rail";
  */
 
 type FilePart = {
-  kind: "read" | "plan" | "write" | "memory";
+  /** attachment = 数据目录附件区里的绝对路径文件（粘贴文本/消息文档附件），只读 */
+  kind: "read" | "plan" | "write" | "memory" | "attachment";
   /** read/write = 真实路径；plan/memory = 标题拼的虚拟路径（图标/语言用） */
   path: string;
   text: string;
@@ -324,6 +330,11 @@ const FileBody: FC<{
   commentCwd?: string;
 }> = ({ part, note, edit, focusLine, focusNonce, commentCwd }) => {
   const t = useT();
+  // 自动换行开关：默认跟随「外观 → 代码设置」，在本标签里点过就只覆盖当前
+  // 视图（不悄悄改用户的全局偏好；切标签重挂载后回到全局口径）
+  const globalWrap = useUiPrefsSelector((p) => p.codeWrap);
+  const [wrapOverride, setWrapOverride] = useState<boolean | null>(null);
+  const wrap = wrapOverride ?? globalWrap;
   const isMd = /\.mdx?$/i.test(part.path);
   const isSvg = /\.svg$/i.test(part.path);
   const previewable = isMd || isSvg;
@@ -611,6 +622,23 @@ const FileBody: FC<{
           /* 右组容器：切换器 + 未保存状态共享一份 ml-auto——若两者各自
              ml-auto，剩余空间会被平分，切换器会飘到中间 */
           <div className="ml-auto flex shrink-0 items-center gap-2">
+            {/* 换行开关：源码态才有意义（预览是 Markdown/看图渲染，没有长行概念） */}
+            {mode === "source" ? (
+              <Button
+                size="xs"
+                variant="ghost"
+                aria-pressed={wrap}
+                aria-label={wrap ? "关闭自动换行" : "开启自动换行"}
+                title={wrap ? "关闭自动换行" : "开启自动换行"}
+                onClick={() => setWrapOverride(!wrap)}
+                className={cn(
+                  "shrink-0 text-muted-foreground hover:text-foreground",
+                  wrap && "text-foreground",
+                )}
+              >
+                <WrapTextIcon className="size-3.5" />
+              </Button>
+            ) : null}
             {previewable ? (
               <ModeToggle mode={mode} onChange={setMode} />
             ) : null}
@@ -675,6 +703,7 @@ const FileBody: FC<{
                 scrollToLine={focusLine}
                 scrollNonce={focusNonce}
                 transparentBg
+                wrap={wrap}
             find={
               findOpen && findTarget === "cm"
                 ? {
@@ -987,13 +1016,99 @@ const SnapshotImageView: FC<{
   );
 };
 
+/** base64 → UTF-8 文本；二进制（含 NUL 字节 / 非法 UTF-8 序列）返回 null */
+function decodeUtf8Text(base64: string): string | null {
+  try {
+    const binary = atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+    if (bytes.includes(0)) return null;
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
 /**
- * 数据源路由：tab.path 存在 = 文件树磁盘模式（两字段互斥，唤起方各自清对面
+ * 附件绝对路径模式（tab.absPath）：消息气泡上的文档/粘贴文本附件芯片点进来
+ * 看全文。这些文件在数据目录的附件区（app_data/attachments/…），不在
+ * workspace 可信根内，fs_read_file 的根校验会直接拒，故走只读的
+ * attachment_read_base64（仅绝对路径、24MiB 上限）；文本严格按 UTF-8 解码，
+ * 二进制（PDF/Word/Excel…）落「无法预览」空态——它们本就该用系统应用打开。
+ * 只读：不提供编辑/保存与代码评论（路径不属于当前工作区）。
+ */
+const AttachmentFileView: FC<{ path: string }> = ({ path }) => {
+  const [state, setState] = useState<
+    | { status: "loading" }
+    | { status: "ready"; text: string; size: number }
+    | { status: "error"; reason: string }
+  >({ status: "loading" });
+  useEffect(() => {
+    let alive = true;
+    setState({ status: "loading" });
+    void invoke<{ base64: string; size: number }>("attachment_read_base64", {
+      path,
+    }).then(
+      (res) => {
+        if (!alive) return;
+        const text = decodeUtf8Text(res.base64);
+        setState(
+          text === null
+            ? { status: "error", reason: "binary" }
+            : { status: "ready", text, size: res.size },
+        );
+      },
+      (err: unknown) => {
+        if (!alive) return;
+        setState({
+          status: "error",
+          reason: typeof err === "string" ? err : "read-failed",
+        });
+      },
+    );
+    return () => {
+      alive = false;
+    };
+  }, [path]);
+
+  if (state.status === "loading")
+    return (
+      <div className="text-muted-foreground flex h-full items-center justify-center gap-1.5 text-xs">
+        <Loader2Icon className="size-3.5 animate-spin" />
+        读取附件…
+      </div>
+    );
+  if (state.status === "error")
+    return (
+      <TabEmpty
+        icon={FileTextIcon}
+        text={
+          state.reason === "too-large"
+            ? "附件超过 24MiB，无法在面板内查看"
+            : state.reason === "binary"
+              ? "二进制文件，无法预览内容"
+              : "读取失败（附件可能已被清理，或路径不可访问）"
+        }
+      />
+    );
+  return (
+    <FileBody
+      key={path}
+      part={{ kind: "attachment", path, text: state.text }}
+      note={`附件内容 · ${formatBytes(state.size)}`}
+    />
+  );
+};
+
+/**
+ * 数据源路由：tab.absPath = 附件绝对路径模式（消息附件芯片 / 粘贴文本唤起）；
+ * tab.path 存在 = 文件树磁盘模式（两字段互斥，唤起方各自清对面
  * 残留：tool-panel 带 path:undefined，文件树带 focus:undefined）。
- * 分流成两个子组件而非同一组件内早退——useFilePart 是 hook，条件调用会破坏
+ * 分流成多个子组件而非同一组件内早退——useFilePart 是 hook，条件调用会破坏
  * hooks 规则。
  */
 export const FileTab: FC<{ tab: PanelTab }> = ({ tab }) => {
+  if (tab.absPath) return <AttachmentFileView path={tab.absPath} />;
   if (tab.path) {
     const cwd = tab.cwd ?? "";
     if (!cwd)
