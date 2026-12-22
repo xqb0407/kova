@@ -99,7 +99,7 @@ const appVersion = JSON.parse(readFileSync(join(electronDir, "package.json"), "u
 
 async function reachable(url) {
   try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(1500) });
+    const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
     return res.ok;
   } catch {
     return false;
