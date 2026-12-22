@@ -506,7 +506,7 @@ export function skillsSnapshot(
  *  退化为旧的 read 语义（功能不受损，只是少了专属渲染），不报错。 */
 const SKILL_READ_LINE = "Read the full skill file when the task matches its description.";
 const SKILL_USE_LINE =
-  "When the task matches a skill's description, call the use_skill tool with that skill's <name> to load its full instructions; do not read the skill file with the read tool.";
+  "When the task matches a skill's description, call the use_skill tool with that skill's <name> to load its full instructions; do not read the skill file with the read tool. Only use skill names listed here or returned by skills_list; do not guess missing skill names.";
 
 /** 系统提示词里技能目录段的总字节预算：技能再多也不能无限挤占上下文 */
 const SKILLS_PROMPT_BYTE_BUDGET = 16_000;

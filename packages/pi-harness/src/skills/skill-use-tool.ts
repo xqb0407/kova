@@ -76,7 +76,7 @@ export function buildSkillUseTool(
     description: [
       "按名称加载一份技能（SKILL.md 指令文档）的完整正文并返回。",
       "任务与 <available_skills> 中某条技能的 description 匹配时调用它，参数用目录里的 <name> 原文；不要改用 read 去读 <location>——本工具的回执额外带来源层与技能目录（正文中的相对路径按该目录解析）。",
-      "只能加载目录里可见的技能：被开关停用、被同名遮蔽或标注不可模型调用的技能会报错并列出可用名。",
+      "只能加载目录里可见的技能；被开关停用、被同名遮蔽或标注不可模型调用的技能不在目录中，按未找到处理。",
     ].join("\n"),
     parameters: obj({
       name: str({ description: "技能名称（<available_skills> 目录里的 <name> 原文）" }),
@@ -97,51 +97,41 @@ export function buildSkillUseTool(
         cwd,
         getExternalDirs?.()?.map((dir) => dir.path),
       );
+      // 与模型目录 / skills_list 同一可见集：关闭、被遮蔽、仅用户显式调用的
+      // 技能在模型侧按不存在处理，不暴露“存在但关闭”的探测面。
+      const visible = entries.filter(
+        (e) => e.enabled && !e.shadowed && !e.disableModelInvocation,
+      );
       const norm = normalizeSkillName(name);
       const displayName = (entry: (typeof entries)[number]) =>
         entry.qualifiedName ?? entry.name;
 
       // 1) 精确的 plugin:skill 全名优先（无论普通技能是否同名）
-      let hit = entries.find(
+      let hit = visible.find(
         (e) => e.qualifiedName && normalizeSkillName(e.qualifiedName) === norm,
       );
       if (!hit) {
-        const bareMatches = entries.filter((e) => normalizeSkillName(e.name) === norm);
+        const bareMatches = visible.filter((e) => normalizeSkillName(e.name) === norm);
         // 2) 裸名：普通技能优先；插件技能仅在全局唯一时兜底
         const regular = bareMatches.find((e) => e.scope !== "plugin");
         if (regular) {
           hit = regular;
         } else {
           const pluginMatches = bareMatches.filter((e) => e.scope === "plugin");
-          const active = pluginMatches.filter((e) => !e.shadowed);
-          if (active.length === 1) {
-            hit = active[0];
-          } else if (active.length > 1) {
+          if (pluginMatches.length === 1) {
+            hit = pluginMatches[0];
+          } else if (pluginMatches.length > 1) {
             return errorResult(
-              `技能名 "${name}" 在多个插件中重名：${active
+              `技能名 "${name}" 在多个插件中重名：${pluginMatches
                 .map(displayName)
                 .join("、")}；请使用 <plugin>:<skill> 全名`,
             );
-          } else {
-            hit = pluginMatches[0];
           }
         }
       }
       if (!hit) {
-        const visible = entries.filter((e) => e.enabled && !e.shadowed && !e.disableModelInvocation);
         const names = visible.map(displayName).join("、") || "（当前没有可用技能）";
         return errorResult(`没有名为 "${name}" 的技能。当前可用：${names}`);
-      }
-      if (hit.shadowed) {
-        return errorResult(
-          `技能 "${displayName(hit)}" 已被同名更高优先级技能遮蔽，不在模型目录中`,
-        );
-      }
-      if (!hit.enabled) {
-        return errorResult(`技能 "${displayName(hit)}" 的启用开关已关闭`);
-      }
-      if (hit.disableModelInvocation) {
-        return errorResult(`技能 "${displayName(hit)}" 标注为不可模型调用（仅供用户显式执行）`);
       }
       let raw: string;
       try {

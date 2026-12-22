@@ -137,7 +137,8 @@ describe("use_skill", () => {
     const tool = buildSkillUseTool(ws, "thread-test");
     const res = await call(tool, { name: "quiet-skill" });
     expect(res.text).toMatch(/^错误：/);
-    expect(res.text).toContain("启用开关已关闭");
+    expect(res.text).toContain("没有名为 \"quiet-skill\" 的技能");
+    expect(res.text).not.toContain("不应被读到");
     await setSkillsEnabled([{ scope: "system", name: "quiet-skill" }], true);
   });
 
@@ -152,7 +153,8 @@ describe("use_skill", () => {
     const tool = buildSkillUseTool(ws, "thread-test");
     const res = await call(tool, { name: "manual-only" });
     expect(res.text).toMatch(/^错误：/);
-    expect(res.text).toContain("不可模型调用");
+    expect(res.text).toContain("没有名为 \"manual-only\" 的技能");
+    expect(res.text).not.toContain("不应被模型读到");
   });
 
   test("空名报错", async () => {
