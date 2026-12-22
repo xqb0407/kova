@@ -4,8 +4,8 @@
  * 并覆盖 app-bound(v20) 跳过、时间戳换算、samesite 映射与「只读拷贝」读取路径。
  */
 import { describe, expect, test } from "bun:test";
-import { createCipheriv } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { createCipheriv, createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -13,6 +13,7 @@ import {
   chromiumExpiryToUnix,
   decryptCookieValue,
   deriveCookieKey,
+  listCookieSources,
   readCookieRows,
   resetImportKeychainRefreshForTest,
   sameSiteFromChromium,
@@ -74,6 +75,25 @@ describe("cookie 解密", () => {
     const wrong = deriveCookieKey("wrong");
     expect(() => decryptCookieValue(encryptV10("secret", right), wrong)).toThrow();
   });
+
+  test("带 host_key 前缀时按 SHA256 剥离（Chromium 在 macOS/Windows 的行为）", () => {
+    const key = deriveCookieKey("test-password");
+    const host = ".example.com";
+    const prefix = createHash("sha256").update(host, "utf8").digest();
+    const cipher = createCipheriv("aes-128-cbc", key, Buffer.alloc(16, 0x20));
+    const encrypted = Buffer.concat([
+      Buffer.from("v10", "latin1"),
+      cipher.update(Buffer.concat([prefix, Buffer.from("sid=abc", "utf8")])),
+      cipher.final(),
+    ]);
+    // 前缀与 host 匹配 → 裁掉，拿到干净的值
+    expect(decryptCookieValue(encrypted, key, "cbc", host)).toBe("sid=abc");
+    // host 不匹配 → 不动（可能是本来就不带前缀的库，不能乱删前 32 字节）
+    expect(decryptCookieValue(encrypted, key, "cbc", "other.example").endsWith("sid=abc")).toBe(true);
+    expect(decryptCookieValue(encrypted, key, "cbc", "other.example").length).toBeGreaterThan(
+      "sid=abc".length,
+    );
+  });
 });
 
 describe("换算与映射", () => {
@@ -117,13 +137,68 @@ describe("Cookie 库读取（只读拷贝）", () => {
       expect(row.secure).toBe(true);
       expect(row.httpOnly).toBe(true);
       expect(row.sameSite).toBe(1);
-      expect(decryptCookieValue(row.encrypted, key)).toBe("s3cret");
+      expect(decryptCookieValue(row.encrypted, key, "cbc", row.host)).toBe("s3cret");
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch {
+        /* Windows 上 sqlite 句柄可能尚未释放：断言已通过，收尾失败不影响结论 */
+      }
     }
   });
 
   test("库文件不存在时报错而不是静默返回空", () => {
     expect(() => readCookieRows(join(tmpdir(), "kova-missing-cookies-db"))).toThrow(/not found/);
+  });
+});
+
+describe("cookie 库路径兼容", () => {
+  /** 建一个完整 schema 的库（listCookieSources 会真的读行来统计条数） */
+  function seedCookiesDb(dbPath: string): void {
+    mkdirSync(join(dbPath, ".."), { recursive: true });
+    const db = openDb(dbPath);
+    db.exec(
+      "CREATE TABLE cookies (host_key TEXT, name TEXT, path TEXT, expires_utc INTEGER, " +
+        "is_secure INTEGER, is_httponly INTEGER, encrypted_value BLOB, samesite INTEGER)",
+    );
+    db.prepare(
+      "INSERT INTO cookies (host_key, name, path, expires_utc, is_secure, is_httponly, encrypted_value, samesite) " +
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    ).run(".example.com", "sid", "/", 13_300_000_000_000_000, 1, 1, Buffer.from("plain"), 1);
+    db.close();
+  }
+
+  test("只存在 Network/Cookies 时也能列出（Chrome 96+ 布局）", () => {
+    const root = mkdtempSync(join(tmpdir(), "kova-profile-"));
+    try {
+      seedCookiesDb(join(root, "Default", "Network", "Cookies"));
+      const sources = listCookieSources([{ browser: "chrome", root, keychain: "" }]);
+      expect(sources).toHaveLength(1);
+      expect(sources[0]!.path).toContain("Network");
+      expect(sources[0]!.cookies).toBe(1);
+    } finally {
+      try {
+        rmSync(root, { recursive: true, force: true });
+      } catch {
+        /* Windows 上 sqlite 句柄可能尚未释放 */
+      }
+    }
+  });
+
+  test("两处都存在时优先 Network/Cookies", () => {
+    const root = mkdtempSync(join(tmpdir(), "kova-profile-"));
+    try {
+      seedCookiesDb(join(root, "Default", "Network", "Cookies"));
+      seedCookiesDb(join(root, "Default", "Cookies"));
+      const sources = listCookieSources([{ browser: "chrome", root, keychain: "" }]);
+      expect(sources).toHaveLength(1);
+      expect(sources[0]!.path).toBe(join(root, "Default", "Network", "Cookies"));
+    } finally {
+      try {
+        rmSync(root, { recursive: true, force: true });
+      } catch {
+        /* 同上 */
+      }
+    }
   });
 });

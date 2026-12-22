@@ -8,8 +8,10 @@
  * - **只回摘要**：任何返回值都不含 cookie 值（name/value 永远不出主进程），
  *   `dryRun` 时连写都不写，只报"哪些域名、各多少条"。
  * - **v20（app-bound）不解**：需要浏览器自身的密钥服务，跳过并计数告知。
- * - **钥匙串授权是天然确认点**：macOS/Linux 读密钥会弹系统授权，用户拒绝即失败，
- *   不会静默把身份交出去。
+ * - **密钥读取是天然确认点**：macOS/Linux 读密钥会弹系统授权，用户拒绝即失败；
+ *   Windows 用 DPAPI 解 `Local State` 的 master key（同用户才能解），拿不到就整体跳过；
+ *   两条路径都不会静默把身份交出去。
+ * - cookie 库位置同时找 `<Profile>/Network/Cookies`（Chrome 96+）与 `<Profile>/Cookies`。
  * - 与 `browser_clear_data` 联动：清站点数据即撤销导入（cookie 同分区）。
  * - 只做 UI 命令，不给 agent 工具：agent 不该能自己把真实身份搬进它可驱动的浏览器。
  */
@@ -20,10 +22,9 @@ import {
   beginImportKeychainRefresh,
   chromiumExpiryToUnix,
   decryptCookieValue,
-  deriveCookieKey,
   listCookieSources,
+  readBrowserImportCipher,
   readCookieRows,
-  readSafeStoragePassword,
   sameSiteFromChromium,
   type CookieRow,
 } from "./browser-cookie-store";
@@ -97,25 +98,19 @@ export async function browserImportCookies(args: {
       domains: [] as string[],
     };
     const candidate = browserCookieRoots().find((b) => b.browser === source.browser);
-    const keychain = candidate
-      ? await readSafeStoragePassword(candidate.keychain)
-      : { password: null, note: "no keychain service name for this browser" };
-    const password = keychain.password;
-    if (!password) {
+    const cipher = candidate
+      ? await readBrowserImportCipher(candidate)
+      : { key: null, note: "this browser has no config directory" };
+    if (!cipher.key) {
       entry.skipped = source.cookies;
       summary.notes.push(
-        `${source.browser}/${source.profile}: ${
-          keychain.note ??
-          (process.platform === "win32"
-            ? "DPAPI import is not supported on Windows yet"
-            : "keychain access was denied or the entry is missing")
-        } — cookies were not imported.`,
+        `${source.browser}/${source.profile}: ${cipher.note} — cookies were not imported.`,
       );
       summary.totalSkipped += entry.skipped;
       summary.profiles.push(entry);
       continue;
     }
-    const key = deriveCookieKey(password);
+    const { key, mode } = cipher;
     let rows: CookieRow[] = [];
     try {
       rows = readCookieRows(source.path);
@@ -132,7 +127,7 @@ export async function browserImportCookies(args: {
       if (filter.length > 0 && !filter.some((d) => host === d || host.endsWith(`.${d}`))) continue;
       let value = "";
       try {
-        value = decryptCookieValue(row.encrypted, key);
+        value = decryptCookieValue(row.encrypted, key, mode, row.host);
       } catch {
         entry.skipped += 1;
         continue;
