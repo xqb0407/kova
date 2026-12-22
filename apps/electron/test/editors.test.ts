@@ -1,11 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import {
   EditorError,
   detectEditors,
   extractPngFromIcns,
   findCommandPath,
   launchEditor,
+  mergeWindowsRegistryPaths,
   resolveEditorExecutable,
 } from "../main/editors";
 
@@ -96,6 +97,56 @@ describe("detectEditors (win32)", () => {
     expect(
       findCommandPath("code", "win32", "C:\\tools\\bin", exists),
     ).toBe("C:\\tools\\bin\\code.cmd");
+  });
+});
+
+describe("Windows 注册表发现", () => {
+  const base = (id: string, name: string, exeNames: string[]) => ({
+    id,
+    name,
+    kind: "editor" as const,
+    command: null,
+    exeNames,
+    appPaths: [] as string[],
+  });
+
+  test("自定义安装目录（D:\\devTools\\Trae CN）也能被发现", () => {
+    const specs = mergeWindowsRegistryPaths([base("trae", "Trae", ["Trae CN.exe"])], {
+      appPaths: new Map(),
+      installs: [{ name: "TRAE CN (User)", location: "D:\\devTools\\Trae CN" }],
+    });
+    expect(specs[0]!.appPaths).toContain(win32.join("D:\\devTools\\Trae CN", "Trae CN.exe"));
+  });
+
+  test("JetBrains 同时尝试安装根与 bin 子目录", () => {
+    const specs = mergeWindowsRegistryPaths([base("idea", "IntelliJ IDEA", ["idea64.exe"])], {
+      appPaths: new Map(),
+      installs: [{ name: "IntelliJ IDEA 2026.3", location: "D:\\devTools\\IntelliJ IDEA 2026.3" }],
+    });
+    expect(specs[0]!.appPaths).toContain(
+      win32.join("D:\\devTools\\IntelliJ IDEA 2026.3", "bin", "idea64.exe"),
+    );
+  });
+
+  test("IDEA 与 IDEA CE 按最长别名归属，不互相冒领", () => {
+    const specs = mergeWindowsRegistryPaths(
+      [base("idea", "IntelliJ IDEA", ["idea64.exe"]), base("idea-ce", "IntelliJ IDEA CE", ["idea64.exe"])],
+      {
+        appPaths: new Map(),
+        // 真实卸载项的 DisplayName 写法，而不是缩写
+        installs: [{ name: "IntelliJ IDEA Community Edition", location: "D:\\tools\\idea-ce" }],
+      },
+    );
+    expect(specs[0]!.appPaths).toHaveLength(0);
+    expect(specs[1]!.appPaths).toContain(win32.join("D:\\tools\\idea-ce", "bin", "idea64.exe"));
+  });
+
+  test("App Paths 登记的全路径直接并入", () => {
+    const specs = mergeWindowsRegistryPaths([base("vscode", "VS Code", ["Code.exe"])], {
+      appPaths: new Map([["code.exe", "D:\\devTools\\Microsoft VS Code\\Code.exe"]]),
+      installs: [],
+    });
+    expect(specs[0]!.appPaths).toContain("D:\\devTools\\Microsoft VS Code\\Code.exe");
   });
 });
 
