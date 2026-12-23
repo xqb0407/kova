@@ -51,6 +51,13 @@ const GROW_TOL_PX = 2;
  *  每拍都有滚动事件；这期间再写 scrollTop 会与动画互相拉扯（表现为聊天区上下
  *  跳一下）。等滚动停稳后再校正，把「两个写入者」收敛成一次。 */
 const PIN_SCROLL_IDLE_MS = 160;
+/** 用户滚动后的跟随抑制窗口（ms）：窗口内贴尾与钉顶都不写位置。
+ *  没有它时只有「向上滚」会让位，向下滚仍留在跟随位——而每次 scroll 事件都会
+ *  跑一次内容节拍，贴尾分支把剩余差值一次补满，用户滚一格、视口自己滑到底
+ *  （2026-12-23 用户报「流式输出时滚动，对话框也跟着动」）。
+ *  250ms 覆盖一次滚轮/惯性的间隔：滚动过程完全归用户，停稳后若停在底部附近
+ *  再恢复跟随（见 holdFollow 的定时器），「向下滚=回底部」的意图仍然保留。 */
+const USER_SCROLL_HOLD_MS = 250;
 /** 用户滚动键（文本输入键不在此列；编辑框内的翻页键另按目标元素过滤） */
 const SCROLL_KEYS = new Set([
   "ArrowUp",
@@ -293,6 +300,29 @@ export const ViewportScrollManager = () => {
       return height;
     };
 
+    /** 用户滚动抑制截止时刻：窗口内贴尾与钉顶都不写位置。
+     *  所有手势入口都调 holdFollow（滚轮/触摸/翻页键/拖滚动条），窗口结束的
+     *  定时器里按「是否停在底部」决定要不要恢复跟随——滚动过程完全归用户，
+     *  停稳后仍保留「向下滚=回底部」的接管语义。 */
+    let scrollHoldUntil = 0;
+    let holdTimer: ReturnType<typeof setTimeout> | null = null;
+    const holdFollow = () => {
+      followed = false;
+      scrollHoldUntil = performance.now() + USER_SCROLL_HOLD_MS;
+      if (holdTimer) clearTimeout(holdTimer);
+      holdTimer = setTimeout(() => {
+        holdTimer = null;
+        if (disposed) return;
+        // 上限重新读一次：窗口里内容可能又长了一截，缓存值会误判「已在底部」
+        maxTop = viewport.scrollHeight - viewport.clientHeight;
+        if (viewport.scrollTop >= maxTop - TOL_PX) {
+          if (!followed) noteCount("视口-接管");
+          followed = true;
+        }
+        settle();
+      }, USER_SCROLL_HOLD_MS);
+    };
+
     const onScroll = () => {
       const prevTop = lastSeenTop;
       // 用户滚动的每一拍都只对齐跳变基准、不落日志（噪声太大）；留痕只管
@@ -313,7 +343,12 @@ export const ViewportScrollManager = () => {
         pinSuppressedUntilRef.current = performance.now() + 1500;
         noteCount("视口-收缩夹取-暂停钉顶");
       }
-      if (viewport.scrollTop >= maxTop - TOL_PX) {
+      // 接管（滚回底部就恢复跟随）只在抑制窗口之外做：窗口内用户正在滚，
+      // 刚落到底部就立刻接管的话，下一条 scroll 又会触发一次贴尾补底。
+      if (
+        performance.now() >= scrollHoldUntil &&
+        viewport.scrollTop >= maxTop - TOL_PX
+      ) {
         if (!followed) noteCount("视口-接管");
         followed = true;
       }
@@ -337,26 +372,27 @@ export const ViewportScrollManager = () => {
     const onWheel = (event: WheelEvent) => {
       // 用户手势：探针用来区分"位置是用户滚的"还是"程序写的"
       noteFoldWrite("user");
-      // 只认向上：向下滚是"我要回底部"，由位置判定接管
+      // 任意方向都先进抑制窗口：滚动过程里贴尾与钉顶都不写位置。
+      holdFollow();
+      // 向下滚不交整轮：那是"我要回底部"，钉顶在顶部锚定模式下继续
+      // （用户往下滚时锚点顶边为负，钉顶分支的 delta 判定不会写）。
       if (event.deltaY >= 0) return;
-      // 滚轮被内层滚动容器吃掉时（工作块列表限高后就地滚动），视口根本没动：
-      // 这不是"用户去读历史"，不该交出整轮（钉顶也停）。但贴尾跟随要停——
-      // 视口继续追底部会把用户正在读的那块列表从眼前拽走。只让跟随、
-      // 钉顶继续（与手动开合折叠同一口径）。
-      if (innerScrollerConsumes(event, viewport)) {
-        yieldFollow();
-        return;
-      }
+      // 滚轮被内层滚动容器吃掉（思考正文/工具输出列表限高后就地滚动）时视口
+      // 根本没动，只是列表在滚：不交整轮，钉顶继续。
+      if (innerScrollerConsumes(event, viewport)) return;
       yieldToUser();
     };
     const onPointerDown = (event: PointerEvent) => {
       noteFoldWrite("user");
       // 目标就是视口本身 = 点在滚动条或内边距上（拖滚动条）；点消息内容不算
-      if (event.target === viewport) yieldToUser();
+      if (event.target !== viewport) return;
+      holdFollow();
+      yieldToUser();
     };
     /** 触摸手势：同样算用户动作（探针用来区分"用户滚的"与"程序写的"） */
     const onUserGesture = () => {
       noteFoldWrite("user");
+      holdFollow();
       yieldToUser();
     };
     const onKeyDown = (event: KeyboardEvent) => {
@@ -364,6 +400,7 @@ export const ViewportScrollManager = () => {
       noteFoldWrite("user");
       const target = event.target as Element | null;
       if (target?.closest?.(INTERACTIVE_SELECTOR)) return;
+      holdFollow();
       yieldToUser();
     };
 
@@ -413,12 +450,17 @@ export const ViewportScrollManager = () => {
       if (liveNow) lastLiveAt = performance.now();
       const recentlyLive =
         bottomAnchor && performance.now() - lastLiveAt < 1500;
-      const pinPossible = (liveNow || justResumed) && !yielded;
+      // 用户刚滚过（含窗口期）：这一拍视口完全归用户，钉顶与贴尾都不写。
+      // 窗口结束后由 holdFollow 的定时器按位置决定是否恢复。
+      const userScrolling = performance.now() < scrollHoldUntil;
+      const pinPossible =
+        (liveNow || justResumed) && !yielded && !userScrolling;
       // 贴底模式：跟随不要求「本轮还在跑」——收尾那一拍 liveNow 已经落下，
       // 但最终布局（过程收起/答案面切换/卡片落地）还要贴回底部。只认「最近
       // 1.5s 内跑过」的窗口；空闲时用户手动展开历史折叠不跟（followed 会因
       // useScrollLock 让位而 false，这里再加一道时间闸）。
-      const followPossible = followed && (liveNow || recentlyLive);
+      const followPossible =
+        followed && (liveNow || recentlyLive) && !userScrolling;
       if (!pinPossible && !followPossible) return;
 
       // 划词期间不抢滚动：SelectionToolbar 挂在 document scroll 上，任何
@@ -527,6 +569,7 @@ export const ViewportScrollManager = () => {
     return () => {
       disposed = true;
       if (idleSettleTimer) clearTimeout(idleSettleTimer);
+      if (holdTimer) clearTimeout(holdTimer);
       yielders.delete(yieldToUser);
       followYielders.delete(yieldFollow);
       settlers.delete(settle);
