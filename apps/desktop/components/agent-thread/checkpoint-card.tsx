@@ -345,10 +345,12 @@ const ExternalCheckpointRow: FC<{
   edit: TurnEdit;
   undoing?: boolean;
   onUndo: (root: string, rel: string) => void;
+  /** 降级卡（无结算刻快照）主根文件：允许审查「运行前快照 → 当前工作区」 */
+  onReview?: () => void;
   /** 是否显示根目录徽标：主目录行（detachedPrimaryEdits）已有分组标题，
    *  不再把 cwd 的 basename 贴出来（无项目任务会话会露出一串 session UUID） */
   showRootLabel?: boolean;
-}> = ({ edit, undoing, onUndo, showRootLabel = true }) => {
+}> = ({ edit, undoing, onUndo, onReview, showRootLabel = true }) => {
   const { dir, base } = splitPath(edit.rel);
   const status = editStatusLetter(edit.status);
   const rootLabel =
@@ -386,6 +388,19 @@ const ExternalCheckpointRow: FC<{
         />
       ) : null}
       <span className="ml-1 flex shrink-0 items-center gap-1">
+        {onReview ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="border-border/60 bg-background hover:bg-muted/60 h-7 gap-1.5 rounded-lg border px-3 text-ui"
+            onClick={onReview}
+            title="无结算刻快照：审查将对比运行前快照与当前工作区（可能包含后续改动）"
+          >
+            <EyeIcon className="size-4" />
+            审查
+          </Button>
+        ) : null}
         {edit.undoable ? (
           <Button
             type="button"
@@ -443,6 +458,14 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
     !cp.degraded &&
     cp.paths !== undefined &&
     cp.paths.length > 0;
+  /** 降级卡（after 快照缺失/读取失败）仍可用运行前快照对比当前工作区审查；
+   *  明确标注「可能包含后续改动」，只做只读审查，不提供整轮撤销。 */
+  const canReviewDegraded =
+    cp.version === 2 &&
+    !!cp.hash &&
+    cp.paths !== undefined &&
+    cp.paths.length > 0 &&
+    !canReview;
   const canRevertAll =
     canReview &&
     cp.turnId != null &&
@@ -665,9 +688,26 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
     focusPanelTab("review", {
       cwd: cp.cwd,
       checkpoint: cp.hash,
-      ...(cp.afterHash ? { checkpointToHash: cp.afterHash } : {}),
+      ...(cp.afterHash && !cp.degraded
+        ? { checkpointToHash: cp.afterHash }
+        : {}),
       focus: undefined,
       ...(cp.paths ? { checkpointPaths: cp.paths } : {}),
+    });
+    window.dispatchEvent(new Event("agent-panel:open"));
+  };
+
+  /** 降级卡逐文件审查：运行前快照 → 当前工作区（无 after 快照） */
+  const reviewFile = (rel: string) => {
+    if (!cp.hash) return;
+    focusPanelTab("review", {
+      cwd: cp.cwd,
+      checkpoint: cp.hash,
+      focus: rel,
+      checkpointPaths: [rel],
+      ...(cp.afterHash && !cp.degraded
+        ? { checkpointToHash: cp.afterHash }
+        : {}),
     });
     window.dispatchEvent(new Event("agent-panel:open"));
   };
@@ -701,7 +741,10 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
   /** 所有权层里影子仓库覆盖不到的记录：降级卡（after 快照失败/缺失）虽然
    *  拿不到整轮 diff，但这些记录仍可逐文件回滚，不能跟着降级提示一起藏掉。
    *  `afterContent` 控制顶部是否加分隔线（上方有 diff 行/降级说明时）。 */
-  const renderOwnershipSections = (afterContent: boolean) => (
+  const renderOwnershipSections = (
+    afterContent: boolean,
+    allowPrimaryReview = false,
+  ) => (
     <>
       {detachedPrimaryEdits.length > 0 ? (
         <div
@@ -719,6 +762,11 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
               edit={edit}
               undoing={undoingRel === edit.rel}
               showRootLabel={false}
+              onReview={
+                allowPrimaryReview && cp.hash
+                  ? () => reviewFile(edit.rel)
+                  : undefined
+              }
               onUndo={(_root, rel) => void undoFile(rel)}
             />
           ))}
@@ -829,13 +877,18 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
             onKeyDown={(e) => e.stopPropagation()}
           >
             {/* 整轮审查：不等展开，直接跳右侧 review 标签看本回合改动 */}
-            {canReview ? (
+            {canReview || canReviewDegraded ? (
               <Button
                 type="button"
                 size="sm"
                 variant="outline"
                 className="h-7 gap-1 px-2 text-ui"
                 onClick={reviewTurn}
+                title={
+                  canReview
+                    ? undefined
+                    : "无结算刻快照：审查将对比运行前快照与当前工作区（可能包含后续改动）"
+                }
               >
                 <EyeIcon className="size-3.5" />
                 审查
@@ -935,12 +988,16 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
                     读取文件变更…
                   </div>
                 ) : degraded ? (
-                  <div className="flex flex-col gap-0.5">
+                  detachedPrimaryEdits.length === 0 &&
+                  externalEdits.length === 0 ? (
                     <div className="text-muted-foreground px-2 py-1.5">
-                      本轮没有结算刻 after 快照或 diff 读取失败（已降级）；为避免把当前工作区误认为本轮改动，已隐藏逐文件明细。
+                      无逐文件明细
                     </div>
-                    {renderOwnershipSections(true)}
-                  </div>
+                  ) : (
+                    <div className="flex flex-col gap-0.5">
+                      {renderOwnershipSections(false, true)}
+                    </div>
+                  )
                 ) : ownedFiles.length === 0 &&
                   unattributedFiles.length === 0 &&
                   detachedPrimaryEdits.length === 0 &&

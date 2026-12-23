@@ -56,7 +56,6 @@ import {
   SearchIcon,
   SendIcon,
   SparklesIcon,
-  SquareArrowOutUpRightIcon,
   SquareIcon,
   SquareTerminalIcon,
   TargetIcon,
@@ -113,9 +112,8 @@ import { TeamToolCard } from "./team-card.aui";
 /**
  * 消息里的工具调用扁平行（bash/read/edit/write/WebSearch/WebFetch/glob/grep/Submit*）：
  * 整行点击 → 原地展开/收起输出（Collapsible）；终端行运行中自动摊开（实时
- * 输出底部吸附），运行结束自动收回；
- * 定向打开右侧 AgentPanel（lib/tool-panel）挂在行尾悬浮小按钮上，
- * 输出还没流出来时整行即开面板动作。分组/独立渲染同形。
+ * 输出底部吸附），运行结束自动收回；没有输出可展开时整行即开面板动作。
+ * 分组/独立渲染同形。
  * read 是唯一不做展开的：整行/标题都是开面板「文件」标签的链接；AGENTS.md /
  * CLAUDE.md 的 read 另走「读取指令」行（书本图标 + 蓝色文件名），与普通查看区分。
  */
@@ -557,27 +555,6 @@ export const ToolRow: FC<ToolRowProps> = ({
             <ChevronDownIcon className="mt-0.5 size-4 shrink-0 transition-[transform,opacity] duration-(--animation-duration) ease-drawer motion-reduce:transition-none -rotate-90 opacity-0 group-hover/row:opacity-100 group-focus-visible/trigger:opacity-100 group-data-open/trigger:opacity-100 group-data-open/trigger:rotate-0 group-data-panel-open/trigger:rotate-0" />
           </CollapsibleTrigger>
           {metaSlot}
-          {onOpenPanel ? (
-            <button
-              type="button"
-              onClick={onOpenPanel}
-              aria-label="在面板中打开"
-              title="在面板中打开"
-              className="text-muted-foreground hover:text-foreground shrink-0 cursor-pointer rounded p-1 opacity-0 transition-opacity group-hover/row:opacity-100 focus-visible:opacity-100"
-            >
-              <SquareArrowOutUpRightIcon className="size-3.5" />
-            </button>
-          ) : (
-            // 占位与按钮同盒（p-1 + size-3.5）：没有面板目标的行也要让出这一格，
-            // 否则行尾箭头的水平位置在有/无按钮的行之间漂移 ~26px（终端 vs
-            // 检索类，2026-11-07 用户观察）
-            <span
-              aria-hidden
-              className="shrink-0 p-1 opacity-0 select-none"
-            >
-              <SquareArrowOutUpRightIcon className="size-3.5" />
-            </span>
-          )}
         </div>
         {/* 展开动画与 reasoning/工具组同款：height keyframes + 缓动曲线；
             自定义展开内容（foldContent）只留收起方向——展开由 .tool-row-fold 的
@@ -628,10 +605,6 @@ export const ToolRow: FC<ToolRowProps> = ({
           </span>
         )}
         {metaSlot}
-        {/* 与展开行的面板按钮同宽占位：两档行的时间列右缘才会对齐 */}
-        <span aria-hidden className="shrink-0 p-1 opacity-0 select-none">
-          <SquareArrowOutUpRightIcon className="size-3.5" />
-        </span>
       </div>
     </div>
   );

@@ -78,15 +78,24 @@ import { cn } from "@/lib/utils";
 import type { PiImagePartData } from "@/lib/pi/pi-bridge";
 import { enterShareMode } from "@/lib/share/share-store";
 import {
+  BrainIcon,
   CheckIcon,
   CircleDashedIcon,
+  Code2Icon,
   CopyIcon,
   DownloadIcon,
+  FileTextIcon,
   GitBranchIcon,
+  GlobeIcon,
   MoreHorizontalIcon,
   NotebookPenIcon,
+  PencilLineIcon,
+  PlugIcon,
   RefreshCwIcon,
+  SearchIcon,
   Share2Icon,
+  SparklesIcon,
+  SquareTerminalIcon,
 } from "lucide-react";
 import type { FC, ReactNode } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -134,23 +143,29 @@ type PartGroupBy = (
  * 也默认收起——不随流式自动摊开，块头保持扫光表示还在跑，要看过程自己点开。
  * 只有一条工具、且没有思考的段不套折叠壳——点开只为看一行的收益为零。
  */
+/** 工作块组头图标：取块内最「重」的类别（改文件 > 跑命令 > 查阅 > 浏览 > …），
+ *  与 Codex 折叠行一致，一眼看出这一块主要在做什么。 */
+function workSummaryIcon(summary: WorkSummary): ReactNode {
+  if (summary.modify > 0) return <PencilLineIcon className="size-4 shrink-0" />;
+  if (summary.terminal > 0)
+    return <SquareTerminalIcon className="size-4 shrink-0" />;
+  if (summary.inspect > 0) return <SearchIcon className="size-4 shrink-0" />;
+  if (summary.browser > 0) return <GlobeIcon className="size-4 shrink-0" />;
+  if (summary.code > 0) return <Code2Icon className="size-4 shrink-0" />;
+  if (summary.skill > 0) return <SparklesIcon className="size-4 shrink-0" />;
+  if (summary.opened > 0) return <FileTextIcon className="size-4 shrink-0" />;
+  if (summary.thoughts > 0) return <BrainIcon className="size-4 shrink-0" />;
+  return <PlugIcon className="size-4 shrink-0" />;
+}
+
 const WorkSection: FC<{
   /** packWorkSummary 的产物（父层算好，块内不再订阅 store） */
   summary: WorkSummary;
   active: boolean;
   children: ReactNode;
 }> = ({ summary, active, children }) => {
-  const {
-    inspect,
-    terminal,
-    code,
-    modify,
-    browser,
-    skill,
-    opened,
-    other,
-    thoughts,
-  } = summary;
+  const { inspect, terminal, code, modify, browser, skill, opened, other } =
+    summary;
   const total =
     inspect + terminal + code + modify + browser + skill + opened + other;
   // useT 放在所有提前 return 之前：平铺/折叠两条渲染路径的 hooks 数量必须一致
@@ -161,7 +176,8 @@ const WorkSection: FC<{
   // 纯思考段（没有工具）：直接交给内层 group-reasoning 自己折叠，外层不再套
   // 一层「思考」壳——否则展开要先点两次，且两层标题都叫「思考」。
   if (total === 0) return <>{children}</>;
-  if (total === 1 && thoughts === 0) return <>{children}</>;
+  // 单个工具调用同样收进折叠组（对齐 Codex 的「已运行命令」单行摘要）：
+  // 不再直接铺开整条命令/路径，点开才看明细。
   // 组头 = 一行类别汇总（「查阅 4 项，执行 3 命令」→ 收尾后「已查阅 4 项…」）：
   // 文案随 closed 双态切换（summaryGroup completed 口径），只列
   // 真正发生过的类别，顺序固定，语言切换经 useT 即时生效。
@@ -191,7 +207,6 @@ const WorkSection: FC<{
       </span>,
     );
   };
-  if (thoughts) pushCount("chat.toolGroup.workThink", thoughts);
   if (inspect) pushCount("chat.toolGroup.workInspect", inspect);
   if (terminal) pushCount("chat.toolGroup.workTerminal", terminal);
   if (code) pushCount("chat.toolGroup.workCode", code);
@@ -222,7 +237,12 @@ const WorkSection: FC<{
       // 同样会拾取）。
       className="[&_[data-slot=reasoning-trigger]]:py-1 [&_.aui-tool-row>div>button]:py-1 [&_.aui-tool-row-meta]:hidden"
     >
-      <ToolGroupTrigger count={total} active={active} label={label} />
+      <ToolGroupTrigger
+        count={total}
+        active={active}
+        label={label}
+        icon={workSummaryIcon(summary)}
+      />
       <ToolGroupContent>
         {/* 整块全是浏览器工具时，组头已经说了「已浏览 N 次」：把类别喂给行，
             行标签就不再逐条重复「浏览器 ·」前缀（useToolGroupCategory）。
@@ -568,6 +588,10 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
         : collectProcessTexts(msgParts, { fallback: !selfRunning }),
     [variant, msgParts, selfRunning],
   );
+  // groupBy 的函数身份要稳定（见 PartGroupBy 注释），用 ref 读最新集合：
+  // 过程面里被跳过的答案面正文不能把前后两段工作拆成两个折叠组。
+  const processTextsRef = useRef(processTexts);
+  processTextsRef.current = processTexts;
   // 本条消息有没有过程零件（工具/思考/分隔线）：轮末拆分时答案面要靠它决定
   // 运行指示器归谁——过程面在场就由过程面画（工具行下方），过程面不在
   // （纯连接阶段 parts 还是空的、纯文本回答）时答案面是唯一挂着的面。
@@ -611,6 +635,17 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
       // 与两侧的思考/工具并进同一组；渲染侧对空白正文直接跳过（见 case text
       // 前的早退），组内不会多出空行。
       if (part.type === "text" && !(part.text ?? "").trim()) return ["group-work"];
+      // 过程面里被跳过不画的答案面正文（见 collectProcessTexts）：它在答案面
+      // 才渲染，过程面里不可见，同样不能把前后两段工作拆成两个折叠组——
+      // 否则画面上会出现两个紧挨着的组头，中间却什么都没有。
+      if (
+        onlyProcess &&
+        part.type === "text" &&
+        processTextsRef.current &&
+        !processTextsRef.current.has(part)
+      ) {
+        return ["group-work"];
+      }
       // 思考：仍然是内层可折叠组（ReasoningRoot 的展开/收起/流式预览都不变），
       // 只是父路径并进 group-work——外层工作块收起时它整块不挂载。
       if (part.type === "reasoning")
@@ -624,7 +659,7 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
       if (part.type === "tool-call") return ["group-work"];
       return [];
     },
-    [onlyAnswer],
+    [onlyAnswer, onlyProcess],
   );
 
   const content = (
@@ -685,15 +720,29 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
           // 本身渲染不出内容，留着只会在块内多一行空行 / 多一个 flex 间距。
           if (part.type === "text" && !(part.text ?? "").trim()) return <></>;
           switch (part.type) {
-              case "group-work":
+              case "group-work": {
+                // 运行态只属于「正在跑的那一组」：一轮的 assistant 步骤全合并在
+                // 同一条消息里，groupRunning 对整条消息都成立；直接透传会让本轮
+                // 所有历史工作块组头一起扫光。这里按组内是否还有 running 的
+                // tool-call 判定，跑完的组保持静态。
+                const active =
+                  groupRunning &&
+                  part.indices.some((i) => {
+                    const member = msgParts[i];
+                    return (
+                      member?.type === "tool-call" &&
+                      member.status?.type === "running"
+                    );
+                  });
                 return (
                   <WorkSection
                     summary={packWorkSummary(msgParts, part.indices)}
-                    active={groupRunning}
+                    active={active}
                   >
                     {children}
                   </WorkSection>
                 );
+              }
               case "group-delegations": {
                 const toolCallIds: string[] = [];
                 const pendingToolCallIds: string[] = [];

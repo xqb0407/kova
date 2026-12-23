@@ -424,7 +424,7 @@ const TurnWorkSummary: FC<{
   return (
     <div
       data-slot="aui_turn-summary"
-      className="relative mx-auto -mt-3 w-full max-w-(--thread-max-width) pb-3"
+      className="relative mx-auto -mt-3 w-full max-w-(--thread-max-width)"
       // 动画时长变量落在行容器上：chevron 的 transition 与过程区高度动画同拍
       style={{ ["--animation-duration" as string]: `${PROCESS_ANIMATION_MS}ms` }}
     >
@@ -438,7 +438,7 @@ const TurnWorkSummary: FC<{
             setTurnCollapsed(scopedKey, !collapsed);
           }}
           className={cn(
-            "text-muted-foreground hover:text-foreground group/turn-summary flex w-fit cursor-pointer items-center gap-1.5 rounded-md py-0.5 pb-2 text-sm transition-colors",
+            "text-muted-foreground hover:text-foreground group/turn-summary flex w-fit cursor-pointer items-center gap-1.5 rounded-md py-0.5 text-sm transition-colors",
             "focus-visible:ring-ring focus-visible:ring-2 focus-visible:outline-none",
           )}
         >
@@ -457,9 +457,6 @@ const TurnWorkSummary: FC<{
           />
         </button>
       </div>
-      {/* 完成态带一条静态贯穿线当轮次分隔（对齐成熟聊天端状态行：文字 + border-b）。
-          px-2 只包文字行，线本身贯穿整个消息列；运行态是同一条线，只是没有扫光。 */}
-      <div aria-hidden className="border-border/60 h-px w-full border-b" />
     </div>
   );
 };
