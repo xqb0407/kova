@@ -20,7 +20,6 @@ import {
 } from "../../tools/bg-tasks";
 import { removeSessionArtifacts } from "../../sessions/artifact-store";
 import { removeSessionTurnShots } from "../../sessions/turn-shots";
-import { clearTurnFileBaseline } from "../turn-files-capture";
 import {
   copyTranscriptForBranch,
   SIDE_CHAT_BOUNDARY_TEXT,
@@ -348,7 +347,6 @@ async function deleteOneSession(sessionId: string): Promise<void> {
     logErr("delete_session: artifact cleanup failed:", err),
   );
   // 轮尾截图随会话删除（turn-shots.ts 的 LRU 只限单会话体积，跨会话靠这里）
-  clearTurnFileBaseline(sessionId);
   await removeSessionTurnShots(sessionId).catch((err) =>
     logErr("delete_session: turn-shot cleanup failed:", err),
   );

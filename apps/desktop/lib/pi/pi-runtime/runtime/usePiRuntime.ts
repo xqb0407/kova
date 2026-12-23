@@ -489,7 +489,11 @@ const usePiThreadStore = (
     suggestions,
     unstable_capabilities,
   } = options;
-  const isLoading = state.loadState === "loading";
+  // pending（线程 store 挂载后、load() 的 effect 生效前）也按加载中上报：
+  // 否则切换会话的空窗里「还没加载」会被消息视图当成「空会话」，先闪一帧
+  // 欢迎页（判定见 thread.tsx 的 isNewChatView）。loadState 没有 failed 取值，
+  // load() 失败会落回 loaded（带 lastError），不会因此卡成死骨架屏。
+  const isLoading = state.loadState !== "loaded";
   const isRunning = isPiStateRunning(state);
 
   const onLoadError = useEffectEvent((error: unknown) => {
