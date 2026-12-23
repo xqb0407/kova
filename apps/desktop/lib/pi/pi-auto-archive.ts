@@ -14,6 +14,9 @@ import { useSyncExternalStore } from "react";
  *   满足超期条件，下一轮扫描会立刻收回（2026-10-28 用户报）。判定改为
  *   lastMessageAt 与 restoredAt 都超过保留期才入选——保留期从恢复时刻
  *   重新起算，恢复给一个完整宽限期。
+ * - 三个键（偏好/置顶/恢复时刻）都带 storage + focus 跨窗口跟随：
+ *   ThreadAutoArchiver 在每个有会话列表的窗口各挂一份，不跟随就会拿
+ *   启动时的旧快照扫描（另一窗刚置顶的会被归档、关掉的开关还在生效）。
  * - collectAutoArchiveCandidates 不碰任何全局，时间注入便于单测。
  */
 
@@ -49,18 +52,21 @@ function normalizeDays(raw: unknown): number {
     : AUTO_ARCHIVE_DEFAULT_RETENTION_DAYS;
 }
 
+function parsePrefs(parsed: unknown): AutoArchivePrefs {
+  if (typeof parsed !== "object" || parsed === null) return DEFAULTS;
+  const { enabled, retentionDays } = parsed as Partial<AutoArchivePrefs>;
+  return {
+    enabled: enabled === true,
+    retentionDays: normalizeDays(retentionDays),
+  };
+}
+
 function load(): AutoArchivePrefs {
   if (typeof window === "undefined") return DEFAULTS;
   try {
     const raw = window.localStorage.getItem(KEY);
     if (!raw) return DEFAULTS;
-    const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed !== "object" || parsed === null) return DEFAULTS;
-    const { enabled, retentionDays } = parsed as Partial<AutoArchivePrefs>;
-    return {
-      enabled: enabled === true,
-      retentionDays: normalizeDays(retentionDays),
-    };
+    return parsePrefs(JSON.parse(raw));
   } catch {
     return DEFAULTS;
   }
@@ -122,24 +128,80 @@ export function useAutoArchivePrefs(): AutoArchivePrefs {
  * 恢复时刻表（remoteId → 恢复时间戳 ms，localStorage 持久化）。
  * 无订阅者：只有扫描器在扫描时读，不驱动渲染，不需要外部 store 模式。
  */
+function parseRestored(parsed: unknown): Map<string, number> {
+  const out = new Map<string, number>();
+  if (typeof parsed !== "object" || parsed === null) return out;
+  for (const [id, ts] of Object.entries(parsed as Record<string, unknown>)) {
+    if (typeof ts === "number" && Number.isFinite(ts)) out.set(id, ts);
+  }
+  return out;
+}
+
 function loadRestored(): ReadonlyMap<string, number> {
   if (typeof window === "undefined") return new Map();
   try {
     const raw = window.localStorage.getItem(RESTORED_KEY);
     if (!raw) return new Map();
-    const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed !== "object" || parsed === null) return new Map();
-    const out = new Map<string, number>();
-    for (const [id, ts] of Object.entries(parsed as Record<string, unknown>)) {
-      if (typeof ts === "number" && Number.isFinite(ts)) out.set(id, ts);
-    }
-    return out;
+    return parseRestored(JSON.parse(raw));
   } catch {
     return new Map();
   }
 }
 
 let restoredSnapshot = loadRestored();
+
+// 跨窗口同步（同 pi-pinned-sessions 的 storage + focus 兑底）：ThreadAutoArchiver
+// 也挂在 clone-thread-shell 等独立窗口里，若不跟随 storage 事件——
+// ① 偏好：本窗关掉开关/调大保留期后，另一窗拿旧快照继续归档；
+// ② 恢复时刻表：A 窗恢复的会话在 B 窗没有宽限期记录，下一轮扫描会被
+//    立刻收回（恢复保护失效）。
+// 本窗自己的写入走 setSnapshot/persistRestored，不会触发 storage 事件。
+if (typeof window !== "undefined") {
+  const resyncPrefs = () => {
+    const next = load();
+    if (
+      next.enabled === snapshot.enabled &&
+      next.retentionDays === snapshot.retentionDays
+    )
+      return;
+    snapshot = next;
+    for (const l of listeners) l();
+  };
+  window.addEventListener("storage", (event) => {
+    if (event.key === KEY) {
+      if (typeof event.newValue === "string") {
+        try {
+          snapshot = parsePrefs(JSON.parse(event.newValue));
+          for (const l of listeners) l();
+        } catch {
+          resyncPrefs(); // 落回重读
+        }
+      } else {
+        resyncPrefs(); // 条目被删除/清空：重读兑底
+      }
+      return;
+    }
+    if (event.key === RESTORED_KEY) {
+      if (typeof event.newValue === "string") {
+        try {
+          restoredSnapshot = parseRestored(JSON.parse(event.newValue));
+        } catch {
+          restoredSnapshot = loadRestored();
+        }
+      } else {
+        restoredSnapshot = loadRestored();
+      }
+      return;
+    }
+    // key === null：localStorage 被整体 clear，两个键都重读
+    resyncPrefs();
+    restoredSnapshot = loadRestored();
+  });
+  window.addEventListener("focus", () => {
+    resyncPrefs();
+    restoredSnapshot = loadRestored();
+  });
+}
 
 function persistRestored() {
   try {

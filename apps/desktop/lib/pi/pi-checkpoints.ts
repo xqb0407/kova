@@ -47,8 +47,8 @@ export type RunCheckpoint = {
    */
   paths?: string[];
   /**
-   * v2：结算刻工作区 diff 全量（含 bash/脚本/其他会话）。卡片用于渲染
-   * “未归属”段；不参与本会话归属。
+   * v2：结算刻工作区 diff 全量（含 bash/脚本/其他会话）。未归属部分不上
+   * 检查点卡（归 Git 面板）；不参与本会话归属。
    */
   diffPaths?: string[];
   /**
