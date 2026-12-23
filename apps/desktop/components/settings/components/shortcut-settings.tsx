@@ -137,7 +137,10 @@ export const ShortcutSettings: FC = () => {
     const isRecording = recording === action.id;
     return (
       <div key={action.id}>
-        <SettingRow label={t(action.labelKey)} desc={t(action.descKey)}>
+        <SettingRow
+          label={t(action.labelKey)}
+          desc={action.descKey ? t(action.descKey) : undefined}
+        >
           {isRecording ? (
             <span className="flex items-center gap-2">
               <span className="text-muted-foreground animate-pulse text-sm">

@@ -16,17 +16,16 @@ export const zhSettings = {
     defaultMode: "默认模式",
     defaultModeDegraded: "当前 sidecar 版本不支持，仅界面生效",
     defaultModeWork:
-      "日常办公：交付导向，隐藏 Git，工具步骤收敛为摘要",
+      "交付导向，隐藏 Git，工具步骤收敛为摘要",
     defaultModeDesign:
-      "UI 设计：设计稿与高保真原型优先，隐藏 Git",
+      "设计稿与高保真原型优先，隐藏 Git",
     defaultModeCode: "开发：完整工具与细节（Git、可展开输出）",
     modeCodeDefault: "编码（默认）",
     modeWork: "工作",
     modeDesign: "设计",
     scrollTitle: "滚动",
     scrollAnchor: "滚动锚定",
-    scrollAnchorDesc:
-      "顶部锚定：发完消息后你的问题钉在视口顶部，回复在下方展开；贴底跟随：视口始终跟着最新内容走（默认）。切换会重载对话视口（滚动位置复位、已展开的折叠块收起、输入框重建——草稿保留、光标位置重置）。",
+    scrollAnchorDesc: "顶部锚定：提问固定在视口顶部；贴底跟随：始终停在最新内容（默认）。切换会重载对话视口。",
     scrollAnchorTop: "顶部锚定",
     scrollAnchorBottom: "贴底跟随",
     attachmentsTitle: "附件",
@@ -39,7 +38,7 @@ export const zhSettings = {
     libraryTitle: "资料库",
     libraryRoot: "资料库位置",
     libraryRootDefault:
-      "缺省位置（随备份）。可改为任意文件夹，如网盘同步目录。",
+      "默认位置（随备份）；可指向网盘等任意文件夹。",
     libraryRootCustom: "自定义位置，不随云备份；切换不搬移文件。",
     resolving: "解析中…",
     change: "更改…",
@@ -65,7 +64,7 @@ export const zhSettings = {
     switchDialogTitle: "切换任务产物位置？",
     switchDialogPathLabel: "新位置：",
     switchDialogBody:
-      "可迁移现有产物，或仅切换（旧文件保留、应用内不再显示）。中断安全，不会丢数据。",
+      "可迁移现有产物，或仅切换（旧文件保留但不再显示）；中断不丢数据。",
     switchNoMigrate: "仅切换，不迁移",
     switchMigrate: "迁移并切换",
     pickLibraryTitle: "选择资料库位置",
@@ -161,7 +160,7 @@ export const zhSettings = {
     pagePrefsTitle: "页面偏好",
     editColors: "配色编辑对象",
     editColorsDesc:
-      "上面的浅色/深色选择正在编辑哪一套配色；前景/背景按模式保存，未覆盖项跟随主题",
+      "正在编辑上方所选（浅色/深色）的配色；未覆盖项跟随主题",
     light: "浅色",
     dark: "深色",
     uiFont: "UI 字体",
@@ -230,7 +229,7 @@ export const zhSettings = {
     wallpaperEnable: "启用壁纸",
     wallpaperEnableDesc: "保留图片与参数",
     wallpaperTargets: "铺设区域",
-    wallpaperTargetsDesc: "壁纸显示在哪些区域（至少保留一个；Windows 标题栏跟随侧边栏）",
+    wallpaperTargetsDesc: "壁纸显示的区域（至少保留一个；Windows 标题栏跟随侧边栏）",
     wallpaperTargetChat: "会话页",
     wallpaperTargetSidebar: "侧边栏",
     wallpaperTargetPages: "其他页面",
@@ -419,8 +418,7 @@ export const zhSettings = {
     endpointDesc: "完整的 traces 摄取 URL。",
     langfuseCloud: "Langfuse 云端",
     headers: "请求头",
-    headersDesc:
-      "每行一条 Key: Value。Langfuse 用 Authorization: Basic（公钥:私钥 的 base64）。",
+    headersDesc: "每行一条 Key: Value；Langfuse 用 Authorization: Basic（公钥:私钥 的 base64）。",
     sampleRate: "采样率",
     sampleRateDesc: "按「次运行」粒度抽样上传；1 = 全量。",
     redact: "内容脱敏",
@@ -461,8 +459,7 @@ export const zhSettings = {
     desc: "配置本机应用与本地 Agent 的网络代理，保存后重启 Kova 生效。",
     mode: "代理方式",
     modeRow: "代理模式",
-    modeDesc:
-      "配置本地 Agent 访问模型与网页服务时使用的网络代理，保存后重启 Kova 生效。本地与局域网地址始终直连。",
+    modeDesc: "Agent 访问模型与网页所用的代理，保存后重启生效；本地与局域网地址始终直连。",
     modeSystem: "跟随系统",
     modeDirect: "直连",
     modeCustom: "手动配置",
@@ -507,12 +504,9 @@ export const zhSettings = {
     title: "快捷键",
     app: "应用",
     appDesc:
-      "点击「修改」后按新组合键，Esc 取消；需含 ⌘/Ctrl 或 Alt。",
+      "点「修改」后按下新组合键，Esc 取消；需含 ⌘/Ctrl 或 Alt。",
     composer: "输入框",
-    composerDesc:
-      "仅输入框内生效；「换行」只支持 Enter 组合。",
     fixed: "固定按键",
-    fixedDesc: "组件标准交互，不可自定义。",
     cancelClose: "取消 / 关闭",
     cancelCloseDesc: "Esc 关闭弹层、退出编辑或停止操作",
     listNav: "列表导航",
@@ -524,23 +518,23 @@ export const zhSettings = {
     conflict: "与「{label}」冲突",
     errModifierComposer: "需包含 ⌘/Ctrl 或 Alt 修饰符，或使用 Enter / F1–F12 功能键",
     errModifierGlobal: "需包含 ⌘/Ctrl 或 Alt 修饰符，或使用 F1–F12 功能键",
-    errNewline: "换行受编辑器限制，仅支持 Enter / Shift+Enter / ⌘Enter 等 Enter 组合",
+    errNewline: "换行仅支持 Enter 组合（Shift/⌘ + Enter）",
     actions: {
-      toggleSearch: { label: "搜索命令面板", desc: "唤起 / 收起全局搜索" },
-      newThread: { label: "新对话", desc: "开启一个新会话" },
-      toggleSidebar: { label: "显示 / 隐藏侧边栏", desc: "开合左侧导航侧边栏" },
-      toggleAgentPanel: { label: "显示 / 隐藏 Agent 面板", desc: "开合右侧 Agent 面板" },
-      toggleTerminal: { label: "显示 / 隐藏终端面板", desc: "开合底部的终端面板" },
-      openSettings: { label: "打开设置", desc: "进入设置页" },
-      openAutomations: { label: "打开自动化", desc: "进入自动化任务管理页" },
-      toggleTheme: { label: "切换主题", desc: "浅色 / 深色互切" },
+      toggleSearch: { label: "搜索命令面板" },
+      newThread: { label: "新对话" },
+      toggleSidebar: { label: "显示 / 隐藏侧边栏" },
+      toggleAgentPanel: { label: "显示 / 隐藏 Agent 面板" },
+      toggleTerminal: { label: "显示 / 隐藏终端面板" },
+      openSettings: { label: "打开设置" },
+      openAutomations: { label: "打开自动化" },
+      toggleTheme: { label: "切换主题" },
       sendMessage: {
         label: "发送消息",
-        desc: "提交当前输入（Enter / ⌘Enter 原生，其余组合拦截）",
+        desc: "Enter / ⌘Enter 保持原生行为",
       },
       newline: {
         label: "输入框换行",
-        desc: "插入换行（仅 Enter 组合）",
+        desc: "仅支持 Enter 组合",
       },
     },
   },
@@ -548,7 +542,7 @@ export const zhSettings = {
     title: "桌宠",
     enableSection: "启用与显示位置",
     enableDesc:
-      "应用内角标或独立悬浮窗；任务状态变化时做动作并提醒。",
+      "角标或悬浮窗显示，任务状态变化时做动作提醒。",
     enable: "启用桌宠",
     enableHint: "关闭后角标与悬浮窗一并收起",
     position: "显示位置",
@@ -752,7 +746,7 @@ export const zhSettings = {
     scanning: "正在扫描 ~/.ssh/config…",
     noHosts: "没有发现可添加的主机，请先在 ~/.ssh/config 中配置具体的 Host。",
     added: "已添加",
-    noNewAliases: "~/.ssh/config 中没有新的 Host 别名；已添加的主机可在上方下拉直接选择。",
+    noNewAliases: "~/.ssh/config 中没有新的 Host 别名；已添加的主机在上方下拉选择。",
     manualAdd: "手动添加",
     cancel: "取消",
     add: "添加",
@@ -782,8 +776,7 @@ export const zhSettings = {
   },
   inboxSources: {
     title: "收件箱",
-    subtitle:
-      "把 GitHub、GitLab、Jira、Linear 里需要你处理的指派、评审请求和 @提及接进收件箱。",
+    subtitle: "把 GitHub / GitLab / Jira / Linear 的指派、评审请求与 @提及接进收件箱。",
     refresh: "刷新状态",
     sectionTitle: "来源",
     connection: "连接",
@@ -831,22 +824,22 @@ export const zhSettings = {
     providers: {
       github: {
         description: "指派给你、请求你评审、@你的未读通知。",
-        scope: "Classic PAT 勾选 notifications + repo（评论/PR 动作需写权限）；Fine-grained PAT 授予 Notifications 只读，并给 Issues/Pull requests 读写。",
+        scope: "Classic PAT 勾选 notifications + repo；Fine-grained PAT 授 Notifications 只读、Issues/PR 读写。",
         baseUrlPlaceholder: "https://api.github.com（企业版填 https://host/api/v3）",
       },
       gitlab: {
         description: "待办里的指派、评审请求、@提及和合并冲突。",
-        scope: "需要 read_api；评论/合并等写操作还需要 api 权限。自托管实例请在实例内创建 Personal Access Token。",
+        scope: "需要 read_api；评论/合并等写操作还需 api。自托管实例在实例内创建 Token。",
         baseUrlPlaceholder: "https://gitlab.com",
       },
       jira: {
         description: "指派给你且未完成的 Issue。",
-        scope: "Cloud 用邮箱 + API Token；Server/DC 用 Personal Access Token。发表评论需要 Issue 写权限。",
+        scope: "Cloud 用邮箱 + API Token；Server/DC 用 PAT；发评论需 Issue 写权限。",
         baseUrlPlaceholder: "https://your-domain.atlassian.net",
       },
       linear: {
         description: "指派给你且未完成/未取消的 Issue。",
-        scope: "在 Linear「安全与访问」里创建 Personal API Key；发表评论需要写权限。",
+        scope: "在 Linear「安全与访问」创建 Personal API Key；发评论需写权限。",
       },
     },
     fields: {
@@ -984,23 +977,20 @@ export const zhSettings = {
   },
   backgroundTasks: {
     title: "后台任务",
-    desc: "让 Task 把子任务放到后台跑：父轮立即结束，完成后报告自动回到会话。默认开启，可在此关闭（仅影响 Task 子任务）。",
+    desc: "让 Task 子任务在后台跑，完成后报告自动回到会话；仅影响 Task 子任务。",
     enabled: "允许后台子任务",
-    enabledDesc:
-      "Task 获得 runInBackground 参数：子任务脱离当前轮继续跑，跑完后把报告投回这个会话（同一轮的多个报告会合并成一次唤醒）。",
+    enabledDesc: "Task 获得 runInBackground 参数：子任务脱离当前轮运行，完成后报告投回本会话（同轮多份合并）。",
     report: "完成回投",
     reportDesc: "任务完成时如何回到对话；手动暂停队列或队列已满时只进收件箱。",
     report_auto: "自动续一轮",
     report_inbox: "只进收件箱",
-    footer:
-      "后台子任务与前台子代理共用并发上限；用户停止对话不会取消它们，可在子智能体面板里停止。bash 长命令等待窗口到点自动转后台是独立机制，不受此开关影响，可在快速查看浮层查看和停止。",
+    footer: "与前台子代理共用并发上限；停止对话不会取消后台任务，可在子智能体面板停止。bash 转后台不受此开关影响。",
   },
   crashRecovery: {
     title: "崩溃恢复",
     desc: "应用崩溃或重启后，让中断的对话能接着干，而不是从头再说一遍。",
     mode: "恢复方式",
-    modeDesc:
-      "自动恢复只重试最近 30 分钟内的模型请求；执行命令、改文件等副作用工具永远不会自动重跑。",
+    modeDesc: "自动恢复只重试 30 分钟内的模型请求；命令、改文件等有副作用的工具永不重跑。",
     off: "关闭",
     manual: "仅提示",
     auto: "自动恢复（默认）",
@@ -1097,7 +1087,7 @@ export const zhSettings = {
     apiKeyHintHeader: "Key 将注入上方请求头",
     apiKeyHintBody: "Key 将注入请求体模板",
     apiKeyHintNone:
-      "尚未引用:在请求 URL / 请求头 / 请求体模板任意位置写 {{apiKey}},此处保存的 Key 会自动注入",
+      "在 URL / 请求头 / 请求体任一处写 {{apiKey}}，即可注入此处保存的 Key",
     resultsPath: "结果数组路径",
     resultsPathDesc:
       "如 results / data.items；留空取根数组。",
@@ -1144,8 +1134,7 @@ export const zhSettings = {
     localDesktopOnly: "本地模型只在桌面端可用；当前是网页端，请改用远程接口。",
     loading: "正在读取本地模型状态…",
     downloadSource: "下载源",
-    downloadSourceDesc:
-      "镜像=前缀 + 官方完整地址（ghproxy 类加速）；留空或清空前缀走官方 GitHub。",
+    downloadSourceDesc: "镜像 = 前缀 + 官方地址；留空走官方 GitHub。",
     sourceOfficial: "官方 GitHub",
     sourceCustom: "自定义镜像",
     mirrorInvalid: "镜像前缀必须是 http(s) 地址",
@@ -1156,12 +1145,11 @@ export const zhSettings = {
     cancel: "取消",
     downloadFailed: "下载失败：{error}",
     localNote:
-      "模型从 sherpa-onnx 官方 GitHub release 下载，断点可续；同时只保留一个本地模型，下载新的会自动删除旧的。Qwen3-ASR 精度最好但约 838MB，SenseVoice/Dolphin 更小更快。",
+      "模型从官方 GitHub 下载，断点可续；只保留一个本地模型。Qwen3-ASR 最准（约 838MB），SenseVoice/Dolphin 更小更快。",
     remoteTitle: "远程接口",
     endpoint: "端点",
     endpointDesc: "留空使用官方端点：{default}",
-    endpointCustomDesc:
-      "OpenAI 兼容基址（如 https://host/v1），也可直接粘贴 …/audio/transcriptions。",
+    endpointCustomDesc: "OpenAI 兼容基址（如 https://host/v1），也可直接填 …/audio/transcriptions。",
     model: "模型",
     modelDesc: "服务端模型 id；自定义服务可填任意值。",
     language: "语言",
@@ -1198,21 +1186,14 @@ export const zhSettings = {
   },
   browserControl: {
     title: "电脑控制",
-    desc: "AI 能操作的两个面：应用内的浏览器（网页）与本机桌面窗口。这里决定它能看到什么、能操作到什么程度。",
     ability: "能力",
     browserDrive: "浏览器驱动",
     browserDriveDesc: "允许导航、点击、输入与滚动。",
     pixelShot: "像素截图",
-    pixelShotDesc:
-      "ARIA 无法描述页面时，用无头 Chrome 截一张图，仅读取当前网址。",
     browserData: "浏览器数据",
-    browserDataDesc: "缓存与登录状态；清除后需重新登录。",
     clearCache: "清除内置浏览器缓存",
-    clearCacheDesc: "清除 HTTP 缓存、Cache Storage 与 Service Worker，保留 Cookie。",
     clearCacheAction: "清除缓存",
     clearAll: "清除全部浏览器数据",
-    clearAllDesc:
-      "删除内置浏览器里的 Cookie、站点数据与缓存，所有网站退出登录。此操作不可撤销。",
     clearAllAction: "清除全部",
     clearing: "清除中…",
     webOnlyHint: "网页端仅展示，需桌面宿主才能生效。",
@@ -1225,37 +1206,30 @@ export const zhSettings = {
       "所有网站将退出登录，此操作不可撤销。",
     cancel: "取消",
     identity: "登录状态",
-    identityDesc:
-      "把本机 Chrome / Edge / Brave（含所有配置档）的登录状态带到内置浏览器，读取密钥会弹系统钥匙串授权。",
     importIdentity: "导入 Chrome / Edge / Brave 登录状态",
-    importIdentityDesc:
-      "一次性读取 Chrome / Edge / Brave 所有配置档里已保存的 Cookie 与密码，带到内置浏览器，AI 就能直接打开你已经登录的网站。",
     importAction: "导入 Cookie 与密码",
     importing: "读取中…",
     savedLogins: "已存密码（{count}）",
-    savedLoginsDesc: "按站点与账号展示；密码只在填表时解密使用。",
     clearLogins: "清空",
     clearLoginsConfirmTitle: "清空已存密码？",
-    clearLoginsConfirmDesc: "所有已导入的密码会被删除，需要时重新导入。",
+    clearLoginsConfirmDesc: "将删除所有已导入密码，需要时重新导入。",
     loginsCleared: "已清空已存密码",
     loginsStoreCorrupted: "已存密码库文件已损坏",
     loginsStoreCorruptedDesc:
-      "当前按空库处理（已存密码暂时不可用）；重新导入一次即可覆盖重建，不需要手动删文件。",
+      "当前按空库处理；重新导入一次即可重建。",
     consent: "AI 站点授权",
-    consentDesc:
-      "面板里的页面能力默认放行（执行脚本、读控制台与网络）。需要收紧时在这里按站点改为「禁止」或「每次询问」；只改样式的注入不需要授权。",
-    consentEmpty: "还没有按站点的记录：全部默认放行。",
+    consentEmpty: "暂无按站点记录，默认全部放行。",
     consentAdd: "添加",
     consentOriginPlaceholder: "https://example.com",
     consentOriginLabel: "站点地址",
     importWaiting: "等待浏览器退出",
     importWaitingDesc:
-      "Chrome/Edge 正在运行并锁住了它的数据文件，完全退出浏览器后会自动继续导入。",
+      "浏览器占用数据文件；完全退出后自动继续导入。",
     consentAllow: "允许",
     consentDeny: "禁止",
     consentAsk: "每次询问",
     sessionOnly: "仅本次会话",
-    sessionGrantsHint: "以下授权只对本次会话有效，关掉浏览器面板或重启应用后自动失效。",
+    sessionGrantsHint: "以下授权仅本次会话有效，关闭面板即失效。",
     revoke: "撤销",
     capability: {
       evaluate: "执行页面脚本",
@@ -1274,16 +1248,13 @@ export const zhSettings = {
     beta: "Beta",
     computerUse: "电脑控制",
     computerUseDesc:
-      "允许面板投屏本机窗口，并把 computer_windows / computer_observe / computer_act 交给 AI。默认关闭；只开这一项时 AI 只能看窗口清单，既不发图也不动鼠标。",
+      "允许 AI 访问本机桌面窗口（computer_* 工具）。默认关。",
     foreground: "允许前台控制",
     foregroundDesc:
-      "允许 AI 真的点击、输入、滚动：会移动你的鼠标并把目标窗口抢到前台。本版没有零焦点通道，所以要操作就必须开这一项；每次操作都会写入审计日志（数据目录 computer-audit.jsonl）。",
+      "真实点击与输入（会移动鼠标、抢占焦点）；操作写入审计日志。",
     observeImage: "允许看图",
-    observeImageDesc:
-      "允许把窗口截图发给模型。关闭时 AI 只能拿到窗口标题与尺寸，面板里你看到的画面不会进上下文。",
+    observeImageDesc: "窗口截图发给模型；关闭时只有标题与尺寸。",
     screenShot: "屏幕截图",
-    screenShotDesc:
-      "允许 AI 截取整块屏幕以排查桌面或视觉问题。",
     webOnlyHint: "网页端仅展示，需桌面宿主才能生效。",
   },
   autoReview: {
@@ -1303,7 +1274,7 @@ export const zhSettings = {
   },
   question: {
     title: "提问设置",
-    desc: "Question 工具提问时是否等待回答：阻塞 = 必须作答，跳过 = 尽快继续，自动 = 由 Agent 判断。",
+    desc: "Question 提问的等待策略：阻塞必须作答，跳过尽快继续，自动由 Agent 判断。",
     defaultMode: "全局默认",
     defaultModeBlock: "提问卡必须作答后才继续。",
     defaultModeSkip: "不展示提问卡，Agent 按推荐项或最合理假设继续。",
@@ -1503,7 +1474,7 @@ export const zhSettings = {
       "归档选中的 {count} 个项目？项目内会话会一起归档，可在本页恢复。",
     batchDeleteTitle: "批量彻底删除项目",
     batchDeleteConfirm:
-      "彻底删除选中的 {count} 个项目？只删除项目配置与目录归属，会话历史保留；此操作不可撤销。",
+      "彻底删除选中的 {count} 个项目？会话历史保留；此操作不可撤销。",
     batchArchived: "已归档 {count} 个项目",
     batchDeleted: "已删除 {count} 个项目",
     batchPartial: "完成 {ok}/{total}，失败 {failed} 个（保留选中可重试）",
@@ -1516,7 +1487,7 @@ export const zhSettings = {
     removeAction: "移除 {count} 个项目",
     deleteTitle: "彻底删除 {count} 个项目？",
     deleteConfirm:
-      "项目会从侧栏和项目选择器中彻底删除。项目内的会话历史保留（可在搜索中找到，不再出现在侧栏），磁盘上的项目文件夹不受影响。",
+      "项目将从侧栏与选择器中彻底删除。会话历史保留（可在搜索中找到），磁盘文件不受影响。",
     deleteRecoverHint: "彻底删除不可恢复；只想隐藏请用「移除」。",
     deleteAction: "彻底删除",
     deleteDataTitle: "同时删除它的数据",
@@ -1617,7 +1588,7 @@ export const zhSettings = {
     createBranch: "命名分支",
     branchCreated: "分支已命名",
     branchNameLabel: "分支名",
-    branchDesc: "为任务分支命名（会重命名创建时的 kova/<任务名>）。未提交的改动仍需在 Git 面板提交保存。",
+    branchDesc: "任务分支名（重命名创建时的 kova/<任务名>）；未提交改动仍需自行提交。",
     branchPlaceholder: "留空则沿用 kova/<任务名>",
     branchOk: "确定",
     delete: "删除 worktree",
@@ -1722,7 +1693,7 @@ export const zhSettings = {
     passphraseUnsetPlaceholder: "未设置，备份不加密",
     rememberPassphrase: "记住口令",
     notBackedUp:
-      "不备份浏览器缓存、日志、附件中转与 Cookie。个人配置可能含明文 token，建议设置口令；换机后需重输 API key。",
+      "不备份浏览器缓存、日志与 Cookie；配置可能含明文 token，建议设口令。",
     sectionTarget: "备份目标",
     channel: "通道",
     channelDesc: "备份用 WebDAV，在线分享用 S3。",
@@ -1790,7 +1761,7 @@ export const zhSettings = {
     choosePackageDesc: "校验通过后需重启应用完成换入。",
     chooseFile: "选择文件…",
     restoreFooter:
-      "恢复会覆盖备份内容，旧数据保留在 pre-restore；恢复后会清空已存凭据（API key、通道、SSH 与 IM），只恢复可信备份。",
+      "恢复会覆盖现有数据（旧数据保留在 pre-restore），并清空已存凭据；只恢复可信备份。",
   },
   storage: {
     title: "存储空间",
@@ -1818,7 +1789,7 @@ export const zhSettings = {
     cleanTitle: "清理「{label}」？",
     cleanAllTitle: "清理全部缓存？",
     cleanAllDesc:
-      "将清理渲染缓存、日志（7 天前）、崩溃报告、数据库旧备份、模型缓存、插件源缓存与 Worktree 回收站。浏览器站点数据、会话与历史不会被删除。",
+      "清理渲染缓存、7 天前日志、崩溃报告、旧数据库备份、模型与插件源缓存等；不删浏览器数据与会话。",
     cleanResult: "已释放 {size}",
     cleanResultPartial: "已释放 {size}，{failed} 项未能删除",
     cleanFailed: "清理失败：{error}",
@@ -1852,7 +1823,7 @@ export const zhSettings = {
       },
       "model-cache": {
         label: "MCP 缓存与审计",
-        hint: "MCP 工具清单缓存与调用审计（~/.kova/mcp-cache.json、mcp-audit.jsonl）。",
+        hint: "MCP 工具清单缓存与调用审计。",
       },
       "plugin-sources": {
         label: "插件源缓存",
@@ -1884,11 +1855,11 @@ export const zhSettings = {
       },
       attachments: {
         label: "附件中转",
-        hint: "粘贴文档的落盘中转副本；清空后历史消息里的附件可能打不开，最近 1 小时的中转文件会保留。",
+        hint: "粘贴文档的中转副本；清空后历史消息里的附件可能打不开。",
       },
       checkpoints: {
         label: "Git 检查点",
-        hint: "轮次撤销/恢复用的影子仓库；默认只清 30 天未使用的项目；共享目录只清已删除会话的旧检查点，「全部」保留最近 24 小时。",
+        hint: "撤销/恢复用的影子仓库；只清 30 天未用项目与已删会话的旧检查点。",
       },
       "task-workspace": {
         label: "任务产物",
@@ -1915,7 +1886,7 @@ export const zhSettings = {
       action: "清理旧会话…",
       title: "清理旧会话",
       desc:
-        "将永久删除符合条件的会话，及其转录、调用轨迹、产物和检查点；自动化历史中引用的会话也会受影响。",
+        "永久删除符合条件的会话及其转录、轨迹、产物与检查点。",
       scopeLabel: "清理范围",
       scopeArchived: "已归档的会话",
       scopeDays: "{days} 天未活动",
@@ -2048,7 +2019,7 @@ export const zhSettings = {
     editBuiltinStyle: "编辑内置风格「{name}」",
     editReplyStyle: "编辑回复风格",
     newReplyStyle: "新建回复风格",
-    builtinPromptPlaceholder: "用 Markdown 覆写这个档位的完整提示词；清空则回落内置默认文案",
+    builtinPromptPlaceholder: "用 Markdown 覆写该档位完整提示词；清空回落默认",
     stylePromptPlaceholder:
       "用 Markdown 描述这种回复的语气与表达习惯，例如：\n\n- 文风偏文学，善用比喻\n- 多用短句，不用 emoji",
   },
@@ -2232,7 +2203,7 @@ export const zhSettings = {
         "该值仍是 sidecar 缺省猜测（网关未提供此元数据），对照网关文档核实后填入即可确认",
       normalizedBadge: "目录推测",
       normalizedTitle:
-        "按目录同名模型推导{matched}：modelId 带命名空间前缀，已按尾段反查。核对网关文档后填入即可确认",
+        "按目录同名模型推导{matched}：modelId 已带命名空间前缀，核对网关文档后确认",
       matchedSuffix: "（{id}）",
       inputModality: "输入模态",
       text: "文本",
@@ -2240,7 +2211,7 @@ export const zhSettings = {
       reasoning: "支持深度思考",
       t2i: "可生成图片",
       t2iTitle:
-        "标记为可生成图片的模型（如 gpt-image-1 / dall-e-3 / seedream）：勾选后才会出现在「文生图 → 默认文生图模型」下拉里；供 generate_image 工具按 OpenAI images 协议调用",
+        "标记为文生图模型：勾选后出现在「文生图 → 默认文生图模型」下拉，供 generate_image 调用",
       costInput: "输入单价",
       costOutput: "输出单价",
       cacheRead: "缓存读",
@@ -2249,9 +2220,9 @@ export const zhSettings = {
       cacheTtlLong: "缓存 TTL·长",
       undefinedValue: "未声明",
       ttlShortTitle:
-        "prompt cache 短档 TTL（秒），如 Anthropic 300 / OpenAI 300：填写后该模型才会参与缓存保活（cache warmer）",
+        "prompt cache 短档 TTL（秒），如 Anthropic 300：填写后该模型才参与缓存保活",
       ttlLongTitle:
-        "prompt cache 长档 TTL（秒），如 Anthropic 3600 / OpenAI 86400：仅当端点支持长保留时填写",
+        "prompt cache 长档 TTL（秒），如 Anthropic 3600：仅端点支持长保留时填写",
       overrideHint: "填写即覆盖；清空恢复推导值。",
       restoreAuto: "恢复自动",
       thinkingLevels: "思考档位",
@@ -2260,7 +2231,7 @@ export const zhSettings = {
       editedFromCatalog: "基于目录值编辑；改动将作为该模型的覆盖保存",
       offValue: "关闭时下发",
       offValueTitle:
-        "关闭思考时显式下发的参数值。默认开思考的网关必须填它才关得掉（OpenAI 兼容常见值：none）；留空 = 不发关闭参数。",
+        "关闭思考时显式下发的参数值（常见 none）；默认开思考的网关必须填，留空 = 不发关闭参数",
       offPlaceholder: "如 none，留空不发送",
       availableLevels: "可用档位",
       // 档位复选框文案：中文标签 + 实际下发值（用户按网关报错里的值对账）
@@ -2276,7 +2247,7 @@ export const zhSettings = {
       desc: "从 opencode / Codex / External / CC-Switch 导入服务，配置只读。",
       noneFoundTitle: "没扫到可导入的模型服务。Kova 会在下面这几个位置找：",
       readFailed: "{source} 配置读取失败：{error}",
-      emptyConfig: "{sources} 的配置里没有可导入的服务（需要配了 baseUrl 的 provider）。",
+      emptyConfig: "{sources} 的配置里没有可导入的服务（需已配 baseUrl 的 provider）。",
       filterPlaceholder: "按名称或地址过滤",
       pathsOr: "或",
       selectNone: "全不选",
@@ -2372,7 +2343,7 @@ export const zhSettings = {
     bindingStale: "原密钥绑定因启动配置变化已失效，当前不会注入。重新选择密钥并保存即可恢复。",
     noGlobalSecrets: "密钥库里还没有可用的全局密钥；先到“设置 → 智能体 → 密钥”创建。",
     insecureHttp:
-      "这是非环回的明文 HTTP 端点：凭证与工具调用内容可能被网络截获。保存即表示你知晓并接受该风险。",
+      "非环回明文 HTTP 端点：凭证可能被网络截获，保存即接受该风险。",
     fieldDescription: "描述（注入系统提示词，帮助模型选择）",
     descriptionPlaceholder: "如 GitHub API：仓库、issue、PR 操作",
     advanced: "高级选项",
@@ -2401,8 +2372,7 @@ export const zhSettings = {
     save: "保存",
     saving: "保存中…",
     jsonTitle: "JSON 导入 MCP 服务器",
-    jsonFieldLabel:
-      "mcpServers JSON（兼容 Claude Code / Cursor；语法错误会标红）",
+    jsonFieldLabel: "mcpServers JSON（兼容 Claude Code / Cursor，语法错误标红）",
     importWorkspaceFooter: "工作区级 · 导入到 .kova/mcp.json",
     importSystemFooter: "系统级 · 导入到 ~/.kova/mcp.json",
     importing: "导入中…",
@@ -2560,10 +2530,8 @@ export const zhSettings = {
     readonly: "只读",
     managed: "本机安装",
     builtinManaged: "内置托管",
-    builtinManagedHint:
-      "这是随应用分发的内置技能。应用升级时会覆盖此处的编辑；如需长期自定义，请复制到工作区技能。",
-    builtinManagedLocked:
-      "内置托管技能随应用分发：不支持编辑、删除或禁用（删除会被下次同步补回）；如需自定义，请复制到工作区技能。",
+    builtinManagedHint: "内置技能：应用升级会覆盖这里的编辑；长期自定义请复制到工作区技能。",
+    builtinManagedLocked: "内置托管技能不可编辑、删除或禁用；如需自定义请复制到工作区技能。",
     noDescription: "未填写描述",
     noContent: "暂无正文",
     preview: "预览 {name}",
@@ -2763,8 +2731,7 @@ export const zhSettings = {
     resetDefault: "恢复出厂定义",
     confirmReset: "确认恢复出厂定义",
     builtinNameLocked: "内置 Agent 不能改名；需要新名字请用「复制为系统级」",
-    builtinYamlNameLocked:
-      "内置 Agent 不可改名：YAML 里的 name 必须保持为 {name}（需要新名字请用复制）",
+    builtinYamlNameLocked: "内置 Agent 不可改名：YAML 的 name 须保持 {name}；需要新名字请用复制",
     enableAria: "{name} 启用",
     sectionBuiltin: "内置",
     sectionBuiltinDesc:
@@ -2929,7 +2896,7 @@ export const zhSettings = {
   },
   uhp: {
     title: "UHP",
-    desc: "Unified Harness Protocol：把 Kova 的 pi-agent 暴露成标准 harness，或把任务委派给外部 harness。默认关闭，仅监听本机回环地址。",
+    desc: "把 pi-agent 暴露成标准 harness，或把任务委派给外部 harness。默认关闭，仅监听本机回环地址。",
     serverTitle: "UHP 服务端",
     stopped: "未启动",
     enable: "启用服务端",
@@ -2942,7 +2909,7 @@ export const zhSettings = {
     workspaceCurrent: "当前工作区",
     workspaceEmpty: "暂无项目，请先在侧栏创建项目",
     approval: "任务审批档",
-    approvalDesc: "UHP 任务无人应答审批卡；workspace-write 推荐，auto 会放开全部工具",
+    approvalDesc: "UHP 任务无人应答审批卡；推荐 workspace-write，auto 放开全部工具",
     apiKey: "API Key",
     apiKeyDesc: "客户端使用 Authorization: Bearer <key>；轮换后旧 key 立即失效",
     noKey: "尚未生成",
@@ -2950,10 +2917,10 @@ export const zhSettings = {
     keyOnce: "新 key 只显示这一次；请立即复制保存。",
     harnessesTitle: "可用 Harness",
     harnessesDesc: "V1 对外暴露内置 pi-agent；每个 harness 有独立默认模型与工作区。",
-    noHarness: "还没有 harness。服务端启动时会自动创建；如果一直为空，可重启服务端或检查模型配置。",
+    noHarness: "还没有 harness；服务端启动时会自动创建，一直为空可重启服务端或检查模型配置。",
     noModel: "未设置默认模型",
     clientTitle: "UHP 客户端",
-    clientDesc: "把子代理委派给外部 UHP 服务（如 HarnessRouter）。工作区 YAML 只能引用这里的服务器 id，不能携带 URL/token。",
+    clientDesc: "把子代理委派给外部 UHP 服务（如 HarnessRouter）；工作区 YAML 只能引用这里的服务器 id。",
     noClient: "还没有配置外部服务器",
     noToken: "无 token",
     discover: "测试 / 发现",

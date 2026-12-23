@@ -355,12 +355,7 @@ export const BrowserSettings: FC = () => {
   return (
     <div className="flex h-full flex-col overflow-y-auto">
       <div className="flex w-full max-w-5xl flex-col gap-8 self-center px-8 py-8">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">{t("settings.browserControl.title")}</h1>
-          <p className="text-muted-foreground mt-1 text-sm leading-relaxed">
-            {t("settings.browserControl.desc")}
-          </p>
-        </div>
+        <h1 className="text-2xl font-bold tracking-tight">{t("settings.browserControl.title")}</h1>
 
         {/* 本机桌面：投屏总开关与屏幕截图（越的是应用边界，授权对象不是网页，
             所以单独一节放在浏览器能力之前） */}
@@ -386,10 +381,7 @@ export const BrowserSettings: FC = () => {
                 }}
               />
             </SettingRow>
-            <SettingRow
-              label={t("settings.browserControl.pixelShot")}
-              desc={t("settings.browserControl.pixelShotDesc")}
-            >
+            <SettingRow label={t("settings.browserControl.pixelShot")}>
               <Switch
                 checked={browserTools.pixelShot}
                 onCheckedChange={(v) => {
@@ -408,14 +400,8 @@ export const BrowserSettings: FC = () => {
           <h3 className="flex items-center gap-1.5 pt-1 text-ui font-semibold">
             {t("settings.browserControl.identity")}
           </h3>
-          <p className="text-muted-foreground text-sm leading-relaxed">
-            {t("settings.browserControl.identityDesc")}
-          </p>
           <div className="bg-muted/50 divide-none flex flex-col rounded-2xl p-2">
-            <SettingRow
-              label={t("settings.browserControl.importIdentity")}
-              desc={t("settings.browserControl.importIdentityDesc")}
-            >
+            <SettingRow label={t("settings.browserControl.importIdentity")}>
               <Button
                 variant="outline"
                 className="bg-background"
@@ -428,10 +414,7 @@ export const BrowserSettings: FC = () => {
                   : t("settings.browserControl.importAction")}
               </Button>
             </SettingRow>
-            <SettingRow
-              label={t("settings.browserControl.savedLogins", { count: logins.length })}
-              desc={t("settings.browserControl.savedLoginsDesc")}
-            >
+            <SettingRow label={t("settings.browserControl.savedLogins", { count: logins.length })}>
               <Button
                 variant="destructive"
                 size="sm"
@@ -474,14 +457,8 @@ export const BrowserSettings: FC = () => {
           <h3 className="flex items-center gap-1.5 pt-1 text-ui font-semibold">
             {t("settings.browserControl.browserData")}
           </h3>
-          <p className="text-muted-foreground text-sm leading-relaxed">
-            {t("settings.browserControl.browserDataDesc")}
-          </p>
           <div className="bg-muted/50 divide-none flex flex-col rounded-2xl p-2">
-            <SettingRow
-              label={t("settings.browserControl.clearCache")}
-              desc={t("settings.browserControl.clearCacheDesc")}
-            >
+            <SettingRow label={t("settings.browserControl.clearCache")}>
               <Button
                 variant="outline"
                 className="bg-background"
@@ -494,10 +471,7 @@ export const BrowserSettings: FC = () => {
                   : t("settings.browserControl.clearCacheAction")}
               </Button>
             </SettingRow>
-            <SettingRow
-              label={t("settings.browserControl.clearAll")}
-              desc={t("settings.browserControl.clearAllDesc")}
-            >
+            <SettingRow label={t("settings.browserControl.clearAll")}>
               <Button
                 variant="destructive"
                 size="sm"
@@ -517,9 +491,6 @@ export const BrowserSettings: FC = () => {
           <h3 className="flex items-center gap-1.5 pt-1 text-ui font-semibold">
             {t("settings.browserControl.consent")}
           </h3>
-          <p className="text-muted-foreground text-sm leading-relaxed">
-            {t("settings.browserControl.consentDesc")}
-          </p>
           <div className="bg-muted/50 divide-none flex flex-col rounded-2xl p-2">
             {consents.length === 0 && sessionGrants.length === 0 ? (
               <p className="text-muted-foreground px-3 py-2 text-ui leading-5">
