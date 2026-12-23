@@ -43,20 +43,36 @@ user 消息里的图片静默替换成占位文本。Kova 的既定行为是「�
   thinking 为 string 时放行，活跃路径封死。
 - mistral-conversations 的同类访问：项目不使用 mistral provider。
 
-## @assistant-ui/core@0.3.27
+## @assistant-ui/core@0.3.44
 
-`dist/react/runtimes/RemoteThreadListThreadListRuntimeCore.js` 的
-`_switchToThread`：上游要等新线程 runtime 附着完成（`startThreadRuntime`）
-才通过 `_setMainThreadId` 翻转 `_mainThreadId`，等待窗口内 UI 一直渲染
-上一条会话——移动端叠加 index→chat 路由转场后「切换先闪上次对话，再骨架，
-才加载」肉眼可见。补丁改为切换一开始就乐观翻转 `_mainThreadId` 并 notify：
-`getMainThreadRuntimeCore` 落到 `EMPTY_THREAD_CORE`（`isLoading=true`、
-`messages=[]`），thread UI 直接进 `isHistoryLoadingView` 骨架态；附着失败
-（如线程被删）时回滚到原线程并原样抛错。副作用（均为改善）：
-`onThreadIdChange`/`threads.selectionChanged` 提前触发（chat 页水合更早开始）、
-切换窗口内对主线程发消息会落到 inert 空核报错而不是误发进旧线程。
-0.3.27 起上游把主线程指针赋值收敛到 `_setMainThreadId`，补丁已在
-`_switchToThread` 开头做乐观翻转、await 失败时回滚。
+0.3.44 起 `useRemoteThreadListRuntime` 对没有 `unstable_Provider` 的 adapter（Kova 的
+pi/cloud adapter 都是）走新的 `RemoteThreadList` store client，旧
+`RemoteThreadListThreadListRuntimeCore` 只在 `unstable_Provider` 分支保留且已标记
+deprecated。补丁因此改打在活跃路径
+`dist/react/client/RemoteThreadList.js`（同时也适用于旧类在未来升级中被彻底移除的
+情况；若后续上游恢复使用旧类，需把下面两处按同样口径迁移）：
+
+1. **断连类 thread list 加载失败降级日志**
+   `getLoadThreadsPromise` 的 catch 与 `loadMore` 的 catch 里，上游固定
+   `console.error`。与桌面端网关断开时列表加载失败是必然的预期状态，React Native
+   开发构建会把 `console.error` 弹成 LogBox 红条盖住 UI。补丁按错误文案识别
+   connectivity 类失败（connection closed / not connected / failed to fetch /
+   network error / timeout / unauthorized / ...）降级为 `console.log`；其它错误照旧
+   `console.error`，不掩盖真问题。
+
+2. **切线程乐观翻转 `mainThreadId`**
+   `selectThread` 上游要等新线程 runtime 附着完成（`ensureThread` /
+   `isThreadAttached`）后才 `assignMainThreadId(current.id)`，等待窗口内 UI 一直
+   渲染上一条会话（移动端叠加路由转场后「先闪上次对话，再骨架，才加载」肉眼可见）。
+   补丁在进入 `try` 后立刻乐观 `assignMainThreadId(targetId)` 并通知
+   `notifyRemoteId`：`getMainThreadRuntimeCore` 落到 `EMPTY_THREAD_CORE`
+   （`isLoading=true`、`messages=[]`），thread UI 直接进入历史骨架态；附着失败或
+   线程在切换中途消失（`newThread && current.status !== "new"` 等）时回滚到原
+   线程并原样抛错。副作用（均为改善）：`onThreadIdChange` 提前触发、切换窗口内对
+   主线程发消息落到 inert 空核报错而不是误发进旧线程。
+
+旧 0.3.27 补丁改的是 `RemoteThreadListThreadListRuntimeCore.js`；升级到 0.3.44 后该
+文件已不是 Kova adapter 的活跃路径，保留旧补丁只会误导，已随升级替换。
 
 ## 升级指引（同上）
 

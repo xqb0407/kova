@@ -13,9 +13,9 @@
     "unified": "^11.0.5",
     "@codemirror/view": "^6.43.12",
     "ai": "^7.0.105",
-    "@assistant-ui/store": "^0.3.16",
-    "@assistant-ui/core": "^0.3.22",
-    "@assistant-ui/tap": "^0.9.20",
+    "@assistant-ui/store": "^0.3.26",
+    "@assistant-ui/core": "^0.3.44",
+    "@assistant-ui/tap": "^0.9.29",
     "@lobehub/ui": "5.63.3"
   },
   "scripts": {
@@ -53,7 +53,7 @@
     "test:teams": "bun run --filter pi-harness test:teams"
   },
   "patchedDependencies": {
-    "@assistant-ui/core@0.3.27": "patches/@assistant-ui%2Fcore@0.3.27.patch"
+    "@assistant-ui/core@0.3.44": "patches/@assistant-ui%2Fcore@0.3.44.patch"
   },
   "devDependencies": {
     "playwright-core": "1.56.1"

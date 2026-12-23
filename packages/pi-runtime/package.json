@@ -22,7 +22,7 @@
     "pi-protocol": "workspace:*"
   },
   "devDependencies": {
-    "@assistant-ui/core": "^0.3.22",
+    "@assistant-ui/core": "^0.3.44",
     "@types/bun": "^1.4.2",
     "@types/node": "^22.10.2",
     "@types/react": "^19.3.0",

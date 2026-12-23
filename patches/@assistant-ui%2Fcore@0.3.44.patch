@@ -1,0 +1,103 @@
+diff --git a/dist/react/client/RemoteThreadList.js b/dist/react/client/RemoteThreadList.js
+--- a/dist/react/client/RemoteThreadList.js
++++ b/dist/react/client/RemoteThreadList.js
+@@ -35,6 +35,22 @@
+ 	remoteId: result.remoteId,
+ 	externalId: result.externalId
+ });
++
++// [kova patch] 断连类失败不落 LogBox：与桌面端网关断开时"列表加载失败"是必然的
++// 预期状态，而 React Native 开发构建会把 console.error 弹成底部红条/LogBox 通知，
++// 盖住 UI（真机上是"网关没开却弹 expo 错误"）。connectivity 类降级为 log（应用侧
++// 用自己的弹窗提示）；其它错误照旧 error，不掩盖真问题。
++const isConnectivityFailure = (error) => {
++	const text = String((error && error.message) || error || "");
++	return /connection closed|not connected|failed to fetch|network request failed|network error|timeout|unauthorized|is not running|reconnecting|socket/i.test(text);
++};
++const logThreadListFailure = (message, error) => {
++	if (isConnectivityFailure(error)) {
++		console.log(message, error);
++		return;
++	}
++	console.error(message, error);
++};
+ const useThreadListItemClient = (props) => {
+ 	const $ = c(24);
+ 	const { data, isMain, isInitialMain, isRunning, isMounted, onSwitchTo, onRename, onUpdateCustom, onArchive, onUnarchive, onDelete, onGenerateTitle, onInitialize, onUnmount, onDetach } = props;
+@@ -557,7 +573,7 @@
+ 			}
+ 		}).catch((error) => {
+ 			if (generation !== session.loadGeneration) return;
+-			console.error("[assistant-ui] thread list load failed:", error);
++			logThreadListFailure("[assistant-ui] thread list load failed:", error);
+ 			session.loadPromise = void 0;
+ 			session.replaceListPending = false;
+ 			store.update({
+@@ -725,7 +741,7 @@
+ 			}
+ 		}).catch((error_0) => {
+ 			if (generation_0 !== session.loadGeneration) return;
+-			console.error("[assistant-ui] thread list loadMore failed:", error_0);
++			logThreadListFailure("[assistant-ui] thread list loadMore failed:", error_0);
+ 		}).then(() => {
+ 			if (session.loadMorePromise === task) session.loadMorePromise = void 0;
+ 			setSettledLoads((count_0) => count_0 + 1);
+@@ -848,13 +864,35 @@
+ 			session.startedIds.add(targetId);
+ 			setStartedIds((prev_0) => prev_0.includes(targetId) ? prev_0 : [...prev_0, targetId]);
+ 		}
++		// [kova patch] 乐观翻转：切换一开始就把主线程指针挪到目标线程。
++		// 上游要等新线程 runtime 附着完成才翻转，等待窗口内 UI 会一直渲染
++		// 上一条会话（移动端叠加路由转场后明显可见）。提前翻转让
++		// getMainThreadRuntimeCore 落到 EMPTY_THREAD_CORE（isLoading=true，
++		// messages=[]），UI 立即进入历史骨架态而不是闪旧消息。附着失败时
++		// 回滚到原线程并原样抛错。
++		const optimisticPreviousMainThreadId = session.mainThreadId;
++		let optimisticSwitched = false;
++		const rollbackOptimisticSwitch = () => {
++			if (!optimisticSwitched || generation_2 !== session.switchGeneration || !isSameThread(store.value, targetId, session.mainThreadId)) return;
++			assignMainThreadId(optimisticPreviousMainThreadId);
++			const previousData = getThreadData(store.value, optimisticPreviousMainThreadId);
++			if (previousData) notifyRemoteId(previousData.remoteId, emitThreadIdChange);
++		};
+ 		try {
++			if (!isSameThread(store.value, targetId, session.mainThreadId)) {
++				optimisticSwitched = true;
++				assignMainThreadId(targetId);
++				notifyRemoteId(data.remoteId, emitThreadIdChange);
++			}
+ 			if (ensureThread && (isThreadAttached?.(targetId) !== true || !clientRef.current.threads.__internal_getThreadBody?.(targetId))) {
+ 				await ensureThread(data);
+ 				if (generation_2 !== session.switchGeneration) return;
+ 			}
+ 			let current = getThreadData(store.value, targetId);
+-			if (current?.id !== targetId) return;
++			if (current?.id !== targetId) {
++				rollbackOptimisticSwitch();
++				return;
++			}
+ 			if (current.status === "archived" && options?.unarchive !== false && session.adapter.unarchive) {
+ 				const { remoteId } = await current.initializeTask;
+ 				if (generation_2 !== session.switchGeneration) return;
+@@ -878,7 +916,10 @@
+ 				}
+ 			}
+ 			if (generation_2 !== session.switchGeneration) return;
+-			if (newThread && current.status !== "new") return;
++			if (newThread && current.status !== "new") {
++				rollbackOptimisticSwitch();
++				return;
++			}
+ 			assignMainThreadId(current.id);
+ 			while (ensureThread && isThreadAttached?.(current.id) === false) {
+ 				let supersede;
+@@ -896,6 +937,9 @@
+ 			notifyRemoteId(current.remoteId, emitThreadIdChange);
+ 			if (newThread) session.onSwitchToNewThread?.();
+ 			else session.onSwitchToThread?.(current.id);
++		} catch (error) {
++			rollbackOptimisticSwitch();
++			throw error;
+ 		} finally {
+ 			if (pendingEnsure_0) {
+ 				pendingEnsure_0.count--;
