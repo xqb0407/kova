@@ -49,14 +49,20 @@
 }
 @theme inline {
   @keyframes collapsible-down {
+    /* 展开揭示不逐帧改高度：点击那一帧布局即落到位（下方内容一步到位），
+       内容用 clip-path 从上往下擦出——clip-path 动画不触发布局，软件合成
+       （gpu_compositing=disabled_software）+ 分数 DPR（102% 缩放）下也不会
+       逐帧抖动（逐帧高度动画在此环境必然抖，2026-12-23 探针 + 用户实测）。
+       收起仍走 collapsible-up 的高度关键帧：关闭态靠它的 fill-mode-forwards
+       钉在高度 0，不能改成裁剪。
+       注意：聊天视口内的展开已在下方单独归零——那里布局本就一帧到位，再擦出
+       只会让文字看起来「被从上往下拉出来」（2026-12-23 用户报「往下微动」）。
+       这条保留给视口外的面板（设置页、子智能体等）。 */
     from {
-      height: 0;
+      clip-path: inset(0 0 100% 0);
     }
     to {
-      height: var(
-              --radix-collapsible-content-height,
-              var(--collapsible-panel-height, auto)
-      );
+      clip-path: inset(0 0 -2rem 0);
     }
   }
   @keyframes collapsible-up {
@@ -278,6 +284,27 @@
   }
   --animate-optimize-glow: optimize-glow 1.6s ease-in-out infinite;
 }
+
+/* 收起同样一帧完成：data-closed 的塌陷动画逐帧改高度，在软件合成 + 分数
+   DPR 下与展开一样会抖（2026-12-23 用户实测「收起也没区别」）。时长归零后
+   fill-mode-forwards 仍会把关闭态钉在高度 0，行为不变，只是不再逐帧。 */
+[data-slot="aui_thread-viewport"] [data-closed] {
+  animation-duration: 0ms !important;
+}
+
+/* 聊天视口内的展开同样一帧完成（2026-12-23 用户实测「展开折叠文字往下微动」）。
+   折叠块的布局在点击那一帧就到最终高度（面板是自然高度，只有收起关键帧写
+   height），这时再叠一层 clip-path 自上而下擦出，等于让文字在已经到位的
+   位置上被「往下拉出来」——位移是假的，方向感是真的。归零后展开只剩面板
+   子元素自己的 fade-in（内层 animate-in，时长不受本规则影响），空间与内容
+   一起到位，不再有方向性运动。
+   口径与上面收起那条一致（data-closed 也是视口内泛匹配）：弹出层走 portal 挂在
+   body 下、不在视口内，视口里带 data-open 的只有折叠面板本身；面板子元素的
+   fade-in 以父级 data-open 为条件（group-data-open），自身没有该属性，不受影响。 */
+[data-slot="aui_thread-viewport"] [data-open] {
+  animation-duration: 0ms !important;
+}
+
 
 /* 统一扫光（消息列表状态文案、工具行标签、面板进行中文案共用一套）：
    直接给文字做 background-clip:text 渐变（对齐 的 animated-gradient-text）。
@@ -782,15 +809,18 @@ html.theme-switching *::after {
     --removed-body-scroll-bar-size: 0px !important;
   }
 
+  /* 滑块常显淡色，不搞「hover 才显形」。实测（Electron 44/45 双版本对照）：
+     现在的 Chromium 里指针悬浮滚动区内的任意内容（卡片/文字）时，滚动条
+     thumb 就会按 ::-webkit-scrollbar-thumb:hover 的样式渲染——thumb 默认
+     透明 + hover 有色时，观感就是「滚动条闪一下」，移开回落、再进再闪。
+     所以 thumb 必须常显恒色，且不能留 hover 加深（会跟着内容悬浮跳变）。
+     （Firefox 分支，Chromium 走下面的 ::-webkit-scrollbar。） */
   @supports not selector(::-webkit-scrollbar) {
     * {
       scrollbar-width: thin;
-      scrollbar-color: transparent transparent;
-    }
-    *:hover {
       scrollbar-color: color-mix(
               in srgb,
-              var(--muted-foreground) 35%,
+              var(--muted-foreground) 20%,
               transparent
       )
       transparent;
@@ -803,18 +833,17 @@ html.theme-switching *::after {
   *::-webkit-scrollbar-track {
     background: transparent;
   }
+  /* 同上：常显恒色（20%）。不要加 ::-webkit-scrollbar-thumb:hover 加深——
+     它在现在的 Chromium 里跟着「悬浮滚动区内容」触发，不是真的指在滑块上；
+     只保留拖拽中（:active）加深这一种有意图的反馈。 */
   *::-webkit-scrollbar-thumb {
-    background-color: transparent;
-    border-radius: 9999px;
-  }
-  *:hover::-webkit-scrollbar-thumb {
     background-color: color-mix(
             in srgb,
-            var(--muted-foreground) 30%,
+            var(--muted-foreground) 20%,
             transparent
     );
+    border-radius: 9999px;
   }
-  *::-webkit-scrollbar-thumb:hover,
   *::-webkit-scrollbar-thumb:active {
     background-color: color-mix(
             in srgb,
