@@ -49,20 +49,18 @@
 }
 @theme inline {
   @keyframes collapsible-down {
-    /* 展开揭示不逐帧改高度：点击那一帧布局即落到位（下方内容一步到位），
-       内容用 clip-path 从上往下擦出——clip-path 动画不触发布局，软件合成
-       （gpu_compositing=disabled_software）+ 分数 DPR（102% 缩放）下也不会
-       逐帧抖动（逐帧高度动画在此环境必然抖，2026-12-23 探针 + 用户实测）。
-       收起仍走 collapsible-up 的高度关键帧：关闭态靠它的 fill-mode-forwards
-       钉在高度 0，不能改成裁剪。
-       注意：聊天视口内的展开已在下方单独归零——那里布局本就一帧到位，再擦出
-       只会让文字看起来「被从上往下拉出来」（2026-12-23 用户报「往下微动」）。
-       这条保留给视口外的面板（设置页、子智能体等）。 */
+    /* 与 external 同口径：用面板实测高度做关键帧（高度 0 → 实测值），内层只做淡入。
+       高度逐帧会触发布局，代价比 clip-path 高，但观感是真正的「撑开」而不是
+       「被从上往下刷出来」；分层上已做齐（transition-none、变量隔断、淡入只
+       作用直接子层），避免无关子树跟着重算。 */
     from {
-      clip-path: inset(0 0 100% 0);
+      height: 0;
     }
     to {
-      clip-path: inset(0 0 -2rem 0);
+      height: var(
+              --radix-collapsible-content-height,
+              var(--collapsible-panel-height, auto)
+      );
     }
   }
   @keyframes collapsible-up {
@@ -164,6 +162,14 @@
   --color-success: var(--success);
   --color-warning: var(--warning);
   --animate-marquee: marquee 30s linear infinite;
+  /* 折叠/手风琴：keyframes 早就有，但一直漏了 --animate-* 主题变量，导致
+     animate-collapsible-down/up 是无效类——折叠从来没有真正的高度动画，
+     Base UI 判定「无动画」还会立刻卸载面板（收起表现为瞬态）。时长走
+     --animation-duration（调用点可按面板覆盖），缓动与其它抽屉动画一致。 */
+  --animate-collapsible-down: collapsible-down var(--animation-duration, 200ms) var(--ease-drawer);
+  --animate-collapsible-up: collapsible-up var(--animation-duration, 200ms) var(--ease-drawer);
+  --animate-accordion-down: accordion-down var(--animation-duration, 200ms) var(--ease-drawer);
+  --animate-accordion-up: accordion-up var(--animation-duration, 200ms) var(--ease-drawer);
   --animate-marquee-vertical: marquee-vertical 30s linear infinite;
   --animate-shimmer: shimmer 2.5s linear infinite;
   --color-glass-thin-bg: var(--glass-thin-bg);
@@ -285,25 +291,11 @@
   --animate-optimize-glow: optimize-glow 1.6s ease-in-out infinite;
 }
 
-/* 收起同样一帧完成：data-closed 的塌陷动画逐帧改高度，在软件合成 + 分数
-   DPR 下与展开一样会抖（2026-12-23 用户实测「收起也没区别」）。时长归零后
-   fill-mode-forwards 仍会把关闭态钉在高度 0，行为不变，只是不再逐帧。 */
-[data-slot="aui_thread-viewport"] [data-closed] {
-  animation-duration: 0ms !important;
-}
-
-/* 聊天视口内的展开同样一帧完成（2026-12-23 用户实测「展开折叠文字往下微动」）。
-   折叠块的布局在点击那一帧就到最终高度（面板是自然高度，只有收起关键帧写
-   height），这时再叠一层 clip-path 自上而下擦出，等于让文字在已经到位的
-   位置上被「往下拉出来」——位移是假的，方向感是真的。归零后展开只剩面板
-   子元素自己的 fade-in（内层 animate-in，时长不受本规则影响），空间与内容
-   一起到位，不再有方向性运动。
-   口径与上面收起那条一致（data-closed 也是视口内泛匹配）：弹出层走 portal 挂在
-   body 下、不在视口内，视口里带 data-open 的只有折叠面板本身；面板子元素的
-   fade-in 以父级 data-open 为条件（group-data-open），自身没有该属性，不受影响。 */
-[data-slot="aui_thread-viewport"] [data-open] {
-  animation-duration: 0ms !important;
-}
+/* 聊天视口内的折叠与视口外同口径（external 式高度关键帧 + 直接子层淡入）：
+   之前为绕开「逐帧高度抖动」把 data-open/data-closed 的时长归零，代价是展开
+   完全没有动画、收起瞬间消失。分层做齐后（transition-none、折叠高度变量隔断、
+   淡入只作用直接子层）恢复关键帧动画；若目标环境仍抖，优先怀疑软件合成 +
+   分数 DPR，而不是动画写法。 */
 
 
 /* 统一扫光（消息列表状态文案、工具行标签、面板进行中文案共用一套）：
@@ -1228,6 +1220,10 @@ html.dark[data-window-effect][data-wallpaper]:not([data-wallpaper-targets~="page
    尺寸突变同样会诱发它反复校正（manager 头注点名过的跳变源）。 */
 [data-slot="aui_thread-viewport"] {
   overflow-anchor: none;
+  /* 恒预留滚动条槽位：折叠展开/收起会让内容跨过「一屏」边界，滚动条出现或
+     消失会把整列消息横向推开约 15px——高度动画一亮就会被看成「整体往左偏」。
+     stable 让槽位常驻，内容宽度不再随是否溢出变化。 */
+  scrollbar-gutter: stable;
 }
 
 /* 轮内过程区（折叠轮的展开面板）：面板内不做屏外跳过。

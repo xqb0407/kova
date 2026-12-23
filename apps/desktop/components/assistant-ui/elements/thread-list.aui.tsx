@@ -2235,6 +2235,7 @@ const ProjectGroupsSection: FC<{
             {/* 折叠动效对齐 侧边栏：面板高度关键帧 + 内容整体淡入淡出。
                 会话行不再逐行级联，避免「高度在长、行又在错峰冒出来」的双层动效 */}
             <CollapsibleContent
+              fade={false}
               className={cn(
                 "group/collapsible-content overflow-hidden outline-none",
                 "ease-in-out",
@@ -2244,6 +2245,13 @@ const ProjectGroupsSection: FC<{
                 "data-closed:fill-mode-forwards",
                 "data-closed:pointer-events-none",
                 "[--tw-duration:var(--animation-duration)]",
+                // 动画只由当前面板的 data-state 作用于直接子层：group 变体会
+                // 匹配祖先的 open，嵌套列表里会让内层在祖先展开时误播淡入。
+                "data-open:[&>div]:animate-in",
+                "data-open:[&>div]:fade-in-0",
+                "data-closed:[&>div]:animate-out",
+                "data-closed:[&>div]:fade-out-0",
+                "data-closed:[&>div]:fill-mode-forwards",
               )}
             >
               <ProjectChildRowContext.Provider value>
@@ -2251,12 +2259,8 @@ const ProjectGroupsSection: FC<{
                   className={cn(
                     "relative flex flex-col gap-0.5 pl-0",
                     "ease-in-out motion-reduce:animate-none",
-                    "group-data-open/collapsible-content:animate-in",
-                    "group-data-open/collapsible-content:fade-in-0",
-                    "group-data-closed/collapsible-content:animate-out",
-                    "group-data-closed/collapsible-content:fade-out-0",
-                    "group-data-closed/collapsible-content:fill-mode-forwards",
-                    "[--tw-duration:var(--animation-duration)]",
+                    // 变量隔断：折叠高度只供面板高度动画使用，不继承进子树。
+                    "[--collapsible-panel-height:initial]",
                   )}
                 >
                   {visibleIndices.map((index, i) => (

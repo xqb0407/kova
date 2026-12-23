@@ -269,6 +269,9 @@ function ReasoningRoot({
  */
 const FADE_MASK_BOTH =
   "linear-gradient(to bottom, transparent 0, #000 2rem, #000 calc(100% - 2rem), transparent 100%)";
+/** 全不透明遮罩：不在视觉上淡出任何东西，只为让裁剪表面在展开/收起之间常驻。
+ *  mask 从「有」变「无」会销毁裁剪表面、让文字重新栅格化，分数缩放下表现为横向抽动。 */
+const FADE_MASK_NONE = "linear-gradient(to bottom, #000 0, #000 100%)";
 
 /**
  * 展开箭头：思考 / 已答提问 / 计划退出共用的唯一实现（三处曾各复制一份长类
@@ -463,10 +466,13 @@ function ReasoningContent({
   // 展开态不再由面板固定裁掉顶部：滚动渐隐交给 ReasoningText 按滚动位置现算
   // （滚到顶就完整显示第一行）。面板的固定遮罩叠在滚动遮罩上会让首行永远发虚，
   // 两套遮罩作用于同一片文字还会重复建立裁剪表面。
-  const maskImage = isPreview ? FADE_MASK_BOTH : undefined;
+  const maskImage = isPreview ? FADE_MASK_BOTH : FADE_MASK_NONE;
 
   return (
     <CollapsibleContent
+      // 思考块不叠内层淡入：opacity 动画会临时把正文提升为合成层，结束后拆层
+      // 触发重栅格化，展开瞬间文字会横向抽动 1px（2026-12-23 用户实测）。
+      fade={false}
       data-slot="reasoning-content"
       className={cn(
         "aui-reasoning-content text-muted-foreground relative overflow-hidden text-sm outline-none",
@@ -641,7 +647,7 @@ function ReasoningText({
         // [scrollbar-gutter:stable]：展开后正文超过 max-h-64 会出纵向滚动条
         // （全局 ::-webkit-scrollbar 是占位的经典滚动条 6px），不预留槽位时
         // 滚动条一出现正文可用宽度变窄 6px，整段文字会向左重排「动一下」
-        "aui-reasoning-text relative z-0 max-h-64 overflow-y-auto [scrollbar-gutter:stable] pt-2 pb-2 leading-relaxed",
+        "aui-reasoning-text relative z-0 max-h-64 overflow-y-auto [scrollbar-gutter:stable] [--collapsible-panel-height:initial] pt-2 pb-2 leading-relaxed",
         // 套框时横向内边距给到滚动层：正文不贴边框，滚动条落在框内右缘。
         bordered && "px-3",
         // 不挂 transform-gpu：它把正文常驻提升为合成层，Windows 分数 DPR 下
