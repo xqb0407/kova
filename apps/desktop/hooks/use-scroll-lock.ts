@@ -128,9 +128,10 @@ export const useScrollLock = <T extends HTMLElement = HTMLElement>(
       if (threadLive && userFoldIntent) {
         yieldViewportFollow();
       }
-      if (threadLive) {
-        suspendViewportScroll(animationDuration + 32);
-      }
+      // 折叠动画期间一律挂起管理器，不只在流式中：历史轮回看时内容通常已超
+      // 一屏，管理器会在动画的每一帧跑 settle（贴尾/钉顶写 scrollTop），窄窗口
+      // 下就是肉眼可见的逐帧抖动。动画期间的位置由下面的稳定器独占。
+      suspendViewportScroll(animationDuration + 32);
     }
 
     /** 视口稳定器（仅聊天视口）：
