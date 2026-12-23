@@ -75,6 +75,12 @@
   color: var(--muted-foreground);
 }
 
+.cx-toolbar-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
 .cx-scroll {
   width: 100%;
   overflow-x: hidden;
@@ -82,7 +88,7 @@
 
 /* 消息列：Codex 默认 48rem，左右各留一点 gutter */
 .cx-thread {
-  width: min(100%, 48rem);
+  width: min(100%, var(--cx-thread-width, 48rem));
   margin-inline: auto;
   padding: 20px 24px 120px;
   font-size: 14px;
@@ -364,6 +370,21 @@
   min-width: 0;
 }
 
+.cx-workflow-entry[data-group="true"] > .cx-workflow-entry-main {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.cx-workflow-entry[data-group="true"] > .cx-workflow-entry-main > .cx-workflow-entry-button {
+  width: fit-content;
+}
+
+.cx-workflow-children {
+  display: flex;
+  flex-direction: column;
+  margin-left: 20px;
+}
+
 .cx-workflow-entry-button {
   display: flex;
   align-items: center;
@@ -617,6 +638,110 @@
   font-size: 11px;
   letter-spacing: 0.06em;
   text-transform: uppercase;
+}
+
+/* --------------------------- Kova 改造示例卡片 --------------------------- */
+
+.cx-kova-card {
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--card);
+}
+
+.cx-kova-card-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+}
+
+.cx-kova-file-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  border-top: 1px solid var(--border);
+}
+
+.cx-kova-file-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 8px;
+  border-radius: 8px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.cx-kova-file-row:hover,
+.cx-kova-file-row:focus-within {
+  background: var(--muted);
+}
+
+.cx-file-letter {
+  flex-shrink: 0;
+  width: 14px;
+  color: oklch(0.62 0.16 65);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.cx-kova-file-name {
+  overflow: hidden;
+  max-width: 45%;
+  flex-shrink: 0;
+  color: var(--foreground);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cx-kova-file-dir {
+  overflow: hidden;
+  min-width: 0;
+  flex: 1;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cx-kova-file-actions {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+  margin-left: 8px;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.cx-kova-file-row:hover .cx-kova-file-actions,
+.cx-kova-file-row:focus-within .cx-kova-file-actions {
+  opacity: 1;
+}
+
+.cx-mini-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 24px;
+  padding: 0 7px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--background);
+  color: var(--muted-foreground);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+.cx-mini-button:hover {
+  color: var(--foreground);
+  background: var(--muted);
 }
 
 .cx-specs {
