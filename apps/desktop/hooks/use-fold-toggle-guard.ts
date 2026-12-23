@@ -16,7 +16,7 @@ import { useCallback, useMemo } from "react";
  * 再执行，反而多一次改动。
  */
 let lockedUntil = 0;
-/** 最近一次「用户主动开合」的时刻：useScrollLock 据此把本轮的滚动权交还用户——
+/** 最近一次「用户主动开合」的时刻：折叠滚动协调器据此把本轮的滚动权交还用户——
  *  手动点开的折叠块是「我要停在这里读」，动画结束后不能再被
  *  ViewportScrollManager 贴回流式底部。自动收起走 mark()，不置用户意图。 */
 let userIntentAt = 0;
@@ -62,7 +62,7 @@ export const useFoldToggleGuard = (
     const now = performance.now();
     if (now < lockedUntil) return false;
     lockedUntil = now + windowFor(animationDuration);
-    // 手动开合：记下用户意图，交给 useScrollLock 让位
+    // 手动开合：记下用户意图，交给折叠滚动协调器让位
     userIntentAt = now;
     return true;
   }, [animationDuration]);

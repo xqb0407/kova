@@ -15,7 +15,6 @@ import {
 } from "react";
 import type { ToolCallMessagePartComponent } from "@assistant-ui/react";
 import { isResizing, onResizeSettled } from "@/lib/ui/resize-session";
-import { useScrollLock } from "@/hooks/use-scroll-lock";
 import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
 import { t, useT, type TFunc } from "@/lib/i18n";
 import { McpAppDialog } from "./mcp-app-dialog";
@@ -338,7 +337,6 @@ export const ToolRow: FC<ToolRowProps> = ({
 }) => {
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
   const foldRef = useRef<HTMLDivElement>(null);
-  const lockScroll = useScrollLock(foldRef, ROW_FOLD_ANIMATION_MS, "工具行");
   const allowToggle = useFoldToggleGuard(ROW_FOLD_ANIMATION_MS);
   // 统一由 assistant-message 分发处注入；无 meta 时（独立复用 ToolRow）为 null
   const meta = useToolCallMeta();
@@ -541,7 +539,6 @@ export const ToolRow: FC<ToolRowProps> = ({
         open={open}
         onOpenChange={(v) => {
           if (!allowToggle()) return;
-          lockScroll();
           setUserOpen(v);
         }}
         style={

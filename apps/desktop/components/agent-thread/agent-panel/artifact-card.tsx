@@ -46,7 +46,6 @@ import { DiffStats } from "./section-shell";
 import { getSubagentArtifactPaths, useSubagentArtifactVersion } from "@/lib/subagent/subagent-runs";
 import { usePanelCwd } from "@/lib/workspace/use-panel-cwd";
 import { fsOpen, fsReveal } from "@/lib/workspace/fs";
-import { useScrollLock } from "@/hooks/use-scroll-lock";
 import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
 import {
   Collapsible,
@@ -402,18 +401,15 @@ const ArtifactFold: FC<{ artifacts: MessageArtifact[] }> = ({ artifacts }) => {
     [artifacts],
   );
 
-  // 高度动画期间钉住滚动位置（检查点卡同款）：折叠组在消息末尾，展开会把下方
-  // 内容整体推走，不钉住的话视口会跟着乱跳
+  // 折叠滚动由共享 Collapsible 统一登记给协调器，组件自己只管动画与节流
   const panelRef = useRef<HTMLDivElement>(null);
-  const lockScroll = useScrollLock(panelRef, FOLD_ANIMATION_MS, "产物");
   const allowToggle = useFoldToggleGuard(FOLD_ANIMATION_MS);
   const prevOpen = useRef(open);
   useLayoutEffect(() => {
     if (prevOpen.current === open) return;
     prevOpen.current = open;
     allowToggle.mark();
-    lockScroll();
-  }, [open, lockScroll, allowToggle]);
+  }, [open, allowToggle]);
 
   return (
     <Collapsible

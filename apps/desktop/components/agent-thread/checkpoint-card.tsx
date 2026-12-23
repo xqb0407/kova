@@ -36,7 +36,6 @@ import {
 import { OpenWithMenuItems } from "@/components/files/open-with/open-with";
 import { toast } from "@/components/ui/toast";
 import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible";
-import { useScrollLock } from "@/hooks/use-scroll-lock";
 import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
 import {
   gitCheckpointRestore,
@@ -597,10 +596,8 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
     [cp, edits, primaryEdits, threadId, undoingRel],
   );
 
-  // 高度动画期间钉住滚动位置（轮次折叠同款）：卡片在消息流中段，展开把下方
-  // 内容整体推走时不钉住的话视口会跟着乱跳
+  // 折叠滚动由共享 Collapsible 统一登记给协调器，组件自己只管动画与节流
   const panelRef = useRef<HTMLDivElement>(null);
-  const lockScroll = useScrollLock(panelRef, CP_ANIMATION_MS, "检查点");
   const allowToggle = useFoldToggleGuard(CP_ANIMATION_MS);
   const toggleExpanded = () => {
     if (!allowToggle()) return;
@@ -612,8 +609,7 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
     prevExpanded.current = expanded;
     // 程序化展开（如 diff 到达后自动铺开）也占住节流窗口
     allowToggle.mark();
-    lockScroll();
-  }, [expanded, lockScroll, allowToggle]);
+  }, [expanded, allowToggle]);
 
   const revert = async () => {
     // v2 才有无歧义的结算刻 patch；v1/降级/共享/含未归属文件一律不提供整轮撤销

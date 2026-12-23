@@ -11,7 +11,6 @@ import {
 } from "react";
 import { ChevronDownIcon } from "lucide-react";
 import { cva, type VariantProps } from "class-variance-authority";
-import { useScrollLock } from "@/hooks/use-scroll-lock";
 import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
 import {
   Collapsible,
@@ -70,7 +69,6 @@ function ToolGroupRoot({
   // defaultOpen 只取挂载时那一份：之后流式起落不再改变静止态
   const initialOpenRef = useRef(defaultOpen);
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
-  const lockScroll = useScrollLock(collapsibleRef, ANIMATION_DURATION, "工作块");
   const allowToggle = useFoldToggleGuard(ANIMATION_DURATION);
 
   const isControlled = controlledOpen !== undefined;
@@ -90,26 +88,24 @@ function ToolGroupRoot({
   useLayoutEffect(() => {
     if (prevStreamingRef.current === streaming) return;
     prevStreamingRef.current = streaming;
-    // 流式收尾的自动收起也有高度动画，同样要钉住滚动位置；只有静止态本就是
-    // 收起（没默认展开、用户没碰过）时展开态才会变化，其余过渡不需要锁
+    // 流式收尾的自动收起也有高度动画，滚动由折叠滚动协调器统一处理；只有
+    // 静止态本就是收起（没默认展开、用户没碰过）时展开态才会变化，其余过渡不需要锁
     if (!isControlled && userOpen === null && !initialOpenRef.current) {
       // 自动收尾也占住节流窗口：用户在动画期间点开合不该再叠一段
       allowToggle.mark();
-      lockScroll();
     }
-  }, [streaming, isControlled, userOpen, lockScroll, allowToggle]);
+  }, [streaming, isControlled, userOpen, allowToggle]);
 
   const handleOpenChange = useCallback(
     (open: boolean) => {
       // 高度动画期间吞掉后续开合：两套 scroll 补偿叠加会上下抖
       if (!allowToggle()) return;
-      lockScroll();
       if (!isControlled) {
         setUserOpen(open);
       }
       controlledOnOpenChange?.(open);
     },
-    [allowToggle, lockScroll, isControlled, controlledOnOpenChange],
+    [allowToggle, isControlled, controlledOnOpenChange],
   );
 
   return (
@@ -289,7 +285,7 @@ function ToolGroupContent({
         //  · 视口滚动管理器：区分「滚轮被这层吃掉（视口没动）」与「滚轮滚的是
         //    视口」——前者不该被当成用户去读历史（否则整轮交权，正在流的回复
         //    不再跟随）。
-        //  · useScrollLock：找「最近滚动祖先」时跳过它——锁要落在真正被读的
+        //  · 折叠滚动协调器：找「最近滚动祖先」时跳过它——锁要落在真正被读的
         //    容器（聊天视口）上，落在内层列表会让视口的钉位/让位整段失效。
         data-inner-scroll=""
         className={cn(

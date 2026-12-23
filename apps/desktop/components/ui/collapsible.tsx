@@ -1,10 +1,68 @@
 "use client";
 
 import { Collapsible as CollapsiblePrimitive } from "@base-ui/react/collapsible";
+import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import { cn } from "@/lib/utils";
+import { mergeRefs } from "@/lib/merge-refs";
+import {
+  getFoldDuration,
+  startFoldScroll,
+} from "@/components/agent-thread/fold-scroll-coordinator";
 
-function Collapsible({ ...props }: CollapsiblePrimitive.Root.Props) {
-  return <CollapsiblePrimitive.Root data-slot="collapsible" {...props} />;
+/**
+ * 折叠根：所有用共享 Collapsible 的折叠都在这里统一登记折叠滚动协调器——
+ * 开合状态变化时把折叠根元素和动画时长交给协调器，由它按滚动容器决定挂起
+ * 管理器、补偿 scrollTop 还是钉顶锚点；折叠组件自己不再碰滚动。
+ */
+function Collapsible({
+  ref,
+  open,
+  onOpenChange,
+  ...props
+}: CollapsiblePrimitive.Root.Props) {
+  const rootRef = useRef<HTMLDivElement>(null);
+  const mergedRef = useMemo(() => mergeRefs(rootRef, ref), [ref]);
+  const prevOpenRef = useRef(open);
+
+  const notifyFold = useCallback(() => {
+    const el = rootRef.current;
+    if (!el) return;
+    startFoldScroll(
+      el,
+      getFoldDuration(el),
+      el.getAttribute("data-slot") ?? "折叠",
+    );
+  }, []);
+
+  useLayoutEffect(() => {
+    if (open === undefined) return;
+    if (prevOpenRef.current === open) return;
+    prevOpenRef.current = open;
+    // 受控开合（用户点击或程序化自动收起/展开）都在这里统一登记：layout
+    // effect 在提交后、绘制前跑，既能拿到新的 open，又还没开始高度动画。
+    notifyFold();
+  }, [open, notifyFold]);
+
+  const handleOpenChange = useCallback<
+    NonNullable<CollapsiblePrimitive.Root.Props["onOpenChange"]>
+  >(
+    (nextOpen, details) => {
+      onOpenChange?.(nextOpen, details);
+      // 非受控折叠没有 open prop 变化可观察：Base UI 改变内部状态前先登记
+      if (open === undefined) notifyFold();
+    },
+    [open, onOpenChange, notifyFold],
+  );
+
+  return (
+    <CollapsiblePrimitive.Root
+      ref={mergedRef}
+      data-slot="collapsible"
+      open={open}
+      onOpenChange={handleOpenChange}
+      {...props}
+    />
+  );
 }
 
 function CollapsibleTrigger({ ...props }: CollapsiblePrimitive.Trigger.Props) {
@@ -47,7 +105,7 @@ function CollapsibleContent({
         fade && [
           "data-open:[&>div]:animate-in",
           "data-open:[&>div]:fade-in-0",
-          "data-open:[&>div]:[animation-duration:200ms]",
+          "data-open:[&>div]:[animation-duration:var(--animation-duration,200ms)]",
         ],
         className,
       )}

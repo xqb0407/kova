@@ -44,7 +44,7 @@ import {
 } from "@/lib/subagent/subagent-transcript";
 import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible";
 import { OdometerText } from "@/components/ui/odometer-number";
-import { useScrollLock } from "@/hooks/use-scroll-lock";
+import { startFoldScroll } from "../fold-scroll-coordinator";
 import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
 import { useT } from "@/lib/i18n";
 import { setTurnCollapsed, useTurnCollapsed } from "@/lib/panels/turn-collapse";
@@ -217,8 +217,7 @@ const CollapsibleBubbleContent: FC<{ children: ReactNode }> = ({
   const [expanded, setExpanded] = useState(false);
   const [contentHeight, setContentHeight] = useState(0);
   const [isLong, setIsLong] = useState(false);
-  // 与主会话同款：开合期间守住面板阅读位置，别让折叠高度把内容推上推下。
-  const lockScroll = useScrollLock(contentRef, BUBBLE_FOLD_ANIMATION_MS, "子智能体气泡");
+  // 高度 transition 不是共享 Collapsible，开合前直接登记折叠滚动协调器。
   const allowToggle = useFoldToggleGuard(BUBBLE_FOLD_ANIMATION_MS);
 
   useEffect(() => {
@@ -269,7 +268,11 @@ const CollapsibleBubbleContent: FC<{ children: ReactNode }> = ({
             aria-label={expanded ? "折叠消息" : "展开消息"}
             onClick={() => {
               if (!allowToggle()) return;
-              lockScroll();
+              startFoldScroll(
+                contentRef.current,
+                BUBBLE_FOLD_ANIMATION_MS,
+                "子智能体气泡",
+              );
               setExpanded((v) => !v);
             }}
             className="border-border bg-background text-muted-foreground hover:bg-accent hover:text-foreground absolute bottom-0 left-1/2 z-10 flex size-8 -translate-x-1/2 translate-y-1/2 items-center justify-center rounded-full border shadow-sm transition-colors"
@@ -538,18 +541,8 @@ const SegmentProcess: FC<{ collapsed: boolean; children: ReactNode }> = ({
   collapsed,
   children,
 }) => {
-  const rootRef = useRef<HTMLDivElement>(null);
-  const lockScroll = useScrollLock(rootRef, PROCESS_ANIMATION_MS, "子智能体过程");
-  const prevCollapsed = useRef(collapsed);
-  useLayoutEffect(() => {
-    if (prevCollapsed.current === collapsed) return;
-    prevCollapsed.current = collapsed;
-    lockScroll();
-  }, [collapsed, lockScroll]);
-
   return (
     <Collapsible
-      ref={rootRef}
       open={!collapsed}
       style={{ ["--animation-duration" as string]: `${PROCESS_ANIMATION_MS}ms` }}
     >

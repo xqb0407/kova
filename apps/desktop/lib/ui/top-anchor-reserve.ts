@@ -8,7 +8,7 @@
  * 顶部被往下推」。
  *
  * ThreadViewport 挂载时把自己的重算函数注册进来；折叠动画结束后由
- * useScrollLock 触发一次，让框架按最终 `scrollHeight` 重新写垫片，之后它
+ * 折叠滚动协调器在动画结束后触发一次，让框架按最终 `scrollHeight` 重新写垫片，之后它
  * 内部的 reserve 状态与 DOM 一致。
  */
 type Recompute = () => void;

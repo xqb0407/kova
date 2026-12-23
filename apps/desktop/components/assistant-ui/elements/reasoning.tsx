@@ -20,7 +20,6 @@ import { cn } from "@/lib/utils";
 import { useT } from "@/lib/i18n";
 import { isResizing, onResizeSettled } from "@/lib/ui/resize-session";
 import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
-import { useScrollLock } from "@/hooks/use-scroll-lock";
 import { SummaryRollText } from "./summary-roll-text";
 import { OdometerText } from "@/components/ui/odometer-number";
 
@@ -131,10 +130,8 @@ function ReasoningRoot({
 }: ReasoningRootProps) {
   const initialOpenRef = useRef(defaultOpen);
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
-  // 折叠根（面板高度在此动画）：动画期间钉住滚动位置——与工具组、轮过程区
-  // 同款。思考块原先没接锁，展开/收起时视口会被跟随逻辑拽走。
+  // 折叠根（面板高度在此动画）：滚动由 fold-scroll-coordinator 按折叠动画统一处理
   const collapsibleRef = useRef<HTMLDivElement>(null);
-  const lockScroll = useScrollLock(collapsibleRef, ANIMATION_DURATION, "思考");
   const allowToggle = useFoldToggleGuard(ANIMATION_DURATION);
 
   const isControlled = controlledOpen !== undefined;
@@ -211,27 +208,23 @@ function ReasoningRoot({
     if (!isControlled && !initialOpenRef.current) {
       // 自动收尾也占住节流窗口：用户在动画期间点开合不该再叠一段
       allowToggle.mark();
-      // 自动收尾同样有高度动画：钉住滚动位置（自动动作不置用户意图，
-      // 跟随权不交还——流式还在跑，位置该跟还是跟）
-      lockScroll();
       onAnimationStart?.();
     }
-  }, [streaming, isControlled, userOpen, onAnimationStart, allowToggle, lockScroll]);
+  }, [streaming, isControlled, userOpen, onAnimationStart, allowToggle]);
 
   const handleOpenChange = useCallback(
     (open: boolean) => {
       // 高度动画期间吞掉后续开合：两套 scroll 补偿叠加会上下抖
       if (!allowToggle()) return;
-      // 高度动画期间钉住阅读位置：手动开合还会通过 useFoldToggleGuard 记下
-      // 用户意图，useScrollLock 据此把本轮滚动权交还用户（滚回底部自动接管）
-      lockScroll();
+      // 手动开合会通过 useFoldToggleGuard 记下用户意图，折叠滚动协调器据此
+      // 把本轮滚动权交还用户（滚回底部自动接管）
       onAnimationStart?.();
       if (!isControlled) {
         setUserOpen(open);
       }
       controlledOnOpenChange?.(open);
     },
-    [allowToggle, lockScroll, onAnimationStart, isControlled, controlledOnOpenChange],
+    [allowToggle, onAnimationStart, isControlled, controlledOnOpenChange],
   );
 
   return (

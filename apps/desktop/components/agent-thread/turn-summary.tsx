@@ -21,7 +21,6 @@ import {
 } from "@/components/ui/tooltip";
 import { useT } from "@/lib/i18n";
 import { AssistantMessage } from "./assistant-message";
-import { useScrollLock } from "@/hooks/use-scroll-lock";
 import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
 import {
   getTurnIndex,
@@ -81,19 +80,8 @@ const TurnProcess: FC<{
   animateOpen?: boolean;
   children: ReactNode;
 }> = ({ collapsed, animateOpen = true, children }) => {
-  const rootRef = useRef<HTMLDivElement>(null);
-  const lockScroll = useScrollLock(rootRef, PROCESS_ANIMATION_MS, "轮次摘要");
-  const prevCollapsed = useRef(collapsed);
-  useLayoutEffect(() => {
-    if (prevCollapsed.current === collapsed) return;
-    prevCollapsed.current = collapsed;
-    // 高度动画期间钉住滚动位置（reasoning 同款），避免长过程展开时视口乱跳
-    lockScroll();
-  }, [collapsed, lockScroll]);
-
   return (
     <Collapsible
-      ref={rootRef}
       open={!collapsed}
       className="-mt-6"
       style={{ ["--animation-duration" as string]: `${PROCESS_ANIMATION_MS}ms` }}

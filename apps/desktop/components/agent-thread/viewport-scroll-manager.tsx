@@ -43,6 +43,11 @@ import {
 
 const VIEWPORT_SELECTOR = '[data-slot="aui_thread-viewport"]';
 const GROUP_SELECTOR = '[data-slot="aui_message-group"]';
+/** 各聊天视口当前的「线程是否运行中」：折叠滚动协调器据此判断用户手动开合
+ *  时要不要让贴尾跟随让位（只读镜像，写方是 ViewportScrollManager）。 */
+const liveViewports = new WeakMap<HTMLElement, boolean>();
+export const isViewportThreadLive = (viewport: HTMLElement): boolean =>
+  liveViewports.get(viewport) === true;
 /** 位置容差：垫片按整像素对齐（snapScrollTop），留 1px 吸收取整误差 */
 const TOL_PX = 1;
 /** 目标消息"长高了"的最小幅度：小于它当作噪声（不会一路攒差，差值按累计算） */
@@ -217,6 +222,12 @@ export const ViewportScrollManager = () => {
   const liveRef = useRef(live);
   useEffect(() => {
     liveRef.current = live;
+    const viewport = document.querySelector<HTMLElement>(VIEWPORT_SELECTOR);
+    if (!viewport) return;
+    liveViewports.set(viewport, live);
+    return () => {
+      if (liveViewports.get(viewport) === live) liveViewports.delete(viewport);
+    };
   }, [live]);
   const targetIdRef = useRef(targetId);
   useEffect(() => {
@@ -458,7 +469,7 @@ export const ViewportScrollManager = () => {
       // 贴底模式：跟随不要求「本轮还在跑」——收尾那一拍 liveNow 已经落下，
       // 但最终布局（过程收起/答案面切换/卡片落地）还要贴回底部。只认「最近
       // 1.5s 内跑过」的窗口；空闲时用户手动展开历史折叠不跟（followed 会因
-      // useScrollLock 让位而 false，这里再加一道时间闸）。
+      // 折叠滚动协调器让位而 false，这里再加一道时间闸）。
       const followPossible =
         followed && (liveNow || recentlyLive) && !userScrolling;
       if (!pinPossible && !followPossible) return;

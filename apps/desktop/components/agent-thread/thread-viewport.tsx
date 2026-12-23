@@ -124,7 +124,7 @@ const TopAnchorClampSync: FC<{ declaredAnchor?: "top" | "bottom" }> = ({
 
     apply();
     // 折叠面板（思考/工具组/轮过程）的高度变化不在框架的观察范围内；
-    // useScrollLock 在动画结束后调这里，按新的 scrollHeight 重写垫片。
+    // 折叠滚动协调器在动画结束后调这里，按新的 scrollHeight 重写垫片。
     const offRecompute = registerTopAnchorReserveRecomputer(apply);
     const unsubscribe = store.subscribe((state) => {
       const target = state.element.target;

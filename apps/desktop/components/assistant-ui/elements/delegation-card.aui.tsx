@@ -40,7 +40,6 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
-import { useScrollLock } from "@/hooks/use-scroll-lock";
 import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
 import { SubagentAvatar } from "@/components/custom-ui/subagent-avatar";
 import type { CharacterState } from "@aora-bot/react";
@@ -435,18 +434,16 @@ export const DelegationGroup: FC<{
   const groupRef = useRef<HTMLDivElement>(null);
   const initialOpenRef = useRef(defaultOpen);
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
-  const lockScroll = useScrollLock(groupRef, 220, "委派");
   const allowToggle = useFoldToggleGuard(220);
-  // 失败态自动展开时钉住视口，避免组高度变化把消息区顶走；手动开合也锁
+  // 失败态自动展开时占住折叠节流窗口；滚动由折叠滚动协调器统一处理
   const live = failed;
   const prevLive = useRef(live);
   useLayoutEffect(() => {
     if (prevLive.current !== live && userOpen === null) {
       allowToggle.mark();
-      lockScroll();
     }
     prevLive.current = live;
-  }, [live, userOpen, lockScroll, allowToggle]);
+  }, [live, userOpen, allowToggle]);
 
   // 单张不成组，但调用方给的宽度约束仍要生效（消息流里单卡也是 max-w-sm）
   if (items.length <= 1) {
@@ -466,7 +463,6 @@ export const DelegationGroup: FC<{
       open={open}
       onOpenChange={(next) => {
         if (!allowToggle()) return;
-        lockScroll();
         setUserOpen(next);
       }}
       className={cn("flex min-w-0 flex-col gap-1", className)}

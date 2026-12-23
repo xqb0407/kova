@@ -801,18 +801,19 @@ html.theme-switching *::after {
     --removed-body-scroll-bar-size: 0px !important;
   }
 
-  /* 滑块常显淡色，不搞「hover 才显形」。实测（Electron 44/45 双版本对照）：
-     现在的 Chromium 里指针悬浮滚动区内的任意内容（卡片/文字）时，滚动条
-     thumb 就会按 ::-webkit-scrollbar-thumb:hover 的样式渲染——thumb 默认
-     透明 + hover 有色时，观感就是「滚动条闪一下」，移开回落、再进再闪。
-     所以 thumb 必须常显恒色，且不能留 hover 加深（会跟着内容悬浮跳变）。
-     （Firefox 分支，Chromium 走下面的 ::-webkit-scrollbar。） */
+  /* 滑块默认透明，悬浮滚动区（含滚轮滚动时指针所在区域）才显形。
+     注意：Electron 44/45 的 Chromium 里指针悬浮滚动区任意内容都会触发
+     ::-webkit-scrollbar-thumb:hover；按用户要求恢复「滚动或悬浮才显示」，
+     接受该 hover 触发范围（2026-12-23）。 */
   @supports not selector(::-webkit-scrollbar) {
     * {
       scrollbar-width: thin;
+      scrollbar-color: transparent transparent;
+    }
+    *:hover {
       scrollbar-color: color-mix(
               in srgb,
-              var(--muted-foreground) 20%,
+              var(--muted-foreground) 35%,
               transparent
       )
       transparent;
@@ -825,17 +826,18 @@ html.theme-switching *::after {
   *::-webkit-scrollbar-track {
     background: transparent;
   }
-  /* 同上：常显恒色（20%）。不要加 ::-webkit-scrollbar-thumb:hover 加深——
-     它在现在的 Chromium 里跟着「悬浮滚动区内容」触发，不是真的指在滑块上；
-     只保留拖拽中（:active）加深这一种有意图的反馈。 */
   *::-webkit-scrollbar-thumb {
-    background-color: color-mix(
-            in srgb,
-            var(--muted-foreground) 20%,
-            transparent
-    );
+    background-color: transparent;
     border-radius: 9999px;
   }
+  *:hover::-webkit-scrollbar-thumb {
+    background-color: color-mix(
+            in srgb,
+            var(--muted-foreground) 30%,
+            transparent
+    );
+  }
+  *::-webkit-scrollbar-thumb:hover,
   *::-webkit-scrollbar-thumb:active {
     background-color: color-mix(
             in srgb,

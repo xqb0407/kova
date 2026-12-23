@@ -29,7 +29,7 @@ import { CmComposerInput } from "./cm-composer-input";
 import { MessageSelectToggle } from "./share/message-select-toggle";
 import { CheckIcon, ChevronDownIcon, PencilIcon, UsersIcon } from "lucide-react";
 import { isResizing, onResizeSettled } from "@/lib/ui/resize-session";
-import { useScrollLock } from "@/hooks/use-scroll-lock";
+import { startFoldScroll } from "./fold-scroll-coordinator";
 import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
 import { messageTimeMs } from "@/lib/ui/message-time";
 import { useT } from "@/lib/i18n";
@@ -304,13 +304,8 @@ const CollapsibleUserMessageContent: FC<{ children: ReactNode }> = ({
   const [expanded, setExpanded] = useState(false);
   const [contentHeight, setContentHeight] = useState(0);
   const [isLong, setIsLong] = useState(false);
-  // 长消息开合也会改文档流高度：接同一套滚动锁，折叠块在视口上方时守阅读
-  // 位置，在视口内时就地展开，避免聊天视口被推着上下跑。
-  const lockScroll = useScrollLock(
-    contentRef,
-    USER_MESSAGE_FOLD_ANIMATION_MS,
-    "长消息",
-  );
+  // 长消息高度 transition 不是共享 Collapsible，开合前直接把折叠元素交给
+  // 折叠滚动协调器登记（折叠块在视口上方守阅读位置、在视口内就地展开）。
   const allowToggle = useFoldToggleGuard(USER_MESSAGE_FOLD_ANIMATION_MS);
 
   useEffect(() => {
@@ -372,7 +367,11 @@ const CollapsibleUserMessageContent: FC<{ children: ReactNode }> = ({
             aria-label={expanded ? "Collapse message" : "Expand message"}
             onClick={() => {
               if (!allowToggle()) return;
-              lockScroll();
+              startFoldScroll(
+                contentRef.current,
+                USER_MESSAGE_FOLD_ANIMATION_MS,
+                "长消息",
+              );
               setExpanded((value) => !value);
             }}
             className={cn(
