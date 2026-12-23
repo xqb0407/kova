@@ -29,7 +29,7 @@
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isInside, realResolve } from "../agent/workspace-boundary";
 import { logErr } from "../log";
 
@@ -168,7 +168,11 @@ export async function rememberWriteRoot(cwd: string, root: string): Promise<void
   // 相对还是绝对：**写字面更短的那个**。同级项目是 `../shared-lib`（短、跟着仓库走
   // 的人看得懂），家目录缓存是绝对路径（`../../../../Users/…` 没人想读）。
   // 不用"是否含 .."当判据——那会把最常见的「工作区外的兄弟目录」推成绝对路径
-  const asRel = relative(realCwd, real);
+  //
+  // 一律写成 POSIX 分隔符：字面与文件头样例（`../shared-lib`）一致，且下面
+  // 加进 .git/info/exclude 的那一行只认 `/`。Windows 的 `..\other` 在 gitignore
+  // 里会被当成转义字符，写进去等于没写（用户以为已排除，实际仍是未跟踪文件）。
+  const asRel = relative(realCwd, real).split(sep).join("/");
   const entry = asRel && asRel.length <= real.length ? asRel : real;
   if (existing.some((r) => resolveWriteRoot(r, cwd) === real)) return;
   // 三种规则同住一份文件：写回时把另外两种原样带上，别互相抹掉
@@ -729,16 +733,28 @@ const MAX_RULES_PER_COMMAND = 5;
 
 /** 把 local 清单加进 .git/info/exclude（仓库不重要/无 .git 时静默跳过） */
 async function ensureGitignored(cwd: string, relPath: string): Promise<void> {
-  if (!relPath || relPath.startsWith("..")) return;
+  // gitignore 的语法只认 `/`：Windows 上 relative() 给的 `.\` 会被当成转义字符，
+  // 写进去等于没写（用户以为已排除，实际仍是未跟踪文件）
+  const posixPath = relPath.split(sep).join("/");
+  if (!posixPath || posixPath.startsWith("..")) return;
   try {
     const gitDir = join(cwd, ".git");
     if (!existsSync(gitDir)) return;
     const exclude = join(gitDir, "info", "exclude");
     await mkdir(dirname(exclude), { recursive: true });
     const current = existsSync(exclude) ? await readFile(exclude, "utf8") : "";
-    if (current.split("\n").some((l) => l.trim() === relPath)) return;
+    const lines = current ? current.split("\n") : [];
+    // 旧版本在 Windows 写过反斜杠字面：同样归一后再比，命中就地把那一行改对，
+    // 而不是在旁边再追加一条——旧行在 gitignore 里等于没写，留着只会误导排查。
+    const hit = lines.findIndex((l) => l.trim().split("\\").join("/") === posixPath);
+    if (hit >= 0) {
+      if (lines[hit].trim() === posixPath) return;
+      lines[hit] = posixPath;
+      await writeFile(exclude, lines.join("\n"), "utf8");
+      return;
+    }
     const next = current && !current.endsWith("\n") ? `${current}\n` : current;
-    await appendFile(exclude, `${next}# pi-kova：本机权限清单，不进仓库\n${relPath}\n`, "utf8");
+    await appendFile(exclude, `${next}# pi-kova：本机权限清单，不进仓库\n${posixPath}\n`, "utf8");
   } catch (err) {
     logErr("permissions: failed to update .git/info/exclude:", err);
   }

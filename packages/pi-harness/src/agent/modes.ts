@@ -287,12 +287,22 @@ const TEAM_MODE_PROMPT = [
 ].join(" ");
 export { TEAM_MODE_PROMPT };
 
-/** run_code 开启时的执行纪律：默认把多步工具调用收进一个脚本，而不是多轮直调。 */
+/** run_code 开启时的执行纪律：讲能力与输出语义，时机只留「调用序列能否预告」这一条边界。 */
 const PTC_PROMPT_BLOCK = [
   "## Programmatic tool calling",
-  "`run_code` is available: write a JavaScript async function body and call tools with `await tools.<name>(args)`.",
-  "Default to run_code when a multi-step task is made of read/search/MCP calls — batching independent calls, loops or pagination, combining several reads/searches, filtering large results, or chaining one call's output into the next. Do NOT spread that work across separate direct tool calls or turns. Use a direct tool only for a single trivial call with a small result; a single large fetch or read still belongs in run_code. run_code has no built-in edit/write/bash; MCP tools are callable and keep the normal approval chain.",
-  "Child call results stay out of the model context; return only the summary the task needs.",
+  "`run_code` runs a JavaScript async function body in a sandbox; call tools with `await tools.<name>(args)` and output with `text()`, `image()`, `console.log()` or `return`. Only what you output — `text()`, `image()`, `console.log()` or `return` — comes back; child call results never enter the model context, so filter, join and count inside the script.",
+  "- `await api(\"<tool-or-namespace>\")` / `await api({ query: \"what you want to do\" })` shows signatures before the first call without calling anything; use it when the tool list you were given is abbreviated or unfamiliar.",
+  "- It cannot call edit/write/bash: file changes and commands stay on the direct tools.",
+  "- Direct tools are offered alongside this one, so batch into run_code only when the call sequence is known before you see the results — several files or queries in one step, a loop or pagination, a large result you only need part of, or several MCP tools. When each step depends on the previous result, read with a direct call and decide again.",
+  "Example — the same read over several files, answered in one call:",
+  "```js",
+  "const parts = [];",
+  'for (const file_path of ["src/a.ts", "src/b.ts", "src/c.ts"]) {',
+  "  const r = await tools.read({ file_path });",
+  "  parts.push(`## ${file_path}\\n${r.output}`);",
+  "}",
+  'text(parts.join("\\n\\n"));',
+  "```",
 ].join("\n");
 
 /** 验证策略：通用层只定义"何时验、选什么、怎么如实报告"，具体命令交给项目指令。 */

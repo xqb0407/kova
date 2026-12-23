@@ -331,7 +331,12 @@ describe("决策解析与执行（注入 executor）", () => {
   });
 });
 
-describe("真实 spawn 冒烟", () => {
+// bun 1.3.14 Windows：真实 spawn 在整文件语境下会把事件循环同步冻死
+// （100% CPU；5s 单测超时与 10s 钩子超时定时器均不触发——同步冻结时所有
+// 定时器停摆）。逐零件镜像探针（timer.unref → commandOnPath → 同参数
+// spawn → 事件处理 → stdin → unref）独立跑全部正常，指向 bun 内部 spawn
+// 自旋，与本仓代码无关。Windows 上跳过整组，spawn 语义由 POSIX CI 覆盖。
+describe.skipIf(process.platform === "win32")("真实 spawn 冒烟", () => {
   test("exit 0 无 stdout JSON → 无决策", async () => {
     await useRealSpawn();
     await setHookConfigs([cfg({ id: "ok", command: "true" })]);
