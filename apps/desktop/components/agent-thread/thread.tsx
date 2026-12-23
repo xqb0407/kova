@@ -1,6 +1,7 @@
 "use client";
 
 import { Skeleton } from "@/components/ui/skeleton";
+import { TypingDots } from "@/components/ui/typing-dots";
 import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
 import { SelectionToolbar } from "@/components/assistant-ui/elements/quote.aui";
 import { SelectionToolbarAuxiliary } from "./auxiliary-selection";
@@ -16,6 +17,7 @@ import {
   BranchPickerPrimitive,
   useAui,
   useAuiState,
+  useThreadViewport,
 } from "@assistant-ui/react";
 import { ArrowDownIcon, ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
 import {
@@ -101,15 +103,21 @@ export const isNewChatView = (s: AssistantState) => {
     dockedThreads.add(threadId);
     return false;
   }
-  return !s.thread.isLoading || s.threads.isLoading;
+  // 不再看 `threads.isLoading`（会话列表后台 reload）：长会话冷读时列表接口
+  // 排在慢快照后面进管理串行队列，该标志会真 true 一阵，参与判定会把切换
+  // 途中的骨架屏顶成新对话页（闪「新对话」的历史病根）。「未加载完」已在
+  // usePiThreadStore 源头计入 isLoading（pending 也算加载中），这里无需补位。
+  return !s.thread.isLoading;
 };
 
 // A switched thread that is still fetching its history: skeleton, not welcome.
+// isLoading 在源头（usePiThreadStore）把 pending 也算作加载中，所以「挂载后、
+// load 生效前」的空窗不会漏回欢迎页；threads.isLoading（列表 reload）不再
+// 参与，骨架屏与新对话按 isLoading 严格二选一，后台刷新不改变主区域语义。
 export const isHistoryLoadingView = (s: AssistantState) =>
   s.thread.messages.length === 0 &&
   s.thread.isLoading &&
-  !s.thread.isDisabled &&
-  !s.threads.isLoading;
+  !s.thread.isDisabled;
 
 /**
  * 新对话「落座」：空态（composer 居中、问候 + 推荐区在它周围）切到贴底
@@ -173,16 +181,42 @@ const ThreadHistorySkeleton: FC = () => (
   </div>
 );
 
+/** 回底按钮：只在滚离底部时出现（primitive 到底部会 disabled，靠
+ *  disabled:invisible 收起，absolute 定位不占布局）。
+ *  轮次运行中，用户向上翻历史时按钮先显示运行态三点——它同时是「下面还在
+ *  产出新内容」的信号；悬停/键盘聚焦时淡出三点、让位给下箭头，说明点击
+ *  动作（避免用户把「有动画的圆钮」误读成状态指示灯，不知道能点）。
+ *  空闲时只有箭头，与旧行为一致。 */
 const ThreadScrollToBottom: FC = () => {
   const t = useT();
+  const isRunning = useAuiState((s) => s.thread.isRunning);
+  // 贴底时按钮本身被 primitive 置灰隐藏，点阵再跑就是纯耗电的隐形动画；
+  // 运行态点阵只在「已滚离底部、下面还在产出」这个组合下挂载
+  const isAtBottom = useThreadViewport((s) => s.isAtBottom);
+  const showRunningDots = isRunning && !isAtBottom;
   return (
     <ThreadPrimitive.ScrollToBottom asChild>
       <TooltipIconButton
         tooltip={t("chat.thread.scrollToBottom")}
         variant="outline"
-        className="aui-thread-scroll-to-bottom shadow-md border bg-background hover:bg-accent absolute -top-12 z-10 self-center rounded-full p-4 disabled:invisible"
+        className="aui-thread-scroll-to-bottom group shadow-md border bg-background hover:bg-accent absolute -top-12 z-10 self-center rounded-full p-0 disabled:invisible"
       >
-        <ArrowDownIcon className="size-4 shrink-0 text-foreground" />
+        <span className="relative grid size-4 place-items-center">
+          {showRunningDots ? (
+            <TypingDots
+              className="col-start-1 row-start-1 text-muted-foreground transition-opacity duration-150 group-hover:opacity-0 group-focus-visible:opacity-0 motion-reduce:transition-none"
+            />
+          ) : null}
+          <ArrowDownIcon
+            aria-hidden
+            className={cn(
+              "col-start-1 row-start-1 size-4 shrink-0 text-foreground transition-opacity duration-150 motion-reduce:transition-none",
+              showRunningDots
+                ? "opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100"
+                : "opacity-100",
+            )}
+          />
+        </span>
       </TooltipIconButton>
     </ThreadPrimitive.ScrollToBottom>
   );

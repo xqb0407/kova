@@ -20,14 +20,12 @@ import {
 } from "lucide-react";
 import {
   ARTIFACT_CANDIDATE_LIMIT,
-  checkpointDeliverableCandidates,
   collectTurnArtifactCandidates,
   formatBytes,
   mergeArtifactCandidates,
   openModeFor,
   toFileUrl,
   turnEditsToArtifactCandidates,
-  turnFilesToArtifactCandidates,
   writeEditToolCallIdsByPath,
   type MessageArtifact,
 } from "@/lib/panels/artifacts";
@@ -35,7 +33,6 @@ import { useResolvedArtifacts } from "@/lib/panels/use-artifacts";
 import { useTurnEdits } from "@/lib/pi/pi-edits";
 import { getLiveTurnId } from "@/lib/pi/pi-runtime/pi-client-base";
 import { checkpointEntryKey, useRunCheckpoints } from "@/lib/pi/pi-checkpoints";
-import { useTurnFiles } from "@/lib/pi/pi-turn-files";
 import { useMainSessionId } from "@/lib/pi/pi-interaction-session";
 import {
   getTurnParts,
@@ -484,10 +481,6 @@ const ArtifactFold: FC<{ artifacts: MessageArtifact[] }> = ({ artifacts }) => {
             "group-data-closed/artifact-content:animate-out",
             "group-data-open/artifact-content:fade-in-0",
             "group-data-closed/artifact-content:fade-out-0",
-            "group-data-open/artifact-content:slide-in-from-top-1",
-            "group-data-closed/artifact-content:slide-out-to-top-1",
-            "group-data-open/artifact-content:blur-in-[2px]",
-            "group-data-closed/artifact-content:blur-out-[2px]",
             "group-data-open/artifact-content:animation-duration-(--animation-duration)",
             "group-data-closed/artifact-content:animation-duration-(--animation-duration)",
           )}
@@ -616,40 +609,6 @@ export const MessageArtifacts: FC = () => {
     [parts, cwd],
   );
   const turnEdits = turnId ? editsByTurn.get(turnId) : undefined;
-  // 交付物不一定经 write/edit：git 仓库里由 bash 脚本/插件直接写盘的 PDF/图片
-  // 只会出现在检查点条目的「未归属工作区改动」清单（shared 轮恒为空，安全）
-  const checkpointDeliverables = useMemo(() => {
-    const paths = checkpointEntry?.unattributedPaths;
-    if (!paths || paths.length === 0) return [];
-    const base = checkpointEntry?.cwd || cwd;
-    if (!base) return [];
-    return checkpointDeliverableCandidates({
-      unattributedPaths: paths,
-      cwd: base,
-      orderBase: 0,
-    });
-  }, [checkpointEntry, cwd]);
-  // 非 git 工作区轮文件增量（data-turnFiles）：脚本/插件直接写盘的交付物兜底。
-  // 同锚点优先（跨刷新也能配对），其次按本轮 turnId（检查点条目 / 活跃轮）
-  const turnFilesMap = useTurnFiles(threadId ?? undefined);
-  const turnFileEntry = useMemo(() => {
-    if (turnFilesMap.size === 0) return undefined;
-    if (anchorUserId) {
-      for (const entry of turnFilesMap.values()) {
-        if (entry.anchorMessageId === anchorUserId) return entry;
-      }
-    }
-    return turnId ? turnFilesMap.get(turnId) : undefined;
-  }, [turnFilesMap, anchorUserId, turnId]);
-  const turnFileDeliverables = useMemo(() => {
-    const paths = turnFileEntry?.paths;
-    if (!paths || paths.length === 0 || !cwd) return [];
-    return turnFilesToArtifactCandidates({
-      paths,
-      cwd,
-      orderBase: 0,
-    });
-  }, [turnFileEntry, cwd]);
   const candidates = useMemo(() => {
     if (!parts || !cwd) return [];
     const ownership =
@@ -661,23 +620,13 @@ export const MessageArtifacts: FC = () => {
             toolCallIdByAbsPath,
           })
         : [];
-    const external = [...checkpointDeliverables, ...turnFileDeliverables];
     if (ownership.length > 0) {
-      return mergeArtifactCandidates(
-        [...ownership, ...external],
-        ARTIFACT_CANDIDATE_LIMIT,
-      );
+      return mergeArtifactCandidates(ownership, ARTIFACT_CANDIDATE_LIMIT);
     }
     // 降级：v1 条目 / 无条目 / 清单为空 / 查询失败 / 清单无交付物 → 消息流推导。
-    // 检查点整仓 diff 只认「未归属工作区改动」里的交付物（上文），不整份当
-    // 产物——共享工作区里会把别的会话文件算进来。
+    // 只认本会话工具行（write/edit）与子代理交付物；bash/脚本写盘没有会话
+    // 证据，按「没证据不展示」口径不上产物卡（Git 面板/文件树可看）。
     const legacy = collectTurnArtifactCandidates({ parts, cwd, subagentPaths });
-    if (external.length > 0) {
-      return mergeArtifactCandidates(
-        [...external, ...legacy],
-        ARTIFACT_CANDIDATE_LIMIT,
-      );
-    }
     return mergeArtifactCandidates(legacy, ARTIFACT_CANDIDATE_LIMIT);
   }, [
     parts,
@@ -687,8 +636,6 @@ export const MessageArtifacts: FC = () => {
     turnEdits,
     toolCallIdByAbsPath,
     subagentPaths,
-    checkpointDeliverables,
-    turnFileDeliverables,
   ]);
   const { artifacts, settled: statSettled } = useResolvedArtifacts(candidates, cwd);
   // 所有权清单在途时先不渲染：先闪消息流清单再被替换比晚一拍出现更糟

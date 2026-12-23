@@ -3,12 +3,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useAuiState, type ThreadMessage } from "@assistant-ui/react";
 import {
-  checkpointDeliverableCandidates,
   collectTurnArtifactCandidates,
   finalizeArtifactCandidates,
   mergeArtifactCandidates,
   turnEditsToArtifactCandidates,
-  turnFilesToArtifactCandidates,
   writeEditToolCallIdsByPath,
   type ArtifactCandidate,
   type MessageArtifact,
@@ -21,7 +19,6 @@ import {
 } from "@/lib/subagent/subagent-runs";
 import { useMainSessionId } from "@/lib/pi/pi-interaction-session";
 import { checkpointEntryKey, useRunCheckpoints } from "@/lib/pi/pi-checkpoints";
-import { useTurnFiles } from "@/lib/pi/pi-turn-files";
 import { useTurnEdits } from "@/lib/pi/pi-edits";
 import { getLiveTurnId } from "@/lib/pi/pi-runtime/pi-client-base";
 
@@ -119,8 +116,8 @@ export function useResolvedArtifacts(
  *
  * 主数据源是条目所有权层（按最新一轮的 turnId 查 `checkpoint_status`）；
  * 消息流推导降级保留（取最后一轮的 parts）。正文引用 + mtime 启发式已移除
- * （误报根源，见 artifacts.ts 头注释）；bash/脚本/MCP 产物只留在检查点卡的
- * 「未归属」段，不进入这里。
+ * （误报根源，见 artifacts.ts 头注释）；bash/脚本/MCP 写盘没有会话证据，
+ * 按口径不再并入产物卡（Git 面板/文件树可看）。
  */
 export function useThreadArtifacts(
   messages: readonly ThreadMessage[],
@@ -221,46 +218,10 @@ export function useThreadArtifacts(
     [lastTurnParts, cwd],
   );
 
-  // 检查点条目里「未归属」的交付物（git 仓库内脚本/插件直接写盘的 PDF 等）
-  const checkpointDeliverables = useMemo(() => {
-    const paths = checkpointEntry?.unattributedPaths;
-    if (!paths || paths.length === 0) return [];
-    const base = checkpointEntry?.cwd || cwd;
-    if (!base) return [];
-    return checkpointDeliverableCandidates({
-      unattributedPaths: paths,
-      cwd: base,
-      orderBase: 0,
-    });
-  }, [checkpointEntry, cwd]);
-
-  // 非 git 工作区轮文件增量（data-turnFiles）：脚本/插件写盘的交付物兜底；
-  // 同锚点优先（跨刷新可配对），其次按最新一轮 turnId（检查点条目 / 活跃轮）
-  const turnFilesMap = useTurnFiles(threadId ?? undefined);
-  const turnFileEntry = useMemo(() => {
-    if (turnFilesMap.size === 0 || !lastTurn) return undefined;
-    if (lastTurn.anchorUserId) {
-      for (const entry of turnFilesMap.values()) {
-        if (entry.anchorMessageId === lastTurn.anchorUserId) return entry;
-      }
-    }
-    return turnId ? turnFilesMap.get(turnId) : undefined;
-  }, [turnFilesMap, lastTurn, turnId]);
-  const turnFileDeliverables = useMemo(() => {
-    const paths = turnFileEntry?.paths;
-    if (!paths || paths.length === 0 || !cwd) return [];
-    return turnFilesToArtifactCandidates({
-      paths,
-      cwd,
-      orderBase: 0,
-    });
-  }, [turnFileEntry, cwd]);
-
   const waiting = turnId !== null && !editsSettled;
   const candidates = useMemo(() => {
     if (!cwd || waiting) return [];
     const turnEdits = turnId ? byTurn.get(turnId) : undefined;
-    const external = [...checkpointDeliverables, ...turnFileDeliverables];
     if (turnId && editsSettled && turnEdits && turnEdits.length > 0) {
       const ownership = turnEditsToArtifactCandidates({
         edits: turnEdits,
@@ -272,14 +233,8 @@ export function useThreadArtifacts(
       // 所有权清单漏掉的交付物（如纯子代理写入）用消息流候选补位；
       // 清单里的源码/配置改动已被过滤，只剩交付物
       if (ownership.length > 0) {
-        return mergeArtifactCandidates(
-          [...ownership, ...external, ...legacyCandidates],
-          60,
-        );
+        return mergeArtifactCandidates([...ownership, ...legacyCandidates], 60);
       }
-    }
-    if (external.length > 0) {
-      return mergeArtifactCandidates([...external, ...legacyCandidates], 60);
     }
     return mergeArtifactCandidates(legacyCandidates, 60);
   }, [
@@ -290,8 +245,6 @@ export function useThreadArtifacts(
     editsSettled,
     legacyCandidates,
     toolCallIdByAbsPath,
-    checkpointDeliverables,
-    turnFileDeliverables,
   ]);
 
   const resolved = useResolvedArtifacts(candidates, cwd, { visibleLimit: 60 });
