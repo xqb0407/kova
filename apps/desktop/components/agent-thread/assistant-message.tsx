@@ -724,16 +724,12 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
                 // 运行态只属于「正在跑的那一组」：一轮的 assistant 步骤全合并在
                 // 同一条消息里，groupRunning 对整条消息都成立；直接透传会让本轮
                 // 所有历史工作块组头一起扫光。这里按组内是否还有 running 的
-                // tool-call 判定，跑完的组保持静态。
+                // 成员判定（工具调用或思考都可能正在跑），跑完的组保持静态。
                 const active =
                   groupRunning &&
-                  part.indices.some((i) => {
-                    const member = msgParts[i];
-                    return (
-                      member?.type === "tool-call" &&
-                      member.status?.type === "running"
-                    );
-                  });
+                  part.indices.some(
+                    (i) => msgParts[i]?.status?.type === "running",
+                  );
                 return (
                   <WorkSection
                     summary={packWorkSummary(msgParts, part.indices)}

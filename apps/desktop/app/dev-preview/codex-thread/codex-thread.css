@@ -1,0 +1,649 @@
+/*
+ * Codex thread 样式复刻（dev preview 用）。
+ * 数值取自 /Applications/ChatGPT.app/Contents/Resources/webview.asar：
+ * - 内容列宽默认 48rem（--thread-content-max-width）
+ * - 正文 14px / line-height 1.5
+ * - workflow 过程块行高 --font-text-sm-line-height = 20px，字号 12px
+ * - 展开/收起过渡 300ms cubic-move（cubic-bezier(0.16, 1, 0.3, 1)）
+ * - 展开后头部才出现 1px border；箭头展开旋转 90°
+ * 颜色走 Kova 的主题 token，浅/深色都能看。
+ */
+
+.cx-root {
+  --cx-cubic-move: cubic-bezier(0.16, 1, 0.3, 1);
+  --cx-line-height: 20px;
+  min-height: 100dvh;
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+.cx-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in oklab, var(--background) 88%, transparent);
+  backdrop-filter: blur(10px);
+}
+
+.cx-toolbar-title {
+  margin-right: 4px;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  color: var(--muted-foreground);
+  text-transform: uppercase;
+}
+
+.cx-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--background);
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  transition: color 0.15s ease, background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.cx-toggle:hover {
+  color: var(--foreground);
+  background: var(--muted);
+}
+
+.cx-toggle[aria-pressed="true"] {
+  color: var(--foreground);
+  background: var(--muted);
+  border-color: color-mix(in oklab, var(--foreground) 24%, var(--border));
+}
+
+.cx-toolbar-hint {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+
+.cx-scroll {
+  width: 100%;
+  overflow-x: hidden;
+}
+
+/* 消息列：Codex 默认 48rem，左右各留一点 gutter */
+.cx-thread {
+  width: min(100%, 48rem);
+  margin-inline: auto;
+  padding: 20px 24px 120px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+/* 用户消息：右对齐胶囊气泡，底色 = 前景色 5% 混合 */
+.cx-user-row {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 40px;
+}
+
+.cx-user-bubble {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(86%, 34rem);
+  padding: 8px 14px;
+  border: 1px solid var(--border);
+  border-radius: 9999px;
+  background: color-mix(in oklab, var(--foreground) 4%, transparent);
+  color: var(--foreground);
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.cx-user-bubble-icon {
+  flex-shrink: 0;
+  color: var(--muted-foreground);
+}
+
+.cx-user-bubble-text {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 轮次摘要行：用时 + 箭头，展开时箭头转 90° */
+.cx-turn-summary {
+  margin-bottom: 20px;
+}
+
+.cx-turn-summary-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--foreground);
+  font-size: 14px;
+  line-height: 22px;
+  cursor: pointer;
+}
+
+.cx-turn-summary-button:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.cx-turn-summary-arrow {
+  flex-shrink: 0;
+  color: var(--muted-foreground);
+  transition: transform 0.3s var(--cx-cubic-move), color 0.15s ease;
+}
+
+.cx-turn-summary-button:hover .cx-turn-summary-arrow {
+  color: var(--foreground);
+}
+
+.cx-turn-summary-button[aria-expanded="true"] .cx-turn-summary-arrow {
+  transform: rotate(90deg);
+}
+
+/* 过程区：Codex 展开后直接嵌在摘要行下方，没有外层卡片 */
+.cx-process {
+  margin: 0 0 8px;
+}
+
+/* ---------------------------- workflow 过程块 ---------------------------- */
+
+.cx-workflow {
+  position: relative;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: var(--cx-line-height);
+}
+
+.cx-workflow + .cx-workflow {
+  margin-top: 20px;
+}
+
+.cx-workflow-header {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* 展开时才出现头部下划线：收起态完全隐藏，避免每条折叠行都有线 */
+.cx-workflow-header::after {
+  position: absolute;
+  right: 0;
+  bottom: -12px;
+  left: 0;
+  height: 1px;
+  background: var(--border);
+  content: "";
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(-4px);
+  transition: opacity 0.3s var(--cx-cubic-move), transform 0.3s var(--cx-cubic-move);
+}
+
+.cx-workflow[data-expanded="true"] .cx-workflow-header::after {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.cx-workflow-title {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+  margin-bottom: -4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted-foreground);
+  font: inherit;
+  line-height: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: color 0.15s ease;
+}
+
+.cx-workflow-title:hover,
+.cx-workflow-title:focus-visible {
+  color: var(--foreground);
+}
+
+.cx-workflow-title:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.cx-workflow-title-icon {
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+}
+
+.cx-workflow-title-text {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cx-workflow-arrow {
+  position: relative;
+  top: 1px;
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  color: currentColor;
+  transform-origin: center center;
+  transition: opacity 0.3s var(--cx-cubic-move) 50ms,
+    transform 0.3s var(--cx-cubic-move) 50ms;
+}
+
+.cx-workflow[data-expanded="true"] .cx-workflow-arrow {
+  transform: rotate(90deg);
+  transition-delay: 0ms;
+}
+
+.cx-workflow-collapsed {
+  padding: 16px 0 8px;
+  color: var(--muted-foreground);
+  line-height: var(--cx-line-height);
+}
+
+.cx-workflow-expanded {
+  padding: 16px 0;
+}
+
+.cx-workflow-entry {
+  position: relative;
+  display: flex;
+  gap: 4px;
+  padding-top: 8px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: var(--cx-line-height);
+}
+
+.cx-workflow-entry:first-child {
+  padding-top: 8px;
+}
+
+.cx-workflow-entry[data-nested="true"] {
+  margin-left: 20px;
+}
+
+/* 左侧 12px 轨道 + 16px 图标；竖线画在轨道中线上 */
+.cx-workflow-rail {
+  position: relative;
+  display: flex;
+  flex-shrink: 0;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  width: 12px;
+  margin-right: 8px;
+}
+
+.cx-workflow-rail::after {
+  position: absolute;
+  top: var(--cx-line-height);
+  bottom: -8px;
+  left: 5.5px;
+  display: block;
+  width: 1px;
+  border-radius: 2px;
+  background: var(--border);
+  content: "";
+  transition: bottom 1.2s var(--cx-cubic-move);
+}
+
+/* 最后一条不再往下画线 */
+.cx-workflow-entry:last-child .cx-workflow-rail::after {
+  bottom: 100%;
+}
+
+/* 展开的任务组：L 形连接线（左侧 + 底部 + 8px 圆角） */
+.cx-workflow-entry[data-group="true"][data-expanded="true"] .cx-workflow-rail::before {
+  position: absolute;
+  top: 24px;
+  bottom: -18px;
+  left: 5.5px;
+  display: block;
+  width: 7px;
+  border-bottom: 1px solid var(--border);
+  border-left: 1px solid var(--border);
+  border-bottom-left-radius: 8px;
+  content: "";
+  transition: bottom 1.2s var(--cx-cubic-move);
+}
+
+.cx-workflow-entry[data-group="true"][data-expanded="true"] .cx-workflow-rail::after {
+  opacity: 0;
+}
+
+.cx-workflow-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 16px;
+  height: var(--cx-line-height);
+  margin-left: -2px;
+  color: var(--muted-foreground);
+}
+
+.cx-workflow-entry-main {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.cx-workflow-entry-button {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: color 0.15s ease;
+}
+
+.cx-workflow-entry-button:hover,
+.cx-workflow-entry-button[aria-expanded="true"] {
+  color: var(--foreground);
+}
+
+.cx-workflow-entry-button:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.cx-workflow-entry-text {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cx-workflow-entry-meta {
+  flex-shrink: 0;
+  color: var(--muted-foreground);
+}
+
+.cx-workflow-entry-chevron {
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  opacity: 0;
+  transition: opacity 0.1s ease 80ms, transform 0.3s var(--cx-cubic-move);
+}
+
+.cx-workflow-entry:hover .cx-workflow-entry-chevron,
+.cx-workflow-entry-button:focus-visible .cx-workflow-entry-chevron,
+.cx-workflow-entry-button[aria-expanded="true"] .cx-workflow-entry-chevron {
+  opacity: 0.7;
+}
+
+.cx-workflow-entry-button[aria-expanded="true"] .cx-workflow-entry-chevron {
+  transform: rotate(90deg);
+}
+
+/* 嵌套展开内容（例如一条命令的详细输出） */
+.cx-workflow-entry-detail {
+  margin: 4px 0 0 20px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 18px;
+  white-space: pre-wrap;
+}
+
+.cx-workflow-entry-detail[data-hidden="true"] {
+  display: none;
+}
+
+.cx-status-dot {
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--primary);
+}
+
+.cx-diff-add {
+  color: oklch(0.55 0.16 155);
+}
+
+.cx-diff-del {
+  color: oklch(0.57 0.22 27);
+}
+
+.dark .cx-diff-add {
+  color: oklch(0.72 0.16 155);
+}
+
+.dark .cx-diff-del {
+  color: oklch(0.7 0.19 25);
+}
+
+/* Codex loading-shimmer：background-clip: text + 渐变流动 */
+.cx-shimmer {
+  color: transparent;
+  background-image: linear-gradient(
+    90deg,
+    var(--muted-foreground) 0%,
+    var(--muted-foreground) 38%,
+    var(--foreground) 50%,
+    var(--muted-foreground) 62%,
+    var(--muted-foreground) 100%
+  );
+  background-size: 220% 100%;
+  background-clip: text;
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: cx-shimmer 2.5s linear infinite;
+}
+
+@keyframes cx-shimmer {
+  0% {
+    background-position: 150% 0;
+  }
+  100% {
+    background-position: -50% 0;
+  }
+}
+
+.cx-workflow-title:hover .cx-shimmer {
+  animation: none;
+  background: none;
+  color: var(--foreground);
+  -webkit-text-fill-color: currentColor;
+}
+
+/* ------------------------------ 最终回答与卡片 ------------------------------ */
+
+.cx-answer {
+  margin: 0 0 20px;
+  color: var(--foreground);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.cx-answer code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.cx-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  background: var(--card);
+}
+
+.cx-card-icon {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: var(--muted);
+  color: var(--muted-foreground);
+}
+
+.cx-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.cx-card-title {
+  overflow: hidden;
+  color: var(--foreground);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cx-card-sub {
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.cx-card-actions {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.cx-card-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.cx-card-button:hover {
+  background: var(--muted);
+}
+
+.cx-card-button[data-ghost="true"] {
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted-foreground);
+}
+
+.cx-card-button[data-ghost="true"]:hover {
+  color: var(--foreground);
+}
+
+.cx-card-diff {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.cx-divider {
+  height: 1px;
+  margin: 32px 0 20px;
+  background: var(--border);
+}
+
+.cx-section-label {
+  margin-bottom: 10px;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.cx-specs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 8px;
+  margin-top: 28px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-size: 11px;
+  line-height: 1.7;
+}
+
+.cx-specs strong {
+  color: var(--foreground);
+  font-weight: 500;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cx-root *,
+  .cx-root *::before,
+  .cx-root *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
