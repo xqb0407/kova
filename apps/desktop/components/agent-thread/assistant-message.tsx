@@ -3,6 +3,7 @@
 import { MarkdownText } from "@/components/assistant-ui/elements/markdown-text";
 import { ImagePartCard } from "@/components/assistant-ui/elements/image-data";
 import { DotMatrix } from "@/components/ui/dot-matrix";
+import { TypingDots } from "@/components/ui/typing-dots";
 import { MessageTiming } from "@/components/assistant-ui/elements/message-timing.aui";
 import { ToolFallback } from "@/components/assistant-ui/elements/tool-fallback.aui";
 import { QuestionToolRow } from "./question-tool-row";
@@ -396,12 +397,7 @@ export const WaitingRow: FC<{ note?: string }> = ({ note }) => {
       data-slot="aui_waiting-row"
       className="text-muted-foreground inline-flex h-7.5 items-center gap-2 align-middle"
     >
-      <DotMatrix
-        // 进入等待计时后换成省略号态：文案已从「连接中」变成「等待回复」，
-        // 点阵还持续画连接波纹会让两个信号对不上。
-        state={note ? "waiting" : "connecting"}
-        aria-hidden
-      />
+      <TypingDots className="text-muted-foreground" />
       <span className="text-muted-foreground text-sm">
         {note ?? t("chat.message.connecting")}
       </span>
@@ -831,7 +827,9 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
                       previewKey={streaming ? streamingSummary?.key : undefined}
                     />
                     <ReasoningContent aria-busy={streaming}>
-                      <ReasoningText text={fullText} />
+                      {/* bordered：展开态套 bash 工具行同款边框容器，滚动时按
+                          位置做上下渐隐（scroll fade）。 */}
+                      <ReasoningText text={fullText} bordered />
                     </ReasoningContent>
                   </ReasoningRoot>
                 );

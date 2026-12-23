@@ -269,7 +269,7 @@ export const ScrollingText: FC<{ className?: string; children: ReactNode }> = ({
   }, []);
 
   return (
-    <div ref={scrollRef} className={cn("relative overflow-y-auto", className)}>
+    <div ref={scrollRef} className={cn("relative overflow-y-auto [scrollbar-gutter:stable]", className)}>
       <div ref={contentRef}>{children}</div>
     </div>
   );
@@ -430,10 +430,12 @@ export const ToolRow: FC<ToolRowProps> = ({
           {primaryNode}
         </>
       )}
-      {/* secondary 限宽 45%：长摘要（如技能正文预览、文件行的长目录）不再
-          挤掉 primary——主文本优先保位，次文本自己截断 */}
+      {/* secondary 只给前缀让出 8rem，其余空间全给次文本：文件行的
+          `packages/pi-harness/src/protocol/sessions.ts` 能整条露出，不再露
+          二十来个字符就省略；长摘要（技能正文预览）仍被这个上限挡住，挤不掉
+          primary——原来的 45% 在宽消息列里会白白空出右半边 */}
       {!hideTexts && secondary ? (
-        <span className="min-w-0 max-w-[45%] truncate text-xs opacity-60">
+        <span className="min-w-0 max-w-[calc(100%-8rem)] truncate text-xs opacity-60">
           {secondary}
         </span>
       ) : null}
@@ -485,7 +487,7 @@ export const ToolRow: FC<ToolRowProps> = ({
       {output ? (
         <pre
           className={cn(
-            "max-h-40 overflow-auto whitespace-pre-wrap",
+            "max-h-40 overflow-auto [scrollbar-gutter:stable] whitespace-pre-wrap",
             expandedHeader && "border-border/40 mt-2 border-t pt-2",
             failed ? "text-destructive" : "text-muted-foreground",
           )}
@@ -796,7 +798,7 @@ const fileToolUI =
       (change?.hunks.some((hunk) => hunk.newText.length > HUGEDIFF_AUTO_OPEN_LIMIT) ?? false);
     const expandedContent =
       !failed && result && change && !hugeDiff ? (
-        <div className="bg-background max-h-96 overflow-auto rounded-md p-2 border">
+        <div className="bg-background max-h-96 overflow-auto [scrollbar-gutter:stable] rounded-md p-2 border">
           {change.hunks.map((hunk, index) => (
             <div
               key={index}
@@ -897,7 +899,7 @@ const WEB_SEARCH_ERR_RE = /^WebSearch API error/;
  * + 两行截断的摘要，替代原始文本倾倒；地址不占行，悬浮可见。
  */
 const SearchResults: FC<{ items: WebSearchItem[] }> = ({ items }) => (
-  <div className="bg-background border flex max-h-96 flex-col gap-3 overflow-auto rounded-md px-3 py-2.5">
+  <div className="bg-background border flex max-h-96 flex-col gap-3 overflow-auto [scrollbar-gutter:stable] rounded-md px-3 py-2.5">
     {items.map((r, i) => (
       <div key={i} className="min-w-0">
         {r.url ? (
@@ -1181,7 +1183,7 @@ const MemoryWriteToolUI: ToolCallMessagePartComponent = ({
       output={failed ? output : undefined}
       expandedContent={
         !failed && content ? (
-          <div className="bg-background border max-h-64 overflow-auto rounded-md px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground">
+          <div className="bg-background border max-h-64 overflow-auto [scrollbar-gutter:stable] rounded-md px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground">
             {content}
           </div>
         ) : undefined
@@ -1245,7 +1247,7 @@ const parseMemoryHits = (
 const MemoryHits: FC<{ hits: { loc: string; text: string }[] }> = ({
   hits,
 }) => (
-  <div className="bg-background border max-h-96 overflow-auto rounded-md px-3 py-2.5">
+  <div className="bg-background border max-h-96 overflow-auto [scrollbar-gutter:stable] rounded-md px-3 py-2.5">
     {hits.map((h, i) => (
       <div key={i} className="min-w-0">
         <div className="text-muted-foreground line-clamp-1 font-mono text-xs">
@@ -1596,7 +1598,7 @@ function sessionToolDetails(
                   </span>
                 ) : null}
                 {operation.finalText ? (
-                  <div className="text-muted-foreground mt-1 max-h-32 overflow-auto whitespace-pre-wrap">
+                  <div className="text-muted-foreground mt-1 max-h-32 overflow-auto [scrollbar-gutter:stable] whitespace-pre-wrap">
                     {operation.finalText}
                   </div>
                 ) : null}
@@ -1641,7 +1643,7 @@ function sessionToolDetails(
       if (messages.length > 0) {
         push(
           "消息",
-          <div className="flex max-h-48 flex-col gap-1 overflow-auto">
+          <div className="flex max-h-48 flex-col gap-1 overflow-auto [scrollbar-gutter:stable]">
             {messages.map((message, index) => (
               <div key={index} className="min-w-0 whitespace-pre-wrap">
                 <span className="text-muted-foreground">

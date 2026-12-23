@@ -288,7 +288,9 @@ const RunCodeOutputDetails: FC<{
             <span className="text-muted-foreground min-w-0 flex-1 truncate font-mono text-xs">
               {call.args ?? ""}
             </span>
-            <span className="text-destructive min-w-0 max-w-[45%] truncate text-xs">
+            {/* 报错文本只给「图标 + 工具名 + 参数」让出 14rem，其余宽度都给它：
+                45% 在宽列里会让常见的一两行报错被过早省略 */}
+            <span className="text-destructive min-w-0 max-w-[calc(100%-14rem)] truncate text-xs">
               {call.error ?? (call.status === "cancelled" ? "已取消" : "")}
             </span>
           </div>

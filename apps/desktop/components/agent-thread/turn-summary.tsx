@@ -13,6 +13,12 @@ import { ChevronDownIcon } from "lucide-react";
 import type { FC, ReactNode } from "react";
 import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import { useT } from "@/lib/i18n";
 import { AssistantMessage } from "./assistant-message";
 import { useScrollLock } from "@/hooks/use-scroll-lock";
@@ -49,7 +55,6 @@ import {
   LiveElapsed,
   PROCESS_ANIMATION_MS,
   PROCESS_EASE,
-  TurnRule,
   formatDuration,
 } from "./turn-parts";
 
@@ -118,15 +123,12 @@ const TurnProcess: FC<{
             "motion-reduce:animate-none",
             "group-data-closed/collapsible-content:animate-out",
             "group-data-closed/collapsible-content:fade-out-0",
-            "group-data-closed/collapsible-content:slide-out-to-top-2",
-            "group-data-closed/collapsible-content:blur-out-[2px]",
             "group-data-closed/collapsible-content:animation-duration-(--animation-duration)",
-            // 内层位移 + 淡入淡出 + 极轻 blur，与轮结束后摘要行的观感保持一致
+            // 内层只做淡入淡出：slide/blur 会把文字整体压下再弹回、由糊变清，
+            // 观感是「内容往下动了一下」（2026-12-23 用户报，检查点卡同口径）
             animateOpen && [
               "group-data-open/collapsible-content:animate-in",
               "group-data-open/collapsible-content:fade-in-0",
-              "group-data-open/collapsible-content:slide-in-from-top-2",
-              "group-data-open/collapsible-content:blur-in-[2px]",
               "group-data-open/collapsible-content:animation-duration-(--animation-duration)",
             ],
           )}
@@ -268,7 +270,7 @@ export const TurnSlot: FC<{
             两个分支里都是同一个子位置，hasProcess 翻转不会让它重挂。 */}
         {hasProcess && (
           <TurnProcess
-            collapsed={streamingTurn ? false : collapsed}
+            collapsed={collapsed}
             animateOpen={!streamingTurn}
           >
             <AssistantMessage variant="process" />
@@ -292,13 +294,14 @@ export const TurnSlot: FC<{
       <>{children}</>
     );
   }
-  // 正在进行的轮：过程照常展开。
+  // 正在进行的轮：过程默认展开，但跟随用户的折叠开关——收起后过程块整块卸载，
+  // 只剩状态行的「工作中 N 秒」。
   // 合并成一条消息的时代，「正在跑的那一步可见」天然成立——轮末整条渲染，而一轮
   // 只有那一条消息。投影侧按 part 数切块后，一轮会有多条过程消息，不放开的话除
   // 末块外都会被默认收起（收起即整块卸载），跑的过程中只剩最后一块可见。
   // TurnProcess 根节点的 -mt-6 抵消消息组的 gap-y-6，所以块与块之间不多出间距。
   if (presentation === "forced") {
-    return <TurnProcess collapsed={false}>{children}</TurnProcess>;
+    return <TurnProcess collapsed={collapsed}>{children}</TurnProcess>;
   }
   // 模型切换分隔线：轮间事件，收起态也常显（不走过程折叠）
   if (alwaysVisible) return <>{children}</>;
@@ -387,29 +390,70 @@ const TurnWorkSummary: FC<{
   // 细线在下。线本身两种状态都有（运行中 / 结束），区别只在运行中的那条原本
   // 还带一道 2s 循环的扫光——扫光已去掉，只留静态线：线负责分隔轮次，
   // 「在跑」由行首的转圈图标和「工作中 N 秒」表达。
-  // 运行中不可点——这一轮的「过程面」要等轮结束才拆出来（pi 投影把
-  // assistant+toolResult 合在一条消息里实时渲染），此刻没有任何东西可收；
-  // 给箭头就是「点了没反应」的假开关（2026-12-13 反馈）。首 token 前只有
-  // 「连接中」：这行也不占位，避免两个 loading 叠在一起；内容一出现摘要行再
-  // 出现，计时台账也在内容出现时才打点。
+  // 运行中可折叠：与「已工作」那行同一个开关，收起后过程面整块卸载，只留这一
+  // 行读秒（2026-12-23 反馈：折叠要能折到底）。真有过程零件才给开关，首 token
+  // 前没有可收的东西，按钮会变成「点了没反应」的假开关。
+  // 首 token 前只有「连接中」：这行也不占位，避免两个 loading 叠在一起；内容
+  // 一出现摘要行再出现，计时台账也在内容出现时才打点。
   if (running && !summary.hasContent) return null;
   if (running) {
+    const runningBody = (
+      <>
+        <span className="tabular-nums">
+          <LiveElapsed running startedAt={startedAt} />
+        </span>
+        {summary.hasProcess ? (
+          <ChevronDownIcon
+            className={cn(
+              "size-3.5 shrink-0 transition-transform duration-(--animation-duration) motion-reduce:transition-none",
+              PROCESS_EASE,
+              collapsed ? "-rotate-90" : "rotate-0",
+            )}
+            aria-hidden
+          />
+        ) : null}
+      </>
+    );
     return (
       <div
         data-slot="aui_turn-summary"
-        // 运行态这行后面通常紧跟思考/工具块：去掉 pb-3，否则「组内 gap-6(24px)
-        // + 本行 pb-3(12px) + 下一块的自身间距」三份叠在一起，观感上就是一条
-        // 空得莫名其妙的缝（2026-12-13 反馈）。收起态那条摘要行仍保留 pb-3，
-        // 因为它是这一轮的视觉结尾，需要和下面的回答拉开。
+        // 与「已工作 N 秒」那条摘要行同款：无分隔线、无额外下距，只有文字行
+        // 本身的 py-0.5。状态差异由读秒文案表达，不为「在跑」再叠一条线和
+        // 一段 padding——多出来的间距会和组内 gap 叠加成一条空缝
         className="relative mx-auto -mt-3 w-full max-w-(--thread-max-width) px-2"
+        style={{ ["--animation-duration" as string]: `${PROCESS_ANIMATION_MS}ms` }}
       >
-        <div className="text-muted-foreground flex w-fit cursor-default items-center gap-1.5 rounded-md py-0.5 pb-2 text-sm">
-          <LiveElapsed running startedAt={startedAt} />
-        </div>
-        {/* 贯穿列宽的分隔线：贴在外层行容器（w-full）底部，文字行与线之间
-            用 pb-2 留出呼吸空隙——线贴在文字小盒底下会挤成一团（2026-12-14 反馈）。
-            只留静态线，扫光动画已去掉。 */}
-        <TurnRule running />
+        {summary.hasProcess ? (
+          <TooltipProvider>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    aria-expanded={!collapsed}
+                    onClick={() => {
+                      if (!allowToggle()) return;
+                      setTurnCollapsed(scopedKey, !collapsed);
+                    }}
+                    className={cn(
+                      "text-muted-foreground hover:text-foreground group/turn-summary flex w-fit cursor-pointer items-center gap-1.5 rounded-md py-0.5 text-sm transition-colors",
+                      "focus-visible:ring-ring focus-visible:ring-2 focus-visible:outline-none",
+                    )}
+                  />
+                }
+              >
+                {runningBody}
+              </TooltipTrigger>
+              <TooltipContent side="top" sideOffset={6}>
+                {title}
+              </TooltipContent>
+            </Tooltip>
+          </TooltipProvider>
+        ) : (
+          <div className="text-muted-foreground flex w-fit cursor-default items-center gap-1.5 rounded-md py-0.5 text-sm">
+            {runningBody}
+          </div>
+        )}
       </div>
     );
   }
@@ -429,33 +473,45 @@ const TurnWorkSummary: FC<{
       style={{ ["--animation-duration" as string]: `${PROCESS_ANIMATION_MS}ms` }}
     >
       <div className="px-2">
-        <button
-          type="button"
-          aria-expanded={!collapsed}
-          title={title}
-          onClick={() => {
-            if (!allowToggle()) return;
-            setTurnCollapsed(scopedKey, !collapsed);
-          }}
-          className={cn(
-            "text-muted-foreground hover:text-foreground group/turn-summary flex w-fit cursor-pointer items-center gap-1.5 rounded-md py-0.5 text-sm transition-colors",
-            "focus-visible:ring-ring focus-visible:ring-2 focus-visible:outline-none",
-          )}
-        >
-          {/* 耗时里的数字走里程表：运行中的读秒与收尾后的「已工作」同一套滚动 */}
-          <span className="tabular-nums">
-            <OdometerText text={label} />
-          </span>
-          {/* 收起时右指、展开时下指：与过程区的高度动画同一时长/缓动（reasoning 同款） */}
-          <ChevronDownIcon
-            className={cn(
-              "size-3.5 shrink-0 transition-transform duration-(--animation-duration) motion-reduce:transition-none",
-              PROCESS_EASE,
-              collapsed ? "-rotate-90" : "rotate-0",
-            )}
-            aria-hidden
-          />
-        </button>
+        {/* 提示走 Tooltip 而不是 `title`：原生提示延迟不可控、样式与主题脱节，
+            中文悬停看见的还是系统灰框（2026-12-23 反馈） */}
+        <TooltipProvider>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  aria-expanded={!collapsed}
+                  onClick={() => {
+                    if (!allowToggle()) return;
+                    setTurnCollapsed(scopedKey, !collapsed);
+                  }}
+                  className={cn(
+                    "text-muted-foreground hover:text-foreground group/turn-summary flex w-fit cursor-pointer items-center gap-1.5 rounded-md py-0.5 text-sm transition-colors",
+                    "focus-visible:ring-ring focus-visible:ring-2 focus-visible:outline-none",
+                  )}
+                />
+              }
+            >
+              {/* 耗时里的数字走里程表：运行中的读秒与收尾后的「已工作」同一套滚动 */}
+              <span className="tabular-nums">
+                <OdometerText text={label} />
+              </span>
+              {/* 收起时右指、展开时下指：与过程区的高度动画同一时长/缓动（reasoning 同款） */}
+              <ChevronDownIcon
+                className={cn(
+                  "size-3.5 shrink-0 transition-transform duration-(--animation-duration) motion-reduce:transition-none",
+                  PROCESS_EASE,
+                  collapsed ? "-rotate-90" : "rotate-0",
+                )}
+                aria-hidden
+              />
+            </TooltipTrigger>
+            <TooltipContent side="top" sideOffset={6}>
+              {title}
+            </TooltipContent>
+          </Tooltip>
+        </TooltipProvider>
       </div>
     </div>
   );
