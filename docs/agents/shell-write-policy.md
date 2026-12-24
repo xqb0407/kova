@@ -13,11 +13,11 @@ Kova 的逐文件 diff / checkpoint 只覆盖 `write` / `edit`。如果模型用
 
 | 分类 | 典型命令 |
 |---|---|
-| `inspect` | `sed -n`、`cat`、`head`、`tail`、`grep`、`rg`、`ls`、`git status/diff/log/show`、`git stash list/show/log`、`git tag`（无标签名/`-l`）、`git config <key>`、`git submodule status`、`tar -t`（含老式 `tar tzf`）、`unzip -l/-p`、`sips -g`、`curl/wget` 的 GET/HEAD |
+| `inspect` | `sed -n '1,5p'`（打印白名单）、`sed 's/a/b/'`（仅标准输入）、`cat`、`head`、`tail`、`grep`、`rg`（无 `--pre`/`-z` 等外部执行参数）、`ls`、`git status/diff/log/show`（无写盘/外部 diff 参数）、`git stash list/show/log`、`git tag`（无标签名/`-l`）、`git config <key>`、`git submodule status`、`tar -t`（必须 `-f` 归档 + 白名单参数；含老式 `tar tzf`）、`unzip -l/-v/-t/-p`（或首参数 `-Z` 的 zipinfo 列表）、`sips -g`、`curl` 的 GET/HEAD 且无落盘、`wget --spider` 或 `-O -` |
 | `verify` | `pnpm test`、`bun test`、`npm run build`、裸子命令 `pnpm build/typecheck/lint`（与 `run` 同判）、`tsc`、`eslint`（无 `--fix`）、`prettier --check`、`cargo test`、`go test`、`pytest` |
-| `managed-write` | `prettier --write`、`eslint --fix`、包管理器安装、`npm ci`、`pnpm test -u`（快照更新）、`git checkout/commit`、`git branch <名>`、`git remote add`、`git tag <名>`、`git config <key> <value>`、`cp/mv/rm/mkdir/touch`、`curl -o`/`wget -O`、`sips -s/--out`、`find -delete`、`find -exec` 非编辑器命令 |
-| `inline-edit` | `sed -i`、`perl -i`、`awk -i inplace`、`tee`、输出重定向到项目文件、heredoc 写文件、`patch`、`git apply/am`、`dd`、`truncate`、`find -exec sed -i`（任意一段）、`xargs sed -i` |
-| `dynamic` | 命令替换、子 shell、循环/函数、`eval`/`source`、解释器与脚本文件（`python/node/ruby/php`、`perl 脚本`、`sed/awk -f`、`gawk -i/--include/-l/--load`（非 inplace））、`awk '"cmd" | getline'` 管道执行、带数据或非 GET 的 `curl/wget`、`kill/pkill`、无法解析或未知命令 |
+| `managed-write` | `prettier --write`、`eslint --fix`、包管理器安装、`npm ci`、`pnpm test -u`（快照更新）、`git checkout/commit`、`git branch <名>`（以及 `-u/--set-upstream-to/-d/-m` 等写 flag）、`git remote add/set-branches`、`git tag <名>`、`git config <key> <value>`、`cp/mv/rm/mkdir/touch`、`curl -o`/`-O`/`--json` 之外的落盘输出、`wget <url>`（默认落盘）、`wget -O <file>`、`sips -s/--out`、`find -delete`、`find -exec` 非编辑器命令 |
+| `inline-edit` | `sed -i`、`sed` 脚本里的 `w/W/e` 命令或替换 flag（含 `s///e`、`s///w file`）、`perl -i`、`awk -i inplace`、`tee`、输出重定向到项目文件、heredoc 写文件、`patch`、`git apply/am`、`dd`、`truncate`、`find -exec sed -i`（任意一段）、`xargs sed -i` |
+| `dynamic` | 命令替换、子 shell、循环/函数、`eval`/`source`、解释器与脚本文件（`python/node/ruby/php`、`perl 脚本`、`sed/awk -f`、`gawk -i/--include/-l/--load`（非 inplace））、`awk '"cmd" | getline'` 管道执行、带数据或非 GET 的 `curl/wget`、`curl --json/--form-string/--quote/-K`、`wget --method=POST/-e`、`rg --pre/--search-zip`、`git -c/--config-env/--exec-path` 或只读子命令的 `--output/--ext-diff/--textconv`/`git grep -O`、`tar -I/--checkpoint-action/--use-compress-program/--to-command` 或未 `--force-local` 的 `host:path`、`unzip -Z` 以外危险/未知 flag、`kill/pkill`、无法解析或未知命令 |
 
 原则：脚本来源在命令行上可见才允许静态判断——`perl -e`/`sed '...'`/`awk '{...}'`
 的内容就在参数里，可以检查写通道；`perl 脚本.pl`、`sed -f`、`awk -f`、
@@ -58,7 +58,36 @@ file in parts). Do not retry the same change through another shell command.
 - `packages/pi-harness/src/permissions/shell-policy.ts`
   - `tree-sitter-bash` + `web-tree-sitter`：WASM 随 sidecar 编译产物嵌入；
   - 启动闸门内 `initShellPolicy()`；解析器不可用时退回保守扫描器；
-  - `classifyShellCommand(command, { cwd, roots, tempRoots })` 同步分类。
+  - 参数节点投影为 `ShellArg { raw, value, quoted, dynamic, hasUnquotedGlob }`：
+    变量展开/命令替换/花括号拼接标 `dynamic`，未引用 `* ? [` 标 `hasUnquotedGlob`；
+  - `classifyShellCommand(command, { cwd, roots, tempRoots })` 同步分类：重定向/`cd` 跟踪、
+    包装器（`bash -c`/`env`/`sudo`/`xargs` 等）与 `find -exec` 内层分类在这里处理，
+    内层 `dynamic`/`inline-edit` 不再被降级为 `managed-write`。
+- `packages/pi-harness/src/permissions/shell-policy-rules.ts`（数据驱动规则表）
+  - **sed**：选项只认 `-n/--quiet/--silent`、`-E/-r/--regexp-extended`、`--posix`、
+    `-z/--zero-terminated`（脚本前；`-i` 仍 `inline-edit`，`-f` 与 `-e`/未知选项 `dynamic`）。
+    脚本必须是打印白名单（`-n` + `p`/`Np`/`N,Mp` 分号链，可带字面量文件）或单条
+    `s/pattern/replacement/flags`（`/` 分隔、白名单转义、flags 只允许 `g/p/i/I/m/M` + 单个 1-9；
+    只处理 stdin、不接受 `-n/-z`/文件参数）。出现 `w/W/e` 命令或替换 flag 归 `inline-edit`，
+    其余非白名单脚本归 `dynamic`。
+  - **git**：全局 `-c/--config-env/--exec-path` 直接 `dynamic`；`diff/log/show/blame/grep/...`
+    拦截 `--output/--ext-diff/--textconv` 与 `git grep -O/--open-files-in-pager`；
+    `branch --edit-description`、`submodule foreach`、`tag -v` 归 `dynamic`；
+    `branch -u/--set-upstream-to/-d...`、`remote set-branches` 归 `managed-write`；
+    只读结论在参数含展开/未引用 glob 时降级 `dynamic`（防选项注入）。
+  - **tar**：只读必须列表模式（`-t`/`--list`，含老式 `tzf`）+ 显式 `-f/--file` 归档；
+    选项白名单（`-v/-z/-j/-J`、`--force-local`、`--wildcards`、`--exclude` 等）；
+    `--use-compress-program`/`--checkpoint-action`/`--to-command`/`-I`/`-C`/`-T` 等归 `dynamic`；
+    未带 `--force-local` 的 `host:path` 归档、未引用 glob/展开归档归 `dynamic`。
+  - **unzip**：只读模式 `-l/-v/-t/-p` + 白名单辅助（`-q/-C/-O/-I` 带值）；写类 flag（`-d/-o/-x...`）→
+    `managed-write`；未知 flag、`--`、未知 `-` 词、非首参数 `-Z`、展开/glob → `dynamic`；
+    首参数 `-Z` 仅放行 zipinfo 列表 flag（拒绝 `-M` 等）。
+  - **curl/wget**：按短选项簇/长选项解析。curl 补 `--json/--form-string/--quote/--mail-*`、
+    `-K` 配置文件、短簇 `-o/-D/-c/-O/-X/-d/-F/-T` 等，写盘输出 → `managed-write`，
+    `-o -` 显式 stdout 保持 `inspect`；wget 默认下载落盘 → `managed-write`，
+    `--spider` 或 `-O -`（且无 log 输出）→ `inspect`，`--post-*`/`--method` 非 GET/HEAD/`-e` → `dynamic`。
+  - **rg**：`--pre/--pre-glob/--hostname-bin/--search-zip` 与短选项簇 `-z` → `dynamic`。
+  - 以上只读命令遇到 `dynamic` 参数或未引用 glob 一律降级 `dynamic`（不猜运行时展开结果）。
 - `packages/pi-harness/src/agent/modes.ts`
   - `modeBeforeToolCall`：Plan / Goal 协商期拦截；
   - `gateToolCall`：Agent/Goal 正常轮在审批前拦截 `inline-edit`；
@@ -77,9 +106,16 @@ file in parts). Do not retry the same change through another shell command.
 
 - 项目内重定向日志（如 `pnpm test 2>err.log`）按手写拦截：日志应发
   `/tmp`（bash 工具描述里已写明），换取 workspace 内所有 shell 写文件都可拦。
-- `sed` 的 `w/W/e` 靠脚本文本正则识别：替换文本里出现单字母后接空格
-  （如 `s/e E/g`）会误报为 `inline-edit`；收紧正则会漏掉 `/x/w file`
-  这种地址写法，保留宁严勿松。
+- `sed` 白名单外的脚本若含有 `w/W/e` 形态（文本匹配兜底）仍归 `inline-edit`：
+  白名单内的脚本按结构解析不误报；白名单外无法完整解析的脚本宁严勿松。
+- `sed 's/a/b/' a.txt`（替换 + 文件参数）与 `sed -e ...` 不在只读白名单内，归
+  `dynamic`（Plan 拒绝、Agent 走审批）；需要只读查看时用 `sed -n 'N,Mp'` 或 `read`/`grep`。
+- `wget <url>` 默认把内容写进当前目录，归 `managed-write`；只想探测不落盘用
+  `wget --spider` 或 `wget -O -`。`curl` 无 `-o/-O` 时输出到 stdout，才是 `inspect`。
+- 只读命令（git/tar/unzip/curl/wget/rg/sed/awk）遇到变量展开、命令替换、花括号拼接或
+  未引用 `* ? [` 通配符时归 `dynamic`，不假设展开后的参数形态；写成引号（字面量）即可放行。
+- `git branch` 的 `-u/--set-upstream-to/-d/-m` 等写配置/分支的 flag 即使没有位置参数也归
+  `managed-write`；`--edit-description`（拉起编辑器）归 `dynamic`。
 - `cd` 只在 `&&` 链上跟踪字面量路径（`cd /tmp && cat > x` 按真实落点判临时写，
   不再误拦）；`;`/换行/`||`/变量 `cd`/子 shell 边界仍按原 cwd 保守解析，
   fallback 扫描器不跟踪 `cd`。bash 工具描述同时指引临时脚本写绝对 `/tmp` 路径。
@@ -93,7 +129,10 @@ file in parts). Do not retry the same change through another shell command.
 ## 测试
 
 - `test/permissions/shell-policy.test.ts`：分类器覆盖 inspect/verify/managed-write/
-  inline-edit/dynamic、重定向路径、wrapper、fallback、`&&` 链 cd 跟踪及其保守边界。
-- `test/e2e/shell-policy.e2e.test.ts`：真实宿主 + 模式/审批/子代理场景。
+  inline-edit/dynamic、重定向路径、wrapper、fallback、`&&` 链 cd 跟踪及其保守边界；
+  规则表覆盖 sed 白名单、git 精确参数/子命令、tar/unzip 白名单与 `-Z`/`--`、
+  curl/wget/rg 参数簇与落盘语义、find/xargs/wrapper 的 dynamic 传播。
+- `test/e2e/shell-policy.e2e.test.ts`：真实宿主 + 模式/审批/子代理场景；新增真实执行
+  只读形态（sed/cat/grep/tar/git status/unzip -l/rg）前后工作区快照一致断言。
 - `test/agent/modes.test.ts`：Plan / Goal 协商 / Agent/auto 的模式门控。
 - Electron 用户场景见 `docs/e2e/tool-policy/REPORT.md`。

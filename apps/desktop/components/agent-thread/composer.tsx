@@ -66,7 +66,7 @@ import {
   useLibraryRefGuard,
   useMissingLibraryRefs,
 } from "@/lib/workspace/library-ref-guard";
-import { isRemoteWorkspace, useRemoteProjects } from "@/lib/workspace/remote-projects";
+import { isRemoteWorkspace, isWslRemoteProject, useRemoteProjects } from "@/lib/workspace/remote-projects";
 import { ToolApprovalCard } from "@/components/agent-thread/tool-approval-card";
 import { QuestionCard } from "@/components/agent-thread/question-card";
 import { McpPromptDialog } from "@/components/agent-thread/mcp-prompt-dialog";
@@ -697,6 +697,11 @@ const WorkspacePill: FC = () => {
   const visibleRemoteProjects = remoteProjects.filter((project) =>
     matchesQuery(project.name, project.remotePath),
   );
+  const currentRemoteProject = workspace
+    ? remoteProjects.find((project) =>
+        sameProjectPath(project.remotePath, workspace),
+      )
+    : undefined;
 
   const clear = () => {
     // 胶囊 × 是用户显式的「不要这个工作区了」：连「下次新对话自动恢复」的
@@ -761,7 +766,10 @@ const WorkspacePill: FC = () => {
                         data-slot="aui-composer-workspace-remote"
                         className="rounded bg-emerald-500/10 px-1 text-2xs text-emerald-600 dark:text-emerald-400"
                       >
-                        {t("chat.composer.remote")}
+                        {currentRemoteProject &&
+                        isWslRemoteProject(currentRemoteProject)
+                          ? "WSL"
+                          : t("chat.composer.remote")}
                       </span>
                     )}
                     {workspace && workspaceSource === "session" && (
@@ -889,7 +897,9 @@ const WorkspacePill: FC = () => {
                   )}
                   <span className="min-w-0 flex-1 truncate">{project.name}</span>
                   <span className="rounded bg-emerald-500/10 px-1 text-2xs text-emerald-600 dark:text-emerald-400">
-                    {t("chat.composer.remote")}
+                    {isWslRemoteProject(project)
+                      ? "WSL"
+                      : t("chat.composer.remote")}
                   </span>
                   <span className="text-muted-foreground max-w-40 min-w-0 shrink-0 truncate text-end font-mono text-3xs">
                     {project.remotePath}
@@ -941,8 +951,14 @@ const WorkspaceSessionPill: FC = () => {
   const workspaceLabel = useProjectLabel(workspace);
   const workspaceProjectId = useWorkspaceProjectId();
   const entityLabel = useProjectEntityLabel(workspaceProjectId);
+  const { projects: remoteProjects } = useRemoteProjects();
   const hasMessages = useAuiState((s) => s.thread.messages.length > 0);
   const [expanded, setExpanded] = useState(false);
+  const currentRemoteProject = workspace
+    ? remoteProjects.find((project) =>
+        sameProjectPath(project.remotePath, workspace),
+      )
+    : undefined;
 
   if (!isDesktop() || !hasMessages || !workspace) return null;
 
@@ -971,7 +987,10 @@ const WorkspaceSessionPill: FC = () => {
               </span>
               {isRemoteWorkspace(workspace) && (
                 <span className="rounded bg-emerald-500/10 px-1 text-2xs text-emerald-600 dark:text-emerald-400">
-                  远程
+                  {currentRemoteProject &&
+                  isWslRemoteProject(currentRemoteProject)
+                    ? "WSL"
+                    : "远程"}
                 </span>
               )}
               {workspaceSource === "session" && (

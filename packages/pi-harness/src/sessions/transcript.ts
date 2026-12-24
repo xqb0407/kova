@@ -903,20 +903,28 @@ export function readTranscriptHeaderRemote(
   const headRow = readTranscriptHeaderRow(sessionId);
   if (!headRow) return null;
   const remote = headRow.remote;
-  if (
-    !remote ||
-    typeof remote !== "object" ||
-    typeof (remote as { host?: unknown }).host !== "string" ||
-    !(remote as { host: string }).host.trim()
-  ) {
-    return null;
-  }
+  if (!remote || typeof remote !== "object") return null;
   const r = remote as {
-    host: string;
+    kind?: unknown;
+    host?: unknown;
     port?: unknown;
     username?: unknown;
     privateKeyPath?: unknown;
+    distro?: unknown;
+    user?: unknown;
   };
+  if (r.kind === "wsl") {
+    const distro = typeof r.distro === "string" ? r.distro.trim() : "";
+    if (!distro || distro.length > 128 || /[\0\r\n]/.test(distro) || distro.startsWith("-")) {
+      return null;
+    }
+    const user = typeof r.user === "string" && r.user.trim() ? r.user.trim() : undefined;
+    if (user && (user.length > 128 || /[\0\r\n]/.test(user) || user.startsWith("-"))) {
+      return null;
+    }
+    return { kind: "wsl", distro, ...(user ? { user } : {}) };
+  }
+  if (typeof r.host !== "string" || !r.host.trim()) return null;
   return {
     host: r.host,
     ...(typeof r.port === "number" ? { port: r.port } : {}),

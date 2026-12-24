@@ -3,6 +3,8 @@
 状态：技术方案稿（2026-12-22）
 架构定位：**Kova 自有插件规范（`.kova-plugin/plugin.json`，Plugin Spec v2）是唯一主体**；Codex / Agent Plugins / Claude / Cursor 只是兼容输入格式，由适配器归一进 Kova 模型，不参与原生语义定义。
 范围：OpenAI Codex App / Codex CLI 插件规范、Agent Plugins v1.1 规范、Kova 现有插件实现差距、自研插件系统 v2 设计。
+
+> **实施状态（2026-12-24）**：M0–M2 与 M3/M4 大部分已落地（`717c919c`、`acd20c16`；`test/plugins` 113 pass）。下文 §2.2 是落地前的审计基线，保留作历史对照；**当前剩余缺口与二期实施计划见 [plugin-compat-phase2-plan.md](plugin-compat-phase2-plan.md)**。
 依据：
 - 规范页：`https://developers.openai.com/plugins/build/plugins`（OpenAI 插件构建规范，含 Codex 兼容 overlay）、`https://learn.chatgpt.com/docs/plugins`（插件能力与运行面说明）、`https://agent-plugins.org/specification` + `schemas/1.1.0/*.json`（Agent Plugins 1.1.0 正式规范）。
 - 生态样本：本机 `~/.codex/plugins/cache` 已装 OpenAI 插件 11 个；`awesome-codex-plugins` 仓库 `plugins/` 下 519 个插件目录（408 个 `.codex-plugin` 清单 + 111 个 Agent Plugins 根清单）、`.agents/plugins/marketplace.json` 470 个条目。

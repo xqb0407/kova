@@ -534,6 +534,7 @@ import { handlers as commitMessageHandlers } from "./handlers/commit-message";
 import { handlers as capabilitiesHandlers } from "./handlers/capabilities";
 import { handlers as sshHandlers } from "./handlers/ssh";
 import { handlers as remoteFsHandlers } from "./handlers/remote-fs";
+import { handlers as configSyncHandlers } from "./handlers/config-sync";
 import { handlers as voiceHandlers } from "./handlers/voice";
 import { handlers as teamHandlers } from "./handlers/teams";
 import type { CommandHandler } from "./command";
@@ -579,6 +580,7 @@ const registry: Record<string, CommandHandler> = {
   ...capabilitiesHandlers,
   ...sshHandlers,
   ...remoteFsHandlers,
+  ...configSyncHandlers,
   ...voiceHandlers,
   ...teamHandlers,
 };

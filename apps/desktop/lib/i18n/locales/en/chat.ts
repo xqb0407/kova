@@ -548,7 +548,7 @@ export const enChat: typeof zhChat = {
     locationLocal: "This computer",
     addRemoteHost: "Add remote host…",
     remoteLocationHint:
-      "File access and commands for this remote workspace run over SSH on the selected host.",
+      "File access and commands for this remote workspace run over SSH or Windows WSL on the selected target.",
     sourceFolders: "Source folders",
     remoteSourceHint: "Enter an absolute remote path, or click Browse… to pick a folder",
     sourceHint:
@@ -608,6 +608,7 @@ export const enChat: typeof zhChat = {
     createFailed: "Failed to create workspace: {error}",
     remotePathRequired: "Enter an absolute remote path starting with /",
     remoteHostUnavailable: "The selected remote host is unavailable; choose another",
+    wslDistroUnavailable: "The selected WSL distribution is unavailable; choose another",
     remoteNameExists: 'A remote workspace named "{name}" already exists',
     remotePathExists:
       'That remote folder already belongs to "{name}"; open it from the workspace list instead',

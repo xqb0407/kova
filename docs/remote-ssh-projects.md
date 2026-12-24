@@ -1,4 +1,4 @@
-# 远程项目（SSH 执行）实施计划
+# 远程项目（SSH / WSL 执行）实施手册
 
 > 形态：**本地 runtime + 远程执行器**。agent 循环、模型调用、UI、会话都在本地；
 > bash/read/write/edit 等工具调用通过 SSH 打到远端机器执行。不部署 daemon、
@@ -79,6 +79,34 @@ workspace-store ─────┼─► new_session {cwd, remote} ──► run
 2. 远端目录浏览（`ssh host ls`）。
 3. 远端检查点（store IO 适配器）。
 4. 连接池调优（观察 ControlMaster 休眠恢复表现）。
+
+
+## WSL 远程项目（Windows，已实现）
+
+Windows 用户可在指定 WSL 发行版内跑同一套远程项目链路；harness、模型、会话、
+审批与沙箱门控仍在本地。
+
+- **目标类型**：`RemoteTarget = SshRemoteTarget | WslRemoteTarget`（`packages/pi-harness/src/types.ts`）。
+  WSL 目标形状 `{ kind: "wsl", distro, user? }`；转录 header 只落盘无秘密的
+  `sanitizeRemoteForHeader` 形状，恢复时 `readTranscriptHeaderRemote` 识别 `kind:"wsl"`，
+  与 SSH 一样 fail-closed（发行版非法/缺失不会回落本地 shell）。
+- **执行器**：`tools/remote/wsl-exec.ts` 经 `wsl.exe -d <distro> [-u <user>] -e /bin/sh -c <script>`
+  包装 POSIX 脚本；`tools/remote/exec.ts` 按目标类型分发，bash/read/write/edit/glob/grep/
+  project-search/remote-fs/后台任务全部复用同一信封（超时、输出上限、AbortSignal 取消）。
+  `PI_WSL_BIN` 可覆盖可执行文件（macOS/Linux 单测 fake 脚本用）；非 Windows 且无覆盖
+  时明确报错。`wsl.exe --list --quiet` 的 UTF-16LE/BOM/CR 输出由 `decodeWslOwnOutput` 归一。
+- **主进程**：`apps/electron/main/wsl.ts` 提供 `wsl_list_distros`、`wsl_list_dirs`、
+  `wsl_check_dir`（后两者转发 sidecar 的 `ssh_list_dirs`/`ssh_probe` WSL 分支）；
+  `pty.ts` 的 `wslDistro` 分支用 `-d <distro> --cd <posix cwd>` 打开发行版终端。
+- **桌面**：`remote-projects.ts` 的 `RemoteProject` 加 `kind?: "ssh" | "wsl"` 与 `distro?`，
+  同发行版+同远端路径判重、名称全局唯一；`workspace-create-dialog.tsx` 在位置下拉列出
+  `WSL · <distro>`（仅主进程返回可用发行版时显示），`RemotePathPicker` 支持 WSL 目录浏览；
+  工作区胶囊/侧栏组头/设置项目列表按 WSL 显示徽标。
+- **限制**：取消/超时杀本地 `wsl.exe` 进程，发行版内子进程是否立即随通道终止取决于
+  WSL 版本；终端 `--cd` 需要较新的 WSL，旧版本可能提示错误退出（工具/文件/搜索不受影响）。
+- **验证**：macOS 上通过 fake `PI_WSL_BIN` 单测覆盖发行版列表（UTF-16LE 解码）、参数
+  （`-d/-u/-e`）、cwd 引号、stdin、超时/取消、输出截断、后台句柄与错误归一；
+  Windows 真机冒烟（新建 WSL 项目 → 工具/文件树/图片预览/终端/重连）仍需在 Windows 上执行。
 
 ## 验证
 

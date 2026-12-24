@@ -48,6 +48,7 @@ const NAMESPACE_TO_SECTION: Record<string, SettingsSection> = {
   archive: "archive",
   backup: "backup",
   storage: "storage",
+  configSync: "config-sync",
   networkProxy: "network-proxy",
   accessAccel: "access-accel",
   sshHosts: "ssh-hosts",

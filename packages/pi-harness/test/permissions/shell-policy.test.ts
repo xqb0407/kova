@@ -275,6 +275,182 @@ describe("shell-policy: cd 跟踪（&& 链）", () => {
   });
 });
 
+describe("shell-policy: 规则表（sed 白名单）", () => {
+  test("打印脚本：-n + p/Np/N,Mp，分号连接，可带字面量文件", () => {
+    expect(classify("sed -n '1,5p' a.txt")).toBe("inspect");
+    expect(classify("sed -n '1p;2p' a.txt")).toBe("inspect");
+    expect(classify("sed -n '10,20p' -")).toBe("inspect");
+    expect(classify("sed -n '1,5p' *.txt")).toBe("dynamic");
+    expect(classify("sed -n '1,5p' $file")).toBe("dynamic");
+    expect(classify("sed -e 's/a/b/' a.txt")).toBe("dynamic");
+  });
+
+  test("替换脚本：仅标准输入 + 严格 s/.../.../flags，拒绝 e/w 与文件参数", () => {
+    expect(classify("sed 's/a/b/'")).toBe("inspect");
+    expect(classify("sed 's/a/b/gp'")).toBe("inspect");
+    expect(classify("sed 's/a\\/b/c\\&d/2'")).toBe("inspect");
+    expect(classify("sed 's/a/b/w out.txt'")).toBe("inline-edit");
+    expect(classify("sed 's/a/b/e'")).toBe("inline-edit");
+    expect(classify("sed 's/a/b/' a.txt")).toBe("dynamic");
+    expect(classify("sed -n 's/a/b/p'")).toBe("dynamic");
+    expect(classify("sed -z 's/a/b/'")).toBe("dynamic");
+    expect(classify("sed 's/a/b/x'")).toBe("dynamic");
+  });
+
+  test("脚本参数非字面量 / -e 多脚本 / 未知形态一律 dynamic", () => {
+    expect(classify('sed -n "$script" a.txt')).toBe("dynamic");
+    expect(classify('sed "$script" a.txt')).toBe("dynamic");
+    expect(classify("sed -n '1,5p' a.txt --sandbox")).toBe("dynamic");
+    expect(classify("sed -n 'w out.txt' a.txt")).toBe("inline-edit");
+    expect(classify("sed -n '1p; w out.txt' a.txt")).toBe("inline-edit");
+  });
+});
+
+describe("shell-policy: 规则表（git 精确参数）", () => {
+  test("全局 -c/--config-env/--exec-path 可执行外部命令：dynamic", () => {
+    expect(classify("git -c core.fsmonitor=id status")).toBe("dynamic");
+    expect(classify("git -C repo -c core.pager=id diff")).toBe("dynamic");
+    expect(classify("git --config-env=core.pager=X status")).toBe("dynamic");
+    expect(classify("git --exec-path=/tmp status")).toBe("dynamic");
+    expect(classify("git -C repo status")).toBe("inspect");
+  });
+
+  test("只读子命令的写盘/外部程序参数：dynamic", () => {
+    expect(classify("git diff --output=out.txt")).toBe("dynamic");
+    expect(classify("git diff --output out.txt")).toBe("dynamic");
+    expect(classify("git log --output=out.txt")).toBe("dynamic");
+    expect(classify("git diff --ext-diff")).toBe("dynamic");
+    expect(classify("git show --textconv")).toBe("dynamic");
+    expect(classify("git show --textconv=driver")).toBe("dynamic");
+    expect(classify("git grep -O vim foo")).toBe("dynamic");
+    expect(classify("git grep -nO foo")).toBe("dynamic");
+    expect(classify("git grep --open-files-in-pager=less foo")).toBe("dynamic");
+    // 安全形态不被误伤
+    expect(classify("git diff --no-ext-diff")).toBe("inspect");
+    expect(classify("git log --grep 'fix*'")).toBe("inspect");
+    expect(classify("git grep foo")).toBe("inspect");
+  });
+
+  test("展开/glob 参数可偷渡选项：inspect 降级 dynamic", () => {
+    expect(classify("git status $extra")).toBe("dynamic");
+    expect(classify("git $flags status")).toBe("dynamic");
+    expect(classify("git diff $(echo --output=x)")).toBe("dynamic");
+    expect(classify("git log --grep fix*")).toBe("dynamic");
+  });
+
+  test("写操作子命令与新版危险 flag", () => {
+    expect(classify("git branch --edit-description")).toBe("dynamic");
+    expect(classify("git branch -u origin/main")).toBe("managed-write");
+    expect(classify("git branch --set-upstream-to=origin/main")).toBe("managed-write");
+    expect(classify("git remote set-branches origin '*'")).toBe("managed-write");
+    expect(classify("git remote show origin")).toBe("inspect");
+    expect(classify("git stash show --ext-diff")).toBe("dynamic");
+    expect(classify("git tag -v v1")).toBe("dynamic");
+    expect(classify("git submodule foreach 'echo hi'")).toBe("dynamic");
+    expect(classify("git submodule status")).toBe("inspect");
+    expect(classify("git config --get user.name")).toBe("inspect");
+    expect(classify("git apply --check fix.patch")).toBe("verify");
+  });
+});
+
+describe("shell-policy: 规则表（tar / unzip）", () => {
+  test("tar 只读：必须 -f 归档 + 白名单参数 + 字面量归档名", () => {
+    expect(classify("tar -tzf a.tgz")).toBe("inspect");
+    expect(classify("tar tzf a.tar")).toBe("inspect");
+    expect(classify("tar --list -f a.tar")).toBe("inspect");
+    expect(classify("tar -tvf a.tar")).toBe("inspect");
+    expect(classify("tar -tf -")).toBe("inspect");
+    expect(classify("tar -tf '*.tar'")).toBe("inspect");
+    expect(classify("tar -t")).toBe("dynamic");
+    expect(classify("tar -tf a.tar --checkpoint-action=exec=id")).toBe("dynamic");
+    expect(classify("tar -tf a.tar --use-compress-program=id")).toBe("dynamic");
+    expect(classify("tar -tf a.tar --to-command=id")).toBe("dynamic");
+    expect(classify("tar -I id -tf a.tar")).toBe("dynamic");
+    expect(classify("tar -tf a.tar -C /tmp")).toBe("dynamic");
+    expect(classify("tar -tf host:a.tar")).toBe("dynamic");
+    expect(classify("tar -tf 'host:a.tar'")).toBe("dynamic");
+    expect(classify("tar -tf host:a.tar --force-local")).toBe("inspect");
+    expect(classify("tar -tf *.tar")).toBe("dynamic");
+    expect(classify("tar -tf $archive")).toBe("dynamic");
+    expect(classify("tar -xzf a.tgz")).toBe("managed-write");
+    expect(classify("tar cf a.tar dir")).toBe("managed-write");
+  });
+
+  test("unzip 只读：列表/校验/输出 stdout + 白名单；-Z 仅首参数", () => {
+    expect(classify("unzip -l a.zip")).toBe("inspect");
+    expect(classify("unzip -v a.zip")).toBe("inspect");
+    expect(classify("unzip -p a.zip f")).toBe("inspect");
+    expect(classify("unzip -Z a.zip")).toBe("inspect");
+    expect(classify("unzip -Z -l a.zip")).toBe("inspect");
+    expect(classify("unzip -l -O UTF-8 a.zip")).toBe("inspect");
+    expect(classify("unzip -l '*.zip'")).toBe("inspect");
+    expect(classify("unzip -Z -M a.zip")).toBe("dynamic");
+    expect(classify("unzip -l -- -l a.zip")).toBe("dynamic");
+    expect(classify("unzip -l -d out a.zip")).toBe("managed-write");
+    expect(classify("unzip -l *.zip")).toBe("dynamic");
+    expect(classify("unzip -l $zip")).toBe("dynamic");
+    expect(classify("unzip -l -o a.zip")).toBe("managed-write");
+    expect(classify("unzip -O")).toBe("dynamic");
+  });
+});
+
+describe("shell-policy: 规则表（curl / wget / rg / exec 传播）", () => {
+  test("curl：补 --json/--form-string/--quote 等写远端形态与短簇解析", () => {
+    expect(classify("curl https://x")).toBe("inspect");
+    expect(classify("curl -I https://x")).toBe("inspect");
+    expect(classify("curl --json '{}' https://x")).toBe("dynamic");
+    expect(classify("curl --json '{}' -o out https://x")).toBe("dynamic");
+    expect(classify("curl --form-string a=b https://x")).toBe("dynamic");
+    expect(classify("curl -sd @d https://x")).toBe("dynamic");
+    expect(classify("curl --request GET https://x")).toBe("inspect");
+    expect(classify("curl --request POST https://x")).toBe("dynamic");
+    expect(classify("curl -X PATCH https://x")).toBe("dynamic");
+    expect(classify("curl -oout.json https://x")).toBe("managed-write");
+    expect(classify("curl -sSo out.json https://x")).toBe("managed-write");
+    expect(classify("curl --remote-name https://x")).toBe("managed-write");
+    expect(classify("curl -o - https://x")).toBe("inspect");
+    expect(classify("curl --output=- https://x")).toBe("inspect");
+    expect(classify("curl -K config.txt https://x")).toBe("dynamic");
+    expect(classify("curl $url")).toBe("dynamic");
+    expect(classify("curl https://x/*.png")).toBe("dynamic");
+    expect(classify("curl 'https://x/*.png'")).toBe("inspect");
+  });
+
+  test("wget：默认落盘 = managed-write；--spider / -O - = inspect", () => {
+    expect(classify("wget https://x")).toBe("managed-write");
+    expect(classify("wget --spider https://x")).toBe("inspect");
+    expect(classify("wget -qO- https://x")).toBe("inspect");
+    expect(classify("wget -O - https://x")).toBe("inspect");
+    expect(classify("wget -qO out https://x")).toBe("managed-write");
+    expect(classify("wget -o log.txt --spider https://x")).toBe("managed-write");
+    expect(classify("wget --method=POST https://x")).toBe("dynamic");
+    expect(classify("wget --method=GET --spider https://x")).toBe("inspect");
+    expect(classify("wget -e robots=off https://x")).toBe("dynamic");
+    expect(classify("wget $url")).toBe("dynamic");
+  });
+
+  test("rg：--pre/--search-zip 等外部执行参数与未引用展开拦下", () => {
+    expect(classify("rg foo")).toBe("inspect");
+    expect(classify("rg -n foo src")).toBe("inspect");
+    expect(classify("rg --pre sh foo")).toBe("dynamic");
+    expect(classify("rg --pre=sh foo")).toBe("dynamic");
+    expect(classify("rg --pre-glob '*.txt' foo")).toBe("dynamic");
+    expect(classify("rg --search-zip foo")).toBe("dynamic");
+    expect(classify("rg -z foo")).toBe("dynamic");
+    expect(classify("rg -nz foo")).toBe("dynamic");
+    expect(classify("rg foo *.ts")).toBe("dynamic");
+    expect(classify("rg foo '*.ts'")).toBe("inspect");
+    expect(classify("rg $pattern")).toBe("dynamic");
+  });
+
+  test("find -exec / xargs / wrapper 不把 dynamic 降级", () => {
+    expect(classify("find . -exec node x.js \\;")).toBe("dynamic");
+    expect(classify("find . -exec cat {} \\;")).toBe("managed-write");
+    expect(classify("xargs node script.js")).toBe("dynamic");
+    expect(classify('bash -c "$cmd"')).toBe("dynamic");
+  });
+});
+
 describe("shell-policy: fallback", () => {
   test("解析器不可用时仍能识别高信号写入", () => {
     resetShellPolicyForTest();
@@ -293,5 +469,13 @@ describe("shell-policy: fallback", () => {
   test("fallback 无 cd 跟踪：cd /tmp 链的相对重定向仍保守拦", () => {
     resetShellPolicyForTest();
     expect(classify("cd /tmp && cat > x")).toBe("inline-edit");
+  });
+
+  test("fallback 对新增危险形态同样保守", () => {
+    resetShellPolicyForTest();
+    expect(classify("sed -n '1w out' f")).toBe("dynamic");
+    expect(classify("sed -n '1,5p' f")).toBe("inspect");
+    expect(classify("rg --pre sh foo")).toBe("dynamic");
+    expect(classify("git diff --output=x")).toBe("dynamic");
   });
 });

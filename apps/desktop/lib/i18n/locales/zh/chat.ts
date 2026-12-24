@@ -535,7 +535,7 @@ export const zhChat = {
     locationLocal: "此电脑",
     addRemoteHost: "添加远程主机…",
     remoteLocationHint:
-      "远程工作区的读写与命令通过 SSH 在所选主机上执行。",
+      "远程工作区的读写与命令通过 SSH 或 Windows WSL 在所选目标中执行。",
     sourceFolders: "源文件夹",
     remoteSourceHint: "输入远端绝对路径，或点击「浏览…」选择目录",
     sourceHint: "第一个文件夹为主目录，其余作为附加目录（最多 {count} 个）",
@@ -592,6 +592,7 @@ export const zhChat = {
     createFailed: "创建工作区失败：{error}",
     remotePathRequired: "请输入以 / 开头的远端绝对路径",
     remoteHostUnavailable: "所选远程主机不可用，请重新选择",
+    wslDistroUnavailable: "所选 WSL 发行版不可用，请重新选择",
     remoteNameExists: "已有同名远程工作区「{name}」，请换一个名称",
     remotePathExists:
       "该远端目录已属于远程工作区「{name}」，请直接从工作区列表打开",

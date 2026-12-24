@@ -1092,15 +1092,32 @@ export class McpManager {
   /**
    * 插件工具目录预热：Codex 插件默认 lazy，但技能里写的是 `server.tool` /
    * “discover the tool”。若从未握手，mcp-cache 里没有工具面，search 就看不到。
-   * 这里只对「没有 live 连接、也没有有效缓存」的插件服务器做一次后台握手，
+   * 只对「没有 live 连接、也没有有效缓存」的插件服务器做一次后台握手，
    * 并发 2、最多 8 台，失败交给现有退避；完成后连接仍按 lazy 空闲回收。
    */
   warmCatalog(defs: McpServerDef[], concurrency = 2, maxServers = 8): void {
+    this.warmMissingCatalog(
+      defs.filter((def) => def.layer === "plugin"),
+      { concurrency, maxServers },
+    );
+  }
+
+  /**
+   * 通用目录预热：对所有启用但「无 live 连接、无有效缓存」的服务器做有界
+   * 后台握手（不再只限插件层）。跳过退避中的服务器，避免每次搜索都空耗。
+   * 并发/上限默认 2 台 / 8 台；ensureConnected 自身单飞，重复调用不会多起连接。
+   */
+  warmMissingCatalog(
+    defs: readonly McpServerDef[],
+    opts: { concurrency?: number; maxServers?: number } = {},
+  ): void {
+    const concurrency = Math.max(1, opts.concurrency ?? 2);
+    const maxServers = Math.max(1, opts.maxServers ?? 8);
     const pending = defs
       .filter(
         (def) =>
-          def.layer === "plugin" &&
           !def.manifestDisabled &&
+          this.statusFor(def).state !== "backoff" &&
           !this.getLiveTools(def) &&
           !getValidTools(def),
       )

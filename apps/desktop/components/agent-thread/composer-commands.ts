@@ -45,6 +45,8 @@ import { isDesktop } from "@/lib/desktop-env";
 import { getPetPrefs, patchPetPrefs } from "@/lib/settings/pet-prefs";
 import { openPanelTab } from "@/lib/panels/panel-tabs";
 import { setSessionMode } from "@/lib/pi/pi-session-mode";
+import { reloadSession } from "@/lib/pi/pi-context";
+import { usePiRuntimeExtras } from "@/lib/pi/pi-runtime";
 import { LAZY_COMMAND_ICON_MAP } from "@/components/agent-thread/lazy-command-icons";
 import {
   ActivityIcon,
@@ -97,6 +99,7 @@ const ICON_MAP: Record<string, FC<{ className?: string }>> = {
   StickyNote: StickyNoteIcon,
   Plug: PlugIcon,
   GitGraph: GitGraphIcon,
+  RefreshCw: LAZY_COMMAND_ICON_MAP.refreshcw ?? ActivityIcon,
   SquareTerminal: SquareTerminalIcon,
   Globe: GlobeIcon,
   FolderTree: FolderTreeIcon,
@@ -150,7 +153,10 @@ type SlashCommandDef = {
    * 命令动作。ctx.threadId 是当前会话线程（面板类命令用不到，模式类命令要用它发
    * set_mode）——菜单在这一层才拿得到 threadId，所以作为参数注入而不是模块级闭包。
    */
-  run: (ctx: { threadId: string | undefined }) => void;
+  run: (ctx: {
+    threadId: string | undefined;
+    refresh?: () => Promise<void>;
+  }) => void | Promise<void>;
 };
 
 const SLASH_COMMANDS: readonly SlashCommandDef[] = [
@@ -238,6 +244,25 @@ const SLASH_COMMANDS: readonly SlashCommandDef[] = [
     description: "切到目标模式：说一个目标，我跨轮把它做完",
     icon: "Target",
     run: ({ threadId }) => switchMode(threadId, "goal", "/goal"),
+  },
+  {
+    id: "reload",
+    label: "/reload",
+    description: "重新加载当前任务：保留历史与配置，不重发上一条指令",
+    icon: "RefreshCw",
+    run: async ({ threadId, refresh }) => {
+      if (!threadId) return;
+      try {
+        await reloadSession(threadId);
+        await refresh?.();
+      } catch (err) {
+        const { toast } = await import("@/components/ui/toast");
+        toast.error({
+          title: "重新加载失败",
+          description: err instanceof Error ? err.message : String(err),
+        });
+      }
+    },
   },
 ];
 
@@ -404,6 +429,7 @@ export function useComposerSlashMenu(
 } {
   const { includeCommands = true } = opts;
   const threadId = useAuiState((s) => s.threads.mainThreadId);
+  const runtimeExtras = usePiRuntimeExtras();
   const workspace = useWorkspace();
   const remote = useIsRemoteWorkspace(workspace);
   const skills = useSkills(workspace);
@@ -530,7 +556,14 @@ export function useComposerSlashMenu(
       setTimeout(() => insertIntoComposer(buildCommandDirective(customPrompt)), 0);
       return;
     }
-    SLASH_COMMANDS.find((c) => c.id === item.id)?.run({ threadId });
+    const command = SLASH_COMMANDS.find((c) => c.id === item.id);
+    if (command) {
+      void Promise.resolve(
+        command.run({ threadId, refresh: () => runtimeExtras.refresh() }),
+      ).catch((err) => {
+        console.error(`slash command /${command.id} failed:`, err);
+      });
+    }
   };
 
   return {

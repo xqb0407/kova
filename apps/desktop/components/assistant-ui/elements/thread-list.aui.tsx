@@ -6,7 +6,7 @@ import { SidebarMenuButton } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { HoverScrollText } from "@/components/ui/hover-scroll-text";
 import { cn } from "@/lib/utils";
-import { useRemoteProjects } from "@/lib/workspace/remote-projects";
+import { isWslRemoteProject, useRemoteProjects } from "@/lib/workspace/remote-projects";
 import { useMissingProjectFolders } from "@/lib/projects/project-health";
 import {
   threadListSkeletonCondition,
@@ -765,8 +765,10 @@ export type ThreadListProjectGroup = {
   label: string;
   /** 项目实体 id（新模型；旧会话/无项目为空） */
   projectId?: string;
-  /** 该目录命中远程项目时带上项目名（组头显示「远程」徽标） */
+  /** 该目录命中远程项目时带上项目名（组头显示「远程」/ WSL 徽标） */
   remoteName?: string;
+  /** 远程项目类型：区分 SSH 与 WSL 徽标文案 */
+  remoteKind?: "ssh" | "wsl";
   indices: number[];
   /** 组内会话全部被全局置顶：项目卡保留落点，但不显示「还没有会话」，
    *  改为提示「会话已置顶」 */
@@ -827,7 +829,10 @@ export const useThreadListGroups = (searchQuery = ""): ThreadListGroups => {
   // 远程项目清单：组头「远程」徽标的事实源；清单变化要重算分组
   const { projects: remoteProjects } = useRemoteProjects();
   const remoteSignature = remoteProjects
-    .map((p) => `${p.id}\0${p.remotePath}\0${p.name}`)
+    .map(
+      (p) =>
+        `${p.id}\0${p.remotePath}\0${p.name}\0${p.kind ?? ""}\0${p.distro ?? ""}`,
+    )
     .join("\x01");
 
   const query = searchQuery.trim().toLowerCase();
@@ -1010,7 +1015,12 @@ export const useThreadListGroups = (searchQuery = ""): ThreadListGroups => {
           cwd: bucket.cwd,
           label: entity ? projectDisplayName(entity) : projectLabelFor(bucket.cwd),
           ...(bucket.projectId ? { projectId: bucket.projectId } : {}),
-          ...(project ? { remoteName: project.name } : {}),
+          ...(project
+            ? {
+                remoteName: project.name,
+                remoteKind: isWslRemoteProject(project) ? "wsl" : "ssh",
+              }
+            : {}),
           indices: bucket.indices,
           ...(bucket.hideEmptyHint ? { hideEmptyHint: true } : {}),
         };
@@ -2168,10 +2178,14 @@ const ProjectGroupsSection: FC<{
                       {group.remoteName && (
                         <span
                           data-slot="aui_thread-list-group-remote"
-                          title={`远程项目：${group.remoteName}`}
+                          title={
+                            group.remoteKind === "wsl"
+                              ? `WSL 项目：${group.remoteName}`
+                              : `远程项目：${group.remoteName}`
+                          }
                           className="shrink-0 rounded bg-emerald-500/10 px-1 text-2xs text-emerald-600 dark:text-emerald-400"
                         >
-                          远程
+                          {group.remoteKind === "wsl" ? "WSL" : "远程"}
                         </span>
                       )}
                       {/* 组内任一对话未读 → 蓝点（与会话行同款；hover 让位给

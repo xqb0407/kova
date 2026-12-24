@@ -47,7 +47,7 @@ import { shouldUseTask } from "./mcp-tasks";
 import { getMcpTask } from "./mcp-task-store";
 import type { ApprovalLevel } from "../types";
 import type { JsonValue } from "@earendil-works/pi-ai";
-import { mcpManager } from "./mcp-manager";
+import { mcpManager, type McpServerState } from "./mcp-manager";
 import { findToolNamed } from "@earendil-works/pi-codemode/names";
 import type { CodemodeJsonSchema } from "@earendil-works/pi-codemode";
 import {
@@ -359,9 +359,9 @@ export function buildMcpTool(
   void activeMcpServers(cwd)
     .then((defs) => {
       mcpManager.prewarm(defs);
-      // Codex 插件默认 lazy：没有缓存工具面时 search 看不到，安装/会话装配后
-      // 后台预热一次目录（并发 2，仅缺缓存的插件服务器）。
-      mcpManager.warmCatalog(defs.filter((def) => def.layer === "plugin"));
+      // 所有缺缓存的启用服务器（含非插件 lazy）后台预热一次目录，避免首次
+      // search 看不到工具；有界并发/上限，失败交给连接池退避。
+      mcpManager.warmMissingCatalog(defs, { concurrency: 2, maxServers: 8 });
     })
     .catch(() => {});
   const scoped = scope?.allowedServers?.length ? scope.allowedServers : undefined;
@@ -376,7 +376,8 @@ export function buildMcpTool(
         "args is a JSON object serialized as a string. " +
         'mcp({ action: "resources", server: "..." }) lists resource URIs, and mcp({ action: "resource_read", server: "...", uri: "..." }) reads one. ' +
         'mcp({ action: "prompts", server: "..." }) lists server prompts, and mcp({ action: "prompt_get", server: "...", prompt: "...", args: "{...}" }) renders one. ' +
-        'mcp({ action: "status" }) lists configured servers and their connection state.',
+        'mcp({ action: "status" }) lists configured servers and their connection state. ' +
+        'If search reports pending servers (still connecting/needs auth), call mcp({ action: "wait", server?: "...", timeoutMs?: 10000 }) to wait (bounded) for them, or retry search later.',
       scoped
         ? `Scope: you may ONLY use these servers: ${scoped.join(", ")}. Calls to any other server are rejected before they run — search, resources, prompts and status are filtered to this list too.`
         : "",
@@ -389,6 +390,7 @@ export function buildMcpTool(
         lit("describe"),
         lit("call"),
         lit("status"),
+        lit("wait"),
         lit("resources"),
         lit("resource_read"),
         lit("prompts"),
@@ -441,6 +443,12 @@ export function buildMcpTool(
           description: `search/resources/prompts: max results (default ${SEARCH_LIMIT_DEFAULT}/${CAPABILITY_LIMIT_DEFAULT}, max ${SEARCH_LIMIT_MAX}/${CAPABILITY_LIMIT_MAX})`,
         }),
       ),
+      timeoutMs: opt(
+        num({
+          description:
+            "wait: max wait in milliseconds (default 10000, clamp 500-30000); returns current statuses after timeout",
+        }),
+      ),
     }),
     execute: async (toolCallId, raw, signal) => {
       const params = raw as {
@@ -452,12 +460,15 @@ export function buildMcpTool(
         prompt?: string;
         args?: string;
         limit?: number;
+        timeoutMs?: number;
       };
       switch (params.action) {
         case "search":
           return executeSearch(cwd, params, scope?.allowedServers);
         case "describe":
           return executeDescribe(cwd, params, scope?.allowedServers);
+        case "wait":
+          return executeWait(cwd, params, scope?.allowedServers, signal);
         case "call":
           return executeCall(
             cwd,
@@ -866,6 +877,61 @@ export function formatSearchResults(
   };
 }
 
+const SEARCH_WAIT_DEFAULT_MS = 1_500;
+const SEARCH_WAIT_MAX_MS = 10_000;
+
+function searchWaitMs(): number {
+  const raw = Number(process.env.PI_MCP_SEARCH_WAIT_MS);
+  if (!Number.isFinite(raw) || raw < 0) return SEARCH_WAIT_DEFAULT_MS;
+  return Math.min(Math.trunc(raw), SEARCH_WAIT_MAX_MS);
+}
+
+type PendingMcpServer = {
+  name: string;
+  state: McpServerState;
+  needsAuth?: boolean;
+};
+
+/** 待连接/待授权服务器（无 live 连接且无有效缓存、或退避中/需要授权） */
+async function collectPendingServers(
+  cwd: string,
+  allowedServers?: readonly string[],
+): Promise<PendingMcpServer[]> {
+  const { defs, enabledBy } = await loadMcpServers(cwd);
+  const allowed = allowedServers?.length ? new Set(allowedServers) : undefined;
+  const out: PendingMcpServer[] = [];
+  for (const def of defs) {
+    if (enabledBy.get(def.name) !== true || def.manifestDisabled) continue;
+    if (allowed && !allowed.has(def.name)) continue;
+    const status = mcpManager.statusFor(def);
+    const hasTools = Boolean(
+      mcpManager.getLiveTools(def)?.length || getValidTools(def)?.length,
+    );
+    if (hasTools) continue;
+    if (status.state === "ready") continue;
+    if (status.state === "idle" && !status.needsAuth) {
+      // 尚无缓存也未连接：待预热/连接
+    }
+    out.push({
+      name: def.name,
+      state: status.state,
+      ...(status.needsAuth ? { needsAuth: true } : {}),
+    });
+  }
+  return out;
+}
+
+function pendingServersNote(pending: readonly PendingMcpServer[]): string {
+  if (pending.length === 0) return "";
+  const names = pending
+    .map(
+      (server) =>
+        `${server.name} (${server.state}${server.needsAuth ? ", needs auth" : ""})`,
+    )
+    .join(", ");
+  return `Pending MCP servers: ${names}. Retry search later or call mcp({ action: "wait" }).`;
+}
+
 async function executeSearch(
   cwd: string,
   params: { query?: string; limit?: number },
@@ -876,22 +942,23 @@ async function executeSearch(
     return textResult("query is required for search");
   }
   let index = await buildToolIndex(cwd, allowedServers);
-  // Codex 插件默认 lazy：刚装好/首次会话时缓存里还没有工具面，搜索会空。
-  // 这里对「缺缓存」的插件服务器做一次有界预热（最多 3 台、2.5s），把目录填上。
+  // 任意启用 lazy 服务器（不限插件层）在「无缓存且未连接」时首次可搜为空：
+  // 这里做一次有界后台预热（并发 2、最多 8 台）并有界等待（默认 1.5s）。
   if (index.length === 0) {
     const allowed = allowedServers?.length ? new Set(allowedServers) : undefined;
-    const pluginDefs = loadMcpServersSync(cwd).defs.filter(
+    const { defs, enabledBy } = loadMcpServersSync(cwd);
+    const warmable = defs.filter(
       (def) =>
-        def.layer === "plugin" &&
+        enabledBy.get(def.name) === true &&
         !def.manifestDisabled &&
-        (!allowed || allowed.has(def.name)),
+        (!allowed || allowed.has(def.name)) &&
+        mcpManager.statusFor(def).state === "idle" &&
+        !mcpManager.getLiveTools(def) &&
+        !getValidTools(def),
     );
-    // 只等 idle 的服务器：ready 但无工具说明确实没工具；backoff/connecting
-    // 再等只会每次搜索都空耗 2.5s。
-    const warmable = pluginDefs.filter((def) => mcpManager.statusFor(def).state === "idle");
     if (warmable.length > 0) {
-      mcpManager.warmCatalog(warmable, 2, 3);
-      const deadline = Date.now() + 2_500;
+      mcpManager.warmMissingCatalog(warmable, { concurrency: 2, maxServers: 8 });
+      const deadline = Date.now() + searchWaitMs();
       while (Date.now() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 100));
         index = await buildToolIndex(cwd, allowedServers);
@@ -899,14 +966,27 @@ async function executeSearch(
       }
     }
   }
+  const pending = await collectPendingServers(cwd, allowedServers);
+  const pendingNote = pendingServersNote(pending);
+  const pendingDetails = pending.map((server) => ({
+    name: server.name,
+    state: server.state,
+    ...(server.needsAuth ? { needsAuth: true } : {}),
+  }));
   if (index.length === 0) {
+    const baseMessage = allowedServers?.length
+      ? `No tools available on the MCP servers this agent may use (${allowedServers.join(", ")}). They may be disabled, unconfigured, or not yet connected.`
+      : "No MCP tools available. Servers may be disabled, unconfigured, or not yet connected.";
     return textResult(
-      allowedServers?.length
-        ? `No tools available on the MCP servers this agent may use (${allowedServers.join(", ")}). They may be disabled, unconfigured, or not yet connected (connect happens on first call; ask the user to check Settings → MCP).`
-        : "No MCP tools available. Servers may be disabled, unconfigured, or not yet connected " +
-          "(connect happens on first call; ask the user to check Settings → MCP).",
-      { total: 0 },
-      { query, total: 0, matched: 0, hits: [] },
+      pendingNote ? `${baseMessage} ${pendingNote}` : baseMessage,
+      { total: 0, ...(pending.length ? { pendingServers: pendingDetails } : {}) },
+      {
+        query,
+        total: 0,
+        matched: 0,
+        hits: [],
+        ...(pending.length ? { pendingServers: pendingDetails } : {}),
+      },
     );
   }
   const limit = Math.min(
@@ -925,18 +1005,28 @@ async function executeSearch(
     .slice(0, limit);
   if (scored.length === 0) {
     return textResult(
-      `No MCP tools match "${query}".`,
-      { total: index.length },
-      { query, total: index.length, matched: 0, hits: [] },
+      `No MCP tools match "${query}".${pendingNote ? `\n\n${pendingNote}` : ""}`,
+      {
+        total: index.length,
+        ...(pending.length ? { pendingServers: pendingDetails } : {}),
+      },
+      {
+        query,
+        total: index.length,
+        matched: 0,
+        hits: [],
+        ...(pending.length ? { pendingServers: pendingDetails } : {}),
+      },
     );
   }
   const formatted = formatSearchResults(scored);
   return textResult(
-    formatted.text,
+    pendingNote ? `${formatted.text}\n\n${pendingNote}` : formatted.text,
     {
       total: index.length,
       matched: scored.length,
       names: scored.map(({ entry }) => mcpToolFullName(entry.server, entry.tool.name)),
+      ...(pending.length ? { pendingServers: pendingDetails } : {}),
     },
     {
       query,
@@ -952,7 +1042,97 @@ async function executeSearch(
           : {}),
         score,
       })),
+      ...(pending.length ? { pendingServers: pendingDetails } : {}),
     },
+  );
+}
+
+/** mcp({action:"wait"})：有界等待目标服务器连接完成，超时返回当前状态 */
+async function executeWait(
+  cwd: string,
+  params: { server?: string; timeoutMs?: number },
+  allowedServers?: readonly string[],
+  signal?: AbortSignal,
+) {
+  const requested =
+    typeof params.server === "string" ? params.server.trim() : "";
+  const rawTimeout = Number(params.timeoutMs ?? 10_000);
+  const timeoutMs = Number.isFinite(rawTimeout)
+    ? Math.min(Math.max(Math.trunc(rawTimeout), 500), 30_000)
+    : 10_000;
+  const { defs, enabledBy } = await loadMcpServers(cwd);
+  const allowed = allowedServers?.length ? new Set(allowedServers) : undefined;
+  const scoped = defs.filter(
+    (def) =>
+      enabledBy.get(def.name) === true &&
+      !def.manifestDisabled &&
+      (!allowed || allowed.has(def.name)),
+  );
+  const targets = requested
+    ? scoped.filter((def) => def.name === requested)
+    : scoped;
+  if (requested && targets.length === 0) {
+    return errorResult(
+      `Unknown or disabled MCP server "${requested}"${allowed ? " in this scope" : ""}.`,
+    );
+  }
+  if (targets.length === 0) {
+    return textResult("No MCP servers configured or enabled.", { servers: 0 }, { servers: [] });
+  }
+  const waits: Promise<unknown>[] = [];
+  for (const def of targets) {
+    const status = mcpManager.statusFor(def);
+    if (status.state === "ready" || status.state === "backoff") continue;
+    if (status.state === "idle" && getValidTools(def)?.length) continue;
+    waits.push(mcpManager.ensureConnected(def).catch(() => undefined));
+  }
+  if (waits.length > 0 && !signal?.aborted) {
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        if (timer !== undefined) clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+        resolve();
+      };
+      const onAbort = () => finish();
+      if (signal?.aborted) {
+        finish();
+        return;
+      }
+      timer = setTimeout(finish, timeoutMs);
+      signal?.addEventListener("abort", onAbort, { once: true });
+      void Promise.allSettled(waits).then(finish);
+    });
+  }
+  const lines: string[] = [];
+  const serverRows: Array<Record<string, unknown>> = [];
+  for (const def of targets) {
+    const status = mcpManager.statusFor(def);
+    const flags = [
+      status.needsAuth ? "needs auth" : "",
+      status.oauthAuthorized ? "oauth authorized" : "",
+    ].filter(Boolean);
+    lines.push(
+      `${def.name}: ${status.state}${status.toolCount ? ` (${status.toolCount} tools)` : ""}` +
+        `${flags.length ? ` (${flags.join(", ")})` : ""}` +
+        `${status.message ? ` — ${status.message}` : ""}`,
+    );
+    serverRows.push({
+      name: def.name,
+      state: status.state,
+      ...(status.toolCount ? { tools: status.toolCount } : {}),
+      ...(status.needsAuth ? { needsAuth: true } : {}),
+      ...(status.oauthAuthorized ? { oauthAuthorized: true } : {}),
+      ...(status.message ? { message: status.message } : {}),
+    });
+  }
+  return textResult(
+    lines.join("\n"),
+    { servers: targets.length },
+    { servers: serverRows },
   );
 }
 
@@ -2079,6 +2259,8 @@ async function executeStatus(cwd: string, allowedServers?: readonly string[]) {
     const extra = [
       status.resourceCount ? `${status.resourceCount} resources` : "",
       status.promptCount ? `${status.promptCount} prompts` : "",
+      status.needsAuth ? "needs auth" : "",
+      status.oauthAuthorized ? "oauth authorized" : "",
     ]
       .filter(Boolean)
       .join(", ");
@@ -2094,6 +2276,8 @@ async function executeStatus(cwd: string, allowedServers?: readonly string[]) {
       ...(status.toolCount ? { tools: status.toolCount } : {}),
       ...(status.resourceCount ? { resources: status.resourceCount } : {}),
       ...(status.promptCount ? { prompts: status.promptCount } : {}),
+      ...(status.needsAuth ? { needsAuth: true } : {}),
+      ...(status.oauthAuthorized ? { oauthAuthorized: true } : {}),
       ...(status.message ? { message: status.message } : {}),
       transport: def.transport,
       ...(target ? { target } : {}),

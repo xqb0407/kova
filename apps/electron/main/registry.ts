@@ -26,6 +26,7 @@ import { setupWorktreeCommands, worktreesStartupSweep } from "./worktrees";
 import { setupBrowserCommands } from "./browser";
 import { setupRemoteCommands } from "./remote";
 import { setupSshCommands } from "./ssh";
+import { setupWslCommands } from "./wsl";
 import { setupTunnelCommands } from "./tunnel";
 import { setupBackupCommands } from "./backup";
 import { setupUpdateCommands } from "./update";
@@ -74,6 +75,7 @@ export function registerAllCommands(): void {
   setupBrowserCommands(register);
   setupRemoteCommands(register);
   setupSshCommands(register);
+  setupWslCommands(register);
   setupTunnelCommands(register);
   setupBackupCommands(register);
   setupUpdateCommands(register);
@@ -120,6 +122,7 @@ export function registerAllCommands(): void {
         id: String(a.id),
         cwd: a.cwd ?? null,
         remoteHostId: a.remoteHostId ?? null,
+        wslDistro: a.wslDistro ?? null,
         cols: Number(a.cols ?? 80),
         rows: Number(a.rows ?? 24),
         onData: a.onData,

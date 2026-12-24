@@ -27,6 +27,10 @@ import {
   needsStreamBreakContinuation,
   type ContinuationReason,
 } from "../agent/context";
+import {
+  createRepetitionLoopDetector,
+  REPETITION_LOOP_MAX_RESENDS,
+} from "../agent/repetition-loop";
 import { continueGoalTurn } from "../goal/goal";
 import { captureBrowserTurnShot } from "./turn-shot-capture";
 import type { Running, UIMessageChunk } from "../types";
@@ -230,12 +234,17 @@ export async function onAgentEvent(event: AgentEvent, run: Running): Promise<voi
   }
   switch (event.type) {
     case "message_start": {
+      const startedMessage = (
+        event as { message?: { role?: string } }
+      ).message;
+      if (startedMessage?.role === "assistant") {
+        run.repetitionLoopDetector = createRepetitionLoopDetector();
+        run.repetitionLoopAbort = null;
+        run.repetitionLoopYield = false;
+      }
       // 运行账本：assistant 开始流式。崩溃时最后相位就是 model_stream，恢复
       // 分类据此自动重试模型请求（partial 本身不落盘，重发是唯一正确解）。
-      if (
-        !run.stopRequested &&
-        (event as { message?: { role?: string } }).message?.role === "assistant"
-      ) {
+      if (!run.stopRequested && startedMessage?.role === "assistant") {
         recordRunState(run, { phase: "model_stream" });
       }
       break;
@@ -247,6 +256,64 @@ export async function onAgentEvent(event: AgentEvent, run: Running): Promise<voi
       if ((event.message as { role?: string }).role === "user") {
         await persist(run, { earlyUser: true });
         break;
+      }
+      if ((event.message as { role?: string }).role === "assistant") {
+        const endedAssistant = event.message as {
+          stopReason?: string;
+          errorMessage?: string;
+        };
+        if (run.repetitionLoopAbort) {
+          // 重复循环触发的中止：丢弃本次 partial（不进转录、不回灌上下文），
+          // 同上下文重发由 prompt-pipeline 的 recoverStreamBreak 接管。
+          const pending = run.repetitionLoopAbort;
+          run.repetitionLoopAbort = null;
+          run.repetitionLoopDetector = undefined;
+          const stateMessages = run.agent.state.messages;
+          const partialIndex = stateMessages.lastIndexOf(event.message as never);
+          if (partialIndex >= 0) stateMessages.splice(partialIndex, 1);
+          if (!run.stopRequested) {
+            const resends = (run.repetitionLoopResends ?? 0) + 1;
+            run.repetitionLoopResends = resends;
+            const { queueSnapshot } = await import("../sessions/prompt-queue");
+            const queued = queueSnapshot(run.threadId).length > 0;
+            const willResend =
+              resends <= REPETITION_LOOP_MAX_RESENDS && !queued;
+            if (willResend) {
+              run.streamRetryPending = {
+                mode: "continue",
+                attempt: resends,
+                errorMessage: `model repetition loop (${pending.path})`,
+                code: "MODEL_REPETITION_LOOP",
+              };
+              run.deferredStreamError = undefined;
+            }
+            run.repetitionLoopYield = true;
+            logAt(
+              "event",
+              `model repetition loop: discarded partial assistant ` +
+                `(path=${pending.path} ratio=${pending.ratio.toFixed(4)} chars=${pending.chars}) ` +
+                `resend=${willResend ? resends : "none"} queued=${queued} -> ${run.sessionId}`,
+            );
+            run.trace?.noteOutcome({
+              reason: "completed",
+              detail: willResend
+                ? `重复循环重发 #${resends}`
+                : queued
+                  ? "重复循环让位给排队输入"
+                  : "重复循环重发预算耗尽",
+            });
+            break;
+          }
+          // Stop 竞态：不重发，按停止轮正常收尾（partial 已从上下文移除）
+        }
+        // 正常完成的模型请求重置每请求重发预算
+        if (
+          endedAssistant.stopReason !== "error" &&
+          endedAssistant.stopReason !== "aborted"
+        ) {
+          run.repetitionLoopResends = 0;
+        }
+        run.repetitionLoopDetector = undefined;
       }
       // 目标 token 账：现累而不是事后从转录重算（理由见 Running.usagePending）。
       // 放在这里是因为 message_end 是 usage 唯一的到达点，且早于 turn_end 的结算
@@ -311,6 +378,12 @@ export async function onAgentEvent(event: AgentEvent, run: Running): Promise<voi
       break;
     }
     case "turn_end": {
+      // 重复循环中止轮已由 message_end 置位 streamRetryPending / 让位，跳过
+      // goal 续跑、长度续跑与能力收尾钩子（partial 已丢弃，不是有效完成轮）
+      if (run.repetitionLoopYield) {
+        run.repetitionLoopYield = false;
+        break;
+      }
       // 能力收尾钩子：只观察/至多注入一条提醒，失败由 helper 吞掉；
       // 必须在 goal 续跑判定之前，保证本轮工具结果已经可见。
       if (run.turnCapabilities && run.turnCapabilities.hooks.turnEnd.length > 0) {
@@ -507,6 +580,47 @@ export async function onAgentEvent(event: AgentEvent, run: Running): Promise<voi
     }
     case "message_update": {
       const e = event.assistantMessageEvent;
+      if (run.repetitionLoopAbort) break;
+      if (e?.type && typeof (e as { delta?: unknown }).delta === "string") {
+        const deltaEvent = e as unknown as {
+          type: string;
+          delta: string;
+          contentIndex?: number;
+        };
+        if (
+          run.repetitionLoopDetector &&
+          !run.stopRequested &&
+          (run.repetitionLoopResends ?? 0) < REPETITION_LOOP_MAX_RESENDS &&
+          (deltaEvent.type === "text_delta" ||
+            deltaEvent.type === "thinking_delta" ||
+            deltaEvent.type === "toolcall_delta")
+        ) {
+          const path =
+            deltaEvent.type === "text_delta"
+              ? "text"
+              : deltaEvent.type === "thinking_delta"
+                ? "thinking"
+                : `tool:${String(deltaEvent.contentIndex ?? 0)}`;
+          const hit = run.repetitionLoopDetector.feed(path, deltaEvent.delta);
+          if (hit) {
+            run.repetitionLoopAbort = {
+              path: hit.path,
+              ratio: hit.ratio,
+              chars: hit.chars,
+            };
+            logAt(
+              "event",
+              `model repetition loop detected: path=${hit.path} ` +
+                `ratio=${hit.ratio.toFixed(4)} chars=${hit.chars} ` +
+                `sample=${JSON.stringify(hit.sample)} -> ${run.sessionId}`,
+            );
+            // 只中止当前 provider 流（不置 stopRequested）；partial 丢弃与重发
+            // 由 message_end + recoverStreamBreak 接管
+            run.agent.abort();
+            break;
+          }
+        }
+      }
       // 块刚要建立（text_start/thinking_start）时可能还没有任何正文；
       // 只有 delta/end/toolcall 才算「重试已产出可见内容」，此后不再允许
       // 用户消息抢占。否则一次空 text_start 就会把抢占窗口提前关掉。

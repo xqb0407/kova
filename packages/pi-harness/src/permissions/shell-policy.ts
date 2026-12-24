@@ -18,6 +18,10 @@ import { Language, Parser, type Node as SyntaxNode } from "web-tree-sitter";
 import bashGrammarPath from "tree-sitter-bash/tree-sitter-bash.wasm" with { type: "file" };
 import treeSitterWasmPath from "web-tree-sitter/web-tree-sitter.wasm" with { type: "file" };
 import { logErr } from "../log";
+import {
+  classifyShellRule,
+  type ShellArg,
+} from "./shell-policy-rules";
 
 export type ShellOperationClass =
   | "inspect"
@@ -214,6 +218,64 @@ function classifyList(node: SyntaxNode, context: ShellPolicyContext): ShellOpera
   return worse(leftCls, rightCls);
 }
 
+/** 参数节点里的展开/命令替换：运行时才知道值，不能当字面量放行 */
+const EXPANSION_NODE_TYPES = new Set([
+  "simple_expansion",
+  "expansion",
+  "command_substitution",
+  "process_substitution",
+  "arithmetic_expansion",
+]);
+
+function nodeContainsExpansion(node: SyntaxNode): boolean {
+  if (EXPANSION_NODE_TYPES.has(node.type)) return true;
+  if (node.type === "raw_string") return false;
+  for (const child of node.namedChildren) {
+    if (nodeContainsExpansion(child)) return true;
+  }
+  return false;
+}
+
+function rawHasUnescapedChar(raw: string, chars: ReadonlySet<string>): boolean {
+  for (let index = 0; index < raw.length; index += 1) {
+    const ch = raw[index]!;
+    if (ch === "\\") {
+      index += 1;
+      continue;
+    }
+    if (chars.has(ch)) return true;
+  }
+  return false;
+}
+
+/** 单个参数节点的策略投影（保留引号、运行时展开与未引用通配符信息） */
+function shellArgInfo(node: SyntaxNode): ShellArg {
+  const raw = node.text;
+  const quoted = node.type === "string" || node.type === "raw_string";
+  let dynamic: boolean;
+  if (node.type === "raw_string") {
+    dynamic = false;
+  } else if (node.type === "string") {
+    dynamic = nodeContainsExpansion(node);
+  } else if (node.type === "word") {
+    dynamic = rawHasUnescapedChar(raw, new Set(["$", "`"]));
+  } else {
+    // concatenation（含花括号展开/引号拼接）、simple_expansion、命令替换等
+    dynamic = true;
+  }
+  const hasUnquotedGlob =
+    !quoted && !dynamic && node.type === "word"
+      ? rawHasUnescapedChar(raw, new Set(["*", "?", "["]))
+      : false;
+  return {
+    raw,
+    value: unquote(raw).trim(),
+    quoted,
+    dynamic,
+    hasUnquotedGlob,
+  };
+}
+
 function classifyCommandNode(
   node: SyntaxNode,
   context: ShellPolicyContext,
@@ -221,11 +283,15 @@ function classifyCommandNode(
   const nameNode = node.childForFieldName("name");
   const name = nameNode ? unquote(nameNode.text).trim() : "";
   if (!name) return "dynamic";
-  const args = node
-    .childrenForFieldName("argument")
-    .map((arg) => unquote(arg.text).trim())
-    .filter(Boolean);
-  let out = classifyCommand(name, args, context);
+  const entries: Array<{ value: string; info: ShellArg }> = [];
+  for (const argNode of node.childrenForFieldName("argument")) {
+    const info = shellArgInfo(argNode);
+    if (!info.value) continue;
+    entries.push({ value: info.value, info });
+  }
+  const args = entries.map((entry) => entry.value);
+  const argInfos = entries.map((entry) => entry.info);
+  let out = classifyCommand(name, args, context, argInfos);
   // 参数、重定向、引号里的 $(...) 都可能藏写入；逐个 named child 走一遍。
   // 这里只遍历 children，不会再进 command 自己，因此不会递归成环。
   for (const child of node.namedChildren) {
@@ -296,9 +362,13 @@ function classifyCommand(
   rawName: string,
   args: string[],
   context: ShellPolicyContext,
+  infos?: readonly ShellArg[],
 ): ShellOperationClass {
   const name = basename(rawName);
   if (!name) return "dynamic";
+  const argHasDynamicShape = Boolean(
+    infos?.some((arg) => arg.dynamic || arg.hasUnquotedGlob),
+  );
 
   // 包装器：继续看内部真正执行的命令。
   if (isShellWrapper(name)) {
@@ -306,6 +376,8 @@ function classifyCommand(
       (arg) => arg === "-c" || arg === "--command" || /^-[a-zA-Z]*c$/.test(arg),
     );
     if (idx >= 0 && args[idx + 1]) {
+      // -c 的脚本参数若不是字面量（变量/命令替换），内容不可见
+      if (infos?.[idx + 1]?.dynamic) return "dynamic";
       return classifyShellCommand(args[idx + 1], context);
     }
     return "dynamic";
@@ -315,13 +387,17 @@ function classifyCommand(
     if (args.some((arg) => arg === "-v" || arg === "-V")) return "inspect";
     // command 的 -p 不取值（用默认 PATH 查找），不能按通用 wrapper 的带值 flag 跳过下一个 token
     const rest = args.filter((arg) => arg !== "-p" && arg !== "--");
-    return rest.length ? classifyShellCommand(rest.join(" "), context) : "inspect";
+    if (!rest.length) return "inspect";
+    if (argHasDynamicShape) return "dynamic";
+    return classifyShellCommand(rest.join(" "), context);
   }
   if (name === "env" || name === "builtin" || name === "nohup" || name === "exec") {
+    if (argHasDynamicShape) return "dynamic";
     const rest = stripWrapperOptions(args);
     return rest.length ? classifyShellCommand(rest.join(" "), context) : "dynamic";
   }
   if (name === "sudo" || name === "doas") {
+    if (argHasDynamicShape) return "dynamic";
     const rest = stripWrapperOptions(args);
     return rest.length ? classifyShellCommand(rest.join(" "), context) : "dynamic";
   }
@@ -330,23 +406,19 @@ function classifyCommand(
     const rest = stripWrapperOptions(args, new Set(["-I", "-L", "-n", "-P", "-s", "-E"]));
     if (!rest.length) return "dynamic";
     const inner = classifyCommand(rest[0]!, rest.slice(1), context);
-    return inner === "inline-edit" ? "inline-edit" : "managed-write";
+    // 内层 dynamic/inline-edit 不能被降级成 managed-write
+    return worse(inner, "managed-write");
   }
   if (name === "npx" || name === "pnpx" || name === "bunx") {
+    if (argHasDynamicShape) return "dynamic";
     const rest = stripWrapperOptions(args, new Set(["--package", "-p"]));
     return rest.length ? classifyShellCommand(rest.join(" "), context) : "dynamic";
   }
 
+  const ruled = classifyShellRule(name, args, infos);
+  if (ruled) return ruled;
+
   switch (name) {
-    case "sed": {
-      if (args.some(isSedInPlace)) return "inline-edit";
-      // sed 的 w/W 命令会写文件，e 会执行 shell；它们在 -i 之外也是写入通道。
-      const script = args.join(" ");
-      if (/(?:^|[;\n\s]|\d|\/)[wWe]\s+\S/.test(script)) return "inline-edit";
-      // -f 指向磁盘上的脚本文件，里面的 w 命令命令行上看不见。
-      if (args.some(isFileScriptFlag)) return "dynamic";
-      return "inspect";
-    }
     case "perl": {
       if (args.some(isPerlInPlace)) return "inline-edit";
       if (args.some((arg) => /^-[a-zA-Z]*[eE]$/.test(arg))) {
@@ -360,23 +432,6 @@ function classifyCommand(
       return args.some((arg) => arg === "--version" || arg === "-v" || arg === "-h")
         ? "inspect"
         : "dynamic";
-    }
-    case "awk":
-    case "gawk": {
-      const script = args.join(" ");
-      if (/\bsystem\s*\(|\b(?:print|printf)\b[^;\n]*>/.test(script)) {
-        return "inline-edit";
-      }
-      // `-i inplace` 是唯一安全的 -i 用法；其余 -i/--include/-l/--load
-      // 都会从磁盘加载可执行代码，内容不可见。
-      if (isAwkInplace(args)) return "inline-edit";
-      if (isAwkCodeLoading(args)) return "dynamic";
-      // "cmd" | getline、|& 协进程、print | "cmd" 都是真执行外部命令。
-      if (/["']\s*\|&?\s*|\|\s*&?\s*(?:["']|getline)/.test(script)) return "dynamic";
-      // -f 的脚本文件与 stdin 程序都不可见，无法静态判断。
-      if (args.some(isFileScriptFlag)) return "dynamic";
-      if (!args.some((arg) => !arg.startsWith("-"))) return "dynamic";
-      return "inspect";
     }
     case "tee":
     case "patch":
@@ -401,8 +456,6 @@ function classifyCommand(
     case "chown":
     case "chgrp":
       return "managed-write";
-    case "git":
-      return classifyGit(args);
     case "pnpm":
     case "npm":
     case "yarn":
@@ -450,15 +503,6 @@ function classifyCommand(
     case "gradle":
     case "mvn":
       return "verify";
-    case "curl": {
-      // 带数据/非 GET 方法会改远端状态：Plan 的只读承诺不能只覆盖本地文件
-      if (isCurlMutating(args)) return "dynamic";
-      return isCurlOutput(args) ? "managed-write" : "inspect";
-    }
-    case "wget": {
-      if (isWgetMutating(args)) return "dynamic";
-      return isWgetOutput(args) ? "managed-write" : "inspect";
-    }
     case "python":
     case "python3":
     case "node":
@@ -483,7 +527,6 @@ function classifyCommand(
     case "grep":
     case "egrep":
     case "fgrep":
-    case "rg":
     case "ag":
     case "ack":
     case "ls":
@@ -529,89 +572,9 @@ function classifyCommand(
     case "magick":
     case "zip":
       return "managed-write";
-    case "tar": {
-      // 老式无短横线用法（tar tzf x.tar）也要按 t/x/c 区分
-      const oldStyle = args[0] !== undefined && /^[a-zA-Z]*t[a-zA-Z]*$/.test(args[0]);
-      const listOnly =
-        oldStyle ||
-        args.some((arg) => /^-[a-zA-Z]*t[a-zA-Z]*$/.test(arg) || arg === "--list");
-      const writes =
-        args.some((arg) => /^-[a-zA-Z]*[xc][a-zA-Z]*$/.test(arg)) ||
-        args.some((arg) =>
-          /^--(?:extract|get|create|append|update|delete)$/.test(arg),
-        );
-      return listOnly && !writes ? "inspect" : "managed-write";
-    }
-    case "unzip":
-      // -l/-v/-t/-p 都是只读（列表、校验、输出到 stdout）
-      return args.some(
-        (arg) => arg === "-l" || arg === "-v" || arg === "-t" || arg === "-p",
-      )
-        ? "inspect"
-        : "managed-write";
     default:
       return "dynamic";
   }
-}
-
-function classifyGit(args: string[]): ShellOperationClass {
-  if (args.some((arg) => arg === "--version" || arg === "--help" || arg === "-h")) {
-    return "inspect";
-  }
-  const { sub, rest } = firstSubcommand(args, new Set(["-C", "--git-dir", "--work-tree", "-c"]));
-  if (["status", "diff", "log", "show", "rev-parse", "ls-files", "blame", "grep", "describe", "shortlog"].includes(sub)) {
-    return "inspect";
-  }
-  if (sub === "branch") {
-    // `git branch feat` 建分支、`-d/-D` 删分支；只有无位置参数或列表形态只读
-    const hasList = rest.some((arg) => arg === "-l" || arg === "--list" || arg === "--show-current");
-    const positional = rest.some((arg) => !arg.startsWith("-"));
-    return !positional || hasList ? "inspect" : "managed-write";
-  }
-  if (sub === "remote") {
-    const first = rest.find((arg) => !arg.startsWith("-")) ?? "";
-    return ["add", "remove", "rename", "set-url", "set-head", "prune", "update"].includes(first)
-      ? "managed-write"
-      : "inspect";
-  }
-  if (sub === "stash") {
-    const first = rest.find((arg) => !arg.startsWith("-")) ?? "";
-    return ["list", "show", "log"].includes(first) ? "inspect" : "managed-write";
-  }
-  if (sub === "tag") {
-    // 无位置参数（含 --sort）与 -l/--list 都是列表；带标签名才是创建/删除
-    const hasList = rest.some((arg) => arg === "-l" || arg === "--list");
-    const positional = rest.some((arg) => !arg.startsWith("-"));
-    return hasList || !positional ? "inspect" : "managed-write";
-  }
-  if (sub === "submodule") {
-    // 裸 `git submodule` 等价于 status
-    const first = rest.find((arg) => !arg.startsWith("-")) ?? "";
-    return first === "status" || first === "" ? "inspect" : "managed-write";
-  }
-  if (sub === "config") {
-    if (rest.some((arg) => /^(?:--get|--get-all|--get-regexp|--list|-l)$/.test(arg))) {
-      return "inspect";
-    }
-    // 一个位置参数 = 读 key；key + value 或显式写 flag 才是写
-    const positional = rest.filter((arg) => !arg.startsWith("-"));
-    const writes = rest.some((arg) =>
-      /^(?:--unset|--unset-all|--remove-section|--rename-section|--add|--replace-all|--edit|-e)$/.test(
-        arg,
-      ),
-    );
-    return !writes && positional.length <= 1 ? "inspect" : "managed-write";
-  }
-  // apply/am 是补丁式改源码，和 patch 同类；--check/--stat 只是查看。
-  if (sub === "apply" || sub === "am") {
-    return rest.some((arg) => /^(?:--check|--stat)$/.test(arg))
-      ? "verify"
-      : "inline-edit";
-  }
-  if (["add", "commit", "checkout", "switch", "restore", "reset", "clean", "merge", "rebase", "cherry-pick", "push", "pull", "fetch", "clone", "init", "rm", "mv"].includes(sub)) {
-    return "managed-write";
-  }
-  return "dynamic";
 }
 
 /** package.json script 名的可静态分类集合；`pnpm run X` 与裸的 `pnpm X` 同判
@@ -722,81 +685,8 @@ function unquote(value: string): string {
   return text;
 }
 
-function isSedInPlace(arg: string): boolean {
-  return arg === "--in-place" || arg.startsWith("--in-place=") || /^-[a-zA-Z]*i/.test(arg);
-}
-
 function isPerlInPlace(arg: string): boolean {
   return arg === "--in-place" || /^-[a-zA-Z]*i/.test(arg);
-}
-
-/** `-f`/`--file` 形态：脚本在磁盘上，内容对分类器不可见，无法静态判断。 */
-function isFileScriptFlag(arg: string): boolean {
-  return /^-[a-zA-Z]*f/.test(arg) || arg === "--file" || arg.startsWith("--file=");
-}
-
-/** gawk `-i inplace` / `-iinplace` / `--include=inplace`：只有 inplace 扩展安全 */
-function isAwkInplace(args: string[]): boolean {
-  return args.some((arg, index) => {
-    if (arg === "-i" || arg === "--include") return args[index + 1] === "inplace";
-    if (arg === "--include=inplace") return true;
-    if (arg.startsWith("-i")) return arg.slice(2) === "inplace";
-    return false;
-  });
-}
-
-/** gawk 的 -i/--include/-l/--load：代码/共享库来自磁盘，内容不可见 */
-function isAwkCodeLoading(args: string[]): boolean {
-  return args.some((arg, index) => {
-    if (arg === "-i" || arg === "--include") return args[index + 1] !== "inplace";
-    if (arg === "--include=inplace") return false;
-    if (arg.startsWith("-i")) return arg.slice(2) !== "inplace";
-    if (arg === "-l" || arg === "--load") return true;
-    if (arg.startsWith("--include=") || arg.startsWith("--load=")) return true;
-    // 组合短选项里的 l（-lfoo 形式）
-    return /^-[a-zA-Z]*l/.test(arg);
-  });
-}
-
-/** curl 是否在发送数据/使用非 GET 方法（会改远端状态） */
-function isCurlMutating(args: string[]): boolean {
-  return args.some((arg, index) => {
-    if (/^--(?:data(?:-raw|-binary|-urlencode)?|form|upload-file)(?:=|$)/.test(arg)) {
-      return true;
-    }
-    if (/^-[dFT]/.test(arg)) return true;
-    if (arg === "-X" || arg === "--request") {
-      return !/^(?:GET|HEAD)$/i.test(args[index + 1] ?? "");
-    }
-    if (arg.startsWith("--request=")) return !/^--request=(?:GET|HEAD)$/i.test(arg);
-    if (arg.startsWith("-X")) return !/^(?:GET|HEAD)$/i.test(arg.slice(2));
-    return false;
-  });
-}
-
-function isCurlOutput(args: string[]): boolean {
-  return args.some((arg) =>
-    /^(?:-o|-O|--output|--output-document)(?:=|$)/.test(arg),
-  );
-}
-
-function isWgetMutating(args: string[]): boolean {
-  return args.some((arg, index) => {
-    if (/^--(?:post-data|post-file)(?:=|$)/.test(arg)) return true;
-    if (arg === "--method") return !/^(?:GET|HEAD)$/i.test(args[index + 1] ?? "");
-    if (arg.startsWith("--method=")) return !/^--method=(?:GET|HEAD)$/i.test(arg);
-    return false;
-  });
-}
-
-function isWgetOutput(args: string[]): boolean {
-  return args.some(
-    (arg) =>
-      arg === "-O" ||
-      (arg.startsWith("-O") && arg !== "-O-") ||
-      arg === "--output-document" ||
-      arg.startsWith("--output-document="),
-  );
 }
 
 /** 逐个分类 find 的每一段 -exec/-execdir/-ok/-okdir；没有 exec 时返回 undefined。
@@ -828,7 +718,8 @@ function classifyFindExecs(
     }
     index = cursor;
   }
-  return hasExec ? "managed-write" : undefined;
+  // 内层 dynamic/inline-edit 不能被降级成 managed-write
+  return hasExec ? worse(out, "managed-write") : undefined;
 }
 
 function isShellWrapper(name: string): boolean {
@@ -919,6 +810,28 @@ function classifyFallback(command: string, context: ShellPolicyContext): ShellOp
     return "inline-edit";
   }
   if (dynamic) return "dynamic";
+  // fallback 不认识完整参数语义：高信号危险/写入参数先拦，再放保守只读形态
+  if (/\bsed\b/.test(text)) {
+    if (/\bsed\s+-n\s+['"]?\d+(?:,\d+)?p(?:;\d+(?:,\d+)?p)*;?['"]?(?:\s|$)/.test(text)) {
+      return "inspect";
+    }
+    if (/\bsed\b[^|;&\n]*(?:^|\s)[wWe]\s+\S/.test(text)) return "inline-edit";
+    return "dynamic";
+  }
+  if (
+    /\brg\b[^|;&\n]*(?:^|\s)(?:--pre(?:=|\s|$)|--pre-glob|--search-zip|--hostname-bin\b)/.test(
+      text,
+    )
+  ) {
+    return "dynamic";
+  }
+  if (
+    /\bgit\b[^|;&\n]*(?:^|\s)(?:-c\s|--config-env|--output(?:=|\s|$)|--ext-diff\b|--textconv\b)/.test(
+      text,
+    )
+  ) {
+    return "dynamic";
+  }
   if (/\bfind\b[^|;&\n]*-(?:exec|execdir|delete|ok|okdir)\b/.test(text)) return "managed-write";
   if (/\b(?:cp|mv|rm|rmdir|mkdir|touch|ln|install|rsync|chmod|chown|chgrp)\b/.test(text)) {
     return "managed-write";
@@ -927,7 +840,7 @@ function classifyFallback(command: string, context: ShellPolicyContext): ShellOp
   if (/\b(?:pnpm|npm|yarn|bun|cargo|go|pip|poetry|uv)\b[^|;&\n]*(?:test|check|lint|typecheck|build)\b/.test(text)) {
     return "verify";
   }
-  if (/\b(?:sed\s+-n|cat|head|tail|grep|rg|ls|echo|printf|git\s+(?:status|diff|log|show))\b/.test(text)) {
+  if (/\b(?:cat|head|tail|grep|rg|ls|echo|printf|git\s+(?:status|diff|log|show))\b/.test(text)) {
     return "inspect";
   }
   return "dynamic";

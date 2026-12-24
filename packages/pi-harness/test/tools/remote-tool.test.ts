@@ -17,6 +17,7 @@ import {
   remoteBashScript,
 } from "../../src/tools/remote/ssh-exec";
 import { sanitizeRemoteTargetInput } from "../../src/sessions/resolve";
+import { isSshRemoteTarget, isWslRemoteTarget } from "../../src/types";
 import type { Running, RemoteTarget } from "../../src/types";
 import {
   readTranscriptHeaderRemote,
@@ -154,18 +155,35 @@ describe("sanitizeRemoteTargetInput（new_session/prompt 共用清洗）", () =>
   });
 
   test("密码原样保留（仅内存，header 落盘前另行剥离）", () => {
-    expect(
-      sanitizeRemoteTargetInput({ host: "h", username: "u", password: "p@ss" })?.password,
-    ).toBe("p@ss");
-    expect(sanitizeRemoteTargetInput({ host: "h", password: "" })?.password).toBeUndefined();
+    const full = sanitizeRemoteTargetInput({ host: "h", username: "u", password: "p@ss" });
+    expect(isSshRemoteTarget(full!) ? full!.password : undefined).toBe("p@ss");
+    const empty = sanitizeRemoteTargetInput({ host: "h", password: "" });
+    expect(isSshRemoteTarget(empty!) ? empty!.password : undefined).toBeUndefined();
   });
 
   test("port 挡 NaN/越界/小数", () => {
-    expect(sanitizeRemoteTargetInput({ host: "h", port: Number.NaN })?.port).toBeUndefined();
-    expect(sanitizeRemoteTargetInput({ host: "h", port: 0 })?.port).toBeUndefined();
-    expect(sanitizeRemoteTargetInput({ host: "h", port: 70000 })?.port).toBeUndefined();
-    expect(sanitizeRemoteTargetInput({ host: "h", port: 22.5 })?.port).toBeUndefined();
-    expect(sanitizeRemoteTargetInput({ host: "h", port: 2222 })?.port).toBe(2222);
+    const portOf = (raw: unknown) => {
+      const target = sanitizeRemoteTargetInput(raw);
+      return isSshRemoteTarget(target!) ? target!.port : undefined;
+    };
+    expect(portOf({ host: "h", port: Number.NaN })).toBeUndefined();
+    expect(portOf({ host: "h", port: 0 })).toBeUndefined();
+    expect(portOf({ host: "h", port: 70000 })).toBeUndefined();
+    expect(portOf({ host: "h", port: 22.5 })).toBeUndefined();
+    expect(portOf({ host: "h", port: 2222 })).toBe(2222);
+  });
+
+  test("WSL 目标清洗：kind/distro/user 白名单，拒绝非法 distro", () => {
+    expect(
+      sanitizeRemoteTargetInput({ kind: "wsl", distro: " Ubuntu-24.04 ", user: " dev ", host: "x" }),
+    ).toEqual({ kind: "wsl", distro: "Ubuntu-24.04", user: "dev" });
+    const minimal = sanitizeRemoteTargetInput({ kind: "wsl", distro: "Debian" });
+    expect(minimal).toEqual({ kind: "wsl", distro: "Debian" });
+    expect(isWslRemoteTarget(minimal!)).toBe(true);
+    expect(sanitizeRemoteTargetInput({ kind: "wsl", distro: "" })).toBeUndefined();
+    expect(sanitizeRemoteTargetInput({ kind: "wsl", distro: "-bad" })).toBeUndefined();
+    expect(sanitizeRemoteTargetInput({ kind: "wsl", distro: "a\nb" })).toBeUndefined();
+    expect(sanitizeRemoteTargetInput({ kind: "wsl", distro: "Ubuntu", user: "-root" })).toBeUndefined();
   });
 });
 

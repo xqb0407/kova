@@ -40,6 +40,7 @@
     "e2e:crash-recovery:all": "node scripts/e2e-crash-recovery-suite.mjs auto tool appquit manual off",
     "e2e:review-summary": "node scripts/e2e-review-summary.mjs",
     "e2e:storage": "bun scripts/e2e-storage.mjs",
+    "e2e:config-sync": "node scripts/e2e-config-sync.mjs",
     "e2e:voice-smoke": "node scripts/e2e-voice-smoke.mjs",
     "e2e:voice": "node scripts/e2e-voice.mjs",
     "e2e:send-pin-top": "node scripts/e2e-send-pin-top.mjs",

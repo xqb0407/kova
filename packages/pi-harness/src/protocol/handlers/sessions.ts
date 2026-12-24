@@ -34,6 +34,7 @@ import {
 import { runCompaction, contextInfo, makeAutoContinueMessage } from "../../agent/context";
 import { invalidateGitSnapshots } from "../../agent/git-prompt";
 import { projectContextInfo } from "../../sessions/sessions";
+import { reloadSession } from "../../sessions/lifecycle";
 import {
   compactionStrategyOf,
   handoffFromOf,
@@ -1959,6 +1960,21 @@ export const handlers: Record<string, CommandHandler> = {
     const archived = msg.archived !== false;
     await archiveSessionAdmin(sessionId, archived);
     send({ id: reqId, type: "archived" });
+  },
+
+  // 单任务重启：释放驻留实例并从持久转录重建（保留 sessionId/历史/配置/
+  // goal/todo/草稿；进行中的轮先按 Stop 语义中止；不重发上一条指令）
+  reload_session: async (reqId, msg) => {
+    const result = await reloadSession({
+      threadId: typeof msg.threadId === "string" ? msg.threadId : undefined,
+      sessionId: typeof msg.sessionId === "string" ? msg.sessionId : undefined,
+    });
+    send({
+      id: reqId,
+      type: "session_reloaded",
+      threadId: result.threadId,
+      sessionId: result.sessionId,
+    });
   },
 
   set_session_cwd: async (reqId, msg) => {

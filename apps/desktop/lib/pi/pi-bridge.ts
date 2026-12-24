@@ -1624,7 +1624,69 @@ export type PiTodoTask = {
   priority?: PiTodoTaskPriority;
 };
 
+/** 跨机配置同步类别（与 sidecar config-pack.ts 同构；桌面端不直接依赖 pi-harness） */
+export type PiConfigCategory =
+  | "skills"
+  | "commands"
+  | "subagents"
+  | "mcpServers"
+  | "hooks"
+  | "pluginRefs";
+
+export type PiConfigPackSummary = {
+  createdAt: string;
+  source: { platform: string; appVersion?: string };
+  encrypted: boolean;
+  bytes: number;
+  counts: Record<PiConfigCategory, number>;
+  totalItems: number;
+  hasRedactedValues: boolean;
+};
+
+export type PiConfigPreviewItem = {
+  category: PiConfigCategory;
+  id: string;
+  status: "new" | "update" | "conflict" | "same";
+  sha256: string;
+  localSha256?: string;
+  selectedByDefault: boolean;
+  note?: string;
+};
+
+export type PiConfigPreviewResponse = {
+  type: "config_preview";
+  categories: Array<{ id: PiConfigCategory; items: PiConfigPreviewItem[] }>;
+  pack: {
+    createdAt: string;
+    source: { platform: string; appVersion?: string };
+    encrypted: boolean;
+  };
+};
+
+export type PiConfigApplyItem = {
+  category: PiConfigCategory;
+  id: string;
+  status: "applied" | "skipped" | "failed";
+  message?: string;
+};
+
+export type PiConfigAppliedResponse = {
+  type: "config_applied";
+  items: PiConfigApplyItem[];
+  backupDir?: string;
+  reloadErrors?: string[];
+};
+
+export type PiConfigPackResponse = {
+  type: "config_pack";
+  data: string;
+  summary: PiConfigPackSummary;
+};
+
 export type PiResponse =
+  | PiConfigPackResponse
+  | PiConfigPreviewResponse
+  | PiConfigAppliedResponse
   | { type: "sessions"; sessions: PiSessionSummary[] }
   /** 侧栏「可继续」徽标种子：可恢复的中断轮（不物化会话，见 sidecar handler） */
   | { type: "recoverable"; items: RecoverableSessionInfo[] }
@@ -1661,6 +1723,8 @@ export type PiResponse =
   /** 交接至新对话：新会话 id + 源会话是否已归档 */
   | { type: "handoff_created"; sessionId: string; archived?: boolean }
   | { type: "side_session_created"; sessionId: string }
+  /** 单任务重启（reload_session）：返回重建后的线程/会话 id */
+  | { type: "session_reloaded"; threadId: string; sessionId: string }
   /** 单条会话摘要（分页后按需补齐；辅助会话 tab 挂载前确认子会话仍存在） */
   | { type: "session_summary"; summary?: PiSessionSummary }
   // PiClient 契约快照应答（react-pi 迁移阶段 2）：形状单源 pi-runtime/types

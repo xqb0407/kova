@@ -54,6 +54,9 @@ import {
   syncRunPrompt,
 } from "../agent/modes";
 import { invalidateGitSnapshots } from "../agent/git-prompt";
+import { lookupSessionReload } from "../sessions/registry";
+import { applyModelAnomalyWarnings } from "../agent/model-anomaly";
+import { REPETITION_LOOP_MAX_RESENDS } from "../agent/repetition-loop";
 import { pauseGoalOnTurnError, syncGoalOnUserPrompt } from "../goal/goal";
 import { emitPlanningState } from "../agent/modes";
 import { settleStalePlanApprovals } from "../sessions/plan-approval";
@@ -396,6 +399,18 @@ export function makeMidTurnCompactionHook(
     // 压缩若触发则其 slice() 快照自然带上增强后的文本
     augmentTruncatedToolCallErrors(run.agent.state.messages);
     augmentRepeatedFailureCalls(run.agent.state.messages);
+    const boundaryIndex = (run.prepareNextTurnIndex ?? 0) + 1;
+    run.prepareNextTurnIndex = boundaryIndex;
+    // 模型异常护栏：重复成功调用 / 相同结果重复的非阻塞 warning（只改内存文本）
+    const anomaly = applyModelAnomalyWarnings(run.agent.state.messages);
+    if (anomaly.warnings.length > 0) {
+      logAt(
+        "event",
+        `model-anomaly: ${anomaly.warnings
+          .map((w) => `${w.category}:${w.toolName}x${w.count}`)
+          .join(", ")} injected=${anomaly.injected}`,
+      );
+    }
     if (run.stopRequested || signal?.aborted) return undefined;
     // 轻清理先行（90% 触发）：清旧工具结果可能直接把占用拉回阈值下，省一次
     // 全量压缩；叙事（用户/助手轮）全保，压缩后"只剩转述"的失忆窗口推迟出现。
@@ -411,6 +426,22 @@ export function makeMidTurnCompactionHook(
       );
     }
     if (!needsCompaction(run)) return undefined;
+    // 压缩快速回填熔断：最近 3 个 prepareNextTurn 边界内已经压过 ≥2 次，或本轮
+    // 累计 ≥3 次 → 跳过本次自动阈值压缩（微压缩仍已执行；显式压缩与溢出恢复不受限）
+    const recentThresholdCompactions = (run.thresholdCompactionAt ?? []).filter(
+      (index) => boundaryIndex - index <= 3,
+    ).length;
+    const totalThresholdCompactions = run.midTurnCompactionCount ?? 0;
+    if (
+      recentThresholdCompactions >= 2 ||
+      totalThresholdCompactions >= 3
+    ) {
+      logAt(
+        "event",
+        `mid-turn compaction breaker tripped (recent=${recentThresholdCompactions}, total=${totalThresholdCompactions}) -> ${run.sessionId}`,
+      );
+      return undefined;
+    }
     notify("start");
     logAt("event", `mid-turn compaction: threshold crossed -> ${run.sessionId}`);
     const outcome = await runCompaction(run, "threshold", opts);
@@ -419,6 +450,13 @@ export function makeMidTurnCompactionHook(
       notify("failed");
       return undefined;
     }
+    run.thresholdCompactionAt = [
+      ...(run.thresholdCompactionAt ?? []).filter(
+        (index) => boundaryIndex - index < 10,
+      ),
+      boundaryIndex,
+    ];
+    run.midTurnCompactionCount = totalThresholdCompactions + 1;
     notify("complete", outcome);
     // 0.99 迁移：AgentContext 无 systemPrompt 字段（提示词由 messages 首条
     // system 消息承载，runCompaction 已保留头部），直接回传 state 快照
@@ -711,6 +749,14 @@ export async function dispatchPrompt(
   onOutcome?: (outcome: PromptTurnOutcome) => void,
 ) {
   const threadId = String(msg.threadId ?? "default");
+  // 单任务重启进行中：等它释放旧实例并从转录重建完再排队/派发，避免把新输入
+  // 投给正在被释放的 run / 在重载窗口物化第二个 Agent。无重载时不 await
+  // （保持入队等既有路径的同步时序，不引入额外微任务让队列快照延迟可见）。
+  const pendingReload = lookupSessionReload([
+    threadId,
+    typeof msg.sessionId === "string" ? msg.sessionId : undefined,
+  ]);
+  if (pendingReload) await pendingReload.catch(() => undefined);
 
   // 本线程上一轮未结束（或本线程队列非空）→ 进该线程 FIFO 队列，前端经
   // data-queue-state 快照渲染排队条。其他线程忙与本线程无关（并行跑各自的 turn）。
@@ -1234,6 +1280,15 @@ async function runTurnBody(
   );
   // 长度截断自动续跑预算按轮重置（用户每发一条消息重新给满 MAX_LENGTH_CONTINUES 次）
   run.lengthContinues = 0;
+  // 重复循环检测/重发状态按轮重置
+  run.repetitionLoopResends = 0;
+  run.repetitionLoopDetector = undefined;
+  run.repetitionLoopAbort = null;
+  run.repetitionLoopYield = false;
+  // mid-turn 压缩熔断计数按轮重置
+  run.prepareNextTurnIndex = 0;
+  run.thresholdCompactionAt = [];
+  run.midTurnCompactionCount = 0;
   // 流中断重试状态同款按轮清零：上一轮残留的待重试/暂缓错误不能漏到新轮
   run.streamRetryPending = undefined;
   run.deferredStreamError = undefined;
@@ -1525,22 +1580,26 @@ async function runTurnBody(
           run.deferredStreamError = undefined;
           return;
         }
-        if (retry.attempt > MAX_LENGTH_CONTINUES) {
+        const isContinue = retry.mode === "continue";
+        const maxAttempts = isContinue
+          ? REPETITION_LOOP_MAX_RESENDS
+          : MAX_LENGTH_CONTINUES;
+        if (retry.attempt > maxAttempts) {
           flushDeferred();
           return;
         }
         if (queueSnapshot(threadId).length > 0) {
           logAt(
             "event",
-            "stream-interrupted turn: yielding to queued user input (retry cancelled)",
+            `${isContinue ? "repetition-loop" : "stream-interrupted"} turn: yielding to queued user input (retry cancelled)`,
           );
           flushDeferred();
           return;
         }
-        // 先确认续跑文本可提取，再清暂缓错误：空文本属于异常数据，
-        // 此时应把原始错误报出去而不是静默丢掉。
-        const retryText = agentMessageText(retry.message);
-        if (!retryText.trim()) {
+        // prompt 模式先确认续跑文本可提取，再清暂缓错误：空文本属于异常数据，
+        // 此时应把原始错误报出去而不是静默丢掉。continue 模式按原上下文重发。
+        const retryText = isContinue ? undefined : agentMessageText(retry.message!);
+        if (!isContinue && !retryText?.trim()) {
           flushDeferred();
           return;
         }
@@ -1556,18 +1615,31 @@ async function runTurnBody(
             data: {
               phase: "retrying",
               attempt: retry.attempt,
-              maxRetries: MAX_LENGTH_CONTINUES,
+              maxRetries: maxAttempts,
               delayMs: 0,
-              code: "STREAM_INTERRUPTED",
-              error: retry.errorMessage ?? "模型流连接中断",
+              code: isContinue ? "MODEL_REPETITION_LOOP" : "STREAM_INTERRUPTED",
+              error:
+                retry.errorMessage ??
+                (isContinue ? "模型输出重复循环，已丢弃并重发" : "模型流连接中断"),
             },
           },
           run.sessionId,
         );
         run.activeTurnIsStreamRetry = true;
         try {
-          await runStep(retryText, []);
-          await recoverOverflow(() => runStep(retryText, []));
+          if (isContinue) {
+            const continueStep = async () => {
+              beginRun(threadId);
+              const promptPromise = run.agent.continue();
+              if (run.stopRequested) run.agent.abort();
+              await promptPromise;
+            };
+            await continueStep();
+            await recoverOverflow(() => continueStep());
+          } else {
+            await runStep(retryText!, []);
+            await recoverOverflow(() => runStep(retryText!, []));
+          }
         } finally {
           run.activeTurnIsStreamRetry = false;
         }

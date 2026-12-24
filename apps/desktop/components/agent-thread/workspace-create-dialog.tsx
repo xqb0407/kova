@@ -23,6 +23,7 @@ import {
   MonitorIcon,
   PlusIcon,
   ServerIcon,
+  SquareTerminalIcon,
   TriangleAlertIcon,
   XIcon,
 } from "lucide-react";
@@ -105,6 +106,7 @@ import {
   untrustedProjectFolders,
 } from "@/lib/projects/project-trust";
 import {
+  isWslRemoteProject,
   saveRemoteProject,
   type RemoteProject,
   type SshHost,
@@ -183,26 +185,46 @@ export const WorkspaceCreateDialog: FC<{
   /** 文件所在位置：local = 此电脑，其余值为 SSH 主机 id（远程项目）。 */
   const [location, setLocation] = useState<"local" | string>("local");
   const [hosts, setHosts] = useState<SshHost[]>([]);
+  const [wslDistros, setWslDistros] = useState<string[]>([]);
   const [connDialogOpen, setConnDialogOpen] = useState(false);
   const [remotePath, setRemotePath] = useState("");
-  // 编辑远程项目时位置固定为远程（只允许换主机），避免首帧闪成本地表单
+  // 编辑远程项目时位置固定为远程（只允许换主机/发行版），避免首帧闪成本地表单
   const remoteMode = editingRemote || location !== "local";
   const enabledHosts = useMemo(
     () => hosts.filter((host) => host.enabled),
     [hosts],
   );
-  const remoteHost = remoteMode
-    ? enabledHosts.find((host) => host.id === location)
-    : undefined;
+  const wslDistro = remoteMode && location.startsWith("wsl:")
+    ? location.slice("wsl:".length)
+    : null;
+  const remoteHost =
+    remoteMode && !wslDistro
+      ? enabledHosts.find((host) => host.id === location)
+      : undefined;
+  const wslOptions = useMemo(() => {
+    const names = [...wslDistros];
+    const editingDistro =
+      remoteProject && isWslRemoteProject(remoteProject)
+        ? remoteProject.distro?.trim()
+        : "";
+    if (editingDistro && !names.includes(editingDistro)) {
+      names.unshift(editingDistro);
+    }
+    return names;
+  }, [wslDistros, remoteProject]);
   const locationItems = useMemo(
     () => [
       ...(editingRemote
         ? []
         : [{ value: "local", label: t("chat.workspaceDialog.locationLocal") }]),
       ...enabledHosts.map((host) => ({ value: host.id, label: host.name })),
+      ...wslOptions.map((distro) => ({
+        value: `wsl:${distro}`,
+        label: `WSL · ${distro}`,
+      })),
       { value: "__add__", label: t("chat.workspaceDialog.addRemoteHost") },
     ],
-    [editingRemote, enabledHosts, t],
+    [editingRemote, enabledHosts, wslOptions, t],
   );
 
   const loadHosts = async () => {
@@ -210,6 +232,15 @@ export const WorkspaceCreateDialog: FC<{
       setHosts(((await invoke("ssh_host_list", {})) as SshHost[]) ?? []);
     } catch {
       setHosts([]);
+    }
+    try {
+      const res = (await invoke("wsl_list_distros", {})) as {
+        ok?: boolean;
+        distros?: string[];
+      };
+      setWslDistros(res?.ok && Array.isArray(res.distros) ? res.distros : []);
+    } catch {
+      setWslDistros([]);
     }
   };
 
@@ -263,7 +294,11 @@ export const WorkspaceCreateDialog: FC<{
     setFolders([]);
     setName(remoteProject.name);
     setAppearance(null);
-    setLocation(remoteProject.hostId);
+    setLocation(
+      isWslRemoteProject(remoteProject)
+        ? `wsl:${remoteProject.distro?.trim() ?? ""}`
+        : (remoteProject.hostId ?? ""),
+    );
     setRemotePath(remoteProject.remotePath);
     setError(null);
     setExistingProject(null);
@@ -500,8 +535,15 @@ export const WorkspaceCreateDialog: FC<{
 
     if (remoteMode) {
       const nextPath = remotePath.trim();
-      if (!remoteHost) {
-        setError(t("chat.workspaceDialog.remoteHostUnavailable"));
+      const isWsl = Boolean(wslDistro);
+      if (isWsl ? !wslDistro : !remoteHost) {
+        setError(
+          t(
+            isWsl
+              ? "chat.workspaceDialog.wslDistroUnavailable"
+              : "chat.workspaceDialog.remoteHostUnavailable",
+          ),
+        );
         return;
       }
       if (!nextPath.startsWith("/")) {
@@ -513,10 +555,15 @@ export const WorkspaceCreateDialog: FC<{
       try {
         // 远端路径必须存在：保存前校验一次（避免会话里才炸）；
         // 存在但不可写仍允许创建，agent 写文件时会自然报权限错误
-        const check = (await invoke("ssh_host_check_dir", {
-          hostId: remoteHost.id,
-          path: nextPath,
-        })) as { exists: boolean; writable?: boolean; message: string };
+        const check = (isWsl
+          ? await invoke("wsl_check_dir", {
+              distro: wslDistro,
+              path: nextPath,
+            })
+          : await invoke("ssh_host_check_dir", {
+              hostId: remoteHost!.id,
+              path: nextPath,
+            })) as { exists: boolean; writable?: boolean; message: string };
         if (!check.exists) {
           setError(
             t("remote.project.remoteDirUnavailable", {
@@ -528,7 +575,9 @@ export const WorkspaceCreateDialog: FC<{
         const saved = await saveRemoteProject({
           ...(remoteProject ? { id: remoteProject.id } : {}),
           name: effectiveName,
-          hostId: remoteHost.id,
+          ...(isWsl
+            ? { kind: "wsl" as const, distro: wslDistro! }
+            : { kind: "ssh" as const, hostId: remoteHost!.id }),
           remotePath: nextPath,
         });
         if (remoteProject) {
@@ -846,6 +895,14 @@ export const WorkspaceCreateDialog: FC<{
                       </span>
                     </SelectItem>
                   ))}
+                  {wslOptions.map((distro) => (
+                    <SelectItem key={`wsl:${distro}`} value={`wsl:${distro}`}>
+                      <span className="inline-flex items-center gap-2">
+                        <SquareTerminalIcon className="size-3.5" />
+                        WSL · {distro}
+                      </span>
+                    </SelectItem>
+                  ))}
                   <SelectItem value="__add__">
                     <span className="text-muted-foreground inline-flex items-center gap-1.5">
                       <PlusIcon className="size-3.5" />
@@ -874,7 +931,8 @@ export const WorkspaceCreateDialog: FC<{
                 </p>
               </div>
               <RemotePathPicker
-                hostId={remoteHost?.id ?? ""}
+                hostId={remoteHost?.id}
+                wslDistro={wslDistro}
                 value={remotePath}
                 onChange={setRemotePath}
                 inputId="workspace-create-remote-path"
@@ -1191,7 +1249,8 @@ export const WorkspaceCreateDialog: FC<{
                 busy ||
                 Boolean(mainConflict) ||
                 (remoteMode
-                  ? !remoteHost || !remotePath.trim().startsWith("/")
+                  ? (wslDistro ? false : !remoteHost) ||
+                    !remotePath.trim().startsWith("/")
                   : folders.length === 0)
               }
               onClick={() => void submit()}

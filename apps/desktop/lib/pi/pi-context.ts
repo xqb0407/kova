@@ -270,6 +270,22 @@ export function compactContext(threadId: string): Promise<PiCompacted> {
 }
 
 /**
+ * 单任务重启：释放驻留实例并从持久转录重建（保留会话身份/历史/配置/草稿，
+ * 不重发上一条指令）。调用方成功后负责刷新当前线程快照（/reload 命令走
+ * runtime extras.refresh）。进行中的轮会先被 sidecar 按 Stop 语义中止。
+ */
+export function reloadSession(
+  threadId: string,
+): Promise<{ type: "session_reloaded"; threadId: string; sessionId: string }> {
+  const payload = threadPayload(threadId);
+  if (!payload) return Promise.reject(new Error("会话尚未创建"));
+  return piRequest<{ type: "session_reloaded"; threadId: string; sessionId: string }>(
+    { type: "reload_session", ...payload },
+    60_000,
+  );
+}
+
+/**
  * 手动压缩发起时打 start marker：即时渲染「正在压缩上下文…」（请求-响应期间
  * 的过程反馈）。anchorIndex 为打点时刻的消息数，分隔线锚定在当时的尾部消息
  * 之后（compact 走请求-响应、不产生消息流 chunk，见 lib/pi-compaction-marker）。

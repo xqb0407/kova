@@ -79,6 +79,7 @@ import { initSubagentSettings } from "./subagent/settings";
 import { initCrashRecoverySettings } from "./durability/settings";
 import { pruneActivityFiles } from "./subagent/activity-store";
 import { sweepOrphanTaskDirs } from "./sessions/sessions";
+import { startIdleSessionSweeper } from "./sessions/registry";
 import { initSkillsState } from "./skills/skills";
 import { initProjects } from "./agent/projects";
 import { initMcpEnabledState } from "./mcp/mcp-config";
@@ -348,6 +349,8 @@ export async function runHarness(options: HarnessOptions = {}): Promise<void> {
     // MCP 密钥绑定同走 kv（用户级；工作区配置文件不能自我授权）
     await initMcpSecretBindings();
     mcpManager.startReaper();
+    // 会话空闲驻留回收（10 分钟 TTL；unref 定时器，不阻止退出）
+    startIdleSessionSweeper();
     // 生命周期钩子配置同走 kv（PreToolUse/PermissionRequest 在工具路径同步读取，
     // 必须在闸门放行前就位，保证首批会话即生效）
     // 钩子 systemMessage → hook_message 自发帧；桌面端订阅后以 toast 展示。

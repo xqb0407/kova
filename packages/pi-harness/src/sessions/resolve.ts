@@ -139,6 +139,8 @@ import { wireSessionEvents } from "../protocol/thread-events";
 import {
   enforceResidency,
   findRunBySession,
+  isSessionReloadBypassActive,
+  lookupSessionReload,
   running,
   threadQuiescent,
   touchSession,
@@ -173,7 +175,7 @@ import { EFFECT_FREE_TOOL_NAMES, tagDiagnostic } from "../agent/tool-diagnostics
 import { cleanupRecovered, scanRunningToolCalls } from "../tools/recovery-journal";
 import { decodeThemeColumn, getLastUsedDesignTheme } from "../design-md/state";
 import type { ThemeRef } from "../design-md/store";
-import { sanitizeRemoteForHeader, type ApprovalLevel, type RemoteTarget, type Running, type SessionMode } from "../types";
+import { isWslRemoteTarget, sanitizeRemoteForHeader, type ApprovalLevel, type RemoteTarget, type Running, type SessionMode } from "../types";
 
 /** kv pi.mode 的载重（applyMode 写入的「最近一次使用的模式偏好」） */
 type PlanningModePrefs = { mode: SessionMode; approvalLevel: ApprovalLevel };
@@ -1221,12 +1223,22 @@ const hasNoUserTurn = (messages: readonly { role?: string; content?: unknown }[]
 export function sanitizeRemoteTargetInput(raw: unknown): RemoteTarget | undefined {
   if (!raw || typeof raw !== "object") return undefined;
   const r = raw as {
+    kind?: unknown;
     host?: unknown;
     port?: unknown;
     username?: unknown;
     privateKeyPath?: unknown;
     password?: unknown;
+    distro?: unknown;
+    user?: unknown;
   };
+  if (String(r.kind ?? "") === "wsl") {
+    const distro = String(r.distro ?? "").trim();
+    if (!distro || /[\0\r\n]/.test(distro) || distro.startsWith("-")) return undefined;
+    const user = typeof r.user === "string" && r.user.trim() ? r.user.trim() : undefined;
+    if (user && (/[\0\r\n]/.test(user) || user.startsWith("-"))) return undefined;
+    return { kind: "wsl", distro, ...(user ? { user } : {}) };
+  }
   const host = String(r.host ?? "").trim();
   if (!host) return undefined;
   const port =
@@ -1264,6 +1276,8 @@ async function attachRemoteIfMatched(
     // 请求携带的密码上回填）。请求载荷经主进程按主机记录重新解析注入，
     // 是权威事实源——主机端口/用户名被编辑过也以它为准；已带密码的 run
     // 不被覆盖（绝不翻转已有绑定）
+    // WSL 目标无密码/不可与 SSH 互相翻转；同类型 SSH 才回填缺失密码
+    if (isWslRemoteTarget(run.remoteTarget) || isWslRemoteTarget(remote)) return;
     if (!run.remoteTarget.password && remote.password) {
       run.remoteTarget = { ...remote };
     }
@@ -1301,6 +1315,12 @@ export async function resolveSession(
    *  会话也挂成员协作工具）。 */
   teamMember?: boolean,
 ): Promise<Running> {
+  // 单任务重启窗口：其他调用方等重载完成再解析，避免同一会话物化出第二个 Agent。
+  // reloadSession 自己的内部解析走 AsyncLocalStorage 旁路（防自锁）。
+  if (!isSessionReloadBypassActive()) {
+    const pendingReload = lookupSessionReload([threadId, sessionId]);
+    if (pendingReload) await pendingReload.catch(() => undefined);
+  }
   const safeCwd = persistableCwd(cwd, sessionId);
   const existing = running.get(threadId);
   if (existing) {

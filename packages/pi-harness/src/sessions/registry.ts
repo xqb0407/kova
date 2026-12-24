@@ -2,11 +2,13 @@
  * 会话注册表：threadId -> Agent 实例的内存映射、sessionId 反查索引、
  * 活跃 turn 追踪与驻留治理（LRU 驱逐）。会话解析与装配见 resolve.ts。
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { logErr } from "../log";
 import { send, isPromptActive } from "../protocol/stream";
 import { seedEventSeq, withEventSeq } from "../protocol/event-seq";
 import type { SessionPhase } from "pi-protocol";
-import { isTurnBusy } from "./prompt-queue";
+import { isTurnBusy, queueSnapshot } from "./prompt-queue";
+import { bgTasksSnapshot } from "../tools/bg-tasks";
 import {
   hasPendingInteractions,
   rememberThreadSession,
@@ -80,7 +82,10 @@ export function findRunBySession(
 }
 
 /** 从驻留表移除线程，并同步清掉指向它的反查索引 */
-export function dropRun(threadId: string): void {
+export function dropRun(
+  threadId: string,
+  opts: { skipSessionEndHook?: boolean } = {},
+): void {
   const run = running.get(threadId);
   running.delete(threadId);
   if (run && runningBySession.get(run.sessionId) === threadId) {
@@ -89,15 +94,18 @@ export function dropRun(threadId: string): void {
   // 会话级能力开关随 run 一起消失：下次 resolve 按全局设置重新物化。
   if (run) {
     // Codex SessionEnd：run 被移除（正常关会话或驻留驱逐）。通知式，不阻塞。
-    void fireHookEvent(
-      "SessionEnd",
-      buildHookPayload({
-        event: "SessionEnd",
-        sessionId: run.sessionId,
-        threadId: run.threadId,
-      }),
-      hookRunOptions(run),
-    );
+    // 单任务重启（reload）不是结束：跳过 SessionEnd，避免外部命令被误触。
+    if (!opts.skipSessionEndHook) {
+      void fireHookEvent(
+        "SessionEnd",
+        buildHookPayload({
+          event: "SessionEnd",
+          sessionId: run.sessionId,
+          threadId: run.threadId,
+        }),
+        hookRunOptions(run),
+      );
+    }
     getCapabilityRegistry().disposeSession(run.sessionId);
   }
   // 缓存保活随会话驱逐终止：被驱逐会话的前缀由下次 resolve 重建，旧条目无意义
@@ -323,11 +331,135 @@ export function listActiveTurnDetails(): { sessionId: string; requestId: string 
  *  planning 仍是内存态、恢复路径不带回（resolveSession 恒以初始态重建），
  *  驻留期间被驱逐等于静默丢失，照旧拦截。 */
 function isEvictable(threadId: string, run: Running): boolean {
-  if (activeTurns.has(threadId)) return false;
+  if (!threadQuiescent(threadId)) return false;
+  // 有排队中的用户输入：等队列跑完再决定，不能把刚排队的会话驱走
+  if (queueSnapshot(threadId).length > 0) return false;
+  // 运行中的后台 bash 任务 belong 线程：驱逐会丢掉与任务的会话绑定
+  if (bgTasksSnapshot(threadId).some((task) => task.running)) return false;
+  // 重载进行中：生命周期归 reloadSession 管，不参与驻留回收
+  if (reloadingKeys.has(threadId) || reloadingKeys.has(run.sessionId)) return false;
   for (const d of run.delegations.values()) if (d.status === "running") return false;
   if (hasPendingInteractions(run.sessionId)) return false;
   if (run.planning !== "inactive") return false;
   return true;
+}
+
+/* --------------------------- 单任务重载协调 --------------------------- */
+/**
+ * reload_session 进行中的单飞台账（threadId / sessionId 双键指向同一 Promise）。
+ * 其他 resolveSession / dispatchPrompt 在进入前 await 等待，避免重载窗口里
+ * 再次物化第二个 Agent；reloadSession 自己的 resolveSession 通过 AsyncLocalStorage
+ * 旁路等待闸门。
+ */
+export type SessionReloadResult = { threadId: string; sessionId: string };
+const reloadingKeys = new Map<string, Promise<SessionReloadResult>>();
+const reloadBypassStorage = new AsyncLocalStorage<boolean>();
+
+export function withSessionReloadBypass<T>(fn: () => Promise<T>): Promise<T> {
+  return reloadBypassStorage.run(true, fn);
+}
+
+export function isSessionReloadBypassActive(): boolean {
+  return reloadBypassStorage.getStore() === true;
+}
+
+export function lookupSessionReload(
+  keys: readonly (string | undefined)[],
+): Promise<SessionReloadResult> | undefined {
+  for (const key of keys) {
+    if (!key) continue;
+    const promise = reloadingKeys.get(key);
+    if (promise) return promise;
+  }
+  return undefined;
+}
+
+export function trackSessionReload(
+  keys: readonly (string | undefined)[],
+  promise: Promise<SessionReloadResult>,
+): void {
+  for (const key of keys) {
+    if (key) reloadingKeys.set(key, promise);
+  }
+}
+
+export function untrackSessionReload(
+  keys: readonly (string | undefined)[],
+  promise: Promise<SessionReloadResult>,
+): void {
+  for (const key of keys) {
+    if (key && reloadingKeys.get(key) === promise) reloadingKeys.delete(key);
+  }
+}
+
+/** 等待指定线程/会话上的重载完成（失败不阻塞调用方；随后 resolveSession 会重新校验） */
+export async function waitForSessionReload(
+  threadId?: string,
+  sessionId?: string,
+): Promise<void> {
+  const pending: Promise<unknown>[] = [];
+  for (const key of [threadId, sessionId]) {
+    if (!key) continue;
+    const promise = reloadingKeys.get(key);
+    if (promise && !pending.includes(promise)) pending.push(promise);
+  }
+  if (pending.length === 0) return;
+  await Promise.all(pending.map((promise) => promise.catch(() => undefined)));
+}
+
+/* --------------------------- 空闲驻留回收（idle TTL） ---------------------------
+ * 上限 LRU 之外的第二道回收：单个空闲会话超过 TTL 也没有新会话挤它，常驻
+ * 内存不会释放。周期扫描只回收 isEvictable（无活跃轮/排队/挂起交互/运行中
+ * 委派/planning/后台任务/重载）且 lastSeenAt 超过 TTL 的 run。
+ */
+const DEFAULT_IDLE_RESIDENT_TTL_MS = 10 * 60_000;
+function resolveIdleTtlMs(): number {
+  const raw = Number(process.env.PI_SESSION_IDLE_TTL_MS);
+  return Number.isFinite(raw) && raw > 0
+    ? Math.max(Math.trunc(raw), 1_000)
+    : DEFAULT_IDLE_RESIDENT_TTL_MS;
+}
+export const IDLE_RESIDENT_TTL_MS = resolveIdleTtlMs();
+export const IDLE_SWEEP_INTERVAL_MS = 60_000;
+let idleSweepTimer: ReturnType<typeof setInterval> | undefined;
+
+/** 扫描并驱逐超 TTL 的空闲会话；返回驱逐数量（测试可传 now） */
+export function sweepIdleSessions(now = Date.now()): number {
+  const ttlMs = resolveIdleTtlMs();
+  let evicted = 0;
+  for (const [tid, run] of [...running.entries()]) {
+    if (now - run.lastSeenAt < ttlMs) continue;
+    if (!isEvictable(tid, run)) continue;
+    dropRun(tid);
+    forgetThreadStates(tid);
+    sendSessionState(run.sessionId, "evicted");
+    logErr("session-idle-evict:", `${tid} -> ${run.sessionId}`);
+    evicted += 1;
+  }
+  return evicted;
+}
+
+/** 启动后台空闲回收定时器（幂等；unref，不阻止进程退出） */
+export function startIdleSessionSweeper(): void {
+  if (idleSweepTimer) return;
+  idleSweepTimer = setInterval(() => {
+    try {
+      sweepIdleSessions();
+    } catch (err) {
+      logErr(
+        "session-idle-sweep failed:",
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+  }, IDLE_SWEEP_INTERVAL_MS);
+  idleSweepTimer.unref?.();
+}
+
+/** 测试/嵌入清理定时器 */
+export function stopIdleSessionSweeper(): void {
+  if (!idleSweepTimer) return;
+  clearInterval(idleSweepTimer);
+  idleSweepTimer = undefined;
 }
 
 /** 访问即续龄（resolveSession 命中与 context_info live 路径共用） */
