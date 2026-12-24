@@ -478,17 +478,19 @@ export class TurnCheckpointTracker {
       // 用本轮编辑清单（正常路径 diff 已是全仓，不需要筛）
       const evidencePaths = shared ? scopedPaths : ownPrimaryPaths;
 
-      // 影子快照失败（非 git 主目录等）：主根编辑不再落检查点卡——非 git 目录
-      // 没有 git 改动可看，产物卡只认所有权层证据（bash/脚本写盘不上产物卡）。
-      // 仅附加根（项目虚拟目录）的逐文件回滚只有这里能承载：有非主根编辑时
-      // 仍用空 hash 落卡（隐藏整轮撤销，只保留逐文件回滚）。
+      // 影子快照失败（非 git 主目录等）：没有 git diff 基准（无审查/整轮撤销），
+      // 但所有权层的逐文件记录含 before/after，逐文件回滚照常可用——“父目录
+      // 聚合多个 git 仓库”的常见布局不该整卡消失。有任意归属编辑（主根或
+      // 附加根）即落空 hash 卡；完全无证据（纯 bash 写盘）仍不出卡。
       const hasExternalEdits = ownership
         ? [...ownership.edits.values()].some(
             (edit) => !isPrimaryTurnEdit(edit, cwd),
           )
         : false;
       if (!hash) {
-        if (!hasExternalEdits) return;
+        // 无 cwd 的会话不落卡（卡片依赖 cwd 打开/定位文件）；无证据（纯 bash
+        // 写盘）也不落。
+        if (!cwd || (!hasExternalEdits && evidencePaths.length === 0)) return;
         const ext = await this.deps
           .editsSummary(sessionId, cwd, turnId)
           .catch(() => null);

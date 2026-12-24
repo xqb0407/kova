@@ -293,8 +293,9 @@ describe("TurnCheckpointTracker", () => {
     expect(log.at(-1)).toBe("push:s1:0:1:2:0");
   });
 
-  test("影子快照失败且只有主根编辑（非 git 主目录）：不出检查点卡", async () => {
-    // 默认 turnStatus 是主根 /w 的 a.ts（primary=true）
+  test("影子快照失败且只有主根编辑（非 git 主目录）：仍落空 hash 卡（逐文件回滚）", async () => {
+    // 默认 turnStatus 是主根 /w 的 a.ts（primary=true）——“父目录聚合多个
+    // git 仓库”布局：主目录非 git 也有归属编辑，不再整卡跳过
     const { tracker, log } = makeTracker(snapshotAt([user("hi"), assistant()]), {
       create: async () => null,
       edits: { files: 1, added: 2, removed: 0 },
@@ -304,7 +305,7 @@ describe("TurnCheckpointTracker", () => {
     tracker.settle("s1");
     await tick();
     await tick();
-    expect(log.some((l) => l.startsWith("push:"))).toBe(false);
+    expect(log.at(-1)).toBe("push:s1:0:1:2:0");
   });
 
   test("cwd 无改动但附加根有编辑：仍落卡，聚合来自所有权层", async () => {

@@ -159,6 +159,7 @@ checkpoint_keep    { threadId, turnId, rel? } → { status }        # 接受改�
 - ext（diverged）检测放在 **prepare 侧**（agent 第二次编辑动手前比对旧 after）而非 capture 侧——capture 侧比对会把 agent 自己本轮的第二次写入误判为第三方改动（单测锁住）。
 - 整轮撤销、refs 治理维持现状（影子仓库 LRU），未引入 `refs/kova/checkpoints`；shared 检测已按 §1.5 语义补齐（见上表）。整轮 patch 在结算刻显式存档（`snapshot`），后续展开/审查不再覆盖它——避免用户中途手改后"撤销"把新改动一起抹掉。
 - 读取侧会话键统一为 `useMainSessionId()`（线程列表项 initialize 落定的 remoteId = sessionId）：新建会话的 `mainThreadId` 是 `__LOCALID_` 草稿 id，直接拿它读检查点 store / 查 sidecar 会永久 miss（卡片不出现、逐文件回滚失效），属于既有问题一并修正。
+- 非 git 主目录（"父目录聚合多个 git 仓库"的常见布局）不再整卡跳过：影子快照拿不到 hash 时，有归属编辑（主根或附加根）即落空 hash 降级卡，逐文件回滚（所有权层 before/after blob）可用；审查/整轮撤销仍需 git 基准，不提供。完全无证据（纯 bash 写盘）与无 cwd 会话仍不出卡（2026-12-24）。
 
 **未做（后续期）**：P1 的 begin/finish 双端回合键强绑定（现用 prompt reqId，语义已够）、`checkpoint_keep/dismissed` 卡片记账、worker worktree `apply` 搬运。
 
