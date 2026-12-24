@@ -21,6 +21,7 @@ import {
 } from "@/lib/pi/pi-compaction-marker";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
+import { FOLD_ANIMATION_MS } from "@/lib/motion/fold";
 import { MarkdownText } from "@/components/assistant-ui/elements/markdown-text";
 import { ToolRow } from "@/components/assistant-ui/elements/tool-row.aui";
 import { useT } from "@/lib/i18n";
@@ -97,7 +98,7 @@ export function CompactionBanner({ data }: { data: CompactionData }) {
 const HandoffBanner: FC<{ data: CompactionData }> = ({ data }) => {
   const t = useT();
   const [open, setOpen] = useState(false);
-  const allowToggle = useFoldToggleGuard(200);
+  const allowToggle = useFoldToggleGuard(FOLD_ANIMATION_MS);
   const title = data.handoffFrom?.title;
   return (
     <Collapsible

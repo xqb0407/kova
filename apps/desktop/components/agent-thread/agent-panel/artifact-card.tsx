@@ -47,6 +47,7 @@ import { getSubagentArtifactPaths, useSubagentArtifactVersion } from "@/lib/suba
 import { usePanelCwd } from "@/lib/workspace/use-panel-cwd";
 import { fsOpen, fsReveal } from "@/lib/workspace/fs";
 import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
+import { FOLD_ANIMATION_MS, FOLD_EASE } from "@/lib/motion/fold";
 import {
   Collapsible,
   CollapsibleContent,
@@ -365,9 +366,6 @@ const ArtifactRow: FC<{ artifact: MessageArtifact }> = ({ artifact }) => {
 /** 展开/收起动画：与检查点卡/轮次折叠/reasoning 同一套——globals.css 的
  *  collapsible-down/up 高度关键帧 + 同款缓动，chevron 与内层 fade/slide/blur
  *  同拍，动画期间钉住滚动位置 */
-const FOLD_ANIMATION_MS = 200;
-const FOLD_EASE = "ease-drawer";
-
 /**
  * 多产物折叠组的默认展开阈值：≤3 个直接铺开（一行摘要 + 三行清单也就百来像素，
  * 省掉一次没必要的点击），更多就先折成一行——长交付（一份报告带 5 个页面、
@@ -436,7 +434,8 @@ const ArtifactFold: FC<{ artifacts: MessageArtifact[] }> = ({ artifacts }) => {
       >
         <ChevronDownIcon
           className={cn(
-            "text-muted-foreground size-4 shrink-0 transition-transform duration-200",
+            "text-muted-foreground size-4 shrink-0 transition-transform duration-(--animation-duration)",
+            FOLD_EASE,
             open && "rotate-180",
           )}
         />

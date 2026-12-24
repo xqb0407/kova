@@ -108,10 +108,12 @@ describe("resolveTheme", () => {
   test("表单域底色 --field 按 popover 混前景派生（不再依赖 muted）", () => {
     const light = resolveTheme({ ...base, themePreset: "moss" }, "light");
     expect(light["--field"]).toBe(
-      "color-mix(in srgb, var(--foreground) 12%, var(--popover))",
+      "color-mix(in srgb, var(--foreground) 4%, var(--popover))",
     );
     const dark = resolveTheme({ ...base, themePreset: "moss" }, "dark");
-    expect(dark["--field"]).toBe(light["--field"]);
+    expect(dark["--field"]).toBe(
+      "color-mix(in srgb, var(--foreground) 12%, var(--popover))",
+    );
     // 壁纸未覆盖区域的回落面板色也走主题令牌，便于首帧缓存/主题导出一致
     expect(light["--surface-strong"]).toBe(
       "color-mix(in oklab, var(--surface) 94%, var(--foreground))",

@@ -27,6 +27,7 @@ import {
   yieldViewportFollow,
 } from "./viewport-scroll-manager";
 import { hasRecentUserFoldIntent } from "@/hooks/use-fold-toggle-guard";
+import { FOLD_ANIMATION_MS } from "@/lib/motion/fold";
 import { recomputeTopAnchorReserve } from "@/lib/ui/top-anchor-reserve";
 import {
   readTopAnchorClamp,
@@ -95,9 +96,12 @@ const parseTimeList = (raw: string): number => {
 
 /**
  * 读取折叠动画时长：优先根元素上的 `--animation-duration`（调用点按组件覆写），
- * 其次读面板当前动画时长，最后回落 200ms。
+ * 其次读面板当前动画时长，最后回落共享常量 FOLD_ANIMATION_MS（300ms）。
  */
-export function getFoldDuration(element: HTMLElement, fallback = 200): number {
+export function getFoldDuration(
+  element: HTMLElement,
+  fallback = FOLD_ANIMATION_MS,
+): number {
   const fromVar =
     parseOneTime(element.style.getPropertyValue("--animation-duration")) ||
     parseOneTime(
@@ -398,7 +402,9 @@ export function startFoldScroll(
 ): void {
   if (!animatedElement || !animatedElement.isConnected) return;
   const duration =
-    Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 200;
+    Number.isFinite(durationMs) && durationMs > 0
+      ? durationMs
+      : FOLD_ANIMATION_MS;
   const container = findScrollContainer(animatedElement);
   if (!container) return;
 

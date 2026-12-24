@@ -24,6 +24,7 @@ import { useT } from "@/lib/i18n";
 import { useSttSettings } from "@/lib/settings/stt-config";
 import { motion, useReducedMotion } from "motion/react";
 import { SPRING_LAYOUT, SPRING_SWAP } from "@/lib/motion/ease";
+import { FOLD_DURATION_STYLE, FOLD_EASE } from "@/lib/motion/fold";
 import { useVoiceRecording } from "@/lib/voice/recording-state";
 import { directiveChipVariants } from "@/components/assistant-ui/elements/directive-text.aui";
 import { ElementRefDialogHost } from "./element-ref-dialog";
@@ -941,6 +942,7 @@ const WorkspaceSessionPill: FC = () => {
     <div
       data-slot="aui-composer-workspace-session"
       className="min-w-0 max-w-[16rem] self-start"
+      style={FOLD_DURATION_STYLE}
     >
       <Tooltip>
         <TooltipTrigger
@@ -971,7 +973,8 @@ const WorkspaceSessionPill: FC = () => {
               )}
               <ChevronDownIcon
                 className={cn(
-                  "size-3 shrink-0 transition-transform duration-200",
+                  "size-3 shrink-0 transition-transform duration-(--animation-duration)",
+                  FOLD_EASE,
                   !expanded && "-rotate-90",
                 )}
               />
@@ -985,7 +988,8 @@ const WorkspaceSessionPill: FC = () => {
       {/* 滑盖：向下展开完整路径（grid 行高 0fr↔1fr 过渡） */}
       <div
         className={cn(
-          "grid transition-[grid-template-rows] duration-200 ease-out",
+          "grid transition-[grid-template-rows] duration-(--animation-duration)",
+          FOLD_EASE,
           expanded ? "grid-rows-[1fr]" : "grid-rows-[0fr]",
         )}
       >

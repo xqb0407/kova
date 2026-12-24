@@ -41,6 +41,7 @@ import {
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
 import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
+import { FOLD_ANIMATION_MS, FOLD_EASE } from "@/lib/motion/fold";
 import { SubagentAvatar } from "@/components/custom-ui/subagent-avatar";
 import type { CharacterState } from "@aora-bot/react";
 import {
@@ -434,7 +435,7 @@ export const DelegationGroup: FC<{
   const groupRef = useRef<HTMLDivElement>(null);
   const initialOpenRef = useRef(defaultOpen);
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
-  const allowToggle = useFoldToggleGuard(220);
+  const allowToggle = useFoldToggleGuard(FOLD_ANIMATION_MS);
   // 失败态自动展开时占住折叠节流窗口；滚动由折叠滚动协调器统一处理
   const live = failed;
   const prevLive = useRef(live);
@@ -475,15 +476,15 @@ export const DelegationGroup: FC<{
         {running ? (
           <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-blue-500" />
         ) : null}
-        <ChevronDownIcon className="mt-0.5 size-4 shrink-0 -rotate-90 opacity-0 transition-[transform,opacity] duration-200 group-hover/trigger:opacity-100 group-focus-visible/trigger:opacity-100 group-data-panel-open/trigger:rotate-0 group-data-panel-open/trigger:opacity-100" />
+        <ChevronDownIcon className={`mt-0.5 size-4 shrink-0 -rotate-90 opacity-0 transition-[transform,opacity] duration-(--animation-duration) ${FOLD_EASE} group-hover/trigger:opacity-100 group-focus-visible/trigger:opacity-100 group-data-panel-open/trigger:rotate-0 group-data-panel-open/trigger:opacity-100`} />
       </CollapsibleTrigger>
       <CollapsibleContent
         className={cn(
           "relative overflow-hidden outline-none",
-          "ease-drawer motion-reduce:animate-none",
+          `${FOLD_EASE} motion-reduce:animate-none`,
           "data-closed:animate-collapsible-up data-open:animate-collapsible-down",
           "data-closed:fill-mode-forwards data-closed:pointer-events-none",
-          "[--tw-duration:220ms]",
+          "[--tw-duration:var(--animation-duration)]",
         )}
       >
         {/* 折叠头与其它工具行同左边缘；组内行右缩并留出与竖线的间隙 */}

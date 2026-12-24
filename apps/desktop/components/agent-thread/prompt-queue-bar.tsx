@@ -51,6 +51,11 @@ import {
 import { toast } from "@/components/ui/toast";
 import { armPromoteAnchor, clearPromoteAnchor } from "@/lib/ui/promote-anchor";
 import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
+import {
+  FOLD_ANIMATION_MS,
+  FOLD_DURATION_STYLE,
+  FOLD_EASE,
+} from "@/lib/motion/fold";
 import { useMainSessionId } from "@/lib/pi/pi-interaction-session";
 import { cn } from "@/lib/utils";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -174,7 +179,7 @@ export const PromptQueueBar: FC = () => {
   const [busy, setBusy] = useState(false);
   // 折叠态：只收条目列表，头部（暂停/清空）常驻
   const [open, setOpen] = useState(true);
-  const allowToggle = useFoldToggleGuard(200);
+  const allowToggle = useFoldToggleGuard(FOLD_ANIMATION_MS);
   // hover 跑马灯：条目文本溢出时，hover 触发横向滚动到末端停住
   //（--queue-marquee-shift = 溢出像素，滚速 22px/s，keyframes 见 styles/animate.css）
   const [marqueeId, setMarqueeId] = useState<string | null>(null);
@@ -571,8 +576,14 @@ export const PromptQueueBar: FC = () => {
 
   return (
     <div
-      className="relative grid transition-[grid-template-rows] duration-200 ease-out"
-      style={{ gridTemplateRows: hasRows ? "1fr" : "0fr" }}
+      className={cn(
+        "relative grid transition-[grid-template-rows] duration-(--animation-duration)",
+        FOLD_EASE,
+      )}
+      style={{
+        ...FOLD_DURATION_STYLE,
+        gridTemplateRows: hasRows ? "1fr" : "0fr",
+      }}
       data-slot="aui-prompt-queue-bar"
       aria-hidden={!hasRows}
     >
@@ -610,7 +621,8 @@ export const PromptQueueBar: FC = () => {
             >
               <ChevronDownIcon
                 className={cn(
-                  "size-3 shrink-0 transition-transform duration-200",
+                  "size-3 shrink-0 transition-transform duration-(--animation-duration)",
+                  FOLD_EASE,
                   !open && "-rotate-90",
                 )}
               />
@@ -678,7 +690,10 @@ export const PromptQueueBar: FC = () => {
           {/* 条目列表：纯文本行（无卡片边框/序号），hover 出逐项操作；
               折叠走 grid-rows 0fr↔1fr 过渡，与外层容器同款 */}
           <div
-            className="grid transition-[grid-template-rows] duration-200 ease-out"
+            className={cn(
+              "grid transition-[grid-template-rows] duration-(--animation-duration)",
+              FOLD_EASE,
+            )}
             style={{ gridTemplateRows: open ? "1fr" : "0fr" }}
             aria-hidden={!open}
           >

@@ -31,6 +31,7 @@ import { CheckIcon, ChevronDownIcon, PencilIcon, UsersIcon } from "lucide-react"
 import { isResizing, onResizeSettled } from "@/lib/ui/resize-session";
 import { startFoldScroll } from "./fold-scroll-coordinator";
 import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
+import { FOLD_ANIMATION_MS, FOLD_EASE } from "@/lib/motion/fold";
 import { messageTimeMs } from "@/lib/ui/message-time";
 import { useT } from "@/lib/i18n";
 import { MessageTimestamp } from "./message-timestamp";
@@ -295,7 +296,6 @@ export const UserMessage: FC = () => {
 };
 
 const USER_MESSAGE_COLLAPSED_HEIGHT = 144;
-const USER_MESSAGE_FOLD_ANIMATION_MS = 200;
 
 const CollapsibleUserMessageContent: FC<{ children: ReactNode }> = ({
   children,
@@ -306,7 +306,7 @@ const CollapsibleUserMessageContent: FC<{ children: ReactNode }> = ({
   const [isLong, setIsLong] = useState(false);
   // 长消息高度 transition 不是共享 Collapsible，开合前直接把折叠元素交给
   // 折叠滚动协调器登记（折叠块在视口上方守阅读位置、在视口内就地展开）。
-  const allowToggle = useFoldToggleGuard(USER_MESSAGE_FOLD_ANIMATION_MS);
+  const allowToggle = useFoldToggleGuard(FOLD_ANIMATION_MS);
 
   useEffect(() => {
     const element = contentRef.current;
@@ -345,8 +345,11 @@ const CollapsibleUserMessageContent: FC<{ children: ReactNode }> = ({
       <div className="relative">
         <div
           ref={contentRef}
-          className="overflow-hidden transition-[height] duration-200 ease-out motion-reduce:transition-none"
-          style={{ height: visibleHeight }}
+          className={`overflow-hidden transition-[height] ${FOLD_EASE} motion-reduce:transition-none`}
+          style={{
+            height: visibleHeight,
+            transitionDuration: `${FOLD_ANIMATION_MS}ms`,
+          }}
         >
           {children}
         </div>
@@ -369,7 +372,7 @@ const CollapsibleUserMessageContent: FC<{ children: ReactNode }> = ({
               if (!allowToggle()) return;
               startFoldScroll(
                 contentRef.current,
-                USER_MESSAGE_FOLD_ANIMATION_MS,
+                FOLD_ANIMATION_MS,
                 "长消息",
               );
               setExpanded((value) => !value);
@@ -379,7 +382,8 @@ const CollapsibleUserMessageContent: FC<{ children: ReactNode }> = ({
             )}
           >
             <ChevronDownIcon
-              className={cn("size-4 transition-transform", expanded && "rotate-180")}
+              className={cn("size-4 transition-transform", FOLD_EASE, expanded && "rotate-180")}
+              style={{ transitionDuration: `${FOLD_ANIMATION_MS}ms` }}
             />
           </button>
         </>

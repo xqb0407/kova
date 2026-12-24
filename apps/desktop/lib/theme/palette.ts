@@ -224,9 +224,12 @@ export function resolveTheme(
     // 表单域底色：Input/Textarea/SelectTrigger/InputGroup 的 bg-muted/60 在控件
     // 作用域内改读本令牌（globals.css）。--muted 混自 --background，浅色下比带色
     // 的 surface 弹窗还亮、输入框会“消失”；这里以 --popover 为底叠前景，用 sRGB
-    // 混色（纯黑/纯白 surface 上不会像 oklab 那样被压得过暗），经组件 60% 透明度
-    // 合成后约剩 7% 明度差，深浅主题都能一眼看出输入区域。
-    "--field": "color-mix(in srgb, var(--foreground) 12%, var(--popover))",
+    // 混色（纯黑/纯白 surface 上不会像 oklab 那样被压得过暗）。
+    // 浅色 4%（经 60% 透明度合成后约剩 2.4% 明度差，白弹窗上只留很淡一档灰），
+    // 深色保留 12%（深底提亮需更高比例才看得出输入区域）。
+    "--field": light
+      ? "color-mix(in srgb, var(--foreground) 4%, var(--popover))"
+      : "color-mix(in srgb, var(--foreground) 12%, var(--popover))",
     "--ring": accent.ring,
     "--surface": surface,
     // 壁纸未覆盖区域的回落面板色（globals.css 兜底同值）：比 surface 略沉一档，

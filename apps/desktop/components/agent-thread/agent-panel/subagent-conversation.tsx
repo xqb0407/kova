@@ -49,10 +49,9 @@ import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
 import { useT } from "@/lib/i18n";
 import { setTurnCollapsed, useTurnCollapsed } from "@/lib/panels/turn-collapse";
 import { cn } from "@/lib/utils";
+import { FOLD_ANIMATION_MS, FOLD_EASE } from "@/lib/motion/fold";
 import {
   LiveElapsed,
-  PROCESS_ANIMATION_MS,
-  PROCESS_EASE,
   TurnRule,
   formatDuration,
 } from "@/components/agent-thread/turn-parts";
@@ -208,8 +207,6 @@ const clock = (ms: number | undefined): string | undefined => {
  *  同款观感；那份是 user-message 私有件，这里就地镜像，避免把面板拖进
  *  CodeMirror 等重依赖） */
 const BUBBLE_COLLAPSED_HEIGHT = 144;
-const BUBBLE_FOLD_ANIMATION_MS = 200;
-
 const CollapsibleBubbleContent: FC<{ children: ReactNode }> = ({
   children,
 }) => {
@@ -218,7 +215,7 @@ const CollapsibleBubbleContent: FC<{ children: ReactNode }> = ({
   const [contentHeight, setContentHeight] = useState(0);
   const [isLong, setIsLong] = useState(false);
   // 高度 transition 不是共享 Collapsible，开合前直接登记折叠滚动协调器。
-  const allowToggle = useFoldToggleGuard(BUBBLE_FOLD_ANIMATION_MS);
+  const allowToggle = useFoldToggleGuard(FOLD_ANIMATION_MS);
 
   useEffect(() => {
     const element = contentRef.current;
@@ -247,8 +244,11 @@ const CollapsibleBubbleContent: FC<{ children: ReactNode }> = ({
       <div className="relative">
         <div
           ref={contentRef}
-          className="overflow-hidden transition-[height] duration-200 ease-out motion-reduce:transition-none"
-          style={{ height: visibleHeight }}
+          className={`overflow-hidden transition-[height] ${FOLD_EASE} motion-reduce:transition-none`}
+          style={{
+            height: visibleHeight,
+            transitionDuration: `${FOLD_ANIMATION_MS}ms`,
+          }}
         >
           {children}
         </div>
@@ -270,7 +270,7 @@ const CollapsibleBubbleContent: FC<{ children: ReactNode }> = ({
               if (!allowToggle()) return;
               startFoldScroll(
                 contentRef.current,
-                BUBBLE_FOLD_ANIMATION_MS,
+                FOLD_ANIMATION_MS,
                 "子智能体气泡",
               );
               setExpanded((v) => !v);
@@ -278,7 +278,8 @@ const CollapsibleBubbleContent: FC<{ children: ReactNode }> = ({
             className="border-border bg-background text-muted-foreground hover:bg-accent hover:text-foreground absolute bottom-0 left-1/2 z-10 flex size-8 -translate-x-1/2 translate-y-1/2 items-center justify-center rounded-full border shadow-sm transition-colors"
           >
             <ChevronDownIcon
-              className={`size-4 transition-transform ${expanded ? "rotate-180" : ""}`}
+              className={`size-4 transition-transform ${FOLD_EASE} ${expanded ? "rotate-180" : ""}`}
+              style={{ transitionDuration: `${FOLD_ANIMATION_MS}ms` }}
             />
           </button>
         </>
@@ -472,7 +473,7 @@ const SegmentSummary: FC<{
   onToggle: () => void;
 }> = ({ collapsed, running, startedAt, elapsedMs, tools, turns, onToggle }) => {
   const t = useT();
-  const allowToggle = useFoldToggleGuard(PROCESS_ANIMATION_MS);
+  const allowToggle = useFoldToggleGuard(FOLD_ANIMATION_MS);
   // 自动收起（段运行结束）也占住同一个窗口，避免与手动点击叠加
   const prevCollapsed = useRef(collapsed);
   useLayoutEffect(() => {
@@ -499,7 +500,7 @@ const SegmentSummary: FC<{
       data-slot="aui_subagent-turn-summary"
       className="relative mt-3 pb-3"
       // 动画时长变量落在行容器上：chevron 与过程区高度动画同拍
-      style={{ ["--animation-duration" as string]: `${PROCESS_ANIMATION_MS}ms` }}
+      style={{ ["--animation-duration" as string]: `${FOLD_ANIMATION_MS}ms` }}
     >
       <button
         type="button"
@@ -524,7 +525,7 @@ const SegmentSummary: FC<{
         <ChevronDownIcon
           className={cn(
             "size-3.5 shrink-0 transition-transform duration-(--animation-duration) motion-reduce:transition-none",
-            PROCESS_EASE,
+            FOLD_EASE,
             collapsed ? "-rotate-90" : "rotate-0",
           )}
           aria-hidden
@@ -544,12 +545,12 @@ const SegmentProcess: FC<{ collapsed: boolean; children: ReactNode }> = ({
   return (
     <Collapsible
       open={!collapsed}
-      style={{ ["--animation-duration" as string]: `${PROCESS_ANIMATION_MS}ms` }}
+      style={{ ["--animation-duration" as string]: `${FOLD_ANIMATION_MS}ms` }}
     >
       <CollapsibleContent
         className={cn(
           "group/collapsible-content overflow-hidden outline-none",
-          PROCESS_EASE,
+          FOLD_EASE,
           "motion-reduce:animate-none",
           "data-closed:animate-collapsible-up",
           "data-open:animate-collapsible-down",

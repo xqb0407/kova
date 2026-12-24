@@ -10,6 +10,11 @@ import {
 import { cn } from "@/lib/utils";
 import { useT } from "@/lib/i18n";
 import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
+import {
+  FOLD_ANIMATION_MS,
+  FOLD_DURATION_STYLE,
+  FOLD_EASE,
+} from "@/lib/motion/fold";
 import { useWorkspace } from "@/lib/workspace/workspace-store";
 import { openOrFocusFileTab } from "@/lib/panels/panel-tabs";
 import {
@@ -69,7 +74,7 @@ export const AgentReviewSummary: FC = () => {
   const t = useT();
   const workspace = useWorkspace();
   const [expanded, setExpanded] = useState(false);
-  const allowToggle = useFoldToggleGuard(200);
+  const allowToggle = useFoldToggleGuard(FOLD_ANIMATION_MS);
   // gate 回 packTurnSlot 的稳定串（含轮键）：非轮末/答案尾、轮未落定、纯分隔线
   // 消息一律空串。下面据此取整轮 parts。
   const gate = useAuiState((s) => {
@@ -124,6 +129,7 @@ export const AgentReviewSummary: FC = () => {
     <div
       data-slot="aui_message-review-summary"
       className="animate-in fade-in-0 duration-200"
+      style={FOLD_DURATION_STYLE}
     >
       <div className="bg-card border-border rounded-xl border text-ui">
         <button
@@ -140,7 +146,8 @@ export const AgentReviewSummary: FC = () => {
         >
           <ChevronDownIcon
             className={cn(
-              "text-muted-foreground size-4 shrink-0 transition-transform duration-200",
+              "text-muted-foreground size-4 shrink-0 transition-transform duration-(--animation-duration)",
+              FOLD_EASE,
               expanded && "rotate-180",
             )}
           />

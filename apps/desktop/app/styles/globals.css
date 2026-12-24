@@ -165,11 +165,12 @@
   /* 折叠/手风琴：keyframes 早就有，但一直漏了 --animate-* 主题变量，导致
      animate-collapsible-down/up 是无效类——折叠从来没有真正的高度动画，
      Base UI 判定「无动画」还会立刻卸载面板（收起表现为瞬态）。时长走
-     --animation-duration（调用点可按面板覆盖），缓动与其它抽屉动画一致。 */
-  --animate-collapsible-down: collapsible-down var(--animation-duration, 200ms) var(--ease-drawer);
-  --animate-collapsible-up: collapsible-up var(--animation-duration, 200ms) var(--ease-drawer);
-  --animate-accordion-down: accordion-down var(--animation-duration, 200ms) var(--ease-drawer);
-  --animate-accordion-up: accordion-up var(--animation-duration, 200ms) var(--ease-drawer);
+     --animation-duration（共享常量 FOLD_ANIMATION_MS = 300ms），缓动对齐
+     Codex 的 cubic-bezier(0.16, 1, 0.3, 1)（--ease-out / ease-out）。 */
+  --animate-collapsible-down: collapsible-down var(--animation-duration, 300ms) var(--ease-out);
+  --animate-collapsible-up: collapsible-up var(--animation-duration, 300ms) var(--ease-out);
+  --animate-accordion-down: accordion-down var(--animation-duration, 300ms) var(--ease-out);
+  --animate-accordion-up: accordion-up var(--animation-duration, 300ms) var(--ease-out);
   --animate-marquee-vertical: marquee-vertical 30s linear infinite;
   --animate-shimmer: shimmer 2.5s linear infinite;
   --color-glass-thin-bg: var(--glass-thin-bg);
@@ -479,7 +480,7 @@
   /* 表单域底色（Input/Textarea/SelectTrigger/InputGroup 的 bg-muted/60 消费）：
      --muted 混自 --background，浅色下在带色 surface 弹窗上几乎不可见；这里以
      --popover 为底叠一档前景。运行时由 palette.ts 同名令牌覆盖，此处仅兜底。 */
-  --field: color-mix(in srgb, var(--foreground) 12%, var(--popover));
+  --field: color-mix(in srgb, var(--foreground) 4%, var(--popover));
   /* 壁纸未覆盖区域的回落面板色：比 --surface 略沉一档，避免浅色主题下退成
      纯白（窗口材质开启时半透明叠在浅色材质上也依然是带主题调的面板）。
      --surface-soft 用于主内容卡，--surface-strong 用于壳层/侧栏/内容底板。 */
@@ -614,6 +615,8 @@
   --muted: oklch(0.269 0 0);
   --muted-foreground: oklch(0.708 0 0);
   --placeholder: oklch(0.58 0 0);
+  /* 与 palette.ts 深色档对齐：兜底值同样用 12%（浅色 :root 为 4%） */
+  --field: color-mix(in srgb, var(--foreground) 12%, var(--popover));
   --accent: oklch(0.269 0 0);
   --accent-foreground: oklch(0.985 0 0);
   --destructive: oklch(0.704 0.191 22.216);
@@ -1258,11 +1261,12 @@ html.dark[data-window-effect][data-wallpaper]:not([data-wallpaper-targets~="page
    轨道折叠动画的是比例（0fr→1fr），实际高度 = 比例 × 内容实时高度：内容晚到
    就地接上，后续高度变化（换行、加载完成）也不会顶出跳变。
    @starting-style 给挂载（面板打开那一帧）提供起点，不必先渲染一帧收起态；
-   收起方向仍走面板的 collapsible-up（关闭前重新量高度，目标正确）。 */
+   收起方向仍走面板的 collapsible-up（关闭前重新量高度，目标正确）。
+   时长/缓动与折叠高度关键帧同源：300ms + --ease-out（lib/motion/fold.ts）。 */
 .tool-row-fold {
   display: grid;
   grid-template-rows: 1fr;
-  transition: grid-template-rows var(--animation-duration, 350ms) var(--ease-drawer);
+  transition: grid-template-rows var(--animation-duration, 300ms) var(--ease-out);
 }
 /* 网格项：允许收缩到 0（折叠要能到 0 高），并裁掉过渡期间的溢出 */
 .tool-row-fold > * {

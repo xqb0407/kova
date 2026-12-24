@@ -12,6 +12,7 @@ import {
 import { ChevronDownIcon } from "lucide-react";
 import { cva, type VariantProps } from "class-variance-authority";
 import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
+import { FOLD_ANIMATION_MS, FOLD_EASE } from "@/lib/motion/fold";
 import {
   Collapsible,
   CollapsibleContent,
@@ -19,7 +20,6 @@ import {
 } from "@/components/ui/collapsible";
 import { cn } from "@/lib/utils";
 
-const ANIMATION_DURATION = 200;
 
 const toolGroupVariants = cva("aui-tool-group-root group/tool-group w-full", {
   variants: {
@@ -69,7 +69,7 @@ function ToolGroupRoot({
   // defaultOpen 只取挂载时那一份：之后流式起落不再改变静止态
   const initialOpenRef = useRef(defaultOpen);
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
-  const allowToggle = useFoldToggleGuard(ANIMATION_DURATION);
+  const allowToggle = useFoldToggleGuard(FOLD_ANIMATION_MS);
 
   const isControlled = controlledOpen !== undefined;
   // 挂载即流式（组随第二条终端调用出现）时先落一帧收起再翻 open：Base UI 对
@@ -128,7 +128,7 @@ function ToolGroupRoot({
       )}
       style={
         {
-          "--animation-duration": `${ANIMATION_DURATION}ms`,
+          "--animation-duration": `${FOLD_ANIMATION_MS}ms`,
         } as React.CSSProperties
       }
       {...props}
@@ -191,7 +191,7 @@ function ToolGroupTrigger({
         data-slot="tool-group-trigger-chevron"
         className={cn(
           "aui-tool-group-trigger-chevron size-3 shrink-0",
-          "transition-[transform,opacity] duration-(--animation-duration) ease-drawer motion-reduce:transition-none",
+          `transition-[transform,opacity] duration-(--animation-duration) ${FOLD_EASE} motion-reduce:transition-none`,
           "-rotate-90",
           // 同 thinking/tool 行：悬浮整组、键盘聚焦或已展开才显示箭头
           "opacity-0 group-hover/tool-group-root:opacity-100 group-focus-visible/trigger:opacity-100",
@@ -269,7 +269,7 @@ function ToolGroupContent({
       data-slot="tool-group-content"
       className={cn(
         "aui-tool-group-content relative overflow-hidden text-sm outline-none",
-        "group/collapsible-content ease-drawer motion-reduce:animate-none",
+        `group/collapsible-content ${FOLD_EASE} motion-reduce:animate-none`,
         "data-closed:animate-collapsible-up",
         "data-open:animate-collapsible-down",
         "data-closed:fill-mode-forwards",

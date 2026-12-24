@@ -16,6 +16,7 @@ import {
 import type { ToolCallMessagePartComponent } from "@assistant-ui/react";
 import { isResizing, onResizeSettled } from "@/lib/ui/resize-session";
 import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
+import { FOLD_ANIMATION_MS, FOLD_EASE } from "@/lib/motion/fold";
 import { t, useT, type TFunc } from "@/lib/i18n";
 import { McpAppDialog } from "./mcp-app-dialog";
 import { openMcpAppPanel } from "@/lib/panels/mcp-app-panel";
@@ -311,9 +312,7 @@ export type ToolRowProps = {
   showMeta?: boolean;
 };
 
-/** 工具行展开/收起的高度动画时长；锁与点击闸共用 */
-const ROW_FOLD_ANIMATION_MS = 350;
-
+/** 工具行展开/收起的高度动画时长：与全局折叠共享同一常量/缓动 */
 export const ToolRow: FC<ToolRowProps> = ({
   label,
   icon,
@@ -337,7 +336,7 @@ export const ToolRow: FC<ToolRowProps> = ({
 }) => {
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
   const foldRef = useRef<HTMLDivElement>(null);
-  const allowToggle = useFoldToggleGuard(ROW_FOLD_ANIMATION_MS);
+  const allowToggle = useFoldToggleGuard(FOLD_ANIMATION_MS);
   // 统一由 assistant-message 分发处注入；无 meta 时（独立复用 ToolRow）为 null
   const meta = useToolCallMeta();
   const metaText = toolCallMetaText(meta);
@@ -543,7 +542,7 @@ export const ToolRow: FC<ToolRowProps> = ({
         }}
         style={
           {
-            "--animation-duration": `${ROW_FOLD_ANIMATION_MS}ms`,
+            "--animation-duration": `${FOLD_ANIMATION_MS}ms`,
           } as CSSProperties
         }
       >
@@ -551,7 +550,7 @@ export const ToolRow: FC<ToolRowProps> = ({
           {/* 触发器样式对齐 reasoning 的 trigger：灰字 hover 变深、无背景色块、按压微缩放 */}
           <CollapsibleTrigger className="group/trigger text-muted-foreground hover:text-foreground flex min-w-0 flex-1 origin-left cursor-pointer items-center gap-2 py-1.5 text-sm transition-[color,scale] ">
             {content}
-            <ChevronDownIcon className="mt-0.5 size-4 shrink-0 transition-[transform,opacity] duration-(--animation-duration) ease-drawer motion-reduce:transition-none -rotate-90 opacity-0 group-hover/row:opacity-100 group-focus-visible/trigger:opacity-100 group-data-open/trigger:opacity-100 group-data-open/trigger:rotate-0 group-data-panel-open/trigger:rotate-0" />
+            <ChevronDownIcon className={`mt-0.5 size-4 shrink-0 transition-[transform,opacity] duration-(--animation-duration) ${FOLD_EASE} motion-reduce:transition-none -rotate-90 opacity-0 group-hover/row:opacity-100 group-focus-visible/trigger:opacity-100 group-data-open/trigger:opacity-100 group-data-open/trigger:rotate-0 group-data-panel-open/trigger:rotate-0`} />
           </CollapsibleTrigger>
           {metaSlot}
         </div>
@@ -561,7 +560,7 @@ export const ToolRow: FC<ToolRowProps> = ({
         <CollapsibleContent
           className={cn(
             "relative overflow-hidden outline-none",
-            "ease-drawer motion-reduce:animate-none",
+            `${FOLD_EASE} motion-reduce:animate-none`,
             "data-closed:animate-collapsible-up",
             !foldContent && "data-open:animate-collapsible-down",
             "data-closed:fill-mode-forwards",
@@ -620,7 +619,7 @@ const CommandHeaderBlock: FC<{ children: ReactNode }> = ({ children }) => {
   const [clipped, setClipped] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   // 命令行的展开/收起同样是折叠，连续点击会反复改行高
-  const allowToggle = useFoldToggleGuard(200);
+  const allowToggle = useFoldToggleGuard(FOLD_ANIMATION_MS);
   useLayoutEffect(() => {
     if (open) return;
     const el = ref.current;

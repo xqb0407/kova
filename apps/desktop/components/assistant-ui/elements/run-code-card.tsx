@@ -31,6 +31,7 @@ import {
   XIcon,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { FOLD_EASE } from "@/lib/motion/fold";
 import { CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { ReasoningChevron, ReasoningRoot } from "./reasoning";
 import type { RunCodeOutputSection } from "./run-code-output";
@@ -259,10 +260,10 @@ const SECTION_TRIGGER_CLASS =
 /** 组内容折叠：与 reasoning/tool-group 同款高度动画 */
 const SECTION_FOLD_CLASS = cn(
   "relative overflow-hidden outline-none",
-  "ease-drawer motion-reduce:animate-none",
+  `${FOLD_EASE} motion-reduce:animate-none`,
   "data-closed:animate-collapsible-up data-open:animate-collapsible-down",
   "data-closed:fill-mode-forwards data-closed:pointer-events-none",
-  "[--tw-duration:200ms]",
+  "[--tw-duration:var(--animation-duration)]",
 );
 
 /** 输出组内容：失败子调用明细 + 分段结果。

@@ -8,6 +8,7 @@ import {
   getFoldDuration,
   startFoldScroll,
 } from "@/components/agent-thread/fold-scroll-coordinator";
+import { FOLD_DURATION_STYLE } from "@/lib/motion/fold";
 
 /**
  * 折叠根：所有用共享 Collapsible 的折叠都在这里统一登记折叠滚动协调器——
@@ -18,6 +19,7 @@ function Collapsible({
   ref,
   open,
   onOpenChange,
+  style,
   ...props
 }: CollapsiblePrimitive.Root.Props) {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -60,6 +62,8 @@ function Collapsible({
       data-slot="collapsible"
       open={open}
       onOpenChange={handleOpenChange}
+      // 所有共享折叠的默认时长：调用点可经 style 覆盖，否则统一走共享常量
+      style={{ ...FOLD_DURATION_STYLE, ...style }}
       {...props}
     />
   );
@@ -105,7 +109,7 @@ function CollapsibleContent({
         fade && [
           "data-open:[&>div]:animate-in",
           "data-open:[&>div]:fade-in-0",
-          "data-open:[&>div]:[animation-duration:var(--animation-duration,200ms)]",
+          "data-open:[&>div]:[animation-duration:var(--animation-duration,300ms)]",
         ],
         className,
       )}

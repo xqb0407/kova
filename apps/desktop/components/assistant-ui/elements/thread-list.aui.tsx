@@ -64,6 +64,7 @@ import {
 import { WorktreeIcon } from "@/components/icons/worktree-icon";
 import { motion, useReducedMotion } from "framer-motion";
 import { EASE_OUT, SPRING_LAYOUT } from "@/lib/motion/ease";
+import { FOLD_ANIMATION_MS, FOLD_EASE } from "@/lib/motion/fold";
 import { useT } from "@/lib/i18n";
 import {
   Collapsible,
@@ -1568,7 +1569,8 @@ const SectionHeaderTrigger: FC<{
         >
           <ChevronRightIcon
             className={cn(
-              "size-3 transition-transform duration-200",
+              "size-3 transition-transform duration-(--animation-duration)",
+              FOLD_EASE,
               open && "rotate-90",
             )}
           />
@@ -1597,7 +1599,7 @@ const CollapsibleSection: FC<{
       if (next !== open) onToggle();
     }}
     style={{
-      ["--animation-duration" as string]: `${PANEL_ANIMATION_MS}ms`,
+      ["--animation-duration" as string]: `${FOLD_ANIMATION_MS}ms`,
     }}
   >
     <div className="group/header relative" data-fluid-hover-defer="">
@@ -1622,7 +1624,7 @@ const CollapsibleSection: FC<{
     </div>
     <CollapsibleContent
       className={cn(
-        "overflow-hidden outline-none ease-in-out",
+        `overflow-hidden outline-none ${FOLD_EASE}`,
         "motion-reduce:animate-none",
         "data-closed:animate-collapsible-up",
         "data-open:animate-collapsible-down",
@@ -1774,7 +1776,7 @@ const PinnedCard: FC<{
       if (next !== open) onToggle();
     }}
     style={{
-      ["--animation-duration" as string]: `${PANEL_ANIMATION_MS}ms`,
+      ["--animation-duration" as string]: `${FOLD_ANIMATION_MS}ms`,
     }}
     className="my-1 mb-0 rounded-xl bg-muted/10 p-1 px-0"
   >
@@ -1788,7 +1790,7 @@ const PinnedCard: FC<{
     </div>
     <CollapsibleContent
       className={cn(
-        "overflow-hidden outline-none ease-in-out",
+        `overflow-hidden outline-none ${FOLD_EASE}`,
         "motion-reduce:animate-none",
         "data-closed:animate-collapsible-up",
         "data-open:animate-collapsible-down",
@@ -1806,9 +1808,8 @@ const PinnedCard: FC<{
 const PROJECT_VISIBLE_LIMIT = 5;
 /** 任务区每页行数：尾部「查看更多」每点一次放出一页（不做滚动自动加载） */
 const TASK_VISIBLE_LIMIT = 10;
-/** 折叠面板开合（分区与项目组共用）：面板高度 300ms ease-in-out，
- *  内容作为整体同步淡入淡出（会话行不再逐行级联） */
-const PANEL_ANIMATION_MS = 300;
+/** 折叠面板开合（分区与项目组共用）：面板高度走共享折叠时长/缓动
+ *  （300ms ease-out，对齐 Codex），内容作为整体同步淡入淡出（会话行不再逐行级联） */
 
 /** 项目分区内容：有工作目录的会话按文件夹分组，Collapsible 展开显示会话列表。
  *  作为统一列表的「项目」分区渲染在 ThreadListPrimitive.Root 内部（会话项
@@ -2074,7 +2075,7 @@ const ProjectGroupsSection: FC<{
             open={isOpen}
             onOpenChange={() => toggle(group.key)}
             style={{
-              ["--animation-duration" as string]: `${PANEL_ANIMATION_MS}ms`,
+              ["--animation-duration" as string]: `${FOLD_ANIMATION_MS}ms`,
             }}
           >
             <TreeRow position={headerSlot} instant={structureChanged}>
@@ -2238,7 +2239,7 @@ const ProjectGroupsSection: FC<{
               fade={false}
               className={cn(
                 "group/collapsible-content overflow-hidden outline-none",
-                "ease-in-out",
+                `${FOLD_EASE}`,
                 "motion-reduce:animate-none",
                 "data-closed:animate-collapsible-up",
                 "data-open:animate-collapsible-down",
@@ -2258,7 +2259,7 @@ const ProjectGroupsSection: FC<{
                 <div
                   className={cn(
                     "relative flex flex-col gap-0.5 pl-0",
-                    "ease-in-out motion-reduce:animate-none",
+                    `${FOLD_EASE} motion-reduce:animate-none`,
                     // 变量隔断：折叠高度只供面板高度动画使用，不继承进子树。
                     "[--collapsible-panel-height:initial]",
                   )}

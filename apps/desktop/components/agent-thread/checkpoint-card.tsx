@@ -37,6 +37,7 @@ import { OpenWithMenuItems } from "@/components/files/open-with/open-with";
 import { toast } from "@/components/ui/toast";
 import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible";
 import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
+import { FOLD_ANIMATION_MS, FOLD_EASE } from "@/lib/motion/fold";
 import {
   gitCheckpointRestore,
   gitErrorCode,
@@ -109,9 +110,6 @@ const editStatusLetter = (status: TurnEdit["status"]): string =>
 /** 展开/收起动画：与轮次折叠（turn-summary）/reasoning/工具组同一套——
  *  globals.css 的 collapsible-down/up 高度关键帧 + 同款缓动，chevron 与
  *  内层 fade/slide/blur 同拍，动画期间钉住滚动位置 */
-const CP_ANIMATION_MS = 200;
-const CP_EASE = "ease-drawer";
-
 /** 加载本卡片的逐文件 diff。
  *  - v2（afterHash 存在）：读取 base → after 两端静态快照，旧卡不会随之后
  *    同工作区其它会话的改动而变化；
@@ -598,7 +596,7 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
 
   // 折叠滚动由共享 Collapsible 统一登记给协调器，组件自己只管动画与节流
   const panelRef = useRef<HTMLDivElement>(null);
-  const allowToggle = useFoldToggleGuard(CP_ANIMATION_MS);
+  const allowToggle = useFoldToggleGuard(FOLD_ANIMATION_MS);
   const toggleExpanded = () => {
     if (!allowToggle()) return;
     setExpanded((v) => !v);
@@ -833,9 +831,11 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
           {expandable ? (
             <ChevronDownIcon
               className={cn(
-                "text-muted-foreground size-4 shrink-0 transition-transform duration-200",
+                "text-muted-foreground size-4 shrink-0 transition-transform",
+                FOLD_EASE,
                 expanded && "rotate-180",
               )}
+              style={{ transitionDuration: `${FOLD_ANIMATION_MS}ms` }}
             />
           ) : null}
           <GitCompareArrowsIcon className="text-muted-foreground size-4 shrink-0" />
@@ -938,13 +938,13 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
           ref={panelRef}
           open={expanded}
           style={{
-            ["--animation-duration" as string]: `${CP_ANIMATION_MS}ms`,
+            ["--animation-duration" as string]: `${FOLD_ANIMATION_MS}ms`,
           }}
         >
           <CollapsibleContent
             className={cn(
               "group/cp-content overflow-hidden outline-none",
-              CP_EASE,
+              FOLD_EASE,
               "motion-reduce:animate-none",
               "data-closed:animate-collapsible-up",
               "data-open:animate-collapsible-down",
@@ -956,7 +956,7 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
             <div
               className={cn(
                 "transform-gpu",
-                CP_EASE,
+                FOLD_EASE,
                 "motion-reduce:animate-none",
                 "group-data-open/cp-content:animate-in",
                 "group-data-closed/cp-content:animate-out",

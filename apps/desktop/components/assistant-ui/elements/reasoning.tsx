@@ -20,10 +20,10 @@ import { cn } from "@/lib/utils";
 import { useT } from "@/lib/i18n";
 import { isResizing, onResizeSettled } from "@/lib/ui/resize-session";
 import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
+import { FOLD_ANIMATION_MS, FOLD_EASE } from "@/lib/motion/fold";
 import { SummaryRollText } from "./summary-roll-text";
 import { OdometerText } from "@/components/ui/odometer-number";
 
-export const ANIMATION_DURATION = 200;
 
 const ReasoningPreviewContext = createContext(false);
 
@@ -132,7 +132,7 @@ function ReasoningRoot({
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
   // 折叠根（面板高度在此动画）：滚动由 fold-scroll-coordinator 按折叠动画统一处理
   const collapsibleRef = useRef<HTMLDivElement>(null);
-  const allowToggle = useFoldToggleGuard(ANIMATION_DURATION);
+  const allowToggle = useFoldToggleGuard(FOLD_ANIMATION_MS);
 
   const isControlled = controlledOpen !== undefined;
   const isOpen = isControlled
@@ -240,7 +240,7 @@ function ReasoningRoot({
       )}
       style={
         {
-          "--animation-duration": `${ANIMATION_DURATION}ms`,
+          "--animation-duration": `${FOLD_ANIMATION_MS}ms`,
         } as React.CSSProperties
       }
       {...props}
@@ -281,7 +281,7 @@ function ReasoningChevron({ className }: { className?: string }) {
       data-slot="reasoning-trigger-chevron"
       className={cn(
         "aui-reasoning-trigger-chevron mt-0.5 size-4 shrink-0",
-        "transition-[transform,opacity] duration-(--animation-duration) ease-drawer motion-reduce:transition-none",
+        `transition-[transform,opacity] duration-(--animation-duration) ${FOLD_EASE} motion-reduce:transition-none`,
         "-rotate-90 opacity-0",
         "group-hover/reasoning-root:opacity-100 group-focus-visible/trigger:opacity-100",
         "group-data-open/trigger:opacity-100",
@@ -469,7 +469,7 @@ function ReasoningContent({
       data-slot="reasoning-content"
       className={cn(
         "aui-reasoning-content text-muted-foreground relative overflow-hidden text-sm outline-none",
-        "group/collapsible-content ease-drawer motion-reduce:animate-none",
+        `group/collapsible-content ${FOLD_EASE} motion-reduce:animate-none`,
         "data-closed:animate-collapsible-up",
         "data-open:animate-collapsible-down",
         "data-closed:fill-mode-forwards",
