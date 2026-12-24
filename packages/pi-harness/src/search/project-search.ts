@@ -22,6 +22,8 @@ import { remoteListFiles } from "../tools/remote/remote-tool-call";
 /** 单次 git grep 输出字节上限：4MiB */
 const GREP_MAX_BYTES = 4 * 1024 * 1024;
 /** 匹配行上限 */
+import { loadWorkspaceIgnore } from "../agent/workspace-ignore";
+
 const GREP_MAX_MATCHES = 200;
 /** 文件名扫描的条目上限 */
 const NAME_SCAN_MAX = 20000;
@@ -112,7 +114,11 @@ function gitGrep(cwd: string, query: string): { hits: ProjectContentHit[]; trunc
 }
 
 /** 非 git 退化：文件名/路径子串匹配（有界深扫，不读正文） */
-function scanFileNames(cwd: string, query: string): {
+function scanFileNames(
+  cwd: string,
+  query: string,
+  ignore?: ReturnType<typeof loadWorkspaceIgnore>,
+): {
   files: ProjectFileHit[];
   truncated: boolean;
 } {
@@ -135,11 +141,13 @@ function scanFileNames(cwd: string, query: string): {
       const fileRel = rel ? `${rel}/${entry.name}` : entry.name;
       if (entry.isDirectory()) {
         if (NAME_SCAN_SKIP.has(entry.name) || depth >= 12) continue;
+        if (ignore?.ignores(fileRel, true)) continue;
         visited += 1;
         walk(fileRel, depth + 1);
         continue;
       }
       if (!entry.isFile()) continue;
+      if (ignore?.ignores(fileRel, false)) continue;
       visited += 1;
       if (fileRel.toLowerCase().includes(needle)) {
         files.push({ rel: fileRel, name: entry.name });
@@ -162,7 +170,14 @@ export function searchProjectDir(cwd: string, query: string): ProjectSearchResul
   }
   // 归一 cwd（相对/尾斜杠）
   const base = cwd.replaceAll(sep, "/").replace(/\/+$/, "") || "/";
-  const grep = gitGrep(base, trimmed);
+  const ignore = loadWorkspaceIgnore(base);
+  const grepRaw = gitGrep(base, trimmed);
+  const grep = grepRaw
+    ? {
+        hits: grepRaw.hits.filter((hit) => !ignore.ignores(hit.rel, false)),
+        truncated: grepRaw.truncated,
+      }
+    : null;
   if (grep) {
     // git 仓库：文件名命中从 grep 命中的路径聚合（够用：内容命中本身就带路径）
     const seen = new Set<string>();
@@ -175,7 +190,7 @@ export function searchProjectDir(cwd: string, query: string): ProjectSearchResul
     }
     // 文件名命中补一轮路径扫描（query 是文件名片段而内容不命中的情况）
     if (files.length < 40) {
-      const byName = scanFileNames(base, trimmed);
+      const byName = scanFileNames(base, trimmed, ignore);
       for (const f of byName.files) {
         if (seen.has(f.rel)) continue;
         seen.add(f.rel);
@@ -186,7 +201,7 @@ export function searchProjectDir(cwd: string, query: string): ProjectSearchResul
     }
     return { files, contents: grep.hits, truncated: grep.truncated };
   }
-  const byName = scanFileNames(base, trimmed);
+  const byName = scanFileNames(base, trimmed, ignore);
   return { files: byName.files, contents: [], truncated: byName.truncated };
 }
 
@@ -312,6 +327,7 @@ export async function scanProjectContent(
   let fileCount = 0;
   let bytesRead = 0;
   let visited = 0;
+  const ignore = loadWorkspaceIgnore(cwd);
 
   const walk = async (rel: string, depth: number): Promise<void> => {
     if (truncated) return;
@@ -342,10 +358,12 @@ export async function scanProjectContent(
       const childRel = rel ? `${rel}/${entry.name}` : entry.name;
       if (entry.isDirectory()) {
         if (depth >= 12 || NAME_SCAN_SKIP.has(entry.name)) continue;
+        if (ignore.ignores(childRel, true)) continue;
         await walk(childRel, depth + 1);
         continue;
       }
       if (!entry.isFile() || !isContentTextFile(entry.name)) continue;
+      if (ignore.ignores(childRel, false)) continue;
       if (fileCount >= CONTENT_SCAN_MAX_FILES || bytesRead >= CONTENT_SCAN_MAX_BYTES) {
         truncated = true;
         return;

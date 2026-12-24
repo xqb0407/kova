@@ -180,6 +180,10 @@ export function scanInstalledSync(): InstalledPlugin[] {
           ...(meta.authPolicy === "on_install" || meta.authPolicy === "on_use"
             ? { authPolicy: meta.authPolicy }
             : {}),
+          ...(meta.installationPolicy === "USER_MANAGED" ||
+          meta.installationPolicy === "DEFAULT_INSTALLED_UNREMOVABLE"
+            ? { installationPolicy: meta.installationPolicy }
+            : {}),
           installedAt: typeof meta.installedAt === "string" ? meta.installedAt : "",
           sourceMissing: !isLocal && !mktNames.has(mktId),
           ...(linked ? { linked: true, sourcePath } : {}),
@@ -339,6 +343,7 @@ function loadPluginHookEntries(plugin: InstalledPlugin): HookCacheEntry | undefi
   const sig = [
     ...files.map((file) => fileSignature(file)),
     inline.length ? JSON.stringify(inline) : "",
+    plugin.manifest.agentSchemaVersion ?? "",
   ].join("|");
   const cached = hookCache.get(plugin.pluginId);
   if (cached && cached.sig === sig) return cached;
@@ -356,13 +361,29 @@ function loadPluginHookEntries(plugin: InstalledPlugin): HookCacheEntry | undefi
       );
     });
   };
+  const expectedSchema = plugin.manifest.agentSchemaVersion;
   files.forEach((file, fileIndex) => {
-    append(`f${fileIndex}`, readPluginHooksFile(file, plugin.pluginId, plugin.name, parseDiagnostics));
+    append(
+      `f${fileIndex}`,
+      readPluginHooksFile(
+        file,
+        plugin.pluginId,
+        plugin.name,
+        parseDiagnostics,
+        expectedSchema,
+      ),
+    );
   });
   inline.forEach((value, inlineIndex) => {
     append(
       `i${inlineIndex}`,
-      readPluginHooksValue(value, plugin.pluginId, plugin.name, parseDiagnostics),
+      readPluginHooksValue(
+        value,
+        plugin.pluginId,
+        plugin.name,
+        parseDiagnostics,
+        expectedSchema,
+      ),
     );
   });
   const entry: HookCacheEntry = { sig, raw, parseDiagnostics };

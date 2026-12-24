@@ -674,6 +674,7 @@ export type PiPluginPlatformMeta = {
   interfaceMeta?: PiPluginInterfaceMeta;
   apps?: PiPluginAppBinding[];
   onboardingSkill?: string;
+  onboardingSkillName?: string;
   exampleQueries?: string[];
   showcasesPath?: string;
   showcases?: PiPluginShowcaseItem[];
@@ -726,6 +727,8 @@ export type PiPluginEntry = {
   contentDigest?: string;
   /** 市场认证策略（Codex policy.authentication） */
   authPolicy?: "on_install" | "on_use";
+  /** 市场安装策略（官方预装不可卸载） */
+  installationPolicy?: "USER_MANAGED" | "DEFAULT_INSTALLED_UNREMOVABLE";
   installedAt: string;
   description?: string;
   icon?: string;
@@ -751,6 +754,14 @@ export type PiPluginEntry = {
   /** 装后配置声明与状态（旧 sidecar 无此字段） */
   configSchema?: PiPluginConfigField[];
   configState?: PiPluginConfigState;
+  /** 引导技能状态（缺省 = 未展示过/待引导） */
+  onboardingState?: "pending" | "completed" | "dismissed";
+  /** 插件就绪模型（配置/依赖/授权策略；待授权服务器由桌面按 Connector 目录补全） */
+  readiness?: {
+    config?: "missing" | "stale";
+    auth: { policy: "on_install" | "on_use" };
+    depsMissing?: boolean;
+  };
   diagnostics: string[];
 } & PiPluginPlatformMeta;
 
@@ -759,6 +770,18 @@ export type PiPluginsResponse = {
   type: "plugins";
   plugins: PiPluginEntry[];
   workspaceCwd: string | null;
+};
+
+export type PiPluginOnboardingResponse = {
+  type: "plugin_onboarding";
+  pluginId: string;
+  onboardingState: "pending" | "completed" | "dismissed";
+};
+
+export type PiPluginAuthPromptedResponse = {
+  type: "plugin_auth_prompted";
+  ok: boolean;
+  prompted?: boolean;
 };
 
 /** get_plugin_deps 应答 */
@@ -833,6 +856,8 @@ export type PiMarketplaceCatalogEntry = {
   path: string;
   /** Codex policy.authentication：安装时授权 / 使用时授权 */
   authPolicy?: "on_install" | "on_use";
+  installationPolicy?: "USER_MANAGED" | "DEFAULT_INSTALLED_UNREMOVABLE";
+  deliveryTargets?: Array<"desktop" | "cloud">;
 };
 
 /**
@@ -875,6 +900,8 @@ export type PiMarketplacePluginPreviewResponse = {
   manifestKind: "kova" | "codex" | "claude" | "cursor" | "agent";
   /** Codex policy.authentication：安装时授权 / 使用时授权 */
   authPolicy?: "on_install" | "on_use";
+  installationPolicy?: "USER_MANAGED" | "DEFAULT_INSTALLED_UNREMOVABLE";
+  deliveryTargets?: Array<"desktop" | "cloud">;
   description?: string;
   components: PiPluginEntry["components"];
   /** 装后配置声明（未安装条目没有 configState） */
@@ -1933,6 +1960,8 @@ export type PiResponse =
   | PiMcpPromptResponse
   | PiMcpAuditLogResponse
   | PiPluginsResponse
+  | PiPluginOnboardingResponse
+  | PiPluginAuthPromptedResponse
   | PiPluginConfigResponse
   | PiPluginDepsResponse
   | PiPluginDepsResultResponse

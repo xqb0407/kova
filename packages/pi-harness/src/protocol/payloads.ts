@@ -5,6 +5,8 @@
 import { logErr } from "../log";
 import { listInstalledPlugins, resolvePluginComponents, resolvePluginIconDataUrl, readPluginPanels, resolvePanelIconDataUrl, getMarketplaceCatalog, listMarketplaces, localMarketplaceEntry, listPluginHookEntriesWithDiagnostics, parsePluginManifest, resolveMarketplacePluginSourceAsync, cacheCatalogEntryMetadata, type InstalledPlugin } from "../plugins/plugins";
 import { getPluginConfigState } from "../plugins/plugin-config";
+import { initPluginOnboarding, pluginOnboardingState } from "../plugins/onboarding";
+import { pluginReadinessOf } from "../plugins/readiness";
 import { hostBindingStaticState } from "../plugins/host-capabilities";
 import { pluginShellAllowed } from "../plugins/permissions";
 import { pluginDepsStatus } from "../plugins/plugin-deps";
@@ -213,6 +215,7 @@ export async function pluginsPayload(
   cwd?: string,
   projectId?: string | null,
 ) {
+  await initPluginOnboarding();
   const plugins = listInstalledPlugins();
   // 装后配置三态与 loadSync 注入共用同一份快照（loadCache 命中，无额外开销）
   const mcpDefs = loadMcpServersSync(cwd, projectId).defs;
@@ -279,6 +282,16 @@ export async function pluginsPayload(
           opens: d.opens,
           permissions: d.permissions,
         }));
+        const depsStatus = pluginDepsStatus(p.manifest.root);
+        const onboardingSkillName = p.manifest.onboardingSkillName;
+        const onboardingState = onboardingSkillName
+          ? await pluginOnboardingState(p.pluginId, onboardingSkillName)
+          : undefined;
+        const readiness = pluginReadinessOf({
+          authPolicy: p.authPolicy,
+          configState,
+          depsMissing: depsStatus.missing,
+        });
         return {
           pluginId: p.pluginId,
           name: p.name,
@@ -290,6 +303,9 @@ export async function pluginsPayload(
           ...(p.revision ? { revision: p.revision } : {}),
           ...(p.contentDigest ? { contentDigest: p.contentDigest } : {}),
           ...(p.authPolicy ? { authPolicy: p.authPolicy } : {}),
+          ...(p.installationPolicy
+            ? { installationPolicy: p.installationPolicy }
+            : {}),
           installedAt: p.installedAt,
           ...(p.manifest.description ? { description: p.manifest.description } : {}),
           // 可显示 src：远程 URL 原样 / 本地文件已读成 data URL（无图标则缺省）
@@ -304,7 +320,8 @@ export async function pluginsPayload(
           ...(p.linked ? { linked: true } : {}),
           ...(p.sourcePath ? { sourcePath: p.sourcePath } : {}),
           enabled: p.enabled,
-          deps: pluginDepsStatus(p.manifest.root),
+          deps: depsStatus,
+          readiness,
           components: { skills, mcpServers, subagents, hooks, panels },
           ...(p.manifest.config?.length ? { configSchema: p.manifest.config } : {}),
           ...(configState ? { configState } : {}),
@@ -312,6 +329,8 @@ export async function pluginsPayload(
           ...(p.manifest.interfaceMeta ? { interfaceMeta: p.manifest.interfaceMeta } : {}),
           ...(p.manifest.apps?.length ? { apps: p.manifest.apps } : {}),
           ...(p.manifest.onboardingSkill ? { onboardingSkill: p.manifest.onboardingSkill } : {}),
+          ...(onboardingSkillName ? { onboardingSkillName } : {}),
+          ...(onboardingState ? { onboardingState } : {}),
           ...(p.manifest.exampleQueries?.length ? { exampleQueries: p.manifest.exampleQueries } : {}),
           ...(p.manifest.showcasesPath ? { showcasesPath: p.manifest.showcasesPath } : {}),
           ...(p.manifest.showcases?.items.length
@@ -428,6 +447,12 @@ export async function marketplacePluginPreviewPayload(mktId: string, name: strin
     version: source.entry.version ?? manifest.version,
     manifestKind: manifest.manifestKind,
     ...(source.entry.authPolicy ? { authPolicy: source.entry.authPolicy } : {}),
+    ...(source.entry.installationPolicy
+      ? { installationPolicy: source.entry.installationPolicy }
+      : {}),
+    ...(source.entry.deliveryTargets
+      ? { deliveryTargets: source.entry.deliveryTargets }
+      : {}),
     ...(manifest.description ? { description: manifest.description } : {}),
     components: {
       // 未安装条目没有组件级开关，统一按启用呈现
@@ -453,6 +478,9 @@ export async function marketplacePluginPreviewPayload(mktId: string, name: strin
     ...(manifest.interfaceMeta ? { interfaceMeta: manifest.interfaceMeta } : {}),
     ...(manifest.apps?.length ? { apps: manifest.apps } : {}),
     ...(manifest.onboardingSkill ? { onboardingSkill: manifest.onboardingSkill } : {}),
+    ...(manifest.onboardingSkillName
+      ? { onboardingSkillName: manifest.onboardingSkillName }
+      : {}),
     ...(manifest.exampleQueries?.length ? { exampleQueries: manifest.exampleQueries } : {}),
     ...(manifest.showcasesPath ? { showcasesPath: manifest.showcasesPath } : {}),
     ...(manifest.showcases?.items.length

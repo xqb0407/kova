@@ -1,6 +1,6 @@
 # 插件生态兼容二期：剩余缺口与实施计划
 
-状态：实施计划稿（2026-12-24），评审后开工。
+状态：**P0/P1 实施完成（2026-12-24）**；M6-1 外部 Codex 导入按产品决定暂不做，P2 项未开工。
 范围：`packages/pi-harness/src/plugins/**`、`mcp`、`protocol` 与 `apps/desktop` 市场/详情 UI 的**剩余闭环**。
 主体边界不变：`.kova-plugin/plugin.json`（Plugin Spec v2）是唯一原生模型；Codex / Agent Plugins / Claude / Cursor 只是兼容输入，由适配器归一，不允许外部清单获得额外权限。
 上位文档：[codex-plugin-capabilities.md](codex-plugin-capabilities.md)（技术方案，其中 §2.2 是 2026-12-22 **落地前**的审计基线，不代表当前代码）。
@@ -286,3 +286,13 @@ bun run test:desktop
 3. **Codex 导入默认启用**：推荐导入即安装但默认不自动启用 OpenAI 私有内置插件；普通第三方插件沿用默认启用还是默认停用？建议预览里提供“导入后启用”复选框（默认勾选普通插件、不勾内置）。
 4. **npm source**：建议明确不支持（保留可见不可安装条目）；若业务需要再单独立项。
 5. **`@` 插件提及**：先评审消息协议/交互，不在本期硬改 schema。
+
+## 实施状态（2026-12-24）
+
+- **M5-1 已完成**：`onboardingSkillName` 派生（`manifest.ts`）、`plugins/onboarding.ts` kv 状态、`mark_plugin_onboarding` 协议、已装/预览 payload 字段、桌面安装后引导弹窗/预览入口与技能芯片插入（`lib/composer/skill-directive.ts`）。
+- **M5-2 已完成**：`plugins/readiness.ts` 就绪模型 + payload `readiness`、`plugins/auth-prompt.ts` 去重状态、`plugin_auth_prompted` / `mark_plugin_auth_prompted` 协议；桌面安装后 ON_INSTALL 配置→授权顺序提示（配置弹窗结束后弹授权，待授权服务器按 Connector 目录 OAuth 列表计算）。
+- **M5-3 已完成**：`lib/plugins/app-bindings.ts` 纯函数（id > provider > name > none）+ 测试；预览弹窗 apps 段显示 Connector 图标/状态与连接入口，未知连接器诊断样式。
+- **M6-2 已完成**：便携 hooks / 插件 mcp.json 的 `$schema` 版本一致性闸门（忽略组件 + 诊断，缺 `$schema` 兼容旧格式）。
+- **M6-3 已完成**：市场目录解析 `installationPolicy`（非官方 `DEFAULT_INSTALLED_UNREMOVABLE` 降级 + 诊断）与 `deliveryTargets`（`desktop/cloud` 白名单）；预览显示徽标；npm source 仍明确跳过。
+- **M6-1 未做**：按 2026-12-24 产品决定，外部 Agent（Codex 等）配置导入暂不做。
+- **测试**：新增 `test/plugins/phase2.test.ts`、`apps/desktop/lib/plugins/phase2.test.ts`；插件/工具/搜索测试回归通过。

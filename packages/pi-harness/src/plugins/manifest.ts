@@ -10,7 +10,7 @@ import {
   readFileSync,
   statSync,
 } from "node:fs";
-import { basename, isAbsolute, join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { homedir } from "node:os";
 import type { HookConfig, HookEventName } from "../agent/hooks";
 import { pluginDepsStatus } from "./plugin-deps";
@@ -184,6 +184,10 @@ export type PluginManifest = {
   apps?: PluginAppBinding[];
   /** 安装后引导技能（SKILL.md 相对路径） */
   onboardingSkill?: string;
+  /** 引导技能在清单技能组件里的规范化名字（解析派生，不写回清单） */
+  onboardingSkillName?: string;
+  /** Agent Plugins 便携清单版本（如 1.0.0/1.1.0；组件 $schema 校验用） */
+  agentSchemaVersion?: string;
   /** 示例问题（≤3；Showcase 缺省时的详情页回退） */
   exampleQueries?: string[];
   /** Showcases 配置路径（相对插件根，原生/兼容可选） */
@@ -219,6 +223,8 @@ export type InstalledPlugin = {
   contentDigest?: string;
   /** 市场条目的认证策略（Codex policy.authentication；旧条目缺省） */
   authPolicy?: "on_install" | "on_use";
+  /** 市场安装策略（官方预装 DEFAULT 不可卸载；旧条目缺省） */
+  installationPolicy?: "USER_MANAGED" | "DEFAULT_INSTALLED_UNREMOVABLE";
   /** 来源市场已不在登记表中（插件保留可用，仅无更新通道） */
   sourceMissing: boolean;
   /** 链接安装（dev 模式，目录市场专属）：cache 条目是指向源目录的符号链接，
@@ -283,6 +289,10 @@ export type CatalogPluginEntry = {
   source?: CatalogGitSource;
   /** Codex policy.authentication：安装时授权 / 使用时授权 */
   authPolicy?: "on_install" | "on_use";
+  /** 安装策略（Codex policy.installation）：默认资产管理 / 官方预装不可卸载 */
+  installationPolicy?: "USER_MANAGED" | "DEFAULT_INSTALLED_UNREMOVABLE";
+  /** 分发目标（policy.deliveryTargets）：缺省视为仅 desktop */
+  deliveryTargets?: Array<"desktop" | "cloud">;
 };
 
 export type MarketplaceCatalog = {
@@ -688,23 +698,27 @@ export function readPluginShowcasesFile(
   return { schemaVersion: 1, items };
 }
 
-/** 轻量收集插件技能 frontmatter name（用于校验 hostBinding.requiredSkills 是否已声明） */
+/** 读技能文件 frontmatter name；缺失/坏文件回退给定名（onboardingSkill / hostBindings 共用） */
+function readSkillNameFromFile(file: string, fallback: string): string {
+  try {
+    const raw = readFileSync(file, "utf8").replace(/^\uFEFF/, "");
+    const match = /^---\s*\n([\s\S]*?)\n---/.exec(raw);
+    const nameMatch = match
+      ? /^name:\s*["']?([^"'\n]+?)["']?\s*$/mu.exec(match[1] ?? "")
+      : null;
+    return (nameMatch?.[1]?.trim() || fallback).trim();
+  } catch {
+    return fallback.trim();
+  }
+}
+
 function declaredPluginSkillNames(
   root: string,
   skillDirs: readonly string[] | undefined,
 ): Set<string> {
   const names = new Set<string>();
   const readName = (file: string, fallback: string): void => {
-    try {
-      const raw = readFileSync(file, "utf8").replace(/^\uFEFF/, "");
-      const match = /^---\s*\n([\s\S]*?)\n---/.exec(raw);
-      const nameMatch = match
-        ? /^name:\s*["']?([^"'\n]+?)["']?\s*$/mu.exec(match[1] ?? "")
-        : null;
-      names.add((nameMatch?.[1]?.trim() || fallback).trim());
-    } catch {
-      names.add(fallback);
-    }
+    names.add(readSkillNameFromFile(file, fallback));
   };
   for (const rel of skillDirs ?? []) {
     const dir = resolve(root, rel);
@@ -1066,6 +1080,7 @@ export function parsePluginManifest(
   const doc = selection.doc;
   const isKova = probeKind === "kova";
   const openaiDoc = isKova ? undefined : selection.openai?.doc;
+  const agentSchemaVersion = probeKind === "agent" ? selection.schemaVersion : undefined;
 
   if (probeKind === "agent") {
     if (!selection.schemaVersion) {
@@ -1465,6 +1480,28 @@ export function parsePluginManifest(
   if (onboardingSkill && !onboardingSkill.endsWith(".md")) {
     diagnostics.push(`onboardingSkill: 应为 SKILL.md 路径（"${onboardingSkill}"）`);
   }
+  let onboardingSkillName: string | undefined;
+  if (onboardingSkill) {
+    const abs = resolve(root, onboardingSkill);
+    if (!existsSync(abs) || !fileExists(root, onboardingSkill)) {
+      onboardingSkill = undefined;
+    } else {
+      const declared = declaredPluginSkillNames(root, components.skills);
+      const fallback =
+        basename(abs) === "SKILL.md"
+          ? basename(dirname(abs))
+          : basename(abs, ".md");
+      const skillName = readSkillNameFromFile(abs, fallback);
+      if (declared.has(skillName)) {
+        onboardingSkillName = skillName;
+      } else {
+        diagnostics.push(
+          `onboardingSkill: 技能 "${skillName}" 未在组件 skills 中声明，已忽略引导技能`,
+        );
+        onboardingSkill = undefined;
+      }
+    }
+  }
   if (miniappPath && !fileExists(root, miniappPath)) {
     diagnostics.push(`miniapp: 声明的路径 "${miniappPath}" 不存在或类型不符`);
   }
@@ -1581,6 +1618,7 @@ export function parsePluginManifest(
 
   return {
     ...(schemaVersion ? { schemaVersion } : {}),
+    ...(agentSchemaVersion ? { agentSchemaVersion } : {}),
     name: pluginName,
     ...(displayName ? { displayName } : {}),
     version,
@@ -1598,6 +1636,7 @@ export function parsePluginManifest(
     ...(interfaceMeta ? { interfaceMeta } : {}),
     ...(apps?.length ? { apps } : {}),
     ...(onboardingSkill ? { onboardingSkill } : {}),
+    ...(onboardingSkillName ? { onboardingSkillName } : {}),
     ...(examples?.length ? { exampleQueries: examples } : {}),
     ...(showcasesPath ? { showcasesPath } : {}),
     ...(showcases?.items.length ? { showcases } : {}),
@@ -1775,6 +1814,7 @@ function readHooksClaude(
   const out: PluginHookEntry[] = [];
   let n = 0;
   for (const [event, groups] of Object.entries(doc)) {
+    if (event === "$schema") continue;
     if (!KNOWN_HOOK_EVENTS.has(event)) {
       diagnostics.push(`hooks: 未知事件 "${event}"，已忽略`);
       continue;
@@ -1882,7 +1922,21 @@ export function readPluginHooksValue(
   pluginId: string,
   pluginName: string,
   diagnostics: string[],
+  expectedSchemaVersion?: string,
 ): PluginHookEntry[] {
+  if (
+    expectedSchemaVersion &&
+    isRecord(doc) &&
+    "$schema" in doc
+  ) {
+    const expected = `https://agent-plugins.org/schemas/${expectedSchemaVersion}/hooks.schema.json`;
+    if (doc.$schema !== expected) {
+      diagnostics.push(
+        `hooks: $schema 与 plugin.json 版本不一致（期望 ${expected}，实际 ${doc.$schema}），已忽略该组件`,
+      );
+      return [];
+    }
+  }
   if (Array.isArray(doc)) return readHooksOurs(doc, pluginId, diagnostics);
   if (isRecord(doc)) {
     // Claude/Codex 的 hooks 文件外层还有一层 `{"hooks": {事件名: [...]}}` 包装，
@@ -1902,6 +1956,7 @@ export function readPluginHooksFile(
   pluginId: string,
   pluginName: string,
   diagnostics: string[],
+  expectedSchemaVersion?: string,
 ): PluginHookEntry[] {
   if (!existsSync(absPath)) return [];
   let doc: unknown;
@@ -1911,7 +1966,13 @@ export function readPluginHooksFile(
     diagnostics.push(`hooks: 解析失败（${err instanceof Error ? err.message : String(err)}）`);
     return [];
   }
-  return readPluginHooksValue(doc, pluginId, pluginName, diagnostics);
+  return readPluginHooksValue(
+    doc,
+    pluginId,
+    pluginName,
+    diagnostics,
+    expectedSchemaVersion,
+  );
 }
 
 // ---------------------------------------------------------------------------

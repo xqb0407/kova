@@ -41,6 +41,7 @@ import {
   type PluginManifest,
 } from "./manifest";
 import {
+  BUILTIN_MKT_ID,
   BUILTIN_MKT_NAME,
   CODEX_PERSONAL_MKT_ID,
   ensureBuiltinMarketplaceRecord,
@@ -201,7 +202,12 @@ function resolveMarketplaceGitUrl(
 }
 
 /** 目录条目的展示元数据（local/git 两种 source 共用；Codex interface 优先回退） */
-function catalogMetadata(raw: Record<string, unknown>): Partial<CatalogPluginEntry> {
+function catalogMetadata(
+  raw: Record<string, unknown>,
+  diagnostics?: string[],
+  entryName?: string,
+  officialMarket?: boolean,
+): Partial<CatalogPluginEntry> {
   const iface = isRecord(raw.interface) ? raw.interface : undefined;
   const displayName = asString(raw.displayName) ?? asString(iface?.displayName);
   const description =
@@ -221,6 +227,50 @@ function catalogMetadata(raw: Record<string, unknown>): Partial<CatalogPluginEnt
       : policy?.authentication === "ON_INSTALL"
         ? ("on_install" as const)
         : undefined;
+  let installationPolicy: CatalogPluginEntry["installationPolicy"];
+  const rawInstall =
+    asString(policy?.installation) ?? asString(raw.installationPolicy);
+  if (rawInstall) {
+    const upper = rawInstall.toUpperCase();
+    if (upper === "USER_MANAGED" || upper === "DEFAULT_INSTALLED_UNREMOVABLE") {
+      installationPolicy = upper;
+    } else if (diagnostics) {
+      diagnostics.push(
+        `plugins[${entryName ?? ""}]: installationPolicy 非法（"${rawInstall}"），已忽略`,
+      );
+    }
+  }
+  if (
+    installationPolicy === "DEFAULT_INSTALLED_UNREMOVABLE" &&
+    !officialMarket
+  ) {
+    installationPolicy = "USER_MANAGED";
+    if (diagnostics) {
+      diagnostics.push(
+        `plugins[${entryName ?? ""}]: DEFAULT_INSTALLED_UNREMOVABLE 仅官方市场生效，已按 USER_MANAGED 处理`,
+      );
+    }
+  }
+  let deliveryTargets: CatalogPluginEntry["deliveryTargets"];
+  const rawTargets = policy?.deliveryTargets ?? raw.deliveryTargets;
+  if (rawTargets !== undefined) {
+    if (Array.isArray(rawTargets)) {
+      const valid: Array<"desktop" | "cloud"> = [];
+      for (const item of rawTargets) {
+        const v = typeof item === "string" ? item.toLowerCase() : "";
+        if (v === "desktop" || v === "cloud") {
+          if (!valid.includes(v)) valid.push(v);
+        } else if (diagnostics) {
+          diagnostics.push(
+            `plugins[${entryName ?? ""}]: deliveryTargets 含未知目标 "${String(item)}"，已忽略`,
+          );
+        }
+      }
+      if (valid.length > 0) deliveryTargets = valid;
+    } else if (diagnostics) {
+      diagnostics.push(`plugins[${entryName ?? ""}]: deliveryTargets 必须是数组，已忽略`);
+    }
+  }
   return {
     ...(displayName ? { displayName } : {}),
     ...(asString(raw.version) ? { version: asString(raw.version) } : {}),
@@ -228,6 +278,8 @@ function catalogMetadata(raw: Record<string, unknown>): Partial<CatalogPluginEnt
     ...(icon ? { icon } : {}),
     ...(category ? { category } : {}),
     ...(authPolicy ? { authPolicy } : {}),
+    ...(installationPolicy ? { installationPolicy } : {}),
+    ...(deliveryTargets ? { deliveryTargets } : {}),
     ...(Array.isArray(raw.keywords)
       ? {
           keywords: (raw.keywords as unknown[])
@@ -240,6 +292,7 @@ function catalogMetadata(raw: Record<string, unknown>): Partial<CatalogPluginEnt
 
 function parseMarketplaceCatalog(
   root: string,
+  options: { official?: boolean } = {},
 ): { ok: true; catalog: MarketplaceCatalog; sourceBase: string } | { ok: false; error: string } {
   // 清单位置探测：自有格式在市场根；Claude/Cursor 系放各自的目录；
   // Codex 系放 .agents/plugins/（marketplace.json 或 api_marketplace.json）
@@ -366,7 +419,7 @@ function parseMarketplaceCatalog(
       else delete gitSource.path;
       seen.add(entryName);
       plugins.push({
-        ...catalogMetadata(raw),
+        ...catalogMetadata(raw, diagnostics, entryName, options.official),
         name: entryName,
         path: sub,
         source: gitSource,
@@ -393,7 +446,7 @@ function parseMarketplaceCatalog(
     }
     seen.add(entryName);
     plugins.push({
-      ...catalogMetadata(raw),
+      ...catalogMetadata(raw, diagnostics, entryName, options.official),
       name: entryName,
       path: contained,
     });
@@ -680,7 +733,9 @@ export async function addMarketplace(input: AddMarketplaceInput): Promise<AddMar
     revision = await gitShortRevision(root);
   }
 
-  const parsed = parseMarketplaceCatalog(root);
+  const parsed = parseMarketplaceCatalog(root, {
+    official: existing?.builtin === true || id === BUILTIN_MKT_ID,
+  });
   if (!parsed.ok) throw new Error(parsed.error);
 
   const record: MarketplaceRecord = {
@@ -756,7 +811,9 @@ async function refreshMarketplaceNow(mktId: string): Promise<RefreshResult> {
     await cloneOrResetRepo(record.repo ?? "", root, record.branch);
     revision = await gitShortRevision(root);
   }
-  const parsed = parseMarketplaceCatalog(root);
+  const parsed = parseMarketplaceCatalog(root, {
+    official: record.builtin === true || mktId === BUILTIN_MKT_ID,
+  });
   if (!parsed.ok) throw new Error(parsed.error);
   const lastRefresh = new Date().toISOString();
   // 布局可能变化：新 sourceBase 与登记根相同时必须清掉旧值，否则 source 仍按
@@ -1113,6 +1170,9 @@ async function installPluginUnlocked(mktId: string, name: string, opts: InstallO
     ...(revision ? { revision } : {}),
     ...(packageValidation ? { contentDigest: packageValidation.contentDigest } : {}),
     ...(entry.authPolicy ? { authPolicy: entry.authPolicy } : {}),
+    ...(entry.installationPolicy
+      ? { installationPolicy: entry.installationPolicy }
+      : {}),
     ...(link ? { linked: true, sourcePath: resolve(sourceRoot) } : {}),
     installedAt,
   };

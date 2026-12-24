@@ -182,6 +182,8 @@ export const InstalledPlugins: FC = () => {
   const batchEnable = targetsEnabledCount < targets.length;
 
   const toggleSelect = (pluginId: string) => {
+    const target = snap.plugins.find((p) => p.pluginId === pluginId);
+    if (target?.installationPolicy === "DEFAULT_INSTALLED_UNREMOVABLE") return;
     setSelected((prev) => {
       const next = new Set(prev);
       if (next.has(pluginId)) next.delete(pluginId);
@@ -205,7 +207,10 @@ export const InstalledPlugins: FC = () => {
     void setPluginsEnabledBatch(ids, batchEnable, workspace).then(clearSelection);
   };
   const runBatchUninstall = () => {
-    if (targets.length > 0) setConfirmUninstall(targets);
+    const removable = targets.filter(
+      (p) => p.installationPolicy !== "DEFAULT_INSTALLED_UNREMOVABLE",
+    );
+    if (removable.length > 0) setConfirmUninstall(removable);
   };
 
   /** 检查更新：逐个刷新登记市场（单市场失败不影响其余），版本差随快照回流 */
@@ -502,14 +507,20 @@ export const InstalledPlugins: FC = () => {
                       </span>
                     </Button>
                   ) : null;
+                  const unremovable =
+                    p.installationPolicy === "DEFAULT_INSTALLED_UNREMOVABLE";
                   const uninstallBtn = (
                     <Button
                       variant="ghost"
                       size="icon-sm"
                       className="text-destructive hover:text-destructive"
-                      disabled={busy}
+                      disabled={busy || unremovable}
                       onClick={() => setConfirmUninstall([p])}
-                      title={t("marketplace.common.uninstall")}
+                      title={
+                        unremovable
+                          ? t("marketplace.common.unremovable")
+                          : t("marketplace.common.uninstall")
+                      }
                     >
                       <Trash2Icon className="size-3.5" />
                       <span className="sr-only">

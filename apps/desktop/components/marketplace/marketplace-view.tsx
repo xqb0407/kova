@@ -23,6 +23,7 @@
  * 标题/说明 + 分段器，子页只渲染工具行与列表，不重复大标题。
  */
 import { useCallback, useEffect, useMemo, useState, type FC } from "react";
+import { useAui } from "@assistant-ui/react";
 import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
 import {
@@ -67,11 +68,14 @@ import { useProjectWorkspaceDir } from "@/lib/pi/pi-projects";
 import { useCustomCommands } from "@/lib/pi/pi-commands";
 import { useSkills } from "@/lib/skills/skills";
 import { useSubagents } from "@/lib/subagent/subagents";
-import { useMcpServers } from "@/lib/mcp/mcp";
+import { authorizeMcpServer, useMcpServers } from "@/lib/mcp/mcp";
 import {
   getMarketplacePluginPreview,
   installPlugin,
   isPluginOpPending,
+  markPluginAuthPrompted,
+  markPluginOnboarding,
+  pluginAuthPromptShown,
   refreshMarketplace,
   removeMarketplace,
   setPluginOpHandler,
@@ -82,6 +86,14 @@ import {
   type MarketplaceEntry,
   type PluginEntry,
 } from "@/lib/plugins/plugins";
+import {
+  pendingPluginAuthServers,
+  pluginAuthPolicyOf,
+  pluginConfigNeedsAttention,
+} from "@/lib/plugins/readiness";
+import { insertOrAppendDirective } from "@/components/agent-thread/cm-composer-input";
+import { buildSkillDirective } from "@/lib/composer/skill-directive";
+import { toast } from "@/components/ui/toast";
 import { PluginIcon } from "@/components/marketplace/plugin-icon";
 import {
   PluginConfigDialog,
@@ -481,6 +493,7 @@ export const MarketplaceView: FC<{
   onManageTabConsumed?: () => void;
 }> = ({ manageTab: requestedTab, onManageTabConsumed }) => {
   const t = useT();
+  const aui = useAui();
   // 工作区级技能/插件/MCP 配置写入项目主目录，附加目录不单独成为作用域
   const workspace = useProjectWorkspaceDir();
   // 管理页分段器的计数；清单数据由迁移进来的管理组件自取
@@ -497,6 +510,25 @@ export const MarketplaceView: FC<{
   const [catalogFilter, setCatalogFilter] = useState<CatalogFilter>("all");
   // 装后配置弹窗（装完必需字段未满足自动弹；卡片/详情手动唤起共用）
   const [configTarget, setConfigTarget] = useState<PluginConfigTarget | null>(null);
+  const [onboardingPrompt, setOnboardingPrompt] = useState<{
+    pluginId: string;
+    name: string;
+    displayName?: string;
+    skillName: string;
+  } | null>(null);
+  const [pendingAuthPrompt, setPendingAuthPrompt] = useState<{
+    pluginId: string;
+    name: string;
+    displayName?: string;
+    version: string;
+    servers: string[];
+  } | null>(null);
+  const [authPrompt, setAuthPrompt] = useState<{
+    pluginId: string;
+    name: string;
+    displayName?: string;
+    servers: string[];
+  } | null>(null);
   /** 市场目录内的搜索（只作用于当前选中市场） */
   const [catalogQuery, setCatalogQuery] = useState("");
   const [manageOpen, setManageOpen] = useState(false);
@@ -586,10 +618,71 @@ export const MarketplaceView: FC<{
             ...(fresh.displayName ? { displayName: fresh.displayName } : {}),
           });
         }
+        if (
+          fresh?.enabled &&
+          fresh.onboardingSkillName &&
+          (fresh.onboardingState ?? "pending") === "pending"
+        ) {
+          setOnboardingPrompt({
+            pluginId: fresh.pluginId,
+            name: fresh.name,
+            ...(fresh.displayName ? { displayName: fresh.displayName } : {}),
+            skillName: fresh.onboardingSkillName,
+          });
+        }
+        if (fresh) {
+          const authServers = pendingPluginAuthServers(fresh);
+          if (
+            fresh.enabled &&
+            pluginAuthPolicyOf(fresh) === "on_install" &&
+            authServers.length > 0
+          ) {
+            void pluginAuthPromptShown(
+              fresh.pluginId,
+              fresh.version,
+              authServers,
+            )
+              .then((shown) => {
+                if (shown) return;
+                const prompt = {
+                  pluginId: fresh.pluginId,
+                  name: fresh.name,
+                  ...(fresh.displayName
+                    ? { displayName: fresh.displayName }
+                    : {}),
+                  version: fresh.version,
+                  servers: authServers,
+                };
+                if (pluginConfigNeedsAttention(fresh)) {
+                  setPendingAuthPrompt(prompt);
+                } else {
+                  setAuthPrompt(prompt);
+                  void markPluginAuthPrompted(
+                    fresh.pluginId,
+                    fresh.version,
+                    authServers,
+                  );
+                }
+              })
+              .catch(() => {});
+          }
+        }
       }
     });
     return () => setPluginOpHandler(null);
-  }, [t]);
+  }, [t, workspace]);
+
+  // 配置弹窗关闭后若有待授权服务器：继续进入授权提示（同一版本只自动弹一次）
+  useEffect(() => {
+    if (configTarget || !pendingAuthPrompt) return;
+    setAuthPrompt(pendingAuthPrompt);
+    void markPluginAuthPrompted(
+      pendingAuthPrompt.pluginId,
+      pendingAuthPrompt.version,
+      pendingAuthPrompt.servers,
+    );
+    setPendingAuthPrompt(null);
+  }, [configTarget, pendingAuthPrompt]);
 
   /** 已装插件按「市场:名称」建索引：目录逐行取安装态，别每行线性扫一遍 */
   const installedByKey = useMemo(() => {
@@ -730,6 +823,9 @@ export const MarketplaceView: FC<{
         apps?: PluginEntry["apps"];
         hostBindings?: PluginEntry["hostBindings"];
         onboardingSkill?: PluginEntry["onboardingSkill"];
+        onboardingSkillName?: PluginEntry["onboardingSkillName"];
+        installationPolicy?: "USER_MANAGED" | "DEFAULT_INSTALLED_UNREMOVABLE";
+        deliveryTargets?: Array<"desktop" | "cloud">;
         exampleQueries?: PluginEntry["exampleQueries"];
         showcases?: PluginEntry["showcases"];
         permissions?: PluginEntry["permissions"];
@@ -769,6 +865,15 @@ export const MarketplaceView: FC<{
           ...(res.apps ? { apps: res.apps } : {}),
           ...(res.hostBindings ? { hostBindings: res.hostBindings } : {}),
           ...(res.onboardingSkill ? { onboardingSkill: res.onboardingSkill } : {}),
+          ...(res.onboardingSkillName
+            ? { onboardingSkillName: res.onboardingSkillName }
+            : {}),
+          ...(res.installationPolicy
+            ? { installationPolicy: res.installationPolicy }
+            : {}),
+          ...(res.deliveryTargets
+            ? { deliveryTargets: res.deliveryTargets }
+            : {}),
           ...(res.exampleQueries ? { exampleQueries: res.exampleQueries } : {}),
           ...(res.showcases ? { showcases: res.showcases } : {}),
           ...(res.permissions ? { permissions: res.permissions } : {}),
@@ -809,6 +914,12 @@ export const MarketplaceView: FC<{
           ...(previewEntry.authPolicy
             ? { authPolicy: previewEntry.authPolicy }
             : {}),
+          ...(previewEntry.installationPolicy
+            ? { installationPolicy: previewEntry.installationPolicy }
+            : {}),
+          ...(previewEntry.deliveryTargets
+            ? { deliveryTargets: previewEntry.deliveryTargets }
+            : {}),
           marketplaceName: previewMarket.name,
           installed: previewInstalled,
           ...(previewInstalled
@@ -827,6 +938,15 @@ export const MarketplaceView: FC<{
                     : {}),
                   ...(previewSource.onboardingSkill
                     ? { onboardingSkill: previewSource.onboardingSkill }
+                    : {}),
+                  ...(previewSource.onboardingSkillName
+                    ? { onboardingSkillName: previewSource.onboardingSkillName }
+                    : {}),
+                  ...(previewSource.installationPolicy
+                    ? { installationPolicy: previewSource.installationPolicy }
+                    : {}),
+                  ...(previewSource.deliveryTargets
+                    ? { deliveryTargets: previewSource.deliveryTargets }
                     : {}),
                   ...(previewSource.exampleQueries
                     ? { exampleQueries: previewSource.exampleQueries }
@@ -930,13 +1050,59 @@ export const MarketplaceView: FC<{
                 {
                   label: t("marketplace.common.uninstall"),
                   destructive: true,
-                  disabled: pending.length > 0,
+                  disabled:
+                    pending.length > 0 ||
+                    previewInstalledEntry.installationPolicy ===
+                      "DEFAULT_INSTALLED_UNREMOVABLE",
                   onSelect: () => setConfirmUninstall([previewInstalledEntry]),
                 },
               ]
             : []),
         ]
       : [];
+
+  const startOnboardingPrompt = async () => {
+    const prompt = onboardingPrompt;
+    if (!prompt) return;
+    setOnboardingPrompt(null);
+    try {
+      await markPluginOnboarding(
+        prompt.pluginId,
+        "completed",
+        prompt.skillName,
+        workspace,
+      );
+    } catch {
+      /* 状态写失败不阻断本次引导 */
+    }
+    await Promise.resolve(aui.threads.switchToNewThread());
+    insertOrAppendDirective(
+      aui as unknown as Parameters<typeof insertOrAppendDirective>[0],
+      buildSkillDirective(prompt.skillName),
+    );
+  };
+
+  const connectPendingAuth = async () => {
+    const prompt = authPrompt;
+    if (!prompt) return;
+    setAuthPrompt(null);
+    for (const name of prompt.servers) {
+      try {
+        const started = await authorizeMcpServer(name, workspace);
+        if (started.authUrl && !started.browserOpened) {
+          void import("@/lib/external-link").then((m) =>
+            m.openExternal(started.authUrl!),
+          );
+        }
+      } catch (err) {
+        toast.error({
+          title: t("marketplace.preview.connectFailed", {
+            error: err instanceof Error ? err.message : String(err),
+          }),
+        });
+      }
+    }
+  };
 
   if (manageOpen) {
     return (
@@ -1426,6 +1592,86 @@ export const MarketplaceView: FC<{
         target={configTarget}
         onClose={() => setConfigTarget(null)}
       />
+
+      <AlertDialog
+        open={onboardingPrompt !== null}
+        onOpenChange={(open) => {
+          if (!open) setOnboardingPrompt(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t("marketplace.onboardingPrompt.title", {
+                name:
+                  onboardingPrompt?.displayName ??
+                  onboardingPrompt?.name ??
+                  "",
+              })}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {t("marketplace.onboardingPrompt.desc", {
+                skill: onboardingPrompt?.skillName ?? "",
+              })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                const prompt = onboardingPrompt;
+                setOnboardingPrompt(null);
+                if (prompt) {
+                  void markPluginOnboarding(
+                    prompt.pluginId,
+                    "dismissed",
+                    prompt.skillName,
+                    workspace,
+                  );
+                }
+              }}
+            >
+              {t("marketplace.onboardingPrompt.never")}
+            </Button>
+            <AlertDialogCancel>
+              {t("marketplace.onboardingPrompt.later")}
+            </AlertDialogCancel>
+            <AlertDialogAction onClick={() => void startOnboardingPrompt()}>
+              {t("marketplace.onboardingPrompt.start")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog
+        open={authPrompt !== null}
+        onOpenChange={(open) => {
+          if (!open) setAuthPrompt(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t("marketplace.authPrompt.title", {
+                name: authPrompt?.displayName ?? authPrompt?.name ?? "",
+              })}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {t("marketplace.authPrompt.desc", {
+                servers: authPrompt?.servers.join(" / ") ?? "",
+              })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>
+              {t("marketplace.authPrompt.later")}
+            </AlertDialogCancel>
+            <AlertDialogAction onClick={() => void connectPendingAuth()}>
+              {t("marketplace.authPrompt.connect")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {/* 移除市场确认：只撤登记不卸插件；移除后市场目录消失，
           从它装过的插件保留并标记「市场已移除」 */}

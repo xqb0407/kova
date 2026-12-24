@@ -13,7 +13,9 @@ import {
   type PiPluginDepsResultResponse,
   type PiPluginDepsStatus,
   type PiPluginEntry,
+  type PiPluginOnboardingResponse,
   type PiPluginOpAccepted,
+  type PiPluginAuthPromptedResponse,
   type PiPluginsResponse,
 } from "@/lib/pi/pi-bridge";
 import { getProjectId, getWorkspace } from "@/lib/workspace/workspace-store";
@@ -258,6 +260,51 @@ export async function uninstallPlugin(
   emitPlugins();
   refreshMcpAfterPluginChange(cwd);
   refreshComponentMirrorsAfterPluginChange();
+}
+
+/** 标记安装后引导状态（completed/dismissed/reset），成功后刷新插件镜像 */
+export async function markPluginOnboarding(
+  pluginId: string,
+  action: "completed" | "dismissed" | "reset",
+  skillName?: string,
+  cwd?: string | null,
+): Promise<void> {
+  await piRequest<PiPluginOnboardingResponse>({
+    type: "mark_plugin_onboarding",
+    pluginId,
+    action,
+    ...(skillName ? { skillName } : {}),
+    ...(cwd ? { cwd } : {}),
+  });
+  await refreshPlugins(cwd, getProjectId());
+}
+
+/** 该插件版本+待授权服务器集合是否已自动提示过 */
+export async function pluginAuthPromptShown(
+  pluginId: string,
+  version: string,
+  servers: string[],
+): Promise<boolean> {
+  const res = await piRequest<PiPluginAuthPromptedResponse>({
+    type: "plugin_auth_prompted",
+    pluginId,
+    version,
+    servers,
+  });
+  return res.prompted === true;
+}
+
+export async function markPluginAuthPrompted(
+  pluginId: string,
+  version: string,
+  servers: string[],
+): Promise<void> {
+  await piRequest<PiPluginAuthPromptedResponse>({
+    type: "mark_plugin_auth_prompted",
+    pluginId,
+    version,
+    servers,
+  });
 }
 
 /** 读插件依赖状态（详情页判断是否显示安装入口） */

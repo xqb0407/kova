@@ -775,6 +775,8 @@ export type PluginLayerCtx = {
   manifestKind?: PluginManifestKind;
   /** 原生 v2 清单版本与权限声明（HTTP host 白名单等权限执行使用） */
   schemaVersion?: 1 | 2;
+  /** Agent Plugins 便携清单版本（组件 $schema 一致性校验用） */
+  agentSchemaVersion?: string;
   permissions?: import("../plugins/manifest").PluginPermissions;
   /** 会话工作区（loadSync 收到的 cwd）—— `${WORKSPACE}` 的展开值 */
   workspace?: string;
@@ -885,6 +887,15 @@ function parseLayer(
     return { defs: [], diagnostics };
   }
   const rootDoc = doc as Record<string, unknown>;
+  if (layer === "plugin" && plugin?.agentSchemaVersion && "$schema" in rootDoc) {
+    const expected = `https://agent-plugins.org/schemas/${plugin.agentSchemaVersion}/mcp.schema.json`;
+    if (rootDoc.$schema !== expected) {
+      diagnostics.push(
+        `${path}: $schema 与 plugin.json 版本不一致（期望 ${expected}，实际 ${rootDoc.$schema}），已忽略该组件`,
+      );
+      return { defs: [], diagnostics };
+    }
+  }
   let servers = rootDoc.mcpServers;
   // Codex 插件 MCP 文件还接受「裸 server map」形状（{"srv": {...}}）。
   // 仅 Codex/Agent 插件层启用；工作区/系统/Claude/Kova 层仍要求 mcpServers 包装，
@@ -1241,6 +1252,7 @@ function loadSync(cwd: string | undefined, extraDirs: readonly string[] = []): M
       root: p.manifest.root,
       manifestKind: p.manifest.manifestKind,
       schemaVersion: p.manifest.schemaVersion,
+      agentSchemaVersion: p.manifest.agentSchemaVersion,
       permissions: p.manifest.permissions,
       files: resolvePluginComponents(p.manifest, "mcpServers").filter((file) => existsSync(file)),
       inline: p.manifest.components.mcpServersInline,
@@ -1255,7 +1267,7 @@ function loadSync(cwd: string | undefined, extraDirs: readonly string[] = []): M
     pluginSources
       .map(
         (p) =>
-          `${p.pluginId}=${p.files.map((file) => fileSignature(file)).join(",")}|${p.inline ? JSON.stringify(p.inline) : ""}`,
+          `${p.pluginId}=${p.files.map((file) => fileSignature(file)).join(",")}|${p.inline ? JSON.stringify(p.inline) : ""}|${p.agentSchemaVersion ?? ""}`,
       )
       .join("|"),
     `v${currentPluginsStateVersion()}`,
@@ -1295,6 +1307,7 @@ function loadSync(cwd: string | undefined, extraDirs: readonly string[] = []): M
       root: p.root,
       manifestKind: p.manifestKind,
       ...(p.schemaVersion ? { schemaVersion: p.schemaVersion } : {}),
+      ...(p.agentSchemaVersion ? { agentSchemaVersion: p.agentSchemaVersion } : {}),
       ...(p.permissions ? { permissions: p.permissions } : {}),
       workspace: cwd,
     };

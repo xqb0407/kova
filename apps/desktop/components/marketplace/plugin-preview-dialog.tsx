@@ -13,11 +13,13 @@ import dynamic from "next/dynamic";
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type FC,
   type ReactNode,
 } from "react";
+import { useAui } from "@assistant-ui/react";
 import {
   BotIcon,
   ChevronRightIcon,
@@ -50,9 +52,16 @@ import { cn } from "@/lib/utils";
 import {
   getPluginComponentDoc,
   installPluginDeps,
+  markPluginOnboarding,
   type PluginEntry,
   type PiPluginComponentKind,
 } from "@/lib/plugins/plugins";
+import { resolvePluginAppBindings } from "@/lib/plugins/app-bindings";
+import {
+  insertIntoComposer,
+  insertOrAppendDirective,
+} from "@/components/agent-thread/cm-composer-input";
+import { buildSkillDirective } from "@/lib/composer/skill-directive";
 import { PluginIcon } from "@/components/marketplace/plugin-icon";
 import { connectorForUrl } from "@/lib/connectors/catalog";
 import {
@@ -63,7 +72,6 @@ import {
 import { useProjectWorkspaceDir } from "@/lib/pi/pi-projects";
 import { getLocale, t as translate, useT } from "@/lib/i18n";
 import { toast } from "@/components/ui/toast";
-import { insertIntoComposer } from "@/components/agent-thread/cm-composer-input";
 
 /** 页脚主操作：整宽一条，安装/更新/启停共用 */
 export type PluginPreviewPrimaryAction = {
@@ -106,11 +114,14 @@ export type PluginPreviewData = {
   manifestKind?: PluginEntry["manifestKind"];
   /** Codex policy.authentication：安装时授权 / 使用时授权 */
   authPolicy?: "on_install" | "on_use";
+  installationPolicy?: "USER_MANAGED" | "DEFAULT_INSTALLED_UNREMOVABLE";
+  deliveryTargets?: Array<"desktop" | "cloud">;
   diagnostics?: string[];
   interfaceMeta?: PluginEntry["interfaceMeta"];
   apps?: PluginEntry["apps"];
   hostBindings?: PluginEntry["hostBindings"];
   onboardingSkill?: PluginEntry["onboardingSkill"];
+  onboardingSkillName?: PluginEntry["onboardingSkillName"];
   exampleQueries?: PluginEntry["exampleQueries"];
   showcases?: PluginEntry["showcases"];
   permissions?: PluginEntry["permissions"];
@@ -377,6 +388,7 @@ export const PluginPreviewDialog: FC<{
   footerNote?: ReactNode;
 }> = ({ preview, onClose, primaryAction, menuActions, footerNote }) => {
   const t = useT();
+  const aui = useAui();
   // 关闭动画期间父级已把 preview 置空：退场那 100ms 里若直接按空值渲染，
   // 标题/正文/页脚会先被清空再淡出（ESC 关闭时能看到一帧空壳）。这里保留
   // 最后一次打开时的完整快照（含注入的动作），关闭动画走完前一直有效。
@@ -400,6 +412,10 @@ export const PluginPreviewDialog: FC<{
   const hostBindings = installed?.hostBindings ?? data?.hostBindings;
   const apps = installed?.apps ?? data?.apps;
   const onboardingSkill = installed?.onboardingSkill ?? data?.onboardingSkill;
+  const onboardingSkillName =
+    installed?.onboardingSkillName ?? data?.onboardingSkillName;
+  const installationPolicy = data?.installationPolicy;
+  const deliveryTargets = data?.deliveryTargets;
   const exampleQueries = installed?.exampleQueries ?? data?.exampleQueries;
   const showcases = installed?.showcases ?? data?.showcases;
   const permissions = installed?.permissions ?? data?.permissions;
@@ -429,6 +445,10 @@ export const PluginPreviewDialog: FC<{
   // 服务器连接态来自 MCP 镜像（授权结果帧整包并入，pill 即时翻转）。
   const workspace = useProjectWorkspaceDir();
   const mcpSnap = useMcpServers(workspace);
+  const resolvedApps = useMemo(
+    () => (apps ? resolvePluginAppBindings(apps) : []),
+    [apps],
+  );
   const [authBusyName, setAuthBusyName] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [depsBusy, setDepsBusy] = useState(false);
@@ -497,6 +517,35 @@ export const PluginPreviewDialog: FC<{
     },
     [workspace],
   );
+  const startOnboarding = useCallback(async () => {
+    if (!installed || !onboardingSkillName) return;
+    try {
+      await markPluginOnboarding(
+        installed.pluginId,
+        "completed",
+        onboardingSkillName,
+        workspace,
+      );
+      toast.success({
+        title: t("marketplace.preview.onboardingStarted", {
+          name: onboardingSkillName,
+        }),
+      });
+      onClose();
+      await Promise.resolve(aui.threads.switchToNewThread());
+      insertOrAppendDirective(
+        aui as unknown as Parameters<typeof insertOrAppendDirective>[0],
+        buildSkillDirective(onboardingSkillName),
+      );
+    } catch (err) {
+      toast.error({
+        title: t("marketplace.preview.onboardingStartFailed", {
+          error: err instanceof Error ? err.message : String(err),
+        }),
+      });
+    }
+  }, [aui, installed, onClose, onboardingSkillName, t, workspace]);
+
   // 组件正文二级弹窗的目标组件（null = 未打开）
   const [docTarget, setDocTarget] = useState<ComponentDocTarget | null>(null);
   const inspect = useCallback(
@@ -567,6 +616,16 @@ export const PluginPreviewDialog: FC<{
                           ? "marketplace.preview.authOnUse"
                           : "marketplace.preview.authOnInstall",
                       )}
+                    </Badge>
+                  )}
+                  {installationPolicy === "DEFAULT_INSTALLED_UNREMOVABLE" && (
+                    <Badge variant="outline" className="font-normal">
+                      {t("marketplace.preview.installPolicyUnremovable")}
+                    </Badge>
+                  )}
+                  {deliveryTargets?.includes("cloud") && (
+                    <Badge variant="outline" className="font-normal">
+                      {t("marketplace.preview.deliveryCloud")}
                     </Badge>
                   )}
                   {installed?.linked && (
@@ -774,31 +833,97 @@ export const PluginPreviewDialog: FC<{
                 </Section>
               )}
 
-              {apps && apps.length > 0 && (
+              {resolvedApps.length > 0 && (
                 <Section title={t("marketplace.preview.apps")}>
                   <div className="-mx-3">
-                    {apps.map((app) => (
-                      <ComponentRow
-                        key={`${app.sourcePath}:${app.name}`}
-                        icon={<ServerIcon />}
-                        name={app.name}
-                        description={t("marketplace.preview.appBindingName", {
-                          name: app.name,
-                          target: app.id ?? app.provider ?? "",
-                        })}
-                      />
-                    ))}
+                    {resolvedApps.map(({ binding, connector }) => {
+                      const server = connector
+                        ? [...mcpSnap.servers, ...mcpSnap.pluginServers].find(
+                            (s) =>
+                              s.name === binding.name ||
+                              (s.url && connectorForUrl(s.url)?.id === connector.id),
+                          )
+                        : undefined;
+                      const connected =
+                        installed != null && server?.status?.state === "ready";
+                      const canConnect =
+                        installed != null &&
+                        connector != null &&
+                        server != null &&
+                        !connected &&
+                        server.enabled !== false;
+                      return (
+                        <ComponentRow
+                          key={`${binding.sourcePath}:${binding.name}`}
+                          icon={
+                            connector ? (
+                              <PluginIcon
+                                src={connector.iconUrl}
+                                name={connector.title}
+                                className="size-4"
+                              />
+                            ) : (
+                              <ServerIcon />
+                            )
+                          }
+                          name={binding.name}
+                          description={
+                            connector
+                              ? connector.description
+                              : t("marketplace.preview.appBindingName", {
+                                  name: binding.name,
+                                  target: binding.id ?? binding.provider ?? "",
+                                })
+                          }
+                          extra={
+                            <Pill>
+                              {connector
+                                ? connector.title
+                                : t("marketplace.preview.appUnknown")}
+                            </Pill>
+                          }
+                          action={
+                            canConnect ? (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="h-7 px-2.5 text-xs"
+                                disabled={authBusyName === server.name}
+                                onClick={() => void startAuth(server.name)}
+                              >
+                                {authBusyName === server.name ? (
+                                  <Loader2Icon className="size-3.5 animate-spin" />
+                                ) : null}
+                                {t("marketplace.preview.connectNow")}
+                              </Button>
+                            ) : undefined
+                          }
+                        />
+                      );
+                    })}
                   </div>
                 </Section>
               )}
 
               {onboardingSkill && (
                 <Section title={t("marketplace.preview.onboarding")}>
-                  <p className="text-muted-foreground px-2 text-sm leading-6">
-                    {t("marketplace.preview.onboardingSkill", {
-                      path: onboardingSkill,
-                    })}
-                  </p>
+                  <div className="flex items-center justify-between gap-3 rounded-2xl border px-3 py-2.5">
+                    <p className="text-muted-foreground min-w-0 text-sm leading-6">
+                      {t("marketplace.preview.onboardingSkill", {
+                        path: onboardingSkillName ?? onboardingSkill,
+                      })}
+                    </p>
+                    {installed && onboardingSkillName ? (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-7 shrink-0 px-2.5 text-xs"
+                        onClick={() => void startOnboarding()}
+                      >
+                        {t("marketplace.preview.onboardingStart")}
+                      </Button>
+                    ) : null}
+                  </div>
                 </Section>
               )}
 

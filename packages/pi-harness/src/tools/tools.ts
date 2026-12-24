@@ -82,6 +82,8 @@ const MAX_WALKED_FILES = 5000;
 const MAX_MATCH_ENTRIES = 200;
 const MAX_GREP_FILE_BYTES = 512 * 1024;
 /** 遍历时跳过的目录名（含任意隐藏目录，. 开头） */
+import { loadWorkspaceIgnore, workspaceIgnoreFromText, type WorkspaceIgnore } from "../agent/workspace-ignore";
+
 const SKIP_DIRS = new Set(["node_modules", ".git"]);
 
 function resolveInWorkspace(cwd: string, p: string): string {
@@ -149,6 +151,7 @@ export function globToRegExp(pattern: string): RegExp {
 function walkFiles(
   root: string,
   visit: (abs: string, rel: string) => boolean | void,
+  ignoreOpts?: { workspaceRoot: string; ignore: ReturnType<typeof loadWorkspaceIgnore> },
 ): void {
   let walked = 0;
   const stack: { abs: string; rel: string }[] = [{ abs: root, rel: "" }];
@@ -164,14 +167,40 @@ function walkFiles(
       if (++walked > MAX_WALKED_FILES) return;
       const abs = path.join(dir.abs, entry.name);
       const rel = dir.rel ? `${dir.rel}/${entry.name}` : entry.name;
+      const wsRel = ignoreOpts
+        ? path.relative(ignoreOpts.workspaceRoot, abs).replaceAll("\\", "/")
+        : rel;
       if (entry.isDirectory()) {
         if (SKIP_DIRS.has(entry.name) || entry.name.startsWith(".")) continue;
+        if (ignoreOpts?.ignore.ignores(wsRel, true)) continue;
         stack.push({ abs, rel });
       } else if (entry.isFile()) {
+        if (ignoreOpts?.ignore.ignores(wsRel, false)) continue;
         if (visit(abs, rel) === false) return;
       }
     }
   }
+}
+
+/** 远程工作区忽略规则：读远端 .kovaignore/.gitignore，缺失回退内置默认 */
+async function loadRemoteWorkspaceIgnore(
+  target: RemoteTarget,
+  cwd: string,
+): Promise<WorkspaceIgnore> {
+  try {
+    const marker = "__KOVA_IGNORE__";
+    const result = await remoteExec(
+      target,
+      `if [ -f .kovaignore ]; then printf '${marker}'; cat .kovaignore; elif [ -f .gitignore ]; then printf '${marker}'; cat .gitignore; fi`,
+      { cwd, timeoutMs: 3_000, resolveOnNonZeroExit: true },
+    );
+    if (result.stdout.startsWith(marker)) {
+      return workspaceIgnoreFromText(cwd, result.stdout.slice(marker.length));
+    }
+  } catch {
+    /* 规则读取失败回退内置默认，不阻断搜索 */
+  }
+  return workspaceIgnoreFromText(cwd, "", "builtin");
 }
 
 /** glob 工具：按模式匹配工作区内文件路径；远程会话经 SSH find + 本侧正则过滤 */
@@ -211,15 +240,19 @@ function buildGlobTool(
         const files = await remoteListFiles(remoteTarget, cwd, relBase).catch(() => {
           throw new Error(`remote directory not found: ${sub ?? "."}`);
         });
+        const ignore = await loadRemoteWorkspaceIgnore(remoteTarget, cwd);
         for (const rel of files) {
           if (matches.length >= MAX_MATCH_ENTRIES) {
             truncated = true;
             break;
           }
+          const wsRel = relBase && relBase !== "." ? path.posix.join(relBase, rel) : rel;
+          if (ignore.ignores(wsRel, false)) continue;
           if (re.test(rel) || re.test(path.posix.basename(rel))) matches.push(rel);
         }
       } else {
         if (!existsSync(base)) throw new Error(`not found: ${sub ?? "."}`);
+        const ignore = loadWorkspaceIgnore(cwd);
         walkFiles(base, (_abs, rel) => {
           if (re.test(rel) || re.test(path.posix.basename(rel))) {
             if (matches.length >= MAX_MATCH_ENTRIES) {
@@ -228,7 +261,7 @@ function buildGlobTool(
             }
             matches.push(rel);
           }
-        });
+        }, { workspaceRoot: cwd, ignore });
       }
       const outside = remoteTarget
         ? null
@@ -315,9 +348,16 @@ function buildGrepTool(
         }
         const lines = out.replace(/\n$/, "").split("\n").filter(Boolean);
         const relPrefix = cwd.replaceAll("\\", "/").replace(/\/+$/, "") + "/";
-        let matches = lines.map((line) =>
-          line.startsWith(relPrefix) ? line.slice(relPrefix.length) : line,
-        );
+        const ignore = await loadRemoteWorkspaceIgnore(remoteTarget, cwd);
+        let matches = lines
+          .map((line) =>
+            line.startsWith(relPrefix) ? line.slice(relPrefix.length) : line,
+          )
+          .filter((line) => {
+            const colon = line.indexOf(":");
+            const relPath = colon === -1 ? line : line.slice(0, colon);
+            return !ignore.ignores(relPath, false);
+          });
         // 远程 --include 只有 GNU grep 的 basename 语义：路径型 glob（含 /）
         // 会在别的目录里命中同名文件（超集）。本地路径已支持路径段匹配，
         // 这里按同一 glob 对匹配行的相对路径做后置过滤，两端语义对齐。
@@ -359,6 +399,7 @@ function buildGrepTool(
       }
       const matches: string[] = [];
       let truncated = false;
+      const ignore = loadWorkspaceIgnore(cwd);
       walkFiles(target, (abs, rel) => {
         if (matches.length >= MAX_MATCH_ENTRIES) {
           truncated = true;
@@ -383,7 +424,7 @@ function buildGrepTool(
             matches.push(`${rel}:${i + 1}: ${lines[i].trim().slice(0, 400)}`);
           }
         }
-      });
+      }, { workspaceRoot: cwd, ignore });
       const body = matches.join("\n");
       const suffix = truncated
         ? "\n…[more matches truncated — narrow the pattern or add an include filter to search fewer files]"

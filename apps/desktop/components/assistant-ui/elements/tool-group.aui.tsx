@@ -308,12 +308,12 @@ function ToolGroupContent({
           // 左侧引导线画在滚动容器上（不是行容器上）：线要一直贯穿可见的
           // 那一段，行容器比容器高，线跟着内容滚走后下半段会缺一截。
           "group-data-[variant=ghost]/tool-group-root:border-border/60 group-data-[variant=ghost]/tool-group-root:border-s",
-          // 引导线往里挂一档（ms-1 = 4px）：贴着消息列左缘时它读起来像消息
-          // 面板的分隔线，而不是「组头下面的子树」。挂进去后线落在组头文字
-          // 的右侧一点，展开的内容整块缩进到组头之下——和文件树里的层级
-          // 引导线同构。用 ms-*（逻辑方向）而不是 ml-*：线本身是 border-s
-          // （逻辑起始边），RTL 下要跟着翻。
-          "group-data-[variant=ghost]/tool-group-root:ms-1",
+          // 引导线往里挂一档（ms-2 = 8px）：对齐组头 16px 图标（size-4）的
+          // 中心；此前 ms-1 偏左 4px，竖线没挂在图标正下方。挂进去后离开消息
+          // 列左缘，不会读成消息面板的分隔线，展开的内容也整块缩进到组头之
+          // 下——和文件树里的层级引导线同构。用 ms-*（逻辑方向）而不是
+          // ml-*：线本身是 border-s（逻辑起始边），RTL 下要跟着翻。
+          "group-data-[variant=ghost]/tool-group-root:ms-2",
         )}
       >
         <div
