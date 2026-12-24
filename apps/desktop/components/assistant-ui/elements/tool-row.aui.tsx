@@ -596,10 +596,14 @@ export const ToolRow: FC<ToolRowProps> = ({
             className="group/trigger text-muted-foreground hover:text-foreground flex min-w-0 flex-1 origin-left cursor-pointer items-center gap-2 py-1.5 text-sm transition-[color,scale] "
           >
             {content}
+            {/* 无三角也占同宽尾槽（size-4 隐形）：与可展开行 content+chevron
+                对齐右缘，同组工具行的路径/截断边界一致 */}
+            <span aria-hidden className="size-4 shrink-0" />
           </button>
         ) : (
           <span className="text-muted-foreground flex min-w-0 flex-1 items-center gap-2 py-1.5">
             {content}
+            <span aria-hidden className="size-4 shrink-0" />
           </span>
         )}
         {metaSlot}
