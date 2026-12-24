@@ -44,6 +44,7 @@
     "e2e:voice": "node scripts/e2e-voice.mjs",
     "e2e:send-pin-top": "node scripts/e2e-send-pin-top.mjs",
     "e2e:fold-jitter": "node scripts/e2e-fold-jitter.mjs",
+    "e2e:work-group": "node scripts/e2e-work-group-live.mjs",
     "dist": "electron-builder",
     "dist:dev": "electron-builder --config electron-builder.dev.yml"
   },

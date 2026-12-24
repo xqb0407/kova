@@ -217,6 +217,24 @@ export function decideCompletion(body) {
     return { text: "FILE_TOOLS_DONE" };
   }
 
+  // 工作块运行态 E2E：三步「思考 → 工具」，最后一步思考 + 正文收尾。
+  // 每步先流几段 reasoning（组头的思考计数 +1），思考结束到工具落盘之间留一段
+  // 空窗——正好是旧实现里组内没有 running 成员的窗口，用来验证组头文案/扫光/
+  // 入场动画不在两步之间重启。
+  if (lastUserText.includes("E2E_WORK_GROUP")) {
+    const steps = assistantCalls.filter((name) => name === "bash").length;
+    if (steps < 4) {
+      return {
+        reasoning: `工作块第 ${steps + 1} 步：先想一想再动手。`,
+        toolCall: {
+          name: "bash",
+          arguments: { command: `echo e2e-step-${steps + 1}` },
+        },
+      };
+    }
+    return { reasoning: "工作块收尾：整理结论。", text: "E2E_WORK_GROUP_DONE" };
+  }
+
   if (assistantCalls.includes("session_wait")) return { text: "parent done" };
 
   if (assistantCalls.includes("session_create")) {
@@ -371,6 +389,30 @@ export function startMockOpenAI({ log = () => {} } = {}) {
           /* 客户端中止 */
         }
         return;
+      }
+      if (decision.reasoning) {
+        // 逐步思考：分块流式下发，前端逐块累积成一段 reasoning；
+        // 结束后留出空窗再发工具调用，制造「两步之间」的判定窗口。
+        const chunks = 6;
+        try {
+          for (let i = 0; i < chunks && !res.writableEnded && !res.destroyed; i += 1) {
+            send([
+              {
+                index: 0,
+                delta: {
+                  reasoning_content: `${decision.reasoning}（${i + 1}/${chunks}）\n`,
+                },
+                finish_reason: null,
+              },
+            ]);
+            await new Promise((r) => setTimeout(r, 100));
+          }
+          if (!res.writableEnded && !res.destroyed) {
+            await new Promise((r) => setTimeout(r, 300));
+          }
+        } catch {
+          /* 客户端中止 */
+        }
       }
       if (decision.toolCall) {
         toolCallSeq += 1;
