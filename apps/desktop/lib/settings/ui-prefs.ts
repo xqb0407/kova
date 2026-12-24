@@ -146,18 +146,18 @@ export const FONT_SIZE_PX: Record<FontSizeName, number> = {
 };
 
 /** 聊天正文字号：跟随字号档位，但保持整数 px（避免 Windows 小数 hinting）。
- *  标准档对齐 Codex 的 14px（原先 15px 在中文长段落里明显偏大）。 */
+ *  标准档保持 15px：收到 14px 后中文正文在桌面端实际观感偏小。 */
 export const CHAT_FONT_SIZE_PX: Record<FontSizeName, number> = {
-  sm: 13,
-  md: 14,
-  lg: 16,
+  sm: 14,
+  md: 15,
+  lg: 17,
 };
 
-/** 聊天正文行高：与字号一起按档位取整（sm/md/lg = 20/22/26），更接近 Codex 的紧凑节奏 */
+/** 聊天正文行高：与字号一起按档位取整（sm/md/lg = 22/24/27） */
 export const CHAT_LINE_HEIGHT_PX: Record<FontSizeName, number> = {
-  sm: 20,
-  md: 22,
-  lg: 26,
+  sm: 22,
+  md: 24,
+  lg: 27,
 };
 
 /** 旧版三档宽度（rem）→ 当前 rem 上限（升级时一次性迁移） */

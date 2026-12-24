@@ -1054,13 +1054,13 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
 
       <div
         data-slot="aui_assistant-message-footer"
-        className={cn(
-          "relative ml-2 min-h-7.5 overflow-visible",
-          // 常态：操作栏悬浮在消息间隙（负 margin 折叠占位）；带尾部分隔线的
-          // 消息（已停止 / 连续输出截断）要给它留出真实高度，分隔线才能排到
-          // 操作栏下方——漏算任一标记，分隔线就会和操作栏叠在一起
-          !showStoppedMarker && !showTruncationMarker && "h-7.5 -mb-7.5",
-        )}
+        // 操作栏绝对定位在 footer 内，footer 必须占住真实高度：此前用
+        // h-7.5 -mb-7.5 把它折进下一条消息前的 24px 间隙，但操作栏按钮高
+        // 32px、位置又下探到 40px 开外，下一条 user 气泡会直接贴上来甚至
+        // 重叠（尤其是常显的最新轮，或 hover 上一条消息时）。保留 footer
+        // 高度后，下一条消息从 footer 之后 24px 开始，气泡与操作栏/时间戳
+        // 留出稳定间距；带停止/截断标记的消息仍排在其下方。
+        className="relative ml-2 min-h-7.5 overflow-visible"
       >
         <div className="absolute inset-x-0 top-0 flex h-7.5 items-center pt-1.5  my-4 mt-2">
           <AssistantActionBar />

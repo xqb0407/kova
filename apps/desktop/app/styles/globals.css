@@ -446,14 +446,14 @@
   --optimize-blob-3-color: oklch(0.94 0.002 100 / 0.7);
   /* 细线宽度：2x 屏用 0.5px（正好 1 物理像素），1x/125%/150% 用 1px */
   --hairline: 1px;
-  /* 聊天正文的整数字号/行高；由 ui-prefs 按字号档位覆盖（默认标准档对齐 Codex 14px） */
-  --chat-font-size: 14px;
-  --chat-line-height: 22px;
-  /* 过程面（轮末折叠拆出的中间步骤）：过程叙述、思考与工具摘要降到 13px / 20px
-     的次要层级，只有最终回答面保留正文口径（14px / 22px、前景色）——对齐 Codex
-     「过程 12/20、回答 14/21」的主次关系。字号走 rem 随界面档位缩放。 */
-  --process-font-size: 0.8125rem;
-  --process-line-height: 1.25rem;
+  /* 聊天正文的整数字号/行高；由 ui-prefs 按字号档位覆盖（标准档 15px / 24px） */
+  --chat-font-size: 15px;
+  --chat-line-height: 24px;
+  /* 过程面（轮末折叠拆出的中间步骤）：过程叙述、思考与工具摘要比正文小一档
+     （14px / 22px）并配次要色，只有最终回答面保留 15px / 24px、前景色；
+     13px/20px 实际观感偏小，回收到与正文相邻的一档。字号走 rem 随界面档位缩放。 */
+  --process-font-size: 0.875rem;
+  --process-line-height: 1.375rem;
   /* 界面字体栈（font-sans/font-display 经 @theme inline 引用本变量）。
      西文默认 Geist Variable（自带 tnum 等宽数字，UI 数字列对齐更干净），
      加载完成前回退系统字体。中文回退顺序：苹方（mac）→ 随包思源黑体
