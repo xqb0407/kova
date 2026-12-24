@@ -264,8 +264,9 @@ export function resolveTheme(
   };
 }
 
-/** 首帧缓存口径版本：字段语义变更时递增，预绘制脚本据此决定是否套用对应字段 */
-export const BOOT_CACHE_VERSION = 5;
+/** 首帧缓存口径版本：字段语义变更时递增，预绘制脚本据此决定是否套用对应字段。
+ *  v6：聊天正文字号/行高档位下调（md 15/24 → 14/22），旧缓存不再套用。 */
+export const BOOT_CACHE_VERSION = 6;
 
 /** 首帧缓存：两套模式各一份令牌 + 非令牌字段，供 layout 预绘制脚本直接套用 */
 export type BootThemeCache = {

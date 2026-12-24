@@ -672,7 +672,12 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
       // 「文字→工具行」和「工具行→工具行」两套距离（实测 33px vs 55px），
       // 节奏全乱。改节奏只改这里一处。（2026-12-14：gap-2 → gap-1，
       // 过程叙述与工具行交替的整段被拉开得太散，用户要更紧的节奏。）
-      className="text-foreground flex flex-col gap-1 px-2 leading-relaxed wrap-break-word"
+      className={cn(
+        "flex flex-col gap-1 px-2 leading-relaxed wrap-break-word",
+        // 过程面（展开的中间步骤）用次要色：过程叙述不再与最终回答抢主角，
+        // 最终回答面仍保持前景色（见 globals.css 过程面字号层级）
+        onlyProcess ? "text-muted-foreground" : "text-foreground",
+      )}
     >
       {/* 重试状态行：只渲染一次，attempt 原地更新（data part 本身就地不渲染） */}
       <MessagePrimitive.GroupedParts groupBy={groupBy}>
