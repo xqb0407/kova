@@ -30,11 +30,13 @@ import { Marker, MarkerContent, MarkerIcon } from "../ui/marker";
 /**
  * 上下文压缩状态行（会话流中部，工具行同款左对齐扁平行）。三条呈现路径共用
  * 这里的渲染：
- * - 自动压缩（阈值/溢出）：进行中由 LiveCompactionMarker 直接读
- *   state.compaction（sidecar 的 compaction_start/end 线程事件）渲染在流尾；
- *   完成态由检查点行在快照/历史重建时接管。
- * - 刷新/重进会话：get_history 从 compaction 检查点行把「已压缩」状态行重建
- *   进历史消息流（sidecar transcript.ts）。
+ * - 自动压缩（阈值/溢出）：进行中由 LiveCompactionBanner 直接读
+ *   state.compaction（sidecar 的 compaction_start/end 线程事件）渲染在本轮
+ *   过程面里；完成态由检查点行在快照/历史重建时接管（同一个 data-compaction
+ *   part，投影侧并入所在 assistant 消息的内容流）。
+ * - 刷新/重进会话：转录里的 compactionSummary 检查点行由投影重建为
+ *   data-compaction part（messageProjection），落在它发生位置的那条 assistant
+ *   消息内容流里。
  * - 手动压缩（context 弹层）：不走消息流，用 ManualCompactionTail 即时渲染
  *   在列表尾部并持续显示；检查点行被快照/历史重建进消息流后由状态行接管、
  *   marker 退役（见 ManualCompactionTailAfter 的接管检测）。
@@ -142,9 +144,23 @@ export const CompactionDataUI = makeAssistantDataUI<CompactionData>({
 });
 
 /**
- * 自动压缩进行中的实时分隔线（流式消息体内，见 AssistantMessage 的挂载）。
+ * 自动压缩进行中且本条消息就是最后一条 assistant：过程面要靠它决定「哪怕
+ * 没有过程零件，也得把面板挂出来」。状态行属于这一轮的过程记录，答案面在
+ * 折叠面板之外，挂在那儿就会露在线外（2026-12 实测反馈）。
+ */
+export function useLiveCompactionOnLastMessage(): boolean {
+  const compaction = usePiThreadState((s) => s.compaction);
+  const isLastMessage = useAuiState(
+    (s) => s.message.index === s.thread.messages.length - 1,
+  );
+  return isLastMessage && liveCompactionBannerData(compaction) !== null;
+}
+
+/**
+ * 自动压缩进行中的实时状态行（见 AssistantMessage 的挂载：只在过程面 / 整条
+ * 渲染的内容流里，和工具行走同一套间距）。
  *
- * 必须挂在**消息根内部**：turnAnchor="top" 的顶锚垫片由框架插在消息根之后
+ * 仍必须挂在**消息体内**：turnAnchor="top" 的顶锚垫片由框架插在消息根之后
  * （`target.after(reserve)`），挂在 Messages 之后的同级节点会被整块垫片顶到
  * 视口底部——压缩期间回复还没开始流，垫片几乎占满一屏，状态行就孤零零贴在
  * 屏幕最下方，离「连接中」一屏远。
@@ -156,11 +172,7 @@ export const LiveCompactionBanner: FC = () => {
   );
   const data = liveCompactionBannerData(compaction);
   if (!data || !isLastMessage) return null;
-  return (
-    <div className="px-2 pt-2">
-      <CompactionBanner data={data} />
-    </div>
-  );
+  return <CompactionBanner data={data} />;
 };
 
 /**

@@ -15,6 +15,10 @@ import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible";
 import { useT } from "@/lib/i18n";
 import { AssistantMessage } from "./assistant-message";
+import {
+  LiveCompactionBanner,
+  useLiveCompactionOnLastMessage,
+} from "./compaction-banner";
 import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
 import {
   getTurnIndex,
@@ -115,6 +119,18 @@ const TurnProcess: FC<{
 };
 
 /**
+ * 自动压缩状态行的「面板外」兜底挂载点：过程面板收起时面板内的挂载点整块
+ * 卸载（keepMounted 默认 false），状态行跟着消失——压缩要跑几十秒，静默
+ * 看起来就是卡死。间距与 TurnProcess 同款（-mt-6 抵消消息组 gap-y-6，
+ * 内层 pt-2 给 8px 视觉距离），宽度与消息列对齐。
+ */
+const LiveCompactionOutsideFold: FC = () => (
+  <div className="mx-auto w-full max-w-(--thread-max-width) -mt-6 px-2 pt-2">
+    <LiveCompactionBanner />
+  </div>
+);
+
+/**
  * 消息槽（Codex 风格的三种呈现）：
  *  - 轮首：用户气泡照常，底下跟工作摘要行（本轮过程已收起时）
  *  - 轮末：最终回答照常渲染（折叠时也保留）
@@ -138,8 +154,13 @@ export const TurnSlot: FC<{
   const threadRunning = useAuiState((s) => s.thread.isRunning);
   const slot = useMemo(() => parseTurnSlot(packed), [packed]);
   const scopedKey = slot ? scopedTurnKey(threadId, slot.turnKey) : "";
-  // 本条消息里有没有过程零件（工具/思考/分隔线等）：没有就不套过程面板
-  const hasProcess = useAuiState((s) => hasProcessContent(s.message.content));
+  // 本条消息里有没有过程零件（工具/思考/分隔线等）：没有就不套过程面板。
+  // 自动压缩进行中算「有过程」：状态行归过程面（见 compaction-banner 的
+  // LiveCompactionBanner），纯文本回答这一轮没有过程零件，漏掉它横幅就无处
+  // 可挂——只能退回答案面，露在折叠面板之外
+  const liveCompaction = useLiveCompactionOnLastMessage();
+  const hasProcess =
+    useAuiState((s) => hasProcessContent(s.message.content)) || liveCompaction;
   // 轮内还在跑（末轮的空窗靠线程级 isRunning 兜住）：过程面强制展开，与
   // forced 分支同口径——跑的过程中过程内容必须看得见
   const streamingTurn = slot
@@ -250,6 +271,9 @@ export const TurnSlot: FC<{
             <AssistantMessage variant="process" />
           </TurnProcess>
         )}
+        {/* 面板收着时状态行挂进面板等于看不见（面板整块卸载）：兜底挂在面板外
+            的同一列里，位置就在过程区与答案正文之间 */}
+        {collapsed && liveCompaction ? <LiveCompactionOutsideFold /> : null}
         <AssistantMessage variant="answer" />
       </>
     );
@@ -275,12 +299,22 @@ export const TurnSlot: FC<{
   // 末块外都会被默认收起（收起即整块卸载），跑的过程中只剩最后一块可见。
   // TurnProcess 根节点的 -mt-6 抵消消息组的 gap-y-6，所以块与块之间不多出间距。
   if (presentation === "forced") {
-    return <TurnProcess collapsed={collapsed}>{children}</TurnProcess>;
+    return (
+      <>
+        {collapsed && liveCompaction ? <LiveCompactionOutsideFold /> : null}
+        <TurnProcess collapsed={collapsed}>{children}</TurnProcess>
+      </>
+    );
   }
   // 模型切换分隔线：轮间事件，收起态也常显（不走过程折叠）
   if (alwaysVisible) return <>{children}</>;
   // 轮中过程 / 压缩分隔线：包进可动画的过程区（收起时整块卸载）
-  return <TurnProcess collapsed={collapsed}>{children}</TurnProcess>;
+  return (
+    <>
+      {collapsed && liveCompaction ? <LiveCompactionOutsideFold /> : null}
+      <TurnProcess collapsed={collapsed}>{children}</TurnProcess>
+    </>
+  );
 };
 
 /** 一行工作摘要：耗时 · 工具 · 文件，兼作收起/展开开关 */

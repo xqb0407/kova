@@ -1088,27 +1088,35 @@ const projectFrom = (
       }
 
       case "compactionSummary": {
-        flush(false, index);
         const m = message as PiCompactionSummaryMessage;
         // 本地改动（快照分隔线保真）：data part 名与载荷对齐 UI 注册端
         // （compaction-banner CompactionDataUI）与 get_history 的
         // data-compaction part——旧名 "pi-compaction-summary" 分隔线渲染不出
-        emit(
-          standaloneData(index, m, "compaction", {
-            phase: "complete",
-            generation: m.generation,
-            tokensBefore: m.tokensBefore,
-            summarized: m.summarized,
-            // 摘要正文：活动面板「压缩摘要」一节按 data.summary 取用（缺失即整节跳过），
-            // 分隔线横幅只认 phase，多带一个字段无副作用
-            summary: m.summary,
-            // 交接连接点：strategy=handoff 时前端渲染成「从上一会话交接」卡片，
-            // handoffFrom 提供来源标题（见 compaction-banner / compaction-section）
-            ...(m.strategy ? { strategy: m.strategy } : {}),
-            ...(m.handoffFrom ? { handoffFrom: m.handoffFrom } : {}),
-          }),
-          index,
-        );
+        const payload = {
+          phase: "complete",
+          generation: m.generation,
+          tokensBefore: m.tokensBefore,
+          summarized: m.summarized,
+          // 摘要正文：活动面板「压缩摘要」一节按 data.summary 取用（缺失即整节跳过），
+          // 分隔线横幅只认 phase，多带一个字段无副作用
+          summary: m.summary,
+          // 交接连接点：strategy=handoff 时前端渲染成「从上一会话交接」卡片，
+          // handoffFrom 提供来源标题（见 compaction-banner / compaction-section）
+          ...(m.strategy ? { strategy: m.strategy } : {}),
+          ...(m.handoffFrom ? { handoffFrom: m.handoffFrom } : {}),
+        };
+        // 压缩状态行归「过程」：并入当前这条 assistant 消息的内容流，与相邻
+        // 工具行走同一套间距、收进同一个过程面板。此前每次压缩都另起一条只含
+        // data part 的消息——消息组 gap-y-6 与过程面板 -mt-6/pt-2 的抵消只对
+        // 面板生效，独立消息还带着操作栏高度的空 footer，压缩行前后各多出一段
+        // 空档（2026-12 实测反馈）。
+        // 会话首条（交接 / fresh window 的新会话）没有可并的 assistant 消息，
+        // 仍按独立消息输出——那条路径渲染的是交接卡，不参与轮次内容流。
+        if (group) {
+          group.parts.push(dataPart("compaction", payload));
+          break;
+        }
+        emit(standaloneData(index, m, "compaction", payload), index);
         break;
       }
 

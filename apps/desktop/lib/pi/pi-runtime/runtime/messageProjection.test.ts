@@ -1134,6 +1134,37 @@ describe("messageProjection", () => {
     });
   });
 
+  // 压缩状态行归过程：并入所在 assistant 消息的内容流（与相邻工具行同一套
+  // 间距、同一个折叠面板），不再独占比一条只含 data part 的消息
+  it("merges compactionSummary into the open assistant message", () => {
+    const out = projectPiThreadMessages(
+      input([
+        assistant([{ type: "text", text: "a1" }], { timestamp: 1 }),
+        {
+          role: "compactionSummary",
+          summary: "compacted",
+          tokensBefore: 1000,
+          generation: 2,
+          summarized: true,
+          timestamp: 2,
+        } as PiAgentMessage,
+        assistant([{ type: "text", text: "a2" }], { timestamp: 3 }),
+      ]),
+    );
+    expect(out).toHaveLength(1);
+    const parts = contentParts(out[0]!);
+    expect(parts.map((p) => p.name ?? p.type)).toEqual([
+      "text",
+      "compaction",
+      "text",
+    ]);
+    expect(parts[1]).toMatchObject({
+      type: "data",
+      name: "compaction",
+      data: { phase: "complete", generation: 2, summary: "compacted" },
+    });
+  });
+
   // 模型切换分隔线：sidecar 快照重建的 modelChange 设定行 → 独立 data part。
   // 设定行不占 seq，稳定 id 由 sidecar 的文件序 __stableId 提供（不能退回下标）
   it("projects modelChange as a standalone divider with a stable id", () => {
