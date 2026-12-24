@@ -60,7 +60,7 @@ async function resolveHintedModel(hint: unknown): Promise<Model<Api> | undefined
  *
  * 不可用（无凭据/占位模型）返回 undefined，由调用方报错。
  */
-async function resolveSessionModel(
+export async function resolveSessionModel(
   threadId: string,
   sessionId: string,
   hint?: unknown,

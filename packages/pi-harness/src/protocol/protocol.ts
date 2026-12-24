@@ -61,6 +61,13 @@
  *   { "type": "optimize_cancel", "id", "jobId" }              → { id, type: "prompt_optimize_cancel", jobId }
  *       中止在飞优化：abort provider 请求；被中止任务另按其原 reqId 回
  *       { id, type: "prompt_optimize_cancelled", jobId }（优化命令的应答帧二选一）
+ *   { "type": "generate_commit_message", "id", "threadId"?, "sessionId"?, "jobId", "diff", "branch"?, "recentLog"? }
+ *       → { id, type: "commit_message_generated", jobId, text, model }
+ *       提交信息生成（Git 面板提交框的 AI 生成按钮）：渲染层聚合本轮改动 diff
+ *       （git_diff IPC 逐文件拼装、总量截断），sidecar 用会话当前模型做一次
+ *       one-shot 概括。派活纪律与 optimize_prompt 同款：不占 mgmt 队列、应答
+ *       晚于命令返回（同一 reqId 补发）；无 cancel——在飞时渲染层禁用按钮，
+ *       重复 jobId 直接报错。diff 只来自渲染层，sidecar 不跑 git。
  *   prompt 排队（prompt-queue.ts）：队列按线程隔离，线程内上一轮未结束时到达的
  *       prompt 进该线程 FIFO 队列（多线程并行互不阻塞）；每次变更向该线程活跃
  *       请求广播 { chunk: { type: "data-queue-state", data: 全量快照 } }（前端
@@ -523,6 +530,7 @@ import { handlers as gitHandlers } from "./handlers/git";
 import { handlers as checkpointHandlers } from "./handlers/checkpoint";
 import { handlers as turnShotHandlers } from "./handlers/turn-shot";
 import { handlers as optimizeHandlers } from "./handlers/optimize";
+import { handlers as commitMessageHandlers } from "./handlers/commit-message";
 import { handlers as capabilitiesHandlers } from "./handlers/capabilities";
 import { handlers as sshHandlers } from "./handlers/ssh";
 import { handlers as remoteFsHandlers } from "./handlers/remote-fs";
@@ -551,6 +559,7 @@ const registry: Record<string, CommandHandler> = {
   ...lifecycleHandlers,
   ...queueHandlers,
   ...optimizeHandlers,
+  ...commitMessageHandlers,
   ...sessionHandlers,
   ...modelHandlers,
   ...preferenceHandlers,

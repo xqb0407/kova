@@ -22,6 +22,7 @@ import {
   MinusIcon,
   PlusIcon,
   RefreshCwIcon,
+  SparklesIcon,
   TriangleAlertIcon,
   XIcon,
 } from "lucide-react";
@@ -42,11 +43,16 @@ import {
   gitBranches,
   gitCheckout,
   gitCommit,
+  gitDiff,
+  gitLog,
   gitStage,
   type GitBranches,
   type GitFileEntry,
 } from "@/lib/git/git";
 import { refreshGitStatus, useGitStatus } from "@/lib/git/git-status";
+import { generateCommitMessage } from "@/lib/pi/pi-commit-message";
+import { useMainSessionId } from "@/lib/pi/pi-interaction-session";
+import { piSessionIdForThread } from "@/lib/pi/pi-thread-adapter";
 import {
   isCheckoutConflict,
   isWorktreeConflict,
@@ -72,6 +78,8 @@ const commitDrafts = new Map<string, string>();
 /** 图形区高度（像素，localStorage 记忆）；未记忆时用 32% 面板高的默认值 */
 const GRAPH_HEIGHT_KEY = "git-graph-height";
 const GRAPH_MIN_HEIGHT = 140;
+/** 提交信息输入框自动增高的封顶高度（约 6 行，超出内部滚动） */
+const COMMIT_TEXTAREA_MAX_HEIGHT = 120;
 /** 拖拽时给上方文件列表至少留出的高度（行高 28 × 3 + 余量） */
 const LIST_MIN_HEIGHT = 104;
 
@@ -395,6 +403,21 @@ export const GitView: FC<{
   // 图形区高度拖拽：null = 默认 32% 面板高；拖动后落成像素并记忆
   const [graphHeight, setGraphHeight] = useState<number | null>(null);
   const [resizing, setResizing] = useState(false);
+  /** AI 生成提交信息：在飞标志（生成中禁用提交/生成按钮，防双请求） */
+  const [generating, setGenerating] = useState(false);
+  const mainThreadId = useMainSessionId();
+  const genJobRef = useRef(0);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  /** 提交框自动增高：跟随内容，封顶约 10 行（超出内部滚动） */
+  const autoResizeCommitInput = useCallback(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, COMMIT_TEXTAREA_MAX_HEIGHT)}px`;
+  }, []);
+  useEffect(() => {
+    autoResizeCommitInput();
+  }, [message, autoResizeCommitInput]);
   const graphHeightRef = useRef<number | null>(null);
   const dragRef = useRef<{
     startY: number;
@@ -619,6 +642,67 @@ export const GitView: FC<{
   const canCommit = !busy && message.trim().length > 0 && files.length > 0;
   const commitShortcut = "⌘/Ctrl+↵";
 
+  // —— AI 生成提交信息 ——
+  /** 聚合本轮改动的 diff：逐文件 git_diff 拼接，总量截到 16000 字符
+   *  （sidecar 兜底闸门 24000；截断处标注，模型按可见部分概括） */
+  const buildGenerateDiff = async (): Promise<string> => {
+    // 按提交口径取文件清单：无暂存 → 全部；有暂存 → 只取已暂存的文件
+    const scope = commitAll ? files : stagedFiles;
+    const parts: string[] = [];
+    let total = 0;
+    for (const f of scope) {
+      if (total >= 16000) {
+        parts.push("\n…（diff 过长，已截断）");
+        break;
+      }
+      const d = await gitDiff(cwd, { paths: [f.path] }).catch(() => null);
+      const patch = d?.files[0]?.patch ?? "";
+      if (!patch) continue;
+      const capped = patch.slice(0, 4000);
+      parts.push(capped);
+      total += capped.length;
+    }
+    return parts.join("\n");
+  };
+
+  const generateCommitMsg = async (): Promise<void> => {
+    if (generating || busy || files.length === 0 || !cwd) return;
+    setGenerating(true);
+    setError(null);
+    try {
+      const diff = await buildGenerateDiff();
+      if (!diff.trim()) {
+        setError("没有可生成提交信息的改动");
+        return;
+      }
+      if (!mainThreadId) {
+        setError("会话未就绪，无法生成提交信息");
+        return;
+      }
+      const log = await gitLog(cwd, 8).catch(() => null);
+      const recentLog = (log ?? [])
+        .map((entry) => entry.subject)
+        .filter(Boolean)
+        .slice(0, 8)
+        .join("\n");
+      const res = await generateCommitMessage({
+        threadId: mainThreadId,
+        sessionId: mainThreadId,
+        jobId: `cm-${Date.now()}-${++genJobRef.current}`,
+        diff,
+        ...(status?.branch ? { branch: status.branch } : {}),
+        ...(recentLog ? { recentLog } : {}),
+      });
+      setMessage(res.text);
+    } catch (err) {
+      setError(
+        `生成提交信息失败：${err instanceof Error ? err.message : String(err)}`,
+      );
+    } finally {
+      setGenerating(false);
+    }
+  };
+
   return (
     <div
       ref={rootRef}
@@ -696,13 +780,14 @@ export const GitView: FC<{
         {/* 提交框：输入区 + 整宽提交钮 + 更多提交动作（对齐 VS Code 提交区） */}
         <div className="bg-card/40 focus-within:border-ring/40 overflow-hidden rounded-xl border border-border/70 transition-colors">
           <Textarea
+            ref={textareaRef}
             value={message}
             onChange={(e) => setMessage(e.target.value)}
             placeholder={`提交信息（${commitShortcut} 在 "${
               status?.branch || "HEAD"
             }" 提交）`}
             rows={3}
-            className="bg-transparent focus-visible:bg-transparent min-h-[68px] resize-none rounded-none border-0 px-3 py-2 text-ui shadow-none focus-visible:ring-0"
+            className="bg-transparent focus-visible:bg-transparent min-h-[68px] max-h-[120px] resize-none overflow-y-auto rounded-none border-0 px-3 py-2 text-ui shadow-none focus-visible:ring-0"
             onKeyDown={(e) => {
               if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
                 e.preventDefault();
@@ -715,7 +800,7 @@ export const GitView: FC<{
             <Button
               type="button"
               size="sm"
-              className="h-7 min-w-0 flex-1 gap-1.5 text-xs"
+              className="h-8 min-w-0 flex-1 gap-1.5 text-xs"
               disabled={!canCommit}
               title={
                 !message.trim()
@@ -737,6 +822,22 @@ export const GitView: FC<{
                   : `提交 (${stagedCount})`}
               </span>
             </Button>
+            {/* ✨ 生成与下拉成组：相邻相连，中间 border 作两者的分割线 */}
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="outline"
+              className="h-8 w-7 shrink-0 rounded-r-none text-primary"
+              disabled={generating || busy || files.length === 0}
+              title="AI 生成提交信息"
+              onClick={() => void generateCommitMsg()}
+            >
+              {generating ? (
+                <Loader2Icon className="size-3.5 animate-spin" />
+              ) : (
+                <SparklesIcon className="size-3.5" />
+              )}
+            </Button>
             <DropdownMenu>
               <DropdownMenuTrigger
                 render={
@@ -744,7 +845,7 @@ export const GitView: FC<{
                     type="button"
                     size="icon-xs"
                     variant="outline"
-                    className="h-7 w-6 shrink-0"
+                    className="h-8 w-6 shrink-0 rounded-l-none"
                     aria-label="更多提交操作"
                     title="更多提交操作"
                   >

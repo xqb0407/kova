@@ -1944,6 +1944,15 @@ export type PiResponse =
     }
   | { type: "prompt_optimize_cancelled"; jobId: string }
   | { type: "prompt_optimize_cancel"; jobId: string }
+  // 提交信息生成（lib/pi/pi-commit-message）：generate_commit_message 的晚响应
+  // 与请求共用 reqId（sidecar handlers/commit-message.ts 派活即返回）；无 cancel——
+  // 在飞时渲染层禁用按钮，重复 jobId 由 sidecar 直接报错
+  | {
+      type: "commit_message_generated";
+      jobId: string;
+      text: string;
+      model: string;
+    }
   // §8 加性结构化归因：errorText 仍是兜底文案，error 缺省 = 旧端未升级
   | { type: "error"; errorText: string; error?: ErrorPayload }
   | { type: "tool_confirmed"; approvalId: string }
