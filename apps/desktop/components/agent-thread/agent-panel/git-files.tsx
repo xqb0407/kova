@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
   type FC,
+  type ReactNode,
 } from "react";
 import {
   ChevronDownIcon,
@@ -252,11 +253,26 @@ export const GitReview: FC<{
   checkpointPaths?: readonly string[];
   /** 消息「编辑/写入」行定位进来的文件路径（绝对/仓库相对都认） */
   focusPath?: string;
-}> = ({ cwd, checkpoint, checkpointToHash, checkpointPaths, focusPath }) => {
+  /** 头部左侧插槽（多仓库容器的仓库切换下拉）；渲染在范围筛选之前 */
+  headerSlot?: ReactNode;
+}> = ({
+  cwd,
+  checkpoint,
+  checkpointToHash,
+  checkpointPaths,
+  focusPath,
+  headerSlot,
+}) => {
   // 带定位进来时默认「全部改动」，避免目标文件恰好不在未暂存过滤里
   const [scope, setScope] = useState<DiffScope>(
     focusPath && !checkpoint ? "all" : "unstaged",
   );
+  // 复用审查标签换定位（含暂存后点文件行）：定位目标可能已被暂存，
+  // unstaged 过滤会把它滤掉——回「全部改动」，与挂载时的定位意图一致。
+  // 手动选回「未暂存」且不再换定位时不会被这里的重置打脸（deps 不变不触发）。
+  useEffect(() => {
+    if (focusPath && !checkpoint) setScope("all");
+  }, [focusPath, checkpoint]);
   const [diff, setDiff] = useState<GitDiffResult | null>(null);
   const [loading, setLoading] = useState(true);
   const findings = useReviewFindings();
@@ -397,6 +413,7 @@ export const GitReview: FC<{
     <div className="flex h-full min-h-0 flex-col">
       {/* 头部：暂存范围筛选 / 刷新 */}
       <div className="flex shrink-0 items-center gap-2 border-b border-border/60 px-3 py-2">
+        {headerSlot}
         {checkpoint ? (
           <span className="text-sm font-medium text-foreground/80">
             检查点改动

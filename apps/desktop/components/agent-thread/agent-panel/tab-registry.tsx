@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, type FC } from "react";
+import { useEffect, useMemo, useRef, useState, type FC } from "react";
 import { useAuiState } from "@assistant-ui/react";
 import {
   ActivityIcon,
@@ -48,6 +48,13 @@ import { FilesSection } from "./files-section";
 import { GitReview } from "./git-files";
 import { GitView } from "./git-view";
 import { GitRepoStrip } from "./git-repo-strip";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { ShellTab } from "./shell-tab";
 import { FileTab } from "./file-view";
 import { FileTreeTab } from "./file-tree-tab";
@@ -285,20 +292,36 @@ const ReviewTab: FC<{ tab: PanelTab }> = ({ tab }) => {
   // tab.checkpoint = 检查点卡片「审查」定向打开：cwd 取检查点自身的,
   // diff 显示"本回合改动 vs 运行前快照",而非整个工作区。
   const workspace = useWorkspace();
-  const { status } = useGitStatus(workspace);
+  const { dirs, projectKey, preferredCwd } = useWorkspaceGitDirs();
+  const { repos } = useGitRepos(dirs);
   const { files } = usePanelActivity();
   const scrollerRef = useRef<HTMLDivElement>(null);
-  const cwd = tab.checkpoint ? (tab.cwd ?? workspace) : workspace;
+  // 跳转来源仓库优先：Git 面板行带选中仓库根；worktree 快看带 worktree 路径；
+  // 消息工具行不带 cwd（focus 是绝对路径，多仓库分支按包含关系收敛仓库）。
+  const jumpCwd = tab.cwd ?? workspace;
+  const { status } = useGitStatus(jumpCwd);
   // tab.focus = 工具行「编辑/写入」定位进来的文件路径（git 视图按仓库
   // 相对路径匹配，派生视图按完整路径匹配）
-  if (cwd && status)
+  if (jumpCwd && status)
     return (
       <GitReview
-        cwd={cwd}
+        cwd={jumpCwd}
         checkpoint={tab.checkpoint}
         checkpointToHash={tab.checkpointToHash}
         checkpointPaths={tab.checkpointPaths}
         focusPath={tab.focus}
+      />
+    );
+  // 多仓库容器（workspace/跳转 cwd 非 git 仓库但两层发现扫到子仓库）：按仓库
+  // 审查——真实 git diff 覆盖所有改动来源（agent/手动/git 命令），不再限于
+  // 工具流水派生视图（那只认 agent write/edit 碰过的文件）。目标仓库从跳转
+  // 来源/focus 路径收敛（见 MultiRepoReview），手动切换仍与 Git 标签共享。
+  if (!tab.checkpoint && repos.length > 0)
+    return (
+      <MultiRepoReview
+        repos={repos}
+        focusPath={tab.focus}
+        preferredRoot={tab.cwd ?? undefined}
       />
     );
   if (files.length === 0)
@@ -315,6 +338,85 @@ const ReviewTab: FC<{ tab: PanelTab }> = ({ tab }) => {
         />
       </div>
     </div>
+  );
+};
+
+/** 路径归一（分隔符统一、去尾斜杠）：包含关系判定用 */
+function normRepoPath(p: string): string {
+  return p.replace(/[\\/]+/g, "/").replace(/\/$/, "");
+}
+
+/** 多仓库审查：目标仓库从跳转来源收敛（跳转 cwd 精确匹配 > focus 绝对路径
+ *  包含 > 共享选中），手动切换写入本地覆盖并同步 Git 标签的共享选中。 */
+const MultiRepoReview: FC<{
+  repos: GitRepoRef[];
+  focusPath?: string;
+  preferredRoot?: string;
+}> = ({ repos, focusPath, preferredRoot }) => {
+  const { projectKey, preferredCwd } = useWorkspaceGitDirs();
+  const { active: shared, setActive } = useActiveGitRepo({
+    key: projectKey,
+    preferredCwd,
+    repos,
+  });
+  // 手动切换的本地覆盖：换定位（focusPath 变化）时清掉，重新按跳转来源收敛
+  const [override, setOverride] = useState<string | null>(null);
+  useEffect(() => {
+    setOverride(null);
+  }, [focusPath]);
+
+  const target = useMemo(() => {
+    const byRoot = (candidate: string) =>
+      repos.find((r) => r.root === candidate);
+    if (override) {
+      const hit = byRoot(override);
+      if (hit) return hit;
+    }
+    if (preferredRoot) {
+      const hit = byRoot(preferredRoot);
+      if (hit) return hit;
+    }
+    if (focusPath && (focusPath.includes("/") || focusPath.includes("\\"))) {
+      const f = normRepoPath(focusPath);
+      const hit = repos.find((r) => f.startsWith(`${normRepoPath(r.root)}/`));
+      if (hit) return hit;
+    }
+    return shared ?? null;
+  }, [repos, override, preferredRoot, focusPath, shared]);
+
+  if (!target)
+    return <TabEmpty icon={FileCodeIcon} text="读取 Git 仓库失败，请稍后重试" />;
+
+  return (
+    <GitReview
+      cwd={target.cwd}
+      focusPath={focusPath}
+      headerSlot={
+        <Select
+          value={target.root}
+          onValueChange={(v) => {
+            if (!v) return;
+            setOverride(v);
+            setActive(v);
+          }}
+        >
+          <SelectTrigger
+            size="sm"
+            className="w-auto min-w-[120px] max-w-[16rem] gap-1.5 border-border/60 px-2 text-ui shadow-none"
+          >
+            {/* Base UI 的 SelectValue 默认回显原始 value，显式渲染仓库名 */}
+            <SelectValue>{target.name}</SelectValue>
+          </SelectTrigger>
+          <SelectContent>
+            {repos.map((repo) => (
+              <SelectItem key={repo.root} value={repo.root}>
+                {repo.name}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      }
+    />
   );
 };
 
