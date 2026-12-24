@@ -744,9 +744,9 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
       // 过程叙述与工具行交替的整段被拉开得太散，用户要更紧的节奏。）
       className={cn(
         "flex flex-col gap-1 px-2 leading-relaxed wrap-break-word",
-        // 过程面（展开的中间步骤）用次要色：过程叙述不再与最终回答抢主角，
-        // 最终回答面仍保持前景色（见 globals.css 过程面字号层级）
-        onlyProcess ? "text-muted-foreground" : "text-foreground",
+        // 过程叙述与最终回答同色（前景色）：灰色叙述观感偏淡（用户反馈
+        // 恢复之前的颜色）；工具行/思考行自己带次要色类，不靠这里继承
+        "text-foreground",
       )}
     >
       {/* 重试状态行：只渲染一次，attempt 原地更新（data part 本身就地不渲染） */}
