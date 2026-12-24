@@ -92,7 +92,10 @@ import {
   pluginConfigNeedsAttention,
 } from "@/lib/plugins/readiness";
 import { insertOrAppendDirective } from "@/components/agent-thread/cm-composer-input";
-import { buildSkillDirective } from "@/lib/composer/skill-directive";
+import {
+  buildSkillDirective,
+  pluginSkillDisplayName,
+} from "@/lib/composer/skill-directive";
 import { toast } from "@/components/ui/toast";
 import { PluginIcon } from "@/components/marketplace/plugin-icon";
 import {
@@ -516,6 +519,13 @@ export const MarketplaceView: FC<{
     displayName?: string;
     skillName: string;
   } | null>(null);
+  /** 配置弹窗未关闭前暂存的引导提示，避免两个弹窗同时叠加 */
+  const [pendingOnboardingPrompt, setPendingOnboardingPrompt] = useState<{
+    pluginId: string;
+    name: string;
+    displayName?: string;
+    skillName: string;
+  } | null>(null);
   const [pendingAuthPrompt, setPendingAuthPrompt] = useState<{
     pluginId: string;
     name: string;
@@ -618,17 +628,21 @@ export const MarketplaceView: FC<{
             ...(fresh.displayName ? { displayName: fresh.displayName } : {}),
           });
         }
+        const needsConfig = fresh ? pluginConfigNeedsAttention(fresh) : false;
         if (
           fresh?.enabled &&
           fresh.onboardingSkillName &&
           (fresh.onboardingState ?? "pending") === "pending"
         ) {
-          setOnboardingPrompt({
+          const prompt = {
             pluginId: fresh.pluginId,
             name: fresh.name,
             ...(fresh.displayName ? { displayName: fresh.displayName } : {}),
             skillName: fresh.onboardingSkillName,
-          });
+          };
+          // 配置弹窗优先；引导在配置关闭后出现，授权再排在引导之后
+          if (needsConfig) setPendingOnboardingPrompt(prompt);
+          else setOnboardingPrompt(prompt);
         }
         if (fresh) {
           const authServers = pendingPluginAuthServers(fresh);
@@ -644,7 +658,7 @@ export const MarketplaceView: FC<{
             )
               .then((shown) => {
                 if (shown) return;
-                const prompt = {
+                setPendingAuthPrompt({
                   pluginId: fresh.pluginId,
                   name: fresh.name,
                   ...(fresh.displayName
@@ -652,17 +666,7 @@ export const MarketplaceView: FC<{
                     : {}),
                   version: fresh.version,
                   servers: authServers,
-                };
-                if (pluginConfigNeedsAttention(fresh)) {
-                  setPendingAuthPrompt(prompt);
-                } else {
-                  setAuthPrompt(prompt);
-                  void markPluginAuthPrompted(
-                    fresh.pluginId,
-                    fresh.version,
-                    authServers,
-                  );
-                }
+                });
               })
               .catch(() => {});
           }
@@ -672,17 +676,21 @@ export const MarketplaceView: FC<{
     return () => setPluginOpHandler(null);
   }, [t, workspace]);
 
-  // 配置弹窗关闭后若有待授权服务器：继续进入授权提示（同一版本只自动弹一次）
+  // 统一提示队列：配置弹窗 → 引导提示 → 授权提示，依次出现（不叠加弹窗）；
+  // 授权提示实际展示时才落去重记录（同一插件版本+服务器集合只自动弹一次）。
   useEffect(() => {
-    if (configTarget || !pendingAuthPrompt) return;
-    setAuthPrompt(pendingAuthPrompt);
-    void markPluginAuthPrompted(
-      pendingAuthPrompt.pluginId,
-      pendingAuthPrompt.version,
-      pendingAuthPrompt.servers,
-    );
+    if (configTarget) return;
+    if (pendingOnboardingPrompt) {
+      setOnboardingPrompt(pendingOnboardingPrompt);
+      setPendingOnboardingPrompt(null);
+      return;
+    }
+    if (onboardingPrompt || !pendingAuthPrompt) return;
+    const prompt = pendingAuthPrompt;
     setPendingAuthPrompt(null);
-  }, [configTarget, pendingAuthPrompt]);
+    setAuthPrompt(prompt);
+    void markPluginAuthPrompted(prompt.pluginId, prompt.version, prompt.servers);
+  }, [configTarget, onboardingPrompt, pendingOnboardingPrompt, pendingAuthPrompt]);
 
   /** 已装插件按「市场:名称」建索引：目录逐行取安装态，别每行线性扫一遍 */
   const installedByKey = useMemo(() => {
@@ -1078,7 +1086,7 @@ export const MarketplaceView: FC<{
     await Promise.resolve(aui.threads.switchToNewThread());
     insertOrAppendDirective(
       aui as unknown as Parameters<typeof insertOrAppendDirective>[0],
-      buildSkillDirective(prompt.skillName),
+      buildSkillDirective(pluginSkillDisplayName(prompt.name, prompt.skillName)),
     );
   };
 
@@ -1611,7 +1619,12 @@ export const MarketplaceView: FC<{
             </AlertDialogTitle>
             <AlertDialogDescription>
               {t("marketplace.onboardingPrompt.desc", {
-                skill: onboardingPrompt?.skillName ?? "",
+                skill: onboardingPrompt
+                  ? pluginSkillDisplayName(
+                      onboardingPrompt.name,
+                      onboardingPrompt.skillName,
+                    )
+                  : "",
               })}
             </AlertDialogDescription>
           </AlertDialogHeader>

@@ -390,6 +390,7 @@ export const enMarketplace: typeof zhMarketplace = {
     onboardingStartFailed: "Could not start onboarding: {error}",
     installPolicyUnremovable: "Official preinstalled (unremovable)",
     deliveryCloud: "Cloud delivery included",
+    appNotInstalled: "Connector not installed",
     appUnknown: "Unknown connector",
     connectFailed: "Connection failed: {error}",
     appBindingName: "{name} → {target}",

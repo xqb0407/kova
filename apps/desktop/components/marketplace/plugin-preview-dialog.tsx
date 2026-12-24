@@ -61,7 +61,10 @@ import {
   insertIntoComposer,
   insertOrAppendDirective,
 } from "@/components/agent-thread/cm-composer-input";
-import { buildSkillDirective } from "@/lib/composer/skill-directive";
+import {
+  buildSkillDirective,
+  pluginSkillDisplayName,
+} from "@/lib/composer/skill-directive";
 import { PluginIcon } from "@/components/marketplace/plugin-icon";
 import { connectorForUrl } from "@/lib/connectors/catalog";
 import {
@@ -414,7 +417,8 @@ export const PluginPreviewDialog: FC<{
   const onboardingSkill = installed?.onboardingSkill ?? data?.onboardingSkill;
   const onboardingSkillName =
     installed?.onboardingSkillName ?? data?.onboardingSkillName;
-  const installationPolicy = data?.installationPolicy;
+  const installationPolicy =
+    installed?.installationPolicy ?? data?.installationPolicy;
   const deliveryTargets = data?.deliveryTargets;
   const exampleQueries = installed?.exampleQueries ?? data?.exampleQueries;
   const showcases = installed?.showcases ?? data?.showcases;
@@ -448,6 +452,18 @@ export const PluginPreviewDialog: FC<{
   const resolvedApps = useMemo(
     () => (apps ? resolvePluginAppBindings(apps) : []),
     [apps],
+  );
+  // MCP 组件段已为命中 Connector 的服务器渲染授权按钮时，apps 段不重复提供
+  // 同一个授权入口（按 URL 命中的 Connector 归并，两处只保留一处操作）。
+  const mcpAuthConnectorIds = useMemo(
+    () =>
+      new Set(
+        (components?.mcpServers ?? [])
+          .filter((c) => c.enabled)
+          .map((c) => connectorForUrl(c.url)?.id)
+          .filter((id): id is string => Boolean(id)),
+      ),
+    [components],
   );
   const [authBusyName, setAuthBusyName] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -519,6 +535,7 @@ export const PluginPreviewDialog: FC<{
   );
   const startOnboarding = useCallback(async () => {
     if (!installed || !onboardingSkillName) return;
+    const qualified = pluginSkillDisplayName(installed.name, onboardingSkillName);
     try {
       await markPluginOnboarding(
         installed.pluginId,
@@ -528,14 +545,14 @@ export const PluginPreviewDialog: FC<{
       );
       toast.success({
         title: t("marketplace.preview.onboardingStarted", {
-          name: onboardingSkillName,
+          name: qualified,
         }),
       });
       onClose();
       await Promise.resolve(aui.threads.switchToNewThread());
       insertOrAppendDirective(
         aui as unknown as Parameters<typeof insertOrAppendDirective>[0],
-        buildSkillDirective(onboardingSkillName),
+        buildSkillDirective(qualified),
       );
     } catch (err) {
       toast.error({
@@ -851,7 +868,8 @@ export const PluginPreviewDialog: FC<{
                         connector != null &&
                         server != null &&
                         !connected &&
-                        server.enabled !== false;
+                        server.enabled !== false &&
+                        !mcpAuthConnectorIds.has(connector.id);
                       return (
                         <ComponentRow
                           key={`${binding.sourcePath}:${binding.name}`}
@@ -876,11 +894,26 @@ export const PluginPreviewDialog: FC<{
                                 })
                           }
                           extra={
-                            <Pill>
-                              {connector
-                                ? connector.title
-                                : t("marketplace.preview.appUnknown")}
-                            </Pill>
+                            <span className="flex shrink-0 items-center gap-1.5">
+                              <Pill>
+                                {connector
+                                  ? connector.title
+                                  : t("marketplace.preview.appUnknown")}
+                              </Pill>
+                              {connector && installed != null ? (
+                                connected ? (
+                                  <Pill>{t("marketplace.preview.connected")}</Pill>
+                                ) : !server ? (
+                                  <Pill>
+                                    {t("marketplace.preview.appNotInstalled")}
+                                  </Pill>
+                                ) : server.enabled === false ? (
+                                  <Pill>
+                                    {t("marketplace.preview.disabled")}
+                                  </Pill>
+                                ) : null
+                              ) : null}
+                            </span>
                           }
                           action={
                             canConnect ? (

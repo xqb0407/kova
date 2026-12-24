@@ -44,6 +44,14 @@ function readRules(path: string): string | undefined {
   }
 }
 
+/** 回退 .gitignore 时仍附加内置默认排除（与 External 初始模板一致），
+ *  避免仓库 .gitignore 漏写 node_modules 等目录时放开全仓扫描。 */
+export function withDefaultWorkspaceIgnore(text: string): string {
+  const trimmed = text.replace(/^\uFEFF/, "").trim();
+  const defaults = DEFAULT_WORKSPACE_IGNORE_PATTERNS.join("\n");
+  return trimmed ? `${trimmed}\n${defaults}` : defaults;
+}
+
 export function workspaceIgnoreFromText(
   root: string,
   text: string,
@@ -51,6 +59,7 @@ export function workspaceIgnoreFromText(
   path = join(root, KOVA_IGNORE_FILE),
 ): WorkspaceIgnore {
   const patterns = text
+    .replace(/^\uFEFF/, "")
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
@@ -83,10 +92,11 @@ export function loadWorkspaceIgnore(root: string): WorkspaceIgnore {
   if (text !== undefined) {
     source = ".kovaignore";
   } else {
-    text = readRules(gitPath);
-    if (text !== undefined) {
+    const gitText = readRules(gitPath);
+    if (gitText !== undefined) {
       source = ".gitignore";
       path = gitPath;
+      text = withDefaultWorkspaceIgnore(gitText);
     } else {
       text = DEFAULT_WORKSPACE_IGNORE_PATTERNS.join("\n");
     }

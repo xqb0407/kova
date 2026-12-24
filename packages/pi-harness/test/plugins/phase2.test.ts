@@ -212,9 +212,33 @@ describe("M6-3 installationPolicy / deliveryTargets 解析", () => {
       expect(catalog.diagnostics?.join("\n")).toContain("DEFAULT_INSTALLED_UNREMOVABLE 仅官方市场生效");
       expect(catalog.diagnostics?.join("\n")).toContain('deliveryTargets 含未知目标 "web"');
       expect(catalog.plugins.find((p) => p.name === "invalid-policy")?.installationPolicy).toBeUndefined();
+      expect(catalog.plugins.find((p) => p.name === "invalid-policy")?.deliveryTargets).toEqual([
+        "desktop",
+      ]);
       expect(catalog.diagnostics?.join("\n")).toContain("installationPolicy 非法");
     } finally {
       removeMarketplace(record.id);
+    }
+  });
+
+  test("清单损坏时 installed.json 的不可卸载策略仍生效（库层 guard）", async () => {
+    const mktDir = join(tmp, "plugins", "cache", "rem-mkt");
+    const dir = join(mktDir, "rem-plugin");
+    try {
+      put(join(dir, ".kova-plugin", "plugin.json"), "{bad json");
+      put(join(dir, "installed.json"), {
+        pluginId: "rem-plugin@rem-mkt",
+        version: "1.0.0",
+        installationPolicy: "DEFAULT_INSTALLED_UNREMOVABLE",
+      });
+      resetPluginsForTest();
+      const { scanInstalledSync } = await import("../../src/plugins/store");
+      const row = scanInstalledSync().find((p) => p.pluginId === "rem-plugin@rem-mkt");
+      expect(row?.installationPolicy).toBe("DEFAULT_INSTALLED_UNREMOVABLE");
+      await expect(uninstallPlugin("rem-plugin@rem-mkt")).rejects.toThrow("不可卸载");
+    } finally {
+      rmSync(mktDir, { recursive: true, force: true });
+      resetPluginsForTest();
     }
   });
 });

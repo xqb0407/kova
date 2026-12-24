@@ -82,7 +82,8 @@ const MAX_WALKED_FILES = 5000;
 const MAX_MATCH_ENTRIES = 200;
 const MAX_GREP_FILE_BYTES = 512 * 1024;
 /** 遍历时跳过的目录名（含任意隐藏目录，. 开头） */
-import { loadWorkspaceIgnore, workspaceIgnoreFromText, type WorkspaceIgnore } from "../agent/workspace-ignore";
+import { loadWorkspaceIgnore } from "../agent/workspace-ignore";
+import { loadRemoteWorkspaceIgnore } from "./remote/workspace-ignore";
 
 const SKIP_DIRS = new Set(["node_modules", ".git"]);
 
@@ -171,7 +172,10 @@ function walkFiles(
         ? path.relative(ignoreOpts.workspaceRoot, abs).replaceAll("\\", "/")
         : rel;
       if (entry.isDirectory()) {
-        if (SKIP_DIRS.has(entry.name) || entry.name.startsWith(".")) continue;
+        // 有 .kovaignore 规则时目录排除交给规则文件（默认排除已在其内置/回退段），
+        // 不再叠加代码级黑名单，否则用户无法通过规则放开 node_modules 等目录。
+        if (entry.name.startsWith(".")) continue;
+        if (!ignoreOpts && SKIP_DIRS.has(entry.name)) continue;
         if (ignoreOpts?.ignore.ignores(wsRel, true)) continue;
         stack.push({ abs, rel });
       } else if (entry.isFile()) {
@@ -180,27 +184,6 @@ function walkFiles(
       }
     }
   }
-}
-
-/** 远程工作区忽略规则：读远端 .kovaignore/.gitignore，缺失回退内置默认 */
-async function loadRemoteWorkspaceIgnore(
-  target: RemoteTarget,
-  cwd: string,
-): Promise<WorkspaceIgnore> {
-  try {
-    const marker = "__KOVA_IGNORE__";
-    const result = await remoteExec(
-      target,
-      `if [ -f .kovaignore ]; then printf '${marker}'; cat .kovaignore; elif [ -f .gitignore ]; then printf '${marker}'; cat .gitignore; fi`,
-      { cwd, timeoutMs: 3_000, resolveOnNonZeroExit: true },
-    );
-    if (result.stdout.startsWith(marker)) {
-      return workspaceIgnoreFromText(cwd, result.stdout.slice(marker.length));
-    }
-  } catch {
-    /* 规则读取失败回退内置默认，不阻断搜索 */
-  }
-  return workspaceIgnoreFromText(cwd, "", "builtin");
 }
 
 /** glob 工具：按模式匹配工作区内文件路径；远程会话经 SSH find + 本侧正则过滤 */
@@ -236,18 +219,34 @@ function buildGlobTool(
       const remoteTarget = getRemoteTarget?.() ?? null;
       if (remoteTarget) {
         // 远程：find 列文件（相对化），正则过滤同款语义；不存在时报目录不可达
-        const relBase = path.posix.normalize(base.replaceAll("\\", "/").replace(/\/+$/, ""));
+        const relBase = path.posix.normalize(base.replaceAll("\\", "/").replace(/\/+$/, "")) || "/";
         const files = await remoteListFiles(remoteTarget, cwd, relBase).catch(() => {
           throw new Error(`remote directory not found: ${sub ?? "."}`);
         });
         const ignore = await loadRemoteWorkspaceIgnore(remoteTarget, cwd);
-        for (const rel of files) {
+        const cwdPosix = path.posix.normalize(cwd.replaceAll("\\", "/").replace(/\/+$/, "")) || "/";
+        const basePrefix =
+          relBase === cwdPosix
+            ? ""
+            : relBase.startsWith(cwdPosix === "/" ? "/" : `${cwdPosix}/`)
+              ? relBase.slice(cwdPosix === "/" ? 1 : cwdPosix.length + 1)
+              : null;
+        for (const wsRel of files) {
           if (matches.length >= MAX_MATCH_ENTRIES) {
             truncated = true;
             break;
           }
-          const wsRel = relBase && relBase !== "." ? path.posix.join(relBase, rel) : rel;
-          if (ignore.ignores(wsRel, false)) continue;
+          // 本地 glob 输出相对检索根（path）的路径，远程对齐同一口径；
+          // ignore 规则仍按工作区相对路径判定。
+          const rel =
+            basePrefix === null
+              ? wsRel.startsWith(`${relBase}/`)
+                ? wsRel.slice(relBase.length + 1)
+                : wsRel
+              : basePrefix && wsRel.startsWith(`${basePrefix}/`)
+                ? wsRel.slice(basePrefix.length + 1)
+                : wsRel;
+          if (basePrefix !== null && ignore.ignores(wsRel, false)) continue;
           if (re.test(rel) || re.test(path.posix.basename(rel))) matches.push(rel);
         }
       } else {

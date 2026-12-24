@@ -251,7 +251,9 @@ function catalogMetadata(
       );
     }
   }
-  let deliveryTargets: CatalogPluginEntry["deliveryTargets"];
+  let deliveryTargets: NonNullable<CatalogPluginEntry["deliveryTargets"]> = [
+    "desktop",
+  ];
   const rawTargets = policy?.deliveryTargets ?? raw.deliveryTargets;
   if (rawTargets !== undefined) {
     if (Array.isArray(rawTargets)) {
@@ -267,6 +269,11 @@ function catalogMetadata(
         }
       }
       if (valid.length > 0) deliveryTargets = valid;
+      else if (diagnostics) {
+        diagnostics.push(
+          `plugins[${entryName ?? ""}]: deliveryTargets 为空或全部非法，回落默认 desktop`,
+        );
+      }
     } else if (diagnostics) {
       diagnostics.push(`plugins[${entryName ?? ""}]: deliveryTargets 必须是数组，已忽略`);
     }
@@ -279,7 +286,7 @@ function catalogMetadata(
     ...(category ? { category } : {}),
     ...(authPolicy ? { authPolicy } : {}),
     ...(installationPolicy ? { installationPolicy } : {}),
-    ...(deliveryTargets ? { deliveryTargets } : {}),
+    deliveryTargets,
     ...(Array.isArray(raw.keywords)
       ? {
           keywords: (raw.keywords as unknown[])
@@ -1510,6 +1517,10 @@ function cacheRootSignatureOf(dir: string): string {
 
 /** 卸载：删物化目录 + 清开关残留。组件级 kv 残留由各子系统 stateKey 天然失配，无需清理 */
 export async function uninstallPlugin(pluginId: string): Promise<void> {
+  const target = scanInstalledSync().find((p) => p.pluginId === pluginId);
+  if (target?.installationPolicy === "DEFAULT_INSTALLED_UNREMOVABLE") {
+    throw new Error("该插件为官方预装不可卸载（可停用）");
+  }
   const at = pluginId.lastIndexOf("@");
   if (at <= 0) throw new Error(`非法插件身份 "${pluginId}"`);
   const name = pluginId.slice(0, at);

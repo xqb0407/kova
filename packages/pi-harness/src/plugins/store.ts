@@ -158,11 +158,21 @@ export function scanInstalledSync(): InstalledPlugin[] {
       const pluginId = `${name}@${mktId}`;
       // 伪市场（「本地安装」）不在登记表里：身份固定、无"市场已移除"一说
       const isLocal = mktId === LOCAL_MKT_ID;
+      // 安装元数据落点分模式：拷贝装在目录内 installed.json；
+      // 链接装在 cache 条目的兄弟文件（写进源目录会污染用户仓库）。
+      // 元数据必须在解析清单前读取：清单损坏时安装策略（不可卸载）仍须生效。
+      const meta = readInstallMeta(dir, linked);
+      const metaAuthPolicy =
+        meta.authPolicy === "on_install" || meta.authPolicy === "on_use"
+          ? meta.authPolicy
+          : undefined;
+      const metaInstallationPolicy =
+        meta.installationPolicy === "USER_MANAGED" ||
+        meta.installationPolicy === "DEFAULT_INSTALLED_UNREMOVABLE"
+          ? meta.installationPolicy
+          : undefined;
       try {
         const manifest = parsePluginManifest(dir);
-        // 安装元数据落点分模式：拷贝装在目录内 installed.json；
-        // 链接装在 cache 条目的兄弟文件（写进源目录会污染用户仓库）
-        const meta = readInstallMeta(dir, linked);
         // 拷贝装的本地安装插件也带 sourcePath（installed.json 记录），"检查更新"据此重拷
         const metaSourcePath = !linked ? asString(meta.sourcePath) : undefined;
         const catalogName = asString(meta.catalogName);
@@ -177,12 +187,9 @@ export function scanInstalledSync(): InstalledPlugin[] {
           ...(typeof meta.contentDigest === "string" && meta.contentDigest
             ? { contentDigest: meta.contentDigest }
             : {}),
-          ...(meta.authPolicy === "on_install" || meta.authPolicy === "on_use"
-            ? { authPolicy: meta.authPolicy }
-            : {}),
-          ...(meta.installationPolicy === "USER_MANAGED" ||
-          meta.installationPolicy === "DEFAULT_INSTALLED_UNREMOVABLE"
-            ? { installationPolicy: meta.installationPolicy }
+          ...(metaAuthPolicy ? { authPolicy: metaAuthPolicy } : {}),
+          ...(metaInstallationPolicy
+            ? { installationPolicy: metaInstallationPolicy }
             : {}),
           installedAt: typeof meta.installedAt === "string" ? meta.installedAt : "",
           sourceMissing: !isLocal && !mktNames.has(mktId),
@@ -200,6 +207,10 @@ export function scanInstalledSync(): InstalledPlugin[] {
           name,
           version: "0.0.0",
           installedAt: "",
+          ...(metaAuthPolicy ? { authPolicy: metaAuthPolicy } : {}),
+          ...(metaInstallationPolicy
+            ? { installationPolicy: metaInstallationPolicy }
+            : {}),
           sourceMissing: !isLocal && !mktNames.has(mktId),
           enabled: isPluginEnabled(pluginId),
           manifest: {

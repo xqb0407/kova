@@ -383,6 +383,7 @@ export const zhMarketplace = {
     onboardingStartFailed: "开始引导失败：{error}",
     installPolicyUnremovable: "官方预装不可卸载",
     deliveryCloud: "含云端分发",
+    appNotInstalled: "未安装连接器",
     appUnknown: "未知连接器",
     connectFailed: "连接失败：{error}",
     appBindingName: "{name} → {target}",

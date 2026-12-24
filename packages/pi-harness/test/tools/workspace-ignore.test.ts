@@ -40,6 +40,11 @@ describe(".kovaignore 工作区忽略规则", () => {
       // .kovaignore 存在时不叠加 .gitignore
       expect(ig.ignores("only-git.ts")).toBe(false);
 
+      // UTF-8 BOM 不应吞掉首条规则
+      writeFileSync(join(dir, ".kovaignore"), "\uFEFFignored.ts\n");
+      expect(loadWorkspaceIgnore(dir).ignores("ignored.ts")).toBe(true);
+      writeFileSync(join(dir, ".kovaignore"), "ignored.ts\nignored-dir/\n");
+
       rmSync(join(dir, ".kovaignore"));
       const git = loadWorkspaceIgnore(dir);
       expect(git.source).toBe(".gitignore");

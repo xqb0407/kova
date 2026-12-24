@@ -18,6 +18,7 @@ import type { RemoteTarget } from "../types";
 import { quotePosixShellArg } from "../tools/remote/ssh-exec";
 import { remoteExec } from "../tools/remote/exec";
 import { remoteListFiles } from "../tools/remote/remote-tool-call";
+import { loadRemoteWorkspaceIgnore } from "../tools/remote/workspace-ignore";
 
 /** 单次 git grep 输出字节上限：4MiB */
 const GREP_MAX_BYTES = 4 * 1024 * 1024;
@@ -140,8 +141,8 @@ function scanFileNames(
       if (entry.name.startsWith(".") && entry.name !== ".env.example") continue;
       const fileRel = rel ? `${rel}/${entry.name}` : entry.name;
       if (entry.isDirectory()) {
-        if (NAME_SCAN_SKIP.has(entry.name) || depth >= 12) continue;
-        if (ignore?.ignores(fileRel, true)) continue;
+        if (depth >= 12) continue;
+        if (ignore ? ignore.ignores(fileRel, true) : NAME_SCAN_SKIP.has(entry.name)) continue;
         visited += 1;
         walk(fileRel, depth + 1);
         continue;
@@ -225,6 +226,7 @@ export async function searchProjectDirRemote(
   const trimmed = query.trim();
   if (!trimmed) return EMPTY;
   const base = cwd.replaceAll(sep, "/").replace(/\/+$/, "") || "/";
+  const ignore = await loadRemoteWorkspaceIgnore(target, base);
   let out = "";
   try {
     // 与本地同参：-z 路径 NUL 分隔、-n 行号、-F 固定串；head -c 截断防失控
@@ -257,6 +259,7 @@ export async function searchProjectDirRemote(
       const preview = bytes.subarray(lineEnd + 1, previewEnd).toString("utf8");
       offset = nl < 0 ? bytes.length : nl + 1;
       if (!rel || !Number.isFinite(line)) continue;
+      if (ignore.ignores(rel, false)) continue;
       hits.push({ rel, name: rel.split("/").pop() ?? rel, line, preview: preview.trimEnd() });
       if (hits.length >= GREP_MAX_MATCHES) { truncated = true; break; }
     }
@@ -275,6 +278,7 @@ export async function searchProjectDirRemote(
         const needle = trimmed.toLowerCase();
         for (const rel of rels) {
           if (seen.has(rel)) continue;
+          if (ignore.ignores(rel, false)) continue;
           if (!rel.toLowerCase().includes(needle)) continue;
           files.push({ rel, name: rel.split("/").pop() ?? rel });
           if (files.length >= GREP_MAX_MATCHES) { truncated = true; break; }
@@ -293,6 +297,7 @@ export async function searchProjectDirRemote(
     const files: ProjectFileHit[] = [];
     let truncated = false;
     for (const rel of rels) {
+      if (ignore.ignores(rel, false)) continue;
       if (!rel.toLowerCase().includes(needle)) continue;
       files.push({ rel, name: rel.split("/").pop() ?? rel });
       if (files.length >= GREP_MAX_MATCHES) { truncated = true; break; }
@@ -354,10 +359,10 @@ export async function scanProjectContent(
         truncated = true;
         return;
       }
-      if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
+      if (entry.name.startsWith(".")) continue;
       const childRel = rel ? `${rel}/${entry.name}` : entry.name;
       if (entry.isDirectory()) {
-        if (depth >= 12 || NAME_SCAN_SKIP.has(entry.name)) continue;
+        if (depth >= 12) continue;
         if (ignore.ignores(childRel, true)) continue;
         await walk(childRel, depth + 1);
         continue;

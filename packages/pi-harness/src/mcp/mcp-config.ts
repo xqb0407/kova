@@ -1626,6 +1626,9 @@ export async function listPluginMcpComponents(
     root: manifest.root,
     manifestKind: manifest.manifestKind,
     ...(manifest.schemaVersion ? { schemaVersion: manifest.schemaVersion } : {}),
+    ...(manifest.agentSchemaVersion
+      ? { agentSchemaVersion: manifest.agentSchemaVersion }
+      : {}),
     ...(manifest.permissions ? { permissions: manifest.permissions } : {}),
     ...(workspace ? { workspace } : {}),
   };
