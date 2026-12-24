@@ -48,6 +48,7 @@ import {
   truncateUrl,
 } from "./browser-format";
 import { ConsoleMessageBudget } from "./browser-console-budget";
+import { HOST_CONSOLE_NOISE_RE, earlyConsole } from "./browser-console-early";
 import {
   clearNetworkEntries,
   networkEntries,
@@ -204,6 +205,23 @@ function browserOpenPanel(args: { url?: unknown; threadId?: unknown }): null {
 function sanitizeDownloadName(raw: string): string {
   const cleaned = (raw ?? "").replace(/[\\/:*?"<>|\x00-\x1f]/g, "_").trim();
   return (cleaned.length > 0 ? cleaned : "download").slice(0, 120);
+}
+
+/* ------------------------- 控制台早采（attach → 绑定 之间） ------------------------- */
+
+/** 已登记早采的 guest（attach 可能被多次上报，幂等保护）。 */
+const earlyConsoleWired = new WeakSet<WebContents>();
+
+/** 主进程拿到 guest 的第一时间登记早采（browser-guards 的 did-attach-webview 调用）：
+ *  首屏日志打在 guest dom-ready 之前，等渲染端上报 browser_bind_guest 再挂监听已错过。
+ *  攒下的日志在 wireConsole（页面绑定）时交给页面缓冲，再走批量推送补给面板。 */
+export function watchGuestConsoleEarly(wc: WebContents): void {
+  if (earlyConsoleWired.has(wc)) return;
+  earlyConsoleWired.add(wc);
+  const id = wc.id;
+  earlyConsole.begin(id);
+  wc.on("console-message", (details) => earlyConsole.push(id, details));
+  wc.once("destroyed", () => earlyConsole.drop(id));
 }
 
 // Each page owns its navigation, console, viewport and in-flight action state.
@@ -749,19 +767,26 @@ async function injectAgentCss(wc: WebContents, params: any): Promise<{ output: s
   };
 }
 
-/** Electron 在未打包构建里会给每个渲染进程打印安全提示；guest 是三方页面，
- *  CSP 由站点自行决定、应用既无法也不该改，这类提示对页面调试纯属噪声。
- *  只折叠 CSP 这一条（与 frontend-logging.ts 的「窄匹配宿主噪声」同款），
- *  其余安全告警仍原样进控制台。 */
-const HOST_SECURITY_NOISE_RE =
-  /Electron Security Warning \(Insecure Content-Security-Policy\)/;
-
 function wireConsole(wc: WebContents): void {
   if (consoleWired.has(wc)) return;
   consoleWired.add(wc);
+  // 交接早采：attach→绑定之间攒下的首屏日志补进本页缓冲，随批量推送一并给面板
+  // （面板挂载时那次全量拉取跑在页面存在之前，空手而归，这些日志它没见过）。
+  const early = earlyConsole.take(wc.id);
+  for (const item of early) {
+    const entry: ConsoleEntry = { id: ++consoleSeq, ...item };
+    consoleEntries.push(entry);
+    consolePending.push(entry);
+  }
+  if (consoleEntries.length > CONSOLE_MAX) {
+    consoleEntries.splice(0, consoleEntries.length - CONSOLE_MAX);
+  }
+  if (early.length > 0 && consoleFlushTimer === null) {
+    consoleFlushTimer = setTimeout(flushConsole, 150);
+  }
   wc.on("console-message", (details) => {
     const message = String(details?.message ?? "");
-    if (!message || HOST_SECURITY_NOISE_RE.test(message)) return;
+    if (!message || HOST_CONSOLE_NOISE_RE.test(message)) return;
     // 刷屏预算在入口扣：超额的连对象都不建，主进程摄入量有硬上界
     if (!consoleBudget.allow()) return;
     const level = (details?.level ?? "info") as ConsoleLevel;

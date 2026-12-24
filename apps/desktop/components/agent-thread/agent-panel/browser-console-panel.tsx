@@ -57,6 +57,28 @@ const FILTER_LABEL: Record<LevelFilter, string> = {
   warning: "仅警告",
 };
 
+/** 本地日志上限，与主进程环形缓冲同值 */
+const CONSOLE_MAX_VIEW = 300;
+
+/**
+ * 快照与增量并轨：两边都是主进程的自增 id，按 id 去重后按 id 排序。
+ * 不能直接拿 GET 快照整表盖：主进程 flush 时把 consolePending 取走了，
+ * 被盖掉的那几条不会再发第二遍（丢的是真日志，不是闪一下）。
+ */
+function mergeConsoleEntries(
+  prev: ConsoleEntry[],
+  incoming: ConsoleEntry[],
+): ConsoleEntry[] {
+  if (incoming.length === 0) return prev;
+  const byId = new Map<number, ConsoleEntry>();
+  for (const e of prev) byId.set(e.id, e);
+  for (const e of incoming) byId.set(e.id, e);
+  const next = [...byId.values()].sort((a, b) => a.id - b.id);
+  return next.length > CONSOLE_MAX_VIEW
+    ? next.slice(next.length - CONSOLE_MAX_VIEW)
+    : next;
+}
+
 /**
  * 浏览器面板底部控制台（仿 Trae）：列出 guest 页面的 console 消息
  * （主进程 browser.ts 采集，环形缓冲 300 条、主框架导航即清空），
@@ -142,14 +164,11 @@ export const BrowserConsolePanel: FC<{ pageUrl: string; tabId: string; threadId:
   useEffect(() => {
     let alive = true;
     let unlisten: (() => void) | undefined;
-    desktopCore()
-      .then(({ invoke }) =>
-        invoke<{ entries: ConsoleEntry[] }>("browser_console_get", { tabId, threadId }),
-      )
-      .then((r) => {
-        if (alive && Array.isArray(r?.entries)) setEntries(r.entries);
-      })
-      .catch(() => {});
+    /** 已清空（用户点清空 / 主框架导航）：此后到达的全量快照一律丢弃，
+     *  否则会把刚清掉的旧页日志又抬回来；新日志走推送，不靠快照。 */
+    let cleared = false;
+
+    // 先订阅再拉取：标签页比 guest 先挂载，拉取可能要等几拍，这期间的日志不能漏。
     import("@/desktop-bridge/event")
       .then(({ listen }) =>
         listen<{ entries: ConsoleEntry[]; reset?: boolean; tabId?: string }>("browser:console", (e) => {
@@ -157,6 +176,7 @@ export const BrowserConsolePanel: FC<{ pageUrl: string; tabId: string; threadId:
           // 主进程在主框架导航/guest 销毁时清空环缓冲并广播 reset：渲染端
           // 必须同步归零，否则旧页日志会一直挂在面板上。
           if (e.payload?.reset === true) {
+            cleared = true;
             setEntries([]);
             setExpandedId(null);
             return;
@@ -165,7 +185,9 @@ export const BrowserConsolePanel: FC<{ pageUrl: string; tabId: string; threadId:
           if (batch.length === 0) return;
           setEntries((prev) => {
             const next = [...prev, ...batch];
-            return next.length > 300 ? next.slice(next.length - 300) : next;
+            return next.length > CONSOLE_MAX_VIEW
+              ? next.slice(next.length - CONSOLE_MAX_VIEW)
+              : next;
           });
           if (
             !userToggledRef.current &&
@@ -180,10 +202,38 @@ export const BrowserConsolePanel: FC<{ pageUrl: string; tabId: string; threadId:
         else fn();
       })
       .catch(() => {});
+
+    // 全量对齐：页面要等 guest dom-ready 上报后才存在，那之前 browser_console_get
+    // 直接抛 no browser tab is mounted。面板几乎总是比页面快，所以只拉一次必然空手，
+    // 退避重试几拍；再晚也没关系，主进程从 attach 起就在早采，绑定后会整批推过来。
+    const pull = async () => {
+      for (const delay of [0, 300, 900, 2000]) {
+        if (delay > 0) await new Promise((r) => setTimeout(r, delay));
+        if (!alive || cleared) return;
+        try {
+          const { invoke } = await desktopCore();
+          const r = await invoke<{ entries: ConsoleEntry[] }>("browser_console_get", {
+            tabId,
+            threadId,
+          });
+          if (!alive || cleared) return;
+          if (Array.isArray(r?.entries)) {
+            // 合并而不是覆盖：推送可能已先到几条，快照里没得它们
+            setEntries((prev) => mergeConsoleEntries(prev, r.entries));
+            return;
+          }
+        } catch {
+          /* 页面尚未绑定：下一拍再试 */
+        }
+      }
+    };
+    void pull();
+
     return () => {
       alive = false;
       unlisten?.();
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const errorCount = useMemo(
@@ -341,7 +391,12 @@ export const BrowserConsolePanel: FC<{ pageUrl: string; tabId: string; threadId:
         >
           {visible.length === 0 ? (
             <div className="text-muted-foreground py-3 text-center text-xs">
-              {entries.length === 0 ? "暂无日志" : "当前过滤下没有日志"}
+              {/* 空白标签本来就没日志：别说成「页面打了日志却没采到」的样子 */}
+              {entries.length === 0
+                ? pageUrl
+                  ? "暂无日志"
+                  : "这个标签还没加载网页"
+                : "当前过滤下没有日志"}
             </div>
           ) : (
             visible.map((e) => {
