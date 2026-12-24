@@ -29,7 +29,10 @@ import {
   writeEditToolCallIdsByPath,
   type MessageArtifact,
 } from "@/lib/panels/artifacts";
-import { useResolvedArtifacts } from "@/lib/panels/use-artifacts";
+import {
+  useResolvedArtifacts,
+  useTrustedRoots,
+} from "@/lib/panels/use-artifacts";
 import { useTurnEdits } from "@/lib/pi/pi-edits";
 import { getLiveTurnId } from "@/lib/pi/pi-runtime/pi-client-base";
 import { checkpointEntryKey, useRunCheckpoints } from "@/lib/pi/pi-checkpoints";
@@ -603,6 +606,9 @@ export const MessageArtifacts: FC = () => {
         : new Map<string, string>(),
     [parts, cwd],
   );
+  // 项目附加根：消息流降级路径的界内判定（roots 未加载时先只认 cwd，
+  // 到位后 memo 自动重收；共享缓存，每 cwd 只往返一次）
+  const projectRoots = useTrustedRoots(cwd);
   const turnEdits = turnId ? editsByTurn.get(turnId) : undefined;
   const candidates = useMemo(() => {
     if (!parts || !cwd) return [];
@@ -621,7 +627,14 @@ export const MessageArtifacts: FC = () => {
     // 降级：v1 条目 / 无条目 / 清单为空 / 查询失败 / 清单无交付物 → 消息流推导。
     // 只认本会话工具行（write/edit）与子代理交付物；bash/脚本写盘没有会话
     // 证据，按「没证据不展示」口径不上产物卡（Git 面板/文件树可看）。
-    const legacy = collectTurnArtifactCandidates({ parts, cwd, subagentPaths });
+    // 界外路径（临时目录草稿等）同样不收：实时打开/预览都被主进程拦，
+    // 出卡只会给一个点开报错的半残按钮。
+    const legacy = collectTurnArtifactCandidates({
+      parts,
+      cwd,
+      roots: projectRoots,
+      subagentPaths,
+    });
     return mergeArtifactCandidates(legacy, ARTIFACT_CANDIDATE_LIMIT);
   }, [
     parts,
@@ -631,6 +644,7 @@ export const MessageArtifacts: FC = () => {
     turnEdits,
     toolCallIdByAbsPath,
     subagentPaths,
+    projectRoots,
   ]);
   const { artifacts, settled: statSettled } = useResolvedArtifacts(candidates, cwd);
   // 所有权清单在途时先不渲染：先闪消息流清单再被替换比晚一拍出现更糟

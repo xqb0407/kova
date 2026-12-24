@@ -278,6 +278,18 @@ function toWorkspaceRelativePath(cwd: string, absPath: string): string | null {
   return target.startsWith(`${root}/`) ? target.slice(root.length + 1) : null;
 }
 
+/** absPath 是否落在 root 内（其子树）；产物「界内/界外」判定用 */
+function withinRoot(absPath: string, root: string): boolean {
+  const target = normalizeAbsolutePath(absPath);
+  const base = normalizeAbsolutePath(root).replace(/\/$/, "");
+  // Windows 盘符路径（d:/… 与 D:/…）大小写不敏感：主进程 realpath 判得出界内，
+  // 渲染层不能因大小写差异把正当交付物误杀成界外；POSIX 路径保持区分
+  const [t, b] = /^[A-Za-z]:\//.test(target)
+    ? [target.toLowerCase(), base.toLowerCase()]
+    : [target, base];
+  return t === b || t.startsWith(`${b}/`);
+}
+
 function baseName(path: string): string {
   const norm = path.replace(/\\/g, "/");
   return norm.slice(norm.lastIndexOf("/") + 1) || norm;
@@ -479,6 +491,11 @@ export function mergeArtifactCandidates(
 /**
  * 本轮产物候选（消息流降级路径）：write / edit / 子代理路径。
  * 不读磁盘；存在性/大小由 finalizeArtifactCandidates 处理。
+ *
+ * 只收界内路径（cwd 或 roots 之一内）：界外文件（agent 的临时草稿纸，如系统
+ * 临时目录里的探针）实时读取、浏览器预览、画布面板全都够不着——出卡只会给出
+ * 一个点开必报错的半残按钮。所有权清单（turnEditsToArtifactCandidates）天然
+ * 只含登记根内条目，无需此过滤。
  */
 export function collectTurnArtifactCandidates(
   input: CollectTurnArtifactCandidatesInput,
@@ -530,12 +547,23 @@ export function collectTurnArtifactCandidates(
     partIndex += 1;
   }
 
-  return mergeArtifactCandidates(candidates);
+  // 界外候选直接丢弃（判定口径见函数注释）；roots 未给时只认 cwd
+  const trustedRoots = [
+    normalizeAbsolutePath(input.cwd),
+    ...(input.roots ?? []).map(normalizeAbsolutePath),
+  ];
+  const scoped = candidates.filter((candidate) =>
+    trustedRoots.some((root) => withinRoot(candidate.absPath, root)),
+  );
+
+  return mergeArtifactCandidates(scoped);
 }
 
 export interface CollectTurnArtifactCandidatesInput {
   parts: ThreadMessage["content"];
   cwd: string;
+  /** cwd 之外的其余可信根（项目附加目录）；缺省只认 cwd */
+  roots?: readonly string[];
   /** Task toolCallId → 子代理写出的路径列表 */
   subagentPaths?: ReadonlyMap<string, readonly string[]>;
 }

@@ -141,6 +141,46 @@ describe("collectTurnArtifactCandidates", () => {
     expect(candidates.every((c) => c.source === "subagent")).toBe(true);
   });
 
+  test("界外绝对路径不收（临时目录草稿）：实时打开/预览必报错，不给半残卡", () => {
+    const candidates = collectTurnArtifactCandidates({
+      parts: partsOf([
+        write("w1", "/tmp/eprobe/host.html", "<html/>"),
+        write("w2", "report.md", "# hi"),
+      ]),
+      cwd: CWD,
+    });
+    expect(candidates.map((c) => c.base)).toEqual(["report.md"]);
+  });
+
+  test("附加根（roots）内的绝对路径照常收录：多项目工作区交付物不误伤", () => {
+    const candidates = collectTurnArtifactCandidates({
+      parts: partsOf([
+        write("w1", "/external/notes.md", "# hi"),
+        write("w2", "/tmp/scratch.md", "x"),
+      ]),
+      cwd: CWD,
+      roots: [CWD, "/external"],
+    });
+    expect(candidates.map((c) => c.base)).toEqual(["notes.md"]);
+  });
+
+  test("Windows 盘符路径大小写不同不误杀：D:/… 与 d:/… 是同一位置", () => {
+    const candidates = collectTurnArtifactCandidates({
+      parts: partsOf([write("w1", "d:/Work/Proj/Report.md", "# hi")]),
+      cwd: "D:/work/proj",
+    });
+    expect(candidates.map((c) => c.base)).toEqual(["Report.md"]);
+  });
+
+  test("子代理界外绝对路径（teammate 独立 worktree）同样不收", () => {
+    const candidates = collectTurnArtifactCandidates({
+      parts: partsOf([task("t1")]),
+      cwd: CWD,
+      subagentPaths: new Map([["t1", ["report.md", "/other-wt/plan.md"]]]),
+    });
+    expect(candidates.map((c) => c.base)).toEqual(["report.md"]);
+  });
+
   test("同路径多次 write：保留最后一次 write 的 toolCallId", () => {
     const candidates = collectTurnArtifactCandidates({
       parts: partsOf([

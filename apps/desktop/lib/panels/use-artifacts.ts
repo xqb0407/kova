@@ -14,6 +14,10 @@ import {
 import { statArtifactPaths } from "@/lib/panels/artifact-stats";
 import { getTurnIndex, getTurnParts } from "@/lib/panels/message-turns";
 import {
+  fetchTrustedRoots,
+  subscribeTrustedRootsInvalidation,
+} from "@/lib/pi/pi-project-dirs";
+import {
   getSubagentArtifactPaths,
   useSubagentArtifactVersion,
 } from "@/lib/subagent/subagent-runs";
@@ -109,6 +113,48 @@ export function useResolvedArtifacts(
   return { artifacts: state.artifacts, settled: true };
 }
 
+/** 固定的空列表（memo 依赖的稳定引用） */
+const NO_ROOTS: readonly string[] = [];
+
+/**
+ * 会话生效根（主根 + 附加根）：消息流降级候选的界内/界外判定用。
+ * 未查到前只认主根（界外卡宁缺勿错，到位后候选 memo 自动重收）；
+ * 底层 fetchTrustedRoots 按 cwd 缓存，多个入口共享一次往返。
+ *
+ * 根数量按所属 cwd 对齐：切会话（cwd 变化）瞬间旧根立刻失效，
+ * 不会拿上个会话的附加根替本次会话放行（查询失败时也一样）。
+ */
+export function useTrustedRoots(cwd: string | null): readonly string[] {
+  const [state, setState] = useState<{
+    cwd: string;
+    roots: readonly string[];
+  } | null>(null);
+  // 根缓存失效（projects_changed / 通道换代）→ 重查重判，挂着的卡片即时跟上
+  const [version, setVersion] = useState(0);
+  useEffect(
+    () => subscribeTrustedRootsInvalidation(() => setVersion((v) => v + 1)),
+    [],
+  );
+  useEffect(() => {
+    if (!cwd) return;
+    let alive = true;
+    void fetchTrustedRoots(cwd)
+      .then((next) => {
+        if (alive) setState({ cwd, roots: next });
+      })
+      .catch(() => {
+        // 查不到就当只有主根：界外卡宁可不显示，也不给点开报错的按钮
+      });
+    return () => {
+      alive = false;
+    };
+  }, [cwd, version]);
+  return useMemo(
+    () => (state && state.cwd === cwd ? state.roots : NO_ROOTS),
+    [state, cwd],
+  );
+}
+
 /**
  * 最近一轮的产物（面板「产物」标签页与快速查看浮层的数据源）：
  * **不跨轮累计**——只取当前线程最后一轮的产物（与消息尾部产物卡同源同口径），
@@ -196,6 +242,7 @@ export function useThreadArtifacts(
       lastTurn && cwd ? getTurnParts(scanMessages, lastTurn.key) : [],
     [scanMessages, cwd, lastTurn],
   );
+  const trustedRoots = useTrustedRoots(cwd);
 
   const legacyCandidates = useMemo(() => {
     if (!cwd || lastTurnParts.length === 0) return [];
@@ -208,9 +255,10 @@ export function useThreadArtifacts(
     return collectTurnArtifactCandidates({
       parts: lastTurnParts,
       cwd,
+      roots: trustedRoots,
       subagentPaths,
     });
-  }, [lastTurnParts, cwd, subagentVersion]);
+  }, [lastTurnParts, cwd, subagentVersion, trustedRoots]);
 
   // 最新一轮 write/edit 的 toolCallId 指数（同路径取最后一次成功调用）
   const toolCallIdByAbsPath = useMemo(
