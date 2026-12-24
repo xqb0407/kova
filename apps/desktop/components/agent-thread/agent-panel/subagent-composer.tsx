@@ -33,7 +33,10 @@ const SendButton: FC<{
     disabled={disabled}
     aria-label="发送"
     title="发送（Enter）"
-    className="bg-primary text-primary-foreground hover:bg-primary/85 focus-visible:ring-ring/40 inline-flex size-8 shrink-0 items-center justify-center rounded-full shadow-sm transition-[background-color,opacity,transform] focus-visible:ring-2 focus-visible:outline-none active:scale-95 disabled:pointer-events-none disabled:opacity-40"
+    // mb-0.5：单行时输入区 36px、按钮 32px，items-end 贴底会让按钮中心比胶囊
+    // 中心低 2px（肉眼看得出来「没居中」）；上提 2px 后单行严格居中，多行时
+    // 仍然是贴底（只差 2px 的内缩，不影响「发送键始终贴底」的语义）
+    className="bg-primary text-primary-foreground hover:bg-primary/85 focus-visible:ring-ring/40 mb-0.5 inline-flex size-8 shrink-0 items-center justify-center rounded-full shadow-sm transition-[background-color,opacity,transform] focus-visible:ring-2 focus-visible:outline-none active:scale-95 disabled:pointer-events-none disabled:opacity-40"
   >
     {sending ? (
       <LoaderCircleIcon className="size-4 animate-spin" />
