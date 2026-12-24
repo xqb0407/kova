@@ -1213,6 +1213,13 @@ export type PiQuestionSettings = {
   planMode: PiQuestionWaitMode;
 };
 
+/** 消息流显示设置（事实源在 sidecar kv pi.messageStream，经
+ *  get_message_stream_settings / set_message_stream_settings 推拉） */
+export type PiMessageStreamSettings = {
+  /** 开关：每轮显示全部思考还是只保留第一条 */
+  showReasoning: boolean;
+};
+
 /** 智能体运行设置（事实源在 sidecar kv pi.subagentMaxConcurrency / pi.backgroundTasks*） */
 export type PiSubagentSettings = {
   /** 单会话同时运行的子智能体上限（sidecar 钳制 [1, 16]，默认 8） */
@@ -1757,6 +1764,7 @@ export type PiResponse =
   | { type: "hooks"; hooks: PiHookConfig[] }
   | { type: "auto_review"; settings: PiAutoReviewSettings }
   | { type: "question_settings"; settings: PiQuestionSettings }
+  | { type: "message_stream_settings"; settings: PiMessageStreamSettings }
   | { type: "subagent_settings"; settings: PiSubagentSettings }
   | { type: "sandbox"; settings: PiSandboxConfig; envForced?: boolean; envDisabled?: boolean }
   | PiMemoryFilesResponse

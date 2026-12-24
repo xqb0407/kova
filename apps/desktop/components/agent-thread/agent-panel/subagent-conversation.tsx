@@ -47,6 +47,7 @@ import { OdometerText } from "@/components/ui/odometer-number";
 import { startFoldScroll } from "../fold-scroll-coordinator";
 import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
 import { useT } from "@/lib/i18n";
+import { useMessageStreamSettings } from "@/lib/pi/message-stream-settings";
 import { setTurnCollapsed, useTurnCollapsed } from "@/lib/panels/turn-collapse";
 import { cn } from "@/lib/utils";
 import { FOLD_ANIMATION_MS, FOLD_EASE } from "@/lib/motion/fold";
@@ -384,7 +385,21 @@ const UserMessageView: FC<{
  *  仅在报告段上方留一个「报告」小标 */
 const AssistantMessageView: FC<{
   message: SubagentTranscriptMessage;
-}> = ({ message }) => {
+  /** 消息流「显示思考过程」关闭：只保留本段第一条思考 */
+  hideExtraThinking?: boolean;
+  firstThinkingId?: string | null;
+}> = ({ message, hideExtraThinking = false, firstThinkingId = null }) => {
+  const units =
+    message.report || !hideExtraThinking
+      ? groupSubagentContent(message.blocks ?? [])
+      : groupSubagentContent(message.blocks ?? []).filter(
+          (u) =>
+            !(
+              u.kind === "block" &&
+              u.block.kind === "thinking" &&
+              u.block.id !== firstThinkingId
+            ),
+        );
   return (
     <div className="flex flex-col gap-2">
       {message.report ? (
@@ -398,7 +413,7 @@ const AssistantMessageView: FC<{
         </div>
       ) : (
         <div className="flex flex-col ">
-          {groupSubagentContent(message.blocks ?? []).map((u, i) => (
+          {units.map((u, i) => (
             <ContentUnitView key={unitKey(u, i)} unit={u} />
           ))}
         </div>
@@ -582,6 +597,18 @@ const SegmentView: FC<{
   const report = segment.assistants.find((m) => m.report);
   const hasProcess = processMessages.some((m) => (m.blocks?.length ?? 0) > 0);
   const collapsed = useTurnCollapsed(key, active);
+  const showReasoning = useMessageStreamSettings().showReasoning;
+  const hideExtraThinking = !showReasoning;
+  // 与主会话同口径：关闭「显示思考过程」时本段只保留第一条思考，其余隐藏
+  const firstThinkingId = useMemo(() => {
+    if (!hideExtraThinking) return null;
+    for (const message of processMessages) {
+      for (const block of message.blocks ?? []) {
+        if (block.kind === "thinking") return block.id;
+      }
+    }
+    return null;
+  }, [hideExtraThinking, processMessages]);
   const stats = useMemo(() => segmentStats(processMessages), [processMessages]);
   const span = useMemo(() => segmentSpan(segment), [segment]);
   const elapsedMs =
@@ -609,7 +636,12 @@ const SegmentView: FC<{
           />
           <SegmentProcess collapsed={collapsed}>
             {processMessages.map((message, i) => (
-              <AssistantMessageView key={`a-${index}-${i}`} message={message} />
+              <AssistantMessageView
+                key={`a-${index}-${i}`}
+                message={message}
+                hideExtraThinking={hideExtraThinking}
+                firstThinkingId={firstThinkingId}
+              />
             ))}
           </SegmentProcess>
         </>

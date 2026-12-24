@@ -1294,6 +1294,14 @@ export const zhSettings = {
     loading: "正在读取设置…",
     footer: "跳过时优先采用标记为推荐的选项；没有推荐项则由 Agent 自行判断。",
   },
+  messageStream: {
+    title: "消息流显示",
+    desc: "只影响消息界面的展示，不改历史记录、上下文与工具行为。",
+    showReasoning: "显示思考过程",
+    showReasoningDesc: "开启时显示每轮全部思考；关闭后每轮只保留第一条，其余思考隐藏。",
+    saveFailed: "保存失败，请重试",
+    loading: "正在读取设置…",
+  },
   contextBudget: {
     title: "上下文预算",
     desc: "控制上下文内容与容量，即时生效。",

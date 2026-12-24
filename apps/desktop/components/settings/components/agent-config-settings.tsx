@@ -3,6 +3,7 @@
 import type { FC } from "react";
 import { AutoReviewSettings } from "./auto-review-settings";
 import { QuestionSettings } from "./question-settings";
+import { MessageStreamSettings } from "./message-stream-settings";
 import { ContextBudgetSettings } from "./context-budget-settings";
 import { SandboxSettingsPanel } from "./sandbox-settings";
 import { SubagentConcurrencySettings } from "./subagent-concurrency-settings";
@@ -43,6 +44,7 @@ export const AgentConfigSettings: FC = () => {
         <ToolProfileSettings />
         <AutoReviewSettings />
         <QuestionSettings />
+        <MessageStreamSettings />
         <ContextBudgetSettings />
         <SandboxSettingsPanel />
       </div>

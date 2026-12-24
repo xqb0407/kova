@@ -47,6 +47,10 @@ import {
 } from "../../permissions/auto-review";
 import { getQuestionConfig, setQuestionConfig } from "../../tools/question-settings";
 import {
+  getMessageStreamConfig,
+  setMessageStreamConfig,
+} from "../../tools/message-stream-settings";
+import {
   getSandboxConfig,
   isSandboxDisabledByEnv,
   isSandboxForcedByEnv,
@@ -371,6 +375,19 @@ export const handlers: Record<string, CommandHandler> = {
 
   get_question_settings: async (reqId) => {
     send({ id: reqId, type: "question_settings", settings: getQuestionConfig() });
+  },
+
+  set_message_stream_settings: async (reqId, msg) => {
+    const settings = await setMessageStreamConfig(msg.settings);
+    send({ id: reqId, type: "message_stream_settings", settings });
+  },
+
+  get_message_stream_settings: async (reqId) => {
+    send({
+      id: reqId,
+      type: "message_stream_settings",
+      settings: getMessageStreamConfig(),
+    });
   },
 
   set_subagent_settings: async (reqId, msg) => {

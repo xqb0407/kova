@@ -6,6 +6,10 @@
  * - 每段连续静默只提醒一次（用户可见输出即重置计数与提醒位）；
  * - 排队提醒只在循环确认继续时注入，最后一轮自动丢弃，绝不留到下一次用户 prompt；
  * - 任何检测/回调失败都 fail open。
+ *
+ * 默认关闭：提示词已改为默认不输出过程叙述（对齐 External），再默认注入进度提醒
+ * 会把模型推回过程旁白；需要防静默的场景可在能力配置（pi.capabilities）里
+ * 显式开启。
  */
 import { logAt, logErr } from "../../../log";
 import type { Capability, TurnEndInfo, TurnSnapshot } from "../contracts";
@@ -65,7 +69,7 @@ export function silentTurnReminderCapability(): Capability {
   return {
     id: "silent-turn-reminder",
     title: "Nudge the model to report progress after silent turns",
-    defaultEnabled: true,
+    defaultEnabled: false,
     disposeSession(sessionId) {
       const prefix = `${sessionId}\u0000`;
       for (const key of states.keys()) {

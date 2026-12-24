@@ -277,6 +277,20 @@ describe("工具描述（引导模型用专用文件工具）", () => {
       "Write code that reads like the surrounding code: match its comment density, naming, idiom",
     );
   });
+
+  test("系统提示词对齐 External：不强制过程配额、不硬禁过程叙述，并保留 act-don't-rederive", () => {
+    expect(SYSTEM_PROMPT_CORE).not.toContain("Before a batch of tool calls");
+    expect(SYSTEM_PROMPT_CORE).not.toContain(
+      "Keep text between tool calls to brief status notes",
+    );
+    expect(SYSTEM_PROMPT_CORE).not.toContain(
+      "Do not write progress commentary or status notes between tool calls",
+    );
+    expect(SYSTEM_PROMPT_CORE).toContain(
+      "Do not re-derive facts already established in the conversation",
+    );
+    expect(SYSTEM_PROMPT_CORE).toContain("Be readable over concise");
+  });
 });
 
 describe("buildHostToolPayload（宿主信封组装的安全边界）", () => {

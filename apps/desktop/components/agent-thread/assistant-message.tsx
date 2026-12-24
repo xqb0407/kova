@@ -53,6 +53,7 @@ import {
 } from "./truncation-marker";
 import {
   collectProcessTexts,
+  getFirstReasoningMessageIdInTurn,
   hasProcessContent,
   isTurnEndMessage,
   packTurnSlot,
@@ -67,6 +68,7 @@ import {
 import { t, useT } from "@/lib/i18n";
 import { usePiThreadState } from "@/lib/pi/pi-runtime";
 import { liveCompactionBannerData } from "@/lib/pi/pi-live-compaction";
+import { useMessageStreamSettings } from "@/lib/pi/message-stream-settings";
 import { MessageTimestamp } from "./message-timestamp";
 import { LiveCompactionBanner } from "./compaction-banner";
 import { MessageArtifacts } from "./agent-panel/artifact-card";
@@ -99,7 +101,7 @@ import {
   SquareTerminalIcon,
 } from "lucide-react";
 import type { FC, ReactNode } from "react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { randomLoadingPhrase } from "@/lib/panels/loading";
 import { requestOpenSession } from "@/lib/pi/open-session";
 import { useWorkspace } from "@/lib/workspace/workspace-store";
@@ -564,6 +566,32 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
   // 思考计时的跨挂载身份：消息 id + 组内首个 part 下标。轮结束切渲染面时
   // ReasoningRoot 会重挂，timingKey 让耗时从模块级台账读回。
   const messageId = useAuiState((s) => String(s.message.id));
+  // 消息流显示设置：关闭「显示思考过程」时每轮只保留第一条 reasoning。
+  // 必须按整轮定位第一条所在消息（一轮可能被切块成多条 assistant 消息），
+  // 其余 reasoning 不渲染、不计数，也不作为工作块分组边界。
+  const showReasoning = useMessageStreamSettings().showReasoning;
+  const hideReasoning = !showReasoning && !onlyAnswer;
+  const firstReasoningMessageId = useAuiState((s) =>
+    hideReasoning
+      ? getFirstReasoningMessageIdInTurn(s.thread.messages, messageId)
+      : null,
+  );
+  const firstReasoningPart = useMemo(
+    () =>
+      hideReasoning
+        ? (msgParts.find((part) => part.type === "reasoning") ?? null)
+        : null,
+    [hideReasoning, msgParts],
+  );
+  // 没有轮次槽位（罕见兜底）时按当前消息当第一持有者，至少保留第一条思考
+  const firstReasoningOwnerId = firstReasoningMessageId ?? messageId;
+  const hiddenReasoningPart = useCallback(
+    (part: { type?: string }): boolean =>
+      hideReasoning &&
+      part.type === "reasoning" &&
+      (firstReasoningOwnerId !== messageId || part !== firstReasoningPart),
+    [hideReasoning, firstReasoningOwnerId, messageId, firstReasoningPart],
+  );
   // 本消息是否还在流式（思考块"是否还在进行"要用它，见 group-reasoning）
   const selfRunning = useAuiState((s) => s.message.status?.type === "running");
   // 工作块组头的「进行中」判定（groupRunning 口径）：整轮还在跑
@@ -622,9 +650,12 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
       // 夹在连续 Task 之间的思考/空白正文：并进委派组，别让「思考完成」
       // 把每个 Task 拆成单子节点；空白正文本身不渲染，只是不能断组。
       if (delegationBridgeRef.current.has(part)) {
-        return part.type === "reasoning"
-          ? ["group-work", "group-delegations", "group-reasoning"]
-          : ["group-work", "group-delegations"];
+        if (part.type === "reasoning") {
+          return hiddenReasoningPart(part)
+            ? ["group-work", "group-delegations"]
+            : ["group-work", "group-delegations", "group-reasoning"];
+        }
+        return ["group-work", "group-delegations"];
       }
       // 工具间隙的空白正文（provider 常在 toolCall 前塞 "\n\n"）不算断段：
       // 它渲染不出任何东西，却会把一段过程劈成两个工作块。给它同一个路径，
@@ -644,8 +675,12 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
       }
       // 思考：仍然是内层可折叠组（ReasoningRoot 的展开/收起/流式预览都不变），
       // 只是父路径并进 group-work——外层工作块收起时它整块不挂载。
+      // 关闭「显示思考过程」后的隐藏思考仍留在 group-work 里、但不建
+      // group-reasoning 子组：既不拆前后工具分组，也不会渲染出空组头。
       if (part.type === "reasoning")
-        return ["group-work", "group-reasoning"];
+        return hiddenReasoningPart(part)
+          ? ["group-work"]
+          : ["group-work", "group-reasoning"];
       // Task 委派单独再分一层：同一条消息里连续派出的多个子智能体收进一个
       // 可折叠组，避免三张 Task 行把过程区撑满；组头保留数量与运行态。
       if (part.type === "tool-call" && part.toolName === "Task")
@@ -655,7 +690,7 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
       if (part.type === "tool-call") return ["group-work"];
       return [];
     },
-    [onlyAnswer, onlyProcess],
+    [onlyAnswer, onlyProcess, hiddenReasoningPart],
   );
 
   const content = (
@@ -722,18 +757,24 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
           if (part.type === "text" && !(part.text ?? "").trim()) return <></>;
           switch (part.type) {
               case "group-work": {
+                // 隐藏的思考不参与组头计数与运行态（setting 关时它们只是
+                // 保持分组连续性的占位节点）
+                const visibleIndices = part.indices.filter((i) => {
+                  const member = msgParts[i];
+                  return !member || !hiddenReasoningPart(member);
+                });
                 // 运行态只属于「正在跑的那一组」：一轮的 assistant 步骤全合并在
                 // 同一条消息里，groupRunning 对整条消息都成立；直接透传会让本轮
                 // 所有历史工作块组头一起扫光。这里按组内是否还有 running 的
                 // 成员判定（工具调用或思考都可能正在跑），跑完的组保持静态。
                 const active =
                   groupRunning &&
-                  part.indices.some(
+                  visibleIndices.some(
                     (i) => msgParts[i]?.status?.type === "running",
                   );
                 return (
                   <WorkSection
-                    summary={packWorkSummary(msgParts, part.indices)}
+                    summary={packWorkSummary(msgParts, visibleIndices)}
                     active={active}
                   >
                     {children}
@@ -961,6 +1002,8 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
               case "text":
                 return <MarkdownText />;
               case "reasoning":
+                // 隐藏的后续思考以 leaf 形态留在 group-work 内（见 groupBy）
+                if (hiddenReasoningPart(part)) return <></>;
                 // 兜底：思考正常走 group-reasoning（内层折叠），这里只在分组
                 // 失效时直接渲染正文
                 return <Reasoning {...part} />;

@@ -202,6 +202,8 @@
  *   { "type": "set_auto_review", "id", "settings" }           → { id, type: "auto_review", settings }（全量覆盖，落 SQLite kv；非法字段剔除，超时钳制 [5s, 120s]）
  *   { "type": "get_question_settings", "id" }                 → { id, type: "question_settings", settings: { defaultMode, goalMode, planMode } }（Question 等待策略：block/skip/auto，见 tools/question-settings.ts）
  *   { "type": "set_question_settings", "id", "settings" }     → { id, type: "question_settings", settings }（全量覆盖，落 SQLite kv；非法档位逐项回落默认）
+ *   { "type": "get_message_stream_settings", "id" }            → { id, type: "message_stream_settings", settings: { showReasoning } }（消息流显示：关闭 showReasoning 时每轮只保留第一条思考，见 tools/message-stream-settings.ts）
+ *   { "type": "set_message_stream_settings", "id", "settings" } → { id, type: "message_stream_settings", settings }（全量覆盖，落 SQLite kv；非法值回落默认）
  *   { "type": "get_subagent_settings", "id" }                 → { id, type: "subagent_settings", settings: { maxConcurrency, backgroundTasksEnabled, backgroundTaskReport, crashRecovery } }（智能体运行设置，见 subagent/settings.ts、durability/settings.ts）
  *   { "type": "set_subagent_settings", "id", "settings" }     → { id, type: "subagent_settings", settings }（全量覆盖，落 SQLite kv；缺省字段保留现值）
  *   { "type": "list_memory_files", "id", "cwd"? }             → { id, type: "memory_files", scopes: { global, workspace } }

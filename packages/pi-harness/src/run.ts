@@ -66,6 +66,7 @@ import { initSttConfig } from "./voice/config";
 import { initConstrainedSamplingConfig } from "./tools/constrained-sampling-config";
 import { initToolProfile } from "./tools/tool-profile";
 import { initQuestionSettings } from "./tools/question-settings";
+import { initMessageStreamSettings } from "./tools/message-stream-settings";
 import { initAutoVerifyConfig } from "./agent/verify-run";
 import { initMirrorConfig } from "./tools/mirror-config";
 import { initObservability } from "./observability/observability";
@@ -373,6 +374,8 @@ export async function runHarness(options: HarnessOptions = {}): Promise<void> {
     // Question 等待策略同走 kv：提问发生在工具调用路径上，block/skip/auto 必须
     // 在闸门放行前就位，首批会话的提问即按设置裁决
     await initQuestionSettings();
+    // 消息流显示设置同走 kv：桌面端设置页首帧／重连即读，须在闸门放行前就位
+    await initMessageStreamSettings();
     // 沙箱配置同走 kv：工具调用路径每次实时读内存档位，必须在闸门放行前就位
     await initSandboxConfig();
     // 插件启用开关同走 kv（插件清单本身带签名扫描；四条合并链的插件层读取它）

@@ -573,6 +573,47 @@ export function packTurnSlot(
   ].join("|");
 }
 
+/**
+ * 本轮第一条 reasoning 所在的 assistant 消息 id（没有 reasoning 返回 null）。
+ *
+ * 「显示思考过程」关闭时，每轮只保留第一条思考；同一轮可能被投影切成多条
+ * assistant 消息，判定必须按轮而不是按单条消息。结果按 (messages, turnKey)
+ * 缓存：同一条消息流的多个 AssistantMessage 共享一次扫描，流式每 chunk 最多
+ * 重算一次。
+ */
+const firstReasoningMessageByTurnCache = new WeakMap<
+  readonly ThreadMessage[],
+  Map<string, string | null>
+>();
+
+export function getFirstReasoningMessageIdInTurn(
+  messages: readonly ThreadMessage[],
+  messageId: string,
+): string | null {
+  const index = getTurnIndex(messages);
+  const info = index.slots.get(messageId);
+  if (!info) return null;
+  const turn = index.turns[info.turnIndex];
+  if (!turn) return null;
+  let byTurn = firstReasoningMessageByTurnCache.get(messages);
+  if (!byTurn) {
+    byTurn = new Map();
+    firstReasoningMessageByTurnCache.set(messages, byTurn);
+  }
+  if (byTurn.has(turn.key)) return byTurn.get(turn.key) ?? null;
+  let first: string | null = null;
+  for (let i = turn.start; i < turn.end; i++) {
+    const message = messages[i];
+    if (message?.role !== "assistant") continue;
+    if (message.content.some((part) => part.type === "reasoning")) {
+      first = String(message.id);
+      break;
+    }
+  }
+  byTurn.set(turn.key, first);
+  return first;
+}
+
 export type TurnSlotInfo = {
   isTurnStart: boolean;
   isTurnEnd: boolean;

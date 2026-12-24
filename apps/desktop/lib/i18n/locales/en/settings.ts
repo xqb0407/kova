@@ -1319,6 +1319,14 @@ export const enSettings: typeof zhSettings = {
     loading: "Loading settings…",
     footer: "Skip prefers options marked as recommended; with none, the agent decides on its own.",
   },
+  messageStream: {
+    title: "Message stream",
+    desc: "Only affects how messages are displayed; history, context, and tool behavior are unchanged.",
+    showReasoning: "Show reasoning",
+    showReasoningDesc: "On shows every reasoning block in a turn; off keeps only the first and hides the rest.",
+    saveFailed: "Failed to save; please retry",
+    loading: "Loading settings…",
+  },
   contextBudget: {
     title: "Context budget",
     desc: "Controls what fills the context; applies immediately.",
