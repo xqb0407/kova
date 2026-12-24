@@ -10,7 +10,6 @@ import type { ErrorPayload } from "pi-protocol";
 import { logAt, logErr } from "../log";
 import { runTurnEndHooks } from "../agent/assembly";
 import { classifyAgentError, toWireError } from "../agent/agent-errors";
-import { maybeVerifyFollowUp } from "../agent/verify-run";
 import { calibrateContextWindowFromError } from "../model/context-limit";
 import { projectToolResult, type ProjectableContentBlock } from "../tools/image-parts";
 import { normalizeToolResultImages } from "../tools/image-normalize";
@@ -649,10 +648,6 @@ export async function onAgentEvent(event: AgentEvent, run: Running): Promise<voi
       logAt("event", `run summary: ${stateFor(threadId).updateCount} message_update events`);
       // persist 变 async（索引表经 hostdb 走宿主 RPC）；subscribe 会 await 监听器
       await persist(run);
-      // autoVerify：本轮改了文件且开关开启 → 注入只读验证 followUp（fail-open：
-      // 判定异常绝不影响已完成的 run 结算）。用户 Stop（stopRequested）与
-      // 失败/中止轮（尾部 assistant stopReason ≠ stop）不注入——Stop 后残留
-      // followUp 会插队在新用户消息之前执行，违背中断意图
       const lastAssistant = [...run.agent.state.messages]
         .reverse()
         .find((m) => (m as { role?: string }).role === "assistant") as
@@ -664,19 +659,8 @@ export async function onAgentEvent(event: AgentEvent, run: Running): Promise<voi
         (lastAssistant === undefined ||
           lastAssistant.stopReason === undefined ||
           lastAssistant.stopReason === "stop");
-      if (settledOk) {
-        try {
-          const verifyMsg = maybeVerifyFollowUp(run, run.agent.state.messages);
-          if (verifyMsg) run.agent.followUp(verifyMsg);
-        } catch (error) {
-          logErr("auto-verify inject failed (ignored):", error);
-        }
-      }
-      // 浏览器轮尾截图：本轮驱动过浏览器的已结算轮 → 对激活标签补一张「最终
-      // 状态」图。必须 await：subscribe 会等本监听器，帧赶在 finish 帧清掉活跃
-      // 请求之前发出——fire-and-forget 会与收尾竞速，晚到的帧被 sendEventChunk
-      // 静默丢弃。采集失败/无宿主执行内部静默（见 turn-shot-capture.ts）；标记
-      // 无条件消费——Stop/错误轮不采集，也不让标记漂到后续轮次
+      // 失败/中止轮（尾部 assistant stopReason ≠ stop）不做轮尾产物采集：
+      // Stop/错误轮不采集，也不让标记漂到后续轮次
       const browserTurn = browserTurnThreads.delete(threadId);
       if (reqId && settledOk && browserTurn && typeof run.turnId === "string" && run.turnId) {
         await captureBrowserTurnShot({ threadId, sessionId: run.sessionId, turnId: run.turnId });

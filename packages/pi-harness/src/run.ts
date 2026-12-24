@@ -67,7 +67,6 @@ import { initConstrainedSamplingConfig } from "./tools/constrained-sampling-conf
 import { initToolProfile } from "./tools/tool-profile";
 import { initQuestionSettings } from "./tools/question-settings";
 import { initMessageStreamSettings } from "./tools/message-stream-settings";
-import { initAutoVerifyConfig } from "./agent/verify-run";
 import { initMirrorConfig } from "./tools/mirror-config";
 import { initObservability } from "./observability/observability";
 import { initHooks, setHookSystemMessageSink } from "./agent/hooks";
@@ -321,7 +320,6 @@ export async function runHarness(options: HarnessOptions = {}): Promise<void> {
     await initConstrainedSamplingConfig();
     // 工具面档位同走 kv（coding 档收掉桌面/资料类低频工具；必须在会话物化前就位）
     await initToolProfile();
-    await initAutoVerifyConfig();
     // 访问加速（镜像改写）同走 kv：WebFetch 与 bash 的 git 注入每次调用实时读
     await initMirrorConfig();
     // 可观测性导出配置同走 kv（otlp-exporter 每次 run 结算实时读这份内存配置）

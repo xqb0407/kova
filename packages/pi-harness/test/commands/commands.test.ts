@@ -63,6 +63,21 @@ describe("expandCommand", () => {
     expect(withArgs?.endsWith("重点是测试约定")).toBe(true);
   });
 
+  test("内置 /verify：可展开，先跑 typecheck/单测、不无脑跑全量 build；列表可见", () => {
+    resetCommandsCacheForTest();
+    const out = expandCommand(workspace, "/verify");
+    expect(out).toContain("typecheck");
+    expect(out).not.toContain("$ARGUMENTS");
+    // 菜单来源：builtin（前端 `/` 菜单按 source 打「内置」徽标）
+    const def = commandsSnapshot(workspace).find((c) => c.name === "verify");
+    expect(def?.source).toBe("builtin");
+    expect(def?.description).toContain("验证");
+    // 追加参数落在模板尾部（与 /init 同一套 $ARGUMENTS 缺省行为）
+    expect(expandCommand(workspace, "/verify 只跑 api 包")?.endsWith("只跑 api 包")).toBe(
+      true,
+    );
+  });
+
   test("无 frontmatter 文件：正文即模板；$ARGUMENTS 占位替换", () => {
     write(globalDir, "plain", "把这段话翻译成英文：$ARGUMENTS");
     resetCommandsCacheForTest();

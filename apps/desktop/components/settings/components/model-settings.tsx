@@ -67,10 +67,6 @@ import {
   setVisionToolModel,
   useVisionToolSettings,
 } from "@/lib/settings/vision-tool-config";
-import {
-  setAutoVerifyEnabled,
-  useAutoVerifySettings,
-} from "@/lib/settings/auto-verify-config";
 import { isUsableVisionModel } from "@/lib/pi/pi-vision-model";
 import {
   buildModelOptions,
@@ -220,7 +216,6 @@ export const ModelSettings: FC = () => {
   // 为缺省；候选与 sidecar 自动挑选同一份谓词口径（isUsableVisionModel），
   // 选择器复用共享 ModelSelector（搜索/分组/厂商图标/「视觉」能力徽标同 composer）
   const visionTool = useVisionToolSettings();
-  const autoVerify = useAutoVerifySettings();
   const visionModels = (models ?? []).filter(isUsableVisionModel);
   const visionModelAvailable = visionModels.length > 0;
   const VISION_AUTO_OPTION: ModelOption = {
@@ -1347,29 +1342,6 @@ export const ModelSettings: FC = () => {
                   </ModelSelector.List>
                 </ModelSelector.Content>
               </ModelSelector.Root>
-            </SettingRow>
-          </div>
-        </section>
-
-        {/* autoVerify：run 改了文件后自动注入只读验证 followUp（sidecar kv pi.autoVerify；
-         *  goal 模式互斥、automation 线程强制 off，注入走 [[auto-verify]] 哨兵不进气泡） */}
-        <section className="flex flex-col gap-3">
-          <h2 className="text-base font-semibold">
-            {t("settings.models.autoVerify.title")}
-          </h2>
-          <div className="bg-muted/50 flex flex-col gap-1 rounded-2xl p-2">
-            <SettingRow
-              label={t("settings.models.autoVerify.enableLabel")}
-              desc={t("settings.models.autoVerify.enableDesc")}
-            >
-              <Switch
-                checked={autoVerify.enabled}
-                onCheckedChange={(v) =>
-                  void setAutoVerifyEnabled(v).catch(() =>
-                    toast.error(t("settings.models.saveFailed")),
-                  )
-                }
-              />
             </SettingRow>
           </div>
         </section>

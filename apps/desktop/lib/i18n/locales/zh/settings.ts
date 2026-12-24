@@ -2070,13 +2070,6 @@ export const zhSettings = {
       searchModels: "搜索模型…",
       empty: "没有可用模型，请在下方「AI 服务」添加支持图像输入的模型",
     },
-    autoVerify: {
-      title: "编辑后自动验证",
-      intro:
-        "修改项目文件后按项目脚本优先做轻量验证，必要时才跑完整构建；最多修复 2 轮。",
-      enableLabel: "启用编辑后自动验证",
-      enableDesc: "关闭时改完文件即结束。",
-    },
     imagegen: {
       title: "文生图",
       intro:

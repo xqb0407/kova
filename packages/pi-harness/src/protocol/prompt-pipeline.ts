@@ -1238,8 +1238,6 @@ async function runTurnBody(
   run.streamRetryPending = undefined;
   run.deferredStreamError = undefined;
   run.activeTurnIsStreamRetry = false;
-  // autoVerify 验证注入预算同款按轮重置
-  run.verifyContinues = 0;
   // Stop 钩子要求继续工作的预算同款按轮重置
   run.stopHookContinues = 0;
   // 逐工具审批（含 plan_exit 确认）/挂起提问/MCP 审批理论上不会跨 turn 遗留

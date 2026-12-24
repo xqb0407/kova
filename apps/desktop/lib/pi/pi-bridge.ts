@@ -1043,11 +1043,6 @@ export type PiToolProfileSettings = {
   profile: "full" | "coding";
 };
 
-export type PiAutoVerifySettings = {
-	/** 总开关：run 改了文件后自动注入验证 followUp（goal/automation 线程始终跳过） */
-	enabled: boolean;
-};
-
 /* ------------------------------ 网页搜索 ------------------------------ */
 
 export type PiWebSearchProviderKind =
@@ -1756,7 +1751,6 @@ export type PiResponse =
   | { type: "stt_tested"; result: SttTestResult }
   | { type: "transcription"; text: string; durationMs: number }
   | { type: "tool_profile"; settings: PiToolProfileSettings }
-  | { type: "auto_verify"; settings: PiAutoVerifySettings }
   | PiSecretsResponse
   | { type: "observability"; settings: PiObservabilityConfig }
   | { type: "observability_tested"; result: PiObservabilityTestResult }

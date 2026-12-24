@@ -415,7 +415,7 @@ export function useComposerSlashMenu(
     () =>
       includeCommands
         ? [
-            // 自定义命令（.kova/commands + 全局 + 内置 /init）在最前：用户定义
+            // 自定义命令（.kova/commands + 全局 + 内置 /init、/verify）在最前：用户定义
             // 的优先于内置面板动作。选中插 `/name ` 纯文本，展开在发送时由
             // sidecar 完成（见 onExecute）——插 :command 芯片，参数由用户续写
             ...customCommands

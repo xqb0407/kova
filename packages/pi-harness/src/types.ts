@@ -543,8 +543,6 @@ export type Running = {
    * dispatchPrompt 收到的新用户消息会抢占（中止重试、让队列接棒）。
    */
   activeTurnIsStreamRetry?: boolean;
-  /** 本用户 prompt 轮内 autoVerify 已注入的验证 followUp 次数（每轮重置，同 lengthContinues；缺省视为 0） */
-  verifyContinues?: number;
   /** 本用户 prompt 轮内 Stop 钩子要求继续工作的次数（每轮重置；防钩子死循环） */
   stopHookContinues?: number;
   /** 当前模式（agent = 正常执行；plan = 只读勘察 + 计划编写；ask = 纯问答只读；goal = 完整工具集 + 自治续跑） */

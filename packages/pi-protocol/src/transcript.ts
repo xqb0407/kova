@@ -75,13 +75,20 @@ export type SessionInfoRow = z.infer<typeof sessionInfoRowSchema>;
  */
 export const AUTO_CONTINUE_PREFIX = "[[auto-continue]] ";
 
-/** autoVerify（run 改了文件后自动注入的只读验证指令）——同 auto-continue：
- * user 角色落转录、模型上下文保留，UI 各路径按前缀隐藏 */
-export const AUTO_VERIFY_PREFIX = "[[auto-verify]] ";
+/**
+ * 历史遗留前缀：autoVerify（编辑后自动验证）已下线，生产侧不再写入这类消息。
+ * 保留仅用于展示过滤——旧会话里已落盘的注入行只靠文本前缀识别，判定里少了
+ * 它，这些行就会重新渲染成用户提问（气泡、搜索索引、ACP 历史同口径）。
+ * 不对外导出：避免被当成仍在使用的写入侧哨兵。
+ */
+const LEGACY_AUTO_VERIFY_PREFIX = "[[auto-verify]] ";
 
-/** 消息文本是否为系统注入的隐藏消息（auto-continue / auto-verify 共用判定） */
+/** 消息文本是否为系统注入的隐藏消息（含已下线功能的遗留前缀） */
 export function isAutoContinueText(text: string): boolean {
-  return text.startsWith(AUTO_CONTINUE_PREFIX) || text.startsWith(AUTO_VERIFY_PREFIX);
+  return (
+    text.startsWith(AUTO_CONTINUE_PREFIX) ||
+    text.startsWith(LEGACY_AUTO_VERIFY_PREFIX)
+  );
 }
 
 /** user 消息（role/content 宽松结构，content 为 string 或块数组）是否为
