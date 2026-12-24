@@ -94,7 +94,6 @@ export function toolPanelTarget(
 /** 该行是否有可打开的面板视图（决定行的主点击是否激活） */
 export function hasToolPanel(toolName: string): boolean {
   return (
-    toolName === "bash" ||
     toolName === "read" ||
     toolName === "edit" ||
     toolName === "write" ||

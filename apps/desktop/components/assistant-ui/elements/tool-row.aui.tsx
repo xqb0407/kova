@@ -712,11 +712,6 @@ const BashToolUI: ToolCallMessagePartComponent = ({
       expandedHeader={
         command ? <TerminalCommandLine command={command} /> : undefined
       }
-      onOpenPanel={
-        command
-          ? () => openToolCallPanel("bash", toolCallId, { command })
-          : undefined
-      }
     />
   );
 };
@@ -2248,7 +2243,7 @@ const McpToolUI: ToolCallMessagePartComponent = ({
  * 是「命令→输出」，塞不下「脚本→N 子调用→返回值」；等写类工具放开时子调用会带
  * write/edit，届时按文件聚合进「审查」标签才是结构性接入。若要提前接，复用活动页：
  * panel-activity.ts 加 run_code 分支（读 artifact.ptc）→ tool-panel.ts 的
- * toolPanelTarget/hasToolPanel 加名 → 这里传 onOpenPanel（参照 bash）。
+ * toolPanelTarget/hasToolPanel 加名 → 这里传 onOpenPanel（参照 edit/write）。
  */
 const RunCodeToolUI: ToolCallMessagePartComponent = ({
   args,
