@@ -15,9 +15,8 @@
  *   图片/二进制同样只做路径引用（不内联内容）：agent 能否直接查看取决于其
  *   工具与模型能力；需要作为附件发送时走 composer 的附件通道。
  *
- * 本模块保持纯函数（只依赖 directive formatter），发送链路与测试可直接引用。
+ * 本模块保持纯函数（发送链路与测试可直接引用）。
  */
-import { defaultDirectiveFormatter } from "@assistant-ui/core";
 import { sanitizeDirectiveLabel } from "./library-reference";
 
 export type WorkspaceReference = {
@@ -115,11 +114,13 @@ export function parseWorkspaceDirectiveId(
 
 /** 引用 → 芯片文本：`:file[src/foo.ts]{name=file:...}` */
 export function buildWorkspaceDirective(ref: WorkspaceReference): string {
-  return defaultDirectiveFormatter.serialize({
-    type: directiveTypeOf(ref.isDir),
-    label: directiveLabelOf(ref),
-    id: buildWorkspaceDirectiveId(ref),
-  });
+  const label = directiveLabelOf(ref);
+  const id = buildWorkspaceDirectiveId(ref);
+  // core 0.3.44 的 serialize：id 超长时回退 {label="..."} 属性形式且**丢掆 id**
+  // （回环断裂，展开不出引用）。工作区指令的 id 是载荷本体，固定手动括号
+  // 形式拼装：label 已被 sanitize 成括号安全（[] → ()），id 走 name= 属性
+  // （DIRECTIVE_SCAN_RE 与 cm-directive 的 DIRECTIVE_RE 都认 id 至 64k）。
+  return `:${directiveTypeOf(ref.isDir)}[${label}]{name=${id}}`;
 }
 
 /* ------------------------------ 发送展开 ------------------------------ */

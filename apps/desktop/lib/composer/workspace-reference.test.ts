@@ -152,9 +152,14 @@ describe("工作区引用（文件树「添加到对话」）", () => {
       const rel = `deep/${"a".repeat(1100)}.ts`;
       const absPath = `/abs/${rel}`;
       const chip = buildWorkspaceDirective({ rel, absPath, isDir: false });
-      const label = /^:file\[([^\]\n]*)\]/u.exec(chip)?.[1] ?? "";
+      // core 0.3.44 serialize 对长 id 会切 {label="..."} 属性形式并丢 id——
+      // 工作区指令固定手动括号形式：label ≤1024 且以 … 结尾，id 完整保留。
+      const match = /^:file\[([^\]\n]*)\]\{name=(.+)\}$/u.exec(chip);
+      const label = match?.[1] ?? "";
+      const id = match?.[2] ?? "";
       expect(Array.from(label).length).toBeLessThanOrEqual(1024);
       expect(label.endsWith("…")).toBe(true);
+      expect(id).toContain(encodeURIComponent(rel));
       expect(expandWorkspaceDirectives(chip)).toBe(
         `[工作区文件] ${rel} → \`${absPath}\``,
       );

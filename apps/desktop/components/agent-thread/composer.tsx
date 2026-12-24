@@ -137,13 +137,14 @@ import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
-  DropdownMenuGroup,
+  DropdownMenuFilter,
   DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuList,
+  DropdownMenuSearchInput,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Input } from "../ui/input";
 import { cn } from "@/lib/utils";
 import { WorkspaceGitBranchMenu } from "./git-branch-menu";
 
@@ -708,14 +709,20 @@ const WorkspacePill: FC = () => {
     setCreateOpen(true);
   };
 
+  // 可搜索菜单：搜索框与列表走 Base UI 的 filterable menu（与模型选择器同款）。
+  // Provider 必须包在 Menu.Root 外层才生效——菜单进「虚拟焦点」模式后 typeahead
+  // 自动让位给输入框，字符键不会再被浮层的 typeahead preventDefault 吃掉
+  // （手写 Input + 普通菜单的表现就是「打字没反应」）。过滤仍由下面自己算：
+  // 本地工作区与远程项目是两份清单，故 filter={null} 只借它的输入/键盘管理。
   return (
-    <DropdownMenu
-      open={open}
-      onOpenChange={(next) => {
-        setOpen(next);
-        if (!next) setQuery("");
-      }}
-    >
+    <DropdownMenuFilter value={query} onValueChange={setQuery} filter={null}>
+      <DropdownMenu
+        open={open}
+        onOpenChange={(next) => {
+          setOpen(next);
+          if (!next) setQuery("");
+        }}
+      >
       {/* 胶囊视觉在外层容器；主按钮（弹最近列表）与 ×（清除）为同级按钮。
           hover 时 × 直接顶到文件夹图标的位置（图标让位、文字不动），不把叉
           吊在名字后面：目录名长短不一时叉会跟着名字飘，还容易被读成名字的
@@ -812,15 +819,16 @@ const WorkspacePill: FC = () => {
         )}
       </div>
       <DropdownMenuContent align="start" sideOffset={0} className="w-[21rem] p-0">
-        <DropdownMenuGroup className={"p-0"}>
-          <Input
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            className="border-0 ring-0 bg-transparent focus-visible:outline-none focus-visible:ring-0 "
+        {/* 搜索行与列表同底色、无独立卡片：搜索框只做 4% 前景色的浅底，
+            不再用 Input 的默认灰底 + 聚焦转纯白（那会在浮层上浮出一块白卡，
+            与「平面 + 色阶分层」割裂） */}
+        <div className="px-1.5 pt-1.5 pb-1">
+          <DropdownMenuSearchInput
             placeholder={t("chat.composer.search")}
+            aria-label={t("chat.composer.search")}
           />
-          <DropdownMenuSeparator className={"mt-0"} />
-          <div className="px-1">
+        </div>
+        <DropdownMenuList className="max-h-60 overflow-y-auto overscroll-contain px-1 pb-1">
             {visibleWorkspaces.length > 0 || visibleRemoteProjects.length > 0 ? (
               visibleWorkspaces.map((entry) => {
                 const active = sameProjectPath(entry.path, workspace ?? "");
@@ -890,8 +898,7 @@ const WorkspacePill: FC = () => {
                 </DropdownMenuItem>
               );
             })}
-          </div>
-        </DropdownMenuGroup>
+          </DropdownMenuList>
          <DropdownMenuSeparator  />
        <div className="px-1 pb-1">
          {workspace && (
@@ -915,7 +922,8 @@ const WorkspacePill: FC = () => {
           void aui.threads.switchToNewThread();
         }}
       />
-    </DropdownMenu>
+      </DropdownMenu>
+    </DropdownMenuFilter>
   );
 };
 
