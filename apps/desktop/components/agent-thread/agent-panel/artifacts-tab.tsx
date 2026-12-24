@@ -41,7 +41,9 @@ const iconBtn =
  * 数据源是检查点所有权清单（最新一轮的 turnId）→ Host stat；最新一轮没写文件
  * 就是空态。定位是常驻的回收入口：浏览器/文件标签被关掉后，从这里随时重新打开。
  */
-export const ArtifactsTab: FC = () => {
+export const ArtifactsTab: FC<{ embedded?: boolean }> = ({
+  embedded = false,
+}) => {
   const messages = useAuiState((s) => s.thread.messages);
   const cwd = usePanelCwd();
   const { artifacts, settled } = useThreadArtifacts(messages, cwd);
@@ -55,7 +57,13 @@ export const ArtifactsTab: FC = () => {
     );
   }
   return (
-    <div className="h-full overflow-y-auto">
+    <div
+      className={
+        embedded
+          ? "flex flex-col gap-2" // 嵌入活动面板：交给外层滚动，不再自起滚动容器
+          : "h-full overflow-y-auto"
+      }
+    >
       <div className="flex flex-col gap-2 p-3">
         {artifacts.map((artifact) => (
           <ArtifactRow

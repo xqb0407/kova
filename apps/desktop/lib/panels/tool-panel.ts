@@ -27,11 +27,6 @@ export function toolPanelTarget(
   toolCallId: string,
   args: Record<string, unknown> | undefined,
 ): { type: PanelTabType; extra: PanelTabExtra } | null {
-  if (toolName === "bash") {
-    if (typeof args?.command !== "string" || !args.command) return null;
-    // 命令记录只在"活动"页汇总，不再有独立标签（原 terminal 标签已并入）
-    return { type: "activity", extra: { focus: toolCallId } };
-  }
   if (toolName === "WebFetch") {
     if (typeof args?.url !== "string" || !args.url) return null;
     let title = args.url;

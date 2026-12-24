@@ -77,7 +77,6 @@ import { blobUrlFor } from "@/lib/pi/image-blob-url";
 export const PANEL_TAB_TYPES: readonly PanelTabType[] = [
   "activity",
   "review",
-  "artifacts",
   "explorer",
   "shell",
   "browser",
@@ -543,7 +542,7 @@ export const TabContentView: FC<{ tab: PanelTab }> = ({ tab }) => {
   switch (tab.type) {
     case "activity":
       // bash 工具行定位进活动页的终端小节（展开+滚动到位）
-      return <ActivityView focusToolCallId={tab.focus} />;
+      return <ActivityView focus={tab.focus} />;
     case "review":
       return <ReviewTab tab={tab} />;
     case "artifacts":
