@@ -449,11 +449,8 @@
   /* 聊天正文的整数字号/行高；由 ui-prefs 按字号档位覆盖（标准档 15px / 24px） */
   --chat-font-size: 15px;
   --chat-line-height: 24px;
-  /* 过程面（轮末折叠拆出的中间步骤）：过程叙述、思考与工具摘要比正文小一档
-     （14px / 22px）并配次要色，只有最终回答面保留 15px / 24px、前景色；
-     13px/20px 实际观感偏小，回收到与正文相邻的一档。字号走 rem 随界面档位缩放。 */
-  --process-font-size: 0.875rem;
-  --process-line-height: 1.375rem;
+  /* 过程面（轮末折叠拆出的中间步骤）：叙述与正文同档，行类行小一档，
+     字号在 globals.css 的 aui_assistant-process-content 规则里分层。 */
   /* 界面字体栈（font-sans/font-display 经 @theme inline 引用本变量）。
      西文默认 Geist Variable（自带 tnum 等宽数字，UI 数字列对齐更干净），
      加载完成前回退系统字体。中文回退顺序：苹方（mac）→ 随包思源黑体
@@ -589,23 +586,22 @@
 }
 
 
-/* 过程面统一降到过程层级；Markdown 正文经 --chat-font-size 继承，
-   行内工具/思考/组头显式覆盖 text-sm 的 14px，避免过程内比正文还大。 */
-[data-slot="aui_assistant-process-content"] {
-  --chat-font-size: var(--process-font-size);
-  --chat-line-height: var(--process-line-height);
-}
+/* 过程面字号分层：过程叙述（Markdown 正文）与正文同档（继承 --chat-font-size，
+   标准档 15px / 24px），行类行（工具/思考/组头）小一档取 14px / 22px。
+   2026-12-24 实测：整块降到 14px 时叙述跟着变小、Windows 上观感偏小；
+   整块升到 15px 又显大；拆开才是原本的量级。行高 22px 与块内 gap 节奏一致，
+   并显式覆盖 text-sm 自带行高。 */
 [data-slot="aui_assistant-process-content"] .aui-tool-row,
 [data-slot="aui_assistant-process-content"] .aui-tool-row > div > button,
 [data-slot="aui_assistant-process-content"] [data-slot="reasoning-trigger"],
 [data-slot="aui_assistant-process-content"] [data-slot="tool-group-trigger"],
 [data-slot="aui_assistant-process-content"] .aui-tool-group-content,
 [data-slot="aui_assistant-process-content"] .aui-reasoning-content {
-  font-size: var(--process-font-size);
-  line-height: var(--process-line-height);
+  font-size: 0.875rem;
+  line-height: 1.375rem;
 }
 [data-slot="aui_assistant-process-content"] [data-slot="tool-group-trigger-label"] {
-  font-size: var(--process-font-size);
+  font-size: 0.875rem;
 }
 
 /* 二倍屏用 0.5px 细线（1 物理像素）；Windows 100%/125%/150% 下 0.5px
