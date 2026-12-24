@@ -352,6 +352,9 @@ describe("受信仓库路径（多仓库工作区）", () => {
     mkdirSync(plain);
     const grandchild = join(root, "repo-b", "inner");
     mkdirSync(join(grandchild, ".git"), { recursive: true });
+    // 两层受信：深度 2 的仓库受信；第三层不再放行
+    const grand3 = join(grandchild, "deeper");
+    mkdirSync(join(grand3, ".git"), { recursive: true });
     const unrelated = join(tmpdir(), `kova-wt-unrelated-${Date.now()}`);
     mkdirSync(join(unrelated, ".git"), { recursive: true });
     leftovers.push(unrelated);
@@ -359,7 +362,8 @@ describe("受信仓库路径（多仓库工作区）", () => {
     expect(isTrustedRepoPath(root, [root])).toBe(true);
     expect(isTrustedRepoPath(nested, [root])).toBe(true);
     expect(isTrustedRepoPath(plain, [root])).toBe(false);
-    expect(isTrustedRepoPath(grandchild, [root])).toBe(false);
+    expect(isTrustedRepoPath(grandchild, [root])).toBe(true);
+    expect(isTrustedRepoPath(grand3, [root])).toBe(false);
     expect(isTrustedRepoPath(unrelated, [root])).toBe(false);
     expect(isTrustedRepoPath(nested, [])).toBe(false);
   });

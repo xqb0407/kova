@@ -102,7 +102,8 @@ describe("discoverRepos", () => {
     expect(repos).toHaveLength(1);
     expect(repos[0]!.root).toBe(repo);
     expect(repos[0]!.cwd).toBe(repo);
-    expect(repos[0]!.name).toBe(repo.split("/").at(-1)!);
+    // Windows realpath 是反斜杠：按两种分隔符切，取末段做仓库名
+    expect(repos[0]!.name).toBe(repo.split(/[\\/]/).at(-1)!);
     expect(repos[0]!.branch).toBe("main");
     expect(repos[0]!.detached).toBe(false);
     expect(repos[0]!.unborn).toBe(false);
@@ -121,6 +122,45 @@ describe("discoverRepos", () => {
     expect(repos.map((r) => r.name)).toEqual(["alpha", "beta"]);
     expect(repos.map((r) => r.root)).toEqual([alpha, beta]);
     expect(repos.every((r) => r.branch === "main")).toBe(true);
+  });
+
+  test("两层聚合布局：非仓库的一层子目录再探一层发现嵌套仓库", async () => {
+    const parent = parentDir("nested");
+    // 聚合目录本身不是仓库：zkdigimax-retail/retail-screendirect 形态
+    const agg = join(parent, "zkdigimax-retail");
+    mkdirSync(agg);
+    const nested = childRepo(agg, "retail-screendirect");
+    const flat = childRepo(parent, "bridge"); // 一层直放的仓库照旧
+    // 普通的一层子目录（非仓库）会被再探一层：里面没有仓库就不出条目
+    mkdirSync(join(parent, "docs"));
+
+    const repos = await discoverRepos(parent);
+    expect(repos.map((r) => r.name).sort()).toEqual([
+      "bridge",
+      "retail-screendirect",
+    ]);
+    expect(repos.find((r) => r.name === "retail-screendirect")!.root).toBe(
+      nested,
+    );
+    expect(repos.find((r) => r.name === "bridge")!.root).toBe(flat);
+  });
+
+  test("第三层仓库不发现（两层为界），已发现仓库内部不往下钻", async () => {
+    const parent = parentDir("deep");
+    const agg = join(parent, "agg");
+    mkdirSync(agg);
+    const nested = childRepo(agg, "repo");
+    // 已发现仓库内部不往下钻：嵌套仓库里的子仓库不出现
+    const inner = join(nested, "packages", "pkg");
+    mkdirSync(inner, { recursive: true });
+    git(inner, "init", "-q", "-b", "main");
+    // 经非仓库目录到达的第三层仓库同样不发现：depth ≥2 即停
+    const l3 = join(parent, "a", "b", "repo");
+    mkdirSync(l3, { recursive: true });
+    git(l3, "init", "-q", "-b", "main");
+
+    const repos = await discoverRepos(parent);
+    expect(repos.map((r) => r.name)).toEqual(["repo"]);
   });
 
   test("cwd 是仓库子目录（monorepo）：root 指仓库根，cwd 保留子目录", async () => {

@@ -110,7 +110,7 @@ async function resolveWorkspace(cwd: string): Promise<Resolved> {
   const stored = kvGet("workspace");
   const want = stored && stored.length > 0 ? stored : null;
   const b = want ? tryRealpath(want) : null;
-  // 受信集合 = workspace 精确匹配 + 受信根及其直接子仓库（多仓库工作区）
+  // 受信集合 = workspace 精确匹配 + 受信根及其一/两层内的子仓库（多仓库工作区）
   const roots = [...(b ? [b] : []), ...trustedGitRepoRoots()];
   if (!isTrustedRepoPath(a, roots)) {
     if (!want) throw new Error(`cwd-not-allowed: ${cwd}（kv workspace 为空）`);

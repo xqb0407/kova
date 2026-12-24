@@ -603,7 +603,8 @@ export async function listCandidateRepos(): Promise<WorktreeRepo[]> {
     const real = tryRealpath(root);
     if (!real || !existsSync(real)) continue;
     // 根本身是仓库：直接收录；否则向下扫一层——多仓库工作区（父目录含多个
-    // repo）的常见形态。信任面仍收在一层以内（isTrustedRepoPath 同口径）。
+    // repo）的常见形态。注：受信已放宽到两层（isTrustedRepoPath），候选清单
+    // 仍只扫一层——第二层仓库不在 worktree_repos 候选里（待对齐）。
     if (existsSync(join(real, ".git"))) {
       await add(real);
       continue;

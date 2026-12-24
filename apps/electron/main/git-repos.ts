@@ -10,10 +10,15 @@
  * 3. changedPathsForRepos：文件树「只显示变更」用；给根目录下的仓库跑完整
  *    status（--untracked-files=all），把路径换算成根相对路径后取并集。
  *
- * 与 trusted-repos 的信任口径一致：受信根的直接子仓库可执行 git；这里只
- * 负责发现与只读摘要，不做信任放行（调用方先过 resolveWorkspace）。
+ * 与 trusted-repos 的信任口径一致：受信根下一/两层内的子仓库可执行 git；
+ * 这里只负责发现与只读摘要，不做信任放行（调用方先过 resolveWorkspace）。
  */
-import { existsSync, readdirSync, realpathSync } from "node:fs";
+import {
+  existsSync,
+  readdirSync,
+  realpathSync,
+  type Dirent,
+} from "node:fs";
 import { basename, isAbsolute, join, relative } from "node:path";
 import { gitRun } from "./git-exec";
 import { parseStatusV2 } from "./git-status-parse";
@@ -141,23 +146,45 @@ export async function discoverRepos(cwd: string): Promise<RepoSummary[]> {
     }
   }
 
-  // 2) 多仓库容器：扫一层直接子目录；跳过隐藏目录与 node_modules。
-  //    子目录 realpath 必须仍在父目录内：junction/挂载点可能指到受信根之外。
+  // 2) 多仓库容器：扫两层。仓库两种常见形态：直接子目录（zkdigimax-bridge），
+  //    或非仓库聚合目录下再一层（zkdigimax-retail/retail-screendirect）。
+  //    不往下钻已发现的仓库内部。跳过隐藏目录与 node_modules；子目录
+  //    realpath 必须仍在父目录内：junction/挂载点可能指到受信根之外。
   const parentReal = tryRealpath(cwd) ?? cwd;
   const children: string[] = [];
+  const seen = new Set<string>();
+  const consider = (dir: string, depth: number): void => {
+    if (children.length >= MAX_CHILD_REPOS) return;
+    if (existsSync(join(dir, ".git"))) {
+      const real = tryRealpath(dir);
+      if (!real || seen.has(real)) return;
+      const rel = relative(parentReal, real);
+      if (!rel || rel.startsWith("..") || isAbsolute(rel)) return;
+      seen.add(real);
+      children.push(real);
+      return; // 已发现仓库内部不往下钻
+    }
+    if (depth >= 2) return;
+    let entries: Dirent[];
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return; // 不可读目录跳过
+    }
+    for (const entry of entries) {
+      if (children.length >= MAX_CHILD_REPOS) return;
+      if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+      if (SKIP_CHILD_DIRS.has(entry.name)) continue;
+      consider(join(dir, entry.name), depth + 1);
+    }
+  };
   try {
     const entries = readdirSync(cwd, { withFileTypes: true });
     for (const entry of entries) {
       if (children.length >= MAX_CHILD_REPOS) break;
       if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
       if (SKIP_CHILD_DIRS.has(entry.name)) continue;
-      const child = join(cwd, entry.name);
-      if (!existsSync(join(child, ".git"))) continue;
-      const real = tryRealpath(child);
-      if (!real) continue;
-      const rel = relative(parentReal, real);
-      if (!rel || rel.startsWith("..") || isAbsolute(rel)) continue;
-      children.push(real);
+      consider(join(cwd, entry.name), 1);
     }
   } catch {
     return [];
