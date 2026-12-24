@@ -77,6 +77,7 @@ import { blobUrlFor } from "@/lib/pi/image-blob-url";
 export const PANEL_TAB_TYPES: readonly PanelTabType[] = [
   "activity",
   "review",
+  "artifacts",
   "explorer",
   "shell",
   "browser",
