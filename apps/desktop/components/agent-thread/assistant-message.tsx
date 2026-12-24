@@ -431,7 +431,7 @@ export const WaitingRow: FC<{ note?: string }> = ({ note }) => {
   );
 };
 
-const AssistantWorkingIndicator: FC = () => {
+export const AssistantWorkingIndicator: FC = () => {
   const isEmpty = useAuiState((s) => s.message.content.length === 0);
   const t = useT();
   const compaction = usePiThreadState((s) => s.compaction);
@@ -662,12 +662,18 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
       // （顺序契约恒相邻）并进同一组，成图 ≥2 张时平铺成排。
       // 成图与工具行同属过程面：收起即随过程整块卸载；answer 面不分组
       // （非正文 part 在那一面直接不渲染，分组容器会留下空标题）。
+      // read 读到的图例外：「已读取 xxx」工具行就是入口（详情走产物面板的
+      // 点击预览），过程面再摊一张大图纯属重复——给它空路径，由 case "data"
+      // 画空；generate_image 等真正的成图仍进画廊。
       if (
         !onlyAnswer &&
         part.type === "data" &&
         (part as { name?: string }).name === "image"
       )
-        return ["group-images"];
+        return (part as { data?: Partial<PiImagePartData> }).data?.toolName ===
+          "read"
+          ? []
+          : ["group-images"];
       if (
         !onlyAnswer &&
         part.type === "tool-call" &&
@@ -1060,6 +1066,14 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
                 // 崩溃轮的错误占位必须常显：它就是那条消息唯一的内容
                 if ((part as { name?: string }).name === "errorAttribution")
                   return <TurnErrorCard data={(part as { data?: unknown }).data} />;
+                // read 读到的图不在过程面画（groupBy 已给它空路径）：工具行
+                // 是入口，别经 dataRendererUI 再把 ImagePartCard 摊出来。
+                if (
+                  (part as { name?: string }).name === "image" &&
+                  (part as { data?: Partial<PiImagePartData> }).data?.toolName ===
+                    "read"
+                )
+                  return <></>;
                 return part.dataRendererUI;
               default:
                 return null;

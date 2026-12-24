@@ -14,7 +14,7 @@ import type { FC, ReactNode } from "react";
 import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible";
 import { useT } from "@/lib/i18n";
-import { AssistantMessage } from "./assistant-message";
+import { AssistantMessage, AssistantWorkingIndicator } from "./assistant-message";
 import {
   LiveCompactionBanner,
   useLiveCompactionOnLastMessage,
@@ -129,6 +129,33 @@ const LiveCompactionOutsideFold: FC = () => (
     <LiveCompactionBanner />
   </div>
 );
+
+/**
+ * 运行指示器的「面板外」兜底挂载点：运行中收起过程面板，会把「正在推演
+ * 逻辑…」的点阵指示器连同过程整块收走（它本是过程面末尾的顶层叶子），
+ * 界面看着像卡住——与压缩态状态行同法，收起时钉在面板外同一列；展开时
+ * 照旧待在过程内容末尾，两处不同时存在（收起后面板整块卸载）。只有直播
+ * 中的那条消息（status running）过闸：其余消息/压缩空窗期都不画，交给
+ * 各自的状态行，不叠影。
+ */
+const LiveWorkingOutsideFold: FC = () => {
+  // 与 GroupedParts 的 indicator="no-text" 同口径：只有运行中、且消息 parts 为空
+  // 或末尾不是 text/reasoning 时才出这行——否则末尾正文已在流式里，展开态也
+  // 不画它，兜底跟着不画。
+  const active = useAuiState((s) => {
+    if (s.message.status?.type !== "running") return false;
+    const last = s.message.parts[s.message.parts.length - 1];
+    return (
+      last === undefined || (last.type !== "text" && last.type !== "reasoning")
+    );
+  });
+  if (!active) return null;
+  return (
+    <div className="mx-auto w-full max-w-(--thread-max-width) -mt-6 px-2 pt-2">
+      <AssistantWorkingIndicator />
+    </div>
+  );
+};
 
 /**
  * 消息槽（Codex 风格的三种呈现）：
@@ -274,6 +301,10 @@ export const TurnSlot: FC<{
         {/* 面板收着时状态行挂进面板等于看不见（面板整块卸载）：兜底挂在面板外
             的同一列里，位置就在过程区与答案正文之间 */}
         {collapsed && liveCompaction ? <LiveCompactionOutsideFold /> : null}
+        {/* 只在有过程面时兜底：没有过程零件的轮（纯文本回答/首 token 前空消息）
+            答案面自己会画 indicator（answerSideIndicator），再兜底就是两个
+            「连接中...」叠在一起 */}
+        {collapsed && hasProcess ? <LiveWorkingOutsideFold /> : null}
         <AssistantMessage variant="answer" />
       </>
     );
@@ -302,6 +333,7 @@ export const TurnSlot: FC<{
     return (
       <>
         {collapsed && liveCompaction ? <LiveCompactionOutsideFold /> : null}
+        {collapsed ? <LiveWorkingOutsideFold /> : null}
         <TurnProcess collapsed={collapsed}>{children}</TurnProcess>
       </>
     );
@@ -312,6 +344,7 @@ export const TurnSlot: FC<{
   return (
     <>
       {collapsed && liveCompaction ? <LiveCompactionOutsideFold /> : null}
+      {collapsed ? <LiveWorkingOutsideFold /> : null}
       <TurnProcess collapsed={collapsed}>{children}</TurnProcess>
     </>
   );
