@@ -26,6 +26,13 @@ const toolGroupVariants = cva("aui-tool-group-root group/tool-group w-full", {
     variant: {
       outline: "rounded-lg border py-3",
       ghost: "",
+      /**
+       * 无组头形态（组里暂时只有思考、还没有工具调用）：只提供一个稳定的
+       * 容器，不画引导线/缩进/限高。存在的意义是让「思考 → 首个工具」那一拍
+       * 只换根节点属性、不重挂整棵子树——此前这一段直接渲染 children，工具一
+       * 到就整块换成 ghost 组，思考块重挂、行整体跳一下（2026-12 实测闪烁）。
+       */
+      bare: "",
       muted: "border-muted-foreground/30 bg-muted/30 rounded-lg border py-3",
     },
   },
@@ -317,6 +324,9 @@ function ToolGroupContent({
             // （ps-3 让行内容退到引导线后）。组内行距 gap-1 与消息正文的 part
             // 间距对齐——组内外必须是同一个值，否则折叠组一开合节奏就跳。
             "group-data-[variant=ghost]/tool-group-root:gap-1 group-data-[variant=ghost]/tool-group-root:ps-3 group-data-[variant=ghost]/tool-group-root:py-0.5",
+            // bare（还没有组头的思考段）：没有缩进/引导线，行距仍与消息正文
+            // 的 part 间距一致，免得思考块与后到的工具行贴在一起
+            "group-data-[variant=bare]/tool-group-root:gap-1",
             "group-data-[variant=outline]/tool-group-root:mt-3 group-data-[variant=outline]/tool-group-root:border-t group-data-[variant=outline]/tool-group-root:px-4 group-data-[variant=outline]/tool-group-root:pt-3",
             "group-data-[variant=muted]/tool-group-root:mt-3 group-data-[variant=muted]/tool-group-root:border-t group-data-[variant=muted]/tool-group-root:px-4 group-data-[variant=muted]/tool-group-root:pt-3",
             // 子行不再逐条做入场动画（fade + slide + blur + 40/80/120/160ms 错峰）：

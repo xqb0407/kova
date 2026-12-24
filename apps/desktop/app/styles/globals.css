@@ -1310,7 +1310,13 @@ html.dark[data-window-effect][data-wallpaper]:not([data-wallpaper-targets~="page
 }
 
 /* 新步骤入场：从 4px 下方、4px 模糊里浮起（参考实现 380ms、延迟 60ms）。
-   只在 live 组里生效——打开一条历史消息时不播，回看不会整块闪一遍。 */
+   只在 live 组里生效——打开一条历史消息时不播，回看不会整块闪一遍。
+
+   注意 data-live 的语义必须是「这一组还在长」，且在一组里保持稳定：选择器命
+   中的是组内**全部**行，属性一旦 false→true 翻转，已经就位的行也会一起重播
+   入场动画（整块由虚到实闪一下）。此前它按「组内还有没有 running 成员」逐步骤
+   翻，两步之间（上一个工具跑完、下一个还没落盘）就归零、下一步又翻回来——
+   每走一步整块闪一次（2026-12 反馈）。 */
 @keyframes step-arrive {
   from {
     opacity: 0;

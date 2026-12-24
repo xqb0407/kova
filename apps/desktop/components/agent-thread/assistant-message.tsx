@@ -55,6 +55,7 @@ import {
   collectProcessTexts,
   getFirstReasoningMessageIdInTurn,
   hasProcessContent,
+  isDividerOnlyMessage,
   isTurnEndMessage,
   packTurnSlot,
   parseTurnSlot,
@@ -164,11 +165,21 @@ function workSummaryIcon(summary: WorkSummary): ReactNode {
 const WorkSection: FC<{
   /** packWorkSummary 的产物（父层算好，块内不再订阅 store） */
   summary: WorkSummary;
+  /** 这一组还在长（是流式消息里的最后一组）：组头扫光 + 进行时文案 */
   active: boolean;
   children: ReactNode;
 }> = ({ summary, active, children }) => {
-  const { inspect, terminal, code, modify, browser, skill, opened, other } =
-    summary;
+  const {
+    inspect,
+    terminal,
+    code,
+    modify,
+    browser,
+    skill,
+    opened,
+    other,
+    thoughts,
+  } = summary;
   const total =
     inspect + terminal + code + modify + browser + skill + opened + other;
   // useT 放在所有提前 return 之前：平铺/折叠两条渲染路径的 hooks 数量必须一致
@@ -176,9 +187,12 @@ const WorkSection: FC<{
   // 空判据用「实际会渲染的行数」而不是组头类别和：委派（Task/TaskWait/…）
   // 不计入组头，但它的工具行必须上屏；只看类别和会把纯委派块整块吞掉。
   if (!workSectionHasVisibleContent(summary)) return null;
-  // 纯思考段（没有工具）：直接交给内层 group-reasoning 自己折叠，外层不再套
-  // 一层「思考」壳——否则展开要先点两次，且两层标题都叫「思考」。
-  if (total === 0) return <>{children}</>;
+  // 纯思考段（还没有工具调用）：不出组头——内层 group-reasoning 自己就是折叠行，
+  // 再套一层壳会变成「要点两次、两层标题都叫思考」。
+  // 但**容器仍是这一组的根节点**，只换成无组头的 bare 形态：工具一到只是加上
+  // 组头与缩进，思考子树原地复用。此前这一段直接渲染 children，第一个工具落盘
+  // 时整块换成 ghost 组——子树重挂、行整体跳一下（2026-12 实测闪烁）。
+  const hasHeader = total > 0;
   // 单个工具调用同样收进折叠组（对齐 Codex 的「已运行命令」单行摘要）：
   // 不再直接铺开整条命令/路径，点开才看明细。
   // 组头 = 一行类别汇总（「查阅 4 项，执行 3 命令」→ 收尾后「已查阅 4 项…」）：
@@ -210,6 +224,10 @@ const WorkSection: FC<{
       </span>,
     );
   };
+  // 思考也计数：块里「思考完成 · 持续 N 秒」占的行不算少，组头只报工具类别时
+  // 读者看不出这一块里想了多少次（2026-12 反馈）。排在类别之前——思考是每一步
+  // 的起手动作，从左往右读正好是实际发生的顺序。
+  if (thoughts) pushCount("chat.toolGroup.workThink", thoughts);
   if (inspect) pushCount("chat.toolGroup.workInspect", inspect);
   if (terminal) pushCount("chat.toolGroup.workTerminal", terminal);
   if (code) pushCount("chat.toolGroup.workCode", code);
@@ -223,13 +241,17 @@ const WorkSection: FC<{
   );
   return (
     <ToolGroupRoot
-      variant="ghost"
+      variant={hasHeader ? "ghost" : "bare"}
       // live：组还在长 ⇒ 展开开在末尾并跟随新行（限高后就地滚动，不跟尾
       // 的话新行全落在折叠线以下，列表看起来不动）。
       live={active}
-      // 不传 streaming：任务运行期间也默认收起，不随流式自动摊开（块头的
-      // active 扫光仍表达「还在跑」）；要跟过程就自己点开，展开后新到的行
-      // 照常实时追加。
+      // 无组头阶段默认展开：壳里只有思考行，显隐由内层思考折叠自己决定；
+      // 组头出现后沿用这个展开态（defaultOpen 只取挂载时那一份），
+      // 于是「思考 → 首个工具」这一拍新到的工具行直接可见，不再整块收起来
+      defaultOpen={!hasHeader}
+      // 不传 streaming：已有组头的组在任务运行期间也默认收起，不随流式自动
+      // 摊开（块头的 active 扫光仍表达「还在跑」）；要跟过程就自己点开，
+      // 展开后新到的行照常实时追加。
       // 块内行距收紧：思考与工具交替出现时，每行 py-1.5（行高 32px）再叠
       // gap-2，行距到 40px，一段十来个步骤看起来就是一片割裂的留白。
       // 只压「触发行」的内边距（py-1.5 → py-1）与内容 gap（2 → 1），行高
@@ -240,17 +262,19 @@ const WorkSection: FC<{
       // 同样会拾取）。
       className="[&_[data-slot=reasoning-trigger]]:py-1 [&_.aui-tool-row>div>button]:py-1 [&_.aui-tool-row-meta]:hidden"
     >
-      <ToolGroupTrigger
-        count={total}
-        active={active}
-        label={label}
-        icon={workSummaryIcon(summary)}
-      />
+      {hasHeader && (
+        <ToolGroupTrigger
+          count={total}
+          active={active}
+          label={label}
+          icon={workSummaryIcon(summary)}
+        />
+      )}
       <ToolGroupContent>
         {/* 整块全是浏览器工具时，组头已经说了「已浏览 N 次」：把类别喂给行，
             行标签就不再逐条重复「浏览器 ·」前缀（useToolGroupCategory）。
             混合块没有类别可喂，行自己带前缀。 */}
-        {browser === total ? (
+        {total > 0 && browser === total ? (
           <ToolGroupCategoryProvider value="browser">
             {children}
           </ToolGroupCategoryProvider>
@@ -539,6 +563,11 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
   // 「连续输出截断，任务已中止」（data-truncation-stopped part，同款机制）：
   // 自动续跑预算烧到头的截断回复，任务实际停在半路而非正常完成
   const truncationStopped = useAuiState(isTruncationStoppedMessageState);
+  // 纯分隔线消息（压缩检查点 / 模型切换）：没有操作栏、也不挂尾部分隔线，
+  // footer 留着就是一段 30px 的空块——分隔行下面会多出一大截空档
+  const dividerOnlyMessage = useAuiState((s) =>
+    isDividerOnlyMessage(s.message),
+  );
   const onlyAnswer = variant === "answer";
   const onlyProcess = variant === "process";
   // 尾部分隔线只在答案副本渲染：轮末拆分把同一条消息渲染成 process + answer
@@ -765,17 +794,20 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
                 });
                 // 运行态只属于「正在跑的那一组」：一轮的 assistant 步骤全合并在
                 // 同一条消息里，groupRunning 对整条消息都成立；直接透传会让本轮
-                // 所有历史工作块组头一起扫光。这里按组内是否还有 running 的
-                // 成员判定（工具调用或思考都可能正在跑），跑完的组保持静态。
-                const active =
-                  groupRunning &&
-                  visibleIndices.some(
-                    (i) => msgParts[i]?.status?.type === "running",
-                  );
+                // 所有历史工作块组头一起扫光、文案一起退回进行时。
+                // 判据用「这组是不是本条消息的最后一组」，而不是「组内还有没有
+                // running 成员」：两步之间（上一个工具跑完、下一个还没落盘，或刚
+                // 切到一段思考）成员全部结束，按成员判会让组头在「查阅 3 项」↔
+                // 「已查阅 3 项」之间来回翻、扫光也反复从头扫——观感就是每走一步
+                // 闪一下（2026-12 实测反馈）。最后一组的位置在两步之间不变。
+                // 位置仍取 part.indices（含被隐藏的思考）：组有没有长到消息末尾
+                // 与可见性无关，用 visibleIndices 算会在「隐藏思考垫底」时误判收尾。
+                const tail =
+                  part.indices[part.indices.length - 1] === msgParts.length - 1;
                 return (
                   <WorkSection
                     summary={packWorkSummary(msgParts, visibleIndices)}
-                    active={active}
+                    active={groupRunning && tail}
                   >
                     {children}
                   </WorkSection>
@@ -783,7 +815,6 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
               }
               case "group-delegations": {
                 const toolCallIds: string[] = [];
-                const pendingToolCallIds: string[] = [];
                 const failedToolCallIds: string[] = [];
                 for (const index of part.indices) {
                   const member = msgParts[index];
@@ -794,8 +825,6 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
                   )
                     continue;
                   toolCallIds.push(member.toolCallId);
-                  if (member.status?.type === "running")
-                    pendingToolCallIds.push(member.toolCallId);
                   // 启动失败没有 run：显式错误/中断/完成后仍解析不到
                   // delegationId 的 Task 交给组头，组会自动展开而不是把错误藏住。
                   if (
@@ -810,7 +839,6 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
                 return (
                   <TaskDelegationGroup
                     toolCallIds={toolCallIds}
-                    pendingToolCallIds={pendingToolCallIds}
                     failedToolCallIds={failedToolCallIds}
                   >
                     {children}
@@ -1038,6 +1066,12 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
             }
           }}
         </MessagePrimitive.GroupedParts>
+        {/* 自动压缩进行中的状态行：只在过程面（含整条渲染的 full）挂载——压缩
+            记录属于这一轮的过程，答案面在折叠面板之外，挂在那儿会露在线外、
+            缩进也与工具行错开。内容流自己带 px-2 与 gap-1，这里不再补间距，
+            状态行与相邻工具行同一套节奏。纯文本回答（没有过程零件）那条路径
+            由 TurnSlot 把过程面一并挂出来，见 turn-summary 的 hasProcess */}
+        {!onlyAnswer && <LiveCompactionBanner />}
         {/* 中止且没有任何可见内容：补一条与「已停止」同语义的黄色提示，
             否则消息体是空 div，只剩操作栏 */}
         {showEmptyStopped && (
@@ -1089,26 +1123,22 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
       <MessageSelectToggle />
       {content}
 
-      {/* 自动压缩进行中的状态行：挂在消息根内部（顶锚垫片在根之后，挂外面
-          会被垫片顶到视口底部），只在最后一条 assistant 消息里渲染。
-          answer 面也要挂：万一压缩状态还在时轮已拆分，答案面是唯一可见的
-          消息根（过程面不渲染根，不会出两份） */}
-      <LiveCompactionBanner />
-
-      <div
-        data-slot="aui_assistant-message-footer"
-        // 操作栏绝对定位在 footer 内，footer 必须占住真实高度：此前用
-        // h-7.5 -mb-7.5 把它折进下一条消息前的 24px 间隙，但操作栏按钮高
-        // 32px、位置又下探到 40px 开外，下一条 user 气泡会直接贴上来甚至
-        // 重叠（尤其是常显的最新轮，或 hover 上一条消息时）。保留 footer
-        // 高度后，下一条消息从 footer 之后 24px 开始，气泡与操作栏/时间戳
-        // 留出稳定间距；带停止/截断标记的消息仍排在其下方。
-        className="relative ml-2 min-h-7.5 overflow-visible"
-      >
-        <div className="absolute inset-x-0 top-0 flex h-7.5 items-center pt-1.5  my-4 mt-2">
-          <AssistantActionBar />
+      {!dividerOnlyMessage && (
+        <div
+          data-slot="aui_assistant-message-footer"
+          // 操作栏绝对定位在 footer 内，footer 必须占住真实高度：此前用
+          // h-7.5 -mb-7.5 把它折进下一条消息前的 24px 间隙，但操作栏按钮高
+          // 32px、位置又下探到 40px 开外，下一条 user 气泡会直接贴上来甚至
+          // 重叠（尤其是常显的最新轮，或 hover 上一条消息时）。保留 footer
+          // 高度后，下一条消息从 footer 之后 24px 开始，气泡与操作栏/时间戳
+          // 留出稳定间距；带停止/截断标记的消息仍排在其下方。
+          className="relative ml-2 min-h-7.5 overflow-visible"
+        >
+          <div className="absolute inset-x-0 top-0 flex h-7.5 items-center pt-1.5  my-4 mt-2">
+            <AssistantActionBar />
+          </div>
         </div>
-      </div>
+      )}
       {showStoppedMarker && (
         <div className="ml-2">
           <StoppedMarker />
