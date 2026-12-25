@@ -289,13 +289,49 @@ function collectVisibleDirs(cwd: string, expanded: ReadonlySet<string>): string[
     out.push(rel);
     const listing = getDir(cwd, rel);
     if (!listing) continue;
+    // 只有一个子目录（且没文件）= 单子链的一环：即使没展开也要往下补水，
+    // 否则压缩行永远只能合并已知的第一层。其他目录仍只在展开时补水。
+    const singleChildChain = listing.entries.length === 1;
     for (const e of listing.entries) {
       if (!e.dir) continue;
       const child = joinRel(rel, e.name);
-      if (expanded.has(child)) stack.push(child);
+      if (expanded.has(child) || singleChildChain) stack.push(child);
     }
   }
   return out;
+}
+
+/**
+ * 单子链压缩（懒加载版）：从 rel 起沿「唯一子目录、无文件」一直往下合并，
+ * 返回合并后的最深层与显示名。
+ *
+ * 只有整条链都已在缓存里、结论确定时才返回结果；一旦遇到未加载或体积截断
+ * 的目录就返回 null，让调用方先按单层渲染——否则随着逐跳补水，行名会一截
+ * 一截地变长，视觉上持续抽动。
+ */
+function resolveChain(
+  cwd: string,
+  rel: string,
+  name: string,
+  visiblePaths?: ReadonlySet<string> | null,
+): { rel: string; name: string } | null {
+  let curRel = rel;
+  let curName = name;
+  for (let hop = 0; hop < 24; hop += 1) {
+    const listing = getDir(cwd, curRel);
+    if (!listing || listing.truncated) return null;
+    // 有变更过滤时按「可见子项」判唯一，而不是磁盘真实结构：
+    // 筛选后只剩一条链的目录，在该视图里本就该并成一行。
+    const entries = visiblePaths
+      ? listing.entries.filter((e) => visiblePaths.has(joinRel(curRel, e.name)))
+      : listing.entries;
+    if (entries.length !== 1) return { rel: curRel, name: curName };
+    const only = entries[0]!;
+    if (!only.dir) return { rel: curRel, name: curName };
+    curRel = joinRel(curRel, only.name);
+    curName = `${curName}/${only.name}`;
+  }
+  return { rel: curRel, name: curName };
 }
 
 /** 从缓存递归生成声明式树；只有展开且已加载的目录才下探 */
@@ -332,27 +368,42 @@ function renderEntries(
     // 笔记页面图标命中时覆盖通用文件图标（目录行不参与）
     const noteIcon = e.dir ? undefined : noteIconFor?.(child);
     if (e.dir) {
+      const rawName = labelForName?.(e.name, child, true) ?? e.name;
+      // 单子链压缩（VS Code 同款）：`src/main/java/com/...` 这种唯一路径并成
+      // 一行，否则深目录每层 18px 缩进会把名字挤成几个像素。
+      // 变更筛选下也压缩（按可见子项判定），否则“只看改动”视图永远是一屏文件夹。
+      const merged = resolveChain(cwd, child, rawName, visiblePaths);
+      // targetRel = 链最深层（渲染子项与右键/拖放的作用目标）；
+      // 行 id/展开态仍用 child（链起点）——补水完成后行名会从单层变成合并，
+      // 若 id 也跟着变，刚展开的行会自己折回去（key 变更 + expanded 不命中）。
+      const targetRel = merged?.rel ?? child;
+      const rowName = merged?.name ?? rawName;
       return (
         <FileTreeFolder
           key={child}
           value={child}
-          name={labelForName?.(e.name, child, true) ?? e.name}
+          name={rowName}
           onContextMenu={(event) =>
-            onRowContextMenu(event, "folder", child, e.name)
+            onRowContextMenu(
+              event,
+              "folder",
+              targetRel,
+              targetRel.slice(targetRel.lastIndexOf("/") + 1),
+            )
           }
-          dragHandlers={dragForFolder?.(child)}
-          dragSource={dragSourceFor?.(child)}
+          dragHandlers={dragForFolder?.(targetRel)}
+          dragSource={dragSourceFor?.(targetRel)}
           className={cn(
             // 投放目标：整圈描边（颜色与根区落点线同一个 --drop-line token）；
             // 基础行已预留 1px 透明边框，所以这里只换颜色、不产生位移
-            dropDir === child && "border-[var(--drop-line)]",
-            draggingRels?.has(child) && "opacity-40",
+            dropDir === targetRel && "border-[var(--drop-line)]",
+            draggingRels?.has(targetRel) && "opacity-40",
           )}
         >
           {expanded.has(child)
             ? renderEntries(
                 cwd,
-                child,
+                targetRel,
                 expanded,
                 onRowContextMenu,
                 labelForName,

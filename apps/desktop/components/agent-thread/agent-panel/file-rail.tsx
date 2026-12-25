@@ -34,6 +34,7 @@ import {
   type FileExplorerActions,
 } from "@/components/files/file-explorer";
 import { ExplorerCreateMenu } from "@/components/files/explorer-create-menu";
+import { PANEL_DIVIDER_LINE_CLASS } from "@/components/ui/resizable";
 import {
   getComposerText,
   insertOrAppendDirective,
@@ -325,13 +326,13 @@ export const FileRail: FC<{ cwd: string; activePath: string | null }> = ({
   return (
     <aside
       ref={asideRef}
-      aria-label="文件树栏"
-      className={`border-border/60 relative flex shrink-0 flex-col border-l ${
-        dragging ? "select-none" : ""
-      }`}
+      aria-label="文件树面板"
+      className={`relative flex shrink-0 flex-col ${dragging ? "select-none" : ""}`}
       style={{ width }}
     >
-      {/* 左缘拖拽把手：骑在边框上（不外扩，别抢内容区点击） */}
+      {/* 左缘拖拽把手：6px 命中区骑在边界上（-translate 让中心线压在分界处），
+          视觉与审查面板的 ResizableHandle 同源——常显 1px 细线 + 两端 2rem
+          渐隐，hover/拖动才加粗变深，不再整条涂主题色 */}
       <div
         role="separator"
         aria-orientation="vertical"
@@ -343,10 +344,20 @@ export const FileRail: FC<{ cwd: string; activePath: string | null }> = ({
         onPointerMove={onHandlePointerMove}
         onPointerUp={endDrag}
         onPointerCancel={endDrag}
-        className={`absolute inset-y-0 left-0 z-10 w-1 cursor-col-resize touch-none transition-colors hover:bg-primary/25 ${
-          dragging ? "bg-primary/35" : ""
+        className={`group/rail absolute inset-y-0 left-0 z-10 w-1.5 -translate-x-1/2 cursor-col-resize touch-none ${
+          dragging ? "select-none" : ""
         }`}
-      />
+      >
+        <div
+          className={cn(
+            PANEL_DIVIDER_LINE_CLASS,
+            "opacity-100",
+            dragging
+              ? "w-0.5 bg-foreground/45"
+              : "bg-border/60 group-hover/rail:w-0.5 group-hover/rail:bg-foreground/25",
+          )}
+        />
+      </div>
       <div
         className={`border-border/60 text-muted-foreground flex h-9 shrink-0 items-center gap-1.5 border-b px-2 ${
           dragging ? "select-none" : ""

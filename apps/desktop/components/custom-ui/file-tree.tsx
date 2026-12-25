@@ -34,6 +34,10 @@ type FileTreeItem = {
   type: "file" | "folder";
   children?: FileTreeItem[];
   icon?: ReactNode;
+  /** 行尾装饰（如 git 状态字母、+N/−N 统计）：钉在名字右侧，不参与截断 */
+  trailing?: ReactNode;
+  /** 行说明（如完整路径）：名字被裁掉时作为悬浮补全，不落原生 title */
+  title?: string;
   disabled?: boolean;
   className?: string;
   onContextMenu?: (event: ReactMouseEvent<HTMLButtonElement>) => void;
@@ -63,6 +67,8 @@ export interface FileTreeFolderProps {
   value: string;
   name: string;
   icon?: ReactNode;
+  /** 行说明（如完整路径）：名字被裁掉时作为悬浮补全，不落原生 title */
+  title?: string;
   disabled?: boolean;
   children?: ReactNode;
   className?: string;
@@ -78,6 +84,10 @@ export interface FileTreeFileProps {
   value: string;
   name: string;
   icon?: ReactNode;
+  /** 行尾装饰（如 git 状态字母、+N/−N 统计）：钉在名字右侧，不参与截断 */
+  trailing?: ReactNode;
+  /** 行说明（如完整路径）：名字被裁掉时作为悬浮补全，不落原生 title */
+  title?: string;
   disabled?: boolean;
   className?: string;
   /** 右键回调（行按钮上触发，不冒泡到树的空白区） */
@@ -211,6 +221,7 @@ function itemsFromChildren(children: ReactNode): FileTreeItem[] {
         name: props.name,
         type: "folder",
         icon: props.icon,
+        title: props.title,
         disabled: props.disabled,
         className: props.className,
         onContextMenu: props.onContextMenu,
@@ -228,6 +239,8 @@ function itemsFromChildren(children: ReactNode): FileTreeItem[] {
         name: props.name,
         type: "file",
         icon: props.icon,
+        trailing: props.trailing,
+        title: props.title,
         disabled: props.disabled,
         className: props.className,
         onContextMenu: props.onContextMenu,
@@ -717,7 +730,7 @@ export function FileTree({
           const isOpen = isFolder && expanded.has(row.item.value);
           const isSelected = selectedSet.has(row.item.value);
 
-          return (
+          const rowButton = (
             <button
               key={row.item.value}
               ref={(node) => {
@@ -841,11 +854,20 @@ export function FileTree({
                   替代省略号；短名字无变化 */}
               <HoverScrollText
                 className={cn("relative z-10", classNames?.label)}
+                tooltip={row.item.title}
               >
                 {row.item.name}
               </HoverScrollText>
+
+              {row.item.trailing ? (
+                <span className="relative z-10 flex shrink-0 items-center gap-1">
+                  {row.item.trailing}
+                </span>
+              ) : null}
             </button>
           );
+
+          return rowButton;
         })}
       </div>
     </div>

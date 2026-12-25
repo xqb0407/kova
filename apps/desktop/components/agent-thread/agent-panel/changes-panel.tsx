@@ -4,6 +4,7 @@ import {
   startTransition,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -15,7 +16,6 @@ import {
   ChevronUpIcon,
   ExternalLinkIcon,
   FileCodeIcon,
-  FolderIcon,
   FolderOpenIcon,
   MoreHorizontalIcon,
   RefreshCwIcon,
@@ -42,9 +42,14 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { toast } from "@/components/ui/toast";
 import { PanelDiffPool, PanelPatchDiff } from "@/components/code/panel-diff";
+import {
+  ResizableHandle,
+  ResizablePanel,
+  ResizablePanelGroup,
+} from "@/components/ui/resizable";
 import { insertIntoComposer } from "@/components/agent-thread/cm-composer-input";
 import { FileTypeIcon } from "./file-type-icon";
-import { StatusDot } from "./git-file-status";
+import { GitFileTree } from "./git-file-tree";
 import { useReviewFindings } from "./use-review-findings";
 import {
   gitCheckpointShow,
@@ -86,6 +91,10 @@ import { splitPath } from "./git-file-status";
 /** 小 diff 默认展开全部非删除文件；超过此数量默认收起，避免一次性挂太多 diff。 */
 const AUTO_EXPAND_FILES = 12;
 
+/** SSR 阶段没有 layout effect，用同构别名避免 React 的 useLayoutEffect 警告 */
+const useIsomorphicLayoutEffect =
+  typeof window === "undefined" ? useEffect : useLayoutEffect;
+
 type DiffScope = "unstaged" | "staged" | "all";
 
 const SCOPE_LABELS: Record<DiffScope, string> = {
@@ -94,7 +103,7 @@ const SCOPE_LABELS: Record<DiffScope, string> = {
   all: "全部改动",
 };
 
-/** 统计一组文件的增删行数（文件树/工具条共用）。 */
+/** 统计一组文件的增删行数（审查工具条用）。 */
 function countLines(files: readonly GitDiffFile[]): {
   added: number;
   removed: number;
@@ -108,205 +117,6 @@ function countLines(files: readonly GitDiffFile[]): {
   }
   return { added, removed };
 }
-
-/* ------------------------------ 文件树 ------------------------------ */
-
-type TreeDir = {
-  name: string;
-  path: string;
-  dirs: Map<string, TreeDir>;
-  files: GitDiffFile[];
-};
-
-function buildTree(files: readonly GitDiffFile[]): TreeDir {
-  const root: TreeDir = { name: "", path: "", dirs: new Map(), files: [] };
-  for (const f of files) {
-    const parts = f.path.replace(/\\/g, "/").split("/");
-    let dir = root;
-    for (let i = 0; i < parts.length - 1; i++) {
-      const name = parts[i]!;
-      const path = dir.path ? `${dir.path}/${name}` : name;
-      let next = dir.dirs.get(name);
-      if (!next) {
-        next = { name, path, dirs: new Map(), files: [] };
-        dir.dirs.set(name, next);
-      }
-      dir = next;
-    }
-    dir.files.push(f);
-  }
-  return root;
-}
-
-const FileTreeRow: FC<{
-  file: GitDiffFile;
-  depth: number;
-  selected: boolean;
-  onSelect: () => void;
-}> = ({ file, depth, selected, onSelect }) => {
-  const { base } = splitPath(file.path);
-  return (
-    <div
-      className={cn(
-        "group flex min-h-7 items-center gap-1.5 rounded-md pr-1.5 text-sm",
-        selected ? "bg-muted text-foreground" : "hover:bg-muted/50",
-      )}
-      style={{ paddingLeft: 8 + depth * 12 }}
-      data-slot="review-file-tree-row"
-    >
-      <button
-        type="button"
-        onClick={onSelect}
-        className="flex min-w-0 flex-1 items-center gap-1.5 py-1 text-left"
-        title={file.path}
-      >
-        <StatusDot status={file.status} className="size-3.5" />
-        <FileTypeIcon path={file.path} className="size-3.5 shrink-0" />
-        <span className="min-w-0 flex-1 truncate">{base}</span>
-        {file.binary ? (
-          <span className="text-muted-foreground shrink-0 text-2xs">二进制</span>
-        ) : (
-          <span className="flex shrink-0 items-center gap-1 text-2xs tabular-nums">
-            <span className="text-emerald-600 dark:text-emerald-400">
-              +{file.added}
-            </span>
-            <span className="text-rose-500 dark:text-rose-400">
-              -{file.removed}
-            </span>
-          </span>
-        )}
-      </button>
-    </div>
-  );
-};
-
-const FileTreeDir: FC<{
-  dir: TreeDir;
-  depth: number;
-  query: string;
-  selectedPath: string | null;
-  collapsedDirs: Set<string>;
-  onToggleDir: (path: string) => void;
-  onSelectFile: (file: GitDiffFile) => void;
-}> = ({
-  dir,
-  depth,
-  query,
-  selectedPath,
-  collapsedDirs,
-  onToggleDir,
-  onSelectFile,
-}) => {
-  const open = Boolean(query) || !collapsedDirs.has(dir.path);
-  return (
-    <div>
-      <button
-        type="button"
-        onClick={() => onToggleDir(dir.path)}
-        className="hover:bg-muted/50 flex h-7 w-full min-w-0 items-center gap-1.5 rounded-md pr-2 text-left text-sm"
-        style={{ paddingLeft: 8 + depth * 12 }}
-      >
-        {open ? (
-          <FolderOpenIcon className="text-muted-foreground size-3.5 shrink-0" />
-        ) : (
-          <FolderIcon className="text-muted-foreground size-3.5 shrink-0" />
-        )}
-        <span className="min-w-0 flex-1 truncate">{dir.name}</span>
-        <ChevronDownIcon
-          className={cn(
-            "text-muted-foreground size-3.5 shrink-0 transition-transform",
-            !open && "-rotate-90",
-          )}
-        />
-      </button>
-      {open ? (
-        <>
-          {[...dir.dirs.values()].map((child) => (
-            <FileTreeDir
-              key={child.path}
-              dir={child}
-              depth={depth + 1}
-              query={query}
-              selectedPath={selectedPath}
-              collapsedDirs={collapsedDirs}
-              onToggleDir={onToggleDir}
-              onSelectFile={onSelectFile}
-            />
-          ))}
-          {dir.files.map((file) => (
-            <FileTreeRow
-              key={file.path}
-              file={file}
-              depth={depth + 1}
-              selected={selectedPath === file.path}
-              onSelect={() => onSelectFile(file)}
-            />
-          ))}
-        </>
-      ) : null}
-    </div>
-  );
-};
-
-const ChangedFilesTree: FC<{
-  files: readonly GitDiffFile[];
-  query: string;
-  selectedPath: string | null;
-  onSelectFile: (file: GitDiffFile) => void;
-}> = ({ files, query, selectedPath, onSelectFile }) => {
-  const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(new Set());
-  const tree = useMemo(() => buildTree(files), [files]);
-  const toggleDir = useCallback((path: string) => {
-    setCollapsedDirs((prev) => {
-      const next = new Set(prev);
-      if (next.has(path)) next.delete(path);
-      else next.add(path);
-      return next;
-    });
-  }, []);
-  return (
-    <aside
-      data-slot="review-file-tree"
-      className="flex w-52 shrink-0 flex-col overflow-hidden border-l border-border/60 bg-background"
-    >
-      <div className="text-muted-foreground flex h-9 shrink-0 items-center justify-between border-b border-border/60 px-3 text-xs">
-        <span>已更改的文件</span>
-        <span className="tabular-nums">{files.length}</span>
-      </div>
-      <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
-        {files.length === 0 ? (
-          <p className="text-muted-foreground px-1.5 py-2 text-xs">
-            {query ? "没有匹配的文件" : "暂无变更文件"}
-          </p>
-        ) : (
-          <>
-            {[...tree.dirs.values()].map((dir) => (
-              <FileTreeDir
-                key={dir.path}
-                dir={dir}
-                depth={0}
-                query={query}
-                selectedPath={selectedPath}
-                collapsedDirs={collapsedDirs}
-                onToggleDir={toggleDir}
-                onSelectFile={onSelectFile}
-              />
-            ))}
-            {tree.files.map((file) => (
-              <FileTreeRow
-                key={file.path}
-                file={file}
-                depth={0}
-                selected={selectedPath === file.path}
-                onSelect={() => onSelectFile(file)}
-              />
-            ))}
-          </>
-        )}
-      </div>
-    </aside>
-  );
-};
 
 /* ------------------------------ 单个文件 ------------------------------ */
 
@@ -684,9 +494,15 @@ export const ChangesPanel: FC<{
 
   // 窄面板默认收起文件树（否则 diff 只剩不到 300px 可读）；用户手动切换后
   // 以用户选择为准。宽面板（≥640px）默认展开，接近 Codex 的并排形态。
-  useEffect(() => {
+  //
+  // 必须在 layout 阶段先量一次：panelWidth 初始 0 会让首帧不渲染文件树，等 RO
+  // 回调才出现——diff 区宽度突变一次，所有 diff 分节跟着重排（启动时那条
+  // cls / shift 主要就是它）。量完再 paint，用户看不到这帧。
+  useIsomorphicLayoutEffect(() => {
     const el = panelRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
+    if (!el) return;
+    setPanelWidth(el.getBoundingClientRect().width);
+    if (typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver((entries) => {
       setPanelWidth(entries[0]?.contentRect.width ?? 0);
     });
@@ -953,8 +769,25 @@ export const ChangesPanel: FC<{
         </div>
       ) : null}
 
-      <div className="flex min-h-0 flex-1">
-        <div className="min-h-0 min-w-0 flex-1 overflow-y-auto py-2 pt-0">
+      <ResizablePanelGroup
+        orientation="horizontal"
+        className="min-h-0 flex-1"
+        // 拖拽结束后把树列宽记成像素（文件树是“拖多宽就多宽”的侧栏，
+        // 不该跟着窗口宽度按比例伸缩）
+        onLayoutChanged={(layout, meta) => {
+          if (!meta.isUserInteraction || panelWidth <= 0) return;
+          const pct = layout["review-tree"];
+          if (typeof pct !== "number" || pct <= 0) return;
+          updatePrefs({ treeWidthPx: Math.round((pct / 100) * panelWidth) });
+        }}
+      >
+        {/* Panel 自带内层滚动容器（overflow: auto），不必再套一层 div —
+            多一层嵌套就多一个滚动容器，scrollIntoScroller 也会多走一层。 */}
+        <ResizablePanel
+          id="review-diff"
+          minSize="45%"
+          className="min-w-0 py-2 pt-0"
+        >
           {loading && !diff ? (
             <div className="text-muted-foreground flex h-full items-center justify-center gap-1.5 px-6 text-xs">
               <RefreshCwIcon className="size-3.5 animate-spin" />
@@ -1039,16 +872,35 @@ export const ChangesPanel: FC<{
               </div>
             </PanelDiffPool>
           )}
-        </div>
+        </ResizablePanel>
         {showTree ? (
-          <ChangedFilesTree
-            files={searchFiltered}
-            query={query}
-            selectedPath={selectedPath}
-            onSelectFile={selectFile}
-          />
+          <>
+            <ResizableHandle className="[&>div]:opacity-100" />
+            <ResizablePanel
+              id="review-tree"
+              defaultSize={prefs.treeWidthPx ?? 280}
+              minSize={200}
+              maxSize={520}
+              // 窗口变宽时树保持自己的像素宽，涨的宽度全给 diff
+              groupResizeBehavior="preserve-pixel-size"
+              className="min-w-0"
+            >
+              <GitFileTree
+                // cwd 变了（切会话/仓库）就重挂：目录收展态跟旧仓库的路径无关，
+                // 留着会把新仓库里的同名目录误收起
+                key={cwd}
+                title="已更改的文件"
+                emptyLabel="暂无变更文件"
+                files={searchFiltered}
+                query={query}
+                selectedPath={selectedPath}
+                onSelectFile={selectFile}
+                onOpenFile={(file) => void openReviewFile(file)}
+              />
+            </ResizablePanel>
+          </>
         ) : null}
-      </div>
+      </ResizablePanelGroup>
     </div>
   );
 };

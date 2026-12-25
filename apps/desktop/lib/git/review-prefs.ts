@@ -9,6 +9,9 @@
 
 export type ReviewPrefs = {
   wrap: boolean;
+  /** 审查面板文件树列宽（px）；缺省用默认宽。存 px 而不是百分比：
+   *  文件树是“我就要这么宽”的侧栏，窗口变大时不该跟着变宽。 */
+  treeWidthPx?: number;
 };
 
 export const REVIEW_PREFS_DEFAULT: ReviewPrefs = {
@@ -28,10 +31,19 @@ function storage(): Storage | null {
 
 function normalizePrefs(raw: unknown): ReviewPrefs {
   if (!raw || typeof raw !== "object") return { ...REVIEW_PREFS_DEFAULT };
-  const value = raw as { wrap?: unknown };
+  const value = raw as { wrap?: unknown; treeWidthPx?: unknown };
+  // 像素宽只在合理区间才采信（面板自身 min/max 会再钳一次，这里只防脏值）
+  const treeWidthPx =
+    typeof value.treeWidthPx === "number" &&
+    Number.isFinite(value.treeWidthPx) &&
+    value.treeWidthPx >= 120 &&
+    value.treeWidthPx <= 800
+      ? Math.round(value.treeWidthPx)
+      : undefined;
   return {
     wrap:
       typeof value.wrap === "boolean" ? value.wrap : REVIEW_PREFS_DEFAULT.wrap,
+    ...(treeWidthPx !== undefined ? { treeWidthPx } : {}),
   };
 }
 
