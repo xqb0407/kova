@@ -563,6 +563,60 @@ describe("kova CLI", () => {
       sessionId: firstResult.sessionId,
     });
 
+    // resume 未显式传 --approval-level 时保留会话原审批档（不覆盖成默认 workspace-write）
+    const autoWorkspace = join(root, "workspace-auto");
+    mkdirSync(autoWorkspace, { recursive: true });
+    const autoCreated = await runCli(
+      root,
+      [
+        "-p",
+        "write a demo file",
+        "--data-dir",
+        dataDir,
+        "--cwd",
+        autoWorkspace,
+        "--approval-level",
+        "auto",
+        "--output-format",
+        "json",
+      ],
+      { timeoutMs: 60_000 },
+    );
+    expect(autoCreated.code).toBe(0);
+    const autoSessionId = (JSON.parse(autoCreated.stdout.trim()) as { sessionId: string }).sessionId;
+    rmSync(join(autoWorkspace, "kova-demo.txt"), { force: true });
+    const autoResumed = await runCli(
+      root,
+      [
+        "-p",
+        "write a demo file",
+        "--resume",
+        autoSessionId,
+        "--data-dir",
+        dataDir,
+        "--cwd",
+        autoWorkspace,
+        "--output-format",
+        "json",
+      ],
+      { timeoutMs: 60_000 },
+    );
+    expect(autoResumed.code).toBe(0);
+    const planningReader = new KovaClient({
+      transport: new StdioTransport({ dataDir, cwd: autoWorkspace, env: isolatedEnv(root) }),
+    });
+    await planningReader.start();
+    try {
+      const planning = await planningReader.request({
+        type: "get_planning_state",
+        threadId: autoSessionId,
+        sessionId: autoSessionId,
+      });
+      expect(planning.approvalLevel).toBe("auto");
+    } finally {
+      await planningReader.close();
+    }
+
     const conflict = await runCli(
       root,
       [

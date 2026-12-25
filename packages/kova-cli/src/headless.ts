@@ -25,6 +25,8 @@ export type HeadlessOptions = {
   cwd: string;
   model?: { provider: string; modelId: string };
   approvalLevel: CliApprovalLevel;
+  /** 是否显式传了 --approval-level（resume 时未显式传则保留会话已有档位） */
+  approvalLevelExplicit: boolean;
   alwaysApprove: boolean;
   /** 在已有会话继续（sessionId） */
   resume?: string;
@@ -65,6 +67,7 @@ export function parseHeadlessArgs(args: string[]): ParsedHeadless {
   // 默认拒绝，需显式 --always-approve 或 --approval-level auto）。避免无头模式
   // 默认静默执行任意 shell。
   let approvalLevel: CliApprovalLevel = "workspace-write";
+  let approvalLevelExplicit = false;
   let alwaysApprove = false;
   let resume: string | undefined;
   let continueLatest = false;
@@ -119,6 +122,7 @@ export function parseHeadlessArgs(args: string[]): ParsedHeadless {
         );
       }
       approvalLevel = value as CliApprovalLevel;
+      approvalLevelExplicit = true;
       i = next;
       continue;
     }
@@ -161,6 +165,7 @@ export function parseHeadlessArgs(args: string[]): ParsedHeadless {
       cwd: workspace,
       model,
       approvalLevel,
+      approvalLevelExplicit,
       alwaysApprove,
       ...(resume ? { resume } : {}),
       continueLatest,
@@ -296,7 +301,11 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
       threadId: session.threadId,
       sessionId: session.sessionId,
       mode: "agent",
-      approvalLevel: options.approvalLevel,
+      // resume 且用户未显式指定 --approval-level：保留会话已有审批档位，避免
+      // 无头续聊悄悄把用户之前选择的权限档改成默认 workspace-write。
+      ...(resumed && !options.approvalLevelExplicit
+        ? {}
+        : { approvalLevel: options.approvalLevel }),
     });
     if (options.outputFormat === "stream-json") {
       emitJsonLine({

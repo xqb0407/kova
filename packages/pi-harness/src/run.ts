@@ -475,11 +475,20 @@ export async function runHarness(options: HarnessOptions = {}): Promise<void> {
  *   owner 再去读它，不杀就是孤儿。
  */
 function installStandaloneExitHooks(extraDrain?: () => Promise<void> | void): void {
+  let shutdownSignaledAt = 0;
   const gracefulShutdown = () => {
+    const now = Date.now();
+    if (shutdownSignaledAt > 0) {
+      // CLI 包装进程转发与终端进程组投递可能让同一次 Ctrl-C 到达两次：
+      // 300ms 内的重复信号按同一次处理；之后再次按 Ctrl-C 才强退。
+      if (now - shutdownSignaledAt < 300) return;
+      process.exit(130);
+    }
+    shutdownSignaledAt = now;
     handleLine(JSON.stringify({ type: "shutdown" }));
   };
-  process.once("SIGINT", gracefulShutdown);
-  process.once("SIGTERM", gracefulShutdown);
+  process.on("SIGINT", gracefulShutdown);
+  process.on("SIGTERM", gracefulShutdown);
   setExitDrain(async () => {
     // serve 形态先收掉网关（断 WS / 关 HTTP），再清本地工具进程
     try {

@@ -55,7 +55,7 @@ kova -p "接着改这个会话" --resume <sessionId>
 | `--model <provider>/<modelId>` | 为新会话指定模型（或 `--resume` 时切换该会话模型）；缺省用数据目录/环境默认模型 |
 | `--resume <sessionId>` | 在已有会话上继续（冷恢复转录历史；与 `--continue` 互斥） |
 | `--continue` | 继续最近更新的普通会话（跳过 side_chat / archived） |
-| `--approval-level <level>` | `ask` \| `workspace-write` \| `auto-edit` \| `auto` \| `review`（默认 `workspace-write`） |
+| `--approval-level <level>` | `ask` \| `workspace-write` \| `auto-edit` \| `auto` \| `review`（新会话默认 `workspace-write`；`--resume/--continue` 未显式指定时保留会话原审批档） |
 | `--always-approve` | 工具审批自动批准；提问自动选择推荐项/首项。未开启时审批自动拒绝、提问取消 |
 
 输出格式：
