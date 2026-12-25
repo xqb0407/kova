@@ -1,11 +1,8 @@
 # Harness 加固与远程扩展实施计划
 
 状态：**已实施（2026-12-24）**；A/B/C/E/D1/D2 均已落地并通过定向测试；D1 的 Windows 真机 WSL 冒烟与 D2 的可选 P2-b（远程 `~/.kova` 推送）未在本机执行。
-范围：对照 External 4.2 的 5 个方向重新定界——Bash 权限策略、运行时异常兜底与循环防护、MCP 动态目录、WSL 远程项目 + 跨机配置同步、会话生命周期治理。
+范围：围绕 5 个方向重新定界——Bash 权限策略、运行时异常兜底与循环防护、MCP 动态目录、WSL 远程项目 + 跨机配置同步、会话生命周期治理。
 原则：只列 Kova 尚未落地的缺口；以本仓当前代码为准，不重复已有实现；所有协议新增保持加性、可回滚；不改变「本地 runtime + 远端执行器」的远程架构。
-
-> 对照材料（External 4.2 源文档，仅作案例参考，不复制实现）：
-> `bash-tool-ast-permission-semantics.md`、`loop/model-anomaly-fallbacks.md`、`mcp-async-tool-catalog-cache.md`、`tool/19-tool-search.md`、`remote/data-sync.md`、`session-idle-deactivation.md`、`session-task-restart.md`。
 
 ---
 
@@ -41,8 +38,8 @@
 | --- | --- | --- |
 | Bash 权限 | **已有 tree-sitter-bash WASM AST**：`packages/pi-harness/src/permissions/shell-policy.ts` 把 bash 分成 `inspect/verify/managed-write/inline-edit/dynamic`，`agent/modes.ts` 的 `modeBeforeToolCall` 用它对 Plan / Goal 协商期做只读门控；解析器不可用有保守 fallback。**不是手写正则从零开始**。 | 命令级规则仍粗糙：`sed` 用正则猜 `w/W/e`、`git` 只按子命令粗判、`tar/unzip` 按 flag 存在性判、`rg` 未拦 `--pre`、`curl` 漏 `--json`、`find -exec` 内层 `dynamic` 被降成 `managed-write`、未区分引号内外的通配符。补数据驱动 `safeFlags`/白名单与回归矩阵。 |
 | 运行时异常兜底 | **已有**：`model/provider-retry.ts`（10 次预算、Retry-After 头 / HTTP-date / 抖动、429 独立预算、launch 前失败）、`protocol/stream.ts` 流中断自动续跑（3 次）、`agent/context.ts` 截断 toolCall 失败 + 溢出恢复压缩、`protocol/prompt-pipeline.ts` microcompact/阈值压缩/重复失败硬闸/截断自愈、pi-ai JSON 修复与参数校验→模型可见 tool error、`stop + toolCalls` 继续执行工具。 | 只缺三件：① 重复**成功**工具调用 / 相同结果 warning；② 单轮回复重复循环检测 + 丢弃重发；③ 连续压缩/快速回填挤爆的护栏。 |
-| MCP 动态目录 | **已有**：单网关 `mcp`（`search/describe/call/status/resources/prompts/task_*`），search 内联参数摘要；懒连接 + 10 分钟空闲回收 + 断连可搜的 `mcp-cache`；`prewarm`（eager）、`warmCatalog`（插件）；`expose:"direct"` ≤32 工具 + `run_code` pending 命名空间等待；工具面不随连接抖动。 | ① 非插件 lazy 且无缓存服务器的目录预热；② `search` 空结果时的有界等待与 pending 状态；③ `mcp` 增 `wait` 动作 + `status` 补 `needsAuth/oauthAuthorized`。**不引入** External Native/Local ToolSearch 模式（网关已是 O(1) 工具 schema）。 |
-| WSL + 配置同步 | 远程是「本地 runtime + 远端执行器」，`RemoteTarget` 仅 SSH（`tools/remote/{exec,ssh-exec,ssh2-client,remote-tool-call}.ts`、`protocol/handlers/{ssh,remote-fs}.ts`、`pty.ts` 终端）。**WSL 完全缺失**。跨机同步：远程会话的 harness（技能/MCP/插件/hooks）本来就在本机生效，External 式“推配置到远端”对远程项目无收益。 | D1 新增 Windows WSL 远程项目（目标类型、exec、fs、搜索、终端、项目 UI）。D2 把“跨机同步”重定义为**配置包导出/导入**（多设备迁移；可选推送到远端 `~/.kova` 供 standalone/ACP 用），复用备份加密与原子写约定。 |
+| MCP 动态目录 | **已有**：单网关 `mcp`（`search/describe/call/status/resources/prompts/task_*`），search 内联参数摘要；懒连接 + 10 分钟空闲回收 + 断连可搜的 `mcp-cache`；`prewarm`（eager）、`warmCatalog`（插件）；`expose:"direct"` ≤32 工具 + `run_code` pending 命名空间等待；工具面不随连接抖动。 | ① 非插件 lazy 且无缓存服务器的目录预热；② `search` 空结果时的有界等待与 pending 状态；③ `mcp` 增 `wait` 动作 + `status` 补 `needsAuth/oauthAuthorized`。**不引入**独立的 Native/Local ToolSearch 模式（网关已是 O(1) 工具 schema）。 |
+| WSL + 配置同步 | 远程是「本地 runtime + 远端执行器」，`RemoteTarget` 仅 SSH（`tools/remote/{exec,ssh-exec,ssh2-client,remote-tool-call}.ts`、`protocol/handlers/{ssh,remote-fs}.ts`、`pty.ts` 终端）。**WSL 完全缺失**。跨机同步：远程会话的 harness（技能/MCP/插件/hooks）本来就在本机生效，“推配置到远端 daemon”对远程项目无收益。 | D1 新增 Windows WSL 远程项目（目标类型、exec、fs、搜索、终端、项目 UI）。D2 把“跨机同步”重定义为**配置包导出/导入**（多设备迁移；可选推送到远端 `~/.kova` 供 standalone/ACP 用），复用备份加密与原子写约定。 |
 | 会话生命周期 | **已有**：`sessions/registry.ts` 的 `running` Map + `runningBySession` 反查 + `MAX_RESIDENT_SESSIONS=8` LRU 驱逐 + `isEvictable`（活跃轮/运行中委派/挂起交互/planning）；`dropRun` 发 SessionEnd、释放能力注册表、取消 cacheWarmer；协议已有 `session_state` 的 `evicted` 相位；桌面 `usePiRuntime` 有 controller 淘汰。 | ① 无 idle TTL 定时清理（单个空闲会话永不释放）；② `isEvictable` 未保护排队 prompt / 活跃后台任务 / 在飞 prompt 请求；③ 无单任务重启（`/reload`）命令与 UI。 |
 
 ---
@@ -57,14 +54,14 @@
 
 | 位置 | 现状 | 缺口/绕过样例 |
 | --- | --- | --- |
-| `shell-policy.ts` `classifyCommand` → `sed` | `-i` → `inline-edit`；脚本文本用 `/(?:^|[;\n\s]|\d|\/)[wWe]\s+\S/` 猜写/执行 | `s/e /x/` 等合法替换误报；`-e` 多脚本、脚本后选项、转义/分隔符边缘不完整；应改为完整脚本白名单（参考 External：只允许 `-n/-E/-r/--posix/-z` + 纯打印脚本或 `s/.../.../` 无 `w/e` 标志） |
+| `shell-policy.ts` `classifyCommand` → `sed` | `-i` → `inline-edit`；脚本文本用 `/(?:^|[;\n\s]|\d|\/)[wWe]\s+\S/` 猜写/执行 | `s/e /x/` 等合法替换误报；`-e` 多脚本、脚本后选项、转义/分隔符边缘不完整；应改为完整脚本白名单（只允许 `-n/-E/-r/--posix/-z` + 纯打印脚本或 `s/.../.../` 无 `w/e` 标志） |
 | `classifyGit` | 按子命令粗分：`diff/log/show/grep/...` 直接 `inspect` | `git diff --output=<file>` 写文件；`--ext-diff` 调外部 diff 程序；`git grep -O/--open-files-in-pager` 执行 pager；`git -c core.fsmonitor=<cmd> status` 执行配置命令；`git --config-env`；`git log --format=...` 之外的 `--output` |
 | `tar` | `args.some(-t...)` 且无 `-c/-x` 即 `inspect` | 不要求 `-f`；未拦 `-I/--use-compress-program`、`--checkpoint-action=exec=...`；归档名含 `:` 触发 GNU tar 远程 `host:path`（rsh）；未拦未引用通配符展开成选项 |
 | `unzip` | 任意参数含 `-l/-v/-t/-p` 即 `inspect` | `-Z`（zipinfo 模式会改写参数语义）、组合短选项、`--` 语义、`-O/-I` 带值；`-p` 是否保留需收敛到白名单 |
 | `curl` / `wget` | `isCurlMutating` 覆盖 `-d/-F/-T/-X/--data*/--form/--upload-file` | `curl --json`（隐含 POST/body）漏判；`--form-string` 等同 `-F` 需覆盖；再核 `wget --body-data` 等 |
 | `rg` / `grep` | 全部 `rg` 参数归 `inspect` | `rg --pre <cmd>` / `--pre=...` 会执行外部预处理命令；`--pre-glob` 需联动；`grep` 无执行参数 |
 | `find -exec` | `classifyFindExecs` 累计 inner 分类，但返回固定 `managed-write`（只提前返回 `inline-edit`） | `find . -exec sh -c '...' \;`、`find . -exec node x.js \;` 的 `dynamic` 被降成 `managed-write`；应 `worse(out, "managed-write")` 传播 |
-| 通配符 | `unquote` 后只拿到文本 | 无法区分 `'*.tar'` 与 `*.tar`；对带文件输出选项的命令，未引用 glob 可能展开出 `--option=...` 形态参数（External 已实测 `tar -tf - *` 触发 checkpoint exec）。需要基于 AST 节点类型保留 quoted/unquoted 信息 |
+| 通配符 | `unquote` 后只拿到文本 | 无法区分 `'*.tar'` 与 `*.tar`；对带文件输出选项的命令，未引用 glob 可能展开出 `--option=...` 形态参数（已知 `tar -tf - *` 可触发 checkpoint exec）。需要基于 AST 节点类型保留 quoted/unquoted 信息 |
 | fallback 扫描器 | 已有保守兜底 | 新增规则同步补测试（parser 不可用场景不回退为放行） |
 
 ### 1.3 设计
@@ -79,7 +76,7 @@
     - `diff/log/show/grep/blame/rev-parse/ls-files/describe/shortlog` 等：拒绝 `--output`（`diff/log/show`）、`--ext-diff`、`--textconv`（若会执行外部）、`-O`/`--open-files-in-pager`（`git grep`）；
     - `branch/tag/stash/submodule/config/remote` 保持现有读写分流，但按 `--`/位置参数精确判；
     - `git --version`/`git <sub> --help` 仍可 `inspect`（帮助不执行外部程序；保留）。
-  - **tar**：只允许列表操作（`t`/`--list`，含老式 `tar tzf`）且**必须指定 `-f/--file`**；拒绝 `--to-command`、`--checkpoint-action`、`-I/--use-compress-program`（固定解压 `-z/-j/-J/--zstd` 按 External 口径放行并在测试中固定）；归档名含 `:` 且未带 `--force-local` → 非 `inspect`；未引用 glob 参数 → 非 `inspect`。
+  - **tar**：只允许列表操作（`t`/`--list`，含老式 `tar tzf`）且**必须指定 `-f/--file`**；拒绝 `--to-command`、`--checkpoint-action`、`-I/--use-compress-program`（固定解压 `-z/-j/-J/--zstd` 按保守口径放行并在测试中固定）；归档名含 `:` 且未带 `--force-local` → 非 `inspect`；未引用 glob 参数 → 非 `inspect`。
   - **unzip/zipinfo**：只允许 `-l/-v/-t` 列表校验模式 + 白名单辅助选项（`-q`、`-C`、`-O/-I <charset>`）；拒绝 `-d/-o/-p/-x/-T` 与未知 `-` 开头词；`-Z` 必须作为首参数时走 zipinfo 列表 whitelist，否则拒绝；未引用 glob → 非 `inspect`。
   - **curl/wget**：`--json`、`--json-file`、`--form-string` 纳入 mutating；其余保持现有检测；对 `-o`/`-O`/`--output` 输出到项目内仍走 `managed-write` / redirect 规则。
   - **rg**：`--pre`/`--pre-glob`/`--hostname-bin`（若存在）→ `dynamic`；其余保持 `inspect`。
@@ -190,7 +187,7 @@
 - 工具面：单个 `mcp` 网关（`mcp-tools.ts` `buildMcpTool`），action 含 `search/describe/call/status/resources/resource_read/prompts/prompt_get/task_status/task_result/task_cancel`；search 结果内联参数摘要（`mcp-schema-summary.ts`），复杂 schema 才需要 describe；`expose:"direct"` 工具名 `mcp__server__tool`，上限 32、名称 ≤64、schema ≤16KB，仅主代理，连接后不自动重建（前缀缓存优先）。
 - 目录/连接：`mcp-manager.ts` 懒连接（默认 10 分钟空闲回收）、`ensureConnected` 单飞、退避（30s 起至 300s）、`prewarm(eager)`、`warmCatalog(plugin)`、状态 `idle|connecting|ready|backoff` + `needsAuth/oauthAuthorized`；`mcp-cache.ts` 持久化工具/资源/prompt 元数据（7 天 TTL，配置哈希校验）；断连状态也能 search/describe。
 - `run_code` PTC：`pendingDirectMcpNamespaces` / `connectDirectMcpNamespace` / `resolvePendingDirectMcpTool` 已支持等 pending 直连命名空间（≤60s）。
-- 结论：External 的 ToolSearch 解决的「工具 schema 挤爆上下文」在 Kova 已由网关架构解决；**不新增 ToolSearch 模式**。
+- 结论：ToolSearch 方案针对的「工具 schema 挤爆上下文」在 Kova 已由网关架构解决；**不新增 ToolSearch 模式**。
 
 ### 3.2 缺口与方案
 
@@ -292,7 +289,7 @@
 
 ### 4.2 D2 跨机配置同步（P2）
 
-**定位（先纠正）**：Kova 远程项目由本机 harness 执行，技能/插件/MCP/hooks 本来就在本机生效，**不需要**像 External 那样把配置推给远端 daemon。此项的真实用途：
+**定位（先纠正）**：Kova 远程项目由本机 harness 执行，技能/插件/MCP/hooks 本来就在本机生效，**不需要**把配置推给远端 daemon。此项的真实用途：
 1. 多台 Kova 设备 / 新机器迁移本机配置（选择性导出/导入、带回滚；
 2. 未来/现有的远端 standalone、ACP、TUI worker 需要 `~/.kova` 配置时的显式下发；
 3. 插件市场与已装清单的迁移/重建（插件二进制默认不进包，按名称+来源重装）。
@@ -436,11 +433,11 @@
 
 ## 8. 待确认决策
 
-1. **B2 重复循环默认阈值**：沿用 External 的 `窗口 4000 字符 / 步长 256 / deflate 比 < 0.08 / 最多重发 2 次`，还是先在 Kova 线上样本上校准？建议先按默认值实现并做成常量/环境变量，测试样本固定。
+1. **B2 重复循环默认阈值**：采用 `窗口 4000 字符 / 步长 256 / deflate 比 < 0.08 / 最多重发 2 次`，还是先在 Kova 线上样本上校准？建议先按默认值实现并做成常量/环境变量，测试样本固定。
 2. **B1 警告文案语言**：现有截断/重复失败提示为英文模型可见文本，建议保持一致英文；用户侧不新增 UI。
 3. **C1 预热范围**：是否默认对所有启用 lazy 服务器后台预热（会多起连接/进程）？建议只预热「缺缓存且非 backoff」的服务器，并发 2、最多 8，且在会话装配与设置变更时触发。
 4. **E2 运行中 reload**：是「先 Stop 再重建」（推荐，符合单任务重启语义）还是「运行中拒绝并提示先停止」？以及 reload 是否触发 SessionStart hook（建议触发，SessionEnd 不触发）。
-5. **E1 TTL/水位数**：沿用现有常驻上限 8 + 新增 10 分钟 idle TTL；是否需要把上限调到 16/低水位 8（参考 External）？建议先保持 8 + TTL，观察内存数据。
+5. **E1 TTL/水位数**：沿用现有常驻上限 8 + 新增 10 分钟 idle TTL；是否需要把上限调到 16/低水位 8？建议先保持 8 + TTL，观察内存数据。
 6. **D1 终端集成**：WSL 项目终端是否首期一并支持（`pty.ts` 泛化），还是先只做工具/面板、终端后置？建议一并支持，失败可只读提示。
 7. **D2 凭据策略**：导出默认完全不含 env/header 值（包括非密钥值）还是仅脱敏疑似密钥字段；包含凭据是否强制口令加密？建议默认脱敏 + 显式勾选 + 强制加密。是否本期就做远端 `~/.kova` 推送（P2-b），还是只做本机导出/导入？
 8. **MCP Auth 状态**：`status`/`search` 的 `needsAuth` 是否需要给模型可见的授权指引文案（指向设置页/预览授权按钮），还是仅列状态？建议列出状态 + 简短指引，不暴露凭据细节。

@@ -17,7 +17,6 @@ import { logErr } from "../../log";
 import { parseCcswitchProviders, type CcswitchProviderRow } from "./ccswitch";
 import { parseCodexConfig } from "./codex";
 import { parseOpencodeConfig } from "./opencode";
-import { parseExternalConfig } from "./external";
 import type { ImportSource, ImportSourceStatus, ProviderImportScan } from "./types";
 
 /** 各来源的候选配置路径（按优先级，第一个存在的胜出）。
@@ -35,8 +34,6 @@ function sourcePaths(source: ImportSource, home: string, env: Record<string, str
     }
     case "codex":
       return [join(home, ".codex", "config.toml")];
-    case "external":
-      return [join(home, ".external", "v2", "provider_config.json"), join(home, ".external", "cli", "config.json")];
     case "ccswitch":
       return [join(home, ".cc-switch", "cc-switch.db")];
   }
@@ -45,15 +42,6 @@ function sourcePaths(source: ImportSource, home: string, env: Record<string, str
 /** 读取文本；文件不存在返回 undefined，其余失败抛给调用方记成 error */
 function readOrUndefined(path: string): string | undefined {
   return existsSync(path) ? readFileSync(path, "utf8") : undefined;
-}
-
-/** 读第一个存在的文件（该来源的两个版本二选一） */
-function readFirstExisting(paths: string[]): { path: string; text: string } | null {
-  for (const path of paths) {
-    if (!existsSync(path)) continue;
-    return { path, text: readFileSync(path, "utf8") };
-  }
-  return null;
 }
 
 /**
@@ -113,16 +101,6 @@ function scanSource(
       );
       return { status: { ...base, foundPath: configPath, count: candidates.length }, candidates };
     }
-    if (source === "external") {
-      // v2 优先，回退 cli；命中即止
-      const hit = readFirstExisting(paths);
-      if (!hit) return { status: base, candidates: [] };
-      const candidates = parseExternalConfig(hit.text);
-      return {
-        status: { ...base, foundPath: hit.path, count: candidates.length },
-        candidates,
-      };
-    }
     // ccswitch：SQLite 库，只读打开
     const dbPath = paths[0];
     if (!existsSync(dbPath)) return { status: base, candidates: [] };
@@ -153,7 +131,7 @@ export function scanProviderImports(deps?: {
     home: deps?.home ?? homedir(),
     env: deps?.env ?? process.env,
   };
-  const sources: ImportSource[] = ["opencode", "codex", "external", "ccswitch"];
+  const sources: ImportSource[] = ["opencode", "codex", "ccswitch"];
   const statuses: ImportSourceStatus[] = [];
   const candidates: ProviderImportScan["candidates"] = [];
   for (const source of sources) {

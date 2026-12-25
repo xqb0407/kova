@@ -2342,7 +2342,7 @@ export const enSettings: typeof zhSettings = {
     },
     import: {
       title: "Import model services from other tools",
-      desc: "Imports services from opencode / Codex / External / CC-Switch; read-only.",
+      desc: "Imports services from opencode / Codex / CC-Switch; read-only.",
       noneFoundTitle: "No importable model services found. Kova looks in these locations:",
       readFailed: "{source} config failed to load: {error}",
       emptyConfig:

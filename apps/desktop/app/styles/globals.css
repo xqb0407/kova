@@ -49,7 +49,7 @@
 }
 @theme inline {
   @keyframes collapsible-down {
-    /* 与 external 同口径：用面板实测高度做关键帧（高度 0 → 实测值），内层只做淡入。
+    /* 用面板实测高度做关键帧（高度 0 → 实测值），内层只做淡入。
        高度逐帧会触发布局，代价比 clip-path 高，但观感是真正的「撑开」而不是
        「被从上往下刷出来」；分层上已做齐（transition-none、变量隔断、淡入只
        作用直接子层），避免无关子树跟着重算。 */
@@ -292,7 +292,7 @@
   --animate-optimize-glow: optimize-glow 1.6s ease-in-out infinite;
 }
 
-/* 聊天视口内的折叠与视口外同口径（external 式高度关键帧 + 直接子层淡入）：
+/* 聊天视口内的折叠与视口外同口径（高度关键帧 + 直接子层淡入）：
    之前为绕开「逐帧高度抖动」把 data-open/data-closed 的时长归零，代价是展开
    完全没有动画、收起瞬间消失。分层做齐后（transition-none、折叠高度变量隔断、
    淡入只作用直接子层）恢复关键帧动画；若目标环境仍抖，优先怀疑软件合成 +

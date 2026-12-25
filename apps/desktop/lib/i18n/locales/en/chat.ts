@@ -150,8 +150,8 @@ export const enChat: typeof zhChat = {
     stopCommandAria: "Stop background task #{id}",
   },
   toolGroup: {
-    // Dual-state labels (aligned with External's summaryGroup): running turns use
-    // bare verbs, completed turns switch to the past-tense variants below.
+    // Dual-state labels: running turns use bare verbs, completed turns switch to
+    // the past-tense variants below.
     workThink: "Thinking {count} times",
     workInspect: "Reviewing {count} items",
     workTerminal: "Running {count} commands",

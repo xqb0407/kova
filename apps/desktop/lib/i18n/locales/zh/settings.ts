@@ -2307,7 +2307,7 @@ export const zhSettings = {
     },
     import: {
       title: "从其他工具导入模型服务",
-      desc: "从 opencode / Codex / External / CC-Switch 导入服务，配置只读。",
+      desc: "从 opencode / Codex / CC-Switch 导入服务，配置只读。",
       noneFoundTitle: "没扫到可导入的模型服务。Kova 会在下面这几个位置找：",
       readFailed: "{source} 配置读取失败：{error}",
       emptyConfig: "{sources} 的配置里没有可导入的服务（需已配 baseUrl 的 provider）。",

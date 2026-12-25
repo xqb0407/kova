@@ -60,7 +60,6 @@ import {
 const SOURCE_META: { id: PiImportSource; label: string }[] = [
   { id: "opencode", label: "opencode" },
   { id: "codex", label: "Codex" },
-  { id: "external", label: "External" },
   { id: "ccswitch", label: "CC-Switch" },
 ];
 

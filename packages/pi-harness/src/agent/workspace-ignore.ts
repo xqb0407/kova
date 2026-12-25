@@ -1,5 +1,5 @@
 /**
- * 工作区忽略规则（对齐 External `.externalignore` 的单一真相源语义）：
+ * 工作区忽略规则（单一真相源语义）：
  * - 工作区根 `.kovaignore`（gitignore 语法）优先；
  * - 缺失时回退根 `.gitignore`；
  * - 再缺失回退内置默认排除（node_modules/.git/dist/...）。
@@ -44,7 +44,7 @@ function readRules(path: string): string | undefined {
   }
 }
 
-/** 回退 .gitignore 时仍附加内置默认排除（与 External 初始模板一致），
+/** 回退 .gitignore 时仍附加内置默认排除（与默认模板一致），
  *  避免仓库 .gitignore 漏写 node_modules 等目录时放开全仓扫描。 */
 export function withDefaultWorkspaceIgnore(text: string): string {
   const trimmed = text.replace(/^\uFEFF/, "").trim();

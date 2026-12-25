@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # 把本仓镜像推送到 GitHub 发布仓（github.com/xqb0407/kova）。
 # 推送前在临时克隆里完成"发布侧清理"，本仓库与 Gitee 远端完全不受影响：
-#   1. 从历史中剥离 .external/（AI 会话计划等内部工作笔记）
-#   2. 从历史中剥离构建产物（插件面板 HTML、ui/dist、内置插件 zip）
-#   3. 重写历史遗留的公司邮箱 -> 个人邮箱（公司邮箱经 SYNC_OLD_EMAIL 环境变量
+#   1. 从历史中剥离构建产物（插件面板 HTML、ui/dist、内置插件 zip）
+#   2. 重写历史遗留的公司邮箱 -> 个人邮箱（公司邮箱经 SYNC_OLD_EMAIL 环境变量
 #      传入，避免明文进仓库；未设置时跳过该步——历史已清理过的克隆无需重写）
 # 重写是确定性的：同一份输入历史永远得到同一批 SHA，因此只要本地新提交
 # 不引入新的待重写内容，后续每次重跑都是 fast-forward，可直接当日常同步用。
@@ -31,9 +30,9 @@ git clone --no-local --no-hardlinks --quiet "$SRC" "$TMP/repo"
 cd "$TMP/repo"
 git checkout -q -B "$BRANCH" "origin/$BRANCH"
 
-echo ">> 剥离 .external/ 与构建产物${OLD_EMAIL:+，重写历史遗留邮箱 -> $NEW_EMAIL} ..."
+echo ">> 剥离构建产物${OLD_EMAIL:+，重写历史遗留邮箱 -> $NEW_EMAIL} ..."
 FILTER_BRANCH_SQUELCH_WARNING=1 git filter-branch -f \
-  --index-filter 'git rm -r --cached --ignore-unmatch -q .external \
+  --index-filter 'git rm -r --cached --ignore-unmatch -q \
     plugins/office/ui/dist plugins/canvas/ui/dist plugins/ui-design/ui/dist plugins/slide-canvas/ui/dist \
     plugins/office/office.html plugins/canvas/canvas.html plugins/ui-design/design.html plugins/slide-canvas/canvas.html \
     apps/sidecar/pi-agent/src/plugins/bundle/kova-plugins.zip \
@@ -58,11 +57,10 @@ LEFT_MAIL=0
 if [ -n "$OLD_EMAIL" ]; then
   LEFT_MAIL=$(git log --all --format='%ae %ce' | grep -c "$OLD_EMAIL" || true)
 fi
-LEFT_EXTERNAL=$(git log --all --format='' --name-only --diff-filter=A | grep -c '^\.external/' || true)
 LEFT_ART=$(git log --all --format='' --name-only --diff-filter=A \
   | grep -c -E '^(plugins/[^/]+/(office|canvas|design)\.html|(apps/sidecar/pi-agent|packages/pi-harness)/src/plugins/bundle/kova-plugins\.zip|plugins/[^/]+/ui/dist/)' || true)
-echo ">> 校验: 旧邮箱残留 = ${LEFT_MAIL}, .external 残留 = ${LEFT_EXTERNAL}, 构建产物残留 = ${LEFT_ART} (均应为 0)"
-if [ "${LEFT_MAIL}" -ne 0 ] || [ "${LEFT_EXTERNAL}" -ne 0 ] || [ "${LEFT_ART}" -ne 0 ]; then
+echo ">> 校验: 旧邮箱残留 = ${LEFT_MAIL}, 构建产物残留 = ${LEFT_ART} (均应为 0)"
+if [ "${LEFT_MAIL}" -ne 0 ] || [ "${LEFT_ART}" -ne 0 ]; then
   echo "!! 重写不彻底，中止推送" >&2
   exit 1
 fi

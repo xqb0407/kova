@@ -77,7 +77,7 @@ const SED_COMMAND_WRITE_EXEC_RE = /(?:^|[;\n])\s*(?:\d+(?:,\d+)?)?\s*[wWe](?:\s|
 /** GNU sed s 命令 flag 里的 e/w/W 同样会执行命令/写文件 */
 const SED_SUBST_FLAG_DANGER = new Set(["e", "E", "w", "W"]);
 const SED_SUBST_FLAG_OK = new Set(["g", "p", "i", "I", "m", "M"]);
-/** 允许的反斜杠转义（External 同款保守集合；正则元字符 + 分隔符/反向引用） */
+/** 允许的反斜杠转义（保守集合；正则元字符 + 分隔符/反向引用） */
 const SED_ESCAPABLE = new Set([
   "/",
   "\\",

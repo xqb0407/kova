@@ -1,6 +1,6 @@
 # 工作区忽略规则（`.kovaignore`）
 
-对齐 External `.externalignore` 的单一真相源语义：
+工作区忽略规则遵循单一真相源语义：
 
 - 工作区根 `.kovaignore`（gitignore 语法）存在时，文件搜索/检索只遵循它；
 - 缺失时回退根 `.gitignore`；

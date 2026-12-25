@@ -63,8 +63,6 @@ next-env.d.ts
 .trae/
 skills-lock.json
 
-# AI 编码工具的内部状态与会话计划，不随开源仓库分发
-.external/
 # 单测用固定 sessionId + cwd "." 跑、落进包根的目标状态/会话数据，非源码。
 # 测试的包根是 packages/pi-harness（实现在那里），规则必须跟着走。
 /packages/pi-harness/s.jsonl

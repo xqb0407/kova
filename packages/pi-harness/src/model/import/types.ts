@@ -8,7 +8,7 @@
 import type { CustomApiKind } from "../../types";
 
 /** 来源标识；新增工具在这里加一项即可，scan 与前端按它分组 */
-export type ImportSource = "opencode" | "codex" | "external" | "ccswitch";
+export type ImportSource = "opencode" | "codex" | "ccswitch";
 
 /** 归一化模型条目。contextWindow 只有来源真的记了才有（cc-switch 的
  *  modelCatalog 会给），没有就是 undefined —— 不填猜测值，交给 Kova 侧按

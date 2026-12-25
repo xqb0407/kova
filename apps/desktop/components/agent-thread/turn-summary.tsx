@@ -105,7 +105,7 @@ const TurnProcess: FC<{
             FOLD_EASE,
             "motion-reduce:animate-none",
             // 变量隔断：折叠高度只供面板的高度动画消费，继承到大型过程子树会在
-            // 测量更新时让无关后代重算样式（external 同位置的做法）。
+            // 测量更新时让无关后代重算样式（折叠面板的通用做法）。
             "[--collapsible-panel-height:initial]",
             // 内层只做淡入淡出：slide/blur 会把文字整体压下再弹回、由糊变清，
             // 观感是「内容往下动了一下」（2026-12-23 用户报，检查点卡同口径）

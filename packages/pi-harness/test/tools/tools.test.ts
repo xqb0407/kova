@@ -278,7 +278,7 @@ describe("工具描述（引导模型用专用文件工具）", () => {
     );
   });
 
-  test("系统提示词对齐 External：不强制过程配额、不硬禁过程叙述，并保留 act-don't-rederive", () => {
+  test("系统提示词约束：不强制过程配额、不硬禁过程叙述，并保留 act-don't-rederive", () => {
     expect(SYSTEM_PROMPT_CORE).not.toContain("Before a batch of tool calls");
     expect(SYSTEM_PROMPT_CORE).not.toContain(
       "Keep text between tool calls to brief status notes",

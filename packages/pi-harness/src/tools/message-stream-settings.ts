@@ -3,7 +3,7 @@
  *
  * 仅 UI 展示偏好，不改转录、上下文或工具行为：
  * - showReasoning：开启时渲染每轮全部思考块；关闭时每轮只保留第一条思考，
- *   其余隐藏（渲染、计数与分组都不再算它），对齐 External 的 messageStreamShowReasoning。
+ *   其余隐藏（渲染、计数与分组都不再算它），保持 messageStreamShowReasoning 语义。
  *
  * 事实源在 SQLite kv（key pi.messageStream）；桌面端经
  * get_message_stream_settings / set_message_stream_settings 推拉，错误值回落到默认。
