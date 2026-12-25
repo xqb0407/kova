@@ -14,6 +14,7 @@ import {
   updateInboxState,
   upsertInboxItem,
 } from "../../src/inbox/store";
+import { buildSessionTaskItem } from "../../src/inbox/items";
 
 const lines: string[] = [];
 let origWrite: typeof process.stdout.write;
@@ -107,6 +108,35 @@ describe("inbox protocol", () => {
     const filtered = last() as { items: InboxItem[]; sources: string[] };
     expect(filtered.items).toEqual([]);
     expect(filtered.sources).toEqual(["task"]);
+  });
+
+  it("task 条目可写入并返回详情", async () => {
+    upsertInboxItem(
+      buildSessionTaskItem({
+        sessionId: "s-task",
+        threadId: "t-task",
+        inboxItemId: "external:github:o/r#12",
+        taskTitle: "Fix login redirect",
+        ok: true,
+        reply: "已修复",
+      }),
+    );
+    await dispatch("i-task", { type: "inbox_item", itemId: "task:s-task" });
+    const res = last() as {
+      type: string;
+      item: InboxItem;
+      detail?: {
+        kind?: string;
+        task?: { sessionId?: string; status?: string; inboxItemId?: string };
+      };
+    };
+    expect(res.type).toBe("inbox_item");
+    expect(res.item.kind).toBe("task");
+    expect(res.item.outcome).toBe("completed");
+    expect(res.detail?.kind).toBe("task");
+    expect(res.detail?.task?.sessionId).toBe("s-task");
+    expect(res.detail?.task?.status).toBe("completed");
+    expect(res.detail?.task?.inboxItemId).toBe("external:github:o/r#12");
   });
 
   it("inbox_item 找不到时返回结构化错误码", async () => {

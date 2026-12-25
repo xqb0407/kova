@@ -24,7 +24,8 @@
    启动对账可以重建「仍打开」的条目。
 3. **v1 只收六类**：审批、提问、目标暂停/受阻/待确认标准、自动化失败/完成、
    子代理终态、后台任务终态。**不收**每一轮完成、每一 token、每一次工具调用；
-   队列暂停与检查点审阅放到 v1.1 / v2。
+   队列暂停与检查点审阅放到 v1.1 / v2。收件箱「交给 Agent」创建的会话是例外：
+   它明确对应一件收件箱事项，每轮收尾回投一条 `task` 完成条目（见 §7.7）。
 4. **所有动作回到既有命令/领域函数。** Inbox 不是新的权限通道：批准仍然走
    `tool_confirm` 的领域函数，回答仍然走 `question_answer`，目标恢复仍然走
    `goal_resume`，自动化重跑仍然走 `automation_run_now`。Inbox 不允许「直接放行」。
@@ -107,6 +108,7 @@
 | `automation` | 一次自动化运行成功/失败 | P1（失败）/ P2（成功） | 失败=是，成功=否 | 打开运行会话 / 重跑 / 归档 | `tasks.json` 的 `runHistory` + `runner.ts` |
 | `subagent` | 子代理进入终态（completed / failed / truncated / stopped / interrupted） | P1（失败/中断）/ P2（完成） | 失败=是，完成=否 | 打开父会话 / 打开报告 / 续聊（后续）/ 归档 | `subagents/<delegationId>.jsonl` + `delegation.ts` |
 | `background_task` | 后台 bash 任务退出 | P1（非零退出）/ P2（成功） | 非零=是，成功=否 | 打开会话 / 归档 | sidecar `bg-tasks.ts` 台账 + 宿主 `bgTasks` 表 |
+| `task` | 从收件箱「交给 Agent」创建的会话一轮收尾 | P1（失败）/ P2（完成） | 失败=是，完成=否 | 打开会话 / 归档 | 会话转录 + 首条用户消息里的事项芯片 |
 | `external` | GitHub/GitLab/Jira/Linear 外部工作项（GitHub/GitLab 的 PR/MR 另有只读 Summary/Code/Checks 评审面与评论/PR 动作） | P1 / P2 | 由 adapter 决定 | 打开外部链接 / 归档 / 交给 Agent / 评论 / PR 动作 | 主进程 inbox-connectors（轮询 + 按需详情；写操作需用户显式触发） |
 
 v1.1 再加入：
@@ -318,6 +320,7 @@ Inbox 日志，最后广播。Inbox 写失败不回滚源；源是权威。
 | 自动化运行 | `packages/pi-harness/src/automation/runner.ts` `runAutomationTask()` | 成功返回 / 抛错 / 超时收尾 | `upsert`：成功 P2，失败 P1；带 runId + sessionId |
 | 子代理终态 | `packages/pi-harness/src/subagent/delegation.ts` `settleDelegation()` | `pushActivity(status)` 之后 | `upsert`：按状态 P1/P2；带 report 摘要，不写全文 |
 | 后台任务退出 | `packages/pi-harness/src/tools/bg-tasks.ts` `observeBgToolResult()` / `refreshBgTasks()` | `running` 从 true → false | `upsert`：exitCode 0 = P2，非零 = P1 |
+| 收件箱任务完成 | `packages/pi-harness/src/inbox/session-task.ts` `recordInboxSessionTaskCompletion()`（`prompt-pipeline.ts` 轮次 finally 调用） | 用户轮收尾（非 internal、无目标）；用户消息含 `:inbox[...]` 芯片 | `upsert`：`task:<sessionId>`，完成 P2 / 失败 P1 / 停止 P2 并置读 |
 | 队列暂停（v1.1） | `packages/pi-harness/src/sessions/prompt-queue.ts` `pauseQueue()` / `resumeQueue()` | 暂停位变化 | `upsert` / `resolve` |
 | 检查点（v2） | `packages/pi-harness/src/checkpoint/store.ts` 的轮次收尾 | 用户开启审阅 / 阈值命中 | `upsert` |
 
@@ -646,6 +649,32 @@ type InboxDetail =
   `resumeQueue()` / `queue_clear` 写 `resolve`。动作为 `resume`。
 - Checkpoint：默认不写入。用户打开「审阅本轮改动」开关，或一轮 `write/edit` 文件数
   达到阈值时，才写一条 P2 审阅项；动作为打开 diff / 回滚。避免每轮都产生噪音。
+
+### 7.7 收件箱任务（交给 Agent 完成回投）
+
+- 触发：收件箱外部事项经「交给 Agent」创建的新会话，其用户消息里保留
+  `:inbox[标题]{name=inbox:<encItemId>}` 事项芯片。`prompt-pipeline.ts` 在每轮
+  用户对话 finally 里（非 internal、会话无目标）调用
+  `inbox/session-task.ts` 的 `recordInboxSessionTaskCompletion()`。
+- 关联：本轮提示文本 → 进程内缓存（按 sessionId/threadId）→ 转录历史用户消息
+  依次解析芯片；关联不落盘，重启后从转录找回。
+- 条目：`id = task:<sessionId>`，同会话后续轮更新同一条目（不产生重复行）；
+  `title`=`任务完成/失败/已停止：<事项标题>`，`summary` 取最终 assistant 回复
+  （失败取错误、停止为固定文案）；`meta` 记 `{ inboxItemId, ok, startedAt,
+  finishedAt, turnId }`；`deepLink` 带 `sessionId/threadId`。
+- 状态：完成 `done/completed` P2；失败 `done/failed` P1 `requiresAction=true`；
+  用户停止 `done/stopped` P2 并 `markRead` 直接进历史。详情 `kind="task"` 按需读
+  转录最后一条 assistant 文本（≤4000 字符），日志里只留摘要。
+- 不重复：internal 轮（后台报告/目标续跑/automation）不参与；会话存在目标时由
+  goal 条目覆盖进度与终态，不再写 task 条目；删除会话导致的中止
+  （`stopReason="session_delete"`）不为已删除会话补条目；会话准备段/收尾段
+  逃逸异常由 `runPromptTurn` 兜底回投 failed 条目。
+- 芯片健壮性：桌面构建芯片时清洗 label 中的 `[`/`]`/换行（避免标题如
+  `[Bug] xxx` 让整枚芯片不可匹配），解析端惰性匹配兼容旧版未清洗芯片。
+- 测试：协议级 `packages/pi-harness/test/e2e/inbox-task.e2e.test.ts`（含
+  `source=null` 桌面桥载荷、删除会话不误投）；真机 UI
+  `apps/electron/scripts/e2e-inbox-task.mjs`（`bun run --filter kova-electron-main
+  e2e:inbox-task`，外部事项 → 交给 Agent → 回投 → 详情 → 打开会话）。
 
 ---
 

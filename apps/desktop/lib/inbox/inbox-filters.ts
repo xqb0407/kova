@@ -22,6 +22,7 @@ export const LOCAL_KINDS = [
   "automation",
   "subagent",
   "background_task",
+  "task",
 ] as const;
 export type LocalKind = (typeof LOCAL_KINDS)[number];
 

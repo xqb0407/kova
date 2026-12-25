@@ -198,6 +198,7 @@ const KIND_ICONS: Record<InboxItem["kind"], LucideIcon> = {
   automation: ZapIcon,
   subagent: BotIcon,
   background_task: TerminalIcon,
+  task: ListChecksIcon,
   external: InboxIcon,
 };
 

@@ -19,9 +19,10 @@ import {
 } from "../permissions/interactions";
 import { resolveSession } from "../sessions/sessions";
 import { sessionForThread } from "../sessions/pending-interactions";
-import { findInteractionRow } from "../sessions/transcript";
+import { findInteractionRow, scanTranscript } from "../sessions/transcript";
 import { getDelegationSnapshot } from "../subagent/delegation";
 import { bgTasksSnapshot } from "../tools/bg-tasks";
+import { lastAssistantTextOf } from "./session-task";
 import {
   getInboxItem,
   getInboxCounts,
@@ -152,6 +153,57 @@ export async function getInboxDetail(item: InboxItem): Promise<InboxDetailResult
             canResume: snapshot.record.canResume,
           },
           ...(snapshot.record.report ? { report: snapshot.record.report } : {}),
+        },
+      };
+    }
+
+    case "task": {
+      const sessionId = item.sessionId ?? "";
+      if (!sessionId) return { stale: true };
+      const status: "completed" | "failed" | "stopped" =
+        item.outcome === "stopped"
+          ? "stopped"
+          : item.outcome === "failed"
+            ? "failed"
+            : "completed";
+      // 最终回复只在完成态按需从转录读（journal 只存摘要）。失败/停止可能
+      // 没产生本轮 assistant 文本，取「最后一条 assistant」会拿到上一轮的旧回复。
+      let reply: string | undefined;
+      if (status === "completed") {
+        try {
+          reply = lastAssistantTextOf(
+            scanTranscript(sessionId).messages.map((row) => row.agent),
+          );
+        } catch {
+          // 转录缺失/损坏：详情仍给条目摘要，不影响打开
+        }
+      }
+      const meta = item.meta ?? {};
+      const inboxItemId =
+        typeof meta.inboxItemId === "string" ? meta.inboxItemId : undefined;
+      const startedAt =
+        typeof meta.startedAt === "number" && Number.isFinite(meta.startedAt)
+          ? new Date(meta.startedAt).toISOString()
+          : undefined;
+      const finishedAt =
+        typeof meta.finishedAt === "number" && Number.isFinite(meta.finishedAt)
+          ? new Date(meta.finishedAt).toISOString()
+          : item.createdAt;
+      return {
+        detail: {
+          kind: "task",
+          task: {
+            sessionId,
+            ...(item.threadId ? { threadId: item.threadId } : {}),
+            ...(inboxItemId ? { inboxItemId } : {}),
+            status,
+            ...(reply ? { reply } : {}),
+            ...(status === "failed" && item.summary
+              ? { error: item.summary }
+              : {}),
+            ...(startedAt ? { startedAt } : {}),
+            finishedAt,
+          },
         },
       };
     }

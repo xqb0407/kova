@@ -57,8 +57,12 @@ import { invalidateGitSnapshots } from "../agent/git-prompt";
 import { lookupSessionReload } from "../sessions/registry";
 import { applyModelAnomalyWarnings } from "../agent/model-anomaly";
 import { REPETITION_LOOP_MAX_RESENDS } from "../agent/repetition-loop";
-import { pauseGoalOnTurnError, syncGoalOnUserPrompt } from "../goal/goal";
+import { getGoal, pauseGoalOnTurnError, syncGoalOnUserPrompt } from "../goal/goal";
 import { emitPlanningState } from "../agent/modes";
+import {
+  lastAssistantTextOf,
+  recordInboxSessionTaskCompletion,
+} from "../inbox/session-task";
 import { settleStalePlanApprovals } from "../sessions/plan-approval";
 import { cancelPendingMcpApprovals } from "../mcp/mcp-tools";
 import { cancelPendingMcpElicitations } from "../mcp/elicitation";
@@ -970,6 +974,49 @@ function finalizeTurnTiming(run: Running | undefined): void {
   }
 }
 
+/**
+ * 收件箱任务回投（kind=task）：从收件箱「交给 Agent」发起的会话在本轮用户
+ * 对话收尾/失败时写回完成/失败/停止条目。internal 轮（后台报告/目标续跑/
+ * automation）不是用户对话；带目标的轮由 goal 条目覆盖，不出重复提示；
+ * 删除会话导致的中止不再为已删除的会话补条目。
+ */
+function recordInboxTaskOutcome(args: {
+  threadId: string;
+  sessionId: string;
+  msg: Record<string, unknown>;
+  reqId: string;
+  messages: readonly unknown[];
+  startedAt?: number;
+  ok: boolean;
+  stopped: boolean;
+  error?: string;
+  stopReason?: RunTerminationReason;
+}): void {
+  if (args.stopReason === "session_delete") return;
+  // 桌面桥对缺省字段会显式发 null（不是 undefined）：null 等同未指定
+  const source = args.msg.source;
+  if (
+    args.msg.internal === true ||
+    (source !== undefined && source !== null && source !== "user") ||
+    getGoal(args.threadId)
+  ) {
+    return;
+  }
+  const reply = lastAssistantTextOf(args.messages);
+  recordInboxSessionTaskCompletion({
+    threadId: args.threadId,
+    sessionId: args.sessionId,
+    userText: typeof args.msg.text === "string" ? args.msg.text : "",
+    ok: args.ok,
+    stopped: args.stopped,
+    ...(args.error ? { error: args.error } : {}),
+    ...(reply ? { reply } : {}),
+    ...(args.startedAt !== undefined ? { startedAt: args.startedAt } : {}),
+    finishedAt: Date.now(),
+    turnId: args.reqId,
+  });
+}
+
 /** 单个 prompt turn 的完整执行（原 dispatchPrompt 主体）：会话准备段入管理队列
  *  串行执行，agent.prompt 长任务在队列外运行。
  *
@@ -1008,6 +1055,13 @@ async function runPromptTurn(
     // 崩在 agent 开跑之后：run 可能还挂着活动轮/子代理，一并停掉，否则线程回不到空闲
     const run = running.get(threadId);
     if (run) {
+      // 内层 finally 已结算过（done/failed/interrupted）的轮不再补失败条目：
+      // 例如 onOutcome 回调自身抛错时，不能把已写好的完成结果翻成失败
+      const settledPhase = run.runState?.phase;
+      const alreadySettled =
+        settledPhase === "done" ||
+        settledPhase === "failed" ||
+        settledPhase === "interrupted";
       run.stopRequested = true;
       try {
         run.agent.abort();
@@ -1021,6 +1075,20 @@ async function runPromptTurn(
       // （Stop/退出）的轮保留原始终止原因，不被 failed 覆盖。
       if (run.runState?.phase !== "interrupted") {
         recordRunState(run, { phase: "failed", reason: "error" });
+      }
+      if (!alreadySettled) {
+        recordInboxTaskOutcome({
+          threadId,
+          sessionId: run.sessionId,
+          msg,
+          reqId,
+          messages: run.agent.state.messages,
+          startedAt: run.turnStartedAt,
+          ok: false,
+          stopped: false,
+          error: errorText,
+          stopReason: run.stopReason,
+        });
       }
     }
     // 先清路由再发 chunk：activeReqByThread 还指着这条死流的话，finish 会落空
@@ -1172,6 +1240,18 @@ async function runTurnBody(
       // 起轮就失败：goal 不会再有 turn_end 来续跑，必须在这里收口
       pauseGoalOnTurnError(run, "model turn ended with error");
       recordRunState(run, { phase: "failed", reason: "error" });
+      recordInboxTaskOutcome({
+        threadId,
+        sessionId: run.sessionId,
+        msg,
+        reqId,
+        messages: run.agent.state.messages,
+        startedAt: run.turnStartedAt,
+        ok: false,
+        stopped: false,
+        error: errorText,
+        stopReason: run.stopReason,
+      });
       onOutcome?.({ ok: false, errorText });
       return;
     }
@@ -1991,6 +2071,18 @@ async function runTurnBody(
         ...(effectiveTurnError ? { reason: "error" as const } : {}),
       });
     }
+    recordInboxTaskOutcome({
+      threadId,
+      sessionId: run.sessionId,
+      msg,
+      reqId,
+      messages: run.agent.state.messages,
+      startedAt: run.turnStartedAt,
+      ok: !run.stopRequested && !effectiveTurnError,
+      stopped: run.stopRequested === true,
+      ...(effectiveTurnError ? { error: effectiveTurnError } : {}),
+      stopReason: run.stopReason,
+    });
     onOutcome?.(outcome);
   }
 }
