@@ -55,7 +55,6 @@ import {
   collectProcessTexts,
   getFirstReasoningMessageIdInTurn,
   hasProcessContent,
-  isDividerOnlyMessage,
   isTurnEndMessage,
   packTurnSlot,
   parseTurnSlot,
@@ -563,10 +562,23 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
   // 「连续输出截断，任务已中止」（data-truncation-stopped part，同款机制）：
   // 自动续跑预算烧到头的截断回复，任务实际停在半路而非正常完成
   const truncationStopped = useAuiState(isTruncationStoppedMessageState);
-  // 纯分隔线消息（压缩检查点 / 模型切换）：没有操作栏、也不挂尾部分隔线，
-  // footer 留着就是一段 30px 的空块——分隔行下面会多出一大截空档
-  const dividerOnlyMessage = useAuiState((s) =>
-    isDividerOnlyMessage(s.message),
+  // 操作栏槽位：footer 那 30px 是给悬浮操作栏（复制/重试/更多）预留的高度，
+  // 但它只在「本轮收尾且已停止流式」的消息上真的画得出来（见 AssistantActionBar
+  // 的 return null 分支）。此前每条消息都占着：投影按 part 数切块后一轮有好几条
+  // 消息，中间切块与还在流式的末条都白白空出一格——长任务里就是「上下两行之间
+  // 空一大截」，压缩横幅下方也多出一段（2026-12 实测反馈）。
+  // 判据必须与 AssistantActionBar 同源：分隔线（内容全是 data part、不含错误
+  // 占位）不画、还在流式不画、非本轮收尾不画。
+  const actionBarSlot = useAuiState(
+    (s) =>
+      !(
+        s.message.content.length > 0 &&
+        s.message.content.every(
+          (p) => p.type === "data" && p.name !== "errorAttribution",
+        )
+      ) &&
+      s.message.status?.type !== "running" &&
+      isTurnEndMessage(s.thread.messages, String(s.message.id)),
   );
   const onlyAnswer = variant === "answer";
   const onlyProcess = variant === "process";
@@ -1100,7 +1112,7 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
       <MessageSelectToggle />
       {content}
 
-      {!dividerOnlyMessage && (
+      {actionBarSlot && (
         <div
           data-slot="aui_assistant-message-footer"
           // 操作栏绝对定位在 footer 内，footer 必须占住真实高度：此前用
@@ -1109,6 +1121,8 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
           // 重叠（尤其是常显的最新轮，或 hover 上一条消息时）。保留 footer
           // 高度后，下一条消息从 footer 之后 24px 开始，气泡与操作栏/时间戳
           // 留出稳定间距；带停止/截断标记的消息仍排在其下方。
+          // 只有真的画操作栏时才占这一格（判据见 actionBarSlot）：流式中的
+          // 最新轮、切块中间件都不占，轮结束那一刻 footer 与操作栏一起出现。
           className="relative ml-2 min-h-7.5 overflow-visible"
         >
           <div className="absolute inset-x-0 top-0 flex h-7.5 items-center pt-1.5  my-4 mt-2">
@@ -1246,6 +1260,8 @@ const AssistantActionBar: FC = () => {
   // 纯分隔线消息（如历史重建的压缩分隔线）：不展示复制/重载等操作。
   // 错误占位（errorAttribution）虽是 data part，但渲染成实质内容卡——崩溃轮
   // 的消息本体可能只有它，操作栏（重试出口）必须照常出
+  // 与 AssistantMessage 的 actionBarSlot 同一判据（那里的 footer 槽位跟着
+  // 这里画不画走，两处改一处就会多出／少掉一格空白）
   const dividerOnly = useAuiState(
     (s) =>
       s.message.content.length > 0 &&
