@@ -3,6 +3,7 @@
 状态：已实现 `app-server` / `serve` / `--web` / headless `-p`；TUI 默认入口待后续阶段。
 代码：`packages/kova-cli/`（薄入口，不承载 Agent 逻辑，实际运行时仍是 `kova-worker` /
 `packages/pi-harness`）；底层协议见 [agent-protocol.md](agent-protocol.md)。
+容器部署见 [docker.md](docker.md)。
 
 ```text
 kova app-server --stdio [options]        无宿主 NDJSON Agent 服务（stdio）

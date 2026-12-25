@@ -1,0 +1,27 @@
+# 保持 Docker 构建上下文只包含服务端编译需要的文件
+.git
+.gitignore
+.DS_Store
+node_modules
+**/node_modules
+**/.next
+**/dist
+**/out
+**/coverage
+**/release
+**/release-dev
+.build-smoke*
+*.log
+s.jsonl
+sess-level.jsonl
+
+# 桌面/移动端产物不进镜像构建上下文（Dockerfile 只需 apps/electron/package.json）
+apps/desktop
+apps/mobile
+apps/electron/binaries
+apps/electron/renderer-out
+apps/electron/release
+apps/electron/release-dev
+apps/electron/native
+apps/electron/dist
+apps/electron/node_modules

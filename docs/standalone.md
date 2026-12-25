@@ -97,6 +97,7 @@ kova-worker --serve --data-dir /srv/kova/data --port 8787 --host 127.0.0.1
   可直接替换 Electron 远程网关的网页聊天链路（无 Electron）。
 - 云端部署示例：`--host 127.0.0.1` + Caddy/nginx 反代 TLS（转发 `/ws` 的 Upgrade）或
   Tailscale，进程放 systemd/Docker 前台托管；不要以多用户方式共享 token。
+  Docker 镜像与 Compose 见 [docker.md](docker.md)。
 
 ## 数据目录
 
