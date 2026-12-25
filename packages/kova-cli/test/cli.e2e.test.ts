@@ -187,8 +187,12 @@ async function startCliServe(
           resolveStop(exitInfo.code);
           return;
         }
-        child.once("exit", (code) => resolveStop(code));
-        setTimeout(() => {
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        child.once("exit", (code) => {
+          if (timer) clearTimeout(timer);
+          resolveStop(code);
+        });
+        timer = setTimeout(() => {
           try {
             child.kill("SIGKILL");
           } catch {
@@ -196,6 +200,7 @@ async function startCliServe(
           }
           resolveStop(null);
         }, 5000);
+        timer.unref?.();
       });
     },
   };
@@ -300,7 +305,7 @@ describe("kova CLI", () => {
     rmSync(file, { force: true });
     const jsonRun = await runCli(
       root,
-      ["-p", "write a demo file", "--data-dir", dataDir, "--cwd", workspace, "--output-format", "json"],
+      ["--output-format", "json", "--data-dir", dataDir, "--cwd", workspace, "-p", "write a demo file"],
       { timeoutMs: 60_000 },
     );
     expect(jsonRun.code).toBe(0);
@@ -343,6 +348,53 @@ describe("kova CLI", () => {
     });
     expect(badFormat.code).not.toBe(0);
     expect(badFormat.stderr).toContain("--output-format must be one of");
+
+    // 审批：默认非 auto 且无 --always-approve 时拒绝（文件不落盘）；--always-approve 放行
+    const deniedWorkspace = join(root, "workspace-denied");
+    mkdirSync(deniedWorkspace, { recursive: true });
+    const deniedRun = await runCli(
+      root,
+      [
+        "-p",
+        "write a demo file",
+        "--data-dir",
+        dataDir,
+        "--cwd",
+        deniedWorkspace,
+        "--approval-level",
+        "ask",
+        "--output-format",
+        "stream-json",
+      ],
+      { timeoutMs: 60_000 },
+    );
+    expect(deniedRun.code).toBe(0);
+    expect(existsSync(join(deniedWorkspace, "kova-demo.txt"))).toBe(false);
+    expect(deniedRun.stdout).toContain('"type":"approval"');
+    expect(deniedRun.stdout).toContain('"approved":false');
+
+    const approvedWorkspace = join(root, "workspace-approved");
+    mkdirSync(approvedWorkspace, { recursive: true });
+    const approvedRun = await runCli(
+      root,
+      [
+        "-p",
+        "write a demo file",
+        "--data-dir",
+        dataDir,
+        "--cwd",
+        approvedWorkspace,
+        "--approval-level",
+        "ask",
+        "--always-approve",
+        "--output-format",
+        "json",
+      ],
+      { timeoutMs: 60_000 },
+    );
+    expect(approvedRun.code).toBe(0);
+    expect(existsSync(join(approvedWorkspace, "kova-demo.txt"))).toBe(true);
+    expect(JSON.parse(approvedRun.stdout.trim())).toMatchObject({ ok: true });
   }, 120_000);
 
   test("serve 与 --web --no-open 启动同一服务", async () => {

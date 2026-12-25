@@ -77,16 +77,34 @@ async function main(argv: string[]): Promise<number> {
     return 0;
   }
   if (first === "app-server") {
-    const rest = argv.slice(1).filter((arg) => arg !== "--stdio");
-    return runWorkerInherit(["--standalone", ...rest]);
+    const rest = argv.slice(1);
+    if (rest.includes("-h") || rest.includes("--help")) {
+      process.stdout.write(USAGE);
+      return 0;
+    }
+    return runWorkerInherit(["--standalone", ...rest.filter((arg) => arg !== "--stdio")]);
   }
   if (first === "serve") {
-    return runWorkerInherit(["--serve", ...argv.slice(1)]);
+    const rest = argv.slice(1);
+    if (rest.includes("-h") || rest.includes("--help")) {
+      process.stdout.write(USAGE);
+      return 0;
+    }
+    return runWorkerInherit(["--serve", ...rest]);
   }
   if (first === "web" || first === "--web") {
-    return runWebMode(argv.slice(1));
+    const rest = argv.slice(1);
+    if (rest.includes("-h") || rest.includes("--help")) {
+      process.stdout.write(USAGE);
+      return 0;
+    }
+    return runWebMode(rest);
   }
-  if (first === "-p" || first === "--prompt" || first.startsWith("--prompt=")) {
+  // headless 允许选项位于 -p 之前/之后（如 `kova --output-format json -p "..."`）
+  const isHeadless = argv.some(
+    (arg) => arg === "-p" || arg === "--prompt" || arg.startsWith("--prompt="),
+  );
+  if (isHeadless) {
     const parsed = parseHeadlessArgs(argv);
     if (parsed.kind === "help") {
       process.stdout.write(USAGE);
