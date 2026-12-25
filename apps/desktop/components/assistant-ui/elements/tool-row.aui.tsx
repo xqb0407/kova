@@ -13,7 +13,7 @@ import {
   type FC,
   type ReactNode,
 } from "react";
-import type { ToolCallMessagePartComponent } from "@assistant-ui/react";
+import { useAuiState, type ToolCallMessagePartComponent } from "@assistant-ui/react";
 import { isResizing, onResizeSettled } from "@/lib/ui/resize-session";
 import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
 import { FOLD_ANIMATION_MS, FOLD_EASE } from "@/lib/motion/fold";
@@ -1844,6 +1844,10 @@ const imageGenEstimateSeconds = (size: string | null): number => {
   return 45;
 };
 
+/** 工具跑完后等多久再决定要不要显示结果首行：图通常与结果同一批到达，
+ *  这个口子足够把它们合到一起，不至于先露出文字再抽走。 */
+const IMAGE_LINE_SETTLE_MS = 800;
+
 /**
  * generate_image：生图网关普遍要几十秒，通用行的空转圈等待不好看——运行中
  * 用 ImageGeneration 的 202 占位卡：左对齐定宽瓦片（fluid + 显式宽度，compact
@@ -1858,12 +1862,41 @@ const GenerateImageToolUI: ToolCallMessagePartComponent = ({
   result,
   status,
   isError,
+  toolCallId,
 }) => {
   const size = strArg(args, "size");
   const running = status?.type === "running";
+  // 同一轮里是否已经投影出图（image part 自带产图调用的 toolCallId）：
+  // 有图就说明成图已上屏，结果首行「已生成图片 <模型>（尺寸，体积）」是给
+  // 模型看的元信息，不必再渲染一遍。靠 toolCallId 配对，不猜文案。
+  // 必须无条件调用（在 running 分支之前），否则 hook 顺序会变。
+  const hasImagePart = useAuiState((s) =>
+    s.message.parts.some(
+      (p) =>
+        p.type === "data" &&
+        (p.data as { toolCallId?: string | null } | null | undefined)
+          ?.toolCallId === toolCallId,
+    ),
+  );
+  // 消掉「文字先出现、图后到又把它抽走」的闪烁：工具刚跑完的那一下先不
+  // 下结论，等一个很短的口子（图通常与结果同一批到，根本不会露出文字）。
+  // 只在「真的跑过（running → 完成）」时启用；历史回放 parts 已全量，
+  // 立即可判，不延迟。
+  const [settled, setSettled] = useState(true);
+  const wasRunning = useRef(false);
+  // 用 layout 阶段：useEffect 在绘制之后才跑，那一帧依旧会露出文字。
+  useLayoutEffect(() => {
+    if (running) {
+      wasRunning.current = true;
+      return;
+    }
+    if (!wasRunning.current) return;
+    wasRunning.current = false;
+    setSettled(false);
+    const timer = setTimeout(() => setSettled(true), IMAGE_LINE_SETTLE_MS);
+    return () => clearTimeout(timer);
+  }, [running]);
   if (running) {
-    const px = parseImageSize(size);
-    const portrait = !!px && px.h > px.w;
     return (
       <ImageGeneration
         status="generating"
@@ -1872,20 +1905,31 @@ const GenerateImageToolUI: ToolCallMessagePartComponent = ({
         showStatus={false}
         animated={false}
         resolution={`Estimated ~${imageGenEstimateSeconds(size)}s`}
-        aspectRatio={px ? `${px.w} / ${px.h}` : "1 / 1"}
+        // 占位统一 4:3 + 统一宽度：不再按请求的 size 取比例（竖图还会收窄到
+        // w-40），否则并发生成不同尺寸时，一排占位卡高矮参差不齐。
+        // 真图落地后按自己的尺寸渲染，这一次跳变换来占位期的整齐。
+        aspectRatio="4 / 3"
         size="fluid"
         tileClassName="border"
-        className={cn("my-1.5 w-64", portrait && "w-40")}
+        className="my-1.5 w-64"
       />
     );
   }
   const output = resultText(result);
+  const failed = isError === true || (!!output && FAILED_RE.test(output));
+  // 部分失败（网关只回了一部分图）也带成功首行，若不一并显示，用户会以为
+  // 全成。这里宁可多显示一行，也不能把失败信息藏掉。
+  const partialFailure = /失败|仅回/u.test(output);
+  // 成图已上屏的普通结果行只留标签；失败/婉拒仍显示首行，否则看不到原因。
+  // settled 未落定前也先不显示（消除「文字闪一下」），见上面的计时器。
+  const hideResultLine =
+    !failed && !partialFailure && (hasImagePart || !settled);
   return (
     <ToolRow
       label="生成图片"
       icon={<SparklesIcon className="size-4 shrink-0" />}
-      primary={output.split("\n")[0] || undefined}
-      failed={isError === true || (!!output && FAILED_RE.test(output))}
+      primary={hideResultLine ? undefined : output.split("\n")[0] || undefined}
+      failed={failed}
       output={output}
     />
   );

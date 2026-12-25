@@ -933,53 +933,19 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
                 // 配对不能靠相邻：直播里 tool part 按发起顺序占位、图按完成顺序
                 // 追加，并发时交错（[行A,行B,图A,图B]）；结果行 ↔ 成图按
                 // PiImagePartData.toolCallId 认亲
-                const rowById = new Map<string, StripMember>();
                 const imgCallIds = new Set<string>();
-                const imgTotalById = new Map<string, number>();
                 for (const m of members) {
-                  if (m.type === "tool-call" && m.toolCallId)
-                    rowById.set(m.toolCallId, m);
-                  else if (m.type === "data" && m.data?.toolCallId) {
-                    const id = m.data.toolCallId;
-                    imgCallIds.add(id);
-                    imgTotalById.set(id, (imgTotalById.get(id) ?? 0) + 1);
-                  }
+                  if (m.type === "data" && m.data?.toolCallId)
+                    imgCallIds.add(m.data.toolCallId);
                 }
-                // 成功行收进瓦片（结果首行做题注，悬停看全文含保存路径）；
-                // 婉拒/失败行独立成行竖排；生成中占位横排成组
+                // 成功行收进瓦片（不渲染题注：图片自解释）；婉拒/失败行独立成行
+                // 竖排；生成中占位横排成组
                 const extraRows: ReactNode[] = [];
                 const runningRows: ReactNode[] = [];
-                const cells: {
-                  key: number;
-                  data: PiImagePartData;
-                  headline: string;
-                  full?: string;
-                }[] = [];
-                const seqSeen = new Map<string, number>();
+                const cells: { key: number; data: PiImagePartData }[] = [];
                 members.forEach((m, j) => {
                   if (m.type === "data" && m.data) {
-                    const res = m.data.toolCallId
-                      ? rowById.get(m.data.toolCallId)?.result
-                      : undefined;
-                    const text =
-                      typeof res === "string"
-                        ? res
-                        : res && typeof res === "object"
-                          ? JSON.stringify(res)
-                          : undefined;
-                    let headline =
-                      text?.split("\n")[0] ||
-                      m.data.alt ||
-                      t("chat.message.imageAlt");
-                    // 同一次调用（n 批量）出的多张共享同一题注：补 k/N 序号
-                    const id = m.data.toolCallId;
-                    const total = id ? imgTotalById.get(id) ?? 1 : 1;
-                    if (id && total > 1) {
-                      const k = (seqSeen.get(id) ?? 0) + 1;
-                      seqSeen.set(id, k);
-                      headline += ` · ${k}/${total}`;
-                    }
-                    cells.push({ key: j, data: m.data, headline, full: text });
+                    cells.push({ key: j, data: m.data });
                   } else if (m.type === "tool-call" && !onlyAnswer) {
                     const Row = resolveToolUI(m.toolName ?? "");
                     if (!Row) return;
@@ -1019,13 +985,10 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
                       >
                         {cells.map((c) => (
                           <div key={c.key} className="min-w-0">
+                            {/* 不渲染题注（“已生成图片 <模型>（尺寸，体积）”）——
+                                那是给模型看的元信息，图片自解释；也不挂原生
+                                title（提示统一走自家浮层） */}
                             <ImagePartCard data={c.data} compact />
-                            <div
-                              className="text-muted-foreground truncate text-xs"
-                              title={c.full}
-                            >
-                              {c.headline}
-                            </div>
                           </div>
                         ))}
                       </div>
