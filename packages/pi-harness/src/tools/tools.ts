@@ -55,7 +55,11 @@ import { buildMemoryTools, getMemoryConfig } from "../agent/memory";
 import { buildKnowledgeTools } from "./knowledge-tools";
 import { buildSkillUseTool, type SkillLoadedCallback } from "../skills/skill-use-tool";
 import { skillsSnapshot } from "../skills/skills";
-import { browserToolsAllowed } from "./browser-skill";
+import {
+  browserCoreToolsAllowed,
+  browserToolsAllowed,
+  CORE_BROWSER_TOOL_NAMES,
+} from "./browser-skill";
 import { computerToolsAllowed } from "./computer-skill";
 // 设计主题加载工具：注册受 designThemeToolRegistered() 控制（设计模式 UI 下线期间
 // 不注册）。提示词与管理工具文案读同一开关，避免要求模型调用不存在的工具。
@@ -878,8 +882,13 @@ export function buildTools(
   // 不下发；技能保存/开关后由 reloadSkills 按「有无技能」翻转条件重建工具表。
   const skillSnapshot = skillsSnapshot(cwd, externalPaths);
   const hasActiveSkills = skillSnapshot.activeSkills.length > 0;
-  // 浏览器工具由内置 control-browser 技能按需开启：技能生效但本线程还没
-  // use_skill 加载时不下发；技能缺失/被禁用/被同名遮蔽时回退旧行为。
+  // 浏览器工具分两组（见 browser-skill.ts 文件头）：核心驱动/读页面工具只要
+  // 总开关开着就常驻；console/network/evaluate 等扩展组仍受内置 control-browser
+  // 技能门控（技能生效但本线程还没 use_skill 加载时不下发；技能缺失/被禁用/
+  // 被同名遮蔽时回退旧行为）。
+  // IM 驱动的轮次没有桌面交互面（threadId 形如 `im:<sessionId>`），<webview> 无人
+  // 挂载，两类工具都只会撞 PANEL_NOT_OPEN——与 open_file / Question 同口径不注入。
+  const browserCoreAllowed = !imSession && browserCoreToolsAllowed();
   const browserAllowed = browserToolsAllowed({
     cwd,
     externalDirs: externalPaths,
@@ -1036,15 +1045,17 @@ export function buildTools(
     globTool,
     grepTool,
     ...buildWebTools(cwd, getSandboxPlan),
-    // 浏览器驱动：执行转发 Rust 宿主（browser.rs）驱动面板子 webview，
-    // threadId 用于 data-panelOpen 面板唤起（见 browser-tools.ts）。
-    // 注册门控：内置 control-browser 技能生效时必须先用 use_skill 加载，
-    // 否则 browser_* 不进工具表；技能缺失/禁用时回退旧行为。
-    ...(browserAllowed
+    // 浏览器驱动：hostToolCall 转发 Electron 主进程（apps/electron/main/browser.ts）
+    // 驱动面板按会话保活的 <webview>；threadId 用于 data-panelOpen 面板唤起
+    // （见 browser-tools.ts）。
+    // 注册门控：核心组只受总开关管（IM 轮次除外）、常驻；扩展组（evaluate/console 等）
+    // 仍要 use_skill 加载 control-browser（技能缺失/禁用时回退为全量，见 browser-skill.ts）。
+    ...(browserCoreAllowed
       ? buildBrowserTools(threadId).filter(
           (tool) =>
-            tool.name !== "browser_shot" ||
-            (getBrowserConfig().pixelShot && imagesReadable),
+            (CORE_BROWSER_TOOL_NAMES.has(tool.name) || browserAllowed) &&
+            (tool.name !== "browser_shot" ||
+              (getBrowserConfig().pixelShot && imagesReadable)),
         )
       : []),
     // 屏幕截图：执行转发 Rust 宿主（tool_exec.rs，macOS only），结果 image 块

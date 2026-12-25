@@ -58,7 +58,8 @@ openPanelTabFor / focusPanelTabFor ──► tab 记录（id/url/title，持久�
 
 ## 五、权限边界（从外到内）
 
-1. **总开关**：`browser-config.ts` 的 `enabled` 关掉 → 整组工具不注入；`pixelShot` 关 → `browser_shot` 不注入。execute 内还有一道实时门控。
+1. **总开关**：`browser-config.ts` 的 `enabled` 关掉 → 两类工具都不注入；`pixelShot` 关 → `browser_shot` 不注入。execute 内还有一道实时门控。
+   工具面分两组（`browser-skill.ts`）：**核心组**（navigate / snapshot / tabs / open_tab / close_tab / focus_tab / click / type / press / hover / scroll / select / check / back / forward / reload / state / wait_for）只受总开关管、常驻工具表（IM 驱动轮次 `im:<sessionId>` 除外——那里没有 `<webview>`，两组都不注入）；**扩展组**（console / network / evaluate / inject_css / fill_login / dialog / shot / resize / drag）仍受内置 `control-browser` 技能门控——技能生效时必须本线程 `use_skill` 加载过才注入；用户**显式禁用**内置技能时扩展组也不下发（核心组不受影响；设置页里内置卡片锁死，正常拼不出这个状态）；只有技能未 seed / 被同名技能遮蔽 / 手造同名非 managed 技能才回退为全量。加载台账只在内存，重启后扩展组需重新加载。
 2. **分区隔离**：面板用 `persist:browser-panel`，与用户真实浏览器完全隔离；`browser_clear_data` 清空存储、缓存与网页权限记录，**保留 `agent.*` 站点授权**（默认已是放行，删掉用户显式写的 deny 等于静默解禁），内存里的会话级临时授权随之作废。
 3. **网页权限**（页面要摄像头/定位等）：`browser-permission-policy.ts` 默认拒绝，敏感权限走气泡（`browser:permission-request` → 用户四态 → `browser_permission_resolve`，20s 未答按拒绝），自动化期间直接拒绝。
 4. **agent 能力授权**（P4，站点维度）：记录在 `browser-site-permissions.json`，键名 `agent.evaluate` / `agent.console` / `agent.network`。

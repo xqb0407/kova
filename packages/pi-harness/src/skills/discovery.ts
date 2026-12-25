@@ -533,9 +533,10 @@ function truncateChars(value: string, maxChars: number): string {
 const BUILTIN_SKILL_NAMES = new Set(BUILTIN_SKILLS.map((skill) => skill.name));
 
 /**
- * 内置门控技能在系统层的文件路径。目录预算优先保留它们：浏览器工具在
- * control-browser 未加载时不注册，如果技能本身又被目录预算挤掉，模型连
- * 加载名都看不到，浏览器能力会直接不可达。
+ * 内置门控技能在系统层的文件路径。目录预算优先保留它们：浏览器扩展组
+ * （console/network/evaluate 等）与电脑控制在对应技能未加载时不注册，如果
+ * 技能本身又被目录预算挤掉，模型连加载名都看不到，这些能力会直接不可达。
+ * （浏览器核心组已常驻，不依赖这张清单；保留它是因为扩展组与 computer_* 仍靠它。）
  */
 function protectedBuiltinSkillPaths(): Set<string> {
   const dir = systemSkillsDir();

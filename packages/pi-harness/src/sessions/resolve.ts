@@ -35,7 +35,7 @@ import {
 } from "../tools/host-capabilities";
 import {
   browserToolsAllowed,
-  BROWSER_TOOL_MARKER,
+  BROWSER_EXTENDED_TOOL_MARKER,
   CONTROL_BROWSER_SKILL,
 } from "../tools/browser-skill";
 import { computerToolsAllowed, COMPUTER_TOOL_MARKER, CONTROL_COMPUTER_SKILL } from "../tools/computer-skill";
@@ -147,6 +147,8 @@ import {
   trackSessionRun,
 } from "./registry";
 import { isImThread } from "./im-thread";
+import { hasDesktopUi } from "../runtime-mode";
+import { isAcpRuntime } from "../acp/runtime";
 import { hydrateTodoState, migrateTodoState } from "../todo/todo-store";
 import { migrateBgTasks, reassignBgTasksOwner } from "../tools/bg-tasks";
 import {
@@ -537,9 +539,10 @@ export async function reloadSubagents(): Promise<void> {
 
 /**
  * use_skill 加载内置门控技能（control-browser / computer-use）后的工具表
- * 重建回调：对应工具在加载前不注册，加载成功后把当前 run 的工具表换成
- * 含 browser_* / computer_* 的版本。keepPrompt=true：技能目录本来就在首条
- * system 里，不动前缀缓存。
+ * 重建回调：加载前不在工具表里的那部分工具（浏览器是扩展组 9 个，核心 18 个
+ * 已常驻；电脑控制是整组），加载成功后把当前 run 的工具表换成含扩展组 /
+ * computer_* 的版本。keepPrompt=true：技能目录本来就在首条 system 里，不动
+ * 前缀缓存。
  */
 function rebuildOnBuiltinSkillLoaded(run: Running): SkillLoadedCallback {
   return async (info) => {
@@ -763,16 +766,27 @@ export async function reloadSkills(): Promise<void> {
     // browser_* / computer_* 还各受一个内置门控技能（control-browser /
     // computer-use）：技能启用/禁用、seed 出现/消失都会改变注册条件，
     // 同样按工具表现状与期望值比对重建。
+    // 浏览器核心组常驻，比对必须用扩展组标记（evaluate）——用 navigate 会
+    // 永远相等，技能开关翻转时静默失去重建。IM 驱动轮次整组不注入（没有
+    // <webview>），wanted 必须同步为 false，否则每次技能保存都白重建一次。
     const present = run.baseTools.some((tool) => tool.name === "use_skill");
     const snapshot = skillsSnapshot(run.cwd || undefined, external);
     const wanted = snapshot.activeSkills.length > 0;
-    const browserPresent = run.baseTools.some((tool) => tool.name === BROWSER_TOOL_MARKER);
-    const browserWanted = browserToolsAllowed({
-      cwd: run.cwd || "",
-      externalDirs: external,
-      threadId: run.threadId,
-      snapshot,
-    });
+    const browserPresent = run.baseTools.some(
+      (tool) => tool.name === BROWSER_EXTENDED_TOOL_MARKER,
+    );
+    // 浏览器整组在 IM / 无桌面 UI / ACP 下都不注入（buildTools 按 threadId 与
+    // 运行形态裁），wanted 必须把这些条件算进去，否则每次技能保存都白重建一次。
+    const browserWanted =
+      !isImThread(run.threadId) &&
+      hasDesktopUi() &&
+      !isAcpRuntime() &&
+      browserToolsAllowed({
+        cwd: run.cwd || "",
+        externalDirs: external,
+        threadId: run.threadId,
+        snapshot,
+      });
     const computerPresent = run.baseTools.some((tool) => tool.name === COMPUTER_TOOL_MARKER);
     const computerWanted = computerToolsAllowed({
       cwd: run.cwd || "",

@@ -225,7 +225,9 @@ export function buildBrowserTools(threadId: string): AgentTool[] {
         "a real answer, not a failure. " +
         (pixelShot
           ? "Call browser_shot to see the picture instead of re-running the snapshot."
-          : "Report that it has no accessible elements instead of claiming the page is blank."),
+          : "Report that it has no accessible elements instead of claiming the page is blank.") +
+        " Console/network/evaluate/fill_login and the other extended tools are not in your " +
+        "tool list until use_skill loads the control-browser skill; load it when the task needs them.",
       obj({
         url: str({
           description:

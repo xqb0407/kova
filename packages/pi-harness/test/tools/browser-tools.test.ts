@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { buildBrowserTools } from "../../src/tools/browser-tools";
+import { CORE_BROWSER_TOOL_NAMES } from "../../src/tools/browser-skill";
 import {
   resetBrowserConfigForTest,
   setBrowserConfigForTest,
@@ -81,6 +82,13 @@ describe("buildBrowserTools", () => {
     const tools = buildBrowserTools("t-browser");
     expect(tools.map((t) => t.name).sort()).toEqual([...NAMES].sort());
     for (const t of tools) expect(t.label).toMatch(/^Browser /);
+  });
+
+  test("核心组清单与工具表不漂移：每个名字都真实存在", () => {
+    // 核心/扩展的划分在 browser-skill.ts，工具名在 browser-tools.ts；两边靠
+    // 这张清单对齐，改名漏同步会让工具静默落到扩展组（或永远不出现）。
+    const names = new Set(buildBrowserTools("t-browser").map((t) => t.name));
+    for (const name of CORE_BROWSER_TOOL_NAMES) expect(names.has(name)).toBe(true);
   });
 
   test("必填参数：navigate/type/press/select/check/drag/evaluate/dialog", () => {

@@ -318,3 +318,17 @@ iframe 采集（原待办 3）：
 - **下载列表 / 书签 / 网页另存为**：前两者没有数据模型（下载只有 `will-download` 拦截、书签无存储），后者要新增主进程 IPC（`savePage` + 保存对话框），一并延后。
 - **标签页增强**：拖动排序、固定/分组、重命名、复制标签、空白「新标签页」模型、标签缩略图预览，均未做；右键菜单已有「关闭当前 / 关闭其他」。
 
+## 九、2026-12-25：门控拆组（核心常驻 + 扩展按需）
+
+起因：技能门控上线后，会话里用到 `browser_*` 的比例明显下降（12-07 前 `browser_*` : `WebFetch` ≈ 7.5:1，之后 ≈ 2:1，且集中在少数主动加载技能的会话），根因是「门控靠模型先想到 `use_skill` 才生效」——工具不在表里，模型就直接退回无头抓取；叠加技能描述写好「只读就用 WebFetch」，浏览器变成调试专用。
+
+改动：
+
+- `browser-skill.ts` 拆分工具面：**核心组**（18 个：navigate / snapshot / tabs / open_tab / close_tab / focus_tab / click / type / press / hover / scroll / select / check / back / forward / reload / state / wait_for）只受总开关管、常驻工具表；**扩展组**（9 个：console / network / evaluate / inject_css / fill_login / dialog / shot / resize / drag）仍按 `control-browser` 加载结果门控（技能缺失/禁用/同名遮蔽的回退语义不变）。
+- `tools.ts` 按组注册；IM 驱动轮次（threadId 形如 `im:<sessionId>`，没有 `<webview>`）两组都不注入，与 `open_file` / `Question` 同口径；`browser_navigate` 描述补一句「扩展组需 use_skill 解锁」。`resolve.ts` 的 `reloadSkills` 比对标记从 `browser_navigate` 换成 `browser_evaluate`（核心常驻后用 navigate 会永远相等）；`wanted` 同步算上 IM / 无桌面 UI / ACP 三种不注入的形态，避免技能保存时白重建。
+- 内置技能 `control-browser` 的口径改为「网页任务优先用可见面板，纯文本/API 才用 WebFetch」，并写明核心常驻、扩展组要加载；`bun run builtin-skills` 重新生成嵌入产物（版本哈希变化，升级后自动重 seed）。
+- **禁用语义收紧**：`browser-skill.ts` 把「用户显式禁用内置技能」从「找不到生效条目」里拆出来（`findDisabledBuiltinSkillEntry`）——禁用时扩展组也不下发（核心组照旧）。设置页的内置卡片是锁死的（Switch disabled），正常拼不出这个状态；这条防的是旧数据/手改，以及将来解锁开关。未 seed / 被同名技能遮蔽 / 手造同名非 managed 技能仍回退为全量。
+- **体量实测**：18 个核心工具的 schema 共 15.9KB（≈4k tokens，比计划估算翻倍）。工具定义在缓存前缀里，首轮/缓存失效才付这笔钱；若在意前缀大小，按计划里的备用清单把 hover/select/check/state/wait_for 移回扩展组（可降到 ≈2.9k tokens）。
+-  knowingly 留下的缺口：加载台账仍只在内存（`secrets.ts`），重启后扩展组需要再 `use_skill` 一次；后端抽象（Chrome 扩展 / headless CDP）与「合并成单一 browser 元工具」仍不做。
+- 验证：`browser-skill-gate` 12 pass（含 IM 排除）、`browser-tools` / `browser-config` / `image-tool-gating` 24 pass、`builtin-skills` 8 pass、`standalone.e2e` + gate 19 pass / 2 skip、`tools` / `skills` 广集 126 pass、`bun run typecheck` 五包 + `check:boundaries` 通过。全量 `bun test` 在本机受既有 Windows 临时目录清理问题（state.db-wal 句柄、EBUSY）干扰，不是有效信号。
+

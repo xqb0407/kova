@@ -267,9 +267,10 @@ describe("standalone e2e", () => {
       for (const name of NO_DESKTOP_UI_TOOLS) {
         expect(names).toContain(name);
       }
-      // 浏览器工具由内置 control-browser 技能门控：非 standalone 模式虽然
-      // 保留桌面工具，但技能 seed 后默认先不注册 browser_*，等 use_skill 加载。
-      expect(names.some((name) => name.startsWith("browser_"))).toBe(false);
+      // 浏览器工具分两组：核心驱动/读页面工具只要总开关开着就常驻，扩展组
+      // （evaluate/console/network 等）仍要 use_skill 加载 control-browser 后才注册。
+      expect(names).toContain("browser_navigate");
+      expect(names).not.toContain("browser_evaluate");
       expect(names).toContain("use_skill");
       // 没走 standalone：没有 --data-dir 推导出的目录，数据仍在脚手架钉的临时目录
       expect(agent.dataDir).toBeUndefined();
@@ -280,9 +281,9 @@ describe("standalone e2e", () => {
   );
 
   test(
-    "浏览器技能门控：use_skill 加载 control-browser 后下一轮工具表出现 browser_*",
+    "浏览器技能门控：use_skill 加载 control-browser 后下一轮工具表出现扩展组",
     async () => {
-      let sawBrowserTools = false;
+      let sawExtendedTools = false;
       const agent = track(
         await bootAgentSession({
           threadId: "t-browser-skill-rebuild",
@@ -293,7 +294,7 @@ describe("standalone e2e", () => {
             // 标题总结等旁路请求没有工具表：回文本，不能塞 tool_calls。
             if (names.length === 0) return { kind: "text", text: "旁路。" };
             if (lastMessageIsToolResult(body)) {
-              sawBrowserTools = names.includes("browser_navigate");
+              sawExtendedTools = names.includes("browser_evaluate");
               return { kind: "text", text: "浏览器工具已就绪。" };
             }
             return { kind: "tool", name: "use_skill", args: { name: "control-browser" } };
@@ -313,9 +314,11 @@ describe("standalone e2e", () => {
       );
       expect(mainRequests.length).toBeGreaterThanOrEqual(2);
       expect(toolNamesOf(mainRequests[0]!)).toContain("use_skill");
-      expect(toolNamesOf(mainRequests[0]!)).not.toContain("browser_navigate");
-      expect(toolNamesOf(mainRequests[1]!)).toContain("browser_navigate");
-      expect(sawBrowserTools).toBe(true);
+      // 核心组本来就常驻，扩展组才是加载后才出现的那个。
+      expect(toolNamesOf(mainRequests[0]!)).toContain("browser_navigate");
+      expect(toolNamesOf(mainRequests[0]!)).not.toContain("browser_evaluate");
+      expect(toolNamesOf(mainRequests[1]!)).toContain("browser_evaluate");
+      expect(sawExtendedTools).toBe(true);
     },
     60_000,
   );

@@ -1,6 +1,6 @@
 ---
 name: control-browser
-description: Use only when the user explicitly asks to open/interact with a live page, test a web UI, inspect rendered state, or preview local HTML on request. Do NOT use for simple read-only web content; use WebFetch. Load before browser_* tools.
+description: Use for web-page work a real rendered page answers better than a text fetch — opening or browsing URLs, reading content behind JavaScript or a signed-in session, filling forms, testing or verifying a web UI, previewing local HTML. Prefer this over WebFetch for anything the user wants to see or interact with; use WebFetch only for plain text, API responses or raw files where rendering does not matter. Core browser tools are always available; console, network, evaluate, inject_css, fill_login, dialog, shot, resize and drag need this skill loaded.
 ---
 
 # Built-in browser automation
@@ -9,24 +9,34 @@ This skill covers Kova's built-in browser panel (`browser_*` tools). The
 browser tools can navigate, inspect, and interact with a real rendered page in
 the panel the user can see.
 
+Driving/reading tools (navigate, snapshot, tabs, click, type, press, scroll,
+hover, select, check, back/forward/reload, state, wait_for) are **always in your
+tool list while the browser setting is on**. The high-privilege ones (console,
+network, evaluate, inject_css, fill_login, dialog, shot, resize, drag) only
+appear after this skill is loaded with `use_skill` — load it when the task needs
+them.
+
 ## When to use
 
-Use the browser only when the task genuinely needs a live, rendered page:
+Prefer the browser whenever the answer lives in a rendered page:
 
-- The user asks to open a URL, navigate, click, type, fill a form, or otherwise
+- The user asks to open a URL, browse, click, type, fill a form, or otherwise
   interact with a web page.
+- The page only makes sense rendered: SPA/JS content, a site the user is signed
+  in to, a page behind anti-bot checks, or anything a plain fetch returns empty
+  or partial for.
+- The user wants to see the page while you work, or asks what a site looks like.
 - The user asks to test or verify a web UI, reproduce a frontend interaction
   bug, or check rendered layout/state.
 - The user asks to preview a local HTML file they asked you to produce.
-- The answer depends on post-render DOM state that a plain HTTP fetch cannot
-  provide, and the task is about the rendered page.
+
+If `WebFetch` or `bash` + `curl` already failed on a page (empty shell, login
+wall, 403), come back here instead of retrying guessed URLs or headers.
 
 ## When not to use
 
-- Simple read-only content: "read this page", "what does this article say",
-  "summarize this URL" → use `WebFetch`.
-- Fetching static docs, API responses, or raw files → use `WebFetch`.
-- The user did not ask for browser interaction and a text fetch is enough.
+- Plain text, docs, API responses or raw files where rendering does not matter
+  → `WebFetch` is cheaper.
 - Do not open the browser merely to self-check a simple file you wrote unless
   the user asked to preview it.
 
@@ -79,6 +89,9 @@ conversation's active tab). The tab tools themselves take no `tabId` except
 
 1. `browser_navigate` to the target URL. It focuses/expands the browser panel
    so the user can watch; this is expected. Read the returned snapshot.
+   A read-only lookup is one focused navigation from known facts — if it fails,
+   do not iterate guessed paths or query grids; re-observe or switch to the
+   site's own search.
 2. Use `browser_snapshot` when you need fresh ground truth. Prefer the
    snapshot over a screenshot.
 3. Act by ref: `browser_click`, `browser_type`, `browser_press`, etc. Do one
