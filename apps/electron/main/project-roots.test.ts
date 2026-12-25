@@ -6,7 +6,11 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { isTrustedGitCwd, trustedProjectRoots } from "./project-roots";
+import {
+  isTrustedGitCwd,
+  isWithinTrustedRoot,
+  trustedProjectRoots,
+} from "./project-roots";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "kova-project-roots-")));
 const main = join(root, "frontend");
@@ -54,6 +58,15 @@ describe("trustedProjectRoots", () => {
     expect(
       isTrustedGitCwd(join(root, "not-a-dir"), realpathSync(main), roots),
     ).toEqual(false);
+  });
+
+  test("fs resolveRoot 子树判定：子目录放行、前缀陷阱拒绝", () => {
+    const repo = realpathSync(backend);
+    expect(isWithinTrustedRoot(repo, repo)).toBe(true);
+    expect(isWithinTrustedRoot(join(repo, "packages/app"), repo)).toBe(true);
+    // /repo-other 不能因为字符串前缀被当成 /repo 的子树
+    expect(isWithinTrustedRoot(`${repo}-other`, repo)).toBe(false);
+    expect(isWithinTrustedRoot("/etc", repo)).toBe(false);
   });
 
   test("跨项目重复根去重", () => {

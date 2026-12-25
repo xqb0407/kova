@@ -90,6 +90,15 @@ function tryRealpath(p: string): string | null {
   }
 }
 
+/** 当前 cwd 所在 git 仓库的 canonical toplevel（rev-parse）；非仓库/失败返回 null */
+async function gitRepoRootOf(cwd: string): Promise<string | null> {
+  const o = await gitRun(userGit(cwd, ["rev-parse", "--show-toplevel"]));
+  if (!o.ok) return null;
+  const raw = o.stdout.toString("utf8").trim();
+  if (!raw) return null;
+  return tryRealpath(raw) ?? raw;
+}
+
 async function resolveWorkspace(cwd: string): Promise<Resolved> {
   await ensureGit();
 
@@ -1138,8 +1147,12 @@ export function setupGitCommands(register: (name: string, fn: (args: any) => any
   register("git_diff", async (a) => {
     const r = await resolveWorkspace(String(a.cwd));
     await ensureRepo(r.run);
+    const repoRoot = await gitRepoRootOf(r.run);
     const checkpoint = typeof a.checkpoint === "string" && a.checkpoint ? a.checkpoint : null;
-    if (!checkpoint) return diffHeadImpl(r.run);
+    if (!checkpoint) {
+      const diff = await diffHeadImpl(r.run);
+      return repoRoot ? { ...diff, repoRoot } : diff;
+    }
     checkHash(checkpoint);
     const toHash = typeof a.toHash === "string" && a.toHash ? a.toHash : null;
     if (toHash) checkHash(toHash);
@@ -1151,7 +1164,7 @@ export function setupGitCommands(register: (name: string, fn: (args: any) => any
       const t = await gitRun(["--git-dir", sd, "cat-file", "-e", `${toHash}^{commit}`]);
       if (!t.ok) throw new Error("no-checkpoint");
     }
-    return checkpointFilesImpl(
+    const diff = await checkpointFilesImpl(
       sd,
       r.run,
       checkpoint,
@@ -1159,6 +1172,7 @@ export function setupGitCommands(register: (name: string, fn: (args: any) => any
       a.snapshot === true,
       toHash,
     );
+    return repoRoot ? { ...diff, repoRoot } : diff;
   });
 
   // 产物发现：只回本轮改动文件清单，不传 patch。

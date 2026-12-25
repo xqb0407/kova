@@ -54,7 +54,12 @@ export type GitDiffFile = GitFileEntry & {
   patch: string;
 };
 
-export type GitDiffResult = { files: GitDiffFile[]; truncated: boolean };
+export type GitDiffResult = {
+  files: GitDiffFile[];
+  truncated: boolean;
+  /** 主进程解析的 git 仓库根（canonical）；多仓库/子目录场景下与 cwd 不同 */
+  repoRoot?: string;
+};
 
 export type GitLogEntry = {
   hash: string;

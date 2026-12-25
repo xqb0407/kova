@@ -60,6 +60,10 @@ import {
   saveReviewPrefs,
   type ReviewPrefs,
 } from "@/lib/git/review-prefs";
+import {
+  fetchFsTrustedRoots,
+  resolveReviewFileTabTarget,
+} from "@/lib/git/review-file-target";
 import { pathMatches } from "@/lib/panels/tool-panel";
 import { openOrFocusFileTab } from "@/lib/panels/panel-tabs";
 import { scrollIntoScroller } from "@/lib/motion/scroll";
@@ -489,6 +493,9 @@ const ReviewFileSection: FC<{
 
 export const ChangesPanel: FC<{
   cwd: string;
+  /** git rev-parse --show-toplevel（相对 cwd 可能在上层；用于把仓库相对路径
+   *  换算成文件标签可读取的「可信根 + 根相对路径」）。缺省视为 cwd 就是仓库根 */
+  repoRoot?: string;
   checkpoint?: string;
   checkpointToHash?: string;
   checkpointPaths?: readonly string[];
@@ -496,6 +503,7 @@ export const ChangesPanel: FC<{
   headerSlot?: ReactNode;
 }> = ({
   cwd,
+  repoRoot,
   checkpoint,
   checkpointToHash,
   checkpointPaths,
@@ -516,6 +524,38 @@ export const ChangesPanel: FC<{
   const [error, setError] = useState(false);
   const [refreshFailed, setRefreshFailed] = useState(false);
   const requestSeq = useRef(0);
+  // diff 回来携带主进程 rev-parse 的仓库根：即使 useGitRepos 还没扫完，
+  // 单仓库/子目录场景也能一次拿到准确 repoRoot，避免首点落回错误路径。
+  const effectiveRepoRoot = diff?.repoRoot ?? repoRoot;
+  const openReviewFile = useCallback(
+    async (file: GitDiffFile) => {
+      const trustedRoots = await fetchFsTrustedRoots();
+      if (trustedRoots === null) {
+        toast.add({
+          title: "无法打开文件",
+          description: "无法读取当前项目的可信目录，请重试",
+          type: "warning",
+        });
+        return;
+      }
+      const target = resolveReviewFileTabTarget({
+        filePath: file.path,
+        cwd,
+        repoRoot: effectiveRepoRoot,
+        trustedRoots,
+      });
+      if (!target) {
+        toast.add({
+          title: "无法打开文件",
+          description: "该文件不在当前项目可信目录内",
+          type: "warning",
+        });
+        return;
+      }
+      openOrFocusFileTab(target.cwd, target.rel, splitPath(file.path).base);
+    },
+    [cwd, effectiveRepoRoot],
+  );
 
   const [prefs, setPrefs] = useState<ReviewPrefs>(() => loadReviewPrefs());
   const updatePrefs = useCallback((patch: Partial<ReviewPrefs>) => {
@@ -991,9 +1031,7 @@ export const ChangesPanel: FC<{
                           [f.path]: !prev[f.path],
                         }))
                       }
-                      onOpenInTab={() =>
-                        openOrFocusFileTab(cwd, rel, splitPath(f.path).base)
-                      }
+                      onOpenInTab={() => void openReviewFile(f)}
                       registerFileRef={registerFileRef}
                     />
                   );

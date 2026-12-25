@@ -17,6 +17,7 @@ export {
  */
 export const GitReview: FC<{
   cwd: string;
+  repoRoot?: string;
   checkpoint?: string;
   /** 检查点 v2 的 after 快照：与 checkpoint 组成 base→after 静态 diff */
   checkpointToHash?: string;
@@ -26,9 +27,10 @@ export const GitReview: FC<{
   focusPath?: string;
   /** 头部左侧插槽（多仓库容器的仓库切换下拉） */
   headerSlot?: ReactNode;
-}> = ({ cwd, checkpoint, checkpointToHash, checkpointPaths, focusPath, headerSlot }) => (
+}> = ({ cwd, repoRoot, checkpoint, checkpointToHash, checkpointPaths, focusPath, headerSlot }) => (
   <ChangesPanel
     cwd={cwd}
+    repoRoot={repoRoot}
     checkpoint={checkpoint}
     checkpointToHash={checkpointToHash}
     checkpointPaths={checkpointPaths}

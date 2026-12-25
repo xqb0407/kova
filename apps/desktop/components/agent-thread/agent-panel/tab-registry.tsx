@@ -33,7 +33,7 @@ import {
   useWorkspaceGitDirs,
 } from "@/lib/git/git-repos";
 import type { GitRepoRef } from "@/lib/git/git";
-import { repoFromStatus } from "@/lib/git/repo-model";
+import { repoForCwd, repoFromStatus } from "@/lib/git/repo-model";
 import { useCurrentAppMode } from "@/lib/pi/pi-session-app-mode";
 import { useIsAskMode } from "@/lib/pi/pi-session-mode";
 import {
@@ -306,6 +306,7 @@ const ReviewTab: FC<{ tab: PanelTab }> = ({ tab }) => {
     return (
       <GitReview
         cwd={jumpCwd}
+        repoRoot={repoForCwd(repos, jumpCwd)?.root}
         checkpoint={tab.checkpoint}
         checkpointToHash={tab.checkpointToHash}
         checkpointPaths={tab.checkpointPaths}
@@ -390,6 +391,7 @@ const MultiRepoReview: FC<{
   return (
     <GitReview
       cwd={target.cwd}
+      repoRoot={target.root}
       focusPath={focusPath}
       headerSlot={
         <Select
