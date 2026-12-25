@@ -196,7 +196,7 @@ export const GitRepoStrip: FC<{
           type="button"
           aria-expanded={open}
           onClick={() => setOpen((value) => !value)}
-          className="hover:bg-muted/50 flex min-w-0 items-center gap-1 rounded-md px-1 py-0.5 text-start text-xs transition-colors"
+          className="hover:bg-muted/50 flex min-w-0 items-center gap-1 rounded-md px-1 py-0.5 text-start text-sm transition-colors"
         >
           <ChevronDownIcon
             className={cn(
@@ -211,7 +211,7 @@ export const GitRepoStrip: FC<{
             {repos.length}
           </span>
           {!open ? (
-            <span className="text-foreground/85 max-w-[8rem] truncate text-xs">
+            <span className="text-foreground/85 max-w-[8rem] truncate text-sm">
               {active?.name ?? ""}
             </span>
           ) : null}
@@ -242,7 +242,7 @@ export const GitRepoStrip: FC<{
                 aria-current={current ? "true" : undefined}
                 onClick={() => onSelect(repo.root)}
                 className={cn(
-                  "flex h-7 w-full items-center gap-1.5 rounded-md px-1.5 text-start text-xs transition-colors",
+                  "flex h-7 w-full items-center gap-1.5 rounded-md px-1.5 text-start text-sm transition-colors",
                   current
                     ? "bg-muted text-foreground"
                     : "text-muted-foreground hover:bg-muted/50 hover:text-foreground",

@@ -126,7 +126,7 @@ const BranchSwitcher: FC<{
           render={
             <button
               type="button"
-              className="hover:bg-muted flex min-w-0 max-w-[11rem] items-center gap-1 rounded-md px-1.5 py-1 text-xs font-medium text-foreground/90 transition-colors"
+              className="hover:bg-muted flex min-w-0 max-w-[11rem] items-center gap-1 rounded-md px-1.5 py-1 text-sm font-medium text-foreground/90 transition-colors"
               title={current || "未知分支"}
             >
               <GitBranchIcon className="text-muted-foreground size-3.5 shrink-0" />
@@ -265,7 +265,7 @@ const ChangeRow: FC<{
       className="group hover:bg-muted/60 focus-visible:bg-muted/60 flex h-7 cursor-pointer items-center gap-1.5 rounded-xs pr-1.5 pl-4 outline-none transition-colors"
     >
       <FileTypeIcon path={f.path} />
-      <span className="max-w-[58%] min-w-0 shrink-0 truncate text-ui text-foreground/90">
+      <span className="max-w-[58%] min-w-0 shrink-0 truncate text-sm text-foreground/90">
         {base}
       </span>
       {dir ? (
@@ -339,7 +339,7 @@ const ChangeSection: FC<{
               !open && "-rotate-90",
             )}
           />
-          <span className="min-w-0 truncate text-ui font-semibold text-foreground/85">
+          <span className="min-w-0 truncate text-sm font-semibold text-foreground/85">
             {title}
           </span>
           <span className="text-muted-foreground bg-muted/70 shrink-0 rounded-full px-1.5 text-3xs leading-4 font-medium tabular-nums">
@@ -787,7 +787,7 @@ export const GitView: FC<{
               status?.branch || "HEAD"
             }" 提交）`}
             rows={3}
-            className="bg-transparent focus-visible:bg-transparent min-h-[68px] max-h-[120px] resize-none overflow-y-auto rounded-none border-0 px-3 py-2 text-ui shadow-none focus-visible:ring-0"
+            className="bg-transparent focus-visible:bg-transparent min-h-[68px] max-h-[120px] resize-none overflow-y-auto rounded-none border-0 px-3 py-2 text-sm shadow-none focus-visible:ring-0"
             onKeyDown={(e) => {
               if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
                 e.preventDefault();
@@ -800,7 +800,7 @@ export const GitView: FC<{
             <Button
               type="button"
               size="sm"
-              className="h-8 min-w-0 flex-1 gap-1.5 text-xs"
+              className="h-8 min-w-0 flex-1 gap-1.5 text-sm"
               disabled={!canCommit}
               title={
                 !message.trim()
@@ -976,7 +976,7 @@ export const GitView: FC<{
               )}
             />
             <GitGraphIcon className="text-muted-foreground size-3.5 shrink-0" />
-            <span className="min-w-0 truncate text-ui font-semibold text-foreground/85">
+            <span className="min-w-0 truncate text-sm font-semibold text-foreground/85">
               图形
             </span>
           </button>

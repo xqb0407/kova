@@ -209,6 +209,8 @@ export const PanelPatchDiff: FC<{
   reviewComments?: readonly CodeCommentEntry[];
   /** 多文件 patch（PR diff）显示文件头；面板单文件继续隐藏 */
   fileHeaders?: boolean;
+  /** 审查面板：长行换行（默认横向滚动） */
+  wrap?: boolean;
   /** 多文件场景由外层 PanelDiffPool 统一建池，内层跳过，避免每个文件各建 4 个 worker */
   pooled?: boolean;
 }> = ({
@@ -220,6 +222,7 @@ export const PanelPatchDiff: FC<{
   commentPath,
   reviewComments,
   fileHeaders,
+  wrap = false,
   pooled,
 }) => {
   const commentEnabled = Boolean(commentAction);
@@ -263,7 +266,7 @@ export const PanelPatchDiff: FC<{
 
   const { options, style, renderKey } = useDiffOptions(
     loadFiles,
-    undefined,
+    wrap,
     commentEnabled ? handleGutterUtilityClick : undefined,
     commentEnabled ? handleLineSelectionEnd : undefined,
     fileHeaders,

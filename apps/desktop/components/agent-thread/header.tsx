@@ -8,13 +8,23 @@ import { isMacPlatform, isDesktop } from "@/lib/desktop-env";
 import { WindowControls } from "@/components/window-controls";
 import { useAui, useAuiState } from "@assistant-ui/react";
 import {
+  ArchiveIcon,
+  ArchiveRestoreIcon,
   ArrowRightLeftIcon,
+  ChevronDownIcon,
+  CopyIcon,
+  FolderInputIcon,
+  FolderOpenIcon,
+  GitBranchIcon,
+  HashIcon,
+  MailIcon,
+  MailOpenIcon,
   MenuIcon,
-  MoreHorizontalIcon,
-  PanelLeftIcon,
-  PanelRightOpenIcon,
   PencilIcon,
+  PinIcon,
+  PinOffIcon,
   ShareIcon,
+  TrashIcon,
   WaypointsIcon,
 } from "lucide-react";
 import Image from "next/image";
@@ -25,16 +35,35 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { toast } from "@/components/ui/toast";
 import { RenameTaskDialog } from "@/components/agent-thread/rename-task-dialog";
 import { openHandoffDialog } from "@/components/agent-thread/handoff-dialog";
+import { openMoveSessionDialog } from "@/components/agent-thread/move-session-dialog";
 import { TerminalToggleButton } from "@/components/agent-thread/terminal-toggle-button";
 import { HeaderTerminalActions } from "@/components/agent-thread/header-terminal-actions";
 import { QuickViewToggleButton } from "@/components/agent-thread/quick-view-popover";
-import { OpenWithButton } from "@/components/files/open-with/open-with";
+import {
+  OpenWithButton,
+  OpenWithMenuLoader,
+  type OpenWithTargetResolver,
+} from "@/components/files/open-with/open-with";
 import { usePanelActivity } from "@/lib/panels/panel-activity";
-import { useTaskWorkspaceRoot } from "@/lib/workspace/task-workspace";
+import { taskWorkspaceDir, useTaskWorkspaceRoot } from "@/lib/workspace/task-workspace";
 import { useThreadTodos } from "@/lib/pi/pi-todo";
 import { useThreadTitle } from "@/lib/pi/pi-thread-titles";
 import {
@@ -45,7 +74,20 @@ import {
 import { useProjectLabel } from "@/lib/projects/project-display-name";
 import { useProjectEntityLabel } from "@/lib/pi/pi-projects";
 import { openPanelTab } from "@/lib/panels/panel-tabs";
-import { piSessionIdForThread } from "@/lib/pi/pi-thread-adapter";
+import {
+  forkPiSession,
+  piSessionCwdMap,
+  piSessionIdForThread,
+  piSessionWorktreeIdMap,
+  useSessionPrefsVersion,
+} from "@/lib/pi/pi-thread-adapter";
+import { togglePinSession, useIsPinned } from "@/lib/pi/pi-pinned-sessions";
+import {
+  toggleSessionUnread,
+  useIsThreadUnread,
+} from "@/lib/pi/pi-unread-sessions";
+import { usePendingInteractionKind } from "@/lib/pi/pi-interactions";
+import { usePiSessionRunning } from "@/lib/pi/pi-running";
 import { enterShareMode } from "@/lib/share/share-store";
 import { WorkspaceGitBranchMenu } from "@/components/agent-thread/git-branch-menu";
 import { ProjectFolderOpenIcon } from "@/components/icons/project-folder-icons";
@@ -83,79 +125,418 @@ const ModelPicker: FC = () => {
   return <PiModelPicker />;
 };
 
-const ThreadTitle: FC = () => {
-  const mainThread = useAuiState((s) =>
-    s.threads.threadItems.find((t) => t.id === s.threads.mainThreadId),
-  );
-  // 智能标题/改名只在 wire 上回流到本地表（列表快照的 title 要整表 reload
-  // 才刷新），实时表优先，取不到再回落快照
-  const liveTitle = useThreadTitle(mainThread?.remoteId);
-  const title = liveTitle ?? mainThread?.title;
-
-  return (
-    <span
-      // header 是 deep 拖拽区，普通文本的 mousedown 会被 preventDefault
-      // 拿去做窗口拖动，选区无法开始；"false" 让 桌面壳的事件路径遍历在
-      // 这棵子树截停（drag.js isDragRegion），恢复常规文字选中
-      data-drag-region="false"
-      className="min-w-0 truncate text-sm font-medium"
-    >
-      {title ?? "New Chat"}
-    </span>
-  );
-};
-
-/** 标题旁「更多」菜单：重命名任务 + 交接至新对话 + 链路追踪；全新未落库会话
- *  （status new）禁用重命名，尚无 sidecar 会话 id（registry 未登记）时禁用
- *  链路追踪；回复进行中禁用交接（sidecar 也会拒绝忙会话）。 */
-const HeaderMoreMenu: FC<{
-  canRename: boolean;
-  onRename: () => void;
-  canHandoff: boolean;
-  onHandoff: () => void;
-  canOpenTrace: boolean;
-  onOpenTrace: () => void;
-}> = ({ canRename, onRename, canHandoff, onHandoff, canOpenTrace, onOpenTrace }) => {
+/**
+ * 会话标题胶囊 + 弹出菜单（对齐 Codex 顶栏交互）。
+ *
+ * 标题本身就是菜单触发器：点击弹出当前会话的完整操作；拖拽区里的按钮必须
+ * 标 data-drag-region="false"，否则 mousedown 会先被窗口拖动拦截。
+ * 空会话（状态 new）没有可管理对象，重命名/归档/删除按可用性置灰。
+ */
+const ThreadHeaderMenu: FC = () => {
   const t = useT();
+  const aui = useAui();
+  const mainThread = useAuiState((s) => {
+    const id = s.threads.mainThreadId;
+    return s.threads.threadItems.find((item) => item.id === id);
+  });
+  const remoteId = mainThread?.remoteId;
+  const traceSessionId = mainThread
+    ? piSessionIdForThread(mainThread.id)
+    : undefined;
+  // 与侧边栏会话行同口径：优先 remoteId，草稿态再回落 registry 里的会话 id
+  const sessionId = remoteId ?? traceSessionId;
+  useSessionPrefsVersion();
+  const liveTitle = useThreadTitle(sessionId);
+  const title = liveTitle ?? mainThread?.title;
+  const status = mainThread?.status;
+  const isNew = status === "new";
+  const archived = status === "archived";
+  const canManage = mainThread != null && !isNew;
+  const pinned = useIsPinned(sessionId);
+  const unread = useIsThreadUnread(sessionId);
+  const pendingKind = usePendingInteractionKind(sessionId);
+  const isRunning = useAuiState((s) => s.thread.isRunning);
+  const runningExternally = usePiSessionRunning(sessionId);
+  const running = isRunning || runningExternally;
+  const worktreeId = sessionId
+    ? piSessionWorktreeIdMap.get(sessionId)
+    : undefined;
+  const desktop = isDesktop();
+
+  const [renameOpen, setRenameOpen] = useState(false);
+  const [branching, setBranching] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+
+  if (!mainThread) return null;
+
+  const displayTitle = title || t("common.newChat");
+
+  const resolveSessionDir = async (
+    id: string,
+  ): Promise<{ cwd: string; path: string } | null> => {
+    const cwd = piSessionCwdMap.get(id);
+    if (cwd) return { cwd, path: "." };
+    const base = await taskWorkspaceDir();
+    return base ? { cwd: base, path: id } : null;
+  };
+
+  const resolveSessionDirTarget: OpenWithTargetResolver = async () => {
+    if (!sessionId) return null;
+    const dir = await resolveSessionDir(sessionId);
+    if (!dir) {
+      toast.add({
+        title: t("chat.header.menu.resolveDirFailed"),
+        type: "warning",
+      });
+      return null;
+    }
+    return { cwd: dir.cwd, path: dir.path, pathKind: "directory" };
+  };
+
+  const copySessionPath = async () => {
+    if (!sessionId) return;
+    const dir = await resolveSessionDir(sessionId);
+    if (!dir) {
+      toast.add({
+        title: t("chat.header.menu.resolveDirFailed"),
+        type: "warning",
+      });
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(
+        dir.path === "." ? dir.cwd : `${dir.cwd}/${dir.path}`,
+      );
+      toast.add({ title: t("chat.header.menu.copiedPath"), type: "success" });
+    } catch {
+      toast.add({ title: t("chat.header.menu.copyFailed"), type: "warning" });
+    }
+  };
+
+  const copySessionId = async () => {
+    if (!sessionId) return;
+    try {
+      await navigator.clipboard.writeText(sessionId);
+      toast.add({
+        title: t("chat.header.menu.copiedSessionId"),
+        type: "success",
+      });
+    } catch {
+      toast.add({ title: t("chat.header.menu.copyFailed"), type: "warning" });
+    }
+  };
+
+  const openTrace = () => {
+    if (!traceSessionId) return;
+    openPanelTab("loop", { sessionId: traceSessionId });
+    window.dispatchEvent(new Event("agent-panel:open"));
+  };
+
+  const branch = async () => {
+    if (!sessionId || branching) return;
+    setBranching(true);
+    try {
+      const newRemoteId = await forkPiSession(sessionId);
+      await aui.threads.reload();
+      await aui.threads.switchToThread(newRemoteId);
+    } catch (err) {
+      toast.add({
+        title: t("chat.header.menu.branchFailed"),
+        description: err instanceof Error ? err.message : String(err),
+        type: "error",
+      });
+    } finally {
+      setBranching(false);
+    }
+  };
+
+  const moveBlockedReason = running
+    ? t("chat.header.menu.reasonRunning")
+    : pendingKind
+      ? t("chat.header.menu.reasonPending")
+      : worktreeId
+        ? t("chat.header.menu.reasonWorktree")
+        : null;
+  const moveLabel = moveBlockedReason
+    ? t("chat.header.menu.moveBlocked", { reason: moveBlockedReason })
+    : t("chat.header.menu.move");
+
+  const askMove = () => {
+    if (!sessionId || moveBlockedReason) return;
+    openMoveSessionDialog(sessionId);
+  };
+
+  const toggleArchived = async () => {
+    if (!mainThread || !canManage) return;
+    try {
+      if (archived) {
+        await (aui.threads
+          .item({ id: mainThread.id })
+          .unarchive() as unknown as Promise<void>);
+      } else {
+        await (aui.threads
+          .item({ id: mainThread.id })
+          .archive() as unknown as Promise<void>);
+      }
+    } catch (err) {
+      toast.add({
+        title: t(
+          archived
+            ? "chat.header.menu.unarchiveFailed"
+            : "chat.header.menu.archiveFailed",
+        ),
+        description: err instanceof Error ? err.message : String(err),
+        type: "error",
+      });
+    }
+  };
+
+  const confirmDelete = async () => {
+    if (deleting || !mainThread) return;
+    setDeleting(true);
+    try {
+      // 删除当前会话时 core 会先自动切走；store client 的 delete 声明是
+      // void，运行时返回 Promise（与侧边栏行删除同一链路）
+      await (aui.threads
+        .item({ id: mainThread.id })
+        .delete() as unknown as Promise<void>);
+    } catch (err) {
+      toast.add({
+        title: t("chat.header.menu.deleteFailed"),
+        description: err instanceof Error ? err.message : String(err),
+        type: "error",
+      });
+    } finally {
+      setDeleting(false);
+      setDeleteOpen(false);
+    }
+  };
+
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger
-        render={
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label={t("chat.message.moreActions")}
-            className="size-8 shrink-0"
-          />
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger
+          render={
+            <Button
+              variant="ghost"
+              size="sm"
+              data-drag-region="false"
+              data-slot="thread-header-menu-trigger"
+              aria-label={t("chat.header.menu.triggerAria", {
+                title: displayTitle,
+              })}
+              className="h-8 max-w-[min(42vw,24rem)] min-w-0 shrink gap-1 rounded-full px-3 text-sm font-medium hover:bg-muted data-popup-open:bg-muted"
+            />
+          }
+        >
+          <span className="min-w-0 truncate">{displayTitle}</span>
+          <ChevronDownIcon className="text-muted-foreground size-3.5 shrink-0" />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent
+          align="start"
+          side="bottom"
+          sideOffset={6}
+          className="w-64 rounded-xl p-1.5"
+        >
+          <DropdownMenuItem
+            disabled={!sessionId}
+            onClick={() => {
+              if (sessionId) togglePinSession(sessionId);
+            }}
+            className="gap-2 rounded-md px-3 py-2"
+          >
+            {pinned ? (
+              <PinOffIcon className="size-4" />
+            ) : (
+              <PinIcon className="size-4" />
+            )}
+            {t(pinned ? "chat.header.menu.unpin" : "chat.header.menu.pin")}
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            disabled={!canManage}
+            onClick={() => setRenameOpen(true)}
+            className="gap-2 rounded-md px-3 py-2"
+          >
+            <PencilIcon className="size-4" />
+            {t("chat.header.renameTask")}
+          </DropdownMenuItem>
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger
+              disabled={!sessionId}
+              className="gap-2 rounded-md px-3 py-2"
+            >
+              <CopyIcon className="size-4" />
+              <span>{t("chat.header.menu.copy")}</span>
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent className="w-48 rounded-xl p-1">
+              {desktop ? (
+                <DropdownMenuItem
+                  onClick={() => void copySessionPath()}
+                  className="gap-2 rounded-md px-3 py-2"
+                >
+                  <CopyIcon className="size-4" />
+                  {t("chat.header.menu.copyPath")}
+                </DropdownMenuItem>
+              ) : null}
+              <DropdownMenuItem
+                onClick={() => void copySessionId()}
+                className="gap-2 rounded-md px-3 py-2"
+              >
+                <HashIcon className="size-4" />
+                {t("chat.header.menu.copySessionId")}
+              </DropdownMenuItem>
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+          <DropdownMenuItem
+            disabled={!sessionId}
+            onClick={() => {
+              if (sessionId) toggleSessionUnread(sessionId);
+            }}
+            className="gap-2 rounded-md px-3 py-2"
+          >
+            {unread ? (
+              <MailOpenIcon className="size-4" />
+            ) : (
+              <MailIcon className="size-4" />
+            )}
+            {t(unread ? "chat.header.menu.markRead" : "chat.header.menu.markUnread")}
+          </DropdownMenuItem>
+          {desktop ? (
+            <DropdownMenuItem
+              disabled={!sessionId || moveBlockedReason != null}
+              onClick={askMove}
+              className="gap-2 rounded-md px-3 py-2"
+            >
+              <FolderInputIcon className="size-4" />
+              {moveLabel}
+            </DropdownMenuItem>
+          ) : null}
+          <DropdownMenuItem
+            disabled={!sessionId || branching}
+            onClick={() => void branch()}
+            className="gap-2 rounded-md px-3 py-2"
+          >
+            <GitBranchIcon className="size-4" />
+            {t("chat.header.menu.fork")}
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            disabled={!sessionId || running || branching}
+            onClick={() => {
+              if (sessionId) openHandoffDialog(sessionId);
+            }}
+            className="gap-2 rounded-md px-3 py-2"
+          >
+            <ArrowRightLeftIcon className="size-4" />
+            {t("chat.handoff.action")}
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+          {desktop ? (
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger
+                disabled={!sessionId}
+                className="gap-2 rounded-md px-3 py-2"
+              >
+                <FolderOpenIcon className="size-4" />
+                <span>{t("common.openWith.title")}</span>
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="w-64 rounded-xl p-1">
+                <OpenWithMenuLoader
+                  resolveTarget={resolveSessionDirTarget}
+                  variant="dropdown"
+                  disabled={!sessionId}
+                />
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+          ) : null}
+          <DropdownMenuItem
+            disabled={!traceSessionId}
+            onClick={openTrace}
+            className="gap-2 rounded-md px-3 py-2"
+          >
+            <WaypointsIcon className="size-4" />
+            {t("chat.header.trace")}
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            onClick={() => enterShareMode()}
+            className="gap-2 rounded-md px-3 py-2"
+          >
+            <ShareIcon className="size-4" />
+            {t("chat.header.shareChat")}
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem
+            disabled={!canManage}
+            onClick={() => void toggleArchived()}
+            className="gap-2 rounded-md px-3 py-2"
+          >
+            {archived ? (
+              <ArchiveRestoreIcon className="size-4" />
+            ) : (
+              <ArchiveIcon className="size-4" />
+            )}
+            {t(archived ? "chat.header.menu.unarchive" : "chat.header.menu.archive")}
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            variant="destructive"
+            disabled={!canManage}
+            onClick={() => setDeleteOpen(true)}
+            className="gap-2 rounded-md px-3 py-2"
+          >
+            <TrashIcon className="size-4" />
+            {t("chat.header.menu.delete")}
+          </DropdownMenuItem>
+          {/* 会话操作与全局反馈之间分一条线：GitHub Issues 不属于当前会话 */}
+          <DropdownMenuSeparator />
+          <DropdownMenuItem
+            onClick={() => openExternal(FEEDBACK_ISSUES_URL)}
+            className="gap-2 rounded-md px-3 py-2"
+          >
+            <GithubMono className="size-4" />
+            {t("chat.header.githubIssues")}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <RenameTaskDialog
+        open={renameOpen}
+        onOpenChange={setRenameOpen}
+        currentTitle={title ?? ""}
+        // store client 的 rename 声明是 void，运行时返回 Promise（可等待、可捕获失败）
+        onRename={(nextTitle) =>
+          aui.threads
+            .item("main")
+            .rename(nextTitle) as unknown as Promise<void>
         }
-      >
-        <MoreHorizontalIcon className="size-4" />
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" side="bottom" sideOffset={6} className="min-w-40">
-        <DropdownMenuItem disabled={!canRename} onClick={onRename}>
-          <PencilIcon className="size-4" />
-          {t("chat.header.renameTask")}
-        </DropdownMenuItem>
-        <DropdownMenuItem disabled={!canHandoff} onClick={onHandoff}>
-          <ArrowRightLeftIcon className="size-4" />
-          {t("chat.handoff.action")}
-        </DropdownMenuItem>
-        <DropdownMenuItem disabled={!canOpenTrace} onClick={onOpenTrace}>
-          <WaypointsIcon className="size-4" />
-          {t("chat.header.trace")}
-        </DropdownMenuItem>
-        <DropdownMenuItem onClick={() => enterShareMode()}>
-          <ShareIcon className="size-4" />
-          {t("chat.header.shareChat")}
-        </DropdownMenuItem>
-        {/* 会话操作与全局反馈之间分一条线：GitHub Issues 不属于当前会话 */}
-        <DropdownMenuSeparator />
-        <DropdownMenuItem onClick={() => openExternal(FEEDBACK_ISSUES_URL)}>
-          <GithubMono className="size-4" />
-          {t("chat.header.githubIssues")}
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
+      />
+      <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t("chat.threadList.deleteTitle")}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {t("chat.threadList.deleteDesc", { title: displayTitle })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel
+              size="default"
+              onClick={() => setDeleteOpen(false)}
+            >
+              {t("common.action.cancel")}
+            </AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              size="default"
+              disabled={deleting}
+              onClick={() => void confirmDelete()}
+            >
+              {t("common.action.delete")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
   );
 };
 
@@ -327,26 +708,15 @@ export const Header: FC<{
   // Windows/Linux：窗口三键与导航已在自绘标题栏里（components/shell/windows-titlebar），
   // 内容顶栏不再挂浮层三键，也不再重复折叠态导航
   const titlebarMode = desktop && !mac;
-  // 重命名任务：菜单入口 + dialog 开合；全新未落库会话 rename 会抛错，禁用入口
-  const aui = useAui();
-  const [renameOpen, setRenameOpen] = useState(false);
+  // 主线程条目：用于空会话收起判定（与标题/操作所在的 ThreadHeaderMenu
+  // 各自订阅同一 selector，避免顶栏因为标题 store 更新整条重渲染）
   const mainThread = useAuiState((s) => {
     const id = s.threads.mainThreadId;
     return s.threads.threadItems.find((t) => t.id === id);
   });
-  const canRename = mainThread != null && mainThread.status !== "new";
-  // 重命名 dialog 的预填标题同样取实时表（与 ThreadTitle 同一口径）
-  const liveMainTitle = useThreadTitle(mainThread?.remoteId);
-  const mainTitle = liveMainTitle ?? mainThread?.title;
-  // 尚无消息（标题未生成）时 More 按钮整体不显示，而非禁用
+  // 尚无消息（标题未生成）时标题胶囊整体不显示，而非禁用
   const isEmptyThread = useAuiState((s) => s.thread.messages.length === 0);
-  // 链路追踪：当前线程的 sidecar 会话 id（无法解析出会话时无轨迹可看，入口禁用）
-  const traceSessionId = mainThread
-    ? piSessionIdForThread(mainThread.id)
-    : undefined;
-  // 交接要跑一次摘要请求，回复进行中 sidecar 会拒绝；入口直接置灰
   const isRunning = useAuiState((s) => s.thread.isRunning);
-  const canHandoff = !!traceSessionId && !isRunning;
   // Win 下会话级按钮（终端/快速查看/面板）portal 到标题栏右侧；空会话
   // 没有标题可显示，内容顶栏整条收起——避免标题栏下再叠一条空白 48px
   const [titlebarSlot, setTitlebarSlot] = useState<HTMLElement | null>(null);
@@ -364,12 +734,6 @@ export const Header: FC<{
     !pageMode &&
     !searchOpen &&
     (mainThread == null || mainThread.status === "new");
-  const openTrace = () => {
-    if (!traceSessionId) return;
-    openPanelTab("loop", { sessionId: traceSessionId });
-    // 面板开合是 Base 的本地态，经事件请求展开（与右侧面板开关同款）
-    window.dispatchEvent(new Event("agent-panel:open"));
-  };
   // 会话级按钮簇（终端 + 快速查看 + 面板开关）：Win 下 portal 到标题栏，
   // 其余平台留在内容顶栏右端。全局搜索/整页视图里这组按钮隐藏。
   // Win/Linux：面板开关固定收在窗口标题栏右上角，展开/收起同一个入口，
@@ -506,38 +870,14 @@ export const Header: FC<{
           预留 100px 让位；搜索输入可以铺到右缘 */}
       {/* 整页视图不属于任何会话：标题/徽章/重命名/面板开关都让位给页面自身；
           空会话（新对话）同样不显示标题——顶栏留着干净，等有消息了再出现 */}
-      {pageMode || isEmptyThread || searchOpen ? null : <ThreadTitle />}
-      {/* 所选工作区目录 + git 分支 tag（未选目录时不显示），位于「更多」按钮左侧 */}
+      {pageMode || isEmptyThread || searchOpen ? null : <ThreadHeaderMenu />}
+      {/* 所选工作区目录 + git 分支 tag（未选目录时不显示），位于标题胶囊右侧 */}
       {!pageMode && !isEmptyThread && !searchOpen && (
         <WorkspaceBadge running={isRunning} />
       )}
       {/* 会话工作模式切换（编码/工作/设计）已挪到新对话欢迎页的问候语上方：
           新对话没有标题可看，顶栏空着一片，模式放在"开聊之前"更顺手。
           有消息之后本页不再有它的入口（需要时再定放哪） */}
-      {/* 标题右侧「更多」菜单 + 重命名任务 dialog（空会话不渲染） */}
-      {pageMode || isEmptyThread || searchOpen ? null : (
-        <>
-          <HeaderMoreMenu
-            canRename={canRename}
-            onRename={() => setRenameOpen(true)}
-            canHandoff={canHandoff}
-            onHandoff={() => {
-              if (traceSessionId) openHandoffDialog(traceSessionId);
-            }}
-            canOpenTrace={!!traceSessionId}
-            onOpenTrace={openTrace}
-          />
-          <RenameTaskDialog
-            open={renameOpen}
-            onOpenChange={setRenameOpen}
-            currentTitle={mainTitle ?? ""}
-            // store client 的 rename 声明是 void，运行时返回 Promise（可等待、可捕获失败）
-            onRename={(t) =>
-              aui.threads.item("main").rename(t) as unknown as Promise<void>
-            }
-          />
-        </>
-      )}
       {/* 顶部右侧按钮簇（终端 + 快速查看 + 面板开关）：全部走 Header 流内，和左侧
           「侧栏展开槽」同一套开合手法——槽位宽度随面板动画收放，按钮本体
           只淡出淡入、不做位移。面板展开后槽位收没，终端按钮就停在聊天列

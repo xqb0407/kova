@@ -373,7 +373,7 @@ const SearchField: FC<{
       value={value}
       onChange={(e) => onChange(e.target.value)}
       placeholder="搜索提交 / 作者 / 哈希"
-      className="bg-muted/60 h-8 pl-8 text-ui"
+      className="bg-muted/60 h-8 pl-8 text-sm"
     />
   </div>
 );
