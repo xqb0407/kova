@@ -26,6 +26,10 @@ export type HeadlessOptions = {
   model?: { provider: string; modelId: string };
   approvalLevel: CliApprovalLevel;
   alwaysApprove: boolean;
+  /** 在已有会话继续（sessionId） */
+  resume?: string;
+  /** 继续最近更新的会话 */
+  continueLatest: boolean;
 };
 
 export type ParsedHeadless =
@@ -57,8 +61,13 @@ export function parseHeadlessArgs(args: string[]): ParsedHeadless {
   let dataDir: string | undefined;
   let cwd = process.cwd();
   let model: { provider: string; modelId: string } | undefined;
-  let approvalLevel: CliApprovalLevel = "auto";
+  // 默认按工作区写入档（工作区内 write/edit 可执行；bash/越界写需审批，headless
+  // 默认拒绝，需显式 --always-approve 或 --approval-level auto）。避免无头模式
+  // 默认静默执行任意 shell。
+  let approvalLevel: CliApprovalLevel = "workspace-write";
   let alwaysApprove = false;
+  let resume: string | undefined;
+  let continueLatest = false;
 
   for (let i = 0; i < args.length; ) {
     const arg = args[i]!;
@@ -118,11 +127,26 @@ export function parseHeadlessArgs(args: string[]): ParsedHeadless {
       i += 1;
       continue;
     }
+    if (arg === "--resume" || arg.startsWith("--resume=")) {
+      const { value, next } = readOptionValue(args, i, "--resume");
+      if (!value.trim()) throw new Error("--resume requires a non-empty session id");
+      resume = value.trim();
+      i = next;
+      continue;
+    }
+    if (arg === "--continue") {
+      continueLatest = true;
+      i += 1;
+      continue;
+    }
     throw new Error(`unknown option for headless mode: ${arg}`);
   }
 
   if (prompt === undefined || prompt.length === 0) {
     throw new Error("headless mode requires -p/--prompt \"<text>\"");
+  }
+  if (resume && continueLatest) {
+    throw new Error("--resume and --continue cannot be used together");
   }
   const workspace = resolve(cwd);
   if (!existsSync(workspace) || !statSync(workspace).isDirectory()) {
@@ -138,6 +162,8 @@ export function parseHeadlessArgs(args: string[]): ParsedHeadless {
       model,
       approvalLevel,
       alwaysApprove,
+      ...(resume ? { resume } : {}),
+      continueLatest,
     },
   };
 }
@@ -213,11 +239,59 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
   let sessionInfo: { sessionId: string; threadId: string } | null = null;
   try {
     await client.start();
-    const session = await client.createSession({
-      cwd: options.cwd,
-      ...(options.model ? { model: options.model } : {}),
-    });
-    sessionInfo = session;
+
+    let resumeSessionId = options.resume;
+    if (!resumeSessionId && options.continueLatest) {
+      const listed = await client.listSessions();
+      const candidates = listed.sessions.filter((row) => {
+        const kind = typeof row.kind === "string" ? row.kind : "";
+        const archived = row.archived === 1 || row.archived === true;
+        return kind !== "side_chat" && !archived;
+      });
+      const latest = candidates[0];
+      const id =
+        latest && typeof latest.sessionId === "string"
+          ? latest.sessionId
+          : latest && typeof latest.id === "string"
+            ? latest.id
+            : "";
+      if (!id) throw new Error("--continue: no existing session to continue");
+      resumeSessionId = id;
+    }
+
+    let session: { sessionId: string; threadId: string; cwd: string };
+    let resumed = false;
+    if (resumeSessionId) {
+      const snapshot = await client.getSnapshot(resumeSessionId);
+      const meta = (snapshot.snapshot as { metadata?: Record<string, unknown> } | undefined)
+        ?.metadata;
+      const persistedCwd =
+        meta && typeof meta.workspacePath === "string" && meta.workspacePath.length > 0
+          ? meta.workspacePath
+          : options.cwd;
+      session = {
+        sessionId: resumeSessionId,
+        // 冷恢复按 sessionId 作为线程键：resolveSession(threadId, sessionId) 从索引
+        // 载入已存在会话；headless 每次都是新 worker 进程，无驻留线程键冲突。
+        threadId: resumeSessionId,
+        cwd: persistedCwd,
+      };
+      resumed = true;
+      if (options.model) {
+        await client.setModel({ ...options.model, sessionId: resumeSessionId });
+      }
+    } else {
+      const created = await client.createSession({
+        cwd: options.cwd,
+        ...(options.model ? { model: options.model } : {}),
+      });
+      session = {
+        sessionId: created.sessionId,
+        threadId: created.threadId,
+        cwd: created.cwd ?? options.cwd,
+      };
+    }
+    sessionInfo = { sessionId: session.sessionId, threadId: session.threadId };
     await client.setMode({
       threadId: session.threadId,
       sessionId: session.sessionId,
@@ -229,14 +303,15 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
         type: "init",
         sessionId: session.sessionId,
         threadId: session.threadId,
-        cwd: options.cwd,
+        cwd: session.cwd,
+        ...(resumed ? { resumed: true } : {}),
       });
     }
 
     const run: PromptRun = client.prompt({
       sessionId: session.sessionId,
       threadId: session.threadId,
-      cwd: options.cwd,
+      cwd: session.cwd,
       text: options.prompt,
     });
     for await (const event of run) {

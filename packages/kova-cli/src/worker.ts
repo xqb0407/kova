@@ -94,11 +94,19 @@ export async function runWorkerInherit(workerArgs: string[]): Promise<number> {
   }
 }
 
-/** 打开系统浏览器（失败不致命，只提示） */
+/** 打开系统浏览器（失败不致命，只提示；无桌面会话不尝试启动 xdg-open） */
 export function openInBrowser(url: string): void {
+  const override = process.env.KOVA_BROWSER_OPEN_CMD?.trim();
+  if (!override && process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) {
+    process.stderr.write(
+      `kova: no desktop session detected; open ${url} in a browser (or pass --no-open)\n`,
+    );
+    return;
+  }
   try {
-    const [command, args] =
-      process.platform === "darwin"
+    const [command, args] = override
+      ? [override, [url]]
+      : process.platform === "darwin"
         ? ["open", [url]]
         : process.platform === "win32"
           ? ["cmd", ["/d", "/s", "/c", "start", "", url]]
@@ -107,14 +115,18 @@ export function openInBrowser(url: string): void {
       detached: true,
       stdio: "ignore",
       windowsHide: true,
+      env: process.env,
     });
     child.once("error", (err) => {
-      process.stderr.write(`kova: could not open browser: ${err.message}\n`);
+      process.stderr.write(
+        `kova: could not open browser (${err.message}); open ${url} manually or pass --no-open\n`,
+      );
     });
     child.unref();
   } catch (err) {
     process.stderr.write(
-      `kova: could not open browser: ${err instanceof Error ? err.message : String(err)}\n`,
+      `kova: could not open browser (${err instanceof Error ? err.message : String(err)}); ` +
+        `open ${url} manually or pass --no-open\n`,
     );
   }
 }

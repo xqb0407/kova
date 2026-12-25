@@ -29,7 +29,9 @@ Headless options:
   --data-dir <dir>           standalone 数据目录（默认 ~/.kova/standalone）
   --cwd <dir>                会话工作目录（默认当前目录）
   --model <provider>/<id>    为新会话指定模型（缺省用数据目录/环境默认模型）
-  --approval-level <level>   ask | workspace-write | auto-edit | auto | review（默认 auto）
+  --resume <sessionId>       继续已有会话（冷恢复同一会话历史）
+  --continue                 继续最近更新的会话
+  --approval-level <level>   ask | workspace-write | auto-edit | auto | review（默认 workspace-write）
   --always-approve           自动批准工具审批（并在提问时选择推荐项）
 
 Serve options:
@@ -45,6 +47,8 @@ Examples:
   kova serve --port 8787 --web-dir apps/electron/renderer-out
   kova --web --no-open --data-dir /tmp/kova-data
   kova -p "总结 README" --output-format stream-json
+  kova -p "继续刚才的任务" --continue
+  kova -p "接着改这个会话" --resume <sessionId>
 `;
 
 function resolveVersion(): string {

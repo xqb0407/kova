@@ -83,6 +83,13 @@ export const demoRouter: MockRouter = (body) => {
         },
       };
     }
+    if (/\bbash\b/i.test(prompt)) {
+      return {
+        kind: "tool",
+        name: "bash",
+        args: { command: "echo bash-ok" },
+      };
+    }
     return {
       kind: "tool",
       name: "write",

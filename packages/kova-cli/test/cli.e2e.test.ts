@@ -4,7 +4,15 @@
  */
 import { afterAll, describe, expect, test } from "bun:test";
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -73,7 +81,8 @@ async function seedMockProvider(
   dataDir: string,
   workspace: string,
   mock: MockProvider,
-): Promise<void> {
+  options: { setDefaultModel?: boolean } = {},
+): Promise<{ provider: string }> {
   const client = new KovaClient({
     transport: new StdioTransport({ dataDir, cwd: workspace, env: isolatedEnv(root) }),
   });
@@ -93,7 +102,10 @@ async function seedMockProvider(
         },
       ],
     });
-    await client.setModel({ provider: added.provider, modelId: "mock-model" });
+    if (options.setDefaultModel !== false) {
+      await client.setModel({ provider: added.provider, modelId: "mock-model" });
+    }
+    return { provider: added.provider };
   } finally {
     await client.close();
   }
@@ -142,10 +154,11 @@ type ServeHandle = {
 async function startCliServe(
   root: string,
   cliArgs: string[],
+  extraEnv: NodeJS.ProcessEnv = {},
 ): Promise<ServeHandle> {
   const child = spawn(process.execPath, [CLI_ENTRY, ...cliArgs], {
     cwd: root,
-    env: isolatedEnv(root),
+    env: { ...isolatedEnv(root), ...extraEnv },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let stderrTail = "";
@@ -395,6 +408,178 @@ describe("kova CLI", () => {
     expect(approvedRun.code).toBe(0);
     expect(existsSync(join(approvedWorkspace, "kova-demo.txt"))).toBe(true);
     expect(JSON.parse(approvedRun.stdout.trim())).toMatchObject({ ok: true });
+
+    // 默认 workspace-write：bash 需要审批，无头默认拒绝；--always-approve 才放行
+    const defaultWorkspace = join(root, "workspace-default-policy");
+    mkdirSync(defaultWorkspace, { recursive: true });
+    const defaultRun = await runCli(
+      root,
+      [
+        "-p",
+        "run bash please",
+        "--data-dir",
+        dataDir,
+        "--cwd",
+        defaultWorkspace,
+        "--output-format",
+        "stream-json",
+      ],
+      { timeoutMs: 60_000 },
+    );
+    expect(defaultRun.code).toBe(0);
+    expect(defaultRun.stdout).toContain('"type":"approval"');
+    expect(defaultRun.stdout).toContain('"approved":false');
+    expect(defaultRun.stdout).not.toContain('"bash-ok"');
+
+    const approvedBashRun = await runCli(
+      root,
+      [
+        "-p",
+        "run bash please",
+        "--data-dir",
+        dataDir,
+        "--cwd",
+        defaultWorkspace,
+        "--always-approve",
+        "--output-format",
+        "stream-json",
+      ],
+      { timeoutMs: 60_000 },
+    );
+    expect(approvedBashRun.code).toBe(0);
+    expect(approvedBashRun.stdout).toContain('"type":"approval"');
+    expect(approvedBashRun.stdout).toContain('"approved":true');
+    expect(approvedBashRun.stdout).toContain("bash-ok");
+  }, 120_000);
+
+  test("headless --model / --resume / --continue", async () => {
+    const root = makeRoot("kova-cli-resume-");
+    const workspace = join(root, "workspace");
+    mkdirSync(workspace, { recursive: true });
+    const mock = await startMockProvider(demoRouter);
+    cleanups.push(() => mock.close());
+
+    // --model：数据目录只配置 provider，不设默认模型；靠 --model 建会话成功
+    const modelData = join(root, "model-data");
+    const seeded = await seedMockProvider(root, modelData, workspace, mock, {
+      setDefaultModel: false,
+    });
+    const modelRun = await runCli(
+      root,
+      [
+        "-p",
+        "write a demo file",
+        "--data-dir",
+        modelData,
+        "--cwd",
+        workspace,
+        "--model",
+        `${seeded.provider}/mock-model`,
+        "--output-format",
+        "json",
+      ],
+      { timeoutMs: 60_000 },
+    );
+    expect(modelRun.code).toBe(0);
+    expect(JSON.parse(modelRun.stdout.trim())).toMatchObject({ ok: true });
+
+    // --resume：同一 sessionId 续聊，历史累积
+    const dataDir = join(root, "data");
+    await seedMockProvider(root, dataDir, workspace, mock);
+    const first = await runCli(
+      root,
+      ["-p", "first turn", "--data-dir", dataDir, "--cwd", workspace, "--output-format", "json"],
+      { timeoutMs: 60_000 },
+    );
+    expect(first.code).toBe(0);
+    const firstResult = JSON.parse(first.stdout.trim()) as { sessionId: string };
+    expect(typeof firstResult.sessionId).toBe("string");
+
+    const resumed = await runCli(
+      root,
+      [
+        "-p",
+        "second turn",
+        "--resume",
+        firstResult.sessionId,
+        "--data-dir",
+        dataDir,
+        "--cwd",
+        workspace,
+        "--output-format",
+        "stream-json",
+      ],
+      { timeoutMs: 60_000 },
+    );
+    expect(resumed.code).toBe(0);
+    const resumedEvents = resumed.stdout
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(resumedEvents[0]).toMatchObject({
+      type: "init",
+      sessionId: firstResult.sessionId,
+      resumed: true,
+    });
+    expect(resumedEvents.at(-1)).toMatchObject({
+      type: "result",
+      ok: true,
+      sessionId: firstResult.sessionId,
+    });
+
+    // 通过 SDK 读历史确认两轮都落盘在同一会话
+    const reader = new KovaClient({
+      transport: new StdioTransport({ dataDir, cwd: workspace, env: isolatedEnv(root) }),
+    });
+    await reader.start();
+    try {
+      const history = await reader.getHistory({ sessionId: firstResult.sessionId });
+      const text = JSON.stringify(history.messages);
+      expect(text).toContain("first turn");
+      expect(text).toContain("second turn");
+    } finally {
+      await reader.close();
+    }
+
+    // --continue：只有一个会话时续到它
+    const continued = await runCli(
+      root,
+      [
+        "-p",
+        "third turn",
+        "--continue",
+        "--data-dir",
+        dataDir,
+        "--cwd",
+        workspace,
+        "--output-format",
+        "json",
+      ],
+      { timeoutMs: 60_000 },
+    );
+    expect(continued.code).toBe(0);
+    expect(JSON.parse(continued.stdout.trim())).toMatchObject({
+      ok: true,
+      sessionId: firstResult.sessionId,
+    });
+
+    const conflict = await runCli(
+      root,
+      [
+        "-p",
+        "x",
+        "--resume",
+        firstResult.sessionId,
+        "--continue",
+        "--data-dir",
+        dataDir,
+        "--cwd",
+        workspace,
+      ],
+      { timeoutMs: 10_000 },
+    );
+    expect(conflict.code).not.toBe(0);
+    expect(conflict.stderr).toContain("--resume and --continue cannot be used together");
   }, 120_000);
 
   test("serve 与 --web --no-open 启动同一服务", async () => {
@@ -439,6 +624,44 @@ describe("kova CLI", () => {
     } finally {
       const code = await web.stop();
       expect(code).toBe(0);
+    }
+
+    if (process.platform !== "win32") {
+      // 自动打开浏览器路径：用 KOVA_BROWSER_OPEN_CMD 注入假 opener（不真开 GUI）
+      const opener = join(root, "fake-opener.sh");
+      const marker = join(root, "opened-url.txt");
+      writeFileSync(
+        opener,
+        `#!/bin/sh\nprintf '%s' "$1" > "$KOVA_OPEN_MARKER"\n`,
+        "utf8",
+      );
+      chmodSync(opener, 0o755);
+      const autoWeb = await startCliServe(
+        root,
+        [
+          "--web",
+          "--data-dir",
+          join(root, "auto-web-data"),
+          "--port",
+          "0",
+          "--token",
+          "cli-auto-web-token-123456",
+        ],
+        { KOVA_BROWSER_OPEN_CMD: opener, KOVA_OPEN_MARKER: marker },
+      );
+      try {
+        const deadline = Date.now() + 10_000;
+        while (Date.now() < deadline && !existsSync(marker)) {
+          await new Promise((r) => setTimeout(r, 50));
+        }
+        expect(existsSync(marker)).toBe(true);
+        const openedUrl = readFileSync(marker, "utf8").trim();
+        expect(openedUrl).toContain("#h=");
+        expect(openedUrl.startsWith(autoWeb.ready.httpUrl)).toBe(true);
+      } finally {
+        const code = await autoWeb.stop();
+        expect(code).toBe(0);
+      }
     }
   }, 60_000);
 });

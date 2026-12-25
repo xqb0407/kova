@@ -18,7 +18,6 @@ import {
   KovaClient,
   StdioTransport,
   WsTransport,
-  type PromptEvent,
   type PromptRun,
 } from "../../packages/kova-client/src/index.ts";
 import {
@@ -36,7 +35,6 @@ type DemoOptions = {
   pairCode: string | null;
   workspace: string | null;
   keepData: boolean;
-  allowAdmin: boolean;
 };
 
 const CLEARED_ENV = [
@@ -87,7 +85,6 @@ function parseArgs(argv: string[]): DemoOptions {
     pairCode: get("--pair-code"),
     workspace: get("--workspace"),
     keepData: argv.includes("--keep-data"),
-    allowAdmin: argv.includes("--allow-admin"),
   };
 }
 
@@ -223,7 +220,6 @@ async function main(): Promise<void> {
 
   const mock: MockProvider = await startMockProvider(demoRouterWithSlow());
   let client: KovaClient | null = null;
-  let cleanupData = false;
   try {
     log(`[demo] transport=${options.transport} dataDir=${dataDir} workspace=${workspace}`);
 
@@ -354,11 +350,10 @@ async function main(): Promise<void> {
     );
 
     log("\nDEMO OK");
-    cleanupData = !options.keepData && tempRoot !== null;
   } finally {
     if (client) await client.close().catch(() => undefined);
     mock.close();
-    if (cleanupData && tempRoot) {
+    if (tempRoot && !options.keepData) {
       try {
         rmSync(tempRoot, { recursive: true, force: true });
       } catch {

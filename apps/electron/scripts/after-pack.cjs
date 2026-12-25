@@ -1,9 +1,10 @@
 /**
  * electron-builder afterPack 钩子，两件事：
  *
- * 1.（全平台）sidecar 二进制打包断言。宿主只按稳定别名拉起 sidecar
+ * 1.（全平台）sidecar / CLI 二进制打包断言。宿主只按稳定别名拉起 sidecar
  *    （kova-worker / kova-automation，见 main/pi-agent.ts 与
- *    main/automation-service.ts 的 candidates）；带 host 三元组的那份是构建/
+ *    main/automation-service.ts 的 candidates；另有随包分发的 CLI 别名 kova）；
+ *    带 host 三元组的那份是构建/
  *    冒烟中间产物，extraResources 的 !kova-*-filter 负责把它挡在包外——
  *    否则一份 ~90-100MB 的二进制背两遍，压缩后每个仍多 ~40MB（mac dmg
  *    实测 +87MB）。这里兜底防回归：三元组副本再次出现、别名没进包、或
@@ -25,8 +26,8 @@ const { execFileSync } = require("node:child_process");
 const { chmodSync, cpSync, existsSync, readdirSync } = require("node:fs");
 const path = require("node:path");
 
-/** 宿主实际拉起的 sidecar 稳定别名；新增 sidecar 时同步维护这份清单 */
-const SIDECAR_ALIASES = ["kova-worker", "kova-automation"];
+/** 宿主实际拉起的 sidecar / CLI 稳定别名；新增别名时同步维护这份清单 */
+const SIDECAR_ALIASES = ["kova-worker", "kova-automation", "kova"];
 
 /**
  * node-pty 的 spawn-helper 经 asar 解包后丢失可执行位——上游 npm 包里
@@ -91,14 +92,16 @@ function checkPackagedBinaries(context) {
         `（找的是 ${binariesDir}）。检查 electron-builder extraResources 的 binaries 配置`,
     );
   }
+  const aliasSet = new Set(SIDECAR_ALIASES);
   const duplicates = entries.filter((name) => {
     const base = name.replace(/\.exe$/i, "");
+    if (aliasSet.has(base)) return false;
     return SIDECAR_ALIASES.some((alias) => base.startsWith(`${alias}-`));
   });
   if (duplicates.length > 0) {
     throw new Error(
-      `[after-pack] sidecar 的三元组副本周进了包（同一份二进制背两遍，安装包体积翻倍）：` +
-        `${duplicates.join("、")}。检查 electron-builder extraResources 的 !kova-*- filter`,
+      `[after-pack] sidecar CLI 的三元组副本周进了包（同一份二进制背两遍，安装包体积翻倍）：` +
+        `${duplicates.join("、")}。检查 electron-builder extraResources 的 !kova-*-* filter`,
     );
   }
   // 双架构包必须各装各的 sidecar：Intel 包里混进 arm64 侧车会在 spawn 时报
