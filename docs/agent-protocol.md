@@ -219,8 +219,8 @@ const { snapshot, history, pending } = await client.syncSession(session.sessionI
   `get_history` / `list_pending`）。已提供 `hello` 版本/能力握手与 `KovaClient.syncSession()`。
 - 桌面专属能力不在 standalone/--serve 中注册（见 [standalone.md](standalone.md)「工具」）：
   browser/computer、screenshot/open_file/panel、plan_* HITL、teams/worktree 等。
-- 尚无一次性无头 CLI（`-p --output-format text|json|stream-json`）与统一 `kova` 分发入口；
-  计划在协议稳定后补充（对标主流 CLI 的通用接入面）。
+- 统一 CLI 入口已提供：`kova app-server --stdio` / `serve` / `--web` / headless
+  `-p --output-format text|json|stream-json`，见 [kova-cli.md](kova-cli.md)；TUI 默认入口待后续阶段。
 - ACP（`--acp`）保留为编辑器标准适配器；UHP（HTTP+SSE 任务 API）当前仍在 Electron 主进程，
   后续按需迁移到独立服务。
 - 多用户/邀请/多 Agent 协作不在独立 Agent 阶段范围内。
@@ -230,4 +230,5 @@ const { snapshot, history, pending } = await client.syncSession(session.sessionI
 - `bun test packages/pi-gateway/test`（网关协议单测：握手/路由/幂等/广播/白名单/限速）
 - `bun test packages/pi-harness/test/server/serve.e2e.test.ts`（`--serve` 进程生命周期/静态页/拒绝面）
 - `bun test packages/kova-client/test/client.e2e.test.ts`（SDK stdio + ws + mid-turn 断线恢复）
+- `bun test packages/kova-cli/test`（统一 CLI：app-server/serve/--web/headless 三格式）
 - `bun examples/kova-demo/main.ts`（stdio 离线 demo）/ `--transport ws`（需先起 `--serve --allow-admin`）

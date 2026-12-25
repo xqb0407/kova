@@ -41,6 +41,9 @@ kova-worker --standalone
 
 # 指定数据目录
 kova-worker --standalone --data-dir /path/to/data
+
+# 统一 CLI 入口（app-server / serve / --web / headless -p，见 kova-cli.md）
+kova app-server --stdio --data-dir /path/to/data
 ```
 
 最小冒烟（stdin 关闭后进程自行退出）：
@@ -267,6 +270,7 @@ await runHarness({ mode: "standalone", dataDir: "/srv/kova/data" });
 bun run --filter pi-harness test:standalone   # 协议级 e2e（也在全量 test 里）
 bun run test:gateway                          # pi-gateway 网关协议单测
 bun run test:client                           # kova-client stdio/ws e2e
+bun run test:cli                              # kova CLI app-server/serve/--web/headless e2e
 ```
 
 `packages/pi-harness/test/e2e/standalone.e2e.test.ts` 用真 sidecar 子进程 + 脚本化
