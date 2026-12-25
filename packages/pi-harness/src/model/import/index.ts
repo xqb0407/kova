@@ -3,6 +3,7 @@ export { scanProviderImports } from "./scan";
 export { parseCcswitchProviders, type CcswitchProviderRow } from "./ccswitch";
 export { parseCodexConfig } from "./codex";
 export { parseOpencodeConfig } from "./opencode";
+export { parseZcodeConfig } from "./zcode";
 export type {
   ImportSource,
   ImportSourceStatus,

@@ -25,10 +25,10 @@ const write = (rel: string, text: string) => {
 };
 
 describe("scanProviderImports", () => {
-  test("空目录：三个来源都报「文件不存在」，且不算错误", () => {
+  test("空目录：四个来源都报「文件不存在」，且不算错误", () => {
     const scan = scanProviderImports({ home, env: ENV });
     expect(scan.candidates).toEqual([]);
-    expect(scan.sources).toHaveLength(3);
+    expect(scan.sources).toHaveLength(4);
     for (const status of scan.sources) {
       expect(status.foundPath).toBeNull();
       expect(status.count).toBe(0);
@@ -80,27 +80,69 @@ describe("scanProviderImports", () => {
     expect(scan.candidates[0].name).toBe("cx.example");
   });
 
+  test("扫到 ZCode：v2 优先，缺失时回退 cli", () => {
+    write(
+      ".zcode/cli/config.json",
+      JSON.stringify({
+        config: {
+          providerConfigRules: {
+            providerRules: [{ providerId: "cli", config: { api: { baseUrl: "https://cli.example/v1" } } }],
+          },
+        },
+      }),
+    );
+    expect(scanProviderImports({ home, env: ENV }).candidates[0].sourceKey).toBe("cli");
+
+    write(
+      ".zcode/v2/provider_config.json",
+      JSON.stringify({
+        config: {
+          providerConfigRules: {
+            providerRules: [{ providerId: "v2", config: { api: { baseUrl: "https://v2.example/v1" } } }],
+          },
+        },
+      }),
+    );
+    const scan = scanProviderImports({ home, env: ENV });
+    expect(scan.candidates.map((c) => c.sourceKey)).toEqual(["v2"]);
+  });
+
   test("一个来源的坏文件只影响它自己，其余来源照常扫出", () => {
     write(".config/opencode/opencode.json", "{ 这不是 json");
-    write(".codex/config.toml", '[model_providers.ok]\nbase_url = "https://ok.example/v1"\n');
+    write(
+      ".zcode/v2/provider_config.json",
+      JSON.stringify({
+        config: {
+          providerConfigRules: {
+            providerRules: [{ providerId: "ok", config: { api: { baseUrl: "https://ok.example/v1" } } }],
+          },
+        },
+      }),
+    );
     const scan = scanProviderImports({ home, env: ENV });
-    expect(scan.candidates).toHaveLength(1);
-    expect(scan.candidates[0].source).toBe("codex");
+    expect(scan.candidates.map((c) => c.sourceKey)).toEqual(["ok"]);
     const opencode = scan.sources.find((s) => s.source === "opencode")!;
     expect(opencode.count).toBe(0);
     // 失败要如实带原因，不能悄悄吞掉
     expect(opencode.error).toBeTruthy();
-    expect(scan.sources.find((s) => s.source === "codex")?.error).toBeNull();
+    expect(scan.sources.find((s) => s.source === "zcode")?.error).toBeNull();
   });
 
-  test("来源顺序固定为 opencode → codex → ccswitch，候选按同序拼接", () => {
+  test("来源顺序固定为 opencode → codex → zcode → ccswitch，候选按同序拼接", () => {
     write(".config/opencode/opencode.json", JSON.stringify({
       provider: { a: { options: { baseURL: "https://a.example/v1" } } },
     }));
     write(".codex/config.toml", '[model_providers.b]\nbase_url = "https://b.example/v1"\n');
+    write(".zcode/v2/provider_config.json", JSON.stringify({
+      config: {
+        providerConfigRules: {
+          providerRules: [{ providerId: "c", config: { api: { baseUrl: "https://c.example/v1" } } }],
+        },
+      },
+    }));
     const scan = scanProviderImports({ home, env: ENV });
-    expect(scan.sources.map((s) => s.source)).toEqual(["opencode", "codex", "ccswitch"]);
-    expect(scan.candidates.map((c) => c.source)).toEqual(["opencode", "codex"]);
+    expect(scan.sources.map((s) => s.source)).toEqual(["opencode", "codex", "zcode", "ccswitch"]);
+    expect(scan.candidates.map((c) => c.source)).toEqual(["opencode", "codex", "zcode"]);
   });
 });
 

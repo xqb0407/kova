@@ -185,7 +185,7 @@ export type PiCustomProviderSummary = {
 };
 
 /** 外部工具导入来源（镜像 sidecar src/model/import/types.ts 的 ImportSource） */
-export type PiImportSource = "opencode" | "codex" | "ccswitch";
+export type PiImportSource = "opencode" | "codex" | "zcode" | "ccswitch";
 
 /**
  * 归一化后的可导入服务（镜像 sidecar ImportedProvider）。解析在 sidecar 做，
