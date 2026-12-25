@@ -1,0 +1,24 @@
+{
+  "name": "pi-gateway",
+  "version": "0.0.1",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "description": "Kova NDJSON-over-WebSocket 网关核心（Electron 远程网关与 standalone --serve 共用）",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.2",
+    "@types/node": "^22.10.2",
+    "@types/ws": "^8.5.0",
+    "typescript": "^5.9.3"
+  }
+}

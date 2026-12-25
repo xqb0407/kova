@@ -37,6 +37,7 @@
     "ignore": "^7.0.8",
     "knowledge-core": "workspace:*",
     "pi-edit-match": "workspace:*",
+    "pi-gateway": "workspace:*",
     "pi-protocol": "workspace:*",
     "uhp-protocol": "workspace:*",
     "pi-sandbox": "workspace:*",
@@ -44,12 +45,14 @@
     "ssh2": "^1.17.0",
     "tree-sitter-bash": "^0.25.1",
     "web-tree-sitter": "^0.27.1",
+    "ws": "^8.18.0",
     "yaml": "^2.9.1",
     "zod": "^4.6.4"
   },
   "devDependencies": {
     "@types/bun": "^1.4.2",
     "@types/ssh2": "^1.15.6",
+    "@types/ws": "^8.5.0",
     "ai": "7.0.92",
     "typescript": "^5.9.3"
   }

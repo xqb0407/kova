@@ -55,6 +55,7 @@
     "electron-updater": "^6.8.11",
     "node-pty": "^1.0.0",
     "pi-edit-match": "workspace:*",
+    "pi-gateway": "workspace:*",
     "pi-protocol": "workspace:*",
     "pi-sandbox": "workspace:*",
     "sherpa-onnx-node": "^2.0.4",

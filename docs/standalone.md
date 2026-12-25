@@ -1,28 +1,30 @@
-# standalone 模式（无宿主直跑）
+# standalone / serve 模式（无宿主直跑与服务化）
 
 Agent 运行时抽成了独立包 `packages/pi-harness`，可以脱离 Electron 桌面壳运行。
-`--standalone` 是它的正式入口形态：同一个 `kova-worker` 二进制，不需要宿主，
-stdin/stdout 走与桌面端相同的内部 NDJSON 协议，数据落在自己的目录里。
+`--standalone` 是它的无宿主入口形态：同一个 `kova-worker` 二进制，不需要宿主，
+stdin/stdout 走与桌面端相同的 NDJSON 协议，数据落在自己的目录里。
+`--serve` 在同一数据层上把同一套 NDJSON 帧经 WebSocket 暴露成常驻服务，供 TUI、
+`packages/kova-client` SDK、现有远程网页或云端部署连接。
 
-这一步只做「边界 + 独立运行」。没有 TUI、没有客户端 SDK、没有常驻服务/网关、
-没有云端接入——这些是后续阶段，都还没做。NDJSON 协议目前是**内部协议**，
-standalone 把它暴露给任意调用方，但还没有对外稳定的承诺。
+对外协议子集、鉴权与恢复语义见 [agent-protocol.md](agent-protocol.md)。
+还没有内置 TUI / 一次性无头 CLI；这些是后续阶段（SDK 已先行提供）。
 
-## 四种运行形态
+## 五种运行形态
 
 同一份运行时（`packages/pi-harness`），按下面的优先级选定形态：
 
-| 优先级 | 形态 | 触发条件 | 数据层 | stdio 协议 |
+| 优先级 | 形态 | 触发条件 | 数据层 | 传输 |
 |---|---|---|---|---|
-| 1 | ACP | `--acp` / `KOVA_ACP=1` | 本地 SQLite（`~/.kova/acp`） | ACP JSON-RPC 2.0，见 [acp.md](acp.md) |
-| 2 | standalone | `--standalone` | 本地 SQLite（`~/.kova/standalone`） | 内部 NDJSON |
-| 3 | 桌面 host | 环境里有 `PI_SESSIONS_DIR` | 宿主持有，经 `host_query` RPC | 内部 NDJSON |
-| 4 | 本地直跑 | 以上都没有 | 本地 SQLite（`PI_DB_PATH` 或 `./pi-agent.db`） | 内部 NDJSON |
+| 1 | ACP | `--acp` / `KOVA_ACP=1` | 本地 SQLite（`~/.kova/acp`） | stdio ACP JSON-RPC 2.0，见 [acp.md](acp.md) |
+| 2 | serve | `--serve` / `KOVA_SERVE=1` | 本地 SQLite（`~/.kova/standalone`） | WS `/ws` + 可选静态页（同一 NDJSON 帧） |
+| 3 | standalone | `--standalone` | 本地 SQLite（`~/.kova/standalone`） | stdio 内部 NDJSON |
+| 4 | 桌面 host | 环境里有 `PI_SESSIONS_DIR` | 宿主持有，经 `host_query` RPC | 内部 NDJSON |
+| 5 | 本地直跑 | 以上都没有 | 本地 SQLite（`PI_DB_PATH` 或 `./pi-agent.db`） | 内部 NDJSON |
 
-- 桌面生产走第 3 种，行为与抽取前完全一致。
-- 第 4 种是冒烟与旧测试用的兼容形态，工具执行器需要 `PI_LOCAL_TOOLS=1` 才装；
-  standalone 无条件安装，不需要这个变量。
-- standalone 会**主动清掉** `PI_SESSIONS_DIR`。它是宿主模式开关，一旦从桌面宿主的
+- 桌面生产走第 4 种，行为与抽取前完全一致。
+- 第 5 种是冒烟与旧测试用的兼容形态，工具执行器需要 `PI_LOCAL_TOOLS=1` 才装；
+  standalone / serve 无条件安装，不需要这个变量。
+- standalone / serve 会**主动清掉** `PI_SESSIONS_DIR`。它是宿主模式开关，一旦从桌面宿主的
   环境里残留下来，自动化等模块会误以为有宿主而改走远程代理，定时任务在没有宿主
   时全部失效。
 
@@ -52,6 +54,46 @@ printf '%s\n' '{"id":"1","type":"ping"}' \
 
 `apps/sidecar/pi-agent` 只是薄入口（`import "pi-harness/main"`）和编译脚本；
 实现全部在 `packages/pi-harness`。
+
+## `--serve` 服务模式（无 Electron）
+
+同一份 `kova-worker` 以常驻服务运行：数据目录、本地 SQLite、`local-host` 工具与
+standalone 完全一致，区别只在传输从 stdin/stdout 换成 WebSocket `/ws`。
+
+```bash
+# 开发态（源码直跑）
+bun packages/pi-harness/src/main.ts --serve --data-dir /tmp/kova-serve --allow-admin
+# 编译产物
+kova-worker --serve --data-dir /srv/kova/data --port 8787 --host 127.0.0.1
+```
+
+参数与环境变量（`--flag` 优先于 env）：
+
+| 参数 | env | 默认 | 说明 |
+|---|---|---|---|
+| `--host` | `KOVA_SERVER_HOST` | `127.0.0.1` | 监听地址；公网走反向代理/TLS，不建议直接暴露 |
+| `--port` | `KOVA_SERVER_PORT` | `8787` | `0` 自动选端口（就绪 JSON 给实际端口） |
+| `--data-dir` | `KOVA_STANDALONE_DATA_DIR` / `KOVA_DATA_DIR` | `~/.kova/standalone` | 与 standalone 同布局 |
+| `--token` | `KOVA_SERVER_TOKEN` | 自动生成并落 `<dataDir>/server/token`（0600） | WS `auth` 用 |
+| `--web-dir` | `KOVA_WEB_DIR` | 自动探测 `renderer-out` / `apps/desktop/out` | 可选托管现有远程网页静态产物 |
+| `--public-url` | `KOVA_SERVER_PUBLIC_URL` | — | 反向代理对外地址；用于配对链接 `#h=` |
+| `--allow-admin` | `KOVA_SERVER_ALLOW_ADMIN=1` | 关 | 允许已认证客户端调用模型/凭据/MCP 等管理命令 |
+
+- 就绪时向 stderr 输出一行 JSON（`event:"listening"`，含 port/wsUrl/pairUrl）和人类可读提示；
+  `GET /healthz` 返回 `{ok:true,name:"kova-agent-server"}`（不暴露 pid/连接数）。
+- 鉴权与现有远程网关一致：`{"type":"auth","token"}` 或 `{"type":"pair","code"}`（6 位配对码
+  每进程启动轮换；单连接 5 次失败断开 + 全局 60s/20 次失败锁定 30s）。显式 `--token` 至少 16 字符。
+- 默认走**白名单**（只放行会话/聊天/交互/队列/模型切换/收件箱/只读查询等
+  `PUBLIC_CLIENT_ALLOWED_TYPES`）；桌面管理面命令（凭据/模型配置/MCP/技能/钩子等）需显式
+  `--allow-admin`。网关核心在 `packages/pi-gateway`，与 Electron 远程网关共用。
+- 同一 `dataDir` 用 `<dataDir>/server.lock` 防多实例；`SIGINT`/`SIGTERM` 走与 standalone
+  相同的优雅 shutdown（在飞轮次结算、工具进程收尾、关闭连接）；`shutdown` 命令到达后立即
+  停止接收新连接/新命令，仅允许在飞轮次回帧送出。
+- 现有 `apps/desktop` 远程网页客户端（`WsPiChannel`）与 `packages/kova-client` 的
+  `WsTransport` 使用同一握手与帧格式，因此 `--serve --web-dir apps/electron/renderer-out`
+  可直接替换 Electron 远程网关的网页聊天链路（无 Electron）。
+- 云端部署示例：`--host 127.0.0.1` + Caddy/nginx 反代 TLS（转发 `/ws` 的 Upgrade）或
+  Tailscale，进程放 systemd/Docker 前台托管；不要以多用户方式共享 token。
 
 ## 数据目录
 
@@ -190,22 +232,24 @@ standalone 无条件安装进程内工具执行器（`src/local-host`，与 ACP 
 ## 作为库嵌入
 
 ```ts
-import { runHarness, resolveStandalonePaths } from "pi-harness";
+import { runHarness, resolveStandalonePaths, startServeMode } from "pi-harness";
 
 // 形态可显式指定，也可由 argv/env 推导
 await runHarness({ mode: "standalone", dataDir: "/srv/kova/data" });
+// 或服务形态（同样可走 runHarness({ mode: "serve" }) / --serve）
 ```
 
-- `runHarness` 会接管 `process.stdin` / `process.stdout`，一个进程只能跑一个运行时
-- `mode` 只能强制成 `"standalone"` 或 `"acp"`；桌面 host 形态由 `PI_SESSIONS_DIR`
+- `runHarness` 会接管 `process.stdin` / `process.stdout`（`--serve` 不读 stdin），一个进程
+  只能跑一个运行时
+- `mode` 可强制成 `"standalone"`、`"serve"` 或 `"acp"`；桌面 host 形态由 `PI_SESSIONS_DIR`
   决定，嵌入场景先设好这个环境变量再调用
-- `dataDir` 等价 `--data-dir`，对 standalone 与 ACP 都生效，优先于 argv 和环境变量
-- standalone 形态会在进程上装一次性的 `SIGINT` / `SIGTERM` 处理并注册退出排空
-  （见上面的退出语义）；嵌入方不要重复安装
+- `dataDir` 等价 `--data-dir`，对 standalone / serve / ACP 都生效，优先于 argv 和环境变量
+- standalone / serve 形态会在进程上装一次性的 `SIGINT` / `SIGTERM` 处理并注册退出排空
+  （见上面的退出语义）；serve 的退出排空同时关闭 WS/HTTP 网关；嵌入方不要重复安装
 - 只接受 `argv` 注入，不接受 `env` 注入：运行时内各模块直接读 `process.env`，
   传自定义 env 对象只会半生效。要改环境就先改 `process.env`
-- 进程入口是 `pi-harness/main`（`void runHarness()`），`pi-harness` 本身只导出
-  `runHarness` 与数据目录工具，不产生副作用
+- 进程入口是 `pi-harness/main`（`void runHarness()`），`pi-harness` 也导出
+  `startAgentGateway` / `startServeMode` 供嵌入测试；客户端 SDK 见 `packages/kova-client`
 
 ## 边界与门禁
 
@@ -220,7 +264,9 @@ await runHarness({ mode: "standalone", dataDir: "/srv/kova/data" });
 ## 测试
 
 ```bash
-bun run --filter pi-harness test:standalone   # 8 条协议级 e2e（也在全量 test 里）
+bun run --filter pi-harness test:standalone   # 协议级 e2e（也在全量 test 里）
+bun run test:gateway                          # pi-gateway 网关协议单测
+bun run test:client                           # kova-client stdio/ws e2e
 ```
 
 `packages/pi-harness/test/e2e/standalone.e2e.test.ts` 用真 sidecar 子进程 + 脚本化
@@ -240,12 +286,14 @@ ACP initialize、`--standalone` ping 三个冒烟，standalone 那次还要求 `
 
 ## 已知限制
 
-1. NDJSON 是内部协议，命令与帧会随桌面端需求变化，没有版本承诺。
-2. 没有客户端 SDK：调用方要自己拼命令、拆帧、处理审批应答。
-3. 没有交互式界面；审批与提问都需要调用方应答，否则挂起。
+1. NDJSON 对外子集已记录在 [agent-protocol.md](agent-protocol.md)，并提供 `hello` 版本/能力
+   握手（`pi-protocol/agent-protocol`）；命令与帧仍可能做加性变化（不做破坏性重命名）。
+2. 客户端 SDK 已有 `packages/kova-client`（stdio / ws transport）；内置 TUI、一次性无头
+   CLI、Java/Python SDK 尚未实现，调用方仍可自行按协议拼帧。
+3. 没有交互式界面；审批与提问都需要调用方应答，否则挂起（`--serve` 同）。
 4. 装了桌面端时模型/凭据以桌面配置为准（全量镜像语义），standalone 不能独立维护。
 5. 同一数据目录不要同时跑多个进程操作同一会话：SQLite 能处理并发写，但同一会话的
-   并发 turn 没有跨进程锁。
+   并发 turn 没有跨进程锁；`--serve` 用 `<dataDir>/server.lock` 阻止同目录多实例。
 6. MCP 配置等机器级文件不在数据目录里（见「哪些不隔离」），多实例共享同一份。
 7. 数据目录不要落到**桌面端的应用数据目录**里（如
    `~/Library/Application Support/com.kova.assistant`）：那里面有桌面端自己的
@@ -253,3 +301,5 @@ ACP initialize、`--standalone` ping 三个冒烟，standalone 那次还要求 `
    standalone 解不开。要留意 `KOVA_DATA_DIR` 这一级回退——它平时是 Electron 宿主
    传给自己子进程的，在导出了它的 shell 里起 standalone，数据目录就会跟着走。
    这种环境下请显式传 `--data-dir`（与 [acp.md](acp.md) 的排障提示同一条）。
+8. `--serve` 默认拒绝桌面管理面命令；需要经网络配置模型/凭据时显式加 `--allow-admin`
+   （等价于把服务端管理权限交给已认证客户端）。

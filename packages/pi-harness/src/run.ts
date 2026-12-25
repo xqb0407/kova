@@ -3,7 +3,7 @@
  * 调用方）以子进程方式拉起。职责只有装配：初始化存储 → 加载自定义提供商 →
  * 启动 stdin 读取循环。
  *
- * 四种运行形态：
+ * 五种运行形态：
  *   - PI_SESSIONS_DIR 存在（桌面生产）：业务表由宿主（apps/electron/main/data.ts）
  *     持有，本进程经 stdout host_query RPC 读写；stdin 是 NDJSON 命令。
  *   - --standalone：无宿主自包含模式；本地 SQLite + local-host + 数据目录隔离，
@@ -13,6 +13,8 @@
  *   - --acp / KOVA_ACP=1：本地 SQLite；stdin/stdout 是 ACP JSON-RPC 2.0；
  *     内部帧由 src/acp/bridge.ts 的 frame sink 拦截，工具由 src/local-host/
  *     在进程内执行（没有 Electron 宿主）。
+ *   - --serve：无宿主常驻服务形态；沿用 standalone 的数据布局，同一套 NDJSON
+ *     帧经 WebSocket `/ws` 暴露（src/server/），不读 stdin。
  *
  * 模块划分（src/ 按域分目录，run.ts / types.ts / log.ts 留在根部）：
  *   acp/          ACP agent：config/runtime/bridge/translate/history/agent
@@ -95,7 +97,7 @@ import { refreshThemes } from "./design-md/store";
 import { mcpManager } from "./mcp/mcp-manager";
 import { handleLine, markStdinClosed, setInitGate } from "./protocol/protocol";
 import { setExitDrain } from "./protocol/exit";
-import { send } from "./protocol/stream";
+import { send, setFrameSink } from "./protocol/stream";
 import { initInbox, setInboxBroadcaster } from "./inbox/store";
 import { initAutomation, stopAutomation, backfillAutomationProjectIds } from "./automation/runtime";
 import { automationRunner } from "./automation/runner";
@@ -108,16 +110,17 @@ import {
   ensureStandalonePaths,
   resolveStandalonePaths,
 } from "./paths";
+import { isServeMode, startServeMode } from "./server/serve";
 
-export type HarnessMode = "host" | "standalone" | "acp";
+export type HarnessMode = "host" | "standalone" | "serve" | "acp";
 
 export type HarnessOptions = {
   /**
-   * 强制指定形态；缺省按 argv/env 推导。只有 standalone 与 ACP 能被强制——
+   * 强制指定形态；缺省按 argv/env 推导。只有 standalone / serve 与 ACP 能被强制——
    * host 形态由 PI_SESSIONS_DIR 决定（嵌入场景先设好这个环境变量再调用）。
    */
   mode?: Exclude<HarnessMode, "host">;
-  /** standalone / ACP 的数据目录（等价 --data-dir，优先于 argv 与环境变量） */
+  /** standalone / serve / ACP 的数据目录（等价 --data-dir，优先于 argv 与环境变量） */
   dataDir?: string;
   /** 测试/嵌入场景注入；缺省 process.argv */
   argv?: readonly string[];
@@ -125,7 +128,7 @@ export type HarnessOptions = {
 
 /**
  * 启动 Agent 运行时。模式优先级：
- *   --acp > --standalone > PI_SESSIONS_DIR（host）> 兼容本地模式
+ *   --acp > --serve > --standalone > PI_SESSIONS_DIR（host）> 兼容本地模式
  * 显式 options.mode 优先于 argv/env。
  *
  * 只接受 argv 注入、不接受 env 注入：harness 内各模块直接读 process.env，
@@ -136,24 +139,32 @@ export async function runHarness(options: HarnessOptions = {}): Promise<void> {
   const env = process.env;
   const acpMode =
     options.mode === "acp" || (options.mode === undefined && isAcpMode(argv, env));
+  const serve =
+    !acpMode &&
+    (options.mode === "serve" ||
+      (options.mode === undefined && isServeMode(argv, env)));
   const standalone =
     !acpMode &&
+    !serve &&
     (options.mode === "standalone" ||
       (options.mode === undefined && argv.includes("--standalone")));
+  const standaloneLayout = standalone || serve;
   // 注意：这里按「trim 后非空」判定，比抽取前（原 index.ts 直接读原值、非空串即
   // 生效）严格一点——首尾带空白的路径不再被当成有效值，与 ACP/standalone 的路径
   // 口径一致。宿主传入的是干净路径，桌面/ACP/本地直跑的实际行为不变。
   const hostMode =
-    !acpMode && !standalone && Boolean(env.PI_SESSIONS_DIR?.trim());
+    !acpMode && !standaloneLayout && Boolean(env.PI_SESSIONS_DIR?.trim());
   if (acpMode) setAcpRuntime(true);
   // 进程显示名：活动监视器 / 任务管理器里看到的是它（二进制名之外的兜底，
   // 例如有人直接跑 kova-worker-<triple> 或 bun src/main.ts 时）
   try {
     process.title = acpMode
       ? "Kova ACP"
-      : standalone
-        ? "Kova Standalone"
-        : "Kova Worker";
+      : serve
+        ? "Kova Server"
+        : standalone
+          ? "Kova Standalone"
+          : "Kova Worker";
   } catch {
     /* 平台不支持则忽略：只是显示名 */
   }
@@ -162,6 +173,7 @@ export async function runHarness(options: HarnessOptions = {}): Promise<void> {
   process.stdout.on("error", () => {});
 
   let sessionsDir: string;
+  let standaloneDataDir: string | null = null;
   if (acpMode) {
     // ACP 模式没有 Electron 宿主：强制本地 SQLite，数据目录默认 ~/.kova/acp
     // options.dataDir 等价 --data-dir，且优先于 argv 里已有的：解析取第一个
@@ -178,8 +190,8 @@ export async function runHarness(options: HarnessOptions = {}): Promise<void> {
     // 桌面端导出的共享凭据/模型镜像（~/.kova/credentials.json）：缺文件/损坏
     // 都是非致命 no-op，回退环境变量凭据
     await injectSharedCredentials();
-  } else if (standalone) {
-    // standalone：无宿主自包含模式。数据目录/会话/任务工作区/资料库/身份/
+  } else if (standaloneLayout) {
+    // standalone / serve：无宿主自包含模式。数据目录/会话/任务工作区/资料库/身份/
     // 记忆/检查点/触发器/MCP 任务/技能/插件/设计主题全部收敛到一个 dataDir。
     const paths = resolveStandalonePaths({
       argv,
@@ -187,12 +199,13 @@ export async function runHarness(options: HarnessOptions = {}): Promise<void> {
     });
     applyStandalonePaths(paths);
     ensureStandalonePaths(paths);
+    standaloneDataDir = paths.dataDir;
     sessionsDir = paths.sessionsDir;
     initStorage(paths.dbPath, paths.sessionsDir);
     // 没有 Electron 壳：过滤 browser/screenshot/open_file/panel 等只对桌面 UI
     // 有意义的工具（ask 档出口工具 ask_needs_work 不受影响，见 runtime-mode.ts）
     setDesktopUiAvailable(false);
-    logErr("standalone mode: data dir", paths.dataDir);
+    logErr(serve ? "serve mode: data dir" : "standalone mode: data dir", paths.dataDir);
     await injectSharedCredentials();
   } else {
     sessionsDir = env.PI_SESSIONS_DIR?.trim() || "./sessions";
@@ -204,9 +217,9 @@ export async function runHarness(options: HarnessOptions = {}): Promise<void> {
       initStorage(env.PI_DB_PATH?.trim() || "pi-agent.db", sessionsDir);
     }
   }
-  // standalone 无条件安装进程内工具执行器；兼容本地模式仍由 PI_LOCAL_TOOLS=1
+  // standalone / serve 无条件安装进程内工具执行器；兼容本地模式仍由 PI_LOCAL_TOOLS=1
   // 显式开启（保持旧测试/开发脚本行为）；生产宿主模式与 ACP 模式都不走这里。
-  if (standalone) {
+  if (standaloneLayout) {
     const { installLocalHost } = await import("./local-host");
     installLocalHost();
   } else if (!acpMode && !hostMode && env.PI_LOCAL_TOOLS === "1") {
@@ -256,6 +269,10 @@ export async function runHarness(options: HarnessOptions = {}): Promise<void> {
     setInitGate(gate);
     startAcpServer();
     acpReleaseGate = releaseGate;
+  } else if (serve) {
+    // 服务形态没有 stdin 循环：先接管 frame sink，避免启动期任何帧写到 stdout。
+    // 真正的 WebSocket 网关在初始化闸门就绪后由 startServeMode() 启动并接管 sink。
+    setFrameSink(() => {});
   } else {
     // 先挂 stdin 循环再 await 异步初始化：宿主可能在启动早期就写命令，
     // 且 host_result 响应需要 handleLine 结算（readline 不能晚于第一个 stdin 行）
@@ -405,7 +422,7 @@ export async function runHarness(options: HarnessOptions = {}): Promise<void> {
     const hasExplicitSkillsDir = Boolean(
       env.PI_SKILLS_DIR?.trim() || env.PI_DB_PATH?.trim(),
     );
-    if (!acpMode && !standalone && (hostMode || hasExplicitSkillsDir)) {
+    if (!acpMode && !standaloneLayout && (hostMode || hasExplicitSkillsDir)) {
       await syncBuiltinSkills();
     }
     // 设计主题三段初始化：内置主题包按 zip catalog 版本做「解压/升级/剪旧」同步
@@ -429,6 +446,13 @@ export async function runHarness(options: HarnessOptions = {}): Promise<void> {
   } else {
     setInitGate(catalogReady);
     await catalogReady;
+    if (serve) {
+      if (!standaloneDataDir) {
+        throw new Error("serve mode requires a standalone data dir");
+      }
+      const handle = await startServeMode({ argv, env, dataDir: standaloneDataDir });
+      installStandaloneExitHooks(() => handle.close());
+    }
   }
 
   // 动态模型发现后台扫描（见 docs/dynamic-model-discovery.md）：启用了自动发现
@@ -450,13 +474,19 @@ export async function runHarness(options: HarnessOptions = {}): Promise<void> {
  * - 退出前收掉前台/后台工具进程：后台任务是自己一个进程组，进程退出后没有
  *   owner 再去读它，不杀就是孤儿。
  */
-function installStandaloneExitHooks(): void {
+function installStandaloneExitHooks(extraDrain?: () => Promise<void> | void): void {
   const gracefulShutdown = () => {
     handleLine(JSON.stringify({ type: "shutdown" }));
   };
   process.once("SIGINT", gracefulShutdown);
   process.once("SIGTERM", gracefulShutdown);
   setExitDrain(async () => {
+    // serve 形态先收掉网关（断 WS / 关 HTTP），再清本地工具进程
+    try {
+      await extraDrain?.();
+    } catch (err) {
+      logErr("server exit drain failed:", err);
+    }
     // 与 ACP 的退出排空同款：收掉前台在飞进程与后台任务
     const { disposeLocalHost } = await import("./local-host");
     disposeLocalHost();
