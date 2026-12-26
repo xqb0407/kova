@@ -84,6 +84,9 @@ export function DecorationLayer({ area }: { area: "chat" | "pages" }) {
   const active =
     decorations?.enabled === true &&
     (decorations.targets?.length ? decorations.targets.includes(area) : area === "chat");
+  // targets 是每次 sanitizeDecorations 重建的新数组：直接进依赖会让任意
+  // patchUiPrefs（滑杆拖动等）都重建粒子层。用字符串值做稳定依赖。
+  const targetsKey = decorations?.targets?.join(" ") ?? "";
 
   useEffect(() => {
     if (!active || !decorations) return;
@@ -196,13 +199,13 @@ export function DecorationLayer({ area }: { area: "chat" | "pages" }) {
       if (raf) cancelAnimationFrame(raf);
     };
     // decorations 配置变化（场景/密度/动效/明暗）时重建粒子层；
-    // 只依赖稳定值，不依赖整个 prefs——否则拖任意外观滑杆都会拆掉重建
+    // 只依赖稳定值，不依赖整个 prefs 或每次重建的 targets 数组
   }, [
     active,
     decorations?.scene,
     decorations?.intensity,
     decorations?.motion,
-    decorations?.targets,
+    targetsKey,
     dark,
   ]);
 
