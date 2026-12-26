@@ -120,6 +120,26 @@ export type GitRepoStats = {
   behind: number;
 };
 
+/** 单个仓库未提交改动的行级统计（+N −N，悬停时才请求） */
+export type GitRepoDiffLines = { additions: number; deletions: number };
+
+export async function gitRepoDiffLines(
+  cwd: string | null,
+): Promise<GitRepoDiffLines> {
+  if (!isDesktop() || !cwd) return { additions: 0, deletions: 0 };
+  try {
+    const res = await invoke<Partial<GitRepoDiffLines>>("git_repo_diff_lines", {
+      cwd,
+    });
+    return {
+      additions: Number(res?.additions) || 0,
+      deletions: Number(res?.deletions) || 0,
+    };
+  } catch {
+    return { additions: 0, deletions: 0 };
+  }
+}
+
 /** 文件树「只显示变更」：root 下所有仓库的路径并集（root 相对） */
 export type GitChangedPaths = {
   paths: string[];

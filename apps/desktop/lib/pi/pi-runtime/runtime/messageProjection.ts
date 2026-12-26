@@ -165,6 +165,8 @@ type PiImagePartData = {
   toolCallId: string | null;
   toolName?: string;
   alt?: string;
+  /** 落盘路径（生图工具结果里的「→ 已保存 <path>」）：图片卡片折叠详情用 */
+  path?: string;
   /** 原图尺寸：渲染前按比例占位（避免落图时顶开下方内容） */
   width?: number;
   height?: number;
@@ -194,6 +196,13 @@ const projectToolResult = (
     .find((t) => t.length > 0)
     ?.split("\n")[0]
     ?.slice(0, 120);
+  // 落盘路径：生图工具在结果文本里以「→ 已保存 <path>」逐张列出，顺序与图块
+  // 一致。带进 data part 后，图片卡片自己就能展示保存路径（工具行不再重复
+  // 这段元信息）。
+  const savedPaths = result
+    .split("\n")
+    .map((line) => /^→ 已保存 (.+)$/.exec(line.trim())?.[1]?.trim())
+    .filter((p): p is string => !!p);
   let imgIndex = 0;
   for (const part of content) {
     if (!part || typeof part !== "object") continue;
@@ -244,6 +253,7 @@ const projectToolResult = (
         bytes,
         toolCallId: ctx.toolCallId,
         ...(alt ? { alt } : {}),
+        ...(savedPaths[index] ? { path: savedPaths[index] } : {}),
         ...(size ? { width: size.width, height: size.height } : {}),
       },
     });

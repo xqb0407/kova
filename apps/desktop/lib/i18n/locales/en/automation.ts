@@ -385,10 +385,7 @@ export const enAutomation: typeof zhAutomation = {
     delete: "Delete trigger",
     deleteDesc:
       "This trigger stops working immediately; for Webhooks, the URL and secret are revoked too.",
-    copyUrl: "Copy URL",
-    copySecret: "Copy secret",
-    copied: "Copied",
-    copyFailed: "Copy failed (clipboard unavailable)",
+    url: "URL",
     secret: "Secret",
     regenerate: "Reset secret",
     regenerated: "Secret reset",

@@ -19,6 +19,8 @@ import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
 import { FOLD_ANIMATION_MS, FOLD_EASE } from "@/lib/motion/fold";
 import { t, useT, type TFunc } from "@/lib/i18n";
 import { McpAppDialog } from "./mcp-app-dialog";
+import { ImagePartCard } from "./image-data";
+import type { PiImagePartData } from "@/lib/pi/pi-bridge";
 import { openMcpAppPanel } from "@/lib/panels/mcp-app-panel";
 import type { McpAppLaunch } from "@/lib/mcp/mcp";
 import {
@@ -1873,14 +1875,23 @@ const GenerateImageToolUI: ToolCallMessagePartComponent = ({
   // 有图就说明成图已上屏，结果首行「已生成图片 <模型>（尺寸，体积）」是给
   // 模型看的元信息，不必再渲染一遍。靠 toolCallId 配对，不猜文案。
   // 必须无条件调用（在 running 分支之前），否则 hook 顺序会变。
-  const hasImagePart = useAuiState((s) =>
-    s.message.parts.some(
-      (p) =>
-        p.type === "data" &&
-        (p.data as { toolCallId?: string | null } | null | undefined)
-          ?.toolCallId === toolCallId,
-    ),
-  );
+  // 取 parts 原数组再 useMemo 过滤：selector 返回新数组每次渲染都不等，会
+  // 触发 store 订阅反复重算。
+  const messageParts = useAuiState((s) => s.message.parts);
+  const imageParts = useMemo<PiImagePartData[]>(() => {
+    const out: PiImagePartData[] = [];
+    for (const p of messageParts) {
+      if (p.type !== "data") continue;
+      const d = p.data as PiImagePartData | undefined;
+      if (
+        d &&
+        (d as { toolCallId?: string | null }).toolCallId === toolCallId
+      )
+        out.push(d);
+    }
+    return out;
+  }, [messageParts, toolCallId]);
+  const hasImagePart = imageParts.length > 0;
   // 消掉「文字先出现、图后到又把它抽走」的闪烁：工具刚跑完的那一下先不
   // 下结论，等一个很短的口子（图通常与结果同一批到，根本不会露出文字）。
   // 只在「真的跑过（running → 完成）」时启用；历史回放 parts 已全量，
@@ -1927,13 +1938,31 @@ const GenerateImageToolUI: ToolCallMessagePartComponent = ({
   // settled 未落定前也先不显示（消除「文字闪一下」），见上面的计时器。
   const hideResultLine =
     !failed && !partialFailure && (hasImagePart || !settled);
+  const showErrorText = failed || partialFailure;
+  // 有图时点行展开看图片（图不再单独平铺在工具行外面）；失败/部分失败
+  // 仍保留文本，原因必须看得到。无图（婉拒/失败）时退回原来的输出框。
+  const expandedContent = hasImagePart ? (
+    <div className="my-1.5 flex flex-col gap-1.5">
+      <div className="flex flex-wrap items-start gap-2">
+        {imageParts.map((d, i) => (
+          <ImagePartCard key={i} data={d} />
+        ))}
+      </div>
+      {showErrorText && output ? (
+        <pre className="bg-background border max-h-40 overflow-auto [scrollbar-gutter:stable] rounded-md px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap text-destructive">
+          {output}
+        </pre>
+      ) : null}
+    </div>
+  ) : undefined;
   return (
     <ToolRow
       label="生成图片"
       icon={<SparklesIcon className="size-4 shrink-0" />}
       primary={hideResultLine ? undefined : output.split("\n")[0] || undefined}
       failed={failed}
-      output={output}
+      output={hasImagePart ? undefined : output}
+      expandedContent={expandedContent}
     />
   );
 };

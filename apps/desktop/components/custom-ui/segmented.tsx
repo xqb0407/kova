@@ -69,6 +69,13 @@ export function Segmented<T extends string>({
 }) {
   const large = size === "lg";
   const antd = tone === "antd";
+  // 胶囊半径跟主题圆角一起缩放（外观 → 圆角改的是 --radius）：
+  // 默认半径 10px 时 md 容器 = 16px、内层 = 14px，正好是 h-7 布局的旧胶囊
+  // （容器 32 高、按钮 28 高）；lg 对应 21 / 18。同心规则：内层 = 外层 − 内边距。
+  const radiusVars = {
+    "--seg-radius": `calc(var(--radius) + ${large ? 11 : 6}px)`,
+    "--seg-inner-radius": `calc(var(--radius) + ${large ? 8 : 4}px)`,
+  } as CSSProperties;
   const containerRef = useRef<HTMLDivElement>(null);
   const itemRefs = useRef(new Map<T, HTMLButtonElement>());
   const [vars, setVars] = useState<CSSProperties>({});
@@ -135,11 +142,12 @@ export function Segmented<T extends string>({
       role="group"
       aria-label={ariaLabel}
       aria-describedby={describedBy}
+      style={radiusVars}
       className={cn(
         "relative flex shrink-0 items-center gap-0.5 border-[length:var(--hairline)]",
         antd
           ? "rounded-lg border-transparent bg-muted/70"
-          : "rounded-full bg-background/70",
+          : "rounded-(--seg-radius) bg-background/70",
         large ? "p-[3px]" : "p-0.5",
         stretch && "w-full",
         className,
@@ -153,7 +161,7 @@ export function Segmented<T extends string>({
             "pointer-events-none absolute left-(--seg-left) top-(--seg-top) h-(--seg-height) w-(--seg-width)",
             antd
               ? "rounded-md bg-card shadow-sm"
-              : "rounded-full bg-primary",
+              : "rounded-(--seg-inner-radius) bg-primary",
             "motion-safe:transition-[left,top,width,height,border-radius] motion-safe:duration-500 motion-safe:ease-[cubic-bezier(0.16,1,0.3,1)]",
           )}
         />
@@ -176,7 +184,7 @@ export function Segmented<T extends string>({
               aria-pressed={active}
               onClick={() => !active && onChange(opt.value)}
               className={cn(
-                "relative z-10 inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-full bg-transparent",
+                "relative z-10 inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-(--seg-inner-radius) bg-transparent",
                 stretch && "w-full",
                 large ? "h-9 px-3.5 text-sm" : "h-7 px-3 text-xs",
                 "transition-colors",

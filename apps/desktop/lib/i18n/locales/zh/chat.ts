@@ -84,7 +84,7 @@ export const zhChat = {
     composerUnavailable: "输入框未就绪，请切回会话后重试。",
   },
   turnSummary: {
-    workedFor: "已工作 {time}",
+    workedFor: "工作完成，用时 {time}",
     working: "工作中",
     // 中断/停止轮的状态行文案（对齐成熟聊天端 workStatus.interrupted 口径）：
     // 耗时对这种轮没有意义——「已工作 5 分」读起来像正常收尾，实际是停在了半路

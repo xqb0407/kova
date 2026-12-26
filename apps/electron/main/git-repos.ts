@@ -227,6 +227,28 @@ export async function repoStats(
 }
 
 /**
+ * 单个仓库未提交改动的行级统计（悬停时才调，避免为每个仓库都跑一次 diff）。
+ * `diff HEAD` 同时覆盖暂存与未暂存；unborn 仓库命令失败按 0 处理，
+ * 二进制文件的 "-" 不计入。
+ */
+export async function repoDiffLines(
+  cwd: string,
+): Promise<{ additions: number; deletions: number }> {
+  const o = await gitRun(userGit(cwd, ["diff", "--numstat", "HEAD"]));
+  if (!o.ok) return { additions: 0, deletions: 0 };
+  let additions = 0;
+  let deletions = 0;
+  for (const line of o.stdout.toString("utf8").split("\n")) {
+    if (!line) continue;
+    const [add, del] = line.split("\t");
+    if (add === "-" || del === "-") continue;
+    additions += Number(add) || 0;
+    deletions += Number(del) || 0;
+  }
+  return { additions, deletions };
+}
+
+/**
  * 文件树「只显示变更」：root 下所有仓库的完整 status，路径换算成 root 相对。
  * - root 自身在仓库里：discoverRepos 回一个 cwd=root 的仓库，路径原样返回
  *   （`../` 的上级改动剔除）。

@@ -18,6 +18,7 @@ import { gitRun, type GitOut } from "./git-exec";
 import {
   changedPathsForRepos,
   discoverRepos,
+  repoDiffLines,
   repoStats,
 } from "./git-repos";
 import { parseStatusV2, type StatusFile } from "./git-status-parse";
@@ -1120,6 +1121,15 @@ export function setupGitCommands(register: (name: string, fn: (args: any) => any
       if (cwds.length >= 64) break;
     }
     return { stats: await repoStats(cwds) };
+  });
+
+  // 单仓库行级增删（+N −N）：行悬停 / 菜单打开时才调，不进批量摘要——
+  // diff 比 status 重得多，不该为每个仓库都跑。
+  register("git_repo_diff_lines", async (a) => {
+    const cwd = typeof a.cwd === "string" ? a.cwd : "";
+    if (!cwd) return { additions: 0, deletions: 0 };
+    const r = await resolveWorkspace(cwd);
+    return await repoDiffLines(r.run);
   });
 
   // 文件树「只显示变更」：root 下所有仓库的完整路径并集（root 相对）。

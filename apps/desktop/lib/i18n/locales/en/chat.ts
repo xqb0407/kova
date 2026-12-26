@@ -84,7 +84,7 @@ export const enChat: typeof zhChat = {
     composerUnavailable: "Composer is not ready. Switch back to the chat and try again.",
   },
   turnSummary: {
-    workedFor: "Worked for {time}",
+    workedFor: "Finished in {time}",
     working: "Working",
     // Interrupted-turn status-line copy: elapsed time reads like a normal
     // finish for a turn that actually stopped halfway.

@@ -23,6 +23,8 @@ import {
 } from "@/components/assistant-ui/elements/tool-group.aui";
 import { TaskDelegationGroup } from "@/components/assistant-ui/elements/task-delegation-card.aui";
 import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
+import { useCurrentAppMode } from "@/lib/pi/pi-session-app-mode";
+import { useIsAskMode } from "@/lib/pi/pi-session-mode";
 import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker";
 import { OdometerNumber } from "@/components/ui/odometer-number";
 import {
@@ -664,34 +666,53 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
     () => hasProcessContent(msgParts),
     [msgParts],
   );
+  // 工作/问答档下工具行不可展开（ToolRow 的 compact 限制），图片若只挂在
+  // 展开区就永远看不见——这两档维持「图片单独平铺」的老路径。
+  // 两个 hook 必须各自无条件调用：短路会让 hook 数随档位变化（同 ToolRow 的坑）
+  const appMode = useCurrentAppMode();
+  const askMode = useIsAskMode();
+  const inlineFoldDisabled = appMode === "work" || askMode;
+  // 本轮生图调用的 toolCallId 集合：配对到的 data-image 不再单独平铺/成廊，
+  // 而是交给「生成图片」工具行的展开区渲染（点行展开才看图）。
+  const generateImageCallIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const p of msgParts) {
+      if (
+        p.type === "tool-call" &&
+        p.toolName === "generate_image" &&
+        p.toolCallId
+      )
+        ids.add(p.toolCallId);
+    }
+    return ids;
+  }, [msgParts]);
   // 分组函数提成稳定身份：库侧把它的身份作为组树 useMemo 的依赖，内联箭头
   // 每帧换新 ⇒ 每次重渲都要重建整棵分组树（见 PartGroupBy 注释）。
   // 思考与工具走同一个 `group-work`：相邻的一段过程只出一个折叠块，正文的
   // 路径是空数组，一到正文就断段（见 WorkSection 注释）。
   const groupBy = useMemo<PartGroupBy>(
     () => (part) => {
-      // 并发成图画廊：generate_image 结果行与其投影的 data-image part
-      // （顺序契约恒相邻）并进同一组，成图 ≥2 张时平铺成排。
+      // 并发成图画廊：未配对到 generate_image 调用的 data-image part 仍走
+      // group-images，成图 ≥2 张时平铺成排。
       // 成图与工具行同属过程面：收起即随过程整块卸载；answer 面不分组
       // （非正文 part 在那一面直接不渲染，分组容器会留下空标题）。
       // read 读到的图例外：「已读取 xxx」工具行就是入口（详情走产物面板的
       // 点击预览），过程面再摊一张大图纯属重复——给它空路径，由 case "data"
-      // 画空；generate_image 等真正的成图仍进画廊。
+      // 画空。generate_image 产出的图同样不在这层画：交给工具行展开区。
       if (
         !onlyAnswer &&
         part.type === "data" &&
         (part as { name?: string }).name === "image"
-      )
-        return (part as { data?: Partial<PiImagePartData> }).data?.toolName ===
-          "read"
-          ? []
-          : ["group-images"];
-      if (
-        !onlyAnswer &&
-        part.type === "tool-call" &&
-        part.toolName === "generate_image"
-      )
+      ) {
+        const d = (part as { data?: Partial<PiImagePartData> }).data;
+        if (d?.toolName === "read") return [];
+        const callId = (d as { toolCallId?: string | null } | null)?.toolCallId;
+        if (callId && generateImageCallIds.has(callId) && !inlineFoldDisabled)
+          return [];
         return ["group-images"];
+      }
+      // generate_image 的调用行不单独成组：它属于过程，跟着思考/其它工具一起
+      // 收进 group-work（否则会在消息里独立挂一行，与下方过程折叠并排出现）。
       // answer 面不分组：非正文 part 直接不渲染，分组容器会留下空标题
       if (onlyAnswer) return [];
       // 夹在连续 Task 之间的思考/空白正文：并进委派组，别让「思考完成」
@@ -732,12 +753,11 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
       // 可折叠组，避免三张 Task 行把过程区撑满；组头保留数量与运行态。
       if (part.type === "tool-call" && part.toolName === "Task")
         return ["group-work", "group-delegations"];
-      // generate_image 已在上面并入画廊组（answer 面也在 517 行提前返回），
-      // 这里剩下的工具都归工作块
+      // 剩下的工具（含 generate_image）都归工作块
       if (part.type === "tool-call") return ["group-work"];
       return [];
     },
-    [onlyAnswer, onlyProcess, hiddenReasoningPart],
+    [onlyAnswer, onlyProcess, hiddenReasoningPart, generateImageCallIds, inlineFoldDisabled],
   );
 
   const content = (
@@ -938,8 +958,8 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
                   m.result === undefined &&
                   m.status?.type !== "incomplete";
                 const runningCount = members.filter(runningOf).length;
-                // 单张不成廊且没有两三个占位可对：原样平铺（结果行 + 图卡竖排，
-                // 保留展开保存路径的入口）
+                // 单张不成廊且没有两三个占位可对：原样平铺（图卡直接可见；
+                // 生成它的调用行已并进上面的过程折叠）
                 if (imgMembers.length < 2 && runningCount < 2)
                   return <>{children}</>;
                 // 配对不能靠相邻：直播里 tool part 按发起顺序占位、图按完成顺序
@@ -1043,12 +1063,16 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
                   return <TurnErrorCard data={(part as { data?: unknown }).data} />;
                 // read 读到的图不在过程面画（groupBy 已给它空路径）：工具行
                 // 是入口，别经 dataRendererUI 再把 ImagePartCard 摊出来。
-                if (
-                  (part as { name?: string }).name === "image" &&
-                  (part as { data?: Partial<PiImagePartData> }).data?.toolName ===
-                    "read"
-                )
-                  return <></>;
+                if ((part as { name?: string }).name === "image") {
+                  const d = (part as { data?: Partial<PiImagePartData> }).data;
+                  if (d?.toolName === "read") return <></>;
+                  // 配对到本轮 generate_image 调用的图：由工具行的展开区渲染，
+                  // 这里别再把图单独摊一份
+                  const callId = (d as { toolCallId?: string | null } | null)
+                    ?.toolCallId;
+                  if (callId && generateImageCallIds.has(callId) && !inlineFoldDisabled)
+                    return <></>;
+                }
                 return part.dataRendererUI;
               default:
                 return null;
