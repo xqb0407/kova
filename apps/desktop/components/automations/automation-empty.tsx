@@ -46,9 +46,6 @@ export const AutomationEmptyState: FC<{ action?: ReactNode }> = ({ action }) => 
       <p className="text-foreground text-base font-semibold tracking-[-0.011em]">
         {t("automation.empty.title")}
       </p>
-      <p className="max-w-md text-sm leading-relaxed">
-        {t("automation.empty.description")}
-      </p>
       {action && <div className="mt-3">{action}</div>}
     </div>
   );
@@ -56,7 +53,7 @@ export const AutomationEmptyState: FC<{ action?: ReactNode }> = ({ action }) => 
 
 /** 运行记录空态：标题随筛选条件变，文案交给调用方；这一圈虚线框就是它的面板。
  *  瓷片比任务空态小一档（48 vs 56）——它被框住，本来就不该比框外的空态更响 */
-export const HistoryEmptyState: FC<{ title: string; description?: string }> = ({
+export const  HistoryEmptyState: FC<{ title: string; description?: string }> = ({
   title,
   description,
 }) => (

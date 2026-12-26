@@ -105,7 +105,7 @@ export const zhAutomation = {
       "到点后 Agent 会在独立会话中自动执行这条指令；也可以在对话里直接让它帮你建。",
     nameLabel: "任务名称（可选）",
     namePlaceholder: "例如：每日晨报",
-    promptLabel: "执行指令 *",
+    promptLabel: "执行指令",
     promptPlaceholder:
       "要 Agent 做什么？写清范围与输出要求；@ 选智能体，/ 选技能",
     triggerSection: "触发",

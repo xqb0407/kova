@@ -860,9 +860,8 @@ const WorkspacePill: FC = () => {
         )}
       </div>
       <DropdownMenuContent align="start" sideOffset={0} className="w-[21rem] p-0">
-        {/* 搜索行与列表同底色、无独立卡片：搜索框只做 4% 前景色的浅底，
-            不再用 Input 的默认灰底 + 聚焦转纯白（那会在浮层上浮出一块白卡，
-            与「平面 + 色阶分层」割裂） */}
+        {/* 搜索行与列表同底色、无独立卡片：搜索框形制统一在
+            DropdownMenuSearchInput（浅灰底圆角），不在浮层上浮出一块"白卡" */}
         <div className="px-1.5 pt-1.5 pb-1">
           <DropdownMenuSearchInput
             placeholder={t("chat.composer.search")}
