@@ -49,7 +49,6 @@ import {
   PinIcon,
   PinOffIcon,
   PlusIcon,
-  RotateCcwIcon,
   SquareCheckBigIcon,
   TrashIcon,
   TriangleAlertIcon,
@@ -2658,22 +2657,36 @@ export const ThreadListItem: FC = () => {
             inPinnedSection && "ps-8",
           )}
         >
-          {/* 未读点居中在状态槽里，hover 时让位给图钉按钮（下方 sibling，
+          {/* 状态点居中在行首状态槽里，hover 时让位给图钉按钮（下方 sibling，
              双方瞬时切换不交叉淡出）；运行指示已挪到行尾与 more 同位
-             （见下方右侧槽位）。置顶卡行图钉常驻，未读点保持内联跟在
-             图钉后。未读点保留标题加粗双通道提示 */}
+             （见下方右侧槽位）。未读＝蓝点，可继续（中断可恢复）＝琥珀
+             警醒点（红色留给错误），同槽位颜色区分；同时存在就并排显示。
+             置顶卡行图钉常驻，状态点保持
+             内联跟在图钉后。未读点保留标题加粗双通道提示 */}
           {!inPinnedSection && (
             <span
-              aria-hidden
               data-slot="aui_thread-list-item-lead"
               className="grid size-5 shrink-0 place-items-center"
             >
-              {unread && (
-                <span
-                  data-slot="aui_thread-list-item-unread"
-                  className="bg-blue-500 size-1.5 rounded-full group-hover:opacity-0 group-has-focus-visible:opacity-0"
-                />
-              )}
+              {unread || recoverable ? (
+                <span className="flex items-center gap-1">
+                  {unread && (
+                    <span
+                      aria-hidden
+                      data-slot="aui_thread-list-item-unread"
+                      className="bg-blue-500 size-1.5 rounded-full group-hover:opacity-0 group-has-focus-visible:opacity-0"
+                    />
+                  )}
+                  {recoverable && (
+                    <span
+                      data-slot="aui_thread-list-item-recoverable"
+                      title={recoverableBadge?.title}
+                      aria-label={recoverableBadge?.label}
+                      className="bg-warning size-1.5 rounded-full group-hover:opacity-0 group-has-focus-visible:opacity-0"
+                    />
+                  )}
+                </span>
+              ) : null}
             </span>
           )}
           {inPinnedSection && unread && (
@@ -2681,6 +2694,14 @@ export const ThreadListItem: FC = () => {
               aria-hidden
               data-slot="aui_thread-list-item-unread"
               className="bg-blue-500 me-1.5 size-1.5 shrink-0 rounded-full"
+            />
+          )}
+          {inPinnedSection && recoverable && (
+            <span
+              data-slot="aui_thread-list-item-recoverable"
+              title={recoverableBadge?.title}
+              aria-label={recoverableBadge?.label}
+              className="bg-warning me-1.5 size-1.5 shrink-0 rounded-full"
             />
           )}
           {/* {automationTaskId && (
@@ -2782,20 +2803,9 @@ export const ThreadListItem: FC = () => {
           <WorktreeIcon className="size-4" />
         </span>
       )}
-      {!batchActive && !pendingBadge && !showRunning && recoverableBadge && (
-        <span
-          data-slot="aui_thread-list-item-recoverable"
-          title={recoverableBadge.title}
-          aria-label={recoverableBadge.title}
-          className="text-muted-foreground pointer-events-none absolute end-1.5 top-1/2 flex -translate-y-1/2 items-center gap-[3px] text-xs leading-none whitespace-nowrap group-hover:opacity-0 group-has-focus-visible:opacity-0 group-has-data-[state=open]:opacity-0"
-        >
-          {worktreeId && <WorktreeIcon aria-hidden className="size-4 shrink-0" />}
-          <RotateCcwIcon aria-hidden className="size-3.5 shrink-0" />
-          {/* 可见文本保留可读：aria-label 在无 role 的 span 上并非所有读屏器都暴露 */}
-          <span>{recoverableBadge.label}</span>
-        </span>
-      )}
-      {!batchActive && !pendingBadge && !showRunning && !recoverableBadge && elapsed && (
+      {/* 可继续已挪到行首状态槽（与未读点同槽、蓝/琥珀区分），右侧槽位照常
+          给用时/挂起/运行指示 */}
+      {!batchActive && !pendingBadge && !showRunning && elapsed && (
         <span
           data-slot="aui_thread-list-item-elapsed"
           title="距最后一条消息的时间"
