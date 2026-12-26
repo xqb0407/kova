@@ -41,6 +41,8 @@ import { stripCodeCommentDirectives } from "@/lib/composer/code-comment";
 import type { TextMessagePartComponent } from "@assistant-ui/react";
 import { codeCommentsFromContent } from "./code-comment-message";
 import { UserCodeComments } from "./user-code-comments";
+import { UserChatAnnotations } from "./user-chat-annotations";
+import { chatAnnotationsFromContent } from "@/lib/composer/chat-annotation";
 import { parseTeamPromptChip } from "@/lib/teams/team-message-chip";
 
 /**
@@ -85,6 +87,10 @@ const selectCleanText = (s: AssistantState): string =>
 const selectCodeComments = (s: AssistantState) =>
   codeCommentsFromContent(s.message.content);
 
+/** 划词注释（原文 + 评论）；data part 由投影从隐藏块还原 */
+const selectChatAnnotations = (s: AssistantState) =>
+  chatAnnotationsFromContent(s.message.content);
+
 /** 引用块存在 metadata.custom.quote（不占 content），有引用时气泡仍要显示 */
 const selectHasQuote = (s: AssistantState): boolean =>
   Boolean(
@@ -113,6 +119,7 @@ export const UserMessage: FC = () => {
   const omittedNotices = useAuiState(selectOmittedNotices);
   const cleanText = useAuiState(selectCleanText);
   const codeComments = useAuiState(selectCodeComments);
+  const annotations = useAuiState(selectChatAnnotations);
   const hasQuote = useAuiState(selectHasQuote);
   const rawText = useAuiState(selectRawText);
   // 后台任务报告的轮次边界（data-taskReport part，投影生成）：不是用户发言，
@@ -125,7 +132,7 @@ export const UserMessage: FC = () => {
   // 缺失/非法（旧数据补 0）不显示——宁可空着，不显示 1970 年。
   const sentAtMs = useAuiState((s) => messageTimeMs(s.message.createdAt));
   // 只发图片/附件时，正文被注记剥离后为空——此时不该留一个空气泡
-  const showBubble = cleanText.length > 0 || hasQuote;
+  const showBubble = cleanText.length > 0 || hasQuote || annotations.length > 0;
   if (isTaskReportBoundary) {
     return (
       <div
@@ -250,6 +257,15 @@ export const UserMessage: FC = () => {
               )}
             >
               <CollapsibleUserMessageContent>
+                {annotations.length > 0 ? (
+                  <div
+                    className={cn(
+                      cleanText.length > 0 || hasQuote ? "mb-2" : undefined,
+                    )}
+                  >
+                    <UserChatAnnotations annotations={annotations} />
+                  </div>
+                ) : null}
                 <MessagePrimitive.Quote>
                   {(quote) => <QuoteBlock {...quote} />}
                 </MessagePrimitive.Quote>

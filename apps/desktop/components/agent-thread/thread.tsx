@@ -5,6 +5,10 @@ import { TypingDots } from "@/components/ui/typing-dots";
 import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
 import { SelectionToolbar } from "@/components/assistant-ui/elements/quote.aui";
 import { SelectionToolbarAuxiliary } from "./auxiliary-selection";
+import { SelectionToolbarAnnotate } from "./selection-toolbar-annotate";
+import { AnnotationDraftPopover } from "./annotation-draft-popover";
+import { AnnotationEditPopover } from "./annotation-edit-popover";
+import { AnnotationHighlightSync } from "./annotation-highlight";
 import {
   SelectionToolbarCopy,
   SelectionToolbarSaveNote,
@@ -594,10 +598,16 @@ export const Thread = memo(function Thread({
       {hideWelcome ? null : <ThreadFind />}
 
       <SelectionToolbar>
+        <SelectionToolbarAnnotate />
         <SelectionToolbarAuxiliary />
         <SelectionToolbarSaveNote />
         <SelectionToolbarCopy />
       </SelectionToolbar>
+
+      {/* 划词注释：评论弹层（图2）+ 角标点击编辑弹层 + 草稿高亮同步 */}
+      <AnnotationDraftPopover />
+      <AnnotationEditPopover />
+      <AnnotationHighlightSync />
     </ThreadPrimitive.Root>
     </RenderProbe>
   );

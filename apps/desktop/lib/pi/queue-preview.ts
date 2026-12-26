@@ -14,6 +14,8 @@
 import { stripImGroupPrompt } from "pi-protocol";
 import { extractCodeCommentsBlock } from "@/lib/composer/code-comment";
 import type { CodeCommentEntry } from "@/lib/composer/code-comment-store";
+import { extractChatAnnotationsBlock } from "@/lib/composer/chat-annotation";
+import type { ChatAnnotation } from "@/lib/composer/chat-annotation";
 import { splitPromptNotices } from "./prompt-notices";
 import { splitLeadingQuoteBlock } from "./pi-runtime/runtime/messageProjection";
 
@@ -26,6 +28,8 @@ export type QueueContentPreview = {
   warnings: string[];
   /** 队列项里的代码评论：编辑回填时 hydrate 回 store，重发才不丢正文 */
   codeComments: CodeCommentEntry[];
+  /** 队列项里的划词注释：编辑回填时回填 store，重发才不丢注释 */
+  chatAnnotations: ChatAnnotation[];
 };
 
 export function previewQueueContent(content: string): QueueContentPreview {
@@ -33,7 +37,8 @@ export function previewQueueContent(content: string): QueueContentPreview {
   // warnings 单独保留：队列行可以不展示，但编辑回填不能把“图片没发出去”吞掉。
   // IM 群聊发言人哨兵同理：只给模型看，队列行/编辑回填都按用户原文展示。
   const imStripped = stripImGroupPrompt(content);
-  const commentBlock = extractCodeCommentsBlock(imStripped);
+  const annotationBlock = extractChatAnnotationsBlock(imStripped);
+  const commentBlock = extractCodeCommentsBlock(annotationBlock.text);
   const notices = splitPromptNotices(commentBlock.text);
   const cleaned = notices.text;
   const split = splitLeadingQuoteBlock(cleaned);
@@ -43,6 +48,7 @@ export function previewQueueContent(content: string): QueueContentPreview {
       text: cleaned,
       warnings: notices.warnings,
       codeComments: commentBlock.comments,
+      chatAnnotations: annotationBlock.annotations,
     };
   }
   return {
@@ -50,6 +56,7 @@ export function previewQueueContent(content: string): QueueContentPreview {
     text: split.rest,
     warnings: notices.warnings,
     codeComments: commentBlock.comments,
+    chatAnnotations: annotationBlock.annotations,
   };
 }
 

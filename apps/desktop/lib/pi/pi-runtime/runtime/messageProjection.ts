@@ -76,6 +76,8 @@ import {
 } from "@/lib/pi/prompt-notices";
 import { extractCodeCommentsBlock } from "@/lib/composer/code-comment";
 import type { CodeCommentEntry } from "@/lib/composer/code-comment-store";
+import { extractChatAnnotationsBlock } from "@/lib/composer/chat-annotation";
+import type { ChatAnnotation } from "@/lib/composer/chat-annotation";
 import { approvalForRequest, splitHostUiRequests } from "./hostUi";
 import type { PiThreadState } from "./threadState";
 import type {
@@ -344,6 +346,7 @@ const projectUserContent = (
   const parts: ContentPart[] = [];
   const attachments: ProjectedAttachment[] = [];
   const codeComments: CodeCommentEntry[] = [];
+  const annotations: ChatAnnotation[] = [];
   const blocks: readonly PiUserContent[] =
     typeof content === "string" ? [{ type: "text", text: content }] : content;
   let imgSeq = 0;
@@ -377,10 +380,16 @@ const projectUserContent = (
       // 正文只留评论芯片（展示层再剥芯片），模型/UI 都不会看到原始 JSON。
       const extracted = extractCodeCommentsBlock(part.text);
       if (extracted.comments.length > 0) codeComments.push(...extracted.comments);
+      // 划词注释隐藏块（[[chat-annotations]]）：同样还原成 data part 给用户
+      // 气泡出「原文 + 评论」卡片，正文不露原始 JSON。
+      const annotationExtracted = extractChatAnnotationsBlock(extracted.text);
+      if (annotationExtracted.annotations.length > 0) {
+        annotations.push(...annotationExtracted.annotations);
+      }
       // 资料库上下文隐藏块（[[library-refs]] / [[library-notes]]）：给模型的
       // 路径与正文，投影时剥掉——编辑重发拿到的就是芯片 + 干净正文，不会把
       // 绝对路径或整篇笔记灌回输入框
-      const text = stripLibraryContextBlocks(extracted.text);
+      const text = stripLibraryContextBlocks(annotationExtracted.text);
       if (text) parts.push({ type: "text", text });
     }
   }
@@ -485,13 +494,23 @@ const projectUserContent = (
     ? [...attachments, ...docAttachments]
     : attachments;
 
+  const dataParts: ContentPart[] = [];
+  if (codeComments.length) {
+    dataParts.push({
+      type: "data",
+      name: "codeComments",
+      data: { comments: codeComments },
+    });
+  }
+  if (annotations.length) {
+    dataParts.push({
+      type: "data",
+      name: "chatAnnotations",
+      data: { annotations },
+    });
+  }
   return {
-    parts: codeComments.length
-      ? [
-          ...parts,
-          { type: "data", name: "codeComments", data: { comments: codeComments } },
-        ]
-      : parts,
+    parts: dataParts.length ? [...parts, ...dataParts] : parts,
     attachments: allAttachments,
     ...(quote !== undefined ? { quote } : {}),
   };

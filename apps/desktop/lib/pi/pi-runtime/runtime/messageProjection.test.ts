@@ -12,6 +12,7 @@ import {
   buildCodeCommentsBlock,
 } from "@/lib/composer/code-comment";
 import { createCodeCommentEntry } from "@/lib/composer/code-comment-store";
+import { buildChatAnnotationsBlock } from "@/lib/composer/chat-annotation";
 import type {
   PiAgentMessage,
   PiAssistantMessage,
@@ -103,6 +104,35 @@ describe("messageProjection", () => {
             }),
           ],
         },
+      },
+    ]);
+  });
+
+  it("extracts chat annotations into a data part; block is hidden from the bubble", () => {
+    const annotation = {
+      id: "ann-1",
+      messageId: "pi-msg:3",
+      text: "被选中的原文",
+      comment: "这里再解释一下",
+      startOffset: 4,
+      endOffset: 11,
+      createdAt: 0,
+    };
+    const out = projectPiThreadMessages(
+      input([
+        {
+          role: "user",
+          content: `追问\n\n${buildChatAnnotationsBlock([annotation], "b")}`,
+          timestamp: 1,
+        },
+      ]),
+    );
+    expect(out[0]!.content).toEqual([
+      { type: "text", text: "追问" },
+      {
+        type: "data",
+        name: "chatAnnotations",
+        data: { annotations: [annotation] },
       },
     ]);
   });

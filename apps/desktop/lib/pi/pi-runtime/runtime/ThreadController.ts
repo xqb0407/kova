@@ -62,6 +62,16 @@ import {
   hydrateCodeComments,
 } from "@/lib/composer/code-comment-store";
 import type { CodeCommentEntry } from "@/lib/composer/code-comment-store";
+import {
+  buildChatAnnotationsBlock,
+  chatAnnotationsFromContent,
+  type ChatAnnotation,
+} from "@/lib/composer/chat-annotation";
+import {
+  addChatAnnotations,
+  clearChatAnnotations,
+  listChatAnnotations,
+} from "@/lib/composer/chat-annotation-store";
 import { expandCommitDirectives } from "@/lib/composer/commit-reference";
 import { buildWorkspaceContextBlock } from "@/lib/composer/workspace-reference";
 import { buildLibraryContext } from "@/lib/composer/library-reference";
@@ -70,7 +80,10 @@ import { prefetchLibraryNoteBodies } from "@/lib/composer/library-note-inline";
 import { prefetchLibraryAutoHints } from "@/lib/composer/library-auto-hints";
 import { isImageMimeOk } from "@/lib/attachments/prompt-attachments";
 import { projectFolderFor } from "@/lib/workspace/library-save-note";
-import { piSessionCwdMap } from "@/lib/pi/pi-thread-adapter";
+import {
+  piSessionCwdMap,
+  piStoreKeyForThread,
+} from "@/lib/pi/pi-thread-adapter";
 import { isLibraryAutoRecallEnabled } from "@/lib/settings/library-recall-pref";
 import { armPromoteAnchor, clearPromoteAnchor } from "@/lib/ui/promote-anchor";
 import { noteSpan } from "@/components/debug/perf-store";
@@ -318,6 +331,8 @@ export const buildPiSendInput = (
   streamingBehavior: "followUp" | "steer" | undefined,
   /** 自动召回隐藏块（发送汇聚点预取，标题/路径 only） */
   autoHints?: string | null,
+  /** 当前线程草稿里的划词注释（原文 + 可选评论） */
+  annotations?: readonly ChatAnnotation[],
 ): PiSendMessageInput => {
   const parts = appendMessageParts(message);
 
@@ -385,6 +400,11 @@ export const buildPiSendInput = (
       getCodeComment,
     );
     if (codeCommentsBlock) contextBlocks.push(codeCommentsBlock);
+    // 划词注释（「询问」→ 添加注释）：原文 + 评论写进隐藏块，模型据此理解
+    // 用户在针对哪段话提要求；展示层还原成注释卡片，不进正文气泡
+    if (annotations && annotations.length > 0) {
+      contextBlocks.push(buildChatAnnotationsBlock(annotations));
+    }
     // 工作区文件/文件夹：芯片留在正文（气泡显示芯片），路径细节进隐藏块
     const workspaceRefsBlock = buildWorkspaceContextBlock(userText);
     if (workspaceRefsBlock) contextBlocks.push(workspaceRefsBlock);
@@ -982,6 +1002,14 @@ export class PiThreadController implements PiThreadControllerLike {
     const commentIds = sendParts.flatMap((part) =>
       part.type === "text" ? collectCodeCommentIds(part.text) : [],
     );
+    // 划词注释：草稿存在按线程键控的 store 里（不在 AppendMessage 里）；发送
+    // 汇聚点读出来并入隐藏块，成功后清草稿与高亮。内部注入（后台任务报告等）
+    // 不携带用户草稿注释。
+    const annotationKey = piStoreKeyForThread(this.threadId);
+    const draftAnnotations = options?.internal
+      ? []
+      : listChatAnnotations(annotationKey);
+    const annotationIds = draftAnnotations.map((entry) => entry.id);
     // 自动召回的工作空间优先：会话有项目 cwd 时，命中 `项目/<目录名>/` 的
     // 笔记稳定提前（与 @ 选择器同规则；无目录任务不 boost）
     const sessionCwd = piSessionCwdMap.get(this.threadId);
@@ -998,7 +1026,12 @@ export class PiThreadController implements PiThreadControllerLike {
       prefetchLibraryNoteBodies(sendParts),
     ]);
     for (const rel of hintResult?.rels ?? []) this.autoHintedRels.add(rel);
-    const built = buildPiSendInput(message, behavior, hintResult?.block ?? null);
+    const built = buildPiSendInput(
+      message,
+      behavior,
+      hintResult?.block ?? null,
+      draftAnnotations,
+    );
     // 所有发送都带预生成 id：排队条目 id 与协议 reqId 同值（逐项操作按它命
     // 中服务端），起跑/终结通知也按它找回本条消息（见 pendingPromptMessages）
     const requestId = options?.requestId ?? this.newQueueRequestId();
@@ -1028,6 +1061,7 @@ export class PiThreadController implements PiThreadControllerLike {
       try {
         const result = await this.sendQueued(input, behavior ?? "followUp");
         clearCodeComments(commentIds);
+        clearChatAnnotations(annotationKey, annotationIds);
         return result;
       } catch (error) {
         // 入队失败（上限/传输异常）：本条不会起跑，撤掉待上屏登记；
@@ -1053,6 +1087,7 @@ export class PiThreadController implements PiThreadControllerLike {
         throw error;
       }
       clearCodeComments(commentIds);
+      clearChatAnnotations(annotationKey, annotationIds);
       return;
     }
 
@@ -1096,6 +1131,7 @@ export class PiThreadController implements PiThreadControllerLike {
       throw error;
     }
     clearCodeComments(commentIds);
+    clearChatAnnotations(annotationKey, annotationIds);
   }
 
   /** 重新生成：core 传的 parentId 是「被重生成 assistant 的前一条消息 id」，
@@ -1162,6 +1198,14 @@ export class PiThreadController implements PiThreadControllerLike {
       if (dataPart.name !== "codeComments") continue;
       const comments = dataPart.data?.comments;
       if (comments && comments.length > 0) hydrateCodeComments(comments);
+    }
+    // 划词注释同理回填：重发生成的正文由 sendUserAppend 从 store 重新并入
+    // 隐藏块，否则编辑重发会静默丢掉注释。
+    const restoredAnnotations = chatAnnotationsFromContent(
+      typeof target.content === "string" ? [] : target.content,
+    );
+    if (restoredAnnotations.length > 0) {
+      addChatAnnotations(piStoreKeyForThread(this.threadId), restoredAnnotations);
     }
     await this.client.truncateToSeq(this.threadId, Number(match[1]));
     // 下界传 0（全文匹配）：见 sendUserAppend 头注——截断快照收缩在飞数组后，

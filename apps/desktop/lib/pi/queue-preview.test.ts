@@ -4,6 +4,7 @@ import {
   buildCodeCommentsBlock,
 } from "@/lib/composer/code-comment";
 import { createCodeCommentEntry } from "@/lib/composer/code-comment-store";
+import { buildChatAnnotationsBlock } from "@/lib/composer/chat-annotation";
 import { previewQueueContent } from "./queue-preview";
 
 describe("previewQueueContent（队列条引用/正文拆分）", () => {
@@ -13,6 +14,7 @@ describe("previewQueueContent（队列条引用/正文拆分）", () => {
       text: "问题是什么？",
       warnings: [],
       codeComments: [],
+      chatAnnotations: [],
     });
   });
 
@@ -22,6 +24,7 @@ describe("previewQueueContent（队列条引用/正文拆分）", () => {
       text: "",
       warnings: [],
       codeComments: [],
+      chatAnnotations: [],
     });
   });
 
@@ -33,6 +36,7 @@ describe("previewQueueContent（队列条引用/正文拆分）", () => {
       text: "正文",
       warnings: [],
       codeComments: [],
+      chatAnnotations: [],
     });
   });
 
@@ -42,6 +46,7 @@ describe("previewQueueContent（队列条引用/正文拆分）", () => {
       text: "普通消息",
       warnings: [],
       codeComments: [],
+      chatAnnotations: [],
     });
   });
 
@@ -51,12 +56,14 @@ describe("previewQueueContent（队列条引用/正文拆分）", () => {
       text: "代码审查",
       warnings: [],
       codeComments: [],
+      chatAnnotations: [],
     });
     expect(previewQueueContent("[群聊 · 张三] 代码审查")).toEqual({
       quote: null,
       text: "代码审查",
       warnings: [],
       codeComments: [],
+      chatAnnotations: [],
     });
   });
 
@@ -68,6 +75,7 @@ describe("previewQueueContent（队列条引用/正文拆分）", () => {
       text: "问题",
       warnings: [],
       codeComments: [],
+      chatAnnotations: [],
     });
   });
 
@@ -78,6 +86,7 @@ describe("previewQueueContent（队列条引用/正文拆分）", () => {
       text: "问题",
       warnings: [],
       codeComments: [],
+      chatAnnotations: [],
     });
   });
 
@@ -88,6 +97,7 @@ describe("previewQueueContent（队列条引用/正文拆分）", () => {
       text: "问题",
       warnings: ["[图片已省略：超过大小上限]"],
       codeComments: [],
+      chatAnnotations: [],
     });
   });
 
@@ -110,6 +120,23 @@ describe("previewQueueContent（队列条引用/正文拆分）", () => {
         comment: "这段为什么要这样写？",
       }),
     ]);
+  });
+
+  test("划词注释块：原文与评论供编辑回填，不进入正文", () => {
+    const annotation = {
+      id: "ann-1",
+      messageId: "pi-msg:3",
+      text: "被选中的原文",
+      comment: "这里再解释一下",
+      startOffset: 5,
+      endOffset: 12,
+      createdAt: 0,
+    };
+    const preview = previewQueueContent(
+      `追问\n\n${buildChatAnnotationsBlock([annotation], "q")}`,
+    );
+    expect(preview.text).toBe("追问");
+    expect(preview.chatAnnotations).toEqual([annotation]);
   });
 
 });

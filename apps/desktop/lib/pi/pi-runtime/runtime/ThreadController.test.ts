@@ -16,6 +16,7 @@ import {
   buildCodeCommentChip,
   extractCodeCommentsBlock,
 } from "@/lib/composer/code-comment";
+import { extractChatAnnotationsBlock } from "@/lib/composer/chat-annotation";
 import { buildWorkspaceDirective } from "@/lib/composer/workspace-reference";
 import {
   createCodeCommentEntry,
@@ -569,6 +570,50 @@ describe("buildPiSendInput 引用（「询问」）", () => {
 
   it("空/空白引用视作无引用", () => {
     expect(buildPiSendInput(withQuote("你好", "   "), undefined).content).toBe("你好");
+  });
+});
+
+// —— 划词注释（「询问」→ 添加注释）——
+describe("buildPiSendInput 划词注释", () => {
+  const message = (text: string): AppendMessage =>
+    ({
+      role: "user",
+      content: text ? [{ type: "text", text }] : [],
+      createdAt: new Date(0),
+      metadata: {},
+    }) as unknown as AppendMessage;
+  const annotation = {
+    id: "ann-1",
+    messageId: "pi-msg:3",
+    text: "被选中的原文",
+    comment: "这里再解释一下",
+    startOffset: 4,
+    endOffset: 11,
+    createdAt: 0,
+  };
+
+  it("注释块追加进正文，原文与评论可被提取", () => {
+    const built = buildPiSendInput(message("追问"), undefined, null, [
+      annotation,
+    ]);
+    expect(built.content.startsWith("追问\n\n[[chat-annotations:")).toBe(true);
+    const extracted = extractChatAnnotationsBlock(built.content);
+    expect(extracted.text).toBe("追问");
+    expect(extracted.annotations).toEqual([annotation]);
+  });
+
+  it("仅注释、无正文时正文只有隐藏块（仍可发出）", () => {
+    const built = buildPiSendInput(message(""), undefined, null, [annotation]);
+    expect(extractChatAnnotationsBlock(built.content)).toEqual({
+      text: "",
+      annotations: [annotation],
+    });
+  });
+
+  it("没有注释时正文不变", () => {
+    expect(buildPiSendInput(message("你好"), undefined, null, []).content).toBe(
+      "你好",
+    );
   });
 });
 

@@ -2,6 +2,8 @@
 
 import { ComposerAttachments } from "@/components/assistant-ui/elements/attachment.aui";
 import { ComposerQuotePreview } from "@/components/assistant-ui/elements/quote.aui";
+import { ComposerAnnotations } from "@/components/agent-thread/composer-annotations";
+import { useChatAnnotations } from "@/lib/composer/use-chat-annotations";
 import { GroupedTriggerPopover } from "@/components/agent-thread/composer-grouped-popover";
 import { MissingReferencesBar } from "@/components/agent-thread/missing-references-bar";
 import { LibraryAutoHintsBar } from "@/components/agent-thread/library-auto-hints-bar";
@@ -168,6 +170,16 @@ const ModelPicker: FC = () => {
  * 用原生 DOM 而非 lexical 命令：app 与库解析到的 @lexical/react 是两份模块实例，
  * useLexicalComposerContext 拿不到库内的 Composer 上下文。
  */
+/**
+ * 仅有划词注释、输入框为空时的发送：assistant-ui 的 `canSend` 只看文本/附件，
+ * 注释不在 composer state 里，`aui.composer.send()` 会直接拒绝——走
+ * `thread.append` 发一条空正文用户消息，注释块由 ThreadController 在
+ * `buildPiSendInput` 里从 store 并入正文。
+ */
+function sendAnnotationsOnly(aui: ReturnType<typeof useAui>): void {
+  aui.thread.append({ role: "user", content: [] });
+}
+
 const ImeEnterGuard: FC<{
   children: ReactNode;
   send: ShortcutConfig;
@@ -182,6 +194,8 @@ const ImeEnterGuard: FC<{
   queueCount: number;
   /** 队列里是否有任意条目（含不可见的内部报告）：决定发送是否会进排队车道 */
   queueHasAny: boolean;
+  /** 草稿里有划词注释：空正文也可发送（仅空闲态，见 sendAnnotationsOnly） */
+  hasAnnotations: boolean;
 }> = ({
   children,
   send,
@@ -192,6 +206,7 @@ const ImeEnterGuard: FC<{
   blocked = false,
   queueCount,
   queueHasAny,
+  hasAnnotations,
 }) => {
   const t = useT();
   const ref = useRef<HTMLDivElement>(null);
@@ -235,19 +250,26 @@ const ImeEnterGuard: FC<{
         event.stopPropagation();
         return;
       }
-      // 自定义发送组合（如 ⌘Enter 之外的绑定）：组合态不劫持，交由 IME 逻辑处理
-      if (interceptSend && !composing && matchesShortcut(event, send)) {
+      // 自定义发送组合（如 ⌘Enter 之外的绑定）：组合态不劫持，交由 IME 逻辑处理。
+      // 「仅注释、无正文」时库原生发送会被 canSend 挡住，任何绑定都由此接管
+      const composerCanSend = aui.composer.getState().canSend;
+      const annotationOnly = !composerCanSend && hasAnnotations;
+      if (
+        !composing &&
+        matchesShortcut(event, send) &&
+        (interceptSend || annotationOnly)
+      ) {
         event.preventDefault();
         event.stopPropagation();
         // 锁定态：自定义发送组合只拦键，不发送
         if (blocked) return;
         // 模型不可用：有草稿才拦（空草稿本就没得发，组合键等价于无操作）
-        if (noModel && noModelHint && aui.composer.getState().canSend) {
+        if (noModel && noModelHint && (composerCanSend || annotationOnly)) {
           notifyNoModelSelected(noModelHint);
           return;
         }
         // 资料库引用失效守卫：有失效引用就不发（与 Enter / 发送按钮同一口径）
-        if (aui.composer.getState().canSend && hasMissingRefs) {
+        if (composerCanSend && hasMissingRefs) {
           toast.error(t("chat.composer.staleRef"));
           return;
         }
@@ -255,12 +277,19 @@ const ImeEnterGuard: FC<{
         // 排队已满则拦下提示——sidecar 静默拒绝 + 草稿已清 = 丢一条消息。
         // 自定义绑定无 steer 分支，不涉及不占队列的并入车道
         if (
-          aui.composer.getState().canSend &&
+          composerCanSend &&
           blockSendIfQueueFull(
             aui.thread.getState().isRunning || queueHasAny,
             queueCount,
           )
         ) {
+          return;
+        }
+        if (annotationOnly) {
+          // 运行中不抢并入车道：空正文注释发送只支持空闲态，排队请先打字
+          if (aui.thread.getState().isRunning) return;
+          if (blockSendIfQueueFull(queueHasAny, queueCount)) return;
+          sendAnnotationsOnly(aui);
           return;
         }
         // 显式排队车道：store 暴露 queue adapter 后，运行中不带 steer 选项的
@@ -277,7 +306,7 @@ const ImeEnterGuard: FC<{
       el.removeEventListener("compositionstart", onCompositionStart, true);
       el.removeEventListener("compositionend", onCompositionEnd, true);
     };
-  }, [aui, interceptSend, noModel, noModelHint, hasMissingRefs, send, blocked, queueCount, queueHasAny, t]);
+  }, [aui, interceptSend, noModel, noModelHint, hasMissingRefs, send, blocked, queueCount, queueHasAny, hasAnnotations, t]);
   return (
     <div ref={ref} style={{ display: "contents" }}>
       {children}
@@ -305,6 +334,8 @@ export const Composer: FC<{ empty?: boolean }> = ({ empty = false }) => {
   // 提问卡片与输入框互斥：Question 工具挂起期间整条 composer 让位给卡片
   // （作答/跳过 → question_answer 结算 → finish chunk 清空，composer 复原）
   const threadId = useAuiState((s) => s.threads.mainThreadId);
+  // 划词注释草稿：决定「仅注释」时是否允许空正文发送
+  const hasAnnotations = useChatAnnotations(threadId).length > 0;
   // 队列容量守卫的数据源：排队条已满时拦截发送（ImeEnterGuard 同口径）
   const { queue: queueState } = usePiQueue();
   // 发送拦截只看当前线程：旧线程残留的失效状态不阻塞当前对话
@@ -509,6 +540,7 @@ export const Composer: FC<{ empty?: boolean }> = ({ empty = false }) => {
             )}
             <LibraryRefGuard threadId={threadId} />
             <ComposerQuotePreview />
+            <ComposerAnnotations />
             <ComposerAttachments />
             <LibraryAutoHintsBar hidden={optimizing} />
             <ImeEnterGuard
@@ -520,6 +552,7 @@ export const Composer: FC<{ empty?: boolean }> = ({ empty = false }) => {
               blocked={optimizing}
               queueCount={withoutInternalReportEntries(queueState.followUp).length}
               queueHasAny={queueState.followUp.length > 0}
+              hasAnnotations={hasAnnotations}
             >
               <CmComposerInput
                 submitMode={submitMode}
@@ -1068,6 +1101,7 @@ const AdaptiveSendButton: FC<{ blocked?: boolean }> = ({ blocked = false }) => {
   const isRunning = useAuiState((s) => s.thread.isRunning);
   const canSend = useAuiState((s) => s.composer.canSend);
   const threadId = useAuiState((s) => s.threads.mainThreadId);
+  const hasAnnotations = useChatAnnotations(threadId).length > 0;
   const gate = useModelGate();
   const noModel = !gate.usable;
   const gateHint = gate.hint;
@@ -1242,6 +1276,29 @@ const AdaptiveSendButton: FC<{ blocked?: boolean }> = ({ blocked = false }) => {
           <p>{t("chat.composer.staleRef")}</p>
         </TooltipContent>
       </Tooltip>
+    );
+  }
+  // 仅有划词注释、没有正文/附件：库原生 Send 因 canSend=false 被禁用，这里
+  // 自绘同款可用发送键，走 thread.append 发空正文消息（注释块由控制器并入）
+  if (!canSend && hasAnnotations) {
+    return (
+      <TooltipIconButton
+        tooltip={t("chat.composer.send")}
+        side="bottom"
+        type="button"
+        variant="default"
+        size="icon"
+        className="aui-composer-send size-7 rounded-full bg-primary! text-primary-foreground!"
+        aria-label={t("chat.composer.send")}
+        onClick={() => {
+          if (blockSendIfQueueFull(queueItems.length > 0, visibleQueueCount)) {
+            return;
+          }
+          sendAnnotationsOnly(aui);
+        }}
+      >
+        <ArrowUpIcon className="aui-composer-send-icon size-4" />
+      </TooltipIconButton>
     );
   }
   return (

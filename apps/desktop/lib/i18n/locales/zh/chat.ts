@@ -758,4 +758,18 @@ export const zhChat = {
     agentCommentOne: "1 条评论",
     agentCommentMany: "{count} 条评论",
   },
+  /** 消息划词注释（划词 → 询问 → 添加注释 → 输入框胶囊） */
+  annotation: {
+    popoverTitle: "添加注释 · 评论非必填",
+    placeholder: "写下评论（可选），和这段原文一起发给模型",
+    hint: "非必填 · Shift + ↵ 换行",
+    submit: "添加注释",
+    titleOne: "1 条注释",
+    titleMany: "{count} 条注释",
+    delete: "删除注释",
+    edit: "编辑",
+    editPlaceholder: "添加可选评论...",
+    save: "保存",
+    quoteLabel: "原文",
+  },
 };

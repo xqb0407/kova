@@ -45,6 +45,7 @@ import {
 import { previewQueueContent } from "@/lib/pi/queue-preview";
 import { withoutInternalReportEntries } from "@/lib/pi/queue-rows";
 import { hydrateCodeComments } from "@/lib/composer/code-comment-store";
+import { addChatAnnotations } from "@/lib/composer/chat-annotation-store";
 import {
   responseForToolApproval,
   splitHostUiRequests,
@@ -69,6 +70,7 @@ import {
 // 请求会让 sidecar 懒建空白会话（对话失忆）。
 import {
   piSessionRegistry,
+  piStoreKeyForThread,
   refreshSessionPrefs,
 } from "@/lib/pi/pi-thread-adapter";
 import { flushDraftAppModeSelectionAsync } from "@/lib/pi/pi-session-app-mode";
@@ -420,6 +422,17 @@ export const restoreQueueItemsToComposer = async (
   for (const preview of previews) {
     if (preview.codeComments.length > 0) {
       hydrateCodeComments(preview.codeComments);
+    }
+  }
+  // 划词注释同理：回填进草稿 store，输入框出现注释胶囊、消息重新高亮，重发
+  // 时控制器再从 store 并入隐藏块
+  const restoreThreadId = aui.threads.getState().mainThreadId;
+  if (restoreThreadId) {
+    const annotationKey = piStoreKeyForThread(restoreThreadId);
+    for (const preview of previews) {
+      if (preview.chatAnnotations.length > 0) {
+        addChatAnnotations(annotationKey, preview.chatAnnotations);
+      }
     }
   }
   const first = previews[0];

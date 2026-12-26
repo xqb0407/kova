@@ -782,4 +782,18 @@ export const enChat: typeof zhChat = {
     agentCommentOne: "1 comment",
     agentCommentMany: "{count} comments",
   },
+  /** Message text-selection annotations */
+  annotation: {
+    popoverTitle: "Add annotation · comment optional",
+    placeholder: "Write a comment (optional); sent with the quoted text",
+    hint: "Optional · Shift + ↵ for a new line",
+    submit: "Add annotation",
+    titleOne: "1 annotation",
+    titleMany: "{count} annotations",
+    delete: "Delete annotation",
+    edit: "Edit",
+    editPlaceholder: "Add an optional comment...",
+    save: "Save",
+    quoteLabel: "Quote",
+  },
 };
