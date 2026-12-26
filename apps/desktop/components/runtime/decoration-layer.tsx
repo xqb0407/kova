@@ -8,7 +8,7 @@
  * 动效由 motion 驱动；`prefers-reduced-motion` 强制静态帧。
  */
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { isDarkMode, useUiPrefs } from "@/lib/settings/ui-prefs";
 import type { DecorationScene } from "@/lib/theme/types";
 
@@ -87,6 +87,17 @@ export function DecorationLayer({ area }: { area: "chat" | "pages" }) {
   // targets 是每次 sanitizeDecorations 重建的新数组：直接进依赖会让任意
   // patchUiPrefs（滑杆拖动等）都重建粒子层。用字符串值做稳定依赖。
   const targetsKey = decorations?.targets?.join(" ") ?? "";
+  // 系统「减少动态效果」在运行期也可能切换：订阅 change 而不是在 effect
+  // 创建时读一次，否则用户改完系统设置要重启窗口才生效。
+  const [reducedMotion, setReducedMotion] = useState(false);
+  useEffect(() => {
+    if (typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    setReducedMotion(mq.matches);
+    const onChange = () => setReducedMotion(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
 
   useEffect(() => {
     if (!active || !decorations) return;
@@ -97,9 +108,6 @@ export function DecorationLayer({ area }: { area: "chat" | "pages" }) {
     if (!ctx) return;
 
     const scene = decorations.scene;
-    const reducedMotion =
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     const motion = reducedMotion ? "off" : decorations.motion;
     const speedScale = motion === "subtle" ? 0.45 : 1;
 
@@ -207,6 +215,7 @@ export function DecorationLayer({ area }: { area: "chat" | "pages" }) {
     decorations?.motion,
     targetsKey,
     dark,
+    reducedMotion,
   ]);
 
   if (!active) return null;

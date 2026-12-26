@@ -34,6 +34,7 @@ import {
   themeFileName,
 } from "@/lib/theme/serialize";
 import { applyThemeFileToPrefs } from "@/lib/theme/apply-theme";
+import { themeFileHardErrors } from "@/lib/theme/theme-summary";
 import { getWallpaperImage } from "@/lib/theme/wallpaper";
 import { CopyIcon, DownloadIcon, RotateCcwIcon } from "lucide-react";
 
@@ -80,6 +81,12 @@ export const ThemeIo: FC = () => {
     const parsed = parseThemeFile(raw);
     if (!parsed.ok) {
       setError(parsed.error);
+      return;
+    }
+    // 与 theme_create/theme_update 同一道硬门槛：正文对比度不足直接拒绝，
+    // 避免手工导入绕过 AI 侧的可读性校验。
+    if (themeFileHardErrors(parsed.file).length > 0) {
+      setError(t("settings.appearance.themeIo.contrastError"));
       return;
     }
     const result = applyThemeFileToPrefs(parsed.file);

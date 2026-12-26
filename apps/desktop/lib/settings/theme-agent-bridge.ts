@@ -406,6 +406,24 @@ async function updateTheme(payload: Record<string, unknown>) {
     if (incoming.decorations !== undefined) merged.decorations = incoming.decorations;
   }
 
+  // 壁纸来源互斥：显式 wallpaper:null（移除）与换图参数同时给出时语义冲突，
+  // 直接拒绝而不是让后写的一方悄悄覆盖另一方。
+  const wallpaperImageSource =
+    (typeof payload.wallpaperImageDataUrl === "string" && !!payload.wallpaperImageDataUrl) ||
+    payload.useCurrentWallpaper === true;
+  if (wallpaperImageSource && incoming?.wallpaper === null) {
+    throw new ThemeBridgeError(
+      "theme_update: pass either wallpaper: null (remove) or a new wallpaper image, not both.",
+      "wallpaper",
+    );
+  }
+  if (payload.useCurrentWallpaper === true && payload.wallpaperImageDataUrl) {
+    throw new ThemeBridgeError(
+      "theme_update: wallpaperImagePath and useCurrentWallpaper cannot be used together.",
+      "wallpaper",
+    );
+  }
+
   // 壁纸图：路径图（主进程已读成 dataURL）> 当前壁纸 > 保留 base
   if (typeof payload.wallpaperImageDataUrl === "string" && payload.wallpaperImageDataUrl) {
     merged.wallpaper = {

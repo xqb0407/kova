@@ -295,6 +295,8 @@ export const zhSettings = {
       copyDoneToast: "主题已复制到剪贴板",
       copyDoneNoImageToast: "主题已复制（壁纸图片过大，未包含图片）",
       importDoneToast: "已导入主题：{name}",
+      contrastError:
+        "这个主题的正文与背景对比度低于 4.5:1，导入已取消。请调高前景/背景的对比后重试。",
       readFailed: "读取文件失败",
       resetTitle: "重置外观？",
       resetDesc:

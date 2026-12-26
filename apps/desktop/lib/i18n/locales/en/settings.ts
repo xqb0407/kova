@@ -306,6 +306,8 @@ export const enSettings: typeof zhSettings = {
       copyDoneToast: "Theme copied to clipboard",
       copyDoneNoImageToast: "Theme copied (wallpaper image too large, image omitted)",
       importDoneToast: "Theme imported: {name}",
+      contrastError:
+        "This theme's body text contrast is below 4.5:1, so the import was cancelled. Raise the foreground/background contrast and retry.",
       readFailed: "Failed to read the file",
       resetTitle: "Reset appearance?",
       resetDesc:
