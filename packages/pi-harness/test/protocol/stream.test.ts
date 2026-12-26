@@ -10,6 +10,7 @@ import {
   send,
   sendThreadSnapshotFrame,
 } from "../../src/protocol/stream";
+import { writeStdoutLine } from "../../src/protocol/stdout-writer";
 import { initStorage, sessionPath } from "../../src/storage/storage";
 import { sessionInsert } from "../../src/storage/hostdb";
 import type { Running } from "../../src/types";
@@ -367,13 +368,15 @@ describe("大帧 stdout 背压", () => {
       while (chunks.length === 0) await Promise.resolve();
       expect(sawBackpressure).toBe(true);
       send({ id: "small", type: "pong" });
+      // host_query RPC 也走统一 writer：必须排队而不是插进大帧中间
+      writeStdoutLine({ type: "host_query", id: "hq-1", kind: "read", params: {} });
       await framePromise;
       const rows = chunks
         .join("")
         .split("\n")
         .filter(Boolean)
         .map((line) => JSON.parse(line) as Record<string, unknown>);
-      expect(rows).toHaveLength(2);
+      expect(rows).toHaveLength(3);
       expect(rows[0]).toMatchObject({
         id: "r-bp",
         type: "thread_snapshot",
@@ -383,6 +386,7 @@ describe("大帧 stdout 背压", () => {
         },
       });
       expect(rows[1]).toMatchObject({ id: "small", type: "pong" });
+      expect(rows[2]).toMatchObject({ type: "host_query", id: "hq-1" });
     } finally {
       (process.stdout as unknown as { write: typeof previousWrite }).write =
         previousWrite;

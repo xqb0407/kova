@@ -33,6 +33,7 @@ import {
 } from "../agent/repetition-loop";
 import { continueGoalTurn } from "../goal/goal";
 import { captureBrowserTurnShot } from "./turn-shot-capture";
+import { streamStdoutFrame, writeStdoutLine } from "./stdout-writer";
 import type { Running, UIMessageChunk } from "../types";
 
 /**
@@ -47,40 +48,14 @@ export function setFrameSink(sink: WireFrameSink | null): void {
   frameSink = sink;
 }
 
-type StdoutLike = typeof process.stdout;
-
-/**
- * 大帧流式写 stdout 期间，其它 send() 小帧先排队，等大帧结束后按序补写，
- * 避免 NDJSON 帧交错；大帧之间也串行化（同一时刻只有一个流式帧写 stdout）。
- */
-let deferredStdoutFrames: string[] | null = null;
-let streamedFrameChain: Promise<void> = Promise.resolve();
-
 export const send = (line: unknown) => {
   if (frameSink) {
     frameSink(line);
     return;
   }
-  // 父进程关闭 stdin 后 exit.ts 会 end(stdout)；automation/hooks 等异步尾巴
-  // 仍可能补发迟到帧。ended/destroyed 直接丢弃，同步写入异常也吞掉；
-  // 异步 'error' 由 index.ts 的 stdout error 监听兜底，不能变成 uncaughtException。
-  const stdout = process.stdout;
-  if (stdout.destroyed || stdout.writableEnded) return;
-  let payload: string;
-  try {
-    payload = JSON.stringify(line) + "\n";
-  } catch {
-    return;
-  }
-  if (deferredStdoutFrames !== null) {
-    deferredStdoutFrames.push(payload);
-    return;
-  }
-  try {
-    stdout.write(payload);
-  } catch {
-    /* 管道已断：迟到帧丢弃 */
-  }
+  // 统一走 stdout-writer：大帧流式写/背压期间的普通帧会先排队，避免 NDJSON
+  // 帧交错（父进程关闭 stdin 后的迟到帧在 writer 内丢弃，不当 uncaughtException）。
+  writeStdoutLine(line);
 };
 
 export const sendChunk = (id: string, chunk: UIMessageChunk) =>
@@ -94,82 +69,6 @@ function safeStringify(value: unknown): string | undefined {
   }
 }
 
-function waitForDrain(stdout: StdoutLike, state: { broken: boolean }): Promise<void> {
-  return new Promise((resolve) => {
-    let settled = false;
-    const cleanup = () => {
-      stdout.off("drain", onDrain);
-      stdout.off("close", onClose);
-      stdout.off("error", onError);
-    };
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      resolve();
-    };
-    const onDrain = () => finish();
-    const onClose = () => {
-      state.broken = true;
-      finish();
-    };
-    const onError = () => {
-      state.broken = true;
-      finish();
-    };
-    stdout.once("drain", onDrain);
-    stdout.once("close", onClose);
-    stdout.once("error", onError);
-  });
-}
-
-function streamFrameToStdout(
-  build: (
-    write: (chunk: string) => Promise<void> | null,
-    broken: () => boolean,
-  ) => Promise<void>,
-): Promise<void> {
-  const run = streamedFrameChain.then(async () => {
-    const stdout = process.stdout;
-    if (stdout.destroyed || stdout.writableEnded) return;
-    const state = { broken: false };
-    deferredStdoutFrames = [];
-    const write = (chunk: string): Promise<void> | null => {
-      if (state.broken) return null;
-      if (stdout.destroyed || stdout.writableEnded) {
-        state.broken = true;
-        return null;
-      }
-      try {
-        const result = stdout.write(chunk);
-        if (result !== false) return null;
-      } catch {
-        state.broken = true;
-        return null;
-      }
-      return waitForDrain(stdout, state);
-    };
-    try {
-      await build(write, () => state.broken);
-    } finally {
-      const queued = deferredStdoutFrames;
-      deferredStdoutFrames = null;
-      if (!state.broken && queued) {
-        for (const payload of queued) {
-          if (stdout.destroyed || stdout.writableEnded) break;
-          try {
-            stdout.write(payload);
-          } catch {
-            break;
-          }
-        }
-      }
-    }
-  });
-  streamedFrameChain = run.catch(() => {});
-  return run;
-}
-
 /** 逐条写大数组帧（stdout 直写，不给整份响应再拼一个几十 MB 字符串） */
 function writeFrameWithArray(
   head: Record<string, unknown>,
@@ -179,7 +78,7 @@ function writeFrameWithArray(
 ): Promise<void> {
   const headJson = safeStringify(head);
   if (headJson === undefined) return Promise.resolve();
-  return streamFrameToStdout(async (write, broken) => {
+  return streamStdoutFrame(async (write, broken) => {
     const emit = async (chunk: string) => {
       if (broken()) return;
       const pending = write(chunk);
@@ -247,7 +146,7 @@ export function sendThreadSnapshotFrame(
     frameSink({ id, type: "thread_snapshot", snapshot: { ...snapshotRest, messages } });
     return Promise.resolve();
   }
-  return streamFrameToStdout(async (write, broken) => {
+  return streamStdoutFrame(async (write, broken) => {
     const emit = async (chunk: string) => {
       if (broken()) return;
       const pending = write(chunk);
