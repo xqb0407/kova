@@ -743,8 +743,12 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
             afterContent && "border-border/60 mt-1 border-t pt-1.5",
           )}
         >
+          {/* 没有影子快照（工作目录不是 git 仓库）与「有快照但被 gitignore/影子
+              规则排除」是两回事，文案分开说 */}
           <div className="text-muted-foreground px-2 text-xs">
-            主目录（未进入整轮快照，可逐文件回滚）
+            {cp.hash
+              ? "主目录（未进入整轮快照，可逐文件回滚）"
+              : "工作目录不是 Git 仓库（无整轮快照，可逐文件回滚）"}
           </div>
           {detachedPrimaryEdits.map((edit) => (
             <ExternalCheckpointRow

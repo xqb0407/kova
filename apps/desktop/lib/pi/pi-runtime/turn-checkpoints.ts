@@ -478,19 +478,27 @@ export class TurnCheckpointTracker {
       // 用本轮编辑清单（正常路径 diff 已是全仓，不需要筛）
       const evidencePaths = shared ? scopedPaths : ownPrimaryPaths;
 
-      // 影子快照失败（非 git 主目录等）：没有 git diff 基准（无审查/整轮撤销），
-      // 但所有权层的逐文件记录含 before/after，逐文件回滚照常可用——“父目录
-      // 聚合多个 git 仓库”的常见布局不该整卡消失。有任意归属编辑（主根或
-      // 附加根）即落空 hash 卡；完全无证据（纯 bash 写盘）仍不出卡。
+      // 影子快照失败（非 git 主目录等）：没有 git diff 基准（无审查/整轮撤销）。
+      // 仅主根编辑不落卡——非 git 目录没有 git 改动可看，交付物由产物卡照常
+      // 展示（条目缺失时它自己有回退，见 artifact-card；“父目录聚合多个 git
+      // 仓库”的布局同样只出产物卡）。仅附加根（项目虚拟目录）的逐文件回滚只有
+      // 这里能承载：有非主根编辑时仍落空 hash 卡，只保留逐文件回滚。
       const hasExternalEdits = ownership
         ? [...ownership.edits.values()].some(
             (edit) => !isPrimaryTurnEdit(edit, cwd),
           )
         : false;
       if (!hash) {
-        // 无 cwd 的会话不落卡（卡片依赖 cwd 打开/定位文件）；无证据（纯 bash
-        // 写盘）也不落。
-        if (!cwd || (!hasExternalEdits && evidencePaths.length === 0)) return;
+        // 无 cwd 的会话不落卡（卡片依赖 cwd 打开/定位文件）。留痕：排查「这轮
+        // 为什么没有检查点卡」时的唯一线索（快照失败原因见 git.ts 的归一日志）
+        if (!cwd || !hasExternalEdits) {
+          console.debug(
+            "[checkpoint] no snapshot; skip card",
+            sessionId,
+            cwd || "(no cwd)",
+          );
+          return;
+        }
         const ext = await this.deps
           .editsSummary(sessionId, cwd, turnId)
           .catch(() => null);

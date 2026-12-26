@@ -26,7 +26,8 @@ import { useSyncExternalStore } from "react";
 export type RunCheckpoint = {
   /** 快照所属工作目录 */
   cwd: string;
-  /** 影子仓库 baseline commit hash */
+  /** 影子仓库 baseline commit hash。空串 = 没有快照（工作目录非 git）：这种卡
+   *  只为附加根的逐文件回滚而落，没有审查与整轮撤销（见 turn-checkpoints） */
   hash: string;
   files: number;
   added: number;
@@ -215,6 +216,20 @@ function parseStored(raw: string | null): CheckpointEntry[] | null {
         else delete next.shared;
         return next;
       })
+      // 旧版给非 git 工作目录落过「只有主根文件」的空 hash 卡：这类目录现在只出
+      // 产物卡、不出检查点卡（见 turn-checkpoints 的 settle），读到即丢弃。
+      // 判定「只有主根」= 没有影子快照、非并发，且文件数等于主根归属路径数
+      // （有附加根编辑的空 hash 卡仍承载附加根的逐文件回滚，files 大于 paths）。
+      // 并发卡一律保留：它的 paths 累计了前序续段的主根路径，数量可能与只算
+      // 本段的 files 巧合相等——宁可漏清一张旧卡，不能误清掉回滚入口。
+      .filter(
+        (entry) =>
+          !(
+            entry.hash === "" &&
+            entry.shared !== true &&
+            entry.files === (entry.paths?.length ?? 0)
+          ),
+      )
       .filter((entry, index, all) => {
         // 一个 turnId（prompt requestId）只属于一个渲染轮；同轮续段共享同一
         // anchorMessageId，push 时已按锚去重。同一 turnId 出现在多个不同锚点

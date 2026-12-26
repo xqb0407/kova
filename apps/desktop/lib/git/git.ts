@@ -339,6 +339,9 @@ export async function gitCheckpointCreate(
       code === "cwd-missing" ||
       code === "workspace-missing"
     ) {
+      // 归一成 null 前留痕：非仓库是常态，但「目录明明是仓库却没出检查点卡」
+      // （cwd-not-allowed 等）只能靠这条对账
+      console.debug("[checkpoint] snapshot unavailable:", code, cwd);
       return null;
     }
     throw err;

@@ -161,6 +161,52 @@ describe("持久层：跨应用重启存活", () => {
     expect(list[0]?.anchorMessageId).toBe("pi-msg:126");
   });
 
+  test("旧版非 git 目录的「只有主根」空 hash 卡：读取即丢弃；有附加根的空卡保留", () => {
+    const thread = "t-legacy-nogit";
+    // 旧版给非 git 工作目录落的卡：文件数 = 主根归属路径数（这里只有一个
+    // index.html）——这类目录现在只出产物卡
+    const primaryOnly = {
+      cwd: "/task",
+      hash: "",
+      files: 1,
+      added: 864,
+      removed: 0,
+      turnId: "pi-turn-1",
+      paths: ["index.html"],
+      diffPaths: [],
+      unattributedPaths: [],
+      version: 2,
+      anchorIndex: 3,
+    };
+    // 同样没有快照，但本轮改了附加根（files 比 paths 多）：卡承载附加根的
+    // 逐文件回滚，不能连带清掉
+    const withExternal = {
+      ...primaryOnly,
+      turnId: "pi-turn-2",
+      files: 2,
+      anchorIndex: 7,
+    };
+    local.setItem(`pi-run-cp:${thread}`, JSON.stringify([primaryOnly, withExternal]));
+    resetRunCheckpointsForTest();
+    const list = runCheckpointsForTest(thread);
+    expect(list).toHaveLength(1);
+    expect(list[0]?.turnId).toBe("pi-turn-2");
+
+    // 只剩该旧卡时整条为空：与「没有记录」同口径
+    local.setItem(`pi-run-cp:${thread}`, JSON.stringify([primaryOnly]));
+    resetRunCheckpointsForTest();
+    expect(runCheckpointsForTest(thread)).toHaveLength(0);
+
+    // 并发卡即使数量巧合相等也保留：它的 paths 累计了前序续段的主根路径，
+    // files 只算本段——这张卡可能正承载附加根的回滚，误清会丢入口
+    local.setItem(
+      `pi-run-cp:${thread}`,
+      JSON.stringify([{ ...primaryOnly, shared: true }]),
+    );
+    resetRunCheckpointsForTest();
+    expect(runCheckpointsForTest(thread)).toHaveLength(1);
+  });
+
   test("v2 字段落盘/回读：afterHash、空 paths、diffPaths、unattributedPaths", () => {
     const thread = "t-v2-cp";
     pushRunCheckpoint(
