@@ -10,6 +10,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { runConfigCommand } from "./config";
 import { parseHeadlessArgs, runHeadless } from "./headless";
 import { runWebMode, runWorkerInherit } from "./worker";
 
@@ -21,6 +22,9 @@ Usage:
   kova app-server --stdio [options]        Run the Agent protocol over stdin/stdout NDJSON
   kova serve [options]                     Run the standalone WebSocket/HTTP service
   kova --web [--no-open] [options]         Start serve and open the remote web UI
+  kova provider list|add|remove [options]  Configure model providers without the desktop app
+  kova model list|set [options]            List or select the default model
+  kova token show|rotate [options]         Inspect or rotate the server token
   kova -p, --prompt <text> [options]       One-shot headless prompt
   kova --help | --version
 
@@ -79,6 +83,9 @@ async function main(argv: string[]): Promise<number> {
   if (first === "-v" || first === "--version") {
     process.stdout.write(`${resolveVersion()}\n`);
     return 0;
+  }
+  if (first === "provider" || first === "model" || first === "token") {
+    return runConfigCommand(argv);
   }
   if (first === "app-server") {
     const rest = argv.slice(1);

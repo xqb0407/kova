@@ -137,6 +137,9 @@ export type HarnessOptions = {
 export async function runHarness(options: HarnessOptions = {}): Promise<void> {
   const argv = options.argv ?? process.argv;
   const env = process.env;
+  // 配置 CLI 直接管理本地 dataDir：跳过共享凭据全量镜像，否则每个命令启动
+  // 新 worker 都会把刚写入的 provider 当作“镜像里没有”的行删掉。
+  const skipSharedCredentials = env.KOVA_SKIP_SHARED_CREDENTIALS === "1";
   const acpMode =
     options.mode === "acp" || (options.mode === undefined && isAcpMode(argv, env));
   const serve =
@@ -189,7 +192,7 @@ export async function runHarness(options: HarnessOptions = {}): Promise<void> {
     logErr("ACP mode: data dir", paths.dataDir);
     // 桌面端导出的共享凭据/模型镜像（~/.kova/credentials.json）：缺文件/损坏
     // 都是非致命 no-op，回退环境变量凭据
-    await injectSharedCredentials();
+    if (!skipSharedCredentials) await injectSharedCredentials();
   } else if (standaloneLayout) {
     // standalone / serve：无宿主自包含模式。数据目录/会话/任务工作区/资料库/身份/
     // 记忆/检查点/触发器/MCP 任务/技能/插件/设计主题全部收敛到一个 dataDir。
@@ -206,7 +209,7 @@ export async function runHarness(options: HarnessOptions = {}): Promise<void> {
     // 有意义的工具（ask 档出口工具 ask_needs_work 不受影响，见 runtime-mode.ts）
     setDesktopUiAvailable(false);
     logErr(serve ? "serve mode: data dir" : "standalone mode: data dir", paths.dataDir);
-    await injectSharedCredentials();
+    if (!skipSharedCredentials) await injectSharedCredentials();
   } else {
     sessionsDir = env.PI_SESSIONS_DIR?.trim() || "./sessions";
     if (hostMode) {

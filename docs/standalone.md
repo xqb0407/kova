@@ -3,11 +3,12 @@
 Agent 运行时抽成了独立包 `packages/pi-harness`，可以脱离 Electron 桌面壳运行。
 `--standalone` 是它的无宿主入口形态：同一个 `kova-worker` 二进制，不需要宿主，
 stdin/stdout 走与桌面端相同的 NDJSON 协议，数据落在自己的目录里。
-`--serve` 在同一数据层上把同一套 NDJSON 帧经 WebSocket 暴露成常驻服务，供 TUI、
+`--serve` 在同一数据层上把同一套 NDJSON 帧经 WebSocket 暴露成常驻服务，供
 `packages/kova-client` SDK、现有远程网页或云端部署连接。
 
 对外协议子集、鉴权与恢复语义见 [agent-protocol.md](agent-protocol.md)。
-还没有内置 TUI / 一次性无头 CLI；这些是后续阶段（SDK 已先行提供）。
+统一 CLI 见 [kova-cli.md](kova-cli.md)；单用户云端交付与独立 Web 客户端方案见
+[kova-cloud-web.md](kova-cloud-web.md)。
 
 ## 五种运行形态
 
@@ -286,16 +287,17 @@ bun run test:cli                              # kova CLI app-server/serve/--web/
 - 库形态 `runHarness({ mode, dataDir })`，standalone 与 ACP 各一条
 
 构建冒烟：`apps/sidecar/pi-agent` 下 `bun run build` 编完会对产物依次跑 NDJSON ping、
-ACP initialize、`--standalone` ping 三个冒烟，standalone 那次还要求 `state.db` 落在
-`--data-dir` 下。
+ACP initialize 与 `--standalone` ping 等冒烟，standalone 那次还要求
+`state.db` 落在 `--data-dir` 下。
 
 ## 已知限制
 
 1. NDJSON 对外子集已记录在 [agent-protocol.md](agent-protocol.md)，并提供 `hello` 版本/能力
    握手（`pi-protocol/agent-protocol`）；命令与帧仍可能做加性变化（不做破坏性重命名）。
-2. 客户端 SDK 已有 `packages/kova-client`（stdio / ws transport）；内置 TUI、一次性无头
-   CLI、Java/Python SDK 尚未实现，调用方仍可自行按协议拼帧。
-3. 没有交互式界面；审批与提问都需要调用方应答，否则挂起（`--serve` 同）。
+2. 客户端 SDK 已有 `packages/kova-client`（stdio / ws transport）；一次性无头 CLI
+   （`kova -p`）已实现；Java/Python SDK 尚未实现，调用方仍可自行按协议拼帧。
+3. 交互式界面为桌面端/远程网页；直接用协议或 `--serve` 时，审批与提问仍需要调用方应答，
+   否则挂起。
 4. 装了桌面端时模型/凭据以桌面配置为准（全量镜像语义），standalone 不能独立维护。
 5. 同一数据目录不要同时跑多个进程操作同一会话：SQLite 能处理并发写，但同一会话的
    并发 turn 没有跨进程锁；`--serve` 用 `<dataDir>/server.lock` 阻止同目录多实例。

@@ -11,6 +11,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -114,12 +115,12 @@ async function seedMockProvider(
 function runCli(
   root: string,
   args: string[],
-  options: { timeoutMs?: number } = {},
+  options: { timeoutMs?: number; env?: NodeJS.ProcessEnv } = {},
 ): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolveRun) => {
     const child = spawn(process.execPath, [CLI_ENTRY, ...args], {
       cwd: root,
-      env: isolatedEnv(root),
+      env: { ...isolatedEnv(root), ...(options.env ?? {}) },
       stdio: ["ignore", "pipe", "pipe"],
     });
     let stdout = "";
@@ -229,7 +230,145 @@ describe("kova CLI", () => {
     const version = await runCli(root, ["--version"], { timeoutMs: 10_000 });
     expect(version.code).toBe(0);
     expect(version.stdout.trim().length).toBeGreaterThan(0);
+    const providerHelp = await runCli(root, ["provider", "help"], { timeoutMs: 10_000 });
+    expect(providerHelp.code).toBe(0);
+    expect(providerHelp.stdout).toContain("kova provider add");
   });
+
+  test("provider / model / token：无桌面的配置命令", async () => {
+    const root = makeRoot("kova-cli-config-");
+    const dataDir = join(root, "data");
+    // 共享凭据镜像存在且为空：若 config CLI 不跳过注入，provider add 后的
+    // 下一条命令会在 worker 启动时把它删掉，model set 就会 not found。
+    const sharedCredentials = join(root, "shared-credentials.json");
+    writeFileSync(
+      sharedCredentials,
+      JSON.stringify({
+        version: 1,
+        updatedAt: new Date().toISOString(),
+        credentials: {},
+        customProviders: [],
+        models: [],
+      }),
+    );
+    const env = {
+      KOVA_TEST_API_KEY: "test-key",
+      KOVA_CREDENTIALS_FILE: sharedCredentials,
+    };
+
+    const add = await runCli(
+      root,
+      [
+        "provider",
+        "add",
+        "--data-dir",
+        dataDir,
+        "--name",
+        "Demo",
+        "--base-url",
+        "https://example.com/v1",
+        "--api",
+        "openai-chat",
+        "--model",
+        "demo-model",
+        "--api-key-env",
+        "KOVA_TEST_API_KEY",
+      ],
+      { timeoutMs: 30_000, env },
+    );
+    expect(add.code).toBe(0);
+    expect(add.stdout.trim()).toBe("custom-demo");
+
+    const listJson = await runCli(root, ["provider", "list", "--data-dir", dataDir, "--json"], {
+      timeoutMs: 30_000,
+      env,
+    });
+    expect(listJson.code).toBe(0);
+    const listed = JSON.parse(listJson.stdout.trim()) as {
+      providers: Array<Record<string, unknown>>;
+    };
+    expect(listed.providers).toHaveLength(1);
+    expect(listed.providers[0]).toMatchObject({
+      providerId: "custom-demo",
+      name: "Demo",
+      api: "openai-chat",
+      hasApiKey: true,
+    });
+
+    const models = await runCli(root, ["model", "list", "--data-dir", dataDir, "--json"], {
+      timeoutMs: 30_000,
+      env,
+    });
+    expect(models.code).toBe(0);
+    const modelFrame = JSON.parse(models.stdout.trim()) as {
+      models: Array<Record<string, unknown>>;
+    };
+    expect(
+      modelFrame.models.some(
+        (row) => row.provider === "custom-demo" && row.id === "demo-model" && row.authed === true,
+      ),
+    ).toBe(true);
+
+    const set = await runCli(
+      root,
+      ["model", "set", "custom-demo/demo-model", "--data-dir", dataDir, "--json"],
+      { timeoutMs: 30_000, env },
+    );
+    expect(set.code).toBe(0);
+    expect(JSON.parse(set.stdout.trim())).toMatchObject({
+      type: "model",
+      provider: "custom-demo",
+      modelId: "demo-model",
+    });
+
+    const missingToken = await runCli(root, ["token", "show", "--data-dir", dataDir], {
+      timeoutMs: 10_000,
+      env,
+    });
+    expect(missingToken.code).toBe(1);
+    expect(missingToken.stderr).toContain("no server token");
+
+    const rotate = await runCli(root, ["token", "rotate", "--data-dir", dataDir], {
+      timeoutMs: 10_000,
+      env,
+    });
+    expect(rotate.code).toBe(0);
+    expect(rotate.stdout.trim()).toMatch(/^[0-9a-f]{16}$/);
+    const tokenPath = join(dataDir, "server", "token");
+    if (process.platform !== "win32") {
+      expect(statSync(tokenPath).mode & 0o777).toBe(0o600);
+    }
+
+    const shown = await runCli(root, ["token", "show", "--data-dir", dataDir], {
+      timeoutMs: 10_000,
+      env,
+    });
+    expect(shown.code).toBe(0);
+    expect(shown.stdout.trim()).toBe(rotate.stdout.trim());
+
+    const reveal = await runCli(root, ["token", "show", "--data-dir", dataDir, "--reveal"], {
+      timeoutMs: 10_000,
+      env,
+    });
+    expect(reveal.code).toBe(0);
+    expect(reveal.stdout.trim()).toMatch(/^[0-9a-f]{64}$/);
+    expect(reveal.stderr).toContain("warning");
+
+    const remove = await runCli(
+      root,
+      ["provider", "remove", "custom-demo", "--data-dir", dataDir],
+      { timeoutMs: 30_000, env },
+    );
+    expect(remove.code).toBe(0);
+    expect(remove.stdout).toContain("removed custom-demo");
+
+    const empty = await runCli(root, ["provider", "list", "--data-dir", dataDir], {
+      timeoutMs: 30_000,
+      env,
+    });
+    expect(empty.code).toBe(0);
+    expect(empty.stdout).toContain("没有自定义 provider");
+  }, 120_000);
 
   test("app-server --stdio 转发到 standalone worker", async () => {
     const root = makeRoot("kova-cli-app-server-");

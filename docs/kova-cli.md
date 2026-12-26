@@ -1,14 +1,18 @@
 # kova CLI（统一命令行入口）
 
-状态：已实现 `app-server` / `serve` / `--web` / headless `-p`；TUI 默认入口待后续阶段。
+状态：已实现 `app-server` / `serve` / `--web` / `provider` / `model` / `token` / headless `-p`。
 代码：`packages/kova-cli/`（薄入口，不承载 Agent 逻辑，实际运行时仍是 `kova-worker` /
-`packages/pi-harness`）；底层协议见 [agent-protocol.md](agent-protocol.md)。
-容器部署见 [docker.md](docker.md)。
+`packages/pi-harness`）。
+底层协议见 [agent-protocol.md](agent-protocol.md)。容器部署见 [docker.md](docker.md)。
+单用户云端交付、无桌面配置与独立 Web 客户端见 [kova-cloud-web.md](kova-cloud-web.md)。
 
 ```text
 kova app-server --stdio [options]        无宿主 NDJSON Agent 服务（stdio）
 kova serve [options]                     常驻 WebSocket/HTTP Agent 服务
 kova --web [--no-open] [options]         启动 serve 并打开现有远程网页
+kova provider list|add|remove [options]  配置模型 provider（无桌面）
+kova model list|set [options]            列出/选择默认模型
+kova token show|rotate [options]         查看/轮换服务 token
 kova -p, --prompt <text> [options]       一次性无头执行
 kova --help | --version
 ```
@@ -17,6 +21,20 @@ kova --help | --version
 编译分发时 `kova` 与 `kova-worker` 同目录（打包产物在 `resources/binaries/`，由
 `build-sidecar.ts` 一并编译并做 `--version/--help/app-server ping` 冒烟），入口优先
 `KOVA_WORKER_BIN` → 同目录 `kova-worker` → 源码入口 → 仓内 `apps/electron/binaries`。
+
+## 全局命令（像 `claude` 一样直接敲 `kova`）
+
+```bash
+bun run build:sidecar
+mkdir -p ~/.local/bin
+ln -sf "$PWD/apps/electron/binaries/kova" ~/.local/bin/kova
+ln -sf "$PWD/apps/electron/binaries/kova-worker" ~/.local/bin/kova-worker
+# 确认 ~/.local/bin 在 PATH 中；然后：
+kova -p "..." # headless
+```
+
+`kova` 与 `kova-worker` 必须放在同一目录（或把 `apps/electron/binaries` 整体加入 PATH），
+因为 `kova` 默认解析同目录 worker。
 
 ## app-server / serve / --web
 
@@ -28,6 +46,50 @@ kova --help | --version
   打开配对链接；`--no-open` 关闭自动打开，无桌面会话（如 Linux 无 `DISPLAY` /
   `WAYLAND_DISPLAY`）不会尝试拉起浏览器，只提示手动打开 URL；stderr 原样转发（可直接
   看到配对链接/日志）。`KOVA_BROWSER_OPEN_CMD` 可指定自定义打开命令（参数为 URL，测试用）。
+
+## 无桌面配置：`provider` / `model` / `token`
+
+云端机器通常没有桌面端，这三个命令用于脱离 Electron 完成服务端配置。
+provider/model 通过本地 stdio worker 的同一套管理协议读写数据目录；token 直接管理
+`<data-dir>/server/token`。
+
+```bash
+# 添加 provider；API Key 从环境变量读取，不进入命令行历史
+export DEEPSEEK_API_KEY=...
+kova provider add \
+  --data-dir /data \
+  --name DeepSeek \
+  --base-url https://api.deepseek.com \
+  --api openai-chat \
+  --model deepseek-chat \
+  --api-key-env DEEPSEEK_API_KEY
+
+kova provider list --data-dir /data
+kova model list --data-dir /data
+kova model set custom-deepseek/deepseek-chat --data-dir /data
+kova provider remove custom-deepseek --data-dir /data
+```
+
+参数：
+
+| 命令 | 关键参数 | 说明 |
+|---|---|---|
+| `provider add` | `--name`, `--base-url`, `--model`（可重复）, `--api`, `--auto-discover`, `--api-key-env`, `--header KEY=VALUE`, `--id` | `--model` 与 `--auto-discover` 至少有一个；不带 `--api-key-env` 时保留已有凭据 |
+| `provider list` | `--json` | 只显示是否已配置 Key，不打印密钥 |
+| `provider remove` | `<providerId>` | 删除 provider、模型行与凭据 |
+| `model list` | `--all`, `--json` | 默认只列已有凭据的模型 |
+| `model set` | `<provider>/<modelId>` | 写入全局默认模型并记录最近使用 |
+| `token show` | `--reveal`, `--json` | 默认只打印 16 位指纹；`--reveal` 才输出完整 token |
+| `token rotate` | `--json` | 生成 256-bit 新 token（0600）；运行中的 `kova serve` 需重启后生效 |
+
+安全约定：
+
+- API Key 只从 `--api-key-env` 指定的环境变量读取，不出现在进程参数里。
+- `provider list` / `token show` 默认不输出密钥。
+- 修改 token 后，正在运行的 `kova serve` 需要重启；旧 token 在新进程启动后失效。
+- 配置命令直接管理本地 dataDir，会跳过桌面凭据的全量镜像，避免每条命令启动新 worker
+  时把刚写入的 provider 当作“镜像里不存在”的行删掉。独立/云端 dataDir 不要指向桌面
+  的 `KOVA_CREDENTIALS_FILE`；需要桌面模型镜像时由桌面端管理，或让 serve 单独启动。
 
 ## headless：`kova -p`
 

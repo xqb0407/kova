@@ -23,7 +23,7 @@ stdout / WS 文本帧只走协议；日志一律走 stderr。
 
 | transport | 启动方式 | 适用 |
 |---|---|---|
-| stdio | `kova-worker --standalone --data-dir <dir>`（主进程 stdin/stdout） | 本地 TUI / SDK 子进程 / 脚本 |
+| stdio | `kova-worker --standalone --data-dir <dir>`（主进程 stdin/stdout） | 本地 SDK 子进程 / 脚本 |
 | WebSocket | `kova-worker --serve --data-dir <dir> [--port 8787] [--host 127.0.0.1]`，`/ws` | 多客户端、远程、云上、现有远程网页 |
 
 stdio 就绪：启动后先收到一条 `{"type":"pi_restarted"}`（之后命令分发经过模型目录初始化闸门）。
@@ -88,7 +88,8 @@ WS 服务就绪：stderr 先输出一行机器可读 JSON：
 - 自发通知：无 `id` 的帧（如 `sessions_changed`、`session_state`），WS 网关按白名单广播给所有
   已认证连接。
 - 幂等：`prompt` 的 `id` 是 requestId；WS 网关记住最近 1024 条，重连重发同 `id` 只回
-  `accepted` 不再执行。其它命令幂等重试也复用原 `id`。
+  `{ "id", "type": "accepted", "duplicate": true }` 不再执行；`KovaClient` 会据此结算重复的
+  `PromptRun` 并提示用 `syncSession` 对齐，避免永久等待。其它命令幂等重试也复用原 `id`。
 - 错误归因：`error` 字段可选，携带 `{ code, source, retryable, statusCode? }`（见
   `packages/pi-harness/src/agent/agent-errors.ts`）；不把密钥/凭据写进错误或快照。
 
@@ -188,7 +189,7 @@ WS 服务就绪：stderr 先输出一行机器可读 JSON：
 - 凭据来源与 standalone 相同：`~/.kova/credentials.json` 共享镜像 / 本地 SQLite / provider
   环境变量；模型与凭据不进客户端状态或错误日志。
 
-## 6. SDK 与 TUI
+## 6. SDK
 
 `packages/kova-client` 是协议的薄客户端：两个 transport 共用同一 `KovaClient` 接口。
 
@@ -210,7 +211,7 @@ await run.final;
 const { snapshot, history, pending } = await client.syncSession(session.sessionId);
 ```
 
-后续 TUI 应直接使用 `KovaClient`（而不是直接拼原始帧）；Java/Python SDK 可按同一协议用
+客户端应直接使用 `KovaClient`（而不是直接拼原始帧）；Java/Python SDK 可按同一协议用
 `ProcessBuilder`/子进程 stdio 或 WebSocket 实现薄客户端。
 
 ## 7. 当前未覆盖 / 后续演进
@@ -220,7 +221,7 @@ const { snapshot, history, pending } = await client.syncSession(session.sessionI
 - 桌面专属能力不在 standalone/--serve 中注册（见 [standalone.md](standalone.md)「工具」）：
   browser/computer、screenshot/open_file/panel、plan_* HITL、teams/worktree 等。
 - 统一 CLI 入口已提供：`kova app-server --stdio` / `serve` / `--web` / headless
-  `-p --output-format text|json|stream-json`，见 [kova-cli.md](kova-cli.md)；TUI 默认入口待后续阶段。
+  `-p --output-format text|json|stream-json`，见 [kova-cli.md](kova-cli.md)。
 - ACP（`--acp`）保留为编辑器标准适配器；UHP（HTTP+SSE 任务 API）当前仍在 Electron 主进程，
   后续按需迁移到独立服务。
 - 多用户/邀请/多 Agent 协作不在独立 Agent 阶段范围内。

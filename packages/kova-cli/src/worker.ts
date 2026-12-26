@@ -67,9 +67,11 @@ export async function runWorkerInherit(workerArgs: string[]): Promise<number> {
     stdio: "inherit",
     env: process.env,
   });
+  // 不要用 child.killed 判断：Node 在第一次 kill() 调用后就把它置 true，
+  // 之后的第二次 SIGINT/SIGTERM 永远不会再转发，父进程无法强杀卡住的 worker。
   const forward = (signal: NodeJS.Signals) => {
     try {
-      if (!child.killed) child.kill(signal);
+      child.kill(signal);
     } catch {
       /* 子进程已退出 */
     }
@@ -156,9 +158,10 @@ export async function runWebMode(webArgs: string[]): Promise<number> {
     stdio: ["inherit", "inherit", "pipe"],
     env: process.env,
   });
+  // 同上：每次都转发，第二次信号才能强杀卡住的 worker。
   const forward = (signal: NodeJS.Signals): void => {
     try {
-      if (!child.killed) child.kill(signal);
+      child.kill(signal);
     } catch {
       /* 子进程已退出 */
     }

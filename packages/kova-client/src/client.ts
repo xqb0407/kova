@@ -235,7 +235,20 @@ export class KovaClient {
         }
         return;
       }
-      if (frame.type === "accepted") return;
+      if (frame.type === "accepted") {
+        // 网关对重复 prompt requestId 去重时只回 accepted(duplicate:true) 且不再转发/推流；
+        // 结算本次 PromptRun，避免调用方 await final 永久挂起。
+        if (frame.duplicate === true) {
+          const run = this.promptRuns.get(id);
+          if (run) {
+            this.promptRuns.delete(id);
+            run.fail(
+              "prompt was already accepted by the server (duplicate requestId); call syncSession(sessionId) to recover",
+            );
+          }
+        }
+        return;
+      }
       const pending = this.pending.get(id);
       if (pending) {
         clearTimeout(pending.timer);
@@ -283,6 +296,9 @@ export class KovaClient {
       const timer = setTimeout(() => {
         if (!this.pending.has(id)) return;
         this.pending.delete(id);
+        // 超时后如果帧还躺在 transport 的发送队列里，重连时不能再补发：
+        // new_session/delete_session 等是非幂等命令，补发等于超时后仍执行一次。
+        this.transport.cancelQueued?.(id);
         reject(new Error(`${method} timed out after ${timeoutMs}ms`));
       }, timeoutMs);
       timer.unref?.();
@@ -297,6 +313,7 @@ export class KovaClient {
       } catch (err) {
         clearTimeout(timer);
         this.pending.delete(id);
+        this.transport.cancelQueued?.(id);
         reject(err instanceof Error ? err : new Error(String(err)));
       }
     });
@@ -414,6 +431,9 @@ export class KovaClient {
   prompt(input: PromptInput, options: { requestId?: string } = {}): PromptRun {
     if (this.closed) throw new Error("client is closed");
     const requestId = options.requestId ?? this.nextId("prompt");
+    if (this.promptRuns.has(requestId)) {
+      throw new Error(`prompt requestId is already active: ${requestId}`);
+    }
     const run = new PromptRun(requestId);
     this.promptRuns.set(requestId, run);
     const payload: Record<string, unknown> = {

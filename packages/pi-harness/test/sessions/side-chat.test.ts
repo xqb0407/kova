@@ -9,7 +9,7 @@
  * - list_sessions 默认隐藏、includeSide 时连空副屏一起返回
  * - 副屏不能再次分叉
  */
-import { describe, test, expect, beforeAll, afterAll } from "bun:test";
+import { beforeEach, describe, test, expect, beforeAll, afterAll } from "bun:test";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -26,23 +26,23 @@ import {
 } from "../../src/sessions/transcript";
 import { SIDE_CHAT_BOUNDARY_TEXT } from "../../src/sessions/transcript-copy";
 import { dispatch } from "../../src/protocol/protocol";
+import { captureNdjsonStdout } from "../helpers/ndjson";
 
 const tmp = mkdtempSync(path.join(tmpdir(), "pi-agent-side-chat-"));
 const parentId = "parent-side-chat-1";
 
 const lines: string[] = [];
+const capture = captureNdjsonStdout(lines);
 let origWrite: typeof process.stdout.write;
 
 beforeAll(() => {
   initStorage(path.join(tmp, "state.db"), path.join(tmp, "sessions"));
   origWrite = process.stdout.write.bind(process.stdout);
-  (process.stdout as unknown as { write: (c: unknown) => boolean }).write = (
-    c: unknown,
-  ) => {
-    lines.push(String(c));
-    return true;
-  };
+  (process.stdout as unknown as { write: (c: unknown) => boolean }).write =
+    capture;
 });
+
+beforeEach(() => capture.reset());
 
 afterAll(() => {
   (process.stdout as unknown as { write: (c: unknown) => boolean }).write =

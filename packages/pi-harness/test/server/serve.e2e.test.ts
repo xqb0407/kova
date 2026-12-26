@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import WebSocket from "ws";
+import { resolveServeOptions } from "../../src/server/serve";
 
 const MAIN_ENTRY = join(import.meta.dir, "..", "..", "src", "main.ts");
 
@@ -174,6 +175,24 @@ afterAll(() => {
 });
 
 describe("standalone --serve", () => {
+  test("空白 KOVA_WEB_DIR 不阻断 KOVA_SERVER_WEB_DIR", () => {
+    const root = mkdtempSync(join(tmpdir(), "kova-serve-webdir-"));
+    const webDir = join(root, "web");
+    const dataDir = join(root, "data");
+    mkdirSync(webDir, { recursive: true });
+    writeFileSync(join(webDir, "index.html"), "ok");
+    try {
+      const options = resolveServeOptions([], {
+        ...isolatedEnv(root),
+        KOVA_WEB_DIR: "   ",
+        KOVA_SERVER_WEB_DIR: webDir,
+      }, dataDir);
+      expect(options.webDir).toBe(webDir);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("启动就绪、healthz、单实例锁、默认拒绝未授权命令、SIGTERM 优雅退出", async () => {
     const root = mkdtempSync(join(tmpdir(), "kova-serve-e2e-"));
     cleanupDirs.push(root);

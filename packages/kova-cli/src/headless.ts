@@ -2,7 +2,7 @@
  * `kova -p "..."`：一次性无头执行，输出 text / json / stream-json。
  *
  * 通过 kova-client（stdio transport）驱动同一份 standalone runtime：
- * 与 TUI/SDK/服务端共用一套 NDJSON 协议与审批/提问语义。
+ * 与 SDK/服务端共用一套 NDJSON 协议与审批/提问语义。
  */
 import { existsSync, statSync } from "node:fs";
 import { resolve } from "node:path";
@@ -183,11 +183,17 @@ function autoQuestionAnswers(data: Record<string, unknown>): Array<Record<string
       return { questionId: `q-${index}`, selectedIds: [], otherText: "auto-approved in headless mode" };
     }
     const options = Array.isArray(q.options) ? (q.options as Array<Record<string, unknown>>) : [];
-    const recommended = options.findIndex((opt) => opt.recommended === true);
-    const chosen = recommended >= 0 ? recommended : 0;
+    const recommended = options
+      .map((opt, index) => (opt.recommended === true ? index : -1))
+      .filter((index) => index >= 0);
+    const chosen = recommended.length > 0 ? recommended : options.length > 0 ? [0] : [];
+    const selectedIds = (q.multiSelect === true ? chosen : chosen.slice(0, 1)).map(
+      (i) => `o-${i}`,
+    );
     return {
       questionId: `q-${index}`,
-      selectedIds: options.length > 0 ? [`o-${chosen}`] : [],
+      selectedIds,
+      ...(selectedIds.length === 0 ? { skipped: true } : {}),
     };
   });
 }
@@ -235,7 +241,10 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
   });
   const client = new KovaClient({ transport });
   const signalHandler = (): void => {
-    void client.close().finally(() => process.exit(130));
+    void client
+      .close()
+      .catch(() => undefined)
+      .finally(() => process.exit(130));
   };
   process.once("SIGINT", signalHandler);
   process.once("SIGTERM", signalHandler);

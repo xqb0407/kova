@@ -19,6 +19,11 @@ export interface ClientTransport {
   start(): Promise<void>;
   /** 发送一条 NDJSON 帧（含换行由 transport 负责） */
   send(line: string): void;
+  /**
+   * 取消尚未发出的排队帧（按 request id）。请求超时后调用，避免重连时把
+   * 已超时的非幂等命令补发到 runtime；已发出的帧无法撤回。
+   */
+  cancelQueued?(id: string): boolean;
   /** 关闭连接/子进程 */
   close(): Promise<void>;
 }

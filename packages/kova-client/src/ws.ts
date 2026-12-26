@@ -141,7 +141,11 @@ export class WsTransport implements ClientTransport {
   start(): Promise<void> {
     if (this.started) return Promise.resolve();
     this.started = true;
-    return this.connect(false);
+    return this.connect(false).catch((err) => {
+      // 首次连接/鉴权失败后允许调用方重试 start()
+      this.started = false;
+      throw err;
+    });
   }
 
   private connect(isReconnect: boolean): Promise<void> {
@@ -191,12 +195,15 @@ export class WsTransport implements ClientTransport {
           } else if (this.options.pairCode) {
             ws.send(JSON.stringify({ type: "pair", code: this.options.pairCode }));
           } else {
-            clearTimeout(timer);
-            reject(
-              new Error(
-                "no token or pairCode for kova server; pass token/tokenFile/dataDir or pairCode",
-              ),
-            );
+            cleanupHandshake();
+            if (!settled) {
+              settled = true;
+              reject(
+                new Error(
+                  "no token or pairCode for kova server; pass token/tokenFile/dataDir or pairCode",
+                ),
+              );
+            }
             try {
               ws.close();
             } catch {
@@ -342,7 +349,9 @@ export class WsTransport implements ClientTransport {
       this.reconnectTimer = null;
       if (this.closedByUser) return;
       this.connect(true).catch(() => {
-        /* close 事件/失败路径负责继续退避 */
+        // 未建立连接就抛错（例如 URL 非法）时不会触发 close 事件，这里补一次退避调度；
+        // 若 close 事件已经调度过，scheduleReconnect 的 reconnectTimer 守卫会去重。
+        if (!this.closedByUser) this.scheduleReconnect();
       });
     }, delay);
     this.reconnectTimer.unref?.();
@@ -394,14 +403,32 @@ export class WsTransport implements ClientTransport {
     }
   }
 
+  /** 取消尚未发出的排队帧：请求超时后避免重连补发非幂等命令 */
+  cancelQueued(id: string): boolean {
+    const before = this.queue.length;
+    this.queue = this.queue.filter((line) => {
+      try {
+        const frame = JSON.parse(line) as { id?: unknown };
+        return frame?.id !== id;
+      } catch {
+        return true;
+      }
+    });
+    return this.queue.length !== before;
+  }
+
   send(line: string): void {
     if (!this.started || this.closedByUser) {
       throw new Error("ws transport is not started");
     }
     const ws = this.ws;
     if (this.authed && ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(line);
-      return;
+      try {
+        ws.send(line);
+        return;
+      } catch {
+        // readyState 检查与 send 之间连接可能刚断开：退回队列等重连补发
+      }
     }
     if (this.queue.length >= QUERY_QUEUE_LIMIT) {
       throw new Error("ws transport queue is full");

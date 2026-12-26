@@ -1,4 +1,4 @@
-import { describe, test, expect, beforeAll, afterAll } from "bun:test";
+import { beforeEach, describe, test, expect, beforeAll, afterAll } from "bun:test";
 import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, existsSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -56,6 +56,7 @@ import {
   setCurrentThinkingLevel,
 } from "../../src/model/model-catalog";
 import type { Running } from "../../src/types";
+import { captureNdjsonStdout } from "../helpers/ndjson";
 
 const tmp = mkdtempSync(path.join(tmpdir(), "pi-agent-protocol-"));
 const prevIdentityDir = process.env.PI_IDENTITY_DIR;
@@ -71,17 +72,16 @@ beforeAll(() => {
 
 /** 捕获协议流（send 写 process.stdout） */
 const lines: string[] = [];
+const capture = captureNdjsonStdout(lines);
 let origWrite: typeof process.stdout.write;
 
 beforeAll(() => {
   origWrite = process.stdout.write.bind(process.stdout);
-  (process.stdout as unknown as { write: (c: unknown) => boolean }).write = (
-    c: unknown,
-  ) => {
-    lines.push(String(c));
-    return true;
-  };
+  (process.stdout as unknown as { write: (c: unknown) => boolean }).write =
+    capture;
 });
+
+beforeEach(() => capture.reset());
 
 afterAll(() => {
   (process.stdout as unknown as { write: (c: unknown) => boolean }).write =

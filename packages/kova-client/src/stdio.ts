@@ -5,7 +5,7 @@
  */
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ClientTransport, TransportStatus } from "./transport";
 
@@ -64,6 +64,12 @@ function resolveCommand(options: StdioTransportOptions): { command: string; args
   }
   const envBin = env.KOVA_WORKER_BIN?.trim() || process.env.KOVA_WORKER_BIN?.trim();
   if (envBin) return { command: envBin, args: workerArgs };
+  // 编译分发形态：kova 与 kova-worker 同目录（resources/binaries / /app）
+  const exeDir = dirname(process.execPath);
+  for (const name of process.platform === "win32" ? ["kova-worker.exe", "kova-worker"] : ["kova-worker"]) {
+    const sibling = join(exeDir, name);
+    if (existsSync(sibling)) return { command: sibling, args: workerArgs };
+  }
   const entry = sourceEntryPath();
   if (entry && process.versions.bun) {
     return { command: process.execPath, args: [entry, ...workerArgs] };
@@ -178,6 +184,11 @@ export class StdioTransport implements ClientTransport {
             (this.stderrTail ? `\nstderr:\n${this.stderrTail}` : ""),
         ),
       );
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        /* 已退出 */
+      }
     }, this.options.readyTimeoutMs ?? 20_000);
     timer.unref?.();
 
@@ -223,10 +234,13 @@ export class StdioTransport implements ClientTransport {
     if (!child || child.exitCode !== null || child.signalCode !== null) return;
     await new Promise<void>((resolveClose) => {
       let done = false;
+      let softTimer: ReturnType<typeof setTimeout> | null = null;
+      let forceTimer: ReturnType<typeof setTimeout> | null = null;
       const finish = (): void => {
         if (done) return;
         done = true;
-        clearTimeout(forceTimer);
+        if (softTimer) clearTimeout(softTimer);
+        if (forceTimer) clearTimeout(forceTimer);
         resolveClose();
       };
       child.once("exit", finish);
@@ -237,7 +251,7 @@ export class StdioTransport implements ClientTransport {
       } catch {
         /* 管道已断 */
       }
-      const softTimer = setTimeout(() => {
+      softTimer = setTimeout(() => {
         try {
           child.kill("SIGTERM");
         } catch {
@@ -245,7 +259,7 @@ export class StdioTransport implements ClientTransport {
         }
       }, 2500);
       softTimer.unref?.();
-      const forceTimer = setTimeout(() => {
+      forceTimer = setTimeout(() => {
         try {
           child.kill("SIGKILL");
         } catch {

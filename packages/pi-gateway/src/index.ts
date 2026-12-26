@@ -16,14 +16,18 @@
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { join, normalize } from "node:path";
-import { randomInt } from "node:crypto";
+import { join, normalize, relative, isAbsolute } from "node:path";
+import { createHash, randomInt } from "node:crypto";
 import { WebSocketServer, type WebSocket } from "ws";
 
 const MAX_PAIR_ATTEMPTS = 5;
 const AUTH_TIMEOUT_MS = 10_000;
 const OUTBOUND_QUEUE_LIMIT = 2048;
+/** ws.send 只是写入 ws 内部缓冲；单连接待发送字节超过上限时按背压踢线，避免慢客户端吃内存 */
+const MAX_OUTBOUND_BUFFER_BYTES = 16 * 1024 * 1024;
 const PROMPT_SEEN_LIMIT = 1024;
+/** 同一 prompt 在首次受理完成前最多挂多少个重复等待者（防恶意重放堆积） */
+const PROMPT_INFLIGHT_WAITERS_LIMIT = 16;
 const MAX_WS_PAYLOAD_BYTES = 64 * 1024 * 1024;
 /** 全局（跨连接）认证失败限速：60s 内累计 20 次失败后锁定 30s，防暴力猜配对码/token */
 const AUTH_FAILURE_WINDOW_MS = 60_000;
@@ -397,6 +401,15 @@ export async function startAgentGateway(options: AgentGatewayOptions): Promise<A
   const conns = new Map<number, ConnHandle>();
   const authedTxs = new Map<number, (line: string) => void>();
   const seenPrompts = new Map<string, true>();
+  /** 已转发、尚未 accepted 的 prompt：并发重试先挂起等待结果，避免同一个
+   *  prompt 在 resolve 前被转发两次（seenPrompts 只在成功后落账）。 */
+  const inflightPrompts = new Map<
+    string,
+    {
+      connId: number;
+      waiters: Array<{ send: (line: string) => void; reqId: string }>;
+    }
+  >();
   let nextConnId = 1;
   let connCount = 0;
   let pairCode = options.pairCode ?? generatePairCode();
@@ -422,8 +435,24 @@ export async function startAgentGateway(options: AgentGatewayOptions): Promise<A
     authBlockedUntil = 0;
   };
 
-  const rememberPrompt = (id: string): void => {
-    seenPrompts.set(id, true);
+  /** prompt 幂等键：不能只用 reqId——不同客户端可能各自从同一 id 编号，
+   *  全局按 reqId 去重会把另一客户端的新 prompt 当重复丢弃。把会话/线程 +
+   *  文本内容哈希纳入键：同一客户端重试（完全相同载荷）仍命中 duplicate；
+   *  不同客户端同 id 但不同会话/内容互不影响。 */
+  const promptDedupeKey = (frame: Record<string, unknown>, reqId: string): string => {
+    const sid = typeof frame.sessionId === "string" ? frame.sessionId : "";
+    const tid = typeof frame.threadId === "string" ? frame.threadId : "";
+    const text = typeof frame.text === "string" ? frame.text : "";
+    const attachments = frame.attachments === undefined ? "" : JSON.stringify(frame.attachments);
+    const digest = createHash("sha256")
+      .update(text)
+      .update("\u0000")
+      .update(attachments)
+      .digest("hex");
+    return `${sid}\u0000${tid}\u0000${reqId}\u0000${digest}`;
+  };
+  const rememberPrompt = (key: string): void => {
+    seenPrompts.set(key, true);
     while (seenPrompts.size > PROMPT_SEEN_LIMIT) {
       const oldest = seenPrompts.keys().next().value;
       if (oldest === undefined) break;
@@ -431,8 +460,36 @@ export async function startAgentGateway(options: AgentGatewayOptions): Promise<A
     }
   };
 
-  const acceptedFrame = (clientId: string): string =>
-    JSON.stringify({ id: clientId, type: "accepted" });
+  const acceptedFrame = (clientId: string, duplicate = false): string =>
+    JSON.stringify({
+      id: clientId,
+      type: "accepted",
+      ...(duplicate ? { duplicate: true } : {}),
+    });
+  const settleInflightPrompt = (
+    key: string,
+    outcome: { ok: true } | { ok: false; errorText: string },
+  ): void => {
+    const entry = inflightPrompts.get(key);
+    if (!entry) return;
+    inflightPrompts.delete(key);
+    for (const waiter of entry.waiters) {
+      if (outcome.ok) {
+        waiter.send(acceptedFrame(waiter.reqId, true));
+      } else {
+        waiter.send(JSON.stringify(errorFrame(waiter.reqId, outcome.errorText)));
+      }
+    }
+  };
+  const failInflightForConn = (connId: number, errorText: string): void => {
+    for (const [key, entry] of [...inflightPrompts]) {
+      if (entry.connId !== connId) continue;
+      inflightPrompts.delete(key);
+      for (const waiter of entry.waiters) {
+        waiter.send(JSON.stringify(errorFrame(waiter.reqId, errorText)));
+      }
+    }
+  };
 
   const kickConn = (connId: number): void => {
     for (const [sid, e] of [...routes]) if (e.connId === connId) routes.delete(sid);
@@ -518,7 +575,14 @@ export async function startAgentGateway(options: AgentGatewayOptions): Promise<A
     const root = normalize(webDir);
     for (const c of candidates) {
       const file = normalize(join(root, c));
-      if (!file.startsWith(root)) continue;
+      const relToRoot = relative(root, file);
+      if (
+        relToRoot.length === 0 ||
+        relToRoot.startsWith("..") ||
+        isAbsolute(relToRoot)
+      ) {
+        continue;
+      }
       try {
         if (statSync(file).isFile()) {
           const ext = file.slice(file.lastIndexOf(".") + 1).toLowerCase();
@@ -560,14 +624,28 @@ export async function startAgentGateway(options: AgentGatewayOptions): Promise<A
     const queue: string[] = [];
     let connClosed = false;
     let draining = false;
+    let drainTimer: ReturnType<typeof setTimeout> | null = null;
+    const schedulePump = (): void => {
+      if (drainTimer || connClosed) return;
+      drainTimer = setTimeout(() => {
+        drainTimer = null;
+        pump();
+      }, 50);
+      drainTimer.unref?.();
+    };
     const pump = (): void => {
-      if (draining) return;
+      if (draining || connClosed) return;
       draining = true;
       while (queue.length > 0 && ws.readyState === ws.OPEN) {
+        if (ws.bufferedAmount > MAX_OUTBOUND_BUFFER_BYTES) {
+          schedulePump();
+          break;
+        }
         const line = queue.shift()!;
         try {
           ws.send(line);
         } catch {
+          queue.unshift(line);
           break;
         }
       }
@@ -575,7 +653,10 @@ export async function startAgentGateway(options: AgentGatewayOptions): Promise<A
     };
     const send = (line: string): void => {
       if (connClosed) return;
-      if (queue.length >= OUTBOUND_QUEUE_LIMIT) {
+      if (
+        queue.length >= OUTBOUND_QUEUE_LIMIT ||
+        ws.bufferedAmount > MAX_OUTBOUND_BUFFER_BYTES
+      ) {
         log(`[gateway] outbound queue full, dropping conn ${connId}`);
         kickConn(connId);
         return;
@@ -586,6 +667,10 @@ export async function startAgentGateway(options: AgentGatewayOptions): Promise<A
     const kick = (): void => {
       if (connClosed) return;
       connClosed = true;
+      if (drainTimer) {
+        clearTimeout(drainTimer);
+        drainTimer = null;
+      }
       try {
         ws.close(1000, "gateway stopped");
       } catch {
@@ -636,11 +721,24 @@ export async function startAgentGateway(options: AgentGatewayOptions): Promise<A
           kick();
           return;
         }
+        let token: string;
+        try {
+          token = resolveToken();
+        } catch (err) {
+          send(
+            JSON.stringify({
+              type: "error",
+              errorText: `authentication unavailable: ${err instanceof Error ? err.message : String(err)}`,
+            }),
+          );
+          kick();
+          return;
+        }
         if (mtype === "pair") {
           const supplied = typeof v.code === "string" ? v.code : "";
           if (supplied.length > 0 && supplied === pairCode) {
             noteAuthSuccess();
-            send(JSON.stringify({ type: "paired", token: resolveToken() }));
+            send(JSON.stringify({ type: "paired", token }));
             authed = true;
             authedTxs.set(connId, send);
           } else {
@@ -656,7 +754,7 @@ export async function startAgentGateway(options: AgentGatewayOptions): Promise<A
           }
         } else if (mtype === "auth") {
           const supplied = typeof v.token === "string" ? v.token : "";
-          if (supplied.length > 0 && supplied === resolveToken()) {
+          if (supplied.length > 0 && supplied === token) {
             noteAuthSuccess();
             // accepted=true 声明网关支持 prompt 幂等去重
             send(JSON.stringify({ type: "authed", accepted: true }));
@@ -707,9 +805,22 @@ export async function startAgentGateway(options: AgentGatewayOptions): Promise<A
       }
 
       const isPrompt = mtype === "prompt";
-      if (isPrompt && seenPrompts.has(reqId)) {
-        send(acceptedFrame(reqId));
+      const promptKey = isPrompt ? promptDedupeKey(v, reqId) : "";
+      if (isPrompt && seenPrompts.has(promptKey)) {
+        send(acceptedFrame(reqId, true));
         return;
+      }
+      if (isPrompt) {
+        const inflight = inflightPrompts.get(promptKey);
+        if (inflight) {
+          if (inflight.waiters.length < PROMPT_INFLIGHT_WAITERS_LIMIT) {
+            inflight.waiters.push({ send, reqId });
+          } else {
+            send(JSON.stringify(errorFrame(reqId, "too many duplicate in-flight prompts")));
+          }
+          return;
+        }
+        inflightPrompts.set(promptKey, { connId, waiters: [] });
       }
       const sid = `gw-${connId}-${reqId}`;
       routes.set(sid, { connId, clientId: reqId, send });
@@ -718,29 +829,52 @@ export async function startAgentGateway(options: AgentGatewayOptions): Promise<A
         if (result && typeof (result as Promise<void>).then === "function") {
           void Promise.resolve(result)
             .then(() => {
-              if (isPrompt && routes.has(sid)) {
-                rememberPrompt(reqId);
+              if (!isPrompt) return;
+              if (routes.has(sid)) {
+                rememberPrompt(promptKey);
                 send(acceptedFrame(reqId));
+                settleInflightPrompt(promptKey, { ok: true });
+              } else {
+                // 原连接/路由已不在：不落幂等账，避免重连后重试被误判重复
+                settleInflightPrompt(promptKey, {
+                  ok: false,
+                  errorText: "prompt request closed before accepted",
+                });
               }
             })
             .catch((e: unknown) => {
               if (routes.get(sid)?.clientId === reqId) routes.delete(sid);
-              send(JSON.stringify(errorFrame(reqId, e instanceof Error ? e.message : String(e))));
+              const errorText = e instanceof Error ? e.message : String(e);
+              if (isPrompt) {
+                settleInflightPrompt(promptKey, { ok: false, errorText });
+              }
+              send(JSON.stringify(errorFrame(reqId, errorText)));
             });
         } else if (isPrompt) {
-          rememberPrompt(reqId);
+          rememberPrompt(promptKey);
+          settleInflightPrompt(promptKey, { ok: true });
           send(acceptedFrame(reqId));
         }
       } catch (e) {
         routes.delete(sid);
-        send(JSON.stringify(errorFrame(reqId, e instanceof Error ? e.message : String(e))));
+        const errorText = e instanceof Error ? e.message : String(e);
+        if (isPrompt) settleInflightPrompt(promptKey, { ok: false, errorText });
+        send(JSON.stringify(errorFrame(reqId, errorText)));
       }
     });
 
+    let cleaned = false;
     const cleanup = (): void => {
+      if (cleaned) return;
+      cleaned = true;
       connClosed = true;
       clearTimeout(authTimer);
+      if (drainTimer) {
+        clearTimeout(drainTimer);
+        drainTimer = null;
+      }
       for (const [sid, e] of [...routes]) if (e.connId === connId) routes.delete(sid);
+      failInflightForConn(connId, "prompt connection closed before accepted");
       conns.delete(connId);
       authedTxs.delete(connId);
       connCount = Math.max(0, connCount - 1);
@@ -778,14 +912,39 @@ export async function startAgentGateway(options: AgentGatewayOptions): Promise<A
     if (closePromise) return closePromise;
     shuttingDown = true;
     closePromise = new Promise<void>((resolve) => {
+      let settled = false;
+      let forceClients: ReturnType<typeof setTimeout> | null = null;
+      let deadline: ReturnType<typeof setTimeout> | null = null;
+      const finish = (): void => {
+        if (settled) return;
+        settled = true;
+        if (forceClients) clearTimeout(forceClients);
+        if (deadline) clearTimeout(deadline);
+        resolve();
+      };
+      deadline = setTimeout(finish, 2000);
+      deadline.unref?.();
       const closedLine = JSON.stringify({ type: "closed", reason: "gateway stopped" });
       for (const h of conns.values()) h.send(closedLine);
       for (const id of [...conns.keys()]) kickConn(id);
       routes.clear();
       seenPrompts.clear();
+      inflightPrompts.clear();
       connCount = 0;
+      // 先让 queued 的 closed 帧走完 close 握手；不要立刻 terminate，否则
+      // 客户端只会看到异常断开，收不到服务端明确的关停原因。500ms 仍未
+      // 关闭的连接再强收，避免恶意/卡死客户端拖住退出。
+      forceClients = setTimeout(() => {
+        for (const client of wss.clients) {
+          try {
+            client.terminate();
+          } catch {
+            /* ignore */
+          }
+        }
+      }, 500);
+      forceClients.unref?.();
       try {
-        for (const client of wss.clients) client.terminate();
         wss.close();
       } catch {
         /* ignore */
@@ -796,12 +955,10 @@ export async function startAgentGateway(options: AgentGatewayOptions): Promise<A
         /* ignore */
       }
       try {
-        server.close(() => resolve());
+        server.close(() => finish());
       } catch {
-        resolve();
+        finish();
       }
-      const timer = setTimeout(resolve, 2000);
-      timer.unref?.();
     });
     return closePromise;
   };
@@ -826,6 +983,7 @@ export async function startAgentGateway(options: AgentGatewayOptions): Promise<A
       const line = JSON.stringify({ type: "error", errorText: "pi-agent terminated" });
       routes.clear();
       seenPrompts.clear();
+      inflightPrompts.clear();
       for (const h of conns.values()) h.send(line);
     },
     refreshPairCode: () => {

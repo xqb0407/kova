@@ -1,5 +1,5 @@
 /**
- * 交互式终端 demo（不是正式 TUI，只用来验证/演示独立 Agent 全链路）。
+ * 交互式终端 demo：用来验证/演示独立 Agent 全链路。
  *
  * 用法：
  *   bun examples/kova-demo/interactive.ts                 # stdio + 离线 mock provider

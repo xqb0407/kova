@@ -68,7 +68,10 @@ function readOption(argv: readonly string[], name: string): string | undefined {
     const arg = argv[i];
     if (arg === name) {
       const next = argv[i + 1];
-      return next !== undefined && !next.startsWith("--") ? next : undefined;
+      if (next === undefined || next.startsWith("--")) {
+        throw new Error(`${name} requires a value`);
+      }
+      return next;
     }
     if (arg.startsWith(eq)) {
       return arg.slice(eq.length);
@@ -131,7 +134,14 @@ function loadOrCreateToken(dataDir: string, explicit: string | undefined): {
   }
   try {
     const existing = readFileSync(file, "utf8").trim();
-    if (existing.length > 0) return { token: existing, file, fromFile: true };
+    if (existing.length > 0) {
+      try {
+        chmodSync(file, 0o600);
+      } catch {
+        /* Windows chmod 语义有限 */
+      }
+      return { token: existing, file, fromFile: true };
+    }
   } catch {
     /* 首次启动 */
   }
@@ -254,7 +264,9 @@ function defaultWebDirCandidates(): string[] {
 }
 
 function resolveWebDir(explicit: string | undefined, env: NodeJS.ProcessEnv): string | null {
-  const raw = explicit ?? env.KOVA_WEB_DIR?.trim() ?? env.KOVA_SERVER_WEB_DIR?.trim();
+  // 空白值按未设置处理：否则 KOVA_WEB_DIR="   " 会挡住 KOVA_SERVER_WEB_DIR 与默认探测。
+  const raw =
+    explicit?.trim() || env.KOVA_WEB_DIR?.trim() || env.KOVA_SERVER_WEB_DIR?.trim() || undefined;
   if (raw) {
     const dir = resolve(raw);
     let ok = false;
@@ -332,12 +344,14 @@ export async function startServeMode(args: {
 }): Promise<ServeHandle> {
   const { argv, env, dataDir } = args;
   ensurePrivateDir(dataDir);
-  const options = resolveServeOptions(argv, env, dataDir);
+  // 先拿单实例锁再解析/生成 token：否则两个同时首启的进程可能各自生成 token，
+  // 竞争锁失败的进程会把获胜进程的 token 文件覆盖成自己的，导致客户端读到失效 token。
   const releaseLock = acquireDataDirLock(dataDir);
 
   let gateway: AgentGateway | null = null;
   let handle: ServeHandle | null = null;
   try {
+    const options = resolveServeOptions(argv, env, dataDir);
     // 启动前先把 frame sink 指到网关；listen 完成前的极少数帧无连接可收，直接丢弃。
     setFrameSink((frame) => {
       gateway?.handleAgentFrame(frame);
@@ -437,6 +451,7 @@ export async function startServeMode(args: {
       try {
         await gateway?.close();
       } finally {
+        setFrameSink(null);
         try {
           unlinkSync(serverInfoPath);
         } catch {
@@ -451,9 +466,8 @@ export async function startServeMode(args: {
   } catch (err) {
     if (gateway) {
       await gateway.close().catch(() => undefined);
-    } else {
-      setFrameSink(null);
     }
+    setFrameSink(null);
     releaseLock();
     throw err;
   }

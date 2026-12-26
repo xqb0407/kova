@@ -35,6 +35,34 @@ async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): P
   ]);
 }
 
+function collectMessages(ws: WebSocket, count: number, timeoutMs = 5000): Promise<Msg[]> {
+  return new Promise<Msg[]>((resolve, reject) => {
+    const out: Msg[] = [];
+    const cleanup = () => {
+      clearTimeout(timer);
+      ws.off("message", onMessage);
+    };
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error(`timed out waiting for ${count} ws messages (got ${out.length})`));
+    }, timeoutMs);
+    const onMessage = (data: RawData) => {
+      try {
+        out.push(JSON.parse(String(data)) as Msg);
+      } catch (err) {
+        cleanup();
+        reject(err);
+        return;
+      }
+      if (out.length >= count) {
+        cleanup();
+        resolve(out);
+      }
+    };
+    ws.on("message", onMessage);
+  });
+}
+
 async function connect(url: string): Promise<WebSocket> {
   const ws = new WebSocket(url);
   await new Promise<void>((resolve, reject) => {
@@ -105,7 +133,7 @@ describe("agent gateway", () => {
       expect(promptFrame.id).toMatch(/^gw-\d+-p1$/);
       ws.send(JSON.stringify({ type: "prompt", id: "p1", text: "hi" }));
       const accepted2 = await nextMessage(ws);
-      expect(accepted2).toMatchObject({ id: "p1", type: "accepted" });
+      expect(accepted2).toMatchObject({ id: "p1", type: "accepted", duplicate: true });
       expect(forwarded.filter((f) => f.type === "prompt")).toHaveLength(1);
 
       // chunk 流最终 finish 后路由回收
@@ -147,6 +175,33 @@ describe("agent gateway", () => {
     } finally {
       ws.close();
       await gateway.close();
+    }
+  });
+
+  test("close 先送出 closed 帧再结束连接", async () => {
+    const gateway = await startAgentGateway({
+      host: "127.0.0.1",
+      port: 0,
+      token: "close-frame-token",
+      onClientLine: () => undefined,
+      log: () => undefined,
+    });
+    const ws = await connect(`ws://127.0.0.1:${gateway.port}/ws`);
+    try {
+      await auth(ws, "close-frame-token");
+      const closedFrame = nextMessage(ws);
+      const closing = gateway.close();
+      await expect(
+        withTimeout(closedFrame, 1500, "closed frame"),
+      ).resolves.toMatchObject({ type: "closed", reason: "gateway stopped" });
+      ws.close();
+      await withTimeout(closing, 3000, "gateway close");
+    } finally {
+      try {
+        ws.close();
+      } catch {
+        /* ignore */
+      }
     }
   });
 
@@ -233,6 +288,91 @@ describe("agent gateway", () => {
         ws.close();
       }
     } finally {
+      await gateway.close();
+    }
+  });
+
+  test("prompt 在首个请求受理完成前的并发重复只转发一次，失败后允许重试", async () => {
+    const forwarded: Array<Record<string, any>> = [];
+    const pending: Array<{ resolve: () => void; reject: (err: Error) => void }> = [];
+    const gateway = await startAgentGateway({
+      host: "127.0.0.1",
+      port: 0,
+      token: "inflight-prompt-token",
+      onClientLine: (line) => {
+        const frame = JSON.parse(line) as Record<string, any>;
+        forwarded.push(frame);
+        if (frame.type === "prompt") {
+          return new Promise<void>((resolve, reject) => {
+            pending.push({ resolve, reject });
+          });
+        }
+      },
+      log: () => undefined,
+    });
+    const ws = await connect(`ws://127.0.0.1:${gateway.port}/ws`);
+    try {
+      await auth(ws, "inflight-prompt-token");
+      const waitPending = async (count: number) => {
+        await withTimeout(
+          (async () => {
+            while (pending.length < count) await new Promise((r) => setTimeout(r, 10));
+          })(),
+          2000,
+          `pending prompt ${count}`,
+        );
+      };
+      const waitForwarded = async (predicate: (f: Record<string, any>) => boolean) => {
+        await withTimeout(
+          (async () => {
+            while (!forwarded.some(predicate)) await new Promise((r) => setTimeout(r, 10));
+          })(),
+          2000,
+          "forwarded probe",
+        );
+      };
+
+      // 首次 p1 尚未 resolve 时立刻重发同载荷：不得再次转发；首个成功后两个请求
+      // 分别拿到 accepted（后者标记 duplicate），随后重试直接命中 seen。
+      ws.send(JSON.stringify({ type: "prompt", id: "p1", text: "hi" }));
+      await waitPending(1);
+      ws.send(JSON.stringify({ type: "prompt", id: "p1", text: "hi" }));
+      // 同连接帧按序处理：probe 已被转发说明重发帧已进入 inflight/seen 路径。
+      ws.send(JSON.stringify({ type: "abort", reason: "probe-p1" }));
+      await waitForwarded((f) => f.type === "abort" && f.reason === "probe-p1");
+      const p1Replies = collectMessages(ws, 2);
+      pending[0]!.resolve();
+      const p1 = await p1Replies;
+      expect(p1.every((m) => m.id === "p1" && m.type === "accepted")).toBe(true);
+      expect(p1.filter((m) => m.duplicate === true)).toHaveLength(1);
+      expect(forwarded.filter((f) => f.type === "prompt")).toHaveLength(1);
+
+      ws.send(JSON.stringify({ type: "prompt", id: "p1", text: "hi" }));
+      const p1Again = await nextMessage(ws);
+      expect(p1Again).toMatchObject({ id: "p1", type: "accepted", duplicate: true });
+      expect(forwarded.filter((f) => f.type === "prompt")).toHaveLength(1);
+
+      // p2 首个请求失败：等待中的重复请求一起收到 error，且不写入幂等账，
+      // 后续重试会重新转发并成功。
+      ws.send(JSON.stringify({ type: "prompt", id: "p2", text: "retry-me" }));
+      await waitPending(2);
+      ws.send(JSON.stringify({ type: "prompt", id: "p2", text: "retry-me" }));
+      ws.send(JSON.stringify({ type: "abort", reason: "probe-p2" }));
+      await waitForwarded((f) => f.type === "abort" && f.reason === "probe-p2");
+      const p2Replies = collectMessages(ws, 2);
+      pending[1]!.reject(new Error("boom"));
+      const p2 = await p2Replies;
+      expect(p2.every((m) => m.id === "p2" && m.type === "error")).toBe(true);
+      expect(forwarded.filter((f) => f.type === "prompt")).toHaveLength(2);
+
+      ws.send(JSON.stringify({ type: "prompt", id: "p2", text: "retry-me" }));
+      await waitPending(3);
+      const retryReply = nextMessage(ws);
+      pending[2]!.resolve();
+      await expect(retryReply).resolves.toMatchObject({ id: "p2", type: "accepted" });
+      expect(forwarded.filter((f) => f.type === "prompt")).toHaveLength(3);
+    } finally {
+      ws.close();
       await gateway.close();
     }
   });
