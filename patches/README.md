@@ -71,6 +71,17 @@ deprecated。补丁因此改打在活跃路径
    线程并原样抛错。副作用（均为改善）：`onThreadIdChange` 提前触发、切换窗口内对
    主线程发消息落到 inert 空核报错而不是误发进旧线程。
 
+3. **线程项查找缓存（`ClientThreadListRuntimeCore.js`）**
+   上游 `getItemById` 每次都 `state.threadItems.find(...)` 线性扫全部会话，且
+   `threadItems` getter 每次 `items.some(...)` 逐项比对；侧栏每行有多个
+   `useAuiState(s => s.threadListItem…)` 选择器，切会话的一次 store 通知就触发
+   上百次调用（247 个会话时 4x CPU 降速 profile 里占 ~15ms 等效主线程）。
+   补丁让 getter 在同 state 身份下 O(1) 命中缓存；返回的 `threadItems` Map 保持
+   只按 id 键控（`ThreadListClient` 会 `Object.keys` 它逐项建资源，混入 remoteId
+   别名会在 `id !== remoteId` 的新会话上产生重复列表项），另建只含 id/remoteId
+   的 lookup Map 给 `getItemById` 查；未命中再走原 `__internal_getThreadBody` /
+   pending 兜底链。state 变化（标题/状态更新）时重建 Map。
+
 旧 0.3.27 补丁改的是 `RemoteThreadListThreadListRuntimeCore.js`；升级到 0.3.44 后该
 文件已不是 Kova adapter 的活跃路径，保留旧补丁只会误导，已随升级替换。
 

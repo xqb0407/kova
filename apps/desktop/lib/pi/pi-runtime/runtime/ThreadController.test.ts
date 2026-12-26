@@ -447,6 +447,32 @@ describe("load() 幂等（卡死回归）", () => {
     expect(states).toContain("loading");
     unsubscribe();
   });
+
+  it("load 失败后标记 loadFailed（loadState 仍落 loaded），后续快照成功清零", async () => {
+    let fail = true;
+    const client = {
+      getThread: async () => {
+        if (fail) throw new Error("boom");
+        return {
+          metadata: { id: "thread-1", status: "idle" },
+          messages: [user(1, "hi")],
+          seq: 1,
+        } as unknown as PiThreadSnapshot;
+      },
+      subscribe: () => () => {},
+      sendMessage: async () => {},
+      truncateToSeq: async () => {},
+    } as unknown as PiClient;
+    const controller = new PiThreadController(client, "thread-1");
+    await expect(controller.load()).rejects.toThrow("boom");
+    expect(controller.getStateSnapshot().loadState).toBe("loaded");
+    expect(controller.loadFailed()).toBe(true);
+
+    fail = false;
+    await controller.load();
+    expect(controller.loadFailed()).toBe(false);
+    expect(controller.getStateSnapshot().messages).toHaveLength(1);
+  });
 });
 
 // —— 重挂播种（运行态分叉回归）——

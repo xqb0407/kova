@@ -472,7 +472,6 @@ const ArtifactFold: FC<{ artifacts: MessageArtifact[] }> = ({ artifacts }) => {
       >
         <div
           className={cn(
-            "transform-gpu",
             FOLD_EASE,
             "motion-reduce:animate-none",
             "group-data-open/artifact-content:animate-in",

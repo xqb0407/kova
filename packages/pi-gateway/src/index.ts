@@ -28,6 +28,8 @@ const MAX_OUTBOUND_BUFFER_BYTES = 16 * 1024 * 1024;
 const PROMPT_SEEN_LIMIT = 1024;
 /** 同一 prompt 在首次受理完成前最多挂多少个重复等待者（防恶意重放堆积） */
 const PROMPT_INFLIGHT_WAITERS_LIMIT = 16;
+/** 正在转发的 prompt 上限（防迟迟不 resolve 的 onClientLine 堆积无界条目） */
+const MAX_INFLIGHT_PROMPTS = 1024;
 const MAX_WS_PAYLOAD_BYTES = 64 * 1024 * 1024;
 /** 全局（跨连接）认证失败限速：60s 内累计 20 次失败后锁定 30s，防暴力猜配对码/token */
 const AUTH_FAILURE_WINDOW_MS = 60_000;
@@ -414,6 +416,8 @@ export async function startAgentGateway(options: AgentGatewayOptions): Promise<A
   let connCount = 0;
   let pairCode = options.pairCode ?? generatePairCode();
   let shuttingDown = false;
+  /** 网关换代（terminated/close）代次：旧的 onClientLine 迟到 resolve 不得再落幂等账 */
+  let promptEpoch = 0;
   const authFailures: number[] = [];
   let authBlockedUntil = 0;
 
@@ -484,6 +488,14 @@ export async function startAgentGateway(options: AgentGatewayOptions): Promise<A
   const failInflightForConn = (connId: number, errorText: string): void => {
     for (const [key, entry] of [...inflightPrompts]) {
       if (entry.connId !== connId) continue;
+      inflightPrompts.delete(key);
+      for (const waiter of entry.waiters) {
+        waiter.send(JSON.stringify(errorFrame(waiter.reqId, errorText)));
+      }
+    }
+  };
+  const failAllInflightPrompts = (errorText: string): void => {
+    for (const [key, entry] of [...inflightPrompts]) {
       inflightPrompts.delete(key);
       for (const waiter of entry.waiters) {
         waiter.send(JSON.stringify(errorFrame(waiter.reqId, errorText)));
@@ -810,6 +822,7 @@ export async function startAgentGateway(options: AgentGatewayOptions): Promise<A
         send(acceptedFrame(reqId, true));
         return;
       }
+      const promptEpochAtStart = promptEpoch;
       if (isPrompt) {
         const inflight = inflightPrompts.get(promptKey);
         if (inflight) {
@@ -818,6 +831,10 @@ export async function startAgentGateway(options: AgentGatewayOptions): Promise<A
           } else {
             send(JSON.stringify(errorFrame(reqId, "too many duplicate in-flight prompts")));
           }
+          return;
+        }
+        if (inflightPrompts.size >= MAX_INFLIGHT_PROMPTS) {
+          send(JSON.stringify(errorFrame(reqId, "too many in-flight prompts")));
           return;
         }
         inflightPrompts.set(promptKey, { connId, waiters: [] });
@@ -835,7 +852,9 @@ export async function startAgentGateway(options: AgentGatewayOptions): Promise<A
                 send(acceptedFrame(reqId));
                 settleInflightPrompt(promptKey, { ok: true });
               } else {
-                // 原连接/路由已不在：不落幂等账，避免重连后重试被误判重复
+                // onClientLine 已 resolve = 请求已交给 sidecar；即使原连接断开，
+                // 只要网关没换代也落幂等账，避免重连重试导致同一 prompt 执行两次。
+                if (promptEpochAtStart === promptEpoch) rememberPrompt(promptKey);
                 settleInflightPrompt(promptKey, {
                   ok: false,
                   errorText: "prompt request closed before accepted",
@@ -912,6 +931,7 @@ export async function startAgentGateway(options: AgentGatewayOptions): Promise<A
     if (closePromise) return closePromise;
     shuttingDown = true;
     closePromise = new Promise<void>((resolve) => {
+      promptEpoch += 1;
       let settled = false;
       let forceClients: ReturnType<typeof setTimeout> | null = null;
       let deadline: ReturnType<typeof setTimeout> | null = null;
@@ -924,6 +944,7 @@ export async function startAgentGateway(options: AgentGatewayOptions): Promise<A
       };
       deadline = setTimeout(finish, 2000);
       deadline.unref?.();
+      failAllInflightPrompts("gateway stopped");
       const closedLine = JSON.stringify({ type: "closed", reason: "gateway stopped" });
       for (const h of conns.values()) h.send(closedLine);
       for (const id of [...conns.keys()]) kickConn(id);
@@ -980,6 +1001,8 @@ export async function startAgentGateway(options: AgentGatewayOptions): Promise<A
     },
     handleAgentFrame,
     notifyTerminated: () => {
+      promptEpoch += 1;
+      failAllInflightPrompts("pi-agent terminated");
       const line = JSON.stringify({ type: "error", errorText: "pi-agent terminated" });
       routes.clear();
       seenPrompts.clear();

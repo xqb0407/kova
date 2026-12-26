@@ -31,6 +31,7 @@ import {
   titleSummarizeHook,
   maybeSummarizeSessionTitle,
   scanTranscript,
+  invalidateTranscriptScanCache,
   appendModelChangeRow,
   appendThinkingLevelChangeRow,
   appendSessionInfoRow,
@@ -440,6 +441,35 @@ describe("readTranscript", () => {
 
   test("returns empty for missing sessions", () => {
     expect(readTranscript("no-such-session")).toEqual([]);
+  });
+
+  test("live agent 接管扫描对象前摘缓存：原地改写不会污染后续扫描", () => {
+    const id = "cache-ownership-test";
+    const rows = [
+      JSON.stringify({ type: "header", schema: 1, id, cwd: tmp, created_at: "now" }),
+      JSON.stringify({
+        type: "message",
+        seq: 0,
+        ui: null,
+        agent: {
+          role: "toolResult",
+          toolCallId: "c1",
+          toolName: "read",
+          content: [{ type: "text", text: "original" }],
+        },
+      }),
+    ].join("\n");
+    writeFileSync(sessionPath(id), rows + "\n", "utf8");
+    const scan = scanTranscript(id);
+    // 模拟 resolveSession：拿到 scan 后先摘缓存，再交给 live agent。
+    invalidateTranscriptScanCache(id);
+    const agent = scan.messages[0]!.agent as unknown as { content: unknown };
+    agent.content = [{ type: "text", text: "[cleared]" }];
+    // 缓存已摘：下一次扫描必须从文件重建原始内容，而不是命中被改脏的旧对象。
+    const fresh = scanTranscript(id);
+    expect(fresh.messages[0]!.agent.content).toEqual([
+      { type: "text", text: "original" },
+    ]);
   });
 
   test("重复 seq 行按 seq 去重（旧持久化 bug 兼容）且重建 id 唯一", () => {

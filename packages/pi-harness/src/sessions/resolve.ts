@@ -112,8 +112,8 @@ import { buildPersonalizationTools } from "../agent/personalization-tool";
 // } from "../design-md/apply";
 import { expandUserCommandMessages } from "../commands/commands";
 import {
+  invalidateTranscriptScanCache,
   isInjectedUserMessage,
-  readCompaction,
   readTranscript,
   readTranscriptHeaderHarnessPrompt,
   readTranscriptHeaderRemote,
@@ -178,6 +178,7 @@ import { cleanupRecovered, scanRunningToolCalls } from "../tools/recovery-journa
 import { decodeThemeColumn, getLastUsedDesignTheme } from "../design-md/state";
 import type { ThemeRef } from "../design-md/store";
 import { isWslRemoteTarget, sanitizeRemoteForHeader, type ApprovalLevel, type RemoteTarget, type Running, type SessionMode } from "../types";
+import { scheduleTransientMemoryRelease } from "../transient-memory";
 
 /** kv pi.mode 的载重（applyMode 写入的「最近一次使用的模式偏好」） */
 type PlanningModePrefs = { mode: SessionMode; approvalLevel: ApprovalLevel };
@@ -1448,6 +1449,10 @@ export async function resolveSession(
     resolvedHarnessPrompt = readTranscriptHeaderHarnessPrompt(sessionId);
     // M2：单遍扫描同取消息行/检查点/未结算交互（替代 readTranscript+readCompaction 两读文件）
     const scan = scanTranscript(sessionId);
+    // 这些消息对象将用于构造 live agent 上下文，turn 中 microcompact /
+    // model-anomaly 等会原地改 content；先摘掉扫描缓存，后面还会再克隆一份
+    // 给 live agent，防止共享缓存/并发读请求被改脏。
+    invalidateTranscriptScanCache(sessionId);
     const transcript = scan.messages;
     const checkpoint = scan.compactions.at(-1);
     let maxSeq = -1;
@@ -1464,7 +1469,7 @@ export async function resolveSession(
     // journal 按 threadId 记（hostTool 的 threadId 实参），恢复也按 threadId 扫——
     // sessionId 是落盘会话 id，与工具执行的 threadId 不同命名空间（见 L277 注释）
     const journalRunning = await scanRunningToolCalls(threadId);
-    restoredMessages = repairDanglingToolCalls(
+    const repairedMessages = repairDanglingToolCalls(
       projectRestoreContext(transcript, checkpoint),
       new Set(
         scan.pending
@@ -1484,6 +1489,10 @@ export async function resolveSession(
       ]),
       journalRunning,
     );
+    // 交给 live agent 前独立拷贝：即使 scan 对象已被并发的快照/context_info
+    // 请求持有引用，后续 turn 内 microcompact / model-anomaly 的原地改写也
+    // 只影响 live state，不会回流污染其它读者（缓存已在上面摘除）。
+    restoredMessages = structuredClone(repairedMessages);
     // 修完消化：清掉本次已呈现过的 running 行，防跨重启反复命中同一文案
     // （journal 只增不清会永久残留）。fire-and-forget，fail-open 同上。
     void cleanupRecovered([threadId]);
@@ -2285,6 +2294,9 @@ export async function resolveSession(
   }
   // 迭代2：本次 resolve 代表用户当前意图，豁免驱逐；驱逐从最久未访问处开始
   enforceResidency(threadId);
+  // 物化过程读完整份转录并重建上下文，局部扫描行在 resolve 后即不可达；
+  // 合并触发一次 GC 释放临时大对象（见 transient-memory.ts）
+  scheduleTransientMemoryRelease();
   return run;
 }
 
@@ -2301,10 +2313,11 @@ export async function projectContextInfo(
 ): Promise<ContextInfoResult> {
   const row = await sessionGet(sessionId);
   if (!row) throw new Error(`session not found: ${sessionId}`);
-  // 单遍扫描同取消息行与 model_change 行（转录真值，§6 M4）
+  // 单遍扫描同取消息行与 model_change 行（转录真值，§6 M4）；检查点也在
+  // 同一份 scan 里，别再调 readCompaction 把整个文件扫第二遍。
   const scan = scanTranscript(sessionId);
   const transcript = scan.messages;
-  const checkpoint = readCompaction(sessionId);
+  const checkpoint = scan.compactions.at(-1);
   const messages = projectRestoreContext(transcript, checkpoint);
   const generation = checkpoint ? checkpointGeneration(checkpoint.details) : 0;
   // 会话模型真值：转录行 > 偏好列 > 全局（与 resolveSession 同口径）。

@@ -381,14 +381,25 @@ export function setImRouterTap(tap: ImRouterTap | null): void {
 
 /** Generic frame tap for host-side adapters (UHP server, future bridges).
  *  Taps see every parsed sidecar frame after host_query/host_cancel are handled.
- *  They must never throw: a broken adapter must not break the renderer stream. */
-export type PiFrameTap = (parsed: Record<string, unknown>) => void;
+ *  They must never throw: a broken adapter must not break the renderer stream.
+ *  `skipLargeReplies` 是显式契约：声明不需要超大 thread_snapshot/history 帧，
+ *  主进程即可对这些响应走 raw 快路径（否则有 tap 时一律完整解析）。 */
+export type PiFrameTap = ((parsed: Record<string, unknown>) => void) & {
+  skipLargeReplies?: boolean;
+};
 const frameTaps = new Set<PiFrameTap>();
 export function addFrameTap(tap: PiFrameTap): () => void {
   frameTaps.add(tap);
   return () => {
     frameTaps.delete(tap);
   };
+}
+
+function allFrameTapsSkipLargeReplies(): boolean {
+  for (const tap of frameTaps) {
+    if (tap.skipLargeReplies !== true) return false;
+  }
+  return true;
 }
 
 function emitFrameToTaps(parsed: Record<string, unknown>): void {
@@ -430,7 +441,26 @@ function notifySidecarLifecycle(kind: "spawn" | "close"): void {
   }
 }
 
+/** 大响应快路径：thread_snapshot / history 的响应行可能几十 MB，主进程只做
+ *  请求配对转发，不需要解析出完整对象；按前缀取 id 直接交给 pending，省掉
+ *  一次几十 MB 的 JSON.parse。
+ *  有未声明 skipLargeReplies 的 frameTap 时仍退回完整解析：默认契约是「看到
+ *  每一条解析后的帧」；显式声明跳过超大响应的 tap（如 UHP 只消费 chunk）不
+ *  阻止大响应快路径。 */
+const FAST_REPLY_RE = /^\{"id":"([^"\\]+)","type":"(?:thread_snapshot|history)"/;
+
 async function handleLine(line: string): Promise<void> {
+  if (line.length > 65536 && line.endsWith("}") && allFrameTapsSkipLargeReplies()) {
+    const fast = FAST_REPLY_RE.exec(line.slice(0, 128));
+    if (fast) {
+      const resolver = pending.get(fast[1]);
+      if (resolver) {
+        resolver(line);
+        pending.delete(fast[1]);
+        return;
+      }
+    }
+  }
   let parsed: any = null;
   try {
     parsed = JSON.parse(line);

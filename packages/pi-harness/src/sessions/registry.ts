@@ -20,6 +20,7 @@ import { forgetSessionMcpApprovals } from "../mcp/session-approvals";
 import { getCapabilityRegistry } from "../agent/assembly";
 import { buildHookPayload, fireHookEvent, hookRunOptions } from "../agent/hooks";
 import type { Running } from "../types";
+import { releaseTransientMemoryIfBloated } from "../transient-memory";
 import {
   acquireWorkspaceLease,
   hasConcurrentWorkspaceLease,
@@ -451,6 +452,8 @@ export function startIdleSessionSweeper(): void {
         err instanceof Error ? err.message : String(err),
       );
     }
+    // 兜底回收：某些未覆盖的重扫描路径留下的大块垃圾会让 RSS 长期虚高
+    releaseTransientMemoryIfBloated();
   }, IDLE_SWEEP_INTERVAL_MS);
   idleSweepTimer.unref?.();
 }

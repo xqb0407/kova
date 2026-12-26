@@ -59,6 +59,7 @@ import { sessionPath } from "../storage/storage";
 import { sessionGet, sessionRename, sessionTouch } from "../storage/hostdb";
 import { emitThreadEvent } from "../protocol/thread-events";
 import { sendSessionsChanged } from "../protocol/stream";
+import { jsonlLines } from "./jsonl-lines";
 import { noteSteerRecorded } from "./steer-delivery";
 import {
   getModels,
@@ -269,7 +270,7 @@ export function findInteractionRow(
   const file = sessionPath(sessionId);
   if (!interactionId || !existsSync(file)) return undefined;
   try {
-    for (const line of readFileSync(file, "utf8").split("\n")) {
+    for (const line of jsonlLines(file)) {
       if (!line.trim()) continue;
       try {
         const row = JSON.parse(line);
@@ -286,27 +287,108 @@ export function findInteractionRow(
   return undefined;
 }
 
+/** 最近扫描结果缓存（按文件 size+mtimeNs+ctimeNs 失效）。一次会话打开会
+ *  触发 thread_snapshot / todo 水合 / goal 回放 / context_info 等多个 handler，
+ *  每个都整份扫转录；30MB 会话一次扫描要解析出上百 MB 临时对象。缓存最近
+ *  一两个不变文件，让同一轮打开只扫一次。
+ *
+ *  内存边界：缓存对象按源文件大小计预算（总量 ≤ 40MB、最多 2 个）+ 30s
+ *  绝对 TTL 过期释放（命中不续期，避免热点会话缓存永久常驻）——解析后的
+ *  对象比源文件大数倍，不能长期常驻把内存优化倒挂。
+ *  返回的 TranscriptScan 顶层与消息行浅冻结，调用方只读消费；把消息对象交给
+ *  活跃 agent 原地改写的路径（resolveSession）必须先摘缓存，见
+ *  invalidateTranscriptScanCache。 */
+const SCAN_CACHE_LIMIT = 2;
+const SCAN_CACHE_TTL_MS = 30_000;
+const SCAN_CACHE_MAX_SOURCE_BYTES = 40 * 1024 * 1024;
+type TranscriptScanSignature = {
+  size: bigint;
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+};
+type ScanCacheEntry = TranscriptScanSignature & {
+  scan: TranscriptScan;
+  sourceBytes: number;
+  timer: ReturnType<typeof setTimeout> | null;
+};
+const scanCache = new Map<string, ScanCacheEntry>();
+let scanCacheSourceBytes = 0;
+
+function dropScanCacheEntry(file: string): void {
+  const entry = scanCache.get(file);
+  if (!entry) return;
+  if (entry.timer) clearTimeout(entry.timer);
+  scanCache.delete(file);
+  scanCacheSourceBytes = Math.max(0, scanCacheSourceBytes - entry.sourceBytes);
+}
+
+function armScanCacheTtl(file: string, entry: ScanCacheEntry): void {
+  if (entry.timer) clearTimeout(entry.timer);
+  entry.timer = setTimeout(() => {
+    // 只在还是同一个条目时摘除（期间可能被替换）
+    if (scanCache.get(file) === entry) dropScanCacheEntry(file);
+  }, SCAN_CACHE_TTL_MS);
+  entry.timer.unref?.();
+}
+
+/** 从缓存摘除某个会话的扫描结果。live agent 会原地改消息对象（microcompact /
+ *  model-anomaly / 截断增强），拿到 scan.messages 交给 agent 前必须先摘缓存，
+ *  否则缓存里的嵌套 agent 对象会被同步改脏，后续快照/上下文读到与磁盘不一致
+ *  的内容。 */
+export function invalidateTranscriptScanCache(sessionId: string): void {
+  dropScanCacheEntry(sessionPath(sessionId));
+}
+
+function emptyTranscriptScan(): TranscriptScan {
+  return {
+    messages: [],
+    compactions: [],
+    pending: [],
+    model: null,
+    thinkingLevel: null,
+    name: null,
+    modelChanges: [],
+    turnTimings: [],
+    runState: null,
+    todos: null,
+    legacyTodos: null,
+    header: {},
+  };
+}
+
 /** 单遍扫描 JSONL：撕裂尾行容忍；消息行按 seq 去重（保留最后一次出现）
  * 并按 seq 排序——旧版持久化 bug 会把同一批消息重复 append，避免历史
  * 重建/会话恢复携带重复消息；未知行类型/缺 seq 跳过，向前兼容。
  * 交互行不占 seq 号段（queue_state 同款），在 seq 门槛前先分流配对。 */
 export function scanTranscript(sessionId: string): TranscriptScan {
   const file = sessionPath(sessionId);
-  if (!existsSync(file))
-    return {
-      messages: [],
-      compactions: [],
-      pending: [],
-      model: null,
-      thinkingLevel: null,
-      name: null,
-      modelChanges: [],
-      turnTimings: [],
-      runState: null,
-      todos: null,
-      legacyTodos: null,
-      header: {},
+  let signature: TranscriptScanSignature;
+  try {
+    const st = statSync(file, { bigint: true });
+    signature = {
+      size: st.size,
+      mtimeNs: st.mtimeNs,
+      ctimeNs: st.ctimeNs,
     };
+  } catch {
+    // 文件被删/不可读：同时释放可能残留的旧扫描对象
+    dropScanCacheEntry(file);
+    return emptyTranscriptScan();
+  }
+  const cached = scanCache.get(file);
+  if (
+    cached &&
+    cached.size === signature.size &&
+    cached.mtimeNs === signature.mtimeNs &&
+    cached.ctimeNs === signature.ctimeNs
+  ) {
+    // LRU touch；TTL 从入库时算绝对过期，不因命中续期
+    scanCache.delete(file);
+    scanCache.set(file, cached);
+    return cached.scan;
+  }
+  // 文件已变化：先释放旧扫描，再解析新内容，避免重扫期间新旧两份对象并存
+  if (cached) dropScanCacheEntry(file);
   const bySeq = new Map<
     number,
     { ui: UIMessage | null; agent: Message; hidden?: true }
@@ -324,7 +406,7 @@ export function scanTranscript(sessionId: string): TranscriptScan {
   let legacyTodos: TaskState | null = null;
   /** 文件序上已出现过的最大转录 seq（设定行不占号段，锚点用） */
   let lastSeq: number | null = null;
-  for (const line of readFileSync(file, "utf8").split("\n")) {
+  for (const line of jsonlLines(file)) {
     if (!line.trim()) continue;
     try {
       const row = JSON.parse(line);
@@ -489,7 +571,7 @@ export function scanTranscript(sessionId: string): TranscriptScan {
       lastBoundary = boundary;
     }
   }
-  return {
+  const result: TranscriptScan = {
     messages,
     compactions,
     pending: [...pendingById.values()],
@@ -505,6 +587,44 @@ export function scanTranscript(sessionId: string): TranscriptScan {
     legacyTodos,
     header: headerMeta,
   };
+  // 浅冻结：调用方（thread_snapshot / resolve / context_info / 测试）只读消费；
+  // 防止误改共享缓存污染后续读取。嵌套 agent/content 不能深冻：resolveSession
+  // 会把恢复出的消息直接装进活跃 agent state，microcompact / model-anomaly 等
+  // 后续会原地改 msg.content（深冻会直接抛 TypeError）。
+  Object.freeze(messages);
+  for (const row of messages) Object.freeze(row);
+  Object.freeze(compactions);
+  Object.freeze(result.pending);
+  Object.freeze(result.modelChanges);
+  Object.freeze(result.turnTimings);
+  Object.freeze(headerMeta);
+  const frozen = Object.freeze(result) as TranscriptScan;
+
+  const sourceBytes = Number(signature.size);
+  if (sourceBytes <= SCAN_CACHE_MAX_SOURCE_BYTES) {
+    dropScanCacheEntry(file);
+    while (
+      scanCache.size >= SCAN_CACHE_LIMIT ||
+      (scanCache.size > 0 &&
+        scanCacheSourceBytes + sourceBytes > SCAN_CACHE_MAX_SOURCE_BYTES)
+    ) {
+      const oldest = scanCache.keys().next().value;
+      if (typeof oldest !== "string") break;
+      dropScanCacheEntry(oldest);
+    }
+    const entry: ScanCacheEntry = {
+      ...signature,
+      scan: frozen,
+      sourceBytes,
+      timer: null,
+    };
+    scanCache.set(file, entry);
+    scanCacheSourceBytes += sourceBytes;
+    armScanCacheTtl(file, entry);
+  } else {
+    dropScanCacheEntry(file);
+  }
+  return frozen;
 }
 
 /**
@@ -1140,7 +1260,7 @@ export function readGoalState(sessionId: string): Goal | undefined {
   const file = sessionPath(sessionId);
   if (!existsSync(file)) return undefined;
   let restored: Goal | undefined;
-  for (const line of readFileSync(file, "utf8").split("\n")) {
+  for (const line of jsonlLines(file)) {
     if (!line.includes('"goal_state"')) continue;
     try {
       const row = JSON.parse(line) as { type?: string; goal?: unknown };

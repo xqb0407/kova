@@ -213,6 +213,11 @@ export function getTurnIndex(messages: readonly ThreadMessage[]): TurnIndex {
  * 只影响「挂多少」，不卸载任何已挂消息。
  */
 export const INITIAL_VISIBLE_TURNS = 8;
+/** 首帧先只挂最近这些轮（其余由 MessageWindow 在空闲帧分批补到常规窗口）：
+ *  切会话要挂载的 Markdown/工具行/折叠面板是单帧长任务的主要来源（实测
+ *  16 条消息 8 轮一次挂载 ~69ms，慢机/Windows 更久），先上最近 1~2 轮让首帧
+ *  立即完成，再分帧补齐，避免「切过去整屏卡一下」。 */
+export const FIRST_PAINT_VISIBLE_TURNS = 2;
 /** 单次补挂的轮数 */
 export const BACKFILL_TURNS = 8;
 /** 首屏窗口最多挂多少条消息：单轮超长（一次回复拆出几十条消息）时按整轮
@@ -233,6 +238,21 @@ export function initialHiddenTurns(messages: readonly ThreadMessage[]): number {
     hidden += 1;
   }
   return hidden;
+}
+
+/**
+ * 切会话首帧要隐藏的轮数：只挂最近 FIRST_PAINT_VISIBLE_TURNS 轮，但不比
+ * 常规首屏窗口（initialHiddenTurns）藏得更少；随后由 MessageWindow 的空闲
+ * 预填逐轮补回常规窗口。
+ */
+export function firstPaintHiddenTurns(
+  messages: readonly ThreadMessage[],
+): number {
+  const turns = getTurnIndex(messages).turns;
+  if (turns.length === 0) return 0;
+  const target = initialHiddenTurns(messages);
+  const firstPaint = Math.max(0, turns.length - FIRST_PAINT_VISIBLE_TURNS);
+  return Math.max(target, firstPaint);
 }
 
 /**

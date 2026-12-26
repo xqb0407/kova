@@ -36,6 +36,7 @@ import {
 } from "react";
 import {
   auditMessageWindow,
+  firstPaintHiddenTurns,
   initialHiddenTurns,
   windowSlice,
 } from "@/lib/panels/message-turns";
@@ -104,13 +105,21 @@ export const MessageWindow: FC = () => {
   const revealAll = useRevealAllRequest();
   const rootRef = useRef<HTMLDivElement>(null);
 
-  const [hidden, setHidden] = useState(() => initialHiddenTurns(messages));
+  // 切会话首帧只挂最近 2 轮（避免一次挂 8 轮 Markdown/工具行卡帧），
+  // 常规窗口（最近 INITIAL_VISIBLE_TURNS 轮）由下面的空闲预填逐轮补齐。
+  const [hidden, setHidden] = useState(() => firstPaintHiddenTurns(messages));
+  /** 首屏常规窗口对应的 hidden 值：空闲预填到这里为止，不擅自继续挂更早历史 */
+  const [prefillTarget, setPrefillTarget] = useState(() =>
+    initialHiddenTurns(messages),
+  );
+  const prevMessageCountRef = useRef(messages.length);
   // 刷新恢复时消息可能晚于首帧到达：到齐那次渲染一并修正窗口（渲染期更新，
   // 避免先按全量挂一帧再塌回去）。切会话路径在挂载时消息已就绪，不会走这里。
   const seededRef = useRef(messages.length > 0);
   if (!seededRef.current && messages.length > 0) {
     seededRef.current = true;
-    setHidden(initialHiddenTurns(messages));
+    setPrefillTarget(initialHiddenTurns(messages));
+    setHidden(firstPaintHiddenTurns(messages));
   }
 
   const runningRef = useRef(running);
@@ -160,13 +169,64 @@ export const MessageWindow: FC = () => {
     }
   }, [hidden]);
 
+  // 消息条数变化时更新预填目标；重发截断/手动压缩会缩短历史，在提交后收回
+  // 隐藏轮数（只多挂、不藏更多）。不在 render 期 setState/改 ref；先用
+  // recordGrow 记录前插前高度，等 hidden 更新后的 layout effect 统一补
+  // scrollTop，避免视口跳动。
+  useLayoutEffect(() => {
+    const previousLength = prevMessageCountRef.current;
+    if (messages.length === previousLength) return;
+    prevMessageCountRef.current = messages.length;
+    const nextTarget = initialHiddenTurns(messages);
+    if (nextTarget !== prefillTarget) setPrefillTarget(nextTarget);
+    if (messages.length < previousLength && hidden > nextTarget) {
+      recordGrow();
+      suspendViewportScroll(BACKFILL_SUSPEND_MS);
+      setHidden(nextTarget);
+    }
+  }, [messages.length, hidden, prefillTarget]);
+
   // 上报「还有未挂载的历史」：刻度条的刻度取自 DOM 锚点，按需补挂后它只管
   // 已挂载那一段；用户点到最上面那枚刻度时再请求全挂（见 thread-preview-rail）。
+  // 首屏 2→8 轮预填期间（hidden>0）也要上报：此时只挂了最近 2 轮，点最上面
+  // 那枚刻度仍应触发全量挂载并跳到最早轮，而不是被预填补偿锚在中间。
   useEffect(() => {
     noteHiddenHistory(hidden > 0);
   }, [hidden]);
   // 组件卸载（切会话）时把标记收回，避免下一个线程读到上一个线程的残留
   useEffect(() => () => noteHiddenHistory(false), []);
+
+  // 首屏空闲预填：把首帧只挂 2 轮的窗口逐轮补到常规 8 轮窗口。每轮放在
+  // requestIdleCallback 里且一次只补 1 轮，布局补偿沿用 recordGrow/scrollTop
+  // 增量，既不把切会话首帧拖成长任务，也不在空闲时把整段历史全挂上。
+  useEffect(() => {
+    const target = prefillTarget;
+    if (hidden <= target) return;
+    let cancelled = false;
+    const run = () => {
+      if (cancelled) return;
+      recordGrow();
+      suspendViewportScroll(BACKFILL_SUSPEND_MS);
+      setHidden((current) =>
+        current <= target ? current : Math.max(target, current - 1),
+      );
+    };
+    let idleId: number | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    if (
+      typeof window !== "undefined" &&
+      typeof window.requestIdleCallback === "function"
+    ) {
+      idleId = window.requestIdleCallback(run, { timeout: 120 });
+    } else {
+      timer = setTimeout(run, 16);
+    }
+    return () => {
+      cancelled = true;
+      if (idleId !== undefined) window.cancelIdleCallback(idleId);
+      if (timer !== undefined) clearTimeout(timer);
+    };
+  }, [hidden, prefillTarget]);
 
   // 按需补挂：只有「用户手势 + 已贴近顶部」才继续往更早的历史长。
   // 手势是必需的闸门：切会话那一刻 scrollTop 还是 0（框架还没把视口摆到

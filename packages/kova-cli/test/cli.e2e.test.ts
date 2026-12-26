@@ -9,9 +9,11 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -328,12 +330,21 @@ describe("kova CLI", () => {
     expect(missingToken.code).toBe(1);
     expect(missingToken.stderr).toContain("no server token");
 
+    // 崩溃残留的过期临时文件应在 rotate 后顺手清掉
+    const serverDir = join(dataDir, "server");
+    mkdirSync(serverDir, { recursive: true });
+    const staleTmp = join(serverDir, "token.tmp-999999-stale");
+    writeFileSync(staleTmp, "stale\n");
+    const staleAt = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    utimesSync(staleTmp, staleAt, staleAt);
+
     const rotate = await runCli(root, ["token", "rotate", "--data-dir", dataDir], {
       timeoutMs: 10_000,
       env,
     });
     expect(rotate.code).toBe(0);
     expect(rotate.stdout.trim()).toMatch(/^[0-9a-f]{16}$/);
+    expect(existsSync(staleTmp)).toBe(false);
     const tokenPath = join(dataDir, "server", "token");
     if (process.platform !== "win32") {
       expect(statSync(tokenPath).mode & 0o777).toBe(0o600);

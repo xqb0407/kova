@@ -41,8 +41,9 @@
  * 把该条重新入队（queue_update 广播恢复 pill），并入失败自动降级为排队。项被
  * 取消/中止不发任何标记，流上直接 abort + finish 收尾。
  */
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync } from "node:fs";
 import { sendChunk, sendEventChunk } from "../protocol/stream";
+import { jsonlLines } from "./jsonl-lines";
 import { emitThreadEvent } from "../protocol/thread-events";
 import { queueAttachments, stageQueuedDocData } from "../protocol/prompt-attachments";
 import { sessionPath } from "../storage/storage";
@@ -220,7 +221,7 @@ export function replayQueueState(sessionId: string): QueueSnapshot | undefined {
   const file = sessionPath(sessionId);
   if (!existsSync(file)) return undefined;
   let last: QueueSnapshot | undefined;
-  for (const line of readFileSync(file, "utf8").split("\n")) {
+  for (const line of jsonlLines(file)) {
     if (!line.includes('"queue_state"')) continue;
     try {
       const row = JSON.parse(line) as { type?: string; snapshot?: QueueSnapshot };

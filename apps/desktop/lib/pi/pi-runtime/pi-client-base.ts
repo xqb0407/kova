@@ -19,6 +19,7 @@
  */
 import type { PiResponse, PiSessionSummary } from "@/lib/pi/pi-bridge";
 import type { PiPromptAttachment } from "@/lib/pi/pi-channel";
+import { canonicalizeSnapshotImages } from "@/lib/pi/snapshot-images";
 import { parsePartialJsonObject } from "pi-runtime";
 import {
   findRemoteProjectByPath,
@@ -397,6 +398,9 @@ export class PiClientBase implements PiClient {
       type: "thread_snapshot",
       sessionId,
     });
+    // 图片块 base64 → 共享 data URL（原地）：投影与 state 复用同一字符串引用，
+    // 避免长会话图片在堆里长期存两份（见 lib/pi/snapshot-images.ts）
+    canonicalizeSnapshotImages(res.snapshot);
     // 耗时台账播种放在这条**唯一汇聚点**：refreshNow 派发路径之外，controller
     // .load() 的冷读（空闲线程从不 connect → 不订阅 → 不派发；刷新页面/切换
     // 会话正是这条路径）也只在这拿快照——播种若只挂 dispatch，空闲装载后全部

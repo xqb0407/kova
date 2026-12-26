@@ -5,7 +5,13 @@
 import { existsSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { cleanupSessionResources } from "@earendil-works/pi-ai";
-import { send, sendProjectsChanged, sendSessionsChanged } from "../stream";
+import {
+  send,
+  sendHistoryFrame,
+  sendProjectsChanged,
+  sendSessionsChanged,
+  sendThreadSnapshotFrame,
+} from "../stream";
 import { beginOp, endOp } from "../exit";
 import { classifyAgentError, toWireError } from "../../agent/agent-errors";
 import { logErr } from "../../log";
@@ -69,6 +75,7 @@ import { clearSessionToolActivity } from "../../sessions/session-activity";
 import { setInboxItemsArchivedForSession } from "../../inbox/store";
 import { getQueueStateForThread, isTurnBusy, queuePauseReason, queueSnapshot, resumeQueue, cancelAllEntriesForSession } from "../../sessions/prompt-queue";
 import { steerDeliveriesFor, clearSteerDeliveries } from "../../sessions/steer-delivery";
+import { scheduleTransientMemoryRelease } from "../../transient-memory";
 import { enqueueMgmt } from "../mgmt-queue";
 import { sessionPath, tracePath, traceLivePath } from "../../storage/storage";
 import { normalizeProviderId } from "../../model/provider-id";
@@ -1685,10 +1692,9 @@ export const handlers: Record<string, CommandHandler> = {
         `[slow] thread_snapshot ${sessionId}: ${elapsedMs}ms messages=${visibleMessages.length} bytes=${bytes} window=${msgWindow.length}`,
       );
     }
-    send({
-      id: reqId,
-      type: "thread_snapshot",
-      snapshot: {
+    await sendThreadSnapshotFrame(
+      reqId,
+      {
         metadata: {
           id: sessionId,
           title: scan.name || repairedRow?.title || undefined,
@@ -1726,7 +1732,6 @@ export const handlers: Record<string, CommandHandler> = {
           ...(queueSnapshotState?.paused ? { queuePaused: true } : {}),
           ...(turnTimings.length ? { turnTimings } : {}),
         },
-        messages,
         ...(hostUiRequests.length ? { hostUiRequests } : {}),
         ...(peek !== undefined ? { seq: peek } : {}),
         ...(lastError ? { lastError } : {}),
@@ -1736,7 +1741,11 @@ export const handlers: Record<string, CommandHandler> = {
         ...(meta.lastSeq !== null ? { lastSeq: meta.lastSeq } : {}),
         hasMore: meta.hasMore,
       },
-    });
+      messages,
+    );
+    // 整份快照的解析/序列化大对象已经交出：请求返回后主动收一次，防 Bun/JSC
+    // 延迟回收把连续切会话的 RSS 堆到 GB 级（见 transient-memory.ts）
+    scheduleTransientMemoryRelease();
   },
 
   run_resume: async (reqId, msg) => {
@@ -1925,15 +1934,13 @@ export const handlers: Record<string, CommandHandler> = {
         meta.lastSeq >= lastMsgSeq,
     });
     // §4：未结算挂起交互随行回放（前端据此重建挂起卡）；firstSeq/lastSeq/hasMore 分页元数据
-    send({
-      id: reqId,
-      type: "history",
-      messages,
+    await sendHistoryFrame(reqId, messages, {
       pending: scan.pending,
       firstSeq: meta.firstSeq,
       lastSeq: meta.lastSeq,
       hasMore: meta.hasMore,
     });
+    scheduleTransientMemoryRelease();
   },
 
   delete_session: async (reqId, msg) => {

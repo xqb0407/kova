@@ -899,6 +899,34 @@ html[data-os="win"] body {
   text-rendering: auto;
 }
 
+/* Windows 合成器性能：backdrop-filter 在滚动/流式期间每帧重采样整块背景。
+   Chromium/D3D11 下大面积 backdrop-blur（尤其输入卡长期压在滚动正文上）
+   代价远高于 macOS Metal，是 Windows 明显掉帧的主要视觉开销之一。这里在
+   Windows 上统一停用 backdrop-filter（含任意值 backdrop-blur-[Npx] 与
+   glass 工具类），并把卡片底纱提高到 94% 近乎实色保持可读性；其他平台
+   保持原毛玻璃观感。 */
+html[data-os="win"] [class*="backdrop-blur"],
+html[data-os="win"] .glass,
+html[data-os="win"] .glass-strong,
+html[data-os="win"] .glass-thin {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+html[data-os="win"] .aui-thread-root {
+  --composer-bg: color-mix(in oklab, var(--color-background) 94%, transparent) !important;
+}
+/* 扫光（消息列表状态文案/工具行标签）：background-position + background-clip:text
+   每帧重绘文字并靠 translateZ(0) 常驻合成层，Windows 分数 DPR 下代价高且易发虚。
+   运行中文案退回当前前景色静态显示，不影响状态语义。 */
+html[data-os="win"] .shimmer {
+  animation: none !important;
+  background-image: none !important;
+  -webkit-text-fill-color: currentColor !important;
+  will-change: auto !important;
+  transform: none !important;
+  backface-visibility: visible !important;
+}
+
 /* 窗口材质开启时消息区同样透出磨砂质感：内容容器整层透明（四周留边条
    直接露出材质），聊天卡片覆 72% 底色薄纱——系统高斯模糊材质从纱底透出，
    文字仍落在足够实的底上。置于 layer 外以覆盖 utilities 层的 bg-background。 */

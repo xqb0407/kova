@@ -955,7 +955,6 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
           >
             <div
               className={cn(
-                "transform-gpu",
                 FOLD_EASE,
                 "motion-reduce:animate-none",
                 "group-data-open/cp-content:animate-in",

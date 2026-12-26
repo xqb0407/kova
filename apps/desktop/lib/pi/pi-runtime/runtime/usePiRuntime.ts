@@ -53,6 +53,7 @@ import {
 import { piExtras } from "./piExtras";
 import type { PiRuntimeExtrasInternal, PiRuntimeOptions } from "./runtimeTypes";
 import { PI_SDK, disposeControllers } from "pi-runtime";
+import { clearSnapshotImageCache } from "@/lib/pi/snapshot-images";
 import { piResumableStorage } from "@/lib/pi/pi-resume-storage";
 import { readLastThread, syncClearLastThread } from "@/lib/pi/pi-last-thread";
 import {
@@ -111,22 +112,25 @@ type PiControllerRegistry = {
   dispose(): void;
 };
 
-/** 控制器缓存上限：当前会话 + 最近若干。StrictMode 重挂与快速切回必命中
- *  （LRU 顺序保证）；超出上限的**空闲**控制器（无挂载消费者）被淘汰并
- *  dispose——释放整段转录投影。旧行为是"只进不出"：一个应用会话翻过
- *  几十家长对话，就有几十份完整转录常驻堆里（最大内存增长向量）。
- *  上限从 8 收到 4：每份"转录"含全部工具入参/结果（write/edit 正文可达
- *  MB 级）与附件引用，100+ 轮的长会话单份就上百 MB；8 份常驻在渲染进程
- *  1.6G 的场景里是最主要的可回收内存，而代价只是多切一次会话冷读快照。 */
+/** 控制器缓存上限：4 份（覆盖常见的 4 个并发会话来回切）。StrictMode 重挂与
+ *  快速切回必命中（LRU 顺序保证）；超出上限的**空闲**控制器（无挂载消费者）
+ *  被淘汰并 dispose——释放整段转录投影。图片字符串已跨控制器共享（见
+ *  snapshot-images），常驻多份的主要成本从图片降回文本/投影；同时控制器
+ *  只在主线程取用，旧会话不会被误续命，4 份缓存有界。 */
 const MAX_CACHED_CONTROLLERS = 4;
 
 let lastRegistry: PiControllerRegistry | null = null;
+/** 已 activate 的 registry 数：全部卸载后释放全局图片 intern 缓存 */
+let activeRegistryCount = 0;
 
 const createRegistry = (client: PiClient, opts?: { pinned?: boolean }): PiControllerRegistry => {
   const controllers = new Map<string, PiThreadController>();
   /** 最近一次被取用/创建的时刻（淘汰冷却用，见 getController） */
   const touchedAt = new Map<string, number>();
   let disposed = false;
+  let active = false;
+  let releaseTimer: ReturnType<typeof setTimeout> | null = null;
+  const isMainRegistry = opts?.pinned !== true;
   const registry: PiControllerRegistry = {
     client,
     controllers,
@@ -136,12 +140,37 @@ const createRegistry = (client: PiClient, opts?: { pinned?: boolean }): PiContro
     },
     activate() {
       disposed = false;
+      if (releaseTimer) {
+        clearTimeout(releaseTimer);
+        releaseTimer = null;
+      }
+      if (!active) {
+        active = true;
+        activeRegistryCount += 1;
+      }
+      // 延迟清理可能先于重新激活（如 React Activity 隐藏超时后再显示）：
+      // 空位时恢复主 registry 引用，避免重启对账/探针永久拿到 null。
+      if (isMainRegistry && lastRegistry === null) lastRegistry = registry;
     },
     dispose() {
       disposed = true;
+      if (active) {
+        active = false;
+        activeRegistryCount = Math.max(0, activeRegistryCount - 1);
+      }
       disposeControllers(controllers.values());
       // Controllers stay cached so a StrictMode cleanup/remount reuses them;
-      // a real unmount drops this whole registry.
+      // a real unmount drops this whole registry. 延后到下一拍确认没有
+      // StrictMode 同步重挂后，再清掉控制器/图片缓存，防止停在 lastRegistry。
+      if (releaseTimer) clearTimeout(releaseTimer);
+      releaseTimer = setTimeout(() => {
+        releaseTimer = null;
+        if (active) return;
+        controllers.clear();
+        touchedAt.clear();
+        if (lastRegistry === registry) lastRegistry = null;
+        if (activeRegistryCount === 0) clearSnapshotImageCache();
+      }, 0);
     },
   };
   // 嵌套宿主（usePinnedPiRuntime）的 registry 不抢占 lastRegistry：
@@ -176,8 +205,11 @@ const getController = (registry: PiControllerRegistry, threadId: string) => {
     for (const [id, cached] of controllers) {
       if (controllers.size <= MAX_CACHED_CONTROLLERS) break;
       if (id === threadId || cached.isInUse()) continue;
-      // 冷却期内（含"刚创建尚未订阅"）一律不淘汰
-      if (now - (touchedAt.get(id) ?? 0) < CONTROLLER_EVICT_GRACE_MS) continue;
+      // 冷却只保护「刚创建、还没订阅上」的控制器（loadState=pending）；已经
+      // 加载过的空闲控制器即使刚切走也立即按上限淘汰，否则连续快速切 4 个
+      // 会话时冷却期内谁都不淘汰，上限形同虚设。淘汰后切回由快照冷读重建。
+      const fresh = now - (touchedAt.get(id) ?? 0) < CONTROLLER_EVICT_GRACE_MS;
+      if (fresh && cached.getState().loadState === "pending") continue;
       controllers.delete(id);
       touchedAt.delete(id);
       try {
@@ -202,6 +234,7 @@ export const NOOP_CONTROLLER: PiThreadControllerLike = {
   subscribe: () => () => {},
   subscribeMetadata: () => () => {},
   subscribeMessages: () => () => {},
+  isLive: () => false,
   connect: () => () => {},
   load: async () => {},
   refresh: async () => {},
@@ -502,6 +535,30 @@ const usePiThreadStore = (
 
   useEffect(() => {
     if (controller === NOOP_CONTROLLER) return;
+    const current = controller.getState();
+    if (current.loadState === "loaded" && !controller.loadFailed?.()) {
+      // 已加载且事件订阅仍在线：状态由实时事件持续更新，切回不必再拉整份
+      // 快照（快照 JSON.parse + 全量重投影是切会话长任务的主要来源）。
+      if (controller.isLive?.()) return;
+      // 已加载但订阅断过（30s 空闲退订/换代）：旧内容先上屏，空闲时再后台
+      // 对账最新快照，避免把切会话首帧堵在几十 MB 的 JSON.parse 上。
+      let cancelled = false;
+      const refresh = () => {
+        if (!cancelled) void controller.load().catch(onLoadError);
+      };
+      if (typeof window !== "undefined" && typeof window.requestIdleCallback === "function") {
+        const id = window.requestIdleCallback(refresh, { timeout: 1500 });
+        return () => {
+          cancelled = true;
+          window.cancelIdleCallback(id);
+        };
+      }
+      const timer = setTimeout(refresh, 50);
+      return () => {
+        cancelled = true;
+        clearTimeout(timer);
+      };
+    }
     void controller.load().catch(onLoadError);
   }, [controller]);
 
@@ -520,7 +577,9 @@ const usePiThreadStore = (
   // 零流量增量，换来"看着的会话"对另一端改动实时跟随。
   useReplaySafeEffect(() => {
     if (controller === NOOP_CONTROLLER) return;
-    return controller.connect();
+    // 快照统一由上面的 load() 调度（已加载且在线直接用缓存状态；断过订阅的
+    // 空闲后台对账），订阅本身不再额外播种一份快照。
+    return controller.connect({ includeSnapshot: false });
   }, [controller]);
 
   const extras = useMemo<PiRuntimeExtrasInternal>(
@@ -831,9 +890,15 @@ const useRuntimeHook = (
 
   // No render-local cache on top: `getController` is already an idempotent
   // registry lookup, and a second cache could outlive a recreated registry.
-  const controller = threadId
-    ? getController(registry, threadId)
-    : NOOP_CONTROLLER;
+  // 只有主线程才取真控制器：useRemoteThreadListRuntime 会把访问过的每个
+  // 会话的 runtimeHook 都常驻宿主里（切走后 isMainThread=false，传给下面
+  // 的已经是 NOOP）。此前无条件 getController 会给每个访问过的会话建/续
+  // 一个控制器并刷新 LRU 时间，既让控制器数量随访问线性涨，也把淘汰冷却
+  // 永久顶满——切几次长会话堆里就挂着几个完整转录投影。
+  const controller =
+    threadId && isMainThread
+      ? getController(registry, threadId)
+      : NOOP_CONTROLLER;
 
   const threadStore = usePiThreadStore(
     isMainThread ? controller : NOOP_CONTROLLER,

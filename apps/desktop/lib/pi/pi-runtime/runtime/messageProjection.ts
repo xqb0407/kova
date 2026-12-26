@@ -68,6 +68,8 @@ import {
   stripImGroupPrompt,
 } from "pi-protocol";
 import { imageSizeFromBase64 } from "@/lib/pi/image-size";
+import { normalizeImageMime as normalizeMime } from "@/lib/pi/image-mime";
+import { internImageDataUrl } from "@/lib/pi/snapshot-images";
 import {
   parseUserAttachmentNotice,
   stripLibraryContextBlocks,
@@ -130,8 +132,10 @@ const stepId = (anchor: StableIdAnchor | undefined, index: number) =>
     ? `pi-step:${seqOf(anchor)}`
     : `pi-step-idx:${index}`;
 
+// 快照里的 image 块已在 PiClientBase.fetchSnapshot 规范成 data URL（同图
+// intern 共享引用）：已是 data URL 的原样返回，避免再拼一份 base64 副本
 const toDataUrl = (data: string, mimeType: string) =>
-  /^data:/i.test(data) ? data : `data:${mimeType};base64,${data}`;
+  /^data:/i.test(data) ? data : internImageDataUrl(data, mimeType);
 
 const createdAtOf = (message: { timestamp?: number }): Date =>
   new Date(typeof message.timestamp === "number" ? message.timestamp : 0);
@@ -149,22 +153,7 @@ const IMAGE_PART_NAME = "image";
 /** 单图原始字节上限（≈2MiB），与 sidecar IMAGE_INLINE_MAX_BYTES 同值 */
 const IMAGE_INLINE_MAX_BYTES = 2 * 1024 * 1024;
 
-/** 允许内联的栅格格式；svg 整体挡掉（可含外链与可欺骗绘制） */
-const IMAGE_MIME_ALLOWED = new Set([
-  "image/png",
-  "image/jpeg",
-  "image/gif",
-  "image/webp",
-]);
-
-/** MIME 归一 + 白名单判定；不合法/不在白名单返回 null */
-const normalizeMime = (mime: unknown): string | null => {
-  if (typeof mime !== "string") return null;
-  const m = mime.trim().toLowerCase();
-  // 部分服务器发 image/jpg（非规范拼写），归一到 jpeg
-  const canon = m === "image/jpg" ? "image/jpeg" : m;
-  return IMAGE_MIME_ALLOWED.has(canon) ? canon : null;
-};
+/** 允许内联的栅格格式归一/白名单见 @/lib/pi/image-mime（与快照规范化共享） */
 
 /** 工具图片 data part 的 data 形状（镜像 pi-bridge.ts PiImagePartData） */
 type PiImagePartData = {
@@ -208,17 +197,35 @@ const projectToolResult = (
     if (!part || typeof part !== "object") continue;
     if (part.type !== "image") continue;
     const index = imgIndex++;
-    const b64 = part.data.trim();
+    const raw = part.data.trim();
     const mime = normalizeMime(part.mimeType);
     if (!mime) {
-      const label = part.mimeType.trim() || "未知类型";
+      const label =
+        typeof part.mimeType === "string" && part.mimeType.trim()
+          ? part.mimeType.trim()
+          : "未知类型";
       notices.push(`[图片未展示：不支持的类型 ${label}（仅 png/jpeg/gif/webp）]`);
       continue;
     }
-    if (!b64) {
+    if (!raw) {
       notices.push(`[图片未展示：${mime} 数据为空]`);
       continue;
     }
+    // 快照入口已把 image 块规范成 data URL；旧数据/直播块仍是纯 base64，
+    // 交给 internImageDataUrl 复用已有引用，避免重复拼串
+    const isDataUrl = /^data:/i.test(raw);
+    const comma = isDataUrl ? raw.indexOf(",") : -1;
+    if (isDataUrl) {
+      // 已是 data URL 时校验头部自身：必须 base64 且 MIME 与 part.mimeType
+      // 归一后一致（防伪装成 png 的 data:image/svg+xml 等脏数据绕过白名单）
+      const dataUrlMime = normalizeMime(/^data:([^;,]+)/i.exec(raw)?.[1] ?? "");
+      const header = comma >= 0 ? raw.slice(0, comma) : "";
+      if (dataUrlMime !== mime || !/;base64/i.test(header)) {
+        notices.push(`[图片未展示：不支持的图片数据格式]`);
+        continue;
+      }
+    }
+    const b64 = comma >= 0 ? raw.slice(comma + 1) : raw;
     const bytes = Math.floor((b64.length * 3) / 4); // base64 长度近似解码后字节，免解码
     if (bytes > IMAGE_INLINE_MAX_BYTES) {
       notices.push(
@@ -230,7 +237,7 @@ const projectToolResult = (
     images.push({
       id: `img-${ctx.toolCallId ?? "direct"}-${index}`,
       data: {
-        src: `data:${mime};base64,${b64}`,
+        src: isDataUrl ? raw : internImageDataUrl(b64, mime),
         mimeType: mime,
         bytes,
         toolCallId: ctx.toolCallId,
@@ -1317,7 +1324,16 @@ export const projectPiThreadMessagesShared = (
   cache.segments = segments;
   cache.tailStart = segments.length > 0 ? segments[segments.length - 1].start : 0;
 
-  return shareProjectedThreadMessages(out, previous);
+  const shared = shareProjectedThreadMessages(out, previous);
+  if (shared !== out) {
+    // share 复用下来的旧引用回写进缓存：否则下一帧 previous 与 cache.out 里
+    // 同一条消息是「内容相等但引用不同」的两份，每帧都要重走 deepEqual 深比
+    // （流式长文本时累积成主线程热点）；回写后身份比较 O(1) 命中。
+    for (let i = 0; i < shared.length && i < out.length; i++) {
+      out[i] = shared[i]!;
+    }
+  }
+  return shared;
 };
 
 export const projectPiThreadRepository = (input: PiProjectionInput) =>

@@ -809,9 +809,9 @@ describe("messageProjection", () => {
     expect(tc2.result).toBe("[图片未展示：约 3.0 MiB，超过 2.0 MiB 内联上限]");
   });
 
-  it("treats image data as raw base64（sidecar 同款，不特判 data URL）", () => {
-    // sidecar image-parts.ts 把 data 一律当裸 base64 拼 src；镜像同款语义，
-    // 此测试钉住两侧同构——单侧「修复」data URL 特判会破坏同构
+  it("accepts snapshot-canonicalized image data URLs without double-prefixing", () => {
+    // 快照入口（lib/pi/snapshot-images.ts）已把 image 块 base64 规范成共享 data URL；
+    // 投影必须识别 data URL 并原样复用（再拼一层前缀会得到 data:image/png;base64,data:...）。
     const out = projectPiThreadMessages(
       input([
         assistant([toolCall("tc1", "screenshot", {})]),
@@ -835,7 +835,35 @@ describe("messageProjection", () => {
     expect(contentParts(out[0]!)[1]).toMatchObject({
       type: "data",
       name: "image",
-      data: { src: "data:image/png;base64,data:image/png;base64,AAAA" },
+      data: { src: "data:image/png;base64,AAAA" },
+    });
+  });
+
+  it("still prefixes raw base64 image data from the sidecar wire format", () => {
+    const out = projectPiThreadMessages(
+      input([
+        assistant([toolCall("tc1", "screenshot", {})]),
+        {
+          role: "toolResult",
+          toolCallId: "tc1",
+          toolName: "screenshot",
+          content: [
+            {
+              type: "image" as const,
+              data: "AAAA",
+              mimeType: "image/png",
+            },
+          ],
+          isError: false,
+          timestamp: 2,
+        },
+      ]),
+    );
+
+    expect(contentParts(out[0]!)[1]).toMatchObject({
+      type: "data",
+      name: "image",
+      data: { src: "data:image/png;base64,AAAA" },
     });
   });
 

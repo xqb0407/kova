@@ -3,7 +3,13 @@ import { mkdtempSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { AgentEvent } from "@earendil-works/pi-agent-core";
-import { onAgentEvent, setActiveReqId, beginRun } from "../../src/protocol/stream";
+import {
+  onAgentEvent,
+  setActiveReqId,
+  beginRun,
+  send,
+  sendThreadSnapshotFrame,
+} from "../../src/protocol/stream";
 import { initStorage, sessionPath } from "../../src/storage/storage";
 import { sessionInsert } from "../../src/storage/hostdb";
 import type { Running } from "../../src/types";
@@ -328,5 +334,58 @@ describe("onAgentEvent message_end persistence", () => {
     await onAgentEvent(ev({ type: "message_end", message: toolResult }), r);
     expect(readFileSync(sessionPath(id), "utf8")).toBe(after);
     setActiveReqId(r.threadId, null);
+  });
+});
+
+describe("大帧 stdout 背压", () => {
+  test("写缓冲满时等待 drain，期间小帧排队且不与大帧交错", async () => {
+    const chunks: string[] = [];
+    const previousWrite = process.stdout.write;
+    let sawBackpressure = false;
+    (process.stdout as unknown as { write: (chunk: unknown) => boolean }).write = (
+      chunk: unknown,
+    ) => {
+      chunks.push(String(chunk));
+      if (!sawBackpressure) {
+        sawBackpressure = true;
+        setTimeout(() => {
+          (process.stdout as unknown as { emit: (event: string) => boolean }).emit(
+            "drain",
+          );
+        }, 0);
+        return false;
+      }
+      return true;
+    };
+    try {
+      const framePromise = sendThreadSnapshotFrame(
+        "r-bp",
+        { metadata: { id: "s-bp" } },
+        [{ role: "user", content: "hi" }],
+      );
+      // 等流式写任务真正开始并触发第一次 backpressure
+      while (chunks.length === 0) await Promise.resolve();
+      expect(sawBackpressure).toBe(true);
+      send({ id: "small", type: "pong" });
+      await framePromise;
+      const rows = chunks
+        .join("")
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as Record<string, unknown>);
+      expect(rows).toHaveLength(2);
+      expect(rows[0]).toMatchObject({
+        id: "r-bp",
+        type: "thread_snapshot",
+        snapshot: {
+          messages: [{ role: "user", content: "hi" }],
+          metadata: { id: "s-bp" },
+        },
+      });
+      expect(rows[1]).toMatchObject({ id: "small", type: "pong" });
+    } finally {
+      (process.stdout as unknown as { write: typeof previousWrite }).write =
+        previousWrite;
+    }
   });
 });

@@ -61,6 +61,7 @@ import {
 import { piSessionIdForThread } from "@/lib/pi/pi-thread-adapter";
 import { requestRevealAllMessages } from "@/lib/panels/message-window-store";
 import { ThreadViewport } from "./thread-viewport";
+import { CachedViewportFooter } from "./cached-viewport-footer";
 import { DelegationSourceNote } from "./delegation-source-note";
 import { RunRecoveryNote } from "./run-recovery-note";
 import { TurnTimingRecorder } from "./turn-summary";
@@ -529,7 +530,7 @@ export const Thread = memo(function Thread({
           <ViewportScrollManager />
         </div>
 {/*  bg-[color-mix(in_oklab,var(--muted)_55%,var(--background))] */}
-        <ThreadPrimitive.ViewportFooter
+        <CachedViewportFooter
           className={cn(
             "aui-thread-viewport-footer relative z-10 mx-auto flex w-full max-w-(--thread-max-width) flex-col gap-4 overflow-visible",
             // 对话页底栏不留 pb：输入卡就是底栏最后一项，任何透明留白都会
@@ -568,7 +569,7 @@ export const Thread = memo(function Thread({
               它原来挂在 sticky footer 里，footer 透明，消息滚过去会从输入卡
               下沿和声明行之间透出来；铺底色又会在壁纸/主题下切出色块。
               移到视口外只占自己的高度，不再压在任何滚动内容上。 */}
-        </ThreadPrimitive.ViewportFooter>
+        </CachedViewportFooter>
       </ThreadViewport>
 
       {/* AI 生成内容免责声明：仅对话页显示（贴 composer 正下方；新对话页

@@ -47,6 +47,15 @@ export function setFrameSink(sink: WireFrameSink | null): void {
   frameSink = sink;
 }
 
+type StdoutLike = typeof process.stdout;
+
+/**
+ * 大帧流式写 stdout 期间，其它 send() 小帧先排队，等大帧结束后按序补写，
+ * 避免 NDJSON 帧交错；大帧之间也串行化（同一时刻只有一个流式帧写 stdout）。
+ */
+let deferredStdoutFrames: string[] | null = null;
+let streamedFrameChain: Promise<void> = Promise.resolve();
+
 export const send = (line: unknown) => {
   if (frameSink) {
     frameSink(line);
@@ -57,8 +66,18 @@ export const send = (line: unknown) => {
   // 异步 'error' 由 index.ts 的 stdout error 监听兜底，不能变成 uncaughtException。
   const stdout = process.stdout;
   if (stdout.destroyed || stdout.writableEnded) return;
+  let payload: string;
   try {
-    stdout.write(JSON.stringify(line) + "\n");
+    payload = JSON.stringify(line) + "\n";
+  } catch {
+    return;
+  }
+  if (deferredStdoutFrames !== null) {
+    deferredStdoutFrames.push(payload);
+    return;
+  }
+  try {
+    stdout.write(payload);
   } catch {
     /* 管道已断：迟到帧丢弃 */
   }
@@ -66,6 +85,202 @@ export const send = (line: unknown) => {
 
 export const sendChunk = (id: string, chunk: UIMessageChunk) =>
   send({ id, chunk });
+
+function safeStringify(value: unknown): string | undefined {
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return undefined;
+  }
+}
+
+function waitForDrain(stdout: StdoutLike, state: { broken: boolean }): Promise<void> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const cleanup = () => {
+      stdout.off("drain", onDrain);
+      stdout.off("close", onClose);
+      stdout.off("error", onError);
+    };
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve();
+    };
+    const onDrain = () => finish();
+    const onClose = () => {
+      state.broken = true;
+      finish();
+    };
+    const onError = () => {
+      state.broken = true;
+      finish();
+    };
+    stdout.once("drain", onDrain);
+    stdout.once("close", onClose);
+    stdout.once("error", onError);
+  });
+}
+
+function streamFrameToStdout(
+  build: (
+    write: (chunk: string) => Promise<void> | null,
+    broken: () => boolean,
+  ) => Promise<void>,
+): Promise<void> {
+  const run = streamedFrameChain.then(async () => {
+    const stdout = process.stdout;
+    if (stdout.destroyed || stdout.writableEnded) return;
+    const state = { broken: false };
+    deferredStdoutFrames = [];
+    const write = (chunk: string): Promise<void> | null => {
+      if (state.broken) return null;
+      if (stdout.destroyed || stdout.writableEnded) {
+        state.broken = true;
+        return null;
+      }
+      try {
+        const result = stdout.write(chunk);
+        if (result !== false) return null;
+      } catch {
+        state.broken = true;
+        return null;
+      }
+      return waitForDrain(stdout, state);
+    };
+    try {
+      await build(write, () => state.broken);
+    } finally {
+      const queued = deferredStdoutFrames;
+      deferredStdoutFrames = null;
+      if (!state.broken && queued) {
+        for (const payload of queued) {
+          if (stdout.destroyed || stdout.writableEnded) break;
+          try {
+            stdout.write(payload);
+          } catch {
+            break;
+          }
+        }
+      }
+    }
+  });
+  streamedFrameChain = run.catch(() => {});
+  return run;
+}
+
+/** 逐条写大数组帧（stdout 直写，不给整份响应再拼一个几十 MB 字符串） */
+function writeFrameWithArray(
+  head: Record<string, unknown>,
+  key: string,
+  items: readonly unknown[],
+  tail: Record<string, unknown>,
+): Promise<void> {
+  const headJson = safeStringify(head);
+  if (headJson === undefined) return Promise.resolve();
+  return streamFrameToStdout(async (write, broken) => {
+    const emit = async (chunk: string) => {
+      if (broken()) return;
+      const pending = write(chunk);
+      if (pending) await pending;
+    };
+    // 去掉 head 的收口 }，在对象里流式写数组，再补尾部字段与收口
+    const headBody = headJson.slice(0, -1);
+    await emit(headBody);
+    if (broken()) return;
+    if (headBody.length > 1) {
+      await emit(",");
+      if (broken()) return;
+    }
+    await emit(`${JSON.stringify(key)}:[`);
+    let wrote = false;
+    for (const item of items) {
+      if (broken()) return;
+      const json = safeStringify(item);
+      if (json === undefined) continue; // undefined/function/symbol/不可序列化项不能进数组
+      if (wrote) await emit(",");
+      wrote = true;
+      await emit(json);
+      if (broken()) return;
+    }
+    if (broken()) return;
+    await emit("]");
+    for (const [k, v] of Object.entries(tail)) {
+      if (broken()) return;
+      if (v === undefined) continue;
+      const json = safeStringify(v);
+      if (json !== undefined) {
+        await emit(`,${JSON.stringify(k)}:${json}`);
+        if (broken()) return;
+      }
+    }
+    await emit("}\n");
+  });
+}
+
+/** history 帧：messages 数组可能很大，逐条 stringify 直写 stdout（带背压等待） */
+export function sendHistoryFrame(
+  id: string,
+  messages: readonly unknown[],
+  rest: Record<string, unknown>,
+): Promise<void> {
+  if (frameSink) {
+    frameSink({ id, type: "history", messages, ...rest });
+    return Promise.resolve();
+  }
+  return writeFrameWithArray({ id, type: "history" }, "messages", messages, rest);
+}
+
+/**
+ * thread_snapshot 帧：messages 是整个会话转录（长会话 20~30MB），逐条序列化
+ * 直写 stdout，避免 JSON.stringify 一次性生成几十 MB 字符串（实测 30MB 会话
+ * 单次 stringify 让 Bun 进程 RSS 多涨 ~150MB）；stdout 背压时等待 drain，
+ * 期间其它小帧排队到本帧结束后再按序发送。
+ */
+export function sendThreadSnapshotFrame(
+  id: string,
+  snapshotRest: Record<string, unknown>,
+  messages: readonly unknown[],
+): Promise<void> {
+  if (frameSink) {
+    frameSink({ id, type: "thread_snapshot", snapshot: { ...snapshotRest, messages } });
+    return Promise.resolve();
+  }
+  return streamFrameToStdout(async (write, broken) => {
+    const emit = async (chunk: string) => {
+      if (broken()) return;
+      const pending = write(chunk);
+      if (pending) await pending;
+    };
+    await emit(
+      `{"id":${JSON.stringify(id)},"type":"thread_snapshot","snapshot":{"messages":[`,
+    );
+    if (broken()) return;
+    let wrote = false;
+    for (const message of messages) {
+      if (broken()) return;
+      const json = safeStringify(message);
+      if (json === undefined) continue; // 先 stringify 再决定逗号，避免悬空逗号
+      if (wrote) await emit(",");
+      wrote = true;
+      await emit(json);
+      if (broken()) return;
+    }
+    if (broken()) return;
+    await emit("]");
+    for (const [k, v] of Object.entries(snapshotRest)) {
+      if (broken()) return;
+      if (v === undefined) continue;
+      const json = safeStringify(v);
+      if (json !== undefined) {
+        await emit(`,${JSON.stringify(k)}:${json}`);
+        if (broken()) return;
+      }
+    }
+    await emit("}}\n");
+  });
+}
 
 /** 会话清单变更广播（sessions_changed 自发通知帧，契约见 pi-protocol notifications）：
  *  会话在索引表里的可见集合/标题/归档态发生变化时发（新建、首条消息落盘、分叉、

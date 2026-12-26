@@ -21,10 +21,6 @@ import { useReducedMotion } from "motion/react";
  * 尊重 `prefers-reduced-motion`：不挂画布、不跑模拟，空页保持静止。
  */
 
-/** 模拟网格边长（CSS px）。越小墨越细腻，代价是格子数按平方涨 */
-const FIELD = 6;
-/** 抖动点边长（CSS px）：真正上屏的像素块，和 4×4 阈值一起构成半色调 */
-const DOT = 3;
 /** 按住多久蓄满漩涡（秒） */
 const CHARGE = 1.2;
 /** 单次指针移动最多补多少个墨点，防止长距离瞬移一次性灌爆 */
@@ -111,6 +107,18 @@ const sampleField = (
  * 聊天列发了第一条消息退出空态时，右栏那摊墨还在原处继续散。
  */
 class InkFieldEngine {
+  /** Windows 低功耗档：这是全屏 Canvas 2D 密度场模拟（每帧网格积分 + 逐点双线性
+   *  采样 + putImageData），4x CPU 降速实测光 paint/step 就占 ~800ms/1.3s；空态
+   *  到访涟漪、鼠标划过都会触发，是 Windows 操作对话时掉帧的隐蔽大项之一。
+   *  网格/网点改为 8px/4px（格子与像素数各降 ~44%）并把模拟限到 30fps；
+   *  点阵观感差异很小，交互余量明显变好。macOS 保持 6/3 + 60fps。
+   *  平台在引擎构造时判定（首次挂载时 head 脚本早已写好 data-os），不在
+   *  模块求值时固化。 */
+  private readonly field: number;
+  /** 抖动点边长（CSS px）：真正上屏的像素块，和 4×4 阈值一起构成半色调 */
+  private readonly dot: number;
+  /** 模拟/重绘最小帧间隔（ms）：0 = 跟 rAF（macOS）；Win 限 30fps */
+  private readonly frameIntervalMs: number;
   private views: View[] = [];
   private ink = new Float32Array(0);
   private vx = new Float32Array(0);
@@ -134,6 +142,15 @@ class InkFieldEngine {
   private litColors: number[] = [];
   private themeKey: string | null = null;
   private themeObserver: MutationObserver | null = null;
+
+  constructor() {
+    const lowPower =
+      typeof document !== "undefined" &&
+      document.documentElement.dataset.os === "win";
+    this.field = lowPower ? 8 : 6;
+    this.dot = lowPower ? 4 : 3;
+    this.frameIntervalMs = lowPower ? 32 : 0;
+  }
 
   attach(canvas: HTMLCanvasElement): () => void {
     const ctx = canvas.getContext("2d");
@@ -197,8 +214,8 @@ class InkFieldEngine {
 
     view.canvas.width = Math.round(width * dpr);
     view.canvas.height = Math.round(height * dpr);
-    view.buffer.width = Math.ceil(width / DOT);
-    view.buffer.height = Math.ceil(height / DOT);
+    view.buffer.width = Math.ceil(width / this.dot);
+    view.buffer.height = Math.ceil(height / this.dot);
     view.image = view.bctx.createImageData(view.buffer.width, view.buffer.height);
     view.pixels = new Uint32Array(view.image.data.buffer);
     this.ensureField();
@@ -215,8 +232,8 @@ class InkFieldEngine {
     }
     const worldW = Math.ceil((maxX + SIZE_STEP) / SIZE_STEP) * SIZE_STEP;
     const worldH = Math.ceil((maxY + SIZE_STEP) / SIZE_STEP) * SIZE_STEP;
-    const cols = Math.ceil(worldW / FIELD) + 1;
-    const rows = Math.ceil(worldH / FIELD) + 1;
+    const cols = Math.ceil(worldW / this.field) + 1;
+    const rows = Math.ceil(worldH / this.field) + 1;
     if (cols <= this.cols && rows <= this.rows) return;
 
     const nextCols = Math.max(this.cols, cols);
@@ -334,14 +351,14 @@ class InkFieldEngine {
     visit: (index: number, dx: number, dy: number, weight: number) => void,
   ) {
     if (!this.cols || !this.rows) return;
-    const col0 = Math.max(0, Math.floor((x - radius) / FIELD));
-    const col1 = Math.min(this.cols - 1, Math.ceil((x + radius) / FIELD));
-    const row0 = Math.max(0, Math.floor((y - radius) / FIELD));
-    const row1 = Math.min(this.rows - 1, Math.ceil((y + radius) / FIELD));
+    const col0 = Math.max(0, Math.floor((x - radius) / this.field));
+    const col1 = Math.min(this.cols - 1, Math.ceil((x + radius) / this.field));
+    const row0 = Math.max(0, Math.floor((y - radius) / this.field));
+    const row1 = Math.min(this.rows - 1, Math.ceil((y + radius) / this.field));
     for (let row = row0; row <= row1; row++) {
       for (let col = col0; col <= col1; col++) {
-        const dx = (col + 0.5) * FIELD - x;
-        const dy = (row + 0.5) * FIELD - y;
+        const dx = (col + 0.5) * this.field - x;
+        const dy = (row + 0.5) * this.field - y;
         const d = Math.hypot(dx, dy);
         if (d >= radius) continue;
         const falloff = 1 - d / radius;
@@ -434,8 +451,8 @@ class InkFieldEngine {
       for (let col = 0; col < this.cols; col++) {
         const index = row * this.cols + col;
         if ((this.ink[index] ?? 0) <= 0.01) continue;
-        const x = col * FIELD;
-        const y = row * FIELD;
+        const x = col * this.field;
+        const y = row * this.field;
         const angle =
           (Math.sin(x * 0.021 + this.clock * 0.37) +
             Math.cos(y * 0.027 - this.clock * 0.29) +
@@ -454,8 +471,8 @@ class InkFieldEngine {
           this.ink,
           this.cols,
           this.rows,
-          col - ((this.vx[index] ?? 0) * dt) / FIELD,
-          row - ((this.vy[index] ?? 0) * dt) / FIELD,
+          col - ((this.vx[index] ?? 0) * dt) / this.field,
+          row - ((this.vy[index] ?? 0) * dt) / this.field,
         );
       }
     }
@@ -524,15 +541,15 @@ class InkFieldEngine {
       const dotCols = view.buffer.width;
       const dotRows = view.buffer.height;
       for (let py = 0; py < dotRows; py++) {
-        const y = view.top + (py + 0.5) * DOT;
+        const y = view.top + (py + 0.5) * this.dot;
         for (let px = 0; px < dotCols; px++) {
-          const x = view.left + (px + 0.5) * DOT;
+          const x = view.left + (px + 0.5) * this.dot;
           const tone = sampleField(
             this.ink,
             this.cols,
             this.rows,
-            x / FIELD - 0.5,
-            y / FIELD - 0.5,
+            x / this.field - 0.5,
+            y / this.field - 0.5,
           );
           let lit = 0;
           for (const ring of rings) {
@@ -558,15 +575,15 @@ class InkFieldEngine {
       view.bctx.putImageData(view.image, 0, 0);
       view.ctx.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
       view.ctx.clearRect(0, 0, view.width, view.height);
-      // 关掉平滑，网点才是硬边 3px 方块；目标尺寸用缓冲的整倍数，
+      // 关掉平滑，网点才是硬边方块；目标尺寸用缓冲的整倍数，
       // 多出来的部分由画布裁掉，网点不会被拉伸
       view.ctx.imageSmoothingEnabled = false;
       view.ctx.drawImage(
         view.buffer,
         0,
         0,
-        view.buffer.width * DOT,
-        view.buffer.height * DOT,
+        view.buffer.width * this.dot,
+        view.buffer.height * this.dot,
       );
     }
   }
@@ -584,6 +601,16 @@ class InkFieldEngine {
   private readonly loop = (now: number) => {
     this.raf = 0;
     if (document.hidden || !this.running) return;
+    // Windows 低功耗档：两帧之间直接跳过模拟/重绘（仍保留 rAF 回调，帧间隔
+    // 按真实经过时间推进 dt，墨的物理速度不变，只是采样降到 ~30fps）
+    if (
+      this.frameIntervalMs > 0 &&
+      this.last > 0 &&
+      now - this.last < this.frameIntervalMs
+    ) {
+      this.raf = requestAnimationFrame(this.loop);
+      return;
+    }
     const dt = this.last ? Math.min((now - this.last) / 1000, 0.05) : 0;
     this.last = now;
     if (dt > 0) this.step(dt);
