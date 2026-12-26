@@ -8,7 +8,7 @@
  * 每个线程一个独立注册名：主会话与划词辅助会话可能同时可见，共用同一名字
  * 会互相覆盖。
  *
- * 角标数字（1、2…）与蓝色下划线不能用 ::highlight 画（伪元素无法出角标），
+ * 角标数字（1、2…）与主色下划线不能用 ::highlight 画（伪元素无法出角标），
  * 这里顺带把 Range 的视口坐标（包围盒 + 逐行矩形）算出来，交给覆盖层渲染。
  */
 import type { ChatAnnotation } from "@/lib/composer/chat-annotation";
@@ -38,11 +38,11 @@ export function chatAnnotationHighlightName(threadKey: string): string {
 function highlightCss(name: string): string {
   return `
 ::highlight(${name}) {
-  background-color: color-mix(in oklab, oklch(0.88 0.11 250) 22%, transparent);
+  background-color: color-mix(in oklab, var(--primary) 22%, transparent);
   color: inherit;
 }
 .dark ::highlight(${name}) {
-  background-color: color-mix(in oklab, oklch(0.55 0.13 250) 22%, transparent);
+  background-color: color-mix(in oklab, var(--primary) 26%, transparent);
   color: inherit;
 }
 `;
@@ -188,7 +188,7 @@ export type ChatAnnotationMarker = {
   comment: string;
   /** 选区包围盒（视口坐标），角标居中挂在其上沿 */
   rect: ChatAnnotationRect;
-  /** 选区逐行矩形（视口坐标），用于画蓝色下划线 */
+  /** 选区逐行矩形（视口坐标），用于画主色下划线 */
   lines: ChatAnnotationRect[];
 };
 

@@ -66,7 +66,7 @@ export const AnnotationEditForm: FC<{
         onKeyDown={handleKeyDown}
         placeholder={t("chat.annotation.editPlaceholder")}
         style={{ maxHeight: 160 }}
-        className="min-h-0 max-h-40 resize-none overflow-y-auto overscroll-contain border-0 bg-transparent p-0 text-sm shadow-none focus-visible:border-0 focus-visible:bg-transparent focus-visible:ring-0 dark:bg-transparent"
+        className="min-h-0 max-h-40 resize-none overflow-y-auto overscroll-contain rounded-none border-0 bg-transparent p-0 text-sm shadow-none focus-visible:border-0 focus-visible:bg-transparent focus-visible:ring-0 dark:bg-transparent"
       />
       <div className="flex items-center justify-between gap-2">
         <Button

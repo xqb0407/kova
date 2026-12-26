@@ -89,7 +89,7 @@ export const AnnotationCommentField: FC<{
         placeholder={placeholder}
         style={{ maxHeight: 160 }}
         className={cn(
-          "min-h-0 max-h-40 resize-none overflow-y-auto overscroll-contain border-0 bg-transparent p-0 text-sm shadow-none focus-visible:border-0 focus-visible:bg-transparent focus-visible:ring-0 dark:bg-transparent",
+          "min-h-0 max-h-40 resize-none overflow-y-auto overscroll-contain rounded-none border-0 bg-transparent p-0 text-sm shadow-none focus-visible:border-0 focus-visible:bg-transparent focus-visible:ring-0 dark:bg-transparent",
           multiline ? "w-full" : "flex-1",
         )}
       />

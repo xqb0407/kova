@@ -123,7 +123,7 @@ function SelectionToolbarQuote({
       {children ?? (
         <>
           <QuoteIcon className="size-3.5" />
-          询问
+          添加注释
         </>
       )}
     </SelectionToolbarPrimitive.Quote>
@@ -148,7 +148,7 @@ const SelectionToolbarImpl: FC<
 > = ({ className, children, ...props }) => {
   return (
     <SelectionToolbarRoot className={className} {...props}>
-      {/* 传了 children 即由调用方完整接管工具条按钮（划词注释用自绘「询问」
+      {/* 传了 children 即由调用方完整接管工具条按钮（划词注释用自绘「添加注释」
           弹层替换默认的立即引用按钮）；不传则保留默认单条引用行为 */}
       {children ?? <SelectionToolbarQuote />}
     </SelectionToolbarRoot>

@@ -573,7 +573,7 @@ describe("buildPiSendInput 引用（「询问」）", () => {
   });
 });
 
-// —— 划词注释（「询问」→ 添加注释）——
+// —— 划词注释（划词 → 添加注释）——
 describe("buildPiSendInput 划词注释", () => {
   const message = (text: string): AppendMessage =>
     ({

@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * 划词「询问」后的注释弹层（图2）：评论可选，确认后写入草稿注释 store。
+ * 划词「添加注释」后的注释弹层（图2）：评论可选，确认后写入草稿注释 store。
  *
  * 宿主挂在 Thread 根内、SelectionToolbar 之外——点进 textarea 会让浏览器
  * 选区塌陷、工具栏随 selectionchange 卸载，弹层不能跟着工具栏陪葬。

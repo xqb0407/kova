@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * 划词工具栏的「询问」入口：点开图2 注释弹层（评论可选），确认后把
+ * 划词工具栏的「添加注释」入口：点开图2 注释弹层（评论可选），确认后把
  * 「原文 + 评论」存进当前线程的草稿注释 store（输入框出现「N 条注释」胶囊，
  * 消息里对应文字高亮）。
  *
@@ -124,7 +124,7 @@ export const SelectionToolbarAnnotate: FC<{ className?: string }> = ({
       )}
     >
       <QuoteIcon className="size-3.5" />
-      询问
+      添加注释
     </button>
   );
 };

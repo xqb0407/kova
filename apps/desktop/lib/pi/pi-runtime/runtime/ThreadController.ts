@@ -400,7 +400,7 @@ export const buildPiSendInput = (
       getCodeComment,
     );
     if (codeCommentsBlock) contextBlocks.push(codeCommentsBlock);
-    // 划词注释（「询问」→ 添加注释）：原文 + 评论写进隐藏块，模型据此理解
+    // 划词注释（划词 → 添加注释）：原文 + 评论写进隐藏块，模型据此理解
     // 用户在针对哪段话提要求；展示层还原成注释卡片，不进正文气泡
     if (annotations && annotations.length > 0) {
       contextBlocks.push(buildChatAnnotationsBlock(annotations));

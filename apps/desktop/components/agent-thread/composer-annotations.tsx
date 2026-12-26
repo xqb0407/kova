@@ -17,7 +17,10 @@ import {
 import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
 import { useT } from "@/lib/i18n";
 import type { ChatAnnotation } from "@/lib/composer/chat-annotation";
-import { removeChatAnnotation } from "@/lib/composer/chat-annotation-store";
+import {
+  openChatAnnotationEditPopover,
+  removeChatAnnotation,
+} from "@/lib/composer/chat-annotation-store";
 import {
   chatAnnotationStoreKey,
   useChatAnnotations,
@@ -82,6 +85,36 @@ export const ComposerAnnotations: FC = () => {
 
   const startEditing = (annotation: ChatAnnotation) => {
     cancelClose();
+    // 优先定位到消息里对应的数字角标处编辑；角标不在视口内时退回弹层内编辑
+    if (threadId) {
+      const marker = document.querySelector<HTMLElement>(
+        `[data-slot="aui_chat-annotation-marker"][data-annotation-id="${CSS.escape(annotation.id)}"]`,
+      );
+      const rect = marker?.getBoundingClientRect();
+      if (
+        rect &&
+        rect.width > 0 &&
+        rect.height > 0 &&
+        rect.bottom > 0 &&
+        rect.top < window.innerHeight &&
+        rect.right > 0 &&
+        rect.left < window.innerWidth
+      ) {
+        setOpen(false);
+        setEditingId(null);
+        openChatAnnotationEditPopover({
+          threadId,
+          annotationId: annotation.id,
+          rect: {
+            left: rect.left,
+            top: rect.top,
+            width: rect.width,
+            height: rect.height,
+          },
+        });
+        return;
+      }
+    }
     setEditingId(annotation.id);
   };
 
@@ -141,7 +174,7 @@ export const ComposerAnnotations: FC = () => {
                   data-slot="composer-annotation-row"
                   className="hover:bg-hover flex items-start gap-2 rounded-md px-2 py-1.5"
                 >
-                  <span className="mt-0.5 flex size-4.5 shrink-0 items-center justify-center rounded-full bg-blue-600 text-[10px] leading-none font-semibold text-white dark:bg-blue-500">
+                  <span className="bg-primary text-primary-foreground mt-0.5 flex size-4.5 shrink-0 items-center justify-center rounded-tl-full rounded-tr-full rounded-br-full rounded-bl-none text-[10px] leading-none font-semibold">
                     {index + 1}
                   </span>
                   <div className="min-w-0 flex-1">

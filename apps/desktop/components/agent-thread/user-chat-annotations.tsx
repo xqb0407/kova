@@ -20,7 +20,7 @@ export const UserChatAnnotations: FC<{
           data-slot="aui_user-chat-annotation"
           className="flex items-start gap-1.5"
         >
-          <span className="mt-0.5 flex size-4.5 shrink-0 items-center justify-center rounded-full bg-blue-600 text-[10px] leading-none font-semibold text-white dark:bg-blue-500">
+          <span className="bg-primary text-primary-foreground mt-0.5 flex size-4.5 shrink-0 items-center justify-center rounded-tl-full rounded-tr-full rounded-br-full rounded-bl-none text-[10px] leading-none font-semibold">
             {index + 1}
           </span>
           <div className="min-w-0 flex-1">

@@ -148,12 +148,12 @@ export const AnnotationHighlightSync: FC = () => {
                       key={index}
                       aria-hidden
                       data-slot="aui_chat-annotation-underline"
-                      className="pointer-events-none absolute rounded-full bg-blue-600 dark:bg-blue-500"
+                      className="pointer-events-none absolute rounded-full bg-primary"
                       style={{
                         left: line.left - clip.left,
-                        top: line.top - clip.top + line.height - 3,
+                        top: line.top - clip.top + line.height - 2,
                         width: line.width,
-                        height: 2,
+                        height: 1,
                       }}
                     />
                   ))}
@@ -163,8 +163,9 @@ export const AnnotationHighlightSync: FC = () => {
                         <button
                           type="button"
                           data-slot="aui_chat-annotation-marker"
+                          data-annotation-id={marker.id}
                           aria-label={`${marker.order}. ${marker.text}`}
-                          className="pointer-events-auto absolute flex size-4.5 -translate-x-1/2 -translate-y-full cursor-pointer items-center justify-center rounded-full bg-blue-600 text-[10px] leading-none font-semibold text-white shadow-sm transition-transform hover:scale-110 dark:bg-blue-500"
+                          className="bg-primary text-primary-foreground pointer-events-auto absolute flex size-4.5 -translate-x-1/2 -translate-y-full cursor-pointer items-center justify-center rounded-tl-full rounded-tr-full rounded-br-full rounded-bl-none text-[10px] leading-none font-semibold shadow-sm transition-transform hover:scale-110"
                           style={{
                             left: tail.left - clip.left + tail.width,
                             top: tail.top - clip.top - 2,
@@ -188,7 +189,10 @@ export const AnnotationHighlightSync: FC = () => {
                         </button>
                       }
                     />
-                    <TooltipContent side="top" className="max-w-80">
+                    <TooltipContent
+                      side="top"
+                      className="bg-popover text-popover-foreground **:data-[slot=tooltip-arrow]:hidden max-w-80 border px-3 py-2"
+                    >
                       <div className="flex flex-col gap-1">
                         <p className="text-muted-foreground text-xs wrap-break-word italic">
                           {marker.text}
