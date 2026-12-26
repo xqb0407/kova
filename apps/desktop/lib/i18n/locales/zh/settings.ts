@@ -304,6 +304,9 @@ export const zhSettings = {
     myThemesTitle: "我的主题",
     myThemesDesc: "对话里由 Agent 保存的命名主题；点击即可应用，删除不会改变当前外观。",
     myThemesAgentTitle: "允许 Agent 设计主题",
+    myThemesAskAgent: "让 Agent 设计",
+    myThemesAskPrompt:
+      "帮我创建一套应用外观主题：浅色用雪白底 + 松绿，深色用午夜松林，冬青红作为强调色，带一张雪景壁纸和雪花点缀；保存为「圣诞主题」并应用。",
     myThemesAgentError: "切换 AI 主题设计失败",
     myThemesEmpty: "还没有保存的主题。在对话里说「帮我做一个圣诞主题」试试。",
     myThemesApply: "应用主题",

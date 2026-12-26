@@ -8,7 +8,7 @@
  * 路径（含壁纸图安装），避免两套行为分叉。
  */
 import { useState, type FC } from "react";
-import { ImageIcon, SparklesIcon, Trash2Icon } from "lucide-react";
+import { ImageIcon, SparklesIcon, Trash2Icon, WandSparklesIcon } from "lucide-react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -19,6 +19,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { Button } from "@/components/ui/button";
 import { toast } from "@/components/ui/toast";
 import { cn } from "@/lib/utils";
 import { useT } from "@/lib/i18n";
@@ -91,6 +92,16 @@ export const MyThemes: FC = () => {
     }
   };
 
+  /** 让 Agent 设计主题：跳到新对话并把示例提示词写进输入框（壳层监听
+   *  kova:new-chat-prompt，见 base.tsx）。 */
+  const askAgent = () => {
+    window.dispatchEvent(
+      new CustomEvent("kova:new-chat-prompt", {
+        detail: t("settings.appearance.myThemesAskPrompt"),
+      }),
+    );
+  };
+
   const apply = (theme: UserTheme) => {
     const result = applyThemeFileToPrefs(theme.file);
     if (!result.ok) {
@@ -139,12 +150,25 @@ export const MyThemes: FC = () => {
           <div className="text-sm font-medium">
             {t("settings.appearance.myThemesAgentTitle")}
           </div>
-          <Switch
-            checked={themeSkill?.enabled === true}
-            disabled={!themeSkill || toggling}
-            onCheckedChange={(next) => void toggleAgent(next)}
-            aria-label={t("settings.appearance.myThemesAgentTitle")}
-          />
+          <div className="flex shrink-0 items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="gap-1.5"
+              disabled={themeSkill?.enabled !== true}
+              onClick={askAgent}
+            >
+              <WandSparklesIcon className="size-3.5" aria-hidden />
+              {t("settings.appearance.myThemesAskAgent")}
+            </Button>
+            <Switch
+              checked={themeSkill?.enabled === true}
+              disabled={!themeSkill || toggling}
+              onCheckedChange={(next) => void toggleAgent(next)}
+              aria-label={t("settings.appearance.myThemesAgentTitle")}
+            />
+          </div>
         </div>
         {themes.length === 0 ? (
           <div className="text-muted-foreground flex items-center gap-2.5 px-3 py-4 text-sm">

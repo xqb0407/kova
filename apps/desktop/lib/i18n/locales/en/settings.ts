@@ -316,6 +316,9 @@ export const enSettings: typeof zhSettings = {
     myThemesDesc:
       "Named themes saved by the agent in chat. Click to apply; deleting one does not change the current appearance.",
     myThemesAgentTitle: "Let the agent design themes",
+    myThemesAskAgent: "Ask the agent",
+    myThemesAskPrompt:
+      "Create an app appearance theme for me: light mode with a snow-white background and pine green, dark mode in midnight pine, holly red as the accent, with a snowy wallpaper and snow decorations. Save it as “Christmas” and apply it.",
     myThemesAgentError: "Failed to toggle agent theme design.",
     myThemesEmpty:
       "No saved themes yet. Ask in chat: “Create a Christmas theme for me”.",

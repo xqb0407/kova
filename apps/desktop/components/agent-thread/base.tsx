@@ -1303,6 +1303,31 @@ export const Base: FC = () => {
     void restoreLastUsedWorkspace().catch(() => {});
     void aui.threads.switchToNewThread();
   }, [aui]);
+  // 「新对话 + 预填草稿」：设置页等深层视图派发（如「我的主题」里的
+  // 让 Agent 设计主题）。壳层负责切回聊天、开新线程，再把示例提示词写进
+  // 输入框；switchToNewThread 完成后 composer 才属于新线程。
+  useEffect(() => {
+    const onNewChatPrompt = (e: Event) => {
+      const detail = (e as CustomEvent<unknown>).detail;
+      const prompt = typeof detail === "string" ? detail : "";
+      setView("chat");
+      setSearchOpen(false);
+      setActiveMenu("");
+      clearLastThread();
+      void restoreLastUsedWorkspace().catch(() => {});
+      void (async () => {
+        try {
+          await aui.threads.switchToNewThread();
+          if (prompt) aui.composer.setText(prompt);
+        } catch {
+          // 建线程失败时不预填，用户仍在聊天页可以手动开新对话
+        }
+      })();
+    };
+    window.addEventListener("kova:new-chat-prompt", onNewChatPrompt);
+    return () =>
+      window.removeEventListener("kova:new-chat-prompt", onNewChatPrompt);
+  }, [aui]);
   const sidebarHeaderContent = useMemo(
     () => (
       // 展开时显示在侧边栏顶栏；mac 的红绿灯避让（ml-18）由顶栏内组里
