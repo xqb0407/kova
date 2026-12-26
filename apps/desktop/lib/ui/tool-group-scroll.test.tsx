@@ -39,6 +39,12 @@ describe("ToolGroupContent", () => {
     expect(html).toContain("group-data-[variant=ghost]/tool-group-root:ms-2");
     // 行容器独立：缩进与行距在行容器上，不在滚动容器上。
     expect(html).toContain("ps-3");
+    // 恒预留滚动条槽位：跨过 max-h 时滚动条出现/消失不再把整块内容横移。
+    expect(html).toContain("[scrollbar-gutter:stable]");
+    // 内层 fade 必须关掉：opacity/transform/filter 的合成层会在 Windows 分数
+    // DPR 下让展开时的工具块文字重栅格化（约 1px 轻抖）。
+    expect(html).not.toContain("fade-in-0");
+    expect(html).not.toContain("data-open:[&>div]:animate-in");
   });
 
   test("live 标记落在折叠根上，内容层靠它判断这组还在不在长", () => {

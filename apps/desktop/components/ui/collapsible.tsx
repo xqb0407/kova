@@ -92,8 +92,9 @@ function CollapsibleContent({
       // 浏览器会退化成 transition-property: all，把 scrollbar-color 也纳入过渡，
       // 拖窗口时触发非合成动画。折叠动画只走 keyframes。
       //
-      // 展开反馈统一由「当前面板的直接子层」淡入承担：聊天视口里面板高度动画已
-      // 归零（逐帧高度在软件合成 + 分数 DPR 下会抖），淡入没有位移、不改变布局。
+      // 展开反馈默认由「当前面板的直接子层」淡入承担。聊天视口里的折叠
+      // （轮过程/工具组/工具行）传 fade={false} 关掉：opacity/transform/filter
+      // 的合成层会在 Windows 分数 DPR 下让展开中的文字重栅格化（约 1px 轻抖）。
       // 只作用直接子层，避免嵌套折叠被祖先的 open 误触发。
       className={cn(
         "transition-none",

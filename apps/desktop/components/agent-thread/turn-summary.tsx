@@ -57,9 +57,13 @@ import { LiveElapsed, formatDuration } from "./turn-parts";
 const VIEWPORT_SELECTOR = '[data-slot="aui_thread-viewport"]';
 
 /**
- * 轮内「过程」区：与 reasoning 同款的展开动画（Base UI Collapsible 的高度
- * 关键帧 + 同款缓动 + 内层 fade/slide/blur + 动画期间钉住视口滚动），收起后
- * 面板整体卸载，DOM 收益与之前「直接不渲染」一致。
+ * 轮内「过程」区：Base UI Collapsible 的高度关键帧 + 同款缓动 + 动画期间钉住
+ * 视口滚动，收起后面板整体卸载，DOM 收益与之前「直接不渲染」一致。
+ *
+ * 内层 fade 关掉（fade={false}）：与思考块同口径。opacity/transform/filter
+ * 关键帧会把整块过程内容临时提升为合成层，Windows 分数 DPR + 宽列半像素原点
+ * 下，层建立/销毁会让里面的工具块文字重栅格化，观感是展开时约 1px 的轻抖
+ * （2026-12 复现；打开右侧面板把列宽降到 max-width 以下时消失）。
  *
  * 间距数学（消息组是 gap-y-6 的 flex 列）：root 用 -mt-6 抵消自己那一段
  * 间隙，内层 pt-6 计入动画高度。于是收起时净贡献 0（回答紧跟在摘要行下方
@@ -81,7 +85,7 @@ const TurnProcess: FC<{
       style={{ ["--animation-duration" as string]: `${FOLD_ANIMATION_MS}ms` }}
     >
       <CollapsibleContent
-        fade={animateOpen}
+        fade={false}
         className={cn(
           "group/collapsible-content overflow-hidden outline-none",
           FOLD_EASE,
@@ -101,7 +105,6 @@ const TurnProcess: FC<{
             // 量多一截，动画收尾时再跳回去。过程消息本来就没有操作栏（轮中不挂），
             // 裁剪不会切掉任何可见内容。
             "overflow-hidden pt-2",
-            "transform-gpu",
             FOLD_EASE,
             "motion-reduce:animate-none",
             // 变量隔断：折叠高度只供面板的高度动画消费，继承到大型过程子树会在

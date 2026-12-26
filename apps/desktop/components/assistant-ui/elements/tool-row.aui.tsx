@@ -558,6 +558,9 @@ export const ToolRow: FC<ToolRowProps> = ({
             自定义展开内容（foldContent）只留收起方向——展开由 .tool-row-fold 的
             轨道折叠驱动（目标高度跟着内容实时长，见 globals.css 的注释） */}
         <CollapsibleContent
+          // 不跑内层 fade：与思考块/工具组同口径。opacity/transform/filter 的
+          // 合成层在 Windows 分数 DPR 下会让展开时的输出文字重栅格化（1px 轻抖）。
+          fade={false}
           className={cn(
             "relative overflow-hidden outline-none",
             `${FOLD_EASE} motion-reduce:animate-none`,

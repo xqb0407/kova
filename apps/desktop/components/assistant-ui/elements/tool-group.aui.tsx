@@ -273,6 +273,10 @@ function ToolGroupContent({
 
   return (
     <CollapsibleContent
+      // 不跑内层 fade：opacity/transform/filter 关键帧会把工具块内容临时提升为
+      // 合成层，Windows 分数 DPR + 宽列半像素原点下展开时文字会重栅格化
+      // （约 1px 轻抖）。思考块已按同口径关掉，这里保持一致。
+      fade={false}
       data-slot="tool-group-content"
       className={cn(
         "aui-tool-group-content relative overflow-hidden text-sm outline-none",
@@ -305,6 +309,9 @@ function ToolGroupContent({
           // 不加 overscroll-contain：滚到内层尽头后继续滚要能串到聊天视口，
           // 否则用户「读完这段继续往下」的动作会被内层吞掉。
           "group-data-[variant=ghost]/tool-group-root:max-h-[min(60dvh,28rem)] group-data-[variant=ghost]/tool-group-root:overflow-y-auto group-data-[variant=ghost]/tool-group-root:overflow-x-hidden",
+          // 恒预留滚动条槽位：跨过 max-h 时滚动条出现/消失不再改变行内容宽
+          // （Windows 经典滚动条占 6px，会整块横移）。思考正文/工具输出同口径。
+          "[scrollbar-gutter:stable]",
           // 左侧引导线画在滚动容器上（不是行容器上）：线要一直贯穿可见的
           // 那一段，行容器比容器高，线跟着内容滚走后下半段会缺一截。
           "group-data-[variant=ghost]/tool-group-root:border-border/60 group-data-[variant=ghost]/tool-group-root:border-s",
