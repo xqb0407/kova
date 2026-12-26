@@ -35,6 +35,7 @@ import { currentTurnOf } from "../sessions/registry";
 import { checkpointCapture, checkpointPrepare } from "../checkpoint/store";
 import { buildBrowserTools } from "./browser-tools";
 import { buildComputerTools } from "./computer-tools";
+import { buildThemeTools } from "./theme-tools";
 import { buildHostCapabilityTools } from "./host-capabilities";
 import { buildScreenshotTool } from "./screenshot-tool";
 import { buildImageGenTool } from "./imagegen-tool";
@@ -61,6 +62,7 @@ import {
   CORE_BROWSER_TOOL_NAMES,
 } from "./browser-skill";
 import { computerToolsAllowed } from "./computer-skill";
+import { themeToolsAllowed } from "./theme-skill";
 // 设计主题加载工具：注册受 designThemeToolRegistered() 控制（设计模式 UI 下线期间
 // 不注册）。提示词与管理工具文案读同一开关，避免要求模型调用不存在的工具。
 import {
@@ -778,7 +780,11 @@ const ACP_UNSUPPORTED_TOOLS = new Set([
 ]);
 
 function isAcpUnsupportedTool(name: string): boolean {
-  return name.startsWith("browser_") || ACP_UNSUPPORTED_TOOLS.has(name);
+  return (
+    name.startsWith("browser_") ||
+    name.startsWith("theme_") ||
+    ACP_UNSUPPORTED_TOOLS.has(name)
+  );
 }
 
 /**
@@ -795,7 +801,11 @@ const NO_DESKTOP_UI_TOOLS = new Set([
 ]);
 
 function isUnsupportedWithoutDesktopUi(name: string): boolean {
-  return name.startsWith("browser_") || NO_DESKTOP_UI_TOOLS.has(name);
+  return (
+    name.startsWith("browser_") ||
+    name.startsWith("theme_") ||
+    NO_DESKTOP_UI_TOOLS.has(name)
+  );
 }
 
 /** buildTools 的可选构建参数（不是运行期闭包，只在构建那一刻求值）。 */
@@ -898,6 +908,14 @@ export function buildTools(
   // 电脑控制工具同款技能门控（computer-use）：它读的是用户的真实桌面、
   // act 还会移动光标，常驻工具表会让模型"动不动就触发"——先 use_skill 再给工具。
   const computerAllowed = computerToolsAllowed({
+    cwd,
+    externalDirs: externalPaths,
+    threadId,
+    snapshot: skillSnapshot,
+  });
+  // 应用外观主题（app-theme）：严格技能门控——内置技能生效且本线程
+  // use_skill 加载过才注入；IM/ACP/无桌面 UI 形态在 themeToolsAllowed 里排除。
+  const themeAllowed = themeToolsAllowed({
     cwd,
     externalDirs: externalPaths,
     threadId,
@@ -1067,6 +1085,17 @@ export function buildTools(
     // 见 computer-skill.ts）。act 还会在 modes.ts 的审批表里逐次确认。
     // imagesReadable 传下去：模型读不了图时 observe 降级成纯文本，别塞 image 块。
     ...(computerAllowed ? buildComputerTools(threadId, { imagesReadable }) : []),
+    // 应用外观主题（theme_get/create/apply/delete）：配置事实源在渲染层
+    // localStorage，执行经 hostdb kind="theme" 转主进程再请求渲染层；工具
+    // 只在 app-theme 内置技能加载后出现（见 theme-skill.ts）。
+    ...(themeAllowed
+      ? buildThemeTools({
+          cwd,
+          threadId,
+          externalDirs: externalPaths,
+          ...(getSandboxPlan ? { getSandboxPlan } : {}),
+        })
+      : []),
     // 原生 v2 Host Bindings（browser/computer/web/panel/imagegen）：只在互动桌面面
     // 暴露；binding 所需技能已加载 + 宿主设置允许才出现，具体见 host-capabilities。
     ...buildHostCapabilityTools({

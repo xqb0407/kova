@@ -185,6 +185,15 @@ export const enSettings: typeof zhSettings = {
     foregroundDesc: "Body text and main icons in {mode} mode",
     background: "Background",
     backgroundDesc: "Pages and main surfaces in {mode} mode",
+    surface: "Shell / sidebar",
+    surfaceDesc:
+      "Sidebar, popover and shell color in {mode} mode; derived automatically when not overridden",
+    card: "Content card",
+    cardDesc:
+      "Main content card color in {mode} mode; derived automatically when not overridden",
+    codeSurface: "Code surface",
+    codeSurfaceDesc:
+      "Code block and monospace surface color in {mode} mode; derived automatically when not overridden",
     contrast: "Page contrast",
     contrastDesc: "Strength of borders, hovers and layers",
     soft: "Soft",
@@ -216,6 +225,7 @@ export const enSettings: typeof zhSettings = {
     sizeLarge: "Large",
     codeSizeStandard: "Standard (12px)",
     fontFollowTheme: "Follow theme",
+    fontFollowSystem: "Follow system",
     fontMicrosoftYaHei: "Microsoft YaHei",
     fontNotoSans: "Noto Sans SC",
     fontSerif: "Serif",
@@ -230,7 +240,7 @@ export const enSettings: typeof zhSettings = {
     wallpaperThemeDesc:
       "Theme default wallpaper; upload to replace.",
     wallpaperDesc:
-      "Background image cropped to the window ratio; choose where it shows.",
+      "Background image cropped to the window ratio; choose where it shows. The wallpaper is a local setting and survives theme/preset switches.",
     wallpaperChange: "Change wallpaper",
     wallpaperAddBtn: "Add wallpaper",
     wallpaperAdjust: "Adjust framing",
@@ -267,6 +277,10 @@ export const enSettings: typeof zhSettings = {
     wallpaperReadError: "Couldn't read this image — try another one",
     wallpaperSourceError: "The original wallpaper is unavailable — pick the image again",
     wallpaperSaveError: "Failed to save wallpaper: local storage is full",
+    wallpaperDisabledNotice:
+      "The wallpaper is currently off, so the window doesn't show it; the settings below are kept — flip the switch above to restore it.",
+    wallpaperModeNotice:
+      "The wallpaper only applies in {mode} mode and the window is currently in {current} mode, so it's hidden; the settings are kept and it comes back in {mode} mode.",
     wallpaperUpdated: "Wallpaper updated",
     wallpaperRemoved: "Wallpaper removed",
     modeLight: "Light mode",
@@ -297,6 +311,40 @@ export const enSettings: typeof zhSettings = {
       resetDesc:
         "Resets appearance and removes wallpaper; code and sounds unaffected.",
       resetDone: "Appearance reset to defaults",
+    },
+    myThemesTitle: "My themes",
+    myThemesDesc:
+      "Named themes saved by the agent in chat. Click to apply; deleting one does not change the current appearance.",
+    myThemesAgentTitle: "Let the agent design themes",
+    myThemesAgentError: "Failed to toggle agent theme design.",
+    myThemesEmpty:
+      "No saved themes yet. Ask in chat: “Create a Christmas theme for me”.",
+    myThemesApply: "Apply theme",
+    myThemesActive: "In use",
+    myThemesApplied: "Applied theme: {name}",
+    myThemesDelete: "Delete theme",
+    myThemesDeleteTitle: "Delete this theme?",
+    myThemesDeleteDesc:
+      "“{name}” will be removed from My themes; the current appearance stays unchanged.",
+    myThemesDeleted: "Deleted theme: {name}",
+    myThemesDeleteCancel: "Cancel",
+    myThemesImageBadge: "Wallpaper",
+    myThemesQuota:
+      "Theme library is full; delete an old theme or remove its wallpaper image.",
+    decorations: {
+      title: "Ambient decorations",
+      desc: "Particle layers a theme can carry (snow, petals, lanterns, fireflies); changes apply instantly.",
+      enable: "Enable ambient decorations",
+      enableDesc:
+        "Renders the selected scene's particles in the chat area; goes static when the system asks for reduced motion.",
+      scene: "Scene",
+      sceneSnow: "Snow",
+      scenePetals: "Petals",
+      sceneLantern: "Lanterns",
+      sceneFireflies: "Fireflies",
+      intensity: "Density",
+      intensitySparse: "Sparse",
+      intensityDense: "Dense",
     },
     codePreviewInUse: "In use",
     codePreviewDark: "Dark",

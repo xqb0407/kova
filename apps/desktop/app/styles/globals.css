@@ -1053,6 +1053,16 @@ html[data-wallpaper][data-wallpaper-targets~="sidebar"] [data-wallpaper-surface=
   opacity: var(--wallpaper-opacity, 1);
   pointer-events: none;
 }
+/* 只铺会话/其他页面、不铺侧栏时，没有跨窗格的连续底图需要维持。
+   仍用 background-attachment: fixed 会让图片按整窗视口定位、再被当前窗格
+   裁一刀——未选侧栏的那一块正好被裁掉，会话区看起来“缺一角/显示不全”。
+   这里改成按窗格自身尺寸 cover，选中的区域能看到完整构图。 */
+html[data-wallpaper]:not([data-wallpaper-targets~="sidebar"])
+  [data-wallpaper-surface="chat"]::before,
+html[data-wallpaper]:not([data-wallpaper-targets~="sidebar"])
+  [data-wallpaper-surface="pages"]::before {
+  background-attachment: scroll;
+}
 /* 染色层必须叠在图片之上：负 z-index 的 ::before 绘制在窗格自身背景之上，
    所以窗格底色压不住壁纸；这里用「遮罩 + 主题底色」二次合成，保证正文可读。
    --wallpaper-veil 由强度滑杆反比给出（强度越高越薄），base 值兜底 68%。 */

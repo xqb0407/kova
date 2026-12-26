@@ -44,6 +44,14 @@ import { Label } from "../ui/label";
  *   （sidecar abort 本轮），计划文件保留。
  */
 
+/** 工具名 → 审批卡标题（未知工具保留 mono 原名，便于排查） */
+const TOOL_DISPLAY_NAME: Record<string, string> = {
+  theme_create: "创建外观主题",
+  theme_update: "修改外观主题",
+  theme_apply: "应用外观主题",
+  theme_delete: "删除外观主题",
+};
+
 /** 工具参数的一行摘要（与 tool-fallback 卡片的风格一致） */
 function summarizeInput(toolName: string, input: unknown): string {
   if (!input || typeof input !== "object") return "";
@@ -75,7 +83,15 @@ function summarizeInput(toolName: string, input: unknown): string {
                     ? `${String(i.sessionId ?? "")} → ${String(i.title ?? "")}`
                     : toolName === "session_archive"
                       ? `${i.archived === true ? "归档" : "恢复"} ${String(i.sessionId ?? "")}`
-                      : undefined;
+              : toolName === "theme_create"
+                ? `创建主题：${String(i.name ?? "")}`
+                : toolName === "theme_update"
+                  ? `修改主题：${String(i.name ?? "")}`
+                  : toolName === "theme_apply"
+                          ? `应用主题：${String(i.name ?? "")}`
+                          : toolName === "theme_delete"
+                            ? `删除主题：${String(i.name ?? "")}`
+                            : undefined;
   const s = typeof raw === "string" ? raw : JSON.stringify(input);
   const oneLine = s.replace(/\s+/g, " ").trim();
   return oneLine.length > 120 ? `${oneLine.slice(0, 120)}…` : oneLine;

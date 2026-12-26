@@ -564,6 +564,13 @@ export async function dispatchHostQuery(db: Db, msg: any): Promise<string> {
       if (!/^https?:\/\//i.test(url)) throw new Error("open_external: 仅允许 http(s) 链接");
       await shell.openExternal(url);
       data = { ok: true };
+    } else if (kind === "theme") {
+      // 应用外观主题（theme_* 工具）：异步旁路，不进 db 串行；主进程把请求
+      // 转给渲染层 theme-agent-bridge 读写 ui.prefs / ui.themes。
+      const { runThemeAgent } = await import("./theme-agent");
+      const action = (params as { action?: unknown } | null)?.action;
+      const payload = (params as { payload?: unknown } | null)?.payload;
+      data = await runThemeAgent(action, payload);
     } else if (kind === "tool") {
       // 工具执行（阶段②）：不进 db 串行锁——长 bash 不阻塞其他 host_query
       const envelope = { ...(params ?? {}) };

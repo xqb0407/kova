@@ -39,6 +39,7 @@ import {
   CONTROL_BROWSER_SKILL,
 } from "../tools/browser-skill";
 import { computerToolsAllowed, COMPUTER_TOOL_MARKER, CONTROL_COMPUTER_SKILL } from "../tools/computer-skill";
+import { APP_THEME_SKILL } from "../tools/theme-skill";
 import type { SkillLoadedCallback } from "../skills/skill-use-tool";
 import { buildSessionControlTools } from "../tools/session-tools";
 import { buildTeamMemberTools, buildTeamTools } from "../teams/tools";
@@ -550,6 +551,7 @@ function rebuildOnBuiltinSkillLoaded(run: Running): SkillLoadedCallback {
     if (
       info.name !== CONTROL_BROWSER_SKILL &&
       info.name !== CONTROL_COMPUTER_SKILL &&
+      info.name !== APP_THEME_SKILL &&
       !hostCapabilityNeedsRebuildForSkill(info)
     ) {
       return;
@@ -1813,7 +1815,11 @@ export async function resolveSession(
     () => run.persistedCwd,
     // seedTools 构造时 run 还没声明；运行期按 threadId 从驻留表取回同一个 run。
     (info) => {
-      if (info.name !== CONTROL_BROWSER_SKILL && info.name !== CONTROL_COMPUTER_SKILL) {
+      if (
+        info.name !== CONTROL_BROWSER_SKILL &&
+        info.name !== CONTROL_COMPUTER_SKILL &&
+        info.name !== APP_THEME_SKILL
+      ) {
         return;
       }
       const current = running.get(threadId);

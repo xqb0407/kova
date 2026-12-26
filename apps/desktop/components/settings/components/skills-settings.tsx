@@ -130,6 +130,10 @@ const MarkdownText = dynamic(
 
 const SCOPE_LABEL = SKILL_SCOPE_LABEL_KEY;
 
+/** 应用外观主题的内置技能：允许启用/禁用作为 AI 主题设计总开关；
+ *  编辑/删除仍按内置托管锁死（文件升级会覆盖/补回）。 */
+const AGENT_THEME_SKILL = "app-theme";
+
 /** 作用域页签 → 标题/说明的词典键（字面量，键位守卫测试要求） */
 const TAB_LABEL: Record<"compat" | "workspace" | "system", string> = {
   compat: "settings.skills.sectionCompat",
@@ -515,8 +519,10 @@ const SkillViewDialog: FC<{
     setConfirmingDelete(false);
   }, [entry?.scope, entry?.name, open]);
   if (!entry) return null;
-  // 与卡片同口径：内置托管整卡只读（编辑/删除/禁用都不生效，见 SkillCard）
+  // 与卡片同口径：内置托管整卡只读；app-theme 例外，允许启用/禁用作为
+  // AI 主题设计总开关（编辑/删除仍锁死）。
   const locked = entry.builtinManaged === true;
+  const toggleLocked = locked && entry.name !== AGENT_THEME_SKILL;
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="flex h-[calc(100dvh-6rem)] max-h-[860px] w-full flex-col gap-0 overflow-hidden p-0 sm:max-w-5xl">
@@ -579,14 +585,14 @@ const SkillViewDialog: FC<{
         {/* 页脚：左侧启用/禁用与删除，右侧关闭与编辑（与参考图同层级） */}
         <div className="flex flex-wrap items-center justify-between gap-2 px-6 py-4">
           <div className="flex items-center gap-2">
-            <Tooltip disabled={!locked}>
+            <Tooltip disabled={!toggleLocked}>
               <TooltipTrigger
                 render={
-                  <span tabIndex={locked ? 0 : -1} className="inline-flex">
+                  <span tabIndex={toggleLocked ? 0 : -1} className="inline-flex">
                     <Button
                       variant="outline"
                       size="sm"
-                      disabled={locked}
+                      disabled={toggleLocked}
                       onClick={() => onToggle(!entry.enabled)}
                     >
                       {entry.enabled ? t("settings.skills.disable") : t("settings.skills.enable")}
@@ -674,9 +680,10 @@ const SkillCard: FC<{
   const t = useT();
   const compatTag = COMPAT_TAG[entry.scope];
   // 内置托管：文件随应用分发，启动时按 manifest 写回（builtin-sync）——删除会
-  // 被下次同步补回、编辑升级时被覆盖、禁用则等于把浏览器工具门控退回旧行为。
-  // 三者都没有长期意义，整卡按只读处理，只留预览入口。
+  // 被下次同步补回、编辑升级时被覆盖。整卡按只读处理，只留预览入口；
+  // app-theme 例外：允许启用/禁用，作为 AI 主题设计总开关。
   const locked = entry.builtinManaged === true;
+  const toggleLocked = locked && entry.name !== AGENT_THEME_SKILL;
   return (
     <article
       className={cn(
@@ -804,9 +811,9 @@ const SkillCard: FC<{
         <Switch
           checked={entry.enabled}
           onCheckedChange={onToggle}
-          disabled={locked}
+          disabled={toggleLocked}
           title={
-            locked ? t("settings.skills.builtinManagedLocked") : undefined
+            toggleLocked ? t("settings.skills.builtinManagedLocked") : undefined
           }
           aria-label={t("settings.skills.enableAria", { name: entry.name })}
         />

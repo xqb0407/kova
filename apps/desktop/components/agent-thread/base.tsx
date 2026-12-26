@@ -24,6 +24,7 @@ import {
   type LayoutChangedMeta,
 } from "react-resizable-panels";
 import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
+import { DecorationLayer } from "@/components/runtime/decoration-layer";
 import { Button } from "@/components/ui/button";
 import {
   ResizablePanel,
@@ -1342,6 +1343,8 @@ export const Base: FC = () => {
           : undefined
       }
     >
+      {/* 氛围点缀（v2）：主题可携带 canvas 粒子层，位于卡片底色/壁纸之上、正文之下 */}
+      <DecorationLayer area={activeMenu === "" ? "chat" : "pages"} />
       {/* 自动化页环境光：挂在卡片内顶缘（header 之下、内容之上），
           光带从卡片顶垂下；固定不随内容滚 */}
       {/* {activeMenu === "automation" && (

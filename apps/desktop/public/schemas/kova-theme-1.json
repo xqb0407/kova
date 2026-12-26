@@ -75,10 +75,11 @@
       "properties": {
         "uiFont": {
           "enum": [
-            "default", "inter", "segoe", "yahei", "roboto", "open-sans",
-            "noto-sans-sc", "serif", "kai", "wenkai", "mono", "jetbrains"
+            "default", "system", "inter", "segoe", "yahei", "roboto",
+            "open-sans", "noto-sans-sc", "serif", "kai", "wenkai", "mono",
+            "jetbrains"
           ],
-          "description": "界面字体；default = 跟随主题预设的字体配对。"
+          "description": "界面字体；default = 跟随主题预设的字体配对，system = 跟随系统 UI 字体。"
         },
         "uiFontSize": {
           "enum": ["sm", "md", "lg"],
@@ -162,6 +163,38 @@
         }
       ],
       "description": "壁纸配置；null = 移除壁纸。主题自带壁纸不属于用户数据，不在文件里。"
+    },
+    "decorations": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled", "scene", "intensity", "motion"],
+          "properties": {
+            "enabled": { "type": "boolean", "description": "是否启用氛围点缀。" },
+            "scene": {
+              "enum": ["snow", "petals", "lantern", "fireflies"],
+              "description": "点缀场景：雪花 / 花瓣 / 灯笼 / 流萤。"
+            },
+            "intensity": {
+              "type": "number", "minimum": 0, "maximum": 100,
+              "description": "粒子密度 0–100。"
+            },
+            "motion": {
+              "enum": ["off", "subtle", "full"],
+              "description": "动效强度：off = 静态帧，subtle = 慢速，full = 正常。"
+            },
+            "targets": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": { "enum": ["chat", "sidebar", "pages"] },
+              "description": "点缀区域；省略 = 仅会话区。"
+            }
+          }
+        }
+      ],
+      "description": "氛围点缀（canvas 粒子层）；null = 移除点缀。省略 = 保留当前设置。"
     }
   },
   "definitions": {
@@ -175,7 +208,23 @@
       "additionalProperties": false,
       "properties": {
         "background": { "$ref": "#/definitions/hex" },
-        "foreground": { "$ref": "#/definitions/hex" }
+        "foreground": { "$ref": "#/definitions/hex" },
+        "surface": {
+          "$ref": "#/definitions/hex",
+          "description": "壳层/侧栏/弹层底色；省略时由 background/foreground 派生。"
+        },
+        "card": {
+          "$ref": "#/definitions/hex",
+          "description": "主内容卡片底色；省略时由 background/foreground 派生。"
+        },
+        "codeSurface": {
+          "$ref": "#/definitions/hex",
+          "description": "代码块/等宽区域底色；省略时由 foreground + surface 派生。"
+        },
+        "accent": {
+          "$ref": "#/definitions/hex",
+          "description": "该模式独立强调色；优先于 accentCustom/命名强调色/预设强调色。"
+        }
       }
     },
     "dataImage": {

@@ -93,15 +93,28 @@ type AccentTokens = {
   ring: string;
 };
 
-/** 强调色的最终取值：自定义 > 命名强调色 > 预设强调色 > 前景（单色） */
+/** 强调色的最终取值：模式覆盖 > 自定义 > 命名强调色 > 预设强调色 > 前景（单色） */
 function resolveAccent(
-  input: Pick<ThemeInput, "themePreset" | "accent" | "accentCustom">,
+  input: Pick<
+    ThemeInput,
+    "themePreset" | "themeOverrides" | "accent" | "accentCustom"
+  >,
   mode: ColorMode,
   foreground: string,
   background: string,
   mixFg: (value: number) => string,
   neutralRingPct: number,
 ): AccentTokens {
+  // 每个模式独立覆盖：浅色想要深红、深色想要亮红时不必二选一。
+  const override = normalizeHex(input.themeOverrides?.[mode]?.accent ?? "");
+  if (override) {
+    const primary = adaptAccent(override, mode) ?? override;
+    return {
+      primary,
+      primaryForeground: accentTextOn(primary, background),
+      ring: primary,
+    };
+  }
   const custom = normalizeHex(input.accentCustom ?? "");
   if (custom) {
     const primary = adaptAccent(custom, mode) ?? custom;
@@ -189,12 +202,18 @@ export function resolveTheme(
   // 旧版 Kova 预设没有 surface：壳层/弹出层仍走原有派生，保持旧观感。
   // 用户覆盖底色后壳层回退派生，避免侧栏停在预设 surface 与新底色错位。
   const userBackground = normalizeHex(input.themeOverrides?.[mode]?.background ?? "");
+  const userSurface = normalizeHex(input.themeOverrides?.[mode]?.surface ?? "");
+  const userCard = normalizeHex(input.themeOverrides?.[mode]?.card ?? "");
+  const userCodeSurface = normalizeHex(
+    input.themeOverrides?.[mode]?.codeSurface ?? "",
+  );
   const explicitSurface = normalizeHex(presetColors.surface ?? "");
   const hasExplicitSurface = !userBackground && explicitSurface !== null;
-  const surface = hasExplicitSurface ? explicitSurface : mixFg(sidebarPct);
-  const sidebar = hasExplicitSurface ? explicitSurface : mixFg(sidebarPct);
-  const card = mixFg(cardPct);
-  const popover = hasExplicitSurface ? explicitSurface : card;
+  const surface =
+    userSurface ?? (hasExplicitSurface ? explicitSurface : mixFg(sidebarPct));
+  const sidebar = surface;
+  const card = userCard ?? mixFg(cardPct);
+  const popover = userSurface ?? (hasExplicitSurface ? explicitSurface : card);
 
   return {
     "--background": background,
@@ -254,7 +273,9 @@ export function resolveTheme(
     "--hover": `rgb(${overlay} / ${pct(clamp(hoverBase * k, 0, 100))})`,
     "--active": `rgb(${overlay} / ${pct(clamp(activeBase * k, 0, 100))})`,
     "--selected": "var(--muted)",
-    "--code-surface": `color-mix(in oklab, var(--foreground) 4%, ${surfaceBase})`,
+    "--code-surface":
+      userCodeSurface ??
+      `color-mix(in oklab, var(--foreground) 4%, ${surfaceBase})`,
     "--drop-line": "color-mix(in oklab, var(--primary) 45%, transparent)",
     "--focus-ring": accent.primary,
     "--overlay": overlay,

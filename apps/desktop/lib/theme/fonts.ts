@@ -12,6 +12,7 @@
  */
 export type FontFamilyName =
   | "default"
+  | "system"
   | "inter"
   | "segoe"
   | "yahei"
@@ -48,6 +49,11 @@ export const DEFAULT_CODE_FONT_STACK =
 /** UI 字体档位；default = 跟随当前主题预设，预设未指定时回退系统栈 */
 export const UI_FONT_OPTIONS: FontOption<FontFamilyName>[] = [
   { value: "default", label: "跟随主题", stack: "var(--app-font-sans)" },
+  {
+    value: "system",
+    label: "跟随系统",
+    stack: `ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, ${CJK_FALLBACK}, "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif`,
+  },
   {
     value: "inter",
     label: "Inter",

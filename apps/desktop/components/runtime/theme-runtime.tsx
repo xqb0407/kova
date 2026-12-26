@@ -2,6 +2,7 @@
 
 import { useEffect, useLayoutEffect } from "react";
 import { forceApplyPrefs } from "@/lib/settings/ui-prefs";
+import { installThemeAgentBridge } from "@/lib/settings/theme-agent-bridge";
 
 /** SSR 阶段没有 layout effect，用同构别名避免 React 的 useLayoutEffect 警告 */
 const useIsomorphicLayoutEffect =
@@ -17,5 +18,7 @@ export function ThemeRuntime() {
   useIsomorphicLayoutEffect(() => {
     forceApplyPrefs();
   }, []);
+  // Agent 主题桥：只在桌面壳安装（远程网页没有 kovaHost，install 内部 no-op）。
+  useEffect(() => installThemeAgentBridge(), []);
   return null;
 }

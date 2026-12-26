@@ -1134,6 +1134,9 @@ export const APPROVAL_REQUIRED_TOOLS = new Set([
   PLUGIN_MGMT_TOOL_NAMES.scaffold,
   // 改全局称呼/风格/人设/规则是用户可见的持久改动；get 只读不进审批
   PERSONALIZATION_TOOL_NAMES.update,
+  // 删除保存的外观主题会丢掉主题里带的壁纸图，不可撤销；创建/应用主题
+  // 是可逆的视觉改动，不在这里逐次拦（模型侧仍要先征得用户同意）。
+  "theme_delete",
   // 跨会话写：创建/派发会消耗模型调用并让另一个会话执行工具，与 write 同级
   // 逐次确认；读取/等待/停止不进审批（interrupt 是安全阀，不应再要一张卡）。
   "session_create",

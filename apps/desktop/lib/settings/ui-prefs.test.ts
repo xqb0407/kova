@@ -67,9 +67,60 @@ describe("migratePrefs", () => {
     expect(p.themeOverrides.dark).toEqual({ foreground: "#101010" });
   });
 
+  test("扩展角色覆盖只保留合法 hex", () => {
+    const p = migratePrefs({
+      themeOverrides: {
+        light: {
+          surface: "#112233",
+          card: "nope",
+          codeSurface: "#334455",
+          accent: "#7C5CFF",
+        },
+        dark: {},
+      },
+    });
+    expect(p.themeOverrides.light).toEqual({
+      surface: "#112233",
+      codeSurface: "#334455",
+      accent: "#7c5cff",
+    });
+  });
+
+  test("点缀配置校验：非法场景/密度夹取，缺省区域只铺会话", () => {
+    const p = migratePrefs({
+      decorations: { enabled: true, scene: "rain", intensity: 999, motion: "nope" },
+    });
+    expect(p.decorations).toEqual({
+      enabled: true,
+      scene: "snow",
+      intensity: 100,
+      motion: "subtle",
+      targets: ["chat"],
+    });
+    expect(migratePrefs({ decorations: null }).decorations).toBeNull();
+    expect(migratePrefs({}).decorations).toBeNull();
+  });
+
   test("强调色自定义值非法则丢弃", () => {
     expect(migratePrefs({ accentCustom: "#7C5CFF" }).accentCustom).toBe("#7c5cff");
     expect(migratePrefs({ accentCustom: "javascript:1" }).accentCustom).toBeNull();
+  });
+
+  test("selectThemePreset 清覆盖/自定义强调色并恢复跟随主题字体", async () => {
+    const { selectThemePreset, getUiPrefs, setUiPref } = await import("./ui-prefs");
+    // 模拟 AI 主题留下的状态：显式文楷字体 + 自定义色 + 覆盖
+    setUiPref("fontFamily", "wenkai");
+    setUiPref("themeOverrides", { light: { background: "#111111" }, dark: {} });
+    setUiPref("accentCustom", "#ff0000");
+    selectThemePreset("harbor");
+    const p = getUiPrefs();
+    expect(p.fontFamily).toBe("default");
+    expect(p.themeOverrides).toEqual({ light: {}, dark: {} });
+    expect(p.accentCustom).toBeNull();
+    expect(p.themePreset).toBe("harbor");
+    // 收尾：把模块状态还原成默认，不影响同文件其他用例
+    selectThemePreset("kova");
+    expect(getUiPrefs().fontFamily).toBe("default");
   });
 
   test("对比度/圆角/代码字号 clamp 到合法区间", () => {

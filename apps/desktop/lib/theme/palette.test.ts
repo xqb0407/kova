@@ -9,6 +9,7 @@ import {
   wallpaperVeil,
   type ThemeInput,
 } from "./palette";
+import { adaptAccent } from "./color";
 
 const base: ThemeInput = {
   themePreset: "kova",
@@ -49,6 +50,32 @@ describe("resolveBaseColors", () => {
 });
 
 describe("resolveTheme", () => {
+  test("surface/card/codeSurface 与每模式 accent 覆盖生效", () => {
+    const tokens = resolveTheme(
+      {
+        ...base,
+        themeOverrides: {
+          light: {
+            surface: "#112233",
+            card: "#223344",
+            codeSurface: "#334455",
+            accent: "#7c5cff",
+          },
+          dark: {},
+        },
+      },
+      "light",
+    );
+    expect(tokens["--surface"]).toBe("#112233");
+    expect(tokens["--sidebar"]).toBe("#112233");
+    expect(tokens["--popover"]).toBe("#112233");
+    expect(tokens["--card"]).toBe("#223344");
+    expect(tokens["--code-surface"]).toBe("#334455");
+    expect(tokens["--primary"]).toBe(
+      adaptAccent("#7c5cff", "light") ?? "#7c5cff",
+    );
+  });
+
   test("默认主题保持单色强调：primary = 前景、primary-foreground = 背景", () => {
     const tokens = theme();
     expect(tokens["--background"]).toBe("#ffffff");
