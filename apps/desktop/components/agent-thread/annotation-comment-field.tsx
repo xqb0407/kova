@@ -75,7 +75,7 @@ export const AnnotationCommentField: FC<{
     <div
       ref={containerRef}
       className={cn(
-        "border-border/70 bg-background focus-within:border-ring focus-within:ring-ring/50 rounded-[10px] border px-3 py-1.5 transition-colors focus-within:ring-1",
+        "border-border/70 bg-background focus-within:border-ring rounded-[10px] border px-3 py-1.5 transition-colors",
         multiline ? "flex flex-col gap-1" : "flex items-center gap-1.5",
       )}
     >
