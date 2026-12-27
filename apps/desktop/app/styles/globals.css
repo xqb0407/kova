@@ -475,6 +475,11 @@
      真身由 thread.tsx 按主题合成 85% 薄纱后经内联样式挂在会话根上；这里只是兜底，
      免得任何没挂到会话根的渲染场景（预览页、独立挂载的 composer）底色直接落空 */
   --composer-bg: var(--background);
+  /* 输入卡圆角/内宽：thread.tsx 仍按主对话口径内联覆盖（24px / 8px）；
+     这里兜底让 Composer 在 Thread 之外（其他智能体页面、预览页）独立挂载
+     时也有正确外观 */
+  --composer-radius: 24px;
+  --composer-padding: 8px;
   /* 输入卡描边（agy 同款做法）：不用 --border 的实心灰线，改成前景色的极淡透明黑，
      白卡上像一层"哈气"；聚焦只提一档，不抢正文视线 */
   --composer-hairline: oklch(0 0 0 / 0.06);

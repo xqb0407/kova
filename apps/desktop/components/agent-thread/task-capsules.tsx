@@ -59,10 +59,9 @@ import {
   stopBgTask,
   useThreadBgTasks,
 } from "@/lib/pi/pi-bg-tasks";
-import { useSideChatScope } from "@/lib/side-chat/scope";
+import { useT } from "@/lib/i18n";
 import { focusPanelTab } from "@/lib/panels/panel-tabs";
 import { resultText } from "@/lib/panels/panel-activity";
-import { useT } from "@/lib/i18n";
 import { GoalCapsule } from "@/components/agent-thread/goal-strip";
 import { useSessionMode } from "@/lib/pi/pi-session-mode";
 import { isGoalAwaitingConfirmation, useGoalState } from "@/lib/pi/pi-goal";
@@ -864,13 +863,29 @@ const BackgroundCapsule: FC<{
 /* ------------------------------ 胶囊行（顶层） ------------------------------ */
 
 /**
+ * 胶囊的副作用水合：todo/后台快照按线程拉一次，后台事件订阅幂等启动。
+ *
+ * 与渲染分离：副屏等隐藏胶囊的宿主仍要挂它——`AdaptiveSendButton` 的后台
+ * 任务计数与「停止」提示读的是同一份 bg 快照，不水合会看到空计数。
+ */
+export const ComposerTaskCapsuleHydrator: FC = () => {
+  const threadId = useAuiState((s) => s.threads.mainThreadId);
+  useEffect(() => {
+    if (!threadId) return;
+    fetchTodoState(threadId);
+    startBgTasksWatch();
+    fetchBgTasks(threadId);
+  }, [threadId]);
+  return null;
+};
+
+/**
  * 状态胶囊行：挂在输入框底簇里——PromptQueueBar 之前、审批/目标条之后：
  * 队列条与输入卡是连体灰背板必须相邻，胶囊贴在队列条上方（无队列时紧贴
  * 输入卡），不会被提升到阻塞卡上面而显得割裂。
- * 有数据才展开（grid 0fr↔1fr 高度过渡，出现/消失不顶跳输入框）；副屏
- * （划词辅助会话）不渲染——它收敛成「输入 + 发送」。水合在这里做（原 header 徽标与
- * 快速查看分区各自的水合都由本组件接管）：todo/后台快照按线程拉一次，
- * 幂等去重；子代理 watch 幂等启动。
+ * 有数据才展开（grid 0fr⇄1fr 高度过渡，出现/消失不顶跳输入框）；副屏
+ * （划词辅助会话）由 ComposerSections 按 features.sections.taskCapsules
+ * 关闭——它收敛成「输入 + 发送」，水合交给上面的 ComposerTaskCapsuleHydrator。
  *
  * 历史兜底（2026-12 补）：旧会话/重启后 run store 与后台台账都为空——从
  * 消息流重建历史 Task 委派与后台 bash 命令（同迁移前快速查看的口径），
@@ -879,7 +894,6 @@ const BackgroundCapsule: FC<{
  * 空闲快照（新 Task 半成形/流式增量不扫，实时运行中由会话索引 summary 覆盖）。
  */
 export const ComposerTaskCapsules: FC = () => {
-  const sideChat = useSideChatScope() != null;
   const aui = useAui();
   const threadId = useAuiState((s) => s.threads.mainThreadId);
   const messageCount = useAuiState((s) => s.thread.messages.length);
@@ -894,13 +908,6 @@ export const ComposerTaskCapsules: FC = () => {
   const goalVisible =
     (!!goalSnap.goal && !isGoalAwaitingConfirmation(goalSnap.goal)) ||
     (sessionMode === "goal" && !goalSnap.goal);
-
-  useEffect(() => {
-    if (!threadId) return;
-    fetchTodoState(threadId);
-    startBgTasksWatch();
-    fetchBgTasks(threadId);
-  }, [threadId]);
 
   // 历史重建：空闲期消息稳定（无 token 更新），运行期冻结上一拍空闲快照
   const scanRef = useRef<{ threadId: string; messages: readonly CapsuleMessage[] }>({
@@ -945,7 +952,7 @@ export const ComposerTaskCapsules: FC = () => {
     historySubagents: history.delegations.length,
     commands,
   });
-  if (sideChat || !threadId) return null;
+  if (!threadId) return null;
   const visible = !!todoState || !!bgState || goalVisible;
 
   return (

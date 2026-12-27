@@ -149,6 +149,8 @@ type SlashCommandDef = {
   desktopOnly?: boolean;
   /** 远程项目不提供（文件树暂不支持，门控与 tab-registry 同源） */
   remoteUnsupported?: boolean;
+  /** 能力档入口（问答/计划/目标/团队）：副屏等不承载能力档的宿主不展示 */
+  capabilityMode?: boolean;
   /**
    * 命令动作。ctx.threadId 是当前会话线程（面板类命令用不到，模式类命令要用它发
    * set_mode）——菜单在这一层才拿得到 threadId，所以作为参数注入而不是模块级闭包。
@@ -184,6 +186,7 @@ const SLASH_COMMANDS: readonly SlashCommandDef[] = [
     description: "团队模式：多个独立改代码任务并行（独立 Worktree，统一验收合并）",
     icon: "Users",
     desktopOnly: true,
+    capabilityMode: true,
     run: ({ threadId }) => switchMode(threadId, "team", "/team"),
   },
   {
@@ -229,6 +232,7 @@ const SLASH_COMMANDS: readonly SlashCommandDef[] = [
     label: "/plan",
     description: "切到计划模式：先出计划，批准后再实施",
     icon: "ClipboardList",
+    capabilityMode: true,
     run: ({ threadId }) => switchMode(threadId, "plan", "/plan"),
   },
   {
@@ -236,6 +240,7 @@ const SLASH_COMMANDS: readonly SlashCommandDef[] = [
     label: "/ask",
     description: "切到问答模式：只读工具，问问题就得到答案",
     icon: "MessageCircleQuestion",
+    capabilityMode: true,
     run: ({ threadId }) => switchMode(threadId, "ask", "/ask"),
   },
   {
@@ -243,6 +248,7 @@ const SLASH_COMMANDS: readonly SlashCommandDef[] = [
     label: "/goal",
     description: "切到目标模式：说一个目标，我跨轮把它做完",
     icon: "Target",
+    capabilityMode: true,
     run: ({ threadId }) => switchMode(threadId, "goal", "/goal"),
   },
   {
@@ -420,14 +426,14 @@ export function useMcpPromptsByServer(workspace: string | null) {
 /** `/` 指令菜单：命令 + 技能 + MCP 工具 三分类 adapter，供 ComposerTriggerPopover 展开。
  *  includeCommands=false 时去掉面板类命令（自动化弹窗里没有可开的面板，留着只会误导）。 */
 export function useComposerSlashMenu(
-  opts: { includeCommands?: boolean } = {},
+  opts: { includeCommands?: boolean; includeCapabilityModes?: boolean } = {},
 ): {
   adapter: Unstable_TriggerAdapter;
   action: { onExecute: (item: TriggerItem) => void; removeOnExecute: true };
   iconMap: Record<string, FC<{ className?: string }>>;
   fallbackIcon: FC<{ className?: string }>;
 } {
-  const { includeCommands = true } = opts;
+  const { includeCommands = true, includeCapabilityModes = true } = opts;
   const threadId = useAuiState((s) => s.threads.mainThreadId);
   const runtimeExtras = usePiRuntimeExtras();
   const workspace = useWorkspace();
@@ -472,7 +478,8 @@ export function useComposerSlashMenu(
             ...SLASH_COMMANDS.filter(
               (c) =>
                 (!c.desktopOnly || isDesktop()) &&
-                !(c.remoteUnsupported && remote),
+                !(c.remoteUnsupported && remote) &&
+                (includeCapabilityModes || !c.capabilityMode),
             ).map((c) => ({
               id: c.id,
               type: "command",
@@ -482,7 +489,7 @@ export function useComposerSlashMenu(
             })),
           ]
         : [],
-    [includeCommands, remote, customCommands],
+    [includeCommands, includeCapabilityModes, remote, customCommands],
   );
 
   const skillItems = useMemo<TriggerItem[]>(

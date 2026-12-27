@@ -391,7 +391,8 @@ export const Base: FC = () => {
     () =>
       subscribeOpenSession(({ sessionId, seq, query, unarchive }) => {
         // seq/query = 搜索内容命中的定位意图：走模块级 store 交给 thread 层
-        //（<Thread> 被刻意 memo 成零 props，props 通道会破坏消息流子树优化）。
+        //（Thread 是 memo 组件，主区不传随渲染变化的 props；意图用模块级 store
+        //  传，避免整棵消息流跟着外部状态重渲染）。
         // 意图绑定目标会话 + TTL：switchToThread 失败或目标消息永远到不了时，
         // 旧意图不得在用户之后打开的别的会话里突然生效（短会话 seq 号段易撞）。
         setThreadNavigateIntent(

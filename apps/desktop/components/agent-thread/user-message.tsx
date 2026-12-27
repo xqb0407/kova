@@ -1,7 +1,6 @@
 "use client";
 
 import {
-  ComposerAttachments,
   UserMessageAttachments,
 } from "@/components/assistant-ui/elements/attachment.aui";
 import { QuoteBlock } from "@/components/assistant-ui/elements/quote.aui";
@@ -10,7 +9,6 @@ import {
   directiveChipVariants,
 } from "@/components/assistant-ui/elements/directive-text.aui";
 import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
-import { Button } from "@/components/ui/button";
 import {
   Popover,
   PopoverContent,
@@ -20,12 +18,10 @@ import { cn } from "@/lib/utils";
 import {
   AuiIf,
   MessagePrimitive,
-  ComposerPrimitive,
   ActionBarPrimitive,
   useAuiState,
   type AssistantState,
 } from "@assistant-ui/react";
-import { CmComposerInput } from "./cm-composer-input";
 import { MessageSelectToggle } from "./share/message-select-toggle";
 import { CheckIcon, ChevronDownIcon, PencilIcon, UsersIcon } from "lucide-react";
 import { isResizing, onResizeSettled } from "@/lib/ui/resize-session";
@@ -421,45 +417,5 @@ const UserActionBar: FC = () => {
         </TooltipIconButton>
       </ActionBarPrimitive.Edit>
     </ActionBarPrimitive.Root>
-  );
-};
-
-export const EditComposer: FC = () => {
-  return (
-    <MessagePrimitive.Root
-      data-slot="aui_edit-composer-wrapper"
-      className="mx-auto flex w-full max-w-(--thread-max-width) flex-col px-2"
-    >
-      <ComposerPrimitive.TriggerPopoverRoot>
-        <ComposerPrimitive.Root className="aui-edit-composer-root border-border/60 ml-auto flex w-full max-w-[85%] cursor-text flex-col rounded-(--composer-radius) border bg-(--composer-bg) backdrop-blur-xl">
-          {/* 编辑回填的附件芯片（图片缩略图 + 删除）：框架在 beginEdit 时把
-              投影 message.attachments 预填进编辑 composer，发送本就随重发携带
-              （buildPiSendInput 从 attachments 还原 image parts）——此前不渲染，
-              用户既看不到也删不掉，「带图消息没法编辑」的观感即源于此。删掉
-              芯片再发送 = 把该图从后续上下文里去掉（转录随截断重写）。 */}
-          <ComposerAttachments />
-          <CmComposerInput
-            autoFocus
-            className={`aui-edit-composer-input min-h-14 w-full px-4 pt-3 pb-1 text-foreground text-base outline-none [&_.cm-editor]:bg-transparent [&_.cm-editor]:outline-none [&_.cm-scroller]:overscroll-contain ${directiveChipVariants}`}
-          />
-          <div className="aui-edit-composer-footer mx-2.5 mb-2.5 flex items-center gap-1.5 self-end">
-            <ComposerPrimitive.Cancel asChild>
-              <Button
-                variant="ghost"
-                size="sm"
-                className="h-8 rounded-full px-3.5"
-              >
-                Cancel
-              </Button>
-            </ComposerPrimitive.Cancel>
-            <ComposerPrimitive.Send asChild>
-              <Button size="sm" className="h-8 rounded-full px-3.5">
-                Update
-              </Button>
-            </ComposerPrimitive.Send>
-          </div>
-        </ComposerPrimitive.Root>
-      </ComposerPrimitive.TriggerPopoverRoot>
-    </MessagePrimitive.Root>
   );
 };
