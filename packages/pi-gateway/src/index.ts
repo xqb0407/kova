@@ -148,6 +148,7 @@ export const PUBLIC_CLIENT_ALLOWED_TYPES = new Set([
   "fork_session",
   "handoff_session",
   "create_side_session",
+  "promote_side_session",
   "truncate_session",
   "reload_session",
   "set_session_cwd",

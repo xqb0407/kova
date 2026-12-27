@@ -436,6 +436,10 @@ export type Running = {
   cwd: string;
   /** 会话类型（索引行 kind）："" / undefined = 普通任务；"side_chat" = 划词辅助会话 */
   sessionKind?: string;
+  /** 转录含继承的 hidden 父历史（恢复时按 hidden 行算出）：辅助会话恒为 true；
+   *  辅助会话提升为普通会话后 kind 清空、它仍为 true——标题范围这类「不能把父
+   *  历史当本会话内容」的地方看它，不看 kind。 */
+  inheritedContext?: boolean;
   /** Agent Teams 成员身份：true = teammate（新会话显式传入）；false = 明确不是；
    *  undefined = 从持久化会话恢复的 delegated 会话，需要按 team.json 反查。 */
   teamMember?: boolean;

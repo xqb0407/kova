@@ -541,10 +541,17 @@ function focusPluginIn(
 
 /** 关闭即停（产品决策）：辅助会话标签关闭时中止后台生成——sidecar abort
  *  会让在飞轮次把 partial 结算落盘并取消该会话全部排队项，重开标签可见半截
- *  回答；待应用引用一并作废。失败静默：标签照常关闭。 */
-function stopClosedSideChatTab(tab: PanelTab): void {
+ *  回答；待应用引用一并作废。失败静默：标签照常关闭。
+ *  opts.stopSideChat=false：只作废待应用引用、不发 abort——「置顶到侧边栏」把
+ *  同一条会话原样搬到主视图继续，而 abortRun 对空闲 run 也会把挂起的审批/提问
+ *  按拒绝/取消结算，那不是「搬家」的意图（待应用引用只有副屏会消费，照常清）。 */
+function stopClosedSideChatTab(
+  tab: PanelTab,
+  opts?: { stopSideChat?: boolean },
+): void {
   if (tab.type !== "side-chat" || !tab.childSessionId) return;
   clearPendingSideChatQuote(tab.childSessionId);
+  if (opts?.stopSideChat === false) return;
   try {
     void getPiChannel()
       .abort(tab.childSessionId)
@@ -554,9 +561,13 @@ function stopClosedSideChatTab(tab: PanelTab): void {
   }
 }
 
-function closeTabIn(threadId: string, id: string): void {
+function closeTabIn(
+  threadId: string,
+  id: string,
+  opts?: { stopSideChat?: boolean },
+): void {
   const victim = getPanelTabsFor(threadId).tabs.find((t) => t.id === id);
-  if (victim) stopClosedSideChatTab(victim);
+  if (victim) stopClosedSideChatTab(victim, opts);
   mutateThread(threadId, (s) => {
     const index = s.tabs.findIndex((t) => t.id === id);
     if (index < 0) return s;
@@ -949,11 +960,16 @@ export function openSideChatTab(input: {
   return id;
 }
 
-/** 关闭标签:激活项被关时就近切到相邻标签 */
-export function closePanelTab(id: string): void {
+/** 关闭标签:激活项被关时就近切到相邻标签。
+ *  opts.stopSideChat=false：辅助会话标签只摘不「停」（置顶到侧边栏用，见
+ *  stopClosedSideChatTab）。 */
+export function closePanelTab(
+  id: string,
+  opts?: { stopSideChat?: boolean },
+): void {
   ensureHydrated();
   if (!currentThreadId) return;
-  closeTabIn(currentThreadId, id);
+  closeTabIn(currentThreadId, id, opts);
 }
 
 /** 批量关闭的公共收尾:激活项幸存则不动,被关则切到 fallback */

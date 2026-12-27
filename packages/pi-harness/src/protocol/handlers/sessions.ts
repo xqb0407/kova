@@ -42,6 +42,7 @@ import { invalidateGitSnapshots } from "../../agent/git-prompt";
 import { projectContextInfo } from "../../sessions/sessions";
 import { reloadSession } from "../../sessions/lifecycle";
 import {
+  clearTranscriptHeaderSideChatKind,
   compactionStrategyOf,
   handoffFromOf,
   readRunTail,
@@ -70,7 +71,10 @@ import {
 import { classifyRecovery, pendingRunFor, messageHasToolCalls } from "../../durability/run-state";
 import { DURABILITY_BOOT_AT } from "../../durability/boot";
 import { getCrashRecoveryMode } from "../../durability/settings";
-import { dropSessionInteractions } from "../../sessions/pending-interactions";
+import {
+  dropSessionInteractions,
+  hasPendingInteractions,
+} from "../../sessions/pending-interactions";
 import { clearSessionToolActivity } from "../../sessions/session-activity";
 import { setInboxItemsArchivedForSession } from "../../inbox/store";
 import { getQueueStateForThread, isTurnBusy, queuePauseReason, queueSnapshot, resumeQueue, cancelAllEntriesForSession } from "../../sessions/prompt-queue";
@@ -1293,9 +1297,10 @@ export const handlers: Record<string, CommandHandler> = {
       projectId: src.projectId ?? null,
       ...(src.worktreeId ? { worktreeId: src.worktreeId } : {}),
     });
-    // 标题固定「辅助会话」：persist 对 side_chat 不再写标题，避免父会话首条
-    // prompt 被继承成副屏标题。计数从 0 起步（继承行不算副屏自己的消息）。
-    await sessionTouch(copied.newId, "辅助会话", "", 0);
+    // 标题不预填：首条副屏消息落盘后由 persist 写兜底串，轮末再走智能标题；
+    // 在此之前列表/标签回落成「辅助会话」（标签另有 ordinal）。预填「辅助会话」
+    // 会让 session_touch 的“标题为空才写”永远不再更新。
+    await sessionTouch(copied.newId, "", "", 0);
     // 继承父会话的模型/思考/审批/工作模式偏好；mode 强制 agent（副屏不承载
     // goal/plan），goal 预算偏好也不继承。
     const parentPrefs = await sessionGet(parentId);
@@ -1322,6 +1327,48 @@ export const handlers: Record<string, CommandHandler> = {
     }
     // 不发 sessions_changed：副屏由调用方直接打开，主列表也不该出现它
     send({ id: reqId, type: "side_session_created", sessionId: copied.newId });
+  },
+
+  /**
+   * 辅助会话提升为普通会话（「置顶到侧边栏」）：同一个 sessionId、同一份历史，
+   * 只摘掉辅助会话身份——此后进主列表、可切 plan/goal、不再随父会话级联删除。
+   * 继承的 hidden 父历史原样留在转录里：模型上下文不变，UI 投影照旧过滤。
+   * 空会话拒绝：主列表不收 0 条消息的会话，提升后它既不进侧栏、也不再是可找回
+   * 的辅助会话——用户只会看到标签关掉、会话凭空消失。
+   */
+  promote_side_session: async (reqId, msg) => {
+    const sessionId = String(msg.sessionId ?? "");
+    if (!sessionId) throw new Error("sessionId required");
+    const row = (await sessionList()).find((r) => r.id === sessionId);
+    if (!row) throw new Error(`session not found: ${sessionId}`);
+    // DB 行可能缺 kind（空串），header 是创建时的事实源；两边都不是才拒绝
+    if (row.kind !== "side_chat" && readTranscriptHeaderMeta(sessionId).kind !== "side_chat") {
+      throw new Error("session is not a side chat session");
+    }
+    if (row.message_count <= 0) {
+      throw new Error("side chat session is empty: send a message before pinning it");
+    }
+    // 只在模型真在干活时拒绝。等待用户拍板（审批/提问挂起）不算忙：卡可以等
+    // 很久，用户恰恰是想把它搬到主视图再处理——挂起行随转录走，主视图照常
+    // 重建。header 改写是一整段同步 IO，与 persist 的追加写不会交错
+    const owner = findRunBySession(sessionId);
+    if (
+      owner &&
+      isPromptActive(owner.run.threadId) &&
+      !hasPendingInteractions(sessionId)
+    ) {
+      throw new Error("session is busy: wait for the current response to finish");
+    }
+    // 先改 header（可能失败：损坏/只读）再清索引行：反过来做、header 改写
+    // 失败的话，下次快照会按 header 把索引行自愈回 side_chat，会话又从侧栏消失
+    clearTranscriptHeaderSideChatKind(sessionId);
+    await sessionMetaSet(sessionId, { kind: "", parentSession: "" });
+    // 驻留 run 的 sessionKind 在物化时取自索引行：set_mode 的 plan/goal 限制
+    // 读它，不同步的话提升后到重启前仍被当成辅助会话拒绝
+    if (owner) owner.run.sessionKind = "";
+    // 新身份要进侧栏：按「新建」广播，其它端整表 reload 后才认得这条会话
+    sendSessionsChanged("created", sessionId);
+    send({ id: reqId, type: "side_session_promoted", sessionId });
   },
 
   truncate_session: async (reqId, msg) => {

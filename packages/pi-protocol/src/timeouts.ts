@@ -66,6 +66,8 @@ export const SIDECAR_BUDGET_MS: Record<string, number> = {
   delete_project: 30_000,
   restore_project: 30_000,
   set_session_project: 30_000,
+  /** 辅助会话提升：转录 header 原子改写要整文件拷贝 + fsync（大转录同 set_session_cwd 量级） */
+  promote_side_session: 30_000,
   /** 远程语音转写 / 测试：一次 provider 请求（配置上限 120s + 通道余量） */
   transcribe: 127_000,
   test_stt: 127_000,

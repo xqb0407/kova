@@ -87,6 +87,12 @@ export function togglePinSession(remoteId: string): void {
   );
 }
 
+/** 只置顶、不反转：已在置顶集合里则原样不动（辅助会话「置顶到侧边栏」用） */
+export function pinSession(remoteId: string): void {
+  if (snapshot.includes(remoteId)) return;
+  setSnapshot([remoteId, ...snapshot]);
+}
+
 export function subscribePinnedSessions(cb: () => void): () => void {
   listeners.add(cb);
   return () => {

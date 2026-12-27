@@ -102,6 +102,12 @@
  *       划词辅助会话：复制父会话已落盘转录为 hidden 的 model-only 上下文（UI 不展示），
  *       建一个 kind=side_chat 的隐藏子会话；goal/todo/queue/pending 不继承，
  *       末尾追加上下文边界提醒。父会话必须是普通任务（副屏不能嵌套）。
+ *   { "type": "promote_side_session", "id", "sessionId" } → { id, type: "side_session_promoted", sessionId }
+ *       辅助会话提升为普通会话（「置顶到侧边栏」）：sessionId 与历史不变，摘掉
+ *       kind=side_chat 与父会话归属（header + 索引行），此后进主列表、不再随父会话
+ *       级联删除；继承的 hidden 父历史保留（模型上下文不变）。模型生成中拒绝
+ *       （等待审批/提问的挂起轮可以提升，卡随转录带到主视图）；
+ *       空会话（messageCount=0）拒绝——主列表不收 0 条消息的会话。
  *   { "type": "thread_snapshot", "id", "sessionId" }         → { id, type: "thread_snapshot", snapshot }（metadata.pendingRun = 崩溃恢复建议：auto 由桌面自动发 run_resume，manual 显示继续按钮，缺省不处理）
  *   { "type": "run_resume", "id", "sessionId", "runId", "source"? }     → { id, type: "run_resume", result, sessionId, runId, requestId? }（按 crashRecovery 设置恢复中断轮；source=auto 时 manual 模式拒绝；user_stop 等不恢复）
  *       PiClient 契约快照（react-pi 迁移）：JSONL 转录 → { metadata, messages, hostUiRequests?, seq?, lastError? }；

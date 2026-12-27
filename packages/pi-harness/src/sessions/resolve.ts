@@ -1415,6 +1415,8 @@ export async function resolveSession(
   let resolvedWorktree = preparedWorktree?.worktree;
   /** 新会话初始模型：lastUsed 命中时钉进偏好列；恢复会话/自动化 turn 保持 null */
   let newSessionModel: ResolvedNewSessionModel | null = null;
+  /** 恢复的转录含继承的 hidden 父历史（辅助会话 / 提升后的它）；新会话恒 false */
+  let inheritedContext = false;
 
   if (sessionId) {
     const row = await sessionGet(sessionId);
@@ -1451,6 +1453,9 @@ export async function resolveSession(
     resolvedHarnessPrompt = readTranscriptHeaderHarnessPrompt(sessionId);
     // M2：单遍扫描同取消息行/检查点/未结算交互（替代 readTranscript+readCompaction 两读文件）
     const scan = scanTranscript(sessionId);
+    // 继承的 hidden 父历史按转录事实判定（不看 kind）：辅助会话提升为普通会话后
+    // kind 已清空，这些行还在——标题范围要继续跳过它们
+    inheritedContext = scan.messages.some((m) => m.hidden === true);
     // 这些消息对象将用于构造 live agent 上下文，turn 中 microcompact /
     // model-anomaly 等会原地改 content；先摘掉扫描缓存，后面还会再克隆一份
     // 给 live agent，防止共享缓存/并发读请求被改脏。
@@ -1853,6 +1858,7 @@ export async function resolveSession(
     threadId,
     sessionId: sessionId!,
     sessionKind: restoredRow?.kind ?? "",
+    inheritedContext,
     teamMember:
       teamMember === true
         ? true

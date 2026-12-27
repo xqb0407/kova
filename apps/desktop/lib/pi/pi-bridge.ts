@@ -1750,6 +1750,8 @@ export type PiResponse =
   /** 交接至新对话：新会话 id + 源会话是否已归档 */
   | { type: "handoff_created"; sessionId: string; archived?: boolean }
   | { type: "side_session_created"; sessionId: string }
+  /** 辅助会话提升为普通会话（promote_side_session）：sessionId 不变 */
+  | { type: "side_session_promoted"; sessionId: string }
   /** 单任务重启（reload_session）：返回重建后的线程/会话 id */
   | { type: "session_reloaded"; threadId: string; sessionId: string }
   /** 单条会话摘要（分页后按需补齐；辅助会话 tab 挂载前确认子会话仍存在） */

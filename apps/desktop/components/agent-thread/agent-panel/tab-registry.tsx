@@ -280,7 +280,10 @@ export function tabDescription(type: PanelTabType, t: TFunc): string {
 
 export function tabTitle(tab: PanelTab, t: TFunc): string {
   if (tab.type === "side-chat") {
-    return tab.ordinal ? `辅助会话 ${tab.ordinal}` : "辅助会话";
+    return (
+      tab.title?.trim() ||
+      (tab.ordinal ? `辅助会话 ${tab.ordinal}` : "辅助会话")
+    );
   }
   return tab.title ?? tabLabel(tab.type, t);
 }

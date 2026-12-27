@@ -852,13 +852,15 @@ export function handleHostQuery(db: Db, kind: string, p: any): unknown {
       // 收进归档，而 IM 绑定一直指向同一个会话——只 touch 不复活的话，
       // 侧栏（默认不显示归档会话）里就再也看不到这条对话。added=0 的纯元数据
       // touch（委派标题、handoff 占位）不动归档位。
+      // 辅助会话例外：归档是用户在标签菜单里显式做的，关标签 abort 的收尾
+      // persist 可能晚到，不能让它把刚归档的副屏又悄悄复活。
       db.prepare(
         `UPDATE sessions SET updated_at = ?1,
          title = CASE WHEN title = '' THEN ?2 ELSE title END,
          first_message = CASE WHEN first_message = '' THEN ?3 ELSE first_message END,
          message_count = COALESCE(message_count, 0) + ?5,
-         archived = CASE WHEN ?5 > 0 THEN 0 ELSE archived END,
-         archived_at = CASE WHEN ?5 > 0 THEN NULL ELSE archived_at END
+         archived = CASE WHEN ?5 > 0 AND COALESCE(kind, '') != 'side_chat' THEN 0 ELSE archived END,
+         archived_at = CASE WHEN ?5 > 0 AND COALESCE(kind, '') != 'side_chat' THEN NULL ELSE archived_at END
          WHERE id = ?4`,
       ).run(now, title, firstMessage, id, added);
       return {};

@@ -107,6 +107,23 @@ describe("local mode: sessions", () => {
     listed = await sessionList();
     expect(listed.find((s) => s.id === "hdb-arch")?.archived).toBe(0);
   });
+
+  test("session_touch 不复活已归档的辅助会话（普通会话仍自动解除归档）", async () => {
+    await sessionInsert("hdb-side-arch", "", {
+      kind: "side_chat",
+      parentSession: "parent",
+    });
+    await sessionSetArchived("hdb-side-arch", true);
+    await sessionTouch("hdb-side-arch", "t", "t", 1);
+    let listed = await sessionList();
+    expect(listed.find((s) => s.id === "hdb-side-arch")?.archived).toBe(1);
+
+    await sessionInsert("hdb-normal-arch", "");
+    await sessionSetArchived("hdb-normal-arch", true);
+    await sessionTouch("hdb-normal-arch", "t", "t", 1);
+    listed = await sessionList();
+    expect(listed.find((s) => s.id === "hdb-normal-arch")?.archived).toBe(0);
+  });
 });
 
 describe("local mode: credentials", () => {
