@@ -101,10 +101,13 @@ diff --git a/dist/react/client/RemoteThreadList.js b/dist/react/client/RemoteThr
  		} finally {
  			if (pendingEnsure_0) {
  				pendingEnsure_0.count--;
-diff --git a/dist/react/runtimes/remote-thread-list-client/ClientThreadListRuntimeCore.js
+diff --git a/dist/react/runtimes/remote-thread-list-client/ClientThreadListRuntimeCore.js b/dist/react/runtimes/remote-thread-list-client/ClientThreadListRuntimeCore.js
 --- a/dist/react/runtimes/remote-thread-list-client/ClientThreadListRuntimeCore.js
 +++ b/dist/react/runtimes/remote-thread-list-client/ClientThreadListRuntimeCore.js
-@@ -99,4 +99,20 @@
+@@ -96,11 +96,28 @@
+ 		return this.state.archivedThreadIds;
+ 	}
+ 	get threadItems() {
 -		const items = this.state.threadItems;
 -		if (this.cachedItems?.length !== items.length || items.some((item, index) => item !== this.cachedItems?.[index])) {
 -			this.cachedItems = [...items];
@@ -129,14 +132,24 @@ diff --git a/dist/react/runtimes/remote-thread-list-client/ClientThreadListRunti
 +				this.cachedItemMap = map;
 +				this.cachedLookupMap = lookup;
 +			}
-@@ -103,0 +120 @@
+ 		}
 +		this.cachedState = state;
-@@ -123,0 +141,5 @@
+ 		return this.cachedItemMap;
+ 	}
+ 	getMainThreadRuntimeCore() {
+@@ -121,9 +138,14 @@
+ 		return this.hookManager.__internal_subscribeThreadEvents(callback);
+ 	}
+ 	getItemById(threadId) {
 +		// [kova patch] 侧栏每行多个 useAuiState 选择器在切会话通知时都会跑到这里，
 +		// 线性 find 247 个会话 × 上百次调用曾在切会话 profile 里占两位数 ms。
 +		// 先查按 state 缓存的 id Map，再查只含 id/remoteId 的 lookup Map，未命中再走原兜底链。
 +		const hit = this.threadItems[threadId] ?? this.cachedLookupMap?.[threadId];
 +		if (hit !== void 0) return hit;
-@@ -126 +148 @@
+ 		const items = this.state.threadItems;
+ 		const pending = this.pendingItems.get(threadId);
 -		return items.find((item) => item.id === threadId || item.remoteId === threadId) ?? this.aui.threads.__internal_getThreadBody?.(threadId)?.__internal_getRuntime?.().getState().metadata ?? (pending?.source === items ? pending.item : void 0);
 +		return this.aui.threads.__internal_getThreadBody?.(threadId)?.__internal_getRuntime?.().getState().metadata ?? (pending?.source === items ? pending.item : void 0);
+ 	}
+ 	switchToThread(threadId, options) {
+ 		return this.actions.switchToThread(threadId, options);
