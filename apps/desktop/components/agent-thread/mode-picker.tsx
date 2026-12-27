@@ -249,9 +249,10 @@ export const ModePicker: FC<{
   const current = permissionOption(snap);
   const CurrentIcon = current.icon;
   // 底栏胶囊统一「无底色 + 弱化文本色（悬停转前景色）」（与模型选择器同款
-  // 幽灵样式：选中/生效不靠底色表达，hover 才给反馈底）。权限档的语义色只
-  // 留给图标（绿=工作区内自动、蓝=AI 审查、红=完全访问），文字不再分色；
-  // 「完全访问」保留红色文字，风险提示优先于视觉统一。
+  // 幽灵样式：选中/生效不靠底色表达，hover 才给反馈底）。权限档的语义色同时
+  // 作用于图标与文字（绿=工作区内自动、蓝=AI 审查、红=完全访问）——选中后
+  // 只有图标变色、文字保持灰黑会让「工作区内自动」看起来像没选中，与「完全
+  // 访问」选中即红字不一致。
   const iconTone = current.warning
     ? "text-red-600 dark:text-red-400"
     : current.accent
@@ -259,7 +260,9 @@ export const ModePicker: FC<{
       : "text-muted-foreground";
   const textTone = current.warning
     ? "text-red-600 dark:text-red-400"
-    : "text-muted-foreground hover:text-foreground";
+    : current.accent
+      ? ACCENT_CLASS[current.accent]
+      : "text-muted-foreground hover:text-foreground";
 
   const applyLevel = (level: ApprovalLevel) => {
     if (!threadId) return;
