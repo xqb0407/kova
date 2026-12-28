@@ -2168,11 +2168,7 @@ const CollapsibleSection: FC<{
       className={cn(
         `overflow-hidden outline-none ${FOLD_EASE}`,
         "motion-reduce:animate-none",
-        "data-closed:animate-collapsible-up",
-        "data-open:animate-collapsible-down",
-        "data-closed:fill-mode-forwards",
-        "data-closed:pointer-events-none",
-        "[--tw-duration:var(--animation-duration)]",
+                        "[--tw-duration:var(--animation-duration)]",
       )}
     >
       {children}
@@ -2334,11 +2330,7 @@ const PinnedCard: FC<{
       className={cn(
         `overflow-hidden outline-none ${FOLD_EASE}`,
         "motion-reduce:animate-none",
-        "data-closed:animate-collapsible-up",
-        "data-open:animate-collapsible-down",
-        "data-closed:fill-mode-forwards",
-        "data-closed:pointer-events-none",
-        "[--tw-duration:var(--animation-duration)]",
+                        "[--tw-duration:var(--animation-duration)]",
       )}
     >
       {children}
@@ -2787,11 +2779,7 @@ const ProjectGroupsSection: FC<{
                 "group/collapsible-content overflow-hidden outline-none",
                 `${FOLD_EASE}`,
                 "motion-reduce:animate-none",
-                "data-closed:animate-collapsible-up",
-                "data-open:animate-collapsible-down",
-                "data-closed:fill-mode-forwards",
-                "data-closed:pointer-events-none",
-                "[--tw-duration:var(--animation-duration)]",
+                                                "[--tw-duration:var(--animation-duration)]",
                 // 动画只由当前面板的 data-state 作用于直接子层：group 变体会
                 // 匹配祖先的 open，嵌套列表里会让内层在祖先展开时误播淡入。
                 "data-open:[&>div]:animate-in",

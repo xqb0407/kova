@@ -19,6 +19,8 @@ import type { PiUsage } from "@/lib/pi/pi-runtime/types";
 export type ToolCallMeta = {
   durationMs?: number;
   usage?: PiUsage;
+  /** 工具调用稳定 id（折叠展开状态跨外层卸载恢复用） */
+  toolCallId?: string;
 };
 
 const ToolCallMetaContext = createContext<ToolCallMeta | null>(null);
@@ -30,6 +32,7 @@ export function useToolCallMeta(): ToolCallMeta | null {
 }
 
 export function toolCallMetaFromPart(part: {
+  toolCallId?: string;
   timing?: { startedAt: number; completedAt?: number };
   artifact?: unknown;
 }): ToolCallMeta | null {
@@ -39,9 +42,10 @@ export function toolCallMetaFromPart(part: {
       : undefined;
   const artifact = part.artifact as { usage?: PiUsage } | undefined;
   const usage = artifact?.usage;
-  return durationMs !== undefined || usage !== undefined
-    ? { durationMs, usage }
-    : null;
+  if (durationMs === undefined && usage === undefined) {
+    return part.toolCallId ? { toolCallId: part.toolCallId } : null;
+  }
+  return { durationMs, usage, ...(part.toolCallId ? { toolCallId: part.toolCallId } : {}) };
 }
 
 /** 工具耗时：>=10s 一位小数、>=1s 两位小数、否则毫秒（与 loop 视图同口径）。 */

@@ -15,6 +15,7 @@ import {
 } from "react";
 import { useAuiState, type ToolCallMessagePartComponent } from "@assistant-ui/react";
 import { isResizing, onResizeSettled } from "@/lib/ui/resize-session";
+import { useTurnFoldMemory } from "@/lib/panels/fold-expansion-memory";
 import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
 import { FOLD_ANIMATION_MS, FOLD_EASE } from "@/lib/motion/fold";
 import { t, useT, type TFunc } from "@/lib/i18n";
@@ -367,7 +368,13 @@ export const ToolRow: FC<ToolRowProps> = ({
   // 跟随最新一行；开合之后由用户接管，运行状态切换不再改动它。
   // 例外：启动失败的原因（defaultOpen）在输出到达时自动展开，用户手动收起后
   // 不再抢回去。
-  const open = userOpen ?? (defaultOpen && hasOutput);
+  const foldMemory = useTurnFoldMemory();
+  const memoryKey = meta?.toolCallId ? `toolrow:${meta.toolCallId}` : "";
+  // 优先级与 userOpen 完全同构（手动开合一旦写过记忆即长期接管，运行状态不覆盖）：
+  // 否则会出现「运行中展开 → 流结束后重开外层反而不展开」的前后不一致。
+  const remembered =
+    foldMemory && memoryKey ? foldMemory.read(memoryKey) : undefined;
+  const open = userOpen ?? remembered ?? (defaultOpen && hasOutput);
   // 展开内容顶部已有 `$ 命令` 时，行上的命令文本收起（终端行展开后只剩「终端」+箭头）
   const hideTexts = open && !!expandedHeader;
 
@@ -523,14 +530,10 @@ export const ToolRow: FC<ToolRowProps> = ({
   // 展开区内容：运行中走实时视口，结束后是静态输出框（或自定义展开区）
   const expandBody =
     expandedContent ?? (running ? liveBox : hasOutput ? outputBox : null);
-  // 自定义展开内容（编辑/写入的 diff、记忆正文、检索命中）走内容侧的 grid 轨道
-  // 折叠：diff 是懒加载的（dynamic 组件 + worker 高亮），点开那一刻框里还是空的，
-  // 面板的一次性高度目标（--collapsible-panel-height）只能量到空框，会把内容裁到
-  // 动画跑完才放出来。轨道折叠动画的是比例（0fr→1fr），目标跟着内容实时长。
-  const foldContent = expandedContent != null;
-
   // 有输出/自定义展开内容/运行中流式预览：整行是展开触发器（Collapsible，
-  // 默认收起，运行中自动摊开），开面板动作挪到行尾悬浮小按钮
+  // 默认收起，运行中自动摊开），开面板动作挪到行尾悬浮小按钮。
+  // 统一走共享 CollapsibleContent 的高度 transition（过渡期间内部 ResizeObserver
+  // 会跟踪懒加载 diff 的高度变化，不再需要旧的 .tool-row-fold 网格分支）。
   if (canExpand)
     return (
       <Collapsible
@@ -541,6 +544,7 @@ export const ToolRow: FC<ToolRowProps> = ({
         onOpenChange={(v) => {
           if (!allowToggle()) return;
           setUserOpen(v);
+          if (foldMemory && memoryKey) foldMemory.write(memoryKey, v);
         }}
         style={
           {
@@ -556,30 +560,13 @@ export const ToolRow: FC<ToolRowProps> = ({
           </CollapsibleTrigger>
           {metaSlot}
         </div>
-        {/* 展开动画与 reasoning/工具组同款：height keyframes + 缓动曲线；
-            自定义展开内容（foldContent）只留收起方向——展开由 .tool-row-fold 的
-            轨道折叠驱动（目标高度跟着内容实时长，见 globals.css 的注释） */}
         <CollapsibleContent
           // 不跑内层 fade：与思考块/工具组同口径。opacity/transform/filter 的
           // 合成层在 Windows 分数 DPR 下会让展开时的输出文字重栅格化（1px 轻抖）。
           fade={false}
-          className={cn(
-            "relative overflow-hidden outline-none",
-            `${FOLD_EASE} motion-reduce:animate-none`,
-            "data-closed:animate-collapsible-up",
-            !foldContent && "data-open:animate-collapsible-down",
-            "data-closed:fill-mode-forwards",
-            "data-closed:pointer-events-none",
-            "[--tw-duration:var(--animation-duration)]",
-          )}
+          className="relative"
         >
-          {foldContent ? (
-            <div className="tool-row-fold">
-              <div>{expandBody}</div>
-            </div>
-          ) : (
-            expandBody
-          )}
+          {expandBody}
         </CollapsibleContent>
       </Collapsible>
     );

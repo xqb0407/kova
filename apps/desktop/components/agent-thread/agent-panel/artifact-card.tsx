@@ -467,11 +467,6 @@ const ArtifactFold: FC<{ artifacts: MessageArtifact[] }> = ({ artifacts }) => {
           "group/artifact-content overflow-hidden outline-none",
           FOLD_EASE,
           "motion-reduce:animate-none",
-          "data-closed:animate-collapsible-up",
-          "data-open:animate-collapsible-down",
-          "data-closed:fill-mode-forwards",
-          "data-closed:pointer-events-none",
-          "[--tw-duration:var(--animation-duration)]",
         )}
       >
         <div

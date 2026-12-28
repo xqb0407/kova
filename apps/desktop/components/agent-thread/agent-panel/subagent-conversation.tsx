@@ -567,11 +567,7 @@ const SegmentProcess: FC<{ collapsed: boolean; children: ReactNode }> = ({
           "group/collapsible-content overflow-hidden outline-none",
           FOLD_EASE,
           "motion-reduce:animate-none",
-          "data-closed:animate-collapsible-up",
-          "data-open:animate-collapsible-down",
-          "data-closed:fill-mode-forwards",
-          "data-closed:pointer-events-none",
-          "[--tw-duration:var(--animation-duration)]",
+                              "[--tw-duration:var(--animation-duration)]",
         )}
       >
         <div className="flex flex-col gap-2 pt-1">{children}</div>

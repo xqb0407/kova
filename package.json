@@ -57,7 +57,8 @@
     "test:teams": "bun run --filter pi-harness test:teams"
   },
   "patchedDependencies": {
-    "@assistant-ui/core@0.3.44": "patches/@assistant-ui%2Fcore@0.3.44.patch"
+    "@assistant-ui/core@0.3.44": "patches/@assistant-ui%2Fcore@0.3.44.patch",
+    "@assistant-ui/store@0.3.26": "patches/@assistant-ui%2Fstore@0.3.26.patch"
   },
   "devDependencies": {
     "playwright-core": "1.56.1"

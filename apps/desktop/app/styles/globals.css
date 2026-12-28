@@ -169,6 +169,7 @@
      Codex 的 cubic-bezier(0.16, 1, 0.3, 1)（--ease-out / ease-out）。 */
   --animate-collapsible-down: collapsible-down var(--animation-duration, 300ms) var(--ease-out);
   --animate-collapsible-up: collapsible-up var(--animation-duration, 300ms) var(--ease-out);
+
   --animate-accordion-down: accordion-down var(--animation-duration, 300ms) var(--ease-out);
   --animate-accordion-up: accordion-up var(--animation-duration, 300ms) var(--ease-out);
   --animate-marquee-vertical: marquee-vertical 30s linear infinite;
@@ -201,6 +202,36 @@
     background-position: -200% 0;
     }
   }}
+
+/* 统一折叠面板高度过渡（Base UI 官方 CSS transition 模式，替代一次性 keyframes）：
+   - 常态（open 且非 starting）height = var(--collapsible-panel-height)。展开动画结束
+     变量切回 auto 时，变量高度 == 内容真实高度，computed height 不变，零跳变。
+   - 起始态（data-starting-style）与收起结束态（data-ending-style）height = 0。
+   - 只过渡 height，时长由根节点 --animation-duration 统一驱动，缓动写死 cubic-bezier
+     （@theme inline 不往 :root 输出 --ease-out，直接引用 var(--ease-out) 会解析为空）。 */
+.aui-fold-panel {
+  height: var(--collapsible-panel-height);
+  overflow: hidden;
+  transition-property: height;
+  transition-duration: var(--animation-duration, 300ms);
+  transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+}
+.aui-fold-panel[data-starting-style],
+.aui-fold-panel[data-ending-style] {
+  height: 0;
+}
+/* animateHeight={false}（如流式首轮过程面板）：只抑制打开方向的 0→H 动画
+   （starting-style 直接等于常态高度，数值不变不触发 transition），收起动画保留。 */
+.aui-fold-panel-static[data-starting-style] {
+  height: var(--collapsible-panel-height);
+}
+@media (prefers-reduced-motion: reduce) {
+  .aui-fold-panel {
+    transition: none;
+  }
+}
+
+
 
 @theme inline {
   --font-sans: var(--app-font-sans);

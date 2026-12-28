@@ -76,6 +76,35 @@ type GenericSession = {
 
 const chatSessions = new Map<HTMLElement, ChatSession>();
 const genericSessions = new Map<HTMLElement, GenericSession>();
+/** 每个聊天视口上活跃的折叠会话计数：用于维护 data-fold-suspend（框架补丁据此暂停 followGrowth） */
+const chatSuspendRefs = new Map<HTMLElement, number>();
+
+/** 挂上/摘除框架滚动挂起标记（配合 @assistant-ui/store 补丁：挂起期间框架不写 scrollTop、
+ *  不翻转 followBottom/intent）。只设我们自己的属性，不动框架内部状态。 */
+const syncFoldSuspendAttr = (viewport: HTMLElement) => {
+  const count = chatSuspendRefs.get(viewport) ?? 0;
+  if (count > 0) {
+    if (!viewport.hasAttribute("data-fold-suspend")) {
+      viewport.setAttribute("data-fold-suspend", "");
+    }
+  } else if (viewport.hasAttribute("data-fold-suspend")) {
+    // 摘除后无需手动派发合成 scroll 事件：补丁在挂起期间每次 handleScroll 已同步
+    // lastScrollTop / lastScrollHeight 几何基准，合成 scroll 只会误触历史预取等无关监听器。
+    viewport.removeAttribute("data-fold-suspend");
+  }
+};
+
+const acquireFoldSuspend = (viewport: HTMLElement) => {
+  chatSuspendRefs.set(viewport, (chatSuspendRefs.get(viewport) ?? 0) + 1);
+  syncFoldSuspendAttr(viewport);
+};
+
+const releaseFoldSuspend = (viewport: HTMLElement) => {
+  const next = Math.max(0, (chatSuspendRefs.get(viewport) ?? 1) - 1);
+  if (next === 0) chatSuspendRefs.delete(viewport);
+  else chatSuspendRefs.set(viewport, next);
+  syncFoldSuspendAttr(viewport);
+};
 
 const parseOneTime = (raw: string): number => {
   const value = raw.trim();
@@ -175,6 +204,7 @@ const createChatSession = (
     // 用户主动开合：把本轮贴尾跟随权交还用户（只让跟随、不让钉顶）
     yieldViewportFollow();
   }
+  acquireFoldSuspend(viewport);
   suspendViewportScroll(duration + AFTER_ANIMATION_MS);
 
   // 逐帧探针（只诊断，不改行为）：生产构建短路放在调用点之前
@@ -271,6 +301,7 @@ const createChatSession = (
       session.sync();
       session.disposed = true;
       chatSessions.delete(viewport);
+      releaseFoldSuspend(viewport);
       window.clearTimeout(session.timer);
       // 等框架 apply 落下来（两拍），贴顶态兜底重钉，吸收亚像素误差
       if (
@@ -419,6 +450,7 @@ export function startFoldScroll(
       }
       const remaining = Math.max(duration, existing.endAt - performance.now());
       suspendViewportScroll(remaining + AFTER_ANIMATION_MS);
+      // 已有会话在飞：不额外 acquire（计数只跟 ChatSession 生命周期绑定，避免泄漏）
       if (process.env.NODE_ENV !== "production") {
         beginFoldProbe({
           label,

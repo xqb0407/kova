@@ -168,8 +168,10 @@ const WorkSection: FC<{
   summary: WorkSummary;
   /** 这一组还在长（是流式消息里的最后一组）：组头扫光 + 进行时文案 */
   active: boolean;
+  /** 折叠记忆稳定 id（消息 id + 组首 part 下标），跨外层折叠卸载恢复组展开态 */
+  foldKey?: string;
   children: ReactNode;
-}> = ({ summary, active, children }) => {
+}> = ({ summary, active, foldKey, children }) => {
   const {
     inspect,
     terminal,
@@ -250,6 +252,7 @@ const WorkSection: FC<{
       // 组头出现后沿用这个展开态（defaultOpen 只取挂载时那一份），
       // 于是「思考 → 首个工具」这一拍新到的工具行直接可见，不再整块收起来
       defaultOpen={!hasHeader}
+      foldKey={foldKey}
       // 不传 streaming：已有组头的组在任务运行期间也默认收起，不随流式自动
       // 摊开（块头的 active 扫光仍表达「还在跑」）；要跟过程就自己点开，
       // 展开后新到的行照常实时追加。
@@ -846,6 +849,7 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
                   <WorkSection
                     summary={packWorkSummary(msgParts, visibleIndices)}
                     active={groupRunning && tail}
+                    foldKey={`${messageId}:${part.indices[0] ?? 0}`}
                   >
                     {children}
                   </WorkSection>

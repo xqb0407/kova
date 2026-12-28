@@ -12,6 +12,10 @@ import { MessagePrimitive, useAuiState } from "@assistant-ui/react";
 import { ChevronDownIcon } from "lucide-react";
 import type { FC, ReactNode } from "react";
 import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import {
+  createTurnFoldMemory,
+  TurnFoldMemoryProvider,
+} from "@/lib/panels/fold-expansion-memory";
 import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible";
 import { useT } from "@/lib/i18n";
 import { AssistantMessage, AssistantWorkingIndicator } from "./assistant-message";
@@ -72,12 +76,17 @@ const VIEWPORT_SELECTOR = '[data-slot="aui_thread-viewport"]';
  */
 const TurnProcess: FC<{
   collapsed: boolean;
+  /** 轮次作用域键（折叠记忆按它隔离到本轮） */
+  scopeKey: string;
   /** 入场（展开态）动画：流式期间关掉——面板此时是首次挂载且 collapsed 恒
    *  false，`data-open` 的入场关键帧会在挂载那一帧把面板从 0 高度拉出来，
    *  每轮开头都白抖一下。收起动画（轮末那一次）不受影响。 */
   animateOpen?: boolean;
   children: ReactNode;
-}> = ({ collapsed, animateOpen = true, children }) => {
+}> = ({ collapsed, scopeKey, animateOpen = true, children }) => {
+  // 内层折叠展开状态按本轮记忆：外层收起卸载内部组件后重新展开时，之前点开过的
+  // 思考/工具组/工具行仍保持展开，不再「一闪变回默认收起」。
+  const foldMemory = useMemo(() => createTurnFoldMemory(scopeKey), [scopeKey]);
   return (
     <Collapsible
       open={!collapsed}
@@ -86,16 +95,8 @@ const TurnProcess: FC<{
     >
       <CollapsibleContent
         fade={false}
-        className={cn(
-          "group/collapsible-content overflow-hidden outline-none",
-          FOLD_EASE,
-          "motion-reduce:animate-none",
-          "data-closed:animate-collapsible-up",
-          animateOpen && "data-open:animate-collapsible-down",
-          "data-closed:fill-mode-forwards",
-          "data-closed:pointer-events-none",
-          "[--tw-duration:var(--animation-duration)]",
-        )}
+        animateHeight={animateOpen}
+        className="group/collapsible-content"
       >
         <div
           data-slot="aui_turn-process"
@@ -114,7 +115,9 @@ const TurnProcess: FC<{
             // 观感是「内容往下动了一下」（2026-12-23 用户报，检查点卡同口径）
           )}
         >
-          {children}
+          <TurnFoldMemoryProvider value={foldMemory}>
+            {children}
+          </TurnFoldMemoryProvider>
         </div>
       </CollapsibleContent>
     </Collapsible>
@@ -296,6 +299,7 @@ export const TurnSlot: FC<{
         {hasProcess && (
           <TurnProcess
             collapsed={collapsed}
+            scopeKey={scopedKey}
             animateOpen={!streamingTurn}
           >
             <AssistantMessage variant="process" />
@@ -337,7 +341,7 @@ export const TurnSlot: FC<{
       <>
         {collapsed && liveCompaction ? <LiveCompactionOutsideFold /> : null}
         {collapsed ? <LiveWorkingOutsideFold /> : null}
-        <TurnProcess collapsed={collapsed}>{children}</TurnProcess>
+        <TurnProcess collapsed={collapsed} scopeKey={scopedKey}>{children}</TurnProcess>
       </>
     );
   }
@@ -348,7 +352,7 @@ export const TurnSlot: FC<{
     <>
       {collapsed && liveCompaction ? <LiveCompactionOutsideFold /> : null}
       {collapsed ? <LiveWorkingOutsideFold /> : null}
-      <TurnProcess collapsed={collapsed}>{children}</TurnProcess>
+      <TurnProcess collapsed={collapsed} scopeKey={scopedKey}>{children}</TurnProcess>
     </>
   );
 };

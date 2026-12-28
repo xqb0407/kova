@@ -745,117 +745,119 @@ const McpEditorDialog: FC<{
             <CollapsibleTrigger className="text-muted-foreground hover:text-foreground text-ui leading-5 transition-colors">
               {t("settings.mcp.advanced")}
             </CollapsibleTrigger>
-            <CollapsibleContent className="mt-2 flex flex-col gap-3">
-              <div className="flex gap-3">
-                <Label className="flex flex-1 flex-col items-start gap-1">
+            <CollapsibleContent>
+              <div className="mt-2 flex flex-col gap-3">
+                <div className="flex gap-3">
+                  <Label className="flex flex-1 flex-col items-start gap-1">
+                    <span className="text-muted-foreground text-ui leading-5">
+                      {t("settings.mcp.fieldLifecycle")}
+                    </span>
+                    <Select
+                      value={form.lifecycle}
+                      onValueChange={(v) => setField("lifecycle", v as FormDraft["lifecycle"])}
+                    >
+                      <SelectTrigger size="sm" className="w-full border">
+                        <SelectValue>{t(LIFECYCLE_LABEL[form.lifecycle])}</SelectValue>
+                      </SelectTrigger>
+                      <SelectContent>
+                        {(Object.keys(LIFECYCLE_LABEL) as Array<keyof typeof LIFECYCLE_LABEL>).map(
+                          (v) => (
+                            <SelectItem key={v} value={v}>
+                              {t(LIFECYCLE_LABEL[v])}
+                            </SelectItem>
+                          ),
+                        )}
+                      </SelectContent>
+                    </Select>
+                  </Label>
+                  <Label className="flex flex-1 flex-col items-start gap-1">
+                    <span className="text-muted-foreground text-ui leading-5">
+                      {t("settings.mcp.fieldApproveTools")}
+                    </span>
+                    <Input
+                      value={form.approveToolsText}
+                      onChange={(e) => setField("approveToolsText", e.target.value)}
+                      placeholder={t("settings.mcp.approveToolsPlaceholder")}
+                      className="font-mono  text-ui leading-5"
+                    />
+                    {layer === "workspace" && (
+                      // 工作区文件跟着仓库走：不能给自己授权。要免审批就在审批卡上点
+                      // 「允许并记住这个工具」（记进本机 permissions.local.json）
+                      <span className="text-muted-foreground text-ui leading-5">
+                        {t("settings.mcp.approveToolsWorkspaceHint")}
+                      </span>
+                    )}
+                  </Label>
+                </div>
+                <Label className="flex flex-col items-start gap-1">
                   <span className="text-muted-foreground text-ui leading-5">
-                    {t("settings.mcp.fieldLifecycle")}
-                  </span>
-                  <Select
-                    value={form.lifecycle}
-                    onValueChange={(v) => setField("lifecycle", v as FormDraft["lifecycle"])}
-                  >
-                    <SelectTrigger size="sm" className="w-full border">
-                      <SelectValue>{t(LIFECYCLE_LABEL[form.lifecycle])}</SelectValue>
-                    </SelectTrigger>
-                    <SelectContent>
-                      {(Object.keys(LIFECYCLE_LABEL) as Array<keyof typeof LIFECYCLE_LABEL>).map(
-                        (v) => (
-                          <SelectItem key={v} value={v}>
-                            {t(LIFECYCLE_LABEL[v])}
-                          </SelectItem>
-                        ),
-                      )}
-                    </SelectContent>
-                  </Select>
-                </Label>
-                <Label className="flex flex-1 flex-col items-start gap-1">
-                  <span className="text-muted-foreground text-ui leading-5">
-                    {t("settings.mcp.fieldApproveTools")}
+                    {t("settings.mcp.fieldEnabledTools")}
                   </span>
                   <Input
-                    value={form.approveToolsText}
-                    onChange={(e) => setField("approveToolsText", e.target.value)}
-                    placeholder={t("settings.mcp.approveToolsPlaceholder")}
+                    value={form.enabledToolsText}
+                    onChange={(e) => setField("enabledToolsText", e.target.value)}
+                    placeholder={t("settings.mcp.enabledToolsPlaceholder")}
                     className="font-mono  text-ui leading-5"
                   />
                   {layer === "workspace" && (
-                    // 工作区文件跟着仓库走：不能给自己授权。要免审批就在审批卡上点
-                    // 「允许并记住这个工具」（记进本机 permissions.local.json）
                     <span className="text-muted-foreground text-ui leading-5">
-                      {t("settings.mcp.approveToolsWorkspaceHint")}
+                      {t("settings.mcp.enabledToolsWorkspaceHint")}
                     </span>
                   )}
                 </Label>
-              </div>
-              <Label className="flex flex-col items-start gap-1">
-                <span className="text-muted-foreground text-ui leading-5">
-                  {t("settings.mcp.fieldEnabledTools")}
-                </span>
-                <Input
-                  value={form.enabledToolsText}
-                  onChange={(e) => setField("enabledToolsText", e.target.value)}
-                  placeholder={t("settings.mcp.enabledToolsPlaceholder")}
-                  className="font-mono  text-ui leading-5"
-                />
-                {layer === "workspace" && (
+                <Label className="flex flex-col items-start gap-1">
                   <span className="text-muted-foreground text-ui leading-5">
-                    {t("settings.mcp.enabledToolsWorkspaceHint")}
+                    {t("settings.mcp.fieldExpose")}
                   </span>
-                )}
-              </Label>
-              <Label className="flex flex-col items-start gap-1">
-                <span className="text-muted-foreground text-ui leading-5">
-                  {t("settings.mcp.fieldExpose")}
-                </span>
-                <Select
-                  value={form.expose}
-                  onValueChange={(v) => setField("expose", v as FormDraft["expose"])}
-                >
-                  <SelectTrigger size="sm" className="w-full border">
-                    <SelectValue>{t(EXPOSE_LABEL[form.expose])}</SelectValue>
-                  </SelectTrigger>
-                  <SelectContent>
-                    {(Object.keys(EXPOSE_LABEL) as Array<keyof typeof EXPOSE_LABEL>).map((v) => (
-                      <SelectItem key={v} value={v}>
-                        {t(EXPOSE_LABEL[v])}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                <span className="text-muted-foreground text-ui leading-5">
-                  {t("settings.mcp.exposeHint")}
-                </span>
-              </Label>
-              <div className="flex gap-3">
-                <Label className="flex flex-1 flex-col items-start gap-1">
+                  <Select
+                    value={form.expose}
+                    onValueChange={(v) => setField("expose", v as FormDraft["expose"])}
+                  >
+                    <SelectTrigger size="sm" className="w-full border">
+                      <SelectValue>{t(EXPOSE_LABEL[form.expose])}</SelectValue>
+                    </SelectTrigger>
+                    <SelectContent>
+                      {(Object.keys(EXPOSE_LABEL) as Array<keyof typeof EXPOSE_LABEL>).map((v) => (
+                        <SelectItem key={v} value={v}>
+                          {t(EXPOSE_LABEL[v])}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                   <span className="text-muted-foreground text-ui leading-5">
-                    {t("settings.mcp.fieldCallTimeout")}
+                    {t("settings.mcp.exposeHint")}
                   </span>
-                  <Input
-                    type="number"
-                    min={5000}
-                    step={1000}
-                    value={form.callTimeoutText}
-                    onChange={(e) => setField("callTimeoutText", e.target.value)}
-                    placeholder={t("settings.mcp.callTimeoutPlaceholder")}
-                    className=" font-mono text-ui leading-5 tabular-nums"
-                  />
                 </Label>
-                <Label className="flex flex-1 flex-col items-start gap-1">
-                  <span className="text-muted-foreground text-ui leading-5">
-                    {t("settings.mcp.fieldIdleTimeout")}
-                  </span>
-                  <Input
-                    type="number"
-                    min={5000}
-                    step={1000}
-                    value={form.idleTimeoutText}
-                    onChange={(e) => setField("idleTimeoutText", e.target.value)}
-                    placeholder={t("settings.mcp.idleTimeoutPlaceholder")}
-                    className=" font-mono text-ui leading-5 tabular-nums"
-                  />
-                </Label>
+                <div className="flex gap-3">
+                  <Label className="flex flex-1 flex-col items-start gap-1">
+                    <span className="text-muted-foreground text-ui leading-5">
+                      {t("settings.mcp.fieldCallTimeout")}
+                    </span>
+                    <Input
+                      type="number"
+                      min={5000}
+                      step={1000}
+                      value={form.callTimeoutText}
+                      onChange={(e) => setField("callTimeoutText", e.target.value)}
+                      placeholder={t("settings.mcp.callTimeoutPlaceholder")}
+                      className=" font-mono text-ui leading-5 tabular-nums"
+                    />
+                  </Label>
+                  <Label className="flex flex-1 flex-col items-start gap-1">
+                    <span className="text-muted-foreground text-ui leading-5">
+                      {t("settings.mcp.fieldIdleTimeout")}
+                    </span>
+                    <Input
+                      type="number"
+                      min={5000}
+                      step={1000}
+                      value={form.idleTimeoutText}
+                      onChange={(e) => setField("idleTimeoutText", e.target.value)}
+                      placeholder={t("settings.mcp.idleTimeoutPlaceholder")}
+                      className=" font-mono text-ui leading-5 tabular-nums"
+                    />
+                  </Label>
+                </div>
               </div>
             </CollapsibleContent>
           </Collapsible>
