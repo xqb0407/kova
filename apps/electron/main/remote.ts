@@ -5,7 +5,8 @@
  * 静态页、WS 生命周期）统一在 workspace 包 `pi-gateway`，与 standalone
  * `--serve`（packages/pi-harness/src/server）共用同一实现。
  * 本文件只保留 Electron 专属部分：
- * - 网关开关/绑定模式（kv `remote.bind.lan`）、status 的局域网地址列表；
+ * - 网关开关/绑定模式（kv `remote.enabled` / `remote.bind.lan`）、启动自动恢复、
+ *   status 的局域网地址列表；
  * - token 走 kv 加密存储（loadOrCreateToken / revoke）；
  * - cloudflared 隧道联动（tunnel.ts）与退出清理；
  * - 与 sidecar 的写入口：转发给 pi-agent.writeRawLine，stdout 回程交给 gateway.handleAgentFrame。
@@ -14,7 +15,8 @@ import { networkInterfaces } from "node:os";
 import { randomUUID } from "node:crypto";
 import { startAgentGateway, type AgentGateway } from "pi-gateway";
 import { kvGet, kvSet, kvDelete } from "./store";
-import { logInfo, logWarn } from "./logging";
+import { logError, logInfo, logWarn } from "./logging";
+import { emitToWindows } from "./ipc";
 import { decrypt, encrypt } from "./secret";
 import * as pi from "./pi-agent";
 import * as tunnel from "./tunnel";
@@ -23,6 +25,8 @@ import { rendererOutDir } from "./out-dir";
 const DEFAULT_PORT = 8787;
 const TOKEN_KEY = "remote.token";
 const BIND_LAN_KEY = "remote.bind.lan";
+/** 用户期望的网关开关：跨应用重启保留；退出清理只停服务，不改它 */
+const ENABLED_KEY = "remote.enabled";
 
 function hintPage(): string {
   return (
@@ -76,6 +80,15 @@ function lanIps(): string[] {
 
 const inner: { gateway: AgentGateway | null; lan: boolean } = { gateway: null, lan: false };
 
+/** 网关运行态变化广播（侧边栏远程图标高亮等实时消费方） */
+function emitRunningStatus(): void {
+  try {
+    emitToWindows("remote:status", { running: inner.gateway !== null });
+  } catch {
+    /* 无窗口/窗口销毁中等：状态查询仍可用 */
+  }
+}
+
 function status(): Record<string, unknown> {
   const gateway = inner.gateway;
   const info = gateway?.info();
@@ -113,7 +126,10 @@ async function startGateway(args: { port?: number | null; lan?: boolean | null }
   if (args?.lan != null) kvSet(BIND_LAN_KEY, args.lan ? "true" : "false");
   const lan = args?.lan != null ? Boolean(args.lan) : kvGet(BIND_LAN_KEY) === "true";
   if (inner.gateway) {
-    if (inner.lan === lan) return status();
+    if (inner.lan === lan) {
+      kvSet(ENABLED_KEY, "true");
+      return status();
+    }
     tunnel.stopNow(); // 重启可能换端口：隧道先收掉，避免 502 幽灵地址
     await stopGateway();
   }
@@ -132,8 +148,24 @@ async function startGateway(args: { port?: number | null; lan?: boolean | null }
   });
   inner.gateway = gateway;
   inner.lan = lan;
+  kvSet(ENABLED_KEY, "true");
   logInfo(`[remote] gateway started on ${host}:${gateway.port} (lan=${lan})`);
+  emitRunningStatus();
+  // 切换绑定模式等重启场景：若隧道仍处于“开启”偏好，换到新端口重新拉起
+  tunnel.restoreIfEnabled(gateway.port);
   return status();
+}
+
+/** 应用启动时按上次开启状态自动恢复网关与隧道（显式关闭后不会自动再开） */
+export async function autoStartRemote(): Promise<void> {
+  if (kvGet(ENABLED_KEY) !== "true") return;
+  if (inner.gateway) return;
+  try {
+    await startGateway({});
+    logInfo("[remote] gateway auto-started from saved setting");
+  } catch (e: any) {
+    logError(`[remote] auto-start failed: ${e?.message ?? e}`);
+  }
 }
 
 async function stopGateway(): Promise<void> {
@@ -141,6 +173,7 @@ async function stopGateway(): Promise<void> {
   inner.gateway = null;
   if (!gateway) return;
   await gateway.close().catch(() => undefined);
+  emitRunningStatus();
 }
 
 function stopSync(): void {
@@ -162,6 +195,9 @@ export function currentPort(): number | null {
 export function setupRemoteCommands(register: (name: string, fn: (args: any) => any) => void): void {
   register("pi_remote_start", async (a) => startGateway(a ?? {}));
   register("pi_remote_stop", async () => {
+    kvDelete(ENABLED_KEY);
+    // 关闭远程网关即整体关闭远程访问：隧道也跟着停掉并清除自动恢复偏好
+    tunnel.setAutoStartEnabled(false);
     tunnel.stopNow();
     await stopGateway();
     logInfo("[remote] gateway stopped");

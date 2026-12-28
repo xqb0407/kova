@@ -26,6 +26,8 @@ function currentPort(): number | null {
 const LOG_CAP = 40;
 const LOG_LINE_MAX = 400;
 const BINARY_KV_KEY = "tunnel.binary";
+/** 用户期望的隧道开关：跨应用重启保留；退出/网关清理只停进程，不改它 */
+const ENABLED_KV_KEY = "tunnel.enabled";
 const QUICK_HOST_SUFFIX = ".trycloudflare.com";
 const MAX_DOWNLOAD_BYTES = 256 * 1024 * 1024;
 const PROGRESS_MIN_INTERVAL_MS = 150;
@@ -386,6 +388,32 @@ async function downloadAndInstall(): Promise<void> {
   }
 }
 
+/* ------------------------------ 开关持久化 ------------------------------ */
+
+export function isAutoStartEnabled(): boolean {
+  return kvGet(ENABLED_KV_KEY) === "true";
+}
+
+export function setAutoStartEnabled(enabled: boolean): void {
+  if (enabled) kvSet(ENABLED_KV_KEY, "true");
+  else kvDelete(ENABLED_KV_KEY);
+}
+
+/** 网关启动/重启后按持久化开关恢复隧道；失败落到 error 状态，不打断网关 */
+export function restoreIfEnabled(port: number): void {
+  if (!isAutoStartEnabled()) return;
+  if (inner.state === "running" || inner.state === "starting") return;
+  try {
+    startInner(port);
+    logInfo(`[tunnel] auto-started from saved setting (port=${port})`);
+  } catch (e: any) {
+    inner.error = String(e?.message ?? e);
+    inner.url = null;
+    setState("error");
+    logWarn(`[tunnel] auto-start failed: ${inner.error}`);
+  }
+}
+
 /* ------------------------------ 命令注册 ------------------------------ */
 
 export function setupTunnelCommands(register: (name: string, fn: (args: any) => any) => void): void {
@@ -394,10 +422,12 @@ export function setupTunnelCommands(register: (name: string, fn: (args: any) => 
     const port = currentPort();
     if (port === null) throw new Error("remote gateway is not running; start the gateway first");
     startInner(port);
+    setAutoStartEnabled(true);
     return buildStatus();
   });
   register("pi_tunnel_stop", async () => {
     stopInner();
+    setAutoStartEnabled(false);
     logInfo("[tunnel] stopped");
     return buildStatus();
   });

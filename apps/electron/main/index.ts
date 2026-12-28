@@ -313,6 +313,8 @@ if (!gotLock) {
       }
     }
     void pi.ensureSpawned().catch((e) => logError(`[worker] warm start failed: ${e?.message ?? e}`));
+    // 远程网关/快速隧道按上次开启状态自动恢复（kv remote.enabled / tunnel.enabled）
+    void remote.autoStartRemote();
     // UHP server is opt-in; auto-start only when the setting is enabled.
     void autoStartUhpServer();
     // 托盘初始待处理数：跨会话保留的 inbox 条目不会自发变更帧，启动补拉一次
