@@ -30,7 +30,7 @@ type RunWireMsg = {
   event?: { type?: string };
 };
 
-const runningSessions = new Set<string>();
+let runningSessions: ReadonlySet<string> = new Set<string>();
 const listeners = new Set<() => void>();
 
 /** 最近一次种子快照；null = 尚未取得 */
@@ -57,8 +57,8 @@ function recompute() {
   ) {
     return;
   }
-  runningSessions.clear();
-  for (const id of next) runningSessions.add(id);
+  // 不可变替换集合引用：批量快照消费方（活动视图 useSyncExternalStore）靠引用变化感知更新
+  runningSessions = next;
   notify();
 }
 
@@ -87,10 +87,10 @@ function reseed() {
 
 function onTurnEvent(sessionId: string | null, active: boolean) {
   if (sessionId === null) {
-    // 事件源失效（sidecar 重启）：一切已知状态作废，清空 + 重新水合
+    // 事件源失效（sidecar 重启）：一切已知状态作废，清空 + 重新种子水合
     seedSnapshot = null;
     deltas.clear();
-    runningSessions.clear();
+    runningSessions = new Set();
     notify();
     reseed();
     return;
@@ -240,6 +240,11 @@ export async function findRunningTurn(sessionId: string): Promise<PiRunningTurn 
 export function subscribeRunningSessions(cb: () => void): () => void {
   listeners.add(cb);
   return () => listeners.delete(cb);
+}
+
+/** 批量快照（活动视图用）：返回运行中会话的只读集合，内容不变引用不变 */
+export function getRunningSessionIds(): ReadonlySet<string> {
+  return runningSessions;
 }
 
 /**

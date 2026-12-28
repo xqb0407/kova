@@ -89,6 +89,8 @@ export type SessionSummary = {
   modified: string; // ISO
   cwd: string;
   archived?: boolean; // 归档标记：列表默认隐藏，正文不动
+  /** 未读状态（后端 sessions.unread 投影） */
+  hasUnread?: boolean;
   /** 会话级偏好（undefined = 从未变更过；切回会话时恢复模式/模型用） */
   mode?: "agent" | "plan" | "ask";
   approvalLevel?: ApprovalLevel;

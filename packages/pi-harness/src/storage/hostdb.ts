@@ -49,6 +49,8 @@ export type SessionRow = {
   first_message: string;
   cwd: string;
   archived: number;
+  /** 未读标记（0/1；session_set_unread 或轮末自动标未读维护，旧库迁移默认 0） */
+  unread?: number;
   /** 归档时刻（ISO；旧数据/未归档为 null）——检查点 GC 按它判断归档时长 */
   archivedAt?: string | null;
   updated_at: string;
@@ -256,6 +258,10 @@ export const sessionRename = (sessionId: string, name: string) =>
 /** 归档 / 取消归档：列表默认隐藏归档会话，正文不动 */
 export const sessionSetArchived = (sessionId: string, archived: boolean) =>
   query("session_set_archived", { sessionId, archived });
+
+/** 置未读/已读：写 sessions.unread，由调用方负责广播 sessions_changed */
+export const sessionSetUnread = (sessionId: string, unread: boolean) =>
+  query("session_set_unread", { sessionId, unread });
 
 /** added：本轮新 append 进 JSONL 的消息行数（迭代 4：计数随 touch 增量维护） */
 export const sessionTouch = (

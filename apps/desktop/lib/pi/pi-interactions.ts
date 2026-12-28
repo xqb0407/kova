@@ -522,6 +522,35 @@ export function usePendingInteractionKind(
   );
 }
 
+/**
+ * 批量快照（活动视图用）：一次读出所有会话的挂起类型，返回引用稳定的 Map，
+ * 避免分组 hook 在循环里逐行调 usePendingInteractionKind。
+ */
+let pendingKindSnapshotCache = new Map<string, PendingInteractionKind>();
+
+export function getPendingInteractionKindSnapshot(): ReadonlyMap<
+  string,
+  PendingInteractionKind
+> {
+  const next = new Map<string, PendingInteractionKind>();
+  for (const [id, list] of approvals) if (list.length) next.set(id, "approval");
+  for (const [id, list] of questions) {
+    if (list.length && !next.has(id)) next.set(id, "question");
+  }
+  if (
+    next.size === pendingKindSnapshotCache.size &&
+    [...next].every(([k, v]) => pendingKindSnapshotCache.get(k) === v)
+  ) {
+    return pendingKindSnapshotCache;
+  }
+  pendingKindSnapshotCache = next;
+  return pendingKindSnapshotCache;
+}
+
+export function subscribePendingInteractions(cb: () => void): () => void {
+  return subscribe(cb);
+}
+
 /* ---------------- 测试缝 ---------------- */
 
 /** 测试钩子：清空两本台账与在途结算集 */

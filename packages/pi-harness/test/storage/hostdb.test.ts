@@ -14,6 +14,7 @@ import {
   sessionDelete,
   sessionRename,
   sessionSetArchived,
+  sessionSetUnread,
   sessionTouch,
   credentialGet,
   credentialList,
@@ -106,6 +107,29 @@ describe("local mode: sessions", () => {
     await sessionSetArchived("hdb-arch", false);
     listed = await sessionList();
     expect(listed.find((s) => s.id === "hdb-arch")?.archived).toBe(0);
+  });
+
+  test("session_set_unread 读写未读列，session_touch 不动它", async () => {
+    await sessionInsert("hdb-unread", "");
+    expect(
+      (await sessionList()).find((s) => s.id === "hdb-unread")?.unread,
+    ).toBe(0);
+
+    await sessionSetUnread("hdb-unread", true);
+    expect(
+      (await sessionList()).find((s) => s.id === "hdb-unread")?.unread,
+    ).toBe(1);
+
+    // 改元数据/改名 touch 不覆盖未读态
+    await sessionTouch("hdb-unread", "title", "first", 2);
+    expect(
+      (await sessionList()).find((s) => s.id === "hdb-unread")?.unread,
+    ).toBe(1);
+
+    await sessionSetUnread("hdb-unread", false);
+    expect(
+      (await sessionList()).find((s) => s.id === "hdb-unread")?.unread,
+    ).toBe(0);
   });
 
   test("session_touch 不复活已归档的辅助会话（普通会话仍自动解除归档）", async () => {

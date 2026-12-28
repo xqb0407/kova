@@ -56,7 +56,7 @@ import { normalizeLoadedGoal, type Goal } from "../goal/goal-state";
 import type { Message } from "@earendil-works/pi-ai";
 import { projectToolResult, type ProjectableContentBlock } from "../tools/image-parts";
 import { sessionPath } from "../storage/storage";
-import { sessionGet, sessionRename, sessionTouch } from "../storage/hostdb";
+import { sessionGet, sessionRename, sessionSetUnread, sessionTouch } from "../storage/hostdb";
 import { SIDE_CHAT_BOUNDARY_TEXT } from "./side-chat-boundary";
 import { COMPACTION_SUMMARY_PREFIX } from "../vendor/pi-harness/compaction";
 import { emitThreadEvent } from "../protocol/thread-events";
@@ -1990,7 +1990,7 @@ export function isInjectedUserMessage(message: {
  * 一并跳过），这里只写增量。 */
 export async function persist(
   run: Running,
-  opts: { earlyUser?: boolean } = {},
+  opts: { earlyUser?: boolean; markUnread?: boolean } = {},
 ): Promise<void> {
   const messages = run.agent.state.messages;
   if (messages.length <= run.persistedSeq) return;

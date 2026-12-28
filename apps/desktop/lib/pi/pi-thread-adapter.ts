@@ -3,6 +3,7 @@
 import { useSyncExternalStore } from "react";
 import { piRequest, type PiSessionSummary } from "@/lib/pi/pi-bridge";
 import { isLocalDraftThreadId } from "@/lib/pi/pi-thread-identity";
+import { syncUnreadFromSummaries } from "@/lib/pi/pi-unread-sessions";
 
 /**
  * 会话镜像（react-pi 新链路共用）：list_sessions 快照的前端内存落点。
@@ -69,6 +70,8 @@ export function applySessionSummaries(sessions: PiSessionSummary[]): void {
     else piSessionSpawnedByMap.delete(s.sessionId);
     piSessionPrefsMap.set(s.sessionId, s);
   }
+  // 未读真值在 sidecar sessions.unread（摘要带 hasUnread 字段时自动切换后端模式）
+  syncUnreadFromSummaries(sessions);
   bumpSessionPrefsVersion();
 }
 

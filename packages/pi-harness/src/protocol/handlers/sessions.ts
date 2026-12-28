@@ -95,6 +95,7 @@ import {
   sessionPrefsSet,
   sessionSetArchived,
   sessionSetProject,
+  sessionSetUnread,
   sessionTouch,
   type SessionRow,
 } from "../../storage/hostdb";
@@ -411,6 +412,8 @@ function sessionSummaryOf(r: SessionRow): SessionSummary {
     ...(r.worktree ? { worktree: r.worktree } : {}),
     ...(projectCwd ? { projectCwd } : {}),
     archived: r.archived === 1,
+    // 旧宿主（尚无 unread 列时 r.unread 为 undefined）不下发 hasUnread，防混版误判
+    ...(typeof r.unread === "number" ? { hasUnread: r.unread === 1 } : {}),
     // 归档时刻（旧数据为 null 不下发）：检查点卡 GC 的「归档满 N 天」判据
     ...(r.archivedAt ? { archivedAt: String(r.archivedAt) } : {}),
     // 会话级偏好（undefined = 从未变更过）：切回会话时前端据此恢复 mode/model
@@ -857,9 +860,15 @@ export const handlers: Record<string, CommandHandler> = {
               (!!s.cwd && normCwd(s.cwd) === normCwd(scopeRaw)) ||
               (!!s.projectCwd && normCwd(s.projectCwd) === normCwd(scopeRaw)),
           );
+    // 未读过滤（hasUnread 布尔才生效）：在作用域之后、时间窗与分页之前执行。
+    const unreadFiltered =
+      typeof msg?.hasUnread === "boolean"
+        ? scoped.filter((s) => Boolean(s.hasUnread) === msg.hasUnread)
+        : scoped;
     // 移动端时间筛选：与作用域同一条服务端过滤链。updatedAfter = ms epoch；
     // includeSessionIds 是置顶会话（时间筛的例外，旧会话也要回）。必须在
     // 分页前过滤，否则首屏没有命中项时客户端无法继续翻页。
+    // includeSessionIds 只豁免 updatedAfter，不豁免 hasUnread。
     const updatedAfter =
       typeof msg?.updatedAfter === "number" && Number.isFinite(msg.updatedAfter)
         ? msg.updatedAfter
@@ -873,8 +882,8 @@ export const handlers: Record<string, CommandHandler> = {
     );
     const filtered =
       updatedAfter === undefined
-        ? scoped
-        : scoped.filter(
+        ? unreadFiltered
+        : unreadFiltered.filter(
             (s) =>
               keepIds.has(s.sessionId) ||
               Date.parse(s.modified) >= updatedAfter,
@@ -2014,6 +2023,29 @@ export const handlers: Record<string, CommandHandler> = {
     const archived = msg.archived !== false;
     await archiveSessionAdmin(sessionId, archived);
     send({ id: reqId, type: "archived" });
+  },
+
+  mark_session_read: async (reqId, msg) => {
+    const sessionId = String(msg.sessionId ?? "").trim();
+    if (!sessionId) throw new Error("sessionId is required");
+    // 不存在的会话（如草稿 id / 已删除会话）幂等成功但不广播，避免无意义全端 reload
+    const exists = (await sessionGet(sessionId)) != null;
+    if (exists) {
+      await sessionSetUnread(sessionId, false);
+      sendSessionsChanged("updated", sessionId);
+    }
+    send({ id: reqId, type: "session_read_state", sessionId, hasUnread: false });
+  },
+
+  mark_session_unread: async (reqId, msg) => {
+    const sessionId = String(msg.sessionId ?? "").trim();
+    if (!sessionId) throw new Error("sessionId is required");
+    const exists = (await sessionGet(sessionId)) != null;
+    if (exists) {
+      await sessionSetUnread(sessionId, true);
+      sendSessionsChanged("updated", sessionId);
+    }
+    send({ id: reqId, type: "session_read_state", sessionId, hasUnread: true });
   },
 
   // 单任务重启：释放驻留实例并从持久转录重建（保留 sessionId/历史/配置/

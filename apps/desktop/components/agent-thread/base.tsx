@@ -407,6 +407,7 @@ export const Base: FC = () => {
               sessionId,
               unarchive === false ? { unarchive: false } : undefined,
             );
+            setView("chat");
             setActiveMenu("");
           } catch {}
         })();
@@ -547,19 +548,14 @@ export const Base: FC = () => {
   const panelGate =
     view === "chat" &&
     activeMenu === "" &&
-    // 全局搜索是独立页（与自动化/资料库同款）：打开即收起右列面板，让搜索页
-    // 完整占用主区。不收的话面板标签栏会留在搜索页上方（Header 只挂在聊天列，
-    // 覆盖层从 top-12 起），结果行从面板列底下穿过去、时间戳被面板盖住——
-    // 现场"搜索页和面板叠在一起"的根因。关搜索后闸门恢复，面板按用户偏好
-    // 原样弹回（panelOpen 不受影响）。
-    !searchOpen &&
+    // 全局搜索已改为居中弹窗，不再占用主区、无需收起右侧 Agent 面板。
     (threadHasContent || panelRequestedEmpty);
   const panelShown = panelOpen && panelGate;
   // 面板外入口（Markdown 链接点击等）据此决定「开内置面板」还是「回退系统浏览器」：
   // 非对话页里面板挂不出来，往会话桶塞标签只会让点击看起来没反应
   useEffect(() => {
-    setAgentPanelOpenable(view === "chat" && activeMenu === "" && !searchOpen);
-  }, [view, activeMenu, searchOpen]);
+    setAgentPanelOpenable(view === "chat" && activeMenu === "");
+  }, [view, activeMenu]);
   // 卸载即视为「面板挂不出来」：避免离开对话页后残留 true 让链接继续往死桶里塞标签
   useEffect(() => () => setAgentPanelOpenable(false), []);
   const panelRef = usePanelRef();
@@ -1239,7 +1235,7 @@ export const Base: FC = () => {
   const threadNode = useMemo(() => <Thread />, []);
   // 整窗文件拖拽（全屏遮罩）：拖文件进窗口任意位置都提示，松手进当前输入框。
   // 管理页/搜索页/设置页关掉，避免接管它们自己的拖入语义（资料库导入等）
-  const fileDrop = useChatFileDrop(activeMenu === "" && view === "chat" && !searchOpen);
+  const fileDrop = useChatFileDrop(activeMenu === "" && view === "chat");
   // 资料库页「引用到对话」toast 的「去对话」直达路：清空 activeMenu 即回聊天
   const backToChat = useCallback(() => setActiveMenu(""), []);
   const chat =
@@ -1285,6 +1281,13 @@ export const Base: FC = () => {
   const openMobileSidebar = useCallback(() => setMobileSidebarOpen(true), []);
   const hideSidebar = useCallback(() => setSidebarCollapsed(true), []);
   const openSettingsView = useCallback(() => setView("settings"), []);
+  // 搜索弹窗内发起「新聊天 / 打开文件夹」时切回聊天视图（否则弹窗在设置页上方、
+  // 动作发生在设置页背后用户看不见）
+  useEffect(() => {
+    const onBackToChat = () => setView("chat");
+    window.addEventListener("kova:back-to-chat", onBackToChat);
+    return () => window.removeEventListener("kova:back-to-chat", onBackToChat);
+  }, []);
   // 自绘标题栏的视图动作：设置页是全屏视图，菜单/搜索/新对话要先把 view
   // 切回聊天再落到目标状态，否则操作只发生在设置遮罩后面的壳里
   const titlebarSelectMenu = useCallback((id: string) => {
@@ -1398,7 +1401,6 @@ export const Base: FC = () => {
           sidebarCollapsed={sidebarCollapsed}
           onToggleSidebar={toggleSidebar}
           onOpenMobileSidebar={openMobileSidebar}
-          searchOpen={searchOpen}
           // 面板开关与左侧侧栏展开按钮同款：开合状态一翻就淡入/淡出
           // （150ms），槽位宽度由 Header 自身按同一条 300ms 曲线收放——
           // 不再等开合动画播完才出现/消失（那样会留一段空槽，观感发跳）

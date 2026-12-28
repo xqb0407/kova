@@ -326,6 +326,72 @@ describe("dispatch: sessions", () => {
     expect(sessions.find((s) => s.sessionId === id)?.archived).toBe(false);
   });
 
+  test("mark_session_read/unread 持久化并广播，list_sessions 支持 hasUnread/updatedAfter 过滤分页", async () => {
+    const s1 = "unread-filter-1";
+    const s2 = "unread-filter-2";
+    for (const id of [s1, s2]) {
+      await sessionInsert(id, tmp);
+      await sessionTouch(id, id, id, 1);
+    }
+
+    await dispatch("u1", { type: "mark_session_unread", sessionId: s1 });
+    expect(lines.some((l) => l.includes('"sessions_changed"'))).toBe(true);
+    expect(last()).toEqual({
+      id: "u1",
+      type: "session_read_state",
+      sessionId: s1,
+      hasUnread: true,
+    });
+
+    capture.reset();
+    await dispatch("u2", { type: "list_sessions", hasUnread: true });
+    let ids = (last().sessions as { sessionId: string }[]).map((s) => s.sessionId);
+    expect(ids).toContain(s1);
+    expect(ids).not.toContain(s2);
+
+    capture.reset();
+    await dispatch("u3", { type: "list_sessions", hasUnread: false });
+    ids = (last().sessions as { sessionId: string }[]).map((s) => s.sessionId);
+    expect(ids).toContain(s2);
+    expect(ids).not.toContain(s1);
+
+    // hasUnread 与 updatedAfter 叠加时 includeSessionIds 只豁免 updatedAfter
+    capture.reset();
+    await dispatch("u4", {
+      type: "list_sessions",
+      hasUnread: true,
+      updatedAfter: Date.now() + 60_000,
+      includeSessionIds: [s1, s2],
+    });
+    // s2 在 includeSessionIds 里但已读 → 被 hasUnread 滤掉；s1 未读 → 豁免 updatedAfter 保留
+    expect(
+      (last().sessions as { sessionId: string }[]).map((s) => s.sessionId),
+    ).toEqual([s1]);
+
+    // 分页在过滤后执行
+    await dispatch("u4b", { type: "mark_session_unread", sessionId: s2 });
+    capture.reset();
+    await dispatch("u5", {
+      type: "list_sessions",
+      hasUnread: true,
+      limit: 1,
+      offset: 0,
+    });
+    expect((last().sessions as unknown[]).length).toBe(1);
+    expect(last().nextOffset).toBe(1);
+
+    capture.reset();
+    await dispatch("u6", { type: "mark_session_read", sessionId: s1 });
+    expect(last()).toEqual({
+      id: "u6",
+      type: "session_read_state",
+      sessionId: s1,
+      hasUnread: false,
+    });
+    await dispatch("u7", { type: "mark_session_read", sessionId: s2 });
+    expect(last()).toMatchObject({ type: "session_read_state", hasUnread: false });
+  });
+
   test("fork_session 复制转录与索引行为新会话（分支对话）", async () => {
     const srcId = "fork-source";
     const now = new Date().toISOString();

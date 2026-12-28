@@ -105,7 +105,8 @@ WS 服务就绪：stderr 先输出一行机器可读 JSON：
 | `set_model` | `provider`, `modelId`, 可选 `sessionId`, `rememberAsLastUsed?` | `{ type: "model", provider, modelId }` |
 | `new_session` | 可选 `threadId`, `cwd`, `projectId`, `model:{provider,modelId}`, `systemPrompt` | `{ type: "session", sessionId, threadId, cwd?, projectId? }` |
 | `set_mode` | `threadId`, 可选 `sessionId`, `mode`("agent"\|"plan"\|"ask"\|"goal"), 可选 `approvalLevel`("ask"\|"workspace-write"\|"auto-edit"\|"auto"\|"review") | 模式响应帧 |
-| `list_sessions` | 可选 `includeSide` | `{ type: "sessions", sessions: [...] }` |
+| `list_sessions` | 可选 `includeSide`, `workspacePath`（`string`\|`null`）, `hasUnread`, `updatedAfter`（ms epoch）, `includeSessionIds`, `limit`, `offset` | `{ type: "sessions", sessions: [...], nextOffset? }`（摘要含 `hasUnread`；服务端过滤均在分页前，`includeSessionIds` 仅豁免 `updatedAfter`） |
+| `mark_session_read` / `mark_session_unread` | `sessionId` | `{ type: "session_read_state", sessionId, hasUnread }`（写 `sessions.unread` 并广播 `sessions_changed`） |
 | `thread_snapshot` | `sessionId` | `{ type: "thread_snapshot", snapshot: { metadata, messages, ... } }` |
 | `get_history` | `sessionId`, 可选 `tail`, `beforeSeq` | `{ type: "history", messages, pending, firstSeq, lastSeq, hasMore }` |
 | `list_pending` | `sessionId` 或 `threadId` | `{ type: "pending", items: PendingInteraction[] }` |

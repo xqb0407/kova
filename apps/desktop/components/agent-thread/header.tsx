@@ -684,8 +684,6 @@ export const Header: FC<{
   /** page 模式下要不要压一条下边框（资料库：注入的工具条与内容之间要分割线；
    *  其余整页视图保持无边框） */
   pageDivided?: boolean;
-  /** 搜索打开时 Header 让出中间区域给搜索输入（与其他页共用同一根顶栏） */
-  searchOpen?: boolean;
 }> = ({
   sidebarCollapsed,
   onToggleSidebar,
@@ -696,7 +694,6 @@ export const Header: FC<{
   panelShown = false,
   variant = "session",
   pageDivided = false,
-  searchOpen = false,
 }) => {
   const t = useT();
   const pageMode = variant === "page";
@@ -732,10 +729,9 @@ export const Header: FC<{
   const collapseBar =
     titlebarMode &&
     !pageMode &&
-    !searchOpen &&
     (mainThread == null || mainThread.status === "new");
   // 会话级按钮簇（终端 + 快速查看 + 面板开关）：Win 下 portal 到标题栏，
-  // 其余平台留在内容顶栏右端。全局搜索/整页视图里这组按钮隐藏。
+  // 其余平台留在内容顶栏右端。整页视图里这组按钮隐藏。
   // Win/Linux：面板开关固定收在窗口标题栏右上角，展开/收起同一个入口，
   // 不随面板开合搬到面板顶栏（mac 保持「展开时入口移到面板顶栏」的现状）。
   const pinPanelToggle = titlebarMode;
@@ -754,7 +750,7 @@ export const Header: FC<{
           "[&_[data-slot=button-group]>button]:border-border/70",
       )}
     >
-      {pageMode || searchOpen ? null : (
+      {pageMode ? null : (
         <>
           <WorkspaceOpenWithButton />
           <HeaderTerminalActions />
@@ -853,26 +849,16 @@ export const Header: FC<{
           data-slot="page-header-actions"
           className={cn(
             "flex min-w-0 flex-1 items-center gap-1",
-            // 搜索打开时保留槽位挂载（资料库的 portal 不能断），只隐藏内容
-            searchOpen && "hidden",
           )}
         />
       )}
-      {/* 搜索输入槽位：搜索页与资料库/自动化共用这一根 Header，搜索输入
-          嵌在折叠槽之后，折叠态的导航/展开按钮位置完全一致 */}
-      {searchOpen ? (
-        <div
-          data-slot="search-header-slot"
-          className="flex min-w-0 flex-1 items-center"
-        />
-      ) : null}
       {/* Windows 的三键在自绘标题栏里（排流内、贴窗口右缘），本顶栏不再
           预留 100px 让位；搜索输入可以铺到右缘 */}
       {/* 整页视图不属于任何会话：标题/徽章/重命名/面板开关都让位给页面自身；
           空会话（新对话）同样不显示标题——顶栏留着干净，等有消息了再出现 */}
-      {pageMode || isEmptyThread || searchOpen ? null : <ThreadHeaderMenu />}
+      {pageMode || isEmptyThread ? null : <ThreadHeaderMenu />}
       {/* 所选工作区目录 + git 分支 tag（未选目录时不显示），位于标题胶囊右侧 */}
-      {!pageMode && !isEmptyThread && !searchOpen && (
+      {!pageMode && !isEmptyThread && (
         <WorkspaceBadge running={isRunning} />
       )}
       {/* 会话工作模式切换（编码/工作/设计）已挪到新对话欢迎页的问候语上方：
@@ -884,9 +870,8 @@ export const Header: FC<{
           右缘（分割线旁，即原「展开面板」按钮那一格）；面板收起时槽位
           重新展开，按钮簇恢复 [终端] [快速查看] [面板]。
           Win/Linux 例外：开关常驻标题栏右上角，槽位不随面板开合收没。
-          全局搜索是独立页（面板已按页闸收起）：这组会话级按钮一并隐藏，
-          与自动化/资料库页一致，搜索输入可以铺到右缘。 */}
-      {titlebarMode && !pageMode && !searchOpen && titlebarSlot
+          */}
+      {titlebarMode && !pageMode && titlebarSlot
         ? createPortal(actionsCluster, titlebarSlot)
         : actionsCluster}
       {/* 窗口控制浮层（mac 无；Windows/Linux 归标题栏，见 titlebarMode） */}

@@ -10,7 +10,6 @@
  * - 滚动定位按 `data-hit-index` 找当前行，不依赖行内 ref。
  */
 import { memo, useCallback, useEffect, useRef, type FC } from "react";
-import { CornerDownLeftIcon } from "lucide-react";
 import type { SearchHit, SearchRow } from "@/lib/search/search-models";
 import {
   ActionRow,
@@ -63,7 +62,7 @@ export const SearchResultList: FC<{
   const open = useCallback((index: number) => onOpenIndex(index), [onOpenIndex]);
 
   return (
-    <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
+    <div ref={listRef} role="listbox" aria-label="搜索结果" id="global-search-listbox" className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
       {isAction && !hasResults ? (
         <p className="px-2 py-1.5 text-sm text-muted-foreground">
           没有匹配的操作
@@ -71,8 +70,10 @@ export const SearchResultList: FC<{
       ) : !hasResults && error ? (
         <p className="px-2 py-1.5 text-sm text-destructive">{error}</p>
       ) : !hasResults ? (
-        // 空查询 = 默认页缺省；有查询无命中 = 没有找到
-        isEmpty && !loading ? (
+        // 加载中不提前闪「没有找到」，避免防抖/请求窗口里闪烁空插画
+        loading ? (
+          <p className="px-3 py-4 text-sm text-muted-foreground">搜索中…</p>
+        ) : isEmpty ? (
           <SearchEmptyState />
         ) : (
           <SearchNoResults query={query} />
@@ -107,10 +108,6 @@ export const SearchResultList: FC<{
               />
             );
           })}
-          <p className="flex items-center gap-1.5 px-2 pt-2 text-xs text-muted-foreground">
-            <CornerDownLeftIcon className="size-3" />
-            打开选中结果
-          </p>
         </>
       )}
     </div>

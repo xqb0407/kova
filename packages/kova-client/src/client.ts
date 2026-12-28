@@ -374,13 +374,25 @@ export class KovaClient {
     };
   }
 
-  async listSessions(params: { includeSide?: boolean } = {}): Promise<{
+  async listSessions(
+    params: {
+      includeSide?: boolean;
+      workspacePath?: string | null;
+      hasUnread?: boolean;
+      updatedAfter?: number;
+      includeSessionIds?: string[];
+      limit?: number;
+      offset?: number;
+    } = {},
+  ): Promise<{
     sessions: JsonFrame[];
+    nextOffset?: number;
     raw: JsonFrame;
   }> {
     const frame = await this.request({ type: "list_sessions", ...params });
     return {
       sessions: Array.isArray(frame.sessions) ? (frame.sessions as JsonFrame[]) : [],
+      ...(typeof frame.nextOffset === "number" ? { nextOffset: frame.nextOffset } : {}),
       raw: frame,
     };
   }

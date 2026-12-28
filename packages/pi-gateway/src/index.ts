@@ -145,6 +145,8 @@ export const PUBLIC_CLIENT_ALLOWED_TYPES = new Set([
   "delete_session",
   "rename_session",
   "archive_session",
+  "mark_session_read",
+  "mark_session_unread",
   "fork_session",
   "handoff_session",
   "create_side_session",

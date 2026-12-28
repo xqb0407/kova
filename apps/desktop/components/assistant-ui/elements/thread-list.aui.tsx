@@ -49,6 +49,7 @@ import {
   PinIcon,
   PinOffIcon,
   PlusIcon,
+  RotateCcwIcon,
   SquareCheckBigIcon,
   TrashIcon,
   TriangleAlertIcon,
@@ -109,12 +110,18 @@ import {
   usePurgedFoldersVersion,
 } from "@/lib/pi/pi-projects";
 import { threadListEmptyState } from "@/lib/pi/pi-thread-list-empty";
-import { isSessionRunning, usePiSessionRunning } from "@/lib/pi/pi-running";
+import {
+  isSessionRunning,
+  startPiRunningWatch,
+  subscribeRunningSessions,
+  usePiSessionRunning,
+} from "@/lib/pi/pi-running";
 import { usePiSessionRecoverable } from "@/lib/pi/pi-recoverable";
 import {
+  forceMarkSessionRead,
   getUnreadSessions,
+  guardSessionRead,
   markSessionRead,
-  markSessionUnread,
   toggleSessionUnread,
   useIsThreadUnread,
   useUnreadSessionIds,
@@ -137,6 +144,25 @@ import {
   type ThreadBatchTab,
 } from "@/lib/pi/pi-thread-batch";
 import { subscribeAgentEvents } from "@/lib/pi/agent-events";
+import {
+  isActivityViewPrefsDefault,
+  resetActivityViewDefaults,
+  setActivityViewOption,
+  useActivityView,
+} from "@/lib/pi/pi-activity-view";
+import {
+  getAutomationSessionIds,
+  subscribeAutomationSessionMap,
+} from "@/lib/automation/automations";
+import { useSessionActivitySources } from "@/lib/pi/pi-session-activity";
+import {
+  getThreadActivity,
+  useThreadActivityVersion,
+} from "@/lib/pi/pi-last-activity";
+import {
+  buildActivityViewGroups,
+  type ActivityGroupItem,
+} from "@/lib/pi/activity-view-groups";
 import { openPanelTab } from "@/lib/panels/panel-tabs";
 import { pinnedSessionPlaceholderBucket } from "@/lib/panels/thread-list-buckets";
 import { taskWorkspaceDir } from "@/lib/workspace/task-workspace";
@@ -164,8 +190,11 @@ import {
 } from "@/lib/pi/pi-thread-filter";
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
@@ -233,6 +262,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ComponentProps,
   type ComponentPropsWithoutRef,
   type FC,
@@ -487,42 +517,73 @@ const EDGE_FADE = 16;
 /**
  * 未读状态跟踪（挂 ThreadListRoot 内，桌面/移动两份宿主各自实例化，标记
  * 幂等无碍）：
- * - 切换会话即已读：mainThreadId 变化时清掉该键
- * - 后台完成置未读：agent.turn.completed 且非当前打开线程——正在看的会话
- *   回复落地不算未读；agent.turn.error 不置（失败的轮用户会看到错误态）
- *
- * 键空间归一（未读键 = 行 remoteId = 事件 threadId = pi sessionId，但本会话
- * 新建的线程 mainThreadId 恒为 __LOCALID_ 草稿 id，绑定只写进
- * piSessionRegistry）：判定"是否正在看"要先把当前线程经注册表换出 sessionId
- * 再比，否则新建会话看着它跑完仍被置未读；清除同理双键都清，切回草稿线程时
- * 才清得掉 sessionId 键上那条未读。
+ * - 未读真值在 sidecar `sessions.unread`（后台会话轮末由后端标未读并广播
+ *   sessions_changed；见 pi-unread-sessions.ts）
+ * - 这里只做「正在看的会话保持已读」：切换会话（mainThreadId 变化，含草稿 id
+ *   经 piSessionRegistry 换出的绑定 sessionId）清已读；当前会话一轮结束时
+ *   立即清一次，并登记 guardSessionRead 守卫——后端轮末 persist 在 finish
+ *   之后才落未读并广播 sessions_changed，随后的快照若把它标回未读会被自动
+ *   清回已读（不影响用户之后手动右键「标记为未读」）。
  */
 const ThreadUnreadTracker: FC = () => {
   const mainThreadId = useAuiState((s) => s.threads.mainThreadId);
   const mainRef = useRef(mainThreadId);
   mainRef.current = mainThreadId;
-  useEffect(() => {
-    if (!mainThreadId) return;
-    markSessionRead(mainThreadId);
-    const bound = piSessionRegistry.get(mainThreadId);
+
+  const clearCurrentRead = () => {
+    const current = mainRef.current;
+    if (!current) return;
+    markSessionRead(current);
+    const bound = piSessionRegistry.get(current);
     if (bound) markSessionRead(bound);
-  }, [mainThreadId]);
-  useEffect(
-    () =>
-      subscribeAgentEvents((event) => {
-        if (event.name !== "agent.turn.completed") return;
-        const threadId = event.threadId;
-        if (!threadId) return;
-        const current = mainRef.current;
-        if (
-          threadId === current ||
-          (current && piSessionRegistry.get(current) === threadId)
-        )
-          return;
-        markSessionUnread(threadId);
-      }),
-    [],
-  );
+  };
+
+  const effectiveSessionId = mainThreadId
+    ? (piSessionRegistry.get(mainThreadId) ?? (mainThreadId.startsWith("__LOCALID_") ? undefined : mainThreadId))
+    : undefined;
+
+  useEffect(() => {
+    clearCurrentRead();
+    // 切入会话同时登记有界守卫：若后端轮末未读在快照去抖窗口后才广播到达，
+    // 守卫会把当前会话保持已读（用户显式标未读优先级高于守卫）。
+    if (effectiveSessionId) guardSessionRead(effectiveSessionId, 2500);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mainThreadId, effectiveSessionId]);
+
+  // 1) 本 client 发起并正常完成的轮次（agent.turn.completed）
+  useEffect(() => {
+    return subscribeAgentEvents((event) => {
+      if (event.name !== "agent.turn.completed") return;
+      const threadId = event.threadId;
+      if (!threadId) return;
+      const current = mainRef.current;
+      const bound = current ? piSessionRegistry.get(current) : undefined;
+      if (threadId !== current && threadId !== bound) return;
+      clearCurrentRead();
+      guardSessionRead(threadId, 1500);
+    });
+  }, []);
+
+  // 2) sidecar 真实运行边沿（覆盖 lastPrompts 未登记、跨窗口/IM/goal 续跑等路径）：
+  //    当前正在查看的会话从「运行中」变为「空闲」时，清已读并加守卫。
+  useEffect(() => {
+    startPiRunningWatch();
+    const wasRunningRef = { current: false };
+    const check = () => {
+      const current = mainRef.current;
+      const sid = current
+        ? (piSessionRegistry.get(current) ?? current)
+        : undefined;
+      const running = sid ? isSessionRunning(sid) : false;
+      if (wasRunningRef.current && !running && sid) {
+        forceMarkSessionRead(sid);
+        guardSessionRead(sid, 2000);
+      }
+      wasRunningRef.current = running;
+    };
+    check();
+    return subscribeRunningSessions(check);
+  }, [effectiveSessionId]);
   return null;
 };
 
@@ -1172,8 +1233,480 @@ const ThreadListEmpty: FC<{ searching?: boolean; children: ReactNode }> = ({
   );
 };
 
+/** 活动视图批量按钮所需的最小行信息（id 供 aui.threads.item({id}) 定位归档） */
+const useActivityViewRows = (
+  searchQuery: string,
+) => {
+  const threadIds = useAuiState((s) => s.threads.threadIds);
+  const threadItems = useThreadItems();
+  const pinnedIds = usePinnedSessionIds();
+  // 活动时间本地盖戳变化时重算（turn 结束会更新 markThreadActivity）
+  const sources = useSessionActivitySources();
+  const prefs = useActivityView();
+  const pinnedSet = useMemo(() => new Set(pinnedIds), [pinnedIds]);
+  const activityVersion = useThreadActivityVersion();
+  useSessionPrefsVersion();
+  // 项目注册表与目录健康：与普通视图「侧栏移除/彻底删除的项目不再露出」
+  // 同一口径（活动视图只平铺可见会话，绝不把已隐藏项目里的会话捞出来）
+  const projects = useProjectRegistry();
+  const { projects: remoteProjects } = useRemoteProjects();
+  usePurgedFoldersVersion();
+  const automationSessionIds = useSyncExternalStore(
+    subscribeAutomationSessionMap,
+    getAutomationSessionIds,
+    () => new Set<string>(),
+  );
+  const query = searchQuery.trim().toLowerCase();
+
+  const items = useMemo(() => {
+    const byId = new Map(threadItems.map((it) => [it.id, it]));
+    const projectByIdMap = new Map(projects.map((p) => [p.id, p]));
+    const remotePaths = new Set(
+      remoteProjects.map((p) => p.remotePath.replace(/\/+$/, "")),
+    );
+    const out: {
+      index: number;
+      threadId: string;
+      sessionId: string;
+      lastActivityAt: number;
+      isPinned: boolean;
+      isScheduled: boolean;
+      title: string;
+    }[] = [];
+    threadIds.forEach((id, index) => {
+      const item = byId.get(id);
+      const sessionId = item?.remoteId;
+      if (!sessionId || item?.status === "archived") return; // 未落盘草稿/归档会话不进活动视图
+      const title = item?.title || "新对话";
+      if (query && !title.toLowerCase().includes(query)) return;
+
+      // 与普通视图 useThreadListGroups 相同的「是否允许在侧栏露出」规则：
+      // 只过滤「会话归属可见性」，不按项目分组（活动视图从不渲染项目卡）。
+      const projectCwd = piSessionProjectMap.get(sessionId) || "";
+      const cwd = projectCwd || piSessionCwdMap.get(sessionId) || "";
+      if (cwd) {
+        const rawProjectId = piSessionProjectIdMap.get(sessionId);
+        const rawEntity = rawProjectId ? projectByIdMap.get(rawProjectId) : undefined;
+        const imOrigin = piSessionOriginMap.get(sessionId) === "im";
+        if (rawEntity?.hiddenFromSidebar && !imOrigin) return;
+        if (
+          isPurgedFolderCwd(cwd) &&
+          !imOrigin &&
+          !findProjectByPath(projects, cwd)
+        ) {
+          return;
+        }
+        const worktreeId = piSessionWorktreeIdMap.get(sessionId);
+        const worktree = piSessionWorktreeMap.get(sessionId);
+        const worktreeVisible = Boolean(worktreeId) && worktree?.status === "active";
+        const remoteGroup = remotePaths.has(cwd.replace(/\/+$/, ""));
+        const boundProjectId = rawEntity && !rawEntity.hiddenFromSidebar ? rawProjectId : undefined;
+        if (!boundProjectId && !imOrigin && !remoteGroup && !worktreeVisible) {
+          // 无注册项目归属的普通目录会话：只在主动搜索时兜底展示（同普通视图）
+          if (!query) return;
+        }
+      }
+
+      const snapMs = item?.lastMessageAt?.getTime() ?? 0;
+      out.push({
+        index,
+        threadId: id,
+        sessionId,
+        lastActivityAt: Math.max(snapMs, getThreadActivity(sessionId) ?? 0),
+        isPinned: pinnedSet.has(sessionId),
+        isScheduled: automationSessionIds.has(sessionId),
+        title,
+      });
+    });
+    return out;
+  }, [threadIds, threadItems, pinnedSet, query, projects, remoteProjects, automationSessionIds, activityVersion]);
+
+  const groups = useMemo(
+    () =>
+      buildActivityViewGroups({
+        items,
+        sources,
+        activatedAt: prefs.activatedAt,
+        showPriority: prefs.showPriority,
+        showPinned: prefs.showPinned,
+        showScheduled: prefs.showScheduled,
+      }),
+    [
+      items,
+      sources,
+      prefs.activatedAt,
+      prefs.showPriority,
+      prefs.showPinned,
+      prefs.showScheduled,
+    ],
+  );
+
+  return { groups, prefs, allItems: items };
+};
+
+const ActivityViewGroups: FC<{
+  searchQuery: string;
+  registerItem: RegisterItem;
+}> = ({ searchQuery, registerItem }) => {
+  const t = useT();
+  const aui = useAui();
+  const { groups, prefs, allItems } = useActivityViewRows(searchQuery);
+  const query = searchQuery.trim();
+  const [pinnedOpen, setPinnedOpen] = useState(true);
+  const [archiveOpen, setArchiveOpen] = useState(false);
+  const [archiving, setArchiving] = useState(false);
+
+  // 行槽位连续注册（分区之间留间隔，避免 fluid hover 跨区瞬移）
+  let slotCursor = 0;
+  // 活动视图会话行统一用「任务行」缩进与行首模式图标（不受项目子行上下文影响），
+  // 纯平铺会话，不渲染项目卡/项目徽章。
+  const renderRow = (item: ActivityGroupItem) => {
+    const slot = slotCursor++;
+    return (
+      <RowHoverContext.Provider
+        key={item.threadId}
+        value={{ registerItem, index: slot }}
+      >
+        <IndentedRowContext.Provider value>
+          <TreeRow position={slot}>
+            <ThreadListPrimitive.ItemByIndex
+              index={item.index}
+              components={{ ThreadListItem }}
+            />
+          </TreeRow>
+        </IndentedRowContext.Provider>
+      </RowHoverContext.Provider>
+    );
+  };
+
+  const priorityCount = prefs.showPriority ? groups.priority.length : 0;
+
+  const unreadIds = useUnreadSessionIds();
+  // 当前优先区中未读的条目（与 Codex `J`：!e(ei.P, ...) 无已读可清时禁用同语义）
+  const priorityUnreadIds = useMemo(
+    () =>
+      prefs.showPriority
+        ? groups.priority.map((i) => i.sessionId).filter((id) => unreadIds.has(id))
+        : [],
+    [prefs.showPriority, groups.priority, unreadIds],
+  );
+
+  const markAllRead = () => {
+    const ids = priorityUnreadIds;
+    for (const id of ids) markSessionRead(id);
+    if (ids.length > 0) {
+      toast.add({
+        title: t("chat.activityView.markAllReadDone").replace(
+          "{count}",
+          String(ids.length),
+        ),
+        type: "success",
+      });
+    }
+  };
+
+  // 只归档当前在优先区里且仍是 regular 状态的会话（复用现有 aui archive 原语，
+  // 自动切走当前打开的会话、触发 sessions_changed 刷新）
+  const threadItems = useThreadItems();
+  const regularPriorityItems = useMemo(() => {
+    const byId = new Map<string, { id: string; status?: string }>();
+    for (const it of threadItems) {
+      byId.set(it.id, it);
+      if (it.remoteId) byId.set(it.remoteId, it);
+    }
+    const out: { threadId: string; id: string }[] = [];
+    for (const it of groups.priority) {
+      const row = byId.get(it.threadId) ?? byId.get(it.sessionId);
+      if (row?.status === "regular") out.push({ threadId: it.threadId, id: row.id });
+    }
+    return out;
+  }, [groups.priority, threadItems]);
+
+  const archivePriority = () => {
+    if (archiving || regularPriorityItems.length === 0) return;
+    setArchiving(true);
+    let okCount = 0;
+    void Promise.allSettled(
+      regularPriorityItems.map(async (row) => {
+        await (aui.threads.item({ id: row.id }).archive() as unknown as Promise<void>);
+        okCount += 1;
+      }),
+    ).finally(() => {
+      setArchiving(false);
+      setArchiveOpen(false);
+      if (okCount > 0) {
+        toast.add({
+          title: t("chat.activityView.archiveDone").replace("{count}", String(okCount)),
+          type: "success",
+        });
+      }
+    });
+  };
+
+  const dateLabel = (day: { relativeDay: string; dayStart: number }) => {
+    if (day.relativeDay === "today") return t("chat.activityView.today");
+    if (day.relativeDay === "yesterday") return t("chat.activityView.yesterday");
+    return new Date(day.dayStart).toLocaleDateString(undefined, { weekday: "long" });
+  };
+
+  const optionsMenu = (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={
+          <TooltipIconButton
+            variant="ghost"
+            tooltip={t("chat.activityView.options")}
+            aria-label={t("chat.activityView.options")}
+            className="text-muted-foreground hover:text-foreground size-7 rounded-sm!"
+          >
+            <ListFilterIcon className="size-3.5" />
+          </TooltipIconButton>
+        }
+      />
+      <DropdownMenuContent align="end" className="w-48">
+        <DropdownMenuGroup>
+          <div className="flex items-center justify-between px-1.5 py-0.5">
+            <DropdownMenuLabel className="p-0 font-sans text-xs font-normal tracking-normal normal-case text-muted-foreground">
+              {t("chat.activityView.show")}
+            </DropdownMenuLabel>
+            {!isActivityViewPrefsDefault(prefs) && (
+              <button
+                type="button"
+                aria-label={t("chat.activityView.restoreDefaults")}
+                title={t("chat.activityView.restoreDefaults")}
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  resetActivityViewDefaults();
+                }}
+                className="text-muted-foreground hover:text-foreground inline-flex size-6 items-center justify-center rounded-md"
+              >
+                <RotateCcwIcon className="size-3.5" />
+              </button>
+            )}
+          </div>
+          <DropdownMenuCheckboxItem
+            checked={prefs.showPriority}
+            onCheckedChange={(checked) =>
+              setActivityViewOption("showPriority", checked === true)
+            }
+            className="text-xs"
+          >
+            {t("chat.activityView.showPriority")}
+          </DropdownMenuCheckboxItem>
+          <DropdownMenuCheckboxItem
+            checked={prefs.showPinned}
+            onCheckedChange={(checked) =>
+              setActivityViewOption("showPinned", checked === true)
+            }
+            className="text-xs"
+          >
+            {t("chat.activityView.showPinned")}
+          </DropdownMenuCheckboxItem>
+          <DropdownMenuCheckboxItem
+            checked={prefs.showScheduled}
+            onCheckedChange={(checked) =>
+              setActivityViewOption("showScheduled", checked === true)
+            }
+            className="text-xs"
+          >
+            {t("chat.activityView.showScheduled")}
+          </DropdownMenuCheckboxItem>
+        </DropdownMenuGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem
+          className="text-xs"
+          disabled={priorityUnreadIds.length === 0}
+          onClick={markAllRead}
+        >
+          {t("chat.activityView.markAllRead")}
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          className="text-xs"
+          disabled={regularPriorityItems.length === 0}
+          onClick={() => setArchiveOpen(true)}
+        >
+          {t("chat.activityView.archivePriority")}
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+
+  const hasVisibleContent =
+    priorityCount > 0 ||
+    groups.pinned.length > 0 ||
+    groups.recent.length > 0;
+  const emptyState = query
+    ? hasVisibleContent
+      ? null
+      : "没有匹配的会话"
+    : !hasVisibleContent
+      ? allItems.length === 0
+        ? t("chat.activityView.emptyAll")
+        : t("chat.activityView.emptyAttention")
+      : null;
+
+  // 菜单落点（闭环关键）：选项菜单必须永远挂在第一个可见分区头上，否则取消
+  // 「优先事项部分」勾选后按钮消失、再也没地方勾回来。
+  // 优先区在 → 挂优先区头；优先区关 → 挂置顶头或第一个日期头；全空 → 兜底分区头。
+  const showPinnedSection = prefs.showPinned && groups.pinned.length > 0;
+  const showPrioritySection = prefs.showPriority;
+  const showPinnedMenu = !showPrioritySection && showPinnedSection;
+  const firstRecentKey = !showPrioritySection && !showPinnedSection ? groups.recent[0]?.key : undefined;
+
+  return (
+    <div data-slot="aui_thread-list-activity-view" className="flex flex-col gap-2">
+      {emptyState ? (
+        <>
+          {/* 全空态也保留带选项菜单的分区头，确保随时能改回显示设置 */}
+          <div className="group/header relative">
+            <div className="flex items-center px-2.5 pt-2 pb-1 text-sm font-medium text-muted-foreground select-none">
+              <span>{t("chat.activityView.priority")}</span>
+            </div>
+            <div className="absolute end-0.5 top-1/2 flex -translate-y-1/2 items-center">
+              {optionsMenu}
+            </div>
+          </div>
+          <div className="text-muted-foreground px-2.5 pt-2 pb-8 text-center text-xs">
+            {emptyState}
+          </div>
+        </>
+      ) : (
+        <>
+          {/* 优先事项分区：非 idle 会话（权重 0 → 1 → 2 排序） */}
+          {showPrioritySection ? (
+            priorityCount > 0 ? (
+              <div>
+                <div className="group/header relative">
+                  <div className="flex items-center px-2.5 pt-2 pb-1 text-sm font-medium text-muted-foreground select-none">
+                    <span>{`${t("chat.activityView.priority")} (${priorityCount})`}</span>
+                  </div>
+                  <div className="absolute end-0.5 top-1/2 flex -translate-y-1/2 items-center">
+                    {optionsMenu}
+                  </div>
+                </div>
+                <div>{groups.priority.map(renderRow)}</div>
+              </div>
+            ) : (
+              <div className="group/header relative">
+                <div className="flex items-center px-2.5 pt-2 pb-1 text-sm font-medium text-muted-foreground select-none">
+                  <span>{t("chat.activityView.priority")}</span>
+                </div>
+                <div className="absolute end-0.5 top-1/2 flex -translate-y-1/2 items-center">
+                  {optionsMenu}
+                </div>
+                <div className="text-muted-foreground px-2.5 pt-1 pb-2 text-xs opacity-75">
+                  {t("chat.activityView.emptyAttention")}
+                </div>
+              </div>
+            )
+          ) : null}
+
+          {/* 置顶分区（可选，默认关）；actions 需常驻显示，否则非 hover 下找不到菜单 */}
+          {showPinnedSection && (
+            <CollapsibleSection
+              label={t("chat.activityView.pinned")}
+              count={groups.pinned.length}
+              open={pinnedOpen}
+              onToggle={() => setPinnedOpen((v) => !v)}
+              sticky={showPinnedMenu}
+              actions={showPinnedMenu ? optionsMenu : undefined}
+            >
+              <div>{groups.pinned.map(renderRow)}</div>
+            </CollapsibleSection>
+          )}
+
+          {/* 最近分区：按天分组（今天/昨天/星期X） */}
+          {groups.recent.map((day, i) => {
+            slotCursor += 1; // 组头占位
+            return (
+              <div key={day.key}>
+                <div
+                  className={cn(
+                    "group/header relative flex h-9 items-center justify-between px-2.5 text-xs font-medium text-muted-foreground/80 select-none",
+                    day.key !== firstRecentKey && "h-7",
+                  )}
+                >
+                  <span>{dateLabel(day)}</span>
+                  {day.key === firstRecentKey ? (
+                    <span className="pointer-events-auto -me-0.5 -mt-1 -mb-1 flex items-center">
+                      {optionsMenu}
+                    </span>
+                  ) : null}
+                </div>
+                <div>{day.items.map(renderRow)}</div>
+              </div>
+            );
+          })}
+        </>
+      )}
+
+      <AlertDialog
+        open={archiveOpen}
+        onOpenChange={(open) => {
+          if (!archiving) setArchiveOpen(open);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t("chat.activityView.archiveConfirmTitle").replace(
+                "{count}",
+                String(regularPriorityItems.length),
+              )}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {t("chat.activityView.archiveConfirmDesc")}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel size="default" disabled={archiving}>
+              {t("chat.activityView.cancel")}
+            </AlertDialogCancel>
+            <AlertDialogAction
+              size="default"
+              disabled={archiving}
+              onClick={(e) => {
+                e.preventDefault();
+                archivePriority();
+              }}
+            >
+              {t("chat.activityView.archive")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  );
+};
+
 const ThreadListItemGroupsInner: FC<{
   searchQuery?: string;
+  registerItem: RegisterItem;
+  openDirs?: Set<string>;
+  onOpenDirsChange?: (next: Set<string>) => void;
+}> = ({ searchQuery = "", registerItem, openDirs, onOpenDirsChange }) => {
+  const activityViewEnabled = useActivityView().enabled;
+  if (activityViewEnabled) {
+    return (
+      <ActivityViewGroups
+        searchQuery={searchQuery}
+        registerItem={registerItem}
+      />
+    );
+  }
+  return (
+    <NormalThreadListGroups
+      searchQuery={searchQuery}
+      registerItem={registerItem}
+      openDirs={openDirs}
+      onOpenDirsChange={onOpenDirsChange}
+    />
+  );
+};
+
+const NormalThreadListGroups: FC<{
+  searchQuery: string;
   registerItem: RegisterItem;
   openDirs?: Set<string>;
   onOpenDirsChange?: (next: Set<string>) => void;

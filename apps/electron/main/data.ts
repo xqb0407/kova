@@ -35,6 +35,7 @@ export function initTables(db: Db): void {
         first_message TEXT NOT NULL DEFAULT '',
         cwd TEXT NOT NULL DEFAULT '',
         archived INTEGER NOT NULL DEFAULT 0,
+        unread INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
         message_count INTEGER,
@@ -165,6 +166,7 @@ export function initTables(db: Db): void {
     "ALTER TABLE custom_providers ADD COLUMN auto_discover INTEGER NOT NULL DEFAULT 0;",
     "ALTER TABLE models ADD COLUMN prompt_cache_json TEXT;",
     "ALTER TABLE sessions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;",
+    "ALTER TABLE sessions ADD COLUMN unread INTEGER NOT NULL DEFAULT 0;",
     "ALTER TABLE sessions ADD COLUMN message_count INTEGER;",
     "ALTER TABLE sessions ADD COLUMN mode TEXT;",
     "ALTER TABLE sessions ADD COLUMN approval_level TEXT;",
@@ -788,7 +790,7 @@ export function handleHostQuery(db: Db, kind: string, p: any): unknown {
     case "session_list": {
       const rows = db
         .prepare(
-          "SELECT id, title, first_message, cwd, archived, archived_at, updated_at, message_count, mode, approval_level, model_provider, model_id, thinking_level, design_theme, app_mode, goal_max_turns, goal_acceptance_mode, goal_max_duration, kind, parent_session, project_id, worktree_id FROM sessions ORDER BY updated_at DESC",
+          "SELECT id, title, first_message, cwd, archived, unread, archived_at, updated_at, message_count, mode, approval_level, model_provider, model_id, thinking_level, design_theme, app_mode, goal_max_turns, goal_acceptance_mode, goal_max_duration, kind, parent_session, project_id, worktree_id FROM sessions ORDER BY updated_at DESC",
         )
         .all() as Row[];
       return rows.map((r) => ({
@@ -799,6 +801,7 @@ export function handleHostQuery(db: Db, kind: string, p: any): unknown {
         kind: r.kind ?? "",
         parentSession: r.parent_session ?? "",
         archived: Number(r.archived) === 1 ? 1 : 0,
+        unread: Number(r.unread) === 1 ? 1 : 0,
         archivedAt: r.archived_at == null ? null : String(r.archived_at),
         updated_at: r.updated_at,
         message_count: r.message_count == null ? 0 : Number(r.message_count),
@@ -834,6 +837,13 @@ export function handleHostQuery(db: Db, kind: string, p: any): unknown {
       db.prepare("UPDATE sessions SET archived = ?1, archived_at = ?2 WHERE id = ?3").run(
         archived ? 1 : 0,
         archived ? new Date().toISOString() : null,
+        strParam(p, "sessionId"),
+      );
+      return {};
+    }
+    case "session_set_unread": {
+      db.prepare("UPDATE sessions SET unread = ?1 WHERE id = ?2").run(
+        Boolean(p?.unread) ? 1 : 0,
         strParam(p, "sessionId"),
       );
       return {};

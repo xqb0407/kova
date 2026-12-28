@@ -128,6 +128,7 @@ import {
   knowledgeRefsRecord,
   libraryRootGet,
   sessionTouch,
+  sessionSetUnread,
   sessionGet,
   sessionPrefsSet,
   leaseWorktreeSession,
@@ -137,6 +138,7 @@ import {
   discardWorktreeSession,
 } from "../storage/hostdb";
 import { prepareCopyWorkspace, removeCopySnapshot } from "../teams/copy-isolation";
+import { getAutomationPolicy } from "../automation/policy";
 import {
   attachedDelegations,
   delegationAlertText,
@@ -1989,7 +1991,34 @@ async function runTurnBody(
       }
     }
     setActiveReqId(threadId, null);
-    persist(run);
+    // 未读事实源在 sidecar（sessions.unread）：只有真实用户对话（非 internal/
+    // 自动化/非 user 来源）、正常完成（非停止/错误）的主会话才标未读；正在看
+    // 该会话的桌面端会在轮末或切回时调 mark_session_read 清掉。失败静默——
+    // 未读标记失败不能挡住后续并入回收与运行账本收口。
+    const source = msg.source;
+    const nonUserSource =
+      source !== undefined && source !== null && source !== "user";
+    const shouldMarkUnread =
+      msg.internal !== true &&
+      !nonUserSource &&
+      !run.stopRequested &&
+      !effectiveTurnError &&
+      run.sessionKind !== "side_chat" &&
+      !getAutomationPolicy(threadId);
+    // 先落盘增量消息（保持原有收尾顺序），随后旁路标未读：
+    // 不把未读写库塞进 persist / finally 同步等待链——未读是旁路状态，
+    // host_query 慢或超时不该阻塞并入回收与运行账本收口；也不依赖 persist 的
+    // 增量早退分支（消息已全部落盘时同样要标未读）。
+    await persist(run).catch((err) => {
+      logErr("turn end persist failed:", err);
+    });
+    if (shouldMarkUnread) {
+      void sessionSetUnread(run.sessionId, true)
+        .then(() => {
+          sendSessionsChanged("updated", run.sessionId);
+        })
+        .catch((err) => logErr("turn end mark unread failed:", err));
+    }
     // 并入回收（「并入不丢」保证）：注入后本轮始终没给出回应的条目回队该线程
     // 队列尾（queue_update 广播，前端 pill 恢复显示、「已并入」徽标让位），由
     // 既有链节/接力泵按普通轮次派发——失败并入自动降级为排队，绝不静默丢消息。

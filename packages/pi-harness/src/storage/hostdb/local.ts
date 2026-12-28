@@ -295,6 +295,7 @@ export function initLocalStorage(dbPath: string): void {
       first_message TEXT NOT NULL DEFAULT '',
       cwd TEXT NOT NULL DEFAULT '',
       archived INTEGER NOT NULL DEFAULT 0,
+      unread INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL,
       message_count INTEGER,
@@ -424,6 +425,12 @@ export function initLocalStorage(dbPath: string): void {
   // 旧库迁移：sessions 补 archived 列（已存在则忽略）
   try {
     localDb.exec("ALTER TABLE sessions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0");
+  } catch {
+    /* 列已存在 */
+  }
+  // 未读状态后端持久化（跨窗口/远程端共用一份真相）：旧数据默认已读
+  try {
+    localDb.exec("ALTER TABLE sessions ADD COLUMN unread INTEGER NOT NULL DEFAULT 0");
   } catch {
     /* 列已存在 */
   }
@@ -1153,6 +1160,7 @@ function localDispatch(
               first_message: string;
               cwd: string;
               archived: number;
+              unread: number | null;
               updated_at: string;
               message_count: number;
               mode: string | null;
@@ -1172,11 +1180,12 @@ function localDispatch(
             },
             []
           >(
-            "SELECT id, title, first_message, cwd, archived, updated_at, COALESCE(message_count, 0) AS message_count, mode, approval_level, model_provider, model_id, thinking_level, design_theme, app_mode, goal_max_turns, goal_acceptance_mode, goal_max_duration, kind, parent_session, project_id, worktree_id FROM sessions ORDER BY updated_at DESC",
+            "SELECT id, title, first_message, cwd, archived, COALESCE(unread, 0) AS unread, updated_at, COALESCE(message_count, 0) AS message_count, mode, approval_level, model_provider, model_id, thinking_level, design_theme, app_mode, goal_max_turns, goal_acceptance_mode, goal_max_duration, kind, parent_session, project_id, worktree_id FROM sessions ORDER BY updated_at DESC",
           )
           .all()
           .map((r) => ({
             ...r,
+            unread: r.unread === 1 ? 1 : 0,
             kind: r.kind ?? "",
             parentSession: r.parent_session ?? "",
             mode: r.mode ?? null,
@@ -1233,6 +1242,12 @@ function localDispatch(
       case "session_set_archived":
         db.query("UPDATE sessions SET archived = ? WHERE id = ?").run(
           p.archived === true ? 1 : 0,
+          s("sessionId"),
+        );
+        return {};
+      case "session_set_unread":
+        db.query("UPDATE sessions SET unread = ? WHERE id = ?").run(
+          p.unread === true ? 1 : 0,
           s("sessionId"),
         );
         return {};

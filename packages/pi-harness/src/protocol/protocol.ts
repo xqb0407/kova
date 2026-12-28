@@ -74,9 +74,15 @@
  *       最后快照胜出），并落 queue_state 行进 session（重启后 get_queue_state
  *       回放恢复）；线程内顺序由该线程串行链保证
  *   { "type": "ping", "id" }                                  → { id, type: "pong" }
- *   { "type": "list_sessions", "id", "includeSide"? }         → { id, type: "sessions", sessions: [...] }
+ *   { "type": "list_sessions", "id", "includeSide"? }         → { id, type: "sessions", sessions: [...], nextOffset? }
  *       includeSide=true 时返回 kind=side_chat 的辅助会话（且不按 messageCount 过滤，
- *       空副屏也要能被副屏 runtime 列表收编）；缺省只回普通任务
+ *       空副屏也要能被副屏 runtime 列表收编）；缺省只回普通任务。
+ *       服务端过滤（均先于分页执行）：workspacePath（undefined=全部，null=无 cwd，
+ *       字符串=cwd/projectCwd 匹配）、hasUnread（布尔精确过滤未读）、updatedAfter
+ *       （ms epoch，modified >= 该时刻；includeSessionIds 仅豁免本时间过滤）。
+ *       limit/offset 分页，nextOffset 存在即表示还有下一页。
+ *   { "type": "mark_session_read" | "mark_session_unread", "id", "sessionId" }
+ *       → { id, type: "session_read_state", sessionId, hasUnread } + sessions_changed
  *   { "type": "list_running", "id" }                          → { id, type: "running", sessionIds: [...], turns: [{sessionId,requestId}] }
  *       当前正在跑 prompt turn 的会话清单（前端刷新/启动后水合侧边栏"运行中"指示）；
  *       turns 为会话与请求 id 齐备的子集，供前端在 webview 存储丢失时重建在飞流登记
