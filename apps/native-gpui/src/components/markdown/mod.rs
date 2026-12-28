@@ -934,7 +934,7 @@ pub fn code_lines_selected(
                     (
                         span.range.clone(),
                         HighlightStyle {
-                            color: Some(rgb(span.color).into()),
+                            color: Some(rgb(if crate::theme::is_light() { crate::markdown::map_light_code_color(span.color) } else { span.color }).into()),
                             ..Default::default()
                         },
                     )
@@ -1101,7 +1101,7 @@ mod fence_highlight_tests {
             assert_eq!(result.lines.len(), 2);
             for line in result.lines {
                 assert!(!line.is_empty());
-                assert!(line.iter().all(|span| span.color == 0xD4D4D4));
+                assert!(line.iter().all(|span| if crate::theme::is_light() { crate::markdown::map_light_code_color(span.color) } else { span.color } == 0xD4D4D4));
             }
         }
         assert_eq!(Fence::new("javascript", source).language, "javascript");
@@ -1169,5 +1169,20 @@ mod rich_wrap_tests {
             prose.size.height > px(24.),
             "long prose did not wrap: {prose:?}"
         );
+    }
+}
+
+pub fn map_light_code_color(c: u32) -> u32 {
+    match c {
+        0xD4D4D4 => 0x383a42,
+        0x569CD6 => 0x0550ae,
+        0xC586C0 => 0xcf222e,
+        0x4EC9B0 => 0x116329,
+        0x4FC1FF => 0x0550ae,
+        0xCE9178 => 0x0a3069,
+        0x6A9955 => 0x6e7781,
+        0xDCDCAA => 0x8250df,
+        0x9CDCFE => 0x0550ae,
+        _ => c,
     }
 }

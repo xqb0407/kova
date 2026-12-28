@@ -19,6 +19,11 @@ pub struct SessionSummary {
     pub unread: bool,
     pub archived: bool,
     pub updated_at: String,
+    pub mode: String,
+    pub approval_level: String,
+    pub model_label: String,
+    pub project_id: String,
+    pub app_mode: String,
 }
 
 impl SessionSummary {
@@ -93,6 +98,10 @@ pub struct ChatState {
     pub model_label: String,
     pub mode: String,
     pub approval_level: String,
+    pub expanded_tools: std::collections::HashSet<(usize, usize)>,
+    pub context_used: u64,
+    pub context_window: u64,
+    pub app_mode: String,
     /// 用于缓存流式消息编译结果
     pub history_loading: bool,
 }
@@ -125,6 +134,19 @@ impl ChatState {
                 unread: s.get("hasUnread").and_then(Value::as_bool).unwrap_or(false),
                 archived: s.get("archived").and_then(Value::as_bool).unwrap_or(false),
                 updated_at: s.get("modified").and_then(Value::as_str).unwrap_or("").to_string(),
+                mode: s.get("mode").and_then(Value::as_str).unwrap_or("agent").to_string(),
+                approval_level: s.get("approvalLevel").and_then(Value::as_str).unwrap_or("ask").to_string(),
+                model_label: s.get("modelId").and_then(Value::as_str).map(|id| {
+                    let p = s.get("modelProvider").and_then(Value::as_str).unwrap_or("");
+                    if p.is_empty() { id.to_string() } else { format!("{p}/{id}") }
+                }).unwrap_or_else(|| s.get("model").map(|m| {
+                    let p = m.get("provider").and_then(Value::as_str).unwrap_or("");
+                    let id = m.get("modelId").and_then(Value::as_str).unwrap_or("");
+                    if p.is_empty() { id.to_string() } else { format!("{p}/{id}") }
+                }).unwrap_or_default()),
+                project_id: s.get("projectId").and_then(Value::as_str).unwrap_or("").to_string(),
+                app_mode: s.get("appMode").and_then(Value::as_str).unwrap_or("code").to_string(),
+
             });
         }
         // 按 modified 倒序排
@@ -134,10 +156,15 @@ impl ChatState {
 
     pub fn select_session(&mut self, session_id: &str) {
         self.active_session_id = Some(session_id.to_string());
-        if let Some(s) = self.sessions.iter().find(|s| s.id == session_id) {
+        self.expanded_tools.clear();
+        if let Some(s) = self.sessions.iter().find(|s| s.id == session_id).cloned() {
             if !s.cwd.is_empty() {
                 self.cwd = s.cwd.clone();
             }
+            self.mode = s.mode.clone();
+            self.approval_level = s.approval_level.clone();
+            self.app_mode = s.app_mode.clone();
+            if let Some(ml) = s.model_label.strip_prefix("") { if !ml.is_empty() { self.model_label = ml.to_string(); } }
         }
         self.messages.clear();
         self.approvals.clear();
@@ -262,6 +289,22 @@ impl ChatState {
             return self.apply_chunk(chunk);
         }
 
+        if t == "context_changed" {
+            if let (Some(used), Some(win)) = (v.get("usedTokens").and_then(Value::as_u64), v.get("contextWindow").and_then(Value::as_u64)) {
+                self.context_used = used;
+                self.context_window = win;
+                return true;
+            }
+        }
+        if t == "context_info" {
+            let used = v.get("usedTokens").and_then(Value::as_u64).unwrap_or(0);
+            let win = v.get("contextWindow").and_then(Value::as_u64).unwrap_or(0);
+            if win > 0 {
+                self.context_used = used;
+                self.context_window = win;
+                return true;
+            }
+        }
         if t == "list_pending_result" || t == "pending" {
             self.apply_pending_list(&v);
             return true;

@@ -1509,7 +1509,7 @@ impl Element for InputElement {
                 // placeholder in the previous theme's color.
                 (true, Some(alpha)) => crate::theme::content(alpha),
                 // `.composer-field::placeholder`: content ink at 40%.
-                (true, None) if !i.single_line => crate::theme::content(0.4),
+                (true, None) if !i.single_line => crate::theme::placeholder(),
                 _ => style.color,
             },
             background_color: None,

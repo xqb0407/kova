@@ -6,16 +6,16 @@ use syntect::{
     parsing::SyntaxSet,
     util::LinesWithEndings,
 };
-pub struct HighlightRequest<'a> {
+pub(crate) struct HighlightRequest<'a> {
     pub source: &'a str,
     pub path: Option<&'a str>,
     pub fence_tag: Option<&'a str>,
 }
-pub struct HighlightSpan {
+pub(crate) struct HighlightSpan {
     pub range: Range<usize>,
     pub color: u32,
 }
-pub struct HighlightedDocument {
+pub(crate) struct HighlightedDocument {
     pub lines: Vec<Vec<HighlightSpan>>,
 }
 fn color(value: &str) -> Option<Color> {
@@ -77,11 +77,11 @@ fn syntaxes() -> &'static SyntaxSet {
 
 /// Highlights a document a line at a time, carrying the grammar's state from
 /// line to line, so a long file can be coloured in pieces exactly as whole.
-pub struct LineHighlighter {
+pub(crate) struct LineHighlighter {
     inner: HighlightLines<'static>,
 }
 impl LineHighlighter {
-    pub fn new(path: Option<&str>, fence_tag: Option<&str>) -> Self {
+    pub(crate) fn new(path: Option<&str>, fence_tag: Option<&str>) -> Self {
         let syntax = syntaxes();
         let language = fence_tag.or(path).unwrap_or("");
         let ext = match language {
@@ -107,7 +107,7 @@ impl LineHighlighter {
         }
     }
     /// One line, with or without its line ending; spans cover its text only.
-    pub fn line(&mut self, line: &str) -> Result<Vec<HighlightSpan>, ()> {
+    pub(crate) fn line(&mut self, line: &str) -> Result<Vec<HighlightSpan>, ()> {
         let owned;
         let line = if line.ends_with('\n') {
             line
@@ -138,7 +138,7 @@ impl LineHighlighter {
     }
 }
 
-pub fn highlight(request: HighlightRequest<'_>) -> Result<HighlightedDocument, ()> {
+pub(crate) fn highlight(request: HighlightRequest<'_>) -> Result<HighlightedDocument, ()> {
     if request.source.len() > 500_000 {
         return Err(());
     }
