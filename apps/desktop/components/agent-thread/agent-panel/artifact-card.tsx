@@ -33,7 +33,11 @@ import {
   useResolvedArtifacts,
   useTrustedRoots,
 } from "@/lib/panels/use-artifacts";
-import { useTurnEdits } from "@/lib/pi/pi-edits";
+import {
+  checkpointOwnershipTurnIds,
+  flattenTurnEdits,
+  useTurnEdits,
+} from "@/lib/pi/pi-edits";
 import { getLiveTurnId } from "@/lib/pi/pi-runtime/pi-client-base";
 import { checkpointEntryKey, useRunCheckpoints } from "@/lib/pi/pi-checkpoints";
 import { useMainSessionId } from "@/lib/pi/pi-interaction-session";
@@ -576,16 +580,15 @@ export const MessageArtifacts: FC = () => {
     return null;
   }, [checkpoints, slot?.anchorUserIndex, anchorUserId]);
   // 所有权清单按 turnId 查询：优先检查点条目（paths 为空的纯讨论轮不值得一次
-  // 往返，直接走消息流降级）；条目缺失时（非 git 工作区、快照链竞态）回退活跃
-  // 轮 turnId——只对线程最后一条 assistant 生效（历史轮没有活跃映射）
-  const entryTurnId =
-    checkpointEntry?.version === 2 &&
-    typeof checkpointEntry.turnId === "string" &&
-    checkpointEntry.turnId.length > 0 &&
-    (checkpointEntry.paths?.length ?? 0) > 0
-      ? checkpointEntry.turnId
-      : null;
-  const turnId = entryTurnId ?? (isLastAssistant ? getLiveTurnId(threadId) : null);
+  // 往返，直接走消息流降级）；多段续跑（goal 续跑）查条目记录的全部 turnIds。
+  // 条目缺失时（非 git 工作区、快照链竞态）回退活跃轮 turnId——只对线程最后一条
+  // assistant 生效（历史轮没有活跃映射）
+  const entryTurnIds = useMemo(
+    () => checkpointOwnershipTurnIds(checkpointEntry),
+    [checkpointEntry],
+  );
+  const liveTurnId = isLastAssistant ? getLiveTurnId(threadId) : null;
+  const queryTurnIds = entryTurnIds.length > 0 ? entryTurnIds : liveTurnId ? [liveTurnId] : [];
   // 查询代次 = 命中的检查点条目键：settle 落卡/同轮续段覆盖都会换键，驱动
   // 活轮中途缓存的过期重取（无条目时退化为常量，靠活跃轮首查）
   const refreshKey = checkpointEntry
@@ -594,7 +597,7 @@ export const MessageArtifacts: FC = () => {
   const { byTurn: editsByTurn, settled: editsSettled } = useTurnEdits(
     threadId,
     cwd,
-    turnId ? [turnId] : [],
+    queryTurnIds,
     refreshKey,
   );
   // 所有权清单没有工具身份；write 快照降级（hasSnapshot）要靠消息流对照回填
@@ -608,11 +611,14 @@ export const MessageArtifacts: FC = () => {
   // 项目附加根：消息流降级路径的界内判定（roots 未加载时先只认 cwd，
   // 到位后 memo 自动重收；共享缓存，每 cwd 只往返一次）
   const projectRoots = useTrustedRoots(cwd);
-  const turnEdits = turnId ? editsByTurn.get(turnId) : undefined;
+  const turnEdits = useMemo(
+    () => flattenTurnEdits(editsByTurn, queryTurnIds),
+    [editsByTurn, queryTurnIds],
+  );
   const candidates = useMemo(() => {
     if (!parts || !cwd) return [];
     const ownership =
-      turnId && editsSettled && turnEdits && turnEdits.length > 0
+      queryTurnIds.length > 0 && editsSettled && turnEdits.length > 0
         ? turnEditsToArtifactCandidates({
             edits: turnEdits,
             cwd,
@@ -638,7 +644,7 @@ export const MessageArtifacts: FC = () => {
   }, [
     parts,
     cwd,
-    turnId,
+    queryTurnIds,
     editsSettled,
     turnEdits,
     toolCallIdByAbsPath,
@@ -648,7 +654,7 @@ export const MessageArtifacts: FC = () => {
   const { artifacts, settled: statSettled } = useResolvedArtifacts(candidates, cwd);
   // 所有权清单在途时先不渲染：先闪消息流清单再被替换比晚一拍出现更糟
   // （与 stat 收口「settled 前不渲染」同一约定）
-  const settled = statSettled && (!turnId || editsSettled);
+  const settled = statSettled && (queryTurnIds.length === 0 || editsSettled);
   if (!slot) return null;
   // 轮在跑时只认稳定 id 命中的检查点条目（= 本轮已结算过至少一段 run）：
   // goal 续跑的新轮末消息直接接住卡片，不再收卡/重现（闪现）；Question 挂起、

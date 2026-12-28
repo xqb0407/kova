@@ -35,6 +35,9 @@ export type RunCheckpoint = {
   /** 触发本轮的 prompt requestId（条目所有权层按它查逐文件回滚资格，
    *  见 lib/pi/pi-edits.ts）；老条目/桥缺失为 undefined——卡片退化为仅整轮撤销 */
   turnId?: string | null;
+  /** 同一渲染轮多段续跑（goal 续跑等）的全部 prompt requestId（含 turnId 本身）。
+   *  卡片查所有权/逐文件回滚时聚合这些段，避免后段覆盖掉前段编辑记录。 */
+  turnIds?: string[];
   /**
    * v2：结算刻的 after 快照 commit hash。读取一律 `hash → afterHash`，
    * 不再对比当前工作区——旧卡不会随后来别的会话改动而变化。
@@ -42,19 +45,22 @@ export type RunCheckpoint = {
    */
   afterHash?: string;
   /**
-   * v2：本会话结构化编辑证据（主根 rel，结算时定格）。卡片主列表、审查视图、
-   * 产物都只按这份清单归属。
+   * v2：归属快照清单（主根 rel，结算时定格）。
+   * - 非 shared 轮：本轮工作区快照 diff（base→after）可见清单（含 write/edit
+   *   与 bash/脚本新增文件，对齐主流编码工具的快照结算口径）；
+   * - shared 轮：本会话结构化编辑证据路径（并发会话只认领自己写过的文件）。
    * v1：整仓 diff 清单（legacy，不可归因）；undefined = 老条目。
    */
   paths?: string[];
   /**
-   * v2：结算刻工作区 diff 全量（含 bash/脚本/其他会话）。未归属部分不上
-   * 检查点卡（归 Git 面板）；不参与本会话归属。
+   * v2：结算刻工作区 diff 全量（含改名旧路径、附加根之外的主根改动）。
+   * 卡片展开列表按它过滤 base→after diff。
    */
   diffPaths?: string[];
   /**
-   * v2：diffPaths 中不在 paths 里的文件（未归属）。存在时整轮撤销禁用，
-   * 避免把别人的改动一起回退。
+   * v2：diffPaths 中不在 write/edit 结构化编辑证据里的文件（bash/脚本/其它来源）。
+   * 仍在检查点卡展示（归属工作区快照），但**存在时禁用整轮撤销**——整轮 patch
+   * 无法区分 bash 改动与用户手改，只允许逐文件回滚。
    */
   unattributedPaths?: string[];
   /**

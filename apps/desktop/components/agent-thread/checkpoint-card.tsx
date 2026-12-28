@@ -121,8 +121,7 @@ function loadCheckpointDiff(cp: CheckpointEntry): Promise<GitDiffResult | null> 
   if (cp.version !== 2 || !cp.afterHash || cp.degraded) {
     return Promise.resolve(null);
   }
-  const paths =
-    cp.diffPaths && cp.diffPaths.length > 0 ? cp.diffPaths : cp.paths;
+  const paths = cardScopePaths(cp);
   // v2 必须带归属/工作区清单；两者都缺是脏数据，不能退回全仓 diff
   if (!paths) return Promise.resolve(null);
   if (paths.length === 0) {
@@ -132,6 +131,13 @@ function loadCheckpointDiff(cp: CheckpointEntry): Promise<GitDiffResult | null> 
     paths,
     toHash: cp.afterHash,
   }).catch(() => null);
+}
+
+/** 本卡在 base→after 快照上可见的文件作用域：非 shared 用全量快照清单
+ *  （含 bash/脚本新建文件），shared 收敛到本会话 write/edit 证据。 */
+function cardScopePaths(cp: CheckpointEntry): string[] | undefined {
+  if (cp.shared) return cp.paths ?? [];
+  return cp.diffPaths && cp.diffPaths.length > 0 ? cp.diffPaths : cp.paths;
 }
 
 /** 逐文件「打开」分段按钮：主按钮直接在右侧面板打开；下箭头单独弹出菜单
@@ -442,35 +448,33 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
    *  老条目无 turnId / sidecar 不可达时为空 Map——行不挂回滚钮，卡片照常 */
   const [edits, setEdits] = useState<TurnEditMap>(new Map());
   const [undoingRel, setUndoingRel] = useState<string | null>(null);
+  /** 卡片可见/审查的归属文件清单（非 shared = 全量快照清单，shared = 本会话证据） */
+  const scopePaths = useMemo(() => cardScopePaths(cp), [cp]);
   /** v2 才有的不可变快照：base → after；v1 旧条目/after 缺失一律 fail closed */
   const canReview =
     cp.version === 2 &&
     !!cp.hash &&
     !!cp.afterHash &&
     !cp.degraded &&
-    cp.paths !== undefined &&
-    cp.paths.length > 0;
+    scopePaths !== undefined &&
+    scopePaths.length > 0;
   /** 降级卡（after 快照缺失/读取失败）仍可用运行前快照对比当前工作区审查；
    *  明确标注「可能包含后续改动」，只做只读审查，不提供整轮撤销。 */
   const canReviewDegraded =
     cp.version === 2 &&
     !!cp.hash &&
-    cp.paths !== undefined &&
-    cp.paths.length > 0 &&
+    scopePaths !== undefined &&
+    scopePaths.length > 0 &&
     !canReview;
-  /** 未归属改动不在卡上展示，但整轮撤销仍必须禁用：restore 恢复的是整仓
-   *  base→after diff，会把 bash/脚本/其它会话的改动一并退回。 */
+  /** 含 bash/脚本/非结构化来源改动（unattributedPaths 非空）或并发会话时禁用整轮撤销：
+   *  restore 回放的是整仓 base→after patch，会把 bash 改动一并退回；
+   *  逐文件回滚（sidecar 精确记录或带 --check 的快照 patch）不受影响。 */
   const canRevertAll =
     canReview &&
     cp.turnId != null &&
     cp.diffPaths !== undefined &&
     !cp.shared &&
     (cp.unattributedPaths?.length ?? 0) === 0;
-  /** 未归属改动不渲染也不可操作：从展开列表整体过滤掉（不出现在任何分段） */
-  const unattributedSet = useMemo(
-    () => new Set(cp.unattributedPaths ?? []),
-    [cp.unattributedPaths],
-  );
 
   /** 主根记录按 rel 索引（影子仓库 diff 行用 rel 匹配） */
   const primaryEdits = useMemo(() => {
@@ -481,16 +485,32 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
     return map;
   }, [edits, cp.cwd]);
 
+  /** 本会话已成功回滚的主根文件 rel 集合（快照 diff 是 base→after 静态快照，
+   *  磁盘回滚后重拉 diff 依然包含该文件——必须用本地已回滚集把它从展示中剔除，
+   *  否则用户点完回滚行还留在原地、再点第二次才报 apply-conflict）。 */
+  const [revertedPaths, setRevertedPaths] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+
+  /** 快照行是否已就绪（null = 未加载或无快照卡 hash=""）：无快照卡的 files 字段
+   *  不能用空数组覆盖 cp.files，否则只改附加根的非 git 目录卡头部会掉成 0。 */
+  const [snapshotLoaded, setSnapshotLoaded] = useState(false);
+  const remainingFiles = useMemo(
+    () => (files ?? []).filter((f) => !revertedPaths.has(f.path)),
+    [files, revertedPaths],
+  );
+
   /** 影子仓库 diff 覆盖不到的主根文件（gitignored / 主目录不是 git 仓库）：
    *  逐文件检查点仍有效，单独列出以便回滚。 */
   const detachedPrimaryEdits = useMemo(() => {
-    const shadowPaths = new Set((files ?? []).map((f) => f.path));
+    const shadowPaths = new Set(remainingFiles.map((f) => f.path));
     const out: TurnEdit[] = [];
     for (const edit of primaryEdits.values()) {
+      if (revertedPaths.has(edit.rel)) continue;
       if (!shadowPaths.has(edit.rel)) out.push(edit);
     }
     return out.sort((a, b) => a.rel.localeCompare(b.rel));
-  }, [primaryEdits, files]);
+  }, [primaryEdits, remainingFiles, revertedPaths]);
 
   /** 附加根的逐文件记录（主根行仍与影子仓库 diff 按 rel 合并） */
   const externalEdits = useMemo(() => {
@@ -518,12 +538,14 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
         // 不能因为整轮 diff 失败把逐文件回滚入口一起吞掉。
         const [diff, ed] = await Promise.all([
           loadCheckpointDiff(cp),
-          fetchTurnEdits(threadId, cp.cwd, cp.turnId),
+          fetchTurnEdits(threadId, cp.cwd, cp.turnId, cp.turnIds),
         ]);
         setFiles(diff?.files ?? []);
+        setSnapshotLoaded(diff !== null);
         setEdits(ed);
       } catch {
         setFiles([]);
+        setSnapshotLoaded(false);
         setEdits(new Map());
       } finally {
         setFilesLoading(false);
@@ -537,9 +559,9 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
   }, [expanded, loadAll]);
 
   /** 单文件回滚：优先走 sidecar 编辑记录（精确到该轮首次编辑前，且挡运行后
-   *  手改）；没有记录（老条目 / 非结构化来源）时退化为检查点快照的单文件
-   *  恢复。成功即重载两份数据（行可能整行消失——影子仓库 diff 里该文件不再
-   *  有差异） */
+   *  手改）；没有记录（bash/脚本等非结构化来源）时退化为检查点快照的单文件
+   *  恢复（git apply -R --check 冲突保护）。成功后更新本地已回滚集与所有权清单，
+   *  行立即消失；本轮所有可回滚改动都清零时收掉整张卡。 */
   const undoFile = useCallback(
     async (rel: string, root?: string) => {
       if (undoingRel) return;
@@ -550,18 +572,33 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
         ? edits.get(turnEditKey(root, rel))
         : primaryEdits.get(rel);
       const viaEdit = turnId !== null && edit?.undoable === true;
-      // v1/降级/共享/已有所有权记录（undoable=false）时不提供快照回滚
       const viaSnapshot = !root && canReview && !cp.shared && !edit;
       if (!viaEdit && !viaSnapshot) return;
       const key = turnEditKey(root, rel);
       setUndoingRel(key);
       setError(null);
+      let partialRevert = false;
       if (viaEdit && turnId) {
-        const res = await undoTurnEdit(threadId, cp.cwd, turnId, rel, root);
+        const res = await undoTurnEdit(
+          threadId,
+          cp.cwd,
+          turnId,
+          rel,
+          root,
+          cp.turnIds,
+        );
         if (!res.ok) {
           setUndoingRel(null);
-          setError(turnEditUndoError(res.error));
-          return;
+          // 多段回滚中靠后段已退、更早段被拒：磁盘已部分回退，重拉所有权清单同步按钮态
+          if (res.partial) {
+            partialRevert = true;
+            setError(
+              `部分改动已回滚，但更早的修改未能回退：${turnEditUndoError(res.error)}`,
+            );
+          } else {
+            setError(turnEditUndoError(res.error));
+            return;
+          }
         }
       } else {
         try {
@@ -582,16 +619,41 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
       if (!root || root === cp.cwd) refreshGitStatus(cp.cwd);
       const [diff, ed] = await Promise.all([
         loadCheckpointDiff(cp),
-        fetchTurnEdits(threadId, cp.cwd, cp.turnId),
+        fetchTurnEdits(threadId, cp.cwd, cp.turnId, cp.turnIds),
       ]);
-      setFiles(diff?.files ?? []);
       setEdits(ed);
-      // 本轮已无任何可撤销改动：卡片完成使命，直接收掉
-      if ((diff?.files.length ?? 0) === 0 && ed.size === 0) {
+      if (partialRevert) {
+        // 部分回退：磁盘现值不等于完整 before，保留该行供查看/审查（重拉的 ed 已更新 undoable）
+        if (diff) setFiles(diff.files);
+        return;
+      }
+      // 完整回滚：快照行是静态 base→after，本地标记剔除
+      const nextReverted = new Set(revertedPaths);
+      if (!root) nextReverted.add(rel);
+      setRevertedPaths(nextReverted);
+      const baseFiles = diff?.files ?? files ?? [];
+      const nextRemaining = baseFiles.filter(
+        (f) => !nextReverted.has(f.path),
+      );
+      // 判断剩余可回滚内容：未进快照的主根记录（gitignored 等）+ 附加根可回滚记录
+      const remainingPrimary = [...ed.values()].filter(
+        (e) =>
+          isPrimaryTurnEdit(e, cp.cwd) &&
+          !nextReverted.has(e.rel) &&
+          !nextRemaining.some((f) => f.path === e.rel),
+      );
+      const remainingExternal = [...ed.values()].filter(
+        (e) => !isPrimaryTurnEdit(e, cp.cwd) && e.undoable,
+      );
+      if (
+        nextRemaining.length === 0 &&
+        remainingPrimary.length === 0 &&
+        remainingExternal.length === 0
+      ) {
         clearRunCheckpoint(threadId, cp.hash, cp.afterHash);
       }
     },
-    [cp, edits, primaryEdits, threadId, undoingRel],
+    [cp, edits, primaryEdits, revertedPaths, threadId, undoingRel, canReview, files],
   );
 
   // 折叠滚动由共享 Collapsible 统一登记给协调器，组件自己只管动画与节流
@@ -620,12 +682,19 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
     // 别的会话/手动改过，patch 的预期状态可能仍匹配（外部改动已被拍进 after），
     // `apply -R --check` 分不清作者。用 ownership 的 undoable（当前内容 ===
     // 该轮 after）逐文件兜底；任一不符就整轮拒绝，不做部分回滚。
-    const allEdits = await fetchTurnEdits(threadId, cp.cwd, cp.turnId);
+    const [diffSnapshot, allEdits] = await Promise.all([
+      loadCheckpointDiff(cp),
+      fetchTurnEdits(threadId, cp.cwd, cp.turnId, cp.turnIds),
+    ]);
     const primary = new Map<string, TurnEdit>();
     for (const edit of allEdits.values()) {
       if (isPrimaryTurnEdit(edit, cp.cwd)) primary.set(edit.rel, edit);
     }
-    const unsafe = (cp.paths ?? []).filter(
+    // 按快照 diff 当前端路径核对（不把改名前的 oldPath 当缺失归属）
+    const checkPaths = diffSnapshot
+      ? diffSnapshot.files.map((f) => f.path)
+      : (scopePaths ?? []);
+    const unsafe = checkPaths.filter(
       (rel) => !primary.get(rel)?.undoable,
     );
     if (unsafe.length > 0) {
@@ -643,7 +712,12 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
       // 主目录非 git、项目附加根）改动仍在时必须保留卡片，否则会连同逐文件
       // 回滚入口一起消失。sidecar 的编辑记录不会随 restore 删除，所以不能只看
       // 条数：undoable = 磁盘现值仍等于该轮 after（未被 restore 覆盖）。
-      const allRemaining = await fetchTurnEdits(threadId, cp.cwd, cp.turnId);
+      const allRemaining = await fetchTurnEdits(
+        threadId,
+        cp.cwd,
+        cp.turnId,
+        cp.turnIds,
+      );
       const remaining = new Map(
         [...allRemaining].filter(([, edit]) => edit.undoable),
       );
@@ -683,7 +757,7 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
         ? { checkpointToHash: cp.afterHash }
         : {}),
       focus: undefined,
-      ...(cp.paths ? { checkpointPaths: cp.paths } : {}),
+      ...(scopePaths ? { checkpointPaths: scopePaths } : {}),
     });
     window.dispatchEvent(new Event("agent-panel:open"));
   };
@@ -710,23 +784,45 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
   /** v2 但 after 快照创建失败：读侧隐藏影子明细，避免把活工作区当结算刻；
    *  hash 为空（非 git 主目录）不算降级——附加根/所有权层文件仍要展示。 */
   const degraded = cp.version === 2 && cp.degraded === true;
-  /** 展开列表只渲染归属文件：未归属（bash/脚本/其它会话）整体过滤，
-   *  不渲染、不可审查、更不可逐文件回滚。 */
-  const ownedFiles = (files ?? []).filter(
-    (file) => !unattributedSet.has(file.path),
-  );
+  /** 展开列表渲染本卡归属作用域内的剩余快照文件（非 shared 即工作区快照全量改动，
+   *  含 bash/脚本新建文件；shared 只含本会话证据文件；剔除本地已回滚行）。 */
+  const ownedFiles = useMemo(() => {
+    if (cp.shared) {
+      const scopeSet = new Set(scopePaths ?? []);
+      return remainingFiles.filter((file) => scopeSet.has(file.path));
+    }
+    return remainingFiles;
+  }, [cp.shared, remainingFiles, scopePaths]);
 
-  /** 头部主文案：files 只统整轮快照（影子仓库 diff）里对本会话可见的编辑。
-   *  files=0 但 paths 非空时（gitignored 文件、本轮改完又改回等），编辑记录
-   *  仍在所有权层、展开后能逐文件回滚，这时再说「本轮无会话编辑」就与展开
-   *  内容自相矛盾了。 */
-  const ownedPathCount = cp.paths?.length ?? 0;
-  const headerLabel =
-    cp.files > 0
-      ? `${cp.files} 个文件已更改`
-      : ownedPathCount > 0
-        ? `${ownedPathCount} 个文件编辑未进入快照`
-        : "本轮无会话编辑";
+  /** 头部计数：快照 diff 加载后用剩余行数（实时反映单文件回滚）；未加载时回落条目统计。
+   *  兼容旧持久化条目：旧版把 bash/脚本改动排除在 files 之外（files=0 但 diffPaths 非空），
+   *  这类条目展开时走 remainingFiles.length，未展开时按 scopePaths 计数，不再误写「未进入快照」。 */
+  const ownedPathCount = scopePaths?.length ?? 0;
+  const remainingScopeCount = (scopePaths ?? []).filter(
+    (p) => !revertedPaths.has(p),
+  ).length;
+  /** 当前展开列表里可见的总文件行数（快照剩余行 + 未进快照的主根/附加根记录） */
+  const totalVisibleRows =
+    ownedFiles.length + detachedPrimaryEdits.length + externalEdits.length;
+  const displayFileCount = snapshotLoaded
+    ? totalVisibleRows
+    : cp.files > 0
+      ? cp.files
+      : !cp.shared
+        ? Math.max(ownedPathCount, totalVisibleRows)
+        : totalVisibleRows;
+  const headerLabel = (() => {
+    if (snapshotLoaded && totalVisibleRows === 0) {
+      return revertedPaths.size > 0 ? "本轮快照改动已回滚" : "本轮无会话编辑";
+    }
+    if (displayFileCount > 0) return `${displayFileCount} 个文件已更改`;
+    const offSnapshot = Math.max(
+      detachedPrimaryEdits.length + externalEdits.length,
+      remainingScopeCount,
+    );
+    if (offSnapshot > 0) return `${offSnapshot} 个文件编辑未进入快照`;
+    return revertedPaths.size > 0 ? "本轮快照改动已回滚" : "本轮无会话编辑";
+  })();
 
   /** 所有权层里影子仓库覆盖不到的记录：降级卡（after 快照失败/缺失）虽然
    *  拿不到整轮 diff，但这些记录仍可逐文件回滚，不能跟着降级提示一起藏掉。
@@ -846,10 +942,16 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
           <span className="text-foreground/90 shrink-0 text-sm font-medium">
             {headerLabel}
           </span>
-          {cp.files > 0 ? (
+          {!snapshotLoaded && cp.files > 0 ? (
             <DiffStats
               added={cp.added}
               removed={cp.removed}
+              className="text-sm"
+            />
+          ) : snapshotLoaded && ownedFiles.length > 0 ? (
+            <DiffStats
+              added={ownedFiles.reduce((sum, f) => sum + (f.binary ? 0 : f.added), 0)}
+              removed={ownedFiles.reduce((sum, f) => sum + (f.binary ? 0 : f.removed), 0)}
               className="text-sm"
             />
           ) : null}
@@ -1008,7 +1110,7 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
                           key={f.path}
                           cwd={cp.cwd}
                           checkpoint={cp.hash}
-                          checkpointPaths={cp.paths}
+                          checkpointPaths={scopePaths}
                           checkpointToHash={cp.afterHash}
                           file={f}
                           edit={edit}
@@ -1060,15 +1162,16 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
 };
 
 /**
- * 条目是否值得出卡：本会话没有任何归属编辑时（files=0 且无归属路径），
- * 卡片只剩「本轮无会话编辑」——没有可审查/可撤销的内容，却占一条消息流。
- * 这类条目只为记录「本轮工作区有别的来源改过东西」而存在（bash/脚本/
- * 并发会话），未归属改动不在卡上展示，这份信息属于 Git 面板。
- * 保留 paths 非空的情况：所有权层里有 gitignored 文件编辑等不在影子
- * diff 里的记录，展开后仍能逐文件回滚。
+ * 条目是否值得出卡：归属清单为空且快照 diff 也没统计到文件时（files=0 且
+ * paths/diffPaths 皆空），卡片只剩「本轮无会话编辑」——没有可审查/可撤销的内容。
+ * 非 shared 轮只要工作区快照有改动（files>0 或 diffPaths/paths 非空，含 bash/
+ * 脚本新建文件）就出卡；shared 轮仅在本会话有 write/edit 证据时出卡。
  */
 function hasSessionEdits(cp: CheckpointEntry): boolean {
-  return cp.files > 0 || (cp.paths?.length ?? 0) > 0;
+  if (cp.files > 0 || (cp.paths?.length ?? 0) > 0) return true;
+  // 兼容旧持久化条目：此前未归属改动不落 paths，但 diffPaths 记录了工作区全量改动
+  if (!cp.shared && (cp.diffPaths?.length ?? 0) > 0) return true;
+  return false;
 }
 
 /**

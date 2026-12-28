@@ -23,7 +23,11 @@ import {
 } from "@/lib/subagent/subagent-runs";
 import { useMainSessionId } from "@/lib/pi/pi-interaction-session";
 import { checkpointEntryKey, useRunCheckpoints } from "@/lib/pi/pi-checkpoints";
-import { useTurnEdits } from "@/lib/pi/pi-edits";
+import {
+  checkpointOwnershipTurnIds,
+  flattenTurnEdits,
+  useTurnEdits,
+} from "@/lib/pi/pi-edits";
 import { getLiveTurnId } from "@/lib/pi/pi-runtime/pi-client-base";
 
 /**
@@ -216,24 +220,22 @@ export function useThreadArtifacts(
     return null;
   }, [checkpoints, lastTurn]);
 
-  // 最新一轮的 turnId：检查点条目（v2 且有归属内容）优先；条目缺失时回退
-  // 活跃轮 turnId（最近一次 prompt requestId）
-  const entryTurnId =
-    checkpointEntry?.version === 2 &&
-    typeof checkpointEntry.turnId === "string" &&
-    checkpointEntry.turnId.length > 0 &&
-    (checkpointEntry.paths?.length ?? 0) > 0
-      ? checkpointEntry.turnId
-      : null;
+  // 最新一轮的 turnIds：检查点条目（v2 且有归属内容）优先（多段续跑含全部段）；
+  // 条目缺失时回退活跃轮 turnId（最近一次 prompt requestId）
+  const entryTurnIds = useMemo(
+    () => checkpointOwnershipTurnIds(checkpointEntry),
+    [checkpointEntry],
+  );
   // 活跃轮回退只给非运行态：流式期间 scanMessages 是进入运行前的快照（lastTurn
   // 是上一轮），而 getLiveTurnId 已是新跑那一轮的 requestId——不门控会把新轮的
   // 所有权清单和上一轮的候选混在一个列表里
-  const turnId = entryTurnId ?? (running ? null : getLiveTurnId(threadId));
+  const liveTurnId = running ? null : getLiveTurnId(threadId);
+  const queryTurnIds = entryTurnIds.length > 0 ? entryTurnIds : liveTurnId ? [liveTurnId] : [];
 
   const { byTurn, settled: editsSettled } = useTurnEdits(
     threadId,
     cwd,
-    turnId ? [turnId] : [],
+    queryTurnIds,
     refreshKey,
   );
 
@@ -266,11 +268,14 @@ export function useThreadArtifacts(
     [lastTurnParts, cwd],
   );
 
-  const waiting = turnId !== null && !editsSettled;
+  const turnEdits = useMemo(
+    () => flattenTurnEdits(byTurn, queryTurnIds),
+    [byTurn, queryTurnIds],
+  );
+  const waiting = queryTurnIds.length > 0 && !editsSettled;
   const candidates = useMemo(() => {
     if (!cwd || waiting) return [];
-    const turnEdits = turnId ? byTurn.get(turnId) : undefined;
-    if (turnId && editsSettled && turnEdits && turnEdits.length > 0) {
+    if (queryTurnIds.length > 0 && editsSettled && turnEdits.length > 0) {
       const ownership = turnEditsToArtifactCandidates({
         edits: turnEdits,
         cwd,
@@ -288,8 +293,8 @@ export function useThreadArtifacts(
   }, [
     cwd,
     waiting,
-    turnId,
-    byTurn,
+    queryTurnIds,
+    turnEdits,
     editsSettled,
     legacyCandidates,
     toolCallIdByAbsPath,
