@@ -91,7 +91,7 @@ const RAIL_MIN_WIDTH = 260;
 const RAIL_MAX_WIDTH = 420;
 
 /** 活动视图开关按钮（对齐 Codex 侧栏铃铛 Activity view）：
- *  开启后蓝色圆角底高亮；不画未读/待办小圆点徽标，避免侧栏视觉打扰 */
+ *  开启后用主题主色圆角底高亮；不画未读/待办小圆点徽标，避免侧栏视觉打扰 */
 const ActivityViewToggleButton: FC<{ className?: string }> = ({ className }) => {
   const t = useT();
   const view = useActivityView();
@@ -111,7 +111,7 @@ const ActivityViewToggleButton: FC<{ className?: string }> = ({ className }) => 
       className={cn(
         "relative size-8 rounded-lg",
         active &&
-          "bg-blue-500/15 text-blue-600 hover:bg-blue-500/20 dark:bg-blue-500/20 dark:text-blue-400 dark:hover:bg-blue-500/25",
+          "bg-primary/15 text-primary hover:bg-primary/20 dark:bg-primary/20 dark:text-primary dark:hover:bg-primary/25",
         className,
       )}
     >
