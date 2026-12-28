@@ -20,9 +20,10 @@ import {
   taskWorkspaceRootInfo,
   TASK_WORKSPACE_PROGRESS_EVENT,
 } from "./task-workspace-root";
-import { managedWorktreeRootFor } from "./worktrees";
+import { listWorktrees, managedWorktreeRootFor } from "./worktrees";
 import { getDb, kvGet } from "./store";
 import {
+  isWithinTrustedRoot,
   trustedProjectRoots,
   trustedProjectRootsFromPaths,
 } from "./project-roots";
@@ -92,6 +93,33 @@ function trustedProjectRootsFromStore(): string[] {
   return trustedProjectRoots(kvGet("pi.projectDirs"));
 }
 
+/** 当前会话可见的全部可信根（canonical）：渲染层把仓库相对路径换算到
+ *  可读取的文件标签 cwd 时使用，避免 /var 与 /private/var 这类 symlink 前缀
+ *  在前端字符串比较里对不上。 */
+function trustedRootsForFs(): string[] {
+  const roots: string[] = [];
+  const want = kvGet("workspace");
+  if (want) {
+    const b = tryRealpath(want);
+    if (b) roots.push(b);
+  }
+  const t = tryRealpath(taskWorkspaceRoot());
+  if (t) roots.push(t);
+  const lib = tryRealpath(libraryRootDir());
+  if (lib) roots.push(lib);
+  roots.push(...trustedProjectRootsFromStore());
+  try {
+    for (const wt of listWorktrees()) {
+      if (wt.status !== "active") continue;
+      const real = tryRealpath(wt.path);
+      if (real) roots.push(real);
+    }
+  } catch {
+    /* 注册表不可用：忽略 worktree 根 */
+  }
+  return [...new Set(roots)];
+}
+
 /** 对齐 resolve_root：可信根之一（workspace / task-workspace / 资料库根 任意子树） */
 function resolveRoot(cwd: string): string {
   const stored = kvGet("workspace");
@@ -103,8 +131,7 @@ function resolveRoot(cwd: string): string {
   const nearest = real ?? realpathNearestExisting(cwd);
   if (nearest === null) return fail("cwd-not-allowed");
   const probe: string = nearest;
-  const within = (p: string, root: string) =>
-    p === root || p.startsWith(root + "/") || (process.platform === "win32" && p.startsWith(root + "\\"));
+  const within = isWithinTrustedRoot;
 
   let trusted = false;
   if (!trusted) {
@@ -113,8 +140,11 @@ function resolveRoot(cwd: string): string {
     if (managedWorktreeRootFor(probe)) trusted = true;
   }
   if (want) {
+    // workspace 及其子树：多仓库项目里仓库可能是工作区下的子目录，文件标签
+    // 以仓库 cwd 打开时必须能读到仓库内文件（相对路径仍由 joinRel 限在该
+    // 子目录内，不会借此越出工作区）。
     const b = tryRealpath(want);
-    if (b && probe === b) trusted = true;
+    if (b && within(probe, b)) trusted = true;
   }
   if (!trusted) {
     // 任务产物根（设置 → 通用 → 任务产物位置，可改到别的盘）：迁移期间拒绝
@@ -136,9 +166,10 @@ function resolveRoot(cwd: string): string {
   }
   if (!trusted) {
     // 项目 folders：主目录与附加根都由用户配置，文件树切根后需要能读写。
-    // 只认已存在的根（trustedProjectRoots* 已 realpath）。
+    // 只认已存在的根（trustedProjectRoots* 已 realpath）；其子树（多仓库
+    // 项目里的子仓库 / 子目录 cwd）同属受信范围，仍由 joinRel 限制在 cwd 内。
     const projectRoots = trustedProjectRootsFromStore();
-    if (projectRoots.some((root) => probe === root)) trusted = true;
+    if (projectRoots.some((root) => within(probe, root))) trusted = true;
   }
   if (!trusted) return fail("cwd-not-allowed");
   // 返回值必须是 cwd 本身（后续 joinRel 以它为基准拼接相对路径；
@@ -1224,6 +1255,7 @@ export function setupFsCommands(register: (name: string, fn: (args: any) => any)
   register("fs_list_dir", (a) => fsListDir(a));
   register("fs_stat_many", (a) => fsStatMany(a));
   register("fs_open", (a) => fsOpen(a));
+  register("fs_trusted_roots", () => ({ roots: trustedRootsForFs() }));
   register("fs_read_file", (a) => fsReadFile(a));
   register("fs_read_file_base64", (a) => fsReadFileBase64(a));
   register("fs_write_file", (a) => fsWriteFile(a));

@@ -3,7 +3,7 @@
 由安装树自动生成，以 bun.lock 解析集合为准。本项目主许可 Apache-2.0（见 LICENSE）。
 重新生成：`node scripts/generate-third-party-notices.mjs`（改依赖后重跑）。
 
-生成时间：2026-12-19；依赖包总数：1477
+生成时间：2026-12-27；依赖包总数：1511
 
 ## 需逐项确认（copyleft）（1）
 
@@ -42,7 +42,7 @@
 - `@splinetool/runtime@1.12.98` — (none) — https://github.com/splinetool/spline
 - `khroma@2.1.0` — (none) — github:fabiospampinato/khroma
 
-## 宽松许可（MIT/ISC/Apache/BSD 等）（1462）
+## 宽松许可（MIT/ISC/Apache/BSD 等）（1496）
 
 - `@agentclientprotocol/sdk@1.3.0` — Apache-2.0 — https://github.com/agentclientprotocol/typescript-sdk#readme
 - `@ai-sdk/gateway@4.0.111` — Apache-2.0 — https://ai-sdk.dev/docs
@@ -60,13 +60,13 @@
 - `@anthropic-ai/sdk@0.129.0` — MIT — github:anthropics/anthropic-sdk-typescript
 - `@aora-bot/engine@0.3.0` — MIT — https://aora-bot.vercel.app
 - `@aora-bot/react@0.3.0` — MIT — https://aora-bot.vercel.app
-- `@assistant-ui/core@0.3.27` — MIT — https://www.assistant-ui.com/
-- `@assistant-ui/react-markdown@0.14.22` — MIT — https://www.assistant-ui.com/
-- `@assistant-ui/react-o11y@0.0.45` — MIT — https://www.assistant-ui.com/
-- `@assistant-ui/react-streamdown@0.3.20` — MIT — https://www.assistant-ui.com/
-- `@assistant-ui/react@0.15.28` — MIT — https://www.assistant-ui.com/
-- `@assistant-ui/store@0.3.20` — MIT — https://www.assistant-ui.com/
-- `@assistant-ui/tap@0.9.23` — MIT — https://www.assistant-ui.com/
+- `@assistant-ui/core@0.3.44` — MIT — https://www.assistant-ui.com/
+- `@assistant-ui/react-markdown@0.14.29` — MIT — https://www.assistant-ui.com/
+- `@assistant-ui/react-o11y@0.0.50` — MIT — https://www.assistant-ui.com/
+- `@assistant-ui/react-streamdown@0.3.26` — MIT — https://www.assistant-ui.com/
+- `@assistant-ui/react@0.15.45` — MIT — https://www.assistant-ui.com/
+- `@assistant-ui/store@0.3.26` — MIT — https://www.assistant-ui.com/
+- `@assistant-ui/tap@0.9.29` — MIT — https://www.assistant-ui.com/
 - `@aws-sdk/client-bedrock-runtime@3.1127.0` — Apache-2.0 — https://github.com/aws/aws-sdk-js-v3/tree/main/clients/client-bedrock-runtime
 - `@aws-sdk/core@3.978.3` — Apache-2.0 — https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/core
 - `@aws-sdk/credential-provider-env@3.972.74` — Apache-2.0 — https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/credential-provider-env
@@ -165,9 +165,9 @@
 - `@dnd-kit/utilities@3.2.2` — MIT — https://github.com/clauderic/dnd-kit
 - `@dotenvx/dotenvx@1.75.1` — BSD-3-Clause — https://github.com/dotenvx/dotenvx
 - `@dotenvx/primitives@0.8.0` — BSD-3-Clause — https://github.com/dotenvx/dotenvx
-- `@earendil-works/pi-codemode@1.10.0` — MIT — https://github.com/earendil-works/pi
-- `@earendil-works/pi-schema@1.10.0` — MIT — https://github.com/earendil-works/pi
-- `@earendil-works/pi-telemetry@1.10.0` — MIT — https://github.com/earendil-works/pi
+- `@earendil-works/pi-codemode@1.12.0` — MIT — https://github.com/earendil-works/pi
+- `@earendil-works/pi-schema@1.12.0` — MIT — https://github.com/earendil-works/pi
+- `@earendil-works/pi-telemetry@1.12.0` — MIT — https://github.com/earendil-works/pi
 - `@electron-internal/extract-zip@1.0.5` — BSD-2-Clause — https://github.com/electron/extract-zip
 - `@electron/asar@3.4.1` — MIT — https://github.com/electron/asar
 - `@electron/fuses@1.8.0` — MIT — https://github.com/electron/fuses#readme
@@ -197,11 +197,14 @@
 - `@emotion/weak-memoize@0.4.0` — MIT — https://github.com/emotion-js/emotion/tree/main/packages/weak-memoize
 - `@esbuild/darwin-arm64@0.25.12` — MIT — https://github.com/evanw/esbuild
 - `@floating-ui/core@1.8.0` — MIT — https://floating-ui.com
+- `@floating-ui/core@1.8.1` — MIT — https://floating-ui.com
 - `@floating-ui/dom@1.8.0` — MIT — https://floating-ui.com
+- `@floating-ui/dom@1.8.1` — MIT — https://floating-ui.com
 - `@floating-ui/react-dom@2.1.9` — MIT — https://floating-ui.com/docs/react-dom
 - `@floating-ui/react@0.26.28` — MIT — https://floating-ui.com/docs/react
 - `@floating-ui/react@0.27.20` — MIT — https://floating-ui.com/docs/react
 - `@floating-ui/utils@0.2.12` — MIT — https://floating-ui.com
+- `@floating-ui/utils@0.2.13` — MIT — https://floating-ui.com
 - `@google/genai@3.6.1` — Apache-2.0 — https://github.com/googleapis/js-genai#readme
 - `@hono/node-server@2.1.5` — MIT — https://github.com/honojs/node-server
 - `@hookform/resolvers@5.9.1` — MIT — https://react-hook-form.com
@@ -293,66 +296,86 @@
 - `@protobufjs/path@1.1.2` — BSD-3-Clause — https://github.com/dcodeIO/protobuf.js
 - `@protobufjs/pool@1.1.0` — BSD-3-Clause — https://github.com/dcodeIO/protobuf.js
 - `@protobufjs/utf8@1.1.2` — BSD-3-Clause — https://github.com/protobufjs/protobuf.js
-- `@radix-ui/number@1.1.3` — MIT — https://radix-ui.com/primitives
 - `@radix-ui/primitive@1.2.0` — MIT — https://radix-ui.com/primitives
-- `@radix-ui/react-accessible-icon@1.2.0` — MIT — https://radix-ui.com/primitives
-- `@radix-ui/react-accordion@1.3.1` — MIT — https://radix-ui.com/primitives
-- `@radix-ui/react-alert-dialog@1.2.1` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-accessible-icon@1.2.5` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-accordion@1.3.6` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-alert-dialog@1.2.6` — MIT — https://radix-ui.com/primitives
 - `@radix-ui/react-arrow@1.1.17` — MIT — https://radix-ui.com/primitives
-- `@radix-ui/react-aspect-ratio@1.2.0` — MIT — https://radix-ui.com/primitives
-- `@radix-ui/react-avatar@1.3.1` — MIT — https://radix-ui.com/primitives
-- `@radix-ui/react-checkbox@1.4.1` — MIT — https://radix-ui.com/primitives
-- `@radix-ui/react-collapsible@1.2.1` — MIT — https://radix-ui.com/primitives
-- `@radix-ui/react-collection@1.2.0` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-arrow@1.1.21` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-aspect-ratio@1.2.4` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-avatar@1.3.5` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-checkbox@1.4.6` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-collapsible@1.2.6` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-collection@1.2.4` — MIT — https://radix-ui.com/primitives
 - `@radix-ui/react-compose-refs@1.1.5` — MIT — https://radix-ui.com/primitives
-- `@radix-ui/react-context-menu@2.4.1` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-compose-refs@1.1.7` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-context-menu@2.5.1` — MIT — https://radix-ui.com/primitives
 - `@radix-ui/react-context@1.3.0` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-context@1.3.2` — MIT — https://radix-ui.com/primitives
 - `@radix-ui/react-dialog@1.3.1` — MIT — https://radix-ui.com/primitives
-- `@radix-ui/react-direction@1.2.0` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-dialog@1.3.6` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-direction@1.2.2` — MIT — https://radix-ui.com/primitives
 - `@radix-ui/react-dismissable-layer@1.2.1` — MIT — https://radix-ui.com/primitives
-- `@radix-ui/react-dropdown-menu@2.2.1` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-dismissable-layer@1.2.5` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-dropdown-menu@2.3.1` — MIT — https://radix-ui.com/primitives
 - `@radix-ui/react-focus-guards@1.2.0` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-focus-guards@1.2.2` — MIT — https://radix-ui.com/primitives
 - `@radix-ui/react-focus-scope@1.3.1` — MIT — https://radix-ui.com/primitives
-- `@radix-ui/react-form@0.3.0` — MIT — https://radix-ui.com/primitives
-- `@radix-ui/react-hover-card@1.2.1` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-focus-scope@1.3.5` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-form@0.3.5` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-hover-card@1.3.1` — MIT — https://radix-ui.com/primitives
 - `@radix-ui/react-id@1.1.4` — MIT — https://radix-ui.com/primitives
-- `@radix-ui/react-label@2.1.17` — MIT — https://radix-ui.com/primitives
-- `@radix-ui/react-menu@2.2.1` — MIT — https://radix-ui.com/primitives
-- `@radix-ui/react-menubar@1.2.1` — MIT — https://radix-ui.com/primitives
-- `@radix-ui/react-navigation-menu@1.4.1` — MIT — https://radix-ui.com/primitives
-- `@radix-ui/react-one-time-password-field@0.2.1` — MIT — https://radix-ui.com/primitives
-- `@radix-ui/react-password-toggle-field@0.2.1` — MIT — https://radix-ui.com/primitives
-- `@radix-ui/react-popover@1.3.1` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-id@1.1.7` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-label@2.1.21` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-menu@2.3.1` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-menubar@1.3.1` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-navigation-menu@1.4.6` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-one-time-password-field@0.2.6` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-password-toggle-field@0.2.6` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-popover@1.4.1` — MIT — https://radix-ui.com/primitives
 - `@radix-ui/react-popper@1.4.0` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-popper@1.5.1` — MIT — https://radix-ui.com/primitives
 - `@radix-ui/react-portal@1.2.0` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-portal@1.3.1` — MIT — https://radix-ui.com/primitives
 - `@radix-ui/react-presence@1.1.11` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-presence@1.1.15` — MIT — https://radix-ui.com/primitives
 - `@radix-ui/react-primitive@2.2.0` — MIT — https://radix-ui.com/primitives
-- `@radix-ui/react-progress@1.2.1` — MIT — https://radix-ui.com/primitives
-- `@radix-ui/react-radio-group@1.5.1` — MIT — https://radix-ui.com/primitives
-- `@radix-ui/react-roving-focus@1.2.1` — MIT — https://radix-ui.com/primitives
-- `@radix-ui/react-scroll-area@1.4.0` — MIT — https://radix-ui.com/primitives
-- `@radix-ui/react-select@2.4.1` — MIT — https://radix-ui.com/primitives
-- `@radix-ui/react-separator@1.2.0` — MIT — https://radix-ui.com/primitives
-- `@radix-ui/react-slider@1.6.1` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-primitive@2.2.4` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-progress@1.2.5` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-radio-group@1.5.6` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-roving-focus@1.2.6` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-scroll-area@1.4.5` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-select@2.5.1` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-separator@1.2.4` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-slider@1.7.1` — MIT — https://radix-ui.com/primitives
 - `@radix-ui/react-slot@1.5.0` — MIT — https://radix-ui.com/primitives
-- `@radix-ui/react-switch@1.4.1` — MIT — https://radix-ui.com/primitives
-- `@radix-ui/react-tabs@1.2.1` — MIT — https://radix-ui.com/primitives
-- `@radix-ui/react-toast@1.3.1` — MIT — https://radix-ui.com/primitives
-- `@radix-ui/react-toggle-group@1.2.1` — MIT — https://radix-ui.com/primitives
-- `@radix-ui/react-toggle@1.2.1` — MIT — https://radix-ui.com/primitives
-- `@radix-ui/react-toolbar@1.2.1` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-slot@1.5.4` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-switch@1.4.6` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-tabs@1.2.6` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-toast@1.3.6` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-toggle-group@1.2.6` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-toggle@1.2.5` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-toolbar@1.2.6` — MIT — https://radix-ui.com/primitives
 - `@radix-ui/react-tooltip@1.4.1` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-tooltip@1.5.1` — MIT — https://radix-ui.com/primitives
 - `@radix-ui/react-use-callback-ref@1.1.5` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-use-callback-ref@1.1.7` — MIT — https://radix-ui.com/primitives
 - `@radix-ui/react-use-controllable-state@1.3.0` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-use-controllable-state@1.3.4` — MIT — https://radix-ui.com/primitives
 - `@radix-ui/react-use-effect-event@0.0.5` — MIT — https://radix-ui.com/primitives
-- `@radix-ui/react-use-escape-keydown@1.1.6` — MIT — https://radix-ui.com/primitives
-- `@radix-ui/react-use-is-hydrated@0.1.3` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-use-effect-event@0.0.7` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-use-escape-keydown@1.1.8` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-use-is-hydrated@0.1.5` — MIT — https://radix-ui.com/primitives
 - `@radix-ui/react-use-layout-effect@1.1.4` — MIT — https://radix-ui.com/primitives
-- `@radix-ui/react-use-previous@1.1.4` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-use-layout-effect@1.1.6` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-use-previous@1.1.6` — MIT — https://radix-ui.com/primitives
 - `@radix-ui/react-use-rect@1.1.4` — MIT — https://radix-ui.com/primitives
 - `@radix-ui/react-use-size@1.1.5` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-use-size@1.1.8` — MIT — https://radix-ui.com/primitives
 - `@radix-ui/react-visually-hidden@1.2.13` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/react-visually-hidden@1.2.17` — MIT — https://radix-ui.com/primitives
 - `@radix-ui/rect@1.1.3` — MIT — https://radix-ui.com/primitives
+- `@radix-ui/utils@0.0.6` — MIT — https://radix-ui.com/primitives
 - `@rc-component/async-validator@6.0.0` — MIT — http://github.com/react-component/async-validator
 - `@rc-component/cascader@1.22.0` — MIT — https://react-component.github.io/cascader
 - `@rc-component/checkbox@2.0.0` — MIT — https://react-component.github.io/checkbox
@@ -555,8 +578,8 @@
 - `asn1@0.2.6` — MIT — https://github.com/joyent/node-asn1
 - `asn1js@3.0.10` — BSD-3-Clause — https://github.com/PeculiarVentures/ASN1.js
 - `assign-symbols@1.0.0` — MIT — https://github.com/jonschlinkert/assign-symbols
-- `assistant-cloud@0.2.7` — MIT — https://www.assistant-ui.com/
-- `assistant-stream@0.3.51` — MIT — https://www.assistant-ui.com/
+- `assistant-cloud@0.3.3` — MIT — https://www.assistant-ui.com/
+- `assistant-stream@0.3.64` — MIT — https://www.assistant-ui.com/
 - `ast-types@0.16.3` — MIT — https://github.com/benjamn/ast-types
 - `astring@1.9.0` — MIT — https://github.com/davidbonnet/astring
 - `async-exit-hook@2.0.1` — MIT — https://github.com/tapppi/async-exit-hook
@@ -868,6 +891,7 @@
 - `hast-util-to-estree@3.1.3` — MIT — syntax-tree/hast-util-to-estree
 - `hast-util-to-html@9.0.5` — MIT — syntax-tree/hast-util-to-html
 - `hast-util-to-jsx-runtime@2.3.6` — MIT — syntax-tree/hast-util-to-jsx-runtime
+- `hast-util-to-jsx-runtime@2.3.7` — MIT — syntax-tree/hast-util-to-jsx-runtime
 - `hast-util-to-parse5@8.0.1` — MIT — syntax-tree/hast-util-to-parse5
 - `hast-util-to-text@4.0.2` — MIT — syntax-tree/hast-util-to-text
 - `hast-util-whitespace@3.0.0` — MIT — syntax-tree/hast-util-whitespace
@@ -897,6 +921,7 @@
 - `import-meta-resolve@4.2.0` — MIT — wooorm/import-meta-resolve
 - `inflight@1.0.6` — ISC — https://github.com/isaacs/inflight
 - `inherits@2.0.4` — ISC — git://github.com/isaacs/inherits
+- `inline-style-parser@0.2.10` — MIT — https://github.com/remarkablemark/inline-style-parser
 - `inline-style-parser@0.2.7` — MIT — https://github.com/remarkablemark/inline-style-parser
 - `input-otp@1.5.0` — MIT — https://input-otp.rodz.dev/
 - `internmap@1.0.1` — ISC — https://github.com/mbostock/internmap/
@@ -1008,6 +1033,7 @@
 - `marked@15.0.12` — MIT — https://marked.js.org
 - `marked@16.4.2` — MIT — https://marked.js.org
 - `marked@18.1.1` — MIT — https://marked.js.org
+- `marked@18.4.4` — MIT — https://marked.js.org
 - `matcher@3.0.0` — MIT — sindresorhus/matcher
 - `material-file-icons@2.4.0` — MIT — https://github.com/simonnilsson/material-file-icons
 - `math-intrinsics@1.1.0` — MIT — https://github.com/es-shims/math-intrinsics#readme
@@ -1210,7 +1236,7 @@
 - `queue-microtask@1.2.3` — MIT — https://github.com/feross/queue-microtask
 - `quick-lru@5.1.1` — MIT — sindresorhus/quick-lru
 - `quickjs-wasi@3.6.2` — MIT — git://github.com/vercel-labs/quickjs-wasi
-- `radix-ui@1.8.1` — MIT — https://radix-ui.com/primitives
+- `radix-ui@1.9.1` — MIT — https://radix-ui.com/primitives
 - `raf@3.4.1` — MIT — git://github.com/chrisdickinson/raf
 - `range-parser@1.3.0` — MIT — jshttp/range-parser
 - `raw-body@3.0.2` — MIT — stream-utils/raw-body
@@ -1269,6 +1295,7 @@
 - `regex-utilities@2.3.0` — MIT — https://github.com/slevithan/regex-utilities
 - `regex@6.1.0` — MIT — https://github.com/slevithan/regex
 - `rehype-github-alerts@4.2.0` — MIT — https://github.com/chrisweb/rehype-github-alerts
+- `rehype-harden@1.1.12` — MIT — https://github.com/vercel-labs/markdown-sanitizers#readme
 - `rehype-harden@1.1.8` — MIT — https://github.com/vercel-labs/markdown-sanitizers#readme
 - `rehype-katex@7.0.1` — MIT — https://github.com/remarkjs/remark-math/tree/main/packages/rehype-katex
 - `rehype-raw@7.0.0` — MIT — rehypejs/rehype-raw
@@ -1285,6 +1312,7 @@
 - `remark-rehype@11.1.2` — MIT — remarkjs/remark-rehype
 - `remark-stringify@11.0.0` — MIT — https://remark.js.org
 - `remend@1.4.0` — Apache-2.0 — https://streamdown.ai/docs/termination
+- `remend@1.5.3` — Apache-2.0 — https://streamdown.ai/docs/termination
 - `require-directory@2.1.1` — MIT — https://github.com/troygoode/node-require-directory/
 - `require-from-string@2.0.2` — MIT — floatdrop/require-from-string
 - `resedit@1.7.2` — MIT — https://github.com/jet2jet/resedit-js
@@ -1365,6 +1393,7 @@
 - `statuses@2.0.2` — MIT — jshttp/statuses
 - `stdin-discarder@0.2.2` — MIT — sindresorhus/stdin-discarder
 - `streamdown@2.7.0` — Apache-2.0 — https://streamdown.ai
+- `streamdown@2.8.4` — Apache-2.0 — https://streamdown.ai
 - `strictdom@1.0.1` — MIT — https://github.com/wilsonpage/strictdom
 - `string-convert@0.2.1` — MIT — https://github.com/akiran/string-convert
 - `string-width@4.2.3` — MIT — sindresorhus/string-width
@@ -1380,6 +1409,7 @@
 - `style-mod@4.1.4` — MIT — https://code.haverbeke.berlin/marijn/style-mod
 - `style-to-js@1.1.21` — MIT — https://github.com/remarkablemark/style-to-js
 - `style-to-object@1.0.14` — MIT — https://github.com/remarkablemark/style-to-object
+- `style-to-object@2.0.3` — MIT — https://github.com/remarkablemark/style-to-object
 - `styled-jsx@5.1.6` — MIT — vercel/styled-jsx
 - `stylis@4.2.0` — MIT — https://github.com/thysultan/stylis.js
 - `stylis@4.4.0` — MIT — https://github.com/thysultan/stylis.js
@@ -1390,6 +1420,7 @@
 - `systeminformation@5.33.15` — MIT — https://systeminformation.io
 - `tabbable@6.5.0` — MIT — https://github.com/focus-trap/tabbable#readme
 - `tailwind-merge@3.7.0` — MIT — https://github.com/dcastil/tailwind-merge
+- `tailwind-merge@3.7.3` — MIT — https://github.com/dcastil/tailwind-merge
 - `tailwind-scrollbar@4.0.2` — MIT — https://github.com/adoxography/tailwind-scrollbar
 - `tailwindcss@4.3.3` — MIT — https://tailwindcss.com
 - `tapable@2.3.3` — MIT — https://github.com/webpack/tapable
@@ -1444,8 +1475,10 @@
 - `unist-util-remove-position@5.0.0` — MIT — syntax-tree/unist-util-remove-position
 - `unist-util-stringify-position@4.0.0` — MIT — syntax-tree/unist-util-stringify-position
 - `unist-util-visit-parents@6.0.2` — MIT — syntax-tree/unist-util-visit-parents
+- `unist-util-visit-parents@6.1.0` — MIT — syntax-tree/unist-util-visit-parents
 - `unist-util-visit@5.0.0` — MIT — syntax-tree/unist-util-visit
 - `unist-util-visit@5.1.0` — MIT — syntax-tree/unist-util-visit
+- `unist-util-visit@5.2.0` — MIT — syntax-tree/unist-util-visit
 - `universalify@0.1.2` — MIT — https://github.com/RyanZim/universalify#readme
 - `universalify@2.0.1` — MIT — https://github.com/RyanZim/universalify#readme
 - `unpipe@1.0.0` — MIT — stream-utils/unpipe
@@ -1505,4 +1538,5 @@
 - `zustand-x@6.2.1` — MIT — https://zustand-x.udecode.dev
 - `zustand@3.7.2` — MIT — https://github.com/pmndrs/zustand
 - `zustand@5.0.15` — MIT — https://github.com/pmndrs/zustand
+- `zustand@5.1.1` — MIT — https://github.com/pmndrs/zustand
 - `zwitch@2.0.4` — MIT — wooorm/zwitch

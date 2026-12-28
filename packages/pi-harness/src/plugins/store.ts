@@ -26,6 +26,7 @@ import {
 } from "./manifest";
 import { readMarketplaceRecords } from "./registry";
 import { expandPluginValue } from "./expand";
+import { pluginShellAllowed } from "./permissions";
 
 // ---------------------------------------------------------------------------
 // 启用开关（kv 整包，默认启用，显式关闭记键）
@@ -157,11 +158,21 @@ export function scanInstalledSync(): InstalledPlugin[] {
       const pluginId = `${name}@${mktId}`;
       // 伪市场（「本地安装」）不在登记表里：身份固定、无"市场已移除"一说
       const isLocal = mktId === LOCAL_MKT_ID;
+      // 安装元数据落点分模式：拷贝装在目录内 installed.json；
+      // 链接装在 cache 条目的兄弟文件（写进源目录会污染用户仓库）。
+      // 元数据必须在解析清单前读取：清单损坏时安装策略（不可卸载）仍须生效。
+      const meta = readInstallMeta(dir, linked);
+      const metaAuthPolicy =
+        meta.authPolicy === "on_install" || meta.authPolicy === "on_use"
+          ? meta.authPolicy
+          : undefined;
+      const metaInstallationPolicy =
+        meta.installationPolicy === "USER_MANAGED" ||
+        meta.installationPolicy === "DEFAULT_INSTALLED_UNREMOVABLE"
+          ? meta.installationPolicy
+          : undefined;
       try {
         const manifest = parsePluginManifest(dir);
-        // 安装元数据落点分模式：拷贝装在目录内 installed.json；
-        // 链接装在 cache 条目的兄弟文件（写进源目录会污染用户仓库）
-        const meta = readInstallMeta(dir, linked);
         // 拷贝装的本地安装插件也带 sourcePath（installed.json 记录），"检查更新"据此重拷
         const metaSourcePath = !linked ? asString(meta.sourcePath) : undefined;
         const catalogName = asString(meta.catalogName);
@@ -173,6 +184,13 @@ export function scanInstalledSync(): InstalledPlugin[] {
           ...(catalogName ? { catalogName } : {}),
           version: asString(meta.version) ?? manifest.version,
           ...(typeof meta.revision === "string" && meta.revision ? { revision: meta.revision } : {}),
+          ...(typeof meta.contentDigest === "string" && meta.contentDigest
+            ? { contentDigest: meta.contentDigest }
+            : {}),
+          ...(metaAuthPolicy ? { authPolicy: metaAuthPolicy } : {}),
+          ...(metaInstallationPolicy
+            ? { installationPolicy: metaInstallationPolicy }
+            : {}),
           installedAt: typeof meta.installedAt === "string" ? meta.installedAt : "",
           sourceMissing: !isLocal && !mktNames.has(mktId),
           ...(linked ? { linked: true, sourcePath } : {}),
@@ -189,6 +207,10 @@ export function scanInstalledSync(): InstalledPlugin[] {
           name,
           version: "0.0.0",
           installedAt: "",
+          ...(metaAuthPolicy ? { authPolicy: metaAuthPolicy } : {}),
+          ...(metaInstallationPolicy
+            ? { installationPolicy: metaInstallationPolicy }
+            : {}),
           sourceMissing: !isLocal && !mktNames.has(mktId),
           enabled: isPluginEnabled(pluginId),
           manifest: {
@@ -332,6 +354,7 @@ function loadPluginHookEntries(plugin: InstalledPlugin): HookCacheEntry | undefi
   const sig = [
     ...files.map((file) => fileSignature(file)),
     inline.length ? JSON.stringify(inline) : "",
+    plugin.manifest.agentSchemaVersion ?? "",
   ].join("|");
   const cached = hookCache.get(plugin.pluginId);
   if (cached && cached.sig === sig) return cached;
@@ -349,13 +372,29 @@ function loadPluginHookEntries(plugin: InstalledPlugin): HookCacheEntry | undefi
       );
     });
   };
+  const expectedSchema = plugin.manifest.agentSchemaVersion;
   files.forEach((file, fileIndex) => {
-    append(`f${fileIndex}`, readPluginHooksFile(file, plugin.pluginId, plugin.name, parseDiagnostics));
+    append(
+      `f${fileIndex}`,
+      readPluginHooksFile(
+        file,
+        plugin.pluginId,
+        plugin.name,
+        parseDiagnostics,
+        expectedSchema,
+      ),
+    );
   });
   inline.forEach((value, inlineIndex) => {
     append(
       `i${inlineIndex}`,
-      readPluginHooksValue(value, plugin.pluginId, plugin.name, parseDiagnostics),
+      readPluginHooksValue(
+        value,
+        plugin.pluginId,
+        plugin.name,
+        parseDiagnostics,
+        expectedSchema,
+      ),
     );
   });
   const entry: HookCacheEntry = { sig, raw, parseDiagnostics };
@@ -382,15 +421,22 @@ export function listPluginHookEntriesWithDiagnostics(
 } {
   const cached = loadPluginHookEntries(plugin);
   if (!cached) return { hooks: [], diagnostics: [], expansionDiagnostics: [] };
-  const codex =
-    plugin.manifest.manifestKind === "codex" ||
-    plugin.manifest.manifestKind === "agent";
   const ctx = {
     root: plugin.manifest.root,
-    ...(codex ? { dataRoot: pluginDataRootFor(plugin.pluginId) } : {}),
+    // 所有插件（原生与兼容）统一提供 PLUGIN_DATA / *_PLUGIN_DATA 展开值；
+    // 目录在首次使用/启动时创建（hooks.ts / mcp-manager）。
+    dataRoot: pluginDataRootFor(plugin.pluginId),
     ...(workspace ? { workspace } : {}),
   };
   const diagnostics = [...cached.parseDiagnostics];
+  if (
+    !pluginShellAllowed(plugin.manifest) &&
+    cached.raw.some((h) => h.type !== "mcp_tool")
+  ) {
+    diagnostics.push(
+      "hooks: 插件 permissions 未允许 shell（缺少 permissions.shell=true），命令型 hooks 运行时不会执行；mcp_tool 钩子不受影响",
+    );
+  }
   const expansionDiagnostics: string[] = [];
   const hooks: PluginHookEntry[] = [];
   for (const h of cached.raw) {
@@ -440,21 +486,24 @@ export function listPluginHookEntries(
 export function activePluginHooks(workspace?: string): PluginHookEntry[] {
   return activePlugins()
     .flatMap((plugin) => {
-      // Codex / Agent Plugins hook 以插件根为进程 cwd（相对脚本/资源按此找），
-      // 并注入 PLUGIN_ROOT / PLUGIN_DATA；Claude/Kova 插件保持工作区 cwd。
-      const codex =
+      // Codex / Agent Plugins 与原生 v2 hook 以插件根为进程 cwd（相对脚本/资源
+      // 按此找），并注入 PLUGIN_ROOT / PLUGIN_DATA；Claude / 原生 v1 保持工作区 cwd。
+      const rootCwd =
         plugin.manifest.manifestKind === "codex" ||
-        plugin.manifest.manifestKind === "agent";
-      return listPluginHookEntries(plugin, workspace).map((h) => ({
-        ...h,
-        pluginRoot: plugin.manifest.root,
-        ...(codex
-          ? {
-              cwd: plugin.manifest.root,
-              pluginDataRoot: pluginDataRootFor(plugin.pluginId),
-            }
-          : {}),
-      }));
+        plugin.manifest.manifestKind === "agent" ||
+        (plugin.manifest.manifestKind === "kova" &&
+          plugin.manifest.schemaVersion === 2);
+      const shellAllowed = pluginShellAllowed(plugin.manifest);
+      return listPluginHookEntries(plugin, workspace)
+        // 显式 permissions 未允许 shell 时拒绝命令型 hooks；mcp_tool 不起子进程，保留
+        .filter((h) => shellAllowed || h.type === "mcp_tool")
+        .map((h) => ({
+          ...h,
+          pluginId: plugin.pluginId,
+          pluginRoot: plugin.manifest.root,
+          pluginDataRoot: pluginDataRootFor(plugin.pluginId),
+          ...(rootCwd ? { cwd: plugin.manifest.root } : {}),
+        }));
     })
     .filter((h) => h.enabled);
 }

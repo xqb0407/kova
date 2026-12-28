@@ -1,7 +1,6 @@
 "use client";
 
 import {
-  ComposerAttachments,
   UserMessageAttachments,
 } from "@/components/assistant-ui/elements/attachment.aui";
 import { QuoteBlock } from "@/components/assistant-ui/elements/quote.aui";
@@ -10,7 +9,6 @@ import {
   directiveChipVariants,
 } from "@/components/assistant-ui/elements/directive-text.aui";
 import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
-import { Button } from "@/components/ui/button";
 import {
   Popover,
   PopoverContent,
@@ -20,17 +18,16 @@ import { cn } from "@/lib/utils";
 import {
   AuiIf,
   MessagePrimitive,
-  ComposerPrimitive,
   ActionBarPrimitive,
   useAuiState,
   type AssistantState,
 } from "@assistant-ui/react";
-import { CmComposerInput } from "./cm-composer-input";
 import { MessageSelectToggle } from "./share/message-select-toggle";
 import { CheckIcon, ChevronDownIcon, PencilIcon, UsersIcon } from "lucide-react";
 import { isResizing, onResizeSettled } from "@/lib/ui/resize-session";
-import { useScrollLock } from "@/hooks/use-scroll-lock";
+import { startFoldScroll } from "./fold-scroll-coordinator";
 import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
+import { FOLD_ANIMATION_MS, FOLD_EASE } from "@/lib/motion/fold";
 import { messageTimeMs } from "@/lib/ui/message-time";
 import { useT } from "@/lib/i18n";
 import { MessageTimestamp } from "./message-timestamp";
@@ -40,6 +37,8 @@ import { stripCodeCommentDirectives } from "@/lib/composer/code-comment";
 import type { TextMessagePartComponent } from "@assistant-ui/react";
 import { codeCommentsFromContent } from "./code-comment-message";
 import { UserCodeComments } from "./user-code-comments";
+import { UserChatAnnotations } from "./user-chat-annotations";
+import { chatAnnotationsFromContent } from "@/lib/composer/chat-annotation";
 import { parseTeamPromptChip } from "@/lib/teams/team-message-chip";
 
 /**
@@ -84,6 +83,10 @@ const selectCleanText = (s: AssistantState): string =>
 const selectCodeComments = (s: AssistantState) =>
   codeCommentsFromContent(s.message.content);
 
+/** 划词注释（原文 + 评论）；data part 由投影从隐藏块还原 */
+const selectChatAnnotations = (s: AssistantState) =>
+  chatAnnotationsFromContent(s.message.content);
+
 /** 引用块存在 metadata.custom.quote（不占 content），有引用时气泡仍要显示 */
 const selectHasQuote = (s: AssistantState): boolean =>
   Boolean(
@@ -112,6 +115,7 @@ export const UserMessage: FC = () => {
   const omittedNotices = useAuiState(selectOmittedNotices);
   const cleanText = useAuiState(selectCleanText);
   const codeComments = useAuiState(selectCodeComments);
+  const annotations = useAuiState(selectChatAnnotations);
   const hasQuote = useAuiState(selectHasQuote);
   const rawText = useAuiState(selectRawText);
   // 后台任务报告的轮次边界（data-taskReport part，投影生成）：不是用户发言，
@@ -124,7 +128,7 @@ export const UserMessage: FC = () => {
   // 缺失/非法（旧数据补 0）不显示——宁可空着，不显示 1970 年。
   const sentAtMs = useAuiState((s) => messageTimeMs(s.message.createdAt));
   // 只发图片/附件时，正文被注记剥离后为空——此时不该留一个空气泡
-  const showBubble = cleanText.length > 0 || hasQuote;
+  const showBubble = cleanText.length > 0 || hasQuote || annotations.length > 0;
   if (isTaskReportBoundary) {
     return (
       <div
@@ -249,6 +253,15 @@ export const UserMessage: FC = () => {
               )}
             >
               <CollapsibleUserMessageContent>
+                {annotations.length > 0 ? (
+                  <div
+                    className={cn(
+                      cleanText.length > 0 || hasQuote ? "mb-2" : undefined,
+                    )}
+                  >
+                    <UserChatAnnotations annotations={annotations} />
+                  </div>
+                ) : null}
                 <MessagePrimitive.Quote>
                   {(quote) => <QuoteBlock {...quote} />}
                 </MessagePrimitive.Quote>
@@ -295,7 +308,6 @@ export const UserMessage: FC = () => {
 };
 
 const USER_MESSAGE_COLLAPSED_HEIGHT = 144;
-const USER_MESSAGE_FOLD_ANIMATION_MS = 200;
 
 const CollapsibleUserMessageContent: FC<{ children: ReactNode }> = ({
   children,
@@ -304,14 +316,9 @@ const CollapsibleUserMessageContent: FC<{ children: ReactNode }> = ({
   const [expanded, setExpanded] = useState(false);
   const [contentHeight, setContentHeight] = useState(0);
   const [isLong, setIsLong] = useState(false);
-  // 长消息开合也会改文档流高度：接同一套滚动锁，折叠块在视口上方时守阅读
-  // 位置，在视口内时就地展开，避免聊天视口被推着上下跑。
-  const lockScroll = useScrollLock(
-    contentRef,
-    USER_MESSAGE_FOLD_ANIMATION_MS,
-    "长消息",
-  );
-  const allowToggle = useFoldToggleGuard(USER_MESSAGE_FOLD_ANIMATION_MS);
+  // 长消息高度 transition 不是共享 Collapsible，开合前直接把折叠元素交给
+  // 折叠滚动协调器登记（折叠块在视口上方守阅读位置、在视口内就地展开）。
+  const allowToggle = useFoldToggleGuard(FOLD_ANIMATION_MS);
 
   useEffect(() => {
     const element = contentRef.current;
@@ -350,8 +357,11 @@ const CollapsibleUserMessageContent: FC<{ children: ReactNode }> = ({
       <div className="relative">
         <div
           ref={contentRef}
-          className="overflow-hidden transition-[height] duration-200 ease-out motion-reduce:transition-none"
-          style={{ height: visibleHeight }}
+          className={`overflow-hidden transition-[height] ${FOLD_EASE} motion-reduce:transition-none`}
+          style={{
+            height: visibleHeight,
+            transitionDuration: `${FOLD_ANIMATION_MS}ms`,
+          }}
         >
           {children}
         </div>
@@ -372,7 +382,11 @@ const CollapsibleUserMessageContent: FC<{ children: ReactNode }> = ({
             aria-label={expanded ? "Collapse message" : "Expand message"}
             onClick={() => {
               if (!allowToggle()) return;
-              lockScroll();
+              startFoldScroll(
+                contentRef.current,
+                FOLD_ANIMATION_MS,
+                "长消息",
+              );
               setExpanded((value) => !value);
             }}
             className={cn(
@@ -380,7 +394,8 @@ const CollapsibleUserMessageContent: FC<{ children: ReactNode }> = ({
             )}
           >
             <ChevronDownIcon
-              className={cn("size-4 transition-transform", expanded && "rotate-180")}
+              className={cn("size-4 transition-transform", FOLD_EASE, expanded && "rotate-180")}
+              style={{ transitionDuration: `${FOLD_ANIMATION_MS}ms` }}
             />
           </button>
         </>
@@ -402,45 +417,5 @@ const UserActionBar: FC = () => {
         </TooltipIconButton>
       </ActionBarPrimitive.Edit>
     </ActionBarPrimitive.Root>
-  );
-};
-
-export const EditComposer: FC = () => {
-  return (
-    <MessagePrimitive.Root
-      data-slot="aui_edit-composer-wrapper"
-      className="mx-auto flex w-full max-w-(--thread-max-width) flex-col px-2"
-    >
-      <ComposerPrimitive.TriggerPopoverRoot>
-        <ComposerPrimitive.Root className="aui-edit-composer-root border-border/60 ml-auto flex w-full max-w-[85%] cursor-text flex-col rounded-(--composer-radius) border bg-(--composer-bg) backdrop-blur-xl">
-          {/* 编辑回填的附件芯片（图片缩略图 + 删除）：框架在 beginEdit 时把
-              投影 message.attachments 预填进编辑 composer，发送本就随重发携带
-              （buildPiSendInput 从 attachments 还原 image parts）——此前不渲染，
-              用户既看不到也删不掉，「带图消息没法编辑」的观感即源于此。删掉
-              芯片再发送 = 把该图从后续上下文里去掉（转录随截断重写）。 */}
-          <ComposerAttachments />
-          <CmComposerInput
-            autoFocus
-            className={`aui-edit-composer-input min-h-14 w-full px-4 pt-3 pb-1 text-foreground text-base outline-none [&_.cm-editor]:bg-transparent [&_.cm-editor]:outline-none [&_.cm-scroller]:overscroll-contain ${directiveChipVariants}`}
-          />
-          <div className="aui-edit-composer-footer mx-2.5 mb-2.5 flex items-center gap-1.5 self-end">
-            <ComposerPrimitive.Cancel asChild>
-              <Button
-                variant="ghost"
-                size="sm"
-                className="h-8 rounded-full px-3.5"
-              >
-                Cancel
-              </Button>
-            </ComposerPrimitive.Cancel>
-            <ComposerPrimitive.Send asChild>
-              <Button size="sm" className="h-8 rounded-full px-3.5">
-                Update
-              </Button>
-            </ComposerPrimitive.Send>
-          </div>
-        </ComposerPrimitive.Root>
-      </ComposerPrimitive.TriggerPopoverRoot>
-    </MessagePrimitive.Root>
   );
 };

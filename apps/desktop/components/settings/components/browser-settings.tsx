@@ -20,6 +20,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { Input } from "@/components/ui/input";
 import { SettingRow } from "@/components/custom-ui/setting-row";
 import { toast } from "@/components/ui/toast";
 import { useT } from "@/lib/i18n";
@@ -49,6 +50,8 @@ type ImportSummary = {
   totalImported: number;
   totalSkipped: number;
   notes: string[];
+  /** Windows 上浏览器运行时会独占锁住 cookie 库：true 表示"等用户退出浏览器" */
+  locked?: boolean;
 };
 
 /** 把两份摘要压成"涉及多少配置档、哪些站点"：只统计真正导入了内容的配置档，
@@ -80,8 +83,9 @@ type SavedLoginRow = { origin: string; username: string; updatedAt: number };
 
 /** agent 站点授权记录（per-host）。capability 是带前缀的键
  *  （`agent.evaluate` / `agent.console` / `agent.network`，见主进程
- *  browser-debug-policy 的 CAPABILITY_PERMISSION），显示前要剥掉前缀再查 i18n。 */
-type ConsentRow = { origin: string; capability: string; state: "allow" | "deny" };
+ *  browser-debug-policy 的 AGENT_DEBUG_PERMISSION），显示前要剥掉前缀再查 i18n。
+ *  state=ask 是显式记录（每次询问），没有记录才是默认放行。 */
+type ConsentRow = { origin: string; capability: string; state: "allow" | "deny" | "ask" };
 
 /** 仅本次会话有效的授权（未落盘）：主进程在 browser_debug_consent_list 的返回值
  *  里以 sessionGrants 给出，用户在这里可以单独撤销。 */
@@ -146,6 +150,12 @@ export const BrowserSettings: FC = () => {
   const [consents, setConsents] = useState<ConsentRow[]>([]);
   /** 仅本次会话的临时授权（未落盘）：可在这里单独撤销 */
   const [sessionGrants, setSessionGrants] = useState<SessionGrantRow[]>([]);
+  /** 新增改判表单：默认放行后，没有记录就没有行可改判——想收紧的人得有入口 */
+  const [newOrigin, setNewOrigin] = useState("");
+  const [newCapability, setNewCapability] = useState<"evaluate" | "console" | "network">(
+    "evaluate",
+  );
+  const [newDecision, setNewDecision] = useState<"allow" | "deny" | "ask">("deny");
   const [importing, setImporting] = useState(false);
   const [confirmClearLogins, setConfirmClearLogins] = useState(false);
 
@@ -218,8 +228,21 @@ export const BrowserSettings: FC = () => {
     setImporting(true);
     try {
       const { invoke } = await desktopCore();
-      const cookies = await invoke<ImportSummary>("browser_import_cookies", {});
-      const loginsSummary = await invoke<ImportSummary>("browser_import_logins", {});
+      let cookies = await invoke<ImportSummary>("browser_import_cookies", {});
+      let loginsSummary = await invoke<ImportSummary>("browser_import_logins", {});
+      // Windows 上浏览器会独占锁住 cookie 库（连读都 EBUSY）。这里不等用户再点一次：
+      // 提示一次后持续重试，用户按提示退出浏览器就会自动继续导入。
+      if (cookies.locked || loginsSummary.locked) {
+        toast.add({
+          title: t("settings.browserControl.importWaiting"),
+          description: t("settings.browserControl.importWaitingDesc"),
+        });
+      }
+      for (let attempt = 0; attempt < 12 && (cookies.locked || loginsSummary.locked); attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        cookies = await invoke<ImportSummary>("browser_import_cookies", {});
+        loginsSummary = await invoke<ImportSummary>("browser_import_logins", {});
+      }
       const notes = [...(cookies.notes ?? []), ...(loginsSummary.notes ?? [])];
       const scope = importScope(cookies, loginsSummary);
       const imported = cookies.totalImported + loginsSummary.totalImported;
@@ -273,7 +296,7 @@ export const BrowserSettings: FC = () => {
     }
   };
 
-  /** allow / deny 落盘为站点记录；ask = 删掉记录，回到"首次再问一次" */
+  /** 三种都落盘（ask = 每次在面板里询问）；主进程同时撤掉该站点能力的会话临时授权 */
   const setConsent = async (row: ConsentRow, decision: "allow" | "deny" | "ask") => {
     try {
       const { invoke } = await desktopCore();
@@ -288,8 +311,8 @@ export const BrowserSettings: FC = () => {
     }
   };
 
-  /** 撤销「仅本次会话」的授权：没有单独的撤销命令，按「改判为每次询问」调用——
-   *  主进程收到 ask 即清掉该站点能力的记录，会话级放行随之失效。 */
+  /** 撤销「仅本次会话」的授权：按「改成每次询问」调用——主进程清掉该站点能力的
+   *  会话级放行，并落一条 ask 记录（之后每次都在面板里问）。 */
   const revokeSessionGrant = async (row: SessionGrantRow) => {
     try {
       const { invoke } = await desktopCore();
@@ -298,6 +321,24 @@ export const BrowserSettings: FC = () => {
         capability: row.capability,
         decision: "ask",
       });
+      await refreshIdentity();
+    } catch {
+      toast.error(t("settings.browserControl.actionFailed"));
+    }
+  };
+
+  /** 新增一条站点改判：origin 必须是完整 http(s) 地址（主进程按 origin 归一） */
+  const addConsent = async () => {
+    const origin = newOrigin.trim();
+    if (!origin) return;
+    try {
+      const { invoke } = await desktopCore();
+      await invoke("browser_debug_consent_set", {
+        origin,
+        capability: `agent.${newCapability}`,
+        decision: newDecision,
+      });
+      setNewOrigin("");
       await refreshIdentity();
     } catch {
       toast.error(t("settings.browserControl.actionFailed"));
@@ -314,12 +355,7 @@ export const BrowserSettings: FC = () => {
   return (
     <div className="flex h-full flex-col overflow-y-auto">
       <div className="flex w-full max-w-5xl flex-col gap-8 self-center px-8 py-8">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">{t("settings.browserControl.title")}</h1>
-          <p className="text-muted-foreground mt-1 text-sm leading-relaxed">
-            {t("settings.browserControl.desc")}
-          </p>
-        </div>
+        <h1 className="text-2xl font-bold tracking-tight">{t("settings.browserControl.title")}</h1>
 
         {/* 本机桌面：投屏总开关与屏幕截图（越的是应用边界，授权对象不是网页，
             所以单独一节放在浏览器能力之前） */}
@@ -345,10 +381,7 @@ export const BrowserSettings: FC = () => {
                 }}
               />
             </SettingRow>
-            <SettingRow
-              label={t("settings.browserControl.pixelShot")}
-              desc={t("settings.browserControl.pixelShotDesc")}
-            >
+            <SettingRow label={t("settings.browserControl.pixelShot")}>
               <Switch
                 checked={browserTools.pixelShot}
                 onCheckedChange={(v) => {
@@ -367,14 +400,8 @@ export const BrowserSettings: FC = () => {
           <h3 className="flex items-center gap-1.5 pt-1 text-ui font-semibold">
             {t("settings.browserControl.identity")}
           </h3>
-          <p className="text-muted-foreground text-sm leading-relaxed">
-            {t("settings.browserControl.identityDesc")}
-          </p>
           <div className="bg-muted/50 divide-none flex flex-col rounded-2xl p-2">
-            <SettingRow
-              label={t("settings.browserControl.importIdentity")}
-              desc={t("settings.browserControl.importIdentityDesc")}
-            >
+            <SettingRow label={t("settings.browserControl.importIdentity")}>
               <Button
                 variant="outline"
                 className="bg-background"
@@ -387,10 +414,7 @@ export const BrowserSettings: FC = () => {
                   : t("settings.browserControl.importAction")}
               </Button>
             </SettingRow>
-            <SettingRow
-              label={t("settings.browserControl.savedLogins", { count: logins.length })}
-              desc={t("settings.browserControl.savedLoginsDesc")}
-            >
+            <SettingRow label={t("settings.browserControl.savedLogins", { count: logins.length })}>
               <Button
                 variant="destructive"
                 size="sm"
@@ -433,14 +457,8 @@ export const BrowserSettings: FC = () => {
           <h3 className="flex items-center gap-1.5 pt-1 text-ui font-semibold">
             {t("settings.browserControl.browserData")}
           </h3>
-          <p className="text-muted-foreground text-sm leading-relaxed">
-            {t("settings.browserControl.browserDataDesc")}
-          </p>
           <div className="bg-muted/50 divide-none flex flex-col rounded-2xl p-2">
-            <SettingRow
-              label={t("settings.browserControl.clearCache")}
-              desc={t("settings.browserControl.clearCacheDesc")}
-            >
+            <SettingRow label={t("settings.browserControl.clearCache")}>
               <Button
                 variant="outline"
                 className="bg-background"
@@ -453,10 +471,7 @@ export const BrowserSettings: FC = () => {
                   : t("settings.browserControl.clearCacheAction")}
               </Button>
             </SettingRow>
-            <SettingRow
-              label={t("settings.browserControl.clearAll")}
-              desc={t("settings.browserControl.clearAllDesc")}
-            >
+            <SettingRow label={t("settings.browserControl.clearAll")}>
               <Button
                 variant="destructive"
                 size="sm"
@@ -471,15 +486,11 @@ export const BrowserSettings: FC = () => {
           </div>
         </section>
 
-        {/* agent 站点授权：console/network 默认放行，evaluate 首次询问；
-            这里的记录可以逐站点改判或清除 */}
+        {/* agent 站点授权：默认全部放行；这里的记录用来按站点收紧（禁止 / 每次询问） */}
         <section className="flex flex-col gap-2">
           <h3 className="flex items-center gap-1.5 pt-1 text-ui font-semibold">
             {t("settings.browserControl.consent")}
           </h3>
-          <p className="text-muted-foreground text-sm leading-relaxed">
-            {t("settings.browserControl.consentDesc")}
-          </p>
           <div className="bg-muted/50 divide-none flex flex-col rounded-2xl p-2">
             {consents.length === 0 && sessionGrants.length === 0 ? (
               <p className="text-muted-foreground px-3 py-2 text-ui leading-5">
@@ -560,6 +571,75 @@ export const BrowserSettings: FC = () => {
                 ))}
               </>
             ) : null}
+            {/* 默认放行后，没有记录就没有行可改判——想收紧的人必须有个显式入口 */}
+            <div className=" mt-1 flex flex-wrap items-center justify-between gap-2  px-3 pt-2 pb-1">
+              <Input
+                value={newOrigin}
+                onChange={(e) => setNewOrigin(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void addConsent();
+                }}
+                placeholder={t("settings.browserControl.consentOriginPlaceholder")}
+                aria-label={t("settings.browserControl.consentOriginLabel")}
+                className="bg-background  h-8  flex-1 border-none! min-w-0 flex-1 text-sm"
+              />
+          <div className="flex items-center flex-wrap gap-2">
+                <Select
+                value={newCapability}
+                onValueChange={(v) =>
+                  setNewCapability(v as "evaluate" | "console" | "network")
+                }
+                items={(["evaluate", "console", "network"] as const).map((capability) => ({
+                  value: capability,
+                  label: capabilityLabel(`agent.${capability}`),
+                }))}
+              >
+                <SelectTrigger size="sm" className="bg-background  w-auto">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {(["evaluate", "console", "network"] as const).map((capability) => (
+                    <SelectItem key={capability} value={capability}>
+                      {capabilityLabel(`agent.${capability}`)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <Select
+                value={newDecision}
+                onValueChange={(v) => setNewDecision(v as "allow" | "deny" | "ask")}
+                items={[
+                  { value: "allow", label: t("settings.browserControl.consentAllow") },
+                  { value: "deny", label: t("settings.browserControl.consentDeny") },
+                  { value: "ask", label: t("settings.browserControl.consentAsk") },
+                ]}
+              >
+                <SelectTrigger size="sm" className="bg-background border-none! w-32">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="allow">
+                    {t("settings.browserControl.consentAllow")}
+                  </SelectItem>
+                  <SelectItem value="deny">
+                    {t("settings.browserControl.consentDeny")}
+                  </SelectItem>
+                  <SelectItem value="ask">
+                    {t("settings.browserControl.consentAsk")}
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+              <Button
+                variant="outline"
+                size="sm"
+                className="bg-background ml-auto shrink-0"
+                disabled={!newOrigin.trim() || !isDesktop()}
+                onClick={() => void addConsent()}
+              >
+                {t("settings.browserControl.consentAdd")}
+              </Button>
+          </div>
+            </div>
           </div>
         </section>
 

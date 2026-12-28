@@ -56,9 +56,12 @@ import { normalizeLoadedGoal, type Goal } from "../goal/goal-state";
 import type { Message } from "@earendil-works/pi-ai";
 import { projectToolResult, type ProjectableContentBlock } from "../tools/image-parts";
 import { sessionPath } from "../storage/storage";
-import { sessionGet, sessionRename, sessionTouch } from "../storage/hostdb";
+import { sessionGet, sessionRename, sessionSetUnread, sessionTouch } from "../storage/hostdb";
+import { SIDE_CHAT_BOUNDARY_TEXT } from "./side-chat-boundary";
+import { COMPACTION_SUMMARY_PREFIX } from "../vendor/pi-harness/compaction";
 import { emitThreadEvent } from "../protocol/thread-events";
 import { sendSessionsChanged } from "../protocol/stream";
+import { jsonlLines } from "./jsonl-lines";
 import { noteSteerRecorded } from "./steer-delivery";
 import {
   getModels,
@@ -269,7 +272,7 @@ export function findInteractionRow(
   const file = sessionPath(sessionId);
   if (!interactionId || !existsSync(file)) return undefined;
   try {
-    for (const line of readFileSync(file, "utf8").split("\n")) {
+    for (const line of jsonlLines(file)) {
       if (!line.trim()) continue;
       try {
         const row = JSON.parse(line);
@@ -286,27 +289,108 @@ export function findInteractionRow(
   return undefined;
 }
 
+/** 最近扫描结果缓存（按文件 size+mtimeNs+ctimeNs 失效）。一次会话打开会
+ *  触发 thread_snapshot / todo 水合 / goal 回放 / context_info 等多个 handler，
+ *  每个都整份扫转录；30MB 会话一次扫描要解析出上百 MB 临时对象。缓存最近
+ *  一两个不变文件，让同一轮打开只扫一次。
+ *
+ *  内存边界：缓存对象按源文件大小计预算（总量 ≤ 40MB、最多 2 个）+ 30s
+ *  绝对 TTL 过期释放（命中不续期，避免热点会话缓存永久常驻）——解析后的
+ *  对象比源文件大数倍，不能长期常驻把内存优化倒挂。
+ *  返回的 TranscriptScan 顶层与消息行浅冻结，调用方只读消费；把消息对象交给
+ *  活跃 agent 原地改写的路径（resolveSession）必须先摘缓存，见
+ *  invalidateTranscriptScanCache。 */
+const SCAN_CACHE_LIMIT = 2;
+const SCAN_CACHE_TTL_MS = 30_000;
+const SCAN_CACHE_MAX_SOURCE_BYTES = 40 * 1024 * 1024;
+type TranscriptScanSignature = {
+  size: bigint;
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+};
+type ScanCacheEntry = TranscriptScanSignature & {
+  scan: TranscriptScan;
+  sourceBytes: number;
+  timer: ReturnType<typeof setTimeout> | null;
+};
+const scanCache = new Map<string, ScanCacheEntry>();
+let scanCacheSourceBytes = 0;
+
+function dropScanCacheEntry(file: string): void {
+  const entry = scanCache.get(file);
+  if (!entry) return;
+  if (entry.timer) clearTimeout(entry.timer);
+  scanCache.delete(file);
+  scanCacheSourceBytes = Math.max(0, scanCacheSourceBytes - entry.sourceBytes);
+}
+
+function armScanCacheTtl(file: string, entry: ScanCacheEntry): void {
+  if (entry.timer) clearTimeout(entry.timer);
+  entry.timer = setTimeout(() => {
+    // 只在还是同一个条目时摘除（期间可能被替换）
+    if (scanCache.get(file) === entry) dropScanCacheEntry(file);
+  }, SCAN_CACHE_TTL_MS);
+  entry.timer.unref?.();
+}
+
+/** 从缓存摘除某个会话的扫描结果。live agent 会原地改消息对象（microcompact /
+ *  model-anomaly / 截断增强），拿到 scan.messages 交给 agent 前必须先摘缓存，
+ *  否则缓存里的嵌套 agent 对象会被同步改脏，后续快照/上下文读到与磁盘不一致
+ *  的内容。 */
+export function invalidateTranscriptScanCache(sessionId: string): void {
+  dropScanCacheEntry(sessionPath(sessionId));
+}
+
+function emptyTranscriptScan(): TranscriptScan {
+  return {
+    messages: [],
+    compactions: [],
+    pending: [],
+    model: null,
+    thinkingLevel: null,
+    name: null,
+    modelChanges: [],
+    turnTimings: [],
+    runState: null,
+    todos: null,
+    legacyTodos: null,
+    header: {},
+  };
+}
+
 /** 单遍扫描 JSONL：撕裂尾行容忍；消息行按 seq 去重（保留最后一次出现）
  * 并按 seq 排序——旧版持久化 bug 会把同一批消息重复 append，避免历史
  * 重建/会话恢复携带重复消息；未知行类型/缺 seq 跳过，向前兼容。
  * 交互行不占 seq 号段（queue_state 同款），在 seq 门槛前先分流配对。 */
 export function scanTranscript(sessionId: string): TranscriptScan {
   const file = sessionPath(sessionId);
-  if (!existsSync(file))
-    return {
-      messages: [],
-      compactions: [],
-      pending: [],
-      model: null,
-      thinkingLevel: null,
-      name: null,
-      modelChanges: [],
-      turnTimings: [],
-      runState: null,
-      todos: null,
-      legacyTodos: null,
-      header: {},
+  let signature: TranscriptScanSignature;
+  try {
+    const st = statSync(file, { bigint: true });
+    signature = {
+      size: st.size,
+      mtimeNs: st.mtimeNs,
+      ctimeNs: st.ctimeNs,
     };
+  } catch {
+    // 文件被删/不可读：同时释放可能残留的旧扫描对象
+    dropScanCacheEntry(file);
+    return emptyTranscriptScan();
+  }
+  const cached = scanCache.get(file);
+  if (
+    cached &&
+    cached.size === signature.size &&
+    cached.mtimeNs === signature.mtimeNs &&
+    cached.ctimeNs === signature.ctimeNs
+  ) {
+    // LRU touch；TTL 从入库时算绝对过期，不因命中续期
+    scanCache.delete(file);
+    scanCache.set(file, cached);
+    return cached.scan;
+  }
+  // 文件已变化：先释放旧扫描，再解析新内容，避免重扫期间新旧两份对象并存
+  if (cached) dropScanCacheEntry(file);
   const bySeq = new Map<
     number,
     { ui: UIMessage | null; agent: Message; hidden?: true }
@@ -324,7 +408,7 @@ export function scanTranscript(sessionId: string): TranscriptScan {
   let legacyTodos: TaskState | null = null;
   /** 文件序上已出现过的最大转录 seq（设定行不占号段，锚点用） */
   let lastSeq: number | null = null;
-  for (const line of readFileSync(file, "utf8").split("\n")) {
+  for (const line of jsonlLines(file)) {
     if (!line.trim()) continue;
     try {
       const row = JSON.parse(line);
@@ -445,7 +529,9 @@ export function scanTranscript(sessionId: string): TranscriptScan {
   // 工具结果行在上面的扫描里已经解析过——迁移不必再把转录读一遍。
   // 取全量而非「压缩后窗口」：清单是权威状态，压缩前的最后一份快照也比
   // 压缩后窗口里没有快照强（新会话走 todos 行，不受这条影响）。
+  // 继承的 hidden 父历史（辅助会话，以及提升为普通会话后的它）里的快照不是本会话的计划。
   for (const row of messages) {
+    if (row.hidden === true) continue;
     const msg = row.agent as {
       role?: string;
       toolName?: string;
@@ -489,7 +575,7 @@ export function scanTranscript(sessionId: string): TranscriptScan {
       lastBoundary = boundary;
     }
   }
-  return {
+  const result: TranscriptScan = {
     messages,
     compactions,
     pending: [...pendingById.values()],
@@ -505,6 +591,44 @@ export function scanTranscript(sessionId: string): TranscriptScan {
     legacyTodos,
     header: headerMeta,
   };
+  // 浅冻结：调用方（thread_snapshot / resolve / context_info / 测试）只读消费；
+  // 防止误改共享缓存污染后续读取。嵌套 agent/content 不能深冻：resolveSession
+  // 会把恢复出的消息直接装进活跃 agent state，microcompact / model-anomaly 等
+  // 后续会原地改 msg.content（深冻会直接抛 TypeError）。
+  Object.freeze(messages);
+  for (const row of messages) Object.freeze(row);
+  Object.freeze(compactions);
+  Object.freeze(result.pending);
+  Object.freeze(result.modelChanges);
+  Object.freeze(result.turnTimings);
+  Object.freeze(headerMeta);
+  const frozen = Object.freeze(result) as TranscriptScan;
+
+  const sourceBytes = Number(signature.size);
+  if (sourceBytes <= SCAN_CACHE_MAX_SOURCE_BYTES) {
+    dropScanCacheEntry(file);
+    while (
+      scanCache.size >= SCAN_CACHE_LIMIT ||
+      (scanCache.size > 0 &&
+        scanCacheSourceBytes + sourceBytes > SCAN_CACHE_MAX_SOURCE_BYTES)
+    ) {
+      const oldest = scanCache.keys().next().value;
+      if (typeof oldest !== "string") break;
+      dropScanCacheEntry(oldest);
+    }
+    const entry: ScanCacheEntry = {
+      ...signature,
+      scan: frozen,
+      sourceBytes,
+      timer: null,
+    };
+    scanCache.set(file, entry);
+    scanCacheSourceBytes += sourceBytes;
+    armScanCacheTtl(file, entry);
+  } else {
+    dropScanCacheEntry(file);
+  }
+  return frozen;
 }
 
 /**
@@ -728,7 +852,7 @@ export function readRunTail(sessionId: string): RunTailSnapshot {
  * 去重/排序语义见 scanTranscript。 */
 export function readTranscript(
   sessionId: string,
-): { seq: number; ui: UIMessage | null; agent: Message }[] {
+): { seq: number; ui: UIMessage | null; agent: Message; hidden?: true }[] {
   return scanTranscript(sessionId).messages;
 }
 
@@ -903,20 +1027,28 @@ export function readTranscriptHeaderRemote(
   const headRow = readTranscriptHeaderRow(sessionId);
   if (!headRow) return null;
   const remote = headRow.remote;
-  if (
-    !remote ||
-    typeof remote !== "object" ||
-    typeof (remote as { host?: unknown }).host !== "string" ||
-    !(remote as { host: string }).host.trim()
-  ) {
-    return null;
-  }
+  if (!remote || typeof remote !== "object") return null;
   const r = remote as {
-    host: string;
+    kind?: unknown;
+    host?: unknown;
     port?: unknown;
     username?: unknown;
     privateKeyPath?: unknown;
+    distro?: unknown;
+    user?: unknown;
   };
+  if (r.kind === "wsl") {
+    const distro = typeof r.distro === "string" ? r.distro.trim() : "";
+    if (!distro || distro.length > 128 || /[\0\r\n]/.test(distro) || distro.startsWith("-")) {
+      return null;
+    }
+    const user = typeof r.user === "string" && r.user.trim() ? r.user.trim() : undefined;
+    if (user && (user.length > 128 || /[\0\r\n]/.test(user) || user.startsWith("-"))) {
+      return null;
+    }
+    return { kind: "wsl", distro, ...(user ? { user } : {}) };
+  }
+  if (typeof r.host !== "string" || !r.host.trim()) return null;
   return {
     host: r.host,
     ...(typeof r.port === "number" ? { port: r.port } : {}),
@@ -976,7 +1108,49 @@ export function rewriteTranscriptHeaderCwd(
     return;
   }
 
-  const tmp = `${file}.cwd-${randomUUID()}.tmp`;
+  rewriteTranscriptHeader(sessionId, "cwd", (headRow) => {
+    // remote 三态：undefined = 保留现值（展开自然携带）；null = 删除字段
+    //（本地换绑不能给所有 header 留 remote:null 脏数据）；对象 = 覆盖
+    const nextHeader: Record<string, unknown> = { ...headRow, cwd };
+    if (remote === null) delete nextHeader.remote;
+    // 密码等秘密绝不落盘：header 永远只写剥离后的形状
+    else if (remote !== undefined) nextHeader.remote = sanitizeRemoteForHeader(remote);
+    return nextHeader;
+  });
+}
+
+/**
+ * 辅助会话提升为普通会话（「置顶到侧边栏」）：摘掉 header 的 kind。
+ *
+ * header 是 kind 的创建时事实源——resolveSession / thread_snapshot 会按它自愈
+ * 索引行，只清索引行的话下次物化又被写回 side_chat、从侧栏消失。parentSession
+ * 留作血缘溯源（与 fork 同形：header.parentSession 不参与任何列表过滤，只有
+ * kind 才决定是不是辅助会话）。转录不存在时无事可做——没有可自愈的来源。
+ */
+export function clearTranscriptHeaderSideChatKind(sessionId: string): void {
+  // header 本来就没带 kind（已清过 / 损坏到读不出）：扫描端同样读不到 kind、
+  // 没有可自愈的来源，不必动文件——损坏的 header 也不该拦住提升
+  if (!readTranscriptHeaderMeta(sessionId).kind) return;
+  rewriteTranscriptHeader(sessionId, "kind", (headRow) => {
+    const nextHeader: Record<string, unknown> = { ...headRow };
+    delete nextHeader.kind;
+    return nextHeader;
+  });
+}
+
+/**
+ * 原子改写转录首行 header：新 header 写进 tmp、正文逐块原样拷贝、fsync 后
+ * rename 替换（换 cwd / 辅助会话提升共用；中间态不会留在会话文件里）。
+ * mutate 收到解析出的 header，返回要落盘的新对象。tag 只进 tmp 文件名，便于
+ * 区分是谁留下的半成品。
+ */
+function rewriteTranscriptHeader(
+  sessionId: string,
+  tag: string,
+  mutate: (headRow: Record<string, unknown>) => Record<string, unknown>,
+): void {
+  const file = sessionPath(sessionId);
+  const tmp = `${file}.${tag}-${randomUUID()}.tmp`;
   let readFd: number | undefined;
   let writeFd: number | undefined;
   try {
@@ -1010,12 +1184,7 @@ export function rewriteTranscriptHeaderCwd(
       }
     }
 
-    // remote 三态：undefined = 保留现值（展开自然携带）；null = 删除字段
-    //（本地换绑不能给所有 header 留 remote:null 脏数据）；对象 = 覆盖
-    const nextHeader: Record<string, unknown> = { ...headRow, cwd };
-    if (remote === null) delete nextHeader.remote;
-    // 密码等秘密绝不落盘：header 永远只写剥离后的形状
-    else if (remote !== undefined) nextHeader.remote = sanitizeRemoteForHeader(remote);
+    const nextHeader = mutate(headRow);
 
     writeAll(
       writeFd,
@@ -1132,7 +1301,7 @@ export function readGoalState(sessionId: string): Goal | undefined {
   const file = sessionPath(sessionId);
   if (!existsSync(file)) return undefined;
   let restored: Goal | undefined;
-  for (const line of readFileSync(file, "utf8").split("\n")) {
+  for (const line of jsonlLines(file)) {
     if (!line.includes('"goal_state"')) continue;
     try {
       const row = JSON.parse(line) as { type?: string; goal?: unknown };
@@ -1639,6 +1808,65 @@ export const titleSummarizeHook: {
   fn?: typeof summarizeSessionTitle;
 } = {};
 
+/** 取消息的首个文本块（string content 或 content[] 的 text）。 */
+function messageText(message: { content?: unknown }): string {
+  if (typeof message.content === "string") return message.content;
+  if (!Array.isArray(message.content)) return "";
+  const block = message.content.find(
+    (item) => (item as { type?: string } | undefined)?.type === "text",
+  ) as { text?: string } | undefined;
+  return block?.text ?? "";
+}
+
+/**
+ * 有继承上下文的会话（辅助会话，以及提升为普通会话后的它）的标题/首条消息
+ * 只看边界提醒之后的副屏消息；普通会话原样返回。
+ * 继承的父历史在转录里是 hidden 行，但仍在 agent.state.messages 里，直接取
+ * first user 会拿到父会话内容（标题会变成父任务标题）。判定看转录事实
+ * （inheritedContext：恢复时按 hidden 行算出）而不是只看 kind——辅助会话提升后
+ * kind 已清空，继承的父历史却还在。
+ */
+function titleScopeMessages(
+  messages: readonly Message[],
+  run: Pick<Running, "sessionKind" | "inheritedContext">,
+): readonly Message[] {
+  if (!run.inheritedContext && run.sessionKind !== "side_chat") return messages;
+  // 取最后一条边界提醒：提升后的会话再开辅助会话时，转录里会带着上一层的
+  // 边界（hidden 继承行），从它之后取会把上一层会话自己的消息算进标题
+  let boundary = -1;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i];
+    if (
+      message?.role === "user" &&
+      messageText(message).includes(SIDE_CHAT_BOUNDARY_TEXT)
+    ) {
+      boundary = i;
+      break;
+    }
+  }
+  if (boundary >= 0) return messages.slice(boundary + 1);
+  // 上下文压缩后边界提醒可能被摘要替换：跳过最后一条压缩摘要，取之后的
+  // 副屏消息（否则边界缺失会退回全量消息、把父会话首条当副屏标题）。
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i];
+    if (
+      message?.role === "user" &&
+      messageText(message).startsWith(COMPACTION_SUMMARY_PREFIX)
+    ) {
+      return messages.slice(i + 1);
+    }
+  }
+  // 边界与压缩摘要都找不到（极旧/异常数据）：至少不要回退到继承的父历史，
+  // 从最后一条真实用户消息起取（首轮即副屏自己的消息）。
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i];
+    if (message?.role === "user" && !isInjectedUserMessage(message)) {
+      return messages.slice(i);
+    }
+  }
+  return [];
+}
+
 /**
  * 首轮回复完成后异步生成智能标题（PI-Desktop triggerAutoTitleSummarization 同设计）：
  * 仅当索引标题仍是 prompt 兜底（= first_message 截断串）时触发——手动改名后
@@ -1646,29 +1874,45 @@ export const titleSummarizeHook: {
  * fallback。每会话进程内只尝试一次（防抖 Set）。
  */
 export async function maybeSummarizeSessionTitle(run: Running): Promise<void> {
-  // 辅助会话标题固定为「辅助会话」：继承的父历史会让 firstUser 命中父会话内容
-  if (run.sessionKind === "side_chat") return;
   if (titleSummarized.has(run.sessionId)) return;
-  const messages = run.agent.state.messages;
+  // 有继承上下文的会话只取边界之后的副屏消息；继承的父历史不参与标题。
+  const messages = titleScopeMessages(run.agent.state.messages, run);
   // 首条真实用户消息：跳过日期/技能更新等内部注入，否则标题会取到日期提醒。
+  // 同时跳过空正文（仅注释/仅引用的发送），否则后续有文字的追问永远轮不到取标题。
   const firstUser = messages.find(
-    (m) => m.role === "user" && !isInjectedUserMessage(m),
+    (m) =>
+      m.role === "user" &&
+      !isInjectedUserMessage(m) &&
+      messageText(m).trim().length > 0,
   ) as Message | undefined;
   if (!firstUser) return;
-  const firstText =
-    typeof firstUser.content === "string"
-      ? firstUser.content
-      : (firstUser.content.find((c) => c.type === "text")?.text ?? "");
+  const firstText = messageText(firstUser);
   if (!firstText.trim()) return;
   // 芯片标记剥掉后再截断：兜底标题与 AI 总结输入都不带 :skill[...]{...} 噪音
   const cleanText = stripDirectiveTokens(firstText);
   const fallback = cleanText.slice(0, 60);
+  const legacyFallback = firstText.slice(0, 60);
 
   // 标题守卫：仍是兜底串（或为空）才总结；手动改名（≠兜底串）永不覆盖。
-  // 一并认旧版落盘的未剥芯片兜底串，让改动上线前的会话还能补智能标题
+  // 辅助会话允许把创建时的占位名「辅助会话」当作可替换标题（新会话已改为
+  // 空标题，这里兼容旧数据）。手动改名会写转录 session_info 行；有显式会话名
+  // 时即使名字正好是「辅助会话」也视作人工锁定。只有旧数据的占位名才需要
+  // 扫转录确认，新建副屏（标题已在 persist 写兜底串）不扫。
+  // 一并认旧版落盘的未剥芯片兜底串，让改动上线前的会话还能补智能标题。
+  const isAutoTitlable = (title: string): boolean => {
+    if (title === "" || title === fallback || title === legacyFallback) {
+      return true;
+    }
+    return (
+      // 提升为普通会话的辅助会话（kind 已清空、继承上下文还在）同样适用
+      (run.inheritedContext === true || run.sessionKind === "side_chat") &&
+      title === "辅助会话" &&
+      scanTranscript(run.sessionId).name === null
+    );
+  };
   const row = await sessionGet(run.sessionId);
   if (!row) return;
-  if (row.title && row.title !== fallback && row.title !== firstText.slice(0, 60)) return;
+  if (row.title && !isAutoTitlable(row.title)) return;
 
   // 首条非错误/中止的助手回复文本（错误回复生成标题会误导）
   const firstAssistant = messages.find(
@@ -1698,6 +1942,9 @@ export async function maybeSummarizeSessionTitle(run: Running): Promise<void> {
     { headers: makeSessionAffinityHeaders(run.sessionId) },
   );
   if (!title || title === fallback) return;
+  // 总结调用期间用户可能手动改名：落盘前再查一次，别覆盖人工标题。
+  const latest = await sessionGet(run.sessionId);
+  if (!latest || (latest.title && !isAutoTitlable(latest.title))) return;
   try {
     // 行 + 投影双写（§6 M4）：转录里的 session_info 是真值，索引 title 是投影
     await setSessionName(run.sessionId, title);
@@ -1743,7 +1990,7 @@ export function isInjectedUserMessage(message: {
  * 一并跳过），这里只写增量。 */
 export async function persist(
   run: Running,
-  opts: { earlyUser?: boolean } = {},
+  opts: { earlyUser?: boolean; markUnread?: boolean } = {},
 ): Promise<void> {
   const messages = run.agent.state.messages;
   if (messages.length <= run.persistedSeq) return;
@@ -1806,20 +2053,17 @@ export async function persist(
   }
 
   // 0.99 起首条是 leading system 消息：标题取第一条 user 消息（行为同旧版，
-  // 旧版转录首条即 user）。辅助会话的上下文含继承的父历史，标题/首条消息必须
-  // 保持创建时的固定值——否则会把父会话的首条 prompt 写进副屏索引。
-  const sideChat = run.sessionKind === "side_chat";
-  const first = sideChat
-    ? undefined
-    : (messages.find(
-        (m) => (m as { role?: string }).role === "user" && !isInjectedUserMessage(m as Message),
-      ) as Message | undefined);
-  const firstText =
-    first && first.role === "user"
-      ? typeof first.content === "string"
-        ? first.content
-        : (first.content.find((c) => c.type === "text")?.text ?? "")
-      : "";
+  // 旧版转录首条即 user）。有继承上下文的会话（辅助会话 / 提升后的它）标题/
+  // 首条消息取边界提醒之后副屏自己的第一条用户消息——否则会把父会话的 prompt
+  // 写进副屏索引。
+  const titleMessages = titleScopeMessages(messages, run);
+  const first = titleMessages.find(
+    (m) =>
+      (m as { role?: string }).role === "user" &&
+      !isInjectedUserMessage(m as Message) &&
+      messageText(m).trim().length > 0,
+  ) as Message | undefined;
+  const firstText = first && first.role === "user" ? messageText(first) : "";
   // IM 群聊的发言人哨兵只服务模型上下文：兜底标题/首条消息预览都按
   // 用户原文落库，避免侧栏/列表出现 `[[im-group:...]]` 元数据
   const firstDisplayText = stripImGroupPrompt(firstText);
@@ -1828,8 +2072,8 @@ export async function persist(
   // 预览都按用户原文落库（避免侧栏出现 [[im-group:...]] 元数据）
   await sessionTouch(
     run.sessionId,
-    sideChat ? "" : stripDirectiveTokens(firstDisplayText).slice(0, 60),
-    sideChat ? "" : firstDisplayText,
+    stripDirectiveTokens(firstDisplayText).slice(0, 60),
+    firstDisplayText,
     lines.length,
   );
   // 本轮首条真实用户 prompt 落盘就广播：会话首次进入可见集合（messageCount

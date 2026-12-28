@@ -17,7 +17,14 @@ const prefs: UiPrefs = {
   ...DEFAULT_PREFS,
   themePreset: "harbor",
   themeOverrides: {
-    light: { background: "#101820", foreground: "#eef3f8" },
+    light: {
+      background: "#101820",
+      foreground: "#eef3f8",
+      surface: "#0d1520",
+      card: "#121c29",
+      codeSurface: "#0a111a",
+      accent: "#7c5cff",
+    },
     dark: {},
   },
   accent: "violet",
@@ -48,6 +55,10 @@ describe("buildThemeFile / serializeThemeFile", () => {
     expect(file.version).toBe(1);
     expect(file.theme.preset).toBe("harbor");
     expect(file.theme.accentCustom).toBe("#7c5cff");
+    expect(file.theme.overrides?.light?.surface).toBe("#0d1520");
+    expect(file.theme.overrides?.light?.card).toBe("#121c29");
+    expect(file.theme.overrides?.light?.codeSurface).toBe("#0a111a");
+    expect(file.theme.overrides?.light?.accent).toBe("#7c5cff");
     expect(file.wallpaper?.image).toBe(IMAGE);
     // 声音设置不外带
     expect(JSON.stringify(file)).not.toContain("soundVolume");
@@ -65,8 +76,42 @@ describe("buildThemeFile / serializeThemeFile", () => {
     expect(parsed.ok).toBe(true);
     if (!parsed.ok) return;
     expect(parsed.file.theme.contrast).toBe(64);
+    expect(parsed.file.theme.overrides?.light?.surface).toBe("#0d1520");
+    expect(parsed.file.theme.overrides?.light?.card).toBe("#121c29");
+    expect(parsed.file.theme.overrides?.light?.codeSurface).toBe("#0a111a");
+    expect(parsed.file.theme.overrides?.light?.accent).toBe("#7c5cff");
     expect(parsed.file.wallpaper?.mode).toBe("dark");
     expect(parsed.file.wallpaper?.targets).toEqual(["chat", "pages"]);
+  });
+
+  test("decorations 往返与 toPatch 动作", () => {
+    const withDecor: UiPrefs = {
+      ...prefs,
+      decorations: {
+        enabled: true,
+        scene: "snow",
+        intensity: 70,
+        motion: "subtle",
+        targets: ["chat"],
+      },
+    };
+    const parsed = parseThemeFile(serializeThemeFile(withDecor, null));
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.file.decorations?.scene).toBe("snow");
+    expect(parsed.file.decorations?.intensity).toBe(70);
+
+    const { patch, decorations } = themeFileToPatch(parsed.file);
+    expect(decorations).toBe("replace");
+    expect(patch.decorations?.enabled).toBe(true);
+
+    const removed = themeFileToPatch({ ...parsed.file, decorations: null });
+    expect(removed.decorations).toBe("remove");
+    expect(removed.patch.decorations).toBeNull();
+
+    const untouched = themeFileToPatch({ ...parsed.file, decorations: undefined });
+    expect(untouched.decorations).toBe("keep");
+    expect(untouched.patch.decorations).toBeUndefined();
   });
 
   test("随包 Schema 的枚举与注册表一致（防漂移）", async () => {

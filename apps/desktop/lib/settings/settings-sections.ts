@@ -20,6 +20,7 @@ export type SettingsSection =
   | "artifacts"
   | "backup"
   | "storage"
+  | "config-sync"
   | "shortcuts"
   | "inbox-sources"
   | "hooks"
@@ -46,6 +47,7 @@ export const SETTINGS_SECTION_LABEL_KEYS: Record<SettingsSection, string> = {
   worktrees: "settings.sections.worktrees",
   backup: "settings.sections.backup",
   storage: "settings.sections.storage",
+  "config-sync": "settings.sections.configSync",
   models: "settings.sections.models",
   "agent-config": "settings.sections.agentConfig",
   browser: "settings.sections.browser",
@@ -91,7 +93,7 @@ export const SETTINGS_SECTION_GROUPS: ReadonlyArray<{
   {
     primary: "backup",
     labelKey: "settings.sections.backupStorage",
-    sections: ["backup", "storage"],
+    sections: ["backup", "storage", "config-sync"],
   },
 ];
 

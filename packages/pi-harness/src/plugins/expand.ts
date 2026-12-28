@@ -35,15 +35,26 @@ export function expandPluginValue(
   let out = value;
   const missing: string[] = [];
   let usedBun = false;
-  // 两种拼写同义，各自展开：同一字符串里同时出现时不能只换其中一个
-  for (const rootToken of ["${PLUGIN_ROOT}", "${CLAUDE_PLUGIN_ROOT}"]) {
+  // 多种别名同义，各自展开：同一字符串里同时出现时不能只换其中一个
+  for (const rootToken of [
+    "${PLUGIN_ROOT}",
+    "${CLAUDE_PLUGIN_ROOT}",
+    "${CODEX_PLUGIN_ROOT}",
+    "${KOVA_PLUGIN_ROOT}",
+  ]) {
     if (!out.includes(rootToken)) continue;
     if (ctx.root) out = out.split(rootToken).join(ctx.root);
     else if (!missing.includes(rootToken)) missing.push(rootToken);
   }
-  if (out.includes("${PLUGIN_DATA}")) {
-    if (ctx.dataRoot) out = out.split("${PLUGIN_DATA}").join(ctx.dataRoot);
-    else missing.push("${PLUGIN_DATA}");
+  for (const dataToken of [
+    "${PLUGIN_DATA}",
+    "${CLAUDE_PLUGIN_DATA}",
+    "${CODEX_PLUGIN_DATA}",
+    "${KOVA_PLUGIN_DATA}",
+  ]) {
+    if (!out.includes(dataToken)) continue;
+    if (ctx.dataRoot) out = out.split(dataToken).join(ctx.dataRoot);
+    else if (!missing.includes(dataToken)) missing.push(dataToken);
   }
   if (out.includes("${WORKSPACE}")) {
     if (ctx.workspace) out = out.split("${WORKSPACE}").join(ctx.workspace);
@@ -54,4 +65,30 @@ export function expandPluginValue(
     usedBun = true;
   }
   return { value: out, usedBun, missing };
+}
+
+/**
+ * 技能/命令正文里的插件路径替换：文档/提示词不是配置占位符语义，除 `${VAR}`
+ * 外还要处理 shell 里常见的裸 `$CLAUDE_PLUGIN_ROOT` / `$CODEX_PLUGIN_ROOT`。
+ * 只做精确词边界替换，不碰 `${VAR:-fallback}` 这类参数展开表达式。
+ */
+export function expandPluginScriptText(value: string, ctx: PluginExpandCtx): string {
+  if (!value) return value;
+  let out = expandPluginValue(value, ctx).value;
+  const root = ctx.root;
+  const data = ctx.dataRoot;
+  const replaceBare = (name: string, target: string | undefined) => {
+    if (!target) return;
+    const re = new RegExp(`(^|[^\\w{:$])\\$${name}(?![A-Za-z0-9_])`, "g");
+    out = out.replace(re, (_m, prefix: string) => `${prefix}${target}`);
+  };
+  replaceBare("PLUGIN_ROOT", root);
+  replaceBare("CLAUDE_PLUGIN_ROOT", root);
+  replaceBare("CODEX_PLUGIN_ROOT", root);
+  replaceBare("KOVA_PLUGIN_ROOT", root);
+  replaceBare("PLUGIN_DATA", data);
+  replaceBare("CLAUDE_PLUGIN_DATA", data);
+  replaceBare("CODEX_PLUGIN_DATA", data);
+  replaceBare("KOVA_PLUGIN_DATA", data);
+  return out;
 }

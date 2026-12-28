@@ -84,8 +84,9 @@ export function buildSkillMgmtTools(
     name: SKILL_MGMT_TOOL_NAMES.list,
     label: "列出技能",
     description: [
-      "列出四层技能目录（项目 / 生态·项目 / 系统 / 生态·用户）的全部技能：名称、描述、来源层、启用开关、是否被同名遮蔽、文件路径。",
-      "想创建、更新或删除技能前先调用它：你会直接知道各层目录在哪、哪些名字已被占用，无需 read 文件系统去猜。",
+      "列出四层技能目录（项目 / 生态·项目 / 系统 / 生态·用户）中当前启用、可被模型调用的技能：名称、描述、来源层、文件路径。",
+      "已关闭的、被同名更高优先级技能遮蔽的、标注为仅用户显式调用的技能不会列出（只在末尾报隐藏数量），避免把它们当成可调用项；需要启停请用户在 设置 → 技能 里操作。",
+      "想创建、更新或删除技能前先调用它：你会直接知道各层目录在哪、可见技能占用了哪些名字，无需 read 文件系统去猜。",
     ].join("\n\n"),
     parameters: obj({
       include_content: opt(
@@ -107,12 +108,17 @@ export function buildSkillMgmtTools(
           `生态·用户目录（只读）：${compatHomeSkillsDir()}`,
           "",
         ];
-        for (const e of entries) {
+        const visibleEntries = entries.filter(
+          (e) => e.enabled && !e.shadowed && !e.disableModelInvocation,
+        );
+        const hiddenEntries = entries.filter(
+          (e) => !(e.enabled && !e.shadowed && !e.disableModelInvocation),
+        );
+        const hiddenCount = hiddenEntries.length;
+        const hiddenPaths = hiddenEntries.map((e) => e.path).filter(Boolean);
+        for (const e of visibleEntries) {
           const parts: string[] = [];
-          if (!e.enabled) parts.push("开关已关");
-          if (e.shadowed) parts.push("被同名更高优先级技能遮蔽");
           if (!e.editable) parts.push("只读");
-          if (e.disableModelInvocation) parts.push("不注入模型目录");
           const mark = parts.length > 0 ? `（${parts.join(" · ")}）` : "";
           lines.push(`- [${SCOPE_ZH[e.scope]}] ${e.name} — ${e.description}${mark}`);
           lines.push(`    ${e.path}`);
@@ -120,9 +126,19 @@ export function buildSkillMgmtTools(
             lines.push(`    content: ${e.content.slice(0, 400)}`);
           }
         }
-        if (diagnostics.length > 0) {
+        if (hiddenCount > 0) {
+          lines.push(
+            "",
+            `（另有 ${hiddenCount} 个已关闭 / 被遮蔽 / 仅用户显式调用的技能未列出，它们不在模型可用目录中，不能调用 use_skill）`,
+          );
+        }
+        // 诊断行可能带文件路径/技能名：已隐藏条目的诊断不要从列表里漏回去
+        const visibleDiagnostics = diagnostics.filter(
+          (d) => !hiddenPaths.some((path) => d.includes(path)),
+        );
+        if (visibleDiagnostics.length > 0) {
           lines.push("", "加载诊断：");
-          for (const d of diagnostics.slice(0, 10)) lines.push(`- ${d}`);
+          for (const d of visibleDiagnostics.slice(0, 10)) lines.push(`- ${d}`);
         }
         if (entries.length === 0) lines.push("（当前没有任何技能）");
         return textResult(lines.join("\n"));

@@ -16,10 +16,29 @@ describe("browserToolLabel", () => {
     expect(browserToolLabel("browser_console")).toBe("控制台日志");
     expect(browserToolLabel("browser_network")).toBe("网络请求");
     expect(browserToolLabel("browser_fill_login")).toBe("填写登录");
+    expect(browserToolLabel("browser_inject_css")).toBe("注入样式");
   });
 });
 
 describe("browserToolSummary", () => {
+  test("inject css：id 优先、显示样式字符数，clear 走撤销文案", () => {
+    expect(browserToolSummary("browser_inject_css", { css: "body{color:red}" })).toEqual({
+      primary: "body{color:red}",
+      secondary: "15 字符",
+    });
+    expect(
+      browserToolSummary("browser_inject_css", { id: "dark", css: "body{background:#111}" }),
+    ).toEqual({ primary: "dark", secondary: "body{background:#111} · 21 字符" });
+    expect(browserToolSummary("browser_inject_css", { clear: true, id: "dark" })).toEqual({
+      primary: "清除 dark",
+      secondary: "撤销注入",
+    });
+    expect(browserToolSummary("browser_inject_css", { clear: true })).toEqual({
+      primary: "清除全部",
+      secondary: "撤销注入",
+    });
+  });
+
   test("navigate / resize：URL 与视口尺寸", () => {
     expect(browserToolSummary("browser_navigate", { url: "https://x.test/a" })).toEqual({
       primary: "https://x.test/a",

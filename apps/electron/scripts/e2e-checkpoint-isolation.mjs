@@ -8,8 +8,8 @@
  *     paths 包含 e2e-a.txt；
  *  2. A 结算后从外部修改 e2e-a.txt → 用 base→afterHash 再读 diff，行数不变；
  *  3. B 会话 bash touch e2e-b.txt（bash-only）→ paths=[]、unattributedPaths
- *     含 e2e-b.txt；e2e-b.txt 作为未归属的交付物进消息产物卡（c0b21ae4），
- *     检查点卡不出现（无本会话编辑证据）；
+ *     含 e2e-b.txt；产物卡只认本会话证据（write/edit/子代理），bash 写盘
+ *     不再上产物卡；检查点卡也不出现（无本会话编辑证据）；
  *  4. A 的条目在 B 跑完后仍不含 e2e-b.txt；切回 A，检查点卡只显示自己的文件。
  *
  * 前置：playwright-core、electron、bun；渲染层复用已在跑的 next dev，
@@ -681,20 +681,17 @@ async function main() {
       "B unattributedPaths missing e2e-b.txt",
     );
 
-    // c0b21ae4 起：检查点条目里未归属的交付物（git 仓库内 bash/脚本直接写盘、不经
-    // write/edit）并入产物卡。B 用 bash touch 产出 e2e-b.txt，.txt 属于交付物 →
-    // 产物卡出现并列出 e2e-b.txt。候选来自检查点条目而非历史投影，直播态就该在
+    // 口径改为「没证据不展示」：bash/脚本写盘（不经 write/edit）不再并入产物卡。
+    // B 的检查点条目已在上面的 host 断言里结算确认（unattributedPaths 含
+    // e2e-b.txt，数据层保留供整轮撤销守卫）→ 产物卡应为空：既不列 e2e-b.txt，
+    // 也不泄漏 A 的文件。
     const bArtifactsText = async () =>
       page.evaluate(() =>
         Array.from(document.querySelectorAll('[data-slot="aui_message-artifacts"]'))
           .map((el) => el.textContent ?? "")
           .join("\n"),
       );
-    await waitFor(
-      async () => (await bArtifactsText()).includes("e2e-b.txt"),
-      "B artifact card lists e2e-b.txt",
-      20_000,
-    );
+    assert(!(await bArtifactsText()).includes("e2e-b.txt"), "B artifact card lists bash-written e2e-b.txt");
     assert(!(await bArtifactsText()).includes("e2e-a.txt"), "B artifact card leaked e2e-a.txt (A's file)");
 
     // A 的条目不受 B 影响

@@ -8,6 +8,7 @@
  * 当前项目的 roots 即可。
  */
 import { piSessionWorktreeMap } from "./pi-thread-adapter";
+import { addPiChannelListener, type PiChannel } from "@/lib/pi/pi-channel";
 import {
   piRequest,
   type PiExternalDir,
@@ -74,3 +75,90 @@ export async function fetchProjectDirs(
   });
   return toInfo(res);
 }
+
+/** 按 cwd 缓存的生效根查询（含在途请求合并） */
+const rootsCache = new Map<string, Promise<string[]>>();
+const rootsInvalidationListeners = new Set<() => void>();
+
+/**
+ * 会话的生效根（主根 + 附加根）：产物卡的界内/界外判定用——界外文件实时
+ * 打开必被主进程 resolveRoot 拦，出卡只会得到点开报错的半残按钮。模块级
+ * 缓存放缓每轮一张卡的重复往返（同源的展示新鲜度，和文件树只在打开时拉
+ * 一次一致）；项目配置变更/通道换代时由下方监听清空重拉。
+ */
+export function fetchTrustedRoots(cwd: string): Promise<string[]> {
+  let pending = rootsCache.get(cwd);
+  if (!pending) {
+    pending = fetchProjectDirs(cwd)
+      .then((info) => info.roots.map((root) => root.path))
+      .catch((error) => {
+        rootsCache.delete(cwd);
+        throw error;
+      });
+    rootsCache.set(cwd, pending);
+  }
+  return pending;
+}
+
+/** 清空生效根缓存并通知挂着的展示端重查 */
+function clearRootsCache(): void {
+  rootsCache.clear();
+  for (const listener of [...rootsInvalidationListeners]) listener();
+}
+
+/** 根缓存失效订阅（projects_changed / 通道换代）：展示端据此重拉重判 */
+export function subscribeTrustedRootsInvalidation(
+  listener: () => void,
+): () => void {
+  rootsInvalidationListeners.add(listener);
+  return () => rootsInvalidationListeners.delete(listener);
+}
+
+let rootsChannel: PiChannel | null = null;
+let rootsTeardown: (() => void) | null = null;
+let rootsTeardownPending: Promise<(() => void) | void> | null = null;
+
+function detachRootsSync(): void {
+  rootsChannel = null;
+  if (rootsTeardown) {
+    const f = rootsTeardown;
+    rootsTeardown = null;
+    f();
+  }
+  if (rootsTeardownPending) {
+    const p = rootsTeardownPending;
+    rootsTeardownPending = null;
+    void p.then((f) => f?.()).catch(() => {});
+  }
+}
+
+/**
+ * 根缓存生命周期接在通道上：projects_changed（编辑项目增删附加根）与
+ * pi-exit（sidecar 重启，worktree→项目映射可能变）都清缓存，不让陈旧的
+ * 根清单陪到应用退出；装配方式同 pi-projects-sync（通道注册即挂载）。
+ */
+function attachRootsInvalidation(ch: PiChannel | null): void {
+  if (!ch) {
+    detachRootsSync();
+    clearRootsCache();
+    return;
+  }
+  if (rootsChannel === ch) return;
+  detachRootsSync();
+  rootsChannel = ch;
+  clearRootsCache();
+  if (!ch.subscribeProjectsChanged) return;
+  try {
+    const sub = ch.subscribeProjectsChanged(() => clearRootsCache());
+    if (typeof sub === "function") rootsTeardown = sub;
+    else if (sub) {
+      rootsTeardownPending = Promise.resolve(sub).catch(() => {});
+    }
+  } catch {
+    rootsTeardown = null;
+    rootsTeardownPending = null;
+  }
+}
+
+// 模块加载即挂监听（SSR 安全：纯 Set 操作，不触窗口）
+addPiChannelListener(attachRootsInvalidation);

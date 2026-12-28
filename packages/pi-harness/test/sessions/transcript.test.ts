@@ -31,6 +31,7 @@ import {
   titleSummarizeHook,
   maybeSummarizeSessionTitle,
   scanTranscript,
+  invalidateTranscriptScanCache,
   appendModelChangeRow,
   appendThinkingLevelChangeRow,
   appendSessionInfoRow,
@@ -39,6 +40,11 @@ import {
   STEER_PREFIX,
 } from "../../src/sessions/transcript";
 import { makeSummaryMessage, projectRestoreContext } from "../../src/agent/context";
+import { SIDE_CHAT_BOUNDARY_TEXT } from "../../src/sessions/side-chat-boundary";
+import {
+  COMPACTION_SUMMARY_PREFIX,
+  COMPACTION_SUMMARY_SUFFIX,
+} from "../../src/vendor/pi-harness/compaction";
 import { setFrameSink } from "../../src/protocol/stream";
 import type { Message } from "@earendil-works/pi-ai";
 import type { Running, SteerEntry } from "../../src/types";
@@ -440,6 +446,35 @@ describe("readTranscript", () => {
 
   test("returns empty for missing sessions", () => {
     expect(readTranscript("no-such-session")).toEqual([]);
+  });
+
+  test("live agent 接管扫描对象前摘缓存：原地改写不会污染后续扫描", () => {
+    const id = "cache-ownership-test";
+    const rows = [
+      JSON.stringify({ type: "header", schema: 1, id, cwd: tmp, created_at: "now" }),
+      JSON.stringify({
+        type: "message",
+        seq: 0,
+        ui: null,
+        agent: {
+          role: "toolResult",
+          toolCallId: "c1",
+          toolName: "read",
+          content: [{ type: "text", text: "original" }],
+        },
+      }),
+    ].join("\n");
+    writeFileSync(sessionPath(id), rows + "\n", "utf8");
+    const scan = scanTranscript(id);
+    // 模拟 resolveSession：拿到 scan 后先摘缓存，再交给 live agent。
+    invalidateTranscriptScanCache(id);
+    const agent = scan.messages[0]!.agent as unknown as { content: unknown };
+    agent.content = [{ type: "text", text: "[cleared]" }];
+    // 缓存已摘：下一次扫描必须从文件重建原始内容，而不是命中被改脏的旧对象。
+    const fresh = scanTranscript(id);
+    expect(fresh.messages[0]!.agent.content).toEqual([
+      { type: "text", text: "original" },
+    ]);
   });
 
   test("重复 seq 行按 seq 去重（旧持久化 bug 兼容）且重建 id 唯一", () => {
@@ -1034,6 +1069,259 @@ describe("maybeSummarizeSessionTitle", () => {
       jsonlSeq: 0,
     }) as unknown as Running;
 
+  test("智能标题生成期间手动改名，落盘不覆盖人工标题", async () => {
+    const id = "title-race-manual";
+    await sessionInsert(id, tmp);
+    await sessionTouch(id, "帮我重构用户认证模块", "帮我重构用户认证模块", 1);
+    titleSummarizeHook.fn = async () => {
+      // 模拟 summary LLM 在飞期间用户点了重命名
+      await setSessionName(id, "我手动改的名字");
+      return "AI 标题";
+    };
+    try {
+      await maybeSummarizeSessionTitle(
+        makeRun(id, "帮我重构用户认证模块", "已完成"),
+      );
+      const row = getLocalDb()!
+        .query<{ title: string }, [string]>("SELECT title FROM sessions WHERE id = ?")
+        .get(id)!;
+      expect(row.title).toBe("我手动改的名字");
+    } finally {
+      titleSummarizeHook.fn = undefined;
+    }
+  });
+
+  test("手动把辅助会话改名为「辅助会话」后，智能标题不得覆盖", async () => {
+    const id = "title-side-chat-manual-placeholder";
+    await sessionInsert(id, tmp, { kind: "side_chat", parentSession: "parent" });
+    await setSessionName(id, "辅助会话");
+    let summarizeCalls = 0;
+    titleSummarizeHook.fn = async () => {
+      summarizeCalls += 1;
+      return "自动标题";
+    };
+    try {
+      const run = {
+        agent: {
+          state: {
+            model: fakeModel,
+            messages: [
+              userMsg(SIDE_CHAT_BOUNDARY_TEXT),
+              userMsg("副屏追问"),
+              assistantMsg([{ type: "text", text: "回答" }]),
+            ],
+          },
+        },
+        sessionId: id,
+        sessionKind: "side_chat",
+        cwd: tmp,
+        persistedSeq: 0,
+        jsonlSeq: 0,
+      } as unknown as Running;
+      await maybeSummarizeSessionTitle(run);
+      expect(summarizeCalls).toBe(0);
+      const row = getLocalDb()!
+        .query<{ title: string }, [string]>("SELECT title FROM sessions WHERE id = ?")
+        .get(id)!;
+      expect(row.title).toBe("辅助会话");
+    } finally {
+      titleSummarizeHook.fn = undefined;
+    }
+  });
+
+  test("辅助会话的智能标题只看边界之后的副屏消息", async () => {
+    const id = "title-side-chat";
+    await sessionInsert(id, tmp, { kind: "side_chat", parentSession: "parent" });
+    // 模拟首条副屏消息落盘后的兜底标题
+    await sessionTouch(id, "帮我看下这个 SVG 动画", "帮我看下这个 SVG 动画", 1);
+    let capturedPrompt = "";
+    titleSummarizeHook.fn = async (_stream, _model, prompt) => {
+      capturedPrompt = prompt;
+      return "SVG 动画调整";
+    };
+    try {
+      const run = {
+        agent: {
+          state: {
+            model: fakeModel,
+            messages: [
+              userMsg("父会话的任务：重构认证模块"),
+              assistantMsg([{ type: "text", text: "父会话回复" }]),
+              userMsg(SIDE_CHAT_BOUNDARY_TEXT),
+              userMsg("帮我看下这个 SVG 动画"),
+              assistantMsg([{ type: "text", text: "已调整" }]),
+            ],
+          },
+        },
+        sessionId: id,
+        sessionKind: "side_chat",
+        cwd: tmp,
+        persistedSeq: 0,
+        jsonlSeq: 0,
+      } as unknown as Running;
+      await maybeSummarizeSessionTitle(run);
+      // 不能拿继承的父会话首条消息做标题
+      expect(capturedPrompt).toBe("帮我看下这个 SVG 动画");
+      const row = getLocalDb()!
+        .query<{ title: string }, [string]>("SELECT title FROM sessions WHERE id = ?")
+        .get(id)!;
+      expect(row.title).toBe("SVG 动画调整");
+    } finally {
+      titleSummarizeHook.fn = undefined;
+    }
+  });
+
+  test("辅助会话压缩后边界被摘要替换，标题取摘要之后的副屏消息", async () => {
+    const id = "title-side-chat-compacted";
+    await sessionInsert(id, tmp, { kind: "side_chat", parentSession: "parent" });
+    await sessionTouch(id, "副屏追问", "副屏追问", 1);
+    let capturedPrompt = "";
+    titleSummarizeHook.fn = async (_stream, _model, prompt) => {
+      capturedPrompt = prompt;
+      return "副屏追问总结";
+    };
+    try {
+      const run = {
+        agent: {
+          state: {
+            model: fakeModel,
+            messages: [
+              userMsg(
+                COMPACTION_SUMMARY_PREFIX +
+                  " 父会话历史摘要 " +
+                  COMPACTION_SUMMARY_SUFFIX,
+              ),
+              userMsg("副屏追问"),
+              assistantMsg([{ type: "text", text: "回答" }]),
+            ],
+          },
+        },
+        sessionId: id,
+        sessionKind: "side_chat",
+        cwd: tmp,
+        persistedSeq: 0,
+        jsonlSeq: 0,
+      } as unknown as Running;
+      await maybeSummarizeSessionTitle(run);
+      expect(capturedPrompt).toBe("副屏追问");
+    } finally {
+      titleSummarizeHook.fn = undefined;
+    }
+  });
+
+  test("辅助会话的首条消息/title 落盘取边界之后的副屏消息", async () => {
+    const id = "persist-side-chat-title";
+    await sessionInsert(id, tmp, { kind: "side_chat", parentSession: "parent" });
+    writeFileSync(sessionPath(id), "", "utf8");
+    const messages = [
+      userMsg("父会话的任务：重构认证模块"),
+      assistantMsg([{ type: "text", text: "父会话回复" }]),
+      userMsg(SIDE_CHAT_BOUNDARY_TEXT),
+      userMsg("副屏自己的问题"),
+    ];
+    const run = {
+      agent: { state: { messages, model: {} } },
+      sessionId: id,
+      sessionKind: "side_chat",
+      cwd: tmp,
+      // 前三条是继承的父历史，已经在转录里；本轮只落最后一条副屏消息
+      persistedSeq: 3,
+      jsonlSeq: 3,
+    } as unknown as Running;
+    await persist(run, { earlyUser: true });
+    const row = getLocalDb()!
+      .query<{ title: string; first_message: string }, [string]>(
+        "SELECT title, first_message FROM sessions WHERE id = ?",
+      )
+      .get(id)!;
+    expect(row.title).toBe("副屏自己的问题");
+    expect(row.first_message).toBe("副屏自己的问题");
+  });
+
+  test("提升为普通会话的辅助会话：kind 已清空，标题/首条消息仍只看边界之后", async () => {
+    const id = "persist-side-chat-promoted";
+    await sessionInsert(id, tmp);
+    writeFileSync(sessionPath(id), "", "utf8");
+    const messages = [
+      userMsg("父会话的任务：重构认证模块"),
+      assistantMsg([{ type: "text", text: "父会话回复" }]),
+      userMsg(SIDE_CHAT_BOUNDARY_TEXT),
+      userMsg("副屏自己的问题"),
+    ];
+    const run = {
+      agent: { state: { messages, model: {} } },
+      sessionId: id,
+      // 置顶到侧边栏之后：索引行 kind 为空，继承上下文按转录 hidden 行算出
+      sessionKind: "",
+      inheritedContext: true,
+      cwd: tmp,
+      persistedSeq: 3,
+      jsonlSeq: 3,
+    } as unknown as Running;
+    await persist(run, { earlyUser: true });
+    const row = getLocalDb()!
+      .query<{ title: string; first_message: string }, [string]>(
+        "SELECT title, first_message FROM sessions WHERE id = ?",
+      )
+      .get(id)!;
+    // 不能退回全量消息、把父会话首条写进索引
+    expect(row.title).toBe("副屏自己的问题");
+    expect(row.first_message).toBe("副屏自己的问题");
+
+    // 智能标题同样只拿副屏自己的消息
+    let capturedPrompt = "";
+    titleSummarizeHook.fn = async (_stream, _model, prompt) => {
+      capturedPrompt = prompt;
+      return "副屏问题总结";
+    };
+    try {
+      await maybeSummarizeSessionTitle(run);
+    } finally {
+      titleSummarizeHook.fn = undefined;
+    }
+    expect(capturedPrompt).toBe("副屏自己的问题");
+  });
+
+  test("提升后的会话再开辅助会话：标题取最后一条边界之后", async () => {
+    const id = "title-side-chat-of-promoted";
+    await sessionInsert(id, tmp, { kind: "side_chat", parentSession: "promoted" });
+    await sessionTouch(id, "新副屏的问题", "新副屏的问题", 1);
+    let capturedPrompt = "";
+    titleSummarizeHook.fn = async (_stream, _model, prompt) => {
+      capturedPrompt = prompt;
+      return "新副屏总结";
+    };
+    try {
+      const run = {
+        agent: {
+          state: {
+            model: fakeModel,
+            messages: [
+              // 上一层（已提升的会话）继承来的边界与它自己的消息
+              userMsg(SIDE_CHAT_BOUNDARY_TEXT),
+              userMsg("上一层会话自己的问题"),
+              assistantMsg([{ type: "text", text: "回答" }]),
+              // 本次创建的边界
+              userMsg(SIDE_CHAT_BOUNDARY_TEXT),
+              userMsg("新副屏的问题"),
+              assistantMsg([{ type: "text", text: "回答" }]),
+            ],
+          },
+        },
+        sessionId: id,
+        sessionKind: "side_chat",
+        inheritedContext: true,
+        cwd: tmp,
+        persistedSeq: 0,
+        jsonlSeq: 0,
+      } as unknown as Running;
+      await maybeSummarizeSessionTitle(run);
+      expect(capturedPrompt).toBe("新副屏的问题");
+    } finally {
+      titleSummarizeHook.fn = undefined;
+    }
+  });
+
   test("兜底标题被 AI 总结替换", async () => {
     const id = "title-auto";
     await sessionInsert(id, tmp);
@@ -1051,8 +1339,7 @@ describe("maybeSummarizeSessionTitle", () => {
     }
   });
 
-  test("首条是内部注入（日期提醒）时，标题取真实用户消息", async () => {
-    const id = "title-injected-first";
+  test("首条是内部注入（日期提醒）时，标题取真实用户消息", async () => {    const id = "title-injected-first";
     await sessionInsert(id, tmp);
     // 模拟 persist 已用真实首条 user 消息写入兜底标题
     await sessionTouch(id, "帮我重构用户认证模块", "帮我重构用户认证模块", 1);

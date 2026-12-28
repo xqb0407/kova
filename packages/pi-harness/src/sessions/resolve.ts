@@ -29,11 +29,17 @@ import { KOVA_CLIENT_IDENTITY } from "../model/client-identity";
 import { normalizeProviderId } from "../model/provider-id";
 import { buildTools } from "../tools/tools";
 import {
+  hasActiveHostBindings,
+  hostCapabilityNeedsRebuildForSkill,
+  isHostCapabilityToolName,
+} from "../tools/host-capabilities";
+import {
   browserToolsAllowed,
-  BROWSER_TOOL_MARKER,
+  BROWSER_EXTENDED_TOOL_MARKER,
   CONTROL_BROWSER_SKILL,
 } from "../tools/browser-skill";
 import { computerToolsAllowed, COMPUTER_TOOL_MARKER, CONTROL_COMPUTER_SKILL } from "../tools/computer-skill";
+import { APP_THEME_SKILL } from "../tools/theme-skill";
 import type { SkillLoadedCallback } from "../skills/skill-use-tool";
 import { buildSessionControlTools } from "../tools/session-tools";
 import { buildTeamMemberTools, buildTeamTools } from "../teams/tools";
@@ -107,8 +113,8 @@ import { buildPersonalizationTools } from "../agent/personalization-tool";
 // } from "../design-md/apply";
 import { expandUserCommandMessages } from "../commands/commands";
 import {
+  invalidateTranscriptScanCache,
   isInjectedUserMessage,
-  readCompaction,
   readTranscript,
   readTranscriptHeaderHarnessPrompt,
   readTranscriptHeaderRemote,
@@ -134,12 +140,16 @@ import { wireSessionEvents } from "../protocol/thread-events";
 import {
   enforceResidency,
   findRunBySession,
+  isSessionReloadBypassActive,
+  lookupSessionReload,
   running,
   threadQuiescent,
   touchSession,
   trackSessionRun,
 } from "./registry";
 import { isImThread } from "./im-thread";
+import { hasDesktopUi } from "../runtime-mode";
+import { isAcpRuntime } from "../acp/runtime";
 import { hydrateTodoState, migrateTodoState } from "../todo/todo-store";
 import { migrateBgTasks, reassignBgTasksOwner } from "../tools/bg-tasks";
 import {
@@ -168,7 +178,8 @@ import { EFFECT_FREE_TOOL_NAMES, tagDiagnostic } from "../agent/tool-diagnostics
 import { cleanupRecovered, scanRunningToolCalls } from "../tools/recovery-journal";
 import { decodeThemeColumn, getLastUsedDesignTheme } from "../design-md/state";
 import type { ThemeRef } from "../design-md/store";
-import { sanitizeRemoteForHeader, type ApprovalLevel, type RemoteTarget, type Running, type SessionMode } from "../types";
+import { isWslRemoteTarget, sanitizeRemoteForHeader, type ApprovalLevel, type RemoteTarget, type Running, type SessionMode } from "../types";
+import { scheduleTransientMemoryRelease } from "../transient-memory";
 
 /** kv pi.mode 的载重（applyMode 写入的「最近一次使用的模式偏好」） */
 type PlanningModePrefs = { mode: SessionMode; approvalLevel: ApprovalLevel };
@@ -254,9 +265,10 @@ function buildAgentExtensions(
       : []),
     ...buildSkillMgmtTools(run, reloadSkills),
     ...buildPluginMgmtTools(run, async () => {
-      // 插件安装影响技能与子智能体两条链；MCP 连接池 diff 由工具内部直接做
+      // 插件安装影响技能/子智能体/宿主能力三条链；MCP 连接池 diff 由工具内部直接做
       await reloadSkills();
       await reloadSubagents();
+      await reloadHostCapabilityTools();
     }),
     // 设计主题管理三件套（design_themes_list / design_theme_save /
     // design_theme_delete）已随设计模式 UI 一起下线；恢复时取消注释：
@@ -529,17 +541,46 @@ export async function reloadSubagents(): Promise<void> {
 
 /**
  * use_skill 加载内置门控技能（control-browser / computer-use）后的工具表
- * 重建回调：对应工具在加载前不注册，加载成功后把当前 run 的工具表换成
- * 含 browser_* / computer_* 的版本。keepPrompt=true：技能目录本来就在首条
- * system 里，不动前缀缓存。
+ * 重建回调：加载前不在工具表里的那部分工具（浏览器是扩展组 9 个，核心 18 个
+ * 已常驻；电脑控制是整组），加载成功后把当前 run 的工具表换成含扩展组 /
+ * computer_* 的版本。keepPrompt=true：技能目录本来就在首条 system 里，不动
+ * 前缀缓存。
  */
 function rebuildOnBuiltinSkillLoaded(run: Running): SkillLoadedCallback {
   return async (info) => {
-    if (info.name !== CONTROL_BROWSER_SKILL && info.name !== CONTROL_COMPUTER_SKILL) {
+    if (
+      info.name !== CONTROL_BROWSER_SKILL &&
+      info.name !== CONTROL_COMPUTER_SKILL &&
+      info.name !== APP_THEME_SKILL &&
+      !hostCapabilityNeedsRebuildForSkill(info)
+    ) {
       return;
     }
     await rebuildRunTools(run, { keepPrompt: true });
   };
+}
+
+/** 插件启停/更新后重建含 Host Binding 的工具表（技能加载/变更走各自回调） */
+export async function reloadHostCapabilityTools(): Promise<readonly RunToolsReloadFailure[]> {
+  const failures: RunToolsReloadFailure[] = [];
+  for (const run of running.values()) {
+    try {
+      const present = run.baseTools.some((tool) => tool.name.startsWith("hostcap_"));
+      if (!present && !hasActiveHostBindings()) continue;
+      await rebuildRunTools(run, { keepPrompt: true });
+    } catch (error) {
+      failures.push({
+        threadId: run.threadId,
+        sessionId: run.sessionId,
+        message: error instanceof Error ? error.message : String(error),
+      });
+      logErr(
+        `reloadHostCapabilityTools: rebuild failed for ${run.threadId} (${run.sessionId}):`,
+        error,
+      );
+    }
+  }
+  return failures;
 }
 
 /**
@@ -728,16 +769,27 @@ export async function reloadSkills(): Promise<void> {
     // browser_* / computer_* 还各受一个内置门控技能（control-browser /
     // computer-use）：技能启用/禁用、seed 出现/消失都会改变注册条件，
     // 同样按工具表现状与期望值比对重建。
+    // 浏览器核心组常驻，比对必须用扩展组标记（evaluate）——用 navigate 会
+    // 永远相等，技能开关翻转时静默失去重建。IM 驱动轮次整组不注入（没有
+    // <webview>），wanted 必须同步为 false，否则每次技能保存都白重建一次。
     const present = run.baseTools.some((tool) => tool.name === "use_skill");
     const snapshot = skillsSnapshot(run.cwd || undefined, external);
     const wanted = snapshot.activeSkills.length > 0;
-    const browserPresent = run.baseTools.some((tool) => tool.name === BROWSER_TOOL_MARKER);
-    const browserWanted = browserToolsAllowed({
-      cwd: run.cwd || "",
-      externalDirs: external,
-      threadId: run.threadId,
-      snapshot,
-    });
+    const browserPresent = run.baseTools.some(
+      (tool) => tool.name === BROWSER_EXTENDED_TOOL_MARKER,
+    );
+    // 浏览器整组在 IM / 无桌面 UI / ACP 下都不注入（buildTools 按 threadId 与
+    // 运行形态裁），wanted 必须把这些条件算进去，否则每次技能保存都白重建一次。
+    const browserWanted =
+      !isImThread(run.threadId) &&
+      hasDesktopUi() &&
+      !isAcpRuntime() &&
+      browserToolsAllowed({
+        cwd: run.cwd || "",
+        externalDirs: external,
+        threadId: run.threadId,
+        snapshot,
+      });
     const computerPresent = run.baseTools.some((tool) => tool.name === COMPUTER_TOOL_MARKER);
     const computerWanted = computerToolsAllowed({
       cwd: run.cwd || "",
@@ -745,10 +797,18 @@ export async function reloadSkills(): Promise<void> {
       threadId: run.threadId,
       snapshot,
     });
+    // 宿主能力工具按 requiredSkills 的启用/遮蔽状态门控：技能开关变更后必须
+    // 重建，否则停用技能后旧 hostcap_* 仍留在工具表里。
+    const hostcapPresent = run.baseTools.some((tool) =>
+      isHostCapabilityToolName(tool.name),
+    );
+    const hostcapActive = hasActiveHostBindings();
     if (
       present !== wanted ||
       browserPresent !== browserWanted ||
-      computerPresent !== computerWanted
+      computerPresent !== computerWanted ||
+      hostcapPresent ||
+      hostcapActive
     ) {
       await rebuildRunTools(run, { keepPrompt: true });
     }
@@ -1180,12 +1240,22 @@ const hasNoUserTurn = (messages: readonly { role?: string; content?: unknown }[]
 export function sanitizeRemoteTargetInput(raw: unknown): RemoteTarget | undefined {
   if (!raw || typeof raw !== "object") return undefined;
   const r = raw as {
+    kind?: unknown;
     host?: unknown;
     port?: unknown;
     username?: unknown;
     privateKeyPath?: unknown;
     password?: unknown;
+    distro?: unknown;
+    user?: unknown;
   };
+  if (String(r.kind ?? "") === "wsl") {
+    const distro = String(r.distro ?? "").trim();
+    if (!distro || /[\0\r\n]/.test(distro) || distro.startsWith("-")) return undefined;
+    const user = typeof r.user === "string" && r.user.trim() ? r.user.trim() : undefined;
+    if (user && (/[\0\r\n]/.test(user) || user.startsWith("-"))) return undefined;
+    return { kind: "wsl", distro, ...(user ? { user } : {}) };
+  }
   const host = String(r.host ?? "").trim();
   if (!host) return undefined;
   const port =
@@ -1223,6 +1293,8 @@ async function attachRemoteIfMatched(
     // 请求携带的密码上回填）。请求载荷经主进程按主机记录重新解析注入，
     // 是权威事实源——主机端口/用户名被编辑过也以它为准；已带密码的 run
     // 不被覆盖（绝不翻转已有绑定）
+    // WSL 目标无密码/不可与 SSH 互相翻转；同类型 SSH 才回填缺失密码
+    if (isWslRemoteTarget(run.remoteTarget) || isWslRemoteTarget(remote)) return;
     if (!run.remoteTarget.password && remote.password) {
       run.remoteTarget = { ...remote };
     }
@@ -1260,6 +1332,12 @@ export async function resolveSession(
    *  会话也挂成员协作工具）。 */
   teamMember?: boolean,
 ): Promise<Running> {
+  // 单任务重启窗口：其他调用方等重载完成再解析，避免同一会话物化出第二个 Agent。
+  // reloadSession 自己的内部解析走 AsyncLocalStorage 旁路（防自锁）。
+  if (!isSessionReloadBypassActive()) {
+    const pendingReload = lookupSessionReload([threadId, sessionId]);
+    if (pendingReload) await pendingReload.catch(() => undefined);
+  }
   const safeCwd = persistableCwd(cwd, sessionId);
   const existing = running.get(threadId);
   if (existing) {
@@ -1337,6 +1415,8 @@ export async function resolveSession(
   let resolvedWorktree = preparedWorktree?.worktree;
   /** 新会话初始模型：lastUsed 命中时钉进偏好列；恢复会话/自动化 turn 保持 null */
   let newSessionModel: ResolvedNewSessionModel | null = null;
+  /** 恢复的转录含继承的 hidden 父历史（辅助会话 / 提升后的它）；新会话恒 false */
+  let inheritedContext = false;
 
   if (sessionId) {
     const row = await sessionGet(sessionId);
@@ -1373,6 +1453,13 @@ export async function resolveSession(
     resolvedHarnessPrompt = readTranscriptHeaderHarnessPrompt(sessionId);
     // M2：单遍扫描同取消息行/检查点/未结算交互（替代 readTranscript+readCompaction 两读文件）
     const scan = scanTranscript(sessionId);
+    // 继承的 hidden 父历史按转录事实判定（不看 kind）：辅助会话提升为普通会话后
+    // kind 已清空，这些行还在——标题范围要继续跳过它们
+    inheritedContext = scan.messages.some((m) => m.hidden === true);
+    // 这些消息对象将用于构造 live agent 上下文，turn 中 microcompact /
+    // model-anomaly 等会原地改 content；先摘掉扫描缓存，后面还会再克隆一份
+    // 给 live agent，防止共享缓存/并发读请求被改脏。
+    invalidateTranscriptScanCache(sessionId);
     const transcript = scan.messages;
     const checkpoint = scan.compactions.at(-1);
     let maxSeq = -1;
@@ -1389,7 +1476,7 @@ export async function resolveSession(
     // journal 按 threadId 记（hostTool 的 threadId 实参），恢复也按 threadId 扫——
     // sessionId 是落盘会话 id，与工具执行的 threadId 不同命名空间（见 L277 注释）
     const journalRunning = await scanRunningToolCalls(threadId);
-    restoredMessages = repairDanglingToolCalls(
+    const repairedMessages = repairDanglingToolCalls(
       projectRestoreContext(transcript, checkpoint),
       new Set(
         scan.pending
@@ -1409,6 +1496,10 @@ export async function resolveSession(
       ]),
       journalRunning,
     );
+    // 交给 live agent 前独立拷贝：即使 scan 对象已被并发的快照/context_info
+    // 请求持有引用，后续 turn 内 microcompact / model-anomaly 的原地改写也
+    // 只影响 live state，不会回流污染其它读者（缓存已在上面摘除）。
+    restoredMessages = structuredClone(repairedMessages);
     // 修完消化：清掉本次已呈现过的 running 行，防跨重启反复命中同一文案
     // （journal 只增不清会永久残留）。fire-and-forget，fail-open 同上。
     void cleanupRecovered([threadId]);
@@ -1729,7 +1820,11 @@ export async function resolveSession(
     () => run.persistedCwd,
     // seedTools 构造时 run 还没声明；运行期按 threadId 从驻留表取回同一个 run。
     (info) => {
-      if (info.name !== CONTROL_BROWSER_SKILL && info.name !== CONTROL_COMPUTER_SKILL) {
+      if (
+        info.name !== CONTROL_BROWSER_SKILL &&
+        info.name !== CONTROL_COMPUTER_SKILL &&
+        info.name !== APP_THEME_SKILL
+      ) {
         return;
       }
       const current = running.get(threadId);
@@ -1763,6 +1858,7 @@ export async function resolveSession(
     threadId,
     sessionId: sessionId!,
     sessionKind: restoredRow?.kind ?? "",
+    inheritedContext,
     teamMember:
       teamMember === true
         ? true
@@ -2210,6 +2306,9 @@ export async function resolveSession(
   }
   // 迭代2：本次 resolve 代表用户当前意图，豁免驱逐；驱逐从最久未访问处开始
   enforceResidency(threadId);
+  // 物化过程读完整份转录并重建上下文，局部扫描行在 resolve 后即不可达；
+  // 合并触发一次 GC 释放临时大对象（见 transient-memory.ts）
+  scheduleTransientMemoryRelease();
   return run;
 }
 
@@ -2226,10 +2325,11 @@ export async function projectContextInfo(
 ): Promise<ContextInfoResult> {
   const row = await sessionGet(sessionId);
   if (!row) throw new Error(`session not found: ${sessionId}`);
-  // 单遍扫描同取消息行与 model_change 行（转录真值，§6 M4）
+  // 单遍扫描同取消息行与 model_change 行（转录真值，§6 M4）；检查点也在
+  // 同一份 scan 里，别再调 readCompaction 把整个文件扫第二遍。
   const scan = scanTranscript(sessionId);
   const transcript = scan.messages;
-  const checkpoint = readCompaction(sessionId);
+  const checkpoint = scan.compactions.at(-1);
   const messages = projectRestoreContext(transcript, checkpoint);
   const generation = checkpoint ? checkpointGeneration(checkpoint.details) : 0;
   // 会话模型真值：转录行 > 偏好列 > 全局（与 resolveSession 同口径）。

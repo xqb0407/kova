@@ -49,6 +49,10 @@
 }
 @theme inline {
   @keyframes collapsible-down {
+    /* 用面板实测高度做关键帧（高度 0 → 实测值），内层只做淡入。
+       高度逐帧会触发布局，代价比 clip-path 高，但观感是真正的「撑开」而不是
+       「被从上往下刷出来」；分层上已做齐（transition-none、变量隔断、淡入只
+       作用直接子层），避免无关子树跟着重算。 */
     from {
       height: 0;
     }
@@ -158,6 +162,15 @@
   --color-success: var(--success);
   --color-warning: var(--warning);
   --animate-marquee: marquee 30s linear infinite;
+  /* 折叠/手风琴：keyframes 早就有，但一直漏了 --animate-* 主题变量，导致
+     animate-collapsible-down/up 是无效类——折叠从来没有真正的高度动画，
+     Base UI 判定「无动画」还会立刻卸载面板（收起表现为瞬态）。时长走
+     --animation-duration（共享常量 FOLD_ANIMATION_MS = 300ms），缓动对齐
+     Codex 的 cubic-bezier(0.16, 1, 0.3, 1)（--ease-out / ease-out）。 */
+  --animate-collapsible-down: collapsible-down var(--animation-duration, 300ms) var(--ease-out);
+  --animate-collapsible-up: collapsible-up var(--animation-duration, 300ms) var(--ease-out);
+  --animate-accordion-down: accordion-down var(--animation-duration, 300ms) var(--ease-out);
+  --animate-accordion-up: accordion-up var(--animation-duration, 300ms) var(--ease-out);
   --animate-marquee-vertical: marquee-vertical 30s linear infinite;
   --animate-shimmer: shimmer 2.5s linear infinite;
   --color-glass-thin-bg: var(--glass-thin-bg);
@@ -278,6 +291,13 @@
   }
   --animate-optimize-glow: optimize-glow 1.6s ease-in-out infinite;
 }
+
+/* 聊天视口内的折叠与视口外同口径（高度关键帧 + 直接子层淡入）：
+   之前为绕开「逐帧高度抖动」把 data-open/data-closed 的时长归零，代价是展开
+   完全没有动画、收起瞬间消失。分层做齐后（transition-none、折叠高度变量隔断、
+   淡入只作用直接子层）恢复关键帧动画；若目标环境仍抖，优先怀疑软件合成 +
+   分数 DPR，而不是动画写法。 */
+
 
 /* 统一扫光（消息列表状态文案、工具行标签、面板进行中文案共用一套）：
    直接给文字做 background-clip:text 渐变（对齐 的 animated-gradient-text）。
@@ -426,9 +446,11 @@
   --optimize-blob-3-color: oklch(0.94 0.002 100 / 0.7);
   /* 细线宽度：2x 屏用 0.5px（正好 1 物理像素），1x/125%/150% 用 1px */
   --hairline: 1px;
-  /* 聊天正文的整数字号/行高；由 ui-prefs 按字号档位覆盖 */
+  /* 聊天正文的整数字号/行高；由 ui-prefs 按字号档位覆盖（标准档 15px / 24px） */
   --chat-font-size: 15px;
   --chat-line-height: 24px;
+  /* 过程面（轮末折叠拆出的中间步骤）：叙述与正文同档，行类行小一档，
+     字号在 globals.css 的 aui_assistant-process-content 规则里分层。 */
   /* 界面字体栈（font-sans/font-display 经 @theme inline 引用本变量）。
      西文默认 Geist Variable（自带 tnum 等宽数字，UI 数字列对齐更干净），
      加载完成前回退系统字体。中文回退顺序：苹方（mac）→ 随包思源黑体
@@ -453,6 +475,11 @@
      真身由 thread.tsx 按主题合成 85% 薄纱后经内联样式挂在会话根上；这里只是兜底，
      免得任何没挂到会话根的渲染场景（预览页、独立挂载的 composer）底色直接落空 */
   --composer-bg: var(--background);
+  /* 输入卡圆角/内宽：thread.tsx 仍按主对话口径内联覆盖（24px / 8px）；
+     这里兜底让 Composer 在 Thread 之外（其他智能体页面、预览页）独立挂载
+     时也有正确外观 */
+  --composer-radius: 24px;
+  --composer-padding: 8px;
   /* 输入卡描边（agy 同款做法）：不用 --border 的实心灰线，改成前景色的极淡透明黑，
      白卡上像一层"哈气"；聚焦只提一档，不抢正文视线 */
   --composer-hairline: oklch(0 0 0 / 0.06);
@@ -460,7 +487,7 @@
   /* 表单域底色（Input/Textarea/SelectTrigger/InputGroup 的 bg-muted/60 消费）：
      --muted 混自 --background，浅色下在带色 surface 弹窗上几乎不可见；这里以
      --popover 为底叠一档前景。运行时由 palette.ts 同名令牌覆盖，此处仅兜底。 */
-  --field: color-mix(in srgb, var(--foreground) 12%, var(--popover));
+  --field: color-mix(in srgb, var(--foreground) 4%, var(--popover));
   /* 壁纸未覆盖区域的回落面板色：比 --surface 略沉一档，避免浅色主题下退成
      纯白（窗口材质开启时半透明叠在浅色材质上也依然是带主题调的面板）。
      --surface-soft 用于主内容卡，--surface-strong 用于壳层/侧栏/内容底板。 */
@@ -563,6 +590,25 @@
   --glass-thin-bg: rgb(255 255 255 / 0.45);
 }
 
+
+/* 过程面字号分层：过程叙述（Markdown 正文）与正文同档（继承 --chat-font-size，
+   标准档 15px / 24px），行类行（工具/思考/组头）小一档取 14px / 22px。
+   2026-12-24 实测：整块降到 14px 时叙述跟着变小、Windows 上观感偏小；
+   整块升到 15px 又显大；拆开才是原本的量级。行高 22px 与块内 gap 节奏一致，
+   并显式覆盖 text-sm 自带行高。 */
+[data-slot="aui_assistant-process-content"] .aui-tool-row,
+[data-slot="aui_assistant-process-content"] .aui-tool-row > div > button,
+[data-slot="aui_assistant-process-content"] [data-slot="reasoning-trigger"],
+[data-slot="aui_assistant-process-content"] [data-slot="tool-group-trigger"],
+[data-slot="aui_assistant-process-content"] .aui-tool-group-content,
+[data-slot="aui_assistant-process-content"] .aui-reasoning-content {
+  font-size: 0.875rem;
+  line-height: 1.375rem;
+}
+[data-slot="aui_assistant-process-content"] [data-slot="tool-group-trigger-label"] {
+  font-size: 0.875rem;
+}
+
 /* 二倍屏用 0.5px 细线（1 物理像素）；Windows 100%/125%/150% 下 0.5px
    会被 Chromium 画成半透明 1px，看起来"描边过淡"，所以只在高 DPR 启用。 */
 @media (min-resolution: 2dppx) {
@@ -595,6 +641,8 @@
   --muted: oklch(0.269 0 0);
   --muted-foreground: oklch(0.708 0 0);
   --placeholder: oklch(0.58 0 0);
+  /* 与 palette.ts 深色档对齐：兜底值同样用 12%（浅色 :root 为 4%） */
+  --field: color-mix(in srgb, var(--foreground) 12%, var(--popover));
   --accent: oklch(0.269 0 0);
   --accent-foreground: oklch(0.985 0 0);
   --destructive: oklch(0.704 0.191 22.216);
@@ -782,6 +830,10 @@ html.theme-switching *::after {
     --removed-body-scroll-bar-size: 0px !important;
   }
 
+  /* 滑块默认透明，悬浮滚动区（含滚轮滚动时指针所在区域）才显形。
+     注意：Electron 44/45 的 Chromium 里指针悬浮滚动区任意内容都会触发
+     ::-webkit-scrollbar-thumb:hover；按用户要求恢复「滚动或悬浮才显示」，
+     接受该 hover 触发范围（2026-12-23）。 */
   @supports not selector(::-webkit-scrollbar) {
     * {
       scrollbar-width: thin;
@@ -850,6 +902,34 @@ html.theme-switching *::after {
    「窗口 <1200px 且 1x」时命中，造成同平台不同窗口尺寸下排版不一致。 */
 html[data-os="win"] body {
   text-rendering: auto;
+}
+
+/* Windows 合成器性能：backdrop-filter 在滚动/流式期间每帧重采样整块背景。
+   Chromium/D3D11 下大面积 backdrop-blur（尤其输入卡长期压在滚动正文上）
+   代价远高于 macOS Metal，是 Windows 明显掉帧的主要视觉开销之一。这里在
+   Windows 上统一停用 backdrop-filter（含任意值 backdrop-blur-[Npx] 与
+   glass 工具类），并把卡片底纱提高到 94% 近乎实色保持可读性；其他平台
+   保持原毛玻璃观感。 */
+html[data-os="win"] [class*="backdrop-blur"],
+html[data-os="win"] .glass,
+html[data-os="win"] .glass-strong,
+html[data-os="win"] .glass-thin {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+html[data-os="win"] .aui-thread-root {
+  --composer-bg: color-mix(in oklab, var(--color-background) 94%, transparent) !important;
+}
+/* 扫光（消息列表状态文案/工具行标签）：background-position + background-clip:text
+   每帧重绘文字并靠 translateZ(0) 常驻合成层，Windows 分数 DPR 下代价高且易发虚。
+   运行中文案退回当前前景色静态显示，不影响状态语义。 */
+html[data-os="win"] .shimmer {
+  animation: none !important;
+  background-image: none !important;
+  -webkit-text-fill-color: currentColor !important;
+  will-change: auto !important;
+  transform: none !important;
+  backface-visibility: visible !important;
 }
 
 /* 窗口材质开启时消息区同样透出磨砂质感：内容容器整层透明（四周留边条
@@ -977,6 +1057,16 @@ html[data-wallpaper][data-wallpaper-targets~="sidebar"] [data-wallpaper-surface=
   filter: blur(var(--wallpaper-blur, 0px));
   opacity: var(--wallpaper-opacity, 1);
   pointer-events: none;
+}
+/* 只铺会话/其他页面、不铺侧栏时，没有跨窗格的连续底图需要维持。
+   仍用 background-attachment: fixed 会让图片按整窗视口定位、再被当前窗格
+   裁一刀——未选侧栏的那一块正好被裁掉，会话区看起来“缺一角/显示不全”。
+   这里改成按窗格自身尺寸 cover，选中的区域能看到完整构图。 */
+html[data-wallpaper]:not([data-wallpaper-targets~="sidebar"])
+  [data-wallpaper-surface="chat"]::before,
+html[data-wallpaper]:not([data-wallpaper-targets~="sidebar"])
+  [data-wallpaper-surface="pages"]::before {
+  background-attachment: scroll;
 }
 /* 染色层必须叠在图片之上：负 z-index 的 ::before 绘制在窗格自身背景之上，
    所以窗格底色压不住壁纸；这里用「遮罩 + 主题底色」二次合成，保证正文可读。
@@ -1199,6 +1289,10 @@ html.dark[data-window-effect][data-wallpaper]:not([data-wallpaper-targets~="page
    尺寸突变同样会诱发它反复校正（manager 头注点名过的跳变源）。 */
 [data-slot="aui_thread-viewport"] {
   overflow-anchor: none;
+  /* 恒预留滚动条槽位：折叠展开/收起会让内容跨过「一屏」边界，滚动条出现或
+     消失会把整列消息横向推开约 15px——高度动画一亮就会被看成「整体往左偏」。
+     stable 让槽位常驻，内容宽度不再随是否溢出变化。 */
+  scrollbar-gutter: stable;
 }
 
 /* 轮内过程区（折叠轮的展开面板）：面板内不做屏外跳过。
@@ -1231,11 +1325,12 @@ html.dark[data-window-effect][data-wallpaper]:not([data-wallpaper-targets~="page
    轨道折叠动画的是比例（0fr→1fr），实际高度 = 比例 × 内容实时高度：内容晚到
    就地接上，后续高度变化（换行、加载完成）也不会顶出跳变。
    @starting-style 给挂载（面板打开那一帧）提供起点，不必先渲染一帧收起态；
-   收起方向仍走面板的 collapsible-up（关闭前重新量高度，目标正确）。 */
+   收起方向仍走面板的 collapsible-up（关闭前重新量高度，目标正确）。
+   时长/缓动与折叠高度关键帧同源：300ms + --ease-out（lib/motion/fold.ts）。 */
 .tool-row-fold {
   display: grid;
   grid-template-rows: 1fr;
-  transition: grid-template-rows var(--animation-duration, 350ms) var(--ease-drawer);
+  transition: grid-template-rows var(--animation-duration, 300ms) var(--ease-out);
 }
 /* 网格项：允许收缩到 0（折叠要能到 0 高），并裁掉过渡期间的溢出 */
 .tool-row-fold > * {
@@ -1254,7 +1349,13 @@ html.dark[data-window-effect][data-wallpaper]:not([data-wallpaper-targets~="page
 }
 
 /* 新步骤入场：从 4px 下方、4px 模糊里浮起（参考实现 380ms、延迟 60ms）。
-   只在 live 组里生效——打开一条历史消息时不播，回看不会整块闪一遍。 */
+   只在 live 组里生效——打开一条历史消息时不播，回看不会整块闪一遍。
+
+   注意 data-live 的语义必须是「这一组还在长」，且在一组里保持稳定：选择器命
+   中的是组内**全部**行，属性一旦 false→true 翻转，已经就位的行也会一起重播
+   入场动画（整块由虚到实闪一下）。此前它按「组内还有没有 running 成员」逐步骤
+   翻，两步之间（上一个工具跑完、下一个还没落盘）就归零、下一步又翻回来——
+   每走一步整块闪一次（2026-12 反馈）。 */
 @keyframes step-arrive {
   from {
     opacity: 0;

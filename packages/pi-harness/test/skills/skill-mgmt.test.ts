@@ -11,6 +11,7 @@ import { initLocalStorage, resetStorageForTest } from "../../src/storage/hostdb"
 import {
   ensureSkillsLoaded,
   resetSkillsForTest,
+  setSkillEnabled,
   skillsSnapshot,
   workspaceSkillsDir,
 } from "../../src/skills/skills";
@@ -223,6 +224,21 @@ describe("skills_list", () => {
     expect(res.text).toContain(workspaceSkillsDir(ws));
     expect(res.text).toContain("[项目] listee");
     expect(res.text).toContain("compat-empty");
+  });
+
+  test("关闭的技能不列出（只报隐藏数量），避免模型看到后调用 use_skill", async () => {
+    const ws = join(tmp, "ws-disabled");
+    const run = makeRun(ws);
+    const tools = buildSkillMgmtTools(run, async () => {});
+    await call(tools, SKILL_MGMT_TOOL_NAMES.save, {
+      ...validSave,
+      scope: "system",
+      name: "hidden-by-toggle",
+    });
+    await setSkillEnabled("system", "hidden-by-toggle", false);
+    const res = await call(tools, SKILL_MGMT_TOOL_NAMES.list, {});
+    expect(res.text).not.toContain("hidden-by-toggle");
+    expect(res.text).toMatch(/另有 \d+ 个已关闭/);
   });
 });
 

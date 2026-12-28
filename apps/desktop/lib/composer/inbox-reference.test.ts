@@ -56,6 +56,29 @@ describe("收件箱事项引用（「交给 Agent」芯片）", () => {
     expect(label.length).toBeLessThanOrEqual(61);
   });
 
+  it("buildInboxChip：label 清洗（去 ] 与换行）后仍是合法可渲染芯片", () => {
+    const ctx = { ...sampleContext(), title: "[Bug] 登录\n失败" };
+    const chip = buildInboxChip(ctx);
+    expect(chip).toBe(
+      `:inbox[Bug 登录 失败]{name=${buildInboxDirectiveId(ctx.itemId)}}`,
+    );
+    saveInboxAgentContext(ctx);
+    const block = buildInboxContextBlock(`${chip}\n\n请看`, "bd-sanitize");
+    // 芯片 label 被清洗用于渲染/匹配，但快照里的原始标题保持原样给模型
+    expect(block).toContain("标题：[Bug] 登录\n失败");
+    // 标题清洗后为空时回落固定文案，不产出空 label 芯片
+    expect(buildInboxChip({ ...ctx, title: "[]\n" })).toContain(
+      ":inbox[收件箱事项]{name=",
+    );
+  });
+
+  it("buildInboxContextBlock：兼容旧版含 ] 的芯片 label", () => {
+    saveInboxAgentContext(sampleContext());
+    const legacy = `:inbox[[Bug] 登录]{name=${buildInboxDirectiveId(sampleContext().itemId)}}`;
+    const block = buildInboxContextBlock(`${legacy}\n\n请处理`, "bd-legacy");
+    expect(block).toContain("标题：123");
+  });
+
   it("buildInboxContextBlock：芯片 → 隐藏块含标题/链接/正文/评论；芯片本身不动", () => {
     saveInboxAgentContext(sampleContext());
     const chip = buildInboxChip(sampleContext());
@@ -71,8 +94,12 @@ describe("收件箱事项引用（「交给 Agent」芯片）", () => {
     expect(userText).toContain(chip);
   });
 
-  it("无芯片的文本返回 null；上下文缺失的条目降级为「已失效」", () => {
+  it("buildInboxContextBlock：无芯片的文本返回 null；编码损坏/上下文缺失降级不抛错", () => {
     expect(buildInboxContextBlock("普通问题", "bd2")).toBeNull();
+    expect(
+      buildInboxContextBlock(":inbox[x]{name=inbox:%E0%A4%A}", "bd2b"),
+    ).toBeNull();
+    expect(parseInboxDirectiveId("inbox:%E0%A4%A")).toBeNull();
     const orphan = buildInboxContextBlock(
       ":inbox[x]{name=inbox:missing-id}",
       "bd3",

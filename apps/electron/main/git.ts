@@ -18,6 +18,7 @@ import { gitRun, type GitOut } from "./git-exec";
 import {
   changedPathsForRepos,
   discoverRepos,
+  repoDiffLines,
   repoStats,
 } from "./git-repos";
 import { parseStatusV2, type StatusFile } from "./git-status-parse";
@@ -90,6 +91,15 @@ function tryRealpath(p: string): string | null {
   }
 }
 
+/** 当前 cwd 所在 git 仓库的 canonical toplevel（rev-parse）；非仓库/失败返回 null */
+async function gitRepoRootOf(cwd: string): Promise<string | null> {
+  const o = await gitRun(userGit(cwd, ["rev-parse", "--show-toplevel"]));
+  if (!o.ok) return null;
+  const raw = o.stdout.toString("utf8").trim();
+  if (!raw) return null;
+  return tryRealpath(raw) ?? raw;
+}
+
 async function resolveWorkspace(cwd: string): Promise<Resolved> {
   await ensureGit();
 
@@ -110,7 +120,7 @@ async function resolveWorkspace(cwd: string): Promise<Resolved> {
   const stored = kvGet("workspace");
   const want = stored && stored.length > 0 ? stored : null;
   const b = want ? tryRealpath(want) : null;
-  // 受信集合 = workspace 精确匹配 + 受信根及其直接子仓库（多仓库工作区）
+  // 受信集合 = workspace 精确匹配 + 受信根及其一/两层内的子仓库（多仓库工作区）
   const roots = [...(b ? [b] : []), ...trustedGitRepoRoots()];
   if (!isTrustedRepoPath(a, roots)) {
     if (!want) throw new Error(`cwd-not-allowed: ${cwd}（kv workspace 为空）`);
@@ -1113,6 +1123,15 @@ export function setupGitCommands(register: (name: string, fn: (args: any) => any
     return { stats: await repoStats(cwds) };
   });
 
+  // 单仓库行级增删（+N −N）：行悬停 / 菜单打开时才调，不进批量摘要——
+  // diff 比 status 重得多，不该为每个仓库都跑。
+  register("git_repo_diff_lines", async (a) => {
+    const cwd = typeof a.cwd === "string" ? a.cwd : "";
+    if (!cwd) return { additions: 0, deletions: 0 };
+    const r = await resolveWorkspace(cwd);
+    return await repoDiffLines(r.run);
+  });
+
   // 文件树「只显示变更」：root 下所有仓库的完整路径并集（root 相对）。
   register("git_changed_paths", async (a) => {
     const cwd = String(a.cwd);
@@ -1138,8 +1157,12 @@ export function setupGitCommands(register: (name: string, fn: (args: any) => any
   register("git_diff", async (a) => {
     const r = await resolveWorkspace(String(a.cwd));
     await ensureRepo(r.run);
+    const repoRoot = await gitRepoRootOf(r.run);
     const checkpoint = typeof a.checkpoint === "string" && a.checkpoint ? a.checkpoint : null;
-    if (!checkpoint) return diffHeadImpl(r.run);
+    if (!checkpoint) {
+      const diff = await diffHeadImpl(r.run);
+      return repoRoot ? { ...diff, repoRoot } : diff;
+    }
     checkHash(checkpoint);
     const toHash = typeof a.toHash === "string" && a.toHash ? a.toHash : null;
     if (toHash) checkHash(toHash);
@@ -1151,7 +1174,7 @@ export function setupGitCommands(register: (name: string, fn: (args: any) => any
       const t = await gitRun(["--git-dir", sd, "cat-file", "-e", `${toHash}^{commit}`]);
       if (!t.ok) throw new Error("no-checkpoint");
     }
-    return checkpointFilesImpl(
+    const diff = await checkpointFilesImpl(
       sd,
       r.run,
       checkpoint,
@@ -1159,6 +1182,7 @@ export function setupGitCommands(register: (name: string, fn: (args: any) => any
       a.snapshot === true,
       toHash,
     );
+    return repoRoot ? { ...diff, repoRoot } : diff;
   });
 
   // 产物发现：只回本轮改动文件清单，不传 patch。

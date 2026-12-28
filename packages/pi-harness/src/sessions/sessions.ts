@@ -30,6 +30,7 @@ export {
   reloadVisionTools,
   reloadToolProfile,
   reloadSkills,
+  reloadHostCapabilityTools,
   reloadMcpToolsIfPresenceChanged,
   resolveSession,
   sanitizeRemoteTargetInput,

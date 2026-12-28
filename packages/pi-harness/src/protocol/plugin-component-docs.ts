@@ -120,6 +120,7 @@ export async function readPluginComponentDoc(
         command: entry.command,
         ...(entry.args ? { args: entry.args } : {}),
         ...(entry.type ? { type: entry.type } : {}),
+        ...(entry.mcpTool ? { mcpTool: entry.mcpTool } : {}),
         ...(entry.shell ? { shell: entry.shell } : {}),
         ...(entry.timeoutMs !== undefined ? { timeoutMs: entry.timeoutMs } : {}),
       },

@@ -39,6 +39,15 @@ export function trustedProjectRootsFromPaths(
 
 /** git 命令的 cwd 守卫：当前 workspace 精确匹配，或命中项目 folders 根。
  *  项目根已由上面的解析器做过存在性 + realpath 校验。 */
+/** canonical 路径是否等于受信根或位于其子树内（分隔符/平台口径与 fs resolveRoot 一致） */
+export function isWithinTrustedRoot(realPath: string, root: string): boolean {
+  return (
+    realPath === root ||
+    realPath.startsWith(root + "/") ||
+    (process.platform === "win32" && realPath.startsWith(root + "\\"))
+  );
+}
+
 export function isTrustedGitCwd(
   realCwd: string,
   workspaceReal: string,

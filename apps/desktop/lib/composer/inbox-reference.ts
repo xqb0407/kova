@@ -52,18 +52,32 @@ export function parseInboxDirectiveId(
   id: string,
 ): { itemId: string } | null {
   if (!id.startsWith("inbox:")) return null;
-  const itemId = decodeURIComponent(id.slice("inbox:".length));
-  return itemId ? { itemId } : null;
+  try {
+    const itemId = decodeURIComponent(id.slice("inbox:".length));
+    return itemId ? { itemId } : null;
+  } catch {
+    // 损坏的编码段（手改文本/旧消息）：按无效引用处理，不让发送链路抛错
+    return null;
+  }
 }
 
-/** 芯片文本：`:inbox[标题]{name=inbox:<encItemId>}`（label 截到 60 字） */
+/** 芯片 label 只能单行、不能含 `]`（DIRECTIVE_RE 的边界），超长截断。
+ *  外部事项标题常带 `[Bug]` / 换行：不清洗会让整枚芯片匹配失败（上下文展开
+ *  与 sidecar 完成回投都依赖同一段芯片格式）。 */
+function chipLabel(title: string): string {
+  const flat = title.replace(/[[\]\r\n]/gu, " ").replace(/\s+/gu, " ").trim();
+  const label = flat || "收件箱事项";
+  return label.length > 60 ? `${label.slice(0, 60)}…` : label;
+}
+
+/** 芯片文本：`:inbox[标题]{name=inbox:<encItemId>}`（label 清洗并截到 60 字） */
 export function buildInboxChip(ctx: InboxAgentContext): string {
-  const label = ctx.title.length > 60 ? `${ctx.title.slice(0, 60)}…` : ctx.title;
-  return `:inbox[${label}]{name=${buildInboxDirectiveId(ctx.itemId)}}`;
+  return `:inbox[${chipLabel(ctx.title)}]{name=${buildInboxDirectiveId(ctx.itemId)}}`;
 }
 
+/** label 允许含 `]`：兼容旧版未清洗标题写入的芯片（惰性匹配到 `]{name=inbox:`） */
 const INBOX_CHIP_RE =
-  /:inbox\[([^\]\n]{1,1024})\]\{name=inbox:([^}\n]{1,1024})\}/gu;
+  /:inbox\[([^\n]{1,1024}?)\]\{name=inbox:([^}\n]{1,1024})\}/gu;
 
 /* ------------------------------ 上下文快照存取 ------------------------------ */
 

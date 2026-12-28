@@ -4,6 +4,36 @@ import type { ChangelogEntry } from "./types";
 
 export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
   {
+    "version": "1.3.11",
+    "date": "2026-12-28",
+    "intro": null,
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "侧栏活动视图与后端未读同步：支持按优先级、置顶、定时任务筛选活跃会话；未读状态落库，跨端与重启保持一致",
+          "全局搜索改为居中弹窗，保留全部分类页签与快捷操作",
+          "自定义 Cloudflare 域名隧道（命名隧道）：绑定固定域名、Token 加密存储与开机恢复，网关换端口自动回源",
+          "辅助会话支持重命名、归档恢复、永久删除与置顶；远程网关与快速隧道开启状态持久化并自动恢复"
+        ]
+      },
+      {
+        "title": "Changed",
+        "items": [
+          "升级 vendored pi 至 1.12.0；拆出 Thread / Composer 复用边界支持能力预设"
+        ]
+      },
+      {
+        "title": "Fixed",
+        "items": [
+          "修复侧栏窄宽度下铃铛挤压与未读徽标变形",
+          "修复队列条不展示代码评论与划词评论的问题，多条纯评论支持逐行展开",
+          "修复辅助会话、检查点、权限选择器等多项界面细节问题"
+        ]
+      }
+    ]
+  },
+  {
     "version": "1.3.10",
     "date": "2026-12-22",
     "intro": null,
@@ -975,6 +1005,36 @@ export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
 ];
 
 export const CHANGELOG_ENTRIES_EN: readonly ChangelogEntry[] = [
+  {
+    "version": "1.3.11",
+    "date": "2026-12-28",
+    "intro": null,
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "Sidebar Activity view and backend-synced unread state: filter active sessions by priority, pinned, and scheduled; unread state is persisted across restarts and devices",
+          "Global search is now a centered modal dialog with all scope tabs and quick actions preserved",
+          "Custom Cloudflare domain tunnels (named tunnels): bind a fixed domain with encrypted token storage and auto-restore; origin relay follows gateway port changes",
+          "Side chats support rename, archive/restore, permanent delete, and pin; remote gateway and quick tunnel enabled state persist and auto-restore on launch"
+        ]
+      },
+      {
+        "title": "Changed",
+        "items": [
+          "Upgraded vendored pi to 1.12.0; extracted Thread / Composer reuse boundaries with capability presets and input slots"
+        ]
+      },
+      {
+        "title": "Fixed",
+        "items": [
+          "Fixed bell squeezing and unread badge distortion at narrow sidebar widths",
+          "Fixed code comments and text annotations missing from the prompt queue bar; multiple pure comments now expand in full",
+          "Fixed various UI details in side chats, checkpoints, and permission selectors"
+        ]
+      }
+    ]
+  },
   {
     "version": "1.3.10",
     "date": "2026-12-22",

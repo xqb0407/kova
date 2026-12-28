@@ -244,6 +244,10 @@ export type SkillWriteOptions = {
   replaceName?: string;
   /** 附属文件（非空时按目录式技能落盘：<slug>/SKILL.md + files） */
   files?: SkillAuxFile[];
+  /** 配置包导入：保留原始 SKILL.md 文本（第三方 frontmatter/格式不丢），仍走同一校验/清理 */
+  rawSkillMd?: string;
+  /** 配置包导入：源技能是目录形态但无附属文件时也按目录落盘（保留形态） */
+  forceDirectory?: boolean;
 };
 
 /** 可写层 → 落盘目录 */
@@ -280,14 +284,32 @@ export async function saveSkillDoc(
   }
   const auxFiles = options.files ?? [];
   if (auxFiles.length > 0) errors.push(...validateAuxFiles(auxFiles));
+  if (options.rawSkillMd !== undefined) {
+    const raw = options.rawSkillMd;
+    if (typeof raw !== "string" || !raw.trim()) {
+      errors.push("rawSkillMd 不能为空");
+    } else {
+      const parsedRaw = parseSkillDoc(raw, { fallbackName: draft.name });
+      if (!parsedRaw.ok) {
+        errors.push(`rawSkillMd 解析失败: ${parsedRaw.errors.join("；")}`);
+      } else if (normalizeSkillName(parsedRaw.draft.name) !== normalizeSkillName(draft.name)) {
+        errors.push("rawSkillMd 的名称与草稿不一致");
+      }
+      if (Buffer.byteLength(raw, "utf8") > MAX_SKILL_BYTES) {
+        errors.push(`rawSkillMd 超过 ${Math.floor(MAX_SKILL_BYTES / 1024)} KB 上限`);
+      }
+    }
+  }
   if (errors.length > 0) throw new Error(errors.join("；"));
   const norm = normalizeSkillName(draft.name);
 
   const dir = scopeDir(scope, options);
   const replaceNorm = replaceName ? normalizeSkillName(replaceName) : undefined;
   const shouldReplace = (candidate: string) => candidate === norm || candidate === replaceNorm;
-  // 生态用户目录始终目录式（agentskills.io：<name>/SKILL.md，其他工具直接识别）
-  const writingDirForm = scope === "compat" || auxFiles.length > 0;
+  // 生态用户目录始终目录式（agentskills.io：<name>/SKILL.md，其他工具直接识别）；
+  // 配置包导入可显式保留源目录形态
+  const writingDirForm =
+    scope === "compat" || auxFiles.length > 0 || options.forceDirectory === true;
   // 生态目录里的技能常按 @org/@user 分层，同名清理需要递归扫描
   const recursiveScan = scope === "compat";
   const targetDir = join(dir, skillSlug(draft.name));
@@ -337,7 +359,11 @@ export async function saveSkillDoc(
     // 目录式：<slug>/SKILL.md + 附属文件（同名旧目录已在上面清理，这里全新写入）
     const skillDir = targetDir;
     mkdirSync(skillDir, { recursive: true });
-    writeFileSync(join(skillDir, "SKILL.md"), renderSkillDoc(draft), "utf8");
+    writeFileSync(
+      join(skillDir, "SKILL.md"),
+      options.rawSkillMd ?? renderSkillDoc(draft),
+      "utf8",
+    );
     for (const file of auxFiles) {
       const target = join(skillDir, ...file.path.split("/"));
       mkdirSync(dirname(target), { recursive: true });
@@ -354,7 +380,11 @@ export async function saveSkillDoc(
     }
   } else {
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, skillFileName(draft.name)), renderSkillDoc(draft), "utf8");
+    writeFileSync(
+      join(dir, skillFileName(draft.name)),
+      options.rawSkillMd ?? renderSkillDoc(draft),
+      "utf8",
+    );
   }
 }
 

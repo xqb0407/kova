@@ -475,6 +475,19 @@ describe("eager 预连（prewarm）", () => {
     expect(mgr.statusFor(eagerDef).state).toBe("ready");
     expect(mgr.statusFor(lazyDef).state).toBe("idle");
   });
+
+  test("warmMissingCatalog：非插件层缺缓存服务器也后台预热", async () => {
+    const mgr = freshManager();
+    const def = stdioDef({ name: "warm-system" });
+    expect(def.layer).toBe("system");
+    mgr.warmMissingCatalog([def]);
+    const deadline = Date.now() + 3_000;
+    while (Date.now() < deadline && mgr.statusFor(def).state !== "ready") {
+      await Bun.sleep(25);
+    }
+    expect(mgr.statusFor(def).state).toBe("ready");
+    expect(mgr.getLiveTools(def)?.length).toBe(6);
+  });
 });
 
 describe("审计事件联动", () => {

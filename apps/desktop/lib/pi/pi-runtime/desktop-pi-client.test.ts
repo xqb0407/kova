@@ -784,43 +784,6 @@ describe("DesktopPiClient 检查点卡观察（缺口2）", () => {
   });
 });
 
-describe("DesktopPiClient data-turnFiles 旁路帧", () => {
-  test("落轮文件台账：turnId + anchorSeq→pi-msg 锚点 + 过滤非字符串路径", async () => {
-    snapshotCalls = 0;
-    snapshotReply = null;
-    const { resetTurnFilesForTest, turnFilesForTest } = await import(
-      "@/lib/pi/pi-turn-files"
-    );
-    resetTurnFilesForTest();
-    const cbIndex = chunkCbs.length;
-    const client = new DesktopPiClient();
-    client.subscribe("s-files", () => {});
-    const feed = (lines: WireLine[]) => chunkCbs[cbIndex]?.({ payload: lines });
-    await tick();
-    feed([
-      {
-        i: null,
-        l: JSON.stringify({
-          id: "pi-1",
-          sessionId: "s-files",
-          eventSeq: 1,
-          chunk: {
-            type: "data-turnFiles",
-            data: {
-              turnId: "pi-turn-files-1",
-              anchorSeq: 12,
-              paths: ["out/report.pdf", "", 5],
-            },
-          },
-        }),
-      },
-    ]);
-    const entry = turnFilesForTest("s-files").get("pi-turn-files-1");
-    expect(entry?.anchorMessageId).toBe("pi-msg:12");
-    expect(entry?.paths).toEqual(["out/report.pdf"]);
-  });
-});
-
 describe("DesktopPiClient worktree 执行目录", () => {
   test("会话绑定目录优先于当前界面选中的其他项目", async () => {
     const { piSessionCwdMap } = await import("@/lib/pi/pi-thread-adapter");

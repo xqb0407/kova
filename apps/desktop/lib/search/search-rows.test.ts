@@ -59,6 +59,7 @@ describe("buildSearchRows", () => {
     });
 
     const labels = rows.filter((r) => r.type === "label").map((r) => r.label);
+    // actions 为空时不出「快捷操作」组
     expect(labels).toEqual(["会话", "消息内容"]);
 
     const hits = rows.filter(
@@ -84,7 +85,7 @@ describe("buildSearchRows", () => {
       fallback: EMPTY_DEFAULT_DATA,
     });
     const allHits = all.filter((r) => r.type === "hit");
-    expect(allHits.length).toBe(6); // ALL_LIMITS.sessions
+    expect(allHits.length).toBe(10); // ALL_LIMITS.sessions = 10
 
     const conversations = buildSearchRows({
       isAction: false,
@@ -135,12 +136,15 @@ describe("buildSearchRows", () => {
     ).toBe("__library__");
   });
 
-  test("空查询 → 默认页三组（最近会话/产物/历史），历史组带清空动作", () => {
+  test("空查询 → 默认页两组（快捷操作/聊天），原标签边界保留", () => {
     const rows = buildSearchRows({
       isAction: false,
       trimmed: "",
       scope: "all",
-      actions: [],
+      actions: [
+        { id: "action:new-thread", label: "新聊天", hint: "", icon: (() => null) as never, run: () => {} },
+        { id: "action:open-folder", label: "打开文件夹", hint: "", icon: (() => null) as never, run: () => {} },
+      ],
       result: EMPTY_RESULT_SET,
       fallback: {
         sessions: [sessionHit("s1")],
@@ -149,10 +153,25 @@ describe("buildSearchRows", () => {
       },
     });
     const labels = rows.filter((r) => r.type === "label");
-    expect(labels.map((l) => l.label)).toEqual(["最近会话", "搜索历史"]);
-    expect(
-      labels.find((l) => l.label === "搜索历史")?.action,
-    ).toBe("clear-history");
+    expect(labels.map((l) => l.label)).toEqual(["快捷操作", "聊天"]);
+    const kinds = rows.filter((r) => r.type === "hit").map((r) => r.hit.kind);
+    expect(kinds).toEqual(["action", "action", "session"]);
+  });
+
+  test("「操作」页签（空查询与有查询）只渲染操作行", () => {
+    for (const trimmed of ["", "新"]) {
+      const rows = buildSearchRows({
+        isAction: false,
+        trimmed,
+        scope: "actions",
+        actions: [{ id: "action:new-thread", label: "新聊天", hint: "", icon: (() => null) as never, run: () => {} }],
+        result: EMPTY_RESULT_SET,
+        fallback: EMPTY_DEFAULT_DATA,
+      });
+      const hits = rows.filter((r) => r.type === "hit");
+      expect(hits.length).toBe(1);
+      expect(hits[0]!.hit.kind).toBe("action");
+    }
   });
 
   test("空查询 + 非 all scope → 无行（默认页只属于全部页签）", () => {
@@ -184,12 +203,10 @@ describe("buildSearchRows", () => {
       result: EMPTY_RESULT_SET,
       fallback: EMPTY_DEFAULT_DATA,
     });
-    expect(rows.length).toBe(1);
-    expect(rows[0]!.type).toBe("hit");
-    if (rows[0]!.type === "hit") {
-      expect(rows[0]!.hit.kind).toBe("action");
-      expect(rows[0]!.selectableIndex).toBe(0);
-    }
+    const hits = rows.filter((r) => r.type === "hit");
+    expect(hits.length).toBe(1);
+    expect(hits[0]!.hit.kind).toBe("action");
+    expect(hits[0]!.selectableIndex).toBe(0);
   });
 
   test("项目域：文件名与代码命中并成一组，顺序在前", () => {

@@ -20,22 +20,22 @@ import {
 } from "lucide-react";
 import {
   ARTIFACT_CANDIDATE_LIMIT,
-  checkpointDeliverableCandidates,
   collectTurnArtifactCandidates,
   formatBytes,
   mergeArtifactCandidates,
   openModeFor,
   toFileUrl,
   turnEditsToArtifactCandidates,
-  turnFilesToArtifactCandidates,
   writeEditToolCallIdsByPath,
   type MessageArtifact,
 } from "@/lib/panels/artifacts";
-import { useResolvedArtifacts } from "@/lib/panels/use-artifacts";
+import {
+  useResolvedArtifacts,
+  useTrustedRoots,
+} from "@/lib/panels/use-artifacts";
 import { useTurnEdits } from "@/lib/pi/pi-edits";
 import { getLiveTurnId } from "@/lib/pi/pi-runtime/pi-client-base";
 import { checkpointEntryKey, useRunCheckpoints } from "@/lib/pi/pi-checkpoints";
-import { useTurnFiles } from "@/lib/pi/pi-turn-files";
 import { useMainSessionId } from "@/lib/pi/pi-interaction-session";
 import {
   getTurnParts,
@@ -49,8 +49,8 @@ import { DiffStats } from "./section-shell";
 import { getSubagentArtifactPaths, useSubagentArtifactVersion } from "@/lib/subagent/subagent-runs";
 import { usePanelCwd } from "@/lib/workspace/use-panel-cwd";
 import { fsOpen, fsReveal } from "@/lib/workspace/fs";
-import { useScrollLock } from "@/hooks/use-scroll-lock";
 import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
+import { FOLD_ANIMATION_MS, FOLD_EASE } from "@/lib/motion/fold";
 import {
   Collapsible,
   CollapsibleContent,
@@ -369,9 +369,6 @@ const ArtifactRow: FC<{ artifact: MessageArtifact }> = ({ artifact }) => {
 /** 展开/收起动画：与检查点卡/轮次折叠/reasoning 同一套——globals.css 的
  *  collapsible-down/up 高度关键帧 + 同款缓动，chevron 与内层 fade/slide/blur
  *  同拍，动画期间钉住滚动位置 */
-const FOLD_ANIMATION_MS = 200;
-const FOLD_EASE = "ease-drawer";
-
 /**
  * 多产物折叠组的默认展开阈值：≤3 个直接铺开（一行摘要 + 三行清单也就百来像素，
  * 省掉一次没必要的点击），更多就先折成一行——长交付（一份报告带 5 个页面、
@@ -405,18 +402,15 @@ const ArtifactFold: FC<{ artifacts: MessageArtifact[] }> = ({ artifacts }) => {
     [artifacts],
   );
 
-  // 高度动画期间钉住滚动位置（检查点卡同款）：折叠组在消息末尾，展开会把下方
-  // 内容整体推走，不钉住的话视口会跟着乱跳
+  // 折叠滚动由共享 Collapsible 统一登记给协调器，组件自己只管动画与节流
   const panelRef = useRef<HTMLDivElement>(null);
-  const lockScroll = useScrollLock(panelRef, FOLD_ANIMATION_MS, "产物");
   const allowToggle = useFoldToggleGuard(FOLD_ANIMATION_MS);
   const prevOpen = useRef(open);
   useLayoutEffect(() => {
     if (prevOpen.current === open) return;
     prevOpen.current = open;
     allowToggle.mark();
-    lockScroll();
-  }, [open, lockScroll, allowToggle]);
+  }, [open, allowToggle]);
 
   return (
     <Collapsible
@@ -443,7 +437,8 @@ const ArtifactFold: FC<{ artifacts: MessageArtifact[] }> = ({ artifacts }) => {
       >
         <ChevronDownIcon
           className={cn(
-            "text-muted-foreground size-4 shrink-0 transition-transform duration-200",
+            "text-muted-foreground size-4 shrink-0 transition-transform duration-(--animation-duration)",
+            FOLD_EASE,
             open && "rotate-180",
           )}
         />
@@ -477,17 +472,12 @@ const ArtifactFold: FC<{ artifacts: MessageArtifact[] }> = ({ artifacts }) => {
       >
         <div
           className={cn(
-            "transform-gpu",
             FOLD_EASE,
             "motion-reduce:animate-none",
             "group-data-open/artifact-content:animate-in",
             "group-data-closed/artifact-content:animate-out",
             "group-data-open/artifact-content:fade-in-0",
             "group-data-closed/artifact-content:fade-out-0",
-            "group-data-open/artifact-content:slide-in-from-top-1",
-            "group-data-closed/artifact-content:slide-out-to-top-1",
-            "group-data-open/artifact-content:blur-in-[2px]",
-            "group-data-closed/artifact-content:blur-out-[2px]",
             "group-data-open/artifact-content:animation-duration-(--animation-duration)",
             "group-data-closed/artifact-content:animation-duration-(--animation-duration)",
           )}
@@ -615,41 +605,10 @@ export const MessageArtifacts: FC = () => {
         : new Map<string, string>(),
     [parts, cwd],
   );
+  // 项目附加根：消息流降级路径的界内判定（roots 未加载时先只认 cwd，
+  // 到位后 memo 自动重收；共享缓存，每 cwd 只往返一次）
+  const projectRoots = useTrustedRoots(cwd);
   const turnEdits = turnId ? editsByTurn.get(turnId) : undefined;
-  // 交付物不一定经 write/edit：git 仓库里由 bash 脚本/插件直接写盘的 PDF/图片
-  // 只会出现在检查点条目的「未归属工作区改动」清单（shared 轮恒为空，安全）
-  const checkpointDeliverables = useMemo(() => {
-    const paths = checkpointEntry?.unattributedPaths;
-    if (!paths || paths.length === 0) return [];
-    const base = checkpointEntry?.cwd || cwd;
-    if (!base) return [];
-    return checkpointDeliverableCandidates({
-      unattributedPaths: paths,
-      cwd: base,
-      orderBase: 0,
-    });
-  }, [checkpointEntry, cwd]);
-  // 非 git 工作区轮文件增量（data-turnFiles）：脚本/插件直接写盘的交付物兜底。
-  // 同锚点优先（跨刷新也能配对），其次按本轮 turnId（检查点条目 / 活跃轮）
-  const turnFilesMap = useTurnFiles(threadId ?? undefined);
-  const turnFileEntry = useMemo(() => {
-    if (turnFilesMap.size === 0) return undefined;
-    if (anchorUserId) {
-      for (const entry of turnFilesMap.values()) {
-        if (entry.anchorMessageId === anchorUserId) return entry;
-      }
-    }
-    return turnId ? turnFilesMap.get(turnId) : undefined;
-  }, [turnFilesMap, anchorUserId, turnId]);
-  const turnFileDeliverables = useMemo(() => {
-    const paths = turnFileEntry?.paths;
-    if (!paths || paths.length === 0 || !cwd) return [];
-    return turnFilesToArtifactCandidates({
-      paths,
-      cwd,
-      orderBase: 0,
-    });
-  }, [turnFileEntry, cwd]);
   const candidates = useMemo(() => {
     if (!parts || !cwd) return [];
     const ownership =
@@ -661,23 +620,20 @@ export const MessageArtifacts: FC = () => {
             toolCallIdByAbsPath,
           })
         : [];
-    const external = [...checkpointDeliverables, ...turnFileDeliverables];
     if (ownership.length > 0) {
-      return mergeArtifactCandidates(
-        [...ownership, ...external],
-        ARTIFACT_CANDIDATE_LIMIT,
-      );
+      return mergeArtifactCandidates(ownership, ARTIFACT_CANDIDATE_LIMIT);
     }
     // 降级：v1 条目 / 无条目 / 清单为空 / 查询失败 / 清单无交付物 → 消息流推导。
-    // 检查点整仓 diff 只认「未归属工作区改动」里的交付物（上文），不整份当
-    // 产物——共享工作区里会把别的会话文件算进来。
-    const legacy = collectTurnArtifactCandidates({ parts, cwd, subagentPaths });
-    if (external.length > 0) {
-      return mergeArtifactCandidates(
-        [...external, ...legacy],
-        ARTIFACT_CANDIDATE_LIMIT,
-      );
-    }
+    // 只认本会话工具行（write/edit）与子代理交付物；bash/脚本写盘没有会话
+    // 证据，按「没证据不展示」口径不上产物卡（Git 面板/文件树可看）。
+    // 界外路径（临时目录草稿等）同样不收：实时打开/预览都被主进程拦，
+    // 出卡只会给一个点开报错的半残按钮。
+    const legacy = collectTurnArtifactCandidates({
+      parts,
+      cwd,
+      roots: projectRoots,
+      subagentPaths,
+    });
     return mergeArtifactCandidates(legacy, ARTIFACT_CANDIDATE_LIMIT);
   }, [
     parts,
@@ -687,8 +643,7 @@ export const MessageArtifacts: FC = () => {
     turnEdits,
     toolCallIdByAbsPath,
     subagentPaths,
-    checkpointDeliverables,
-    turnFileDeliverables,
+    projectRoots,
   ]);
   const { artifacts, settled: statSettled } = useResolvedArtifacts(candidates, cwd);
   // 所有权清单在途时先不渲染：先闪消息流清单再被替换比晚一拍出现更糟

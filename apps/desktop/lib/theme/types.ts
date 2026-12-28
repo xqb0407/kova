@@ -39,6 +39,14 @@ export type AccentName =
 export type PaletteOverride = {
   background?: string;
   foreground?: string;
+  /** 壳层/侧栏/弹层底色；未设置时由 background/foreground 派生 */
+  surface?: string;
+  /** 主内容卡片底色；未设置时由 background/foreground 派生 */
+  card?: string;
+  /** 代码块/等宽区域底色；未设置时由 foreground + surface 派生 */
+  codeSurface?: string;
+  /** 该模式独立强调色；优先于 accentCustom/named accent/preset accent */
+  accent?: string;
 };
 
 /** 代码语法高亮色（与 workspaceThemes 的单源色板同构，10 档） */
@@ -91,6 +99,23 @@ export type WallpaperConfig = {
   /** 只在某个明暗模式下显示 */
   mode: WallpaperMode;
   /** 铺设区域；至少保留一个，空/缺失按全部区域处理 */
+  targets: WallpaperTarget[];
+};
+
+/** 氛围点缀场景（v2）：canvas 粒子层，跟随主题文件或手动设置 */
+export const DECORATION_SCENES = ["snow", "petals", "lantern", "fireflies"] as const;
+export type DecorationScene = (typeof DECORATION_SCENES)[number];
+
+export type DecorationMotion = "off" | "subtle" | "full";
+
+export type DecorationsConfig = {
+  enabled: boolean;
+  scene: DecorationScene;
+  /** 粒子密度 0–100 */
+  intensity: number;
+  /** off = 静态帧 / subtle = 慢速 / full = 正常 */
+  motion: DecorationMotion;
+  /** 铺设区域；至少保留一个，空/缺失按会话区处理 */
   targets: WallpaperTarget[];
 };
 

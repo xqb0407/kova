@@ -19,6 +19,7 @@ import {
   Loader2Icon,
   PencilIcon,
   ServerIcon,
+  SquareTerminalIcon,
   Trash2Icon,
   TriangleAlertIcon,
 } from "lucide-react";
@@ -33,6 +34,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Segmented } from "@/components/custom-ui/segmented";
@@ -68,6 +70,7 @@ import {
 import { clearLastThread } from "@/lib/pi/pi-last-thread";
 import { invoke } from "@/desktop-bridge/core";
 import {
+  isWslRemoteProject,
   deleteRemoteProject,
   useRemoteProjects,
   type RemoteProject,
@@ -158,7 +161,10 @@ const RemoteProjectsSection: FC<{ onOpen?: () => void }> = ({ onOpen }) => {
       <div className="bg-muted/50 flex flex-col gap-1 rounded-2xl p-2">
         {projects.map((project) => {
           const rowBusy = busyId === project.id;
-          const host = hostName(project.hostId);
+          const isWsl = isWslRemoteProject(project);
+          const host = isWsl
+            ? `WSL · ${project.distro ?? ""}`
+            : hostName(project.hostId ?? "");
           return (
             <div
               key={project.id}
@@ -166,12 +172,16 @@ const RemoteProjectsSection: FC<{ onOpen?: () => void }> = ({ onOpen }) => {
             >
               <div className="min-w-0 flex-1">
                 <div className="flex min-w-0 items-center gap-2">
-                  <ServerIcon className="text-muted-foreground size-4 shrink-0" />
+                  {isWsl ? (
+                    <SquareTerminalIcon className="text-muted-foreground size-4 shrink-0" />
+                  ) : (
+                    <ServerIcon className="text-muted-foreground size-4 shrink-0" />
+                  )}
                   <span className="truncate text-sm font-medium">
                     {project.name}
                   </span>
                   <span className="text-muted-foreground shrink-0 rounded bg-muted px-1 text-2xs">
-                    {t("settings.projects.remoteBadge")}
+                    {isWsl ? "WSL" : t("settings.projects.remoteBadge")}
                   </span>
                   <span className="text-muted-foreground shrink-0 text-xs">
                     {host}
@@ -946,12 +956,20 @@ export const ProjectsSettings: FC<{ onOpen?: () => void }> = ({ onOpen }) => {
                   <div className="truncate text-sm font-medium">
                     {projectDisplayName(pending.project)}
                   </div>
-                  <div
-                    className="text-muted-foreground truncate text-xs leading-5"
-                    title={projectPrimaryPath(pending.project)}
-                  >
-                    {projectPrimaryPath(pending.project)}
-                  </div>
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <div className="text-muted-foreground truncate text-xs leading-5" />
+                      }
+                    >
+                      {projectPrimaryPath(pending.project)}
+                    </TooltipTrigger>
+                    <TooltipContent side="bottom">
+                      <p className="break-all">
+                        {projectPrimaryPath(pending.project)}
+                      </p>
+                    </TooltipContent>
+                  </Tooltip>
                 </div>
                 <span className="text-muted-foreground shrink-0 text-xs tabular-nums">
                   {t("settings.projects.cardSessions", {

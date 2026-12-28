@@ -175,13 +175,28 @@ export async function mcpSecretBindingFor(
 ): Promise<McpServerSecretBinding | null> {
   await initMcpSecretBindings();
   const binding = activeFor(def);
-  return binding
-    ? {
-        configHash: binding.configHash,
-        env: binding.env.map((e) => ({ ...e })),
-        ...(binding.headers ? { headers: binding.headers.map((e) => ({ ...e })) } : {}),
-      }
-    : null;
+  if (!binding) return null;
+  // 原生 v2 permissions.secrets 撤销后，旧绑定里未授权的密钥不得继续注入
+  const allowed = def.allowedSecretNames
+    ? new Set(def.allowedSecretNames)
+    : undefined;
+  const env = (allowed
+    ? binding.env.filter((e) => allowed.has(e.name))
+    : binding.env
+  ).map((e) => ({ ...e }));
+  const headers = binding.headers
+    ? (allowed
+        ? binding.headers.filter((e) => allowed.has(e.name))
+        : binding.headers
+      ).map((e) => ({ ...e }))
+    : undefined;
+  if (def.transport === "stdio" && env.length === 0) return null;
+  if (def.transport === "http" && (headers?.length ?? 0) === 0) return null;
+  return {
+    configHash: binding.configHash,
+    env,
+    ...(headers ? { headers } : {}),
+  };
 }
 
 /**

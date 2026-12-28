@@ -1611,7 +1611,12 @@ describe("系统提示词结构（缓存友好）", () => {
       "agent", CWD, "code", null, null, null, [], "", false, CWD, true,
     );
     expect(on).toContain("## Programmatic tool calling");
-    expect(on).toContain("Default to run_code");
+    // 只留能力/输出语义 + 一条时机边界：没有 default/prefer 类祈使
+    expect(on).toContain("batch into run_code only when the call sequence is known");
+    expect(on).toContain("cannot call edit/write/bash");
+    expect(on).toContain("When each step depends on the previous result");
+    expect(on).not.toContain("Default to run_code");
+    expect(on).toContain("```js");
 
     const goalOn = composeModeSystemPrompt(
       "goal", CWD, "code", null, null, null, [], "", false, CWD, true,

@@ -21,6 +21,7 @@ import {
 } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
 import { isRemoteMode } from "@/lib/remote";
+import { useRemoteGatewayRunning } from "@/lib/remote-status";
 import { isMacPlatform, isDesktop, isWindowsPlatform } from "@/lib/desktop-env";
 import { clearLastThread } from "@/lib/pi/pi-last-thread";
 import { projectGroupKey } from "@/lib/pi/pi-projects";
@@ -41,6 +42,7 @@ import { FluidHoverRow } from "@/components/fluid-hover-row";
 import { Logo } from "./header";
 import { ThreadListPrimitive, useAui, useAuiState } from "@assistant-ui/react";
 import {
+  BellIcon,
   ChartColumnIcon,
   MenuIcon,
   MonitorSmartphoneIcon,
@@ -52,6 +54,11 @@ import {
 } from "lucide-react";
 import { inboxBadgeCount, useInboxCounts } from "@/lib/inbox/inbox-store";
 import {
+  toggleActivityView,
+  useActivityView,
+} from "@/lib/pi/pi-activity-view";
+import {
+  useCallback,
   useEffect,
   useId,
   useRef,
@@ -82,6 +89,45 @@ const GlobalSearchView = dynamicImport(
 const RAIL_WIDTH_KEY = "ui.sidebar-width";
 const RAIL_MIN_WIDTH = 260;
 const RAIL_MAX_WIDTH = 420;
+
+/** 活动视图开关按钮（对齐 Codex 侧栏铃铛 Activity view）：
+ *  开启后蓝色圆角底高亮；不画未读/待办小圆点徽标，避免侧栏视觉打扰 */
+const ActivityViewToggleButton: FC<{ className?: string }> = ({ className }) => {
+  const t = useT();
+  const view = useActivityView();
+  const active = view.enabled;
+  const label = active
+    ? t("chat.activityView.disable")
+    : t("chat.activityView.enable");
+  return (
+    <TooltipIconButton
+      variant="ghost"
+      size="icon"
+      tooltip={label}
+      aria-label={label}
+      aria-pressed={active}
+      side="bottom"
+      onClick={() => toggleActivityView()}
+      className={cn(
+        "relative size-8 rounded-lg",
+        active &&
+          "bg-blue-500/15 text-blue-600 hover:bg-blue-500/20 dark:bg-blue-500/20 dark:text-blue-400 dark:hover:bg-blue-500/25",
+        className,
+      )}
+    >
+      <BellIcon className="size-4" />
+    </TooltipIconButton>
+  );
+};
+
+function SearchCrashReset({ onReset }: { onReset: () => void }) {
+  const ref = useRef(onReset);
+  ref.current = onReset;
+  useEffect(() => {
+    ref.current();
+  }, []);
+  return null;
+}
 
 type CloneThreadShellProps = {
   children: ReactNode;
@@ -117,6 +163,8 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
   sheetTitle,
 }) => {
   const t = useT();
+  // 远程网关运行中：侧边栏远程入口用运行态绿色高亮，关闭即回落默认色
+  const remoteRunning = useRemoteGatewayRunning();
   const [internalCollapsed, setInternalCollapsed] = useState(true);
   const [internalMobileOpen, setInternalMobileOpen] = useState(false);
   // 「新对话」是常驻入口而非可选中项，不参与高亮；初始无选中。
@@ -174,11 +222,16 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
   const searchOpen = controlledSearchOpen ?? internalSearchOpen;
   const searchOpenRef = useRef(searchOpen);
   searchOpenRef.current = searchOpen;
-  const setSearchOpen = (next: boolean | ((prev: boolean) => boolean)) => {
-    const value = typeof next === "function" ? next(searchOpenRef.current) : next;
-    if (!searchControlled) setInternalSearchOpen(value);
-    onSearchOpenChange?.(value);
-  };
+  const searchOpenRefCallback = useRef(onSearchOpenChange);
+  searchOpenRefCallback.current = onSearchOpenChange;
+  const setSearchOpen = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      const value = typeof next === "function" ? next(searchOpenRef.current) : next;
+      if (!searchControlled) setInternalSearchOpen(value);
+      searchOpenRefCallback.current?.(value);
+    },
+    [searchControlled],
+  );
   const threadIds = useAuiState((s) => s.threads.threadIds);
   const aui = useAui();
 
@@ -233,6 +286,7 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
     const down = (event: KeyboardEvent) => {
       if (matchesShortcut(event, newThread)) {
         event.preventDefault();
+        setSearchOpen(false);
         setActiveMenu("");
         // 动作驱动清"最近打开的会话"指针：刷新后不回旧会话（2026-09-22 修复）
         clearLastThread();
@@ -265,12 +319,8 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
     setMobileOpen(false);
   };
 
-  // 侧栏点会话 / 外部通知回焦 / 分叉打开等都会推移 mainThreadId：搜索页随
-  // 会话切换一起退场（搜索自己点结果时 openHit 已先关，重复关闭无副作用）
-  useEffect(() => {
-    if (!searchOpen) return;
-    setSearchOpen(false);
-  }, [currentMenu, navThreadId]);
+  // 弹窗式搜索盖在页面上层：后台切换会话/通知回焦不强制关掉它；
+  // 打开搜索结果/点击导航时由对应入口显式 setSearchOpen(false) 关闭。
 
   // A controlled value means the caller renders the chrome that drives it, so
   // the shell omits its own toggle / trigger and forwards changes instead.
@@ -526,21 +576,30 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
                     !item.isNew && !searchOpen && currentMenu === item.id
                       ? "bg-hover text-foreground"
                       : "text-foreground/80",
+                    // 首行右侧挂活动筛选铃铛（顶栏已有搜索，不重复放放大镜）
+                    item.isNew && "min-w-0 flex-1",
                   )}
                   onClick={() => handleMenuClick(item)}
                   aria-label={item.label}
                 >
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex min-w-0 items-center gap-2">
                     <Icon className="size-4 shrink-0" />
-                    <span className="whitespace-nowrap">{item.label}</span>
+                    <span className="truncate">{item.label}</span>
                   </div>
-                <div className="flex items-center gap-1">
+                <div className="flex shrink-0 items-center gap-1">
                   {item.id === "inbox" && inboxBadge > 0 ? (
-                    <span className="bg-primary text-primary-foreground rounded-full px-1.5 py-0.5 text-3xs leading-none tabular-nums">
+                    <span
+                      className={cn(
+                        "bg-primary text-primary-foreground inline-flex h-5 shrink-0 items-center justify-center rounded-full text-[11px] leading-none font-semibold tabular-nums",
+                        // 一位/两位数字固定 20×20 正方形（去掉横向 padding 才严格等宽高）；
+                        // 仅 99+ 时横向撑开为胶囊
+                        inboxBadge > 99 ? "min-w-5 px-1.5" : "size-5",
+                      )}
+                    >
                       {inboxBadge > 99 ? "99+" : inboxBadge}
                     </span>
                   ) : null}
-                  {item.kbd ? (
+                  {item.kbd && !(item.isNew && !sidebarCollapsed) ? (
                     <div className="hidden group-hover:block">{item.kbd}</div>
                   ) : null}
                 </div>
@@ -554,9 +613,24 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
                   index={index}
                 >
                   {item.isNew ? (
-                    <ThreadListPrimitive.New asChild>
-                      {button}
-                    </ThreadListPrimitive.New>
+                    // 正常 flex 并排：新对话按钮 flex-1 min-w-0 占剩余宽度，铃铛 shrink-0
+                    // 固定尺寸兄弟节点。不用 absolute 叠放，侧栏任意宽度都不挤压、不变形。
+                    // 铃铛 me-2（右外边距 8px）使其中心 x = 行宽 - 8 - 12 = 行宽 - 20，
+                    // 与收件箱徽标中心 x = 行宽 - px-2.5(10) - 10 = 行宽 - 20 精确对齐。
+                    <div className="flex w-full min-w-0 items-center">
+                      <ThreadListPrimitive.New asChild>
+                        {button}
+                      </ThreadListPrimitive.New>
+                      {!sidebarCollapsed ? (
+                        <span
+                          className="me-2 inline-flex shrink-0"
+                          onClick={(e) => e.stopPropagation()}
+                          onPointerDown={(e) => e.stopPropagation()}
+                        >
+                          <ActivityViewToggleButton className="size-6! shrink-0 rounded-md" />
+                        </span>
+                      ) : null}
+                    </div>
                   ) : (
                     button
                   )}
@@ -625,10 +699,18 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
                 variant="ghost"
                 size="icon"
                 aria-label={t("chat.sidebar.remote")}
-                title={t("chat.sidebar.remote")}
+                title={
+                  remoteRunning
+                    ? `${t("chat.sidebar.remote")} · ${t("remote.settings.statusRunning")}`
+                    : t("chat.sidebar.remote")
+                }
                 className={cn(
-                  "shrink-0 font-normal text-foreground/80 hover:bg-transparent hover:text-foreground dark:hover:bg-transparent",
-                  currentMenu === "remote" && "bg-hover text-foreground",
+                  "shrink-0 font-normal hover:bg-transparent dark:hover:bg-transparent",
+                  remoteRunning
+                    ? "text-emerald-600 hover:text-emerald-600 dark:text-emerald-400 dark:hover:text-emerald-400"
+                    : "text-foreground/80 hover:text-foreground",
+                  currentMenu === "remote" && "bg-hover",
+                  currentMenu === "remote" && !remoteRunning && "text-foreground",
                 )}
                 onClick={() => setActiveMenu(currentMenu === "remote" ? "" : "remote")}
               >
@@ -673,8 +755,9 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
           </div>
         )}
         <SheetContent side="left" className="flex flex-col p-0">
-          <SheetTitle className="flex h-12 shrink-0 items-center px-4 text-sm font-medium">
-            {sheetTitle ?? "Chats"}
+          <SheetTitle className="flex h-12 shrink-0 items-center justify-between px-4 text-sm font-medium">
+            <span>{sheetTitle ?? "Chats"}</span>
+            <ActivityViewToggleButton className="mr-6" />
           </SheetTitle>
 
           {/* 移动端的四个菜单 */}
@@ -704,7 +787,12 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
                     <Icon className="size-4 shrink-0" />
                     <span className="whitespace-nowrap">{item.label}</span>
                     {item.id === "inbox" && inboxBadge > 0 ? (
-                      <span className="bg-primary text-primary-foreground ml-auto rounded-full px-1.5 py-0.5 text-3xs leading-none tabular-nums">
+                      <span
+                        className={cn(
+                          "bg-primary text-primary-foreground ml-auto inline-flex h-5 shrink-0 items-center justify-center rounded-full text-[11px] leading-none font-semibold tabular-nums",
+                          inboxBadge > 99 ? "min-w-5 px-1.5" : "size-5",
+                        )}
+                      >
                         {inboxBadge > 99 ? "99+" : inboxBadge}
                       </span>
                     ) : null}
@@ -777,9 +865,18 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
               >
                 <Button
                   variant="ghost"
+                  title={
+                    remoteRunning
+                      ? `${t("chat.sidebar.remote")} · ${t("remote.settings.statusRunning")}`
+                      : t("chat.sidebar.remote")
+                  }
                   className={cn(
-                    "h-8 w-full justify-start gap-2 rounded-md px-2.5 text-sm font-normal text-foreground/80 hover:bg-transparent hover:text-foreground dark:hover:bg-transparent",
-                    currentMenu === "remote" && "bg-hover text-foreground",
+                    "h-8 w-full justify-start gap-2 rounded-md px-2.5 text-sm font-normal hover:bg-transparent dark:hover:bg-transparent",
+                    remoteRunning
+                      ? "text-emerald-600 hover:text-emerald-600 dark:text-emerald-400 dark:hover:text-emerald-400"
+                      : "text-foreground/80 hover:text-foreground",
+                    currentMenu === "remote" && "bg-hover",
+                    currentMenu === "remote" && !remoteRunning && "text-foreground",
                   )}
                   onClick={() => {
                     setSearchOpen(false);
@@ -837,40 +934,26 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
           )}
         >
           {children}
-          {searchOpen ? (
-            // 从 Main Header 下方开始：搜索页沿用与资料库/自动化一致的
-            // Header（含折叠态导航与展开侧栏按钮），不再自己造一条顶栏
-            // 搜索页独立边界：崩了显示占位卡（已自动上报），用户点「关闭」
-            // 复位 searchOpen；否则 open 卡在 true，⌘K 重开也是死白屏
-            <ErrorBoundary
-              label="全局搜索"
-              fallback={() => (
-                <div className="absolute inset-x-0 top-12 bottom-0 z-40 flex items-center justify-center bg-background">
-                  <div className="text-muted-foreground flex flex-col items-center gap-2 text-xs">
-                    搜索出了点问题
-                    <Button size="sm" variant="outline" onClick={() => setSearchOpen(false)}>
-                      关闭
-                    </Button>
-                  </div>
-                </div>
-              )}
-            >
-              <div className="absolute inset-x-0 top-12 bottom-0 z-40 flex bg-background">
-                <GlobalSearchView
-                  open
-                  onOpenChange={setSearchOpen}
-                  onNewThread={() => {
-                    setSearchOpen(false);
-                    setActiveMenu("");
-                    // 同左栏菜单入口：动作驱动清指针；新对话沿用最近选择的项目空间
-                    clearLastThread();
-                    void restoreLastUsedWorkspace().catch(() => {});
-                    void aui.threads.switchToNewThread();
-                  }}
-                />
-              </div>
-            </ErrorBoundary>
-          ) : null}
+          {/* 全局搜索弹窗：居中 Dialog 盖在当前页面之上，不替换主区、不收起右侧面板 */}
+          <ErrorBoundary
+            label="全局搜索"
+            fallback={() => (
+              // 崩了自动复位 open，避免 searchOpen 卡在 true 导致搜索入口永久失灵
+              <SearchCrashReset onReset={() => setSearchOpen(false)} />
+            )}
+          >
+            <GlobalSearchView
+              open={searchOpen}
+              onOpenChange={setSearchOpen}
+              onNewThread={(restoreWorkspace = true) => {
+                setSearchOpen(false);
+                setActiveMenu("");
+                clearLastThread();
+                if (restoreWorkspace) void restoreLastUsedWorkspace().catch(() => {});
+                void aui.threads.switchToNewThread();
+              }}
+            />
+          </ErrorBoundary>
         </div>
         {!sidebarCollapsed && (
           <ElasticRailHandle

@@ -128,9 +128,13 @@ export async function reopenAuxiliarySession(
  * 只算「用过」的：发出过至少一条消息（messageCount > 0）——建了没发的空壳
  * 没有可找回的内容，不进列表（sidecar 的 includeSide 仍返回全部，偏好
  * 镜像刷新依赖它，过滤只发生在找回这一层）。
+ *
+ * 默认排除已归档；includeArchived=true 时把归档项一并返回，供找回菜单的
+ * 「已归档」分组使用。
  */
 export async function listAuxiliarySessions(
   parentSessionId: string,
+  opts: { includeArchived?: boolean } = {},
 ): Promise<PiSessionSummary[]> {
   const res = await piRequest<
     Extract<PiResponse, { type: "sessions" }>
@@ -140,7 +144,69 @@ export async function listAuxiliarySessions(
       (s) =>
         s.kind === "side_chat" &&
         s.parentSessionId === parentSessionId &&
-        s.messageCount > 0,
+        // 已归档项放宽 messageCount：空副屏归档后也要能从「已归档」找回
+        (opts.includeArchived === true && s.archived === true
+          ? true
+          : s.messageCount > 0) &&
+        (opts.includeArchived === true || !s.archived),
     )
     .sort((a, b) => (a.modified < b.modified ? 1 : -1));
+}
+
+/** 重命名辅助会话（真值走 sidecar：转录 session_info + 索引 title + 广播）。 */
+export async function renameAuxiliarySession(
+  sessionId: string,
+  name: string,
+): Promise<void> {
+  await piRequest<Extract<PiResponse, { type: "renamed" }>>(
+    { type: "rename_session", sessionId, name },
+    15_000,
+  );
+}
+
+/** 归档辅助会话：从找回列表消失，可在「新标签页 → 辅助会话 → 已归档」恢复。 */
+export async function archiveAuxiliarySession(
+  sessionId: string,
+): Promise<void> {
+  await piRequest<Extract<PiResponse, { type: "archived" }>>(
+    { type: "archive_session", sessionId, archived: true },
+    15_000,
+  );
+}
+
+/** 恢复已归档的辅助会话并重新打开标签。 */
+export async function restoreAuxiliarySession(
+  parentSessionId: string,
+  childSessionId: string,
+): Promise<void> {
+  await piRequest<Extract<PiResponse, { type: "archived" }>>(
+    { type: "archive_session", sessionId: childSessionId, archived: false },
+    15_000,
+  );
+  await reopenAuxiliarySession(parentSessionId, childSessionId);
+}
+
+/** 永久删除辅助会话（转录/轨迹/产物由 sidecar 一并清理）。 */
+export async function deleteAuxiliarySession(
+  sessionId: string,
+): Promise<void> {
+  await piRequest<Extract<PiResponse, { type: "deleted" }>>(
+    { type: "delete_session", sessionId },
+    15_000,
+  );
+}
+
+/**
+ * 置顶到侧边栏：把辅助会话提升为普通会话。sessionId 与历史都不变，只是摘掉
+ * 辅助会话身份——此后它出现在侧栏、不再挂在父会话名下、不再随父会话级联删除。
+ * 空会话（还没发过消息）sidecar 会拒绝；菜单项也对它禁用。
+ * 调用方负责关掉面板标签并切到这条会话（关标签要带 stopSideChat=false：
+ * 挂起的审批/提问要原样带到主视图，不能被「关闭即停」结算掉）。
+ */
+export async function promoteAuxiliarySession(
+  sessionId: string,
+): Promise<void> {
+  await piRequest<Extract<PiResponse, { type: "side_session_promoted" }>>(
+    { type: "promote_side_session", sessionId },
+  );
 }

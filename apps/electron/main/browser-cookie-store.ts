@@ -11,20 +11,43 @@
  * 只读拷贝：浏览器在跑时 Cookie 库被独占锁住，先 copy 到临时目录再读，读完即删。
  */
 import { execFile } from "node:child_process";
-import { createDecipheriv, pbkdf2Sync } from "node:crypto";
+import { createDecipheriv, createHash, pbkdf2Sync } from "node:crypto";
 import { copyFileSync, existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { openDb, type Row } from "./db";
+import { decryptWindowsGcmBuffer, readWindowsMasterKey } from "./browser-dpapi";
+
+/** Chromium 附加在明文前的 host_key 摘要长度（SHA256） */
+const HOST_KEY_PREFIX_BYTES = 32;
 
 /** Chromium 的 cookie v10/v11 密钥派生：PBKDF2-SHA1(password, "saltysalt", 1003 轮) */
 export function deriveCookieKey(password: string): Buffer {
   return pbkdf2Sync(password, "saltysalt", 1003, 16, "sha1");
 }
 
-/** 解密一条 encrypted_value；app-bound（v20）与错密钥都会抛出（调用方计数跳过） */
-export function decryptCookieValue(encrypted: Uint8Array, key: Buffer): string {
+/** Chromium 在 macOS/Windows 上会给 cookie 明文加 32 字节 `SHA256(host_key)` 前缀
+ *  （解密后用于域校验）。拿到 host_key 就按摘要比对：**匹配才剥离**，避免把正常值
+ *  的前 32 字节误删；不匹配说明这个库不带前缀，原样返回。 */
+function stripHostKeyPrefix(plain: Buffer, hostKey?: string): Buffer {
+  if (!hostKey || plain.length <= HOST_KEY_PREFIX_BYTES) return plain;
+  const digest = createHash("sha256").update(hostKey, "utf8").digest();
+  return plain.subarray(0, HOST_KEY_PREFIX_BYTES).equals(digest)
+    ? plain.subarray(HOST_KEY_PREFIX_BYTES)
+    : plain;
+}
+
+/** 解密一条 encrypted_value；app-bound（v20）与错密钥都会抛出（调用方计数跳过）。
+ *  `mode`：macOS/Linux 的老式 AES-128-CBC（默认）与 Windows 的 AES-256-GCM。
+ *  `hostKey`：cookie 的 host_key，用于剥离 Chromium 可能附加的 32 字节前缀；
+ *  密码（Login Data）没有这个前缀，不要传。 */
+export function decryptCookieValue(
+  encrypted: Uint8Array,
+  key: Buffer,
+  mode: "cbc" | "gcm" = "cbc",
+  hostKey?: string,
+): string {
   const buf = Buffer.from(encrypted);
   if (buf.length === 0) return "";
   const tag = buf.subarray(0, 3).toString("latin1");
@@ -33,12 +56,16 @@ export function decryptCookieValue(encrypted: Uint8Array, key: Buffer): string {
   }
   if (tag !== "v10" && tag !== "v11") {
     // 老库/未加密：直接当明文
-    return buf.toString("utf8");
+    return stripHostKeyPrefix(buf, hostKey).toString("utf8");
+  }
+  if (mode === "gcm") {
+    // 必须按字节处理：摘要前缀不是合法 UTF-8，先转字符串会把比对目标毁掉
+    return stripHostKeyPrefix(decryptWindowsGcmBuffer(buf, key), hostKey).toString("utf8");
   }
   const iv = Buffer.alloc(16, 0x20);
   const decipher = createDecipheriv("aes-128-cbc", key, iv);
   const out = Buffer.concat([decipher.update(buf.subarray(3)), decipher.final()]);
-  return out.toString("utf8");
+  return stripHostKeyPrefix(out, hostKey).toString("utf8");
 }
 
 export type CookieRow = {
@@ -59,6 +86,10 @@ export function readCookieRows(dbPath: string): CookieRow[] {
   const copy = join(tmp, "Cookies");
   try {
     copyFileSync(dbPath, copy);
+    // 浏览器开着时最新写入可能还在 WAL：一并拷走，SQLite 打开拷贝后才会重放。
+    // **不拷 -shm**：它是共享内存索引，拷贝时必然与 -wal 存在时间差，陈旧的 shm 会让
+    // SQLite 判定库损坏；让它在临时目录里自己重建（目录可写）即可。
+    if (existsSync(`${dbPath}-wal`)) copyFileSync(`${dbPath}-wal`, `${copy}-wal`);
     const db = openDb(copy);
     try {
       const rows = db
@@ -187,6 +218,8 @@ const keychainCache = new Map<string, Promise<SafeStoragePasswordResult>>();
  *  系统弹窗里点了允许/解锁了钥匙串）。 */
 export function clearSafeStoragePasswordCache(): void {
   keychainCache.clear();
+  // Windows 的 master key 同样要重读：用户可能刚解了 DPAPI 或换了配置
+  importCipherCache.clear();
 }
 
 /**
@@ -229,6 +262,39 @@ export async function readSafeStoragePassword(account: string): Promise<SafeStor
   return pending;
 }
 
+/** 一次导入用的解密材料。Windows 用 32 字节 master key + AES-GCM；
+ *  macOS/Linux 用钥匙串密码派生出的 AES-128-CBC 密钥。 */
+export type BrowserImportCipher =
+  | { key: Buffer; mode: "cbc" | "gcm"; note: null }
+  | { key: null; note: string };
+
+const importCipherCache = new Map<string, Promise<BrowserImportCipher>>();
+
+/** 取某个浏览器的解密材料（失败带可读原因，调用方拼进导入摘要） */
+export async function readBrowserImportCipher(candidate: {
+  root: string;
+  keychain: string;
+}): Promise<BrowserImportCipher> {
+  if (process.platform === "win32") {
+    const cacheKey = `win32:${candidate.root}`;
+    const cached = importCipherCache.get(cacheKey);
+    if (cached) return cached;
+    const pending = readWindowsMasterKey(join(candidate.root, "Local State")).then(
+      (result): BrowserImportCipher =>
+        result.key
+          ? { key: result.key, mode: "gcm", note: null }
+          : { key: null, note: result.note ?? "cannot read the Windows encryption key" },
+    );
+    importCipherCache.set(cacheKey, pending);
+    return pending;
+  }
+  const password = await readSafeStoragePassword(candidate.keychain);
+  if (!password.password) {
+    return { key: null, note: password.note ?? "cannot read the OS keychain entry" };
+  }
+  return { key: deriveCookieKey(password.password), mode: "cbc", note: null };
+}
+
 /** Linux secret-tool 的 application 参数（Edge 等厂商名与产品名不一致） */
 export function linuxSecretApplication(account: string): string {
   const mapped = LINUX_SECRET_APPLICATION[account];
@@ -250,7 +316,9 @@ async function readSafeStoragePasswordUncached(account: string): Promise<SafeSto
   }
   return {
     password: null,
-    note: "DPAPI import is not supported on Windows yet (the key is not readable from here)",
+    note:
+      "Windows has no keychain password: the AES key comes from DPAPI " +
+      "(localStorage's os_crypt.encrypted_key), so callers must use readBrowserImportCipher",
   };
 }
 
@@ -287,15 +355,49 @@ async function runKeychainCommand(
   }
 }
 
-/** 列出可导入的配置档（Default / Profile N），带 cookie 条数 */
-export function listCookieSources(): {
+/** 是不是"浏览器正开着把库锁住了"这类错误（Windows 独占锁，拷/读都会 EBUSY） */
+export function isImportLockError(err: unknown): boolean {
+  const error = err as { code?: string; message?: string } | null;
+  if (error?.code === "EBUSY") return true;
+  return /EBUSY|resource busy|locked/i.test(String(error?.message ?? err ?? ""));
+}
+
+/** 把系统错误翻译成用户能照做的说法。
+ *  Windows 上浏览器运行时会**独占锁住** SQLite 库（读、拷贝都会 EBUSY），
+ *  这不是故障，而是「先退出浏览器」这一条可执行动作。 */
+export function describeImportReadError(err: unknown): string {
+  if (isImportLockError(err)) {
+    return (
+      "the browser is running and holds an exclusive lock on this database — " +
+      "quit it completely (including background processes) and import again"
+    );
+  }
+  return String((err as { message?: string } | null)?.message ?? err);
+}
+
+/** 列出可导入的配置档（Default / Profile N），带 cookie 条数。
+ *  `roots` 仅供测试注入；生产调用走 browserCookieRoots()。 */
+export function listCookieSources(
+  roots: ReturnType<typeof browserCookieRoots> = browserCookieRoots(),
+): {
   browser: string;
   profile: string;
   path: string;
   cookies: number;
+  /** 库找到了但读不出来时的原因（计数为 0 的两回事：空库 vs 读失败） */
+  error?: string;
+  /** 读失败是因为浏览器正在运行并锁住了库（调用方据此提示"退出后自动继续"） */
+  locked?: boolean;
 }[] {
-  const out: { browser: string; profile: string; path: string; cookies: number }[] = [];
-  for (const candidate of browserCookieRoots()) {
+  const out: {
+    browser: string;
+    profile: string;
+    path: string;
+    cookies: number;
+    error?: string;
+    locked?: boolean;
+  }[] = [];
+  for (const candidate of roots) {
     if (!existsSync(candidate.root)) continue;
     let entries: string[] = [];
     try {
@@ -305,15 +407,29 @@ export function listCookieSources(): {
     }
     for (const entry of entries) {
       if (entry !== "Default" && !/^Profile /.test(entry)) continue;
-      const dbPath = join(candidate.root, entry, "Cookies");
-      if (!existsSync(dbPath)) continue;
+      // Chrome 96+（Edge/Brave 同）把 cookie 库挪到了 <Profile>/Network/Cookies；
+      // 老版本仍在 <Profile>/Cookies。只认旧位置会让新版浏览器被判成"没有 cookie 库"。
+      const dbPath = [join(candidate.root, entry, "Network", "Cookies"), join(candidate.root, entry, "Cookies")]
+        .find((p) => existsSync(p));
+      if (!dbPath) continue;
       let count = 0;
+      let error: string | undefined;
+      let locked = false;
       try {
         count = readCookieRows(dbPath).length;
-      } catch {
-        count = 0;
+      } catch (err) {
+        // 读失败与"库是空的"必须区分：都按 0 条上报会让用户只看到"没有可导入的数据"
+        error = describeImportReadError(err);
+        locked = isImportLockError(err);
       }
-      out.push({ browser: candidate.browser, profile: entry, path: dbPath, cookies: count });
+      out.push({
+        browser: candidate.browser,
+        profile: entry,
+        path: dbPath,
+        cookies: count,
+        ...(error ? { error } : {}),
+        ...(locked ? { locked } : {}),
+      });
     }
   }
   return out;

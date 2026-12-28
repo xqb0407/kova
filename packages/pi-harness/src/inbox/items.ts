@@ -503,6 +503,78 @@ export function buildExternalInboxItem(args: {
   };
 }
 
+/**
+ * 收件箱任务终态（从收件箱「交给 Agent」创建的会话完成/失败/停止）。
+ * 同一会话固定一条（task:<sessionId>）：同一任务会话后续再完成一轮只更新
+ * 摘要与时间，不产生重复行；关联的原始事项 id 记在 meta 里供详情展示。
+ */
+export function buildSessionTaskItem(args: {
+  sessionId: string;
+  threadId?: string;
+  inboxItemId?: string;
+  /** 事项芯片标题 / 会话名；缺省回落「收件箱任务」 */
+  taskTitle?: string;
+  ok: boolean;
+  stopped?: boolean;
+  reply?: string;
+  error?: string;
+  startedAt?: number;
+  finishedAt?: number;
+  turnId?: string;
+}): InboxItem {
+  const stopped = !args.ok && args.stopped === true;
+  const failed = !args.ok && !stopped;
+  const name =
+    safePreview(args.taskTitle?.trim() || "收件箱任务", 100) || "收件箱任务";
+  const finishedAt =
+    args.finishedAt !== undefined && Number.isFinite(args.finishedAt)
+      ? args.finishedAt
+      : Date.now();
+  const reply = args.reply?.trim();
+  const item = baseItem({
+    id: `task:${args.sessionId}`,
+    kind: "task",
+    title: stopped
+      ? `任务已停止：${name}`
+      : failed
+        ? `任务失败：${name}`
+        : `任务完成：${name}`,
+    summary: stopped
+      ? "运行被手动停止"
+      : failed
+        ? safePreview(args.error || "运行失败")
+        : reply
+          ? safePreview(reply)
+          : "任务已完成",
+    sourceId: args.sessionId,
+    sessionId: args.sessionId,
+    ...(args.threadId ? { threadId: args.threadId } : {}),
+    createdAt: safeIsoFromMs(finishedAt),
+    priority: failed ? 1 : 2,
+    requiresAction: failed,
+    actions: ["open", "mark_read", "archive"],
+    deepLink: {
+      sessionId: args.sessionId,
+      ...(args.threadId ? { threadId: args.threadId } : {}),
+    },
+    meta: {
+      ...(args.inboxItemId ? { inboxItemId: args.inboxItemId } : {}),
+      ok: args.ok,
+      ...(stopped ? { stopped: true } : {}),
+      ...(args.startedAt !== undefined && Number.isFinite(args.startedAt)
+        ? { startedAt: args.startedAt }
+        : {}),
+      finishedAt,
+      ...(args.turnId ? { turnId: args.turnId } : {}),
+    },
+  });
+  return {
+    ...item,
+    state: "done",
+    outcome: stopped ? "stopped" : failed ? "failed" : "completed",
+  };
+}
+
 /** 后台 bash 任务终态 */
 export function buildBackgroundTaskItem(args: {
   taskId: number;

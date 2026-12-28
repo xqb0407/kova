@@ -7,6 +7,11 @@
  */
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { fakeLocalStorage, removeFakeWindow } from "./panel-tabs.test-window";
+import { setPiChannel, type PiChannel } from "@/lib/pi/pi-channel";
+import {
+  peekPendingSideChatQuote,
+  setPendingSideChatQuote,
+} from "@/lib/side-chat/pending-quote";
 import {
   activatePanelTab,
   closeAllPanelTabs,
@@ -544,5 +549,43 @@ describe("预览标签转常驻（显式打开）", () => {
     const state = getPanelTabs();
     expect(state.tabs).toHaveLength(1);
     expect(state.tabs[0]?.preview).toBeUndefined();
+  });
+});
+
+describe("辅助会话标签的「关闭即停」", () => {
+  test("默认关闭发 abort；stopSideChat=false 只摘标签、待应用引用照常作废", () => {
+    const aborts: string[] = [];
+    setPiChannel({
+      kind: "desktop",
+      abort: (threadId?: string) => {
+        aborts.push(threadId ?? "");
+        return Promise.resolve();
+      },
+    } as unknown as PiChannel);
+    try {
+      setCurrentPanelThread("tSideChatStop");
+
+      // 「置顶到侧边栏」：会话原样搬到主视图，不能顺手把它停掉
+      const moved = openSideChatTab({
+        parentSessionId: "tSideChatStop",
+        childSessionId: "side-moved",
+      });
+      setPendingSideChatQuote("side-moved", { text: "选区", messageId: "m1" });
+      closePanelTab(moved!, { stopSideChat: false });
+      expect(getPanelTabs().tabs.some((t) => t.id === moved)).toBe(false);
+      expect(aborts).toEqual([]);
+      expect(peekPendingSideChatQuote("side-moved")).toBeUndefined();
+
+      // 普通关闭：关闭即停
+      const closed = openSideChatTab({
+        parentSessionId: "tSideChatStop",
+        childSessionId: "side-closed",
+      });
+      closePanelTab(closed!);
+      expect(getPanelTabs().tabs.some((t) => t.id === closed)).toBe(false);
+      expect(aborts).toEqual(["side-closed"]);
+    } finally {
+      setPiChannel(null);
+    }
   });
 });

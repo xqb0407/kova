@@ -3,6 +3,7 @@
 import { useSyncExternalStore } from "react";
 import { piRequest, type PiSessionSummary } from "@/lib/pi/pi-bridge";
 import { isLocalDraftThreadId } from "@/lib/pi/pi-thread-identity";
+import { syncUnreadFromSummaries } from "@/lib/pi/pi-unread-sessions";
 
 /**
  * 会话镜像（react-pi 新链路共用）：list_sessions 快照的前端内存落点。
@@ -69,6 +70,8 @@ export function applySessionSummaries(sessions: PiSessionSummary[]): void {
     else piSessionSpawnedByMap.delete(s.sessionId);
     piSessionPrefsMap.set(s.sessionId, s);
   }
+  // 未读真值在 sidecar sessions.unread（摘要带 hasUnread 字段时自动切换后端模式）
+  syncUnreadFromSummaries(sessions);
   bumpSessionPrefsVersion();
 }
 
@@ -101,6 +104,28 @@ export function useSessionPrefsVersion(): number {
   );
 }
 
+/** 该会话的标题（来自 list_sessions 摘要镜像）。传 undefined 时快照恒为
+ *  undefined——多标签栏里非辅助会话的 tab 不会因别的会话摘要变化而重渲。 */
+export function useSessionName(sessionId: string | undefined): string | undefined {
+  return useSyncExternalStore(
+    subscribeSessionPrefs,
+    () => (sessionId ? piSessionPrefsMap.get(sessionId)?.name : undefined),
+    () => undefined,
+  );
+}
+
+/** 该会话的消息数（来自 list_sessions / session_summary 摘要镜像）。传 undefined
+ *  时快照恒为 undefined。注意镜像只在列表/摘要重拉时更新，不是实时读数。 */
+export function useSessionMessageCount(
+  sessionId: string | undefined,
+): number | undefined {
+  return useSyncExternalStore(
+    subscribeSessionPrefs,
+    () => (sessionId ? piSessionPrefsMap.get(sessionId)?.messageCount : undefined),
+    () => undefined,
+  );
+}
+
 /** 该会话的派发来源（无则 undefined）。订阅偏好镜像版本，快照落库即重渲。 */
 export function useSessionSpawnedBy(sessionId: string | undefined): string | undefined {
   // hook 必须无条件调用：先订阅版本，再读普通 Map。
@@ -119,6 +144,22 @@ export async function refreshSessionPrefs(): Promise<void> {
       includeSide: true,
     });
     applySessionSummaries(res.sessions);
+  } catch {
+    // sidecar 不可用：保留现状
+  }
+}
+
+/**
+ * 重拉单条会话摘要并落镜像（sidecar 一条 SQL）：只要校准某个会话的读数
+ * （messageCount 等）、不想整表重拉时用。失败静默——镜像保留旧值。
+ */
+export async function refreshSessionSummary(sessionId: string): Promise<void> {
+  try {
+    const res = await piRequest<{ type: "session_summary"; summary?: PiSessionSummary }>(
+      { type: "session_summary", sessionId },
+      15_000,
+    );
+    if (res.summary) applySessionSummaries([res.summary]);
   } catch {
     // sidecar 不可用：保留现状
   }

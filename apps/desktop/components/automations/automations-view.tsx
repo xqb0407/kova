@@ -33,6 +33,7 @@ import {
   PowerIcon,
   RefreshCwIcon,
   SearchIcon,
+  SendIcon,
   Trash2Icon,
   XIcon,
 } from "lucide-react";
@@ -111,6 +112,7 @@ import { AutomationEditorPane } from "./automation-editor-pane";
 import { HistoryEmptyState } from "./automation-empty";
 import { RunHistoryTimeline } from "./run-history-timeline";
 import { TemplateGrid } from "./template-gallery";
+import { TooltipIconButton } from "../assistant-ui/elements/tooltip-icon-button";
 
 /** 30s 心跳：倒计时/相对时间标签自然刷新（避免逐秒重渲染整页） */
 function useNowTick(ms = 30_000): number {
@@ -940,9 +942,6 @@ export const AutomationsView: FC<{
             <h1 className="text-2xl font-bold tracking-tight">
               {t("automation.view.title")}
             </h1>
-            <p className="text-muted-foreground text-sm">
-              {t("automation.view.subtitle")}
-            </p>
           </div>
         <div className="flex flex-wrap items-center justify-between gap-3">
             <Segmented<"tasks" | "history">
@@ -995,16 +994,16 @@ export const AutomationsView: FC<{
                   taskId={historyTask}
                   onTaskChange={setHistoryTask}
                 />
-                <Button
+                <TooltipIconButton
                   variant="ghost"
                   size="icon"
                   className="size-8 shrink-0"
                   aria-label={t("automation.view.refresh")}
-                  title={t("automation.view.refresh")}
+                  tooltip={t("automation.view.refresh")}
                   onClick={() => void refreshAutomations()}
                 >
                   <RefreshCwIcon className="size-4" />
-                </Button>
+                </TooltipIconButton>
               </div>
             ) : (
               <div className="flex flex-wrap items-center justify-end gap-2">
@@ -1030,50 +1029,50 @@ export const AutomationsView: FC<{
                         : t("automation.view.batchHint")}
                     </span>
                     <div className="flex shrink-0 items-center gap-0.5">
-                      <Button
+                      <TooltipIconButton
                         variant="ghost"
                         size="icon"
                         className="size-8"
                         aria-label={t("automation.view.batchEnable")}
-                        title={t("automation.view.batchEnable")}
+                        tooltip={t("automation.view.batchEnable")}
                         disabled={batchActionDisabled}
                         onClick={() => void batchSetEnabled(true)}
                       >
                         <PowerIcon className="size-4" />
-                      </Button>
-                      <Button
+                      </TooltipIconButton>
+                      <TooltipIconButton
                         variant="ghost"
                         size="icon"
                         className="size-8"
                         aria-label={t("automation.view.batchPause")}
-                        title={t("automation.view.batchPause")}
+                        tooltip={t("automation.view.batchPause")}
                         disabled={batchActionDisabled}
                         onClick={() => void batchSetEnabled(false)}
                       >
                         <PauseIcon className="size-4" />
-                      </Button>
-                      <Button
+                      </TooltipIconButton>
+                      <TooltipIconButton
                         variant="ghost"
                         size="icon"
                         className="text-muted-foreground hover:text-destructive size-8"
                         aria-label={t("automation.view.batchDelete")}
-                        title={t("automation.view.batchDelete")}
+                        tooltip={t("automation.view.batchDelete")}
                         disabled={batchActionDisabled}
                         onClick={() => setAskBatchDelete(true)}
                       >
                         <Trash2Icon className="size-4" />
-                      </Button>
-                      <Button
+                      </TooltipIconButton>
+                      <TooltipIconButton
                         variant="ghost"
                         size="icon"
                         className="size-8"
                         aria-label={t("automation.view.exitBatch")}
-                        title={t("automation.view.exitBatch")}
+                        tooltip={t("automation.view.exitBatch")}
                         disabled={batchBusy}
                         onClick={exitBatch}
                       >
                         <XIcon className="size-4" />
-                      </Button>
+                      </TooltipIconButton>
                     </div>
                   </>
                 ) : (
@@ -1093,37 +1092,37 @@ export const AutomationsView: FC<{
                         className="text-sm"
                       />
                     </InputGroup>
-                    <Button
+                    <TooltipIconButton
                       variant="ghost"
                       size="icon"
                       className="size-8 shrink-0"
                       aria-label={t("automation.view.chatCreate")}
-                      title={t("automation.view.chatCreate")}
+                      tooltip={t("automation.view.chatCreate")}
                       onClick={startViaChat}
                     >
-                      <MessageSquareIcon className="size-4" />
-                    </Button>
-                    <Button
+                      <SendIcon className="size-4" />
+                    </TooltipIconButton>
+                    <TooltipIconButton
                       variant="ghost"
                       size="icon"
                       className="size-8 shrink-0"
                       aria-label={t("automation.view.batchManage")}
-                      title={t("automation.view.batchManage")}
+                      tooltip={t("automation.view.batchManage")}
                       disabled={batchToggleDisabled}
                       onClick={toggleBatch}
                     >
                       <ListChecksIcon className="size-4" />
-                    </Button>
-                    <Button
+                    </TooltipIconButton>
+                    <TooltipIconButton
                       variant="ghost"
                       size="icon"
                       className="size-8 shrink-0"
                       aria-label={t("automation.view.refresh")}
-                      title={t("automation.view.refresh")}
+                      tooltip={t("automation.view.refresh")}
                       onClick={() => void refreshAutomations()}
                     >
                       <RefreshCwIcon className="size-4" />
-                    </Button>
+                    </TooltipIconButton>
                   </>
                 )}
               </div>
@@ -1142,7 +1141,6 @@ export const AutomationsView: FC<{
           ) : allHistoryItems.length === 0 ? (
             <HistoryEmptyState
               title={t("automation.view.noHistory")}
-              description={t("automation.view.historyEmptyDesc")}
             />
           ) : historyItems.length === 0 ? (
             <HistoryEmptyState title={t("automation.view.noMatchingHistory")} />
@@ -1175,7 +1173,6 @@ export const AutomationsView: FC<{
           <EmptyState
             illustration={<AutomationsEmptyArt className="w-52" />}
             title={t("automation.empty.title")}
-            description={t("automation.empty.description")}
             action={
               <Button onClick={startBlank}>
                 <PlusIcon />

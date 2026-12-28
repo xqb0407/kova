@@ -90,7 +90,9 @@ function audioCtx(): AudioContext | null {
   return ctx;
 }
 
-// 自动播放解锁：首次用户手势起停一次上下文
+// 自动播放解锁：首次用户手势起停一次上下文。必须在该手势的同步调用栈里
+// 创建/恢复 AudioContext（部分浏览器不保证 sticky activation 跨 task 保留，
+// 延后下一拍创建可能落回 suspended，首次提示音被自动播放策略拦截）。
 if (typeof document !== "undefined") {
   const unlock = () => {
     audioCtx();

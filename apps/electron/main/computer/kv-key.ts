@@ -7,19 +7,20 @@
  * → `applyComputerConfig` → `kvSet` 走的就是它，不能一并拦（拦了开关永远落不了库）。
  */
 export const COMPUTER_KV_KEY = "pi.computer";
+/** 命名隧道 Token 密文键：必须由 tunnel.ts 经 encrypt() 写入，禁止通用 kv_set 直写覆盖 */
+export const TUNNEL_TOKEN_ENC_KV_KEY = "tunnel.named.tokenEnc";
 
 /**
- * 渲染层的通用 `kv_set` **不许**写这个键。
+ * 渲染层的通用 `kv_set` **不许**写的键。
  *
- * 每次动作都移动用户的真实光标，所以开关只能经设置页 → sidecar `set_computer`
- * 写入。渲染层若能用通用 kv_set 直写：一是绕开设置页那一道（任何能拿到
- * kovaHost 的渲染面都能把电脑控制打开），二是 sidecar 的内存镜像不会跟着
- * 刷新，主进程与 harness 的判断就此分裂（一个放行、一个连工具都没注册）。
+ * `pi.computer` 每次动作都移动用户的真实光标，开关只能经设置页 → sidecar
+ * `set_computer` 写入；`tunnel.named.tokenEnc` 是加密凭据，通用 kv_set 直写会绕过加密
+ * 破坏凭据（配合恶意写入还可能把外部 token 注入隧道子进程）。
  */
 export function assertRendererWritableKvKey(key: string): void {
-  if (key === COMPUTER_KV_KEY) {
+  if (key === COMPUTER_KV_KEY || key === TUNNEL_TOKEN_ENC_KV_KEY) {
     throw new Error(
-      "kv-key-protected: pi.computer 只能经设置页（set_computer）写入，不能用通用 kv_set",
+      `kv-key-protected: ${key} 不允许用通用 kv_set 写入，请使用对应的设置命令`,
     );
   }
 }

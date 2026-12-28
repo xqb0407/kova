@@ -3,6 +3,7 @@
  * 含超时、AbortSignal 取消（向宿主发 host_cancel）与挂起请求登记。
  * local 模式的传输实现见 ./local.ts（localDispatch），经 setTransport 注入。
  */
+import { writeStdoutLine } from "../../protocol/stdout-writer";
 
 /* ---------------------------------- 模式管理 --------------------------------- */
 /** RPC 附加选项：signal 中断时向宿主发 host_cancel；timeoutMs 覆盖默认 15s */
@@ -56,7 +57,7 @@ function abortAsError(signal: AbortSignal): Error {
 /** 告知宿主「放弃这条请求」：Rust 侧据此杀对应工具进程树；无登记则无害 no-op */
 function writeHostCancel(id: string): void {
   try {
-    process.stdout.write(JSON.stringify({ type: "host_cancel", id }) + "\n");
+    writeStdoutLine({ type: "host_cancel", id });
   } catch {
     // 管道破裂说明宿主已退出，无需再取消
   }
@@ -109,7 +110,8 @@ function stdoutRpc(
       reject: (e) => settle(() => reject(e)),
     });
     signal?.addEventListener("abort", onAbort, { once: true });
-    process.stdout.write(JSON.stringify({ type: "host_query", id, kind, params }) + "\n");
+    // 必须走统一 writer：大帧流式写/背压期间直接写 stdout 会插进帧中间破坏 JSON
+    writeStdoutLine({ type: "host_query", id, kind, params });
   });
 }
 

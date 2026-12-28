@@ -18,6 +18,7 @@ import {
   samePath,
 } from "../agent/projects";
 import { activePlugins, currentPluginsStateVersion, pluginDataRootFor } from "../plugins/plugins";
+import { pluginDataWriteAllowed } from "../plugins/permissions";
 import { loadWriteRoots } from "./write-roots";
 import { getSandboxConfig, sandboxConfigVersion } from "./sandbox-config";
 
@@ -82,6 +83,7 @@ export async function sandboxPlanForRun(run: Running): Promise<SandboxPlan | nul
   // 写工具，会让提示词注入可以篡改插件代码并在下次启动时执行，违背沙箱目的。
   // 授权文件仍由 buildSandboxPlan 的 denyWritePaths 保护。
   for (const plugin of activePlugins()) {
+    if (!pluginDataWriteAllowed(plugin.manifest)) continue;
     writeRoots.push(pluginDataRootFor(plugin.pluginId));
   }
 

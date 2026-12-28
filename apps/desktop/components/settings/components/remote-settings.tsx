@@ -4,10 +4,11 @@ import { useCallback, useEffect, useMemo, useState, type FC, type ReactNode } fr
 import { invoke } from "@/desktop-bridge/core";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
+import { Input } from "@/components/ui/input";
 import { isDesktop } from "@/lib/desktop-env";
 import { copyText, encodePairPayload, type PairPayload } from "@/lib/remote";
 import { QRCodeSVG } from "qrcode.react";
-import { CheckIcon, CopyIcon, RefreshCwIcon } from "lucide-react";
+import { CheckIcon, ChevronDownIcon, ChevronRightIcon, CopyIcon, RefreshCwIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useT } from "@/lib/i18n";
 import InputCopy from "@/components/ui/input-copy";
@@ -25,11 +26,11 @@ type RemoteStatus = {
   httpAddresses: string[];
 };
 
-/** 快速隧道状态（Rust tunnel.rs） */
+/** 隧道状态（主进程 tunnel.ts） */
 type TunnelStatus = {
   /** stopped | starting | running | error */
   state: "stopped" | "starting" | "running" | "error";
-  /** 公网地址（https://xxx.trycloudflare.com，running 后才有） */
+  /** 公网地址（quick 为 trycloudflare 随机域名，named 为固定域名 https URL） */
   url: string | null;
   port: number | null;
   binaryPath: string | null;
@@ -38,6 +39,15 @@ type TunnelStatus = {
   binaryExists: boolean;
   error: string | null;
   logTail: string[];
+  /** 当前选择的隧道模式 */
+  mode?: "quick" | "named";
+  /** 正在运行的实例模式 */
+  activeMode?: "quick" | "named";
+  namedHostname?: string;
+  hasToken?: boolean;
+  /** 本地回源中继地址（填到 Cloudflare 后台 Public Hostname 的 Service） */
+  relayServiceUrl?: string;
+  namedUrl?: string | null;
 };
 
 /** cloudflared 下载进度（Rust `tunnel:download` 事件；语义对齐 backup:progress） */
@@ -102,13 +112,30 @@ export const RemoteSettings: FC<{ embedded?: boolean }> = ({ embedded = false })
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [tunnelBusy, setTunnelBusy] = useState(false);
-  /** cloudflared 下载进度（事件驱动；一次性动作，不进 /status 轮询） */
-  const [download, setDownload] = useState<TunnelDownload | null>(null);
-  const [copied, setCopied] = useState<string | null>(null);
+  /** 命名隧道表单草稿 */
+  const [hostnameDraft, setHostnameDraft] = useState("");
+  const [tokenDraft, setTokenDraft] = useState("");
+  const [guideOpen, setGuideOpen] = useState(false);
+  const [namedSavedTip, setNamedSavedTip] = useState(false);
+  /** 公网访问区块的就地错误提示（显示在卡片内部，而不是页面底部看不见的位置） */
+  const [tunnelError, setTunnelError] = useState<string | null>(null);
+  const tunnelMode: "quick" | "named" = tunnel?.mode === "named" ? "named" : "quick";
 
   /** 隧道处于活动态（启动中/运行中）：轮询开关与按钮文案共用 */
   const tunnelActive =
     tunnel?.state === "running" || tunnel?.state === "starting";
+  /** 当前真正在运行的隧道模式：未运行时跟随选中的 tunnelMode（须在 tunnelActive 之后声明） */
+  const activeTunnelMode: "quick" | "named" = tunnelActive ? (tunnel?.activeMode ?? tunnelMode) : tunnelMode;
+  /** 选中页签模式与正在运行的模式不一致（如切到 named 页签准备配置，但 quick 隧道还在跑） */
+  const modeMismatch = tunnelActive && activeTunnelMode !== tunnelMode;
+
+  // 后端持久化的域名变化时同步进输入框（不覆盖用户正在输入的草稿由下方保存后清空 token 配合）
+  useEffect(() => {
+    setHostnameDraft(tunnel?.namedHostname ?? "");
+  }, [tunnel?.namedHostname]);
+  /** cloudflared 下载进度（事件驱动；一次性动作，不进 /status 轮询） */
+  const [download, setDownload] = useState<TunnelDownload | null>(null);
+  const [copied, setCopied] = useState<string | null>(null);
 
   const load = useCallback(() => {
     if (!isDesktop()) return;
@@ -127,18 +154,26 @@ export const RemoteSettings: FC<{ embedded?: boolean }> = ({ embedded = false })
     load();
   }, [load]);
 
-  // 下载进度事件：listen 只在 桌面壳环境注册，卸载时解绑
+  // 下载进度事件 + 隧道状态主动推送（ready/error/stop 即时反映，二维码无需等 3 秒轮询）
   useEffect(() => {
     if (!isDesktop()) return;
-    let unlisten: (() => void) | undefined;
-    void import("@/desktop-bridge/event").then(({ listen }) =>
-      listen<TunnelDownload>("tunnel:download", (e) => {
-        setDownload(e.payload);
-      }).then((u) => {
-        unlisten = u;
-      }),
-    );
-    return () => unlisten?.();
+    let disposed = false;
+    const unlisteners: (() => void)[] = [];
+    void import("@/desktop-bridge/event").then(({ listen }) => {
+      const track = (p: Promise<() => void>) =>
+        p.then((u) => {
+          if (disposed) u();
+          else unlisteners.push(u);
+        });
+      track(listen<TunnelDownload>("tunnel:download", (e) => setDownload(e.payload)));
+      track(listen<TunnelStatus>("tunnel:status", (e) => {
+        if (e.payload) setTunnel(e.payload);
+      }));
+    });
+    return () => {
+      disposed = true;
+      for (const u of unlisteners) u();
+    };
   }, []);
 
   // 轻量轮询：网关运行中刷新连接数；隧道启动中/运行中刷新地址与状态
@@ -218,23 +253,107 @@ export const RemoteSettings: FC<{ embedded?: boolean }> = ({ embedded = false })
       .catch(() => {});
   }, []);
 
-  /** 启停快速隧道；失败时把真实状态拉回来（错误文案在 tunnel.error 里） */
+  /** 启停隧道（按当前选中的 quick / named 模式）；失败就地显示在公网访问卡片内 */
   const toggleTunnel = useCallback(async () => {
     setTunnelBusy(true);
-    setError(null);
+    setTunnelError(null);
+    setNamedSavedTip(false);
     try {
-      setTunnel(
-        await invoke<TunnelStatus>(
-          tunnelActive ? "pi_tunnel_stop" : "pi_tunnel_start",
-        ),
-      );
+      if (tunnelActive) {
+        setTunnel(await invoke<TunnelStatus>("pi_tunnel_stop"));
+      } else if (tunnelMode === "named") {
+        if (!(tunnel?.namedHostname ?? "").trim()) {
+          setTunnelError(t("remote.settings.namedErrHostname"));
+          return;
+        }
+        if (!tunnel?.hasToken) {
+          setTunnelError(t("remote.settings.namedErrToken"));
+          return;
+        }
+        setTunnel(await invoke<TunnelStatus>("pi_tunnel_start", { mode: "named" }));
+      } else {
+        setTunnel(await invoke<TunnelStatus>("pi_tunnel_start", { mode: "quick" }));
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setTunnelError(err instanceof Error ? err.message : String(err));
       loadTunnel();
     } finally {
       setTunnelBusy(false);
     }
-  }, [tunnelActive, loadTunnel]);
+  }, [tunnelActive, tunnelMode, tunnel?.namedHostname, tunnel?.hasToken, loadTunnel, t]);
+
+  /** 切换隧道模式（仅记录偏好；若目标模式已具备启动条件且隧道在跑则就地重启） */
+  const switchTunnelMode = useCallback(async (mode: "quick" | "named") => {
+    if (mode === tunnelMode) return;
+    setTunnelBusy(true);
+    setTunnelError(null);
+    setNamedSavedTip(false);
+    try {
+      const next = await invoke<TunnelStatus>("pi_tunnel_set_mode", { mode });
+      setTunnel(next);
+      if (next.state === "error" && next.error) setTunnelError(next.error);
+    } catch (err) {
+      setTunnelError(err instanceof Error ? err.message : String(err));
+      loadTunnel();
+    } finally {
+      setTunnelBusy(false);
+    }
+  }, [tunnelMode, loadTunnel]);
+
+  /** 保存固定域名与 Token（token 留空 = 保留已保存的），并按需启动/重启隧道 */
+  const saveNamedConfig = useCallback(async () => {
+    const host = hostnameDraft.trim();
+    const tok = tokenDraft.trim();
+    if (!host) {
+      setTunnelError(t("remote.settings.namedErrHostname"));
+      setNamedSavedTip(false);
+      return;
+    }
+    if (!tok && !tunnel?.hasToken) {
+      setTunnelError(t("remote.settings.namedErrToken"));
+      setNamedSavedTip(false);
+      return;
+    }
+    setTunnelBusy(true);
+    setTunnelError(null);
+    setNamedSavedTip(false);
+    try {
+      const next = await invoke<TunnelStatus>("pi_tunnel_save_named_config", {
+        hostname: host,
+        token: tok || undefined,
+        setActive: true,
+      });
+      setTunnel(next);
+      if (next.state === "error" && next.error) {
+        // 配置已落库但隧道没拉起来（例如 cloudflared 缺失）：只展示错误，不显示误导性的绿色「已保存」
+        setTunnelError(next.error);
+        return;
+      }
+      setTokenDraft("");
+      setNamedSavedTip(true);
+    } catch (err) {
+      setTunnelError(err instanceof Error ? err.message : String(err));
+      loadTunnel();
+    } finally {
+      setTunnelBusy(false);
+    }
+  }, [hostnameDraft, tokenDraft, tunnel?.hasToken, loadTunnel, t]);
+
+  /** 清除已保存的 Tunnel Token（同时停掉正在运行的命名隧道） */
+  const clearNamedToken = useCallback(async () => {
+    setTunnelBusy(true);
+    setTunnelError(null);
+    try {
+      setTunnel(await invoke<TunnelStatus>("pi_tunnel_clear_token"));
+      setTokenDraft("");
+      setNamedSavedTip(false);
+    } catch (err) {
+      setTunnelError(err instanceof Error ? err.message : String(err));
+      loadTunnel();
+    } finally {
+      setTunnelBusy(false);
+    }
+  }, [loadTunnel]);
 
   /** 一键下载 cloudflared（GitHub Releases，sha256 校验通过才安装）；进度走 tunnel:download 事件 */
   const downloadCloudflared = useCallback(async () => {
@@ -339,10 +458,14 @@ export const RemoteSettings: FC<{ embedded?: boolean }> = ({ embedded = false })
       : tunnel?.state === "starting"
         ? t("remote.settings.tunnelSummaryStarting")
         : tunnel?.state === "running"
-          ? t("remote.settings.tunnelSummaryRunning", { port: tunnel.port ?? "-" })
+          ? activeTunnelMode === "named"
+            ? t("remote.settings.namedTunnelSummaryRunning", { port: tunnel.port ?? "-" })
+            : t("remote.settings.tunnelSummaryRunning", { port: tunnel.port ?? "-" })
           : tunnel?.state === "error"
             ? t("remote.settings.tunnelSummaryError")
-            : t("remote.settings.tunnelSummaryIdle");
+            : tunnelMode === "named"
+              ? t("remote.settings.namedTunnelSummaryIdle")
+              : t("remote.settings.tunnelSummaryIdle");
   /** 下载百分比（总量未知时 null，UI 退化为不确定态文案） */
   const downloadPct =
     download && download.total > 0
@@ -412,10 +535,39 @@ export const RemoteSettings: FC<{ embedded?: boolean }> = ({ embedded = false })
                   : t("common.action.enable")}
             </Button>
           </div>
-          <Card className="flex flex-col gap-2.5 px-4 py-3.5">
+          <Card className="flex flex-col gap-3 px-4 py-3.5">
+            {/* 隧道模式切换：快速隧道（随机地址）/ 自定义域名（固定地址） */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs text-muted-foreground">{t("remote.settings.tunnelModeLabel")}</span>
+              <div className="flex items-center gap-1 rounded-lg bg-muted/60 p-0.5">
+                {(["quick", "named"] as const).map((m) => {
+                  const selected = tunnelMode === m;
+                  return (
+                    <button
+                      key={m}
+                      type="button"
+                      aria-pressed={selected}
+                      disabled={tunnelBusy}
+                      onClick={() => void switchTunnelMode(m)}
+                      className={cn(
+                        "rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
+                        selected
+                          ? "bg-background text-foreground shadow-xs"
+                          : "text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      {m === "quick" ? t("remote.settings.tunnelModeQuick") : t("remote.settings.tunnelModeNamed")}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             <div className="flex items-center justify-between gap-4">
               <div className="min-w-0">
-                <div className="text-sm font-medium">{t("remote.settings.quickTunnel")}</div>
+                <div className="text-sm font-medium">
+                  {tunnelMode === "named" ? t("remote.settings.namedTunnelTitle") : t("remote.settings.quickTunnel")}
+                </div>
                 <div className="text-muted-foreground truncate text-sm">
                   {tunnelSummary}
                 </div>
@@ -441,6 +593,115 @@ export const RemoteSettings: FC<{ embedded?: boolean }> = ({ embedded = false })
                 }
               />
             </div>
+
+            {modeMismatch ? (
+              <p className="rounded-md bg-amber-500/10 px-2.5 py-1.5 text-xs leading-relaxed text-amber-700 dark:text-amber-400">
+                {activeTunnelMode === "quick"
+                  ? t("remote.settings.tunnelMismatchQuick")
+                  : t("remote.settings.tunnelMismatchNamed")}
+              </p>
+            ) : null}
+
+            {tunnelMode === "named" ? (
+              <div className="flex flex-col gap-2.5 rounded-lg border border-border/50 p-3">
+                <div className="flex flex-col gap-1.5">
+                  <label htmlFor="named-tunnel-hostname" className="text-xs font-medium text-muted-foreground">
+                    {t("remote.settings.namedHostnameLabel")}
+                  </label>
+                  <Input
+                    id="named-tunnel-hostname"
+                    value={hostnameDraft}
+                    onChange={(e) => {
+                      setHostnameDraft(e.target.value);
+                      setNamedSavedTip(false);
+                    }}
+                    placeholder={t("remote.settings.namedHostnamePlaceholder")}
+                    spellCheck={false}
+                    autoComplete="off"
+                    className="font-mono"
+                  />
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  <label htmlFor="named-tunnel-token" className="text-xs font-medium text-muted-foreground">
+                    {t("remote.settings.namedTokenLabel")}
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <Input
+                      id="named-tunnel-token"
+                      type="password"
+                      value={tokenDraft}
+                      onChange={(e) => {
+                        setTokenDraft(e.target.value);
+                        setNamedSavedTip(false);
+                      }}
+                      placeholder={
+                        tunnel?.hasToken
+                          ? t("remote.settings.namedTokenSavedPlaceholder")
+                          : t("remote.settings.namedTokenEmptyPlaceholder")
+                      }
+                      autoComplete="off"
+                      spellCheck={false}
+                      className="font-mono"
+                    />
+                    {tunnel?.hasToken ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        disabled={tunnelBusy}
+                        onClick={() => void clearNamedToken()}
+                      >
+                        {t("remote.settings.namedTokenClear")}
+                      </Button>
+                    ) : null}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={tunnelBusy}
+                    onClick={() => void saveNamedConfig()}
+                  >
+                    {tunnelBusy ? t("remote.settings.namedSaving") : t("remote.settings.namedSaveAndApply")}
+                  </Button>
+                  {namedSavedTip ? (
+                    <span className="text-xs text-emerald-600 dark:text-emerald-400">
+                      {t("remote.settings.namedSavedHint")}
+                    </span>
+                  ) : null}
+                </div>
+
+                <div className="flex flex-col gap-1">
+                  <span className="text-xs text-muted-foreground">{t("remote.settings.namedRelayLabel")}</span>
+                  <InputCopy
+                    value={tunnel?.relayServiceUrl || "http://127.0.0.1:18787"}
+                    className="text-muted-foreground rounded-lg bg-muted/40 px-2.5 py-1.5 font-mono break-all"
+                  />
+                </div>
+
+                <div className="flex flex-col gap-1.5 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setGuideOpen((v) => !v)}
+                    className="flex items-center gap-1 self-start text-left text-xs text-muted-foreground hover:text-foreground"
+                    aria-expanded={guideOpen}
+                  >
+                    {guideOpen ? <ChevronDownIcon className="size-3.5" /> : <ChevronRightIcon className="size-3.5" />}
+                    {t("remote.settings.namedGuideToggle")}
+                  </button>
+                  {guideOpen ? (
+                    <ol className="list-decimal space-y-1.5 pl-4 text-xs leading-relaxed text-muted-foreground">
+                      <li>{t("remote.settings.namedGuideStep1")}</li>
+                      <li>{t("remote.settings.namedGuideStep2")}</li>
+                      <li>{t("remote.settings.namedGuideStep3")}</li>
+                    </ol>
+                  ) : null}
+                </div>
+              </div>
+            ) : null}
 
             {tunnelUrl ? (
               <InputCopy
@@ -507,8 +768,13 @@ export const RemoteSettings: FC<{ embedded?: boolean }> = ({ embedded = false })
               </div>
             ) : null}
 
-            {tunnel?.state === "error" && tunnel.error ? (
-              <div className="text-destructive text-ui leading-relaxed">
+            {tunnelError ? (
+              <div role="alert" className="text-destructive text-xs leading-relaxed break-words">
+                {tunnelError}
+              </div>
+            ) : null}
+            {!tunnelError && tunnel?.state === "error" && tunnel.error ? (
+              <div role="alert" className="text-destructive text-xs leading-relaxed break-words">
                 {tunnel.error}
               </div>
             ) : null}
@@ -518,10 +784,15 @@ export const RemoteSettings: FC<{ embedded?: boolean }> = ({ embedded = false })
                 {download.message}
               </div>
             ) : null}
-            {tunnel?.state === "error" && tunnel.logTail.length ? (
+            {(tunnel?.state === "error" || tunnel?.state === "starting") && tunnel.logTail.length ? (
               <pre className="text-muted-foreground max-h-24 overflow-y-auto rounded-lg bg-muted/40 px-2.5 py-1.5 font-mono text-ui leading-relaxed whitespace-pre-wrap">
                 {tunnel.logTail.slice(-6).join("\n")}
               </pre>
+            ) : null}
+            {tunnelMode === "named" ? (
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                {t("remote.settings.namedSecurityHint")}
+              </p>
             ) : null}
           </Card>
         </section>

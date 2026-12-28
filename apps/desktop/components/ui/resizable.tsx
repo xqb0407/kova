@@ -41,6 +41,16 @@ const ResizablePanel: FC<PanelProps> = (props) => (
 ResizablePanel.displayName = "ResizablePanel";
 
 /**
+ * 面板间分隔线的几何与渐隐（两套拖拽共用）：1px 细线、上下各 2rem 淡出到
+ * 透明。颜色/可见性由使用方追加——`ResizableHandle` 是 hover 才现，
+ * 走 resizable-panels 的子元素；手写拖拽条（如文件树栏）则常显 + hover 加粗。
+ *
+ * 抽出来是为了避免同一视觉 recipe 出现两份实现：改粗细/渐隐时两边一起变。
+ */
+export const PANEL_DIVIDER_LINE_CLASS =
+  "pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 opacity-0 transition-[background-color,width,opacity] [-webkit-mask-image:linear-gradient(to_bottom,transparent,#000_2rem,#000_calc(100%-2rem),transparent)] [mask-image:linear-gradient(to_bottom,transparent,#000_2rem,#000_calc(100%-2rem),transparent)]";
+
+/**
  * 拖拽把手：本体 6px 宽（保证命中区），中心 1px 细线默认隐藏，
  * 悬停/拖动（含键盘 focus）时才浮现并加粗高亮（分割线非常驻）。
  * data-separator 是库加在根元素上的属性，用于挂 hover/active 样式。
@@ -56,9 +66,12 @@ const ResizableHandle: FC<SeparatorProps> = ({ className, ...props }) => (
     )}
     {...props}
   >
-    {/* 两端渐隐：顶部/底部各 2rem 内淡出到透明，中段保持实心
-        （mask 只作用于可见性，不是从中心向两端整体渐变） */}
-    <div className="bg-border/50 pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 opacity-0 transition-[background-color,width,opacity] [-webkit-mask-image:linear-gradient(to_bottom,transparent,#000_2rem,#000_calc(100%-2rem),transparent)] [mask-image:linear-gradient(to_bottom,transparent,#000_2rem,#000_calc(100%-2rem),transparent)] group-hover/handle:w-0.5 group-hover/handle:opacity-100 group-active/handle:w-0.5 group-active/handle:opacity-100 group-focus-visible/handle:opacity-100" />
+    <div
+      className={cn(
+        PANEL_DIVIDER_LINE_CLASS,
+        "group-hover/handle:w-0.5 group-hover/handle:opacity-100 group-active/handle:w-0.5 group-active/handle:opacity-100 group-focus-visible/handle:opacity-100",
+      )}
+    />
   </Separator>
 );
 ResizableHandle.displayName = "ResizableHandle";

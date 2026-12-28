@@ -55,10 +55,7 @@ export const ComputerControlSettings: FC = () => {
         </span>
       </div>
       <div className="bg-muted/50 divide-none flex flex-col rounded-2xl p-2">
-        <SettingRow
-          label={t("settings.computerControl.computerUse")}
-          desc={t("settings.computerControl.computerUseDesc")}
-        >
+        <SettingRow label={t("settings.computerControl.computerUse")}>
           <Switch
             checked={computerUse.enabled}
             disabled={!hydrated}
@@ -85,10 +82,7 @@ export const ComputerControlSettings: FC = () => {
             onCheckedChange={(v) => save({ observeImage: v })}
           />
         </SettingRow>
-        <SettingRow
-          label={t("settings.computerControl.screenShot")}
-          desc={t("settings.computerControl.screenShotDesc")}
-        >
+        <SettingRow label={t("settings.computerControl.screenShot")}>
           <Switch
             checked={browserTools.screenShot}
             onCheckedChange={(v) => {

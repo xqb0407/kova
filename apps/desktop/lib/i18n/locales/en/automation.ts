@@ -143,7 +143,7 @@ export const enAutomation: typeof zhAutomation = {
       "At the scheduled time the Agent runs this prompt in its own session; you can also ask it in chat to create one.",
     nameLabel: "Task name (optional)",
     namePlaceholder: "e.g. Daily briefing",
-    promptLabel: "Prompt *",
+    promptLabel: "Prompt",
     promptPlaceholder:
       "What should the Agent do? Specify scope and output; @ for agents, / for skills",
     triggerSection: "Triggers",
@@ -385,10 +385,7 @@ export const enAutomation: typeof zhAutomation = {
     delete: "Delete trigger",
     deleteDesc:
       "This trigger stops working immediately; for Webhooks, the URL and secret are revoked too.",
-    copyUrl: "Copy URL",
-    copySecret: "Copy secret",
-    copied: "Copied",
-    copyFailed: "Copy failed (clipboard unavailable)",
+    url: "URL",
     secret: "Secret",
     regenerate: "Reset secret",
     regenerated: "Secret reset",

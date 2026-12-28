@@ -13,11 +13,13 @@ import dynamic from "next/dynamic";
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type FC,
   type ReactNode,
 } from "react";
+import { useAui } from "@assistant-ui/react";
 import {
   BotIcon,
   ChevronRightIcon,
@@ -38,6 +40,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Badge } from "@/components/ui/badge";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -49,9 +52,19 @@ import { cn } from "@/lib/utils";
 import {
   getPluginComponentDoc,
   installPluginDeps,
+  markPluginOnboarding,
   type PluginEntry,
   type PiPluginComponentKind,
 } from "@/lib/plugins/plugins";
+import { resolvePluginAppBindings } from "@/lib/plugins/app-bindings";
+import {
+  insertIntoComposer,
+  insertOrAppendDirective,
+} from "@/components/agent-thread/cm-composer-input";
+import {
+  buildSkillDirective,
+  pluginSkillDisplayName,
+} from "@/lib/composer/skill-directive";
 import { PluginIcon } from "@/components/marketplace/plugin-icon";
 import { connectorForUrl } from "@/lib/connectors/catalog";
 import {
@@ -104,7 +117,17 @@ export type PluginPreviewData = {
   manifestKind?: PluginEntry["manifestKind"];
   /** Codex policy.authentication：安装时授权 / 使用时授权 */
   authPolicy?: "on_install" | "on_use";
+  installationPolicy?: "USER_MANAGED" | "DEFAULT_INSTALLED_UNREMOVABLE";
+  deliveryTargets?: Array<"desktop" | "cloud">;
   diagnostics?: string[];
+  interfaceMeta?: PluginEntry["interfaceMeta"];
+  apps?: PluginEntry["apps"];
+  hostBindings?: PluginEntry["hostBindings"];
+  onboardingSkill?: PluginEntry["onboardingSkill"];
+  onboardingSkillName?: PluginEntry["onboardingSkillName"];
+  exampleQueries?: PluginEntry["exampleQueries"];
+  showcases?: PluginEntry["showcases"];
+  permissions?: PluginEntry["permissions"];
 };
 
 /** 正文视图带 Streamdown 重依赖：点开组件行查看原文时才异步拉取，不进市场页首屏包 */
@@ -368,6 +391,7 @@ export const PluginPreviewDialog: FC<{
   footerNote?: ReactNode;
 }> = ({ preview, onClose, primaryAction, menuActions, footerNote }) => {
   const t = useT();
+  const aui = useAui();
   // 关闭动画期间父级已把 preview 置空：退场那 100ms 里若直接按空值渲染，
   // 标题/正文/页脚会先被清空再淡出（ESC 关闭时能看到一帧空壳）。这里保留
   // 最后一次打开时的完整快照（含注入的动作），关闭动画走完前一直有效。
@@ -387,6 +411,33 @@ export const PluginPreviewDialog: FC<{
   const activeMenuActions = preview ? menuActions : lastRef.current?.menuActions;
   const activeFooterNote = preview ? footerNote : lastRef.current?.footerNote;
   const installed = data?.installed ?? null;
+  const interfaceMeta = installed?.interfaceMeta ?? data?.interfaceMeta;
+  const hostBindings = installed?.hostBindings ?? data?.hostBindings;
+  const apps = installed?.apps ?? data?.apps;
+  const onboardingSkill = installed?.onboardingSkill ?? data?.onboardingSkill;
+  const onboardingSkillName =
+    installed?.onboardingSkillName ?? data?.onboardingSkillName;
+  const installationPolicy =
+    installed?.installationPolicy ?? data?.installationPolicy;
+  const deliveryTargets = data?.deliveryTargets;
+  const exampleQueries = installed?.exampleQueries ?? data?.exampleQueries;
+  const showcases = installed?.showcases ?? data?.showcases;
+  const permissions = installed?.permissions ?? data?.permissions;
+  const authPolicy = installed?.authPolicy ?? data?.authPolicy;
+  const promptCandidates =
+    interfaceMeta?.defaultPrompt && interfaceMeta.defaultPrompt.length > 0
+      ? interfaceMeta.defaultPrompt
+      : (exampleQueries ?? []);
+  const usePrompt = (value: string) => {
+    if (insertIntoComposer(value)) {
+      toast.success({ title: t("marketplace.preview.usePrompt") });
+      return;
+    }
+    void navigator.clipboard?.writeText(value).then(
+      () => toast.success({ title: t("marketplace.preview.promptCopied") }),
+      () => toast.success({ title: t("marketplace.preview.promptCopied") }),
+    );
+  };
   // 未安装条目由市场源现读组件清单（components）；已装条目用快照里的。
   // 两者条目形状一致，下面的分节渲染不分叉
   const components = installed?.components ?? data?.components;
@@ -398,6 +449,22 @@ export const PluginPreviewDialog: FC<{
   // 服务器连接态来自 MCP 镜像（授权结果帧整包并入，pill 即时翻转）。
   const workspace = useProjectWorkspaceDir();
   const mcpSnap = useMcpServers(workspace);
+  const resolvedApps = useMemo(
+    () => (apps ? resolvePluginAppBindings(apps) : []),
+    [apps],
+  );
+  // MCP 组件段已为命中 Connector 的服务器渲染授权按钮时，apps 段不重复提供
+  // 同一个授权入口（按 URL 命中的 Connector 归并，两处只保留一处操作）。
+  const mcpAuthConnectorIds = useMemo(
+    () =>
+      new Set(
+        (components?.mcpServers ?? [])
+          .filter((c) => c.enabled)
+          .map((c) => connectorForUrl(c.url)?.id)
+          .filter((id): id is string => Boolean(id)),
+      ),
+    [components],
+  );
   const [authBusyName, setAuthBusyName] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [depsBusy, setDepsBusy] = useState(false);
@@ -466,6 +533,36 @@ export const PluginPreviewDialog: FC<{
     },
     [workspace],
   );
+  const startOnboarding = useCallback(async () => {
+    if (!installed || !onboardingSkillName) return;
+    const qualified = pluginSkillDisplayName(installed.name, onboardingSkillName);
+    try {
+      await markPluginOnboarding(
+        installed.pluginId,
+        "completed",
+        onboardingSkillName,
+        workspace,
+      );
+      toast.success({
+        title: t("marketplace.preview.onboardingStarted", {
+          name: qualified,
+        }),
+      });
+      onClose();
+      await Promise.resolve(aui.threads.switchToNewThread());
+      insertOrAppendDirective(
+        aui as unknown as Parameters<typeof insertOrAppendDirective>[0],
+        buildSkillDirective(qualified),
+      );
+    } catch (err) {
+      toast.error({
+        title: t("marketplace.preview.onboardingStartFailed", {
+          error: err instanceof Error ? err.message : String(err),
+        }),
+      });
+    }
+  }, [aui, installed, onClose, onboardingSkillName, t, workspace]);
+
   // 组件正文二级弹窗的目标组件（null = 未打开）
   const [docTarget, setDocTarget] = useState<ComponentDocTarget | null>(null);
   const inspect = useCallback(
@@ -501,7 +598,14 @@ export const PluginPreviewDialog: FC<{
         >
           {/* 头部：64px 图标 + 名称/来源，右上「⋯」与关闭 */}
           <div className="flex items-start gap-4 px-6 pt-6 pb-4">
-            <div className="bg-muted/40 grid size-16 shrink-0 place-items-center overflow-hidden rounded-2xl">
+            <div
+              className="bg-muted/40 grid size-16 shrink-0 place-items-center overflow-hidden rounded-2xl"
+              style={
+                interfaceMeta?.brandColor
+                  ? { boxShadow: `inset 0 0 0 2px ${interfaceMeta.brandColor}` }
+                  : undefined
+              }
+            >
               <PluginIcon
                 src={data?.icon}
                 name={data?.displayName ?? data?.name}
@@ -520,15 +624,25 @@ export const PluginPreviewDialog: FC<{
               {(installed?.linked ||
                 installed?.sourceMissing ||
                 (installed && !installed.enabled) ||
-                data?.authPolicy) && (
+                authPolicy) && (
                 <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                  {data?.authPolicy && (
+                  {authPolicy && (
                     <Badge variant="outline" className="font-normal">
                       {t(
-                        data.authPolicy === "on_use"
+                        authPolicy === "on_use"
                           ? "marketplace.preview.authOnUse"
                           : "marketplace.preview.authOnInstall",
                       )}
+                    </Badge>
+                  )}
+                  {installationPolicy === "DEFAULT_INSTALLED_UNREMOVABLE" && (
+                    <Badge variant="outline" className="font-normal">
+                      {t("marketplace.preview.installPolicyUnremovable")}
+                    </Badge>
+                  )}
+                  {deliveryTargets?.includes("cloud") && (
+                    <Badge variant="outline" className="font-normal">
+                      {t("marketplace.preview.deliveryCloud")}
                     </Badge>
                   )}
                   {installed?.linked && (
@@ -603,6 +717,88 @@ export const PluginPreviewDialog: FC<{
                 )}
               </p>
 
+              {interfaceMeta &&
+                ((interfaceMeta.capabilities?.length ?? 0) > 0 ||
+                  interfaceMeta.websiteURL ||
+                  interfaceMeta.privacyPolicyURL ||
+                  interfaceMeta.termsOfServiceURL ||
+                  interfaceMeta.supportURL) && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {(interfaceMeta.capabilities ?? []).map((cap) => (
+                      <span
+                        key={cap}
+                        className="bg-muted/60 text-muted-foreground rounded-md px-2 py-0.5 text-xs"
+                      >
+                        {cap}
+                      </span>
+                    ))}
+                    {[
+                      [interfaceMeta.websiteURL, "Website"] as const,
+                      [interfaceMeta.privacyPolicyURL, "Privacy"] as const,
+                      [interfaceMeta.termsOfServiceURL, "Terms"] as const,
+                      [interfaceMeta.supportURL, "Support"] as const,
+                    ].map(([url, label]) =>
+                      url ? (
+                        <a
+                          key={label}
+                          href={url}
+                          target="_blank"
+                          rel="noreferrer noopener"
+                          className="text-muted-foreground hover:text-foreground text-xs underline underline-offset-2"
+                        >
+                          {label}
+                        </a>
+                      ) : null,
+                    )}
+                  </div>
+                )}
+
+              {showcases && showcases.length > 0 ? (
+                <Section title={t("marketplace.preview.prompts")}>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {showcases.map((item) => (
+                      <Tooltip key={item.id}>
+                        <TooltipTrigger
+                          render={
+                            <button
+                              type="button"
+                              onClick={() => usePrompt(item.query)}
+                              className="bg-muted/40 hover:bg-muted text-foreground/90 flex flex-col gap-1 rounded-xl border border-border/60 px-3 py-2 text-left text-sm transition-colors"
+                            >
+                              <span className="font-medium">{item.text}</span>
+                              {item.media ? (
+                                <span className="text-muted-foreground truncate text-xs">
+                                  {item.media.type === "video" ? "视频" : "图片"} ·{" "}
+                                  {item.media.alt ?? item.media.path}
+                                </span>
+                              ) : null}
+                            </button>
+                          }
+                        />
+                        <TooltipContent className="max-w-sm">
+                          <p>{item.query}</p>
+                        </TooltipContent>
+                      </Tooltip>
+                    ))}
+                  </div>
+                </Section>
+              ) : promptCandidates.length > 0 ? (
+                <Section title={t("marketplace.preview.prompts")}>
+                  <div className="flex flex-wrap gap-2">
+                    {promptCandidates.map((prompt, i) => (
+                      <button
+                        key={`${i}-${prompt.slice(0, 24)}`}
+                        type="button"
+                        onClick={() => usePrompt(prompt)}
+                        className="bg-muted/50 hover:bg-muted text-foreground/90 max-w-full rounded-xl border border-border/60 px-3 py-1.5 text-left text-sm transition-colors"
+                      >
+                        {prompt}
+                      </button>
+                    ))}
+                  </div>
+                </Section>
+              ) : null}
+
               {/* 未安装条目的组件清单从市场源现读：读取期间给明确进度，
                   失败（目录未刷新/源目录缺失）内联说明，不假装「无组件」 */}
               {componentsLoading && (
@@ -626,6 +822,173 @@ export const PluginPreviewDialog: FC<{
                   <TriangleAlertIcon className="mt-1 size-3.5 shrink-0" />
                   <span className="break-words">{authError}</span>
                 </p>
+              )}
+
+              {hostBindings && hostBindings.length > 0 && (
+                <Section title={t("marketplace.preview.hostBindings")}>
+                  <div className="-mx-3">
+                    {hostBindings.map((binding) => (
+                      <ComponentRow
+                        key={binding.bindingId}
+                        icon={<LayersIcon />}
+                        name={`${binding.hostCapability.id}@v${binding.hostCapability.version}`}
+                        description={t("marketplace.preview.hostBindingRequires", {
+                          skills: binding.requiredSkills.join(" / "),
+                        })}
+                        extra={
+                          <Pill>
+                            {binding.status === "available"
+                              ? t("marketplace.preview.hostBindingAvailable")
+                              : binding.status === "needs-permission"
+                                ? t("marketplace.preview.hostBindingNeedsPermission")
+                                : t("marketplace.preview.hostBindingUnsupported")}
+                          </Pill>
+                        }
+                      />
+                    ))}
+                  </div>
+                </Section>
+              )}
+
+              {resolvedApps.length > 0 && (
+                <Section title={t("marketplace.preview.apps")}>
+                  <div className="-mx-3">
+                    {resolvedApps.map(({ binding, connector }) => {
+                      const server = connector
+                        ? [...mcpSnap.servers, ...mcpSnap.pluginServers].find(
+                            (s) =>
+                              s.name === binding.name ||
+                              (s.url && connectorForUrl(s.url)?.id === connector.id),
+                          )
+                        : undefined;
+                      const connected =
+                        installed != null && server?.status?.state === "ready";
+                      const canConnect =
+                        installed != null &&
+                        connector != null &&
+                        server != null &&
+                        !connected &&
+                        server.enabled !== false &&
+                        !mcpAuthConnectorIds.has(connector.id);
+                      return (
+                        <ComponentRow
+                          key={`${binding.sourcePath}:${binding.name}`}
+                          icon={
+                            connector ? (
+                              <PluginIcon
+                                src={connector.iconUrl}
+                                name={connector.title}
+                                className="size-4"
+                              />
+                            ) : (
+                              <ServerIcon />
+                            )
+                          }
+                          name={binding.name}
+                          description={
+                            connector
+                              ? connector.description
+                              : t("marketplace.preview.appBindingName", {
+                                  name: binding.name,
+                                  target: binding.id ?? binding.provider ?? "",
+                                })
+                          }
+                          extra={
+                            <span className="flex shrink-0 items-center gap-1.5">
+                              <Pill>
+                                {connector
+                                  ? connector.title
+                                  : t("marketplace.preview.appUnknown")}
+                              </Pill>
+                              {connector && installed != null ? (
+                                connected ? (
+                                  <Pill>{t("marketplace.preview.connected")}</Pill>
+                                ) : !server ? (
+                                  <Pill>
+                                    {t("marketplace.preview.appNotInstalled")}
+                                  </Pill>
+                                ) : server.enabled === false ? (
+                                  <Pill>
+                                    {t("marketplace.preview.disabled")}
+                                  </Pill>
+                                ) : null
+                              ) : null}
+                            </span>
+                          }
+                          action={
+                            canConnect ? (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="h-7 px-2.5 text-xs"
+                                disabled={authBusyName === server.name}
+                                onClick={() => void startAuth(server.name)}
+                              >
+                                {authBusyName === server.name ? (
+                                  <Loader2Icon className="size-3.5 animate-spin" />
+                                ) : null}
+                                {t("marketplace.preview.connectNow")}
+                              </Button>
+                            ) : undefined
+                          }
+                        />
+                      );
+                    })}
+                  </div>
+                </Section>
+              )}
+
+              {onboardingSkill && (
+                <Section title={t("marketplace.preview.onboarding")}>
+                  <div className="flex items-center justify-between gap-3 rounded-2xl border px-3 py-2.5">
+                    <p className="text-muted-foreground min-w-0 text-sm leading-6">
+                      {t("marketplace.preview.onboardingSkill", {
+                        path: onboardingSkillName ?? onboardingSkill,
+                      })}
+                    </p>
+                    {installed && onboardingSkillName ? (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-7 shrink-0 px-2.5 text-xs"
+                        onClick={() => void startOnboarding()}
+                      >
+                        {t("marketplace.preview.onboardingStart")}
+                      </Button>
+                    ) : null}
+                  </div>
+                </Section>
+              )}
+
+              {permissions && (
+                <Section title={t("marketplace.preview.permissionsDeclared")}>
+                  <div className="rounded-2xl border px-4 py-3 text-sm leading-6">
+                    <div className="flex flex-wrap gap-1.5">
+                      {permissions.filesystem?.workspaceRead && (
+                        <Pill>{t("marketplace.preview.permWorkspaceRead")}</Pill>
+                      )}
+                      {permissions.filesystem?.workspaceWrite && (
+                        <Pill>{t("marketplace.preview.permWorkspaceWrite")}</Pill>
+                      )}
+                      {permissions.filesystem?.pluginData && (
+                        <Pill>{t("marketplace.preview.permPluginData")}</Pill>
+                      )}
+                      {permissions.network?.hosts?.map((host) => (
+                        <Pill key={`net-${host}`} mono>
+                          {t("marketplace.preview.permNetworkHost", { host })}
+                        </Pill>
+                      ))}
+                      {permissions.shell === true && (
+                        <Pill>{t("marketplace.preview.permShell")}</Pill>
+                      )}
+                      {permissions.secrets?.map((secret) => (
+                        <Pill key={`secret-${secret}`} mono>
+                          {t("marketplace.preview.permSecret", { name: secret })}
+                        </Pill>
+                      ))}
+                    </div>
+                  </div>
+                </Section>
               )}
 
               {components && components.skills.length > 0 && (
@@ -803,21 +1166,28 @@ export const PluginPreviewDialog: FC<{
                         icon={<WebhookIcon />}
                         name={c.name}
                         description={
-                          c.matcher
-                            ? t("marketplace.preview.hookMatcher", {
-                                matcher: c.matcher,
-                              })
-                            : undefined
+                          c.mcpTool
+                            ? `${c.mcpTool.server}.${c.mcpTool.tool}`
+                            : c.matcher
+                              ? t("marketplace.preview.hookMatcher", {
+                                  matcher: c.matcher,
+                                })
+                              : undefined
                         }
                         extra={
                           c.event ? (
-                            <span title={c.event}>
-                              <Pill>
-                                {HOOK_EVENT_LABEL_KEY[c.event]
-                                  ? t(HOOK_EVENT_LABEL_KEY[c.event])
-                                  : c.event}
-                              </Pill>
-                            </span>
+                            <Tooltip>
+                              <TooltipTrigger render={<span />}>
+                                <Pill>
+                                  {HOOK_EVENT_LABEL_KEY[c.event]
+                                    ? t(HOOK_EVENT_LABEL_KEY[c.event])
+                                    : c.event}
+                                </Pill>
+                              </TooltipTrigger>
+                              <TooltipContent>
+                                <p>{c.event}</p>
+                              </TooltipContent>
+                            </Tooltip>
                           ) : null
                         }
                         disabled={!c.enabled}

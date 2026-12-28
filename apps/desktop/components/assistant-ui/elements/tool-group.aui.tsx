@@ -11,8 +11,8 @@ import {
 } from "react";
 import { ChevronDownIcon } from "lucide-react";
 import { cva, type VariantProps } from "class-variance-authority";
-import { useScrollLock } from "@/hooks/use-scroll-lock";
 import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
+import { FOLD_ANIMATION_MS, FOLD_EASE } from "@/lib/motion/fold";
 import {
   Collapsible,
   CollapsibleContent,
@@ -20,13 +20,19 @@ import {
 } from "@/components/ui/collapsible";
 import { cn } from "@/lib/utils";
 
-const ANIMATION_DURATION = 200;
 
 const toolGroupVariants = cva("aui-tool-group-root group/tool-group w-full", {
   variants: {
     variant: {
       outline: "rounded-lg border py-3",
       ghost: "",
+      /**
+       * 无组头形态（组里暂时只有思考、还没有工具调用）：只提供一个稳定的
+       * 容器，不画引导线/缩进/限高。存在的意义是让「思考 → 首个工具」那一拍
+       * 只换根节点属性、不重挂整棵子树——此前这一段直接渲染 children，工具一
+       * 到就整块换成 ghost 组，思考块重挂、行整体跳一下（2026-12 实测闪烁）。
+       */
+      bare: "",
       muted: "border-muted-foreground/30 bg-muted/30 rounded-lg border py-3",
     },
   },
@@ -70,8 +76,7 @@ function ToolGroupRoot({
   // defaultOpen 只取挂载时那一份：之后流式起落不再改变静止态
   const initialOpenRef = useRef(defaultOpen);
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
-  const lockScroll = useScrollLock(collapsibleRef, ANIMATION_DURATION, "工作块");
-  const allowToggle = useFoldToggleGuard(ANIMATION_DURATION);
+  const allowToggle = useFoldToggleGuard(FOLD_ANIMATION_MS);
 
   const isControlled = controlledOpen !== undefined;
   // 挂载即流式（组随第二条终端调用出现）时先落一帧收起再翻 open：Base UI 对
@@ -90,26 +95,24 @@ function ToolGroupRoot({
   useLayoutEffect(() => {
     if (prevStreamingRef.current === streaming) return;
     prevStreamingRef.current = streaming;
-    // 流式收尾的自动收起也有高度动画，同样要钉住滚动位置；只有静止态本就是
-    // 收起（没默认展开、用户没碰过）时展开态才会变化，其余过渡不需要锁
+    // 流式收尾的自动收起也有高度动画，滚动由折叠滚动协调器统一处理；只有
+    // 静止态本就是收起（没默认展开、用户没碰过）时展开态才会变化，其余过渡不需要锁
     if (!isControlled && userOpen === null && !initialOpenRef.current) {
       // 自动收尾也占住节流窗口：用户在动画期间点开合不该再叠一段
       allowToggle.mark();
-      lockScroll();
     }
-  }, [streaming, isControlled, userOpen, lockScroll, allowToggle]);
+  }, [streaming, isControlled, userOpen, allowToggle]);
 
   const handleOpenChange = useCallback(
     (open: boolean) => {
       // 高度动画期间吞掉后续开合：两套 scroll 补偿叠加会上下抖
       if (!allowToggle()) return;
-      lockScroll();
       if (!isControlled) {
         setUserOpen(open);
       }
       controlledOnOpenChange?.(open);
     },
-    [allowToggle, lockScroll, isControlled, controlledOnOpenChange],
+    [allowToggle, isControlled, controlledOnOpenChange],
   );
 
   return (
@@ -132,7 +135,7 @@ function ToolGroupRoot({
       )}
       style={
         {
-          "--animation-duration": `${ANIMATION_DURATION}ms`,
+          "--animation-duration": `${FOLD_ANIMATION_MS}ms`,
         } as React.CSSProperties
       }
       {...props}
@@ -195,7 +198,7 @@ function ToolGroupTrigger({
         data-slot="tool-group-trigger-chevron"
         className={cn(
           "aui-tool-group-trigger-chevron size-3 shrink-0",
-          "transition-[transform,opacity] duration-(--animation-duration) ease-drawer motion-reduce:transition-none",
+          `transition-[transform,opacity] duration-(--animation-duration) ${FOLD_EASE} motion-reduce:transition-none`,
           "-rotate-90",
           // 同 thinking/tool 行：悬浮整组、键盘聚焦或已展开才显示箭头
           "opacity-0 group-hover/tool-group-root:opacity-100 group-focus-visible/trigger:opacity-100",
@@ -270,10 +273,14 @@ function ToolGroupContent({
 
   return (
     <CollapsibleContent
+      // 不跑内层 fade：opacity/transform/filter 关键帧会把工具块内容临时提升为
+      // 合成层，Windows 分数 DPR + 宽列半像素原点下展开时文字会重栅格化
+      // （约 1px 轻抖）。思考块已按同口径关掉，这里保持一致。
+      fade={false}
       data-slot="tool-group-content"
       className={cn(
         "aui-tool-group-content relative overflow-hidden text-sm outline-none",
-        "group/collapsible-content ease-drawer motion-reduce:animate-none",
+        `group/collapsible-content ${FOLD_EASE} motion-reduce:animate-none`,
         "data-closed:animate-collapsible-up",
         "data-open:animate-collapsible-down",
         "data-closed:fill-mode-forwards",
@@ -289,7 +296,7 @@ function ToolGroupContent({
         //  · 视口滚动管理器：区分「滚轮被这层吃掉（视口没动）」与「滚轮滚的是
         //    视口」——前者不该被当成用户去读历史（否则整轮交权，正在流的回复
         //    不再跟随）。
-        //  · useScrollLock：找「最近滚动祖先」时跳过它——锁要落在真正被读的
+        //  · 折叠滚动协调器：找「最近滚动祖先」时跳过它——锁要落在真正被读的
         //    容器（聊天视口）上，落在内层列表会让视口的钉位/让位整段失效。
         data-inner-scroll=""
         className={cn(
@@ -302,15 +309,18 @@ function ToolGroupContent({
           // 不加 overscroll-contain：滚到内层尽头后继续滚要能串到聊天视口，
           // 否则用户「读完这段继续往下」的动作会被内层吞掉。
           "group-data-[variant=ghost]/tool-group-root:max-h-[min(60dvh,28rem)] group-data-[variant=ghost]/tool-group-root:overflow-y-auto group-data-[variant=ghost]/tool-group-root:overflow-x-hidden",
+          // 恒预留滚动条槽位：跨过 max-h 时滚动条出现/消失不再改变行内容宽
+          // （Windows 经典滚动条占 6px，会整块横移）。思考正文/工具输出同口径。
+          "[scrollbar-gutter:stable]",
           // 左侧引导线画在滚动容器上（不是行容器上）：线要一直贯穿可见的
           // 那一段，行容器比容器高，线跟着内容滚走后下半段会缺一截。
           "group-data-[variant=ghost]/tool-group-root:border-border/60 group-data-[variant=ghost]/tool-group-root:border-s",
-          // 引导线往里挂一档（ms-1 = 4px）：贴着消息列左缘时它读起来像消息
-          // 面板的分隔线，而不是「组头下面的子树」。挂进去后线落在组头文字
-          // 的右侧一点，展开的内容整块缩进到组头之下——和文件树里的层级
-          // 引导线同构。用 ms-*（逻辑方向）而不是 ml-*：线本身是 border-s
-          // （逻辑起始边），RTL 下要跟着翻。
-          "group-data-[variant=ghost]/tool-group-root:ms-1",
+          // 引导线往里挂一档（ms-2 = 8px）：对齐组头 16px 图标（size-4）的
+          // 中心；此前 ms-1 偏左 4px，竖线没挂在图标正下方。挂进去后离开消息
+          // 列左缘，不会读成消息面板的分隔线，展开的内容也整块缩进到组头之
+          // 下——和文件树里的层级引导线同构。用 ms-*（逻辑方向）而不是
+          // ml-*：线本身是 border-s（逻辑起始边），RTL 下要跟着翻。
+          "group-data-[variant=ghost]/tool-group-root:ms-2",
         )}
       >
         <div
@@ -321,6 +331,9 @@ function ToolGroupContent({
             // （ps-3 让行内容退到引导线后）。组内行距 gap-1 与消息正文的 part
             // 间距对齐——组内外必须是同一个值，否则折叠组一开合节奏就跳。
             "group-data-[variant=ghost]/tool-group-root:gap-1 group-data-[variant=ghost]/tool-group-root:ps-3 group-data-[variant=ghost]/tool-group-root:py-0.5",
+            // bare（还没有组头的思考段）：没有缩进/引导线，行距仍与消息正文
+            // 的 part 间距一致，免得思考块与后到的工具行贴在一起
+            "group-data-[variant=bare]/tool-group-root:gap-1",
             "group-data-[variant=outline]/tool-group-root:mt-3 group-data-[variant=outline]/tool-group-root:border-t group-data-[variant=outline]/tool-group-root:px-4 group-data-[variant=outline]/tool-group-root:pt-3",
             "group-data-[variant=muted]/tool-group-root:mt-3 group-data-[variant=muted]/tool-group-root:border-t group-data-[variant=muted]/tool-group-root:px-4 group-data-[variant=muted]/tool-group-root:pt-3",
             // 子行不再逐条做入场动画（fade + slide + blur + 40/80/120/160ms 错峰）：

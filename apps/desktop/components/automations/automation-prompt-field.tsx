@@ -86,7 +86,7 @@ export const AutomationPromptField: FC<{
           // 是 14px 表单，16px 正文会压过 18px 页标题、和 14px 小节标题打架
           // （--composer-radius/padding 只在会话子树挂载，这里给同款回退值）
           className={cn(
-            "relative flex w-full cursor-text flex-col gap-1.5 rounded-[var(--composer-radius,1rem)] border border-border/50 bg-background p-[var(--composer-padding,0.75rem)]",
+            "relative flex w-full cursor-text flex-col gap-1.5 rounded-[var(--composer-radius,1rem)] border border-border/50 bg-muted/30 p-[var(--composer-padding,0.75rem)]",
             directiveChipVariants,
             className,
           )}

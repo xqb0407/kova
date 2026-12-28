@@ -97,7 +97,8 @@ export interface ApplyBrowserPermissionPolicyOptions {
   logger: BrowserPermissionLogger;
   /** 缺省时敏感权限一律拒绝（安全闭环先行）。 */
   prompt?: (request: BrowserPermissionPromptRequest) => Promise<BrowserPermissionAction>;
-  getSitePermission: (origin: string, permission: string) => "allow" | "deny" | undefined;
+  /** 站点记录：allow / deny 直接生效；ask（仅 agent 能力会写）与"无记录"一样走询问 */
+  getSitePermission: (origin: string, permission: string) => "allow" | "deny" | "ask" | undefined;
   writeSitePermission: (origin: string, permission: string, state: "allow" | "deny") => void;
   /** agent 动作期间为真：权限请求立即拒绝，不让页面卡 20 秒。 */
   isAutomationActive?: () => boolean;

@@ -4,7 +4,7 @@
  * - 有密码：ssh2 库（CLI 无法非交互输密码），连接池多路复用。
  * 两者信封一致（RemoteRunResult），上层工具无感知。
  */
-import type { RemoteTarget } from "../../types";
+import { isWslRemoteTarget, type RemoteTarget } from "../../types";
 import {
   runSshRemote,
   runSshScript,
@@ -15,11 +15,12 @@ import {
   type RemoteRunOptions,
   type RemoteRunResult,
 } from "./ssh-exec";
+import { runWslRemote, runWslBash, startWslBash } from "./wsl-exec";
 import { runSsh2Remote, execSsh2Stream, type PasswordTarget } from "./ssh2-client";
 import { spawn, type ChildProcess } from "node:child_process";
 
 export function hasPassword(target: RemoteTarget): target is PasswordTarget {
-  return typeof target.password === "string" && target.password.length > 0;
+  return !isWslRemoteTarget(target) && typeof target.password === "string" && target.password.length > 0;
 }
 
 /** 统一入口：cd 包装 + 非零退出抛错（resolveOnNonZeroExit 可覆盖） */
@@ -28,6 +29,9 @@ export function remoteExec(
   command: string,
   options?: RemoteRunOptions,
 ): Promise<RemoteRunResult> {
+  if (isWslRemoteTarget(target)) {
+    return runWslRemote(target, command, options);
+  }
   if (hasPassword(target)) {
     return runSsh2Remote(target, remoteScript(command, options?.cwd), options);
   }
@@ -46,6 +50,9 @@ export function remoteExecBash(
 ): Promise<RemoteRunResult> {
   const script = remoteBashScript(command, cwd);
   const opts: RemoteRunOptions = { ...options, resolveOnNonZeroExit: true };
+  if (isWslRemoteTarget(target)) {
+    return runWslBash(target, command, cwd, options);
+  }
   if (hasPassword(target)) {
     return runSsh2Remote(target, script, opts);
   }
@@ -66,6 +73,10 @@ export function startRemoteBash(
   cwd: string,
   onData: (chunk: string) => void,
 ): RemoteBashHandle {
+  if (isWslRemoteTarget(target)) {
+    const handle = startWslBash(target, command, cwd, onData);
+    return { stop: handle.stop, whenDone: handle.whenDone };
+  }
   const script = remoteBashScript(command, cwd);
   if (hasPassword(target)) {
     // ssh2：通道生命周期由连接池管理；whenClose 即任务退出。

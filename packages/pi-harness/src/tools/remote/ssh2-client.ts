@@ -11,10 +11,10 @@
  */
 import { Client as SSH2Client, type ClientChannel, type ConnectConfig } from "ssh2";
 import { createHash } from "node:crypto";
-import type { RemoteTarget } from "../../types";
+import type { SshRemoteTarget } from "../../types";
 import { RemoteSshError } from "./ssh-exec";
 
-export type PasswordTarget = RemoteTarget & { password: string };
+export type PasswordTarget = SshRemoteTarget & { password: string };
 
 const READY_TIMEOUT_MS = 60_000;
 const KEEPALIVE_INTERVAL_MS = 15_000;

@@ -155,7 +155,10 @@ export interface UhpBridge {
   listSessions(): Promise<UhpSessionSummary[]>;
   getHistory(args: { sessionId: string; threadId: string }): Promise<UhpHistoryResult>;
   deleteSession(sessionId: string): Promise<void>;
-  addFrameTap(tap: (frame: Record<string, unknown>) => void): () => void;
+  addFrameTap(
+    tap: (frame: Record<string, unknown>) => void,
+    options?: { skipLargeReplies?: boolean },
+  ): () => void;
 }
 
 export type UhpActiveTask = {

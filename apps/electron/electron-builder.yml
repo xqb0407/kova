@@ -16,8 +16,8 @@ files:
 extraResources:
   # sidecar 二进制必须在 asar 之外（可执行文件）——宿主经 process.resourcesPath/binaries 拉起。
   # 按目标架构取对应目录：binaries/mac-arm64 / binaries/mac-x64（各自只放本架构的
-  # kova-worker / kova-automation）。三元组副本留在 binaries/ 根目录，不参与打包，
-  # 避免同一份 ~90-100MB 的二进制背两遍。
+  # kova-worker / kova-automation / kova）。三元组副本留在 binaries/ 根目录，不参与
+  # 打包，避免同一份 ~90-100MB 的二进制背两遍。
   # filter 是保险：万一有人在目录里跑过侧车（本机模式会落下 *.db 与 sessions/），
   # 不让这些运行残留进包；after-pack.cjs 会断言包内只有稳定别名且架构匹配。
   - from: binaries/${os}-${arch}
@@ -29,6 +29,7 @@ extraResources:
       - "!sessions/**"
       - "!kova-worker-*"
       - "!kova-automation-*"
+      - "!kova-*-*"
   # Apache-2.0 与第三方许可要求随分发提供许可与声明；放 resources 根目录（asar 外），
   # 安装后可在应用资源目录直接查看。
   - from: ../../LICENSE

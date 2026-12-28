@@ -86,6 +86,7 @@ export function openSearchHit(
       return "keep-open"; // 回填查询词，不关闭面板
     case "action":
       hit.hit.run();
-      return "keep-open";
+      // 清空搜索历史保留弹窗（用户还可能继续搜），其余动作执行后关闭弹窗
+      return hit.hit.id === "action:clear-history" ? "keep-open" : "close";
   }
 }

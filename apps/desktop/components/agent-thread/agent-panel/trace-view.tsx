@@ -457,7 +457,7 @@ const RunHeader: FC<{
   return (
     <div className="shrink-0 px-3 pt-2.5 pb-2">
       <div className="text-2xs text-muted-foreground flex flex-wrap items-center gap-x-2 gap-y-1">
-        <span className="max-w-[45%] truncate font-mono">
+        <span className="min-w-0 truncate font-mono">
           run_{run.traceId.slice(0, 8)}
         </span>
         <span aria-hidden>·</span>
