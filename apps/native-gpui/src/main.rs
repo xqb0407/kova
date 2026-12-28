@@ -32,10 +32,11 @@ mod terminal;
 mod modal;
 
 mod bridge;
+mod harness;
 mod chat_state;
 mod panel_state;
 mod markdown_view;
-mod app_ui;
+mod app_v3;
 
 use gpui::{point, prelude::*, px, size, Bounds, Hsla, TitlebarOptions, WindowBounds, WindowOptions};
 
@@ -60,20 +61,20 @@ fn main() {
             }),
             ..Default::default()
         };
-        let weak_for_reg: std::rc::Rc<std::cell::RefCell<Option<gpui::WeakEntity<app_ui::KovaApp>>>> =
+        let weak_for_reg: std::rc::Rc<std::cell::RefCell<Option<gpui::WeakEntity<app_v3::KovaApp>>>> =
             std::rc::Rc::new(std::cell::RefCell::new(None));
         let weak_slot = weak_for_reg.clone();
         let handle = cx.open_window(opts, move |window, cx| {
-            let e = cx.new(|cx| app_ui::KovaApp::new(window, cx));
+            let e = cx.new(|cx| app_v3::KovaApp::new(window, cx));
             *weak_slot.borrow_mut() = Some(e.downgrade());
             e
         }).unwrap();
         if let Some(weak) = weak_for_reg.borrow().clone() {
-            app_ui::instances_registry().lock().unwrap().push(weak);
+            app_v3::instances_registry().lock().unwrap().push(weak);
         }
         drop(handle);
 
-        let registry = app_ui::instances_registry();
+        let registry = app_v3::instances_registry();
         cx.on_app_quit(move |cx| {
             let list = registry.lock().unwrap().clone();
             for weak in list {
