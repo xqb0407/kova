@@ -41,6 +41,8 @@ export interface EditorSpec extends EditorApp {
   appPaths: string[];
   /** CLI 命令名（VS Code / Zed / JetBrains 等）；没有则为 null */
   command: string | null;
+  /** Windows 可执行文件名（Code.exe 等）：注册表发现按它拼路径 */
+  exeNames?: string[];
   /** Windows JetBrains 按版本目录安装：扫 <root>/<prefix*>\/bin/<exe> */
   versioned?: {
     roots: string[];
@@ -176,6 +178,8 @@ function windowsSpecs(env: Record<string, string | undefined>): EditorSpec[] {
     name,
     kind,
     command,
+    // appPaths 是完整路径；exeNames 只留文件名，供注册表按安装目录拼接
+    exeNames: [...new Set(exeNames.map((item) => win32.basename(item)).filter(Boolean))],
     appPaths: exeNames,
   });
   const windowsLocal = (...segments: string[]) =>
@@ -194,6 +198,7 @@ function windowsSpecs(env: Record<string, string | undefined>): EditorSpec[] {
     name,
     kind: "editor",
     command,
+    exeNames,
     appPaths: [],
     versioned: {
       // 只扫标准安装目录；Toolbox 是 <product>/ch-0/<build>/bin 的嵌套结构，
@@ -205,7 +210,7 @@ function windowsSpecs(env: Record<string, string | undefined>): EditorSpec[] {
     },
   });
 
-  return [
+  const specs: EditorSpec[] = [
     app("vscode", "VS Code", [
       windowsLocal("Microsoft VS Code", "Code.exe"),
       ...windowsProgram("Microsoft VS Code", "Code.exe"),
@@ -220,9 +225,13 @@ function windowsSpecs(env: Record<string, string | undefined>): EditorSpec[] {
       ...windowsProgram("Cursor", "Cursor.exe"),
     ], "cursor"),
     app("trae", "Trae", [
+      // 官方安装器落地的可执行文件名是 "Trae CN.exe"（含空格），不是 Trae.exe
+      windowsLocal("Trae CN", "Trae CN.exe"),
+      windowsLocal("Trae", "Trae CN.exe"),
       windowsLocal("Trae CN", "Trae.exe"),
       windowsLocal("Trae", "Trae.exe"),
-      ...windowsProgram("Trae CN", "Trae.exe"),
+      ...windowsProgram("Trae CN", "Trae CN.exe"),
+      ...windowsProgram("Trae", "Trae.exe"),
     ]),
     app("zed", "Zed", [
       windowsLocal("Zed", "zed.exe"),
@@ -302,6 +311,195 @@ function windowsSpecs(env: Record<string, string | undefined>): EditorSpec[] {
       "terminal",
     ),
   ];
+  return withWindowsRegistryPaths(specs);
+}
+
+/* ------------------------- Windows 注册表发现 ------------------------- */
+
+/** Uninstall 里的产品名 → 编辑器 id；匹配时按别名长度降序，避免 IDEA CE 被 IDEA 抢走 */
+const WINDOWS_REGISTRY_ALIASES: { id: string; alias: string }[] = [
+  { id: "vscode-insiders", alias: "visual studio code insiders" },
+  { id: "vscode", alias: "visual studio code" },
+  { id: "idea-ce", alias: "intellij idea community edition" },
+  { id: "idea-ce", alias: "intellij idea ce" },
+  { id: "idea", alias: "intellij idea" },
+  { id: "webstorm", alias: "webstorm" },
+  { id: "pycharm", alias: "pycharm" },
+  { id: "goland", alias: "goland" },
+  { id: "phpstorm", alias: "phpstorm" },
+  { id: "rubymine", alias: "rubymine" },
+  { id: "datagrip", alias: "datagrip" },
+  { id: "clion", alias: "clion" },
+  { id: "rider", alias: "rider" },
+  { id: "sublime", alias: "sublime text" },
+  { id: "cursor", alias: "cursor" },
+  { id: "trae", alias: "trae" },
+  { id: "zed", alias: "zed" },
+  { id: "qoder", alias: "qoder" },
+  { id: "codebuddy", alias: "codebuddy" },
+];
+
+/** 解析 `reg query ... /s` 的值行：键路径 + 值名 + 值 */
+function parseRegRows(text: string): { key: string; name: string; value: string }[] {
+  const rows: { key: string; name: string; value: string }[] = [];
+  let key = "";
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trimEnd();
+    if (!line) continue;
+    if (/^HKEY_/i.test(line)) {
+      key = line.trim();
+      continue;
+    }
+    const match = line.match(/^\s+(.+?)\s{2,}(REG_[A-Z_]+)\s*(.*)$/);
+    if (!match) continue;
+    rows.push({ key, name: match[1].trim(), value: match[3].trim() });
+  }
+  return rows;
+}
+
+export type WindowsRegistrySnapshot = {
+  /** App Paths：exe 小写名 → 登记的全路径 */
+  appPaths: Map<string, string>;
+  /** Uninstall 项：DisplayName + InstallLocation */
+  installs: { name: string; location: string }[];
+};
+
+let windowsRegistryCache: WindowsRegistrySnapshot | null = null;
+let windowsRegistryWarm: Promise<void> | null = null;
+
+/** 注册表查询根。WOW6432Node 是 32 位安装器的独立视图，64 位进程按常规路径查不到。 */
+const WINDOWS_REGISTRY_ROOTS = {
+  appPaths: [
+    "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths",
+    "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths",
+    "HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\App Paths",
+  ],
+  uninstall: [
+    "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
+    "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
+    "HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
+  ],
+};
+
+/**
+ * reg.exe 通过管道输出时用系统 OEM 代码页（简体中文为 cp936），不是 UTF-8。
+ * 先按 UTF-8 严格解码，失败再按 GBK 兜底——否则含中文的安装目录会变成乱码，
+ * 拼出的路径必然不存在。
+ */
+function decodeRegOutput(buffer: Buffer): string {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(buffer);
+  } catch {
+    try {
+      return new TextDecoder("gbk").decode(buffer);
+    } catch {
+      return buffer.toString("utf8");
+    }
+  }
+}
+
+/**
+ * 注册表快照（同步读缓存）。未预热时返回空快照，调用方退回固定候选路径。
+ *
+ * 这里刻意不做系统调用：菜单请求走同步链路，一旦在请求里跑 reg.exe 会把主进程
+ * 阻塞到秒级（Uninstall 递归导出）。读取交给 warmWindowsRegistrySnapshot 在启动后异步完成。
+ */
+export function windowsRegistrySnapshot(): WindowsRegistrySnapshot {
+  return windowsRegistryCache ?? { appPaths: new Map(), installs: [] };
+}
+
+/**
+ * 异步预热注册表快照：App Paths（exe → 全路径）与 Uninstall 的 InstallLocation。
+ *
+ * 为什么需要：固定候选只覆盖 `%LOCALAPPDATA%\Programs` 与 `Program Files`，
+ * 装在 `D:\devTools\Trae CN` 这类自定义目录的编辑器会被漏掉。注册表是系统自己记的
+ * 安装信息，仍按产品白名单匹配，不做磁盘扫描。读不到就留空快照，退回固定候选。
+ */
+export function warmWindowsRegistrySnapshot(): Promise<void> {
+  if (windowsRegistryWarm) return windowsRegistryWarm;
+  windowsRegistryWarm = (async () => {
+    const snapshot: WindowsRegistrySnapshot = { appPaths: new Map(), installs: [] };
+    if (process.platform !== "win32") {
+      windowsRegistryCache = snapshot;
+      return;
+    }
+    const query = async (key: string): Promise<string> => {
+      try {
+        const result = await execFileAsync("reg.exe", ["query", key, "/s"], {
+          encoding: "buffer",
+          timeout: 4000,
+          windowsHide: true,
+          maxBuffer: 8 * 1024 * 1024,
+        });
+        return decodeRegOutput(result.stdout as unknown as Buffer);
+      } catch {
+        return "";
+      }
+    };
+    for (const root of WINDOWS_REGISTRY_ROOTS.appPaths) {
+      for (const row of parseRegRows(await query(root))) {
+        // 默认值名随系统语言变化（英文 (Default)、中文 (默认)），只能按括号包裹判断
+        if (!/^\(.+\)$/.test(row.name) || !row.value) continue;
+        const exe = row.key.split("\\").pop()?.toLowerCase();
+        if (exe) snapshot.appPaths.set(exe, row.value.replace(/^"|"$/g, ""));
+      }
+    }
+    for (const root of WINDOWS_REGISTRY_ROOTS.uninstall) {
+      const entries = new Map<string, { name: string; location: string }>();
+      for (const row of parseRegRows(await query(root))) {
+        const entry = entries.get(row.key) ?? { name: "", location: "" };
+        const field = row.name.toLowerCase();
+        if (field === "displayname") entry.name = row.value;
+        if (field === "installlocation") {
+          entry.location = row.value.replace(/^"|"$/g, "").replace(/\\+$/, "");
+        }
+        entries.set(row.key, entry);
+      }
+      for (const entry of entries.values()) {
+        if (entry.name && entry.location) snapshot.installs.push(entry);
+      }
+    }
+    windowsRegistryCache = snapshot;
+  })().catch(() => {
+    // 注册表读不到不影响固定候选，留空快照即可
+    windowsRegistryCache = { appPaths: new Map(), installs: [] };
+  });
+  return windowsRegistryWarm;
+}
+
+/** 把注册表发现的路径并进 Windows 候选（自定义安装目录、App Paths 登记） */
+export function mergeWindowsRegistryPaths(
+  specs: EditorSpec[],
+  snapshot: WindowsRegistrySnapshot,
+): EditorSpec[] {
+  if (snapshot.appPaths.size === 0 && snapshot.installs.length === 0) return specs;
+  const aliases = [...WINDOWS_REGISTRY_ALIASES].sort((a, b) => b.alias.length - a.alias.length);
+  for (const spec of specs) {
+    const exeNames = spec.exeNames ?? [];
+    if (exeNames.length === 0) continue;
+    const extra: string[] = [];
+    for (const exe of exeNames) {
+      const hit = snapshot.appPaths.get(exe.toLowerCase());
+      if (hit) extra.push(hit);
+    }
+    for (const install of snapshot.installs) {
+      const alias = aliases.find((entry) => install.name.toLowerCase().includes(entry.alias));
+      if (!alias || alias.id !== spec.id) continue;
+      for (const exe of exeNames) {
+        extra.push(win32.join(install.location, exe));
+        // JetBrains 的标准安装把可执行文件放在 bin/ 下
+        extra.push(win32.join(install.location, "bin", exe));
+      }
+    }
+    if (extra.length > 0) {
+      spec.appPaths = [...new Set([...spec.appPaths, ...extra])].filter(Boolean);
+    }
+  }
+  return specs;
+}
+
+function withWindowsRegistryPaths(specs: EditorSpec[]): EditorSpec[] {
+  return mergeWindowsRegistryPaths(specs, windowsRegistrySnapshot());
 }
 
 function linuxSpecs(): EditorSpec[] {
@@ -823,5 +1021,7 @@ export async function launchEditor(
 export function setupEditorsCommands(
   register: (name: string, fn: (args: any, ctx: any) => any) => void,
 ): void {
+  // 启动后台预热注册表快照：菜单请求只读缓存，避免在用户点击路径上同步跑 reg.exe
+  void warmWindowsRegistrySnapshot();
   register("editors_list", async () => ({ editors: await listEditors() }));
 }

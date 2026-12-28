@@ -14,6 +14,33 @@ export const enChat: typeof zhChat = {
     review: "Review changes", manage: "Manage worktrees", loading: "Loading branches…",
     branchFailed: "Couldn't load branches. Try again.", retry: "Retry", mainMissing: "Select a local Git project",
   },
+  activityView: {
+    toggle: "Activity view",
+    enable: "View activity",
+    disable: "Turn off activity view",
+    attentionTooltip: "View activity (items need attention)",
+    priority: "Priority",
+    pinned: "Pinned",
+    options: "Activity view options",
+    show: "Show",
+    showPriority: "Priority section",
+    showPinned: "Pinned",
+    showScheduled: "Scheduled",
+    restoreDefaults: "Restore defaults",
+    markAllRead: "Mark all as read",
+    archivePriority: "Archive priority chats",
+    archiveConfirmTitle: "Archive {count} priority chats?",
+    archiveConfirmDesc: "Recent chats won't be archived",
+    cancel: "Cancel",
+    archive: "Archive",
+    archiveDone: "Archived {count} chats",
+    markAllReadDone: "Marked {count} chats as read",
+    emptyAttention: "Nothing needs attention",
+    emptyRecent: "No recent chats",
+    emptyAll: "No active chats",
+    today: "Today",
+    yesterday: "Yesterday",
+  },
   sidebar: {
     newChat: "New chat",
     automation: "Automation",
@@ -84,7 +111,7 @@ export const enChat: typeof zhChat = {
     composerUnavailable: "Composer is not ready. Switch back to the chat and try again.",
   },
   turnSummary: {
-    workedFor: "Worked for {time}",
+    workedFor: "Finished in {time}",
     working: "Working",
     // Interrupted-turn status-line copy: elapsed time reads like a normal
     // finish for a turn that actually stopped halfway.
@@ -150,8 +177,8 @@ export const enChat: typeof zhChat = {
     stopCommandAria: "Stop background task #{id}",
   },
   toolGroup: {
-    // Dual-state labels (aligned with ZCode's summaryGroup): running turns use
-    // bare verbs, completed turns switch to the past-tense variants below.
+    // Dual-state labels: running turns use bare verbs, completed turns switch to
+    // the past-tense variants below.
     workThink: "Thinking {count} times",
     workInspect: "Reviewing {count} items",
     workTerminal: "Running {count} commands",
@@ -412,6 +439,33 @@ export const enChat: typeof zhChat = {
     collapsePanel: "Close Agent panel",
     expandSidebar: "Expand sidebar",
     appModeAria: "Work mode: {mode}",
+    menu: {
+      triggerAria: "Chat actions: {title}",
+      pin: "Pin task",
+      unpin: "Unpin task",
+      copy: "Copy",
+      copyPath: "Copy path",
+      copySessionId: "Copy session ID",
+      markUnread: "Mark as unread",
+      markRead: "Mark as read",
+      move: "Move to project…",
+      moveBlocked: "Move to project… ({reason})",
+      reasonRunning: "running",
+      reasonPending: "resolve pending interaction first",
+      reasonWorktree: "worktree session",
+      fork: "Fork",
+      unarchive: "Unarchive",
+      archive: "Archive",
+      delete: "Delete",
+      copiedPath: "Path copied",
+      copiedSessionId: "Session ID copied",
+      copyFailed: "Copy failed",
+      resolveDirFailed: "Couldn't resolve the session folder",
+      branchFailed: "Fork failed",
+      archiveFailed: "Archive failed",
+      unarchiveFailed: "Unarchive failed",
+      deleteFailed: "Delete failed",
+    },
   },
   terminalAction: {
     actionsLabel: "Quick Commands",
@@ -548,7 +602,7 @@ export const enChat: typeof zhChat = {
     locationLocal: "This computer",
     addRemoteHost: "Add remote host…",
     remoteLocationHint:
-      "File access and commands for this remote workspace run over SSH on the selected host.",
+      "File access and commands for this remote workspace run over SSH or Windows WSL on the selected target.",
     sourceFolders: "Source folders",
     remoteSourceHint: "Enter an absolute remote path, or click Browse… to pick a folder",
     sourceHint:
@@ -608,6 +662,7 @@ export const enChat: typeof zhChat = {
     createFailed: "Failed to create workspace: {error}",
     remotePathRequired: "Enter an absolute remote path starting with /",
     remoteHostUnavailable: "The selected remote host is unavailable; choose another",
+    wslDistroUnavailable: "The selected WSL distribution is unavailable; choose another",
     remoteNameExists: 'A remote workspace named "{name}" already exists',
     remotePathExists:
       'That remote folder already belongs to "{name}"; open it from the workspace list instead',
@@ -753,5 +808,19 @@ export const enChat: typeof zhChat = {
     sent: "Sent",
     agentCommentOne: "1 comment",
     agentCommentMany: "{count} comments",
+  },
+  /** Message text-selection annotations */
+  annotation: {
+    popoverTitle: "Add annotation · comment optional",
+    placeholder: "Write a comment (optional); sent with the quoted text",
+    hint: "Optional · Shift + ↵ for a new line",
+    submit: "Add annotation",
+    titleOne: "1 annotation",
+    titleMany: "{count} annotations",
+    delete: "Delete annotation",
+    edit: "Edit",
+    editPlaceholder: "Add an optional comment...",
+    save: "Save",
+    quoteLabel: "Quote",
   },
 };

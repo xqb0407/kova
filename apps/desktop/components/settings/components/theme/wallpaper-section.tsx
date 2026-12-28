@@ -26,7 +26,7 @@ import {
   saveWallpaperSource,
   useWallpaperImage,
 } from "@/lib/theme/wallpaper";
-import { ImageIcon } from "lucide-react";
+import { ImageIcon, TriangleAlertIcon } from "lucide-react";
 import { windowSurfaceAspect } from "@/lib/theme/window-surface";
 import { wallpaperVeil } from "@/lib/theme/palette";
 import { THEME_PRESETS } from "@/lib/theme/presets";
@@ -391,6 +391,29 @@ export const WallpaperSection: FC = () => {
 
         {image && (
           <div className="border-border/60 mt-3 flex flex-col gap-0.5 border-t pt-2">
+            {/* 参数与显示是两条线：enabled 关 / 明暗模式不匹配时窗口不渲染壁纸，
+                但参数保留（重新打开/切模式即恢复）。之前只有预览缩略图上的小徽标
+                提示这个状态，用户会当成「没壁纸了却还能配置」的 bug——这里给出
+                明确的原因说明。 */}
+            {!config.enabled && (
+              <div className="border-amber-500/30 bg-amber-500/10 mt-2 flex items-start gap-2 rounded-xl border px-4 py-3 text-sm leading-relaxed text-amber-900 dark:text-amber-200">
+                <TriangleAlertIcon className="mt-0.5 size-4 shrink-0" />
+                <span>{t("settings.appearance.wallpaperDisabledNotice")}</span>
+              </div>
+            )}
+            {config.enabled &&
+              config.mode !== "both" &&
+              config.mode !== (isDark ? "dark" : "light") && (
+                <div className="border-amber-500/30 bg-amber-500/10 mt-2 flex items-start gap-2 rounded-xl border px-4 py-3 text-sm leading-relaxed text-amber-900 dark:text-amber-200">
+                  <TriangleAlertIcon className="mt-0.5 size-4 shrink-0" />
+                  <span>
+                    {t("settings.appearance.wallpaperModeNotice", {
+                      mode: config.mode === "dark" ? t("settings.appearance.dark") : t("settings.appearance.light"),
+                      current: isDark ? t("settings.appearance.dark") : t("settings.appearance.light"),
+                    })}
+                  </span>
+                </div>
+              )}
             <SettingRow label={t("settings.appearance.wallpaperEnable")} desc={t("settings.appearance.wallpaperEnableDesc")}>
               <Switch
                 checked={config.enabled}

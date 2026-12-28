@@ -206,6 +206,25 @@ export function recoverableInfoFor(
   return sessionId ? (recoverableSessions.get(sessionId) ?? null) : null;
 }
 
+/** 批量快照（活动视图用）：返回可恢复会话 id 的只读集合（内容不变引用不变） */
+let recoverableIdsCache: ReadonlySet<string> = new Set();
+
+export function getRecoverableSessionIds(): ReadonlySet<string> {
+  const next = new Set(recoverableSessions.keys());
+  if (
+    next.size === recoverableIdsCache.size &&
+    [...next].every((id) => recoverableIdsCache.has(id))
+  ) {
+    return recoverableIdsCache;
+  }
+  recoverableIdsCache = next;
+  return recoverableIdsCache;
+}
+
+export function subscribeRecoverableSessions(cb: () => void): () => void {
+  return subscribe(cb);
+}
+
 /** 侧栏列表项 hook：幂等拉起订阅+种子，随集合变更重渲染 */
 export function usePiSessionRecoverable(
   sessionId: string | undefined,

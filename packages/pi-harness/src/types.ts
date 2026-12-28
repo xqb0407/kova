@@ -89,6 +89,8 @@ export type SessionSummary = {
   modified: string; // ISO
   cwd: string;
   archived?: boolean; // 归档标记：列表默认隐藏，正文不动
+  /** 未读状态（后端 sessions.unread 投影） */
+  hasUnread?: boolean;
   /** 会话级偏好（undefined = 从未变更过；切回会话时恢复模式/模型用） */
   mode?: "agent" | "plan" | "ask";
   approvalLevel?: ApprovalLevel;
@@ -378,7 +380,9 @@ export type SteerEntry = {
 };
 
 /** 远程执行目标（SSH）：会话绑定后工具调用经 SSH 在远端执行 */
-export type RemoteTarget = {
+export type SshRemoteTarget = {
+  /** 缺省/ssh = SSH；显式字段利于判别联合与后续扩展 */
+  kind?: "ssh";
   /** 主机名/IP 或 ~/.ssh/config 别名（别名时 port/username 交由 ssh config 解析） */
   host: string;
   port?: number;
@@ -392,8 +396,35 @@ export type RemoteTarget = {
   password?: string;
 };
 
+/** WSL 远程执行目标（Windows 主机）：经 wsl.exe 在指定发行版内执行 POSIX 命令 */
+export type WslRemoteTarget = {
+  kind: "wsl";
+  /** WSL 发行版名（`wsl --list --quiet` 的条目，大小写敏感） */
+  distro: string;
+  /** 发行版内执行用户（可选；缺省为该发行版默认用户） */
+  user?: string;
+};
+
+/** 远程执行目标：SSH 或 Windows WSL */
+export type RemoteTarget = SshRemoteTarget | WslRemoteTarget;
+
+export function isWslRemoteTarget(target: RemoteTarget): target is WslRemoteTarget {
+  return target.kind === "wsl";
+}
+
+export function isSshRemoteTarget(target: RemoteTarget): target is SshRemoteTarget {
+  return target.kind !== "wsl";
+}
+
 /** 去掉密码等秘密后的远程目标（转录 header 落盘唯一允许的形状） */
-export function sanitizeRemoteForHeader(remote: RemoteTarget): Omit<RemoteTarget, "password"> {
+export function sanitizeRemoteForHeader(remote: RemoteTarget): RemoteTarget {
+  if (isWslRemoteTarget(remote)) {
+    return {
+      kind: "wsl",
+      distro: remote.distro,
+      ...(remote.user?.trim() ? { user: remote.user.trim() } : {}),
+    };
+  }
   const { password: _password, ...rest } = remote;
   return rest;
 }
@@ -407,6 +438,10 @@ export type Running = {
   cwd: string;
   /** 会话类型（索引行 kind）："" / undefined = 普通任务；"side_chat" = 划词辅助会话 */
   sessionKind?: string;
+  /** 转录含继承的 hidden 父历史（恢复时按 hidden 行算出）：辅助会话恒为 true；
+   *  辅助会话提升为普通会话后 kind 清空、它仍为 true——标题范围这类「不能把父
+   *  历史当本会话内容」的地方看它，不看 kind。 */
+  inheritedContext?: boolean;
   /** Agent Teams 成员身份：true = teammate（新会话显式传入）；false = 明确不是；
    *  undefined = 从持久化会话恢复的 delegated 会话，需要按 team.json 反查。 */
   teamMember?: boolean;
@@ -529,22 +564,44 @@ export type Running = {
    * 不再经 pi-agent-core 的 followUp 排空补丁。
    */
   streamRetryPending?: {
-    /** 下一轮要注入的 [[auto-continue]] / [[goal-continue]] 消息 */
-    message: AgentMessage;
+    /** 下一轮要注入的 [[auto-continue]] / [[goal-continue]] 消息（continue 重发模式不使用） */
+    message?: AgentMessage;
     /** 已消耗的续跑次数（用于 UI 与预算判定） */
     attempt: number;
     /** 原始 provider 错误文本；重试放弃时补发 error chunk */
     errorMessage?: string;
+    /**
+     * 重发方式：缺省 "prompt" = 注入续跑消息；
+     * "continue" = 丢弃本次 partial 后按原上下文重跑同一请求（重复循环重发）。
+     */
+    mode?: "prompt" | "continue";
+    /** 数据重试卡片归类码（缺省 STREAM_INTERRUPTED；重复循环 = MODEL_REPETITION_LOOP） */
+    code?: string;
   };
   /** 暂缓上报的流中断错误：决定不重试（队列让位/预算耗尽/目标暂停）时补发 */
   deferredStreamError?: { message: string };
+  /**
+   * 当前模型请求的流式重复循环检测器（message_start 建新、message_end 清）。
+   * 只在当前请求处于检测预算内时由 stream.ts 喂 delta。
+   */
+  repetitionLoopDetector?: import("./agent/repetition-loop").RepetitionLoopDetector;
+  /** 重复循环已触发中止：本次 partial 需在 message_end 丢弃（不落盘/不回灌） */
+  repetitionLoopAbort?: { path: string; ratio: number; chars: number } | null;
+  /** 本用户轮（同一请求重发链）已因重复循环重发的次数；正常完成后清零，上限 2 */
+  repetitionLoopResends?: number;
+  /** 重复循环中止后等待收尾：turn_end 跳过 goal/续跑等分支，由 streamRetryPending 接管 */
+  repetitionLoopYield?: boolean;
+  /** prepareNextTurn 调用序号（mid-turn 阈值压缩熔断窗口；每用户轮重置） */
+  prepareNextTurnIndex?: number;
+  /** 本用户轮 mid-turn 阈值压缩发生的 prepareNextTurn 序号（窗口内 ≥2 次触发熔断） */
+  thresholdCompactionAt?: number[];
+  /** 本用户轮 mid-turn 阈值压缩累计次数（≥3 次触发熔断） */
+  midTurnCompactionCount?: number;
   /**
    * 当前正在跑的模型请求是「流中断自动重试」：首个可见内容到达前，
    * dispatchPrompt 收到的新用户消息会抢占（中止重试、让队列接棒）。
    */
   activeTurnIsStreamRetry?: boolean;
-  /** 本用户 prompt 轮内 autoVerify 已注入的验证 followUp 次数（每轮重置，同 lengthContinues；缺省视为 0） */
-  verifyContinues?: number;
   /** 本用户 prompt 轮内 Stop 钩子要求继续工作的次数（每轮重置；防钩子死循环） */
   stopHookContinues?: number;
   /** 当前模式（agent = 正常执行；plan = 只读勘察 + 计划编写；ask = 纯问答只读；goal = 完整工具集 + 自治续跑） */

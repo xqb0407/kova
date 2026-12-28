@@ -1,17 +1,14 @@
 /**
- * 结果 → 渲染序列（纯函数）。
+ * 结果 → 渲染序列（纯函数，面向 ChatGPT/Codex 风格的搜索弹窗）。
  *
- * 输出是「组标签 + 命中行」交错的一维数组，命中行自带 selectableIndex
- *（键盘导航的下标），构建时一次算好——渲染层不再做跨组 offset 拼接，
- * 也没有逐行回数的 O(n²)。
- *
- * 三类输入对应三种视图：
- * - 命令模式（`>` 前缀）：只有命令行；
- * - 空查询：默认页（最近会话 / 最近产物 / 搜索历史）；
- * - 有查询：按 scope 过滤，`all` 页每域配额截断。
+ * 保留原有全部搜索域：全部 / 会话 / 内容 / 产物 / 资料库 / 项目，外加「操作」：
+ * - 命令模式（`>` 前缀）或「操作」页签：只出匹配的操作项；
+ * - 空查询 + 全部页签：「快捷操作」（新聊天 / 打开文件夹）+「聊天」（最近会话）；
+ * - 有查询：严格按当前页签过滤域，「全部」页每域配额截断。
  */
 import {
   ALL_LIMITS,
+  LIBRARY_OWNER_KEY,
   type SearchDefaultData,
   type SearchHit,
   type SearchResultSet,
@@ -24,13 +21,11 @@ export type BuildRowsInput = {
   isAction: boolean;
   trimmed: string;
   scope: SearchScope;
-  /** 已按前缀过滤的命令（命令模式下使用） */
   actions: ActionCommand[];
   result: SearchResultSet;
   fallback: SearchDefaultData;
 };
 
-/** 构建序列：内部计数器保证 selectableIndex 与「可选中行出现序」一致 */
 export function buildSearchRows(input: BuildRowsInput): SearchRow[] {
   const rows: SearchRow[] = [];
   let selectableIndex = 0;
@@ -52,59 +47,54 @@ export function buildSearchRows(input: BuildRowsInput): SearchRow[] {
   const cut = <T,>(list: T[], limit: number): T[] =>
     input.scope === "all" ? list.slice(0, limit) : list;
 
-  if (input.isAction) {
-    for (const cmd of input.actions) pushHit({ kind: "action", hit: cmd });
+  const { result, fallback, scope, trimmed, isAction } = input;
+
+  if (isAction || scope === "actions") {
+    pushGroup("操作", input.actions.map((hit) => ({ kind: "action" as const, hit })));
     return rows;
   }
-
-  const { result, fallback, scope, trimmed } = input;
 
   if (!trimmed) {
-    // 默认页只属于「全部」页签：其他 scope 下没有"最近内容"的语义
-    if (scope !== "all") return rows;
-    pushGroup(
-      "最近会话",
-      fallback.sessions
-        .slice(0, ALL_LIMITS.sessions)
-        .map((hit) => ({ kind: "session" as const, hit })),
-    );
-    pushGroup(
-      "最近产物",
-      fallback.artifacts
-        .slice(0, ALL_LIMITS.artifacts)
-        .map((hit) => ({ kind: "artifact" as const, hit })),
-    );
-    pushGroup(
-      "搜索历史",
-      fallback.history
-        .slice(0, ALL_LIMITS.history)
-        .map((hit) => ({ kind: "history" as const, hit })),
-      "clear-history",
-    );
+    if (scope === "all") {
+      pushGroup(
+        "快捷操作",
+        input.actions.slice(0, ALL_LIMITS.quickActions).map((hit) => ({
+          kind: "action" as const,
+          hit,
+        })),
+      );
+      pushGroup(
+        "聊天",
+        fallback.sessions
+          .slice(0, ALL_LIMITS.sessions)
+          .map((hit) => ({ kind: "session" as const, hit })),
+      );
+    } else if (scope === "conversations") {
+      pushGroup(
+        "最近会话",
+        fallback.sessions.map((hit) => ({ kind: "session" as const, hit })),
+      );
+    } else if (scope === "artifacts" || scope === "library") {
+      const arts =
+        scope === "library"
+          ? fallback.artifacts.filter((a) => a.sessionId === LIBRARY_OWNER_KEY)
+          : fallback.artifacts;
+      pushGroup(
+        scope === "library" ? "资料库文件" : "最近产物",
+        arts.map((hit) => ({ kind: "artifact" as const, hit })),
+      );
+    }
     return rows;
   }
 
-  const libraryOnly = scope === "library";
-  const artifacts = (
-    libraryOnly
-      ? result.artifacts.filter((h) => h.sessionId === "__library__")
-      : cut(result.artifacts, ALL_LIMITS.artifacts)
-  ).map((hit) => ({ kind: "artifact" as const, hit }));
-
-  // 「项目」把文件名与代码命中并成一组（它们同属项目域，分两组反而割裂）
-  const project: SearchHit[] = [];
-  if (scope === "project" || scope === "all") {
-    for (const hit of cut(result.project.files, ALL_LIMITS.projectFiles)) {
-      project.push({ kind: "projectFile", hit });
-    }
-    for (const hit of cut(result.project.contents, ALL_LIMITS.projectContents)) {
-      project.push({ kind: "projectContent", hit });
-    }
+  // 有查询：严格按 scope 过滤域（保留原有「会话 / 内容 / 产物 / 资料库 / 项目」语义）
+  if (scope === "all") {
+    pushGroup(
+      "快捷操作",
+      input.actions.slice(0, 2).map((hit) => ({ kind: "action" as const, hit })),
+    );
   }
 
-  // 两个页签语义互斥：「会话」= 会话级命中（标题/首条消息），「内容」= 消息
-  // 正文命中。原实现里会话组没有 scope 守卫，选「内容」时仍会冒出会话标题，
-  // 与页签名不符（单测钉住这条）。
   pushGroup(
     "会话",
     scope === "conversations" || scope === "all"
@@ -123,7 +113,26 @@ export function buildSearchRows(input: BuildRowsInput): SearchRow[] {
         }))
       : [],
   );
+  const libraryOnly = scope === "library";
+  const artifacts =
+    scope === "library" || scope === "artifacts" || scope === "all"
+      ? (
+          libraryOnly
+            ? result.artifacts.filter((h) => h.sessionId === LIBRARY_OWNER_KEY)
+            : cut(result.artifacts, ALL_LIMITS.artifacts)
+        ).map((hit) => ({ kind: "artifact" as const, hit }))
+      : [];
   pushGroup(libraryOnly ? "资料库文件" : "产物文件", artifacts);
+
+  const project: SearchHit[] = [];
+  if (scope === "project" || scope === "all") {
+    for (const hit of cut(result.project.files, ALL_LIMITS.projectFiles)) {
+      project.push({ kind: "projectFile", hit });
+    }
+    for (const hit of cut(result.project.contents, ALL_LIMITS.projectContents)) {
+      project.push({ kind: "projectContent", hit });
+    }
+  }
   pushGroup("项目", project);
 
   return rows;

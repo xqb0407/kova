@@ -294,17 +294,69 @@ describe("TurnCheckpointTracker", () => {
   });
 
   test("影子快照失败且只有主根编辑（非 git 主目录）：不出检查点卡", async () => {
-    // 默认 turnStatus 是主根 /w 的 a.ts（primary=true）
+    // 非 git 目录没有 git 改动可看：交付物由产物卡展示。默认 turnStatus 是主根
+    // /w 的 a.ts（primary=true）——“父目录聚合多个 git 仓库”布局同样只出产物卡
     const { tracker, log } = makeTracker(snapshotAt([user("hi"), assistant()]), {
       create: async () => null,
-      edits: { files: 1, added: 2, removed: 0 },
     });
     tracker.begin("s1", "turn-1");
     await tick();
     tracker.settle("s1");
     await tick();
     await tick();
+    // 没有附加根编辑就没有落卡的理由：连所有权层聚合都不必查
     expect(log.some((l) => l.startsWith("push:"))).toBe(false);
+    expect(log).not.toContain("edits");
+  });
+
+  test("影子快照失败但主根与附加根都有编辑：仍落卡，附加根回滚入口保留", async () => {
+    const edits = new Map<string, TurnEdit>([
+      [
+        "p",
+        {
+          root: "/w",
+          rel: "a.ts",
+          primary: true,
+          status: "modified",
+          additions: 3,
+          deletions: 1,
+          exact: true,
+          undoable: true,
+        },
+      ],
+      [
+        "e",
+        {
+          root: "/ext",
+          rel: "z.ts",
+          primary: false,
+          status: "modified",
+          additions: 2,
+          deletions: 0,
+          exact: true,
+          undoable: true,
+        },
+      ],
+    ]);
+    const { tracker, pushes } = makeTracker(snapshotAt([user("hi")]), {
+      create: async () => null,
+      turnStatus: { edits, shared: false },
+      edits: { files: 2, added: 5, removed: 0 },
+    });
+    tracker.begin("s1", "turn-1");
+    await tick();
+    tracker.settle("s1");
+    await tick();
+    await tick();
+
+    expect(pushes).toHaveLength(1);
+    expect(pushes[0]?.cp).toMatchObject({
+      hash: "",
+      paths: ["a.ts"],
+      // files 含附加根文件，大于主根路径数——读侧据此把这张卡与「只有主根」的
+      // 历史空卡（读取即丢弃）区分开
+      files: 2,
+    });
   });
 
   test("cwd 无改动但附加根有编辑：仍落卡，聚合来自所有权层", async () => {

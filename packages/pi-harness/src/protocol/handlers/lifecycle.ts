@@ -1,19 +1,54 @@
 /**
- * 生命周期命令：ping / abort（用户 Stop） / shutdown（宿主优雅终止）。
+ * 生命周期命令：ping / hello（协议版本握手） / abort（用户 Stop） / shutdown（宿主优雅终止）。
  */
 import { logAt, logErr } from "../../log";
 import { cleanupSessionResources } from "@earendil-works/pi-ai";
+import {
+  KOVA_AGENT_CAPABILITIES,
+  KOVA_AGENT_PROTOCOL_VERSION,
+} from "pi-protocol/agent-protocol";
 import { send } from "../stream";
 import { markStdinClosedForShutdown } from "../exit";
 import { abortRun } from "../prompt-pipeline";
 import { running, findRunBySession } from "../../sessions/sessions";
 import { requestPendingStop } from "../../sessions/pending-stops";
 import { cancelAllEntries } from "../../sessions/prompt-queue";
+import { resolveAcpAgentVersion } from "../../acp/config";
 import type { CommandHandler } from "../command";
 
 export const handlers: Record<string, CommandHandler> = {
   ping: async (reqId) => {
     send({ id: reqId, type: "pong" });
+  },
+
+  hello: async (reqId, msg) => {
+    // 协议版本/能力握手：客户端带自己支持的 protocolVersion；主版本高于服务端
+    // 直接拒绝，避免高版本客户端按不存在的语义发送命令。缺省按 v1 兼容处理。
+    const raw = msg.protocolVersion;
+    const clientVersion =
+      typeof raw === "number" && Number.isFinite(raw) ? Math.trunc(raw) : KOVA_AGENT_PROTOCOL_VERSION;
+    if (clientVersion > KOVA_AGENT_PROTOCOL_VERSION) {
+      send({
+        id: reqId,
+        type: "error",
+        errorText:
+          `unsupported agent protocol version ${clientVersion}; ` +
+          `this server supports up to v${KOVA_AGENT_PROTOCOL_VERSION}`,
+        error: {
+          code: "PROTOCOL_VERSION_UNSUPPORTED",
+          source: "runtime",
+          retryable: false,
+        },
+      });
+      return;
+    }
+    send({
+      id: reqId,
+      type: "hello",
+      protocolVersion: KOVA_AGENT_PROTOCOL_VERSION,
+      serverInfo: { name: "kova", version: resolveAcpAgentVersion() },
+      capabilities: KOVA_AGENT_CAPABILITIES,
+    });
   },
 
   abort: async (_reqId, msg) => {

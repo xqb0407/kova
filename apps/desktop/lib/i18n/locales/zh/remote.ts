@@ -15,6 +15,38 @@ export const zhRemote = {
     statusClosed: "已关闭",
     publicAccess: "公网访问",
     quickTunnel: "Cloudflare 快速隧道",
+    tunnelModeLabel: "隧道模式",
+    tunnelModeQuick: "快速隧道（随机地址）",
+    tunnelModeNamed: "自定义域名（固定地址）",
+    tunnelMismatchQuick:
+      "当前正在运行的是快速隧道（下方地址/二维码为快速隧道随机地址）。填好域名与 Token 并点击「保存并应用」后即切换到固定域名。",
+    tunnelMismatchNamed:
+      "当前正在运行的是自定义域名隧道。切回快速隧道或关闭公网访问后，即恢复使用随机临时地址。",
+    namedTunnelTitle: "自定义域名隧道",
+    namedTunnelSummaryIdle: "绑定你自己的固定域名，重启应用地址不变",
+    namedTunnelSummaryRunning: "固定域名在线 · 回源端口 {port}",
+    namedTunnelSummaryNamed: "固定地址",
+    namedHostnameLabel: "固定域名",
+    namedHostnamePlaceholder: "kova.example.com",
+    namedTokenLabel: "Tunnel Token",
+    namedTokenSavedPlaceholder: "已保存，留空保持不变",
+    namedTokenEmptyPlaceholder: "粘贴 Cloudflare 隧道的 Token",
+    namedTokenClear: "清除",
+    namedSaveAndApply: "保存并应用",
+    namedSaving: "保存中…",
+    namedSavedHint: "已保存。隧道在线后，下方二维码和直连链接会自动改用这个固定域名。",
+    namedGuideToggle: "如何获取域名与 Tunnel Token？（3 步）",
+    namedGuideStep1:
+      "打开 Cloudflare Zero Trust → Networks → Tunnels，新建 Tunnel（选 Cloudflared），复制给出的 Token（一长串字母数字，不是 API Token）。",
+    namedGuideStep2:
+      "在该 Tunnel 的 Public Hostname 中添加你的固定域名（如 kova.example.com），Service 类型选 HTTP，地址填下方显示的「本地回源地址」。",
+    namedGuideStep3:
+      "回到这里填入固定域名并粘贴 Token，点击「保存并应用」。即使以后 Kova 网关端口变化，本地回源中继也会自动转发，无需重改后台。",
+    namedRelayLabel: "后台 Public Hostname 的 Service 地址填：",
+    namedSecurityHint:
+      "安全提醒：固定域名长期公开可访问，请妥善保管配对码，不要分享二维码或开启后不用的公网地址。",
+    namedErrHostname: "请填写固定域名",
+    namedErrToken: "首次使用请填写 Tunnel Token",
     tunnelSummaryGatewayOff: "先开启远程网关，隧道才有回源目标",
     tunnelSummaryNoBinary: "未检测到 cloudflared：可一键下载，或指定本地路径",
     tunnelSummaryStarting: "正在连接 Cloudflare（首次约 5-10 秒）",
@@ -39,10 +71,10 @@ export const zhRemote = {
     pickPath: "指定本地路径",
     restoreAuto: "恢复自动",
     tunnelFootnote:
-      "免费、无需 Cloudflare 账号：应用自动拉起 cloudflared，给出一个临时公网地址（HTTPS/WSS），手机不在同一网络也能扫码使用。地址每次启动都会变化，需要固定域名请用命名隧道（见 docs/remote-access.md）。鉴权仍是配对码 + 长效 token，公网地址请勿外泄。",
+      "免费、无需 Cloudflare 账号：应用自动拉起 cloudflared，给出一个临时公网地址（HTTPS/WSS），手机不在同一网络也能扫码使用。地址每次启动都会变化，可在上方切换为「自定义域名（固定地址）」。鉴权仍是配对码 + 长效 token，公网地址请勿外泄。",
     scanTitle: "扫码连接",
     qrDirectTunnel:
-      "手机扫码打开公网地址（快速隧道转发到本机应用），地址与配对码已自动填入。",
+      "手机扫码打开公网地址（隧道转发到本机应用），地址与配对码已自动填入。",
     qrDirectLocal:
       "手机扫码将直接打开应用网页（本机提供，无需另外部署），地址与配对码已自动填入。",
     qrJsonFallback:
@@ -51,7 +83,7 @@ export const zhRemote = {
       "网关当前仅本机可达，手机扫码需要先在下方「安全与设备」里打开局域网访问，或开启上方「公网访问」的快速隧道。",
     browserAccess: "浏览器访问",
     noLanIpTunnel: "未检测到局域网 IP，可开启上方「公网访问」的快速隧道。",
-    browserFootnoteTunnel: "第一行是公网地址（快速隧道），任意网络可访问。",
+    browserFootnoteTunnel: "第一行是公网地址（隧道转发），任意网络可访问。",
     browserFootnoteLan: "手机与本机同一网络，扫码或输入地址即可使用。",
     browserFootnoteLocal:
       "当前仅本机可达，127.0.0.1 只能在这台电脑上打开；手机访问请先打开「局域网访问」，或开启「公网访问」的快速隧道。",

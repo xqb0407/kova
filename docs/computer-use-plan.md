@@ -370,8 +370,9 @@ macOS 侧脚本尚未编译验证（当前机器无 macOS 环境），M3 前需�
 
 1. 总开关 `enabled` —— 关掉时 `computer_*` 不进工具表、`cu_*` 全部拒绝；
 2. 内置技能 `computer-use` —— 总开关其上的**触发门**（与 browser_* 的
-   `control-browser` 同款机制，见 `src/tools/computer-skill.ts`）：技能生效但
-   本线程还没 `use_skill` 加载时，`computer_*` 不进工具表——模型没有常驻
+   `control-browser` 同款机制，见 `src/tools/computer-skill.ts`；浏览器侧自
+   2026-12-25 起只对扩展组生效、驱动组常驻，见 `browser-panel-plan.md` 第九节）：
+   技能生效但本线程还没 `use_skill` 加载时，`computer_*` 不进工具表——模型没有常驻
    诱发面，"任务提到某个应用"不会再变成投屏；只有用户明确要求看/操作窗口、
    模型主动加载技能后工具才出现。技能缺失/被禁用/被同名工作区技能遮蔽时
    回退旧行为（总开关开着工具就常驻，兼容未 seed 的环境）。子代理工具面按

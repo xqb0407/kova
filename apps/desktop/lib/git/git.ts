@@ -54,7 +54,12 @@ export type GitDiffFile = GitFileEntry & {
   patch: string;
 };
 
-export type GitDiffResult = { files: GitDiffFile[]; truncated: boolean };
+export type GitDiffResult = {
+  files: GitDiffFile[];
+  truncated: boolean;
+  /** 主进程解析的 git 仓库根（canonical）；多仓库/子目录场景下与 cwd 不同 */
+  repoRoot?: string;
+};
 
 export type GitLogEntry = {
   hash: string;
@@ -114,6 +119,26 @@ export type GitRepoStats = {
   ahead: number;
   behind: number;
 };
+
+/** 单个仓库未提交改动的行级统计（+N −N，悬停时才请求） */
+export type GitRepoDiffLines = { additions: number; deletions: number };
+
+export async function gitRepoDiffLines(
+  cwd: string | null,
+): Promise<GitRepoDiffLines> {
+  if (!isDesktop() || !cwd) return { additions: 0, deletions: 0 };
+  try {
+    const res = await invoke<Partial<GitRepoDiffLines>>("git_repo_diff_lines", {
+      cwd,
+    });
+    return {
+      additions: Number(res?.additions) || 0,
+      deletions: Number(res?.deletions) || 0,
+    };
+  } catch {
+    return { additions: 0, deletions: 0 };
+  }
+}
 
 /** 文件树「只显示变更」：root 下所有仓库的路径并集（root 相对） */
 export type GitChangedPaths = {
@@ -314,6 +339,9 @@ export async function gitCheckpointCreate(
       code === "cwd-missing" ||
       code === "workspace-missing"
     ) {
+      // 归一成 null 前留痕：非仓库是常态，但「目录明明是仓库却没出检查点卡」
+      // （cwd-not-allowed 等）只能靠这条对账
+      console.debug("[checkpoint] snapshot unavailable:", code, cwd);
       return null;
     }
     throw err;

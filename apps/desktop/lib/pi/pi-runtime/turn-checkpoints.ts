@@ -26,7 +26,6 @@ import {
   saveRunHash,
 } from "@/lib/pi/pi-checkpoints";
 import { clearTurnShotsForSession } from "@/lib/pi/pi-turn-shots";
-import { clearTurnFilesForSession } from "@/lib/pi/pi-turn-files";
 import {
   fetchTurnEditStatus,
   isPrimaryTurnEdit,
@@ -479,17 +478,27 @@ export class TurnCheckpointTracker {
       // 用本轮编辑清单（正常路径 diff 已是全仓，不需要筛）
       const evidencePaths = shared ? scopedPaths : ownPrimaryPaths;
 
-      // 影子快照失败（非 git 主目录等）：主根编辑不再落检查点卡——非 git 目录
-      // 没有 git 改动可看，产物卡经所有权层/turnFiles 照样展示交付物（最初口径：
-      // 非 git 不出检查点卡）。仅附加根（项目虚拟目录）的逐文件回滚只有这里能
-      // 承载：有非主根编辑时仍用空 hash 落卡（隐藏整轮撤销，只保留逐文件回滚）。
+      // 影子快照失败（非 git 主目录等）：没有 git diff 基准（无审查/整轮撤销）。
+      // 仅主根编辑不落卡——非 git 目录没有 git 改动可看，交付物由产物卡照常
+      // 展示（条目缺失时它自己有回退，见 artifact-card；“父目录聚合多个 git
+      // 仓库”的布局同样只出产物卡）。仅附加根（项目虚拟目录）的逐文件回滚只有
+      // 这里能承载：有非主根编辑时仍落空 hash 卡，只保留逐文件回滚。
       const hasExternalEdits = ownership
         ? [...ownership.edits.values()].some(
             (edit) => !isPrimaryTurnEdit(edit, cwd),
           )
         : false;
       if (!hash) {
-        if (!hasExternalEdits) return;
+        // 无 cwd 的会话不落卡（卡片依赖 cwd 打开/定位文件）。留痕：排查「这轮
+        // 为什么没有检查点卡」时的唯一线索（快照失败原因见 git.ts 的归一日志）
+        if (!cwd || !hasExternalEdits) {
+          console.debug(
+            "[checkpoint] no snapshot; skip card",
+            sessionId,
+            cwd || "(no cwd)",
+          );
+          return;
+        }
         const ext = await this.deps
           .editsSummary(sessionId, cwd, turnId)
           .catch(() => null);
@@ -651,9 +660,10 @@ export class TurnCheckpointTracker {
         const changedPaths = d.files
           .map((f) => f.path)
           .filter((p): p is string => typeof p === "string" && p.length > 0);
-        // 结算刻定格的工作区全量清单（含改名旧路径），供卡片展开/未归属段。
+        // 结算刻定格的工作区全量清单（含改名旧路径），供卡片展开与降级判定。
         diffPaths = settlePathList(d.files);
-        // 头部统计只算本会话证据文件；bash/脚本/其他会话的文件只进未归属段。
+        // 头部统计只算本会话证据文件；bash/脚本/其他会话的文件进未归属清单
+        // （不上卡展示，供整轮撤销守卫；产物卡不再消费）。
         const evidence = new Set(evidencePaths);
         const attributed = d.files.filter(
           (f) => typeof f.path === "string" && evidence.has(f.path),
@@ -716,7 +726,6 @@ export class TurnCheckpointTracker {
     clearRunCheckpointsForSession(sessionId);
     // 轮尾截图台账与检查点卡同寿命（卡片按检查点条目锚定，台账本身只存 ref）
     clearTurnShotsForSession(sessionId);
-    clearTurnFilesForSession(sessionId);
   }
 }
 

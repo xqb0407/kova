@@ -9,6 +9,7 @@ import { memo, type FC } from "react";
 import {
   ChevronRightIcon,
   HistoryIcon,
+  MessageCircleIcon,
   SparklesIcon,
   UserIcon,
   WrenchIcon,
@@ -74,16 +75,14 @@ export const SessionRow = memo(function SessionRow({
       onClick={() => onOpen(index)}
       className={rowClassName(active)}
     >
-      <SessionModeIcon sessionId={hit.sessionId} active={active} />
+      <MessageCircleIcon className={iconClassName(active)} />
       <span className="min-w-0 flex-1 truncate">
         {query ? <Highlight text={title} query={query} /> : title}
       </span>
       {hit.archived ? <ArchivedBadge /> : null}
-      <RowSlot
-        time={formatRelativeTime(hit.updatedAt)}
-        meta={projectNameOf(hit.cwd)}
-        active={active}
-      />
+      <span className="shrink-0 text-xs text-muted-foreground truncate max-w-[8rem]">
+        {projectNameOf(hit.cwd)}
+      </span>
     </button>
   );
 });
@@ -152,9 +151,9 @@ export const ArtifactRow = memo(function ArtifactRow({
       <FileTypeIcon path={hit.rel} className="size-4 shrink-0" />
       <span className="min-w-0 flex-1 truncate">
         {query ? <Highlight text={hit.name} query={query} /> : hit.name}
-        {/* 根目录产物 rel 就等于文件名，再铺一遍只是重复噪音 */}
+        {/* 根目录产物 rel 就等于文件名，再铺一遍只是重复噪音；路径限宽防挤压 */}
         {hit.rel !== hit.name ? (
-          <span className="ms-2 text-xs text-muted-foreground">
+          <span className="ms-2 inline-block max-w-[60%] truncate align-middle text-xs text-muted-foreground">
             {hit.rel}
           </span>
         ) : null}
@@ -272,9 +271,11 @@ export const ActionRow = memo(function ActionRow({
     >
       <Icon className={iconClassName(active)} />
       <span className="min-w-0 flex-1 truncate">{command.label}</span>
-      <span className="shrink-0 text-xs text-muted-foreground">
-        {command.hint}
-      </span>
+      {command.kbd ? (
+        <kbd className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-sans text-xs text-muted-foreground">
+          {command.kbd}
+        </kbd>
+      ) : null}
     </button>
   );
 });

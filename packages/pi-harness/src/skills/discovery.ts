@@ -506,7 +506,7 @@ export function skillsSnapshot(
  *  退化为旧的 read 语义（功能不受损，只是少了专属渲染），不报错。 */
 const SKILL_READ_LINE = "Read the full skill file when the task matches its description.";
 const SKILL_USE_LINE =
-  "When the task matches a skill's description, call the use_skill tool with that skill's <name> to load its full instructions; do not read the skill file with the read tool.";
+  "When the task matches a skill's description, call the use_skill tool with that skill's <name> to load its full instructions; do not read the skill file with the read tool. Only use skill names listed here or returned by skills_list; do not guess missing skill names.";
 
 /** 系统提示词里技能目录段的总字节预算：技能再多也不能无限挤占上下文 */
 const SKILLS_PROMPT_BYTE_BUDGET = 16_000;
@@ -533,9 +533,10 @@ function truncateChars(value: string, maxChars: number): string {
 const BUILTIN_SKILL_NAMES = new Set(BUILTIN_SKILLS.map((skill) => skill.name));
 
 /**
- * 内置门控技能在系统层的文件路径。目录预算优先保留它们：浏览器工具在
- * control-browser 未加载时不注册，如果技能本身又被目录预算挤掉，模型连
- * 加载名都看不到，浏览器能力会直接不可达。
+ * 内置门控技能在系统层的文件路径。目录预算优先保留它们：浏览器扩展组
+ * （console/network/evaluate 等）与电脑控制在对应技能未加载时不注册，如果
+ * 技能本身又被目录预算挤掉，模型连加载名都看不到，这些能力会直接不可达。
+ * （浏览器核心组已常驻，不依赖这张清单；保留它是因为扩展组与 computer_* 仍靠它。）
  */
 function protectedBuiltinSkillPaths(): Set<string> {
   const dir = systemSkillsDir();

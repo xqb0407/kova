@@ -386,6 +386,24 @@ export function getAutomationTaskIdForSession(sessionId: string | undefined): st
   return sessionMap[sessionId];
 }
 
+/** 定时任务产生的全部会话 id 快照（活动视图「定时任务」显隐开关用）。
+ *  缓存引用：useSyncExternalStore 要求内容不变时返回同一引用，否则无限重渲染。 */
+let automationSessionIdsCache: ReadonlySet<string> = new Set();
+let automationSessionIdsCacheSource: Record<string, string> | null = null;
+
+export function getAutomationSessionIds(): ReadonlySet<string> {
+  if (automationSessionIdsCacheSource !== sessionMap) {
+    automationSessionIdsCacheSource = sessionMap;
+    automationSessionIdsCache = new Set(Object.keys(sessionMap));
+  }
+  return automationSessionIdsCache;
+}
+
+export function subscribeAutomationSessionMap(cb: () => void): () => void {
+  initAutomationSessionMap();
+  return subscribeMap(cb);
+}
+
 /** 某次运行（runHistory 条目 id）对应的真实会话；未曾经帧记账则 undefined */
 export function getAutomationSessionForRun(runId: string | undefined): string | undefined {
   if (!runId) return undefined;

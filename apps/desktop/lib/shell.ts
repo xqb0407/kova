@@ -11,6 +11,7 @@ import { getWorkspace, pathBasename } from "@/lib/workspace/workspace-store";
 import {
   ensureRemoteProjectsLoaded,
   findRemoteProjectByPath,
+  isWslRemoteProject,
 } from "@/lib/workspace/remote-projects";
 import { attachTerminalClipboardKeys } from "@/lib/terminal/clipboard";
 import {
@@ -379,7 +380,8 @@ async function spawnShell(
     updatePanelShellTitle(tabId, paneId, next);
   });
   // 远程项目：本地 cwd 是远端路径，pty 会在本地 spawn 失败（Windows 上
-  // 直接 error 268）——改开 SSH 交互会话，cwd 不再下传
+  // 直接 error 268）——改开 SSH/WSL 交互会话；remotePath 经 pty_open 传给
+  // 远端分支作为远端起始目录（spawn 进程本身的本地 cwd 由 pty.ts 落到主目录）
   await ensureRemoteProjectsLoaded();
   const remoteProject = cwd ? findRemoteProjectByPath(cwd) : null;
   const channel = new Channel<number[]>();
@@ -415,10 +417,14 @@ async function spawnShell(
     terminal.write(Uint8Array.from(bytes));
   };
   try {
+    const remoteIsWsl = remoteProject ? isWslRemoteProject(remoteProject) : false;
     await invoke("pty_open", {
       id,
-      cwd: remoteProject ? null : cwd,
-      remoteHostId: remoteProject?.hostId,
+      cwd: remoteProject ? remoteProject.remotePath : cwd,
+      remoteHostId:
+        remoteProject && !remoteIsWsl ? remoteProject.hostId : undefined,
+      wslDistro:
+        remoteProject && remoteIsWsl ? remoteProject.distro : undefined,
       cols: terminal.cols,
       rows: terminal.rows,
       onData: channel,

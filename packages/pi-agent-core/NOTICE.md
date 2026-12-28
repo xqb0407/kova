@@ -5,8 +5,8 @@ This directory contains source code vendored from the upstream project **pi**
 
 - **Package**: `@earendil-works/pi-agent-core`
 - **Upstream**: https://github.com/earendil-works/pi (`packages/agent`)
-- **Vendored from tag**: `v1.10.0`
-  (`23b38e60d3506a7fefc2b31db65e680f4d7a8350`, 2026-12-11)
+- **Vendored from tag**: `v1.12.0`
+  (`145f6b3a1f9239e82e587ad60a17290227ae1b55`, 2026-12-25)
 - **License**: MIT — see `LICENSE` in this directory. Upstream copyright: Mario Zechner.
 
 ## What is vendored

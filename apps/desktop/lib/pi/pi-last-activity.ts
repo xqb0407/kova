@@ -14,10 +14,12 @@ import { useSyncExternalStore } from "react";
 
 const lastActivity = new Map<string, number>();
 const listeners = new Set<() => void>();
+let activityVersion = 0;
 
 export function markThreadActivity(sessionId: string | undefined): void {
   if (!sessionId) return;
   lastActivity.set(sessionId, Date.now());
+  activityVersion += 1;
   for (const l of listeners) l();
 }
 
@@ -28,6 +30,11 @@ export function getThreadActivity(sessionId: string | undefined): number | undef
 export function subscribeThreadActivity(cb: () => void): () => void {
   listeners.add(cb);
   return () => listeners.delete(cb);
+}
+
+/** 订阅本地活动时间表版本号（批量分组消费用，版本随每次盖戳自增） */
+export function useThreadActivityVersion(): number {
+  return useSyncExternalStore(subscribeThreadActivity, () => activityVersion, () => 0);
 }
 
 /** 订阅某会话的本地活动时间戳（毫秒）；无记录 = undefined */

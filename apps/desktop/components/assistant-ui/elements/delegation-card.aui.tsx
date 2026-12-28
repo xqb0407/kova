@@ -40,8 +40,8 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
-import { useScrollLock } from "@/hooks/use-scroll-lock";
 import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
+import { FOLD_ANIMATION_MS, FOLD_EASE } from "@/lib/motion/fold";
 import { SubagentAvatar } from "@/components/custom-ui/subagent-avatar";
 import type { CharacterState } from "@aora-bot/react";
 import {
@@ -409,15 +409,13 @@ function delegationItems(children: ReactNode): ReactNode[] {
 }
 
 /**
- * 同一轮相邻多个 Task 的折叠容器：组头显示数量/运行态，展开后轻量缩进。
+ * 同一轮相邻多个 Task 的折叠容器：组头显示数量，展开后轻量缩进。
  * 单张不成组（直接返回 children），与消息流里普通工具行的节奏一致。
  */
 export const DelegationGroup: FC<{
   children: ReactNode;
   /** 组头显示的数量；默认按子节点数。Task 组传实际 Task 数（排除中间 reasoning） */
   count?: number;
-  /** 有任一派在跑：组头显示运行指示；不强制展开（用户折叠后保持折叠） */
-  running?: boolean;
   /** 有失败/中断的委派：自动展开，避免错误原因随折叠一起消失 */
   failed?: boolean;
   /** 静态预览：初始展开 */
@@ -426,7 +424,6 @@ export const DelegationGroup: FC<{
 }> = ({
   children,
   count,
-  running = false,
   failed = false,
   defaultOpen = false,
   className,
@@ -435,18 +432,16 @@ export const DelegationGroup: FC<{
   const groupRef = useRef<HTMLDivElement>(null);
   const initialOpenRef = useRef(defaultOpen);
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
-  const lockScroll = useScrollLock(groupRef, 220, "委派");
-  const allowToggle = useFoldToggleGuard(220);
-  // 失败态自动展开时钉住视口，避免组高度变化把消息区顶走；手动开合也锁
+  const allowToggle = useFoldToggleGuard(FOLD_ANIMATION_MS);
+  // 失败态自动展开时占住折叠节流窗口；滚动由折叠滚动协调器统一处理
   const live = failed;
   const prevLive = useRef(live);
   useLayoutEffect(() => {
     if (prevLive.current !== live && userOpen === null) {
       allowToggle.mark();
-      lockScroll();
     }
     prevLive.current = live;
-  }, [live, userOpen, lockScroll, allowToggle]);
+  }, [live, userOpen, allowToggle]);
 
   // 单张不成组，但调用方给的宽度约束仍要生效（消息流里单卡也是 max-w-sm）
   if (items.length <= 1) {
@@ -466,7 +461,6 @@ export const DelegationGroup: FC<{
       open={open}
       onOpenChange={(next) => {
         if (!allowToggle()) return;
-        lockScroll();
         setUserOpen(next);
       }}
       className={cn("flex min-w-0 flex-col gap-1", className)}
@@ -476,18 +470,15 @@ export const DelegationGroup: FC<{
         <span className="inline-block leading-none tabular-nums">
           子智能体 · {count ?? items.length}
         </span>
-        {running ? (
-          <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-blue-500" />
-        ) : null}
-        <ChevronDownIcon className="mt-0.5 size-4 shrink-0 -rotate-90 opacity-0 transition-[transform,opacity] duration-200 group-hover/trigger:opacity-100 group-focus-visible/trigger:opacity-100 group-data-panel-open/trigger:rotate-0 group-data-panel-open/trigger:opacity-100" />
+        <ChevronDownIcon className={`mt-0.5 size-4 shrink-0 -rotate-90 opacity-0 transition-[transform,opacity] duration-(--animation-duration) ${FOLD_EASE} group-hover/trigger:opacity-100 group-focus-visible/trigger:opacity-100 group-data-panel-open/trigger:rotate-0 group-data-panel-open/trigger:opacity-100`} />
       </CollapsibleTrigger>
       <CollapsibleContent
         className={cn(
           "relative overflow-hidden outline-none",
-          "ease-drawer motion-reduce:animate-none",
+          `${FOLD_EASE} motion-reduce:animate-none`,
           "data-closed:animate-collapsible-up data-open:animate-collapsible-down",
           "data-closed:fill-mode-forwards data-closed:pointer-events-none",
-          "[--tw-duration:220ms]",
+          "[--tw-duration:var(--animation-duration)]",
         )}
       >
         {/* 折叠头与其它工具行同左边缘；组内行右缩并留出与竖线的间隙 */}

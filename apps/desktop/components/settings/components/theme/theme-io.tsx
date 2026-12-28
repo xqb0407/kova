@@ -25,23 +25,17 @@ import { JsonCodeEditor } from "@/components/code/cm-json-editor";
 import { toast } from "@/components/ui/toast";
 import { useT } from "@/lib/i18n";
 import {
-  patchUiPrefs,
   resetAppearance,
-  syncWallpaperImage,
   useUiPrefs,
 } from "@/lib/settings/ui-prefs";
 import {
   parseThemeFile,
   serializeThemeFile,
-  themeFileToPatch,
   themeFileName,
 } from "@/lib/theme/serialize";
-import {
-  clearWallpaperImages,
-  clearWallpaperSource,
-  getWallpaperImage,
-  saveWallpaperImage,
-} from "@/lib/theme/wallpaper";
+import { applyThemeFileToPrefs } from "@/lib/theme/apply-theme";
+import { themeFileHardErrors } from "@/lib/theme/theme-summary";
+import { getWallpaperImage } from "@/lib/theme/wallpaper";
 import { CopyIcon, DownloadIcon, RotateCcwIcon } from "lucide-react";
 
 /** 剪贴板里塞太大的图片会明显卡顿；超过这个长度就只复制配色 */
@@ -89,25 +83,21 @@ export const ThemeIo: FC = () => {
       setError(parsed.error);
       return;
     }
-    const { patch, wallpaper } = themeFileToPatch(parsed.file);
-    if (wallpaper.type === "remove") {
-      clearWallpaperImages();
-      syncWallpaperImage();
-      patch.wallpaper = null;
-    } else if (wallpaper.type === "replace") {
-      if (wallpaper.image) {
-        if (!saveWallpaperImage(wallpaper.image)) {
-          setError(t("settings.appearance.wallpaperSaveError"));
-          return;
-        }
-        // 导入的只是裁剪后的展示图；清掉旧原图，让「调整构图」回落到这张图，
-        // 而不是继续用上一个主题留下的另一张壁纸
-        clearWallpaperSource();
-      }
-      syncWallpaperImage();
-      patch.wallpaper = wallpaper.config;
+    // 与 theme_create/theme_update 同一道硬门槛：正文对比度不足直接拒绝，
+    // 避免手工导入绕过 AI 侧的可读性校验。
+    if (themeFileHardErrors(parsed.file).length > 0) {
+      setError(t("settings.appearance.themeIo.contrastError"));
+      return;
     }
-    patchUiPrefs(patch);
+    const result = applyThemeFileToPrefs(parsed.file);
+    if (!result.ok) {
+      setError(
+        result.code === "wallpaper-save"
+          ? t("settings.appearance.wallpaperSaveError")
+          : result.error,
+      );
+      return;
+    }
     setImportOpen(false);
     setRaw("");
     setError(null);

@@ -31,6 +31,7 @@ import {
   XIcon,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { FOLD_EASE } from "@/lib/motion/fold";
 import { CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { ReasoningChevron, ReasoningRoot } from "./reasoning";
 import type { RunCodeOutputSection } from "./run-code-output";
@@ -259,10 +260,10 @@ const SECTION_TRIGGER_CLASS =
 /** 组内容折叠：与 reasoning/tool-group 同款高度动画 */
 const SECTION_FOLD_CLASS = cn(
   "relative overflow-hidden outline-none",
-  "ease-drawer motion-reduce:animate-none",
+  `${FOLD_EASE} motion-reduce:animate-none`,
   "data-closed:animate-collapsible-up data-open:animate-collapsible-down",
   "data-closed:fill-mode-forwards data-closed:pointer-events-none",
-  "[--tw-duration:200ms]",
+  "[--tw-duration:var(--animation-duration)]",
 );
 
 /** 输出组内容：失败子调用明细 + 分段结果。
@@ -288,7 +289,9 @@ const RunCodeOutputDetails: FC<{
             <span className="text-muted-foreground min-w-0 flex-1 truncate font-mono text-xs">
               {call.args ?? ""}
             </span>
-            <span className="text-destructive min-w-0 max-w-[45%] truncate text-xs">
+            {/* 报错文本只给「图标 + 工具名 + 参数」让出 14rem，其余宽度都给它：
+                45% 在宽列里会让常见的一两行报错被过早省略 */}
+            <span className="text-destructive min-w-0 max-w-[calc(100%-14rem)] truncate text-xs">
               {call.error ?? (call.status === "cancelled" ? "已取消" : "")}
             </span>
           </div>

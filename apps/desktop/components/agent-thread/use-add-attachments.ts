@@ -16,6 +16,7 @@ import {
   PROMPT_IMAGE_MAX_COUNT,
   validatePromptFile,
 } from "@/lib/attachments/prompt-attachments";
+import { stagePastedText } from "@/lib/attachments/pasted-text";
 
 /** base64 → Uint8Array（逐字符填环避免超长调用栈），attachment_read_base64 回程解码用 */
 function b64ToBytes(base64: string): Uint8Array<ArrayBuffer> {
@@ -35,6 +36,8 @@ function b64ToBytes(base64: string): Uint8Array<ArrayBuffer> {
  * File 入口（addFiles）：粘贴、网页端选择器、非桌面拖拽——File 直进 adapter。
  * addDroppedFiles：桌面拖拽的 File 优先经 webUtils 还原成磁盘路径，走 addPaths
  * （大图不整块读进渲染层）；虚拟文件（无磁盘路径）回退 addFiles。
+ * addPastedText：超长纯文本粘贴（见 lib/attachments/pasted-text）——落盘成 .txt
+ * 文档附件，输入框只留芯片。
  *
  * 图片沿用单条 4 张的添加时闸门；文档不拦添加（数量由 sidecar 裁决折算说明行）。
  * 不按模型能力隐藏——纯文本模型发图由 sidecar 折算占位说明，UI 恒可用。
@@ -173,5 +176,36 @@ export function useAddAttachments() {
     [addFiles, addPaths],
   );
 
-  return { addFiles, addPaths, addDroppedFiles };
+  /**
+   * 超长粘贴文本 → 文档附件芯片：正文落盘到数据目录的附件区，composer 上只挂
+   * 一张带路径载荷的文档卡（发送后气泡里也是同一张卡，点卡可看全文）。
+   * 返回 false = 没转成（网页端无本地 FS / 落盘失败），调用方据此把原文插回
+   * 输入框——绝不静默吞掉用户内容。
+   */
+  const addPastedText = useCallback(
+    async (text: string, threadId?: string | null): Promise<boolean> => {
+      const staged = await stagePastedText(text, threadId);
+      if (!staged) return false;
+      await aui.composer
+        .addAttachment({
+          type: "document",
+          name: staged.name,
+          contentType: "text/plain",
+          content: [
+            {
+              type: "file",
+              data: localPathToFileUrl(staged.path),
+              mimeType: "text/plain",
+              filename: staged.name,
+              sourceType: "url",
+            },
+          ],
+        })
+        .catch(() => {});
+      return true;
+    },
+    [aui],
+  );
+
+  return { addFiles, addPaths, addDroppedFiles, addPastedText };
 }

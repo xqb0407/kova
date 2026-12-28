@@ -21,9 +21,13 @@ export const RenameTaskDialog: FC<{
   onOpenChange: (open: boolean) => void;
   /** 当前标题，打开时回填 */
   currentTitle: string;
+  /** 弹窗标题；默认「重命名任务」 */
+  dialogTitle?: string;
+  /** 输入框占位；默认「输入任务名称」 */
+  placeholder?: string;
   /** 提交改名；reject 时弹窗内显示失败信息（乐观更新由 runtime 自行回滚） */
   onRename: (title: string) => Promise<void>;
-}> = ({ open, onOpenChange, currentTitle, onRename }) => {
+}> = ({ open, onOpenChange, currentTitle, dialogTitle, placeholder, onRename }) => {
   const [value, setValue] = useState(currentTitle);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -62,12 +66,12 @@ export const RenameTaskDialog: FC<{
     <Dialog open={open} onOpenChange={(next) => onOpenChange(next)}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>重命名任务</DialogTitle>
+          <DialogTitle>{dialogTitle ?? "重命名任务"}</DialogTitle>
         </DialogHeader>
         <Input
           autoFocus
           value={value}
-          placeholder="输入任务名称"
+          placeholder={placeholder ?? "输入任务名称"}
           disabled={busy}
           onChange={(e) => setValue(e.target.value)}
         />

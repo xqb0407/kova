@@ -19,8 +19,10 @@ import {
   THEME_PRESET_IDS,
 } from "./presets";
 import {
+  DECORATION_SCENES,
   WALLPAPER_TARGETS,
   type AccentName,
+  type DecorationScene,
   type PaletteOverride,
   type ThemePresetName,
   type WallpaperConfig,
@@ -50,7 +52,14 @@ const hex = z
   .string()
   .regex(/^#[0-9a-fA-F]{6}$/, "颜色必须是 #RRGGBB 格式");
 const overrideSchema = z
-  .object({ background: hex.optional(), foreground: hex.optional() })
+  .object({
+    background: hex.optional(),
+    foreground: hex.optional(),
+    surface: hex.optional(),
+    card: hex.optional(),
+    codeSurface: hex.optional(),
+    accent: hex.optional(),
+  })
   .default({});
 const dataImage = z
   .string()
@@ -78,6 +87,24 @@ const wallpaperSchema = z.object({
     .optional()
     .default([...WALLPAPER_TARGETS]),
   image: dataImage.nullable().optional(),
+});
+
+const decorationsSchema = z.object({
+  enabled: z.boolean().default(true),
+  scene: z.enum([...DECORATION_SCENES] as [DecorationScene, ...DecorationScene[]]),
+  intensity: z.number().min(0).max(100).default(50),
+  motion: z.enum(["off", "subtle", "full"]).default("subtle"),
+  targets: z
+    .array(
+      z.enum(
+        [...WALLPAPER_TARGETS] as [
+          WallpaperTarget,
+          ...WallpaperTarget[],
+        ],
+      ),
+    )
+    .optional()
+    .default(["chat"]),
 });
 
 const themeFileSchema = z.object({
@@ -112,11 +139,10 @@ const themeFileSchema = z.object({
     .object({
       themeLight: z.enum(["default", "vscode", "idea"]).optional(),
       themeDark: z.enum(["default", "vscode", "idea"]).optional(),
-      lineNumbers: z.boolean().optional(),
-      wrap: z.boolean().optional(),
     })
     .optional(),
   wallpaper: wallpaperSchema.nullable().optional(),
+  decorations: decorationsSchema.nullable().optional(),
 });
 
 export type ThemeFile = z.infer<typeof themeFileSchema>;
@@ -157,10 +183,9 @@ export function buildThemeFile(
     code: {
       themeLight: prefs.codeThemeLight,
       themeDark: prefs.codeThemeDark,
-      lineNumbers: prefs.codeLineNumbers,
-      wrap: prefs.codeWrap,
     },
     wallpaper,
+    ...(prefs.decorations ? { decorations: prefs.decorations } : {}),
   };
 }
 
@@ -229,10 +254,11 @@ export type WallpaperAction =
   | { type: "remove" }
   | { type: "replace"; image: string | null; config: WallpaperConfig };
 
-/** 导入结果 → 可直接交给 ui-prefs 的补丁 + 壁纸动作 */
+/** 导入结果 → 可直接交给 ui-prefs 的补丁 + 壁纸/点缀动作 */
 export function themeFileToPatch(file: ThemeFile): {
   patch: Partial<UiPrefs>;
   wallpaper: WallpaperAction;
+  decorations: "keep" | "remove" | "replace";
 } {
   const overrides = file.theme.overrides ?? { light: {}, dark: {} };
   const patch: Partial<UiPrefs> = {
@@ -258,10 +284,6 @@ export function themeFileToPatch(file: ThemeFile): {
   if (file.code) {
     if (file.code.themeLight) patch.codeThemeLight = file.code.themeLight;
     if (file.code.themeDark) patch.codeThemeDark = file.code.themeDark;
-    if (typeof file.code.lineNumbers === "boolean") {
-      patch.codeLineNumbers = file.code.lineNumbers;
-    }
-    if (typeof file.code.wrap === "boolean") patch.codeWrap = file.code.wrap;
   }
 
   let wallpaper: WallpaperAction = { type: "keep" };
@@ -284,7 +306,26 @@ export function themeFileToPatch(file: ThemeFile): {
       },
     };
   }
-  return { patch, wallpaper };
+
+  // 点缀动作：undefined = 主题没提到（保留现状）；null = 显式移除；对象 = 覆盖
+  let decorations: "keep" | "remove" | "replace" = "keep";
+  if (file.decorations === null) {
+    decorations = "remove";
+    patch.decorations = null;
+  } else if (file.decorations) {
+    decorations = "replace";
+    const pickedDecor = WALLPAPER_TARGETS.filter((target) =>
+      file.decorations!.targets.includes(target),
+    );
+    patch.decorations = {
+      enabled: file.decorations.enabled,
+      scene: file.decorations.scene,
+      intensity: file.decorations.intensity,
+      motion: file.decorations.motion,
+      targets: pickedDecor.length > 0 ? [...pickedDecor] : ["chat"],
+    };
+  }
+  return { patch, wallpaper, decorations };
 }
 
 /** 主题文件的可读名称（toast / 导入确认用） */

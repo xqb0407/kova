@@ -12,6 +12,7 @@ import {
   XIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   Dialog,
   DialogContent,
@@ -118,17 +119,25 @@ export const TerminalActionManagerDialog: FC<{
                     <div className="flex shrink-0 items-center gap-1">
                       {confirming ? (
                         <>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon-sm"
-                            disabled={busyId !== null}
-                            onClick={() => setConfirmId(null)}
-                            aria-label={t("chat.terminalAction.cancel")}
-                            title={t("chat.terminalAction.cancel")}
-                          >
-                            <XIcon />
-                          </Button>
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon-sm"
+                                  disabled={busyId !== null}
+                                  onClick={() => setConfirmId(null)}
+                                  aria-label={t("chat.terminalAction.cancel")}
+                                >
+                                  <XIcon />
+                                </Button>
+                              }
+                            />
+                            <TooltipContent>
+                              <p>{t("chat.terminalAction.cancel")}</p>
+                            </TooltipContent>
+                          </Tooltip>
                           <Button
                             type="button"
                             variant="destructive"
@@ -141,28 +150,44 @@ export const TerminalActionManagerDialog: FC<{
                         </>
                       ) : (
                         <>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon-sm"
-                            className="text-muted-foreground"
-                            onClick={() => onEdit(action)}
-                            aria-label={t("chat.terminalAction.edit")}
-                            title={t("chat.terminalAction.edit")}
-                          >
-                            <PencilIcon />
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon-sm"
-                            className="text-muted-foreground hover:text-destructive"
-                            onClick={() => setConfirmId(action.id)}
-                            aria-label={t("chat.terminalAction.delete")}
-                            title={t("chat.terminalAction.delete")}
-                          >
-                            <Trash2Icon />
-                          </Button>
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon-sm"
+                                  className="text-muted-foreground"
+                                  onClick={() => onEdit(action)}
+                                  aria-label={t("chat.terminalAction.edit")}
+                                >
+                                  <PencilIcon />
+                                </Button>
+                              }
+                            />
+                            <TooltipContent>
+                              <p>{t("chat.terminalAction.edit")}</p>
+                            </TooltipContent>
+                          </Tooltip>
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon-sm"
+                                  className="text-muted-foreground hover:text-destructive"
+                                  onClick={() => setConfirmId(action.id)}
+                                  aria-label={t("chat.terminalAction.delete")}
+                                >
+                                  <Trash2Icon />
+                                </Button>
+                              }
+                            />
+                            <TooltipContent>
+                              <p>{t("chat.terminalAction.delete")}</p>
+                            </TooltipContent>
+                          </Tooltip>
                         </>
                       )}
                     </div>

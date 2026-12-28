@@ -182,6 +182,8 @@ export const InstalledPlugins: FC = () => {
   const batchEnable = targetsEnabledCount < targets.length;
 
   const toggleSelect = (pluginId: string) => {
+    const target = snap.plugins.find((p) => p.pluginId === pluginId);
+    if (target?.installationPolicy === "DEFAULT_INSTALLED_UNREMOVABLE") return;
     setSelected((prev) => {
       const next = new Set(prev);
       if (next.has(pluginId)) next.delete(pluginId);
@@ -194,9 +196,24 @@ export const InstalledPlugins: FC = () => {
     if ((e.target as HTMLElement).closest("button, [role='switch'], [role='checkbox'], input, a")) return;
     toggleSelect(pluginId);
   };
+  const removableTargets = useMemo(
+    () =>
+      targets.filter(
+        (p) => p.installationPolicy !== "DEFAULT_INSTALLED_UNREMOVABLE",
+      ),
+    [targets],
+  );
   const clearSelection = () => setSelected(new Set());
   const selectAllFiltered = () =>
-    setSelected(new Set(plugins.map((p) => p.pluginId)));
+    setSelected(
+      new Set(
+        plugins
+          .filter(
+            (p) => p.installationPolicy !== "DEFAULT_INSTALLED_UNREMOVABLE",
+          )
+          .map((p) => p.pluginId),
+      ),
+    );
 
   const busy = pending.length > 0;
 
@@ -205,7 +222,7 @@ export const InstalledPlugins: FC = () => {
     void setPluginsEnabledBatch(ids, batchEnable, workspace).then(clearSelection);
   };
   const runBatchUninstall = () => {
-    if (targets.length > 0) setConfirmUninstall(targets);
+    if (removableTargets.length > 0) setConfirmUninstall(removableTargets);
   };
 
   /** 检查更新：逐个刷新登记市场（单市场失败不影响其余），版本差随快照回流 */
@@ -296,7 +313,7 @@ export const InstalledPlugins: FC = () => {
             variant="destructive"
             size="sm"
             className="h-7 text-xs"
-            disabled={busy}
+            disabled={busy || removableTargets.length === 0}
             onClick={runBatchUninstall}
           >
             <Trash2Icon className="size-3.5" />
@@ -502,14 +519,20 @@ export const InstalledPlugins: FC = () => {
                       </span>
                     </Button>
                   ) : null;
+                  const unremovable =
+                    p.installationPolicy === "DEFAULT_INSTALLED_UNREMOVABLE";
                   const uninstallBtn = (
                     <Button
                       variant="ghost"
                       size="icon-sm"
                       className="text-destructive hover:text-destructive"
-                      disabled={busy}
+                      disabled={busy || unremovable}
                       onClick={() => setConfirmUninstall([p])}
-                      title={t("marketplace.common.uninstall")}
+                      title={
+                        unremovable
+                          ? t("marketplace.common.unremovable")
+                          : t("marketplace.common.uninstall")
+                      }
                     >
                       <Trash2Icon className="size-3.5" />
                       <span className="sr-only">
@@ -624,6 +647,9 @@ export const InstalledPlugins: FC = () => {
                 category: preview.category,
                 keywords: undefined,
                 marketplaceName: preview.marketplaceName,
+                ...(preview.installationPolicy
+                  ? { installationPolicy: preview.installationPolicy }
+                  : {}),
                 installed: preview,
               }
             : null
@@ -680,7 +706,10 @@ export const InstalledPlugins: FC = () => {
                 {
                   label: t("marketplace.common.uninstall"),
                   destructive: true,
-                  disabled: busy,
+                  disabled:
+                    busy ||
+                    preview.installationPolicy ===
+                      "DEFAULT_INSTALLED_UNREMOVABLE",
                   onSelect: () => {
                     setConfirmUninstall([preview]);
                     setPreviewId(null);

@@ -44,15 +44,15 @@ import {
 } from "@/lib/subagent/subagent-transcript";
 import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible";
 import { OdometerText } from "@/components/ui/odometer-number";
-import { useScrollLock } from "@/hooks/use-scroll-lock";
+import { startFoldScroll } from "../fold-scroll-coordinator";
 import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
 import { useT } from "@/lib/i18n";
+import { useMessageStreamSettings } from "@/lib/pi/message-stream-settings";
 import { setTurnCollapsed, useTurnCollapsed } from "@/lib/panels/turn-collapse";
 import { cn } from "@/lib/utils";
+import { FOLD_ANIMATION_MS, FOLD_EASE } from "@/lib/motion/fold";
 import {
   LiveElapsed,
-  PROCESS_ANIMATION_MS,
-  PROCESS_EASE,
   TurnRule,
   formatDuration,
 } from "@/components/agent-thread/turn-parts";
@@ -208,8 +208,6 @@ const clock = (ms: number | undefined): string | undefined => {
  *  同款观感；那份是 user-message 私有件，这里就地镜像，避免把面板拖进
  *  CodeMirror 等重依赖） */
 const BUBBLE_COLLAPSED_HEIGHT = 144;
-const BUBBLE_FOLD_ANIMATION_MS = 200;
-
 const CollapsibleBubbleContent: FC<{ children: ReactNode }> = ({
   children,
 }) => {
@@ -217,9 +215,8 @@ const CollapsibleBubbleContent: FC<{ children: ReactNode }> = ({
   const [expanded, setExpanded] = useState(false);
   const [contentHeight, setContentHeight] = useState(0);
   const [isLong, setIsLong] = useState(false);
-  // 与主会话同款：开合期间守住面板阅读位置，别让折叠高度把内容推上推下。
-  const lockScroll = useScrollLock(contentRef, BUBBLE_FOLD_ANIMATION_MS, "子智能体气泡");
-  const allowToggle = useFoldToggleGuard(BUBBLE_FOLD_ANIMATION_MS);
+  // 高度 transition 不是共享 Collapsible，开合前直接登记折叠滚动协调器。
+  const allowToggle = useFoldToggleGuard(FOLD_ANIMATION_MS);
 
   useEffect(() => {
     const element = contentRef.current;
@@ -248,8 +245,11 @@ const CollapsibleBubbleContent: FC<{ children: ReactNode }> = ({
       <div className="relative">
         <div
           ref={contentRef}
-          className="overflow-hidden transition-[height] duration-200 ease-out motion-reduce:transition-none"
-          style={{ height: visibleHeight }}
+          className={`overflow-hidden transition-[height] ${FOLD_EASE} motion-reduce:transition-none`}
+          style={{
+            height: visibleHeight,
+            transitionDuration: `${FOLD_ANIMATION_MS}ms`,
+          }}
         >
           {children}
         </div>
@@ -269,13 +269,18 @@ const CollapsibleBubbleContent: FC<{ children: ReactNode }> = ({
             aria-label={expanded ? "折叠消息" : "展开消息"}
             onClick={() => {
               if (!allowToggle()) return;
-              lockScroll();
+              startFoldScroll(
+                contentRef.current,
+                FOLD_ANIMATION_MS,
+                "子智能体气泡",
+              );
               setExpanded((v) => !v);
             }}
             className="border-border bg-background text-muted-foreground hover:bg-accent hover:text-foreground absolute bottom-0 left-1/2 z-10 flex size-8 -translate-x-1/2 translate-y-1/2 items-center justify-center rounded-full border shadow-sm transition-colors"
           >
             <ChevronDownIcon
-              className={`size-4 transition-transform ${expanded ? "rotate-180" : ""}`}
+              className={`size-4 transition-transform ${FOLD_EASE} ${expanded ? "rotate-180" : ""}`}
+              style={{ transitionDuration: `${FOLD_ANIMATION_MS}ms` }}
             />
           </button>
         </>
@@ -380,7 +385,21 @@ const UserMessageView: FC<{
  *  仅在报告段上方留一个「报告」小标 */
 const AssistantMessageView: FC<{
   message: SubagentTranscriptMessage;
-}> = ({ message }) => {
+  /** 消息流「显示思考过程」关闭：只保留本段第一条思考 */
+  hideExtraThinking?: boolean;
+  firstThinkingId?: string | null;
+}> = ({ message, hideExtraThinking = false, firstThinkingId = null }) => {
+  const units =
+    message.report || !hideExtraThinking
+      ? groupSubagentContent(message.blocks ?? [])
+      : groupSubagentContent(message.blocks ?? []).filter(
+          (u) =>
+            !(
+              u.kind === "block" &&
+              u.block.kind === "thinking" &&
+              u.block.id !== firstThinkingId
+            ),
+        );
   return (
     <div className="flex flex-col gap-2">
       {message.report ? (
@@ -394,7 +413,7 @@ const AssistantMessageView: FC<{
         </div>
       ) : (
         <div className="flex flex-col ">
-          {groupSubagentContent(message.blocks ?? []).map((u, i) => (
+          {units.map((u, i) => (
             <ContentUnitView key={unitKey(u, i)} unit={u} />
           ))}
         </div>
@@ -469,7 +488,7 @@ const SegmentSummary: FC<{
   onToggle: () => void;
 }> = ({ collapsed, running, startedAt, elapsedMs, tools, turns, onToggle }) => {
   const t = useT();
-  const allowToggle = useFoldToggleGuard(PROCESS_ANIMATION_MS);
+  const allowToggle = useFoldToggleGuard(FOLD_ANIMATION_MS);
   // 自动收起（段运行结束）也占住同一个窗口，避免与手动点击叠加
   const prevCollapsed = useRef(collapsed);
   useLayoutEffect(() => {
@@ -496,7 +515,7 @@ const SegmentSummary: FC<{
       data-slot="aui_subagent-turn-summary"
       className="relative mt-3 pb-3"
       // 动画时长变量落在行容器上：chevron 与过程区高度动画同拍
-      style={{ ["--animation-duration" as string]: `${PROCESS_ANIMATION_MS}ms` }}
+      style={{ ["--animation-duration" as string]: `${FOLD_ANIMATION_MS}ms` }}
     >
       <button
         type="button"
@@ -521,7 +540,7 @@ const SegmentSummary: FC<{
         <ChevronDownIcon
           className={cn(
             "size-3.5 shrink-0 transition-transform duration-(--animation-duration) motion-reduce:transition-none",
-            PROCESS_EASE,
+            FOLD_EASE,
             collapsed ? "-rotate-90" : "rotate-0",
           )}
           aria-hidden
@@ -538,25 +557,15 @@ const SegmentProcess: FC<{ collapsed: boolean; children: ReactNode }> = ({
   collapsed,
   children,
 }) => {
-  const rootRef = useRef<HTMLDivElement>(null);
-  const lockScroll = useScrollLock(rootRef, PROCESS_ANIMATION_MS, "子智能体过程");
-  const prevCollapsed = useRef(collapsed);
-  useLayoutEffect(() => {
-    if (prevCollapsed.current === collapsed) return;
-    prevCollapsed.current = collapsed;
-    lockScroll();
-  }, [collapsed, lockScroll]);
-
   return (
     <Collapsible
-      ref={rootRef}
       open={!collapsed}
-      style={{ ["--animation-duration" as string]: `${PROCESS_ANIMATION_MS}ms` }}
+      style={{ ["--animation-duration" as string]: `${FOLD_ANIMATION_MS}ms` }}
     >
       <CollapsibleContent
         className={cn(
           "group/collapsible-content overflow-hidden outline-none",
-          PROCESS_EASE,
+          FOLD_EASE,
           "motion-reduce:animate-none",
           "data-closed:animate-collapsible-up",
           "data-open:animate-collapsible-down",
@@ -588,6 +597,18 @@ const SegmentView: FC<{
   const report = segment.assistants.find((m) => m.report);
   const hasProcess = processMessages.some((m) => (m.blocks?.length ?? 0) > 0);
   const collapsed = useTurnCollapsed(key, active);
+  const showReasoning = useMessageStreamSettings().showReasoning;
+  const hideExtraThinking = !showReasoning;
+  // 与主会话同口径：关闭「显示思考过程」时本段只保留第一条思考，其余隐藏
+  const firstThinkingId = useMemo(() => {
+    if (!hideExtraThinking) return null;
+    for (const message of processMessages) {
+      for (const block of message.blocks ?? []) {
+        if (block.kind === "thinking") return block.id;
+      }
+    }
+    return null;
+  }, [hideExtraThinking, processMessages]);
   const stats = useMemo(() => segmentStats(processMessages), [processMessages]);
   const span = useMemo(() => segmentSpan(segment), [segment]);
   const elapsedMs =
@@ -615,7 +636,12 @@ const SegmentView: FC<{
           />
           <SegmentProcess collapsed={collapsed}>
             {processMessages.map((message, i) => (
-              <AssistantMessageView key={`a-${index}-${i}`} message={message} />
+              <AssistantMessageView
+                key={`a-${index}-${i}`}
+                message={message}
+                hideExtraThinking={hideExtraThinking}
+                firstThinkingId={firstThinkingId}
+              />
             ))}
           </SegmentProcess>
         </>

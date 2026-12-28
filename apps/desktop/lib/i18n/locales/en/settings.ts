@@ -18,9 +18,9 @@ export const enSettings: typeof zhSettings = {
     defaultModeDegraded:
       "Not supported by this sidecar; UI only",
     defaultModeWork:
-      "Everyday work: delivery-first, Git hidden, tool steps summarized",
+      "Delivery-first: Git hidden, tool steps summarized",
     defaultModeDesign:
-      "UI design: mockups and prototypes first, Git hidden",
+      "Mockups & hi-fi prototypes first, Git hidden",
     defaultModeCode: "Development: full tooling and detail (Git, expandable output)",
     modeCodeDefault: "Coding (default)",
     modeWork: "Work",
@@ -28,7 +28,7 @@ export const enSettings: typeof zhSettings = {
     scrollTitle: "Scrolling",
     scrollAnchor: "Scroll anchor",
     scrollAnchorDesc:
-      "Top anchor pins your message at the top of the viewport with the reply below; bottom follows the latest content (default). Switching reloads the thread viewport (scroll position resets, expanded folds collapse, the composer is rebuilt — draft kept, cursor reset).",
+      "Top anchor pins your question at the top of the viewport; bottom follows the latest content (default). Switching reloads the thread viewport.",
     scrollAnchorTop: "Top anchor",
     scrollAnchorBottom: "Follow bottom",
     attachmentsTitle: "Attachments",
@@ -42,7 +42,7 @@ export const enSettings: typeof zhSettings = {
     libraryTitle: "Library",
     libraryRoot: "Library location",
     libraryRootDefault:
-      "Default location (included in backups). Can point to any folder, e.g. a cloud-sync folder.",
+      "Default location (in backups); any folder works, e.g. a cloud-sync dir.",
     libraryRootCustom:
       "Custom location, not in cloud backups; switching does not move files.",
     resolving: "Resolving…",
@@ -71,7 +71,7 @@ export const enSettings: typeof zhSettings = {
     switchDialogTitle: "Switch artifacts location?",
     switchDialogPathLabel: "New location:",
     switchDialogBody:
-      "Migrate existing artifacts or switch only (old files stay but are hidden). Interruptions are safe — no data loss.",
+      "Migrate existing artifacts or switch only (old files stay but are hidden). Interruptions are safe.",
     switchNoMigrate: "Switch without migrating",
     switchMigrate: "Migrate and switch",
     pickLibraryTitle: "Choose library location",
@@ -115,6 +115,7 @@ export const enSettings: typeof zhSettings = {
     worktrees: "Worktree",
     backup: "Backup",
     backupStorage: "Backup & storage",
+    configSync: "Config sync",
     storage: "Storage",
     models: "Models",
     agentConfig: "Agent config",
@@ -168,7 +169,7 @@ export const enSettings: typeof zhSettings = {
     pagePrefsTitle: "Page preferences",
     editColors: "Palette to edit",
     editColorsDesc:
-      "The light/dark switch picks which palette you are editing; foreground/background are saved per mode, unset values follow the theme",
+      "You're editing the palette selected above; uncovered values follow the theme",
     light: "Light",
     dark: "Dark",
     uiFont: "UI font",
@@ -184,6 +185,15 @@ export const enSettings: typeof zhSettings = {
     foregroundDesc: "Body text and main icons in {mode} mode",
     background: "Background",
     backgroundDesc: "Pages and main surfaces in {mode} mode",
+    surface: "Shell / sidebar",
+    surfaceDesc:
+      "Sidebar, popover and shell color in {mode} mode; derived automatically when not overridden",
+    card: "Content card",
+    cardDesc:
+      "Main content card color in {mode} mode; derived automatically when not overridden",
+    codeSurface: "Code surface",
+    codeSurfaceDesc:
+      "Code block and monospace surface color in {mode} mode; derived automatically when not overridden",
     contrast: "Page contrast",
     contrastDesc: "Strength of borders, hovers and layers",
     soft: "Soft",
@@ -202,10 +212,6 @@ export const enSettings: typeof zhSettings = {
     codeLightThemeDesc: "Code highlight theme in light mode",
     codeDarkTheme: "Dark code theme",
     codeDarkThemeDesc: "Code highlight theme in dark mode",
-    lineNumbers: "Show line numbers",
-    lineNumbersDesc: "Show line numbers in code and diffs",
-    wrap: "Wrap long lines",
-    wrapDesc: "Wrap long lines",
     codePreviewTitle: "Code preview",
     codePreviewDesc: "Previews both modes and marks the active one.",
     desktopTitle: "Desktop",
@@ -219,6 +225,7 @@ export const enSettings: typeof zhSettings = {
     sizeLarge: "Large",
     codeSizeStandard: "Standard (12px)",
     fontFollowTheme: "Follow theme",
+    fontFollowSystem: "Follow system",
     fontMicrosoftYaHei: "Microsoft YaHei",
     fontNotoSans: "Noto Sans SC",
     fontSerif: "Serif",
@@ -233,7 +240,7 @@ export const enSettings: typeof zhSettings = {
     wallpaperThemeDesc:
       "Theme default wallpaper; upload to replace.",
     wallpaperDesc:
-      "Background image cropped to the window ratio; choose where it shows.",
+      "Background image cropped to the window ratio; choose where it shows. The wallpaper is a local setting and survives theme/preset switches.",
     wallpaperChange: "Change wallpaper",
     wallpaperAddBtn: "Add wallpaper",
     wallpaperAdjust: "Adjust framing",
@@ -270,6 +277,10 @@ export const enSettings: typeof zhSettings = {
     wallpaperReadError: "Couldn't read this image — try another one",
     wallpaperSourceError: "The original wallpaper is unavailable — pick the image again",
     wallpaperSaveError: "Failed to save wallpaper: local storage is full",
+    wallpaperDisabledNotice:
+      "The wallpaper is currently off, so the window doesn't show it; the settings below are kept — flip the switch above to restore it.",
+    wallpaperModeNotice:
+      "The wallpaper only applies in {mode} mode and the window is currently in {current} mode, so it's hidden; the settings are kept and it comes back in {mode} mode.",
     wallpaperUpdated: "Wallpaper updated",
     wallpaperRemoved: "Wallpaper removed",
     modeLight: "Light mode",
@@ -295,11 +306,50 @@ export const enSettings: typeof zhSettings = {
       copyDoneToast: "Theme copied to clipboard",
       copyDoneNoImageToast: "Theme copied (wallpaper image too large, image omitted)",
       importDoneToast: "Theme imported: {name}",
+      contrastError:
+        "This theme's body text contrast is below 4.5:1, so the import was cancelled. Raise the foreground/background contrast and retry.",
       readFailed: "Failed to read the file",
       resetTitle: "Reset appearance?",
       resetDesc:
         "Resets appearance and removes wallpaper; code and sounds unaffected.",
       resetDone: "Appearance reset to defaults",
+    },
+    myThemesTitle: "My themes",
+    myThemesDesc:
+      "Named themes saved by the agent in chat. Click to apply; deleting one does not change the current appearance.",
+    myThemesAgentTitle: "Let the agent design themes",
+    myThemesAskAgent: "Ask the agent",
+    myThemesAskPrompt:
+      "Create an app appearance theme for me: light mode with a snow-white background and pine green, dark mode in midnight pine, holly red as the accent, with a snowy wallpaper and snow decorations. Save it as “Christmas” and apply it.",
+    myThemesAgentError: "Failed to toggle agent theme design.",
+    myThemesEmpty:
+      "No saved themes yet. Ask in chat: “Create a Christmas theme for me”.",
+    myThemesApply: "Apply theme",
+    myThemesActive: "In use",
+    myThemesApplied: "Applied theme: {name}",
+    myThemesDelete: "Delete theme",
+    myThemesDeleteTitle: "Delete this theme?",
+    myThemesDeleteDesc:
+      "“{name}” will be removed from My themes; the current appearance stays unchanged.",
+    myThemesDeleted: "Deleted theme: {name}",
+    myThemesDeleteCancel: "Cancel",
+    myThemesImageBadge: "Wallpaper",
+    myThemesQuota:
+      "Theme library is full; delete an old theme or remove its wallpaper image.",
+    decorations: {
+      title: "Ambient decorations",
+      desc: "Particle layers a theme can carry (snow, petals, lanterns, fireflies); changes apply instantly.",
+      enable: "Enable ambient decorations",
+      enableDesc:
+        "Renders the selected scene's particles in the chat area; goes static when the system asks for reduced motion.",
+      scene: "Scene",
+      sceneSnow: "Snow",
+      scenePetals: "Petals",
+      sceneLantern: "Lanterns",
+      sceneFireflies: "Fireflies",
+      intensity: "Density",
+      intensitySparse: "Sparse",
+      intensityDense: "Dense",
     },
     codePreviewInUse: "In use",
     codePreviewDark: "Dark",
@@ -473,7 +523,7 @@ export const enSettings: typeof zhSettings = {
     mode: "Proxy mode",
     modeRow: "Proxy mode",
     modeDesc:
-      "Configure the network proxy used by the local agent for model and web requests; takes effect after Kova restarts. Local and LAN addresses always connect directly.",
+      "Proxy for the agent's model and web requests; takes effect after restart. Local and LAN addresses always connect directly.",
     modeSystem: "Follow system",
     modeDirect: "Direct",
     modeCustom: "Manual",
@@ -520,10 +570,7 @@ export const enSettings: typeof zhSettings = {
     appDesc:
       "Click Change, press the new shortcut; Esc cancels. Must include ⌘/Ctrl or Alt.",
     composer: "Composer",
-    composerDesc:
-      "Composer only; Newline accepts Enter combos only.",
     fixed: "Fixed keys",
-    fixedDesc: "Standard interactions, not customizable.",
     cancelClose: "Cancel / close",
     cancelCloseDesc: "Esc closes layers, exits editing, or stops an action",
     listNav: "List navigation",
@@ -535,23 +582,23 @@ export const enSettings: typeof zhSettings = {
     conflict: "Conflicts with \"{label}\"",
     errModifierComposer: "Include a ⌘/Ctrl or Alt modifier, or use Enter / F1–F12",
     errModifierGlobal: "Include a ⌘/Ctrl or Alt modifier, or use F1–F12",
-    errNewline: "Newline is limited by the editor — only Enter combinations such as Enter / Shift+Enter / ⌘Enter work",
+    errNewline: "Newline only supports Enter combinations (Shift/⌘ + Enter)",
     actions: {
-      toggleSearch: { label: "Search command palette", desc: "Open / close global search" },
-      newThread: { label: "New chat", desc: "Start a new conversation" },
-      toggleSidebar: { label: "Show / hide sidebar", desc: "Collapse or expand the left navigation sidebar" },
-      toggleAgentPanel: { label: "Show / hide Agent panel", desc: "Collapse or expand the right Agent panel" },
-      toggleTerminal: { label: "Show / hide terminal panel", desc: "Collapse or expand the bottom terminal panel" },
-      openSettings: { label: "Open settings", desc: "Go to the settings page" },
-      openAutomations: { label: "Open automations", desc: "Go to automation task management" },
-      toggleTheme: { label: "Toggle theme", desc: "Toggle light/dark" },
+      toggleSearch: { label: "Search command palette" },
+      newThread: { label: "New chat" },
+      toggleSidebar: { label: "Show / hide sidebar" },
+      toggleAgentPanel: { label: "Show / hide Agent panel" },
+      toggleTerminal: { label: "Show / hide terminal panel" },
+      openSettings: { label: "Open settings" },
+      openAutomations: { label: "Open automations" },
+      toggleTheme: { label: "Toggle theme" },
       sendMessage: {
         label: "Send message",
-        desc: "Submits input (native for Enter/⌘Enter, others intercepted)",
+        desc: "Native behavior for Enter / ⌘Enter",
       },
       newline: {
         label: "Insert newline",
-        desc: "Insert newline (Enter combos only)",
+        desc: "Enter combinations only",
       },
     },
   },
@@ -559,7 +606,7 @@ export const enSettings: typeof zhSettings = {
     title: "Desktop pet",
     enableSection: "Enabled & position",
     enableDesc:
-      "In-app badge or floating window; reacts and notifies on task events.",
+      "Badge or floating pet; reacts to task status changes.",
     enable: "Enable desktop pet",
     enableHint: "Also hides the floating window",
     position: "Position",
@@ -765,7 +812,7 @@ export const enSettings: typeof zhSettings = {
     scanning: "Scanning ~/.ssh/config…",
     noHosts: "No addable hosts found. Configure a specific Host in ~/.ssh/config first.",
     added: "Added",
-    noNewAliases: "No new Host aliases in ~/.ssh/config; added hosts can be selected from the dropdown above.",
+    noNewAliases: "No new Host aliases in ~/.ssh/config; pick added hosts from the dropdown above.",
     manualAdd: "Add manually",
     cancel: "Cancel",
     add: "Add",
@@ -844,22 +891,22 @@ export const enSettings: typeof zhSettings = {
     providers: {
       github: {
         description: "Unread assignments, review requests and mentions.",
-        scope: "Classic PAT needs notifications + repo for comments/PR actions; fine-grained PAT needs Notifications read and Issues/Pull requests read & write.",
+        scope: "Classic PAT: notifications + repo. Fine-grained PAT: Notifications read, Issues/PR read & write.",
         baseUrlPlaceholder: "https://api.github.com (Enterprise: https://host/api/v3)",
       },
       gitlab: {
         description: "Assigned todos, review requests, mentions and merge conflicts.",
-        scope: "Requires read_api; comments and merge actions also need the api scope. For self-hosted GitLab, create a Personal Access Token on that instance.",
+        scope: "Requires read_api; write actions (comments/merge) also need api. Create the token on the self-hosted instance itself.",
         baseUrlPlaceholder: "https://gitlab.com",
       },
       jira: {
         description: "Issues assigned to you that are still open.",
-        scope: "Cloud uses email + API token; Server/DC uses a Personal Access Token. Commenting needs issue write permission.",
+        scope: "Cloud: email + API token; Server/DC: PAT. Commenting needs issue write permission.",
         baseUrlPlaceholder: "https://your-domain.atlassian.net",
       },
       linear: {
         description: "Issues assigned to you that are not completed or canceled.",
-        scope: "Create a Personal API key under Security & access in Linear; commenting needs write access.",
+        scope: "Create a Personal API key under Security & access; commenting needs write access.",
       },
     },
     fields: {
@@ -996,24 +1043,24 @@ export const enSettings: typeof zhSettings = {
   },
   backgroundTasks: {
     title: "Background tasks",
-    desc: "Let Task run subtasks in the background: your turn ends immediately, and the report comes back to the chat when it finishes. On by default; turn it off here (Task subtasks only).",
+    desc: "Run Task subtasks in the background; the report returns to the chat when done. Task subtasks only.",
     enabled: "Allow background subtasks",
     enabledDesc:
-      "Task gets the runInBackground parameter: subtasks outlive the current turn and deliver their report back to this chat when done (reports from the same turn are merged into one wake-up).",
+      "Task gets the runInBackground parameter: subtasks outlive the current turn and report back to this chat (same-turn reports are merged).",
     report: "Completion delivery",
     reportDesc:
       "How finished tasks come back; results land in the inbox only when the queue is paused manually or full.",
     report_auto: "Auto-continue",
     report_inbox: "Inbox only",
     footer:
-      "Background subtasks share the concurrency cap with foreground subagents; stopping the chat doesn't cancel them — stop them from the subagent panel. Auto-backgrounding long bash commands when their wait window ends is separate and unaffected by this switch; inspect or stop them from Quick View.",
+      "Shares the concurrency cap with foreground subagents; stopping the chat doesn't cancel them — stop them in the subagent panel. Bash auto-backgrounding is unaffected by this switch.",
   },
   crashRecovery: {
     title: "Crash recovery",
     desc: "After a crash or restart, interrupted chats can pick up where they stopped instead of starting over.",
     mode: "Recovery mode",
     modeDesc:
-      "Auto only retries model requests from the last 30 minutes; side-effect tools such as shell commands and file edits are never replayed automatically.",
+      "Auto only retries model requests from the last 30 minutes; side-effect tools (commands, file edits) are never replayed.",
     off: "Off",
     manual: "Prompt only",
     auto: "Auto (default)",
@@ -1111,7 +1158,7 @@ export const enSettings: typeof zhSettings = {
     apiKeyHintHeader: "The key is injected into the headers above",
     apiKeyHintBody: "The key is injected into the body template",
     apiKeyHintNone:
-      "Not referenced yet: write {{apiKey}} anywhere in the request URL / headers / body template, and the key saved here is injected automatically",
+      "Write {{apiKey}} in the request URL / headers / body template to inject the key saved here",
     resultsPath: "Results array path",
     resultsPathDesc:
       "e.g. results / data.items; blank uses the root array.",
@@ -1160,7 +1207,7 @@ export const enSettings: typeof zhSettings = {
     loading: "Reading local model status…",
     downloadSource: "Download source",
     downloadSourceDesc:
-      "Mirror = prefix + the official URL (ghproxy-style accelerator); blank clears back to GitHub directly.",
+      "Mirror = prefix + official URL; leave blank for GitHub directly.",
     sourceOfficial: "GitHub (official)",
     sourceCustom: "Custom mirror",
     mirrorInvalid: "Mirror prefix must be an http(s) URL",
@@ -1171,12 +1218,12 @@ export const enSettings: typeof zhSettings = {
     cancel: "Cancel",
     downloadFailed: "Download failed: {error}",
     localNote:
-      "Models download from the official sherpa-onnx GitHub releases and can resume. Only one local model is kept at a time — downloading a new one deletes the old one. Qwen3-ASR is the most accurate but ~838MB; SenseVoice/Dolphin are smaller and faster.",
+      "Models download from official GitHub releases and can resume; only one local model is kept. Qwen3-ASR is most accurate (~838MB); SenseVoice/Dolphin are smaller and faster.",
     remoteTitle: "Remote endpoint",
     endpoint: "Endpoint",
     endpointDesc: "Leave blank to use the official endpoint: {default}",
     endpointCustomDesc:
-      "OpenAI-compatible base URL (e.g. https://host/v1); a full …/audio/transcriptions URL also works.",
+      "OpenAI-compatible base URL (e.g. https://host/v1) or a full …/audio/transcriptions URL.",
     model: "Model",
     modelDesc: "Server-side model id; any value is accepted for custom endpoints.",
     language: "Language",
@@ -1216,21 +1263,14 @@ export const enSettings: typeof zhSettings = {
   },
   browserControl: {
     title: "Computer control",
-    desc: "Two surfaces the agent can operate: the in-app browser (web pages) and local desktop windows. This page decides what it can see and how far it can act.",
     ability: "Capabilities",
     browserDrive: "Browser driver",
     browserDriveDesc: "Allows navigation, clicks, typing and scrolling.",
     pixelShot: "Pixel screenshot",
-    pixelShotDesc:
-      "When ARIA can't describe a page, a one-off headless Chrome screenshot is taken; only the current URL is read.",
     browserData: "Browser data",
-    browserDataDesc: "Cache and sign-in state; clearing requires signing in again.",
     clearCache: "Clear built-in browser cache",
-    clearCacheDesc: "Clears HTTP cache, Cache Storage and Service Worker; keeps cookies.",
     clearCacheAction: "Clear cache",
     clearAll: "Clear all browser data",
-    clearAllDesc:
-      "Deletes cookies, site data and cache inside the built-in browser; all sites sign out. This cannot be undone.",
     clearAllAction: "Clear all",
     clearing: "Clearing…",
     webOnlyHint: "Display only on web; requires the desktop host.",
@@ -1242,32 +1282,31 @@ export const enSettings: typeof zhSettings = {
     clearAllConfirmDesc: "All sites will be signed out. This cannot be undone.",
     cancel: "Cancel",
     identity: "Sign-in state",
-    identityDesc:
-      "Brings Chrome / Edge / Brave (all profiles) sign-in state into the built-in browser; reading the key asks for keychain access.",
     importIdentity: "Import Chrome / Edge / Brave sign-in state",
-    importIdentityDesc:
-      "Reads saved cookies and passwords from every Chrome / Edge / Brave profile in one go and brings them into the built-in browser, so the agent can open sites you are already signed in to.",
     importAction: "Import cookies & passwords",
     importing: "Reading…",
     savedLogins: "Saved passwords ({count})",
-    savedLoginsDesc: "Listed by site and account; decrypted only when filling a form.",
     clearLogins: "Clear",
     clearLoginsConfirmTitle: "Clear saved passwords?",
-    clearLoginsConfirmDesc: "All imported passwords are deleted; import again when needed.",
+    clearLoginsConfirmDesc: "Imported passwords are deleted; import again when needed.",
     loginsCleared: "Saved passwords cleared",
     loginsStoreCorrupted: "The saved-password file is corrupted",
     loginsStoreCorruptedDesc:
-      "It is treated as an empty store for now, so saved passwords are unavailable; import again to overwrite and rebuild it — no manual file cleanup needed.",
+      "Treated as empty for now; import again to rebuild.",
     consent: "Agent site permissions",
-    consentDesc:
-      "Console and network reads are allowed by default; running page scripts asks per site the first time.",
-    consentEmpty: "No per-site records yet — the browser panel asks the first time it runs a page script.",
+    consentEmpty: "No per-site records — all allowed by default.",
+    consentAdd: "Add",
+    consentOriginPlaceholder: "https://example.com",
+    consentOriginLabel: "Site address",
+    importWaiting: "Waiting for the browser to quit",
+    importWaitingDesc:
+      "The browser holds a lock on its data files; import continues once you fully quit it.",
     consentAllow: "Allow",
     consentDeny: "Block",
     consentAsk: "Ask each time",
     sessionOnly: "This session only",
     sessionGrantsHint:
-      "These grants apply to this session only and stop applying once the browser panel is closed or the app restarts.",
+      "These grants apply to this session only and expire when the panel closes.",
     revoke: "Revoke",
     capability: {
       evaluate: "Run page scripts",
@@ -1287,16 +1326,14 @@ export const enSettings: typeof zhSettings = {
     beta: "Beta",
     computerUse: "Computer control",
     computerUseDesc:
-      "Lets the side panel preview local windows and hands computer_windows / computer_observe / computer_act to the model. Off by default; with only this on, the model can list windows — no images, no pointer movement.",
+      "Gives the model computer_* access to local desktop windows. Off by default.",
     foreground: "Allow foreground control",
     foregroundDesc:
-      "Lets the model actually click, type and scroll — it moves your pointer and brings the target window to the front. This build has no zero-focus path, so acting requires this switch. Every action is written to the audit log (computer-audit.jsonl in the data directory).",
+      "Real clicking and typing — moves your pointer and steals focus; actions go to the audit log.",
     observeImage: "Allow image sharing",
     observeImageDesc:
-      "Lets window captures reach the model. When off, the model only gets window titles and sizes — what you see in the panel does not enter the context.",
+      "Sends window screenshots to the model; off means titles and sizes only.",
     screenShot: "Screen capture",
-    screenShotDesc:
-      "Allows full-screen captures to debug desktop or visual issues.",
     webOnlyHint: "Display only on web; requires the desktop host.",
   },
   autoReview: {
@@ -1316,7 +1353,7 @@ export const enSettings: typeof zhSettings = {
   },
   question: {
     title: "Question settings",
-    desc: "Whether the Question tool waits for an answer: Block = must answer, Skip = continue soon, Auto = the agent decides.",
+    desc: "How Question waits for answers: Block must answer, Skip continues soon, Auto lets the agent decide.",
     defaultMode: "Global default",
     defaultModeBlock: "The question card must be answered before the run continues.",
     defaultModeSkip: "No card is shown; the agent continues with its recommended option or best assumption.",
@@ -1335,6 +1372,14 @@ export const enSettings: typeof zhSettings = {
     saveFailed: "Failed to save; please retry",
     loading: "Loading settings…",
     footer: "Skip prefers options marked as recommended; with none, the agent decides on its own.",
+  },
+  messageStream: {
+    title: "Message stream",
+    desc: "Only affects how messages are displayed; history, context, and tool behavior are unchanged.",
+    showReasoning: "Show reasoning",
+    showReasoningDesc: "On shows every reasoning block in a turn; off keeps only the first and hides the rest.",
+    saveFailed: "Failed to save; please retry",
+    loading: "Loading settings…",
   },
   contextBudget: {
     title: "Context budget",
@@ -1515,7 +1560,7 @@ export const enSettings: typeof zhSettings = {
       "Archive {count} selected projects? Their sessions will be archived too; you can restore them on this page.",
     batchDeleteTitle: "Permanently delete projects",
     batchDeleteConfirm:
-      "Permanently delete {count} selected projects? Only project configuration and folder ownership are removed; session history is kept. This cannot be undone.",
+      "Permanently delete {count} selected projects? Session history is kept. This cannot be undone.",
     batchArchived: "Archived {count} projects",
     batchDeleted: "Deleted {count} projects",
     batchPartial: "Completed {ok}/{total}, {failed} failed (selection kept for retry)",
@@ -1528,7 +1573,7 @@ export const enSettings: typeof zhSettings = {
     removeAction: "Remove {count} projects",
     deleteTitle: "Permanently delete {count} projects?",
     deleteConfirm:
-      "The project will be permanently deleted from the sidebar and project picker. Session history is kept (findable via search, no longer shown in the sidebar), and folders on disk are untouched.",
+      "The project is removed from the sidebar and picker. Session history is kept (findable via search); folders on disk are untouched.",
     deleteRecoverHint:
       "Permanent; use Remove to just hide it.",
     deleteAction: "Delete permanently",
@@ -1633,7 +1678,7 @@ export const enSettings: typeof zhSettings = {
     createBranch: "Name branch",
     branchCreated: "Branch named",
     branchNameLabel: "Branch name",
-    branchDesc: "Name the task branch (renames the kova/<task> branch created with the worktree). Commit outstanding changes in the Git panel to save them.",
+    branchDesc: "Task branch name (renames kova/<task>); commit outstanding changes yourself.",
     branchPlaceholder: "Leave empty to keep kova/<task>",
     branchOk: "OK",
     delete: "Delete worktree",
@@ -1682,6 +1727,67 @@ export const enSettings: typeof zhSettings = {
     selectAria: "Select {title}",
     deleted: "Deleted {count} conversations",
     deletePartial: "{ok}/{total} succeeded, {failed} failed (kept selected)",
+  },
+  configSync: {
+    title: "Config sync",
+    subtitle: "Package skills, commands, subagents, MCP servers, hooks and plugin references to move to another device. Values are redacted by default; including secrets requires passphrase encryption.",
+    exportTitle: "Export config pack",
+    exportDesc: "Choose categories to export. Sessions, project-level config and plugin package files are not included.",
+    categoriesLabel: "Categories",
+    category: {
+      skills: "Skills",
+      commands: "Commands",
+      subagents: "Subagents",
+      mcpServers: "MCP servers",
+      hooks: "Hooks",
+      pluginRefs: "Plugin references",
+    },
+    includeSecrets: "Include secrets",
+    includeSecretsDesc: "Writes real MCP env/header values and hook command secrets into the pack. Requires a passphrase to encrypt the whole pack.",
+    passphrase: "Encryption passphrase",
+    passphraseDesc: "Required when including secrets; used only for this export and never stored.",
+    passphrasePlaceholder: "Enter a passphrase",
+    passphraseRequired: "A passphrase is required when including secrets",
+    chooseCategory: "Select at least one category",
+    exportButton: "Choose location and export…",
+    exporting: "Exporting…",
+    exported: "Config pack exported ({count} items)",
+    exportFailed: "Export failed: {error}",
+    fileFilter: "Kova config pack",
+    saveDialogTitle: "Save config pack",
+    importTitle: "Import config pack",
+    importDesc: "Choose a config pack and preview the diff first. Items to be overwritten are backed up before applying; local-only config is never deleted.",
+    chooseFile: "Choose file…",
+    fileSelected: "Selected: {name}",
+    importPassphrase: "Passphrase (required if encrypted)",
+    importPassphraseDesc: "Leave empty for an unencrypted config pack.",
+    importPassphrasePlaceholder: "Empty if not encrypted",
+    previewButton: "Preview diff",
+    previewing: "Reading…",
+    previewFailed: "Preview failed: {error}",
+    packMeta: "Source: {platform} · Created {createdAt}{encrypted}",
+    encryptedTag: " · Encrypted",
+    previewTitle: "Diff preview (check items to apply)",
+    previewEmpty: "This config pack has no previewable items",
+    selectItemAria: "Select {id}",
+    status: {
+      new: "New",
+      update: "Update",
+      conflict: "Conflict",
+      same: "Same",
+      applied: "Applied",
+      skipped: "Skipped",
+      failed: "Failed",
+    },
+    applyButton: "Apply selected",
+    applying: "Applying…",
+    chooseItems: "Select at least one item first",
+    appliedSummary: "Applied: {applied} succeeded, {skipped} skipped, {failed} failed",
+    applyFailed: "Apply failed: {error}",
+    resultTitle: "Apply result",
+    backupDir: "Overwritten items backed up to: {path}",
+    reloadErrors: "Some hot reloads failed: {errors}",
+    secretsNote: "Redacted values never overwrite existing local secrets; same-name read-only ecosystem/plugin skills are marked as conflicts and skipped.",
   },
   backup: {
     title: "Backup",
@@ -1739,7 +1845,7 @@ export const enSettings: typeof zhSettings = {
     passphraseUnsetPlaceholder: "Not set — backups are unencrypted",
     rememberPassphrase: "Remember passphrase",
     notBackedUp:
-      "Browser caches, logs, attachment staging and cookies are not backed up. Personal config may contain plaintext tokens — set a passphrase. API keys must be re-entered on a new device.",
+      "Browser caches, logs and cookies are not backed up; config may contain plaintext tokens — set a passphrase.",
     sectionTarget: "Backup target",
     channel: "Channel",
     channelDesc: "WebDAV for backups; S3 for sharing.",
@@ -1807,7 +1913,7 @@ export const enSettings: typeof zhSettings = {
     choosePackageDesc: "After validation, restart the app to complete the swap.",
     chooseFile: "Choose file…",
     restoreFooter:
-      "Restore overwrites backed-up data; old data stays in pre-restore. Saved credentials (API keys, channels, SSH, IM) are cleared. Only restore trusted backups.",
+      "Restore overwrites current data (old data kept in pre-restore) and clears saved credentials; only restore trusted backups.",
   },
   storage: {
     title: "Storage",
@@ -1835,7 +1941,7 @@ export const enSettings: typeof zhSettings = {
     cleanTitle: "Clean \"{label}\"?",
     cleanAllTitle: "Clean all caches?",
     cleanAllDesc:
-      "Cleans rendering caches, logs older than 7 days, crash reports, old database backups, model cache, plugin source cache, and the Worktree trash. Browser site data, chats, and history are not touched.",
+      "Cleans render caches, logs older than 7 days, crash reports, old DB backups, model and plugin-source caches; browser data and chats are untouched.",
     cleanResult: "Freed {size}",
     cleanResultPartial: "Freed {size}; {failed} item(s) could not be removed",
     cleanFailed: "Cleanup failed: {error}",
@@ -1869,7 +1975,7 @@ export const enSettings: typeof zhSettings = {
       },
       "model-cache": {
         label: "MCP cache & audit",
-        hint: "MCP tool list cache and call audit (~/.kova/mcp-cache.json, mcp-audit.jsonl).",
+        hint: "MCP tool list cache and call audit.",
       },
       "plugin-sources": {
         label: "Plugin source cache",
@@ -1901,11 +2007,11 @@ export const enSettings: typeof zhSettings = {
       },
       attachments: {
         label: "Attachment staging",
-        hint: "Staged copies of pasted documents. Clearing may break attachments in old messages; files from the last hour are kept.",
+        hint: "Staged copies of pasted documents; clearing may break attachments in old messages.",
       },
       checkpoints: {
         label: "Git checkpoints",
-        hint: "Shadow repos for turn undo/restore. Default cleans projects unused for 30 days; the shared store only removes checkpoints of deleted chats. \"All\" keeps the last 24 hours.",
+        hint: "Shadow repos for turn undo/restore; only cleans projects unused for 30 days and checkpoints of deleted chats.",
       },
       "task-workspace": {
         label: "Task artifacts",
@@ -1932,7 +2038,7 @@ export const enSettings: typeof zhSettings = {
       action: "Clean old chats…",
       title: "Clean old chats",
       desc:
-        "Permanently deletes matching chats together with their transcripts, traces, artifacts, and checkpoints. Chats referenced by automation history are affected too.",
+        "Permanently deletes matching chats with their transcripts, traces, artifacts, and checkpoints.",
       scopeLabel: "Range",
       scopeArchived: "Archived chats",
       scopeDays: "Inactive for {days} days",
@@ -2065,7 +2171,7 @@ export const enSettings: typeof zhSettings = {
     editBuiltinStyle: "Edit built-in style \"{name}\"",
     editReplyStyle: "Edit reply style",
     newReplyStyle: "New reply style",
-    builtinPromptPlaceholder: "Override this preset's full prompt in Markdown; leave empty to fall back to the built-in text",
+    builtinPromptPlaceholder: "Override this preset's prompt in Markdown; empty falls back to default",
     stylePromptPlaceholder:
       "Describe the tone and expressive habits of this reply style in Markdown, e.g.:\n\n- Literary tone, fond of metaphors\n- Prefer short sentences, no emoji",
   },
@@ -2107,14 +2213,6 @@ export const enSettings: typeof zhSettings = {
       autoDesc: "Same provider first, then lower input price",
       searchModels: "Search models…",
       empty: "No models available — add one with image input under \"AI Services\" below",
-    },
-    autoVerify: {
-      title: "Auto-verify after edits",
-      intro:
-        "After project file edits, prefer the project's own typecheck/lint/tests; run a full build only when needed. Up to 2 repair rounds.",
-      enableLabel: "Enable auto-verify after edits",
-      enableDesc:
-        "Off means the turn ends after edits.",
     },
     imagegen: {
       title: "Image generation",
@@ -2254,7 +2352,7 @@ export const enSettings: typeof zhSettings = {
         "This value is still the sidecar's default guess (the gateway did not provide this metadata); verify against the gateway docs and fill it in to confirm",
       normalizedBadge: "From catalog",
       normalizedTitle:
-        "Inferred from a catalog model with the same name{matched}: the modelId has a namespace prefix, matched by its tail. Verify against the gateway docs and fill it in to confirm",
+        "Inferred from same-named catalog model{matched}: modelId already carries a namespace prefix; verify against gateway docs",
       matchedSuffix: " ({id})",
       inputModality: "Input modalities",
       text: "Text",
@@ -2262,7 +2360,7 @@ export const enSettings: typeof zhSettings = {
       reasoning: "Supports deep thinking",
       t2i: "Can generate images",
       t2iTitle:
-        "Mark as an image-generation model (e.g. gpt-image-1 / dall-e-3 / seedream): only checked models appear under \"Image generation → Default image model\"; used by the generate_image tool via the OpenAI images protocol",
+        "Mark as an image-generation model: it then appears under \"Image generation → Default image model\" for the generate_image tool",
       costInput: "Input price",
       costOutput: "Output price",
       cacheRead: "Cache read",
@@ -2271,7 +2369,7 @@ export const enSettings: typeof zhSettings = {
       cacheTtlLong: "Cache TTL · long",
       undefinedValue: "Not declared",
       ttlShortTitle:
-        "Prompt-cache short TTL (seconds), e.g. Anthropic 300 / OpenAI 300: only models with it take part in cache warming",
+        "Prompt-cache short TTL (seconds), e.g. Anthropic 300: only models with it take part in cache warming",
       ttlLongTitle:
         "Prompt-cache long TTL (seconds), e.g. Anthropic 3600 / OpenAI 86400: fill only if the endpoint supports long retention",
       overrideHint:
@@ -2284,7 +2382,7 @@ export const enSettings: typeof zhSettings = {
         "Editing based on catalog values; changes are saved as an override for this model",
       offValue: "Send when off",
       offValueTitle:
-        "Parameter value explicitly sent when thinking is off. Gateways that enable thinking by default require it to turn thinking off (common OpenAI-compatible value: none); leave empty to send nothing.",
+        "Value sent to turn thinking off (common: none); required for gateways that think by default; leave empty to send nothing",
       offPlaceholder: "e.g. none; empty = not sent",
       availableLevels: "Available levels",
       // Level checkbox label: localized name + the raw value sent to the provider.
@@ -2301,7 +2399,7 @@ export const enSettings: typeof zhSettings = {
       noneFoundTitle: "No importable model services found. Kova looks in these locations:",
       readFailed: "{source} config failed to load: {error}",
       emptyConfig:
-        "No importable services in the config of {sources} (a provider with a baseUrl is required).",
+        "No importable services in {sources} config (needs a provider with baseUrl).",
       filterPlaceholder: "Filter by name or URL",
       pathsOr: "or",
       selectNone: "Deselect all",
@@ -2401,7 +2499,7 @@ export const enSettings: typeof zhSettings = {
     noGlobalSecrets:
       "No usable global secrets yet; create one in \"Settings → Agent → Secrets\" first.",
     insecureHttp:
-      "This is a non-loopback plaintext HTTP endpoint: credentials and tool call contents may be intercepted. Saving means you acknowledge and accept this risk.",
+      "Non-loopback plaintext HTTP endpoint: credentials may be intercepted; saving accepts this risk.",
     fieldDescription: "Description (injected into the system prompt to help the model choose)",
     descriptionPlaceholder: "e.g. GitHub API: repos, issues, PRs",
     advanced: "Advanced",
@@ -2597,9 +2695,9 @@ export const enSettings: typeof zhSettings = {
     managed: "Installed here",
     builtinManaged: "Built-in",
     builtinManagedHint:
-      "This built-in skill ships with the app. Edits here are overwritten when the app updates; copy it to a workspace skill for lasting customization.",
+      "Built-in skill: app updates overwrite edits here; copy it to a workspace skill for lasting changes.",
     builtinManagedLocked:
-      "This built-in skill ships with the app: it cannot be edited, deleted, or disabled here (a deleted one is restored on the next sync). Copy it to a workspace skill to customize.",
+      "Built-in managed skills cannot be edited, deleted, or disabled; copy to a workspace skill to customize.",
     noDescription: "No description",
     noContent: "No content",
     preview: "Preview {name}",
@@ -2982,7 +3080,7 @@ export const enSettings: typeof zhSettings = {
   },
   uhp: {
     title: "UHP",
-    desc: "Unified Harness Protocol: expose Kova's pi-agent as a standard harness, or delegate tasks to an external harness. Disabled by default; loopback only.",
+    desc: "Expose Kova's pi-agent as a standard harness, or delegate tasks to an external harness. Disabled by default; loopback only.",
     serverTitle: "UHP server",
     stopped: "Stopped",
     enable: "Enable server",
@@ -3003,10 +3101,10 @@ export const enSettings: typeof zhSettings = {
     keyOnce: "The new key is shown once; copy it now.",
     harnessesTitle: "Available harnesses",
     harnessesDesc: "V1 exposes the built-in pi-agent; each harness has its own default model and workspace.",
-    noHarness: "No harness yet. One is created automatically when the server starts; if it stays empty, restart the server or check your model configuration.",
+    noHarness: "No harness yet; created automatically on server start. If it stays empty, restart the server or check model config.",
     noModel: "No default model",
     clientTitle: "UHP client",
-    clientDesc: "Delegate subagents to an external UHP server (e.g. HarnessRouter). Workspace YAML may only reference a server id, never a URL/token.",
+    clientDesc: "Delegate subagents to an external UHP server (e.g. HarnessRouter); workspace YAML may only reference server ids here.",
     noClient: "No external servers configured",
     noToken: "No token",
     discover: "Test / discover",

@@ -295,6 +295,7 @@ export function initLocalStorage(dbPath: string): void {
       first_message TEXT NOT NULL DEFAULT '',
       cwd TEXT NOT NULL DEFAULT '',
       archived INTEGER NOT NULL DEFAULT 0,
+      unread INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL,
       message_count INTEGER,
@@ -424,6 +425,12 @@ export function initLocalStorage(dbPath: string): void {
   // 旧库迁移：sessions 补 archived 列（已存在则忽略）
   try {
     localDb.exec("ALTER TABLE sessions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0");
+  } catch {
+    /* 列已存在 */
+  }
+  // 未读状态后端持久化（跨窗口/远程端共用一份真相）：旧数据默认已读
+  try {
+    localDb.exec("ALTER TABLE sessions ADD COLUMN unread INTEGER NOT NULL DEFAULT 0");
   } catch {
     /* 列已存在 */
   }
@@ -1153,6 +1160,7 @@ function localDispatch(
               first_message: string;
               cwd: string;
               archived: number;
+              unread: number | null;
               updated_at: string;
               message_count: number;
               mode: string | null;
@@ -1172,11 +1180,12 @@ function localDispatch(
             },
             []
           >(
-            "SELECT id, title, first_message, cwd, archived, updated_at, COALESCE(message_count, 0) AS message_count, mode, approval_level, model_provider, model_id, thinking_level, design_theme, app_mode, goal_max_turns, goal_acceptance_mode, goal_max_duration, kind, parent_session, project_id, worktree_id FROM sessions ORDER BY updated_at DESC",
+            "SELECT id, title, first_message, cwd, archived, COALESCE(unread, 0) AS unread, updated_at, COALESCE(message_count, 0) AS message_count, mode, approval_level, model_provider, model_id, thinking_level, design_theme, app_mode, goal_max_turns, goal_acceptance_mode, goal_max_duration, kind, parent_session, project_id, worktree_id FROM sessions ORDER BY updated_at DESC",
           )
           .all()
           .map((r) => ({
             ...r,
+            unread: r.unread === 1 ? 1 : 0,
             kind: r.kind ?? "",
             parentSession: r.parent_session ?? "",
             mode: r.mode ?? null,
@@ -1236,17 +1245,24 @@ function localDispatch(
           s("sessionId"),
         );
         return {};
+      case "session_set_unread":
+        db.query("UPDATE sessions SET unread = ? WHERE id = ?").run(
+          p.unread === true ? 1 : 0,
+          s("sessionId"),
+        );
+        return {};
       case "session_touch": {
         // 有新增内容就解除归档（与 Electron 宿主 data.ts 同口径）：自动归档
         // 会把长期无人值守的 IM 会话收进归档，而 IM 绑定始终指向同一个会话，
         // 只 touch 不复活就会让侧栏（默认隐藏归档）永远看不到这条对话。
+        // 辅助会话例外：显式归档后关标签 abort 的收尾 persist 不能把它复活。
         const added = num(p.added);
         db.query(
           "UPDATE sessions SET updated_at = ?, " +
             "title = CASE WHEN title = '' THEN ? ELSE title END, " +
             "first_message = CASE WHEN first_message = '' THEN ? ELSE first_message END, " +
             "message_count = COALESCE(message_count, 0) + ?, " +
-            "archived = CASE WHEN ? > 0 THEN 0 ELSE archived END " +
+            "archived = CASE WHEN ? > 0 AND COALESCE(kind, '') != 'side_chat' THEN 0 ELSE archived END " +
             "WHERE id = ?",
         ).run(
           s("now"),

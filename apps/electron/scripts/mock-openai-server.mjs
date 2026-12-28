@@ -9,6 +9,9 @@
  *  3. assistant 已调过 session_wait → 文本 "parent done"
  *  4. assistant 已调过 session_create → 从 tool result 解析 id，返回 session_wait
  *  5. 其余 → session_create（派发子会话）
+ *
+ * 各 E2E 的标记按「最后一条用户消息」匹配（E2E_SLOW_RUN 慢流、E2E_SIDE_PARENT /
+ * E2E_SIDE_CHAT 辅助会话置顶等），具体见 decideCompletion 内注释。
  */
 import { createServer } from "node:http";
 
@@ -59,6 +62,9 @@ export function decideCompletion(body) {
     return { text: "## Summary\n- E2E 压缩摘要：保留关键结论与未完成事项。" };
   }
   if (systemText.includes("生成简短会话标题") || userText.startsWith("User Prompt:")) {
+    // 辅助会话「置顶到侧边栏」E2E：父对话 / 副屏各自稳定标题，侧栏按标题定位
+    if (lastUserText.includes("E2E_SIDE_CHAT")) return { text: "E2E 辅助会话" };
+    if (lastUserText.includes("E2E_SIDE_PARENT")) return { text: "E2E 父对话" };
     if (lastUserText.includes(CHILD_MARKER)) return { text: "E2E 子会话" };
     // 运行中切回复现用例：两个快速会话各自稳定标题，便于侧栏按标题定位
     if (lastUserText.includes("E2E_QUICK_A")) return { text: "E2E A" };
@@ -90,6 +96,22 @@ export function decideCompletion(body) {
     .flatMap((m) => m.tool_calls)
     .map((call) => call?.function?.name);
   const toolMessages = messages.filter((m) => m?.role === "tool");
+
+  // 辅助会话「置顶到侧边栏」E2E：父对话 / 副屏各回一句确定性文本。副屏带
+  // E2E_SIDE_APPROVAL 时先调一次 bash（默认审批档下挂审批卡），用于验证挂起
+  // 审批时可以提升、卡原样带到主视图；带 E2E_SLOW_RUN 的走上面的慢流（生成中
+  // 拒绝提升）。
+  if (lastUserText.includes("E2E_SIDE_CHAT")) {
+    if (lastUserText.includes("E2E_SIDE_APPROVAL") && !assistantCalls.includes("bash")) {
+      return {
+        toolCall: { name: "bash", arguments: { command: "echo e2e-side-pin" } },
+      };
+    }
+    return { text: "SIDE_CHAT_E2E_REPLY 副屏回答完成" };
+  }
+  if (lastUserText.includes("E2E_SIDE_PARENT")) {
+    return { text: "PARENT_E2E_REPLY 主对话回答完成" };
+  }
 
   // 子智能体折叠 E2E：delegate 先调一次 bash（形成可折叠的过程段），
   // 再输出报告；父会话的 Task 只发一次（assistantCalls 判重）。
@@ -215,6 +237,24 @@ export function decideCompletion(body) {
       };
     }
     return { text: "FILE_TOOLS_DONE" };
+  }
+
+  // 工作块运行态 E2E：三步「思考 → 工具」，最后一步思考 + 正文收尾。
+  // 每步先流几段 reasoning（组头的思考计数 +1），思考结束到工具落盘之间留一段
+  // 空窗——正好是旧实现里组内没有 running 成员的窗口，用来验证组头文案/扫光/
+  // 入场动画不在两步之间重启。
+  if (lastUserText.includes("E2E_WORK_GROUP")) {
+    const steps = assistantCalls.filter((name) => name === "bash").length;
+    if (steps < 4) {
+      return {
+        reasoning: `工作块第 ${steps + 1} 步：先想一想再动手。`,
+        toolCall: {
+          name: "bash",
+          arguments: { command: `echo e2e-step-${steps + 1}` },
+        },
+      };
+    }
+    return { reasoning: "工作块收尾：整理结论。", text: "E2E_WORK_GROUP_DONE" };
   }
 
   if (assistantCalls.includes("session_wait")) return { text: "parent done" };
@@ -371,6 +411,30 @@ export function startMockOpenAI({ log = () => {} } = {}) {
           /* 客户端中止 */
         }
         return;
+      }
+      if (decision.reasoning) {
+        // 逐步思考：分块流式下发，前端逐块累积成一段 reasoning；
+        // 结束后留出空窗再发工具调用，制造「两步之间」的判定窗口。
+        const chunks = 6;
+        try {
+          for (let i = 0; i < chunks && !res.writableEnded && !res.destroyed; i += 1) {
+            send([
+              {
+                index: 0,
+                delta: {
+                  reasoning_content: `${decision.reasoning}（${i + 1}/${chunks}）\n`,
+                },
+                finish_reason: null,
+              },
+            ]);
+            await new Promise((r) => setTimeout(r, 100));
+          }
+          if (!res.writableEnded && !res.destroyed) {
+            await new Promise((r) => setTimeout(r, 300));
+          }
+        } catch {
+          /* 客户端中止 */
+        }
       }
       if (decision.toolCall) {
         toolCallSeq += 1;

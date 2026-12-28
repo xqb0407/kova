@@ -1,0 +1,25 @@
+{
+  "name": "kova-client",
+  "version": "0.0.1",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "description": "Kova Agent SDK：同一套 NDJSON 协议薄客户端（stdio 子进程 / WebSocket 服务）",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "pi-protocol": "workspace:*",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.2",
+    "@types/node": "^22.10.2",
+    "@types/ws": "^8.5.0",
+    "typescript": "^5.9.3"
+  }
+}

@@ -583,7 +583,7 @@ export const AutomationEditorPane: FC<{
           内容列 max-w-4xl 居中（monocode 编辑器同款），头部横线通栏 */}
       <div className="shrink-0 ">
         <div className="mx-auto flex w-full max-w-4xl flex-col gap-2.5 px-8 pt-6">
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-3 mb-4">
             <input
               aria-label={t("automation.editor.nameLabel")}
               value={name}
@@ -591,7 +591,7 @@ export const AutomationEditorPane: FC<{
               placeholder={t("automation.editor.namePlaceholder")}
               spellCheck={false}
               autoComplete="off"
-              className="text-foreground placeholder:text-muted-foreground min-w-0 flex-1 rounded-none border-b border-transparent bg-transparent text-lg font-semibold leading-tight outline-none transition-colors focus-visible:border-ring/60"
+              className="text-foreground placeholder:text-muted-foreground min-w-0 flex-1 rounded-none border-b! ring-0! border-transparent bg-transparent text-lg font-semibold leading-tight outline-none transition-colors focus-visible:border-ring/60"
             />
             <div className="flex shrink-0 items-center gap-1.5">
               {task && onReset ? (
@@ -630,7 +630,7 @@ export const AutomationEditorPane: FC<{
 
           {/* 元信息行：启用开关 + 工作空间胶囊 + ⋯ 菜单；权限/模型胶囊留在
               指令输入框内的动作行（composer 的动作行同位） */}
-          <div className="border-border/50 text-muted-foreground flex min-w-0 flex-wrap items-center gap-x-2 gap-y-2 border-b pb-3 text-xs">
+          <div className="border-border/50 text-muted-foreground flex min-w-0 flex-wrap items-center gap-x-2 gap-y-2 border-b pb-4 text-xs">
             <Switch
               checked={enabled}
               onCheckedChange={setEnabled}
@@ -657,7 +657,6 @@ export const AutomationEditorPane: FC<{
                         <Button
                           type="button"
                           variant="ghost"
-                          size="icon"
                           className="size-6 shrink-0"
                           aria-label={t("automation.view.moreActions")}
                         >
@@ -724,8 +723,8 @@ export const AutomationEditorPane: FC<{
         // 绝不让整张表单长出横向滚动条；内容列 max-w-4xl 居中
         <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden">
           <div className="mx-auto flex w-full max-w-4xl flex-col gap-6 px-8 pt-6 pb-12">
-          <div className="grid gap-2">
-            <Label>{t("automation.editor.promptLabel")}</Label>
+          <div className="grid gap-3">
+            <Label>{t("automation.editor.promptLabel")}<span className="text-red-500">*</span></Label>
             {/* 直接复用聊天 composer 的输入组件与触发菜单（面板自己的本地受控值，
                 不串会话草稿）：@ 选子智能体、/ 选技能与 MCP 工具。工作空间/权限档/
                 模型胶囊进外壳底部的动作行（composer 的动作行同位；受控于任务字段，

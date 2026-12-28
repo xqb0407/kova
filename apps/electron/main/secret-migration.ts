@@ -5,6 +5,7 @@
  * - secrets.value
  * - credentials.api_key
  * - kv['remote.token']
+ * - kv['tunnel.named.tokenEnc']
  * - kv['backup.config.v1'] 里的 s3SecretAccessKey / davPassword / passphrase
  *
  * enc:v1: 是旧 Rust 主机的密文，没有原主密钥，保留原样并计入 legacy；
@@ -82,17 +83,19 @@ export function migrateSecretsToEncrypted(
       }
     }
 
-    const tokenRow = db
-      .prepare("SELECT value FROM kv WHERE key = ?")
-      .get("remote.token") as { value: unknown } | undefined;
-    if (tokenRow) {
-      const outcome = migrateValue(tokenRow.value, encrypt);
-      account(outcome, result);
-      if (outcome.kind === "migrated") {
-        db.prepare("UPDATE kv SET value = ? WHERE key = ?").run(
-          outcome.value,
-          "remote.token",
-        );
+    for (const kvKey of ["remote.token", "tunnel.named.tokenEnc"]) {
+      const tokenRow = db
+        .prepare("SELECT value FROM kv WHERE key = ?")
+        .get(kvKey) as { value: unknown } | undefined;
+      if (tokenRow) {
+        const outcome = migrateValue(tokenRow.value, encrypt);
+        account(outcome, result);
+        if (outcome.kind === "migrated") {
+          db.prepare("UPDATE kv SET value = ? WHERE key = ?").run(
+            outcome.value,
+            kvKey,
+          );
+        }
       }
     }
 

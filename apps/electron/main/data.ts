@@ -35,6 +35,7 @@ export function initTables(db: Db): void {
         first_message TEXT NOT NULL DEFAULT '',
         cwd TEXT NOT NULL DEFAULT '',
         archived INTEGER NOT NULL DEFAULT 0,
+        unread INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
         message_count INTEGER,
@@ -165,6 +166,7 @@ export function initTables(db: Db): void {
     "ALTER TABLE custom_providers ADD COLUMN auto_discover INTEGER NOT NULL DEFAULT 0;",
     "ALTER TABLE models ADD COLUMN prompt_cache_json TEXT;",
     "ALTER TABLE sessions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;",
+    "ALTER TABLE sessions ADD COLUMN unread INTEGER NOT NULL DEFAULT 0;",
     "ALTER TABLE sessions ADD COLUMN message_count INTEGER;",
     "ALTER TABLE sessions ADD COLUMN mode TEXT;",
     "ALTER TABLE sessions ADD COLUMN approval_level TEXT;",
@@ -564,6 +566,13 @@ export async function dispatchHostQuery(db: Db, msg: any): Promise<string> {
       if (!/^https?:\/\//i.test(url)) throw new Error("open_external: 仅允许 http(s) 链接");
       await shell.openExternal(url);
       data = { ok: true };
+    } else if (kind === "theme") {
+      // 应用外观主题（theme_* 工具）：异步旁路，不进 db 串行；主进程把请求
+      // 转给渲染层 theme-agent-bridge 读写 ui.prefs / ui.themes。
+      const { runThemeAgent } = await import("./theme-agent");
+      const action = (params as { action?: unknown } | null)?.action;
+      const payload = (params as { payload?: unknown } | null)?.payload;
+      data = await runThemeAgent(action, payload);
     } else if (kind === "tool") {
       // 工具执行（阶段②）：不进 db 串行锁——长 bash 不阻塞其他 host_query
       const envelope = { ...(params ?? {}) };
@@ -781,7 +790,7 @@ export function handleHostQuery(db: Db, kind: string, p: any): unknown {
     case "session_list": {
       const rows = db
         .prepare(
-          "SELECT id, title, first_message, cwd, archived, archived_at, updated_at, message_count, mode, approval_level, model_provider, model_id, thinking_level, design_theme, app_mode, goal_max_turns, goal_acceptance_mode, goal_max_duration, kind, parent_session, project_id, worktree_id FROM sessions ORDER BY updated_at DESC",
+          "SELECT id, title, first_message, cwd, archived, unread, archived_at, updated_at, message_count, mode, approval_level, model_provider, model_id, thinking_level, design_theme, app_mode, goal_max_turns, goal_acceptance_mode, goal_max_duration, kind, parent_session, project_id, worktree_id FROM sessions ORDER BY updated_at DESC",
         )
         .all() as Row[];
       return rows.map((r) => ({
@@ -792,6 +801,7 @@ export function handleHostQuery(db: Db, kind: string, p: any): unknown {
         kind: r.kind ?? "",
         parentSession: r.parent_session ?? "",
         archived: Number(r.archived) === 1 ? 1 : 0,
+        unread: Number(r.unread) === 1 ? 1 : 0,
         archivedAt: r.archived_at == null ? null : String(r.archived_at),
         updated_at: r.updated_at,
         message_count: r.message_count == null ? 0 : Number(r.message_count),
@@ -831,6 +841,13 @@ export function handleHostQuery(db: Db, kind: string, p: any): unknown {
       );
       return {};
     }
+    case "session_set_unread": {
+      db.prepare("UPDATE sessions SET unread = ?1 WHERE id = ?2").run(
+        Boolean(p?.unread) ? 1 : 0,
+        strParam(p, "sessionId"),
+      );
+      return {};
+    }
     case "session_update_cwd": {
       db.prepare("UPDATE sessions SET cwd = ?1 WHERE id = ?2").run(strParam(p, "cwd"), strParam(p, "sessionId"));
       return {};
@@ -845,13 +862,15 @@ export function handleHostQuery(db: Db, kind: string, p: any): unknown {
       // 收进归档，而 IM 绑定一直指向同一个会话——只 touch 不复活的话，
       // 侧栏（默认不显示归档会话）里就再也看不到这条对话。added=0 的纯元数据
       // touch（委派标题、handoff 占位）不动归档位。
+      // 辅助会话例外：归档是用户在标签菜单里显式做的，关标签 abort 的收尾
+      // persist 可能晚到，不能让它把刚归档的副屏又悄悄复活。
       db.prepare(
         `UPDATE sessions SET updated_at = ?1,
          title = CASE WHEN title = '' THEN ?2 ELSE title END,
          first_message = CASE WHEN first_message = '' THEN ?3 ELSE first_message END,
          message_count = COALESCE(message_count, 0) + ?5,
-         archived = CASE WHEN ?5 > 0 THEN 0 ELSE archived END,
-         archived_at = CASE WHEN ?5 > 0 THEN NULL ELSE archived_at END
+         archived = CASE WHEN ?5 > 0 AND COALESCE(kind, '') != 'side_chat' THEN 0 ELSE archived END,
+         archived_at = CASE WHEN ?5 > 0 AND COALESCE(kind, '') != 'side_chat' THEN NULL ELSE archived_at END
          WHERE id = ?4`,
       ).run(now, title, firstMessage, id, added);
       return {};

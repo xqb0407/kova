@@ -198,6 +198,7 @@ const KIND_ICONS: Record<InboxItem["kind"], LucideIcon> = {
   automation: ZapIcon,
   subagent: BotIcon,
   background_task: TerminalIcon,
+  task: ListChecksIcon,
   external: InboxIcon,
 };
 
@@ -2414,7 +2415,6 @@ export const InboxView: FC = () => {
             <EmptyState
               illustration={<InboxEmptyArt className="w-40" />}
               title={null}
-              description={empty.description}
               className="min-h-80 px-6 py-10"
               action={
                 filtered ? (

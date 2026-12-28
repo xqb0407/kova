@@ -422,26 +422,70 @@ describe("网关工具（fake server 集成）", () => {
     setActiveReqId("thread-test", null);
   });
 
-  test("search：连接前走缓存为空提示，连接后命中", async () => {
+  test("search：首次自动预热目录并命中（无需先 call）", async () => {
     writeConfig();
     const t = tool();
-    const before = (await t.execute("s1", { action: "search", query: "echo" })) as ToolResult;
-    expect(textOf(before)).toContain("No MCP tools available");
-    // 触发连接（审批放行后调用并写入缓存）
-    const warm = t.execute("s2", { action: "call", tool: "fake__echo", args: '{"text":"warm"}' });
-    await waitForApproval("s2:mcp");
-    resolveMcpApproval("s2:mcp", true);
-    await warm;
-    const after = (await t.execute("s3", { action: "search", query: "echo" })) as ToolResult;
-    expect(textOf(after)).toContain("fake__echo");
+    const result = (await t.execute("s1", { action: "search", query: "echo" })) as ToolResult;
+    expect(textOf(result)).toContain("fake__echo");
     // 参数表内联：模型无需再 describe 即可 call
-    expect(textOf(after)).toContain("params: text?: string");
+    expect(textOf(result)).toContain("params: text?: string");
     // 结构化命中给 run_code 脚本：文本结果不回脚本，data 才是脚本能用的
-    expect(after.structuredContent).toMatchObject({
+    expect(result.structuredContent).toMatchObject({
       query: "echo",
       matched: 1,
       hits: [{ server: "fake", tool: "echo", name: "fake__echo" }],
     });
+  });
+
+  test("wait：有界等待目标服务器连接完成并回状态；未知 server 报错", async () => {
+    writeConfig();
+    const t = tool();
+    const waited = (await t.execute("w1", {
+      action: "wait",
+      server: "fake",
+      timeoutMs: 5_000,
+    })) as ToolResult;
+    expect(waited.isError).not.toBe(true);
+    expect(textOf(waited)).toMatch(/fake: ready \(6 tools\)/);
+    expect(waited.structuredContent).toMatchObject({
+      servers: [{ name: "fake", state: "ready", tools: 6 }],
+    });
+    const unknown = (await t.execute("w2", {
+      action: "wait",
+      server: "no-such-server",
+    })) as ToolResult;
+    expect(unknown.isError).toBe(true);
+    expect(textOf(unknown)).toContain("Unknown or disabled MCP server");
+  });
+
+  test("search 无工具时返回 pending 服务器状态与 wait 指引", async () => {
+    writeFileSync(
+      systemConfig,
+      JSON.stringify({
+        mcpServers: {
+          bad: { type: "stdio", command: "definitely-not-a-command-xyz" },
+        },
+      }),
+      "utf8",
+    );
+    process.env.PI_MCP_SEARCH_WAIT_MS = "0";
+    try {
+      const t = tool();
+      const result = (await t.execute("p1", {
+        action: "search",
+        query: "echo",
+      })) as ToolResult;
+      expect(textOf(result)).toContain("No MCP tools available");
+      expect(textOf(result)).toContain("Pending MCP servers:");
+      expect(textOf(result)).toMatch(/bad \((idle|connecting|backoff)\)/);
+      expect(textOf(result)).toContain('mcp({ action: "wait" })');
+      const structured = result.structuredContent as {
+        pendingServers?: Array<{ name: string; state: string }>;
+      };
+      expect(structured.pendingServers?.some((server) => server.name === "bad")).toBe(true);
+    } finally {
+      delete process.env.PI_MCP_SEARCH_WAIT_MS;
+    }
   });
 
   test("describe：返回 JSON Schema", async () => {

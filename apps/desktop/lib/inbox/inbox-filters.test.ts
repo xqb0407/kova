@@ -37,6 +37,9 @@ describe("inbox 筛选", () => {
     expect(sourceOf(item({ kind: "subagent" }))).toBe("subagent");
     expect(sourceOf(item({ kind: "background_task" }))).toBe("background");
     expect(
+      sourceOf(item({ id: "task:s1", kind: "task", title: "任务完成：x" })),
+    ).toBe("task");
+    expect(
       sourceOf(
         item({ kind: "external", external: { provider: "github", key: "o/r#1" } }),
       ),
@@ -62,6 +65,9 @@ describe("inbox 筛选", () => {
       initiatorOf(item({ kind: "goal", meta: { pauseReason: "time budget reached" } })),
     ).toBe("system");
     expect(initiatorOf(item({ kind: "question" }))).toBe("agent");
+    expect(
+      initiatorOf(item({ id: "task:s1", kind: "task", title: "任务完成：x" })),
+    ).toBe("agent");
   });
 
   it("时间筛选：按最近活动（updatedAt），今天 / 7 天 / 30 天", () => {
@@ -126,7 +132,15 @@ describe("inbox 筛选", () => {
       }),
     ).toMatchObject({
       tab: "history",
-      kinds: ["approval", "question", "goal", "automation", "subagent", "background_task"],
+      kinds: [
+        "approval",
+        "question",
+        "goal",
+        "automation",
+        "subagent",
+        "background_task",
+        "task",
+      ],
       noProject: true,
       excludeSessionIds: ["s1"],
     });

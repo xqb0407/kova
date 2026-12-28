@@ -49,6 +49,8 @@ export type SessionRow = {
   first_message: string;
   cwd: string;
   archived: number;
+  /** 未读标记（0/1；session_set_unread 或轮末自动标未读维护，旧库迁移默认 0） */
+  unread?: number;
   /** 归档时刻（ISO；旧数据/未归档为 null）——检查点 GC 按它判断归档时长 */
   archivedAt?: string | null;
   updated_at: string;
@@ -256,6 +258,10 @@ export const sessionRename = (sessionId: string, name: string) =>
 /** 归档 / 取消归档：列表默认隐藏归档会话，正文不动 */
 export const sessionSetArchived = (sessionId: string, archived: boolean) =>
   query("session_set_archived", { sessionId, archived });
+
+/** 置未读/已读：写 sessions.unread，由调用方负责广播 sessions_changed */
+export const sessionSetUnread = (sessionId: string, unread: boolean) =>
+  query("session_set_unread", { sessionId, unread });
 
 /** added：本轮新 append 进 JSONL 的消息行数（迭代 4：计数随 touch 增量维护） */
 export const sessionTouch = (
@@ -728,6 +734,21 @@ export const hostToolCall = (
     { name, cwd, owner, params, sandbox },
     { signal, timeoutMs: toolRpcTimeoutMs(name, params) },
   );
+
+/**
+ * 应用外观主题 RPC（host 模式）：theme_* 工具的参数/结果信封原样转给
+ * Electron 主进程 theme-agent.ts，由它再请求渲染层读写 ui.prefs / ui.themes。
+ * 独立 kind 而不是复用 "tool"：主题桥不经过 tool-exec 的沙箱/密钥信封，
+ * 也不该被长 bash 的串行逻辑牵连。超时覆盖主进程读图 + 渲染层压缩。
+ */
+export type HostThemeAction = "get" | "create" | "update" | "apply" | "delete";
+
+export const hostThemeCall = <T = unknown>(
+  action: HostThemeAction,
+  payload: Record<string, unknown>,
+  opts?: RpcOptions,
+) =>
+  query<T>("theme", { action, payload }, { timeoutMs: 20_000, ...opts });
 
 /** 宿主后台任务表的一行（bg_tasks_list）：宿主内存表是后台任务存活的一手
  *  事实源，sidecar 重启后靠它把台账重建回来（见 tools/bg-tasks.ts 的对账）。 */

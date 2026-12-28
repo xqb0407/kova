@@ -16,6 +16,7 @@ import type { Unstable_TriggerAdapter } from "@assistant-ui/core";
 import { SparklesIcon } from "lucide-react";
 import { FileTypeIcon } from "@/components/agent-thread/agent-panel/file-type-icon";
 import { cn } from "@/lib/utils";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 type IconComponent = FC<{ className?: string }>;
 
@@ -144,12 +145,20 @@ const GroupedItems: FC<{
                           </span>
                         ) : null}
                         {item.description && (
-                          <span
-                            className="text-muted-foreground min-w-0 flex-1 truncate text-xs"
-                            title={item.description}
-                          >
-                            {item.description}
-                          </span>
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <span className="text-muted-foreground min-w-0 flex-1 truncate text-xs" />
+                              }
+                            >
+                              {item.description}
+                            </TooltipTrigger>
+                            <TooltipContent side="top" className="max-w-xs">
+                              <p className="break-all whitespace-pre-wrap">
+                                {item.description}
+                              </p>
+                            </TooltipContent>
+                          </Tooltip>
                         )}
                       </ComposerPrimitive.TriggerPopoverItem>
                     );

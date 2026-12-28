@@ -9,13 +9,13 @@ import { useSyncExternalStore } from "react";
  *   一次性置顶，折叠开合时视口直接跟着内容高度走。
  * "top"：顶部锚定——发送后新用户消息钉在视口顶部，更早的历史滚出上方，
  *   回复在其下方流式展开。框架在视口下方插一块垫片（reserve）顶住锚点，
- *   折叠块开合期间靠它守住阅读位置（use-scroll-lock 那套垫片补偿只在这个
+ *   折叠块开合期间靠它守住阅读位置（折叠滚动协调器那套垫片补偿只在这个
  *   模式下生效）。
  *
  * 两种模式都不会出现「折叠时整条 message 上下抖」，但兜底方式不同：贴底
  * 模式下浏览器夹取 scrollTop 恰好把底边钉住（阅读位置上方的内容变矮 →
  * 位置同步上移 → 读到的那段原位不动）；顶部锚定模式下钉位在可滚动范围的
- * 上沿，要靠垫片把范围撑住（见 use-scroll-lock）。
+ * 上沿，要靠垫片把范围撑住（见 fold-scroll-coordinator）。
  *
  * **这是视口的初始配置**：框架在视口挂载时读一次 turnAnchor 就冻住
  * （@assistant-ui/react 的 ThreadViewportProvider 用 useState 惰性初始化建

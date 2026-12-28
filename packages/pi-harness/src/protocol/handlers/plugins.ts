@@ -37,6 +37,8 @@ import {
   savePluginConfig,
 } from "../../plugins/plugin-config";
 import { listPluginSkillEntries } from "../../skills/skills";
+import { markPluginOnboarding } from "../../plugins/onboarding";
+import { markPluginAuthPrompted, pluginAuthPromptShown } from "../../plugins/auth-prompt";
 import type { CommandHandler } from "../command";
 
 /**
@@ -118,6 +120,10 @@ export const handlers: Record<string, CommandHandler> = {
   uninstall_plugin: async (reqId, msg) => {
     const pluginId = String(msg.pluginId ?? "");
     if (!pluginId) throw new Error("uninstall_plugin: pluginId is required");
+    const targetPlugin = listInstalledPlugins().find((p) => p.pluginId === pluginId);
+    if (targetPlugin?.installationPolicy === "DEFAULT_INSTALLED_UNREMOVABLE") {
+      throw new Error("该插件为官方预装不可卸载（可停用）");
+    }
     const cwd = scopedCwd(msg.cwd, msg.projectId);
     // 卸载前先记下该插件声明的 MCP 名（含当前禁用的插件：元数据缓存可能还在）。
     // 卸载后只在同名定义彻底没人用时才清缓存，避免误清系统/工作区同名服务器。
@@ -225,6 +231,64 @@ export const handlers: Record<string, CommandHandler> = {
       ...(state ? { state } : {}),
       ...pluginConfigView(plugin.pluginId, plugin.manifest),
     });
+  },
+
+  mark_plugin_onboarding: async (reqId, msg) => {
+    const pluginId = String(msg.pluginId ?? "");
+    if (!pluginId) throw new Error("mark_plugin_onboarding: pluginId is required");
+    const action = msg.action;
+    if (action !== "completed" && action !== "dismissed" && action !== "reset") {
+      throw new Error("mark_plugin_onboarding: action must be completed/dismissed/reset");
+    }
+    const plugin = listInstalledPlugins().find((p) => p.pluginId === pluginId);
+    const skillName =
+      typeof msg.skillName === "string" && msg.skillName.trim()
+        ? msg.skillName.trim()
+        : plugin?.manifest.onboardingSkillName;
+    if (!skillName && action !== "reset") {
+      throw new Error("mark_plugin_onboarding: skillName is required");
+    }
+    const onboardingState = await markPluginOnboarding(
+      pluginId,
+      action,
+      skillName,
+    );
+    send({
+      id: reqId,
+      type: "plugin_onboarding" as const,
+      pluginId,
+      onboardingState,
+    });
+  },
+
+  plugin_auth_prompted: async (reqId, msg) => {
+    const pluginId = String(msg.pluginId ?? "");
+    const version = String(msg.version ?? "");
+    const servers = Array.isArray(msg.servers)
+      ? msg.servers.map((x) => String(x)).filter(Boolean).slice(0, 64)
+      : [];
+    if (!pluginId || !version) {
+      throw new Error("plugin_auth_prompted: pluginId and version are required");
+    }
+    send({
+      id: reqId,
+      type: "plugin_auth_prompted" as const,
+      ok: true,
+      prompted: await pluginAuthPromptShown(pluginId, version, servers),
+    });
+  },
+
+  mark_plugin_auth_prompted: async (reqId, msg) => {
+    const pluginId = String(msg.pluginId ?? "");
+    const version = String(msg.version ?? "");
+    const servers = Array.isArray(msg.servers)
+      ? msg.servers.map((x) => String(x)).filter(Boolean).slice(0, 64)
+      : [];
+    if (!pluginId || !version) {
+      throw new Error("mark_plugin_auth_prompted: pluginId and version are required");
+    }
+    await markPluginAuthPrompted(pluginId, version, servers);
+    send({ id: reqId, type: "plugin_auth_prompted" as const, ok: true });
   },
 
   list_marketplaces: async (reqId) => {
@@ -454,12 +518,16 @@ async function pluginOp(reqId: string, msg: Record<string, unknown>): Promise<vo
       const { type: _pType, ...pluginsData } = await pluginsPayload(cwd, scopedProjectId(msg.projectId));
       const { type: _mType, ...marketplacesData } = marketplacesPayload();
       // 安装类操作附带目标插件名（结果帧到达时前端 pending 可能尚未登记，
-      // 成功提示不依赖 key）：本地安装的清单校验保证 name === 目录 basename
+      // 成功提示不依赖 key）：优先用实际物化的 manifest.name（市场条目名/本地目录
+      // 名可能与清单 name 不同，用错会让装后配置引导按 name 查不到条目）。
+      const materializedName = materializedPluginId
+        ? materializedPluginId.slice(0, materializedPluginId.lastIndexOf("@"))
+        : "";
       const targetName =
         op === "install_plugin"
-          ? String(msg.name ?? "")
+          ? materializedName || String(msg.name ?? "")
           : op === "install_plugin_local"
-            ? basename(String(msg.path ?? ""))
+            ? materializedName || basename(String(msg.path ?? ""))
             : "";
       send({
         type: "plugin_op_result",

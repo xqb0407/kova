@@ -7,7 +7,7 @@
  * 与 task-workspace-root / worktrees.ts 的惰性纪律一致。
  */
 import { existsSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { isAbsolute, join, relative } from "node:path";
 import { trustedProjectRoots, trustedProjectRootsFromPaths } from "./project-roots";
 
 interface StoreLike {
@@ -57,11 +57,20 @@ export function hasGitDir(dir: string): boolean {
 /**
  * git 命令/受管 worktree 的可信仓库路径：
  * 1) 受信根本身；
- * 2) **受信根的直接子目录**且自身是 git 仓库——多仓库工作区（workspace
- *    指向一个包含多个 repo 的父目录）的常见形态，信任面仍收在一层以内。
+ * 2) 受信根下 ≤2 层且自身是 git 仓库——多仓库工作区两种常见形态：仓库直接
+ *    放一层（`ws/bridge`），或聚合目录下再一层（`ws/zkdigimax-retail/
+ *    retail-screendirect`）。信任面从一层放宽到两层；越出受信根由
+ *    relative 判定拒绝（`..` 开头 / 绝对路径）。
  */
-export function isTrustedRepoPath(realPath: string, roots: readonly string[]): boolean {
+export function isTrustedRepoPath(
+  realPath: string,
+  roots: readonly string[],
+): boolean {
   if (roots.includes(realPath)) return true;
   if (!hasGitDir(realPath)) return false;
-  return roots.includes(dirname(realPath));
+  return roots.some((root) => {
+    const rel = relative(root, realPath);
+    if (!rel || rel.startsWith("..") || isAbsolute(rel)) return false;
+    return rel.split(/[\\/]+/).filter(Boolean).length <= 2;
+  });
 }

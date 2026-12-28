@@ -38,7 +38,6 @@ import {
 import { THEME_PRESETS } from "@/lib/theme/presets";
 import type { ColorMode } from "@/lib/theme/types";
 import { CODE_THEME_DARK_OPTIONS, CODE_THEME_LIGHT_OPTIONS } from "@/lib/markdown/code-theme";
-import { Switch } from "@/components/ui/switch";
 import { CodeThemePreview } from "./code-theme-preview";
 import { AccentPicker } from "./theme/accent-picker";
 import { ColorField } from "./theme/color-field";
@@ -46,12 +45,15 @@ import { ModeCards } from "./theme/mode-cards";
 import { PresetPicker } from "./theme/preset-picker";
 import { SliderField } from "./theme/slider-field";
 import { ThemeIo } from "./theme/theme-io";
+import { MyThemes } from "./theme/my-themes";
+import { DecorationsSection } from "./theme/decorations-section";
 import { WallpaperSection } from "./theme/wallpaper-section";
 import { useT } from "@/lib/i18n";
 
 /** 字体下拉里需要翻译的档位（其余为字体专名，原样展示） */
 const FONT_LABEL_KEYS: Record<string, string> = {
   default: "settings.appearance.fontFollowTheme",
+  system: "settings.appearance.fontFollowSystem",
   theme: "settings.appearance.fontFollowTheme",
   yahei: "settings.appearance.fontMicrosoftYaHei",
   "noto-sans-sc": "settings.appearance.fontNotoSans",
@@ -256,7 +258,11 @@ export const AppearanceSettings: FC = () => {
           </div>
         </section>
 
+        <MyThemes />
+
         <WallpaperSection />
+
+        <DecorationsSection />
 
         {/* 页面偏好：配色、字体、宽度、对比度、圆角 */}
         <section className="flex flex-col gap-3">
@@ -364,6 +370,45 @@ export const AppearanceSettings: FC = () => {
               />
             </SettingRow>
             <SettingRow
+              label={t("settings.appearance.surface")}
+              desc={t("settings.appearance.surfaceDesc", {
+                mode: editMode === "light" ? t("settings.appearance.light") : t("settings.appearance.dark"),
+              })}
+            >
+              <ColorField
+                value={override.surface ?? preset[editMode].surface ?? preset[editMode].background}
+                overridden={!!override.surface}
+                onChange={(hex) => setThemeOverride(editMode, "surface", hex)}
+                onReset={() => setThemeOverride(editMode, "surface", null)}
+              />
+            </SettingRow>
+            <SettingRow
+              label={t("settings.appearance.card")}
+              desc={t("settings.appearance.cardDesc", {
+                mode: editMode === "light" ? t("settings.appearance.light") : t("settings.appearance.dark"),
+              })}
+            >
+              <ColorField
+                value={override.card ?? preset[editMode].background}
+                overridden={!!override.card}
+                onChange={(hex) => setThemeOverride(editMode, "card", hex)}
+                onReset={() => setThemeOverride(editMode, "card", null)}
+              />
+            </SettingRow>
+            <SettingRow
+              label={t("settings.appearance.codeSurface")}
+              desc={t("settings.appearance.codeSurfaceDesc", {
+                mode: editMode === "light" ? t("settings.appearance.light") : t("settings.appearance.dark"),
+              })}
+            >
+              <ColorField
+                value={override.codeSurface ?? preset[editMode].background}
+                overridden={!!override.codeSurface}
+                onChange={(hex) => setThemeOverride(editMode, "codeSurface", hex)}
+                onReset={() => setThemeOverride(editMode, "codeSurface", null)}
+              />
+            </SettingRow>
+            <SettingRow
               label={t("settings.appearance.contrast")}
               desc={t("settings.appearance.contrastDesc")}
             >
@@ -430,18 +475,6 @@ export const AppearanceSettings: FC = () => {
                 value={prefs.codeThemeDark}
                 options={CODE_THEME_DARK_OPTIONS}
                 onChange={(v) => setUiPref("codeThemeDark", v)}
-              />
-            </SettingRow>
-            <SettingRow label={t("settings.appearance.lineNumbers")} desc={t("settings.appearance.lineNumbersDesc")}>
-              <Switch
-                checked={prefs.codeLineNumbers}
-                onCheckedChange={(c) => setUiPref("codeLineNumbers", c)}
-              />
-            </SettingRow>
-            <SettingRow label={t("settings.appearance.wrap")} desc={t("settings.appearance.wrapDesc")}>
-              <Switch
-                checked={prefs.codeWrap}
-                onCheckedChange={(c) => setUiPref("codeWrap", c)}
               />
             </SettingRow>
           </div>

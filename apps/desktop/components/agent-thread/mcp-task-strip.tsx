@@ -12,6 +12,7 @@ import { Loader2Icon } from "lucide-react";
 import { useMcpTaskProgress } from "@/lib/pi/pi-mcp-tasks";
 import { useInteractionSessionId } from "@/lib/pi/pi-interaction-session";
 import { useT } from "@/lib/i18n";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 export const McpTaskStrip: FC = () => {
   const t = useT();
@@ -30,11 +31,23 @@ export const McpTaskStrip: FC = () => {
       <span className="text-muted-foreground shrink-0 text-xs font-medium">
         {t("chat.mcpTask.title", { count: tasks.length })}
       </span>
-      <span className="text-muted-foreground min-w-0 flex-1 truncate text-xs" title={latest.tool}>
-        {latest.tool ?? latest.server}
-        {latest.message ? ` · ${latest.message}` : ""}
-        {tasks.length > 1 ? ` · ${latest.status}` : ""}
-      </span>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <span className="text-muted-foreground min-w-0 flex-1 truncate text-xs" />
+          }
+        >
+          {latest.tool ?? latest.server}
+          {latest.message ? ` · ${latest.message}` : ""}
+          {tasks.length > 1 ? ` · ${latest.status}` : ""}
+        </TooltipTrigger>
+        <TooltipContent side="top" className="max-w-xs">
+          <p className="break-all">
+            {latest.tool ?? latest.server}
+            {latest.message ? ` · ${latest.message}` : ""}
+          </p>
+        </TooltipContent>
+      </Tooltip>
     </div>
   );
 };

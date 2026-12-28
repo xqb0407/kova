@@ -14,6 +14,7 @@
  */
 import { useCallback, useEffect, useMemo, useState, type FC } from "react";
 import { Badge } from "@/components/ui/badge";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -523,6 +524,15 @@ export const ModelImportDialog: FC<{
                         const failure = results[key];
                         const done = key in results && !failure;
                         const isPicked = picked.has(key);
+                        const keyHint = c.apiKey
+                          ? withKey.has(key)
+                            ? t("settings.models.import.keyWillImport", {
+                                mask: maskKey(c.apiKey),
+                              })
+                            : t("settings.models.import.keyWillNot", {
+                                mask: maskKey(c.apiKey),
+                              })
+                          : "";
                         return (
                           <div key={key} className="rounded-md">
                             {/* 单行：勾选 + 名称 + 端点 + 模型数。端点与接口格式
@@ -570,35 +580,36 @@ export const ModelImportDialog: FC<{
                               {/* 密钥开关收进行内：默认不带，勾上才搬。按钮态随勾选变化，
                                   否则一排灰色钥匙看不出"点它会导入密钥" */}
                               {c.apiKey && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setWithKey((prev) => {
-                                      const next = new Set(prev);
-                                      if (next.has(key)) next.delete(key);
-                                      else next.add(key);
-                                      return next;
-                                    })
-                                  }
-                                  title={
-                                    withKey.has(key)
-                                      ? t("settings.models.import.keyWillImport", {
-                                          mask: maskKey(c.apiKey),
-                                        })
-                                      : t("settings.models.import.keyWillNot", {
-                                          mask: maskKey(c.apiKey),
-                                        })
-                                  }
-                                  aria-pressed={withKey.has(key)}
-                                  className={cn(
-                                    "flex size-6 shrink-0 items-center justify-center rounded-md ring-1 transition-colors",
-                                    withKey.has(key)
-                                      ? "bg-primary/15 text-primary ring-primary/40"
-                                      : "text-muted-foreground ring-border hover:bg-muted hover:text-muted-foreground",
-                                  )}
-                                >
-                                  <KeyRoundIcon className="size-3.5" />
-                                </button>
+                                <Tooltip>
+                                  <TooltipTrigger
+                                    render={
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setWithKey((prev) => {
+                                            const next = new Set(prev);
+                                            if (next.has(key)) next.delete(key);
+                                            else next.add(key);
+                                            return next;
+                                          })
+                                        }
+                                        aria-label={keyHint}
+                                        aria-pressed={withKey.has(key)}
+                                        className={cn(
+                                          "flex size-6 shrink-0 items-center justify-center rounded-md ring-1 transition-colors",
+                                          withKey.has(key)
+                                            ? "bg-primary/15 text-primary ring-primary/40"
+                                            : "text-muted-foreground ring-border hover:bg-muted hover:text-muted-foreground",
+                                        )}
+                                      >
+                                        <KeyRoundIcon className="size-3.5" />
+                                      </button>
+                                    }
+                                  />
+                                  <TooltipContent side="bottom">
+                                    <p>{keyHint}</p>
+                                  </TooltipContent>
+                                </Tooltip>
                               )}
                               {c.disabled && (
                                 <Badge variant="outline" className="shrink-0 text-2xs">

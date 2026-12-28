@@ -20,11 +20,10 @@ import { cn } from "@/lib/utils";
 import { useT } from "@/lib/i18n";
 import { isResizing, onResizeSettled } from "@/lib/ui/resize-session";
 import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
-import { useScrollLock } from "@/hooks/use-scroll-lock";
+import { FOLD_ANIMATION_MS, FOLD_EASE } from "@/lib/motion/fold";
 import { SummaryRollText } from "./summary-roll-text";
 import { OdometerText } from "@/components/ui/odometer-number";
 
-export const ANIMATION_DURATION = 200;
 
 const ReasoningPreviewContext = createContext(false);
 
@@ -131,11 +130,9 @@ function ReasoningRoot({
 }: ReasoningRootProps) {
   const initialOpenRef = useRef(defaultOpen);
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
-  // 折叠根（面板高度在此动画）：动画期间钉住滚动位置——与工具组、轮过程区
-  // 同款。思考块原先没接锁，展开/收起时视口会被跟随逻辑拽走。
+  // 折叠根（面板高度在此动画）：滚动由 fold-scroll-coordinator 按折叠动画统一处理
   const collapsibleRef = useRef<HTMLDivElement>(null);
-  const lockScroll = useScrollLock(collapsibleRef, ANIMATION_DURATION, "思考");
-  const allowToggle = useFoldToggleGuard(ANIMATION_DURATION);
+  const allowToggle = useFoldToggleGuard(FOLD_ANIMATION_MS);
 
   const isControlled = controlledOpen !== undefined;
   const isOpen = isControlled
@@ -211,27 +208,23 @@ function ReasoningRoot({
     if (!isControlled && !initialOpenRef.current) {
       // 自动收尾也占住节流窗口：用户在动画期间点开合不该再叠一段
       allowToggle.mark();
-      // 自动收尾同样有高度动画：钉住滚动位置（自动动作不置用户意图，
-      // 跟随权不交还——流式还在跑，位置该跟还是跟）
-      lockScroll();
       onAnimationStart?.();
     }
-  }, [streaming, isControlled, userOpen, onAnimationStart, allowToggle, lockScroll]);
+  }, [streaming, isControlled, userOpen, onAnimationStart, allowToggle]);
 
   const handleOpenChange = useCallback(
     (open: boolean) => {
       // 高度动画期间吞掉后续开合：两套 scroll 补偿叠加会上下抖
       if (!allowToggle()) return;
-      // 高度动画期间钉住阅读位置：手动开合还会通过 useFoldToggleGuard 记下
-      // 用户意图，useScrollLock 据此把本轮滚动权交还用户（滚回底部自动接管）
-      lockScroll();
+      // 手动开合会通过 useFoldToggleGuard 记下用户意图，折叠滚动协调器据此
+      // 把本轮滚动权交还用户（滚回底部自动接管）
       onAnimationStart?.();
       if (!isControlled) {
         setUserOpen(open);
       }
       controlledOnOpenChange?.(open);
     },
-    [allowToggle, lockScroll, onAnimationStart, isControlled, controlledOnOpenChange],
+    [allowToggle, onAnimationStart, isControlled, controlledOnOpenChange],
   );
 
   return (
@@ -247,7 +240,7 @@ function ReasoningRoot({
       )}
       style={
         {
-          "--animation-duration": `${ANIMATION_DURATION}ms`,
+          "--animation-duration": `${FOLD_ANIMATION_MS}ms`,
         } as React.CSSProperties
       }
       {...props}
@@ -267,10 +260,11 @@ function ReasoningRoot({
  * 覆盖层会显出一块不透明的白条（流式预览时第一行几乎被糊掉）。遮罩让文字
  * 本身淡出，底下无论铺的是什么都会自然透出。
  */
-const FADE_MASK_TOP =
-  "linear-gradient(to bottom, transparent 0, #000 2rem)";
 const FADE_MASK_BOTH =
   "linear-gradient(to bottom, transparent 0, #000 2rem, #000 calc(100% - 2rem), transparent 100%)";
+/** 全不透明遮罩：不在视觉上淡出任何东西，只为让裁剪表面在展开/收起之间常驻。
+ *  mask 从「有」变「无」会销毁裁剪表面、让文字重新栅格化，分数缩放下表现为横向抽动。 */
+const FADE_MASK_NONE = "linear-gradient(to bottom, #000 0, #000 100%)";
 
 /**
  * 展开箭头：思考 / 已答提问 / 计划退出共用的唯一实现（三处曾各复制一份长类
@@ -287,7 +281,7 @@ function ReasoningChevron({ className }: { className?: string }) {
       data-slot="reasoning-trigger-chevron"
       className={cn(
         "aui-reasoning-trigger-chevron mt-0.5 size-4 shrink-0",
-        "transition-[transform,opacity] duration-(--animation-duration) ease-drawer motion-reduce:transition-none",
+        `transition-[transform,opacity] duration-(--animation-duration) ${FOLD_EASE} motion-reduce:transition-none`,
         "-rotate-90 opacity-0",
         "group-hover/reasoning-root:opacity-100 group-focus-visible/trigger:opacity-100",
         "group-data-open/trigger:opacity-100",
@@ -462,14 +456,20 @@ function ReasoningContent({
   ...props
 }: React.ComponentProps<typeof CollapsibleContent>) {
   const isPreview = useContext(ReasoningPreviewContext);
-  const maskImage = isPreview ? FADE_MASK_BOTH : FADE_MASK_TOP;
+  // 展开态不再由面板固定裁掉顶部：滚动渐隐交给 ReasoningText 按滚动位置现算
+  // （滚到顶就完整显示第一行）。面板的固定遮罩叠在滚动遮罩上会让首行永远发虚，
+  // 两套遮罩作用于同一片文字还会重复建立裁剪表面。
+  const maskImage = isPreview ? FADE_MASK_BOTH : FADE_MASK_NONE;
 
   return (
     <CollapsibleContent
+      // 思考块不叠内层淡入：opacity 动画会临时把正文提升为合成层，结束后拆层
+      // 触发重栅格化，展开瞬间文字会横向抽动 1px（2026-12-23 用户实测）。
+      fade={false}
       data-slot="reasoning-content"
       className={cn(
         "aui-reasoning-content text-muted-foreground relative overflow-hidden text-sm outline-none",
-        "group/collapsible-content ease-drawer motion-reduce:animate-none",
+        `group/collapsible-content ${FOLD_EASE} motion-reduce:animate-none`,
         "data-closed:animate-collapsible-up",
         "data-open:animate-collapsible-down",
         "data-closed:fill-mode-forwards",
@@ -491,13 +491,24 @@ function ReasoningContent({
   );
 }
 
-type ReasoningTextProps = Omit<React.ComponentProps<"div">, "children"> &
+type ReasoningTextProps = Omit<React.ComponentProps<"div">, "children"> & {
+  /** 套一层带边框的容器（对齐 bash 工具行的展开块）。边框在外层、滚动渐隐
+   *  在内层：遮罩若加在带框元素上，会把边框两端一起淡掉。 */
+  bordered?: boolean;
+} &
   (
     | { text: string; children?: undefined }
     | { text?: undefined; children: React.ReactNode }
   );
 
-function ReasoningText({ text, children, className, ...props }: ReasoningTextProps) {
+function ReasoningText({
+  text,
+  children,
+  className,
+  style,
+  bordered,
+  ...props
+}: ReasoningTextProps) {
   const isPreview = useContext(ReasoningPreviewContext);
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -528,6 +539,14 @@ function ReasoningText({ text, children, className, ...props }: ReasoningTextPro
   // 遮罩测量与预览贴底解耦：主会话的思考块不传 streaming（isPreview=false），
   // 但展开后同样要在首次挂载/内容增长时判断是否溢出；此前 ResizeObserver
   // 只装在 isPreview 分支里，纯文本态要等用户滚动才会出现上下渐隐。
+  // 遮罩首测必须在 paint 之前：passive effect 里测的话第一帧没有遮罩、第二帧
+  // 才加上——展开瞬间顶部两行文字由实变虚，观感就是「内容动了一下」。
+  // （2026-12-23 用户报「展开时内容往左动一下」：mask 的建立会新建一个裁剪/
+  // 合成表面，同一帧里文字要重新栅格化，分数 DPR 下表现为 1px 级抽动。）
+  useLayoutEffect(() => {
+    updateMask();
+  }, [updateMask]);
+
   useEffect(() => {
     const scrollEl = scrollRef.current;
     const contentEl = contentRef.current;
@@ -572,8 +591,6 @@ function ReasoningText({ text, children, className, ...props }: ReasoningTextPro
       pin();
       scrollEl.addEventListener("scroll", onScroll);
     }
-    // 纯文本态首次展开时内容可能已经溢出，先实测一次再交给 observer
-    updateMask();
 
     const observer = new ResizeObserver(sync);
     observer.observe(contentEl);
@@ -588,29 +605,28 @@ function ReasoningText({ text, children, className, ...props }: ReasoningTextPro
 
   // 纯文本态（text prop）不走预览的贴底跟随：展开态默认收起策略下很少展开，
   // 贴底只在流式预览有意义；上下遮罩仍按内容实测（见上面的 observer）。
-  const maskStyle =
+  // 遮罩**常驻**（none 时用全不透明渐变），不让它从无到有：给滚动内容加 mask
+  // 等于新建一个裁剪/合成表面，分数 DPR 下文字会重新栅格化，表现为展开瞬间
+  // 「内容往左微动 1px」（2026-12-23 用户复测仍存在）。常驻后图层从挂载起就在，
+  // 后续只改渐变本身，不再出现这一帧的层重建。
+  const maskFade =
     maskData === "none"
-      ? undefined
-      : {
-          WebkitMaskImage:
-            maskData === "both"
-              ? "linear-gradient(to bottom, transparent 0, #000 24px, #000 calc(100% - 24px), transparent 100%)"
-              : maskData === "top"
-                ? "linear-gradient(to bottom, transparent 0, #000 24px)"
-                : "linear-gradient(to bottom, #000 0, #000 calc(100% - 24px), transparent 100%)",
-          maskImage:
-            maskData === "both"
-              ? "linear-gradient(to bottom, transparent 0, #000 24px, #000 calc(100% - 24px), transparent 100%)"
-              : maskData === "top"
-                ? "linear-gradient(to bottom, transparent 0, #000 24px)"
-                : "linear-gradient(to bottom, #000 0, #000 calc(100% - 24px), transparent 100%)",
-          WebkitMaskRepeat: "no-repeat",
-          maskRepeat: "no-repeat",
-          WebkitMaskSize: "100% 100%",
-          maskSize: "100% 100%",
-        };
+      ? "#000 0, #000 100%"
+      : maskData === "both"
+        ? "transparent 0, #000 24px, #000 calc(100% - 24px), transparent 100%"
+        : maskData === "top"
+          ? "transparent 0, #000 24px"
+          : "#000 0, #000 calc(100% - 24px), transparent 100%";
+  const maskStyle = {
+    WebkitMaskImage: `linear-gradient(to bottom, ${maskFade})`,
+    maskImage: `linear-gradient(to bottom, ${maskFade})`,
+    WebkitMaskRepeat: "no-repeat",
+    maskRepeat: "no-repeat",
+    WebkitMaskSize: "100% 100%",
+    maskSize: "100% 100%",
+  };
 
-  return (
+  const body = (
     <div
       ref={scrollRef}
       data-slot="reasoning-text"
@@ -624,18 +640,26 @@ function ReasoningText({ text, children, className, ...props }: ReasoningTextPro
         // [scrollbar-gutter:stable]：展开后正文超过 max-h-64 会出纵向滚动条
         // （全局 ::-webkit-scrollbar 是占位的经典滚动条 6px），不预留槽位时
         // 滚动条一出现正文可用宽度变窄 6px，整段文字会向左重排「动一下」
-        "aui-reasoning-text relative z-0 max-h-64 overflow-y-auto [scrollbar-gutter:stable] pt-2 pb-2 leading-relaxed",
-        "transform-gpu transition-[transform,opacity] ease-drawer",
+        "aui-reasoning-text relative z-0 max-h-64 overflow-y-auto [scrollbar-gutter:stable] [--collapsible-panel-height:initial] pt-2 pb-2 leading-relaxed",
+        // 套框时横向内边距给到滚动层：正文不贴边框，滚动条落在框内右缘。
+        bordered && "px-3",
+        // 不挂 transform-gpu：它把正文常驻提升为合成层，Windows 分数 DPR 下
+        // 会丢次像素抗锯齿，并在图层建立/销毁那一帧出现 1px 级横向抽动
+        // （2026-12-23「展开时内容往左动一下」的候选之一）。原来那串
+        // transition-[transform,opacity] 在本元素上没有任何变化值，是死代码。
         "motion-reduce:animate-none",
-        "group-data-open/collapsible-content:animate-in",
-        "group-data-closed/collapsible-content:animate-out",
-        "group-data-open/collapsible-content:fade-in-0",
-        "group-data-closed/collapsible-content:fade-out-0",
-        "group-data-open/collapsible-content:animation-duration-(--animation-duration)",
-        "group-data-closed/collapsible-content:animation-duration-(--animation-duration)",
+        // 展开/收起不再给正文跑 fade：opacity 动画会把文字临时提升为合成层，
+        // 动画结束图层被拆掉 → 文字重新光栅化 → 分数 DPR 下就是那 1px 的
+        // 「往左微动」（2026-12-23 用户复测仍存在，前两处修复都没命中这里）。
+        // 展开本身已经一帧到位（面板动画归零），这里不需要再补过渡。
         className,
       )}
       {...props}
+      // 滚动渐隐（scroll fade）：按滚动位置在上下边缘做渐隐——没到顶就不画上缘、
+      // 没到底就不画下缘，内容放得下就完全不加遮罩（maskData 由 updateMask 实测）。
+      // 这条以前漏接了：maskStyle 算出来却没人用，展开后的正文一直是没有渐隐的
+      // 硬裁切（2026-12-23 用户要求「像 bash 输出那样带 scrollfade」即此）。
+      style={{ ...style, ...maskStyle }}
     >
       {/* 纯文本：思考稿不含需要 markdown 语义的结构（见 assistant-message
           group-reasoning 的注释）；whitespace-pre-wrap 保留换行，避免逐 chunk
@@ -659,6 +683,16 @@ function ReasoningText({ text, children, className, ...props }: ReasoningTextPro
           {children}
         </div>
       )}
+    </div>
+  );
+
+  if (!bordered) return body;
+
+  // 边框在外层、滚动渐隐在内层：mask 若落在带框元素上会把边框两端一起淡掉。
+  // 内边距给到滚动层（px-3），正文不贴框；滚动条落在框内右缘。
+  return (
+    <div className="aui-reasoning-text-frame overflow-hidden rounded-md border border-border/60 bg-muted/20">
+      {body}
     </div>
   );
 }

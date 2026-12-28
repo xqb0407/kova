@@ -226,7 +226,7 @@ const FileTreeTabContent: FC<{ rootCwd: string | null }> = ({ rootCwd }) => {
               render={
                 <button
                   type="button"
-                  className="text-muted-foreground hover:bg-muted hover:text-foreground inline-flex h-6 min-w-0 max-w-full cursor-pointer items-center gap-1 rounded px-1.5 text-xs"
+                  className="text-muted-foreground hover:bg-muted hover:text-foreground inline-flex h-6 min-w-0 max-w-full cursor-pointer items-center gap-1 rounded px-1.5 text-ui"
                   title={treeRoot ?? undefined}
                 >
                   <FolderOpenIcon className="size-3.5 shrink-0" />
@@ -277,7 +277,7 @@ const FileTreeTabContent: FC<{ rootCwd: string | null }> = ({ rootCwd }) => {
           </DropdownMenu>
         ) : (
           <div
-            className="text-muted-foreground inline-flex h-6 min-w-0 max-w-full items-center gap-1 rounded px-1.5 text-xs"
+            className="text-muted-foreground inline-flex h-6 min-w-0 max-w-full items-center gap-1 rounded px-1.5 text-ui"
             title={treeRoot ?? undefined}
           >
             <FolderOpenIcon className="size-3.5 shrink-0" />

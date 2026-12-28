@@ -167,6 +167,6 @@ describe("插件技能命名空间", () => {
     // 显式调用也被拒绝：该技能只留给用户侧入口
     const tool = buildSkillUseTool(ws, "thread-ns");
     const denied = await call(tool, { name: "policy:manual" });
-    expect(denied.text).toContain("不可模型调用");
+    expect(denied.text).toContain("没有名为 \"policy:manual\" 的技能");
   });
 });

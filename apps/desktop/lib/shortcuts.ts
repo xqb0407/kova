@@ -43,35 +43,31 @@ export type ShortcutBindings = Record<ShortcutActionId, ShortcutConfig>;
 export const SHORTCUT_ACTIONS: {
   id: ShortcutActionId;
   labelKey: string;
-  descKey: string;
+  descKey?: string;
   scope: ShortcutScope;
   default: ShortcutConfig;
 }[] = [
   {
     id: "toggleSearch",
     labelKey: "settings.shortcuts.actions.toggleSearch.label",
-    descKey: "settings.shortcuts.actions.toggleSearch.desc",
     scope: "global",
     default: { key: "k", mod: true, shift: false, alt: false },
   },
   {
     id: "newThread",
     labelKey: "settings.shortcuts.actions.newThread.label",
-    descKey: "settings.shortcuts.actions.newThread.desc",
     scope: "global",
     default: { key: "n", mod: true, shift: false, alt: false },
   },
   {
     id: "toggleSidebar",
     labelKey: "settings.shortcuts.actions.toggleSidebar.label",
-    descKey: "settings.shortcuts.actions.toggleSidebar.desc",
     scope: "global",
     default: { key: "b", mod: true, shift: false, alt: false },
   },
   {
     id: "toggleAgentPanel",
     labelKey: "settings.shortcuts.actions.toggleAgentPanel.label",
-    descKey: "settings.shortcuts.actions.toggleAgentPanel.desc",
     scope: "global",
     default: { key: "j", mod: true, shift: false, alt: false },
   },
@@ -79,28 +75,24 @@ export const SHORTCUT_ACTIONS: {
     // 底缘终端坞（VSCode 集成终端同款键位语义：⌘/Ctrl + `）
     id: "toggleTerminal",
     labelKey: "settings.shortcuts.actions.toggleTerminal.label",
-    descKey: "settings.shortcuts.actions.toggleTerminal.desc",
     scope: "global",
     default: { key: "`", mod: true, shift: false, alt: false },
   },
   {
     id: "openSettings",
     labelKey: "settings.shortcuts.actions.openSettings.label",
-    descKey: "settings.shortcuts.actions.openSettings.desc",
     scope: "global",
     default: { key: ",", mod: true, shift: false, alt: false },
   },
   {
     id: "openAutomations",
     labelKey: "settings.shortcuts.actions.openAutomations.label",
-    descKey: "settings.shortcuts.actions.openAutomations.desc",
     scope: "global",
     default: { key: "a", mod: true, shift: true, alt: false },
   },
   {
     id: "toggleTheme",
     labelKey: "settings.shortcuts.actions.toggleTheme.label",
-    descKey: "settings.shortcuts.actions.toggleTheme.desc",
     scope: "global",
     default: { key: "t", mod: true, shift: false, alt: true },
   },

@@ -10,7 +10,6 @@ import type { ErrorPayload } from "pi-protocol";
 import { logAt, logErr } from "../log";
 import { runTurnEndHooks } from "../agent/assembly";
 import { classifyAgentError, toWireError } from "../agent/agent-errors";
-import { maybeVerifyFollowUp } from "../agent/verify-run";
 import { calibrateContextWindowFromError } from "../model/context-limit";
 import { projectToolResult, type ProjectableContentBlock } from "../tools/image-parts";
 import { normalizeToolResultImages } from "../tools/image-normalize";
@@ -28,9 +27,13 @@ import {
   needsStreamBreakContinuation,
   type ContinuationReason,
 } from "../agent/context";
+import {
+  createRepetitionLoopDetector,
+  REPETITION_LOOP_MAX_RESENDS,
+} from "../agent/repetition-loop";
 import { continueGoalTurn } from "../goal/goal";
 import { captureBrowserTurnShot } from "./turn-shot-capture";
-import { beginTurnFileBaseline, finishTurnFiles } from "./turn-files-capture";
+import { streamStdoutFrame, writeStdoutLine } from "./stdout-writer";
 import type { Running, UIMessageChunk } from "../types";
 
 /**
@@ -50,20 +53,133 @@ export const send = (line: unknown) => {
     frameSink(line);
     return;
   }
-  // 父进程关闭 stdin 后 exit.ts 会 end(stdout)；automation/hooks 等异步尾巴
-  // 仍可能补发迟到帧。ended/destroyed 直接丢弃，同步写入异常也吞掉；
-  // 异步 'error' 由 index.ts 的 stdout error 监听兜底，不能变成 uncaughtException。
-  const stdout = process.stdout;
-  if (stdout.destroyed || stdout.writableEnded) return;
-  try {
-    stdout.write(JSON.stringify(line) + "\n");
-  } catch {
-    /* 管道已断：迟到帧丢弃 */
-  }
+  // 统一走 stdout-writer：大帧流式写/背压期间的普通帧会先排队，避免 NDJSON
+  // 帧交错（父进程关闭 stdin 后的迟到帧在 writer 内丢弃，不当 uncaughtException）。
+  writeStdoutLine(line);
 };
 
 export const sendChunk = (id: string, chunk: UIMessageChunk) =>
   send({ id, chunk });
+
+function safeStringify(value: unknown): string | undefined {
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return undefined;
+  }
+}
+
+/** 逐条写大数组帧（stdout 直写，不给整份响应再拼一个几十 MB 字符串） */
+function writeFrameWithArray(
+  head: Record<string, unknown>,
+  key: string,
+  items: readonly unknown[],
+  tail: Record<string, unknown>,
+): Promise<void> {
+  const headJson = safeStringify(head);
+  if (headJson === undefined) return Promise.resolve();
+  return streamStdoutFrame(async (write, broken) => {
+    const emit = async (chunk: string) => {
+      if (broken()) return;
+      const pending = write(chunk);
+      if (pending) await pending;
+    };
+    // 去掉 head 的收口 }，在对象里流式写数组，再补尾部字段与收口
+    const headBody = headJson.slice(0, -1);
+    await emit(headBody);
+    if (broken()) return;
+    if (headBody.length > 1) {
+      await emit(",");
+      if (broken()) return;
+    }
+    await emit(`${JSON.stringify(key)}:[`);
+    let wrote = false;
+    for (const item of items) {
+      if (broken()) return;
+      const json = safeStringify(item);
+      if (json === undefined) continue; // undefined/function/symbol/不可序列化项不能进数组
+      if (wrote) await emit(",");
+      wrote = true;
+      await emit(json);
+      if (broken()) return;
+    }
+    if (broken()) return;
+    await emit("]");
+    for (const [k, v] of Object.entries(tail)) {
+      if (broken()) return;
+      if (v === undefined) continue;
+      const json = safeStringify(v);
+      if (json !== undefined) {
+        await emit(`,${JSON.stringify(k)}:${json}`);
+        if (broken()) return;
+      }
+    }
+    await emit("}\n");
+  });
+}
+
+/** history 帧：messages 数组可能很大，逐条 stringify 直写 stdout（带背压等待） */
+export function sendHistoryFrame(
+  id: string,
+  messages: readonly unknown[],
+  rest: Record<string, unknown>,
+): Promise<void> {
+  if (frameSink) {
+    frameSink({ id, type: "history", messages, ...rest });
+    return Promise.resolve();
+  }
+  return writeFrameWithArray({ id, type: "history" }, "messages", messages, rest);
+}
+
+/**
+ * thread_snapshot 帧：messages 是整个会话转录（长会话 20~30MB），逐条序列化
+ * 直写 stdout，避免 JSON.stringify 一次性生成几十 MB 字符串（实测 30MB 会话
+ * 单次 stringify 让 Bun 进程 RSS 多涨 ~150MB）；stdout 背压时等待 drain，
+ * 期间其它小帧排队到本帧结束后再按序发送。
+ */
+export function sendThreadSnapshotFrame(
+  id: string,
+  snapshotRest: Record<string, unknown>,
+  messages: readonly unknown[],
+): Promise<void> {
+  if (frameSink) {
+    frameSink({ id, type: "thread_snapshot", snapshot: { ...snapshotRest, messages } });
+    return Promise.resolve();
+  }
+  return streamStdoutFrame(async (write, broken) => {
+    const emit = async (chunk: string) => {
+      if (broken()) return;
+      const pending = write(chunk);
+      if (pending) await pending;
+    };
+    await emit(
+      `{"id":${JSON.stringify(id)},"type":"thread_snapshot","snapshot":{"messages":[`,
+    );
+    if (broken()) return;
+    let wrote = false;
+    for (const message of messages) {
+      if (broken()) return;
+      const json = safeStringify(message);
+      if (json === undefined) continue; // 先 stringify 再决定逗号，避免悬空逗号
+      if (wrote) await emit(",");
+      wrote = true;
+      await emit(json);
+      if (broken()) return;
+    }
+    if (broken()) return;
+    await emit("]");
+    for (const [k, v] of Object.entries(snapshotRest)) {
+      if (broken()) return;
+      if (v === undefined) continue;
+      const json = safeStringify(v);
+      if (json !== undefined) {
+        await emit(`,${JSON.stringify(k)}:${json}`);
+        if (broken()) return;
+      }
+    }
+    await emit("}}\n");
+  });
+}
 
 /** 会话清单变更广播（sessions_changed 自发通知帧，契约见 pi-protocol notifications）：
  *  会话在索引表里的可见集合/标题/归档态发生变化时发（新建、首条消息落盘、分叉、
@@ -190,16 +306,6 @@ export async function onAgentEvent(event: AgentEvent, run: Running): Promise<voi
     run.trace?.settle("error");
     run.trace = createTraceRunRecorder(run.sessionId, reqId ? "ui" : "automation");
     browserTurnThreads.delete(threadId);
-    // 非 git 工作区轮文件增量基线（产物卡兜底来源，见 turn-files-capture.ts）：
-    // 只对带协议请求的 UI 轮做；同轮续段复用首段基线
-    if (reqId && threadId) {
-      beginTurnFileBaseline({
-        sessionId: run.sessionId,
-        turnId: run.turnId ?? reqId,
-        cwd: run.cwd,
-        remote: run.remoteTarget != null,
-      });
-    }
   }
   run.trace?.handle(event);
   // 首响应打点：大折叠耗时从 AI 真正开始回复起算（不含「连接中」等待）。
@@ -242,12 +348,17 @@ export async function onAgentEvent(event: AgentEvent, run: Running): Promise<voi
   }
   switch (event.type) {
     case "message_start": {
+      const startedMessage = (
+        event as { message?: { role?: string } }
+      ).message;
+      if (startedMessage?.role === "assistant") {
+        run.repetitionLoopDetector = createRepetitionLoopDetector();
+        run.repetitionLoopAbort = null;
+        run.repetitionLoopYield = false;
+      }
       // 运行账本：assistant 开始流式。崩溃时最后相位就是 model_stream，恢复
       // 分类据此自动重试模型请求（partial 本身不落盘，重发是唯一正确解）。
-      if (
-        !run.stopRequested &&
-        (event as { message?: { role?: string } }).message?.role === "assistant"
-      ) {
+      if (!run.stopRequested && startedMessage?.role === "assistant") {
         recordRunState(run, { phase: "model_stream" });
       }
       break;
@@ -259,6 +370,64 @@ export async function onAgentEvent(event: AgentEvent, run: Running): Promise<voi
       if ((event.message as { role?: string }).role === "user") {
         await persist(run, { earlyUser: true });
         break;
+      }
+      if ((event.message as { role?: string }).role === "assistant") {
+        const endedAssistant = event.message as {
+          stopReason?: string;
+          errorMessage?: string;
+        };
+        if (run.repetitionLoopAbort) {
+          // 重复循环触发的中止：丢弃本次 partial（不进转录、不回灌上下文），
+          // 同上下文重发由 prompt-pipeline 的 recoverStreamBreak 接管。
+          const pending = run.repetitionLoopAbort;
+          run.repetitionLoopAbort = null;
+          run.repetitionLoopDetector = undefined;
+          const stateMessages = run.agent.state.messages;
+          const partialIndex = stateMessages.lastIndexOf(event.message as never);
+          if (partialIndex >= 0) stateMessages.splice(partialIndex, 1);
+          if (!run.stopRequested) {
+            const resends = (run.repetitionLoopResends ?? 0) + 1;
+            run.repetitionLoopResends = resends;
+            const { queueSnapshot } = await import("../sessions/prompt-queue");
+            const queued = queueSnapshot(run.threadId).length > 0;
+            const willResend =
+              resends <= REPETITION_LOOP_MAX_RESENDS && !queued;
+            if (willResend) {
+              run.streamRetryPending = {
+                mode: "continue",
+                attempt: resends,
+                errorMessage: `model repetition loop (${pending.path})`,
+                code: "MODEL_REPETITION_LOOP",
+              };
+              run.deferredStreamError = undefined;
+            }
+            run.repetitionLoopYield = true;
+            logAt(
+              "event",
+              `model repetition loop: discarded partial assistant ` +
+                `(path=${pending.path} ratio=${pending.ratio.toFixed(4)} chars=${pending.chars}) ` +
+                `resend=${willResend ? resends : "none"} queued=${queued} -> ${run.sessionId}`,
+            );
+            run.trace?.noteOutcome({
+              reason: "completed",
+              detail: willResend
+                ? `重复循环重发 #${resends}`
+                : queued
+                  ? "重复循环让位给排队输入"
+                  : "重复循环重发预算耗尽",
+            });
+            break;
+          }
+          // Stop 竞态：不重发，按停止轮正常收尾（partial 已从上下文移除）
+        }
+        // 正常完成的模型请求重置每请求重发预算
+        if (
+          endedAssistant.stopReason !== "error" &&
+          endedAssistant.stopReason !== "aborted"
+        ) {
+          run.repetitionLoopResends = 0;
+        }
+        run.repetitionLoopDetector = undefined;
       }
       // 目标 token 账：现累而不是事后从转录重算（理由见 Running.usagePending）。
       // 放在这里是因为 message_end 是 usage 唯一的到达点，且早于 turn_end 的结算
@@ -323,6 +492,12 @@ export async function onAgentEvent(event: AgentEvent, run: Running): Promise<voi
       break;
     }
     case "turn_end": {
+      // 重复循环中止轮已由 message_end 置位 streamRetryPending / 让位，跳过
+      // goal 续跑、长度续跑与能力收尾钩子（partial 已丢弃，不是有效完成轮）
+      if (run.repetitionLoopYield) {
+        run.repetitionLoopYield = false;
+        break;
+      }
       // 能力收尾钩子：只观察/至多注入一条提醒，失败由 helper 吞掉；
       // 必须在 goal 续跑判定之前，保证本轮工具结果已经可见。
       if (run.turnCapabilities && run.turnCapabilities.hooks.turnEnd.length > 0) {
@@ -519,6 +694,47 @@ export async function onAgentEvent(event: AgentEvent, run: Running): Promise<voi
     }
     case "message_update": {
       const e = event.assistantMessageEvent;
+      if (run.repetitionLoopAbort) break;
+      if (e?.type && typeof (e as { delta?: unknown }).delta === "string") {
+        const deltaEvent = e as unknown as {
+          type: string;
+          delta: string;
+          contentIndex?: number;
+        };
+        if (
+          run.repetitionLoopDetector &&
+          !run.stopRequested &&
+          (run.repetitionLoopResends ?? 0) < REPETITION_LOOP_MAX_RESENDS &&
+          (deltaEvent.type === "text_delta" ||
+            deltaEvent.type === "thinking_delta" ||
+            deltaEvent.type === "toolcall_delta")
+        ) {
+          const path =
+            deltaEvent.type === "text_delta"
+              ? "text"
+              : deltaEvent.type === "thinking_delta"
+                ? "thinking"
+                : `tool:${String(deltaEvent.contentIndex ?? 0)}`;
+          const hit = run.repetitionLoopDetector.feed(path, deltaEvent.delta);
+          if (hit) {
+            run.repetitionLoopAbort = {
+              path: hit.path,
+              ratio: hit.ratio,
+              chars: hit.chars,
+            };
+            logAt(
+              "event",
+              `model repetition loop detected: path=${hit.path} ` +
+                `ratio=${hit.ratio.toFixed(4)} chars=${hit.chars} ` +
+                `sample=${JSON.stringify(hit.sample)} -> ${run.sessionId}`,
+            );
+            // 只中止当前 provider 流（不置 stopRequested）；partial 丢弃与重发
+            // 由 message_end + recoverStreamBreak 接管
+            run.agent.abort();
+            break;
+          }
+        }
+      }
       // 块刚要建立（text_start/thinking_start）时可能还没有任何正文；
       // 只有 delta/end/toolcall 才算「重试已产出可见内容」，此后不再允许
       // 用户消息抢占。否则一次空 text_start 就会把抢占窗口提前关掉。
@@ -660,10 +876,6 @@ export async function onAgentEvent(event: AgentEvent, run: Running): Promise<voi
       logAt("event", `run summary: ${stateFor(threadId).updateCount} message_update events`);
       // persist 变 async（索引表经 hostdb 走宿主 RPC）；subscribe 会 await 监听器
       await persist(run);
-      // autoVerify：本轮改了文件且开关开启 → 注入只读验证 followUp（fail-open：
-      // 判定异常绝不影响已完成的 run 结算）。用户 Stop（stopRequested）与
-      // 失败/中止轮（尾部 assistant stopReason ≠ stop）不注入——Stop 后残留
-      // followUp 会插队在新用户消息之前执行，违背中断意图
       const lastAssistant = [...run.agent.state.messages]
         .reverse()
         .find((m) => (m as { role?: string }).role === "assistant") as
@@ -675,35 +887,11 @@ export async function onAgentEvent(event: AgentEvent, run: Running): Promise<voi
         (lastAssistant === undefined ||
           lastAssistant.stopReason === undefined ||
           lastAssistant.stopReason === "stop");
-      if (settledOk) {
-        try {
-          const verifyMsg = maybeVerifyFollowUp(run, run.agent.state.messages);
-          if (verifyMsg) run.agent.followUp(verifyMsg);
-        } catch (error) {
-          logErr("auto-verify inject failed (ignored):", error);
-        }
-      }
-      // 浏览器轮尾截图：本轮驱动过浏览器的已结算轮 → 对激活标签补一张「最终
-      // 状态」图。必须 await：subscribe 会等本监听器，帧赶在 finish 帧清掉活跃
-      // 请求之前发出——fire-and-forget 会与收尾竞速，晚到的帧被 sendEventChunk
-      // 静默丢弃。采集失败/无宿主执行内部静默（见 turn-shot-capture.ts）；标记
-      // 无条件消费——Stop/错误轮不采集，也不让标记漂到后续轮次
+      // 失败/中止轮（尾部 assistant stopReason ≠ stop）不做轮尾产物采集：
+      // Stop/错误轮不采集，也不让标记漂到后续轮次
       const browserTurn = browserTurnThreads.delete(threadId);
       if (reqId && settledOk && browserTurn && typeof run.turnId === "string" && run.turnId) {
         await captureBrowserTurnShot({ threadId, sessionId: run.sessionId, turnId: run.turnId });
-      }
-      // 非 git 工作区轮文件增量：本轮工作区新增/修改且终态仍存在的文件（终态差集，
-      // 中间产物已删则不入）。Stop/错误收尾同样上报——已落盘的文件是事实。
-      // 必须 await：帧要赶在 finish 帧清掉活跃请求前发出。
-      if (reqId && threadId && typeof run.turnId === "string" && run.turnId) {
-        await finishTurnFiles({
-          threadId,
-          sessionId: run.sessionId,
-          turnId: run.turnId,
-          ...(typeof run.turnAnchorSeq === "number"
-            ? { anchorSeq: run.turnAnchorSeq }
-            : {}),
-        });
       }
       // 轨迹结算：handle(agent_end) 已记账完，这里落盘并清引用
       run.trace?.settle();

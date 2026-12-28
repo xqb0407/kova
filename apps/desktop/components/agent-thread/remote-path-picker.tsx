@@ -13,37 +13,46 @@ import { useT } from "@/lib/i18n";
 import { FolderOpenIcon, Loader2Icon } from "lucide-react";
 
 export const RemotePathPicker: FC<{
-  hostId: string;
+  /** SSH 主机 id（与 wslDistro 二选一） */
+  hostId?: string | null;
+  /** WSL 发行版名（与 hostId 二选一） */
+  wslDistro?: string | null;
   value: string;
   onChange: (value: string) => void;
   disabled?: boolean;
   /** 输入框 id（配合 Label htmlFor） */
   inputId?: string;
-}> = ({ hostId, value, onChange, disabled, inputId }) => {
+}> = ({ hostId, wslDistro, value, onChange, disabled, inputId }) => {
   const t = useT();
+  const sshHost = hostId?.trim() ?? "";
+  const distro = wslDistro?.trim() ?? "";
+  const targetKey = distro ? `wsl:${distro}` : sshHost ? `ssh:${sshHost}` : "";
+  const hasTarget = Boolean(targetKey);
   const [browseOpen, setBrowseOpen] = useState(false);
   const [browsePath, setBrowsePath] = useState("/");
   const [browseDirs, setBrowseDirs] = useState<string[]>([]);
   const [browseBusy, setBrowseBusy] = useState(false);
   const [browseError, setBrowseError] = useState<string | null>(null);
 
-  // 切换主机后旧目录列表属于另一台机器：直接收起，避免误选到上一台的路径
+  // 切换主机/发行版后旧目录列表属于另一台机器：直接收起，避免误选到上一台的路径
   useEffect(() => {
     setBrowseOpen(false);
     setBrowseDirs([]);
     setBrowseError(null);
-  }, [hostId]);
+  }, [targetKey]);
 
-  /** 列远端目录（cd 后 pwd + ls -1p；密码主机走 ssh2 探针） */
+  /** 列远端目录（cd 后 pwd + ls -1p；密码主机走 ssh2 探针，WSL 走 wsl.exe） */
   const loadRemoteDirs = async (path: string) => {
-    if (!hostId) return;
+    if (!hasTarget) return;
     setBrowseBusy(true);
     setBrowseError(null);
     try {
-      const res = (await invoke("ssh_host_list_dirs", {
-        hostId,
-        path,
-      })) as { ok: boolean; path?: string; dirs?: string[]; message?: string };
+      const res = (distro
+        ? await invoke("wsl_list_dirs", { distro, path })
+        : await invoke("ssh_host_list_dirs", {
+            hostId: sshHost,
+            path,
+          })) as { ok: boolean; path?: string; dirs?: string[]; message?: string };
       if (!res.ok) {
         setBrowseError(res.message || t("remote.project.dirUnavailable"));
         setBrowseDirs([]);
@@ -60,7 +69,7 @@ export const RemotePathPicker: FC<{
   };
 
   const openBrowse = () => {
-    if (!hostId) return;
+    if (!hasTarget) return;
     const start = value.trim().startsWith("/") ? value.trim() : "/";
     setBrowseOpen(true);
     setBrowsePath(start);
@@ -82,10 +91,10 @@ export const RemotePathPicker: FC<{
         <Button
           type="button"
           variant="outline"
-          disabled={!hostId || disabled}
+          disabled={!hasTarget || disabled}
           onClick={openBrowse}
           title={
-            hostId
+            hasTarget
               ? t("remote.project.browseTitle")
               : t("remote.project.chooseHostFirst")
           }

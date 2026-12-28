@@ -372,8 +372,8 @@ function buildDescription(run: Running): string {
       : "",
   ].filter(Boolean);
   const header = [
-    "Run a JavaScript async function body in a QuickJS sandbox to call tools.",
-    "When this tool is available it is the DEFAULT way to do multi-step work made of read/search/MCP calls: batch independent calls, loop or paginate, read/search several things and combine them, filter large results, or chain one call's output into the next. Do NOT spread such work across separate direct tool calls or turns when one run_code can do it. Only a single trivial call with a small result should skip it and use the direct tool; a single large fetch/read is still better inside run_code because the full output stays with the script instead of being externalized. It has no built-in edit/write/bash; MCP tools are callable and keep the normal approval chain.",
+    "Run a JavaScript async function body in a QuickJS sandbox to call read/search/MCP tools with `await tools.<name>(args)`.",
+    "Only what you `return` or `text()` comes back, so filter, join and count inside the script. It cannot edit, write files or run bash — those stay on the direct tools. Direct tools are offered alongside this one, so batch here only when the calls are known up front; when each step depends on the previous result, use the direct tool and decide again.",
     "- Call tools with `await tools.<name>(args)`. The script cannot call `run_code` itself.",
     "- `await api(\"<tool-or-namespace>\")` / `await api({ query: \"what you want to do\" })` shows signatures and tool lists without calling anything; use it when the declarations below are abbreviated or you need an MCP server's tools.",
     "- Each call resolves to `{ status, isError, output, data, images }` and does not throw on tool failure; check `isError`/`status`.",

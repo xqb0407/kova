@@ -17,7 +17,6 @@
 import { useCallback, useEffect, useMemo, useState, type FC } from "react";
 import {
   ClockIcon,
-  CopyIcon,
   GitCommitHorizontalIcon,
   InboxIcon,
   Loader2Icon,
@@ -32,6 +31,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
+import InputCopy from "@/components/ui/input-copy";
 import {
   Select,
   SelectContent,
@@ -209,14 +209,6 @@ const TriggerManager: FC<{
   const canAddSchedule = isDraft
     ? !drafts.some((d) => d.type === "schedule")
     : scheduleTriggers.length === 0;
-
-  /** 复制到剪贴板并如实提示（无权限/非安全上下文时不谎报"已复制"） */
-  const copyText = (text: string): void => {
-    void navigator.clipboard.writeText(text).then(
-      () => {},
-      () => toast.error({ title: t("automation.trigger.copyFailed") }),
-    );
-  };
 
   const run = async (fn: () => Promise<EventTrigger[]>): Promise<boolean> => {
     setBusy(true);
@@ -651,73 +643,69 @@ const TriggerManager: FC<{
                     </Button>
                   </div>
                   {trigger.type === "webhook" ? (
-                    <div className="flex items-center gap-1.5">
-                      {port === null ? (
-                        <span className="text-muted-foreground min-w-0 flex-1 truncate text-sm">
-                          {t("automation.trigger.webhookUnavailable")}
-                        </span>
-                      ) : (
-                        <code className="bg-muted/50 min-w-0 flex-1 truncate rounded px-1.5 py-1 font-mono text-2xs">
-                          {webhookUrl(port, trigger.id)}
-                        </code>
-                      )}
-                      <Button
-                        size="icon"
-                        variant="ghost"
-                        className="size-6 shrink-0"
-                        title={t("automation.trigger.copyUrl")}
-                        disabled={port === null}
-                        onClick={() => copyText(webhookUrl(port, trigger.id))}
-                      >
-                        <CopyIcon className="size-3.5" />
-                      </Button>
-                      <Button
-                        size="xs"
-                        variant="ghost"
-                        className="shrink-0 gap-1"
-                        title={t("automation.trigger.regenerate")}
-                        disabled={busy}
-                        onClick={() =>
-                          void run(async () => {
-                            const res = await regenerateTriggerSecret(trigger.id);
-                            let copied = true;
-                            try {
-                              await navigator.clipboard.writeText(res.secret);
-                            } catch {
-                              copied = false;
-                            }
-                            // toast.success({
-                            //   title: t("automation.trigger.regenerated"),
-                            //   description: copied
-                            //     ? t("automation.trigger.secretCopied")
-                            //     : t("automation.trigger.secretShown"),
-                            // });
-                            return res.triggers;
-                          })
-                        }
-                      >
-                        <RefreshCwIcon className="size-3.5" />
-                        {t("automation.trigger.regenerate")}
-                      </Button>
-                    </div>
-                  ) : null}
-                  {trigger.type === "webhook" && typeof trigger.config.secret === "string" ? (
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-muted-foreground shrink-0 text-2xs">
-                        {t("automation.trigger.secret")}
-                      </span>
-                      <code className="bg-muted/50 min-w-0 flex-1 truncate rounded px-1.5 py-1 font-mono text-2xs">
-                        {trigger.config.secret}
-                      </code>
-                      <Button
-                        size="icon"
-                        variant="ghost"
-                        className="size-6 shrink-0"
-                        title={t("automation.trigger.copySecret")}
-                        onClick={() => copyText(String(trigger.config.secret))}
-                      >
-                        <CopyIcon className="size-3.5" />
-                      </Button>
+                    <div className="flex flex-col gap-2">
+                      <div className="flex flex-col gap-0.5">
+                        <div className="flex h-5 items-center">
+                          <span className="text-muted-foreground text-2xs">
+                            {t("automation.trigger.url")}
+                          </span>
+                        </div>
+                        {port === null ? (
+                          <span className="text-muted-foreground px-2.5 py-1 text-2xs">
+                            {t("automation.trigger.webhookUnavailable")}
+                          </span>
+                        ) : (
+                          <InputCopy
+                            size="compact"
+                            value={webhookUrl(port, trigger.id)}
+                            className="rounded-lg bg-muted/40 px-2.5 py-1 font-mono"
+                          />
+                        )}
+                      </div>
+                      {typeof trigger.config.secret === "string" ? (
+                        <div className="flex flex-col gap-0.5">
+                          <div className="flex h-5 items-center justify-between gap-1.5">
+                            <span className="text-muted-foreground text-2xs">
+                              {t("automation.trigger.secret")}
+                            </span>
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              className="text-muted-foreground hover:text-foreground -mr-1.5 h-5 gap-1 px-1.5 text-2xs"
+                              title={t("automation.trigger.regenerate")}
+                              disabled={busy}
+                              onClick={() =>
+                                void run(async () => {
+                                  const res = await regenerateTriggerSecret(trigger.id);
+                                  let copied = true;
+                                  try {
+                                    await navigator.clipboard.writeText(res.secret);
+                                  } catch {
+                                    copied = false;
+                                  }
+                                  toast.success({
+                                    title: t("automation.trigger.regenerated"),
+                                    description: t(
+                                      copied
+                                        ? "automation.trigger.secretCopied"
+                                        : "automation.trigger.secretShown",
+                                    ),
+                                  });
+                                  return res.triggers;
+                                })
+                              }
+                            >
+                              <RefreshCwIcon className="size-3" />
+                              {t("automation.trigger.regenerate")}
+                            </Button>
+                          </div>
+                          <InputCopy
+                            size="compact"
+                            value={trigger.config.secret}
+                            className="rounded-lg bg-muted/40 px-2.5 py-1 font-mono"
+                          />
+                        </div>
+                      ) : null}
                     </div>
                   ) : null}
                 </div>

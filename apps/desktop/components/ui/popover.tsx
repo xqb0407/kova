@@ -19,7 +19,7 @@ const PopoverContent = React.forwardRef<
   PopoverPrimitive.Popup.Props &
     Pick<
       PopoverPrimitive.Positioner.Props,
-      "align" | "alignOffset" | "side" | "sideOffset"
+      "align" | "alignOffset" | "side" | "sideOffset" | "anchor"
     > & {
       /** 关掉后仍留在 DOM 里（内容不卸载）。给需要反复开合的浮层用：省掉每次
        *  重建 portal + 焦点管理 + 子树的开销，配合 data-closed:hidden 显隐即可 */
@@ -37,6 +37,7 @@ const PopoverContent = React.forwardRef<
     sideOffset = 4,
     keepMounted = false,
     collisionAvoidance,
+    anchor,
     ...props
   },
   ref,
@@ -50,6 +51,7 @@ const PopoverContent = React.forwardRef<
         side={side}
         sideOffset={sideOffset}
         collisionAvoidance={collisionAvoidance}
+        anchor={anchor}
         className="isolate z-50"
       >
         <PopoverPrimitive.Popup

@@ -25,7 +25,11 @@ import {
 import { Avatar, AvatarImage, AvatarFallback } from "@/components/ui/avatar";
 import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
 import { useAttachmentSrc } from "@/hooks/use-attachment-src";
-import { focusPanelTab } from "@/lib/panels/panel-tabs";
+import { fileUrlToLocalPath } from "@/lib/attachments/prompt-attachments";
+import {
+  focusPanelTab,
+  openAttachmentFileTab,
+} from "@/lib/panels/panel-tabs";
 import { formatBytes } from "@/lib/panels/artifacts";
 import { cn } from "@/lib/utils";
 
@@ -116,6 +120,24 @@ const AttachmentUI: FC = () => {
     return fileSize != null ? `${base} · ${formatBytes(fileSize)}` : base;
   })();
 
+  /** 文档附件：content 的 file part 带本地路径（file:// URL 或绝对路径）。
+   *  草稿态（路径载荷的「+」选中/粘贴文本）与已发送消息都带这个 part，
+   *  只有网页端内联 data: 载荷的文档没有路径——那种点开也没得看。 */
+  const localPath = useAuiState((s) => {
+    if (s.attachment.type === "image") return null;
+    const part = s.attachment.content?.find((c) => c.type === "file");
+    if (!part || part.type !== "file" || !part.data) return null;
+    return fileUrlToLocalPath(part.data);
+  });
+
+  /** 文档芯片点击：右侧面板看全文（复用 file 标签的附件模式，不新增常驻入口）。
+   *  草稿态也开——附件已经在磁盘上，发送前先读一遍是正常诉求。 */
+  const openAttachment = () => {
+    if (!localPath) return;
+    openAttachmentFileTab(localPath, attName || "附件");
+    window.dispatchEvent(new Event("agent-panel:open"));
+  };
+
   /** 缩略图点击：右侧面板预览（不再弹全屏 QuickLook） */
   const openPreview = () => {
     if (src) openImageInPanel(src, attName);
@@ -150,6 +172,18 @@ const AttachmentUI: FC = () => {
                   )}
                   role="button"
                   tabIndex={0}
+                  onClick={(event) => {
+                    // 卡片内的「删除」是真实 <button>：点它只移除附件，不打开面板
+                    if ((event.target as HTMLElement | null)?.closest("button"))
+                      return;
+                    openAttachment();
+                  }}
+                  onKeyDown={(event) => {
+                    if (!localPath) return;
+                    if (event.key !== "Enter" && event.key !== " ") return;
+                    event.preventDefault();
+                    openAttachment();
+                  }}
                   aria-label={`${typeLabel} attachment${
                     isError ? ", upload failed" : isUploading ? ", uploading" : ""
                   }`}

@@ -58,8 +58,10 @@ export function useSearchController(options: {
   open: boolean;
   onClose: () => void;
   onNewThread: () => void;
+  onOpenFolder: () => void;
+  newThreadKbd?: string;
 }): SearchController {
-  const { open, onClose, onNewThread } = options;
+  const { open, onClose, onNewThread, onOpenFolder, newThreadKbd } = options;
   const requestSeq = useRef(0);
   const [query, setQuery] = useState("");
   const [scope, setScope] = useState<SearchScope>("all");
@@ -105,7 +107,11 @@ export function useSearchController(options: {
 
   // ---- 查询：防抖 + 过期响应丢弃 ----
   useEffect(() => {
-    if (!open || isAction) return;
+    // 「操作」页签只做本地命令过滤，不发后端会话搜索请求（避免无意义请求与空转 spinner）
+    if (!open || isAction || scope === "actions") {
+      if (scope === "actions") setLoading(false);
+      return;
+    }
     if (!trimmed) {
       setResult(EMPTY_RESULT_SET);
       setLoading(false);
@@ -138,25 +144,33 @@ export function useSearchController(options: {
     return () => clearTimeout(timer);
   }, [open, trimmed, isAction, scope]);
 
-  // ---- 命令清单（`>` 前缀）----
+  // ---- 快捷操作 / 命令清单（`>` 前缀或「操作」页签时按词过滤）----
   const commands = useMemo<ActionCommand[]>(
     () =>
       buildActionCommands({
         onNewThread,
+        onOpenFolder,
         onClearHistory: clearHistory,
         close: onClose,
+        ...(newThreadKbd ? { newThreadKbd } : {}),
       }),
-    [onNewThread, clearHistory, onClose],
+    [onNewThread, onOpenFolder, clearHistory, onClose, newThreadKbd],
   );
   const filteredActions = useMemo(() => {
-    if (!isAction) return [];
-    const needle = trimmed.toLowerCase();
-    return commands.filter(
-      (cmd) =>
-        cmd.label.toLowerCase().includes(needle) ||
-        cmd.id.toLowerCase().includes(needle),
-    );
-  }, [isAction, trimmed, commands]);
+    if (isAction || scope === "actions" || (scope === "all" && trimmed)) {
+      const needle = trimmed.toLowerCase();
+      return commands.filter(
+        (cmd) =>
+          !needle ||
+          cmd.label.toLowerCase().includes(needle) ||
+          cmd.id.toLowerCase().includes(needle),
+      );
+    }
+    return commands;
+  }, [isAction, scope, trimmed, commands]);
+
+  // 「内容 / 资料库 / 项目」单域页签下没有对应域结果时不该被操作项占满：
+  // 非 all/actions 域构建时上面已经只在 scope==="all" 才 push 快捷操作，这里无需额外处理
 
   // ---- 行序列（模型层构建，含 selectableIndex）----
   const rows = useMemo(

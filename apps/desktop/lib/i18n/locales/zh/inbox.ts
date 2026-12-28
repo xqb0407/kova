@@ -37,6 +37,7 @@ export const zhInbox = {
     automation: "自动化",
     subagent: "子代理",
     background_task: "后台任务",
+    task: "任务",
   },
   filterMenu: {
     title: "筛选",
@@ -181,6 +182,7 @@ export const zhInbox = {
     automation: "运行结果",
     subagent: "子代理报告",
     background_task: "后台任务",
+    task: "任务",
     external: "外部事项",
   },
   /** 外部来源的触发原因（provider adapter 的机器键 → 人话） */
@@ -365,6 +367,9 @@ export const zhInbox = {
     toolCalls: "工具调用",
     pauseReason: "暂停原因",
     noDetail: "源记录已不存在，可归档或删除这条记录。",
+    reply: "最终回复",
+    noReply: "这次运行没有留下回复。",
+    finishedAt: "完成时间",
     running: "运行中",
     status: {
       failed: "运行失败",

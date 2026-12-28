@@ -29,6 +29,8 @@ export async function ptyOpen(
     cwd?: string | null;
     /** 远程项目：开 SSH 交互会话代替本地 shell（本地 cwd 是远端路径，spawn 必失败） */
     remoteHostId?: string | null;
+    /** WSL 远程项目：开指定发行版的交互 shell（本地 cwd 是 Linux 路径，spawn 必失败） */
+    wslDistro?: string | null;
     cols: number;
     rows: number;
     onData?: ChannelArg;
@@ -55,7 +57,16 @@ export async function ptyOpen(
   let file: string;
   let shellArgs: string[];
   let spawnCwd: string | undefined;
-  if (args.remoteHostId) {
+  if (args.wslDistro) {
+    const { interactiveWslSpawn } = await import("./wsl");
+    const target = interactiveWslSpawn(String(args.wslDistro), args.cwd ?? undefined);
+    if (!target) {
+      throw new Error("WSL 不可用或发行版名非法，无法打开终端（仅 Windows 支持 WSL）");
+    }
+    file = target.file;
+    shellArgs = target.args;
+    spawnCwd = homedir(); // 本地合法目录：wsl.exe 进程本身不依赖远端路径
+  } else if (args.remoteHostId) {
     const { interactiveSshSpawn } = await import("./ssh");
     const target = interactiveSshSpawn(String(args.remoteHostId), args.cwd ?? undefined);
     if (!target) throw new Error("远程主机不存在或已删除，无法打开终端");
@@ -98,7 +109,9 @@ export async function ptyOpen(
     const hint =
       file === "ssh"
         ? "（需要本机安装 OpenSSH 客户端：Windows 设置 → 可选功能 → OpenSSH 客户端）"
-        : "";
+        : /wsl(\.exe)?$/i.test(file)
+          ? "（需要在 Windows 启用 WSL：wsl --install）"
+          : "";
     // posix_spawnp 类失败多为进程自身资源状态问题（FD/线程/内存碎片），
     // 把自诊断快照写进日志，复现时不必再猜
     try {

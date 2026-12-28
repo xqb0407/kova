@@ -166,6 +166,11 @@
 - 回链：发送侧同步记 `aui.threads.getState().mainThreadId`（兜底 Base 在
   mainThreadId 变化后补记）→ `inbox.sentToAgent.v1`；条目上出现「已交给 Agent」
   标记 + ⋯「查看会话」——能换出 sessionId 就开对应会话，换不出按线程 id 切；
+- 完成回投：会话每轮用户对话收尾时，sidecar 从首条用户消息的芯片解析 itemId
+  （`inbox/session-task.ts`；缓存 + 转录兜底，重启仍可识别），写一条 `task` 收件箱
+  条目（`task:<sessionId>`，标题带事项标题、摘要取最终回复、`deepLink` 指向会话；
+  失败 P1 需处理、用户停止进历史）。同会话后续轮更新同一条目，不产生重复行；
+  带目标的轮由目标条目覆盖，不重复回投；
 - **已知取舍**：回链与上下文快照是渲染层 localStorage——清应用数据/换设备会丢，
   降级为「去会话列表找」+ 芯片只剩编号/链接；核心收件箱数据（journal）不受影响。
 

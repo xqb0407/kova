@@ -2,7 +2,7 @@
  * 崩溃恢复的协议级测试：thread_snapshot.pendingRun 与 run_resume 的受理面。
  * 不发真实模型请求——只覆盖「读账本 → 分类 → 返回结果」这一段。
  */
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { beforeEach, afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { appendFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,19 +14,21 @@ import { cancelAllEntries, enqueueTurn, queueSnapshot } from "../../src/sessions
 import { dropRun, running } from "../../src/sessions/sessions";
 import { setCrashRecoveryMode, resetCrashRecoverySettingsForTest } from "../../src/durability/settings";
 import type { RunStateRow } from "pi-protocol";
+import { captureNdjsonStdout } from "../helpers/ndjson";
 
 const tmp = mkdtempSync(join(tmpdir(), "kova-durability-protocol-"));
 const lines: string[] = [];
+const capture = captureNdjsonStdout(lines);
 let origWrite: typeof process.stdout.write;
 
 beforeAll(() => {
   initStorage(join(tmp, "state.db"), join(tmp, "sessions"));
   origWrite = process.stdout.write.bind(process.stdout);
-  (process.stdout as unknown as { write: (c: unknown) => boolean }).write = (c: unknown) => {
-    lines.push(String(c));
-    return true;
-  };
+  (process.stdout as unknown as { write: (c: unknown) => boolean }).write =
+    capture;
 });
+
+beforeEach(() => capture.reset());
 
 afterAll(() => {
   (process.stdout as unknown as { write: (c: unknown) => boolean }).write =

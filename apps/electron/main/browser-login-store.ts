@@ -26,8 +26,13 @@ export type ChromeLoginRow = {
   password: string;
 };
 
-/** 读 `Login Data`（只读拷贝：浏览器在跑时该库被独占锁住） */
-export function readLoginRows(dbPath: string, key: Buffer): ChromeLoginRow[] {
+/** 读 `Login Data`（只读拷贝：浏览器在跑时该库被独占锁住）。
+ *  `mode` 与 cookie 同口径：Windows 是 AES-256-GCM，macOS/Linux 是 AES-128-CBC。 */
+export function readLoginRows(
+  dbPath: string,
+  key: Buffer,
+  mode: "cbc" | "gcm" = "cbc",
+): ChromeLoginRow[] {
   if (!existsSync(dbPath)) throw new Error(`login database not found: ${dbPath}`);
   const tmp = mkdtempSync(join(tmpdir(), "kova-logins-"));
   const copy = join(tmp, "Login Data");
@@ -53,7 +58,7 @@ export function readLoginRows(dbPath: string, key: Buffer): ChromeLoginRow[] {
         if (!origin || encrypted.length === 0) return [];
         let password = "";
         try {
-          password = decryptCookieValue(encrypted, key);
+          password = decryptCookieValue(encrypted, key, mode);
         } catch {
           return []; // v20 / 错密钥：跳过这条，不让一条坏记录毁掉整次导入
         }

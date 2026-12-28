@@ -19,6 +19,7 @@ import {
   type ReactNode,
 } from "react";
 import { cn } from "@/lib/utils";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 const FADE =
   "linear-gradient(to right, #000 calc(100% - 16px), transparent)";
@@ -26,8 +27,16 @@ const FADE =
 export const HoverScrollText = ({
   className,
   children,
+  tooltip,
   ...props
-}: ComponentPropsWithoutRef<"span"> & { children: ReactNode }) => {
+}: ComponentPropsWithoutRef<"span"> & {
+  children: ReactNode;
+  /**
+   * 被裁掉时用来补全的原文（如带完整路径的文件行）：只在**真的溢出**时
+   * 才挂浮层。名字看得出来时 hover 不该弹任何东西。
+   */
+  tooltip?: string;
+}) => {
   const outerRef = useRef<HTMLSpanElement>(null);
   const [dx, setDx] = useState(0);
   const [overflows, setOverflows] = useState(false);
@@ -63,7 +72,7 @@ export const HoverScrollText = ({
     if (overflow > 1) setDx(-(overflow + 16));
   };
 
-  return (
+  const outer = (
     <span
       ref={outerRef}
       onMouseEnter={enter}
@@ -102,5 +111,21 @@ export const HoverScrollText = ({
         {children}
       </span>
     </span>
+  );
+
+  // 名字看得出来就不弹：浮层只在“行上看不到”时补全（比如带完路径的文件行）
+  if (!overflows || !tooltip) return outer;
+  return (
+    <Tooltip>
+      <TooltipTrigger render={outer} delay={400} />
+      <TooltipContent
+        side="left"
+        align="center"
+        // 长路径无空格，不指定 anywhere 会被浏览器硬折；限宽避免横穿整个 diff
+        className="max-w-[min(50vw,420px)] leading-snug [overflow-wrap:anywhere]"
+      >
+        {tooltip}
+      </TooltipContent>
+    </Tooltip>
   );
 };

@@ -187,15 +187,26 @@ describe("WsPiChannel 断线语义", () => {
 });
 
 describe("跨进程契约：网关白名单 ↔ 通道分发能力", () => {
-  test("remote.ts 的 BROADCAST_TYPES 放行 pi_restarted", () => {
+  test("pi-gateway 的 SERVER_BROADCAST_TYPES 放行 pi_restarted", () => {
     // 这条是远程端换代对账的命门：白名单一旦漏掉，通道分支永远收不到帧，
     // 而两侧各自的单测都不会红（通道桩直接 emit，白名单无人消费）。源码钉住。
+    // 网关核心已抽到 pi-gateway，与 Electron 远程网关 / standalone --serve 共用。
     const src = readFileSync(
-      join(import.meta.dir, "..", "..", "..", "electron", "main", "remote.ts"),
+      join(
+        import.meta.dir,
+        "..",
+        "..",
+        "..",
+        "..",
+        "packages",
+        "pi-gateway",
+        "src",
+        "index.ts",
+      ),
       "utf8",
     );
-    const block = /BROADCAST_TYPES[\s\S]*?\]\);/.exec(src);
-    expect(block, "remote.ts 的 BROADCAST_TYPES 结构变化，同步本测试").not.toBeNull();
+    const block = /SERVER_BROADCAST_TYPES[\s\S]*?\]\);/.exec(src);
+    expect(block, "pi-gateway 的 SERVER_BROADCAST_TYPES 结构变化，同步本测试").not.toBeNull();
     expect(block![0]).toContain('"pi_restarted"');
     // hook_message 同理：远程端 systemMessage toast 依赖网关放行
     expect(block![0]).toContain('"hook_message"');

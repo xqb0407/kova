@@ -24,7 +24,7 @@ function ReasoningRoot({
 }: ReasoningRootProps) {
   const collapsibleRef = useRef<HTMLDivElement | null>(null);
   // 滚动锁只有一把：基础组件（./reasoning）自己在开合与自动收尾时调
-  // useScrollLock。这里再挂一把会让同一次折叠跑两套锁定 + 两份探针采样
+  // 折叠滚动协调器。这里再挂一把会让同一次折叠跑两套锁定 + 两份探针采样
   // （日志里出现过数据完全相同的两条「思考#N」）。
   const handleAnimationStart = useCallback(() => {
     onAnimationStart?.();

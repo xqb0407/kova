@@ -21,19 +21,31 @@ export type RemoteProject = {
   id: string;
   /** 显示名（新建对话框填） */
   name: string;
-  /** SSH 主机引用（ssh.hosts 的 id） */
-  hostId: string;
+  /** 远程类型；缺省按 ssh 兼容旧数据 */
+  kind?: "ssh" | "wsl";
+  /** SSH 主机引用（ssh.hosts 的 id）；WSL 项目不使用 */
+  hostId?: string;
+  /** WSL 发行版名（kind=wsl 时必填） */
+  distro?: string;
   /** 远端源文件夹（会话 cwd，亦是写入根） */
   remotePath: string;
   createdAt: string;
 };
+
+/** 判断项目是否 WSL（兼容旧数据：无 kind 但只有 distro 时按 WSL） */
+export function isWslRemoteProject(
+  project: Pick<RemoteProject, "kind" | "hostId" | "distro">,
+): boolean {
+  return project.kind === "wsl" || (!project.kind && !project.hostId && Boolean(project.distro?.trim()));
+}
 
 /**
  * new_session/prompt 的 remote 载荷（无秘密字段）。
  * hostId 供 Electron main 在转发前解密注入密码（密码永不进渲染层）；
  * sidecar 清洗时丢弃 hostId，只消费连接字段。
  */
-export type RemoteTargetPayload = {
+export type SshRemoteTargetPayload = {
+  kind?: "ssh";
   host: string;
   port?: number;
   username?: string;
@@ -41,6 +53,28 @@ export type RemoteTargetPayload = {
   /** 主机引用：main 据此注入密码（仅 new_session/prompt 载荷） */
   hostId?: string;
 };
+
+export type WslRemoteTargetPayload = {
+  kind: "wsl";
+  distro: string;
+};
+
+export type RemoteTargetPayload = SshRemoteTargetPayload | WslRemoteTargetPayload;
+
+export type RemoteProjectInput = {
+  id?: string;
+  name: string;
+  kind?: "ssh" | "wsl";
+  hostId?: string;
+  distro?: string;
+  remotePath: string;
+};
+
+function remoteTargetKey(project: RemoteProjectInput): string {
+  return isWslRemoteProject(project)
+    ? `wsl:${(project.distro ?? "").trim()}`
+    : `ssh:${(project.hostId ?? "").trim()}`;
+}
 
 export type SshHost = {
   id: string;
@@ -147,7 +181,7 @@ export function normalizeRemotePath(path: string): string {
  */
 export function findRemoteProjectConflict(
   projects: readonly RemoteProject[],
-  input: { id?: string; name: string; hostId: string; remotePath: string },
+  input: RemoteProjectInput,
 ): RemoteProjectConflict | null {
   const selfId = input.id ?? "";
   const name = input.name.trim().toLocaleLowerCase();
@@ -160,18 +194,24 @@ export function findRemoteProjectConflict(
     if (byName) return { kind: "name", project: byName };
   }
   const targetPath = normalizeRemotePath(input.remotePath);
+  const inputTarget = remoteTargetKey(input);
   const byPath = projects.find(
     (project) =>
       project.id !== selfId &&
-      project.hostId === input.hostId &&
+      remoteTargetKey(project) === inputTarget &&
       normalizeRemotePath(project.remotePath) === targetPath,
   );
   return byPath ? { kind: "path", project: byPath } : null;
 }
 
 export async function saveRemoteProject(
-  input: { id?: string; name: string; hostId: string; remotePath: string },
+  input: RemoteProjectInput,
 ): Promise<RemoteProject> {
+  const wsl = isWslRemoteProject(input);
+  const distro = input.distro?.trim() ?? "";
+  const hostId = input.hostId?.trim() ?? "";
+  if (wsl && !distro) throw new Error("distro is required for WSL project");
+  if (!wsl && !hostId) throw new Error("hostId is required for SSH project");
   const projects = await listRemoteProjects();
   const name = input.name.trim() || input.remotePath.trim();
   const conflict = findRemoteProjectConflict(projects, { ...input, name });
@@ -187,7 +227,8 @@ export async function saveRemoteProject(
   const next: RemoteProject = {
     id,
     name,
-    hostId: input.hostId,
+    kind: wsl ? "wsl" : "ssh",
+    ...(wsl ? { distro } : { hostId }),
     remotePath: input.remotePath.trim(),
     createdAt: existing?.createdAt ?? new Date().toISOString(),
   };
@@ -220,6 +261,11 @@ export async function resolveRemoteTargetPayload(
   project: RemoteProject,
 ): Promise<RemoteTargetPayload | null> {
   if (!isDesktop()) return null;
+  if (isWslRemoteProject(project)) {
+    const distro = project.distro?.trim();
+    return distro ? { kind: "wsl", distro } : null;
+  }
+  if (!project.hostId) return null;
   try {
     const hosts = (await invoke("ssh_host_list", {})) as SshHost[];
     const host = (hosts ?? []).find((h) => h.id === project.hostId && h.enabled);
@@ -227,14 +273,14 @@ export async function resolveRemoteTargetPayload(
     // 密码认证走 ssh2（不解析 ~/.ssh/config）：别名不可作为目标，必须显式主机名
     if (host.authType === "password") {
       if (!host.hostname?.trim()) return null;
-      const target: RemoteTargetPayload = { host: host.hostname.trim(), hostId: host.id };
+      const target: SshRemoteTargetPayload = { host: host.hostname.trim(), hostId: host.id };
       if (host.port && host.port !== 22) target.port = host.port;
       if (host.username?.trim()) target.username = host.username.trim();
       return target;
     }
     // 别名直连：host 存别名，解析交给 ~/.ssh/config（port/username/keyPath 随配置）
     if (host.alias) return { host: host.alias, hostId: host.id };
-    const target: RemoteTargetPayload = { host: host.hostname, hostId: host.id };
+    const target: SshRemoteTargetPayload = { host: host.hostname, hostId: host.id };
     if (host.port && host.port !== 22) target.port = host.port;
     if (host.username?.trim()) target.username = host.username.trim();
     if (host.authType === "key" && host.privateKeyPath?.trim()) {

@@ -3,12 +3,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useAuiState, type ThreadMessage } from "@assistant-ui/react";
 import {
-  checkpointDeliverableCandidates,
   collectTurnArtifactCandidates,
   finalizeArtifactCandidates,
   mergeArtifactCandidates,
   turnEditsToArtifactCandidates,
-  turnFilesToArtifactCandidates,
   writeEditToolCallIdsByPath,
   type ArtifactCandidate,
   type MessageArtifact,
@@ -16,12 +14,15 @@ import {
 import { statArtifactPaths } from "@/lib/panels/artifact-stats";
 import { getTurnIndex, getTurnParts } from "@/lib/panels/message-turns";
 import {
+  fetchTrustedRoots,
+  subscribeTrustedRootsInvalidation,
+} from "@/lib/pi/pi-project-dirs";
+import {
   getSubagentArtifactPaths,
   useSubagentArtifactVersion,
 } from "@/lib/subagent/subagent-runs";
 import { useMainSessionId } from "@/lib/pi/pi-interaction-session";
 import { checkpointEntryKey, useRunCheckpoints } from "@/lib/pi/pi-checkpoints";
-import { useTurnFiles } from "@/lib/pi/pi-turn-files";
 import { useTurnEdits } from "@/lib/pi/pi-edits";
 import { getLiveTurnId } from "@/lib/pi/pi-runtime/pi-client-base";
 
@@ -112,6 +113,48 @@ export function useResolvedArtifacts(
   return { artifacts: state.artifacts, settled: true };
 }
 
+/** 固定的空列表（memo 依赖的稳定引用） */
+const NO_ROOTS: readonly string[] = [];
+
+/**
+ * 会话生效根（主根 + 附加根）：消息流降级候选的界内/界外判定用。
+ * 未查到前只认主根（界外卡宁缺勿错，到位后候选 memo 自动重收）；
+ * 底层 fetchTrustedRoots 按 cwd 缓存，多个入口共享一次往返。
+ *
+ * 根数量按所属 cwd 对齐：切会话（cwd 变化）瞬间旧根立刻失效，
+ * 不会拿上个会话的附加根替本次会话放行（查询失败时也一样）。
+ */
+export function useTrustedRoots(cwd: string | null): readonly string[] {
+  const [state, setState] = useState<{
+    cwd: string;
+    roots: readonly string[];
+  } | null>(null);
+  // 根缓存失效（projects_changed / 通道换代）→ 重查重判，挂着的卡片即时跟上
+  const [version, setVersion] = useState(0);
+  useEffect(
+    () => subscribeTrustedRootsInvalidation(() => setVersion((v) => v + 1)),
+    [],
+  );
+  useEffect(() => {
+    if (!cwd) return;
+    let alive = true;
+    void fetchTrustedRoots(cwd)
+      .then((next) => {
+        if (alive) setState({ cwd, roots: next });
+      })
+      .catch(() => {
+        // 查不到就当只有主根：界外卡宁可不显示，也不给点开报错的按钮
+      });
+    return () => {
+      alive = false;
+    };
+  }, [cwd, version]);
+  return useMemo(
+    () => (state && state.cwd === cwd ? state.roots : NO_ROOTS),
+    [state, cwd],
+  );
+}
+
 /**
  * 最近一轮的产物（面板「产物」标签页与快速查看浮层的数据源）：
  * **不跨轮累计**——只取当前线程最后一轮的产物（与消息尾部产物卡同源同口径），
@@ -119,8 +162,8 @@ export function useResolvedArtifacts(
  *
  * 主数据源是条目所有权层（按最新一轮的 turnId 查 `checkpoint_status`）；
  * 消息流推导降级保留（取最后一轮的 parts）。正文引用 + mtime 启发式已移除
- * （误报根源，见 artifacts.ts 头注释）；bash/脚本/MCP 产物只留在检查点卡的
- * 「未归属」段，不进入这里。
+ * （误报根源，见 artifacts.ts 头注释）；bash/脚本/MCP 写盘没有会话证据，
+ * 按口径不再并入产物卡（Git 面板/文件树可看）。
  */
 export function useThreadArtifacts(
   messages: readonly ThreadMessage[],
@@ -199,6 +242,7 @@ export function useThreadArtifacts(
       lastTurn && cwd ? getTurnParts(scanMessages, lastTurn.key) : [],
     [scanMessages, cwd, lastTurn],
   );
+  const trustedRoots = useTrustedRoots(cwd);
 
   const legacyCandidates = useMemo(() => {
     if (!cwd || lastTurnParts.length === 0) return [];
@@ -211,9 +255,10 @@ export function useThreadArtifacts(
     return collectTurnArtifactCandidates({
       parts: lastTurnParts,
       cwd,
+      roots: trustedRoots,
       subagentPaths,
     });
-  }, [lastTurnParts, cwd, subagentVersion]);
+  }, [lastTurnParts, cwd, subagentVersion, trustedRoots]);
 
   // 最新一轮 write/edit 的 toolCallId 指数（同路径取最后一次成功调用）
   const toolCallIdByAbsPath = useMemo(
@@ -221,46 +266,10 @@ export function useThreadArtifacts(
     [lastTurnParts, cwd],
   );
 
-  // 检查点条目里「未归属」的交付物（git 仓库内脚本/插件直接写盘的 PDF 等）
-  const checkpointDeliverables = useMemo(() => {
-    const paths = checkpointEntry?.unattributedPaths;
-    if (!paths || paths.length === 0) return [];
-    const base = checkpointEntry?.cwd || cwd;
-    if (!base) return [];
-    return checkpointDeliverableCandidates({
-      unattributedPaths: paths,
-      cwd: base,
-      orderBase: 0,
-    });
-  }, [checkpointEntry, cwd]);
-
-  // 非 git 工作区轮文件增量（data-turnFiles）：脚本/插件写盘的交付物兜底；
-  // 同锚点优先（跨刷新可配对），其次按最新一轮 turnId（检查点条目 / 活跃轮）
-  const turnFilesMap = useTurnFiles(threadId ?? undefined);
-  const turnFileEntry = useMemo(() => {
-    if (turnFilesMap.size === 0 || !lastTurn) return undefined;
-    if (lastTurn.anchorUserId) {
-      for (const entry of turnFilesMap.values()) {
-        if (entry.anchorMessageId === lastTurn.anchorUserId) return entry;
-      }
-    }
-    return turnId ? turnFilesMap.get(turnId) : undefined;
-  }, [turnFilesMap, lastTurn, turnId]);
-  const turnFileDeliverables = useMemo(() => {
-    const paths = turnFileEntry?.paths;
-    if (!paths || paths.length === 0 || !cwd) return [];
-    return turnFilesToArtifactCandidates({
-      paths,
-      cwd,
-      orderBase: 0,
-    });
-  }, [turnFileEntry, cwd]);
-
   const waiting = turnId !== null && !editsSettled;
   const candidates = useMemo(() => {
     if (!cwd || waiting) return [];
     const turnEdits = turnId ? byTurn.get(turnId) : undefined;
-    const external = [...checkpointDeliverables, ...turnFileDeliverables];
     if (turnId && editsSettled && turnEdits && turnEdits.length > 0) {
       const ownership = turnEditsToArtifactCandidates({
         edits: turnEdits,
@@ -272,14 +281,8 @@ export function useThreadArtifacts(
       // 所有权清单漏掉的交付物（如纯子代理写入）用消息流候选补位；
       // 清单里的源码/配置改动已被过滤，只剩交付物
       if (ownership.length > 0) {
-        return mergeArtifactCandidates(
-          [...ownership, ...external, ...legacyCandidates],
-          60,
-        );
+        return mergeArtifactCandidates([...ownership, ...legacyCandidates], 60);
       }
-    }
-    if (external.length > 0) {
-      return mergeArtifactCandidates([...external, ...legacyCandidates], 60);
     }
     return mergeArtifactCandidates(legacyCandidates, 60);
   }, [
@@ -290,8 +293,6 @@ export function useThreadArtifacts(
     editsSettled,
     legacyCandidates,
     toolCallIdByAbsPath,
-    checkpointDeliverables,
-    turnFileDeliverables,
   ]);
 
   const resolved = useResolvedArtifacts(candidates, cwd, { visibleLimit: 60 });

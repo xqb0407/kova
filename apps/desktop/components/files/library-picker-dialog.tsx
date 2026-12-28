@@ -23,6 +23,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { FileTypeIcon } from "@/components/agent-thread/agent-panel/file-type-icon";
 import { cn } from "@/lib/utils";
 import { formatBackupTime } from "@/lib/settings/backup-config";
@@ -229,30 +230,29 @@ export const LibraryPickerDialog: FC<{
               state.entries.map((entry) => {
                 const checked = selected.has(entry.rel);
                 const disabled = isEntryDisabled?.(entry) ?? false;
+                const tooltipText = disabled
+                  ? disabledHint
+                  : entry.title && entry.title !== entry.name
+                    ? entry.title
+                    : undefined;
                 return (
-                  <button
-                    key={entry.rel}
-                    type="button"
-                    onClick={() => {
-                      if (!disabled) toggle(entry);
-                    }}
-                    aria-pressed={checked}
-                    aria-disabled={disabled || undefined}
-                    disabled={disabled}
-                    title={
-                      disabled
-                        ? disabledHint
-                        : entry.title && entry.title !== entry.name
-                          ? entry.title
-                          : undefined
-                    }
-                    className={cn(
-                      ROW_GRID,
-                      "hover:bg-muted/50 w-full border-b border-border/40 px-4 py-2.5 text-left transition-colors last:border-b-0 [contain-intrinsic-size:42px] [content-visibility:auto]",
-                      checked && "bg-muted/60",
-                      disabled && "cursor-not-allowed opacity-45 hover:bg-transparent",
-                    )}
-                  >
+                  <Tooltip key={entry.rel} disabled={!tooltipText}>
+                    <TooltipTrigger render={<span className="block" />}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!disabled) toggle(entry);
+                        }}
+                        aria-pressed={checked}
+                        aria-disabled={disabled || undefined}
+                        disabled={disabled}
+                        className={cn(
+                          ROW_GRID,
+                          "hover:bg-muted/50 w-full border-b border-border/40 px-4 py-2.5 text-left transition-colors last:border-b-0 [contain-intrinsic-size:42px] [content-visibility:auto]",
+                          checked && "bg-muted/60",
+                          disabled && "cursor-not-allowed opacity-45 hover:bg-transparent",
+                        )}
+                      >
                     <span
                       className={cn(
                         "grid size-4 place-items-center rounded border transition-colors",
@@ -276,14 +276,21 @@ export const LibraryPickerDialog: FC<{
                     <span className="text-muted-foreground min-w-0 truncate font-mono text-xs">
                       {dirOf(entry.rel)}
                     </span>
-                    <span className="text-muted-foreground truncate text-right text-xs whitespace-nowrap tabular-nums">
-                      {disabled
-                        ? (disabledLabel ?? "")
-                        : entry.modified
-                          ? formatBackupTime(entry.modified)
-                          : ""}
-                    </span>
-                  </button>
+                        <span className="text-muted-foreground truncate text-right text-xs whitespace-nowrap tabular-nums">
+                          {disabled
+                            ? (disabledLabel ?? "")
+                            : entry.modified
+                              ? formatBackupTime(entry.modified)
+                              : ""}
+                        </span>
+                      </button>
+                    </TooltipTrigger>
+                    {tooltipText ? (
+                      <TooltipContent side="top">
+                        <p>{tooltipText}</p>
+                      </TooltipContent>
+                    ) : null}
+                  </Tooltip>
                 );
               })
             )}

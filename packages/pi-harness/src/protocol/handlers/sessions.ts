@@ -5,7 +5,13 @@
 import { existsSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { cleanupSessionResources } from "@earendil-works/pi-ai";
-import { send, sendProjectsChanged, sendSessionsChanged } from "../stream";
+import {
+  send,
+  sendHistoryFrame,
+  sendProjectsChanged,
+  sendSessionsChanged,
+  sendThreadSnapshotFrame,
+} from "../stream";
 import { beginOp, endOp } from "../exit";
 import { classifyAgentError, toWireError } from "../../agent/agent-errors";
 import { logErr } from "../../log";
@@ -20,7 +26,6 @@ import {
 } from "../../tools/bg-tasks";
 import { removeSessionArtifacts } from "../../sessions/artifact-store";
 import { removeSessionTurnShots } from "../../sessions/turn-shots";
-import { clearTurnFileBaseline } from "../turn-files-capture";
 import {
   copyTranscriptForBranch,
   SIDE_CHAT_BOUNDARY_TEXT,
@@ -35,7 +40,9 @@ import {
 import { runCompaction, contextInfo, makeAutoContinueMessage } from "../../agent/context";
 import { invalidateGitSnapshots } from "../../agent/git-prompt";
 import { projectContextInfo } from "../../sessions/sessions";
+import { reloadSession } from "../../sessions/lifecycle";
 import {
+  clearTranscriptHeaderSideChatKind,
   compactionStrategyOf,
   handoffFromOf,
   readRunTail,
@@ -64,11 +71,15 @@ import {
 import { classifyRecovery, pendingRunFor, messageHasToolCalls } from "../../durability/run-state";
 import { DURABILITY_BOOT_AT } from "../../durability/boot";
 import { getCrashRecoveryMode } from "../../durability/settings";
-import { dropSessionInteractions } from "../../sessions/pending-interactions";
+import {
+  dropSessionInteractions,
+  hasPendingInteractions,
+} from "../../sessions/pending-interactions";
 import { clearSessionToolActivity } from "../../sessions/session-activity";
 import { setInboxItemsArchivedForSession } from "../../inbox/store";
 import { getQueueStateForThread, isTurnBusy, queuePauseReason, queueSnapshot, resumeQueue, cancelAllEntriesForSession } from "../../sessions/prompt-queue";
 import { steerDeliveriesFor, clearSteerDeliveries } from "../../sessions/steer-delivery";
+import { scheduleTransientMemoryRelease } from "../../transient-memory";
 import { enqueueMgmt } from "../mgmt-queue";
 import { sessionPath, tracePath, traceLivePath } from "../../storage/storage";
 import { normalizeProviderId } from "../../model/provider-id";
@@ -84,6 +95,7 @@ import {
   sessionPrefsSet,
   sessionSetArchived,
   sessionSetProject,
+  sessionSetUnread,
   sessionTouch,
   type SessionRow,
 } from "../../storage/hostdb";
@@ -348,7 +360,6 @@ async function deleteOneSession(sessionId: string): Promise<void> {
     logErr("delete_session: artifact cleanup failed:", err),
   );
   // 轮尾截图随会话删除（turn-shots.ts 的 LRU 只限单会话体积，跨会话靠这里）
-  clearTurnFileBaseline(sessionId);
   await removeSessionTurnShots(sessionId).catch((err) =>
     logErr("delete_session: turn-shot cleanup failed:", err),
   );
@@ -401,6 +412,8 @@ function sessionSummaryOf(r: SessionRow): SessionSummary {
     ...(r.worktree ? { worktree: r.worktree } : {}),
     ...(projectCwd ? { projectCwd } : {}),
     archived: r.archived === 1,
+    // 旧宿主（尚无 unread 列时 r.unread 为 undefined）不下发 hasUnread，防混版误判
+    ...(typeof r.unread === "number" ? { hasUnread: r.unread === 1 } : {}),
     // 归档时刻（旧数据为 null 不下发）：检查点卡 GC 的「归档满 N 天」判据
     ...(r.archivedAt ? { archivedAt: String(r.archivedAt) } : {}),
     // 会话级偏好（undefined = 从未变更过）：切回会话时前端据此恢复 mode/model
@@ -847,9 +860,15 @@ export const handlers: Record<string, CommandHandler> = {
               (!!s.cwd && normCwd(s.cwd) === normCwd(scopeRaw)) ||
               (!!s.projectCwd && normCwd(s.projectCwd) === normCwd(scopeRaw)),
           );
+    // 未读过滤（hasUnread 布尔才生效）：在作用域之后、时间窗与分页之前执行。
+    const unreadFiltered =
+      typeof msg?.hasUnread === "boolean"
+        ? scoped.filter((s) => Boolean(s.hasUnread) === msg.hasUnread)
+        : scoped;
     // 移动端时间筛选：与作用域同一条服务端过滤链。updatedAfter = ms epoch；
     // includeSessionIds 是置顶会话（时间筛的例外，旧会话也要回）。必须在
     // 分页前过滤，否则首屏没有命中项时客户端无法继续翻页。
+    // includeSessionIds 只豁免 updatedAfter，不豁免 hasUnread。
     const updatedAfter =
       typeof msg?.updatedAfter === "number" && Number.isFinite(msg.updatedAfter)
         ? msg.updatedAfter
@@ -863,8 +882,8 @@ export const handlers: Record<string, CommandHandler> = {
     );
     const filtered =
       updatedAfter === undefined
-        ? scoped
-        : scoped.filter(
+        ? unreadFiltered
+        : unreadFiltered.filter(
             (s) =>
               keepIds.has(s.sessionId) ||
               Date.parse(s.modified) >= updatedAfter,
@@ -1287,9 +1306,10 @@ export const handlers: Record<string, CommandHandler> = {
       projectId: src.projectId ?? null,
       ...(src.worktreeId ? { worktreeId: src.worktreeId } : {}),
     });
-    // 标题固定「辅助会话」：persist 对 side_chat 不再写标题，避免父会话首条
-    // prompt 被继承成副屏标题。计数从 0 起步（继承行不算副屏自己的消息）。
-    await sessionTouch(copied.newId, "辅助会话", "", 0);
+    // 标题不预填：首条副屏消息落盘后由 persist 写兜底串，轮末再走智能标题；
+    // 在此之前列表/标签回落成「辅助会话」（标签另有 ordinal）。预填「辅助会话」
+    // 会让 session_touch 的“标题为空才写”永远不再更新。
+    await sessionTouch(copied.newId, "", "", 0);
     // 继承父会话的模型/思考/审批/工作模式偏好；mode 强制 agent（副屏不承载
     // goal/plan），goal 预算偏好也不继承。
     const parentPrefs = await sessionGet(parentId);
@@ -1316,6 +1336,48 @@ export const handlers: Record<string, CommandHandler> = {
     }
     // 不发 sessions_changed：副屏由调用方直接打开，主列表也不该出现它
     send({ id: reqId, type: "side_session_created", sessionId: copied.newId });
+  },
+
+  /**
+   * 辅助会话提升为普通会话（「置顶到侧边栏」）：同一个 sessionId、同一份历史，
+   * 只摘掉辅助会话身份——此后进主列表、可切 plan/goal、不再随父会话级联删除。
+   * 继承的 hidden 父历史原样留在转录里：模型上下文不变，UI 投影照旧过滤。
+   * 空会话拒绝：主列表不收 0 条消息的会话，提升后它既不进侧栏、也不再是可找回
+   * 的辅助会话——用户只会看到标签关掉、会话凭空消失。
+   */
+  promote_side_session: async (reqId, msg) => {
+    const sessionId = String(msg.sessionId ?? "");
+    if (!sessionId) throw new Error("sessionId required");
+    const row = (await sessionList()).find((r) => r.id === sessionId);
+    if (!row) throw new Error(`session not found: ${sessionId}`);
+    // DB 行可能缺 kind（空串），header 是创建时的事实源；两边都不是才拒绝
+    if (row.kind !== "side_chat" && readTranscriptHeaderMeta(sessionId).kind !== "side_chat") {
+      throw new Error("session is not a side chat session");
+    }
+    if (row.message_count <= 0) {
+      throw new Error("side chat session is empty: send a message before pinning it");
+    }
+    // 只在模型真在干活时拒绝。等待用户拍板（审批/提问挂起）不算忙：卡可以等
+    // 很久，用户恰恰是想把它搬到主视图再处理——挂起行随转录走，主视图照常
+    // 重建。header 改写是一整段同步 IO，与 persist 的追加写不会交错
+    const owner = findRunBySession(sessionId);
+    if (
+      owner &&
+      isPromptActive(owner.run.threadId) &&
+      !hasPendingInteractions(sessionId)
+    ) {
+      throw new Error("session is busy: wait for the current response to finish");
+    }
+    // 先改 header（可能失败：损坏/只读）再清索引行：反过来做、header 改写
+    // 失败的话，下次快照会按 header 把索引行自愈回 side_chat，会话又从侧栏消失
+    clearTranscriptHeaderSideChatKind(sessionId);
+    await sessionMetaSet(sessionId, { kind: "", parentSession: "" });
+    // 驻留 run 的 sessionKind 在物化时取自索引行：set_mode 的 plan/goal 限制
+    // 读它，不同步的话提升后到重启前仍被当成辅助会话拒绝
+    if (owner) owner.run.sessionKind = "";
+    // 新身份要进侧栏：按「新建」广播，其它端整表 reload 后才认得这条会话
+    sendSessionsChanged("created", sessionId);
+    send({ id: reqId, type: "side_session_promoted", sessionId });
   },
 
   truncate_session: async (reqId, msg) => {
@@ -1686,10 +1748,9 @@ export const handlers: Record<string, CommandHandler> = {
         `[slow] thread_snapshot ${sessionId}: ${elapsedMs}ms messages=${visibleMessages.length} bytes=${bytes} window=${msgWindow.length}`,
       );
     }
-    send({
-      id: reqId,
-      type: "thread_snapshot",
-      snapshot: {
+    await sendThreadSnapshotFrame(
+      reqId,
+      {
         metadata: {
           id: sessionId,
           title: scan.name || repairedRow?.title || undefined,
@@ -1727,7 +1788,6 @@ export const handlers: Record<string, CommandHandler> = {
           ...(queueSnapshotState?.paused ? { queuePaused: true } : {}),
           ...(turnTimings.length ? { turnTimings } : {}),
         },
-        messages,
         ...(hostUiRequests.length ? { hostUiRequests } : {}),
         ...(peek !== undefined ? { seq: peek } : {}),
         ...(lastError ? { lastError } : {}),
@@ -1737,7 +1797,11 @@ export const handlers: Record<string, CommandHandler> = {
         ...(meta.lastSeq !== null ? { lastSeq: meta.lastSeq } : {}),
         hasMore: meta.hasMore,
       },
-    });
+      messages,
+    );
+    // 整份快照的解析/序列化大对象已经交出：请求返回后主动收一次，防 Bun/JSC
+    // 延迟回收把连续切会话的 RSS 堆到 GB 级（见 transient-memory.ts）
+    scheduleTransientMemoryRelease();
   },
 
   run_resume: async (reqId, msg) => {
@@ -1926,15 +1990,13 @@ export const handlers: Record<string, CommandHandler> = {
         meta.lastSeq >= lastMsgSeq,
     });
     // §4：未结算挂起交互随行回放（前端据此重建挂起卡）；firstSeq/lastSeq/hasMore 分页元数据
-    send({
-      id: reqId,
-      type: "history",
-      messages,
+    await sendHistoryFrame(reqId, messages, {
       pending: scan.pending,
       firstSeq: meta.firstSeq,
       lastSeq: meta.lastSeq,
       hasMore: meta.hasMore,
     });
+    scheduleTransientMemoryRelease();
   },
 
   delete_session: async (reqId, msg) => {
@@ -1961,6 +2023,44 @@ export const handlers: Record<string, CommandHandler> = {
     const archived = msg.archived !== false;
     await archiveSessionAdmin(sessionId, archived);
     send({ id: reqId, type: "archived" });
+  },
+
+  mark_session_read: async (reqId, msg) => {
+    const sessionId = String(msg.sessionId ?? "").trim();
+    if (!sessionId) throw new Error("sessionId is required");
+    // 不存在的会话（如草稿 id / 已删除会话）幂等成功但不广播，避免无意义全端 reload
+    const exists = (await sessionGet(sessionId)) != null;
+    if (exists) {
+      await sessionSetUnread(sessionId, false);
+      sendSessionsChanged("updated", sessionId);
+    }
+    send({ id: reqId, type: "session_read_state", sessionId, hasUnread: false });
+  },
+
+  mark_session_unread: async (reqId, msg) => {
+    const sessionId = String(msg.sessionId ?? "").trim();
+    if (!sessionId) throw new Error("sessionId is required");
+    const exists = (await sessionGet(sessionId)) != null;
+    if (exists) {
+      await sessionSetUnread(sessionId, true);
+      sendSessionsChanged("updated", sessionId);
+    }
+    send({ id: reqId, type: "session_read_state", sessionId, hasUnread: true });
+  },
+
+  // 单任务重启：释放驻留实例并从持久转录重建（保留 sessionId/历史/配置/
+  // goal/todo/草稿；进行中的轮先按 Stop 语义中止；不重发上一条指令）
+  reload_session: async (reqId, msg) => {
+    const result = await reloadSession({
+      threadId: typeof msg.threadId === "string" ? msg.threadId : undefined,
+      sessionId: typeof msg.sessionId === "string" ? msg.sessionId : undefined,
+    });
+    send({
+      id: reqId,
+      type: "session_reloaded",
+      threadId: result.threadId,
+      sessionId: result.sessionId,
+    });
   },
 
   set_session_cwd: async (reqId, msg) => {

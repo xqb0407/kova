@@ -7,6 +7,7 @@ import {
   ArchiveRestoreIcon,
   ArrowUpRightIcon,
   BotIcon,
+  ListChecksIcon,
   MailIcon,
   MessageSquareIcon,
   MoreHorizontalIcon,
@@ -70,6 +71,7 @@ const KIND_ICONS: Record<InboxItem["kind"], LucideIcon> = {
   automation: ZapIcon,
   subagent: BotIcon,
   background_task: TerminalIcon,
+  task: ListChecksIcon,
   external: MessageSquareIcon,
 };
 
@@ -139,6 +141,9 @@ function itemStatus(
   }
   if (item.kind === "goal") {
     return detail?.kind === "goal" ? detail.goal.goal?.status : undefined;
+  }
+  if (item.kind === "task") {
+    return detail?.kind === "task" ? detail.task.status : item.outcome;
   }
   if (item.kind === "background_task") {
     if (detail?.kind === "background_task") {
@@ -212,6 +217,7 @@ export const LocalItemDetail: FC<{
   const metaSummary =
     summary &&
     item.kind !== "background_task" &&
+    item.kind !== "task" &&
     summary !== statusText &&
     summary !== item.title.trim()
       ? summary
@@ -449,6 +455,63 @@ export const LocalItemDetail: FC<{
                   </p>
                 )}
               </div>
+            </>
+          ) : (
+            <p className="text-muted-foreground text-sm leading-6">
+              {item.summary || t("inbox.local.noDetail")}
+            </p>
+          )}
+        </div>
+      ) : item.kind === "task" ? (
+        <div className="flex flex-col gap-5">
+          {detail?.kind === "task" ? (
+            <>
+              <div className="grid grid-cols-2 gap-x-8 gap-y-4 sm:grid-cols-3">
+                <KV label={t("inbox.detail.status")}>
+                  {statusLabel(detail.task.status, t)}
+                </KV>
+                {detail.task.finishedAt ? (
+                  <KV label={t("inbox.local.finishedAt")}>
+                    {relativeTime(detail.task.finishedAt, t)}
+                  </KV>
+                ) : null}
+              </div>
+              {detail.task.status === "failed" && detail.task.error ? (
+                <div className="border-destructive/20 bg-destructive/5 rounded-lg border p-4">
+                  <p className="text-destructive-strong text-2xs font-medium">
+                    {t("inbox.local.errorMessage")}
+                  </p>
+                  <pre className="text-destructive-strong/90 mt-2 overflow-x-auto overscroll-contain font-mono text-xs leading-6 whitespace-pre-wrap">
+                    {detail.task.error}
+                  </pre>
+                </div>
+              ) : detail.task.status === "stopped" ? (
+                <p className="text-muted-foreground bg-muted/30 rounded-lg px-4 py-3 text-sm">
+                  {t("inbox.local.stoppedHint")}
+                </p>
+              ) : null}
+              {detail.task.reply ? (
+                <div className="py-4">
+                  <p className="text-muted-foreground mb-2 text-2xs font-medium">
+                    {t("inbox.local.reply")}
+                  </p>
+                  <div className="text-sm leading-7">
+                    <MarkdownText
+                      text={preserveReportLineBreaks(detail.task.reply)}
+                      linkTarget="system"
+                    />
+                  </div>
+                </div>
+              ) : detail.task.status === "completed" ? (
+                <div className="py-4">
+                  <p className="text-muted-foreground mb-2 text-2xs font-medium">
+                    {t("inbox.local.reply")}
+                  </p>
+                  <p className="text-muted-foreground text-xs">
+                    {t("inbox.local.noReply")}
+                  </p>
+                </div>
+              ) : null}
             </>
           ) : (
             <p className="text-muted-foreground text-sm leading-6">

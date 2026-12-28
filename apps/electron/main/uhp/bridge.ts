@@ -219,8 +219,16 @@ export class PiUhpBridge implements UhpBridge {
     );
   }
 
-  addFrameTap(tap: (frame: Record<string, unknown>) => void): () => void {
-    return pi.addFrameTap(tap);
+  addFrameTap(
+    tap: (frame: Record<string, unknown>) => void,
+    options?: { skipLargeReplies?: boolean },
+  ): () => void {
+    if (!options?.skipLargeReplies) return pi.addFrameTap(tap);
+    const wrapped = ((frame: Record<string, unknown>) => tap(frame)) as ((
+      frame: Record<string, unknown>,
+    ) => void) & { skipLargeReplies?: boolean };
+    wrapped.skipLargeReplies = true;
+    return pi.addFrameTap(wrapped);
   }
 }
 

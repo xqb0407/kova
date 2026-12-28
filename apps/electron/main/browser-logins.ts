@@ -17,8 +17,9 @@ import { join } from "node:path";
 import {
   browserCookieRoots,
   beginImportKeychainRefresh,
-  deriveCookieKey,
-  readSafeStoragePassword,
+  describeImportReadError,
+  isImportLockError,
+  readBrowserImportCipher,
 } from "./browser-cookie-store";
 import { normalizeOrigin, pickLogin, readLoginRows } from "./browser-login-store";
 
@@ -195,6 +196,8 @@ export type LoginImportSummary = {
   totalImported: number;
   totalSkipped: number;
   notes: string[];
+  /** 有配置档因为浏览器正在运行（独占锁）读不出来：设置页据此等待用户退出后自动重试 */
+  locked?: boolean;
 };
 
 /**
@@ -244,30 +247,28 @@ export async function browserImportLogins(args: {
         return [];
       }
     })();
-    // 钥匙串每个浏览器只读一次：同一次导入里所有 profile 共用同一把密钥，
-    // 逐 profile 读会重复弹系统授权（每次都卡 10s 以上）。
-    let keychain: Awaited<ReturnType<typeof readSafeStoragePassword>> | null = null;
+    // 解密材料每个浏览器只取一次：同一次导入里所有 profile 共用同一把密钥，
+    // 逐 profile 读会重复弹系统授权（每次都卡 10s 以上）；Windows 上则是重复跑 DPAPI。
+    let cipher: Awaited<ReturnType<typeof readBrowserImportCipher>> | null = null;
     for (const profile of profiles) {
       if (onlyProfile && profile !== onlyProfile) continue;
       const dbPath = join(candidate.root, profile, "Login Data");
       if (!existsSync(dbPath)) continue;
       const entry = { browser: candidate.browser, profile, imported: 0, skipped: 0, origins: [] as string[] };
-      keychain ??= await readSafeStoragePassword(candidate.keychain);
-      const password = keychain.password;
-      if (!password) {
+      cipher ??= await readBrowserImportCipher(candidate);
+      if (!cipher.key) {
         summary.notes.push(
-          `${candidate.browser}/${profile}: ${
-            keychain.note ?? "cannot read the OS keychain entry"
-          } — passwords were not imported.`,
+          `${candidate.browser}/${profile}: ${cipher.note} — passwords were not imported.`,
         );
         summary.profiles.push(entry);
         continue;
       }
       let rows = [] as ReturnType<typeof readLoginRows>;
       try {
-        rows = readLoginRows(dbPath, deriveCookieKey(password));
+        rows = readLoginRows(dbPath, cipher.key, cipher.mode);
       } catch (err) {
-        summary.notes.push(`${candidate.browser}/${profile}: ${String((err as Error)?.message ?? err)}`);
+        summary.notes.push(`${candidate.browser}/${profile}: ${describeImportReadError(err)}`);
+        if (isImportLockError(err)) summary.locked = true;
         summary.profiles.push(entry);
         continue;
       }

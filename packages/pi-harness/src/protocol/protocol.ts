@@ -61,15 +61,28 @@
  *   { "type": "optimize_cancel", "id", "jobId" }              → { id, type: "prompt_optimize_cancel", jobId }
  *       中止在飞优化：abort provider 请求；被中止任务另按其原 reqId 回
  *       { id, type: "prompt_optimize_cancelled", jobId }（优化命令的应答帧二选一）
+ *   { "type": "generate_commit_message", "id", "threadId"?, "sessionId"?, "jobId", "diff", "branch"?, "recentLog"? }
+ *       → { id, type: "commit_message_generated", jobId, text, model }
+ *       提交信息生成（Git 面板提交框的 AI 生成按钮）：渲染层聚合本轮改动 diff
+ *       （git_diff IPC 逐文件拼装、总量截断），sidecar 用会话当前模型做一次
+ *       one-shot 概括。派活纪律与 optimize_prompt 同款：不占 mgmt 队列、应答
+ *       晚于命令返回（同一 reqId 补发）；无 cancel——在飞时渲染层禁用按钮，
+ *       重复 jobId 直接报错。diff 只来自渲染层，sidecar 不跑 git。
  *   prompt 排队（prompt-queue.ts）：队列按线程隔离，线程内上一轮未结束时到达的
  *       prompt 进该线程 FIFO 队列（多线程并行互不阻塞）；每次变更向该线程活跃
  *       请求广播 { chunk: { type: "data-queue-state", data: 全量快照 } }（前端
  *       最后快照胜出），并落 queue_state 行进 session（重启后 get_queue_state
  *       回放恢复）；线程内顺序由该线程串行链保证
  *   { "type": "ping", "id" }                                  → { id, type: "pong" }
- *   { "type": "list_sessions", "id", "includeSide"? }         → { id, type: "sessions", sessions: [...] }
+ *   { "type": "list_sessions", "id", "includeSide"? }         → { id, type: "sessions", sessions: [...], nextOffset? }
  *       includeSide=true 时返回 kind=side_chat 的辅助会话（且不按 messageCount 过滤，
- *       空副屏也要能被副屏 runtime 列表收编）；缺省只回普通任务
+ *       空副屏也要能被副屏 runtime 列表收编）；缺省只回普通任务。
+ *       服务端过滤（均先于分页执行）：workspacePath（undefined=全部，null=无 cwd，
+ *       字符串=cwd/projectCwd 匹配）、hasUnread（布尔精确过滤未读）、updatedAfter
+ *       （ms epoch，modified >= 该时刻；includeSessionIds 仅豁免本时间过滤）。
+ *       limit/offset 分页，nextOffset 存在即表示还有下一页。
+ *   { "type": "mark_session_read" | "mark_session_unread", "id", "sessionId" }
+ *       → { id, type: "session_read_state", sessionId, hasUnread } + sessions_changed
  *   { "type": "list_running", "id" }                          → { id, type: "running", sessionIds: [...], turns: [{sessionId,requestId}] }
  *       当前正在跑 prompt turn 的会话清单（前端刷新/启动后水合侧边栏"运行中"指示）；
  *       turns 为会话与请求 id 齐备的子集，供前端在 webview 存储丢失时重建在飞流登记
@@ -95,6 +108,12 @@
  *       划词辅助会话：复制父会话已落盘转录为 hidden 的 model-only 上下文（UI 不展示），
  *       建一个 kind=side_chat 的隐藏子会话；goal/todo/queue/pending 不继承，
  *       末尾追加上下文边界提醒。父会话必须是普通任务（副屏不能嵌套）。
+ *   { "type": "promote_side_session", "id", "sessionId" } → { id, type: "side_session_promoted", sessionId }
+ *       辅助会话提升为普通会话（「置顶到侧边栏」）：sessionId 与历史不变，摘掉
+ *       kind=side_chat 与父会话归属（header + 索引行），此后进主列表、不再随父会话
+ *       级联删除；继承的 hidden 父历史保留（模型上下文不变）。模型生成中拒绝
+ *       （等待审批/提问的挂起轮可以提升，卡随转录带到主视图）；
+ *       空会话（messageCount=0）拒绝——主列表不收 0 条消息的会话。
  *   { "type": "thread_snapshot", "id", "sessionId" }         → { id, type: "thread_snapshot", snapshot }（metadata.pendingRun = 崩溃恢复建议：auto 由桌面自动发 run_resume，manual 显示继续按钮，缺省不处理）
  *   { "type": "run_resume", "id", "sessionId", "runId", "source"? }     → { id, type: "run_resume", result, sessionId, runId, requestId? }（按 crashRecovery 设置恢复中断轮；source=auto 时 manual 模式拒绝；user_stop 等不恢复）
  *       PiClient 契约快照（react-pi 迁移）：JSONL 转录 → { metadata, messages, hostUiRequests?, seq?, lastError? }；
@@ -183,8 +202,6 @@
  *   { "type": "set_websearch", "id", "settings" }              → { id, type: "websearch", settings, keys, presets, defaults }（落 SQLite kv；enabled 翻转时重建活动会话工具表）
  *   { "type": "set_websearch_key", "id", "providerId", "apiKey"?, "clear"? } → { id, type: "websearch_key", providerId, hasKey, masked }（apiKey 留空且未 clear = 保持原值）
  *   { "type": "test_websearch", "id", "query"?, "apiKey"?, "settings"?, "cwd"? } → { id, type: "websearch_tested", result }（草稿配置实时测试，不落库、不回显 key）
- *   { "type": "get_auto_verify", "id" }                        → { id, type: "auto_verify", settings: { enabled } }（autoVerify：run 改了文件后自动注入验证 followUp。关闭=默认：agent_end 结算点不注入）
- *   { "type": "set_auto_verify", "id", "settings" }            → { id, type: "auto_verify", settings }（落 SQLite kv 即生效，下一次 agent_end 按新值判定；goal/automation 线程始终跳过）
  *   { "type": "list_secrets", "id" }                          → { id, type: "secrets", entries, enabled, bindings, cipher }（密钥清单**只回名字与掩码**；cipher = 主密钥保护方式 system-keychain / local-key-file / unavailable）
  *   { "type": "save_secret", "id", "name", "scope", "value"?, "skills"?, "cwd"? } → 刷新后的密钥清单
  *       value 留空 = 只改绑定不改值（编辑弹窗不回填明文）；skills 给出即整条替换该名字的技能白名单；scope = "global"|"workspace"（workspace 需 cwd）
@@ -202,6 +219,8 @@
  *   { "type": "set_auto_review", "id", "settings" }           → { id, type: "auto_review", settings }（全量覆盖，落 SQLite kv；非法字段剔除，超时钳制 [5s, 120s]）
  *   { "type": "get_question_settings", "id" }                 → { id, type: "question_settings", settings: { defaultMode, goalMode, planMode } }（Question 等待策略：block/skip/auto，见 tools/question-settings.ts）
  *   { "type": "set_question_settings", "id", "settings" }     → { id, type: "question_settings", settings }（全量覆盖，落 SQLite kv；非法档位逐项回落默认）
+ *   { "type": "get_message_stream_settings", "id" }            → { id, type: "message_stream_settings", settings: { showReasoning } }（消息流显示：关闭 showReasoning 时每轮只保留第一条思考，见 tools/message-stream-settings.ts）
+ *   { "type": "set_message_stream_settings", "id", "settings" } → { id, type: "message_stream_settings", settings }（全量覆盖，落 SQLite kv；非法值回落默认）
  *   { "type": "get_subagent_settings", "id" }                 → { id, type: "subagent_settings", settings: { maxConcurrency, backgroundTasksEnabled, backgroundTaskReport, crashRecovery } }（智能体运行设置，见 subagent/settings.ts、durability/settings.ts）
  *   { "type": "set_subagent_settings", "id", "settings" }     → { id, type: "subagent_settings", settings }（全量覆盖，落 SQLite kv；缺省字段保留现值）
  *   { "type": "list_memory_files", "id", "cwd"? }             → { id, type: "memory_files", scopes: { global, workspace } }
@@ -523,9 +542,11 @@ import { handlers as gitHandlers } from "./handlers/git";
 import { handlers as checkpointHandlers } from "./handlers/checkpoint";
 import { handlers as turnShotHandlers } from "./handlers/turn-shot";
 import { handlers as optimizeHandlers } from "./handlers/optimize";
+import { handlers as commitMessageHandlers } from "./handlers/commit-message";
 import { handlers as capabilitiesHandlers } from "./handlers/capabilities";
 import { handlers as sshHandlers } from "./handlers/ssh";
 import { handlers as remoteFsHandlers } from "./handlers/remote-fs";
+import { handlers as configSyncHandlers } from "./handlers/config-sync";
 import { handlers as voiceHandlers } from "./handlers/voice";
 import { handlers as teamHandlers } from "./handlers/teams";
 import type { CommandHandler } from "./command";
@@ -551,6 +572,7 @@ const registry: Record<string, CommandHandler> = {
   ...lifecycleHandlers,
   ...queueHandlers,
   ...optimizeHandlers,
+  ...commitMessageHandlers,
   ...sessionHandlers,
   ...modelHandlers,
   ...preferenceHandlers,
@@ -570,6 +592,7 @@ const registry: Record<string, CommandHandler> = {
   ...capabilitiesHandlers,
   ...sshHandlers,
   ...remoteFsHandlers,
+  ...configSyncHandlers,
   ...voiceHandlers,
   ...teamHandlers,
 };

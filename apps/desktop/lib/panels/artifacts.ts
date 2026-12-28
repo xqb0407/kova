@@ -33,8 +33,10 @@ import type { FsStatEntry } from "@/lib/workspace/fs";
  * 「120s 内被同工作区其它会话写入就误认」是误报的历史根源。
  *
  * 检查点的 git diff（{@link checkpointFilesToCandidates}）仍不作为产物来源——
- * 那是「工作区在窗口内变过」，共享工作区里会把别的会话文件算进来；bash/脚本
- * 产物在检查点卡「未归属」段单独展示（checkpoint-card.tsx）。
+ * 那是「工作区在窗口内变过」，共享工作区里会把别的会话文件算进来。bash/脚本
+ * 写盘不经 write/edit 所有权层、没有会话证据，按「没证据不展示」口径不再并入
+ * 产物卡（Git 面板/文件树可看）；检查点条目的 unattributedPaths 只供整轮撤销
+ * 守卫，未归属的源码/配置改动不上检查点卡、归 Git 面板。
  *
  * 这里只保留纯函数；异步 stat 与 React 生命周期在 use-artifacts.ts /
  * artifact-card.tsx 里。
@@ -125,7 +127,6 @@ export type ArtifactSource =
   | "write"
   | "edit"
   | "subagent"
-  | "turnFiles"
   | "checkpoint";
 export type ArtifactOpenMode = "browser" | "file" | "system";
 
@@ -277,6 +278,18 @@ function toWorkspaceRelativePath(cwd: string, absPath: string): string | null {
   return target.startsWith(`${root}/`) ? target.slice(root.length + 1) : null;
 }
 
+/** absPath 是否落在 root 内（其子树）；产物「界内/界外」判定用 */
+function withinRoot(absPath: string, root: string): boolean {
+  const target = normalizeAbsolutePath(absPath);
+  const base = normalizeAbsolutePath(root).replace(/\/$/, "");
+  // Windows 盘符路径（d:/… 与 D:/…）大小写不敏感：主进程 realpath 判得出界内，
+  // 渲染层不能因大小写差异把正当交付物误杀成界外；POSIX 路径保持区分
+  const [t, b] = /^[A-Za-z]:\//.test(target)
+    ? [target.toLowerCase(), base.toLowerCase()]
+    : [target, base];
+  return t === b || t.startsWith(`${b}/`);
+}
+
 function baseName(path: string): string {
   const norm = path.replace(/\\/g, "/");
   return norm.slice(norm.lastIndexOf("/") + 1) || norm;
@@ -410,10 +423,9 @@ const SOURCE_PRIORITY: Record<ArtifactSource, number> = {
   write: 4,
   edit: 3,
   subagent: 2,
-  // turnFiles = 非 git 工作区轮目录增量（脚本/插件写盘）：低于写工具证据，
-  // 高于 checkpoint（后者只从 git 未归属段补）
-  turnFiles: 1,
-  // checkpoint 只兜底：同路径只要有 write/edit/子代理证据，就用更高优先级的。
+  // checkpoint 无产物链路生产方（checkpointFilesToCandidates 纯函数与测试
+  // 仍产出该来源），兜底优先级最低：同路径只要有 write/edit/子代理证据，
+  // 就用更高优先级的。
   checkpoint: 0,
 };
 
@@ -479,6 +491,11 @@ export function mergeArtifactCandidates(
 /**
  * 本轮产物候选（消息流降级路径）：write / edit / 子代理路径。
  * 不读磁盘；存在性/大小由 finalizeArtifactCandidates 处理。
+ *
+ * 只收界内路径（cwd 或 roots 之一内）：界外文件（agent 的临时草稿纸，如系统
+ * 临时目录里的探针）实时读取、浏览器预览、画布面板全都够不着——出卡只会给出
+ * 一个点开必报错的半残按钮。所有权清单（turnEditsToArtifactCandidates）天然
+ * 只含登记根内条目，无需此过滤。
  */
 export function collectTurnArtifactCandidates(
   input: CollectTurnArtifactCandidatesInput,
@@ -530,71 +547,23 @@ export function collectTurnArtifactCandidates(
     partIndex += 1;
   }
 
-  return mergeArtifactCandidates(candidates);
-}
+  // 界外候选直接丢弃（判定口径见函数注释）；roots 未给时只认 cwd
+  const trustedRoots = [
+    normalizeAbsolutePath(input.cwd),
+    ...(input.roots ?? []).map(normalizeAbsolutePath),
+  ];
+  const scoped = candidates.filter((candidate) =>
+    trustedRoots.some((root) => withinRoot(candidate.absPath, root)),
+  );
 
-/**
- * 检查点条目里「未归属」的工作区改动 → 交付物候选（git 仓库内由 bash 脚本/
- * 插件直接写盘的 PDF/图片/网页等）。影子快照 base→after 只覆盖本轮窗口，
- * 且 shared 轮次 unattributedPaths 恒为空（不混入并发会话文件），所以这里
- * 只收交付物类型、沿用产物判定，不把源码/配置改动带进来。
- */
-export function checkpointDeliverableCandidates(input: {
-  unattributedPaths: readonly string[];
-  cwd: string;
-  orderBase: number;
-  limit?: number;
-}): ArtifactCandidate[] {
-  const candidates: ArtifactCandidate[] = [];
-  input.unattributedPaths.forEach((path, index) => {
-    if (typeof path !== "string" || !path.trim()) return;
-    if (!isArtifactDeliverable(path)) return;
-    candidates.push(
-      makeCandidate({
-        path,
-        cwd: input.cwd,
-        source: "checkpoint",
-        order: input.orderBase + Math.min((index + 1) / 1000, 0.999),
-        touched: true,
-      }),
-    );
-  });
-  return mergeArtifactCandidates(candidates, input.limit ?? 60);
-}
-
-/**
- * 非 git 工作区轮目录增量（data-turnFiles）→ 交付物候选：脚本/插件直接写盘的
- * PDF/图片/网页等不经 write/edit 所有权层、也没有影子快照，靠轮边界目录索引
- * 差集兜底。只收交付物，越界/绝对路径丢弃（侧车给的是 cwd 相对路径）。
- */
-export function turnFilesToArtifactCandidates(input: {
-  paths: readonly string[];
-  cwd: string;
-  orderBase: number;
-  limit?: number;
-}): ArtifactCandidate[] {
-  const candidates: ArtifactCandidate[] = [];
-  input.paths.forEach((rawPath, index) => {
-    if (typeof rawPath !== "string" || !rawPath.trim()) return;
-    if (rawPath.startsWith("/") || /^[A-Za-z]:[\\/]/.test(rawPath)) return;
-    if (rawPath.split(/[\\/]+/).includes("..")) return;
-    if (!isArtifactDeliverable(rawPath)) return;
-    candidates.push(
-      makeCandidate({
-        path: rawPath,
-        cwd: input.cwd,
-        source: "turnFiles",
-        order: input.orderBase + Math.min((index + 1) / 1000, 0.999),
-        touched: true,
-      }),
-    );
-  });
-  return mergeArtifactCandidates(candidates, input.limit ?? 60);
+  return mergeArtifactCandidates(scoped);
 }
 
 export interface CollectTurnArtifactCandidatesInput {
   parts: ThreadMessage["content"];
   cwd: string;
+  /** cwd 之外的其余可信根（项目附加目录）；缺省只认 cwd */
+  roots?: readonly string[];
   /** Task toolCallId → 子代理写出的路径列表 */
   subagentPaths?: ReadonlyMap<string, readonly string[]>;
 }
@@ -685,7 +654,6 @@ export function finalizeArtifactCandidates(
       // "工具成功返回"这一条证据，保留（write 降级用 args.content 计大小）。
       if (
         candidate.source === "checkpoint" ||
-        candidate.source === "turnFiles" ||
         candidate.source === "subagent"
       ) {
         continue;
