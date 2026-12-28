@@ -3,6 +3,8 @@ use crate::chat_state::{parse_loose, Block, ChatMessage, ChatState};
 use crate::icons;
 use crate::input::{self, Input, Submitted};
 use crate::markdown_view::render_markdown;
+use crate::panel_state::{PanelState, PanelTabKind};
+use crate::syntax::{highlight, HighlightRequest};
 use crate::terminal::{self, Terminal};
 use crate::theme;
 use gpui::{
@@ -91,6 +93,11 @@ enum InvokeTag {
     ContextInfo,
     GitBranch,
     GitStatus,
+    GitDiff,
+    FsDir(String),
+    FsRead(String),
+    DeleteSession,
+    RenameDone,
     Generic(String),
 }
 
@@ -98,6 +105,7 @@ enum InvokeTag {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum OpenMenu {
     None,
+    PanelPlus,
     Permission,
     Model,
     SessionHeader,
@@ -112,6 +120,7 @@ pub struct KovaApp {
     bridge_error: Option<String>,
     booting: bool,
     state: ChatState,
+    panel: PanelState,
     search_input: Entity<Input>,
     search_mode: bool,
     composer_input: Entity<Input>,
@@ -190,6 +199,7 @@ impl KovaApp {
             bridge_boot_rx: None,
             bridge_error: None,
             booting: true,
+            panel: PanelState::new(),
             state: ChatState {
                 mode: "agent".into(),
                 approval_level: "ask".into(),
@@ -230,6 +240,14 @@ impl KovaApp {
             search_query: String::new(),
             last_turn_secs: 0,
         };
+        if let Ok(mode) = std::env::var("KOVA_RIGHT_PANEL") {
+            app.right_panel_open = true;
+            app.panel.open_tabs = vec![PanelTabKind::Git, PanelTabKind::Files];
+            match mode.as_str() {
+                "git" => { app.panel.active_tab = PanelTabKind::Git; }
+                _ => { app.panel.active_tab = PanelTabKind::Files; }
+            }
+        }
         window.focus(&app.composer_input.read(cx).focus_handle(cx), cx);
         app.start_backend_async();
         app.spawn_pump(cx);
@@ -431,6 +449,12 @@ impl KovaApp {
                 }
             }
             InvokeTag::History(expected_sid) => {
+                if let Ok(path) = std::env::var("KOVA_AUTO_OPEN_FILE") {
+                    if std::env::var("KOVA_AUTO_OPEN_DONE").is_err() {
+                        unsafe { std::env::set_var("KOVA_AUTO_OPEN_DONE", "1"); }
+                        self.open_file_preview(&path, cx);
+                    }
+                }
                 if self.state.active_session_id.as_deref() == Some(&expected_sid) {
                     if let Ok(v) = res {
                         self.state.apply_history(&v);
@@ -505,38 +529,37 @@ impl KovaApp {
             InvokeTag::GitBranch => {
                 if let Ok(v) = res {
                     let obj = parse_loose(&v);
-                    let b = obj
-                        .get("branch")
-                        .or_else(|| obj.get("current"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    if !b.is_empty() {
-                        self.branch_name = b.to_string();
-                    }
+                    let b = obj.get("branch").or_else(|| obj.get("current")).and_then(Value::as_str).unwrap_or("");
+                    if !b.is_empty() { self.branch_name = b.to_string(); }
+                    self.panel.git_branch = self.branch_name.clone();
                 }
             }
             InvokeTag::GitStatus => {
                 if let Ok(v) = res {
-                    let obj = parse_loose(&v);
-                    let files = obj
-                        .get("files")
-                        .or_else(|| obj.get("entries"))
-                        .and_then(Value::as_array)
-                        .cloned()
-                        .unwrap_or_default();
-                    self.git_changed_count = files.len();
-                    self.git_files = files
-                        .iter()
-                        .filter_map(|f| {
-                            if let Some(s) = f.as_str() {
-                                Some(s.to_string())
-                            } else {
-                                f.get("path").and_then(Value::as_str).map(|s| s.to_string())
-                            }
-                        })
-                        .take(100)
-                        .collect();
+                    self.panel.apply_git_status(&v);
+                    self.git_changed_count = self.panel.git_dirty_count;
+                    self.git_files = self.panel.git_files.iter().map(|f| f.path.clone()).take(100).collect();
+                    self.branch_name = self.panel.git_branch.clone();
+                    if self.panel.open_tabs.contains(&PanelTabKind::Git) {
+                        self.request_git_data();
+                    }
                 }
+            }
+            InvokeTag::GitDiff => {
+                if let Ok(v) = res { self.panel.apply_git_diff(&v); }
+            }
+            InvokeTag::FsDir(dir_rel) => {
+                if let Ok(v) = res { self.panel.apply_dir_listing(&dir_rel, &v); }
+                else { self.panel.loading_dirs.remove(&dir_rel); }
+            }
+            InvokeTag::FsRead(rel) => {
+                if let Ok(v) = res { self.panel.apply_file_content(&rel, &v); }
+            }
+            InvokeTag::DeleteSession => {
+                self.request_sessions();
+            }
+            InvokeTag::RenameDone => {
+                self.request_sessions();
             }
             InvokeTag::Generic(_) => {}
         }
@@ -601,6 +624,89 @@ impl KovaApp {
         }
     }
 
+    fn effective_cwd(&self) -> String {
+        if !self.state.cwd.is_empty() { self.state.cwd.clone() }
+        else if !self.selected_file_cwd.is_empty() { self.selected_file_cwd.clone() }
+        else { home_dir().to_string_lossy().to_string() }
+    }
+
+    fn request_dir_listing(&mut self, rel_dir: &str) {
+        if self.panel.loading_dirs.contains(rel_dir) {
+            return;
+        }
+        let cwd = if self.panel.root_cwd.is_empty() { self.effective_cwd() } else { self.panel.root_cwd.clone() };
+        if self.panel.root_cwd.is_empty() {
+            self.panel.reset_root(cwd.clone());
+        }
+        if self.panel.dirs.contains_key(rel_dir) {
+            return;
+        }
+        self.panel.loading_dirs.insert(rel_dir.to_string());
+        if let Some(b) = &self.bridge {
+            let rx = b.invoke("fs_list_dir", json!({ "cwd": cwd, "dir": rel_dir }));
+            self.pending.push(PendingInvoke { receiver: rx, tag: InvokeTag::FsDir(rel_dir.to_string()) });
+        }
+    }
+
+    fn toggle_tree_dir(&mut self, rel: &str, cx: &mut Context<Self>) {
+        if self.panel.expanded_dirs.contains(rel) {
+            self.panel.expanded_dirs.remove(rel);
+        } else {
+            self.panel.expanded_dirs.insert(rel.to_string());
+            self.request_dir_listing(rel);
+        }
+        cx.notify();
+    }
+
+    fn open_file_preview(&mut self, rel: &str, cx: &mut Context<Self>) {
+        let cwd = if self.panel.root_cwd.is_empty() { self.effective_cwd() } else { self.panel.root_cwd.clone() };
+        self.panel.selected_file = Some(rel.to_string());
+        self.panel.open_tab(PanelTabKind::Preview);
+        self.panel.preview = Some(crate::panel_state::FilePreview {
+            rel_path: rel.to_string(),
+            content: String::new(),
+            binary: false,
+            truncated: false,
+            loading: true,
+        });
+        if let Some(b) = &self.bridge {
+            let rx = b.invoke("fs_read_file", json!({ "cwd": cwd, "path": rel }));
+            self.pending.push(PendingInvoke { receiver: rx, tag: InvokeTag::FsRead(rel.to_string()) });
+        }
+        cx.notify();
+    }
+
+    fn open_git_diff(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.panel.git_selected_file = Some(path.to_string());
+        cx.notify();
+    }
+
+    fn request_git_data(&mut self) {
+        if self.panel.root_cwd.is_empty() {
+            self.panel.reset_root(self.effective_cwd());
+        }
+        let cwd = if self.panel.root_cwd.is_empty() { self.effective_cwd() } else { self.panel.root_cwd.clone() };
+        if let Some(b) = &self.bridge {
+            let srx = b.invoke("git_status", json!({ "cwd": cwd }));
+            self.pending.push(PendingInvoke { receiver: srx, tag: InvokeTag::GitStatus });
+            let drx = b.invoke("git_diff", json!({ "cwd": cwd }));
+            self.pending.push(PendingInvoke { receiver: drx, tag: InvokeTag::GitDiff });
+        }
+    }
+
+    fn delete_session_by_id(&mut self, session_id: &str, cx: &mut Context<Self>) {
+        if let Some(b) = &self.bridge {
+            let rx = b.invoke_pi(json!({ "type": "delete_session", "sessionId": session_id }));
+            self.pending.push(PendingInvoke { receiver: rx, tag: InvokeTag::DeleteSession });
+        }
+        if self.state.active_session_id.as_deref() == Some(session_id) {
+            self.enter_new_chat(cx);
+        }
+        self.panel.session_menu_target = None;
+        self.request_sessions();
+        cx.notify();
+    }
+
     fn select_session_by_index(&mut self, idx: usize, cx: &mut Context<Self>) {
         if let Some(s) = self.state.sessions.iter().filter(|s| !s.archived).nth(idx) {
             let sid = s.id.clone();
@@ -624,6 +730,8 @@ impl KovaApp {
         self.is_new_draft = false;
         self.open_menu = OpenMenu::None;
         self.branch_name.clear();
+        self.panel.reset_root(self.state.cwd.clone());
+        self.request_dir_listing("");
         if let Some(b) = &self.bridge {
             b.invoke("pi_watch_sessions", json!({ "sessions": [session_id] }));
             let rx = b.invoke_pi(json!({ "type": "get_history", "sessionId": session_id }));
@@ -632,6 +740,22 @@ impl KovaApp {
             self.pending.push(PendingInvoke { receiver: crx, tag: InvokeTag::ContextInfo });
         }
         self.refresh_git(cx);
+        self.request_git_data();
+        self.panel.open_tabs = vec![PanelTabKind::Git, PanelTabKind::Files];
+        if self.right_panel_open {
+            self.panel.active_tab = PanelTabKind::Git;
+        }
+        if let Ok(mode) = std::env::var("KOVA_RIGHT_PANEL") {
+            self.right_panel_open = true;
+            if !self.panel.open_tabs.contains(&PanelTabKind::Preview) && mode == "preview" {
+                self.panel.open_tab(PanelTabKind::Preview);
+            }
+            match mode.as_str() {
+                "git" => self.panel.active_tab = PanelTabKind::Git,
+                "files" => self.panel.active_tab = PanelTabKind::Files,
+                _ => {}
+            }
+        }
         self.scroll_handle.scroll_to_bottom();
         cx.notify();
     }
@@ -878,6 +1002,163 @@ impl KovaApp {
 // ======================== 渲染部分（严格对齐 Electron 桌面版） ========================
 
 impl KovaApp {
+    fn render_sidebar_session_row(&self, s: &crate::chat_state::SessionSummary, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let sid = s.id.clone();
+        let title = s.display_title();
+        let unread = s.unread;
+        let is_pinned = self.panel.is_pinned(&s.id);
+        let menu_open_for_row = self.panel.session_menu_target.as_deref() == Some(sid.as_str());
+        let active = self.state.active_session_id.as_deref() == Some(sid.as_str()) && !self.is_new_draft;
+
+        let mut row = div()
+            .id(SharedString::from(format!("sess-{sid}")))
+            .relative()
+            .w_full()
+            .h(px(32.))
+            .pl(px(10.))
+            .pr(px(4.))
+            .rounded(px(6.))
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .when(active, |d| d.bg(theme::hover_bg()))
+            .when(!active, |d| d.hover(|h| h.bg(theme::hover_bg())));
+
+        if unread {
+            row = row.child(div().w(px(5.)).h(px(5.)).rounded_full().flex_shrink_0().bg(theme::primary()));
+        } else if is_pinned {
+            row = row.child(div().text_size(px(10.)).text_color(theme::muted_foreground()).child("·"));
+        }
+
+        row = row.child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(px(14.))
+                .text_color(theme::foreground())
+                .child(title),
+        );
+
+        // 行尾 ⋯ 菜单按钮（点击展开/收起行菜单，不触发选中）
+        let sid_menu = sid.clone();
+        row = row.child(
+            div()
+                .id(SharedString::from(format!("sess-menu-btn-{sid}")))
+                .w(px(22.))
+                .h(px(24.))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.))
+                .hover(|h| h.bg(theme::border_soft()))
+                .text_size(px(13.))
+                .text_color(theme::muted_foreground())
+                .child("⋯")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if this.panel.session_menu_target.as_deref() == Some(&sid_menu) {
+                        this.panel.session_menu_target = None;
+                    } else {
+                        this.panel.session_menu_target = Some(sid_menu.clone());
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                })),
+        );
+
+        let sid_click = sid.clone();
+        row = row.on_click(cx.listener(move |this, _, _, cx| {
+            this.panel.session_menu_target = None;
+            this.select_session(&sid_click, cx);
+        }));
+
+        let row_el = row.into_any_element();
+        if menu_open_for_row {
+            // 行菜单浮层（absolute 盖在行下方右侧）
+            let sid_a = sid.clone();
+            let sid_b = sid.clone();
+            let sid_c = sid.clone();
+            let sid_d = sid.clone();
+            let menu = div()
+                .w(px(164.))
+                .rounded(px(10.))
+                .border_1()
+                .border_color(theme::border())
+                .bg(theme::floating_fill())
+                .shadow(theme::shadow())
+                .p(px(4.))
+                .flex()
+                .flex_col()
+                .gap(px(1.))
+                .child(menu_item_simple(if is_pinned { "取消置顶" } else { "置顶会话" }, false, cx, move |this, cx| {
+                    this.panel.toggle_pin_session(&sid_a);
+                    this.panel.session_menu_target = None;
+                    cx.notify();
+                }))
+                .child(menu_item_simple("重命名", false, cx, move |this, cx| {
+                    let _ = &sid_b;
+                    if let Some(s) = this.state.sessions.iter().find(|s| s.id == sid_b).cloned() {
+                        // 用原生 dialog 输入新标题
+                        let cur = s.display_title();
+                        let script = format!("text returned of (display dialog \"重命名会话\" default answer \"{}\" buttons {{\"取消\", \"确定\"}} default button \"确定\")", escape_applescript(&cur));
+                        if let Ok(out) = std::process::Command::new("osascript").args(["-e", &script]).output() {
+                            if out.status.success() {
+                                let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                                if !name.is_empty() {
+                                    if let Some(b) = &this.bridge {
+                                        let rx = b.invoke_pi(json!({ "type": "rename_session", "sessionId": sid_b, "name": name }));
+                                        this.pending.push(PendingInvoke { receiver: rx, tag: InvokeTag::RenameDone });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    this.panel.session_menu_target = None;
+                    this.request_sessions();
+                    cx.notify();
+                }))
+                .child(menu_item_simple("标记未读", false, cx, move |this, cx| {
+                    if let Some(b) = &this.bridge {
+                        b.invoke_pi(json!({ "type": "mark_session_unread", "sessionId": sid_c }));
+                    }
+                    this.panel.session_menu_target = None;
+                    this.request_sessions();
+                    cx.notify();
+                }))
+                .child(menu_item_simple("归档", false, cx, move |this, cx| {
+                    if let Some(b) = &this.bridge {
+                        b.invoke_pi(json!({ "type": "archive_session", "sessionId": sid_d, "archived": true }));
+                    }
+                    if this.state.active_session_id.as_deref() == Some(&sid_d) {
+                        this.enter_new_chat(cx);
+                    }
+                    this.panel.session_menu_target = None;
+                    this.request_sessions();
+                    cx.notify();
+                }))
+                .child(menu_item_simple("删除", false, cx, move |this, cx| {
+                    let sid_e = sid.clone();
+                    this.delete_session_by_id(&sid_e, cx);
+                }));
+
+            // 删除单独用独立 sid（避免闭包捕获同名变量冲突）
+            return div()
+                .relative()
+                .w_full()
+                .child(row_el)
+                .child(div().relative().h(px(0.)).child(
+                    div().absolute().top(px(4.)).right(px(4.)).child(menu),
+                ))
+                .into_any_element();
+        }
+
+        row_el
+    }
+
     fn ghost_icon_btn(
         id: impl Into<SharedString>,
         icon_svg: gpui::Svg,
@@ -970,111 +1251,116 @@ impl KovaApp {
             .child(menu_item("connector", "插件 / 技能", icons::LayoutGrid(), false, |_this, _cx| {}, cx))
             .child(menu_item("files", "资料库", icons::Library(), false, |_this, _cx| {}, cx));
 
-        // 会话列表：按 cwd（项目目录）分组，组头「项目名 (N)」，组内 32px 高会话行
+        // 会话列表三分区（对齐桌面版 thread-list 的 置顶 / 项目 / 任务 分区结构）：
+        //   1. 置顶：已 pin 的会话（本地置顶清单持久化在 <dataDir>/native-host/pinned-sessions.json）
+        //   2. 项目：有项目目录（cwd 非空）且未置顶的会话按目录分组
+        //   3. 任务：无工作目录（cwd 为空）或自动扫描任务会话（title 含 [manual]/定时 的保留在任务区）
         let query = self.search_query.to_lowercase();
-        let mut groups: Vec<(String, String, Vec<&crate::chat_state::SessionSummary>)> = Vec::new();
+        let mut pinned_items: Vec<&crate::chat_state::SessionSummary> = Vec::new();
+        let mut task_items: Vec<&crate::chat_state::SessionSummary> = Vec::new();
         let mut group_map: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        let mut project_groups: Vec<(String, String, Vec<&crate::chat_state::SessionSummary>)> = Vec::new();
 
         for s in &self.state.sessions {
-            if s.archived {
-                continue;
-            }
+            if s.archived { continue; }
             let title = s.display_title();
-            if !query.is_empty() && !title.to_lowercase().contains(&query) {
+            if !query.is_empty() && !title.to_lowercase().contains(&query) { continue; }
+            if self.panel.is_pinned(&s.id) {
+                pinned_items.push(s);
                 continue;
             }
-            // 置顶未读优先归入「今天/最近」段；此处按 cwd 聚合为项目分区（对齐桌面版「项目」分组）
-            let key = if s.cwd.is_empty() {
-                "__no_project__".to_string()
+            if s.cwd.is_empty() || s.title.starts_with("[manual]") {
+                task_items.push(s);
             } else {
-                s.cwd.clone()
-            };
-            let label = if s.cwd.is_empty() {
-                "任务".to_string()
-            } else {
-                s.cwd.rsplit('/').next().unwrap_or(&s.cwd).to_string()
-            };
-            let idx = match group_map.get(&key) {
-                Some(i) => *i,
-                None => {
-                    groups.push((key.clone(), label, Vec::new()));
-                    let i = groups.len() - 1;
-                    group_map.insert(key, i);
-                    i
-                }
-            };
-            groups[idx].2.push(s);
+                let key = s.cwd.clone();
+                let label = s.cwd.rsplit('/').next().unwrap_or(&s.cwd).to_string();
+                let idx = match group_map.get(&key) {
+                    Some(i) => *i,
+                    None => {
+                        project_groups.push((key.clone(), label, Vec::new()));
+                        let i = project_groups.len() - 1;
+                        group_map.insert(key, i);
+                        i
+                    }
+                };
+                project_groups[idx].2.push(s);
+            }
         }
 
         let mut list_col = div().flex().flex_col().gap(px(2.)).w_full();
 
-        for (key, label, items) in &groups {
-            let open = !self.collapsed_groups.contains(key);
-            let k = key.clone();
-            list_col = list_col.child(
-                div()
-                    .id(SharedString::from(format!("group-hdr-{key}")))
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px(px(10.))
-                    .pt(px(10.))
-                    .pb(px(4.))
-                    .cursor_pointer()
-                    .hover(|h| h.text_color(theme::foreground()))
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(theme::muted_foreground())
-                            .child(format!("{label} ({})", items.len())),
-                    )
-                    .child(icons::with_color(icons::ChevronDown(), theme::muted_foreground(), 12.))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.collapsed_groups.contains(&k) {
-                            this.collapsed_groups.remove(&k);
-                        } else {
-                            this.collapsed_groups.insert(k.clone());
-                        }
-                        cx.notify();
-                    })),
-            );
+        // 分区标题渲染闭包（返回渲染行；click 切换折叠）
+        // 直接在循环里画
 
+        // 1) 置顶 + 项目总头（项目总头默认展开）
+        if !pinned_items.is_empty() {
+            let open = !self.collapsed_groups.contains("__pinned__");
+            list_col = list_col.child(section_header("sec-pinned", &format!("置顶 ({})", pinned_items.len()), open, "__pinned__", cx));
             if open {
-                for s in items {
-                    let sid = s.id.clone();
-                    let title = s.display_title();
-                    let unread = s.unread;
-                    let active = self.state.active_session_id.as_deref() == Some(sid.as_str()) && !self.is_new_draft;
+                for s in &pinned_items {
+                    list_col = list_col.child(self.render_sidebar_session_row(s, cx));
+                }
+            }
+        }
+
+        // 2) 项目总头 + 各项目分组
+        if !project_groups.is_empty() {
+            let total_proj: usize = project_groups.iter().map(|g| g.2.len()).sum();
+            let open_p = !self.collapsed_groups.contains("__projects_all__");
+            list_col = list_col.child(section_header("sec-projects", &format!("项目 ({total_proj})"), open_p, "__projects_all__", cx));
+            if open_p {
+                for (key, label, items) in &project_groups {
+                    let gkey = format!("proj:{key}");
+                    let open_g = !self.collapsed_groups.contains(&gkey);
+                    let gkey_c = gkey.clone();
                     list_col = list_col.child(
                         div()
-                            .id(SharedString::from(format!("sess-{sid}")))
+                            .id(SharedString::from(format!("pg-hdr-{}", short_id_hash(&gkey))))
                             .w_full()
-                            .h(px(32.))
-                            .px(px(10.))
-                            .rounded(px(6.))
-                            .cursor_pointer()
+                            .h(px(28.))
+                            .pl(px(14.))
+                            .pr(px(10.))
                             .flex()
                             .items_center()
-                            .gap(px(6.))
-                            .when(active, |d| d.bg(theme::hover_bg()))
-                            .when(!active, |d| d.hover(|h| h.bg(theme::hover_bg())))
-                            .when(unread, |d| {
-                                d.child(div().w(px(5.)).h(px(5.)).rounded_full().flex_shrink_0().bg(theme::primary()))
-                            })
+                            .justify_between()
+                            .cursor_pointer()
                             .child(
                                 div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .text_size(px(14.))
-                                    .text_color(theme::foreground())
-                                    .child(title),
-                            ),
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(icons::with_color(icons::FolderClosed(), theme::muted_foreground(), 12.))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.))
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .text_color(theme::muted_foreground())
+                                            .child(format!("{} ({})", label, items.len())),
+                                    ),
+                            )
+                            .child(icons::with_color(if open_g { icons::ChevronDown() } else { icons::ChevronRight() }, theme::muted_foreground(), 11.))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if this.collapsed_groups.contains(&gkey_c) { this.collapsed_groups.remove(&gkey_c); }
+                                else { this.collapsed_groups.insert(gkey_c.clone()); }
+                                cx.notify();
+                            })),
                     );
+                    if open_g {
+                        for s in items {
+                            list_col = list_col.child(self.render_sidebar_session_row(s, cx));
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3) 任务分组
+        if !task_items.is_empty() {
+            let open_t = !self.collapsed_groups.contains("__tasks__");
+            list_col = list_col.child(section_header("sec-tasks", &format!("任务 ({})", task_items.len()), open_t, "__tasks__", cx));
+            if open_t {
+                for s in &task_items {
+                    list_col = list_col.child(self.render_sidebar_session_row(s, cx));
                 }
             }
         }
@@ -1318,6 +1604,14 @@ impl KovaApp {
                     .child(icons::PanelRight())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.right_panel_open = !this.right_panel_open;
+                        if this.right_panel_open {
+                            if this.panel.open_tabs.is_empty() {
+                                this.panel.open_tabs = vec![PanelTabKind::Git, PanelTabKind::Files];
+                                this.panel.active_tab = PanelTabKind::Git;
+                            }
+                            this.request_git_data();
+                            this.request_dir_listing("");
+                        }
                         cx.notify();
                     })),
             );
@@ -1896,9 +2190,9 @@ impl KovaApp {
             _ => icons::Shield(),
         };
         let perm_color: Hsla = match self.state.approval_level.as_str() {
-            "workspace-write" => rgba(0x059669).into(),
-            "review" => rgba(0x2563eb).into(),
-            "auto" => rgba(0xdc2626).into(),
+            "workspace-write" => rgba(0x059669ff).into(),
+            "review" => rgba(0x2563ebff).into(),
+            "auto" => rgba(0xdc2626ff).into(),
             _ => theme::foreground(),
         };
 
@@ -2368,46 +2662,249 @@ impl KovaApp {
         Vec::new()
     }
 
-    // -------------------- 右侧 Agent 面板（对齐 base.tsx 右列卡片） --------------------
+    // -------------------- 右侧 Agent 面板（多标签：Git / 文件 / 预览，对齐桌面版） --------------------
 
-    fn render_right_panel(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn render_right_panel(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        // 确保文件树根与当前会话工作目录一致
+        if self.panel.open_tabs.is_empty() {
+            self.panel.open_tab(PanelTabKind::Files);
+        }
+        if self.panel.root_cwd.is_empty() && !self.state.cwd.is_empty() {
+            self.panel.reset_root(self.state.cwd.clone());
+            self.request_dir_listing("");
+        }
+
+        let mut tabs_bar = div()
+            .w_full()
+            .min_h(px(36.))
+            .px(px(6.))
+            .py(px(4.))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(2.));
+
+        for kind in self.panel.open_tabs.clone() {
+            let active = self.panel.active_tab == kind;
+            let title: String = match kind {
+                PanelTabKind::Git => "Git".into(),
+                PanelTabKind::Files => "文件".into(),
+                PanelTabKind::Preview => {
+                    self.panel.selected_file.as_deref()
+                        .and_then(|p| p.rsplit('/').next())
+                        .unwrap_or("预览")
+                        .to_string()
+                }
+                PanelTabKind::Terminal => "终端".into(),
+                PanelTabKind::Browser => "浏览器".into(),
+            };
+            let title_short: String = title.chars().take(16).collect();
+            let tab_bg = if active { theme::muted() } else { theme::background() };
+
+            let mut tab_el = div()
+                .id(SharedString::from(format!("ptab-{:?}", kind)))
+                .h(px(28.))
+                .max_w(px(165.))
+                .px(px(8.))
+                .rounded(px(7.))
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .bg(tab_bg)
+                .when(!active, |d| d.hover(|h| h.bg(theme::hover_bg())))
+                .border_1()
+                .border_color(if active { theme::border_soft() } else { rgba(0x00000000).into() })
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(px(12.))
+                        .text_color(theme::foreground())
+                        .child(title_short),
+                );
+
+            // 非核心标签或全部标签可关闭（Git/文件固定开着更方便，这里文件/Git也可关但自动保活一个）
+            if kind != PanelTabKind::Files {
+                let k = kind;
+                tab_el = tab_el.child(
+                    div()
+                        .id(SharedString::from(format!("ptab-close-{:?}", kind)))
+                        .size(px(14.))
+                        .rounded(px(4.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(11.))
+                        .text_color(theme::muted_foreground())
+                        .hover(|h| h.bg(theme::border_soft()))
+                        .child("×")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.panel.close_tab(k);
+                            cx.notify();
+                        })),
+                );
+            }
+            let k_click = kind;
+            tab_el = tab_el.on_click(cx.listener(move |this, _, _, cx| {
+                this.panel.active_tab = k_click;
+                if k_click == PanelTabKind::Git {
+                    this.request_git_data();
+                }
+                cx.notify();
+            }));
+            tabs_bar = tabs_bar.child(tab_el);
+        }
+
+        // `+` 新标签按钮 + 右侧收起按钮
+        let plus_btn = div()
+            .id("panel-plus-btn")
+            .h(px(28.))
+            .px(px(8.))
+            .rounded(px(7.))
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .hover(|h| h.bg(theme::muted()))
+            .child(icons::Plus())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.open_menu = if this.open_menu == OpenMenu::PanelPlus { OpenMenu::None } else { OpenMenu::PanelPlus };
+                cx.notify();
+            }));
+        let mut tabs_wrapper = div().relative().flex().items_center().gap(px(2.)).child(tabs_bar).child(plus_btn);
+        if self.open_menu == OpenMenu::PanelPlus {
+            let menu = div()
+                .absolute()
+                .top(px(34.))
+                .left(px(40.))
+                .w(px(170.))
+                .rounded(px(10.))
+                .border_1()
+                .border_color(theme::border())
+                .bg(theme::floating_fill())
+                .shadow(theme::shadow())
+                .p(px(4.))
+                .flex()
+                .flex_col()
+                .gap(px(1.))
+                .child(menu_item_simple("Git 变更", false, cx, |this, cx| {
+                    this.panel.open_tab(PanelTabKind::Git);
+                    this.request_git_data();
+                    this.open_menu = OpenMenu::None;
+                    cx.notify();
+                }))
+                .child(menu_item_simple("文件浏览", false, cx, |this, cx| {
+                    this.panel.open_tab(PanelTabKind::Files);
+                    this.open_menu = OpenMenu::None;
+                    cx.notify();
+                }))
+                .child(menu_item_simple("终端", false, cx, |this, cx| {
+                    this.panel.open_tab(PanelTabKind::Terminal);
+                    this.ensure_terminal(cx);
+                    this.open_menu = OpenMenu::None;
+                    cx.notify();
+                }));
+            tabs_wrapper = tabs_wrapper.child(menu);
+        }
+        // 用 flex_1 占位把收起按钮推到右边
+        let bar_row = div()
+            .w_full()
+            .h(px(40.))
+            .px(px(6.))
+            .border_b_1()
+            .border_color(theme::border_soft())
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(tabs_wrapper)
+            .child(Self::ghost_icon_btn("close-panel", icons::PanelRight(), |this, _, cx| {
+                this.right_panel_open = false;
+                cx.notify();
+            }, cx));
+
+        let content: gpui::AnyElement = match self.panel.active_tab {
+            PanelTabKind::Git => self.render_git_tab(cx),
+            PanelTabKind::Files => self.render_files_tab(cx),
+            PanelTabKind::Preview => self.render_preview_tab(cx),
+            PanelTabKind::Terminal => {
+                // 打开底部/右侧终端
+                div().w_full().flex_1().flex().flex_col().child(self.render_terminal_tab_inner(cx)).into_any_element()
+            }
+            PanelTabKind::Browser => div()
+                .w_full()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(8.))
+                .text_color(theme::muted_foreground())
+                .child("内置浏览器面板将在 P5（Chromium + CDP）接入")
+                .into_any_element(),
+        };
+
         let mut col = div()
-            .w(px(380.))
+            .w(px(420.))
             .h_full()
             .flex_shrink_0()
             .bg(theme::background())
             .border_l_1()
             .border_color(theme::border_soft())
             .flex()
-            .flex_col();
+            .flex_col()
+            .overflow_hidden()
+            .child(bar_row)
+            .child(content);
 
-        // 面板顶栏 36px：标签（文件 / Git / 变更） + 收起按钮
-        let tab_btn = |idx: usize, label: &'static str, active: bool, cx: &mut Context<Self>| {
+        col.into_any_element()
+    }
+
+    fn render_terminal_tab_inner(&self, _cx: &mut Context<Self>) -> gpui::AnyElement {
+        if let Some(t) = &self.terminal_view {
+            div().w_full().flex_1().min_h_0().bg(rgb(0x171717)).child(t.clone()).into_any_element()
+        } else {
             div()
-                .id(SharedString::from(format!("panel-tab-{idx}")))
-                .h(px(28.))
-                .px(px(10.))
-                .rounded(px(6.))
-                .cursor_pointer()
+                .w_full()
+                .flex_1()
                 .flex()
                 .items_center()
-                .when(active, |d| d.bg(theme::muted()))
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(if active { theme::foreground() } else { theme::muted_foreground() })
-                        .child(label.to_string()),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.right_panel_tab = idx;
-                    cx.notify();
-                }))
-        };
+                .justify_center()
+                .text_size(px(12.))
+                .text_color(theme::muted_foreground())
+                .child("点击右上角终端图标启动终端")
+                .into_any_element()
+        }
+    }
 
-        let header = div()
+    fn render_files_tab(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        // 未加载根目录则立即触发加载
+        self.request_dir_listing("");
+        let rows = self.panel.visible_tree_rows();
+        let mut list = div()
+            .id("files-tree-scroll")
+            .flex_1()
+            .min_h_0()
             .w_full()
-            .h(px(48.))
-            .px(px(12.))
+            .overflow_y_scroll()
+            .py(px(6.))
+            .px(px(4.))
+            .flex()
+            .flex_col();
+
+        let cwd_label = if self.panel.root_cwd.is_empty() {
+            self.effective_cwd()
+        } else {
+            self.panel.root_cwd.clone()
+        };
+        let root_name = cwd_label.rsplit('/').next().unwrap_or(&cwd_label).to_string();
+
+        // 顶部根目录路径条 + 刷新按钮
+        let root_bar = div()
+            .w_full()
+            .px(px(10.))
+            .py(px(6.))
             .border_b_1()
             .border_color(theme::border_soft())
             .flex()
@@ -2417,90 +2914,437 @@ impl KovaApp {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(2.))
-                    .child(tab_btn(0, "文件", self.right_panel_tab == 0, cx))
-                    .child(tab_btn(1, "Git", self.right_panel_tab == 1, cx)),
-            )
-            .child(Self::ghost_icon_btn("close-panel", icons::PanelRight(), |this, _, cx| {
-                this.right_panel_open = false;
-                cx.notify();
-            }, cx));
-
-        col = col.child(header);
-
-        if self.right_panel_tab == 1 {
-            let mut body = div().id("git-panel-body").flex_1().min_h_0().overflow_y_scroll().p(px(12.)).flex().flex_col().gap(px(8.));
-            body = body.child(
-                div()
-                    .text_size(px(13.))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(theme::foreground())
-                    .child(if self.branch_name.is_empty() {
-                        format!("当前分支：未知")
-                    } else {
-                        format!("当前分支：{}", self.branch_name)
-                    }),
-            );
-            body = body.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .text_size(px(12.))
-                    .text_color(theme::muted_foreground())
-                    .child(format!("变更文件 ({})", self.git_files.len()))
+                    .gap(px(6.))
+                    .child(icons::with_color(icons::FolderOpen(), theme::primary(), 14.))
                     .child(
                         div()
-                            .id("refresh-git-btn")
-                            .cursor_pointer()
-                            .text_color(theme::primary())
-                            .child("刷新")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.refresh_git(cx);
-                                cx.notify();
-                            })),
-                    ),
-            );
-            if self.git_files.is_empty() {
-                body = body.child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(theme::muted_foreground())
-                        .py(px(8.))
-                        .child("工作区干净（无未提交变更）"),
-                );
-            } else {
-                for f in &self.git_files {
-                    body = body.child(
-                        div()
-                            .w_full()
-                            .px(px(8.))
-                            .py(px(4.))
-                            .rounded(px(6.))
-                            .font_family("Menlo")
-                            .text_size(px(11.))
+                            .text_size(px(12.))
+                            .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(theme::foreground())
-                            .child(f.clone()),
-                    );
-                }
-            }
-            col = col.child(body);
-        } else {
-            col = col.child(
+                            .child(root_name),
+                    ),
+            )
+            .child(
                 div()
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(8.))
+                    .id("fs-refresh-root")
+                    .h(px(22.))
+                    .px(px(6.))
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .text_size(px(11.))
                     .text_color(theme::muted_foreground())
-                    .child(icons::with_color(icons::FileText(), theme::muted_foreground(), 22.))
-                    .child(div().text_size(px(12.)).child("文件浏览面板（P3 接入）")),
+                    .hover(|h| h.bg(theme::hover_bg()))
+                    .flex()
+                    .items_center()
+                    .child("刷新")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let root = this.panel.root_cwd.clone();
+                        this.panel.dirs.remove("");
+                        this.request_dir_listing("");
+                        this.refresh_git(cx);
+                        let _ = root;
+                        cx.notify();
+                    })),
+            );
+
+        if rows.is_empty() {
+            list = list.child(
+                div()
+                    .px(px(14.))
+                    .py(px(20.))
+                    .text_size(px(12.))
+                    .text_color(theme::muted_foreground())
+                    .child("目录加载中或为空…"),
             );
         }
 
+        for r in rows {
+            let selected = self.panel.selected_file.as_deref() == Some(r.rel_path.as_str());
+            let rel = r.rel_path.clone();
+            let is_dir = r.is_dir;
+            let indent = 8. + r.depth as f32 * 14.;
+            let chev: gpui::AnyElement = if r.is_dir {
+                div().w(px(14.)).flex_shrink_0().child(
+                    if r.expanded {
+                        icons::with_color(icons::ChevronDown(), theme::muted_foreground(), 11.)
+                    } else {
+                        icons::with_color(icons::ChevronRight(), theme::muted_foreground(), 11.)
+                    },
+                ).into_any_element()
+            } else {
+                div().w(px(14.)).flex_shrink_0().into_any_element()
+            };
+            let icon_svg: gpui::Svg = if r.is_dir {
+                icons::with_color(icons::FolderClosed(), theme::muted_foreground(), 13.)
+            } else {
+                icons::with_color(icons::FileText(), theme::muted_foreground(), 13.)
+            };
+
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!("fs-row-{}", r.rel_path)))
+                    .w_full()
+                    .h(px(26.))
+                    .pl(px(indent))
+                    .pr(px(8.))
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .when(selected, |d| d.bg(theme::hover_bg()))
+                    .when(!selected, |d| d.hover(|h| h.bg(theme::hover_bg())))
+                    .child(chev)
+                    .child(icon_svg)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(12.))
+                            .text_color(if is_dir { theme::foreground() } else { theme::foreground() })
+                            .child(r.name),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if is_dir {
+                            this.toggle_tree_dir(&rel, cx);
+                        } else {
+                            this.open_file_preview(&rel, cx);
+                        }
+                    })),
+            );
+        }
+
+        div()
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(root_bar)
+            .child(list)
+            .into_any_element()
+    }
+
+    fn render_preview_tab(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let mut col = div().w_full().flex_1().min_h_0().flex().flex_col();
+        let Some(preview) = &self.panel.preview else {
+            return div()
+                .w_full()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(12.))
+                .text_color(theme::muted_foreground())
+                .child("在「文件」标签点击任意文件查看内容")
+                .into_any_element();
+        };
+
+        let fname = preview.rel_path.rsplit('/').next().unwrap_or(&preview.rel_path).to_string();
+        // 工具栏：返回文件树按钮 + 路径 + 在编辑器打开
+        let bar = div()
+            .w_full()
+            .px(px(10.))
+            .py(px(6.))
+            .border_b_1()
+            .border_color(theme::border_soft())
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .id("preview-back-files")
+                    .h(px(24.))
+                    .px(px(8.))
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .hover(|h| h.bg(theme::hover_bg()))
+                    .text_size(px(11.))
+                    .text_color(theme::muted_foreground())
+                    .child("‹ 文件")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.panel.active_tab = PanelTabKind::Files;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .px(px(8.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(px(11.))
+                    .font_family("Menlo")
+                    .text_color(theme::muted_foreground())
+                    .child(fname),
+            );
+
+        col = col.child(bar);
+
+        if preview.loading {
+            return col.child(div().p(px(12.)).text_size(px(12.)).text_color(theme::muted_foreground()).child("读取文件中…")).into_any_element();
+        }
+        if preview.binary {
+            return col.child(div().p(px(12.)).text_size(px(12.)).text_color(theme::muted_foreground()).child("二进制文件，不支持文本预览")).into_any_element();
+        }
+
+        let lines_text = preview.content.clone();
+        let content_div = if let Some(hl) = highlight(HighlightRequest {
+            source: &lines_text,
+            path: Some(&preview.rel_path),
+            fence_tag: None,
+        }).ok() {
+            // 用语法高亮构造文本行（用 StyledText 带上高亮 HighlightStyle 列表）
+            let line_strings: Vec<String> = lines_text.split('\n').map(|s| s.to_string()).collect();
+            let mut col_lines = div().flex().flex_col().px(px(10.)).py(px(8.));
+            for (li, line) in line_strings.iter().enumerate() {
+                let ranges: Vec<gpui::HighlightStyle> = Vec::new();
+                let _ = ranges;
+                let mut styled = gpui::StyledText::new(SharedString::from(line.clone()));
+                let styles: Vec<(std::ops::Range<usize>, gpui::HighlightStyle)> = hl
+                    .lines
+                    .get(li)
+                    .map(|spans| {
+                        spans.iter().map(|s| {
+                            let color = if theme::is_light() { crate::markdown::map_light_code_color(s.color) } else { s.color };
+                            (s.range.clone(), gpui::HighlightStyle { color: Some(rgb(color).into()), ..Default::default() })
+                        }).collect()
+                    })
+                    .unwrap_or_default();
+                if !styles.is_empty() {
+                    styled = styled.with_highlights(styles);
+                }
+                col_lines = col_lines.child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap(px(10.))
+                        .text_size(px(11.5))
+                        .line_height(px(17.))
+                        .child(
+                            div()
+                                .w(px(28.))
+                                .flex_shrink_0()
+                                .text_right()
+                                .font_family("Menlo")
+                                .text_color(theme::muted_foreground())
+                                .text_size(px(10.))
+                                .child(format!("{}", li + 1)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .font_family("Menlo")
+                                .child(styled),
+                        ),
+                );
+            }
+            col_lines.into_any_element()
+        } else {
+            div()
+                .px(px(10.))
+                .py(px(8.))
+                .font_family("Menlo")
+                .text_size(px(11.5))
+                .line_height(px(17.))
+                .text_color(theme::foreground())
+                .child(preview.content.clone())
+                .into_any_element()
+        };
+
+        col = col.child(
+            div()
+                .id("preview-content-scroll")
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .overflow_y_scroll()
+                .overflow_x_scroll()
+                .child(content_div),
+        );
         col.into_any_element()
+    }
+
+    fn render_git_tab(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let mut top = div()
+            .w_full()
+            .px(px(12.))
+            .py(px(8.))
+            .border_b_1()
+            .border_color(theme::border_soft())
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(icons::with_color(icons::GitBranch(), theme::foreground(), 13.))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(theme::foreground())
+                            .child(if self.panel.git_branch.is_empty() { "非 Git 仓库".to_string() } else { self.panel.git_branch.clone() }),
+                    ),
+            )
+            .child(
+                div()
+                    .id("git-refresh-btn")
+                    .h(px(22.))
+                    .px(px(6.))
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .text_size(px(11.))
+                    .text_color(theme::muted_foreground())
+                    .hover(|h| h.bg(theme::hover_bg()))
+                    .flex()
+                    .items_center()
+                    .child("刷新")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.request_git_data();
+                        cx.notify();
+                    })),
+            );
+
+        // 上半部分：变更文件列表（紧凑 24px 行，显示状态字母 + 文件名 + +/-）
+        let mut file_list = div()
+            .w_full()
+            .max_h(px(210.))
+            .id("git-file-list")
+            .overflow_y_scroll()
+            .border_b_1()
+            .border_color(theme::border_soft())
+            .py(px(4.))
+            .px(px(6.))
+            .flex()
+            .flex_col();
+
+        if self.panel.git_files.is_empty() {
+            file_list = file_list.child(
+                div().px(px(10.)).py(px(8.)).text_size(px(12.)).text_color(theme::muted_foreground()).child("工作区干净，没有未提交变更"),
+            );
+        }
+        for f in &self.panel.git_files {
+            let selected = self.panel.git_selected_file.as_deref() == Some(f.path.as_str());
+            let st_char_static: String = match f.status.as_str() {
+                "?" => "?".into(), "M" => "M".into(), "A" => "A".into(), "D" => "D".into(), _ => f.status.chars().take(1).collect(),
+            };
+            let st_color: Hsla = match st_char_static.as_str() {
+                "A" | "?" => rgba(0x16a34aff).into(),
+                "D" => rgba(0xdc2626ff).into(),
+                _ => rgba(0xd97706ff).into(),
+            };
+            let path = f.path.clone();
+            file_list = file_list.child(
+                div()
+                    .id(SharedString::from(format!("gdiff-{}", f.path)))
+                    .w_full()
+                    .h(px(25.))
+                    .px(px(6.))
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .when(selected, |d| d.bg(theme::hover_bg()))
+                    .when(!selected, |d| d.hover(|h| h.bg(theme::hover_bg())))
+                    .child(div().w(px(12.)).flex_shrink_0().font_family("Menlo").text_size(px(11.)).font_weight(gpui::FontWeight::BOLD).text_color(st_color).child(st_char_static))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .font_family("Menlo")
+                            .text_size(px(11.5))
+                            .text_color(theme::foreground())
+                            .child(f.path.clone()),
+                    )
+                    .when(f.added > 0 || f.removed > 0, |d| {
+                        d.child(
+                            div().flex().items_center().gap(px(4.)).font_family("Menlo").text_size(px(10.)).flex_shrink_0()
+                                .child(div().text_color(rgba(0x16a34aff)).child(format!("+{}", f.added)))
+                                .child(div().text_color(rgba(0xdc2626ff)).child(format!("-{}", f.removed))),
+                        )
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_git_diff(&path, cx);
+                    })),
+            );
+        }
+
+        // 下半部分：选中文件的彩色 Diff 内容
+        let mut diff_view = div()
+            .id("git-diff-content")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scroll()
+            .p(px(10.))
+            .flex()
+            .flex_col()
+            .font_family("Menlo")
+            .text_size(px(11.))
+            .line_height(px(16.));
+
+        let sel_diff = self
+            .panel
+            .git_selected_file
+            .as_ref()
+            .and_then(|p| self.panel.git_files.iter().find(|f| &f.path == p));
+
+        if let Some(df) = sel_diff {
+            if df.binary {
+                diff_view = diff_view.child(div().text_color(theme::muted_foreground()).child("二进制文件无法显示 Diff"));
+            } else if df.patch.is_empty() {
+                diff_view = diff_view.child(div().text_color(theme::muted_foreground()).child(if df.status == "?" { "未跟踪的新文件" } else { "暂无文本差异" }));
+            } else {
+                let patch_lines: Vec<&str> = df.patch.split('\n').take(600).collect();
+                for pl in patch_lines {
+                    let (fg, bg): (Hsla, Option<Hsla>) = if pl.starts_with('+') && !pl.starts_with("+++") {
+                        (rgba(0x15803dff).into(), Some(rgba(0xdcfce7ff).into()))
+                    } else if pl.starts_with('-') && !pl.starts_with("---") {
+                        (rgba(0xb91c1cff).into(), Some(rgba(0xfee2e2ff).into()))
+                    } else if pl.starts_with("@@") {
+                        (rgba(0x2563ebff).into(), Some(rgba(0xeff6ffff).into()))
+                    } else if pl.starts_with("diff --git") || pl.starts_with("index ") {
+                        (theme::muted_foreground(), None)
+                    } else {
+                        (theme::foreground(), None)
+                    };
+                    let mut row = div().w_full().px(px(4.)).text_color(fg).child(if pl.is_empty() { " ".to_string() } else { pl.to_string() });
+                    if let Some(b) = bg {
+                        row = row.bg(b);
+                    }
+                    diff_view = diff_view.child(row);
+                }
+            }
+        } else {
+            diff_view = diff_view.child(div().text_color(theme::muted_foreground()).child("点击上方文件查看变更差异"));
+        }
+
+        div()
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(top)
+            .child(file_list)
+            .child(diff_view)
+            .into_any_element()
     }
 
     // -------------------- 空态欢迎页（编码 / 工作 分段按钮 + 时段问候语） --------------------
@@ -2666,8 +3510,8 @@ impl Render for KovaApp {
                                     .px(px(12.))
                                     .py(px(7.))
                                     .rounded(px(8.))
-                                    .bg(rgba(0xfef2f2))
-                                    .text_color(rgba(0xdc2626))
+                                    .bg(rgba(0xfef2f2ff))
+                                    .text_color(rgba(0xdc2626ff))
                                     .text_size(px(12.))
                                     .child(err),
                             )
@@ -2697,7 +3541,7 @@ impl Render for KovaApp {
                         .flex_shrink_0()
                         .border_t_1()
                         .border_color(theme::border())
-                        .bg(rgba(0x171717))
+                        .bg(rgba(0x171717ff))
                         .child(t.clone())
                         .into_any_element()
                 })
@@ -2735,6 +3579,9 @@ impl Render for KovaApp {
         root = root.child(chat_column);
 
         if self.right_panel_open {
+            if self.panel.open_tabs.is_empty() {
+                self.panel.open_tabs = vec![PanelTabKind::Git, PanelTabKind::Files];
+            }
             root = root.child(self.render_right_panel(cx));
         }
 
@@ -2883,4 +3730,39 @@ fn local_hour() -> u32 {
         .ok()
         .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u32>().ok())
         .unwrap_or(14)
+}
+
+fn section_header(id: &str, label: &str, open: bool, group_key: &str, cx: &mut Context<KovaApp>) -> gpui::AnyElement {
+    let gk = group_key.to_string();
+    let label_s: String = label.to_string();
+    div()
+        .id(SharedString::from(id.to_string()))
+        .w_full()
+        .h(px(28.))
+        .px(px(10.))
+        .flex()
+        .items_center()
+        .justify_between()
+        .cursor_pointer()
+        .child(
+            div()
+                .text_size(px(13.))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(theme::muted_foreground())
+                .child(label_s),
+        )
+        .child(icons::with_color(if open { icons::ChevronDown() } else { icons::ChevronRight() }, theme::muted_foreground(), 12.))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            if this.collapsed_groups.contains(&gk) { this.collapsed_groups.remove(&gk); }
+            else { this.collapsed_groups.insert(gk.clone()); }
+            cx.notify();
+        }))
+        .into_any_element()
+}
+
+fn short_id_hash(s: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    s.hash(&mut h);
+    h.finish()
 }

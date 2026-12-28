@@ -33,6 +33,7 @@ mod modal;
 
 mod bridge;
 mod chat_state;
+mod panel_state;
 mod markdown_view;
 mod app_ui;
 
