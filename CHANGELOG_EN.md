@@ -7,6 +7,25 @@ are recorded in git tags and GitHub Releases.
 
 Release process: [docs/versioning.md](docs/versioning.md).
 
+## [1.3.11] - 2026-12-28
+
+### Added
+
+- Sidebar Activity view and backend-synced unread state: filter active sessions by priority, pinned, and scheduled; unread state is persisted across restarts and devices
+- Global search is now a centered modal dialog with all scope tabs and quick actions preserved
+- Custom Cloudflare domain tunnels (named tunnels): bind a fixed domain with encrypted token storage and auto-restore; origin relay follows gateway port changes
+- Side chats support rename, archive/restore, permanent delete, and pin; remote gateway and quick tunnel enabled state persist and auto-restore on launch
+
+### Changed
+
+- Upgraded vendored pi to 1.12.0; extracted Thread / Composer reuse boundaries with capability presets and input slots
+
+### Fixed
+
+- Fixed bell squeezing and unread badge distortion at narrow sidebar widths
+- Fixed code comments and text annotations missing from the prompt queue bar; multiple pure comments now expand in full
+- Fixed various UI details in side chats, checkpoints, and permission selectors
+
 ## [1.3.10] - 2026-12-22
 
 ### Added
