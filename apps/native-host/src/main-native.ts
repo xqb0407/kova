@@ -308,6 +308,27 @@ async function main(): Promise<void> {
     logError(`[triggers] start failed: ${e?.message ?? e}`);
   }
 
+  // 父进程死亡看门狗：GPUI 前端被强杀（kill -9 / 崩溃）时 Rust 析构钩子不会执行，
+  // native-host 必须自行发现父进程消失并优雅退出，防止残留进程永远占着数据目录锁。
+  const parentPid = process.ppid;
+  if (parentPid > 1) {
+    const watchdog = setInterval(() => {
+      const reparented = process.ppid === 1 || process.ppid !== parentPid;
+      let parentAlive = false;
+      try {
+        process.kill(parentPid, 0);
+        parentAlive = true;
+      } catch (e) {
+        parentAlive = (e as NodeJS.ErrnoException).code === "EPERM";
+      }
+      if (reparented || !parentAlive) {
+        logWarn(`[native-host] 父进程 (${parentPid}) 已退出，开始自动优雅收尾`);
+        void gracefulShutdown(false);
+      }
+    }, 2000);
+    watchdog.unref?.();
+  }
+
   writeBootState(dataDir, { stage: "ready", port: wsServer.port, cipherBackend });
   logInfo(`[native-host] native backend ready (data: ${dataDir}, windows=${BrowserWindow.getAllWindows().length}, cipher=${cipherBackend})`);
 

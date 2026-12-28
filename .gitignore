@@ -132,3 +132,6 @@ inbox-prototype/feed.html
 inbox-prototype/index.html
 inbox-prototype/styles.css
 s.jsonl
+
+# native-gpui Rust 构建产物
+/apps/native-gpui/target/

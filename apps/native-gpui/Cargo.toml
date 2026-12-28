@@ -1,0 +1,40 @@
+[package]
+name = "kova-native-gpui"
+version = "0.1.0"
+edition = "2024"
+description = "Kova 原生 GPUI 桌面端：连接 kova-native-host，不走 ACP，数据与 Electron 版共享"
+license = "MIT"
+
+[dependencies]
+# 官方 Zed GPUI（crates.io 上的 gpui-pre 0.3.9），与 monocode 组件同版本 API，无需 monocode vendor 补丁
+gpui = { package = "gpui-pre", version = "=0.3.9", default-features = false, features = ["font-kit"] }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.9", default-features = false, features = ["font-kit", "runtime_shaders"] }
+
+# Markdown / 代码高亮 / Mermaid（与 monocode 同源，Rust 原生）
+pulldown-cmark = "0.13.5"
+syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
+mermaid-rs-renderer = { version = "0.3.1", default-features = false }
+unicode-segmentation = "1"
+unicode-width = "0.2"
+
+# 终端网格解析器（我们只用它做 VT 解析和网格渲染，字节流来自后端 PTY，不自己 spawn 本地 PTY）
+alacritty_terminal = "0.26"
+
+# WS 客户端（在独立 std 线程跑同步 tungstenite，通过 channel 与 GPUI 通信，不抢 GPUI 执行器）
+tungstenite = "0.29"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+anyhow = "1"
+thiserror = "2"
+crossbeam-channel = "0.5"
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui_apple = { package = "gpui-pre-apple", version = "=0.3.9" }
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[features]
+default = []
+gpui-ui-tests = []
