@@ -1,0 +1,23 @@
+{
+  "name": "kova-native-host",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "description": "Kova 无 Electron 宿主后端：复用 apps/electron/main 全部命令与 host_query，经本地 WebSocket 向 GPUI 原生客户端提供桌面桥服务",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "start": "node scripts/build.mjs && node --disable-warning=ExperimentalWarning dist/main-native.cjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "bun test test/safe-storage.test.ts test/instance-lock.test.ts",
+    "smoke": "node --disable-warning=ExperimentalWarning scripts/smoke.mjs"
+  },
+  "dependencies": {
+    "node-pty": "^1.0.0",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.5.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.9.3"
+  }
+}
