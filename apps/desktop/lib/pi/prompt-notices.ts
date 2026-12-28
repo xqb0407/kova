@@ -104,6 +104,11 @@ const CODE_COMMENTS_BLOCK_RE =
   /\[\[code-comments(?::[^\]]+)?\]\][\s\S]*?\[\[\/code-comments(?::[^\]]+)?\]\]/g;
 const CODE_COMMENTS_START_RE = /\[\[code-comments(?::[^\]]+)?\]\]/;
 
+/** 划词注释隐藏块（原文 + 评论；展示层还原成注释卡片） */
+const CHAT_ANNOTATIONS_BLOCK_RE =
+  /\[\[chat-annotations(?::[^\]]+)?\]\][\s\S]*?\[\[\/chat-annotations(?::[^\]]+)?\]\]/g;
+const CHAT_ANNOTATIONS_START_RE = /\[\[chat-annotations(?::[^\]]+)?\]\]/;
+
 /** 工作区文件/文件夹引用隐藏块（芯片留在正文展示，细节只给模型） */
 const WORKSPACE_REFS_BLOCK_RE =
   /\[\[workspace-refs(?::[^\]]+)?\]\][\s\S]*?\[\[\/workspace-refs(?::[^\]]+)?\]\]/g;
@@ -122,6 +127,11 @@ export function stripLibraryContextBlocks(input: string): string {
     // 未闭合块（异常转录）：从第一个起始标记剥到末尾
     const commentsStart = input.search(CODE_COMMENTS_START_RE);
     if (commentsStart >= 0) input = input.slice(0, commentsStart);
+  }
+  if (input.includes("[[chat-annotations")) {
+    input = input.replace(CHAT_ANNOTATIONS_BLOCK_RE, "");
+    const annotationsStart = input.search(CHAT_ANNOTATIONS_START_RE);
+    if (annotationsStart >= 0) input = input.slice(0, annotationsStart);
   }
   if (input.includes("[[inbox-")) {
     input = input.replace(INBOX_CONTEXT_BLOCK_RE, "");

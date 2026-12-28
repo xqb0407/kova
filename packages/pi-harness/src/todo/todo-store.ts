@@ -107,6 +107,9 @@ export function hydrateTodoState(
 function migrateLegacyTodoState(sessionId: string): TaskState | undefined {
   let restored: TaskState | undefined;
   for (const row of readTranscript(sessionId)) {
+    // 继承的 hidden 父历史（辅助会话，以及提升为普通会话后的它）里的快照
+    // 不是本会话的计划
+    if (row.hidden === true) continue;
     const msg = row.agent as {
       role?: string;
       toolName?: string;

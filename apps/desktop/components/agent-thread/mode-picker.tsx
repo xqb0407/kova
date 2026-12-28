@@ -43,6 +43,7 @@ import {
   saveSandboxSettings,
   useSandboxSettings,
 } from "@/lib/pi/sandbox";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 /**
  * 会话模式切换器（composer 区）——**只列权限档位**（按「问多少」从紧到松排）。
  * 能力形态（问答/计划/目标）不在这里：它们是正交的另一个维度，切了之后由
@@ -248,9 +249,10 @@ export const ModePicker: FC<{
   const current = permissionOption(snap);
   const CurrentIcon = current.icon;
   // 底栏胶囊统一「无底色 + 弱化文本色（悬停转前景色）」（与模型选择器同款
-  // 幽灵样式：选中/生效不靠底色表达，hover 才给反馈底）。权限档的语义色只
-  // 留给图标（绿=工作区内自动、蓝=AI 审查、红=完全访问），文字不再分色；
-  // 「完全访问」保留红色文字，风险提示优先于视觉统一。
+  // 幽灵样式：选中/生效不靠底色表达，hover 才给反馈底）。权限档的语义色同时
+  // 作用于图标与文字（绿=工作区内自动、蓝=AI 审查、红=完全访问）——选中后
+  // 只有图标变色、文字保持灰黑会让「工作区内自动」看起来像没选中，与「完全
+  // 访问」选中即红字不一致。
   const iconTone = current.warning
     ? "text-red-600 dark:text-red-400"
     : current.accent
@@ -258,7 +260,9 @@ export const ModePicker: FC<{
       : "text-muted-foreground";
   const textTone = current.warning
     ? "text-red-600 dark:text-red-400"
-    : "text-muted-foreground hover:text-foreground";
+    : current.accent
+      ? ACCENT_CLASS[current.accent]
+      : "text-muted-foreground hover:text-foreground";
 
   const applyLevel = (level: ApprovalLevel) => {
     if (!threadId) return;
@@ -312,31 +316,39 @@ export const ModePicker: FC<{
   return (
     <>
       <DropdownMenu open={open} onOpenChange={setOpen}>
-        <DropdownMenuTrigger
-          render={
-            <button
-              type="button"
-              data-slot="aui-composer-mode"
-              aria-label={t("chat.composer.modeAria")}
-              disabled={busy}
-              title={`${current.label}：${current.description}`}
-              className={cn(
-                "hover:bg-muted inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-sm transition-colors disabled:opacity-50 @max-2xl:px-2",
-                textTone,
-              )}
-            >
-              {busy ? (
-                <Loader2Icon
-                  className={cn("size-3.5 shrink-0 animate-spin", iconTone)}
-                />
-              ) : (
-                <CurrentIcon className={cn("size-3.5 shrink-0", iconTone)} />
-              )}
-              {/* 窄栏只留图标：档位名收进 title（悬停可见），图标形状 + 警告色已能区分各档 */}
-              <span className="@max-2xl:hidden">{current.label}</span>
-            </button>
-          }
-        />
+        <Tooltip>
+          <DropdownMenuTrigger
+            render={
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    data-slot="aui-composer-mode"
+                    aria-label={t("chat.composer.modeAria")}
+                    disabled={busy}
+                    className={cn(
+                      "hover:bg-muted inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-sm transition-colors disabled:opacity-50 @max-2xl:px-2",
+                      textTone,
+                    )}
+                  >
+                    {busy ? (
+                      <Loader2Icon
+                        className={cn("size-3.5 shrink-0 animate-spin", iconTone)}
+                      />
+                    ) : (
+                      <CurrentIcon className={cn("size-3.5 shrink-0", iconTone)} />
+                    )}
+                    {/* 窄栏只留图标：档位名收进 tooltip，图标形状 + 警告色已能区分各档 */}
+                    <span className="@max-2xl:hidden">{current.label}</span>
+                  </button>
+                }
+              />
+            }
+          />
+          <TooltipContent side="top">
+            <p>{current.label}：{current.description}</p>
+          </TooltipContent>
+        </Tooltip>
         <DropdownMenuContent
           align="start"
           // 默认 ring-foreground/10 叠上 shadow-xl 后边缘偏重；这里单独收淡
@@ -457,24 +469,32 @@ export const CapabilityModeChip: FC = () => {
     <div className="flex items-center gap-1">
       {/* 竖线：分隔"问不问"与"以什么形态干活"两个维度 */}
       <span aria-hidden className="bg-border/60 h-4 w-px shrink-0" />
-      <button
-        type="button"
-        data-slot="aui-composer-capability"
-        disabled={busy}
-        onClick={exit}
-        title={`${cap.label}：${cap.description}（点击退出）`}
-        className={cn(
-          "text-muted-foreground hover:text-foreground hover:bg-muted inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-sm transition-colors disabled:opacity-50 @max-2xl:px-2",
-        )}
-      >
-        {busy ? (
-          <Loader2Icon className="size-3.5 shrink-0 animate-spin" />
-        ) : (
-          <Icon className="size-3.5 shrink-0" />
-        )}
-        {/* 窄栏与权限档同规则只留图标：形状 + 位置已能区分，名字收进 title */}
-        <span className="@max-2xl:hidden">{cap.label}</span>
-      </button>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <button
+              type="button"
+              data-slot="aui-composer-capability"
+              disabled={busy}
+              onClick={exit}
+              className={cn(
+                "text-muted-foreground hover:text-foreground hover:bg-muted inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-sm transition-colors disabled:opacity-50 @max-2xl:px-2",
+              )}
+            >
+              {busy ? (
+                <Loader2Icon className="size-3.5 shrink-0 animate-spin" />
+              ) : (
+                <Icon className="size-3.5 shrink-0" />
+              )}
+              {/* 窄栏与权限档同规则只留图标：形状 + 位置已能区分，名字收进 tooltip */}
+              <span className="@max-2xl:hidden">{cap.label}</span>
+            </button>
+          }
+        />
+        <TooltipContent side="top">
+          <p>{cap.label}：{cap.description}（点击退出）</p>
+        </TooltipContent>
+      </Tooltip>
     </div>
   );
 };

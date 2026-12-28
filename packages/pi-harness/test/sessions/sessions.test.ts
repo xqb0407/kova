@@ -25,6 +25,28 @@ import {
   trackSessionRun,
   whenThreadIdle,
 } from "../../src/sessions/sessions";
+import {
+  IDLE_RESIDENT_TTL_MS,
+  IDLE_SWEEP_INTERVAL_MS,
+  listActiveTurnSessions,
+  startIdleSessionSweeper,
+  stopIdleSessionSweeper,
+  sweepIdleSessions,
+  withSessionReloadBypass,
+} from "../../src/sessions/registry";
+import { reloadSession } from "../../src/sessions/lifecycle";
+import {
+  cancelAllEntries,
+  enqueueTurn,
+  markTurnEnd,
+  queueSnapshot,
+} from "../../src/sessions/prompt-queue";
+import {
+  bgTasksSnapshot,
+  observeBgToolResult,
+  resetBgTasksForTest,
+} from "../../src/tools/bg-tasks";
+import { persist } from "../../src/sessions/transcript";
 import { getTodoState, writeTodoState } from "../../src/todo/todo-store";
 import { renderPromptUpdate } from "../../src/agent/modes";
 import { isPromptActive, setActiveReqId } from "../../src/protocol/stream";
@@ -227,6 +249,207 @@ describe("sessions：LRU 驻留上限", () => {
     const restoredMessages = restored.agent.state.messages;
     expect(restoredMessages.length).toBe(1);
     expect((restoredMessages[0] as { role?: string }).role).toBe("system");
+  });
+});
+
+describe("sessions：idle TTL 回收与保护态", () => {
+  test("超过 TTL 的空闲会话被回收；未超/刚 touch 的保留", async () => {
+    const stale = await resolveSession("idle-stale", undefined, tmp);
+    const fresh = await resolveSession("idle-fresh", undefined, tmp);
+    stale.lastSeenAt = Date.now() - IDLE_RESIDENT_TTL_MS - 1_000;
+    fresh.lastSeenAt = Date.now();
+    const evicted = sweepIdleSessions();
+    expect(evicted).toBeGreaterThanOrEqual(1);
+    expect(running.has("idle-stale")).toBe(false);
+    expect(running.has("idle-fresh")).toBe(true);
+
+    // 刚好超过 TTL：evicted 事件行
+    const beforeLines = lines.length;
+    const oldLines = lines.slice();
+    const tooOld = await resolveSession("idle-stale-2", undefined, tmp);
+    tooOld.lastSeenAt = Date.now() - IDLE_RESIDENT_TTL_MS - 1;
+    expect(sweepIdleSessions()).toBeGreaterThanOrEqual(1);
+    expect(running.has("idle-stale-2")).toBe(false);
+    expect(lines.length).toBeGreaterThan(beforeLines);
+    expect(oldLines.length).toBeLessThanOrEqual(lines.length);
+    expect(
+      lines.some((line) => {
+        try {
+          const frame = JSON.parse(line) as { type?: string; phase?: string };
+          return frame.type === "session_state" && frame.phase === "evicted";
+        } catch {
+          return false;
+        }
+      }),
+    ).toBe(true);
+  });
+
+  test("活跃轮 / 排队输入 / 活跃后台任务 / 挂起交互 / planning 均豁免", async () => {
+    const active = await resolveSession("idle-active", undefined, tmp);
+    active.lastSeenAt = 1;
+    noteActiveTurn("idle-active", true);
+    try {
+      expect(sweepIdleSessions()).toBeGreaterThanOrEqual(0);
+      expect(running.has("idle-active")).toBe(true);
+    } finally {
+      noteActiveTurn("idle-active", false);
+    }
+
+    const queued = await resolveSession("idle-queued", undefined, tmp);
+    queued.lastSeenAt = 1;
+    enqueueTurn("idle-q-req", "idle-queued", { text: "排队消息", sessionId: queued.sessionId });
+    try {
+      expect(queueSnapshot("idle-queued").length).toBeGreaterThan(0);
+      sweepIdleSessions();
+      expect(running.has("idle-queued")).toBe(true);
+    } finally {
+      cancelAllEntries("idle-queued");
+    }
+
+    const bg = await resolveSession("idle-bg", undefined, tmp);
+    bg.lastSeenAt = 1;
+    observeBgToolResult(
+      "idle-bg",
+      tmp,
+      "bash",
+      { command: "sleep 10" },
+      { taskId: 42, running: true },
+      bg.sessionId,
+    );
+    try {
+      expect(bgTasksSnapshot("idle-bg").some((task) => task.running)).toBe(true);
+      sweepIdleSessions();
+      expect(running.has("idle-bg")).toBe(true);
+    } finally {
+      resetBgTasksForTest("idle-bg");
+    }
+
+    const planning = await resolveSession("idle-planning", undefined, tmp);
+    planning.lastSeenAt = 1;
+    planning.planning = "planning";
+    sweepIdleSessions();
+    expect(running.has("idle-planning")).toBe(true);
+    planning.planning = "inactive";
+    sweepIdleSessions();
+    expect(running.has("idle-planning")).toBe(false);
+
+    // 清理其余测试残留驻留，避免污染后续用例
+    for (const tid of ["idle-fresh", "idle-active", "idle-queued", "idle-bg"]) {
+      dropRun(tid);
+    }
+  });
+
+  test("定时器启动幂等且可停止；TTL/间隔常量导出", () => {
+    expect(IDLE_RESIDENT_TTL_MS).toBe(10 * 60_000);
+    expect(IDLE_SWEEP_INTERVAL_MS).toBe(60_000);
+    startIdleSessionSweeper();
+    startIdleSessionSweeper();
+    stopIdleSessionSweeper();
+    stopIdleSessionSweeper();
+  });
+});
+
+describe("sessions：单任务重启 reload_session", () => {
+  test("空闲会话：保留 sessionId / 历史 / cwd 配置，返回新实例；不触发重发", async () => {
+    const before = await resolveSession("reload-idle", undefined, tmp);
+    const sessionId = before.sessionId;
+    // 写入两条持久消息（system 已在 state）
+    before.agent.state.messages.push(
+      { role: "user", content: "历史问题", timestamp: 10 } as never,
+      {
+        role: "assistant",
+        content: [{ type: "text", text: "历史回答" }],
+        stopReason: "stop",
+        timestamp: 11,
+      } as never,
+    );
+    await persist(before);
+    const persistedCount = before.persistedSeq;
+    expect(persistedCount).toBeGreaterThanOrEqual(3);
+
+    const reloaded = await reloadSession({ threadId: "reload-idle" });
+    expect(reloaded.sessionId).toBe(sessionId);
+    expect(reloaded.threadId).toBe("reload-idle");
+    const after = running.get("reload-idle");
+    expect(after).toBeDefined();
+    expect(after).not.toBe(before);
+    expect(after!.sessionId).toBe(sessionId);
+    expect(after!.persistedCwd).toBe(tmp);
+    const roles = after!.agent.state.messages.map((m) => (m as { role?: string }).role);
+    expect(roles).toEqual(["system", "user", "assistant"]);
+    const assistantText = after!.agent.state.messages
+      .map((m) => JSON.stringify(m))
+      .join("");
+    expect(assistantText).toContain("历史回答");
+    // 不自动重发：无新增用户消息、没有在跑轮次
+    expect(listActiveTurnSessions()).not.toContain(sessionId);
+    expect(queueSnapshot("reload-idle")).toHaveLength(0);
+    dropRun("reload-idle");
+  });
+
+  test("进行中的轮次先中止再重建；不做自动续跑/重发", async () => {
+    const before = await resolveSession("reload-running", undefined, tmp);
+    before.lastSeenAt = 1;
+    noteActiveTurn("reload-running", true);
+    // 模拟活跃轮在跑
+    const reloadPromise = reloadSession({ threadId: "reload-running" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(before.stopRequested).toBe(true);
+    noteActiveTurn("reload-running", false);
+    const reloaded = await reloadPromise;
+    expect(reloaded.sessionId).toBe(before.sessionId);
+    const after = running.get("reload-running");
+    expect(after).toBeDefined();
+    expect(after).not.toBe(before);
+    expect(after!.stopRequested).toBe(false);
+    expect(listActiveTurnSessions()).not.toContain(before.sessionId);
+    dropRun("reload-running");
+  });
+
+  test("排队消息保留；并发 reload 合并；非驻留会话可按 sessionId 重建", async () => {
+    const run = await resolveSession("reload-queue", undefined, tmp);
+    const sessionId = run.sessionId;
+    enqueueTurn("reload-q1", "reload-queue", {
+      text: "排队中的消息",
+      sessionId,
+    });
+    try {
+      const [a, b] = await Promise.all([
+        reloadSession({ threadId: "reload-queue" }),
+        reloadSession({ threadId: "reload-queue", sessionId }),
+      ]);
+      expect(a.sessionId).toBe(sessionId);
+      expect(b.sessionId).toBe(sessionId);
+      expect(queueSnapshot("reload-queue").length).toBe(1);
+      expect(running.has("reload-queue")).toBe(true);
+    } finally {
+      cancelAllEntries("reload-queue");
+      dropRun("reload-queue");
+    }
+
+    // 非驻留（被驱逐后）按 sessionId 重载可重新物化
+    const cold = await resolveSession("reload-cold", undefined, tmp);
+    const coldId = cold.sessionId;
+    dropRun("reload-cold");
+    expect(running.has("reload-cold")).toBe(false);
+    const restored = await reloadSession({ sessionId: coldId });
+    expect(restored.sessionId).toBe(coldId);
+    expect(restored.threadId).toBe(coldId);
+    expect(running.has(coldId)).toBe(true);
+    dropRun(restored.threadId);
+  });
+
+  test("缺 threadId 与 sessionId 报错；异步等待闸门可通过 bypass 放行", async () => {
+    await expect(reloadSession({})).rejects.toThrow(/threadId or sessionId/);
+    const bypassed = await withSessionReloadBypass(async () => 42);
+    expect(bypassed).toBe(42);
+    const queued = await resolveSession("reload-queue-2", undefined, tmp);
+    expect(queued.sessionId).toBeTruthy();
+    dropRun("reload-queue-2");
+    // 清理 markTurnStart 可能的残留
+    for (const tid of ["reload-idle", "reload-running", "reload-queue", "reload-queue-2"]) {
+      markTurnEnd(tid);
+    }
   });
 });
 

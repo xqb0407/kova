@@ -17,7 +17,7 @@ import { spawn } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { RemoteTarget } from "../../types";
+import type { SshRemoteTarget } from "../../types";
 
 const CONNECT_TIMEOUT_S = 8;
 const KEEPALIVE_INTERVAL_S = 15;
@@ -46,7 +46,7 @@ export function quotePosixShellArg(arg: string): string {
 }
 
 /** 目标串：user@host（-p 由 portOptions 携带）；host 允许直接是 ssh config 别名 */
-export function remoteTargetArg(target: RemoteTarget): string {
+export function remoteTargetArg(target: SshRemoteTarget): string {
   const host = target.host.trim();
   return target.username?.trim() ? `${target.username.trim()}@${host}` : host;
 }
@@ -66,7 +66,7 @@ export function muxOptions(platform: NodeJS.Platform = process.platform): string
   ];
 }
 
-export function targetOptions(target: RemoteTarget): string[] {
+export function targetOptions(target: SshRemoteTarget): string[] {
   const opts = [
     "-o", `ConnectTimeout=${CONNECT_TIMEOUT_S}`,
     "-o", `ServerAliveInterval=${KEEPALIVE_INTERVAL_S}`,
@@ -83,7 +83,7 @@ export function targetOptions(target: RemoteTarget): string[] {
 }
 
 /** 无复用直连参数：mux 竞态/陈旧 socket 的一次性回退（见 runSshRemote 尾部重试） */
-function directOptions(target: RemoteTarget): string[] {
+function directOptions(target: SshRemoteTarget): string[] {
   const opts = [
     "-o", `ConnectTimeout=${CONNECT_TIMEOUT_S}`,
     "-o", `ServerAliveInterval=${KEEPALIVE_INTERVAL_S}`,
@@ -284,7 +284,7 @@ function sshRunOnce(
  * 非零退出码抛 RemoteSshError（resolveOnNonZeroExit 可覆盖）；mux 竞态直连重试。
  */
 export function runSshScript(
-  target: RemoteTarget,
+  target: SshRemoteTarget,
   script: string,
   options?: RemoteRunOptions,
 ): Promise<RemoteRunResult> {
@@ -309,7 +309,7 @@ export function runSshScript(
 
 /** cd 到工作目录（可选）后执行命令，统一 POSIX 语义（/bin/sh -c 包装） */
 export function runSshRemote(
-  target: RemoteTarget,
+  target: SshRemoteTarget,
   command: string,
   options?: RemoteRunOptions,
 ): Promise<RemoteRunResult> {

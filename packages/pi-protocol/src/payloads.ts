@@ -147,6 +147,8 @@ export const sessionSummarySchema = z.looseObject({
   modified: z.string(),
   cwd: z.string(),
   archived: z.boolean().optional(),
+  /** 未读状态（后端 sessions.unread 投影；跨窗口/远程端共用同一份事实源） */
+  hasUnread: z.boolean().optional(),
   /** 归档时刻（ISO；缺省 = 旧数据/从未归档）。归档清理（检查点卡 GC）按它
    *  而非最后活动时间判断，避免「昨天刚归档、上次使用是一年前」被误清 */
   archivedAt: z.string().optional(),

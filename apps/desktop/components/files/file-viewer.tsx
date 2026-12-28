@@ -28,6 +28,7 @@ import {
   Loader2Icon,
   NotebookPenIcon,
   PencilIcon,
+  WrapTextIcon,
 } from "lucide-react";
 import { CodeMirrorCode, type CodeMirrorReplace } from "@/components/code/cm-code";
 import { BounceSidebar } from "@/components/custom-ui/bounce-sidebar";
@@ -1323,6 +1324,9 @@ const TextBody: FC<{
   });
   const [draft, setDraft] = useState(initial);
   const [baseline, setBaseline] = useState(initial);
+  // 自动换行开关：默认不换行（长行横向滚动），点一下只影响当前文档——它不再
+  // 走「外观 → 代码设置」，切文件重挂载后回到默认
+  const [wrap, setWrap] = useState(false);
   const [status, setStatus] = useState<"idle" | "saving" | "saved">("idle");
   const [converting, setConverting] = useState(false);
   /** iframe 预览的重载版本（切到预览且草稿已落盘后 +1） */
@@ -2043,6 +2047,24 @@ const TextBody: FC<{
               options={modeOptions}
             />
           )}
+          {/* 换行开关：只在内容由 CodeMirror 承载时出现（源码态 / 代码编辑态），
+              预览态（md 渲染 / html iframe / svg 图）没有长行概念 */}
+          {findTarget === "cm" ? (
+            <Button
+              size="xs"
+              variant="ghost"
+              aria-pressed={wrap}
+              aria-label={wrap ? "关闭自动换行" : "开启自动换行"}
+              title={wrap ? "关闭自动换行" : "开启自动换行"}
+              onClick={() => setWrap(!wrap)}
+              className={cn(
+                "text-muted-foreground hover:text-foreground shrink-0",
+                wrap && "text-foreground",
+              )}
+            >
+              <WrapTextIcon className="size-3.5" />
+            </Button>
+          ) : null}
           <span
             className={cn(
               "text-muted-foreground min-w-0 truncate text-xs",
@@ -2199,6 +2221,7 @@ const TextBody: FC<{
             editable={!truncated}
             onChange={truncated ? undefined : setDraft}
             transparentBg
+            wrap={wrap}
             find={
               findOpen && findTarget === "cm"
                 ? {

@@ -18,6 +18,8 @@ export const inboxItemKindSchema = z.enum([
   "automation",
   "subagent",
   "background_task",
+  /** 从收件箱「交给 Agent」创建的会话任务完成后回投的完成条目 */
+  "task",
   /** 预留：GitHub Issue / Jira / Linear 等外部工作项；不混入本地会话事件 */
   "external",
 ]);
@@ -405,6 +407,22 @@ export type InboxDetail =
         source: string;
         startedAt: number;
         exitCode: number | null;
+      };
+    }
+  | {
+      kind: "task";
+      task: {
+        sessionId: string;
+        threadId?: string;
+        /** 发起这次任务的收件箱事项 id（「交给 Agent」芯片里的 itemId） */
+        inboxItemId?: string;
+        status: "completed" | "failed" | "stopped";
+        /** 会话最后一条 assistant 文本（截断）；失败/停止时可能缺省 */
+        reply?: string;
+        /** 失败原因（来自任务终态） */
+        error?: string;
+        startedAt?: string;
+        finishedAt?: string;
       };
     }
   | {

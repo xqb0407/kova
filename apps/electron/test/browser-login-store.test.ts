@@ -48,7 +48,11 @@ describe("Login Data 读取", () => {
       expect(rows[1]!.origin).toBe("https://app.example.com");
       expect(rows[1]!.password).toBe("pw-2");
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch {
+        /* Windows 上 sqlite 句柄可能尚未释放：断言已通过，收尾失败不影响结论 */
+      }
     }
   });
 

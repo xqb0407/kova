@@ -15,6 +15,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { toast } from "@/components/ui/toast";
 import { t, useT } from "@/lib/i18n";
 import {
@@ -89,9 +90,16 @@ export const CodeCommentDialogHost: FC = () => {
         <DialogHeader>
           <DialogTitle className="flex min-w-0 items-center gap-2 font-mono text-sm">
             <MessageSquareTextIcon className="text-muted-foreground size-4 shrink-0" />
-            <span className="truncate" title={entry?.path}>
-              {entry?.path}
-            </span>
+            {entry?.path ? (
+              <Tooltip>
+                <TooltipTrigger render={<span className="truncate" />}>
+                  {entry.path}
+                </TooltipTrigger>
+                <TooltipContent side="bottom">
+                  <p>{entry.path}</p>
+                </TooltipContent>
+              </Tooltip>
+            ) : null}
           </DialogTitle>
           <DialogDescription>
             {rangeLabel}

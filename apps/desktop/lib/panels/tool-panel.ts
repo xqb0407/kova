@@ -27,11 +27,6 @@ export function toolPanelTarget(
   toolCallId: string,
   args: Record<string, unknown> | undefined,
 ): { type: PanelTabType; extra: PanelTabExtra } | null {
-  if (toolName === "bash") {
-    if (typeof args?.command !== "string" || !args.command) return null;
-    // 命令记录只在"活动"页汇总，不再有独立标签（原 terminal 标签已并入）
-    return { type: "activity", extra: { focus: toolCallId } };
-  }
   if (toolName === "WebFetch") {
     if (typeof args?.url !== "string" || !args.url) return null;
     let title = args.url;
@@ -99,7 +94,6 @@ export function toolPanelTarget(
 /** 该行是否有可打开的面板视图（决定行的主点击是否激活） */
 export function hasToolPanel(toolName: string): boolean {
   return (
-    toolName === "bash" ||
     toolName === "read" ||
     toolName === "edit" ||
     toolName === "write" ||

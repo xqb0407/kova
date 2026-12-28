@@ -36,8 +36,8 @@ import {
 import { OpenWithMenuItems } from "@/components/files/open-with/open-with";
 import { toast } from "@/components/ui/toast";
 import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible";
-import { useScrollLock } from "@/hooks/use-scroll-lock";
 import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
+import { FOLD_ANIMATION_MS, FOLD_EASE } from "@/lib/motion/fold";
 import {
   gitCheckpointRestore,
   gitErrorCode,
@@ -110,9 +110,6 @@ const editStatusLetter = (status: TurnEdit["status"]): string =>
 /** 展开/收起动画：与轮次折叠（turn-summary）/reasoning/工具组同一套——
  *  globals.css 的 collapsible-down/up 高度关键帧 + 同款缓动，chevron 与
  *  内层 fade/slide/blur 同拍，动画期间钉住滚动位置 */
-const CP_ANIMATION_MS = 200;
-const CP_EASE = "ease-drawer";
-
 /** 加载本卡片的逐文件 diff。
  *  - v2（afterHash 存在）：读取 base → after 两端静态快照，旧卡不会随之后
  *    同工作区其它会话的改动而变化；
@@ -224,8 +221,6 @@ const CheckpointFileRow: FC<{
   undoTitle?: string;
   /** 该文件回滚请求在飞 */
   undoing?: boolean;
-  /** 未归属文件：只允许打开，不提供审查/回滚 */
-  hideReview?: boolean;
   onUndo?: (rel: string) => void;
 }> = ({
   cwd,
@@ -237,7 +232,6 @@ const CheckpointFileRow: FC<{
   canUndo = false,
   undoTitle,
   undoing,
-  hideReview = false,
   onUndo,
 }) => {
   const { dir, base } = splitPath(file.path);
@@ -314,18 +308,16 @@ const CheckpointFileRow: FC<{
             回滚
           </Button>
         ) : null}
-        {hideReview ? null : (
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            className="border-border/60 bg-background hover:bg-muted/60 h-7 gap-1.5 rounded-lg border px-3 text-ui"
-            onClick={review}
-          >
-            <EyeIcon className="size-4" />
-            审查
-          </Button>
-        )}
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="border-border/60 bg-background hover:bg-muted/60 h-7 gap-1.5 rounded-lg border px-3 text-ui"
+          onClick={review}
+        >
+          <EyeIcon className="size-4" />
+          审查
+        </Button>
         <CheckpointOpenMenu
           cwd={cwd}
           rel={file.path}
@@ -345,10 +337,12 @@ const ExternalCheckpointRow: FC<{
   edit: TurnEdit;
   undoing?: boolean;
   onUndo: (root: string, rel: string) => void;
+  /** 降级卡（无结算刻快照）主根文件：允许审查「运行前快照 → 当前工作区」 */
+  onReview?: () => void;
   /** 是否显示根目录徽标：主目录行（detachedPrimaryEdits）已有分组标题，
    *  不再把 cwd 的 basename 贴出来（无项目任务会话会露出一串 session UUID） */
   showRootLabel?: boolean;
-}> = ({ edit, undoing, onUndo, showRootLabel = true }) => {
+}> = ({ edit, undoing, onUndo, onReview, showRootLabel = true }) => {
   const { dir, base } = splitPath(edit.rel);
   const status = editStatusLetter(edit.status);
   const rootLabel =
@@ -386,6 +380,19 @@ const ExternalCheckpointRow: FC<{
         />
       ) : null}
       <span className="ml-1 flex shrink-0 items-center gap-1">
+        {onReview ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="border-border/60 bg-background hover:bg-muted/60 h-7 gap-1.5 rounded-lg border px-3 text-ui"
+            onClick={onReview}
+            title="无结算刻快照：审查将对比运行前快照与当前工作区（可能包含后续改动）"
+          >
+            <EyeIcon className="size-4" />
+            审查
+          </Button>
+        ) : null}
         {edit.undoable ? (
           <Button
             type="button"
@@ -443,13 +450,23 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
     !cp.degraded &&
     cp.paths !== undefined &&
     cp.paths.length > 0;
+  /** 降级卡（after 快照缺失/读取失败）仍可用运行前快照对比当前工作区审查；
+   *  明确标注「可能包含后续改动」，只做只读审查，不提供整轮撤销。 */
+  const canReviewDegraded =
+    cp.version === 2 &&
+    !!cp.hash &&
+    cp.paths !== undefined &&
+    cp.paths.length > 0 &&
+    !canReview;
+  /** 未归属改动不在卡上展示，但整轮撤销仍必须禁用：restore 恢复的是整仓
+   *  base→after diff，会把 bash/脚本/其它会话的改动一并退回。 */
   const canRevertAll =
     canReview &&
     cp.turnId != null &&
     cp.diffPaths !== undefined &&
     !cp.shared &&
     (cp.unattributedPaths?.length ?? 0) === 0;
-  /** 本会话证据 / 未归属工作区改动（bash/脚本/其它会话） */
+  /** 未归属改动不渲染也不可操作：从展开列表整体过滤掉（不出现在任何分段） */
   const unattributedSet = useMemo(
     () => new Set(cp.unattributedPaths ?? []),
     [cp.unattributedPaths],
@@ -577,11 +594,9 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
     [cp, edits, primaryEdits, threadId, undoingRel],
   );
 
-  // 高度动画期间钉住滚动位置（轮次折叠同款）：卡片在消息流中段，展开把下方
-  // 内容整体推走时不钉住的话视口会跟着乱跳
+  // 折叠滚动由共享 Collapsible 统一登记给协调器，组件自己只管动画与节流
   const panelRef = useRef<HTMLDivElement>(null);
-  const lockScroll = useScrollLock(panelRef, CP_ANIMATION_MS, "检查点");
-  const allowToggle = useFoldToggleGuard(CP_ANIMATION_MS);
+  const allowToggle = useFoldToggleGuard(FOLD_ANIMATION_MS);
   const toggleExpanded = () => {
     if (!allowToggle()) return;
     setExpanded((v) => !v);
@@ -592,8 +607,7 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
     prevExpanded.current = expanded;
     // 程序化展开（如 diff 到达后自动铺开）也占住节流窗口
     allowToggle.mark();
-    lockScroll();
-  }, [expanded, lockScroll, allowToggle]);
+  }, [expanded, allowToggle]);
 
   const revert = async () => {
     // v2 才有无歧义的结算刻 patch；v1/降级/共享/含未归属文件一律不提供整轮撤销
@@ -665,9 +679,26 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
     focusPanelTab("review", {
       cwd: cp.cwd,
       checkpoint: cp.hash,
-      ...(cp.afterHash ? { checkpointToHash: cp.afterHash } : {}),
+      ...(cp.afterHash && !cp.degraded
+        ? { checkpointToHash: cp.afterHash }
+        : {}),
       focus: undefined,
       ...(cp.paths ? { checkpointPaths: cp.paths } : {}),
+    });
+    window.dispatchEvent(new Event("agent-panel:open"));
+  };
+
+  /** 降级卡逐文件审查：运行前快照 → 当前工作区（无 after 快照） */
+  const reviewFile = (rel: string) => {
+    if (!cp.hash) return;
+    focusPanelTab("review", {
+      cwd: cp.cwd,
+      checkpoint: cp.hash,
+      focus: rel,
+      checkpointPaths: [rel],
+      ...(cp.afterHash && !cp.degraded
+        ? { checkpointToHash: cp.afterHash }
+        : {}),
     });
     window.dispatchEvent(new Event("agent-panel:open"));
   };
@@ -679,11 +710,10 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
   /** v2 但 after 快照创建失败：读侧隐藏影子明细，避免把活工作区当结算刻；
    *  hash 为空（非 git 主目录）不算降级——附加根/所有权层文件仍要展示。 */
   const degraded = cp.version === 2 && cp.degraded === true;
+  /** 展开列表只渲染归属文件：未归属（bash/脚本/其它会话）整体过滤，
+   *  不渲染、不可审查、更不可逐文件回滚。 */
   const ownedFiles = (files ?? []).filter(
     (file) => !unattributedSet.has(file.path),
-  );
-  const unattributedFiles = (files ?? []).filter((file) =>
-    unattributedSet.has(file.path),
   );
 
   /** 头部主文案：files 只统整轮快照（影子仓库 diff）里对本会话可见的编辑。
@@ -701,7 +731,10 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
   /** 所有权层里影子仓库覆盖不到的记录：降级卡（after 快照失败/缺失）虽然
    *  拿不到整轮 diff，但这些记录仍可逐文件回滚，不能跟着降级提示一起藏掉。
    *  `afterContent` 控制顶部是否加分隔线（上方有 diff 行/降级说明时）。 */
-  const renderOwnershipSections = (afterContent: boolean) => (
+  const renderOwnershipSections = (
+    afterContent: boolean,
+    allowPrimaryReview = false,
+  ) => (
     <>
       {detachedPrimaryEdits.length > 0 ? (
         <div
@@ -710,8 +743,12 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
             afterContent && "border-border/60 mt-1 border-t pt-1.5",
           )}
         >
+          {/* 没有影子快照（工作目录不是 git 仓库）与「有快照但被 gitignore/影子
+              规则排除」是两回事，文案分开说 */}
           <div className="text-muted-foreground px-2 text-xs">
-            主目录（未进入整轮快照，可逐文件回滚）
+            {cp.hash
+              ? "主目录（未进入整轮快照，可逐文件回滚）"
+              : "工作目录不是 Git 仓库（无整轮快照，可逐文件回滚）"}
           </div>
           {detachedPrimaryEdits.map((edit) => (
             <ExternalCheckpointRow
@@ -719,6 +756,11 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
               edit={edit}
               undoing={undoingRel === edit.rel}
               showRootLabel={false}
+              onReview={
+                allowPrimaryReview && cp.hash
+                  ? () => reviewFile(edit.rel)
+                  : undefined
+              }
               onUndo={(_root, rel) => void undoFile(rel)}
             />
           ))}
@@ -776,6 +818,9 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
             expanded ? "rounded-t-xl rounded-b-none" : "rounded-xl",
           )}
           onClick={expandable ? toggleExpanded : undefined}
+          // 悬浮即预取逐文件明细：首次展开时数据多半已就位，面板不再按
+          // 「读取文件变更…」占位行量高度、加载完成后中途换内容顶出跳变
+          onMouseEnter={expandable ? () => void loadAll() : undefined}
           onKeyDown={
             expandable
               ? (e) => {
@@ -790,9 +835,11 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
           {expandable ? (
             <ChevronDownIcon
               className={cn(
-                "text-muted-foreground size-4 shrink-0 transition-transform duration-200",
+                "text-muted-foreground size-4 shrink-0 transition-transform",
+                FOLD_EASE,
                 expanded && "rotate-180",
               )}
+              style={{ transitionDuration: `${FOLD_ANIMATION_MS}ms` }}
             />
           ) : null}
           <GitCompareArrowsIcon className="text-muted-foreground size-4 shrink-0" />
@@ -805,14 +852,6 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
               removed={cp.removed}
               className="text-sm"
             />
-          ) : null}
-          {cp.unattributedPaths && cp.unattributedPaths.length > 0 ? (
-            <span
-              className="text-muted-foreground shrink-0 text-2xs"
-              title="这些文件在本轮工作区里变了，但没有本会话 write/edit 证据（bash/脚本/MCP 或同工作区其它会话）。只展示、不归因、不可撤销。"
-            >
-              另有 {cp.unattributedPaths.length} 个工作区改动未归属
-            </span>
           ) : null}
           {cp.shared ? (
             <span
@@ -829,13 +868,18 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
             onKeyDown={(e) => e.stopPropagation()}
           >
             {/* 整轮审查：不等展开，直接跳右侧 review 标签看本回合改动 */}
-            {canReview ? (
+            {canReview || canReviewDegraded ? (
               <Button
                 type="button"
                 size="sm"
                 variant="outline"
                 className="h-7 gap-1 px-2 text-ui"
                 onClick={reviewTurn}
+                title={
+                  canReview
+                    ? undefined
+                    : "无结算刻快照：审查将对比运行前快照与当前工作区（可能包含后续改动）"
+                }
               >
                 <EyeIcon className="size-3.5" />
                 审查
@@ -887,22 +931,24 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
           </span>
         </div>
 
-        {/* 展开/收起动画：轮次折叠（turn-summary）同款——Base UI Collapsible 的
-            collapsible-down/up 高度关键帧 + 内层 fade/slide/blur 同拍；收起态
-            面板钉在高度 0 且不响应指针，逐文件列表照常按需加载。
+        {/* 展开/收起动画：高度走 Base UI Collapsible 的 collapsible-down/up
+            关键帧（轮次折叠同款），内层只做 fade——slide/blur 已去掉：slide
+            让面板文字整体从下方 4px 处上浮、blur 让文字由糊变清，观感就是
+            「文字被压了一下、有点抖」（2026-12-23 用户报）。收起态面板钉在
+            高度 0 且不响应指针，逐文件列表照常按需加载（悬浮头部即预取）。
             旧记录没有可展开的明细，直接不渲染折叠容器。 */}
         {expandable ? (
         <Collapsible
           ref={panelRef}
           open={expanded}
           style={{
-            ["--animation-duration" as string]: `${CP_ANIMATION_MS}ms`,
+            ["--animation-duration" as string]: `${FOLD_ANIMATION_MS}ms`,
           }}
         >
           <CollapsibleContent
             className={cn(
               "group/cp-content overflow-hidden outline-none",
-              CP_EASE,
+              FOLD_EASE,
               "motion-reduce:animate-none",
               "data-closed:animate-collapsible-up",
               "data-open:animate-collapsible-down",
@@ -913,17 +959,12 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
           >
             <div
               className={cn(
-                "transform-gpu",
-                CP_EASE,
+                FOLD_EASE,
                 "motion-reduce:animate-none",
                 "group-data-open/cp-content:animate-in",
                 "group-data-closed/cp-content:animate-out",
                 "group-data-open/cp-content:fade-in-0",
                 "group-data-closed/cp-content:fade-out-0",
-                "group-data-open/cp-content:slide-in-from-top-1",
-                "group-data-closed/cp-content:slide-out-to-top-1",
-                "group-data-open/cp-content:blur-in-[2px]",
-                "group-data-closed/cp-content:blur-out-[2px]",
                 "group-data-open/cp-content:animation-duration-(--animation-duration)",
                 "group-data-closed/cp-content:animation-duration-(--animation-duration)",
               )}
@@ -935,14 +976,17 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
                     读取文件变更…
                   </div>
                 ) : degraded ? (
-                  <div className="flex flex-col gap-0.5">
+                  detachedPrimaryEdits.length === 0 &&
+                  externalEdits.length === 0 ? (
                     <div className="text-muted-foreground px-2 py-1.5">
-                      本轮没有结算刻 after 快照或 diff 读取失败（已降级）；为避免把当前工作区误认为本轮改动，已隐藏逐文件明细。
+                      无逐文件明细
                     </div>
-                    {renderOwnershipSections(true)}
-                  </div>
+                  ) : (
+                    <div className="flex flex-col gap-0.5">
+                      {renderOwnershipSections(false, true)}
+                    </div>
+                  )
                 ) : ownedFiles.length === 0 &&
-                  unattributedFiles.length === 0 &&
                   detachedPrimaryEdits.length === 0 &&
                   externalEdits.length === 0 ? (
                   <div className="text-muted-foreground px-2 py-1.5">
@@ -983,33 +1027,7 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
                         />
                       );
                     })}
-                    {unattributedFiles.length > 0 ? (
-                      <div
-                        className={cn(
-                          "flex flex-col gap-0.5",
-                          ownedFiles.length > 0 &&
-                            "border-border/60 mt-1 border-t pt-1.5",
-                        )}
-                      >
-                        <div className="text-muted-foreground px-2 text-xs">
-                          工作区其他改动（未归属，不可撤销）
-                        </div>
-                        {unattributedFiles.map((f) => (
-                          <CheckpointFileRow
-                            key={f.path}
-                            cwd={cp.cwd}
-                            checkpoint={cp.hash}
-                            checkpointToHash={cp.afterHash}
-                            file={f}
-                            hideReview
-                            canUndo={false}
-                          />
-                        ))}
-                      </div>
-                    ) : null}
-                    {renderOwnershipSections(
-                      ownedFiles.length + unattributedFiles.length > 0,
-                    )}
+                    {renderOwnershipSections(ownedFiles.length > 0)}
                   </div>
                 )}
                 {revertNote ? (
@@ -1043,10 +1061,9 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
 
 /**
  * 条目是否值得出卡：本会话没有任何归属编辑时（files=0 且无归属路径），
- * 卡片头部只剩「本轮无会话编辑」，展开也只有一条只读的「工作区其他改动
- * （未归属，不可撤销）」——没有可审查/可撤销的内容，却占一条消息流。
+ * 卡片只剩「本轮无会话编辑」——没有可审查/可撤销的内容，却占一条消息流。
  * 这类条目只为记录「本轮工作区有别的来源改过东西」而存在（bash/脚本/
- * 并发会话），这份信息属于 Git 面板，不该在每一轮对话里长一张空卡。
+ * 并发会话），未归属改动不在卡上展示，这份信息属于 Git 面板。
  * 保留 paths 非空的情况：所有权层里有 gitignored 文件编辑等不在影子
  * diff 里的记录，展开后仍能逐文件回滚。
  */

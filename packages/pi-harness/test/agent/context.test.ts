@@ -847,6 +847,90 @@ describe("makeMidTurnCompactionHook", () => {
     ).content[0].text;
     expect(text).toContain("[context rollover");
   });
+
+  test("异常护栏：重复成功调用 warning 在钩子内注入（未越线也执行）", async () => {
+    const call = (id: string, text: string) =>
+      ({
+        role: "toolResult",
+        toolCallId: id,
+        toolName: "read",
+        content: [{ type: "text", text }],
+        isError: false,
+      }) as unknown as Message;
+    const assistantCall = (id: string) =>
+      ({
+        role: "assistant",
+        content: [
+          {
+            type: "toolCall",
+            id,
+            name: "read",
+            arguments: { file_path: "a.txt" },
+          },
+        ],
+        timestamp: 2,
+      }) as unknown as Message;
+    const run = makeRun(
+      [
+        userMsg("查文件"),
+        assistantCall("c1"),
+        call("c1", "r1"),
+        assistantCall("c2"),
+        call("c2", "r2"),
+        assistantCall("c3"),
+        call("c3", "r3"),
+      ],
+      fakeModel(200_000, 8_000),
+    );
+    const spy = spyNotify();
+    const update = await makeMidTurnCompactionHook(run, spy.fn)({} as never, undefined);
+    expect(update).toBeUndefined();
+    expect(spy.phases).toEqual([]);
+    const last = run.agent.state.messages.at(-1) as unknown as {
+      content: { text: string }[];
+    };
+    expect(last.content[0].text).toContain("[model_anomaly: repeated_tool_call]");
+  });
+
+  test("mid-turn 压缩熔断：最近 3 边界内 ≥2 次后跳过自动阈值压缩；累计 ≥3 同样跳过", async () => {
+    const big = () => [userMsg("x".repeat(9_000)), assistantMsg("ok")] as Message[];
+    const run = makeRun(big(), fakeModel(4_000, 1_000));
+    const spy = spyNotify();
+    const hook = makeMidTurnCompactionHook(run, spy.fn, {
+      summarize: async () => "S",
+    });
+    await hook({} as never, undefined);
+    expect(spy.phases).toEqual(["start", "complete"]);
+    // 模拟上下文快速回填到阈值以上
+    (run.agent.state as unknown as { messages: Message[] }).messages = big();
+    run.persistedSeq = 2;
+    await hook({} as never, undefined);
+    expect(spy.phases).toEqual(["start", "complete", "start", "complete"]);
+    expect(run.midTurnCompactionCount).toBe(2);
+    // 第三次快速回填：最近 3 个边界内有 2 次压缩 → 熔断跳过
+    (run.agent.state as unknown as { messages: Message[] }).messages = big();
+    run.persistedSeq = 2;
+    const third = await hook({} as never, undefined);
+    expect(third).toBeUndefined();
+    expect(spy.phases).toEqual(["start", "complete", "start", "complete"]);
+    expect(run.midTurnCompactionCount).toBe(2);
+    expect((run.agent.state.messages as unknown[]).length).toBe(2);
+    expect(run.prepareNextTurnIndex).toBe(3);
+
+    // 累计达到 3 次的轮（即使间距较远）同样熔断
+    const totalRun = makeRun(big(), fakeModel(4_000, 1_000));
+    totalRun.prepareNextTurnIndex = 10;
+    totalRun.midTurnCompactionCount = 3;
+    totalRun.thresholdCompactionAt = [1, 2, 3];
+    const totalSpy = spyNotify();
+    expect(
+      await makeMidTurnCompactionHook(totalRun, totalSpy.fn, {
+        summarize: async () => "S",
+      })({} as never, undefined),
+    ).toBeUndefined();
+    expect(totalSpy.phases).toEqual([]);
+    expect(totalRun.midTurnCompactionCount).toBe(3);
+  });
 });
 
 describe("usedTokens 口径", () => {

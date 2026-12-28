@@ -8,6 +8,7 @@
  */
 import {
   CornerDownLeftIcon,
+  FolderOpenIcon,
   PlusIcon,
   Trash2Icon,
   type LucideIcon,
@@ -28,7 +29,8 @@ export type SearchScope =
   | "content"
   | "artifacts"
   | "library"
-  | "project";
+  | "project"
+  | "actions";
 
 export const SEARCH_SCOPES: readonly { id: SearchScope; label: string }[] = [
   { id: "all", label: "全部" },
@@ -37,49 +39,58 @@ export const SEARCH_SCOPES: readonly { id: SearchScope; label: string }[] = [
   { id: "artifacts", label: "产物" },
   { id: "library", label: "资料库" },
   { id: "project", label: "项目" },
+  { id: "actions", label: "操作" },
 ];
 
 /** 「全部」页各域配额（聚合视图每域有界；单域页签不截断） */
 export const ALL_LIMITS = {
-  sessions: 6,
-  messages: 6,
-  artifacts: 6,
-  projectFiles: 4,
-  projectContents: 6,
+  quickActions: 2,
+  sessions: 10,
+  messages: 8,
+  artifacts: 4,
+  projectFiles: 3,
+  projectContents: 4,
   history: 5,
 } as const;
 
-/** 操作命中（输入 `>` 前缀时的命令） */
+/** 操作命中（快捷操作 / `>` 前缀 / 底部「操作」页签） */
 export type ActionCommand = {
   id: string;
   label: string;
   hint: string;
   icon: LucideIcon;
+  /** 右侧快捷键提示（如 "⌘N" / "⌘O"） */
+  kbd?: string;
   run: () => void;
 };
 
 export function buildActionCommands(deps: {
   onNewThread: () => void;
+  onOpenFolder: () => void;
   onClearHistory: () => void;
   close: () => void;
+  newThreadKbd?: string;
+  openFolderKbd?: string;
 }): ActionCommand[] {
   return [
     {
       id: "action:new-thread",
-      label: "新对话",
-      hint: "开始一个新会话",
+      label: "新聊天",
+      hint: "开始一个新对话",
       icon: PlusIcon,
+      ...(deps.newThreadKbd ? { kbd: deps.newThreadKbd } : {}),
       run: () => {
         deps.close();
         deps.onNewThread();
       },
     },
     {
-      id: "action:close",
-      label: "关闭搜索",
-      hint: "Esc",
-      icon: CornerDownLeftIcon,
-      run: deps.close,
+      id: "action:open-folder",
+      label: "打开文件夹",
+      hint: "选择本地文件夹作为工作空间",
+      icon: FolderOpenIcon,
+      ...(deps.openFolderKbd ? { kbd: deps.openFolderKbd } : {}),
+      run: deps.onOpenFolder,
     },
     {
       id: "action:clear-history",
@@ -87,6 +98,13 @@ export function buildActionCommands(deps: {
       hint: "删除全部历史记录",
       icon: Trash2Icon,
       run: deps.onClearHistory,
+    },
+    {
+      id: "action:close",
+      label: "关闭搜索",
+      hint: "关闭搜索弹窗",
+      icon: CornerDownLeftIcon,
+      run: deps.close,
     },
   ];
 }

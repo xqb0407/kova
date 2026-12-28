@@ -10,7 +10,7 @@
  * - 交接检查点不参与"压缩后首轮重建"缓存统计；
  * - 偏好继承、可选归档源会话。
  */
-import { describe, test, expect, beforeAll, afterAll } from "bun:test";
+import { beforeEach, describe, test, expect, beforeAll, afterAll } from "bun:test";
 import { appendFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -42,6 +42,7 @@ import { scanTranscript } from "../../src/sessions/transcript";
 import { resolveSession } from "../../src/sessions/sessions";
 import { dropRun, noteActiveTurn, running, trackSessionRun } from "../../src/sessions/registry";
 import type { Running } from "../../src/types";
+import { captureNdjsonStdout } from "../helpers/ndjson";
 
 const tmp = mkdtempSync(path.join(tmpdir(), "pi-agent-handoff-"));
 const srcId = "handoff-src";
@@ -50,6 +51,7 @@ const summaryOnlyId = "handoff-summary-only";
 const summaryTrimId = "handoff-summary-trim";
 
 const lines: string[] = [];
+const capture = captureNdjsonStdout(lines);
 let origWrite: typeof process.stdout.write;
 const prevIdentityDir = process.env.PI_IDENTITY_DIR;
 
@@ -58,13 +60,11 @@ beforeAll(() => {
 	// resolveSession 会组装系统提示词并读身份文件：钉到空目录，避免触碰真实 ~/.kova/
 	process.env.PI_IDENTITY_DIR = path.join(tmp, "identity");
 	origWrite = process.stdout.write.bind(process.stdout);
-	(process.stdout as unknown as { write: (c: unknown) => boolean }).write = (
-		c: unknown,
-	) => {
-		lines.push(String(c));
-		return true;
-	};
+	(process.stdout as unknown as { write: (c: unknown) => boolean }).write =
+		capture;
 });
+
+beforeEach(() => capture.reset());
 
 afterAll(() => {
 	(process.stdout as unknown as { write: (c: unknown) => boolean }).write =

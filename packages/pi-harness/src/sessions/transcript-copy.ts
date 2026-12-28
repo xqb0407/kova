@@ -27,6 +27,8 @@ import {
 } from "./artifact-store";
 import { readTranscriptHeaderRemote } from "./transcript";
 
+export { SIDE_CHAT_BOUNDARY_TEXT } from "./side-chat-boundary";
+
 export type TranscriptCopyOptions = {
   sourceSessionId: string;
   /** 位置分叉：只复制该转录 seq 及之前的行（同回合收尾行由复制逻辑延展带上） */
@@ -45,13 +47,6 @@ export type TranscriptCopyResult = {
   maxSeq?: number;
   remote: ReturnType<typeof readTranscriptHeaderRemote>;
 };
-
-/** 辅助会话继承上下文后追加的边界提醒（模型可见、UI 隐藏）。 */
-export const SIDE_CHAT_BOUNDARY_TEXT = [
-  "The preceding conversation was inherited from the parent task for reference only.",
-  "Do not continue the parent's active work automatically; answer only new questions sent in this side chat.",
-  "Modify the workspace only when the user explicitly asks you to do so in this side chat.",
-].join(" ");
 
 /**
  * 复制源会话转录到全新 sessionId。调用方负责写 header、插索引行与清理失败现场。

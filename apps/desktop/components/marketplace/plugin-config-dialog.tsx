@@ -94,6 +94,7 @@ export const PluginConfigDialog: FC<{
     return schema
       .filter((f) => {
         if (!f.required) return false;
+        if (f.type === "boolean") return false; // 开关恒有值（默认 false）
         if (f.type === "secret") return !secrets[f.key] && !(values[f.key] ?? "").trim();
         return !(values[f.key] ?? "").trim() && !f.default;
       })
@@ -112,6 +113,11 @@ export const PluginConfigDialog: FC<{
       // 只提交有值字段：secret 留空 = 保持既有值（轮换时才重填）
       const payload: Record<string, string> = {};
       for (const f of schema) {
+        if (f.type === "boolean") {
+          const v = values[f.key] ?? f.default ?? "false";
+          payload[f.key] = v === "true" ? "true" : "false";
+          continue;
+        }
         const v = values[f.key];
         if (typeof v === "string" && v.trim()) payload[f.key] = v.trim();
       }
@@ -210,10 +216,29 @@ export const PluginConfigDialog: FC<{
                   <KeyRoundIcon className="text-muted-foreground size-3.5" />
                 )}
                 <span className="text-muted-foreground min-w-0 truncate font-mono text-3xs font-normal">
-                  {f.env ?? f.header}
+                  {[f.env, ...(f.envAliases ?? [])].filter(Boolean).join(" / ") || f.header}
                 </span>
               </label>
-              {f.type === "enum" ? (
+              {f.type === "boolean" ? (
+                <Select
+                  value={values[f.key] ?? f.default ?? "false"}
+                  onValueChange={(v) =>
+                    setValues((prev) => ({ ...prev, [f.key]: v === "true" ? "true" : "false" }))
+                  }
+                >
+                  <SelectTrigger className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="true">
+                      {t("marketplace.pluginConfig.booleanTrue")}
+                    </SelectItem>
+                    <SelectItem value="false">
+                      {t("marketplace.pluginConfig.booleanFalse")}
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+              ) : f.type === "enum" ? (
                 <Select
                   value={values[f.key] ?? f.default ?? ""}
                   onValueChange={(v) => setValues((prev) => ({ ...prev, [f.key]: v ?? "" }))}

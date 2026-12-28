@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { buildBrowserTools } from "../../src/tools/browser-tools";
+import { CORE_BROWSER_TOOL_NAMES } from "../../src/tools/browser-skill";
 import {
   resetBrowserConfigForTest,
   setBrowserConfigForTest,
@@ -59,6 +60,7 @@ const NAMES = [
   "browser_check",
   "browser_drag",
   "browser_evaluate",
+  "browser_inject_css",
   "browser_wait_for",
   "browser_state",
   "browser_console",
@@ -82,6 +84,13 @@ describe("buildBrowserTools", () => {
     for (const t of tools) expect(t.label).toMatch(/^Browser /);
   });
 
+  test("核心组清单与工具表不漂移：每个名字都真实存在", () => {
+    // 核心/扩展的划分在 browser-skill.ts，工具名在 browser-tools.ts；两边靠
+    // 这张清单对齐，改名漏同步会让工具静默落到扩展组（或永远不出现）。
+    const names = new Set(buildBrowserTools("t-browser").map((t) => t.name));
+    for (const name of CORE_BROWSER_TOOL_NAMES) expect(names.has(name)).toBe(true);
+  });
+
   test("必填参数：navigate/type/press/select/check/drag/evaluate/dialog", () => {
     const byName = new Map(buildBrowserTools("t-browser").map((t) => [t.name, t]));
     expect(schemaOf(byName.get("browser_navigate")!).required).toContain("url");
@@ -98,6 +107,8 @@ describe("buildBrowserTools", () => {
     ]);
     expect(schemaOf(byName.get("browser_check")!).required).toContain("ref");
     expect(schemaOf(byName.get("browser_evaluate")!).required).toContain("expression");
+    // inject_css 的 css/clear 二选一（主进程侧校验），schema 里都不必填
+    expect(schemaOf(byName.get("browser_inject_css")!).required ?? []).toEqual([]);
     expect(schemaOf(byName.get("browser_dialog")!).required).toContain("accept");
     for (const n of [
       "browser_snapshot",

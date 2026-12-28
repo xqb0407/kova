@@ -213,6 +213,11 @@ export function getTurnIndex(messages: readonly ThreadMessage[]): TurnIndex {
  * 只影响「挂多少」，不卸载任何已挂消息。
  */
 export const INITIAL_VISIBLE_TURNS = 8;
+/** 首帧先只挂最近这些轮（其余由 MessageWindow 在空闲帧分批补到常规窗口）：
+ *  切会话要挂载的 Markdown/工具行/折叠面板是单帧长任务的主要来源（实测
+ *  16 条消息 8 轮一次挂载 ~69ms，慢机/Windows 更久），先上最近 1~2 轮让首帧
+ *  立即完成，再分帧补齐，避免「切过去整屏卡一下」。 */
+export const FIRST_PAINT_VISIBLE_TURNS = 2;
 /** 单次补挂的轮数 */
 export const BACKFILL_TURNS = 8;
 /** 首屏窗口最多挂多少条消息：单轮超长（一次回复拆出几十条消息）时按整轮
@@ -233,6 +238,21 @@ export function initialHiddenTurns(messages: readonly ThreadMessage[]): number {
     hidden += 1;
   }
   return hidden;
+}
+
+/**
+ * 切会话首帧要隐藏的轮数：只挂最近 FIRST_PAINT_VISIBLE_TURNS 轮，但不比
+ * 常规首屏窗口（initialHiddenTurns）藏得更少；随后由 MessageWindow 的空闲
+ * 预填逐轮补回常规窗口。
+ */
+export function firstPaintHiddenTurns(
+  messages: readonly ThreadMessage[],
+): number {
+  const turns = getTurnIndex(messages).turns;
+  if (turns.length === 0) return 0;
+  const target = initialHiddenTurns(messages);
+  const firstPaint = Math.max(0, turns.length - FIRST_PAINT_VISIBLE_TURNS);
+  return Math.max(target, firstPaint);
 }
 
 /**
@@ -571,6 +591,47 @@ export function packTurnSlot(
     anchorUserIndex,
     turn.key,
   ].join("|");
+}
+
+/**
+ * 本轮第一条 reasoning 所在的 assistant 消息 id（没有 reasoning 返回 null）。
+ *
+ * 「显示思考过程」关闭时，每轮只保留第一条思考；同一轮可能被投影切成多条
+ * assistant 消息，判定必须按轮而不是按单条消息。结果按 (messages, turnKey)
+ * 缓存：同一条消息流的多个 AssistantMessage 共享一次扫描，流式每 chunk 最多
+ * 重算一次。
+ */
+const firstReasoningMessageByTurnCache = new WeakMap<
+  readonly ThreadMessage[],
+  Map<string, string | null>
+>();
+
+export function getFirstReasoningMessageIdInTurn(
+  messages: readonly ThreadMessage[],
+  messageId: string,
+): string | null {
+  const index = getTurnIndex(messages);
+  const info = index.slots.get(messageId);
+  if (!info) return null;
+  const turn = index.turns[info.turnIndex];
+  if (!turn) return null;
+  let byTurn = firstReasoningMessageByTurnCache.get(messages);
+  if (!byTurn) {
+    byTurn = new Map();
+    firstReasoningMessageByTurnCache.set(messages, byTurn);
+  }
+  if (byTurn.has(turn.key)) return byTurn.get(turn.key) ?? null;
+  let first: string | null = null;
+  for (let i = turn.start; i < turn.end; i++) {
+    const message = messages[i];
+    if (message?.role !== "assistant") continue;
+    if (message.content.some((part) => part.type === "reasoning")) {
+      first = String(message.id);
+      break;
+    }
+  }
+  byTurn.set(turn.key, first);
+  return first;
 }
 
 export type TurnSlotInfo = {

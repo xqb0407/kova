@@ -3,6 +3,7 @@
 import { MarkdownText } from "@/components/assistant-ui/elements/markdown-text";
 import { ImagePartCard } from "@/components/assistant-ui/elements/image-data";
 import { DotMatrix } from "@/components/ui/dot-matrix";
+import { TypingDots } from "@/components/ui/typing-dots";
 import { MessageTiming } from "@/components/assistant-ui/elements/message-timing.aui";
 import { ToolFallback } from "@/components/assistant-ui/elements/tool-fallback.aui";
 import { QuestionToolRow } from "./question-tool-row";
@@ -22,6 +23,8 @@ import {
 } from "@/components/assistant-ui/elements/tool-group.aui";
 import { TaskDelegationGroup } from "@/components/assistant-ui/elements/task-delegation-card.aui";
 import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
+import { useCurrentAppMode } from "@/lib/pi/pi-session-app-mode";
+import { useIsAskMode } from "@/lib/pi/pi-session-mode";
 import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker";
 import { OdometerNumber } from "@/components/ui/odometer-number";
 import {
@@ -52,6 +55,7 @@ import {
 } from "./truncation-marker";
 import {
   collectProcessTexts,
+  getFirstReasoningMessageIdInTurn,
   hasProcessContent,
   isTurnEndMessage,
   packTurnSlot,
@@ -66,6 +70,7 @@ import {
 import { t, useT } from "@/lib/i18n";
 import { usePiThreadState } from "@/lib/pi/pi-runtime";
 import { liveCompactionBannerData } from "@/lib/pi/pi-live-compaction";
+import { useMessageStreamSettings } from "@/lib/pi/message-stream-settings";
 import { MessageTimestamp } from "./message-timestamp";
 import { LiveCompactionBanner } from "./compaction-banner";
 import { MessageArtifacts } from "./agent-panel/artifact-card";
@@ -78,18 +83,27 @@ import { cn } from "@/lib/utils";
 import type { PiImagePartData } from "@/lib/pi/pi-bridge";
 import { enterShareMode } from "@/lib/share/share-store";
 import {
+  BrainIcon,
   CheckIcon,
   CircleDashedIcon,
+  Code2Icon,
   CopyIcon,
   DownloadIcon,
+  FileTextIcon,
   GitBranchIcon,
+  GlobeIcon,
   MoreHorizontalIcon,
   NotebookPenIcon,
+  PencilLineIcon,
+  PlugIcon,
   RefreshCwIcon,
+  SearchIcon,
   Share2Icon,
+  SparklesIcon,
+  SquareTerminalIcon,
 } from "lucide-react";
 import type { FC, ReactNode } from "react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { randomLoadingPhrase } from "@/lib/panels/loading";
 import { requestOpenSession } from "@/lib/pi/open-session";
 import { useWorkspace } from "@/lib/workspace/workspace-store";
@@ -134,9 +148,25 @@ type PartGroupBy = (
  * 也默认收起——不随流式自动摊开，块头保持扫光表示还在跑，要看过程自己点开。
  * 只有一条工具、且没有思考的段不套折叠壳——点开只为看一行的收益为零。
  */
+/** 工作块组头图标：取块内最「重」的类别（改文件 > 跑命令 > 查阅 > 浏览 > …），
+ *  与 Codex 折叠行一致，一眼看出这一块主要在做什么。 */
+function workSummaryIcon(summary: WorkSummary): ReactNode {
+  if (summary.modify > 0) return <PencilLineIcon className="size-4 shrink-0" />;
+  if (summary.terminal > 0)
+    return <SquareTerminalIcon className="size-4 shrink-0" />;
+  if (summary.inspect > 0) return <SearchIcon className="size-4 shrink-0" />;
+  if (summary.browser > 0) return <GlobeIcon className="size-4 shrink-0" />;
+  if (summary.code > 0) return <Code2Icon className="size-4 shrink-0" />;
+  if (summary.skill > 0) return <SparklesIcon className="size-4 shrink-0" />;
+  if (summary.opened > 0) return <FileTextIcon className="size-4 shrink-0" />;
+  if (summary.thoughts > 0) return <BrainIcon className="size-4 shrink-0" />;
+  return <PlugIcon className="size-4 shrink-0" />;
+}
+
 const WorkSection: FC<{
   /** packWorkSummary 的产物（父层算好，块内不再订阅 store） */
   summary: WorkSummary;
+  /** 这一组还在长（是流式消息里的最后一组）：组头扫光 + 进行时文案 */
   active: boolean;
   children: ReactNode;
 }> = ({ summary, active, children }) => {
@@ -158,10 +188,14 @@ const WorkSection: FC<{
   // 空判据用「实际会渲染的行数」而不是组头类别和：委派（Task/TaskWait/…）
   // 不计入组头，但它的工具行必须上屏；只看类别和会把纯委派块整块吞掉。
   if (!workSectionHasVisibleContent(summary)) return null;
-  // 纯思考段（没有工具）：直接交给内层 group-reasoning 自己折叠，外层不再套
-  // 一层「思考」壳——否则展开要先点两次，且两层标题都叫「思考」。
-  if (total === 0) return <>{children}</>;
-  if (total === 1 && thoughts === 0) return <>{children}</>;
+  // 纯思考段（还没有工具调用）：不出组头——内层 group-reasoning 自己就是折叠行，
+  // 再套一层壳会变成「要点两次、两层标题都叫思考」。
+  // 但**容器仍是这一组的根节点**，只换成无组头的 bare 形态：工具一到只是加上
+  // 组头与缩进，思考子树原地复用。此前这一段直接渲染 children，第一个工具落盘
+  // 时整块换成 ghost 组——子树重挂、行整体跳一下（2026-12 实测闪烁）。
+  const hasHeader = total > 0;
+  // 单个工具调用同样收进折叠组（对齐 Codex 的「已运行命令」单行摘要）：
+  // 不再直接铺开整条命令/路径，点开才看明细。
   // 组头 = 一行类别汇总（「查阅 4 项，执行 3 命令」→ 收尾后「已查阅 4 项…」）：
   // 文案随 closed 双态切换（summaryGroup completed 口径），只列
   // 真正发生过的类别，顺序固定，语言切换经 useT 即时生效。
@@ -191,6 +225,9 @@ const WorkSection: FC<{
       </span>,
     );
   };
+  // 思考也计数：块里「思考完成 · 持续 N 秒」占的行不算少，组头只报工具类别时
+  // 读者看不出这一块里想了多少次（2026-12 反馈）。排在类别之前——思考是每一步
+  // 的起手动作，从左往右读正好是实际发生的顺序。
   if (thoughts) pushCount("chat.toolGroup.workThink", thoughts);
   if (inspect) pushCount("chat.toolGroup.workInspect", inspect);
   if (terminal) pushCount("chat.toolGroup.workTerminal", terminal);
@@ -205,13 +242,17 @@ const WorkSection: FC<{
   );
   return (
     <ToolGroupRoot
-      variant="ghost"
+      variant={hasHeader ? "ghost" : "bare"}
       // live：组还在长 ⇒ 展开开在末尾并跟随新行（限高后就地滚动，不跟尾
       // 的话新行全落在折叠线以下，列表看起来不动）。
       live={active}
-      // 不传 streaming：任务运行期间也默认收起，不随流式自动摊开（块头的
-      // active 扫光仍表达「还在跑」）；要跟过程就自己点开，展开后新到的行
-      // 照常实时追加。
+      // 无组头阶段默认展开：壳里只有思考行，显隐由内层思考折叠自己决定；
+      // 组头出现后沿用这个展开态（defaultOpen 只取挂载时那一份），
+      // 于是「思考 → 首个工具」这一拍新到的工具行直接可见，不再整块收起来
+      defaultOpen={!hasHeader}
+      // 不传 streaming：已有组头的组在任务运行期间也默认收起，不随流式自动
+      // 摊开（块头的 active 扫光仍表达「还在跑」）；要跟过程就自己点开，
+      // 展开后新到的行照常实时追加。
       // 块内行距收紧：思考与工具交替出现时，每行 py-1.5（行高 32px）再叠
       // gap-2，行距到 40px，一段十来个步骤看起来就是一片割裂的留白。
       // 只压「触发行」的内边距（py-1.5 → py-1）与内容 gap（2 → 1），行高
@@ -222,12 +263,19 @@ const WorkSection: FC<{
       // 同样会拾取）。
       className="[&_[data-slot=reasoning-trigger]]:py-1 [&_.aui-tool-row>div>button]:py-1 [&_.aui-tool-row-meta]:hidden"
     >
-      <ToolGroupTrigger count={total} active={active} label={label} />
+      {hasHeader && (
+        <ToolGroupTrigger
+          count={total}
+          active={active}
+          label={label}
+          icon={workSummaryIcon(summary)}
+        />
+      )}
       <ToolGroupContent>
         {/* 整块全是浏览器工具时，组头已经说了「已浏览 N 次」：把类别喂给行，
             行标签就不再逐条重复「浏览器 ·」前缀（useToolGroupCategory）。
             混合块没有类别可喂，行自己带前缀。 */}
-        {browser === total ? (
+        {total > 0 && browser === total ? (
           <ToolGroupCategoryProvider value="browser">
             {children}
           </ToolGroupCategoryProvider>
@@ -376,12 +424,7 @@ export const WaitingRow: FC<{ note?: string }> = ({ note }) => {
       data-slot="aui_waiting-row"
       className="text-muted-foreground inline-flex h-7.5 items-center gap-2 align-middle"
     >
-      <DotMatrix
-        // 进入等待计时后换成省略号态：文案已从「连接中」变成「等待回复」，
-        // 点阵还持续画连接波纹会让两个信号对不上。
-        state={note ? "waiting" : "connecting"}
-        aria-hidden
-      />
+      <TypingDots className="text-muted-foreground" />
       <span className="text-muted-foreground text-sm">
         {note ?? t("chat.message.connecting")}
       </span>
@@ -389,7 +432,7 @@ export const WaitingRow: FC<{ note?: string }> = ({ note }) => {
   );
 };
 
-const AssistantWorkingIndicator: FC = () => {
+export const AssistantWorkingIndicator: FC = () => {
   const isEmpty = useAuiState((s) => s.message.content.length === 0);
   const t = useT();
   const compaction = usePiThreadState((s) => s.compaction);
@@ -521,6 +564,24 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
   // 「连续输出截断，任务已中止」（data-truncation-stopped part，同款机制）：
   // 自动续跑预算烧到头的截断回复，任务实际停在半路而非正常完成
   const truncationStopped = useAuiState(isTruncationStoppedMessageState);
+  // 操作栏槽位：footer 那 30px 是给悬浮操作栏（复制/重试/更多）预留的高度，
+  // 但它只在「本轮收尾且已停止流式」的消息上真的画得出来（见 AssistantActionBar
+  // 的 return null 分支）。此前每条消息都占着：投影按 part 数切块后一轮有好几条
+  // 消息，中间切块与还在流式的末条都白白空出一格——长任务里就是「上下两行之间
+  // 空一大截」，压缩横幅下方也多出一段（2026-12 实测反馈）。
+  // 判据必须与 AssistantActionBar 同源：分隔线（内容全是 data part、不含错误
+  // 占位）不画、还在流式不画、非本轮收尾不画。
+  const actionBarSlot = useAuiState(
+    (s) =>
+      !(
+        s.message.content.length > 0 &&
+        s.message.content.every(
+          (p) => p.type === "data" && p.name !== "errorAttribution",
+        )
+      ) &&
+      s.message.status?.type !== "running" &&
+      isTurnEndMessage(s.thread.messages, String(s.message.id)),
+  );
   const onlyAnswer = variant === "answer";
   const onlyProcess = variant === "process";
   // 尾部分隔线只在答案副本渲染：轮末拆分把同一条消息渲染成 process + answer
@@ -548,6 +609,32 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
   // 思考计时的跨挂载身份：消息 id + 组内首个 part 下标。轮结束切渲染面时
   // ReasoningRoot 会重挂，timingKey 让耗时从模块级台账读回。
   const messageId = useAuiState((s) => String(s.message.id));
+  // 消息流显示设置：关闭「显示思考过程」时每轮只保留第一条 reasoning。
+  // 必须按整轮定位第一条所在消息（一轮可能被切块成多条 assistant 消息），
+  // 其余 reasoning 不渲染、不计数，也不作为工作块分组边界。
+  const showReasoning = useMessageStreamSettings().showReasoning;
+  const hideReasoning = !showReasoning && !onlyAnswer;
+  const firstReasoningMessageId = useAuiState((s) =>
+    hideReasoning
+      ? getFirstReasoningMessageIdInTurn(s.thread.messages, messageId)
+      : null,
+  );
+  const firstReasoningPart = useMemo(
+    () =>
+      hideReasoning
+        ? (msgParts.find((part) => part.type === "reasoning") ?? null)
+        : null,
+    [hideReasoning, msgParts],
+  );
+  // 没有轮次槽位（罕见兜底）时按当前消息当第一持有者，至少保留第一条思考
+  const firstReasoningOwnerId = firstReasoningMessageId ?? messageId;
+  const hiddenReasoningPart = useCallback(
+    (part: { type?: string }): boolean =>
+      hideReasoning &&
+      part.type === "reasoning" &&
+      (firstReasoningOwnerId !== messageId || part !== firstReasoningPart),
+    [hideReasoning, firstReasoningOwnerId, messageId, firstReasoningPart],
+  );
   // 本消息是否还在流式（思考块"是否还在进行"要用它，见 group-reasoning）
   const selfRunning = useAuiState((s) => s.message.status?.type === "running");
   // 工作块组头的「进行中」判定（groupRunning 口径）：整轮还在跑
@@ -568,6 +655,10 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
         : collectProcessTexts(msgParts, { fallback: !selfRunning }),
     [variant, msgParts, selfRunning],
   );
+  // groupBy 的函数身份要稳定（见 PartGroupBy 注释），用 ref 读最新集合：
+  // 过程面里被跳过的答案面正文不能把前后两段工作拆成两个折叠组。
+  const processTextsRef = useRef(processTexts);
+  processTextsRef.current = processTexts;
   // 本条消息有没有过程零件（工具/思考/分隔线）：轮末拆分时答案面要靠它决定
   // 运行指示器归谁——过程面在场就由过程面画（工具行下方），过程面不在
   // （纯连接阶段 parts 还是空的、纯文本回答）时答案面是唯一挂着的面。
@@ -575,56 +666,98 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
     () => hasProcessContent(msgParts),
     [msgParts],
   );
+  // 工作/问答档下工具行不可展开（ToolRow 的 compact 限制），图片若只挂在
+  // 展开区就永远看不见——这两档维持「图片单独平铺」的老路径。
+  // 两个 hook 必须各自无条件调用：短路会让 hook 数随档位变化（同 ToolRow 的坑）
+  const appMode = useCurrentAppMode();
+  const askMode = useIsAskMode();
+  const inlineFoldDisabled = appMode === "work" || askMode;
+  // 本轮生图调用的 toolCallId 集合：配对到的 data-image 不再单独平铺/成廊，
+  // 而是交给「生成图片」工具行的展开区渲染（点行展开才看图）。
+  const generateImageCallIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const p of msgParts) {
+      if (
+        p.type === "tool-call" &&
+        p.toolName === "generate_image" &&
+        p.toolCallId
+      )
+        ids.add(p.toolCallId);
+    }
+    return ids;
+  }, [msgParts]);
   // 分组函数提成稳定身份：库侧把它的身份作为组树 useMemo 的依赖，内联箭头
   // 每帧换新 ⇒ 每次重渲都要重建整棵分组树（见 PartGroupBy 注释）。
   // 思考与工具走同一个 `group-work`：相邻的一段过程只出一个折叠块，正文的
   // 路径是空数组，一到正文就断段（见 WorkSection 注释）。
   const groupBy = useMemo<PartGroupBy>(
     () => (part) => {
-      // 并发成图画廊：generate_image 结果行与其投影的 data-image part
-      // （顺序契约恒相邻）并进同一组，成图 ≥2 张时平铺成排。
+      // 并发成图画廊：未配对到 generate_image 调用的 data-image part 仍走
+      // group-images，成图 ≥2 张时平铺成排。
       // 成图与工具行同属过程面：收起即随过程整块卸载；answer 面不分组
       // （非正文 part 在那一面直接不渲染，分组容器会留下空标题）。
+      // read 读到的图例外：「已读取 xxx」工具行就是入口（详情走产物面板的
+      // 点击预览），过程面再摊一张大图纯属重复——给它空路径，由 case "data"
+      // 画空。generate_image 产出的图同样不在这层画：交给工具行展开区。
       if (
         !onlyAnswer &&
         part.type === "data" &&
         (part as { name?: string }).name === "image"
-      )
+      ) {
+        const d = (part as { data?: Partial<PiImagePartData> }).data;
+        if (d?.toolName === "read") return [];
+        const callId = (d as { toolCallId?: string | null } | null)?.toolCallId;
+        if (callId && generateImageCallIds.has(callId) && !inlineFoldDisabled)
+          return [];
         return ["group-images"];
-      if (
-        !onlyAnswer &&
-        part.type === "tool-call" &&
-        part.toolName === "generate_image"
-      )
-        return ["group-images"];
+      }
+      // generate_image 的调用行不单独成组：它属于过程，跟着思考/其它工具一起
+      // 收进 group-work（否则会在消息里独立挂一行，与下方过程折叠并排出现）。
       // answer 面不分组：非正文 part 直接不渲染，分组容器会留下空标题
       if (onlyAnswer) return [];
       // 夹在连续 Task 之间的思考/空白正文：并进委派组，别让「思考完成」
       // 把每个 Task 拆成单子节点；空白正文本身不渲染，只是不能断组。
       if (delegationBridgeRef.current.has(part)) {
-        return part.type === "reasoning"
-          ? ["group-work", "group-delegations", "group-reasoning"]
-          : ["group-work", "group-delegations"];
+        if (part.type === "reasoning") {
+          return hiddenReasoningPart(part)
+            ? ["group-work", "group-delegations"]
+            : ["group-work", "group-delegations", "group-reasoning"];
+        }
+        return ["group-work", "group-delegations"];
       }
       // 工具间隙的空白正文（provider 常在 toolCall 前塞 "\n\n"）不算断段：
       // 它渲染不出任何东西，却会把一段过程劈成两个工作块。给它同一个路径，
       // 与两侧的思考/工具并进同一组；渲染侧对空白正文直接跳过（见 case text
       // 前的早退），组内不会多出空行。
       if (part.type === "text" && !(part.text ?? "").trim()) return ["group-work"];
+      // 过程面里被跳过不画的答案面正文（见 collectProcessTexts）：它在答案面
+      // 才渲染，过程面里不可见，同样不能把前后两段工作拆成两个折叠组——
+      // 否则画面上会出现两个紧挨着的组头，中间却什么都没有。
+      if (
+        onlyProcess &&
+        part.type === "text" &&
+        processTextsRef.current &&
+        !processTextsRef.current.has(part)
+      ) {
+        return ["group-work"];
+      }
       // 思考：仍然是内层可折叠组（ReasoningRoot 的展开/收起/流式预览都不变），
       // 只是父路径并进 group-work——外层工作块收起时它整块不挂载。
+      // 关闭「显示思考过程」后的隐藏思考仍留在 group-work 里、但不建
+      // group-reasoning 子组：既不拆前后工具分组，也不会渲染出空组头。
       if (part.type === "reasoning")
-        return ["group-work", "group-reasoning"];
+        return hiddenReasoningPart(part)
+          ? ["group-work"]
+          : ["group-work", "group-reasoning"];
       // Task 委派单独再分一层：同一条消息里连续派出的多个子智能体收进一个
       // 可折叠组，避免三张 Task 行把过程区撑满；组头保留数量与运行态。
       if (part.type === "tool-call" && part.toolName === "Task")
         return ["group-work", "group-delegations"];
-      // generate_image 已在上面并入画廊组（answer 面也在 517 行提前返回），
-      // 这里剩下的工具都归工作块
+      // 剩下的工具（含 generate_image）都归工作块
       if (part.type === "tool-call") return ["group-work"];
       return [];
     },
-    [onlyAnswer],
+    [onlyAnswer, onlyProcess, hiddenReasoningPart, generateImageCallIds, inlineFoldDisabled],
   );
 
   const content = (
@@ -641,7 +774,12 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
       // 「文字→工具行」和「工具行→工具行」两套距离（实测 33px vs 55px），
       // 节奏全乱。改节奏只改这里一处。（2026-12-14：gap-2 → gap-1，
       // 过程叙述与工具行交替的整段被拉开得太散，用户要更紧的节奏。）
-      className="text-foreground flex flex-col gap-1 px-2 leading-relaxed wrap-break-word"
+      className={cn(
+        "flex flex-col gap-1 px-2 leading-relaxed wrap-break-word",
+        // 过程叙述与最终回答同色（前景色）：灰色叙述观感偏淡（用户反馈
+        // 恢复之前的颜色）；工具行/思考行自己带次要色类，不靠这里继承
+        "text-foreground",
+      )}
     >
       {/* 重试状态行：只渲染一次，attempt 原地更新（data part 本身就地不渲染） */}
       <MessagePrimitive.GroupedParts groupBy={groupBy}>
@@ -685,18 +823,36 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
           // 本身渲染不出内容，留着只会在块内多一行空行 / 多一个 flex 间距。
           if (part.type === "text" && !(part.text ?? "").trim()) return <></>;
           switch (part.type) {
-              case "group-work":
+              case "group-work": {
+                // 隐藏的思考不参与组头计数与运行态（setting 关时它们只是
+                // 保持分组连续性的占位节点）
+                const visibleIndices = part.indices.filter((i) => {
+                  const member = msgParts[i];
+                  return !member || !hiddenReasoningPart(member);
+                });
+                // 运行态只属于「正在跑的那一组」：一轮的 assistant 步骤全合并在
+                // 同一条消息里，groupRunning 对整条消息都成立；直接透传会让本轮
+                // 所有历史工作块组头一起扫光、文案一起退回进行时。
+                // 判据用「这组是不是本条消息的最后一组」，而不是「组内还有没有
+                // running 成员」：两步之间（上一个工具跑完、下一个还没落盘，或刚
+                // 切到一段思考）成员全部结束，按成员判会让组头在「查阅 3 项」↔
+                // 「已查阅 3 项」之间来回翻、扫光也反复从头扫——观感就是每走一步
+                // 闪一下（2026-12 实测反馈）。最后一组的位置在两步之间不变。
+                // 位置仍取 part.indices（含被隐藏的思考）：组有没有长到消息末尾
+                // 与可见性无关，用 visibleIndices 算会在「隐藏思考垫底」时误判收尾。
+                const tail =
+                  part.indices[part.indices.length - 1] === msgParts.length - 1;
                 return (
                   <WorkSection
-                    summary={packWorkSummary(msgParts, part.indices)}
-                    active={groupRunning}
+                    summary={packWorkSummary(msgParts, visibleIndices)}
+                    active={groupRunning && tail}
                   >
                     {children}
                   </WorkSection>
                 );
+              }
               case "group-delegations": {
                 const toolCallIds: string[] = [];
-                const pendingToolCallIds: string[] = [];
                 const failedToolCallIds: string[] = [];
                 for (const index of part.indices) {
                   const member = msgParts[index];
@@ -707,8 +863,6 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
                   )
                     continue;
                   toolCallIds.push(member.toolCallId);
-                  if (member.status?.type === "running")
-                    pendingToolCallIds.push(member.toolCallId);
                   // 启动失败没有 run：显式错误/中断/完成后仍解析不到
                   // delegationId 的 Task 交给组头，组会自动展开而不是把错误藏住。
                   if (
@@ -723,7 +877,6 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
                 return (
                   <TaskDelegationGroup
                     toolCallIds={toolCallIds}
-                    pendingToolCallIds={pendingToolCallIds}
                     failedToolCallIds={failedToolCallIds}
                   >
                     {children}
@@ -786,7 +939,9 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
                       previewKey={streaming ? streamingSummary?.key : undefined}
                     />
                     <ReasoningContent aria-busy={streaming}>
-                      <ReasoningText text={fullText} />
+                      {/* bordered：展开态套 bash 工具行同款边框容器，滚动时按
+                          位置做上下渐隐（scroll fade）。 */}
+                      <ReasoningText text={fullText} bordered />
                     </ReasoningContent>
                   </ReasoningRoot>
                 );
@@ -803,60 +958,26 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
                   m.result === undefined &&
                   m.status?.type !== "incomplete";
                 const runningCount = members.filter(runningOf).length;
-                // 单张不成廊且没有两三个占位可对：原样平铺（结果行 + 图卡竖排，
-                // 保留展开保存路径的入口）
+                // 单张不成廊且没有两三个占位可对：原样平铺（图卡直接可见；
+                // 生成它的调用行已并进上面的过程折叠）
                 if (imgMembers.length < 2 && runningCount < 2)
                   return <>{children}</>;
                 // 配对不能靠相邻：直播里 tool part 按发起顺序占位、图按完成顺序
                 // 追加，并发时交错（[行A,行B,图A,图B]）；结果行 ↔ 成图按
                 // PiImagePartData.toolCallId 认亲
-                const rowById = new Map<string, StripMember>();
                 const imgCallIds = new Set<string>();
-                const imgTotalById = new Map<string, number>();
                 for (const m of members) {
-                  if (m.type === "tool-call" && m.toolCallId)
-                    rowById.set(m.toolCallId, m);
-                  else if (m.type === "data" && m.data?.toolCallId) {
-                    const id = m.data.toolCallId;
-                    imgCallIds.add(id);
-                    imgTotalById.set(id, (imgTotalById.get(id) ?? 0) + 1);
-                  }
+                  if (m.type === "data" && m.data?.toolCallId)
+                    imgCallIds.add(m.data.toolCallId);
                 }
-                // 成功行收进瓦片（结果首行做题注，悬停看全文含保存路径）；
-                // 婉拒/失败行独立成行竖排；生成中占位横排成组
+                // 成功行收进瓦片（不渲染题注：图片自解释）；婉拒/失败行独立成行
+                // 竖排；生成中占位横排成组
                 const extraRows: ReactNode[] = [];
                 const runningRows: ReactNode[] = [];
-                const cells: {
-                  key: number;
-                  data: PiImagePartData;
-                  headline: string;
-                  full?: string;
-                }[] = [];
-                const seqSeen = new Map<string, number>();
+                const cells: { key: number; data: PiImagePartData }[] = [];
                 members.forEach((m, j) => {
                   if (m.type === "data" && m.data) {
-                    const res = m.data.toolCallId
-                      ? rowById.get(m.data.toolCallId)?.result
-                      : undefined;
-                    const text =
-                      typeof res === "string"
-                        ? res
-                        : res && typeof res === "object"
-                          ? JSON.stringify(res)
-                          : undefined;
-                    let headline =
-                      text?.split("\n")[0] ||
-                      m.data.alt ||
-                      t("chat.message.imageAlt");
-                    // 同一次调用（n 批量）出的多张共享同一题注：补 k/N 序号
-                    const id = m.data.toolCallId;
-                    const total = id ? imgTotalById.get(id) ?? 1 : 1;
-                    if (id && total > 1) {
-                      const k = (seqSeen.get(id) ?? 0) + 1;
-                      seqSeen.set(id, k);
-                      headline += ` · ${k}/${total}`;
-                    }
-                    cells.push({ key: j, data: m.data, headline, full: text });
+                    cells.push({ key: j, data: m.data });
                   } else if (m.type === "tool-call" && !onlyAnswer) {
                     const Row = resolveToolUI(m.toolName ?? "");
                     if (!Row) return;
@@ -896,13 +1017,10 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
                       >
                         {cells.map((c) => (
                           <div key={c.key} className="min-w-0">
+                            {/* 不渲染题注（“已生成图片 <模型>（尺寸，体积）”）——
+                                那是给模型看的元信息，图片自解释；也不挂原生
+                                title（提示统一走自家浮层） */}
                             <ImagePartCard data={c.data} compact />
-                            <div
-                              className="text-muted-foreground truncate text-xs"
-                              title={c.full}
-                            >
-                              {c.headline}
-                            </div>
                           </div>
                         ))}
                       </div>
@@ -913,6 +1031,8 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
               case "text":
                 return <MarkdownText />;
               case "reasoning":
+                // 隐藏的后续思考以 leaf 形态留在 group-work 内（见 groupBy）
+                if (hiddenReasoningPart(part)) return <></>;
                 // 兜底：思考正常走 group-reasoning（内层折叠），这里只在分组
                 // 失效时直接渲染正文
                 return <Reasoning {...part} />;
@@ -941,12 +1061,30 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
                 // 崩溃轮的错误占位必须常显：它就是那条消息唯一的内容
                 if ((part as { name?: string }).name === "errorAttribution")
                   return <TurnErrorCard data={(part as { data?: unknown }).data} />;
+                // read 读到的图不在过程面画（groupBy 已给它空路径）：工具行
+                // 是入口，别经 dataRendererUI 再把 ImagePartCard 摊出来。
+                if ((part as { name?: string }).name === "image") {
+                  const d = (part as { data?: Partial<PiImagePartData> }).data;
+                  if (d?.toolName === "read") return <></>;
+                  // 配对到本轮 generate_image 调用的图：由工具行的展开区渲染，
+                  // 这里别再把图单独摊一份
+                  const callId = (d as { toolCallId?: string | null } | null)
+                    ?.toolCallId;
+                  if (callId && generateImageCallIds.has(callId) && !inlineFoldDisabled)
+                    return <></>;
+                }
                 return part.dataRendererUI;
               default:
                 return null;
             }
           }}
         </MessagePrimitive.GroupedParts>
+        {/* 自动压缩进行中的状态行：只在过程面（含整条渲染的 full）挂载——压缩
+            记录属于这一轮的过程，答案面在折叠面板之外，挂在那儿会露在线外、
+            缩进也与工具行错开。内容流自己带 px-2 与 gap-1，这里不再补间距，
+            状态行与相邻工具行同一套节奏。纯文本回答（没有过程零件）那条路径
+            由 TurnSlot 把过程面一并挂出来，见 turn-summary 的 hasProcess */}
+        {!onlyAnswer && <LiveCompactionBanner />}
         {/* 中止且没有任何可见内容：补一条与「已停止」同语义的黄色提示，
             否则消息体是空 div，只剩操作栏 */}
         {showEmptyStopped && (
@@ -963,15 +1101,16 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
         {/* 来源条/产物卡/检查点/错误/重试只归 answer 面（过程面重复渲染会出两套卡片） */}
         {!onlyProcess && (
           <>
-            {/* 来源条：本轮 WebSearch/WebFetch 引用的 favicon 堆叠（贴正文，产物卡之前） */}
+            {/* 来源条：本轮 WebSearch/WebFetch 引用的 favicon 堆叠（贴正文，卡片区之前） */}
             <MessageSources />
+            {/* 轮尾截图卡：本轮驱动过浏览器的最终状态定格（「结果」优先于文件清单） */}
+            <TurnShotCard />
             {/* 消息尾部产物卡：agent 用 write 产出的交付文件（HTML 报告/文档等） */}
             <MessageArtifacts />
-            {/* 轮尾截图卡：本轮驱动过浏览器的最终状态定格（整轮最后一张卡） */}
-            <TurnShotCard />
             {/* 本轮 Agent 评论汇总卡（checkpoint 式）：详情仍在代码行内联 */}
             <AgentReviewSummary />
-            {/* 检查点卡：本轮 git 改动的汇总与撤销入口，隶属消息本体（操作栏之上） */}
+            {/* 检查点卡：本轮 git 改动的汇总与撤销入口，隶属消息本体（操作栏之上），
+                固定排在卡片区的最后——它是「这一轮改了什么」，收尾读它最顺 */}
             <MessageCheckpoint />
             <MessageError />
           </>
@@ -997,26 +1136,24 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
       <MessageSelectToggle />
       {content}
 
-      {/* 自动压缩进行中的状态行：挂在消息根内部（顶锚垫片在根之后，挂外面
-          会被垫片顶到视口底部），只在最后一条 assistant 消息里渲染。
-          answer 面也要挂：万一压缩状态还在时轮已拆分，答案面是唯一可见的
-          消息根（过程面不渲染根，不会出两份） */}
-      <LiveCompactionBanner />
-
-      <div
-        data-slot="aui_assistant-message-footer"
-        className={cn(
-          "relative ml-2 min-h-7.5 overflow-visible",
-          // 常态：操作栏悬浮在消息间隙（负 margin 折叠占位）；带尾部分隔线的
-          // 消息（已停止 / 连续输出截断）要给它留出真实高度，分隔线才能排到
-          // 操作栏下方——漏算任一标记，分隔线就会和操作栏叠在一起
-          !showStoppedMarker && !showTruncationMarker && "h-7.5 -mb-7.5",
-        )}
-      >
-        <div className="absolute inset-x-0 top-0 flex h-7.5 items-center pt-1.5  my-4 mt-2">
-          <AssistantActionBar />
+      {actionBarSlot && (
+        <div
+          data-slot="aui_assistant-message-footer"
+          // 操作栏绝对定位在 footer 内，footer 必须占住真实高度：此前用
+          // h-7.5 -mb-7.5 把它折进下一条消息前的 24px 间隙，但操作栏按钮高
+          // 32px、位置又下探到 40px 开外，下一条 user 气泡会直接贴上来甚至
+          // 重叠（尤其是常显的最新轮，或 hover 上一条消息时）。保留 footer
+          // 高度后，下一条消息从 footer 之后 24px 开始，气泡与操作栏/时间戳
+          // 留出稳定间距；带停止/截断标记的消息仍排在其下方。
+          // 只有真的画操作栏时才占这一格（判据见 actionBarSlot）：流式中的
+          // 最新轮、切块中间件都不占，轮结束那一刻 footer 与操作栏一起出现。
+          className="relative ml-2 min-h-7.5 overflow-visible"
+        >
+          <div className="absolute inset-x-0 top-0 flex h-7.5 items-center pt-1.5  my-4 mt-2">
+            <AssistantActionBar />
+          </div>
         </div>
-      </div>
+      )}
       {showStoppedMarker && (
         <div className="ml-2">
           <StoppedMarker />
@@ -1147,6 +1284,8 @@ const AssistantActionBar: FC = () => {
   // 纯分隔线消息（如历史重建的压缩分隔线）：不展示复制/重载等操作。
   // 错误占位（errorAttribution）虽是 data part，但渲染成实质内容卡——崩溃轮
   // 的消息本体可能只有它，操作栏（重试出口）必须照常出
+  // 与 AssistantMessage 的 actionBarSlot 同一判据（那里的 footer 槽位跟着
+  // 这里画不画走，两处改一处就会多出／少掉一格空白）
   const dividerOnly = useAuiState(
     (s) =>
       s.message.content.length > 0 &&

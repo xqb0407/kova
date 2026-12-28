@@ -13,14 +13,15 @@ import { emitToWindow } from "./ipc";
 import { logInfo, logWarn } from "./logging";
 import { applyBrowserPermissionPolicy, type BrowserPermissionAction, type BrowserPermissionSessionLike } from "./browser-permission-policy";
 import {
-  clearBrowserSitePermissions,
   createBrowserSitePermissionStore,
   ensureSitePermissionsReady,
   getBrowserSitePermission,
   getBrowserSitePermissionSnapshot,
   initBrowserSitePermissions,
+  removeBrowserSitePermission,
   writeBrowserSitePermission,
 } from "./browser-site-permissions";
+import { isAgentDebugPermission } from "./browser-debug-policy";
 import { isBrowserAutomationActive } from "./browser-automation";
 
 /** 面板 <webview> 的持久化分区（渲染端 partition 属性同值）。 */
@@ -142,8 +143,16 @@ export async function browserSitePermissions(): Promise<unknown> {
   return { record: getBrowserSitePermissionSnapshot() };
 }
 
-/** 清空站点权限（browser_clear_data 联动）。 */
+/** 清空网页权限记录（browser_clear_data 联动）。
+ *  agent 能力的站点授权（`agent.*`）**不在这里清**：它的默认值已经是放行，删掉
+ *  用户显式写的 deny 等于静默解禁。要撤销得去设置页的「AI 站点授权」里改判。 */
 export async function clearBrowserPermissions(): Promise<null> {
-  await clearBrowserSitePermissions();
+  await ensureSitePermissionsReady();
+  for (const [origin, permissions] of Object.entries(getBrowserSitePermissionSnapshot())) {
+    for (const permission of Object.keys(permissions)) {
+      if (isAgentDebugPermission(permission)) continue;
+      await removeBrowserSitePermission(origin, permission);
+    }
+  }
   return null;
 }

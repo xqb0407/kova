@@ -7,6 +7,7 @@ import "@fontsource-variable/geist";
 // Aora Bot（团队 agent 吉祥物）：样式在 @layer 里，Kova 自己的规则照常覆盖
 import "@aora-bot/react/styles.css";
 import "./styles/globals.css";
+import Script from "next/script";
 import { Toaster } from "@/components/ui/toast";
 import { PerfHud } from "@/components/debug/perf-hud";
 import { ThemeRuntime } from "@/components/runtime/theme-runtime";
@@ -71,10 +72,29 @@ export default function RootLayout({
   return (
     <html lang="zh-CN" data-boot-splash="" suppressHydrationWarning>
       <head>
-        <script dangerouslySetInnerHTML={{ __html: PLATFORM_TAG }} />
-        <script dangerouslySetInnerHTML={{ __html: UUID_POLYFILL }} />
-        <script dangerouslySetInnerHTML={{ __html: UI_PREFS_BOOTSTRAP }} />
-        <script dangerouslySetInnerHTML={{ __html: WEBVIEW_ABORT_GUARD }} />
+        {/* 首帧前的引导脚本改走 next/script beforeInteractive：React 19 在客户端
+            重渲染组件时不再执行裸 <script>（dev 下报 script-tag 警告）；
+            beforeInteractive 仍保证注入早于任何水合，防 FOUC 语义不变。 */}
+        <Script
+          id="kova-platform-tag"
+          strategy="beforeInteractive"
+          dangerouslySetInnerHTML={{ __html: PLATFORM_TAG }}
+        />
+        <Script
+          id="kova-uuid-polyfill"
+          strategy="beforeInteractive"
+          dangerouslySetInnerHTML={{ __html: UUID_POLYFILL }}
+        />
+        <Script
+          id="kova-ui-prefs-bootstrap"
+          strategy="beforeInteractive"
+          dangerouslySetInnerHTML={{ __html: UI_PREFS_BOOTSTRAP }}
+        />
+        <Script
+          id="kova-webview-abort-guard"
+          strategy="beforeInteractive"
+          dangerouslySetInnerHTML={{ __html: WEBVIEW_ABORT_GUARD }}
+        />
       </head>
       <body>
         {/* 水合后重放一次主题 token（见组件注释） */}

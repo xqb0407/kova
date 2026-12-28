@@ -86,6 +86,8 @@ import { requestConnectorManage } from "@/lib/connector-nav";
 import { insertIntoComposer } from "@/components/agent-thread/cm-composer-input";
 import { openPanelTab } from "@/lib/panels/panel-tabs";
 import { useHtmlDark } from "@/lib/settings/use-html-dark";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { MenuHint } from "@/components/ui/menu-hint";
 
 /**
  * composer 的「+」菜单，取代原先只有一个「添加附件」的单按钮。一个下拉，
@@ -178,7 +180,29 @@ export const ComposerPlusMenu: FC<{
   canOptimize?: boolean;
   optimizing?: boolean;
   onOptimize?: () => void;
-}> = ({ canOptimize = false, optimizing = false, onOptimize }) => {
+  /** 是否展示能力档（问答/计划/目标/团队）；副屏等宿主传 false */
+  allowCapabilityModes?: boolean;
+  /** 添加文件入口（input.attachments） */
+  allowAttachments?: boolean;
+  /** 引用资料库笔记入口（input.mentions 的替代入口） */
+  allowLibraryPicker?: boolean;
+  /** 优化提示词入口（input.optimize） */
+  allowOptimize?: boolean;
+  /** 模式子菜单（权限档）；toolbar.modePicker 关闭时整行收起 */
+  allowModes?: boolean;
+  /** 专家/技能/连接器芯片入口（@ / 指令能力的替代入口） */
+  allowDirectives?: boolean;
+}> = ({
+  canOptimize = false,
+  optimizing = false,
+  onOptimize,
+  allowCapabilityModes = true,
+  allowAttachments = true,
+  allowLibraryPicker = true,
+  allowOptimize = true,
+  allowModes = true,
+  allowDirectives = true,
+}) => {
   const threadId = useAuiState((s) => s.threads.mainThreadId);
   // 左栏「模式」行透出当前档位：快照是按 threadId 存的全局 store（ModePicker
   // 也在订阅同一份），这里多读一次无副作用，只为不点进子菜单就知道当前档位
@@ -213,6 +237,16 @@ export const ComposerPlusMenu: FC<{
     if (!menuOpen) panelGroup.reset();
   }, [menuOpen, panelGroup]);
 
+  // 全部入口都被能力位关掉时不要留一个空菜单（宿主忘了关 plusMenu 也不至于
+  // 点开一个空气泡）
+  const hasAnyItem =
+    allowAttachments ||
+    (isDesktop() && allowLibraryPicker) ||
+    allowOptimize ||
+    allowModes ||
+    allowDirectives;
+  if (!hasAnyItem) return null;
+
   return (
     <>
       {fileInput}
@@ -221,39 +255,49 @@ export const ComposerPlusMenu: FC<{
         onOpenChange={setLibraryPickerOpen}
       />
       <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
-        <DropdownMenuTrigger
-          render={
-            <button
-              type="button"
-              data-slot="aui-composer-plus"
-              aria-label="添加内容"
-              title="添加内容"
-              className={cn(
-                "text-muted-foreground hover:text-foreground hover:bg-muted",
-                "inline-flex size-8 items-center justify-center rounded-lg",
-                "transition-colors active:scale-[0.96] motion-reduce:transition-none",
-                "focus-visible:ring-ring/50 focus-visible:ring-[2px] focus-visible:outline-none",
-              )}
-            >
-              <PlusIcon className="size-4" />
-            </button>
-          }
-        />
+        <Tooltip>
+          <DropdownMenuTrigger
+            render={
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    data-slot="aui-composer-plus"
+                    aria-label="添加内容"
+                    className={cn(
+                      "text-muted-foreground hover:text-foreground hover:bg-muted",
+                      "inline-flex size-8 items-center justify-center rounded-lg",
+                      "transition-colors active:scale-[0.96] motion-reduce:transition-none",
+                      "focus-visible:ring-ring/50 focus-visible:ring-[2px] focus-visible:outline-none",
+                    )}
+                  >
+                    <PlusIcon className="size-4" />
+                  </button>
+                }
+              />
+            }
+          />
+          <TooltipContent side="top">
+            <p>添加内容</p>
+          </TooltipContent>
+        </Tooltip>
         {/*  composer 贴在窗口下沿，菜单必须朝上开  */}
         <DropdownMenuContent align="start" side="top" sideOffset={6} className="w-48">
           <MenuCloseContext.Provider value={closeMenu}>
             <PanelGroupContext.Provider value={panelGroup}>
               <DropdownMenuGroup className="p-0">
-                <DropdownMenuItem
-                  onClick={() => {
-                    // 桌面端 dialog 是模态的原生窗，等菜单退场动画走完再开，免得被浮层压住
-                    setTimeout(pick, 120);
-                  }}
-                >
-                  <PaperclipIcon className="text-muted-foreground size-3.5 shrink-0" />
-                  添加文件
-                </DropdownMenuItem>
-                {isDesktop() && (
+                {allowAttachments ? (
+                  <DropdownMenuItem
+                    onClick={() => {
+                      // 桌面端 dialog 是模态的原生窗，等菜单退场动画走完再开，免得被浮层压住
+                      setTimeout(pick, 120);
+                    }}
+                  >
+                    <PaperclipIcon className="text-muted-foreground size-3.5 shrink-0" />
+                    添加文件
+                  </DropdownMenuItem>
+                ) : null}
+                {isDesktop() && allowLibraryPicker ? (
                   <DropdownMenuItem
                     onClick={() => {
                       closeMenu();
@@ -264,38 +308,56 @@ export const ComposerPlusMenu: FC<{
                     <LibraryIcon className="text-muted-foreground size-3.5 shrink-0" />
                     引用资料库笔记…
                   </DropdownMenuItem>
-                )}
+                ) : null}
                 {/* 提示词优化：草稿交给会话模型 one-shot 改写后回填；空草稿/
                     无模型/进行中禁用。动作直接执行，和附件同属直选段 */}
-                <DropdownMenuItem
-                  disabled={!canOptimize || !onOptimize}
-                  title={
-                    optimizing
-                      ? "正在优化提示词"
-                      : !canOptimize || !onOptimize
-                        ? "输入内容并选择可用模型后可优化"
-                        : "优化提示词（保留技能/智能体芯片）"
-                  }
-                  onClick={() => {
-                    closeMenu();
-                    onOptimize?.();
-                  }}
-                >
-                  {optimizing ? (
-                    <Loader2Icon className="text-muted-foreground size-3.5 shrink-0 animate-spin" />
-                  ) : (
-                    <SparklesIcon className="text-muted-foreground size-3.5 shrink-0" />
-                  )}
-                  {optimizing ? "正在优化…" : "优化提示词"}
-                </DropdownMenuItem>
+                {allowOptimize ? (
+                  <DropdownMenuItem
+                    disabled={!canOptimize || !onOptimize}
+                    onClick={() => {
+                      closeMenu();
+                      onOptimize?.();
+                    }}
+                  >
+                    <MenuHint
+                      text={
+                        optimizing
+                          ? "正在优化提示词"
+                          : !canOptimize || !onOptimize
+                            ? "输入内容并选择可用模型后可优化"
+                            : "优化提示词（保留技能/智能体芯片）"
+                      }
+                    />
+                    {optimizing ? (
+                      <Loader2Icon className="text-muted-foreground size-3.5 shrink-0 animate-spin" />
+                    ) : (
+                      <SparklesIcon className="text-muted-foreground size-3.5 shrink-0" />
+                    )}
+                    {optimizing ? "正在优化…" : "优化提示词"}
+                  </DropdownMenuItem>
+                ) : null}
                 {/* 分隔线把「直选动作」和「下钻分类」分成两段：上传/引用/优化
-                    点下去就执行，其余四行都要再展开一层。线的样式跟面板页脚
+                    点下去就执行，其余行都要再展开一层。线的样式跟面板页脚
                     一致（浅色 + 两侧内收），免得在短菜单里读成硬边框 */}
-                <DropdownMenuSeparator className="bg-foreground/5 mx-2 my-1" />
-                <ModeSub onRequestFullAccess={requestFullAccess} />
-                <AgentSub />
-                <SkillSub />
-                <ConnectorSub />
+                {(allowAttachments ||
+                  (isDesktop() && allowLibraryPicker) ||
+                  allowOptimize) &&
+                (allowModes || allowDirectives) ? (
+                  <DropdownMenuSeparator className="bg-foreground/5 mx-2 my-1" />
+                ) : null}
+                {allowModes ? (
+                  <ModeSub
+                    onRequestFullAccess={requestFullAccess}
+                    allowCapabilityModes={allowCapabilityModes}
+                  />
+                ) : null}
+                {allowDirectives ? (
+                  <>
+                    <AgentSub />
+                    <SkillSub />
+                    <ConnectorSub />
+                  </>
+                ) : null}
               </DropdownMenuGroup>
             </PanelGroupContext.Provider>
           </MenuCloseContext.Provider>
@@ -420,7 +482,9 @@ const PLAIN_CAPABILITY = {
 const ModeSub: FC<{
   /** 交给父层弹确认：菜单要能先收起，弹窗不能挂在会被卸载的子菜单里 */
   onRequestFullAccess: (commit: () => void) => void;
-}> = ({ onRequestFullAccess }) => {
+  /** 能力档（问答/计划/目标/团队）入口：副屏等宿主关闭 */
+  allowCapabilityModes: boolean;
+}> = ({ onRequestFullAccess, allowCapabilityModes }) => {
   const threadId = useAuiState((s) => s.threads.mainThreadId);
   const snap = useSessionMode(threadId);
   const [busy, setBusy] = useState(false);
@@ -463,7 +527,11 @@ const ModeSub: FC<{
       icon={SlidersHorizontalIcon}
       label="模式"
       // 两个维度各显示一格：权限 + 能力（后者不在能力档时不占位）
-      shortcut={cap ? `${perm.label} · ${cap.label}` : perm.label}
+      shortcut={
+        allowCapabilityModes && cap
+          ? `${perm.label} · ${cap.label}`
+          : perm.label
+      }
     >
       {threadId ? (
         <>
@@ -484,40 +552,44 @@ const ModeSub: FC<{
                   key={o.key}
                   value={o.key}
                   disabled={busy}
-                  title={o.description}
                 >
+                  <MenuHint text={o.description} />
                   <o.icon className="text-muted-foreground size-3.5 shrink-0" />
                   <span className="truncate">{o.label}</span>
                 </DropdownMenuRadioItem>
               ))}
             </DropdownMenuRadioGroup>
           </DropdownMenuGroup>
-          <DropdownMenuSeparator />
-          <DropdownMenuGroup>
-            <DropdownMenuLabel className="text-muted-foreground text-xs font-normal">
-              能力
-            </DropdownMenuLabel>
-            <DropdownMenuRadioGroup
-              value={cap?.key ?? PLAIN_CAPABILITY.key}
-              onValueChange={(key) => {
-                if (key === PLAIN_CAPABILITY.key) return apply(key, "agent");
-                const o = CAPABILITY_OPTIONS.find((x) => x.key === key);
-                if (o) apply(o.key, o.mode);
-              }}
-            >
-              {[PLAIN_CAPABILITY, ...CAPABILITY_OPTIONS].map((o) => (
-                <DropdownMenuRadioItem
-                  key={o.key}
-                  value={o.key}
-                  disabled={busy}
-                  title={o.description}
+          {allowCapabilityModes ? (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuGroup>
+                <DropdownMenuLabel className="text-muted-foreground text-xs font-normal">
+                  能力
+                </DropdownMenuLabel>
+                <DropdownMenuRadioGroup
+                  value={cap?.key ?? PLAIN_CAPABILITY.key}
+                  onValueChange={(key) => {
+                    if (key === PLAIN_CAPABILITY.key) return apply(key, "agent");
+                    const o = CAPABILITY_OPTIONS.find((x) => x.key === key);
+                    if (o) apply(o.key, o.mode);
+                  }}
                 >
-                  <o.icon className="text-muted-foreground size-3.5 shrink-0" />
-                  <span className="truncate">{o.label}</span>
-                </DropdownMenuRadioItem>
-              ))}
-            </DropdownMenuRadioGroup>
-          </DropdownMenuGroup>
+                  {[PLAIN_CAPABILITY, ...CAPABILITY_OPTIONS].map((o) => (
+                    <DropdownMenuRadioItem
+                      key={o.key}
+                      value={o.key}
+                      disabled={busy}
+                    >
+                      <MenuHint text={o.description} />
+                      <o.icon className="text-muted-foreground size-3.5 shrink-0" />
+                      <span className="truncate">{o.label}</span>
+                    </DropdownMenuRadioItem>
+                  ))}
+                </DropdownMenuRadioGroup>
+              </DropdownMenuGroup>
+            </>
+          ) : null}
         </>
       ) : (
         <MenuEmpty>会话未就绪</MenuEmpty>
@@ -560,7 +632,7 @@ const PanelRow: FC<
     /** 键盘高亮（回车要点的行） */
     active?: boolean;
   }
-> = ({ leading, trailing, chevron, active, className, children, ...rest }) => (
+> = ({ leading, trailing, chevron, active, className, children, title, ...rest }) => (
   <button
     type="button"
     data-row=""
@@ -579,6 +651,7 @@ const PanelRow: FC<
     {chevron && (
       <ChevronRightIcon className="text-muted-foreground ms-auto size-3.5 shrink-0 rtl:rotate-180" />
     )}
+    {typeof title === "string" && title ? <MenuHint text={title} /> : null}
   </button>
 );
 

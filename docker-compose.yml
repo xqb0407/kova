@@ -1,0 +1,47 @@
+# Kova 独立 Agent 服务（无 Electron）的本地/云主机 Compose 示例。
+# 用法：
+#   cp docs/docker.md 里的环境变量示例到 .env（或直接 export）
+#   docker compose up -d --build
+#   docker compose logs -f kova
+#
+# 说明见 docs/docker.md。
+
+services:
+  kova:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: kova-server:local
+    restart: unless-stopped
+    ports:
+      # 默认只绑定宿主机回环；由同机反向代理/Tailscale 暴露。公网直连请自行评估并改 0.0.0.0。
+      - "${KOVA_BIND_ADDR:-127.0.0.1}:${KOVA_PORT:-8787}:8787"
+    environment:
+      KOVA_SERVER_HOST: 0.0.0.0
+      KOVA_SERVER_PORT: 8787
+      # 不设或留空：自动生成到 /data/server/token（0600）；显式值至少 16 字符。
+      KOVA_SERVER_TOKEN: ${KOVA_SERVER_TOKEN:-}
+      # 反向代理后的对外地址（配对链接 #h= 用），例如 https://kova.example.com
+      KOVA_SERVER_PUBLIC_URL: ${KOVA_SERVER_PUBLIC_URL:-}
+      # 1 才允许已认证客户端调用模型/凭据等管理命令；默认白名单只放会话/聊天类。
+      KOVA_SERVER_ALLOW_ADMIN: ${KOVA_SERVER_ALLOW_ADMIN:-}
+      # 模型提供商凭据（按需填）
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      ZAI_API_KEY: ${ZAI_API_KEY:-}
+    volumes:
+      # 会话/索引/凭据/服务 token：必须持久化
+      - kova-data:/data
+      # Agent 默认工作目录；也可改成宿主机项目目录（注意容器 uid 10001 的读写权限）
+      - kova-workspace:/workspace
+      # 可选：挂载已构建的远程网页静态产物（自动被 /app/web 探测到）
+      # - ./apps/electron/renderer-out:/app/web:ro
+    # 需要网页界面时打开（或挂载后由自动探测生效；显式传更直观）：
+    # command: ["serve", "--web-dir", "/app/web"]
+
+volumes:
+  kova-data:
+  kova-workspace:

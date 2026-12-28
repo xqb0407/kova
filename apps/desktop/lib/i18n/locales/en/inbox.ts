@@ -35,6 +35,7 @@ export const enInbox: typeof zhInbox = {
     automation: "Automations",
     subagent: "Subagents",
     background_task: "Background tasks",
+    task: "Tasks",
   },
   filterMenu: {
     title: "Filter",
@@ -179,6 +180,7 @@ export const enInbox: typeof zhInbox = {
     automation: "Run result",
     subagent: "Subagent report",
     background_task: "Background task",
+    task: "Task",
     external: "Work item",
   },
   reasons: {
@@ -359,6 +361,9 @@ export const enInbox: typeof zhInbox = {
     toolCalls: "Tool calls",
     pauseReason: "Pause reason",
     noDetail: "The source record no longer exists; archive or delete this item.",
+    reply: "Final reply",
+    noReply: "This run ended without a reply.",
+    finishedAt: "Finished",
     running: "Running",
     status: {
       failed: "Failed",

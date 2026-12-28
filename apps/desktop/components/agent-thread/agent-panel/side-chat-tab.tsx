@@ -51,6 +51,7 @@ import {
   type PendingSideChatQuote,
 } from "@/lib/side-chat/pending-quote";
 import { SideChatScopeProvider } from "@/lib/side-chat/scope";
+import { publishSideChatMessageCount } from "@/lib/side-chat/message-activity";
 import { TabEmpty } from "./tab-empty";
 
 /**
@@ -140,6 +141,22 @@ const PendingQuoteApplicator: FC<{ childSessionId: string }> = ({
   return null;
 };
 
+/**
+ * 把副屏的可见消息数发布给标签栏：「置顶到侧边栏」对空会话禁用，而标签栏在
+ * 主 runtime 的 AUI 上下文里读不到这份消息列表。快照到达前（isLoading）消息
+ * 恒为空，不能当成「空会话」发布。
+ */
+const SideChatMessageCountPublisher: FC<{ childSessionId: string }> = ({
+  childSessionId,
+}) => {
+  const count = useAuiState((s) => s.thread.messages.length);
+  const loading = useAuiState((s) => s.thread.isLoading);
+  useEffect(() => {
+    if (!loading) publishSideChatMessageCount(childSessionId, count);
+  }, [childSessionId, count, loading]);
+  return null;
+};
+
 const SideChatRuntime: FC<{
   childSessionId: string;
   parentSessionId: string;
@@ -171,9 +188,13 @@ const SideChatRuntime: FC<{
       <AssistantRuntimeProvider runtime={runtime}>
         <PinnedPiAuiBridge auiRef={auiRef} />
         <PendingQuoteApplicator childSessionId={childSessionId} />
-        <div className="flex h-full min-h-0 flex-col">
-          {/* 副屏形态：无欢迎页/推荐，空会话即「引用预填 + 输入框」贴底 */}
-          <Thread hideWelcome />
+        <SideChatMessageCountPublisher childSessionId={childSessionId} />
+        {/* pb-4：副屏没有主对话底部那条免责声明的占位，输入卡需要自己留出
+            下沿呼吸位，否则 24px 圆角会直接贴住面板/窗口底边。 */}
+        <div className="flex h-full min-h-0 flex-col pb-4">
+          {/* 副屏形态：panel preset = 无欢迎页/推荐/免责声明/查找；输入区由
+              Thread 按 preset 选 side-chat composer（工具行与主对话对齐）。 */}
+          <Thread preset="panel" />
         </div>
       </AssistantRuntimeProvider>
     </SideChatScopeProvider>

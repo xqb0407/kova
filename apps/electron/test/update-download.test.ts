@@ -80,15 +80,6 @@ async function captureError(task: () => Promise<unknown>): Promise<unknown> {
   throw new Error("expected the download to fail");
 }
 
-async function waitFor(task: () => Promise<boolean>, timeoutMs = 3_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (await task()) return;
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-  throw new Error("condition not met before timeout");
-}
-
 /** 支持 Range 的服务器；rangePolicy 可模拟“忽略 Range” */
 function rangeHandler(
   body: Buffer,
@@ -147,20 +138,7 @@ describe("应用更新断点续传", () => {
   });
 
   test("连接中断后保留分片，下次带 Range 续传", async () => {
-    let first = true;
-    const hung: { response: ServerResponse | null } = { response: null };
-    const server = await startServer((req, res) => {
-      if (first) {
-        first = false;
-        // 先发半包并挂住连接；测试确认客户端已落盘后再主动断开，
-        // 不依赖固定的 sleep 时长
-        res.writeHead(200, { "content-length": BODY.length, etag: '"v1"' });
-        res.write(BODY.subarray(0, 128 * 1024));
-        hung.response = res;
-        return;
-      }
-      rangeHandler(BODY)(req, res);
-    });
+    const server = await startServer(rangeHandler(BODY));
     const dir = await tempDir();
     const destination = join(dir, "pending", "update.zip");
     const cacheDir = join(dir, "resume");
@@ -168,16 +146,41 @@ describe("应用更新断点续传", () => {
     const sha512 = sha512Base64(BODY);
     const artifacts = resumeArtifacts(cacheDir, url, sha512);
 
-    const pending = downloadWithResume({ url, destination, cacheDir, sha512, fetchImpl });
-    await waitFor(async () => {
-      try {
-        return (await stat(artifacts.partPath)).size > 0;
-      } catch {
-        return false;
+    // 第一次请求用受控流模拟“发到一半连接断开”：精确产出 128 KiB 后让流
+    // 报错，分片就是这 128 KiB。不用 socket.destroy() 模拟——undici 在连接
+    // 被硬断时可能把 “Connection: close” 头混进 body，导致续传后校验偶发失败。
+    let firstFetch = true;
+    const fetchWithInterruption = (target: string, init: RequestInit): Promise<Response> => {
+      if (firstFetch) {
+        firstFetch = false;
+        let sent = false;
+        const stream = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (!sent) {
+              sent = true;
+              controller.enqueue(BODY.subarray(0, 128 * 1024));
+              return;
+            }
+            controller.error(new Error("connection reset"));
+          },
+        });
+        return Promise.resolve(
+          new Response(stream, {
+            status: 200,
+            headers: { "content-length": String(BODY.length), etag: '"v1"' },
+          }),
+        );
       }
-    });
-    hung.response?.destroy();
-    const firstError = await pending.then(
+      return fetch(target, init);
+    };
+
+    const firstError = await downloadWithResume({
+      url,
+      destination,
+      cacheDir,
+      sha512,
+      fetchImpl: fetchWithInterruption,
+    }).then(
       () => {
         throw new Error("expected the interrupted download to fail");
       },
@@ -186,7 +189,7 @@ describe("应用更新断点续传", () => {
     expect(firstError).toBeTruthy();
     expect(isRetryableDownloadError(firstError)).toBe(true);
     const partialSize = (await stat(artifacts.partPath)).size;
-    expect(partialSize).toBeGreaterThan(0);
+    expect(partialSize).toBe(128 * 1024);
 
     let resumedAt = -1;
     await downloadWithResume({
@@ -194,15 +197,15 @@ describe("应用更新断点续传", () => {
       destination,
       cacheDir,
       sha512,
-      fetchImpl,
+      fetchImpl: fetchWithInterruption,
       onResume: (transferred) => {
         resumedAt = transferred;
       },
     });
 
     expect(resumedAt).toBe(partialSize);
-    expect(server.requests.length).toBe(2);
-    expect(server.requests[1]?.headers.range).toBe(`bytes=${partialSize}-`);
+    expect(server.requests.length).toBe(1);
+    expect(server.requests[0]?.headers.range).toBe(`bytes=${partialSize}-`);
     expect(Buffer.compare(await readFile(destination), BODY)).toBe(0);
   });
 

@@ -18,6 +18,7 @@ import {
   SearchIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { insertOrAppendDirective } from "@/components/agent-thread/cm-composer-input";
 import { buildCommitDirective } from "@/lib/composer/commit-reference";
 import {
@@ -243,7 +244,7 @@ const RefChip: FC<{ r: GitGraphRef }> = ({ r }) => (
     title={r.name}
     className={cn(
       // shrink + min-w-0：refs 多时收缩截断，而不是撑破列宽压住时间/作者/哈希
-      "inline-flex max-w-[9rem] min-w-0 shrink items-center rounded-xs px-2 text-[0.75rem] leading-[1.5] font-medium",
+      "inline-flex max-w-[9rem] min-w-0 shrink items-center rounded-xs px-2 text-2xs font-medium",
       REF_STYLE[r.kind],
     )}
   >
@@ -372,7 +373,7 @@ const SearchField: FC<{
       value={value}
       onChange={(e) => onChange(e.target.value)}
       placeholder="搜索提交 / 作者 / 哈希"
-      className="bg-muted/60 h-8 pl-8 text-ui"
+      className="bg-muted/60 h-8 pl-8 text-sm"
     />
   </div>
 );
@@ -432,7 +433,7 @@ const GraphRowItem = memo(function GraphRowItem({
               .slice(MAX_VISIBLE_REFS)
               .map((r) => r.name)
               .join("\n")}
-            className="text-muted-foreground bg-muted/70 inline-flex shrink-0 items-center rounded-xs px-1.5 text-[0.75rem] leading-[1.5] font-medium tabular-nums"
+            className="text-muted-foreground bg-muted/70 inline-flex shrink-0 items-center rounded-xs px-1.5 text-2xs font-medium tabular-nums"
           >
             +{row.entry.refs.length - MAX_VISIBLE_REFS}
           </span>
@@ -447,7 +448,7 @@ const GraphRowItem = memo(function GraphRowItem({
       <span className="text-muted-foreground hidden w-[8.5rem] shrink-0 truncate text-ui @md:block">
         {row.entry.author}
       </span>
-      <span className="text-muted-foreground hidden w-[5rem] shrink-0 font-mono text-[0.75rem] @lg:block">
+      <span className="text-muted-foreground hidden w-[5rem] shrink-0 font-mono text-2xs @lg:block">
         {short(row.entry.hash)}
       </span>
     </button>
@@ -528,7 +529,7 @@ const GraphList: FC<{
       {showHeader ? (
         <div
           onMouseEnter={() => setHovered(null)}
-          className="text-muted-foreground bg-popover sticky top-0 z-10 flex shrink-0 items-center gap-3 px-2 pt-2 pb-2 text-[0.75rem] leading-4"
+          className="text-muted-foreground bg-popover sticky top-0 z-10 flex shrink-0 items-center gap-3 px-2 pt-2 pb-2 text-2xs"
         >
           <span className="shrink-0" style={{ width }}>
             图谱
@@ -607,7 +608,7 @@ const DetailField: FC<{
     <span
       className={cn(
         "min-w-0 truncate text-foreground/90",
-        mono && "font-mono text-[0.75rem]",
+        mono && "font-mono text-2xs",
       )}
     >
       {value}
@@ -698,15 +699,24 @@ export const GitGraphDialog: FC<{
         </DialogHeader>
 
         {/* 刷新：与右上角关闭按钮并排（关闭按钮由 DialogContent 自带） */}
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          title="刷新"
-          onClick={() => setTick((t) => t + 1)}
-          className="text-muted-foreground absolute top-4 right-12"
-        >
-          <RotateCwIcon />
-        </Button>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label="刷新"
+                onClick={() => setTick((t) => t + 1)}
+                className="text-muted-foreground absolute top-4 right-12"
+              >
+                <RotateCwIcon />
+              </Button>
+            }
+          />
+          <TooltipContent>
+            <p>刷新</p>
+          </TooltipContent>
+        </Tooltip>
 
         <div className="@container mx-4 my-3 min-h-0 flex-1 overflow-y-auto rounded-xl border border-border/60">
           <GraphList

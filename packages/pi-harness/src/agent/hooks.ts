@@ -16,6 +16,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import { basename } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { activePluginHooks } from "../plugins/plugins";
+import { expandPluginValue } from "../plugins/expand";
 import { kvGet, kvSet } from "../storage/hostdb";
 import { sessionPath, sessionsDirRoot } from "../storage/storage";
 import { resolveShellCommand } from "../local-host/shell-resolve";
@@ -226,8 +227,17 @@ export function getHookConfigs(): HookConfig[] {
   return configs.map((h) => ({ ...h }));
 }
 
-/** 钩子执行前的解析结果：手配钩子仅 HookConfig，插件钩子额外带展开元数据 */
-export type ResolvedHook = HookConfig & {
+/** 钩子执行前的解析结果：手配钩子仅 HookConfig，插件钩子额外带展开元数据。
+ *  type 额外允许 mcp_tool（Codex 插件直接调 MCP 工具，无子进程命令）。 */
+export type ResolvedHook = Omit<HookConfig, "type"> & {
+  type?: HookConfig["type"] | "mcp_tool";
+  mcpTool?: {
+    server: string;
+    tool: string;
+    input?: Record<string, unknown>;
+  };
+  /** 所属插件身份（store.activePluginHooks 填充；mcp_tool 优先同插件 server） */
+  pluginId?: string;
   /** 展开时命中 ${BUN}：spawn 需补 BUN_BE_BUN=1（编译态 sidecar 充当 bun CLI） */
   usedBun?: boolean;
   /** 插件根：spawn 时注入 CLAUDE_PLUGIN_ROOT（兼容 `$CLAUDE_PLUGIN_ROOT` 写法） */
@@ -565,11 +575,140 @@ export function shellArgsFor(shell: string, command: string): string[] {
   return ["-c", command];
 }
 
+/** hooks.mcp_tool：直接调 MCP 工具，模板展开 input 并解析 HookOutput 决策 */
+async function execMcpToolHook(
+  hook: ResolvedHook,
+  payload: HookPayload,
+  options?: HookRunOptions,
+): Promise<HookOutput | undefined> {
+  const target = hook.mcpTool;
+  if (!target) return undefined;
+  const run = async (): Promise<HookOutput | undefined> => {
+    try {
+      const [{ activeMcpServers }, { mcpManager }] = await Promise.all([
+        import("../mcp/mcp-config"),
+        import("../mcp/mcp-manager"),
+      ]);
+      const defs = await activeMcpServers(options?.workspace ?? payload.cwd ?? undefined);
+      const preferred = hook.pluginId
+        ? defs.find((d) => d.pluginId === hook.pluginId && d.name === target.server)
+        : undefined;
+      const def = preferred ?? defs.find((d) => d.name === target.server);
+      if (!def) {
+        throw new Error(
+          `mcp_tool 目标服务器 "${target.server}" 不存在或未启用（hook ${hook.name}）`,
+        );
+      }
+      if (def.manifestDisabled) {
+        throw new Error(`mcp_tool 目标服务器 "${target.server}" 已被清单禁用`);
+      }
+      const variables: Record<string, string> = {
+        hook_event_name: payload.event,
+        session_id: payload.sessionId,
+        turn_id: payload.turnId ?? payload.turn_id ?? "",
+        agent_id: payload.subagent?.id ?? payload.sessionId,
+        workspace: options?.workspace ?? payload.cwd ?? "",
+      };
+      const expandTemplate = (value: string): string => {
+        let out = value;
+        for (const [key, val] of Object.entries(variables)) {
+          out = out.split("${" + key + "}").join(val);
+        }
+        return expandPluginValue(out, {
+          ...(hook.pluginRoot ? { root: hook.pluginRoot } : {}),
+          ...(hook.pluginDataRoot ? { dataRoot: hook.pluginDataRoot } : {}),
+          ...(options?.workspace ? { workspace: options.workspace } : {}),
+        }).value;
+      };
+      const expandValue = (value: unknown): unknown => {
+        if (typeof value === "string") return expandTemplate(value);
+        if (Array.isArray(value)) return value.map(expandValue);
+        if (value && typeof value === "object") {
+          const out: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+            out[k] = expandValue(v);
+          }
+          return out;
+        }
+        return value;
+      };
+      const args: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(target.input ?? {})) args[k] = expandValue(v);
+      const timeoutMs = Math.min(
+        hook.timeoutMs ?? 10_000,
+        def.callTimeout ?? 120_000,
+      );
+      await mcpManager.ensureConnected(def);
+      const result = await mcpManager.callTool(
+        def,
+        target.tool,
+        args,
+        AbortSignal.timeout(timeoutMs),
+        {
+          threadId: payload.threadId ?? payload.sessionId,
+          sessionId: payload.sessionId,
+        },
+      );
+      const r = result as {
+        isError?: boolean;
+        content?: Array<{ type?: string; text?: string }>;
+      } | null;
+      if (r?.isError) {
+        throw new Error(`MCP 工具 ${target.server}.${target.tool} 返回错误`);
+      }
+      const text = Array.isArray(r?.content)
+        ? r.content
+            .filter(
+              (item): item is { type: "text"; text: string } =>
+                item?.type === "text" && typeof item.text === "string",
+            )
+            .map((item) => item.text)
+            .join("\n")
+        : "";
+      logErr(
+        `hooks ${hook.name}: mcp_tool ${target.server}.${target.tool} ok`,
+      );
+      if (!text.trim()) return undefined;
+      const decision = parseDecision(text);
+      if (decision?.systemMessage) {
+        try {
+          systemMessageSink?.({
+            sessionId: payload.sessionId,
+            ...(payload.threadId ? { threadId: payload.threadId } : {}),
+            event: payload.event,
+            hookName: hook.name,
+            text: decision.systemMessage,
+          });
+        } catch (err) {
+          logErr("hooks message sink:", err instanceof Error ? err.message : String(err));
+        }
+      }
+      return decision;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      logErr(`hooks ${hook.name}: mcp_tool failed:`, message);
+      if (hook.onFailure === "block") {
+        return {
+          decision: "block",
+          reason: truncateHookText(`MCP hook failed: ${message}`) ?? "Blocked by hook failure",
+        };
+      }
+      return undefined;
+    }
+  };
+  if (hook.background) {
+    void run();
+    return undefined;
+  }
+  return run();
+}
+
 async function execHook(
   hook: ResolvedHook,
   payload: HookPayload,
   options?: HookRunOptions,
 ): Promise<HookOutput | undefined> {
+  if (hook.mcpTool) return execMcpToolHook(hook, payload, options);
   return new Promise((resolve) => {
     let settled = false;
     let child: ReturnType<typeof spawn> | undefined;
@@ -619,9 +758,21 @@ async function execHook(
       ...(hook.usedBun || shimmedPath ? { BUN_BE_BUN: "1" } : {}),
       ...(shimmedPath ? { PATH: shimmedPath } : {}),
       ...(hook.pluginRoot
-        ? { CLAUDE_PLUGIN_ROOT: hook.pluginRoot, PLUGIN_ROOT: hook.pluginRoot }
+        ? {
+            CLAUDE_PLUGIN_ROOT: hook.pluginRoot,
+            CODEX_PLUGIN_ROOT: hook.pluginRoot,
+            KOVA_PLUGIN_ROOT: hook.pluginRoot,
+            PLUGIN_ROOT: hook.pluginRoot,
+          }
         : {}),
-      ...(hook.pluginDataRoot ? { PLUGIN_DATA: hook.pluginDataRoot } : {}),
+      ...(hook.pluginDataRoot
+        ? {
+            PLUGIN_DATA: hook.pluginDataRoot,
+            CLAUDE_PLUGIN_DATA: hook.pluginDataRoot,
+            CODEX_PLUGIN_DATA: hook.pluginDataRoot,
+            KOVA_PLUGIN_DATA: hook.pluginDataRoot,
+          }
+        : {}),
       ...(options?.workspace ? { CLAUDE_PROJECT_DIR: options.workspace } : {}),
     };
     // 无目录任务会话的 cwd 是惰性创建的（见 ensureTaskSessionDir）：目录还不
@@ -861,7 +1012,7 @@ export function setHooksExecutorForTest(fn: typeof execHook): void {
 let execHookOverride: typeof execHook | undefined;
 
 // runHooks 内经此间接调用 execHook，测试可注入
-function callExecHook(hook: HookConfig, payload: HookPayload, options?: HookRunOptions) {
+function callExecHook(hook: ResolvedHook, payload: HookPayload, options?: HookRunOptions) {
   return (execHookOverride ?? execHook)(hook, payload, options);
 }
 

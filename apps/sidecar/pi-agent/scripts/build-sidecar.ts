@@ -1,13 +1,14 @@
 /**
  * 构建 sidecar 单文件二进制到 Electron 壳的产物目录：
- *   apps/electron/binaries/<os>-<arch>/kova-worker（Windows 上自动追加 .exe）
- *   原生构建同时维护 apps/electron/binaries/kova-worker 根别名供 dev 使用。
+ *   apps/electron/binaries/<os>-<arch>/{kova-worker,kova-automation,kova}（Windows 上自动追加 .exe）
+ *   原生构建同时维护 apps/electron/binaries/<name> 根别名供 dev 使用。
  *
  * 用法：bun run scripts/build-sidecar.ts [--arch arm64|x64]
  *   默认宿主架构；--arch 用于同一平台内交叉编译（CI 在 arm64 mac 上补 x64）。
  *
- * 现在一并构建 kova-automation（独立调度进程）。两者共用同一套：
- * bun --compile → 稳定别名 → macOS ad-hoc 签名 → ping/pong 冒烟。
+ * 一并构建 kova-automation（独立调度进程）与 kova（统一 CLI 入口，需与
+ * kova-worker 同目录以解析运行时）。三者共用同一套：
+ * bun --compile → 稳定别名 → macOS ad-hoc 签名 → 冒烟。
  *
  * 优先用 rustc 的 host 三元组；没装 rustc 的开发机回退到 platform/arch 映射表，
  * 保证本地与 CI 矩阵（macos-latest / windows-latest）各自原生构建时产物路径正确。
@@ -64,6 +65,12 @@ const BINARIES = [
     extraEntries: ["src/tools/codemode-worker.ts"],
   },
   { name: "kova-automation", entry: "src/automation/entry.ts", label: "automation", extraEntries: [] },
+  {
+    name: "kova",
+    entry: "../../../packages/kova-cli/src/index.ts",
+    label: "cli",
+    extraEntries: [],
+  },
 ] as const;
 
 // 包根目录（scripts/ 的上一级），bun build 与 outfile 的相对路径都以它为基准。
@@ -391,6 +398,10 @@ async function main(): Promise<void> {
     return;
   }
   for (const binary of built) {
+    if (binary.name === "kova") {
+      await kovaSmokeCheck(triple, binary.compiledPath, runner);
+      continue;
+    }
     await smokeCheck(triple, binary.compiledPath, binary.label, runner);
     // ACP / standalone 冒烟只挂 sidecar（kova-worker）；automation 调度进程
     // 没有 ACP 形态，也不单独跑 agent
@@ -400,6 +411,108 @@ async function main(): Promise<void> {
         standalone: true,
       });
     }
+  }
+}
+
+/**
+ * kova CLI 冒烟：验证版本注入/帮助输出；若同目录已有 kova-worker（宿主架构
+ * 构建会先产出根别名），再走一次 app-server --stdio 的 ping/pong，确认编译后
+ * 的 resolveWorkerCommand 同目录解析与 ndjson 转发都成立。
+ */
+async function kovaSmokeCheck(
+  host: string,
+  binary: string,
+  runner: string[] = [],
+): Promise<void> {
+  const baseEnv = {
+    ...process.env,
+    KOVA_VERSION: undefined,
+    PI_SESSIONS_DIR: undefined,
+    KOVA_SESSIONS_DIR: undefined,
+  };
+  const versionRun = Bun.spawnSync([...runner, binary, "--version"], {
+    env: baseEnv,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const version = versionRun.stdout.toString().trim();
+  if (versionRun.exitCode !== 0 || version !== appVersion) {
+    throw new Error(
+      `kova CLI --version 失败：exit=${versionRun.exitCode} stdout=${JSON.stringify(version)} ` +
+        `期望 ${JSON.stringify(appVersion)} stderr=${versionRun.stderr.toString().slice(0, 500)}`,
+    );
+  }
+  const helpRun = Bun.spawnSync([...runner, binary, "--help"], {
+    env: baseEnv,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (helpRun.exitCode !== 0 || !helpRun.stdout.toString().includes("app-server")) {
+    throw new Error(`kova CLI --help 失败：exit=${helpRun.exitCode}`);
+  }
+  const sibling = join(
+    resolve(binary, ".."),
+    process.platform === "win32" ? "kova-worker.exe" : "kova-worker",
+  );
+  if (!existsSync(sibling)) {
+    console.log(`kova cli smoke check ok (${host}, version=${version}; 无同目录 kova-worker，跳过 app-server 冒烟)`);
+    return;
+  }
+  const sandbox = resolve(pkgRoot, ".build-smoke-kova");
+  rmSync(sandbox, { recursive: true, force: true });
+  mkdirSync(sandbox, { recursive: true });
+  const proc = Bun.spawn([...runner, binary, "app-server", "--stdio", "--data-dir", sandbox], {
+    cwd: sandbox,
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "pipe",
+    env: {
+      ...baseEnv,
+      PI_DB_PATH: undefined,
+      PI_TASK_CWD: undefined,
+      PI_LIBRARY_ROOT: undefined,
+      PI_IDENTITY_DIR: undefined,
+      PI_MEMORY_DIR: undefined,
+      PI_CHECKPOINT_DIR: undefined,
+      PI_TRIGGERS_PATH: undefined,
+      PI_MCP_TASKS_PATH: undefined,
+      PI_SKILLS_DIR: undefined,
+      PI_PLUGINS_DIR: undefined,
+      PI_DESIGN_MD_DIR: undefined,
+    },
+  });
+  let stderr = "";
+  void new Response(proc.stderr).text().then((t) => (stderr = t));
+  const reader = proc.stdout.getReader();
+  const decoder = new TextDecoder();
+  let buf = "";
+  const timer = setTimeout(() => void proc.kill(), 30_000);
+  try {
+    proc.stdin.write(JSON.stringify({ type: "ping", id: "clicheck" }) + "\n");
+    proc.stdin.flush();
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      for (const line of buf.split("\n")) {
+        if (!line.includes("clicheck")) continue;
+        try {
+          const frame = JSON.parse(line) as { id?: string; type?: string };
+          if (frame.id === "clicheck" && frame.type === "pong") {
+            console.log(`kova cli smoke check ok (${host}, version=${version}, app-server ping/pong)`);
+            return;
+          }
+        } catch {
+          /* 半行噪声 */
+        }
+      }
+    }
+    throw new Error(`kova app-server --stdio 没有回应 ping；stderr=${stderr.slice(0, 1000)}`);
+  } finally {
+    clearTimeout(timer);
+    proc.kill();
+    await proc.exited;
+    rmSync(sandbox, { recursive: true, force: true });
   }
 }
 

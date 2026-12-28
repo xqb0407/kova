@@ -58,6 +58,7 @@ import { WorktreesSettings } from "./components/worktrees-settings";
 import { MemorySettings } from "./components/memory-settings";
 import { BackupSettings } from "./components/backup-settings";
 import { StorageSettings } from "./components/storage-settings";
+import { ConfigSyncSettings } from "./components/config-sync-settings";
 import { PersonalizationSettings } from "./components/personalization-settings";
 import { ShortcutSettings } from "./components/shortcut-settings";
 import { SecretsSettings } from "./components/secrets-settings";
@@ -517,6 +518,7 @@ export const SettingsPage: FC<{
           {section === "artifacts" && <ArtifactsSettings />}
           {section === "backup" && <BackupSettings />}
           {section === "storage" && <StorageSettings />}
+          {section === "config-sync" && <ConfigSyncSettings />}
           {section === "shortcuts" && <ShortcutSettings />}
           {section === "archive" && <ArchiveSettings />}
           {section === "projects" && (

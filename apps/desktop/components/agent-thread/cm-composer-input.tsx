@@ -8,6 +8,7 @@ import { EditorView, keymap, placeholder as cmPlaceholder } from "@codemirror/vi
 import { useEffect, useRef, type FC } from "react";
 import { toast } from "@/components/ui/toast";
 import { extractDataUriImageFiles, validatePromptFile } from "@/lib/attachments/prompt-attachments";
+import { isOversizedPastedText } from "@/lib/attachments/pasted-text";
 import { notifyNoModelSelected, useModelGate } from "@/lib/pi/pi-model-gate";
 import {
   collectPromptHistory,
@@ -28,6 +29,7 @@ import {
   directiveInputTheme,
   WHITESPACE_RE,
 } from "./cm-directive";
+import { useAddAttachments } from "./use-add-attachments";
 
 /**
  * CodeMirror 6 版 composer 输入（替代 LexicalComposerInput）：
@@ -235,6 +237,8 @@ export const CmComposerInput: FC<CmComposerInputProps> = ({
   const workspace = useWorkspace();
   const mcp = useMcpServers(workspace);
   const { value, setText, send, canSend, isDisabled } = unstable_useComposerInput();
+  // 超长粘贴文本落盘入口（与「+」菜单/拖拽共用一条附件添加管线）
+  const { addPastedText } = useAddAttachments();
   const aria = unstable_useTriggerPopoverAriaProps();
   const registry = INTERNAL.useComposerInputPluginRegistryOptional();
   const popoverRoot = unstable_useTriggerPopoverRootContextOptional();
@@ -252,8 +256,8 @@ export const CmComposerInput: FC<CmComposerInputProps> = ({
   const editableComp = useRef(new Compartment()).current;
 
   // 闭包镜像：view 创建后 handler 里读最新 props/runtime（避免重建 view）
-  const latestRef = useRef({ submitMode, cancelOnEscape, standalone, blocked, canSend, isDisabled, aui, registry, popoverRoot, setText, send, threadId, noModel, noModelHint, queueCount, queueHasAny, queueGuard, recallHistory });
-  latestRef.current = { submitMode, cancelOnEscape, standalone, blocked, canSend, isDisabled, aui, registry, popoverRoot, setText, send, threadId, noModel, noModelHint, queueCount, queueHasAny, queueGuard, recallHistory };
+  const latestRef = useRef({ submitMode, cancelOnEscape, standalone, blocked, canSend, isDisabled, aui, registry, popoverRoot, setText, send, threadId, noModel, noModelHint, queueCount, queueHasAny, queueGuard, recallHistory, addPastedText });
+  latestRef.current = { submitMode, cancelOnEscape, standalone, blocked, canSend, isDisabled, aui, registry, popoverRoot, setText, send, threadId, noModel, noModelHint, queueCount, queueHasAny, queueGuard, recallHistory, addPastedText };
   const valueRef = useRef(value);
   valueRef.current = value;
   const placeholderRef = useRef(placeholder);
@@ -527,30 +531,47 @@ export const CmComposerInput: FC<CmComposerInputProps> = ({
               const s = latestRef.current;
               const files = Array.from(event.clipboardData?.files ?? []);
               if (files.length === 0) {
+                if (!s.aui.thread.getState().capabilities.attachments) return false;
+                const pasted = event.clipboardData?.getData("text/plain") ?? "";
                 // 剪贴板没有文件条目、文本里却带 data URI 图片（从 devtools/看图应用
                 // 复制）：转成附件，别把 base64 当草稿文本插进来——旧链路原样进 CM，
                 // 发送后用户消息里就是一大段 base64（图片该走附件通道出缩略图）。
-                if (!s.aui.thread.getState().capabilities.attachments) return false;
-                const pasted = event.clipboardData?.getData("text/plain") ?? "";
-                if (!pasted.includes("data:image/")) return false;
-                const extracted = extractDataUriImageFiles(pasted);
-                if (extracted.files.length === 0) return false;
-                event.preventDefault();
-                let converted = 0;
-                for (const file of extracted.files) {
-                  const err = validatePromptFile(file);
-                  if (err) {
-                    toast.error(err);
-                    continue;
+                if (pasted.includes("data:image/")) {
+                  const extracted = extractDataUriImageFiles(pasted);
+                  if (extracted.files.length > 0) {
+                    event.preventDefault();
+                    let converted = 0;
+                    for (const file of extracted.files) {
+                      const err = validatePromptFile(file);
+                      if (err) {
+                        toast.error(err);
+                        continue;
+                      }
+                      converted += 1;
+                      void s.aui.composer.addAttachment(file).catch(() => {});
+                    }
+                    // 全部不合格时保留原文（不吞用户内容，toast 已说明原因）；
+                    // 否则把剥掉 URI 的剩余文字插回光标处（内联场景常伴随说明文字）
+                    const rest = converted > 0 ? extracted.rest : pasted;
+                    if (rest.trim()) activeView.dispatch(activeView.state.replaceSelection(rest));
+                    return true;
                   }
-                  converted += 1;
-                  void s.aui.composer.addAttachment(file).catch(() => {});
                 }
-                // 全部不合格时保留原文（不吞用户内容，toast 已说明原因）；
-                // 否则把剥掉 URI 的剩余文字插回光标处（内联场景常伴随说明文字）
-                const rest = converted > 0 ? extracted.rest : pasted;
-                if (rest.trim()) activeView.dispatch(activeView.state.replaceSelection(rest));
-                return true;
+                // 超长纯文本（见 lib/attachments/pasted-text）：落盘成 .txt 文档附件，
+                // 输入框只留芯片——几万字正文塞进 CM 会让打字/回滚/每次 setText
+                // 全量重渲染卡死，用户气泡里也要占一整屏。落盘失败（网页端无本地
+                // FS / 写盘错误）仍把原文插回光标处，绝不吞掉用户内容。
+                if (isOversizedPastedText(pasted)) {
+                  event.preventDefault();
+                  void s.addPastedText(pasted, s.threadId).then((ok) => {
+                    if (ok) return;
+                    const v = viewRef.current;
+                    if (destroyed || !v) return;
+                    v.dispatch(v.state.replaceSelection(pasted));
+                  });
+                  return true;
+                }
+                return false;
               }
               if (!s.aui.thread.getState().capabilities.attachments) return false;
               event.preventDefault();

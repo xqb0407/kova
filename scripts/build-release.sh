@@ -65,7 +65,7 @@ fi
 
 echo "== 3/5 sidecar（bun --compile + ping/pong 冒烟）=="
 bun run build:sidecar
-ok "sidecar/automation 产物：apps/electron/binaries/mac-$MAC_ARCH/{kova-worker,kova-automation}"
+ok "sidecar/automation/cli 产物：apps/electron/binaries/mac-$MAC_ARCH/{kova-worker,kova-automation,kova}"
 
 echo "== 4/5 前端静态导出 + 主进程 =="
 bun run build:renderer   # next build → out/，并自动同步到 apps/electron/renderer-out

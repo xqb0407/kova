@@ -62,6 +62,16 @@ import {
   hydrateCodeComments,
 } from "@/lib/composer/code-comment-store";
 import type { CodeCommentEntry } from "@/lib/composer/code-comment-store";
+import {
+  buildChatAnnotationsBlock,
+  chatAnnotationsFromContent,
+  type ChatAnnotation,
+} from "@/lib/composer/chat-annotation";
+import {
+  addChatAnnotations,
+  clearChatAnnotations,
+  listChatAnnotations,
+} from "@/lib/composer/chat-annotation-store";
 import { expandCommitDirectives } from "@/lib/composer/commit-reference";
 import { buildWorkspaceContextBlock } from "@/lib/composer/workspace-reference";
 import { buildLibraryContext } from "@/lib/composer/library-reference";
@@ -70,7 +80,10 @@ import { prefetchLibraryNoteBodies } from "@/lib/composer/library-note-inline";
 import { prefetchLibraryAutoHints } from "@/lib/composer/library-auto-hints";
 import { isImageMimeOk } from "@/lib/attachments/prompt-attachments";
 import { projectFolderFor } from "@/lib/workspace/library-save-note";
-import { piSessionCwdMap } from "@/lib/pi/pi-thread-adapter";
+import {
+  piSessionCwdMap,
+  piStoreKeyForThread,
+} from "@/lib/pi/pi-thread-adapter";
 import { isLibraryAutoRecallEnabled } from "@/lib/settings/library-recall-pref";
 import { armPromoteAnchor, clearPromoteAnchor } from "@/lib/ui/promote-anchor";
 import { noteSpan } from "@/components/debug/perf-store";
@@ -139,7 +152,15 @@ export interface PiThreadControllerLike {
   getProjectedMessages(): readonly ThreadMessageLike[];
   getMessageRepository(): ExportedMessageRepository;
   getVersion(): number;
-  connect(): () => void;
+  /** 事件订阅是否仍在线（30s 空闲退订/换代后为 false）。切回已加载控制器时
+   *  用它判断状态是否还随事件实时更新，避免无谓地重拉整份快照。 */
+  isLive?(): boolean;
+  /** 最近一次 load() 是否失败（loadState 没有 failed 取值，失败也落回 loaded，
+   *  调用方据此决定切回时是否要重试而不是把失败态当缓存命中）。 */
+  loadFailed?(): boolean;
+  /** 建立事件订阅；options.includeSnapshot 默认 true（直接调用方沿用重挂
+   *  播种快照的契约），usePiThreadStore 由自己的 load() 统一负责快照时传 false。 */
+  connect(options?: { includeSnapshot?: boolean }): () => void;
   subscribe(listener: () => void): () => void;
   subscribeMetadata(listener: () => void): () => void;
   subscribeMessages(listener: () => void): () => void;
@@ -310,6 +331,8 @@ export const buildPiSendInput = (
   streamingBehavior: "followUp" | "steer" | undefined,
   /** 自动召回隐藏块（发送汇聚点预取，标题/路径 only） */
   autoHints?: string | null,
+  /** 当前线程草稿里的划词注释（原文 + 可选评论） */
+  annotations?: readonly ChatAnnotation[],
 ): PiSendMessageInput => {
   const parts = appendMessageParts(message);
 
@@ -377,6 +400,11 @@ export const buildPiSendInput = (
       getCodeComment,
     );
     if (codeCommentsBlock) contextBlocks.push(codeCommentsBlock);
+    // 划词注释（划词 → 添加注释）：原文 + 评论写进隐藏块，模型据此理解
+    // 用户在针对哪段话提要求；展示层还原成注释卡片，不进正文气泡
+    if (annotations && annotations.length > 0) {
+      contextBlocks.push(buildChatAnnotationsBlock(annotations));
+    }
     // 工作区文件/文件夹：芯片留在正文（气泡显示芯片），路径细节进隐藏块
     const workspaceRefsBlock = buildWorkspaceContextBlock(userText);
     if (workspaceRefsBlock) contextBlocks.push(workspaceRefsBlock);
@@ -665,6 +693,9 @@ export class PiThreadController implements PiThreadControllerLike {
   private stopReconcileTimer: ReturnType<typeof setTimeout> | null = null;
   private stopReconcileCycles = 0;
   private loadPromise: Promise<void> | null = null;
+  /** 最近一次 load() 是否失败：失败时 loadState 仍回 loaded（带 lastError），
+   *  单独记一位避免 usePiRuntime 把失败态当缓存命中而不再重试。 */
+  private lastLoadFailed = false;
   private messageFlushScheduled = false;
   /** 改动（稳定消息 id）：乐观用户消息的自生成 id 序号（`pi-optimistic:${n}`）。 */
   private optimisticUserSeq = 0;
@@ -718,16 +749,22 @@ export class PiThreadController implements PiThreadControllerLike {
     return this.version;
   }
 
-  public connect() {
+  public isLive(): boolean {
+    return this.unsubscribeFromEvents !== null;
+  }
+
+  public loadFailed(): boolean {
+    return this.lastLoadFailed;
+  }
+
+  public connect(options?: { includeSnapshot?: boolean }) {
     this.connectionRetainers += 1;
-    // 订阅（重新）建立时一律先播种权威快照，不再按 loadState 跳过。
-    // 旧条件 `loadState !== "loaded"` 只防了重复冷读，却漏了「打开过、切走后
-    // 又重挂」的控制器：那时 load() 的回程会被流式事件水位判为 overtaken 丢弃
-    // （见 applySnapshot），而订阅又因为已加载不播种，runStatus/在飞 partial
-    // 就永远停在切走前——侧边栏在转，输入框却是「发送」；没有 partial 基底时
-    // 客户端还会把后续 message_update 全丢帧。播种走 dispatch（与实时事件同一
-    // 水位序，不经过 overtaken 判定），重挂即可自愈。
-    this.ensureEventSubscription({ includeSnapshot: true });
+    // 默认仍在（重新）订阅时播种权威快照（直接调用方契约 / 运行态分叉自愈）。
+    // usePiThreadStore 负责调度 load() 的快照时机，因此传 includeSnapshot:false，
+    // 避免每次切会话同时触发 load() + 订阅播种两份整份快照/两次 JSON.parse。
+    this.ensureEventSubscription({
+      includeSnapshot: options?.includeSnapshot !== false,
+    });
     return () => {
       this.connectionRetainers = Math.max(0, this.connectionRetainers - 1);
       this.maybeDisconnectFromEvents();
@@ -832,7 +869,11 @@ export class PiThreadController implements PiThreadControllerLike {
     ) {
       return;
     }
+    // 先取出再清空：此前直接先置 null 再没调用，client 的订阅回调从未退订，
+    // 每次切会话/淘汰控制器都会把整份控制器和快照钉在 client listeners 里
+    const unsubscribeEvents = this.unsubscribeFromEvents;
     this.unsubscribeFromEvents = null;
+    unsubscribeEvents?.();
     this.unsubscribeFromPromptStart?.();
     this.unsubscribeFromPromptStart = null;
     this.unsubscribeFromPromptEnd?.();
@@ -886,6 +927,7 @@ export class PiThreadController implements PiThreadControllerLike {
       })
       .catch((error: unknown) => {
         if (this.loadPromise !== request) throw error;
+        this.lastLoadFailed = true;
         this.setState({
           ...this.state,
           loadState: "loaded",
@@ -960,6 +1002,14 @@ export class PiThreadController implements PiThreadControllerLike {
     const commentIds = sendParts.flatMap((part) =>
       part.type === "text" ? collectCodeCommentIds(part.text) : [],
     );
+    // 划词注释：草稿存在按线程键控的 store 里（不在 AppendMessage 里）；发送
+    // 汇聚点读出来并入隐藏块，成功后清草稿与高亮。内部注入（后台任务报告等）
+    // 不携带用户草稿注释。
+    const annotationKey = piStoreKeyForThread(this.threadId);
+    const draftAnnotations = options?.internal
+      ? []
+      : listChatAnnotations(annotationKey);
+    const annotationIds = draftAnnotations.map((entry) => entry.id);
     // 自动召回的工作空间优先：会话有项目 cwd 时，命中 `项目/<目录名>/` 的
     // 笔记稳定提前（与 @ 选择器同规则；无目录任务不 boost）
     const sessionCwd = piSessionCwdMap.get(this.threadId);
@@ -976,7 +1026,12 @@ export class PiThreadController implements PiThreadControllerLike {
       prefetchLibraryNoteBodies(sendParts),
     ]);
     for (const rel of hintResult?.rels ?? []) this.autoHintedRels.add(rel);
-    const built = buildPiSendInput(message, behavior, hintResult?.block ?? null);
+    const built = buildPiSendInput(
+      message,
+      behavior,
+      hintResult?.block ?? null,
+      draftAnnotations,
+    );
     // 所有发送都带预生成 id：排队条目 id 与协议 reqId 同值（逐项操作按它命
     // 中服务端），起跑/终结通知也按它找回本条消息（见 pendingPromptMessages）
     const requestId = options?.requestId ?? this.newQueueRequestId();
@@ -1006,6 +1061,7 @@ export class PiThreadController implements PiThreadControllerLike {
       try {
         const result = await this.sendQueued(input, behavior ?? "followUp");
         clearCodeComments(commentIds);
+        clearChatAnnotations(annotationKey, annotationIds);
         return result;
       } catch (error) {
         // 入队失败（上限/传输异常）：本条不会起跑，撤掉待上屏登记；
@@ -1031,6 +1087,7 @@ export class PiThreadController implements PiThreadControllerLike {
         throw error;
       }
       clearCodeComments(commentIds);
+      clearChatAnnotations(annotationKey, annotationIds);
       return;
     }
 
@@ -1074,6 +1131,7 @@ export class PiThreadController implements PiThreadControllerLike {
       throw error;
     }
     clearCodeComments(commentIds);
+    clearChatAnnotations(annotationKey, annotationIds);
   }
 
   /** 重新生成：core 传的 parentId 是「被重生成 assistant 的前一条消息 id」，
@@ -1140,6 +1198,14 @@ export class PiThreadController implements PiThreadControllerLike {
       if (dataPart.name !== "codeComments") continue;
       const comments = dataPart.data?.comments;
       if (comments && comments.length > 0) hydrateCodeComments(comments);
+    }
+    // 划词注释同理回填：重发生成的正文由 sendUserAppend 从 store 重新并入
+    // 隐藏块，否则编辑重发会静默丢掉注释。
+    const restoredAnnotations = chatAnnotationsFromContent(
+      typeof target.content === "string" ? [] : target.content,
+    );
+    if (restoredAnnotations.length > 0) {
+      addChatAnnotations(piStoreKeyForThread(this.threadId), restoredAnnotations);
     }
     await this.client.truncateToSeq(this.threadId, Number(match[1]));
     // 下界传 0（全文匹配）：见 sendUserAppend 头注——截断快照收缩在飞数组后，
@@ -1838,6 +1904,9 @@ export class PiThreadController implements PiThreadControllerLike {
   }
 
   private applySnapshot(snapshot: PiThreadSnapshot, sequenceAtStart: number) {
+    // 快照成功落定即清失败标记（含订阅播种/重挂自愈的快照）；load 失败后的
+    // 切回重试才会命中。
+    this.lastLoadFailed = false;
     const currentSequence = this.state.lastSeq;
     // Live records stamp snapshots at handle time, so an uncontested snapshot
     // behind the request-start watermark belongs to a rebuilt record.

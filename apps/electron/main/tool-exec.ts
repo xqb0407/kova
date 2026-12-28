@@ -2190,6 +2190,8 @@ export async function handleTool(id: string, p: any): Promise<any> {
       case "browser_check":
       case "browser_drag":
       case "browser_evaluate":
+      // 样式通道：只接受 CSS 文本（不执行脚本），因此不触发 agent.evaluate 的站点授权
+      case "browser_inject_css":
       case "browser_wait_for":
       case "browser_state":
       case "browser_dialog":

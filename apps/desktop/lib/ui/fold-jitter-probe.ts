@@ -18,7 +18,7 @@
  *  · mt  = 折叠根上方那块（消息正文容器）的 top —— "整条 message 有没有动"
  *  · w   = 这一帧 scrollTop 的变更来源：
  *      clamp  = 浏览器收缩夹取（内容变矮，scrollTop 被压到新的 mx）
- *      lock   = 折叠锁回钉（useScrollLock）
+ *      lock   = 折叠锁回钉（fold-scroll-coordinator）
  *      follow = 贴尾写（ViewportScrollManager）
  *      pin    = 钉顶写（ViewportScrollManager）
  *      user   = 用户手势（滚轮/触摸/翻页键/拖滚动条）

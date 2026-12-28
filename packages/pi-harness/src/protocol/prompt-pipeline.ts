@@ -54,8 +54,15 @@ import {
   syncRunPrompt,
 } from "../agent/modes";
 import { invalidateGitSnapshots } from "../agent/git-prompt";
-import { pauseGoalOnTurnError, syncGoalOnUserPrompt } from "../goal/goal";
+import { lookupSessionReload } from "../sessions/registry";
+import { applyModelAnomalyWarnings } from "../agent/model-anomaly";
+import { REPETITION_LOOP_MAX_RESENDS } from "../agent/repetition-loop";
+import { getGoal, pauseGoalOnTurnError, syncGoalOnUserPrompt } from "../goal/goal";
 import { emitPlanningState } from "../agent/modes";
+import {
+  lastAssistantTextOf,
+  recordInboxSessionTaskCompletion,
+} from "../inbox/session-task";
 import { settleStalePlanApprovals } from "../sessions/plan-approval";
 import { cancelPendingMcpApprovals } from "../mcp/mcp-tools";
 import { cancelPendingMcpElicitations } from "../mcp/elicitation";
@@ -121,6 +128,7 @@ import {
   knowledgeRefsRecord,
   libraryRootGet,
   sessionTouch,
+  sessionSetUnread,
   sessionGet,
   sessionPrefsSet,
   leaseWorktreeSession,
@@ -130,6 +138,7 @@ import {
   discardWorktreeSession,
 } from "../storage/hostdb";
 import { prepareCopyWorkspace, removeCopySnapshot } from "../teams/copy-isolation";
+import { getAutomationPolicy } from "../automation/policy";
 import {
   attachedDelegations,
   delegationAlertText,
@@ -396,6 +405,18 @@ export function makeMidTurnCompactionHook(
     // 压缩若触发则其 slice() 快照自然带上增强后的文本
     augmentTruncatedToolCallErrors(run.agent.state.messages);
     augmentRepeatedFailureCalls(run.agent.state.messages);
+    const boundaryIndex = (run.prepareNextTurnIndex ?? 0) + 1;
+    run.prepareNextTurnIndex = boundaryIndex;
+    // 模型异常护栏：重复成功调用 / 相同结果重复的非阻塞 warning（只改内存文本）
+    const anomaly = applyModelAnomalyWarnings(run.agent.state.messages);
+    if (anomaly.warnings.length > 0) {
+      logAt(
+        "event",
+        `model-anomaly: ${anomaly.warnings
+          .map((w) => `${w.category}:${w.toolName}x${w.count}`)
+          .join(", ")} injected=${anomaly.injected}`,
+      );
+    }
     if (run.stopRequested || signal?.aborted) return undefined;
     // 轻清理先行（90% 触发）：清旧工具结果可能直接把占用拉回阈值下，省一次
     // 全量压缩；叙事（用户/助手轮）全保，压缩后"只剩转述"的失忆窗口推迟出现。
@@ -411,6 +432,22 @@ export function makeMidTurnCompactionHook(
       );
     }
     if (!needsCompaction(run)) return undefined;
+    // 压缩快速回填熔断：最近 3 个 prepareNextTurn 边界内已经压过 ≥2 次，或本轮
+    // 累计 ≥3 次 → 跳过本次自动阈值压缩（微压缩仍已执行；显式压缩与溢出恢复不受限）
+    const recentThresholdCompactions = (run.thresholdCompactionAt ?? []).filter(
+      (index) => boundaryIndex - index <= 3,
+    ).length;
+    const totalThresholdCompactions = run.midTurnCompactionCount ?? 0;
+    if (
+      recentThresholdCompactions >= 2 ||
+      totalThresholdCompactions >= 3
+    ) {
+      logAt(
+        "event",
+        `mid-turn compaction breaker tripped (recent=${recentThresholdCompactions}, total=${totalThresholdCompactions}) -> ${run.sessionId}`,
+      );
+      return undefined;
+    }
     notify("start");
     logAt("event", `mid-turn compaction: threshold crossed -> ${run.sessionId}`);
     const outcome = await runCompaction(run, "threshold", opts);
@@ -419,6 +456,13 @@ export function makeMidTurnCompactionHook(
       notify("failed");
       return undefined;
     }
+    run.thresholdCompactionAt = [
+      ...(run.thresholdCompactionAt ?? []).filter(
+        (index) => boundaryIndex - index < 10,
+      ),
+      boundaryIndex,
+    ];
+    run.midTurnCompactionCount = totalThresholdCompactions + 1;
     notify("complete", outcome);
     // 0.99 迁移：AgentContext 无 systemPrompt 字段（提示词由 messages 首条
     // system 消息承载，runCompaction 已保留头部），直接回传 state 快照
@@ -711,6 +755,14 @@ export async function dispatchPrompt(
   onOutcome?: (outcome: PromptTurnOutcome) => void,
 ) {
   const threadId = String(msg.threadId ?? "default");
+  // 单任务重启进行中：等它释放旧实例并从转录重建完再排队/派发，避免把新输入
+  // 投给正在被释放的 run / 在重载窗口物化第二个 Agent。无重载时不 await
+  // （保持入队等既有路径的同步时序，不引入额外微任务让队列快照延迟可见）。
+  const pendingReload = lookupSessionReload([
+    threadId,
+    typeof msg.sessionId === "string" ? msg.sessionId : undefined,
+  ]);
+  if (pendingReload) await pendingReload.catch(() => undefined);
 
   // 本线程上一轮未结束（或本线程队列非空）→ 进该线程 FIFO 队列，前端经
   // data-queue-state 快照渲染排队条。其他线程忙与本线程无关（并行跑各自的 turn）。
@@ -924,6 +976,49 @@ function finalizeTurnTiming(run: Running | undefined): void {
   }
 }
 
+/**
+ * 收件箱任务回投（kind=task）：从收件箱「交给 Agent」发起的会话在本轮用户
+ * 对话收尾/失败时写回完成/失败/停止条目。internal 轮（后台报告/目标续跑/
+ * automation）不是用户对话；带目标的轮由 goal 条目覆盖，不出重复提示；
+ * 删除会话导致的中止不再为已删除的会话补条目。
+ */
+function recordInboxTaskOutcome(args: {
+  threadId: string;
+  sessionId: string;
+  msg: Record<string, unknown>;
+  reqId: string;
+  messages: readonly unknown[];
+  startedAt?: number;
+  ok: boolean;
+  stopped: boolean;
+  error?: string;
+  stopReason?: RunTerminationReason;
+}): void {
+  if (args.stopReason === "session_delete") return;
+  // 桌面桥对缺省字段会显式发 null（不是 undefined）：null 等同未指定
+  const source = args.msg.source;
+  if (
+    args.msg.internal === true ||
+    (source !== undefined && source !== null && source !== "user") ||
+    getGoal(args.threadId)
+  ) {
+    return;
+  }
+  const reply = lastAssistantTextOf(args.messages);
+  recordInboxSessionTaskCompletion({
+    threadId: args.threadId,
+    sessionId: args.sessionId,
+    userText: typeof args.msg.text === "string" ? args.msg.text : "",
+    ok: args.ok,
+    stopped: args.stopped,
+    ...(args.error ? { error: args.error } : {}),
+    ...(reply ? { reply } : {}),
+    ...(args.startedAt !== undefined ? { startedAt: args.startedAt } : {}),
+    finishedAt: Date.now(),
+    turnId: args.reqId,
+  });
+}
+
 /** 单个 prompt turn 的完整执行（原 dispatchPrompt 主体）：会话准备段入管理队列
  *  串行执行，agent.prompt 长任务在队列外运行。
  *
@@ -962,6 +1057,13 @@ async function runPromptTurn(
     // 崩在 agent 开跑之后：run 可能还挂着活动轮/子代理，一并停掉，否则线程回不到空闲
     const run = running.get(threadId);
     if (run) {
+      // 内层 finally 已结算过（done/failed/interrupted）的轮不再补失败条目：
+      // 例如 onOutcome 回调自身抛错时，不能把已写好的完成结果翻成失败
+      const settledPhase = run.runState?.phase;
+      const alreadySettled =
+        settledPhase === "done" ||
+        settledPhase === "failed" ||
+        settledPhase === "interrupted";
       run.stopRequested = true;
       try {
         run.agent.abort();
@@ -975,6 +1077,20 @@ async function runPromptTurn(
       // （Stop/退出）的轮保留原始终止原因，不被 failed 覆盖。
       if (run.runState?.phase !== "interrupted") {
         recordRunState(run, { phase: "failed", reason: "error" });
+      }
+      if (!alreadySettled) {
+        recordInboxTaskOutcome({
+          threadId,
+          sessionId: run.sessionId,
+          msg,
+          reqId,
+          messages: run.agent.state.messages,
+          startedAt: run.turnStartedAt,
+          ok: false,
+          stopped: false,
+          error: errorText,
+          stopReason: run.stopReason,
+        });
       }
     }
     // 先清路由再发 chunk：activeReqByThread 还指着这条死流的话，finish 会落空
@@ -1126,6 +1242,18 @@ async function runTurnBody(
       // 起轮就失败：goal 不会再有 turn_end 来续跑，必须在这里收口
       pauseGoalOnTurnError(run, "model turn ended with error");
       recordRunState(run, { phase: "failed", reason: "error" });
+      recordInboxTaskOutcome({
+        threadId,
+        sessionId: run.sessionId,
+        msg,
+        reqId,
+        messages: run.agent.state.messages,
+        startedAt: run.turnStartedAt,
+        ok: false,
+        stopped: false,
+        error: errorText,
+        stopReason: run.stopReason,
+      });
       onOutcome?.({ ok: false, errorText });
       return;
     }
@@ -1234,12 +1362,19 @@ async function runTurnBody(
   );
   // 长度截断自动续跑预算按轮重置（用户每发一条消息重新给满 MAX_LENGTH_CONTINUES 次）
   run.lengthContinues = 0;
+  // 重复循环检测/重发状态按轮重置
+  run.repetitionLoopResends = 0;
+  run.repetitionLoopDetector = undefined;
+  run.repetitionLoopAbort = null;
+  run.repetitionLoopYield = false;
+  // mid-turn 压缩熔断计数按轮重置
+  run.prepareNextTurnIndex = 0;
+  run.thresholdCompactionAt = [];
+  run.midTurnCompactionCount = 0;
   // 流中断重试状态同款按轮清零：上一轮残留的待重试/暂缓错误不能漏到新轮
   run.streamRetryPending = undefined;
   run.deferredStreamError = undefined;
   run.activeTurnIsStreamRetry = false;
-  // autoVerify 验证注入预算同款按轮重置
-  run.verifyContinues = 0;
   // Stop 钩子要求继续工作的预算同款按轮重置
   run.stopHookContinues = 0;
   // 逐工具审批（含 plan_exit 确认）/挂起提问/MCP 审批理论上不会跨 turn 遗留
@@ -1527,22 +1662,26 @@ async function runTurnBody(
           run.deferredStreamError = undefined;
           return;
         }
-        if (retry.attempt > MAX_LENGTH_CONTINUES) {
+        const isContinue = retry.mode === "continue";
+        const maxAttempts = isContinue
+          ? REPETITION_LOOP_MAX_RESENDS
+          : MAX_LENGTH_CONTINUES;
+        if (retry.attempt > maxAttempts) {
           flushDeferred();
           return;
         }
         if (queueSnapshot(threadId).length > 0) {
           logAt(
             "event",
-            "stream-interrupted turn: yielding to queued user input (retry cancelled)",
+            `${isContinue ? "repetition-loop" : "stream-interrupted"} turn: yielding to queued user input (retry cancelled)`,
           );
           flushDeferred();
           return;
         }
-        // 先确认续跑文本可提取，再清暂缓错误：空文本属于异常数据，
-        // 此时应把原始错误报出去而不是静默丢掉。
-        const retryText = agentMessageText(retry.message);
-        if (!retryText.trim()) {
+        // prompt 模式先确认续跑文本可提取，再清暂缓错误：空文本属于异常数据，
+        // 此时应把原始错误报出去而不是静默丢掉。continue 模式按原上下文重发。
+        const retryText = isContinue ? undefined : agentMessageText(retry.message!);
+        if (!isContinue && !retryText?.trim()) {
           flushDeferred();
           return;
         }
@@ -1558,18 +1697,31 @@ async function runTurnBody(
             data: {
               phase: "retrying",
               attempt: retry.attempt,
-              maxRetries: MAX_LENGTH_CONTINUES,
+              maxRetries: maxAttempts,
               delayMs: 0,
-              code: "STREAM_INTERRUPTED",
-              error: retry.errorMessage ?? "模型流连接中断",
+              code: isContinue ? "MODEL_REPETITION_LOOP" : "STREAM_INTERRUPTED",
+              error:
+                retry.errorMessage ??
+                (isContinue ? "模型输出重复循环，已丢弃并重发" : "模型流连接中断"),
             },
           },
           run.sessionId,
         );
         run.activeTurnIsStreamRetry = true;
         try {
-          await runStep(retryText, []);
-          await recoverOverflow(() => runStep(retryText, []));
+          if (isContinue) {
+            const continueStep = async () => {
+              beginRun(threadId);
+              const promptPromise = run.agent.continue();
+              if (run.stopRequested) run.agent.abort();
+              await promptPromise;
+            };
+            await continueStep();
+            await recoverOverflow(() => continueStep());
+          } else {
+            await runStep(retryText!, []);
+            await recoverOverflow(() => runStep(retryText!, []));
+          }
         } finally {
           run.activeTurnIsStreamRetry = false;
         }
@@ -1839,7 +1991,34 @@ async function runTurnBody(
       }
     }
     setActiveReqId(threadId, null);
-    persist(run);
+    // 未读事实源在 sidecar（sessions.unread）：只有真实用户对话（非 internal/
+    // 自动化/非 user 来源）、正常完成（非停止/错误）的主会话才标未读；正在看
+    // 该会话的桌面端会在轮末或切回时调 mark_session_read 清掉。失败静默——
+    // 未读标记失败不能挡住后续并入回收与运行账本收口。
+    const source = msg.source;
+    const nonUserSource =
+      source !== undefined && source !== null && source !== "user";
+    const shouldMarkUnread =
+      msg.internal !== true &&
+      !nonUserSource &&
+      !run.stopRequested &&
+      !effectiveTurnError &&
+      run.sessionKind !== "side_chat" &&
+      !getAutomationPolicy(threadId);
+    // 先落盘增量消息（保持原有收尾顺序），随后旁路标未读：
+    // 不把未读写库塞进 persist / finally 同步等待链——未读是旁路状态，
+    // host_query 慢或超时不该阻塞并入回收与运行账本收口；也不依赖 persist 的
+    // 增量早退分支（消息已全部落盘时同样要标未读）。
+    await persist(run).catch((err) => {
+      logErr("turn end persist failed:", err);
+    });
+    if (shouldMarkUnread) {
+      void sessionSetUnread(run.sessionId, true)
+        .then(() => {
+          sendSessionsChanged("updated", run.sessionId);
+        })
+        .catch((err) => logErr("turn end mark unread failed:", err));
+    }
     // 并入回收（「并入不丢」保证）：注入后本轮始终没给出回应的条目回队该线程
     // 队列尾（queue_update 广播，前端 pill 恢复显示、「已并入」徽标让位），由
     // 既有链节/接力泵按普通轮次派发——失败并入自动降级为排队，绝不静默丢消息。
@@ -1921,6 +2100,18 @@ async function runTurnBody(
         ...(effectiveTurnError ? { reason: "error" as const } : {}),
       });
     }
+    recordInboxTaskOutcome({
+      threadId,
+      sessionId: run.sessionId,
+      msg,
+      reqId,
+      messages: run.agent.state.messages,
+      startedAt: run.turnStartedAt,
+      ok: !run.stopRequested && !effectiveTurnError,
+      stopped: run.stopRequested === true,
+      ...(effectiveTurnError ? { error: effectiveTurnError } : {}),
+      stopReason: run.stopReason,
+    });
     onOutcome?.(outcome);
   }
 }

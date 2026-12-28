@@ -34,11 +34,11 @@ export const RowSlot: FC<{
   active: boolean;
 }> = memo(function RowSlot({ time, meta, active }) {
   return (
-    <span className="pointer-events-none relative flex h-4 w-24 shrink-0 items-center justify-end">
+    <span className="pointer-events-none relative flex h-4 w-36 shrink-0 items-center justify-end overflow-hidden">
       {meta ? (
         <span
           className={cn(
-            "absolute inset-y-0 right-0 flex items-center truncate text-xs text-muted-foreground transition-opacity",
+            "absolute inset-y-0 right-0 block max-w-full overflow-hidden text-ellipsis whitespace-nowrap text-xs text-muted-foreground transition-opacity",
             active ? "opacity-100" : "opacity-0",
           )}
         >
@@ -48,7 +48,7 @@ export const RowSlot: FC<{
       {time ? (
         <span
           className={cn(
-            "absolute inset-y-0 right-0 flex items-center text-xs leading-none tabular-nums text-muted-foreground transition-opacity",
+            "absolute inset-y-0 right-0 flex items-center text-xs leading-none tabular-nums whitespace-nowrap text-muted-foreground transition-opacity",
             active && meta ? "opacity-0" : "opacity-100",
           )}
         >

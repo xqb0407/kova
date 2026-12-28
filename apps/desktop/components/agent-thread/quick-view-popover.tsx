@@ -3,6 +3,7 @@
 import dynamic from "next/dynamic";
 import {
   memo,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -21,7 +22,6 @@ import {
   LoaderCircleIcon,
   MessageCircleIcon,
   MessageCirclePlusIcon,
-  PackageIcon,
   PanelTopIcon,
   RotateCcwIcon,
   Settings2Icon,
@@ -34,8 +34,20 @@ import { closeQuickView, toggleQuickView, useQuickViewOpen } from "@/lib/quick-v
 import { groupArtifacts } from "@/lib/quick-view-model";
 import { useIsAskMode } from "@/lib/pi/pi-session-mode";
 import { useCurrentAppMode } from "@/lib/pi/pi-session-app-mode";
-import { useWorkspace } from "@/lib/workspace/workspace-store";
-import { useGitStatus } from "@/lib/git/git-status";
+import {
+  useActiveGitRepo,
+  useGitRepos,
+  useRepoStats,
+  useWorkspaceGitDirs,
+} from "@/lib/git/git-repos";
+import type { GitRepoRef } from "@/lib/git/git";
+import { gitRepoDiffLines, type GitRepoDiffLines } from "@/lib/git/git";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { focusPanelTab } from "@/lib/panels/panel-tabs";
 import {
   piSessionIdForThread,
@@ -62,6 +74,7 @@ import {
   addCommitToComposer,
   GitGraphDialog,
 } from "@/components/agent-thread/agent-panel/git-graph";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 /**
  * 快速查看（Header 上的「扫一眼」入口）：不开右侧面板即可查看会话的
@@ -95,6 +108,16 @@ const FileTypeIcon = dynamic(
 function openAgentPanel(): void {
   window.dispatchEvent(new Event("agent-panel:open"));
 }
+
+/** 行按钮：与输入框上方胶囊菜单同一口径（list-row：h-8 / px-2 / 满色文字、
+ *  hover/active 走 bg-hover / bg-active token）。分区内容直接铺在浮层上
+ *  （不再套灰色内嵌块），hover 底色落在浮层白底上才够清楚。 */
+const QV_ROW = cn(
+  "flex h-8 w-full min-w-0 items-center gap-2.5 rounded-md px-2 text-left text-sm text-foreground/90 transition-colors",
+  "hover:bg-hover hover:text-foreground active:bg-active",
+  "focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none",
+  "disabled:cursor-not-allowed disabled:opacity-60",
+);
 
 /* ------------------------------ Header 按钮 ------------------------------ */
 
@@ -240,7 +263,6 @@ const SideChatsSection: FC<{ threadId: string }> = ({ threadId }) => {
   return (
     <QuickSection
       title="辅助会话"
-      icon={MessageCircleIcon}
       trailing={total > 0 ? total : undefined}
       defaultOpen={false}
     >
@@ -254,22 +276,34 @@ const SideChatsSection: FC<{ threadId: string }> = ({ threadId }) => {
             <ul className="flex flex-col gap-0.5">
               {sides.map((side) => (
                 <li key={side.sessionId}>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void reopenAuxiliarySession(parentSessionId, side.sessionId);
-                    }}
-                    className="hover:bg-muted/70 flex min-h-8 w-full items-center gap-2.5 rounded-lg px-2 py-1 text-left text-sm transition-colors"
-                    title={`${side.name || "辅助会话"}\n${side.modified}`}
-                  >
-                    <MessageCircleIcon className="text-muted-foreground size-4 shrink-0" />
-                    <span className="min-w-0 flex-1 truncate">
-                      {side.name || "辅助会话"}
-                    </span>
-                    <span className="text-muted-foreground shrink-0 text-[0.6875rem] tabular-nums">
-                      {side.modified.slice(5, 16).replace("T", " ")}
-                    </span>
-                  </button>
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void reopenAuxiliarySession(parentSessionId, side.sessionId);
+                          }}
+                          className={QV_ROW}
+                        >
+                          <MessageCircleIcon className="text-muted-foreground size-4 shrink-0" />
+                          <span className="min-w-0 flex-1 truncate">
+                            {side.name || "辅助会话"}
+                          </span>
+                          <span className="text-muted-foreground shrink-0 text-3xs tabular-nums">
+                            {side.modified.slice(5, 16).replace("T", " ")}
+                          </span>
+                        </button>
+                      }
+                    />
+                    <TooltipContent side="left" className="max-w-xs">
+                      <p className="break-all">
+                        {side.name || "辅助会话"}
+                        <br />
+                        {side.modified}
+                      </p>
+                    </TooltipContent>
+                  </Tooltip>
                 </li>
               ))}
             </ul>
@@ -279,7 +313,7 @@ const SideChatsSection: FC<{ threadId: string }> = ({ threadId }) => {
             onClick={() => {
               void openNewAuxiliarySession(parentSessionId);
             }}
-            className="text-muted-foreground hover:bg-muted/70 hover:text-foreground mt-0.5 flex min-h-8 w-full items-center gap-2.5 rounded-lg px-2 py-1 text-left text-sm transition-colors"
+            className={cn(QV_ROW, "mt-0.5")}
           >
             <MessageCirclePlusIcon className="size-4 shrink-0" />
             <span>新建辅助会话</span>
@@ -315,7 +349,7 @@ export const QuickViewCard: FC<{ threadId: string | null }> = ({ threadId }) => 
           aria-label="快速查看"
           data-slot="quick-view-card"
           // group/qv：整卡悬停驱动自绘滚动条淡入（QuickViewScroller 里消费）
-          className="group/qv bg-popover text-popover-foreground ring-foreground/10 absolute top-3 right-3 z-20 flex max-h-[min(64dvh,32rem)] w-[21rem] max-w-[calc(100%-1.5rem)] flex-col overflow-hidden rounded-2xl border shadow-md"
+          className="group/qv bg-popover text-popover-foreground border-border/60 absolute top-3 right-3 z-20 flex max-h-[min(64dvh,32rem)] w-[21rem] max-w-[calc(100%-1.5rem)] flex-col overflow-hidden rounded-xl border shadow-lg"
           // 入场：自右缘滑入（贴右缘/挂在 header 按钮下方，滑入比缩放更贴锚点），
           // 伴随一点模糊消散；退场：原路快速滑出——「扫一眼」的临时视图不拖沓
           initial={
@@ -356,18 +390,17 @@ export const QuickViewCard: FC<{ threadId: string | null }> = ({ threadId }) => 
 
 /* ------------------------------ 分区壳 ------------------------------ */
 
-/** 可折叠分区：图标块 + 标题 + 计数胶囊（展开/收起都显示）+ 内容。
- *  内容做成内嵌浅色块（产物行同款 bg-muted/40）：卡片里再分层，
- *  是 kova 自己的卡片流语言，而不是 E 那种一条到底的平板列表 */
+/** 可折叠分区：标题 + 计数胶囊（展开/收起都显示）+ 内容。
+ *  内容直接铺在浮层上（list-row 语言，行自带 hover 底色）——不再套一层
+ *  灰底内嵌块：浮层本身已经是卡片，卡片里再套卡片会叠出第二种灰。
+ *  标题行不带图标：分区只剩三四个，一行文字 + 箭头已经够辨识。 */
 const QuickSection: FC<{
   title: string;
-  /** 分区图标：小圆角底块里的一枚线性图标 */
-  icon: FC<{ className?: string }>;
   /** 标题右缘的计数胶囊（如 3/8、N 个运行） */
   trailing?: ReactNode;
   defaultOpen?: boolean;
   children: ReactNode;
-}> = ({ title, icon: Icon, trailing, defaultOpen = true, children }) => {
+}> = ({ title, trailing, defaultOpen = true, children }) => {
   const [open, setOpen] = useState(defaultOpen);
   const reduce = useReducedMotion() ?? false;
   return (
@@ -377,16 +410,13 @@ const QuickSection: FC<{
         aria-expanded={open}
         data-slot="quick-section-trigger"
         onClick={() => setOpen((v) => !v)}
-        className="group hover:bg-muted/40 flex h-9 w-full min-w-0 shrink-0 items-center gap-2 rounded-xl px-1.5 text-left transition-colors"
+        className="group hover:bg-hover active:bg-active focus-visible:ring-2 focus-visible:ring-ring/40 flex h-9 w-full min-w-0 shrink-0 items-center gap-2 rounded-lg px-2 text-left transition-colors focus-visible:outline-none"
       >
-        <span className="bg-muted/70 text-muted-foreground group-hover:text-foreground grid size-5.5 shrink-0 place-items-center rounded-lg transition-colors">
-          <Icon className="size-3.5" />
-        </span>
         <span className="text-foreground/85 group-hover:text-foreground truncate text-sm">
           {title}
         </span>
         {trailing != null ? (
-          <span className="bg-muted/70 text-muted-foreground ml-auto shrink-0 rounded-full px-1.5 py-px text-[0.6875rem] leading-4 tabular-nums">
+          <span className="bg-muted text-muted-foreground ml-auto shrink-0 rounded-full px-1.5 py-px text-3xs leading-4 tabular-nums">
             {trailing}
           </span>
         ) : null}
@@ -418,7 +448,7 @@ const QuickSection: FC<{
             }
             className="overflow-hidden"
           >
-            <div className="bg-muted/40 mt-1 rounded-xl p-1.5">{children}</div>
+            <div className="mt-0.5 flex flex-col gap-0.5 pb-1.5">{children}</div>
           </motion.div>
         ) : null}
       </AnimatePresence>
@@ -426,9 +456,9 @@ const QuickSection: FC<{
   );
 };
 
-/** 分区内容的空态提示行（落在内嵌块里） */
+/** 分区内容的空态提示行（与行文字同一左缘） */
 const SectionHint: FC<{ text: string }> = ({ text }) => (
-  <p className="text-muted-foreground px-1.5 py-1 text-sm">{text}</p>
+  <p className="text-muted-foreground px-2 py-1.5 text-xs leading-relaxed">{text}</p>
 );
 
 /* ------------------------------ Worktree ------------------------------ */
@@ -474,30 +504,45 @@ const WorktreeSection: FC<{ threadId: string }> = ({ threadId }) => {
   return (
     <QuickSection
       title="Worktree"
-      icon={GitBranchIcon}
       trailing={unavailable ? t("chat.worktree.unavailableShort") : undefined}
     >
       <div className="flex flex-col gap-0.5">
-        <div
-          className="bg-background/70 mb-0.5 flex h-7 min-w-0 items-center gap-2 rounded-full px-2.5 text-sm"
-          title={`${worktree.path}\n${t("chat.worktree.base")}: ${worktree.base}`}
-        >
-          <GitBranchIcon className="text-muted-foreground size-3.5 shrink-0" />
-          <span className="min-w-0 flex-1 truncate">
-            {worktree.branch ?? worktree.base}
-          </span>
-          {unavailable ? (
-            <span className="text-destructive shrink-0 text-[0.6875rem]">
-              {t("chat.worktree.unavailableShort")}
-            </span>
-          ) : null}
-        </div>
-        <p
-          className="text-muted-foreground px-2 pb-0.5 text-xs break-all"
-          title={worktree.path}
-        >
-          {worktree.path}
-        </p>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <div className="mb-0.5 flex h-8 min-w-0 items-center gap-2.5 px-2 text-sm">
+                <GitBranchIcon className="text-muted-foreground size-4 shrink-0" />
+                <span className="min-w-0 flex-1 truncate">
+                  {worktree.branch ?? worktree.base}
+                </span>
+                {unavailable ? (
+                  <span className="text-destructive shrink-0 text-3xs">
+                    {t("chat.worktree.unavailableShort")}
+                  </span>
+                ) : null}
+              </div>
+            }
+          />
+          <TooltipContent side="left" className="max-w-xs">
+            <p className="break-all">
+              {worktree.path}
+              <br />
+              {t("chat.worktree.base")}: {worktree.base}
+            </p>
+          </TooltipContent>
+        </Tooltip>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <p className="text-muted-foreground px-2 pb-0.5 text-xs break-all" />
+            }
+          >
+            {worktree.path}
+          </TooltipTrigger>
+          <TooltipContent side="left" className="max-w-sm">
+            <p className="break-all">{worktree.path}</p>
+          </TooltipContent>
+        </Tooltip>
         {unavailable ? (
           <p className="text-destructive px-2 pb-0.5 text-xs">
             {t("chat.worktree.unavailable")}
@@ -508,7 +553,7 @@ const WorktreeSection: FC<{ threadId: string }> = ({ threadId }) => {
             type="button"
             disabled={busy}
             onClick={() => void restore()}
-            className="hover:bg-muted/70 flex h-8 w-full min-w-0 items-center gap-2.5 rounded-lg px-2 text-left text-sm text-foreground/90 transition-colors hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60"
+            className={QV_ROW}
           >
             {busy ? (
               <LoaderCircleIcon className="text-muted-foreground size-4 shrink-0 animate-spin" />
@@ -527,7 +572,7 @@ const WorktreeSection: FC<{ threadId: string }> = ({ threadId }) => {
               focusPanelTab("review", { cwd: worktree.path });
               openAgentPanel();
             }}
-            className="hover:bg-muted/70 flex h-8 w-full min-w-0 items-center gap-2.5 rounded-lg px-2 text-left text-sm text-foreground/90 transition-colors hover:text-foreground"
+            className={QV_ROW}
           >
             <FileDiffIcon className="text-muted-foreground size-4 shrink-0" />
             <span className="min-w-0 flex-1 truncate">
@@ -541,7 +586,7 @@ const WorktreeSection: FC<{ threadId: string }> = ({ threadId }) => {
             closeQuickView(threadId);
             requestSettingsSection("worktrees");
           }}
-          className="hover:bg-muted/70 flex h-8 w-full min-w-0 items-center gap-2.5 rounded-lg px-2 text-left text-sm text-foreground/90 transition-colors hover:text-foreground"
+          className={QV_ROW}
         >
           <Settings2Icon className="text-muted-foreground size-4 shrink-0" />
           <span className="min-w-0 flex-1 truncate">
@@ -558,87 +603,227 @@ const WorktreeSection: FC<{ threadId: string }> = ({ threadId }) => {
   );
 };
 
+/* --------------------------- 行级增删（懒加载） --------------------------- */
+
+const DIFF_TTL_MS = 30_000;
+const diffCache = new Map<string, { lines: GitRepoDiffLines; at: number }>();
+
+/** 行右侧的 +N −N：只在**点击/选中该仓库**（enabled）时才请求——diff 比
+ *  status 重，不该为每个仓库都跑，也不在扫过时触发；结果按 cwd 缓存 30s。 */
+const RepoDiffLines: FC<{ cwd: string; enabled: boolean }> = ({
+  cwd,
+  enabled,
+}) => {
+  const [lines, setLines] = useState<GitRepoDiffLines | null>(null);
+  useEffect(() => {
+    if (!enabled) return;
+    const hit = diffCache.get(cwd);
+    if (hit && Date.now() - hit.at < DIFF_TTL_MS) {
+      setLines(hit.lines);
+      return;
+    }
+    let alive = true;
+    void gitRepoDiffLines(cwd).then((value) => {
+      if (!alive) return;
+      diffCache.set(cwd, { lines: value, at: Date.now() });
+      setLines(value);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [cwd, enabled]);
+
+  // +0 −0 没信息量（干净仓库）：整块不渲染，别在行尾挂两个零
+  if (!lines || (lines.additions === 0 && lines.deletions === 0)) return null;
+  return (
+    <span className="shrink-0 text-3xs tabular-nums">
+      <span className="text-success">+{lines.additions}</span>{" "}
+      <span className="text-destructive">−{lines.deletions}</span>
+    </span>
+  );
+};
+
 /* ------------------------------ 环境信息 ------------------------------ */
 
-/** Git 环境信息：分支行 + 三个入口（变更 / 提交或推送 / 变更图谱）。
- *  显隐与右侧 Git 面板入口同源：编码模式 + git 仓库 + 非问答档，否则整区
- *  隐藏（问答档不碰工程，同 tab-registry 的过滤口径） */
+/** 环境信息：会话涉及的**全部仓库**（项目文件夹 + 附加目录 + worktree）的
+ *  分支列表。显隐与右侧 Git 面板入口同源：编码模式 + 非问答档，否则整区
+ *  隐藏（问答档不碰工程，同 tab-registry 的过滤口径）。
+ *
+ *  多工作空间形态：列表固定最大高度、内部滚动；行悬停才浮出「⋯」，
+ *  菜单往左展开（浮层贴在右缘，往左才有空间）。以前那三行常驻入口
+ *  （变更 / 提交或推送 / 图谱）收进行菜单，面板里不再平铺重复动作。 */
 const GitSection: FC = () => {
-  const workspace = useWorkspace();
-  const { status } = useGitStatus(workspace);
   const appMode = useCurrentAppMode();
   const ask = useIsAskMode();
   const aui = useAui();
-  const [graphOpen, setGraphOpen] = useState(false);
-
-  if (appMode !== "code" || ask || !workspace || !status) return null;
-  const dirty = status.dirty;
-
-  const actions: {
-    icon: FC<{ className?: string }>;
-    label: string;
-    onClick: () => void;
-  }[] = [
-    {
-      icon: FileDiffIcon,
-      label: "变更",
-      onClick: () => {
-        focusPanelTab("review");
-        openAgentPanel();
-      },
+  const { dirs, preferredCwd, projectKey } = useWorkspaceGitDirs();
+  const gitVisible = appMode === "code" && !ask;
+  const { repos } = useGitRepos(gitVisible ? dirs : []);
+  // 活跃仓库与 Header 分支胶囊、Git 面板共用一份选择：切行只换 Git 操作对象，
+  // 不改会话 workspace
+  const { active, setActive } = useActiveGitRepo({
+    key: projectKey,
+    preferredCwd,
+    repos,
+  });
+  // 改动数懒加载（与面板同一个缓存），行右侧角标才有数
+  const repoStats = useRepoStats(repos, repos.length > 0);
+  // 分支操作：悬停行即浮出二级菜单（不设「⋯」按钮），移出后延时收起，
+  // 留出鼠标从行移到菜单上的时间
+  const [menuRepo, setMenuRepo] = useState<string | null>(null);
+  const menuCloseTimer = useRef<number | null>(null);
+  const cancelMenuClose = useCallback(() => {
+    if (menuCloseTimer.current !== null) {
+      window.clearTimeout(menuCloseTimer.current);
+      menuCloseTimer.current = null;
+    }
+  }, []);
+  const openMenuFor = useCallback(
+    (root: string) => {
+      cancelMenuClose();
+      setMenuRepo(root);
     },
-    {
-      icon: GitCommitHorizontalIcon,
-      label: "提交或推送",
-      onClick: () => {
-        focusPanelTab("git");
-        openAgentPanel();
-      },
-    },
-    { icon: GitGraphIcon, label: "变更图谱", onClick: () => setGraphOpen(true) },
-  ];
+    [cancelMenuClose],
+  );
+  const scheduleMenuClose = useCallback(() => {
+    cancelMenuClose();
+    menuCloseTimer.current = window.setTimeout(() => setMenuRepo(null), 160);
+  }, [cancelMenuClose]);
+  useEffect(() => cancelMenuClose, [cancelMenuClose]);
+  const [graphTarget, setGraphTarget] = useState<{
+    cwd: string;
+    branch: string;
+  } | null>(null);
+
+  if (!isDesktop() || !gitVisible || !active) return null;
+
+  const statsOf = (repo: GitRepoRef) =>
+    repoStats.get(repo.cwd) ??
+    (repo.statsLoaded
+      ? { dirty: repo.dirty, ahead: repo.ahead, behind: repo.behind }
+      : null);
+  const totalDirty = repos.reduce(
+    (sum, repo) => sum + (statsOf(repo)?.dirty ?? 0),
+    0,
+  );
 
   return (
     <>
       <QuickSection
         title="环境信息"
-        icon={GitBranchIcon}
-        trailing={dirty > 0 ? dirty : undefined}
+        trailing={totalDirty > 0 ? totalDirty : undefined}
       >
-        <div className="flex flex-col gap-0.5">
-          {/* 分支胶囊（header 的 workspace 徽章同款语言）：底块里再嵌一枚
-              背景色药丸，比裸行更像 kova 的 tag 体系 */}
-          <div
-            className="bg-background/70 mb-0.5 flex h-7 min-w-0 items-center gap-2 rounded-full px-2.5 text-sm"
-            title={`${status.branch}${dirty > 0 ? ` · ${dirty} 个未提交变更` : ""}`}
-          >
-            <GitBranchIcon className="text-muted-foreground size-3.5 shrink-0" />
-            <span className="min-w-0 flex-1 truncate">{status.branch}</span>
-            {dirty > 0 ? (
-              <span className="bg-muted-foreground/15 rounded-full px-1.5 text-[0.6875rem] tabular-nums">
-                {dirty}
-              </span>
-            ) : null}
+        {/* 固定最大高度自己滚：仓库一多面板高度有界，下面的分区始终可达 */}
+        <div className="max-h-36 overflow-y-auto overscroll-contain">
+          <div className="flex flex-col gap-0.5">
+            {repos.map((repo) => {
+              const current = repo.root === active.root;
+              const branch = repo.branch || "HEAD";
+              return (
+                <div
+                  key={repo.root}
+                  className="relative"
+                  onMouseEnter={() => openMenuFor(repo.root)}
+                  onMouseLeave={scheduleMenuClose}
+                >
+                  <button
+                    type="button"
+                    title={repo.root}
+                    aria-pressed={current}
+                    onClick={() => setActive(repo.root)}
+                    className={cn(
+                      QV_ROW,
+                      menuRepo === repo.root && "bg-hover",
+                      // 当前仓库只提一档文字色：不是多选，不打勾也不常驻底色
+                      current && "text-foreground",
+                    )}
+                  >
+                    <GitBranchIcon className="text-muted-foreground size-4 shrink-0" />
+                    <span className="min-w-0 flex-1 truncate">
+                      <span className="text-muted-foreground">{repo.name}</span>
+                      <span className="text-muted-foreground/60 mx-1">·</span>
+                      {branch}
+                    </span>
+                    {/* 行级增删只跟「点开的那个仓库」：点击行 → 才为它跑一次 diff */}
+                    <RepoDiffLines cwd={repo.cwd} enabled={current} />
+                  </button>
+                  {/* 隐藏锚点：钉在行首，二级菜单才有地方往「卡片左侧外面」展开
+                      （锚点在行尾时会被卡片挡住，菜单只能盖住列表本身） */}
+                  <DropdownMenu
+                    open={menuRepo === repo.root}
+                    // 非模态：模态菜单会把菜单外的区域隔离掉，行就失去 hover
+                    // （背景消失、鼠标移向菜单时还会误触收起）
+                    modal={false}
+                    onOpenChange={(next) => {
+                      if (!next) setMenuRepo(null);
+                    }}
+                  >
+                    <DropdownMenuTrigger
+                      // 锚点是个纯定位用的 span（不可交互），显式声明非原生按钮，
+                      // 否则 Base UI 会警告「button 语义缺失」
+                      nativeButton={false}
+                      render={
+                        <span
+                          aria-hidden
+                          className="pointer-events-none absolute inset-y-0 start-0 w-0"
+                        />
+                      }
+                    />
+                    <DropdownMenuContent
+                      side="left"
+                      align="start"
+                      sideOffset={8}
+                      className="w-44"
+                      onMouseEnter={cancelMenuClose}
+                      onMouseLeave={scheduleMenuClose}
+                    >
+                      <DropdownMenuItem
+                        onClick={() => {
+                          setMenuRepo(null);
+                          setActive(repo.root);
+                          focusPanelTab("review", { cwd: repo.cwd });
+                          openAgentPanel();
+                        }}
+                      >
+                        <FileDiffIcon className="size-4" />
+                        变更
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        onClick={() => {
+                          setMenuRepo(null);
+                          setActive(repo.root);
+                          focusPanelTab("git", { cwd: repo.cwd });
+                          openAgentPanel();
+                        }}
+                      >
+                        <GitCommitHorizontalIcon className="size-4" />
+                        提交或推送
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        onClick={() => {
+                          setMenuRepo(null);
+                          setGraphTarget({ cwd: repo.cwd, branch });
+                        }}
+                      >
+                        <GitGraphIcon className="size-4" />
+                        变更图谱
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </div>
+              );
+            })}
           </div>
-          {actions.map(({ icon: Icon, label, onClick }) => (
-            <button
-              key={label}
-              type="button"
-              onClick={onClick}
-              className="hover:bg-muted/70 flex h-8 w-full min-w-0 items-center gap-2.5 rounded-lg px-2 text-left text-sm text-foreground/90 transition-colors hover:text-foreground"
-            >
-              <Icon className="text-muted-foreground size-4 shrink-0" />
-              <span className="min-w-0 flex-1 truncate">{label}</span>
-            </button>
-          ))}
         </div>
       </QuickSection>
       {/* 图谱弹窗独立挂载（composer 同款）：不依赖右侧面板，浮层里直达 */}
       <GitGraphDialog
-        cwd={workspace}
-        branch={status.branch}
-        open={graphOpen}
-        onOpenChange={setGraphOpen}
+        cwd={graphTarget?.cwd ?? active.cwd}
+        branch={graphTarget?.branch ?? (active.branch || "HEAD")}
+        open={graphTarget !== null}
+        onOpenChange={(next) => {
+          if (!next) setGraphTarget(null);
+        }}
         onAddToContext={(entry) => addCommitToComposer(aui, entry)}
       />
     </>
@@ -664,7 +849,6 @@ const ArtifactsSection: FC = () => {
   return (
     <QuickSection
       title="交付物"
-      icon={PackageIcon}
       trailing={total > 0 ? total : undefined}
     >
       {total === 0 ? (
@@ -689,7 +873,7 @@ const ArtifactGroup: FC<{
   cwd: string | null;
 }> = ({ label, artifacts, cwd }) => (
   <div className="pb-1">
-    <div className="text-muted-foreground px-1.5 pt-1 pb-0.5 text-2xs">{label}</div>
+    <div className="text-muted-foreground px-2 pt-1 pb-0.5 text-2xs">{label}</div>
     <ul>
       {artifacts.map((artifact) => (
         <ArtifactRowItem key={artifact.toolCallId} artifact={artifact} cwd={cwd} />
@@ -737,18 +921,26 @@ const ArtifactRowItem: FC<{ artifact: MessageArtifact; cwd: string | null }> = (
   cwd,
 }) => (
   <li>
-    <button
-      type="button"
-      onClick={() => openArtifact(artifact, cwd)}
-      className="hover:bg-muted/70 flex h-8 w-full min-w-0 items-center gap-2.5 rounded-lg px-2 text-left text-sm transition-colors"
-      title={artifact.path}
-    >
-      <FileTypeIcon path={artifact.path} className="size-4 shrink-0" />
-      <span className="min-w-0 flex-1 truncate">{artifact.base}</span>
-      <span className="text-muted-foreground shrink-0 text-xs tabular-nums">
-        {formatBytes(artifact.size)}
-      </span>
-    </button>
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <button
+            type="button"
+            onClick={() => openArtifact(artifact, cwd)}
+            className={QV_ROW}
+          >
+            <FileTypeIcon path={artifact.path} className="size-4 shrink-0" />
+            <span className="min-w-0 flex-1 truncate">{artifact.base}</span>
+            <span className="text-muted-foreground shrink-0 text-xs tabular-nums">
+              {formatBytes(artifact.size)}
+            </span>
+          </button>
+        }
+      />
+      <TooltipContent side="left" className="max-w-sm">
+        <p className="break-all">{artifact.path}</p>
+      </TooltipContent>
+    </Tooltip>
   </li>
 );
 

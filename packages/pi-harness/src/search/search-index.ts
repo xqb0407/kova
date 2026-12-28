@@ -156,10 +156,13 @@ export function searchPreview(text: string, needle: string): string {
   return preview;
 }
 
-/** 单会话转录 → 索引行（seq 对齐转录文件内的消息行编号） */
+/** 单会话转录 → 索引行（seq 对齐转录文件内的消息行编号）。
+ *  继承的 hidden 父历史（辅助会话，以及提升为普通会话后的它）只喂养模型，
+ *  UI 投影里没有这些行——索引了搜索会命中一条定位不到的消息。 */
 export function buildSessionIndexRows(sessionId: string): SearchBlockRow[] {
   const rows: SearchBlockRow[] = [];
-  for (const { seq, agent } of readTranscript(sessionId)) {
+  for (const { seq, agent, hidden } of readTranscript(sessionId)) {
+    if (hidden === true) continue;
     if (rows.length >= MAX_ROWS_PER_SESSION) break;
     const raw = extractSearchText(agent);
     if (!raw.trim()) continue;

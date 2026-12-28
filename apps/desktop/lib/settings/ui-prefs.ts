@@ -26,6 +26,9 @@ import {
 import {
   WALLPAPER_TARGETS,
   type AccentName,
+  type DecorationsConfig,
+  type DecorationMotion,
+  type DecorationScene,
   type PaletteOverride,
   type ThemePresetName,
   type WallpaperConfig,
@@ -42,6 +45,9 @@ import {
 export type {
   AccentName,
   CodeFontFamilyName,
+  DecorationsConfig,
+  DecorationMotion,
+  DecorationScene,
   FontFamilyName,
   ThemePresetName,
   WallpaperConfig,
@@ -90,11 +96,11 @@ export type UiPrefs = {
   codeFontFamily: CodeFontFamilyName;
   codeThemeLight: CodeThemeName;
   codeThemeDark: CodeThemeName;
-  codeLineNumbers: boolean;
-  codeWrap: boolean;
   /** 代码字号（px）：独立于界面字号档位 */
   codeFontSize: number;
   wallpaper: WallpaperConfig | null;
+  /** 氛围点缀（v2）：null = 未设置；主题文件可携带，也可手动开启 */
+  decorations: DecorationsConfig | null;
   /** 提示音总开关（lib/sounds.ts 消费，统一控制所有事件） */
   soundEnabled: boolean;
   /** 音色包：crisp=清脆 / calm=沉稳，整体切换 */
@@ -128,10 +134,9 @@ export const DEFAULT_PREFS: UiPrefs = {
   codeFontFamily: "theme",
   codeThemeLight: "default",
   codeThemeDark: "default",
-  codeLineNumbers: true,
-  codeWrap: false,
   codeFontSize: 12,
   wallpaper: null,
+  decorations: null,
   soundEnabled: true,
   soundPack: "crisp",
   soundOnlyUnfocused: false,
@@ -149,7 +154,8 @@ export const FONT_SIZE_PX: Record<FontSizeName, number> = {
   lg: 18,
 };
 
-/** 聊天正文字号：跟随字号档位，但保持整数 px（避免 Windows 小数 hinting） */
+/** 聊天正文字号：跟随字号档位，但保持整数 px（避免 Windows 小数 hinting）。
+ *  标准档保持 15px：收到 14px 后中文正文在桌面端实际观感偏小。 */
 export const CHAT_FONT_SIZE_PX: Record<FontSizeName, number> = {
   sm: 14,
   md: 15,
@@ -185,12 +191,19 @@ const oneOf = <T extends string>(
 function sanitizeOverride(raw: unknown): PaletteOverride {
   if (!isRecord(raw)) return {};
   const out: PaletteOverride = {};
-  const background =
-    typeof raw.background === "string" ? normalizeHex(raw.background) : null;
-  const foreground =
-    typeof raw.foreground === "string" ? normalizeHex(raw.foreground) : null;
-  if (background) out.background = background;
-  if (foreground) out.foreground = foreground;
+  const keys = [
+    "background",
+    "foreground",
+    "surface",
+    "card",
+    "codeSurface",
+    "accent",
+  ] as const;
+  for (const key of keys) {
+    const value =
+      typeof raw[key] === "string" ? normalizeHex(raw[key] as string) : null;
+    if (value) out[key] = value;
+  }
   return out;
 }
 
@@ -211,6 +224,28 @@ function sanitizeWallpaper(raw: unknown): WallpaperConfig | null {
     dim: clamp(num(raw.dim, 20), 0, 80),
     mode: oneOf<WallpaperMode>(["both", "light", "dark"], raw.mode, "both"),
     targets: sanitizeWallpaperTargets(raw.targets),
+  };
+}
+
+function sanitizeDecorations(raw: unknown): DecorationsConfig | null {
+  if (!isRecord(raw)) return null;
+  const num = (v: unknown, fallback: number) =>
+    typeof v === "number" && Number.isFinite(v) ? v : fallback;
+  // 点缀默认只铺会话区（与 kova-theme schema 的 default 一致）
+  const targetSource = Array.isArray(raw.targets) ? raw.targets : [];
+  const rawTargets = WALLPAPER_TARGETS.filter((target) =>
+    targetSource.includes(target),
+  );
+  return {
+    enabled: raw.enabled !== false,
+    scene: oneOf<DecorationScene>(
+      ["snow", "petals", "lantern", "fireflies"],
+      raw.scene,
+      "snow",
+    ),
+    intensity: clamp(num(raw.intensity, 50), 0, 100),
+    motion: oneOf<DecorationMotion>(["off", "subtle", "full"], raw.motion, "subtle"),
+    targets: rawTargets.length > 0 ? rawTargets : ["chat"],
   };
 }
 
@@ -271,13 +306,12 @@ export function migratePrefs(raw: unknown): UiPrefs {
     ),
     codeThemeLight: oneOf<CodeThemeName>(codeTheme, source.codeThemeLight, "default"),
     codeThemeDark: oneOf<CodeThemeName>(codeTheme, source.codeThemeDark, "default"),
-    codeLineNumbers: typeof source.codeLineNumbers === "boolean" ? source.codeLineNumbers : true,
-    codeWrap: typeof source.codeWrap === "boolean" ? source.codeWrap : false,
     codeFontSize:
       typeof source.codeFontSize === "number"
         ? clamp(source.codeFontSize, 11, 24)
         : 12,
     wallpaper: sanitizeWallpaper(source.wallpaper),
+    decorations: sanitizeDecorations(source.decorations),
     soundEnabled: source.soundEnabled !== false,
     soundPack: oneOf<SoundPackName>(["crisp", "calm"], source.soundPack, "crisp"),
     soundOnlyUnfocused: source.soundOnlyUnfocused === true,
@@ -658,6 +692,11 @@ export function patchUiPrefs(patch: Partial<UiPrefs>) {
   schedulePersist();
 }
 
+/** 立即落盘（主题应用/导入后需要“回执时已持久化”的场景） */
+export function flushUiPrefs(): void {
+  flushPersist();
+}
+
 export function setUiPref<K extends keyof UiPrefs>(key: K, value: UiPrefs[K]) {
   patchUiPrefs({ [key]: value } as Partial<UiPrefs>);
 }
@@ -681,13 +720,16 @@ export function syncWallpaperImage() {
   wallpaperImage = getWallpaperImage();
 }
 
-/** 设置主题预设；清掉自定义色/色覆盖，避免旧值遮蔽新预设的配色 */
+/** 设置主题预设；清掉自定义色/色覆盖与显式字体，避免旧值遮蔽新预设的配色与字体配对 */
 export function selectThemePreset(preset: ThemePresetName) {
   const next = THEME_PRESETS[preset] ? preset : "kova";
   patchUiPrefs({
     themePreset: next,
     themeOverrides: { light: {}, dark: {} },
     accentCustom: null,
+    // 显式字体属于“遮蔽预设”的同类用户定制：切预设恢复跟随主题，
+    // 让新预设声明的字体配对生效（AI 主题留下的文楷等显式字体不再粘着）
+    fontFamily: "default",
   });
 }
 

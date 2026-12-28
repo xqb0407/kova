@@ -1669,7 +1669,7 @@ function ShortcutChip({
       className={cn(
         "inline-flex items-center justify-center gap-0.5 px-1 min-w-[18px] h-[18px] text-xs leading-none font-sans tracking-wide",
         tone === "inverted"
-          ? "bg-background/15 text-background"
+          ? "bg-primary-foreground/15 text-primary-foreground"
           : "bg-foreground/10 text-muted-foreground",
         shape.bg
       )}
@@ -1766,7 +1766,7 @@ function Row({
               : undefined
           }
           className={cn(
-            "absolute inset-0 inline-flex items-center justify-center bg-foreground text-background",
+            "absolute inset-0 inline-flex items-center justify-center bg-primary text-primary-foreground",
             shape.bg,
             onArrowClick && "cursor-pointer"
           )}
@@ -1817,7 +1817,7 @@ function Row({
           isMulti && shape.bg,
           isMulti
             ? chipFilled
-              ? "bg-foreground text-background"
+              ? "bg-primary text-primary-foreground"
               : "border border-border text-muted-foreground"
             : chipFilled
             ? "text-foreground"

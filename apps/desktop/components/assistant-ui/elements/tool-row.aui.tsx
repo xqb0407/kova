@@ -13,12 +13,14 @@ import {
   type FC,
   type ReactNode,
 } from "react";
-import type { ToolCallMessagePartComponent } from "@assistant-ui/react";
+import { useAuiState, type ToolCallMessagePartComponent } from "@assistant-ui/react";
 import { isResizing, onResizeSettled } from "@/lib/ui/resize-session";
-import { useScrollLock } from "@/hooks/use-scroll-lock";
 import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
+import { FOLD_ANIMATION_MS, FOLD_EASE } from "@/lib/motion/fold";
 import { t, useT, type TFunc } from "@/lib/i18n";
 import { McpAppDialog } from "./mcp-app-dialog";
+import { ImagePartCard } from "./image-data";
+import type { PiImagePartData } from "@/lib/pi/pi-bridge";
 import { openMcpAppPanel } from "@/lib/panels/mcp-app-panel";
 import type { McpAppLaunch } from "@/lib/mcp/mcp";
 import {
@@ -56,7 +58,6 @@ import {
   SearchIcon,
   SendIcon,
   SparklesIcon,
-  SquareArrowOutUpRightIcon,
   SquareIcon,
   SquareTerminalIcon,
   TargetIcon,
@@ -113,9 +114,8 @@ import { TeamToolCard } from "./team-card.aui";
 /**
  * 消息里的工具调用扁平行（bash/read/edit/write/WebSearch/WebFetch/glob/grep/Submit*）：
  * 整行点击 → 原地展开/收起输出（Collapsible）；终端行运行中自动摊开（实时
- * 输出底部吸附），运行结束自动收回；
- * 定向打开右侧 AgentPanel（lib/tool-panel）挂在行尾悬浮小按钮上，
- * 输出还没流出来时整行即开面板动作。分组/独立渲染同形。
+ * 输出底部吸附），运行结束自动收回；没有输出可展开时整行即开面板动作。
+ * 分组/独立渲染同形。
  * read 是唯一不做展开的：整行/标题都是开面板「文件」标签的链接；AGENTS.md /
  * CLAUDE.md 的 read 另走「读取指令」行（书本图标 + 蓝色文件名），与普通查看区分。
  */
@@ -271,7 +271,7 @@ export const ScrollingText: FC<{ className?: string; children: ReactNode }> = ({
   }, []);
 
   return (
-    <div ref={scrollRef} className={cn("relative overflow-y-auto", className)}>
+    <div ref={scrollRef} className={cn("relative overflow-y-auto [scrollbar-gutter:stable]", className)}>
       <div ref={contentRef}>{children}</div>
     </div>
   );
@@ -314,9 +314,7 @@ export type ToolRowProps = {
   showMeta?: boolean;
 };
 
-/** 工具行展开/收起的高度动画时长；锁与点击闸共用 */
-const ROW_FOLD_ANIMATION_MS = 350;
-
+/** 工具行展开/收起的高度动画时长：与全局折叠共享同一常量/缓动 */
 export const ToolRow: FC<ToolRowProps> = ({
   label,
   icon,
@@ -340,8 +338,7 @@ export const ToolRow: FC<ToolRowProps> = ({
 }) => {
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
   const foldRef = useRef<HTMLDivElement>(null);
-  const lockScroll = useScrollLock(foldRef, ROW_FOLD_ANIMATION_MS, "工具行");
-  const allowToggle = useFoldToggleGuard(ROW_FOLD_ANIMATION_MS);
+  const allowToggle = useFoldToggleGuard(FOLD_ANIMATION_MS);
   // 统一由 assistant-message 分发处注入；无 meta 时（独立复用 ToolRow）为 null
   const meta = useToolCallMeta();
   const metaText = toolCallMetaText(meta);
@@ -432,10 +429,12 @@ export const ToolRow: FC<ToolRowProps> = ({
           {primaryNode}
         </>
       )}
-      {/* secondary 限宽 45%：长摘要（如技能正文预览、文件行的长目录）不再
-          挤掉 primary——主文本优先保位，次文本自己截断 */}
+      {/* secondary 只给前缀让出 8rem，其余空间全给次文本：文件行的
+          `packages/pi-harness/src/protocol/sessions.ts` 能整条露出，不再露
+          二十来个字符就省略；长摘要（技能正文预览）仍被这个上限挡住，挤不掉
+          primary——原来的 45% 在宽消息列里会白白空出右半边 */}
       {!hideTexts && secondary ? (
-        <span className="min-w-0 max-w-[45%] truncate text-xs opacity-60">
+        <span className="min-w-0 max-w-[calc(100%-8rem)] truncate text-xs opacity-60">
           {secondary}
         </span>
       ) : null}
@@ -487,7 +486,7 @@ export const ToolRow: FC<ToolRowProps> = ({
       {output ? (
         <pre
           className={cn(
-            "max-h-40 overflow-auto whitespace-pre-wrap",
+            "max-h-40 overflow-auto [scrollbar-gutter:stable] whitespace-pre-wrap",
             expandedHeader && "border-border/40 mt-2 border-t pt-2",
             failed ? "text-destructive" : "text-muted-foreground",
           )}
@@ -541,12 +540,11 @@ export const ToolRow: FC<ToolRowProps> = ({
         open={open}
         onOpenChange={(v) => {
           if (!allowToggle()) return;
-          lockScroll();
           setUserOpen(v);
         }}
         style={
           {
-            "--animation-duration": `${ROW_FOLD_ANIMATION_MS}ms`,
+            "--animation-duration": `${FOLD_ANIMATION_MS}ms`,
           } as CSSProperties
         }
       >
@@ -554,38 +552,20 @@ export const ToolRow: FC<ToolRowProps> = ({
           {/* 触发器样式对齐 reasoning 的 trigger：灰字 hover 变深、无背景色块、按压微缩放 */}
           <CollapsibleTrigger className="group/trigger text-muted-foreground hover:text-foreground flex min-w-0 flex-1 origin-left cursor-pointer items-center gap-2 py-1.5 text-sm transition-[color,scale] ">
             {content}
-            <ChevronDownIcon className="mt-0.5 size-4 shrink-0 transition-[transform,opacity] duration-(--animation-duration) ease-drawer motion-reduce:transition-none -rotate-90 opacity-0 group-hover/row:opacity-100 group-focus-visible/trigger:opacity-100 group-data-open/trigger:opacity-100 group-data-open/trigger:rotate-0 group-data-panel-open/trigger:rotate-0" />
+            <ChevronDownIcon className={`mt-0.5 size-4 shrink-0 transition-[transform,opacity] duration-(--animation-duration) ${FOLD_EASE} motion-reduce:transition-none -rotate-90 opacity-0 group-hover/row:opacity-100 group-focus-visible/trigger:opacity-100 group-data-open/trigger:opacity-100 group-data-open/trigger:rotate-0 group-data-panel-open/trigger:rotate-0`} />
           </CollapsibleTrigger>
           {metaSlot}
-          {onOpenPanel ? (
-            <button
-              type="button"
-              onClick={onOpenPanel}
-              aria-label="在面板中打开"
-              title="在面板中打开"
-              className="text-muted-foreground hover:text-foreground shrink-0 cursor-pointer rounded p-1 opacity-0 transition-opacity group-hover/row:opacity-100 focus-visible:opacity-100"
-            >
-              <SquareArrowOutUpRightIcon className="size-3.5" />
-            </button>
-          ) : (
-            // 占位与按钮同盒（p-1 + size-3.5）：没有面板目标的行也要让出这一格，
-            // 否则行尾箭头的水平位置在有/无按钮的行之间漂移 ~26px（终端 vs
-            // 检索类，2026-11-07 用户观察）
-            <span
-              aria-hidden
-              className="shrink-0 p-1 opacity-0 select-none"
-            >
-              <SquareArrowOutUpRightIcon className="size-3.5" />
-            </span>
-          )}
         </div>
         {/* 展开动画与 reasoning/工具组同款：height keyframes + 缓动曲线；
             自定义展开内容（foldContent）只留收起方向——展开由 .tool-row-fold 的
             轨道折叠驱动（目标高度跟着内容实时长，见 globals.css 的注释） */}
         <CollapsibleContent
+          // 不跑内层 fade：与思考块/工具组同口径。opacity/transform/filter 的
+          // 合成层在 Windows 分数 DPR 下会让展开时的输出文字重栅格化（1px 轻抖）。
+          fade={false}
           className={cn(
             "relative overflow-hidden outline-none",
-            "ease-drawer motion-reduce:animate-none",
+            `${FOLD_EASE} motion-reduce:animate-none`,
             "data-closed:animate-collapsible-up",
             !foldContent && "data-open:animate-collapsible-down",
             "data-closed:fill-mode-forwards",
@@ -621,17 +601,17 @@ export const ToolRow: FC<ToolRowProps> = ({
             className="group/trigger text-muted-foreground hover:text-foreground flex min-w-0 flex-1 origin-left cursor-pointer items-center gap-2 py-1.5 text-sm transition-[color,scale] "
           >
             {content}
+            {/* 无三角也占同宽尾槽（size-4 隐形）：与可展开行 content+chevron
+                对齐右缘，同组工具行的路径/截断边界一致 */}
+            <span aria-hidden className="size-4 shrink-0" />
           </button>
         ) : (
           <span className="text-muted-foreground flex min-w-0 flex-1 items-center gap-2 py-1.5">
             {content}
+            <span aria-hidden className="size-4 shrink-0" />
           </span>
         )}
         {metaSlot}
-        {/* 与展开行的面板按钮同宽占位：两档行的时间列右缘才会对齐 */}
-        <span aria-hidden className="shrink-0 p-1 opacity-0 select-none">
-          <SquareArrowOutUpRightIcon className="size-3.5" />
-        </span>
       </div>
     </div>
   );
@@ -648,7 +628,7 @@ const CommandHeaderBlock: FC<{ children: ReactNode }> = ({ children }) => {
   const [clipped, setClipped] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   // 命令行的展开/收起同样是折叠，连续点击会反复改行高
-  const allowToggle = useFoldToggleGuard(200);
+  const allowToggle = useFoldToggleGuard(FOLD_ANIMATION_MS);
   useLayoutEffect(() => {
     if (open) return;
     const el = ref.current;
@@ -741,11 +721,6 @@ const BashToolUI: ToolCallMessagePartComponent = ({
       expandedHeader={
         command ? <TerminalCommandLine command={command} /> : undefined
       }
-      onOpenPanel={
-        command
-          ? () => openToolCallPanel("bash", toolCallId, { command })
-          : undefined
-      }
     />
   );
 };
@@ -823,7 +798,7 @@ const fileToolUI =
       (change?.hunks.some((hunk) => hunk.newText.length > HUGEDIFF_AUTO_OPEN_LIMIT) ?? false);
     const expandedContent =
       !failed && result && change && !hugeDiff ? (
-        <div className="bg-background max-h-96 overflow-auto rounded-md p-2 border">
+        <div className="bg-background max-h-96 overflow-auto [scrollbar-gutter:stable] rounded-md p-2 border">
           {change.hunks.map((hunk, index) => (
             <div
               key={index}
@@ -924,7 +899,7 @@ const WEB_SEARCH_ERR_RE = /^WebSearch API error/;
  * + 两行截断的摘要，替代原始文本倾倒；地址不占行，悬浮可见。
  */
 const SearchResults: FC<{ items: WebSearchItem[] }> = ({ items }) => (
-  <div className="bg-background border flex max-h-96 flex-col gap-3 overflow-auto rounded-md px-3 py-2.5">
+  <div className="bg-background border flex max-h-96 flex-col gap-3 overflow-auto [scrollbar-gutter:stable] rounded-md px-3 py-2.5">
     {items.map((r, i) => (
       <div key={i} className="min-w-0">
         {r.url ? (
@@ -1208,7 +1183,7 @@ const MemoryWriteToolUI: ToolCallMessagePartComponent = ({
       output={failed ? output : undefined}
       expandedContent={
         !failed && content ? (
-          <div className="bg-background border max-h-64 overflow-auto rounded-md px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground">
+          <div className="bg-background border max-h-64 overflow-auto [scrollbar-gutter:stable] rounded-md px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground">
             {content}
           </div>
         ) : undefined
@@ -1272,7 +1247,7 @@ const parseMemoryHits = (
 const MemoryHits: FC<{ hits: { loc: string; text: string }[] }> = ({
   hits,
 }) => (
-  <div className="bg-background border max-h-96 overflow-auto rounded-md px-3 py-2.5">
+  <div className="bg-background border max-h-96 overflow-auto [scrollbar-gutter:stable] rounded-md px-3 py-2.5">
     {hits.map((h, i) => (
       <div key={i} className="min-w-0">
         <div className="text-muted-foreground line-clamp-1 font-mono text-xs">
@@ -1623,7 +1598,7 @@ function sessionToolDetails(
                   </span>
                 ) : null}
                 {operation.finalText ? (
-                  <div className="text-muted-foreground mt-1 max-h-32 overflow-auto whitespace-pre-wrap">
+                  <div className="text-muted-foreground mt-1 max-h-32 overflow-auto [scrollbar-gutter:stable] whitespace-pre-wrap">
                     {operation.finalText}
                   </div>
                 ) : null}
@@ -1668,7 +1643,7 @@ function sessionToolDetails(
       if (messages.length > 0) {
         push(
           "消息",
-          <div className="flex max-h-48 flex-col gap-1 overflow-auto">
+          <div className="flex max-h-48 flex-col gap-1 overflow-auto [scrollbar-gutter:stable]">
             {messages.map((message, index) => (
               <div key={index} className="min-w-0 whitespace-pre-wrap">
                 <span className="text-muted-foreground">
@@ -1854,6 +1829,8 @@ const SkillToolUI: ToolCallMessagePartComponent = ({
       running={status?.type === "running"}
       failed={failed}
       output={output}
+      // 技能加载是瞬时动作：行尾挂 0ms/几 ms 耗时没有信息量（同 Task 族）
+      showMeta={false}
     />
   );
 };
@@ -1872,6 +1849,10 @@ const imageGenEstimateSeconds = (size: string | null): number => {
   return 45;
 };
 
+/** 工具跑完后等多久再决定要不要显示结果首行：图通常与结果同一批到达，
+ *  这个口子足够把它们合到一起，不至于先露出文字再抽走。 */
+const IMAGE_LINE_SETTLE_MS = 800;
+
 /**
  * generate_image：生图网关普遍要几十秒，通用行的空转圈等待不好看——运行中
  * 用 ImageGeneration 的 202 占位卡：左对齐定宽瓦片（fluid + 显式宽度，compact
@@ -1886,12 +1867,50 @@ const GenerateImageToolUI: ToolCallMessagePartComponent = ({
   result,
   status,
   isError,
+  toolCallId,
 }) => {
   const size = strArg(args, "size");
   const running = status?.type === "running";
+  // 同一轮里是否已经投影出图（image part 自带产图调用的 toolCallId）：
+  // 有图就说明成图已上屏，结果首行「已生成图片 <模型>（尺寸，体积）」是给
+  // 模型看的元信息，不必再渲染一遍。靠 toolCallId 配对，不猜文案。
+  // 必须无条件调用（在 running 分支之前），否则 hook 顺序会变。
+  // 取 parts 原数组再 useMemo 过滤：selector 返回新数组每次渲染都不等，会
+  // 触发 store 订阅反复重算。
+  const messageParts = useAuiState((s) => s.message.parts);
+  const imageParts = useMemo<PiImagePartData[]>(() => {
+    const out: PiImagePartData[] = [];
+    for (const p of messageParts) {
+      if (p.type !== "data") continue;
+      const d = p.data as PiImagePartData | undefined;
+      if (
+        d &&
+        (d as { toolCallId?: string | null }).toolCallId === toolCallId
+      )
+        out.push(d);
+    }
+    return out;
+  }, [messageParts, toolCallId]);
+  const hasImagePart = imageParts.length > 0;
+  // 消掉「文字先出现、图后到又把它抽走」的闪烁：工具刚跑完的那一下先不
+  // 下结论，等一个很短的口子（图通常与结果同一批到，根本不会露出文字）。
+  // 只在「真的跑过（running → 完成）」时启用；历史回放 parts 已全量，
+  // 立即可判，不延迟。
+  const [settled, setSettled] = useState(true);
+  const wasRunning = useRef(false);
+  // 用 layout 阶段：useEffect 在绘制之后才跑，那一帧依旧会露出文字。
+  useLayoutEffect(() => {
+    if (running) {
+      wasRunning.current = true;
+      return;
+    }
+    if (!wasRunning.current) return;
+    wasRunning.current = false;
+    setSettled(false);
+    const timer = setTimeout(() => setSettled(true), IMAGE_LINE_SETTLE_MS);
+    return () => clearTimeout(timer);
+  }, [running]);
   if (running) {
-    const px = parseImageSize(size);
-    const portrait = !!px && px.h > px.w;
     return (
       <ImageGeneration
         status="generating"
@@ -1900,21 +1919,50 @@ const GenerateImageToolUI: ToolCallMessagePartComponent = ({
         showStatus={false}
         animated={false}
         resolution={`Estimated ~${imageGenEstimateSeconds(size)}s`}
-        aspectRatio={px ? `${px.w} / ${px.h}` : "1 / 1"}
+        // 占位统一 4:3 + 统一宽度：不再按请求的 size 取比例（竖图还会收窄到
+        // w-40），否则并发生成不同尺寸时，一排占位卡高矮参差不齐。
+        // 真图落地后按自己的尺寸渲染，这一次跳变换来占位期的整齐。
+        aspectRatio="4 / 3"
         size="fluid"
         tileClassName="border"
-        className={cn("my-1.5 w-64", portrait && "w-40")}
+        className="my-1.5 w-64"
       />
     );
   }
   const output = resultText(result);
+  const failed = isError === true || (!!output && FAILED_RE.test(output));
+  // 部分失败（网关只回了一部分图）也带成功首行，若不一并显示，用户会以为
+  // 全成。这里宁可多显示一行，也不能把失败信息藏掉。
+  const partialFailure = /失败|仅回/u.test(output);
+  // 成图已上屏的普通结果行只留标签；失败/婉拒仍显示首行，否则看不到原因。
+  // settled 未落定前也先不显示（消除「文字闪一下」），见上面的计时器。
+  const hideResultLine =
+    !failed && !partialFailure && (hasImagePart || !settled);
+  const showErrorText = failed || partialFailure;
+  // 有图时点行展开看图片（图不再单独平铺在工具行外面）；失败/部分失败
+  // 仍保留文本，原因必须看得到。无图（婉拒/失败）时退回原来的输出框。
+  const expandedContent = hasImagePart ? (
+    <div className="my-1.5 flex flex-col gap-1.5">
+      <div className="flex flex-wrap items-start gap-2">
+        {imageParts.map((d, i) => (
+          <ImagePartCard key={i} data={d} />
+        ))}
+      </div>
+      {showErrorText && output ? (
+        <pre className="bg-background border max-h-40 overflow-auto [scrollbar-gutter:stable] rounded-md px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap text-destructive">
+          {output}
+        </pre>
+      ) : null}
+    </div>
+  ) : undefined;
   return (
     <ToolRow
       label="生成图片"
       icon={<SparklesIcon className="size-4 shrink-0" />}
-      primary={output.split("\n")[0] || undefined}
-      failed={isError === true || (!!output && FAILED_RE.test(output))}
-      output={output}
+      primary={hideResultLine ? undefined : output.split("\n")[0] || undefined}
+      failed={failed}
+      output={hasImagePart ? undefined : output}
+      expandedContent={expandedContent}
     />
   );
 };
@@ -2275,7 +2323,7 @@ const McpToolUI: ToolCallMessagePartComponent = ({
  * 是「命令→输出」，塞不下「脚本→N 子调用→返回值」；等写类工具放开时子调用会带
  * write/edit，届时按文件聚合进「审查」标签才是结构性接入。若要提前接，复用活动页：
  * panel-activity.ts 加 run_code 分支（读 artifact.ptc）→ tool-panel.ts 的
- * toolPanelTarget/hasToolPanel 加名 → 这里传 onOpenPanel（参照 bash）。
+ * toolPanelTarget/hasToolPanel 加名 → 这里传 onOpenPanel（参照 edit/write）。
  */
 const RunCodeToolUI: ToolCallMessagePartComponent = ({
   args,
@@ -2384,6 +2432,11 @@ export const AGENT_TOOL_UI: Record<string, ToolCallMessagePartComponent> = {
   design_themes_list: mgmtToolUI("设计主题列表", <PaletteIcon className="size-4 shrink-0" />, ["name", "id"]),
   design_theme_save: mgmtToolUI("保存设计主题", <PaletteIcon className="size-4 shrink-0" />, ["name", "id"]),
   design_theme_delete: mgmtToolUI("删除设计主题", <PaletteIcon className="size-4 shrink-0" />, ["name", "id"]),
+  theme_get: mgmtToolUI("读取外观主题", <PaletteIcon className="size-4 shrink-0" />, []),
+  theme_create: mgmtToolUI("创建外观主题", <PaletteIcon className="size-4 shrink-0" />, ["name"]),
+  theme_update: mgmtToolUI("修改外观主题", <PaletteIcon className="size-4 shrink-0" />, ["name"]),
+  theme_apply: mgmtToolUI("应用外观主题", <PaletteIcon className="size-4 shrink-0" />, ["name"]),
+  theme_delete: mgmtToolUI("删除外观主题", <PaletteIcon className="size-4 shrink-0" />, ["name"]),
   session_list: sessionToolUI("session_list", "会话列表", <MessagesSquareIcon className="size-4 shrink-0" />),
   session_read: sessionToolUI("session_read", "读取会话", <BookOpenIcon className="size-4 shrink-0" />),
   session_create: sessionToolUI("session_create", "新建会话", <SessionCreateIcon className="size-4 shrink-0" />),

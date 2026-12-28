@@ -26,6 +26,7 @@ import { setupWorktreeCommands, worktreesStartupSweep } from "./worktrees";
 import { setupBrowserCommands } from "./browser";
 import { setupRemoteCommands } from "./remote";
 import { setupSshCommands } from "./ssh";
+import { setupWslCommands } from "./wsl";
 import { setupTunnelCommands } from "./tunnel";
 import { setupBackupCommands } from "./backup";
 import { setupUpdateCommands } from "./update";
@@ -35,6 +36,7 @@ import { setupImCommands } from "./im/im-commands";
 import { setupInboxConnectorCommands } from "./inbox-connectors";
 import { setupVoiceCommands } from "./voice/ipc";
 import { setupComputerCommands } from "./computer";
+import { setupThemeAgentCommands } from "./theme-agent";
 import { setupQuitCommands } from "./quit";
 import { setImRouterTap } from "./pi-agent";
 import { handleAgentFrame } from "./im/router";
@@ -74,6 +76,7 @@ export function registerAllCommands(): void {
   setupBrowserCommands(register);
   setupRemoteCommands(register);
   setupSshCommands(register);
+  setupWslCommands(register);
   setupTunnelCommands(register);
   setupBackupCommands(register);
   setupUpdateCommands(register);
@@ -83,6 +86,7 @@ export function registerAllCommands(): void {
   setupInboxConnectorCommands(register);
   setupVoiceCommands(register);
   setupComputerCommands(register);
+  setupThemeAgentCommands(register);
   setupQuitCommands(register);
 
   /* IM 回程 tap：sidecar 无 id 帧旁路给 im/router 聚合回复 */
@@ -120,6 +124,7 @@ export function registerAllCommands(): void {
         id: String(a.id),
         cwd: a.cwd ?? null,
         remoteHostId: a.remoteHostId ?? null,
+        wslDistro: a.wslDistro ?? null,
         cols: Number(a.cols ?? 80),
         rows: Number(a.rows ?? 24),
         onData: a.onData,

@@ -7,7 +7,8 @@
  * 和运行时的执行代码路径一致。
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentTool, BeforeToolCallContext } from "@earendil-works/pi-agent-core";
@@ -18,11 +19,27 @@ import {
   modeBeforeToolCall,
   subagentToolGate,
 } from "../../src/agent/modes";
-import { initShellPolicy } from "../../src/permissions/shell-policy";
+import { classifyShellCommand, initShellPolicy } from "../../src/permissions/shell-policy";
 import { createRetryBudget } from "../../src/model/provider-retry";
 import type { Running, SessionMode } from "../../src/types";
 
 const dirs: string[] = [];
+
+function hasBin(bin: string): boolean {
+  return !spawnSync(bin, ["--version"], { stdio: "ignore" }).error;
+}
+
+/** 工作区快照（跳过 .git 内部索引刷新；只比较文件集合与内容） */
+function snapshotWorkspace(dir: string, rel = ""): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const entry of readdirSync(join(dir, rel), { withFileTypes: true })) {
+    if (entry.name === ".git") continue;
+    const next = rel ? `${rel}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) Object.assign(out, snapshotWorkspace(dir, next));
+    else if (entry.isFile()) out[next] = readFileSync(join(dir, next), "utf8");
+  }
+  return out;
+}
 
 function tempDir(): string {
   const dir = mkdtempSync(join(tmpdir(), "pi-agent-shell-e2e-"));
@@ -184,5 +201,76 @@ describe("shell policy e2e", () => {
       new_string: "world",
     });
     expect(readFileSync(file, "utf8")).toBe("world\n");
+  });
+
+  test("Plan：新增规则拦下危险参数；只读形态真实执行不改工作区", () => {
+    const cwd = tempDir();
+    writeFileSync(join(cwd, "a.txt"), "hello\n");
+    const run = makeRun("plan", cwd);
+    const ctx = { cwd, roots: [cwd] };
+
+    const blocked = [
+      "sed -n '1w out.txt' a.txt",
+      "sed 's/a/b/e'",
+      "git -c core.fsmonitor=id status",
+      "git diff --output=out.txt",
+      "git grep -O vim foo",
+      "tar -tf host:a.tar",
+      "tar -tf a.tar --checkpoint-action=exec=id",
+      "rg --pre sh foo",
+      "unzip -l -- -l a.zip",
+      "curl --json '{}' https://x",
+      "wget https://x",
+    ];
+    for (const command of blocked) {
+      expect(classifyShellCommand(command, ctx)).not.toBe("inspect");
+      expect(modeBeforeToolCall(run, bashCtx(command))?.block).toBe(true);
+    }
+
+    const allowed = [
+      "sed -n '1,5p' a.txt",
+      "sed 's/a/b/'",
+      "git diff --no-ext-diff",
+      "git log --grep 'fix*'",
+      "rg foo '*.txt'",
+      "wget --spider https://x",
+      "unzip -Z a.zip",
+      "tar -tf '*.tar'",
+    ];
+    for (const command of allowed) {
+      expect(classifyShellCommand(command, ctx)).toBe("inspect");
+      expect(modeBeforeToolCall(run, bashCtx(command))).toBeUndefined();
+    }
+
+    // 真实执行只读形态：工作区文件集合与内容均不变化（先准备夹具，再拍快照）
+    const commands: string[] = [];
+    if (hasBin("sed")) commands.push("sed -n '1p' a.txt");
+    if (hasBin("cat")) commands.push("cat a.txt");
+    if (hasBin("grep")) commands.push("grep hello a.txt");
+    if (hasBin("tar")) {
+      const packed = spawnSync("tar", ["-cf", "a.tar", "a.txt"], { cwd, encoding: "utf8" });
+      if (packed.status === 0) commands.push("tar -tf a.tar");
+    }
+    if (hasBin("git")) {
+      const init = spawnSync("git", ["init", "-q", "repo"], { cwd, encoding: "utf8" });
+      if (init.status === 0) {
+        writeFileSync(join(cwd, "repo", "tracked.txt"), "hello\n");
+        commands.push("git -C repo status --short");
+      }
+    }
+    if (hasBin("zip") && hasBin("unzip")) {
+      const zipped = spawnSync("zip", ["-q", "a.zip", "a.txt"], { cwd, encoding: "utf8" });
+      if (zipped.status === 0) commands.push("unzip -l a.zip");
+    }
+    if (hasBin("rg")) commands.push("rg hello -g '*.txt'");
+
+    const before = snapshotWorkspace(cwd);
+    for (const command of commands) {
+      expect(classifyShellCommand(command, ctx)).toBe("inspect");
+      const result = spawnSync("sh", ["-c", command], { cwd, encoding: "utf8" });
+      expect(result.status, `${command}: ${result.stderr}`).toBe(0);
+      expect(result.stdout.length).toBeGreaterThan(0);
+    }
+    expect(snapshotWorkspace(cwd)).toEqual(before);
   });
 });

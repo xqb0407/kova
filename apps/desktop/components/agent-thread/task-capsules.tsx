@@ -59,10 +59,9 @@ import {
   stopBgTask,
   useThreadBgTasks,
 } from "@/lib/pi/pi-bg-tasks";
-import { useSideChatScope } from "@/lib/side-chat/scope";
+import { useT } from "@/lib/i18n";
 import { focusPanelTab } from "@/lib/panels/panel-tabs";
 import { resultText } from "@/lib/panels/panel-activity";
-import { useT } from "@/lib/i18n";
 import { GoalCapsule } from "@/components/agent-thread/goal-strip";
 import { useSessionMode } from "@/lib/pi/pi-session-mode";
 import { isGoalAwaitingConfirmation, useGoalState } from "@/lib/pi/pi-goal";
@@ -80,6 +79,7 @@ import {
 import { useSubagentAvatar } from "@/lib/subagent/subagents";
 import { subagentAvatarRunState } from "@/lib/subagent/aora-avatars";
 import { SubagentAvatar } from "@/components/custom-ui/subagent-avatar";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 /** 委派终态中文短标签（与 tool-row.aui 的 DELEGATION_STATUS_LABEL 同款镜像；
  *  running 不显示文字，转圈即状态） */
@@ -356,29 +356,38 @@ const TodoCapsule: FC<{ state: TodoCapsuleState; rows: CapsuleTodoRow[] }> = ({
             renderRow={(index) => {
               const row = rows[index]!;
               return (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpen(false);
-                    // 计划小节在「活动」面板顶部（独立「计划」tab 已并入活动页）
-                    focusPanelTab("activity");
-                    openAgentPanel();
-                  }}
-                  className={CAPSULE_ROW}
-                  title={row.text}
-                >
-                  <TodoStatusGlyph state={row.state} />
-                  <span
-                    className={cn(
-                      "min-w-0 flex-1 truncate",
-                      row.state === "done" && "text-muted-foreground line-through",
-                    )}
-                  >
-                    {row.text}
-                  </span>
-                  {/* 优先级色点与面板清单同款（见 custom-ui/todo-list） */}
-                  <TodoPriorityDot priority={row.priority} />
-                </button>
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOpen(false);
+                          // 计划小节在「活动」面板顶部（独立「计划」tab 已并入活动页）
+                          focusPanelTab("activity");
+                          openAgentPanel();
+                        }}
+                        className={CAPSULE_ROW}
+                      >
+                        <TodoStatusGlyph state={row.state} />
+                        <span
+                          className={cn(
+                            "min-w-0 flex-1 truncate",
+                            row.state === "done" &&
+                              "text-muted-foreground line-through",
+                          )}
+                        >
+                          {row.text}
+                        </span>
+                        {/* 优先级色点与面板清单同款（见 custom-ui/todo-list） */}
+                        <TodoPriorityDot priority={row.priority} />
+                      </button>
+                    }
+                  />
+                  <TooltipContent side="right" className="max-w-xs">
+                    <p className="break-all whitespace-pre-wrap">{row.text}</p>
+                  </TooltipContent>
+                </Tooltip>
               );
             }}
           />
@@ -478,56 +487,81 @@ const SubagentCapsuleRow: FC<{
 
   return (
     <div className="flex h-8 min-w-0 items-center gap-0.5">
-      <button
-        type="button"
-        disabled={!delegationId}
-        onClick={() => {
-          if (!delegationId) return;
-          onNavigate();
-          openSubagentTab(delegationId, desc || name);
-        }}
-        className={cn(CAPSULE_ROW, delegationId && "cursor-pointer")}
-        title={desc || name || undefined}
-      >
-        <SubagentAvatar
-          name={name || "委派"}
-          avatar={avatar}
-          fallback="plain"
-          className="size-5 rounded-full"
-          iconClassName="text-muted-foreground size-5"
-          characterState={subagentAvatarRunState(run)}
-          animated={isRunning}
+      <Tooltip disabled={!desc && !name}>
+        <TooltipTrigger
+          render={
+            <span
+              className={cn(
+                "inline-flex min-w-0 flex-1",
+                !delegationId && "cursor-not-allowed",
+              )}
+            >
+              <button
+                type="button"
+                disabled={!delegationId}
+                onClick={() => {
+                  if (!delegationId) return;
+                  onNavigate();
+                  openSubagentTab(delegationId, desc || name);
+                }}
+                className={cn(CAPSULE_ROW, delegationId && "cursor-pointer")}
+              >
+                <SubagentAvatar
+                  name={name || "委派"}
+                  avatar={avatar}
+                  fallback="plain"
+                  className="size-5 rounded-full"
+                  iconClassName="text-muted-foreground size-5"
+                  characterState={subagentAvatarRunState(run)}
+                  animated={isRunning}
+                />
+                <span className="min-w-0 flex-1 truncate">
+                  {name || "委派"}
+                  {desc ? (
+                    <span className="text-muted-foreground"> · {desc}</span>
+                  ) : null}
+                </span>
+                {statusNode}
+              </button>
+            </span>
+          }
         />
-        <span className="min-w-0 flex-1 truncate">
-          {name || "委派"}
-          {desc ? <span className="text-muted-foreground"> · {desc}</span> : null}
-        </span>
-        {statusNode}
-      </button>
+        <TooltipContent side="right" className="max-w-xs">
+          <p className="break-all whitespace-pre-wrap">{desc || name}</p>
+        </TooltipContent>
+      </Tooltip>
       {isRunning && delegationId && run ? (
-        <Button
-          variant="ghost"
-          size="sm"
-          disabled={stopping}
-          title={stopping ? "正在停止…" : "停止这个子智能体"}
-          onClick={(event) => {
-            event.stopPropagation();
-            setStopping(true);
-            stopSubagent(delegationId)
-              .catch((error) => {
-                toast.error(error instanceof Error ? error.message : String(error));
-              })
-              .finally(() => setStopping(false));
-          }}
-          className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive h-6 shrink-0 gap-1 px-1.5 text-xs"
-        >
-          {stopping ? (
-            <LoaderCircleIcon className="size-3 animate-spin" />
-          ) : (
-            <SquareIcon className="size-3" />
-          )}
-          <span>停止</span>
-        </Button>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={stopping}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setStopping(true);
+                  stopSubagent(delegationId)
+                    .catch((error) => {
+                      toast.error(error instanceof Error ? error.message : String(error));
+                    })
+                    .finally(() => setStopping(false));
+                }}
+                className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive h-6 shrink-0 gap-1 px-1.5 text-xs"
+              >
+                {stopping ? (
+                  <LoaderCircleIcon className="size-3 animate-spin" />
+                ) : (
+                  <SquareIcon className="size-3" />
+                )}
+                <span>停止</span>
+              </Button>
+            }
+          />
+          <TooltipContent side="top">
+            <p>{stopping ? "正在停止…" : "停止这个子智能体"}</p>
+          </TooltipContent>
+        </Tooltip>
       ) : null}
     </div>
   );
@@ -551,43 +585,60 @@ const BgCommandRow: FC<{
       .finally(() => setStopping(false));
   };
   return (
-    <div className="hover:bg-hover flex h-8 items-center gap-2.5 rounded-md px-2 text-sm" title={task.command}>
-      <BgTaskStatusGlyph running={task.running} exitCode={task.exitCode} />
-      <span
-        className={cn(
-          "min-w-0 flex-1 truncate",
-          !task.running && "text-muted-foreground",
-        )}
-      >
-        {task.command || t("chat.capsules.taskFallback", { id: task.taskId })}
-      </span>
-      <span className="text-muted-foreground shrink-0 text-xs tabular-nums">
-        {task.running
-          ? t("chat.capsules.running")
-          : task.exitCode === null || task.exitCode === 0
-            ? t("chat.capsules.backgroundDone")
-            : t("chat.capsules.exitCode", { code: task.exitCode })}
-        <span className="ml-1">#{task.taskId}</span>
-      </span>
-      {task.running && (
-        <Button
-          variant="ghost"
-          size="sm"
-          disabled={stopping}
-          title={t("chat.capsules.stopCommandAria", { id: task.taskId })}
-          aria-label={t("chat.capsules.stopCommandAria", { id: task.taskId })}
-          onClick={handleStop}
-          className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive h-6 shrink-0 gap-1 px-1.5 text-xs"
-        >
-          {stopping ? (
-            <LoaderCircleIcon className="size-3 animate-spin" />
-          ) : (
-            <SquareIcon className="size-3" />
-          )}
-          <span>停止</span>
-        </Button>
-      )}
-    </div>
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <div className="hover:bg-hover flex h-8 items-center gap-2.5 rounded-md px-2 text-sm">
+            <BgTaskStatusGlyph running={task.running} exitCode={task.exitCode} />
+            <span
+              className={cn(
+                "min-w-0 flex-1 truncate",
+                !task.running && "text-muted-foreground",
+              )}
+            >
+              {task.command || t("chat.capsules.taskFallback", { id: task.taskId })}
+            </span>
+            <span className="text-muted-foreground shrink-0 text-xs tabular-nums">
+              {task.running
+                ? t("chat.capsules.running")
+                : task.exitCode === null || task.exitCode === 0
+                  ? t("chat.capsules.backgroundDone")
+                  : t("chat.capsules.exitCode", { code: task.exitCode })}
+              <span className="ml-1">#{task.taskId}</span>
+            </span>
+            {task.running && (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={stopping}
+                      aria-label={t("chat.capsules.stopCommandAria", { id: task.taskId })}
+                      onClick={handleStop}
+                      className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive h-6 shrink-0 gap-1 px-1.5 text-xs"
+                    >
+                      {stopping ? (
+                        <LoaderCircleIcon className="size-3 animate-spin" />
+                      ) : (
+                        <SquareIcon className="size-3" />
+                      )}
+                      <span>停止</span>
+                    </Button>
+                  }
+                />
+                <TooltipContent side="top">
+                  <p>{t("chat.capsules.stopCommandAria", { id: task.taskId })}</p>
+                </TooltipContent>
+              </Tooltip>
+            )}
+          </div>
+        }
+      />
+      <TooltipContent side="right" className="max-w-xs">
+        <p className="break-all whitespace-pre-wrap">{task.command}</p>
+      </TooltipContent>
+    </Tooltip>
   );
 };
 
@@ -750,37 +801,45 @@ const BackgroundCapsule: FC<{
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger
-        render={
-          <button
-            type="button"
-            className={CAPSULE_PILL}
-            title={tip || undefined}
-            // 与原 header 徽标同一 aria 口径（e2e-bash-yield 沿用该定位）
-            aria-label={
-              state.kind === "run"
-                ? t("chat.capsules.bgRunningAria", { count: state.running })
-                : undefined
-            }
-          >
-            {state.kind === "run" ? (
-              <CapsuleSpinner className="text-foreground size-4" />
-            ) : (
-              <CheckIcon className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-            )}
-            <span className="shrink-0">
-              {state.kind === "run"
-                ? t("chat.capsules.background")
-                : t("chat.capsules.backgroundDone")}
-            </span>
-            {state.kind === "run" ? (
-              <span className="text-muted-foreground shrink-0 tabular-nums">
-                {state.running}
-              </span>
-            ) : null}
-          </button>
-        }
-      />
+      <Tooltip disabled={!tip}>
+        <PopoverTrigger
+          render={
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  className={CAPSULE_PILL}
+                  // 与原 header 徽标同一 aria 口径（e2e-bash-yield 沿用该定位）
+                  aria-label={
+                    state.kind === "run"
+                      ? t("chat.capsules.bgRunningAria", { count: state.running })
+                      : undefined
+                  }
+                >
+                  {state.kind === "run" ? (
+                    <CapsuleSpinner className="text-foreground size-4" />
+                  ) : (
+                    <CheckIcon className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                  )}
+                  <span className="shrink-0">
+                    {state.kind === "run"
+                      ? t("chat.capsules.background")
+                      : t("chat.capsules.backgroundDone")}
+                  </span>
+                  {state.kind === "run" ? (
+                    <span className="text-muted-foreground shrink-0 tabular-nums">
+                      {state.running}
+                    </span>
+                  ) : null}
+                </button>
+              }
+            />
+          }
+        />
+        <TooltipContent side="top">
+          <p>{tip}</p>
+        </TooltipContent>
+      </Tooltip>
       <PopoverContent
         align="start"
         side="top"
@@ -804,13 +863,29 @@ const BackgroundCapsule: FC<{
 /* ------------------------------ 胶囊行（顶层） ------------------------------ */
 
 /**
+ * 胶囊的副作用水合：todo/后台快照按线程拉一次，后台事件订阅幂等启动。
+ *
+ * 与渲染分离：副屏等隐藏胶囊的宿主仍要挂它——`AdaptiveSendButton` 的后台
+ * 任务计数与「停止」提示读的是同一份 bg 快照，不水合会看到空计数。
+ */
+export const ComposerTaskCapsuleHydrator: FC = () => {
+  const threadId = useAuiState((s) => s.threads.mainThreadId);
+  useEffect(() => {
+    if (!threadId) return;
+    fetchTodoState(threadId);
+    startBgTasksWatch();
+    fetchBgTasks(threadId);
+  }, [threadId]);
+  return null;
+};
+
+/**
  * 状态胶囊行：挂在输入框底簇里——PromptQueueBar 之前、审批/目标条之后：
  * 队列条与输入卡是连体灰背板必须相邻，胶囊贴在队列条上方（无队列时紧贴
  * 输入卡），不会被提升到阻塞卡上面而显得割裂。
- * 有数据才展开（grid 0fr↔1fr 高度过渡，出现/消失不顶跳输入框）；副屏
- * （划词辅助会话）不渲染——它收敛成「输入 + 发送」。水合在这里做（原 header 徽标与
- * 快速查看分区各自的水合都由本组件接管）：todo/后台快照按线程拉一次，
- * 幂等去重；子代理 watch 幂等启动。
+ * 有数据才展开（grid 0fr⇄1fr 高度过渡，出现/消失不顶跳输入框）；副屏
+ * （划词辅助会话）由 ComposerSections 按 features.sections.taskCapsules
+ * 关闭——它收敛成「输入 + 发送」，水合交给上面的 ComposerTaskCapsuleHydrator。
  *
  * 历史兜底（2026-12 补）：旧会话/重启后 run store 与后台台账都为空——从
  * 消息流重建历史 Task 委派与后台 bash 命令（同迁移前快速查看的口径），
@@ -819,7 +894,6 @@ const BackgroundCapsule: FC<{
  * 空闲快照（新 Task 半成形/流式增量不扫，实时运行中由会话索引 summary 覆盖）。
  */
 export const ComposerTaskCapsules: FC = () => {
-  const sideChat = useSideChatScope() != null;
   const aui = useAui();
   const threadId = useAuiState((s) => s.threads.mainThreadId);
   const messageCount = useAuiState((s) => s.thread.messages.length);
@@ -834,13 +908,6 @@ export const ComposerTaskCapsules: FC = () => {
   const goalVisible =
     (!!goalSnap.goal && !isGoalAwaitingConfirmation(goalSnap.goal)) ||
     (sessionMode === "goal" && !goalSnap.goal);
-
-  useEffect(() => {
-    if (!threadId) return;
-    fetchTodoState(threadId);
-    startBgTasksWatch();
-    fetchBgTasks(threadId);
-  }, [threadId]);
 
   // 历史重建：空闲期消息稳定（无 token 更新），运行期冻结上一拍空闲快照
   const scanRef = useRef<{ threadId: string; messages: readonly CapsuleMessage[] }>({
@@ -885,7 +952,7 @@ export const ComposerTaskCapsules: FC = () => {
     historySubagents: history.delegations.length,
     commands,
   });
-  if (sideChat || !threadId) return null;
+  if (!threadId) return null;
   const visible = !!todoState || !!bgState || goalVisible;
 
   return (

@@ -11,7 +11,7 @@
  * 压缩/派发等重路径不起（不依赖模型），partial 台账用 notePartial 同款写入
  * ——与 wireSessionEvents 的真实写入同函数，覆盖「落盘后未清理」的真实状态。
  */
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { beforeEach, afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,12 +19,15 @@ import { sessionInsert, sessionTouch } from "../../src/storage/hostdb";
 import { initStorage, sessionPath } from "../../src/storage/storage";
 import { dispatch } from "../../src/protocol/protocol";
 import { notePartialForTest, peekPartial } from "../../src/protocol/thread-events";
+import { captureNdjsonStdout } from "../helpers/ndjson";
 
 const tmp = mkdtempSync(join(tmpdir(), "pi-agent-dup-e2e-"));
 
 beforeAll(() => {
   initStorage(join(tmp, "state.db"), join(tmp, "sessions"));
 });
+
+beforeEach(() => capture.reset());
 
 afterAll(() => {
   try {
@@ -36,16 +39,13 @@ afterAll(() => {
 
 /** 捕获协议流（send 写 process.stdout） */
 const lines: string[] = [];
+const capture = captureNdjsonStdout(lines);
 let origWrite: typeof process.stdout.write;
 
 beforeAll(() => {
   origWrite = process.stdout.write.bind(process.stdout);
-  (process.stdout as unknown as { write: (c: unknown) => boolean }).write = (
-    c: unknown,
-  ) => {
-    lines.push(String(c));
-    return true;
-  };
+  (process.stdout as unknown as { write: (c: unknown) => boolean }).write =
+    capture;
 });
 
 afterAll(() => {

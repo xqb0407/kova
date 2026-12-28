@@ -583,8 +583,10 @@ export type PiPluginComponentEntry = {
   /** 钩子专用：触发事件与工具名匹配（matcher 为空 = 全部工具） */
   event?: PiHookEventName;
   matcher?: string;
-  /** 钩子专用：执行方式（shell 整串解释 / process argv 直执行） */
-  type?: "process" | "shell";
+  /** 钩子专用：执行方式（shell 整串解释 / process argv 直执行 / mcp_tool 直接调 MCP） */
+  type?: "process" | "shell" | "mcp_tool";
+  /** 钩子专用：mcp_tool 目标摘要 */
+  mcpTool?: { server: string; tool: string };
   path?: string;
 };
 
@@ -593,14 +595,91 @@ export type PiPluginConfigField = {
   key: string;
   title: string;
   description?: string;
-  type: "string" | "secret" | "enum";
+  type: "string" | "secret" | "enum" | "boolean";
   options?: string[];
   required?: boolean;
   default?: string;
   /** 注入插件 MCP 进程的环境变量名 */
   env?: string;
+  /** 兼容别名环境变量名（同时注入） */
+  envAliases?: string[];
   /** 注入 http 服务器请求头的头名（secret 专用） */
   header?: string;
+};
+
+/** interface / extensions.com.openai.interface 归一后的展示元数据 */
+export type PiPluginInterfaceMeta = {
+  displayName?: string;
+  shortDescription?: string;
+  longDescription?: string;
+  developerName?: string;
+  category?: string;
+  capabilities?: string[];
+  websiteURL?: string;
+  privacyPolicyURL?: string;
+  termsOfServiceURL?: string;
+  supportURL?: string;
+  defaultPrompt?: string[];
+  brandColor?: string;
+  composerIcon?: string;
+  logo?: string;
+  logoDark?: string;
+  screenshots?: string[];
+};
+
+/** App / Connector 绑定声明 */
+export type PiPluginAppBinding = {
+  name: string;
+  id?: string;
+  provider?: string;
+  sourcePath: string;
+};
+
+/** Host Binding 声明 + 静态状态 */
+export type PiPluginHostBindingEntry = {
+  schemaVersion: 1;
+  bindingId: string;
+  logicalToolName: string;
+  hostCapability: { id: string; version: number };
+  requiredSkills: string[];
+  allowedSurfaces: string[];
+  sourcePath: string;
+  status: "available" | "needs-permission" | "unsupported";
+};
+
+/** 原生 v2 权限声明 */
+export type PiPluginPermissions = {
+  filesystem?: { workspaceRead?: boolean; workspaceWrite?: boolean; pluginData?: boolean };
+  network?: { hosts?: string[] };
+  shell?: boolean;
+  secrets?: string[];
+};
+
+/** Showcases 展示条目（showcases.json） */
+export type PiPluginShowcaseItem = {
+  id: string;
+  text: string;
+  query: string;
+  media?: {
+    type: "image" | "video";
+    path: string;
+    posterPath?: string;
+    alt?: string;
+  };
+};
+
+/** 插件平台元数据（interface/apps/hostBindings/showcases/onboarding 等） */
+export type PiPluginPlatformMeta = {
+  schemaVersion?: 1 | 2;
+  interfaceMeta?: PiPluginInterfaceMeta;
+  apps?: PiPluginAppBinding[];
+  onboardingSkill?: string;
+  onboardingSkillName?: string;
+  exampleQueries?: string[];
+  showcasesPath?: string;
+  showcases?: PiPluginShowcaseItem[];
+  hostBindings?: PiPluginHostBindingEntry[];
+  permissions?: PiPluginPermissions;
 };
 
 /** 装后配置状态：configured=就绪；missing=必填缺值；stale=值在但插件升级后
@@ -644,6 +723,12 @@ export type PiPluginEntry = {
   marketplaceName: string;
   version: string;
   revision?: string;
+  /** 安装包内容摘要（sha256-tree-v1:...；链接/旧条目缺省） */
+  contentDigest?: string;
+  /** 市场认证策略（Codex policy.authentication） */
+  authPolicy?: "on_install" | "on_use";
+  /** 市场安装策略（官方预装不可卸载） */
+  installationPolicy?: "USER_MANAGED" | "DEFAULT_INSTALLED_UNREMOVABLE";
   installedAt: string;
   description?: string;
   icon?: string;
@@ -669,14 +754,34 @@ export type PiPluginEntry = {
   /** 装后配置声明与状态（旧 sidecar 无此字段） */
   configSchema?: PiPluginConfigField[];
   configState?: PiPluginConfigState;
+  /** 引导技能状态（缺省 = 未展示过/待引导） */
+  onboardingState?: "pending" | "completed" | "dismissed";
+  /** 插件就绪模型（配置/依赖/授权策略；待授权服务器由桌面按 Connector 目录补全） */
+  readiness?: {
+    config?: "missing" | "stale";
+    auth: { policy: "on_install" | "on_use" };
+    depsMissing?: boolean;
+  };
   diagnostics: string[];
-};
+} & PiPluginPlatformMeta;
 
 /** list_plugins / set_plugin_enabled / uninstall_plugin 应答 */
 export type PiPluginsResponse = {
   type: "plugins";
   plugins: PiPluginEntry[];
   workspaceCwd: string | null;
+};
+
+export type PiPluginOnboardingResponse = {
+  type: "plugin_onboarding";
+  pluginId: string;
+  onboardingState: "pending" | "completed" | "dismissed";
+};
+
+export type PiPluginAuthPromptedResponse = {
+  type: "plugin_auth_prompted";
+  ok: boolean;
+  prompted?: boolean;
 };
 
 /** get_plugin_deps 应答 */
@@ -751,6 +856,8 @@ export type PiMarketplaceCatalogEntry = {
   path: string;
   /** Codex policy.authentication：安装时授权 / 使用时授权 */
   authPolicy?: "on_install" | "on_use";
+  installationPolicy?: "USER_MANAGED" | "DEFAULT_INSTALLED_UNREMOVABLE";
+  deliveryTargets?: Array<"desktop" | "cloud">;
 };
 
 /**
@@ -793,12 +900,14 @@ export type PiMarketplacePluginPreviewResponse = {
   manifestKind: "kova" | "codex" | "claude" | "cursor" | "agent";
   /** Codex policy.authentication：安装时授权 / 使用时授权 */
   authPolicy?: "on_install" | "on_use";
+  installationPolicy?: "USER_MANAGED" | "DEFAULT_INSTALLED_UNREMOVABLE";
+  deliveryTargets?: Array<"desktop" | "cloud">;
   description?: string;
   components: PiPluginEntry["components"];
   /** 装后配置声明（未安装条目没有 configState） */
   configSchema?: PiPluginConfigField[];
   diagnostics: string[];
-};
+} & PiPluginPlatformMeta;
 
 /** get/set_plugin_config 应答：schema + 掩码视图 + 三态（secret 值永不回传） */
 export type PiPluginConfigResponse = {
@@ -959,11 +1068,6 @@ export type PiVisionToolSettings = {
  *  知识库等调试刚需照常保留；full（默认）全量下发。 */
 export type PiToolProfileSettings = {
   profile: "full" | "coding";
-};
-
-export type PiAutoVerifySettings = {
-	/** 总开关：run 改了文件后自动注入验证 followUp（goal/automation 线程始终跳过） */
-	enabled: boolean;
 };
 
 /* ------------------------------ 网页搜索 ------------------------------ */
@@ -1129,6 +1233,13 @@ export type PiQuestionSettings = {
   goalMode: PiQuestionWaitMode;
   /** 计划模式覆盖 */
   planMode: PiQuestionWaitMode;
+};
+
+/** 消息流显示设置（事实源在 sidecar kv pi.messageStream，经
+ *  get_message_stream_settings / set_message_stream_settings 推拉） */
+export type PiMessageStreamSettings = {
+  /** 开关：每轮显示全部思考还是只保留第一条 */
+  showReasoning: boolean;
 };
 
 /** 智能体运行设置（事实源在 sidecar kv pi.subagentMaxConcurrency / pi.backgroundTasks*） */
@@ -1540,7 +1651,69 @@ export type PiTodoTask = {
   priority?: PiTodoTaskPriority;
 };
 
+/** 跨机配置同步类别（与 sidecar config-pack.ts 同构；桌面端不直接依赖 pi-harness） */
+export type PiConfigCategory =
+  | "skills"
+  | "commands"
+  | "subagents"
+  | "mcpServers"
+  | "hooks"
+  | "pluginRefs";
+
+export type PiConfigPackSummary = {
+  createdAt: string;
+  source: { platform: string; appVersion?: string };
+  encrypted: boolean;
+  bytes: number;
+  counts: Record<PiConfigCategory, number>;
+  totalItems: number;
+  hasRedactedValues: boolean;
+};
+
+export type PiConfigPreviewItem = {
+  category: PiConfigCategory;
+  id: string;
+  status: "new" | "update" | "conflict" | "same";
+  sha256: string;
+  localSha256?: string;
+  selectedByDefault: boolean;
+  note?: string;
+};
+
+export type PiConfigPreviewResponse = {
+  type: "config_preview";
+  categories: Array<{ id: PiConfigCategory; items: PiConfigPreviewItem[] }>;
+  pack: {
+    createdAt: string;
+    source: { platform: string; appVersion?: string };
+    encrypted: boolean;
+  };
+};
+
+export type PiConfigApplyItem = {
+  category: PiConfigCategory;
+  id: string;
+  status: "applied" | "skipped" | "failed";
+  message?: string;
+};
+
+export type PiConfigAppliedResponse = {
+  type: "config_applied";
+  items: PiConfigApplyItem[];
+  backupDir?: string;
+  reloadErrors?: string[];
+};
+
+export type PiConfigPackResponse = {
+  type: "config_pack";
+  data: string;
+  summary: PiConfigPackSummary;
+};
+
 export type PiResponse =
+  | PiConfigPackResponse
+  | PiConfigPreviewResponse
+  | PiConfigAppliedResponse
   | { type: "sessions"; sessions: PiSessionSummary[] }
   /** 侧栏「可继续」徽标种子：可恢复的中断轮（不物化会话，见 sidecar handler） */
   | { type: "recoverable"; items: RecoverableSessionInfo[] }
@@ -1577,6 +1750,10 @@ export type PiResponse =
   /** 交接至新对话：新会话 id + 源会话是否已归档 */
   | { type: "handoff_created"; sessionId: string; archived?: boolean }
   | { type: "side_session_created"; sessionId: string }
+  /** 辅助会话提升为普通会话（promote_side_session）：sessionId 不变 */
+  | { type: "side_session_promoted"; sessionId: string }
+  /** 单任务重启（reload_session）：返回重建后的线程/会话 id */
+  | { type: "session_reloaded"; threadId: string; sessionId: string }
   /** 单条会话摘要（分页后按需补齐；辅助会话 tab 挂载前确认子会话仍存在） */
   | { type: "session_summary"; summary?: PiSessionSummary }
   // PiClient 契约快照应答（react-pi 迁移阶段 2）：形状单源 pi-runtime/types
@@ -1667,7 +1844,6 @@ export type PiResponse =
   | { type: "stt_tested"; result: SttTestResult }
   | { type: "transcription"; text: string; durationMs: number }
   | { type: "tool_profile"; settings: PiToolProfileSettings }
-  | { type: "auto_verify"; settings: PiAutoVerifySettings }
   | PiSecretsResponse
   | { type: "observability"; settings: PiObservabilityConfig }
   | { type: "observability_tested"; result: PiObservabilityTestResult }
@@ -1675,6 +1851,7 @@ export type PiResponse =
   | { type: "hooks"; hooks: PiHookConfig[] }
   | { type: "auto_review"; settings: PiAutoReviewSettings }
   | { type: "question_settings"; settings: PiQuestionSettings }
+  | { type: "message_stream_settings"; settings: PiMessageStreamSettings }
   | { type: "subagent_settings"; settings: PiSubagentSettings }
   | { type: "sandbox"; settings: PiSandboxConfig; envForced?: boolean; envDisabled?: boolean }
   | PiMemoryFilesResponse
@@ -1785,6 +1962,8 @@ export type PiResponse =
   | PiMcpPromptResponse
   | PiMcpAuditLogResponse
   | PiPluginsResponse
+  | PiPluginOnboardingResponse
+  | PiPluginAuthPromptedResponse
   | PiPluginConfigResponse
   | PiPluginDepsResponse
   | PiPluginDepsResultResponse
@@ -1860,6 +2039,15 @@ export type PiResponse =
     }
   | { type: "prompt_optimize_cancelled"; jobId: string }
   | { type: "prompt_optimize_cancel"; jobId: string }
+  // 提交信息生成（lib/pi/pi-commit-message）：generate_commit_message 的晚响应
+  // 与请求共用 reqId（sidecar handlers/commit-message.ts 派活即返回）；无 cancel——
+  // 在飞时渲染层禁用按钮，重复 jobId 由 sidecar 直接报错
+  | {
+      type: "commit_message_generated";
+      jobId: string;
+      text: string;
+      model: string;
+    }
   // §8 加性结构化归因：errorText 仍是兜底文案，error 缺省 = 旧端未升级
   | { type: "error"; errorText: string; error?: ErrorPayload }
   | { type: "tool_confirmed"; approvalId: string }
@@ -1946,6 +2134,8 @@ export type PiImagePartData = {
   toolName?: string;
   /** 可访问名：结果首个文本块首行（≤120 字符） */
   alt?: string;
+  /** 落盘路径（生图工具结果里的「→ 已保存 <path>」）：图片卡片折叠详情用 */
+  path?: string;
   /** 原图 intrinsic 尺寸（投影时从文件头解析）：渲染前按比例占位，避免
    *  图片落图时把下方内容顶开（CLS）。解析失败时缺省。 */
   width?: number;

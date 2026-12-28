@@ -5,6 +5,7 @@ import {
   auditMessageWindow,
   buildTurnIndex,
   collectProcessTexts,
+  getFirstReasoningMessageIdInTurn,
   getTurnIndex,
   getTurnParts,
   initialHiddenTurns,
@@ -539,6 +540,38 @@ describe("getTurnParts", () => {
     expect(getTurnParts(messages, "u1")).toHaveLength(2);
     expect(getTurnParts(messages, "u1")).toBe(getTurnParts(messages, "u1"));
     expect(getTurnParts(messages, "u2")).toHaveLength(0);
+  });
+});
+
+describe("getFirstReasoningMessageIdInTurn", () => {
+  const assistant = (id: string, content: unknown[]): ThreadMessage =>
+    ({ id, role: "assistant", content, metadata: {} }) as unknown as ThreadMessage;
+
+  test("跨多条 assistant 消息按整轮取第一条 reasoning 所在消息", () => {
+    const messages = [
+      msg("u1", "user"),
+      assistant("a1", [{ type: "text", text: "开头" }]),
+      assistant("a2", [
+        { type: "reasoning", text: "第一条" },
+        { type: "reasoning", text: "同消息第二条" },
+      ]),
+      assistant("a3", [{ type: "reasoning", text: "后续消息" }]),
+      msg("u2", "user"),
+      assistant("a4", [{ type: "reasoning", text: "下一轮" }]),
+    ];
+    expect(getFirstReasoningMessageIdInTurn(messages, "u1")).toBe("a2");
+    expect(getFirstReasoningMessageIdInTurn(messages, "a1")).toBe("a2");
+    expect(getFirstReasoningMessageIdInTurn(messages, "a3")).toBe("a2");
+    expect(getFirstReasoningMessageIdInTurn(messages, "a4")).toBe("a4");
+  });
+
+  test("轮内没有 reasoning 返回 null；缺失消息也返回 null", () => {
+    const messages = [
+      msg("u1", "user"),
+      assistant("a1", [{ type: "text", text: "纯回答" }]),
+    ];
+    expect(getFirstReasoningMessageIdInTurn(messages, "a1")).toBeNull();
+    expect(getFirstReasoningMessageIdInTurn(messages, "missing")).toBeNull();
   });
 });
 

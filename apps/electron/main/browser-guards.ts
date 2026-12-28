@@ -15,6 +15,7 @@ import { emitToWindow } from "./ipc";
 import { BROWSER_PARTITION } from "./browser-permissions";
 import { isAllowedBrowserUrl } from "./browser-urls";
 import { bindBrowserDialogGuest } from "./browser-dialog";
+import { watchGuestConsoleEarly } from "./browser";
 
 const LOG_TAG = "[browser-guard]";
 
@@ -64,6 +65,8 @@ export function installWebviewGuards(win: BrowserWindow): void {
   // 后续的 browser_bind_guest 是幂等补绑；partition 已由上一段强制收口。
   win.webContents.on("did-attach-webview", (_event, guest) => {
     bindBrowserDialogGuest(guest);
+    // 同理开控制台早采：首屏日志打在 dom-ready 之前，等渲染端上报绑定再挂监听已错过。
+    watchGuestConsoleEarly(guest);
   });
 }
 

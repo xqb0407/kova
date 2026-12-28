@@ -1,7 +1,7 @@
 # UPSTREAM — Kova modifications over the vendored pi source
 
-This package is vendored from earendil-works/pi `v1.10.0` at
-`23b38e60d3506a7fefc2b31db65e680f4d7a8350` (2026-12-11). This file tracks every local
+This package is vendored from earendil-works/pi `v1.12.0` at
+`145f6b3a1f9239e82e587ad60a17290227ae1b55` (2026-12-25). This file tracks every local
 change so a re-vendor can replay them, and so they can be turned into upstream PRs.
 
 ## How to re-vendor a newer upstream version
@@ -14,11 +14,15 @@ change so a re-vendor can replay them, and so they can be turned into upstream P
 3. Re-extract `src/providers/data/` from the **matching-version npm tarball**
    (`dist/providers/data/`, including `.manifest.json`) after verifying its integrity.
    These JSONs are gitignored upstream and not in git. The current code and model data
-   both come from `1.10.0`; a checkout's HEAD can contain unreleased fixes with the same
-   package version, so always pin the source commit explicitly.
+   both come from `1.12.0`; a checkout's HEAD can contain unreleased fixes with the same
+   package version, so always pin the source commit explicitly. Verify every file against
+   the manifest's SHA-256 before copying; the provider set did not change between 1.10.0
+   and 1.12.0, so `src/models.generated.ts` needs no regeneration.
 4. Compare the merged source against the target upstream tree and review every local
    difference, including changes not yet recorded below. Preserve the image capability
    and malformed-content guards; copying upstream over `src/` loses these changes.
+   Upstream removed `src/providers/data-json.d.ts` in 1.12.0; Kova followed, and the
+   `pi-harness` / sidecar tsconfigs still typecheck the JSON imports without it.
 5. Update package versions and upstream runtime dependencies while keeping `workspace:*`
    links. Keep pi-schema, pi-telemetry, and pi-codemode aligned across the workspace,
    including automation-core. Update both `NOTICE.md` and `UPSTREAM.md`.
@@ -29,7 +33,7 @@ change so a re-vendor can replay them, and so they can be turned into upstream P
    ES2023 library declarations for upstream's `Array.findLast` (Bun supports it).
    Restart the app to load the rebuilt worker.
 
-## Kova changes (1.10.0 base)
+## Kova changes (1.12.0 base)
 
 ### packages/pi-ai
 
@@ -65,13 +69,17 @@ change so a re-vendor can replay them, and so they can be turned into upstream P
    labeled text placeholders using `MEDIA_OMITTED_NOTE`, only in provider requests.
    The provider-specific tool-result conversions use the same capability check.
 
-> The local changes span nine source files. Between the 1.9.0 and 1.10.0 vendor bases upstream
-> changed only `src/api/anthropic-messages.ts` (the `claudeCodeToolNames` change renames the
-> flag threaded through `convertMessages` and the tool-name mapping). Kova's two
-> malformed-block hunks in the same function were re-applied with a clean three-way merge; the
-> other eight files are unchanged upstream and carried over verbatim. Sidecar regression
-> coverage includes `test/api/transform-images.test.ts`, `test/api/malformed-content.test.ts`,
-> and `test/agent/agent-errors.test.ts`.
+> The local changes span nine source files. Between the 1.10.0 and 1.12.0 vendor bases
+> upstream changed three of them: `src/api/anthropic-messages.ts` (strict-tool rejection
+> handling and the `schema_enforcement_failed` stop reason), `src/api/google-shared.ts`
+> (the `requiresToolCallId(model)` signature and catalog-driven Gemini flags), and
+> `src/utils/retry.ts` (`schema_enforcement_failed` added to the retryable patterns).
+> Three-way merges were clean for retry and anthropic-messages; google-shared conflicted
+> only on its import block, resolved by keeping both `resolveImageCapability` and the new
+> `google-model-id.ts` imports. The other six files are unchanged upstream and carried
+> over verbatim. Sidecar regression coverage includes
+> `test/api/transform-images.test.ts`, `test/api/malformed-content.test.ts`, and
+> `test/agent/agent-errors.test.ts`.
 
 ### packages/pi-agent-core
 
@@ -100,6 +108,36 @@ None yet.
   `configuration_update` (#12269), honors `maxTokens`, and reconnects at the 60-minute
   WebSocket limit (#12124); Mistral strict tools are opt-in (#12148); both providers
   expose `openai_input_transformations` diagnostics for replayed reasoning items
+
+## Upstream 1.12.0 notes
+
+- Added `providers/preferred` (`PREFERRED_PROVIDER_IDS`, `isPreferredProvider()`,
+  `compareProviders()`); Kova does not use it.
+- Device-code login events carry the optional `verificationUriComplete`.
+- Google AI Ultra sign-in errors say "Please sign in again" instead of naming pi's `/login`.
+
+## Upstream 1.11.0 notes
+
+- Claude Opus 5.6 / Sonnet 5.6: strict tools whose schema uses keywords outside JSON Schema
+  are retried non-strict, and `schema_enforcement_failed` is now a retryable stop reason.
+  `api/strict-tool-limits.ts` became `api/strict-tool-rejections.ts` (session-scoped memory
+  widened beyond per-turn limit errors).
+- Gemini: `thinkingConfig`, `requiresToolCallId` and `supportsStrictMode` now come from the
+  model catalog's `compat` fields, with model-ID detection only as fallback. This is why
+  code and model data must be re-vendored together.
+- OAuth: `AuthInteraction.catchRedirect`, a `default` option for `select` prompts, `source`
+  on store entries, Radius credentials/catalog bound to their issuing gateway, and a
+  `product` option on the Radius provider. Kova has no Radius OAuth wiring (generic API-key
+  login only), so these stay unused.
+- `Models.checkAuth()` / `getAvailable()` no longer refresh an expired OAuth token (#11692).
+  Kova checks auth through `getAuth()`; no behavior change expected.
+- Added the classifier API registry; Kova does not use classifier models.
+- The `User-Agent` client token is appended only for first-party (`*.pi.dev`) requests.
+  Kova sends a custom UA (`KOVA_CLIENT_IDENTITY`), so requests are unchanged.
+- Model data refreshed from the 1.12.0 npm tarball: 44 provider files, 181 models added,
+  85 removed, 209 entries changed. Claude Opus/Sonnet 5.6, Gemini Helium and the Radius
+  additions land automatically; OpenAI/Azure drop the `gpt-5`/`o3` families and z.ai drops
+  several GLM ids, which rely on Kova's existing missing-model fallback.
 
 ## Upstream 1.10.0 notes
 

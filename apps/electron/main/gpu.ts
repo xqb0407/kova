@@ -8,10 +8,32 @@ import { kvGet, kvSet, kvDelete } from "./store";
 import { logInfo, logWarn } from "./logging";
 
 export const DISABLED_KV_KEY = "gpu.disabled";
+/** Windows 独显优先开关：默认开启；置 "0" 时只保留栅格化、不强制独显
+ *  （双显卡笔记本省电/降温/驱动异常时回退用）。 */
+export const HIGH_PERFORMANCE_KV_KEY = "gpu.high_performance";
+
+function isHighPerformanceGpuEnabled(): boolean {
+  try {
+    return kvGet(HIGH_PERFORMANCE_KV_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
 
 /** 建窗前调用（store 已 init） */
 export function applyGpuFlag(): void {
-  if (isAccelerationEnabled()) return;
+  if (isAccelerationEnabled()) {
+    if (process.platform === "win32") {
+      // Windows 性能档：显式开启 GPU 栅格化；双显卡机器默认优先独显，避免
+      // 默认落到核显合成大窗口时滚动/动画掉帧。独显功耗/发热较高，可经
+      // gpu.high_performance=0 退回自动选择（或直接关闭硬件加速）。
+      app.commandLine.appendSwitch("enable-gpu-rasterization");
+      if (isHighPerformanceGpuEnabled()) {
+        app.commandLine.appendSwitch("force_high_performance_gpu");
+      }
+    }
+    return;
+  }
   if (process.platform === "win32") {
     // WebView2 的 --disable-gpu 在 Electron 对应 GPU 进程禁用
     app.commandLine.appendSwitch("disable-gpu");
@@ -70,6 +92,13 @@ export function setupGpuCommands(register: (name: string, fn: (args: any) => any
     const enabled = Boolean(a.enabled);
     if (enabled) kvDelete(DISABLED_KV_KEY);
     else kvSet(DISABLED_KV_KEY, "1");
+    return null;
+  });
+  register("get_gpu_high_performance", () => isHighPerformanceGpuEnabled());
+  register("set_gpu_high_performance", (a) => {
+    const enabled = Boolean(a.enabled);
+    if (enabled) kvDelete(HIGH_PERFORMANCE_KV_KEY);
+    else kvSet(HIGH_PERFORMANCE_KV_KEY, "0");
     return null;
   });
 }

@@ -35,6 +35,8 @@ import { currentTurnOf } from "../sessions/registry";
 import { checkpointCapture, checkpointPrepare } from "../checkpoint/store";
 import { buildBrowserTools } from "./browser-tools";
 import { buildComputerTools } from "./computer-tools";
+import { buildThemeTools } from "./theme-tools";
+import { buildHostCapabilityTools } from "./host-capabilities";
 import { buildScreenshotTool } from "./screenshot-tool";
 import { buildImageGenTool } from "./imagegen-tool";
 import { buildSeeImageTool } from "./see-image-tool";
@@ -54,8 +56,13 @@ import { buildMemoryTools, getMemoryConfig } from "../agent/memory";
 import { buildKnowledgeTools } from "./knowledge-tools";
 import { buildSkillUseTool, type SkillLoadedCallback } from "../skills/skill-use-tool";
 import { skillsSnapshot } from "../skills/skills";
-import { browserToolsAllowed } from "./browser-skill";
+import {
+  browserCoreToolsAllowed,
+  browserToolsAllowed,
+  CORE_BROWSER_TOOL_NAMES,
+} from "./browser-skill";
 import { computerToolsAllowed } from "./computer-skill";
+import { themeToolsAllowed } from "./theme-skill";
 // 设计主题加载工具：注册受 designThemeToolRegistered() 控制（设计模式 UI 下线期间
 // 不注册）。提示词与管理工具文案读同一开关，避免要求模型调用不存在的工具。
 import {
@@ -81,6 +88,9 @@ const MAX_WALKED_FILES = 5000;
 const MAX_MATCH_ENTRIES = 200;
 const MAX_GREP_FILE_BYTES = 512 * 1024;
 /** 遍历时跳过的目录名（含任意隐藏目录，. 开头） */
+import { loadWorkspaceIgnore } from "../agent/workspace-ignore";
+import { loadRemoteWorkspaceIgnore } from "./remote/workspace-ignore";
+
 const SKIP_DIRS = new Set(["node_modules", ".git"]);
 
 function resolveInWorkspace(cwd: string, p: string): string {
@@ -148,6 +158,7 @@ export function globToRegExp(pattern: string): RegExp {
 function walkFiles(
   root: string,
   visit: (abs: string, rel: string) => boolean | void,
+  ignoreOpts?: { workspaceRoot: string; ignore: ReturnType<typeof loadWorkspaceIgnore> },
 ): void {
   let walked = 0;
   const stack: { abs: string; rel: string }[] = [{ abs: root, rel: "" }];
@@ -163,10 +174,18 @@ function walkFiles(
       if (++walked > MAX_WALKED_FILES) return;
       const abs = path.join(dir.abs, entry.name);
       const rel = dir.rel ? `${dir.rel}/${entry.name}` : entry.name;
+      const wsRel = ignoreOpts
+        ? path.relative(ignoreOpts.workspaceRoot, abs).replaceAll("\\", "/")
+        : rel;
       if (entry.isDirectory()) {
-        if (SKIP_DIRS.has(entry.name) || entry.name.startsWith(".")) continue;
+        // 有 .kovaignore 规则时目录排除交给规则文件（默认排除已在其内置/回退段），
+        // 不再叠加代码级黑名单，否则用户无法通过规则放开 node_modules 等目录。
+        if (entry.name.startsWith(".")) continue;
+        if (!ignoreOpts && SKIP_DIRS.has(entry.name)) continue;
+        if (ignoreOpts?.ignore.ignores(wsRel, true)) continue;
         stack.push({ abs, rel });
       } else if (entry.isFile()) {
+        if (ignoreOpts?.ignore.ignores(wsRel, false)) continue;
         if (visit(abs, rel) === false) return;
       }
     }
@@ -206,19 +225,39 @@ function buildGlobTool(
       const remoteTarget = getRemoteTarget?.() ?? null;
       if (remoteTarget) {
         // 远程：find 列文件（相对化），正则过滤同款语义；不存在时报目录不可达
-        const relBase = path.posix.normalize(base.replaceAll("\\", "/").replace(/\/+$/, ""));
+        const relBase = path.posix.normalize(base.replaceAll("\\", "/").replace(/\/+$/, "")) || "/";
         const files = await remoteListFiles(remoteTarget, cwd, relBase).catch(() => {
           throw new Error(`remote directory not found: ${sub ?? "."}`);
         });
-        for (const rel of files) {
+        const ignore = await loadRemoteWorkspaceIgnore(remoteTarget, cwd);
+        const cwdPosix = path.posix.normalize(cwd.replaceAll("\\", "/").replace(/\/+$/, "")) || "/";
+        const basePrefix =
+          relBase === cwdPosix
+            ? ""
+            : relBase.startsWith(cwdPosix === "/" ? "/" : `${cwdPosix}/`)
+              ? relBase.slice(cwdPosix === "/" ? 1 : cwdPosix.length + 1)
+              : null;
+        for (const wsRel of files) {
           if (matches.length >= MAX_MATCH_ENTRIES) {
             truncated = true;
             break;
           }
+          // 本地 glob 输出相对检索根（path）的路径，远程对齐同一口径；
+          // ignore 规则仍按工作区相对路径判定。
+          const rel =
+            basePrefix === null
+              ? wsRel.startsWith(`${relBase}/`)
+                ? wsRel.slice(relBase.length + 1)
+                : wsRel
+              : basePrefix && wsRel.startsWith(`${basePrefix}/`)
+                ? wsRel.slice(basePrefix.length + 1)
+                : wsRel;
+          if (basePrefix !== null && ignore.ignores(wsRel, false)) continue;
           if (re.test(rel) || re.test(path.posix.basename(rel))) matches.push(rel);
         }
       } else {
         if (!existsSync(base)) throw new Error(`not found: ${sub ?? "."}`);
+        const ignore = loadWorkspaceIgnore(cwd);
         walkFiles(base, (_abs, rel) => {
           if (re.test(rel) || re.test(path.posix.basename(rel))) {
             if (matches.length >= MAX_MATCH_ENTRIES) {
@@ -227,7 +266,7 @@ function buildGlobTool(
             }
             matches.push(rel);
           }
-        });
+        }, { workspaceRoot: cwd, ignore });
       }
       const outside = remoteTarget
         ? null
@@ -314,9 +353,16 @@ function buildGrepTool(
         }
         const lines = out.replace(/\n$/, "").split("\n").filter(Boolean);
         const relPrefix = cwd.replaceAll("\\", "/").replace(/\/+$/, "") + "/";
-        let matches = lines.map((line) =>
-          line.startsWith(relPrefix) ? line.slice(relPrefix.length) : line,
-        );
+        const ignore = await loadRemoteWorkspaceIgnore(remoteTarget, cwd);
+        let matches = lines
+          .map((line) =>
+            line.startsWith(relPrefix) ? line.slice(relPrefix.length) : line,
+          )
+          .filter((line) => {
+            const colon = line.indexOf(":");
+            const relPath = colon === -1 ? line : line.slice(0, colon);
+            return !ignore.ignores(relPath, false);
+          });
         // 远程 --include 只有 GNU grep 的 basename 语义：路径型 glob（含 /）
         // 会在别的目录里命中同名文件（超集）。本地路径已支持路径段匹配，
         // 这里按同一 glob 对匹配行的相对路径做后置过滤，两端语义对齐。
@@ -358,6 +404,7 @@ function buildGrepTool(
       }
       const matches: string[] = [];
       let truncated = false;
+      const ignore = loadWorkspaceIgnore(cwd);
       walkFiles(target, (abs, rel) => {
         if (matches.length >= MAX_MATCH_ENTRIES) {
           truncated = true;
@@ -382,7 +429,7 @@ function buildGrepTool(
             matches.push(`${rel}:${i + 1}: ${lines[i].trim().slice(0, 400)}`);
           }
         }
-      });
+      }, { workspaceRoot: cwd, ignore });
       const body = matches.join("\n");
       const suffix = truncated
         ? "\n…[more matches truncated — narrow the pattern or add an include filter to search fewer files]"
@@ -733,7 +780,11 @@ const ACP_UNSUPPORTED_TOOLS = new Set([
 ]);
 
 function isAcpUnsupportedTool(name: string): boolean {
-  return name.startsWith("browser_") || ACP_UNSUPPORTED_TOOLS.has(name);
+  return (
+    name.startsWith("browser_") ||
+    name.startsWith("theme_") ||
+    ACP_UNSUPPORTED_TOOLS.has(name)
+  );
 }
 
 /**
@@ -750,7 +801,11 @@ const NO_DESKTOP_UI_TOOLS = new Set([
 ]);
 
 function isUnsupportedWithoutDesktopUi(name: string): boolean {
-  return name.startsWith("browser_") || NO_DESKTOP_UI_TOOLS.has(name);
+  return (
+    name.startsWith("browser_") ||
+    name.startsWith("theme_") ||
+    NO_DESKTOP_UI_TOOLS.has(name)
+  );
 }
 
 /** buildTools 的可选构建参数（不是运行期闭包，只在构建那一刻求值）。 */
@@ -837,8 +892,13 @@ export function buildTools(
   // 不下发；技能保存/开关后由 reloadSkills 按「有无技能」翻转条件重建工具表。
   const skillSnapshot = skillsSnapshot(cwd, externalPaths);
   const hasActiveSkills = skillSnapshot.activeSkills.length > 0;
-  // 浏览器工具由内置 control-browser 技能按需开启：技能生效但本线程还没
-  // use_skill 加载时不下发；技能缺失/被禁用/被同名遮蔽时回退旧行为。
+  // 浏览器工具分两组（见 browser-skill.ts 文件头）：核心驱动/读页面工具只要
+  // 总开关开着就常驻；console/network/evaluate 等扩展组仍受内置 control-browser
+  // 技能门控（技能生效但本线程还没 use_skill 加载时不下发；技能缺失/被禁用/
+  // 被同名遮蔽时回退旧行为）。
+  // IM 驱动的轮次没有桌面交互面（threadId 形如 `im:<sessionId>`），<webview> 无人
+  // 挂载，两类工具都只会撞 PANEL_NOT_OPEN——与 open_file / Question 同口径不注入。
+  const browserCoreAllowed = !imSession && browserCoreToolsAllowed();
   const browserAllowed = browserToolsAllowed({
     cwd,
     externalDirs: externalPaths,
@@ -853,6 +913,79 @@ export function buildTools(
     threadId,
     snapshot: skillSnapshot,
   });
+  // 应用外观主题（app-theme）：严格技能门控——内置技能生效且本线程
+  // use_skill 加载过才注入；IM/ACP/无桌面 UI 形态在 themeToolsAllowed 里排除。
+  const themeAllowed = themeToolsAllowed({
+    cwd,
+    externalDirs: externalPaths,
+    threadId,
+    snapshot: skillSnapshot,
+  });
+  // 工作区工具实例：除进入基础工具表，也注入 Host Capability（workspace.use@1）
+  // 复用同一份实现——沙箱、读态、检查点与自动开板逻辑不重复实现。
+  const readTool = hostTool("read", cwd, threadId,
+    READ_TOOL_DESCRIPTION,
+    obj({
+      file_path: str({ description: "Path (relative to workspace or absolute)" }),
+      offset: opt(num({ description: "1-based start line" })),
+      limit: opt(num({ description: "Max lines to return" })),
+    }),
+    undefined,
+    undefined,
+    getSandboxPlan,
+    getRemoteTarget,
+    "safe",
+  );
+  const writeTool = hostTool("write", cwd, threadId,
+    WRITE_TOOL_DESCRIPTION,
+    obj({
+      file_path: str({ description: "Path (relative to workspace or absolute)" }),
+      content: str({ description: "Full file content" }),
+      mode: opt(
+        union([lit("overwrite"), lit("append")], {
+          description:
+            "Default overwrite. Use append to extend an existing file in parts (large-file strategy).",
+        }),
+      ),
+    }),
+    undefined,
+    () => (getExternalDirs?.() ?? []).map((dir) => dir.path),
+    getSandboxPlan,
+    getRemoteTarget,
+  );
+  const editTool = hostTool("edit", cwd, threadId,
+    EDIT_TOOL_DESCRIPTION,
+    obj({
+      file_path: str({ description: "Path (relative to workspace or absolute)" }),
+      edits: arr(
+        obj({
+          oldText: str({ description: "Exact text of one targeted replacement (must be unique in the file)" }),
+          newText: str({ description: "Replacement text for this targeted edit." }),
+        }),
+        { description: "One or more targeted replacements, all matched against the original file." },
+      ),
+      replace_all: opt(
+        bool({ description: "Single-edit calls only (legacy old_string/new_string form): replace every occurrence. Batch edits must each match uniquely." }),
+      ),
+    }),
+    undefined,
+    () => (getExternalDirs?.() ?? []).map((dir) => dir.path),
+    getSandboxPlan,
+    getRemoteTarget,
+    undefined,
+    // cast 的 why：具体实现返回宽化的 Record，AgentTool 的钩子签名按
+    // TParameters 静态类型收窄——TS 无法表达「归一后必合 schema」这条约定
+    prepareEditArguments as AgentTool["prepareArguments"],
+  );
+  const globTool = buildGlobTool(cwd, getRemoteTarget, getExternalDirs);
+  const grepTool = buildGrepTool(cwd, getRemoteTarget, getExternalDirs);
+  const workspaceTools = {
+    read: readTool,
+    write: writeTool,
+    edit: editTool,
+    glob: globTool,
+    grep: grepTool,
+  };
   const tools: AgentTool[] = [
     hostTool("bash", cwd, threadId,
       BASH_TOOL_DESCRIPTION,
@@ -924,72 +1057,23 @@ export function buildTools(
       undefined,
       getRemoteTarget,
     ),
-    hostTool("read", cwd, threadId,
-      READ_TOOL_DESCRIPTION,
-      obj({
-        file_path: str({ description: "Path (relative to workspace or absolute)" }),
-        offset: opt(num({ description: "1-based start line" })),
-        limit: opt(num({ description: "Max lines to return" })),
-      }),
-      undefined,
-      undefined,
-      getSandboxPlan,
-      getRemoteTarget,
-      "safe",
-    ),
-    hostTool("write", cwd, threadId,
-      WRITE_TOOL_DESCRIPTION,
-      obj({
-        file_path: str({ description: "Path (relative to workspace or absolute)" }),
-        content: str({ description: "Full file content" }),
-        mode: opt(
-          union([lit("overwrite"), lit("append")], {
-            description:
-              "Default overwrite. Use append to extend an existing file in parts (large-file strategy).",
-          }),
-        ),
-      }),
-      undefined,
-      () => (getExternalDirs?.() ?? []).map((dir) => dir.path),
-      getSandboxPlan,
-      getRemoteTarget,
-    ),
-    hostTool("edit", cwd, threadId,
-      EDIT_TOOL_DESCRIPTION,
-      obj({
-        file_path: str({ description: "Path (relative to workspace or absolute)" }),
-        edits: arr(
-          obj({
-            oldText: str({ description: "Exact text of one targeted replacement (must be unique in the file)" }),
-            newText: str({ description: "Replacement text for this targeted edit." }),
-          }),
-          { description: "One or more targeted replacements, all matched against the original file." },
-        ),
-        replace_all: opt(
-          bool({ description: "Single-edit calls only (legacy old_string/new_string form): replace every occurrence. Batch edits must each match uniquely." }),
-        ),
-      }),
-      undefined,
-      () => (getExternalDirs?.() ?? []).map((dir) => dir.path),
-      getSandboxPlan,
-      getRemoteTarget,
-      undefined,
-      // cast 的 why：具体实现返回宽化的 Record，AgentTool 的钩子签名按
-      // TParameters 静态类型收窄——TS 无法表达「归一后必合 schema」这条约定
-      prepareEditArguments as AgentTool["prepareArguments"],
-    ),
-    buildGlobTool(cwd, getRemoteTarget, getExternalDirs),
-    buildGrepTool(cwd, getRemoteTarget, getExternalDirs),
+    readTool,
+    writeTool,
+    editTool,
+    globTool,
+    grepTool,
     ...buildWebTools(cwd, getSandboxPlan),
-    // 浏览器驱动：执行转发 Rust 宿主（browser.rs）驱动面板子 webview，
-    // threadId 用于 data-panelOpen 面板唤起（见 browser-tools.ts）。
-    // 注册门控：内置 control-browser 技能生效时必须先用 use_skill 加载，
-    // 否则 browser_* 不进工具表；技能缺失/禁用时回退旧行为。
-    ...(browserAllowed
+    // 浏览器驱动：hostToolCall 转发 Electron 主进程（apps/electron/main/browser.ts）
+    // 驱动面板按会话保活的 <webview>；threadId 用于 data-panelOpen 面板唤起
+    // （见 browser-tools.ts）。
+    // 注册门控：核心组只受总开关管（IM 轮次除外）、常驻；扩展组（evaluate/console 等）
+    // 仍要 use_skill 加载 control-browser（技能缺失/禁用时回退为全量，见 browser-skill.ts）。
+    ...(browserCoreAllowed
       ? buildBrowserTools(threadId).filter(
           (tool) =>
-            tool.name !== "browser_shot" ||
-            (getBrowserConfig().pixelShot && imagesReadable),
+            (CORE_BROWSER_TOOL_NAMES.has(tool.name) || browserAllowed) &&
+            (tool.name !== "browser_shot" ||
+              (getBrowserConfig().pixelShot && imagesReadable)),
         )
       : []),
     // 屏幕截图：执行转发 Rust 宿主（tool_exec.rs，macOS only），结果 image 块
@@ -1001,6 +1085,28 @@ export function buildTools(
     // 见 computer-skill.ts）。act 还会在 modes.ts 的审批表里逐次确认。
     // imagesReadable 传下去：模型读不了图时 observe 降级成纯文本，别塞 image 块。
     ...(computerAllowed ? buildComputerTools(threadId, { imagesReadable }) : []),
+    // 应用外观主题（theme_get/create/apply/delete）：配置事实源在渲染层
+    // localStorage，执行经 hostdb kind="theme" 转主进程再请求渲染层；工具
+    // 只在 app-theme 内置技能加载后出现（见 theme-skill.ts）。
+    ...(themeAllowed
+      ? buildThemeTools({
+          cwd,
+          threadId,
+          externalDirs: externalPaths,
+          ...(getSandboxPlan ? { getSandboxPlan } : {}),
+        })
+      : []),
+    // 原生 v2 Host Bindings（browser/computer/web/panel/imagegen）：只在互动桌面面
+    // 暴露；binding 所需技能已加载 + 宿主设置允许才出现，具体见 host-capabilities。
+    ...buildHostCapabilityTools({
+      cwd,
+      threadId,
+      interactive: !imSession && hasDesktopUi() && !isAcpRuntime(),
+      imagesReadable,
+      skillSnapshot,
+      ...(getSandboxPlan ? { getSandbox: getSandboxPlan } : {}),
+      workspaceTools,
+    }),
     // 文生图（OpenAI 兼容 images 协议，见 imagegen-tool.ts）：开关关闭时不注册；
     // 开启但缺模型时保留工具，execute 内给出配置提示。
     ...(getImageGenConfig().enabled
@@ -1129,11 +1235,11 @@ export const SYSTEM_PROMPT_CORE_SEGMENTS = {
     "Tool preference: inspect files with read/glob/grep instead of shell commands; use bash for anything dynamic (tests, lint, typecheck, git, dev servers, builds, process control).",
     "Search scope: start file discovery and content search from the workspace, and keep the search root as narrow as the task allows. Never scan the home directory, filesystem roots, or unrelated projects. When a task genuinely requires files outside the workspace, pass that specific path (not a broad parent) and say why.",
     "Never create or modify project files through bash: in-place editors, redirects/heredocs/tee into the workspace, and shell patch application are blocked. Use edit for targeted changes and write for new/full files; formatters, codegen and package managers are allowed.",
-    "Before a batch of tool calls, write one short sentence saying what you are about to do.",
     "",
     "Permissions: never use Question to ask for permission, to confirm an action, or to get a deletion or other destructive action approved. Call the tool directly - the app shows an approval card when approval is required, and the user can choose to remember the authorization. A Question answer is not an authorization; only the approval card is. This applies especially to destructive actions and writes outside the workspace: attempt the work normally instead of asking in chat, and if it is rejected, report the rejection rather than retrying the same question.",
     "",
     "Autonomy: for reversible actions that follow from the original request, proceed without asking - asking \"Shall I...?\" just blocks the work. Stop only for destructive actions or genuine scope changes. When the user is describing a problem or asking a question, the deliverable is your assessment: report findings and stop; do not apply a fix until they ask for one. Before ending your turn, check your last paragraph: if it is a plan, a promise, or a list of next steps, do that work now with tool calls instead.",
+    "When you have enough information to act, act. Do not re-derive facts already established in the conversation, re-litigate a decision the user has already made, or narrate options you will not pursue. If you are weighing a choice, give a recommendation, not an exhaustive survey.",
     "",
     "Git: commit or push only when the user asks; if on the default branch, create a branch first.",
     "",
@@ -1161,7 +1267,6 @@ export const SYSTEM_PROMPT_CORE_SEGMENTS = {
     "Communication:",
     "- Reply in the same language the user writes in.",
     "- Lead with the outcome: the first sentence of your final message answers \"what happened\" or \"what did you find\"; supporting detail comes after.",
-    "- Keep text between tool calls to brief status notes; everything the user needs must be in the final message.",
     "- Be readable over concise: complete sentences, no arrow chains or invented shorthand; a simple question gets a direct prose answer, not headers and sections.",
     "- Make the final message self-contained: the outcome, what changed, and anything still open.",
   ].join("\n"),

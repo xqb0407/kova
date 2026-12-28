@@ -7,11 +7,6 @@ import { useEffect, useState, type FC } from "react";
 import { OdometerText } from "@/components/ui/odometer-number";
 import { t, useT } from "@/lib/i18n";
 
-/** 展开/收起：时长与缓动和 reasoning / 工具组同一套（globals.css 的
- *  collapsible-down/up 高度关键帧按这个时长跑，chevron 与内层淡入淡出同拍） */
-export const PROCESS_ANIMATION_MS = 200;
-export const PROCESS_EASE = "ease-drawer";
-
 /**
  * 中文时长（对齐 Codex 的「已工作 4 分 8 秒」）：秒级不带前缀，分秒才给分。
  * 词典 chat.duration.*，按当前语言取模板（调用时解析，组件经 useT 订阅重渲染）。

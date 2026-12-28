@@ -93,15 +93,28 @@ type AccentTokens = {
   ring: string;
 };
 
-/** 强调色的最终取值：自定义 > 命名强调色 > 预设强调色 > 前景（单色） */
+/** 强调色的最终取值：模式覆盖 > 自定义 > 命名强调色 > 预设强调色 > 前景（单色） */
 function resolveAccent(
-  input: Pick<ThemeInput, "themePreset" | "accent" | "accentCustom">,
+  input: Pick<
+    ThemeInput,
+    "themePreset" | "themeOverrides" | "accent" | "accentCustom"
+  >,
   mode: ColorMode,
   foreground: string,
   background: string,
   mixFg: (value: number) => string,
   neutralRingPct: number,
 ): AccentTokens {
+  // 每个模式独立覆盖：浅色想要深红、深色想要亮红时不必二选一。
+  const override = normalizeHex(input.themeOverrides?.[mode]?.accent ?? "");
+  if (override) {
+    const primary = adaptAccent(override, mode) ?? override;
+    return {
+      primary,
+      primaryForeground: accentTextOn(primary, background),
+      ring: primary,
+    };
+  }
   const custom = normalizeHex(input.accentCustom ?? "");
   if (custom) {
     const primary = adaptAccent(custom, mode) ?? custom;
@@ -189,12 +202,18 @@ export function resolveTheme(
   // 旧版 Kova 预设没有 surface：壳层/弹出层仍走原有派生，保持旧观感。
   // 用户覆盖底色后壳层回退派生，避免侧栏停在预设 surface 与新底色错位。
   const userBackground = normalizeHex(input.themeOverrides?.[mode]?.background ?? "");
+  const userSurface = normalizeHex(input.themeOverrides?.[mode]?.surface ?? "");
+  const userCard = normalizeHex(input.themeOverrides?.[mode]?.card ?? "");
+  const userCodeSurface = normalizeHex(
+    input.themeOverrides?.[mode]?.codeSurface ?? "",
+  );
   const explicitSurface = normalizeHex(presetColors.surface ?? "");
   const hasExplicitSurface = !userBackground && explicitSurface !== null;
-  const surface = hasExplicitSurface ? explicitSurface : mixFg(sidebarPct);
-  const sidebar = hasExplicitSurface ? explicitSurface : mixFg(sidebarPct);
-  const card = mixFg(cardPct);
-  const popover = hasExplicitSurface ? explicitSurface : card;
+  const surface =
+    userSurface ?? (hasExplicitSurface ? explicitSurface : mixFg(sidebarPct));
+  const sidebar = surface;
+  const card = userCard ?? mixFg(cardPct);
+  const popover = userSurface ?? (hasExplicitSurface ? explicitSurface : card);
 
   return {
     "--background": background,
@@ -224,9 +243,12 @@ export function resolveTheme(
     // 表单域底色：Input/Textarea/SelectTrigger/InputGroup 的 bg-muted/60 在控件
     // 作用域内改读本令牌（globals.css）。--muted 混自 --background，浅色下比带色
     // 的 surface 弹窗还亮、输入框会“消失”；这里以 --popover 为底叠前景，用 sRGB
-    // 混色（纯黑/纯白 surface 上不会像 oklab 那样被压得过暗），经组件 60% 透明度
-    // 合成后约剩 7% 明度差，深浅主题都能一眼看出输入区域。
-    "--field": "color-mix(in srgb, var(--foreground) 12%, var(--popover))",
+    // 混色（纯黑/纯白 surface 上不会像 oklab 那样被压得过暗）。
+    // 浅色 4%（经 60% 透明度合成后约剩 2.4% 明度差，白弹窗上只留很淡一档灰），
+    // 深色保留 12%（深底提亮需更高比例才看得出输入区域）。
+    "--field": light
+      ? "color-mix(in srgb, var(--foreground) 4%, var(--popover))"
+      : "color-mix(in srgb, var(--foreground) 12%, var(--popover))",
     "--ring": accent.ring,
     "--surface": surface,
     // 壁纸未覆盖区域的回落面板色（globals.css 兜底同值）：比 surface 略沉一档，
@@ -251,7 +273,9 @@ export function resolveTheme(
     "--hover": `rgb(${overlay} / ${pct(clamp(hoverBase * k, 0, 100))})`,
     "--active": `rgb(${overlay} / ${pct(clamp(activeBase * k, 0, 100))})`,
     "--selected": "var(--muted)",
-    "--code-surface": `color-mix(in oklab, var(--foreground) 4%, ${surfaceBase})`,
+    "--code-surface":
+      userCodeSurface ??
+      `color-mix(in oklab, var(--foreground) 4%, ${surfaceBase})`,
     "--drop-line": "color-mix(in oklab, var(--primary) 45%, transparent)",
     "--focus-ring": accent.primary,
     "--overlay": overlay,
@@ -261,8 +285,9 @@ export function resolveTheme(
   };
 }
 
-/** 首帧缓存口径版本：字段语义变更时递增，预绘制脚本据此决定是否套用对应字段 */
-export const BOOT_CACHE_VERSION = 5;
+/** 首帧缓存口径版本：字段语义变更时递增，预绘制脚本据此决定是否套用对应字段。
+ *  v7：聊天正文字号/行高回调（md 恢复 15/24），旧缓存不再套用。 */
+export const BOOT_CACHE_VERSION = 7;
 
 /** 首帧缓存：两套模式各一份令牌 + 非令牌字段，供 layout 预绘制脚本直接套用 */
 export type BootThemeCache = {

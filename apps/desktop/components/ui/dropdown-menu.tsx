@@ -95,7 +95,10 @@ function DropdownMenuSearchInput({
         data-slot="dropdown-menu-search-input"
         placeholder={placeholder}
         className={cn(
-          "placeholder:text-muted-foreground bg-foreground/[0.04] h-8 w-full rounded-lg ps-8 pe-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+          // 搜索框是输入框，不是分割线：浅灰底 + 圆角、无描边（底色分层），
+          // 聚焦给一圈淡 ring——与浮层里的其它输入框（computer-view 的窗口
+          // 搜索等）同口径；之前只压 border-b 的平面样式太像表格分割线。
+          "placeholder:text-muted-foreground bg-muted/60 h-8 w-full rounded-lg ps-8 pe-2 text-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40",
           className,
         )}
         {...props}

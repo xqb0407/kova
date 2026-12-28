@@ -45,6 +45,8 @@ import { isDesktop } from "@/lib/desktop-env";
 import { getPetPrefs, patchPetPrefs } from "@/lib/settings/pet-prefs";
 import { openPanelTab } from "@/lib/panels/panel-tabs";
 import { setSessionMode } from "@/lib/pi/pi-session-mode";
+import { reloadSession } from "@/lib/pi/pi-context";
+import { usePiRuntimeExtras } from "@/lib/pi/pi-runtime";
 import { LAZY_COMMAND_ICON_MAP } from "@/components/agent-thread/lazy-command-icons";
 import {
   ActivityIcon,
@@ -97,6 +99,7 @@ const ICON_MAP: Record<string, FC<{ className?: string }>> = {
   StickyNote: StickyNoteIcon,
   Plug: PlugIcon,
   GitGraph: GitGraphIcon,
+  RefreshCw: LAZY_COMMAND_ICON_MAP.refreshcw ?? ActivityIcon,
   SquareTerminal: SquareTerminalIcon,
   Globe: GlobeIcon,
   FolderTree: FolderTreeIcon,
@@ -146,11 +149,16 @@ type SlashCommandDef = {
   desktopOnly?: boolean;
   /** 远程项目不提供（文件树暂不支持，门控与 tab-registry 同源） */
   remoteUnsupported?: boolean;
+  /** 能力档入口（问答/计划/目标/团队）：副屏等不承载能力档的宿主不展示 */
+  capabilityMode?: boolean;
   /**
    * 命令动作。ctx.threadId 是当前会话线程（面板类命令用不到，模式类命令要用它发
    * set_mode）——菜单在这一层才拿得到 threadId，所以作为参数注入而不是模块级闭包。
    */
-  run: (ctx: { threadId: string | undefined }) => void;
+  run: (ctx: {
+    threadId: string | undefined;
+    refresh?: () => Promise<void>;
+  }) => void | Promise<void>;
 };
 
 const SLASH_COMMANDS: readonly SlashCommandDef[] = [
@@ -178,6 +186,7 @@ const SLASH_COMMANDS: readonly SlashCommandDef[] = [
     description: "团队模式：多个独立改代码任务并行（独立 Worktree，统一验收合并）",
     icon: "Users",
     desktopOnly: true,
+    capabilityMode: true,
     run: ({ threadId }) => switchMode(threadId, "team", "/team"),
   },
   {
@@ -223,6 +232,7 @@ const SLASH_COMMANDS: readonly SlashCommandDef[] = [
     label: "/plan",
     description: "切到计划模式：先出计划，批准后再实施",
     icon: "ClipboardList",
+    capabilityMode: true,
     run: ({ threadId }) => switchMode(threadId, "plan", "/plan"),
   },
   {
@@ -230,6 +240,7 @@ const SLASH_COMMANDS: readonly SlashCommandDef[] = [
     label: "/ask",
     description: "切到问答模式：只读工具，问问题就得到答案",
     icon: "MessageCircleQuestion",
+    capabilityMode: true,
     run: ({ threadId }) => switchMode(threadId, "ask", "/ask"),
   },
   {
@@ -237,7 +248,27 @@ const SLASH_COMMANDS: readonly SlashCommandDef[] = [
     label: "/goal",
     description: "切到目标模式：说一个目标，我跨轮把它做完",
     icon: "Target",
+    capabilityMode: true,
     run: ({ threadId }) => switchMode(threadId, "goal", "/goal"),
+  },
+  {
+    id: "reload",
+    label: "/reload",
+    description: "重新加载当前任务：保留历史与配置，不重发上一条指令",
+    icon: "RefreshCw",
+    run: async ({ threadId, refresh }) => {
+      if (!threadId) return;
+      try {
+        await reloadSession(threadId);
+        await refresh?.();
+      } catch (err) {
+        const { toast } = await import("@/components/ui/toast");
+        toast.error({
+          title: "重新加载失败",
+          description: err instanceof Error ? err.message : String(err),
+        });
+      }
+    },
   },
 ];
 
@@ -395,15 +426,16 @@ export function useMcpPromptsByServer(workspace: string | null) {
 /** `/` 指令菜单：命令 + 技能 + MCP 工具 三分类 adapter，供 ComposerTriggerPopover 展开。
  *  includeCommands=false 时去掉面板类命令（自动化弹窗里没有可开的面板，留着只会误导）。 */
 export function useComposerSlashMenu(
-  opts: { includeCommands?: boolean } = {},
+  opts: { includeCommands?: boolean; includeCapabilityModes?: boolean } = {},
 ): {
   adapter: Unstable_TriggerAdapter;
   action: { onExecute: (item: TriggerItem) => void; removeOnExecute: true };
   iconMap: Record<string, FC<{ className?: string }>>;
   fallbackIcon: FC<{ className?: string }>;
 } {
-  const { includeCommands = true } = opts;
+  const { includeCommands = true, includeCapabilityModes = true } = opts;
   const threadId = useAuiState((s) => s.threads.mainThreadId);
+  const runtimeExtras = usePiRuntimeExtras();
   const workspace = useWorkspace();
   const remote = useIsRemoteWorkspace(workspace);
   const skills = useSkills(workspace);
@@ -415,7 +447,7 @@ export function useComposerSlashMenu(
     () =>
       includeCommands
         ? [
-            // 自定义命令（.kova/commands + 全局 + 内置 /init）在最前：用户定义
+            // 自定义命令（.kova/commands + 全局 + 内置 /init、/verify）在最前：用户定义
             // 的优先于内置面板动作。选中插 `/name ` 纯文本，展开在发送时由
             // sidecar 完成（见 onExecute）——插 :command 芯片，参数由用户续写
             ...customCommands
@@ -446,7 +478,8 @@ export function useComposerSlashMenu(
             ...SLASH_COMMANDS.filter(
               (c) =>
                 (!c.desktopOnly || isDesktop()) &&
-                !(c.remoteUnsupported && remote),
+                !(c.remoteUnsupported && remote) &&
+                (includeCapabilityModes || !c.capabilityMode),
             ).map((c) => ({
               id: c.id,
               type: "command",
@@ -456,7 +489,7 @@ export function useComposerSlashMenu(
             })),
           ]
         : [],
-    [includeCommands, remote, customCommands],
+    [includeCommands, includeCapabilityModes, remote, customCommands],
   );
 
   const skillItems = useMemo<TriggerItem[]>(
@@ -530,7 +563,14 @@ export function useComposerSlashMenu(
       setTimeout(() => insertIntoComposer(buildCommandDirective(customPrompt)), 0);
       return;
     }
-    SLASH_COMMANDS.find((c) => c.id === item.id)?.run({ threadId });
+    const command = SLASH_COMMANDS.find((c) => c.id === item.id);
+    if (command) {
+      void Promise.resolve(
+        command.run({ threadId, refresh: () => runtimeExtras.refresh() }),
+      ).catch((err) => {
+        console.error(`slash command /${command.id} failed:`, err);
+      });
+    }
   };
 
   return {
