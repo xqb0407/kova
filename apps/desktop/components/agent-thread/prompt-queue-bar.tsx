@@ -8,7 +8,7 @@ import {
   type PiQueueEntry,
   type SteerDelivery,
 } from "@/lib/pi/pi-runtime";
-import { previewQueueContent } from "@/lib/pi/queue-preview";
+import { previewQueueContent, queueRowPresentation } from "@/lib/pi/queue-preview";
 import { isImageMimeOk } from "@/lib/attachments/prompt-attachments";
 import {
   isPausedHiddenInternalQueue,
@@ -27,6 +27,7 @@ import {
   ImageIcon,
   Loader2Icon,
   MergeIcon,
+  MessageSquareTextIcon,
   PaperclipIcon,
   PauseIcon,
   PencilIcon,
@@ -59,6 +60,7 @@ import {
 import { useMainSessionId } from "@/lib/pi/pi-interaction-session";
 import { cn } from "@/lib/utils";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 
 // DirectiveText 运行时签名就是 ({ text })（memo 导出被放宽成 TextMessagePartComponent
 // 才要求 part），排队条只有纯文本无 part，收窄回真实签名
@@ -835,25 +837,33 @@ const QueueRow: FC<{
   const fileCount = attachments.length - images.length;
   const thumb = images.find((attachment) => attachment.data);
   const preview = previewQueueContent(item.content);
-  const body = preview.text.trim();
-  // 纯引用只出徽标；纯附件回退成 [图片]/[文件]；隐藏块/引用原文都不回落到队列行
-  //（item.content 可能含给模型看的 prompt 原文）
+  // 剥掉 :comment[...] 内部芯片 token（与已发送气泡同一口径），代码评论由评论徽标/摘要展示
+  const presentation = queueRowPresentation(preview);
+  const expandedLines = presentation.expandedCommentLines;
+  const hasExpandedLines = expandedLines.length > 0;
+  // 纯引用只出徽标；多条纯评论直接逐行摊开（无需先出 inlineText）；单条纯评论直接显示评论摘要；
+  // 纯附件回退成 [图片]/[文件]
   const shownText =
-    body ||
+    presentation.body ||
     (preview.quote
       ? ""
-      : images.length > 0
-        ? `[图片${images.length > 1 ? ` ×${images.length}` : ""}]`
-        : fileCount > 0
-          ? `[文件${fileCount > 1 ? ` ×${fileCount}` : ""}]`
-          : "");
+      : hasExpandedLines
+        ? ""
+        : presentation.inlineText
+          ? presentation.inlineText
+          : images.length > 0
+            ? `[图片${images.length > 1 ? ` ×${images.length}` : ""}]`
+            : fileCount > 0
+              ? `[文件${fileCount > 1 ? ` ×${fileCount}` : ""}]`
+              : "");
   return (
     <div
       data-queue-row={isGhost ? undefined : item.id}
       className={cn(
         // 不用负外边距通栏：高亮药丸完整浮在面板内部，两端圆角可见
         //（通栏会被面板边缘吃掉圆角，读不出圆角）
-        "group hover:bg-muted-foreground/10 flex items-center gap-2 rounded-lg px-2 py-1 transition-colors",
+        "group hover:bg-muted-foreground/10 flex gap-2 rounded-lg px-2 py-1 transition-colors",
+        hasExpandedLines ? "items-start" : "items-center",
         paused && !isGhost && "opacity-60",
         isDragging && "opacity-40",
         isDropTarget && "ring-1 ring-[var(--drop-line)]",
@@ -868,7 +878,7 @@ const QueueRow: FC<{
       {showHandle ? (
         isGhost ? (
           // ghost 与真实行同宽占位，保证打勾行和队列行缩进一致
-          <span className="size-4 shrink-0" aria-hidden />
+          <span className={cn("size-4 shrink-0", hasExpandedLines && "mt-1.5")} aria-hidden />
         ) : (
           <Tooltip>
             <TooltipTrigger
@@ -880,7 +890,10 @@ const QueueRow: FC<{
                   aria-label="拖动调整排队顺序"
                   onDragStart={(event) => actions.dragStart(item, event)}
                   onDragEnd={() => actions.dragEnd()}
-                  className="text-muted-foreground hover:text-muted-foreground inline-flex size-4 shrink-0 cursor-grab items-center justify-center transition-colors disabled:cursor-not-allowed disabled:opacity-40 active:cursor-grabbing"
+                  className={cn(
+                    "text-muted-foreground hover:text-muted-foreground inline-flex size-4 shrink-0 cursor-grab items-center justify-center transition-colors disabled:cursor-not-allowed disabled:opacity-40 active:cursor-grabbing",
+                    hasExpandedLines && "mt-1.5",
+                  )}
                 >
                   <GripVerticalIcon className="size-3.5" />
                 </button>
@@ -892,54 +905,90 @@ const QueueRow: FC<{
           </Tooltip>
         )
       ) : null}
-      {images.length > 0 &&
-        (thumb ? (
-          <img
-            src={`data:${thumb.mimeType};base64,${thumb.data}`}
-            alt={thumb.name ?? "排队消息附图"}
-            className="border-border/50 size-5 shrink-0 rounded border object-cover"
-          />
-        ) : (
-          <ImageIcon className="text-muted-foreground size-3.5 shrink-0" />
-        ))}
-      {images.length === 0 && fileCount > 0 && (
-        <PaperclipIcon
-          aria-label="排队消息含文件附件"
-          className="text-muted-foreground size-3.5 shrink-0"
-        />
-      )}
-      {preview.quote && <AskQuoteBadge />}
-      {shownText ? (
+      {hasExpandedLines ? (
+        // 多条纯评论：每条一行直接摊开（图标 + 评论摘要，单行省略），不藏在胶囊后面
         <div
-          className={cn(
-            directiveChipVariants,
-            // 队列行恒为一行：DirectiveText 的文本段自带 whitespace-pre-wrap，
-            // 会覆盖父级 truncate 的 nowrap，大段 HTML/多行文本就把行撑高。
-            // 这里对所有 span 收回 nowrap，溢出交给 truncate + 跑马灯。
-            "min-w-0 flex-1 overflow-hidden whitespace-nowrap text-sm text-foreground/80 [&_span]:whitespace-nowrap",
-          )}
-          onMouseEnter={isGhost ? undefined : startMarquee(item.id)}
-          onMouseLeave={stopMarquee}
+          data-slot="queue-expanded-comments"
+          className="flex min-w-0 flex-1 flex-col gap-1 py-0.5"
         >
-          <div
-            className={cn("items-center gap-1", marqueeId === item.id ? "flex w-max" : "truncate")}
-            style={
-              marqueeId === item.id
-                ? ({
-                    "--queue-marquee-shift": `${marqueeShift}px`,
-                    animation: `queue-marquee ${marqueeDuration}s linear forwards`,
-                  } as React.CSSProperties)
-                : undefined
-            }
-          >
-            <QueueDirectiveText text={shownText} />
-          </div>
+          {images.length > 0 && (
+            <div className="flex items-center gap-1.5">
+              {thumb ? (
+                <img
+                  src={`data:${thumb.mimeType};base64,${thumb.data}`}
+                  alt={thumb.name ?? "排队消息附图"}
+                  className="border-border/50 size-5 shrink-0 rounded border object-cover"
+                />
+              ) : (
+                <ImageIcon className="text-muted-foreground size-3.5 shrink-0" />
+              )}
+              {fileCount > 0 ? <PaperclipIcon className="text-muted-foreground size-3.5" /> : null}
+            </div>
+          )}
+          {expandedLines.map((line, i) => (
+            <div
+              key={line.id || `${line.source}-${i}`}
+              className="flex min-w-0 items-center gap-1.5 text-sm text-foreground/85"
+              title={line.text}
+            >
+              <MessageSquareTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
+              <span className="min-w-0 flex-1 truncate">{line.text}</span>
+            </div>
+          ))}
         </div>
       ) : (
-        <span className="min-w-0 flex-1" />
+        <>
+          {images.length > 0 &&
+            (thumb ? (
+              <img
+                src={`data:${thumb.mimeType};base64,${thumb.data}`}
+                alt={thumb.name ?? "排队消息附图"}
+                className="border-border/50 size-5 shrink-0 rounded border object-cover"
+              />
+            ) : (
+              <ImageIcon className="text-muted-foreground size-3.5 shrink-0" />
+            ))}
+          {images.length === 0 && fileCount > 0 && (
+            <PaperclipIcon
+              aria-label="排队消息含文件附件"
+              className="text-muted-foreground size-3.5 shrink-0"
+            />
+          )}
+          {preview.quote && <AskQuoteBadge />}
+          <QueueCommentBadges presentation={presentation} />
+          {shownText ? (
+            <div
+              className={cn(
+                directiveChipVariants,
+                // 队列行恒为一行：DirectiveText 的文本段自带 whitespace-pre-wrap，
+                // 会覆盖父级 truncate 的 nowrap，大段 HTML/多行文本就把行撑高。
+                // 这里对所有 span 收回 nowrap，溢出交给 truncate + 跑马灯。
+                "min-w-0 flex-1 overflow-hidden whitespace-nowrap text-sm text-foreground/80 [&_span]:whitespace-nowrap",
+              )}
+              onMouseEnter={isGhost ? undefined : startMarquee(item.id)}
+              onMouseLeave={stopMarquee}
+            >
+              <div
+                className={cn("items-center gap-1", marqueeId === item.id ? "flex w-max" : "truncate")}
+                style={
+                  marqueeId === item.id
+                    ? ({
+                        "--queue-marquee-shift": `${marqueeShift}px`,
+                        animation: `queue-marquee ${marqueeDuration}s linear forwards`,
+                      } as React.CSSProperties)
+                    : undefined
+                }
+              >
+                <QueueDirectiveText text={shownText} />
+              </div>
+            </div>
+          ) : (
+            <span className="min-w-0 flex-1" />
+          )}
+        </>
       )}
       {deferred && !showStatus && (
-        <span role="status" className="shrink-0 text-xs text-muted-foreground">
+        <span role="status" className={cn("shrink-0 text-xs text-muted-foreground", hasExpandedLines && "mt-1")}>
           {paused ? "等待继续" : "将在本轮结束后发送"}
         </span>
       )}
@@ -949,6 +998,7 @@ const QueueRow: FC<{
           aria-live="polite"
           className={cn(
             "ml-auto inline-flex shrink-0 items-center gap-1 text-xs",
+            hasExpandedLines && "mt-1",
             steerPhase === "confirmed"
               ? "text-emerald-600 dark:text-emerald-400"
               : "text-muted-foreground",
@@ -962,7 +1012,10 @@ const QueueRow: FC<{
           {statusLabel}
         </span>
       ) : (
-        <div className="pointer-events-none flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity duration-150 group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100">
+        <div className={cn(
+          "pointer-events-none flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity duration-150 group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100",
+          hasExpandedLines && "mt-0.5",
+        )}>
           {realIndex > 0 && (
             <QueueIconButton
               label="上移"
@@ -1027,6 +1080,99 @@ const AskQuoteBadge: FC = () => (
     询问
   </span>
 );
+
+/**
+ * 队列行里的评论徽标（划词注释 / 代码评论）：
+ * - 正文里 `:comment[...]` 芯片已被剥掉、划词注释本来就只存隐藏块，这里把解析出的
+ *   结构化评论显示成紧凑徽标；点击或键盘 Tab 聚焦打开 Popover 看完整原文与评论；
+ * - 用 Popover（bg-popover / text-popover-foreground）而不是 Tooltip（bg-foreground 反色底），
+ *   避免深浅色下文字与底色对比失真，且多条评论可滚动查看、鼠标可移入选中复制；
+ * - 与「询问」徽标同一视觉规格（h-5 小胶囊），不撑高单行队列行。
+ */
+const QueueCommentBadges: FC<{
+  presentation: ReturnType<typeof queueRowPresentation>;
+}> = ({ presentation }) => {
+  const { annotations, codeItems } = presentation;
+  if (annotations.length === 0 && codeItems.length === 0) return null;
+  const chipClass =
+    "bg-background/70 text-muted-foreground ring-border/50 inline-flex h-5 cursor-pointer items-center gap-1 rounded-xs px-1.5 text-2xs font-medium ring-1 transition-colors hover:text-foreground";
+  const detailClass = "w-80 max-w-[calc(100vw-2rem)] max-h-64 overflow-y-auto gap-2 p-2.5 text-xs";
+
+  return (
+    <>
+      {annotations.length > 0 && (
+        <span className="inline-flex shrink-0" onClick={(e) => e.stopPropagation()} onMouseDown={(e) => e.stopPropagation()}>
+          <Popover>
+            <PopoverTrigger
+              render={
+                <button
+                  type="button"
+                  data-slot="queue-chat-annotations-badge"
+                  className={chipClass}
+                  aria-label={`${annotations.length} 条注释`}
+                >
+                  <MessageSquareTextIcon className="size-3 shrink-0" />
+                  <span className="shrink-0">
+                    {annotations.length === 1 ? "注释" : `${annotations.length} 条注释`}
+                  </span>
+                </button>
+              }
+            />
+            <PopoverContent side="top" align="start" sideOffset={6} className={detailClass}>
+              {annotations.map((a, i) => (
+                <div key={a.id} className="flex flex-col gap-1 rounded-md px-1 py-0.5">
+                  <p className="text-muted-foreground text-xs leading-snug italic break-words">
+                    {i + 1}. {a.text}
+                  </p>
+                  {a.comment ? (
+                    <p className="text-popover-foreground text-xs leading-snug break-words whitespace-pre-wrap">
+                      {a.comment}
+                    </p>
+                  ) : null}
+                </div>
+              ))}
+            </PopoverContent>
+          </Popover>
+        </span>
+      )}
+      {codeItems.length > 0 && (
+        <span className="inline-flex shrink-0" onClick={(e) => e.stopPropagation()} onMouseDown={(e) => e.stopPropagation()}>
+          <Popover>
+            <PopoverTrigger
+              render={
+                <button
+                  type="button"
+                  data-slot="queue-code-comments-badge"
+                  className={chipClass}
+                  aria-label={`${codeItems.length} 条代码评论`}
+                >
+                  <MessageSquareTextIcon className="size-3 shrink-0" />
+                  <span className="shrink-0">
+                    {codeItems.length === 1 ? "评论" : `${codeItems.length} 条评论`}
+                  </span>
+                </button>
+              }
+            />
+            <PopoverContent side="top" align="start" sideOffset={6} className={detailClass}>
+              {codeItems.map((c) => (
+                <div key={c.id} className="flex flex-col gap-1 rounded-md px-1 py-0.5">
+                  <p className="text-muted-foreground truncate text-xs">
+                    {c.path}
+                  </p>
+                  {c.comment ? (
+                    <p className="text-popover-foreground text-xs leading-snug break-words whitespace-pre-wrap">
+                      {c.comment}
+                    </p>
+                  ) : null}
+                </div>
+              ))}
+            </PopoverContent>
+          </Popover>
+        </span>
+      )}
+    </>
+  );
+};
 
 const QueueIconButton: FC<{
   label: string;

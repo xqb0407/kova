@@ -152,7 +152,7 @@ async function startGateway(args: { port?: number | null; lan?: boolean | null }
   logInfo(`[remote] gateway started on ${host}:${gateway.port} (lan=${lan})`);
   emitRunningStatus();
   // 切换绑定模式等重启场景：若隧道仍处于“开启”偏好，换到新端口重新拉起
-  tunnel.restoreIfEnabled(gateway.port);
+  void tunnel.restoreIfEnabled(gateway.port);
   return status();
 }
 

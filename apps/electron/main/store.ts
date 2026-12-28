@@ -21,6 +21,11 @@ export function getDb(): Db {
   return db;
 }
 
+/** 仅测试用：注入独立 SQLite 连接（bun 单测不起完整 Electron 启动链）；传 null 复位 */
+export function __setDbForTests(next: Db | null): void {
+  db = next;
+}
+
 /** 对齐 store::init：打开 WAL + busy_timeout，建 kv/业务/webhook 表，回填计数 */
 export function initStore(): void {
   db = openDb(dbPath());

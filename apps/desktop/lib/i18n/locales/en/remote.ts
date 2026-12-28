@@ -17,6 +17,38 @@ export const enRemote: typeof zhRemote = {
     statusClosed: "Off",
     publicAccess: "Public access",
     quickTunnel: "Cloudflare Quick Tunnel",
+    tunnelModeLabel: "Tunnel mode",
+    tunnelModeQuick: "Quick Tunnel (random URL)",
+    tunnelModeNamed: "Custom domain (fixed URL)",
+    tunnelMismatchQuick:
+      "A Quick Tunnel is currently running (URLs and QR codes below use its random address). Enter your domain and Token and click Save & apply to switch to your fixed domain.",
+    tunnelMismatchNamed:
+      "Your custom domain tunnel is currently running. Switch back to Quick Tunnel or turn off public access to use random temporary URLs.",
+    namedTunnelTitle: "Custom domain tunnel",
+    namedTunnelSummaryIdle: "Bind your own domain; the URL stays the same across restarts",
+    namedTunnelSummaryRunning: "Fixed domain online · origin port {port}",
+    namedTunnelSummaryNamed: "Fixed URL",
+    namedHostnameLabel: "Fixed domain",
+    namedHostnamePlaceholder: "kova.example.com",
+    namedTokenLabel: "Tunnel Token",
+    namedTokenSavedPlaceholder: "Saved — leave blank to keep unchanged",
+    namedTokenEmptyPlaceholder: "Paste your Cloudflare tunnel token",
+    namedTokenClear: "Clear",
+    namedSaveAndApply: "Save & apply",
+    namedSaving: "Saving…",
+    namedSavedHint: "Saved. Once the tunnel is online, the QR code and links below use this domain.",
+    namedGuideToggle: "How to get a domain and Tunnel Token? (3 steps)",
+    namedGuideStep1:
+      "Open Cloudflare Zero Trust → Networks → Tunnels, create a Tunnel (Cloudflared connector), and copy the Token (a long alphanumeric string, not an API token).",
+    namedGuideStep2:
+      "Under the tunnel's Public Hostname, add your domain (e.g. kova.example.com). Choose HTTP for Service type and enter the local origin URL shown below.",
+    namedGuideStep3:
+      "Enter the domain and Token here and click Save & apply. Even if Kova's gateway port changes later, the local origin relay keeps forwarding so you never edit the dashboard again.",
+    namedRelayLabel: "Service URL to enter in Public Hostname:",
+    namedSecurityHint:
+      "Security: a fixed domain is publicly reachable long-term. Keep pairing codes private and never share QR codes or unused public URLs.",
+    namedErrHostname: "Please enter a fixed domain",
+    namedErrToken: "Tunnel Token is required on first setup",
     tunnelSummaryGatewayOff:
       "Turn on the remote gateway first; the tunnel needs an origin",
     tunnelSummaryNoBinary:
@@ -43,10 +75,10 @@ export const enRemote: typeof zhRemote = {
     pickPath: "Set local path",
     restoreAuto: "Restore auto",
     tunnelFootnote:
-      "Free, no Cloudflare account: the app launches cloudflared and gives you a temporary public URL (HTTPS/WSS), so your phone can scan even on another network. The URL changes on every start; use a named tunnel for a fixed domain (see docs/remote-access.md). Auth is still pairing code + long-lived token; never share the public URL.",
+      "Free, no Cloudflare account: the app launches cloudflared and gives you a temporary public URL (HTTPS/WSS), so your phone can scan even on another network. The URL changes on every start; switch to Custom domain above for a fixed address. Auth is still pairing code + long-lived token; never share the public URL.",
     scanTitle: "Scan to connect",
     qrDirectTunnel:
-      "Scan to open the public URL (the Quick Tunnel forwards to the local app). Address and pairing code are pre-filled.",
+      "Scan to open the public URL (the tunnel forwards to the local app). Address and pairing code are pre-filled.",
     qrDirectLocal:
       "Scan to open the web app directly (served locally, no separate deploy). Address and pairing code are pre-filled.",
     qrJsonFallback:
@@ -57,7 +89,7 @@ export const enRemote: typeof zhRemote = {
     noLanIpTunnel:
       "No LAN IP detected. Turn on the Quick Tunnel under Public access above.",
     browserFootnoteTunnel:
-      "The first line is the public URL (Quick Tunnel), reachable on any network.",
+      "The first line is the public URL (via tunnel), reachable on any network.",
     browserFootnoteLan: "Phone and this device share a network; scan or open the address.",
     browserFootnoteLocal:
       "Reachable on this device only — 127.0.0.1 opens only on this computer. For phone access, enable LAN access or the Quick Tunnel.",

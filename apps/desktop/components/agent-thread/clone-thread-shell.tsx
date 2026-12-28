@@ -576,23 +576,30 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
                     !item.isNew && !searchOpen && currentMenu === item.id
                       ? "bg-hover text-foreground"
                       : "text-foreground/80",
-                    // 首行右侧只挂活动筛选铃铛（顶栏已有搜索，不重复放放大镜）
-                    item.isNew && !sidebarCollapsed && "pr-10",
+                    // 首行右侧挂活动筛选铃铛（顶栏已有搜索，不重复放放大镜）
+                    item.isNew && "min-w-0 flex-1",
                   )}
                   onClick={() => handleMenuClick(item)}
                   aria-label={item.label}
                 >
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex min-w-0 items-center gap-2">
                     <Icon className="size-4 shrink-0" />
-                    <span className="whitespace-nowrap">{item.label}</span>
+                    <span className="truncate">{item.label}</span>
                   </div>
-                <div className="flex items-center gap-1">
+                <div className="flex shrink-0 items-center gap-1">
                   {item.id === "inbox" && inboxBadge > 0 ? (
-                    <span className="bg-primary text-primary-foreground inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1.5 text-[11px] leading-none font-semibold tabular-nums">
+                    <span
+                      className={cn(
+                        "bg-primary text-primary-foreground inline-flex h-5 shrink-0 items-center justify-center rounded-full text-[11px] leading-none font-semibold tabular-nums",
+                        // 一位/两位数字固定 20×20 正方形（去掉横向 padding 才严格等宽高）；
+                        // 仅 99+ 时横向撑开为胶囊
+                        inboxBadge > 99 ? "min-w-5 px-1.5" : "size-5",
+                      )}
+                    >
                       {inboxBadge > 99 ? "99+" : inboxBadge}
                     </span>
                   ) : null}
-                  {item.kbd ? (
+                  {item.kbd && !(item.isNew && !sidebarCollapsed) ? (
                     <div className="hidden group-hover:block">{item.kbd}</div>
                   ) : null}
                 </div>
@@ -600,29 +607,34 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
               );
 
               return (
-                <div key={item.id} className="relative">
                 <FluidHoverRow
+                  key={item.id}
                   registerItem={menuHover.registerItem}
                   index={index}
                 >
                   {item.isNew ? (
-                    <ThreadListPrimitive.New asChild>
-                      {button}
-                    </ThreadListPrimitive.New>
+                    // 正常 flex 并排：新对话按钮 flex-1 min-w-0 占剩余宽度，铃铛 shrink-0
+                    // 固定尺寸兄弟节点。不用 absolute 叠放，侧栏任意宽度都不挤压、不变形。
+                    // 铃铛 me-2（右外边距 8px）使其中心 x = 行宽 - 8 - 12 = 行宽 - 20，
+                    // 与收件箱徽标中心 x = 行宽 - px-2.5(10) - 10 = 行宽 - 20 精确对齐。
+                    <div className="flex w-full min-w-0 items-center">
+                      <ThreadListPrimitive.New asChild>
+                        {button}
+                      </ThreadListPrimitive.New>
+                      {!sidebarCollapsed ? (
+                        <span
+                          className="me-2 inline-flex shrink-0"
+                          onClick={(e) => e.stopPropagation()}
+                          onPointerDown={(e) => e.stopPropagation()}
+                        >
+                          <ActivityViewToggleButton className="size-6! shrink-0 rounded-md" />
+                        </span>
+                      ) : null}
+                    </div>
                   ) : (
                     button
                   )}
                 </FluidHoverRow>
-                {item.isNew && !sidebarCollapsed ? (
-                  <div
-                    className="absolute end-1 top-1/2 flex -translate-y-1/2 items-center"
-                    onClick={(e) => e.stopPropagation()}
-                    onPointerDown={(e) => e.stopPropagation()}
-                  >
-                    <ActivityViewToggleButton className="size-6! rounded-md" />
-                  </div>
-                ) : null}
-                </div>
               );
             })}
           </div>
@@ -775,7 +787,12 @@ export const CloneThreadShell: FC<CloneThreadShellProps> = ({
                     <Icon className="size-4 shrink-0" />
                     <span className="whitespace-nowrap">{item.label}</span>
                     {item.id === "inbox" && inboxBadge > 0 ? (
-                      <span className="bg-primary text-primary-foreground ml-auto inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1.5 text-[11px] leading-none font-semibold tabular-nums">
+                      <span
+                        className={cn(
+                          "bg-primary text-primary-foreground ml-auto inline-flex h-5 shrink-0 items-center justify-center rounded-full text-[11px] leading-none font-semibold tabular-nums",
+                          inboxBadge > 99 ? "min-w-5 px-1.5" : "size-5",
+                        )}
+                      >
                         {inboxBadge > 99 ? "99+" : inboxBadge}
                       </span>
                     ) : null}
