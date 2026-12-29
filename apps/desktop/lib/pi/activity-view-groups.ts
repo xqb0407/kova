@@ -7,15 +7,14 @@ import {
 } from "@/lib/pi/pi-session-activity";
 
 /**
- * 活动视图分组纯函数（对齐 Codex `Pe47` 的 Priority / Pinned / Recent 结构）：
- * - priority：非 idle（未读 / 运行中 / 等输入 / 等审批 / 出错可继续）的会话，按权重+时间排
- * - pinned：showPinned 开启时，未进优先区的置顶会话（Codex `eK`：排除已被优先区占用的项）
- * - recent：按自然日分组（今天/昨天/星期X）的其余会话；窗口对齐 Codex `tn`：
- *   startOfDay(activatedAt) − 6 天（近 7 个自然日），或激活之后新建/新活动的会话
+ * 活动视图分组纯函数（Priority / Recent 结构）：
+ * - priority（优先事项）：置顶会话（排最前，按最近活跃倒序）+ 非 idle 会话
+ *   （未读 / 运行中 / 等输入 / 等审批 / 出错可继续，按权重+时间排），去重合并。
+ *   不再单独拆「置顶」分区。
+ * - recent：按自然日分组（今天/昨天/星期X…）的其余全部会话（不设时间窗口，
+ *   所有未进优先事项的可见会话都完整列出，按最近活跃时间倒序）。
  */
 
-/** 近 7 个自然日（今天 0 点起往前 6 天） */
-export const ACTIVITY_RECENT_DAYS = 6;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export type ActivityGroupItem = {
@@ -66,10 +65,6 @@ export function buildActivityViewGroups(
 ): ActivityViewGroupsResult {
   const nowMs = input.nowMs ?? Date.now();
   const showPriority = input.showPriority;
-  const activatedAt = input.activatedAt ?? nowMs;
-  // Codex `tt(n)`：startOfDay(activatedAt) − 6 天（按自然日对齐，不按小时偏移）
-  const windowStart =
-    startOfLocalDay(activatedAt) - ACTIVITY_RECENT_DAYS * DAY_MS;
 
   // 定时任务显隐：showScheduled=false 时在源头排除定时会话（同 Codex `tf`），
   // 优先区、最近区都不会出现定时跑批产生的会话。
@@ -81,32 +76,26 @@ export function buildActivityViewGroups(
       state: sessionAttentionFromSources(it.sessionId, input.sources),
     }));
 
+  // 置顶也算优先事项：置顶会话排在优先事项最前；其余非 idle（未读/运行/待输入/审批/出错）按权重排。
+  // showPriority 关闭（用户在选项里关掉「优先事项部分」）时，优先事项整体隐藏，全部进最近列表。
   const priority = showPriority
-    ? withState.filter((it) => isPriorityState(it.state)).sort(compareActivityEntries)
+    ? [
+        ...withState
+          .filter((it) => it.isPinned)
+          .sort((a, b) => b.lastActivityAt - a.lastActivityAt),
+        ...withState
+          .filter((it) => !it.isPinned && isPriorityState(it.state))
+          .sort(compareActivityEntries),
+      ]
     : [];
-  const priorityKeys = new Set(priority.map((it) => it.sessionId));
+  const priorityIds = new Set(priority.map((it) => it.sessionId));
+  // 置顶已并入优先事项，不再单独渲染置顶分区（字段保留兼容旧结构，恒为空数组）
+  const pinned: ActivityGroupItem[] = [];
 
-  // 置顶区：与优先区去重（Codex eK：!ta(e,t,y.sidebarMode) 才进 pinned）
-  const pinned =
-    input.showPinned
-      ? withState
-          .filter(
-            (it) =>
-              it.isPinned &&
-              !(showPriority && isPriorityState(it.state)) &&
-              !(showPriority && priorityKeys.has(it.sessionId)),
-          )
-          .sort((a, b) => b.lastActivityAt - a.lastActivityAt)
-      : [];
-
-  // 对齐 Codex `tn`：showPriority 开启时最近区只收窗口内（避免与优先区重叠、保持精简）；
-  // showPriority 关闭（!u）时最近区承接全部可见会话（不受窗口限制），让用户能看全列表。
+  // 最近区承接所有未进优先事项的其余可见会话（不限时间窗口，保证全部可见且不重复）
   const recentItems = withState
-    .filter((it) => {
-      if (showPriority && isPriorityState(it.state)) return false;
-      if (input.showPinned && it.isPinned) return false;
-      return showPriority ? it.lastActivityAt >= windowStart : true;
-    })
+    .filter((it) => !priorityIds.has(it.sessionId))
+    .filter((it) => !(showPriority && (it.isPinned || isPriorityState(it.state))))
     .sort((a, b) => b.lastActivityAt - a.lastActivityAt || (a.sessionId < b.sessionId ? -1 : a.sessionId > b.sessionId ? 1 : 0));
 
   const todayStart = startOfLocalDay(nowMs);

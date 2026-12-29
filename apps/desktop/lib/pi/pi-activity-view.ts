@@ -6,8 +6,8 @@ import { useSyncExternalStore } from "react";
  * 侧栏「活动视图」（Activity view）开关与显示选项。
  *
  * - enabled 与视图选项持久化在 localStorage（同 pi-thread-filter / pi-pinned 的模块 store 模式）；
- * - activatedAt 不持久化：本次会话开启活动视图的时刻，用于「最近」分区的
- *   activatedAt − 6h 窗口（切走即关闭视图时重置，同 Codex `eZ` 的激活语义）。
+ * - 置顶会话直接并入「优先事项」，不再单独设置置顶分区显隐（`showPinned` 字段保留兼容旧存数据）；
+ * - activatedAt 记录开启时刻（仅用于兼容性保留，不再用于截断日期列表）。
  */
 
 const STORAGE_KEY = "pi.activity-view-prefs-v1";

@@ -1352,7 +1352,6 @@ const ActivityViewGroups: FC<{
   const aui = useAui();
   const { groups, prefs, allItems } = useActivityViewRows(searchQuery);
   const query = searchQuery.trim();
-  const [pinnedOpen, setPinnedOpen] = useState(true);
   const [priorityOpen, setPriorityOpen] = useState(true);
   const [collapsedDays, setCollapsedDays] = useState<ReadonlySet<string>>(new Set());
   const [archiveOpen, setArchiveOpen] = useState(false);
@@ -1497,15 +1496,6 @@ const ActivityViewGroups: FC<{
             {t("chat.activityView.showPriority")}
           </DropdownMenuCheckboxItem>
           <DropdownMenuCheckboxItem
-            checked={prefs.showPinned}
-            onCheckedChange={(checked) =>
-              setActivityViewOption("showPinned", checked === true)
-            }
-            className="text-xs"
-          >
-            {t("chat.activityView.showPinned")}
-          </DropdownMenuCheckboxItem>
-          <DropdownMenuCheckboxItem
             checked={prefs.showScheduled}
             onCheckedChange={(checked) =>
               setActivityViewOption("showScheduled", checked === true)
@@ -1550,11 +1540,9 @@ const ActivityViewGroups: FC<{
 
   // 菜单落点（闭环关键）：选项菜单必须永远挂在第一个可见分区头上，否则取消
   // 「优先事项部分」勾选后按钮消失、再也没地方勾回来。
-  // 优先区在 → 挂优先区头；优先区关 → 挂置顶头或第一个日期头；全空 → 兜底分区头。
-  const showPinnedSection = prefs.showPinned && groups.pinned.length > 0;
+  // 优先区在 → 挂优先区头；优先区关 → 挂第一个日期头；全空 → 兜底分区头。
   const showPrioritySection = prefs.showPriority;
-  const showPinnedMenu = !showPrioritySection && showPinnedSection;
-  const firstRecentKey = !showPrioritySection && !showPinnedSection ? groups.recent[0]?.key : undefined;
+  const firstRecentKey = !showPrioritySection ? groups.recent[0]?.key : undefined;
 
   return (
     <div data-slot="aui_thread-list-activity-view" className="flex flex-col gap-2">
@@ -1601,20 +1589,6 @@ const ActivityViewGroups: FC<{
               </div>
             )
           ) : null}
-
-          {/* 置顶分区（可选，默认关）；actions 需常驻显示，否则非 hover 下找不到菜单 */}
-          {showPinnedSection && (
-            <CollapsibleSection
-              label={t("chat.activityView.pinned")}
-              count={groups.pinned.length}
-              open={query ? true : pinnedOpen}
-              onToggle={() => setPinnedOpen((v) => !v)}
-              sticky={showPinnedMenu}
-              actions={showPinnedMenu ? optionsMenu : undefined}
-            >
-              <div>{groups.pinned.map(renderRow)}</div>
-            </CollapsibleSection>
-          )}
 
           {/* 最近分区：按天分组（今天/昨天/星期X），点击标题可折叠/展开 */}
           {groups.recent.map((day) => {
