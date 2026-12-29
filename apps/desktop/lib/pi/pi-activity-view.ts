@@ -5,19 +5,20 @@ import { useSyncExternalStore } from "react";
 /**
  * 侧栏「活动视图」（Activity view）开关与显示选项。
  *
- * - enabled 与视图选项持久化在 localStorage（同 pi-thread-filter / pi-pinned 的模块 store 模式）；
- * - 置顶会话直接并入「优先事项」，不再单独设置置顶分区显隐（`showPinned` 字段保留兼容旧存数据）；
- * - activatedAt 记录开启时刻（仅用于兼容性保留，不再用于截断日期列表）。
+ * - enabled 与视图选项持久化在 localStorage（模块 store 模式）；
+ * - 默认展示三个类别分区：优先事项、置顶、定时任务；「最近会话」日期分组默认关闭（可从菜单开启）。
+ * - storage key 用 v2：旧版 v1 存过 showPinned/showScheduled=false，升级后采用新默认值。
  */
 
-const STORAGE_KEY = "pi.activity-view-prefs-v1";
+const STORAGE_KEY = "pi.activity-view-prefs-v2";
 
 export type ActivityViewPrefs = {
   enabled: boolean;
   showPriority: boolean;
   showPinned: boolean;
-  /** 是否在活动视图显示定时任务产生的会话（默认隐藏，避免定时刷屏） */
   showScheduled: boolean;
+  /** 是否显示「今天/昨天/星期几…」最近会话分区（默认关闭） */
+  showRecent: boolean;
 };
 
 export type ActivityViewState = ActivityViewPrefs & {
@@ -27,8 +28,9 @@ export type ActivityViewState = ActivityViewPrefs & {
 const DEFAULT_PREFS: ActivityViewPrefs = {
   enabled: false,
   showPriority: true,
-  showPinned: false,
-  showScheduled: false,
+  showPinned: true,
+  showScheduled: true,
+  showRecent: false,
 };
 
 const listeners = new Set<() => void>();
@@ -41,12 +43,10 @@ function loadPrefs(): ActivityViewPrefs {
     const parsed = JSON.parse(raw) as Partial<ActivityViewPrefs>;
     return {
       enabled: typeof parsed.enabled === "boolean" ? parsed.enabled : false,
-      showPriority:
-        typeof parsed.showPriority === "boolean" ? parsed.showPriority : true,
-      showPinned:
-        typeof parsed.showPinned === "boolean" ? parsed.showPinned : false,
-      showScheduled:
-        typeof parsed.showScheduled === "boolean" ? parsed.showScheduled : false,
+      showPriority: typeof parsed.showPriority === "boolean" ? parsed.showPriority : true,
+      showPinned: typeof parsed.showPinned === "boolean" ? parsed.showPinned : true,
+      showScheduled: typeof parsed.showScheduled === "boolean" ? parsed.showScheduled : true,
+      showRecent: typeof parsed.showRecent === "boolean" ? parsed.showRecent : false,
     };
   } catch {
     return DEFAULT_PREFS;
@@ -67,6 +67,7 @@ function persist() {
         showPriority: state.showPriority,
         showPinned: state.showPinned,
         showScheduled: state.showScheduled,
+        showRecent: state.showRecent,
       }),
     );
   } catch {
@@ -102,7 +103,7 @@ export function setActivityViewEnabled(enabled: boolean, nowMs: number = Date.no
 }
 
 export function setActivityViewOption(
-  key: "showPriority" | "showPinned" | "showScheduled",
+  key: "showPriority" | "showPinned" | "showScheduled" | "showRecent",
   value: boolean,
 ): void {
   if (state[key] === value) return;
@@ -113,7 +114,8 @@ export function isActivityViewPrefsDefault(state: ActivityViewPrefs): boolean {
   return (
     state.showPriority === DEFAULT_PREFS.showPriority &&
     state.showPinned === DEFAULT_PREFS.showPinned &&
-    state.showScheduled === DEFAULT_PREFS.showScheduled
+    state.showScheduled === DEFAULT_PREFS.showScheduled &&
+    state.showRecent === DEFAULT_PREFS.showRecent
   );
 }
 
@@ -124,6 +126,7 @@ export function resetActivityViewDefaults(): void {
     showPriority: DEFAULT_PREFS.showPriority,
     showPinned: DEFAULT_PREFS.showPinned,
     showScheduled: DEFAULT_PREFS.showScheduled,
+    showRecent: DEFAULT_PREFS.showRecent,
   });
 }
 

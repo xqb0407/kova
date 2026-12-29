@@ -26,6 +26,7 @@ export const zhChat = {
     showPriority: "优先事项部分",
     showPinned: "置顶",
     showScheduled: "定时任务",
+    showRecent: "最近会话",
     restoreDefaults: "恢复默认",
     markAllRead: "全部标为已读",
     archivePriority: "归档聊天",

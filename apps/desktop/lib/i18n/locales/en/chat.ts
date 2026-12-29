@@ -26,6 +26,7 @@ export const enChat: typeof zhChat = {
     showPriority: "Priority section",
     showPinned: "Pinned",
     showScheduled: "Scheduled",
+    showRecent: "Recent",
     restoreDefaults: "Restore defaults",
     markAllRead: "Mark all as read",
     archivePriority: "Archive priority chats",

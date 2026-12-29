@@ -1330,6 +1330,7 @@ const useActivityViewRows = (
         showPriority: prefs.showPriority,
         showPinned: prefs.showPinned,
         showScheduled: prefs.showScheduled,
+        showRecent: prefs.showRecent || query.length > 0,
       }),
     [
       items,
@@ -1338,6 +1339,8 @@ const useActivityViewRows = (
       prefs.showPriority,
       prefs.showPinned,
       prefs.showScheduled,
+      prefs.showRecent,
+      query,
     ],
   );
 
@@ -1353,6 +1356,8 @@ const ActivityViewGroups: FC<{
   const { groups, prefs, allItems } = useActivityViewRows(searchQuery);
   const query = searchQuery.trim();
   const [priorityOpen, setPriorityOpen] = useState(true);
+  const [pinnedOpen, setPinnedOpen] = useState(true);
+  const [scheduledOpen, setScheduledOpen] = useState(true);
   const [collapsedDays, setCollapsedDays] = useState<ReadonlySet<string>>(new Set());
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [archiving, setArchiving] = useState(false);
@@ -1496,6 +1501,15 @@ const ActivityViewGroups: FC<{
             {t("chat.activityView.showPriority")}
           </DropdownMenuCheckboxItem>
           <DropdownMenuCheckboxItem
+            checked={prefs.showPinned}
+            onCheckedChange={(checked) =>
+              setActivityViewOption("showPinned", checked === true)
+            }
+            className="text-xs"
+          >
+            {t("chat.activityView.showPinned")}
+          </DropdownMenuCheckboxItem>
+          <DropdownMenuCheckboxItem
             checked={prefs.showScheduled}
             onCheckedChange={(checked) =>
               setActivityViewOption("showScheduled", checked === true)
@@ -1503,6 +1517,15 @@ const ActivityViewGroups: FC<{
             className="text-xs"
           >
             {t("chat.activityView.showScheduled")}
+          </DropdownMenuCheckboxItem>
+          <DropdownMenuCheckboxItem
+            checked={prefs.showRecent}
+            onCheckedChange={(checked) =>
+              setActivityViewOption("showRecent", checked === true)
+            }
+            className="text-xs"
+          >
+            {t("chat.activityView.showRecent")}
           </DropdownMenuCheckboxItem>
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
@@ -1527,6 +1550,7 @@ const ActivityViewGroups: FC<{
   const hasVisibleContent =
     priorityCount > 0 ||
     groups.pinned.length > 0 ||
+    groups.scheduled.length > 0 ||
     groups.recent.length > 0;
   const emptyState = query
     ? hasVisibleContent
@@ -1538,11 +1562,18 @@ const ActivityViewGroups: FC<{
         : t("chat.activityView.emptyAttention")
       : null;
 
-  // 菜单落点（闭环关键）：选项菜单必须永远挂在第一个可见分区头上，否则取消
-  // 「优先事项部分」勾选后按钮消失、再也没地方勾回来。
-  // 优先区在 → 挂优先区头；优先区关 → 挂第一个日期头；全空 → 兜底分区头。
+  // 菜单落点（闭环关键）：选项菜单必须永远挂在第一个可见分区头上，
+  // 否则取消某分类勾选后按钮消失、再也没地方勾回来。
+  // 顺序：优先事项头 → 置顶头 → 定时任务头 → 第一个日期头；全空 → 兜底分区头。
   const showPrioritySection = prefs.showPriority;
-  const firstRecentKey = !showPrioritySection ? groups.recent[0]?.key : undefined;
+  const showPinnedSection = prefs.showPinned && groups.pinned.length > 0;
+  const showScheduledSection = prefs.showScheduled && groups.scheduled.length > 0;
+  const menuOnPinned = !showPrioritySection && showPinnedSection;
+  const menuOnScheduled = !showPrioritySection && !showPinnedSection && showScheduledSection;
+  const firstRecentKey =
+    !showPrioritySection && !showPinnedSection && !showScheduledSection
+      ? groups.recent[0]?.key
+      : undefined;
 
   return (
     <div data-slot="aui_thread-list-activity-view" className="flex flex-col gap-2">
@@ -1563,7 +1594,7 @@ const ActivityViewGroups: FC<{
         </>
       ) : (
         <>
-          {/* 优先事项分区：点击标题可折叠/展开（搜索时强制展开）；右侧筛选菜单常驻可点 */}
+          {/* 优先事项分区：点击标题可折叠/展开（搜索时强制展开） */}
           {showPrioritySection ? (
             priorityCount > 0 ? (
               <CollapsibleSection
@@ -1590,9 +1621,37 @@ const ActivityViewGroups: FC<{
             )
           ) : null}
 
-          {/* 最近分区：按天分组（今天/昨天/星期X），点击标题可折叠/展开 */}
+          {/* 置顶分区：默认展示，可独立折叠/在菜单里勾选显隐 */}
+          {showPinnedSection && (
+            <CollapsibleSection
+              label={t("chat.activityView.pinned")}
+              count={groups.pinned.length}
+              open={query ? true : pinnedOpen}
+              onToggle={() => setPinnedOpen((v) => !v)}
+              sticky={menuOnPinned}
+              actions={menuOnPinned ? optionsMenu : undefined}
+            >
+              <div>{groups.pinned.map(renderRow)}</div>
+            </CollapsibleSection>
+          )}
+
+          {/* 定时任务分区：默认展示定时任务产生的会话，与优先/置顶去重 */}
+          {showScheduledSection && (
+            <CollapsibleSection
+              label={t("chat.activityView.showScheduled")}
+              count={groups.scheduled.length}
+              open={query ? true : scheduledOpen}
+              onToggle={() => setScheduledOpen((v) => !v)}
+              sticky={menuOnScheduled}
+              actions={menuOnScheduled ? optionsMenu : undefined}
+            >
+              <div>{groups.scheduled.map(renderRow)}</div>
+            </CollapsibleSection>
+          )}
+
+          {/* 最近日期分区（默认不显示，勾选「最近会话」或搜索时出现） */}
           {groups.recent.map((day) => {
-            slotCursor += 1; // 组头占位（与原实现一致的槽位步进，保持 hover 高亮间隔）
+            slotCursor += 1;
             const isOpen = query ? true : !collapsedDays.has(day.key);
             const attachMenu = day.key === firstRecentKey;
             return (

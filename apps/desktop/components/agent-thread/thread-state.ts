@@ -58,6 +58,11 @@ export const isHistoryLoadingView = (s: AssistantState) =>
  * 同时包进这次位移的还有那一刻冒出来的免责声明（视口外、压缩视口高度）：
  * 量的是切换前后的真实位置差，所以这类同时发生的位移会被一起吸收进这段动画。
  */
+/** 落座位移动画的位移上限（px）：超过即硬切。
+ *  空态居中→贴底的实际落差接近整屏（实测 394px），做成滑动会被读成「输入框被
+ *  抬高又掉下去」；只有小幅位移（如侧栏/面板开合引起的几十像素）才值得补动画。 */
+const DOCK_FLIP_MAX_PX = 120;
+
 export function useDockFlip(empty: boolean) {
   const ref = useRef<HTMLDivElement>(null);
   const prevEmpty = useRef(empty);
@@ -78,6 +83,12 @@ export function useDockFlip(empty: boolean) {
     const dy = before - el.getBoundingClientRect().top;
     // 切会话/重挂时量不到旧位置（null），差几像素也不必做成动画
     if (Math.abs(dy) < 4) return;
+    // 大位移直接硬切，不做位移动画：空态居中 → 贴底的落差接近整屏高度
+    // （实测 394px），把它做成 280ms 的 translateY 会让输入卡连同「已完成」胶囊
+    // 先被抬到视口中部再滑回底部，读起来就是「对话框被抬高又掉下去」（用户抓帧
+    // 实拍即此形态，且误以为是折叠导致）。超过阈值的落座与主流聊天端一致：
+    // 一次提交直接到位，不播放跨屏滑动。
+    if (Math.abs(dy) > DOCK_FLIP_MAX_PX) return;
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     animRef.current?.cancel();
     animRef.current = el.animate(
