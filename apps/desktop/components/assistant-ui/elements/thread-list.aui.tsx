@@ -1331,6 +1331,7 @@ const useActivityViewRows = (
         showPinned: prefs.showPinned,
         showScheduled: prefs.showScheduled,
         showRecent: prefs.showRecent || query.length > 0,
+        searching: query.length > 0,
       }),
     [
       items,

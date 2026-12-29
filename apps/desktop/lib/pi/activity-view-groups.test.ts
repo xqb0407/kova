@@ -71,13 +71,17 @@ describe("buildActivityViewGroups（类别分区：优先事项 / 置顶 / 定�
     expect(res.pinned.map((i) => i.sessionId)).toEqual(["s2"]);
   });
 
-  test("showRecent 开启时，普通 idle 会话才按自然日列在最近区", () => {
+  test("showRecent 开启时，近 3 天（今天/昨天/前天）普通 idle 会话按自然日列在最近区，超 3 天不显示", () => {
     const now = new Date("2026-12-28T12:00:00").getTime();
     const yesterday = new Date("2026-12-27T20:00:00").getTime();
+    const dayBeforeYesterday = new Date("2026-12-26T08:00:00").getTime();
+    const tooOld = new Date("2026-12-25T23:59:00").getTime();
     const items = [
       { index: 0, threadId: "t0", sessionId: "s-today", lastActivityAt: now - 60_000, isPinned: false },
       { index: 1, threadId: "t1", sessionId: "s-yesterday", lastActivityAt: yesterday, isPinned: false },
       { index: 2, threadId: "t2", sessionId: "s-unread", lastActivityAt: now, isPinned: false },
+      { index: 3, threadId: "t3", sessionId: "s-dby", lastActivityAt: dayBeforeYesterday, isPinned: false },
+      { index: 4, threadId: "t4", sessionId: "s-old", lastActivityAt: tooOld, isPinned: false },
     ];
     const res = buildActivityViewGroups({
       items,
@@ -93,6 +97,7 @@ describe("buildActivityViewGroups（类别分区：优先事项 / 置顶 / 定�
     expect(res.recent.map((g) => [g.relativeDay, g.items.map((i) => i.sessionId)])).toEqual([
       ["today", ["s-today"]],
       ["yesterday", ["s-yesterday"]],
+      ["weekday", ["s-dby"]],
     ]);
   });
 

@@ -45,6 +45,8 @@ export type ActivityViewGroupsInput = {
   showScheduled?: boolean;
   /** 是否显示最近日期分区（默认 false：只看优先事项/置顶/定时任务） */
   showRecent?: boolean;
+  /** 搜索态：最近分区不受近 3 天窗口限制，确保老会话也能按标题搜到 */
+  searching?: boolean;
   nowMs?: number;
 };
 
@@ -97,12 +99,15 @@ export function buildActivityViewGroups(
     : [];
   const scheduledIds = new Set(scheduled.map((it) => it.sessionId));
 
-  // 4. 最近（默认关闭）：装未进上述所有已开启分类分区的其余会话
+  // 4. 最近（默认关闭）：仅近 3 个自然日（今天 0 点往前推 2 天，即今天/昨天/前天），
+  //    且未进上述所有已开启分类分区的其余会话
+  const recentWindowStart = startOfLocalDay(nowMs) - 2 * DAY_MS;
   const recent: ActivityRecentDayGroup[] = [];
   if (input.showRecent === true) {
     const recentItems = withState
       .filter((it) => !priorityIds.has(it.sessionId) && !pinnedIds.has(it.sessionId) && !scheduledIds.has(it.sessionId))
       .filter((it) => !(!showScheduled && it.isScheduled))
+      .filter((it) => input.searching === true || it.lastActivityAt >= recentWindowStart)
       .sort(byRecent);
 
     const todayStart = startOfLocalDay(nowMs);
