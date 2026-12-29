@@ -19,6 +19,7 @@ import { SubagentConversation } from "./subagent-conversation";
 import { TabEmpty } from "./tab-empty";
 import { useModelDisplayName, usePiModels } from "@/lib/pi/pi-models";
 import { ProviderIcon } from "@/components/custom-ui/provider-icon";
+import { useSharedSecondTick } from "@/lib/ui/shared-clock";
 
 /**
  * 子智能体运行过程 tab：Task 委派行唤起的专属视图。
@@ -52,14 +53,9 @@ const RunHeader: FC<{ run: SubagentRunState }> = ({ run }) => {
   const model = modelLabel
     ? models.find((m) => m.id === run.modelId)
     : undefined;
-  // 运行中每秒一拍刷新用时
-  const [, setTick] = useState(0);
+  // 运行中每秒一拍刷新用时（共享秒针，不再每行一个定时器）
+  useSharedSecondTick(running);
   const [stopping, setStopping] = useState(false);
-  useEffect(() => {
-    if (!running) return;
-    const timer = setInterval(() => setTick((x) => x + 1), 1000);
-    return () => clearInterval(timer);
-  }, [running]);
   const elapsed = subagentElapsedSeconds(run);
   const statusSuffix = run.expired
     ? "记录不可用"

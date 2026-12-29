@@ -60,6 +60,9 @@ export function createMainWindow(devUrl: string | null): BrowserWindow {
       nodeIntegration: false,
       sandbox: false,
       spellcheck: false,
+      // 二次启动复用 V8 代码缓存：首屏 50+ 个 chunk 每次重新编译是冷启动
+      // app-shell 的固定成本；Electron 默认不把 Bytecode 落盘。
+      v8CacheOptions: "code",
       // 面板内置浏览器走 <webview>（DOM 嵌入渲染）：层级/圆角/遮罩/裁剪随主
       // webview 的 DOM 合成自然成立，对齐 X 的内置浏览器架构；guest 由
       // 主进程 browser.ts 经 did-attach 上报的 webContentsId 绑定驱动

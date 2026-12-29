@@ -447,11 +447,14 @@ interface CancelEntry {
 }
 const inFlight = new Map<string, CancelEntry>();
 
-class CancelGuard {
+export class CancelGuard {
   entry: CancelEntry = { cancelled: false };
   constructor(private id: string, owner?: string) {
     this.entry.owner = owner && owner.length > 0 ? owner : undefined;
-    if (id) inFlight.set(id, this.entry);
+    if (id) {
+      inFlight.set(id, this.entry);
+      emitToolMirror({ activeToolCount: inFlight.size });
+    }
   }
   attachPid(pid: number): void {
     this.entry.pid = pid;
@@ -461,25 +464,37 @@ class CancelGuard {
     return this.entry.cancelled;
   }
   release(): void {
-    if (this.id && inFlight.get(this.id) === this.entry) inFlight.delete(this.id);
+    if (this.id && inFlight.get(this.id) === this.entry) {
+      inFlight.delete(this.id);
+      emitToolMirror({ activeToolCount: inFlight.size });
+    }
   }
 }
 
-export function cancelTool(id: string): void {
+let cancelToolDelegate: ((id: string) => void) | null = null;
+let cancelToolsByOwnerDelegate: ((owner: string | null) => number) | null = null;
+let cancelAllToolsDelegate: (() => void) | null = null;
+
+/** main 侧接入 utilityProcess 工具宿主时挂载代理；传 null 恢复进程内执行 */
+export function setToolControlDelegates(delegates: {
+  cancelTool?: ((id: string) => void) | null;
+  cancelToolsByOwner?: ((owner: string | null) => number) | null;
+  cancelAllTools?: (() => void) | null;
+} | null): void {
+  cancelToolDelegate = delegates?.cancelTool ?? null;
+  cancelToolsByOwnerDelegate = delegates?.cancelToolsByOwner ?? null;
+  cancelAllToolsDelegate = delegates?.cancelAllTools ?? null;
+}
+
+/** 绕过 delegate 直接在本地取消（main 里的 browser_* 工具） */
+export function cancelToolLocal(id: string): void {
   const entry = inFlight.get(id);
-  if (!entry) return; // 已完成/非工具：no-op
+  if (!entry) return;
   entry.cancelled = true;
   if (entry.pid !== undefined) killTree(entry.pid);
 }
 
-/**
- * 按线程取消在飞的前台工具（pi_abort 联动）：用户在界面点"停止"时，光结束模型流
- * 不够——宿主里正在跑的 bash 会继续跑到自身等待窗口到点（默认 15s，长命令会挂满全程）。
- * owner 由 sidecar 随工具信封带上（envelope.owner = 发起线程 id）。
- * threadId=null 表示全局中断 → 收掉全部前台工具；runInBackground 的任务在
- * 独立的 bgTasks 表里，按设计跨回合存活，不受此影响。
- */
-export function cancelToolsByOwner(owner: string | null): number {
+export function cancelToolsByOwnerLocal(owner: string | null): number {
   let n = 0;
   for (const [id, entry] of [...inFlight]) {
     if (owner !== null && entry.owner !== owner) continue;
@@ -491,7 +506,7 @@ export function cancelToolsByOwner(owner: string | null): number {
   return n;
 }
 
-export function cancelAllTools(): void {
+export function cancelAllToolsLocal(): void {
   for (const entry of inFlight.values()) {
     entry.cancelled = true;
     if (entry.pid !== undefined) killTree(entry.pid);
@@ -499,9 +514,59 @@ export function cancelAllTools(): void {
   inFlight.clear();
 }
 
+export function cancelTool(id: string): void {
+  if (cancelToolDelegate) {
+    cancelToolDelegate(id);
+    return;
+  }
+  const entry = inFlight.get(id);
+  if (!entry) return; // 已完成/非工具：no-op
+  entry.cancelled = true;
+  if (entry.pid !== undefined) killTree(entry.pid);
+  emitToolMirror({ activeToolCount: inFlight.size });
+}
+
+/**
+ * 按线程取消在飞的前台工具（pi_abort 联动）：用户在界面点"停止"时，光结束模型流
+ * 不够——宿主里正在跑的 bash 会继续跑到自身等待窗口到点（默认 15s，长命令会挂满全程）。
+ * owner 由 sidecar 随工具信封带上（envelope.owner = 发起线程 id）。
+ * threadId=null 表示全局中断 → 收掉全部前台工具；runInBackground 的任务在
+ * 独立的 bgTasks 表里，按设计跨回合存活，不受此影响。
+ */
+export function cancelToolsByOwner(owner: string | null): number {
+  if (cancelToolsByOwnerDelegate) return cancelToolsByOwnerDelegate(owner);
+  let n = 0;
+  for (const [id, entry] of [...inFlight]) {
+    if (owner !== null && entry.owner !== owner) continue;
+    entry.cancelled = true;
+    if (entry.pid !== undefined) killTree(entry.pid);
+    inFlight.delete(id);
+    n += 1;
+  }
+  emitToolMirror({ activeToolCount: inFlight.size });
+  return n;
+}
+
+export function cancelAllTools(): void {
+  if (cancelAllToolsDelegate) {
+    cancelAllToolsDelegate();
+    return;
+  }
+  for (const entry of inFlight.values()) {
+    entry.cancelled = true;
+    if (entry.pid !== undefined) killTree(entry.pid);
+  }
+  inFlight.clear();
+  emitToolMirror({ activeToolCount: 0 });
+}
+
 /** 在飞前台工具数（切换任务产物位置前的忙判定：有工具在跑就不搬目录） */
+let activeToolCountProvider: (() => number) | null = null;
+export function setActiveToolCountProvider(fn: (() => number) | null): void {
+  activeToolCountProvider = fn;
+}
 export function activeToolCount(): number {
-  return inFlight.size;
+  return activeToolCountProvider ? activeToolCountProvider() : inFlight.size;
 }
 
 export function killTree(pid: number): void {
@@ -798,6 +863,7 @@ async function runBash(
         child.stdout?.on("data", collectBg);
         child.stderr?.on("data", collectBg);
         const id = registerBgTask(task);
+        emitToolMirror({ runningBgTasks: listRunningBgTasks() });
         watchBgTaskExit(id, task, child);
         guard.release(); // 先出在飞表：线程取消不再误杀这个已后台化的进程
         const out = redact(Buffer.concat(chunks).toString("utf8"), secrets);
@@ -951,6 +1017,26 @@ export type BgTaskExitEvent = {
 };
 
 let bgTaskExitListener: ((event: BgTaskExitEvent) => void) | null = null;
+/** utilityProcess 模式下由 entry 挂载：把脱敏台账/运行中后台任务快照实时回传给 main */
+let mirrorListener: ((patch: ToolMirrorPatch) => void) | null = null;
+
+export type ToolMirrorPatch = {
+  activeToolCount?: number;
+  runningBgTasks?: RunningBgTaskInfo[];
+  threadSecrets?: { owner: string; values: SecretPair[] };
+};
+
+export function setToolMirrorListener(fn: ((patch: ToolMirrorPatch) => void) | null): void {
+  mirrorListener = fn;
+}
+
+function emitToolMirror(patch: ToolMirrorPatch): void {
+  try {
+    mirrorListener?.(patch);
+  } catch {
+    /* 镜像失败不影响工具执行 */
+  }
+}
 
 /** 接线退出通知（main 装配时注册；传 null 退订） */
 export function setBgTaskExitListener(
@@ -970,6 +1056,7 @@ function watchBgTaskExit(
     if (code === null && signal) task.exitCode = null;
     task.running = false;
     persistRunningBgTasks();
+    emitToolMirror({ runningBgTasks: listRunningBgTasks() });
     if (!bgTaskExitListener || !task.owner) return;
     try {
       bgTaskExitListener({
@@ -1069,6 +1156,7 @@ async function runBashBackground(
   child.stderr?.on("data", collect);
 
   const id = registerBgTask(task);
+  emitToolMirror({ runningBgTasks: listRunningBgTasks() });
   watchBgTaskExit(id, task, child);
   return {
     output:
@@ -1084,14 +1172,22 @@ export type RunningBgTaskInfo = {
   id: number;
   command: string;
   owner: string;
+  /** 进程组 id（pgid == pid，detached spawn）；供 worker 异常退出时主进程兜底清理 */
+  pid: number;
 };
+
+let runningBgTasksProvider: (() => RunningBgTaskInfo[]) | null = null;
+export function setRunningBgTasksProvider(fn: (() => RunningBgTaskInfo[]) | null): void {
+  runningBgTasksProvider = fn;
+}
 
 /** 运行中的后台 bash 任务快照（应用退出逐项停止用；不做归属过滤） */
 export function listRunningBgTasks(): RunningBgTaskInfo[] {
+  if (runningBgTasksProvider) return runningBgTasksProvider();
   const out: RunningBgTaskInfo[] = [];
   for (const [id, task] of bgTasks) {
     if (!task.running) continue;
-    out.push({ id, command: task.command, owner: task.owner });
+    out.push({ id, command: task.command, owner: task.owner, pid: task.pid });
   }
   return out;
 }
@@ -1107,9 +1203,17 @@ export type BgTaskListInfo = {
   startedAt: number;
   running: boolean;
   exitCode: number | null;
+  /** 所属会话/线程 id（主进程镜像与 reown 归属校验用） */
+  owner: string;
 };
 
+let listBgTasksDelegate: ((owner?: string) => BgTaskListInfo[]) | null = null;
+export function setListBgTasksDelegate(fn: ((owner?: string) => BgTaskListInfo[]) | null): void {
+  listBgTasksDelegate = fn;
+}
+
 export function listBgTasks(owner?: string): BgTaskListInfo[] {
+  if (listBgTasksDelegate) return listBgTasksDelegate(owner);
   const out: BgTaskListInfo[] = [];
   for (const [id, task] of bgTasks) {
     if (owner && task.owner !== owner) continue;
@@ -1120,6 +1224,7 @@ export function listBgTasks(owner?: string): BgTaskListInfo[] {
       startedAt: task.startedAt,
       running: task.running,
       exitCode: task.exitCode,
+      owner: task.owner,
     });
   }
   return out.sort((a, b) => a.startedAt - b.startedAt || a.taskId - b.taskId);
@@ -1131,7 +1236,13 @@ export function listBgTasks(owner?: string): BgTaskListInfo[] {
  * 依赖 owner，不改绑的话刷新后探测/停止都会被判「属于别的线程」。
  * 返回移交的任务数；空键/同键 no-op。
  */
+let reownBgTasksDelegate: ((oldOwner: string, newOwner: string) => number) | null = null;
+export function setReownBgTasksDelegate(fn: ((oldOwner: string, newOwner: string) => number) | null): void {
+  reownBgTasksDelegate = fn;
+}
+
 export function reownBgTasks(oldOwner: string, newOwner: string): number {
+  if (reownBgTasksDelegate) return reownBgTasksDelegate(oldOwner, newOwner);
   if (!oldOwner || !newOwner || oldOwner === newOwner) return 0;
   let moved = 0;
   for (const task of bgTasks.values()) {
@@ -1139,21 +1250,41 @@ export function reownBgTasks(oldOwner: string, newOwner: string): number {
     task.owner = newOwner;
     moved += 1;
   }
+  emitToolMirror({ runningBgTasks: listRunningBgTasks() });
   return moved;
+}
+
+let stopBgTaskDelegate: ((id: number) => void) | null = null;
+export function setStopBgTaskDelegate(fn: ((id: number) => void) | null): void {
+  stopBgTaskDelegate = fn;
 }
 
 /** 停止单个后台任务：杀整个进程组并标记终态（幂等；已结束的 task 跳过） */
 export function stopBgTask(id: number): void {
+  if (stopBgTaskDelegate) {
+    stopBgTaskDelegate(id);
+    return;
+  }
   const task = bgTasks.get(id);
   if (!task || !task.running) return;
   task.killed = true;
   task.running = false;
   killTree(task.pid);
   persistRunningBgTasks();
+  emitToolMirror({ runningBgTasks: listRunningBgTasks() });
+}
+
+let stopAllBgTasksDelegate: (() => void) | null = null;
+export function setStopAllBgTasksDelegate(fn: (() => void) | null): void {
+  stopAllBgTasksDelegate = fn;
 }
 
 /** 应用退出兜底：停掉所有仍在运行的后台任务 */
 export function stopAllBgTasks(): void {
+  if (stopAllBgTasksDelegate) {
+    stopAllBgTasksDelegate();
+    return;
+  }
   for (const id of [...bgTasks.keys()]) stopBgTask(id);
 }
 
@@ -2133,51 +2264,104 @@ async function captureWindows(maxDim: number, quality: number): Promise<Screensh
 
 /* ------------------------------ 总入口 ------------------------------ */
 
+/** main 侧本进程内正在执行的工具数（browser/computer 等留在 main 的工具） */
+export function localInFlightCount(): number {
+  return inFlight.size;
+}
+
+/** worker 后台任务退出事件转发给 main 的 bgTaskExitListener（pi-agent 回写 sidecar） */
+export function notifyExternalBgTaskExit(event: BgTaskExitEvent): void {
+  if (!bgTaskExitListener) return;
+  try {
+    bgTaskExitListener(event);
+  } catch {
+    /* ignore */
+  }
+}
+
+/** 纯宿主工具（无 Electron API 依赖）——可在主进程或 utilityProcess 工具宿主内执行 */
+export async function executePureTool(
+  guard: CancelGuard,
+  name: string,
+  inner: Record<string, any>,
+  p: Record<string, any>,
+): Promise<any> {
+  const envelopeOwner = typeof p?.owner === "string" ? p.owner : "";
+  const sandbox = parseSandboxPlan(p?.sandbox);
+  switch (name) {
+    case "bash": {
+      const cwd = typeof p?.cwd === "string" ? p.cwd : ".";
+      const command = strParam(inner, "command");
+      const secrets = takeResolved(p);
+      // 线程级登记：之后 read/browser/http/task_output 的输出也要脱敏，
+      // 防止模型把密钥写进文件再读回来绕过 bash 输出脱敏。
+      rememberThreadSecrets(envelopeOwner, secrets);
+      emitToolMirror({ threadSecrets: { owner: envelopeOwner, values: secrets } });
+      const accel = accelEnv(inner);
+      if (inner?.runInBackground === true) {
+        return runBashBackground(cwd, command, secrets, accel, envelopeOwner, sandbox);
+      }
+      const timeoutMs =
+        typeof inner?.timeout === "number" && Number.isFinite(inner.timeout)
+          ? Math.max(1_000, Math.min(Math.trunc(inner.timeout), MAX_BASH_TIMEOUT_MS))
+          : defaultBashYieldMs();
+      return runBash(cwd, command, timeoutMs, guard, secrets, accel, envelopeOwner, sandbox);
+    }
+    case "task_output":
+      return handleTaskOutput(inner, envelopeOwner, guard);
+    case "task_stop":
+      return handleTaskStop(inner, envelopeOwner);
+    // read/write/edit 全是同步 fs：Windows Defender 实时扫描大文件时可能按住进程数秒；
+    // measureSync 让 [lag] 心跳能直接点名，而不是无慢操作留痕。
+    case "read":
+      return measureSync("tool:read", () => handleRead(inner, sandbox));
+    case "write":
+      return measureSync("tool:write", () => handleWrite(inner, sandbox));
+    case "edit":
+      return measureSync("tool:edit", () => handleEdit(inner, sandbox));
+    case "http":
+      return handleHttp(inner, sandbox);
+    case "screenshot":
+      return handleScreenshot(inner);
+    default:
+      throw new Error(`not a pure host tool: ${name}`);
+  }
+}
+
+/** utilityProcess 工具宿主入口（tool-host/entry.ts）用的纯工具分派 */
+export async function handleHostTool(id: string, p: any): Promise<unknown> {
+  const envelopeOwner = typeof p?.owner === "string" ? p.owner : "";
+  const guard = new CancelGuard(id, envelopeOwner);
+  try {
+    const name = strParam(p, "name");
+    const inner = p?.params && typeof p.params === "object" ? { ...p.params } : {};
+    if (inner.cwd === undefined || inner.cwd === null) inner.cwd = p?.cwd ?? null;
+    const settled = await executePureTool(guard, name, inner, p);
+    return redactToolResult(settled, activeThreadSecrets(envelopeOwner));
+  } finally {
+    guard.release();
+  }
+}
+
 export async function handleTool(id: string, p: any): Promise<any> {
   const envelopeOwner0 = typeof p?.owner === "string" ? p.owner : "";
   const guard = new CancelGuard(id, envelopeOwner0);
   try {
     const name = strParam(p, "name");
-    const sandbox = parseSandboxPlan(p?.sandbox);
     const inner = p?.params && typeof p.params === "object" ? { ...p.params } : {};
     if (inner.cwd === undefined || inner.cwd === null) inner.cwd = p?.cwd ?? null;
-    const envelopeOwner = typeof p?.owner === "string" ? p.owner : "";
+    const envelopeOwner = envelopeOwner0;
     const result = await (async () => {
     switch (name) {
-      case "bash": {
-        const cwd = typeof p?.cwd === "string" ? p.cwd : ".";
-        const command = strParam(inner, "command");
-        const secrets = takeResolved(p);
-        // 线程级登记：之后 read/browser/http/task_output 的输出也要脱敏，
-        // 防止模型把密钥写进文件再读回来绕过 bash 输出脱敏。
-        rememberThreadSecrets(envelopeOwner, secrets);
-        const accel = accelEnv(inner);
-        if (inner?.runInBackground === true) {
-          return runBashBackground(cwd, command, secrets, accel, envelopeOwner, sandbox);
-        }
-        const timeoutMs =
-          typeof inner?.timeout === "number" && Number.isFinite(inner.timeout)
-            ? Math.max(1_000, Math.min(Math.trunc(inner.timeout), MAX_BASH_TIMEOUT_MS))
-            : defaultBashYieldMs();
-        return runBash(cwd, command, timeoutMs, guard, secrets, accel, envelopeOwner, sandbox);
-      }
+      case "bash":
       case "task_output":
-        return handleTaskOutput(inner, envelopeOwner, guard);
       case "task_stop":
-        return handleTaskStop(inner, envelopeOwner);
       case "read":
-        return measureSync("tool:read", () => handleRead(inner, sandbox));
       case "write":
-        // read/write/edit 全是同步 fs：Windows Defender 实时扫描大文件时，
-        // writeFileSync 可能按住主进程数秒（3D 页面单文件常见几百 KB~数 MB）。
-        // measureSync 让 [lag] 心跳能直接点名，而不是"无慢操作留痕"。
-        return measureSync("tool:write", () => handleWrite(inner, sandbox));
       case "edit":
-        return measureSync("tool:edit", () => handleEdit(inner, sandbox));
       case "http":
-        return handleHttp(inner, sandbox);
       case "screenshot":
-        return handleScreenshot(inner);
+        return executePureTool(guard, name, inner, p);
       case "browser_navigate":
       case "browser_snapshot":
       case "browser_resize":

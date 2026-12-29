@@ -2,7 +2,6 @@
 
 import type { AssistantState } from "@assistant-ui/react";
 import { useLayoutEffect, useRef } from "react";
-import { isLocalThreadId } from "@/lib/pi/pi-runtime/runtime/thread-missing";
 
 // Startup exposes a loading placeholder thread; treat it as a new chat so
 // the composer mounts centered. Loads after startup keep the docked layout.
@@ -32,14 +31,6 @@ export const isNewChatView = (s: AssistantState) => {
     return false;
   }
   if (dockedThreads.has(threadId)) return false;
-  // 恢复的会话首帧可能还没进入 loading（快照尚未到），此时按「新对话」渲染
-  // 会把 composer 放居中；下一拍消息到达再贴底，就是整块 CLS。只有草稿
-  // 线程（__LOCALID_）允许空态居中；真实 sessionId/空 id 的空窗一律按
-  // 已贴底处理（恢复的会话在列表里必然有消息，不会误伤真正的新对话）。
-  if (!isLocalThreadId(threadId)) {
-    dockedThreads.add(threadId);
-    return false;
-  }
   // 跑到一半的轮一律不是「新对话页」：用户在空态按下发送时，运行时先把
   // draft 清空、消息要晚一拍才乐观上屏——只认消息就会让「居中 + 问候」
   // 多活一帧，那一帧里输入卡因为清空草稿变矮、居中的整块跟着下移一小段，

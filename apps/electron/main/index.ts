@@ -172,6 +172,15 @@ function registerStaticProtocol(): void {
       const headers = new Headers(resp.headers);
       headers.set("content-type", MIME[ext] ?? "application/octet-stream");
       headers.set("content-security-policy", CSP);
+      // _next/static 是内容哈希文件名：允许 Chromium 磁盘缓存长期复用，
+      // 避免每次启动/刷新都重新读盘 + 解析 50+ 个 chunk。HTML 入口必须
+      // no-cache（否则升级后仍指向旧 chunk）。
+      headers.set(
+        "cache-control",
+        clean.startsWith("_next/static/")
+          ? "public, max-age=31536000, immutable"
+          : "no-cache",
+      );
       return new Response(resp.body, { status: resp.ok ? 200 : 404, headers });
     } catch (e: any) {
       logError(`[kova-protocol] ${e?.message ?? e}`);
@@ -205,6 +214,52 @@ function startLagWatchdog(): void {
   t.unref?.();
 }
 
+/**
+ * 首帧后再启动非关键子系统：收件箱轮询、IM 长轮询、webhook、触发器 watcher、
+ * 远程网关/UHP 都不参与第一帧绘制，却会在启动瞬间抢 CPU/网络/磁盘。等
+ * ready-to-show / did-finish-load 后一小段时间再拉起；5s 兜底保证加载失败
+ * 时也不会永久不启动。回调内异常只记日志，不影响主流程。
+ */
+const pendingStartupTimers = new Set<NodeJS.Timeout>();
+let startupCancelled = false;
+
+function runAfterFirstPaint(win: BrowserWindow, label: string, fn: () => void): void {
+  let done = false;
+  const localTimers: NodeJS.Timeout[] = [];
+  const schedule = (ms: number) => {
+    const timer = setTimeout(() => {
+      pendingStartupTimers.delete(timer);
+      run();
+    }, ms);
+    timer.unref?.();
+    pendingStartupTimers.add(timer);
+    localTimers.push(timer);
+  };
+  const run = () => {
+    if (done || startupCancelled) return;
+    done = true;
+    for (const t of localTimers) {
+      clearTimeout(t);
+      pendingStartupTimers.delete(t);
+    }
+    try {
+      fn();
+    } catch (e: any) {
+      logError(`[startup] deferred ${label} failed: ${e?.message ?? e}`);
+    }
+  };
+  win.webContents.once("did-finish-load", () => schedule(120));
+  win.once("ready-to-show", () => schedule(200));
+  schedule(5_000);
+}
+
+/** 退出开始时取消所有尚未执行的启动后置任务，防止「逐项停止」界面停留期间又把服务拉起 */
+function cancelDeferredStartupTasks(): void {
+  startupCancelled = true;
+  for (const timer of pendingStartupTimers) clearTimeout(timer);
+  pendingStartupTimers.clear();
+}
+
 /* ------------------------------ 生命周期 ------------------------------ */
 
 // 单实例（对齐 旧桌面壳_plugin_single_instance）：第二次启动只唤回已有窗口。
@@ -223,6 +278,7 @@ if (!gotLock) {
   installCrashGuard();
   // 退出守卫：⌘Q 按住确认 / 菜单托盘退出保持旧行为（见 quit.ts）
   quit.installQuitGuard();
+  app.on("before-quit", () => cancelDeferredStartupTasks());
   startLagWatchdog(); // 尽早开表：启动期同步阻塞（备份换入/存储打开）也要留痕
   applyPendingRestore(); // 待恢复备份换入：必须早于任何存储打开（当前为挂点）
   initStore();
@@ -275,8 +331,8 @@ if (!gotLock) {
     registerStaticProtocol();
     setupIpc();
     registerAllCommands();
-    // 收件箱外部来源：配置就绪后开始轮询；sidecar 未就绪时先缓存快照，
-    // spawn 回调会补推（不会因为侧车晚起而丢条目）。
+    // 收件箱外部来源必须同步初始化：listInboxConnectors / saveInboxConnector 都直接读写
+    // 它的内存 runtimes，延后初始化会让启动早期的列表查询读到空集，或被随后的初始化清空。
     initInboxConnectors();
     // 浏览器面板 partition 的权限闸门必须先于任何 webview 导航装好
     // （Electron 未注册 handler 时会自动批准所有敏感权限）。
@@ -313,36 +369,53 @@ if (!gotLock) {
       }
     }
     void pi.ensureSpawned().catch((e) => logError(`[worker] warm start failed: ${e?.message ?? e}`));
+    // webhook 的 kv 访问器先装好（命令注册可能用到），服务本身等首帧后再起。
+    initWebhookKv(kvGet, kvSet);
+    // 以下都不参与第一帧：等 ready-to-show / did-finish-load 后再启动。
     // 远程网关/快速隧道按上次开启状态自动恢复（kv remote.enabled / tunnel.enabled）
-    void remote.autoStartRemote();
+    runAfterFirstPaint(win, "remote", () => {
+      void remote.autoStartRemote();
+    });
     // UHP server is opt-in; auto-start only when the setting is enabled.
-    void autoStartUhpServer();
+    runAfterFirstPaint(win, "uhp", () => {
+      void autoStartUhpServer();
+    });
     // 托盘初始待处理数：跨会话保留的 inbox 条目不会自发变更帧，启动补拉一次
     // （侧车冷启动慢就让首个 inbox_changed 修正，不阻塞启动）
-    void (async () => {
-      try {
-        const line = await pi.piRequestInternal({
-          payload: { type: "list_inbox", limit: 1 },
-          timeoutMs: 12_000,
-        });
-        const parsed = JSON.parse(line) as { counts?: Record<string, unknown> };
-        noteInboxChanged(parsed.counts);
-      } catch {
-        /* sidecar 未就绪：等真实变更帧 */
-      }
-    })();
+    runAfterFirstPaint(win, "inbox-count", () => {
+      void (async () => {
+        try {
+          const line = await pi.piRequestInternal({
+            payload: { type: "list_inbox", limit: 1 },
+            timeoutMs: 12_000,
+          });
+          const parsed = JSON.parse(line) as { counts?: Record<string, unknown> };
+          noteInboxChanged(parsed.counts);
+        } catch {
+          /* sidecar 未就绪：等真实变更帧 */
+        }
+      })();
+    });
     // IM 通道启动恢复（微信等 enabled 通道续长轮询；失败不阻断启动）
-    void startImSubsystem().catch((e) => logError(`[im] restore failed: ${e?.message ?? e}`));
+    runAfterFirstPaint(win, "im", () => {
+      void startImSubsystem().catch((e) => logError(`[im] restore failed: ${e?.message ?? e}`));
+    });
     // 事件触发 webhook 端点（127.0.0.1；失败不阻断启动，触发器功能退化为不可用）
-    initWebhookKv(kvGet, kvSet);
-    void startWebhookServer().catch((e) => logError(`[webhook] start failed: ${e?.message ?? e}`));
-    // 事件触发器 watcher（文件/git）：workspace 来自 kv "workspace"
+    runAfterFirstPaint(win, "webhook", () => {
+      void startWebhookServer().catch((e) =>
+        logError(`[webhook] start failed: ${e?.message ?? e}`),
+      );
+    });
+    // 事件触发器 watcher 同步启动：延后建 watch 会漏掉启动瞬间的文件修改事件
     try {
       startTriggerWatchers(kvGet("workspace"));
     } catch (e: any) {
       logError(`[triggers] start failed: ${e?.message ?? e}`);
     }
     logInfo(`[kova] electron shell ready (data: ${appDataDir()}, dev=${DEV})`);
+    if (process.env.KOVA_SMOKE_TOOL_HOST === "1") {
+      void import("./smoke-tool-host").then((m) => m.runToolHostSmoke());
+    }
     // worktree 冒烟（KOVA_SMOKE_WORKTREES=1）：走真实命令表跑全链路后退出。
     // 数据目录由 scripts/smoke-worktrees.mjs 指向临时目录，不碰用户数据。
     if (process.env.KOVA_SMOKE_WORKTREES === "1") {

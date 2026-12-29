@@ -219,7 +219,10 @@ function DotMatrix({
       data-slot="dot-matrix"
       data-state={state}
       role="status"
-      className={cn("inline-block size-4 shrink-0", config.color, className)}
+      // relative：给内部 sr-only（position: absolute）就近定位，避免它的包含块
+      // 落到外层聊天滚动视口上——否则折叠面板 overflow:hidden 裁不到它，收起时
+      // 残留定位点撑大视口 scrollHeight，把贴底输入框顶上去再掉下。
+      className={cn("relative inline-block size-4 shrink-0", config.color, className)}
       {...props}
     >
       <span className="sr-only">{label ?? state}</span>

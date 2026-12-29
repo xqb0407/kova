@@ -10,7 +10,7 @@ import type { Db, Row } from "./db";
 import { isMirroredKvKey } from "./credential-mirror-keys";
 import { decrypt, encrypt, getSecretCipherBackend, isEncrypted } from "./secret";
 import { libraryRoot } from "./library";
-import { logWarn } from "./logging";
+import { logDebug, logWarn } from "./logging";
 import { measureSync } from "./slow-ops";
 import { bindSession, failWorktreeSession, leaseWorktreeSession, prepareWorktreeSession, removeWorktree, sessionWorktree, worktreeForSession, worktreeProjectId, worktreeSessionFields } from "./worktrees";
 import {
@@ -195,6 +195,21 @@ export function initTables(db: Db): void {
     }
   }
 
+  // 会话列表/项目分组/辅助会话查询都是按这些列过滤 + updated_at 倒序；
+  // 只有主键时 SQLite 会全表扫再排序，会话上千后列表与启动回填都变慢。
+  // 必须放在 ALTER TABLE 补列之后：旧库的 sessions 可能还没有 archived/kind。
+  for (const sql of [
+    "CREATE INDEX IF NOT EXISTS sessions_updated ON sessions (updated_at DESC);",
+    "CREATE INDEX IF NOT EXISTS sessions_archived_updated ON sessions (archived, updated_at DESC);",
+    "CREATE INDEX IF NOT EXISTS sessions_kind_parent ON sessions (kind, parent_session);",
+  ]) {
+    try {
+      db.exec(sql);
+    } catch {
+      /* 旧库异常：索引缺失只影响性能，不阻断启动 */
+    }
+  }
+
   // 早期版本把未选目录的会话 cwd 存成主目录：统一清空
   const home = homeDir();
   if (home) {
@@ -221,6 +236,14 @@ export function initTables(db: Db): void {
   // 项目实体/目录表 + sessions.project_id + 旧 pi.projectDirs 迁移。
   // 放在会话 cwd 归一与旧表 drain 之后，保证所有历史会话都能回填。
   initProjectTables(db);
+  // project_id 由 initProjectTables 补列，索引必须放在它之后建。
+  try {
+    db.exec(
+      "CREATE INDEX IF NOT EXISTS sessions_project_updated ON sessions (project_id, updated_at DESC);",
+    );
+  } catch {
+    /* 旧库异常：索引缺失只影响性能，不阻断启动 */
+  }
 }
 
 function tryRename(db: Db, sql: string): void {
@@ -578,10 +601,15 @@ export async function dispatchHostQuery(db: Db, msg: any): Promise<string> {
       const envelope = { ...(params ?? {}) };
       const { resolveIntoEnvelope } = await import("./secret-env");
       resolveIntoEnvelope(db, envelope);
-      const { handleTool, configureToolOutputDir } = await import("./tool-exec");
+      const { configureToolOutputDir } = await import("./tool-exec");
       // bash 截断全量的落盘根（幂等）：工具输出与转录同级敏感度，放 userData 不放 /tmp
       configureToolOutputDir(join(appDataDir(), "tool-output"));
-      data = await handleTool(id, envelope);
+      const toolStartedAt = Date.now();
+      const { runToolViaHost } = await import("./tool-host/client");
+      data = await runToolViaHost(id, envelope);
+      logDebug(
+        `[tool] ${String((envelope as { name?: unknown }).name ?? "?")} ${Date.now() - toolStartedAt}ms`,
+      );
     } else if (kind === "bg_tasks_list") {
       // 后台任务表在宿主内存（跨回合存活）：sidecar 重启后水合/对账的事实源。
       // 只读快照，不占 db 串行锁。

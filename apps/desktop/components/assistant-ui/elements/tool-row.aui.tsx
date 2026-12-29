@@ -14,6 +14,7 @@ import {
   type ReactNode,
 } from "react";
 import { useAuiState, type ToolCallMessagePartComponent } from "@assistant-ui/react";
+import { useSharedSecondTick } from "@/lib/ui/shared-clock";
 import { isResizing, onResizeSettled } from "@/lib/ui/resize-session";
 import { useTurnFoldMemory } from "@/lib/panels/fold-expansion-memory";
 import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
@@ -1310,13 +1311,8 @@ const TaskToolUI: ToolCallMessagePartComponent = ({
   const { run, delegationId } = useDelegationView(toolCallId, result);
   // 快照查无记录时 status 仍是 defaultState 的 running，不能当成在跑
   const running = run?.status === "running" && !run.expired;
-  // 运行中每秒一拍刷新用时（条目结算后自动停）
-  const [, setTick] = useState(0);
-  useEffect(() => {
-    if (!running) return;
-    const timer = setInterval(() => setTick((x) => x + 1), 1000);
-    return () => clearInterval(timer);
-  }, [running]);
+  // 运行中每秒一拍刷新用时（条目结算后自动停）；定时器全应用共享
+  useSharedSecondTick(running);
   const elapsed = subagentElapsedSeconds(run);
   const detachedMark = run?.mode === "detached" ? "后台" : undefined;
   // 没有 run/delegationId 时，用工具 part 自己的状态区分「还在启动」和

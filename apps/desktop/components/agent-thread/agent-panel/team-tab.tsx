@@ -39,6 +39,7 @@ import {
 import type { PendingInteraction, PermissionPayload, QuestionPayload, TeamMember, TeamTask } from "pi-protocol";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { useSharedNow } from "@/lib/ui/shared-clock";
 import { useT } from "@/lib/i18n";
 import { toast } from "@/components/ui/toast";
 import { piRequest } from "@/lib/pi/pi-bridge";
@@ -966,7 +967,7 @@ export const TeamTab: FC = () => {
   const [messageTarget, setMessageTarget] = useState<TeamMember | null>(null);
   const [messageText, setMessageText] = useState("");
   const [noteText, setNoteText] = useState("");
-  const [now, setNow] = useState(() => Date.now());
+  const now = useSharedNow() || Date.now();
   const [view, setView] = useState<"members" | "tasks" | "notes">("members");
   const [diagnosis, setDiagnosis] = useState<TeamSessionDiagnosis | null>(null);
   const [pendingByMember, setPendingByMember] = useState<
@@ -1016,11 +1017,6 @@ export const TeamTab: FC = () => {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [attentionKey]);
-
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, []);
 
   useEffect(() => {
     if (!confirmDone) return undefined;

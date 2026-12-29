@@ -19,6 +19,7 @@
 
 import { useEffect, useMemo, useRef, useState, type FC, type ReactNode } from "react";
 import { useAui, useAuiState } from "@assistant-ui/react";
+import { useSharedSecondTick } from "@/lib/ui/shared-clock";
 import {
   BotIcon,
   CheckIcon,
@@ -436,13 +437,8 @@ const SubagentCapsuleRow: FC<{
   const avatar = useSubagentAvatar(name);
   // 行内停止：sidecar stop_subagent 幂等
   const [stopping, setStopping] = useState(false);
-  // 运行中每秒一拍刷新用时，条目结算后自动停（run store 的广播只按活动来）
-  const [, setTick] = useState(0);
-  useEffect(() => {
-    if (!isRunning) return;
-    const timer = window.setInterval(() => setTick((x) => x + 1), 1000);
-    return () => window.clearInterval(timer);
-  }, [isRunning]);
+  // 运行中每秒一拍刷新用时，条目结算后自动停；定时器全应用共享
+  useSharedSecondTick(isRunning);
   const elapsed = isRunning && run ? subagentElapsedSeconds(run) : 0;
 
   let statusNode: ReactNode;

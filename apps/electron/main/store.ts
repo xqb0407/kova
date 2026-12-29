@@ -78,16 +78,32 @@ function backupBeforeProjectMigration(d: Db): void {
 
 function backfillMessageCounts(d: Db): void {
   const rows = d.prepare("SELECT id FROM sessions WHERE message_count IS NULL").all() as { id: string }[];
-  for (const { id } of rows) {
-    let count = 0;
+  if (rows.length === 0) return;
+  // 单事务写回：旧实现每条 UPDATE 各自提交，会话多时启动期会做几百次 fsync。
+  const update = d.prepare(
+    "UPDATE sessions SET message_count = ?1 WHERE id = ?2 AND message_count IS NULL",
+  );
+  const countMessages = (id: string): number => {
+    let content: string;
     try {
-      const content = readFileSync(join(sessionsDir(), `${id}.jsonl`), "utf8");
-      count = content.split("\n").filter((line) => line.includes('"type":"message"')).length;
+      content = readFileSync(join(sessionsDir(), `${id}.jsonl`), "utf8");
     } catch {
-      count = 0; // 文件缺失 = 0（列表按 >0 过滤自然隐藏）
+      return 0; // 文件缺失 = 0（列表按 >0 过滤自然隐藏）
     }
-    d.prepare("UPDATE sessions SET message_count = ?1 WHERE id = ?2 AND message_count IS NULL").run(count, id);
-  }
+    // 逐行扫描而不是 split：30MB 级转录 split 会额外产生上百 MB 临时垃圾。
+    let count = 0;
+    let start = 0;
+    while (start < content.length) {
+      let end = content.indexOf("\n", start);
+      if (end < 0) end = content.length;
+      if (content.slice(start, end).includes('"type":"message"')) count += 1;
+      start = end + 1;
+    }
+    return count;
+  };
+  d.transaction(() => {
+    for (const { id } of rows) update.run(countMessages(id), id);
+  });
 }
 
 /* ------------------------------ 命令与全局访问 ------------------------------ */

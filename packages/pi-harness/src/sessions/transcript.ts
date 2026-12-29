@@ -68,7 +68,7 @@ import {
   makeSessionAffinityHeaders,
 } from "../model/model-catalog";
 import { stripDirectiveTokens, summarizeSessionTitle } from "./session-title-summarize";
-import { logErr } from "../log";
+import { logAt, logErr } from "../log";
 import { sanitizeRemoteForHeader, type Running, type RemoteTarget, type UIMessage } from "../types";
 import {
   LEGACY_TODO_TOOL_NAME,
@@ -364,6 +364,7 @@ function emptyTranscriptScan(): TranscriptScan {
  * 交互行不占 seq 号段（queue_state 同款），在 seq 门槛前先分流配对。 */
 export function scanTranscript(sessionId: string): TranscriptScan {
   const file = sessionPath(sessionId);
+  const scanStartedAt = Date.now();
   let signature: TranscriptScanSignature;
   try {
     const st = statSync(file, { bigint: true });
@@ -627,6 +628,12 @@ export function scanTranscript(sessionId: string): TranscriptScan {
     armScanCacheTtl(file, entry);
   } else {
     dropScanCacheEntry(file);
+  }
+  if ((process.env.KOVA_LOG_LEVEL ?? "").toLowerCase() === "debug") {
+    logAt(
+      "event",
+      `[scan] ${sessionId} ${Date.now() - scanStartedAt}ms bytes=${Number(signature.size)} messages=${messages.length} cache=miss`,
+    );
   }
   return frozen;
 }

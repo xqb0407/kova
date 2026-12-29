@@ -14,7 +14,7 @@ import {
 } from "../stream";
 import { beginOp, endOp } from "../exit";
 import { classifyAgentError, toWireError } from "../../agent/agent-errors";
-import { logErr } from "../../log";
+import { logAt, logErr } from "../../log";
 import { isPromptActive } from "../stream";
 import { abortRun } from "../prompt-pipeline";
 import { checkpointForget } from "../../checkpoint/store";
@@ -960,8 +960,8 @@ export const handlers: Record<string, CommandHandler> = {
               ? searchProjectDirRemote(remoteTarget, projectCwd, query).catch(() => ({
                   files: [], contents: [], truncated: false,
                 }))
-              : // 项目域同步 spawnSync（git-prompt 同款量级），包 Promise 并行
-              Promise.resolve(searchProjectDir(projectCwd, query)).catch(() => ({
+              : // 项目域异步 git grep：不占事件循环，与 searchSessions 并行
+              searchProjectDir(projectCwd, query).catch(() => ({
                   files: [], contents: [], truncated: false,
                 }))
             : Promise.resolve({ files: [], contents: [], truncated: false }),
@@ -1737,6 +1737,20 @@ export const handlers: Record<string, CommandHandler> = {
         (meta.lastSeq === null || t.anchorSeq <= meta.lastSeq),
     );
     const elapsedMs = Date.now() - startedAt;
+    // 基线观测：KOVA_LOG_LEVEL=debug 时每次快照留一行窗口/体积，用于对比
+    // 长会话快照的传输量与扫描耗时；默认级别不产生额外 stat。
+    if ((process.env.KOVA_LOG_LEVEL ?? "").toLowerCase() === "debug") {
+      let bytes = 0;
+      try {
+        bytes = statSync(sessionPath(sessionId)).size;
+      } catch {
+        /* 文件刚被删除/替换：体积未知 */
+      }
+      logAt(
+        "event",
+        `[snapshot] ${sessionId} ${elapsedMs}ms messages=${visibleMessages.length} window=${msgWindow.length} bytes=${bytes} hasMore=${meta.hasMore}`,
+      );
+    }
     if (elapsedMs >= 2_000) {
       let bytes = 0;
       try {

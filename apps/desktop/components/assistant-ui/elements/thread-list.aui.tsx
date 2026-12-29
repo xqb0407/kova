@@ -256,6 +256,7 @@ import {
 import {
   createContext,
   memo,
+  useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -278,6 +279,7 @@ import {
 import { FluidHoverHighlight } from "@/components/fluid-hover-highlight";
 import { FluidHoverRow } from "@/components/fluid-hover-row";
 import { FluidHoverScope } from "@/components/fluid-hover-scope";
+import { VirtualizedBlock, sidebarVirtualThreshold } from "./virtualized-list";
 import { TooltipIconButton } from "./tooltip-icon-button";
 
 // ---------------------------------------------------------------------------
@@ -366,9 +368,12 @@ const TreeRow: FC<{
   /** false：挂载时不跑逐行级联淡入（项目卡内部改用面板整体淡入，
    *  对齐 侧边栏的文件夹开合） */
   enter?: boolean;
+  /** true：用于虚拟滚动窗口（行位置由虚拟容器 absolute 定位，禁用 layout 投影） */
+  virtual?: boolean;
   children: ReactNode;
-}> = ({ position, instant, enter = true, children }) => {
+}> = ({ position, instant, enter = true, virtual = false, children }) => {
   const reduce = useReducedMotion() ?? false;
+  if (virtual) return <>{children}</>;
   const skipEnter = reduce || !enter;
   return (
     <motion.div
@@ -1348,6 +1353,142 @@ const useActivityViewRows = (
   return { groups, prefs, allItems: items };
 };
 
+/** 单独组件：在组件内调 useContext 拿 registerItem，避免每次渲染新建 Context value 引用击穿 memo */
+const TaskVirtualSlot = memo(function TaskVirtualSlot({
+  index,
+  taskSlotBase,
+  registerItem,
+}: {
+  index: number;
+  taskSlotBase: number;
+  registerItem: RegisterItem;
+}) {
+  const contextValue = useMemo(
+    () => ({ registerItem, index: taskSlotBase + index }),
+    [registerItem, taskSlotBase, index],
+  );
+  return (
+    <RowHoverContext.Provider value={contextValue}>
+      <TreeRow position={0} enter={false} virtual>
+        <ThreadListPrimitive.ItemByIndex
+          index={index}
+          components={{ ThreadListItem }}
+        />
+      </TreeRow>
+    </RowHoverContext.Provider>
+  );
+});
+
+const TaskVirtualRows: FC<{
+  indices: number[];
+  threadIds: readonly string[];
+  taskSlotBase: number;
+  registerItem: RegisterItem;
+}> = ({ indices, threadIds, taskSlotBase, registerItem }) => {
+  const getKey = useCallback((index: number) => threadIds[index]!, [threadIds]);
+  const renderItem = useCallback(
+    (index: number) => (
+      <TaskVirtualSlot
+        index={index}
+        taskSlotBase={taskSlotBase}
+        registerItem={registerItem}
+      />
+    ),
+    [taskSlotBase, registerItem],
+  );
+  return (
+    <VirtualizedBlock
+      items={indices}
+      getKey={getKey}
+      estimateSize={34}
+      renderItem={renderItem}
+    />
+  );
+};
+
+const ActivitySlot = memo(function ActivitySlot({
+  itemIndex,
+  slotIndex,
+  registerItem,
+  staticLayout,
+}: {
+  itemIndex: number;
+  slotIndex: number;
+  registerItem: RegisterItem;
+  staticLayout: boolean;
+}) {
+  const contextValue = useMemo(
+    () => ({ registerItem, index: slotIndex }),
+    [registerItem, slotIndex],
+  );
+  return (
+    <RowHoverContext.Provider value={contextValue}>
+      <IndentedRowContext.Provider value>
+        {staticLayout ? (
+          <ThreadListPrimitive.ItemByIndex
+            index={itemIndex}
+            components={{ ThreadListItem }}
+          />
+        ) : (
+          <TreeRow position={slotIndex}>
+            <ThreadListPrimitive.ItemByIndex
+              index={itemIndex}
+              components={{ ThreadListItem }}
+            />
+          </TreeRow>
+        )}
+      </IndentedRowContext.Provider>
+    </RowHoverContext.Provider>
+  );
+});
+
+/**
+ * 活动视图分区：传 slotBase（本分区的起始槽位号），子项按自身下标算 slotIndex。
+ * 不提前为未挂载行分配 React 元素（2000 条优先事项只构造视口内的 ~25 个元素）。
+ */
+const ActivityItemList: FC<{
+  items: readonly ActivityGroupItem[];
+  slotBase: number;
+  registerItem: RegisterItem;
+}> = ({ items, slotBase, registerItem }) => {
+  const virtual = items.length > sidebarVirtualThreshold();
+  const renderItem = useCallback(
+    (it: ActivityGroupItem, i: number) => (
+      <ActivitySlot
+        itemIndex={it.index}
+        slotIndex={slotBase + i}
+        registerItem={registerItem}
+        staticLayout
+      />
+    ),
+    [slotBase, registerItem],
+  );
+  const getKey = useCallback((it: ActivityGroupItem) => it.threadId, []);
+  if (!virtual) {
+    return (
+      <div className="flex flex-col gap-0.5">
+        {items.map((it, i) => (
+          <ActivitySlot
+            key={it.threadId}
+            itemIndex={it.index}
+            slotIndex={slotBase + i}
+            registerItem={registerItem}
+            staticLayout={false}
+          />
+        ))}
+      </div>
+    );
+  }
+  return (
+    <VirtualizedBlock
+      items={items}
+      getKey={getKey}
+      estimateSize={34}
+      renderItem={renderItem}
+    />
+  );
+};
+
 const ActivityViewGroups: FC<{
   searchQuery: string;
   registerItem: RegisterItem;
@@ -1363,30 +1504,24 @@ const ActivityViewGroups: FC<{
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [archiving, setArchiving] = useState(false);
 
-  // 行槽位连续注册（分区之间留间隔，避免 fluid hover 跨区瞬移）
-  let slotCursor = 0;
-  // 活动视图会话行统一用「任务行」缩进与行首模式图标（不受项目子行上下文影响），
-  // 纯平铺会话，不渲染项目卡/项目徽章。
-  const renderRow = (item: ActivityGroupItem) => {
-    const slot = slotCursor++;
-    return (
-      <RowHoverContext.Provider
-        key={item.threadId}
-        value={{ registerItem, index: slot }}
-      >
-        <IndentedRowContext.Provider value>
-          <TreeRow position={slot}>
-            <ThreadListPrimitive.ItemByIndex
-              index={item.index}
-              components={{ ThreadListItem }}
-            />
-          </TreeRow>
-        </IndentedRowContext.Provider>
-      </RowHoverContext.Provider>
-    );
-  };
-
   const priorityCount = prefs.showPriority ? groups.priority.length : 0;
+  const showPrioritySection = prefs.showPriority;
+  const showPinnedSection = prefs.showPinned && groups.pinned.length > 0;
+  const showScheduledSection = prefs.showScheduled && groups.scheduled.length > 0;
+  // 显式槽位基址（区间之间留间隔防止 fluid hover 跨区瞬移），不用闭包计数器
+  const prioritySlotBase = 0;
+  const pinnedSlotBase =
+    prioritySlotBase + (showPrioritySection && priorityCount > 0 ? priorityCount + 1 : 1);
+  const scheduledSlotBase =
+    pinnedSlotBase + (showPinnedSection ? groups.pinned.length + 1 : 1);
+  const recentBaseSlot =
+    scheduledSlotBase + (showScheduledSection ? groups.scheduled.length + 1 : 1);
+  let recentCursor = recentBaseSlot;
+  const recentSlotBases = groups.recent.map((day) => {
+    const base = recentCursor;
+    recentCursor += day.items.length + 2;
+    return base;
+  });
 
   const unreadIds = useUnreadSessionIds();
   // 当前优先区中未读的条目（与 Codex `J`：!e(ei.P, ...) 无已读可清时禁用同语义）
@@ -1566,9 +1701,6 @@ const ActivityViewGroups: FC<{
   // 菜单落点（闭环关键）：选项菜单必须永远挂在第一个可见分区头上，
   // 否则取消某分类勾选后按钮消失、再也没地方勾回来。
   // 顺序：优先事项头 → 置顶头 → 定时任务头 → 第一个日期头；全空 → 兜底分区头。
-  const showPrioritySection = prefs.showPriority;
-  const showPinnedSection = prefs.showPinned && groups.pinned.length > 0;
-  const showScheduledSection = prefs.showScheduled && groups.scheduled.length > 0;
   const menuOnPinned = !showPrioritySection && showPinnedSection;
   const menuOnScheduled = !showPrioritySection && !showPinnedSection && showScheduledSection;
   const firstRecentKey =
@@ -1605,7 +1737,7 @@ const ActivityViewGroups: FC<{
                 sticky
                 actions={optionsMenu}
               >
-                <div>{groups.priority.map(renderRow)}</div>
+                <ActivityItemList items={groups.priority} slotBase={prioritySlotBase} registerItem={registerItem} />
               </CollapsibleSection>
             ) : (
               <div className="group/header relative">
@@ -1632,7 +1764,7 @@ const ActivityViewGroups: FC<{
               sticky={menuOnPinned}
               actions={menuOnPinned ? optionsMenu : undefined}
             >
-              <div>{groups.pinned.map(renderRow)}</div>
+              <ActivityItemList items={groups.pinned} slotBase={pinnedSlotBase} registerItem={registerItem} />
             </CollapsibleSection>
           )}
 
@@ -1646,13 +1778,12 @@ const ActivityViewGroups: FC<{
               sticky={menuOnScheduled}
               actions={menuOnScheduled ? optionsMenu : undefined}
             >
-              <div>{groups.scheduled.map(renderRow)}</div>
+              <ActivityItemList items={groups.scheduled} slotBase={scheduledSlotBase} registerItem={registerItem} />
             </CollapsibleSection>
           )}
 
           {/* 最近日期分区（默认不显示，勾选「最近会话」或搜索时出现） */}
-          {groups.recent.map((day) => {
-            slotCursor += 1;
+          {groups.recent.map((day, dayIdx) => {
             const isOpen = query ? true : !collapsedDays.has(day.key);
             const attachMenu = day.key === firstRecentKey;
             return (
@@ -1673,7 +1804,7 @@ const ActivityViewGroups: FC<{
                 headerClassName="pb-1 pt-1 text-xs font-medium text-muted-foreground/80"
                 actions={attachMenu ? optionsMenu : undefined}
               >
-                <div>{day.items.map(renderRow)}</div>
+                <ActivityItemList items={day.items} slotBase={recentSlotBases[dayIdx] ?? 0} registerItem={registerItem} />
               </CollapsibleSection>
             );
           })}
@@ -2052,19 +2183,23 @@ const NormalThreadListGroups: FC<{
           }
         >
           <IndentedRowContext.Provider value>
-            {visibleTaskIndices.map((index, i) => (
-              <RowHoverContext.Provider
-                key={threadIds[index]}
-                value={{ registerItem, index: taskSlotBase + i }}
-              >
-                <TreeRow position={i} instant={pinReorder}>
-                  <ThreadListPrimitive.ItemByIndex
-                    index={index}
-                    components={{ ThreadListItem }}
-                  />
-                </TreeRow>
-              </RowHoverContext.Provider>
-            ))}
+            {visibleTaskIndices.length > sidebarVirtualThreshold() ? (
+              <TaskVirtualRows indices={visibleTaskIndices} threadIds={threadIds} taskSlotBase={taskSlotBase} registerItem={registerItem} />
+            ) : (
+              visibleTaskIndices.map((index, i) => (
+                <RowHoverContext.Provider
+                  key={threadIds[index]}
+                  value={{ registerItem, index: taskSlotBase + i }}
+                >
+                  <TreeRow position={i} instant={pinReorder}>
+                    <ThreadListPrimitive.ItemByIndex
+                      index={index}
+                      components={{ ThreadListItem }}
+                    />
+                  </TreeRow>
+                </RowHoverContext.Provider>
+              ))
+            )}
             {hiddenTaskCount > 0 && (
               <TreeRow position={visibleTaskIndices.length}>
                 <FluidHoverRow

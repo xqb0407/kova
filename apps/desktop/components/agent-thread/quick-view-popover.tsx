@@ -70,10 +70,16 @@ import { useThreadArtifacts } from "@/lib/panels/use-artifacts";
 import { usePanelCwd } from "@/lib/workspace/use-panel-cwd";
 import { formatBytes, openModeFor, toFileUrl, type MessageArtifact } from "@/lib/panels/artifacts";
 import { fsOpen, fsReveal } from "@/lib/workspace/fs";
-import {
-  addCommitToComposer,
-  GitGraphDialog,
-} from "@/components/agent-thread/agent-panel/git-graph";
+import { insertOrAppendDirective } from "@/components/agent-thread/cm-composer-input";
+import { buildCommitDirective } from "@/lib/composer/commit-reference";
+
+const GitGraphDialog = dynamic(
+  () =>
+    import("@/components/agent-thread/agent-panel/git-graph").then(
+      (m) => m.GitGraphDialog,
+    ),
+  { ssr: false },
+);
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 /**
@@ -652,7 +658,16 @@ const RepoDiffLines: FC<{ cwd: string; enabled: boolean }> = ({
  *  多工作空间形态：列表固定最大高度、内部滚动；行悬停才浮出「⋯」，
  *  菜单往左展开（浮层贴在右缘，往左才有空间）。以前那三行常驻入口
  *  （变更 / 提交或推送 / 图谱）收进行菜单，面板里不再平铺重复动作。 */
+/** 预取图谱弹窗 chunk（不执行组件，只拉取模块），点开 Git 图谱零延迟弹出 */
+function prefetchGitGraphChunk(): void {
+  void import("@/components/agent-thread/agent-panel/git-graph").catch(() => undefined);
+}
+
 const GitSection: FC = () => {
+  useEffect(() => {
+    prefetchGitGraphChunk();
+  }, []);
+
   const appMode = useCurrentAppMode();
   const ask = useIsAskMode();
   const aui = useAui();
@@ -824,7 +839,16 @@ const GitSection: FC = () => {
         onOpenChange={(next) => {
           if (!next) setGraphTarget(null);
         }}
-        onAddToContext={(entry) => addCommitToComposer(aui, entry)}
+        onAddToContext={(entry) =>
+              insertOrAppendDirective(
+                aui,
+                buildCommitDirective({
+                  hash: entry.hash,
+                  subject: entry.subject,
+                  author: entry.author,
+                  time: entry.time,
+                }),
+              )}
       />
     </>
   );
