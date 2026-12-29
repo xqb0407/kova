@@ -2,6 +2,7 @@
 
 import type { AssistantState } from "@assistant-ui/react";
 import { useLayoutEffect, useRef } from "react";
+import { isLocalThreadId } from "@/lib/pi/pi-runtime/runtime/thread-missing";
 
 // Startup exposes a loading placeholder thread; treat it as a new chat so
 // the composer mounts centered. Loads after startup keep the docked layout.
@@ -13,7 +14,16 @@ import { useLayoutEffect, useRef } from "react";
 // 草稿会话的 id 是新的 __LOCALID_ 且在本会话内不变（只有刷新恢复的线程才与
 // 真实会话同 id），所以按 id 记既挡得住发送瞬间的空窗，点「新对话」拿到新
 // 草稿 id 时又会正常回到居中。
-const dockedThreads = new Set<string>();
+// 闩锁挂 globalThis 而不是模块级变量：dev 下每次 HMR 都会重建模块，模块级
+// Set 随之清空——清空后长轮次流式期间只要快照出现瞬时空窗（大内容重建更慢、
+// 窗口更宽），isNewChatView 就会把正在跑的会话判回「新对话」，空态布局一闪，
+// 落座动画把输入卡连同「已完成」胶囊抬起再掉下（用户实拍即此形态，且只在
+// 数据多 + 运行 + 流式输出时命中）。globalThis 跨 HMR 存活，闩锁不再丢。
+const globalScope = globalThis as typeof globalThis & {
+  __kovaDockedThreads?: Set<string>;
+};
+const dockedThreads =
+  globalScope.__kovaDockedThreads ?? (globalScope.__kovaDockedThreads = new Set<string>());
 
 export const isNewChatView = (s: AssistantState) => {
   const threadId = s.threads.mainThreadId ?? "";
@@ -22,6 +32,14 @@ export const isNewChatView = (s: AssistantState) => {
     return false;
   }
   if (dockedThreads.has(threadId)) return false;
+  // 恢复的会话首帧可能还没进入 loading（快照尚未到），此时按「新对话」渲染
+  // 会把 composer 放居中；下一拍消息到达再贴底，就是整块 CLS。只有草稿
+  // 线程（__LOCALID_）允许空态居中；真实 sessionId/空 id 的空窗一律按
+  // 已贴底处理（恢复的会话在列表里必然有消息，不会误伤真正的新对话）。
+  if (!isLocalThreadId(threadId)) {
+    dockedThreads.add(threadId);
+    return false;
+  }
   // 跑到一半的轮一律不是「新对话页」：用户在空态按下发送时，运行时先把
   // draft 清空、消息要晚一拍才乐观上屏——只认消息就会让「居中 + 问候」
   // 多活一帧，那一帧里输入卡因为清空草稿变矮、居中的整块跟着下移一小段，
