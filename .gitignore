@@ -134,4 +134,10 @@ inbox-prototype/styles.css
 s.jsonl
 
 # native-gpui Rust 构建产物
-/apps/native-gpui/target/
+
+# native (GPUI) 客户端构建产物
+/native/target/
+/native/crates/*/target/
+/native/**/*.db
+/native/**/*.db-shm
+/native/**/*.db-wal
