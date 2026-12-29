@@ -1353,6 +1353,8 @@ const ActivityViewGroups: FC<{
   const { groups, prefs, allItems } = useActivityViewRows(searchQuery);
   const query = searchQuery.trim();
   const [pinnedOpen, setPinnedOpen] = useState(true);
+  const [priorityOpen, setPriorityOpen] = useState(true);
+  const [collapsedDays, setCollapsedDays] = useState<ReadonlySet<string>>(new Set());
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [archiving, setArchiving] = useState(false);
 
@@ -1573,20 +1575,18 @@ const ActivityViewGroups: FC<{
         </>
       ) : (
         <>
-          {/* 优先事项分区：非 idle 会话（权重 0 → 1 → 2 排序） */}
+          {/* 优先事项分区：点击标题可折叠/展开（搜索时强制展开）；右侧筛选菜单常驻可点 */}
           {showPrioritySection ? (
             priorityCount > 0 ? (
-              <div>
-                <div className="group/header relative">
-                  <div className="flex items-center px-2.5 pt-2 pb-1 text-sm font-medium text-muted-foreground select-none">
-                    <span>{`${t("chat.activityView.priority")} (${priorityCount})`}</span>
-                  </div>
-                  <div className="absolute end-0.5 top-1/2 flex -translate-y-1/2 items-center">
-                    {optionsMenu}
-                  </div>
-                </div>
+              <CollapsibleSection
+                label={`${t("chat.activityView.priority")} (${priorityCount})`}
+                open={query ? true : priorityOpen}
+                onToggle={() => setPriorityOpen((v) => !v)}
+                sticky
+                actions={optionsMenu}
+              >
                 <div>{groups.priority.map(renderRow)}</div>
-              </div>
+              </CollapsibleSection>
             ) : (
               <div className="group/header relative">
                 <div className="flex items-center px-2.5 pt-2 pb-1 text-sm font-medium text-muted-foreground select-none">
@@ -1607,7 +1607,7 @@ const ActivityViewGroups: FC<{
             <CollapsibleSection
               label={t("chat.activityView.pinned")}
               count={groups.pinned.length}
-              open={pinnedOpen}
+              open={query ? true : pinnedOpen}
               onToggle={() => setPinnedOpen((v) => !v)}
               sticky={showPinnedMenu}
               actions={showPinnedMenu ? optionsMenu : undefined}
@@ -1616,26 +1616,31 @@ const ActivityViewGroups: FC<{
             </CollapsibleSection>
           )}
 
-          {/* 最近分区：按天分组（今天/昨天/星期X） */}
-          {groups.recent.map((day, i) => {
-            slotCursor += 1; // 组头占位
+          {/* 最近分区：按天分组（今天/昨天/星期X），点击标题可折叠/展开 */}
+          {groups.recent.map((day) => {
+            slotCursor += 1; // 组头占位（与原实现一致的槽位步进，保持 hover 高亮间隔）
+            const isOpen = query ? true : !collapsedDays.has(day.key);
+            const attachMenu = day.key === firstRecentKey;
             return (
-              <div key={day.key}>
-                <div
-                  className={cn(
-                    "group/header relative flex h-9 items-center justify-between px-2.5 text-xs font-medium text-muted-foreground/80 select-none",
-                    day.key !== firstRecentKey && "h-7",
-                  )}
-                >
-                  <span>{dateLabel(day)}</span>
-                  {day.key === firstRecentKey ? (
-                    <span className="pointer-events-auto -me-0.5 -mt-1 -mb-1 flex items-center">
-                      {optionsMenu}
-                    </span>
-                  ) : null}
-                </div>
+              <CollapsibleSection
+                key={day.key}
+                label={dateLabel(day)}
+                count={day.items.length}
+                open={isOpen}
+                onToggle={() =>
+                  setCollapsedDays((prev) => {
+                    const next = new Set(prev);
+                    if (next.has(day.key)) next.delete(day.key);
+                    else next.add(day.key);
+                    return next;
+                  })
+                }
+                sticky={attachMenu}
+                headerClassName="pb-1 pt-1 text-xs font-medium text-muted-foreground/80"
+                actions={attachMenu ? optionsMenu : undefined}
+              >
                 <div>{day.items.map(renderRow)}</div>
-              </div>
+              </CollapsibleSection>
             );
           })}
         </>
@@ -2090,7 +2095,7 @@ const ThreadListItemGroups = memo(ThreadListItemGroupsInner);
  *  后方浮现（悬浮折叠），点击开合 */
 const SectionHeaderTrigger: FC<{
   label: string;
-  count: number;
+  count?: number;
   open: boolean;
   className?: string;
 }> = ({ label, count, open, className }) => (
@@ -2099,15 +2104,22 @@ const SectionHeaderTrigger: FC<{
       <button
         type="button"
         data-slot="aui_thread-list-section-header"
+        aria-expanded={open}
         className={cn(
           "flex w-full cursor-pointer items-center rounded-md px-2.5 pb-1 pt-2 text-start text-sm font-medium text-muted-foreground select-none hover:text-foreground",
           className,
         )}
       >
-        <span className="min-w-0 truncate">{`${label} (${count})`}</span>
+        <span className="min-w-0 truncate">
+          {count !== undefined ? `${label} (${count})` : label}
+        </span>
         <span
           aria-hidden
-          className="w-3.5 shrink-0 overflow-hidden opacity-0 transition-opacity duration-150 group-hover/header:opacity-100 max-md:opacity-100"
+          className={cn(
+            "ms-0.5 w-3.5 shrink-0 overflow-hidden transition-opacity duration-150 max-md:opacity-100",
+            // 收起态常驻显示右指箭头，否则用户不知道分区可以展开
+            open ? "opacity-0 group-hover/header:opacity-100" : "opacity-70 group-hover/header:opacity-100",
+          )}
         >
           <ChevronRightIcon
             className={cn(
@@ -2122,19 +2134,20 @@ const SectionHeaderTrigger: FC<{
   />
 );
 
-/** 可折叠分区（统一分区列表的 置顶 / 任务 / 项目 共用）：分区头点击开合，
+/** 可折叠分区（统一分区列表的 置顶 / 任务 / 项目 / 活动视图分区 共用）：分区头点击开合，
  *  右侧悬浮操作区承载分区各自的动作（筛选 / 批量 / 项目「展开全部」）；
  *  sticky = 动作常驻显示（批量模式、筛选生效中）。开合动画与项目组面板
  *  同款：面板高度关键帧 + 内容整体淡入淡出 */
 const CollapsibleSection: FC<{
   label: string;
-  count: number;
+  count?: number;
   open: boolean;
   onToggle: () => void;
   actions?: ReactNode;
   sticky?: boolean;
+  headerClassName?: string;
   children: ReactNode;
-}> = ({ label, count, open, onToggle, actions, sticky, children }) => (
+}> = ({ label, count, open, onToggle, actions, sticky, headerClassName, children }) => (
   <Collapsible
     open={open}
     onOpenChange={(next) => {
@@ -2145,7 +2158,7 @@ const CollapsibleSection: FC<{
     }}
   >
     <div className="group/header relative" data-fluid-hover-defer="">
-      <SectionHeaderTrigger label={label} count={count} open={open} />
+      <SectionHeaderTrigger label={label} count={count} open={open} className={headerClassName} />
       {actions && (
         <div
           className={cn(
