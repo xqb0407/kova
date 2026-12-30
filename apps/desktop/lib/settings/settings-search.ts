@@ -28,7 +28,6 @@ const NAMESPACE_TO_SECTION: Record<string, SettingsSection> = {
   agentConfig: "agent-config",
   subagentConcurrency: "agent-config",
   ptc: "agent-config",
-  toolProfile: "agent-config",
   // 电脑控制页（电脑控制 + 浏览器控制同页）：屏幕授权与浏览器授权都落到 browser
   computerControl: "browser",
   browserControl: "browser",

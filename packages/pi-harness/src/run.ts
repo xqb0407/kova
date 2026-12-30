@@ -66,7 +66,6 @@ import { initVisionToolConfig } from "./tools/vision-tool-config";
 import { initWebSearchConfig } from "./tools/websearch/config";
 import { initSttConfig } from "./voice/config";
 import { initConstrainedSamplingConfig } from "./tools/constrained-sampling-config";
-import { initToolProfile } from "./tools/tool-profile";
 import { initQuestionSettings } from "./tools/question-settings";
 import { initMessageStreamSettings } from "./tools/message-stream-settings";
 import { initMirrorConfig } from "./tools/mirror-config";
@@ -339,8 +338,6 @@ export async function runHarness(options: HarnessOptions = {}): Promise<void> {
     // constrained sampling 总开关同走 kv（edit 工具的 schema 采样约束读这份内存配置；
     // 必须在会话物化前就位，首批工具表即生效）
     await initConstrainedSamplingConfig();
-    // 工具面档位同走 kv（coding 档收掉桌面/资料类低频工具；必须在会话物化前就位）
-    await initToolProfile();
     // 访问加速（镜像改写）同走 kv：WebFetch 与 bash 的 git 注入每次调用实时读
     await initMirrorConfig();
     // 可观测性导出配置同走 kv（otlp-exporter 每次 run 结算实时读这份内存配置）

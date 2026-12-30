@@ -1054,16 +1054,6 @@ export const zhSettings = {
     footer:
       "仅新会话生效；脚本运行在 QuickJS 沙箱。",
   },
-  toolProfile: {
-    title: "工具面档位",
-    desc: "控制下发给模型的工具清单。",
-    full: "全量",
-    fullDesc: "全部工具照常下发（默认）。",
-    coding: "编码",
-    codingDesc: "收起 generate_image、see_image、open_plugin_panel，其余不变。",
-    saveFailed: "保存失败，请重试",
-    footer: "切换对活动会话立即生效。",
-  },
   webSearch: {
     title: "网页搜索",
     desc: "选择 WebSearch 的搜索服务，默认内置代理。",

@@ -1063,13 +1063,6 @@ export type PiVisionToolSettings = {
   modelId: string;
 };
 
-/** 工具面档位整包（设置 → 智能体 → 智能体配置；sidecar 持久化于 SQLite kv）。
- *  coding 档只收创作/辅助类工具（文生图/视觉辅助/面板唤起）——browser、截图、
- *  知识库等调试刚需照常保留；full（默认）全量下发。 */
-export type PiToolProfileSettings = {
-  profile: "full" | "coding";
-};
-
 /* ------------------------------ 网页搜索 ------------------------------ */
 
 export type PiWebSearchProviderKind =
@@ -1843,7 +1836,6 @@ export type PiResponse =
     }
   | { type: "stt_tested"; result: SttTestResult }
   | { type: "transcription"; text: string; durationMs: number }
-  | { type: "tool_profile"; settings: PiToolProfileSettings }
   | PiSecretsResponse
   | { type: "observability"; settings: PiObservabilityConfig }
   | { type: "observability_tested"; result: PiObservabilityTestResult }

@@ -28,7 +28,6 @@ import {
 } from "pi-sandbox";
 import { hostToolCall } from "../storage/hostdb";
 import { constrainedSamplingEnabled } from "./constrained-sampling-config";
-import { getToolProfile, isDroppedInCodingProfile } from "./tool-profile";
 import { applyHostDiagnostic } from "../agent/tool-diagnostics";
 import { journalToolEnd, journalToolStart } from "./recovery-journal";
 // 直取 registry（叶子）：sessions.ts 门面会牵进 resolve.ts→tools.ts，绕开循环
@@ -1323,30 +1322,24 @@ export function buildTools(
       ? [buildSearchExternalFilesTool({ getExternalDirs })]
       : []),
   ];
-  // 编码 loadout（kv pi.toolProfile）：coding 档只收纯创作/辅助类工具
-  // （文生图/视觉辅助/面板唤起）——browser/截图/知识库在调试里是刚需，保留
-  const profiledTools =
-    getToolProfile() === "coding"
-      ? tools.filter((tool) => !isDroppedInCodingProfile(tool.name))
-      : tools;
   // constrained sampling：edit 的参数结构最容易吐坏（批量成员、长 oldText），
   // 支持 strict json_schema 的 provider 上按 schema 约束采样（pi 同款 prefer
   // 语义，不支持的 provider 由 pi-ai 自动回退）。字段经 Tool 继承链 +
   // toToolDeclaration 透传到 provider 层，无需其他接线。
   if (constrainedSamplingEnabled()) {
-    const editTool = profiledTools.find((tool) => tool.name === "edit");
+    const editTool = tools.find((tool) => tool.name === "edit");
     if (editTool) editTool.constrainedSampling = { type: "json_schema", strict: "prefer" };
   }
   // ACP / standalone：编辑器或没有桌面壳的进程里没有桌面面板/截图/浏览器
   // webview，相关工具不注册，避免模型把回合浪费在必然失败的工具上。桌面路径
   // 完全不变。
   if (isAcpRuntime()) {
-    return profiledTools.filter((tool) => !isAcpUnsupportedTool(tool.name));
+    return tools.filter((tool) => !isAcpUnsupportedTool(tool.name));
   }
   if (!hasDesktopUi()) {
-    return profiledTools.filter((tool) => !isUnsupportedWithoutDesktopUi(tool.name));
+    return tools.filter((tool) => !isUnsupportedWithoutDesktopUi(tool.name));
   }
-  return profiledTools;
+  return tools;
 }
 
 /**

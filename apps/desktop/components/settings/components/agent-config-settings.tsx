@@ -10,7 +10,6 @@ import { SubagentConcurrencySettings } from "./subagent-concurrency-settings";
 import { BackgroundTasksSettings } from "./background-tasks-settings";
 import { CrashRecoverySettings } from "./crash-recovery-settings";
 import { PtcSettings } from "./ptc-settings";
-import { ToolProfileSettings } from "./tool-profile-settings";
 import { useT } from "@/lib/i18n";
 
 /**
@@ -41,7 +40,6 @@ export const AgentConfigSettings: FC = () => {
         <BackgroundTasksSettings />
         <CrashRecoverySettings />
         <PtcSettings />
-        <ToolProfileSettings />
         <AutoReviewSettings />
         <QuestionSettings />
         <MessageStreamSettings />
