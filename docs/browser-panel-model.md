@@ -88,3 +88,20 @@ openPanelTabFor / focusPanelTabFor ──► tab 记录（id/url/title，持久�
 - **非桌面形态**（standalone / ACP）没有浏览器后端；
 - 设置页「智能体 → 浏览器」分区已接入上面全部命令（能力开关、导入 Chrome 登录状态、已存密码清单与清空、数据清理、AI 站点授权逐站点改判），原先"只有命令层"的记录已过期；
 - 标签管理只做了最小面（关闭当前 / 关闭其他）：拖动排序、固定/分组、重命名、复制标签、标签缩略图、下载列表、书签、最近访问均未做（理由见 `browser-panel-plan.md` 第八节）。
+- **设备模式与 DevTools 互斥**：设备模式的清晰度靠 CDP 常驻 attach 生效（见第七节），而同一个 webContents 只能挂一个 debugger——`browser_open_devtools` 会先 release CDP（覆盖随 session 失效），关掉 DevTools 时靠 `devtools-closed` 监听重放一次补回来。
+
+## 七、设备模式：视口与光栅比例
+
+设备框里有两件事必须分开看，混了就会反复踩「为什么缩小后字是糊的」：
+
+- **逻辑视口** = `<webview>` 元素的 CSS 尺寸（1280×800 之类）⇒ 决定页面布局、媒体查询、`window.innerWidth`；
+- **显示尺寸** = 元素尺寸 × 面板里的 `transform: scale()`（放不下时按 `(stage-24)/W` 与 `(stage-24)/H` 取小、封顶 1）。
+
+`<webview>` 是独立进程的 guest，**光栅分辨率由它自己的 `deviceScaleFactor` 决定，宿主的 CSS transform 改不了它**：只做 CSS 缩放，整张 1280 宽的纹理就被插值压进四五百像素的面板，文字就糊（普通 iframe 会被 Blink 按合成比例重新光栅化，所以同一个缩放写在 iframe 上看不出差别——别拿 iframe 当复现环境）。因此：
+
+- 渲染端把「显示缩放 × 屏幕 DPR」作为 `displayScale` 上报（`browser_viewport_scale`；拖拽期间、以及压根没缩小的情况报 1）；
+- 主进程 `applyEmulation()` 用 CDP `Emulation.setDeviceMetricsOverride` 把 guest 的 `deviceScaleFactor` 压到这个比例（`width/height` 仍是逻辑尺寸、`mobile:false`，**布局不变**），合成时 1:1 贴图；
+- 覆盖是 per-session 的：`ensureCdp` 在 attach 后连同 `Page.enable` 一起重放，`bindPage` 每次 guest 换人再补一次，`browser_open_devtools` 关掉 DevTools 时也补一次；
+- 并发收敛：`applyEmulation` 的尺寸/比例**在 await 之后**才读，两次交错调用谁慢都不会用旧参数盖掉新状态；
+- 自适应视口 / 比例≈1 时清掉覆盖（`Emulation.clearDeviceMetricsOverride`），视口继续跟着元素尺寸走；
+- `browser_shot` 取图期间临时把 dsf 抬到 2x（`withCaptureRaster`）：不抬的话截图输出会跟着缩水到 691 宽（实测 dsf=0.359 时 460×287），模型看不清字；抬到 1x 只能“不糊”，2x 留重采样余量，最终边长由 `screenshotScaleForMaxDim` 按 maxDim / 16MP 封顶。

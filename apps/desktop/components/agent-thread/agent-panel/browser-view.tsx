@@ -108,16 +108,17 @@ const desktopCore = () => import("@/desktop-bridge/core");
 
 /**
  * 地址栏右侧「浏览器工具」下拉（仿 Trae）：
- * - 选择元素 → 自研页面拾取器（Chrome 元素拾取同款交互，见 browser.ts 的
- *   browser_pick_element）：点中的元素做成对话框芯片，芯片可点开详情
- *   （截图/选择器/HTML），并随消息发送（token = :element[标签]{name=选择器}）；
  * - 设备工具栏 / 控制台 / 开发者工具 → DevTools 定向命令（Electron 没有这些
  *   动作的 API，主进程把 DevTools 打开后往它的 webContents 发前端快捷键）。
  * Trae 菜单里的「CSS 检查器」在 Electron 里与「开发者工具」同义（DevTools
  * 默认面板就是 Elements/Styles），不摆重复项，改成独立的「控制台」。
+ *
+ * 「选择元素」不在这个菜单里：它用得最勤（自研页面拾取器，Chrome 元素拾取同款
+ * 交互，见 browser.ts 的 browser_pick_element；点中的元素做成对话框芯片，芯片可
+ * 点开详情截图/选择器/HTML 并随消息发送，token = :element[标签]{name=选择器}），
+ * 埋在二级菜单里每次要多点一下，已提成地址栏上 ⋯ 左侧的独立按钮。
  */
 const TOOLS_ITEMS = [
-  { kind: "pick", labelKey: "chat.agentPanel.browser.pickElement", icon: MousePointer2Icon },
   // 设备工具栏是**应用自己的**开关（不是 DevTools 的）：开=固定尺寸模式并显示
   // 设备行（预设/W×H/旋转/拖拽手柄），关=回自适应并收起整行
   { kind: "device", labelKey: "chat.agentPanel.browser.deviceToolbar", icon: SmartphoneIcon },
@@ -417,10 +418,20 @@ export const BrowserView: FC<{
   // 视口模式：挂载取当前值（AI resize 的面板外落位也回读），并跟随主进程事件
   useEffect(() => {
     if (!isDesktop()) return;
-    desktopCore()
-      .then(({ invoke }) => invoke<ViewportState>("browser_viewport_get", { tabId: tab.id, threadId: ownerThreadId }))
-      .then((v) => setVp(v))
-      .catch(() => {});
+    let cancelled = false;
+    // 保活驱逐复活 / 切标签重建 pane 时，主进程的页对象是新建的（视口也是新的）：
+    // 这次读取可能比 did-attach 还早，命令会落空。退避重试几次，不要静默退回自适应
+    const pull = (attempt: number) => {
+      desktopCore()
+        .then(({ invoke }) => invoke<ViewportState>("browser_viewport_get", { tabId: tab.id, threadId: ownerThreadId }))
+        .then((v) => {
+          if (!cancelled) setVp(v);
+        })
+        .catch(() => {
+          if (!cancelled && attempt < 3) window.setTimeout(() => pull(attempt + 1), 400 * (attempt + 1));
+        });
+    };
+    pull(0);
     let unlisten: (() => void) | undefined;
     import("@/desktop-bridge/event")
       .then(({ listen }) =>
@@ -430,7 +441,10 @@ export const BrowserView: FC<{
         unlisten = fn;
       })
       .catch(() => {});
-    return () => unlisten?.();
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
   }, []);
 
   // 下载回执：主进程把面板 guest 的下载落到 browser-downloads，这里给用户一个
@@ -595,6 +609,33 @@ export const BrowserView: FC<{
     total: 0,
   });
   const [confirmClearData, setConfirmClearData] = useState(false);
+
+  /** 屏幕 DPR：跨屏拖动/页面缩放会改它，但元素 CSS 尺寸不变（ResizeObserver 不
+   *  触发），所以按当前 dpr 挂一条 media query 跟着走（同 computer-view 的版面重算）。
+   *  设备模式的光栅比例要用它。 */
+  const [dpr, setDpr] = useState(() =>
+    typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1,
+  );
+  useEffect(() => {
+    let disposed = false;
+    let mql: MediaQueryList | null = null;
+    const handler = () => {
+      setDpr(window.devicePixelRatio || 1);
+      mql?.removeEventListener("change", handler);
+      mql = null;
+      bind();
+    };
+    const bind = () => {
+      if (disposed) return;
+      mql = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+      mql.addEventListener("change", handler);
+    };
+    bind();
+    return () => {
+      disposed = true;
+      mql?.removeEventListener("change", handler);
+    };
+  }, []);
 
   // 页内查找的结果计数：Electron 在 webview 上以 found-in-page 事件回 result
   useEffect(() => {
@@ -940,6 +981,37 @@ export const BrowserView: FC<{
       : 1;
   /** 渲染用缩放：拖拽中冻结（见 startResize），其余时候自动 */
   const effScale = dragScale ?? scale;
+  /** 光栅比例（显示缩放 × 屏幕 DPR）：上报给主进程压 guest 的 deviceScaleFactor。
+   *  设备模式下 1280 宽的页缩进四五百像素的面板时，这一项决定文字是「按屏幕像素
+   *  重新光栅化」还是「大图被插值缩小」——后者就是设备模式发糊的根因。
+   *  给 1 的两种情况：拖拽中（页面要按元素尺寸实时重排，清晰度松手再补）、
+   *  以及压根没缩小（手机预设比面板窄，原生比例本来就是 1:1）。 */
+  const rasterScale = !fixed || dragScale !== null || effScale >= 0.98 ? 1 : effScale * dpr;
+  useEffect(() => {
+    if (!isDesktop() || !fixed) return;
+    let cancelled = false;
+    // 面板刚挂载、guest 还没 bind 时主进程找不到页，命令会落空：退避重试几次
+    const push = (attempt: number) => {
+      desktopCore()
+        .then(({ invoke }) =>
+          invoke("browser_viewport_scale", {
+            tabId: tab.id,
+            threadId: ownerThreadId,
+            displayScale: rasterScale,
+          }),
+        )
+        .catch(() => {
+          if (!cancelled && attempt < 3) {
+            window.setTimeout(() => push(attempt + 1), 400 * (attempt + 1));
+          }
+        });
+    };
+    push(0);
+    return () => {
+      cancelled = true;
+    };
+  }, [fixed, rasterScale]);
+
   /** 展示尺寸 = 真实尺寸：拖拽**实时回流**（Chrome DevTools 同款）——
    *  页面永远填满框，没有空白兜底、没有缩放变形。代价是重页面拖拽会掉帧
    *  （用户明确选择这条：观感正确优先于帧率）。 */
@@ -1144,6 +1216,19 @@ export const BrowserView: FC<{
             </div>
           ) : null}
         </form>
+        {/* 「选择元素」直放地址栏：最常用的页面动作，不该埋在 ⋯ 的二级菜单里。
+            拾取中给常亮底色（bg-selected）——它是个持续到用户点页面的开关态 */}
+        <button
+          type="button"
+          data-testid="browser-pick"
+          aria-label={t("chat.agentPanel.browser.pickElement")}
+          aria-pressed={picking}
+          title={t("chat.agentPanel.browser.pickElement")}
+          onClick={() => void pickElement()}
+          className={cn(navBtn, picking && "bg-selected text-foreground")}
+        >
+          <MousePointer2Icon className="size-4" />
+        </button>
         {/* 地址栏右侧唯一菜单（⋯）：页面动作 + 调试面板都在这里。
             原先 ⌄（DevTools 工具）与 ⋯（页面动作）分两个按钮，用户要记两处；
             现在按 Chrome 的口径合成一个，分组只靠分隔线。DOM 下拉天然盖在
@@ -1247,7 +1332,8 @@ export const BrowserView: FC<{
               </span>
             </div>
             <DropdownMenuSeparator />
-            {/* 调试面板（原 ⌄ 菜单）：选择元素 / 设备工具栏 / 控制台 / 开发者工具 */}
+            {/* 调试面板（原 ⌄ 菜单）：设备工具栏 / 控制台 / 开发者工具。
+                「选择元素」已提成地址栏上的独立按钮，这里不再摆 */}
             {TOOLS_ITEMS.map((item) => {
               const Icon = item.icon;
               return (
@@ -1255,8 +1341,7 @@ export const BrowserView: FC<{
                   key={item.labelKey}
                   className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm outline-none select-none"
                   onClick={() => {
-                    if (item.kind === "pick") void pickElement();
-                    else if (item.kind === "device") showDeviceToolbar();
+                    if (item.kind === "device") showDeviceToolbar();
                     else runDevtoolsCommand(item.command);
                   }}
                 >
