@@ -875,7 +875,7 @@ export const ChangesPanel: FC<{
         </ResizablePanel>
         {showTree ? (
           <>
-            <ResizableHandle className="[&>div]:opacity-100" />
+            <ResizableHandle />
             <ResizablePanel
               id="review-tree"
               defaultSize={prefs.treeWidthPx ?? 280}

@@ -878,7 +878,7 @@ export const LoopExplorer: FC<{
             />
           </ResizablePanel>
 
-          <ResizableHandle className="[&>div]:opacity-100" />
+          <ResizableHandle />
 
           <ResizablePanel id="loop-spine" minSize={320} className="min-w-0">
             <div className="flex h-full min-h-0 flex-col">
@@ -933,7 +933,7 @@ export const LoopExplorer: FC<{
             </div>
           </ResizablePanel>
 
-          <ResizableHandle className="[&>div]:opacity-100" />
+          <ResizableHandle />
 
           <ResizablePanel id="loop-inspector" defaultSize={300} minSize={220} className="min-w-0">
             <StepInspector
