@@ -118,22 +118,26 @@ function contentHash(buf: Buffer): string {
 /** read-state 键：把同一文件的不同路径写法归到同一项——相对/绝对、`..`、
  *  分隔符、symlink 别名与 Windows 大小写（文件操作仍用原路径，只影响去重台账）。
  *  否则同一文件换种写法会让 read 去重漏报 Wasted call。 */
-function readStateKey(full: string): string {
+function readStateKey(full: string, owner?: string): string {
   let resolved: string;
   try {
     resolved = realpathSync(full);
   } catch {
     resolved = resolveReal(full);
   }
-  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+  const pathKey = process.platform === "win32" ? resolved.toLowerCase() : resolved;
+  // read-state 按会话（threadId，即信封 owner）隔离：A 会话读过的文件不能让 B 会话
+  // 直接覆盖而不触发「未读先写」保护（同目录并发会话最常见的事故源之一）。
+  return `${owner ?? ""}\u0000${pathKey}`;
 }
 
 function recordContent(
   full: string,
   bytes: Buffer,
   meta: { source: ReadStateEntry["source"]; offset?: number; limit?: number; truncated?: boolean },
+  owner?: string,
 ): void {
-  const key = readStateKey(full);
+  const key = readStateKey(full, owner);
   const fresh = !readState.entries.has(key);
   readState.entries.set(key, { hash: contentHash(bytes), ...meta });
   if (fresh) {
@@ -163,8 +167,9 @@ function ensureReadStateBytes(
   filePath: string,
   verb: string,
   current: Buffer,
+  owner?: string,
 ): void {
-  const entry = readState.entries.get(readStateKey(full));
+  const entry = readState.entries.get(readStateKey(full, owner));
   if (!entry || entry.truncated) {
     throw new Error(
       `refusing to ${verb} ${filePath}: read it first, then retry. (Never overwrite a file you have not read in this session.)`,
@@ -177,9 +182,9 @@ function ensureReadStateBytes(
   }
 }
 
-function ensureReadState(full: string, filePath: string, verb: string): void {
+function ensureReadState(full: string, filePath: string, verb: string, owner?: string): void {
   try {
-    ensureReadStateBytes(full, filePath, verb, readFileSync(full));
+    ensureReadStateBytes(full, filePath, verb, readFileSync(full), owner);
   } catch (e) {
     if (e instanceof Error && e.message.startsWith("refusing")) throw e;
     // 不存在/不可读：交给真正的写路径报错，守卫不抢答
@@ -420,6 +425,7 @@ function backfillReadStateFromBash(
   cwd: string,
   command: string,
   sandbox?: SandboxPlan,
+  owner?: string,
 ): void {
   let sources: BashReadSource[];
   try {
@@ -436,7 +442,7 @@ function backfillReadStateFromBash(
       if (!stat.isFile() || stat.size > MAX_BASH_BACKFILL_BYTES) continue;
       const bytes = readFileSync(full);
       if (bytes.subarray(0, Math.min(bytes.length, 64 * 1024)).includes(0)) continue;
-      recordContent(full, bytes, { source: "bash" });
+      recordContent(full, bytes, { source: "bash" }, owner);
     } catch {
       // Bash 已返回，回填失败不能改变结果
     }
@@ -908,7 +914,7 @@ async function runBash(
     exitCode !== 0 &&
     /Operation not permitted|Permission denied/i.test(out);
   if (!cancelled && exitCode === 0 && !truncated) {
-    backfillReadStateFromBash(cwd, command, sandbox);
+    backfillReadStateFromBash(cwd, command, sandbox, owner);
   }
   guard.release();
   return {
@@ -1114,7 +1120,7 @@ function readTextFile(cwd: string, filePath: string): { raw: Buffer; full: strin
 const FILE_STATE_FRESH_SUFFIX =
   " (file state is current in your context — no need to Read it back)";
 
-function handleRead(inner: any, sandbox?: SandboxPlan): any {
+function handleRead(inner: any, sandbox?: SandboxPlan, owner?: string): any {
   const filePath = strParam(inner, "file_path");
   const cwd = typeof inner?.cwd === "string" ? inner.cwd : "";
   assertReadAllowed(sandbox, cwd, filePath);
@@ -1131,7 +1137,7 @@ function handleRead(inner: any, sandbox?: SandboxPlan): any {
         sandbox: sandboxMeta,
       };
     }
-    recordContent(full, raw, { source: "read" });
+    recordContent(full, raw, { source: "read" }, owner);
     return {
       output: `Image attached: ${mime}, ${Math.floor(raw.length / 1024)} KB`,
       base64: raw.toString("base64"),
@@ -1146,7 +1152,7 @@ function handleRead(inner: any, sandbox?: SandboxPlan): any {
   // 全文重读的显式纠偏：只有上一次「完整、未截断的 Read」且内容哈希一致时才
   // 返回 Wasted call；Write/Edit 之后、局部读之后或上次输出被截断时，模型都
   // 没有完整看过当前内容，必须正常返回正文。带 offset/limit 的读取一律放行。
-  const cached = readState.entries.get(readStateKey(full));
+  const cached = readState.entries.get(readStateKey(full, owner));
   if (
     inner?.offset === undefined &&
     inner?.limit === undefined &&
@@ -1206,7 +1212,7 @@ function handleRead(inner: any, sandbox?: SandboxPlan): any {
     source: "read",
     ...(fullRead ? {} : { offset, limit }),
     ...(truncated ? { truncated: true } : {}),
-  });
+  }, owner);
   return { output: `${slice}${more}`, totalLines: allLines.length, sandbox: sandboxMeta };
 }
 
@@ -1292,7 +1298,7 @@ function isAtomicWriteBlocked(e: unknown): boolean {
   return code === "EACCES" || code === "EPERM" || code === "EBUSY" || code === "ENAMETOOLONG";
 }
 
-function handleWrite(inner: any, sandbox?: SandboxPlan): any {
+function handleWrite(inner: any, sandbox?: SandboxPlan, owner?: string): any {
   const filePath = strParam(inner, "file_path");
   const content = strParam(inner, "content");
   const cwd = typeof inner?.cwd === "string" ? inner.cwd : "";
@@ -1308,7 +1314,7 @@ function handleWrite(inner: any, sandbox?: SandboxPlan): any {
   } catch {
     isFile = false;
   }
-  if (isFile) ensureReadState(full, filePath, append ? "append to" : "overwrite");
+  if (isFile) ensureReadState(full, filePath, append ? "append to" : "overwrite", owner);
   if (append && isFile) {
     // append 的片段单独 parse 必然失败（如 JSON 中段），要校验“已有内容 + 本次追加”
     let existing = "";
@@ -1338,7 +1344,7 @@ function handleWrite(inner: any, sandbox?: SandboxPlan): any {
       throw new Error(`failed to append ${filePath}: ${e?.message ?? e}`);
     }
     try {
-      recordContent(full, readFileSync(full), { source: "write" });
+      recordContent(full, readFileSync(full), { source: "write" }, owner);
     } catch {
       /* ignore */
     }
@@ -1352,7 +1358,7 @@ function handleWrite(inner: any, sandbox?: SandboxPlan): any {
   } catch (e: any) {
     throw new Error(`failed to write ${filePath}: ${e?.message ?? e}`);
   }
-  recordContent(full, bytes, { source: "write" });
+  recordContent(full, bytes, { source: "write" }, owner);
   return {
     output: `Wrote ${bytes.length} bytes to ${filePath}${FILE_STATE_FRESH_SUFFIX}`,
     sandbox: sandboxMeta,
@@ -1389,7 +1395,7 @@ function normalizeEditMembers(inner: any): {
   return { members, replaceAll: inner?.replace_all === true };
 }
 
-function handleEdit(inner: any, sandbox?: SandboxPlan): any {
+function handleEdit(inner: any, sandbox?: SandboxPlan, owner?: string): any {
   const filePath = strParam(inner, "file_path");
   const { members, replaceAll } = normalizeEditMembers(inner);
   if (members.length === 0) {
@@ -1405,7 +1411,7 @@ function handleEdit(inner: any, sandbox?: SandboxPlan): any {
   if (raw.subarray(0, Math.min(raw.length, 64 * 1024)).includes(0)) {
     throw new Error(`${filePath} is a binary file and cannot be edited as text`);
   }
-  ensureReadStateBytes(full, filePath, "edit", raw);
+  ensureReadStateBytes(full, filePath, "edit", raw, owner);
   assertNoSymlinkEscape(cwd, full, "edit");
   const text = raw.toString("utf8");
   // 单成员（含 replace_all 语义）走原单条管线：文案与行为逐字节不变；
@@ -1424,7 +1430,7 @@ function handleEdit(inner: any, sandbox?: SandboxPlan): any {
     } catch (e: any) {
       throw new Error(`failed to write ${filePath}: ${e?.message ?? e}`);
     }
-    recordContent(full, bytes, { source: "edit" });
+    recordContent(full, bytes, { source: "edit" }, owner);
     return {
       output: `Replaced ${count} occurrence(s) in ${filePath}${editMatchedNote(strategy)}${FILE_STATE_FRESH_SUFFIX}`,
       sandbox: sandboxMeta,
@@ -1440,7 +1446,7 @@ function handleEdit(inner: any, sandbox?: SandboxPlan): any {
   } catch (e: any) {
     throw new Error(`failed to write ${filePath}: ${e?.message ?? e}`);
   }
-  recordContent(full, bytes, { source: "edit" });
+  recordContent(full, bytes, { source: "edit" }, owner);
   const note = applied.notes.length > 0 ? ` (${applied.notes.join("; ")})` : "";
   return {
     output: `Successfully replaced ${applied.count} block(s) in ${filePath}${note}${FILE_STATE_FRESH_SUFFIX}`,
@@ -1613,11 +1619,11 @@ export async function handleTool(
       case "task_stop":
         return handleTaskStop(inner, envelopeOwner);
       case "read":
-        return handleRead(inner, sandbox);
+        return handleRead(inner, sandbox, envelopeOwner);
       case "write":
-        return handleWrite(inner, sandbox);
+        return handleWrite(inner, sandbox, envelopeOwner);
       case "edit":
-        return handleEdit(inner, sandbox);
+        return handleEdit(inner, sandbox, envelopeOwner);
       case "http":
         return handleHttp(inner, sandbox, signal);
       case "screenshot":

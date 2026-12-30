@@ -15,6 +15,7 @@ import { piRequest, type PiResponse } from "./pi-bridge";
 /** 应答类型 = pi-bridge 判别联合里登记的两个 checkpoint 变体（单一事实源） */
 type StatusRes = Extract<PiResponse, { type: "checkpoint_status" }>;
 type UndoneRes = Extract<PiResponse, { type: "checkpoint_undone" }>;
+type DiffRes = Extract<PiResponse, { type: "checkpoint_diff" }>;
 
 export type TurnEdit = StatusRes["files"][number];
 
@@ -355,4 +356,53 @@ export function useTurnEdits(
   }, [sessionId, cwd, key, turnIdsKey, refreshKey]);
   if (!state || state.key !== key) return { byTurn: new Map(), settled: false };
   return { byTurn: state.byTurn, settled: true };
+}
+
+/** 单文件的本轮 diff（该轮基线与磁盘现值原文对）。用于非 git 工作目录的「审查」：
+ *  协议层 checkpoint_diff 直接读所有权层的 before/after 字节快照，零 git 依赖。
+ *  多段续跑从新到旧逐段查，取第一个有记录的段。 */
+export type TurnEditDiff = {
+  original: string;
+  current: string;
+  binary: boolean;
+  tooLarge: boolean;
+  exact: boolean;
+};
+
+export async function fetchTurnEditDiff(
+  sessionId: string,
+  cwd: string,
+  turnId: string | null | undefined,
+  rel: string,
+  root?: string,
+  turnIds?: readonly (string | null | undefined)[],
+): Promise<TurnEditDiff | null> {
+  const ids = normalizeTurnIdArgs(turnId, turnIds);
+  for (const id of ids) {
+    try {
+      const res = await piRequest<DiffRes>(
+        {
+          type: "checkpoint_diff",
+          sessionId,
+          cwd,
+          turnId: id,
+          rel,
+          ...(root ? { root } : {}),
+        },
+        15000,
+      );
+      if (typeof res.original === "string" && typeof res.current === "string") {
+        return {
+          original: res.original,
+          current: res.current,
+          binary: res.binary === true,
+          tooLarge: res.tooLarge === true,
+          exact: res.exact !== false,
+        };
+      }
+    } catch {
+      /* 该段失败：继续查更早的段 */
+    }
+  }
+  return null;
 }

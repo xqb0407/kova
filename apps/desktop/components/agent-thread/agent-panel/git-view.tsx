@@ -631,7 +631,13 @@ export const GitView: FC<{
   /** 点击文件：聚焦到「审查」标签并定位该文件（已有审查标签则复用） */
   const openFileDiff = useCallback(
     (path: string) => {
-      focusPanelTab("review", { cwd, focus: path, checkpoint: undefined });
+      focusPanelTab("review", {
+        cwd,
+        focus: path,
+        checkpoint: undefined,
+        turnId: undefined,
+        turnIds: undefined,
+      });
     },
     [cwd],
   );

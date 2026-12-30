@@ -68,6 +68,7 @@ import { SideChatTab } from "./side-chat-tab";
 import { ComputerTab } from "./computer-view";
 import { ZoomableImage } from "./image-viewer";
 import { TabEmpty } from "./tab-empty";
+import { OwnershipTurnReview } from "./ownership-review";
 import { blobUrlFor } from "@/lib/pi/image-blob-url";
 
 /**
@@ -305,6 +306,10 @@ const ReviewTab: FC<{ tab: PanelTab }> = ({ tab }) => {
   const { status } = useGitStatus(jumpCwd);
   // tab.focus = 工具行「编辑/写入」定位进来的文件路径（git 视图按仓库
   // 相对路径匹配，派生视图按完整路径匹配）
+  // 非 git 工作目录的检查点卡「审查」：实现见 OwnershipTurnReview（读所有权层快照）
+  if (!status && tab.turnId && tab.cwd) {
+    return <OwnershipTurnReview tab={tab} />;
+  }
   if (jumpCwd && status)
     return (
       <GitReview

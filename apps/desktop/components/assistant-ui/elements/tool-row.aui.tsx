@@ -21,7 +21,6 @@ import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
 import { FOLD_ANIMATION_MS, FOLD_EASE } from "@/lib/motion/fold";
 import { t, useT, type TFunc } from "@/lib/i18n";
 import { McpAppDialog } from "./mcp-app-dialog";
-import { ImagePartCard } from "./image-data";
 import type { PiImagePartData } from "@/lib/pi/pi-bridge";
 import { openMcpAppPanel } from "@/lib/panels/mcp-app-panel";
 import type { McpAppLaunch } from "@/lib/mcp/mcp";
@@ -1922,22 +1921,16 @@ const GenerateImageToolUI: ToolCallMessagePartComponent = ({
   const hideResultLine =
     !failed && !partialFailure && (hasImagePart || !settled);
   const showErrorText = failed || partialFailure;
-  // 有图时点行展开看图片（图不再单独平铺在工具行外面）；失败/部分失败
-  // 仍保留文本，原因必须看得到。无图（婉拒/失败）时退回原来的输出框。
-  const expandedContent = hasImagePart ? (
-    <div className="my-1.5 flex flex-col gap-1.5">
-      <div className="flex flex-wrap items-start gap-2">
-        {imageParts.map((d, i) => (
-          <ImagePartCard key={i} data={d} />
-        ))}
-      </div>
-      {showErrorText && output ? (
+  // 成图统一画在正文下方的生图画廊里（TurnGeneratedImages），工具行不再重复
+  // 渲染图片；失败/部分失败仍把原因文本留在展开区，原因必须看得到。
+  const expandedContent =
+    hasImagePart && showErrorText && output ? (
+      <div className="my-1.5 flex flex-col gap-1.5">
         <pre className="bg-background border max-h-40 overflow-auto [scrollbar-gutter:stable] rounded-md px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap text-destructive">
           {output}
         </pre>
-      ) : null}
-    </div>
-  ) : undefined;
+      </div>
+    ) : undefined;
   return (
     <ToolRow
       label="生成图片"

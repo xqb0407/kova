@@ -70,6 +70,8 @@ type FileRecord = {
   after: SnapshotKind | null;
   /** 本轮内两次编辑之间磁盘被第三方改过（行数归属含外力，exact=false 的来源） */
   ext: boolean;
+  /** 写入来源（仅 bash 窄版认领的记录会带；write/edit 不写） */
+  source?: "bash";
 };
 
 type TurnRecord = {
@@ -102,6 +104,9 @@ export type TurnEditFile = {
   exact: boolean;
   /** true = 可安全回滚到该轮基线（有边界、非 skipped、磁盘未被第三方移动、无符号链接） */
   undoable: boolean;
+  /** 写入来源：只标记「命令参数明确」的 bash 写命令（不属于结构化编辑证据，
+   *  撤销预检里按忽略项处理，与 write/edit 记录区分）。缺省 = 结构化编辑。 */
+  source?: "bash";
 };
 
 export type TurnFileDiff = {
@@ -409,7 +414,16 @@ function normalizeRecord(
       : fallback?.root;
   const rel = typeof r.rel === "string" && r.rel ? r.rel : fallback?.rel;
   if (!root || !rel || !isRelKey(rel)) return null;
-  return { root, rel, before: r.before, after: r.after, ext: r.ext === true };
+  return {
+    root,
+    rel,
+    before: r.before,
+    after: r.after,
+    ext: r.ext === true,
+    // 来源标记必须随清单回读保留：丢了它，撤销预检会把 bash 窄版认领的记录
+    // 当成结构化编辑（或反之），回滚范围与提示都会错。
+    ...(r.source === "bash" ? { source: "bash" as const } : {}),
+  };
 }
 
 function normalizeStats(raw: unknown): { additions: number; deletions: number } | null {
@@ -570,6 +584,7 @@ async function opPrepare(
   turnId: string,
   paths: readonly string[],
   roots: readonly string[],
+  source?: "bash",
 ): Promise<void> {
   const dir = sessionDir(sessionId);
   const manifest = await ensureTurn(dir, await readManifest(dir), cwd, turnId);
@@ -592,6 +607,10 @@ async function opPrepare(
       ) {
         rec.ext = true;
       }
+      // 先用 bash 写命令改了、随后 write/edit 又写了同一文件：来源要升级回
+      // 结构化编辑（删掉 bash 标记），否则撤销预检会把它当忽略项、整轮撤销
+      // 完成后该文件仍留在改动状态。
+      if (!source && rec.source) delete rec.source;
       continue;
     }
     const state = await readState(resolveAsHost(root, rel));
@@ -610,6 +629,9 @@ async function opPrepare(
       before: kind,
       after: rec?.after ?? null,
       ext: rec?.ext ?? false,
+      // 已有记录（write/edit 先写过）保留原来源：bash 后续改同一文件不能把
+      // 结构化编辑记录降级成不可撤销的忽略项。
+      ...(source && !rec ? { source } : {}),
     };
   }
   if (dirty) await writeManifest(dir, manifest);
@@ -703,6 +725,19 @@ async function opStatus(
     });
   for (const rec of records) {
     const key = fileKey(rec.root, rec.rel);
+    // 净零改动不列入本轮变更（write 写了相同内容、失败后文件仍未创建）：
+    // 没有差异就没有可展示/可回滚的内容，放进清单只会让卡片显示 0 行空壳。
+    // 真实回滚（opUndo）已直接删除记录，不依赖这里。
+    if (rec.before === "missing" && rec.after === "missing") continue;
+    if (rec.before === "contents" && rec.after === "contents") {
+      const beforeBlob = await loadBlob(
+        dir, turnId, rec.root, rec.rel, false, "contents", loaded.manifest.cwd,
+      );
+      const afterBlob = await loadBlob(
+        dir, turnId, rec.root, rec.rel, true, "contents", loaded.manifest.cwd,
+      );
+      if (beforeBlob !== null && afterBlob !== null && beforeBlob.equals(afterBlob)) continue;
+    }
     const undoable =
       rec.before !== null &&
       rec.before !== "skipped" &&
@@ -726,6 +761,7 @@ async function opStatus(
       deletions: stats?.deletions ?? -1,
       exact: !rec.ext && undoable && (rec.before === "missing" || rec.before === "contents"),
       undoable,
+      ...(rec.source ? { source: rec.source } : {}),
     });
   }
   return out;
@@ -761,10 +797,11 @@ async function opDiff(
         )
       : null;
   if (rec.before === "contents" && beforeBlob === null) return null;
-  const current = await readState(resolveAsHost(rec.root, rec.rel));
-  const currentBlob =
-    current.kind === "contents" ? current.bytes : current.kind === "missing" ? Buffer.alloc(0) : null;
-  if (currentBlob === null) {
+  // 右端必须用**该轮结算刻记录的 after 快照**，绝不能读活工作区：
+  // 轮后的用户手改 / 其它会话 / bash 脚本改动都会变，读盘等于把外部改动算进
+  // 这一轮的审查里（同一文件在别的会话也会被动）。没有 after 记录就不给 diff。
+  if (rec.after === null) return null;
+  if (rec.after === "skipped") {
     return {
       root: rec.root,
       rel: rec.rel,
@@ -775,6 +812,13 @@ async function opDiff(
       exact: !rec.ext,
     };
   }
+  const afterBlob =
+    rec.after === "contents"
+      ? await loadBlob(dir, turnId, rec.root, rec.rel, true, "contents", loaded.manifest.cwd)
+      : null;
+  if (rec.after === "contents" && afterBlob === null) return null;
+  const currentBlob: Buffer =
+    rec.after === "missing" ? Buffer.alloc(0) : (afterBlob ?? Buffer.alloc(0));
   const original = beforeBlob ?? Buffer.alloc(0);
   const binary = looksBinary(original) || looksBinary(currentBlob);
   const tooLarge =
@@ -892,6 +936,36 @@ async function opForget(sessionId: string): Promise<void> {
   await rm(sessionDir(sessionId), { recursive: true, force: true });
 }
 
+async function opReleasePending(
+  sessionId: string,
+  cwd: string,
+  turnId: string,
+  paths: readonly string[],
+  roots: readonly string[],
+): Promise<void> {
+  const dir = sessionDir(sessionId);
+  const manifest = await readManifest(dir);
+  if (!manifest || normalizeCwd(manifest.cwd) !== normalizeCwd(cwd)) return;
+  const turn = manifest.turns[turnKey(turnId)];
+  if (!turn) return;
+  let dirty = false;
+  for (const p of paths) {
+    const located = locateInRoots(cwd, roots, p);
+    if (!located) continue;
+    const key = fileKey(located.root, located.rel);
+    const rec = turn.files[key];
+    // 只清理「本次 prepare 刚新建、还没 capture 过 after」的临时基线记录；
+    // 若该文件在本轮此前已有完整 before+after，绝不动它。
+    if (rec && rec.after === null) {
+      delete turn.files[key];
+      delete turn.stats[key];
+      await dropBlob(dir, turnId, rec.root, rec.rel, false, rec.before, manifest.cwd);
+      dirty = true;
+    }
+  }
+  if (dirty) await writeManifest(dir, manifest);
+}
+
 /* --------------------------------- 公共门面 --------------------------------- */
 
 /** 工具路径入口：吃掉一切异常，绝不影响工具结果（旁路降级纪律） */
@@ -901,12 +975,30 @@ export function checkpointPrepare(
   turnId: string,
   paths: readonly string[],
   roots: readonly string[] = [],
+  opts: { source?: "bash" } = {},
 ): Promise<void> {
   if (!sessionId || !validId(sessionId) || !turnId || paths.length === 0) {
     return Promise.resolve();
   }
-  return enqueue(sessionId, () => opPrepare(sessionId, cwd, turnId, paths, roots)).catch((err) => {
-    logErr("checkpoint: prepare failed:", err);
+  return enqueue(sessionId, () => opPrepare(sessionId, cwd, turnId, paths, roots, opts.source)).catch(
+    (err) => {
+      logErr("checkpoint: prepare failed:", err);
+    },
+  );
+}
+
+export function checkpointReleasePending(
+  sessionId: string,
+  cwd: string,
+  turnId: string,
+  paths: readonly string[],
+  roots: readonly string[] = [],
+): Promise<void> {
+  if (!sessionId || !validId(sessionId) || !turnId || paths.length === 0) {
+    return Promise.resolve();
+  }
+  return enqueue(sessionId, () => opReleasePending(sessionId, cwd, turnId, paths, roots)).catch((err) => {
+    logErr("checkpoint: release pending failed:", err);
   });
 }
 

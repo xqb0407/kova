@@ -41,8 +41,21 @@ const CHECKPOINT_REF_PREFIX = "refs/kova";
 /** v2 每轮 base + after 两个 ref；40 = 20 轮，与 localStore 的 MAX_ENTRIES 对齐 */
 const CHECKPOINT_KEEP = 40;
 const SHADOW_EXCLUDE_MARKER = "# kova-checkpoint-excludes";
-const SHADOW_EXCLUDES =
-  "node_modules/\n.next/\nnuxt/\ndist/\nbuild/\nout/\ntarget/\n__pycache__/\nvendor/\n";
+/** 影子仓全局排除：依赖/构建产物 + .kova/（宿主 plan/goal/memory 运行期状态，
+ *  不是项目改动，不进检查点快照，避免 runtime.json 刷屏出空壳检查点卡）。 */
+const SHADOW_EXCLUDE_LINES = [
+  "node_modules/",
+  ".next/",
+  "nuxt/",
+  "dist/",
+  "build/",
+  "out/",
+  "target/",
+  "__pycache__/",
+  "vendor/",
+  ".kova/",
+];
+const SHADOW_EXCLUDES = `${SHADOW_EXCLUDE_LINES.join("\n")}\n`;
 const MAX_PATCH_FILE_BYTES = 32 * 1024 * 1024;
 
 /* ------------------------------ 进程执行 ------------------------------ */
@@ -52,7 +65,11 @@ function userGit(cwd: string, rest: string[]): string[] {
   return ["-C", cwd, "--no-optional-locks", ...rest];
 }
 function shadowGit(dir: string, work: string, rest: string[]): string[] {
-  return ["--git-dir", dir, "--work-tree", work, "--no-optional-locks", ...rest];
+  // 必须 -C work：git 会把 `-- <相对 pathspec>` 按「子进程 cwd 相对 --work-tree 的
+  // 前缀」解析。Electron 主进程 cwd 常停在 apps/electron（bun run dev 从子目录拉起），
+  // 而 --work-tree 是仓库根：不加 -C 时 `:(literal)apps/desktop/...` 会被当成
+  // `apps/electron/apps/desktop/...` 匹配，diff / 产物清单 / 回滚兜底静默查空。
+  return ["-C", work, "--git-dir", dir, "--work-tree", work, "--no-optional-locks", ...rest];
 }
 
 /* ------------------------------ 探测与校验 ------------------------------ */
@@ -522,7 +539,10 @@ async function ensureShadow(gitDir: string): Promise<void> {
       if (!r.ok) throw new Error(`shadow-init-failed: ${r.stderr}`);
     }
   }
-  // init --bare 自带模板 info/exclude：以 marker 幂等追加（老影子仓库补齐）
+  // init --bare 自带模板 info/exclude：老影子仓已有 marker 时也要逐行补齐后来
+  // 新增的排除项（如 .kova/），并把已经被旧快照跟踪进索引的 .kova 文件移出索引
+  //（git 对已跟踪文件不受 exclude 约束，只加 exclude 挡不住后续 add -A 继续收录；
+  // --cached 只清影子仓索引，绝不碰用户磁盘文件）。
   const info = join(gitDir, "info");
   mkdirSync(info, { recursive: true });
   const exclude = join(info, "exclude");
@@ -532,11 +552,30 @@ async function ensureShadow(gitDir: string): Promise<void> {
   } catch {
     existing = "";
   }
-  if (!existing.includes(SHADOW_EXCLUDE_MARKER)) {
+  const present = new Set(existing.split("\n").map((line) => line.trim()));
+  const missing = SHADOW_EXCLUDE_LINES.filter((line) => !present.has(line));
+  if (!existing.includes(SHADOW_EXCLUDE_MARKER) || missing.length > 0) {
     let body = existing;
     if (body.length > 0 && !body.endsWith("\n")) body += "\n";
-    body += SHADOW_EXCLUDE_MARKER + "\n" + SHADOW_EXCLUDES;
+    if (!existing.includes(SHADOW_EXCLUDE_MARKER)) {
+      body += SHADOW_EXCLUDE_MARKER + "\n" + missing.join("\n") + "\n";
+    } else {
+      body += missing.join("\n") + "\n";
+    }
     writeFileSync(exclude, body);
+  }
+  if (missing.length > 0 || !existing.includes(SHADOW_EXCLUDE_MARKER)) {
+    await gitRun(
+      shadowGit(gitDir, gitDir, [
+        "rm",
+        "-r",
+        "--cached",
+        "--quiet",
+        "--ignore-unmatch",
+        "--",
+        ".kova",
+      ]),
+    );
   }
 }
 
@@ -616,14 +655,14 @@ async function pruneCheckpoints(dir: string, keepRef: string, entries: [string, 
     if (doomed === 0) break;
     if (r === keepRef) continue;
     doomed -= 1;
-    await gitRun(shadowGit(dir, ".", ["update-ref", "-d", r]));
+    await gitRun(shadowGit(dir, dir, ["update-ref", "-d", r]));
     try {
       removePatchesForBase(dir, h);
     } catch {
       /* ignore */
     }
   }
-  await gitRun(shadowGit(dir, ".", ["gc", "--auto", "--quiet"]));
+  await gitRun(shadowGit(dir, dir, ["gc", "--auto", "--quiet"]));
 }
 
 async function snapshotImpl(dir: string, work: string, tag: string): Promise<string> {
@@ -733,10 +772,11 @@ async function checkpointFilesImpl(
       throw new Error(`snapshot-stage-failed: ${e?.message ?? e}`);
     }
   }
-  // 顺带持久化结算刻的全量 binary diff（restore 的回放依据）。
+  // 顺带持久化结算刻归属路径的 binary diff（restore 的回放依据，必须留存才能挡住
+  // 运行后手改的 apply --check；不落存档会让撤销退化成现算 diff、覆盖用户手改）。
   // savePatch=false 供卡片展开/审查等只读路径：它们不能覆盖结算刻存档。
-  // scope 有值时是共享轮次（整轮撤销已禁用），也不落 patch。
-  if (savePatch && !scope) {
+  // scope 有值时只存档归属范围内的段（restore 同样按 paths 裁剪，不会回放范围外文件）。
+  if (savePatch) {
     try {
       const d = await gitRun(
         shadowGit(dir, work, [
@@ -750,6 +790,7 @@ async function checkpointFilesImpl(
           "--binary",
           "--no-color",
           "--no-ext-diff",
+          ...scopeArgs(scope),
         ]),
       );
       if (d.ok && d.stdout.length <= MAX_PATCH_FILE_BYTES) {

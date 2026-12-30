@@ -23,8 +23,6 @@ import {
 } from "@/components/assistant-ui/elements/tool-group.aui";
 import { TaskDelegationGroup } from "@/components/assistant-ui/elements/task-delegation-card.aui";
 import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
-import { useCurrentAppMode } from "@/lib/pi/pi-session-app-mode";
-import { useIsAskMode } from "@/lib/pi/pi-session-mode";
 import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker";
 import { OdometerNumber } from "@/components/ui/odometer-number";
 import {
@@ -56,6 +54,7 @@ import {
 import {
   collectProcessTexts,
   getFirstReasoningMessageIdInTurn,
+  getTurnParts,
   hasProcessContent,
   isTurnEndMessage,
   packTurnSlot,
@@ -73,7 +72,7 @@ import { liveCompactionBannerData } from "@/lib/pi/pi-live-compaction";
 import { useMessageStreamSettings } from "@/lib/pi/message-stream-settings";
 import { MessageTimestamp } from "./message-timestamp";
 import { LiveCompactionBanner } from "./compaction-banner";
-import { MessageArtifacts } from "./agent-panel/artifact-card";
+import { MessagePreviewCards } from "./preview-cards";
 import { TurnShotCard } from "./turn-shot-card";
 import { MessageSources } from "./message-sources";
 import { MessageCheckpoint } from "./checkpoint-card";
@@ -548,6 +547,47 @@ function isEmptyCancelledMessageState(s: AssistantState): boolean {
   });
 }
 
+/**
+ * 本轮生图大图：`generate_image` 产出的图片直接铺在正文下方（answer 面），
+ * 与过程折叠解耦——折叠了工具组也照样看得见图。每张图只在这里出现一次：
+ * 过程面与工具行展开区都不再重复渲染。
+ */
+export const TurnGeneratedImages: FC = () => {
+  const parts = useAuiState((s) => {
+    if (s.message.role !== "assistant") return null;
+    const slot = parseTurnSlot(
+      packTurnSlot(s.thread.messages, String(s.message.id)),
+    );
+    if (!slot || !slot.isTurnEnd) return null;
+    return getTurnParts(s.thread.messages, slot.turnKey);
+  });
+  const images = useMemo(() => {
+    if (!parts) return [];
+    const out: PiImagePartData[] = [];
+    for (const part of parts) {
+      if (part.type !== "data") continue;
+      if ((part as { name?: string }).name !== "image") continue;
+      const data = (part as { data?: PiImagePartData }).data;
+      if (!data || data.toolName !== "generate_image") continue;
+      out.push(data);
+    }
+    return out;
+  }, [parts]);
+  if (images.length === 0) return null;
+  const cols = imageStripCols(images.length);
+  return (
+    <div
+      data-slot="aui_turn-generated-images"
+      className="mt-2 grid gap-2"
+      style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}
+    >
+      {images.map((data, index) => (
+        <ImagePartCard key={`${data.toolCallId ?? "img"}-${index}`} data={data} compact />
+      ))}
+    </div>
+  );
+};
+
 export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
   variant = "full",
 }) => {
@@ -669,14 +709,8 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
     () => hasProcessContent(msgParts),
     [msgParts],
   );
-  // 工作/问答档下工具行不可展开（ToolRow 的 compact 限制），图片若只挂在
-  // 展开区就永远看不见——这两档维持「图片单独平铺」的老路径。
-  // 两个 hook 必须各自无条件调用：短路会让 hook 数随档位变化（同 ToolRow 的坑）
-  const appMode = useCurrentAppMode();
-  const askMode = useIsAskMode();
-  const inlineFoldDisabled = appMode === "work" || askMode;
-  // 本轮生图调用的 toolCallId 集合：配对到的 data-image 不再单独平铺/成廊，
-  // 而是交给「生成图片」工具行的展开区渲染（点行展开才看图）。
+  // 本轮生图调用的 toolCallId 集合：配对到的 data-image 由正文下方的
+  // TurnGeneratedImages 画（answer 面，不受过程折叠影响），过程面不再渲染。
   const generateImageCallIds = useMemo(() => {
     const ids = new Set<string>();
     for (const p of msgParts) {
@@ -710,8 +744,9 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
         const d = (part as { data?: Partial<PiImagePartData> }).data;
         if (d?.toolName === "read") return [];
         const callId = (d as { toolCallId?: string | null } | null)?.toolCallId;
-        if (callId && generateImageCallIds.has(callId) && !inlineFoldDisabled)
-          return [];
+        // 生图统一由 answer 面正文下方的 TurnGeneratedImages 画一次：
+        // 过程面收起后图就看不见了，这里绝不再摊一份
+        if (callId && generateImageCallIds.has(callId)) return [];
         return ["group-images"];
       }
       // generate_image 的调用行不单独成组：它属于过程，跟着思考/其它工具一起
@@ -760,7 +795,7 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
       if (part.type === "tool-call") return ["group-work"];
       return [];
     },
-    [onlyAnswer, onlyProcess, hiddenReasoningPart, generateImageCallIds, inlineFoldDisabled],
+    [onlyAnswer, onlyProcess, hiddenReasoningPart, generateImageCallIds],
   );
 
   const content = (
@@ -1074,8 +1109,7 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
                   // 这里别再把图单独摊一份
                   const callId = (d as { toolCallId?: string | null } | null)
                     ?.toolCallId;
-                  if (callId && generateImageCallIds.has(callId) && !inlineFoldDisabled)
-                    return <></>;
+                  if (callId && generateImageCallIds.has(callId)) return <></>;
                 }
                 return part.dataRendererUI;
               default:
@@ -1107,15 +1141,16 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
           <>
             {/* 来源条：本轮 WebSearch/WebFetch 引用的 favicon 堆叠（贴正文，卡片区之前） */}
             <MessageSources />
-            {/* 轮尾截图卡：本轮驱动过浏览器的最终状态定格（「结果」优先于文件清单） */}
+            {/* 正文下方的生图大图：answer 面渲染，过程折叠后依然可见 */}
+            <TurnGeneratedImages />
+            {/* 交付物预览卡：正文引用/指令点名的交付文件与本机网页地址（预览卡在前） */}
+            <MessagePreviewCards />
+            {/* 文件变更摘要卡：本轮归属文件清单、审查与撤销入口 */}
+            <MessageCheckpoint />
+            {/* 轮尾截图卡：本轮驱动过浏览器的最终状态定格 */}
             <TurnShotCard />
-            {/* 消息尾部产物卡：agent 用 write 产出的交付文件（HTML 报告/文档等） */}
-            <MessageArtifacts />
             {/* 本轮 Agent 评论汇总卡（checkpoint 式）：详情仍在代码行内联 */}
             <AgentReviewSummary />
-            {/* 检查点卡：本轮 git 改动的汇总与撤销入口，隶属消息本体（操作栏之上），
-                固定排在卡片区的最后——它是「这一轮改了什么」，收尾读它最顺 */}
-            <MessageCheckpoint />
             <MessageError />
           </>
         )}

@@ -16,6 +16,11 @@ import {
 } from "react";
 import { cn } from "@/lib/utils";
 import {
+  parseLocalFileHref,
+  projectMarkdownForCitations,
+} from "@/lib/panels/preview-cards";
+import { fsOpen } from "@/lib/workspace/fs";
+import {
   splitFrontmatter,
   type FrontmatterValue,
 } from "@/lib/markdown/markdown-frontmatter";
@@ -329,6 +334,37 @@ const sharedComponents = {
   // 非 http(s)（页内锚点/mailto/相对路径）维持原样。
   a: ({ children, href, ...props }) => {
     const linkTarget = useContext(LinkTargetContext);
+    // 本地文件链接（正文引用/引用指令投影出来的相对或绝对路径）：点击在右侧面板
+    // 打开（文本进文件标签、图片走图片预览），办公二进制交系统应用——不能交给
+    // Electron 默认导航，否则 file:// 会把整个窗口替换成源文本。
+    const localTarget = href ? parseLocalFileHref(href, getWorkspace()) : null;
+    if (localTarget) {
+      const openLocal = () => {
+        const cwd = getWorkspace();
+        if (!cwd) return;
+        if (localTarget.open === "system") {
+          void fsOpen(cwd, localTarget.path);
+          return;
+        }
+        const name = localTarget.path.replace(/\\/g, "/").split("/").pop() || localTarget.path;
+        openOrFocusFileTab(cwd, localTarget.path, name);
+        window.dispatchEvent(new Event("agent-panel:open"));
+      };
+      return (
+        <a
+          href={href}
+          {...props}
+          title={localTarget.path}
+          onClick={(event) => {
+            event.preventDefault();
+            openLocal();
+          }}
+          className="text-primary decoration-primary/40 underline decoration-1 underline-offset-2 hover:decoration-primary"
+        >
+          {children}
+        </a>
+      );
+    }
     // 知识引用（kb_read 返回的 cite）：资料库笔记 / 项目文件，渲染成来源芯片
     const knowledge = href ? parseKnowledgeHref(href) : null;
     if (knowledge) {
@@ -612,9 +648,18 @@ const StreamdownPart = ({ plugins }: { plugins: LazyPlugins | null }) => {
   // ——上游 StreamdownText 在启用 tailBoundedRemend 时同样把该项解析为
   // false（`resolvedParseIncomplete`）。否则同一段文本每 token 会被 remend
   // 全量扫描两遍，流式正文越长重复开销越大。
+  const isReasoningPart = part.type === "reasoning";
   const repairedText = useMemo(
-    () => tailBoundedRemend(displayedText),
-    [displayedText],
+    // 正文里的引用指令先投影成标准 Markdown 链接（原始指令不外露；流式时暂隐
+    // 未闭合前缀），再做尾部语法修复——顺序不能反，否则半截指令会被 remend
+    // 当成正文修复。思考过程不投影：推理里提到的指令示例应保持原文。
+    () =>
+      tailBoundedRemend(
+        isReasoningPart
+          ? displayedText
+          : projectMarkdownForCitations(displayedText, running),
+      ),
+    [displayedText, running, isReasoningPart],
   );
   // 完成态一律 static：Streamdown 的 streaming 模式带 remend/block state
   // 更新循环，历史消息挂在上面只会白付成本（对齐 react-pi 上游的

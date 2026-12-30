@@ -1909,6 +1909,8 @@ export type PiResponse =
         deletions: number;
         exact: boolean;
         undoable: boolean;
+        /** "bash" = 命令参数明确的 bash 写命令（非结构化编辑证据，撤销预检按忽略项处理） */
+        source?: "bash";
       }[];
     }
   | {
