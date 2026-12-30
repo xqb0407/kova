@@ -176,6 +176,7 @@ export async function runHarness(options: HarnessOptions = {}): Promise<void> {
 
   let sessionsDir: string;
   let standaloneDataDir: string | null = null;
+  let acpDataDir: string | null = null;
   if (acpMode) {
     // ACP 模式没有 Electron 宿主：强制本地 SQLite，数据目录默认 ~/.kova/acp
     // options.dataDir 等价 --data-dir，且优先于 argv 里已有的：解析取第一个
@@ -186,6 +187,7 @@ export async function runHarness(options: HarnessOptions = {}): Promise<void> {
     );
     applyAcpPaths(paths, env);
     ensureAcpPaths(paths);
+    acpDataDir = paths.dataDir;
     sessionsDir = paths.sessionsDir;
     initStorage(paths.dbPath, paths.sessionsDir);
     logErr("ACP mode: data dir", paths.dataDir);
@@ -227,6 +229,14 @@ export async function runHarness(options: HarnessOptions = {}): Promise<void> {
   } else if (!acpMode && !hostMode && env.PI_LOCAL_TOOLS === "1") {
     const { installLocalHost } = await import("./local-host");
     installLocalHost();
+  }
+  // read-state 跨进程存活（进程重启 / ACP 重连后不用把读过的文件重读一遍）：
+  // 落到本形态 dataDir 下的 read-state.json（与 tool-output 同口径；只有路径与
+  // sha256）。没 dataDir 的裸跑/冒烟不配置 = 只走内存。
+  const localHostDataDir = acpDataDir ?? standaloneDataDir;
+  if (localHostDataDir) {
+    const { configureReadStateStore } = await import("./local-host/tool-exec");
+    configureReadStateStore(join(localHostDataDir, "read-state.json"));
   }
   // 存量 artifact 文件名迁移（旧版带 pi- 前缀）：一次性、幂等。
   // 放在 stdin 循环 / ACP server 之前，迁移期间没有并发转录写入；失败只记日志，

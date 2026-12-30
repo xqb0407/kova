@@ -6,6 +6,7 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   cancelTool,
+  configureReadStateStore,
   configureToolOutputDir,
   disposeLocalHost,
   handleTool,
@@ -221,7 +222,7 @@ describe("local-host read/write/edit", () => {
         file_path: "big-range.txt",
         edits: [{ oldText: "line 0\nline 1", newText: "changed 0\nchanged 1" }],
       }),
-    ).rejects.toThrow(/read it first/);
+    ).rejects.toThrow(/truncated[\s\S]*offset\/limit/);
     await call("read", dir, { file_path: "big-range.txt", offset: 1, limit: 2 });
     const edited = await call("edit", dir, {
       file_path: "big-range.txt",
@@ -229,6 +230,48 @@ describe("local-host read/write/edit", () => {
     });
     expect(edited.output).toContain("Replaced 1 occurrence");
     expect(readFileSync(join(dir, "big-range.txt"), "utf8")).toContain("changed 0\nchanged 1");
+  });
+
+  test("截断的整读不顶掉已登记的可用视图（读一页→再整读仍可 edit）", async () => {
+    const dir = tempDir();
+    const lines = Array.from({ length: 12_000 }, (_, i) => `line ${i}`);
+    writeFileSync(join(dir, "big-keep.txt"), lines.join("\n"));
+    await call("read", dir, { file_path: "big-keep.txt" });
+    await call("read", dir, { file_path: "big-keep.txt", offset: 1, limit: 2 });
+    // 再整读一次（必然又被截断）：不能把上一步登记的可用视图顶掉
+    const again = await call("read", dir, { file_path: "big-keep.txt" });
+    expect(again.output).toContain("truncated");
+    const edited = await call("edit", dir, {
+      file_path: "big-keep.txt",
+      edits: [{ oldText: "line 0\nline 1", newText: "changed 0\nchanged 1" }],
+    });
+    expect(edited.output).toContain("Replaced 1 occurrence");
+  });
+
+  test("read-state 落盘：重启（重新加载 store）后不用重读即可 edit；文件改过仍要求重读", async () => {
+    const dir = tempDir();
+    const store = join(dir, "read-state.json");
+    writeFileSync(join(dir, "persist.txt"), "hello world");
+    configureReadStateStore(store);
+    await call("read", dir, { file_path: "persist.txt" });
+    // 模拟进程重启：dispose 清空内存并解绑 store，再配一次同一份落盘文件
+    disposeLocalHost();
+    configureReadStateStore(store);
+    const edited = await call("edit", dir, {
+      file_path: "persist.txt",
+      edits: [{ oldText: "hello", newText: "hi" }],
+    });
+    expect(edited.output).toContain("Replaced 1 occurrence");
+    // 再重启，期间文件被外部改过 → 哈希对不上，仍然要求重读
+    disposeLocalHost();
+    configureReadStateStore(store);
+    writeFileSync(join(dir, "persist.txt"), "hi world, edited elsewhere");
+    await expect(
+      call("edit", dir, {
+        file_path: "persist.txt",
+        edits: [{ oldText: "hi world", newText: "bye" }],
+      }),
+    ).rejects.toThrow(/changed since you last read it/);
   });
 
   test("edit 精确替换且 replace_all 生效", async () => {

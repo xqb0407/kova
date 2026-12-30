@@ -16,6 +16,7 @@ import {
   cancelAllTools as localCancelAllTools,
   cancelTool as localCancelTool,
   cancelToolsByOwner as localCancelToolsByOwner,
+  configureReadStateStore,
   configureToolOutputDir,
   handleHostTool,
   listBgTasks,
@@ -73,6 +74,9 @@ function main(): void {
   initPaths();
   initLogging();
   configureToolOutputDir(join(appDataDir(), "tool-output"));
+  // read-state 跨进程存活（本 worker 空闲回收 / 重启后不用重读）；落盘文件与
+  // tool-output 同级，只有路径与 sha256
+  configureReadStateStore(join(appDataDir(), "read-state.json"));
 
   setToolMirrorListener((patch) => {
     if (patch.threadSecrets) sendMirror(patch.threadSecrets);

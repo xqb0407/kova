@@ -22,6 +22,7 @@ import { logError, logInfo, logWarn } from "../logging";
 import { guardStreamErrors } from "../child-stream";
 import { redactSecrets } from "../pi-agent";
 import {
+  configureReadStateStore,
   configureToolOutputDir,
   handleTool,
   localInFlightCount,
@@ -325,6 +326,9 @@ export async function runToolViaHost(id: string, envelope: Record<string, unknow
     return handleTool(id, envelope);
   }
   if (shuttingDown || disabledForSession || !useUtilityMode()) {
+    // in-proc 分支（worker 未启用/初始化失败）的 read-state 也要跨进程存活；
+    // worker 分支有自己的一份（entry.ts），两边同指一个文件
+    configureReadStateStore(join(appDataDir(), "read-state.json"));
     return handleTool(id, envelope);
   }
   if (idleTimer) {
@@ -339,6 +343,7 @@ export async function runToolViaHost(id: string, envelope: Record<string, unknow
     if ((process.env.KOVA_TOOL_HOST ?? "auto").toLowerCase() !== "utility") {
       disabledForSession = true;
     }
+    configureReadStateStore(join(appDataDir(), "read-state.json"));
     return handleTool(id, envelope);
   }
   if (!delegatesInstalled) installDelegates();

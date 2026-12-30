@@ -155,6 +155,98 @@ function recordContent(
     const old = readState.order.shift();
     if (old !== undefined) readState.entries.delete(old);
   }
+  persistReadState();
+}
+
+/* --------------------------- read-state 落盘恢复 --------------------------- */
+
+/** 落盘文件（null = 只走内存，不落盘：未配置/测试）。 */
+let readStateFile: string | null = null;
+/** 文件里最多留最近多少条：写盘成本与恢复覆盖面的折中。 */
+const READ_STATE_PERSIST_LIMIT = 256;
+
+type PersistedReadStateRow = {
+  key: string;
+  hash: string;
+  source: ReadStateEntry["source"];
+  offset?: number;
+  limit?: number;
+};
+
+/**
+ * 配置 read-state 落盘文件并灌回内存（幂等：同一路径只加载一次；传 null 清空）。
+ *
+ * 为什么需要：readState 原本只在内存，进程一换就清空（桌面工具 worker 空闲
+ * 回收、应用重启、ACP 重连），之前读过的文件全变成「未读」，编辑即被
+ * read it first 拒掉。这里把可用视图按 owner + 路径落一份 JSON（只有路径与
+ * sha256，不含正文），新进程灌回 Map：哈希仍要与当前磁盘字节一致才放行，
+ * 重启期间被改过的文件照样要求重读。截断视图不落盘（它本来就不能当写前依据）。
+ */
+export function configureReadStateStore(file: string | null): void {
+  if (file === readStateFile) return;
+  readStateFile = file;
+  readState.entries.clear();
+  readState.order.length = 0;
+  if (!file) return;
+  let raw: string;
+  try {
+    raw = readFileSync(file, "utf8");
+  } catch {
+    return; // 首次运行/文件不存在：空表起步
+  }
+  let rows: unknown;
+  try {
+    rows = JSON.parse(raw);
+  } catch {
+    return; // 损坏的文件当不存在：下次写入会重建
+  }
+  if (!Array.isArray(rows)) return;
+  for (const row of rows) {
+    if (!row || typeof row !== "object") continue;
+    const r = row as Partial<PersistedReadStateRow>;
+    if (typeof r.key !== "string" || typeof r.hash !== "string") continue;
+    if (r.source !== "read" && r.source !== "write" && r.source !== "edit" && r.source !== "bash") continue;
+    if (readState.entries.has(r.key)) continue;
+    readState.entries.set(r.key, {
+      hash: r.hash,
+      source: r.source,
+      ...(typeof r.offset === "number" ? { offset: r.offset } : {}),
+      ...(typeof r.limit === "number" ? { limit: r.limit } : {}),
+    });
+    readState.order.push(r.key);
+  }
+  // 文件里的顺序即 LRU 顺序（旧→新）；超容量从最旧开始丢
+  while (readState.order.length > readStateCap) {
+    const old = readState.order.shift();
+    if (old !== undefined) readState.entries.delete(old);
+  }
+}
+
+/** 把当前可用视图写盘（尽力而为：失败静默，不影响工具结果）。 */
+function persistReadState(): void {
+  const file = readStateFile;
+  if (!file) return;
+  try {
+    const rows: PersistedReadStateRow[] = [];
+    for (const key of readState.order.slice(-READ_STATE_PERSIST_LIMIT)) {
+      const entry = readState.entries.get(key);
+      if (!entry || entry.truncated) continue;
+      rows.push({
+        key,
+        hash: entry.hash,
+        source: entry.source,
+        ...(entry.offset === undefined ? {} : { offset: entry.offset }),
+        ...(entry.limit === undefined ? {} : { limit: entry.limit }),
+      });
+    }
+    mkdirSync(dirname(file), { recursive: true });
+    // 原子写：进程被杀在写盘途中时，宁可留下一份旧状态（哈希对不上会要求重读），
+    // 也不要写半截 JSON —— 损坏文件会被当成空表，等于整个状态都丢了
+    // （下面捕获后静默，与直接 writeFileSync 失败同口径）
+    writeFileAtomic(file, Buffer.from(JSON.stringify(rows), "utf8"));
+  } catch {
+    /* 落盘失败只影响下次重启后的恢复，静默 */
+  }
 }
 
 /**
@@ -170,9 +262,18 @@ function ensureReadStateBytes(
   owner?: string,
 ): void {
   const entry = readState.entries.get(readStateKey(full, owner));
-  if (!entry || entry.truncated) {
+  if (!entry) {
     throw new Error(
       `refusing to ${verb} ${filePath}: read it first, then retry. (Never overwrite a file you have not read in this session.)`,
+    );
+  }
+  // 截断与“没读过”分开报：文件大于单次读上限（MAX_READ_BYTES）时整读必然截断，
+  // 只说 read it first 会让人反复整读、反复被拒。带 offset/limit 读任意一页
+  // 即登记为可用视图（range 视图不算截断），随后即可写。
+  if (entry.truncated) {
+    throw new Error(
+      `refusing to ${verb} ${filePath}: your last read was truncated (file is ${current.length} bytes, one read returns at most ${MAX_READ_BYTES}). ` +
+        "Read any page with offset/limit — a single page is enough to satisfy this check — then retry.",
     );
   }
   if (entry.hash !== contentHash(current)) {
@@ -525,6 +626,9 @@ export function disposeLocalHost(): void {
   bgTasks.clear();
   readState.entries.clear();
   readState.order.length = 0;
+  // 落盘文件仍留在磁盘（下次启动要灌回）；只把“已加载”指针解开，
+  // 让重新 install 时 configureReadStateStore 同一路径能再加载一次
+  readStateFile = null;
 }
 
 /** 在飞前台工具数（切换任务产物位置前的忙判定：有工具在跑就不搬目录） */
@@ -1207,16 +1311,25 @@ function handleRead(inner: any, sandbox?: SandboxPlan, owner?: string): any {
     // 续读路标：按保留文本的换行数推出下一行号（截断可能切在半行上，next 是
     // 近似值——差一行无妨，模型带 offset 重读自然对齐）
     const nextOffset = start + kept.split("\n").length;
-    slice = `${kept}\n…[truncated — continue with offset=${nextOffset} and a limit, or search for the specific section instead]`;
+    slice = `${kept}\n…[truncated at ${MAX_READ_BYTES} bytes — continue with offset=${nextOffset} and a limit, or search for the specific section instead. This truncated view blocks Write/Edit; reading any single page (offset/limit) clears it.]`;
   }
   const more =
     end < allLines.length ? `\n…[${allLines.length - end} more lines, total ${allLines.length}]` : "";
   const fullRead = inner?.offset === undefined && inner?.limit === undefined;
-  recordContent(full, raw, {
-    source: "read",
-    ...(fullRead ? {} : { offset, limit }),
-    ...(truncated ? { truncated: true } : {}),
-  }, owner);
+  // 截断视图只登记“读过但没看全”：已有未截断且内容一致的记录时别顶掉它——
+  // 否则「读一页 → 整读确认」会把可写状态弄丢，大文件又得重新分页。
+  const keepUsable =
+    truncated &&
+    cached !== undefined &&
+    cached.truncated !== true &&
+    cached.hash === contentHash(raw);
+  if (!keepUsable) {
+    recordContent(full, raw, {
+      source: "read",
+      ...(fullRead ? {} : { offset, limit }),
+      ...(truncated ? { truncated: true } : {}),
+    }, owner);
+  }
   return { output: `${slice}${more}`, totalLines: allLines.length, sandbox: sandboxMeta };
 }
 
