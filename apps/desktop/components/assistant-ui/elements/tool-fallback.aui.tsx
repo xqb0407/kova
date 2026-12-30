@@ -34,9 +34,18 @@ function resultText(result: unknown): string {
   return JSON.stringify(result, null, 2);
 }
 
-/** sidecar 的失败标记：非零退出码输出 `\n[exit code: N]`，超时输出 `\n[timeout]`（码 0 无标记） */
+/** sidecar 的失败标记：非零退出码输出 `\n[exit code: N]`，超时输出 `\n[timeout]`（码 0 无标记）。
+ *  必须锚在行首：标记是 runBash 以 `\n` 追加在输出末尾的，而输出里“引用”这段文本的
+ *  命令（git diff / cat / grep 本仓库代码、翻日志）不该被亮成失败。 */
 function isFailedOutput(text: string): boolean {
-  return /\[exit code: |\[timeout\]/.test(text);
+  return /^\[exit code: \d+\]|^\[timeout\]/m.test(text);
+}
+
+/** 失败判定：结构化 isError 优先，只有它缺失（旧转录/侧车未升级）才退回文本标记 */
+function toolFailed(isError: boolean | undefined, output: string): boolean {
+  if (isError === true) return true;
+  if (isError === false) return false;
+  return output.length > 0 && isFailedOutput(output);
 }
 
 /**
@@ -77,7 +86,7 @@ export const ToolFallback: ToolCallMessagePartComponent = ({
       primary={summary}
       mono
       running={status?.type === "running"}
-      failed={isError === true || (!!output && isFailedOutput(output))}
+      failed={toolFailed(isError, output)}
       output={output}
     />
   );

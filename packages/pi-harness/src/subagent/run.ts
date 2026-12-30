@@ -586,7 +586,10 @@ export class SubagentRun {
           toolName: event.toolName,
           resultSummary: firstLine ? firstLine.slice(0, 100) : undefined,
           failed:
-            result?.details?.error !== undefined || /\[exit code: |\[timeout\]/.test(text),
+            result?.details?.error !== undefined ||
+            // 行首锚点：输出里“引用”失败标记（diff/cat/grep 本仓库代码、翻日志）
+            // 不算失败；真实标记是 runBash 以 `\n` 追加在行尾的，必定占一行开头
+            /^\[exit code: \d+\]|^\[timeout\]/m.test(text),
           at: Date.now(),
         });
         break;

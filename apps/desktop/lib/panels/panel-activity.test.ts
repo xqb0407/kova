@@ -54,7 +54,7 @@ function msg(id: string, role: "user" | "assistant", parts: Part[]): ThreadMessa
 
 import { parseWebSearchResults } from "@/lib/pi/web-search";
 
-const FAILED_RE = /\[exit code: \d+\]|\[timeout\]/;
+const FAILED_RE = /^\[exit code: \d+\]|^\[timeout\]/m;
 
 function naiveDerive(
   messages: readonly ThreadMessage[],
@@ -84,10 +84,14 @@ function naiveDerive(
           : typeof raw === "string"
             ? raw
             : JSON.stringify(raw, null, 2);
-      const err = part.isError === true;
+      const err = part.isError;
       const running = result === null && live;
       const interrupted = result === null && !live;
-      const failed = err || interrupted || (result !== null && FAILED_RE.test(result));
+      // 与实现同口径：结构化优先，isError === false 时不再扫文本
+      const failed =
+        interrupted ||
+        err === true ||
+        (err === undefined && result !== null && FAILED_RE.test(result));
 
       if (part.toolName === "bash") {
         const command = args.command;
@@ -593,7 +597,7 @@ describe("createPanelActivityStore：语义细节", () => {
     expect(full.runningCount).toBe(1);
   });
 
-  test("failed：isError 或输出含 [exit code: N]/[timeout]", () => {
+  test("failed：结构化 isError / 行首失败标记 / 中断", () => {
     const store = createPanelActivityStore();
     const a = store.derive([
       msg("a1", "assistant", [
@@ -609,6 +613,26 @@ describe("createPanelActivityStore：语义细节", () => {
     expect(a.terminal.find((t) => t.toolCallId === "b2")!.failed).toBe(false);
     expect(a.files[0].failed).toBe(true);
     expect(a.files[0].entries[0].failed).toBe(true);
+  });
+
+  test("失败判定结构化优先：成功的 diff 正文“引用”标记不算失败", () => {
+    const store = createPanelActivityStore();
+    const a = store.derive([
+      msg("a1", "assistant", [
+        // isError 明确 false ⇒ 正文里出现 [exit code: 1] 也判成功
+        tool("d1", "bash", { command: "git diff x" }, "+ 保留 `[exit code: 1]` 原样前缀", false),
+        // isError 缺失（旧转录）⇒ 退到文本遒底，但标记必须锚在行首
+        tool("d2", "bash", { command: "git diff y" }, "+ 引用 `\\n[exit code: 1] no stdout`"),
+        tool("d3", "bash", { command: "git diff z" }, "+ [timeout] 四个字出现在行中间"),
+        // 真实标记（runBash 以 \n 追加在行尾）⇒ 仍判失败
+        tool("d4", "bash", { command: "false" }, "boom\n[exit code: 1]"),
+      ]),
+    ]);
+    const failed = (id: string) => a.terminal.find((t) => t.toolCallId === id)!.failed;
+    expect(failed("d1")).toBe(false);
+    expect(failed("d2")).toBe(false);
+    expect(failed("d3")).toBe(false);
+    expect(failed("d4")).toBe(true);
   });
 
   test("非字符串 result 序列化为 JSON 文本", () => {

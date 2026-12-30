@@ -22,6 +22,8 @@ export type RemoteToolResult = {
   output: string;
   truncated?: boolean;
   exitCode?: number | null;
+  /** 输出是否为空（不含截断提示）：包层的「exit 1 且无输出不算失败」判据 */
+  noOutput?: boolean;
   totalLines?: number;
   base64?: string;
   mimeType?: string;
@@ -108,7 +110,14 @@ async function remoteBash(
     const output = result.truncated
       ? `${result.stdout}\n…[output truncated at ${Math.round(REMOTE_OUTPUT_CAP_BYTES / 1024)}KB]`
       : result.stdout;
-    return { output, exitCode: result.exitCode, truncated: result.truncated || undefined };
+    return {
+      output,
+      exitCode: result.exitCode,
+      truncated: result.truncated || undefined,
+      // 与本地宿主同口径：远端 git diff --quiet / grep 无匹配也会 exit 1，
+      // 包层靠这个判据豁免（否则远端这类命令会被当失败）
+      noOutput: result.stdout.trim().length === 0,
+    };
   }
 
   // 后台：CLI 子进程 / ssh2 通道统一句柄，输出进内存（tail 256KB 语义对齐 Rust）

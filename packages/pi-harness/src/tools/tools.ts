@@ -125,8 +125,27 @@ function outsideWorkspaceNotice(
   };
 }
 
-function textResult(text: string, details?: unknown) {
-  return { content: [{ type: "text" as const, text }], details };
+function textResult(text: string, details?: unknown, isError?: boolean) {
+  return {
+    content: [{ type: "text" as const, text }],
+    details,
+    ...(isError ? { isError: true as const } : {}),
+  };
+}
+
+/** bash 的非零退出是否属于**结构化失败**（给工具结果置 isError）。
+ *  与上游 pi 同口径：失败由字段决定，不再靠扫输出文本里的 `[exit code: N]`。
+ *  唯一豁免：`exit 1` 且没有任何输出——grep/rg/find/diff/test 的「无匹配/有差异」
+ *  不是失败（与 runBash 给模型的那句说明同口径）；cancelled 走诊断码，也不算失败；
+ *  `exitCode === null`（超时被杀 / 信号自杀）也保持原样，由诊断码路径管。 */
+export function bashExitIsFailure(name: string, data: Record<string, unknown>): boolean {
+  return (
+    name === "bash" &&
+    typeof data.exitCode === "number" &&
+    data.exitCode !== 0 &&
+    data.cancelled !== true &&
+    !(data.exitCode === 1 && data.noOutput === true)
+  );
 }
 
 /** glob 模式（支持 **、*、?）→ 正则；路径分隔符一律按 / 处理 */
@@ -627,7 +646,12 @@ function hostTool(
         if (data.truncated !== undefined) details.truncated = data.truncated;
         if (data.exitCode !== undefined) details.exitCode = data.exitCode;
         if (data.totalLines !== undefined) details.totalLines = data.totalLines;
-        return textResult(output, Object.keys(details).length ? details : undefined);
+        // 与本地路径同一口径（bashExitIsFailure）：远端 bash 的非零退出同样置 isError
+        return textResult(
+          output,
+          Object.keys(details).length ? details : undefined,
+          bashExitIsFailure(name, data as Record<string, unknown>),
+        );
       }
       // 本地路径：执行前落 running 行（崩溃 = 结行缺席，重启后 repair 增强）
       journalToolStart(threadId, toolCallId, name);
@@ -805,8 +829,15 @@ function hostTool(
       }
       // 诊断码合流（text 分支）：cancelled/timedOut/running/sandbox.denied →
       // 尾部标签 + details.diagnostic；details 其余字段由 helper 合并保留
+      // bash 的非零退出是**真失败**：在这里给它结构化落位（isError），不再让
+      // UI/面板/子代理去扫输出里那句 [exit code: N]（对齐上游 pi 的 isError 口径，
+      // 豁免规则见 bashExitIsFailure）
       return applyHostDiagnostic(
-        textResult(output, Object.keys(details).length ? details : undefined),
+        textResult(
+          output,
+          Object.keys(details).length ? details : undefined,
+          bashExitIsFailure(name, data as Record<string, unknown>),
+        ),
         data,
       );
     },

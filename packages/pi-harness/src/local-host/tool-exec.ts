@@ -925,6 +925,10 @@ async function runBash(
     // 等待窗口到点后转后台失败回落杀进程才带 timedOut；输出超限杀进程与用户取消
     // 都不是。cancelled 优先：用户中断语义压过等待窗口到点。
     timedOut: timedOut && !cancelled,
+    // 收集到的 stdout/stderr 是否为空（不含末尾追加的状态标记）：给包层
+    // 「exit 1 且无输出 = grep/diff 的语义，不算失败」提供结构化判据，
+    // 不必去扫输出文本里自己刚追加的那句标记。
+    noOutput: out.trim().length === 0,
     ...(fullOutputPath ? { fullOutputPath } : {}),
     sandbox: sandboxInfo(sandbox, backend, sandboxDenied ? "write" : undefined),
   };

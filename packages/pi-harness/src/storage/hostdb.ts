@@ -719,6 +719,8 @@ export const hostToolCall = (
   sandbox?: SandboxPlan,
 ) =>
   query<{ output: string; truncated?: boolean; exitCode?: number | null; totalLines?: number;
+    /** bash 输出是否为空（不含末尾状态标记）：包层判定 exit 1 豁免用的结构化判据 */
+    noOutput?: boolean;
     sandbox?: HostSandboxInfo;
     /** read 命中图片时 Rust 附加（≤2MiB）：sidecar 转成 image 内容块 */
     base64?: string; mimeType?: string; bytes?: number;

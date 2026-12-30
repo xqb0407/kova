@@ -147,8 +147,17 @@ function isInstructionFile(path: string): boolean {
   return INSTRUCTION_FILE_BASENAMES.has(splitPath(path).base.toLowerCase());
 }
 
-/** sidecar 失败标记：非零退出码 `[exit code: N]`、超时 `[timeout]`（同 ToolFallback/panel-activity） */
-const FAILED_RE = /\[exit code: |\[timeout\]/;
+/** sidecar 失败标记：非零退出码 `[exit code: N]`、超时 `[timeout]`（同 ToolFallback/panel-activity）。
+ *  必须锚在行首：标记是 runBash 以 `\n` 追加在末尾的，而输出里“引用”它的命令
+ *  （git diff / cat / grep 本仓库代码）不该被亮红。 */
+const FAILED_RE = /^\[exit code: \d+\]|^\[timeout\]/m;
+
+/** 失败判定：结构化 isError 优先；只有它缺失（旧转录/侧车未升级）才退回文本标记 */
+function toolFailed(isError: boolean | undefined, output: string): boolean {
+  if (isError === true) return true;
+  if (isError === false) return false;
+  return output.length > 0 && FAILED_RE.test(output);
+}
 
 function resultText(result: unknown): string {
   if (result == null) return "";
@@ -684,7 +693,7 @@ const BashToolUI: ToolCallMessagePartComponent = ({
   const lines = command ? command.split("\n") : [];
   const output = resultText(result);
   const running = status?.type === "running";
-  const failed = isError === true || (!!output && FAILED_RE.test(output));
+  const failed = toolFailed(isError, output);
   const t = useT();
   return (
     <ToolRow
@@ -756,7 +765,7 @@ const fileToolUI =
     const path = strArg(args, "file_path") ?? "";
     const { dir, base } = splitPath(path);
     const output = resultText(result);
-    const failed = isError === true || (!!output && FAILED_RE.test(output));
+    const failed = toolFailed(isError, output);
     // edit/write 成功后的展开区用 @pierre/diffs 视图，old/new 取自
     // panel-activity 的 fileChangeHunks（与面板审查同一份语义）；批量 edit
     // 按成员分块渲染，统计按块求和。失败保留错误输出文本。read 没有展开态——
@@ -1912,7 +1921,7 @@ const GenerateImageToolUI: ToolCallMessagePartComponent = ({
     );
   }
   const output = resultText(result);
-  const failed = isError === true || (!!output && FAILED_RE.test(output));
+  const failed = toolFailed(isError, output);
   // 部分失败（网关只回了一部分图）也带成功首行，若不一并显示，用户会以为
   // 全成。这里宁可多显示一行，也不能把失败信息藏掉。
   const partialFailure = /失败|仅回/u.test(output);
@@ -1979,7 +1988,7 @@ const ScreenshotToolUI: ToolCallMessagePartComponent = ({
       label="屏幕截图"
       icon={<CameraIcon className="size-4 shrink-0" />}
       running={status?.type === "running"}
-      failed={isError === true || (!!output && FAILED_RE.test(output))}
+      failed={toolFailed(isError, output)}
       output={output}
     />
   );
@@ -2121,7 +2130,7 @@ const bgTaskToolUI =
         primary={(strArg(args, "taskId") ?? strArg(args, "id")) || undefined}
         mono
         running={status?.type === "running"}
-        failed={isError === true || (!!output && FAILED_RE.test(output))}
+        failed={toolFailed(isError, output)}
         output={output}
       />
     );
@@ -2139,7 +2148,7 @@ const schedulerToolUI =
         primary={(strArg(args, "name") ?? strArg(args, "taskId")) || undefined}
         mono
         running={status?.type === "running"}
-        failed={isError === true || (!!output && FAILED_RE.test(output))}
+        failed={toolFailed(isError, output)}
         output={output}
       />
     );
@@ -2186,7 +2195,7 @@ const BrowserToolUI: ToolCallMessagePartComponent = ({
       secondary={secondary}
       mono
       running={status?.type === "running"}
-      failed={isError === true || (!!output && FAILED_RE.test(output))}
+      failed={toolFailed(isError, output)}
       output={output}
     />
   );
@@ -2269,7 +2278,7 @@ const McpToolUI: ToolCallMessagePartComponent = ({
         secondary={action === "call" && input ? input : undefined}
         mono
         running={status?.type === "running"}
-        failed={isError === true || (!!output && FAILED_RE.test(output))}
+        failed={toolFailed(isError, output)}
         output={output}
         {...(app ? { onOpenPanel: openApp } : {})}
       />
