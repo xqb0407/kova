@@ -147,17 +147,7 @@ function isInstructionFile(path: string): boolean {
   return INSTRUCTION_FILE_BASENAMES.has(splitPath(path).base.toLowerCase());
 }
 
-/** sidecar 失败标记：非零退出码 `[exit code: N]`、超时 `[timeout]`（同 ToolFallback/panel-activity）。
- *  必须锚在行首：标记是 runBash 以 `\n` 追加在末尾的，而输出里“引用”它的命令
- *  （git diff / cat / grep 本仓库代码）不该被亮红。 */
-const FAILED_RE = /^\[exit code: \d+\]|^\[timeout\]/m;
-
-/** 失败判定：结构化 isError 优先；只有它缺失（旧转录/侧车未升级）才退回文本标记 */
-function toolFailed(isError: boolean | undefined, output: string): boolean {
-  if (isError === true) return true;
-  if (isError === false) return false;
-  return output.length > 0 && FAILED_RE.test(output);
-}
+import { toolFailed } from "@/lib/tools/tool-failed";
 
 function resultText(result: unknown): string {
   if (result == null) return "";

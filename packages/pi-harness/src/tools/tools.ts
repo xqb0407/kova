@@ -133,14 +133,15 @@ function textResult(text: string, details?: unknown, isError?: boolean) {
   };
 }
 
-/** bash 的非零退出是否属于**结构化失败**（给工具结果置 isError）。
+/** 非零退出是否属于**结构化失败**（给工具结果置 isError）。
  *  与上游 pi 同口径：失败由字段决定，不再靠扫输出文本里的 `[exit code: N]`。
+ *  覆盖 bash（前台）与 task_output（后台跑完后查结果）：
  *  唯一豁免：`exit 1` 且没有任何输出——grep/rg/find/diff/test 的「无匹配/有差异」
  *  不是失败（与 runBash 给模型的那句说明同口径）；cancelled 走诊断码，也不算失败；
- *  `exitCode === null`（超时被杀 / 信号自杀）也保持原样，由诊断码路径管。 */
+ *  `exitCode === null`（还在跑 / 超时被杀 / 信号自杀）也保持原样，由诊断码路径管。 */
 export function bashExitIsFailure(name: string, data: Record<string, unknown>): boolean {
   return (
-    name === "bash" &&
+    (name === "bash" || name === "task_output") &&
     typeof data.exitCode === "number" &&
     data.exitCode !== 0 &&
     data.cancelled !== true &&

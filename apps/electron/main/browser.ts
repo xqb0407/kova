@@ -68,6 +68,11 @@ import { AGENT_CSS_MAX_SHEETS, agentCssRejection } from "./browser-css";
 import { beginBrowserAutomation } from "./browser-automation";
 import { resolveGuestOwner } from "./browser-owner";
 import {
+  browserTabUnknownMessage,
+  resolveBrowserTabTarget,
+  withBrowserTabFallbackNote,
+} from "./browser-tab-target";
+import {
   BROWSER_PARTITION,
   clearBrowserPermissions,
   requestBrowserPermissionPrompt,
@@ -1083,7 +1088,9 @@ function holdGuest(wc: WebContents, owner: string | null): WebContents {
     // 挂在这条常驻监听上（而不是 open 时 once）：不会因反复开关累加监听。
     wc.on("devtools-closed", () => {
       logInfo("[browser] devtools closed");
-      void applyEmulation();
+      // 只对本 page 的 guest 补覆盖：若用户已切去别的会话、这个 guest 不属于
+      // 当前 activeToolOwner，也不该弹属主错误（applyEmulation 内部已 try）
+      void applyEmulation(wc);
     });
     // 隔离自检：<webview> guest 必须独立于宿主渲染进程。正常是独立进程（同站点/
     // 同 partition 也不会合并），真有哪天被合并了——重页面 60fps + 大内存会直接
@@ -1178,14 +1185,20 @@ async function waitForGuest(maxMs: number, requireOwner = false): Promise<WebCon
   }
 }
 
-/** 工具动作期间登记调用方 owner：期间 ensureGuest 只认这个会话的 guest。 */
+/** 工具动作期间登记调用方 owner：期间 ensureGuest 只认这个会话的 guest。
+ *  用栈而不是计数：并发两个会话的工具调用交错时，后结束的调用不能把栈弹成
+ *  一个仍在飞的别人的 owner（否则 ensureGuest 的属主检查会按错的 owner 判）。 */
+const toolOwnerStack: string[] = [];
 function withToolOwner<T>(owner: string, fn: () => Promise<T>): Promise<T> {
-  const previous = activeToolOwner;
-  activeToolOwner = owner ?? "";
+  const entry = owner ?? "";
+  toolOwnerStack.push(entry);
+  activeToolOwner = entry;
   return Promise.resolve()
     .then(fn)
     .finally(() => {
-      activeToolOwner = previous;
+      const idx = toolOwnerStack.lastIndexOf(entry);
+      if (idx !== -1) toolOwnerStack.splice(idx, 1);
+      activeToolOwner = toolOwnerStack.length > 0 ? toolOwnerStack[toolOwnerStack.length - 1]! : null;
     });
 }
 
@@ -1231,11 +1244,18 @@ function browserViewportGet(): any {
  *
  *  参数**在 attach 之后**才读：两次并发调用（改尺寸 + 立刻切回自适应）都会按
  *  「此刻的状态」落，不会是慢的那次拿旧参数把新状态盖掉。 */
-async function applyEmulation(): Promise<void> {
+async function applyEmulation(targetWc?: WebContents | null): Promise<void> {
   try {
-    // ensureGuest 可能抛「面板属于另一个会话」：本函数处处是 void 调用（即发即忘），
-    // 不能让任何异常逃出去变成主进程 unhandled rejection
-    const wc = ensureGuest();
+    // 显式给了 targetWc（devtools-closed / bindPage 回调）就只操作那一个 guest，
+    // 不经 ensureGuest()——否则全局 guest 指针若正指向别的会话，会给别人的
+    // 页面压光栅比例、挂 debugger。没传时才走带 activeToolOwner 校验的 ensureGuest。
+    // 本函数处处是 void 调用（即发即忘），任何异常都不外泄成 unhandled rejection。
+    const wc =
+      targetWc !== undefined
+        ? targetWc && !targetWc.isDestroyed()
+          ? targetWc
+          : null
+        : ensureGuest();
     if (!wc) return;
     const before = state.viewport;
     const wantsOverride =
@@ -1294,7 +1314,9 @@ async function withCaptureRaster<T>(fn: () => Promise<T>): Promise<T> {
   try {
     return await fn();
   } finally {
-    await applyEmulation();
+    // 直接按目标 guest 恢复（不依赖此刻 activeToolOwner 仍是本会话）：
+    // 并发调用交错结束时，这里只还原自己刚改过的那个 wc，不碰别的会话
+    await applyEmulation(wc);
   }
 }
 
@@ -2847,7 +2869,7 @@ function bindPage(args: any, sender?: WebContents) {
   page.visible = args.visible !== false;
   // guest 换了（切标签/保活复活/导航重建）：把设备模式的显示比例补上，否则新 guest
   // 按原生 dsf 光栅化，缩进窄面板就糊了
-  void page.api.applyEmulation();
+  void page.api.applyEmulation(page.wc);
   return null;
 }
 
@@ -2871,9 +2893,35 @@ function targetPage(owner: string, tabId = "") {
   return undefined;
 }
 
+/** 该会话已知的标签（渲染端索引 + 已挂载页）。索引还没上报时返回 null：
+ *  「不知道」与「确实没有」必须分开，否则首次驱动会被误判成未知 id。 */
+function knownTabRows(owner: string) {
+  const index = tabIndex.get(owner);
+  const mounted = [...pages.values()].filter(
+    (p) => p.owner === owner && !p.wc.isDestroyed(),
+  );
+  if (!index && mounted.length === 0) return null;
+  return browserTabRows(owner).map((row) => ({
+    tabId: row.tabId,
+    active: row.active,
+    mounted: row.mounted,
+  }));
+}
+
 export async function runTool(name: string, params: any, owner = "", guard?: CancelGuardLike) {
   if (!owner) throw new Error("browser tool call has no conversation owner");
-  const tabId = typeof params?.tabId === "string" ? params.tabId.trim() : "";
+  const requestedTab = typeof params?.tabId === "string" ? params.tabId.trim() : "";
+  // 先判 tabId 属于哪一类：不存在的 id 不该等满 5 秒，也不该逼模型再调一次
+  // browser_tabs（现场：模型编出 mcp:2 / t2:13684，每次白等 5s + 多一轮往返）。
+  const tabTarget = resolveBrowserTabTarget(requestedTab, knownTabRows(owner));
+  if (tabTarget.kind === "unknown") {
+    throw new Error(browserTabUnknownMessage(requestedTab, tabTarget.validIds));
+  }
+  const tabId = tabTarget.kind === "fallback" ? tabTarget.tabId : requestedTab;
+  const fallbackNote =
+    tabTarget.kind === "fallback"
+      ? `note: browser tab "${requestedTab}" is not in this conversation; used "${tabTarget.tabId}" instead.`
+      : "";
   // 页面由渲染端按会话保活挂载：任何动作都可能撞上「pane 刚被驱动、guest 还在
   // attach」的窗口（后台会话首次驱动、被 LRU 驱逐后重新唤起），统一等一段，
   // 而不是只对 browser_navigate 等（其余动作过去会直接报面板没开）
@@ -2890,16 +2938,17 @@ export async function runTool(name: string, params: any, owner = "", guard?: Can
     );
   }
   if (!page) throw new Error(PANEL_NOT_OPEN);
+  const finish = (value: any) => withBrowserTabFallbackNote(value, fallbackNote);
   // 站点级授权（P4）：默认全部放行，用户在设置页按站点可改判为「禁止 / 每次询问」
   if (name === "browser_evaluate") await ensureAgentDebugConsent(page, "evaluate");
   else if (name === "browser_console") await ensureAgentDebugConsent(page, "console");
   else if (name === "browser_network") await ensureAgentDebugConsent(page, "network");
   // 感知类工具（console / network）不是页面动作：直接读该页的缓冲
-  if (name === "browser_console") return page.api.browserConsoleRead(params ?? {});
-  if (name === "browser_network") return page.api.browserNetwork(params ?? {});
+  if (name === "browser_console") return finish(page.api.browserConsoleRead(params ?? {}));
+  if (name === "browser_network") return finish(page.api.browserNetwork(params ?? {}));
   // 登录填表（P3b）：密码只进页面，返回值只有"填了哪个账号"
-  if (name === "browser_fill_login") return fillSavedLogin(page, params ?? {});
-  return page.api.runTool(name, params, owner, guard);
+  if (name === "browser_fill_login") return finish(fillSavedLogin(page, params ?? {}));
+  return finish(await page.api.runTool(name, params, owner, guard));
 }
 
 export async function captureLive(params: any, owner: string, guard?: CancelGuardLike) {
@@ -2907,7 +2956,12 @@ export async function captureLive(params: any, owner: string, guard?: CancelGuar
     const shot = await import("./browser-shot");
     return shot.capture(params.url.trim(), params.maxDim ?? null, params.quality ?? null, guard);
   }
-  const tabId = typeof params?.tabId === "string" ? params.tabId.trim() : "";
+  const requestedTab = typeof params?.tabId === "string" ? params.tabId.trim() : "";
+  const target = resolveBrowserTabTarget(requestedTab, owner ? knownTabRows(owner) : null);
+  if (target.kind === "unknown") {
+    throw new Error(browserTabUnknownMessage(requestedTab, target.validIds));
+  }
+  const tabId = target.kind === "fallback" ? target.tabId : requestedTab;
   const page = owner ? targetPage(owner, tabId) : undefined;
   if (!page) throw new Error(PANEL_NOT_OPEN);
   return page.api.captureLive(params, owner, guard);
@@ -2989,7 +3043,9 @@ function formatTabRows(rows: ReturnType<typeof browserTabRows>, note: string): s
   if (rows.length === 0) {
     return (
       "No browser tabs in this conversation yet. Call browser_open_tab to open one " +
-      "(or browser_navigate, which opens a tab if needed)."
+      "(or browser_navigate, which opens a tab if needed). " +
+      "If you just re-opened the browser panel, its tab index can lag a moment — " +
+      "call browser_navigate first, then re-list."
     );
   }
   const lines = rows.map((t) => {

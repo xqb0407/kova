@@ -3,6 +3,7 @@
 import type { ToolCallMessagePartComponent } from "@assistant-ui/react";
 import { GlobeIcon } from "lucide-react";
 import { toolCategory } from "@/lib/tools/tool-category";
+import { toolFailed } from "@/lib/tools/tool-failed";
 import { SandboxBadge, ToolRow } from "./tool-row.aui";
 
 /** 浏览器工具正常走 BrowserToolUI（resolveToolUI 按前缀分发）；这里保留图标兜底，
@@ -32,20 +33,6 @@ function resultText(result: unknown): string {
   if (result == null) return "";
   if (typeof result === "string") return result;
   return JSON.stringify(result, null, 2);
-}
-
-/** sidecar 的失败标记：非零退出码输出 `\n[exit code: N]`，超时输出 `\n[timeout]`（码 0 无标记）。
- *  必须锚在行首：标记是 runBash 以 `\n` 追加在输出末尾的，而输出里“引用”这段文本的
- *  命令（git diff / cat / grep 本仓库代码、翻日志）不该被亮成失败。 */
-function isFailedOutput(text: string): boolean {
-  return /^\[exit code: \d+\]|^\[timeout\]/m.test(text);
-}
-
-/** 失败判定：结构化 isError 优先，只有它缺失（旧转录/侧车未升级）才退回文本标记 */
-function toolFailed(isError: boolean | undefined, output: string): boolean {
-  if (isError === true) return true;
-  if (isError === false) return false;
-  return output.length > 0 && isFailedOutput(output);
 }
 
 /**

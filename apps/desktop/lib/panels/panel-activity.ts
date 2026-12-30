@@ -3,6 +3,7 @@
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { useAui, type ThreadMessage } from "@assistant-ui/react";
 import { parseWebSearchResults } from "@/lib/pi/web-search";
+import { toolFailed } from "@/lib/tools/tool-failed";
 
 /**
  * Agent 活动派生层：把当前线程消息流里的 tool-call parts 归并为
@@ -29,27 +30,8 @@ import { parseWebSearchResults } from "@/lib/pi/web-search";
  *    （header 角标 / files / terminal 标签 / activity 视图）零重渲染。
  */
 
-/** sidecar bash 失败标记：非零退出码 `\n[exit code: N]`、超时 `\n[timeout]`（同 ToolFallback 的判定）。
- *  拒绝文本兜底：审批拒绝/hook block 的 reason 会原样成为工具结果（isError 标记
- *  在侧车未升级/旧转录等路径可能缺失），前缀匹配保证这类结果仍判失败。
- *  **必须锚在行首**：标记由 runBash 以 `\n` 前缀追加在输出末尾，而「引用」这段文本的
- *  输出（cat/grep 本文件、git diff、翻日志）不该被判失败——没有 `^` 时 diff 正文里
- *  的 `[exit code: 1]` 会把一次成功的 git diff 亮成红的（实测踩过）。 */
-export const FAILED_RE = /^\[exit code: \d+\]|^\[timeout\]|^User rejected this tool call\./m;
-
-/** 失败判定：**结构化信号优先**，文本标记只当兜底。
- *  - `isError === true` ⇒ 失败；
- *  - `isError === false` ⇒ 明确的成功，不再扫文本（输出里可能引用标记）；
- *  - `isError === undefined`（旧转录 / 侧车未升级 / 审批拒绝文本）才退回文本标记。 */
-function toolFailed(
-  isError: boolean | undefined,
-  result: string | null,
-  interrupted: boolean,
-): boolean {
-  if (interrupted || isError === true) return true;
-  if (isError === false) return false;
-  return result !== null && FAILED_RE.test(result);
-}
+/** 失败判定与正则统一收敛在 `@/lib/tools/tool-failed`（与 tool-row / tool-fallback 同源） */
+export { FAILED_RE } from "@/lib/tools/tool-failed";
 
 export type TerminalEntry = {
   toolCallId: string;
@@ -481,7 +463,7 @@ export function createPanelActivityStore(): PanelActivityStore {
   function cachedFile(
     toolCallId: string,
     op: "edit" | "write",
-    change: ReturnType<typeof fileChangeHunks> & {},
+    change: NonNullable<ReturnType<typeof fileChangeHunks>>,
     result: string | null,
     err: boolean | undefined,
     interrupted: boolean,

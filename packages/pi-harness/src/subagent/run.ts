@@ -574,10 +574,10 @@ export class SubagentRun {
           content?: { type: string; text?: string }[];
           details?: { error?: unknown };
         };
-        const text = (result?.content ?? [])
+        const rawText = (result?.content ?? [])
           .map((c) => (c.type === "text" ? (c.text ?? "") : ""))
-          .join("\n")
-          .trim();
+          .join("\n");
+        const text = rawText.trim();
         const firstLine = text.split("\n")[0] ?? "";
         this.opts.onActivity?.({
           kind: "tool",
@@ -585,11 +585,20 @@ export class SubagentRun {
           toolCallId: event.toolCallId,
           toolName: event.toolName,
           resultSummary: firstLine ? firstLine.slice(0, 100) : undefined,
+          // 事件自带的 isError 是唯一权威信号（write/edit 抛错、审批拒绝都带它，
+          // 它们不一定有 details.error）；isError=false（含 grep 无输出的豁免）
+          // 时正文里“引用”的标记不算失败。未带 isError 时退回行首标记兜底，
+          // 但不 trim 前的行首判断要排除 runBash 的豁免说明行。
           failed:
-            result?.details?.error !== undefined ||
-            // 行首锚点：输出里“引用”失败标记（diff/cat/grep 本仓库代码、翻日志）
-            // 不算失败；真实标记是 runBash 以 `\n` 追加在行尾的，必定占一行开头
-            /^\[exit code: \d+\]|^\[timeout\]/m.test(text),
+            event.isError === true ||
+            (event.isError !== false &&
+              (result?.details?.error !== undefined ||
+                rawText.split("\n").some(
+                  (line) =>
+                    (line.startsWith("[exit code:") &&
+                      !line.startsWith("[exit code: 1] no stdout")) ||
+                    line.startsWith("[timeout]"),
+                ))),
           at: Date.now(),
         });
         break;

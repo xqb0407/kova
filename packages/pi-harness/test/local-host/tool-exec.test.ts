@@ -442,6 +442,21 @@ describe("local-host bash/task/http", () => {
     expect(fail.output).toContain("exit code: 7");
   });
 
+  test("bash 退出码 1 且无输出：给 no matches 语义，不冒充执行失败", async () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, "a.txt"), "hello\n");
+    const miss = await call("bash", dir, { command: "grep -n needlex a.txt" });
+    expect(miss.exitCode).toBe(1);
+    expect(String(miss.output)).toContain("no stdout");
+    expect(String(miss.output)).toContain("no matches");
+    // 失败标记本身不能改形状：面板/子代理/脚本靠 `[exit code: 1]` 判定失败
+    expect(String(miss.output)).toContain("[exit code: 1]");
+    // 其它非零码保持原文案，不把真正的失败说成「没搜到」
+    const hard = await call("bash", dir, { command: "exit 2" });
+    expect(String(hard.output)).toContain("exit code: 2");
+    expect(String(hard.output)).not.toContain("no stdout");
+  });
+
   test("bash runInBackground 返回 taskId，task_output/task_stop 可用", async () => {
     const dir = tempDir();
     const started = await call("bash", dir, {

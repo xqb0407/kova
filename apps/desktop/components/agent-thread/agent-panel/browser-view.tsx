@@ -988,7 +988,8 @@ export const BrowserView: FC<{
    *  以及压根没缩小（手机预设比面板窄，原生比例本来就是 1:1）。 */
   const rasterScale = !fixed || dragScale !== null || effScale >= 0.98 ? 1 : effScale * dpr;
   useEffect(() => {
-    if (!isDesktop() || !fixed) return;
+    // 切回自适应（fixed=false）时 rasterScale=1 也照常上报，确保主进程清掉覆盖
+    if (!isDesktop()) return;
     let cancelled = false;
     // 面板刚挂载、guest 还没 bind 时主进程找不到页，命令会落空：退避重试几次
     const push = (attempt: number) => {

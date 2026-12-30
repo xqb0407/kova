@@ -35,9 +35,15 @@ describe("bashExitIsFailure", () => {
     expect(bashExitIsFailure("bash", {})).toBe(false);
   });
 
-  test("只认 bash：其他工具的非零字段不参与", () => {
+  test("只认 bash / task_output：其他工具的非零字段不参与", () => {
     expect(bashExitIsFailure("read", { exitCode: 2 })).toBe(false);
     expect(bashExitIsFailure("http", { exitCode: 1, noOutput: false })).toBe(false);
+  });
+
+  test("task_output：后台跑完的非零退出同样判失败，exit 1 无输出豁免，运行中不判", () => {
+    expect(bashExitIsFailure("task_output", { exitCode: 2, running: false, noOutput: false })).toBe(true);
+    expect(bashExitIsFailure("task_output", { exitCode: 1, running: false, noOutput: true })).toBe(false);
+    expect(bashExitIsFailure("task_output", { exitCode: null, running: true })).toBe(false);
   });
 
   test("远端缺少 noOutput 字段时按有输出处理（保守判失败）", () => {

@@ -250,9 +250,10 @@ function persistReadState(): void {
 }
 
 /**
- * 写前读状态守卫：已有文件必须在本进程内被完整读过（Read/Write/Edit 或可信的
- * Bash 读命令回填的记录），且磁盘内容自那以后没有变化；未读或被截断的读视图
- * 要求先重读，内容变更要求重读后再改。
+ * 写前读状态守卫：已有文件须在本会话有非截断的读视图（Read/Write/Edit 或可信的
+ * Bash 读命令回填；带 offset/limit 的局部读也算——放宽是为了大文件分页读完一页
+ * 即可改，真正的防覆盖底线是下面的 contentHash 必须与磁盘现值一致）。
+ * 未读或仅截断读视图要求先读一页；内容变更要求重读后再改。
  */
 function ensureReadStateBytes(
   full: string,
@@ -991,7 +992,11 @@ async function runBash(
           : timedOut
             ? `\n[could not be moved to background after ${waitWindowLabel(timeoutMs)} — the process was killed before completion. Output above is what was collected before the kill. For long-running commands pass runInBackground:true and poll with task_output, or split the work into shorter steps.]`
             : `\n[terminated by signal after ${elapsedSeconds}s — exit code unavailable. Output above is what was collected. If this was intentional, ignore; otherwise check the command for a stray kill/self-termination.]`
-        : `\n[exit code: ${exitCode}]`;
+        : exitCode === 1 && out.trim() === ""
+          ? // 保留 `[exit code: 1]` 原样形状：结构化 isError 优先（bashExitIsFailure 已对
+            // 这类输出豁免置位），文本标记退为旧转录/外部读方兜底；不能改形状。
+            `\n[exit code: 1] no stdout — for grep/rg/find/diff/test this usually means "no matches" / "false", not a failure: do not conclude that a file or the repo changed.`
+          : `\n[exit code: ${exitCode}]`;
   const sandboxHint =
     backend === "seatbelt" && exitCode !== null && exitCode !== 0
       ? "\n[sandbox] write isolation is active; 'Operation not permitted' means the path is outside the allowed write roots."
@@ -1196,7 +1201,12 @@ async function handleTaskOutput(inner: any, owner: string, guard: CancelGuard): 
       : task.exitCode === null
         ? ""
         : `\n[exited with code ${task.exitCode}]`;
-  return { output: `${out}${status}`, running: task.running, exitCode: task.exitCode };
+  return {
+    output: `${out}${status}`,
+    running: task.running,
+    exitCode: task.exitCode,
+    noOutput: out.trim().length === 0,
+  };
 }
 
 function handleTaskStop(inner: any, owner: string): any {

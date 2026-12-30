@@ -1099,7 +1099,7 @@ async function waitForConnections(
 }
 
 /** 查询里点名了待连接服务器（dbx 正在连接）：等一次再重查，
- *  否则模型只能走「改词重试」或先 status 再回来（ZCode ToolSearch 同构）。
+ *  否则模型只能走「改词重试」或先 status 再回来（成熟项目 ToolSearch 同构）。
  *
  *  判定故意收紧到「命名空间写法」：`mcp__dbx__…` / `dbx__…` / `dbx.…`。
  *  只看 `\bdbx\b` 会被普通英文词误伤（内置服务器就叫 plan / phone / wiki），
