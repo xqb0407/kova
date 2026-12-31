@@ -30,7 +30,7 @@ impl SettingsView {
                     .text_size(px(11.))
                     .line_height(px(16.))
                     .text_color(content(0.5))
-                    .child("Create an editable SKILL.md."),
+                    .child("创建可编辑的 SKILL.md。"),
             )
             .child(
                 div()
@@ -44,8 +44,8 @@ impl SettingsView {
             .child(
                 div().mb_2().flex().gap_1().children(
                     [
-                        ("project", "Project", ".agents/skills"),
-                        ("user", "Personal", "~/.agents/skills"),
+                        ("project", "项目", ".agents/skills"),
+                        ("user", "个人", "~/.agents/skills"),
                     ]
                     .into_iter()
                     .map(|(value, label, hint)| {
@@ -98,7 +98,7 @@ impl SettingsView {
                         .mb_2()
                         .text_size(px(12.))
                         .text_color(content(0.5))
-                        .child("Use lowercase letters, numbers, and hyphens."),
+                        .child("仅可使用小写字母、数字和连字符。"),
                 )
             })
             .child(
@@ -111,7 +111,7 @@ impl SettingsView {
                         div()
                             .id("cancel-skill")
                             .role(Role::Button)
-                            .aria_label("Cancel")
+                            .aria_label("取消")
                             .px_2()
                             .py_1()
                             .rounded_md()
@@ -131,7 +131,7 @@ impl SettingsView {
                         div()
                             .id("create-skill")
                             .role(Role::Button)
-                            .aria_label("Create skill")
+                            .aria_label("创建技能")
                             .px_2()
                             .py_1()
                             .rounded_md()
@@ -145,7 +145,7 @@ impl SettingsView {
                                     cx.listener(|this, _, _, cx| this.submit_management(cx)),
                                 )
                             })
-                            .child(if busy { "Creating…" } else { "Create" }),
+                            .child(if busy { "创建中…" } else { "创建" }),
                     ),
             )
             .into_any_element()
@@ -163,7 +163,7 @@ impl SettingsView {
             }
             std::fs::read_to_string(path)
                 .map(super::super::skill_document::DocumentData::new)
-                .map_err(|e| format!("Could not read SKILL.md. {e}"))
+                .map_err(|e| format!("无法读取 SKILL.md。{e}"))
         });
         self.skill_preview_task = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
@@ -216,8 +216,8 @@ impl SettingsView {
             .py_8()
             .map(|d| if preview_open { d.px_4() } else { d.px_8() })
             .child(page_header(
-                "Skills",
-                "Discover and manage file skills from project, personal, and harness folders.",
+                "技能",
+                "发现并管理项目、个人与插件目录中的技能。",
             ))
             .child(
                 div()
@@ -270,7 +270,7 @@ impl SettingsView {
                             .child(
                                 icon_action(
                                     "refresh-skills",
-                                    "Refresh skills",
+                                    "刷新技能",
                                     "refresh-cw",
                                     24.,
                                     14.,
@@ -290,15 +290,15 @@ impl SettingsView {
                         secondary_button(
                             "add-skill",
                             if adding {
-                                "Close skill form"
+                                "关闭技能表单"
                             } else {
-                                "Add skill"
+                                "添加技能"
                             },
                             false,
                             busy,
                         )
                         .debug_selector(|| "settings-add-skill".into())
-                        .child(if adding { "Close" } else { "Add skill" })
+                        .child(if adding { "Close" } else { "添加技能" })
                         .on_click(cx.listener(|this, _, window, cx| {
                             if this
                                 .management
@@ -330,7 +330,7 @@ impl SettingsView {
                     .text_size(px(12.))
                     .line_height(px(16.))
                     .text_color(content(0.45))
-                    .child("Loading skills…"),
+                    .child("正在加载技能…"),
             );
         } else {
             let mut rows = Vec::new();
@@ -342,9 +342,9 @@ impl SettingsView {
                         .text_size(px(12.))
                         .text_color(content(0.45))
                         .child(if self.discovery.skills.is_empty() {
-                            "No skills yet."
+                            "暂无技能。"
                         } else {
-                            "No matching skills"
+                            "没有匹配的技能"
                         })
                         .into_any_element(),
                 );
@@ -380,7 +380,7 @@ impl SettingsView {
                                     div()
                                         .id("preview-name")
                                         .role(Role::Button)
-                                        .aria_label(format!("Preview {}", skill.name))
+                                        .aria_label(format!("预览 {}", skill.name))
                                         .min_w_0()
                                         .flex_1()
                                         .truncate()
@@ -421,7 +421,7 @@ impl SettingsView {
                                 )
                                 .child(self.toggle(
                                     "include-skill",
-                                    format!("Include {} in MonoCode catalog", skill.name),
+                                    format!("在 Kova 目录中启用 {}", skill.name),
                                     enabled,
                                     false,
                                     cx,
@@ -463,7 +463,7 @@ impl SettingsView {
                                 .child(
                                     icon_action(
                                         "skill-preview",
-                                        format!("Preview skill {name}"),
+                                        format!("预览技能 {name}"),
                                         "eye",
                                         20.,
                                         12.,
@@ -481,7 +481,7 @@ impl SettingsView {
                                 .child(
                                     icon_action(
                                         "skill-copy",
-                                        format!("Copy path of {name}"),
+                                        format!("复制 {name} 的路径"),
                                         "copy",
                                         20.,
                                         12.,
@@ -500,7 +500,7 @@ impl SettingsView {
                                 .child(
                                     icon_action(
                                         "skill-reveal",
-                                        format!("Reveal {name} in file explorer"),
+                                        format!("在文件管理器中显示 {name}"),
                                         "folder-open",
                                         20.,
                                         12.,
@@ -524,7 +524,7 @@ impl SettingsView {
             );
         }
         list = list.child(div().pt_3().text_size(px(12.)).line_height(px(16.)).text_color(content(0.4))
-            .child("Hidden skills stay on disk but leave MonoCode's picker. Provider-managed skills and commands are unchanged."));
+            .child("隐藏的技能仍保留在磁盘上，但不会出现在 Kova 的选择列表中；提供商托管的技能与命令不受影响。"));
         let surface = self.skill_surface.clone();
         let view = cx.weak_entity();
         let mut layout = div()
@@ -598,7 +598,7 @@ impl SettingsView {
                     .id("skill-preview-pane")
                     .debug_selector(|| "skill-preview-pane".into())
                     .role(Role::Region)
-                    .aria_label("Skill preview")
+                    .aria_label("技能预览")
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
@@ -628,7 +628,7 @@ impl SettingsView {
                             .child(
                                 icon_action(
                                     "close-skill-preview",
-                                    "Close skill preview",
+                                    "关闭技能预览",
                                     "x",
                                     24.,
                                     14.,
@@ -684,7 +684,7 @@ impl SettingsView {
                         } else if let Some(document) = document {
                             document.into_any_element()
                         } else {
-                            note("Loading skill…")
+                            note("正在加载技能…")
                         },
                     )),
             );
@@ -695,7 +695,7 @@ impl SettingsView {
         div()
             .id("skill-document-mode")
             .role(Role::TabList)
-            .aria_label("Markdown view")
+            .aria_label("Markdown 视图")
             .flex()
             .rounded_md()
             .border_1()
@@ -703,13 +703,16 @@ impl SettingsView {
             .bg(content(0.1))
             .p(px(2.))
             .children(
-                [(false, "Preview"), (true, "Source")]
+                [(false, "预览"), (true, "源码")]
                     .into_iter()
                     .map(|(value, label)| {
                         div()
                             .id(label)
                             .debug_selector(move || {
-                                format!("settings-skill-document-{}", label.to_lowercase())
+                                format!(
+                                    "settings-skill-document-{}",
+                                    if value { "source" } else { "preview" }
+                                )
                             })
                             .role(Role::Tab)
                             .aria_label(label)

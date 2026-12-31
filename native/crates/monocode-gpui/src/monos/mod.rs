@@ -295,7 +295,7 @@ impl Monos {
                 Some(error),
             ),
         };
-        let (bridge, rx) = if cx.is_test() {
+        let (bridge, rx) = if cx.is_test() || !prefs.monos {
             (None, None)
         } else {
             match mono::bridge::Server::start() {
@@ -407,19 +407,21 @@ impl Monos {
                 }
             }));
         }
-        this._clock = Some(cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_secs(10))
-                    .await;
-                if this
-                    .update_in(cx, |this, window, cx| this.tick(window, cx))
-                    .is_err()
-                {
-                    break;
+        if this.prefs.monos {
+            this._clock = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_secs(10))
+                        .await;
+                    if this
+                        .update_in(cx, |this, window, cx| this.tick(window, cx))
+                        .is_err()
+                    {
+                        break;
+                    }
                 }
-            }
-        }));
+            }));
+        }
         if this.prefs.monos
             && let Some(id) = active.filter(|id| this.roster.get(id).is_some())
         {

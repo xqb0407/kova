@@ -12,6 +12,7 @@ pub(crate) enum Section {
     Keybindings,
     Chat,
     Providers,
+    Plugins,
     Mcp,
     Skills,
     Monos,
@@ -22,41 +23,47 @@ pub(crate) enum Section {
 
 pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
     (
-        "App",
+        "应用",
         &[
             Section::General,
-            Section::Connections,
             Section::Appearance,
             Section::Keybindings,
         ],
     ),
     (
-        "Agents",
+        "智能体",
         &[
             Section::Chat,
             Section::Providers,
-            Section::Mcp,
+            Section::Plugins,
             Section::Skills,
-            Section::Monos,
+            Section::Mcp,
         ],
     ),
     (
-        "Workspace",
-        &[Section::Inbox, Section::Archive, Section::Worktrees],
+        "工作区",
+        &[
+            Section::Connections,
+            Section::Inbox,
+            Section::Archive,
+            Section::Worktrees,
+        ],
     ),
 ];
 
 impl Section {
+    /// Settings rail entries exposed in Kova Native. Monos stays in the enum
+    /// for deserializing old state only.
     pub(crate) const ALL: [Section; 12] = [
         Section::General,
-        Section::Connections,
         Section::Appearance,
         Section::Keybindings,
         Section::Chat,
         Section::Providers,
-        Section::Mcp,
+        Section::Plugins,
         Section::Skills,
-        Section::Monos,
+        Section::Mcp,
+        Section::Connections,
         Section::Inbox,
         Section::Archive,
         Section::Worktrees,
@@ -69,6 +76,7 @@ impl Section {
             Section::Keybindings => "keybindings",
             Section::Chat => "chat",
             Section::Providers => "providers",
+            Section::Plugins => "plugins",
             Section::Mcp => "mcp",
             Section::Skills => "skills",
             Section::Monos => "monos",
@@ -79,74 +87,63 @@ impl Section {
     }
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Section::General => "General",
-            Section::Connections => "Connections",
-            Section::Appearance => "Appearance",
-            Section::Keybindings => "Keybindings",
-            Section::Chat => "Chat",
-            Section::Providers => "Providers",
+            Section::General => "通用",
+            Section::Connections => "连接",
+            Section::Appearance => "外观",
+            Section::Keybindings => "快捷键",
+            Section::Chat => "对话",
+            Section::Providers => "模型",
+            Section::Plugins => "插件",
             Section::Mcp => "MCP",
-            Section::Skills => "Skills",
+            Section::Skills => "技能",
             Section::Monos => "Monos",
-            Section::Inbox => "Inbox",
-            Section::Archive => "Archive",
-            Section::Worktrees => "Worktrees",
+            Section::Inbox => "收件箱",
+            Section::Archive => "归档",
+            Section::Worktrees => "Worktree",
         }
     }
     pub(crate) fn description(self) -> &'static str {
         match self {
-            Section::General => {
-                "The build you are running, how MonoCode reaches you, and the panels it shows."
-            }
-            Section::Connections => "Connect your machines and run agents remotely through SSH.",
-            Section::Appearance => {
-                "Theme, tint, translucency, workspace layout, and conversation backgrounds."
-            }
-            Section::Keybindings => {
-                "Every shortcut the workspace handles, from the app menu and the key handler."
-            }
-            Section::Chat => {
-                "How transcripts read, what the composer does with a follow-up, how files save, and how diffs open."
-            }
-            Section::Providers => {
-                "Provider accounts, agent CLIs MonoCode can drive, and the model new sessions start with."
-            }
-            Section::Mcp => "Find MCP servers across providers and manage their connections.",
-            Section::Skills => {
-                "Discover and manage file skills from project, personal, and harness folders."
-            }
-            Section::Monos => "The resident agent beside your tabs, and which projects have one.",
-            Section::Inbox => {
-                "Manage Inbox services and notification preferences for each project."
-            }
-            Section::Archive => "Projects and conversations you have archived.",
-            Section::Worktrees => "Manage additional worktrees for each project.",
+            Section::General => "版本、提醒与 Kova Native 工作区面板。",
+            Section::Connections => "连接其他机器与手机。",
+            Section::Appearance => "主题、色调、透明效果、工作区布局与会话背景。",
+            Section::Keybindings => "应用菜单与快捷键处理器支持的全部快捷键。",
+            Section::Chat => "对话显示方式、追问行为、文件保存与 diff 打开方式。",
+            Section::Providers => "原生宿主提供的 Kova 模型，以及新会话默认模型。",
+            Section::Plugins => "管理已安装插件；开关即时热重载其中的技能、MCP、子智能体与钩子。",
+            Section::Mcp => "发现并管理各提供商的 MCP 服务器与连接。",
+            Section::Skills => "发现并管理项目、个人与插件目录中的技能。",
+            Section::Monos => "标签页旁的常驻智能体，以及哪些项目启用。",
+            Section::Inbox => "管理收件箱服务与每个项目的通知偏好。",
+            Section::Archive => "已归档的项目与会话。",
+            Section::Worktrees => "管理每个项目的附加 worktree。",
         }
     }
     fn keywords(self) -> &'static str {
         match self {
-            Section::General => "version update sounds notifications notes rail",
-            Section::Connections => "ssh remote host machine server environment always on",
+            Section::General => "version update sounds notifications notes rail general 通用",
+            Section::Connections => "ssh remote host machine server environment always on connections 连接",
             Section::Appearance => {
-                "theme dark light color accent glass blur zoom scale wallpaper rail sidebar"
+                "theme dark light color accent glass blur zoom scale wallpaper rail sidebar appearance 外观"
             }
-            Section::Keybindings => "shortcut hotkey keyboard binding",
+            Section::Keybindings => "shortcut hotkey keyboard binding keybindings 快捷键",
             Section::Chat => {
-                "transcript composer prompt message diff review layout format save editor"
+                "transcript composer prompt message diff review layout format save editor chat 对话"
             }
             Section::Providers => {
-                "account sign in login model harness claude codex gemini cli default hooks"
+                "kova model provider default context effort thinking providers models 模型"
             }
+            Section::Plugins => "plugin marketplace installed enable disable components plugins 插件",
             Section::Mcp => {
-                "tools servers connections oauth authenticate login claude codex cursor opencode"
+                "tools servers connections oauth authenticate login claude codex cursor opencode mcp"
             }
-            Section::Skills => "skill instructions prompt",
+            Section::Skills => "skill instructions prompt skills 技能",
             Section::Monos => "mono resident agent mascot claim project title bar",
             Section::Inbox => {
-                "github gitlab linear jira atlassian azure devops connect token integration"
+                "github gitlab linear jira atlassian azure devops connect token integration inbox 收件箱"
             }
-            Section::Archive => "archived restore delete hidden",
-            Section::Worktrees => "git branch worktree working copy project create delete",
+            Section::Archive => "archived restore delete hidden archive 归档",
+            Section::Worktrees => "git branch worktree working copy project create delete 工作树",
         }
     }
     /// SettingsRail.tsx's SECTION_ICONS.
@@ -158,6 +155,7 @@ impl Section {
             Section::Keybindings => "keyboard",
             Section::Chat => "message-square",
             Section::Providers => "bot",
+            Section::Plugins => "zap",
             Section::Mcp => "globe",
             Section::Skills => "sparkles",
             Section::Monos => "ghost",
@@ -170,48 +168,6 @@ impl Section {
 
 /// SETTINGS_INDEX: (id, section, label, keywords).
 pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
-    (
-        "remote-machines",
-        Section::Connections,
-        "Your machines",
-        "ssh remote connect host server environment",
-    ),
-    (
-        "mobile-access",
-        Section::Connections,
-        "Your phones",
-        "phone iphone android mobile app pair qr code device revoke remove testflight",
-    ),
-    (
-        "mobile-remote",
-        Section::Connections,
-        "Connect away from home",
-        "router port upnp nat remote address public hostname vpn wifi",
-    ),
-    (
-        "mcp-servers",
-        Section::Mcp,
-        "MCP servers",
-        "claude tools connections oauth authenticate login add remove",
-    ),
-    (
-        "monos-enabled",
-        Section::Monos,
-        "Show monos",
-        "mono agent rail hide",
-    ),
-    (
-        "rail-monos-pinned",
-        Section::Monos,
-        "Pin monos to the icon rail",
-        "mono rail compact collapsed icons top divider project picker",
-    ),
-    (
-        "mono-list",
-        Section::Monos,
-        "Your monos",
-        "mono reset soul name projects sessions sidebar visibility hidden show",
-    ),
     (
         "project-worktrees",
         Section::Worktrees,
@@ -235,18 +191,6 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         Section::General,
         "Notifications",
         "notify alert toast permission reminder background",
-    ),
-    (
-        "notes",
-        Section::General,
-        "Notes",
-        "notebook markdown rail scratchpad",
-    ),
-    (
-        "quick-composer",
-        Section::General,
-        "Quick composer",
-        "spotlight global shortcut hotkey floating prompt anywhere",
     ),
     (
         "working-agents",
@@ -418,12 +362,6 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "spelling spell check autocorrect typo macos composer",
     ),
     (
-        "composer-mascot",
-        Section::Chat,
-        "Composer mascot",
-        "runner animation coin fun",
-    ),
-    (
         "format-on-save",
         Section::Chat,
         "Format on save",
@@ -436,94 +374,10 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "unified editor review changes working tree",
     ),
     (
-        "empty-session",
-        Section::Chat,
-        "Empty session",
-        "ink dither trails ripple games pacman snake arcade fun",
-    ),
-    (
-        "agent-clis",
+        "kova-models",
         Section::Providers,
-        "Agent CLIs",
-        "codex opencode cursor grok pi omp fx hermes antigravity devin kova binary path",
-    ),
-    (
-        "background-model",
-        Section::Providers,
-        "Background model",
-        "title generation commit message branch worktree name pull request haiku fast small",
-    ),
-    (
-        "provider-accounts",
-        Section::Providers,
-        "Provider accounts",
-        "account sign in login rename remove delete credentials profile usage limit quota exhausted",
-    ),
-    (
-        "show-remaining-usage",
-        Section::Providers,
-        "Show remaining usage",
-        "usage limit meter bar left used quota percent",
-    ),
-    (
-        "mask-emails",
-        Section::Providers,
-        "Mask account emails",
-        "email privacy blur hide screenshot account",
-    ),
-    (
-        "claude-hooks",
-        Section::Providers,
-        "Claude Code hooks",
-        "pretooluse settings.json block command notification",
-    ),
-    (
-        "claude-entrypoint",
-        Section::Providers,
-        "Identify as Monocode to Claude",
-        "entrypoint sdk-cli label usage limit 5-hour window rate experimental",
-    ),
-    (
-        "idle-agents",
-        Section::Providers,
-        "Keep idle agents ready",
-        "memory ram cpu performance process warm park background",
-    ),
-    (
-        "project-notifications",
-        Section::Inbox,
-        "Project notifications",
-        "mute resume sounds banners reminders categories",
-    ),
-    (
-        "github",
-        Section::Inbox,
-        "GitHub",
-        "gh cli connect pull request sign in",
-    ),
-    (
-        "gitlab",
-        Section::Inbox,
-        "GitLab",
-        "token self-managed merge request connect",
-    ),
-    (
-        "azuredevops",
-        Section::Inbox,
-        "ADO",
-        "azure devops boards repos pull request pat organization connect",
-    ),
-    (
-        "jira",
-        Section::Inbox,
-        "Jira",
-        "atlassian cloud site email api token issues projects connect",
-    ),
-    (
-        "linear",
-        Section::Inbox,
-        "Linear",
-        "api key issues teams connect",
+        "Kova models",
+        "kova model catalog default provider host context window",
     ),
     (
         "show-archived",

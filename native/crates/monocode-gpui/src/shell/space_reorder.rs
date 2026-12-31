@@ -8,6 +8,8 @@ use std::time::Duration;
 const EDGE_PAGE_DELAY: Duration = Duration::from_millis(350);
 /// The strip's `gap_1` between spaces.
 const SPACE_GAP: f32 = 4.;
+/// How many tabs a page of the project-space strip shows.
+pub(super) const PAGE: usize = 5;
 
 pub(super) struct SpaceDrag {
     path: String,
@@ -63,6 +65,10 @@ impl SpaceReorder {
             .as_ref()
             .is_some_and(|drag| drag.active && drag.path == path)
     }
+    /// 是否正有任何项目处于拖拽中。
+    pub(super) fn drag_active(&self) -> bool {
+        self.drag.is_some()
+    }
     /// A drag just ended on this space; its click must not also select it.
     pub(super) fn take_click(&mut self) -> bool {
         std::mem::take(&mut self.skip_click)
@@ -82,7 +88,7 @@ impl Shell {
         if projects.len() < 2 {
             return;
         }
-        let count = projects.len().min(5) as f32;
+        let count = projects.len().min(PAGE) as f32;
         let width = (strip.size.width.as_f32() - SPACE_GAP * (count - 1.)) / count;
         let step = width + SPACE_GAP;
         let left = strip.left().as_f32() + (from as f32 - self.spaces_start as f32) * step;
@@ -171,7 +177,7 @@ impl Shell {
             drag.paging = false;
             return false;
         }
-        let last = self.workspace.projects.len().saturating_sub(5);
+        let last = self.workspace.projects.len().saturating_sub(PAGE);
         let next = self.spaces_start.saturating_add_signed(edge).min(last);
         if next != self.spaces_start {
             self.spaces_start = next;
@@ -188,10 +194,10 @@ impl Shell {
         let Some(drag) = self.space_reorder.drag.as_mut() else {
             return;
         };
-        let count = len.min(5);
+        let count = len.min(PAGE);
         let left = (drag.pointer - drag.grab - drag.strip.left()).as_f32();
-        let slot = (left / drag.step).round().clamp(0., count as f32 - 1.) as usize;
-        drag.to = (first + slot).min(len - 1);
+        let slot = (left / drag.step).round().clamp(0., count.saturating_sub(1) as f32) as usize;
+        drag.to = (first + slot).min(len.saturating_sub(1));
     }
 
     pub(super) fn finish_space_drag(&mut self, cx: &mut Context<Self>) {

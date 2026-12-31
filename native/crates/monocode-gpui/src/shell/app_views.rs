@@ -33,7 +33,7 @@ impl Shell {
             .debug_selector(move || format!("app-title-tab-{}", view.label()))
             .group("app-title-tab")
             .role(Role::Tab)
-            .aria_label(view.label())
+            .aria_label(view.title())
             .aria_selected(active)
             .cursor_pointer()
             .w(px(width))
@@ -66,7 +66,7 @@ impl Shell {
                             .flex_1()
                             .truncate()
                             .text_size(px(TITLE_TAB_TEXT_SIZE))
-                            .child(view.label()),
+                            .child(view.title()),
                     ),
             )
             .when(close, |d| {

@@ -10,6 +10,10 @@
     "allowSyntheticDefaultImports": true,
     "skipLibCheck": true,
     "resolveJsonModule": true,
+    "baseUrl": ".",
+    "paths": {
+      "pi-protocol/credential-file": ["../../packages/pi-protocol/src/credential-file.ts"]
+    },
     "types": ["node", "ws"]
   },
   "include": ["src/**/*.ts", "*.ts", "../electron/main/voice/*.d.ts"]

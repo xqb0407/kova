@@ -324,7 +324,7 @@ impl SettingsView {
         let generation = self.connections.generation;
         let work = cx.background_executor().spawn(async move {
             let machines = remote.list()?;
-            let providers: Vec<_> = monocode_core::provider::Kind::ALL
+            let providers: Vec<_> = monocode_core::provider::Kind::KOVA_ONLY
                 .into_iter()
                 .map(|p| p.id())
                 .collect();

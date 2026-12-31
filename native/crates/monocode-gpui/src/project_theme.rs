@@ -72,6 +72,7 @@ pub(crate) struct ThemeDialog {
     focus: FocusHandle,
     sliders: [FocusHandle; 3],
     dragging: Option<Slider>,
+    previewed: bool,
     tracks: [AnchorSlot; 3],
     bounds: AnchorSlot,
 }
@@ -97,6 +98,7 @@ impl ThemeDialog {
             focus: cx.focus_handle(),
             sliders: [cx.focus_handle(), cx.focus_handle(), cx.focus_handle()],
             dragging: None,
+            previewed: false,
             tracks: Default::default(),
             bounds: AnchorSlot::default(),
         }
@@ -119,8 +121,19 @@ impl ThemeDialog {
             return;
         }
         self.appearance.theme = Some(theme);
-        cx.emit(Event::Changed(self.appearance.clone()));
+        if self.dragging.is_some() {
+            self.previewed = true;
+            cx.emit(Event::Preview(self.appearance.clone()));
+        } else {
+            cx.emit(Event::Changed(self.appearance.clone()));
+        }
         cx.notify();
+    }
+    fn finish_drag(&mut self, cx: &mut Context<Self>) {
+        if self.dragging.take().is_some() && std::mem::take(&mut self.previewed) {
+            cx.emit(Event::Changed(self.appearance.clone()));
+            cx.notify();
+        }
     }
     fn use_app_colors(&mut self, cx: &mut Context<Self>) {
         self.appearance.theme = None;
@@ -396,8 +409,9 @@ impl Render for ThemeDialog {
             .flex_col()
             .text_color(content(1.))
             .child(self.bounds.layout_probe())
-            .on_key_down(cx.listener(|_, event: &gpui::KeyDownEvent, window, cx| {
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
+                    this.finish_drag(cx);
                     cx.emit(Event::Close);
                     window.prevent_default();
                     cx.stop_propagation();
@@ -405,7 +419,7 @@ impl Render for ThemeDialog {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, _| this.dragging = None),
+                cx.listener(|this, _, _, cx| this.finish_drag(cx)),
             )
             .child(
                 div()

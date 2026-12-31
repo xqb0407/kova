@@ -128,32 +128,12 @@ impl Conversation {
         mut text: String,
         cx: &mut Context<Self>,
     ) -> String {
-        for mode in ["plan", "operator", "orchestrator"] {
+        for mode in ["plan"] {
             if let Some(rest) = monocode_core::composer::consume_command(&text, mode) {
                 let rest = rest.to_owned();
-                match mode {
-                    "plan" => {
-                        self.settings.plan = true;
-                        self.settings.orchestrator = false;
-                        self.settings.operator = false;
-                    }
-                    "operator" => {
-                        self.settings.operator = true;
-                        self.settings.plan = false;
-                        self.settings.orchestrator = false;
-                    }
-                    _ => {
-                        self.settings.orchestrator = true;
-                        self.settings.plan = false;
-                        self.settings.operator = false;
-                    }
-                }
+                self.settings.plan = true;
                 self.save_settings(cx);
-                text = if rest.is_empty() && mode == "operator" {
-                    "Explain what you can do in MonoCode with the app CLI.".into()
-                } else {
-                    rest
-                };
+                text = rest;
                 break;
             }
         }

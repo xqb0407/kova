@@ -63,6 +63,7 @@ pub(crate) struct KovaProviderGroup {
 pub(crate) enum KovaPickerEvent {
     PickModel(String),
     PickEffort(String),
+    ManageModels,
 }
 
 impl EventEmitter<KovaPickerEvent> for KovaModelPicker {}
@@ -207,8 +208,20 @@ pub(crate) fn resolve_host_addr() -> Option<(u16, String)> {
     }
     let ep_txt = std::fs::read_to_string(format!("{data_dir}/native-host/endpoint.json")).ok()?;
     let v: Value = serde_json::from_str(&ep_txt).ok()?;
-    let port = v["port"].as_u64()? as u16;
-    let token = std::fs::read_to_string(format!("{data_dir}/native-host/token")).ok()?.trim().to_string();
+    let pid = v["pid"].as_i64().unwrap_or(0) as i32;
+    if !crate::kova_data::pid_alive(pid) {
+        // 上次宿主退出后残留的 endpoint.json，不能拿它去连死端口。
+        return None;
+    }
+    let port = v["port"].as_u64().filter(|p| *p > 0)? as u16;
+    let token_file = v["tokenFile"]
+        .as_str()
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("{data_dir}/native-host/token"));
+    let token = std::fs::read_to_string(token_file).ok()?.trim().to_string();
+    if token.is_empty() {
+        return None;
+    }
     Some((port, token))
 }
 
@@ -681,6 +694,32 @@ impl Render for KovaModelPicker {
                                     }))
                             })),
                     ),
+            )
+            .child(div().h(px(1.)).w_full().bg(content(0.08)))
+            .child(
+                div()
+                    .id("kova-manage-models")
+                    .debug_selector(|| "kova-manage-models".into())
+                    .role(Role::Button)
+                    .cursor_pointer()
+                    .h(px(30.))
+                    .px_2()
+                    .mb_0p5()
+                    .rounded_md()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_size(px(12.))
+                    .text_color(content(0.75))
+                    .hover(|s| s.bg(content(0.07)).text_color(content(1.)))
+                    .child(icon("settings", 14.))
+                    .child(div().flex_1().child("管理模型"))
+                    .child(icon("chevron-right", 12.))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.provider_menu_open = false;
+                        cx.emit(KovaPickerEvent::ManageModels);
+                        cx.notify();
+                    })),
             )
     }
 }

@@ -38,6 +38,7 @@ import { getDb, initStore, kvGet, kvSet } from "../../electron/main/store";
 import { encrypt, initSecretCipher, isSecretCipherReady, decrypt } from "../../electron/main/secret";
 import { migrateSecretsToEncrypted } from "../../electron/main/secret-migration";
 import { syncCredentialFile } from "../../electron/main/credential-file-sync";
+import { seedSharedCredentialsIfRequested } from "./seed-shared-credentials";
 import { applyPendingRestore, applyRestoreSanitize } from "../../electron/main/backup";
 import { startAttachmentPruneTimer } from "../../electron/main/fs-cmds";
 import * as pi from "../../electron/main/pi-agent";
@@ -257,6 +258,10 @@ async function main(): Promise<void> {
     logError(`[backup] restore sanitize failed: ${e instanceof Error ? e.message : e}`);
   }
   if (cipherReady) {
+    // 独立数据目录首次启动时从桌面端共享镜像填充凭据/模型；随后 syncCredentialFile
+    // 会把本地数据写回数据目录内部的 shared-credentials.json（由 KOVA_CREDENTIALS_FILE
+    // 限制，绝不触碰用户级 ~/.kova/credentials.json）。
+    seedSharedCredentialsIfRequested();
     try {
       syncCredentialFile(getDb());
     } catch (e) {

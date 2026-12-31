@@ -56,18 +56,6 @@ pub(crate) const BINDINGS: &[Binding] = &[
         fixed: false,
     },
     Binding {
-        command: "App: New Window",
-        keys: "⌘⇧N",
-        when: "Always",
-        fixed: false,
-    },
-    Binding {
-        command: "App: Quick Composer",
-        keys: "⌘⇧Space",
-        when: "Anywhere",
-        fixed: false,
-    },
-    Binding {
         command: "App: Toggle Sidebar",
         keys: "⌘B",
         when: "Always",
@@ -83,12 +71,6 @@ pub(crate) const BINDINGS: &[Binding] = &[
         command: "App: Switch Model",
         keys: "⌘.",
         when: "Always",
-        fixed: false,
-    },
-    Binding {
-        command: "App: Toggle Mono",
-        keys: "⌘I",
-        when: "Project with a mono",
         fixed: false,
     },
     Binding {
@@ -386,7 +368,6 @@ impl SettingsView {
         let query = self.keybinding_query.trim().to_lowercase();
         let rows: Vec<_> = BINDINGS
             .iter()
-            .filter(|r| cfg!(target_os = "macos") || r.command != "App: Quick Composer")
             .filter(|r| {
                 format!("{} {} {}", r.command, self.binding_label(r), r.when)
                     .to_lowercase()

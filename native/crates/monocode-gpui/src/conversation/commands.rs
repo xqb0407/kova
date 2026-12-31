@@ -9,24 +9,7 @@ impl Conversation {
     /// A rejected command keeps its draft and attachments intact.
     pub(super) fn handle_local_command(&mut self, cx: &mut Context<Self>) -> bool {
         let text = self.input.read(cx).content.trim().to_owned();
-        if text.eq_ignore_ascii_case("/mcp") {
-            if self.input.read(cx).is_composing() {
-                return true;
-            }
-            self.completion
-                .update(cx, |completion, cx| completion.open_mcp(cx));
-            return true;
-        }
         if self.git_action_command(&text, cx) {
-            return true;
-        }
-        if let Some(request) = monocode_core::composer::consume_command(&text, "visualize") {
-            self.visualize_command(&text, request, cx);
-            return true;
-        }
-        if let Some(question) = monocode_core::composer::consume_command(&text, "btw") {
-            let question = question.trim().to_owned();
-            self.open_btw(question, false, cx);
             return true;
         }
         if !text.eq_ignore_ascii_case("/compact") {
@@ -266,12 +249,10 @@ mod tests {
     use super::*;
     use gpui::TestAppContext;
     use monocode_core::store::Store;
-    use std::{path::PathBuf, sync::Mutex};
+    use std::sync::Mutex;
 
     #[gpui::test]
-    fn visualize_command_preserves_rejected_drafts_and_starts_an_explicit_turn(
-        cx: &mut TestAppContext,
-    ) {
+    fn legacy_visualize_command_is_no_longer_a_local_command(cx: &mut TestAppContext) {
         let store = Store::open(Path::new(":memory:")).unwrap();
         let mut summary = store.create("codex", "/missing/visual-command").unwrap();
         summary.provider = "fixture".into();
@@ -291,37 +272,11 @@ mod tests {
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         window
             .update(visual, |view, _, cx| {
-                for text in ["/visualizer", "Explain /visualize", "> /visualize"] {
+                for text in ["/visualizer", "Explain /visualize", "> /visualize", "/visualize"] {
                     view.input
                         .update(cx, |input, cx| input.set_text(text.into(), cx));
                     assert!(!view.handle_local_command(cx));
                 }
-                view.busy = true;
-                view.attachments = vec![PathBuf::from("/tmp/visual-context.txt")];
-                view.input
-                    .update(cx, |input, cx| input.set_text("/visualize".into(), cx));
-                view.send(cx);
-                assert!(view.follow_ups.state.messages.is_empty());
-                assert_eq!(view.input.read(cx).content, "/visualize");
-                assert_eq!(view.attachments.len(), 1);
-                assert!(view.status.contains("Wait for the current turn"));
-
-                view.busy = false;
-                view.attachments.clear();
-                view.input.update(cx, |input, cx| {
-                    input.set_text("/Visualize Compare the two approaches".into(), cx)
-                });
-                view.send(cx);
-                assert!(view.busy);
-                assert!(view.input.read(cx).content.is_empty());
-                let rows = view.transcript.read(cx).source_rows();
-                assert_eq!(
-                    rows.iter()
-                        .filter(|row| row.is_prompt())
-                        .map(|row| row.text.as_str())
-                        .collect::<String>(),
-                    "/Visualize Compare the two approaches"
-                );
             })
             .unwrap();
     }

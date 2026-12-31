@@ -28,14 +28,17 @@ const metadata = JSON.parse(
 );
 const app = metadata.packages.find((pkg) => pkg.name === "monocode-gpui");
 if (!app) throw new Error("The monocode-gpui package was not found.");
+const bin =
+  app.targets?.find((target) => Array.isArray(target.kind) && target.kind.includes("bin"))?.name ??
+  app.name;
 
-run("cargo", ["build", "--manifest-path", "crates/monocode-gpui/Cargo.toml", "--locked", "-p", app.name, "--release"]);
+run("cargo", ["build", "--manifest-path", "crates/monocode-gpui/Cargo.toml", "--locked", "-p", app.name, "--bin", bin, "--release"]);
 const target = process.env.CARGO_BUILD_TARGET
   ? join(metadata.target_directory, process.env.CARGO_BUILD_TARGET)
   : metadata.target_directory;
 if (process.platform === "darwin") {
-  run("bash", ["scripts/bundle-native-macos.sh", "release", target, app.version, "monocode-data"]);
+  run("bash", ["scripts/bundle-native-macos.sh", "release", target, app.version, "monocode-data", bin]);
 } else {
-  const executable = process.platform === "win32" ? "monocode-gpui.exe" : "monocode-gpui";
+  const executable = process.platform === "win32" ? `${bin}.exe` : bin;
   console.log(`Executable: ${join(target, "release", executable)}`);
 }

@@ -8,8 +8,10 @@ use std::{
 };
 pub type SourceImage = RgbaImage;
 
+/// Kova PROJECT_MASCOT_COLORS 的 9 个预设主色（RGB，无 alpha）。
+/// 顺序与桌面端一致，项目主色/图标选择器共用。
 pub const COLORS: [u32; 9] = [
-    0x8b949c, 0x459cf7, 0xea603e, 0xf4bf25, 0x39c363, 0xe45a9f, 0xb168d4, 0x37beb4, 0xef8c39,
+    0x64748b, 0x3b82f6, 0xef4444, 0xf97316, 0xeab308, 0x22c55e, 0x14b8a6, 0x8b5cf6, 0xec4899,
 ];
 pub const MASCOTS: [&str; 10] = [
     "invader", "ghost", "robot", "cat", "skull", "crab", "mushroom", "rocket", "dino", "frog",
@@ -20,7 +22,14 @@ pub const MASCOTS: [&str; 10] = [
 pub struct ProjectAppearance {
     pub name: String,
     pub color: Option<u32>,
+    /// Kova 内置吉祥物 id（cat/rabbit/...）或 `dicebear:icons:<名字>` 线条图标。
+    /// 与 avatar 互斥；同时存在时 avatar 优先（由 normalize 收口）。
+    pub glyph: Option<String>,
+    /// Kova 风格头像 id（gaze-01 或 `dicebear:<style>:<bg>:<seed>`）。
+    pub avatar: Option<String>,
+    /// 旧 MonoCode 本地吉祥物（项目分组仍在使用，保留以兼容旧工作区）。
     pub mascot: Option<String>,
+    /// 旧 MonoCode 自定义图片路径。
     pub logo: Option<String>,
     pub background: Option<Background>,
     /// Colors this project uses instead of the app-wide Appearance settings.
@@ -28,6 +37,93 @@ pub struct ProjectAppearance {
     pub theme: Option<ProjectTheme>,
 }
 impl ProjectAppearance {
+    /// 是否有可显示的身份（图片 / 头像 / 图标 / 旧吉祥物）；只有颜色不算。
+    pub fn has_identity(&self) -> bool {
+        self.logo.is_some()
+            || self.avatar.is_some()
+            || self.glyph.is_some()
+            || self.mascot.is_some()
+    }
+    /// 把宿主 `appearanceJson` 中的 Kova 字段合并进本地外观：
+    /// 只覆盖 color / glyph / avatar，保留 name、旧图片与背景等本地字段。
+    /// avatar 与 glyph 互斥（与 Kova normalizeProjectAppearance 一致）。
+    pub fn apply_kova_json(&mut self, raw: &str) {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
+            return;
+        };
+        self.apply_kova_value(&value);
+    }
+    pub fn apply_kova_value(&mut self, value: &serde_json::Value) {
+        let Some(object) = value.as_object() else {
+            return;
+        };
+        self.color = object
+            .get("color")
+            .and_then(|color| color.as_str())
+            .and_then(|text| text.trim().strip_prefix('#'))
+            .filter(|hex| hex.len() == 6)
+            .and_then(|hex| u32::from_str_radix(hex, 16).ok());
+        self.glyph = object
+            .get("glyph")
+            .and_then(|glyph| glyph.as_str())
+            .filter(|glyph| crate::project_appearance_data::is_glyph_value(glyph))
+            .map(str::to_string);
+        self.avatar = object
+            .get("avatar")
+            .and_then(|avatar| avatar.as_str())
+            .filter(|avatar| crate::project_appearance_data::is_avatar_value(avatar))
+            .map(str::to_string);
+        let image = object
+            .get("image")
+            .and_then(|image| image.as_str())
+            .filter(|image| !image.is_empty());
+        if let Some(image) = image {
+            // Kova 上传图片以 dataURL 存在宿主：落到本地 project-images，
+            // 这样侧栏 / 输入框仍然显示同一张图（不把 dataURL 存进工作区 JSON）。
+            if let Ok(Some(path)) =
+                crate::project_appearance::import_data_url_image(image, self)
+            {
+                self.logo = Some(path);
+            }
+        } else {
+            // 宿主外观是权威来源：旧 MonoCode 本地图片/像素吉祥物不应盖住它。
+            self.logo = None;
+            if object.contains_key("glyph")
+                || object.contains_key("avatar")
+                || object.contains_key("image")
+            {
+                self.mascot = None;
+            }
+        }
+        if self.avatar.is_some() {
+            self.glyph = None;
+        }
+        if self.glyph.is_some() || self.avatar.is_some() || self.logo.is_some() {
+            self.mascot = None;
+        }
+    }
+    /// 转成 Kova `appearanceJson` 对象（只写 Kova 认识的字段）。
+    /// 保留宿主已有字段由调用方负责；这里用于新建项目和整体同步。
+    pub fn kova_json_value(&self) -> serde_json::Value {
+        let mut map = serde_json::Map::new();
+        if let Some(glyph) = self
+            .glyph
+            .as_deref()
+            .filter(|glyph| crate::project_appearance_data::is_glyph_value(glyph))
+        {
+            map.insert("glyph".into(), serde_json::json!(glyph));
+        } else if let Some(avatar) = self
+            .avatar
+            .as_deref()
+            .filter(|avatar| crate::project_appearance_data::is_avatar_value(avatar))
+        {
+            map.insert("avatar".into(), serde_json::json!(avatar));
+        }
+        if let Some(color) = self.color.filter(|c| *c <= 0xffffff) {
+            map.insert("color".into(), serde_json::json!(format!("#{color:06x}")));
+        }
+        serde_json::Value::Object(map)
+    }
     pub fn label(&self, project: &str) -> String {
         if self.name.trim().is_empty() {
             Path::new(project)
@@ -59,6 +155,17 @@ impl ProjectAppearance {
     pub fn normalize(&mut self) {
         self.name = self.name.trim().chars().take(200).collect();
         self.color = self.color.filter(|c| *c <= 0xffffff);
+        self.glyph = self
+            .glyph
+            .take()
+            .filter(|glyph| crate::project_appearance_data::is_glyph_value(glyph));
+        self.avatar = self
+            .avatar
+            .take()
+            .filter(|avatar| crate::project_appearance_data::is_avatar_value(avatar));
+        if self.avatar.is_some() {
+            self.glyph = None;
+        }
         self.mascot = self.mascot.take().filter(|s| MASCOTS.contains(&s.as_str()));
         if let Some(background) = &mut self.background {
             background.normalize();
@@ -253,6 +360,56 @@ pub fn import_image(
             .map_err(|e| format!("Cannot save image: {e}"))?;
     }
     Ok(path.to_string_lossy().into_owned())
+}
+
+/// 把宿主外观里的 Kova 图片 dataURL 转存为本地 PNG 文件并返回路径。
+/// 只接受 64x64 附近的 PNG/JPEG/WebP 限制长度，避免把超大 base64 写进磁盘。
+pub fn import_data_url_image(
+    data_url: &str,
+    appearance: &ProjectAppearance,
+) -> Result<Option<String>, String> {
+    use base64::Engine;
+    if data_url.len() > 200_000 {
+        return Ok(None);
+    }
+    let Some((meta, payload)) = data_url.split_once(',') else {
+        return Ok(None);
+    };
+    if !meta.starts_with("data:image/") || !meta.ends_with(";base64") {
+        return Ok(None);
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(payload.trim())
+        .map_err(|e| e.to_string())?;
+    let reader = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| e.to_string())?;
+    let image = reader
+        .decode()
+        .map_err(|_| "Unsupported project image".to_owned())?
+        .into_rgba8();
+    let image = if image.width() > 256 || image.height() > 256 {
+        imageops::thumbnail(&image, 256, 256)
+    } else {
+        image
+    };
+    let directory = std::env::var_os("MONOCODE_NATIVE_DATA_DIR")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("KOVA_DATA_DIR").map(PathBuf::from))
+        .unwrap_or_else(|| std::env::temp_dir().join("monocode-native"))
+        .join("project-images");
+    std::fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+    let mut hash = DefaultHasher::new();
+    appearance.name.hash(&mut hash);
+    image.dimensions().hash(&mut hash);
+    image.as_raw().hash(&mut hash);
+    let path = directory.join(format!("kova-logo-{:016x}.png", hash.finish()));
+    if !path.exists() {
+        image
+            .save(&path)
+            .map_err(|e| format!("Cannot save image: {e}"))?;
+    }
+    Ok(Some(path.to_string_lossy().into_owned()))
 }
 
 pub fn background_fade(y: f32, empty: bool, haze: bool) -> f32 {
@@ -601,6 +758,16 @@ mod tests {
         assert_eq!(appearance.label("/tmp/project"), "My project");
         assert_eq!(appearance.color, None);
         assert_eq!(appearance.mascot, None);
+        appearance.glyph = Some("cat".into());
+        appearance.avatar = Some("gaze-01".into());
+        appearance.normalize();
+        assert_eq!(appearance.glyph, None);
+        assert_eq!(appearance.avatar.as_deref(), Some("gaze-01"));
+        appearance.avatar = Some("not-an-avatar".into());
+        appearance.glyph = Some("not-a-glyph".into());
+        appearance.normalize();
+        assert_eq!(appearance.glyph, None);
+        assert_eq!(appearance.avatar, None);
         let background = appearance.background.as_ref().unwrap();
         assert_eq!(background.opacity(true), 0.24);
         assert_eq!(background.opacity(false), 0.);
@@ -610,6 +777,24 @@ mod tests {
                 .unwrap(),
             appearance
         );
+    }
+    #[test]
+    fn kova_appearance_json_round_trips_glyph_avatar_color() {
+        let mut appearance = ProjectAppearance::default();
+        appearance.apply_kova_json(r##"{"color":"#3b82f6","glyph":"cat"}"##);
+        assert_eq!(appearance.color, Some(0x3b82f6));
+        assert_eq!(appearance.glyph.as_deref(), Some("cat"));
+        let value = appearance.kova_json_value();
+        assert_eq!(value["glyph"], "cat");
+        assert_eq!(value["color"], "#3b82f6");
+
+        appearance.apply_kova_json(r##"{"avatar":"gaze-01","glyph":"cat"}"##);
+        assert_eq!(appearance.avatar.as_deref(), Some("gaze-01"));
+        assert_eq!(appearance.glyph, None);
+        assert_eq!(appearance.color, None);
+        let value = appearance.kova_json_value();
+        assert_eq!(value["avatar"], "gaze-01");
+        assert!(value.get("glyph").is_none());
     }
     #[test]
     fn importing_owns_the_image_and_rejects_invalid_files() {

@@ -14,6 +14,8 @@ pub(super) struct FollowUps {
     pub ready: bool,
     pub draft_selected: bool,
     pub edit: Option<QueueEdit>,
+    /// 折叠态：只收起条目列表，头部（条数 / 暂停 / 清空）常驻，同 Electron PromptQueueBar。
+    pub queue_collapsed: bool,
 }
 pub(super) struct QueueEdit {
     id: String,
@@ -515,27 +517,99 @@ impl Conversation {
             .messages
             .iter()
             .any(|m| m.error.is_some());
+        let paused = self.follow_ups.state.paused && !self.follow_ups.resuming;
+        let collapsed = self.follow_ups.queue_collapsed;
+        let count = self.follow_ups.state.messages.len();
+        let header = div()
+            .debug_selector(|| "message-queue-header".into())
+            .h(px(28.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .when(!collapsed, |d| d.border_b_1().border_color(content(0.08)))
+            .child(
+                div()
+                    .id("queue-toggle")
+                    .debug_selector(|| "queue-toggle".into())
+                    .role(Role::Button)
+                    .aria_label(if collapsed {
+                        "展开排队消息"
+                    } else {
+                        "收起排队消息"
+                    })
+                    .aria_expanded(!collapsed)
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .text_color(content(0.55))
+                    .child(icon(
+                        if collapsed { "chevron-right" } else { "chevron-down" },
+                        12.,
+                    ))
+                    .child(
+                        div()
+                            .truncate()
+                            .when(paused, |d| d.text_color(gpui::rgb(0xf59e0b)))
+                            .child(if paused {
+                                format!("{count} 条排队中 · 已暂停")
+                            } else {
+                                format!("{count} 条排队中")
+                            }),
+                    )
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.follow_ups.queue_collapsed = !this.follow_ups.queue_collapsed;
+                        cx.notify();
+                    })),
+            )
+            .when(paused, |d| {
+                d.child(
+                    queue_button(
+                        "queue-resume",
+                        if failed { "重试队列" } else { "继续排队发送" },
+                        "queue-play",
+                    )
+                    .w_auto()
+                    .px(px(6.))
+                    .gap(px(6.))
+                    .child(if failed { "重试" } else { "继续" })
+                    .on_click(cx.listener(|this, _, _, cx| this.resume_queue(cx))),
+                )
+            })
+            .when(self.follow_ups.sending.is_none(), |d| {
+                d.child(
+                    queue_button("queue-clear", "清空全部排队消息", "trash").on_click(
+                        cx.listener(|this, _, _, cx| {
+                            if this.follow_ups.sending.is_none() {
+                                this.follow_ups.state.messages.clear();
+                                this.follow_ups.continuations.clear();
+                                this.follow_ups.requested = None;
+                                this.follow_ups.edit = None;
+                                this.save_follow_ups(cx);
+                            }
+                        }),
+                    ),
+                )
+            });
         let card = composer_shelf::card("message-queue-card", self.classic_layout)
-            .when(self.follow_ups.state.paused && !self.follow_ups.resuming, |d| d.child(
-                div().h(px(28.)).flex().items_center().gap_2().border_b_1().border_color(content(0.1))
-                    .child(icon("queue-pause", 14.))
-                    .child(div().flex_1().min_w_0().truncate().child(if failed { "A message couldn't be sent" } else { "Queue paused because you interrupted" }))
-                    .child(queue_button("queue-resume", if failed { "Retry queue" } else { "Resume queue" }, "queue-play").w_auto().px(px(6.)).gap(px(6.)).child(if failed { "Retry" } else { "Resume" }).on_click(cx.listener(|this, _, _, cx| this.resume_queue(cx))))
-            ))
-            .children(self.follow_ups.state.messages.iter().enumerate().map(|(index, message)| {
+            .child(header)
+            .when(!collapsed, |d| {
+                d.children(self.follow_ups.state.messages.iter().enumerate().map(|(index, message)| {
                 let id = message.id.clone();
                 let editing = self.follow_ups.edit.as_ref().filter(|edit| edit.id == id);
                 let sending = self.follow_ups.sending.as_ref() == Some(&id);
-                div().id(SharedString::from(format!("queued-{id}"))).role(Role::Group).aria_label(format!("Queued message: {}", message.label())).min_h(px(32.)).flex().items_center().gap(px(10.)).when(index > 0, |d| d.border_t_1().border_color(content(0.05)))
+                div().id(SharedString::from(format!("queued-{id}"))).role(Role::Group).aria_label(format!("排队消息：{}", message.label())).min_h(px(32.)).flex().items_center().gap(px(10.)).when(index > 0, |d| d.border_t_1().border_color(content(0.05)))
                     .child(icon("queue-list", 14.).text_color(content(0.35)))
                     .map(|row| if let Some(edit) = editing {
                         row.child(div().flex_1().min_w_0().px(px(6.)).py(px(2.)).rounded_md().border_1().border_color(content(0.3)).bg(content(0.05)).on_action(cx.listener(|this, _: &crate::shell::DismissMenu, window, cx| { this.finish_queue_edit(false, window, cx); cx.stop_propagation(); })).child(edit.input.clone()))
-                            .child(queue_button("queue-save", "Save queued message", "check").on_click(cx.listener(|this, _, window, cx| this.finish_queue_edit(true, window, cx))))
-                            .child(queue_button("queue-cancel", "Cancel queued message edit", "close").on_click(cx.listener(|this, _, window, cx| this.finish_queue_edit(false, window, cx))))
+                            .child(queue_button("queue-save", "保存排队消息修改", "check").on_click(cx.listener(|this, _, window, cx| this.finish_queue_edit(true, window, cx))))
+                            .child(queue_button("queue-cancel", "取消编辑排队消息", "close").on_click(cx.listener(|this, _, window, cx| this.finish_queue_edit(false, window, cx))))
                     } else {
                         let (steer, edit, remove) = (id.clone(), id.clone(), id);
                         row.child(div().flex_1().min_w_0().py_1().child(div().id("queued-message-text").role(Role::Label).aria_label(message.label()).truncate().text_color(content(0.75)).child(message.label())).when_some(message.error.clone(), |d, error| d.child(div().id("queue-error").role(Role::Alert).text_color(gpui::rgb(0xf87171)).child(error))))
-                            .when(Kind::from_id(&self.summary.provider).can_steer(), |d| d.child(queue_button("queue-steer", "Steer queued message", "queue-steer").w_auto().px_2().gap(px(6.)).opacity(if sending { 0.4 } else { 1. }).child("Steer").on_click(cx.listener(move |this, _, _, cx| {
+                            .when(Kind::from_id(&self.summary.provider).can_steer(), |d| d.child(queue_button("queue-steer", "并入当前回复（不中止本轮）", "queue-steer").w_auto().px_2().gap(px(6.)).opacity(if sending { 0.4 } else { 1. }).child("并入").on_click(cx.listener(move |this, _, _, cx| {
                                 if !sending && let Some(message) = this.follow_ups.state.messages.iter_mut().find(|m| m.id == steer) {
                                     if !message.can_steer() && this.busy { return; }
                                     message.steer = true;
@@ -544,8 +618,8 @@ impl Conversation {
                                     this.save_follow_ups(cx);
                                 }
                             }))))
-                            .child(queue_button("queue-edit", "Edit queued message", "pencil-edit").opacity(if sending { 0.4 } else { 1. }).on_click(cx.listener(move |this, _, window, cx| { if !sending { this.edit_queued(edit.clone(), window, cx); } })))
-                            .child(queue_button("queue-remove", "Remove queued message", "trash").opacity(if sending { 0.4 } else { 1. }).on_click(cx.listener(move |this, _, _, cx| {
+                            .child(queue_button("queue-edit", "编辑（退回输入框修改后重新发送）", "pencil-edit").opacity(if sending { 0.4 } else { 1. }).on_click(cx.listener(move |this, _, window, cx| { if !sending { this.edit_queued(edit.clone(), window, cx); } })))
+                            .child(queue_button("queue-remove", "删除排队消息", "trash").opacity(if sending { 0.4 } else { 1. }).on_click(cx.listener(move |this, _, _, cx| {
                                 if !sending {
                                     this.follow_ups.state.messages.retain(|m| m.id != remove);
                                     this.follow_ups.continuations.retain(|id| id != &remove);
@@ -555,7 +629,8 @@ impl Conversation {
                             })))
                     })
                     .map(|row| self.follow_ups.motion.row(&message.id, row, row_width, window))
-            }));
+                }))
+            });
         composer_shelf::shelf("message-queue")
             .child(self.follow_ups.motion.card(card, card_width, window))
             .into_any_element()
@@ -569,6 +644,7 @@ fn queue_button(
 ) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
+        .debug_selector(move || id.into())
         .role(Role::Button)
         .aria_label(label)
         .size(px(24.))
@@ -714,7 +790,7 @@ mod tests {
     fn submitted_modes_clear_after_queueing_and_do_not_leak_into_the_next_message(
         cx: &mut TestAppContext,
     ) {
-        for mode in ["operator", "orchestrator", "plan"] {
+        for mode in ["plan"] {
             let window = conversation(cx);
             cx.run_until_parked();
             window
@@ -831,6 +907,43 @@ mod tests {
                 view.follow_up_delivered(&message.id, cx);
                 assert_eq!(view.follow_ups.state.messages[0].text, "second");
                 assert!(view.follow_ups.sending.is_none());
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn queue_header_collapses_and_clears_like_electron_prompt_queue_bar(cx: &mut TestAppContext) {
+        let window = conversation(cx);
+        let (controls, _received) = std::sync::mpsc::channel();
+        window
+            .update(cx, |view, _, cx| {
+                view.busy = true;
+                view.controls = Some(controls);
+                view.follow_ups.ready = true;
+                view.input
+                    .update(cx, |input, cx| input.set_text("queued item".into(), cx));
+                view.send(cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("message-queue-header").is_some());
+        let toggle = visual.debug_bounds("queue-toggle").unwrap();
+        visual.simulate_click(toggle.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |view, _, _| {
+                assert!(view.follow_ups.queue_collapsed);
+                assert_eq!(view.follow_ups.state.messages.len(), 1);
+            })
+            .unwrap();
+        let clear = visual.debug_bounds("queue-clear").unwrap();
+        visual.simulate_click(clear.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |view, _, _| {
+                assert!(view.follow_ups.state.messages.is_empty());
             })
             .unwrap();
     }

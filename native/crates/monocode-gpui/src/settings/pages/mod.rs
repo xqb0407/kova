@@ -6,9 +6,11 @@ mod connections;
 mod general;
 mod inbox;
 mod keybindings;
+pub(super) mod kova_models;
 mod mcp;
 mod mobile;
 mod monos;
+pub(super) mod plugins;
 mod providers;
 mod skills;
 mod worktrees;
@@ -37,6 +39,7 @@ impl SettingsView {
             Section::Keybindings => self.keybindings_page(cx),
             Section::Chat => self.chat_page(cx),
             Section::Providers => self.providers_page(cx),
+            Section::Plugins => self.plugins_page(cx),
             Section::Mcp => self.mcp_page(cx),
             Section::Skills => self.skills_page(cx),
             Section::Monos => self.monos_page(cx),

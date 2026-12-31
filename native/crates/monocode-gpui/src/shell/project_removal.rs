@@ -70,12 +70,18 @@ impl Shell {
         self.leave_project(path, window, cx);
         self.workspace.archived_projects.retain(|p| p != path);
         self.workspace.archived_projects.insert(0, path.to_owned());
+        if let Err(error) = crate::kova_import::set_kova_project_archived(path, true) {
+            eprintln!("[kova-project] 归档项目同步宿主失败：{error}");
+        }
         self.persist(cx);
         self.sync_settings(cx);
         cx.notify();
     }
     pub(super) fn unarchive_project(&mut self, path: &str, cx: &mut Context<Self>) {
         self.workspace.add_project(path);
+        if let Err(error) = crate::kova_import::set_kova_project_archived(path, false) {
+            eprintln!("[kova-project] 恢复项目同步宿主失败：{error}");
+        }
         self.persist(cx);
         self.sync_settings(cx);
         cx.notify();
@@ -112,6 +118,12 @@ impl Shell {
         .detach();
     }
     fn delete_project(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let path_for_host = path.to_owned();
+        std::thread::spawn(move || {
+            if let Err(error) = crate::kova_import::delete_kova_project(&path_for_host) {
+                eprintln!("[kova-project] 删除项目同步宿主失败：{error}");
+            }
+        });
         let sessions = self.project_sessions(path);
         self.leave_project(path, window, cx);
         self.workspace.archived_projects.retain(|p| p != path);

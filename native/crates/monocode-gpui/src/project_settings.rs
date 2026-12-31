@@ -7,16 +7,18 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, MouseButton,
-    MouseDownEvent, MouseMoveEvent, ObjectFit, PathPromptOptions, Role, SharedString, Subscription,
+    MouseDownEvent, MouseMoveEvent, PathPromptOptions, Role, SharedString, Subscription,
     Window, canvas, div, prelude::*, px, rgb,
 };
+use crate::project_appearance_picker::{self, ProjectAppearancePicker};
 use monocode_core::project_appearance::{
     Background, COLORS, Effect, MASCOTS, ProjectAppearance, Scope, import_image,
 };
-use std::path::PathBuf;
 
 pub(crate) enum Event {
     Changed(ProjectAppearance),
+    /// 拖动滑块时的轻量预览，松手后才发 Changed 落盘。
+    Preview(ProjectAppearance),
     Close,
 }
 
@@ -88,27 +90,37 @@ fn mascot(index: usize, side: f32, color: gpui::Hsla) -> AnyElement {
     .into_any_element()
 }
 pub(crate) fn project_icon(appearance: &ProjectAppearance, project: &str, side: f32) -> AnyElement {
-    if project.starts_with("remote://") && appearance.logo.is_none() {
+    if project.starts_with("remote://") && !appearance.has_identity() {
         return icon("internet", side)
             .text_color(content(0.7))
             .into_any_element();
     }
-    match &appearance.logo {
-        Some(path) => crate::image_memory::thumbnail(PathBuf::from(path))
-            .size(px(side))
-            .object_fit(ObjectFit::Contain)
-            .flex_shrink_0()
-            .into_any_element(),
-        None => mascot(
-            appearance.mascot(project),
+    if let Some(badge) = crate::project_appearance_picker::badge(appearance, side) {
+        return badge;
+    }
+    // 旧 MonoCode 工作区里的像素吉祥物仍兼容渲染，避免已有项目图标突然变空。
+    if let Some(index) = appearance
+        .mascot
+        .as_deref()
+        .and_then(|name| MASCOTS.iter().position(|m| *m == name))
+    {
+        return mascot(
+            index,
             side,
             rgb(appearance.color(project)).into(),
-        ),
+        );
     }
+    let mut folder = icon("folder", side).flex_shrink_0();
+    folder = if let Some(color) = appearance.color {
+        folder.text_color(rgb(color))
+    } else {
+        folder.text_color(content(0.6))
+    };
+    folder.into_any_element()
 }
-/// Sidebar.tsx's CurrentProjectIcon: a 10px mascot inside a 20px tile.
+/// Sidebar.tsx's CurrentProjectIcon: a project badge inside a 20px tile.
 pub(crate) fn header_project_icon(appearance: &ProjectAppearance, project: &str) -> AnyElement {
-    if project.starts_with("remote://") && appearance.logo.is_none() {
+    if project.starts_with("remote://") && !appearance.has_identity() {
         return div()
             .size(px(20.))
             .flex()
@@ -117,28 +129,30 @@ pub(crate) fn header_project_icon(appearance: &ProjectAppearance, project: &str)
             .child(icon("internet", 14.).text_color(content(0.7)))
             .into_any_element();
     }
-    match &appearance.logo {
-        Some(path) => crate::image_memory::thumbnail(PathBuf::from(path))
-            .relative()
-            .left(px(-1.))
-            .size(px(20.))
-            .rounded(px(5.))
-            .object_fit(ObjectFit::Contain)
-            .flex_shrink_0()
-            .into_any_element(),
-        None => div()
-            .relative()
-            .left(px(-1.))
+    if let Some(badge) = crate::project_appearance_picker::badge(appearance, 18.) {
+        return div()
             .size(px(20.))
             .flex_shrink_0()
-            .rounded(px(5.))
-            .bg(content(0.08))
             .flex()
             .items_center()
             .justify_center()
-            .child(project_icon(appearance, project, 10.))
-            .into_any_element(),
+            .child(badge)
+            .into_any_element();
     }
+    let mut folder = icon("folder", 15.).flex_shrink_0();
+    folder = if let Some(color) = appearance.color {
+        folder.text_color(rgb(color))
+    } else {
+        folder.text_color(content(0.6))
+    };
+    div()
+        .size(px(20.))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(folder)
+        .into_any_element()
 }
 pub(crate) fn button(
     id: impl Into<gpui::ElementId>,
@@ -174,6 +188,7 @@ pub(crate) struct AppearanceControls {
     custom_color: Entity<Input>,
     custom_open: bool,
     allow_logo: bool,
+    picker: Option<Entity<ProjectAppearancePicker>>,
     busy: bool,
     error: Option<String>,
     _events: Vec<Subscription>,
@@ -196,7 +211,7 @@ impl AppearanceControls {
             field.set_text(format!("#{:06x}", appearance.color(&project)), cx);
             field
         });
-        let events = vec![
+        let mut events = vec![
             cx.subscribe(&name, |this, _, _: &input::Changed, cx| {
                 this.appearance.name = this.name.read(cx).content.to_string();
                 this.save(cx);
@@ -220,6 +235,20 @@ impl AppearanceControls {
                 }
             }),
         ];
+        let picker = cx.new(|cx| {
+            ProjectAppearancePicker::new(project.clone(), appearance.clone(), cx)
+        });
+        events.push(cx.subscribe(&picker, |this, _, event: &project_appearance_picker::Event, cx| {
+            if let project_appearance_picker::Event::Changed(next) = event {
+                // 名称仍由上面的输入框维护；这里只吸收图标 / 头像 / 颜色 / 旧图片字段。
+                this.appearance.glyph = next.glyph.clone();
+                this.appearance.avatar = next.avatar.clone();
+                this.appearance.mascot = next.mascot.clone();
+                this.appearance.logo = next.logo.clone();
+                this.appearance.color = next.color;
+                this.save(cx);
+            }
+        }));
         Self {
             project,
             appearance,
@@ -227,6 +256,7 @@ impl AppearanceControls {
             custom_color,
             custom_open: false,
             allow_logo: true,
+            picker: Some(picker),
             busy: false,
             error: None,
             _events: events,
@@ -293,8 +323,55 @@ impl AppearanceControls {
         .detach();
     }
 }
-impl Render for AppearanceControls {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl AppearanceControls {
+    fn render_project(&mut self, _cx: &mut Context<Self>) -> AnyElement {
+        let picker = self
+            .picker
+            .clone()
+            .expect("project appearance picker for workspace mode");
+        div()
+            .id("project-appearance-controls")
+            .debug_selector(|| "project-appearance-controls".into())
+            .role(Role::Group)
+            .aria_label("Project appearance")
+            .flex()
+            .flex_col()
+            .gap_2()
+            .pb_2()
+            .child(
+                // Kova「新建/编辑工作区」同款：图标按钮嵌在名称输入框左侧。
+                div()
+                    .id("project-appearance-name")
+                    .debug_selector(|| "project-appearance-name".into())
+                    .h(px(36.))
+                    .flex()
+                    .items_center()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(content(0.1))
+                    .bg(content(0.05))
+                    .child(div().pl(px(2.)).child(picker))
+                    .child(
+                        div()
+                            .w(px(1.))
+                            .h(px(18.))
+                            .flex_shrink_0()
+                            .bg(content(0.12)),
+                    )
+                    .child(div().flex_1().min_w_0().px(px(4.)).child(self.name.clone())),
+            )
+            .when_some(self.error.clone(), |d, error| {
+                d.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(rgb(0xff6467))
+                        .child(error),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn render_group(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let current = self.appearance.color(&self.project);
         let shown = self.appearance.mascot(&self.project);
         div()
@@ -320,64 +397,6 @@ impl Render for AppearanceControls {
                     .bg(content(0.05))
                     .child(self.name.clone()),
             )
-            .when(self.allow_logo, |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .px(px(2.))
-                        .child(
-                            div()
-                                .id("choose-project-logo")
-                                .debug_selector(|| "choose-project-logo".into())
-                                .role(Role::Button)
-                                .aria_label("Choose project logo")
-                                .size(px(36.))
-                                .flex_shrink_0()
-                                .rounded_lg()
-                                .border_1()
-                                .border_color(content(0.1))
-                                .bg(content(0.05))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .hover(|s| s.bg(content(0.1)))
-                                .child(project_icon(&self.appearance, &self.project, 20.))
-                                .on_click(cx.listener(|this, _, _, cx| this.choose_logo(cx))),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_size(px(11.))
-                                .line_height(px(16.5))
-                                .text_color(content(0.5))
-                                .child("Project logo")
-                                .child(
-                                    div()
-                                        .truncate()
-                                        .text_size(px(12.))
-                                        .line_height(px(18.))
-                                        .text_color(content(0.7))
-                                        .child(if self.busy {
-                                            "Saving image…"
-                                        } else {
-                                            "Shown in tabs and composer"
-                                        }),
-                                ),
-                        )
-                        .when(self.appearance.logo.is_some(), |d| {
-                            d.child(
-                                icon_button("remove-project-logo", "Remove project logo", "trash")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.appearance.logo = None;
-                                        this.save(cx);
-                                    })),
-                            )
-                        }),
-                )
-            })
             .child(
                 div()
                     .flex()
@@ -484,14 +503,16 @@ impl Render for AppearanceControls {
                             })),
                     ),
             )
-            .when_some(self.error.clone(), |d, error| {
-                d.child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(rgb(0xff6467))
-                        .child(error),
-                )
-            })
+            .into_any_element()
+    }
+}
+impl Render for AppearanceControls {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.allow_logo {
+            self.render_project(cx)
+        } else {
+            self.render_group(cx)
+        }
     }
 }
 
@@ -505,6 +526,7 @@ pub(crate) struct BackgroundDialog {
     dragging: Option<bool>,
     busy: bool,
     error: Option<String>,
+    previewed: bool,
     bounds: AnchorSlot,
     effect_anchor: AnchorSlot,
     effect_region: AnchorSlot,
@@ -547,14 +569,29 @@ impl BackgroundDialog {
             dragging: None,
             busy: false,
             error: None,
+            previewed: false,
         }
     }
     fn save(&mut self, cx: &mut Context<Self>) {
         self.background.normalize();
         self.appearance.background =
             (!self.background.path.is_empty()).then(|| self.background.clone());
+        self.previewed = false;
         cx.emit(Event::Changed(self.appearance.clone()));
         cx.notify();
+    }
+    fn preview(&mut self, cx: &mut Context<Self>) {
+        self.background.normalize();
+        self.appearance.background =
+            (!self.background.path.is_empty()).then(|| self.background.clone());
+        self.previewed = true;
+        cx.emit(Event::Preview(self.appearance.clone()));
+        cx.notify();
+    }
+    fn finish_drag(&mut self, cx: &mut Context<Self>) {
+        if self.dragging.take().is_some() && std::mem::take(&mut self.previewed) {
+            self.save(cx);
+        }
     }
     fn choose(&mut self, cx: &mut Context<Self>) {
         if self.busy {
@@ -611,7 +648,11 @@ impl BackgroundDialog {
         } else {
             self.background.session_opacity = value;
         }
-        self.save(cx);
+        if self.dragging.is_some() {
+            self.preview(cx);
+        } else {
+            self.save(cx);
+        }
     }
     pub(crate) fn measured_height(&self) -> Option<f32> {
         self.bounds.get().map(|bounds| bounds.size.height.as_f32())
@@ -1053,7 +1094,7 @@ impl Render for BackgroundDialog {
                     window.prevent_default();cx.stop_propagation();
                 }
             }))
-            .on_mouse_up(MouseButton::Left,cx.listener(|this,_,_,_|this.dragging=None))
+            .on_mouse_up(MouseButton::Left,cx.listener(|this,_,_,cx|this.finish_drag(cx)))
             .child(div().debug_selector(||"background-dialog-header".into()).flex_shrink_0().flex().items_start().gap_2().px_4().pt_3()
                 .child(div().min_w_0().flex_1().pt(px(2.)).flex().flex_col()
                     .child(div().debug_selector(||"background-dialog-title".into()).text_size(px(16.)).line_height(px(20.)).font_weight(gpui::FontWeight::SEMIBOLD).child("Background Image"))

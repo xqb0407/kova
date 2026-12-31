@@ -76,6 +76,7 @@ pub(super) fn shape_prompt(
     wrap_width: Option<Pixels>,
     window: &Window,
 ) -> impl Iterator<Item = gpui::WrappedLine> {
+    let text: SharedString = crate::prompt_chip::measure_text(&text).into();
     // The transcript inherits the shell's UI font; the bubble sets it too.
     let run = gpui::TextRun {
         len: text.len(),

@@ -3,6 +3,7 @@
 //! - 名称按主目录名预填，可修改；
 //! - 创建后以主目录作为项目根，附加目录随工作区一起持久化。
 use super::*;
+use crate::project_appearance_picker::{self, ProjectAppearancePicker};
 use std::path::{Path, PathBuf};
 
 /// Kova: 1 个主目录 + 8 个附加根
@@ -11,11 +12,15 @@ const MAX_FOLDERS: usize = 9;
 pub(super) struct CreateWorkspace {
     pub(super) folders: Vec<PathBuf>,
     pub(super) name: Entity<input::Input>,
+    pub(super) appearance: Entity<ProjectAppearancePicker>,
     pub(super) location_open: bool,
     _changed: Subscription,
+    _appearance_changed: Subscription,
 }
 
 fn normalized(path: &Path) -> String {
+    // 与 Kova 宿主 project_folders 的 realpath 保持一致（避免 /tmp vs /private/tmp 生成重复项目）。
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let text = path.to_string_lossy().trim().to_string();
     if text.len() > 1 {
         text.trim_end_matches('/').to_string()
@@ -36,12 +41,25 @@ impl Shell {
         self.close_menu(cx);
         let name = cx.new(|cx| input::Input::field("名称", "输入名称…", content(0.45), cx));
         let changed = cx.subscribe(&name, |_, _, _: &input::Changed, cx| cx.notify());
+        let appearance = cx.new(|cx| {
+            ProjectAppearancePicker::new(
+                String::new(),
+                monocode_core::project_appearance::ProjectAppearance::default(),
+                cx,
+            )
+        });
+        let appearance_changed = cx.subscribe(
+            &appearance,
+            |_, _, _: &project_appearance_picker::Event, cx| cx.notify(),
+        );
         let focus = name.read(cx).focus_handle(cx);
         self.workspace_create = Some(CreateWorkspace {
             folders: Vec::new(),
             name,
+            appearance,
             location_open: false,
             _changed: changed,
+            _appearance_changed: appearance_changed,
         });
         window.focus(&focus, cx);
         cx.notify();
@@ -136,23 +154,44 @@ impl Shell {
         } else {
             typed
         };
+        let mut chosen = dialog.appearance.read(cx).appearance().clone();
+        chosen.normalize();
         let path = normalized(&primary);
         self.workspace_create = None;
         self.workspace.add_project(&path);
         if !additional.is_empty() {
             self.workspace
                 .workspace_folders
-                .insert(path.clone(), additional);
+                .insert(path.clone(), additional.clone());
         }
-        if name != folder_name(&primary) {
+        let custom_name = (name != folder_name(&primary)).then_some(name.as_str());
+        if custom_name.is_some() || chosen.has_identity() || chosen.color.is_some() {
             let appearance = self
                 .workspace
                 .project_appearance
                 .entry(path.clone())
                 .or_default();
-            appearance.name = name;
+            if let Some(custom_name) = custom_name {
+                appearance.name = custom_name.to_string();
+            }
+            appearance.color = chosen.color;
+            appearance.glyph = chosen.glyph.clone();
+            appearance.avatar = chosen.avatar.clone();
+            appearance.mascot = chosen.mascot.clone();
+            appearance.logo = chosen.logo.clone();
+        }
+        // 多文件夹工作区写回 Kova 宿主项目表：这样 agent 的附加目录、
+        // 路径权限、会话 projectId 与工作区图标/颜色才能真正生效。
+        let folders: Vec<String> = std::iter::once(path.clone())
+            .chain(additional.iter().cloned())
+            .collect();
+        if let Err(error) =
+            crate::kova_import::save_kova_project(&path, custom_name, &folders, Some(&chosen))
+        {
+            eprintln!("[kova-project] 新建工作区同步宿主失败：{error}");
         }
         self.select_project(path.clone(), window, cx);
+        self.sync_file_tree_roots(cx);
         // 新工作区没有会话时直接开一个空白会话，落点就是该目录。
         if self.project_sessions(&path).is_empty() {
             self.new_chat(cx);
@@ -419,15 +458,24 @@ impl Shell {
                     .children(folder_rows)
                     .child(add_area)
                     .child(
+                        // 与 Kova 新建工作区一致：图标选择按钮嵌在名称输入框左侧。
                         div()
+                            .id("workspace-name-row")
                             .h(px(38.))
-                            .px_3()
+                            .px_2()
                             .rounded_md()
                             .bg(content(0.05))
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(icon("folder", 14.).text_color(content(0.5)))
+                            .child(dialog.appearance.clone())
+                            .child(
+                                div()
+                                    .w(px(1.))
+                                    .h(px(18.))
+                                    .flex_shrink_0()
+                                    .bg(content(0.12)),
+                            )
                             .child(div().flex_1().min_w_0().child(dialog.name.clone())),
                     )
                     .child(
@@ -522,10 +570,22 @@ impl Shell {
             };
             let normalized = normalized(&path);
             let _ = this.update_in(window, |this, _window, cx| {
-                let list = this.workspace.workspace_folders.entry(project).or_default();
-                if list.len() < 8 && !list.iter().any(|item| item == &normalized) {
-                    list.push(normalized);
+                let mut added = false;
+                {
+                    let list = this.workspace.workspace_folders.entry(project.clone()).or_default();
+                    if list.len() < 8 && !list.iter().any(|item| item == &normalized) {
+                        list.push(normalized.clone());
+                        added = true;
+                    }
                 }
+                if added {
+                    if let Err(error) =
+                        crate::kova_import::add_kova_project_dir(&project, &normalized)
+                    {
+                        eprintln!("[kova-project] 添加源文件夹同步宿主失败：{error}");
+                    }
+                }
+                this.sync_file_tree_roots(cx);
                 this.persist(cx);
                 this.invalidate_chrome(cx);
                 cx.notify();

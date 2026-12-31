@@ -80,6 +80,11 @@ fn keep_host_child(child: std::process::Child) {
     slot.lock().unwrap_or_else(|e| e.into_inner()).push(child);
 }
 
+/// 串行化 native-host 的发现/拉起：多会话并发首次启动时，若两个线程同时看到
+/// endpoint 缺失并各自 spawn，第二个会因数据目录锁（instance-lock）以 exit 3 退出，
+/// 表现为第二个会话直接失败。锁内二次检查 endpoint 即可让后来者复用到刚拉起的宿主。
+static HOST_START_LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+
 fn ensure_native_host(request: &Request, cancel: &AtomicBool) -> Result<HostEndpoint, String> {
     if let Some(port_str) = request.settings.environment.get("KOVA_HOST_PORT").cloned().or_else(|| std::env::var("KOVA_HOST_PORT").ok()) {
         if let Ok(port) = port_str.parse::<u16>() {
@@ -103,6 +108,10 @@ fn ensure_native_host(request: &Request, cancel: &AtomicBool) -> Result<HostEndp
         .or_else(|| std::env::var("KOVA_DATA_DIR").ok())
         .unwrap_or_else(|| format!("{}/Library/Application Support/com.kova.assistant.dev", crate::accounts::home().unwrap_or_default().display()));
     std::fs::create_dir_all(&data_dir).map_err(|e| e.to_string())?;
+
+    // 从读取 endpoint / 拉起宿主到拿到 listening 全程串行；锁内会二次检查。
+    let start_lock = HOST_START_LOCK.get_or_init(|| std::sync::Mutex::new(()));
+    let _start_guard = start_lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
 
     // 若该数据目录已有活着的 endpoint.json 指向的进程且 /healthz 通，直接复用
     let ep_file = PathBuf::from(&data_dir).join("native-host/endpoint.json");
@@ -338,14 +347,38 @@ impl HostClient {
 
 // ==================== 模型目录（probe） ====================
 
+/// pi_request 的 value 有时是 JSON 字符串、有时直接是对象。
+fn rpc_json(res: &Value) -> Value {
+    match res.as_str() {
+        Some(text) => serde_json::from_str::<Value>(text).unwrap_or_else(|_| res.clone()),
+        None => res.clone(),
+    }
+}
+
+/// 读取 Kova 侧的默认/最近模型（与桌面端新会话优先级一致：lastUsed → 默认模型）。
+fn model_preferences(client: &mut HostClient) -> (Option<String>, Option<String>) {
+    let Ok(res) = client.pi_rpc(json!({ "type": "get_model" }), Duration::from_secs(10)) else {
+        return (None, None);
+    };
+    let v = rpc_json(&res);
+    let joined = |provider_key: &str, model_key: &str| -> Option<String> {
+        let provider = v[provider_key].as_str().filter(|s| !s.is_empty())?;
+        let model = v[model_key].as_str().filter(|s| !s.is_empty())?;
+        Some(format!("{provider}/{model}"))
+    };
+    (
+        joined("lastUsedProvider", "lastUsedModelId"),
+        joined("provider", "modelId"),
+    )
+}
+
 fn kova_catalog_json(client: &mut HostClient) -> Result<Value, String> {
+    let (last_used, current) = model_preferences(client);
     let res = client.pi_rpc(json!({ "type": "list_models" }), Duration::from_secs(30))?;
-    let raw = res.as_str().unwrap_or("{}");
-    let parsed: Value = serde_json::from_str(raw).unwrap_or_else(|_| res.clone());
+    let parsed = rpc_json(&res);
     let models = parsed["models"].as_array().cloned().unwrap_or_default();
     let mut opts = Vec::new();
     let mut kova_models = Vec::new();
-    let mut current_value = String::new();
     for m in models {
         if m["authed"].as_bool() == Some(false) || m["enabled"].as_bool() == Some(false) { continue; }
         let provider = m["provider"].as_str().unwrap_or("");
@@ -354,7 +387,6 @@ fn kova_catalog_json(client: &mut HostClient) -> Result<Value, String> {
         if provider.is_empty() || id.is_empty() { continue; }
         let name = m["name"].as_str().filter(|s| !s.is_empty()).unwrap_or(id);
         let combined = format!("{provider}/{id}");
-        if current_value.is_empty() { current_value = combined.clone(); }
         let supports_image = m["input"].as_array().map(|arr| arr.iter().any(|v| v == "image")).unwrap_or(false)
             || m["supportsImage"].as_bool().unwrap_or(false);
         let thinking_levels: Vec<String> = m["supportedThinkingLevels"].as_array().map(|arr| {
@@ -395,6 +427,19 @@ fn kova_catalog_json(client: &mut HostClient) -> Result<Value, String> {
         }));
         if opts.len() >= 600 { break; }
     }
+    // 默认模型优先对齐 Kova 的 lastUsed / 全局默认（都不可用时落第一个可用模型），
+    // 这样 acp_models 会把 default 标在真实会应答的模型上，UI 不再显示“请选择模型”。
+    let chosen = |candidate: Option<String>| {
+        candidate.filter(|target| {
+            kova_models
+                .iter()
+                .any(|m| m["value"].as_str() == Some(target.as_str()))
+        })
+    };
+    let current_value = chosen(last_used)
+        .or_else(|| chosen(current))
+        .or_else(|| kova_models.first().and_then(|m| m["value"].as_str().map(str::to_owned)))
+        .unwrap_or_default();
     // 思考档位下拉（monocode 原生 effort 控件读取 thought_level configOption）
     let thought_levels: Vec<Value> = [
         ("off", "关闭"), ("minimal", "最小"), ("low", "轻度"),
@@ -492,11 +537,15 @@ fn build_question_event(q_payload: &Value) -> Option<Event> {
             options,
         }
     }).collect();
+    let auto_resolve_at = q_payload["expiresAt"]
+        .as_str()
+        .and_then(|text| chrono::DateTime::parse_from_rfc3339(text).ok())
+        .map(|at| at.timestamp_millis().max(0) as u64);
     Some(Event::Question(crate::agent::Question {
         id,
         title: "Kova 提问".to_string(),
         items,
-        auto_resolve_at: None,
+        auto_resolve_at,
     }))
 }
 
@@ -543,6 +592,8 @@ struct StreamState {
     approvals: std::collections::HashMap<String, Value>, // approval_id -> tool_confirm 原始参数缓存（plan_exit 等）
     questions_raw: std::collections::HashMap<String, Value>, // question_id -> questions payload 原始快照
     expected_finishes: std::collections::HashSet<String>,
+    /// agent_end 报错但错误分片可能被吞掉时的兜底错误文本。
+    terminal_error: Option<String>,
 }
 
 impl StreamState {
@@ -555,6 +606,7 @@ impl StreamState {
             approvals: std::collections::HashMap::new(),
             questions_raw: std::collections::HashMap::new(),
             expected_finishes: std::collections::HashSet::new(),
+            terminal_error: None,
         }
     }
 
@@ -639,7 +691,12 @@ impl StreamState {
                 "agent_end" => {
                     let reason = ev["stopReason"].as_str().unwrap_or("");
                     if reason == "error" {
-                        let msg = ev["errorMessage"].as_str().unwrap_or("Agent 执行错误");
+                        let msg = ev["errorMessage"]
+                            .as_str()
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or("Agent 执行错误")
+                            .to_string();
+                        self.terminal_error = Some(msg.clone());
                         out.push(Event::Status(format!("错误：{msg}")));
                     } else if reason == "aborted" {
                         out.push(Event::Status("已停止".to_string()));
@@ -977,30 +1034,36 @@ pub(super) fn run(
 
                                 if ctype == "finish" || ctype == "error" {
                                     state.expected_finishes.remove(chunk_req);
+                                    if ctype == "error" {
+                                        // 桌面端把 error 分片当本轮终结信号；这里必须转成 provider
+                                        // Err，runtime 才会写入错误行并把状态显示给用户，而不是被
+                                        // 随后的 Done 覆盖成“Ready”只剩一个空气泡。
+                                        let msg_text = chunk["errorText"]
+                                            .as_str()
+                                            .filter(|s| !s.trim().is_empty())
+                                            .unwrap_or("Agent 执行出错")
+                                            .to_string();
+                                        client.close();
+                                        return Err(msg_text);
+                                    }
                                     // 给同批可能紧接着到达的 steer 补发 finish 留一拍窗口
                                     // 如果在 drain 窗口内收到了新的正文/工具事件，说明轮次仍在推进（如 steer 并入），重新武装
-        if !state.expected_finishes.is_empty() {
-            finish_drain_deadline = None;
-        }
-
-        if state.expected_finishes.is_empty() {
+                                    if !state.expected_finishes.is_empty() {
+                                        finish_drain_deadline = None;
+                                    }
+                                    if state.expected_finishes.is_empty() {
                                         finish_drain_deadline.get_or_insert_with(|| Instant::now() + Duration::from_millis(200));
                                     }
                                     continue;
                                 }
 
-                                let mut evs = state.on_wire_line(l);
-                                if ctype == "error" {
-                                    let msg_text = chunk["errorText"].as_str().unwrap_or("Agent 执行出错");
-                                    evs.push(Event::Status(format!("错误：{msg_text}")));
-                                }
+                                let evs = state.on_wire_line(l);
                                 emit_vec(&evs, &mut emit)?;
                             }
                         }
                     } else if ev_name == "pi-exit" {
-                        emit(vec![Event::Status("Kova Agent sidecar 退出".into()), Event::Done])?;
                         client.close();
-                        return Ok(None);
+                        return Err("Kova Agent sidecar 退出".into());
                     }
                 }
                 WsMsg::Closed(reason) => {
@@ -1014,6 +1077,10 @@ pub(super) fn run(
         if state.expected_finishes.is_empty() {
             let ready = finish_drain_deadline.map(|d| Instant::now() >= d).unwrap_or(false);
             if ready && !got_any {
+                if let Some(error) = state.terminal_error.take() {
+                    client.close();
+                    return Err(error);
+                }
                 emit(vec![Event::Done])?;
                 // Kova 的会话标题在轮末异步生成：Done 后再补拉一次并补发 Title，
                 // 让侧栏/标签页显示与 Electron 桌面端一致的自动标题。
@@ -1026,8 +1093,8 @@ pub(super) fn run(
 
         let waiting_interaction = !state.approvals.is_empty() || !state.questions_raw.is_empty();
         if !waiting_interaction && last_activity.elapsed() > Duration::from_secs(600) {
-            emit(vec![Event::Status("本轮响应超时（10 分钟无响应）".into()), Event::Done])?;
-            break;
+            client.close();
+            return Err("本轮响应超时（10 分钟无响应）".into());
         }
         if !got_any {
             thread::sleep(Duration::from_millis(15));
@@ -1106,32 +1173,45 @@ impl StreamState {
         let mut out = Vec::new();
         for item in items {
             let kind = item["kind"].as_str().unwrap_or("");
-            if kind == "question" || item.get("questions").is_some() {
-                if let Some(ev) = build_question_event(&item) {
+            let payload = item.get("payload").filter(|v| v.is_object()).unwrap_or(item);
+            if kind == "question" || payload.get("questions").is_some() {
+                let mut question_payload = payload.clone();
+                if question_payload.get("questionId").and_then(Value::as_str).is_none() {
+                    if let Some(id) = item["interactionId"].as_str().or_else(|| item["questionId"].as_str()) {
+                        question_payload["questionId"] = json!(id);
+                    }
+                }
+                if let Some(ev) = build_question_event(&question_payload) {
                     if let Event::Question(q) = &ev {
-                        self.questions_raw.insert(q.id.clone(), item.clone());
+                        self.questions_raw.insert(q.id.clone(), question_payload);
                     }
                     out.push(ev);
                 }
             } else {
-                let id = item["approvalId"].as_str().unwrap_or("").to_string();
+                let mut approval_payload = payload.clone();
+                if approval_payload.get("approvalId").and_then(Value::as_str).is_none() {
+                    if let Some(id) = item["interactionId"].as_str().or_else(|| item["approvalId"].as_str()) {
+                        approval_payload["approvalId"] = json!(id);
+                    }
+                }
+                let id = approval_payload["approvalId"].as_str().unwrap_or("").to_string();
                 if id.is_empty() { continue; }
-                let name = item["toolName"].as_str().unwrap_or("tool");
-                let input = &item["input"];
+                let name = approval_payload["toolName"].as_str().unwrap_or("tool");
+                let input = &approval_payload["input"];
                 let (title, detail) = if name == "plan_exit" {
                     let t = input["title"].as_str().unwrap_or("批准实施计划");
                     let rationale = input["rationale"].as_str().unwrap_or("");
                     let md = input["markdown"].as_str().unwrap_or("");
                     (format!("计划审批：{t}"), format!("{rationale}\n\n{md}"))
                 } else {
-                    (format!("允许执行 {name}？"), format_approval_detail(input, item["note"].as_str()))
+                    (format!("允许执行 {name}？"), format_approval_detail(input, approval_payload["note"].as_str()))
                 };
-                self.approvals.insert(id.clone(), item.clone());
+                self.approvals.insert(id.clone(), approval_payload.clone());
                 out.push(Event::Approval(crate::agent::Approval {
                     id,
                     title,
                     detail,
-                    can_remember: item["canRemember"].as_bool().unwrap_or(false) && name != "plan_exit",
+                    can_remember: approval_payload["canRemember"].as_bool().unwrap_or(false) && name != "plan_exit",
                 }));
             }
         }
@@ -1187,5 +1267,83 @@ fn mime_for_ext(ext: &str) -> &'static str {
         "gif" => "image/gif",
         "webp" => "image/webp",
         _ => "application/octet-stream",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn data_question_chunk_becomes_question_event_with_full_contract() {
+        let mut state = StreamState::new();
+        let line = serde_json::json!({
+            "id": "pi-test",
+            "chunk": {
+                "type": "data-question",
+                "data": {
+                    "questionId": "call_q1",
+                    "expiresAt": "2026-12-31T12:00:00.000Z",
+                    "questions": [{
+                        "title": "选哪个方案？",
+                        "multiSelect": false,
+                        "allowOther": true,
+                        "options": [
+                            { "title": "方案 A", "description": "稳妥" },
+                            { "title": "方案 B" }
+                        ]
+                    }]
+                }
+            }
+        })
+        .to_string();
+        let events = state.on_wire_line(&line);
+        let question = events.iter().find_map(|event| match event {
+            Event::Question(question) => Some(question),
+            _ => None,
+        }).expect("question event");
+        assert_eq!(question.id, "call_q1");
+        assert_eq!(question.items.len(), 1);
+        assert_eq!(question.items[0].prompt, "选哪个方案？");
+        assert_eq!(question.items[0].options[0].id, "o-0");
+        assert_eq!(question.items[0].options[0].label, "方案 A");
+        assert!(question.auto_resolve_at.is_some());
+        assert!(state.questions_raw.contains_key("call_q1"));
+    }
+
+    #[test]
+    fn pending_question_payload_is_unwrapped_so_card_survives_reconnect() {
+        let mut state = StreamState::new();
+        let response = serde_json::json!({
+            "type": "pending",
+            "items": [{
+                "interactionId": "call_q2",
+                "kind": "question",
+                "payload": {
+                    "questionId": "call_q2",
+                    "anchorToolCallId": "call_q2",
+                    "questions": [{ "title": "继续吗？", "options": [{ "title": "继续" }] }]
+                }
+            }]
+        });
+        let events = state.apply_pending_list(&response);
+        assert!(events.iter().any(|event| matches!(event, Event::Question(q) if q.id == "call_q2")));
+        assert!(state.questions_raw.contains_key("call_q2"));
+    }
+
+    #[test]
+    fn option_answers_map_back_to_kova_selected_ids_and_other_text() {
+        let payload = serde_json::json!({
+            "questionId": "call_q1",
+            "questions": [
+                { "title": "单选", "options": [{ "title": "A" }, { "title": "B" }] },
+                { "title": "其他", "options": [] }
+            ]
+        });
+        let answers = match_option_ids(&payload, &[vec!["B".into()], vec!["自定义".into()]]);
+        assert_eq!(answers[0]["selectedIds"][0], "o-1");
+        assert_eq!(answers[0]["questionId"], "q-0");
+        assert_eq!(answers[1]["otherText"], "自定义");
+        assert_eq!(answers[1]["questionId"], "q-1");
     }
 }

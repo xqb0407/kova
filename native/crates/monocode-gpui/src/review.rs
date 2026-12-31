@@ -75,9 +75,9 @@ impl ReviewTab {
                 .map_or_else(|| path.clone(), |p| p.to_string_lossy().into_owned()),
             Self::Changes { staged, .. } => {
                 if *staged == Some(true) {
-                    "Staged Changes".into()
+                    "已暂存变更".into()
                 } else {
-                    "Changes".into()
+                    "审查".into()
                 }
             }
             Self::Commit {
@@ -2310,7 +2310,7 @@ mod tests {
             path: None,
             staged: Some(true),
         };
-        assert_eq!(changes.label(), "Staged Changes");
+        assert_eq!(changes.label(), "已暂存变更");
         assert!(!changes.same_tab(&ReviewTab::Changes {
             cwd: "/r".into(),
             path: Some("a".into()),

@@ -13,7 +13,7 @@ use gpui::{
     MouseButton, Pixels, Point, Role, SharedString, StrikethroughStyle, StyledText, div,
     prelude::*, px, rgb,
 };
-pub(crate) use search::{mark_row, mark_styles, row_text};
+pub(crate) use search::{mark_row, mark_styles, row_text, search_background};
 
 #[derive(Clone, Debug, PartialEq, gpui::Action)]
 #[action(namespace = markdown, no_json)]

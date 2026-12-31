@@ -2854,3 +2854,53 @@ fn a_reinstalled_history_keeps_following_the_tail(cx: &mut TestAppContext) {
         assert!(consumed, "the suspended position is still pending");
     }
 }
+
+#[gpui::test]
+fn user_bubble_converts_directive_chips_and_hides_context_blocks(cx: &mut TestAppContext) {
+    let window = chat_mode(cx, false);
+    let file = monocode_core::prompt_directive::build_workspace_directive(
+        "src/main.rs",
+        "/w/src/main.rs",
+        false,
+    );
+    let prompt = format!(
+        "look at {file}\n\n[[workspace-refs:x]]\n[工作区文件] src/main.rs → `/w/src/main.rs`\n[[/workspace-refs:x]]"
+    );
+    window
+        .update(cx, |view, _, cx| {
+            view.visible = false;
+            view.patch(
+                0,
+                vec![row("user", &prompt), row("assistant", "Done.")],
+                cx,
+            );
+            view.visible = true;
+        })
+        .unwrap();
+    render(window, cx);
+    window
+        .update(cx, |view, _, _| {
+            let plain: Vec<_> = view
+                .rows
+                .iter()
+                .filter_map(|row| match &row.body {
+                    Body::Plain(text) => Some(text.to_string()),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                plain.iter().any(|text| text.contains(":file[src/main.rs]")),
+                "{plain:?}"
+            );
+            assert!(
+                plain.iter().all(|text| !text.contains("workspace-refs")),
+                "hidden context block must not leak into the bubble: {plain:?}"
+            );
+        })
+        .unwrap();
+    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+    assert!(
+        visual.debug_bounds("prompt-chip-file-0").is_some(),
+        "directive chip must render inside the user bubble"
+    );
+}

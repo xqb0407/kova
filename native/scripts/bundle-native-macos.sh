@@ -20,8 +20,9 @@ case "$native_data_mode" in
   dev-data|monocode-data) ;;
   *) echo "Unknown data mode: $native_data_mode" >&2; exit 1 ;;
 esac
-native_bundle="$native_target/Monocode Native.app"
-native_binary="$native_target/monocode-gpui"
+native_executable="${5:-${NATIVE_BIN_NAME:-monocode-gpui}}"
+native_bundle="$native_target/Kova Native.app"
+native_binary="$native_target/$native_executable"
 if [ ! -f "$native_binary" ]; then
   echo "Missing native executable: $native_binary" >&2
   echo 'Build it with cargo first, or use npm run native:build.' >&2
@@ -30,9 +31,9 @@ fi
 
 mkdir -p "$native_bundle/Contents/MacOS" "$native_bundle/Contents/Resources"
 # Replace the inode atomically so macOS does not reuse an older signature cache.
-cp "$native_binary" "$native_bundle/Contents/MacOS/monocode-gpui.next"
-mv -f "$native_bundle/Contents/MacOS/monocode-gpui.next" "$native_bundle/Contents/MacOS/monocode-gpui"
-cp packaging/icons/icon.icns "$native_bundle/Contents/Resources/monocode.icns"
+cp "$native_binary" "$native_bundle/Contents/MacOS/$native_executable.next"
+mv -f "$native_bundle/Contents/MacOS/$native_executable.next" "$native_bundle/Contents/MacOS/$native_executable"
+cp packaging/icons/icon.icns "$native_bundle/Contents/Resources/kova.icns"
 # macOS 26 draws the Liquid Glass icon from Assets.car; the .icns covers older releases.
 cp packaging/Assets.car "$native_bundle/Contents/Resources/Assets.car"
 # Ship the app's attribution and the license texts for GPUI and embedded assets.
@@ -47,7 +48,6 @@ cp crates/monocode-gpui/assets/material/LICENSE "$native_licenses/material-icons
 rm -f "$native_licenses/Geist-OFL.txt"
 # Launch the binary itself: an exec'ing launcher changes the pid version, and macOS
 # then refuses the menu bar item. The app reads MonocodeDataMode from Info.plist.
-native_executable="monocode-gpui"
 native_short_version="${native_version%%-*}"
 native_build_version="$native_short_version"
 if [[ "$native_version" == *-preview.* ]]; then
@@ -60,14 +60,14 @@ cat > "$native_bundle/Contents/Info.plist" <<PLIST
 <plist version="1.0"><dict>
 <key>CFBundleExecutable</key><string>$native_executable</string>
 <key>MonocodeDataMode</key><string>$native_data_mode</string>
-<key>CFBundleIdentifier</key><string>dev.usemono.gpui</string>
-<key>CFBundleName</key><string>Monocode Native</string>
-<key>CFBundleDisplayName</key><string>Monocode Native</string>
+<key>CFBundleIdentifier</key><string>com.kova.native</string>
+<key>CFBundleName</key><string>Kova Native</string>
+<key>CFBundleDisplayName</key><string>Kova Native</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>$native_short_version</string>
 <key>CFBundleVersion</key><string>$native_build_version</string>
 <key>MonocodeNativeVersion</key><string>$native_version</string>
-<key>CFBundleIconFile</key><string>monocode.icns</string>
+<key>CFBundleIconFile</key><string>kova.icns</string>
 <key>CFBundleIconName</key><string>AppIcon</string>
 <key>NSPrincipalClass</key><string>NSApplication</string>
 <key>NSHighResolutionCapable</key><true/>

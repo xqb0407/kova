@@ -7,8 +7,8 @@ use crate::{
     theme::*,
 };
 use gpui::{
-    App, Context, Entity, EventEmitter, Focusable, KeyBinding, MouseButton, Role, SharedString,
-    Subscription, Window, actions, div, prelude::*, px,
+    AnyElement, App, Context, Entity, EventEmitter, Focusable, KeyBinding, MouseButton, Role,
+    SharedString, Subscription, Window, actions, div, prelude::*, px,
 };
 use monocode_core::{
     composer::{self, Token, Trigger},
@@ -31,8 +31,29 @@ pub(crate) fn bind(cx: &mut App) {
     ]);
 }
 pub(crate) struct ModePicked(pub &'static str);
+/// Electron GroupedTriggerPopover 的分组顺序：命令 → 技能 → MCP 工具 → 子智能体 → 资料库。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum ChoiceGroup {
+    Command,
+    Skill,
+    Tool,
+    Agent,
+    Library,
+}
+impl ChoiceGroup {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Command => "命令",
+            Self::Skill => "技能",
+            Self::Tool => "MCP 工具",
+            Self::Agent => "子智能体",
+            Self::Library => "资料库",
+        }
+    }
+}
 #[derive(Clone)]
 struct Choice {
+    group: ChoiceGroup,
     label: String,
     detail: String,
     insertion: String,
@@ -45,6 +66,18 @@ impl Choice {
     fn icon(&self) -> (&'static str, gpui::Hsla) {
         if let Some(command) = self.builtin.and_then(input::Command::from_name) {
             return (command.icon(), command.color());
+        }
+        if self.insertion.starts_with(":agent[") {
+            return ("bot", accent_color());
+        }
+        if self.insertion.starts_with(":skill[") {
+            return ("note", accent_color());
+        }
+        if self.insertion.starts_with(":tool[") {
+            return ("hammer", accent_color());
+        }
+        if self.insertion.starts_with(":command[") {
+            return ("zap", accent_color());
         }
         let (path, dark, light) = match self.builtin {
             Some("btw") => ("command-btw", 0x99f6e4, 0x0f766e),
@@ -89,6 +122,8 @@ pub(crate) struct Completion {
     disabled_paths: Vec<String>,
     known: std::collections::HashSet<String>,
     files: Vec<ProjectFile>,
+    /// Kova host 目录（自定义命令 / 子智能体 / 技能 / MCP 工具），由 Conversation 注入。
+    kova_catalog: Option<crate::composer_plus::PlusCatalog>,
     /// `@name` → `@relative/path` for file names unique in the project; the
     /// picker writes the short label and sending expands it back.
     short_mentions: std::collections::HashMap<String, String>,
@@ -146,7 +181,7 @@ impl Completion {
             token: None,
             dismissed: None,
             skills: Vec::new(),
-            provider: monocode_core::provider::Kind::Codex,
+            provider: monocode_core::provider::Kind::Kova,
             native_commands: Vec::new(),
             native_loading: false,
             native_revision: 0,
@@ -154,21 +189,12 @@ impl Completion {
             selected_mcp: Vec::new(),
             mcp_open: false,
             disabled_paths: Vec::new(),
-            known: [
-                "/plan",
-                "/operator",
-                "/orchestrator",
-                "/compact",
-                "/mcp",
-                "/btw",
-                "/stage",
-                "/commit",
-                "/visualize",
-            ]
-            .map(str::to_owned)
-            .into_iter()
-            .collect(),
+            known: ["/plan", "/compact"]
+                .map(str::to_owned)
+                .into_iter()
+                .collect(),
             files: Vec::new(),
+            kova_catalog: None,
             short_mentions: Default::default(),
             choices: Vec::new(),
             active: 0,
@@ -223,25 +249,25 @@ impl Completion {
         self.files.clear();
         self.short_mentions.clear();
         self.notes.clear();
-        self.known = [
-            "/plan",
-            "/operator",
-            "/orchestrator",
-            "/compact",
-            "/mcp",
-            "/btw",
-            "/stage",
-            "/commit",
-            "/visualize",
-        ]
-        .map(str::to_owned)
-        .into_iter()
-        .collect();
+        self.known = ["/plan", "/compact"]
+            .map(str::to_owned)
+            .into_iter()
+            .collect();
         self.loaded = None;
         self.loading = false;
         self.token = None;
         self.dismissed = None;
         self.sync(cx);
+    }
+    /// Conversation 拉到 Kova host 目录后注入；已打开的 / 或 @ 菜单即时刷新。
+    pub(crate) fn set_kova_catalog(
+        &mut self,
+        catalog: crate::composer_plus::PlusCatalog,
+        cx: &mut Context<Self>,
+    ) {
+        self.kova_catalog = Some(catalog);
+        self.rank();
+        cx.notify();
     }
     pub(crate) fn set_provider(&mut self, provider: &str, cx: &mut Context<Self>) {
         let provider = monocode_core::provider::Kind::from_id(provider);
@@ -312,6 +338,7 @@ impl Completion {
             return text.to_owned();
         }
         let text = self.expand_mentions(text);
+        let text = monocode_core::prompt_directive::prepare_for_model(&text);
         let text = monocode_core::provider::native_prompt(self.provider, &text);
         let text = self
             .store
@@ -533,20 +560,10 @@ impl Completion {
                     Err(error) => this.error = Some(error),
                 }
                 this.short_mentions = short_mentions(&this.files);
-                this.known = [
-                    "/plan",
-                    "/operator",
-                    "/orchestrator",
-                    "/compact",
-                    "/mcp",
-                    "/btw",
-                    "/stage",
-                    "/commit",
-                    "/visualize",
-                ]
-                .map(str::to_owned)
-                .into_iter()
-                .chain(
+                this.known = ["/plan", "/compact"]
+                    .map(str::to_owned)
+                    .into_iter()
+                    .chain(
                     this.native_commands
                         .iter()
                         .map(|c| format!("/{}", c.invocation)),
@@ -590,17 +607,18 @@ impl Completion {
             self.choices = servers
                 .into_iter()
                 .map(|server| Choice {
+                    group: ChoiceGroup::Tool,
                     label: server.name.clone(),
                     detail: format!(
                         "{} · {} · {}",
                         server.provider,
                         server.scope,
                         if server.provider != self.provider.id() {
-                            "Different provider"
+                            "其他提供商"
                         } else if !server.enabled {
-                            "Disabled in provider configuration"
+                            "已在提供商配置中禁用"
                         } else {
-                            "Configured for this provider"
+                            "已为此提供商配置"
                         }
                     ),
                     insertion: String::new(),
@@ -611,9 +629,38 @@ impl Completion {
                 })
                 .collect();
         } else if token.trigger == Trigger::Mention {
-            self.choices = composer::rank_files(&self.files, &token.query, 60)
+            let mut agent_choices = Vec::new();
+            if let Some(catalog) = self.kova_catalog.as_ref().filter(|_| self.provider == monocode_core::provider::Kind::Kova) {
+                for agent in &catalog.agents {
+                    if let Some(score) = composer::score(
+                        &token.query,
+                        &format!("{} {}", agent.name, agent.description),
+                    ) {
+                        agent_choices.push((
+                            score,
+                            Choice {
+                                group: ChoiceGroup::Agent,
+                                label: agent.name.clone(),
+                                detail: if agent.description.is_empty() {
+                                    "子智能体".into()
+                                } else {
+                                    agent.description.clone()
+                                },
+                                insertion: crate::composer_plus::PlusCatalog::agent_chip(agent),
+                                builtin: None,
+                                mode: None,
+                                file: false,
+                                server: None,
+                            },
+                        ));
+                    }
+                }
+            }
+            agent_choices.sort_by(|(a, x), (b, y)| b.cmp(a).then_with(|| x.label.cmp(&y.label)));
+            let file_choices: Vec<Choice> = composer::rank_files(&self.files, &token.query, 60)
                 .into_iter()
                 .map(|file| Choice {
+                    group: ChoiceGroup::Library,
                     label: file.name.clone(),
                     detail: file.relative.clone(),
                     insertion: self.mention_label(file),
@@ -623,6 +670,8 @@ impl Completion {
                     server: None,
                 })
                 .collect();
+            self.choices = agent_choices.into_iter().map(|(_, choice)| choice).collect();
+            self.choices.extend(file_choices);
             let query = token
                 .query
                 .strip_prefix("note/")
@@ -651,6 +700,7 @@ impl Completion {
             }
             self.choices
                 .extend(notes.into_iter().take(8).map(|(_, note)| Choice {
+                    group: ChoiceGroup::Library,
                     label: note.title.clone(),
                     detail: format!("note/{}", note.slug),
                     insertion: format!("@note/{}", note.slug),
@@ -662,66 +712,12 @@ impl Completion {
         } else {
             let mut choices = Vec::new();
             for (order, (id, label, detail)) in [
-                (
-                    "draft",
-                    "Draft",
-                    "Save this message without starting the agent",
-                ),
-                (
-                    "orchestrator",
-                    "Orchestrator",
-                    "Plan and coordinate agent work",
-                ),
-                (
-                    "operator",
-                    "Operator",
-                    "Give this thread access to MonoCode",
-                ),
-                ("plan", "Plan mode", "Review a plan before building"),
-                (
-                    "btw",
-                    "Side question",
-                    "Ask a read-only side question about the current turn",
-                ),
-                (
-                    "compact",
-                    "Compact context",
-                    "Summarize older conversation context to free space",
-                ),
-                (
-                    "add-to-folder",
-                    "Add to folder",
-                    "Place this session in an existing or new sidebar folder",
-                ),
-                ("mcp", "MCP server", "Find an MCP server for this message"),
-                ("stage", "Stage", "Stage only this session's changes"),
-                (
-                    "commit",
-                    "Commit",
-                    "Stage and commit this session's changes",
-                ),
-                (
-                    "visualize",
-                    "Visualize",
-                    "Create an inline visual of this topic or a specific request",
-                ),
+                ("plan", "计划模式", "先出计划，批准后再实施"),
+                ("compact", "压缩上下文", "总结较早的对话上下文以释放空间"),
             ]
             .into_iter()
             .enumerate()
             {
-                if matches!(id, "stage" | "commit") && self.has_user_command(id) {
-                    continue;
-                }
-                if id == "btw"
-                    && matches!(
-                        self.provider,
-                        monocode_core::provider::Kind::Fx
-                            | monocode_core::provider::Kind::Hermes
-                            | monocode_core::provider::Kind::Antigravity
-                    )
-                {
-                    continue;
-                }
                 if let Some(score) = composer::score(&token.query, &format!("{id} {label}")) {
                     // Only the bare slash menu uses the fixed command order.
                     let priority = if token.query.is_empty() {
@@ -732,19 +728,46 @@ impl Completion {
                     choices.push((
                         score + priority,
                         Choice {
+                            group: ChoiceGroup::Command,
                             label: label.into(),
                             detail: detail.into(),
                             insertion: format!("/{id}"),
                             builtin: Some(id),
-                            mode: (!matches!(
-                                id,
-                                "compact" | "btw" | "stage" | "commit" | "visualize"
-                            ))
-                            .then_some(id),
+                            mode: (id != "compact").then_some(id),
                             file: false,
                             server: None,
                         },
                     ));
+                }
+            }
+            if let Some(catalog) = self.kova_catalog.as_ref().filter(|_| self.provider == monocode_core::provider::Kind::Kova) {
+                for command in &catalog.commands {
+                    if let Some(score) = composer::score(
+                        &token.query,
+                        &format!("{} {} {}", command.name, command.description, command.argument_hint.clone().unwrap_or_default()),
+                    ) {
+                        let mut detail = if command.description.is_empty() {
+                            "自定义命令".to_string()
+                        } else {
+                            command.description.clone()
+                        };
+                        if let Some(hint) = &command.argument_hint {
+                            detail.push_str(&format!("（{hint}）"));
+                        }
+                        choices.push((
+                            score + 300,
+                            Choice {
+                                group: ChoiceGroup::Command,
+                                label: format!("/{}", command.name.trim_start_matches('/')),
+                                detail,
+                                insertion: crate::composer_plus::PlusCatalog::command_chip(command),
+                                builtin: None,
+                                mode: None,
+                                file: false,
+                                server: None,
+                            },
+                        ));
+                    }
                 }
             }
             for command in &self.native_commands {
@@ -760,6 +783,7 @@ impl Completion {
                     choices.push((
                         score,
                         Choice {
+                            group: ChoiceGroup::Command,
                             label: command.invocation.trim_start_matches('/').into(),
                             detail: {
                                 let hint = command.input_hint.clone().unwrap_or_else(|| {
@@ -787,6 +811,65 @@ impl Completion {
                     ));
                 }
             }
+            if let Some(catalog) = self.kova_catalog.as_ref().filter(|_| self.provider == monocode_core::provider::Kind::Kova) {
+                for skill in &catalog.skills {
+                    if let Some(score) = composer::score(
+                        &token.query,
+                        &format!("{} {}", skill.name, skill.description),
+                    ) {
+                        choices.push((
+                            score + 100,
+                            Choice {
+                                group: ChoiceGroup::Skill,
+                                label: skill.name.clone(),
+                                detail: if skill.description.is_empty() {
+                                    format!("{} · 技能", skill.scope)
+                                } else {
+                                    skill.description.clone()
+                                },
+                                insertion: crate::composer_plus::PlusCatalog::skill_chip(skill),
+                                builtin: None,
+                                mode: None,
+                                file: false,
+                                server: None,
+                            },
+                        ));
+                    }
+                }
+                for server in &catalog.mcp {
+                    if !server.enabled || server.state != "ready" {
+                        continue;
+                    }
+                    for tool in &server.tools {
+                        if let Some(score) = composer::score(
+                            &token.query,
+                            &format!("{} {} {}", tool.name, tool.description, server.name),
+                        ) {
+                            choices.push((
+                                score,
+                                Choice {
+                                    group: ChoiceGroup::Tool,
+                                    label: tool.name.clone(),
+                                    detail: if tool.description.is_empty() {
+                                        format!("{} · 工具", server.name)
+                                    } else {
+                                        format!("{}：{}", server.name, tool.description)
+                                    },
+                                    insertion: crate::composer_plus::PlusCatalog::tool_chip(
+                                        &server.name,
+                                        &tool.name,
+                                    ),
+                                    builtin: None,
+                                    mode: None,
+                                    file: false,
+                                    server: None,
+                                },
+                            ));
+                        }
+                    }
+                }
+            }
+            if self.kova_catalog.is_none() || self.provider != monocode_core::provider::Kind::Kova {
             for skill in &self.skills {
                 if matches!(
                     skill.name.as_str(),
@@ -810,6 +893,7 @@ impl Completion {
                     choices.push((
                         score,
                         Choice {
+                            group: ChoiceGroup::Skill,
                             label: skill.name.trim_start_matches('/').into(),
                             detail: if skill.description.is_empty() {
                                 format!("{} · {}", skill.scope, skill.source)
@@ -825,7 +909,13 @@ impl Completion {
                     ));
                 }
             }
-            choices.sort_by(|(a, x), (b, y)| b.cmp(a).then_with(|| x.label.cmp(&y.label)));
+            }
+            choices.sort_by(|(a, x), (b, y)| {
+                x.group
+                    .cmp(&y.group)
+                    .then_with(|| b.cmp(a))
+                    .then_with(|| x.label.cmp(&y.label))
+            });
             let limit = if self.native_commands.is_empty() {
                 60
             } else {
@@ -954,19 +1044,35 @@ impl Render for Completion {
             }))
             .child(self.input.clone());
         if open {
-            let rows: Vec<_> = self
-                .choices
-                .iter()
-                .enumerate()
-                .map(|(ix, choice)| {
-                    let (icon_path, icon_color) = choice.icon();
+            // Electron GroupedTriggerPopover：固定分组顺序 + 组头吸顶（GPUI 列表不吸顶但同序），
+            // 行高亮与键盘 active 共用同一个扁平下标。
+            let mut rows: Vec<AnyElement> = Vec::new();
+            let mut last_group = None;
+            for (ix, choice) in self.choices.iter().enumerate() {
+                if last_group != Some(choice.group) {
+                    last_group = Some(choice.group);
+                    rows.push(
+                        div()
+                            .debug_selector(move || format!("completion-group-{ix}").into())
+                            .px_3()
+                            .pt_2()
+                            .pb_1()
+                            .text_size(px(12.))
+                            .text_color(content(0.5))
+                            .child(choice.group.label())
+                            .into_any_element(),
+                    );
+                }
+                let (icon_path, icon_color) = choice.icon();
+                rows.push(
                     div()
                         .id(("completion-row", ix))
                         .role(Role::ListItem)
                         .aria_label(choice.label.clone())
-                        .px_3()
+                        .mx_1()
+                        .px_2()
                         .py_1p5()
-                        .rounded_md()
+                        .rounded_lg()
                         .flex()
                         .items_center()
                         .gap_2()
@@ -977,61 +1083,60 @@ impl Render for Completion {
                         })
                         .hover(|s| s.bg(content(0.08)))
                         .child(
-                            div()
-                                .size(px(30.))
-                                .flex_shrink_0()
-                                .rounded(px(6.))
-                                .bg(content(0.05))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(if choice.file {
-                                    crate::file_icons::file_type_icon(
-                                        &choice.label,
-                                        false,
-                                        false,
-                                        16.,
-                                    )
-                                } else {
-                                    icon(icon_path, 16.)
-                                        .text_color(icon_color)
-                                        .into_any_element()
-                                }),
+                            if choice.file {
+                                crate::file_icons::file_type_icon(
+                                    &choice.label,
+                                    false,
+                                    false,
+                                    16.,
+                                )
+                                .into_any_element()
+                            } else {
+                                icon(icon_path, 16.)
+                                    .text_color(icon_color)
+                                    .into_any_element()
+                            },
                         )
                         .child(
                             div()
-                                .flex_1()
+                                .max_w(px(180.))
+                                .flex_shrink_0()
+                                .truncate()
+                                .text_size(px(13.))
+                                .child(choice.label.clone()),
+                        )
+                        .child(
+                            div()
                                 .min_w_0()
-                                .child(
-                                    div()
-                                        .text_size(px(13.))
-                                        .truncate()
-                                        .child(choice.label.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .text_color(content(0.45))
-                                        .truncate()
-                                        .child(choice.detail.clone()),
-                                ),
+                                .flex_1()
+                                .truncate()
+                                .text_size(px(12.))
+                                .text_color(content(0.5))
+                                .child(choice.detail.clone()),
                         )
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, _, window, cx| this.pick(ix, window, cx)))
-                        .into_any_element()
-                })
-                .collect();
+                        .into_any_element(),
+                );
+            }
             let weak = cx.weak_entity();
-            let title = if self.mcp_open {
-                "MCP SERVERS"
-            } else if self
+            let mention = self
                 .token
                 .as_ref()
-                .is_some_and(|t| t.trigger == Trigger::Mention)
-            {
-                "FILES & NOTES"
+                .is_some_and(|t| t.trigger == Trigger::Mention);
+            let title = if mention {
+                "子智能体与资料库"
             } else {
-                "SKILLS & COMMANDS"
+                "命令与技能"
+            };
+            let empty = if self.loading {
+                "加载中…".to_owned()
+            } else if let Some(error) = self.error.clone() {
+                error
+            } else if mention {
+                "没有匹配的智能体或资料库文件".to_owned()
+            } else {
+                "无匹配项".to_owned()
             };
             let anchor = if self.composer_anchor.get().is_some() {
                 self.composer_anchor.clone()
@@ -1084,25 +1189,15 @@ impl Render for Completion {
                             .debug_selector(|| "composer-completion-list".into())
                             .role(Role::ListBox)
                             .aria_label(title)
-                            .p_2()
+                            .py_1()
                             .min_h_0()
                             .flex()
                             .flex_col()
                             .child(
                                 div()
-                                    .flex_shrink_0()
-                                    .px_2()
-                                    .py_1()
-                                    .text_size(px(10.))
-                                    .text_color(content(0.4))
-                                    .child(title),
-                            )
-                            .child(
-                                div()
                                     .id("composer-completion-rows")
                                     .min_h_0()
-                                    .max_h(px(320.))
-                                    .pr_1()
+                                    .max_h(px(288.))
                                     .overflow_y_scroll()
                                     .track_scroll(&self.scroll)
                                     .children(rows),
@@ -1110,32 +1205,13 @@ impl Render for Completion {
                             .when(self.choices.is_empty(), |d| {
                                 d.child(
                                     div()
-                                        .px_2()
-                                        .py_3()
-                                        .text_size(px(12.))
-                                        .text_color(content(0.45))
-                                        .child(SharedString::from(if self.loading {
-                                            "Loading…".to_owned()
-                                        } else {
-                                            self.error
-                                                .clone()
-                                                .unwrap_or_else(|| "No matches".into())
-                                        })),
+                                        .px_3()
+                                        .py_2()
+                                        .text_size(px(13.))
+                                        .text_color(content(0.5))
+                                        .child(SharedString::from(empty)),
                                 )
-                            })
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .mt_1()
-                                    .px_2()
-                                    .pt_1p5()
-                                    .pb_1()
-                                    .border_t_1()
-                                    .border_color(content(0.07))
-                                    .text_size(px(10.))
-                                    .text_color(content(0.35))
-                                    .child("↑ ↓ navigate    ↵ / Tab select    Esc dismiss"),
-                            ),
+                            }),
                     ),
             );
         }
@@ -1191,24 +1267,7 @@ mod tests {
         window
             .update(cx, |view, _, cx| {
                 let commands: Vec<_> = view.choices.iter().map(|c| c.insertion.as_str()).collect();
-                assert_eq!(
-                    commands,
-                    [
-                        "/draft",
-                        "/orchestrator",
-                        "/operator",
-                        "/plan",
-                        "/btw",
-                        "/compact",
-                        "/add-to-folder",
-                        "/mcp",
-                        "/stage",
-                        "/commit",
-                        "/visualize",
-                        "/alpha",
-                        "/zebra",
-                    ]
-                );
+                assert_eq!(commands, ["/plan", "/compact", "/alpha", "/zebra"]);
                 view.input
                     .update(cx, |input, cx| input.set_text("/alpha".into(), cx));
             })
@@ -1223,14 +1282,14 @@ mod tests {
         window
             .update(cx, |view, _, cx| {
                 view.input
-                    .update(cx, |input, cx| input.set_text("/o".into(), cx));
+                    .update(cx, |input, cx| input.set_text("/pl".into(), cx));
             })
             .unwrap();
         cx.run_until_parked();
         window
             .update(cx, |view, _, _| {
-                assert_eq!(view.choices[0].insertion, "/operator");
-                assert_eq!(view.choices[1].insertion, "/orchestrator");
+                assert_eq!(view.choices.len(), 1);
+                assert_eq!(view.choices[0].insertion, "/plan");
             })
             .unwrap();
     }
@@ -1296,7 +1355,7 @@ mod tests {
         assert_eq!(submitted.get(), 0);
     }
     #[gpui::test]
-    fn visualize_completion_inserts_a_command_without_selecting_a_mode(cx: &mut TestAppContext) {
+    fn removed_legacy_commands_do_not_complete(cx: &mut TestAppContext) {
         let window = window(cx);
         window
             .update(cx, |view, _, cx| {
@@ -1307,15 +1366,7 @@ mod tests {
         cx.run_until_parked();
         window
             .update(cx, |view, _, _| {
-                assert_eq!(view.choices[0].insertion, "/visualize");
-                assert_eq!(view.choices[0].mode, None);
-            })
-            .unwrap();
-        cx.simulate_keystrokes(window.into(), "enter");
-        cx.run_until_parked();
-        window
-            .update(cx, |view, _, cx| {
-                assert_eq!(view.input.read(cx).content, "/visualize ");
+                assert!(view.choices.is_empty());
             })
             .unwrap();
     }
@@ -1371,6 +1422,218 @@ mod tests {
                 assert_eq!(
                     view.prepare_prompt("Quote:\n  > @mcp/docs\nOrdinary request"),
                     "Quote:\n  > @mcp/docs\nOrdinary request"
+                );
+            })
+            .unwrap();
+    }
+    #[gpui::test]
+    fn prepare_prompt_expands_code_directives_and_keeps_workspace_refs_for_the_model(
+        cx: &mut TestAppContext,
+    ) {
+        let window = window(cx);
+        window
+            .update(cx, |view, _, _| {
+                let code =
+                    monocode_core::prompt_directive::build_code_directive("src/a.ts", 11, 16, false);
+                let file = monocode_core::prompt_directive::build_workspace_directive(
+                    "src/a.ts",
+                    "/w/src/a.ts",
+                    false,
+                );
+                let prepared = view.prepare_prompt(&format!("read {code} and {file}"));
+                assert!(prepared.contains("@src/a.ts (lines 11-16)"), "{prepared}");
+                assert!(!prepared.contains(":code["), "{prepared}");
+                assert!(prepared.contains(":file[src/a.ts]"), "{prepared}");
+                assert!(prepared.contains("[[workspace-refs:"), "{prepared}");
+                assert!(
+                    prepared.contains("[工作区文件] src/a.ts → `/w/src/a.ts`"),
+                    "{prepared}"
+                );
+                assert_eq!(view.prepare_prompt("Ordinary request"), "Ordinary request");
+            })
+            .unwrap();
+    }
+    #[gpui::test]
+    fn kova_catalog_drives_custom_commands_subagents_and_slash_skills(
+        cx: &mut TestAppContext,
+    ) {
+        let window = window(cx);
+        window
+            .update(cx, |view, _, cx| {
+                view.set_provider("kova", cx);
+                view.set_kova_catalog(
+                    crate::composer_plus::PlusCatalog {
+                        loaded: true,
+                        commands: vec![crate::composer_plus::PlusCommand {
+                            name: "init".into(),
+                            description: "初始化项目".into(),
+                            argument_hint: Some("<目标>".into()),
+                            icon: None,
+                            source: "builtin".into(),
+                        }],
+                        agents: vec![crate::composer_plus::PlusAgent {
+                            name: "reviewer".into(),
+                            description: "代码审查专家".into(),
+                            scope: "workspace".into(),
+                        }],
+                        skills: vec![crate::composer_plus::PlusSkill {
+                            name: "deploy".into(),
+                            description: "发布流程".into(),
+                            scope: "workspace".into(),
+                            badge: Some("工作区".into()),
+                        }],
+                        mcp: vec![crate::composer_plus::PlusMcpServer {
+                            name: "docs".into(),
+                            description: "文档服务".into(),
+                            layer: "system".into(),
+                            enabled: true,
+                            state: "ready".into(),
+                            needs_auth: false,
+                            tool_count: 1,
+                            tools: vec![crate::composer_plus::PlusTool {
+                                name: "search".into(),
+                                description: "搜索文档".into(),
+                            }],
+                        }],
+                        ..Default::default()
+                    },
+                    cx,
+                );
+                view.input.update(cx, |input, cx| input.set_text("/".into(), cx));
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |view, _, _| {
+                let slash: Vec<_> = view
+                    .choices
+                    .iter()
+                    .map(|choice| (choice.label.as_str(), choice.insertion.as_str()))
+                    .collect();
+                assert!(
+                    slash.iter().any(|(_, insertion)| *insertion
+                        == ":command[/init]{name=command:init}"),
+                    "{slash:?}"
+                );
+                assert!(
+                    slash.iter().any(|(_, insertion)| *insertion
+                        == ":skill[deploy]{name=skill:deploy}"),
+                    "{slash:?}"
+                );
+                assert!(
+                    slash.iter().any(|(_, insertion)| *insertion
+                        == ":tool[search]{name=tool:docs:search}"),
+                    "{slash:?}"
+                );
+            })
+            .unwrap();
+        window
+            .update(cx, |view, _, cx| {
+                view.input.update(cx, |input, cx| input.set_text("@".into(), cx));
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |view, _, _| {
+                assert_eq!(view.choices[0].label, "reviewer");
+                assert_eq!(
+                    view.choices[0].insertion,
+                    ":agent[reviewer]{name=agent:reviewer}"
+                );
+            })
+            .unwrap();
+    }
+    #[gpui::test]
+    fn completion_groups_and_labels_match_electron_grouped_popover(cx: &mut TestAppContext) {
+        let window = window(cx);
+        window
+            .update(cx, |view, _, cx| {
+                view.set_provider("kova", cx);
+                view.set_kova_catalog(
+                    crate::composer_plus::PlusCatalog {
+                        loaded: true,
+                        commands: vec![crate::composer_plus::PlusCommand {
+                            name: "init".into(),
+                            description: "初始化项目".into(),
+                            argument_hint: None,
+                            icon: None,
+                            source: "builtin".into(),
+                        }],
+                        agents: vec![crate::composer_plus::PlusAgent {
+                            name: "reviewer".into(),
+                            description: "代码审查专家".into(),
+                            scope: "workspace".into(),
+                        }],
+                        skills: vec![crate::composer_plus::PlusSkill {
+                            name: "deploy".into(),
+                            description: "发布流程".into(),
+                            scope: "workspace".into(),
+                            badge: None,
+                        }],
+                        mcp: vec![crate::composer_plus::PlusMcpServer {
+                            name: "docs".into(),
+                            description: String::new(),
+                            layer: "system".into(),
+                            enabled: true,
+                            state: "ready".into(),
+                            needs_auth: false,
+                            tool_count: 1,
+                            tools: vec![crate::composer_plus::PlusTool {
+                                name: "search".into(),
+                                description: "搜索文档".into(),
+                            }],
+                        }],
+                        ..Default::default()
+                    },
+                    cx,
+                );
+                view.files = vec![ProjectFile {
+                    name: "lib.rs".into(),
+                    relative: "src/lib.rs".into(),
+                    path: "/repo/src/lib.rs".into(),
+                }];
+                view.input.update(cx, |input, cx| input.set_text("/".into(), cx));
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |view, _, _| {
+                let groups: Vec<_> = view.choices.iter().map(|choice| choice.group).collect();
+                assert!(
+                    groups.windows(2).all(|pair| pair[0] <= pair[1]),
+                    "groups must follow Electron order: {groups:?}"
+                );
+                let labels: Vec<_> = view.choices.iter().map(|c| c.label.as_str()).collect();
+                assert!(labels.contains(&"计划模式"), "{labels:?}");
+                assert!(labels.contains(&"压缩上下文"), "{labels:?}");
+                let plan = view
+                    .choices
+                    .iter()
+                    .find(|choice| choice.insertion == "/plan")
+                    .unwrap();
+                assert_eq!(plan.detail, "先出计划，批准后再实施");
+                assert_eq!(ChoiceGroup::Command.label(), "命令");
+                assert_eq!(ChoiceGroup::Skill.label(), "技能");
+                assert_eq!(ChoiceGroup::Tool.label(), "MCP 工具");
+                assert_eq!(ChoiceGroup::Agent.label(), "子智能体");
+                assert_eq!(ChoiceGroup::Library.label(), "资料库");
+            })
+            .unwrap();
+        window
+            .update(cx, |view, _, cx| {
+                view.input.update(cx, |input, cx| input.set_text("@".into(), cx));
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |view, _, _| {
+                assert_eq!(view.choices[0].group, ChoiceGroup::Agent);
+                assert_eq!(view.choices[0].label, "reviewer");
+                assert!(
+                    view.choices[1..]
+                        .iter()
+                        .all(|choice| choice.group == ChoiceGroup::Library),
+                    "files and notes belong to the library group"
                 );
             })
             .unwrap();

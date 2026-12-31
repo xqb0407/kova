@@ -95,8 +95,7 @@ use std::{
 actions!(
     workspace,
     [
-        NewCodex,
-        NewClaude,
+        NewSession,
         OpenProject,
         CloseTab,
         CloseAllTabs,
@@ -137,9 +136,6 @@ actions!(
         OpenSettings,
         GoToFile,
         OpenCommandPalette,
-        OpenInbox,
-        OpenNotes,
-        CheckForUpdates,
         MinimizeWindow,
         ZoomWindow,
         ZoomIn,
@@ -207,9 +203,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
     // these: GPUI ranks an unscoped binding above every context.
     let context = Some("Workspace");
     cx.bind_keys([
-        KeyBinding::new(&format!("{modifier}-n"), NewCodex, context),
-        KeyBinding::new(&format!("{modifier}-t"), NewCodex, context),
-        KeyBinding::new(&format!("{modifier}-shift-n"), NewClaude, context),
+        KeyBinding::new(&format!("{modifier}-n"), NewSession, context),
+        KeyBinding::new(&format!("{modifier}-t"), NewSession, context),
         KeyBinding::new(&format!("{modifier}-o"), OpenProject, context),
         KeyBinding::new(&format!("{modifier}-p"), GoToFile, context),
         KeyBinding::new(&format!("{modifier}-shift-p"), OpenCommandPalette, context),
@@ -726,6 +721,7 @@ pub(crate) struct Shell {
     settings: Option<Entity<crate::settings::SettingsView>>,
     settings_events: Option<Subscription>,
     settings_overlay_watch: Option<Subscription>,
+    pending_open_settings: Option<crate::settings::Section>,
     app_search: Option<search::Open>,
     saved_search: Option<(String, monocode_core::search::Scope)>,
     order: Vec<i64>,
@@ -945,7 +941,7 @@ impl Shell {
             .iter()
             .find(|s| Some(s.id) == workspace.active)
             .map(|s| Kind::from_id(&s.provider))
-            .unwrap_or(Kind::Codex);
+            .unwrap_or(Kind::Kova);
         let session_clock = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -1113,6 +1109,7 @@ impl Shell {
             settings: None,
             settings_events: None,
             settings_overlay_watch: None,
+            pending_open_settings: None,
             app_search: None,
             saved_search: None,
             order: Vec::new(),
@@ -1296,7 +1293,6 @@ impl Shell {
             }));
         this.monos = Some(monos);
         this.bind_notices(cx);
-        this.init_app_bridge(cx);
         for summary in summaries {
             if this
                 .monos
@@ -1450,6 +1446,13 @@ impl Shell {
                 let tab = event.0.clone();
                 // The card's pane takes focus, so its review opens beside it.
                 this.pending_review = Some((id, tab));
+                cx.notify();
+            },
+        ));
+        self.observations.push(cx.subscribe(
+            &view,
+            |this, _, event: &crate::conversation::OpenSettings, cx| {
+                this.pending_open_settings = Some(event.0);
                 cx.notify();
             },
         ));
@@ -1693,7 +1696,36 @@ impl Shell {
             let changes = panel.read(cx).changes.clone();
             changes.update(cx, |c, _| c.text_provider = kind);
         }
+        self.sync_file_tree_roots(cx);
         self.sync_right_panel(cx);
+    }
+    /// 当前项目可用的文件树根：主目录在首位，随后是 Kova 项目的附加文件夹。
+    pub(super) fn project_file_roots(&self, project: &str) -> Vec<String> {
+        let mut roots = Vec::new();
+        if !project.is_empty() {
+            roots.push(project.to_string());
+        }
+        if let Some(extra) = self.workspace.workspace_folders.get(project) {
+            for folder in extra {
+                if !folder.is_empty() && !roots.contains(folder) {
+                    roots.push(folder.clone());
+                }
+            }
+        }
+        roots
+    }
+    pub(super) fn sync_file_tree_roots(&mut self, cx: &mut Context<Self>) {
+        let Some(panel) = &self.right_panel else {
+            return;
+        };
+        let explorer = panel.read(cx).explorer.clone();
+        let roots = self.project_file_roots(&self.workspace.project);
+        let selected = self
+            .workspace
+            .file_tree_roots
+            .get(&self.workspace.project)
+            .cloned();
+        explorer.update(cx, |explorer, cx| explorer.set_roots(roots, selected, cx));
     }
     /// App.tsx's `insetRightPanelShown`: open (or sliding shut), over a
     /// project, and not covered by an app view.
@@ -1722,10 +1754,17 @@ impl Shell {
             .then(|| self.classic_sidebar_tab.tool_tab())
             .flatten();
             let terminal_tab = self.terminal_in_panel(cx);
+            let activity = self
+                .workspace
+                .active
+                .and_then(|id| self.sessions.get(&id))
+                .map(|view| view.read(cx).activity_data(cx))
+                .unwrap_or_default();
             panel.update(cx, |p, cx| {
                 p.set_shown(shown, cx);
                 p.set_sidebar_tab(sidebar_tab, cx);
                 p.set_terminal_tab(terminal_tab, cx);
+                p.set_activity_data(activity, cx);
             });
         }
     }
@@ -1852,6 +1891,33 @@ impl Shell {
                     window,
                     cx,
                 );
+            },
+        ));
+        self.observations.push(cx.subscribe_in(
+            &explorer,
+            window,
+            |this, _, event: &crate::explorer::RootChanged, _, cx| {
+                let project = this.workspace.project.clone();
+                this.workspace.file_tree_roots.insert(project, event.0.clone());
+                // 事件由 Explorer 正在更新的栈帧内发出，延后一拍再 persist，
+                // 避免 persist → sync_git → set_roots 重入更新 Explorer。
+                let owner = cx.weak_entity();
+                cx.defer(move |cx| {
+                    let _ = owner.update(cx, |this, cx| this.persist(cx));
+                });
+                cx.notify();
+            },
+        ));
+        self.observations.push(cx.subscribe(
+            &explorer,
+            |this, _, event: &crate::explorer::AddToChat, cx| {
+                let owner = this
+                    .workspace
+                    .active
+                    .map(|pane| this.workspace.session_for_pane(pane));
+                if let Some(owner) = owner {
+                    this.add_to_chat(owner, &event.0, cx);
+                }
             },
         ));
         self.observations.push(cx.subscribe_in(
@@ -2266,14 +2332,28 @@ impl Shell {
         }
         input.update(cx, |input, cx| {
             let draft = input.content.to_string();
-            let separator = if draft.is_empty() || draft.ends_with("\n\n") {
-                ""
+            let trimmed = text.trim();
+            let directive = trimmed.starts_with(':') && trimmed.contains("[");
+            if directive && draft.contains(trimmed) {
+                return;
+            }
+            let (separator, trailing) = if directive {
+                (
+                    if draft.is_empty() || draft.ends_with(char::is_whitespace) {
+                        ""
+                    } else {
+                        " "
+                    },
+                    " ",
+                )
+            } else if draft.is_empty() || draft.ends_with("\n\n") {
+                ("", "\n\n")
             } else if draft.ends_with('\n') {
-                "\n"
+                ("\n", "\n\n")
             } else {
-                "\n\n"
+                ("\n\n", "\n\n")
             };
-            input.set_text(format!("{draft}{separator}{}\n\n", text.trim()), cx);
+            input.set_text(format!("{draft}{separator}{trimmed}{trailing}"), cx);
         });
         self.chat_hidden_off(id, cx);
         self.pending_composer_focus = Some(id);
@@ -3598,7 +3678,7 @@ impl Shell {
             .workspace
             .active
             .and_then(|id| self.sessions.get(&id))
-            .map_or(Kind::Codex, |s| Kind::from_id(&s.read(cx).summary.provider));
+            .map_or(Kind::Kova, |s| Kind::from_id(&s.read(cx).summary.provider));
         let defaults = session_loading::NewSessionDefaults::read(
             self.explicit_choice(kind),
             &self.workspace.project,
@@ -5308,10 +5388,15 @@ impl Shell {
                 crate::right_panel::tabs_width(self.right_tab_count(cx)),
             )
     }
-    /// Explorer and History, and Terminal when it lives in the panel. Changes
-    /// opens from the diff stat instead.
+    /// Boxy 布局右上角只放 Explorer 与 Git（外加面板里的终端）；圆角布局的
+    /// 面板标签条则显示完整的已保存顺序（文件树、审查、Git、活动）。
     fn right_tab_count(&self, cx: &App) -> usize {
-        2 + usize::from(self.terminal_in_panel(cx))
+        let tabs = if self.workspace.boxy_layout() {
+            2
+        } else {
+            self.workspace.right_panel_tabs.len().max(1)
+        };
+        tabs + usize::from(self.terminal_in_panel(cx))
     }
     /// The toggle's room at the end of the strip: `pl-1.5`, the button, `pr-3`.
     fn toggle_room(&self, cx: &App) -> f32 {
@@ -5610,9 +5695,6 @@ impl Shell {
                     MenuAction::new("open-project", "Open folder…")
                         .icon("folder-add")
                         .into(),
-                    MenuAction::new("open-remote-project", "Open folder on a machine…")
-                        .icon("globe")
-                        .into(),
                 ],
                 230.,
                 MenuStyle::Explorer,
@@ -5745,9 +5827,6 @@ impl Shell {
                             .into(),
                         MenuAction::new("open-project", "新建工作区…")
                             .icon("folder-add")
-                            .into(),
-                        MenuAction::new("open-remote-project", "Open folder on a machine…")
-                            .icon("globe")
                             .into(),
                         MenuAction::new("settings", "Settings")
                             .icon("settings")
@@ -6027,12 +6106,24 @@ impl Shell {
                     self.add_workspace_source_folder(path.clone(), window, cx);
                 } else if let Some(folder) = action.strip_prefix("workspace-folder-remove:") {
                     let folder = folder.to_string();
+                    let mut removed = false;
                     if let Some(list) = self.workspace.workspace_folders.get_mut(&path) {
+                        if list.iter().any(|item| item == &folder) {
+                            removed = true;
+                        }
                         list.retain(|item| item != &folder);
                         if list.is_empty() {
                             self.workspace.workspace_folders.remove(&path);
                         }
                     }
+                    if removed {
+                        if let Err(error) =
+                            crate::kova_import::remove_kova_project_dir(&path, &folder)
+                        {
+                            eprintln!("[kova-project] 移除源文件夹同步宿主失败：{error}");
+                        }
+                    }
+                    self.sync_file_tree_roots(cx);
                     self.persist(cx);
                     self.invalidate_chrome(cx);
                     cx.notify();
@@ -6816,6 +6907,7 @@ impl Shell {
         }
         self.refresh_sidebar_structure(cx);
         let live_agents = self.live_agents_preview(cx);
+        let project_spaces = self.project_spaces(cx);
         div()
             .id("monocode-sidebar")
             .debug_selector(|| "sidebar-content".into())
@@ -6973,6 +7065,7 @@ impl Shell {
                                 ),
                         )
                         .child(self.virtual_sidebar(cx))
+                        .child(project_spaces)
                         .children(live_agents)
                         .child(self.app_update_footer(cx))
                         // The Focused layout has no project rail footer to hold it.
@@ -7033,35 +7126,29 @@ impl Shell {
     }
 
     fn project_spaces(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        // Kova 风格底部切换条：全局 + 各项目名，超出时以 < > 翻页
-        // entries[0] = None 表示「全局」，其余为 Some(项目路径)
+        // 侧栏底部项目切换条：项目名 tabs，超出时以 < > 翻页
+        const PAGE: usize = crate::shell::space_reorder::PAGE;
         let all_paths = self.space_reorder.order(&self.workspace.projects);
-        let mut entries: Vec<Option<String>> = Vec::with_capacity(all_paths.len() + 1);
-        entries.push(None);
-        for p in all_paths {
-            if !entries.iter().any(|e| e.as_deref() == Some(p.as_str())) {
-                entries.push(Some(p));
-            }
-        }
-
-        // 若当前项目不在列表中，自动切回全局
-        let current_idx = if self.sidebar_global {
-            Some(0)
-        } else {
-            Some(entries.iter().position(|e| e.as_deref() == Some(self.workspace.project.as_str())).unwrap_or(0))
-        };
-        // 保证当前选中项在可见页内（每页最多 3 项，留空间给箭头与名称宽度）
-        const PAGE: usize = 3;
+        let entries: Vec<String> = all_paths;
+        let current_idx = entries
+            .iter()
+            .position(|path| path == &self.workspace.project);
         let total = entries.len();
         let max_start = total.saturating_sub(PAGE);
         let mut start = self.spaces_start.min(max_start);
-        if let Some(ci) = current_idx {
-            if ci < start { start = ci.min(max_start); }
-            else if ci >= start + PAGE { start = (ci + 1 - PAGE).min(max_start); }
+        // 拖拽翻页时不要被当前选中项目拉回原页。
+        if !self.space_reorder.drag_active()
+            && let Some(ci) = current_idx
+        {
+            if ci < start {
+                start = ci.min(max_start);
+            } else if ci >= start + PAGE {
+                start = (ci + 1 - PAGE).min(max_start);
+            }
         }
         self.spaces_start = start;
         let last_page_start = max_start;
-        let visible: Vec<(usize, Option<String>)> = entries
+        let visible: Vec<(usize, String)> = entries
             .into_iter()
             .enumerate()
             .skip(start)
@@ -7069,6 +7156,8 @@ impl Shell {
             .collect();
 
         div()
+            .id("project-spaces")
+            .debug_selector(|| "project-spaces".into())
             .h(px(36.))
             .flex_shrink_0()
             .px_2()
@@ -7085,38 +7174,29 @@ impl Shell {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if this.spaces_start > 0 {
                             this.spaces_start = this.spaces_start.saturating_sub(PAGE).min(last_page_start);
-                            if this.spaces_start == 0 { this.spaces_start = 0; }
                             this.invalidate_chrome(cx);
                         }
                     })),
             )
             .child(
                 div()
+                    .relative()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .items_center()
                     .gap_1()
-                    .children(visible.into_iter().map(|(ix, path_opt)| {
-                        let is_global = path_opt.is_none();
-                        let active = if is_global {
-                            self.sidebar_global
-                        } else {
-                            !self.sidebar_global && path_opt.as_deref() == Some(self.workspace.project.as_str())
-                        };
-                        let label: SharedString = match &path_opt {
-                            None => "全局".into(),
-                            Some(p) => {
-                                let clean = p.trim_end_matches('/');
-                                let folder = std::path::Path::new(clean)
-                                    .file_name()
-                                    .and_then(|s| s.to_str())
-                                    .filter(|s| !s.is_empty())
-                                    .unwrap_or(clean);
-                                folder.to_string().into()
-                            }
-                        };
-                        let full_tip: SharedString = path_opt.clone().unwrap_or_else(|| "全局（显示所有项目会话）".into()).into();
+                    .child(self.space_reorder.strip.layout_probe())
+                    .children(visible.into_iter().map(|(ix, path)| {
+                        let active = path == self.workspace.project;
+                        let label: SharedString = std::path::Path::new(path.trim_end_matches('/'))
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(path.trim_end_matches('/'))
+                            .to_string()
+                            .into();
+                        let drag_path = path.clone();
                         div()
                             .id(("project-space", ix))
                             .debug_selector(move || format!("project-space-{ix}"))
@@ -7145,21 +7225,22 @@ impl Shell {
                                     .text_center()
                                     .child(label),
                             )
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, event, _, cx| {
+                                    this.start_space_drag(&drag_path, event);
+                                    cx.stop_propagation();
+                                }),
+                            )
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                if let Some(path) = &path_opt {
-                                    this.sidebar_global = false;
-                                    this.select_project(path.clone(), window, cx);
-                                } else {
-                                    this.sidebar_global = true;
-                                    this.refresh_sidebar_structure(cx);
+                                if this.space_reorder.take_click() {
+                                    return;
                                 }
+                                this.sidebar_global = false;
+                                this.select_project(path.clone(), window, cx);
                                 this.invalidate_chrome(cx);
                                 cx.notify();
                             }))
-                            .child(
-                                // 原生 tooltip 提示完整项目路径
-                                div().hidden().child(full_tip),
-                            )
                     })),
             )
             .child(
@@ -8536,6 +8617,12 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.keep_visible_idle_agents(cx);
         self.sync_ui_scale(window, cx);
+        if let Some(section) = self.pending_open_settings.take() {
+            let this = cx.entity();
+            window.defer(cx, move |window, cx| {
+                this.update(cx, |this, cx| this.open_settings(section, window, cx));
+            });
+        }
         if self.mono_panes_unsettled(cx) {
             let this = cx.entity();
             window.defer(cx, move |window, cx| {
@@ -8628,7 +8715,13 @@ impl Render for Shell {
             self.window_glass = Some(glass);
             window.set_background_appearance(crate::theme::window_backdrop(glass));
         }
-        self.sync_settings(cx);
+        if !self
+            .settings
+            .as_ref()
+            .is_some_and(|view| view.read(cx).slider_dragging())
+        {
+            self.sync_settings(cx);
+        }
         self.sidebar_fraction = match &self.sidebar_slide {
             Some(slide) => {
                 let (fraction, done) = slide.at(std::time::Instant::now());
@@ -8674,7 +8767,6 @@ impl Render for Shell {
                     cx.notify();
                 }));
             self.start_native_notifications(cx);
-            self.check_github_star(false, cx);
             let shell = cx.entity().downgrade();
             window.on_window_should_close(cx, move |window, cx| {
                 shell
@@ -8707,7 +8799,6 @@ impl Render for Shell {
                         this.close_preview(cx);
                     } else {
                         this.resume_git(cx);
-                        this.check_github_star(true, cx);
                         if let Some(center) = crate::accounts::get(cx) {
                             center.update(cx, |center, cx| center.app_reactivated(cx));
                         }
@@ -8861,13 +8952,6 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 this.open_settings(crate::settings::Section::General, window, cx)
             }))
-            .on_action(cx.listener(|this, _: &OpenInbox, window, cx| this.open_inbox(window, cx)))
-            .on_action(cx.listener(|this, _: &OpenNotes, window, cx| this.open_notes(window, cx)))
-            .on_action(cx.listener(|this, _: &CheckForUpdates, _, cx| {
-                this.notification_state
-                    .updater
-                    .update(cx, |updater, cx| updater.check(true, cx));
-            }))
             .on_action(|_: &MinimizeWindow, window, _| window.minimize_window())
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.step_ui_scale(1, cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.step_ui_scale(-1, cx)))
@@ -8892,7 +8976,7 @@ impl Render for Shell {
                     this.rename_sidebar_item(window, cx)
                 }),
             )
-            .on_action(cx.listener(|this, _: &NewCodex, window, cx| {
+            .on_action(cx.listener(|this, _: &NewSession, window, cx| {
                 // ⌘T in the focused dock opens another terminal there.
                 if this.dock_focused(window, cx).is_some() {
                     this.new_terminal(window, cx);
@@ -8908,7 +8992,6 @@ impl Render for Shell {
                     cx.notify();
                 }),
             )
-            .on_action(cx.listener(|this, _: &NewClaude, _, cx| this.create(Kind::Claude, cx)))
             .on_action(cx.listener(|this, _: &OpenProject, _, cx| this.open_project(cx)))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
                 // A pinned tab stays put: ⌘W only closes what sits inside
@@ -10100,7 +10183,6 @@ mod tests {
             .unwrap();
         let controls = visual.debug_bounds("project-appearance-controls").unwrap();
         let name = visual.debug_bounds("project-appearance-name").unwrap();
-        let logo = visual.debug_bounds("choose-project-logo").unwrap();
         // TabGroupMenu's p-2 belongs to the whole card, including its actions.
         for inset in [
             controls.left() - flyout.left(),
@@ -10110,19 +10192,27 @@ mod tests {
             assert_eq!(inset, px(9.), "8px of padding inside the card's 1px frame");
         }
         assert_eq!(name.left(), controls.left());
-        assert_eq!(logo.left() - controls.left(), px(2.));
-        assert_eq!(logo.top() - name.bottom(), px(8.));
-        assert_eq!(logo.size, gpui::size(px(36.), px(36.)));
+        let trigger = visual.debug_bounds("project-appearance-trigger").unwrap();
+        assert!(trigger.left() >= name.left());
+        assert!(trigger.right() <= name.right());
+        assert!(trigger.top() >= name.top());
+        assert!(trigger.bottom() <= name.bottom());
         let background = visual.debug_bounds("menu-action-background").unwrap();
         assert_eq!(background.left() - flyout.left(), px(9.));
         assert_eq!(flyout.right() - background.right(), px(9.));
+        // 打开 Kova 风格外观面板：选主色 + 吉祥物图标。
+        visual.simulate_click(trigger.center(), Default::default());
+        visual.run_until_parked();
         let color = visual
             .debug_bounds("project-color-4")
-            .expect("appearance controls in the flyout");
+            .expect("appearance color palette in the picker");
         visual.simulate_click(color.center(), Default::default());
         visual.run_until_parked();
-        let mascot = visual.debug_bounds("project-mascot-3").unwrap();
-        visual.simulate_click(mascot.center(), Default::default());
+        let glyph = visual.debug_bounds("project-glyph-cat").unwrap();
+        visual.simulate_click(glyph.center(), Default::default());
+        visual.run_until_parked();
+        let trigger = visual.debug_bounds("project-appearance-trigger").unwrap();
+        visual.simulate_click(trigger.center(), Default::default());
         visual.run_until_parked();
         visual.simulate_keystrokes("escape");
         visual.run_until_parked();
@@ -10136,7 +10226,7 @@ mod tests {
                     .get_mut("/work/monocode")
                     .unwrap();
                 assert_eq!(appearance.color, Some(COLORS[4]));
-                assert_eq!(appearance.mascot.as_deref(), Some("cat"));
+                assert_eq!(appearance.glyph.as_deref(), Some("cat"));
                 appearance.background = Some(Background {
                     path: concat!(env!("CARGO_MANIFEST_DIR"), "/assets/monocode.png").into(),
                     ..Default::default()
@@ -10291,6 +10381,67 @@ mod tests {
         assert!(compact.top() >= px(16.));
         assert!(compact.bottom() <= px(504.));
         assert!(body.bottom() <= compact.bottom());
+    }
+    #[gpui::test]
+    fn workspace_create_dialog_picks_kova_glyph_and_avatar(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            input::bind(cx);
+            crate::popover::bind(cx);
+            cx.set_reduce_motion(true);
+        });
+        let (window, _, _) = window(cx);
+        window
+            .update(cx, |shell, w, cx| shell.open_workspace_create(w, cx))
+            .unwrap();
+        cx.run_until_parked();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let trigger = visual.debug_bounds("project-appearance-trigger").unwrap();
+        visual.simulate_click(trigger.center(), Default::default());
+        visual.run_until_parked();
+        let color = visual
+            .debug_bounds("project-color-4")
+            .expect("color palette in new workspace picker");
+        visual.simulate_click(color.center(), Default::default());
+        visual.run_until_parked();
+        let glyph = visual.debug_bounds("project-glyph-cat").unwrap();
+        visual.simulate_click(glyph.center(), Default::default());
+        visual.run_until_parked();
+        // 切到头像档选一张风格头像：应与图标互斥并写入 avatar id。
+        let tab = visual.debug_bounds("project-pane-fun-emoji").unwrap();
+        visual.simulate_click(tab.center(), Default::default());
+        visual.run_until_parked();
+        let avatar = visual
+            .debug_bounds("project-avatar-fun-emoji-0-0")
+            .unwrap();
+        visual.simulate_click(avatar.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, w, cx| {
+                let appearance = shell
+                    .workspace_create
+                    .as_ref()
+                    .unwrap()
+                    .appearance
+                    .read(cx)
+                    .appearance()
+                    .clone();
+                assert_eq!(
+                    appearance.color,
+                    Some(monocode_core::project_appearance::COLORS[4])
+                );
+                assert!(
+                    appearance
+                        .avatar
+                        .as_deref()
+                        .is_some_and(|avatar| avatar.starts_with("dicebear:fun-emoji:")),
+                    "{:?}",
+                    appearance.avatar
+                );
+                assert_eq!(appearance.glyph, None);
+                shell.close_workspace_create(w, cx);
+                assert!(shell.workspace_create.is_none());
+            })
+            .unwrap();
     }
     #[gpui::test]
     fn theme_colors_dialog_saves_a_project_theme_and_can_return_to_app_colors(
@@ -11960,27 +12111,6 @@ mod tests {
         assert_eq!(copied, Some(original));
     }
     #[gpui::test]
-    fn sidebar_hover_updates_labels_without_rebuilding_the_chat(cx: &mut TestAppContext) {
-        let (window, _, active) = window(cx);
-        let root = window.root(cx).unwrap();
-        let transcript =
-            root.read_with(cx, |s, cx| s.sessions[&active].read(cx).transcript.clone());
-        let before = transcript.read_with(cx, |t, _| t.render_passes);
-        cx.update_window(window.into(), |_, w, cx| {
-            w.simulate_mouse_move(gpui::point(px(40.), px(133.)), cx)
-        })
-        .unwrap();
-        cx.run_until_parked();
-        assert_eq!(root.read_with(cx, |s, _| s.sidebar_hover), Some("Inbox"));
-        cx.update_window(window.into(), |_, w, cx| {
-            w.simulate_mouse_move(gpui::point(px(40.), px(166.)), cx)
-        })
-        .unwrap();
-        cx.run_until_parked();
-        assert_eq!(root.read_with(cx, |s, _| s.sidebar_hover), Some("Notes"));
-        assert_eq!(transcript.read_with(cx, |t, _| t.render_passes), before);
-    }
-    #[gpui::test]
     fn many_blank_tabs_fit_without_creating_sidebar_conversations(cx: &mut TestAppContext) {
         let (window, _, _) = window(cx);
         window
@@ -12057,6 +12187,18 @@ mod tests {
                 assert_eq!(
                     chat.input.read(cx).content,
                     "Existing draft\n\n@src/main.rs (lines 2-4)\n\n"
+                );
+                let directive = monocode_core::prompt_directive::build_workspace_directive(
+                    "src/lib.rs",
+                    "/work/monocode/src/lib.rs",
+                    false,
+                );
+                shell.add_to_chat(active, &directive, cx);
+                shell.add_to_chat(active, &directive, cx);
+                let chat = shell.sessions[&active].read(cx);
+                assert_eq!(
+                    chat.input.read(cx).content,
+                    format!("Existing draft\n\n@src/main.rs (lines 2-4)\n\n{directive} ")
                 );
                 assert_eq!(shell.pending_composer_focus, Some(active));
             })

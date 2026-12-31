@@ -37,6 +37,42 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         appearance.normalize();
+        let previous = self.appearance(&path);
+        let name_changed = previous.name != appearance.name;
+        let appearance_changed = previous.color != appearance.color
+            || previous.glyph != appearance.glyph
+            || previous.avatar != appearance.avatar
+            || previous.logo != appearance.logo;
+        for session in self.sessions.values() {
+            if session.read(cx).summary.cwd == path {
+                session.update(cx, |session, cx| {
+                    session.set_project_appearance(appearance.clone(), cx)
+                });
+            }
+        }
+        if name_changed || appearance_changed {
+            if let Err(error) = crate::kova_import::update_kova_project_metadata(
+                &path,
+                name_changed.then_some(appearance.name.as_str()),
+                &appearance,
+                &previous,
+            ) {
+                eprintln!("[kova-project] 同步项目名称/外观失败：{error}");
+            }
+        }
+        self.workspace.project_appearance.insert(path, appearance);
+        self.invalidate_chrome(cx);
+        self.persist(cx);
+        cx.notify();
+    }
+    /// 拖动主题/背景滑块时只做实时预览，避免每帧写盘与同步项目元数据。
+    pub(super) fn preview_project_appearance(
+        &mut self,
+        path: String,
+        mut appearance: ProjectAppearance,
+        cx: &mut Context<Self>,
+    ) {
+        appearance.normalize();
         for session in self.sessions.values() {
             if session.read(cx).summary.cwd == path {
                 session.update(cx, |session, cx| {
@@ -46,7 +82,6 @@ impl Shell {
         }
         self.workspace.project_appearance.insert(path, appearance);
         self.invalidate_chrome(cx);
-        self.persist(cx);
         cx.notify();
     }
     pub(super) fn project_appearance_controls(
@@ -65,6 +100,9 @@ impl Shell {
             move |this, _, event: &Event, window, cx| match event {
                 Event::Changed(appearance) => {
                     this.save_project_appearance(path.clone(), appearance.clone(), cx)
+                }
+                Event::Preview(appearance) => {
+                    this.preview_project_appearance(path.clone(), appearance.clone(), cx)
                 }
                 Event::Close => {
                     this.close_menu(cx);
@@ -156,6 +194,9 @@ impl Shell {
             move |this, _, event: &Event, window, cx| match event {
                 Event::Changed(appearance) => {
                     this.save_project_appearance(path.clone(), appearance.clone(), cx)
+                }
+                Event::Preview(appearance) => {
+                    this.preview_project_appearance(path.clone(), appearance.clone(), cx)
                 }
                 Event::Close => this.close_background_dialog(window, cx),
             },
@@ -346,7 +387,6 @@ impl Shell {
                     MenuAction::new("mute:4h", "For 4 hours"),
                     MenuAction::new("mute:8h", "For 8 hours"),
                     MenuAction::new("mute:forever", "Until resumed"),
-                    MenuAction::new("mute:custom", "Custom…"),
                 ])
         }
     }
@@ -358,10 +398,6 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if action == "mute:custom" {
-            self.open_settings(crate::settings::Section::Inbox, window, cx);
-            return;
-        }
         if action == "mute:resume" {
             self.workspace.preferences.resume_notification_project(cwd);
         } else {

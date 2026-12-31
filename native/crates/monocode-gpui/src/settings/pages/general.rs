@@ -1,9 +1,5 @@
-//! GeneralPage and UpdateRow.
-use crate::notifications::updater::{self, Action};
-use crate::settings::{
-    SettingsView,
-    widgets::{primary_button, secondary_button},
-};
+//! GeneralPage.
+use crate::settings::SettingsView;
 use crate::theme::*;
 use gpui::{AnyElement, Context, FontWeight, div, prelude::*, px};
 
@@ -89,37 +85,7 @@ impl SettingsView {
                     |this, on, cx| this.update(cx, |p| p.tab_animations = on),
                 )],
             ),
-            self.row(
-                Some("notes"),
-                false,
-                "Notes",
-                Some("Show Notes in project navigation. Mention saved notes with @note.".into()),
-                vec![
-                    self.toggle("notes", "Notes", p.notes, false, cx, |this, on, cx| {
-                        this.update(cx, |p| p.notes = on)
-                    }),
-                ],
-            ),
         ];
-        if cfg!(target_os = "macos") {
-            workspace.push(self.row(
-                Some("quick-composer"),
-                false,
-                "Quick composer",
-                Some(format!(
-                    "Press {} from any app. Return starts a session in the background; ⌘Return opens it. Change the shortcut in Keybindings.",
-                    super::keybindings::quick_composer_label(&p)
-                ).into()),
-                {let mut controls=Vec::new();if let Some(error)=&self.ctx.quick_error{controls.push(super::super::widgets::note(error.clone()));}controls.push(self.toggle(
-                    "quick-composer",
-                    "Quick composer",
-                    p.quick_composer,
-                    false,
-                    cx,
-                    |this, on, cx| this.update(cx, |p| p.quick_composer = on),
-                ));controls},
-            ));
-        }
         workspace.push(self.row(
             Some("search-panel"),
             false,
@@ -198,15 +164,22 @@ impl SettingsView {
             ));
         }
         let version = crate::notifications::updater::version();
-        let about = vec![
-            self.row(
-                Some("update"),
-                true,
+        let about = vec![self.row(
+            Some("update"),
+            true,
+            "Kova Native",
+            Some("Local Kova agent client.".into()),
+            vec![
                 div()
                     .flex()
                     .items_baseline()
                     .gap_2()
-                    .child("Version")
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(content(0.55))
+                            .child("Version"),
+                    )
                     .child(
                         div()
                             .font_family(crate::fonts::mono())
@@ -214,87 +187,14 @@ impl SettingsView {
                             .font_weight(FontWeight::NORMAL)
                             .text_color(content(0.45))
                             .child(version),
-                    ),
-                Some(
-                    cx.try_global::<updater::Shared>()
-                        .and_then(|shared| updater::status(&shared.0, cx))
-                        .unwrap_or_else(|| {
-                            "View release notes and check for app and agent updates.".into()
-                        })
-                        .into(),
-                ),
-                vec![
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            secondary_button("whats-new", "What's new", false, false)
-                                .child("What's new")
-                                .on_click(cx.listener(|_, _, _, cx| {
-                                    cx.emit(crate::settings::SettingsEvent::WhatsNew)
-                                })),
-                        )
-                        .child(
-                            secondary_button(
-                                "check-harness-updates",
-                                "Check harness updates",
-                                false,
-                                false,
-                            )
-                            .child("Check harness updates")
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                cx.emit(crate::settings::SettingsEvent::CheckHarnessUpdates)
-                            })),
-                        )
-                        .child(self.app_update_button(cx))
-                        .into_any_element(),
-                ],
-            ),
-        ];
+                    )
+                    .into_any_element(),
+            ],
+        )];
         vec![
             self.group(None, true, "Alerts", None, None, alerts),
             self.group(None, false, "Workspace", None, None, workspace),
             self.group(None, false, "About", None, None, about),
         ]
-    }
-}
-impl SettingsView {
-    /// Check for updates, or once one is found, install it in place.
-    fn app_update_button(&self, cx: &mut Context<Self>) -> AnyElement {
-        let updater = cx
-            .try_global::<updater::Shared>()
-            .map(|shared| shared.0.clone());
-        match updater.as_ref().map(|u| updater::action(u, cx)) {
-            Some(Action::Install(version)) => {
-                let label = format!("Update to {version}");
-                let mut ink = shell_fill();
-                ink.a = 1.;
-                primary_button("check-updates", label.clone(), false)
-                    .child(icon("arrow-down-circle", 14.).text_color(ink))
-                    .child(label)
-                    .on_click(move |_, _, cx| {
-                        if let Some(updater) = &updater {
-                            updater::install(updater, cx)
-                        }
-                    })
-                    .into_any_element()
-            }
-            Some(Action::Busy(label)) => {
-                secondary_button("check-updates", label.clone(), false, true)
-                    .child(icon("loader", 14.).text_color(content(0.7)))
-                    .child(label)
-                    .into_any_element()
-            }
-            Some(Action::Check) | None => {
-                secondary_button("check-updates", "Check for updates", false, false)
-                    .child(icon("refresh-cw", 14.).text_color(content(0.7)))
-                    .child("Check for updates")
-                    .on_click(cx.listener(|_, _, _, cx| {
-                        cx.emit(crate::settings::SettingsEvent::CheckAppUpdates)
-                    }))
-                    .into_any_element()
-            }
-        }
     }
 }

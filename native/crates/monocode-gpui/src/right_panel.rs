@@ -62,6 +62,8 @@ pub(crate) enum RightTab {
     Files,
     Changes,
     Graph,
+    /// 当前线程活动汇总：文件变更 / 引用资料 / 压缩摘要（Electron ActivityView）。
+    Activity,
     /// The project's terminal, when it opens in the panel. Always last and
     /// never part of the saved order.
     Terminal,
@@ -69,18 +71,21 @@ pub(crate) enum RightTab {
 impl RightTab {
     fn label(self) -> &'static str {
         match self {
-            Self::Files => "Explorer",
-            Self::Changes => "Changes",
-            Self::Graph => "History",
-            Self::Terminal => "Terminal",
+            Self::Files => "文件树",
+            Self::Changes => "审查",
+            Self::Graph => "Git",
+            Self::Activity => "活动",
+            Self::Terminal => "终端",
         }
     }
     /// loadRightPanelTabOrder: unique known tabs, the missing ones appended.
-    /// Changes has no tab; the title bar's diff stat opens it.
     pub(crate) fn normalize(order: &[RightTab]) -> Vec<RightTab> {
         let mut out = Vec::new();
-        for tab in order.iter().chain(&[Self::Files, Self::Graph]) {
-            if !matches!(tab, Self::Terminal | Self::Changes) && !out.contains(tab) {
+        for tab in order
+            .iter()
+            .chain(&[Self::Files, Self::Changes, Self::Graph, Self::Activity])
+        {
+            if !matches!(tab, Self::Terminal) && !out.contains(tab) {
                 out.push(*tab);
             }
         }
@@ -91,6 +96,230 @@ impl RightTab {
 pub(crate) enum PanelEvent {
     Tab(RightTab),
     Reordered(Vec<RightTab>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ActivityFile {
+    pub path: String,
+    pub count: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ActivityAgent {
+    pub name: String,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ActivityData {
+    pub files: Vec<ActivityFile>,
+    pub citations: Vec<String>,
+    pub compactions: Vec<String>,
+    pub subagents: Vec<ActivityAgent>,
+}
+
+pub(crate) struct ActivityPanel {
+    data: ActivityData,
+}
+impl Default for ActivityPanel {
+    fn default() -> Self {
+        Self {
+            data: ActivityData::default(),
+        }
+    }
+}
+impl Render for ActivityPanel {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let data = self.data.clone();
+        let is_empty = data.files.is_empty()
+            && data.citations.is_empty()
+            && data.compactions.is_empty()
+            && data.subagents.is_empty();
+        let section = |title: &'static str, rows: Vec<AnyElement>| {
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .px_1()
+                        .pb_1()
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(content(0.45))
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(content(0.08))
+                        .bg(content(0.02))
+                        .flex()
+                        .flex_col()
+                        .children(rows),
+                )
+                .into_any_element()
+        };
+        let mut sections: Vec<AnyElement> = Vec::new();
+        if !data.files.is_empty() {
+            let rows = data
+                .files
+                .iter()
+                .map(|file| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_2p5()
+                        .py_1p5()
+                        .border_t_1()
+                        .border_color(content(0.05))
+                        .child(crate::file_icons::file_type_icon(
+                            &file.path, false, false, 14.,
+                        ))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .truncate()
+                                .text_size(px(12.))
+                                .child(file.path.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(px(11.))
+                                .text_color(content(0.4))
+                                .child(format!("{} 次修改", file.count)),
+                        )
+                        .into_any_element()
+                })
+                .collect();
+            sections.push(section("文件变更", rows));
+        }
+        if !data.citations.is_empty() {
+            let rows = data
+                .citations
+                .iter()
+                .map(|url| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_2p5()
+                        .py_1p5()
+                        .border_t_1()
+                        .border_color(content(0.05))
+                        .child(icon("globe", 14.).text_color(content(0.45)))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .truncate()
+                                .text_size(px(12.))
+                                .child(url.clone()),
+                        )
+                        .into_any_element()
+                })
+                .collect();
+            sections.push(section("引用资料", rows));
+        }
+        if !data.subagents.is_empty() {
+            let rows = data
+                .subagents
+                .iter()
+                .map(|agent| {
+                    let (glyph, color): (&'static str, gpui::Hsla) = match agent.status.as_str() {
+                        "completed" => ("check", gpui::rgb(0x34d399).into()),
+                        "failed" | "cancelled" => ("close", gpui::rgb(0xf87171).into()),
+                        _ => ("response-activity", content(0.5)),
+                    };
+                    let label = match agent.status.as_str() {
+                        "completed" => "已完成",
+                        "failed" => "失败",
+                        "cancelled" => "已取消",
+                        _ => "运行中",
+                    };
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_2p5()
+                        .py_1p5()
+                        .border_t_1()
+                        .border_color(content(0.05))
+                        .child(icon(glyph, 14.).text_color(color))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .truncate()
+                                .text_size(px(12.))
+                                .child(agent.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(px(11.))
+                                .text_color(color)
+                                .child(label),
+                        )
+                        .into_any_element()
+                })
+                .collect();
+            sections.push(section("子智能体", rows));
+        }
+        if !data.compactions.is_empty() {
+            let rows = data
+                .compactions
+                .iter()
+                .map(|summary| {
+                    div()
+                        .px_2p5()
+                        .py_1p5()
+                        .border_t_1()
+                        .border_color(content(0.05))
+                        .text_size(px(12.))
+                        .text_color(content(0.65))
+                        .child(summary.clone())
+                        .into_any_element()
+                })
+                .collect();
+            sections.push(section("压缩摘要", rows));
+        }
+        div()
+            .id("right-panel-activity")
+            .debug_selector(|| "right-panel-activity".into())
+            .size_full()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .p_3()
+                    .when(is_empty, |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .gap_2()
+                                .px_4()
+                                .py_16()
+                                .text_center()
+                                .text_size(px(12.))
+                                .text_color(content(0.45))
+                                .child(icon("response-activity", 24.).text_color(content(0.4)))
+                                .child("暂无活动")
+                                .child("agent 执行任务后，文件变更、引用资料会汇总到这里"),
+                        )
+                    })
+                    .children(sections),
+            )
+    }
 }
 
 /// Tool headers share the open-file tab bar's height and bottom rule.
@@ -250,6 +479,7 @@ pub(crate) struct RightPanel {
     pub explorer: Entity<Explorer>,
     pub changes: Entity<Changes>,
     pub history: Entity<History>,
+    pub activity: Entity<ActivityPanel>,
     focus: FocusHandle,
     tab: RightTab,
     order: Vec<RightTab>,
@@ -285,6 +515,7 @@ impl RightPanel {
         let explorer = cx.new(|cx| Explorer::new(git.clone(), window, cx));
         let changes = cx.new(|cx| Changes::new(git.clone(), window, cx));
         let history = cx.new(|cx| History::new(git.clone(), window, cx));
+        let activity = cx.new(|_| ActivityPanel::default());
         let subscriptions = vec![
             cx.observe(&git, |_, _, cx| cx.notify()),
             cx.subscribe(&git, |_, _, _: &GitChanged, cx| cx.notify()),
@@ -300,29 +531,37 @@ impl RightPanel {
             explorer,
             changes,
             history,
+            activity,
             tab,
             order: RightTab::normalize(&order),
             shown: false,
             sidebar_tab: None,
             terminal_tab: false,
             top_inset: 0.,
-            tab_width: tabs_width(3),
+            tab_width: tabs_width(4),
             drag: None,
             reveal: None,
             skip_click: false,
-            tab_bounds: (0..4).map(|_| Default::default()).collect(),
+            tab_bounds: (0..5).map(|_| Default::default()).collect(),
             _subscriptions: subscriptions,
         }
     }
     pub(crate) fn tab(&self) -> RightTab {
         self.tab
     }
-    /// The tabs in strip order: the saved two, with Terminal between them
-    /// when enabled.
+    pub(crate) fn set_activity_data(&mut self, data: ActivityData, cx: &mut Context<Self>) {
+        if self.activity.read(cx).data != data {
+            self.activity.update(cx, |activity, cx| {
+                activity.data = data;
+                cx.notify();
+            });
+        }
+    }
+    /// The tabs in strip order: the saved order, with Terminal last when enabled.
     pub(crate) fn tabs(&self) -> Vec<RightTab> {
         let mut tabs = self.order.clone();
         if self.terminal_tab {
-            tabs.insert(1.min(tabs.len()), RightTab::Terminal);
+            tabs.push(RightTab::Terminal);
         }
         tabs
     }
@@ -510,6 +749,7 @@ impl RightPanel {
                     RightTab::Files => ("right-panel-tab-Explorer", "file-script"),
                     RightTab::Changes => ("right-panel-tab-Changes", "git-branch"),
                     RightTab::Graph => ("right-panel-tab-History", "clock"),
+                    RightTab::Activity => ("right-panel-tab-Activity", "response-activity"),
                     RightTab::Terminal => ("right-panel-tab-Terminal", "terminal"),
                 };
                 let unfolded = match progress {
@@ -607,6 +847,11 @@ impl Render for RightPanel {
                 .clone()
                 .cached(StyleRefinement::default().flex_1().min_h_0().w_full())
                 .into_any_element(),
+            RightTab::Activity => self
+                .activity
+                .clone()
+                .cached(StyleRefinement::default().flex_1().min_h_0().w_full())
+                .into_any_element(),
             // The shell paints the terminal over this pane.
             RightTab::Terminal => div().into_any_element(),
         };
@@ -614,7 +859,7 @@ impl Render for RightPanel {
             .id("right-panel")
             .track_focus(&self.focus)
             .role(Role::Group)
-            .aria_label("Project tools")
+            .aria_label("右侧面板")
             .size_full()
             .min_h_0()
             .flex()
@@ -639,11 +884,21 @@ mod tests {
     fn tab_order_keeps_known_tabs_once() {
         assert_eq!(
             RightTab::normalize(&[RightTab::Graph, RightTab::Graph]),
-            [RightTab::Graph, RightTab::Files]
+            [
+                RightTab::Graph,
+                RightTab::Files,
+                RightTab::Changes,
+                RightTab::Activity
+            ]
         );
         assert_eq!(
             RightTab::normalize(&[RightTab::Changes, RightTab::Graph]),
-            [RightTab::Graph, RightTab::Files]
+            [
+                RightTab::Changes,
+                RightTab::Graph,
+                RightTab::Files,
+                RightTab::Activity
+            ]
         );
         assert_eq!(format_integer(1234567), "1,234,567");
         assert_eq!(format_integer(12), "12");

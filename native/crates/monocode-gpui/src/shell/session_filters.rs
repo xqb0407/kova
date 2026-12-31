@@ -32,7 +32,7 @@ impl Shell {
                     .into(),
             );
         }
-        let providers: Vec<_> = Kind::ALL
+        let providers: Vec<_> = Kind::KOVA_ONLY
             .into_iter()
             .filter(|kind| {
                 self.order.iter().any(|id| {

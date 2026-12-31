@@ -584,19 +584,11 @@ impl Shell {
     pub(super) fn change_sidebar_option(&mut self, action: &str, cx: &mut Context<Self>) {
         let value = match action {
             "sidebar-search" => &mut self.workspace.sidebar_search_visible,
-            "sidebar-notes" => &mut self.workspace.sidebar_notes_visible,
-            "sidebar-automations" => &mut self.workspace.sidebar_automations_visible,
-            "sidebar-inbox" => &mut self.workspace.sidebar_inbox_visible,
-            "sidebar-monos" => &mut self.workspace.preferences.monos,
             "sidebar-activity" => &mut self.workspace.sidebar_activity_visible,
             "compact-session-cards" => &mut self.workspace.compact_session_cards,
             _ => return,
         };
         *value = !*value;
-        if action == "sidebar-monos" {
-            self.apply_preferences(cx);
-            self.sync_settings(cx);
-        }
         self.close_preview(cx);
         self.sidebar_list.remeasure();
         self.persist(cx);
@@ -693,129 +685,132 @@ impl Shell {
                         ),
                 )
             })
-            .children(
-                [
-                    ("新建会话", "square-plus"),
-                    ("Inbox", "inbox"),
-                    ("Notes", "note"),
-                    ("Automations", "zap"),
-                ]
-                .into_iter()
-                .filter(|(label, _)| match *label {
-                    // Only the Focused layout lists New here.
-                    "新建会话" => focused,
-                    "Notes" => {
-                        self.workspace.preferences.notes && self.workspace.sidebar_notes_visible
-                    }
-                    "Automations" => self.workspace.sidebar_automations_visible,
-                    "Inbox" => self.workspace.sidebar_inbox_visible,
-                    _ => true,
-                })
-                .map(|(label, glyph)| {
-                    let glyph = if self.workspace.classic_layout && label == "Notes" {
-                        "file"
+            .children(focused.then(|| {
+                let label = "新建会话";
+                div()
+                    .id(label)
+                    .debug_selector(|| "sidebar-navigation-新建会话".into())
+                    .role(Role::Button)
+                    .aria_label(label)
+                    .aria_selected(blank_session)
+                    .cursor_pointer()
+                    .group("rail-action")
+                    .h(px(32.))
+                    .px_2()
+                    .rounded_md()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_size(px(14.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(content(if blank_session || self.sidebar_hover == Some(label) {
+                        1.
                     } else {
-                        glyph
-                    };
-                    let selected = if label == "新建会话" {
-                        blank_session
+                        0.5
+                    }))
+                    .when(blank_session, |d| d.bg(content(0.1)))
+                    .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
+                    .child(icon("square-plus", 16.).text_color(content(if blank_session {
+                        0.7
                     } else {
-                        self.app_view_label() == Some(label)
-                    };
-                    let unread = label == "Inbox"
-                        && self
-                            .inbox
-                            .as_ref()
-                            .is_some_and(|inbox| inbox.read(cx).unread_count() > 0);
-                    div()
-                        .id(label)
-                        .debug_selector(move || format!("sidebar-navigation-{label}"))
-                        .role(Role::Button)
-                        .aria_label(if unread { "Inbox, new items" } else { label })
-                        .aria_selected(selected)
-                        .cursor_pointer()
-                        .group("rail-action")
-                        .h(px(32.))
-                        .px_2()
-                        .rounded_md()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .text_size(px(14.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(content(if selected || self.sidebar_hover == Some(label) {
-                            1.
-                        } else {
-                            0.5
-                        }))
-                        .when(selected, |d| d.bg(content(0.1)))
-                        .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
-                        .child(icon(glyph, 16.).text_color(content(if selected {
-                            0.7
-                        } else {
-                            0.35
-                        })))
-                        .child(div().flex_1().child(label))
-                        .when_some(
-                            match label {
-                                "新建会话" => Some(format!("{MOD}T").into_any_element()),
-                                "Notes" => self
-                                    .note_count
-                                    .map(|count| count.to_string().into_any_element()),
-                                "Inbox" if unread => Some(
-                                    div()
-                                        .flex_shrink_0()
-                                        .size(px(if self.workspace.classic_layout {
-                                            8.
-                                        } else {
-                                            6.
-                                        }))
-                                        .rounded_full()
-                                        .bg(accent_color())
-                                        .into_any_element(),
-                                ),
-                                _ => None,
-                            },
-                            // One column for hints, counts and the unread dot,
-                            // centred under the section buttons' icons below.
-                            |row, trailing| {
-                                row.child(
-                                    div()
-                                        .debug_selector(move || {
-                                            format!("sidebar-navigation-trailing-{label}")
-                                        })
-                                        .w(px(TRAILING_SLOT))
-                                        .flex_shrink_0()
-                                        .flex()
-                                        .justify_center()
-                                        .text_size(px(11.))
-                                        .font_weight(FontWeight::NORMAL)
-                                        .text_color(content(0.35))
-                                        .child(trailing),
-                                )
-                            },
-                        )
-                        .on_click(cx.listener(move |this, _, window, cx| match label {
-                            "新建会话" => this.new_chat(cx),
-                            "Inbox" => this.open_inbox(window, cx),
-                            "Notes" => this.open_notes(window, cx),
-                            "Automations" => this.open_automations(window, cx),
-                            _ => (),
-                        }))
-                        .on_hover(cx.listener(move |this, hovered, _, cx| {
-                            if *hovered {
-                                this.sidebar_hover = Some(label);
-                            } else if this.sidebar_hover == Some(label) {
-                                this.sidebar_hover = None;
-                            }
-                            this.notify_navigation(cx);
-                        }))
-                }),
-            )
+                        0.35
+                    })))
+                    .child(div().flex_1().child(label))
+                    .child(
+                        div()
+                            .w(px(TRAILING_SLOT))
+                            .flex_shrink_0()
+                            .flex()
+                            .justify_center()
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(content(0.35))
+                            .child(format!("{MOD}T")),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.new_chat(cx)))
+                    .on_hover(cx.listener(|this, hovered, _, cx| {
+                        if *hovered {
+                            this.sidebar_hover = Some(label);
+                        } else if this.sidebar_hover == Some(label) {
+                            this.sidebar_hover = None;
+                        }
+                        this.notify_navigation(cx);
+                    }))
+            }))
+            .when(focused, |d| {
+                let inbox_active =
+                    self.active_app_view == Some(crate::workspace::AppView::Inbox);
+                let automations_active =
+                    self.active_app_view == Some(crate::workspace::AppView::Automations);
+                let plugins_active = self.settings.as_ref().is_some_and(|settings| {
+                    settings.read(cx).section == crate::settings::Section::Plugins
+                });
+                d.child(
+                    Self::navigation_entry(
+                        "sidebar-navigation-自动化",
+                        "自动化",
+                        "clock",
+                        automations_active,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_automations(window, cx);
+                    })),
+                )
+                .child(
+                    Self::navigation_entry(
+                        "sidebar-navigation-收件箱",
+                        "收件箱",
+                        "inbox-hi",
+                        inbox_active,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_inbox(window, cx);
+                    })),
+                )
+                .child(
+                    Self::navigation_entry(
+                        "sidebar-navigation-插件技能",
+                        "插件 / 技能",
+                        "zap",
+                        plugins_active,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_settings(crate::settings::Section::Plugins, window, cx);
+                    })),
+                )
+            })
             .into_any()
     }
-    /// The workspace shows an open session that has no messages yet.
-    fn active_session_is_blank(&self, cx: &App) -> bool {
+    pub(super) fn navigation_entry(
+    debug_id: &'static str,
+    label: &'static str,
+    glyph: &'static str,
+    active: bool,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(SharedString::from(debug_id))
+        .debug_selector(move || debug_id.into())
+        .role(Role::Button)
+        .aria_label(label)
+        .aria_selected(active)
+        .cursor_pointer()
+        .h(px(32.))
+        .px_2()
+        .rounded_md()
+        .flex()
+        .items_center()
+        .gap_2()
+        .text_size(px(14.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(content(if active { 1. } else { 0.5 }))
+        .when(active, |d| d.bg(content(0.1)))
+        .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
+        .child(icon(glyph, 16.).text_color(content(if active { 0.7 } else { 0.35 })))
+        .child(div().flex_1().min_w_0().truncate().child(label))
+}
+
+/// The workspace shows an open session that has no messages yet.
+    pub(super) fn active_session_is_blank(&self, cx: &App) -> bool {
         !self.app_view_open()
             && self.app_search.is_none()
             && !self.mono_active(cx)
@@ -893,32 +888,6 @@ mod tests {
     use gpui::TestAppContext;
 
     #[gpui::test]
-    fn focused_navigation_trailing_items_share_the_filter_axis(cx: &mut TestAppContext) {
-        let (window, _, _) = super::super::tests::window(cx);
-        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
-        for count in [0, 128] {
-            window
-                .update(visual, |shell, _, cx| {
-                    shell.note_count = Some(count);
-                    shell.notify_sidebar(cx);
-                })
-                .unwrap();
-            visual.run_until_parked();
-            let axis = visual
-                .debug_bounds("sidebar-filter-button")
-                .unwrap()
-                .center()
-                .x;
-            for selector in [
-                "sidebar-navigation-trailing-New",
-                "sidebar-navigation-trailing-Notes",
-            ] {
-                let trailing = visual.debug_bounds(selector).unwrap();
-                assert_eq!(trailing.center().x, axis, "{selector} with {count} notes");
-            }
-        }
-    }
-    #[gpui::test]
     fn focused_search_sits_beside_sidebar_options(cx: &mut TestAppContext) {
         let (window, _, _) = super::super::tests::window(cx);
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
@@ -936,13 +905,19 @@ mod tests {
     }
 
     #[gpui::test]
-    fn focused_new_session_leads_navigation_and_marks_blank_sessions(cx: &mut TestAppContext) {
+    fn focused_new_session_is_the_only_navigation_entry(cx: &mut TestAppContext) {
         let (window, _, active) = super::super::tests::window(cx);
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         visual.run_until_parked();
-        let new = visual.debug_bounds("sidebar-navigation-New").unwrap();
-        let inbox = visual.debug_bounds("sidebar-navigation-Inbox").unwrap();
-        assert!(new.bottom() <= inbox.top());
+        assert!(visual.debug_bounds("sidebar-navigation-新建会话").is_some());
+        for legacy in [
+            "sidebar-navigation-Inbox",
+            "sidebar-navigation-Notes",
+            "sidebar-navigation-Automations",
+            "sidebar-navigation-New",
+        ] {
+            assert!(visual.debug_bounds(legacy).is_none(), "leftover {legacy}");
+        }
         let selected = |visual: &mut gpui::VisualTestContext| {
             window
                 .update(visual, |shell, _, cx| shell.active_session_is_blank(cx))
@@ -955,12 +930,8 @@ mod tests {
             })
             .unwrap();
         assert!(selected(visual));
-        visual.simulate_click(inbox.center(), Default::default());
-        visual.run_until_parked();
-        assert!(!selected(visual), "Inbox takes the highlight");
         window
-            .update(visual, |shell, w, cx| {
-                shell.close_app_view(w, cx);
+            .update(visual, |shell, _, cx| {
                 shell.sessions[&active]
                     .update(cx, |session, _| session.summary.has_messages = true);
             })
@@ -975,7 +946,7 @@ mod tests {
             })
             .unwrap();
         visual.run_until_parked();
-        assert!(visual.debug_bounds("sidebar-navigation-New").is_none());
+        assert!(visual.debug_bounds("sidebar-navigation-新建会话").is_none());
     }
 
     #[gpui::test]
@@ -1069,138 +1040,28 @@ mod tests {
     }
 
     #[gpui::test]
-    fn sidebar_visibility_switches_stay_open_preserve_notes_and_survive_restart(
-        cx: &mut TestAppContext,
-    ) {
+    fn sidebar_options_only_expose_kova_navigation(cx: &mut TestAppContext) {
         let (window, _, _) = super::super::tests::window(cx);
-        window
-            .update(cx, |shell, w, cx| shell.open_notes(w, cx))
-            .unwrap();
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         visual.run_until_parked();
         let options = visual.debug_bounds("sidebar-options").unwrap();
         visual.simulate_click(options.center(), Default::default());
         visual.run_until_parked();
-        window
-            .update(visual, |shell, _, cx| {
-                let menu = shell.menu.as_ref().unwrap().menu.read(cx);
-                let bounds = menu.surface_region().get().unwrap();
-                assert_eq!(bounds.left(), options.left());
-                assert_eq!(bounds.size.width, px(184.));
-            })
-            .unwrap();
-        let search = visual.debug_bounds("menu-action-sidebar-search").unwrap();
-        let notes = visual.debug_bounds("menu-action-sidebar-notes").unwrap();
-        assert!(search.bottom() <= notes.top());
-        let automations = visual
-            .debug_bounds("menu-action-sidebar-automations")
-            .unwrap();
-        let inbox = visual.debug_bounds("menu-action-sidebar-inbox").unwrap();
-        let monos = visual.debug_bounds("menu-action-sidebar-monos").unwrap();
-        let activity = visual.debug_bounds("menu-action-sidebar-activity").unwrap();
-        let compact = visual
-            .debug_bounds("menu-action-compact-session-cards")
-            .unwrap();
-        assert!(notes.bottom() <= automations.top() && automations.bottom() <= inbox.top());
-        assert!(inbox.bottom() <= monos.top() && monos.bottom() <= activity.top());
-        assert!(
-            activity.bottom() < compact.top(),
-            "a divider separates Compact view"
-        );
-        for (action, navigation) in [
-            ("menu-action-sidebar-search", "sidebar-search-button"),
-            ("menu-action-sidebar-notes", "sidebar-navigation-Notes"),
-            (
-                "menu-action-sidebar-automations",
-                "sidebar-navigation-Automations",
-            ),
-            ("menu-action-sidebar-inbox", "sidebar-navigation-Inbox"),
-            ("menu-action-sidebar-monos", "new-mono"),
+        for id in [
+            "menu-action-sidebar-search",
+            "menu-action-sidebar-activity",
+            "menu-action-compact-session-cards",
         ] {
-            assert!(visual.debug_bounds(navigation).is_some());
-            let row = visual.debug_bounds(action).unwrap();
-            visual.simulate_click(row.center(), Default::default());
-            visual.run_until_parked();
-            assert!(visual.debug_bounds(navigation).is_none());
-            assert!(
-                visual
-                    .debug_bounds("menu-action-compact-session-cards")
-                    .is_some()
-            );
+            assert!(visual.debug_bounds(id).is_some(), "missing {id}");
         }
-        window
-            .update(visual, |shell, _, cx| {
-                assert_eq!(shell.active_app_view, Some(app_views::AppView::Notes));
-                assert!(shell.notes.is_some());
-                assert!(
-                    shell.workspace.preferences.notes,
-                    "hiding the shortcut leaves Notes enabled"
-                );
-                let menu = shell.menu.as_ref().unwrap().menu.read(cx);
-                for id in [
-                    "sidebar-search",
-                    "sidebar-notes",
-                    "sidebar-automations",
-                    "sidebar-inbox",
-                    "sidebar-monos",
-                ] {
-                    assert_eq!(menu.toggle_state(id), Some(false));
-                }
-                assert!(!cx.global::<crate::settings::Preferences>().monos);
-                let saved = shell.latest_state.lock().unwrap().clone();
-                let restored = Workspace::restore(Some(&saved), &[], "/work/monocode");
-                assert!(!restored.sidebar_search_visible);
-                assert!(!restored.sidebar_notes_visible);
-                assert!(!restored.sidebar_automations_visible);
-                assert!(!restored.sidebar_inbox_visible);
-                assert!(!restored.preferences.monos);
-            })
-            .unwrap();
-        for (action, navigation) in [
-            ("menu-action-sidebar-search", "sidebar-search-button"),
-            ("menu-action-sidebar-notes", "sidebar-navigation-Notes"),
-            (
-                "menu-action-sidebar-automations",
-                "sidebar-navigation-Automations",
-            ),
-            ("menu-action-sidebar-inbox", "sidebar-navigation-Inbox"),
-            ("menu-action-sidebar-monos", "new-mono"),
+        for id in [
+            "menu-action-sidebar-notes",
+            "menu-action-sidebar-automations",
+            "menu-action-sidebar-inbox",
+            "menu-action-sidebar-monos",
         ] {
-            let row = visual.debug_bounds(action).unwrap();
-            visual.simulate_click(row.center(), Default::default());
-            visual.run_until_parked();
-            assert!(visual.debug_bounds(navigation).is_some());
+            assert!(visual.debug_bounds(id).is_none(), "leftover {id}");
         }
-        visual.simulate_click(options.center(), Default::default());
-        visual.run_until_parked();
-        window
-            .update(visual, |shell, w, cx| {
-                shell.open_settings(crate::settings::Section::Monos, w, cx)
-            })
-            .unwrap();
-        visual.run_until_parked();
-        let toggle = visual
-            .debug_bounds("settings-toggle-monos-enabled")
-            .unwrap();
-        visual.simulate_click(toggle.center(), Default::default());
-        visual.run_until_parked();
-        window
-            .update(visual, |shell, w, cx| {
-                assert!(!shell.workspace.preferences.monos);
-                shell.close_settings(w, cx);
-            })
-            .unwrap();
-        visual.run_until_parked();
-        assert!(visual.debug_bounds("new-mono").is_none());
-        let options = visual.debug_bounds("sidebar-options").unwrap();
-        visual.simulate_click(options.center(), Default::default());
-        visual.run_until_parked();
-        window
-            .update(visual, |shell, _, cx| {
-                let menu = shell.menu.as_ref().unwrap().menu.read(cx);
-                assert_eq!(menu.toggle_state("sidebar-monos"), Some(false));
-            })
-            .unwrap();
     }
 
     #[gpui::test]

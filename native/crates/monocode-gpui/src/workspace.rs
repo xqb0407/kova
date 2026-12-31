@@ -20,6 +20,13 @@ impl AppView {
             Self::Automations => "Automations",
         }
     }
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Inbox => "收件箱",
+            Self::Notes => "笔记",
+            Self::Automations => "自动化",
+        }
+    }
     pub fn icon(self) -> &'static str {
         match self {
             Self::Inbox => "inbox",
@@ -87,6 +94,9 @@ pub(crate) struct Workspace {
     /// 工作区附加目录：主目录 path -> 其余源文件夹（Kova 新建工作区的附加根）
     #[serde(default)]
     pub workspace_folders: std::collections::HashMap<String, Vec<String>>,
+    /// 文件树当前选中的项目根：项目主目录 path -> 选中的根（主目录或某个附加根）
+    #[serde(default)]
+    pub file_tree_roots: HashMap<String, String>,
     /// Projects archived from the rail, newest first. Their chats stay in
     /// history; adding the project again takes it out of this list.
     pub archived_projects: Vec<String>,
@@ -322,6 +332,7 @@ impl Default for Workspace {
             active: None,
             projects: Vec::new(),
             workspace_folders: Default::default(),
+            file_tree_roots: Default::default(),
             archived_projects: Vec::new(),
             project: String::new(),
             project_focus: HashMap::new(),

@@ -55,9 +55,9 @@ impl QuestionCard {
             .iter()
             .map(|item| {
                 let placeholder = if item.options.is_empty() {
-                    "Type your answer"
+                    "输入回答"
                 } else {
-                    "Something else"
+                    "其他（请输入）"
                 };
                 cx.new(|cx| input::Input::field(&item.prompt, placeholder, content(0.35), cx))
             })
@@ -386,7 +386,7 @@ impl QuestionCard {
                             div()
                                 .text_size(px(11.))
                                 .text_color(content(0.45))
-                                .child("Select all that apply"),
+                                .child("可多选"),
                         )
                     }),
             )
@@ -410,9 +410,9 @@ impl QuestionCard {
         let countdown = self.request.auto_resolve_at.map(|deadline| {
             let remaining = deadline.saturating_sub(monocode_core::time::now_ms());
             if remaining > 60_000 {
-                "Optional".to_owned()
+                "可选".to_owned()
             } else {
-                format!("Continues in {}s", remaining.div_ceil(1000))
+                format!("还有 {} 秒将自动继续", remaining.div_ceil(1000))
             }
         });
         div()
@@ -441,7 +441,7 @@ impl QuestionCard {
                     }),
                 )
                 .child(div().min_w(px(40.)).flex().justify_center().child(format!(
-                    "{} of {}",
+                    "第 {} / {} 题",
                     step + 1,
                     total
                 )))
@@ -500,16 +500,16 @@ impl QuestionCard {
                         .text_size(px(12.))
                         .text_color(content(0.4))
                         .child(if item.options.len() > 1 {
-                            format!("Press 1–{} to choose", item.options.len().min(9))
+                            format!("按 1–{} 选择", item.options.len().min(9))
                         } else {
-                            "Choose an option".to_owned()
+                            "请选择一项".to_owned()
                         }),
                 )
             })
             .child(
                 footer_button("question-skip", "Skip question", false)
                     .debug_selector(|| "question-skip".into())
-                    .child("Skip")
+                    .child("跳过")
                     .on_click(cx.listener(|this, _, _, cx| this.skip(cx))),
             )
             .when(proceed, |d| {
@@ -524,7 +524,7 @@ impl QuestionCard {
                         true,
                     )
                     .debug_selector(|| "question-continue".into())
-                    .child(if last { "Submit" } else { "Next" })
+                    .child(if last { "提交" } else { "下一题" })
                     .on_click(cx.listener(|this, _, _, cx| this.advance(cx))),
                 )
             })

@@ -2594,6 +2594,12 @@ impl Monos {
                     }
                     this.save(cx);
                 }
+                BackgroundEvent::Preview(appearance) => {
+                    if let Some(mono) = this.roster.get_mut(&id) {
+                        mono.background = appearance.background.clone();
+                    }
+                    cx.notify();
+                }
                 BackgroundEvent::Close => {
                     this.background = None;
                     cx.notify();

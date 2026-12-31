@@ -22,11 +22,9 @@ pub(crate) enum Command {
     Layout,
     WorkspaceStyle,
     Plan,
-    Operator,
-    Orchestrator,
 }
 const COMMANDS: &[(Command, &str, &str)] = &[
-    (Command::New, "New conversation", "⌘N"),
+    (Command::New, "New Kova session", "⌘N"),
     (Command::Project, "Open project", "⌘O"),
     (Command::Model, "Switch model", "⌘."),
     (Command::Settings, "Open settings", "⌘,"),
@@ -39,9 +37,7 @@ const COMMANDS: &[(Command, &str, &str)] = &[
         "Switch rounded or boxy workspace",
         "⌘⌥L",
     ),
-    (Command::Plan, "Toggle Plan mode", ""),
-    (Command::Operator, "Toggle Operator", ""),
-    (Command::Orchestrator, "Toggle Orchestrator", ""),
+    (Command::Plan, "Toggle plan mode", ""),
 ];
 pub(crate) enum Picked {
     File(String),

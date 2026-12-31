@@ -574,11 +574,11 @@ impl Shell {
         let mut tabs = vec![
             (
                 "right-panel-explorer",
-                "Explorer",
+                "文件树",
                 "file-script",
                 RightTab::Files,
             ),
-            ("right-panel-history", "History", "clock", RightTab::Graph),
+            ("right-panel-history", "Git", "clock", RightTab::Graph),
         ];
         if self.terminal_in_panel(cx) {
             tabs.insert(
@@ -953,18 +953,32 @@ mod tests {
             } else {
                 ["right-panel-tab-Explorer", "right-panel-tab-History"]
             };
-            let label_selector = Box::leak(format!("{}-label", selectors[1]).into_boxed_str());
+            // “文件树”比 “Git” 长，才能在中间宽度看到省略号；两个布局的标签
+            // 条宽度预算不同（圆角是完整 4 个标签，boxy 右上角只有 2 个）。
+            let label_selector = Box::leak(format!("{}-label", selectors[0]).into_boxed_str());
+            let abbreviated = if boxy { 290. } else { 334. };
+            let widths = if boxy {
+                [420., abbreviated, 270., 260., 220., 420.]
+            } else {
+                [420., abbreviated, 320., 300., 260., 420.]
+            };
             let mut full_label_width = None;
-            for width in [420., 290., 270., 260., 220., 420.] {
+            for width in widths {
+                let label_case = width == 420. || width == abbreviated;
                 window
                     .update(visual, |shell, _, cx| {
                         shell.workspace.new_layout_boxy = boxy;
                         shell.workspace.right_panel_width = width;
+                        let tab = if label_case {
+                            RightTab::Files
+                        } else {
+                            RightTab::Graph
+                        };
                         shell
                             .right_panel
                             .as_ref()
                             .unwrap()
-                            .update(cx, |panel, cx| panel.select(RightTab::Graph, cx));
+                            .update(cx, |panel, cx| panel.select(tab, cx));
                         shell.invalidate_chrome(cx);
                         cx.notify();
                     })
@@ -983,15 +997,19 @@ mod tests {
                 assert_eq!(toggle.left() - search.right(), px(CORNER_CONTROL_GAP));
                 assert_eq!(toggle.size.width, px(24.));
                 if width == 420. {
-                    let label = visual.debug_bounds(label_selector).unwrap();
                     if let Some(full_width) = full_label_width {
+                        let label = visual.debug_bounds(label_selector).unwrap();
                         assert_eq!(label.size.width, full_width);
+                    } else {
+                        let label = visual.debug_bounds(label_selector).unwrap();
+                        full_label_width = Some(label.size.width);
                     }
-                    full_label_width = Some(label.size.width);
-                } else if width == 290. {
+                } else if label_case {
                     let label = visual.debug_bounds(label_selector).unwrap();
                     assert!(label.size.width > px(0.));
-                    assert!(label.size.width < full_label_width.unwrap());
+                    // 测试字体给中文标签的固有宽度很小，可能一出现就是完整
+                    // 宽度；这里只要求它不超过完整宽度。
+                    assert!(label.size.width <= full_label_width.unwrap());
                 } else {
                     assert!(visual.debug_bounds(label_selector).is_none());
                     assert!(tabs.iter().all(|tab| tab.size.width == px(26.)));

@@ -599,7 +599,7 @@ impl Shell {
                         .text_color(content(0.5))
                         .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
                         .child(icon("search", 16.).text_color(content(0.35)))
-                        .child(div().flex_1().min_w_0().child("Search"))
+                        .child(div().flex_1().min_w_0().child("搜索对话"))
                         .child(
                             div()
                                 .text_size(px(11.))
@@ -614,62 +614,49 @@ impl Shell {
                         .on_click(cx.listener(|this, _, w, cx| this.focus_search(w, cx))),
                 )
             })
-            .children(
-                [
-                    ("Inbox", "inbox"),
-                    ("Notes", "file"),
-                    ("Automations", "zap"),
-                ]
-                .into_iter()
-                .filter(|(label, _)| match *label {
-                    "Inbox" => self.workspace.sidebar_inbox_visible,
-                    "Notes" => {
-                        self.workspace.preferences.notes && self.workspace.sidebar_notes_visible
-                    }
-                    "Automations" => self.workspace.sidebar_automations_visible,
-                    _ => true,
-                })
-                .map(|(label, glyph)| {
-                    let selected = self.app_view_label() == Some(label);
-                    let unread = label == "Inbox"
-                        && self
-                            .inbox
-                            .as_ref()
-                            .is_some_and(|inbox| inbox.read(cx).unread_count() > 0);
-                    div()
-                        .id(label)
-                        .debug_selector(move || format!("sidebar-navigation-{label}"))
-                        .role(Role::Button)
-                        .aria_label(if unread { "Inbox, new items" } else { label })
-                        .aria_selected(selected)
-                        .cursor_pointer()
-                        .h(px(32.))
-                        .px_2()
-                        .rounded_md()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .text_size(px(14.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(content(if selected { 1. } else { 0.5 }))
-                        .when(selected, |d| d.bg(content(0.1)))
-                        .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
-                        .child(icon(glyph, 16.).text_color(content(if selected {
-                            0.7
-                        } else {
-                            0.35
-                        })))
-                        .child(div().flex_1().child(label))
-                        .when(unread, |d| {
-                            d.child(div().size(px(8.)).rounded_full().bg(accent_color()))
-                        })
-                        .on_click(cx.listener(move |this, _, w, cx| match label {
-                            "Inbox" => this.open_inbox(w, cx),
-                            "Notes" => this.open_notes(w, cx),
-                            "Automations" => this.open_automations(w, cx),
-                            _ => (),
-                        }))
-                }),
+            .child(
+                Shell::navigation_entry(
+                    "rail-nav-new-chat",
+                    "新建会话",
+                    "square-plus",
+                    self.active_session_is_blank(cx),
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.new_chat(cx))),
+            )
+            .child(
+                Shell::navigation_entry(
+                    "rail-nav-automations",
+                    "自动化",
+                    "clock",
+                    self.active_app_view == Some(crate::workspace::AppView::Automations),
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.open_automations(window, cx);
+                })),
+            )
+            .child(
+                Shell::navigation_entry(
+                    "rail-nav-inbox",
+                    "收件箱",
+                    "inbox-hi",
+                    self.active_app_view == Some(crate::workspace::AppView::Inbox),
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.open_inbox(window, cx);
+                })),
+            )
+            .child(
+                Shell::navigation_entry(
+                    "rail-nav-plugins",
+                    "插件 / 技能",
+                    "zap",
+                    self.settings.as_ref().is_some_and(|settings| {
+                        settings.read(cx).section == crate::settings::Section::Plugins
+                    }),
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.open_settings(crate::settings::Section::Plugins, window, cx);
+                })),
             )
             .into_any()
     }
@@ -770,9 +757,9 @@ impl Shell {
             )
             .children(tabs.into_iter().map(|tab| {
                 let (label, glyph) = match tab {
-                    ClassicSidebarTab::Sessions => ("Sessions", "chatting"),
-                    ClassicSidebarTab::Files => ("Explorer", "file-script"),
-                    ClassicSidebarTab::Changes => ("Changes", "git-branch"),
+                    ClassicSidebarTab::Sessions => ("会话", "chatting"),
+                    ClassicSidebarTab::Files => ("文件树", "file-script"),
+                    ClassicSidebarTab::Changes => ("审查", "git-branch"),
                 };
                 let selected = workspace_active
                     && self.workspace.sidebar_visible
@@ -831,66 +818,6 @@ impl Shell {
                             this.focus_search(w, cx)
                         }
                     })),
-            )
-            .children(
-                [
-                    (
-                        workspace::AppView::Inbox,
-                        self.workspace.sidebar_inbox_visible,
-                    ),
-                    (
-                        workspace::AppView::Notes,
-                        self.workspace.preferences.notes && self.workspace.sidebar_notes_visible,
-                    ),
-                    (
-                        workspace::AppView::Automations,
-                        self.workspace.sidebar_automations_visible,
-                    ),
-                ]
-                .into_iter()
-                .filter(|(_, v)| *v)
-                .map(|(view, _)| {
-                    let selected = self.app_view_label() == Some(view.label());
-                    let glyph = if view == workspace::AppView::Notes {
-                        "sticky-note"
-                    } else {
-                        view.icon()
-                    };
-                    icon_button(
-                        match view {
-                            workspace::AppView::Inbox => "rail-inbox",
-                            workspace::AppView::Notes => "rail-notes",
-                            workspace::AppView::Automations => "rail-automations",
-                        },
-                        view.label(),
-                        glyph,
-                    )
-                    .size(px(32.))
-                    .relative()
-                    .when(selected, |d| d.bg(content(0.1)))
-                    .when(view == workspace::AppView::Inbox && inbox_unread, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .right(px(6.))
-                                .top(px(6.))
-                                .size(px(6.))
-                                .rounded_full()
-                                .bg(accent_color()),
-                        )
-                    })
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        if this.app_view_label() == Some(view.label()) {
-                            this.close_app_view(w, cx);
-                        } else {
-                            match view {
-                                workspace::AppView::Inbox => this.open_inbox(w, cx),
-                                workspace::AppView::Notes => this.open_notes(w, cx),
-                                workspace::AppView::Automations => this.open_automations(w, cx),
-                            }
-                        }
-                    }))
-                }),
             )
             .into_any()
     }
@@ -1133,6 +1060,8 @@ impl Shell {
                     this.persist(cx);
                     this.projects_frame.update(cx, |_, cx| cx.notify());
                 }
+                // 分组外观面板没有拖拽滑块；预览不需要落盘。
+                Event::Preview(_) => {}
                 Event::Close => {
                     this.close_menu(cx);
                     this.focus_workspace(window, cx);
@@ -2111,20 +2040,6 @@ mod tests {
             );
             assert_eq!(sidebar.read_with(visual, |v, _| v.renders), before[1]);
             assert_eq!(tabs.read_with(visual, |v, _| v.renders), before[2]);
-            let before = transcript.read_with(visual, |v, _| v.render_passes);
-            if !compact {
-                let inbox = visual.debug_bounds("sidebar-navigation-Inbox").unwrap();
-                visual.simulate_mouse_move(inbox.center(), None, Default::default());
-                visual.run_until_parked();
-                let notes = visual.debug_bounds("sidebar-navigation-Notes").unwrap();
-                visual.simulate_mouse_move(notes.center(), None, Default::default());
-                visual.run_until_parked();
-                assert_eq!(
-                    transcript.read_with(visual, |v, _| v.render_passes),
-                    before,
-                    "rail hover must not rebuild the chat"
-                );
-            }
         }
     }
 

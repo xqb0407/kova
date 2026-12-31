@@ -226,6 +226,8 @@ pub struct Input {
     reversed: bool,
     marked: Option<Range<usize>>,
     composer_tokens: Vec<Range<usize>>,
+    hovered_directive: Option<usize>,
+    hovered_delete_bounds: Option<Bounds<Pixels>>,
     inline_commands: bool,
     selected_command: Option<Command>,
     lines: Vec<WrappedLine>,
@@ -279,6 +281,8 @@ impl Input {
             reversed: false,
             marked: None,
             composer_tokens: Vec::new(),
+            hovered_directive: None,
+            hovered_delete_bounds: None,
             inline_commands: false,
             selected_command: None,
             lines: Vec::new(),
@@ -547,6 +551,8 @@ impl Input {
         self.selection = self.content.len()..self.content.len();
         self.reversed = false;
         self.marked = None;
+        self.hovered_directive = None;
+        self.hovered_delete_bounds = None;
         self.scroll_x = px(0.);
         self.scroll_y = px(0.);
         cx.emit(Changed);
@@ -599,6 +605,15 @@ impl Input {
         cx: &mut Context<Self>,
     ) {
         self.selection = self.clip_range(range);
+        self.replace_text_in_range(None, text, window, cx);
+    }
+    /// 在光标/选区处插入一段文本（加号菜单插入指令芯片、提示词优化回填）。
+    pub(crate) fn insert_text_at_cursor(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.replace_text_in_range(None, text, window, cx);
     }
     /// Layouts and native text callbacks can still refer to the previous value.
@@ -692,7 +707,26 @@ impl Input {
         }
         cx.notify();
     }
+    fn directive_step(&self, at: usize, backwards: bool) -> Option<usize> {
+        if self.code.is_some() || !self.content.contains(':') {
+            return None;
+        }
+        for segment in monocode_core::prompt_directive::parse(&self.content) {
+            if let monocode_core::prompt_directive::Segment::Directive(directive) = segment {
+                if backwards && at > directive.range.start && at <= directive.range.end {
+                    return Some(directive.range.start);
+                }
+                if !backwards && at >= directive.range.start && at < directive.range.end {
+                    return Some(directive.range.end);
+                }
+            }
+        }
+        None
+    }
     fn prev(&self, at: usize) -> usize {
+        if let Some(at) = self.directive_step(at, true) {
+            return at;
+        }
         if let Some(at) = self.folded_boundary(at, true) {
             return at;
         }
@@ -709,6 +743,9 @@ impl Input {
             .unwrap_or(0)
     }
     fn next(&self, at: usize) -> usize {
+        if let Some(at) = self.directive_step(at, false) {
+            return at;
+        }
         if let Some(at) = self.folded_boundary(at, false) {
             return at;
         }
@@ -1067,6 +1104,46 @@ impl Input {
         self.copy(&Copy, w, cx);
         self.replace_text_in_range(None, "", w, cx);
     }
+    fn hovered_directive_at(&self, p: Point<Pixels>) -> Option<usize> {
+        let b = self.bounds?;
+        let local = p - b.origin + point(self.scroll_x, self.scroll_y);
+        let mut base = 0;
+        let mut y = px(0.);
+        for line in &self.lines {
+            let h = line.size(self.line_height()).height;
+            if local.y >= y && local.y < y + h {
+                let at = base
+                    + line
+                        .closest_index_for_position(
+                            point(local.x, local.y - y),
+                            self.line_height(),
+                        )
+                        .unwrap_or_else(|ix| ix);
+                let layout = self.display_layout();
+                return layout
+                    .directive_spans()
+                    .iter()
+                    .position(|(span, _)| span.contains(&at));
+            }
+            y += h;
+            base += line.len() + 1;
+        }
+        None
+    }
+    fn update_hovered_directive(&mut self, p: Point<Pixels>, cx: &mut Context<Self>) {
+        let hovered = if self.selection_dragging() {
+            None
+        } else {
+            self.hovered_directive_at(p)
+        };
+        if self.hovered_directive != hovered {
+            self.hovered_directive = hovered;
+            if hovered.is_none() {
+                self.hovered_delete_bounds = None;
+            }
+            cx.notify();
+        }
+    }
     fn mouse_down(&mut self, e: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         if cfg!(target_os = "macos") && e.modifiers.control {
             self.open_context_menu(e, w, cx);
@@ -1078,6 +1155,23 @@ impl Input {
             return;
         }
         w.focus(&self.focus, cx);
+        self.update_hovered_directive(e.position, cx);
+        if let Some(ix) = self.hovered_directive
+            && self
+                .hovered_delete_bounds
+                .is_some_and(|bounds| bounds.contains(&e.position))
+            && let Some(slot) = self.display_layout().directives.get(ix)
+        {
+            let range = slot.source.clone();
+            self.selection = range;
+            self.reversed = false;
+            self.replace_text_in_range(None, "", w, cx);
+            self.hovered_directive = None;
+            self.hovered_delete_bounds = None;
+            self.selecting = false;
+            self.drag_position = None;
+            return;
+        }
         self.selecting = true;
         self.drag_position = Some(e.position);
         let ix = self.mouse_index(e.position);
@@ -1110,6 +1204,9 @@ impl Input {
     fn mouse_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.code_hover(e, cx);
         self.code_scrollbar_move(e, cx);
+        if self.code.is_none() {
+            self.update_hovered_directive(e.position, cx);
+        }
     }
     fn end_drag(&mut self) {
         self.selecting = false;
@@ -1348,6 +1445,8 @@ impl EntityInputHandler for Input {
             &self.content[r.end..]
         )
         .into();
+        self.hovered_directive = None;
+        self.hovered_delete_bounds = None;
         let end = r.start + text.len();
         self.code_changed();
         self.selection = end..end;
@@ -1552,6 +1651,8 @@ impl Element for InputElement {
             strikethrough: None,
         };
         let to_display = |at| layout.to_display(at);
+        let directive_spans = layout.directive_spans();
+        let (_, chip_ink) = mention::chip_colors();
         // Mentions read as plain ink beside their icon; other tokens take the accent.
         let highlights: Vec<_> = if placeholder {
             Vec::new()
@@ -1578,6 +1679,7 @@ impl Element for InputElement {
             .iter()
             .map(|(range, _)| range)
             .chain(marked.iter())
+            .chain(directive_spans.iter().map(|(range, _)| range))
         {
             boundaries.extend([range.start, range.end]);
         }
@@ -1595,6 +1697,11 @@ impl Element for InputElement {
                     crate::theme::content(0.)
                 } else if let Some(command) = command.filter(|c| c.name_range().contains(&at)) {
                     command.mode.color()
+                } else if directive_spans
+                    .iter()
+                    .any(|(range, _)| range.contains(&at))
+                {
+                    chip_ink
                 } else if let Some((_, mention)) =
                     highlights.iter().find(|(range, _)| range.contains(&at))
                 {
@@ -1705,6 +1812,9 @@ impl Element for InputElement {
         let to_display = |at| state.layout.to_display(at);
         let selection = to_display(i.selection.start)..to_display(i.selection.end);
         let cursor = to_display(i.cursor());
+        let directive_spans = state.layout.directive_spans();
+        let hovered_directive = i.hovered_directive;
+        let (chip_bg, chip_ink) = mention::chip_colors();
         let line_height = i.line_height();
         let center_offset = if i.centered && i.single_line {
             (bounds.size.width
@@ -1723,6 +1833,7 @@ impl Element for InputElement {
             ElementInputHandler::new(bounds, self.input.clone()),
             cx,
         );
+        let mut hovered_delete_bounds = None;
         w.with_content_mask(Some(ContentMask { bounds }), |w| {
             let mut base = 0;
             let x = bounds.left() - state.scroll.x + center_offset;
@@ -1730,6 +1841,32 @@ impl Element for InputElement {
             for line in &state.lines {
                 let height = line.size(line_height).height;
                 if y + height >= bounds.top() && y < bounds.bottom() {
+                    for (span, _) in &directive_spans {
+                        let span_start = span.start.max(base);
+                        let span_end = span.end.min(base + line.len());
+                        if span_start >= span_end {
+                            continue;
+                        }
+                        let (Some(a), Some(b)) = (
+                            line.position_for_index(span_start - base, line_height),
+                            line.position_for_index(span_end - base, line_height),
+                        ) else {
+                            continue;
+                        };
+                        let pad = px(4.);
+                        let chip_height = px(22.);
+                        let top = y + a.y + (line_height - chip_height) / 2.;
+                        w.paint_quad(
+                            gpui::fill(
+                                Bounds::new(
+                                    point(x + a.x - pad, top),
+                                    size((b.x - a.x).max(px(8.)) + pad * 2., chip_height),
+                                ),
+                                chip_bg,
+                            )
+                            .corner_radii(gpui::Corners::all(px(5.))),
+                        );
+                    }
                     let start = selection.start.saturating_sub(base).min(line.len());
                     let end = selection.end.saturating_sub(base).min(line.len());
                     if start < end {
@@ -1754,6 +1891,44 @@ impl Element for InputElement {
                         }
                     }
                     let _ = line.paint(point(x, y), line_height, TextAlign::Left, None, w, cx);
+                    for (ix, (span, slot)) in directive_spans.iter().enumerate() {
+                        if span.start < base || span.start >= base + line.len() {
+                            continue;
+                        }
+                        let at = span.start - base;
+                        let (Some(a), Some(b)) = (
+                            line.position_for_index(at, line_height),
+                            line.position_for_index(
+                                (at + mention::ICON_LEN).min(line.len()),
+                                line_height,
+                            ),
+                        ) else {
+                            continue;
+                        };
+                        let side = px(mention::ICON_SIDE);
+                        let icon_bounds = Bounds::new(
+                            point(
+                                x + (a.x + b.x.max(a.x)) / 2. - side / 2.,
+                                y + a.y + (line_height - side) / 2.,
+                            ),
+                            size(side, side),
+                        );
+                        let hovered = hovered_directive == Some(ix);
+                        let _ = w.paint_svg(
+                            icon_bounds,
+                            if hovered { "close".into() } else { slot.icon.into() },
+                            None,
+                            Default::default(),
+                            chip_ink,
+                            cx,
+                        );
+                        if hovered {
+                            hovered_delete_bounds = Some(Bounds::new(
+                                icon_bounds.origin - point(px(4.), px(4.)),
+                                size(px(21.), px(21.)),
+                            ));
+                        }
+                    }
                     for (source, icon) in &state.layout.mentions {
                         let at = to_display(*source);
                         if at < base || at >= base + line.len() {
@@ -1846,6 +2021,7 @@ impl Element for InputElement {
             ));
             i.scroll_x = state.scroll.x;
             i.scroll_y = state.scroll.y;
+            i.hovered_delete_bounds = hovered_delete_bounds;
         });
     }
 }
@@ -1879,9 +2055,18 @@ impl Render for Input {
             .track_focus(&self.focus)
             .cursor(if self.code_rail_hovered() {
                 CursorStyle::Arrow
+            } else if self.hovered_directive.is_some() {
+                CursorStyle::PointingHand
             } else {
                 CursorStyle::IBeam
             })
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if !*hovered && this.hovered_directive.is_some() {
+                    this.hovered_directive = None;
+                    this.hovered_delete_bounds = None;
+                    cx.notify();
+                }
+            }))
             .on_action(cx.listener(Self::start_completion))
             .on_action(cx.listener(Self::dismiss_completion))
             .on_action(cx.listener(Self::fold))
@@ -1964,6 +2149,7 @@ mod tests {
         let layout = DisplayLayout {
             command: None,
             mentions: vec![(4, MentionIcon::Note), (14, MentionIcon::Note)],
+            directives: Vec::new(),
         };
         let display = layout.apply(source.into());
         assert_eq!(
@@ -1976,6 +2162,39 @@ mod tests {
         // Clicking inside a blank lands on the nearer side of its `@`.
         assert_eq!(layout.to_source(4 + 3), 4);
         assert_eq!(layout.to_source(4 + 6), 5);
+    }
+    #[::core::prelude::v1::test]
+    fn directive_slots_collapse_and_map_offsets_atomically() {
+        let directive = monocode_core::prompt_directive::build_workspace_directive(
+            "src/a.ts",
+            "/w/src/a.ts",
+            false,
+        );
+        let source = format!("see {directive} now");
+        let start = source.find(":file[").unwrap();
+        let layout = DisplayLayout {
+            command: None,
+            mentions: Vec::new(),
+            directives: vec![mention::DirectiveSlot {
+                source: start..start + directive.len(),
+                label: "src/a.ts".into(),
+                kind: "file".into(),
+                icon: "file",
+            }],
+        };
+        let display = layout.apply(source.clone().into());
+        assert_eq!(
+            display.as_ref(),
+            "see \u{2003}\u{2009}src/a.ts now"
+        );
+        let spans = layout.directive_spans();
+        assert_eq!(spans.len(), 1);
+        let span = spans[0].0.clone();
+        assert_eq!(layout.to_display(start), span.start);
+        assert_eq!(layout.to_display(start + directive.len()), span.end);
+        // Clicks inside collapse to the nearest boundary; the raw protocol stays atomic.
+        assert_eq!(layout.to_source(span.start), start);
+        assert_eq!(layout.to_source(span.end), start + directive.len());
     }
     #[::core::prelude::v1::test]
     fn utf16_and_bounded_paste_respect_unicode() {
@@ -2018,6 +2237,81 @@ mod native_input_tests {
             .unwrap();
         cx.refresh().unwrap();
         window
+    }
+    #[gpui::test]
+    fn hovering_directive_chip_shows_delete_button_and_click_removes_it(
+        cx: &mut TestAppContext,
+    ) {
+        let window = field(cx, false);
+        let directive = monocode_core::prompt_directive::build_workspace_directive(
+            "src/a.ts",
+            "/w/src/a.ts",
+            false,
+        );
+        let source = format!("see {directive} now");
+        let start = source.find(":file[").unwrap();
+        window
+            .update(cx, |input, _, cx| input.set_text(source.clone(), cx))
+            .unwrap();
+        cx.refresh().unwrap();
+        window
+            .update(cx, |input, _, cx| {
+                let bounds = input.bounds.expect("painted input bounds");
+                let local = input.position(start);
+                let hover = bounds.origin + local + point(px(8.), px(10.));
+                input.update_hovered_directive(hover, cx);
+            })
+            .unwrap();
+        cx.refresh().unwrap();
+        window
+            .update(cx, |input, w, cx| {
+                assert_eq!(input.hovered_directive, Some(0));
+                let delete = input.hovered_delete_bounds.expect("delete hit area");
+                input.mouse_down(
+                    &MouseDownEvent {
+                        position: delete.center(),
+                        button: MouseButton::Left,
+                        modifiers: Default::default(),
+                        click_count: 1,
+                        first_mouse: false,
+                    },
+                    w,
+                    cx,
+                );
+                assert_eq!(input.content.as_ref(), "see  now");
+                assert_eq!(input.hovered_directive, None);
+            })
+            .unwrap();
+    }
+    #[gpui::test]
+    fn directive_chip_is_shown_as_label_and_backspace_deletes_it_atomically(
+        cx: &mut TestAppContext,
+    ) {
+        let window = field(cx, false);
+        let directive = monocode_core::prompt_directive::build_workspace_directive(
+            "src/a.ts",
+            "/w/src/a.ts",
+            false,
+        );
+        let source = format!("see {directive} now");
+        window
+            .update(cx, |input, _, cx| input.set_text(source.clone(), cx))
+            .unwrap();
+        cx.refresh().unwrap();
+        window
+            .update(cx, |input, w, cx| {
+                let (display, layout) = input.display_text();
+                assert_eq!(
+                    display.as_ref(),
+                    "see \u{2003}\u{2009}src/a.ts now"
+                );
+                assert_eq!(layout.directives.len(), 1);
+                let start = source.find(":file[").unwrap();
+                input.move_to(start + directive.len(), cx);
+                input.backspace(&Backspace, w, cx);
+                assert_eq!(input.content.as_ref(), "see  now");
+            })
+            .unwrap();
     }
     #[gpui::test]
     fn context_menu_preserves_selection_copies_pastes_and_restores_focus(cx: &mut TestAppContext) {

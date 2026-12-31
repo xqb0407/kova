@@ -39,9 +39,9 @@ impl ClassicSidebarTab {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Sessions => "Sessions",
-            Self::Files => "Explorer",
-            Self::Changes => "Changes",
+            Self::Sessions => "会话",
+            Self::Files => "文件树",
+            Self::Changes => "审查",
         }
     }
 
@@ -282,6 +282,7 @@ impl Shell {
         } else {
             self.live_agents_preview(cx)
         };
+        let project_spaces = self.project_spaces(cx);
         div()
             .id("monocode-sidebar")
             .debug_selector(|| "sidebar-content".into())
@@ -374,6 +375,7 @@ impl Shell {
                 ),
             )
             .children(live_agents)
+            .child(project_spaces)
             .when(!self.workspace.project_rail_open, |d| {
                 d.child(self.app_update_footer(cx))
             })

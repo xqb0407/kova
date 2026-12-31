@@ -44,7 +44,163 @@ fn search_pill() -> Div {
         .bg(content(0.06))
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct QuestionRowData {
+    count: usize,
+    suffix: String,
+    lead: Option<String>,
+    items: Vec<(String, String)>,
+}
+
+fn question_answer_display(answer: &str) -> String {
+    match answer.trim() {
+        "" | "（空回答）" => "（空回答）".into(),
+        "（跳过未答）" => "（跳过未答）".into(),
+        "（未作答，按最合理假设继续）" => "（未作答，按最合理假设继续）".into(),
+        other => other.to_owned(),
+    }
+}
+
+/// 解析 Question 工具的参数与 sidecar `formatAnswersForLLM` 输出，
+/// 生成与原生 thread 行同风格的「已询问 N 个问题」摘要和 Q/A 列表。
+fn parse_question_row(input: &str, output: &str) -> QuestionRowData {
+    let mut data = QuestionRowData::default();
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(input) {
+        data.count = value["questions"].as_array().map_or(0, Vec::len);
+    }
+    let text = output.trim();
+    if text.starts_with("用户取消了这次提问") {
+        data.suffix = "（已取消）".into();
+        data.lead = Some("用户取消了这次提问。".into());
+        return data;
+    }
+    if text.starts_with("用户没有在限定时间内") {
+        data.suffix = "（等待超时，已按推荐或假设继续）".into();
+        data.lead = Some("等待超时，已按推荐项或最合理假设继续。".into());
+    } else if text.starts_with("这次提问按当前提问设置跳过了") {
+        data.suffix = "（已自动跳过）".into();
+        data.lead = Some("已按设置跳过这次提问，模型按推荐项或假设继续。".into());
+    }
+    const AUTO_MARK: &str = "（自动按推荐项）";
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(title) = line.strip_prefix("Q") {
+            if let Some((_, title)) = title.split_once(": ") {
+                data.items.push((title.trim().to_owned(), String::new()));
+                continue;
+            }
+        }
+        let Some((_, current)) = data.items.last_mut() else {
+            continue;
+        };
+        let stripped = line
+            .strip_prefix("选择: ")
+            .or_else(|| line.strip_prefix("回答: "))
+            .or_else(|| line.strip_prefix("补充: "))
+            .unwrap_or(line);
+        let auto = stripped.contains(AUTO_MARK);
+        let value = stripped.replace(AUTO_MARK, "");
+        let value = if auto {
+            format!("{value}（自动按推荐项）")
+        } else {
+            value
+        };
+        if current.is_empty() {
+            *current = question_answer_display(&value);
+        } else {
+            current.push('\n');
+            current.push_str(&question_answer_display(&value));
+        }
+    }
+    if data.count == 0 {
+        data.count = data.items.len();
+    }
+    data
+}
+
 impl TranscriptView {
+    fn question_tool_row(
+        &mut self,
+        tool: ToolCall,
+        start: usize,
+        scope: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        // 运行中不占消息流：交互面由 composer 位置的 QuestionCard 独占。
+        if tool.state == ToolState::Running {
+            return div().into_any_element();
+        }
+        let data = parse_question_row(&tool.input, &tool.output);
+        let failed = matches!(tool.state, ToolState::Failed | ToolState::Cancelled);
+        if data.count == 0 && data.items.is_empty() && data.lead.is_none() {
+            return div().into_any_element();
+        }
+        let identity = scope.map_or_else(|| start.to_string(), |scope| format!("{start}:{scope}"));
+        let key = format!("question-tool:{identity}:{}", tool.id);
+        let open = self.agent_panels.part_open(&key, false);
+        let label = if failed && data.items.is_empty() && data.lead.is_none() {
+            "提问未完成".to_owned()
+        } else {
+            format!("已询问 {} 个问题{}", data.count.max(data.items.len()).max(1), data.suffix)
+        };
+        let summary = div()
+            .id(gpui::SharedString::from(format!("question-tool:{identity}")))
+            .debug_selector(move || format!("question-tool-{start}"))
+            .role(Role::Button)
+            .aria_label(label.clone())
+            .aria_expanded(open)
+            .flex()
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .gap_1p5()
+            .py_1()
+            .line_height(px(20.))
+            .cursor_pointer()
+            .text_color(content(if open { 0.75 } else { 0.55 }))
+            .hover(|s| s.text_color(content(0.85)))
+            .child(icon("message-square", 14.).text_color(content(0.45)))
+            .child(div().min_w_0().flex_1().truncate().child(label))
+            .child(
+                icon(
+                    if open { "chevron-down" } else { "chevron-right" },
+                    14.,
+                )
+                .text_color(content(0.35)),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.toggle_agent_part(key.clone(), !open, start, cx);
+            }));
+        let body = div()
+            .debug_selector(move || format!("question-answer-{start}"))
+            .pl(px(20.))
+            .pb(px(2.))
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .text_size(px(12.5))
+            .line_height(px(19.))
+            .text_color(content(0.55))
+            .when_some(data.lead.clone(), |d, lead| d.child(lead))
+            .children(data.items.into_iter().map(|(title, answer)| {
+                div()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(div().text_color(content(0.8)).child(title))
+                    .child(div().text_color(content(0.55)).child(answer))
+            }));
+        div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(summary)
+            .when(open, |d| d.child(body))
+            .into_any_element()
+    }
+
     /// `tiled`: the row leads with its own tile, so the line drops the
     /// inline logo a Monocode tool would otherwise carry.
     pub(super) fn tool(
@@ -77,6 +233,9 @@ impl TranscriptView {
         tiled: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if tool.name.eq_ignore_ascii_case("Question") {
+            return self.question_tool_row(tool, start, scope, cx);
+        }
         if let Some(panel) = tasks::render(self, &tool, start, width, cx) {
             return panel;
         }
@@ -437,8 +596,8 @@ impl TranscriptView {
                 d.child(icon("close", 14.).text_color(rgb(0xff6467)).flex_shrink_0())
             })
             .when(has_detail, |d| {
-                let toggle_key = error_key.clone();
                 d.cursor_pointer()
+                    .hover(|style| style.bg(content(0.03)))
                     .child(
                         div()
                             .id("error-toggle")
@@ -466,9 +625,12 @@ impl TranscriptView {
                                 }),
                             ),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.toggle_agent_part(toggle_key.clone(), !error_open, start, cx);
-                    }))
+            })
+            .when(has_detail, |d| {
+                let toggle_key = error_key.clone();
+                d.on_click(cx.listener(move |this, _, _, cx| {
+                    this.toggle_agent_part(toggle_key.clone(), !error_open, start, cx);
+                }))
             });
         div()
             .w_full()
@@ -906,4 +1068,77 @@ mod tests {
             assert_eq!(header(view), None, "collapsed work hides the header too");
         });
     }
+    #[test]
+    fn question_row_parses_sidecar_answers_into_native_summary() {
+        let input = r#"{"questions":[{"title":"选哪个方案？","options":[{"title":"方案 A"},{"title":"方案 B"}]}]}"#;
+        let output = "用户回答：\n\nQ1: 选哪个方案？\n选择: 方案 B";
+        let data = parse_question_row(input, output);
+        assert_eq!(data.count, 1);
+        assert_eq!(data.items, vec![("选哪个方案？".into(), "方案 B".into())]);
+        assert!(data.suffix.is_empty());
+
+        let cancelled = parse_question_row(input, "用户取消了这次提问（中止了运行或发起了新消息）。");
+        assert_eq!(cancelled.suffix, "（已取消）");
+        assert_eq!(cancelled.lead.as_deref(), Some("用户取消了这次提问。"));
+
+        let skipped = parse_question_row(
+            input,
+            "这次提问按当前提问设置跳过了（不阻塞等待回答）。\n\nQ1: 选哪个方案？\n（跳过未答）",
+        );
+        assert_eq!(skipped.suffix, "（已自动跳过）");
+        assert_eq!(skipped.items[0].1, "（跳过未答）");
+    }
+
+    #[gpui::test]
+    fn question_tool_hides_while_running_and_shows_answer_summary_when_done(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|_| TranscriptView::new())
+            })
+            .unwrap()
+        });
+        let mut call = ToolCall::new("q1", "Question");
+        call.input = r#"{"questions":[{"title":"继续吗？","options":[{"title":"继续"}]}]}"#.into();
+        call.state = ToolState::Running;
+        window
+            .update(cx, |view, _, cx| {
+                view.patch(
+                    0,
+                    vec![
+                        Row { role: "user".into(), text: "Ask me".into(), first: true, sent_at: None },
+                        Row { role: "tool".into(), text: serde_json::to_string(&call).unwrap(), first: true, sent_at: None },
+                    ],
+                    cx,
+                );
+                view.work_folds.insert(1, true);
+                view.phases.insert(1, true);
+                view.rebuild(0, cx);
+            })
+            .unwrap();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("question-tool-1").is_none());
+        let mut done = call.clone();
+        done.state = ToolState::Completed;
+        done.output = "用户回答：\n\nQ1: 继续吗？\n选择: 继续".into();
+        let completed = done.clone();
+        window
+            .update(cx, |view, _, cx| {
+                view.patch(
+                    1,
+                    vec![Row { role: "tool".into(), text: serde_json::to_string(&completed).unwrap(), first: true, sent_at: None }],
+                    cx,
+                );
+                view.rebuild(0, cx);
+                cx.notify();
+            })
+            .unwrap();
+        visual.run_until_parked();
+        let summary = visual.debug_bounds("question-tool-1").expect("answered row");
+        visual.simulate_click(summary.center(), Default::default());
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("question-answer-1").is_some());
+    }
+
 }

@@ -3651,7 +3651,51 @@ impl TranscriptView {
                     paced.words(word_cursor, now);
                 }
             } else {
-                let text_rows = if let Some(text) = display_text {
+                let text_rows = if role == "user" {
+                    // 用户气泡展示前剥掉给模型看的隐藏上下文块 / 注记行；
+                    // 芯片语法保留给渲染层转成蓝色芯片。没有隐藏块时保留原始
+                    // row 边界（流式续写 / 测量缓存以 row 为单位）。
+                    if let Some(body) = display_text {
+                        let cleaned = monocode_core::prompt_directive::display_text(&body);
+                        let mut transcript = monocode_core::transcript::Transcript::default();
+                        if !cleaned.trim().is_empty() {
+                            transcript.begin("user");
+                            transcript.append(&cleaned);
+                        }
+                        transcript
+                            .rows
+                            .into_iter()
+                            .map(|row| row.text)
+                            .collect::<Vec<_>>()
+                    } else {
+                        let source_rows: Vec<String> = self.source[at..end]
+                            .iter()
+                            .filter(|r| {
+                                r.role != "mono-system"
+                                    && r.role
+                                        != monocode_core::transcript::attachments::ROLE
+                            })
+                            .map(|row| row.text.clone())
+                            .collect();
+                        let raw: String = source_rows.iter().map(String::as_str).collect();
+                        let cleaned = monocode_core::prompt_directive::display_text(&raw);
+                        if cleaned == raw {
+                            source_rows
+                        } else {
+                            let mut transcript =
+                                monocode_core::transcript::Transcript::default();
+                            if !cleaned.trim().is_empty() {
+                                transcript.begin("user");
+                                transcript.append(&cleaned);
+                            }
+                            transcript
+                                .rows
+                                .into_iter()
+                                .map(|row| row.text)
+                                .collect()
+                        }
+                    }
+                } else if let Some(text) = display_text {
                     let mut transcript = monocode_core::transcript::Transcript::default();
                     transcript.begin("user");
                     transcript.append(&text);
@@ -5354,32 +5398,61 @@ impl TranscriptView {
                             d.child(self.user_link_text(&text, &link, row.key, message_start, cx))
                         })
                         .when(link.is_none(), |d| {
-                            d.child(
-                                div()
-                                    .when(clamp, |d| d.line_clamp(4).text_ellipsis())
-                                    .child({
-                                        let styled = gpui::StyledText::new(text.clone())
-                                            .with_highlights(markdown::mark_styles(
-                                                &text,
-                                                vec![],
-                                                self.search_match
-                                                    .as_ref()
-                                                    .map_or("", |(_, q)| q.as_str()),
-                                                self.search_match.as_ref().is_some_and(
-                                                    |(start, _)| *start == message_start,
-                                                ),
-                                            ));
-                                        let layout = styled.layout().clone();
-                                        let child = styled.into_any_element();
-                                        if let Some(selection) =
-                                            self.text_selection(row.key, message_start, false, cx)
-                                        {
-                                            selection.wrap(text.clone(), layout, child)
-                                        } else {
-                                            child
-                                        }
-                                    }),
-                            )
+                            if user && crate::prompt_chip::has_chips(&text) {
+                                let query = self
+                                    .search_match
+                                    .as_ref()
+                                    .map_or("", |(_, q)| q.as_str());
+                                let current = self
+                                    .search_match
+                                    .as_ref()
+                                    .is_some_and(|(start, _)| *start == message_start);
+                                d.child(
+                                    div()
+                                        .when(clamp, |d| {
+                                            d.max_h(px(80.)).overflow_hidden()
+                                        })
+                                        .child(crate::prompt_chip::render(
+                                            &text,
+                                            PROMPT_TEXT_SIZE,
+                                            px(20.),
+                                            if error {
+                                                rgb(0xf87171).into()
+                                            } else {
+                                                content(1.)
+                                            },
+                                            query,
+                                            current,
+                                        )),
+                                )
+                            } else {
+                                d.child(
+                                    div()
+                                        .when(clamp, |d| d.line_clamp(4).text_ellipsis())
+                                        .child({
+                                            let styled = gpui::StyledText::new(text.clone())
+                                                .with_highlights(markdown::mark_styles(
+                                                    &text,
+                                                    vec![],
+                                                    self.search_match
+                                                        .as_ref()
+                                                        .map_or("", |(_, q)| q.as_str()),
+                                                    self.search_match.as_ref().is_some_and(
+                                                        |(start, _)| *start == message_start,
+                                                    ),
+                                                ));
+                                            let layout = styled.layout().clone();
+                                            let child = styled.into_any_element();
+                                            if let Some(selection) =
+                                                self.text_selection(row.key, message_start, false, cx)
+                                            {
+                                                selection.wrap(text.clone(), layout, child)
+                                            } else {
+                                                child
+                                            }
+                                        }),
+                                )
+                            }
                         })
                     })
                     .children(burst.filter(|burst| !burst.behind_text()).map(|burst| {

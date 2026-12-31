@@ -749,7 +749,7 @@ impl Changes {
         }
         if self.amend.is_some() && index.as_ref().is_some_and(|i| i.head_pushed) {
             questions.push((
-                "Amend a commit that is already pushed? MonoCode cannot push the result. You will need a force push from the terminal.".into(),
+                "Amend a commit that is already pushed? Kova cannot push the result. You will need a force push from the terminal.".into(),
                 "Amend",
             ));
         }
@@ -972,7 +972,7 @@ impl Changes {
             .is_some_and(|m| m.kind == MenuKind::Branch);
         let branch = index.as_ref().and_then(|i| i.branch.clone());
         let index = index.unwrap_or_default();
-        pane_header("changes-header", "Changes")
+        pane_header("changes-header", "变更")
             .when_some(branch.clone(), |d, branch| {
                 d.child(
                     div()
@@ -1005,7 +1005,7 @@ impl Changes {
                 )
             })
             .when(branch.is_none(), |d| {
-                d.child(div().flex_shrink_0().child("Changes"))
+                d.child(div().flex_shrink_0().child("变更"))
             })
             .when_some(self.status.clone(), |d, status| {
                 d.child(

@@ -1158,6 +1158,22 @@ impl Store {
             .map_err(|e| e.to_string())?;
         Ok(())
     }
+    /// 更新会话归属目录（用于把 Kova 多文件夹项目的会话归到主目录下分组）。
+    pub fn set_cwd(&self, id: i64, cwd: &str) -> Result<(), String> {
+        if self.remote_session(id)?.is_some() {
+            return self.patch_remote_session(id, serde_json::json!({"cwd": cwd}));
+        }
+        if self.shared.is_some() {
+            return self.shared_patch(id, &[("cwd", serde_json::json!(cwd))]);
+        }
+        self.conn
+            .execute(
+                "UPDATE native_sessions SET cwd=?2 WHERE id=?1",
+                params![id, cwd],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
     /// A late generated title cannot replace a manual rename or recreate a deleted session.
     pub fn replace_title(&self, id: i64, expected: &str, title: &str) -> Result<bool, String> {
         if self.shared.is_some() {

@@ -1963,7 +1963,7 @@ impl Shell {
                 )
             })
             .collect();
-        let profiles: Vec<(Kind, monocode_core::accounts::Profile)> = Kind::ALL
+        let profiles: Vec<(Kind, monocode_core::accounts::Profile)> = Kind::KOVA_ONLY
             .into_iter()
             .map(|k| {
                 let profile = center.map(|c| c.selected(k, &cwd)).unwrap_or_default();
@@ -2688,42 +2688,41 @@ mod tests {
     }
 
     #[test]
-    fn an_explicit_phone_provider_without_a_model_uses_its_configured_model() {
+    fn a_phone_session_without_a_model_uses_the_kova_default() {
         let mut prefs = crate::settings::Preferences {
-            default_models: [("claude".into(), "claude-opus-5-5".into())].into(),
+            default_models: [("kova".into(), "kova-default".into())].into(),
             ..Default::default()
         };
         assert_eq!(
-            explicit_model(&prefs, "/work/project", Kind::Claude).as_deref(),
-            Some("claude-opus-5-5")
+            explicit_model(&prefs, "/work/project", Kind::Kova).as_deref(),
+            Some("kova-default")
         );
         let project = prefs
             .project_providers
             .entry("/work/project".into())
             .or_default();
-        project.models = [("claude".into(), "claude-sonnet-5-5".into())].into();
+        project.models = [("kova".into(), "project-kova".into())].into();
         assert_eq!(
-            explicit_model(&prefs, "/work/project", Kind::Claude).as_deref(),
-            Some("claude-sonnet-5-5")
+            explicit_model(&prefs, "/work/project", Kind::Kova).as_deref(),
+            Some("project-kova")
         );
-        assert_eq!(explicit_model(&prefs, "/work/project", Kind::Codex), None);
     }
 
     #[test]
-    fn an_explicit_phone_provider_that_is_the_default_ignores_the_recent_model() {
+    fn phone_kova_sessions_follow_the_recent_model_until_a_default_is_set() {
         let mut prefs = crate::settings::Preferences {
             recent_models: vec![crate::settings::ModelChoice {
-                provider: "claude".into(),
-                model: Some("claude-haiku-5-5".into()),
+                provider: "kova".into(),
+                model: Some("recent-kova".into()),
             }],
             ..Default::default()
         };
         let choice = new_chat_choice::resolve(&prefs, "/work/project");
-        assert_eq!(choice.kind, Kind::Claude);
+        assert_eq!(choice.kind, Kind::Kova);
         let recent = choice
             .model
-            .and_then(|model| monocode_core::store::native_model(&model, "claude"));
-        assert_eq!(recent.as_deref(), Some("claude-haiku-5-5"));
+            .and_then(|model| monocode_core::store::native_model(&model, "kova"));
+        assert_eq!(recent.as_deref(), Some("recent-kova"));
         let start = |prefs: &crate::settings::Preferences, chosen, requested: Option<&str>| {
             start_model(
                 prefs,
@@ -2735,19 +2734,19 @@ mod tests {
         };
         // Omitted: the new-chat default, recent model included.
         assert_eq!(start(&prefs, None, None).as_deref(), recent.as_deref());
-        // Explicit without a model: the harness default, not the recent model.
-        assert_eq!(start(&prefs, Some(Kind::Claude), None), None);
+        // Explicit Kova without a model follows the same Kova default chain.
+        assert_eq!(start(&prefs, Some(Kind::Kova), None).as_deref(), recent.as_deref());
         prefs
             .default_models
-            .insert("claude".into(), "claude-opus-5-5".into());
+            .insert("kova".into(), "default-kova".into());
         assert_eq!(
-            start(&prefs, Some(Kind::Claude), None).as_deref(),
-            Some("claude-opus-5-5")
+            start(&prefs, Some(Kind::Kova), None).as_deref(),
+            Some("default-kova")
         );
         // Explicit with a model: that model.
         assert_eq!(
-            start(&prefs, Some(Kind::Claude), Some("claude:sonnet-5-5")).as_deref(),
-            Some("claude-sonnet-5-5")
+            start(&prefs, Some(Kind::Kova), Some("kova:chosen-model")).as_deref(),
+            Some("chosen-model")
         );
     }
 

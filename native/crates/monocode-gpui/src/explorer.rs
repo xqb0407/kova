@@ -35,11 +35,11 @@ const SHIFT: &str = if cfg!(target_os = "macos") {
     "Shift+"
 };
 const REVEAL_LABEL: &str = if cfg!(target_os = "macos") {
-    "Reveal in Finder"
+    "在访达中显示"
 } else if cfg!(target_os = "windows") {
-    "Reveal in File Explorer"
+    "在资源管理器中显示"
 } else {
-    "Open Containing Folder"
+    "打开所在文件夹"
 };
 const ROW: f32 = 30.;
 const ENTRY_FONT_SIZE: f32 = 13.;
@@ -178,6 +178,11 @@ struct OpenMenu {
     menu: Entity<Menu>,
     _events: Subscription,
 }
+struct RootMenu {
+    anchor: Point<gpui::Pixels>,
+    menu: Entity<Menu>,
+    _events: Subscription,
+}
 #[derive(Default, Clone)]
 struct Saved {
     expanded: HashSet<String>,
@@ -187,6 +192,10 @@ struct Saved {
 pub(crate) struct Explorer {
     git: Entity<ProjectGit>,
     cwd: String,
+    /// Project primary checkout (the Git root), distinct from a switched
+    /// additional workspace folder in `cwd`.
+    project_root: String,
+    roots: Vec<String>,
     enabled: bool,
     show_excluded: bool,
     expanded: HashSet<String>,
@@ -203,6 +212,7 @@ pub(crate) struct Explorer {
     name_error: Option<String>,
     clip: Option<Clip>,
     menu: Option<OpenMenu>,
+    root_menu: Option<RootMenu>,
     search: Option<Entity<ProjectSearch>>,
     search_events: Option<Subscription>,
     drag_over: Option<String>,
@@ -225,6 +235,12 @@ fn basename(path: &str) -> &str {
 
 pub(crate) struct OpenFile(pub String);
 impl EventEmitter<OpenFile> for Explorer {}
+/// 用户在文件树顶部切换了项目根（主目录 ↔ 附加文件夹）。
+pub(crate) struct RootChanged(pub String);
+impl EventEmitter<RootChanged> for Explorer {}
+/// 右键「添加到对话」：把工作区文件/文件夹变成 Kova 指令芯片文本。
+pub(crate) struct AddToChat(pub String);
+impl EventEmitter<AddToChat> for Explorer {}
 /// Shared file-action toast state. Name validation remains local to its field.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FileActionError(pub Option<String>);
@@ -244,7 +260,7 @@ impl Explorer {
     ) -> Self {
         let name_input = cx.new(|cx| {
             let mut input = Input::field(
-                "Type file name. Press Enter to confirm or Escape to cancel.",
+                "输入名称，回车确认，Esc 取消",
                 "",
                 content(0.35),
                 cx,
@@ -281,6 +297,8 @@ impl Explorer {
         Self {
             git,
             cwd: String::new(),
+            project_root: String::new(),
+            roots: Vec::new(),
             enabled: false,
             show_excluded: false,
             expanded: HashSet::new(),
@@ -295,6 +313,7 @@ impl Explorer {
             name_error: None,
             clip: None,
             menu: None,
+            root_menu: None,
             search: None,
             search_events: None,
             drag_over: None,
@@ -330,6 +349,7 @@ impl Explorer {
     pub(crate) fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_project(cx);
         self.menu = None;
+        self.root_menu = None;
         if let Some(search) = &self.search {
             search.update(cx, |search, cx| search.focus(window, cx));
             return;
@@ -384,8 +404,64 @@ impl Explorer {
     }
     fn sync_project(&mut self, cx: &mut Context<Self>) -> bool {
         let root = self.git.read(cx).root.clone();
-        if root == self.cwd {
+        if root == self.project_root {
             return false;
+        }
+        self.project_root = root.clone();
+        // Shell 随后会通过 set_roots 下发项目主目录 + 附加文件夹清单；
+        // 这里先保证至少显示主目录，避免切项目时短暂保留上一个项目的根。
+        if !self.roots.contains(&root) {
+            self.roots = vec![root.clone()];
+        }
+        if self.cwd.is_empty() || !self.roots.contains(&self.cwd) {
+            let target = self.roots.first().cloned().unwrap_or(root);
+            self.apply_root(target, false, cx);
+        }
+        true
+    }
+    /// 下发当前项目的文件树根清单（主目录在前，随后是附加文件夹）。
+    pub(crate) fn set_roots(
+        &mut self,
+        mut roots: Vec<String>,
+        selected: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let primary = if self.project_root.is_empty() {
+            self.git.read(cx).root.clone()
+        } else {
+            self.project_root.clone()
+        };
+        roots.retain(|root| !root.is_empty());
+        if !primary.is_empty() && !roots.contains(&primary) {
+            roots.insert(0, primary);
+        }
+        if roots.is_empty() {
+            return;
+        }
+        if self.project_root.is_empty() {
+            self.project_root = roots[0].clone();
+        }
+        self.roots = roots;
+        let target = selected
+            .filter(|root| self.roots.contains(root))
+            .or_else(|| self.roots.contains(&self.cwd).then(|| self.cwd.clone()))
+            .or_else(|| self.roots.first().cloned());
+        if let Some(target) = target
+            && (target != self.cwd || self.cwd.is_empty())
+        {
+            self.apply_root(target, false, cx);
+        }
+        cx.notify();
+    }
+    fn switch_root(&mut self, root: String, cx: &mut Context<Self>) {
+        if !self.roots.contains(&root) || root == self.cwd {
+            return;
+        }
+        self.apply_root(root, true, cx);
+    }
+    fn apply_root(&mut self, root: String, user: bool, cx: &mut Context<Self>) {
+        if root.is_empty() || root == self.cwd {
+            return;
         }
         if !self.cwd.is_empty() {
             self.saved.insert(
@@ -409,11 +485,57 @@ impl Explorer {
         self.naming = None;
         self.clip = None;
         self.menu = None;
+        self.root_menu = None;
         self.set_operation_error(None, cx);
         self.list.scroll_to(gpui::ListOffset::default());
-        self.read_dir(root, cx);
+        self.read_dir(root.clone(), cx);
         self.rebuild(cx);
-        true
+        if user {
+            cx.emit(RootChanged(root));
+        }
+        cx.notify();
+    }
+    fn open_root_menu(
+        &mut self,
+        at: Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let items: Vec<MenuItem> = self
+            .roots
+            .iter()
+            .enumerate()
+            .map(|(ix, root)| {
+                MenuAction::new(format!("root:{ix}"), basename(root).to_string())
+                    .description(root.clone())
+                    .checked(root == &self.cwd)
+                    .into()
+            })
+            .collect();
+        self.menu = None;
+        let menu = cx.new(|cx| Menu::new("工作区目录", items, window, cx));
+        let events = cx.subscribe_in(&menu, window, |this, _, event: &MenuEvent, _, cx| {
+            let picked = match event {
+                MenuEvent::Picked(id, _) if id.starts_with("root:") => Some(id.clone()),
+                _ => None,
+            };
+            this.root_menu = None;
+            if let Some(root) = picked
+                .as_deref()
+                .and_then(|id| id.strip_prefix("root:"))
+                .and_then(|ix| ix.parse::<usize>().ok())
+                .and_then(|ix| this.roots.get(ix).cloned())
+            {
+                this.switch_root(root, cx);
+            }
+            cx.notify();
+        });
+        self.root_menu = Some(RootMenu {
+            anchor: at,
+            menu,
+            _events: events,
+        });
+        cx.notify();
     }
     fn available(&self) -> bool {
         !self.cwd.is_empty() && self.cwd != "~"
@@ -1044,35 +1166,38 @@ impl Explorer {
         });
         let root = target.root;
         let items: Vec<MenuItem> = vec![
-            MenuAction::new("new-file", "New File").into(),
-            MenuAction::new("new-folder", "New Folder").into(),
+            MenuAction::new("new-file", "新建文件").into(),
+            MenuAction::new("new-folder", "新建文件夹").into(),
             MenuItem::Separator,
-            MenuAction::new("cut", "Cut")
+            MenuAction::new("cut", "剪切")
                 .shortcut(format!("{MOD}X"))
                 .disabled(root)
                 .into(),
-            MenuAction::new("copy", "Copy")
+            MenuAction::new("copy", "复制")
                 .shortcut(format!("{MOD}C"))
                 .disabled(root)
                 .into(),
-            MenuAction::new("paste", "Paste")
+            MenuAction::new("paste", "粘贴")
                 .shortcut(format!("{MOD}V"))
                 .disabled(paste_blocked)
                 .into(),
-            MenuAction::new("duplicate", "Duplicate")
+            MenuAction::new("duplicate", "创建副本")
                 .disabled(root)
                 .into(),
             MenuItem::Separator,
-            MenuAction::new("copy-path", "Copy Path")
+            MenuAction::new("add-to-chat", "添加到对话")
+                .icon("comment-add")
+                .into(),
+            MenuAction::new("copy-path", "复制路径")
                 .shortcut(format!("{MOD}{SHIFT}C"))
                 .into(),
-            MenuAction::new("copy-relative-path", "Copy Relative Path").into(),
+            MenuAction::new("copy-relative-path", "复制相对路径").into(),
             MenuItem::Separator,
-            MenuAction::new("rename", "Rename")
+            MenuAction::new("rename", "重命名")
                 .shortcut("F2")
                 .disabled(root)
                 .into(),
-            MenuAction::new("delete", "Delete")
+            MenuAction::new("delete", "删除")
                 .shortcut("⌫")
                 .disabled(root)
                 .danger()
@@ -1081,7 +1206,7 @@ impl Explorer {
             MenuAction::new("reveal", REVEAL_LABEL).into(),
         ];
         self.menu = None;
-        let menu = cx.new(|cx| Menu::new("File actions", items, window, cx));
+        let menu = cx.new(|cx| Menu::new("文件操作", items, window, cx));
         let events = cx.subscribe_in(&menu, window, |this, _, event: &MenuEvent, window, cx| {
             let Some(open) = this.menu.take() else {
                 return;
@@ -1109,6 +1234,24 @@ impl Explorer {
         match id {
             "new-file" => self.start_create(false, Some(target.path), window, cx),
             "new-folder" => self.start_create(true, Some(target.path), window, cx),
+            "add-to-chat" => {
+                let rel = if target.path == self.cwd {
+                    basename(&self.cwd).to_string()
+                } else {
+                    target
+                        .path
+                        .strip_prefix(&format!("{}/", self.cwd.trim_end_matches('/')))
+                        .unwrap_or(&target.path)
+                        .to_string()
+                };
+                let directive = monocode_core::prompt_directive::build_workspace_directive(
+                    &rel,
+                    &target.path,
+                    target.is_dir,
+                );
+                cx.emit(AddToChat(directive));
+                cx.notify();
+            }
             "cut" | "copy" if !target.root => {
                 self.clip = Some(Clip {
                     cut: id == "cut",
@@ -1494,7 +1637,7 @@ impl Render for Explorer {
                 .py_2()
                 .text_size(px(12.))
                 .text_color(content(0.5))
-                .child("No project folder")
+                .child("未选择项目文件夹")
                 .into_any_element();
         }
         let root_open = self.expanded.contains(&self.cwd);
@@ -1507,10 +1650,14 @@ impl Render for Explorer {
             .menu
             .as_ref()
             .map(|open| menu_popover(&open.menu, Anchor::Point(open.anchor), cx).gap(0.));
+        let root_menu = self
+            .root_menu
+            .as_ref()
+            .map(|open| menu_popover(&open.menu, Anchor::Point(open.anchor), cx).gap(0.));
         div()
             .id("explorer")
             .role(Role::TabPanel)
-            .aria_label("Explorer")
+            .aria_label("文件树")
             .key_context("Explorer")
             .track_focus(&self.focus)
             .size_full()
@@ -1620,10 +1767,51 @@ impl Render for Explorer {
                 }),
             )
             .child(
-                pane_header("explorer-header", "Explorer")
+                pane_header("explorer-header", "文件树")
                     .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .child({
+                        let multi = self.roots.len() > 1;
+                        let label = basename(&self.cwd).to_string();
+                        div()
+                            .id("explorer-root-switcher")
+                            .debug_selector(|| "explorer-root-switcher".into())
+                            .role(Role::Button)
+                            .aria_label(if multi {
+                                format!("切换工作区目录，当前 {label}")
+                            } else {
+                                format!("工作区目录：{label}")
+                            })
+                            .min_w_0()
+                            .flex_1()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .rounded_md()
+                            .when(multi, |d| {
+                                d.cursor_pointer().hover(|s| s.bg(content(0.08))).on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                                        this.open_root_menu(event.position, window, cx);
+                                        cx.stop_propagation();
+                                    }),
+                                )
+                            })
+                            .child(icon("folder", 13.).text_color(content(0.5)))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(content(0.85))
+                                    .child(label),
+                            )
+                            .when(multi, |d| {
+                                d.child(icon("chevron-down", 12.).text_color(content(0.5)))
+                            })
+                    })
                     .child(
-                        Self::header_icon("explorer-new-file", "New File".into(), "file-add", true)
+                        Self::header_icon("explorer-new-file", "新建文件".into(), "file-add", true)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.start_create(false, None, window, cx)
                             })),
@@ -1631,7 +1819,7 @@ impl Render for Explorer {
                     .child(
                         Self::header_icon(
                             "explorer-new-folder",
-                            "New Folder".into(),
+                            "新建文件夹".into(),
                             "folder-add",
                             true,
                         )
@@ -1642,7 +1830,7 @@ impl Render for Explorer {
                     .child(
                         Self::header_icon(
                             "explorer-collapse",
-                            "Collapse All".into(),
+                            "全部折叠".into(),
                             "fold-vertical",
                             true,
                         )
@@ -1651,7 +1839,7 @@ impl Render for Explorer {
                     .child(
                         Self::header_icon(
                             "explorer-search",
-                            format!("Search in files ({MOD}Shift+F)").into(),
+                            format!("在文件中搜索 ({MOD}Shift+F)").into(),
                             "search",
                             true,
                         )
@@ -1743,6 +1931,7 @@ impl Render for Explorer {
                     }),
             )
             .children(menu)
+            .children(root_menu)
             .into_any_element()
     }
 }
@@ -1778,5 +1967,50 @@ mod changed_range_tests {
         assert_eq!(changed_range(&old, &new), (1, 4, 2));
         assert_eq!(changed_range(&old, &old), (5, 5, 5));
         assert_eq!(changed_range::<i32>(&[], &[1]), (0, 0, 1));
+    }
+}
+
+#[cfg(test)]
+mod root_switcher_tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn project_roots_switch_between_primary_and_additional_folders(cx: &mut TestAppContext) {
+        let base = std::env::temp_dir().join(format!("kova-file-roots-{}", std::process::id()));
+        let primary = base.join("primary");
+        let extra = base.join("extra");
+        std::fs::create_dir_all(&primary).unwrap();
+        std::fs::create_dir_all(&extra).unwrap();
+        let primary_s = primary.to_string_lossy().into_owned();
+        let extra_s = extra.to_string_lossy().into_owned();
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |window, cx| {
+                let git = cx.new(|cx| ProjectGit::new(primary_s.clone(), cx));
+                cx.new(|cx| Explorer::new(git, window, cx))
+            })
+            .unwrap()
+        });
+        cx.run_until_parked();
+        window
+            .update(cx, |explorer, _, cx| {
+                explorer.set_roots(vec![primary_s.clone(), extra_s.clone()], None, cx);
+                assert_eq!(explorer.cwd, primary_s);
+                explorer.switch_root(extra_s.clone(), cx);
+                assert_eq!(explorer.cwd, extra_s);
+                // Re-applying the saved root keeps the user's choice.
+                explorer.set_roots(
+                    vec![primary_s.clone(), extra_s.clone()],
+                    Some(extra_s.clone()),
+                    cx,
+                );
+                assert_eq!(explorer.cwd, extra_s);
+                // Removing the chosen additional root falls back to the primary.
+                explorer.set_roots(vec![primary_s.clone()], Some(extra_s.clone()), cx);
+                assert_eq!(explorer.cwd, primary_s);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

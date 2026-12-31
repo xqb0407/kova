@@ -106,6 +106,8 @@ pub(crate) enum SettingsEvent {
     CheckHarnessUpdates,
     ManageInboxProvider(String),
     Changed(Box<Preferences>),
+    /// 外观滑块拖动中的轻量预览：只刷新颜色/背景，不重建菜单、快捷键与落盘。
+    Preview(Box<Preferences>),
     /// The Appearance page's Layout picker: true for Focused, false for Classic.
     NewLayout(bool),
     NewLayoutBoxy(bool),
@@ -258,6 +260,19 @@ pub(crate) struct SettingsView {
     accent_custom: Entity<Input>,
     accent_custom_open: bool,
     accent_anchor: AnchorSlot,
+    plugins: Vec<pages::plugins::KovaPlugin>,
+    plugins_loading: bool,
+    plugins_error: Option<String>,
+    plugins_task: Option<Task<()>>,
+    plugins_busy: Option<String>,
+    plugins_generation: u64,
+    custom_providers: Vec<pages::kova_models::KovaCustomProvider>,
+    providers_loading: bool,
+    providers_error: Option<String>,
+    providers_task: Option<Task<()>>,
+    providers_busy: bool,
+    providers_generation: u64,
+    provider_editor: Option<pages::kova_models::ProviderEditor>,
     mobile: pages::MobileState,
     _subscriptions: Vec<Subscription>,
 }
@@ -279,7 +294,7 @@ impl SettingsView {
             center.update(cx, |center, _| center.hide_emails());
         }
         let search = cx.new(|cx| {
-            let mut input = Input::field("Search settings", "Search settings", content(0.35), cx);
+            let mut input = Input::field("搜索设置", "搜索设置", content(0.35), cx);
             input.set_font_size(12.);
             input
         });
@@ -408,28 +423,36 @@ impl SettingsView {
             accent_custom,
             accent_custom_open: false,
             accent_anchor: AnchorSlot::default(),
+            plugins: Vec::new(),
+            plugins_loading: false,
+            plugins_error: None,
+            plugins_task: None,
+            plugins_busy: None,
+            plugins_generation: 0,
+            custom_providers: Vec::new(),
+            providers_loading: false,
+            providers_error: None,
+            providers_task: None,
+            providers_busy: false,
+            providers_generation: 0,
+            provider_editor: None,
             mobile: pages::MobileState::default(),
             _subscriptions: subscriptions,
         };
-        this.watch_mobile(cx);
-        this.watch_connections(cx);
         if this.prefs.notifications {
             this.probe_notification_permission(false, cx);
         }
         this.notification_deadline(cx);
         this.refresh(cx);
+        if this.section == Section::Plugins {
+            this.refresh_plugins(cx);
+        }
+        if this.section == Section::Providers {
+            this.refresh_custom_providers(cx);
+        }
         this
     }
     pub(super) fn refresh(&mut self, cx: &mut Context<Self>) {
-        if self.section == Section::Providers
-            && let Some(center) = crate::accounts::get(cx)
-        {
-            center.update(cx, |center, cx| {
-                for kind in monocode_core::accounts::PROVIDERS {
-                    center.load_provider(kind, true, cx);
-                }
-            });
-        }
         let cwd = self.selected_project.clone();
         self.discovery_loading = true;
         let work = cx
@@ -441,9 +464,6 @@ impl SettingsView {
                 this.skill_documents.clear();
                 this.discovery = data;
                 this.discovery_loading = false;
-                if this.section == Section::Mcp {
-                    this.refresh_mcp_health(cx);
-                }
                 cx.notify();
             });
         }));
@@ -451,17 +471,7 @@ impl SettingsView {
     }
     pub(crate) fn set_context(&mut self, ctx: SettingsContext, cx: &mut Context<Self>) {
         if self.ctx != ctx {
-            let remote_changed = match (&self.ctx.remote, &ctx.remote) {
-                (Some(a), Some(b)) => !std::sync::Arc::ptr_eq(a, b),
-                (None, None) => false,
-                _ => true,
-            };
             self.ctx = ctx;
-            self.mobile_context_changed(cx);
-            if remote_changed {
-                self.leave_connections(cx);
-                self.watch_connections(cx);
-            }
             cx.notify();
         }
     }
@@ -472,24 +482,34 @@ impl SettingsView {
             cx.notify();
         }
     }
+    pub(crate) fn slider_dragging(&self) -> bool {
+        self.slider_drag.is_some()
+    }
+    pub(crate) fn prefs(&self) -> &Preferences {
+        &self.prefs
+    }
+    /// 松手或指针离开时，把滑块的最终值作为一次正式变更提交。
+    pub(crate) fn end_slider_drag(&mut self, cx: &mut Context<Self>) {
+        if self.slider_drag.take().is_some() {
+            self.notification_deadline(cx);
+            cx.emit(SettingsEvent::Changed(Box::new(self.prefs.clone())));
+            cx.notify();
+        }
+    }
     pub(crate) fn select_section(&mut self, section: Section, cx: &mut Context<Self>) {
         if self.section != section {
-            if let Some(center) = crate::accounts::get(cx) {
-                center.update(cx, |center, _| center.hide_emails());
-            }
             self.management = None;
             self.management_generation += 1;
-            self.leave_mobile(cx);
-            self.leave_connections(cx);
             self.section = section;
-            self.watch_mobile(cx);
-            self.watch_connections(cx);
-            if section == Section::Mcp {
-                self.refresh_mcp_health(cx);
-            }
             self.select_open = None;
             self.recording = None;
             self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+            if section == Section::Plugins {
+                self.refresh_plugins(cx);
+            }
+            if section == Section::Providers {
+                self.refresh_custom_providers(cx);
+            }
             cx.notify();
         }
     }
@@ -503,9 +523,6 @@ impl SettingsView {
             return true;
         }
         if self.dismiss_mobile(cx) {
-            return true;
-        }
-        if self.dismiss_connections(cx) {
             return true;
         }
         if self.recording.take().is_some() {
@@ -630,7 +647,7 @@ impl SettingsView {
                         div()
                             .flex_shrink_0()
                             .text_color(content(0.45))
-                            .child("Settings"),
+                            .child("设置"),
                     )
                     .child(div().flex_shrink_0().text_color(content(0.25)).child("/"))
                     .child(
@@ -653,7 +670,7 @@ impl SettingsView {
                             div()
                                 .id("restore-defaults")
                                 .role(Role::Button)
-                                .aria_label("Restore defaults")
+                                .aria_label("恢复默认")
                                 .flex()
                                 .flex_shrink_0()
                                 .items_center()
@@ -671,7 +688,7 @@ impl SettingsView {
                                         .text_color(gpui::transparent_black())
                                         .map(|i| i.text_color(content(0.5))),
                                 )
-                                .child("Restore defaults")
+                                .child("恢复默认")
                                 .on_click(cx.listener(|this, _, _, cx| this.restore_defaults(cx))),
                         )
                     })
@@ -1015,7 +1032,7 @@ pub(crate) fn nav(
                         .debug_selector(|| "settings-nav-back".into())
                         .group("settings-nav-back")
                         .role(Role::Button)
-                        .aria_label("Back to app")
+                        .aria_label("返回应用")
                         .flex()
                         .items_center()
                         // The nav rows' inset, icon column and gap, so the
@@ -1048,7 +1065,7 @@ pub(crate) fn nav(
                                 .text_size(px(13.))
                                 .line_height(px(16.))
                                 .font_weight(gpui::FontWeight::MEDIUM)
-                                .child("Back to app"),
+                                .child("返回应用"),
                         )
                         .on_click(move |_, window, cx| back(window, cx)),
                 ),
@@ -1099,13 +1116,13 @@ impl Render for SettingsView {
                     if event.pressed_button == Some(MouseButton::Left) {
                         this.slide(kind, event.position.x, cx);
                     } else {
-                        this.slider_drag = None;
+                        this.end_slider_drag(cx);
                     }
                 }
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, _| this.slider_drag = None),
+                cx.listener(|this, _, _, cx| this.end_slider_drag(cx)),
             )
             .children(if self.section == Section::Skills {
                 page

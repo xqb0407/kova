@@ -14,6 +14,14 @@ function track(child) {
   return child;
 }
 
+/** 取 crate 实际产出的二进制名（[[bin]] name 可能与 package name 不同） */
+function binaryName(pkg) {
+  const target = Array.isArray(pkg.targets)
+    ? pkg.targets.find((t) => Array.isArray(t.kind) && t.kind.includes("bin"))
+    : null;
+  return target?.name ?? pkg.name;
+}
+
 export async function startDev({
   root = workspace,
   args = [],
@@ -79,10 +87,11 @@ export async function startDev({
         const metadata = JSON.parse(metadataResult.stdout);
         const pkg = metadata.packages.find((pkg) => pkg.name === "monocode-gpui");
         if (!pkg) throw new Error("The monocode-gpui package was not found.");
+        const bin = binaryName(pkg);
         const target = buildEnv.CARGO_BUILD_TARGET
           ? join(metadata.target_directory, buildEnv.CARGO_BUILD_TARGET)
           : metadata.target_directory;
-        const result = await run("cargo", ["build", "--manifest-path", "crates/monocode-gpui/Cargo.toml", "--locked", "-p", pkg.name, "--bin", pkg.name, "--profile", "native-dev"]);
+        const result = await run("cargo", ["build", "--manifest-path", "crates/monocode-gpui/Cargo.toml", "--locked", "-p", pkg.name, "--bin", bin, "--profile", "native-dev"]);
         if (closing) return;
         if (result.code !== 0) {
           log("Build failed. Keeping the current app; type r to retry after fixing the error.");
@@ -90,7 +99,7 @@ export async function startDev({
         }
         // Another restart request during compilation gets a fresh build first.
         if (builtRevision !== revision) continue;
-        let executable = join(target, "native-dev", platform === "win32" ? "monocode-gpui.exe" : "monocode-gpui");
+        let executable = join(target, "native-dev", platform === "win32" ? `${bin}.exe` : bin);
         if (bundle) {
           const dataMode = args.reduce((mode, arg, index) => {
             if (["--cwd", "--monocode-db"].includes(args[index - 1])) return mode;
@@ -98,13 +107,13 @@ export async function startDev({
             if (arg === "--monocode-data") return "monocode-data";
             return mode;
           }, "dev-data");
-          const packaged = await run("bash", ["scripts/bundle-native-macos.sh", "native-dev", target, pkg.version, dataMode]);
+          const packaged = await run("bash", ["scripts/bundle-native-macos.sh", "native-dev", target, pkg.version, dataMode, bin]);
           if (closing) return;
           if (packaged.code !== 0) {
             log("App packaging failed. Fix the error, then type r to retry.");
             continue;
           }
-          executable = join(target, "native-dev", "Monocode Native.app", "Contents", "MacOS", "monocode-gpui");
+          executable = join(target, "native-dev", "Kova Native.app", "Contents", "MacOS", bin);
         }
         if (builtRevision !== revision) continue;
         await stopApp();

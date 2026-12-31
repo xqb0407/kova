@@ -7,13 +7,16 @@ mod changes_shelf;
 mod commands;
 pub(crate) mod composer_features;
 mod composer_shelf;
+mod context_popover;
 mod edit_last_turn;
 mod follow_up;
+mod goal_capsule;
 pub(crate) mod git_actions;
 mod history;
 mod mobile;
 mod mono;
 mod notifications;
+mod plus_menu;
 mod remote;
 pub(crate) mod remote_plans;
 mod response_menu;
@@ -47,6 +50,7 @@ pub(crate) use mobile::{
 };
 pub(crate) use mono::QueueChanged as MonoQueueChanged;
 pub(crate) use mono::Submitted as MonoSubmitted;
+pub(crate) use plus_menu::OpenSettings;
 use monocode_core::{
     agent::{AccessMode, Approval, Control, Decision, Settings},
     catalog::{self, Model},
@@ -164,6 +168,10 @@ pub(crate) struct Conversation {
     attaching: bool,
     file_drag: bool,
     attachment_error: Option<String>,
+    plus_catalog: crate::composer_plus::PlusCatalog,
+    plus_loading: bool,
+    plus_generation: u64,
+    optimizing_prompt: bool,
     app_environment: std::collections::HashMap<String, String>,
     /// The running turn's policy, independent of the next composer's mode.
     pub(crate) app_read_only: bool,
@@ -211,6 +219,15 @@ pub(crate) struct Conversation {
     preparing_worktree: bool,
     context: Option<monocode_core::context::Usage>,
     context_hovered: bool,
+    context_details: Option<context_popover::ContextDetails>,
+    context_popover_open: bool,
+    context_loading: bool,
+    context_error: Option<String>,
+    context_collapsed: bool,
+    context_generation: u64,
+    goal_details: Option<goal_capsule::GoalDetails>,
+    goal_loading: bool,
+    goal_generation: u64,
     /// The submit button's morph between square and labelled pill.
     send_morph: std::cell::RefCell<crate::send_morph::Morph>,
     /// ⌘ (Ctrl elsewhere) as last seen, which flips Queue and Steer.
@@ -598,7 +615,7 @@ impl Conversation {
             })
         });
         perf_prompt(cx);
-        Self {
+        let mut this = Self {
             editing_last_turn: Default::default(),
             btw: None,
             btw_home: (AnchorSlot::default(), 1.),
@@ -629,6 +646,10 @@ impl Conversation {
             attaching: false,
             file_drag: false,
             attachment_error: None,
+            plus_catalog: Default::default(),
+            plus_loading: false,
+            plus_generation: 0,
+            optimizing_prompt: false,
             app_environment: Default::default(),
             app_read_only: false,
             planning_orchestration: false,
@@ -676,6 +697,15 @@ impl Conversation {
             preparing_worktree: false,
             context: None,
             context_hovered: false,
+            context_details: None,
+            context_popover_open: false,
+            context_loading: false,
+            context_error: None,
+            context_collapsed: true,
+            context_generation: 0,
+            goal_details: None,
+            goal_loading: false,
+            goal_generation: 0,
             send_morph: Default::default(),
             send_alternate: false,
             menu: None,
@@ -711,7 +741,12 @@ impl Conversation {
             summary,
             remote_state: remote::State::default(),
             remote_plans: remote_plans::State::default(),
+        };
+        this.refresh_plus_catalog(cx);
+        if this.kova_mode() == "goal" {
+            this.refresh_goal_details(cx);
         }
+        this
     }
     pub(crate) fn reveal_search(&mut self, row: usize, query: String, cx: &mut Context<Self>) {
         if !self.loaded || self.history_unloaded {
@@ -1080,6 +1115,14 @@ impl Conversation {
             return;
         }
         let kind = Kind::from_id(&self.summary.provider);
+        if kind == Kind::Kova && self.model.is_none() {
+            self.model = self
+                .catalog
+                .iter()
+                .find(|m| m.default)
+                .or_else(|| self.catalog.first())
+                .map(|m| m.id.clone());
+        }
         if self.settings.account.id != monocode_core::accounts::DEFAULT
             && crate::accounts::get(cx)
                 .is_some_and(|center| !center.read(cx).book.exists(kind, &self.settings.account.id))
@@ -1352,12 +1395,18 @@ impl Conversation {
                         }
                         if let Some(context) = update.context.filter(|_| source_selected) {
                             this.context = Some(context);
+                            if this.context_popover_open && !this.context_loading {
+                                this.refresh_context_details(cx);
+                            }
                         }
                         if let Some(metrics) = update.metrics {
                             this.transcript.update(cx, |v, _| v.metrics(metrics));
                         }
                         if update.turn_ready && !stopping {
                             this.follow_ups.ready = true;
+                            if this.summary.provider == "kova" && this.kova_mode() == "goal" {
+                                this.refresh_goal_details(cx);
+                            }
                         }
                         for id in update.follow_up_delivered {
                             if this.settings.mono.is_some() {
@@ -1952,7 +2001,28 @@ impl Conversation {
                     if Kind::from_id(&this.summary.provider) == kind && this.catalog_epoch == epoch
                     {
                         this.catalog = models;
-                        if this.is_remote() && this.model.is_none() {
+                        if kind == Kind::Kova && !this.catalog.is_empty() {
+                            // Kova 的会话模型来自 host 侧 lastUsed/默认链；本地还没有
+                            // 显式选择或旧选择已不在目录时，落到目录标记的默认模型，
+                            // 让模型胶囊显示与请求真的带上同一个模型。
+                            let valid = this
+                                .model
+                                .as_ref()
+                                .is_some_and(|id| this.catalog.iter().any(|m| &m.id == id));
+                            if !valid {
+                                if let Some(model) = this
+                                    .catalog
+                                    .iter()
+                                    .find(|m| m.default)
+                                    .or_else(|| this.catalog.first())
+                                    .map(|m| m.id.clone())
+                                {
+                                    this.model = Some(model.clone());
+                                    this.settings.model = Some(model);
+                                    this.save_settings(cx);
+                                }
+                            }
+                        } else if this.is_remote() && this.model.is_none() {
                             this.model = this
                                 .catalog
                                 .iter()
@@ -2023,6 +2093,9 @@ impl Conversation {
             .detach();
     }
     fn menu_choice(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.plus_menu_choice(id, cx) {
+            return;
+        }
         if self.git_action_choice(id, cx) {
             return;
         }
@@ -2054,14 +2127,7 @@ impl Conversation {
             self.settings.access = AccessMode::from_id(mode);
             remember_access(self.settings.access, cx);
         } else if let Some(mode) = id.strip_prefix("kova-mode:") {
-            self.settings.kova_mode = Some(mode.to_owned());
-            self.settings.plan = mode == "plan";
-            self.save_settings(cx);
-            if let Some((port, token)) = crate::kova_picker::resolve_host_addr() {
-                crate::kova_picker::push_session_setting_now(
-                    port, &token, self.summary.provider_id.clone(), "mode".into(), mode.to_owned(),
-                );
-            }
+            self.set_kova_capability(mode, cx);
         } else if let Some(effort) = id.strip_prefix("effort:") {
             self.set_effort_choice(effort, cx);
         } else if let Some(tier) = id.strip_prefix("tier:") {
@@ -2263,8 +2329,14 @@ impl Conversation {
     fn model_label(&self) -> SharedString {
         if self.summary.provider == "kova" {
             if let Some(m) = self.model_info() {
-                if !m.name.trim().is_empty() && m.name != m.id {
-                    return m.name.clone().into();
+                // 自定义模型常见 name == id（如 qwen3.8-flash-next）；不能因此掉到
+                // “请选择模型”，只要目录里有模型就显示它的 id/名字。
+                let name = if m.name.trim().is_empty() { m.id.as_str() } else { m.name.as_str() };
+                if !name.trim().is_empty() {
+                    return name.to_string().into();
+                }
+                if !m.id.trim().is_empty() {
+                    return m.id.clone().into();
                 }
             }
             if let Some(raw) = self.model.as_deref().or(self.resolved_model.as_deref()) {
@@ -2506,6 +2578,10 @@ impl Conversation {
                         }
                         cx.notify();
                     }
+                    crate::kova_picker::KovaPickerEvent::ManageModels => {
+                        this.close_kova_models(window, cx);
+                        cx.emit(OpenSettings(crate::settings::Section::Providers));
+                    }
                 }
             },
         )];
@@ -2543,6 +2619,9 @@ impl Conversation {
             .update(cx, |completion, cx| completion.dismiss(cx));
         self.git_picker = None;
         self.git_events = None;
+        if kind == ComposerMenu::Add && !self.plus_catalog.loaded && !self.plus_loading {
+            self.refresh_plus_catalog(cx);
+        }
         let mut events = Vec::new();
         let (label, items, width, style) = self.menu_items(kind, &mut events, window, cx);
         // The recent models open on the current one.
@@ -2564,11 +2643,13 @@ impl Conversation {
             }
         });
         events.push(
-            cx.subscribe_in(&menu, window, |this, menu, event: &MenuEvent, _, cx| {
+            cx.subscribe_in(&menu, window, |this, menu, event: &MenuEvent, window, cx| {
                 if let MenuEvent::Picked(id, _) = event {
                     let toggle = menu.read(cx).toggle_state(id);
                     if id.as_ref() == "upload" {
                         this.choose_attachments(cx);
+                    } else if id.as_ref() == "optimize-prompt" {
+                        this.start_prompt_optimize(window, cx);
                     } else {
                         this.menu_choice(id, cx);
                     }
@@ -2642,21 +2723,21 @@ impl Conversation {
                 ));
                 let focus = picker.read(cx).focus(cx);
                 (
-                    "Workspace",
+                    "工作空间",
                     vec![
-                        MenuItem::Header("Workspace".into()),
-                        MenuAction::new("workspace:current", "当前检出")
+                        MenuItem::Header("执行位置".into()),
+                        MenuAction::new("workspace:current", "本地")
                             .icon("folder")
                             .checked(
                                 !self.settings.new_worktree && self.settings.worktree_cwd.is_none(),
                             )
                             .into(),
-                        MenuAction::new("workspace:new", "New worktree")
+                        MenuAction::new("workspace:new", "Worktree")
                             .icon("folder-tree")
                             .checked(self.settings.new_worktree)
                             .into(),
                         MenuItem::Separator,
-                        MenuAction::new("workspace:existing", "Existing worktrees")
+                        MenuAction::new("workspace:existing", "已有 Worktree…")
                             .icon("folder-tree")
                             .flyout(Flyout {
                                 view: picker.into(),
@@ -2673,47 +2754,10 @@ impl Conversation {
                     MenuStyle::Settings,
                 )
             }
-            // Composer.tsx's plus menu with native mode and attachment actions.
+            // Composer plus menu：与 Electron ComposerPlusMenu 对齐的入口。
             ComposerMenu::Add => {
-                let mut items = vec![MenuItem::Header("Add to message".into())];
-                items.extend(
-                    [
-                        MenuAction::new("upload", "Upload file")
-                            .icon("file-add")
-                            .description("Attach files or images"),
-                        MenuAction::new("plan", "Plan mode")
-                            .icon("ai-idea")
-                            .icon_color(tint(YELLOW_300, 0.8))
-                            .description("Review a plan before building"),
-                        MenuAction::new("operator", "Operator")
-                            .disabled(self.is_remote())
-                            .icon("cursor-magic")
-                            .icon_color(tint(SKY_300, 0.8))
-                            .description("Give this thread access to MonoCode"),
-                        MenuAction::new("orchestrator", "Orchestrator")
-                            .disabled(self.is_remote())
-                            .icon("share")
-                            .icon_color(tint(FUCHSIA_300, 0.65))
-                            .badge("v1")
-                            .description("Plan and coordinate agent work"),
-                        MenuAction::new("draft", "Draft")
-                            .icon("circle-dashed-hi")
-                            .description("Save this message without starting the agent")
-                            .disabled(self.busy || self.follow_ups.state.draft.is_some()),
-                    ]
-                    .into_iter()
-                    .map(|action| {
-                        let checked = match action.id.as_ref() {
-                            "plan" => self.settings.plan,
-                            "draft" => self.draft_active(cx),
-                            "operator" => self.settings.operator,
-                            "orchestrator" => self.settings.orchestrator,
-                            _ => false,
-                        };
-                        action.checked(checked).into()
-                    }),
-                );
-                ("Add to message", items, 250., MenuStyle::Composer)
+                let items = self.plus_menu_items(events, window, cx);
+                ("添加内容", items, 236., MenuStyle::Composer)
             }
             ComposerMenu::GitActions => (
                 "Git actions",
@@ -2912,6 +2956,73 @@ impl Conversation {
         cx.emit(SessionChanged);
         cx.notify();
     }
+    /// 活动面板数据：从当前线程的 tool 行派生（与 Electron usePanelActivity 同口径：
+    /// 文件变更 / 引用资料 / 压缩摘要），不额外落盘。
+    pub(crate) fn activity_data(&self, cx: &gpui::App) -> crate::right_panel::ActivityData {
+        let mut data = crate::right_panel::ActivityData::default();
+        let mut files: Vec<crate::right_panel::ActivityFile> = Vec::new();
+        for row in self.transcript.read(cx).source_rows() {
+            if row.role != "tool" || !row.first {
+                continue;
+            }
+            let Ok(tool) = serde_json::from_str::<monocode_core::tool::ToolCall>(&row.text) else {
+                continue;
+            };
+            if tool.is_compaction() {
+                let summary = tool
+                    .output
+                    .lines()
+                    .map(str::trim)
+                    .find(|line| !line.is_empty())
+                    .unwrap_or("上下文已压缩")
+                    .chars()
+                    .take(120)
+                    .collect::<String>();
+                data.compactions.push(summary);
+                continue;
+            }
+            let shown = tool.presentation();
+            let name = tool.name.to_lowercase();
+            if matches!(tool.panel(), Some(monocode_core::tool::tasks::Panel::Agent(_))) {
+                let agent = match tool.panel() {
+                    Some(monocode_core::tool::tasks::Panel::Agent(run)) => run,
+                    _ => unreachable!(),
+                };
+                data.subagents.push(crate::right_panel::ActivityAgent {
+                    name: agent.display_name(),
+                    status: match tool.state {
+                        monocode_core::tool::ToolState::Running => "running".into(),
+                        monocode_core::tool::ToolState::Completed => "completed".into(),
+                        monocode_core::tool::ToolState::Failed => "failed".into(),
+                        monocode_core::tool::ToolState::Cancelled => "cancelled".into(),
+                    },
+                });
+            } else if matches!(shown.action.as_str(), "Edit" | "Write") {
+                let path = shown
+                    .file_path
+                    .clone()
+                    .unwrap_or_else(|| shown.target.clone());
+                if path.is_empty() {
+                    continue;
+                }
+                if let Some(file) = files.iter_mut().find(|file| file.path == path) {
+                    file.count += 1;
+                } else {
+                    files.push(crate::right_panel::ActivityFile { path, count: 1 });
+                }
+            } else if name.contains("websearch")
+                || name.contains("web_search")
+                || name.contains("webfetch")
+                || name.contains("web_fetch")
+            {
+                if !shown.target.is_empty() {
+                    data.citations.push(shown.target.clone());
+                }
+            }
+        }
+        data.files = files;
+        data
+    }
     // Composer.tsx in the inset layout: a frosted, rounded box holding the
     // field and its toolbar, with the workspace bar sitting under it.
     fn composer_runner(
@@ -2994,9 +3105,11 @@ impl Conversation {
             .flex()
             .flex_col()
             .child(self.composer_anchor.probe())
+            .child(self.goal_capsule(cx))
             .children(menu)
             .children(self.model_list_popover(cx))
             .children(self.kova_model_list_popover(cx))
+            .children(self.context_popover(cx))
             .children(self.orchestration_card(cx))
             .children(if self.is_remote() { None } else { self.usage_notice(false, cx) })
             .child(self.changes_shelf(window, cx))
@@ -3120,108 +3233,100 @@ impl Conversation {
                                             }),
                                     ),
                             )
+                            .when(
+                                self.summary.provider == "kova" && self.kova_mode() != "agent",
+                                |d| {
+                                d.child(
+                                    tool_pill("composer-kova-mode", "Mode")
+                                        .aria_label(format!("模式, {}", self.kova_mode_label()))
+                                        .aria_expanded(self.menu_is(ComposerMenu::KovaMode))
+                                        .child(self.kova_mode_anchor.probe())
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.toggle_menu(ComposerMenu::KovaMode, window, cx)
+                                        }))
+                                        .child(pill_label(self.kova_mode_label()))
+                                        .child(icon("chevron-down", 12.)),
+                                )
+                                },
+                            )
                             .child(
-                                div()
-                                    .flex_1()
+                                tool_pill("composer-access", "Access")
+                                    .aria_label(format!(
+                                        "Access, {}",
+                                        self.settings.access.label()
+                                    ))
+                                    .aria_expanded(self.menu_is(ComposerMenu::Access))
+                                    .child(self.access_anchor.probe())
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_menu(ComposerMenu::Access, window, cx)
+                                    }))
+                                    .child(
+                                        icon(
+                                            match self.settings.access {
+                                                AccessMode::FullAccess => "shield-alert",
+                                                AccessMode::AutoAcceptEdits => "pencil-edit",
+                                                AccessMode::Auto => "sparkles",
+                                                _ => "square-lock",
+                                            },
+                                            14.,
+                                        )
+                                        .text_color(
+                                            if self.settings.access == AccessMode::FullAccess {
+                                                tint(AMBER_400, 0.9)
+                                            } else {
+                                                content(1.)
+                                            },
+                                        ),
+                                    )
+                                    .child(pill_label(self.settings.access.label()))
+                                    .child(icon("chevron-down", 12.)),
+                            )
+                            .child(div().flex_1().min_w_0())
+                            .when(self.summary.has_messages || self.context.is_some(), |d| {
+                                d.child(self.context_button(cx))
+                            })
+                            .child(
+                                tool_pill("composer-model", "Model")
                                     .min_w_0()
-                                    .overflow_hidden()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .when(self.summary.provider == "kova", |d| {
+                                    .max_w(px(220.))
+                                    .flex_shrink(1.)
+                                    .aria_label(format!(
+                                        "{}, {}{}",
+                                        kind.label(),
+                                        self.model_label(),
+                                        trigger_effort
+                                            .as_ref()
+                                            .map(|effort| format!(", effort {effort}"))
+                                            .unwrap_or_default()
+                                    ))
+                                    .child(self.model_anchor.probe())
+                                    .aria_expanded(self.menu_is(ComposerMenu::Model) || self.menu_is(ComposerMenu::Recent) || self.mono_ui.models.is_some() || self.kova_model_picker.is_some())
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_menu(ComposerMenu::Model, window, cx)
+                                    }))
+                                    .on_mouse_down(
+                                        MouseButton::Right,
+                                        cx.listener(|this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.open_recent_models(window, cx)
+                                        }),
+                                    )
+                                    .child(provider_icon(&self.summary.provider, 16.))
+                                    .child(pill_label(self.model_label()))
+                                    .when_some(trigger_effort, |d, effort| {
                                         d.child(
-                                            tool_pill("composer-kova-mode", "Mode")
-                                                .aria_label(format!("模式, {}", self.kova_mode_label()))
-                                                .aria_expanded(self.menu_is(ComposerMenu::KovaMode))
-                                                .child(self.kova_mode_anchor.probe())
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.toggle_menu(ComposerMenu::KovaMode, window, cx)
-                                                }))
-                                                .child(pill_label(self.kova_mode_label()))
-                                                .child(icon("chevron-down", 12.)),
+                                            div()
+                                                .debug_selector(|| "composer-model-effort".into())
+                                                .flex_shrink_0()
+                                                .text_size(px(11.))
+                                                .text_color(content(0.5))
+                                                .child(effort),
                                         )
                                     })
-                                    .child(
-                                        tool_pill("composer-model", "Model")
-                                            .min_w_0()
-                                            .max_w(px(220.))
-                                            .flex_shrink(1.)
-                                            .aria_label(format!(
-                                                "{}, {}{}",
-                                                kind.label(),
-                                                self.model_label(),
-                                                trigger_effort
-                                                    .as_ref()
-                                                    .map(|effort| format!(", effort {effort}"))
-                                                    .unwrap_or_default()
-                                            ))
-                                            .child(self.model_anchor.probe())
-                                            .aria_expanded(self.menu_is(ComposerMenu::Model) || self.menu_is(ComposerMenu::Recent) || self.mono_ui.models.is_some() || self.kova_model_picker.is_some())
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.toggle_menu(ComposerMenu::Model, window, cx)
-                                            }))
-                                            .on_mouse_down(
-                                                MouseButton::Right,
-                                                cx.listener(|this, _, window, cx| {
-                                                    cx.stop_propagation();
-                                                    this.open_recent_models(window, cx)
-                                                }),
-                                            )
-                                            .child(provider_icon(&self.summary.provider, 16.))
-                                            .child(pill_label(self.model_label()))
-                                            .when_some(trigger_effort, |d, effort| {
-                                                d.child(
-                                                    div()
-                                                        .debug_selector(|| "composer-model-effort".into())
-                                                        .flex_shrink_0()
-                                                        .text_size(px(11.))
-                                                        .text_color(content(0.5))
-                                                        .child(effort),
-                                                )
-                                            })
-                                            .when(trigger_fast, |d| {
-                                                d.child(fast_bolt())
-                                            })
-                                            .child(icon("chevron-down", 12.)),
-                                    )
-                                    .children(controls)
-                                    .child(
-                                        tool_pill("composer-access", "Access")
-                                            .aria_label(format!(
-                                                "Access, {}",
-                                                self.settings.access.label()
-                                            ))
-                                            .aria_expanded(self.menu_is(ComposerMenu::Access))
-                                            .child(self.access_anchor.probe())
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.toggle_menu(ComposerMenu::Access, window, cx)
-                                            }))
-                                            .child(
-                                                icon(
-                                                    match self.settings.access {
-                                                        AccessMode::FullAccess => "shield-alert",
-                                                        AccessMode::AutoAcceptEdits => {
-                                                            "pencil-edit"
-                                                        }
-                                                        AccessMode::Auto => "sparkles",
-                                                        _ => "square-lock",
-                                                    },
-                                                    14.,
-                                                )
-                                                .text_color(
-                                                    if self.settings.access
-                                                        == AccessMode::FullAccess
-                                                    {
-                                                        tint(AMBER_400, 0.9)
-                                                    } else {
-                                                        content(1.)
-                                                    },
-                                                ),
-                                            )
-                                            .child(pill_label(self.settings.access.label()))
-                                            .child(icon("chevron-down", 12.)),
-                                    ),
+                                    .when(trigger_fast, |d| d.child(fast_bolt()))
+                                    .child(icon("chevron-down", 12.)),
                             )
+                            .children(controls)
                             .child(self.action(has_value, window, cx)),
                     )
                     .children(self.attachment_drop_overlay(12.)),
@@ -3233,81 +3338,57 @@ impl Conversation {
             .child(self.workspace_bar(cx))
             .into_any_element()
     }
-    fn workspace_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn workspace_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let draft = !self.summary.has_messages;
+        // Electron：开聊后底栏整条让位（工作目录 / 分支只属于开聊前的空会话）；
+        // 仅保留仍然需要可见的编辑/错误状态，避免在消息下方多出一条空灰带。
+        if !draft {
+            let show_status = self.editing_last_turn.pending()
+                || (self.status != "Ready"
+                    && !self.busy
+                    && !self.loading
+                    && self.settings.usage_limit.is_none());
+            if !show_status {
+                return div().into_any_element();
+            }
+            return div()
+                .w_full()
+                .flex()
+                .items_center()
+                .pt(px(6.))
+                .px(px(15.))
+                .child(self.workspace_status_tail(cx))
+                .into_any_element();
+        }
         let linked =
             self.git.as_ref().is_some_and(|s| s.linked) || self.settings.worktree_cwd.is_some();
-        let new = draft && self.settings.new_worktree;
-        let label = if new {
-            "New worktree"
-        } else if linked {
-            "Worktree"
-        } else {
-            "当前检出"
-        };
+        let new = self.settings.new_worktree;
+        // WorkspacePill：显示当前工作空间名（而不是“当前检出”这种机器翻译）；
+        // worktree 草稿/隔离副本用 folder-tree 图标区分。
+        let label = self.project_appearance.label(&self.summary.cwd);
         let enabled = !self.busy && !self.preparing_worktree && self.git.is_some();
         // Still reading git is not unavailable: don't dim, then brighten.
         let dimmed = !enabled && (self.loaded || self.busy || self.preparing_worktree);
-        let workspace = if draft {
-            bar_trigger(
-                "composer-workspace",
-                if new || linked {
-                    "folder-tree"
-                } else {
-                    "folder"
-                },
-                label.into(),
-            )
-            .aria_label(format!("Workspace {label}"))
-            .aria_expanded(self.menu_is(ComposerMenu::Workspace))
-            .child(self.workspace_anchor.probe())
-            .when(dimmed, |d| d.opacity(0.4))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if enabled {
-                    this.refresh_git(cx);
-                    this.toggle_menu(ComposerMenu::Workspace, window, cx);
-                }
-            }))
-            .into_any_element()
-        } else {
-            // WorkspaceIdentity: a started conversation owns this working copy.
-            div()
-                .id("composer-workspace")
-                .role(Role::Group)
-                .aria_label(format!("Workspace {label}"))
-                .flex_shrink_0()
-                .h(px(24.))
-                .ml(px(-6.))
-                .px(px(6.))
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .text_size(px(12.))
-                .text_color(content(0.55 * 0.4))
-                .child(
-                    icon(if linked { "folder-tree" } else { "folder" }, 14.)
-                        .text_color(content(0.55 * 0.4)),
-                )
-                .child(label)
-                .into_any_element()
-        };
+        let workspace = bar_trigger(
+            "composer-workspace",
+            if new || linked { "folder-tree" } else { "folder" },
+            label.clone().into(),
+        )
+        .aria_label(format!("选择工作空间 {label}"))
+        .aria_expanded(self.menu_is(ComposerMenu::Workspace))
+        .child(self.workspace_anchor.probe())
+        .when(dimmed, |d| d.opacity(0.4))
+        .on_click(cx.listener(move |this, _, window, cx| {
+            if enabled {
+                this.refresh_git(cx);
+                this.toggle_menu(ComposerMenu::Workspace, window, cx);
+            }
+        }));
         let branch = if new {
             self.settings.worktree_base.clone().or(self.branch.clone())
         } else {
             self.branch.clone()
         };
-        let ratio = self.context.and_then(|usage| usage.ratio());
-        let show_context = ratio.is_some() || draft;
-        let headline = ratio
-            .map(|r| format!("{:.0}% context used", r * 100.))
-            .unwrap_or_else(|| "No context used yet".into());
-        let detail = self.context.map(|usage| {
-            format!(
-                "{} / {} tokens",
-                monocode_core::context::format_tokens(usage.used),
-                monocode_core::context::format_tokens(usage.window.unwrap_or(0))
-            )
-        });
         div()
             .min_w_0()
             .flex()
@@ -3319,7 +3400,7 @@ impl Conversation {
             .when_some(branch, |d, branch| {
                 let detached = !new && self.git.as_ref().is_some_and(|s| s.detached);
                 let label = if detached {
-                    format!("detached {branch}")
+                    format!("游离 HEAD {branch}")
                 } else {
                     branch
                 };
@@ -3327,7 +3408,7 @@ impl Conversation {
                     bar_trigger("composer-branch", "git-branch", label.clone().into())
                         .aria_label(format!(
                             "{} {label}",
-                            if new { "Worktree base" } else { "Branch" }
+                            if new { "起始分支" } else { "分支" }
                         ))
                         .aria_description(self.execution_cwd().to_owned())
                         .max_w(px(256.))
@@ -3344,96 +3425,49 @@ impl Conversation {
                         })),
                 )
             })
-            .child(
-                div()
-                    .ml_auto()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .when(self.editing_last_turn.pending(), |d| {
-                        d.child(
-                            div()
-                                .id("cancel-edit-last-turn")
-                                .role(Role::Button)
-                                .aria_label("Cancel editing")
-                                .text_size(px(11.))
-                                .text_color(content(0.6))
-                                .child("Cancel edit")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.cancel_edit_last_turn(cx);
-                                })),
-                        )
-                    })
-                    .when(
-                        self.status != "Ready"
-                            && !self.busy
-                            && !self.loading
-                            && self.settings.usage_limit.is_none(),
-                        |d| {
-                            d.child(
-                                div()
-                                    .id("provider-status")
-                                    .debug_selector(|| "provider-status".into())
-                                    .role(Role::Status)
-                                    .aria_label(self.status.clone())
-                                    .max_w(px(220.))
-                                    .truncate()
-                                    .text_size(px(11.))
-                                    .text_color(content(0.45))
-                                    .child(self.status.clone()),
-                            )
-                        },
+            .child(self.workspace_status_tail(cx))
+            .into_any_element()
+    }
+    fn workspace_status_tail(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .ml_auto()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .when(self.editing_last_turn.pending(), |d| {
+                d.child(
+                    div()
+                        .id("cancel-edit-last-turn")
+                        .role(Role::Button)
+                        .aria_label("取消编辑")
+                        .text_size(px(11.))
+                        .text_color(content(0.6))
+                        .child("取消编辑")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.cancel_edit_last_turn(cx);
+                        })),
+                )
+            })
+            .when(
+                self.status != "Ready"
+                    && !self.busy
+                    && !self.loading
+                    && self.settings.usage_limit.is_none(),
+                |d| {
+                    d.child(
+                        div()
+                            .id("provider-status")
+                            .debug_selector(|| "provider-status".into())
+                            .role(Role::Status)
+                            .aria_label(self.status.clone())
+                            .max_w(px(220.))
+                            .truncate()
+                            .text_size(px(11.))
+                            .text_color(content(0.45))
+                            .child(self.status.clone()),
                     )
-                    .when(show_context, |d| {
-                        d.child(
-                            div()
-                                .id("context-meter")
-                                .role(Role::Image)
-                                .aria_label(format!(
-                                    "{headline}{}",
-                                    detail
-                                        .as_ref()
-                                        .map(|s| format!(", {s}"))
-                                        .unwrap_or_default()
-                                ))
-                                .child(self.context_anchor.probe())
-                                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                                    this.context_hovered = *hovered;
-                                    cx.notify();
-                                }))
-                                .child(crate::context_meter::ring(ratio.unwrap_or(0.)))
-                                .when(self.context_hovered, |d| {
-                                    d.child(
-                                        popover(
-                                            "context-tooltip",
-                                            Anchor::Slot(self.context_anchor.clone()),
-                                        )
-                                        .side(Side::Top)
-                                        .align(Align::End)
-                                        .max_width(240.)
-                                        .padding(10.)
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .flex_col()
-                                                .text_size(px(12.))
-                                                .line_height(px(16.))
-                                                .text_color(content(1.))
-                                                .child(headline)
-                                                .when_some(detail, |d, detail| {
-                                                    d.child(
-                                                        div()
-                                                            .text_size(px(11.))
-                                                            .text_color(content(0.5))
-                                                            .child(detail),
-                                                    )
-                                                }),
-                                        ),
-                                    )
-                                }),
-                        )
-                    }),
+                },
             )
     }
 
@@ -4205,6 +4239,7 @@ fn bar_trigger(
 ) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
+        .debug_selector(move || id.into())
         .role(Role::Button)
         .group(id)
         .cursor_pointer()
@@ -4348,7 +4383,7 @@ mod menu_tests {
                 view.settings.effort = Some("xhigh".into());
                 view.catalog.clear();
                 assert_eq!(view.model_label(), "GPT-6.1-Sol");
-                assert_eq!(view.trigger_effort_label().as_deref(), Some("Extra High"));
+                assert_eq!(view.trigger_effort_label().as_deref(), Some("很高"));
                 view.catalog.push(Model {
                     alias_target: None,
                     id: "gpt-6.1-sol".into(),
@@ -4362,11 +4397,11 @@ mod menu_tests {
                     controls: Vec::new(),
                 });
                 assert_eq!(view.model_label(), "GPT-6.1 Sol");
-                assert_eq!(view.trigger_effort_label().as_deref(), Some("Extra High"));
+                assert_eq!(view.trigger_effort_label().as_deref(), Some("很高"));
                 view.model = None;
                 view.settings.effort = None;
                 assert_eq!(view.model_label(), "GPT-6.1 Sol");
-                assert_eq!(view.trigger_effort_label().as_deref(), Some("High"));
+                assert_eq!(view.trigger_effort_label().as_deref(), Some("高"));
                 view.model = Some("gpt-custom-model".into());
                 assert_eq!(view.model_label(), "GPT-custom-model");
                 assert!(
@@ -4490,6 +4525,42 @@ mod menu_tests {
             monocode_core::response::request(&result.turn),
             "Review the footer"
         );
+    }
+
+    #[gpui::test]
+    fn workspace_footer_shows_only_before_the_first_message(cx: &mut TestAppContext) {
+        crate::git_cache::remember(
+            "/work/footer-check",
+            &monocode_core::git::Snapshot {
+                current: Some("main".into()),
+                ..Default::default()
+            },
+        );
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let summary = store.create("codex", "/work/footer-check").unwrap();
+        let store = Arc::new(Mutex::new(store));
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|cx| Conversation::new(summary, store, cx))
+            })
+            .unwrap()
+        });
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("composer-workspace").is_some());
+        assert!(visual.debug_bounds("composer-branch").is_some());
+        window
+            .update(visual, |c, _, cx| {
+                c.summary.has_messages = true;
+                cx.notify();
+            })
+            .unwrap();
+        visual.refresh().unwrap();
+        assert!(
+            visual.debug_bounds("composer-workspace").is_none(),
+            "workspace pill yields after the first message like Electron"
+        );
+        assert!(visual.debug_bounds("composer-branch").is_none());
     }
 
     #[gpui::test]
@@ -5011,6 +5082,120 @@ mod menu_tests {
             .unwrap();
     }
 
+    #[gpui::test]
+    fn context_button_sits_in_toolbar_and_opens_electron_style_popover(
+        cx: &mut TestAppContext,
+    ) {
+        let window = conversation(cx);
+        window
+            .update(cx, |view, _, cx| {
+                view.summary.has_messages = true;
+                view.context = Some(monocode_core::context::Usage {
+                    used: 1200,
+                    window: Some(10_000),
+                });
+                view.context_details = Some(context_popover::ContextDetails {
+                    model_name: Some("Demo".into()),
+                    context_window: 10_000,
+                    hard_limit: 8_000,
+                    message_tokens: 1000,
+                    system_tokens: 150,
+                    tool_tokens: 50,
+                    used_tokens: 1200,
+                    message_count: 4,
+                    generation: 0,
+                    needs_compaction: false,
+                    cache_hit_rate: Some(0.5),
+                    cache_read: 600,
+                    cache_write: 0,
+                    recent_requests: Some(2),
+                    recent_hit_rate: Some(0.6),
+                    ..Default::default()
+                });
+                view.context_popover_open = true;
+                cx.notify();
+            })
+            .unwrap();
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        assert!(visual.debug_bounds("context-meter").is_some());
+        assert!(visual.debug_bounds("context-popover-panel").is_some());
+        assert!(visual.debug_bounds("context-compact").is_none());
+        let summary = visual.debug_bounds("context-summary").unwrap();
+        visual.simulate_click(summary.center(), Default::default());
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("context-compact").is_some());
+    }
+
+    #[gpui::test]
+    fn plus_menu_matches_kova_composer_sections(cx: &mut TestAppContext) {
+        let window = conversation(cx);
+        window
+            .update(cx, |view, _, _| {
+                view.summary.provider = "kova".into();
+                view.plus_catalog = crate::composer_plus::PlusCatalog {
+                    loaded: true,
+                    notes: vec![crate::composer_plus::PlusNote {
+                        slug: "todo".into(),
+                        title: "Todo".into(),
+                        snippet: "".into(),
+                    }],
+                    skills: vec![crate::composer_plus::PlusSkill {
+                        name: "deploy".into(),
+                        description: "发布流程".into(),
+                        scope: "workspace".into(),
+                        badge: Some("工作区".into()),
+                    }],
+                    ..Default::default()
+                };
+            })
+            .unwrap();
+        open(window, ComposerMenu::Add, cx);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        for (id, bounds) in [
+            ("upload", visual.debug_bounds("menu-action-upload")),
+            ("plus-library", visual.debug_bounds("menu-action-plus-library")),
+            ("optimize-prompt", visual.debug_bounds("menu-action-optimize-prompt")),
+            ("plus-mode", visual.debug_bounds("menu-action-plus-mode")),
+            ("plus-agents", visual.debug_bounds("menu-action-plus-agents")),
+            ("plus-skills", visual.debug_bounds("menu-action-plus-skills")),
+            ("plus-connectors", visual.debug_bounds("menu-action-plus-connectors")),
+        ] {
+            assert!(bounds.is_some(), "missing plus menu action {id}");
+        }
+        // 模式子菜单：权限与能力两个维度。
+        let mode = visual.debug_bounds("menu-action-plus-mode").unwrap();
+        visual.simulate_mouse_move(mode.center(), None, Default::default());
+        visual.run_until_parked();
+        assert!(
+            visual
+                .debug_bounds("menu-action-plus-access:auto-accept-edits")
+                .is_some()
+        );
+        assert!(
+            visual
+                .debug_bounds("menu-action-plus-capability:plan")
+                .is_some()
+        );
+        // 技能分类：悬浮打开可搜索面板，点条目插入 :skill 芯片并关闭菜单。
+        let skills = visual.debug_bounds("menu-action-plus-skills").unwrap();
+        visual.simulate_mouse_move(skills.center(), None, Default::default());
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("composer-plus-panel").is_some());
+        let row = visual.debug_bounds("plus-cat-row-0").unwrap();
+        visual.simulate_click(row.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |view, _, cx| {
+                assert!(view.menu.is_none());
+                assert_eq!(
+                    view.input.read(cx).content.as_ref(),
+                    ":skill[deploy]{name=skill:deploy} "
+                );
+            })
+            .unwrap();
+    }
     #[gpui::test]
     fn pressing_outside_dismisses_and_the_trigger_toggles(cx: &mut TestAppContext) {
         let window = conversation(cx);

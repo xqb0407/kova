@@ -485,7 +485,7 @@ impl ModelList {
     ) -> Self {
         let mut profiles = crate::accounts::get(cx)
             .map(|center| {
-                Kind::ALL
+                Kind::KOVA_ONLY
                     .into_iter()
                     .map(|kind| (kind, center.read(cx).selected(kind, project)))
                     .collect::<std::collections::HashMap<_, _>>()
@@ -616,7 +616,7 @@ impl ModelList {
             return;
         }
         let work = cx.background_executor().spawn(async move {
-            Kind::ALL
+            Kind::KOVA_ONLY
                 .into_iter()
                 .filter(|kind| monocode_core::provider::resolve(*kind).is_none())
                 .collect::<Vec<_>>()
@@ -648,7 +648,7 @@ impl ModelList {
             return;
         }
         if let Some(project) = self.remote_project.clone() {
-            self.loading = Kind::ALL.to_vec();
+            self.loading = Kind::KOVA_ONLY.to_vec();
             let work = cx
                 .background_executor()
                 .spawn(async move { catalog::remote_catalog(&project) });
@@ -658,7 +658,7 @@ impl ModelList {
                     this.loading.clear();
                     match result {
                         Ok(catalog) => {
-                            this.missing = Kind::ALL
+                            this.missing = Kind::KOVA_ONLY
                                 .into_iter()
                                 .filter(|kind| !catalog.providers.contains(kind))
                                 .collect();
@@ -673,7 +673,7 @@ impl ModelList {
                             }
                         }
                         Err(error) => {
-                            this.errors = Kind::ALL
+                            this.errors = Kind::KOVA_ONLY
                                 .into_iter()
                                 .map(|kind| (kind, error.clone()))
                                 .collect();
@@ -1100,7 +1100,7 @@ impl Render for ModelList {
                     .border_color(content(0.07))
                     .child(self.tab(ModelTab::Favorites, cx))
                     .children(
-                        Kind::ALL
+                        Kind::KOVA_ONLY
                             .into_iter()
                             .filter(|kind| {
                                 if self.remote_project.is_some() {
@@ -1295,7 +1295,7 @@ impl ModelList {
             .collect();
         let tabs: Vec<ModelTab> = std::iter::once(ModelTab::Favorites)
             .chain(
-                Kind::ALL
+                Kind::KOVA_ONLY
                     .into_iter()
                     .filter(|kind| {
                         *kind == self.provider
@@ -1830,30 +1830,7 @@ impl Render for ProjectPicker {
                             )
                             .child("New project")
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(ProjectPicked::New))),
-                    )
-                    .when(self.allow_remote, |d| {
-                        d.child(
-                            div()
-                                .id("project-remote")
-                                .role(Role::Button)
-                                .aria_label("Open folder on a machine")
-                                .cursor_pointer()
-                                .h(px(36.))
-                                .px(px(10.))
-                                .gap(px(10.))
-                                .rounded(px(8.))
-                                .flex()
-                                .items_center()
-                                .text_size(px(13.))
-                                .text_color(content(0.75))
-                                .hover(|s| s.bg(content(0.08)).text_color(content(1.)))
-                                .child(icon("globe", 16.).text_color(content(0.75)))
-                                .child("Open folder on a machine…")
-                                .on_click(
-                                    cx.listener(|_, _, _, cx| cx.emit(ProjectPicked::Remote)),
-                                ),
-                        )
-                    }),
+                    ),
             )
     }
 }

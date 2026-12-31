@@ -54,7 +54,7 @@ impl Conversation {
             }
             // Discover executables only. Starting every CLI here made one slow
             // provider delay the entire picker, including cached catalogs.
-            Ok(Kind::ALL
+            Ok(Kind::KOVA_ONLY
                 .into_iter()
                 .filter(|provider| !hidden.iter().any(|id| id == provider.id()))
                 .filter(|provider| monocode_core::provider::resolve(*provider).is_some())

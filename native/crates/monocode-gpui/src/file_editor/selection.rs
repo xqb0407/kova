@@ -49,30 +49,7 @@ impl Selection {
 }
 
 fn format_reference(path: &str, start: usize, end: usize) -> String {
-    let path = path.replace('\\', "/");
-    let mentionable = !path.is_empty()
-        && path.encode_utf16().count() <= 120
-        && !path.starts_with('/')
-        && !path.chars().any(|c| {
-            c.is_whitespace()
-                || c == '\u{feff}'
-                || c == '@'
-                || c <= '\u{1f}'
-                || ('\u{7f}'..='\u{9f}').contains(&c)
-        })
-        && path
-            .split('/')
-            .all(|part| !part.is_empty() && part != "." && part != "..");
-    let file = if mentionable {
-        format!("@{path}")
-    } else {
-        format!("`{}`", path.replace(['`', '\r', '\n'], "'"))
-    };
-    if start == end {
-        format!("{file} (line {start})")
-    } else {
-        format!("{file} (lines {start}-{end})")
-    }
+    monocode_core::prompt_directive::build_code_directive(path, start, end, false)
 }
 fn reference_for_selection(path: &str, text: &str, range: Range<usize>) -> Option<String> {
     if range.is_empty()
@@ -253,32 +230,36 @@ impl FileEditor {
 mod tests {
     use super::*;
     #[test]
-    fn references_match_editor_selection_ts_for_mentions_and_quoted_paths() {
+    fn references_build_code_directive_chips_that_expand_for_the_model() {
+        let expand = |reference: String| monocode_core::prompt_directive::expand_code_directives(&reference);
         assert_eq!(
             format_reference("src/FileEditor.tsx", 12, 13),
+            ":code[src/FileEditor.tsx:12-13]{name=code:src/FileEditor.tsx:12-13}"
+        );
+        assert_eq!(
+            expand(format_reference("src/FileEditor.tsx", 12, 13)),
             "@src/FileEditor.tsx (lines 12-13)"
         );
         assert_eq!(
-            format_reference("src/value.ts", 7, 7),
+            expand(format_reference("src/value.ts", 7, 7)),
             "@src/value.ts (line 7)"
         );
         assert_eq!(
-            format_reference("docs/read me.md", 3, 5),
+            expand(format_reference("docs/read me.md", 3, 5)),
             "`docs/read me.md` (lines 3-5)"
         );
         assert_eq!(
-            format_reference("src\\value.ts", 1, 1),
+            expand(format_reference("src\\value.ts", 1, 1)),
             "@src/value.ts (line 1)"
         );
         assert_eq!(
-            format_reference("/absolute/`file`\n.rs", 1, 2),
-            "`/absolute/'file''.rs` (lines 1-2)"
-        );
-        assert_eq!(
-            format_reference("../escape.rs", 1, 1),
+            expand(format_reference("../escape.rs", 1, 1)),
             "`../escape.rs` (line 1)"
         );
-        assert_eq!(format_reference("a@b.rs", 1, 1), "`a@b.rs` (line 1)");
+        assert_eq!(
+            expand(format_reference("a@b.rs", 1, 1)),
+            "`a@b.rs` (line 1)"
+        );
     }
     #[test]
     fn exclusive_range_end_unicode_whitespace_and_unsaved_content_are_respected() {
@@ -286,11 +267,15 @@ mod tests {
         let start = text.find('🙂').unwrap();
         let end = text.find("last").unwrap();
         assert_eq!(
-            reference_for_selection("src/current.rs", text, start..end).unwrap(),
+            monocode_core::prompt_directive::expand_code_directives(
+                &reference_for_selection("src/current.rs", text, start..end).unwrap()
+            ),
             "@src/current.rs (line 2)"
         );
         assert_eq!(
-            reference_for_selection("src/current.rs", text, 0..end + 1).unwrap(),
+            monocode_core::prompt_directive::expand_code_directives(
+                &reference_for_selection("src/current.rs", text, 0..end + 1).unwrap()
+            ),
             "@src/current.rs (lines 1-3)"
         );
         assert!(reference_for_selection("file.rs", text, start..start + 1).is_none());

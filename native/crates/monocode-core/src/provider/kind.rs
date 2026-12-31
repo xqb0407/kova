@@ -29,6 +29,9 @@ impl Kind {
         Self::Antigravity,
         Self::Devin,
     ];
+    /// 当前产品（Kova Native）只驱动 Kova 自身运行时；其它变体仅用于兼容读取
+    /// 历史 Monocode 数据/测试，不能出现在任何产品级 provider 列表里。
+    pub const KOVA_ONLY: [Self; 1] = [Self::Kova];
     pub fn id(self) -> &'static str {
         match self {
             Self::Codex => "codex",
@@ -65,7 +68,7 @@ impl Kind {
         Self::ALL.into_iter().find(|kind| kind.id() == id)
     }
     pub fn from_id(id: &str) -> Self {
-        Self::parse(id).unwrap_or(Self::Codex)
+        Self::parse(id).unwrap_or(Self::Kova)
     }
     pub fn binary_name(self) -> &'static str {
         match self {

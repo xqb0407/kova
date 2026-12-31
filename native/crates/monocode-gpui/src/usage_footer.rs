@@ -194,6 +194,11 @@ impl UsageFooter {
         }
     }
     fn refresh(&mut self, force: bool, cx: &mut Context<Self>) {
+        // Kova Native only shows engine-readiness copy; no provider quota probe.
+        if self.kind == Kind::Kova {
+            self.cache[index(self.kind)] = Default::default();
+            return;
+        }
         if let Some(center) = crate::accounts::get(cx) {
             let key = self.key.clone();
             center.update(cx, |center, cx| center.refresh(key.clone(), force, cx));
@@ -245,6 +250,10 @@ impl UsageFooter {
         self.kind
     }
     fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Kova Native shows a static engine-readiness chip (no provider accounts).
+        if self.kind == Kind::Kova {
+            return;
+        }
         if self.open {
             self.dismiss(window, cx);
         } else {

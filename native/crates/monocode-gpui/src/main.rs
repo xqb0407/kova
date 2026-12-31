@@ -12,6 +12,7 @@ mod assets;
 mod automations;
 mod changes;
 mod composer_completion;
+mod composer_plus;
 mod composer_motion;
 mod composer_runner;
 mod context_meter;
@@ -42,6 +43,8 @@ mod image_memory;
 mod inbox;
 mod ink_field;
 mod input;
+mod kova_appearance_assets;
+mod kova_data;
 mod kova_import;
 mod kova_picker;
 mod markdown;
@@ -63,6 +66,8 @@ mod pickers;
 mod popover;
 mod project_background;
 mod project_search;
+mod project_appearance_picker;
+mod prompt_chip;
 mod project_settings;
 mod project_tabs;
 mod project_theme;
@@ -158,6 +163,84 @@ fn data_dir() -> PathBuf {
         });
     base.join("Monocode Development")
 }
+
+/// 把 Kova 宿主项目表同步进本地工作区：
+/// - 名称 / 主色 / 吉祥物图标 / 头像写到 project_appearance；
+/// - 附加文件夹写入 workspace_folders（文件树根切换器、项目菜单都用它）；
+/// - 归档/隐藏项目移出活动项目列表；活动项目补进 projects。
+fn apply_kova_projects(
+    workspace: &mut workspace::Workspace,
+    projects: &[kova_import::KovaProject],
+) {
+    use std::collections::HashSet;
+    let inactive: HashSet<&str> = projects
+        .iter()
+        .filter(|p| p.archived || p.hidden_from_sidebar)
+        .map(|p| p.primary.as_str())
+        .collect();
+    workspace.projects.retain(|path| !inactive.contains(path.as_str()));
+    workspace
+        .archived_projects
+        .retain(|path| !inactive.contains(path.as_str()));
+    for project in projects {
+        if project.primary.is_empty() || !(project.archived || project.hidden_from_sidebar) {
+            continue;
+        }
+        workspace.workspace_folders.remove(&project.primary);
+        if project.archived && !workspace.archived_projects.contains(&project.primary) {
+            workspace.archived_projects.push(project.primary.clone());
+        }
+    }
+    for project in projects {
+        if project.primary.is_empty() || project.archived || project.hidden_from_sidebar {
+            continue;
+        }
+        workspace.add_project(&project.primary);
+        if let Some(name) = project
+            .display_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        {
+            workspace
+                .project_appearance
+                .entry(project.primary.clone())
+                .or_default()
+                .name = name.to_string();
+        }
+        if let Some(json) = project
+            .appearance_json
+            .as_deref()
+            .filter(|raw| !raw.trim().is_empty())
+        {
+            workspace
+                .project_appearance
+                .entry(project.primary.clone())
+                .or_default()
+                .apply_kova_json(json);
+        }
+        let additional: Vec<String> = project
+            .folders
+            .iter()
+            .filter(|folder| *folder != &project.primary)
+            .cloned()
+            .collect();
+        if additional.is_empty() {
+            workspace.workspace_folders.remove(&project.primary);
+        } else {
+            workspace
+                .workspace_folders
+                .insert(project.primary.clone(), additional);
+        }
+    }
+    if !workspace.project.is_empty()
+        && !workspace.projects.iter().any(|path| path == &workspace.project)
+    {
+        if let Some(first) = workspace.projects.first() {
+            workspace.project = first.clone();
+        }
+    }
+}
 // The packaged app runs this binary directly: a launcher that execs it changes the
 // process's pid version, and macOS then refuses its menu bar item. The bundle
 // records its data mode in Info.plist instead of passing a flag.
@@ -242,6 +325,7 @@ fn main() {
     // Development stays separate; release builds use the installed app's data.
     let mut use_monocode = bundle_uses_monocode_data().unwrap_or(!cfg!(debug_assertions));
     let mut monocode_db = monocode_core::store::monocode_database();
+    let mut explicit_monocode_db = false;
     let mut check_data = false;
     let mut explicit_cwd = false;
     let mut cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
@@ -254,6 +338,7 @@ fn main() {
             "--monocode-data" => use_monocode = true,
             "--monocode-db" => {
                 use_monocode = true;
+                explicit_monocode_db = true;
                 monocode_db = PathBuf::from(args.next().expect("--monocode-db needs a path"));
             }
             "--check-data" => check_data = true,
@@ -263,7 +348,7 @@ fn main() {
             }
             "--help" | "-h" => {
                 println!(
-                    "monocode-gpui [--cwd PATH] [--dev-data | --monocode-data | --monocode-db PATH]\nDevelopment builds use a separate database; release builds use the installed MonoCode database.\n--dev-data opens an isolated development database using Monocode's existing schema.\n--monocode-data opens the existing desktop monocode.db directly.\n--monocode-db PATH opens a specific desktop database.\n--fixture, --chat-fixture and --visual-fixture add local samples to isolated development data only.\nvisual docs prints the native visual SDK reference.\nvisual check/show --input FILE validates or publishes native session visuals.\nvisual-mcp runs the session visual tool server over standard input/output.\n--check-data validates and lists the selected store read-only, then exits."
+                    "kova-native [--cwd PATH] [--dev-data | --monocode-data | --monocode-db PATH]\nKova Native: Rust + GPUI client for the local Kova agent runtime.\nDevelopment builds use a separate database; release builds use the installed Kova database.\n--dev-data opens an isolated development database.\n--monocode-data opens the existing desktop database directly.\n--monocode-db PATH opens a specific desktop database.\n--fixture, --chat-fixture and --visual-fixture add local samples to isolated development data only.\nvisual docs prints the native visual SDK reference.\nvisual check/show --input FILE validates or publishes native session visuals.\nvisual-mcp runs the session visual tool server over standard input/output.\n--check-data validates and lists the selected store read-only, then exits."
                 );
                 return;
             }
@@ -275,20 +360,57 @@ fn main() {
     }
     if use_monocode && (fixture || chat_fixture || visual_fixture) {
         eprintln!(
-            "Fixtures require --dev-data; they cannot be written into your Monocode database."
+            "Fixtures require --dev-data; they cannot be written into the installed Kova database."
         );
         std::process::exit(2);
     }
+    // Kova 数据目录选择：共享目录被正在运行的桌面版/另一个原生宿主占用时，
+    // 自动回退独立目录并由 native-host 从 ~/.kova/credentials.json 注入配置。
+    // 所有 Kova 宿主调用（导入/模型面板/provider）统一读取这个环境变量。
+    let kova_data = kova_data::resolve();
+    // SAFETY: 启动早期、尚未创建任何线程，环境变量只在这里写入一次。
+    unsafe {
+        std::env::set_var("KOVA_DATA_DIR", &kova_data.path);
+        if kova_data.isolated {
+            std::env::set_var("KOVA_SEED_SHARED_CREDENTIALS", "1");
+            std::env::set_var(
+                "KOVA_SHARED_CREDENTIALS_SOURCE",
+                kova_data::shared_credentials_source_path(),
+            );
+            if std::env::var_os("KOVA_SECRET_BACKEND").is_none() {
+                // 独立目录没有桌面版遗留的 master.key.safe，不需要碰系统钥匙串。
+                std::env::set_var("KOVA_SECRET_BACKEND", "file");
+            }
+        }
+    }
+    eprintln!(
+        "[kova-native] Kova 数据目录：{}（{}）",
+        kova_data.path.display(),
+        if kova_data.isolated {
+            "独立目录：共享目录被占用，将从共享凭据镜像注入配置"
+        } else {
+            "共享目录"
+        }
+    );
     let cwd = cwd
         .canonicalize()
         .unwrap_or(cwd)
         .to_string_lossy()
         .to_string();
-    let database = if use_monocode {
+    let mut database = if use_monocode {
         monocode_db
     } else {
         data_dir().join("monocode.db")
     };
+    // 独立数据目录里的 Kova 会话与共享目录不是同一批 sessionId；沿用旧本地库会
+    // 让侧栏里的历史会话带着失效 provider_id 无法继续对话。给它一份独立的本地库。
+    let local_store_explicit =
+        explicit_monocode_db || std::env::var_os("MONOCODE_NATIVE_DATA_DIR").is_some();
+    if kova_data.isolated && !local_store_explicit {
+        if database.file_name().and_then(|name| name.to_str()) == Some("monocode.db") {
+            database = database.with_file_name("monocode.isolated.db");
+        }
+    }
     if !use_monocode
         && database
             .canonicalize()
@@ -317,7 +439,7 @@ fn main() {
     if check_data {
         match db.sessions() {
             Ok(sessions) => eprintln!(
-                "Database: {}\n{} saved sessions; existing Monocode schema; no import or migration.",
+                "Database: {}\n{} saved sessions; existing session schema; no import or migration.",
                 database.display(),
                 sessions.len()
             ),
@@ -398,8 +520,9 @@ fn main() {
         db.write_rows(s.id, 0, &fixtures::visual_story().rows)
             .unwrap();
     }
-    // Kova 模式：启动时把 Kova native-host 的真实会话与历史同步到 MonoCode 原生 Store（默认开；KOVA_AUTO_IMPORT=0 关闭）
+    // Kova 模式：启动时把 Kova native-host 的真实会话与历史同步到本地 Store（默认开；KOVA_AUTO_IMPORT=0 关闭）
     let mut kova_default_open: Option<(i64, String)> = None;
+    let mut kova_projects: Vec<kova_import::KovaProject> = Vec::new();
     if std::env::var("KOVA_AUTO_IMPORT").map(|v| v != "0").unwrap_or(true) {
         let kova_dir = std::env::var("KOVA_DATA_DIR").map(PathBuf::from).unwrap_or_else(|_| {
             let home = std::env::var("HOME").unwrap_or_default();
@@ -408,7 +531,8 @@ fn main() {
         let db_path_for_import = database.clone();
         match std::thread::spawn(move || kova_import::import_kova_sessions(&db_path_for_import, &kova_dir, 60)).join() {
             Ok(Ok(outcome)) => {
-                eprintln!("[kova-import] Kova 会话导入完成，新导入 {:?}", outcome.newest_local_id);
+                kova_projects = outcome.projects;
+                eprintln!("[kova-import] Kova 会话导入完成，新导入 {:?}，项目 {}", outcome.newest_local_id, kova_projects.len());
                 if let Ok(list) = db.sessions() {
                     if let Some(top) = list.into_iter().find(|s| s.provider == "kova" && s.has_messages) {
                         kova_default_open = Some((top.id, top.cwd));
@@ -422,10 +546,14 @@ fn main() {
             Err(_) => eprintln!("[kova-import] 导入线程异常退出"),
         }
     }
-    let mut sessions = db.sessions().expect("read native sessions");
+    let mut sessions: Vec<_> = db
+        .sessions()
+        .expect("read native sessions")
+        .into_iter()
+        .filter(|session| session.provider == "kova")
+        .collect();
     if sessions.is_empty() {
-        let init_kind = if std::env::var("KOVA_AUTO_IMPORT").map(|v| v != "0").unwrap_or(true) { "kova" } else { "codex" };
-        sessions.push(db.create(init_kind, &cwd).expect("create initial session"));
+        sessions.push(db.create("kova", &cwd).expect("create initial session"));
     }
     if let Some((ref kova_id, ref kova_cwd)) = kova_default_open {
         // 把刚导入的最新 Kova 会话放到候选首位（同 cwd 时 Workspace::restore 默认选中第一个匹配会话）
@@ -453,27 +581,48 @@ fn main() {
         .map(|s| (s.id, s.cwd.clone()))
         .collect::<Vec<_>>();
     let mut workspace = workspace::Workspace::restore(saved.as_deref(), &metadata, &cwd);
+    // 同步 Kova 宿主的项目表（多文件夹工作区、自定义名称/颜色、归档状态）。
+    apply_kova_projects(&mut workspace, &kova_projects);
     // Kova 原生模式：只使用 Kova 引擎，隐藏 Monos / Inbox / Notes / Automations 等非 Kova 栏目
     {
+        let mut prefs = workspace.preferences.clone();
         let all_other: Vec<String> = monocode_core::provider::Kind::ALL
             .into_iter()
-            .filter(|k| *k != monocode_core::provider::Kind::Kova)
-            .map(|k| k.id().to_string())
+            .filter(|kind| *kind != monocode_core::provider::Kind::Kova)
+            .map(|kind| kind.id().to_string())
             .collect();
-        let mut prefs = workspace.preferences.clone();
         prefs.default_provider = Some("kova".into());
+        // 保留给仍读取 hidden_providers 的全局逻辑（如 harness 更新检查）；
+        // 产品级 provider 列表本身已经全部切换为 Kind::KOVA_ONLY。
         prefs.hidden_providers = all_other;
-        prefs.monos = false;
+        prefs.default_models.retain(|provider, _| provider == "kova");
         prefs.recent_models.retain(|r| r.provider == "kova");
+        prefs.monos = false;
+        prefs.notes = false;
+        prefs.quick_composer = false;
+        prefs.composer_mascot = false;
+        prefs.empty_session = "none".into();
         workspace.preferences = prefs;
-        workspace.sidebar_inbox_visible = false;
+        workspace.sidebar_inbox_visible = true;
         workspace.sidebar_notes_visible = false;
-        workspace.sidebar_automations_visible = false;
-        // 项目头像统一用 Kova 品牌图标
-        if !workspace.project.is_empty() {
-            let entry = workspace.project_appearance.entry(workspace.project.clone()).or_default();
-            entry.logo = Some("kova".to_string());
-        }
+        workspace.sidebar_automations_visible = true;
+        workspace.project_rail_monos_pinned = false;
+        // 旧 MonoCode 工作区里的 Notes/Monos 标签页剔除；Inbox/Automations
+        // 属于 Kova 桌面端也保留的管理页，继续允许恢复。
+        let keep_tab = |tab: &workspace::TitleTab| {
+            matches!(
+                tab,
+                workspace::TitleTab::Session(_)
+                    | workspace::TitleTab::Search
+                    | workspace::TitleTab::App(
+                        workspace::AppView::Inbox | workspace::AppView::Automations
+                    )
+            )
+        };
+        workspace.title_order.retain(keep_tab);
+        workspace.pinned_tabs.retain(keep_tab);
+        workspace.scope_focus.retain(|_, tab| keep_tab(tab));
+        workspace.mono_panes.clear();
     }
     if let Some((kid, kcwd)) = &kova_default_open {
         if !kcwd.is_empty() && !workspace.project.is_empty() {
@@ -484,11 +633,10 @@ fn main() {
         }
         workspace.open(*kid);
     }
-    let saved: Option<String> = if kova_default_open.is_some() {
-        serde_json::to_string(&workspace).ok()
-    } else {
-        saved
-    };
+    // Shell 构造时会按 saved 重新 Workspace::restore；Kova 模式对 preferences /
+    // tabs / project 的改写必须一并序列化进去，否则会被 restore 的默认值覆盖
+    // （表现：Monos、非 Kova provider、Harness 更新横幅全部重新冒出来）。
+    let saved: Option<String> = serde_json::to_string(&workspace).ok();
     let mut projects = workspace.projects;
     if !projects.contains(&workspace.project) {
         projects.push(workspace.project);
@@ -547,7 +695,7 @@ fn main() {
                         .wayland_decorations(cx.compositor_name()),
                     // Linux desktops match this to the .desktop file's
                     // StartupWMClass to show the app icon.
-                    app_id: Some("dev.usemono.gpui".into()),
+                    app_id: Some("com.kova.native".into()),
                     window_background: theme::window_backdrop(true),
                     // GPUI owns the custom chrome. AppKit must not reinterpret
                     // its controls as native titlebar double-click/drag gestures.
@@ -739,5 +887,50 @@ mod native_tests {
                 });
             })
             .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod kova_project_sync_tests {
+    use super::*;
+    use crate::kova_import::KovaProject;
+
+    #[test]
+    fn kova_projects_populate_folders_names_and_archived_projects() {
+        let mut state = workspace::Workspace::default();
+        state.project = "/work/a".into();
+        let projects = vec![
+            KovaProject {
+                id: "p1".into(),
+                display_name: Some("Alpha".into()),
+                appearance_json: Some(r##"{"color":"#3b82f6","glyph":"cat"}"##.into()),
+                archived: false,
+                hidden_from_sidebar: false,
+                primary: "/work/a".into(),
+                folders: vec!["/work/a".into(), "/work/b".into()],
+            },
+            KovaProject {
+                id: "p2".into(),
+                display_name: None,
+                appearance_json: None,
+                archived: true,
+                hidden_from_sidebar: false,
+                primary: "/work/c".into(),
+                folders: vec!["/work/c".into()],
+            },
+        ];
+        apply_kova_projects(&mut state, &projects);
+        assert!(state.projects.contains(&"/work/a".to_string()));
+        assert!(!state.projects.contains(&"/work/c".to_string()));
+        assert!(state.archived_projects.contains(&"/work/c".to_string()));
+        assert_eq!(
+            state.workspace_folders.get("/work/a"),
+            Some(&vec!["/work/b".to_string()])
+        );
+        let appearance = state.project_appearance.get("/work/a").unwrap();
+        assert_eq!(appearance.name, "Alpha");
+        assert_eq!(appearance.color, Some(0x3b82f6));
+        assert_eq!(appearance.glyph.as_deref(), Some("cat"));
+        assert_eq!(appearance.mascot, None);
     }
 }

@@ -31,7 +31,7 @@ impl Shell {
                         .cloned()
                 })
             });
-        let mut profiles: HashMap<_, _> = Kind::ALL
+        let mut profiles: HashMap<_, _> = Kind::KOVA_ONLY
             .into_iter()
             .map(|kind| {
                 (
@@ -179,6 +179,21 @@ impl Shell {
                     this.apply_preferences(cx);
                     this.persist(cx);
                     this.invalidate_chrome(cx);
+                    cx.notify();
+                }
+                SettingsEvent::Preview(prefs) => {
+                    // 滑块拖动预览走轻量路径：只换配色/背景并重绘，
+                    // 全局偏好、菜单栏、快捷键、会话级联与 UI 状态落盘等松手后统一提交。
+                    let next = (**prefs).clone();
+                    let previous = std::mem::replace(&mut this.workspace.preferences, next);
+                    let next = &this.workspace.preferences;
+                    let theme_live = previous.theme_hue != next.theme_hue
+                        || previous.theme_saturation != next.theme_saturation
+                        || previous.theme_dark_lightness != next.theme_dark_lightness
+                        || previous.sidebar_opacity != next.sidebar_opacity;
+                    if theme_live {
+                        this.invalidate_chrome(cx);
+                    }
                     cx.notify();
                 }
                 SettingsEvent::NewLayout(on) => {
@@ -714,14 +729,14 @@ mod tests {
         assert!(visual.debug_bounds("sidebar-content").is_none());
         for (section, selector) in Section::ALL.into_iter().zip([
             "settings-nav-general",
-            "settings-nav-connections",
             "settings-nav-appearance",
             "settings-nav-keybindings",
             "settings-nav-chat",
             "settings-nav-providers",
-            "settings-nav-mcp",
+            "settings-nav-plugins",
             "settings-nav-skills",
-            "settings-nav-monos",
+            "settings-nav-mcp",
+            "settings-nav-connections",
             "settings-nav-inbox",
             "settings-nav-archive",
             "settings-nav-worktrees",
@@ -835,6 +850,48 @@ mod tests {
         let dark = visual.debug_bounds("settings-theme-dark").unwrap();
         visual.simulate_click(dark.center(), Default::default());
         visual.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn appearance_slider_previews_live_and_persists_on_release(cx: &mut TestAppContext) {
+        let (window, _, _) = window(cx);
+        window
+            .update(cx, |shell, w, cx| {
+                shell.open_settings(Section::Appearance, w, cx)
+            })
+            .unwrap();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_resize(gpui::size(px(1400.), px(900.)));
+        visual.run_until_parked();
+        let hue = visual.debug_bounds("settings-slider-hue").unwrap();
+        let start = gpui::point(hue.left() + px(24.), hue.center().y);
+        let end = gpui::point(hue.right() - px(24.), hue.center().y);
+        visual.simulate_mouse_down(start, gpui::MouseButton::Left, gpui::Modifiers::default());
+        visual.simulate_mouse_move(end, gpui::MouseButton::Left, gpui::Modifiers::default());
+        visual.run_until_parked();
+        let preview = window
+            .update(visual, |shell, _, cx| {
+                let hue = shell.workspace.preferences.theme_hue;
+                assert!(hue > 300, "拖动时颜色立即变化");
+                let saved = shell.latest_state.lock().unwrap().clone();
+                let restored: Workspace = serde_json::from_str(&saved).unwrap();
+                assert_eq!(restored.preferences.theme_hue, 240, "预览阶段不写盘");
+                assert_eq!(
+                    shell.settings.as_ref().unwrap().read(cx).prefs().theme_hue,
+                    hue
+                );
+                hue
+            })
+            .unwrap();
+        visual.simulate_mouse_up(end, gpui::MouseButton::Left, gpui::Modifiers::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, _| {
+                let saved = shell.latest_state.lock().unwrap().clone();
+                let restored: Workspace = serde_json::from_str(&saved).unwrap();
+                assert_eq!(restored.preferences.theme_hue, preview, "松手后一次性落盘");
+            })
+            .unwrap();
     }
 
     #[gpui::test]

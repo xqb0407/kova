@@ -32,7 +32,7 @@ impl SettingsView {
                                     div()
                                         .text_size(px(14.))
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .child("MCP connections"),
+                                        .child("MCP 连接"),
                                 )
                                 .child(project),
                         )
@@ -41,7 +41,7 @@ impl SettingsView {
                                 .mt_1()
                                 .text_size(px(12.))
                                 .text_color(content(0.55))
-                                .child("Servers for this project and your accounts."),
+                                .child("当前项目与账号的 MCP 服务器。"),
                         ),
                 )
                 .child(
@@ -49,14 +49,14 @@ impl SettingsView {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(self.refresh_button("refresh-mcp", "Refresh", cx))
+                        .child(self.refresh_button("refresh-mcp", "刷新", cx))
                         .child(
                             secondary_button(
                                 "mcp-show-all",
                                 if self.mcp_show_all {
-                                    "Show available providers"
+                                    "显示可用提供商"
                                 } else {
-                                    "Show all providers"
+                                    "显示所有提供商"
                                 },
                                 false,
                                 false,
@@ -68,7 +68,7 @@ impl SettingsView {
                             })),
                         )
                         .child(
-                            secondary_button("add-mcp", "Add MCP server", false, busy)
+                            secondary_button("add-mcp", "添加 MCP 服务器", false, busy)
                                 .debug_selector(|| "settings-add-mcp".into())
                                 .child(icon("plus", 14.))
                                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -81,7 +81,7 @@ impl SettingsView {
                 .into_any_element(),
         ];
         let filter = self.mcp_filter.clone();
-        let counts = std::iter::once(("all", "All"))
+        let counts = std::iter::once(("all", "全部"))
             .chain(
                 [
                     ("claude", "Claude Code"),
@@ -114,7 +114,7 @@ impl SettingsView {
                 .mt_6()
                 .child(self.segmented(
                     "mcp-filter",
-                    "Filter MCP servers by provider",
+                    "按提供商筛选 MCP 服务器",
                     &filter,
                     &options,
                     cx,
@@ -138,7 +138,7 @@ impl SettingsView {
             );
         }
         if self.discovery_loading {
-            page.push(note("Checking servers…"));
+            page.push(note("正在检查服务器…"));
             return page;
         }
         let servers = self
@@ -149,7 +149,7 @@ impl SettingsView {
             .cloned()
             .collect::<Vec<_>>();
         if servers.is_empty() {
-            page.push(note("No MCP servers configured for this provider."));
+            page.push(note("当前提供商尚未配置 MCP 服务器。"));
         } else {
             page.push(
                 div()
@@ -224,11 +224,11 @@ impl SettingsView {
                             row = row.child(
                                 secondary_button(
                                     SharedString::from(format!("mcp-login-{ix}")),
-                                    "Sign in",
+                                    "登录",
                                     false,
                                     busy,
                                 )
-                                .child("Sign in")
+                                .child("登录")
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| this.mcp_action(login.clone(), false, cx),
                                 )),
@@ -246,9 +246,9 @@ impl SettingsView {
                                 remove.scope = scope.clone();
                                 row = row.child(self.segmented(
                                     "mcp-remove-scope",
-                                    "Scope to remove this server from",
+                                    "选择要从哪个作用域移除该服务器",
                                     &scope,
-                                    &[("local", "Local"), ("project", "Project"), ("user", "User")],
+                                    &[("local", "本地"), ("project", "项目"), ("user", "用户")],
                                     cx,
                                     move |this, value, cx| {
                                         this.mcp_remove_scopes.insert(name.clone(), value.into());
@@ -259,21 +259,21 @@ impl SettingsView {
                             row = row.child(
                                 secondary_button(
                                     SharedString::from(format!("mcp-remove-{ix}")),
-                                    "Remove",
+                                    "移除",
                                     false,
                                     busy,
                                 )
-                                .child("Remove")
+                                .child("移除")
                                 .on_click(cx.listener(
                                     move |_, _, window, cx| {
                                         let prompt = window.prompt(
                                             gpui::PromptLevel::Warning,
-                                            "Remove MCP server",
+                                            "移除 MCP 服务器",
                                             Some(&format!(
-                                                "Remove {} from {} scope?",
-                                                remove.name, remove.scope
+                                                "从 {} 作用域移除 {}？",
+                                                remove.scope, remove.name
                                             )),
-                                            &["Remove", "Cancel"],
+                                            &["移除", "取消"],
                                             cx,
                                         );
                                         let server = remove.clone();
@@ -293,11 +293,11 @@ impl SettingsView {
                             row = row.child(
                                 secondary_button(
                                     SharedString::from(format!("mcp-show-{ix}")),
-                                    "Show config",
+                                    "查看配置",
                                     false,
                                     false,
                                 )
-                                .child("Show config")
+                                .child("查看配置")
                                 .on_click(move |_, _, cx| cx.reveal_path(&path)),
                             );
                         }
@@ -306,7 +306,7 @@ impl SettingsView {
                     .into_any_element(),
             );
         }
-        page.push(note("Live connection status is available for Claude Code."));
+        page.push(note("Claude Code 连接状态会实时显示。"));
         page
     }
     pub(crate) fn refresh_mcp_health(&mut self, cx: &mut Context<Self>) {
@@ -373,7 +373,7 @@ impl SettingsView {
                     }
                     Err(e) => {
                         this.discovery.mcp_error =
-                            Some(format!("Claude connection status unavailable: {e}"))
+                            Some(format!("无法获取 Claude 连接状态：{e}"))
                     }
                 }
                 cx.notify();

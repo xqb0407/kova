@@ -21,6 +21,8 @@ pub mod mono;
 pub mod notes;
 pub mod process;
 pub mod project_appearance;
+pub mod project_appearance_data;
+pub mod prompt_directive;
 pub mod provider;
 pub mod remote;
 pub mod resources;

@@ -36,6 +36,8 @@ const options = {
   alias: {
     electron: join(pkgRoot, "src/electron-shim.ts"),
     "electron-updater": join(pkgRoot, "src/updater-shim.ts"),
+    // native-host 包自身没有 pi-protocol 的 node_modules 链接（apps/electron 才有）
+    "pi-protocol/credential-file": join(pkgRoot, "../../packages/pi-protocol/src/credential-file.ts"),
   },
   external: ["ws", "node-pty", "sherpa-onnx-node", "better-sqlite3", "bufferutil", "utf-8-validate"],
   logLevel: "info",

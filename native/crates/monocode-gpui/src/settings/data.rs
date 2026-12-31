@@ -46,7 +46,7 @@ pub(super) struct ResultTrees {
 }
 pub(super) fn discover(cwd: &str) -> Discovery {
     let mut data = Discovery {
-        binaries: Kind::ALL
+        binaries: Kind::KOVA_ONLY
             .into_iter()
             .map(|k| (k, provider::resolve(k)))
             .collect(),

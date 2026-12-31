@@ -692,7 +692,7 @@ mod tests {
     #[gpui::test]
     fn rapid_new_tabs_follow_request_order(cx: &mut TestAppContext) {
         let (window, _, first) = window(cx);
-        let providers = [Kind::Claude, Kind::Codex, Kind::Claude, Kind::Codex];
+        let providers = [Kind::Kova; 4];
         window
             .update(cx, |shell, _, cx| {
                 for provider in providers {

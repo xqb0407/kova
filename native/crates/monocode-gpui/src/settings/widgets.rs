@@ -540,7 +540,11 @@ impl SettingsView {
         let fraction = ((x - bounds.left()).as_f32() - 6.).clamp(0., travel) / travel;
         let value = min + ((max - min) as f32 * fraction).round() as u32;
         if kind.get(&self.prefs) != value {
-            self.update(cx, |p| kind.set(p, value));
+            kind.set(&mut self.prefs, value);
+            cx.emit(crate::settings::SettingsEvent::Preview(Box::new(
+                self.prefs.clone(),
+            )));
+            cx.notify();
         }
     }
 

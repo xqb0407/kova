@@ -265,12 +265,12 @@ impl History {
         let label: SharedString = branch
             .clone()
             .or_else(|| head.map(|h| h.commit.short_sha.clone()))
-            .unwrap_or_else(|| "History".into())
+            .unwrap_or_else(|| "Git 历史".into())
             .into();
         let can_refresh = self.available() && !self.loading;
         div()
             .flex_shrink_0()
-            .child(pane_header("history-toolbar", "History").map(|d| {
+            .child(pane_header("history-toolbar", "Git 历史").map(|d| {
                 if self.search_open {
                     d.key_context("HistorySearch")
                         .on_action(cx.listener(|this, _: &CloseSearch, window, cx| {

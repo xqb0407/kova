@@ -91,7 +91,7 @@ fn setup(cx: &mut TestAppContext, classic: bool, boxy: bool) -> (WindowHandle<Sh
 }
 
 #[gpui::test]
-fn original_project_plus_offers_local_and_remote_folders(cx: &mut TestAppContext) {
+fn original_project_plus_offers_local_folders_only(cx: &mut TestAppContext) {
     let (window, _) = setup(cx, true, false);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     let click = |selector: &'static str, visual: &mut VisualTestContext| {
@@ -111,7 +111,8 @@ fn original_project_plus_offers_local_and_remote_folders(cx: &mut TestAppContext
     assert!(
         visual
             .debug_bounds("menu-action-open-remote-project")
-            .is_some()
+            .is_none(),
+        "Kova Native only opens local folders"
     );
     click("menu-action-open-project", visual);
     assert!(visual.did_prompt_for_paths());
@@ -120,11 +121,6 @@ fn original_project_plus_offers_local_and_remote_folders(cx: &mut TestAppContext
         assert!(!options.files && !options.multiple);
         None
     });
-    visual.run_until_parked();
-    click("rail-open-project", visual);
-    click("menu-action-open-remote-project", visual);
-    assert!(visual.debug_bounds("remote-project-picker").is_some());
-    visual.simulate_keystrokes("escape");
     visual.run_until_parked();
     window
         .read_with(visual, |shell, _| {
@@ -456,84 +452,6 @@ fn project_clicks_leave_monos_in_original_layout(cx: &mut TestAppContext) {
                 }
             }
         }
-    }
-}
-
-#[gpui::test]
-fn new_layout_projects_restore_the_last_session_or_mono_tab(cx: &mut TestAppContext) {
-    for boxy in [false, true] {
-        let (window, _) = setup(cx, false, boxy);
-        let visual = &mut VisualTestContext::from_window(window.into(), cx);
-        let stable = |value: String| Box::leak(value.into_boxed_str()) as &'static str;
-        let mut targets = Vec::new();
-        for path in ["/work/monocode", "/work/another-project"] {
-            let target = window
-                .update(visual, |shell, window, cx| {
-                    shell.select_project(path.into(), window, cx);
-                    let session = shell.workspace.active.unwrap();
-                    Surface::Mono.open(shell, window, cx);
-                    let mono = shell.mono_manager().read(cx).active.clone().unwrap();
-                    let ix = shell
-                        .workspace
-                        .projects
-                        .iter()
-                        .position(|p| p == path)
-                        .unwrap();
-                    (stable(format!("project-space-{ix}")), session, mono)
-                })
-                .unwrap();
-            visual.run_until_parked();
-            targets.push(target);
-        }
-        let click = |selector: &'static str, visual: &mut VisualTestContext| {
-            visual.refresh().unwrap();
-            let bounds = visual.debug_bounds(selector).unwrap();
-            visual.simulate_click(bounds.center(), Default::default());
-            visual.run_until_parked();
-            visual.refresh().unwrap();
-        };
-        let assert_mono = |ix: usize, visual: &mut VisualTestContext| {
-            window
-                .read_with(visual, |shell, cx| {
-                    assert_eq!(
-                        shell.mono_manager().read(cx).active.as_ref(),
-                        Some(&targets[ix].2)
-                    );
-                    assert!(
-                        shell
-                            .visible_tabs(cx)
-                            .contains(&shell.mono_tab(targets[ix].2.clone()))
-                    );
-                })
-                .unwrap();
-            assert!(
-                visual
-                    .debug_bounds(stable(format!("mono-title-tab-{}", targets[ix].2)))
-                    .is_some()
-            );
-        };
-        click(targets[0].0, visual);
-        assert_mono(0, visual);
-        click(stable(format!("title-tab-{}", targets[0].1)), visual);
-        click(targets[1].0, visual);
-        assert_mono(1, visual);
-        click(targets[0].0, visual);
-        window
-            .read_with(visual, |shell, cx| {
-                assert!(!shell.mono_active(cx));
-                assert_eq!(shell.workspace.active, Some(targets[0].1));
-            })
-            .unwrap();
-        click(stable(format!("mono-rail-{}", targets[0].2)), visual);
-        assert_mono(0, visual);
-        // Both same-project clicks and returning from another project restore
-        // a selected Mono in either new frame style.
-        click(targets[0].0, visual);
-        assert_mono(0, visual);
-        click(targets[1].0, visual);
-        assert_mono(1, visual);
-        click(targets[0].0, visual);
-        assert_mono(0, visual);
     }
 }
 

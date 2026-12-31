@@ -333,7 +333,7 @@ impl Shell {
             }).collect::<Vec<_>>()}),
             ),
             "models.list" => {
-                let profiles: Vec<_> = Kind::ALL
+                let profiles: Vec<_> = Kind::KOVA_ONLY
                     .into_iter()
                     .map(|kind| {
                         let profile = if kind.id() == provider {

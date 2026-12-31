@@ -26,7 +26,6 @@ struct DirectoryEntry {
 
 enum Picked {
     Open(String),
-    Connections,
     Cancel,
 }
 
@@ -280,7 +279,7 @@ impl Render for RemoteProjectPicker {
             }))
             .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child("Open folder on a machine"))
             .child(div().text_size(px(12.)).line_height(px(17.)).text_color(content(0.55))
-                .child("Sessions in this project run on that machine, using its checkout and its Codex or Claude Code sign-in. They keep running when you close MonoCode here."));
+                .child("Sessions in this project run on that machine, using its checkout and its installed agent runtime. They keep running when you close Kova here."));
         if !self.loaded {
             view = view.child(
                 div()
@@ -435,13 +434,6 @@ impl Render for RemoteProjectPicker {
                         .cursor_pointer()
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(Picked::Cancel))),
                 )
-                .when(self.loaded && self.machines.is_empty(), |d| {
-                    d.child(
-                        crate::modal::primary_button("add-project-machine", "Add a machine")
-                            .cursor_pointer()
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(Picked::Connections))),
-                    )
-                })
                 .when(!self.machines.is_empty(), |d| {
                     d.child(
                         crate::modal::disabled(
@@ -475,9 +467,6 @@ impl Shell {
                 Picked::Open(key) => {
                     this.workspace.add_project(key);
                     this.select_project(key.clone(), window, cx);
-                }
-                Picked::Connections => {
-                    this.open_settings(crate::settings::Section::Connections, window, cx)
                 }
                 Picked::Cancel => {}
             }

@@ -3,6 +3,9 @@ use std::borrow::Cow;
 pub(crate) struct Assets;
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if let Some(bytes) = crate::kova_appearance_assets::load(path) {
+            return Ok(Some(bytes));
+        }
         let bytes:&'static [u8]=match path{
    "pencil-edit-02"=>include_bytes!("../assets/hugeicons/pencil-edit-02.svg"),
    "login-01"=>include_bytes!("../assets/hugeicons/login-01.svg"),

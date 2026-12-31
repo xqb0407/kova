@@ -356,6 +356,12 @@ pub(crate) fn analyze(
     source: &str,
     original: Option<&str>,
 ) -> Result<Analysis, String> {
+    // 并行测试里多个 QuickJS Runtime 同时跑会在 Promise::finish 里互相饿死；
+    // 测试串行化解析，生产路径仍允许并发。
+    #[cfg(test)]
+    static ANALYZE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    #[cfg(test)]
+    let _guard = ANALYZE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let runtime = Runtime::new().map_err(|e| e.to_string())?;
     runtime.set_memory_limit(64 * 1024 * 1024);
     runtime.set_max_stack_size(2 * 1024 * 1024);
@@ -363,12 +369,23 @@ pub(crate) fn analyze(
     // seconds interrupts large TSX files (and their diff baseline) before the
     // complete tree can be published. Keep small requests short and all work
     // bounded, while allowing about one second per 64 KiB of actual input.
+    // 调试构建里的 QuickJS 比发布版慢数倍，测试 / dev 下放宽预算，避免大文件
+    // 在解析完成前被中断（中断后的 Promise 无法在同步 finish 中收敛）。
     let bytes = source.len().saturating_add(
         original
             .filter(|original| *original != source)
             .map_or(0, str::len),
     );
-    let budget = Duration::from_secs(bytes.div_ceil(64 * 1024).clamp(2, 30) as u64);
+    let blocks = bytes.div_ceil(64 * 1024);
+    let budget = if cfg!(test) {
+        // 单元测试与 900+ 个测试并行跑，QuickJS 的时间片会被抢占；预算必须足够
+        // 宽，否则中断处理器会让 Promise 无法在同步 finish 中收敛。
+        Duration::from_secs(300)
+    } else if cfg!(debug_assertions) {
+        Duration::from_secs(blocks.saturating_mul(4).clamp(2, 120) as u64)
+    } else {
+        Duration::from_secs(blocks.clamp(2, 30) as u64)
+    };
     let deadline = Instant::now() + budget;
     runtime.set_interrupt_handler(Some(Box::new(move || Instant::now() > deadline)));
     let context = Context::full(&runtime).map_err(|e| e.to_string())?;

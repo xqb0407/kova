@@ -16,7 +16,7 @@ actions!(application, [Hide, HideOthers, ShowAll]);
 #[action(namespace = application, no_json)]
 pub(crate) struct OpenUrl(pub &'static str);
 
-const REPO: &str = "https://github.com/hardbeat920/monocode";
+const REPO: &str = "https://github.com/xqb0407/kova";
 
 pub(crate) fn bind(cx: &mut App) {
     cx.on_action(|_: &Hide, cx| cx.hide());
@@ -55,7 +55,6 @@ pub(crate) fn install(prefs: &crate::settings::Preferences, cx: &mut App) {
             MenuItem::action("关于 Kova", About),
             MenuItem::separator(),
             MenuItem::action("Settings…", OpenSettings),
-            MenuItem::action("Check for Updates…", CheckForUpdates),
             MenuItem::separator(),
             MenuItem::action("隐藏 Kova", Hide),
             MenuItem::action("Hide Others", HideOthers),
@@ -74,8 +73,7 @@ pub(crate) fn install(prefs: &crate::settings::Preferences, cx: &mut App) {
             MenuItem::action("Reload File", ReloadFile),
             MenuItem::action("Autosave", ToggleAutosave).checked(prefs.autosave),
             MenuItem::separator(),
-            MenuItem::action("New Tab", NewCodex),
-            MenuItem::action("New Claude Tab", NewClaude),
+            MenuItem::action("New Session", NewSession),
             MenuItem::action("New Terminal", NewTerminal),
             MenuItem::action("Split Terminal Right", SplitTerminal),
             MenuItem::action("Split Pane Right", SplitRight),
@@ -113,8 +111,6 @@ pub(crate) fn install(prefs: &crate::settings::Preferences, cx: &mut App) {
             MenuItem::action("Toggle Session Sidebar", ToggleRightPanel),
             MenuItem::action("Toggle Layout", ToggleLayout),
             MenuItem::action("Toggle Workspace Style", ToggleWorkspaceStyle),
-            MenuItem::action("Inbox", OpenInbox),
-            MenuItem::action("Notes", OpenNotes),
             MenuItem::action("Toggle Terminal", ToggleTerminal),
             MenuItem::action("Switch Model…", SwitchModel),
             MenuItem::separator(),
@@ -140,24 +136,6 @@ pub(crate) fn install(prefs: &crate::settings::Preferences, cx: &mut App) {
             MenuItem::action("Minimize", MinimizeWindow),
             MenuItem::action("Zoom", ZoomWindow),
         ]),
-        Menu::new("Help").items([
-            MenuItem::action("MonoCode Website", OpenUrl("https://usemono.dev")),
-            MenuItem::action("View on GitHub", OpenUrl(REPO)),
-            MenuItem::separator(),
-            MenuItem::action(
-                "Report a Bug…",
-                OpenUrl(concat!(
-                    "https://github.com/hardbeat920/monocode",
-                    "/issues/new?template=bug_report.yml"
-                )),
-            ),
-            MenuItem::action(
-                "Request a Feature…",
-                OpenUrl(concat!(
-                    "https://github.com/hardbeat920/monocode",
-                    "/issues/new?template=feature_request.yml"
-                )),
-            ),
-        ]),
+        Menu::new("Help").items([MenuItem::action("Kova on GitHub", OpenUrl(REPO))]),
     ]);
 }

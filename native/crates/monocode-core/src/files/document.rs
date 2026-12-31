@@ -133,7 +133,8 @@ pub fn read_document(path: &Path) -> Result<Document, String> {
         return document_from_bytes(path, bytes, 1024 * 1024);
     }
     let path = expand_home(path);
-    let file = std::fs::File::open(&path).map_err(|e| e.to_string())?;
+    let file = std::fs::File::open(&path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
     let meta = file.metadata().map_err(|e| e.to_string())?;
     if !meta.is_file() {
         return Err("Not a regular file".into());
