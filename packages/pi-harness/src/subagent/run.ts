@@ -233,6 +233,8 @@ export class SubagentRun {
             headers: () => this.retryCapture.headers,
             status: () => this.retryCapture.status,
             onImageFallbackRecovered: () => this.imageRejectionModels.add(imageKey),
+            // 输出速度剔除首 token 等待：TTFT 记到当次 llm_call span
+            onFirstDelta: ({ sinceRequestMs }) => this.trace.noteFirstDelta(sinceRequestMs),
             // delegate 没有自己的 UI 流，重试经活动流上屏（amber 行）+ 日志
             onRetry: ({ error, attempt, delayMs }) => {
               this.trace.noteRetry({

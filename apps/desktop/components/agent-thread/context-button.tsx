@@ -192,6 +192,12 @@ const fmtSpeed = (tokensPerSecond: number): string =>
   tokensPerSecond >= 100
     ? Math.round(tokensPerSecond).toLocaleString()
     : tokensPerSecond.toFixed(1);
+/** tooltip 里的口径说明：有 TTFT 记录的调用已扣除首 token 等待 */
+const speedBasis = (speed: OutputSpeed): string =>
+  speed.avgTtftMs !== null ? "已扣除首 token 等待" : "端到端平均，含首 token 等待";
+/** 首 token 等待：≥1s 用秒一位小数，否则毫秒整数 */
+const fmtTtft = (ms: number): string =>
+  ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms)}ms`;
 
 export const ContextButton: FC = () => {
   const threadId = useAuiState((s) => s.threads.mainThreadId);
@@ -519,7 +525,7 @@ export const ContextButton: FC = () => {
                   </span>
                   {speed ? (
                     <TipSpan
-                      tip={`近 ${speed.calls} 次已完成 LLM 调用：Σ输出 ${speed.outputTokens.toLocaleString()} tokens / Σ耗时 ${(speed.durationMs / 1000).toFixed(1)}s（端到端平均，含首 token 等待）`}
+                      tip={`近 ${speed.calls} 次已完成 LLM 调用：Σ输出 ${speed.outputTokens.toLocaleString()} tokens / Σ耗时 ${(speed.durationMs / 1000).toFixed(1)}s（${speedBasis(speed)}）`}
                       className="shrink-0 whitespace-nowrap"
                     >
                       平均 <RollingDigits text={fmtSpeed(speed.tokensPerSecond)} /> tok/s
@@ -569,6 +575,19 @@ export const ContextButton: FC = () => {
                             )}
                           </span>
                         </div>
+                        {/* 首 token 等待（TTFT）：折叠态不占位，展开才显示 */}
+                        {speed?.avgTtftMs != null ? (
+                          <div className="text-muted-foreground flex items-center justify-between gap-2 text-xs tabular-nums">
+                            <TipSpan
+                              tip={`近 ${speed.calls} 次已完成 LLM 调用的平均首 token 等待（TTFT，请求发出到首个内容增量）`}
+                            >
+                              首 token 平均
+                            </TipSpan>
+                            <span className="text-foreground/80">
+                              <RollingDigits text={fmtTtft(speed.avgTtftMs)} />
+                            </span>
+                          </div>
+                        ) : null}
                       </div>
 
               {/* 构成表：三段与占用条同色同序；Tokens/占比两列右对齐，

@@ -125,6 +125,54 @@ describe("createTraceRunRecorder", () => {
     expect(retries[1]!.attrs?.attempt).toBe(2);
   });
 
+  test("首 token 等待：noteFirstDelta 写入 attrs.ttftMs，只认第一次上报", () => {
+    const rec = createTraceRunRecorder("sess-ttft", "ui");
+    rec.handle(ev("agent_start"));
+    rec.handle(ev("turn_start"));
+    rec.handle(ev("message_start", { message: assistantMsg() }));
+    rec.noteFirstDelta(1200.4);
+    // 同一次调用后续增量/重复上报不覆盖第一次
+    rec.noteFirstDelta(500);
+    rec.handle(ev("message_end", { message: assistantMsg({ stopReason: "endTurn" }) }));
+    rec.handle(ev("turn_end", { message: {}, toolResults: [] }));
+    rec.handle(ev("agent_end", { messages: [] }));
+    rec.settle();
+
+    const run = readTraceRuns("sess-ttft")[0]!;
+    const llm = (run.spans[0]!.children ?? []).find((s) => s.kind === "llm_call")!;
+    expect(llm.attrs?.ttftMs).toBe(1200);
+    // 其余 attrs 不受影响
+    expect(llm.attrs?.outputTokens).toBe(5);
+  });
+
+  test("noteFirstDelta 早于 message_start：挂起后补到随后打开的 llm span", () => {
+    const rec = createTraceRunRecorder("sess-ttft-early", "ui");
+    rec.handle(ev("agent_start"));
+    rec.handle(ev("turn_start"));
+    // 重试流的生产者抢跑：start 还没被事件消费者处理，首个 delta 已上报
+    rec.noteFirstDelta(900);
+    rec.handle(ev("message_start", { message: assistantMsg() }));
+    rec.handle(ev("message_end", { message: assistantMsg({ stopReason: "endTurn" }) }));
+    rec.handle(ev("turn_end", { message: {}, toolResults: [] }));
+    rec.handle(ev("agent_end", { messages: [] }));
+    rec.settle();
+
+    const run = readTraceRuns("sess-ttft-early")[0]!;
+    const llm = (run.spans[0]!.children ?? []).find((s) => s.kind === "llm_call")!;
+    expect(llm.attrs?.ttftMs).toBe(900);
+  });
+
+  test("迟到的 TTFT 没有归属时丢弃", () => {
+    const rec = createTraceRunRecorder("sess-ttft-orphan", "ui");
+    rec.handle(ev("agent_start"));
+    rec.handle(ev("turn_start"));
+    expect(() => rec.noteFirstDelta(100)).not.toThrow();
+    rec.handle(ev("turn_end", { message: {}, toolResults: [] }));
+    rec.handle(ev("agent_end", { messages: [] }));
+    rec.settle();
+    expect(readTraceRuns("sess-ttft-orphan")[0]!.spans[0]!.children ?? []).toHaveLength(0);
+  });
+
   test("error 轮：run status=error、llm span 带错误信息、用量不计入", () => {
     const rec = createTraceRunRecorder("sess-3", "ui");
     rec.handle(ev("agent_start"));

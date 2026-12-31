@@ -186,6 +186,15 @@ describe("工具描述（引导模型用专用文件工具）", () => {
     expect(BASH_TOOL_DESCRIPTION).toContain("Hand-editing project files with sed -i, redirection, heredoc or tee is blocked");
   });
 
+  test("批量调用：独立命令/检索要求同一条回复并行发出，仅依赖时才串行", () => {
+    // 对齐 ZCode 做法：不给单独的 batch 工具，靠提示让模型把独立调用放进同一条回复，
+    // 由 agent-loop 的并行执行器并发跑。缺这句时实测 76.6% 的模型步只发 1 个工具调用。
+    expect(BASH_TOOL_DESCRIPTION).toContain("issue each one as a separate bash call in the same response");
+    expect(BASH_TOOL_DESCRIPTION).toContain("Chain with `&&` only when a later command depends on an earlier one");
+    expect(SYSTEM_PROMPT_CORE).toContain("Parallel tool calls: independent tool calls run in parallel");
+    expect(SYSTEM_PROMPT_CORE).toContain("batch independent reads, searches and commands into one response");
+  });
+
   test("bash：本地 15s 短 yield，远端 SSH 仍 120s 超时 kill；描述如实区分", () => {
     expect(BASH_TOOL_DESCRIPTION).toContain("local sessions foreground commands wait up to 15s by default");
     expect(BASH_TOOL_DESCRIPTION).toContain("moves to the background");

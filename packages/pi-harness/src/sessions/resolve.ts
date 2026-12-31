@@ -2078,6 +2078,8 @@ export async function resolveSession(
           // 首个内容增量到达（TTFT 口径）：与 provider-request 行对账即可量出
           // 「请求挂着但零出料」的假死窗口；重试后每次尝试各报一条
           onFirstDelta: ({ sinceRequestMs, deltaType }) => {
+            // 输出速度剔除首 token 等待：TTFT 记到当次 llm_call span
+            run.trace?.noteFirstDelta(sinceRequestMs);
             logAt(
               "event",
               "provider-stream: first-delta",
