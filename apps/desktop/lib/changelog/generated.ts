@@ -4,6 +4,44 @@ import type { ChangelogEntry } from "./types";
 
 export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
   {
+    "version": "1.3.12",
+    "date": "2027-01-01",
+    "intro": null,
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "首 token 等待（TTFT）追踪：LLM 调用轨迹记录首 token 等待，上下文面板展示平均 TTFT；输出速度改为扣除等待后的纯生成速度口径，提示文案标明当前口径",
+          "审查面板按目标定位：新增项目 / 分支 / worktree 三种审查目标与审查发现存储，变更、所有权、附件面板按目标聚合",
+          "变更摘要卡与交付物预览卡重构：检查点卡与产物卡合并为按本轮归属列文件的摘要卡，非 git 目录同样出卡并可撤销；交付物预览覆盖正文 Markdown 链接、裸路径、文件引用指令与 localhost 地址",
+          "活动视图分区重构：默认展示优先事项 / 置顶 / 定时任务三类分区，最近会话限定近 3 天（搜索不受限），优先事项与日期分组均可折叠",
+          "MCP 工具检索支持分词打分与 `select:<server__tool>` 直选，落空时区分「未找到」与「重名歧义」并给出已连接服务器清单",
+          "浏览器设备模式按显示缩放与屏幕 DPR 光栅化，解决缩小后发糊；「选择元素」从二级菜单提到地址栏"
+        ]
+      },
+      {
+        "title": "Changed",
+        "items": [
+          "纯工具执行拆到 utilityProcess 工具宿主（`KOVA_TOOL_HOST=auto|utility|inproc`），空闲自动回收并保留跨回合后台任务；主进程热路径同步优化（异步限流 git 搜索、SQLite WAL 与常用查询索引、静态资源 immutable 缓存与 V8 code cache）",
+          "并发与渲染性能：sidecar 转录增量扫描与异步追加队列、快照尾窗分页、未观看消息更新前缀裁剪；渲染端超阈值列表虚拟滚动、流式投影节流、运行态读秒收敛到共享 1s 定时器",
+          "轮次折叠改用 CSS transition + ResizeObserver 实时同步高度，折叠/展开不再先抬后掉或闪变，内层思考块与工具组记忆展开状态",
+          "知识来源提示词改触发式写法（kb 段 960 → 468 字符）；移除工具面档位配置（`pi.toolProfile`），工具注册只按会话 / 模式 / 项目 / 技能条件决定",
+          "面板分隔线默认常显，文件预览顶栏与文件树头部等高对齐"
+        ]
+      },
+      {
+        "title": "Fixed",
+        "items": [
+          "工具失败判定统一为 isError 三态（缺失时才退回文本兜底）：bash 失败走结构化 isError，成功 diff 里出现 `[exit code: 1]` 不再被误标失败，审批拒绝不再显示绿勾，子代理活动改读事件自带 isError",
+          "read-state 截断提示分流并落盘：区分「没读过」与「读被截断」，截断整读不再顶掉可用视图；工具 worker 回收、应用重启、ACP 重连后免重读，文件被改过仍要求重读",
+          "浏览器并行 guest 隔离与 tabId 定靶：模拟参数按目标 webview 传入，工具属主改栈式维护；未知 tabId 单标签回落并标注、多标签立即失败并返回有效 id",
+          "修复流式收起过程面板时输入框弹起再掉下；新对话落座动画加位移上限，dev HMR 下不再被误判为新对话而反复落座",
+          "修复单文件快照回滚后卡片不收起、多段续跑按 turnIds 合并所有权时丢失前段交付物，部分回退如实上报 partial"
+        ]
+      }
+    ]
+  },
+  {
     "version": "1.3.11",
     "date": "2026-12-28",
     "intro": null,
@@ -1005,6 +1043,44 @@ export const CHANGELOG_ENTRIES: readonly ChangelogEntry[] = [
 ];
 
 export const CHANGELOG_ENTRIES_EN: readonly ChangelogEntry[] = [
+  {
+    "version": "1.3.12",
+    "date": "2027-01-01",
+    "intro": null,
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "First-token wait (TTFT) tracking: LLM trace spans record time to first token, the context panel shows average TTFT, and output speed is reported as pure generation speed with the wait excluded; the tooltip states which basis is used",
+          "Review targets in the review panel: project / branch / worktree targets plus a findings store, with the changes, ownership, and attachments panels aggregating per target",
+          "Reworked change summary and deliverable preview cards: checkpoint and artifact cards merged into one summary card listing only the files this turn owns, with the same card and undo path for non-git directories; deliverable previews now cover Markdown links, bare paths, file-citation directives, and localhost URLs",
+          "Activity view regrouped: priority, pinned, and scheduled sections by default, recent sessions limited to the last 3 days (search stays unbounded), and both priority and date groups collapsible",
+          "MCP tool search now tokenizes and scores queries, supports `select:<server__tool>` to pick a tool outright, and distinguishes \"not found\" from \"ambiguous name\" with the list of connected servers",
+          "Browser device mode rasterizes by display scale and screen DPR so scaled-down pages stay sharp; the element picker moved from the secondary menu into the address bar"
+        ]
+      },
+      {
+        "title": "Changed",
+        "items": [
+          "Pure tool execution moved to a utilityProcess tool host (`KOVA_TOOL_HOST=auto|utility|inproc`) that idles down and keeps cross-turn background tasks; main-process hot paths optimized (async rate-limited git search, SQLite WAL and common-query indexes, immutable static caching and V8 code cache)",
+          "Concurrency and rendering performance: incremental transcript scanning with an async append queue, tail-window snapshot paging, and prefix trimming for unwatched message updates; virtual scrolling for long lists, throttled streaming projection, and a shared 1s clock for running timers",
+          "Turn folding now uses a CSS transition with a ResizeObserver, so panels no longer jump or flash when folded and expanded; nested thinking blocks and tool groups remember their state",
+          "Knowledge prompt rewritten as trigger-based guidance (kb section 960 → 468 chars); removed the tool profile setting (`pi.toolProfile`) so tool registration depends only on session / mode / project / skill conditions",
+          "Panel dividers are visible by default; the file preview header now aligns with the file tree header"
+        ]
+      },
+      {
+        "title": "Fixed",
+        "items": [
+          "Tool failure detection unified around the isError tri-state (text fallback only when it is missing): bash failures carry a structured isError, successful diffs containing `[exit code: 1]` are no longer flagged as failures, approval rejections no longer show a green check, and subagent activity reads the event's own isError",
+          "Read-state truncation is distinguished from \"never read\" and persisted: truncated full reads no longer evict a usable view, writes are allowed after worker recycling, app restart, or ACP reconnects, and externally modified files still require a fresh read",
+          "Browser parallel-guest isolation and tabId targeting: emulation is applied per target webview, tool ownership is stack-based, and unknown tabIds fall back with a note for a single tab or fail fast with the valid ids for multiple tabs",
+          "Fixed the composer jumping up and back when the process panel collapses during streaming; the new-chat seat animation is capped so it no longer replays after dev HMR",
+          "Fixed single-file snapshot rollbacks leaving the card expanded, and multi-segment runs losing earlier deliverables when ownership was merged by turnIds; partial rollbacks are now reported as partial"
+        ]
+      }
+    ]
+  },
   {
     "version": "1.3.11",
     "date": "2026-12-28",
