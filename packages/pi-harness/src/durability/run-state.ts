@@ -16,7 +16,11 @@ import {
   type RunStateRow,
   type RunTerminationReason,
 } from "pi-protocol";
-import { appendRunState } from "../sessions/transcript";
+import {
+  appendRunState,
+  appendRunStateDurable,
+  appendRunStateIfIdle,
+} from "../sessions/transcript";
 import type { Running } from "../types";
 import { DURABILITY_BOOT_AT } from "./boot";
 import { getCrashRecoveryMode } from "./settings";
@@ -42,7 +46,7 @@ export type RunStatePatch = Partial<
  * 恢复轮由调用方传新的 runId + resumeOf + restarts。
  * `crashRecovery=off` 时什么都不写，返回 undefined。
  */
-export function recordRunState(
+function buildRunStateRow(
   run: Running,
   patch: RunStatePatch,
 ): RunStateRow | undefined {
@@ -86,34 +90,85 @@ export function recordRunState(
         ? { lastSeq: run.jsonlSeq - 1 }
         : {}),
   };
-  // 只有真正落盘成功才推进内存相位：写失败时保留旧状态，后续收尾/终止
-  // 还会再尝试一次；否则内存以为已写、磁盘仍是旧非终端相位，Stop 会在
-  // 重启后被误判成可自动恢复。
+  return row;
+}
+
+/**
+ * 记录一个相位（同步）：只在真正落盘成功时推进内存相位。队列忙时写入会入队
+ * （保序），此时返回值 true 代表"已入队"而非"已落盘"；终态行请用
+ * {@link recordRunStateDurable}，否则磁盘写失败会丢失恢复信号。
+ */
+export function recordRunState(
+  run: Running,
+  patch: RunStatePatch,
+): RunStateRow | undefined {
+  const row = buildRunStateRow(run, patch);
+  if (!row) return undefined;
   if (!appendRunState(run.sessionId, row)) return undefined;
   run.runState = row;
   return row;
 }
 
-/** 主动终止：在 abort 前同步落一条终端行，供下次物化分类。 */
+/**
+ * 终态相位（done/failed/interrupted）的落盘保证版：先等转录追加队列排空再写，
+ * 返回 undefined = 没写成功（调用方不要把内存相位当成已落盘）。
+ */
+export async function recordRunStateDurable(
+  run: Running,
+  patch: RunStatePatch,
+): Promise<RunStateRow | undefined> {
+  const row = buildRunStateRow(run, patch);
+  if (!row) return undefined;
+  // 常见路径（轮末 persist 已 await、队列空闲）：同步落盘，不新增异步跳。
+  // finish 帧后前端立刻拉快照时终端行已在文件里，不会出现「已结束却提示可恢复」
+  // 的竞态窗口；只有队列确实在飞（并发 persist/整文件改写）才等待排空。
+  if (!appendRunStateIfIdle(run.sessionId, row)) {
+    if (!(await appendRunStateDurable(run.sessionId, row))) return undefined;
+  }
+  run.runState = row;
+  return row;
+}
+
+/** 主动终止：在 abort 前落一条终端行，供下次物化分类（同步尽力而为；
+ *  轮收尾的 {@link recordRunStateDurable} 会再写一次，磁盘保证不丢）。 */
 export function recordRunTermination(
   run: Running,
   reason: RunTerminationReason,
 ): void {
-  // 只有真正在跑的轮才写终止行；空闲驻留 run（上一轮已收尾，turnEnding=true）
-  // 被全局 shutdown/删除扫到时不能把已完成的 done 覆盖成 interrupted。
-  if (run.turnEnding === true) return;
-  // 空闲 run 上调用 abort（全局 Stop / 删会话 / 驱逐）不能把上一轮已完成的
-  // done 覆盖成 interrupted；只有非终端相位才写。准备段的 Stop 即使这里
-  // 因 turnEnding 跳过，runTurnBody 末尾的终态写入也会补 user_stop。
-  const phase = run.runState?.phase;
-  if (phase === "done" || phase === "failed") return;
-  if (phase === "interrupted" && run.runState?.reason !== "resuming") return;
-  if (!run.runState && !run.turnId) return;
+  if (terminationSkipped(run)) return;
   recordRunState(run, {
     phase: "interrupted",
     reason,
     ...(run.turnId ? { runId: run.turnId } : {}),
   });
+}
+
+/** 终止行落盘保证版（可 await 的调用方用：关恢复开关的墓碑、切档清扫）。 */
+export async function recordRunTerminationDurable(
+  run: Running,
+  reason: RunTerminationReason,
+): Promise<void> {
+  if (terminationSkipped(run)) return;
+  await recordRunStateDurable(run, {
+    phase: "interrupted",
+    reason,
+    ...(run.turnId ? { runId: run.turnId } : {}),
+  });
+}
+
+/** 两种终止写入口共用的守卫：空闲/已完成轮不能被清扫翻成 interrupted */
+function terminationSkipped(run: Running): boolean {
+  // 只有真正在跑的轮才写终止行；空闲驻留 run（上一轮已收尾，turnEnding=true）
+  // 被全局 shutdown/删除扫到时不能把已完成的 done 覆盖成 interrupted。
+  if (run.turnEnding === true) return true;
+  // 空闲 run 上调用 abort（全局 Stop / 删会话 / 驱逐）不能把上一轮已完成的
+  // done 覆盖成 interrupted；只有非终端相位才写。准备段的 Stop 即使这里
+  // 因 turnEnding 跳过，runTurnBody 末尾的终态写入也会补 user_stop。
+  const phase = run.runState?.phase;
+  if (phase === "done" || phase === "failed") return true;
+  if (phase === "interrupted" && run.runState?.reason !== "resuming") return true;
+  if (!run.runState && !run.turnId) return true;
+  return false;
 }
 
 export type RecoveryDecision =

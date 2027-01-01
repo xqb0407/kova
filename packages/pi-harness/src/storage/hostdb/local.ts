@@ -876,10 +876,13 @@ function localDispatch(
               parent_session: string | null;
               project_id: string | null;
               worktree_id: string | null;
+              archived: number | null;
+              message_count: number | null;
+              updated_at: string | null;
             },
             [string]
           >(
-            "SELECT cwd, title, mode, approval_level, model_provider, model_id, thinking_level, design_theme, app_mode, goal_max_turns, goal_acceptance_mode, goal_max_duration, kind, parent_session, project_id, worktree_id FROM sessions WHERE id = ?",
+            "SELECT cwd, title, mode, approval_level, model_provider, model_id, thinking_level, design_theme, app_mode, goal_max_turns, goal_acceptance_mode, goal_max_duration, kind, parent_session, project_id, worktree_id, archived, message_count, updated_at FROM sessions WHERE id = ?",
           )
           .get(s("sessionId"));
         return row
@@ -899,6 +902,9 @@ function localDispatch(
               goalAcceptanceMode: row.goal_acceptance_mode,
               goalMaxDuration: row.goal_max_duration,
               projectId: row.project_id ?? null,
+              archived: Number(row.archived) === 1 ? 1 : 0,
+              messageCount: row.message_count == null ? 0 : Number(row.message_count),
+              ...(row.updated_at != null ? { updatedAt: String(row.updated_at) } : {}),
               ...(row.worktree_id ? { worktreeId: row.worktree_id } : {}),
             }
           : null;

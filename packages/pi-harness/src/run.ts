@@ -66,7 +66,6 @@ import { initVisionToolConfig } from "./tools/vision-tool-config";
 import { initWebSearchConfig } from "./tools/websearch/config";
 import { initSttConfig } from "./voice/config";
 import { initConstrainedSamplingConfig } from "./tools/constrained-sampling-config";
-import { initToolProfile } from "./tools/tool-profile";
 import { initQuestionSettings } from "./tools/question-settings";
 import { initMessageStreamSettings } from "./tools/message-stream-settings";
 import { initMirrorConfig } from "./tools/mirror-config";
@@ -177,6 +176,7 @@ export async function runHarness(options: HarnessOptions = {}): Promise<void> {
 
   let sessionsDir: string;
   let standaloneDataDir: string | null = null;
+  let acpDataDir: string | null = null;
   if (acpMode) {
     // ACP 模式没有 Electron 宿主：强制本地 SQLite，数据目录默认 ~/.kova/acp
     // options.dataDir 等价 --data-dir，且优先于 argv 里已有的：解析取第一个
@@ -187,6 +187,7 @@ export async function runHarness(options: HarnessOptions = {}): Promise<void> {
     );
     applyAcpPaths(paths, env);
     ensureAcpPaths(paths);
+    acpDataDir = paths.dataDir;
     sessionsDir = paths.sessionsDir;
     initStorage(paths.dbPath, paths.sessionsDir);
     logErr("ACP mode: data dir", paths.dataDir);
@@ -228,6 +229,14 @@ export async function runHarness(options: HarnessOptions = {}): Promise<void> {
   } else if (!acpMode && !hostMode && env.PI_LOCAL_TOOLS === "1") {
     const { installLocalHost } = await import("./local-host");
     installLocalHost();
+  }
+  // read-state 跨进程存活（进程重启 / ACP 重连后不用把读过的文件重读一遍）：
+  // 落到本形态 dataDir 下的 read-state.json（与 tool-output 同口径；只有路径与
+  // sha256）。没 dataDir 的裸跑/冒烟不配置 = 只走内存。
+  const localHostDataDir = acpDataDir ?? standaloneDataDir;
+  if (localHostDataDir) {
+    const { configureReadStateStore } = await import("./local-host/tool-exec");
+    configureReadStateStore(join(localHostDataDir, "read-state.json"));
   }
   // 存量 artifact 文件名迁移（旧版带 pi- 前缀）：一次性、幂等。
   // 放在 stdin 循环 / ACP server 之前，迁移期间没有并发转录写入；失败只记日志，
@@ -339,8 +348,6 @@ export async function runHarness(options: HarnessOptions = {}): Promise<void> {
     // constrained sampling 总开关同走 kv（edit 工具的 schema 采样约束读这份内存配置；
     // 必须在会话物化前就位，首批工具表即生效）
     await initConstrainedSamplingConfig();
-    // 工具面档位同走 kv（coding 档收掉桌面/资料类低频工具；必须在会话物化前就位）
-    await initToolProfile();
     // 访问加速（镜像改写）同走 kv：WebFetch 与 bash 的 git 注入每次调用实时读
     await initMirrorConfig();
     // 可观测性导出配置同走 kv（otlp-exporter 每次 run 结算实时读这份内存配置）

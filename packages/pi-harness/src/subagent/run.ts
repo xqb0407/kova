@@ -233,6 +233,8 @@ export class SubagentRun {
             headers: () => this.retryCapture.headers,
             status: () => this.retryCapture.status,
             onImageFallbackRecovered: () => this.imageRejectionModels.add(imageKey),
+            // 输出速度剔除首 token 等待：TTFT 记到当次 llm_call span
+            onFirstDelta: ({ sinceRequestMs }) => this.trace.noteFirstDelta(sinceRequestMs),
             // delegate 没有自己的 UI 流，重试经活动流上屏（amber 行）+ 日志
             onRetry: ({ error, attempt, delayMs }) => {
               this.trace.noteRetry({
@@ -574,10 +576,10 @@ export class SubagentRun {
           content?: { type: string; text?: string }[];
           details?: { error?: unknown };
         };
-        const text = (result?.content ?? [])
+        const rawText = (result?.content ?? [])
           .map((c) => (c.type === "text" ? (c.text ?? "") : ""))
-          .join("\n")
-          .trim();
+          .join("\n");
+        const text = rawText.trim();
         const firstLine = text.split("\n")[0] ?? "";
         this.opts.onActivity?.({
           kind: "tool",
@@ -585,8 +587,20 @@ export class SubagentRun {
           toolCallId: event.toolCallId,
           toolName: event.toolName,
           resultSummary: firstLine ? firstLine.slice(0, 100) : undefined,
+          // 事件自带的 isError 是唯一权威信号（write/edit 抛错、审批拒绝都带它，
+          // 它们不一定有 details.error）；isError=false（含 grep 无输出的豁免）
+          // 时正文里“引用”的标记不算失败。未带 isError 时退回行首标记兜底，
+          // 但不 trim 前的行首判断要排除 runBash 的豁免说明行。
           failed:
-            result?.details?.error !== undefined || /\[exit code: |\[timeout\]/.test(text),
+            event.isError === true ||
+            (event.isError !== false &&
+              (result?.details?.error !== undefined ||
+                rawText.split("\n").some(
+                  (line) =>
+                    (line.startsWith("[exit code:") &&
+                      !line.startsWith("[exit code: 1] no stdout")) ||
+                    line.startsWith("[timeout]"),
+                ))),
           at: Date.now(),
         });
         break;

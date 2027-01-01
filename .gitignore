@@ -94,6 +94,11 @@ apps/sidecar/pi-agent/.build-smoke-*/
 /packages/pi-harness/s-goal-*.jsonl
 /packages/pi-harness/s-restore-*.jsonl
 /packages/pi-harness/sess-level.jsonl
+# 同一批用例在仓库根目录跑（bun test packages/...）时会落到仓库根；
+# 根目录不应有任何会话转录，窄规则不会误伤
+/s-goal-*.jsonl
+/s-restore-*.jsonl
+/sess-level.jsonl
 
 # AOCI agent host integration (machine-bound; do not commit)
 .mcp.json

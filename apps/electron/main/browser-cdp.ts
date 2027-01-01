@@ -65,6 +65,14 @@ export interface CdpHostLike {
   once(event: "destroyed", listener: () => void): void;
 }
 
+/** 设备度量覆盖（`Emulation.setDeviceMetricsOverride` 的持久化形态）。
+ *  deviceScaleFactor 是「光栅像素 / CSS 像素」，不是屏幕的真实 DPR。 */
+export interface DeviceMetricsOverride {
+  width: number;
+  height: number;
+  deviceScaleFactor: number;
+}
+
 interface CdpState {
   attached: boolean;
   idleTimer: ReturnType<typeof setTimeout> | null;
@@ -74,6 +82,8 @@ interface CdpState {
   queue: Promise<unknown>;
   dialog: BrowserDialogInfo | null;
   onMessage: ((event: unknown, method: string, params: unknown) => void) | null;
+  /** 期望生效的设备度量覆盖；per-session，attach 后需要重放 */
+  emulation: DeviceMetricsOverride | null;
 }
 
 const states = new WeakMap<CdpHostLike, CdpState>();
@@ -96,6 +106,7 @@ function stateFor(host: CdpHostLike): CdpState {
     dialog: null,
     dialogTimer: null,
     onMessage: null,
+    emulation: null,
   };
   states.set(host, state);
 
@@ -215,6 +226,29 @@ export function isCdpAttached(host: CdpHostLike): boolean {
   return states.get(host)?.attached === true;
 }
 
+/** 设定（或清除）设备度量覆盖：把 guest 的 deviceScaleFactor 压到「最终显示尺寸 /
+ *  逻辑尺寸」，页面就按屏幕像素光栅化，上层 CSS 缩放只是搬像素、不再重采样。
+ *
+ *  为什么需要它：`<webview>` 是独立进程的 guest，光栅分辨率由它自己的 dsf 决定，
+ *  宿主对它的 CSS transform **改变不了**光栅结果——大视口缩进窄面板时整张纹理
+ *  被插值缩放，文字就糊了（普通 iframe 会被 Blink 按合成比例重光栅化，所以同一个
+ *  缩放写在 iframe 上看不出来）。
+ *
+ *  未 attach 时只记录：下一次 attach 由 ensureCdp 重放，不为设比例单独挂 debugger。 */
+export async function setDeviceEmulation(
+  host: CdpHostLike,
+  params: DeviceMetricsOverride | null,
+): Promise<void> {
+  const state = stateFor(host);
+  state.emulation = params;
+  if (!state.attached || !host.debugger.isAttached()) return;
+  if (params) {
+    await sendCdp(host, "Emulation.setDeviceMetricsOverride", { ...params, mobile: false });
+  } else {
+    await sendCdp(host, "Emulation.clearDeviceMetricsOverride");
+  }
+}
+
 export async function ensureCdp(host: CdpHostLike): Promise<void> {
   if (host.isDestroyed()) throw new Error("browser guest was destroyed");
   const state = stateFor(host);
@@ -244,6 +278,15 @@ export async function ensureCdp(host: CdpHostLike): Promise<void> {
     // （browser_network 要回答的是"刚才这次提交为什么失败"）。失败不致命——
     // 拿不到网络视图，其余能力照常。
     await rawSend(host, "Network.enable").catch(() => undefined);
+    // 设备度量覆盖同样是 per-session 的（detach / guest 重新 attach 后失效）：
+    // 与 Page.enable 一起重放，否则设备模式的页面会退回原生比例光栅化，
+    // 缩进窄面板里又发糊。失败不致命，只是清晰度退化。
+    if (state.emulation) {
+      await rawSend(host, "Emulation.setDeviceMetricsOverride", {
+        ...state.emulation,
+        mobile: false,
+      }).catch(() => undefined);
+    }
   } catch (err) {
     detachCdp(host);
     throw new Error(`browser CDP Page.enable failed: ${String((err as Error)?.message ?? err)}`);

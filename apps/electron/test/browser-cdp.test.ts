@@ -10,6 +10,7 @@ import {
   sendCdp,
   sendCdpNoWait,
   sendCdpRacingDialog,
+  setDeviceEmulation,
   type CdpHostLike,
 } from "../main/browser-cdp";
 
@@ -307,5 +308,56 @@ describe("browser CDP session", () => {
     detachCdp(host);
     detachCdp(host);
     expect(host.debugger.attached).toBe(false);
+  });
+
+  test("设备度量覆盖：未 attach 时只记账，attach 后随 Page.enable 重放", async () => {
+    const host = new FakeHost();
+    await setDeviceEmulation(host, { width: 1280, height: 800, deviceScaleFactor: 0.54 });
+    // 不为设比例单独挂 debugger
+    expect(host.debugger.attached).toBe(false);
+    expect(host.debugger.sent).toHaveLength(0);
+
+    await ensureCdp(host);
+    const replay = host.debugger.sent.findIndex(
+      (s) => s.method === "Emulation.setDeviceMetricsOverride",
+    );
+    expect(replay).toBeGreaterThan(
+      host.debugger.sent.findIndex((s) => s.method === "Page.enable"),
+    );
+    expect(host.debugger.sent[replay].params).toEqual({
+      width: 1280,
+      height: 800,
+      deviceScaleFactor: 0.54,
+      mobile: false,
+    });
+  });
+
+  test("设备度量覆盖：已 attach 立即下发，清掉后重新 attach 不再重放", async () => {
+    const host = new FakeHost();
+    await ensureCdp(host);
+    await setDeviceEmulation(host, { width: 375, height: 667, deviceScaleFactor: 2 });
+    expect(host.debugger.sent[host.debugger.sent.length - 1].method).toBe(
+      "Emulation.setDeviceMetricsOverride",
+    );
+
+    await setDeviceEmulation(host, null);
+    expect(host.debugger.sent[host.debugger.sent.length - 1].method).toBe(
+      "Emulation.clearDeviceMetricsOverride",
+    );
+
+    detachCdp(host);
+    const before = host.debugger.sent.length;
+    await ensureCdp(host);
+    expect(
+      host.debugger.sent.slice(before).some((s) => s.method.startsWith("Emulation.")),
+    ).toBe(false);
+  });
+
+  test("设备度量覆盖重放失败不拖垮 attach", async () => {
+    const host = new FakeHost();
+    await setDeviceEmulation(host, { width: 800, height: 600, deviceScaleFactor: 0.5 });
+    host.debugger.rejectMethod = "Emulation.setDeviceMetricsOverride";
+    await ensureCdp(host);
+    expect(isCdpAttached(host)).toBe(true);
   });
 });

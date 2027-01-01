@@ -41,11 +41,12 @@
  * 把该条重新入队（queue_update 广播恢复 pill），并入失败自动降级为排队。项被
  * 取消/中止不发任何标记，流上直接 abort + finish 收尾。
  */
-import { appendFileSync, existsSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { sendChunk, sendEventChunk } from "../protocol/stream";
 import { jsonlLines } from "./jsonl-lines";
 import { emitThreadEvent } from "../protocol/thread-events";
 import { queueAttachments, stageQueuedDocData } from "../protocol/prompt-attachments";
+import { appendTranscriptRow } from "./transcript";
 import { sessionPath } from "../storage/storage";
 import {
   queueSnapshotSchema,
@@ -133,10 +134,7 @@ function emitQueueState(threadId: string, sessionId?: string): void {
   if (sid) {
     q.lastSessionId = sid;
     try {
-      appendFileSync(
-        sessionPath(sid),
-        JSON.stringify({ type: "queue_state", snapshot }) + "\n",
-      );
+      appendTranscriptRow(sid, { type: "queue_state", snapshot });
     } catch {
       // 持久化失败不阻断队列（重启后该批排队项丢失，可接受）
     }

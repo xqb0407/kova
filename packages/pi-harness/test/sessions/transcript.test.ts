@@ -25,7 +25,9 @@ import {
   historyToUiMessages,
   isTruncationStoppedRow,
   appendCompactionRow,
+  appendTodoRow,
   appendTurnTimingRow,
+  resolveTurnTimingRow,
   readCompaction,
   readAllCompactions,
   titleSummarizeHook,
@@ -37,6 +39,12 @@ import {
   appendSessionInfoRow,
   setSessionName,
   rewriteTranscriptHeaderCwd,
+  appendTranscriptAsync,
+  flushAllTranscriptAppends,
+  flushPendingSessionTouches,
+  withTranscriptFileIdle,
+  appendTranscriptRow,
+  appendRunStateDurable,
   STEER_PREFIX,
 } from "../../src/sessions/transcript";
 import { makeSummaryMessage, projectRestoreContext } from "../../src/agent/context";
@@ -477,6 +485,223 @@ describe("readTranscript", () => {
     ]);
   });
 
+  test("append-only 增量续读：复用旧消息行、纳入新行与设定行、可见切换延迟结算", async () => {
+    const id = "scan-incremental-test";
+    await sessionInsert(id, tmp);
+    const file = sessionPath(id);
+    const msgLine = (seq: number, text: string) =>
+      JSON.stringify({
+        type: "message",
+        seq,
+        ui: null,
+        agent: userMsg(text),
+      }) + "\n";
+    writeFileSync(file, msgLine(0, "u0"), "utf8");
+    const first = scanTranscript(id);
+    expect(first.messages).toHaveLength(1);
+    expect(first.messages[0]!.seq).toBe(0);
+
+    // 追加消息：旧的冻结行对象复用（不整份重建），新行进尾部
+    writeFileSync(file, msgLine(1, "u1"), { flag: "a" });
+    const second = scanTranscript(id);
+    expect(second.messages.map((m) => m.seq)).toEqual([0, 1]);
+    expect(second.messages[0]).toBe(first.messages[0]);
+    expect(second.messages[1]).not.toBe(first.messages[0]);
+
+    // 追加设定行（不占 seq）：模型 changed，但切换后还没发消息 → 不可见
+    appendModelChangeRow(id, "anthropic", "claude-sonnet-4-5");
+    const third = scanTranscript(id);
+    expect(third.model).toEqual({ provider: "anthropic", modelId: "claude-sonnet-4-5" });
+    expect(third.modelChanges).toEqual([]);
+    expect(third.messages[0]).toBe(first.messages[0]);
+
+    // 追加消息后切换可见（边界 = 新消息 seq）
+    writeFileSync(file, msgLine(2, "u2"), { flag: "a" });
+    const fourth = scanTranscript(id);
+    expect(fourth.messages.map((m) => m.seq)).toEqual([0, 1, 2]);
+    expect(fourth.messages[0]).toBe(first.messages[0]);
+    expect(fourth.messages[1]).toBe(second.messages[1]);
+    expect(fourth.modelChanges).toHaveLength(1);
+    expect(fourth.modelChanges[0]).toMatchObject({ provider: "anthropic", modelId: "claude-sonnet-4-5", afterSeq: 1 });
+  });
+
+  test("增量续读覆盖 pending / turn_timing / todos，并对撕裂尾与重复 seq 回退全量", async () => {
+    const id = "scan-incremental-mixed";
+    await sessionInsert(id, tmp);
+    const file = sessionPath(id);
+    writeFileSync(
+      file,
+      JSON.stringify({
+        type: "pending_interaction",
+        ts: new Date().toISOString(),
+        interaction: { interactionId: "i1", kind: "question" },
+      }) + "\n",
+      { flag: "a" },
+    );
+    expect(scanTranscript(id).pending.map((p) => p.interactionId)).toEqual(["i1"]);
+
+    appendTurnTimingRow(id, { anchorSeq: 0, startedAt: 10, endedAt: 20 });
+    expect(scanTranscript(id).turnTimings).toEqual([
+      { anchorSeq: 0, startedAt: 10, endedAt: 20 },
+    ]);
+
+    appendTodoRow(id, {
+      tasks: [{ id: 1, subject: "x", status: "pending", priority: "medium" }],
+      nextId: 2,
+    });
+    expect(scanTranscript(id).todos?.tasks).toHaveLength(1);
+
+    // 重复 seq（旧 bug）：不能把旧行弄丢/错位，回退全量保留最后一次出现
+    const line = (seq: number, text: string) =>
+      JSON.stringify({ type: "message", seq, ui: null, agent: userMsg(text) }) + "\n";
+    writeFileSync(file, line(0, "first") + line(1, "second"), { flag: "a" });
+    expect(scanTranscript(id).messages.map((m) => (m.agent as { content: string }).content)).toEqual([
+      "first",
+      "second",
+    ]);
+    writeFileSync(file, line(1, "second-replaced"), { flag: "a" });
+    const replaced = scanTranscript(id);
+    expect(replaced.messages.map((m) => m.seq)).toEqual([0, 1]);
+    expect((replaced.messages[1]!.agent as { content: string }).content).toBe("second-replaced");
+
+    // 撕裂尾行后正常追加：不能把坏行和新行粘在一起丢掉新行
+    writeFileSync(file, '{"type":"message","seq":2,', { flag: "a" });
+    const torn = scanTranscript(id);
+    expect(torn.messages.map((m) => m.seq)).toEqual([0, 1]);
+    writeFileSync(file, "\n" + line(2, "after-torn"), { flag: "a" });
+    const recovered = scanTranscript(id);
+    expect(recovered.messages.map((m) => m.seq)).toEqual([0, 1, 2]);
+    expect((recovered.messages[2]!.agent as { content: string }).content).toBe("after-torn");
+
+    // 截断/重写（体积变小）回退全量
+    writeFileSync(file, line(0, "rewritten"), "utf8");
+    const shrunk = scanTranscript(id);
+    expect(shrunk.messages.map((m) => m.seq)).toEqual([0]);
+    expect((shrunk.messages[0]!.agent as { content: string }).content).toBe("rewritten");
+    expect(shrunk.pending).toEqual([]);
+    expect(shrunk.todos).toBeNull();
+  });
+
+  test("run_state 只认本会话：跨会话账本行不得触发恢复建议", async () => {
+    const id = "run-state-session-guard";
+    await sessionInsert(id, tmp);
+    const file = sessionPath(id);
+    const userLine = JSON.stringify({
+      type: "message",
+      seq: 0,
+      ui: null,
+      agent: userMsg("hi"),
+    });
+    const runState = (sessionId: string) =>
+      JSON.stringify({
+        type: "run_state",
+        v: 1,
+        runId: "r1",
+        sessionId,
+        phase: "model_stream",
+        step: 0,
+        restarts: 0,
+        startedAt: 1,
+        updatedAt: 2,
+      });
+    writeFileSync(
+      file,
+      [userLine, runState("sess-OTHER")].join("\n") + "\n",
+      "utf8",
+    );
+    // 复制/合并来的外会话账本行：不能被当成当前会话的崩溃轮
+    expect(scanTranscript(id).runState).toBeNull();
+    // 本会话的行照常回放（last-wins）
+    writeFileSync(
+      file,
+      [userLine, runState("sess-OTHER"), runState(id)].join("\n") + "\n",
+      "utf8",
+    );
+    expect(scanTranscript(id).runState?.runId).toBe("r1");
+    expect(scanTranscript(id).runState?.sessionId).toBe(id);
+  });
+
+  test("异步追加队列：并发/同步混合写入严格保序且不丢行", async () => {
+    const id = "async-append-order";
+    await sessionInsert(id, tmp);
+    const file = sessionPath(id);
+    const p1 = appendTranscriptAsync(file, '{"n":1}\n');
+    // 同步追加（如 run_state/turn_timing）与在飞异步写混合：必须排在队尾
+    appendModelChangeRow(id, "p", "m");
+    const p2 = appendTranscriptAsync(file, '{"n":2}\n');
+    const p3 = appendTranscriptAsync(file, '{"n":3}\n');
+    await Promise.all([p1, p2, p3]);
+    const lines = readFileSync(file, "utf8").trim().split("\n").map((l) => JSON.parse(l) as { n?: number; type?: string });
+    // 首行 header（sessionInsert 写入），随后保持 [异步1, 同步 model_change, 异步2, 异步3]
+    expect(lines.filter((r) => r.n !== undefined).map((r) => r.n)).toEqual([1, 2, 3]);
+    expect(lines.findIndex((r) => r.type === "model_change")).toBeGreaterThan(lines.findIndex((r) => r.n === 1));
+    expect(lines.findIndex((r) => r.type === "model_change")).toBeLessThan(lines.findIndex((r) => r.n === 2));
+  });
+
+  test("appendRunStateDurable：先等异步追加排空再落终态行（崩溃恢复不丢）", async () => {
+    const id = "run-state-durable";
+    await sessionInsert(id, tmp);
+    const file = sessionPath(id);
+    writeFileSync(file, "", "utf8");
+    // 队列里先压一笔在飞异步写：终态行必须排在它之后、且真正落盘
+    const pending = appendTranscriptAsync(
+      file,
+      JSON.stringify({ type: "message", seq: 0 }) + "\n",
+    );
+    const ok = await appendRunStateDurable(id, {
+      type: "run_state",
+      v: 1,
+      runId: "r1",
+      sessionId: id,
+      phase: "done",
+      step: 0,
+      restarts: 0,
+      startedAt: 1,
+      updatedAt: 2,
+    } as never);
+    expect(ok).toBe(true);
+    await pending;
+    const rows = readFileSync(file, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { type?: string; phase?: string });
+    expect(rows.at(-1)?.type).toBe("run_state");
+    expect(rows.at(-1)?.phase).toBe("done");
+  });
+
+  test("整文件改写前排空异步追加队列，关停 flush 覆盖同步入队行", async () => {
+    const id = "queue-idle-rewrite";
+    await sessionInsert(id, tmp);
+    const file = sessionPath(id);
+    const p1 = appendTranscriptAsync(file, '{"n":1}\n');
+    // 队列忙时同步追加经同一队列入队，不直接落盘
+    appendTranscriptRow(id, { n: 2 });
+    const seen = await withTranscriptFileIdle(id, () => {
+      const text = readFileSync(file, "utf8");
+      return text;
+    });
+    await p1;
+    // 1 和 2 都必须在整文件改写前落盘
+    const nums = seen
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as { n?: number })
+      .filter((r) => r.n !== undefined)
+      .map((r) => r.n);
+    expect(nums).toEqual([1, 2]);
+
+    const p3 = appendTranscriptAsync(file, '{"n":3}\n');
+    appendTranscriptRow(id, { n: 4 });
+    await Promise.all([p3, flushAllTranscriptAppends()]);
+    const after = readFileSync(file, "utf8")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as { n?: number })
+      .filter((r) => r.n !== undefined)
+      .map((r) => r.n);
+    expect(after).toEqual([1, 2, 3, 4]);
+  });
+
   test("重复 seq 行按 seq 去重（旧持久化 bug 兼容）且重建 id 唯一", () => {
     const id = "dup-seq-test";
     const line = (seq: number, text: string) =>
@@ -517,6 +742,77 @@ describe("readTranscript", () => {
 });
 
 describe("persist", () => {
+  test("同一轮后续消息的 sessionTouch 合并到 flush，不逐条 UPDATE", async () => {
+    const id = "persist-touch-batch";
+    await sessionInsert(id, tmp);
+    writeFileSync(sessionPath(id), "", "utf8");
+    const run = {
+      agent: {
+        state: {
+          messages: [userMsg("q")],
+        },
+      },
+      sessionId: id,
+      cwd: tmp,
+      persistedSeq: 0,
+      jsonlSeq: 0,
+    } as unknown as Running;
+    await persist(run, { earlyUser: true });
+    const countOf = () =>
+      getLocalDb()!
+        .query<{ message_count: number }, [string]>(
+          "SELECT message_count FROM sessions WHERE id = ?",
+        )
+        .get(id)!.message_count;
+    expect(countOf()).toBe(1);
+    // 已有手动标题：避免后续 persist 触发智能标题的模型调用
+    await sessionRename(id, "手动标题");
+    run.agent.state.messages.push(
+      assistantMsg([{ type: "text", text: "a1" }]),
+      assistantMsg([{ type: "text", text: "a2" }]),
+    );
+    await persist(run);
+    expect(run.persistedSeq).toBe(3);
+    // 同轮后续消息只入合并队列，等短窗口/flush 一次落库
+    expect(countOf()).toBe(1);
+    await flushPendingSessionTouches(id);
+    expect(countOf()).toBe(3);
+  });
+
+  test("落盘失败完整回滚：persistedSeq/jsonlSeq/轮锚点复位，重试沿用原 seq", async () => {
+    const id = "persist-rollback";
+    await sessionInsert(id, tmp);
+    const file = sessionPath(id);
+    writeFileSync(file, "", "utf8");
+    const run = {
+      agent: { state: { messages: [userMsg("rollback")] } },
+      sessionId: id,
+      cwd: tmp,
+      persistedSeq: 0,
+      jsonlSeq: 7,
+    } as unknown as Running;
+    chmodSync(file, 0o444);
+    try {
+      await expect(persist(run)).rejects.toBeTruthy();
+      // 只回 persistedSeq 不够：重试会拿新 seq，turn_timing 锚到未写入的行；
+      // 轮锚点残留还会让 earlyUser 的即时落库/广播条件失真
+      expect(run.persistedSeq).toBe(0);
+      expect(run.jsonlSeq).toBe(7);
+      expect(run.turnAnchorSeq).toBeUndefined();
+    } finally {
+      chmodSync(file, 0o644);
+    }
+    await persist(run);
+    expect(run.persistedSeq).toBe(1);
+    expect(run.jsonlSeq).toBe(8);
+    expect(run.turnAnchorSeq).toBe(7);
+    const row = JSON.parse(
+      readFileSync(file, "utf8").trim().split("\n").at(-1)!,
+    ) as { type?: string; seq?: number };
+    expect(row.type).toBe("message");
+    expect(row.seq).toBe(7);
+  });
+
   test("appends new messages and updates the index row", async () => {
     const id = "persist-test";
     await sessionInsert(id, tmp);
@@ -973,6 +1269,143 @@ describe("compaction rows", () => {
 });
 
 describe("turn timing rows", () => {
+  test("resolveTurnTimingRow：正常轮用自己的锚点/起点", () => {
+    expect(
+      resolveTurnTimingRow({
+        ownAnchorSeq: 3,
+        ownStartedAt: 1_000,
+        ownFirstResponseAt: 1_500,
+        continuesPrior: false,
+        endedAt: 9_000,
+        interrupted: false,
+      }),
+    ).toEqual({
+      anchorSeq: 3,
+      startedAt: 1_000,
+      firstResponseAt: 1_500,
+      endedAt: 9_000,
+    });
+  });
+
+  test("resolveTurnTimingRow：续跑段继承同一 UI 轮首段起点（聚合总跨度）", () => {
+    expect(
+      resolveTurnTimingRow({
+        continuesPrior: true,
+        priorTiming: {
+          anchorSeq: 3,
+          startedAt: 1_000,
+          firstResponseAt: 1_500,
+        },
+        endedAt: 30_000,
+        interrupted: true,
+      }),
+    ).toEqual({
+      anchorSeq: 3,
+      startedAt: 1_000,
+      firstResponseAt: 1_500,
+      endedAt: 30_000,
+      interrupted: true,
+    });
+  });
+
+  test("resolveTurnTimingRow：非续跑段且无自己的锚点时不写行", () => {
+    expect(
+      resolveTurnTimingRow({
+        continuesPrior: false,
+        priorTiming: { anchorSeq: 3, startedAt: 1_000 },
+        endedAt: 5_000,
+        interrupted: false,
+      }),
+    ).toBeNull();
+    // 续跑段但不知道首段起点（重启后对不上最后一条可见 user 行）：同样不写，
+    // 宁可不显示也不能把无关旧轮的时长算进来
+    expect(
+      resolveTurnTimingRow({
+        continuesPrior: true,
+        endedAt: 5_000,
+        interrupted: false,
+      }),
+    ).toBeNull();
+  });
+
+  test("撕裂尾行后追加工时行：先补换行，不被粘进坏行", async () => {
+    const id = "turn-timing-torn";
+    await sessionInsert(id, tmp);
+    writeFileSync(
+      sessionPath(id),
+      JSON.stringify({
+        type: "message",
+        seq: 0,
+        ui: null,
+        agent: { role: "user", content: "hi", timestamp: 100 },
+      }) + "\n" + '{"type":"torn',
+      "utf8",
+    );
+    appendTurnTimingRow(id, { anchorSeq: 0, startedAt: 1_000, endedAt: 5_000 });
+    const text = readFileSync(sessionPath(id), "utf8");
+    const lines = text.split("\n").filter(Boolean);
+    // 撕裂行保留，但工时行必须独立成行、可解析
+    expect(lines.at(-1)).toContain('"type":"turn_timing"');
+    expect(() => JSON.parse(lines.at(-1)!)).not.toThrow();
+    expect(scanTranscript(id).turnTimings).toEqual([
+      { anchorSeq: 0, startedAt: 1_000, endedAt: 5_000 },
+    ]);
+  });
+
+  test("同一 UI 轮多段续跑：last-wins 得到首段起点 → 末段收尾的总跨度", async () => {
+    const id = "turn-timing-continued";
+    await sessionInsert(id, tmp);
+    writeFileSync(
+      sessionPath(id),
+      [
+        JSON.stringify({
+          type: "message",
+          seq: 0,
+          ui: null,
+          agent: { role: "user", content: "hi", timestamp: 100 },
+        }),
+        JSON.stringify({
+          type: "message",
+          seq: 1,
+          ui: null,
+          agent: {
+            role: "assistant",
+            content: [{ type: "text", text: "ok" }],
+            timestamp: 900,
+          },
+        }),
+      ].join("\n") + "\n",
+      "utf8",
+    );
+    // 首段 + 两次 goal 续跑段：续跑段继承首段锚点与起点，只推进 endedAt
+    appendTurnTimingRow(id, {
+      anchorSeq: 0,
+      startedAt: 1_000,
+      firstResponseAt: 1_500,
+      endedAt: 20_000,
+    });
+    appendTurnTimingRow(id, {
+      anchorSeq: 0,
+      startedAt: 1_000,
+      firstResponseAt: 1_500,
+      endedAt: 40_000,
+    });
+    appendTurnTimingRow(id, {
+      anchorSeq: 0,
+      startedAt: 1_000,
+      firstResponseAt: 1_500,
+      endedAt: 60_000,
+    });
+    expect(scanTranscript(id).turnTimings).toEqual([
+      {
+        anchorSeq: 0,
+        startedAt: 1_000,
+        firstResponseAt: 1_500,
+        endedAt: 60_000,
+      },
+    ]);
+  });
+
   test("不占 seq、按 anchorSeq last-wins，坏形状跳过", async () => {
     const id = "turn-timing-scan";
     await sessionInsert(id, tmp);

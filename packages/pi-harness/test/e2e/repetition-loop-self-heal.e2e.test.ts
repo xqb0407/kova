@@ -46,21 +46,31 @@ afterEach(() => {
   agent = null;
 });
 
-function terminalRunPhase(target: BootedAgent): string | undefined {
-  const rows = readFileSync(
-    join(target.root, "sessions", `${target.sessionId}.jsonl`),
-    "utf8",
-  )
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => JSON.parse(line) as { type?: string; phase?: string });
-  return [...rows].reverse().find(
-    (row) =>
-      row.type === "run_state" &&
-      (row.phase === "failed" ||
-        row.phase === "done" ||
-        row.phase === "interrupted"),
-  )?.phase;
+async function terminalRunPhase(target: BootedAgent): Promise<string | undefined> {
+  // 转录追加写队列会把 run_state 排在异步 persist/session_info 之后（同一文件
+  // 保序）；终态落盘可能比 prompt resolve 晚一个队列轮次，轮询等它出现。
+  const readPhase = (): string | undefined => {
+    const rows = readFileSync(
+      join(target.root, "sessions", `${target.sessionId}.jsonl`),
+      "utf8",
+    )
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as { type?: string; phase?: string });
+    return [...rows].reverse().find(
+      (row) =>
+        row.type === "run_state" &&
+        (row.phase === "failed" ||
+          row.phase === "done" ||
+          row.phase === "interrupted"),
+    )?.phase;
+  };
+  const deadline = Date.now() + 2000;
+  for (;;) {
+    const phase = readPhase();
+    if (phase || Date.now() >= deadline) return phase;
+    await new Promise((r) => setTimeout(r, 10));
+  }
 }
 
 function isMainModelRequest(body: Body): boolean {
@@ -144,7 +154,7 @@ describe("repetition loop self-heal e2e", () => {
     );
     expect(transcript).not.toContain(MARKER_SNIPPET);
     expect(transcript).toContain("已恢复正常回答。");
-    expect(terminalRunPhase(agent)).toBe("done");
+    expect(await terminalRunPhase(agent)).toBe("done");
   });
 
   test("连续重复循环：最多重发 2 次，预算用尽后按原样收尾", async () => {
@@ -185,6 +195,6 @@ describe("repetition loop self-heal e2e", () => {
           chunk.data?.code === "MODEL_REPETITION_LOOP",
       );
     expect(retryChunks).toHaveLength(2);
-    expect(terminalRunPhase(agent)).toBe("done");
+    expect(await terminalRunPhase(agent)).toBe("done");
   });
 });

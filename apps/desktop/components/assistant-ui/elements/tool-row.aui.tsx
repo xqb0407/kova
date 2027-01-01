@@ -14,12 +14,13 @@ import {
   type ReactNode,
 } from "react";
 import { useAuiState, type ToolCallMessagePartComponent } from "@assistant-ui/react";
+import { useSharedSecondTick } from "@/lib/ui/shared-clock";
 import { isResizing, onResizeSettled } from "@/lib/ui/resize-session";
+import { useTurnFoldMemory } from "@/lib/panels/fold-expansion-memory";
 import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
 import { FOLD_ANIMATION_MS, FOLD_EASE } from "@/lib/motion/fold";
 import { t, useT, type TFunc } from "@/lib/i18n";
 import { McpAppDialog } from "./mcp-app-dialog";
-import { ImagePartCard } from "./image-data";
 import type { PiImagePartData } from "@/lib/pi/pi-bridge";
 import { openMcpAppPanel } from "@/lib/panels/mcp-app-panel";
 import type { McpAppLaunch } from "@/lib/mcp/mcp";
@@ -89,7 +90,11 @@ import { openExternal } from "@/lib/external-link";
 import { fileChangeHunks, fileChangeStatsFor } from "@/lib/panels/panel-activity";
 import { parseWebSearchResults, type WebSearchItem } from "@/lib/pi/web-search";
 import { browserToolLabel, browserToolSummary } from "@/lib/tools/browser-tool-summary";
-import { toolCategory, type ToolCategory } from "@/lib/tools/tool-category";
+import {
+  splitMcpDirectToolName,
+  toolCategory,
+  type ToolCategory,
+} from "@/lib/tools/tool-category";
 import { ImageGeneration } from "@/components/agents/image-generation";
 import { OdometerText } from "@/components/ui/odometer-number";
 import { PanelFileDiff } from "@/components/code/panel-diff";
@@ -146,8 +151,7 @@ function isInstructionFile(path: string): boolean {
   return INSTRUCTION_FILE_BASENAMES.has(splitPath(path).base.toLowerCase());
 }
 
-/** sidecar 失败标记：非零退出码 `[exit code: N]`、超时 `[timeout]`（同 ToolFallback/panel-activity） */
-const FAILED_RE = /\[exit code: |\[timeout\]/;
+import { toolFailed } from "@/lib/tools/tool-failed";
 
 function resultText(result: unknown): string {
   if (result == null) return "";
@@ -367,7 +371,13 @@ export const ToolRow: FC<ToolRowProps> = ({
   // 跟随最新一行；开合之后由用户接管，运行状态切换不再改动它。
   // 例外：启动失败的原因（defaultOpen）在输出到达时自动展开，用户手动收起后
   // 不再抢回去。
-  const open = userOpen ?? (defaultOpen && hasOutput);
+  const foldMemory = useTurnFoldMemory();
+  const memoryKey = meta?.toolCallId ? `toolrow:${meta.toolCallId}` : "";
+  // 优先级与 userOpen 完全同构（手动开合一旦写过记忆即长期接管，运行状态不覆盖）：
+  // 否则会出现「运行中展开 → 流结束后重开外层反而不展开」的前后不一致。
+  const remembered =
+    foldMemory && memoryKey ? foldMemory.read(memoryKey) : undefined;
+  const open = userOpen ?? remembered ?? (defaultOpen && hasOutput);
   // 展开内容顶部已有 `$ 命令` 时，行上的命令文本收起（终端行展开后只剩「终端」+箭头）
   const hideTexts = open && !!expandedHeader;
 
@@ -523,14 +533,10 @@ export const ToolRow: FC<ToolRowProps> = ({
   // 展开区内容：运行中走实时视口，结束后是静态输出框（或自定义展开区）
   const expandBody =
     expandedContent ?? (running ? liveBox : hasOutput ? outputBox : null);
-  // 自定义展开内容（编辑/写入的 diff、记忆正文、检索命中）走内容侧的 grid 轨道
-  // 折叠：diff 是懒加载的（dynamic 组件 + worker 高亮），点开那一刻框里还是空的，
-  // 面板的一次性高度目标（--collapsible-panel-height）只能量到空框，会把内容裁到
-  // 动画跑完才放出来。轨道折叠动画的是比例（0fr→1fr），目标跟着内容实时长。
-  const foldContent = expandedContent != null;
-
   // 有输出/自定义展开内容/运行中流式预览：整行是展开触发器（Collapsible，
-  // 默认收起，运行中自动摊开），开面板动作挪到行尾悬浮小按钮
+  // 默认收起，运行中自动摊开），开面板动作挪到行尾悬浮小按钮。
+  // 统一走共享 CollapsibleContent 的高度 transition（过渡期间内部 ResizeObserver
+  // 会跟踪懒加载 diff 的高度变化，不再需要旧的 .tool-row-fold 网格分支）。
   if (canExpand)
     return (
       <Collapsible
@@ -541,6 +547,7 @@ export const ToolRow: FC<ToolRowProps> = ({
         onOpenChange={(v) => {
           if (!allowToggle()) return;
           setUserOpen(v);
+          if (foldMemory && memoryKey) foldMemory.write(memoryKey, v);
         }}
         style={
           {
@@ -556,30 +563,13 @@ export const ToolRow: FC<ToolRowProps> = ({
           </CollapsibleTrigger>
           {metaSlot}
         </div>
-        {/* 展开动画与 reasoning/工具组同款：height keyframes + 缓动曲线；
-            自定义展开内容（foldContent）只留收起方向——展开由 .tool-row-fold 的
-            轨道折叠驱动（目标高度跟着内容实时长，见 globals.css 的注释） */}
         <CollapsibleContent
           // 不跑内层 fade：与思考块/工具组同口径。opacity/transform/filter 的
           // 合成层在 Windows 分数 DPR 下会让展开时的输出文字重栅格化（1px 轻抖）。
           fade={false}
-          className={cn(
-            "relative overflow-hidden outline-none",
-            `${FOLD_EASE} motion-reduce:animate-none`,
-            "data-closed:animate-collapsible-up",
-            !foldContent && "data-open:animate-collapsible-down",
-            "data-closed:fill-mode-forwards",
-            "data-closed:pointer-events-none",
-            "[--tw-duration:var(--animation-duration)]",
-          )}
+          className="relative"
         >
-          {foldContent ? (
-            <div className="tool-row-fold">
-              <div>{expandBody}</div>
-            </div>
-          ) : (
-            expandBody
-          )}
+          {expandBody}
         </CollapsibleContent>
       </Collapsible>
     );
@@ -697,7 +687,7 @@ const BashToolUI: ToolCallMessagePartComponent = ({
   const lines = command ? command.split("\n") : [];
   const output = resultText(result);
   const running = status?.type === "running";
-  const failed = isError === true || (!!output && FAILED_RE.test(output));
+  const failed = toolFailed(isError, output);
   const t = useT();
   return (
     <ToolRow
@@ -769,7 +759,7 @@ const fileToolUI =
     const path = strArg(args, "file_path") ?? "";
     const { dir, base } = splitPath(path);
     const output = resultText(result);
-    const failed = isError === true || (!!output && FAILED_RE.test(output));
+    const failed = toolFailed(isError, output);
     // edit/write 成功后的展开区用 @pierre/diffs 视图，old/new 取自
     // panel-activity 的 fileChangeHunks（与面板审查同一份语义）；批量 edit
     // 按成员分块渲染，统计按块求和。失败保留错误输出文本。read 没有展开态——
@@ -1323,13 +1313,8 @@ const TaskToolUI: ToolCallMessagePartComponent = ({
   const { run, delegationId } = useDelegationView(toolCallId, result);
   // 快照查无记录时 status 仍是 defaultState 的 running，不能当成在跑
   const running = run?.status === "running" && !run.expired;
-  // 运行中每秒一拍刷新用时（条目结算后自动停）
-  const [, setTick] = useState(0);
-  useEffect(() => {
-    if (!running) return;
-    const timer = setInterval(() => setTick((x) => x + 1), 1000);
-    return () => clearInterval(timer);
-  }, [running]);
+  // 运行中每秒一拍刷新用时（条目结算后自动停）；定时器全应用共享
+  useSharedSecondTick(running);
   const elapsed = subagentElapsedSeconds(run);
   const detachedMark = run?.mode === "detached" ? "后台" : undefined;
   // 没有 run/delegationId 时，用工具 part 自己的状态区分「还在启动」和
@@ -1930,7 +1915,7 @@ const GenerateImageToolUI: ToolCallMessagePartComponent = ({
     );
   }
   const output = resultText(result);
-  const failed = isError === true || (!!output && FAILED_RE.test(output));
+  const failed = toolFailed(isError, output);
   // 部分失败（网关只回了一部分图）也带成功首行，若不一并显示，用户会以为
   // 全成。这里宁可多显示一行，也不能把失败信息藏掉。
   const partialFailure = /失败|仅回/u.test(output);
@@ -1939,22 +1924,16 @@ const GenerateImageToolUI: ToolCallMessagePartComponent = ({
   const hideResultLine =
     !failed && !partialFailure && (hasImagePart || !settled);
   const showErrorText = failed || partialFailure;
-  // 有图时点行展开看图片（图不再单独平铺在工具行外面）；失败/部分失败
-  // 仍保留文本，原因必须看得到。无图（婉拒/失败）时退回原来的输出框。
-  const expandedContent = hasImagePart ? (
-    <div className="my-1.5 flex flex-col gap-1.5">
-      <div className="flex flex-wrap items-start gap-2">
-        {imageParts.map((d, i) => (
-          <ImagePartCard key={i} data={d} />
-        ))}
-      </div>
-      {showErrorText && output ? (
+  // 成图统一画在正文下方的生图画廊里（TurnGeneratedImages），工具行不再重复
+  // 渲染图片；失败/部分失败仍把原因文本留在展开区，原因必须看得到。
+  const expandedContent =
+    hasImagePart && showErrorText && output ? (
+      <div className="my-1.5 flex flex-col gap-1.5">
         <pre className="bg-background border max-h-40 overflow-auto [scrollbar-gutter:stable] rounded-md px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap text-destructive">
           {output}
         </pre>
-      ) : null}
-    </div>
-  ) : undefined;
+      </div>
+    ) : undefined;
   return (
     <ToolRow
       label="生成图片"
@@ -2003,7 +1982,7 @@ const ScreenshotToolUI: ToolCallMessagePartComponent = ({
       label="屏幕截图"
       icon={<CameraIcon className="size-4 shrink-0" />}
       running={status?.type === "running"}
-      failed={isError === true || (!!output && FAILED_RE.test(output))}
+      failed={toolFailed(isError, output)}
       output={output}
     />
   );
@@ -2145,7 +2124,7 @@ const bgTaskToolUI =
         primary={(strArg(args, "taskId") ?? strArg(args, "id")) || undefined}
         mono
         running={status?.type === "running"}
-        failed={isError === true || (!!output && FAILED_RE.test(output))}
+        failed={toolFailed(isError, output)}
         output={output}
       />
     );
@@ -2163,7 +2142,7 @@ const schedulerToolUI =
         primary={(strArg(args, "name") ?? strArg(args, "taskId")) || undefined}
         mono
         running={status?.type === "running"}
-        failed={isError === true || (!!output && FAILED_RE.test(output))}
+        failed={toolFailed(isError, output)}
         output={output}
       />
     );
@@ -2210,7 +2189,7 @@ const BrowserToolUI: ToolCallMessagePartComponent = ({
       secondary={secondary}
       mono
       running={status?.type === "running"}
-      failed={isError === true || (!!output && FAILED_RE.test(output))}
+      failed={toolFailed(isError, output)}
       output={output}
     />
   );
@@ -2246,6 +2225,28 @@ function mcpArgsRecord(
     }
   }
   return {};
+}
+
+/** 直连 MCP 工具入参的轻量摘要（常见首参优先，其余退回 argsText 截断） */
+function mcpDirectArgSummary(
+  record: Record<string, unknown>,
+  argsText: string | undefined,
+): string {
+  for (const key of [
+    "query",
+    "sql",
+    "command",
+    "path",
+    "file_path",
+    "filePath",
+    "pattern",
+    "name",
+    "id",
+  ]) {
+    const value = record[key];
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return argsText ? argsText.slice(0, 120) : "";
 }
 
 const McpToolUI: ToolCallMessagePartComponent = ({
@@ -2293,7 +2294,71 @@ const McpToolUI: ToolCallMessagePartComponent = ({
         secondary={action === "call" && input ? input : undefined}
         mono
         running={status?.type === "running"}
-        failed={isError === true || (!!output && FAILED_RE.test(output))}
+        failed={toolFailed(isError, output)}
+        output={output}
+        {...(app ? { onOpenPanel: openApp } : {})}
+      />
+      {app && (
+        <button
+          type="button"
+          onClick={openApp}
+          className="text-muted-foreground hover:text-foreground hover:bg-muted mt-1 ml-6 inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs transition-colors"
+        >
+          <PlugIcon className="size-3.5" />
+          {t("chat.mcpApp.open")}
+        </button>
+      )}
+      {app && (
+        <McpAppDialog app={app} open={appOpen} onOpenChange={setAppOpen} />
+      )}
+    </>
+  );
+};
+
+/** 直连 MCP 工具（expose: direct，模型侧名 mcp__<server>__<tool>）：按 MCP
+ *  调用行渲染（Plug 图标 + server · tool），不落到 ToolFallback 把模型侧原名
+ *  （mcp__ 前缀）当普通工具名暴露给用户。 */
+const DirectMcpToolUI: ToolCallMessagePartComponent = ({
+  toolName,
+  toolCallId,
+  args,
+  argsText,
+  result,
+  status,
+  isError,
+  artifact,
+}) => {
+  const parsed = splitMcpDirectToolName(toolName);
+  const record = mcpArgsRecord(args, argsText);
+  const summary = mcpDirectArgSummary(record, argsText);
+  const structured = (artifact as { structuredContent?: unknown } | undefined)
+    ?.structuredContent;
+  let output = resultText(result);
+  if (!output && structured !== undefined && structured !== null) {
+    try {
+      output = JSON.stringify(structured, null, 2);
+    } catch {
+      output = String(structured);
+    }
+  }
+  const primary = parsed ? `${parsed.server} · ${parsed.tool}` : toolName;
+  const [appOpen, setAppOpen] = useState(false);
+  const app = (artifact as { mcpApp?: McpAppLaunch } | undefined)?.mcpApp;
+  const openApp = () => {
+    if (!app) return;
+    if (!openMcpAppPanel(app, toolCallId)) setAppOpen(true);
+  };
+  return (
+    <>
+      <ToolRow
+        label={MCP_ACTION_LABEL.call ?? "MCP 调用"}
+        icon={<PlugIcon className="size-4 shrink-0" />}
+        badge={<SandboxBadge artifact={artifact} result={result} isError={isError} />}
+        primary={primary}
+        secondary={summary || undefined}
+        mono
+        running={status?.type === "running"}
+        failed={toolFailed(isError, output)}
         output={output}
         {...(app ? { onOpenPanel: openApp } : {})}
       />
@@ -2459,12 +2524,17 @@ export const AGENT_TOOL_UI: Record<string, ToolCallMessagePartComponent> = {
   SubmitGoal: submitToolUI("SubmitGoal", "目标", <TargetIcon className="size-4 shrink-0" />),
 };
 
-/** 工具名 → 渲染组件：专属 UI 优先；browser_* 按前缀兜底（新增动作无需再登记） */
+/** 工具名 → 渲染组件：专属 UI 优先；直连 MCP（mcp__server__tool）与 browser_*
+ *  按前缀兜底（新增动作/新 MCP 服务器无需逐个登记） */
 export function resolveToolUI(
   toolName: string,
 ): ToolCallMessagePartComponent | undefined {
   return (
     AGENT_TOOL_UI[toolName] ??
-    (toolCategory(toolName) === "browser" ? BrowserToolUI : undefined)
+    (splitMcpDirectToolName(toolName)
+      ? DirectMcpToolUI
+      : toolCategory(toolName) === "browser"
+        ? BrowserToolUI
+        : undefined)
   );
 }

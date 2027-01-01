@@ -13,7 +13,7 @@ import { classifyAgentError, toWireError } from "../agent/agent-errors";
 import { calibrateContextWindowFromError } from "../model/context-limit";
 import { projectToolResult, type ProjectableContentBlock } from "../tools/image-parts";
 import { normalizeToolResultImages } from "../tools/image-normalize";
-import { persist } from "../sessions/transcript";
+import { flushPendingSessionTouches, persist } from "../sessions/transcript";
 import { recordRunState } from "../durability/run-state";
 import { EFFECT_FREE_TOOL_NAMES } from "../agent/tool-diagnostics";
 import { nextEventSeq } from "./event-seq";
@@ -742,6 +742,19 @@ export async function onAgentEvent(event: AgentEvent, run: Running): Promise<voi
         run.activeTurnIsStreamRetry = false;
       }
       if (!reqId) break;
+      // 原生 thread_event 客户端（桌面 PiClientBase）自己消费 message_start/
+      // update/end 重建文本与思考块：legacy text/reasoning chunk 不再重复发送。
+      if (
+        run.nativeEvents &&
+        (e.type === "text_start" ||
+          e.type === "text_delta" ||
+          e.type === "text_end" ||
+          e.type === "thinking_start" ||
+          e.type === "thinking_delta" ||
+          e.type === "thinking_end")
+      ) {
+        break;
+      }
       switch (e.type) {
         case "text_start": {
           const { text } = contentIdFor(threadId, e.contentIndex);
@@ -809,12 +822,14 @@ export async function onAgentEvent(event: AgentEvent, run: Running): Promise<voi
         });
       }
       if (!reqId) break;
-      sendChunk(reqId, {
-        type: "tool-input-available",
-        toolCallId: event.toolCallId,
-        toolName: event.toolName,
-        input: event.args ?? null,
-      });
+      if (!run.nativeEvents) {
+        sendChunk(reqId, {
+          type: "tool-input-available",
+          toolCallId: event.toolCallId,
+          toolName: event.toolName,
+          input: event.args ?? null,
+        });
+      }
       break;
     }
     case "tool_execution_end": {
@@ -845,6 +860,9 @@ export async function onAgentEvent(event: AgentEvent, run: Running): Promise<voi
         }
       }
       if (!reqId) break;
+      // 原生客户端从 thread_event message_end/snapshot 拿工具结果与图片；
+      // legacy tool-output/data-image 不再重复序列化发送（含 base64 图）。
+      if (run.nativeEvents) break;
       // 图片投影与历史侧共用 projectToolResult（image-parts.ts），保证直播=刷新同构；
       // 顺序契约：tool-output-available → data-image×n，part 落进对应 tool part 之后
       const { output, images } = projectToolResult(
@@ -876,6 +894,7 @@ export async function onAgentEvent(event: AgentEvent, run: Running): Promise<voi
       logAt("event", `run summary: ${stateFor(threadId).updateCount} message_update events`);
       // persist 变 async（索引表经 hostdb 走宿主 RPC）；subscribe 会 await 监听器
       await persist(run);
+      await flushPendingSessionTouches(run.sessionId);
       const lastAssistant = [...run.agent.state.messages]
         .reverse()
         .find((m) => (m as { role?: string }).role === "assistant") as

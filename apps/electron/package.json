@@ -1,7 +1,7 @@
 {
   "name": "kova-electron-main",
   "private": true,
-  "version": "1.3.11",
+  "version": "1.3.12",
   "license": "Apache-2.0",
   "type": "module",
   "main": "dist/main.cjs",
@@ -41,6 +41,9 @@
     "e2e:crash-recovery:nightly": "node scripts/e2e-crash-recovery-suite.mjs manual off",
     "e2e:crash-recovery:all": "node scripts/e2e-crash-recovery-suite.mjs auto tool appquit manual off",
     "e2e:review-summary": "node scripts/e2e-review-summary.mjs",
+    "e2e:review-targeting": "node scripts/e2e-review-targeting.mjs",
+    "e2e:panel-perf": "node scripts/e2e-panel-perf.mjs",
+    "e2e:concurrency-perf": "node scripts/e2e-concurrency-perf.mjs",
     "e2e:storage": "bun scripts/e2e-storage.mjs",
     "e2e:config-sync": "node scripts/e2e-config-sync.mjs",
     "e2e:voice-smoke": "node scripts/e2e-voice-smoke.mjs",
@@ -48,6 +51,7 @@
     "e2e:send-pin-top": "node scripts/e2e-send-pin-top.mjs",
     "e2e:fold-jitter": "node scripts/e2e-fold-jitter.mjs",
     "e2e:work-group": "node scripts/e2e-work-group-live.mjs",
+    "e2e:sidebar-virtual": "node scripts/e2e-sidebar-virtual.mjs",
     "dist": "electron-builder",
     "dist:dev": "electron-builder --config electron-builder.dev.yml"
   },

@@ -37,6 +37,7 @@ import {
   type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import { logAt } from "../log";
+import { tryAcquireModelRequestSlot } from "../model/concurrency-gate";
 
 export type CacheWarmingMode = "off" | "streaming" | "idle";
 
@@ -295,20 +296,41 @@ export class CacheWarmer {
         ...getCacheWarmingRequestOptions(run.options, run.abort.signal),
         fetch: undefined,
       };
-      const message: AssistantMessage = await this.deps
-        .streamSimple(run.model, run.context, replayOptions)
-        .result();
-      if (!this.validateRun(run)) return;
-      const usage = message.usage;
-      logAt(
-        "event",
-        `cache-warmer: warmed ${run.model.provider}/${run.model.id} ` +
-          `cacheRead=${usage?.cacheRead ?? 0} prompt=${(usage?.input ?? 0) + (usage?.cacheRead ?? 0) + (usage?.cacheWrite ?? 0)}`,
-      );
+      // 全局模型闸门忙时跳过本次保活：不排队、不抢占真实对话槽位；下次真实
+      // 请求 start() 会重新排期。空闲时占用一个 low 槽并在请求结束释放。
+      const release = tryAcquireModelRequestSlot(run.abort.signal, {
+        priority: "low",
+      });
+      if (!release) {
+        logAt(
+          "event",
+          `cache-warmer: skipped ${run.model.provider}/${run.model.id} (model request gate busy)`,
+        );
+        if (this.run === run) this.stop("model request gate busy");
+        return;
+      }
+      try {
+        const message: AssistantMessage = await this.deps
+          .streamSimple(run.model, run.context, replayOptions)
+          .result();
+        if (!this.validateRun(run)) return;
+        const usage = message.usage;
+        logAt(
+          "event",
+          `cache-warmer: warmed ${run.model.provider}/${run.model.id} ` +
+            `cacheRead=${usage?.cacheRead ?? 0} prompt=${(usage?.input ?? 0) + (usage?.cacheRead ?? 0) + (usage?.cacheWrite ?? 0)}`,
+        );
+      } catch {
+        // 保活是尽力而为：失败不影响主循环，也不再重排（下次真实请求会重新
+        // start）。只在当前 run 仍是本人时才落 stop——start() 可能已替换成新
+        // 请求（本请求被 abort 触发的拒绝会迟到），误 stop 会杀掉新定时器。
+        if (this.run === run) this.stop("warm request failed");
+        return;
+      } finally {
+        release();
+      }
     } catch {
-      // 保活是尽力而为：失败不影响主循环，也不再重排（下次真实请求会重新
-      // start）。只在当前 run 仍是本人时才落 stop——start() 可能已替换成新
-      // 请求（本请求被 abort 触发的拒绝会迟到），误 stop 会杀掉新定时器。
+      // 兜底：上面已处理 stream 失败；这里覆盖 replayOptions/acquire 构造异常
       if (this.run === run) this.stop("warm request failed");
       return;
     }

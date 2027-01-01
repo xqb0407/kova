@@ -2654,6 +2654,163 @@ describe("thread_snapshot：模型切换分隔线重建", () => {
   });
 });
 
+describe("thread_snapshot：afterSeq 增量", () => {
+  const row = (seq: number, agent: Record<string, unknown>) =>
+    JSON.stringify({ type: "message", seq, ui: null, agent });
+  const seedRows = (id: string) => {
+    writeFileSync(
+      sessionPath(id),
+      [
+        row(0, { role: "user", content: "hi", timestamp: 1 }),
+        row(1, {
+          role: "assistant",
+          content: [{ type: "text", text: "a" }],
+          api: "x",
+          provider: "p",
+          model: "m",
+          stopReason: "stop",
+          timestamp: 2,
+          usage: {
+            input: 1,
+            output: 1,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 2,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+        }),
+        row(2, { role: "user", content: "next", timestamp: 3 }),
+      ].join("\n") + "\n",
+      "utf8",
+    );
+  };
+
+  test("只回 seq > afterSeq 的行，并带 incremental/baseSeq", async () => {
+    const id = "snap-delta-1";
+    await sessionInsert(id, tmp);
+    seedRows(id);
+    await dispatch("delta-full", { type: "thread_snapshot", sessionId: id });
+    const full = last().snapshot as { messages: Record<string, unknown>[] };
+    expect(full.messages).toHaveLength(3);
+
+    await dispatch("delta-1", {
+      type: "thread_snapshot",
+      sessionId: id,
+      afterSeq: 1,
+    });
+    const delta = last().snapshot as {
+      messages: Record<string, unknown>[];
+      incremental?: boolean;
+      afterSeq?: number;
+      baseSeq?: number;
+    };
+    expect(delta.incremental).toBe(true);
+    expect(delta.afterSeq).toBe(1);
+    expect(delta.baseSeq).toBe(1);
+    expect(delta.messages.map((m) => m.__seq)).toEqual([2]);
+  });
+
+  test("afterSeq 已在末尾：空 delta 仍带 metadata", async () => {
+    const id = "snap-delta-end";
+    await sessionInsert(id, tmp);
+    seedRows(id);
+    await dispatch("delta-end", {
+      type: "thread_snapshot",
+      sessionId: id,
+      afterSeq: 2,
+    });
+    const snap = last().snapshot as {
+      messages: unknown[];
+      incremental?: boolean;
+      metadata: { id: string };
+    };
+    expect(snap.incremental).toBe(true);
+    expect(snap.messages).toHaveLength(0);
+    expect(snap.metadata.id).toBe(id);
+  });
+
+  test("afterSeq 丢失（截断/重写）回退全量并置 reset", async () => {
+    const id = "snap-delta-reset";
+    await sessionInsert(id, tmp);
+    seedRows(id);
+    // 模拟截断：只剩 seq 0，客户端 base seq=2 已不存在
+    writeFileSync(
+      sessionPath(id),
+      `${row(0, { role: "user", content: "only", timestamp: 1 })}\n`,
+      "utf8",
+    );
+    await dispatch("delta-reset", {
+      type: "thread_snapshot",
+      sessionId: id,
+      afterSeq: 2,
+    });
+    const snap = last().snapshot as {
+      messages: unknown[];
+      incremental?: boolean;
+      reset?: boolean;
+    };
+    expect(snap.incremental).toBeUndefined();
+    expect(snap.reset).toBe(true);
+    expect(snap.messages).toHaveLength(1);
+  });
+});
+
+describe("thread_checkpoint_meta：检查点轻量读数", () => {
+  test("只回 cwd/maxSeq/末条可见 user，hidden 行推进 maxSeq 但不成为可见锚", async () => {
+    const id = "snap-checkpoint-meta";
+    await sessionInsert(id, tmp);
+    const row = (seq: number, agent: Record<string, unknown>, hidden = false) =>
+      JSON.stringify({
+        type: "message",
+        seq,
+        ui: null,
+        ...(hidden ? { hidden: true } : {}),
+        agent,
+      });
+    writeFileSync(
+      sessionPath(id),
+      [
+        row(0, { role: "user", content: "hi", timestamp: 1 }),
+        row(1, {
+          role: "assistant",
+          content: [{ type: "text", text: "a" }],
+          api: "x",
+          provider: "p",
+          model: "m",
+          stopReason: "stop",
+          timestamp: 2,
+          usage: {
+            input: 1,
+            output: 1,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 2,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+        }),
+        // 内部续跑 user 行：占 seq，但不算 UI 可见锚
+        row(2, { role: "user", content: "[[internal]]", timestamp: 3 }, true),
+        // 真·goal/auto-continue 注入行不带 hidden 标记，靠哨兵前缀隐藏：
+        // 同样不能成为检查点锚点
+        row(3, { role: "user", content: "[[auto-continue]] 继续", timestamp: 4 }),
+      ].join("\n") + "\n",
+      "utf8",
+    );
+    await dispatch("checkpoint-meta", {
+      type: "thread_checkpoint_meta",
+      sessionId: id,
+    });
+    const frame = last() as Record<string, unknown>;
+    expect(frame.type).toBe("thread_checkpoint_meta");
+    expect(frame.cwd).toBe(tmp);
+    expect(frame.maxSeq).toBe(3);
+    expect(frame.lastVisibleUserSeq).toBe(0);
+    expect(frame.lastVisibleRole).toBe("assistant");
+    // 轻量：应答不带消息正文
+    expect(frame.messages).toBeUndefined();
+  });
+});
+
 describe("thread_snapshot：队列与暂停位不受分页窗口影响", () => {
   test("beforeSeq 窗口快照也携带 queuedMessages / queuePaused", async () => {
     resetQueueForTests();
@@ -2832,6 +2989,78 @@ describe("thread_snapshot：轮权威工时", () => {
     expect(paged.metadata.turnTimings).toEqual([
       { anchorSeq: 0, startedAt: 10, firstResponseAt: 12, endedAt: 20 },
     ]);
+  });
+});
+
+describe("thread_snapshot：分页窗与压缩行", () => {
+  test("尾窗不带窗口之前的旧压缩行；翻旧页时压缩行随页归属", async () => {
+    const id = "snap-paged-compaction";
+    await sessionInsert(id, tmp);
+    const msg = (seq: number, role: string, text: string) =>
+      JSON.stringify({
+        type: "message",
+        seq,
+        ui: null,
+        agent:
+          role === "user"
+            ? { role, content: text, timestamp: seq + 1 }
+            : {
+                role,
+                content: [{ type: "text", text }],
+                timestamp: seq + 1,
+                stopReason: "stop",
+              },
+      });
+    writeFileSync(
+      sessionPath(id),
+      [
+        msg(0, "user", "a"),
+        JSON.stringify({
+          type: "compaction",
+          seq: 1,
+          summary: "old-compaction",
+          tokensBefore: 1,
+          throughSeq: 0,
+          createdAt: new Date().toISOString(),
+        }),
+        msg(2, "assistant", "a"),
+        msg(3, "user", "b"),
+        msg(4, "assistant", "b"),
+      ].join("\n") + "\n",
+      "utf8",
+    );
+
+    await dispatch("snap-page-tail", {
+      type: "thread_snapshot",
+      sessionId: id,
+      tail: 2,
+    });
+    const tail = last().snapshot as {
+      messages: { __seq?: number; summary?: string; role?: string }[];
+      firstSeq?: number;
+      lastSeq?: number;
+      hasMore?: boolean;
+    };
+    // 尾窗：只有 seq 3/4 的消息，seq 1 的旧压缩行不能被提前塞到窗首
+    expect(tail.messages.map((m) => m.__seq ?? m.summary)).toEqual([3, 4]);
+    expect(tail.firstSeq).toBe(3);
+    expect(tail.hasMore).toBe(true);
+
+    // 旧页 beforeSeq=3：窗内消息 0/2 + 夹在中间的压缩行 1 随旧页返回
+    await dispatch("snap-page-old", {
+      type: "thread_snapshot",
+      sessionId: id,
+      beforeSeq: 3,
+      tail: 2,
+    });
+    const older = last().snapshot as {
+      messages: { __seq?: number; role?: string; summary?: string }[];
+      hasMore?: boolean;
+    };
+    expect(older.messages.map((m) => m.__seq)).toEqual([0, 1, 2]);
+    expect(older.messages[1]?.role).toBe("compactionSummary");
+    expect(older.messages[1]?.summary).toBe("old-compaction");
+    expect(older.hasMore).toBe(false);
   });
 });
 

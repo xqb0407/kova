@@ -19,6 +19,7 @@ import {
   parseMcpToolFullName,
   isToolApprovedBy,
   scoreToolEntry,
+  namesServer,
   formatSearchResults,
   buildDirectMcpTools,
   mcpSurfaceSignatureOfTools,
@@ -206,6 +207,28 @@ describe("搜索排名", () => {
     const contains = scoreToolEntry(mk("files_search"), "search")!;
     expect(prefix).toBeGreaterThan(contains);
     expect(scoreToolEntry(mk("unrelated"), "screenshot")).toBeNull();
+  });
+
+  test("多词查询按 token 匹配，不再要求整串出现", () => {
+    const entry = mk("execute_query", "run a SQL query against the database");
+    // 旧口径：整串 "sql query database" 不在任何字段里 → 0 命中（现场事故）
+    expect(scoreToolEntry(entry, "sql query database")).not.toBeNull();
+    // 命中词更多 > 只蹭到一个词
+    const all = scoreToolEntry(entry, "sql database")!;
+    const partial = scoreToolEntry(entry, "sql zzz")!;
+    expect(all).toBeGreaterThan(partial);
+    // 一个词都不中仍然是 null
+    expect(scoreToolEntry(entry, "zzz yyy")).toBeNull();
+  });
+
+  test("点名服务器只认命名空间写法，不被普通英文词误伤", () => {
+    // 模型真正会写的三种形式
+    expect(namesServer("mcp__dbx__dbx_execute_query", "dbx")).toBe(true);
+    expect(namesServer("select:dbx__dbx_list_databases", "dbx")).toBe(true);
+    expect(namesServer("dbx.list_tables", "dbx")).toBe(true);
+    // 内置服务器叫 plan / phone / wiki：自然语言里出现同名单词不该触发等待
+    expect(namesServer("plan the migration steps", "plan")).toBe(false);
+    expect(namesServer("phone number validation", "phone")).toBe(false);
   });
 });
 
@@ -435,6 +458,96 @@ describe("网关工具（fake server 集成）", () => {
       matched: 1,
       hits: [{ server: "fake", tool: "echo", name: "fake__echo" }],
     });
+  });
+
+  test("search：select: 按全名直选，未知名点名列出", async () => {
+    writeConfig();
+    const t = tool();
+    // 预热目录（首次搜索会把 live 工具拉进索引）
+    await t.execute("sel-0", { action: "search", query: "echo" });
+    const exact = (await t.execute("sel-1", {
+      action: "search",
+      query: "select:fake__echo",
+    })) as ToolResult;
+    expect(textOf(exact)).toContain("fake__echo");
+    expect(exact.structuredContent).toMatchObject({
+      matched: 1,
+      hits: [{ server: "fake", tool: "echo", name: "fake__echo" }],
+    });
+    // 裸工具名也认；模型直接回写暴露名 `mcp__fake__echo` 时同样能解析
+    const bare = (await t.execute("sel-2", {
+      action: "search",
+      query: "select:echo",
+    })) as ToolResult;
+    expect(textOf(bare)).toContain("fake__echo");
+    const exposed = (await t.execute("sel-2b", {
+      action: "search",
+      query: "select:mcp__fake__echo",
+    })) as ToolResult;
+    expect(textOf(exposed)).toContain("fake__echo");
+    // 部分命中：命中的照常返回，未知名单独点名
+    const partial = (await t.execute("sel-3", {
+      action: "search",
+      query: "select:fake__echo,fake__no_such",
+    })) as ToolResult;
+    expect(textOf(partial)).toContain("fake__echo");
+    expect(textOf(partial)).toContain("Not found by name: fake__no_such");
+    // 全角逗号也当分隔符（中文输入法下的写法）：否则整串会被当成一个名字
+    const fullWidth = (await t.execute("sel-4", {
+      action: "search",
+      query: "select:fake__echo，fake__no_such",
+    })) as ToolResult;
+    expect(textOf(fullWidth)).toContain("fake__echo");
+    expect(textOf(fullWidth)).toContain("Not found by name: fake__no_such");
+  });
+
+  test("search：select: 裸名重名时提示歧义，不归进「没找到」", async () => {
+    // 两台服务器暴露同名工具 echo：裸名歧义，全名才唯一
+    writeFileSync(
+      systemConfig,
+      JSON.stringify({
+        mcpServers: {
+          fake: { type: "stdio", command: process.execPath, args: [FAKE_SERVER] },
+          fake2: { type: "stdio", command: process.execPath, args: [FAKE_SERVER] },
+        },
+      }),
+      "utf8",
+    );
+    const t = tool();
+    // 两台都要连上再直选：首次 search 只等到「索引非空」就返回，
+    // 可能只连上其中一台，重名断言就不成立
+    await t.execute("amb-w", { action: "wait", timeoutMs: 3000 });
+    await t.execute("amb-0", { action: "search", query: "echo" });
+    const ambiguous = (await t.execute("amb-1", {
+      action: "search",
+      query: "select:echo",
+    })) as ToolResult;
+    const text = textOf(ambiguous);
+    expect(text).toContain("Ambiguous name: echo");
+    expect(text).toContain("fake__echo");
+    expect(text).toContain("fake2__echo");
+    // 与没找到分开：不能把歧义名字报成 Not found by name
+    expect(text).not.toContain("Not found by name");
+  });
+
+  test("search：未命中时带已连接服务器清单与直选提示", async () => {
+    writeConfig();
+    const t = tool();
+    await t.execute("miss-0", { action: "search", query: "echo" });
+    const miss = (await t.execute("miss-1", {
+      action: "search",
+      query: "zzzznomatch",
+    })) as ToolResult;
+    const text = textOf(miss);
+    expect(text).toContain('No MCP tools match "zzzznomatch"');
+    // 关键：不再只报 pending，已连接的服务器要列出来（否则模型只能先 status）
+    expect(text).toContain("Ready servers:");
+    expect(text).toContain("fake (");
+    expect(text).toContain("select:<server__tool>");
+    const structured = miss.structuredContent as {
+      readyServers?: Array<{ name: string; toolCount: number }>;
+    };
+    expect(structured.readyServers?.some((server) => server.name === "fake")).toBe(true);
   });
 
   test("wait：有界等待目标服务器连接完成并回状态；未知 server 报错", async () => {

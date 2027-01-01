@@ -1,6 +1,7 @@
 /// <reference path="./bun-test.d.ts" />
 import { describe, expect, test } from "bun:test";
 import {
+  extractThreadEventPrefix,
   normalizeWatchedIds,
   routeChunkLines,
   type ChunkBatchLine,
@@ -62,5 +63,34 @@ describe("routeChunkLines", () => {
     expect([...normalizeWatchedIds(["a", "", 1, null, "b"])]).toEqual(["a", "b"]);
     expect(normalizeWatchedIds("a").size).toBe(0);
     expect(normalizeWatchedIds(undefined).size).toBe(0);
+  });
+});
+
+describe("extractThreadEventPrefix", () => {
+  const threadEvent = (sessionId: string, eventType: string, extra = "") =>
+    `{"type":"thread_event","sessionId":"${sessionId}","eventSeq":3,"event":{"type":"${eventType}"${extra}}`;
+
+  test("不解析 JSON 提取 message_update 的 sessionId/event.type", () => {
+    expect(extractThreadEventPrefix(threadEvent("s1", "message_update"))).toEqual({
+      sessionId: "s1",
+      eventType: "message_update",
+    });
+    expect(extractThreadEventPrefix(threadEvent("s-2", "agent_start"))).toEqual({
+      sessionId: "s-2",
+      eventType: "agent_start",
+    });
+  });
+
+  test("非约定行/转义 sessionId 返回 null，调用方退回完整 JSON.parse", () => {
+    expect(extractThreadEventPrefix('{"type":"thread_event","sessionId":"a\\"b"}')).toBeNull();
+    expect(extractThreadEventPrefix('{"type":"thread_event_x"}')).toBeNull();
+    expect(extractThreadEventPrefix('{"id":"x","chunk":{"type":"text-delta"}}')).toBeNull();
+    expect(extractThreadEventPrefix("not json")).toBeNull();
+  });
+
+  test("event 字段缺失时仍可拿 sessionId（eventType=null）", () => {
+    expect(
+      extractThreadEventPrefix('{"type":"thread_event","sessionId":"s1","eventSeq":1}'),
+    ).toEqual({ sessionId: "s1", eventType: null });
   });
 });

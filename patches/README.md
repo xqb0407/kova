@@ -85,6 +85,26 @@ deprecated。补丁因此改打在活跃路径
 旧 0.3.27 补丁改的是 `RemoteThreadListThreadListRuntimeCore.js`；升级到 0.3.44 后该
 文件已不是 Kova adapter 的活跃路径，保留旧补丁只会误导，已随升级替换。
 
+## @assistant-ui/store@0.3.26
+
+文件：`dist/utils/thread-viewport-auto-scroll.js`（`client.js` 仅 re-export 该模块，dev 与打包构建共用）。
+
+背景：Kova 的轮次折叠（`TurnProcess`）与共享 `Collapsible` 自带滚动协调器
+（`components/agent-thread/fold-scroll-coordinator.ts`）。此前协调器里的 `suspendViewportScroll`
+只能暂停我们自己的 `ViewportScrollManager`，管不到框架内部的 `followGrowth`——展开折叠时框架
+仍逐帧调用 `scrollToBottom({ top: scrollHeight, behavior: "instant" })` 把视口往下拽，协调器又
+反向补 `scrollTop`，观感就是「点收起先抬高再掉下去 / 展开时被顶一下」。
+
+补丁仅改 `followGrowth` 与 `handleScroll` 两处入口（均带 `[kova patch]` 注释）：
+开头检查视口是否带 `data-fold-suspend` 属性：挂起期间既不写 `scrollTop`，也不翻转
+`followBottom` / `intent` / `followPaused` 状态（只同步 `lastScrollTop`、`lastScrollHeight`、
+`atNativeBottom` 几何基准，防止摘除挂起后把动画造成的位移误判成用户向上滚）。折叠协调器在动画
+会话创建时给聊天视口挂上该属性，最后一个会话结束时摘除（不派发合成 scroll 事件）。
+补丁不改上游 `pauseFollowOnExpand` 等状态机逻辑，避免对视口内输入框区域的展开控件误置
+`followPaused` 导致后续流式回复不再贴底。
+
+门禁：`bun run check:patches`（`scripts/check-patches.mjs`）。
+
 ## 升级指引（同上）
 
 升级任一包版本时：`bun patch <pkg>@<ver>` 后**逐处核对**守卫是否需要迁移——

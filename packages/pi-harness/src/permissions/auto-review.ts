@@ -22,6 +22,7 @@
 import type { Api, Context, Message, Model } from "@earendil-works/pi-ai";
 import { logErr } from "../log";
 import { getModels } from "../model/model-catalog";
+import { acquireModelRequestSlot } from "../model/concurrency-gate";
 import { kvGet, kvSet } from "../storage/hostdb";
 import type { Running } from "../types";
 
@@ -362,7 +363,11 @@ export async function reviewToolCall(
   let finalText = "";
   let stopReason: string | undefined;
   let sawDone = false;
+  let release: (() => void) | undefined;
   try {
+    // high：审查阻塞工具执行/审批卡，必须插到普通会话请求前面；槽位罩住整条
+    // 审查流（含建流到收尾），finally 释放；超时信号同时覆盖排队等待。
+    release = await acquireModelRequestSlot(signal, { priority: "high" });
     for await (const event of streamSimple(model, context, { signal })) {
       const ev = event as {
         type?: string;
@@ -390,6 +395,8 @@ export async function reviewToolCall(
       ok: false,
       error: `审查请求失败：${cap(err instanceof Error ? err.message : String(err), 200)}`,
     };
+  } finally {
+    release?.();
   }
   if (options?.signal?.aborted) return { ok: false, error: "审查已取消" };
   // 流正常收尾但其实是超时把流截短的（provider 未必抛 AbortError）：按超时定性

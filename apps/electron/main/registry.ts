@@ -38,8 +38,8 @@ import { setupVoiceCommands } from "./voice/ipc";
 import { setupComputerCommands } from "./computer";
 import { setupThemeAgentCommands } from "./theme-agent";
 import { setupQuitCommands } from "./quit";
-import { setImRouterTap } from "./pi-agent";
-import { handleAgentFrame } from "./im/router";
+import { setImRouterTap, setImSessionInterest } from "./pi-agent";
+import { handleAgentFrame, imNeedsSessionFrame } from "./im/router";
 import * as pty from "./pty";
 import * as pi from "./pi-agent";
 
@@ -97,6 +97,7 @@ export function registerAllCommands(): void {
       // 回程聚合失败不影响主 chunk 流
     }
   });
+  setImSessionInterest(imNeedsSessionFrame);
 
   /* pi-agent 桥（对齐 pi_agent.rs commands） */
   register("pi_prompt", (a) => pi.piPrompt(a as any));

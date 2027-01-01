@@ -3,6 +3,7 @@
 import type { ToolCallMessagePartComponent } from "@assistant-ui/react";
 import { GlobeIcon } from "lucide-react";
 import { toolCategory } from "@/lib/tools/tool-category";
+import { toolFailed } from "@/lib/tools/tool-failed";
 import { SandboxBadge, ToolRow } from "./tool-row.aui";
 
 /** 浏览器工具正常走 BrowserToolUI（resolveToolUI 按前缀分发）；这里保留图标兜底，
@@ -32,11 +33,6 @@ function resultText(result: unknown): string {
   if (result == null) return "";
   if (typeof result === "string") return result;
   return JSON.stringify(result, null, 2);
-}
-
-/** sidecar 的失败标记：非零退出码输出 `\n[exit code: N]`，超时输出 `\n[timeout]`（码 0 无标记） */
-function isFailedOutput(text: string): boolean {
-  return /\[exit code: |\[timeout\]/.test(text);
 }
 
 /**
@@ -77,7 +73,7 @@ export const ToolFallback: ToolCallMessagePartComponent = ({
       primary={summary}
       mono
       running={status?.type === "running"}
-      failed={isError === true || (!!output && isFailedOutput(output))}
+      failed={toolFailed(isError, output)}
       output={output}
     />
   );

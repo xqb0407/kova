@@ -26,6 +26,7 @@ import {
   whenThreadIdle,
 } from "../../src/sessions/sessions";
 import {
+  evictIdleOverCap,
   IDLE_RESIDENT_TTL_MS,
   IDLE_SWEEP_INTERVAL_MS,
   listActiveTurnSessions,
@@ -229,6 +230,24 @@ describe("sessions：LRU 驻留上限", () => {
     } finally {
       noteActiveTurn("busy-1", false);
     }
+  });
+
+  test("turn 收尾 evictIdleOverCap 立即回收超额驻留并豁免当前线程", async () => {
+    const total = MAX_RESIDENT_SESSIONS + 3;
+    const ids: string[] = [];
+    for (let i = 0; i < total; i += 1) {
+      const tid = `evict-${i}`;
+      ids.push(tid);
+      noteActiveTurn(tid, true);
+      await resolveSession(tid, undefined, tmp);
+    }
+    expect(running.size).toBeGreaterThan(MAX_RESIDENT_SESSIONS);
+    for (const tid of ids) noteActiveTurn(tid, false);
+    const evicted = evictIdleOverCap("evict-0");
+    expect(evicted).toBeGreaterThan(0);
+    // 豁免线程可多保留一份；其余收敛到上限内
+    expect(running.size).toBeLessThanOrEqual(MAX_RESIDENT_SESSIONS + 1);
+    expect(running.has("evict-0")).toBe(true);
   });
 
   test("touchSession 续龄（LRU 排序依据）", async () => {

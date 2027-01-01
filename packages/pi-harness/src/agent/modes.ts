@@ -74,6 +74,7 @@ import {
 import { autoReviewDenyReason, reviewFactsOf, runAutoReview } from "../permissions/auto-review";
 import {
   classifyShellCommand,
+  isAutoApprovableBashCommand,
   type ShellOperationClass,
 } from "../permissions/shell-policy";
 import { getSandboxConfig } from "../permissions/sandbox-config";
@@ -1476,6 +1477,18 @@ export async function gateToolCall(
   // 与配置类工具（子代理/技能/主题/插件增删）一律放行——写得到工作区外，
   // 与交互式同名档位的语义差着一整条边界
   const autoPolicy = getAutomationPolicy(run.threadId);
+  // Bash 窄白名单只读命令免审批：仅单条本地纯查看命令（ls/cat/head/tail(非-f)/grep/
+  // rg(--no-config)/git status|diff|log 等），无管道/重定向/变量展开/网络请求/分页器/提权。
+  // 注意不能直接用 plan 的 inspect 分类（inspect 含 curl GET、sudo ls 等外部副作用形态）。
+  // modeBeforeToolCall 与 PreToolUse 拦截已在上方生效；无人值守自动化档不豁免。
+  if (
+    !autoPolicy &&
+    context.toolCall.name === "bash" &&
+    typeof (context.args as { command?: unknown })?.command === "string" &&
+    isAutoApprovableBashCommand(String((context.args as { command: string }).command))
+  ) {
+    return undefined;
+  }
   if (autoPolicy && approvalRequiredForTool(context.toolCall.name, context.args)) {
     if (autoPolicy === "full") return undefined;
     if (

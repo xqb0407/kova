@@ -333,6 +333,8 @@ export function listActiveTurnDetails(): { sessionId: string; requestId: string 
  *  驻留期间被驱逐等于静默丢失，照旧拦截。 */
 function isEvictable(threadId: string, run: Running): boolean {
   if (!threadQuiescent(threadId)) return false;
+  // 手动/阈值压缩在跑：compactionPromise 还持有 run/agent 引用，驱逐会打断结算
+  if (run.compactionPromise || run.compactionActive === true) return false;
   // 有排队中的用户输入：等队列跑完再决定，不能把刚排队的会话驱走
   if (queueSnapshot(threadId).length > 0) return false;
   // 运行中的后台 bash 任务 belong 线程：驱逐会丢掉与任务的会话绑定
@@ -500,6 +502,31 @@ export function enforceResidency(justLoaded: string): void {
     logErr("session-evict:", `${tid} -> ${run.sessionId}`);
     excess -= 1;
   }
+}
+
+/**
+ * 轮收尾后立即按驻留上限回收超额空闲会话（不等下一次 resolve / 10min TTL）。
+ * 50 个团队会话同时跑完后仍会驻留 50 份 Agent 状态，这里只保留最近活跃的
+ * `MAX_RESIDENT_SESSIONS` 份；活跃/排队/审批/后台任务/委派中的会话由
+ * isEvictable 豁免。exemptThreadId（刚结束的线程）不驱逐，避免立刻重载。
+ */
+export function evictIdleOverCap(exemptThreadId?: string): number {
+  let excess = running.size - MAX_RESIDENT_SESSIONS;
+  if (excess <= 0) return 0;
+  let evicted = 0;
+  const doomed = [...running.entries()]
+    .filter(([tid, run]) => tid !== exemptThreadId && isEvictable(tid, run))
+    .sort((a, b) => a[1].lastSeenAt - b[1].lastSeenAt);
+  for (const [tid, run] of doomed) {
+    if (excess <= 0) break;
+    dropRun(tid);
+    forgetThreadStates(tid);
+    sendSessionState(run.sessionId, "evicted");
+    logErr("session-evict:", `${tid} -> ${run.sessionId}`);
+    excess -= 1;
+    evicted += 1;
+  }
+  return evicted;
 }
 
 /** 线程静默判定：无在跑轮次（activeTurns/busyThreads）且无活跃请求路由

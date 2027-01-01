@@ -23,6 +23,7 @@ import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
 import { FOLD_ANIMATION_MS, FOLD_EASE } from "@/lib/motion/fold";
 import { SummaryRollText } from "./summary-roll-text";
 import { OdometerText } from "@/components/ui/odometer-number";
+import { useTurnFoldMemory } from "@/lib/panels/fold-expansion-memory";
 
 
 const ReasoningPreviewContext = createContext(false);
@@ -130,14 +131,23 @@ function ReasoningRoot({
 }: ReasoningRootProps) {
   const initialOpenRef = useRef(defaultOpen);
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
+  // 轮次折叠内的展开记忆：外层收起卸载后再次展开时恢复原展开态（跨重挂载生效）
+  const foldMemory = useTurnFoldMemory();
+  const memoryKey = timingKey ? `reasoning:${timingKey}` : "";
   // 折叠根（面板高度在此动画）：滚动由 fold-scroll-coordinator 按折叠动画统一处理
   const collapsibleRef = useRef<HTMLDivElement>(null);
   const allowToggle = useFoldToggleGuard(FOLD_ANIMATION_MS);
 
   const isControlled = controlledOpen !== undefined;
+  const remembered =
+    foldMemory && memoryKey && streaming !== true
+      ? foldMemory.read(memoryKey)
+      : undefined;
   const isOpen = isControlled
     ? controlledOpen
-    : (userOpen ?? (streaming || initialOpenRef.current));
+    : streaming
+      ? true
+      : (userOpen ?? remembered ?? initialOpenRef.current);
   const isPreview = streaming === true && isOpen;
   // 计时跟 timingActive 而不是 streaming：主聊天不传 streaming（保持收起），
   // 但传 timingActive 才能拿到结束后的「思考 · 持续 N 秒」。
@@ -222,9 +232,10 @@ function ReasoningRoot({
       if (!isControlled) {
         setUserOpen(open);
       }
+      if (foldMemory && memoryKey) foldMemory.write(memoryKey, open);
       controlledOnOpenChange?.(open);
     },
-    [allowToggle, onAnimationStart, isControlled, controlledOnOpenChange],
+    [allowToggle, onAnimationStart, isControlled, controlledOnOpenChange, foldMemory, memoryKey],
   );
 
   return (
@@ -470,11 +481,7 @@ function ReasoningContent({
       className={cn(
         "aui-reasoning-content text-muted-foreground relative overflow-hidden text-sm outline-none",
         `group/collapsible-content ${FOLD_EASE} motion-reduce:animate-none`,
-        "data-closed:animate-collapsible-up",
-        "data-open:animate-collapsible-down",
-        "data-closed:fill-mode-forwards",
-        "data-closed:pointer-events-none",
-        "[--tw-duration:var(--animation-duration)]",
+                        "[--tw-duration:var(--animation-duration)]",
         className,
       )}
       style={{

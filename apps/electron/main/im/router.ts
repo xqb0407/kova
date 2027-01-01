@@ -514,6 +514,26 @@ interface ReplyAggregate {
 const pendingReplies = new Map<string, ReplyAggregate[]>();
 /** requestId → 所属聚合（chunk 错误帧即时归因；随聚合同生共死） */
 const pendingByRequest = new Map<string, { sessionId: string; agg: ReplyAggregate }>();
+
+/** prompt 已投递、聚合尚未登记的窗口（按会话计数）：主进程前缀裁剪必须继续
+ *  放行该会话的 message_update。聚合登记放在 piPrompt 应答之后（保证 FIFO
+ *  与 sidecar 实际执行顺序一致），而 IM 累积的是 text_delta——若首帧落在
+ *  这个窗口里被整行裁掉，后续 update 的全量正文也补不回已丢的增量。 */
+const promptDispatchInFlight = new Map<string, number>();
+
+function notePromptDispatch(sessionId: string, delta: 1 | -1): void {
+  const next = (promptDispatchInFlight.get(sessionId) ?? 0) + delta;
+  if (next <= 0) promptDispatchInFlight.delete(sessionId);
+  else promptDispatchInFlight.set(sessionId, next);
+}
+
+/** 主进程前缀裁剪用：该会话是否有 IM 回程在等 thread_event 文本增量 */
+export function imNeedsSessionFrame(sessionId: string): boolean {
+  return (
+    (promptDispatchInFlight.get(sessionId) ?? 0) > 0 ||
+    (pendingReplies.get(sessionId)?.length ?? 0) > 0
+  );
+}
 const REPLY_SETTLE_TIMEOUT_MS = 10 * 60_000;
 
 /** 取队首（当前正在执行的那一轮） */
@@ -1656,6 +1676,10 @@ async function handleInboundInner(msg: ImInboundMessage): Promise<void> {
     sendChain: Promise.resolve(),
   };
   armReplyTimeout(agg);
+  // 投递窗口内先声明「本会话需要 message_update」：聚合要等 piPrompt 应答后
+  // 才登记（FIFO 归属需要），这期间若主进程前缀裁剪把首帧裁掉，IM 累的是
+  // text_delta，补不回前缀。计数只放宽裁剪，不影响聚合登记顺序。
+  notePromptDispatch(sessionId, 1);
   try {
     // 先写入 sidecar，成功后再登记聚合：登记顺序与 sidecar 的实际执行顺序
     // 严格一致（钉住同一会话的多个聊天并发投递时，队首归属不会错位）。
@@ -1680,6 +1704,8 @@ async function handleInboundInner(msg: ImInboundMessage): Promise<void> {
     logWarn(`[im/router] prompt failed: ${e instanceof Error ? e.message : e}`);
     await sendViaChannel(msg.channelId, { chatId: msg.chatId, replyContext: msg.replyContext },
       "消息投递失败，请稍后重试。");
+  } finally {
+    notePromptDispatch(sessionId, -1);
   }
 }
 

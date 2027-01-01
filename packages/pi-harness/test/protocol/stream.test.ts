@@ -393,3 +393,57 @@ describe("大帧 stdout 背压", () => {
     }
   });
 });
+
+describe("onAgentEvent nativeEvents（桌面原生事件客户端）", () => {
+  test("跳过 legacy text/reasoning/tool chunk，只留状态机", async () => {
+    const nativeRun = {
+      ...run,
+      threadId: "th-native",
+      sessionId: "s-native",
+      nativeEvents: true,
+    } as unknown as Running;
+    setActiveReqId("th-native", "r-native");
+    beginRun("th-native");
+    const before = lines.length;
+    try {
+      onAgentEvent(
+        ev({
+          type: "message_update",
+          assistantMessageEvent: { type: "text_start", contentIndex: 0 },
+        }),
+        nativeRun,
+      );
+      onAgentEvent(
+        ev({
+          type: "message_update",
+          assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "x" },
+        }),
+        nativeRun,
+      );
+      onAgentEvent(
+        ev({
+          type: "message_update",
+          assistantMessageEvent: { type: "thinking_start", contentIndex: 1 },
+        }),
+        nativeRun,
+      );
+      onAgentEvent(
+        ev({ type: "tool_execution_start", toolCallId: "t1", toolName: "read", args: {} }),
+        nativeRun,
+      );
+      await onAgentEvent(
+        ev({
+          type: "tool_execution_end",
+          toolCallId: "t1",
+          toolName: "read",
+          result: { content: [] },
+          isError: false,
+        }),
+        nativeRun,
+      );
+      expect(lines.length).toBe(before);
+    } finally {
+      setActiveReqId("th-native", null);
+    }
+  });
+});

@@ -121,6 +121,21 @@ export const handlers: Record<string, CommandHandler> = {
       Promise.all([...running.values()].map((r) => r.agent.waitForIdle())).then(() => undefined),
       new Promise<void>((resolve) => setTimeout(resolve, 5000)),
     ]);
+    // 等 abort 收尾的 agent_end persist 都落定后再排空队列与合并计数
+    // （放在 waitForIdle 之后：之前先 flush 会漏掉收尾轮刚追加的行/计数）。
+    // 2s 上限：磁盘/宿主卡死不能拖住进程退出（未落盘部分由前端重连快照兜底）。
+    await Promise.race([
+      import("../../sessions/transcript")
+        .then(async (m) => {
+          await m.flushAllTranscriptAppends();
+          await m.flushPendingSessionTouches();
+        })
+        .catch((err) => logErr("flush transcript on shutdown failed:", err)),
+      new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 2_000);
+        timer.unref?.();
+      }),
+    ]);
     // 进程退出前清空所有 provider 会话资源（Anthropic message threads、
     // Codex websocket 等）：留着只会拖慢退出/占连接。钩子可能抛，
     // shutdown 不能被它打断

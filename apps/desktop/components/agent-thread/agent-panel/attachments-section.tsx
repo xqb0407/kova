@@ -79,18 +79,18 @@ const AttachmentRow: FC<{ item: ThreadAttachment }> = ({ item }) => {
   );
 
   const body = (
-    <>
+    <div className="flex min-w-0 items-center gap-2.5">
       {thumb}
       <div className="min-w-0 flex-1">
         <div className="text-foreground/90 truncate text-sm leading-snug">
           {item.name}
         </div>
-        <div className="text-muted-foreground mt-0.5 text-xs">
+        <div className="text-muted-foreground mt-0.5 truncate text-xs">
           {typeLabel(item)}
           {isDataImage ? " · 点击放大" : isLocal ? " · 点击预览" : ""}
         </div>
       </div>
-    </>
+    </div>
   );
 
   if (isDataImage) {

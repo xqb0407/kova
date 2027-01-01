@@ -26,6 +26,7 @@ export const enChat: typeof zhChat = {
     showPriority: "Priority section",
     showPinned: "Pinned",
     showScheduled: "Scheduled",
+    showRecent: "Recent",
     restoreDefaults: "Restore defaults",
     markAllRead: "Mark all as read",
     archivePriority: "Archive priority chats",
@@ -131,6 +132,8 @@ export const enChat: typeof zhChat = {
   message: {
     connecting: "Connecting...",
     waitingReply: "Waiting for reply {seconds}s...",
+    waitingModelSlot: "Waiting for a model slot (#{position} in queue)...",
+    waitingModelSlotUnknown: "Waiting for a model slot...",
     thinkingLive: "Thinking",
     thinkingDone: "Thought",
     thinkingDoneDuration: "Thought for {seconds}s",
@@ -185,6 +188,7 @@ export const enChat: typeof zhChat = {
     workCode: "Running {count} code blocks",
     workModify: "Modifying {count} files",
     workBrowser: "Browsing {count} times",
+    workMcp: "Calling {count} MCP tools",
     workSkill: "Loading {count} skills",
     workOpen: "Opening {count} files",
     workOther: "Calling {count} other tools",
@@ -194,6 +198,7 @@ export const enChat: typeof zhChat = {
     workCodeDone: "Ran {count} code blocks",
     workModifyDone: "Modified {count} files",
     workBrowserDone: "Browsed {count} times",
+    workMcpDone: "Called {count} MCP tools",
     workSkillDone: "Loaded {count} skills",
     workOpenDone: "Opened {count} files",
     workOtherDone: "Called {count} other tools",
@@ -671,6 +676,8 @@ export const enChat: typeof zhChat = {
   },
   thread: {
     scrollToBottom: "Scroll to bottom",
+    loadEarlier: "Load earlier history",
+    loadingEarlier: "Loading earlier history…",
   },
   runRecovery: {
     auto: "Previous run was interrupted; resumed automatically",

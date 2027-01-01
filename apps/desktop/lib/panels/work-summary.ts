@@ -53,6 +53,8 @@ export type WorkSummary = {
   /** 去重后的文件数 + 拿不到路径的调用次数（那几次无法去重，按次计） */
   modify: number;
   browser: number;
+  /** MCP 工具（网关 mcp + 直连 mcp__server__tool） */
+  mcp: number;
   skill: number;
   opened: number;
   other: number;
@@ -72,6 +74,7 @@ export function packWorkSummary(
   /** 拿不到 file_path 的编辑调用（去重口径算不进集合，退化成调用次数） */
   let noPathCalls = 0;
   let browser = 0;
+  let mcp = 0;
   let skill = 0;
   let opened = 0;
   let other = 0;
@@ -96,6 +99,9 @@ export function packWorkSummary(
         break;
       case "browser":
         browser += 1;
+        break;
+      case "mcp":
+        mcp += 1;
         break;
       case "modify": {
         const path = toolFilePath(p.args);
@@ -122,6 +128,7 @@ export function packWorkSummary(
     code,
     modify: modifiedFiles.size + noPathCalls,
     browser,
+    mcp,
     skill,
     opened,
     other,

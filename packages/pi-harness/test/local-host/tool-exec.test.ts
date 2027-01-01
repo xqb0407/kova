@@ -6,6 +6,7 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   cancelTool,
+  configureReadStateStore,
   configureToolOutputDir,
   disposeLocalHost,
   handleTool,
@@ -221,7 +222,7 @@ describe("local-host read/write/edit", () => {
         file_path: "big-range.txt",
         edits: [{ oldText: "line 0\nline 1", newText: "changed 0\nchanged 1" }],
       }),
-    ).rejects.toThrow(/read it first/);
+    ).rejects.toThrow(/truncated[\s\S]*offset\/limit/);
     await call("read", dir, { file_path: "big-range.txt", offset: 1, limit: 2 });
     const edited = await call("edit", dir, {
       file_path: "big-range.txt",
@@ -229,6 +230,48 @@ describe("local-host read/write/edit", () => {
     });
     expect(edited.output).toContain("Replaced 1 occurrence");
     expect(readFileSync(join(dir, "big-range.txt"), "utf8")).toContain("changed 0\nchanged 1");
+  });
+
+  test("截断的整读不顶掉已登记的可用视图（读一页→再整读仍可 edit）", async () => {
+    const dir = tempDir();
+    const lines = Array.from({ length: 12_000 }, (_, i) => `line ${i}`);
+    writeFileSync(join(dir, "big-keep.txt"), lines.join("\n"));
+    await call("read", dir, { file_path: "big-keep.txt" });
+    await call("read", dir, { file_path: "big-keep.txt", offset: 1, limit: 2 });
+    // 再整读一次（必然又被截断）：不能把上一步登记的可用视图顶掉
+    const again = await call("read", dir, { file_path: "big-keep.txt" });
+    expect(again.output).toContain("truncated");
+    const edited = await call("edit", dir, {
+      file_path: "big-keep.txt",
+      edits: [{ oldText: "line 0\nline 1", newText: "changed 0\nchanged 1" }],
+    });
+    expect(edited.output).toContain("Replaced 1 occurrence");
+  });
+
+  test("read-state 落盘：重启（重新加载 store）后不用重读即可 edit；文件改过仍要求重读", async () => {
+    const dir = tempDir();
+    const store = join(dir, "read-state.json");
+    writeFileSync(join(dir, "persist.txt"), "hello world");
+    configureReadStateStore(store);
+    await call("read", dir, { file_path: "persist.txt" });
+    // 模拟进程重启：dispose 清空内存并解绑 store，再配一次同一份落盘文件
+    disposeLocalHost();
+    configureReadStateStore(store);
+    const edited = await call("edit", dir, {
+      file_path: "persist.txt",
+      edits: [{ oldText: "hello", newText: "hi" }],
+    });
+    expect(edited.output).toContain("Replaced 1 occurrence");
+    // 再重启，期间文件被外部改过 → 哈希对不上，仍然要求重读
+    disposeLocalHost();
+    configureReadStateStore(store);
+    writeFileSync(join(dir, "persist.txt"), "hi world, edited elsewhere");
+    await expect(
+      call("edit", dir, {
+        file_path: "persist.txt",
+        edits: [{ oldText: "hi world", newText: "bye" }],
+      }),
+    ).rejects.toThrow(/changed since you last read it/);
   });
 
   test("edit 精确替换且 replace_all 生效", async () => {
@@ -397,6 +440,21 @@ describe("local-host bash/task/http", () => {
     const fail = await call("bash", dir, { command: "exit 7" });
     expect(fail.exitCode).toBe(7);
     expect(fail.output).toContain("exit code: 7");
+  });
+
+  test("bash 退出码 1 且无输出：给 no matches 语义，不冒充执行失败", async () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, "a.txt"), "hello\n");
+    const miss = await call("bash", dir, { command: "grep -n needlex a.txt" });
+    expect(miss.exitCode).toBe(1);
+    expect(String(miss.output)).toContain("no stdout");
+    expect(String(miss.output)).toContain("no matches");
+    // 失败标记本身不能改形状：面板/子代理/脚本靠 `[exit code: 1]` 判定失败
+    expect(String(miss.output)).toContain("[exit code: 1]");
+    // 其它非零码保持原文案，不把真正的失败说成「没搜到」
+    const hard = await call("bash", dir, { command: "exit 2" });
+    expect(String(hard.output)).toContain("exit code: 2");
+    expect(String(hard.output)).not.toContain("no stdout");
   });
 
   test("bash runInBackground 返回 taskId，task_output/task_stop 可用", async () => {

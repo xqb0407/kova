@@ -9,6 +9,7 @@
  */
 import type { Api, Context, Message, Model } from "@earendil-works/pi-ai";
 import { logErr } from "../log";
+import { acquireModelRequestSlot } from "../model/concurrency-gate";
 
 /** streamSimple 的最小形状（同 prompt-optimize：只透 signal） */
 type StreamSimpleFn = (
@@ -104,7 +105,10 @@ export async function generateCommitMessage(
   let text = "";
   let stopReason: string | undefined;
   let finalMessageText = "";
+  let release: (() => void) | undefined;
   try {
+    // 用户点击生成提交信息：high 优先；槽位罩住整条流，finally 释放。
+    release = await acquireModelRequestSlot(options?.signal, { priority: "high" });
     for await (const event of streamSimple(model, context, {
       signal: options?.signal,
     })) {
@@ -133,6 +137,8 @@ export async function generateCommitMessage(
       ok: false,
       error: err instanceof Error ? err.message : String(err),
     };
+  } finally {
+    release?.();
   }
   let output = (text || finalMessageText).trim();
   if (!output) {

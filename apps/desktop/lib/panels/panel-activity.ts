@@ -3,6 +3,7 @@
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { useAui, type ThreadMessage } from "@assistant-ui/react";
 import { parseWebSearchResults } from "@/lib/pi/web-search";
+import { toolFailed } from "@/lib/tools/tool-failed";
 
 /**
  * Agent 活动派生层：把当前线程消息流里的 tool-call parts 归并为
@@ -29,10 +30,8 @@ import { parseWebSearchResults } from "@/lib/pi/web-search";
  *    （header 角标 / files / terminal 标签 / activity 视图）零重渲染。
  */
 
-/** sidecar bash 失败标记：非零退出码 `\n[exit code: N]`、超时 `\n[timeout]`（同 ToolFallback 的判定）。
- *  拒绝文本兜底：审批拒绝/hook block 的 reason 会原样成为工具结果（isError 标记
- *  在侧车未升级/旧转录等路径可能缺失），前缀匹配保证这类结果仍判失败 */
-export const FAILED_RE = /\[exit code: \d+\]|\[timeout\]|^User rejected this tool call\./;
+/** 失败判定与正则统一收敛在 `@/lib/tools/tool-failed`（与 tool-row / tool-fallback 同源） */
+export { FAILED_RE } from "@/lib/tools/tool-failed";
 
 export type TerminalEntry = {
   toolCallId: string;
@@ -368,11 +367,11 @@ export function createPanelActivityStore(): PanelActivityStore {
   const byToolCall = new Map<
     string,
     {
-      /** bash：command + 终态指纹；edit/write：old/new/result/err 指纹 */
+      /** bash：command + 终态指纹；edit/write：old/new/result/err 指纹（err 是 isError 三态） */
       a: string | null;
       b: string | null;
       c: string | null;
-      err: boolean;
+      err: boolean | undefined;
       /** 在途/中断分类指纹：分类翻转 ⇒ entry 重建 */
       itp: boolean;
       /** 指纹一致 ⇒ entry 与统计直接复用（含 LCS diff 结果） */
@@ -422,7 +421,7 @@ export function createPanelActivityStore(): PanelActivityStore {
     toolCallId: string,
     command: string,
     result: string | null,
-    err: boolean,
+    err: boolean | undefined,
     interrupted: boolean,
   ): TerminalEntry {
     const hit = byToolCall.get(toolCallId);
@@ -440,7 +439,7 @@ export function createPanelActivityStore(): PanelActivityStore {
       command,
       output: result,
       running: !interrupted && result === null,
-      failed: err || interrupted || (result !== null && FAILED_RE.test(result)),
+      failed: toolFailed(err, result, interrupted),
     };
     if (hit) {
       hit.a = command;
@@ -464,9 +463,9 @@ export function createPanelActivityStore(): PanelActivityStore {
   function cachedFile(
     toolCallId: string,
     op: "edit" | "write",
-    change: { path: string; hunks: FileChangeHunk[] },
+    change: NonNullable<ReturnType<typeof fileChangeHunks>>,
     result: string | null,
-    err: boolean,
+    err: boolean | undefined,
     interrupted: boolean,
   ): { entry: FileChangeEntry } {
     // 预览对：单块即块本身；多块拼接仅供行内 diff 展示（统计按块求和）
@@ -496,7 +495,7 @@ export function createPanelActivityStore(): PanelActivityStore {
       oldText,
       newText,
       running: !interrupted && result === null,
-      failed: err || interrupted || (result !== null && FAILED_RE.test(result)),
+      failed: toolFailed(err, result, interrupted),
       output: result,
       added,
       removed,
@@ -598,7 +597,8 @@ export function createPanelActivityStore(): PanelActivityStore {
       const result = resultText(part.result);
       const done = result !== null;
       const interrupted = !done && !live;
-      const err = part.isError === true;
+      // 三态直接传到判定处：false（明确成功）不再扫文本，见 toolFailed
+      const err = part.isError;
       const id = part.toolCallId;
 
       if (part.toolName === "bash") {

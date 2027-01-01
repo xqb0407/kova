@@ -33,6 +33,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { isPromptUpdateMessage } from "pi-protocol";
 import { getModels } from "../model/model-catalog";
+import { acquireModelRequestSlot } from "../model/concurrency-gate";
 import {
   PROVIDER_SETUP_RETRY_INITIAL_DELAY_MS,
   providerRetryMaxRetries,
@@ -889,15 +890,26 @@ export function defaultSummarize(
         };
       }
       const response = await retryAssistantCall(
-        () =>
-          models.completeSimple(
-            model,
-            {
-              messages: [...messages, instruction],
-              ...(chat.tools.length ? { tools: chat.tools } : {}),
-            } as never,
-            { ...options, maxTokens } as never,
-          ),
+        async () => {
+          // 压缩摘要与聊天流共用全局闸门（high：用户正等这一轮继续，不能排在
+          // 几十个普通会话之后）；槽位只罩住单次 provider 调用，重试退避不占槽。
+          const release = await acquireModelRequestSlot(signal, {
+            sessionId: chat.sessionId,
+            priority: "high",
+          });
+          try {
+            return await models.completeSimple(
+              model,
+              {
+                messages: [...messages, instruction],
+                ...(chat.tools.length ? { tools: chat.tools } : {}),
+              } as never,
+              { ...options, maxTokens } as never,
+            );
+          } finally {
+            release();
+          }
+        },
         retry,
         signal,
         callbacks,

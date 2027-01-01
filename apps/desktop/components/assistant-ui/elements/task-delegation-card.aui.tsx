@@ -10,7 +10,7 @@
  *   打开面板水合后卡片自动补齐状态/模型；
  * - 启动失败：sidecar 用普通文本返回原因、没有 delegationId——红色错误卡，不可点。
  */
-import { useEffect, useState, type FC, type ReactNode } from "react";
+import type { FC, ReactNode } from "react";
 import type { ToolCallMessagePartComponent } from "@assistant-ui/react";
 import {
   openSubagentTab,
@@ -23,6 +23,7 @@ import {
 import { useSubagentEntry } from "@/lib/subagent/subagents";
 import { subagentAvatarRunState } from "@/lib/subagent/aora-avatars";
 import { useModelDisplayName } from "@/lib/pi/pi-models";
+import { useSharedSecondTick } from "@/lib/ui/shared-clock";
 import {
   DelegationCardView,
   DelegationGroup,
@@ -85,13 +86,8 @@ export const TaskDelegationCard: ToolCallMessagePartComponent = ({
     (modelId === "uhp" ? "UHP" : undefined);
 
   const running = run?.status === "running" && !run.expired;
-  // 运行中每秒一拍刷新用时（结算后自动停）
-  const [, setTick] = useState(0);
-  useEffect(() => {
-    if (!running) return;
-    const timer = setInterval(() => setTick((x) => x + 1), 1000);
-    return () => clearInterval(timer);
-  }, [running]);
+  // 运行中每秒一拍刷新用时（结算后自动停）；定时器全应用共享
+  useSharedSecondTick(running);
 
   let cardStatus: DelegationCardStatus;
   if (run) {

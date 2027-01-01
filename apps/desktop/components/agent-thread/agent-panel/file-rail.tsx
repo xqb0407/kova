@@ -34,7 +34,6 @@ import {
   type FileExplorerActions,
 } from "@/components/files/file-explorer";
 import { ExplorerCreateMenu } from "@/components/files/explorer-create-menu";
-import { PANEL_DIVIDER_LINE_CLASS } from "@/components/ui/resizable";
 import {
   getComposerText,
   insertOrAppendDirective,
@@ -330,9 +329,9 @@ export const FileRail: FC<{ cwd: string; activePath: string | null }> = ({
       className={`relative flex shrink-0 flex-col ${dragging ? "select-none" : ""}`}
       style={{ width }}
     >
-      {/* 左缘拖拽把手：6px 命中区骑在边界上（-translate 让中心线压在分界处），
-          视觉与审查面板的 ResizableHandle 同源——常显 1px 细线 + 两端 2rem
-          渐隐，hover/拖动才加粗变深，不再整条涂主题色 */}
+      {/* 左缘拖拽把手：6px 命中区骑在边界上（-translate 让中心线压在分界处）。
+          线常显、通高、不渐隐——两端 2rem 淡出会让人看不出这里有一条分界，
+          得靠鼠标一点点试位置；hover/拖动才加粗变深。 */}
       <div
         role="separator"
         aria-orientation="vertical"
@@ -350,11 +349,10 @@ export const FileRail: FC<{ cwd: string; activePath: string | null }> = ({
       >
         <div
           className={cn(
-            PANEL_DIVIDER_LINE_CLASS,
-            "opacity-100",
+            "pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-border transition-[background-color,width]",
             dragging
               ? "w-0.5 bg-foreground/45"
-              : "bg-border/60 group-hover/rail:w-0.5 group-hover/rail:bg-foreground/25",
+              : "group-hover/rail:w-0.5 group-hover/rail:bg-foreground/25",
           )}
         />
       </div>

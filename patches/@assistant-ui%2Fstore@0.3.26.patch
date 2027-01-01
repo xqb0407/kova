@@ -1,0 +1,27 @@
+diff --git a/dist/utils/thread-viewport-auto-scroll.js b/dist/utils/thread-viewport-auto-scroll.js
+index b492b315f4c9f9955315f8aff5da73b3276a40aa..b1b52f097e1e7fcba3f0a5b09ecfc10be54697cd 100644
+--- a/dist/utils/thread-viewport-auto-scroll.js
++++ b/dist/utils/thread-viewport-auto-scroll.js
+@@ -108,6 +108,13 @@ const createThreadViewportAutoScroll = (input) => {
+ 	};
+ 	const handleScroll = ({ preserveFollow = false, insetShrank = false, userScroll = false } = {}) => {
+ 		if (!element) return;
++		// [kova patch] 折叠动画挂起期间：同步几何基准，不写滚动、不翻转 followBottom/intent
++		if (element.hasAttribute("data-fold-suspend")) {
++			atNativeBottom = isViewportAtBottom(element);
++			lastScrollTop = element.scrollTop;
++			lastScrollHeight = element.scrollHeight;
++			return;
++		}
+ 		anchor.releaseIfScrolled(element);
+ 		const { autoScroll, holdFollow } = input.getOptions();
+ 		atNativeBottom = isViewportAtBottom(element);
+@@ -142,6 +149,8 @@ const createThreadViewportAutoScroll = (input) => {
+ 	const onScroll = () => handleScroll({ userScroll: upwardInput });
+ 	const followGrowth = () => {
+ 		if (frame !== null) return;
++		// [kova patch] 折叠动画挂起期间暂停 followGrowth（与折叠滚动补偿互不干扰）
++		if (element?.hasAttribute("data-fold-suspend")) return;
+ 		const { autoScroll, holdFollow } = input.getOptions();
+ 		if (intent && holdFollow) intent = null;
+ 		else if (intent) scrollToBottom(intent);

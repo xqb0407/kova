@@ -118,22 +118,26 @@ function contentHash(buf: Buffer): string {
 /** read-state 键：把同一文件的不同路径写法归到同一项——相对/绝对、`..`、
  *  分隔符、symlink 别名与 Windows 大小写（文件操作仍用原路径，只影响去重台账）。
  *  否则同一文件换种写法会让 read 去重漏报 Wasted call。 */
-function readStateKey(full: string): string {
+function readStateKey(full: string, owner?: string): string {
   let resolved: string;
   try {
     resolved = realpathSync(full);
   } catch {
     resolved = resolveReal(full);
   }
-  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+  const pathKey = process.platform === "win32" ? resolved.toLowerCase() : resolved;
+  // read-state 按会话（threadId，即信封 owner）隔离：A 会话读过的文件不能让 B 会话
+  // 直接覆盖而不触发「未读先写」保护（同目录并发会话最常见的事故源之一）。
+  return `${owner ?? ""}\u0000${pathKey}`;
 }
 
 function recordContent(
   full: string,
   bytes: Buffer,
   meta: { source: ReadStateEntry["source"]; offset?: number; limit?: number; truncated?: boolean },
+  owner?: string,
 ): void {
-  const key = readStateKey(full);
+  const key = readStateKey(full, owner);
   const fresh = !readState.entries.has(key);
   readState.entries.set(key, { hash: contentHash(bytes), ...meta });
   if (fresh) {
@@ -151,23 +155,126 @@ function recordContent(
     const old = readState.order.shift();
     if (old !== undefined) readState.entries.delete(old);
   }
+  persistReadState();
+}
+
+/* --------------------------- read-state 落盘恢复 --------------------------- */
+
+/** 落盘文件（null = 只走内存，不落盘：未配置/测试）。 */
+let readStateFile: string | null = null;
+/** 文件里最多留最近多少条：写盘成本与恢复覆盖面的折中。 */
+const READ_STATE_PERSIST_LIMIT = 256;
+
+type PersistedReadStateRow = {
+  key: string;
+  hash: string;
+  source: ReadStateEntry["source"];
+  offset?: number;
+  limit?: number;
+};
+
+/**
+ * 配置 read-state 落盘文件并灌回内存（幂等：同一路径只加载一次；传 null 清空）。
+ *
+ * 为什么需要：readState 原本只在内存，进程一换就清空（桌面工具 worker 空闲
+ * 回收、应用重启、ACP 重连），之前读过的文件全变成「未读」，编辑即被
+ * read it first 拒掉。这里把可用视图按 owner + 路径落一份 JSON（只有路径与
+ * sha256，不含正文），新进程灌回 Map：哈希仍要与当前磁盘字节一致才放行，
+ * 重启期间被改过的文件照样要求重读。截断视图不落盘（它本来就不能当写前依据）。
+ */
+export function configureReadStateStore(file: string | null): void {
+  if (file === readStateFile) return;
+  readStateFile = file;
+  readState.entries.clear();
+  readState.order.length = 0;
+  if (!file) return;
+  let raw: string;
+  try {
+    raw = readFileSync(file, "utf8");
+  } catch {
+    return; // 首次运行/文件不存在：空表起步
+  }
+  let rows: unknown;
+  try {
+    rows = JSON.parse(raw);
+  } catch {
+    return; // 损坏的文件当不存在：下次写入会重建
+  }
+  if (!Array.isArray(rows)) return;
+  for (const row of rows) {
+    if (!row || typeof row !== "object") continue;
+    const r = row as Partial<PersistedReadStateRow>;
+    if (typeof r.key !== "string" || typeof r.hash !== "string") continue;
+    if (r.source !== "read" && r.source !== "write" && r.source !== "edit" && r.source !== "bash") continue;
+    if (readState.entries.has(r.key)) continue;
+    readState.entries.set(r.key, {
+      hash: r.hash,
+      source: r.source,
+      ...(typeof r.offset === "number" ? { offset: r.offset } : {}),
+      ...(typeof r.limit === "number" ? { limit: r.limit } : {}),
+    });
+    readState.order.push(r.key);
+  }
+  // 文件里的顺序即 LRU 顺序（旧→新）；超容量从最旧开始丢
+  while (readState.order.length > readStateCap) {
+    const old = readState.order.shift();
+    if (old !== undefined) readState.entries.delete(old);
+  }
+}
+
+/** 把当前可用视图写盘（尽力而为：失败静默，不影响工具结果）。 */
+function persistReadState(): void {
+  const file = readStateFile;
+  if (!file) return;
+  try {
+    const rows: PersistedReadStateRow[] = [];
+    for (const key of readState.order.slice(-READ_STATE_PERSIST_LIMIT)) {
+      const entry = readState.entries.get(key);
+      if (!entry || entry.truncated) continue;
+      rows.push({
+        key,
+        hash: entry.hash,
+        source: entry.source,
+        ...(entry.offset === undefined ? {} : { offset: entry.offset }),
+        ...(entry.limit === undefined ? {} : { limit: entry.limit }),
+      });
+    }
+    mkdirSync(dirname(file), { recursive: true });
+    // 原子写：进程被杀在写盘途中时，宁可留下一份旧状态（哈希对不上会要求重读），
+    // 也不要写半截 JSON —— 损坏文件会被当成空表，等于整个状态都丢了
+    // （下面捕获后静默，与直接 writeFileSync 失败同口径）
+    writeFileAtomic(file, Buffer.from(JSON.stringify(rows), "utf8"));
+  } catch {
+    /* 落盘失败只影响下次重启后的恢复，静默 */
+  }
 }
 
 /**
- * 写前读状态守卫：已有文件必须在本进程内被完整读过（Read/Write/Edit 或可信的
- * Bash 读命令回填的记录），且磁盘内容自那以后没有变化；未读或被截断的读视图
- * 要求先重读，内容变更要求重读后再改。
+ * 写前读状态守卫：已有文件须在本会话有非截断的读视图（Read/Write/Edit 或可信的
+ * Bash 读命令回填；带 offset/limit 的局部读也算——放宽是为了大文件分页读完一页
+ * 即可改，真正的防覆盖底线是下面的 contentHash 必须与磁盘现值一致）。
+ * 未读或仅截断读视图要求先读一页；内容变更要求重读后再改。
  */
 function ensureReadStateBytes(
   full: string,
   filePath: string,
   verb: string,
   current: Buffer,
+  owner?: string,
 ): void {
-  const entry = readState.entries.get(readStateKey(full));
-  if (!entry || entry.truncated) {
+  const entry = readState.entries.get(readStateKey(full, owner));
+  if (!entry) {
     throw new Error(
       `refusing to ${verb} ${filePath}: read it first, then retry. (Never overwrite a file you have not read in this session.)`,
+    );
+  }
+  // 截断与“没读过”分开报：文件大于单次读上限（MAX_READ_BYTES）时整读必然截断，
+  // 只说 read it first 会让人反复整读、反复被拒。带 offset/limit 读任意一页
+  // 即登记为可用视图（range 视图不算截断），随后即可写。
+  if (entry.truncated) {
+    throw new Error(
+      `refusing to ${verb} ${filePath}: your last read was truncated (file is ${current.length} bytes, one read returns at most ${MAX_READ_BYTES}). ` +
+        "Read any page with offset/limit — a single page is enough to satisfy this check — then retry.",
     );
   }
   if (entry.hash !== contentHash(current)) {
@@ -177,9 +284,9 @@ function ensureReadStateBytes(
   }
 }
 
-function ensureReadState(full: string, filePath: string, verb: string): void {
+function ensureReadState(full: string, filePath: string, verb: string, owner?: string): void {
   try {
-    ensureReadStateBytes(full, filePath, verb, readFileSync(full));
+    ensureReadStateBytes(full, filePath, verb, readFileSync(full), owner);
   } catch (e) {
     if (e instanceof Error && e.message.startsWith("refusing")) throw e;
     // 不存在/不可读：交给真正的写路径报错，守卫不抢答
@@ -420,6 +527,7 @@ function backfillReadStateFromBash(
   cwd: string,
   command: string,
   sandbox?: SandboxPlan,
+  owner?: string,
 ): void {
   let sources: BashReadSource[];
   try {
@@ -436,7 +544,7 @@ function backfillReadStateFromBash(
       if (!stat.isFile() || stat.size > MAX_BASH_BACKFILL_BYTES) continue;
       const bytes = readFileSync(full);
       if (bytes.subarray(0, Math.min(bytes.length, 64 * 1024)).includes(0)) continue;
-      recordContent(full, bytes, { source: "bash" });
+      recordContent(full, bytes, { source: "bash" }, owner);
     } catch {
       // Bash 已返回，回填失败不能改变结果
     }
@@ -519,6 +627,9 @@ export function disposeLocalHost(): void {
   bgTasks.clear();
   readState.entries.clear();
   readState.order.length = 0;
+  // 落盘文件仍留在磁盘（下次启动要灌回）；只把“已加载”指针解开，
+  // 让重新 install 时 configureReadStateStore 同一路径能再加载一次
+  readStateFile = null;
 }
 
 /** 在飞前台工具数（切换任务产物位置前的忙判定：有工具在跑就不搬目录） */
@@ -881,7 +992,11 @@ async function runBash(
           : timedOut
             ? `\n[could not be moved to background after ${waitWindowLabel(timeoutMs)} — the process was killed before completion. Output above is what was collected before the kill. For long-running commands pass runInBackground:true and poll with task_output, or split the work into shorter steps.]`
             : `\n[terminated by signal after ${elapsedSeconds}s — exit code unavailable. Output above is what was collected. If this was intentional, ignore; otherwise check the command for a stray kill/self-termination.]`
-        : `\n[exit code: ${exitCode}]`;
+        : exitCode === 1 && out.trim() === ""
+          ? // 保留 `[exit code: 1]` 原样形状：结构化 isError 优先（bashExitIsFailure 已对
+            // 这类输出豁免置位），文本标记退为旧转录/外部读方兜底；不能改形状。
+            `\n[exit code: 1] no stdout — for grep/rg/find/diff/test this usually means "no matches" / "false", not a failure: do not conclude that a file or the repo changed.`
+          : `\n[exit code: ${exitCode}]`;
   const sandboxHint =
     backend === "seatbelt" && exitCode !== null && exitCode !== 0
       ? "\n[sandbox] write isolation is active; 'Operation not permitted' means the path is outside the allowed write roots."
@@ -908,7 +1023,7 @@ async function runBash(
     exitCode !== 0 &&
     /Operation not permitted|Permission denied/i.test(out);
   if (!cancelled && exitCode === 0 && !truncated) {
-    backfillReadStateFromBash(cwd, command, sandbox);
+    backfillReadStateFromBash(cwd, command, sandbox, owner);
   }
   guard.release();
   return {
@@ -919,6 +1034,10 @@ async function runBash(
     // 等待窗口到点后转后台失败回落杀进程才带 timedOut；输出超限杀进程与用户取消
     // 都不是。cancelled 优先：用户中断语义压过等待窗口到点。
     timedOut: timedOut && !cancelled,
+    // 收集到的 stdout/stderr 是否为空（不含末尾追加的状态标记）：给包层
+    // 「exit 1 且无输出 = grep/diff 的语义，不算失败」提供结构化判据，
+    // 不必去扫输出文本里自己刚追加的那句标记。
+    noOutput: out.trim().length === 0,
     ...(fullOutputPath ? { fullOutputPath } : {}),
     sandbox: sandboxInfo(sandbox, backend, sandboxDenied ? "write" : undefined),
   };
@@ -1082,7 +1201,12 @@ async function handleTaskOutput(inner: any, owner: string, guard: CancelGuard): 
       : task.exitCode === null
         ? ""
         : `\n[exited with code ${task.exitCode}]`;
-  return { output: `${out}${status}`, running: task.running, exitCode: task.exitCode };
+  return {
+    output: `${out}${status}`,
+    running: task.running,
+    exitCode: task.exitCode,
+    noOutput: out.trim().length === 0,
+  };
 }
 
 function handleTaskStop(inner: any, owner: string): any {
@@ -1114,7 +1238,7 @@ function readTextFile(cwd: string, filePath: string): { raw: Buffer; full: strin
 const FILE_STATE_FRESH_SUFFIX =
   " (file state is current in your context — no need to Read it back)";
 
-function handleRead(inner: any, sandbox?: SandboxPlan): any {
+function handleRead(inner: any, sandbox?: SandboxPlan, owner?: string): any {
   const filePath = strParam(inner, "file_path");
   const cwd = typeof inner?.cwd === "string" ? inner.cwd : "";
   assertReadAllowed(sandbox, cwd, filePath);
@@ -1131,7 +1255,7 @@ function handleRead(inner: any, sandbox?: SandboxPlan): any {
         sandbox: sandboxMeta,
       };
     }
-    recordContent(full, raw, { source: "read" });
+    recordContent(full, raw, { source: "read" }, owner);
     return {
       output: `Image attached: ${mime}, ${Math.floor(raw.length / 1024)} KB`,
       base64: raw.toString("base64"),
@@ -1146,7 +1270,7 @@ function handleRead(inner: any, sandbox?: SandboxPlan): any {
   // 全文重读的显式纠偏：只有上一次「完整、未截断的 Read」且内容哈希一致时才
   // 返回 Wasted call；Write/Edit 之后、局部读之后或上次输出被截断时，模型都
   // 没有完整看过当前内容，必须正常返回正文。带 offset/limit 的读取一律放行。
-  const cached = readState.entries.get(readStateKey(full));
+  const cached = readState.entries.get(readStateKey(full, owner));
   if (
     inner?.offset === undefined &&
     inner?.limit === undefined &&
@@ -1197,16 +1321,25 @@ function handleRead(inner: any, sandbox?: SandboxPlan): any {
     // 续读路标：按保留文本的换行数推出下一行号（截断可能切在半行上，next 是
     // 近似值——差一行无妨，模型带 offset 重读自然对齐）
     const nextOffset = start + kept.split("\n").length;
-    slice = `${kept}\n…[truncated — continue with offset=${nextOffset} and a limit, or search for the specific section instead]`;
+    slice = `${kept}\n…[truncated at ${MAX_READ_BYTES} bytes — continue with offset=${nextOffset} and a limit, or search for the specific section instead. This truncated view blocks Write/Edit; reading any single page (offset/limit) clears it.]`;
   }
   const more =
     end < allLines.length ? `\n…[${allLines.length - end} more lines, total ${allLines.length}]` : "";
   const fullRead = inner?.offset === undefined && inner?.limit === undefined;
-  recordContent(full, raw, {
-    source: "read",
-    ...(fullRead ? {} : { offset, limit }),
-    ...(truncated ? { truncated: true } : {}),
-  });
+  // 截断视图只登记“读过但没看全”：已有未截断且内容一致的记录时别顶掉它——
+  // 否则「读一页 → 整读确认」会把可写状态弄丢，大文件又得重新分页。
+  const keepUsable =
+    truncated &&
+    cached !== undefined &&
+    cached.truncated !== true &&
+    cached.hash === contentHash(raw);
+  if (!keepUsable) {
+    recordContent(full, raw, {
+      source: "read",
+      ...(fullRead ? {} : { offset, limit }),
+      ...(truncated ? { truncated: true } : {}),
+    }, owner);
+  }
   return { output: `${slice}${more}`, totalLines: allLines.length, sandbox: sandboxMeta };
 }
 
@@ -1292,7 +1425,7 @@ function isAtomicWriteBlocked(e: unknown): boolean {
   return code === "EACCES" || code === "EPERM" || code === "EBUSY" || code === "ENAMETOOLONG";
 }
 
-function handleWrite(inner: any, sandbox?: SandboxPlan): any {
+function handleWrite(inner: any, sandbox?: SandboxPlan, owner?: string): any {
   const filePath = strParam(inner, "file_path");
   const content = strParam(inner, "content");
   const cwd = typeof inner?.cwd === "string" ? inner.cwd : "";
@@ -1308,7 +1441,7 @@ function handleWrite(inner: any, sandbox?: SandboxPlan): any {
   } catch {
     isFile = false;
   }
-  if (isFile) ensureReadState(full, filePath, append ? "append to" : "overwrite");
+  if (isFile) ensureReadState(full, filePath, append ? "append to" : "overwrite", owner);
   if (append && isFile) {
     // append 的片段单独 parse 必然失败（如 JSON 中段），要校验“已有内容 + 本次追加”
     let existing = "";
@@ -1338,7 +1471,7 @@ function handleWrite(inner: any, sandbox?: SandboxPlan): any {
       throw new Error(`failed to append ${filePath}: ${e?.message ?? e}`);
     }
     try {
-      recordContent(full, readFileSync(full), { source: "write" });
+      recordContent(full, readFileSync(full), { source: "write" }, owner);
     } catch {
       /* ignore */
     }
@@ -1352,7 +1485,7 @@ function handleWrite(inner: any, sandbox?: SandboxPlan): any {
   } catch (e: any) {
     throw new Error(`failed to write ${filePath}: ${e?.message ?? e}`);
   }
-  recordContent(full, bytes, { source: "write" });
+  recordContent(full, bytes, { source: "write" }, owner);
   return {
     output: `Wrote ${bytes.length} bytes to ${filePath}${FILE_STATE_FRESH_SUFFIX}`,
     sandbox: sandboxMeta,
@@ -1389,7 +1522,7 @@ function normalizeEditMembers(inner: any): {
   return { members, replaceAll: inner?.replace_all === true };
 }
 
-function handleEdit(inner: any, sandbox?: SandboxPlan): any {
+function handleEdit(inner: any, sandbox?: SandboxPlan, owner?: string): any {
   const filePath = strParam(inner, "file_path");
   const { members, replaceAll } = normalizeEditMembers(inner);
   if (members.length === 0) {
@@ -1405,7 +1538,7 @@ function handleEdit(inner: any, sandbox?: SandboxPlan): any {
   if (raw.subarray(0, Math.min(raw.length, 64 * 1024)).includes(0)) {
     throw new Error(`${filePath} is a binary file and cannot be edited as text`);
   }
-  ensureReadStateBytes(full, filePath, "edit", raw);
+  ensureReadStateBytes(full, filePath, "edit", raw, owner);
   assertNoSymlinkEscape(cwd, full, "edit");
   const text = raw.toString("utf8");
   // 单成员（含 replace_all 语义）走原单条管线：文案与行为逐字节不变；
@@ -1424,7 +1557,7 @@ function handleEdit(inner: any, sandbox?: SandboxPlan): any {
     } catch (e: any) {
       throw new Error(`failed to write ${filePath}: ${e?.message ?? e}`);
     }
-    recordContent(full, bytes, { source: "edit" });
+    recordContent(full, bytes, { source: "edit" }, owner);
     return {
       output: `Replaced ${count} occurrence(s) in ${filePath}${editMatchedNote(strategy)}${FILE_STATE_FRESH_SUFFIX}`,
       sandbox: sandboxMeta,
@@ -1440,7 +1573,7 @@ function handleEdit(inner: any, sandbox?: SandboxPlan): any {
   } catch (e: any) {
     throw new Error(`failed to write ${filePath}: ${e?.message ?? e}`);
   }
-  recordContent(full, bytes, { source: "edit" });
+  recordContent(full, bytes, { source: "edit" }, owner);
   const note = applied.notes.length > 0 ? ` (${applied.notes.join("; ")})` : "";
   return {
     output: `Successfully replaced ${applied.count} block(s) in ${filePath}${note}${FILE_STATE_FRESH_SUFFIX}`,
@@ -1613,11 +1746,11 @@ export async function handleTool(
       case "task_stop":
         return handleTaskStop(inner, envelopeOwner);
       case "read":
-        return handleRead(inner, sandbox);
+        return handleRead(inner, sandbox, envelopeOwner);
       case "write":
-        return handleWrite(inner, sandbox);
+        return handleWrite(inner, sandbox, envelopeOwner);
       case "edit":
-        return handleEdit(inner, sandbox);
+        return handleEdit(inner, sandbox, envelopeOwner);
       case "http":
         return handleHttp(inner, sandbox, signal);
       case "screenshot":

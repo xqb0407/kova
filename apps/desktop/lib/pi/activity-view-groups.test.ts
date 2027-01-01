@@ -14,38 +14,47 @@ function sources(
   };
 }
 
-describe("buildActivityViewGroups", () => {
-  test("优先事项收非 idle 并按权重排；最近区只收窗口内且不重复", () => {
-    const now = new Date("2026-12-27T12:00:00").getTime();
+describe("buildActivityViewGroups（类别分区：优先事项 / 置顶 / 定时任务）", () => {
+  test("默认只出类别分区：优先事项、置顶、定时任务互不重复；普通 idle 会话不进入日期列表", () => {
+    const now = new Date("2026-12-28T12:00:00").getTime();
     const items = [
-      { index: 0, threadId: "t0", sessionId: "s-idle-recent", lastActivityAt: now - 10 * 60_000, isPinned: false },
-      { index: 1, threadId: "t1", sessionId: "s-idle-old", lastActivityAt: now - 8 * 86400_000, isPinned: false },
-      { index: 2, threadId: "t2", sessionId: "s-unread", lastActivityAt: now - 20 * 3600_000, isPinned: false },
-      { index: 3, threadId: "t3", sessionId: "s-approval", lastActivityAt: now - 30 * 3600_000, isPinned: false },
-      { index: 4, threadId: "t4", sessionId: "s-pinned", lastActivityAt: now - 60_000, isPinned: true },
+      { index: 0, threadId: "t0", sessionId: "idle-normal", lastActivityAt: now - 10 * 60_000, isPinned: false },
+      { index: 1, threadId: "t1", sessionId: "idle-pinned", lastActivityAt: now - 20 * 60_000, isPinned: true },
+      { index: 2, threadId: "t2", sessionId: "unread-normal", lastActivityAt: now - 30 * 60_000, isPinned: false },
+      { index: 3, threadId: "t3", sessionId: "approval-sched", lastActivityAt: now - 5 * 60_000, isPinned: false, isScheduled: true },
+      { index: 4, threadId: "t4", sessionId: "idle-sched", lastActivityAt: now - 40 * 60_000, isPinned: false, isScheduled: true },
+      { index: 5, threadId: "t5", sessionId: "unread-pinned", lastActivityAt: now - 60 * 60_000, isPinned: true },
     ];
     const res = buildActivityViewGroups({
       items,
       sources: sources({
-        unread: new Set(["s-unread"]),
-        pending: new Map([["s-approval", "approval" as const]]),
+        unread: new Set(["unread-normal", "unread-pinned"]),
+        pending: new Map([["approval-sched", "approval" as const]]),
       }),
       activatedAt: now,
       showPriority: true,
       showPinned: true,
+      showScheduled: true,
       nowMs: now,
     });
-    expect(res.priority.map((i) => i.sessionId)).toEqual(["s-approval", "s-unread"]);
-    expect(res.pinned.map((i) => i.sessionId)).toEqual(["s-pinned"]);
-    expect(res.recent.flatMap((g) => g.items.map((i) => i.sessionId))).toEqual([
-      "s-idle-recent",
+
+    expect(res.priority.map((i) => i.sessionId)).toEqual([
+      "approval-sched",
+      "unread-normal",
+      "unread-pinned",
     ]);
+    expect(res.pinned.map((i) => i.sessionId)).toEqual(["idle-pinned"]);
+    expect(res.scheduled.map((i) => i.sessionId)).toEqual(["idle-sched"]);
+    expect(res.recent).toEqual([]);
+    // 普通 idle 且非置顶非定时的会话默认完全不出现
+    expect(res.visibleCount).toBe(5);
   });
 
-  test("pinned 会话若在优先区则不重复出现在置顶区", () => {
+  test("菜单显隐开关各自独立：关掉定时任务分区后定时会话不进优先/置顶", () => {
     const now = Date.now();
     const items = [
-      { index: 0, threadId: "t0", sessionId: "s1", lastActivityAt: now, isPinned: true },
+      { index: 0, threadId: "t1", sessionId: "s1", lastActivityAt: now, isPinned: false, isScheduled: true },
+      { index: 1, threadId: "t2", sessionId: "s2", lastActivityAt: now, isPinned: true, isScheduled: false },
     ];
     const res = buildActivityViewGroups({
       items,
@@ -53,120 +62,82 @@ describe("buildActivityViewGroups", () => {
       activatedAt: now,
       showPriority: true,
       showPinned: true,
-      nowMs: now,
-    });
-    expect(res.priority.map((i) => i.sessionId)).toEqual(["s1"]);
-    expect(res.pinned).toEqual([]);
-  });
-
-  test("全部已读后优先区为空，最近区仍保留窗口内会话", () => {
-    const now = Date.now();
-    const items = [
-      { index: 0, threadId: "t0", sessionId: "s1", lastActivityAt: now, isPinned: false },
-    ];
-    const res = buildActivityViewGroups({
-      items,
-      sources: sources(),
-      activatedAt: now,
-      showPriority: true,
-      showPinned: false,
-      nowMs: now,
-    });
-    expect(res.priority).toEqual([]);
-    expect(res.recent).toHaveLength(1);
-  });
-
-  test("关闭优先事项分区时，优先事项会话与超窗口的旧会话都完整进入最近列表", () => {
-    const now = Date.now();
-    const items = [
-      { index: 0, threadId: "t0", sessionId: "s1", lastActivityAt: now, isPinned: false },
-      { index: 1, threadId: "t1", sessionId: "s2-old", lastActivityAt: now - 20 * 86400_000, isPinned: false },
-    ];
-    const res = buildActivityViewGroups({
-      items,
-      sources: sources({ unread: new Set(["s1"]) }),
-      activatedAt: now,
-      showPriority: false,
-      showPinned: false,
-      nowMs: now,
-    });
-    expect(res.priority).toEqual([]);
-    expect(res.recent.flatMap((g) => g.items.map((i) => i.sessionId))).toEqual([
-      "s1",
-      "s2-old",
-    ]);
-  });
-
-  test("跨天会话按本地自然日拆成多个组（近 7 天窗口覆盖到星期二的会话）", () => {
-    // 今天是 2026-12-28（周一），近 7 天窗口从 12-22（周二）0 点起
-    const now = new Date("2026-12-28T12:00:00").getTime();
-    const items = [
-      { index: 0, threadId: "t0", sessionId: "today", lastActivityAt: new Date("2026-12-28T09:00:00").getTime(), isPinned: false },
-      { index: 1, threadId: "t1", sessionId: "yesterday", lastActivityAt: new Date("2026-12-27T20:00:00").getTime(), isPinned: false },
-      { index: 2, threadId: "t2", sessionId: "tuesday", lastActivityAt: new Date("2026-12-22T20:00:00").getTime(), isPinned: false },
-      { index: 3, threadId: "t3", sessionId: "too-old", lastActivityAt: new Date("2026-12-20T20:00:00").getTime(), isPinned: false },
-    ];
-    const res = buildActivityViewGroups({
-      items,
-      sources: sources(),
-      activatedAt: now,
-      showPriority: true,
-      showPinned: false,
-      nowMs: now,
-    });
-    expect(res.recent.map((g) => g.relativeDay)).toEqual(["today", "yesterday", "weekday"]);
-    expect(res.recent[2]!.items.map((i) => i.sessionId)).toEqual(["tuesday"]);
-  });
-
-  test("定时任务显隐：默认排除定时会话，勾选 showScheduled 后才进优先/最近", () => {
-    const now = Date.now();
-    const items = [
-      { index: 0, threadId: "t0", sessionId: "sched-unread", lastActivityAt: now, isPinned: false, isScheduled: true },
-      { index: 1, threadId: "t1", sessionId: "sched-idle", lastActivityAt: now - 60_000, isPinned: false, isScheduled: true },
-      { index: 2, threadId: "t2", sessionId: "human-idle", lastActivityAt: now - 30_000, isPinned: false, isScheduled: false },
-    ];
-    const src = sources({ unread: new Set(["sched-unread"]) });
-    const hidden = buildActivityViewGroups({
-      items,
-      sources: src,
-      activatedAt: now,
-      showPriority: true,
-      showPinned: false,
       showScheduled: false,
       nowMs: now,
     });
-    expect(hidden.priority).toEqual([]);
-    expect(hidden.recent.flatMap((g) => g.items.map((i) => i.sessionId))).toEqual(["human-idle"]);
+    // 未读的定时会话仍属「优先事项」注意力状态
+    expect(res.priority.map((i) => i.sessionId)).toEqual(["s1"]);
+    expect(res.scheduled).toEqual([]);
+    expect(res.pinned.map((i) => i.sessionId)).toEqual(["s2"]);
+  });
 
-    const shown = buildActivityViewGroups({
+  test("showRecent 开启时，近 3 天（今天/昨天/前天）普通 idle 会话按自然日列在最近区，超 3 天不显示", () => {
+    const now = new Date("2026-12-28T12:00:00").getTime();
+    const yesterday = new Date("2026-12-27T20:00:00").getTime();
+    const dayBeforeYesterday = new Date("2026-12-26T08:00:00").getTime();
+    const tooOld = new Date("2026-12-25T23:59:00").getTime();
+    const items = [
+      { index: 0, threadId: "t0", sessionId: "s-today", lastActivityAt: now - 60_000, isPinned: false },
+      { index: 1, threadId: "t1", sessionId: "s-yesterday", lastActivityAt: yesterday, isPinned: false },
+      { index: 2, threadId: "t2", sessionId: "s-unread", lastActivityAt: now, isPinned: false },
+      { index: 3, threadId: "t3", sessionId: "s-dby", lastActivityAt: dayBeforeYesterday, isPinned: false },
+      { index: 4, threadId: "t4", sessionId: "s-old", lastActivityAt: tooOld, isPinned: false },
+    ];
+    const res = buildActivityViewGroups({
       items,
-      sources: src,
+      sources: sources({ unread: new Set(["s-unread"]) }),
       activatedAt: now,
       showPriority: true,
-      showPinned: false,
+      showPinned: true,
       showScheduled: true,
+      showRecent: true,
       nowMs: now,
     });
-    expect(shown.priority.map((i) => i.sessionId)).toEqual(["sched-unread"]);
-    expect(shown.recent.flatMap((g) => g.items.map((i) => i.sessionId)).sort()).toEqual([
-      "human-idle",
-      "sched-idle",
+    expect(res.priority.map((i) => i.sessionId)).toEqual(["s-unread"]);
+    expect(res.recent.map((g) => [g.relativeDay, g.items.map((i) => i.sessionId)])).toEqual([
+      ["today", ["s-today"]],
+      ["yesterday", ["s-yesterday"]],
+      ["weekday", ["s-dby"]],
     ]);
   });
 
-  test("activity-view store：开关记录 activatedAt，选项持久化接口可用", async () => {
+  test("定时任务未勾选 showScheduled 且 showRecent 开启时：idle 定时会话仍不混入最近区", () => {
+    const now = Date.now();
+    const items = [
+      { index: 0, threadId: "t0", sessionId: "sched-idle", lastActivityAt: now, isPinned: false, isScheduled: true },
+      { index: 1, threadId: "t1", sessionId: "human-idle", lastActivityAt: now - 1000, isPinned: false },
+    ];
+    const res = buildActivityViewGroups({
+      items,
+      sources: sources(),
+      activatedAt: now,
+      showPriority: true,
+      showPinned: true,
+      showScheduled: false,
+      showRecent: true,
+      nowMs: now,
+    });
+    expect(res.scheduled).toEqual([]);
+    expect(res.recent.flatMap((g) => g.items.map((i) => i.sessionId))).toEqual(["human-idle"]);
+  });
+
+  test("activity-view store：默认三项类别开、最近关；选项持久化接口可用", async () => {
     const mod = await import("./pi-activity-view");
     mod.__resetActivityViewForTest();
+    expect(mod.getActivityViewState().showPriority).toBe(true);
+    expect(mod.getActivityViewState().showPinned).toBe(true);
+    expect(mod.getActivityViewState().showScheduled).toBe(true);
+    expect(mod.getActivityViewState().showRecent).toBe(false);
+
     mod.setActivityViewEnabled(true, 12345);
     expect(mod.getActivityViewState().enabled).toBe(true);
     expect(mod.getActivityViewState().activatedAt).toBe(12345);
-    mod.setActivityViewOption("showPinned", true);
-    expect(mod.getActivityViewState().showPinned).toBe(true);
+    mod.setActivityViewOption("showRecent", true);
+    expect(mod.getActivityViewState().showRecent).toBe(true);
+    expect(mod.isActivityViewPrefsDefault(mod.getActivityViewState())).toBe(false);
     mod.resetActivityViewDefaults();
-    expect(mod.getActivityViewState().showPinned).toBe(false);
+    expect(mod.getActivityViewState().showRecent).toBe(false);
     expect(mod.getActivityViewState().enabled).toBe(true);
-    mod.setActivityViewEnabled(false);
-    expect(mod.getActivityViewState().activatedAt).toBeNull();
     __resetActivityViewForTest();
   });
 });

@@ -116,6 +116,11 @@ export function tryRoute(parsed: unknown): boolean {
   return inner.gateway?.handleAgentFrame(parsed) ?? false;
 }
 
+/** 远程网关是否在跑：跑着就需要完整解析后的帧（远程端要靠它转发事件流） */
+export function isGatewayActive(): boolean {
+  return inner.gateway != null;
+}
+
 export function notifyTerminated(): void {
   inner.gateway?.notifyTerminated();
 }

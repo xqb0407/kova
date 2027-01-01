@@ -28,6 +28,7 @@ import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { Api, Context, Message, Model } from "@earendil-works/pi-ai";
 import { logAt, logErr } from "../log";
 import { getModels } from "../model/model-catalog";
+import { acquireModelRequestSlot } from "../model/concurrency-gate";
 import {
   collectImageRefs,
   modelAcceptsImages,
@@ -474,7 +475,13 @@ export function buildSeeImageTool(deps: SeeImageDeps = {}): AgentTool {
         let answer = "";
         let failed: string | undefined;
         let timedOut = false;
+        let release: (() => void) | undefined;
         try {
+          // 看图是工具调用里的子请求，主轮在等结果 → high 优先；
+          // attemptAbort（含超时）同样覆盖排队等待，finally 释放槽位。
+          release = await acquireModelRequestSlot(attemptAbort, {
+            priority: "high",
+          });
           for await (const event of streamSimple(helper, context, { signal: attemptAbort })) {
             if (signal?.aborted) break;
             if (attemptAbort.aborted) {
@@ -504,6 +511,8 @@ export function buildSeeImageTool(deps: SeeImageDeps = {}): AgentTool {
             logErr("see_image: helper call failed:", err);
             failed = String(err instanceof Error ? err.message : err).slice(0, ERROR_MAX_CHARS);
           }
+        } finally {
+          release?.();
         }
         if (signal?.aborted) {
           return textResult("see_image aborted.", true);

@@ -175,26 +175,85 @@ const carryOlderRows = (
   windowFirst: number | undefined,
 ): readonly PiAgentMessage[] => {
   if (windowFirst === undefined) return older.length ? [] : older;
-  const bySeq = new Map<number, PiAgentMessage>();
-  for (const message of [...older, ...previous]) {
-    const seq = seqOf(message);
-    if (seq === undefined || seq >= windowFirst) continue;
-    // 先见者胜：转录行按 seq append-only，同 seq 的行对象不会再变；保留已在
-    // 旧页里的那一份，重放同一页/快照反复派发不会换行身份（React 不重挂）
-    if (!bySeq.has(seq)) bySeq.set(seq, message);
+  // 合并已加载旧页与当前/上一窗中落在新窗首之前的行，保持严格时间序：
+  // - 有 __seq 的行按 seq 排序（prependOlderHistory 传入的新旧页顺序可能相反）；
+  // - 无 __seq 但带 __stableId 的合成行（model_change 分隔线）锚定在它前面
+  //   最近一条带 seq 的行之后（compaction 行也带 __seq，可做锚点），不能像
+  //   旧实现那样被 seq Map 静默丢掉，也不能在 prepend 时被排到错误位置。
+  const entries: Array<{
+    message: PiAgentMessage;
+    anchor: number;
+    /* 0 = 带 seq 的真实行；1 = 锚在 anchor 行之后的合成行；2 = 无任何 seq 锚的前置合成行 */
+    kind: 0 | 1 | 2;
+    order: number;
+  }> = [];
+  const seenSeq = new Set<number>();
+  const seenStable = new Set<string>();
+  // 先见者胜：older 优先于 previous（旧页对象身份保留，重放不换行身份）；
+  // 对 prependOlderHistory 来说两页本来不重叠，谁先谁后不影响去重结果。
+  for (const source of [older, previous]) {
+    let firstSeq: number | undefined;
+    for (const message of source) {
+      const seq = seqOf(message);
+      if (seq !== undefined && (firstSeq === undefined || seq < firstSeq)) firstSeq = seq;
+    }
+    let lastSeq: number | undefined;
+    let order = 0;
+    for (const message of source) {
+      const seq = seqOf(message);
+      if (seq !== undefined) {
+        lastSeq = seq;
+        if (seq >= windowFirst) continue;
+        if (seenSeq.has(seq)) continue;
+        seenSeq.add(seq);
+        entries.push({ message, anchor: seq, kind: 0, order: order++ });
+        continue;
+      }
+      const stableId = (message as { __stableId?: unknown }).__stableId;
+      if (typeof stableId !== "string" || stableId.length === 0) continue;
+      if (seenStable.has(stableId)) continue;
+      if (lastSeq !== undefined) {
+        if (lastSeq >= windowFirst) continue; // 属于新窗，新快照会自带
+      } else if (firstSeq !== undefined && firstSeq >= windowFirst) {
+        // 源数组开头的合成行（前导隐藏行被跳过后可能出现）：它属于新窗，
+        // 不能搬进 older，否则和当前快照里的同一 stableId 重复。
+        continue;
+      }
+      seenStable.add(stableId);
+      // 前导合成行锚在源数组第一条 seq 之前（0.5 个 seq 间隔），这样更早页
+      // 的 seq 行仍排在它前面，不会因为 anchor=-1 被顶到整个历史最前。
+      const anchor =
+        lastSeq !== undefined
+          ? lastSeq
+          : firstSeq !== undefined
+            ? firstSeq - 0.5
+            : -1;
+      entries.push({
+        message,
+        anchor,
+        kind: lastSeq === undefined ? 2 : 1,
+        order: order++,
+      });
+    }
   }
-  if (bySeq.size === 0) return older.length ? [] : older;
-  const merged = [...bySeq.entries()]
-    .sort((a, b) => a[0] - b[0])
-    .map(([, message]) => message);
+  if (entries.length === 0) {
+    return older.length ? [] : older;
+  }
+  entries.sort(
+    (a, b) =>
+      a.anchor - b.anchor ||
+      a.kind - b.kind ||
+      (a.kind === 0 ? 0 : a.order - b.order),
+  );
+  const out = entries.map((entry) => entry.message);
   // 内容与旧数组一致（同序同行）时保持引用：快照反复派发不产生新的投影输入
   if (
-    merged.length === older.length &&
-    merged.every((message, index) => message === older[index])
+    out.length === older.length &&
+    out.every((message, index) => message === older[index])
   ) {
     return older;
   }
-  return merged;
+  return out;
 };
 
 /** 同一次并入尝试的阶段合并：阶段只升不降；turnId 不同说明是旧轮/旧尝试的
@@ -273,6 +332,60 @@ const mergeSnapshotSteerDeliveries = (
   return [...byId.values()];
 };
 
+/** 增量快照：保留本地 prefix（seq <= afterSeq 的行），只并入新行。
+ *
+ *  - 有 seq 的行按 seq 过滤；
+ *  - 无 seq 但带 `__stableId` 的合成行（model_change 分隔线）保留，并按
+ *    stableId 去重——设定行不占 seq，delta 无法用 seq 判断是否已存在；
+ *  - 无 seq 的在飞 partial 只在 delta 没有新正文时保留（下一次持久化行接管）。
+ *
+ * 返回 null = base 不连续（本地最后一条已落盘 seq 与 afterSeq 不符），调用方
+ * 应走全量兜底，绝不能把 delta 当全量直接替换 messages。 */
+const mergeIncrementalSnapshot = (
+  previous: readonly PiAgentMessage[],
+  incoming: readonly PiAgentMessage[],
+  afterSeq: number,
+  baseSeq: number | undefined,
+): readonly PiAgentMessage[] | null => {
+  const prefix: PiAgentMessage[] = [];
+  const stableIds = new Set<string>();
+  let lastSeq: number | undefined;
+  for (const message of previous) {
+    const seq = seqOf(message);
+    if (seq !== undefined) {
+      if (seq <= afterSeq) {
+        prefix.push(message);
+        lastSeq = seq;
+      }
+      continue;
+    }
+    const stableId = (message as { __stableId?: unknown }).__stableId;
+    if (typeof stableId === "string" && stableId.length > 0) {
+      prefix.push(message);
+      stableIds.add(stableId);
+      continue;
+    }
+    // 无 seq 的流式尾巴：delta 带新正文时丢弃（快照行才是权威）；
+    // 只更新 metadata 的空 delta 保留它，避免画面闪断。
+    if (incoming.length === 0) prefix.push(message);
+  }
+  if (baseSeq !== undefined && lastSeq !== baseSeq) return null;
+  if (baseSeq === undefined && afterSeq > 0 && lastSeq !== afterSeq) return null;
+
+  const appended: PiAgentMessage[] = [];
+  for (const message of incoming) {
+    const seq = seqOf(message);
+    if (seq !== undefined && seq <= afterSeq) continue;
+    const stableId = (message as { __stableId?: unknown }).__stableId;
+    if (typeof stableId === "string" && stableId.length > 0) {
+      if (stableIds.has(stableId)) continue;
+      stableIds.add(stableId);
+    }
+    appended.push(message);
+  }
+  return [...prefix, ...appended];
+};
+
 const applySnapshot = (
   state: PiThreadState,
   snapshot: PiThreadSnapshot,
@@ -302,30 +415,44 @@ const applySnapshot = (
       }
     : { active: false, attempt: 0 };
 
-  // 运行中快照的尾巴可能是 sidecar thread_snapshot 并入的在飞 partial
-  // （peekPartial）：该消息后续的直播 message_update/message_end 必须就地写
-  // 这条尾巴。指针若留空，无指针分支会把同一 assistant 再 append 一份，
-  // 投影把相邻 assistant 并成同一条 UI 消息后出现两份相同 toolCallId 的
-  // part——@assistant-ui 按 toolCallId 键控消息 part 查找表，直接 Duplicate
-  // key 崩溃。尾巴若是刚落定的完整 assistant（partial 台账已清、下一事件
-  // 必是 message_start），复原的指针会被 start 指向的新消息覆盖，同样无害。
-  const lastSnapshotMessage = snapshot.messages[snapshot.messages.length - 1];
+  // 增量快照只并入新行；base 不连续时保持原状态，由控制器触发一次全量 load。
+  // reset 响应本身已回退为全量（服务端保证），按全量替换处理。
+  const incremental =
+    snapshot.incremental === true &&
+    snapshot.reset !== true &&
+    typeof snapshot.afterSeq === "number";
+  const incomingMessages = incremental
+    ? (mergeIncrementalSnapshot(
+        state.messages,
+        snapshot.messages,
+        snapshot.afterSeq as number,
+        snapshot.baseSeq,
+      ) ?? null)
+    : snapshot.messages;
+  if (incomingMessages === null) {
+    // 不在这里拉网络：pure reducer 只拒绝错误合并；控制器层的 guard 会
+    // 用 load(true) 全量自愈（见 ThreadController.dispatch）。
+    return state;
+  }
+  const messages = incomingMessages;
+  const lastSnapshotMessage = messages[messages.length - 1];
   const streamingMessageIndex =
     runStatus === "running" && isAssistantMessage(lastSnapshotMessage)
-      ? snapshot.messages.length - 1
+      ? messages.length - 1
       : undefined;
 
   return {
     ...state,
     metadata: withMetadataActivity(snapshot.metadata, compaction, retry),
-    messages: snapshot.messages,
-    // 分页窗：快照只含尾窗，前面已加载的旧行捡回（见 carryOlderRows）
-    olderMessages: carryOlderRows(
-      state.olderMessages,
-      state.messages,
-      snapshot.firstSeq,
-    ),
-    historyHasMore: snapshot.hasMore ?? false,
+    messages,
+    // 分页窗：快照只含尾窗，前面已加载的旧行捡回（见 carryOlderRows）。
+    // 增量快照不是分页：olderMessages/historyHasMore 保持原值。
+    olderMessages: incremental
+      ? state.olderMessages
+      : carryOlderRows(state.olderMessages, state.messages, snapshot.firstSeq),
+    historyHasMore: incremental
+      ? state.historyHasMore
+      : (snapshot.hasMore ?? false),
     // Snapshot is authoritative: drop transient streaming pointers/buffers so
     // any divergence self-heals — except the in-flight tail pointer rebuilt above.
     streamingMessageIndex,

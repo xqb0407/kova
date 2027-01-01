@@ -256,6 +256,7 @@ import {
 import {
   createContext,
   memo,
+  useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -278,6 +279,7 @@ import {
 import { FluidHoverHighlight } from "@/components/fluid-hover-highlight";
 import { FluidHoverRow } from "@/components/fluid-hover-row";
 import { FluidHoverScope } from "@/components/fluid-hover-scope";
+import { VirtualizedBlock, sidebarVirtualThreshold } from "./virtualized-list";
 import { TooltipIconButton } from "./tooltip-icon-button";
 
 // ---------------------------------------------------------------------------
@@ -366,9 +368,12 @@ const TreeRow: FC<{
   /** false：挂载时不跑逐行级联淡入（项目卡内部改用面板整体淡入，
    *  对齐 侧边栏的文件夹开合） */
   enter?: boolean;
+  /** true：用于虚拟滚动窗口（行位置由虚拟容器 absolute 定位，禁用 layout 投影） */
+  virtual?: boolean;
   children: ReactNode;
-}> = ({ position, instant, enter = true, children }) => {
+}> = ({ position, instant, enter = true, virtual = false, children }) => {
   const reduce = useReducedMotion() ?? false;
+  if (virtual) return <>{children}</>;
   const skipEnter = reduce || !enter;
   return (
     <motion.div
@@ -1330,6 +1335,8 @@ const useActivityViewRows = (
         showPriority: prefs.showPriority,
         showPinned: prefs.showPinned,
         showScheduled: prefs.showScheduled,
+        showRecent: prefs.showRecent || query.length > 0,
+        searching: query.length > 0,
       }),
     [
       items,
@@ -1338,10 +1345,148 @@ const useActivityViewRows = (
       prefs.showPriority,
       prefs.showPinned,
       prefs.showScheduled,
+      prefs.showRecent,
+      query,
     ],
   );
 
   return { groups, prefs, allItems: items };
+};
+
+/** 单独组件：在组件内调 useContext 拿 registerItem，避免每次渲染新建 Context value 引用击穿 memo */
+const TaskVirtualSlot = memo(function TaskVirtualSlot({
+  index,
+  taskSlotBase,
+  registerItem,
+}: {
+  index: number;
+  taskSlotBase: number;
+  registerItem: RegisterItem;
+}) {
+  const contextValue = useMemo(
+    () => ({ registerItem, index: taskSlotBase + index }),
+    [registerItem, taskSlotBase, index],
+  );
+  return (
+    <RowHoverContext.Provider value={contextValue}>
+      <TreeRow position={0} enter={false} virtual>
+        <ThreadListPrimitive.ItemByIndex
+          index={index}
+          components={{ ThreadListItem }}
+        />
+      </TreeRow>
+    </RowHoverContext.Provider>
+  );
+});
+
+const TaskVirtualRows: FC<{
+  indices: number[];
+  threadIds: readonly string[];
+  taskSlotBase: number;
+  registerItem: RegisterItem;
+}> = ({ indices, threadIds, taskSlotBase, registerItem }) => {
+  const getKey = useCallback((index: number) => threadIds[index]!, [threadIds]);
+  const renderItem = useCallback(
+    (index: number) => (
+      <TaskVirtualSlot
+        index={index}
+        taskSlotBase={taskSlotBase}
+        registerItem={registerItem}
+      />
+    ),
+    [taskSlotBase, registerItem],
+  );
+  return (
+    <VirtualizedBlock
+      items={indices}
+      getKey={getKey}
+      estimateSize={34}
+      renderItem={renderItem}
+    />
+  );
+};
+
+const ActivitySlot = memo(function ActivitySlot({
+  itemIndex,
+  slotIndex,
+  registerItem,
+  staticLayout,
+}: {
+  itemIndex: number;
+  slotIndex: number;
+  registerItem: RegisterItem;
+  staticLayout: boolean;
+}) {
+  const contextValue = useMemo(
+    () => ({ registerItem, index: slotIndex }),
+    [registerItem, slotIndex],
+  );
+  return (
+    <RowHoverContext.Provider value={contextValue}>
+      <IndentedRowContext.Provider value>
+        {staticLayout ? (
+          <ThreadListPrimitive.ItemByIndex
+            index={itemIndex}
+            components={{ ThreadListItem }}
+          />
+        ) : (
+          <TreeRow position={slotIndex}>
+            <ThreadListPrimitive.ItemByIndex
+              index={itemIndex}
+              components={{ ThreadListItem }}
+            />
+          </TreeRow>
+        )}
+      </IndentedRowContext.Provider>
+    </RowHoverContext.Provider>
+  );
+});
+
+/**
+ * 活动视图分区：传 slotBase（本分区的起始槽位号），子项按自身下标算 slotIndex。
+ * 不提前为未挂载行分配 React 元素（2000 条优先事项只构造视口内的 ~25 个元素）。
+ */
+const ActivityItemList: FC<{
+  items: readonly ActivityGroupItem[];
+  slotBase: number;
+  registerItem: RegisterItem;
+}> = ({ items, slotBase, registerItem }) => {
+  const virtual = items.length > sidebarVirtualThreshold();
+  const renderItem = useCallback(
+    (it: ActivityGroupItem, i: number) => (
+      <ActivitySlot
+        itemIndex={it.index}
+        slotIndex={slotBase + i}
+        registerItem={registerItem}
+        staticLayout
+      />
+    ),
+    [slotBase, registerItem],
+  );
+  const getKey = useCallback((it: ActivityGroupItem) => it.threadId, []);
+  if (!virtual) {
+    return (
+      <div className="flex flex-col gap-0.5">
+        {items.map((it, i) => (
+          <ActivitySlot
+            key={it.threadId}
+            itemIndex={it.index}
+            slotIndex={slotBase + i}
+            registerItem={registerItem}
+            staticLayout={false}
+          />
+        ))}
+      </div>
+    );
+  }
+  return (
+    <VirtualizedBlock
+      items={items}
+      getKey={getKey}
+      estimateSize={34}
+      renderItem={renderItem}
+    />
+  );
 };
 
 const ActivityViewGroups: FC<{
@@ -1352,34 +1497,31 @@ const ActivityViewGroups: FC<{
   const aui = useAui();
   const { groups, prefs, allItems } = useActivityViewRows(searchQuery);
   const query = searchQuery.trim();
+  const [priorityOpen, setPriorityOpen] = useState(true);
   const [pinnedOpen, setPinnedOpen] = useState(true);
+  const [scheduledOpen, setScheduledOpen] = useState(true);
+  const [collapsedDays, setCollapsedDays] = useState<ReadonlySet<string>>(new Set());
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [archiving, setArchiving] = useState(false);
 
-  // 行槽位连续注册（分区之间留间隔，避免 fluid hover 跨区瞬移）
-  let slotCursor = 0;
-  // 活动视图会话行统一用「任务行」缩进与行首模式图标（不受项目子行上下文影响），
-  // 纯平铺会话，不渲染项目卡/项目徽章。
-  const renderRow = (item: ActivityGroupItem) => {
-    const slot = slotCursor++;
-    return (
-      <RowHoverContext.Provider
-        key={item.threadId}
-        value={{ registerItem, index: slot }}
-      >
-        <IndentedRowContext.Provider value>
-          <TreeRow position={slot}>
-            <ThreadListPrimitive.ItemByIndex
-              index={item.index}
-              components={{ ThreadListItem }}
-            />
-          </TreeRow>
-        </IndentedRowContext.Provider>
-      </RowHoverContext.Provider>
-    );
-  };
-
   const priorityCount = prefs.showPriority ? groups.priority.length : 0;
+  const showPrioritySection = prefs.showPriority;
+  const showPinnedSection = prefs.showPinned && groups.pinned.length > 0;
+  const showScheduledSection = prefs.showScheduled && groups.scheduled.length > 0;
+  // 显式槽位基址（区间之间留间隔防止 fluid hover 跨区瞬移），不用闭包计数器
+  const prioritySlotBase = 0;
+  const pinnedSlotBase =
+    prioritySlotBase + (showPrioritySection && priorityCount > 0 ? priorityCount + 1 : 1);
+  const scheduledSlotBase =
+    pinnedSlotBase + (showPinnedSection ? groups.pinned.length + 1 : 1);
+  const recentBaseSlot =
+    scheduledSlotBase + (showScheduledSection ? groups.scheduled.length + 1 : 1);
+  let recentCursor = recentBaseSlot;
+  const recentSlotBases = groups.recent.map((day) => {
+    const base = recentCursor;
+    recentCursor += day.items.length + 2;
+    return base;
+  });
 
   const unreadIds = useUnreadSessionIds();
   // 当前优先区中未读的条目（与 Codex `J`：!e(ei.P, ...) 无已读可清时禁用同语义）
@@ -1512,6 +1654,15 @@ const ActivityViewGroups: FC<{
           >
             {t("chat.activityView.showScheduled")}
           </DropdownMenuCheckboxItem>
+          <DropdownMenuCheckboxItem
+            checked={prefs.showRecent}
+            onCheckedChange={(checked) =>
+              setActivityViewOption("showRecent", checked === true)
+            }
+            className="text-xs"
+          >
+            {t("chat.activityView.showRecent")}
+          </DropdownMenuCheckboxItem>
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
         <DropdownMenuItem
@@ -1535,6 +1686,7 @@ const ActivityViewGroups: FC<{
   const hasVisibleContent =
     priorityCount > 0 ||
     groups.pinned.length > 0 ||
+    groups.scheduled.length > 0 ||
     groups.recent.length > 0;
   const emptyState = query
     ? hasVisibleContent
@@ -1546,13 +1698,15 @@ const ActivityViewGroups: FC<{
         : t("chat.activityView.emptyAttention")
       : null;
 
-  // 菜单落点（闭环关键）：选项菜单必须永远挂在第一个可见分区头上，否则取消
-  // 「优先事项部分」勾选后按钮消失、再也没地方勾回来。
-  // 优先区在 → 挂优先区头；优先区关 → 挂置顶头或第一个日期头；全空 → 兜底分区头。
-  const showPinnedSection = prefs.showPinned && groups.pinned.length > 0;
-  const showPrioritySection = prefs.showPriority;
-  const showPinnedMenu = !showPrioritySection && showPinnedSection;
-  const firstRecentKey = !showPrioritySection && !showPinnedSection ? groups.recent[0]?.key : undefined;
+  // 菜单落点（闭环关键）：选项菜单必须永远挂在第一个可见分区头上，
+  // 否则取消某分类勾选后按钮消失、再也没地方勾回来。
+  // 顺序：优先事项头 → 置顶头 → 定时任务头 → 第一个日期头；全空 → 兜底分区头。
+  const menuOnPinned = !showPrioritySection && showPinnedSection;
+  const menuOnScheduled = !showPrioritySection && !showPinnedSection && showScheduledSection;
+  const firstRecentKey =
+    !showPrioritySection && !showPinnedSection && !showScheduledSection
+      ? groups.recent[0]?.key
+      : undefined;
 
   return (
     <div data-slot="aui_thread-list-activity-view" className="flex flex-col gap-2">
@@ -1573,20 +1727,18 @@ const ActivityViewGroups: FC<{
         </>
       ) : (
         <>
-          {/* 优先事项分区：非 idle 会话（权重 0 → 1 → 2 排序） */}
+          {/* 优先事项分区：点击标题可折叠/展开（搜索时强制展开） */}
           {showPrioritySection ? (
             priorityCount > 0 ? (
-              <div>
-                <div className="group/header relative">
-                  <div className="flex items-center px-2.5 pt-2 pb-1 text-sm font-medium text-muted-foreground select-none">
-                    <span>{`${t("chat.activityView.priority")} (${priorityCount})`}</span>
-                  </div>
-                  <div className="absolute end-0.5 top-1/2 flex -translate-y-1/2 items-center">
-                    {optionsMenu}
-                  </div>
-                </div>
-                <div>{groups.priority.map(renderRow)}</div>
-              </div>
+              <CollapsibleSection
+                label={`${t("chat.activityView.priority")} (${priorityCount})`}
+                open={query ? true : priorityOpen}
+                onToggle={() => setPriorityOpen((v) => !v)}
+                sticky
+                actions={optionsMenu}
+              >
+                <ActivityItemList items={groups.priority} slotBase={prioritySlotBase} registerItem={registerItem} />
+              </CollapsibleSection>
             ) : (
               <div className="group/header relative">
                 <div className="flex items-center px-2.5 pt-2 pb-1 text-sm font-medium text-muted-foreground select-none">
@@ -1602,40 +1754,58 @@ const ActivityViewGroups: FC<{
             )
           ) : null}
 
-          {/* 置顶分区（可选，默认关）；actions 需常驻显示，否则非 hover 下找不到菜单 */}
+          {/* 置顶分区：默认展示，可独立折叠/在菜单里勾选显隐 */}
           {showPinnedSection && (
             <CollapsibleSection
               label={t("chat.activityView.pinned")}
               count={groups.pinned.length}
-              open={pinnedOpen}
+              open={query ? true : pinnedOpen}
               onToggle={() => setPinnedOpen((v) => !v)}
-              sticky={showPinnedMenu}
-              actions={showPinnedMenu ? optionsMenu : undefined}
+              sticky={menuOnPinned}
+              actions={menuOnPinned ? optionsMenu : undefined}
             >
-              <div>{groups.pinned.map(renderRow)}</div>
+              <ActivityItemList items={groups.pinned} slotBase={pinnedSlotBase} registerItem={registerItem} />
             </CollapsibleSection>
           )}
 
-          {/* 最近分区：按天分组（今天/昨天/星期X） */}
-          {groups.recent.map((day, i) => {
-            slotCursor += 1; // 组头占位
+          {/* 定时任务分区：默认展示定时任务产生的会话，与优先/置顶去重 */}
+          {showScheduledSection && (
+            <CollapsibleSection
+              label={t("chat.activityView.showScheduled")}
+              count={groups.scheduled.length}
+              open={query ? true : scheduledOpen}
+              onToggle={() => setScheduledOpen((v) => !v)}
+              sticky={menuOnScheduled}
+              actions={menuOnScheduled ? optionsMenu : undefined}
+            >
+              <ActivityItemList items={groups.scheduled} slotBase={scheduledSlotBase} registerItem={registerItem} />
+            </CollapsibleSection>
+          )}
+
+          {/* 最近日期分区（默认不显示，勾选「最近会话」或搜索时出现） */}
+          {groups.recent.map((day, dayIdx) => {
+            const isOpen = query ? true : !collapsedDays.has(day.key);
+            const attachMenu = day.key === firstRecentKey;
             return (
-              <div key={day.key}>
-                <div
-                  className={cn(
-                    "group/header relative flex h-9 items-center justify-between px-2.5 text-xs font-medium text-muted-foreground/80 select-none",
-                    day.key !== firstRecentKey && "h-7",
-                  )}
-                >
-                  <span>{dateLabel(day)}</span>
-                  {day.key === firstRecentKey ? (
-                    <span className="pointer-events-auto -me-0.5 -mt-1 -mb-1 flex items-center">
-                      {optionsMenu}
-                    </span>
-                  ) : null}
-                </div>
-                <div>{day.items.map(renderRow)}</div>
-              </div>
+              <CollapsibleSection
+                key={day.key}
+                label={dateLabel(day)}
+                count={day.items.length}
+                open={isOpen}
+                onToggle={() =>
+                  setCollapsedDays((prev) => {
+                    const next = new Set(prev);
+                    if (next.has(day.key)) next.delete(day.key);
+                    else next.add(day.key);
+                    return next;
+                  })
+                }
+                sticky={attachMenu}
+                headerClassName="pb-1 pt-1 text-xs font-medium text-muted-foreground/80"
+                actions={attachMenu ? optionsMenu : undefined}
+              >
+                <ActivityItemList items={day.items} slotBase={recentSlotBases[dayIdx] ?? 0} registerItem={registerItem} />
+              </CollapsibleSection>
             );
           })}
         </>
@@ -2013,19 +2183,23 @@ const NormalThreadListGroups: FC<{
           }
         >
           <IndentedRowContext.Provider value>
-            {visibleTaskIndices.map((index, i) => (
-              <RowHoverContext.Provider
-                key={threadIds[index]}
-                value={{ registerItem, index: taskSlotBase + i }}
-              >
-                <TreeRow position={i} instant={pinReorder}>
-                  <ThreadListPrimitive.ItemByIndex
-                    index={index}
-                    components={{ ThreadListItem }}
-                  />
-                </TreeRow>
-              </RowHoverContext.Provider>
-            ))}
+            {visibleTaskIndices.length > sidebarVirtualThreshold() ? (
+              <TaskVirtualRows indices={visibleTaskIndices} threadIds={threadIds} taskSlotBase={taskSlotBase} registerItem={registerItem} />
+            ) : (
+              visibleTaskIndices.map((index, i) => (
+                <RowHoverContext.Provider
+                  key={threadIds[index]}
+                  value={{ registerItem, index: taskSlotBase + i }}
+                >
+                  <TreeRow position={i} instant={pinReorder}>
+                    <ThreadListPrimitive.ItemByIndex
+                      index={index}
+                      components={{ ThreadListItem }}
+                    />
+                  </TreeRow>
+                </RowHoverContext.Provider>
+              ))
+            )}
             {hiddenTaskCount > 0 && (
               <TreeRow position={visibleTaskIndices.length}>
                 <FluidHoverRow
@@ -2090,7 +2264,7 @@ const ThreadListItemGroups = memo(ThreadListItemGroupsInner);
  *  后方浮现（悬浮折叠），点击开合 */
 const SectionHeaderTrigger: FC<{
   label: string;
-  count: number;
+  count?: number;
   open: boolean;
   className?: string;
 }> = ({ label, count, open, className }) => (
@@ -2099,15 +2273,22 @@ const SectionHeaderTrigger: FC<{
       <button
         type="button"
         data-slot="aui_thread-list-section-header"
+        aria-expanded={open}
         className={cn(
           "flex w-full cursor-pointer items-center rounded-md px-2.5 pb-1 pt-2 text-start text-sm font-medium text-muted-foreground select-none hover:text-foreground",
           className,
         )}
       >
-        <span className="min-w-0 truncate">{`${label} (${count})`}</span>
+        <span className="min-w-0 truncate">
+          {count !== undefined ? `${label} (${count})` : label}
+        </span>
         <span
           aria-hidden
-          className="w-3.5 shrink-0 overflow-hidden opacity-0 transition-opacity duration-150 group-hover/header:opacity-100 max-md:opacity-100"
+          className={cn(
+            "ms-0.5 w-3.5 shrink-0 overflow-hidden transition-opacity duration-150 max-md:opacity-100",
+            // 收起态常驻显示右指箭头，否则用户不知道分区可以展开
+            open ? "opacity-0 group-hover/header:opacity-100" : "opacity-70 group-hover/header:opacity-100",
+          )}
         >
           <ChevronRightIcon
             className={cn(
@@ -2122,19 +2303,20 @@ const SectionHeaderTrigger: FC<{
   />
 );
 
-/** 可折叠分区（统一分区列表的 置顶 / 任务 / 项目 共用）：分区头点击开合，
+/** 可折叠分区（统一分区列表的 置顶 / 任务 / 项目 / 活动视图分区 共用）：分区头点击开合，
  *  右侧悬浮操作区承载分区各自的动作（筛选 / 批量 / 项目「展开全部」）；
  *  sticky = 动作常驻显示（批量模式、筛选生效中）。开合动画与项目组面板
  *  同款：面板高度关键帧 + 内容整体淡入淡出 */
 const CollapsibleSection: FC<{
   label: string;
-  count: number;
+  count?: number;
   open: boolean;
   onToggle: () => void;
   actions?: ReactNode;
   sticky?: boolean;
+  headerClassName?: string;
   children: ReactNode;
-}> = ({ label, count, open, onToggle, actions, sticky, children }) => (
+}> = ({ label, count, open, onToggle, actions, sticky, headerClassName, children }) => (
   <Collapsible
     open={open}
     onOpenChange={(next) => {
@@ -2145,7 +2327,7 @@ const CollapsibleSection: FC<{
     }}
   >
     <div className="group/header relative" data-fluid-hover-defer="">
-      <SectionHeaderTrigger label={label} count={count} open={open} />
+      <SectionHeaderTrigger label={label} count={count} open={open} className={headerClassName} />
       {actions && (
         <div
           className={cn(
@@ -2168,11 +2350,7 @@ const CollapsibleSection: FC<{
       className={cn(
         `overflow-hidden outline-none ${FOLD_EASE}`,
         "motion-reduce:animate-none",
-        "data-closed:animate-collapsible-up",
-        "data-open:animate-collapsible-down",
-        "data-closed:fill-mode-forwards",
-        "data-closed:pointer-events-none",
-        "[--tw-duration:var(--animation-duration)]",
+                        "[--tw-duration:var(--animation-duration)]",
       )}
     >
       {children}
@@ -2334,11 +2512,7 @@ const PinnedCard: FC<{
       className={cn(
         `overflow-hidden outline-none ${FOLD_EASE}`,
         "motion-reduce:animate-none",
-        "data-closed:animate-collapsible-up",
-        "data-open:animate-collapsible-down",
-        "data-closed:fill-mode-forwards",
-        "data-closed:pointer-events-none",
-        "[--tw-duration:var(--animation-duration)]",
+                        "[--tw-duration:var(--animation-duration)]",
       )}
     >
       {children}
@@ -2787,11 +2961,7 @@ const ProjectGroupsSection: FC<{
                 "group/collapsible-content overflow-hidden outline-none",
                 `${FOLD_EASE}`,
                 "motion-reduce:animate-none",
-                "data-closed:animate-collapsible-up",
-                "data-open:animate-collapsible-down",
-                "data-closed:fill-mode-forwards",
-                "data-closed:pointer-events-none",
-                "[--tw-duration:var(--animation-duration)]",
+                                                "[--tw-duration:var(--animation-duration)]",
                 // 动画只由当前面板的 data-state 作用于直接子层：group 变体会
                 // 匹配祖先的 open，嵌套列表里会让内层在祖先展开时误播淡入。
                 "data-open:[&>div]:animate-in",

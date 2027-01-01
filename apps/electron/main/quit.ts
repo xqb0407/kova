@@ -426,6 +426,12 @@ async function finalizeShutdown(): Promise<void> {
     logError(`[quit] cancel tools: ${errText(err)}`);
   }
   try {
+    const { stopToolHost } = await import("./tool-host/client");
+    await stopToolHost();
+  } catch (err) {
+    logError(`[quit] stop tool-host: ${errText(err)}`);
+  }
+  try {
     stopAllBgTasks();
   } catch (err) {
     logError(`[quit] stop bg tasks: ${errText(err)}`);

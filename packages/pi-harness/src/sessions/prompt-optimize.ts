@@ -20,6 +20,7 @@
  */
 import type { Api, Context, Message, Model } from "@earendil-works/pi-ai";
 import { logErr } from "../log";
+import { acquireModelRequestSlot } from "../model/concurrency-gate";
 
 /** 芯片序列化文本正则：与桌面端 cm-directive.ts / 本目录 session-title-summarize.ts 同源 */
 const DIRECTIVE_RE =
@@ -271,7 +272,10 @@ export async function optimizeDraftPrompt(
   // 或者把额度烧在思考上被截断（reason=length）——两者都靠这里定性
   let stopReason: string | undefined;
   let finalMessageText = "";
+  let release: (() => void) | undefined;
   try {
+    // 用户点「优化」后盯着转圈：high 优先，不被排队会话拖住；槽位罩住整条流。
+    release = await acquireModelRequestSlot(options?.signal, { priority: "high" });
     for await (const event of streamSimple(model, optimizeContext(masked), {
       signal: options?.signal,
       onPayload: (payload) => logErr("optimize payload:", summarizePayload(payload)),
@@ -298,6 +302,8 @@ export async function optimizeDraftPrompt(
     if (options?.signal?.aborted) return { ok: false, error: "已取消" };
     logErr("prompt optimize failed:", err);
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  } finally {
+    release?.();
   }
   if (options?.signal?.aborted) return { ok: false, error: "已取消" };
   // 增量缺失时回退到终态消息里的文本块（同一份内容，只是没走 delta）

@@ -1063,13 +1063,6 @@ export type PiVisionToolSettings = {
   modelId: string;
 };
 
-/** 工具面档位整包（设置 → 智能体 → 智能体配置；sidecar 持久化于 SQLite kv）。
- *  coding 档只收创作/辅助类工具（文生图/视觉辅助/面板唤起）——browser、截图、
- *  知识库等调试刚需照常保留；full（默认）全量下发。 */
-export type PiToolProfileSettings = {
-  profile: "full" | "coding";
-};
-
 /* ------------------------------ 网页搜索 ------------------------------ */
 
 export type PiWebSearchProviderKind =
@@ -1761,6 +1754,14 @@ export type PiResponse =
       type: "thread_snapshot";
       snapshot: import("@/lib/pi/pi-runtime/types").PiThreadSnapshot;
     }
+  /** 检查点 begin/settle 的轻量读数：只含 cwd + 转录 seq，不含消息正文 */
+  | {
+      type: "thread_checkpoint_meta";
+      cwd?: string | null;
+      maxSeq?: number | null;
+      lastVisibleUserSeq?: number | null;
+      lastVisibleRole?: string | null;
+    }
   | {
       type: "history";
       messages: unknown[];
@@ -1843,7 +1844,6 @@ export type PiResponse =
     }
   | { type: "stt_tested"; result: SttTestResult }
   | { type: "transcription"; text: string; durationMs: number }
-  | { type: "tool_profile"; settings: PiToolProfileSettings }
   | PiSecretsResponse
   | { type: "observability"; settings: PiObservabilityConfig }
   | { type: "observability_tested"; result: PiObservabilityTestResult }
@@ -1909,6 +1909,8 @@ export type PiResponse =
         deletions: number;
         exact: boolean;
         undoable: boolean;
+        /** "bash" = 命令参数明确的 bash 写命令（非结构化编辑证据，撤销预检按忽略项处理） */
+        source?: "bash";
       }[];
     }
   | {

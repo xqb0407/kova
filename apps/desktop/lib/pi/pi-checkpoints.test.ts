@@ -1,6 +1,9 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
+  checkpointHasSessionEdits,
+  checkpointScopePaths,
   clearRunCheckpoint,
+  clearRunCheckpointAtAnchor,
   clearRunCheckpointsForSession,
   pruneRunCheckpoints,
   pushRunCheckpoint,
@@ -161,10 +164,10 @@ describe("持久层：跨应用重启存活", () => {
     expect(list[0]?.anchorMessageId).toBe("pi-msg:126");
   });
 
-  test("旧版非 git 目录的「只有主根」空 hash 卡：读取即丢弃；有附加根的空卡保留", () => {
+  test("非 git 目录的空 hash 归属卡：读取即保留（主根与附加根一视同仁）", () => {
     const thread = "t-legacy-nogit";
-    // 旧版给非 git 工作目录落的卡：文件数 = 主根归属路径数（这里只有一个
-    // index.html）——这类目录现在只出产物卡
+    // 非 git 工作目录落的卡：文件数等于主根归属路径数也算合法变更卡——
+    // 卡片数据来自所有权层字节快照，展示与撤销都不依赖 git。
     const primaryOnly = {
       cwd: "/task",
       hash: "",
@@ -178,8 +181,6 @@ describe("持久层：跨应用重启存活", () => {
       version: 2,
       anchorIndex: 3,
     };
-    // 同样没有快照，但本轮改了附加根（files 比 paths 多）：卡承载附加根的
-    // 逐文件回滚，不能连带清掉
     const withExternal = {
       ...primaryOnly,
       turnId: "pi-turn-2",
@@ -189,20 +190,10 @@ describe("持久层：跨应用重启存活", () => {
     local.setItem(`pi-run-cp:${thread}`, JSON.stringify([primaryOnly, withExternal]));
     resetRunCheckpointsForTest();
     const list = runCheckpointsForTest(thread);
-    expect(list).toHaveLength(1);
-    expect(list[0]?.turnId).toBe("pi-turn-2");
+    expect(list).toHaveLength(2);
+    expect(list.map((e) => e.turnId)).toEqual(["pi-turn-1", "pi-turn-2"]);
 
-    // 只剩该旧卡时整条为空：与「没有记录」同口径
     local.setItem(`pi-run-cp:${thread}`, JSON.stringify([primaryOnly]));
-    resetRunCheckpointsForTest();
-    expect(runCheckpointsForTest(thread)).toHaveLength(0);
-
-    // 并发卡即使数量巧合相等也保留：它的 paths 累计了前序续段的主根路径，
-    // files 只算本段——这张卡可能正承载附加根的回滚，误清会丢入口
-    local.setItem(
-      `pi-run-cp:${thread}`,
-      JSON.stringify([{ ...primaryOnly, shared: true }]),
-    );
     resetRunCheckpointsForTest();
     expect(runCheckpointsForTest(thread)).toHaveLength(1);
   });
@@ -502,5 +493,132 @@ describe("GC 归档判据（archivedAt 优先）", () => {
       { now },
     );
     expect(local.getItem("pi-run-cp:t-gc-legacy-archive")).toBeNull();
+  });
+});
+
+describe("检查点卡归属隔离（checkpointScopePaths / checkpointHasSessionEdits）", () => {
+  const entry = (
+    over: Partial<import("@/lib/pi/pi-checkpoints").CheckpointEntry>,
+  ): import("@/lib/pi/pi-checkpoints").CheckpointEntry => ({
+    cwd: "/w",
+    hash: "base-hash",
+    files: 1,
+    added: 1,
+    removed: 0,
+    version: 2,
+    anchorIndex: 0,
+    ...over,
+  });
+
+  test("存量脏条目：files=0、paths=[] 但 diffPaths 有外部改动文件 → 不出卡、作用域为空", () => {
+    // 现场复刻（2026-12-29）：本会话只读探索，外部来源改了 run-code-card.tsx 与 tool-row.aui.tsx
+    const dirty = entry({
+      files: 0,
+      added: 0,
+      removed: 0,
+      afterHash: "after-hash",
+      paths: [],
+      diffPaths: [
+        "apps/desktop/components/assistant-ui/elements/run-code-card.tsx",
+        "apps/desktop/components/assistant-ui/elements/tool-row.aui.tsx",
+      ],
+      unattributedPaths: [
+        "apps/desktop/components/assistant-ui/elements/run-code-card.tsx",
+        "apps/desktop/components/assistant-ui/elements/tool-row.aui.tsx",
+      ],
+      anchorMessageId: "pi-msg:13",
+    });
+    expect(checkpointScopePaths(dirty)).toEqual([]);
+    expect(checkpointHasSessionEdits(dirty)).toBe(false);
+  });
+
+  test("存量脏条目：paths 只含 .kova 运行期状态 → 作用域为空、不出卡", () => {
+    const dirty = entry({
+      files: 1,
+      paths: [".kova/plan/runtime.json"],
+      diffPaths: [".kova/plan/runtime.json"],
+    });
+    expect(checkpointScopePaths(dirty)).toEqual([]);
+    expect(checkpointHasSessionEdits(dirty)).toBe(false);
+  });
+
+  test("存量 12/28 版非 shared 条目：paths 含 bash 文件且 unattributedPaths 标出它们 → 减掉只留证据文件", () => {
+    const legacy = entry({
+      files: 2,
+      paths: ["src/mine.ts", "scripts/gen.ts"],
+      diffPaths: ["src/mine.ts", "scripts/gen.ts"],
+      unattributedPaths: ["scripts/gen.ts"],
+    });
+    expect(checkpointScopePaths(legacy)).toEqual(["src/mine.ts"]);
+    expect(checkpointHasSessionEdits(legacy)).toBe(true);
+    // 全是 bash 文件 → 减完为空 → 不出卡
+    expect(
+      checkpointHasSessionEdits(
+        entry({ paths: ["scripts/gen.ts"], unattributedPaths: ["scripts/gen.ts"] }),
+      ),
+    ).toBe(false);
+  });
+
+  test("本会话有 write/edit 证据（paths 非空）：出卡且作用域严格等于 paths（忽略 diffPaths 里的别人文件）", () => {
+    const mine = entry({
+      files: 2,
+      paths: ["src/mine.ts"],
+      diffPaths: ["src/mine.ts", "src/other-session.ts"],
+    });
+    expect(checkpointScopePaths(mine)).toEqual(["src/mine.ts"]);
+    expect(checkpointHasSessionEdits(mine)).toBe(true);
+  });
+
+  test("附加根专属卡（paths=[]、hash 为空）与降级/并发 ownership 回滚卡（paths=[]、files>0）：仍可出卡", () => {
+    expect(checkpointHasSessionEdits(entry({ hash: "", paths: [], files: 1 }))).toBe(true);
+    expect(
+      checkpointHasSessionEdits(entry({ paths: [], files: 1, shared: true })),
+    ).toBe(true);
+    expect(
+      checkpointHasSessionEdits(entry({ paths: [], files: 1, degraded: true })),
+    ).toBe(true);
+    // 非降级、非并发、非附加根卡、paths 空：即使是 files>0 的旧全仓口径条目也不出主根卡
+    expect(
+      checkpointHasSessionEdits(entry({ paths: [], files: 2, diffPaths: ["x.ts"] })),
+    ).toBe(false);
+  });
+});
+
+describe("clearRunCheckpointAtAnchor（重试同轮零改动清旧卡）", () => {
+  const local = memoryStorage();
+  const session = memoryStorage();
+  beforeAll(() => {
+    (globalThis as { window?: unknown }).window = { localStorage: local, sessionStorage: session };
+  });
+  afterAll(() => {
+    delete (globalThis as { window?: unknown }).window;
+  });
+
+  test("同 anchorMessageId 精确清除；同 anchorIndex 无 id 老条目也一并清；不动其它轮", () => {
+    pushRunCheckpoint("t-anchor-clear", { anchorIndex: 0, anchorMessageId: "pi-msg:1" }, cp(1));
+    pushRunCheckpoint("t-anchor-clear", { anchorIndex: 4, anchorMessageId: "pi-msg:9" }, cp(2));
+    // 手动塞入一条同 anchorIndex 但无 id 的历史老条目（模拟老版本残留）
+    const raw = JSON.parse(local.getItem("pi-run-cp:t-anchor-clear")!) as unknown[];
+    raw.push({ ...cp(5), anchorIndex: 4 });
+    local.setItem("pi-run-cp:t-anchor-clear", JSON.stringify(raw));
+    resetRunCheckpointsForTest();
+
+    clearRunCheckpointAtAnchor("t-anchor-clear", { anchorIndex: 4, anchorMessageId: "pi-msg:9" });
+    resetRunCheckpointsForTest();
+
+    const list = runCheckpointsForTest("t-anchor-clear");
+    expect(list).toHaveLength(1);
+    expect(list[0]?.anchorMessageId).toBe("pi-msg:1");
+  });
+
+  test("无 anchorMessageId 时仅按 anchorIndex 匹配，不误清 null 锚点", () => {
+    clearRunCheckpointsForSession("t-anchor-null");
+    pushRunCheckpoint("t-anchor-null", { anchorIndex: null }, cp(1));
+    pushRunCheckpoint("t-anchor-null", { anchorIndex: 2 }, cp(2));
+    clearRunCheckpointAtAnchor("t-anchor-null", { anchorIndex: 2 });
+    resetRunCheckpointsForTest();
+    const list = runCheckpointsForTest("t-anchor-null");
+    expect(list).toHaveLength(1);
+    expect(list[0]?.anchorIndex).toBeNull();
   });
 });

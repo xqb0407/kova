@@ -8,7 +8,11 @@
  *    代码会再去停机它——续跑判定被 run.mode === "goal" 门着）；
  * 3. 我们自己的续跑注入不能被当成「用户接管」，否则 resume 当场自杀。
  */
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { initStorage } from "../../src/storage/storage";
 import {
   continueGoalTurn,
   confirmGoalCriteria,
@@ -40,6 +44,17 @@ import { parseGoalMaxTurnsPref } from "../../src/goal/goal";
 import { appendGoalStateRow } from "../../src/sessions/transcript";
 import { GOAL_CONTINUE_PREFIX } from "pi-protocol";
 import type { Running } from "../../src/types";
+
+// 转录落盘指向临时目录：本文件用固定 sessionId + cwd "." 直写 goal_state 行，
+// 不初始化存储时 sessionPath 会退化成相对路径，把 s-goal-*.jsonl 写进进程 cwd
+// （从包根跑测试时落在 packages/pi-harness，从仓库根跑就落在仓库根）。
+const tmp = mkdtempSync(join(tmpdir(), "pi-agent-goal-lifecycle-"));
+beforeAll(() => {
+  initStorage(join(tmp, "state.db"), join(tmp, "sessions"));
+});
+afterAll(() => {
+  rmSync(tmp, { recursive: true, force: true });
+});
 
 let seq = 0;
 

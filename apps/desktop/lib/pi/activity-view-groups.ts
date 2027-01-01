@@ -2,20 +2,19 @@ import {
   compareActivityEntries,
   isPriorityState,
   sessionAttentionFromSources,
-  type SessionActivitySources,
   type SessionAttentionState,
 } from "@/lib/pi/pi-session-activity";
+import type { SessionActivitySources } from "@/lib/pi/pi-session-activity";
 
 /**
- * 活动视图分组纯函数（对齐 Codex `Pe47` 的 Priority / Pinned / Recent 结构）：
- * - priority：非 idle（未读 / 运行中 / 等输入 / 等审批 / 出错可继续）的会话，按权重+时间排
- * - pinned：showPinned 开启时，未进优先区的置顶会话（Codex `eK`：排除已被优先区占用的项）
- * - recent：按自然日分组（今天/昨天/星期X）的其余会话；窗口对齐 Codex `tn`：
- *   startOfDay(activatedAt) − 6 天（近 7 个自然日），或激活之后新建/新活动的会话
+ * 活动视图分组纯函数（按类别分区：优先事项 / 置顶 / 定时任务，可选最近日期）：
+ * - priority（优先事项）：非 idle（未读 / 运行中 / 等输入 / 等审批 / 出错可继续）会话，按权重+时间排；
+ * - pinned（置顶）：showPinned 开启时，未进优先事项的其余置顶会话（按最近活跃倒序）；
+ * - scheduled（定时任务）：showScheduled 开启时，未进前两个分区的定时任务会话（按最近活跃倒序）；
+ * - recent：仅 showRecent === true（或搜索态）时，把未进以上分区的其余会话按自然日分组展示。
+ * 三个主分区默认全部开启、互斥去重，不重复占行。
  */
 
-/** 近 7 个自然日（今天 0 点起往前 6 天） */
-export const ACTIVITY_RECENT_DAYS = 6;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export type ActivityGroupItem = {
@@ -26,13 +25,12 @@ export type ActivityGroupItem = {
   state: SessionAttentionState;
   lastActivityAt: number;
   isPinned: boolean;
-  /** 是否出自定时任务（「定时任务」勾选未开时在源头排除） */
+  /** 是否出自定时任务（由 showScheduled 决定是否单独成区展示） */
   isScheduled?: boolean;
 };
 
 export type ActivityRecentDayGroup = {
   key: string;
-  /** 本地当天 0 点毫秒时间戳 */
   dayStart: number;
   relativeDay: "today" | "yesterday" | "weekday";
   items: ActivityGroupItem[];
@@ -45,12 +43,17 @@ export type ActivityViewGroupsInput = {
   showPriority: boolean;
   showPinned: boolean;
   showScheduled?: boolean;
+  /** 是否显示最近日期分区（默认 false：只看优先事项/置顶/定时任务） */
+  showRecent?: boolean;
+  /** 搜索态：最近分区不受近 3 天窗口限制，确保老会话也能按标题搜到 */
+  searching?: boolean;
   nowMs?: number;
 };
 
 export type ActivityViewGroupsResult = {
   priority: ActivityGroupItem[];
   pinned: ActivityGroupItem[];
+  scheduled: ActivityGroupItem[];
   recent: ActivityRecentDayGroup[];
   visibleCount: number;
 };
@@ -66,76 +69,75 @@ export function buildActivityViewGroups(
 ): ActivityViewGroupsResult {
   const nowMs = input.nowMs ?? Date.now();
   const showPriority = input.showPriority;
-  const activatedAt = input.activatedAt ?? nowMs;
-  // Codex `tt(n)`：startOfDay(activatedAt) − 6 天（按自然日对齐，不按小时偏移）
-  const windowStart =
-    startOfLocalDay(activatedAt) - ACTIVITY_RECENT_DAYS * DAY_MS;
+  const showPinned = input.showPinned !== false;
+  const showScheduled = input.showScheduled !== false;
 
-  // 定时任务显隐：showScheduled=false 时在源头排除定时会话（同 Codex `tf`），
-  // 优先区、最近区都不会出现定时跑批产生的会话。
-  const showScheduled = input.showScheduled === true;
-  const withState: ActivityGroupItem[] = input.items
-    .filter((it) => showScheduled || !it.isScheduled)
-    .map((it) => ({
-      ...it,
-      state: sessionAttentionFromSources(it.sessionId, input.sources),
-    }));
+  const withState: ActivityGroupItem[] = input.items.map((it) => ({
+    ...it,
+    state: sessionAttentionFromSources(it.sessionId, input.sources),
+  }));
 
+  const byRecent = (a: ActivityGroupItem, b: ActivityGroupItem) =>
+    b.lastActivityAt - a.lastActivityAt ||
+    (a.sessionId < b.sessionId ? -1 : a.sessionId > b.sessionId ? 1 : 0);
+
+  // 1. 优先事项：非 idle（未读/运行/等输入/审批/出错）会话
   const priority = showPriority
     ? withState.filter((it) => isPriorityState(it.state)).sort(compareActivityEntries)
     : [];
-  const priorityKeys = new Set(priority.map((it) => it.sessionId));
+  const priorityIds = new Set(priority.map((it) => it.sessionId));
 
-  // 置顶区：与优先区去重（Codex eK：!ta(e,t,y.sidebarMode) 才进 pinned）
-  const pinned =
-    input.showPinned
-      ? withState
-          .filter(
-            (it) =>
-              it.isPinned &&
-              !(showPriority && isPriorityState(it.state)) &&
-              !(showPriority && priorityKeys.has(it.sessionId)),
-          )
-          .sort((a, b) => b.lastActivityAt - a.lastActivityAt)
-      : [];
+  // 2. 置顶：未进优先事项的置顶会话
+  const pinned = showPinned
+    ? withState.filter((it) => it.isPinned && !priorityIds.has(it.sessionId)).sort(byRecent)
+    : [];
+  const pinnedIds = new Set(pinned.map((it) => it.sessionId));
 
-  // 对齐 Codex `tn`：showPriority 开启时最近区只收窗口内（避免与优先区重叠、保持精简）；
-  // showPriority 关闭（!u）时最近区承接全部可见会话（不受窗口限制），让用户能看全列表。
-  const recentItems = withState
-    .filter((it) => {
-      if (showPriority && isPriorityState(it.state)) return false;
-      if (input.showPinned && it.isPinned) return false;
-      return showPriority ? it.lastActivityAt >= windowStart : true;
-    })
-    .sort((a, b) => b.lastActivityAt - a.lastActivityAt || (a.sessionId < b.sessionId ? -1 : a.sessionId > b.sessionId ? 1 : 0));
+  // 3. 定时任务：未进前两区的定时任务会话
+  const scheduled = showScheduled
+    ? withState.filter((it) => it.isScheduled === true && !priorityIds.has(it.sessionId) && !pinnedIds.has(it.sessionId)).sort(byRecent)
+    : [];
+  const scheduledIds = new Set(scheduled.map((it) => it.sessionId));
 
-  const todayStart = startOfLocalDay(nowMs);
-  const yesterdayStart = todayStart - DAY_MS;
+  // 4. 最近（默认关闭）：仅近 3 个自然日（今天 0 点往前推 2 天，即今天/昨天/前天），
+  //    且未进上述所有已开启分类分区的其余会话
+  const recentWindowStart = startOfLocalDay(nowMs) - 2 * DAY_MS;
   const recent: ActivityRecentDayGroup[] = [];
-  for (const item of recentItems) {
-    const dayStart = startOfLocalDay(item.lastActivityAt);
-    const last = recent.at(-1);
-    if (last && last.dayStart === dayStart) {
-      last.items.push(item);
-    } else {
-      recent.push({
-        key: `${dayStart}`,
-        dayStart,
-        relativeDay:
-          dayStart === todayStart
-            ? "today"
-            : dayStart === yesterdayStart
-              ? "yesterday"
-              : "weekday",
-        items: [item],
-      });
+  if (input.showRecent === true) {
+    const recentItems = withState
+      .filter((it) => !priorityIds.has(it.sessionId) && !pinnedIds.has(it.sessionId) && !scheduledIds.has(it.sessionId))
+      .filter((it) => !(!showScheduled && it.isScheduled))
+      .filter((it) => input.searching === true || it.lastActivityAt >= recentWindowStart)
+      .sort(byRecent);
+
+    const todayStart = startOfLocalDay(nowMs);
+    const yesterdayStart = todayStart - DAY_MS;
+    for (const item of recentItems) {
+      const dayStart = startOfLocalDay(item.lastActivityAt);
+      const last = recent.at(-1);
+      if (last && last.dayStart === dayStart) {
+        last.items.push(item);
+      } else {
+        recent.push({
+          key: `${dayStart}`,
+          dayStart,
+          relativeDay:
+            dayStart === todayStart
+              ? "today"
+              : dayStart === yesterdayStart
+                ? "yesterday"
+                : "weekday",
+          items: [item],
+        });
+      }
     }
   }
 
   const visibleCount =
-    (showPriority ? priority.length : 0) +
+    priority.length +
     pinned.length +
+    scheduled.length +
     recent.reduce((acc, g) => acc + g.items.length, 0);
 
-  return { priority, pinned, recent, visibleCount };
+  return { priority, pinned, scheduled, recent, visibleCount };
 }

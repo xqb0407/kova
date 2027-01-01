@@ -56,7 +56,7 @@ const MAX_RANGES = 400;
  *  注：深链定位另有 5s 预算（thread.tsx NavigateIntentSlot），两者语义不同
  *  不共用——这里的目标一定已在本地历史里、只等挂载提交；深链还要容忍历史
  *  仍在从 sidecar 到达，所以耐心更长。改其中一个时对照另一个的注释。 */
-const REVEAL_WAIT_MS = 2000;
+const REVEAL_WAIT_MS = 10_000;
 const REVEAL_RETRY_MS = 50;
 
 type FindHit = {

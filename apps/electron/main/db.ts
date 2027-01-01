@@ -61,10 +61,16 @@ function openNative(file: string): Db | null {
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function wrap(raw: any): Db {
+  // prepared statement 复用：主进程每个 host_query/session_touch 都走 SQLite，
+  // 50 会话并发时每次重新 prepare 的解析/编译成本会被放大；SQL 文本固定，
+  // 按 SQL 缓存包装后的 Stmt（上限 256，超限整体清空防动态 SQL 无限增长）。
+  const stmtCache = new Map<string, Stmt>();
   return {
     prepare(sql: string): Stmt {
+      const hit = stmtCache.get(sql);
+      if (hit) return hit;
       const st = raw.prepare(sql);
-      return {
+      const wrapped: Stmt = {
         all(...p: unknown[]): Row[] {
           return st.all(...p.map(castParam));
         },
@@ -79,6 +85,9 @@ function wrap(raw: any): Db {
           };
         },
       };
+      if (stmtCache.size >= 256) stmtCache.clear();
+      stmtCache.set(sql, wrapped);
+      return wrapped;
     },
     exec(sql: string) {
       raw.exec(sql);
@@ -114,5 +123,15 @@ function castParam(v: unknown): unknown {
 export function openDb(file: string): Db {
   const db = openNative(file);
   if (!db) throw new Error("no sqlite driver available (node:sqlite / better-sqlite3 both missing)");
+  // WAL：读写不互斥、写更顺序、fsync 更少；50 个会话并发时主进程的
+  // session_touch/快照查询/后台写入不再互相阻塞（checkpoint 走 SQLite 自动策略）。
+  // synchronous=NORMAL 在断电时可能丢最后一笔提交但不损坏库，桌面端可接受。
+  try {
+    db.exec("PRAGMA journal_mode=WAL;");
+    db.exec("PRAGMA synchronous=NORMAL;");
+    db.exec("PRAGMA busy_timeout=5000;");
+  } catch {
+    /* 内存库/驱动不支持 WAL：保持默认 */
+  }
   return db;
 }

@@ -4,7 +4,7 @@ import { chmodSync, closeSync, constants, openSync, readSync, existsSync, linkSy
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { configureToolOutputDir, handleTool, setReadStateCapForTests } from "../main/tool-exec";
+import { configureReadStateStore, configureToolOutputDir, handleTool, setReadStateCapForTests } from "../main/tool-exec";
 
 const dirs: string[] = [];
 
@@ -333,7 +333,8 @@ describe("tool-exec write/read/edit 行为", () => {
     } catch (err) {
       message = err instanceof Error ? err.message : String(err);
     }
-    expect(message).toContain("read it first");
+    expect(message).toContain("truncated");
+    expect(message).toContain("offset/limit");
     await handleTool("r2", {
       name: "read",
       cwd: dir,
@@ -349,6 +350,81 @@ describe("tool-exec write/read/edit 行为", () => {
     })) as { output: string };
     expect(edited.output).toContain("Replaced 1 occurrence");
     expect(readFileSync(join(dir, "big-range.txt"), "utf8")).toContain("changed 0\nchanged 1");
+  });
+
+  test("截断的整读不顶掉已登记的可用视图（读一页→再整读仍可 edit）", async () => {
+    const dir = tempDir();
+    const lines = Array.from({ length: 12_000 }, (_, i) => `line ${i}`);
+    writeFileSync(join(dir, "big-keep.txt"), lines.join("\n"));
+    await handleTool("r1", {
+      name: "read",
+      cwd: dir,
+      params: { file_path: "big-keep.txt" },
+    });
+    await handleTool("r2", {
+      name: "read",
+      cwd: dir,
+      params: { file_path: "big-keep.txt", offset: 1, limit: 2 },
+    });
+    // 再整读一次（必然又被截断）：不能把上一步登记的可用视图顶掉
+    const again = (await handleTool("r3", {
+      name: "read",
+      cwd: dir,
+      params: { file_path: "big-keep.txt" },
+    })) as { output: string };
+    expect(again.output).toContain("truncated");
+    const edited = (await handleTool("e1", {
+      name: "edit",
+      cwd: dir,
+      params: {
+        file_path: "big-keep.txt",
+        edits: [{ oldText: "line 0\nline 1", newText: "changed 0\nchanged 1" }],
+      },
+    })) as { output: string };
+    expect(edited.output).toContain("Replaced 1 occurrence");
+  });
+
+  test("read-state 落盘：重启（清空后重新加载 store）后不用重读即可 edit；文件改过仍要求重读", async () => {
+    const dir = tempDir();
+    const store = join(dir, "read-state.json");
+    writeFileSync(join(dir, "persist.txt"), "hello world");
+    configureReadStateStore(store);
+    await handleTool("r1", {
+      name: "read",
+      cwd: dir,
+      params: { file_path: "persist.txt" },
+    });
+    // 模拟进程重启：传 null 清空内存并解绑，再配同一份落盘（新进程加载）
+    configureReadStateStore(null);
+    configureReadStateStore(store);
+    const edited = (await handleTool("e1", {
+      name: "edit",
+      cwd: dir,
+      params: {
+        file_path: "persist.txt",
+        edits: [{ oldText: "hello", newText: "hi" }],
+      },
+    })) as { output: string };
+    expect(edited.output).toContain("Replaced 1 occurrence");
+    // 再重启，期间文件被外部改过 → 哈希对不上，仍然要求重读
+    configureReadStateStore(null);
+    configureReadStateStore(store);
+    writeFileSync(join(dir, "persist.txt"), "hi world, edited elsewhere");
+    let message = "";
+    try {
+      await handleTool("e2", {
+        name: "edit",
+        cwd: dir,
+        params: {
+          file_path: "persist.txt",
+          edits: [{ oldText: "hi world", newText: "bye" }],
+        },
+      });
+    } catch (err) {
+      message = err instanceof Error ? err.message : String(err);
+    }
+    expect(message).toContain("changed since you last read it");
+    configureReadStateStore(null);
   });
 });
 
@@ -418,6 +494,38 @@ describe("tool-exec read 的 offset 防护", () => {
       params: { file_path: "lines.txt", offset: "abc" },
     })) as { output: string };
     expect(result.output).toContain("1\ta");
+  });
+});
+
+describe("tool-exec 并行同名文件操作串行化", () => {
+  test("同一批并行 edit 同一文件：两笔修改都生效，不互相覆盖", async () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, "parallel.txt"), "line-a\nline-b\n", "utf8");
+    const read = (await handleTool("pr1", {
+      name: "read",
+      cwd: dir,
+      params: { file_path: "parallel.txt" },
+    })) as { output: string };
+    expect(read.output).toContain("line-a");
+    await Promise.all([
+      handleTool("pe1", {
+        name: "edit",
+        cwd: dir,
+        params: {
+          file_path: "parallel.txt",
+          edits: [{ oldText: "line-a", newText: "line-A" }],
+        },
+      }),
+      handleTool("pe2", {
+        name: "edit",
+        cwd: dir,
+        params: {
+          file_path: "parallel.txt",
+          edits: [{ oldText: "line-b", newText: "line-B" }],
+        },
+      }),
+    ]);
+    expect(readFileSync(join(dir, "parallel.txt"), "utf8")).toBe("line-A\nline-B\n");
   });
 });
 

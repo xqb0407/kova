@@ -4,6 +4,7 @@
  * 整树杀掉、后台任务归属校验逐条镜像。
  */
 import { spawn, spawnSync } from "node:child_process";
+import * as fsp from "node:fs/promises";
 import { randomUUID, createHash } from "node:crypto";
 import {
   lstatSync,
@@ -45,7 +46,6 @@ import {
   rememberThreadSecrets,
 } from "./secret-redaction";
 import { logWarn } from "./logging";
-import { measureSync } from "./slow-ops";
 import { resolveShellCommand } from "./shell-resolve";
 
 const MAX_TOOL_OUTPUT = 30 * 1024;
@@ -112,22 +112,26 @@ function contentHash(buf: Buffer): string {
 /** read-state 键：把同一文件的不同路径写法归到同一项——相对/绝对、`..`、
  *  分隔符、symlink 别名与 Windows 大小写（文件操作仍用原路径，只影响去重台账）。
  *  否则同一文件换种写法会让 read 去重漏报 Wasted call。 */
-function readStateKey(full: string): string {
+function readStateKey(full: string, owner?: string): string {
   let resolved: string;
   try {
     resolved = realpathSync(full);
   } catch {
     resolved = resolveReal(full);
   }
-  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+  const pathKey = process.platform === "win32" ? resolved.toLowerCase() : resolved;
+  // read-state 按会话（threadId，即信封 owner）隔离：A 会话读过的文件不能让 B 会话
+  // 直接覆盖而不触发「未读先写」保护（同目录并发会话最常见的事故源之一）。
+  return `${owner ?? ""}\u0000${pathKey}`;
 }
 
-function recordContent(
+async function recordContent(
   full: string,
   bytes: Buffer,
   meta: { source: ReadStateEntry["source"]; offset?: number; limit?: number; truncated?: boolean },
-): void {
-  const key = readStateKey(full);
+  owner?: string,
+): Promise<void> {
+  const key = readStateKey(full, owner);
   const fresh = !readState.entries.has(key);
   readState.entries.set(key, { hash: contentHash(bytes), ...meta });
   if (fresh) {
@@ -145,23 +149,135 @@ function recordContent(
     const old = readState.order.shift();
     if (old !== undefined) readState.entries.delete(old);
   }
+  await persistReadState();
+}
+
+/* --------------------------- read-state 落盘恢复 --------------------------- */
+
+/** 落盘文件（null = 只走内存，不落盘：未配置/测试）。 */
+let readStateFile: string | null = null;
+/** 文件里最多留最近多少条：写盘成本与恢复覆盖面的折中。 */
+const READ_STATE_PERSIST_LIMIT = 256;
+
+type PersistedReadStateRow = {
+  key: string;
+  hash: string;
+  source: ReadStateEntry["source"];
+  offset?: number;
+  limit?: number;
+};
+
+/**
+ * 配置 read-state 落盘文件并灌回内存（幂等：同一路径只加载一次；传 null 清空）。
+ *
+ * 为什么需要：readState 原本只在内存，进程一换就清空（工具 worker 空闲回收、
+ * 应用重启），之前读过的文件全变成「未读」，编辑即被 read it first 拒掉。这里把
+ * 可用视图按 owner + 路径落一份 JSON（只有路径与 sha256，不含正文），新进程灌回
+ * Map：哈希仍要与当前磁盘字节一致才放行，重启期间被改过的文件照样要求重读。
+ * 截断视图不落盘（它本来就不能当写前依据）。
+ */
+export function configureReadStateStore(file: string | null): void {
+  if (file === readStateFile) return;
+  readStateFile = file;
+  readState.entries.clear();
+  readState.order.length = 0;
+  if (!file) return;
+  let raw: string;
+  try {
+    raw = readFileSync(file, "utf8");
+  } catch {
+    return; // 首次运行/文件不存在：空表起步
+  }
+  let rows: unknown;
+  try {
+    rows = JSON.parse(raw);
+  } catch {
+    return; // 损坏的文件当不存在：下次写入会重建
+  }
+  if (!Array.isArray(rows)) return;
+  for (const row of rows) {
+    if (!row || typeof row !== "object") continue;
+    const r = row as Partial<PersistedReadStateRow>;
+    if (typeof r.key !== "string" || typeof r.hash !== "string") continue;
+    if (r.source !== "read" && r.source !== "write" && r.source !== "edit" && r.source !== "bash") continue;
+    if (readState.entries.has(r.key)) continue;
+    readState.entries.set(r.key, {
+      hash: r.hash,
+      source: r.source,
+      ...(typeof r.offset === "number" ? { offset: r.offset } : {}),
+      ...(typeof r.limit === "number" ? { limit: r.limit } : {}),
+    });
+    readState.order.push(r.key);
+  }
+  // 文件里的顺序即 LRU 顺序（旧→新）；超容量从最旧开始丢
+  while (readState.order.length > readStateCap) {
+    const old = readState.order.shift();
+    if (old !== undefined) readState.entries.delete(old);
+  }
+}
+
+/** 串行化 read-state 落盘：并行工具调用（同一批 read/edit）会同时触发，
+ *  若不排队，较旧的快照可能后写完覆盖较新状态（进程重启后丢失已读记录）。 */
+let persistReadStateChain: Promise<void> = Promise.resolve();
+
+/** 把当前可用视图写盘（尽力而为：失败静默，不影响工具结果）。 */
+function persistReadState(): Promise<void> {
+  const file = readStateFile;
+  if (!file) return Promise.resolve();
+  persistReadStateChain = persistReadStateChain
+    .catch(() => {})
+    .then(async () => {
+      try {
+        const rows: PersistedReadStateRow[] = [];
+        for (const key of readState.order.slice(-READ_STATE_PERSIST_LIMIT)) {
+          const entry = readState.entries.get(key);
+          if (!entry || entry.truncated) continue;
+          rows.push({
+            key,
+            hash: entry.hash,
+            source: entry.source,
+            ...(entry.offset === undefined ? {} : { offset: entry.offset }),
+            ...(entry.limit === undefined ? {} : { limit: entry.limit }),
+          });
+        }
+        await fsp.mkdir(dirname(file), { recursive: true });
+        // 原子写：进程被杀在写盘途中时，宁可留下一份旧状态（哈希对不上会要求重读），
+        // 也不要写半截 JSON —— 损坏文件会被当成空表，等于整个状态都丢了
+        // （下面捕获后静默，与直接 writeFileSync 失败同口径）
+        await writeFileAtomic(file, Buffer.from(JSON.stringify(rows), "utf8"));
+      } catch {
+        /* 落盘失败只影响下次重启后的恢复，静默 */
+      }
+    });
+  return persistReadStateChain;
 }
 
 /**
- * 写前读状态守卫：已有文件必须在本进程内被完整读过（Read/Write/Edit 或可信的
- * Bash 读命令回填的记录），且磁盘内容自那以后没有变化；未读或被截断的读视图
- * 要求先重读，内容变更要求重读后再改。
+ * 写前读状态守卫：已有文件须在本会话有非截断的读视图（Read/Write/Edit 或可信的
+ * Bash 读命令回填；带 offset/limit 的局部读也算——放宽是为了大文件分页读完一页
+ * 即可改，真正的防覆盖底线是下面的 contentHash 必须与磁盘现值一致）。
+ * 未读或仅截断读视图要求先读一页；内容变更要求重读后再改。
  */
 function ensureReadStateBytes(
   full: string,
   filePath: string,
   verb: string,
   current: Buffer,
+  owner?: string,
 ): void {
-  const entry = readState.entries.get(readStateKey(full));
-  if (!entry || entry.truncated) {
+  const entry = readState.entries.get(readStateKey(full, owner));
+  if (!entry) {
     throw new Error(
       `refusing to ${verb} ${filePath}: read it first, then retry. (Never overwrite a file you have not read in this session.)`,
+    );
+  }
+  // 截断与“没读过”分开报：文件大于单次读上限（MAX_READ_BYTES）时整读必然截断，
+  // 只说 read it first 会让人反复整读、反复被拒。带 offset/limit 读任意一页
+  // 即登记为可用视图（range 视图不算截断），随后即可写。
+  if (entry.truncated) {
+    throw new Error(
+      `refusing to ${verb} ${filePath}: your last read was truncated (file is ${current.length} bytes, one read returns at most ${MAX_READ_BYTES}). ` +
+        "Read any page with offset/limit — a single page is enough to satisfy this check — then retry.",
     );
   }
   if (entry.hash !== contentHash(current)) {
@@ -171,9 +287,9 @@ function ensureReadStateBytes(
   }
 }
 
-function ensureReadState(full: string, filePath: string, verb: string): void {
+async function ensureReadState(full: string, filePath: string, verb: string, owner?: string): Promise<void> {
   try {
-    ensureReadStateBytes(full, filePath, verb, readFileSync(full));
+    ensureReadStateBytes(full, filePath, verb, await fsp.readFile(full), owner);
   } catch (e) {
     if (e instanceof Error && e.message.startsWith("refusing")) throw e;
     // 不存在/不可读：交给真正的写路径报错，守卫不抢答
@@ -410,11 +526,12 @@ function parseBashReadSources(command: string): BashReadSource[] {
 }
 
 /** Bash 前台成功且输出未截断后，把保守识别的单文件读命令回填为已读状态 */
-function backfillReadStateFromBash(
+async function backfillReadStateFromBash(
   cwd: string,
   command: string,
   sandbox?: SandboxPlan,
-): void {
+  owner?: string,
+): Promise<void> {
   let sources: BashReadSource[];
   try {
     sources = parseBashReadSources(command);
@@ -426,11 +543,15 @@ function backfillReadStateFromBash(
     try {
       assertReadAllowed(sandbox, cwd, source.filePath);
       const full = resolvePath(cwd, source.filePath);
-      const stat = statSync(full);
-      if (!stat.isFile() || stat.size > MAX_BASH_BACKFILL_BYTES) continue;
-      const bytes = readFileSync(full);
-      if (bytes.subarray(0, Math.min(bytes.length, 64 * 1024)).includes(0)) continue;
-      recordContent(full, bytes, { source: "bash" });
+      // 与并行 read/write/edit 共用文件锁：bash 读文件与 edit 同时发生时，
+      // 不能把旧内容哈希在 edit 新哈希之后写进 read-state（会让下一笔误报未读最新）
+      await withFileLock(pathLockKey(full), async () => {
+        const stat = await fsp.stat(full);
+        if (!stat.isFile() || stat.size > MAX_BASH_BACKFILL_BYTES) return;
+        const bytes = await fsp.readFile(full);
+        if (bytes.subarray(0, Math.min(bytes.length, 64 * 1024)).includes(0)) return;
+        await recordContent(full, bytes, { source: "bash" }, owner);
+      });
     } catch {
       // Bash 已返回，回填失败不能改变结果
     }
@@ -444,14 +565,19 @@ interface CancelEntry {
   pid?: number;
   /** 发起线程 id（sidecar 随工具信封带，见 envelope.owner）：abort(threadId) 时按它定向取消 */
   owner?: string;
+  /** 等待取消事件的唤醒器（bash 等待退出/等待窗口不再轮询，取消时立即唤醒） */
+  waiters?: Set<() => void>;
 }
 const inFlight = new Map<string, CancelEntry>();
 
-class CancelGuard {
+export class CancelGuard {
   entry: CancelEntry = { cancelled: false };
   constructor(private id: string, owner?: string) {
     this.entry.owner = owner && owner.length > 0 ? owner : undefined;
-    if (id) inFlight.set(id, this.entry);
+    if (id) {
+      inFlight.set(id, this.entry);
+      emitToolMirror({ activeToolCount: inFlight.size });
+    }
   }
   attachPid(pid: number): void {
     this.entry.pid = pid;
@@ -460,16 +586,93 @@ class CancelGuard {
   isCancelled(): boolean {
     return this.entry.cancelled;
   }
+  /** 订阅取消事件；返回退订函数 */
+  onCancel(fn: () => void): () => void {
+    const entry = this.entry;
+    if (entry.cancelled) {
+      fn();
+      return () => {};
+    }
+    const set = (entry.waiters ??= new Set());
+    set.add(fn);
+    return () => {
+      set.delete(fn);
+    };
+  }
   release(): void {
-    if (this.id && inFlight.get(this.id) === this.entry) inFlight.delete(this.id);
+    this.entry.waiters?.clear();
+    if (this.id && inFlight.get(this.id) === this.entry) {
+      inFlight.delete(this.id);
+      emitToolMirror({ activeToolCount: inFlight.size });
+    }
   }
 }
 
-export function cancelTool(id: string): void {
-  const entry = inFlight.get(id);
-  if (!entry) return; // 已完成/非工具：no-op
+/** 标记取消并唤醒所有等待者（killTree 统一在这里做，避免各取消入口漏唤醒） */
+function markCancelled(entry: CancelEntry): void {
   entry.cancelled = true;
   if (entry.pid !== undefined) killTree(entry.pid);
+  const waiters = entry.waiters;
+  if (!waiters) return;
+  entry.waiters = undefined;
+  for (const fn of [...waiters]) {
+    try {
+      fn();
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+let cancelToolDelegate: ((id: string) => void) | null = null;
+let cancelToolsByOwnerDelegate: ((owner: string | null) => number) | null = null;
+let cancelAllToolsDelegate: (() => void) | null = null;
+
+/** main 侧接入 utilityProcess 工具宿主时挂载代理；传 null 恢复进程内执行 */
+export function setToolControlDelegates(delegates: {
+  cancelTool?: ((id: string) => void) | null;
+  cancelToolsByOwner?: ((owner: string | null) => number) | null;
+  cancelAllTools?: (() => void) | null;
+} | null): void {
+  cancelToolDelegate = delegates?.cancelTool ?? null;
+  cancelToolsByOwnerDelegate = delegates?.cancelToolsByOwner ?? null;
+  cancelAllToolsDelegate = delegates?.cancelAllTools ?? null;
+}
+
+/** 绕过 delegate 直接在本地取消（main 里的 browser_* 工具） */
+export function cancelToolLocal(id: string): void {
+  const entry = inFlight.get(id);
+  if (!entry) return;
+  markCancelled(entry);
+}
+
+export function cancelToolsByOwnerLocal(owner: string | null): number {
+  let n = 0;
+  for (const [id, entry] of [...inFlight]) {
+    if (owner !== null && entry.owner !== owner) continue;
+    markCancelled(entry);
+    inFlight.delete(id);
+    n += 1;
+  }
+  return n;
+}
+
+export function cancelAllToolsLocal(): void {
+  for (const entry of inFlight.values()) {
+    markCancelled(entry);
+  }
+  inFlight.clear();
+}
+
+export function cancelTool(id: string): void {
+  if (cancelToolDelegate) {
+    cancelToolDelegate(id);
+    return;
+  }
+  const entry = inFlight.get(id);
+  if (!entry) return; // 已完成/非工具：no-op
+  markCancelled(entry);
+  emitToolMirror({ activeToolCount: inFlight.size });
 }
 
 /**
@@ -480,34 +683,58 @@ export function cancelTool(id: string): void {
  * 独立的 bgTasks 表里，按设计跨回合存活，不受此影响。
  */
 export function cancelToolsByOwner(owner: string | null): number {
+  if (cancelToolsByOwnerDelegate) return cancelToolsByOwnerDelegate(owner);
   let n = 0;
   for (const [id, entry] of [...inFlight]) {
     if (owner !== null && entry.owner !== owner) continue;
-    entry.cancelled = true;
-    if (entry.pid !== undefined) killTree(entry.pid);
+    markCancelled(entry);
     inFlight.delete(id);
     n += 1;
   }
+  emitToolMirror({ activeToolCount: inFlight.size });
   return n;
 }
 
 export function cancelAllTools(): void {
+  if (cancelAllToolsDelegate) {
+    cancelAllToolsDelegate();
+    return;
+  }
   for (const entry of inFlight.values()) {
-    entry.cancelled = true;
-    if (entry.pid !== undefined) killTree(entry.pid);
+    markCancelled(entry);
   }
   inFlight.clear();
+  emitToolMirror({ activeToolCount: 0 });
 }
 
 /** 在飞前台工具数（切换任务产物位置前的忙判定：有工具在跑就不搬目录） */
+let activeToolCountProvider: (() => number) | null = null;
+export function setActiveToolCountProvider(fn: (() => number) | null): void {
+  activeToolCountProvider = fn;
+}
 export function activeToolCount(): number {
-  return inFlight.size;
+  return activeToolCountProvider ? activeToolCountProvider() : inFlight.size;
+}
+
+/** Windows 进程树终止参数（纯函数便于单测；/T 连同子进程，/F 强制） */
+export function buildTaskkillArgs(pid: number): string[] {
+  return ["/PID", String(pid), "/T", "/F"];
 }
 
 export function killTree(pid: number): void {
   if (process.platform === "win32") {
     try {
-      spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true });
+      // 不用 spawnSync：取消/超时路径在 tool-host utilityProcess 里执行，
+      // spawnSync taskkill 会阻塞整个 worker 的事件循环（其他会话的工具跟着卡）。
+      // 异步 fire-and-forget，子进程 unref 不拖退出。
+      const killer = spawn("taskkill", buildTaskkillArgs(pid), {
+        windowsHide: true,
+        stdio: "ignore",
+      });
+      killer.on("error", () => {
+        /* 进程已退出/权限不足：静默 */
+      });
+      killer.unref();
     } catch {
       /* ignore */
     }
@@ -654,25 +881,25 @@ function fileStemOf(owner: string): string {
 }
 
 /** 把收集到的完整输出写盘，返回路径；任何失败都返回 null（尽力而为的旁路） */
-function saveFullToolOutput(owner: string, text: string): string | null {
+async function saveFullToolOutput(owner: string, text: string): Promise<string | null> {
   try {
     const dir = resolveToolOutputDir();
-    mkdirSync(dir, { recursive: true });
+    await fsp.mkdir(dir, { recursive: true });
     // 惰性清理：写入时顺带删超过保留期的旧文件
     let names: string[] = [];
     try {
-      names = readdirSync(dir);
+      names = await fsp.readdir(dir);
     } catch {}
     for (const name of names) {
       try {
         const path = join(dir, name);
-        if (Date.now() - statSync(path).mtimeMs > FULL_OUTPUT_RETENTION_MS) rmSync(path, { force: true });
+        if (Date.now() - (await fsp.stat(path)).mtimeMs > FULL_OUTPUT_RETENTION_MS) await fsp.rm(path, { force: true });
       } catch {}
     }
     // 随机段防同名：同一并行批次里两个 bash 同毫秒完成会互相覆盖
     const path = join(dir, `bash-${fileStemOf(owner)}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.log`);
     const buf = Buffer.from(text, "utf8");
-    writeFileSync(path, buf.length > MAX_BASH_COLLECT_BYTES ? buf.subarray(0, MAX_BASH_COLLECT_BYTES) : buf);
+    await fsp.writeFile(path, buf.length > MAX_BASH_COLLECT_BYTES ? buf.subarray(0, MAX_BASH_COLLECT_BYTES) : buf);
     return path;
   } catch (e: any) {
     logWarn(`save full bash output failed: ${e?.message ?? e}`);
@@ -703,7 +930,7 @@ async function runBash(
   const sandboxEnv = sandboxEnvOverrides(sandbox, backend);
   if (sandboxEnv.TMPDIR) {
     try {
-      mkdirSync(sandboxEnv.TMPDIR, { recursive: true });
+      await fsp.mkdir(sandboxEnv.TMPDIR, { recursive: true });
     } catch {
       /* 目录创建失败交给命令自身报错 */
     }
@@ -747,16 +974,14 @@ async function runBash(
     });
   });
 
-  // 轮询取消/等待窗口（镜像 Rust try_wait 循环：15ms 步进）
+  // 事件驱动等待：退出 / 取消 / 等待窗口到点三路唤醒，不再 15ms 轮询
+  // （一个 worker 里几十个 bash 时轮询会空转事件循环，取消响应也被拖到 15ms 粒度）。
   const start = Date.now();
   let cancelled = guard.isCancelled();
-  for (;;) {
-    if (exitState.done) break;
-    if (cancelled) {
-      killTree(child.pid!);
-      break;
-    }
-    if (Date.now() - start >= timeoutMs) {
+  if (cancelled) killTree(child.pid!);
+  while (!exitState.done && !cancelled) {
+    const remaining = timeoutMs - (Date.now() - start);
+    if (remaining <= 0) {
       if (killedByOverflow) {
         // 输出超限已在杀进程（collect 里的 killTree）：进程在死，转后台没意义，
         // 走原有杀路径返回（exitCode 为 null 时的 timeout 文案，历史行为）
@@ -798,6 +1023,7 @@ async function runBash(
         child.stdout?.on("data", collectBg);
         child.stderr?.on("data", collectBg);
         const id = registerBgTask(task);
+        emitToolMirror({ runningBgTasks: listRunningBgTasks() });
         watchBgTaskExit(id, task, child);
         guard.release(); // 先出在飞表：线程取消不再误杀这个已后台化的进程
         const out = redact(Buffer.concat(chunks).toString("utf8"), secrets);
@@ -821,12 +1047,15 @@ async function runBash(
         break;
       }
     }
-    await Promise.race([exitPromise, sleep(15)]);
-    if (guard.isCancelled()) cancelled = true; // 出口兜底：取消优先于超时
+    const wake = await waitForBashWake(exitPromise, guard, remaining);
+    if (wake === "cancel" || guard.isCancelled()) {
+      cancelled = true;
+      killTree(child.pid!);
+      break;
+    }
   }
   // 等退出与流收尾（上限 2s，对齐 READER_JOIN_GRACE_MS）
-  const drainDeadline = Date.now() + READER_JOIN_GRACE_MS;
-  while (!exitState.done && Date.now() < drainDeadline) await sleep(20);
+  if (!exitState.done) await Promise.race([exitPromise, sleep(READER_JOIN_GRACE_MS)]);
   // 给 stdout/stderr close 一点余量收尾尾行
   const closeAll = Promise.all([
     child.stdout ? once(child.stdout, "close") : Promise.resolve(),
@@ -860,7 +1089,12 @@ async function runBash(
           : timedOut
             ? `\n[could not be moved to background after ${waitWindowLabel(timeoutMs)} — the process was killed before completion. Output above is what was collected before the kill. For long-running commands pass runInBackground:true and poll with task_output, or split the work into shorter steps.]`
             : `\n[terminated by signal after ${elapsedSeconds}s — exit code unavailable. Output above is what was collected. If this was intentional, ignore; otherwise check the command for a stray kill/self-termination.]`
-        : `\n[exit code: ${exitCode}]`;
+        : exitCode === 1 && out.trim() === ""
+          ? // 保留 `[exit code: 1]` 原样形状：结构化 isError 优先（bashExitIsFailure 已对
+            // 这类输出豁免置位），文本标记退为旧转录/外部读方兜底；不能改形状。
+            // 与 local-host/tool-exec.ts 逐字同步。
+            `\n[exit code: 1] no stdout — for grep/rg/find/diff/test this usually means "no matches" / "false", not a failure: do not conclude that a file or the repo changed.`
+          : `\n[exit code: ${exitCode}]`;
   const sandboxHint =
     backend === "seatbelt" && exitCode !== null && exitCode !== 0
       ? "\n[sandbox] write isolation is active; 'Operation not permitted' means the path is outside the allowed write roots."
@@ -872,7 +1106,7 @@ async function runBash(
   let fullOutputPath: string | null = null;
   let suffix = "";
   if (truncated && fullOutText !== null) {
-    fullOutputPath = saveFullToolOutput(owner, redact(fullOutText, secrets));
+    fullOutputPath = await saveFullToolOutput(owner, redact(fullOutText, secrets));
     const cutKb = Math.max(1, Math.round((collectedBytes - MAX_TOOL_OUTPUT) / 1024));
     const cappedNote = collectedBytes > MAX_BASH_COLLECT_BYTES ? " (first 10MB)" : "";
     suffix = fullOutputPath
@@ -887,7 +1121,7 @@ async function runBash(
     exitCode !== 0 &&
     /Operation not permitted|Permission denied/i.test(out);
   if (!cancelled && exitCode === 0 && !truncated) {
-    backfillReadStateFromBash(cwd, command, sandbox);
+    await backfillReadStateFromBash(cwd, command, sandbox, owner);
   }
   guard.release();
   return {
@@ -898,6 +1132,9 @@ async function runBash(
     // 等待窗口到点后转后台失败回落杀进程才带 timedOut；输出超限杀进程与用户取消
     // 都不是。cancelled 优先：用户中断语义压过等待窗口到点。
     timedOut: timedOut && !cancelled,
+    // 收集到的输出是否为空（不含末尾追加的状态标记）：给包层「exit 1 且无输出
+    // = grep/diff 的语义，不算失败」提供结构化判据（与 local-host 同口径）
+    noOutput: out.trim().length === 0,
     ...(fullOutputPath ? { fullOutputPath } : {}),
     sandbox: sandboxInfo(sandbox, backend, sandboxDenied ? "write" : undefined),
   };
@@ -908,6 +1145,29 @@ function sleep(ms: number): Promise<void> {
 }
 function once(emitter: NodeJS.EventEmitter, ev: string): Promise<void> {
   return new Promise((res) => emitter.once(ev, () => res()));
+}
+
+type BashWake = "exit" | "cancel" | "timeout";
+/** 等待退出 / 取消 / 等待窗口三者最先到达（监听器与定时器在落定后清理） */
+function waitForBashWake(
+  exitPromise: Promise<void>,
+  guard: CancelGuard,
+  timeoutMs: number,
+): Promise<BashWake> {
+  return new Promise((resolve) => {
+    let settled = false;
+    let offCancel: () => void = () => {};
+    const timer = setTimeout(() => finish("timeout"), Math.max(1, timeoutMs));
+    function finish(wake: BashWake): void {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      offCancel();
+      resolve(wake);
+    }
+    offCancel = guard.onCancel(() => finish("cancel"));
+    void exitPromise.then(() => finish("exit"));
+  });
 }
 
 /* ------------------------------ 后台 bash 任务 ------------------------------ */
@@ -951,6 +1211,26 @@ export type BgTaskExitEvent = {
 };
 
 let bgTaskExitListener: ((event: BgTaskExitEvent) => void) | null = null;
+/** utilityProcess 模式下由 entry 挂载：把脱敏台账/运行中后台任务快照实时回传给 main */
+let mirrorListener: ((patch: ToolMirrorPatch) => void) | null = null;
+
+export type ToolMirrorPatch = {
+  activeToolCount?: number;
+  runningBgTasks?: RunningBgTaskInfo[];
+  threadSecrets?: { owner: string; values: SecretPair[] };
+};
+
+export function setToolMirrorListener(fn: ((patch: ToolMirrorPatch) => void) | null): void {
+  mirrorListener = fn;
+}
+
+function emitToolMirror(patch: ToolMirrorPatch): void {
+  try {
+    mirrorListener?.(patch);
+  } catch {
+    /* 镜像失败不影响工具执行 */
+  }
+}
 
 /** 接线退出通知（main 装配时注册；传 null 退订） */
 export function setBgTaskExitListener(
@@ -970,6 +1250,7 @@ function watchBgTaskExit(
     if (code === null && signal) task.exitCode = null;
     task.running = false;
     persistRunningBgTasks();
+    emitToolMirror({ runningBgTasks: listRunningBgTasks() });
     if (!bgTaskExitListener || !task.owner) return;
     try {
       bgTaskExitListener({
@@ -1069,6 +1350,7 @@ async function runBashBackground(
   child.stderr?.on("data", collect);
 
   const id = registerBgTask(task);
+  emitToolMirror({ runningBgTasks: listRunningBgTasks() });
   watchBgTaskExit(id, task, child);
   return {
     output:
@@ -1084,14 +1366,22 @@ export type RunningBgTaskInfo = {
   id: number;
   command: string;
   owner: string;
+  /** 进程组 id（pgid == pid，detached spawn）；供 worker 异常退出时主进程兜底清理 */
+  pid: number;
 };
+
+let runningBgTasksProvider: (() => RunningBgTaskInfo[]) | null = null;
+export function setRunningBgTasksProvider(fn: (() => RunningBgTaskInfo[]) | null): void {
+  runningBgTasksProvider = fn;
+}
 
 /** 运行中的后台 bash 任务快照（应用退出逐项停止用；不做归属过滤） */
 export function listRunningBgTasks(): RunningBgTaskInfo[] {
+  if (runningBgTasksProvider) return runningBgTasksProvider();
   const out: RunningBgTaskInfo[] = [];
   for (const [id, task] of bgTasks) {
     if (!task.running) continue;
-    out.push({ id, command: task.command, owner: task.owner });
+    out.push({ id, command: task.command, owner: task.owner, pid: task.pid });
   }
   return out;
 }
@@ -1107,9 +1397,17 @@ export type BgTaskListInfo = {
   startedAt: number;
   running: boolean;
   exitCode: number | null;
+  /** 所属会话/线程 id（主进程镜像与 reown 归属校验用） */
+  owner: string;
 };
 
+let listBgTasksDelegate: ((owner?: string) => BgTaskListInfo[]) | null = null;
+export function setListBgTasksDelegate(fn: ((owner?: string) => BgTaskListInfo[]) | null): void {
+  listBgTasksDelegate = fn;
+}
+
 export function listBgTasks(owner?: string): BgTaskListInfo[] {
+  if (listBgTasksDelegate) return listBgTasksDelegate(owner);
   const out: BgTaskListInfo[] = [];
   for (const [id, task] of bgTasks) {
     if (owner && task.owner !== owner) continue;
@@ -1120,6 +1418,7 @@ export function listBgTasks(owner?: string): BgTaskListInfo[] {
       startedAt: task.startedAt,
       running: task.running,
       exitCode: task.exitCode,
+      owner: task.owner,
     });
   }
   return out.sort((a, b) => a.startedAt - b.startedAt || a.taskId - b.taskId);
@@ -1131,7 +1430,13 @@ export function listBgTasks(owner?: string): BgTaskListInfo[] {
  * 依赖 owner，不改绑的话刷新后探测/停止都会被判「属于别的线程」。
  * 返回移交的任务数；空键/同键 no-op。
  */
+let reownBgTasksDelegate: ((oldOwner: string, newOwner: string) => number) | null = null;
+export function setReownBgTasksDelegate(fn: ((oldOwner: string, newOwner: string) => number) | null): void {
+  reownBgTasksDelegate = fn;
+}
+
 export function reownBgTasks(oldOwner: string, newOwner: string): number {
+  if (reownBgTasksDelegate) return reownBgTasksDelegate(oldOwner, newOwner);
   if (!oldOwner || !newOwner || oldOwner === newOwner) return 0;
   let moved = 0;
   for (const task of bgTasks.values()) {
@@ -1139,21 +1444,41 @@ export function reownBgTasks(oldOwner: string, newOwner: string): number {
     task.owner = newOwner;
     moved += 1;
   }
+  emitToolMirror({ runningBgTasks: listRunningBgTasks() });
   return moved;
+}
+
+let stopBgTaskDelegate: ((id: number) => void) | null = null;
+export function setStopBgTaskDelegate(fn: ((id: number) => void) | null): void {
+  stopBgTaskDelegate = fn;
 }
 
 /** 停止单个后台任务：杀整个进程组并标记终态（幂等；已结束的 task 跳过） */
 export function stopBgTask(id: number): void {
+  if (stopBgTaskDelegate) {
+    stopBgTaskDelegate(id);
+    return;
+  }
   const task = bgTasks.get(id);
   if (!task || !task.running) return;
   task.killed = true;
   task.running = false;
   killTree(task.pid);
   persistRunningBgTasks();
+  emitToolMirror({ runningBgTasks: listRunningBgTasks() });
+}
+
+let stopAllBgTasksDelegate: (() => void) | null = null;
+export function setStopAllBgTasksDelegate(fn: (() => void) | null): void {
+  stopAllBgTasksDelegate = fn;
 }
 
 /** 应用退出兜底：停掉所有仍在运行的后台任务 */
 export function stopAllBgTasks(): void {
+  if (stopAllBgTasksDelegate) {
+    stopAllBgTasksDelegate();
+    return;
+  }
   for (const id of [...bgTasks.keys()]) stopBgTask(id);
 }
 
@@ -1375,7 +1700,12 @@ async function handleTaskOutput(inner: any, owner: string, guard: CancelGuard): 
       : task.exitCode === null
         ? ""
         : `\n[exited with code ${task.exitCode}]`;
-  return { output: `${out}${status}`, running: task.running, exitCode: task.exitCode };
+  return {
+    output: `${out}${status}`,
+    running: task.running,
+    exitCode: task.exitCode,
+    noOutput: out.trim().length === 0,
+  };
 }
 
 function handleTaskStop(inner: any, owner: string): any {
@@ -1397,11 +1727,37 @@ function handleTaskStop(inner: any, owner: string): any {
 
 /* ------------------------------ read / write / edit ------------------------------ */
 
-function readTextFile(cwd: string, filePath: string): { raw: Buffer; full: string } {
+/** 同名文件工具串行锁：异步化后 read/write/edit 在 await 点会让出事件循环，
+ *  同一批并行工具调用若针对同一文件，read-modify-write 会互相覆盖（旧同步
+ *  实现天然串行）。按真实路径串行，不同文件仍并发。 */
+const fileOpQueues = new Map<string, Promise<unknown>>();
+export function pathLockKey(
+  full: string,
+  platform: string = process.platform,
+): string {
+  let resolved = full;
+  try {
+    resolved = realpathSync(full);
+  } catch {
+    resolved = resolveReal(full);
+  }
+  // Windows 文件系统大小写不敏感：C:\Tmp\A.TXT 与 c:\tmp\a.txt 必须共用同一把锁
+  return platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+function withFileLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const prev = fileOpQueues.get(key) ?? Promise.resolve();
+  const run = prev.then(fn, fn);
+  fileOpQueues.set(key, run);
+  return run.finally(() => {
+    if (fileOpQueues.get(key) === run) fileOpQueues.delete(key);
+  });
+}
+
+async function readTextFile(cwd: string, filePath: string): Promise<{ raw: Buffer; full: string }> {
   const full = resolvePath(cwd, filePath);
   let raw: Buffer;
   try {
-    raw = readFileSync(full);
+    raw = await fsp.readFile(full);
   } catch (e: any) {
     throw new Error(`failed to read ${filePath}: ${e?.message ?? e}`);
   }
@@ -1412,12 +1768,24 @@ function readTextFile(cwd: string, filePath: string): { raw: Buffer; full: strin
 const FILE_STATE_FRESH_SUFFIX =
   " (file state is current in your context — no need to Read it back)";
 
-function handleRead(inner: any, sandbox?: SandboxPlan): any {
+async function handleRead(inner: any, sandbox?: SandboxPlan, owner?: string): Promise<any> {
   const filePath = strParam(inner, "file_path");
   const cwd = typeof inner?.cwd === "string" ? inner.cwd : "";
+  return withFileLock(pathLockKey(resolvePath(cwd, filePath)), () =>
+    handleReadUnlocked(inner, sandbox, owner, filePath, cwd),
+  );
+}
+
+async function handleReadUnlocked(
+  inner: any,
+  sandbox: SandboxPlan | undefined,
+  owner: string | undefined,
+  filePath: string,
+  cwd: string,
+): Promise<any> {
   assertReadAllowed(sandbox, cwd, filePath);
   const sandboxMeta = sandboxInfo(sandbox, "host");
-  const { raw, full } = readTextFile(cwd, filePath);
+  const { raw, full } = await readTextFile(cwd, filePath);
   const mime = imageMime(filePath);
   if (mime) {
     const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
@@ -1429,7 +1797,7 @@ function handleRead(inner: any, sandbox?: SandboxPlan): any {
         sandbox: sandboxMeta,
       };
     }
-    recordContent(full, raw, { source: "read" });
+    await recordContent(full, raw, { source: "read" }, owner);
     return {
       output: `Image attached: ${mime}, ${Math.floor(raw.length / 1024)} KB`,
       base64: raw.toString("base64"),
@@ -1444,7 +1812,7 @@ function handleRead(inner: any, sandbox?: SandboxPlan): any {
   // 全文重读的显式纠偏：只有上一次「完整、未截断的 Read」且内容哈希一致时才
   // 返回 Wasted call；Write/Edit 之后、局部读之后或上次输出被截断时，模型都
   // 没有完整看过当前内容，必须正常返回正文。带 offset/limit 的读取一律放行。
-  const cached = readState.entries.get(readStateKey(full));
+  const cached = readState.entries.get(readStateKey(full, owner));
   if (
     inner?.offset === undefined &&
     inner?.limit === undefined &&
@@ -1495,16 +1863,25 @@ function handleRead(inner: any, sandbox?: SandboxPlan): any {
     // 续读路标：按保留文本的换行数推出下一行号（截断可能切在半行上，next 是
     // 近似值——差一行无妨，模型带 offset 重读自然对齐）
     const nextOffset = start + kept.split("\n").length;
-    slice = `${kept}\n…[truncated — continue with offset=${nextOffset} and a limit, or search for the specific section instead]`;
+    slice = `${kept}\n…[truncated at ${MAX_READ_BYTES} bytes — continue with offset=${nextOffset} and a limit, or search for the specific section instead. This truncated view blocks Write/Edit; reading any single page (offset/limit) clears it.]`;
   }
   const more =
     end < allLines.length ? `\n…[${allLines.length - end} more lines, total ${allLines.length}]` : "";
   const fullRead = inner?.offset === undefined && inner?.limit === undefined;
-  recordContent(full, raw, {
-    source: "read",
-    ...(fullRead ? {} : { offset, limit }),
-    ...(truncated ? { truncated: true } : {}),
-  });
+  // 截断视图只登记“读过但没看全”：已有未截断且内容一致的记录时别顶掉它——
+  // 否则「读一页 → 整读确认」会把可写状态弄丢，大文件又得重新分页。
+  const keepUsable =
+    truncated &&
+    cached !== undefined &&
+    cached.truncated !== true &&
+    cached.hash === contentHash(raw);
+  if (!keepUsable) {
+    await recordContent(full, raw, {
+      source: "read",
+      ...(fullRead ? {} : { offset, limit }),
+      ...(truncated ? { truncated: true } : {}),
+    }, owner);
+  }
   return { output: `${slice}${more}`, totalLines: allLines.length, sandbox: sandboxMeta };
 }
 
@@ -1536,48 +1913,48 @@ function guardJson(filePath: string, content: string): void {
  * 写失败（抛错）会先删掉临时文件再报错，目标分毫未动。进程在临时文件写入途中
  * 被杀（SIGKILL 等）则来不及清理，最多留下一个 `<目标>.tmp-*` 文件，目标不受影响。
  */
-function writeFileAtomic(full: string, bytes: Buffer): void {
+async function writeFileAtomic(full: string, bytes: Buffer): Promise<void> {
   let target = full;
   let existing: Stats | undefined;
   try {
-    existing = lstatSync(full);
+    existing = await fsp.lstat(full);
   } catch {
     existing = undefined; // 不存在：按新文件原子写
   }
   if (existing?.isSymbolicLink()) {
     try {
-      target = realpathSync(full);
-      existing = statSync(target);
+      target = await fsp.realpath(full);
+      existing = await fsp.stat(target);
     } catch {
-      writeFileSync(full, bytes); // 悬空链接：沿链接创建目标（旧行为）
+      await fsp.writeFile(full, bytes); // 悬空链接：沿链接创建目标（旧行为）
       return;
     }
   }
   if (existing && (!existing.isFile() || existing.nlink > 1)) {
-    writeFileSync(target, bytes); // 非普通文件 / 多硬链接：原地写（旧行为）
+    await fsp.writeFile(target, bytes); // 非普通文件 / 多硬链接：原地写（旧行为）
     return;
   }
   const tmp = `${target}.tmp-${process.pid}-${randomUUID().slice(0, 8)}`;
   try {
-    writeFileSync(tmp, bytes);
+    await fsp.writeFile(tmp, bytes);
     // rename 换入的是新 inode：把原文件的权限位带过来（可执行脚本不能被改成 0644）。
     // 走到这里 existing 要么不存在、要么是单链接的普通文件
     if (existing) {
       try {
-        chmodSync(tmp, existing.mode & 0o7777);
+        await fsp.chmod(tmp, existing.mode & 0o7777);
       } catch {
-        chmodSync(tmp, existing.mode & 0o777);
+        await fsp.chmod(tmp, existing.mode & 0o777);
       }
     }
-    renameSync(tmp, target);
+    await fsp.rename(tmp, target);
   } catch (e) {
     try {
-      rmSync(tmp, { force: true });
+      await fsp.rm(tmp, { force: true });
     } catch {
       /* 清理失败不掩盖原始错误 */
     }
     if (isAtomicWriteBlocked(e)) {
-      writeFileSync(target, bytes);
+      await fsp.writeFile(target, bytes);
       return;
     }
     throw e;
@@ -1590,10 +1967,23 @@ function isAtomicWriteBlocked(e: unknown): boolean {
   return code === "EACCES" || code === "EPERM" || code === "EBUSY" || code === "ENAMETOOLONG";
 }
 
-function handleWrite(inner: any, sandbox?: SandboxPlan): any {
+async function handleWrite(inner: any, sandbox?: SandboxPlan, owner?: string): Promise<any> {
   const filePath = strParam(inner, "file_path");
   const content = strParam(inner, "content");
   const cwd = typeof inner?.cwd === "string" ? inner.cwd : "";
+  return withFileLock(pathLockKey(resolvePath(cwd, filePath)), () =>
+    handleWriteUnlocked(inner, sandbox, owner, filePath, content, cwd),
+  );
+}
+
+async function handleWriteUnlocked(
+  inner: any,
+  sandbox: SandboxPlan | undefined,
+  owner: string | undefined,
+  filePath: string,
+  content: string,
+  cwd: string,
+): Promise<any> {
   assertWriteAllowed(sandbox, cwd, filePath);
   const sandboxMeta = sandboxInfo(sandbox, "host");
   const full = resolvePath(cwd, filePath);
@@ -1602,16 +1992,16 @@ function handleWrite(inner: any, sandbox?: SandboxPlan): any {
   assertNoSymlinkEscape(cwd, full, append ? "append" : "write");
   let isFile = false;
   try {
-    isFile = statSync(full).isFile();
+    isFile = (await fsp.stat(full)).isFile();
   } catch {
     isFile = false;
   }
-  if (isFile) ensureReadState(full, filePath, append ? "append to" : "overwrite");
+  if (isFile) await ensureReadState(full, filePath, append ? "append to" : "overwrite", owner);
   if (append && isFile) {
     // append 的片段单独 parse 必然失败（如 JSON 中段），要校验“已有内容 + 本次追加”
     let existing = "";
     try {
-      existing = readFileSync(full, "utf8");
+      existing = await fsp.readFile(full, "utf8");
     } catch {
       existing = "";
     }
@@ -1622,7 +2012,7 @@ function handleWrite(inner: any, sandbox?: SandboxPlan): any {
   const parent = dirname(full);
   if (parent) {
     try {
-      mkdirSync(parent, { recursive: true });
+      await fsp.mkdir(parent, { recursive: true });
     } catch (e: any) {
       throw new Error(`failed to create dirs for ${filePath}: ${e?.message ?? e}`);
     }
@@ -1631,12 +2021,12 @@ function handleWrite(inner: any, sandbox?: SandboxPlan): any {
   const bytes = Buffer.from(content, "utf8");
   if (append) {
     try {
-      appendFileSync(full, content, "utf8");
+      await fsp.appendFile(full, content, "utf8");
     } catch (e: any) {
       throw new Error(`failed to append ${filePath}: ${e?.message ?? e}`);
     }
     try {
-      recordContent(full, readFileSync(full), { source: "write" });
+      await recordContent(full, await fsp.readFile(full), { source: "write" }, owner);
     } catch {
       /* ignore */
     }
@@ -1646,11 +2036,11 @@ function handleWrite(inner: any, sandbox?: SandboxPlan): any {
     };
   }
   try {
-    writeFileAtomic(full, bytes);
+    await writeFileAtomic(full, bytes);
   } catch (e: any) {
     throw new Error(`failed to write ${filePath}: ${e?.message ?? e}`);
   }
-  recordContent(full, bytes, { source: "write" });
+  await recordContent(full, bytes, { source: "write" }, owner);
   return {
     output: `Wrote ${bytes.length} bytes to ${filePath}${FILE_STATE_FRESH_SUFFIX}`,
     sandbox: sandboxMeta,
@@ -1687,7 +2077,7 @@ function normalizeEditMembers(inner: any): {
   return { members, replaceAll: inner?.replace_all === true };
 }
 
-function handleEdit(inner: any, sandbox?: SandboxPlan): any {
+async function handleEdit(inner: any, sandbox?: SandboxPlan, owner?: string): Promise<any> {
   const filePath = strParam(inner, "file_path");
   const { members, replaceAll } = normalizeEditMembers(inner);
   if (members.length === 0) {
@@ -1697,13 +2087,27 @@ function handleEdit(inner: any, sandbox?: SandboxPlan): any {
     throw new Error("replace_all applies to single-edit calls only; batch edits must each match uniquely");
   }
   const cwd = typeof inner?.cwd === "string" ? inner.cwd : "";
+  return withFileLock(pathLockKey(resolvePath(cwd, filePath)), () =>
+    handleEditUnlocked(inner, sandbox, owner, filePath, members, replaceAll, cwd),
+  );
+}
+
+async function handleEditUnlocked(
+  inner: any,
+  sandbox: SandboxPlan | undefined,
+  owner: string | undefined,
+  filePath: string,
+  members: Array<{ oldText: string; newText: string }>,
+  replaceAll: boolean,
+  cwd: string,
+): Promise<any> {
   assertWriteAllowed(sandbox, cwd, filePath);
   const sandboxMeta = sandboxInfo(sandbox, "host");
-  const { raw, full } = readTextFile(cwd, filePath);
+  const { raw, full } = await readTextFile(cwd, filePath);
   if (raw.subarray(0, Math.min(raw.length, 64 * 1024)).includes(0)) {
     throw new Error(`${filePath} is a binary file and cannot be edited as text`);
   }
-  ensureReadStateBytes(full, filePath, "edit", raw);
+  ensureReadStateBytes(full, filePath, "edit", raw, owner);
   assertNoSymlinkEscape(cwd, full, "edit");
   const text = raw.toString("utf8");
   // 单成员（含 replace_all 语义）走原单条管线：文案与行为逐字节不变；
@@ -1718,11 +2122,11 @@ function handleEdit(inner: any, sandbox?: SandboxPlan): any {
     // 编码一次：落盘与 read-state 登记共用同一份 Buffer
     const bytes = Buffer.from(updated, "utf8");
     try {
-      writeFileAtomic(full, bytes);
+      await writeFileAtomic(full, bytes);
     } catch (e: any) {
       throw new Error(`failed to write ${filePath}: ${e?.message ?? e}`);
     }
-    recordContent(full, bytes, { source: "edit" });
+    await recordContent(full, bytes, { source: "edit" }, owner);
     return {
       output: `Replaced ${count} occurrence(s) in ${filePath}${editMatchedNote(strategy)}${FILE_STATE_FRESH_SUFFIX}`,
       sandbox: sandboxMeta,
@@ -1734,11 +2138,11 @@ function handleEdit(inner: any, sandbox?: SandboxPlan): any {
   // 编码一次：落盘与 read-state 登记共用同一份 Buffer
   const bytes = Buffer.from(applied.updated, "utf8");
   try {
-    writeFileAtomic(full, bytes);
+    await writeFileAtomic(full, bytes);
   } catch (e: any) {
     throw new Error(`failed to write ${filePath}: ${e?.message ?? e}`);
   }
-  recordContent(full, bytes, { source: "edit" });
+  await recordContent(full, bytes, { source: "edit" }, owner);
   const note = applied.notes.length > 0 ? ` (${applied.notes.join("; ")})` : "";
   return {
     output: `Successfully replaced ${applied.count} block(s) in ${filePath}${note}${FILE_STATE_FRESH_SUFFIX}`,
@@ -1973,7 +2377,7 @@ async function handleScreenshot(inner: any): Promise<any> {
         if (conv.status !== 0) continue;
         let bytes: Buffer;
         try {
-          bytes = readFileSync(jpgS);
+          bytes = await fsp.readFile(jpgS);
         } catch {
           continue;
         }
@@ -2133,51 +2537,100 @@ async function captureWindows(maxDim: number, quality: number): Promise<Screensh
 
 /* ------------------------------ 总入口 ------------------------------ */
 
+/** main 侧本进程内正在执行的工具数（browser/computer 等留在 main 的工具） */
+export function localInFlightCount(): number {
+  return inFlight.size;
+}
+
+/** worker 后台任务退出事件转发给 main 的 bgTaskExitListener（pi-agent 回写 sidecar） */
+export function notifyExternalBgTaskExit(event: BgTaskExitEvent): void {
+  if (!bgTaskExitListener) return;
+  try {
+    bgTaskExitListener(event);
+  } catch {
+    /* ignore */
+  }
+}
+
+/** 纯宿主工具（无 Electron API 依赖）——可在主进程或 utilityProcess 工具宿主内执行 */
+export async function executePureTool(
+  guard: CancelGuard,
+  name: string,
+  inner: Record<string, any>,
+  p: Record<string, any>,
+): Promise<any> {
+  const envelopeOwner = typeof p?.owner === "string" ? p.owner : "";
+  const sandbox = parseSandboxPlan(p?.sandbox);
+  switch (name) {
+    case "bash": {
+      const cwd = typeof p?.cwd === "string" ? p.cwd : ".";
+      const command = strParam(inner, "command");
+      const secrets = takeResolved(p);
+      rememberThreadSecrets(envelopeOwner, secrets);
+      emitToolMirror({ threadSecrets: { owner: envelopeOwner, values: secrets } });
+      const accel = accelEnv(inner);
+      if (inner?.runInBackground === true) {
+        return runBashBackground(cwd, command, secrets, accel, envelopeOwner, sandbox);
+      }
+      const timeoutMs =
+        typeof inner?.timeout === "number" && Number.isFinite(inner.timeout)
+          ? Math.max(1_000, Math.min(Math.trunc(inner.timeout), MAX_BASH_TIMEOUT_MS))
+          : defaultBashYieldMs();
+      return runBash(cwd, command, timeoutMs, guard, secrets, accel, envelopeOwner, sandbox);
+    }
+    case "task_output":
+      return handleTaskOutput(inner, envelopeOwner, guard);
+    case "task_stop":
+      return handleTaskStop(inner, envelopeOwner);
+    case "read":
+      return handleRead(inner, sandbox, envelopeOwner);
+    case "write":
+      return handleWrite(inner, sandbox, envelopeOwner);
+    case "edit":
+      return handleEdit(inner, sandbox, envelopeOwner);
+    case "http":
+      return handleHttp(inner, sandbox);
+    case "screenshot":
+      return handleScreenshot(inner);
+    default:
+      throw new Error(`not a pure host tool: ${name}`);
+  }
+}
+
+/** utilityProcess 工具宿主入口（tool-host/entry.ts）用的纯工具分派 */
+export async function handleHostTool(id: string, p: any): Promise<unknown> {
+  const envelopeOwner = typeof p?.owner === "string" ? p.owner : "";
+  const guard = new CancelGuard(id, envelopeOwner);
+  try {
+    const name = strParam(p, "name");
+    const inner = p?.params && typeof p.params === "object" ? { ...p.params } : {};
+    if (inner.cwd === undefined || inner.cwd === null) inner.cwd = p?.cwd ?? null;
+    const settled = await executePureTool(guard, name, inner, p);
+    return redactToolResult(settled, activeThreadSecrets(envelopeOwner));
+  } finally {
+    guard.release();
+  }
+}
+
 export async function handleTool(id: string, p: any): Promise<any> {
   const envelopeOwner0 = typeof p?.owner === "string" ? p.owner : "";
   const guard = new CancelGuard(id, envelopeOwner0);
   try {
     const name = strParam(p, "name");
-    const sandbox = parseSandboxPlan(p?.sandbox);
     const inner = p?.params && typeof p.params === "object" ? { ...p.params } : {};
     if (inner.cwd === undefined || inner.cwd === null) inner.cwd = p?.cwd ?? null;
-    const envelopeOwner = typeof p?.owner === "string" ? p.owner : "";
+    const envelopeOwner = envelopeOwner0;
     const result = await (async () => {
     switch (name) {
-      case "bash": {
-        const cwd = typeof p?.cwd === "string" ? p.cwd : ".";
-        const command = strParam(inner, "command");
-        const secrets = takeResolved(p);
-        // 线程级登记：之后 read/browser/http/task_output 的输出也要脱敏，
-        // 防止模型把密钥写进文件再读回来绕过 bash 输出脱敏。
-        rememberThreadSecrets(envelopeOwner, secrets);
-        const accel = accelEnv(inner);
-        if (inner?.runInBackground === true) {
-          return runBashBackground(cwd, command, secrets, accel, envelopeOwner, sandbox);
-        }
-        const timeoutMs =
-          typeof inner?.timeout === "number" && Number.isFinite(inner.timeout)
-            ? Math.max(1_000, Math.min(Math.trunc(inner.timeout), MAX_BASH_TIMEOUT_MS))
-            : defaultBashYieldMs();
-        return runBash(cwd, command, timeoutMs, guard, secrets, accel, envelopeOwner, sandbox);
-      }
+      case "bash":
       case "task_output":
-        return handleTaskOutput(inner, envelopeOwner, guard);
       case "task_stop":
-        return handleTaskStop(inner, envelopeOwner);
       case "read":
-        return measureSync("tool:read", () => handleRead(inner, sandbox));
       case "write":
-        // read/write/edit 全是同步 fs：Windows Defender 实时扫描大文件时，
-        // writeFileSync 可能按住主进程数秒（3D 页面单文件常见几百 KB~数 MB）。
-        // measureSync 让 [lag] 心跳能直接点名，而不是"无慢操作留痕"。
-        return measureSync("tool:write", () => handleWrite(inner, sandbox));
       case "edit":
-        return measureSync("tool:edit", () => handleEdit(inner, sandbox));
       case "http":
-        return handleHttp(inner, sandbox);
       case "screenshot":
-        return handleScreenshot(inner);
+        return executePureTool(guard, name, inner, p);
       case "browser_navigate":
       case "browser_snapshot":
       case "browser_resize":
@@ -2190,7 +2643,6 @@ export async function handleTool(id: string, p: any): Promise<any> {
       case "browser_check":
       case "browser_drag":
       case "browser_evaluate":
-      // 样式通道：只接受 CSS 文本（不执行脚本），因此不触发 agent.evaluate 的站点授权
       case "browser_inject_css":
       case "browser_wait_for":
       case "browser_state":
@@ -2198,10 +2650,8 @@ export async function handleTool(id: string, p: any): Promise<any> {
       case "browser_back":
       case "browser_forward":
       case "browser_reload":
-      // 感知类（P2）：控制台与网络摘要走同一条定靶逻辑（tabId 可选）
       case "browser_console":
       case "browser_network":
-      // 登录填表（P3b）：fill-only，密码不回传
       case "browser_fill_login": {
         const mod = await import("./browser");
         return mod.runTool(name, inner, envelopeOwner, guard);
@@ -2210,7 +2660,6 @@ export async function handleTool(id: string, p: any): Promise<any> {
         const mod = await import("./browser");
         return mod.captureLive(inner, envelopeOwner, guard);
       }
-      // 标签层（P1）：列表 / 新建 / 关闭 / 激活，由渲染端 store 执行，主进程等回执
       case "browser_tabs":
       case "browser_open_tab":
       case "browser_close_tab":
@@ -2218,8 +2667,6 @@ export async function handleTool(id: string, p: any): Promise<any> {
         const mod = await import("./browser");
         return mod.runTabTool(name, inner, envelopeOwner);
       }
-      // 电脑控制（computer_*）：与面板 cu_* 命令共用同一份门控执行面
-      // （总开关 → 前台档 → 发图，见 computer/tools.ts），这里只做转发。
       case "computer_windows":
       case "computer_observe":
       case "computer_act": {
