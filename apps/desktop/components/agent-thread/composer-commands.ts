@@ -46,7 +46,7 @@ import { getPetPrefs, patchPetPrefs } from "@/lib/settings/pet-prefs";
 import { openPanelTab } from "@/lib/panels/panel-tabs";
 import { setSessionMode } from "@/lib/pi/pi-session-mode";
 import { reloadSession } from "@/lib/pi/pi-context";
-import { usePiRuntimeExtras } from "@/lib/pi/pi-runtime";
+import { usePiController } from "@/lib/pi/pi-runtime";
 import { LAZY_COMMAND_ICON_MAP } from "@/components/agent-thread/lazy-command-icons";
 import {
   ActivityIcon,
@@ -435,7 +435,9 @@ export function useComposerSlashMenu(
 } {
   const { includeCommands = true, includeCapabilityModes = true } = opts;
   const threadId = useAuiState((s) => s.threads.mainThreadId);
-  const runtimeExtras = usePiRuntimeExtras();
+  // 只取稳定的 controller（旧实现订阅整个 extras 对象，流式每帧重建
+  // extras 会让 Composer/整个命令菜单每帧重渲）。refresh 在命令执行时调。
+  const controller = usePiController();
   const workspace = useWorkspace();
   const remote = useIsRemoteWorkspace(workspace);
   const skills = useSkills(workspace);
@@ -566,7 +568,7 @@ export function useComposerSlashMenu(
     const command = SLASH_COMMANDS.find((c) => c.id === item.id);
     if (command) {
       void Promise.resolve(
-        command.run({ threadId, refresh: () => runtimeExtras.refresh() }),
+        command.run({ threadId, refresh: () => controller.refresh() }),
       ).catch((err) => {
         console.error(`slash command /${command.id} failed:`, err);
       });

@@ -12,6 +12,7 @@ import {
   normalizeSubagentName,
   parseModelKey,
   pushActivity,
+  flushPendingActivityDeltas,
   raiseDelegationAlert,
   registerDelegation,
   runningDelegations,
@@ -309,11 +310,25 @@ describe("pushActivity", () => {
     pushActivity(record, { kind: "turn", n: 1, at: 1 });
     for (let i = 0; i < MAX_ACTIVITY_ITEMS; i++) {
       pushActivity(record, { kind: "text", op: "delta", id: "c0", delta: "x", at: i });
+      flushPendingActivityDeltas(record.delegationId);
     }
     expect(record.activity.length).toBe(MAX_ACTIVITY_ITEMS);
     // 结构事件（turn）仍在，且是最旧增量被丢弃换来的
     expect(record.activity[0]).toMatchObject({ kind: "turn" });
     expect(record.activity.some((x) => x.kind === "turn")).toBe(true);
+  });
+
+  test("文本/思考增量按窗口合并：同 id 增量拼成一条，结构事件前冲刷", () => {
+    const record = makeRecord("act-coalesce");
+    pushActivity(record, { kind: "text", op: "delta", id: "c0", delta: "a", at: 1 });
+    pushActivity(record, { kind: "text", op: "delta", id: "c0", delta: "b", at: 2 });
+    // 窗口内挂起，不逐条进缓冲/广播
+    expect(record.activity).toHaveLength(0);
+    pushActivity(record, { kind: "text", op: "end", id: "c0", at: 3 });
+    expect(record.activity).toEqual([
+      { kind: "text", op: "delta", id: "c0", delta: "ab", at: 2 },
+      { kind: "text", op: "end", id: "c0", at: 3 },
+    ]);
   });
 
   test("无增量可丢时丢弃最旧一项（缓冲不超上限）", () => {

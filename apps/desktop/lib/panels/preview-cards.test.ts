@@ -80,9 +80,18 @@ describe("预览卡候选与门禁", () => {
       "pptx",
     ]);
     expect(collect("[说明](out/manual.pdf)").map((c) => c.kind)).toEqual(["pdf"]);
-    for (const text of ["[图](a.png)", "[脚本](tool.py)", "[配置](cfg.yaml)", "[数据](x.json)"]) {
+    for (const text of ["[脚本](tool.py)", "[配置](cfg.yaml)", "[数据](x.json)"]) {
       expect(collect(text)).toEqual([]);
     }
+  });
+
+  test("图片：按引用 + 存在性出卡（不要求本轮归属，脚本产出也能显示）", () => {
+    expect(collect("[趋势图](out/chart.png)").map((c) => c.kind)).toEqual(["image"]);
+    // 裸路径同样识别
+    expect(collect("见 out/chart.png 与 out/photo.jpg")).toHaveLength(2);
+    // 只收文件查看器支持的图片类型（SVG 走矢量预览；HEIC 查看器不支持）
+    expect(collect("[图](out/logo.svg)").map((c) => c.kind)).toEqual(["image"]);
+    expect(collect("[图](out/anim.heic)")).toEqual([]);
   });
 
   test("artifact_kind 与扩展名不兼容时只抑制卡片", () => {
@@ -141,6 +150,7 @@ describe("预览卡候选与门禁", () => {
       pdf: "文档 · PDF",
       video: "视频",
       audio: "音频",
+      image: "图片",
     });
   });
 });

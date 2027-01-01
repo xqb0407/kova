@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useRef, useState, type FC, type ReactNode } from "react";
 import { useAuiState } from "@assistant-ui/react";
-import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { ChevronDownIcon, Loader2Icon, ArrowRightLeftIcon } from "lucide-react";
 import {
   Popover,
@@ -213,14 +212,31 @@ export const ContextButton: FC = () => {
   const [open, setOpen] = useState(false);
   /** 详情折叠：默认收起，只留模型名 + 占用百分比/已用；展开后才看分项 */
   const [collapsed, setCollapsed] = useState(true);
-  const reduceMotion = useReducedMotion();
   const t = useT();
   const [info, setInfo] = useState<PiContextInfo | null>(null);
   /** 最近若干次已完成 LLM 调用的加权平均输出速度；trace 缺失/失败时为 null */
   const [speed, setSpeed] = useState<OutputSpeed | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [compacting, setCompacting] = useState(false);
+  // 手动压缩在飞状态按线程记账：同一组件实例切到另一个会话时，A 会话的压缩
+  // 不能把 B 会话的「立即压缩」也置灰（用户报告：一个会话压缩中，切到另一个
+  // 会话必须等前面压缩完才能继续压缩）。多个会话允许各自并发压缩。
+  const [compactingThreads, setCompactingThreads] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const compacting = threadId !== undefined && compactingThreads.has(threadId);
+  const threadIdRef = useRef(threadId);
+  threadIdRef.current = threadId;
+  const setCompactingThread = useCallback((id: string, active: boolean) => {
+    setCompactingThreads((prev) => {
+      const has = prev.has(id);
+      if (has === active) return prev;
+      const next = new Set(prev);
+      if (active) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }, []);
   /** 最新一次 load 的序号：重叠请求（打开瞬间 + 版本变化）只让最后一次落地，
    *  防止先发的旧响应后到、把新模型的读数覆盖回旧值。 */
   const loadSeqRef = useRef(0);
@@ -285,32 +301,35 @@ export const ContextButton: FC = () => {
 
   const compact = async () => {
     if (!threadId) return;
-    setCompacting(true);
+    const targetThreadId = threadId;
+    setCompactingThread(targetThreadId, true);
     // 压缩边界 = 点击时刻的消息前缀；start/complete 共用同一锚点，
     // 保证后续新消息渲染在分隔线之下而不是把它顶到列表尾部
     const anchorIndex = messageCount;
     // 先打 start marker：即时显示「正在压缩上下文…」（请求-响应期间的过程反馈）
-    markManualCompactionStart(threadId, anchorIndex);
+    markManualCompactionStart(targetThreadId, anchorIndex);
     try {
-      const res = await compactContext(threadId);
+      const res = await compactContext(targetThreadId);
       toast.add({
         title: res.summarized ? "上下文已压缩" : "上下文已重置为新窗口（摘要失败兜底）",
         description: `压缩前 ${fmtTokens(res.tokensBefore)} tokens`,
         type: "success",
       });
       // 替换为完成态分隔线（持续显示，历史装载后由重建的分隔线接管）
-      markManualCompaction(threadId, res, anchorIndex);
-      await load();
+      markManualCompaction(targetThreadId, res, anchorIndex);
+      // 压缩期间用户可能已切到别的会话：只有当前仍停留在目标会话时才把
+      // 旧会话的上下文读数写进这个组件的 state，避免串到当前会话弹层。
+      if (threadIdRef.current === targetThreadId) await load();
     } catch (err) {
       // 失败撤掉「正在压缩」marker，只留 toast 提示
-      clearManualCompactionMarker(threadId);
+      clearManualCompactionMarker(targetThreadId);
       toast.add({
         title: "压缩失败",
         description: err instanceof Error ? err.message : String(err),
         type: "error",
       });
     } finally {
-      setCompacting(false);
+      setCompactingThread(targetThreadId, false);
     }
   };
 
@@ -533,20 +552,13 @@ export const ContextButton: FC = () => {
                   ) : null}
                 </div>
               </div>
-              <AnimatePresence initial={false}>
-                {!collapsed && (
-                  <motion.div
-                    key="context-details"
-                    initial={{ height: 0, opacity: 0 }}
-                    animate={{ height: "auto", opacity: 1 }}
-                    exit={{ height: 0, opacity: 0 }}
-                    transition={{
-                      duration: reduceMotion ? 0 : 0.2,
-                      ease: [0.4, 0, 0.2, 1],
-                    }}
-                    className="overflow-hidden"
-                  >
-                    <div className="flex flex-col gap-3 pt-3">
+              {!collapsed && (
+                // 展开/收起直接切换，不做 height: 0 -> auto 动画：内容有十几行、
+                // 多个 tooltip 与数字组件，逐帧高度动画会在 Windows 低性能 GPU/
+                // 软件合成下触发整层重排掉帧（用户实测展开明细明显掉帧）。
+                // 展开瞬间一次挂载，折叠时卸载，不再有 200ms 布局动画。
+                <div className="overflow-hidden">
+                  <div className="flex flex-col gap-3 pt-3">
                       <div className="flex flex-col gap-1.5">
                         {/* 图例行：阈值位置 | 余量（同一行分列在占用条两端下方） */}
                         <div className="text-muted-foreground flex items-center justify-between gap-2 text-xs tabular-nums">
@@ -568,7 +580,7 @@ export const ContextButton: FC = () => {
                               "已越过自动压缩阈值"
                             ) : remainingTokens !== null ? (
                               <>
-                                距阈值 <RollingDigits text={fmtTokens(remainingTokens)} />
+                                距阈值 {fmtTokens(remainingTokens)}
                               </>
                             ) : (
                               ""
@@ -584,7 +596,7 @@ export const ContextButton: FC = () => {
                               首 token 平均
                             </TipSpan>
                             <span className="text-foreground/80">
-                              <RollingDigits text={fmtTtft(speed.avgTtftMs)} />
+                              {fmtTtft(speed.avgTtftMs)}
                             </span>
                           </div>
                         ) : null}
@@ -604,10 +616,10 @@ export const ContextButton: FC = () => {
                     <span className={cn("size-1.5 shrink-0 rounded-full", r.dotClass)} />
                     <span className="text-muted-foreground flex-1 text-xs">{r.label}</span>
                     <span className="text-foreground/80 w-14 text-right text-xs tabular-nums">
-                      <RollingDigits text={r.tokens.toLocaleString()} />
+                      {r.tokens.toLocaleString()}
                     </span>
                     <span className="text-foreground/80 w-12 text-right text-xs tabular-nums">
-                      <RollingDigits text={pctOf(r.tokens, info.contextWindow)} />
+                      {pctOf(r.tokens, info.contextWindow)}
                     </span>
                   </div>
                 ))}
@@ -643,14 +655,10 @@ export const ContextButton: FC = () => {
                         info.cacheHitRate === null ? (
                           "-"
                         ) : (
-                          <RollingDigits
-                            text={`${(info.cacheHitRate * 100).toFixed(1)}%`}
-                          />
+                          `${(info.cacheHitRate * 100).toFixed(1)}%`
                         )
                       ) : (
-                        <RollingDigits
-                          text={`${(info.cacheMisses.recent.hitRate * 100).toFixed(1)}%`}
-                        />
+                        `${(info.cacheMisses.recent.hitRate * 100).toFixed(1)}%`
                       )}
                     </span>
                   </TipDiv>
@@ -665,7 +673,7 @@ export const ContextButton: FC = () => {
                       <span className="size-1.5 shrink-0" />
                       <span className="text-muted-foreground flex-1 text-xs">累计</span>
                       <span className="text-foreground/80 w-12 text-right text-xs tabular-nums">
-                        <RollingDigits text={`${(info.cacheHitRate * 100).toFixed(1)}%`} />
+                        {`${(info.cacheHitRate * 100).toFixed(1)}%`}
                       </span>
                     </TipDiv>
                   ) : null}
@@ -699,9 +707,7 @@ export const ContextButton: FC = () => {
                         </span>
                       </span>
                       <span className="text-foreground/80 shrink-0 text-right text-xs tabular-nums">
-                        <RollingDigits
-                          text={(info.cacheMisses?.missedTokens ?? 0).toLocaleString()}
-                        />
+                        {(info.cacheMisses?.missedTokens ?? 0).toLocaleString()}
                         <span className="text-muted-foreground ml-0.5 text-xs">
                           tokens
                         </span>
@@ -797,10 +803,9 @@ export const ContextButton: FC = () => {
                   </TooltipContent>
                 </Tooltip>
               </div>
-                    </div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
+                  </div>
+                </div>
+              )}
             </>
           ) : loading ? (
             <div className="text-muted-foreground flex items-center gap-2 py-3 text-xs">

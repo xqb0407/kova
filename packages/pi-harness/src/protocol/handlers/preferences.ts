@@ -68,7 +68,7 @@ import {
   getCrashRecoveryMode,
   setCrashRecoveryMode,
 } from "../../durability/settings";
-import { recordRunTermination } from "../../durability/run-state";
+import { recordRunTermination, recordRunTerminationDurable } from "../../durability/run-state";
 import { applyBrowserConfig, getBrowserConfig } from "../../tools/browser-config";
 import { applyComputerConfig, getComputerConfig } from "../../tools/computer-config";
 import { applyMirrorConfig, getMirrorConfig } from "../../tools/mirror-config";
@@ -401,9 +401,13 @@ export const handlers: Record<string, CommandHandler> = {
     // 随后崩溃，文件里最后一条非终端相位会在重新开启恢复时被误当成崩溃轮。
     // terminal 行在 off 下仍会写（recordRunState 的 terminal 例外）。
     if (prevCrashRecovery !== "off" && crashRecovery === "off") {
-      for (const run of running.values()) {
-        recordRunTermination(run, "superseded");
-      }
+      // 并行收口：durable 写会等各会话转录队列排空（上限 5s/会话），串行等
+      // 50 个会话会把关恢复开关的应答拖到分钟级。
+      await Promise.all(
+        [...running.values()].map((run) =>
+          recordRunTerminationDurable(run, "superseded"),
+        ),
+      );
     }
     // 总开关翻转要整表重建：Task 的参数表（runInBackground 是否下发）在工具
     // schema 组装时决定，不重建的话已开会话看不到翻转效果（browser 同款理由）

@@ -86,7 +86,10 @@ export function toolPanelTarget(
       title: basename(filePath),
       cwd: undefined,
       checkpoint: undefined,
+      checkpointToHash: undefined,
       checkpointPaths: undefined,
+      turnId: undefined,
+      turnIds: undefined,
     },
   };
 }

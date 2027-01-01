@@ -42,6 +42,7 @@ import { ViewportScrollManager } from "./viewport-scroll-manager";
 import { PromoteTopAnchor } from "./promote-top-anchor";
 import { useShareState } from "@/lib/share/share-store";
 import { usePiThreadState } from "@/lib/pi/pi-runtime";
+import { useModelGateState } from "@/lib/pi/pi-model-gate-state";
 import { liveCompactionBannerData } from "@/lib/pi/pi-live-compaction";
 import { useT } from "@/lib/i18n";
 import type { ThreadFeatures } from "./thread-features";
@@ -120,6 +121,8 @@ const ThreadWorkingIndicator: FC<{ retryMarkerEnabled: boolean }> = ({
   const isRunning = useAuiState((s) => s.thread.isRunning);
   const lastRole = useAuiState((s) => s.thread.messages.at(-1)?.role);
   const compaction = usePiThreadState((s) => s.compaction);
+  const threadId = usePiThreadState((s) => s.threadId);
+  const modelGate = useModelGateState(threadId);
   // hook 必须无条件调用（不能进下面的短路条件）；只有重试提示真的会渲染时，
   // 等待行才让位——否则 recovery 关闭的宿主会既没有重试行也没有等待动画
   const retryState = useRetryState();
@@ -145,9 +148,13 @@ const ThreadWorkingIndicator: FC<{ retryMarkerEnabled: boolean }> = ({
     >
       <WaitingRow
         note={
-          silentSeconds >= SILENT_WAIT_AFTER_SECONDS
-            ? t("chat.message.waitingReply", { seconds: silentSeconds })
-            : undefined
+          modelGate?.queued
+            ? modelGate.position !== null && modelGate.position !== undefined
+              ? t("chat.message.waitingModelSlot", { position: modelGate.position })
+              : t("chat.message.waitingModelSlotUnknown")
+            : silentSeconds >= SILENT_WAIT_AFTER_SECONDS
+              ? t("chat.message.waitingReply", { seconds: silentSeconds })
+              : undefined
         }
       />
     </div>

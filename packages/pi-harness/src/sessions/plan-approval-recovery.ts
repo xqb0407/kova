@@ -133,6 +133,8 @@ export async function continueStalePlanApproval(
       text: continuationText(outcome),
       internal: true,
       autoContinue: true,
+      // 计划批准后的续跑属于同一 UI 轮：工时继承首段起点，不再单算一段
+      continuePriorTurn: true,
     }).catch((err) => {
       logErr("plan-approval-recovery: continuation dispatch failed:", err);
     });

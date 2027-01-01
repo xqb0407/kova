@@ -162,6 +162,46 @@ export function normalizeReviewPath(
   return rel.replace(/\\/gu, "/").replace(/^\.\/+/u, "");
 }
 
+function findingToCodeComment(
+  finding: ReviewFinding,
+  target: string,
+): CodeCommentEntry {
+  return {
+    id: finding.source === "agent" ? `agent:${finding.id}` : finding.id,
+    path: target,
+    startLine: finding.startLine!,
+    endLine: finding.endLine ?? finding.startLine!,
+    comment: finding.body,
+    ...(finding.deleted ? { deleted: true } : {}),
+    source: finding.source,
+    ...(finding.title ? { title: finding.title } : {}),
+    ...(finding.severity !== undefined ? { severity: finding.severity } : {}),
+    readOnly: true,
+    createdAt: 0,
+  };
+}
+
+/** 按归一化路径把 findings 分桶成行内评论条目（审查面板多文件渲染时只算
+ *  一次，避免每文件每次渲染都重走 findings 并重复做路径归一）。
+ *  没有行号的 finding 无法内联，跳过；id 加 `agent:` 前缀避免与用户评论撞。 */
+export function groupReviewFindingsByPath(
+  findings: readonly ReviewFinding[],
+  workspace?: string | null,
+): Map<string, CodeCommentEntry[]> {
+  const out = new Map<string, CodeCommentEntry[]>();
+  for (const finding of findings) {
+    if (finding.startLine === undefined) continue;
+    const target = normalizeReviewPath(finding.path, workspace);
+    let list = out.get(target);
+    if (!list) {
+      list = [];
+      out.set(target, list);
+    }
+    list.push(findingToCodeComment(finding, target));
+  }
+  return out;
+}
+
 /** 把某个文件命中的 findings 转成行内评论条目（只读、按行号锚定）。
  *  没有行号的 finding 无法内联，跳过；id 加 `agent:` 前缀避免与用户评论撞。 */
 export function reviewFindingsToCodeComments(
@@ -175,19 +215,7 @@ export function reviewFindingsToCodeComments(
   for (const finding of findings) {
     if (finding.startLine === undefined) continue;
     if (normalizeReviewPath(finding.path, workspace) !== target) continue;
-    out.push({
-      id: finding.source === "agent" ? `agent:${finding.id}` : finding.id,
-      path: target,
-      startLine: finding.startLine,
-      endLine: finding.endLine ?? finding.startLine,
-      comment: finding.body,
-      ...(finding.deleted ? { deleted: true } : {}),
-      source: finding.source,
-      ...(finding.title ? { title: finding.title } : {}),
-      ...(finding.severity !== undefined ? { severity: finding.severity } : {}),
-      readOnly: true,
-      createdAt: 0,
-    });
+    out.push(findingToCodeComment(finding, target));
   }
   return out;
 }

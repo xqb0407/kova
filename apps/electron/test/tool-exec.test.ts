@@ -497,6 +497,38 @@ describe("tool-exec read 的 offset 防护", () => {
   });
 });
 
+describe("tool-exec 并行同名文件操作串行化", () => {
+  test("同一批并行 edit 同一文件：两笔修改都生效，不互相覆盖", async () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, "parallel.txt"), "line-a\nline-b\n", "utf8");
+    const read = (await handleTool("pr1", {
+      name: "read",
+      cwd: dir,
+      params: { file_path: "parallel.txt" },
+    })) as { output: string };
+    expect(read.output).toContain("line-a");
+    await Promise.all([
+      handleTool("pe1", {
+        name: "edit",
+        cwd: dir,
+        params: {
+          file_path: "parallel.txt",
+          edits: [{ oldText: "line-a", newText: "line-A" }],
+        },
+      }),
+      handleTool("pe2", {
+        name: "edit",
+        cwd: dir,
+        params: {
+          file_path: "parallel.txt",
+          edits: [{ oldText: "line-b", newText: "line-B" }],
+        },
+      }),
+    ]);
+    expect(readFileSync(join(dir, "parallel.txt"), "utf8")).toBe("line-A\nline-B\n");
+  });
+});
+
 describe("tool-exec read-state LRU 驱逐", () => {
   test("容量驱逐下热点文件靠『最近使用』存活，其它文件按序挤出", async () => {
     // 容量测试缝调到 8：真实驱动驱逐路径（4096 的生产容量无法在小测里触顶）

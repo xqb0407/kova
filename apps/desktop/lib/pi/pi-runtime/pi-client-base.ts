@@ -51,6 +51,11 @@ import {
 } from "@/lib/pi/pi-todo";
 import { applyGoalChunk, fetchGoalState } from "@/lib/pi/pi-goal";
 import { applyRetryChunk, clearRetryState } from "@/lib/pi/pi-retry-state";
+import {
+  applyModelGateChunk,
+  clearModelGateState,
+  syncModelGateSnapshot,
+} from "@/lib/pi/pi-model-gate-state";
 import { refreshContextMirror } from "@/lib/pi/pi-context";
 import { piResumableStorage } from "@/lib/pi/pi-resume-storage";
 import { readLastThread, syncClearLastThread } from "@/lib/pi/pi-last-thread";
@@ -87,6 +92,7 @@ import {
 } from "@/lib/pi/pi-turn-shots";
 import {
   TurnCheckpointTracker,
+  type ThreadCheckpointMeta,
   type TurnCheckpointObserver,
 } from "./turn-checkpoints";
 import {
@@ -132,6 +138,14 @@ export function getLiveTurnId(threadId: string | null | undefined): string | nul
 
 /** thread_snapshot 应答载荷 */
 type SnapshotReply = { type: "thread_snapshot"; snapshot: PiThreadSnapshot };
+/** thread_checkpoint_meta 应答：只含 cwd + seq 读数，不含消息正文 */
+type CheckpointMetaReply = {
+  type: "thread_checkpoint_meta";
+  cwd?: string | null;
+  maxSeq?: number | null;
+  lastVisibleUserSeq?: number | null;
+  lastVisibleRole?: string | null;
+};
 
 /** 原始 NDJSON 行的解析形状：thread_event 帧或带 requestId 的 chunk 帧 */
 type WireMsg = {
@@ -331,6 +345,23 @@ export class PiClientBase implements PiClient {
   private readonly lastSeq = new Map<string, number>();
   /** 快照指纹（去重防抖动；订阅首帧 force 绕过） */
   private readonly stamps = new Map<string, string>();
+  /**
+   * 每会话本地已应用的最后一条**已落盘消息** seq：增量快照的 base。
+   * 只在有 listener（controller 真正持有状态）且快照已派发/冷读落定后推进；
+   * 最后一个 listener 退订即清除，下次冷读重新全量。
+   */
+  private readonly lastMessageSeq = new Map<string, number>();
+  /** 该会话当前使用的尾窗大小（由 getThread 带 tail 的调用记住）：后续
+   *  refreshNow 的 full/reset 兜底快照也带同一 tail，避免一次换代/失配
+   *  就把整份长转录重新全量拉回（分页失效、内存回弹）。 */
+  private readonly snapshotTail = new Map<string, number>();
+  /**
+   * 同会话在飞快照合并：一轮里 agent_start 的检查点基线（TurnCheckpointTracker）
+   * 与排队项刷新、agent_end 的结算补拉与 finish 兜底刷新都会各自拉一份整份
+   * 转录，且常在同一 tick / 同一收尾窗口发起。合并后两者共享同一份只读快照，
+   * 少一次全量扫描 + 传输 + JSON.parse（4 会话并发时是主要放大器）。
+   */
+  private readonly snapshotsInflight = new Map<string, Promise<PiThreadSnapshot>>();
   /** 流式重建台账（message_start 建、message_end/agent_end 清） */
   private readonly streams = new Map<string, StreamAcc>();
   /** 在飞 prompt requestId → sessionId（收尾帧触发即时快照刷新：
@@ -384,6 +415,8 @@ export class PiClientBase implements PiClient {
       new TurnCheckpointTracker({
         fetchSnapshot: (sessionId) =>
           this.fetchSnapshot(sessionId).catch(() => undefined),
+        fetchMeta: (sessionId) =>
+          this.fetchCheckpointMeta(sessionId).catch(() => undefined),
         // 无目录会话的任务目录兜底：与 usePanelCwd 第三级同源，保证 settle 的
         // ownership 查询 cwd 与 sidecar manifest cwd（taskSessionCwd）一致
         resolveTaskSessionCwd: (sessionId) =>
@@ -393,10 +426,82 @@ export class PiClientBase implements PiClient {
 
   // ---------- 快照 ----------
 
-  private async fetchSnapshot(sessionId: string): Promise<PiThreadSnapshot> {
+  /** 快照里已落盘行的最大 seq（增量 base 的播种值）。
+   *  不能只看 lastSeq：最后一行可能是落在末条消息之后的压缩检查点行（带
+   *  __seq、seq 大于末条消息），只看 lastSeq 会让 base 落后于本地 messages
+   *  的最大 seq，下一次增量被控制器判成 base 不连续而反复重拉全量。 */
+  private static lastMessageSeqOf(snapshot: PiThreadSnapshot): number | undefined {
+    let max = typeof snapshot.lastSeq === "number" ? snapshot.lastSeq : undefined;
+    for (let i = snapshot.messages.length - 1; i >= 0; i -= 1) {
+      const seq = (snapshot.messages[i] as { __seq?: unknown }).__seq;
+      if (typeof seq === "number" && (max === undefined || seq > max)) {
+        max = seq;
+      }
+    }
+    return max;
+  }
+
+  /** 同会话在飞快照合并（见 snapshotsInflight）：并发调用共享一次请求。
+   *  key 带 full/delta(afterSeq)/分页参数（tail/beforeSeq），不同语义的请求
+   *  不能互相顶替（冷开尾窗与增量 delta 撞 key 会拿错数据）。 */
+  private fetchSnapshot(
+    sessionId: string,
+    opts: { afterSeq?: number; full?: boolean; tail?: number; beforeSeq?: number } = {},
+  ): Promise<PiThreadSnapshot> {
+    const afterSeq = opts.full ? undefined : opts.afterSeq;
+    // tail 可以与 afterSeq 同传：服务端 base 连续时忽略 tail 只回 delta；base
+    // 失效（reset）时按 tail 回尾窗，而不是退回整份长转录全量。
+    const tail = opts.tail;
+    const beforeSeq = afterSeq === undefined ? opts.beforeSeq : undefined;
+    const key = `${sessionId}\u0000${
+      afterSeq === undefined
+        ? `full:${tail ?? ""}:${beforeSeq ?? ""}`
+        : `delta:${afterSeq}:${tail ?? ""}`
+    }`;
+    const inflight = this.snapshotsInflight.get(key);
+    if (inflight) return inflight;
+    let request: Promise<PiThreadSnapshot>;
+    request = this.loadSnapshot(sessionId, { afterSeq, tail, beforeSeq }).finally(() => {
+      if (this.snapshotsInflight.get(key) === request) {
+        this.snapshotsInflight.delete(key);
+      }
+    });
+    this.snapshotsInflight.set(key, request);
+    return request;
+  }
+
+  /** 检查点轻量读数：cwd + 最大转录 seq + 最后一条可见 user；不发消息正文。 */
+  private async fetchCheckpointMeta(
+    sessionId: string,
+  ): Promise<ThreadCheckpointMeta | undefined> {
+    const res = await this.transport.request<CheckpointMetaReply & PiResponse>({
+      type: "thread_checkpoint_meta",
+      sessionId,
+    });
+    return {
+      cwd: typeof res.cwd === "string" && res.cwd ? res.cwd : null,
+      maxSeq: typeof res.maxSeq === "number" ? res.maxSeq : null,
+      lastVisibleUserSeq:
+        typeof res.lastVisibleUserSeq === "number"
+          ? res.lastVisibleUserSeq
+          : null,
+      lastVisibleRole:
+        typeof res.lastVisibleRole === "string" ? res.lastVisibleRole : null,
+    };
+  }
+
+  private async loadSnapshot(
+    sessionId: string,
+    opts: { afterSeq?: number; tail?: number; beforeSeq?: number } = {},
+  ): Promise<PiThreadSnapshot> {
+    const { afterSeq, tail, beforeSeq } = opts;
     const res = await this.transport.request<SnapshotReply & PiResponse>({
       type: "thread_snapshot",
       sessionId,
+      ...(afterSeq !== undefined ? { afterSeq } : {}),
+      ...(tail !== undefined ? { tail } : {}),
+      ...(beforeSeq !== undefined ? { beforeSeq } : {}),
+      ...(tail !== undefined || beforeSeq !== undefined ? { alignTurnStart: true } : {}),
     });
     // 图片块 base64 → 共享 data URL（原地）：投影与 state 复用同一字符串引用，
     // 避免长会话图片在堆里长期存两份（见 lib/pi/snapshot-images.ts）
@@ -412,7 +517,17 @@ export class PiClientBase implements PiClient {
     if (metadata.projectId) piSessionProjectIdMap.set(sessionId, metadata.projectId);
     if (metadata.worktreeId) piSessionWorktreeIdMap.set(sessionId, metadata.worktreeId);
     if (metadata.worktree) piSessionWorktreeMap.set(sessionId, metadata.worktree);
-    this.maybeAutoResume(metadata);
+    // 全量快照（含 delta 请求被服务端 reset 回退的全量）播种 base；增量响应
+    // 由 refreshNow 在真正派发后推进，避免把未落地的 delta 当成 base。
+    if (!res.snapshot.incremental && beforeSeq === undefined) {
+      const last = PiClientBase.lastMessageSeqOf(res.snapshot);
+      if (last !== undefined) this.lastMessageSeq.set(sessionId, last);
+      else this.lastMessageSeq.delete(sessionId);
+    }
+    if (beforeSeq === undefined) {
+      syncModelGateSnapshot(sessionId, metadata.modelQueue);
+      this.maybeAutoResume(metadata);
+    }
     return res.snapshot;
   }
 
@@ -477,7 +592,9 @@ export class PiClientBase implements PiClient {
       }
       let snapshot: PiThreadSnapshot;
       try {
-        snapshot = await this.fetchSnapshot(sessionId);
+        snapshot = await this.fetchSnapshot(sessionId, {
+          tail: this.snapshotTail.get(sessionId),
+        });
       } catch {
         continue;
       }
@@ -511,6 +628,9 @@ export class PiClientBase implements PiClient {
       s.metadata.pendingRun?.reason ?? "-",
       s.metadata.turnTimings?.length ?? 0,
       s.metadata.turnTimings?.at(-1)?.endedAt ?? "-",
+      s.metadata.modelQueue?.queued
+        ? `q${s.metadata.modelQueue.position ?? "?"}`
+        : "-",
     ].join("|");
   }
 
@@ -535,7 +655,10 @@ export class PiClientBase implements PiClient {
    * live:true 条目（本窗口盯着跑的轮由 Date.now 计时，更准）；值相等
    * （store.set 无条件 notify，快照反复派发不能引发重渲风暴）。
    */
-  private seedHistoryTurnTimings(snapshot: PiThreadSnapshot): void {
+  private seedHistoryTurnTimings(
+    snapshot: PiThreadSnapshot,
+    opts: { historicalOnly?: boolean } = {},
+  ): void {
     type SeedableLine = {
       role?: string;
       content?: unknown;
@@ -549,7 +672,10 @@ export class PiClientBase implements PiClient {
       isInternalAgentReportMessage(line) ||
       isSubagentAlertMessage(line);
     const threadId = snapshot.metadata.id;
-    const threadRunning = snapshot.metadata.status === "running";
+    // 翻旧页（getThreadPage）不含在飞尾轮：强制按历史轮处理，避免把旧页最后
+    // 一条 user 行误判成运行中的轮而用 assistant 起点污染时长。
+    const threadRunning =
+      !opts.historicalOnly && snapshot.metadata.status === "running";
     let anchorSeq: number | undefined;
     let anchorTs: number | undefined;
     let firstAssistantTs: number | undefined;
@@ -558,19 +684,46 @@ export class PiClientBase implements PiClient {
     // O(n²)；先收集再 seedTurnTimings 一次落账、一次通知
     const entries = new Map<
       string,
-      { start: number; end?: number; live?: boolean; authoritative?: boolean }
+      {
+        start: number;
+        end?: number;
+        live?: boolean;
+        authoritative?: boolean;
+        interrupted?: boolean;
+      }
     >();
     const sameTiming = (
-      a: { start?: number; end?: number; live?: boolean; authoritative?: boolean } | undefined,
-      b: { start: number; end?: number; live?: boolean; authoritative?: boolean },
+      a:
+        | {
+            start?: number;
+            end?: number;
+            live?: boolean;
+            authoritative?: boolean;
+            interrupted?: boolean;
+          }
+        | undefined,
+      b: {
+        start: number;
+        end?: number;
+        live?: boolean;
+        authoritative?: boolean;
+        interrupted?: boolean;
+      },
     ) =>
       a?.start === b.start &&
       a?.end === b.end &&
       (a?.live === true) === (b.live === true) &&
-      (a?.authoritative === true) === (b.authoritative === true);
+      (a?.authoritative === true) === (b.authoritative === true) &&
+      (a?.interrupted === true) === (b.interrupted === true);
     const put = (
       scoped: string,
-      value: { start: number; end?: number; live?: boolean; authoritative?: boolean },
+      value: {
+        start: number;
+        end?: number;
+        live?: boolean;
+        authoritative?: boolean;
+        interrupted?: boolean;
+      },
     ) => {
       if (sameTiming(getTurnTiming(scoped), value)) {
         // 权威值已与台账一致：撤销本轮可能暂存的时间戳候选，别让它反向覆盖
@@ -630,9 +783,11 @@ export class PiClientBase implements PiClient {
           start,
           end: timing.endedAt,
           authoritative: true,
+          ...(timing.interrupted === true ? { interrupted: true } : {}),
         });
         continue;
       }
+      if (opts.historicalOnly) continue;
       const cur = getTurnTiming(scoped);
       if (cur?.end === undefined) {
         put(scoped, { start, live: true, authoritative: true });
@@ -668,6 +823,14 @@ export class PiClientBase implements PiClient {
     }
     const set = this.listeners.get(id);
     if (!set) return;
+    // 快照真正派发给 controller 后才推进增量 base；未订阅的会话不记 base。
+    if (snapshot.incremental) {
+      const next = PiClientBase.lastMessageSeqOf(snapshot) ?? snapshot.afterSeq;
+      if (typeof next === "number") this.lastMessageSeq.set(id, next);
+    } else {
+      const lastSeq = PiClientBase.lastMessageSeqOf(snapshot);
+      if (lastSeq !== undefined) this.lastMessageSeq.set(id, lastSeq);
+    }
     const event: PiClientEvent = {
       type: "snapshot",
       snapshot,
@@ -683,17 +846,47 @@ export class PiClientBase implements PiClient {
     }
   }
 
-  /** 拉一次快照并派发（订阅首帧 / 收尾帧 / 事件源换代共用）；
-   *  force=true 绕过指纹去重（重订阅也要拿到初帧）。
-   *  返回 false = 快照没取到（断线中/会话已删），换代水合据此跳过外围状态拉取，
-   *  避免在离线时打一串注定超时的请求。 */
-  private async refreshNow(sessionId: string, force = false): Promise<boolean> {
+  /** 拉一次快照并派发（订阅首帧 / 收尾帧 / 事件源换代共用）。
+   *  - force：绕过指纹去重（重订阅/收尾也要拿到权威帧）；
+   *  - full：忽略本地 base 强制整份快照（冷开、换代、reset 兜底）。
+   *  有 base 的稳态刷新走增量（afterSeq），只回新增行。 */
+  private async refreshNow(
+    sessionId: string,
+    opts: { force?: boolean; full?: boolean } = {},
+  ): Promise<boolean> {
+    // 没有订阅者时 dispatch 也只会早退（见 dispatch），这份整转录快照纯属
+    // 白拉：后台线程（本窗口发起但当前不可见）的 agent_start / finish 不该
+    // 把整份转录再传输、再 JSON.parse 一遍。订阅路径在 subscribe() 里先登记
+    // listener 再调用，不受影响；真正需要冷读的 load() 走 fetchSnapshot 直连。
+    if (!this.listeners.has(sessionId)) return true;
+    const force = opts.force === true;
+    // 调试开关 kova.snapshotMode=full 是要看整份转录（排障/回退），此时连
+    // 分页 tail 也不能带；其余 full（换代/reset 兜底）仍保留分页尾窗。
+    const debugFull =
+      typeof localStorage !== "undefined" &&
+      localStorage.getItem("kova.snapshotMode") === "full";
+    const full = opts.full === true || debugFull;
+    const afterSeq = full ? undefined : this.lastMessageSeq.get(sessionId);
+    const tail = debugFull ? undefined : this.snapshotTail.get(sessionId);
     try {
-      const snapshot = await this.fetchSnapshot(sessionId);
+      const snapshot = await this.fetchSnapshot(sessionId, { afterSeq, tail });
+      if (snapshot.incremental) {
+        const base = snapshot.afterSeq ?? snapshot.baseSeq;
+        if (afterSeq === undefined || base !== afterSeq) {
+          // 服务端确认的 base 与会话不一致：不能把 delta 当全量，重拉全量。
+          return this.refreshNow(sessionId, { force: true, full: true });
+        }
+        this.dispatch(snapshot);
+        const next = PiClientBase.lastMessageSeqOf(snapshot) ?? afterSeq;
+        if (typeof next === "number") this.lastMessageSeq.set(sessionId, next);
+        return true;
+      }
       const stamp = PiClientBase.fingerprint(snapshot);
       if (!force && this.stamps.get(sessionId) === stamp) return true;
       this.stamps.set(sessionId, stamp);
       this.dispatch(snapshot);
+      const last = PiClientBase.lastMessageSeqOf(snapshot);
+      if (last !== undefined) this.lastMessageSeq.set(sessionId, last);
       return true;
     } catch {
       // sidecar 不可用/会话已删：静默（重订阅/收尾帧会再触发）
@@ -773,7 +966,7 @@ export class PiClientBase implements PiClient {
   private handleGenerationChange() {
     this.streams.clear();
     for (const sessionId of this.listeners.keys()) {
-      void this.refreshNow(sessionId).then((ok) => {
+      void this.refreshNow(sessionId, { force: true, full: true }).then((ok) => {
         if (!ok) return;
         void this.pullPendingInteractions(sessionId);
         this.rehydrateSideState(sessionId);
@@ -820,6 +1013,7 @@ export class PiClientBase implements PiClient {
       raw.includes('"data-todo"') ||
       raw.includes('"data-goal-state"') ||
       raw.includes('"data-retry"') ||
+      raw.includes('"data-modelGate"') ||
       raw.includes('"data-panelOpen"') ||
       raw.includes('"data-pluginOpen"') ||
       raw.includes('"data-mcpTask"') ||
@@ -950,6 +1144,11 @@ export class PiClientBase implements PiClient {
       // 老版 sidecar 的 data-retry 行没有 sessionId，键不了桶也不能乱挂
       if (chunkData?.type === "data-retry") {
         if (sid) applyRetryChunk(sid, chunkData.data);
+        return;
+      }
+      // ---- 全局模型闸门排队状态：per-thread store 直更（排队位置/放行）
+      if (chunkData?.type === "data-modelGate") {
+        if (sid) applyModelGateChunk(sid, chunkData.data);
         return;
       }
       // ---- 轮尾截图（浏览器轮尾截图卡）：行带 sessionId 盖章，无章行丢弃。
@@ -1090,6 +1289,7 @@ export class PiClientBase implements PiClient {
       // 新轮开跑即清重试态：store 里最多允许残留到上一轮收尾（idle chunk 是
       // 主动清台，这里是被动的二道闸）
       clearRetryState(sessionId);
+      clearModelGateState(sessionId);
       for (const listener of this.promptStartListeners.get(sessionId) ?? []) {
         try {
           listener(requestId);
@@ -1104,11 +1304,12 @@ export class PiClientBase implements PiClient {
       this.inflight.delete(requestId);
       // 轮收尾清重试态：倒计时是纯直播呈现，结算后不留痕
       clearRetryState(sessionId);
+      clearModelGateState(sessionId);
       this.notifyPromptEnd(sessionId, requestId);
       // force：收尾帧是「本轮已结束」的权威信号，快照必须派发——指纹去重
       // 在这里会吞掉自愈（并入退化流等场景 live 的 agent_end 可能缺失，
       // 不强制刷新 runStatus 就永远停在 running，转圈/停止键永挂）
-      void this.refreshNow(sessionId, true);
+      void this.refreshNow(sessionId, { force: true });
       return;
     }
     // 顶层错误帧（网关转发失败等，无 chunk）：同样终结该 prompt。先拉快照
@@ -1121,7 +1322,7 @@ export class PiClientBase implements PiClient {
         typeof parsed.errorText === "string" && parsed.errorText
           ? parsed.errorText
           : "消息发送失败";
-      void this.refreshNow(sessionId, true).then(() => {
+      void this.refreshNow(sessionId, { force: true }).then(() => {
         const event = {
           type: "error",
           error: errorText,
@@ -1344,8 +1545,34 @@ export class PiClientBase implements PiClient {
     return this.fetchSnapshot(res.sessionId);
   }
 
-  async getThread(threadId: string): Promise<PiThreadSnapshot> {
-    return this.fetchSnapshot(threadId);
+  async getThread(
+    threadId: string,
+    input?: { tail?: number; rememberWindow?: boolean },
+  ): Promise<PiThreadSnapshot> {
+    if (input?.rememberWindow !== false) {
+      if (input?.tail !== undefined) this.snapshotTail.set(threadId, input.tail);
+      else this.snapshotTail.delete(threadId);
+    }
+    return this.fetchSnapshot(threadId, { tail: input?.tail });
+  }
+
+  /** 分页窗拉取（§6）：beforeSeq = 当前已加载的最早行 seq，返回该游标之前的
+   *  旧页。不复用 fetchSnapshot 的 base 播种/自动恢复副作用——旧页的 lastSeq
+   *  是历史水位，不能覆盖增量 base 或触发恢复判断；只做图片归一与耗时播种。 */
+  async getThreadPage(
+    threadId: string,
+    input: { beforeSeq: number; tail?: number },
+  ): Promise<PiThreadSnapshot> {
+    const res = await this.transport.request<SnapshotReply & PiResponse>({
+      type: "thread_snapshot",
+      sessionId: threadId,
+      beforeSeq: input.beforeSeq,
+      ...(input.tail !== undefined ? { tail: input.tail } : {}),
+      alignTurnStart: true,
+    });
+    canonicalizeSnapshotImages(res.snapshot);
+    this.seedHistoryTurnTimings(res.snapshot, { historicalOnly: true });
+    return res.snapshot;
   }
 
   async sendMessage(threadId: string, input: PiSendMessageInput): Promise<void> {
@@ -1604,6 +1831,9 @@ export class PiClientBase implements PiClient {
     this.lastPrompts.delete(threadId);
     this.sessionTurn.delete(threadId);
     liveTurnIds.delete(threadId);
+    this.lastMessageSeq.delete(threadId);
+    this.snapshotTail.delete(threadId);
+    clearModelGateState(threadId);
     this.queuedIds.delete(threadId);
     for (const key of this.autoResumedRuns) {
       if (key.startsWith(`${threadId}:`)) this.autoResumedRuns.delete(key);
@@ -1622,6 +1852,7 @@ export class PiClientBase implements PiClient {
       streams: this.streams.size,
       stamps: this.stamps.size,
       lastSeq: this.lastSeq.size,
+      snapshotTail: this.snapshotTail.size,
       queuedIds: this.queuedIds.size,
       autoResumedRuns: this.autoResumedRuns.size,
       inflight: this.inflight.size,
@@ -1673,7 +1904,7 @@ export class PiClientBase implements PiClient {
     // 契约默认快照先行：冷读直接落定（force：重订阅同指纹也要拿到初帧），
     // 之后实时事件增量，收尾帧/换代兜底拉快照
     if (options?.includeSnapshot !== false) {
-      void this.refreshNow(threadId, true);
+      void this.refreshNow(threadId, { force: true, full: true });
       // 刷新/挂载恢复（4b）：权威拉取补挂起审批/提问卡（幂等并入）
       void this.pullPendingInteractions(threadId);
     }
@@ -1686,6 +1917,9 @@ export class PiClientBase implements PiClient {
         this.streams.delete(threadId);
         this.stamps.delete(threadId);
         this.lastSeq.delete(threadId);
+        this.lastMessageSeq.delete(threadId);
+        this.snapshotTail.delete(threadId);
+        clearModelGateState(threadId);
         this.queuedIds.delete(threadId);
       }
       this.publishWatchedSessions();

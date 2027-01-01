@@ -687,7 +687,7 @@ export function handleHostQuery(db: Db, kind: string, p: any): unknown {
       const id = strParam(p, "sessionId");
       const row = db
         .prepare(
-          "SELECT id, cwd, title, mode, approval_level, model_provider, model_id, thinking_level, design_theme, app_mode, goal_max_turns, goal_acceptance_mode, goal_max_duration, kind, parent_session, project_id, worktree_id FROM sessions WHERE id = ?1",
+          "SELECT id, cwd, title, mode, approval_level, model_provider, model_id, thinking_level, design_theme, app_mode, goal_max_turns, goal_acceptance_mode, goal_max_duration, kind, parent_session, project_id, worktree_id, archived, message_count, updated_at FROM sessions WHERE id = ?1",
         )
         .get(id) as Row | undefined;
       if (!row) return null;
@@ -707,6 +707,9 @@ export function handleHostQuery(db: Db, kind: string, p: any): unknown {
         goalAcceptanceMode: row.goal_acceptance_mode ?? null,
         goalMaxDuration: row.goal_max_duration ?? null,
         projectId: row.project_id == null ? null : String(row.project_id),
+        archived: Number(row.archived) === 1 ? 1 : 0,
+        messageCount: row.message_count == null ? 0 : Number(row.message_count),
+        ...(row.updated_at != null ? { updatedAt: String(row.updated_at) } : {}),
         ...worktreeSessionFields(db, row),
       };
     }

@@ -124,6 +124,10 @@ export type SessionPrefsRow = {
   goalMaxDuration: string | null;
   /** 项目归属（NULL = 普通任务/旧会话/远程会话） */
   projectId: string | null;
+  /** 索引行补充（thread_snapshot 直接读 session_get，不再全表 sessionList） */
+  archived?: number;
+  messageCount?: number;
+  updatedAt?: string;
   worktreeId?: string;
   worktree?: SessionWorktree;
 };

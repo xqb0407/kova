@@ -23,7 +23,7 @@ describe("resolveShell (win32)", () => {
   test("non-win32 keeps /bin/bash", () => {
     expect(resolveShell("darwin", {}, noExists, joinWin32)).toEqual({
       file: "/bin/bash",
-      prefixArgs: ["-c"],
+      prefixArgs: ["--noprofile", "--norc", "-c"],
     });
   });
 
@@ -31,7 +31,7 @@ describe("resolveShell (win32)", () => {
     const exists = fakeExists(REAL_GIT_BASH, WSL_STUB);
     expect(
       resolveWin({ PATH: "C:\\Windows\\System32;C:\\tools" }, exists),
-    ).toEqual({ file: REAL_GIT_BASH, prefixArgs: ["-c"] });
+    ).toEqual({ file: REAL_GIT_BASH, prefixArgs: ["--noprofile", "--norc", "-c"] });
   });
 
   test("WSL stub 不被选中：PATH 只有 stub 时落到 cmd.exe", () => {
@@ -46,7 +46,7 @@ describe("resolveShell (win32)", () => {
     const exists = fakeExists("C:/Git/cmd/git.exe", "C:/Git/bin/bash.exe");
     expect(resolveWin({ PATH: "C:\\Git\\cmd" }, exists)).toEqual({
       file: "C:\\Git\\bin\\bash.exe",
-      prefixArgs: ["-c"],
+      prefixArgs: ["--noprofile", "--norc", "-c"],
     });
   });
 
@@ -54,7 +54,7 @@ describe("resolveShell (win32)", () => {
     const exists = fakeExists("D:/msys64/usr/bin/bash.exe");
     expect(resolveWin({ PATH: "D:\\msys64\\usr\\bin" }, exists)).toEqual({
       file: "D:\\msys64\\usr\\bin\\bash.exe",
-      prefixArgs: ["-c"],
+      prefixArgs: ["--noprofile", "--norc", "-c"],
     });
   });
 
@@ -67,7 +67,7 @@ describe("resolveShell (win32)", () => {
       ),
     ).toEqual({
       file: "C:\\Users\\u\\AppData\\Local\\Programs\\Git\\bin\\bash.exe",
-      prefixArgs: ["-c"],
+      prefixArgs: ["--noprofile", "--norc", "-c"],
     });
   });
 

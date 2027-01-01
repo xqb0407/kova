@@ -451,6 +451,12 @@ export type Running = {
    */
   controlDepth?: number;
   /**
+   * 本次 prompt 的客户端消费原生 thread_event（桌面 PiClientBase）：为 true 时
+   * stream.ts 跳过 legacy text/reasoning/tool 增量 chunk，避免每 token 双份发送。
+   * 每段 prompt 覆盖（旧端/远程/automation 缺省 false，保持 legacy 流）。
+   */
+  nativeEvents?: boolean;
+  /**
    * 远程执行目标（SSH）：会话绑定后 bash/read/write/edit 等工具调用改经 SSH
    * 在远端执行（见 tools/remote/）。null/缺省 = 本地会话（走 Rust 宿主）。
    * 事实源：转录 header 的 remote 字段（新建时写入、恢复时读回；DB 无此列）。
@@ -533,6 +539,18 @@ export type Running = {
   /** 本轮首条 user 消息行的转录 seq（persist 时捕获）：turn_timing 的轮锚点。
    *  没有锚点的轮（会话解析失败、无用户行的自动化轮）不写工时行。 */
   turnAnchorSeq?: number;
+  /**
+   * 同一 UI 轮首段的工时起点（锚点/派发时刻/首响时刻）。续跑段（goal 循环、
+   * 计划批准、崩溃恢复）没有自己的 user 行锚点，继承它把整轮时长聚合到一行；
+   * 正常用户轮收尾时回填，重启后由转录扫描回填。
+   */
+  priorTurnTiming?: {
+    anchorSeq: number;
+    startedAt: number;
+    firstResponseAt?: number;
+  };
+  /** 本轮是否同一 UI 轮的续跑段（dispatchPrompt 的 msg.continuePriorTurn）。 */
+  turnContinuesPrior?: boolean;
   /** turn_timing 行已写标记：收尾与崩溃兜底两条路径共用，保证每轮最多一行 */
   turnTimingWritten?: boolean;
   /** prompt cache 保活器：每次会话请求 start，轮收尾 onAgentSettled，

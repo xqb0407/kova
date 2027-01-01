@@ -1754,6 +1754,14 @@ export type PiResponse =
       type: "thread_snapshot";
       snapshot: import("@/lib/pi/pi-runtime/types").PiThreadSnapshot;
     }
+  /** 检查点 begin/settle 的轻量读数：只含 cwd + 转录 seq，不含消息正文 */
+  | {
+      type: "thread_checkpoint_meta";
+      cwd?: string | null;
+      maxSeq?: number | null;
+      lastVisibleUserSeq?: number | null;
+      lastVisibleRole?: string | null;
+    }
   | {
       type: "history";
       messages: unknown[];

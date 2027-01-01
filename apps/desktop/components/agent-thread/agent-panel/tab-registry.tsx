@@ -33,7 +33,8 @@ import {
   useWorkspaceGitDirs,
 } from "@/lib/git/git-repos";
 import type { GitRepoRef } from "@/lib/git/git";
-import { repoForCwd, repoFromStatus } from "@/lib/git/repo-model";
+import { repoForCwd, repoFromStatus, sameRepoPath } from "@/lib/git/repo-model";
+import { resolveReviewTarget, reviewRepoLabel } from "@/lib/git/review-target";
 import { useCurrentAppMode } from "@/lib/pi/pi-session-app-mode";
 import { useIsAskMode } from "@/lib/pi/pi-session-mode";
 import {
@@ -298,41 +299,125 @@ const ReviewTab: FC<{ tab: PanelTab }> = ({ tab }) => {
   const workspace = useWorkspace();
   const { dirs, projectKey, preferredCwd } = useWorkspaceGitDirs();
   const { repos } = useGitRepos(dirs);
-  const { files } = usePanelActivity();
-  const scrollerRef = useRef<HTMLDivElement>(null);
   // 跳转来源仓库优先：Git 面板行带选中仓库根；worktree 快看带 worktree 路径；
   // 消息工具行不带 cwd（focus 是绝对路径，多仓库分支按包含关系收敛仓库）。
   const jumpCwd = tab.cwd ?? workspace;
-  const { status } = useGitStatus(jumpCwd);
+  const { status, loading } = useGitStatus(jumpCwd);
+  // 与 Git 标签共享活跃仓库：多项目/多 worktree 的默认落点与手动切换同步。
+  const { active: sharedActive, setActive: setSharedActive } = useActiveGitRepo({
+    key: projectKey,
+    preferredCwd,
+    repos,
+  });
+  // 跳转 cwd 不在项目扫描结果里（比如项目外的受管 worktree）：用 status 合成
+  // 一条仓库项，仍参与多仓库选择与分支展示，不把审查错落到别的仓库。
+  const extraRepo = useMemo(() => {
+    if (!tab.cwd || !status) return null;
+    if (repoForCwd(repos, tab.cwd)) return null;
+    return repoFromStatus(tab.cwd, status);
+  }, [repos, tab.cwd, status]);
+  const repoTargets = useMemo(
+    () => (extraRepo ? [...repos, extraRepo] : repos),
+    [repos, extraRepo],
+  );
+  const projectRepoRoots = useMemo(
+    () => repos.map((repo) => repo.root),
+    [repos],
+  );
   // tab.focus = 工具行「编辑/写入」定位进来的文件路径（git 视图按仓库
   // 相对路径匹配，派生视图按完整路径匹配）
-  // 非 git 工作目录的检查点卡「审查」：实现见 OwnershipTurnReview（读所有权层快照）
-  if (!status && tab.turnId && tab.cwd) {
+  // 所有权层审查（检查点卡 hash 为空的卡）：模式由 tab.turnId 决定，不依赖
+  // git status——git 仓库里也可能有 hash 为空的归属卡，等 status 回来再判会
+  // 被活工作区的 `git diff HEAD` 顶掉；非 git 目录则本来就拿不到 status。
+  if (tab.turnId && tab.cwd && !tab.checkpoint) {
     return <OwnershipTurnReview tab={tab} />;
   }
-  if (jumpCwd && status)
+  // 检查点定向审查必须落在专门审查面板（GitReview → ChangesPanel）：diff 是
+  // 检查点快照（base→after），仓库/分支由检查点自身 cwd 锁定，不参与下面的
+  // 多仓库切换。
+  if (tab.checkpoint) {
+    if (jumpCwd && status) {
+      const matchedRepo = repoForCwd(repos, jumpCwd);
+      const checkpointRepo = matchedRepo ?? repoFromStatus(jumpCwd, status);
+      return (
+        <GitReview
+          cwd={jumpCwd}
+          repoRoot={matchedRepo?.root}
+          checkpoint={tab.checkpoint}
+          checkpointToHash={tab.checkpointToHash}
+          checkpointPaths={tab.checkpointPaths}
+          focusPath={tab.focus}
+          headerSlot={
+            <span
+              className="text-foreground/80 inline-flex min-w-0 items-center truncate text-sm font-medium"
+              title={checkpointRepo.root}
+            >
+              {checkpointRepo.name}
+            </span>
+          }
+        />
+      );
+    }
+    if (loading) {
+      return (
+        <div className="text-muted-foreground flex h-full items-center justify-center gap-1.5 text-xs">
+          <Loader2Icon className="size-3.5 animate-spin" />
+          读取 Git 状态…
+        </div>
+      );
+    }
+    return (
+      <TabEmpty
+        icon={FileCodeIcon}
+        text="当前工作目录不是 git 仓库或 git 不可用，无法打开检查点审查"
+      />
+    );
+  }
+  // 工作树审查：项目文件夹 + 会话 workspace / worktree 的全部仓库都在
+  // repoTargets 里，由 WorkingTreeReview 统一收敛目标并给切换器（多项目/
+  // 多分支/多 worktree 各自是独立条目，标签显示当前检出分支）。
+  if (repoTargets.length > 0) {
+    return (
+      <WorkingTreeReview
+        tab={tab}
+        repos={repoTargets}
+        projectRepoRoots={projectRepoRoots}
+        workspace={workspace}
+        sharedRoot={sharedActive?.root ?? null}
+        onSelectShared={setSharedActive}
+      />
+    );
+  }
+  // 扫描未回/失败但跳转 cwd 自身是仓库：先用 status 兜底单仓库（扫描回来后
+  // 自动升级为带切换器的多仓库视图）。
+  if (jumpCwd && status) {
+    const fallback = repoFromStatus(jumpCwd, status);
     return (
       <GitReview
         cwd={jumpCwd}
         repoRoot={repoForCwd(repos, jumpCwd)?.root}
-        checkpoint={tab.checkpoint}
-        checkpointToHash={tab.checkpointToHash}
-        checkpointPaths={tab.checkpointPaths}
         focusPath={tab.focus}
+        headerSlot={
+          <span
+            className="text-foreground/80 inline-flex min-w-0 items-center truncate text-sm font-medium"
+            title={fallback.root}
+          >
+            {reviewRepoLabel(fallback)}
+          </span>
+        }
       />
     );
-  // 多仓库容器（workspace/跳转 cwd 非 git 仓库但两层发现扫到子仓库）：按仓库
-  // 审查——真实 git diff 覆盖所有改动来源（agent/手动/git 命令），不再限于
-  // 工具流水派生视图（那只认 agent write/edit 碰过的文件）。目标仓库从跳转
-  // 来源/focus 路径收敛（见 MultiRepoReview），手动切换仍与 Git 标签共享。
-  if (!tab.checkpoint && repos.length > 0)
-    return (
-      <MultiRepoReview
-        repos={repos}
-        focusPath={tab.focus}
-        preferredRoot={tab.cwd ?? undefined}
-      />
-    );
+  }
+  // 仅非 git 旧链路兜底：把 usePanelActivity 订阅留到这个分支才挂载，
+  // 正常的 git / 检查点 / 所有权审查不订阅活动流水
+  return <ActivityFilesFallback focusPath={tab.focus} />;
+};
+
+/** 旧工具流水派生视图兜底（活动页同款 FilesSection）：只在真正用到时
+ *  订阅 usePanelActivity，避免审查标签常态下跟着工具活动重渲染。 */
+const ActivityFilesFallback: FC<{ focusPath?: string }> = ({ focusPath }) => {
+  const { files } = usePanelActivity();
+  const scrollerRef = useRef<HTMLDivElement>(null);
   if (files.length === 0)
     return <TabEmpty icon={FileCodeIcon} text="agent 改动文件后,这里会列出可展开的 diff" />;
   // 滚动容器自身不带内边距，p-3 放进随内容滚动的内层：
@@ -342,7 +427,7 @@ const ReviewTab: FC<{ tab: PanelTab }> = ({ tab }) => {
       <div className="p-3">
         <FilesSection
           groups={files}
-          focusPath={tab.focus}
+          focusPath={focusPath}
           scrollRoot={scrollerRef}
         />
       </div>
@@ -350,82 +435,116 @@ const ReviewTab: FC<{ tab: PanelTab }> = ({ tab }) => {
   );
 };
 
-/** 路径归一（分隔符统一、去尾斜杠）：包含关系判定用 */
-function normRepoPath(p: string): string {
-  return p.replace(/[\\/]+/g, "/").replace(/\/$/, "");
-}
-
-/** 多仓库审查：目标仓库从跳转来源收敛（跳转 cwd 精确匹配 > focus 绝对路径
- *  包含 > 共享选中），手动切换写入本地覆盖并同步 Git 标签的共享选中。 */
-const MultiRepoReview: FC<{
+/** 多仓库工作树审查：目标仓库按跳转来源收敛（见 resolveReviewTarget），
+ *  手动切换写入本地覆盖并同步 Git 标签的共享选中；selector 文案带当前分支，
+ *  多 worktree 各自作为独立条目出现。 */
+const WorkingTreeReview: FC<{
+  tab: PanelTab;
   repos: GitRepoRef[];
-  focusPath?: string;
-  preferredRoot?: string;
-}> = ({ repos, focusPath, preferredRoot }) => {
-  const { projectKey, preferredCwd } = useWorkspaceGitDirs();
-  const { active: shared, setActive } = useActiveGitRepo({
-    key: projectKey,
-    preferredCwd,
-    repos,
-  });
-  // 手动切换的本地覆盖：换定位（focusPath 变化）时清掉，重新按跳转来源收敛
-  const [override, setOverride] = useState<string | null>(null);
-  useEffect(() => {
-    setOverride(null);
-  }, [focusPath]);
+  /** 来自项目扫描的真实仓库 root（手动切换只同步这些；合成项不回写共享选中） */
+  projectRepoRoots: readonly string[];
+  workspace: string | null;
+  sharedRoot: string | null;
+  onSelectShared: (root: string) => void;
+}> = ({
+  tab,
+  repos,
+  projectRepoRoots,
+  workspace,
+  sharedRoot,
+  onSelectShared,
+}) => {
+  // 手动切换的本地覆盖绑定到当前 tab 对象：focusPanelTab 每次跳转（包括
+  // 再次点击同一入口）都会改写并新建 tab 对象，覆盖自动失效；仅切走再切回
+  // 标签不会换对象，手动选择保留。
+  const [override, setOverride] = useState<{ tab: PanelTab; root: string } | null>(
+    null,
+  );
+  const activeOverride = override?.tab === tab ? override.root : null;
 
-  const target = useMemo(() => {
-    const byRoot = (candidate: string) =>
-      repos.find((r) => r.root === candidate);
-    if (override) {
-      const hit = byRoot(override);
-      if (hit) return hit;
-    }
-    if (preferredRoot) {
-      const hit = byRoot(preferredRoot);
-      if (hit) return hit;
-    }
-    if (focusPath && (focusPath.includes("/") || focusPath.includes("\\"))) {
-      const f = normRepoPath(focusPath);
-      const hit = repos.find((r) => f.startsWith(`${normRepoPath(r.root)}/`));
-      if (hit) return hit;
-    }
-    return shared ?? null;
-  }, [repos, override, preferredRoot, focusPath, shared]);
+  const resolved = useMemo(
+    () =>
+      resolveReviewTarget({
+        repos,
+        overrideRoot: activeOverride,
+        requestedCwd: tab.cwd,
+        focusPath: tab.focus,
+        workspace,
+        sharedRoot,
+      }),
+    [repos, activeOverride, tab.cwd, tab.focus, workspace, sharedRoot],
+  );
+  // 跳转上下文本身的仓库：手动切到别的仓库后旧的 focus 路径不能在该仓库
+  // 的同名文件上误命中，只在目标仍属于跳转来源仓库时保留定位。
+  const context = useMemo(
+    () =>
+      resolveReviewTarget({
+        repos,
+        requestedCwd: tab.cwd,
+        focusPath: tab.focus,
+        workspace,
+        sharedRoot: null,
+      }),
+    [repos, tab.cwd, tab.focus, workspace],
+  );
 
-  if (!target)
+  if (!resolved)
     return <TabEmpty icon={FileCodeIcon} text="读取 Git 仓库失败，请稍后重试" />;
+
+  const target = resolved.repo;
+  // 只有手动覆盖切到别的仓库时才丢掉旧 focus；其余情况（requestedCwd /
+  // focus / workspace / shared）沿用跳转自带的定位。
+  const focusPath =
+    resolved.source === "override" &&
+    context &&
+    !sameRepoPath(context.repo.root, target.root)
+      ? undefined
+      : tab.focus;
+  const label = reviewRepoLabel(target);
+  const headerSlot =
+    repos.length > 1 ? (
+      <Select
+        value={target.root}
+        onValueChange={(v) => {
+          if (!v) return;
+          setOverride({ tab, root: v });
+          if (projectRepoRoots.some((root) => sameRepoPath(root, v))) {
+            onSelectShared(v);
+          }
+        }}
+      >
+        <SelectTrigger
+          size="sm"
+          aria-label="审查仓库"
+          title={target.root}
+          className="w-auto min-w-[120px] max-w-[16rem] gap-1.5 border-border/60 px-2 text-ui shadow-none"
+        >
+          {/* Base UI 的 SelectValue 默认回显原始 value，显式渲染仓库名 + 分支 */}
+          <SelectValue>{label}</SelectValue>
+        </SelectTrigger>
+        <SelectContent>
+          {repos.map((repo) => (
+            <SelectItem key={repo.root} value={repo.root}>
+              {reviewRepoLabel(repo)}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    ) : (
+      <span
+        className="text-foreground/80 inline-flex min-w-0 items-center truncate text-sm font-medium"
+        title={target.root}
+      >
+        {label}
+      </span>
+    );
 
   return (
     <GitReview
       cwd={target.cwd}
       repoRoot={target.root}
       focusPath={focusPath}
-      headerSlot={
-        <Select
-          value={target.root}
-          onValueChange={(v) => {
-            if (!v) return;
-            setOverride(v);
-            setActive(v);
-          }}
-        >
-          <SelectTrigger
-            size="sm"
-            className="w-auto min-w-[120px] max-w-[16rem] gap-1.5 border-border/60 px-2 text-ui shadow-none"
-          >
-            {/* Base UI 的 SelectValue 默认回显原始 value，显式渲染仓库名 */}
-            <SelectValue>{target.name}</SelectValue>
-          </SelectTrigger>
-          <SelectContent>
-            {repos.map((repo) => (
-              <SelectItem key={repo.root} value={repo.root}>
-                {repo.name}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      }
+      headerSlot={headerSlot}
     />
   );
 };

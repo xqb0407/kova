@@ -49,9 +49,11 @@ import {
   readTranscriptHeaderMeta,
   raiseTranscriptSeqFloor,
   scanTranscript,
+  withTranscriptFileIdle,
   appendRunState,
   historyToUiMessages,
   isTruncationStoppedRow,
+  isInjectedUserMessage,
   setSessionName,
   windowTranscriptMessages,
 } from "../../sessions/transcript";
@@ -83,6 +85,7 @@ import { scheduleTransientMemoryRelease } from "../../transient-memory";
 import { enqueueMgmt } from "../mgmt-queue";
 import { sessionPath, tracePath, traceLivePath } from "../../storage/storage";
 import { normalizeProviderId } from "../../model/provider-id";
+import { modelRequestGateSnapshotForSession } from "../../model/concurrency-gate";
 import {
   commitWorktreeSession,
   failWorktreeSession,
@@ -334,7 +337,15 @@ async function deleteOneSession(sessionId: string): Promise<void> {
     )
     .catch(() => {});
   const file = sessionPath(sessionId);
-  if (existsSync(file)) unlinkSync(file);
+  // 先等该会话的异步追加队列排空再删文件：否则在飞 append 可能在 unlink 之后
+  // 重新创建无 header 的孤儿 JSONL；队列卡死（磁盘占用）时兜底仍执行删除。
+  try {
+    await withTranscriptFileIdle(sessionId, () => {
+      if (existsSync(file)) unlinkSync(file);
+    });
+  } catch {
+    if (existsSync(file)) unlinkSync(file);
+  }
   // Agent 调用轨迹随会话走（主文件 + 在飞 live 文件）：轨迹没有按会话的
   // 对账兜底（搜索索引有 refreshSearchIndex 对账、usage 行有惰性清扫），
   // 这里不清就一直残留。tracePath 在存储未初始化时会抛，一并收进 try——
@@ -1370,7 +1381,7 @@ export const handlers: Record<string, CommandHandler> = {
     }
     // 先改 header（可能失败：损坏/只读）再清索引行：反过来做、header 改写
     // 失败的话，下次快照会按 header 把索引行自愈回 side_chat，会话又从侧栏消失
-    clearTranscriptHeaderSideChatKind(sessionId);
+    await withTranscriptFileIdle(sessionId, () => clearTranscriptHeaderSideChatKind(sessionId));
     await sessionMetaSet(sessionId, { kind: "", parentSession: "" });
     // 驻留 run 的 sessionKind 在物化时取自索引行：set_mode 的 plan/goal 限制
     // 读它，不同步的话提升后到重启前仍被当成辅助会话拒绝
@@ -1404,67 +1415,72 @@ export const handlers: Record<string, CommandHandler> = {
     // （session_info/goal_state）维持回退语义：改名/目标有独立真值面（索引
     // title 列、readGoalState 逐行扫描），未报问题不顺手扩面。
     // 截断点前的行原样保留，坏行/撕裂尾行不解析不改写。
-    const lines = readFileSync(file, "utf8").split("\n");
-    const kept: string[] = [];
-    const keptSettingRows: string[] = [];
-    let removedMessages = 0;
-    let cut = false;
-    // 截断前文件里的最高 seq：被删号段不能交给下一个 run 复用——前端轮次键
-    // = 轮首消息 id = pi-msg:<seq>，复用会让重试和上一轮同键，时长台账把
-    // 「已工作」接着累加（实测 bug：重试后计时从上次继续）
-    let highestSeq = -1;
-    for (const line of lines) {
-      if (!line.trim()) continue;
-      if (!cut) {
-        let parsed: { type?: unknown; seq?: unknown };
-        try {
-          parsed = JSON.parse(line) as { type?: unknown; seq?: unknown };
-        } catch {
-          kept.push(line); // 坏行随保留段原样带走
+    const truncatedMeta = await withTranscriptFileIdle(sessionId, () => {
+      const lines = readFileSync(file, "utf8").split("\n");
+      const kept: string[] = [];
+      const keptSettingRows: string[] = [];
+      let removedMessages = 0;
+      let cut = false;
+      // 截断前文件里的最高 seq：被删号段不能交给下一个 run 复用——前端轮次键
+      // = 轮首消息 id = pi-msg:<seq>，复用会让重试和上一轮同键，时长台账把
+      // 「已工作」接着累加（实测 bug：重试后计时从上次继续）
+      let highestSeq = -1;
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        if (!cut) {
+          let parsed: { type?: unknown; seq?: unknown };
+          try {
+            parsed = JSON.parse(line) as { type?: unknown; seq?: unknown };
+          } catch {
+            kept.push(line); // 坏行随保留段原样带走
+            continue;
+          }
+          // 运行账本行不进保留段：截断即清空旧执行相位，避免旧 model_stream/
+          // tool_exec 在下次物化时被误判成可恢复的崩溃轮。
+          if (parsed.type === "run_state") continue;
+          const seq = parsed.seq;
+          if (typeof seq === "number") highestSeq = Math.max(highestSeq, seq);
+          if (typeof seq === "number" && seq >= beforeSeq) cut = true;
+        }
+        if (cut) {
+          let isSettingRow = false;
+          try {
+            const row = JSON.parse(line) as {
+              type?: string;
+              agent?: unknown;
+              seq?: unknown;
+            };
+            if (typeof row?.seq === "number") {
+              highestSeq = Math.max(highestSeq, row.seq);
+            }
+            if (row?.type === "message" && row.agent) removedMessages += 1;
+            // 设定行搬到保留区（见上），不随消息历史回退
+            isSettingRow =
+              row?.type === "model_change" || row?.type === "thinking_level_change";
+          } catch {
+            // 计不到就不计：removedMessages 只用于索引计数修正
+          }
+          if (isSettingRow) keptSettingRows.push(line);
           continue;
         }
-        // 运行账本行不进保留段：截断即清空旧执行相位，避免旧 model_stream/
-        // tool_exec 在下次物化时被误判成可恢复的崩溃轮。
-        if (parsed.type === "run_state") continue;
-        const seq = parsed.seq;
-        if (typeof seq === "number") highestSeq = Math.max(highestSeq, seq);
-        if (typeof seq === "number" && seq >= beforeSeq) cut = true;
+        kept.push(line);
       }
-      if (cut) {
-        let isSettingRow = false;
-        try {
-          const row = JSON.parse(line) as {
-            type?: string;
-            agent?: unknown;
-            seq?: unknown;
-          };
-          if (typeof row?.seq === "number") {
-            highestSeq = Math.max(highestSeq, row.seq);
-          }
-          if (row?.type === "message" && row.agent) removedMessages += 1;
-          // 设定行搬到保留区（见上），不随消息历史回退
-          isSettingRow =
-            row?.type === "model_change" || row?.type === "thinking_level_change";
-        } catch {
-          // 计不到就不计：removedMessages 只用于索引计数修正
-        }
-        if (isSettingRow) keptSettingRows.push(line);
-        continue;
-      }
-      kept.push(line);
-    }
-    if (!cut) {
+      if (!cut) return null;
+      writeFileSync(
+        file,
+        kept.length
+          ? kept.join("\n") + "\n" + (keptSettingRows.length ? keptSettingRows.join("\n") + "\n" : "")
+          : keptSettingRows.length
+            ? keptSettingRows.join("\n") + "\n"
+            : "",
+      );
+      return { removedMessages, highestSeq };
+    });
+    if (!truncatedMeta) {
       send({ id: reqId, type: "truncated", sessionId, removed: 0 });
       return;
     }
-    writeFileSync(
-      file,
-      kept.length
-        ? kept.join("\n") + "\n" + (keptSettingRows.length ? keptSettingRows.join("\n") + "\n" : "")
-        : keptSettingRows.length
-          ? keptSettingRows.join("\n") + "\n"
-          : "",
-    );
+    const { removedMessages, highestSeq } = truncatedMeta;
     // 运行账本随截断一起清空（保留段里的旧 run_state 行已在上面过滤掉）：
     // 截断是用户主动改稿/重发，旧轮的执行相位不再代表当前会话状态，留着会
     // 让下次物化把更早的 model_stream/tool_exec 误判成可恢复的崩溃轮。
@@ -1492,6 +1508,65 @@ export const handlers: Record<string, CommandHandler> = {
     send({ id: reqId, type: "truncated", sessionId, removed: removedMessages });
   },
 
+  /**
+   * 检查点 begin/settle 的轻量元数据：只回 cwd + 转录 seq/末条可见 user，
+   * 不序列化消息正文。桌面原先为了拿这几个数各拉一次整份 thread_snapshot，
+   * 4 会话并发时把 wire/parse/投影成本放大了数倍。
+   */
+  thread_checkpoint_meta: async (reqId, msg) => {
+    const sessionId = String(msg.sessionId ?? "");
+    if (!sessionId) throw new Error("sessionId required");
+    const row = await sessionGet(sessionId);
+    if (!row) throw new Error(`session not found: ${sessionId}`);
+    const scan = scanTranscript(sessionId);
+    const visible = scan.messages.filter((m) => m.hidden !== true);
+    let maxSeq: number | null = null;
+    const bump = (seq: number | undefined) => {
+      if (typeof seq === "number" && (maxSeq === null || seq > maxSeq)) maxSeq = seq;
+    };
+    for (const m of scan.messages) bump(m.seq);
+    for (const c of scan.compactions) bump(c.seq);
+    let lastVisibleUserSeq: number | null = null;
+    let lastVisibleRole: string | null = null;
+    // 与 UI 投影同口径：自动续跑/目标续跑/能力提醒/子任务报告/后台任务报告
+    // 这些内部 user 行虽然落盘占 seq，但不是渲染轮锚点；忽略它们，否则
+    // goal/auto-continue 续段的检查点会锚到隐藏行上，同轮累计基线被误重置。
+    const isInternalVisibleUser = (agent: unknown): boolean => {
+      const a = agent as { role?: string } & Record<string, unknown>;
+      if (a?.role !== "user") return false;
+      return (
+        isInjectedUserMessage(a) ||
+        isTaskReportMessage(a)
+      );
+    };
+    for (let i = visible.length - 1; i >= 0; i -= 1) {
+      const agent = visible[i]?.agent;
+      if (!agent || isInternalVisibleUser(agent)) continue;
+      const role = (agent as { role?: unknown }).role;
+      if (typeof role === "string") {
+        lastVisibleRole = role;
+        break;
+      }
+    }
+    for (let i = visible.length - 1; i >= 0; i -= 1) {
+      const agent = visible[i]?.agent;
+      if (agent && isInternalVisibleUser(agent)) continue;
+      if ((agent as { role?: string } | undefined)?.role === "user") {
+        lastVisibleUserSeq = visible[i]!.seq;
+        break;
+      }
+    }
+    send({
+      id: reqId,
+      type: "thread_checkpoint_meta",
+      sessionId,
+      cwd: row.cwd,
+      maxSeq,
+      lastVisibleUserSeq,
+      lastVisibleRole,
+    });
+  },
+
   thread_snapshot: async (reqId, msg) => {
     // PiClient 契约的快照命令（react-pi 迁移阶段 2）：JSONL 转录 → PiThreadSnapshot。
     // 慢快照会占住管理队列并造成会话页 20s 超时；超过 2s 落一条体积/耗时日志，
@@ -1508,11 +1583,34 @@ export const handlers: Record<string, CommandHandler> = {
     // 运行中删对话，重启后侧边栏多一行）。索引行是清单事实源：缺行即
     // not found，让上层 switchToThread 抛错、回切逻辑跳过（前端同时清掉
     // 坏指针自愈）。resolveSession 对显式 sessionId 缺行同样抛错，口径一致。
-    const row = await (async () => {
-      const found = (await sessionList()).find((r) => r.id === sessionId);
-      if (!found) throw new Error(`session not found: ${sessionId}`);
-      return found;
-    })();
+    // 按 id 查索引行（session_get）：50 个团队会话并发时，全表 sessionList + find
+    // 会让每次快照都把整张 sessions 表读进主进程再序列化回 sidecar。
+    const prefs = await sessionGet(sessionId);
+    if (!prefs) throw new Error(`session not found: ${sessionId}`);
+    const row: SessionRow = {
+      id: sessionId,
+      title: prefs.title,
+      first_message: "",
+      cwd: prefs.cwd,
+      archived: prefs.archived === 1 ? 1 : 0,
+      updated_at: prefs.updatedAt ?? "",
+      message_count: prefs.messageCount ?? 0,
+      kind: prefs.kind,
+      parentSession: prefs.parentSession,
+      mode: prefs.mode,
+      approvalLevel: prefs.approvalLevel,
+      modelProvider: prefs.modelProvider,
+      modelId: prefs.modelId,
+      thinkingLevel: prefs.thinkingLevel,
+      designTheme: prefs.designTheme,
+      appMode: prefs.appMode,
+      goalMaxTurns: prefs.goalMaxTurns,
+      goalAcceptanceMode: prefs.goalAcceptanceMode,
+      goalMaxDuration: prefs.goalMaxDuration,
+      projectId: prefs.projectId,
+      ...(prefs.worktreeId ? { worktreeId: prefs.worktreeId } : {}),
+      ...(prefs.worktree ? { worktree: prefs.worktree } : {}),
+    };
     const scan = scanTranscript(sessionId);
     // 辅助会话索引行自愈（见 repairSideSessionMeta）：先修行再投影，避免
     // 自愈前的旧行被快照元数据带去前端
@@ -1576,24 +1674,93 @@ export const handlers: Record<string, CommandHandler> = {
         ? { ...pendingRecovery, recovery: "manual" as const }
         : pendingRecovery;
     const visibleCompactions = scan.compactions.filter((c) => c.hidden !== true);
-    const { window: msgWindow, meta } = windowTranscriptMessages(visibleMessages, {
-      tail: typeof msg.tail === "number" ? msg.tail : undefined,
-      beforeSeq,
-    });
-    const winStart = msgWindow.length ? visibleMessages.indexOf(msgWindow[0]) : 0;
-    const winEnd = winStart + msgWindow.length - 1;
-    // 模型切换分隔线：只取落在本分页窗内的事件（afterSeq = 切换发生时已存在的
-    // 最大 seq；null = 初始选择，任何消息之前，不渲染）。ordinal 保留转录文件序，
-    // 供前端生成跨快照稳定的消息 id。
-    const firstWindowSeq = msgWindow[0]?.seq ?? null;
+    // 增量快照（桌面稳态对账）：请求带 afterSeq 时只回 seq > afterSeq 的行。
+    // base 必须能在当前转录里找到（消息或压缩行）；找不到/被截断则回退全量并
+    // 置 reset，客户端按全量处理。tail/beforeSeq 是分页语义，与 delta 互斥，
+    // 同时出现时 delta 优先。
+    const requestedAfterSeq =
+      typeof msg.afterSeq === "number" &&
+      Number.isInteger(msg.afterSeq) &&
+      msg.afterSeq >= 0
+        ? msg.afterSeq
+        : undefined;
+    const maxTranscriptSeq = Math.max(
+      visibleMessages[visibleMessages.length - 1]?.seq ?? 0,
+      visibleCompactions[visibleCompactions.length - 1]?.seq ?? 0,
+    );
+    const afterSeqFound =
+      requestedAfterSeq === 0 ||
+      (requestedAfterSeq !== undefined &&
+        (visibleMessages.some((m) => m.seq === requestedAfterSeq) ||
+          visibleCompactions.some((c) => c.seq === requestedAfterSeq)));
+    const resetIncremental =
+      requestedAfterSeq !== undefined &&
+      (!afterSeqFound || requestedAfterSeq > maxTranscriptSeq);
+    const isDelta = requestedAfterSeq !== undefined && !resetIncremental;
+    const windowTargets = isDelta
+      ? visibleMessages.filter((m) => m.seq > requestedAfterSeq!)
+      : visibleMessages;
+    const { window: msgWindow, meta } =
+      isDelta
+        ? {
+            window: windowTargets,
+            meta: {
+              firstSeq: windowTargets[0]?.seq ?? null,
+              lastSeq: windowTargets[windowTargets.length - 1]?.seq ?? null,
+              hasMore: false,
+            },
+          }
+        : windowTranscriptMessages(visibleMessages, {
+            tail: typeof msg.tail === "number" ? msg.tail : undefined,
+            beforeSeq,
+            // 桌面冷开分页：窗口起点对齐轮首（user 行），不把一轮切成两半
+            ...(msg.alignTurnStart === true
+              ? {
+                  isTurnStart: (m: (typeof visibleMessages)[number]) => {
+                    const agent = m.agent as { role?: string };
+                    return agent?.role === "user" && !isInjectedUserMessage(agent);
+                  },
+                }
+              : {}),
+          });
+    const winStart = isDelta
+      ? 0
+      : msgWindow.length
+        ? visibleMessages.indexOf(msgWindow[0])
+        : 0;
+    const winEnd = isDelta ? windowTargets.length - 1 : winStart + msgWindow.length - 1;
+    const loopMessages = isDelta ? windowTargets : visibleMessages;
+    // 模型切换分隔线：只取落在本窗（或本 delta）内的事件（afterSeq = 切换发生时
+    // 已存在的最大 seq；null = 初始选择，任何消息之前，不渲染）。ordinal 保留
+    // 转录文件序，供前端生成跨快照稳定的消息 id。
+    const firstWindowSeq = isDelta
+      ? (requestedAfterSeq ?? null)
+      : (msgWindow[0]?.seq ?? null);
     const modelChanges = scan.modelChanges
       .map((c, ordinal) => ({ ...c, ordinal }))
       .filter(
         (c) =>
           c.afterSeq !== null &&
           (firstWindowSeq === null || c.afterSeq >= firstWindowSeq) &&
-          (beforeSeq === undefined || c.afterSeq < beforeSeq),
+          (isDelta || beforeSeq === undefined || c.afterSeq < beforeSeq),
       );
+    // delta 只处理 afterSeq 之后的压缩行；全量保留既有语义；分页窗只取落在
+    // 本窗范围内的压缩行——否则尾窗会带出窗口之前的几十条旧压缩分隔线，
+    // 且首条变成带小 seq 的压缩行，客户端的 beforeSeq 游标会直接跳错页。
+    const paginatedWindow =
+      !isDelta && (typeof msg.tail === "number" || beforeSeq !== undefined);
+    const windowFirstMsgSeq = msgWindow[0]?.seq;
+    const compactionSource = isDelta
+      ? visibleCompactions.filter((c) => c.seq > requestedAfterSeq!)
+      : !paginatedWindow
+        ? visibleCompactions
+        : msgWindow.length === 0 || windowFirstMsgSeq === undefined
+          ? []
+          : visibleCompactions.filter(
+              (c) =>
+                c.seq >= windowFirstMsgSeq &&
+                (beforeSeq === undefined || c.seq < beforeSeq),
+            );
     // 消息、压缩检查点、模型切换按 seq 归并（消息与检查点共用号段，单遍双指针）。
     // 切换行不占 seq：锚点 seq 相同的事件排在锚点消息/检查点之后；锚点行被
     // 哨兵过滤掉时，在下一条可见消息之前补出（仍在语义正确的位置）。
@@ -1608,11 +1775,11 @@ export const handlers: Record<string, CommandHandler> = {
       }
     };
     for (let mi = winStart; mi <= winEnd; mi++) {
-      const m = visibleMessages[mi];
+      const m = loopMessages[mi];
       // 锚点落在被隐藏行上的事件：在下一条可见消息前补出
       pushModelChangesThrough(m.seq - 1);
-      while (ci < visibleCompactions.length && visibleCompactions[ci].seq < m.seq) {
-        const c = visibleCompactions[ci++];
+      while (ci < compactionSource.length && compactionSource[ci].seq < m.seq) {
+        const c = compactionSource[ci++];
         messages.push(compactionSnapMessage(c));
         pushModelChangesThrough(c.seq);
       }
@@ -1621,7 +1788,7 @@ export const handlers: Record<string, CommandHandler> = {
       // 最终中止标注要在哨兵跳过前算：判定依赖「截断行的下一行是不是哨兵续跑」。
       // 哨兵 user 行必须与 toUiMessage 同口径按前缀隐藏——快照直出原生行，
       // 此前不滤曾把裸前缀当用户提问上屏（桌面气泡泄漏）。
-      const truncationStopped = isTruncationStoppedRow(m, visibleMessages[mi + 1]);
+      const truncationStopped = isTruncationStoppedRow(m, loopMessages[mi + 1]);
       if (isTaskReportMessage(m.agent)) {
         // 后台任务报告是父轮结束后的新一轮：不能整行丢掉——丢掉后 AUI 按
         // user 行分轮时两轮并成一轮，父轮正文会被收进「本轮过程」。这里下落
@@ -1655,11 +1822,11 @@ export const handlers: Record<string, CommandHandler> = {
       });
       pushModelChangesThrough(m.seq);
     }
-    while (ci < visibleCompactions.length) {
+    while (ci < compactionSource.length) {
       // 翻旧页（beforeSeq）时游标之后的行不属于这一页：分隔线随页走，避免旧页
       // 被前置后把「未来」的压缩分隔线插到页尾
-      if (beforeSeq !== undefined && visibleCompactions[ci].seq >= beforeSeq) break;
-      const c = visibleCompactions[ci++];
+      if (beforeSeq !== undefined && compactionSource[ci].seq >= beforeSeq) break;
+      const c = compactionSource[ci++];
       messages.push(compactionSnapMessage(c));
       pushModelChangesThrough(c.seq);
     }
@@ -1668,8 +1835,10 @@ export const handlers: Record<string, CommandHandler> = {
     // 流式中的 partial 并入（react-pi 迁移阶段 3c）：转录只在 message_end 落盘，
     // 运行中刷新靠快照自愈——把事件桥台账里的在飞 assistant 消息接到尾部
     //（仅 running 会话有；空闲时台账已清）。在飞 partial 恒属于会话尾部，
-    // 翻旧页不带（否则旧页会顶出一条进行中的消息）
-    const partial = beforeSeq === undefined ? peekPartial(sessionId) : undefined;
+    // 翻旧页不带（否则旧页会顶出一条进行中的消息）；增量快照也不带——客户端
+    // 的直播 accumulator 已持有同一条 partial，再附带一次会重复气泡。
+    const partial =
+      !isDelta && beforeSeq === undefined ? peekPartial(sessionId) : undefined;
     // 落盘后、message_end 台账清理前的窗口里，转录末行与在飞副本是同一条消息
     //（persist 的异步写库让快照可以插进来）——去重后再接，否则快照同一条
     // 消息出现两份，前端渲染成两条气泡（慢存储时几乎必中）
@@ -1677,11 +1846,15 @@ export const handlers: Record<string, CommandHandler> = {
       messages.push(partial as unknown as SnapMessage);
     }
     // 最后一条带 errorMessage 的 assistant 消息 = 会话级 lastError（兜底展示用）；
-    // 同理只在整窗/尾窗上算——旧页的 lastError 不是会话级事实
+    // 同理只在整窗/尾窗上算——旧页的 lastError 不是会话级事实。增量快照的
+    // messages 只含 delta，错误可能在 base 之前，必须看全量 visibleMessages。
     let lastError: string | undefined;
-    if (beforeSeq === undefined) {
-      for (let i = messages.length - 1; i >= 0; i--) {
-        const m = messages[i];
+    if (isDelta || beforeSeq === undefined) {
+      const errorRows: SnapMessage[] = isDelta
+        ? visibleMessages.map((m) => m.agent as unknown as SnapMessage)
+        : messages;
+      for (let i = errorRows.length - 1; i >= 0; i--) {
+        const m = errorRows[i];
         if (m.role === "assistant" && typeof m.errorMessage === "string" && m.errorMessage) {
           lastError = m.errorMessage;
           break;
@@ -1731,11 +1904,15 @@ export const handlers: Record<string, CommandHandler> = {
     });
     // 轮权威工时：按窗口过滤（分页窗外的轮不带），空时省略字段保持旧端兼容。
     // 前端用它覆盖"消息 id + 时间戳"的本地推导；缺行时自动回落到旧逻辑。
-    const turnTimings = scan.turnTimings.filter(
-      (t) =>
-        (meta.firstSeq === null || t.anchorSeq >= meta.firstSeq) &&
-        (meta.lastSeq === null || t.anchorSeq <= meta.lastSeq),
-    );
+    // 轮权威工时：增量快照仍带全表（metadata 是客户端整份覆盖的，只带 delta
+    // 窗口会把旧轮工时从 state.metadata 抹掉）；全量/分页按窗口过滤。
+    const turnTimings = isDelta
+      ? scan.turnTimings
+      : scan.turnTimings.filter(
+          (t) =>
+            (meta.firstSeq === null || t.anchorSeq >= meta.firstSeq) &&
+            (meta.lastSeq === null || t.anchorSeq <= meta.lastSeq),
+        );
     const elapsedMs = Date.now() - startedAt;
     // 基线观测：KOVA_LOG_LEVEL=debug 时每次快照留一行窗口/体积，用于对比
     // 长会话快照的传输量与扫描耗时；默认级别不产生额外 stat。
@@ -1746,9 +1923,20 @@ export const handlers: Record<string, CommandHandler> = {
       } catch {
         /* 文件刚被删除/替换：体积未知 */
       }
+      // 响应体大小（debug 才计算）：delta 优化后文件体积仍是整份的，日志要看
+      // payload 才是真正走 stdout/IPC 的字节数。
+      let payloadBytes = 0;
+      try {
+        payloadBytes = messages.reduce(
+          (sum, message) => sum + JSON.stringify(message).length,
+          0,
+        );
+      } catch {
+        /* 不可序列化的诊断字段：只影响日志 */
+      }
       logAt(
         "event",
-        `[snapshot] ${sessionId} ${elapsedMs}ms messages=${visibleMessages.length} window=${msgWindow.length} bytes=${bytes} hasMore=${meta.hasMore}`,
+        `[snapshot] ${sessionId} ${elapsedMs}ms messages=${visibleMessages.length} window=${msgWindow.length} rows=${messages.length} bytes=${bytes} payload=${payloadBytes} hasMore=${meta.hasMore} mode=${isDelta ? `delta afterSeq=${requestedAfterSeq}` : resetIncremental ? "full reset" : "full"}`,
       );
     }
     if (elapsedMs >= 2_000) {
@@ -1779,6 +1967,22 @@ export const handlers: Record<string, CommandHandler> = {
           // 压缩进行中权威值：必须无条件携带——running 且未压缩时若省略 false，
           // 前端会回落到粘住的 state.compaction.active，恰好漏掉要修的主场景
           compactionActive: activeRun?.compactionActive === true,
+          // 全局模型槽位排队（跨会话并发闸门）：只在确实排队时携带，前端
+          // 显示「等待模型槽位（第 N 位）」，放行由 data-modelGate 事件清掉。
+          ...(() => {
+            const gate = modelRequestGateSnapshotForSession(sessionId);
+            return gate.queued
+              ? {
+                  modelQueue: {
+                    queued: true,
+                    position: gate.position,
+                    active: gate.active,
+                    queuedTotal: gate.queuedTotal,
+                    limit: gate.limit,
+                  },
+                }
+              : {};
+          })(),
           config: {
             provider: scan.model?.provider ?? repairedRow?.modelProvider ?? undefined,
             modelId: scan.model?.modelId ?? repairedRow?.modelId ?? undefined,
@@ -1810,11 +2014,28 @@ export const handlers: Record<string, CommandHandler> = {
         ...(meta.firstSeq !== null ? { firstSeq: meta.firstSeq } : {}),
         ...(meta.lastSeq !== null ? { lastSeq: meta.lastSeq } : {}),
         hasMore: meta.hasMore,
+        ...(isDelta
+          ? {
+              incremental: true,
+              afterSeq: requestedAfterSeq,
+              baseSeq: requestedAfterSeq,
+            }
+          : {}),
+        // 无法在连续 base 上增量：messages 已回退为全量，客户端按全量处理
+        ...(resetIncremental ? { reset: true } : {}),
       },
       messages,
     );
     // 整份快照的解析/序列化大对象已经交出：请求返回后主动收一次，防 Bun/JSC
     // 延迟回收把连续切会话的 RSS 堆到 GB 级（见 transient-memory.ts）
+    if ((process.env.KOVA_LOG_LEVEL ?? "").toLowerCase() === "debug") {
+      // 与上面的 [snapshot] 对照：差值 = 在 stdout 单管道上实际占用多久
+      //（含背压等待；这段时间所有会话的逐 token 帧都在排队）
+      logAt(
+        "event",
+        `[snapshot-send] ${sessionId} ${Date.now() - startedAt}ms total vs ${elapsedMs}ms build messages=${visibleMessages.length}`,
+      );
+    }
     scheduleTransientMemoryRelease();
   },
 
@@ -1957,6 +2178,8 @@ export const handlers: Record<string, CommandHandler> = {
       text,
       internal: true,
       autoContinue: true,
+      // 同一 UI 轮的续跑：收尾工时继承首段起点，不另起一轮
+      continuePriorTurn: true,
       resumeOf: runId,
       resumeRestarts: restarts,
     }).catch((err) => {
@@ -2593,6 +2816,8 @@ export function kickGoalLoop(run: Running): void {
     sessionId: run.sessionId,
     // 内部续跑：不是用户提交，UserPromptSubmit 钩子据此跳过
     internal: true,
+    // 同一 UI 轮的续跑段：没有自己的可见 user 行，工时继承首段起点（整轮跨度）
+    continuePriorTurn: true,
     // 必须是用户选的目录（persistedCwd），**不能**传 run.cwd：后者对无目录会话是
     // 运行时兜底的 <task-workspace>/<sessionId>，而 dispatchPrompt 会把请求里的 cwd
     // 当成「用户后来选了目录」持久化进会话行（resolveSession 的补绑分支）——一次

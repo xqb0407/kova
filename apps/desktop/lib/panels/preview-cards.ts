@@ -19,9 +19,12 @@ import {
  *
  * 防误报规则（与变更摘要卡的职责分工对齐）：
  * - Markdown / HTML 是讨论里高频出现的格式，必须匹配本轮归属且未撤销的路径才出卡；
- * - 办公文档 / PDF / 音视频按引用 + 磁盘存在性校验；源码与配置（.ts/.py/.yaml/.json）
+ * - 办公文档 / PDF / 音视频 / 图片按引用 + 磁盘存在性校验；源码与配置（.ts/.py/.yaml/.json）
  *   永远不出预览卡——它们由文件变更摘要卡承载，避免同一文件两边重复展示。
- */
+ *
+ * 图片：脚本/子代理产出的 png/jpg 等文件按本条出卡（点击走文件标签的图片查看器）；
+ * `generate_image` 的结果是内联图廊（data URL、不落盘为可引用路径），不会重复出卡。
+ * 只收文件查看器支持的类型（workspace/fs 的 IMAGE_MIME 白名单）。 */
 
 export type PreviewCardKind =
   | "website"
@@ -32,7 +35,8 @@ export type PreviewCardKind =
   | "pptx"
   | "pdf"
   | "video"
-  | "audio";
+  | "audio"
+  | "image";
 
 /** 类型 → 副标题（界面文案单一事实源） */
 export const PREVIEW_KIND_LABEL: Record<PreviewCardKind, string> = {
@@ -45,6 +49,7 @@ export const PREVIEW_KIND_LABEL: Record<PreviewCardKind, string> = {
   pdf: "文档 · PDF",
   video: "视频",
   audio: "音频",
+  image: "图片",
 };
 
 /** 扩展名 → 卡片类型（顺序无关，取最长匹配由后缀判定天然保证） */
@@ -66,6 +71,18 @@ const EXTENSION_KIND: ReadonlyArray<[string, PreviewCardKind]> = [
   [".ogg", "audio"],
   [".opus", "audio"],
   [".flac", "audio"],
+  // 图片：与 workspace/fs 的 IMAGE_MIME 白名单对齐（文件标签能直接看图）
+  [".png", "image"],
+  [".jpg", "image"],
+  [".jpeg", "image"],
+  [".gif", "image"],
+  [".webp", "image"],
+  [".bmp", "image"],
+  [".avif", "image"],
+  [".ico", "image"],
+  [".tiff", "image"],
+  // SVG 走文件面板的矢量预览（文本 → data URL，脚本不执行）
+  [".svg", "image"],
 ];
 
 /** 引用指令里的 artifact_kind → 卡片类型 */
@@ -75,6 +92,7 @@ const ARTIFACT_KIND: Readonly<Record<string, PreviewCardKind>> = {
   workbook: "xlsx",
   video: "video",
   audio: "audio",
+  image: "image",
 };
 
 export function previewKindOfPath(path: string): PreviewCardKind | null {
@@ -230,7 +248,7 @@ const MARKDOWN_LINK_RE = /\[([^\]\n]*)\]\(([^)\n]+)\)/g;
 
 /** 裸路径提及：以支持扩展名结尾的非空白片段 */
 const BARE_PATH_RE = new RegExp(
-  String.raw`(?:^|[\s("'（“])([^\s()"'<>` + "`" + String.raw`]+\.(?:md|html?|docx|xlsx|pptx|pdf|mp4|mov|webm|m4v|mp3|wav|m4a|ogg|opus|flac))(?=[\s)"'”）」』]|$|[,，。、；;：:！!？?])`,
+  String.raw`(?:^|[\s("'（“])([^\s()"'<>` + "`" + String.raw`]+\.(?:md|html?|docx|xlsx|pptx|pdf|mp4|mov|webm|m4v|mp3|wav|m4a|ogg|opus|flac|png|jpe?g|gif|webp|bmp|avif|ico|tiff|svg))(?=[\s)"'”）」』]|$|[,，。、；;：:！!？?])`,
   "gi",
 );
 

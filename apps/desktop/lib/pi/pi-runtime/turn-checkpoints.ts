@@ -113,7 +113,12 @@ export interface TurnCheckpointDeps {
    *  形态的首轮），ownership 查询（checkpoint_status）的 cwd 必须与 manifest
    *  cwd（sidecar 的 taskSessionCwd）一致，否则整条结算链静默空转。 */
   resolveTaskSessionCwd?(sessionId: string): Promise<string | null>;
+  /** 旧链路：begin/settle 各拉一份整份转录算 cwd/锚点。现在优先用 fetchMeta，
+   *  这里仅作为旧 sidecar / 任务目录兜底的兼容路径。 */
   fetchSnapshot(sessionId: string): Promise<PiThreadSnapshot | undefined>;
+  /** 轻量检查点元数据（sidecar thread_checkpoint_meta）：不传消息正文。
+   *  缺失时自动退回 fetchSnapshot。 */
+  fetchMeta?(sessionId: string): Promise<ThreadCheckpointMeta | undefined>;
   saveHash: typeof saveRunHash;
   loadHash: typeof loadRunHash;
   push: typeof pushRunCheckpoint;
@@ -144,6 +149,14 @@ export interface TurnCheckpointDeps {
     sinceMs: number,
   ): Promise<boolean>;
 }
+
+/** 检查点 begin/settle 需要的最小转录读数（thread_checkpoint_meta 应答）。 */
+export type ThreadCheckpointMeta = {
+  cwd: string | null;
+  maxSeq: number | null;
+  lastVisibleUserSeq: number | null;
+  lastVisibleRole: string | null;
+};
 
 /** Kova 运行期内部目录（plan 运行时状态、goal 契约、memory 等）：不是项目改动，
  *  不进检查点卡——避免 plan/goal 写 `.kova/plan/runtime.json` 触发空壳卡。 */
@@ -192,6 +205,7 @@ export const defaultTurnCheckpointDeps = (): TurnCheckpointDeps => ({
   resolveCwd: (snapshot) => snapshot.metadata.workspacePath ?? getWorkspace(),
   resolveTaskSessionCwd: async () => null,
   fetchSnapshot: async () => undefined, // 由 DesktopPiClient 注入自有快照通道
+  fetchMeta: async () => undefined, // 由 DesktopPiClient 注入 thread_checkpoint_meta
   saveHash: saveRunHash,
   loadHash: loadRunHash,
   push: pushRunCheckpoint,
@@ -379,6 +393,43 @@ export class TurnCheckpointTracker {
       promise: Promise.resolve(null),
     };
     entry.promise = (async () => {
+      const persist = async (cwd: string): Promise<string | null> => {
+        const hash = await this.deps
+          .create(cwd, `agent:${sessionId}:${this.deps.now()}`)
+          .catch((err) => {
+            console.warn("[checkpoint] create failed", String(err));
+            return null;
+          });
+        if (hash) {
+          this.deps.saveHash(sessionId, {
+            cwd,
+            hash,
+            anchorIndex: entry.anchor,
+            ...(entry.triggerSeq !== null
+              ? { anchorMessageId: `pi-msg:${entry.triggerSeq}` }
+              : {}),
+            ...(turnId ? { turnId } : {}),
+          });
+        }
+        return hash;
+      };
+
+      // 轻量路径：只拿 cwd / maxSeq / 最后一条可见 user，不解析消息正文。
+      // cwd 为空（任务目录会话首轮）时退回旧快照路径，由 settle 的任务目录
+      // 兜底解析。
+      const meta = await this.deps.fetchMeta?.(sessionId).catch(() => undefined);
+      if (meta?.cwd) {
+        entry.cwd = meta.cwd;
+        entry.anchor = null;
+        entry.triggerSeq =
+          meta.lastVisibleRole === "user" ? meta.lastVisibleUserSeq : null;
+        entry.baselineLastSeq = meta.maxSeq;
+        // 桥（sessionStorage）残留（上次刷新未结算）作废：agent_start 是新 run，
+        // 复用会把上轮基线算进本轮 diff。
+        this.deps.saveHash(sessionId, null);
+        return persist(meta.cwd);
+      }
+
       const snapshot = await this.deps.fetchSnapshot(sessionId);
       if (!snapshot) return null;
       const cwd = this.deps.resolveCwd(snapshot);
@@ -394,24 +445,7 @@ export class TurnCheckpointTracker {
       // 桥上残留（上次刷新未结算）作废：agent_start 是新 run，复用会把
       // 上轮基线算进本轮 diff
       this.deps.saveHash(sessionId, null);
-      const hash = await this.deps
-        .create(cwd, `agent:${sessionId}:${this.deps.now()}`)
-        .catch((err) => {
-          console.warn("[checkpoint] create failed", String(err));
-          return null;
-        });
-      if (hash) {
-        this.deps.saveHash(sessionId, {
-          cwd,
-          hash,
-          anchorIndex: entry.anchor,
-          ...(entry.triggerSeq !== null
-            ? { anchorMessageId: `pi-msg:${entry.triggerSeq}` }
-            : {}),
-          ...(turnId ? { turnId } : {}),
-        });
-      }
-      return hash;
+      return persist(cwd);
     })();
     this.runs.set(sessionId, entry);
     // run 一律留到 settle：begin 时 workspacePath 可能尚未绑定（任务目录会话
@@ -457,16 +491,65 @@ export class TurnCheckpointTracker {
         anchor = run.anchor;
         turnId = run.turnId;
         turnStartedAt = run.startedAt;
-        // settle 无条件补拉快照：begin 时 workspacePath 可能尚未绑定（任务目录
-        // 会话的首轮，metadata 在转录落盘后才写），run.cwd 为空会让 ownership
-        // 查询拿不到 cwd、整条结算链静默断掉（检查点卡与产物卡都没有条目）。
-        // 这里按结算刻快照补解析 cwd；锚点重算吃同一份快照，不多拉一次。
-        const fresh = await this.deps
-          .fetchSnapshot(sessionId)
-          .catch(() => undefined);
-        if (!cwd && fresh) {
-          const resolvedCwd = this.deps.resolveCwd(fresh);
-          if (resolvedCwd) cwd = resolvedCwd;
+        /** 锚点来自结算刻的可见触发行（而不是 begin 的旧下标/trigger 兜底）：
+         *  只有这种情况才重建 turnBase / 判定同轮续段。 */
+        let anchorFromFresh = false;
+        // 轻量路径：begin 时可能还没落盘触发行，settle 再读一次只拿 seq。
+        // 有 cwd 就不拉整份快照；meta 不可用（旧 sidecar/任务目录）才退回旧路径。
+        const meta = await this.deps.fetchMeta?.(sessionId).catch(() => undefined);
+        if (meta?.cwd) {
+          cwd = meta.cwd;
+          // 同渲染轮续段（goal 续跑等触发行隐藏）：settle 刻最后一条可见 user
+          // 仍是本渲染轮的锚，seq 不会 > baseline；用已有 turnBase 的锚 id 认回，
+          // 否则后续段会误开新基线、累计内容丢失。
+          const existingBase = this.turnBase.get(sessionId);
+          const matchesExistingBase =
+            meta.lastVisibleUserSeq !== null &&
+            existingBase?.anchorMessageId === `pi-msg:${meta.lastVisibleUserSeq}`;
+          const freshUserSeq =
+            meta.lastVisibleUserSeq !== null &&
+            (meta.lastVisibleUserSeq === run.triggerSeq ||
+              run.baselineLastSeq === null ||
+              meta.lastVisibleUserSeq > run.baselineLastSeq ||
+              matchesExistingBase ||
+              // begin 时用户行还没落盘（triggerSeq=null）：settle 时最后一条
+              // 可见 user 就是本轮锚（与旧 resolveTurnAnchor 的末条 user 兜底同口径）
+              run.triggerSeq === null)
+              ? meta.lastVisibleUserSeq
+              : null;
+          if (freshUserSeq !== null) {
+            anchor = null; // anchorIndex 未知；anchorMessageId 是 UI 的主匹配键
+            anchorMessageId = `pi-msg:${freshUserSeq}`;
+            anchorConfirmed = true;
+            anchorFromFresh = true;
+          } else if (run.triggerSeq !== null) {
+            anchorMessageId = `pi-msg:${run.triggerSeq}`;
+            anchorConfirmed = true;
+          }
+        } else {
+          // 兼容路径：旧 sidecar 没有 thread_checkpoint_meta，或任务目录会话
+          // 的 cwd 尚未绑定。settle 补拉快照解析 cwd + 锚点（与旧行为一致）。
+          const fresh = await this.deps
+            .fetchSnapshot(sessionId)
+            .catch(() => undefined);
+          if (!cwd && fresh) {
+            const resolvedCwd = this.deps.resolveCwd(fresh);
+            if (resolvedCwd) cwd = resolvedCwd;
+          }
+          if (cwd) {
+            const resolved = fresh ? resolveTurnAnchor(fresh.messages, run) : null;
+            if (resolved) {
+              anchor = resolved.anchorIndex;
+              anchorMessageId = resolved.anchorMessageId;
+              // 隐藏续跑行回落到最后一条可见 user 行时：triggerSeq 存在但 resolved.id
+              // 不等于它，仍属于本轮续跑——前序段存在时不走清零，新单段也确认是该轮锚。
+              anchorConfirmed = true;
+              anchorFromFresh = true;
+            } else if (run.triggerSeq !== null) {
+              anchorMessageId = `pi-msg:${run.triggerSeq}`;
+              anchorConfirmed = true;
+            }
+          }
         }
         if (!cwd) {
           // 任务目录兜底：无目录会话的 manifest cwd = sidecar taskSessionCwd，
@@ -474,49 +557,34 @@ export class TurnCheckpointTracker {
           const taskDir = await this.deps.resolveTaskSessionCwd?.(sessionId);
           if (taskDir) cwd = taskDir;
         }
-        // 锚点重算：begin 的 anchor 在 agent_start 算，可能早于本轮 user 行
-        // 落盘而锚到上一轮。settle 时转录必已含触发行，按 begin 记录的
-        // triggerSeq / baseline 重定位；定位不到（快照失败等）回落 begin 值。
-        if (cwd) {
-          const resolved = fresh ? resolveTurnAnchor(fresh.messages, run) : null;
-          if (resolved) {
-            anchor = resolved.anchorIndex;
-            anchorMessageId = resolved.anchorMessageId;
-            // 隐藏续跑行回落到最后一条可见 user 行时：triggerSeq 存在但 resolved.id
-            // 不等于它，仍属于本轮续跑——前序段存在时不走清零，新单段也确认是该轮锚。
-            anchorConfirmed = true;
-          } else if (run.triggerSeq !== null) {
-            anchorMessageId = `pi-msg:${run.triggerSeq}`;
-            anchorConfirmed = true;
-          }
-          // 同渲染轮续段（goal 续跑等触发行隐藏的形态）：解析出的锚 id 与
-          // 上一段相同 → diff 复用上一段基线，卡片内容相对本轮起点累计，
-          // 不再"后段覆盖前段、内容丢失"；新渲染轮（委派 resume / 溢出恢复
-          // 以可见 user 行开轮）→ 覆写基线，各轮各卡。
-          const base = this.turnBase.get(sessionId);
-          const sameTurn =
-            resolved?.anchorMessageId !== undefined &&
-            base !== undefined &&
-            base.cwd === cwd &&
-            base.anchorMessageId === resolved.anchorMessageId;
-          if (sameTurn && base) {
-            hash = base.hash;
-            // 同轮续段：shared 作用域要累计前序段的归属路径，否则卡片只显示
-            // 最后一段编辑的文件（diff 本身是累计口径）
-            cumulativePaths = base.ownPaths ?? [];
-            priorTurnIds = base.turnIds ?? [];
-            turnStartedAt = base.startedAt;
-            turnBaseForSettle = base;
-          } else if (resolved && hash) {
-            const created: TurnBase = {
-              hash,
-              cwd,
-              ...(anchorMessageId ? { anchorMessageId } : {}),
-              startedAt: run.startedAt,
-            };
-            this.turnBase.set(sessionId, created);
-            turnBaseForSettle = created;
-          }
+        // 同渲染轮续段（goal 续跑等触发行隐藏的形态）：解析出的锚 id 与
+        // 上一段相同 → diff 复用上一段基线，卡片内容相对本轮起点累计，
+        // 不再"后段覆盖前段、内容丢失"；新渲染轮（委派 resume / 溢出恢复
+        // 以可见 user 行开轮）→ 覆写基线，各轮各卡。
+        const base = cwd ? this.turnBase.get(sessionId) : undefined;
+        const sameTurn =
+          anchorFromFresh &&
+          anchorMessageId !== undefined &&
+          base !== undefined &&
+          base.cwd === cwd &&
+          base.anchorMessageId === anchorMessageId;
+        if (sameTurn && base) {
+          hash = base.hash;
+          // 同轮续段：shared 作用域要累计前序段的归属路径，否则卡片只显示
+          // 最后一段编辑的文件（diff 本身是累计口径）
+          cumulativePaths = base.ownPaths ?? [];
+          priorTurnIds = base.turnIds ?? [];
+          turnStartedAt = base.startedAt;
+          turnBaseForSettle = base;
+        } else if (anchorFromFresh && anchorMessageId && hash && cwd) {
+          const created: TurnBase = {
+            hash,
+            cwd,
+            anchorMessageId,
+            startedAt: run.startedAt,
+          };
+          this.turnBase.set(sessionId, created);
+          turnBaseForSettle = created;
         }
       } else if (reuse) {
         hash = reuse.hash;

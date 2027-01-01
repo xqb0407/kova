@@ -13,7 +13,8 @@ import { app } from "electron";
 import { appDataDir, sessionsDir } from "./paths";
 import { libraryRoot } from "./library";
 import { settleTaskWorkspaceMigrate, taskWorkspaceRoot } from "./task-workspace-root";
-import { emitChunkBatch, emitToWindows, type ChunkBatchLine } from "./ipc";
+import { emitChunkBatch, emitToWindows, windowWatchState, type ChunkBatchLine } from "./ipc";
+import { extractThreadEventPrefix } from "./chunk-routing";
 import { logError, logInfo, logWarn, writeSidecarLine } from "./logging";
 import {
   clearInheritedProxyEnv,
@@ -85,6 +86,19 @@ function flushChunks(): void {
     chunkWindowTimer = null;
   }
   emitChunkBatch(lines);
+}
+
+/** 不解析 JSON 的 heavy 行（thread_event message_update）直接进合帧批：
+ *  与 handleLine 的普通路径同节拍（20ms / 64 行），由 emitChunkBatch 按窗口裁剪。 */
+function enqueueHeavyLine(line: string, sid: string): void {
+  if (chunkBatch.length === 0) {
+    chunkWindowTimer = setTimeout(() => {
+      flushChunks();
+    }, CHUNK_BATCH_WINDOW_MS);
+    chunkWindowTimer.unref?.();
+  }
+  chunkBatch.push({ l: line, sid, heavy: true });
+  if (chunkBatch.length >= CHUNK_BATCH_MAX) flushChunks();
 }
 
 /** 对齐 is_flush_line：finish/error chunk、非 chunk 行、裸行走立即冲刷；thread_event 走合帧 */
@@ -379,6 +393,14 @@ export function setImRouterTap(tap: ImRouterTap | null): void {
   imRouterTap = tap;
 }
 
+/** IM 回程只在有挂起回复的会话上消费 thread_event 文本增量：前缀裁剪据此放行。 */
+let imSessionInterest: ((sessionId: string) => boolean) | null = null;
+export function setImSessionInterest(
+  fn: ((sessionId: string) => boolean) | null,
+): void {
+  imSessionInterest = fn;
+}
+
 /** Generic frame tap for host-side adapters (UHP server, future bridges).
  *  Taps see every parsed sidecar frame after host_query/host_cancel are handled.
  *  They must never throw: a broken adapter must not break the renderer stream.
@@ -386,6 +408,9 @@ export function setImRouterTap(tap: ImRouterTap | null): void {
  *  主进程即可对这些响应走 raw 快路径（否则有 tap 时一律完整解析）。 */
 export type PiFrameTap = ((parsed: Record<string, unknown>) => void) & {
   skipLargeReplies?: boolean;
+  /** 显式声明不消费 thread_event message_update（如 UHP 只消费 legacy chunk）：
+   *  主进程前缀裁剪可跳过解析/直接丢弃未观看会话的 token 行。 */
+  skipThreadEventUpdates?: boolean;
 };
 const frameTaps = new Set<PiFrameTap>();
 export function addFrameTap(tap: PiFrameTap): () => void {
@@ -400,6 +425,23 @@ function allFrameTapsSkipLargeReplies(): boolean {
     if (tap.skipLargeReplies !== true) return false;
   }
   return true;
+}
+
+/** 是否有 frameTap 明确不消费 thread_event message_update */
+function frameTapsNeedMessageUpdate(): boolean {
+  for (const tap of frameTaps) {
+    if (tap.skipThreadEventUpdates !== true) return true;
+  }
+  return false;
+}
+
+/** 远程网关在跑就需要完整解析后的帧（远程端依赖事件流转发） */
+function remoteConsumesFrames(): boolean {
+  try {
+    return requireRemote().isGatewayActive();
+  } catch {
+    return false;
+  }
 }
 
 function emitFrameToTaps(parsed: Record<string, unknown>): void {
@@ -459,6 +501,23 @@ async function handleLine(line: string): Promise<void> {
         pending.delete(fast[1]);
         return;
       }
+    }
+  }
+  // thread_event message_update 前缀裁剪：不 JSON.parse 整行，按窗口 watched
+  // 集合决定丢弃或原样转 raw heavy 行（主进程不再为 50 个后台会话的 token 行做
+  // 完整解析）。IM 回程仅对其挂起回复的会话需要文本增量；远程网关/未声明
+  // skipThreadEventUpdates 的 frameTap 在跑时仍走完整解析，保证它们看到解析帧。
+  const eventPrefix = extractThreadEventPrefix(line);
+  if (eventPrefix && eventPrefix.eventType === "message_update") {
+    const needsParsed =
+      remoteConsumesFrames() ||
+      imSessionInterest?.(eventPrefix.sessionId) === true ||
+      frameTapsNeedMessageUpdate();
+    if (!needsParsed) {
+      const watch = windowWatchState(eventPrefix.sessionId);
+      if (watch === "none") return;
+      enqueueHeavyLine(line, eventPrefix.sessionId);
+      return;
     }
   }
   let parsed: any = null;
@@ -577,6 +636,8 @@ export async function piPrompt(args: {
   internal?: boolean | null;
   /** 条目来源（task = 后台任务报告） */
   source?: string | null;
+  /** 客户端消费原生 thread_event：sidecar 可跳过 legacy text/reasoning/tool chunk */
+  nativeEvents?: boolean | null;
   /** UHP adapter: per-task system guidance, budgets. Optional/additive. */
   instructions?: string | null;
   maxSteps?: number | null;
@@ -601,6 +662,7 @@ export async function piPrompt(args: {
     // 后台任务报告重放（additive；旧 sidecar 忽略未知字段）
     internal: args.internal === true,
     source: args.source ?? null,
+    nativeEvents: args.nativeEvents === true,
     // UHP adapter (additive; old sidecars ignore unknown fields)
     instructions: args.instructions ?? null,
     maxSteps: args.maxSteps ?? null,

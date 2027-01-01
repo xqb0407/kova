@@ -32,6 +32,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import {
+  HISTORY_PAGE_SIZE,
   PiThreadController,
   type PiThreadControllerLike,
 } from "./ThreadController";
@@ -240,6 +241,7 @@ export const NOOP_CONTROLLER: PiThreadControllerLike = {
   connect: () => () => {},
   load: async () => {},
   refresh: async () => {},
+  loadOlderHistory: async () => {},
   sendMessage: async () => {},
   // 症状3：reload/edit 桩（无活动线程时静默 no-op，与 4a 队列桩同款语义）
   reloadMessage: async () => {},
@@ -1086,7 +1088,12 @@ export const usePiRuntime = (options: PiRuntimeOptions): AssistantRuntime => {
       }) as never,
     fetch: async (threadId: string) => {
       try {
-        const snapshot = await client.getThread(threadId);
+        // 这里只需要 metadata 做线程列表/状态映射；尾窗请求避免为了几项
+        // 元数据把整份长转录（5MB+）拉回渲染进程解析一遍。
+        const snapshot = await client.getThread(threadId, {
+          tail: HISTORY_PAGE_SIZE,
+          rememberWindow: false,
+        });
         return mapThreadMetadata(snapshot.metadata);
       } catch (error) {
         // 陈旧行/过期指针：仍按 not found 抛出（回切逻辑靠文案清指针），

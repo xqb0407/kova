@@ -634,7 +634,10 @@ export const GitView: FC<{
       focusPanelTab("review", {
         cwd,
         focus: path,
+        title: undefined,
         checkpoint: undefined,
+        checkpointToHash: undefined,
+        checkpointPaths: undefined,
         turnId: undefined,
         turnIds: undefined,
       });

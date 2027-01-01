@@ -174,6 +174,16 @@ describe("computeTurnDurationMs", () => {
     expect(computeTurnDurationMs({ start: 1000, end: 9000 }, null, false)).toBe(8000);
   });
 
+  test("sidecar 权威 turn_timing 的结束时刻优先于 Electron 流结束时刻", () => {
+    expect(
+      computeTurnDurationMs(
+        { start: 1000, end: 9000, authoritative: true },
+        6000,
+        false,
+      ),
+    ).toBe(8000);
+  });
+
   test("运行中不显示；任一缺端不显示；非正值不显示", () => {
     expect(computeTurnDurationMs({ start: 1000 }, 6000, true)).toBeUndefined();
     expect(computeTurnDurationMs(undefined, 6000, false)).toBeUndefined();

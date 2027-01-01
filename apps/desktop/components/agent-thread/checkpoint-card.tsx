@@ -400,6 +400,7 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
           : {}),
         ...(scopePaths.length > 0 ? { checkpointPaths: scopePaths } : {}),
         focus: row.rel,
+        title: undefined,
         // 复用同一个审查标签时清掉上次的所有权模式上下文（显式 undefined 覆盖旧值）
         turnId: undefined,
         turnIds: undefined,
@@ -415,6 +416,7 @@ const CheckpointCardEntry: FC<{ entry: CheckpointEntry; threadId: string }> = ({
         checkpoint: undefined,
         checkpointToHash: undefined,
         focus: row.rel,
+        title: undefined,
       });
     }
     window.dispatchEvent(new Event("agent-panel:open"));

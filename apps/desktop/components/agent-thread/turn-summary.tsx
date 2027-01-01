@@ -25,12 +25,12 @@ import {
 } from "./compaction-banner";
 import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
 import {
-  getTurnIndex,
   hasProcessContent,
   isModelChangeOnlyMessage,
   messageIndexById,
   packTurnSlot,
   packTurnSummary,
+  packTurnTimingScope,
   parseTurnSlot,
   parseTurnSummary,
   resolveTurnSlotPresentation,
@@ -379,12 +379,19 @@ const TurnWorkSummary: FC<{
   );
   const summary = useMemo(() => parseTurnSummary(packed), [packed]);
   const threadRunning = useAuiState((s) => s.thread.isRunning);
+  const threadId = useAuiState((s) => s.threads.mainThreadId);
+  // 并入（steer）续段共用链首轮键的耗时台账：任务完成时间跨并入段累计，
+  // 不再从「已并入当前回复」那一刻重新计时（用户实测反馈）。
+  const timingScopedKey = useMemo(
+    () => scopedTurnKey(threadId, summary.timingKey || slot.turnKey),
+    [threadId, summary.timingKey, slot.turnKey],
+  );
   // 耗时只看**本轮自己**是否还在流：threadRunning 是线程级标志，下一轮一开始
   // 它就为 true，拿它判会把所有历史轮的耗时一起判成"进行中"→ undefined，
   // 行面文案从「已工作 X」集体退回「本轮过程」（实测：发新消息后上一轮的
   // 大折叠时间变成本轮过程）。slot.turnRunning 只描述本轮。
   const durationMs = useTurnDurationMs(
-    scopedKey,
+    timingScopedKey,
     summary.timingEnd,
     slot.turnRunning,
     summary.timingStart,
@@ -392,19 +399,27 @@ const TurnWorkSummary: FC<{
 
   // 「还在进行」看轮内流状态 + 线程状态（见 TurnSlot 的注释：线程级标志有空窗）
   const running = slot.turnRunning || (slot.isLastTurn && threadRunning);
-  const startedAt = getTurnTiming(scopedKey)?.start;
+  const ledgerTiming = getTurnTiming(timingScopedKey);
+  const startedAt = ledgerTiming?.start;
 
   // 行面文案：中断/停止轮显示状态而不是耗时（workStatus.interrupted 口径）——
   // 「已工作 5 分」读起来像正常收尾，实际停在了半路。本轮 answerTail 带
-  // data-stopped（用户手动停止 / 直播 abort）→「已停止」；其余显示耗时，算不出
-  // 耗时（旧转录、台账缺打点）时整行撤掉。
+  // data-stopped（用户手动停止 / 直播 abort）→「已停止」；消息里没有该 part 时
+  // 用 sidecar turn_timing.interrupted 兜底；其余显示耗时，算不出耗时（旧转录、
+  // 台账缺打点）时整行撤掉。
   // 不再有「已被新消息中断」：这类轮（continuedBySteer）的轮首走 full 渲染，
   // 且 answerTail=-1 没有可折叠过程，TurnWorkSummary 根本不会挂到它上面。
-  const label = slot.interrupted
-    ? t("chat.turnSummary.stopped")
-    : durationMs === undefined
-      ? null
-      : t("chat.turnSummary.workedFor", { time: formatDuration(durationMs) });
+  const interrupted = slot.interrupted || ledgerTiming?.interrupted === true;
+  // 并入续段的中间段：同一任务还没收尾，不显示「工作完成，用时」（累计值由
+  // 链尾段承担）；只保留过程计数行/折叠开关，避免两行重复显示同一个总时长。
+  const steerIntermediate = summary.followedBySteer;
+  const label = steerIntermediate
+    ? t("chat.turnSummary.processFallback")
+    : interrupted
+      ? t("chat.turnSummary.stopped")
+      : durationMs === undefined
+        ? null
+        : t("chat.turnSummary.workedFor", { time: formatDuration(durationMs) });
 
   // 算不出工时时这一行会整行撤掉（见下方 early return），而它是这一轮唯一的
   // 展开开关：折叠默认收起、面板整块卸载，没有开关就等于把过程藏死。这类轮
@@ -440,7 +455,11 @@ const TurnWorkSummary: FC<{
     const runningBody = (
       <>
         <span className="tabular-nums">
-          <LiveElapsed running startedAt={startedAt} />
+          {steerIntermediate ? (
+            t("chat.turnSummary.processFallback")
+          ) : (
+            <LiveElapsed running startedAt={startedAt} />
+          )}
         </span>
         {summary.hasProcess ? (
           <ChevronDownIcon
@@ -540,24 +559,17 @@ const TurnWorkSummary: FC<{
  * 历史装载的时间戳在 loadPiHistory 里播种，优先于这里的观测值。
  */
 export const TurnTimingRecorder: FC = () => {
-  // 打包成原始值：末轮键 + 是否"还在进行"（轮内有消息在流，或最新轮且线程在跑）
-  // + 本轮实质内容条数。条数是判定"真的重跑"的基线：排队项接棒（含「立即
-  // 发送」）时线程会被下一轮 agent_start 拉回 running，而末轮还是上一条——
-  // 但内容条数没涨，不能据此重开计时（见 resolveObservedTurnTimingWrite）。
-  // 只数非纯 data 的 assistant 消息：压缩/模型切换分隔线会在轮末追加，不算重跑。
-  const lastTurnInfo = useAuiState((s) => {
-    const messages = s.thread.messages;
-    const last = getTurnIndex(messages).turns.at(-1);
-    if (!last) return "";
-    const live = last.running || s.thread.isRunning;
-    let contentCount = 0;
-    for (let i = last.start; i < last.end; i++) {
-      const message = messages[i];
-      if (message.role !== "assistant") continue;
-      if (message.content.some((part) => part.type !== "data")) contentCount += 1;
-    }
-    return `${last.key}|${live ? 1 : 0}|${contentCount}`;
-  });
+  // 打包成原始值：耗时作用域键（并入续段=链首轮键）+ 是否"还在进行"（轮内有
+  // 消息在流，或最新轮且线程在跑）+ 链上实质内容条数。条数是判定"真的重跑"的
+  // 基线：排队项接棒（含「立即发送」）时线程会被下一轮 agent_start 拉回
+  // running，而末轮还是上一条——但内容条数没涨，不能据此重开计时（见
+  // resolveObservedTurnTimingWrite）。只数非纯 data 的 assistant 消息：压缩/
+  // 模型切换分隔线会在轮末追加，不算重跑。
+  // 并入（steer）续段沿用链首键：键不变化 → 不会在并入时 noteTurnEnd 旧键、
+  // 新键从零开始，完成时间因此跨并入段累计。
+  const lastTurnInfo = useAuiState((s) =>
+    packTurnTimingScope(s.thread.messages, s.thread.isRunning),
+  );
   const threadId = useAuiState((s) => s.threads.mainThreadId);
   const prevRef = useRef({ key: "", contentCount: 0 });
   useEffect(() => {

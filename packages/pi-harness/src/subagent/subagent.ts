@@ -28,6 +28,7 @@ export {
   // 委派注册表与活动流
   registerDelegation,
   pushActivity,
+  flushPendingActivityDeltas,
   summarizeToolArgs,
   getDelegationSnapshot,
   findDelegationRecord,

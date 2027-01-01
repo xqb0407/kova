@@ -208,7 +208,11 @@ async function waitThreadPainted(page, n) {
  * 采样补挂过程：每次 100ms 取一次已挂载的 user id，断言集合单调不减，
  * 直到收敛或超时。wheel=true 时同时向上滚，模拟「补挂中滚动」。
  */
-async function sampleBackfill(page, label, { wheel = false, timeoutMs = 12_000 } = {}) {
+async function sampleBackfill(
+  page,
+  label,
+  { wheel = false, timeoutMs = 12_000, maxWheels = 400, targetUsers = EXPECTED_USERS } = {},
+) {
   const started = Date.now();
   let prev = new Set();
   let samples = 0;
@@ -238,7 +242,11 @@ async function sampleBackfill(page, label, { wheel = false, timeoutMs = 12_000 }
     }
     prev = current;
     samples += 1;
-    if (wheel && wheels < 12 && current.size > 0) {
+    if (current.size >= targetUsers) {
+      convergedMs = Date.now() - started;
+      break;
+    }
+    if (wheel && wheels < maxWheels && current.size > 0) {
       const point = await page.evaluate(() => {
         const el = document.querySelector('[data-slot="aui_thread-viewport"]');
         const rect = el?.getBoundingClientRect();
@@ -248,15 +256,13 @@ async function sampleBackfill(page, label, { wheel = false, timeoutMs = 12_000 }
       });
       if (point) {
         await page.mouse.move(point.x, point.y);
-        await page.mouse.wheel(0, -900);
-        wheels += 1;
+        // 每拍两下滚轮：先补本地已加载窗口，到顶后再触发服务端上翻一页
+        await page.mouse.wheel(0, -1200);
+        await page.mouse.wheel(0, -1200);
+        wheels += 2;
       }
     }
-    if (current.size >= EXPECTED_USERS) {
-      convergedMs = Date.now() - started;
-      break;
-    }
-    await sleep(100);
+    await sleep(wheel ? 60 : 100);
   }
   const ids = new Set(await collectUserIds(page));
   return { ids, samples, wheels, convergedMs };
@@ -337,30 +343,37 @@ async function main() {
     // 1) 首次打开：收敛后 id 集合必须与种子全量一致
     await openSession(page, "E2E 长会话 1");
     await waitThreadPainted(page, 1);
-    const first = await sampleBackfill(page, "首次打开");
+    // 新语义：首屏只挂最近窗口 + 服务端尾窗（48 行按轮对齐），不再一次挂 200 轮；
+    // 往上滚轮按需先补本地轮窗口，再逐页拉服务端旧页，直到全量历史挂回。
+    const initialUsers = await collectUserIds(page);
+    assert(
+      initialUsers.length >= 1 && initialUsers.length <= 48,
+      `首屏应只挂最近窗口，实际挂载 ${initialUsers.length} 条 user`,
+    );
+    const first = await sampleBackfill(page, "首次打开", { wheel: true, timeoutMs: 25_000 });
     const firstIds = Array.from(first.ids);
     const missing = Array.from(expected).filter((id) => !first.ids.has(id));
     const extra = firstIds.filter((id) => !expected.has(id));
     assert(
       first.ids.size === EXPECTED_USERS && missing.length === 0 && extra.length === 0,
-      `首次打开未收敛：${first.ids.size}/${EXPECTED_USERS}，缺 ${missing.length}，多 ${extra.length}（示例 ${(missing[0] ?? extra[0] ?? "无")}）`,
+      `首次打开（滚轮上翻）未收敛：${first.ids.size}/${EXPECTED_USERS}，缺 ${missing.length}，多 ${extra.length}（示例 ${(missing[0] ?? extra[0] ?? "无")}）`,
     );
     assert(
-      first.convergedMs > 0 && first.convergedMs <= 6000,
-      `补挂收敛耗时 ${first.convergedMs}ms（dev 构建阈值 6000ms）`,
+      first.convergedMs > 0 && first.convergedMs <= 20_000,
+      `补挂收敛耗时 ${first.convergedMs}ms（dev 构建阈值 20000ms）`,
     );
 
     // 2) 切换 + 补挂单调性：切到会话 2 再切回会话 1，采样整个补挂过程
     await openSession(page, "E2E 长会话 2");
     await waitThreadPainted(page, 2);
-    await sampleBackfill(page, "会话 2 首次补挂");
+    await sampleBackfill(page, "会话 2 首次补挂", { wheel: true, timeoutMs: 25_000 });
     const text2 = await bodyText(page);
     assert(text2.includes("这是会话 2 的第 200 段内容"), "会话 2 未渲染末轮");
     assert(!text2.includes("这是会话 1 的第 200 段内容"), "会话 2 残留了会话 1 的内容");
 
     await openSession(page, "E2E 长会话 1");
     await waitThreadPainted(page, 1);
-    const back = await sampleBackfill(page, "回到会话 1");
+    const back = await sampleBackfill(page, "回到会话 1", { wheel: true, timeoutMs: 25_000 });
     assert(back.ids.size === EXPECTED_USERS, `回到会话 1 未收敛：${back.ids.size}/${EXPECTED_USERS}`);
     const text1 = await bodyText(page);
     assert(!text1.includes("这是会话 2 的第 200 段内容"), "切回会话 1 后仍残留会话 2 的内容");
@@ -368,7 +381,7 @@ async function main() {
     // 3) 补挂中滚动：切到会话 3 后立刻一边上滚一边采样
     await openSession(page, "E2E 长会话 3");
     await waitThreadPainted(page, 3);
-    const scrolled = await sampleBackfill(page, "补挂中滚动", { wheel: true });
+    const scrolled = await sampleBackfill(page, "补挂中滚动", { wheel: true, timeoutMs: 25_000 });
     assert(
       scrolled.ids.size === EXPECTED_USERS,
       `补挂中滚动后未收敛：${scrolled.ids.size}/${EXPECTED_USERS}`,
@@ -452,7 +465,12 @@ async function main() {
       "streaming chunks",
       30_000,
     );
-    const streamed = await sampleBackfill(page, "补挂中流式", { timeoutMs: 5000 });
+    const streamed = await sampleBackfill(page, "补挂中流式", {
+      wheel: true,
+      timeoutMs: 30_000,
+      // 新 prompt 的 user 也计入已挂载 user：201 条（200 种子 + 本轮新消息）
+      targetUsers: EXPECTED_USERS + 1,
+    });
     // 新 prompt 让 user 总数变成 201：不能按数量判收敛，必须等 200 条种子全部回来
     await waitFor(
       async () => {
@@ -518,7 +536,24 @@ async function main() {
         const v = viewport.getBoundingClientRect();
         return r.bottom > v.top && r.top < v.bottom;
       });
-    await waitFor(deepInViewport, "deep link scrolled to pi-msg:0", 8_000);
+    await waitFor(deepInViewport, "deep link scrolled to pi-msg:0", 8_000).catch(async (error) => {
+      const dump = await page.evaluate((sel) => {
+        const vp = document.querySelector('[data-slot="aui_thread-viewport"]');
+        const el = document.querySelector('[data-message-id="pi-msg:0"]');
+        const vr = vp?.getBoundingClientRect();
+        const er = el?.getBoundingClientRect();
+        return {
+          scrollTop: vp?.scrollTop,
+          scrollHeight: vp?.scrollHeight,
+          clientHeight: vp?.clientHeight,
+          viewport: vr ? { top: Math.round(vr.top), bottom: Math.round(vr.bottom) } : null,
+          target: er ? { top: Math.round(er.top), bottom: Math.round(er.bottom) } : null,
+          mounted: document.querySelectorAll('[data-message-id]').length,
+          userMounted: document.querySelectorAll(sel).length,
+        };
+      }, userRowSelector);
+      fail(`${error.message}；${JSON.stringify(dump)}`);
+    });
     // 深链触发的全量挂载必须把整段历史挂回来
     await waitFor(
       async () => {
@@ -594,7 +629,7 @@ async function main() {
     // 11) 重发截断：编辑第 1 轮并提交，历史被截短后不能出现空窗/残留
     await openSession(page, "E2E 长会话 3");
     await waitThreadPainted(page, 3);
-    await sampleBackfill(page, "截断前收敛");
+    await sampleBackfill(page, "截断前收敛", { wheel: true, timeoutMs: 25_000 });
     const firstUser = page.locator(userRowSelector).first();
     await firstUser.scrollIntoViewIfNeeded();
     await firstUser.hover();

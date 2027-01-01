@@ -59,6 +59,21 @@ export const MAX_SUBAGENT_CONCURRENCY = DEFAULT_SUBAGENT_CONCURRENCY;
 const MAX_RETAINED_DELEGATIONS = 50;
 /** 活动缓冲上限：满时优先丢最旧的 thinking/text 增量（结构事件永不主动丢） */
 export const MAX_ACTIVITY_ITEMS = 400;
+/** 文本/思考增量的合并窗口与单次上限：50 个 subagent 并发时把逐 token
+ *  广播压到每 50ms 一条（内容不丢，消费端仍按 delta 拼接）。 */
+const ACTIVITY_DELTA_FLUSH_MS = 50;
+const ACTIVITY_DELTA_MAX_CHARS = 8 * 1024;
+type PendingActivityDelta = {
+  kind: "text" | "thinking";
+  id: string;
+  delta: string;
+  at: number;
+};
+const pendingActivityDeltas = new Map<
+  string,
+  { record: DelegationRecord; items: PendingActivityDelta[] }
+>();
+const pendingActivityTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 /* ----------------------- 运行活动流（面板可观测性） -----------------------
  * delegate 的内部过程不进父转录，但归一化成 SubagentActivityItem 后：
@@ -79,6 +94,78 @@ export function registerDelegation(record: DelegationRecord): void {
 
 /** 活动条目入缓冲（超限先丢最旧的增量项）并广播通知行；同时边干边落盘 */
 export function pushActivity(record: DelegationRecord, item: SubagentActivityItem): void {
+  if (
+    (item.kind === "text" || item.kind === "thinking") &&
+    item.op === "delta" &&
+    typeof item.delta === "string"
+  ) {
+    // 文本/思考增量按 delegation 合并（50ms / 8KB 封顶）：团队模式几十个
+    // subagent 并发时，逐 token 的 subagent_activity 行会占满 stdout 单管道
+    // 和桌面全局 store；合并后语义不变（消费端本来就是 delta 拼接）。
+    const pending = pendingActivityDeltas.get(record.delegationId) ?? {
+      record,
+      items: [],
+    };
+    const delta = item.delta;
+    const kind = item.kind;
+    const last = pending.items.at(-1);
+    if (last && last.kind === kind && last.id === item.id) {
+      last.delta += delta;
+      last.at = item.at;
+    } else {
+      pending.items.push({
+        kind,
+        id: item.id,
+        delta,
+        at: item.at,
+      });
+    }
+    pendingActivityDeltas.set(record.delegationId, pending);
+    const chars = pending.items.reduce((sum, entry) => sum + entry.delta.length, 0);
+    if (chars >= ACTIVITY_DELTA_MAX_CHARS) {
+      flushPendingActivityDeltas(record.delegationId);
+      return;
+    }
+    if (!pendingActivityTimers.has(record.delegationId)) {
+      const timer = setTimeout(() => {
+        pendingActivityTimers.delete(record.delegationId);
+        flushPendingActivityDeltas(record.delegationId);
+      }, ACTIVITY_DELTA_FLUSH_MS);
+      (timer as { unref?: () => void }).unref?.();
+      pendingActivityTimers.set(record.delegationId, timer);
+    }
+    return;
+  }
+  // 结构事件/起止帧先冲刷挂起的增量，保证顺序（end 一定在文本之后）
+  flushPendingActivityDeltas(record.delegationId);
+  pushActivityNow(record, item);
+}
+
+/** 冲刷某条（或全部）委派的挂起文本增量。get_subagent_activity / 结算前调用。 */
+export function flushPendingActivityDeltas(delegationId?: string): void {
+  const ids = delegationId ? [delegationId] : [...pendingActivityDeltas.keys()];
+  for (const id of ids) {
+    const timer = pendingActivityTimers.get(id);
+    if (timer) {
+      clearTimeout(timer);
+      pendingActivityTimers.delete(id);
+    }
+    const pending = pendingActivityDeltas.get(id);
+    if (!pending) continue;
+    pendingActivityDeltas.delete(id);
+    for (const entry of pending.items) {
+      pushActivityNow(pending.record, {
+        kind: entry.kind,
+        op: "delta",
+        id: entry.id,
+        delta: entry.delta,
+        at: entry.at,
+      });
+    }
+  }
+}
+
+function pushActivityNow(record: DelegationRecord, item: SubagentActivityItem): void {
   const buf = record.activity;
   if (buf.length >= MAX_ACTIVITY_ITEMS) {
     const dropAt = buf.findIndex(
@@ -326,6 +413,8 @@ export function getDelegationSnapshot(delegationId: string):
   // 内存未命中 → 回读磁盘（sidecar 重启/记录被裁后仍能回放；无文件则保持 undefined）
   if (!record) record = restoreDelegation(delegationId);
   if (!record) return undefined;
+  // 打开面板/刷新时要看到当前挂起的文本增量（合并窗口内尚未广播的）
+  flushPendingActivityDeltas(record.delegationId);
   // resume 后的本轮起点：面板用时按本轮算，不把上一轮/上几天的时长算进来。
   // 只在最后一条 status 是 running（resume 标记）时给出；初次 Task 没有标记。
   let activeSince: number | undefined;

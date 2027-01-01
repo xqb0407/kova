@@ -132,6 +132,8 @@ export const zhChat = {
   message: {
     connecting: "连接中...",
     waitingReply: "等待回复 {seconds}s...",
+    waitingModelSlot: "等待模型槽位（队列第 {position} 位）...",
+    waitingModelSlotUnknown: "等待模型槽位...",
     thinkingLive: "正在思考",
     thinkingDone: "思考完成",
     thinkingDoneDuration: "思考完成 · 持续 {seconds} 秒",
@@ -185,6 +187,7 @@ export const zhChat = {
     workCode: "运行 {count} 段代码",
     workModify: "修改 {count} 文件",
     workBrowser: "浏览 {count} 次",
+    workMcp: "调用 {count} 个 MCP 工具",
     workSkill: "加载 {count} 个技能",
     workOpen: "打开 {count} 个文件",
     workOther: "调用 {count} 个其他工具",
@@ -194,6 +197,7 @@ export const zhChat = {
     workCodeDone: "已运行 {count} 段代码",
     workModifyDone: "已修改 {count} 文件",
     workBrowserDone: "已浏览 {count} 次",
+    workMcpDone: "已调用 {count} 个 MCP 工具",
     workSkillDone: "已加载 {count} 个技能",
     workOpenDone: "已打开 {count} 个文件",
     workOtherDone: "已调用 {count} 个其他工具",
@@ -656,6 +660,8 @@ export const zhChat = {
   },
   thread: {
     scrollToBottom: "滚动到底部",
+    loadEarlier: "加载更早历史",
+    loadingEarlier: "正在加载更早历史…",
   },
   runRecovery: {
     auto: "上次执行被中断，已自动继续",

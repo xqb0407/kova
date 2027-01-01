@@ -90,7 +90,11 @@ import { openExternal } from "@/lib/external-link";
 import { fileChangeHunks, fileChangeStatsFor } from "@/lib/panels/panel-activity";
 import { parseWebSearchResults, type WebSearchItem } from "@/lib/pi/web-search";
 import { browserToolLabel, browserToolSummary } from "@/lib/tools/browser-tool-summary";
-import { toolCategory, type ToolCategory } from "@/lib/tools/tool-category";
+import {
+  splitMcpDirectToolName,
+  toolCategory,
+  type ToolCategory,
+} from "@/lib/tools/tool-category";
 import { ImageGeneration } from "@/components/agents/image-generation";
 import { OdometerText } from "@/components/ui/odometer-number";
 import { PanelFileDiff } from "@/components/code/panel-diff";
@@ -2223,6 +2227,28 @@ function mcpArgsRecord(
   return {};
 }
 
+/** 直连 MCP 工具入参的轻量摘要（常见首参优先，其余退回 argsText 截断） */
+function mcpDirectArgSummary(
+  record: Record<string, unknown>,
+  argsText: string | undefined,
+): string {
+  for (const key of [
+    "query",
+    "sql",
+    "command",
+    "path",
+    "file_path",
+    "filePath",
+    "pattern",
+    "name",
+    "id",
+  ]) {
+    const value = record[key];
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return argsText ? argsText.slice(0, 120) : "";
+}
+
 const McpToolUI: ToolCallMessagePartComponent = ({
   toolCallId,
   args,
@@ -2266,6 +2292,70 @@ const McpToolUI: ToolCallMessagePartComponent = ({
         badge={<SandboxBadge artifact={artifact} result={result} isError={isError} />}
         primary={primary}
         secondary={action === "call" && input ? input : undefined}
+        mono
+        running={status?.type === "running"}
+        failed={toolFailed(isError, output)}
+        output={output}
+        {...(app ? { onOpenPanel: openApp } : {})}
+      />
+      {app && (
+        <button
+          type="button"
+          onClick={openApp}
+          className="text-muted-foreground hover:text-foreground hover:bg-muted mt-1 ml-6 inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs transition-colors"
+        >
+          <PlugIcon className="size-3.5" />
+          {t("chat.mcpApp.open")}
+        </button>
+      )}
+      {app && (
+        <McpAppDialog app={app} open={appOpen} onOpenChange={setAppOpen} />
+      )}
+    </>
+  );
+};
+
+/** 直连 MCP 工具（expose: direct，模型侧名 mcp__<server>__<tool>）：按 MCP
+ *  调用行渲染（Plug 图标 + server · tool），不落到 ToolFallback 把模型侧原名
+ *  （mcp__ 前缀）当普通工具名暴露给用户。 */
+const DirectMcpToolUI: ToolCallMessagePartComponent = ({
+  toolName,
+  toolCallId,
+  args,
+  argsText,
+  result,
+  status,
+  isError,
+  artifact,
+}) => {
+  const parsed = splitMcpDirectToolName(toolName);
+  const record = mcpArgsRecord(args, argsText);
+  const summary = mcpDirectArgSummary(record, argsText);
+  const structured = (artifact as { structuredContent?: unknown } | undefined)
+    ?.structuredContent;
+  let output = resultText(result);
+  if (!output && structured !== undefined && structured !== null) {
+    try {
+      output = JSON.stringify(structured, null, 2);
+    } catch {
+      output = String(structured);
+    }
+  }
+  const primary = parsed ? `${parsed.server} · ${parsed.tool}` : toolName;
+  const [appOpen, setAppOpen] = useState(false);
+  const app = (artifact as { mcpApp?: McpAppLaunch } | undefined)?.mcpApp;
+  const openApp = () => {
+    if (!app) return;
+    if (!openMcpAppPanel(app, toolCallId)) setAppOpen(true);
+  };
+  return (
+    <>
+      <ToolRow
+        label={MCP_ACTION_LABEL.call ?? "MCP 调用"}
+        icon={<PlugIcon className="size-4 shrink-0" />}
+        badge={<SandboxBadge artifact={artifact} result={result} isError={isError} />}
+        primary={primary}
+        secondary={summary || undefined}
         mono
         running={status?.type === "running"}
         failed={toolFailed(isError, output)}
@@ -2434,12 +2524,17 @@ export const AGENT_TOOL_UI: Record<string, ToolCallMessagePartComponent> = {
   SubmitGoal: submitToolUI("SubmitGoal", "目标", <TargetIcon className="size-4 shrink-0" />),
 };
 
-/** 工具名 → 渲染组件：专属 UI 优先；browser_* 按前缀兜底（新增动作无需再登记） */
+/** 工具名 → 渲染组件：专属 UI 优先；直连 MCP（mcp__server__tool）与 browser_*
+ *  按前缀兜底（新增动作/新 MCP 服务器无需逐个登记） */
 export function resolveToolUI(
   toolName: string,
 ): ToolCallMessagePartComponent | undefined {
   return (
     AGENT_TOOL_UI[toolName] ??
-    (toolCategory(toolName) === "browser" ? BrowserToolUI : undefined)
+    (splitMcpDirectToolName(toolName)
+      ? DirectMcpToolUI
+      : toolCategory(toolName) === "browser"
+        ? BrowserToolUI
+        : undefined)
   );
 }

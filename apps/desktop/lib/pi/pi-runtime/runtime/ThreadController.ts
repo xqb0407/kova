@@ -39,6 +39,7 @@ import type {
 import { isSubagentReportText, isTaskReportText } from "pi-protocol";
 import {
   createPiThreadState,
+  prependOlderHistory,
   pruneSteerDeliveries,
   reducePiThreadState,
   removeHostUiRequest,
@@ -166,6 +167,9 @@ export interface PiThreadControllerLike {
   subscribeMessages(listener: () => void): () => void;
   load(force?: boolean): Promise<void>;
   refresh(): Promise<void>;
+  /** 上翻一页更早历史（服务端分页）：前置进 olderMessages，投影输入变为
+   *  olderMessages + messages；没有更多/在途时 no-op。 */
+  loadOlderHistory(): Promise<void>;
   sendMessage(message: AppendMessage, options?: PiSendOptions): Promise<void>;
   /** 重新生成（症状3）：服务端截断 parentId 之后（含下一条 user 消息）的
    *  转录，重发那条 user 消息。运行中由 sidecar busy 守卫拒绝。 */
@@ -209,6 +213,10 @@ export interface PiThreadControllerLike {
   respondToHostUiRequest(response: PiHostUiResponse): Promise<void>;
   dispose(): void;
 }
+
+/** 冷开尾窗分页大小（消息行数；服务端按轮首对齐，避免切开一轮）。
+ *  长线程（400 轮/5MB+）冷开只解析/传输尾窗，其余由 loadOlderHistory 按需上翻。 */
+export const HISTORY_PAGE_SIZE = 48;
 
 /** 停止对账看门狗的节奏：abort→agent_end 正常一两秒内完成，4 秒已是余量；
  *  快照仍报 running（abort 在串行队列排队/收尾中）则按此节奏有限次重排。 */
@@ -604,6 +612,13 @@ type OptimisticUserMessage = {
  *  超时仍无回显才按失败清理。 */
 const PENDING_PROMPT_FINISH_GRACE_MS = 800;
 
+/** 长文本流式降帧阈值：正文超过 8KB 后投影/通知从 rAF(~16ms) 降到 ~30fps，
+ *  避免每个 delta 都重解析整段 Markdown 把长会话切线程/滚动卡成百毫秒长任务。
+ *  刻意只保留这一档：再往下压到 20fps/12.5fps 会让长回答的流式肉眼可见地
+ *  变卡顿（用户直接感知的体验损失），而实测长任务峰值并不在稳态流式上。 */
+const STREAM_THROTTLE_TEXT_BYTES = 8 * 1024;
+const STREAM_THROTTLE_INTERVAL_MS = 32;
+
 const markStateRunning = (state: PiThreadState): PiThreadState => {
   if (state.runStatus === "running" && state.metadata.status === "running") {
     return state;
@@ -623,6 +638,9 @@ export class PiThreadController implements PiThreadControllerLike {
   private state: PiThreadState;
   private stateSnapshot: PiThreadState;
   private projectedMessages: readonly ThreadMessageLike[] = [];
+  /** 无 React 消费者的后台 controller（切走后 30s 断开宽限期、团队后台会话）
+   *  不再每帧重投影：消息事件只置脏，等重新挂载时按需补算一次。 */
+  private projectionDirty = false;
   /** 增量投影的续算锚点（见 messageProjection 的 PiProjectionCache）：流式期间
    *  每帧只重投影真正变过的尾部，而不是整份转录。一线程一份，不跨线程共享。 */
   private readonly projectionCache = createPiProjectionCache();
@@ -693,6 +711,10 @@ export class PiThreadController implements PiThreadControllerLike {
   private stopReconcileTimer: ReturnType<typeof setTimeout> | null = null;
   private stopReconcileCycles = 0;
   private loadPromise: Promise<void> | null = null;
+  /** 更早历史是否已全部加载过（loadOlderHistory 拿到 hasMore=false 后置位）：
+   *  后续尾窗快照的 hasMore 仍按服务端「本窗之前有行」返回 true，这里覆盖成
+   *  false，避免已加载完整历史后上翻按钮再次出现/重复拉旧页。 */
+  private historyComplete = false;
   /** 最近一次 load() 是否失败：失败时 loadState 仍回 loaded（带 lastError），
    *  单独记一位避免 usePiRuntime 把失败态当缓存命中而不再重试。 */
   private lastLoadFailed = false;
@@ -738,11 +760,19 @@ export class PiThreadController implements PiThreadControllerLike {
   }
 
   public getProjectedMessages() {
+    this.ensureProjectedFresh();
     return this.projectedMessages;
   }
 
   public getMessageRepository() {
+    this.ensureProjectedFresh();
     return this.messageRepository;
+  }
+
+  /** 后台挂起的投影在首次读取（重新挂载/测试）时补算；读者会拿到最新结果。 */
+  private ensureProjectedFresh() {
+    if (!this.projectionDirty) return;
+    this.recomputeProjectedMessagesAndNotify(false);
   }
 
   public getVersion() {
@@ -919,10 +949,18 @@ export class PiThreadController implements PiThreadControllerLike {
     }
     const sequenceAtStart = this.state.lastSeq;
 
+    // 冷开/刷新都取尾窗（服务端按轮首对齐）；用户可用 localStorage 开关退回
+    // 全量。旧端不认识 tail 会忽略并按全量返回，hasMore=false 自然全量。
+    const pagingOff =
+      typeof localStorage !== "undefined" &&
+      localStorage.getItem("kova.historyPaging") === "off";
     const request = this.client
-      .getThread(this.threadId)
+      .getThread(this.threadId, pagingOff ? undefined : { tail: HISTORY_PAGE_SIZE })
       .then((snapshot: PiThreadSnapshot) => {
         if (this.loadPromise !== request) return;
+        if (snapshot.hasMore === false && !snapshot.incremental) {
+          this.historyComplete = true;
+        }
         this.applySnapshot(snapshot, sequenceAtStart);
       })
       .catch((error: unknown) => {
@@ -952,6 +990,56 @@ export class PiThreadController implements PiThreadControllerLike {
     void this.refresh().catch(() => {
       // load() already records the error on state.
     });
+  }
+  /** 上翻一页更早历史（服务端分页）：状态里只保留当前尾窗 + 已加载旧页，
+   *  投影输入 = olderMessages + messages。读取首条带 seq 的消息作游标；
+   *  旧端没有 getThreadPage 时退回一次全量刷新。 */
+  public async loadOlderHistory(): Promise<void> {
+    if (this.state.historyLoading || !this.state.historyHasMore) return;
+    let firstSeq: number | undefined;
+    // 游标 = 当前已加载的最早一行（已上翻过旧页时在 olderMessages 里）
+    for (const message of [...this.state.olderMessages, ...this.state.messages]) {
+      const seq = (message as { __seq?: unknown }).__seq;
+      if (typeof seq === "number") {
+        firstSeq = seq;
+        break;
+      }
+    }
+    if (firstSeq === undefined) {
+      this.setState({ ...this.state, historyHasMore: false });
+      return;
+    }
+    if (!this.client.getThreadPage) {
+      try {
+        await this.load(true);
+      } catch {
+        return;
+      }
+      this.historyComplete = true;
+      this.setState({ ...this.state, historyHasMore: false });
+      return;
+    }
+    this.setState({ ...this.state, historyLoading: true });
+    try {
+      const page = await this.client.getThreadPage(this.threadId, {
+        beforeSeq: firstSeq,
+        tail: HISTORY_PAGE_SIZE,
+      });
+      const hasMore = page.hasMore ?? false;
+      if (!hasMore) this.historyComplete = true;
+      const next = prependOlderHistory(this.state, page.messages, hasMore);
+      this.setState({ ...next, historyLoading: false });
+      // olderMessages 改变投影输入：重算并通知消息订阅者（滚动锚点由
+      // message-window 在调用前记录高度、提交后补偿）
+      this.recomputeProjectedMessagesAndNotify();
+    } catch (error) {
+      this.setState({
+        ...this.state,
+        historyLoading: false,
+        lastError: errorText(error),
+      });
+      throw error;
+    }
   }
 
   public async sendMessage(message: AppendMessage, options?: PiSendOptions) {
@@ -1102,14 +1190,23 @@ export class PiThreadController implements PiThreadControllerLike {
     // 截断与镜像必须同一提交：先截断再压镜像会有一帧内容高度塌陷（旧回复
     // 消失了、新气泡/锚点垫片还没上），浏览器把 scrollTop 夹到新 max，下一帧
     // 垫片补回高度再滚回去——重发时那一下「上下一跳」就是这两帧造成的。
-    const messages =
-      truncateBeforeSeq === undefined
-        ? this.state.messages
-        : this.state.messages.filter((m) => {
-            const seq = (m as { __seq?: unknown }).__seq;
-            return !(typeof seq === "number" && seq >= truncateBeforeSeq);
-          });
-    this.setState(markStateRunning({ ...this.state, messages }));
+    const truncateRows = <T extends PiAgentMessage>(rows: readonly T[]): readonly T[] => {
+      if (truncateBeforeSeq === undefined) return rows;
+      // 截断点之后整段丢弃：无 seq 的合成行（model_change 分隔线）若位于
+      // 截断点之后也要一并丢掉，不能只按 seq 过滤把它们留在旧页里。
+      const kept: T[] = [];
+      for (const m of rows) {
+        const seq = (m as { __seq?: unknown }).__seq;
+        if (typeof seq === "number" && seq >= truncateBeforeSeq) break;
+        kept.push(m);
+      }
+      return kept.length === rows.length ? rows : kept;
+    };
+    const messages = truncateRows(this.state.messages);
+    const olderMessages = truncateRows(this.state.olderMessages);
+    this.setState(
+      markStateRunning({ ...this.state, messages, olderMessages }),
+    );
     this.recomputeProjectedMessagesAndNotify();
 
     try {
@@ -1138,7 +1235,7 @@ export class PiThreadController implements PiThreadControllerLike {
    *  即那条 user 消息本身；null = 首条消息无前驱锚点，从头重发。锚点位不是
    *  user（如连续 assistant、中间夹系统行）时向上回溯最近的 user 作截断重发点。 */
   public async reloadMessage(parentId: string | null) {
-    const messages = this.projectedMessages;
+    const messages = this.getProjectedMessages();
     let target: (typeof messages)[number] | undefined;
     if (parentId != null) {
       const anchorIndex = messages.findIndex((m) => m.id === parentId);
@@ -1170,7 +1267,7 @@ export class PiThreadController implements PiThreadControllerLike {
     if (typeof sourceId !== "string") {
       throw new Error("edited message has no source id");
     }
-    const target = this.projectedMessages.find((m) => m.id === sourceId);
+    const target = this.getProjectedMessages().find((m) => m.id === sourceId);
     if (!target) throw new Error(`message not found: ${sourceId}`);
     await this.resendAfterTruncate(target, message);
   }
@@ -1460,8 +1557,9 @@ export class PiThreadController implements PiThreadControllerLike {
     queued = false,
   ) {
     let baselineLastUserId: string | null = null;
-    for (let i = this.projectedMessages.length - 1; i >= 0; i -= 1) {
-      const message = this.projectedMessages[i];
+    const projected = this.getProjectedMessages();
+    for (let i = projected.length - 1; i >= 0; i -= 1) {
+      const message = projected[i];
       if (message?.role === "user") {
         baselineLastUserId = String(message.id);
         break;
@@ -1907,6 +2005,14 @@ export class PiThreadController implements PiThreadControllerLike {
     // 快照成功落定即清失败标记（含订阅播种/重挂自愈的快照）；load 失败后的
     // 切回重试才会命中。
     this.lastLoadFailed = false;
+    if (!snapshot.incremental) {
+      if (snapshot.hasMore === false) {
+        this.historyComplete = true;
+      } else if (this.historyComplete && snapshot.hasMore) {
+        // 已加载完整更早历史：尾窗快照的 hasMore 只是相对本窗，不再提示上翻
+        snapshot = { ...snapshot, hasMore: false };
+      }
+    }
     const currentSequence = this.state.lastSeq;
     // Live records stamp snapshots at handle time, so an uncontested snapshot
     // behind the request-start watermark belongs to a rebuilt record.
@@ -1932,6 +2038,27 @@ export class PiThreadController implements PiThreadControllerLike {
   }
 
   private dispatch(event: PiClientEvent) {
+    // 增量快照的 base 必须就是本地转录最后一条已落盘行；不连续（例如控制器
+    // 刚被淘汰/回放状态落后）时不能把 delta 当全量应用，拉一次全量自愈。
+    // reducer 里的 mergeIncrementalSnapshot 也会拒绝错误合并，这里负责补网络。
+    if (
+      event.type === "snapshot" &&
+      event.snapshot.incremental === true &&
+      event.snapshot.reset !== true
+    ) {
+      const afterSeq = event.snapshot.afterSeq;
+      let lastSeq: number | undefined;
+      for (const message of this.state.messages) {
+        const seq = (message as { __seq?: unknown }).__seq;
+        if (typeof seq === "number") lastSeq = seq;
+      }
+      const baseOk =
+        (afterSeq === 0 && lastSeq === undefined) || lastSeq === afterSeq;
+      if (typeof afterSeq !== "number" || !baseOk) {
+        void this.load(true).catch(() => undefined);
+        return;
+      }
+    }
     // 投递等待行的撤条必须由「气泡/回队行已接管」驱动，不能只看服务端
     // active 集合：事件先到、消息快照后到时允许短暂保留等待条。
     const next = pruneSteerDeliveries(reducePiThreadState(this.state, event));
@@ -1945,7 +2072,11 @@ export class PiThreadController implements PiThreadControllerLike {
     }
 
     if (changed && MESSAGE_DIRTY_EVENT_TYPES.has(event.type)) {
-      if (MESSAGE_FRAME_COALESCED_EVENT_TYPES.has(event.type)) {
+      if (!this.hasConsumers()) {
+        // 后台 controller（无挂载 UI）只累状态，不逐帧重投影/建仓库/通知：
+        // 4 条流并发时这是最大的一块分配 churn；重新挂载时 getter 补算。
+        this.projectionDirty = true;
+      } else if (MESSAGE_FRAME_COALESCED_EVENT_TYPES.has(event.type)) {
         this.scheduleProjectedMessageFlush();
       } else {
         this.recomputeProjectedMessagesAndNotify();
@@ -1968,6 +2099,7 @@ export class PiThreadController implements PiThreadControllerLike {
 
   private projectedInputMessages() {
     const messages: PiAgentMessage[] = [
+      ...this.state.olderMessages,
       ...this.state.messages,
       ...this.optimisticUserMessages.map((entry) => entry.message),
     ];
@@ -2051,6 +2183,7 @@ export class PiThreadController implements PiThreadControllerLike {
     return projectPiThreadMessagesShared(
       {
         messages: this.projectedInputMessages(),
+        olderCount: this.state.olderMessages.length,
         toolExecutions: this.state.toolExecutions,
         runStatus: this.state.runStatus,
         hostUiRequests: this.state.hostUiRequests,
@@ -2060,7 +2193,8 @@ export class PiThreadController implements PiThreadControllerLike {
     );
   }
 
-  private recomputeProjectedMessagesAndNotify() {
+  private recomputeProjectedMessagesAndNotify(notify = true) {
+    this.projectionDirty = false;
     const t0 =
       process.env.NODE_ENV === "production" ? 0 : performance.now();
     const next = this.projectMessages();
@@ -2072,35 +2206,70 @@ export class PiThreadController implements PiThreadControllerLike {
     this.projectedMessages = next;
     // 增量重建仓库：未变的投影消息复用上次的转换结果（对象身份因此跨帧稳定），
     // 只有真正变过的那条走一遍转换。链式 parentId 与原 fromArray 口径一致。
-    const converted = next.map((m) => {
-      const hit = this.runtimeMessageCache.get(m);
-      if (hit) return hit;
-      const one = ExportedMessageRepository.fromArray([m]).messages[0]!.message;
-      this.runtimeMessageCache.set(m, one);
-      return one;
-    });
-    this.messageRepository = {
-      messages: converted.map((m, idx) => ({
-        parentId: idx > 0 ? converted[idx - 1]!.id : null,
-        message: m,
-      })),
-    };
+    // 4 个流并发时每帧每线程重建 800 条仓库条目 = 每秒十几万个新对象，
+    // 是 renderer 堆峰值/GC 长任务的主要来源；这里按条目复用（前缀零分配）。
+    const prevEntries = this.messageRepository.messages;
+    const entries = new Array<(typeof prevEntries)[number]>(next.length);
+    let prevMessageId: string | null = null;
+    for (let i = 0; i < next.length; i += 1) {
+      const projected = next[i]!;
+      let message = this.runtimeMessageCache.get(projected);
+      if (!message) {
+        message = ExportedMessageRepository.fromArray([projected]).messages[0]!.message;
+        this.runtimeMessageCache.set(projected, message);
+      }
+      const prev = prevEntries[i];
+      entries[i] =
+        prev && prev.message === message && prev.parentId === prevMessageId
+          ? prev
+          : { parentId: prevMessageId, message };
+      prevMessageId = message.id;
+    }
+    this.messageRepository = { messages: entries };
     // 通知扇出跑完才算完：store 每次更新都会把所有已挂载的 useAuiState 选择器
     // 同步跑一遍（见 @assistant-ui/store 的 notifySubscribers），这笔开销既不在
     // React 的 render 阶段里、也不在 paint 里——正是「最长帧远大于渲染+绘制」的
     // 缺口中最大的一块嫌疑。计时口径含投影 + 仓库重建 + 通知扇出。
-    this.notifyMessageListeners();
+    if (notify) this.notifyMessageListeners();
     if (t0) noteSpan("投影+通知", performance.now() - t0);
+  }
+
+  /** 当前流式 assistant 的正文长度（只统计 text part，到阈值即提前退出） */
+  private streamingTextLength(): number {
+    const index = this.state.streamingMessageIndex;
+    if (index === undefined) return 0;
+    const content = (this.state.messages[index] as { content?: unknown } | undefined)
+      ?.content;
+    if (!Array.isArray(content)) return 0;
+    let total = 0;
+    for (const part of content) {
+      const p = part as { type?: unknown; text?: unknown };
+      if (p?.type === "text" && typeof p.text === "string") {
+        total += p.text.length;
+        if (total >= STREAM_THROTTLE_TEXT_BYTES) break;
+      }
+    }
+    return total;
   }
 
   private scheduleProjectedMessageFlush() {
     if (this.messageFlushScheduled) return;
     this.messageFlushScheduled = true;
-    const scheduleNotify = this.options.scheduleNotify ?? defaultScheduleNotify;
-    scheduleNotify(() => {
+    const flush = () => {
       this.messageFlushScheduled = false;
+      if (!this.hasConsumers()) {
+        this.projectionDirty = true;
+        return;
+      }
       this.recomputeProjectedMessagesAndNotify();
-    });
+    };
+    if (this.streamingTextLength() >= STREAM_THROTTLE_TEXT_BYTES) {
+      // 长文本流式：约 30fps 合帧，避免每个 delta 都全量重解析 Markdown
+      setTimeout(flush, STREAM_THROTTLE_INTERVAL_MS);
+      return;
+    }
+    const scheduleNotify = this.options.scheduleNotify ?? defaultScheduleNotify;
+    scheduleNotify(flush);
   }
 
   private bumpVersion() {

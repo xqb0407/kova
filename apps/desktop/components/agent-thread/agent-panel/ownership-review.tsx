@@ -131,7 +131,7 @@ export const OwnershipTurnReview: FC<{ tab: PanelTab }> = ({ tab }) => {
   }
 
   return (
-    <div ref={scrollerRef} className="h-full overflow-y-auto">
+    <div data-slot="ownership-turn-review" ref={scrollerRef} className="h-full overflow-y-auto">
       <div className="p-3">
         <PanelDiffPool>
           <div className="flex flex-col gap-4">

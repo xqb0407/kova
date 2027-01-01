@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   applyRowSelection,
+  canDropInto,
   parseTreeDragPayload,
   pruneCollapsedSelection,
   pruneSelectionOnCollapse,
@@ -178,6 +179,28 @@ describe("topLevelTargets", () => {
       "dir/a",
       "dir2",
     ]);
+  });
+});
+
+describe("canDropInto", () => {
+  test("落根 / 平级目录永远合法", () => {
+    expect(canDropInto(["dir", "z.txt"], "")).toBe(true);
+    expect(canDropInto(["dir"], "other")).toBe(true);
+  });
+
+  test("目录拖进自己 / 自己的子目录非法", () => {
+    expect(canDropInto(["dir"], "dir")).toBe(false);
+    expect(canDropInto(["dir"], "dir/sub")).toBe(false);
+    expect(canDropInto(["dir"], "dir/sub/deep")).toBe(false);
+  });
+
+  test("多选任一目标非法即整批非法；单文件拖进任意目录合法", () => {
+    expect(canDropInto(["dir", "z.txt"], "dir")).toBe(false);
+    expect(canDropInto(["z.txt"], "dir")).toBe(true);
+  });
+
+  test("不误伤同前缀兄弟（dir2 不是 dir 的子目录）", () => {
+    expect(canDropInto(["dir"], "dir2")).toBe(true);
   });
 });
 

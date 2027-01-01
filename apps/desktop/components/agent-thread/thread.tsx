@@ -81,9 +81,12 @@ const NavigateIntentSlot: FC = () => {
   // 才不会被下一次 effect 的 cleanup 提前清掉；换会话（mainThreadId 变化）
   // 时统一撤销，避免旧会话的补锚把新会话滚到同 seq 的消息上。
   const reanchorTimersRef = useRef<number[]>([]);
+  const reanchorCleanupRef = useRef<(() => void) | null>(null);
   const clearReanchorTimers = useCallback(() => {
     for (const timer of reanchorTimersRef.current) window.clearTimeout(timer);
     reanchorTimersRef.current = [];
+    reanchorCleanupRef.current?.();
+    reanchorCleanupRef.current = null;
   }, []);
   useEffect(() => clearReanchorTimers, [clearReanchorTimers]);
   useEffect(() => clearReanchorTimers, [mainThreadId, clearReanchorTimers]);
@@ -95,7 +98,9 @@ const NavigateIntentSlot: FC = () => {
   const scheduleReanchor = useCallback(
     (sessionKey: string, seq: number, query: string) => {
       clearReanchorTimers();
-      for (const delay of [250, 700]) {
+      // 分页/懒挂载会话：全量挂载分多批提交，滚动管理器与布局稳定耗时更长；
+      // 补锚覆盖到 3s，避免初次定位被随后一次布局贴底覆盖。
+      for (const delay of [250, 700, 1500, 3000]) {
         reanchorTimersRef.current.push(
           window.setTimeout(() => {
             const currentId = aui.threads.getState().mainThreadId;
@@ -111,6 +116,20 @@ const NavigateIntentSlot: FC = () => {
           }, delay),
         );
       }
+      // 用户一旦主动滚动/触摸/按键，立即撤销剩余补锚：3s 窗口内不能再把
+      // 用户自己滚到的位置拽回深链目标。
+      const cancelOnUser = () => clearReanchorTimers();
+      const listenerOpts = { passive: true, capture: true } as const;
+      window.addEventListener("wheel", cancelOnUser, listenerOpts);
+      window.addEventListener("touchstart", cancelOnUser, listenerOpts);
+      window.addEventListener("pointerdown", cancelOnUser, listenerOpts);
+      window.addEventListener("keydown", cancelOnUser, listenerOpts);
+      reanchorCleanupRef.current = () => {
+        window.removeEventListener("wheel", cancelOnUser, listenerOpts);
+        window.removeEventListener("touchstart", cancelOnUser, listenerOpts);
+        window.removeEventListener("pointerdown", cancelOnUser, listenerOpts);
+        window.removeEventListener("keydown", cancelOnUser, listenerOpts);
+      };
     },
     [aui, clearReanchorTimers],
   );
@@ -139,18 +158,19 @@ const NavigateIntentSlot: FC = () => {
     // 请求一次性全量挂载，随后逐帧重试到命中或 5s 兜底。固定几帧不够——
     // 200 轮会话一次挂回几百条消息要跨多个提交，重试早退后 messageCount
     // 不变、effect 不会再被驱动，深链就只挂载不定位。
-    // 预算比查找栏的 2s（thread-find 的 REVEAL_WAIT_MS）长：这里还要容忍
-    // 历史仍在从 sidecar 到达；两个入口语义不同，不共用常量，改动时对照。
+    // 预算与查找栏（thread-find 的 REVEAL_WAIT_MS）对齐为 10s：分页后全量
+    // 揭示要逐页拉服务端旧页，两个入口语义不同，改动时对照。
     requestRevealAllMessages();
     let tries = 0;
-    const deadline = performance.now() + 5000;
+    // 分页后全量揭示需要逐页拉服务端旧页，给足 10s（与查找栏对齐）
+    const deadline = performance.now() + 10_000;
     let raf = requestAnimationFrame(function retry() {
       if (highlightMessageBySeq(intent.seq, intent.query ?? "")) {
         takeThreadNavigateIntent();
         scheduleReanchor(intent.sessionKey, intent.seq, intent.query ?? "");
         return;
       }
-      if (++tries < 300 && performance.now() < deadline) {
+      if (++tries < 600 && performance.now() < deadline) {
         raf = requestAnimationFrame(retry);
       }
     });

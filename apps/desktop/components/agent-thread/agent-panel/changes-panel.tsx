@@ -5,6 +5,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  memo,
   useMemo,
   useRef,
   useState,
@@ -82,7 +83,10 @@ import {
   removeCodeComment,
   type CodeCommentEntry,
 } from "@/lib/composer/code-comment-store";
-import { reviewFindingsToCodeComments } from "@/lib/composer/review-findings";
+import {
+  groupReviewFindingsByPath,
+  normalizeReviewPath,
+} from "@/lib/composer/review-findings";
 import { toWorkspaceRelative } from "@/lib/composer/code-reference";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
@@ -90,6 +94,8 @@ import { splitPath } from "./git-file-status";
 
 /** 小 diff 默认展开全部非删除文件；超过此数量默认收起，避免一次性挂太多 diff。 */
 const AUTO_EXPAND_FILES = 12;
+/** 无行内评论的文件共用稳定空数组（避免每次渲染换引用） */
+const EMPTY_REVIEW_COMMENTS: readonly CodeCommentEntry[] = [];
 
 /** SSR 阶段没有 layout effect，用同构别名避免 React 的 useLayoutEffect 警告 */
 const useIsomorphicLayoutEffect =
@@ -135,10 +141,10 @@ const ReviewFileSection: FC<{
     comment: string,
     selectedText: string,
   ) => boolean;
-  onToggle: () => void;
-  onOpenInTab: () => void;
+  onToggle: (path: string) => void;
+  onOpenInTab: (file: GitDiffFile) => void;
   registerFileRef: (path: string, node: HTMLDivElement | null) => void;
-}> = ({
+}> = memo(({
   file: f,
   open,
   focused,
@@ -203,7 +209,7 @@ const ReviewFileSection: FC<{
         <button
           type="button"
           aria-expanded={open}
-          onClick={onToggle}
+          onClick={() => onToggle(f.path)}
           className="flex min-w-0 flex-1 items-center gap-2 text-left"
         >
           {open ? (
@@ -241,7 +247,7 @@ const ReviewFileSection: FC<{
               <button
                 type="button"
                 aria-label="在标签页打开"
-                onClick={onOpenInTab}
+                onClick={() => onOpenInTab(f)}
                 className="text-muted-foreground hover:bg-muted/70 hover:text-foreground inline-flex size-7 shrink-0 items-center justify-center rounded-md"
               >
                 <ExternalLinkIcon className="size-3.5" />
@@ -265,7 +271,7 @@ const ReviewFileSection: FC<{
             }
           />
           <DropdownMenuContent align="end" className="min-w-36">
-            <DropdownMenuItem onClick={onOpenInTab}>在标签页打开</DropdownMenuItem>
+            <DropdownMenuItem onClick={() => onOpenInTab(f)}>在标签页打开</DropdownMenuItem>
             <DropdownMenuItem onClick={copyPath}>复制路径</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
@@ -297,7 +303,7 @@ const ReviewFileSection: FC<{
       ) : null}
     </div>
   );
-};
+});
 
 /* ------------------------------ 主面板 ------------------------------ */
 
@@ -394,6 +400,23 @@ export const ChangesPanel: FC<{
   );
 
   const findings = useReviewFindings();
+  // 行内评论按路径预分桶：多文件渲染只算一次，findings 稳定时各文件拿到
+  // 的 reviewComments 引用也稳定（不随每次 render 新建数组）
+  const findingsByPath = useMemo(
+    () => groupReviewFindingsByPath(findings, cwd),
+    [findings, cwd],
+  );
+  /** 逐文件回调保持稳定引用：ReviewFileSection 做了 memo，父层状态变化
+   *  （开合某个文件/搜索/选项）不应连带重渲染其它文件（尤其已展开的 diff） */
+  const toggleFileExpanded = useCallback((path: string) => {
+    setExpanded((prev) => ({ ...prev, [path]: !prev[path] }));
+  }, []);
+  const openReviewFileTab = useCallback(
+    (file: GitDiffFile) => {
+      void openReviewFile(file);
+    },
+    [openReviewFile],
+  );
 
   const handleComment = useCallback(
     (
@@ -852,19 +875,13 @@ export const ChangesPanel: FC<{
                       loadFiles={loadFiles}
                       pooled
                       commentPath={rel}
-                      reviewComments={reviewFindingsToCodeComments(
-                        findings,
-                        rel,
-                        cwd,
-                      )}
-                      onComment={handleComment}
-                      onToggle={() =>
-                        setExpanded((prev) => ({
-                          ...prev,
-                          [f.path]: !prev[f.path],
-                        }))
+                      reviewComments={
+                        findingsByPath.get(normalizeReviewPath(rel, cwd)) ??
+                        EMPTY_REVIEW_COMMENTS
                       }
-                      onOpenInTab={() => void openReviewFile(f)}
+                      onComment={handleComment}
+                      onToggle={toggleFileExpanded}
+                      onOpenInTab={openReviewFileTab}
                       registerFileRef={registerFileRef}
                     />
                   );

@@ -21,6 +21,10 @@ type ListenFn = (event: EventLike) => void;
 let chunkCbs: ListenFn[] = [];
 let snapshotReply: unknown = null;
 let snapshotCalls = 0;
+/** thread_snapshot 请求载荷（增量 base 断言用） */
+let snapshotPayloads: Record<string, unknown>[] = [];
+/** 按请求载荷定制快照应答（增量测试用）；返回 undefined 时退回 snapshotReply */
+let snapshotPlan: ((payload: Record<string, unknown>) => unknown) | null = null;
 /** run_resume 请求计数与应答（崩溃恢复补快照回归用） */
 let resumeCalls = 0;
 let resumeReply: unknown = { type: "run_resume", result: "started" };
@@ -38,10 +42,14 @@ mockModule("@/desktop-bridge/core", () => ({
       }
       if (payload.type === "thread_snapshot") {
         snapshotCalls += 1;
+        snapshotPayloads.push(payload as Record<string, unknown>);
+        const planned = snapshotPlan?.(payload as Record<string, unknown>);
         const reply =
-          typeof snapshotReply === "function"
-            ? (snapshotReply as (call: number) => unknown)(snapshotCalls)
-            : snapshotReply;
+          planned !== undefined
+            ? planned
+            : typeof snapshotReply === "function"
+              ? (snapshotReply as (call: number) => unknown)(snapshotCalls)
+              : snapshotReply;
         return new Promise((resolve) =>
           setTimeout(() => resolve(JSON.stringify(reply)), 0),
         );
@@ -121,6 +129,11 @@ type PiClientEvent = import("@/lib/pi/pi-runtime/types").PiClientEvent;
 // ---------- 工具 ----------
 
 const tick = () => new Promise((r) => setTimeout(r, 5));
+
+beforeEach(() => {
+  snapshotPlan = null;
+  snapshotPayloads = [];
+});
 
 /** 构造 thread_event 帧行 */
 const threadEvent = (
@@ -457,6 +470,288 @@ describe("DesktopPiClient 事件路由", () => {
     await tick();
     // 首帧快照(1) + 收尾帧兜底快照(2)
     expect(snapshotCalls).toBe(2);
+  });
+
+  test("agent_start 的检查点基线与刷新共用一份快照（同 tick 并发去重）", async () => {
+    snapshotCalls = 0;
+    snapshotReply = { type: "thread_snapshot", snapshot: runningSnapshot("x") };
+    const { feed } = subscribeAndSettle();
+    await tick();
+    expect(snapshotCalls).toBe(1); // 订阅首帧
+
+    snapshotCalls = 0;
+    // 默认检查点 tracker 的 begin 与本轮 refreshNow 都在这一帧发起整份快照；
+    // 合流后只应产生一次 sidecar/宿主往返（4 会话并发时的主要放大器）。
+    feed([threadEvent("s1", 50, { type: "agent_start" })]);
+    await tick();
+    await tick();
+    expect(snapshotCalls).toBe(1);
+  });
+
+  test("后台会话（无订阅者）的 agent_start/finish 不再拉整份快照", async () => {
+    // 检查点 tracker 用假件、不读快照：隔离出 refreshNow 的后台早退行为
+    const observer = { begin: () => {}, settle: () => {} };
+    const client = new DesktopPiClient(observer);
+    const cbIndex = chunkCbs.length;
+    await client.sendMessage("bg", { content: "hi" });
+    await tick();
+    const cb = chunkCbs[cbIndex];
+    expect(cb).toBeDefined();
+    const requestId = String((promptArgs as { requestId: string }).requestId);
+
+    snapshotCalls = 0;
+    cb!({
+      payload: [
+        threadEvent("bg", 1, { type: "agent_start" }),
+        { i: null, l: JSON.stringify({ id: requestId, chunk: { type: "finish" } }) },
+      ],
+    });
+    await tick();
+    await tick();
+    // dispatch 在没有 listener 时本来就会早退；快照请求不应先发生
+    expect(snapshotCalls).toBe(0);
+  });
+
+  test("有 base 的 agent_start 刷新走 afterSeq 增量", async () => {
+    const full = {
+      metadata: { id: "s1", status: "running" },
+      messages: [
+        { role: "user", content: "hi", __seq: 1, timestamp: 1 },
+        {
+          role: "assistant",
+          content: [{ type: "text", text: "a" }],
+          api: "x",
+          provider: "p",
+          model: "m",
+          usage: {},
+          stopReason: "stop",
+          __seq: 2,
+          timestamp: 2,
+        },
+      ],
+      lastSeq: 2,
+      seq: 3,
+    };
+    const delta = {
+      metadata: { id: "s1", status: "running" },
+      messages: [
+        {
+          role: "assistant",
+          content: [{ type: "text", text: "b" }],
+          api: "x",
+          provider: "p",
+          model: "m",
+          usage: {},
+          stopReason: "toolUse",
+          __seq: 3,
+          timestamp: 3,
+        },
+      ],
+      incremental: true,
+      afterSeq: 2,
+      baseSeq: 2,
+      lastSeq: 3,
+      seq: 4,
+    };
+    snapshotPlan = (payload) => ({
+      type: "thread_snapshot",
+      snapshot: payload.afterSeq === undefined ? full : delta,
+    });
+    const observer = { begin: () => {}, settle: () => {} };
+    const client = new DesktopPiClient(observer);
+    const cbIndex = chunkCbs.length;
+    const events: PiClientEvent[] = [];
+    client.subscribe("s1", (e) => events.push(e));
+    await tick(); // 订阅首帧：全量，播种 base=2
+    expect(snapshotCalls).toBe(1);
+    expect(snapshotPayloads[0]?.afterSeq).toBeUndefined();
+
+    chunkCbs[cbIndex]?.({
+      payload: [threadEvent("s1", 10, { type: "agent_start" })],
+    });
+    await tick();
+    await tick();
+    expect(snapshotCalls).toBe(2);
+    expect(snapshotPayloads[1]?.afterSeq).toBe(2);
+    const snap = events.filter((e) => e.type === "snapshot").at(-1) as Extract<
+      PiClientEvent,
+      { type: "snapshot" }
+    >;
+    expect(snap.snapshot.incremental).toBe(true);
+    expect(snap.snapshot.messages).toHaveLength(1);
+    expect((snap.snapshot.messages[0] as { __seq?: number }).__seq).toBe(3);
+  });
+
+  test("末尾是压缩检查点行时，增量 base 取最大 seq（不能被 lastSeq 拖回消息 seq）", async () => {
+    const full = {
+      metadata: { id: "s1", status: "running" },
+      messages: [
+        { role: "user", content: "hi", __seq: 1, timestamp: 1 },
+        {
+          role: "assistant",
+          content: [{ type: "text", text: "a" }],
+          api: "x",
+          provider: "p",
+          model: "m",
+          usage: {},
+          stopReason: "stop",
+          __seq: 2,
+          timestamp: 2,
+        },
+        {
+          role: "compactionSummary",
+          summary: "s",
+          tokensBefore: 10,
+          timestamp: 3,
+          __seq: 3,
+        },
+      ],
+      lastSeq: 2,
+      seq: 4,
+    };
+    snapshotPlan = (payload) => {
+      if (payload.afterSeq === undefined) {
+        return { type: "thread_snapshot", snapshot: full };
+      }
+      return {
+        type: "thread_snapshot",
+        snapshot: {
+          metadata: { id: "s1", status: "running" },
+          messages: [],
+          incremental: true,
+          afterSeq: 3,
+          baseSeq: 3,
+          lastSeq: 3,
+          seq: 5,
+        },
+      };
+    };
+    const observer = { begin: () => {}, settle: () => {} };
+    const client = new DesktopPiClient(observer);
+    const cbIndex = chunkCbs.length;
+    const events: PiClientEvent[] = [];
+    client.subscribe("s1", (e) => events.push(e));
+    await tick();
+    expect(events.length).toBeGreaterThan(0);
+    chunkCbs[cbIndex]?.({
+      payload: [threadEvent("s1", 10, { type: "agent_start" })],
+    });
+    await tick();
+    await tick();
+    const after = snapshotPayloads.find((p) => p.afterSeq !== undefined);
+    expect(after?.afterSeq).toBe(3);
+  });
+
+  test("分页会话的增量失配/全量刷新仍带 tail，不退回整份转录", async () => {
+    const tailSnapshot = {
+      metadata: { id: "s1", status: "idle" },
+      messages: [{ role: "user", content: "tail", __seq: 10, timestamp: 1 }],
+      firstSeq: 10,
+      lastSeq: 10,
+      hasMore: true,
+      seq: 10,
+    };
+    snapshotPlan = (payload) => {
+      // 增量请求 base 失效：服务端按 reset 回尾窗
+      if (payload.afterSeq !== undefined) {
+        return {
+          type: "thread_snapshot",
+          snapshot: {
+            metadata: { id: "s1", status: "idle" },
+            messages: [{ role: "user", content: "tail2", __seq: 11, timestamp: 2 }],
+            firstSeq: 11,
+            lastSeq: 11,
+            hasMore: true,
+            reset: true,
+          },
+        };
+      }
+      return { type: "thread_snapshot", snapshot: tailSnapshot };
+    };
+    const observer = { begin: () => {}, settle: () => {} };
+    const client = new DesktopPiClient(observer);
+    await client.getThread("s1", { tail: 24 });
+    snapshotPayloads.length = 0;
+    const cbIndex = chunkCbs.length;
+    client.subscribe("s1", () => {}, { includeSnapshot: false });
+    await tick();
+    chunkCbs[cbIndex]?.({
+      payload: [threadEvent("s1", 20, { type: "agent_start" })],
+    });
+    await tick();
+    await tick();
+    const deltaReq = snapshotPayloads.find((p) => p.afterSeq !== undefined);
+    expect(deltaReq).toMatchObject({ afterSeq: 10, tail: 24, alignTurnStart: true });
+    // 强制全量（换代/重置）也带 tail，不拉整份转录
+    snapshotPayloads.length = 0;
+    await (client as unknown as { refreshNow(id: string, opts: { force: boolean; full: boolean }): Promise<boolean> }).refreshNow(
+      "s1",
+      { force: true, full: true },
+    );
+    const fullReq = snapshotPayloads.find((p) => p.afterSeq === undefined);
+    expect(fullReq).toMatchObject({ tail: 24, alignTurnStart: true });
+  });
+
+  test("getThread tail 分页载荷与 getThreadPage 不污染增量 base", async () => {
+    const tailSnapshot = {
+      metadata: { id: "s1", status: "idle" },
+      messages: [
+        { role: "user", content: "u100", __seq: 100, timestamp: 1 },
+        { role: "assistant", content: [{ type: "text", text: "a101" }], __seq: 101, timestamp: 2 },
+      ],
+      firstSeq: 100,
+      lastSeq: 101,
+      hasMore: true,
+      seq: 101,
+    };
+    const pageSnapshot = {
+      metadata: { id: "s1", status: "idle" },
+      messages: [{ role: "user", content: "u80", __seq: 80, timestamp: 0 }],
+      firstSeq: 80,
+      lastSeq: 80,
+      hasMore: true,
+    };
+    snapshotPlan = (payload) => {
+      if (payload.beforeSeq !== undefined) {
+        return { type: "thread_snapshot", snapshot: pageSnapshot };
+      }
+      if (payload.afterSeq !== undefined) {
+        return {
+          type: "thread_snapshot",
+          snapshot: {
+            metadata: { id: "s1", status: "running" },
+            messages: [{ role: "user", content: "u102", __seq: 102, timestamp: 3 }],
+            incremental: true,
+            afterSeq: 101,
+            baseSeq: 101,
+            lastSeq: 102,
+          },
+        };
+      }
+      return { type: "thread_snapshot", snapshot: tailSnapshot };
+    };
+    const observer = { begin: () => {}, settle: () => {} };
+    const client = new DesktopPiClient(observer);
+    await client.getThread("s1", { tail: 48 });
+    expect(snapshotPayloads[0]).toMatchObject({ tail: 48, alignTurnStart: true });
+    await client.getThreadPage("s1", { beforeSeq: 100, tail: 48 });
+    expect(snapshotPayloads[1]).toMatchObject({
+      beforeSeq: 100,
+      tail: 48,
+      alignTurnStart: true,
+    });
+    // 旧页 lastSeq=80 绝不能把增量 base 从 101 改回 80
+    const cbIndex = chunkCbs.length;
+    client.subscribe("s1", () => {}, { includeSnapshot: false });
+    await tick();
+    chunkCbs[cbIndex]?.({
+      payload: [threadEvent("s1", 10, { type: "agent_start" })],
+    });
+    await tick();
+    await tick();
+    const afterIdx = snapshotPayloads.findIndex((p) => p.afterSeq !== undefined);
+    expect(afterIdx).toBeGreaterThanOrEqual(0);
+    expect(snapshotPayloads[afterIdx]?.afterSeq).toBe(101);
   });
 
   test("onPromptEnd：finish/error 按 reqId 通知一次（乐观镜像兜底清理）", async () => {
@@ -861,6 +1156,13 @@ describe("DesktopPiClient composer file parts 附件透传（迁移缺口修复�
     expect(promptArgs).not.toBeNull();
     expect((promptArgs as unknown as Record<string, unknown>).attachments).toBeNull();
   });
+
+  test("prompt 载荷带 nativeEvents=true（sidecar 据此跳过 legacy token chunk）", async () => {
+    promptArgs = null;
+    const client = new DesktopPiClient();
+    await client.sendMessage("s1", { content: "纯文本" });
+    expect((promptArgs as unknown as Record<string, unknown>).nativeEvents).toBe(true);
+  });
 });
 
 describe("DesktopPiClient 快照装载耗时播种（症状1）", () => {
@@ -995,6 +1297,7 @@ describe("DesktopPiClient 快照装载耗时播种（症状1）", () => {
       start: 19_000,
       end: 21_000,
       authoritative: true,
+      interrupted: true,
     });
   });
 

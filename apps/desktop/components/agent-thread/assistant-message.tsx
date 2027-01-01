@@ -68,6 +68,7 @@ import {
 } from "@/lib/subagent/subagent-runs";
 import { t, useT } from "@/lib/i18n";
 import { usePiThreadState } from "@/lib/pi/pi-runtime";
+import { useModelGateState } from "@/lib/pi/pi-model-gate-state";
 import { liveCompactionBannerData } from "@/lib/pi/pi-live-compaction";
 import { useMessageStreamSettings } from "@/lib/pi/message-stream-settings";
 import { MessageTimestamp } from "./message-timestamp";
@@ -155,6 +156,7 @@ function workSummaryIcon(summary: WorkSummary): ReactNode {
     return <SquareTerminalIcon className="size-4 shrink-0" />;
   if (summary.inspect > 0) return <SearchIcon className="size-4 shrink-0" />;
   if (summary.browser > 0) return <GlobeIcon className="size-4 shrink-0" />;
+  if (summary.mcp > 0) return <PlugIcon className="size-4 shrink-0" />;
   if (summary.code > 0) return <Code2Icon className="size-4 shrink-0" />;
   if (summary.skill > 0) return <SparklesIcon className="size-4 shrink-0" />;
   if (summary.opened > 0) return <FileTextIcon className="size-4 shrink-0" />;
@@ -177,13 +179,14 @@ const WorkSection: FC<{
     code,
     modify,
     browser,
+    mcp,
     skill,
     opened,
     other,
     thoughts,
   } = summary;
   const total =
-    inspect + terminal + code + modify + browser + skill + opened + other;
+    inspect + terminal + code + modify + browser + mcp + skill + opened + other;
   // useT 放在所有提前 return 之前：平铺/折叠两条渲染路径的 hooks 数量必须一致
   const t = useT();
   // 空判据用「实际会渲染的行数」而不是组头类别和：委派（Task/TaskWait/…）
@@ -235,6 +238,7 @@ const WorkSection: FC<{
   if (code) pushCount("chat.toolGroup.workCode", code);
   if (modify) pushCount("chat.toolGroup.workModify", modify);
   if (browser) pushCount("chat.toolGroup.workBrowser", browser);
+  if (mcp) pushCount("chat.toolGroup.workMcp", mcp);
   if (skill) pushCount("chat.toolGroup.workSkill", skill);
   if (opened) pushCount("chat.toolGroup.workOpen", opened);
   if (other) pushCount("chat.toolGroup.workOther", other);
@@ -438,6 +442,8 @@ export const AssistantWorkingIndicator: FC = () => {
   const isEmpty = useAuiState((s) => s.message.content.length === 0);
   const t = useT();
   const compaction = usePiThreadState((s) => s.compaction);
+  const threadId = usePiThreadState((s) => s.threadId);
+  const modelGate = useModelGateState(threadId);
   const compacting = liveCompactionBannerData(compaction) !== null;
   const retrying = useRetryState() !== null;
   // 计时的 active 必须与「这一行是否真的在显示」同口径：重试（RetryMarker
@@ -463,12 +469,18 @@ export const AssistantWorkingIndicator: FC = () => {
   // 内容为空走等待行（与线程级占位同款，见 WaitingRow 注释）；空超过阈值
   // 升级成「等待回复 Ns...」，把假死观感变成可读的等待进度
   if (isEmpty) {
+    const queueNote = modelGate?.queued
+      ? modelGate.position !== null && modelGate.position !== undefined
+        ? t("chat.message.waitingModelSlot", { position: modelGate.position })
+        : t("chat.message.waitingModelSlotUnknown")
+      : undefined;
     return (
       <WaitingRow
         note={
-          silentSeconds >= SILENT_WAIT_AFTER_SECONDS
+          queueNote ??
+          (silentSeconds >= SILENT_WAIT_AFTER_SECONDS
             ? t("chat.message.waitingReply", { seconds: silentSeconds })
-            : undefined
+            : undefined)
         }
       />
     );

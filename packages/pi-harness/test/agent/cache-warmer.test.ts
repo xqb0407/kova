@@ -3,8 +3,13 @@
  * TTL 调度、模式语义（streaming/idle/off）、isReplayable、isCurrent、
  * 健康门控（低命中率停暖、窗口滑出恢复）、成本/规模门槛、重放失败隔离。
  */
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { CacheWarmer, type CacheWarmRequest } from "../../src/agent/cache-warmer";
+import {
+  acquireModelRequestSlot,
+  resetModelRequestGateForTest,
+  setMaxActiveModelRequestsForTest,
+} from "../../src/model/concurrency-gate";
 import type { Model } from "@earendil-works/pi-ai";
 
 type Timer = { fn: () => void; ms: number; cancelled: boolean };
@@ -115,6 +120,10 @@ function makeRequest(
   };
   return request;
 }
+
+afterEach(() => {
+  resetModelRequestGateForTest();
+});
 
 describe("CacheWarmer", () => {
   test("TTL 调度：在 90% 时刻安排重放，重放带 maxTokens=1 并循环排程", async () => {
@@ -319,5 +328,22 @@ describe("CacheWarmer", () => {
     expect(clock.pending()).toHaveLength(1);
     warmer.cancel();
     expect(clock.pending()).toHaveLength(0);
+  });
+
+  test("模型请求闸门忙时跳过保活：不发起重放、不排队、不占槽位", async () => {
+    setMaxActiveModelRequestsForTest(1);
+    const hold = await acquireModelRequestSlot(undefined, {
+      sessionId: "busy",
+    });
+    const { clock, warmCalls, warmer } = makeWarmer();
+    const request = makeRequest();
+    warmer.observeUsage({ input: 20_000, cacheRead: 0, cacheWrite: 0 });
+    warmer.start(request, request.isCurrent);
+    clock.advance(270_000);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(warmCalls).toHaveLength(0);
+    // 不再重排下一次保活（下次真实请求会重新 start）
+    expect(clock.pending()).toHaveLength(0);
+    hold();
   });
 });

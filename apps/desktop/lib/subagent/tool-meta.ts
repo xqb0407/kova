@@ -3,6 +3,7 @@
  * 归属列表只有 sidecar 能力模型里的这几种，全部给中文标签；未命中回退原始名 + 扳手。
  */
 import type { ComponentType } from "react";
+import { splitMcpDirectToolName } from "@/lib/tools/tool-category";
 import {
   BookOpenIcon,
   ClipboardListIcon,
@@ -50,5 +51,8 @@ export const SUBAGENT_TOOL_META: Record<string, SubagentToolMeta> = {
 
 /** 工具名 → 元信息（未知工具回退原始名 + 扳手） */
 export function subagentToolMeta(toolName: string): SubagentToolMeta {
+  if (splitMcpDirectToolName(toolName)) {
+    return { label: "MCP 调用", icon: WrenchIcon };
+  }
   return SUBAGENT_TOOL_META[toolName] ?? { label: toolName, icon: WrenchIcon };
 }

@@ -4,9 +4,10 @@ import { useEffect, useMemo, useState, type FC } from "react";
 import { useAuiState, type ThreadMessage } from "@assistant-ui/react";
 import dynamic from "next/dynamic";
 import {
+  AppWindowIcon,
   CopyIcon,
   FileIcon,
-  FolderOpenIcon,
+  FolderSearchIcon,
   GlobeIcon,
 } from "lucide-react";
 import { focusPanelTab, openOrFocusFileTab } from "@/lib/panels/panel-tabs";
@@ -75,6 +76,8 @@ export const PreviewCard: FC<{ candidate: PreviewCandidate; cwd: string }> = ({
   const isWebsite = candidate.kind === "website";
   const isHtml = candidate.kind === "html";
   const isMarkdown = candidate.kind === "markdown";
+  // 图片走文件标签的图片查看器（缩放/平移），与文件树双击同一条路
+  const isImage = candidate.kind === "image";
   const relPath = candidate.relPath ?? null;
   const absPath = candidate.absPath ?? "";
 
@@ -83,7 +86,7 @@ export const PreviewCard: FC<{ candidate: PreviewCandidate; cwd: string }> = ({
       focusPanelTab("browser", { url: candidate.url, title: label });
     } else if (isHtml) {
       focusPanelTab("browser", { url: fileUrl(cwd, absPath), title: label });
-    } else if (isMarkdown && relPath !== null) {
+    } else if ((isMarkdown || isImage) && relPath !== null) {
       openOrFocusFileTab(cwd, relPath, label);
     } else {
       void fsOpen(cwd, absPath);
@@ -106,12 +109,12 @@ export const PreviewCard: FC<{ candidate: PreviewCandidate; cwd: string }> = ({
   };
 
   return (
-    <div className="group/card relative">
+    <div data-slot="aui_preview-card" className="group/card relative">
       <button
         type="button"
         onClick={openPreview}
         className={cn(
-          "border-border/60 bg-card hover:bg-muted/60 flex h-14 w-full items-center gap-3 rounded-xl border px-3 text-left transition-colors",
+          "border-border/60 bg-card group-hover/card:bg-muted/60 flex h-14 w-full items-center gap-3 rounded-xl border px-3 text-left transition-colors",
         )}
         title={isWebsite ? candidate.url : absPath}
       >
@@ -130,14 +133,23 @@ export const PreviewCard: FC<{ candidate: PreviewCandidate; cwd: string }> = ({
             {kindLabel}
           </span>
         </span>
-        <span className="shrink-0 rounded-lg border border-border/60 px-3 py-1 text-xs">
+        {/* 「打开」是主操作：悬停时**不隐藏**，保持可点；操作条从它左侧淡入，
+            两者不重叠（操作条 right 偏移 = 卡片内边距 + 胶囊宽 + 间距） */}
+        <span
+          data-slot="aui_preview-card-open"
+          className="border-border/60 w-14 shrink-0 rounded-lg border py-1 text-center text-xs"
+        >
           打开
         </span>
       </button>
-      <span className="absolute right-2 top-1/2 flex -translate-y-1/2 items-center gap-1 opacity-0 transition-opacity group-hover/card:opacity-100">
+      <span
+        data-slot="aui_preview-card-actions"
+        className="bg-card/95 shadow-sm absolute right-[4.5rem] top-1/2 flex -translate-y-1/2 items-center gap-1 rounded-md p-0.5 opacity-0 ring-1 ring-border/50 transition-opacity pointer-events-none group-hover/card:pointer-events-auto group-hover/card:opacity-100 group-focus-within/card:pointer-events-auto group-focus-within/card:opacity-100"
+      >
         <button
           type="button"
           className="text-muted-foreground hover:bg-muted hover:text-foreground grid size-6 place-items-center rounded-md"
+          aria-label={isWebsite ? "复制链接" : "复制路径"}
           title={isWebsite ? "复制链接" : "复制路径"}
           onClick={() => void copyPath()}
         >
@@ -148,18 +160,20 @@ export const PreviewCard: FC<{ candidate: PreviewCandidate; cwd: string }> = ({
             <button
               type="button"
               className="text-muted-foreground hover:bg-muted hover:text-foreground grid size-6 place-items-center rounded-md"
+              aria-label="使用默认应用打开"
               title="使用默认应用打开"
               onClick={openSystem}
             >
-              <FolderOpenIcon className="size-3.5" />
+              <AppWindowIcon className="size-3.5" />
             </button>
             <button
               type="button"
               className="text-muted-foreground hover:bg-muted hover:text-foreground grid size-6 place-items-center rounded-md"
+              aria-label="在 Finder 中显示"
               title="在 Finder 中显示"
               onClick={() => void fsReveal(cwd, relPath ?? absPath)}
             >
-              <GlobeIcon className="size-3.5" />
+              <FolderSearchIcon className="size-3.5" />
             </button>
           </>
         ) : null}

@@ -150,6 +150,17 @@ export function topLevelTargets(selected: readonly string[]): string[] {
   });
 }
 
+/**
+ * 树内拖动的落点合法性（VS Code 口径）：把目录拖进它自己或自己的子目录是
+ * 非法落点（会造成环），dragover 阶段就该给 🚫（dropEffect none）而不是等
+ * drop 才报错。destDir = ""（根）永远合法。多选拖拽任一目标非法即整批非法。
+ */
+export function canDropInto(srcRels: readonly string[], destDir: string): boolean {
+  return topLevelTargets(srcRels).every(
+    (src) => destDir !== src && !destDir.startsWith(`${src}/`),
+  );
+}
+
 /** 多选拖拽载荷：JSON 数组（保留旧的单字符串读取兼容） */
 export function serializeTreeDragPayload(rels: readonly string[]): string {
   return JSON.stringify(rels);

@@ -37,6 +37,7 @@ import {
   writeSync,
 } from "node:fs";
 import { randomUUID } from "node:crypto";
+import { appendFile } from "node:fs/promises";
 import type { HistoryWindowMeta, PendingInteraction, RunStateRow } from "pi-protocol";
 import {
   AUTO_CONTINUE_PREFIX,
@@ -289,28 +290,78 @@ export function findInteractionRow(
   return undefined;
 }
 
-/** 最近扫描结果缓存（按文件 size+mtimeNs+ctimeNs 失效）。一次会话打开会
- *  触发 thread_snapshot / todo 水合 / goal 回放 / context_info 等多个 handler，
- *  每个都整份扫转录；30MB 会话一次扫描要解析出上百 MB 临时对象。缓存最近
- *  一两个不变文件，让同一轮打开只扫一次。
+/** 最近扫描结果缓存（按文件 size+mtimeNs+ctimeNs 命中；append-only 增长走
+ *  增量续读，只解析新增字节，不再整份重扫）。
  *
- *  内存边界：缓存对象按源文件大小计预算（总量 ≤ 40MB、最多 2 个）+ 30s
- *  绝对 TTL 过期释放（命中不续期，避免热点会话缓存永久常驻）——解析后的
- *  对象比源文件大数倍，不能长期常驻把内存优化倒挂。
- *  返回的 TranscriptScan 顶层与消息行浅冻结，调用方只读消费；把消息对象交给
- *  活跃 agent 原地改写的路径（resolveSession）必须先摘缓存，见
- *  invalidateTranscriptScanCache。 */
-const SCAN_CACHE_LIMIT = 2;
+ *  为什么需要增量：50 个会话并发时每轮会多次 persist + thread_snapshot，整份
+ *  5MB+ 转录反复 JSON.parse 是 sidecar CPU/RSS 峰值的大头。文件 append 后若
+ *  同 inode、只增长、头尾哨兵与上次一致且上次以换行结尾，就只读旧偏移之后
+ *  的新字节；任何截断/重写/撕裂尾/哨兵不匹配都回退全量扫描。
+ *
+ *  内存边界：缓存对象按源文件大小计预算（总量 ≤ 40MB、最多 8 个）+ 30s
+ *  绝对 TTL 过期释放（命中不续期）。返回的 TranscriptScan 顶层与消息行浅冻结，
+ *  调用方只读消费；把消息对象交给活跃 agent 原地改写的路径（resolveSession）
+ *  必须先摘缓存，见 invalidateTranscriptScanCache。 */
+const SCAN_CACHE_LIMIT = 8;
 const SCAN_CACHE_TTL_MS = 30_000;
 const SCAN_CACHE_MAX_SOURCE_BYTES = 40 * 1024 * 1024;
+/** 单次增量最多续读的字节数；超过直接全量（防止异常大追加拖长单次扫描） */
+const SCAN_DELTA_MAX_BYTES = 8 * 1024 * 1024;
+const SCAN_SENTINEL_BYTES = 128;
 type TranscriptScanSignature = {
   size: bigint;
   mtimeNs: bigint;
   ctimeNs: bigint;
+  ino: bigint;
 };
+type TranscriptMessageRow = TranscriptScan["messages"][number];
+
+/** 扫描的可变原始状态（增量续读在此基础上追加；对外只暴露冻结快照） */
+type RawScanState = {
+  header: { kind?: string; parentSession?: string };
+  bySeq: Map<number, { ui: UIMessage | null; agent: Message; hidden?: true }>;
+  messages: readonly TranscriptMessageRow[];
+  maxMessageSeq: number | null;
+  compactions: CompactionRow[];
+  pendingById: Map<string, PendingInteraction>;
+  rawModelChanges: ModelChangeRow[];
+  turnTimingsByAnchor: Map<number, TurnTimingRow>;
+  model: TranscriptScan["model"];
+  thinkingLevel: string | null;
+  name: string | null;
+  runState: RunStateRow | null;
+  todos: TaskState | null;
+  legacyTodos: TaskState | null;
+  lastSeq: number | null;
+};
+
+function emptyRawScanState(): RawScanState {
+  return {
+    header: {},
+    bySeq: new Map(),
+    messages: Object.freeze([]),
+    maxMessageSeq: null,
+    compactions: [],
+    pendingById: new Map(),
+    rawModelChanges: [],
+    turnTimingsByAnchor: new Map(),
+    model: null,
+    thinkingLevel: null,
+    name: null,
+    runState: null,
+    todos: null,
+    legacyTodos: null,
+    lastSeq: null,
+  };
+}
+
 type ScanCacheEntry = TranscriptScanSignature & {
   scan: TranscriptScan;
+  state: RawScanState;
   sourceBytes: number;
+  headSentinel: Buffer;
+  tailSentinel: Buffer;
+  endsWithNewline: boolean;
   timer: ReturnType<typeof setTimeout> | null;
 };
 const scanCache = new Map<string, ScanCacheEntry>();
@@ -358,6 +409,270 @@ function emptyTranscriptScan(): TranscriptScan {
   };
 }
 
+/** 解析一行 JSONL 并并入原始扫描状态；撕裂/坏行静默跳过（与旧全量扫描同口径）。
+ *  run_state 必须核对 sessionId：转录被复制/合并（分叉、人工修复、旧 bug 残留）
+ *  时，别的会话的账本行绝不能让本会话打开时被判定成「有可恢复的崩溃轮」。 */
+function applyTranscriptRow(state: RawScanState, row: any, sessionId: string): void {
+  if (row?.type === "header") {
+    // header 首行的会话类型/父会话：辅助会话索引行自愈的事实源
+    if (typeof row.kind === "string" && row.kind) state.header.kind = row.kind;
+    if (typeof row.parentSession === "string" && row.parentSession)
+      state.header.parentSession = row.parentSession;
+    return;
+  }
+  if (row?.type === "pending_interaction") {
+    const it = row.interaction as PendingInteraction | undefined;
+    if (it && typeof it.interactionId === "string" && typeof it.kind === "string") {
+      state.pendingById.set(it.interactionId, it);
+    }
+    return;
+  }
+  if (row?.type === "interaction_resolved") {
+    if (typeof row.interactionId === "string") {
+      state.pendingById.delete(row.interactionId);
+    }
+    return;
+  }
+  // 上下文设定行（§6 M4）：last-wins 回放；形状不符的旧行/坏行忽略。
+  // 同时按文件序留存切换事件：连续重复选择同一模型不重复出分隔线。
+  if (row?.type === "model_change") {
+    if (typeof row.provider === "string" && typeof row.modelId === "string") {
+      const changed =
+        state.model === null ||
+        state.model.provider !== row.provider ||
+        state.model.modelId !== row.modelId;
+      if (changed) {
+        state.rawModelChanges.push({
+          provider: row.provider,
+          modelId: row.modelId,
+          timestamp: Date.parse(row.timestamp) || 0,
+          afterSeq: state.lastSeq,
+        });
+      }
+      state.model = { provider: row.provider, modelId: row.modelId };
+    }
+    return;
+  }
+  if (row?.type === "thinking_level_change") {
+    if (typeof row.thinkingLevel === "string") state.thinkingLevel = row.thinkingLevel;
+    return;
+  }
+  if (row?.type === "session_info") {
+    if (typeof row.name === "string") state.name = row.name;
+    return;
+  }
+  // 轮工时行（不占 seq）：按 anchorSeq last-wins；形状不符的坏行忽略。
+  if (row?.type === "turn_timing") {
+    if (
+      typeof row.anchorSeq === "number" &&
+      typeof row.startedAt === "number" &&
+      typeof row.endedAt === "number"
+    ) {
+      state.turnTimingsByAnchor.set(row.anchorSeq, {
+        anchorSeq: row.anchorSeq,
+        startedAt: row.startedAt,
+        ...(typeof row.firstResponseAt === "number"
+          ? { firstResponseAt: row.firstResponseAt }
+          : {}),
+        endedAt: row.endedAt,
+        ...(row.interrupted === true ? { interrupted: true } : {}),
+      });
+    }
+    return;
+  }
+  // 任务清单快照（不占 seq）：last-wins；旧形态/坏行由 normalizeLegacyTaskState 过滤。
+  if (row?.type === "todos") {
+    const next = normalizeLegacyTaskState(row);
+    if (next) state.todos = next;
+    return;
+  }
+  // 运行账本行（不占 seq）：last-wins；形状不符的坏行忽略。
+  if (row?.type === "run_state") {
+    if (
+      row.sessionId === sessionId &&
+      typeof row.v === "number" &&
+      row.v >= 1 &&
+      typeof row.sessionId === "string" &&
+      typeof row.runId === "string" &&
+      typeof row.phase === "string" &&
+      typeof row.step === "number" &&
+      typeof row.restarts === "number" &&
+      typeof row.startedAt === "number" &&
+      typeof row.updatedAt === "number"
+    ) {
+      state.runState = row as RunStateRow;
+    }
+    return;
+  }
+  if (typeof row?.seq !== "number") return;
+  state.lastSeq = state.lastSeq === null ? row.seq : Math.max(state.lastSeq, row.seq);
+  if (row.type === "message" && row.agent) {
+    state.bySeq.set(row.seq, {
+      ui: row.ui ?? null,
+      agent: normalizeMessage(row.agent),
+      ...(row.hidden === true ? { hidden: true as const } : {}),
+    });
+  } else if (
+    row.type === "compaction" &&
+    typeof row.summary === "string" &&
+    typeof row.throughSeq === "number"
+  ) {
+    state.compactions.push(row as CompactionRow);
+  }
+}
+
+/** 旧形态清单快照（6 action 的 todo 工具结果）：迁移不必再读一遍转录 */
+function updateLegacyTodosFromRow(
+  state: RawScanState,
+  row: { agent: Message; hidden?: true },
+): void {
+  if (row.hidden === true) return;
+  const msg = row.agent as {
+    role?: string;
+    toolName?: string;
+    details?: unknown;
+  };
+  if (msg?.role !== "toolResult") return;
+  if (
+    msg.toolName !== LEGACY_TODO_TOOL_NAME &&
+    msg.toolName !== TODO_WRITE_TOOL_NAME
+  ) {
+    return;
+  }
+  const legacy = normalizeLegacyTaskState(msg.details);
+  if (legacy) state.legacyTodos = legacy;
+}
+
+function freezeMessageRow(row: TranscriptMessageRow): TranscriptMessageRow {
+  return Object.freeze(row) as TranscriptMessageRow;
+}
+
+/** 由原始状态构建冻结快照（messages 数组只在有新消息时重建，其余增量复用旧行对象） */
+function buildFrozenScan(state: RawScanState): TranscriptScan {
+  const messages = state.messages as TranscriptMessageRow[];
+  // 只有切换后真正发过消息，切换才算一次可见的分隔：切完还没发的尾部分切换
+  // 不渲染（用户可能只是在试模型）；同一「下一条消息」之前的连续切换只留最后
+  // 一次（A→B→C 后直接发送时，B 没有处理过任何消息）。
+  const nextMessageSeqAfter = (seq: number): number | null => {
+    let lo = 0;
+    let hi = messages.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (messages[mid]!.seq <= seq) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo < messages.length ? messages[lo]!.seq : null;
+  };
+  const visibleModelChanges: ModelChangeRow[] = [];
+  let lastBoundary: number | null = null;
+  for (const change of state.rawModelChanges) {
+    // 初始选择（任何消息之前）不渲染
+    if (change.afterSeq === null) continue;
+    const boundary = nextMessageSeqAfter(change.afterSeq);
+    if (boundary === null) continue;
+    if (boundary === lastBoundary && visibleModelChanges.length > 0) {
+      visibleModelChanges[visibleModelChanges.length - 1] = change;
+    } else {
+      visibleModelChanges.push(change);
+      lastBoundary = boundary;
+    }
+  }
+  const pending = [...state.pendingById.values()];
+  const compactions = state.compactions.slice();
+  const turnTimings = [...state.turnTimingsByAnchor.values()].sort(
+    (a, b) => a.anchorSeq - b.anchorSeq,
+  );
+  const header = { ...state.header };
+  const result: TranscriptScan = {
+    messages,
+    compactions,
+    pending,
+    model: state.model ? { ...state.model } : null,
+    thinkingLevel: state.thinkingLevel,
+    name: state.name,
+    modelChanges: visibleModelChanges,
+    turnTimings,
+    runState: state.runState,
+    todos: state.todos,
+    legacyTodos: state.legacyTodos,
+    header,
+  };
+  // 浅冻结：调用方只读消费；嵌套 agent/content 不深冻（resolveSession 会把恢复
+  // 出的消息直接装进活跃 agent state，microcompact / model-anomaly 会原地改）。
+  Object.freeze(compactions);
+  Object.freeze(pending);
+  Object.freeze(visibleModelChanges);
+  Object.freeze(turnTimings);
+  Object.freeze(header);
+  return Object.freeze(result) as TranscriptScan;
+}
+
+function readSentinel(fd: number, position: number, length: number): Buffer {
+  const buf = Buffer.alloc(length);
+  const read = readSync(fd, buf, 0, length, position);
+  return read === length ? buf : buf.subarray(0, Math.max(0, read));
+}
+
+function readFileMeta(file: string, size: number): {
+  headSentinel: Buffer;
+  tailSentinel: Buffer;
+  endsWithNewline: boolean;
+} {
+  const fd = openSync(file, "r");
+  try {
+    const headLen = Math.min(SCAN_SENTINEL_BYTES, size);
+    const tailLen = Math.min(SCAN_SENTINEL_BYTES, size);
+    const headSentinel = readSentinel(fd, 0, headLen);
+    const tailSentinel = readSentinel(fd, size - tailLen, tailLen);
+    const endsWithNewline = size > 0 && tailSentinel.length > 0 && tailSentinel[tailSentinel.length - 1] === 0x0a;
+    return { headSentinel, tailSentinel, endsWithNewline };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** 把扫描结果放进缓存（替换旧条目并按字节预算/LRU 驱逐） */
+function storeScanCache(
+  file: string,
+  signature: TranscriptScanSignature,
+  scan: TranscriptScan,
+  state: RawScanState,
+  meta: { headSentinel: Buffer; tailSentinel: Buffer; endsWithNewline: boolean },
+): void {
+  const sourceBytes = Number(signature.size);
+  dropScanCacheEntry(file);
+  if (sourceBytes > SCAN_CACHE_MAX_SOURCE_BYTES) return;
+  while (
+    scanCache.size >= SCAN_CACHE_LIMIT ||
+    (scanCache.size > 0 &&
+      scanCacheSourceBytes + sourceBytes > SCAN_CACHE_MAX_SOURCE_BYTES)
+  ) {
+    const oldest = scanCache.keys().next().value;
+    if (typeof oldest !== "string") break;
+    dropScanCacheEntry(oldest);
+  }
+  const entry: ScanCacheEntry = {
+    ...signature,
+    scan,
+    state,
+    sourceBytes,
+    ...meta,
+    timer: null,
+  };
+  scanCache.set(file, entry);
+  scanCacheSourceBytes += sourceBytes;
+  armScanCacheTtl(file, entry);
+}
+
+function parseLineSafe(line: string): any | undefined {
+  if (!line.trim()) return undefined;
+  try {
+    return JSON.parse(line);
+  } catch {
+    return undefined;
+  }
+}
+
 /** 单遍扫描 JSONL：撕裂尾行容忍；消息行按 seq 去重（保留最后一次出现）
  * 并按 seq 排序——旧版持久化 bug 会把同一批消息重复 append，避免历史
  * 重建/会话恢复携带重复消息；未知行类型/缺 seq 跳过，向前兼容。
@@ -372,6 +687,7 @@ export function scanTranscript(sessionId: string): TranscriptScan {
       size: st.size,
       mtimeNs: st.mtimeNs,
       ctimeNs: st.ctimeNs,
+      ino: st.ino,
     };
   } catch {
     // 文件被删/不可读：同时释放可能残留的旧扫描对象
@@ -390,249 +706,148 @@ export function scanTranscript(sessionId: string): TranscriptScan {
     scanCache.set(file, cached);
     return cached.scan;
   }
-  // 文件已变化：先释放旧扫描，再解析新内容，避免重扫期间新旧两份对象并存
-  if (cached) dropScanCacheEntry(file);
-  const bySeq = new Map<
-    number,
-    { ui: UIMessage | null; agent: Message; hidden?: true }
-  >();
-  const headerMeta: { kind?: string; parentSession?: string } = {};
-  const compactions: CompactionRow[] = [];
-  const pendingById = new Map<string, PendingInteraction>();
-  const modelChanges: ModelChangeRow[] = [];
-  const turnTimingsByAnchor = new Map<number, TurnTimingRow>();
-  let model: TranscriptScan["model"] = null;
-  let thinkingLevel: string | null = null;
-  let name: string | null = null;
-  let runState: RunStateRow | null = null;
-  let todos: TaskState | null = null;
-  let legacyTodos: TaskState | null = null;
-  /** 文件序上已出现过的最大转录 seq（设定行不占号段，锚点用） */
-  let lastSeq: number | null = null;
-  for (const line of jsonlLines(file)) {
-    if (!line.trim()) continue;
+
+  // append-only 增量快路径：同 inode、只增长、旧文件以换行结尾、头尾哨兵一致
+  const oldSize = cached ? Number(cached.size) : 0;
+  const newSize = Number(signature.size);
+  if (
+    cached &&
+    cached.ino === signature.ino &&
+    newSize > oldSize &&
+    oldSize > 0 &&
+    newSize <= SCAN_CACHE_MAX_SOURCE_BYTES &&
+    newSize - oldSize <= SCAN_DELTA_MAX_BYTES &&
+    cached.endsWithNewline
+  ) {
+    let canIncremental = false;
+    let deltaText = "";
     try {
-      const row = JSON.parse(line);
-      if (row?.type === "header") {
-        // header 首行的会话类型/父会话：辅助会话索引行自愈的事实源
-        if (typeof row.kind === "string" && row.kind) headerMeta.kind = row.kind;
-        if (typeof row.parentSession === "string" && row.parentSession)
-          headerMeta.parentSession = row.parentSession;
-        continue;
-      }
-      if (row?.type === "pending_interaction") {
-        const it = row.interaction as PendingInteraction | undefined;
-        if (it && typeof it.interactionId === "string" && typeof it.kind === "string") {
-          pendingById.set(it.interactionId, it);
-        }
-        continue;
-      }
-      if (row?.type === "interaction_resolved") {
-        if (typeof row.interactionId === "string") {
-          pendingById.delete(row.interactionId);
-        }
-        continue;
-      }
-      // 上下文设定行（§6 M4）：last-wins 回放；形状不符的旧行/坏行忽略。
-      // 同时按文件序留存切换事件：连续重复选择同一模型不重复出分隔线。
-      if (row?.type === "model_change") {
-        if (typeof row.provider === "string" && typeof row.modelId === "string") {
-          const changed =
-            model === null ||
-            model.provider !== row.provider ||
-            model.modelId !== row.modelId;
-          if (changed) {
-            modelChanges.push({
-              provider: row.provider,
-              modelId: row.modelId,
-              timestamp: Date.parse(row.timestamp) || 0,
-              afterSeq: lastSeq,
-            });
+      const headLen = Math.min(SCAN_SENTINEL_BYTES, oldSize);
+      const tailLen = Math.min(SCAN_SENTINEL_BYTES, oldSize);
+      const fd = openSync(file, "r");
+      try {
+        const head = readSentinel(fd, 0, headLen);
+        const tail = readSentinel(fd, oldSize - tailLen, tailLen);
+        if (
+          head.length === cached.headSentinel.length &&
+          head.equals(cached.headSentinel) &&
+          tail.length === cached.tailSentinel.length &&
+          tail.equals(cached.tailSentinel)
+        ) {
+          const delta = Buffer.alloc(newSize - oldSize);
+          const read = readSync(fd, delta, 0, delta.length, oldSize);
+          if (read === delta.length) {
+            deltaText = delta.toString("utf8");
+            canIncremental = true;
           }
-          model = { provider: row.provider, modelId: row.modelId };
         }
-        continue;
-      }
-      if (row?.type === "thinking_level_change") {
-        if (typeof row.thinkingLevel === "string") thinkingLevel = row.thinkingLevel;
-        continue;
-      }
-      if (row?.type === "session_info") {
-        if (typeof row.name === "string") name = row.name;
-        continue;
-      }
-      // 轮工时行（不占 seq）：按 anchorSeq last-wins；形状不符的坏行忽略。
-      if (row?.type === "turn_timing") {
-        if (
-          typeof row.anchorSeq === "number" &&
-          typeof row.startedAt === "number" &&
-          typeof row.endedAt === "number"
-        ) {
-          turnTimingsByAnchor.set(row.anchorSeq, {
-            anchorSeq: row.anchorSeq,
-            startedAt: row.startedAt,
-            ...(typeof row.firstResponseAt === "number"
-              ? { firstResponseAt: row.firstResponseAt }
-              : {}),
-            endedAt: row.endedAt,
-            ...(row.interrupted === true ? { interrupted: true } : {}),
-          });
-        }
-        continue;
-      }
-      // 任务清单快照（不占 seq）：last-wins；旧形态/坏行由 normalizeLegacyTaskState 过滤。
-      if (row?.type === "todos") {
-        const state = normalizeLegacyTaskState(row);
-        if (state) todos = state;
-        continue;
-      }
-      // 运行账本行（不占 seq）：last-wins；形状不符的坏行忽略。
-      if (row?.type === "run_state") {
-        if (
-          typeof row.v === "number" &&
-          row.v >= 1 &&
-          row.sessionId === sessionId &&
-          typeof row.runId === "string" &&
-          typeof row.sessionId === "string" &&
-          typeof row.phase === "string" &&
-          typeof row.step === "number" &&
-          typeof row.restarts === "number" &&
-          typeof row.startedAt === "number" &&
-          typeof row.updatedAt === "number"
-        ) {
-          runState = row as RunStateRow;
-        }
-        continue;
-      }
-      if (typeof row?.seq !== "number") continue;
-      lastSeq = lastSeq === null ? row.seq : Math.max(lastSeq, row.seq);
-      if (row.type === "message" && row.agent) {
-        bySeq.set(row.seq, {
-          ui: row.ui ?? null,
-          agent: normalizeMessage(row.agent),
-          ...(row.hidden === true ? { hidden: true as const } : {}),
-        });
-      } else if (
-        row.type === "compaction" &&
-        typeof row.summary === "string" &&
-        typeof row.throughSeq === "number"
-      ) {
-        compactions.push(row as CompactionRow);
+      } finally {
+        closeSync(fd);
       }
     } catch {
-      // 撕裂尾行：忽略
+      canIncremental = false;
+    }
+    if (canIncremental) {
+      // 先把新增行解析出来并确认消息 seq 严格递增（无重复/回退），满足才应用；
+      // 否则回退全量（旧版重复 append 或截断重写都落在这里）。
+      const parsedRows: any[] = [];
+      let messageSeqOk = true;
+      let lastNewSeq = cached.state.maxMessageSeq ?? -1;
+      let start = 0;
+      while (start < deltaText.length) {
+        let end = deltaText.indexOf("\n", start);
+        if (end < 0) end = deltaText.length;
+        const line = deltaText.slice(start, end).trim();
+        start = end + 1;
+        const row = parseLineSafe(line);
+        if (row === undefined) continue;
+        if (row?.type === "message" && row.agent && typeof row.seq === "number") {
+          if (cached.state.bySeq.has(row.seq) || row.seq <= lastNewSeq) {
+            messageSeqOk = false;
+            break;
+          }
+          lastNewSeq = row.seq;
+        }
+        parsedRows.push(row);
+      }
+      if (messageSeqOk) {
+        const state = cached.state;
+        const newMessageRows: TranscriptMessageRow[] = [];
+        for (const row of parsedRows) {
+          applyTranscriptRow(state, row, sessionId);
+          if (row?.type === "message" && row.agent && typeof row.seq === "number") {
+            const stored = state.bySeq.get(row.seq)!;
+            updateLegacyTodosFromRow(state, stored);
+            const frozenRow = freezeMessageRow({ seq: row.seq, ...stored });
+            newMessageRows.push(frozenRow);
+          }
+        }
+        if (newMessageRows.length > 0) {
+          state.maxMessageSeq = newMessageRows[newMessageRows.length - 1]!.seq;
+          state.messages = Object.freeze([
+            ...(state.messages as TranscriptMessageRow[]),
+            ...newMessageRows,
+          ]);
+        }
+        const frozen = buildFrozenScan(state);
+        let meta: { headSentinel: Buffer; tailSentinel: Buffer; endsWithNewline: boolean };
+        try {
+          meta = readFileMeta(file, newSize);
+        } catch {
+          dropScanCacheEntry(file);
+          return frozen;
+        }
+        storeScanCache(file, signature, frozen, state, meta);
+        if ((process.env.KOVA_LOG_LEVEL ?? "").toLowerCase() === "debug") {
+          logAt(
+            "event",
+            `[scan] ${sessionId} ${Date.now() - scanStartedAt}ms bytes=${newSize} messages=${state.messages.length} cache=delta +${newSize - oldSize}B`,
+          );
+        }
+        return frozen;
+      }
     }
   }
-  const messages = [...bySeq.entries()]
+
+  // 文件已变化且不能增量：释放旧扫描，再解析新内容（避免新旧两份对象并存）
+  if (cached) dropScanCacheEntry(file);
+  const state = emptyRawScanState();
+  for (const line of jsonlLines(file)) {
+    const row = parseLineSafe(line);
+    if (row === undefined) continue;
+    applyTranscriptRow(state, row, sessionId);
+  }
+  const messages = [...state.bySeq.entries()]
     .sort((a, b) => a[0] - b[0])
-    .map(([seq, row]) => ({ seq, ...row }));
-  // 旧形态清单快照（6 action 的 todo 工具结果）：恢复时的 legacy 迁移用。
-  // 工具结果行在上面的扫描里已经解析过——迁移不必再把转录读一遍。
-  // 取全量而非「压缩后窗口」：清单是权威状态，压缩前的最后一份快照也比
-  // 压缩后窗口里没有快照强（新会话走 todos 行，不受这条影响）。
-  // 继承的 hidden 父历史（辅助会话，以及提升为普通会话后的它）里的快照不是本会话的计划。
-  for (const row of messages) {
-    if (row.hidden === true) continue;
-    const msg = row.agent as {
-      role?: string;
-      toolName?: string;
-      details?: unknown;
-    };
-    if (msg?.role !== "toolResult") continue;
-    if (
-      msg.toolName !== LEGACY_TODO_TOOL_NAME &&
-      msg.toolName !== TODO_WRITE_TOOL_NAME
-    ) {
-      continue;
-    }
-    const state = normalizeLegacyTaskState(msg.details);
-    if (state) legacyTodos = state;
-  }
-  // 只有切换后真正发过消息，切换才算一次可见的分隔：切完还没发的尾部分切换
-  // 不渲染（用户可能只是在试模型）；同一「下一条消息」之前的连续切换只留最后
-  // 一次（A→B→C 后直接发送时，B 没有处理过任何消息）。
-  const messageSeqs = messages.map((m) => m.seq);
-  const nextMessageSeqAfter = (seq: number): number | null => {
-    let lo = 0;
-    let hi = messageSeqs.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      if (messageSeqs[mid]! <= seq) lo = mid + 1;
-      else hi = mid;
-    }
-    return lo < messageSeqs.length ? messageSeqs[lo]! : null;
-  };
-  const visibleModelChanges: ModelChangeRow[] = [];
-  let lastBoundary: number | null = null;
-  for (const change of modelChanges) {
-    // 初始选择（任何消息之前）不渲染
-    if (change.afterSeq === null) continue;
-    const boundary = nextMessageSeqAfter(change.afterSeq);
-    if (boundary === null) continue;
-    if (boundary === lastBoundary && visibleModelChanges.length > 0) {
-      visibleModelChanges[visibleModelChanges.length - 1] = change;
-    } else {
-      visibleModelChanges.push(change);
-      lastBoundary = boundary;
-    }
-  }
-  const result: TranscriptScan = {
-    messages,
-    compactions,
-    pending: [...pendingById.values()],
-    model,
-    thinkingLevel,
-    name,
-    modelChanges: visibleModelChanges,
-    turnTimings: [...turnTimingsByAnchor.values()].sort(
-      (a, b) => a.anchorSeq - b.anchorSeq,
-    ),
-    runState,
-    todos,
-    legacyTodos,
-    header: headerMeta,
-  };
-  // 浅冻结：调用方（thread_snapshot / resolve / context_info / 测试）只读消费；
-  // 防止误改共享缓存污染后续读取。嵌套 agent/content 不能深冻：resolveSession
-  // 会把恢复出的消息直接装进活跃 agent state，microcompact / model-anomaly 等
-  // 后续会原地改 msg.content（深冻会直接抛 TypeError）。
-  Object.freeze(messages);
-  for (const row of messages) Object.freeze(row);
-  Object.freeze(compactions);
-  Object.freeze(result.pending);
-  Object.freeze(result.modelChanges);
-  Object.freeze(result.turnTimings);
-  Object.freeze(headerMeta);
-  const frozen = Object.freeze(result) as TranscriptScan;
+    .map(([seq, row]) => {
+      const frozenRow = freezeMessageRow({ seq, ...row });
+      updateLegacyTodosFromRow(state, row);
+      return frozenRow;
+    });
+  state.messages = Object.freeze(messages);
+  state.maxMessageSeq = messages.length > 0 ? messages[messages.length - 1]!.seq : null;
+  const frozen = buildFrozenScan(state);
 
   const sourceBytes = Number(signature.size);
   if (sourceBytes <= SCAN_CACHE_MAX_SOURCE_BYTES) {
-    dropScanCacheEntry(file);
-    while (
-      scanCache.size >= SCAN_CACHE_LIMIT ||
-      (scanCache.size > 0 &&
-        scanCacheSourceBytes + sourceBytes > SCAN_CACHE_MAX_SOURCE_BYTES)
-    ) {
-      const oldest = scanCache.keys().next().value;
-      if (typeof oldest !== "string") break;
-      dropScanCacheEntry(oldest);
+    let meta: { headSentinel: Buffer; tailSentinel: Buffer; endsWithNewline: boolean };
+    try {
+      meta = readFileMeta(file, sourceBytes);
+    } catch {
+      meta = {
+        headSentinel: Buffer.alloc(0),
+        tailSentinel: Buffer.alloc(0),
+        endsWithNewline: false,
+      };
     }
-    const entry: ScanCacheEntry = {
-      ...signature,
-      scan: frozen,
-      sourceBytes,
-      timer: null,
-    };
-    scanCache.set(file, entry);
-    scanCacheSourceBytes += sourceBytes;
-    armScanCacheTtl(file, entry);
+    storeScanCache(file, signature, frozen, state, meta);
   } else {
     dropScanCacheEntry(file);
   }
   if ((process.env.KOVA_LOG_LEVEL ?? "").toLowerCase() === "debug") {
     logAt(
       "event",
-      `[scan] ${sessionId} ${Date.now() - scanStartedAt}ms bytes=${Number(signature.size)} messages=${messages.length} cache=miss`,
+      `[scan] ${sessionId} ${Date.now() - scanStartedAt}ms bytes=${sourceBytes} messages=${messages.length} cache=miss`,
     );
   }
   return frozen;
@@ -647,7 +862,14 @@ export function scanTranscript(sessionId: string): TranscriptScan {
  */
 export function windowTranscriptMessages<T extends { seq: number }>(
   messages: T[],
-  opts: { tail?: number; beforeSeq?: number; aroundSeq?: number },
+  opts: {
+    tail?: number;
+    beforeSeq?: number;
+    aroundSeq?: number;
+    /** 分页窗起点对齐到轮首（用户消息）：桌面冷开尾窗按轮裁，不把一轮从
+     *  中间切开（轮首 user 行是轮次键/折叠/时长锚点）。缺省关（旧分页调用方不变）。 */
+    isTurnStart?: (message: T) => boolean;
+  },
 ): { window: T[]; meta: HistoryWindowMeta } {
   const tail = Number.isInteger(opts.tail) ? Math.max(0, opts.tail as number) : undefined;
   const beforeSeq = Number.isInteger(opts.beforeSeq) ? (opts.beforeSeq as number) : undefined;
@@ -664,7 +886,8 @@ export function windowTranscriptMessages<T extends { seq: number }>(
     beforeSeq === undefined ? messages : messages.filter((m) => m.seq < beforeSeq);
   // aroundSeq：命中 seq 所在（或其前最近一条）消息居中——seq 可能落在无消息
   // 行的号段（设定行不占 seq），用「最后一个 < aroundSeq 的消息」做锚。
-  let window = eligible;
+  let start = 0;
+  let end = eligible.length;
   if (aroundSeq !== undefined && tail !== undefined) {
     let anchor = -1;
     for (let i = eligible.length - 1; i >= 0; i--) {
@@ -674,11 +897,19 @@ export function windowTranscriptMessages<T extends { seq: number }>(
       }
     }
     const half = Math.floor(tail / 2);
-    const start = anchor < 0 ? 0 : Math.max(0, anchor - half);
-    window = eligible.slice(start, start + tail);
+    start = anchor < 0 ? 0 : Math.max(0, anchor - half);
+    end = Math.min(eligible.length, start + tail);
   } else if (tail !== undefined) {
-    window = eligible.slice(Math.max(0, eligible.length - tail));
+    start = Math.max(0, eligible.length - tail);
   }
+  if (opts.isTurnStart && start > 0) {
+    // 从窗口起点往回找到所属轮的 user 行（含轮首）；窗口起点本身已是轮首则不动。
+    // 起点可能落在 assistant/toolResult/压缩分隔轮中，切开会缺轮首锚点。
+    let aligned = start;
+    while (aligned > 0 && !opts.isTurnStart(eligible[aligned]!)) aligned -= 1;
+    if (opts.isTurnStart(eligible[aligned]!)) start = aligned;
+  }
+  const window = eligible.slice(start, end);
   const first = window[0];
   const last = window[window.length - 1];
   return {
@@ -873,9 +1104,198 @@ export function readTodoState(sessionId: string): TaskState | undefined {
   return scanTranscript(sessionId).todos ?? undefined;
 }
 
+/* --------------------------- 转录追加写队列 ---------------------------
+ * persist 每次消息落定都会追加（toolResult 可达数 MB），同步 appendFileSync 在
+ * 50 会话并发时会反复按住 sidecar 单线程事件循环。这里按文件排队：
+ * - 异步调用（persist）交给 fs.promises.appendFile，在 libuv 线程池落盘；
+ * - 同一文件同时到达的多笔追加在队列里合并成一次写（并发 turn 的持久化不再
+ *   互相排队等同步 syscall；Windows Defender 扫描次数随之下降）；
+ * - 同步追加（run_state / turn_timing / model_change 等）在队列空闲时仍立即
+ *   appendFileSync（崩溃账本与测试的即时可见性不变），队列在飞/积压时排到
+ *   队尾保持顺序，绝不与在飞的异步写乱序。
+ */
+type AppendQueue = {
+  chunks: string[];
+  waiters: Array<{ resolve: () => void; reject: (err: unknown) => void }>;
+  /** 等待追加队列完全排空的调用方（整文件改写/关停前用） */
+  idleWaiters: Array<() => void>;
+  running: boolean;
+};
+const appendQueues = new Map<string, AppendQueue>();
+
+function waitQueueIdle(queue: AppendQueue): Promise<void> {
+  return new Promise<void>((resolve) => {
+    queue.idleWaiters.push(resolve);
+  });
+}
+
+function releaseIdleWaiters(queue: AppendQueue): void {
+  if (queue.idleWaiters.length === 0) return;
+  const waiters = queue.idleWaiters.splice(0);
+  for (const resolve of waiters) resolve();
+}
+
+async function pumpAppendQueue(file: string, queue: AppendQueue): Promise<void> {
+  if (queue.running) return;
+  queue.running = true;
+  try {
+    while (queue.chunks.length > 0) {
+      const data = queue.chunks.join("");
+      queue.chunks.length = 0;
+      const waiters = queue.waiters.splice(0);
+      try {
+        await appendFile(file, data, "utf8");
+        for (const waiter of waiters) waiter.resolve();
+      } catch (err) {
+        for (const waiter of waiters) waiter.reject(err);
+        if (waiters.length === 0) {
+          logErr("transcript append failed:", err);
+        }
+      }
+    }
+  } finally {
+    queue.running = false;
+    if (queue.chunks.length > 0) {
+      void pumpAppendQueue(file, queue);
+      return;
+    }
+    if (queue.waiters.length === 0) {
+      releaseIdleWaiters(queue);
+      if (appendQueues.get(file) === queue) appendQueues.delete(file);
+    }
+  }
+}
+
+/** 异步追加（persist 用）：返回的 Promise 在该批数据真正落盘后结算 */
+export function appendTranscriptAsync(file: string, data: string): Promise<void> {
+  let queue = appendQueues.get(file);
+  if (!queue) {
+    queue = { chunks: [], waiters: [], idleWaiters: [], running: false };
+    appendQueues.set(file, queue);
+  }
+  queue.chunks.push(data);
+  const promise = new Promise<void>((resolve, reject) => {
+    queue!.waiters.push({ resolve, reject });
+  });
+  if (!queue.running) void pumpAppendQueue(file, queue);
+  return promise;
+}
+
+/** 关停前等待所有转录追加写盘完成（同步追加可能还在队列里） */
+export async function flushAllTranscriptAppends(): Promise<void> {
+  // while：等待期间可能有新行入队（极端关停竞态），直到队列真正排空
+  for (let guard = 0; guard < 100 && appendQueues.size > 0; guard += 1) {
+    await Promise.all([...appendQueues.values()].map((queue) => waitQueueIdle(queue)));
+  }
+}
+
+/** 排空某会话的追加队列后再同步执行整文件改写（truncate/header rewrite/撤行）。
+ *  fn 必须是无 await 的同步函数：排空检查与改写在同一同步段内，期间新追加
+ *  最多等下一轮 pump，不会落进被改写的旧内容里。 */
+export async function withTranscriptFileIdle<T>(
+  sessionId: string,
+  fn: () => T,
+): Promise<T> {
+  const file = sessionPath(sessionId);
+  const deadline = Date.now() + 5_000;
+  for (;;) {
+    const queue = appendQueues.get(file);
+    if (!queue || (!queue.running && queue.chunks.length === 0 && queue.waiters.length === 0)) {
+      if (queue && appendQueues.get(file) === queue) appendQueues.delete(file);
+      return fn();
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      // 写盘长时间不返回（磁盘/杀软占用）时不要无限挂住截断/换目录；
+      // 抛给调用方走失败回退，绝不能在半写状态下改整个文件。
+      throw new Error("transcript append queue is still busy; retry shortly");
+    }
+    await Promise.race([
+      waitQueueIdle(queue),
+      new Promise<void>((resolve) => setTimeout(resolve, remaining)),
+    ]);
+  }
+}
+
+/** 同步追加：队列空闲时立即落盘；有在飞异步写时入队保序（调用方同步返回） */
+function appendTranscriptSync(file: string, data: string): void {
+  const queue = appendQueues.get(file);
+  if (queue && (queue.running || queue.chunks.length > 0)) {
+    queue.chunks.push(data);
+    return;
+  }
+  appendFileSync(file, data);
+}
+
+/** 供其它模块（queue_state / pending_interaction 行）走的同队列同步追加：
+ *  与 persist 的在飞异步追加严格保序，避免两类行落盘顺序颠倒。 */
+export function appendTranscriptRow(sessionId: string, row: unknown): void {
+  appendTranscriptSync(sessionPath(sessionId), JSON.stringify(row) + "\n");
+}
+
+/* --------------------- sessionTouch 增量合并（降频写索引） ---------------------
+ * persist 在每条 assistant/toolResult 落定后都会更新索引行（updated_at /
+ * message_count）；一轮里多次工具调用会把同一条 UPDATE 重复十几次，50 会话
+ * 并发时在主进程 SQLite 上串行堆积。首条可见消息仍即时 await（新会话进入
+ * 列表、兜底标题/预览必须在广播前就位）；其余增量按会话合并，400ms 内一次
+ * 落库，轮结束（agent_end）与进程退出前显式 flush。
+ */
+const TOUCH_BATCH_MS = 400;
+type PendingTouch = { added: number; timer: ReturnType<typeof setTimeout> | null };
+const pendingTouches = new Map<string, PendingTouch>();
+
+function scheduleTouchFlush(sessionId: string): void {
+  const pending = pendingTouches.get(sessionId);
+  if (!pending || pending.timer) return;
+  pending.timer = setTimeout(() => {
+    const cur = pendingTouches.get(sessionId);
+    if (!cur) return;
+    if (cur.timer) clearTimeout(cur.timer);
+    pendingTouches.delete(sessionId);
+    void sessionTouch(sessionId, "", "", cur.added).catch((err) => {
+      logErr("sessionTouch batch flush failed:", err);
+    });
+  }, TOUCH_BATCH_MS);
+  pending.timer.unref?.();
+}
+
+/** 合并一次 message_count 增量（非首条可见消息路径） */
+export function queueSessionTouchAdded(sessionId: string, added: number): void {
+  if (!sessionId || added <= 0) return;
+  const pending = pendingTouches.get(sessionId) ?? { added: 0, timer: null };
+  pending.added += added;
+  pendingTouches.set(sessionId, pending);
+  scheduleTouchFlush(sessionId);
+}
+
+/** 取出待合并的 added（不触发写库） */
+export function takePendingSessionTouchAdded(sessionId: string): number {
+  const pending = pendingTouches.get(sessionId);
+  if (!pending) return 0;
+  if (pending.timer) clearTimeout(pending.timer);
+  pendingTouches.delete(sessionId);
+  return pending.added;
+}
+
+/** 立即冲刷合并中的 sessionTouch（轮结束 / 关停前）；缺省刷全部 */
+export async function flushPendingSessionTouches(sessionId?: string): Promise<void> {
+  const ids = sessionId ? [sessionId] : [...pendingTouches.keys()];
+  await Promise.all(
+    ids.map(async (id) => {
+      const added = takePendingSessionTouchAdded(id);
+      if (added <= 0) return;
+      try {
+        await sessionTouch(id, "", "", added);
+      } catch (err) {
+        logErr("sessionTouch flush failed:", err);
+      }
+    }),
+  );
+}
+
 /** 追加一条任务清单快照（不占 seq；last-wins）。 */
 export function appendTodoRow(sessionId: string, state: TaskState): void {
-  appendFileSync(
+  appendTranscriptSync(
     sessionPath(sessionId),
     JSON.stringify({
       type: "todos",
@@ -896,23 +1316,77 @@ export function appendCompactionRow(
   sessionId: string,
   row: CompactionRow,
 ): void {
-  appendFileSync(
+  appendTranscriptSync(
     sessionPath(sessionId),
     JSON.stringify({ type: "compaction", ...row }) + "\n",
   );
 }
 
+/**
+ * 续跑轮的工时行解析（纯函数，便于单测）。
+ *
+ * 一轮 UI 轮可能由多段 dispatch 组成（goal 循环续跑、计划批准后续跑、崩溃后
+ * run_resume）：只有首段落了可见 user 行、有锚点；后续段是内部注入 user 行，
+ * 没有自己的锚点。这些段若各自不写行，UI 上整轮只显示首段耗时；若各自写各自
+ * 的起点，扫描按 anchorSeq last-wins 又会只剩最后一段。所以续跑段**继承整段
+ * 起点**（首段的锚点/派发时刻/首响时刻），写入后 last-wins 得到「首段首响 →
+ * 末段收尾」的总跨度。
+ *
+ * 继承只对显式标记为同一 UI 轮的续跑段生效（`continuesPrior`）；普通内部注入
+ * （子代理报告、自动化轮）不继承，避免把无关轮次的时长算进来。
+ */
+export function resolveTurnTimingRow(args: {
+  /** 本轮自己落了可见 user 行时的锚点（正常用户轮） */
+  ownAnchorSeq?: number;
+  ownStartedAt?: number;
+  ownFirstResponseAt?: number;
+  /** 同一 UI 轮首段的起点（续跑段继承用） */
+  priorTiming?: { anchorSeq: number; startedAt: number; firstResponseAt?: number };
+  continuesPrior: boolean;
+  endedAt: number;
+  interrupted: boolean;
+}): TurnTimingRow | null {
+  const withEnd = (row: {
+    anchorSeq: number;
+    startedAt: number;
+    firstResponseAt?: number;
+  }): TurnTimingRow => ({
+    ...row,
+    endedAt: args.endedAt,
+    ...(args.interrupted ? { interrupted: true as const } : {}),
+  });
+  if (args.ownAnchorSeq !== undefined) {
+    if (args.ownStartedAt === undefined) return null;
+    return withEnd({
+      anchorSeq: args.ownAnchorSeq,
+      startedAt: args.ownStartedAt,
+      ...(args.ownFirstResponseAt !== undefined
+        ? { firstResponseAt: args.ownFirstResponseAt }
+        : {}),
+    });
+  }
+  if (!args.continuesPrior || !args.priorTiming) return null;
+  return withEnd({
+    anchorSeq: args.priorTiming.anchorSeq,
+    startedAt: args.priorTiming.startedAt,
+    ...(args.priorTiming.firstResponseAt !== undefined
+      ? { firstResponseAt: args.priorTiming.firstResponseAt }
+      : {}),
+  });
+}
+
 /** 追加一条轮工时行（不占 seq）：轮收尾时由 prompt-pipeline 写一次。
  *  行位置在该轮消息之后、截断点之后——truncate_session 的 cut 语义会连同它
- *  一起丢弃，重跑后由新轮重新记录。 */
+ *  一起丢弃，重跑后由新轮重新记录。
+ *  写前补换行（与 appendRunState 同款）：上一进程可能留下撕裂尾行，直接 append
+ *  会把工时行粘在坏行后面一起丢掉。 */
 export function appendTurnTimingRow(
   sessionId: string,
   row: TurnTimingRow,
 ): void {
-  appendFileSync(
-    sessionPath(sessionId),
-    JSON.stringify({ type: "turn_timing", ...row }) + "\n",
-  );
+  const file = sessionPath(sessionId);
+  ensureTrailingNewline(file);
+  appendTranscriptSync(file, JSON.stringify({ type: "turn_timing", ...row }) + "\n");
 }
 
 /**
@@ -929,11 +1403,51 @@ export function appendRunState(sessionId: string, state: RunStateRow): boolean {
     // 上次崩溃可能留下没有换行结尾的撕裂行；直接 append 会把新行粘在坏行
     // 后面一起变成不可解析，恢复账本刚好丢掉最关键的一条。先补齐行首。
     ensureTrailingNewline(file);
-    appendFileSync(file, JSON.stringify(state) + "\n");
+    appendTranscriptSync(file, JSON.stringify(state) + "\n");
     newlineKnown.add(file);
     return true;
   } catch (err) {
     logErr("append run_state failed:", err);
+    return false;
+  }
+}
+
+/**
+ * 队列空闲时立即同步落一条 run_state（返回 false = 队列忙，未写）。
+ * 给"必须真正落盘、但绝大多数时候队列已空"的终态行用：命中时保持同步语义
+ * （finish 帧之后立刻可读），队列忙才退回 {@link appendRunStateDurable} 等待。
+ */
+export function appendRunStateIfIdle(
+  sessionId: string,
+  state: RunStateRow,
+): boolean {
+  const queue = appendQueues.get(sessionPath(sessionId));
+  if (
+    queue &&
+    (queue.running || queue.chunks.length > 0 || queue.waiters.length > 0)
+  ) {
+    return false;
+  }
+  return appendRunState(sessionId, state);
+}
+
+/**
+ * 终态账本行（done/failed/interrupted）的落盘保证：先等在飞异步追加排空，
+ * 再在同一同步段写入。返回 true = 已真正落盘（调用方可推进内存相位）。
+ *
+ * 为什么需要：appendTranscriptSync 在队列忙时只入队（保序），写失败发生在
+ * 之后且不可观测——终态行是崩溃恢复唯一依赖的信号，不能停留在「已入队」。
+ */
+export async function appendRunStateDurable(
+  sessionId: string,
+  state: RunStateRow,
+): Promise<boolean> {
+  try {
+    return await withTranscriptFileIdle(sessionId, () =>
+      appendRunState(sessionId, state),
+    );
+  } catch (err) {
+    logErr("append run_state durable failed:", err);
     return false;
   }
 }
@@ -954,7 +1468,7 @@ function ensureTrailingNewline(file: string): void {
     try {
       const last = Buffer.alloc(1);
       const read = readSync(fd, last, 0, 1, info.size - 1);
-      if (read === 1 && last[0] !== 0x0a) appendFileSync(file, "\n");
+      if (read === 1 && last[0] !== 0x0a) appendTranscriptSync(file, "\n");
     } finally {
       closeSync(fd);
     }
@@ -989,7 +1503,7 @@ function writeAll(fd: number, buf: Buffer): void {
 
 /** 文件缺失/空文件时补一行 header（与 resolveSession 建会话时同形）。 */
 function writeFreshHeader(file: string, sessionId: string, cwd: string): void {
-  appendFileSync(
+  appendTranscriptSync(
     file,
     JSON.stringify({ type: "header", schema: 1, id: sessionId, cwd }) + "\n",
   );
@@ -1248,7 +1762,7 @@ function rewriteTranscriptHeader(
  * （ISO 串，读端不用，纯溯源留档）。 */
 
 function appendSettingRow(sessionId: string, row: Record<string, unknown>): void {
-  appendFileSync(sessionPath(sessionId), JSON.stringify(row) + "\n");
+  appendTranscriptSync(sessionPath(sessionId), JSON.stringify(row) + "\n");
 }
 
 /** 换模型：set_model 会话定靶时落该会话一行（与偏好投影同步；绝不广播落行——会把各会话自身选择盖成同一个） */
@@ -2018,7 +2532,17 @@ export async function persist(
   /** 本次是否是本轮首条真实用户 prompt 落盘（steer 追加与内部注入都不算） */
   let persistedPromptLine = false;
   /** 本次真正写盘成功的并入行（append 之后才发 recorded，不能按预分配的 seq 提前宣称） */
-  const recordedSteers: { requestId: string; seq: number }[] = [];
+  const recordedSteers: {
+    requestId: string;
+    seq: number;
+    entry: NonNullable<Running["steerEntries"]>[number];
+    previousSeq: number | undefined;
+  }[] = [];
+  // 落盘失败回滚基线：seq/轮锚点/并入行 seq 都在本条消息循环里预分配，
+  // 只回 persistedSeq 会让重试的 turn_timing 锚到不存在的 seq、earlyUser
+  // 的即时落库条件失真（见下方 catch）。
+  const seqBefore = run.jsonlSeq;
+  const turnAnchorBefore = run.turnAnchorSeq;
   for (let i = run.persistedSeq; i < messages.length; i++) {
     const agent = messages[i] as Message;
     // leading system 消息不落盘（0.99 起提示词进转录）：恢复时由
@@ -2042,8 +2566,14 @@ export async function persist(
     // 既留一条气泡又回队重发。身份比较（对象引用）与 findUnansweredSteers 同款
     const steerEntry = run.steerEntries?.find((entry) => entry.message === agent);
     if (steerEntry) {
+      const previousSeq = steerEntry.seq;
       steerEntry.seq = seq;
-      recordedSteers.push({ requestId: steerEntry.reqId, seq });
+      recordedSteers.push({
+        requestId: steerEntry.reqId,
+        seq,
+        entry: steerEntry,
+        previousSeq,
+      });
     }
     // 归一后再落盘：脏块（text/data 缺失）在文件里只是"少个字段"，事后无法
     // 定位，且每次请求前的上下文估算都会撞上它——绝不能写进去
@@ -2051,8 +2581,33 @@ export async function persist(
     const ui = toUiMessage(safe, seq);
     lines.push(JSON.stringify({ type: "message", seq, ui, agent: safe }));
   }
-  if (lines.length) appendFileSync(file, lines.join("\n") + "\n");
+  // 先同步预占 persistedSeq 再 await 异步落盘：persist 可能被并发调用
+  // （Stop 补录 prompt 是 void fire-and-forget，可能与轮末 persist 重叠）；
+  // 若等写完才推进，第二笔会把同一批消息再写一遍（重复 seq 行）。
+  const persistedBefore = run.persistedSeq;
   run.persistedSeq = messages.length;
+  if (lines.length) {
+    try {
+      await appendTranscriptAsync(file, lines.join("\n") + "\n");
+    } catch (err) {
+      // 仍是最后一笔时完整回退，允许下次 persist 重试；已有后续 persist 占用
+      // 则保持现状（避免回退把后续消息的边界打乱）。回滚面必须覆盖本条循环里
+      // 预分配的全部状态：persistedSeq 之外还有 jsonlSeq（否则重试拿新 seq，
+      // turn_timing 锚到未写入的行）、turnAnchorSeq（否则重试的 prompt 行不再
+      // 被认成轮锚/earlyUser）与并入行 seq（撤回时机按它定位转录行）。
+      if (run.persistedSeq === messages.length) {
+        run.persistedSeq = persistedBefore;
+        run.jsonlSeq = seqBefore;
+        run.turnAnchorSeq = turnAnchorBefore;
+        for (const recorded of recordedSteers) {
+          if (recorded.entry.seq === recorded.seq) {
+            recorded.entry.seq = recorded.previousSeq;
+          }
+        }
+      }
+      throw err;
+    }
+  }
   // 写盘成功后才声明 recorded：预分配的 seq 只代表「将写入的位置」，不代表
   // 真落盘。前端据此保留等待行，直到消息投影里出现同 steerRequestId 的气泡。
   for (const recorded of recordedSteers) {
@@ -2077,12 +2632,20 @@ export async function persist(
   // 迭代 4：本轮新落盘的消息行数随 touch 增量进索引表，list_sessions 不再扫文件。
   // 兜底标题剥掉指令芯片标记；群聊发言人哨兵只服务模型上下文，标题与首条消息
   // 预览都按用户原文落库（避免侧栏出现 [[im-group:...]] 元数据）
-  await sessionTouch(
-    run.sessionId,
-    stripDirectiveTokens(firstDisplayText).slice(0, 60),
-    firstDisplayText,
-    lines.length,
-  );
+  const touchTitle = stripDirectiveTokens(firstDisplayText).slice(0, 60);
+  const touchFirst = firstDisplayText;
+  const touchAdded = lines.length;
+  // 首条可见消息 / 首轮兜底标题必须即时落库（列表过滤 message_count>0，广播
+  // 前索引就得就位）；其它消息批量合并到短窗口，避免每个工具结果一次全表 UPDATE。
+  // 只有「首条可见消息 / 新轮首条真实 user prompt」需要即时写库与随后广播
+  // 对账；title/firstMessage 每次都从历史首条重算，不能用非空判断即时分支，
+  // 否则同一轮后续的 assistant/toolResult 也会各打一次全表 UPDATE。
+  if (touchAdded > 0 && (wasEmpty || (opts.earlyUser && persistedPromptLine))) {
+    const pendingAdded = takePendingSessionTouchAdded(run.sessionId);
+    await sessionTouch(run.sessionId, touchTitle, touchFirst, touchAdded + pendingAdded);
+  } else if (touchAdded > 0) {
+    queueSessionTouchAdded(run.sessionId, touchAdded);
+  }
   // 本轮首条真实用户 prompt 落盘就广播：会话首次进入可见集合（messageCount
   // 0→>0）、updated_at/标题预览变化都要让其它端（IM/移动/桌面另一窗口）刷新列表。
   // steer 追加、内部注入的 auto-continue/提醒、助手/工具结果的后续 persist 都不发，

@@ -4,6 +4,9 @@
 # 发版构建走 release.yml（v* tag 触发，Draft Release）。
 # 崩溃恢复 UI E2E 有独立工作流：e2e-recovery.yml（必跑 auto/tool/appquit，
 # nightly 追加 manual/off）。
+# Windows runner（windows-latest）并行跑一份 typecheck + 平台专项单测 + 主进程/
+# 桌面端单测：覆盖 Git Bash 解析、taskkill 参数、文件锁大小写折叠、WSL stub
+# 过滤等 Windows 分支（没有 Windows 实机时靠这条 job 兜底）。
 name: CI
 
 on:
@@ -44,3 +47,41 @@ jobs:
         # 单进程跑的套件依赖进程级单例（global storage / stdout 钩子等），
         # 文件顺序不同会互相串状态；CI 用仓库自带的逐文件隔离脚本。
         run: bun run --filter pi-harness test:isolated
+
+  verify-windows:
+    name: verify (windows)
+    runs-on: windows-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      # 全新检出没有 next-env.d.ts（gitignore），desktop PNG 导入需要最小声明
+      - name: Generate next-env.d.ts (png module declarations)
+        working-directory: apps/desktop
+        run: printf '/// <reference types="next" />\n/// <reference types="next/image-types/global" />\n' > next-env.d.ts
+      - name: Typecheck
+        run: bun run typecheck
+      - name: Package boundaries
+        run: bun run check:boundaries
+      - name: Windows platform unit tests
+        run: >-
+          bun test
+          apps/electron/test/windows-platform.test.ts
+          apps/electron/test/shell-resolve.test.ts
+          apps/electron/test/editors.test.ts
+          apps/electron/test/wsl.test.ts
+          apps/electron/test/sandbox-path-guard.test.ts
+          apps/electron/test/git-checkpoint-cwd.test.ts
+          packages/pi-harness/test/local-host/shell-resolve.test.ts
+          packages/pi-harness/test/paths.test.ts
+      - name: Electron main tests
+        run: bun run --filter kova-electron-main test
+      - name: Desktop unit tests
+        run: bun run test:desktop

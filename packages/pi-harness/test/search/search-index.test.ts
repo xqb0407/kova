@@ -182,6 +182,28 @@ describe("windowTranscriptMessages aroundSeq", () => {
     expect(window.map((m) => m.seq)).toEqual([98, 99, 100]);
   });
 
+  test("isTurnStart：尾窗起点对齐到轮首，hasMore 仍按剩余行计算", () => {
+    const rows = Array.from({ length: 10 }, (_, i) => ({
+      seq: i,
+      role: i % 3 === 0 ? "user" : "assistant",
+    }));
+    const { window, meta } = windowTranscriptMessages(rows, {
+      tail: 4,
+      isTurnStart: (m: { role: string }) => m.role === "user",
+    });
+    // tail=4 起点是 seq=6（assistant）；回溯到轮首 seq=6? i=6 %3==0 user -> 本来即是 user
+    expect(window[0]!.seq).toBe(6);
+    // tail=5 起点 idx=5 assistant -> 回溯到 seq=3 user
+    const aligned = windowTranscriptMessages(rows, {
+      tail: 5,
+      isTurnStart: (m: { role: string }) => m.role === "user",
+    });
+    expect(aligned.window[0]!.seq).toBe(3);
+    expect(aligned.meta.firstSeq).toBe(3);
+    expect(aligned.meta.lastSeq).toBe(9);
+    expect(aligned.meta.hasMore).toBe(true);
+  });
+
   test("不传任何游标 = 全量（旧端不破）", () => {
     const { window, meta } = windowTranscriptMessages(messages, {});
     expect(window.length).toBe(100);

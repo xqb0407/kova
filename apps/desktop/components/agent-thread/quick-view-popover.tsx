@@ -578,7 +578,16 @@ const WorktreeSection: FC<{ threadId: string }> = ({ threadId }) => {
           <button
             type="button"
             onClick={() => {
-              focusPanelTab("review", { cwd: worktree.path });
+              focusPanelTab("review", {
+                cwd: worktree.path,
+                focus: undefined,
+                title: undefined,
+                checkpoint: undefined,
+                checkpointToHash: undefined,
+                checkpointPaths: undefined,
+                turnId: undefined,
+                turnIds: undefined,
+              });
               openAgentPanel();
             }}
             className={QV_ROW}
@@ -799,7 +808,16 @@ const GitSection: FC = () => {
                         onClick={() => {
                           setMenuRepo(null);
                           setActive(repo.root);
-                          focusPanelTab("review", { cwd: repo.cwd });
+                          focusPanelTab("review", {
+                            cwd: repo.cwd,
+                            focus: undefined,
+                            title: undefined,
+                            checkpoint: undefined,
+                            checkpointToHash: undefined,
+                            checkpointPaths: undefined,
+                            turnId: undefined,
+                            turnIds: undefined,
+                          });
                           openAgentPanel();
                         }}
                       >

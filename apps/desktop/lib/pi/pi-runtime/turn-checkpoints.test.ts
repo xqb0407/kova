@@ -4,6 +4,7 @@ import {
   renderedIndexOfLastUser,
   renderedIndexOfUserAt,
   TurnCheckpointTracker,
+  type ThreadCheckpointMeta,
   type TurnCheckpointDeps,
 } from "./turn-checkpoints";
 import type { PiAgentMessage, PiThreadSnapshot } from "./types";
@@ -97,6 +98,8 @@ function makeTracker(
     } | null;
     /** 逐次 fetch 的快照队列：begin 取第 0 个、settle 取第 1 个；缺省恒返回 snapshot */
     snapshots?: readonly (PiThreadSnapshot | undefined)[];
+    /** 轻量 meta 队列：begin 取第 0 个、settle 取第 1 个；设置后走 meta 路径 */
+    metas?: readonly (ThreadCheckpointMeta | undefined)[];
     /** settle 尾检：true = diff 完成后才发现并发 */
     recheckShared?: boolean | (() => Promise<boolean>);
   } = {},
@@ -112,6 +115,7 @@ function makeTracker(
   const pushes: { anchor: unknown; cp: Record<string, unknown> }[] = [];
   const turnStatusCalls: (string | null)[] = [];
   let fetchIndex = 0;
+  let metaIndex = 0;
   let turnStatusIndex = 0;
   const deps: TurnCheckpointDeps = {
     now: () => 42,
@@ -145,6 +149,16 @@ function makeTracker(
       }
       return snapshot;
     },
+    ...(patch.metas
+      ? {
+          fetchMeta: async (sid: string) => {
+            log.push(`meta:${sid}`);
+            const next = patch.metas![metaIndex];
+            metaIndex += 1;
+            return next;
+          },
+        }
+      : {}),
     saveHash: (tid, v) =>
       log.push(`save:${tid}:${v === null ? "null" : JSON.stringify(v)}`),
     loadHash: (tid) => {
@@ -284,6 +298,35 @@ describe("TurnCheckpointTracker", () => {
       "diff:/w:hash-1",
       "push:s1:0:1:3:1",
     ]);
+  });
+
+  test("轻量 meta：begin/settle 不拉整份快照，锚点用 pi-msg seq", async () => {
+    const { tracker, log, pushes } = makeTracker(undefined, {
+      metas: [
+        // begin：agent_start 时触发行还没落盘
+        { cwd: "/w", maxSeq: 1, lastVisibleUserSeq: null, lastVisibleRole: "assistant" },
+        // settle：本轮 user（seq 2）+ assistant（seq 3）已落盘
+        { cwd: "/w", maxSeq: 3, lastVisibleUserSeq: 2, lastVisibleRole: "assistant" },
+      ],
+    });
+    tracker.begin("s1", "turn-1");
+    await tick();
+    expect(log).toEqual([
+      "meta:s1",
+      "save:s1:null",
+      "create:/w:agent:s1:42",
+      'save:s1:{"cwd":"/w","hash":"hash-1","anchorIndex":null,"turnId":"turn-1"}',
+    ]);
+    tracker.settle("s1");
+    await tick();
+    await tick();
+    // 整条路径不应出现 fetch:s1（旧路径的整份快照）
+    expect(log.some((line) => line.startsWith("fetch:"))).toBe(false);
+    expect(log.at(-1)).toBe("push:s1:pi-msg:2:1:3:1");
+    expect(pushes[0]?.anchor).toEqual({
+      anchorIndex: null,
+      anchorMessageId: "pi-msg:2",
+    });
   });
 
   test("影子快照失败但附加根有编辑：仍落空 hash 卡（只保留逐文件回滚）", async () => {

@@ -30,6 +30,10 @@ import {
 } from "./image-rejection";
 import { sendEventChunk } from "../protocol/stream";
 import type { Running } from "../types";
+import {
+  acquireModelRequestSlot,
+  type GateQueueInfo,
+} from "./concurrency-gate";
 
 /** 一个逻辑轮次内共享的重试预算上限（429 与瞬时错误各自一条）。 */
 export const PROVIDER_RETRY_MAX_RETRIES = 10;
@@ -166,6 +170,8 @@ export type ProviderRetryController = {
    * 每次重试周期恰好触发一次（本项目扩展，用于收起前端重试卡片）。
    */
   onSettled?: () => void;
+  /** 全局模型并发闸门排队状态变化（主代理链路接前端「等待模型槽位」提示） */
+  onGateChange?: (info: GateQueueInfo) => void;
   /**
    * 拒图修复的请求真正出流（见到 start）时恰好回调一次：调用方把该模型记入
    * sticky 集合（Running.imageRejectionModels），后续轮次入口预剥图免必败首请求。
@@ -588,6 +594,19 @@ export function makeUiRetryController(
       );
     },
     onSettled: settle,
+    onGateChange: (info) => {
+      // 排队状态旁路直更（data-modelGate）：入队/位置变化/放行/取消都要发，
+      // 前端用它显示「等待模型槽位（第 N 位）」，而不是只转圈。
+      sendEventChunk(
+        run.threadId,
+        {
+          type: "data-modelGate",
+          id: "model-gate",
+          data: info,
+        },
+        run.sessionId,
+      );
+    },
   };
 }
 
@@ -622,94 +641,127 @@ export function createProviderRetryStream(
     let effectiveContext = context;
     for (;;) {
       if (options.signal?.aborted) throw requestAbortedError();
-      const attemptStartedAt = performance.now();
-      controller.onAttemptStart?.();
-      const inner = createStream(
-        {
-          ...(limitRepairTried ? withoutDerivedOutputLimit(options) : options),
-          maxRetries: 0,
-        },
-        effectiveContext,
-      );
-      let sawStart = false;
-      let firstDeltaSeen = false;
-      let retry:
-        | { error: ClassifiedAgentError; attempt: number }
-        | undefined;
-      let opaqueLimitRejection: ClassifiedAgentError | undefined;
-      let imageRejection: ClassifiedAgentError | undefined;
+      // 全局并发闸门：槽位只罩住实际 provider 流（不是整个 turn），流/重试
+      // 空档即释放，父轮等子代理时不会互相占槽死锁；重试退避不占槽。
+      const gateSessionId =
+        typeof (options as { sessionId?: unknown }).sessionId === "string" &&
+        (options as { sessionId?: string }).sessionId
+          ? (options as { sessionId: string }).sessionId
+          : undefined;
+      const release = await acquireModelRequestSlot(options.signal, {
+        sessionId: gateSessionId,
+        onQueuedChange: controller.onGateChange,
+      });
+      let outcome: "opaque" | "image" | "done" | "retry" | undefined;
+      let doneResult: AssistantMessage | undefined;
+      let retryOutcome: { error: ClassifiedAgentError; attempt: number } | undefined;
+      try {
+        if (options.signal?.aborted) throw requestAbortedError();
+        const attemptStartedAt = performance.now();
+        controller.onAttemptStart?.();
+        const inner = createStream(
+          {
+            ...(limitRepairTried ? withoutDerivedOutputLimit(options) : options),
+            maxRetries: 0,
+          },
+          effectiveContext,
+        );
+        let sawStart = false;
+        let firstDeltaSeen = false;
+        let retry:
+          | { error: ClassifiedAgentError; attempt: number }
+          | undefined;
+        let opaqueLimitRejection: ClassifiedAgentError | undefined;
+        let imageRejection: ClassifiedAgentError | undefined;
 
-      for await (const event of inner) {
-        if (
-          !firstDeltaSeen &&
-          (event.type === "text_delta" ||
-            event.type === "thinking_delta" ||
-            event.type === "toolcall_delta")
-        ) {
-          firstDeltaSeen = true;
-          controller.onFirstDelta?.({
-            sinceRequestMs: Math.round(performance.now() - attemptStartedAt),
-            deltaType: event.type,
-          });
+        for await (const event of inner) {
+          if (
+            !firstDeltaSeen &&
+            (event.type === "text_delta" ||
+              event.type === "thinking_delta" ||
+              event.type === "toolcall_delta")
+          ) {
+            firstDeltaSeen = true;
+            controller.onFirstDelta?.({
+              sinceRequestMs: Math.round(performance.now() - attemptStartedAt),
+              deltaType: event.type,
+            });
+          }
+          if (event.type === "start") {
+            sawStart = true;
+            // 新请求真的开始出流了：收起可能挂着倒计时的重试卡片
+            controller.onSettled?.();
+            // 拒图修复的请求出流成功：sticky 记账（每请求恰好一次）
+            if (imageRepairTried && !imageRecoveryNoted) {
+              imageRecoveryNoted = true;
+              controller.onImageFallbackRecovered?.();
+            }
+          }
+          if (
+            !sawStart &&
+            event.type === "error" &&
+            event.reason === "error"
+          ) {
+            const errorMessage =
+              typeof event.error.errorMessage === "string"
+                ? event.error.errorMessage
+                : event.error;
+            const error = classifyProviderError(
+              errorMessage,
+              controller.status?.(),
+            );
+            if (!limitRepairTried && isOpaqueBadRequest(error)) {
+              opaqueLimitRejection = error;
+              break;
+            }
+            if (!imageRepairTried && shouldAttemptImageRepair(error, effectiveContext, controller.status?.())) {
+              imageRejection = error;
+              break;
+            }
+            const attempt = controller.claim(error, "request");
+            if (attempt !== undefined) {
+              retry = { error, attempt };
+              break;
+            }
+          }
+          const forwardedEvent =
+            event.type === "error" &&
+            event.reason === "error" &&
+            controller.status?.() === 429
+              ? { ...event, error: normalizeRateLimitMessage(event.error) }
+              : event;
+          if (event.type === "error") controller.onSettled?.();
+          outer.push(forwardedEvent);
         }
-        if (event.type === "start") {
-          sawStart = true;
-          // 新请求真的开始出流了：收起可能挂着倒计时的重试卡片
-          controller.onSettled?.();
-          // 拒图修复的请求出流成功：sticky 记账（每请求恰好一次）
-          if (imageRepairTried && !imageRecoveryNoted) {
-            imageRecoveryNoted = true;
-            controller.onImageFallbackRecovered?.();
-          }
+
+        if (opaqueLimitRejection) {
+          // 排空已结束的流，避免带延迟清理的 provider 与修补请求重叠，
+          // 与下面的重试路径同理。
+          await inner.result();
+          outcome = "opaque";
+        } else if (imageRejection) {
+          await inner.result();
+          outcome = "image";
+        } else if (!retry) {
+          doneResult = await inner.result();
+          outcome = "done";
+        } else {
+          // 失败事件已经结束了这个内层流。await 它的 result，让带延迟清理的
+          // provider 不与重试重叠。
+          await inner.result();
+          retryOutcome = retry;
+          outcome = "retry";
         }
-        if (
-          !sawStart &&
-          event.type === "error" &&
-          event.reason === "error"
-        ) {
-          const errorMessage =
-            typeof event.error.errorMessage === "string"
-              ? event.error.errorMessage
-              : event.error;
-          const error = classifyProviderError(
-            errorMessage,
-            controller.status?.(),
-          );
-          if (!limitRepairTried && isOpaqueBadRequest(error)) {
-            opaqueLimitRejection = error;
-            break;
-          }
-          if (!imageRepairTried && shouldAttemptImageRepair(error, effectiveContext, controller.status?.())) {
-            imageRejection = error;
-            break;
-          }
-          const attempt = controller.claim(error, "request");
-          if (attempt !== undefined) {
-            retry = { error, attempt };
-            break;
-          }
-        }
-        const forwardedEvent =
-          event.type === "error" &&
-          event.reason === "error" &&
-          controller.status?.() === 429
-            ? { ...event, error: normalizeRateLimitMessage(event.error) }
-            : event;
-        if (event.type === "error") controller.onSettled?.();
-        outer.push(forwardedEvent);
+      } finally {
+        release();
       }
 
-      if (opaqueLimitRejection) {
-        // 排空已结束的流，避免带延迟清理的 provider 与修补请求重叠，
-        // 与下面的重试路径同理。
-        await inner.result();
+      if (outcome === "opaque") {
         if (options.signal?.aborted) throw requestAbortedError();
         limitRepairTried = true;
         continue;
       }
-
-      if (imageRejection) {
-        await inner.result();
+      if (outcome === "image") {
         if (options.signal?.aborted) throw requestAbortedError();
         imageRepairTried = true;
         // 从原始 context 剥（幂等）：无论此前是否发生过其它修补
@@ -720,9 +772,8 @@ export function createProviderRetryStream(
         );
         continue;
       }
-
-      if (!retry) {
-        const result = await inner.result();
+      if (outcome === "done") {
+        const result = doneResult!;
         const finalResult =
           result.stopReason === "error" && controller.status?.() === 429
             ? normalizeRateLimitMessage(result)
@@ -730,30 +781,27 @@ export function createProviderRetryStream(
         outer.end(finalResult);
         return;
       }
-
-      // 失败事件已经结束了这个内层流。await 它的 result，让带延迟清理的
-      // provider 不与重试重叠。
-      await inner.result();
+      if (outcome !== "retry" || !retryOutcome) continue;
       const delayMs =
-        retry.error.code === "PROVIDER_RATE_LIMITED"
+        retryOutcome.error.code === "PROVIDER_RATE_LIMITED"
           ? providerRateLimitDelayMs(
-              retry.attempt,
+              retryOutcome.attempt,
               controller.headers(),
               undefined,
               undefined,
-              retry.error.message,
+              retryOutcome.error.message,
             )
           : providerSetupRetryDelayMs(
-              retry.attempt,
+              retryOutcome.attempt,
               undefined,
               controller.headers(),
               undefined,
-              retry.error.message,
+              retryOutcome.error.message,
             );
       controller.onRetry?.({
-        error: retry.error,
+        error: retryOutcome.error,
         phase: "request",
-        attempt: retry.attempt,
+        attempt: retryOutcome.attempt,
         delayMs,
       });
       try {

@@ -567,8 +567,8 @@ const EMPTY_TEXT_PART = Object.freeze({
  * 逐字动画的长度闸门：动画节点数随正文线性涨（char 分词时每个字符一个
  * span，word 分词中文也会切出巨型 token），且每帧都要重新过 rehype 管线。
  * 短回答开着提升观感；正文一长就整段关掉（fadeIn 是纯装饰，关掉不改变
- * 内容，只回到普通 markdown 渲染）。20k 大约是「一屏读不完」的量级。
- */
+ * 内容，只回到普通 markdown 渲染）。20k 大约是「一屏读不完」的量级；
+ * 阈值不宜再下调——那是用户能直接看到的观感变化，性能收益远小于体验损失。 */
 const ANIMATION_MAX_CHARS = 20_000;
 
 /** 流式动画配置：必须是模块级常量。Streamdown 的外层 memo 用引用比较
