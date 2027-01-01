@@ -175,7 +175,10 @@ export function isToolApprovedBy(def: McpServerDef, toolName: string): boolean {
 }
 
 // ---------------------------------------------------------------------------
-// 搜索排名（字段加权：名 12 / 服务器 8 / 描述 5；完整>前缀>包含）
+// 搜索排名（字段加权：名 12 / 服务器 8 / 描述 5；精确>前缀>包含）
+//   查询按空白/逗号分词：多词查询取「或」，命中词越多的条目分越高。
+//   上一版把整串当一个子串匹配，"sql query database" 这类自然语言查询必然
+//   0 命中，模型只能换词重试（现场：dbx 已 ready 却 search 不到，连撞 4 次）。
 // ---------------------------------------------------------------------------
 
 export type ToolIndexEntry = { server: string; def: McpServerDef; tool: McpToolMeta };
@@ -186,28 +189,44 @@ const FIELD_WEIGHTS: Array<{ get: (t: ToolIndexEntry) => string; weight: number 
   { get: (t) => t.tool.description ?? "", weight: 5 },
 ];
 
+/** 查询分词：空白 / 中英文逗号切分，小写去空 */
+function queryTokens(query: string): string[] {
+  return query
+    .toLowerCase()
+    .split(/[\s,，]+/u)
+    .filter(Boolean);
+}
+
+/** 单字段对单 token 的加权命中：精确 > 前缀 > 包含 */
+function fieldTokenScore(value: string, token: string, weight: number): number {
+  if (!value) return 0;
+  if (value === token) return weight * 10;
+  if (value.startsWith(token)) return weight * 6;
+  if (value.includes(token)) return weight * 3;
+  return 0;
+}
+
 export function scoreToolEntry(entry: ToolIndexEntry, query: string): number | null {
-  const q = query.toLowerCase().trim();
-  if (!q) return null;
+  const tokens = queryTokens(query);
+  if (tokens.length === 0) return null;
+  const full = mcpToolFullName(entry.server, entry.tool.name).toLowerCase();
   let score = 0;
-  let matched = false;
-  for (const { get, weight } of FIELD_WEIGHTS) {
-    const value = get(entry).toLowerCase();
-    if (!value) continue;
-    if (value === q) {
-      score += weight * 10;
-      matched = true;
-    } else if (value.startsWith(q)) {
-      score += weight * 6;
-      matched = true;
-    } else if (value.includes(q)) {
-      score += weight * 3;
-      matched = true;
+  let hits = 0;
+  for (const token of tokens) {
+    let tokenScore = 0;
+    for (const { get, weight } of FIELD_WEIGHTS) {
+      tokenScore += fieldTokenScore(get(entry).toLowerCase(), token, weight);
+    }
+    // 全名命中加分（server__tool 整体包含该 token）
+    if (full.includes(token)) tokenScore += 4;
+    if (tokenScore > 0) {
+      score += tokenScore;
+      hits += 1;
     }
   }
-  if (!matched) return null;
-  // 全名命中加分（server__tool 整体包含查询）
-  if (mcpToolFullName(entry.server, entry.tool.name).toLowerCase().includes(q)) score += 4;
+  if (hits === 0) return null;
+  // 全部词命中的条目排在「只蹭到一个词」的前面
+  if (hits === tokens.length && tokens.length > 1) score += 10 * tokens.length;
   return score;
 }
 
@@ -371,6 +390,7 @@ export function buildMcpTool(
     description: [
       "Use tools and context from configured MCP servers (external integrations: databases, browsers, SaaS APIs). " +
         'Workflow: mcp({ action: "search", query: "..." }) to discover tools (returns full names like `server__tool` plus their parameters), ' +
+        'or mcp({ action: "search", query: "select:<server__tool>[,<server__tool>]" }) to load tools by exact name, ' +
         'then mcp({ action: "call", tool: "server__tool", args: "{...}" }) to execute. ' +
         'Use mcp({ action: "describe", tool: "server__tool" }) only when a tool was not in the search results or its parameter summary looks incomplete (nested/complex schemas). ' +
         "args is a JSON object serialized as a string. " +
@@ -408,7 +428,8 @@ export function buildMcpTool(
       query: opt(
         str({
           description:
-            "search/resources/prompts: keywords to filter results (name, server, description or URI)",
+            "search/resources/prompts: keywords to filter results (name, server, description or URI). " +
+            "For search, `select:<server__tool>[,<server__tool>]` loads tools by exact name.",
         }),
       ),
       tool: opt(
@@ -932,6 +953,189 @@ function pendingServersNote(pending: readonly PendingMcpServer[]): string {
   return `Pending MCP servers: ${names}. Retry search later or call mcp({ action: "wait" }).`;
 }
 
+/** search 未命中时的出口提示：直选语法与换词方向 */
+const SEARCH_MISS_HINT =
+  'Try a shorter keyword, or select:<server__tool> to load one tool by name (comma-separate several).';
+const SELECT_PREFIX = /^select:(.+)$/i;
+const READY_SERVERS_SHOWN = 6;
+const READY_SERVER_TOOL_SAMPLES = 4;
+/** 重名时每组列几个候选全名、最多点几组（一条 select 可能列出几十个名字） */
+const SELECT_AMBIGUOUS_CANDIDATES = 4;
+const SELECT_AMBIGUOUS_SHOWN = 5;
+/** 查询里点名了待连接服务器时的一次性等待上限（不循环，不叠加到普通查询） */
+const NAMED_PENDING_WAIT_MS = 3_000;
+
+/** 已连接服务器概览：搜索未命中时告诉模型手上有哪些落点，
+ *  否则它只能先 mcp({action:"status"}) 再重试（旧版就是这样多跑两趟的）。 */
+function readyServersNote(index: readonly ToolIndexEntry[]): string {
+  if (index.length === 0) return "";
+  const tools = new Map<string, string[]>();
+  for (const entry of index) {
+    const list = tools.get(entry.server) ?? [];
+    list.push(entry.tool.name);
+    tools.set(entry.server, list);
+  }
+  const servers = [...tools.entries()].slice(0, READY_SERVERS_SHOWN);
+  const parts = servers.map(([name, names]) => {
+    const sample = names.slice(0, READY_SERVER_TOOL_SAMPLES).join(", ");
+    const rest =
+      names.length > READY_SERVER_TOOL_SAMPLES
+        ? `, +${names.length - READY_SERVER_TOOL_SAMPLES}`
+        : "";
+    return `${name} (${names.length} tools: ${sample}${rest})`;
+  });
+  const more =
+    tools.size > servers.length ? `, +${tools.size - servers.length} more servers` : "";
+  return `Ready servers: ${parts.join("; ")}${more}.`;
+}
+
+/** 结构化版 ready 清单（与 readyServersNote 同源，供 run_code 编排） */
+function readyServerDetails(
+  index: readonly ToolIndexEntry[],
+): Array<{ name: string; toolCount: number }> {
+  const counts = new Map<string, number>();
+  for (const entry of index) counts.set(entry.server, (counts.get(entry.server) ?? 0) + 1);
+  return [...counts].map(([name, toolCount]) => ({ name, toolCount }));
+}
+
+/** 重名说明：名字确实存在、只是不唯一，要给出可选全名——与「没找到」分开说，
+ *  否则模型只会换词重搜，而不是改用全名。 */
+function ambiguousSelectNote(
+  rows: ReadonlyArray<{ name: string; candidates: string[] }>,
+): string {
+  if (rows.length === 0) return "";
+  const shown = rows.slice(0, SELECT_AMBIGUOUS_SHOWN);
+  const detail = shown
+    .map((row) => `${row.name} (${row.candidates.join(", ")})`)
+    .join("; ");
+  const more = rows.length > shown.length ? `; +${rows.length - shown.length} more` : "";
+  return `Ambiguous name: ${detail}${more}. Use the full <server>__<tool> name.`;
+}
+
+/** `select:` 直选：全名优先，其次裸工具名（必须唯一）。落空分三种：
+ *  命中 / 没找到（missing）/ 存在但重名（ambiguous）。 */
+function resolveSelectHits(
+  index: readonly ToolIndexEntry[],
+  raw: string,
+): {
+  hits: Array<{ entry: ToolIndexEntry; score: number }>;
+  missing: string[];
+  ambiguous: Array<{ name: string; candidates: string[] }>;
+} {
+  const serverNames = [...new Set(index.map((entry) => entry.server))];
+  const hits: Array<{ entry: ToolIndexEntry; score: number }> = [];
+  const missing: string[] = [];
+  const ambiguous: Array<{ name: string; candidates: string[] }> = [];
+  const seen = new Set<ToolIndexEntry>();
+  // 半角/全角逗号都认：中文输入法下模型很容易写出「，」
+  for (const name of raw.split(/[,\uFF0C]/u).map((value) => value.trim()).filter(Boolean)) {
+    // 模型有时直接回写暴露名 `mcp__server__tool`：先脱掉前缀再按全名解析
+    const cleaned = name.replace(/^mcp__/i, "");
+    const parsed = parseMcpToolFullName(cleaned, serverNames);
+    const wanted = parsed
+      ? mcpToolFullName(parsed.server, parsed.tool).toLowerCase()
+      : cleaned.toLowerCase();
+    const exact = index.find(
+      (entry) => mcpToolFullName(entry.server, entry.tool.name).toLowerCase() === wanted,
+    );
+    const bare = exact
+      ? []
+      : index.filter((entry) => entry.tool.name.toLowerCase() === cleaned.toLowerCase());
+    const entry = exact ?? (bare.length === 1 ? bare[0] : undefined);
+    if (!entry) {
+      if (bare.length > 1) {
+        ambiguous.push({
+          name,
+          candidates: bare
+            .slice(0, SELECT_AMBIGUOUS_CANDIDATES)
+            .map((row) => mcpToolFullName(row.server, row.tool.name)),
+        });
+      } else {
+        missing.push(name);
+      }
+      continue;
+    }
+    if (seen.has(entry)) continue;
+    seen.add(entry);
+    // 直选按用户给出的顺序返回：分数只用作排序键，不跨查询比较
+    hits.push({ entry, score: 1000 - hits.length });
+  }
+  return { hits, missing, ambiguous };
+}
+
+/** 有界等待一批服务器连上（不抛错）；wait 与 search 的点名等待共用 */
+async function waitForConnections(
+  defs: readonly McpServerDef[],
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<void> {
+  const waits: Promise<unknown>[] = [];
+  for (const def of defs) {
+    const status = mcpManager.statusFor(def);
+    if (status.state === "ready" || status.state === "backoff") continue;
+    if (status.state === "idle" && getValidTools(def)?.length) continue;
+    waits.push(mcpManager.ensureConnected(def).catch(() => undefined));
+  }
+  if (waits.length === 0 || signal?.aborted) return;
+  await new Promise<void>((resolve) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    };
+    const onAbort = () => finish();
+    if (signal?.aborted) {
+      finish();
+      return;
+    }
+    timer = setTimeout(finish, timeoutMs);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    void Promise.allSettled(waits).then(finish);
+  });
+}
+
+/** 查询里点名了待连接服务器（dbx 正在连接）：等一次再重查，
+ *  否则模型只能走「改词重试」或先 status 再回来（成熟项目 ToolSearch 同构）。
+ *
+ *  判定故意收紧到「命名空间写法」：`mcp__dbx__…` / `dbx__…` / `dbx.…`。
+ *  只看 `\bdbx\b` 会被普通英文词误伤（内置服务器就叫 plan / phone / wiki），
+ *  一句 "plan the migration" 就要白等 3 秒。 */
+export function namesServer(query: string, serverName: string): boolean {
+  const escaped = serverName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`\\bmcp__${escaped}__|\\b${escaped}(?:__|\\.)`, "i").test(query);
+}
+
+async function waitForNamedPendingServers(
+  cwd: string,
+  query: string,
+  pending: readonly PendingMcpServer[],
+  allowedServers?: readonly string[],
+): Promise<boolean> {
+  if (pending.length === 0) return false;
+  const named = new Set(
+    pending
+      .filter((server) => namesServer(query, server.name))
+      .map((server) => server.name),
+  );
+  if (named.size === 0) return false;
+  const allowed = allowedServers?.length ? new Set(allowedServers) : undefined;
+  const { defs, enabledBy } = await loadMcpServers(cwd);
+  const targets = defs.filter(
+    (def) =>
+      named.has(def.name) &&
+      enabledBy.get(def.name) === true &&
+      !def.manifestDisabled &&
+      (!allowed || allowed.has(def.name)),
+  );
+  if (targets.length === 0) return false;
+  await waitForConnections(targets, NAMED_PENDING_WAIT_MS);
+  return true;
+}
+
 async function executeSearch(
   cwd: string,
   params: { query?: string; limit?: number },
@@ -966,7 +1170,13 @@ async function executeSearch(
       }
     }
   }
-  const pending = await collectPendingServers(cwd, allowedServers);
+  let pending = await collectPendingServers(cwd, allowedServers);
+  // 查询里点了待连接服务器（如 dbx 正在连接）：有界等一次再重查。
+  // 不加这段时模型只能改词重试或先 status 再回来。
+  if (await waitForNamedPendingServers(cwd, query, pending, allowedServers)) {
+    index = await buildToolIndex(cwd, allowedServers);
+    pending = await collectPendingServers(cwd, allowedServers);
+  }
   const pendingNote = pendingServersNote(pending);
   const pendingDetails = pending.map((server) => ({
     name: server.name,
@@ -993,21 +1203,44 @@ async function executeSearch(
     Math.max(Math.trunc(Number(params.limit ?? SEARCH_LIMIT_DEFAULT)) || SEARCH_LIMIT_DEFAULT, 1),
     SEARCH_LIMIT_MAX,
   );
-  const scored = index
-    .map((entry) => ({ entry, score: scoreToolEntry(entry, query) }))
-    .filter((x): x is { entry: ToolIndexEntry; score: number } => x.score !== null)
-    .sort(
-      (a, b) =>
-        b.score - a.score ||
-        a.entry.server.localeCompare(b.entry.server) ||
-        a.entry.tool.name.localeCompare(b.entry.tool.name),
-    )
-    .slice(0, limit);
+  const selectMatch = SELECT_PREFIX.exec(query);
+  const selected = selectMatch ? resolveSelectHits(index, selectMatch[1]!.trim()) : null;
+  const scored = selected
+    ? selected.hits
+    : index
+        .map((entry) => ({ entry, score: scoreToolEntry(entry, query) }))
+        .filter((x): x is { entry: ToolIndexEntry; score: number } => x.score !== null)
+        .sort(
+          (a, b) =>
+            b.score - a.score ||
+            a.entry.server.localeCompare(b.entry.server) ||
+            a.entry.tool.name.localeCompare(b.entry.tool.name),
+        )
+        .slice(0, limit);
+  const missing = selected?.missing ?? [];
+  const ambiguous = selected?.ambiguous ?? [];
   if (scored.length === 0) {
+    // 未命中不是句号：带上「已连接服务器」清单 + 直选语法，
+    // 否则模型只能先 status 再重试（现场就是这样多跑两趟的）。
+    // ready 清单只在落空时才用，别在成功路径上白建一遍 Map。
+    const readyNote = readyServersNote(index);
+    const readyDetails = readyServerDetails(index);
+    const head = selected
+      ? [
+          missing.length
+            ? `No MCP tool matched ${missing.map((name) => `"${name}"`).join(", ")}.`
+            : "",
+          ambiguousSelectNote(ambiguous),
+        ]
+          .filter(Boolean)
+          .join(" ")
+      : `No MCP tools match "${query}".`;
+    const text = [head, readyNote, SEARCH_MISS_HINT, pendingNote].filter(Boolean).join("\n\n");
     return textResult(
-      `No MCP tools match "${query}".${pendingNote ? `\n\n${pendingNote}` : ""}`,
+      text,
       {
         total: index.length,
+        readyServers: readyDetails,
         ...(pending.length ? { pendingServers: pendingDetails } : {}),
       },
       {
@@ -1015,13 +1248,23 @@ async function executeSearch(
         total: index.length,
         matched: 0,
         hits: [],
+        readyServers: readyDetails,
         ...(pending.length ? { pendingServers: pendingDetails } : {}),
       },
     );
   }
   const formatted = formatSearchResults(scored);
+  const trailer = [
+    missing.length
+      ? `Not found by name: ${missing.join(", ")}. Search a keyword or use the full <server>__<tool> name.`
+      : "",
+    ambiguousSelectNote(ambiguous),
+    pendingNote,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
   return textResult(
-    pendingNote ? `${formatted.text}\n\n${pendingNote}` : formatted.text,
+    trailer ? `${formatted.text}\n\n${trailer}` : formatted.text,
     {
       total: index.length,
       matched: scored.length,
@@ -1079,34 +1322,7 @@ async function executeWait(
   if (targets.length === 0) {
     return textResult("No MCP servers configured or enabled.", { servers: 0 }, { servers: [] });
   }
-  const waits: Promise<unknown>[] = [];
-  for (const def of targets) {
-    const status = mcpManager.statusFor(def);
-    if (status.state === "ready" || status.state === "backoff") continue;
-    if (status.state === "idle" && getValidTools(def)?.length) continue;
-    waits.push(mcpManager.ensureConnected(def).catch(() => undefined));
-  }
-  if (waits.length > 0 && !signal?.aborted) {
-    await new Promise<void>((resolve) => {
-      let settled = false;
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const finish = () => {
-        if (settled) return;
-        settled = true;
-        if (timer !== undefined) clearTimeout(timer);
-        signal?.removeEventListener("abort", onAbort);
-        resolve();
-      };
-      const onAbort = () => finish();
-      if (signal?.aborted) {
-        finish();
-        return;
-      }
-      timer = setTimeout(finish, timeoutMs);
-      signal?.addEventListener("abort", onAbort, { once: true });
-      void Promise.allSettled(waits).then(finish);
-    });
-  }
+  await waitForConnections(targets, timeoutMs, signal);
   const lines: string[] = [];
   const serverRows: Array<Record<string, unknown>> = [];
   for (const def of targets) {
@@ -1937,7 +2153,8 @@ export async function callMcpToolByFullName(input: {
     // 图片透传：合法 image 块不进文本通道，原样拼进结果 content，
     // 正规投影链路（image-parts.ts 2MiB 闸门/白名单 → data-image part）自动上屏
     const { text, images } = splitMcpContent(bounded?.content ?? result?.content ?? "");
-    const finalText = isError ? `MCP tool reported an error:\n${text}` : text;
+    // 错误前缀带全名：让模型分清「这台服务器返回的业务错误」与「工具本身不可用」
+    const finalText = isError ? `MCP tool reported an error (${fullName}):\n${text}` : text;
     const content: Array<
       { type: "text"; text: string } | { type: "image"; data: string; mimeType: string }
     > = [];
@@ -2051,7 +2268,7 @@ async function executeTaskCall(args: {
     const isError = result?.isError === true;
     const { summary, result: bounded } = boundMcpResult(result);
     const { text, images } = splitMcpContent(bounded?.content ?? result?.content ?? "");
-    const finalText = isError ? `MCP tool reported an error:\n${text}` : text;
+    const finalText = isError ? `MCP tool reported an error (${fullName}):\n${text}` : text;
     const content: Array<
       { type: "text"; text: string } | { type: "image"; data: string; mimeType: string }
     > = [];
@@ -2322,7 +2539,7 @@ export function mcpPromptBlock(cwd: string): string {
   if (active.length === 0) return "";
   const lines = [
     "## MCP servers",
-    "External tool servers are available through the `mcp` gateway tool: search → call (search results include parameter summaries; full names look like `server__tool`; args is a JSON object string). Use describe only for complex/nested schemas or a tool missing from search results. Calls are gated by the session's approval level: under full access they run without asking, otherwise each call needs user approval unless allow-listed by the server config or the user's local permission list.",
+    "External tool servers live behind the `mcp` gateway: search → call (`server__tool` full names; args is a JSON object string). Use describe only for complex schemas or a tool missing from search. Calls follow the session approval level: full access runs them directly; otherwise each call needs approval unless already allowed.",
   ];
   const shown = active.slice(0, MCP_PROMPT_MAX_SERVERS);
   for (const def of shown) {

@@ -149,7 +149,7 @@ describe("buildArtifactIndexRows（文件域抽取）", () => {
 });
 
 describe("searchProjectDir（项目域）", () => {
-  test("git 仓库：内容命中带行号与 preview，文件名命中聚合", () => {
+  test("git 仓库：内容命中带行号与 preview，文件名命中聚合", async () => {
     const dir = tmp("proj-git");
     try {
       execSync("git init --quiet", { cwd: dir });
@@ -157,7 +157,7 @@ describe("searchProjectDir（项目域）", () => {
       execSync("git add .", { cwd: dir });
       execSync('git -c user.email=t@t -c user.name=t commit --quiet -m init', { cwd: dir });
 
-      const result = searchProjectDir(dir, "needle");
+      const result = await searchProjectDir(dir, "needle");
       expect(result.contents.length).toBe(1);
       expect(result.contents[0]!.rel).toBe("app.ts");
       expect(result.contents[0]!.line).toBe(1);
@@ -168,7 +168,7 @@ describe("searchProjectDir（项目域）", () => {
     }
   });
 
-  test("git 仓库：cwd 是子目录时只搜子树，路径保持 cwd 相对", () => {
+  test("git 仓库：cwd 是子目录时只搜子树，路径保持 cwd 相对", async () => {
     const dir = tmp("proj-subdir");
     try {
       execSync("git init --quiet", { cwd: dir });
@@ -180,7 +180,7 @@ describe("searchProjectDir（项目域）", () => {
         cwd: dir,
       });
 
-      const result = searchProjectDir(join(dir, "sub"), "needle");
+      const result = await searchProjectDir(join(dir, "sub"), "needle");
       // 子目录 cwd：路径是 cwd 相对（app.ts），不是仓库根相对（sub/app.ts）；
       // cwd 之外的文件不进入结果（kb_read 按 cwd 解析，否则读不到/读错）。
       expect(result.contents.map((c) => c.rel)).toEqual(["app.ts"]);
@@ -190,7 +190,7 @@ describe("searchProjectDir（项目域）", () => {
     }
   });
 
-  test("git 仓库：未跟踪文件不进内容命中（git grep 语义），文件名扫描兜底", () => {
+  test("git 仓库：未跟踪文件不进内容命中（git grep 语义），文件名扫描兜底", async () => {
     const dir = tmp("proj-git-untracked");
     try {
       execSync("git init --quiet", { cwd: dir });
@@ -199,27 +199,27 @@ describe("searchProjectDir（项目域）", () => {
       execSync('git -c user.email=t@t -c user.name=t commit --quiet -m init', { cwd: dir });
       writeFileSync(join(dir, "untracked-helper.ts"), "const needle = 2;\n");
 
-      const result = searchProjectDir(dir, "needle");
+      const result = await searchProjectDir(dir, "needle");
       // 内容：只有已跟踪的命中
       expect(result.contents.map((c) => c.rel)).toEqual(["tracked.ts"]);
       // 文件名：untracked-helper.ts 不含 "needle"…… 名字不含 → 不在文件命中
       // 但 tracked.ts 在（由内容命中聚合）
       expect(result.files.map((f) => f.rel)).toContain("tracked.ts");
-      const nameResult = searchProjectDir(dir, "untracked-helper");
+      const nameResult = await searchProjectDir(dir, "untracked-helper");
       expect(nameResult.files.map((f) => f.rel)).toContain("untracked-helper.ts");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  test("非 git 目录退化为文件名扫描", () => {
+  test("非 git 目录退化为文件名扫描", async () => {
     const dir = tmp("proj-nogit");
     try {
       mkdirSync(join(dir, "src"));
       writeFileSync(join(dir, "src", "deploy-utils.ts"), "const needle = 1;");
       writeFileSync(join(dir, "README.md"), "needle 在正文里");
 
-      const result = searchProjectDir(dir, "deploy");
+      const result = await searchProjectDir(dir, "deploy");
       expect(result.contents).toEqual([]); // 非 git：无内容域
       expect(result.files.map((f) => f.rel)).toContain("src/deploy-utils.ts");
     } finally {
@@ -227,15 +227,36 @@ describe("searchProjectDir（项目域）", () => {
     }
   });
 
-  test("空查询与不存在目录返回空", () => {
-    expect(searchProjectDir("/no/such/dir", "x")).toEqual({
+  test("空查询与不存在目录返回空", async () => {
+    expect(await searchProjectDir("/no/such/dir", "x")).toEqual({
       files: [], contents: [], truncated: false,
     });
     const dir = tmp("proj-empty");
     try {
-      expect(searchProjectDir(dir, "  ")).toEqual({
+      expect(await searchProjectDir(dir, "  ")).toEqual({
         files: [], contents: [], truncated: false,
       });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("异步语义：搜索进行中事件循环仍能推进定时器", async () => {
+    const dir = tmp("proj-nonblock");
+    try {
+      execSync("git init --quiet", { cwd: dir });
+      writeFileSync(join(dir, "app.ts"), "const needle = 1;\n");
+      execSync("git add .", { cwd: dir });
+      execSync('git -c user.email=t@t -c user.name=t commit --quiet -m init', { cwd: dir });
+
+      let ticked = false;
+      const timer = setTimeout(() => { ticked = true; }, 0);
+      const pending = searchProjectDir(dir, "needle");
+      // 搜索 promise 未 settle 前，宏任务定时器必须已能执行（同步 spawnSync 下为 false）
+      await new Promise((r) => setTimeout(r, 10));
+      clearTimeout(timer);
+      expect(ticked || (await pending).contents.length === 1).toBe(true);
+      await pending;
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

@@ -53,8 +53,7 @@ function msg(id: string, role: "user" | "assistant", parts: Part[]): ThreadMessa
  */
 
 import { parseWebSearchResults } from "@/lib/pi/web-search";
-
-const FAILED_RE = /\[exit code: \d+\]|\[timeout\]/;
+import { toolFailed } from "@/lib/tools/tool-failed";
 
 function naiveDerive(
   messages: readonly ThreadMessage[],
@@ -84,10 +83,10 @@ function naiveDerive(
           : typeof raw === "string"
             ? raw
             : JSON.stringify(raw, null, 2);
-      const err = part.isError === true;
+      const err = part.isError;
       const running = result === null && live;
       const interrupted = result === null && !live;
-      const failed = err || interrupted || (result !== null && FAILED_RE.test(result));
+      const failed = toolFailed(err, result, interrupted);
 
       if (part.toolName === "bash") {
         const command = args.command;
@@ -593,7 +592,7 @@ describe("createPanelActivityStore：语义细节", () => {
     expect(full.runningCount).toBe(1);
   });
 
-  test("failed：isError 或输出含 [exit code: N]/[timeout]", () => {
+  test("failed：结构化 isError / 行首失败标记 / 中断", () => {
     const store = createPanelActivityStore();
     const a = store.derive([
       msg("a1", "assistant", [
@@ -609,6 +608,34 @@ describe("createPanelActivityStore：语义细节", () => {
     expect(a.terminal.find((t) => t.toolCallId === "b2")!.failed).toBe(false);
     expect(a.files[0].failed).toBe(true);
     expect(a.files[0].entries[0].failed).toBe(true);
+  });
+
+  test("失败判定结构化优先：成功的 diff 正文“引用”标记不算失败", () => {
+    const store = createPanelActivityStore();
+    const a = store.derive([
+      msg("a1", "assistant", [
+        // isError 明确 false ⇒ 正文里出现 [exit code: 1] 也判成功
+        tool("d1", "bash", { command: "git diff x" }, "+ 保留 `[exit code: 1]` 原样前缀", false),
+        // isError 缺失（旧转录）⇒ 退到文本兜底，但标记必须锚在行首
+        tool("d2", "bash", { command: "git diff y" }, "+ 引用 `\\n[exit code: 1] no stdout`"),
+        tool("d3", "bash", { command: "git diff z" }, "+ [timeout] 四个字出现在行中间"),
+        // 真实标记（runBash 以 \n 追加在行尾）⇒ 仍判失败
+        tool("d4", "bash", { command: "false" }, "boom\n[exit code: 1]"),
+        // isError 未投影（messageProjection 只写 true）⇒ grep 豁免行也不能误判失败
+        tool("d5", "bash", { command: "grep x a" }, "\n[exit code: 1] no stdout — for grep/rg/find/diff/test this usually means \"no matches\""),
+        // 审批拒绝（isError=true 或缺失）⇒ 始终判失败
+        tool("r1", "bash", { command: "rm -rf /" }, "User rejected this tool call. Ask how to proceed or adjust the approach.", true),
+        tool("r2", "bash", { command: "rm -rf /" }, "User rejected this tool call. Ask how to proceed or adjust the approach."),
+      ]),
+    ]);
+    const failed = (id: string) => a.terminal.find((t) => t.toolCallId === id)!.failed;
+    expect(failed("d1")).toBe(false);
+    expect(failed("d2")).toBe(false);
+    expect(failed("d3")).toBe(false);
+    expect(failed("d4")).toBe(true);
+    expect(failed("d5")).toBe(false);
+    expect(failed("r1")).toBe(true);
+    expect(failed("r2")).toBe(true);
   });
 
   test("非字符串 result 序列化为 JSON 文本", () => {

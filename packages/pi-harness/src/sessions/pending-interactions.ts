@@ -23,8 +23,7 @@
  * 卡片只走直播流——不阻塞发起本身；Inbox 仍会按 threadId 建投影，结算时按
  * interactionId 兜底收口。
  */
-import { appendFileSync } from "node:fs";
-import { sessionPath } from "../storage/storage";
+import { appendTranscriptRow } from "./transcript";
 import { logErr } from "../log";
 import { sendEventChunk } from "../protocol/stream";
 import type { InteractionResolution, PendingInteraction } from "pi-protocol";
@@ -54,7 +53,7 @@ export function sessionForThread(threadId: string): string | undefined {
 
 function appendRow(sessionId: string, row: Record<string, unknown>): void {
   try {
-    appendFileSync(sessionPath(sessionId), JSON.stringify(row) + "\n");
+    appendTranscriptRow(sessionId, row);
   } catch (err) {
     // 落行失败不吞挂起本身：卡片照常直播、结算照常唤醒，只丢跨重启恢复能力
     logErr("pending-interaction row append failed:", err);

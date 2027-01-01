@@ -124,6 +124,10 @@ export type SessionPrefsRow = {
   goalMaxDuration: string | null;
   /** 项目归属（NULL = 普通任务/旧会话/远程会话） */
   projectId: string | null;
+  /** 索引行补充（thread_snapshot 直接读 session_get，不再全表 sessionList） */
+  archived?: number;
+  messageCount?: number;
+  updatedAt?: string;
   worktreeId?: string;
   worktree?: SessionWorktree;
 };
@@ -719,6 +723,8 @@ export const hostToolCall = (
   sandbox?: SandboxPlan,
 ) =>
   query<{ output: string; truncated?: boolean; exitCode?: number | null; totalLines?: number;
+    /** bash 输出是否为空（不含末尾状态标记）：包层判定 exit 1 豁免用的结构化判据 */
+    noOutput?: boolean;
     sandbox?: HostSandboxInfo;
     /** read 命中图片时 Rust 附加（≤2MiB）：sidecar 转成 image 内容块 */
     base64?: string; mimeType?: string; bytes?: number;

@@ -672,7 +672,12 @@ describe("approvalBeforeToolCall：可写根清单", () => {
     const run = makeRun("agent");
     run.approvalLevel = "workspace-write";
     run.cwd = WS;
-    const cmd = "cd /tmp && cat package.json";
+    // 只读 inspect（如 cat/echo）现在已免审批，用 dynamic 命令验证「记命令规则」链路
+    const cmd = "git commit -m test";
+    const readOnly = approvalBeforeToolCall(run, ctx("bash", ["bash"], { command: "cat package.json" }));
+    await expect(readOnly).resolves.toBeUndefined();
+    expect(run.pendingToolApprovals.size).toBe(0);
+
     const first = approvalBeforeToolCall(run, ctx("bash", ["bash"], { command: cmd }));
     await Bun.sleep(0);
     const [id] = [...run.pendingToolApprovals.keys()];
@@ -925,8 +930,9 @@ describe("subagentToolGate：子代理的工具接回父会话审批链", () => 
     const run = makeRun("agent");
     run.approvalLevel = "ask";
     run.cwd = WS;
-    const a = subagentToolGate(run, "dA")(ctx("bash", ["bash"], { command: "echo a" }));
-    const b = subagentToolGate(run, "dB")(ctx("bash", ["bash"], { command: "echo b" }));
+    // echo 是只读 inspect 免审批；用会写项目的 dynamic 命令挂起审批卡
+    const a = subagentToolGate(run, "dA")(ctx("bash", ["bash"], { command: 'node -e "console.log(\"a\")"' }));
+    const b = subagentToolGate(run, "dB")(ctx("bash", ["bash"], { command: 'node -e "console.log(\"b\")"' }));
     await Bun.sleep(0);
     expect(run.pendingToolApprovals.size).toBe(2);
     clearApprovalsForDelegation(run, "dA");

@@ -123,6 +123,9 @@ export function makePromptCacheKeyPayloadHook(
  * 不用再猜。
  */
 function logPayloadFingerprint(payload: unknown, model: Model<Api>): void {
+  // 指纹是排障用的 delta 级日志：默认 event 级不计算（每个请求 stringify 72 个
+  // tool schema + system prompt 再 SHA1，50 会话并发时是实打实的 sidecar CPU）。
+  if ((process.env.PI_LOG_LEVEL ?? "").trim().toLowerCase() !== "delta") return;
   const params = payload as {
     tools?: unknown[];
     messages?: { role?: string; content?: unknown }[];

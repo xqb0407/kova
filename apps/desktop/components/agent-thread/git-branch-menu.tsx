@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useState, type FC } from "react";
+import { useEffect, useMemo, useState, type ComponentProps, type FC } from "react";
+import dynamic from "next/dynamic";
 import {
   CheckIcon,
   ChevronDownIcon,
@@ -49,10 +50,14 @@ import {
   upstreamHint,
 } from "@/lib/git/repo-model";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import {
-  addCommitToComposer,
-  GitGraphDialog,
-} from "./agent-panel/git-graph";
+import { insertOrAppendDirective } from "@/components/agent-thread/cm-composer-input";
+import { buildCommitDirective } from "@/lib/composer/commit-reference";
+
+// 图谱弹窗只在用户点开时加载，避免把 git-graph 模块拉进首屏消息链
+const GitGraphDialog = dynamic(
+  () => import("./agent-panel/git-graph").then((m) => m.GitGraphDialog),
+  { ssr: false },
+) as FC<ComponentProps<typeof import("./agent-panel/git-graph").GitGraphDialog>>;
 
 /**
  * 工作区 Git 分支胶囊（Header 常驻 / composer 空会话底栏共用）。
@@ -114,6 +119,14 @@ export const WorkspaceGitBranchMenu: FC<{
   const activeCwd = active?.cwd ?? null;
 
   // 打开 / 切仓库时拉分支列表；菜单低频操作，惰性加载即可。
+  // 菜单展开时预取图谱弹窗 chunk：用户点「Git 图谱」时模块已就绪，
+  // 避免 dynamic 懒加载首次点击先渲染 null（看起来没反应）再延迟弹出。
+  useEffect(() => {
+    if (open) {
+      void import("./agent-panel/git-graph").catch(() => undefined);
+    }
+  }, [open]);
+
   useEffect(() => {
     if (!open || !activeCwd) return;
     let alive = true;
@@ -173,7 +186,15 @@ export const WorkspaceGitBranchMenu: FC<{
   };
 
   const addCommitToContext = (entry: GitGraphEntry) =>
-    addCommitToComposer(aui, entry);
+    insertOrAppendDirective(
+      aui,
+      buildCommitDirective({
+        hash: entry.hash,
+        subject: entry.subject,
+        author: entry.author,
+        time: entry.time,
+      }),
+    );
 
   const q = query.trim().toLowerCase();
   const branchList = branches?.branches ?? [];

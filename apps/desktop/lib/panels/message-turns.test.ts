@@ -16,6 +16,7 @@ import {
   packTurnSummary,
   parseTurnSlot,
   parseTurnSummary,
+  packTurnTimingScope,
   resolveTurnSlotPresentation,
   turnHasPendingAction,
   windowSlice,
@@ -586,8 +587,8 @@ describe("buildTurnIndex", () => {
     ];
     const index = buildTurnIndex(messages);
     expect(index.turns).toEqual([
-      { key: "u1", start: 0, end: 3, interrupted: false, running: false, answerTail: -1, continuedBySteer: false },
-      { key: "u2", start: 3, end: 5, interrupted: false, running: false, answerTail: -1, continuedBySteer: false },
+      { key: "u1", start: 0, end: 3, interrupted: false, running: false, answerTail: -1, continuedBySteer: false, timingKey: "u1" },
+      { key: "u2", start: 3, end: 5, interrupted: false, running: false, answerTail: -1, continuedBySteer: false, timingKey: "u2" },
     ]);
     expect(index.slots.get("u1")).toEqual({ turnIndex: 0, isHeader: true, isAnswerTail: false });
     expect(index.slots.get("a2")).toEqual({ turnIndex: 0, isHeader: false, isAnswerTail: false });
@@ -602,8 +603,8 @@ describe("buildTurnIndex", () => {
     ];
     const index = buildTurnIndex(messages);
     expect(index.turns).toEqual([
-      { key: "a1", start: 0, end: 1, interrupted: false, running: false, answerTail: -1, continuedBySteer: false },
-      { key: "u1", start: 1, end: 3, interrupted: false, running: false, answerTail: -1, continuedBySteer: false },
+      { key: "a1", start: 0, end: 1, interrupted: false, running: false, answerTail: -1, continuedBySteer: false, timingKey: "a1" },
+      { key: "u1", start: 1, end: 3, interrupted: false, running: false, answerTail: -1, continuedBySteer: false, timingKey: "u1" },
     ]);
     expect(index.slots.get("a1")).toEqual({ turnIndex: 0, isHeader: true, isAnswerTail: false });
   });
@@ -612,8 +613,8 @@ describe("buildTurnIndex", () => {
     const messages = [msg("u1", "user"), msg("u2", "user"), msg("a1", "assistant")];
     const index = buildTurnIndex(messages);
     expect(index.turns).toEqual([
-      { key: "u1", start: 0, end: 1, interrupted: false, running: false, answerTail: -1, continuedBySteer: false },
-      { key: "u2", start: 1, end: 3, interrupted: false, running: false, answerTail: -1, continuedBySteer: false },
+      { key: "u1", start: 0, end: 1, interrupted: false, running: false, answerTail: -1, continuedBySteer: false, timingKey: "u1" },
+      { key: "u2", start: 1, end: 3, interrupted: false, running: false, answerTail: -1, continuedBySteer: false, timingKey: "u2" },
     ]);
   });
 
@@ -1016,5 +1017,94 @@ describe("turnHasPendingAction", () => {
     ];
     const key = getTurnIndex(messages).turns[0]!.key;
     expect(turnHasPendingAction(messages, key)).toBe(false);
+  });
+});
+
+describe("并入续段的耗时作用域（完成时间不重算）", () => {
+  const at = (base: number, offset: number) => new Date(base + offset);
+  const base = Date.UTC(2026, 0, 2, 3, 0, 0);
+  const user = (id: string, createdAt: Date) =>
+    ({ id, role: "user", content: [{ type: "text", text: "x" }], createdAt, metadata: {} }) as unknown as ThreadMessage;
+  const steeredUser = (id: string, createdAt: Date) =>
+    ({
+      id,
+      role: "user",
+      content: [{ type: "data", name: "steeredNote", data: {} }],
+      createdAt,
+      metadata: {},
+    }) as unknown as ThreadMessage;
+  const answered = (id: string, createdAt: Date) =>
+    ({
+      id,
+      role: "assistant",
+      content: [{ type: "text", text: "ok" }],
+      createdAt,
+      metadata: {},
+    }) as unknown as ThreadMessage;
+
+  test("并入链共用链首轮键：timingKey 指向任务起点、摘要起点取链首时间", () => {
+    const messages = [
+      user("u1", at(base, 0)),
+      answered("a1", at(base, 1000)),
+      steeredUser("u2", at(base, 5000)),
+      answered("a2", at(base, 6000)),
+    ];
+    const index = buildTurnIndex(messages);
+    expect(index.turns[0]?.timingKey).toBe("u1");
+    // 前段是同一任务的中间段：只有过程行，不显示完成耗时
+    expect(index.turns[0]?.followedBySteer).toBe(true);
+    // 续段不另起计时作用域：链首键
+    expect(index.turns[1]?.timingKey).toBe("u1");
+
+    const summary = parseTurnSummary(packTurnSummary(messages, "u2"));
+    expect(summary.timingKey).toBe("u1");
+    // 兜底起点是链首 user 行（不是并入消息那刻）
+    expect(summary.timingStart).toBe(base);
+    // 链尾段承担累计耗时（不再是「本轮过程」占位）
+    expect(summary.followedBySteer).toBe(false);
+
+    // 直播打点作用域：链首键 + 跨段内容计数（a1、a2 两条 assistant）
+    expect(packTurnTimingScope(messages, true)).toBe("u1|1|2");
+  });
+
+  test("普通新轮（非并入）不共享耗时作用域", () => {
+    const messages = [
+      user("u1", at(base, 0)),
+      answered("a1", at(base, 1000)),
+      user("u2", at(base, 5000)),
+      answered("a2", at(base, 6000)),
+    ];
+    const index = buildTurnIndex(messages);
+    expect(index.turns[1]?.timingKey).toBe("u2");
+    expect(index.turns[0]?.followedBySteer).toBeUndefined();
+    expect(packTurnTimingScope(messages, false)).toBe("u2|0|1");
+  });
+
+  test("多次并入：中间续段标 followedBySteer，只有链尾段显示累计耗时", () => {
+    const messages = [
+      user("u1", at(base, 0)),
+      answered("a1", at(base, 1000)),
+      steeredUser("u2", at(base, 5000)),
+      answered("a2", at(base, 6000)),
+      steeredUser("u3", at(base, 9000)),
+      answered("a3", at(base, 10000)),
+    ];
+    const index = buildTurnIndex(messages);
+    expect(index.turns.map((turn) => turn.timingKey)).toEqual(["u1", "u1", "u1"]);
+    expect(index.turns.map((turn) => turn.followedBySteer === true)).toEqual([
+      true,
+      true,
+      false,
+    ]);
+    // 中间段（u2 轮）仍按链首取时间戳兜底，但 UI 只显示过程行
+    const mid = parseTurnSummary(packTurnSummary(messages, "u2"));
+    expect(mid.timingKey).toBe("u1");
+    expect(mid.followedBySteer).toBe(true);
+    const tail = parseTurnSummary(packTurnSummary(messages, "u3"));
+    expect(tail.timingKey).toBe("u1");
+    expect(tail.followedBySteer).toBe(false);
+    expect(tail.timingStart).toBe(base);
+    // 直播打点作用域始终是链首：完成时间跨三次并入累计
+    expect(packTurnTimingScope(messages, true)).toBe("u1|1|3");
   });
 });

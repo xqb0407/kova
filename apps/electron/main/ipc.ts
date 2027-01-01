@@ -134,6 +134,23 @@ export function emitChunkBatch(lines: ChunkBatchLine[]): void {
   }
 }
 
+/**
+ * 主进程前缀裁剪用：某会话在所有窗口里的观看状态。
+ * - "watched"：至少一个窗口在订阅该会话；
+ * - "all"：存在未登记观看集合的窗口（旧行为全量广播，不能丢）；
+ * - "none"：没有任何窗口订阅，且所有窗口都已登记集合（heavy 行可整行丢弃）。
+ */
+export function windowWatchState(sessionId: string): "watched" | "all" | "none" {
+  let watched = false;
+  for (const w of BrowserWindow.getAllWindows()) {
+    if (w.isDestroyed()) continue;
+    const set = watchedSessions.get(w.webContents.id);
+    if (!set) return "all";
+    if (set.has(sessionId)) watched = true;
+  }
+  return watched ? "watched" : "none";
+}
+
 /** 定向发射（对齐 emit_to("main", …)） */
 export function emitToWindow(label: string, name: string, payload: unknown): void {
   const w = windowsByLabel.get(label);

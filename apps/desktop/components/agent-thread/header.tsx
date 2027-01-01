@@ -135,23 +135,36 @@ const ModelPicker: FC = () => {
 const ThreadHeaderMenu: FC = () => {
   const t = useT();
   const aui = useAui();
-  const mainThread = useAuiState((s) => {
+  // 只选 primitive 切片：旧写法 find() 返回条目对象，assistant-ui 每次
+  // thread/extras 更新（流式每帧）都可能换引用，导致整个 Header 子树每帧重渲。
+  const mainThreadId = useAuiState((s) => s.threads.mainThreadId);
+  const mainThreadExists = useAuiState((s) => {
     const id = s.threads.mainThreadId;
-    return s.threads.threadItems.find((item) => item.id === id);
+    return s.threads.threadItems.some((item) => item.id === id);
   });
-  const remoteId = mainThread?.remoteId;
-  const traceSessionId = mainThread
-    ? piSessionIdForThread(mainThread.id)
+  const remoteId = useAuiState((s) => {
+    const id = s.threads.mainThreadId;
+    return s.threads.threadItems.find((item) => item.id === id)?.remoteId;
+  });
+  const snapshotTitle = useAuiState((s) => {
+    const id = s.threads.mainThreadId;
+    return s.threads.threadItems.find((item) => item.id === id)?.title;
+  });
+  const status = useAuiState((s) => {
+    const id = s.threads.mainThreadId;
+    return s.threads.threadItems.find((item) => item.id === id)?.status;
+  });
+  const traceSessionId = mainThreadExists
+    ? piSessionIdForThread(mainThreadId)
     : undefined;
   // 与侧边栏会话行同口径：优先 remoteId，草稿态再回落 registry 里的会话 id
   const sessionId = remoteId ?? traceSessionId;
   useSessionPrefsVersion();
   const liveTitle = useThreadTitle(sessionId);
-  const title = liveTitle ?? mainThread?.title;
-  const status = mainThread?.status;
+  const title = liveTitle ?? snapshotTitle;
   const isNew = status === "new";
   const archived = status === "archived";
-  const canManage = mainThread != null && !isNew;
+  const canManage = mainThreadExists && !isNew;
   const pinned = useIsPinned(sessionId);
   const unread = useIsThreadUnread(sessionId);
   const pendingKind = usePendingInteractionKind(sessionId);
@@ -168,7 +181,7 @@ const ThreadHeaderMenu: FC = () => {
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
-  if (!mainThread) return null;
+  if (!mainThreadExists) return null;
 
   const displayTitle = title || t("common.newChat");
 
@@ -268,15 +281,15 @@ const ThreadHeaderMenu: FC = () => {
   };
 
   const toggleArchived = async () => {
-    if (!mainThread || !canManage) return;
+    if (!mainThreadExists || !canManage) return;
     try {
       if (archived) {
         await (aui.threads
-          .item({ id: mainThread.id })
+          .item({ id: mainThreadId })
           .unarchive() as unknown as Promise<void>);
       } else {
         await (aui.threads
-          .item({ id: mainThread.id })
+          .item({ id: mainThreadId })
           .archive() as unknown as Promise<void>);
       }
     } catch (err) {
@@ -293,13 +306,13 @@ const ThreadHeaderMenu: FC = () => {
   };
 
   const confirmDelete = async () => {
-    if (deleting || !mainThread) return;
+    if (deleting || !mainThreadExists) return;
     setDeleting(true);
     try {
       // 删除当前会话时 core 会先自动切走；store client 的 delete 声明是
       // void，运行时返回 Promise（与侧边栏行删除同一链路）
       await (aui.threads
-        .item({ id: mainThread.id })
+        .item({ id: mainThreadId })
         .delete() as unknown as Promise<void>);
     } catch (err) {
       toast.add({
@@ -705,11 +718,11 @@ export const Header: FC<{
   // Windows/Linux：窗口三键与导航已在自绘标题栏里（components/shell/windows-titlebar），
   // 内容顶栏不再挂浮层三键，也不再重复折叠态导航
   const titlebarMode = desktop && !mac;
-  // 主线程条目：用于空会话收起判定（与标题/操作所在的 ThreadHeaderMenu
-  // 各自订阅同一 selector，避免顶栏因为标题 store 更新整条重渲染）
-  const mainThread = useAuiState((s) => {
+  // 主线程是否 new/不存在（空会话收起判定）：选 primitive，不返回条目对象
+  const mainThreadMissingOrNew = useAuiState((s) => {
     const id = s.threads.mainThreadId;
-    return s.threads.threadItems.find((t) => t.id === id);
+    const item = s.threads.threadItems.find((t) => t.id === id);
+    return item == null || item.status === "new";
   });
   // 尚无消息（标题未生成）时标题胶囊整体不显示，而非禁用
   const isEmptyThread = useAuiState((s) => s.thread.messages.length === 0);
@@ -726,10 +739,7 @@ export const Header: FC<{
   // 空会话（尚无落库线程 / 线程仍是 new）时整条收起。判「线程条目状态」而
   // 不判 messages.length：切换会话的瞬间消息快照会短暂为空，按消息数会让
   // 顶栏收放一次（48px 跳动）
-  const collapseBar =
-    titlebarMode &&
-    !pageMode &&
-    (mainThread == null || mainThread.status === "new");
+  const collapseBar = titlebarMode && !pageMode && mainThreadMissingOrNew;
   // 会话级按钮簇（终端 + 快速查看 + 面板开关）：Win 下 portal 到标题栏，
   // 其余平台留在内容顶栏右端。整页视图里这组按钮隐藏。
   // Win/Linux：面板开关固定收在窗口标题栏右上角，展开/收起同一个入口，

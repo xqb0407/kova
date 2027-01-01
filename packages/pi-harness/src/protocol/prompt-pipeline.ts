@@ -13,8 +13,17 @@ import { randomUUID } from "node:crypto";
 import { logAt, logErr } from "../log";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { Agent, AgentMessage } from "@earendil-works/pi-agent-core";
-import { CAPABILITY_REMINDER_PREFIX, type ErrorPayload, type RunTerminationReason } from "pi-protocol";
-import { recordRunState, recordRunTermination } from "../durability/run-state";
+import {
+  CAPABILITY_REMINDER_PREFIX,
+  isGoalInternalText,
+  type ErrorPayload,
+  type RunTerminationReason,
+} from "pi-protocol";
+import {
+  recordRunState,
+  recordRunStateDurable,
+  recordRunTermination,
+} from "../durability/run-state";
 import { classifyAgentError, toWireError } from "../agent/agent-errors";
 import {
   contextInfo,
@@ -54,7 +63,7 @@ import {
   syncRunPrompt,
 } from "../agent/modes";
 import { invalidateGitSnapshots } from "../agent/git-prompt";
-import { lookupSessionReload } from "../sessions/registry";
+import { lookupSessionReload, evictIdleOverCap } from "../sessions/registry";
 import { applyModelAnomalyWarnings } from "../agent/model-anomaly";
 import { REPETITION_LOOP_MAX_RESENDS } from "../agent/repetition-loop";
 import { getGoal, pauseGoalOnTurnError, syncGoalOnUserPrompt } from "../goal/goal";
@@ -122,7 +131,9 @@ import {
   appendTurnTimingRow,
   persist,
   removeTranscriptRow,
+  resolveTurnTimingRow,
   STEER_PREFIX,
+  withTranscriptFileIdle,
 } from "../sessions/transcript";
 import {
   knowledgeRefsRecord,
@@ -605,7 +616,7 @@ export async function steerIntoActiveRun(
  *  什么。内存侧按对象身份定位（与 findUnansweredSteers 同款），转录侧按
  *  persist 登记的 seq（SteerEntry.seq）：行没落盘（边界未抵达就中止）时只做
  *  内存侧（此时它还在 steering 队列里，findUnansweredSteers 已 drain 清出）。 */
-function withdrawInjectedSteer(run: Running, entry: SteerEntry): boolean {
+async function withdrawInjectedSteer(run: Running, entry: SteerEntry): Promise<boolean> {
   let withdrew = false;
   const messages = run.agent.state.messages as unknown[];
   const index = messages.indexOf(entry.message);
@@ -619,7 +630,11 @@ function withdrawInjectedSteer(run: Running, entry: SteerEntry): boolean {
   }
   if (entry.seq !== undefined) {
     try {
-      if (removeTranscriptRow(run.sessionId, entry.seq) > 0) {
+      // 先等在飞异步追加排空，再整文件撤行：避免撤行与异步写交错丢行
+      const removed = await withTranscriptFileIdle(run.sessionId, () =>
+        removeTranscriptRow(run.sessionId, entry.seq!),
+      );
+      if (removed > 0) {
         withdrew = true;
         // 索引计数负增量（与 truncate_session 同款）：消息行少了一条
         void sessionTouch(run.sessionId, "", "", -1).catch(() => {});
@@ -899,6 +914,9 @@ async function runChainSlot(
     // 缓存保活换相：streaming 模式就此停止，idle 模式继续暖到 30 分钟上限
     running.get(threadId)?.cacheWarmer?.onAgentSettled();
     markTurnEnd(threadId);
+    // 团队 50 会话同时跑完后，驻留表里仍挂着 50 份 Agent 状态（一圈 860MB 级）：
+    // 轮收尾立即按上限回收空闲驻留（活跃/排队/审批/委派中的会话由 isEvictable 豁免）。
+    evictIdleOverCap(threadId);
     // §7 上下文读数推送：轮收尾即现算下发（桌面占用环镜像直更，免拉取）。
     // 只认该线程仍驻留的 run——resolveSession 失败的轮没有 run，天然不推；
     // 盖事件水印（session_state 同款），桌面漏帧回拉 context_info。
@@ -954,22 +972,37 @@ export function kickQueueDrain(threadId: string): Promise<void[]> {
 /** 轮工时收尾：写一条 turn_timing 行（每轮最多一次）。
  *  必须在 sendChunk(finish) 之前调用——finish 帧会触发前端强制拉快照，
  *  晚写这一行的话快照里没有权威耗时，摘要行又会退回本地推导。
- *  没有锚点（会话解析失败、无用户行的自动化轮）或已经写过时静默跳过。 */
+ *  没有锚点（会话解析失败、无用户行的自动化轮）或已经写过时静默跳过。
+ *
+ *  续跑段（goal 循环 / 计划批准 / 崩溃恢复，msg.continuePriorTurn）没有自己的
+ *  user 行锚点：继承同一 UI 轮首段的起点写行，扫描 last-wins 得到整轮跨度，
+ *  否则 UI 上整轮只显示首段耗时。 */
 function finalizeTurnTiming(run: Running | undefined): void {
   if (!run || run.turnTimingWritten) return;
-  if (run.turnStartedAt === undefined || run.turnAnchorSeq === undefined) return;
+  if (run.turnStartedAt === undefined) return;
+  const row = resolveTurnTimingRow({
+    ownAnchorSeq: run.turnAnchorSeq,
+    ownStartedAt: run.turnStartedAt,
+    ownFirstResponseAt: run.turnFirstResponseAt,
+    priorTiming: run.priorTurnTiming,
+    continuesPrior: run.turnContinuesPrior === true,
+    endedAt: Date.now(),
+    interrupted: run.stopRequested === true,
+  });
+  if (!row) return;
   run.turnTimingWritten = true;
   try {
-    appendTurnTimingRow(run.sessionId, {
-      anchorSeq: run.turnAnchorSeq,
-      startedAt: run.turnStartedAt,
-      // 展示耗时从 AI 首次回复起算；startedAt 仍保留链节派发时刻供审计
-      ...(run.turnFirstResponseAt !== undefined
-        ? { firstResponseAt: run.turnFirstResponseAt }
-        : {}),
-      endedAt: Date.now(),
-      ...(run.stopRequested ? { interrupted: true } : {}),
-    });
+    appendTurnTimingRow(run.sessionId, row);
+    // 正常用户轮结算后记住整段起点：紧随其后的续跑段继承它聚合总时长。
+    if (run.turnAnchorSeq !== undefined) {
+      run.priorTurnTiming = {
+        anchorSeq: row.anchorSeq,
+        startedAt: row.startedAt,
+        ...(row.firstResponseAt !== undefined
+          ? { firstResponseAt: row.firstResponseAt }
+          : {}),
+      };
+    }
   } catch (err) {
     // 落盘失败不阻断收尾：前端仍可用本地时间戳推导，下一轮照常记录
     logErr("turn timing persist failed:", err);
@@ -1076,7 +1109,9 @@ async function runPromptTurn(
       // 当成可恢复的崩溃轮反复自动重试（fail-open）。已经写过 interrupted
       // （Stop/退出）的轮保留原始终止原因，不被 failed 覆盖。
       if (run.runState?.phase !== "interrupted") {
-        recordRunState(run, { phase: "failed", reason: "error" });
+        // 终态行必须真正落盘：队列忙时同步写只入队，写失败会让本次失败在重启后
+        // 变成「可自动恢复的崩溃轮」。
+        await recordRunStateDurable(run, { phase: "failed", reason: "error" });
       }
       if (!alreadySettled) {
         recordInboxTaskOutcome({
@@ -1135,6 +1170,11 @@ async function runTurnBody(
   let run;
   try {
     run = await task;
+    // 客户端消费原生 thread_event（桌面）：本段跳过 legacy token chunk。
+    // internal 续跑沿用该 run 已有标记；其他新 prompt 按本次请求覆盖。
+    run.nativeEvents =
+      msg.nativeEvents === true ||
+      (msg.internal === true && run.nativeEvents === true);
     if (run.worktreeId) {
       const row = await sessionGet(run.sessionId);
       if (!row?.worktree || row.worktree.status !== "active") {
@@ -1185,6 +1225,15 @@ async function runTurnBody(
   run.turnFirstResponseAt = undefined;
   run.turnAnchorSeq = undefined;
   run.turnTimingWritten = false;
+  // 同一 UI 轮的续跑段（goal 循环 / 计划批准 / 崩溃恢复）：没有自己的可见
+  // user 行，收尾时继承 priorTurnTiming 的起点聚合整轮工时（见 finalizeTurnTiming）。
+  // goal 续跑另按哨兵文本判定：队列快照恢复只留 text，不保留 dispatch 标记。
+  // 必须同时是 internal——用户手打/粘贴同前缀的普通提问不能继承上一轮工时。
+  run.turnContinuesPrior =
+    msg.continuePriorTurn === true ||
+    (msg.internal === true &&
+      typeof msg.text === "string" &&
+      isGoalInternalText(msg.text));
   // setup 期间（resolve/装配/附件/SessionStart 钩子）用户按了 Stop：abortRun
   // 已经写过 interrupted 账本并把 stopRequested 置真；首次物化时 abort 处理器
   // 找不到 run，会留一个 pending stop。必须在写 preparing **之前** 消费/复位：
@@ -1208,8 +1257,8 @@ async function runTurnBody(
       : 0;
   if (run.stopRequested) {
     // Stop 已受理：直接写终端行（reason 取 abortRun 记下的值），不要再用
-    // preparing 把它盖掉；收尾段看到 interrupted 会跳过重复写入。
-    recordRunState(run, {
+    // preparing 把它盖掉；收尾段会再写一次同终态（幂等 last-wins），保证落盘。
+    await recordRunStateDurable(run, {
       runId: reqId,
       ...(resumeOf ? { resumeOf } : {}),
       phase: "interrupted",
@@ -1241,7 +1290,7 @@ async function runTurnBody(
       });
       // 起轮就失败：goal 不会再有 turn_end 来续跑，必须在这里收口
       pauseGoalOnTurnError(run, "model turn ended with error");
-      recordRunState(run, { phase: "failed", reason: "error" });
+      await recordRunStateDurable(run, { phase: "failed", reason: "error" });
       recordInboxTaskOutcome({
         threadId,
         sessionId: run.sessionId,
@@ -1909,7 +1958,7 @@ async function runTurnBody(
         if (run.pendingOverflowRecovery) {
           // 失败请求的 user 行已落盘。压缩前撤回，重试时保留每条的身份和附件。
           for (const entry of batch) {
-            withdrawInjectedSteer(run, entry);
+            await withdrawInjectedSteer(run, entry);
             entry.seq = undefined;
           }
           await recoverOverflow(async () => {
@@ -2045,7 +2094,7 @@ async function runTurnBody(
       }
     }
     for (const e of stranded) {
-      const withdrew = withdrawInjectedSteer(run, e);
+      const withdrew = await withdrawInjectedSteer(run, e);
       // force 旁路每线程限流：队列已被普通排队占满（5 条）也必须收下，
       // 否则就是静默丢弃用户已受理的消息，违背上面的「并入不丢」承诺
       enqueueTurn(e.reqId, threadId, e.msg, { force: true });
@@ -2087,15 +2136,17 @@ async function runTurnBody(
         : { ok: true };
     // 运行账本：收尾动作（persist / 并入回收 / 队列暂停）都走完后再落终端，
     // 这样中途崩溃会停在 finishing，而不是提前 done。
+    // 终态一律走"等队列排空再写"的保证版：abortRun 在 abort 前写的那条是
+    // 尽力而为（队列忙时只是入队，失败不可观测）；这里再写一次同终态是幂等
+    // last-wins，确保磁盘一定留下本次轮的结束原因，崩溃恢复不会把它当成
+    // 仍在跑的轮。
     if (run.stopRequested) {
-      if (run.runState?.phase !== "interrupted") {
-        recordRunState(run, {
-          phase: "interrupted",
-          reason: effectiveTurnError ? "error" : "user_stop",
-        });
-      }
+      await recordRunStateDurable(run, {
+        phase: "interrupted",
+        reason: run.stopReason ?? (effectiveTurnError ? "error" : "user_stop"),
+      });
     } else {
-      recordRunState(run, {
+      await recordRunStateDurable(run, {
         phase: effectiveTurnError ? "failed" : "done",
         ...(effectiveTurnError ? { reason: "error" as const } : {}),
       });

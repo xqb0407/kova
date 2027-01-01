@@ -35,6 +35,9 @@ export type RunCheckpoint = {
   /** 触发本轮的 prompt requestId（条目所有权层按它查逐文件回滚资格，
    *  见 lib/pi/pi-edits.ts）；老条目/桥缺失为 undefined——卡片退化为仅整轮撤销 */
   turnId?: string | null;
+  /** 同一渲染轮多段续跑（goal 续跑等）的全部 prompt requestId（含 turnId 本身）。
+   *  卡片查所有权/逐文件回滚时聚合这些段，避免后段覆盖掉前段编辑记录。 */
+  turnIds?: string[];
   /**
    * v2：结算刻的 after 快照 commit hash。读取一律 `hash → afterHash`，
    * 不再对比当前工作区——旧卡不会随后来别的会话改动而变化。
@@ -42,19 +45,20 @@ export type RunCheckpoint = {
    */
   afterHash?: string;
   /**
-   * v2：本会话结构化编辑证据（主根 rel，结算时定格）。卡片主列表、审查视图、
-   * 产物都只按这份清单归属。
+   * v2：本会话主根归属路径清单（write/edit 等结构化编辑证据，结算时定格）。
+   * 卡片展开、审查、整轮撤销一律只认这份清单——共享工作区里别的会话、外部
+   * 编辑器或 bash 脚本改的其它文件不进入本卡。空数组 = 主根无归属改动。
    * v1：整仓 diff 清单（legacy，不可归因）；undefined = 老条目。
    */
   paths?: string[];
   /**
-   * v2：结算刻工作区 diff 全量（含 bash/脚本/其他会话）。未归属部分不上
-   * 检查点卡（归 Git 面板）；不参与本会话归属。
+   * v2 历史字段：base→after 过滤后的 diff 清单（含改名旧路径）。
+   * 新版读侧不再用它扩大卡片作用域（统一看 paths）；仅作持久化兼容保留。
    */
   diffPaths?: string[];
   /**
-   * v2：diffPaths 中不在 paths 里的文件（未归属）。存在时整轮撤销禁用，
-   * 避免把别人的改动一起回退。
+   * v2 历史字段：旧版非 shared 全仓口径下不属于 write/edit 证据的路径。
+   * 新版结算不再写入（非归属文件本就不进卡），读侧仅兼容老条目。
    */
   unattributedPaths?: string[];
   /**
@@ -67,6 +71,9 @@ export type RunCheckpoint = {
    * 卡片只展示本会话 write/edit 上报的文件，且不提供整轮撤销。
    */
   shared?: boolean;
+  /** 本轮改动已整轮撤销：卡片保留在消息里显示「已撤销」徽标，撤销按钮禁用。
+   *  只改标记不改统计——files/added/removed 仍是撤销前本轮改动的总量。 */
+  rewound?: boolean;
   /** 数据版本；缺省 = v1 legacy 条目。 */
   version?: 2;
 };
@@ -81,6 +88,39 @@ export type CheckpointEntry = RunCheckpoint & {
    */
   anchorMessageId?: string;
 };
+
+/** 本卡在 base→after 快照上可见的文件作用域：一律收敛到本会话归属证据
+ *  `paths`（write/edit 等结构化记录），不用 diffPaths 回退全仓改动——共享工作区
+ *  里别人的文件、bash 脚本写的非证据文件绝不混进当前会话卡。同时剔除 .kova
+ *  运行期内部状态文件（存量旧条目自愈）。 */
+export function checkpointScopePaths(
+  cp: Pick<CheckpointEntry, "paths" | "unattributedPaths">,
+): string[] {
+  // 存量兼容：旧版非 shared 条目把全仓快照 diff 写进了 paths，并用
+  // unattributedPaths 标出其中的 bash/外部文件——读侧减掉这部分，同样只留证据文件。
+  const unattributed = new Set(cp.unattributedPaths ?? []);
+  return (cp.paths ?? []).filter(
+    (p) =>
+      p.length > 0 &&
+      !unattributed.has(p) &&
+      !p.replace(/\\/g, "/").split("/").includes(".kova"),
+  );
+}
+
+/**
+ * 条目是否值得出卡：只出「有本会话可归属改动」的卡。
+ * - 主根归属路径 `paths`（剔除 .kova）非空 → 出卡；
+ * - 附加根专属卡 / 降级 / 并发卡仅承载 ownership 逐文件回滚（paths 为空但
+ *   ownership 聚合 files>0）→ 出卡（展示 ownership 记录，不碰全仓 diff）。
+ * 其它一律不出卡（含存量旧条目：files=0 但 diffPaths 非空的外部/bash 改动、
+ * 无 paths 的普通轮次）——没有可归属改动就不显示检查点卡。
+ */
+export function checkpointHasSessionEdits(cp: CheckpointEntry): boolean {
+  if (checkpointScopePaths(cp).length > 0) return true;
+  if ((cp.files ?? 0) <= 0) return false;
+  if (cp.degraded === true || cp.shared === true) return true;
+  return cp.hash === "";
+}
 
 /** 条目渲染/清理用的稳定键：同一个 base hash 可能被多轮复用
  *  （工作区净零改动时 after 快照复用父 commit），不能再拿 hash 当身份。 */
@@ -214,22 +254,10 @@ function parseStored(raw: string | null): CheckpointEntry[] | null {
         else delete next.degraded;
         if (e.shared === true) next.shared = true;
         else delete next.shared;
+        if (e.rewound === true) next.rewound = true;
+        else delete next.rewound;
         return next;
       })
-      // 旧版给非 git 工作目录落过「只有主根文件」的空 hash 卡：这类目录现在只出
-      // 产物卡、不出检查点卡（见 turn-checkpoints 的 settle），读到即丢弃。
-      // 判定「只有主根」= 没有影子快照、非并发，且文件数等于主根归属路径数
-      // （有附加根编辑的空 hash 卡仍承载附加根的逐文件回滚，files 大于 paths）。
-      // 并发卡一律保留：它的 paths 累计了前序续段的主根路径，数量可能与只算
-      // 本段的 files 巧合相等——宁可漏清一张旧卡，不能误清掉回滚入口。
-      .filter(
-        (entry) =>
-          !(
-            entry.hash === "" &&
-            entry.shared !== true &&
-            entry.files === (entry.paths?.length ?? 0)
-          ),
-      )
       .filter((entry, index, all) => {
         // 一个 turnId（prompt requestId）只属于一个渲染轮；同轮续段共享同一
         // anchorMessageId，push 时已按锚去重。同一 turnId 出现在多个不同锚点
@@ -351,6 +379,79 @@ export function shiftRunCheckpointAnchors(threadId: string, delta: number): void
   const next = list.map((e) =>
     e.anchorIndex === null ? e : { ...e, anchorIndex: e.anchorIndex + delta },
   );
+  rememberSlot(threadId, next);
+  writeStored(threadId, next);
+  notify();
+}
+
+/** 同一锚点重跑/重试后本轮确认无会话改动：清掉旧卡（否则旧轮改动清单仍挂在原锚点上）。
+ *  匹配规则与 pushRunCheckpoint 的去重规则保持一致：有 anchorMessageId 时清掉同 id 条目
+ *  以及同 anchorIndex 但无 id 的老条目；无 id 时仅按 anchorIndex 精确匹配（不碰 null 锚点）。 */
+export function clearRunCheckpointAtAnchor(
+  threadId: string,
+  anchor: CheckpointAnchor,
+): void {
+  const anchorMessageId =
+    typeof anchor.anchorMessageId === "string" && anchor.anchorMessageId
+      ? anchor.anchorMessageId
+      : null;
+  const list = getList(threadId);
+  const next = list.filter((e) => {
+    if (anchorMessageId) {
+      if (e.anchorMessageId) return e.anchorMessageId !== anchorMessageId;
+      return e.anchorIndex !== anchor.anchorIndex;
+    }
+    return anchor.anchorIndex === null
+      ? true
+      : e.anchorIndex !== anchor.anchorIndex;
+  });
+  if (next.length === list.length) return;
+  if (next.length === 0) {
+    slots.delete(threadId);
+    removeStored(threadId);
+  } else {
+    rememberSlot(threadId, next);
+    writeStored(threadId, next);
+  }
+  notify();
+}
+
+/** 整轮撤销成功：给对应条目打 `rewound` 标记（卡片保留并显示「已撤销」），
+ *  不再删除条目——撤销是不可逆操作的结果状态，历史轮次的卡不能凭空消失。
+ *  按 (base hash, afterHash) 定位；空快照卡（hash 为空）按锚点定位。 */
+export function markRunCheckpointRewound(
+  threadId: string,
+  match: {
+    hash: string;
+    afterHash?: string;
+    anchorMessageId?: string | null;
+    anchorIndex?: number | null;
+  },
+): void {
+  const list = getList(threadId);
+  const anchorMessageId =
+    typeof match.anchorMessageId === "string" && match.anchorMessageId
+      ? match.anchorMessageId
+      : null;
+  let changed = false;
+  const next = list.map((e) => {
+    if (e.rewound === true) return e;
+    const sameHash = e.hash === match.hash && (e.afterHash ?? "") === (match.afterHash ?? "");
+    const sameAnchor = anchorMessageId
+      ? e.anchorMessageId === anchorMessageId
+      : match.anchorIndex != null
+        ? e.anchorIndex === match.anchorIndex
+        : // 锚点未知的兜底卡（刷新重挂补结算）：两边都没有锚点才算同一条
+          e.anchorIndex === null && !e.anchorMessageId;
+    // 有锚点时哈希与锚点都要对上：同一个 base→after 可能被两轮复用（工作区净零
+    // 改动时 after 复用了父 commit），只按哈希会把别的轮的卡一起标成已撤销。
+    // 空 hash 卡（非 git 目录）没有快照身份，只能按锚点认定。
+    const matched = match.hash === "" ? sameAnchor : sameHash && sameAnchor;
+    if (!matched) return e;
+    changed = true;
+    return { ...e, rewound: true };
+  });
+  if (!changed) return;
   rememberSlot(threadId, next);
   writeStored(threadId, next);
   notify();

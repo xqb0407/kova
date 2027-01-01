@@ -1786,3 +1786,39 @@ describe("引用块回投（「询问」）", () => {
     ]);
   });
 });
+
+describe("分页 oldCount：在飞尾部消息 id 不随旧页前置漂移", () => {
+  it("同一在飞消息在 olderCount 变化后 id 保持一致，且与旧页持久行不撞号", () => {
+    const oldRows = Array.from({ length: 3 }, (_, i) => ({
+      role: "user",
+      content: `old-${i}`,
+      timestamp: i,
+      __seq: i,
+    })) as PiAgentMessage[];
+    const persisted = {
+      role: "user",
+      content: "tail",
+      timestamp: 10,
+      __seq: 10,
+    } as PiAgentMessage;
+    const inFlight = {
+      ...assistant([{ type: "text", text: "streaming..." }]),
+      timestamp: 11,
+    } as PiAssistantMessage;
+    const input = (olderCount: number): PiProjectionInput => ({
+      messages: [...(olderCount > 0 ? oldRows : []), persisted, inFlight],
+      olderCount,
+      toolExecutions: {},
+      runStatus: "running",
+      hostUiRequests: [],
+    });
+    const before = projectPiThreadMessages(input(0));
+    const after = projectPiThreadMessages(input(3));
+    // 在飞 assistant 对应输出尾条；旧页前置后 id 不应变化
+    expect(before.at(-1)?.id).toBe("pi-msg-idx:1");
+    expect(after.at(-1)?.id).toBe(before.at(-1)?.id);
+    // 旧页三条仍用 seq id，数量对齐
+    expect(after.length).toBe(before.length + 3);
+    expect(after[0]?.id).toBe("pi-msg:0");
+  });
+});

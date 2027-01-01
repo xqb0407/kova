@@ -332,3 +332,19 @@ iframe 采集（原待办 3）：
 -  knowingly 留下的缺口：加载台账仍只在内存（`secrets.ts`），重启后扩展组需要再 `use_skill` 一次；后端抽象（Chrome 扩展 / headless CDP）与「合并成单一 browser 元工具」仍不做。
 - 验证：`browser-skill-gate` 12 pass（含 IM 排除）、`browser-tools` / `browser-config` / `image-tool-gating` 24 pass、`builtin-skills` 8 pass、`standalone.e2e` + gate 19 pass / 2 skip、`tools` / `skills` 广集 126 pass、`bun run typecheck` 五包 + `check:boundaries` 通过。全量 `bun test` 在本机受既有 Windows 临时目录清理问题（state.db-wal 句柄、EBUSY）干扰，不是有效信号。
 
+## 十、2026-12-30：设备模式发糊（光栅比例）
+
+反馈：面板切到设备模式（如桌面 1280）后，右侧内容看起来糊。
+
+根因：设备模式给 `<webview>` 设 1280 逻辑尺寸，再用 CSS `transform: scale()` 缩进四五百像素的面板。但 `<webview>` 是独立进程的 guest：**光栅分辨率由它自己的 `deviceScaleFactor` 决定，宿主的 transform 只把纹理重采样**，于是整页被插值缩小（小字号受损最重；右侧正文区看着最明显）。对照：DevTools 设备模式不糊，是因为它同时设了 `deviceScaleFactor`——本地 Chromium 实测 `dsf=0.54` 时输出纹理 1280→691，而 `innerWidth` 仍是 1280（布局不变），跨导航保持。
+
+改动：
+
+- `browser-cdp.ts` 新增 `setDeviceEmulation()`（覆盖挂在 `CdpState` 上，`ensureCdp` 后连同 `Page.enable` 一起重放）；
+- `browser.ts` 新增 `applyEmulation()` / `browser_viewport_scale` 命令：`dsf = clamp(displayScale, 0.1, 4)`、`mobile:false`；`bindPage` 每次 guest 换人补一次；
+- 渲染端上报 `displayScale = effScale × devicePixelRatio`（拖拽中与没缩小时报 1，主进程清覆盖：页面要跟手重排）；DPR 变化用 `matchMedia("(resolution: Xdppx)")` 跟；面板未挂载时命令会落空，退避重试 3 次；
+- 截图：设备模式下截图输出会跟着 dsf 缩小（dsf=0.359 时实测 460×287），`withCaptureRaster()` 取图期间临时抬到 2x（实测 2560×1600，再由 maxDim 预算裁到 ~1920），拍完按当前状态恢复。
+- 后续补丁：`applyEmulation` 的参数改在 `await` 之后读（并发交错时最新状态胜出，不会旧参数盖新状态）；整个函数体进 try（处处 `void` 调用，不能让「面板属于另一个会话」逃成未处理 rejection）；挂载时读视口加退避重试（保活驱逐复活不再静默退回自适应）；关掉 DevTools 时在生命周期已有的 `devtools-closed` 监听里重放覆盖。
+
+验证：`bun run typecheck` 八包通过；`browser-cdp` 单测 14 pass（新增 3 条覆盖重放用例；`sendCdpRacingDialog` 三个旧用例在本机 bun 1.3.14/Windows 上原本就挂，与本改动无关）。真实 Electron `<webview>` 实测（最小复现工程，非整包）：覆盖被接受（`devicePixelRatio` 1 → 0.359，`innerWidth/Height` 回到 1280×800）、清除后恢复 1、**导航与 reload 后覆盖仍在**、截图输出从 460 宽抬到 2560 宽；3× 放大对照下现状路径笔画发虚、修复后紧实。**未** 做完整 app 的目视验收。
+

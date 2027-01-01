@@ -41,6 +41,10 @@ const desktopTransport: PiClientTransport = {
       // 后台任务报告重放：sidecar 按 internal 跳过用户发言路径
       internal: args.internal === true,
       source: args.source ?? null,
+      // 本客户端消费原生 thread_event（message_start/update/end、tool_execution_*），
+      // 不再需要 legacy chunk 的 text/reasoning/tool 增量（详见 sidecar stream.ts）；
+      // start/finish/error 与 data-* 旁路仍照发。
+      nativeEvents: true,
     });
   },
 

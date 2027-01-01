@@ -97,6 +97,15 @@ describe("packWorkSummary", () => {
     expect(s).toMatchObject({ code: 2, other: 1, terminal: 0, inspect: 0 });
   });
 
+  test("MCP 网关与直连 mcp__server__tool 单列，不再算「其他工具」", () => {
+    const s = pack([
+      tool("mcp", { action: "call", tool: "dbx__dbx_execute_query" }),
+      tool("mcp__dbx__dbx_execute_query", { query: "select 1" }),
+      tool("mcp_status"),
+    ]);
+    expect(s).toMatchObject({ mcp: 2, other: 1, visibleCalls: 3 });
+  });
+
   test("隐藏工具与正文/空白正文都不计数，思考段单独累加", () => {
     const s = pack([
       reasoning(),

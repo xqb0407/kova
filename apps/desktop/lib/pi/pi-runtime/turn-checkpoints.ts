@@ -20,6 +20,7 @@
 import { gitCheckpointCreate, gitCheckpointDiff } from "@/lib/git/git";
 import { refreshGitStatus } from "@/lib/git/git-status";
 import {
+  clearRunCheckpointAtAnchor,
   clearRunCheckpointsForSession,
   loadRunHash,
   pushRunCheckpoint,
@@ -32,6 +33,57 @@ import {
   type TurnEditMap,
   type TurnEditStatus,
 } from "@/lib/pi/pi-edits";
+
+/** 归一化本轮全部段 turnId（去重、保序；turnId 为空时返回空数组） */
+export function mergeTurnIds(
+  ...lists: readonly (readonly (string | null | undefined)[])[]
+): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const list of lists) {
+    for (const id of list) {
+      if (typeof id !== "string" || !id || seen.has(id)) continue;
+      seen.add(id);
+      out.push(id);
+    }
+  }
+  return out;
+}
+
+/** 按一组 turnId 查询并合并所有权清单（任一段失败不拖垮其它段的归属证据） */
+export type MergedTurnOwnership = TurnEditStatus & {
+  /** 所有段的 RPC 都抛错/超时返回失败（edits 为空不能当作「本轮没写文件」来清旧卡） */
+  allFailed?: boolean;
+};
+
+export async function mergeOwnershipForTurns(
+  query: (
+    sessionId: string,
+    cwd: string,
+    turnId: string | null,
+  ) => Promise<TurnEditStatus> | TurnEditStatus | undefined,
+  sessionId: string,
+  cwd: string,
+  turnIds: readonly string[],
+): Promise<MergedTurnOwnership> {
+  const ids = mergeTurnIds(turnIds);
+  if (ids.length === 0) return { edits: new Map(), shared: false };
+  const results = await Promise.all(
+    ids.map((id) => Promise.resolve(query(sessionId, cwd, id)).catch(() => null)),
+  );
+  const edits: TurnEditMap = new Map();
+  let shared = false;
+  const okResults = results.filter((r): r is NonNullable<typeof r> => r !== null);
+  for (const res of okResults) {
+    // queryFailed 的 shared 是 RPC 超时兜底，不是真实并发：某一段查询抖一下
+    // 不能把整轮翻成 shared 把 bash/脚本改动全部藏掉
+    if (res.shared && !res.queryFailed) shared = true;
+    for (const [key, edit] of res.edits) edits.set(key, edit);
+  }
+  // queryFailed 字段表示服务端自报查询失败：okResults 全为 queryFailed 同样算不可用
+  const usableCount = okResults.filter((r) => !r.queryFailed).length;
+  return { edits, shared, ...(ids.length > 0 && usableCount === 0 ? { allFailed: true } : {}) };
+}
 import { getWorkspace } from "@/lib/workspace/workspace-store";
 import { projectPiThreadMessages } from "./runtime/messageProjection";
 import type { PiAgentMessage, PiThreadSnapshot } from "./types";
@@ -61,10 +113,17 @@ export interface TurnCheckpointDeps {
    *  形态的首轮），ownership 查询（checkpoint_status）的 cwd 必须与 manifest
    *  cwd（sidecar 的 taskSessionCwd）一致，否则整条结算链静默空转。 */
   resolveTaskSessionCwd?(sessionId: string): Promise<string | null>;
+  /** 旧链路：begin/settle 各拉一份整份转录算 cwd/锚点。现在优先用 fetchMeta，
+   *  这里仅作为旧 sidecar / 任务目录兜底的兼容路径。 */
   fetchSnapshot(sessionId: string): Promise<PiThreadSnapshot | undefined>;
+  /** 轻量检查点元数据（sidecar thread_checkpoint_meta）：不传消息正文。
+   *  缺失时自动退回 fetchSnapshot。 */
+  fetchMeta?(sessionId: string): Promise<ThreadCheckpointMeta | undefined>;
   saveHash: typeof saveRunHash;
   loadHash: typeof loadRunHash;
   push: typeof pushRunCheckpoint;
+  /** 同锚点重跑后本轮确认零归属改动：清掉旧检查点条目，防止旧卡残留。 */
+  clearAtAnchor?: typeof clearRunCheckpointAtAnchor;
   /** 条目所有权层：本轮逐文件编辑 + shared（同工作区并发）判定。
    *  可选——旧测试假件/旧链路缺它时按 legacy 全仓 diff 结算。 */
   turnStatus?(
@@ -91,6 +150,20 @@ export interface TurnCheckpointDeps {
   ): Promise<boolean>;
 }
 
+/** 检查点 begin/settle 需要的最小转录读数（thread_checkpoint_meta 应答）。 */
+export type ThreadCheckpointMeta = {
+  cwd: string | null;
+  maxSeq: number | null;
+  lastVisibleUserSeq: number | null;
+  lastVisibleRole: string | null;
+};
+
+/** Kova 运行期内部目录（plan 运行时状态、goal 契约、memory 等）：不是项目改动，
+ *  不进检查点卡——避免 plan/goal 写 `.kova/plan/runtime.json` 触发空壳卡。 */
+export function isKovaRuntimeRel(rel: string): boolean {
+  return rel.replace(/\\/g, "/").split("/").includes(".kova");
+}
+
 /** 一轮全部逐文件编辑的聚合（主根 + 附加根，按 root+rel 去重） */
 export function editsSummaryOf(
   edits: TurnEditMap,
@@ -100,6 +173,7 @@ export function editsSummaryOf(
   let removed = 0;
   const seen = new Set<string>();
   for (const edit of edits.values()) {
+    if (isKovaRuntimeRel(edit.rel)) continue;
     const key = `${edit.root ?? ""}\u0000${edit.rel}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -131,18 +205,22 @@ export const defaultTurnCheckpointDeps = (): TurnCheckpointDeps => ({
   resolveCwd: (snapshot) => snapshot.metadata.workspacePath ?? getWorkspace(),
   resolveTaskSessionCwd: async () => null,
   fetchSnapshot: async () => undefined, // 由 DesktopPiClient 注入自有快照通道
+  fetchMeta: async () => undefined, // 由 DesktopPiClient 注入 thread_checkpoint_meta
   saveHash: saveRunHash,
   loadHash: loadRunHash,
   push: pushRunCheckpoint,
+  clearAtAnchor: clearRunCheckpointAtAnchor,
   turnStatus: (sessionId, cwd, turnId) =>
     fetchTurnEditStatus(sessionId, cwd, turnId),
-  editsSummary: async (sessionId, cwd, turnId) => {
-    const status = await fetchTurnEditStatus(sessionId, cwd, turnId);
-    return editsSummaryOf(status.edits);
-  },
+    editsSummary: async (sessionId, cwd, turnId) => {
+      const status = await fetchTurnEditStatus(sessionId, cwd, turnId);
+      return editsSummaryOf(status.edits);
+    },
   recheckShared: async (sessionId, cwd, turnId, sinceMs) => {
     const status = await fetchTurnEditStatus(sessionId, cwd, turnId, sinceMs);
-    return status.shared === true;
+    // 查询失败（queryFailed）不据此把整轮翻 shared：并发标记只用来禁用整轮撤销
+    // 与标注「并发会话」，真并发由成功返回的 shared 负责判定。
+    return status.shared === true && !status.queryFailed;
   },
 });
 
@@ -283,6 +361,8 @@ type TurnBase = {
   startedAt: number;
   /** 同轮各续段累计的归属路径（shared 作用域用；非 shared 不筛） */
   ownPaths?: string[];
+  /** 同一渲染轮已结算各段的 prompt requestId（所有权记录按各段 turnId 分桶存储） */
+  turnIds?: string[];
 };
 
 /** agent_start → 打快照 / agent_end → diff+落卡（全局观察者，缺口2） */
@@ -313,6 +393,43 @@ export class TurnCheckpointTracker {
       promise: Promise.resolve(null),
     };
     entry.promise = (async () => {
+      const persist = async (cwd: string): Promise<string | null> => {
+        const hash = await this.deps
+          .create(cwd, `agent:${sessionId}:${this.deps.now()}`)
+          .catch((err) => {
+            console.warn("[checkpoint] create failed", String(err));
+            return null;
+          });
+        if (hash) {
+          this.deps.saveHash(sessionId, {
+            cwd,
+            hash,
+            anchorIndex: entry.anchor,
+            ...(entry.triggerSeq !== null
+              ? { anchorMessageId: `pi-msg:${entry.triggerSeq}` }
+              : {}),
+            ...(turnId ? { turnId } : {}),
+          });
+        }
+        return hash;
+      };
+
+      // 轻量路径：只拿 cwd / maxSeq / 最后一条可见 user，不解析消息正文。
+      // cwd 为空（任务目录会话首轮）时退回旧快照路径，由 settle 的任务目录
+      // 兜底解析。
+      const meta = await this.deps.fetchMeta?.(sessionId).catch(() => undefined);
+      if (meta?.cwd) {
+        entry.cwd = meta.cwd;
+        entry.anchor = null;
+        entry.triggerSeq =
+          meta.lastVisibleRole === "user" ? meta.lastVisibleUserSeq : null;
+        entry.baselineLastSeq = meta.maxSeq;
+        // 桥（sessionStorage）残留（上次刷新未结算）作废：agent_start 是新 run，
+        // 复用会把上轮基线算进本轮 diff。
+        this.deps.saveHash(sessionId, null);
+        return persist(meta.cwd);
+      }
+
       const snapshot = await this.deps.fetchSnapshot(sessionId);
       if (!snapshot) return null;
       const cwd = this.deps.resolveCwd(snapshot);
@@ -328,24 +445,7 @@ export class TurnCheckpointTracker {
       // 桥上残留（上次刷新未结算）作废：agent_start 是新 run，复用会把
       // 上轮基线算进本轮 diff
       this.deps.saveHash(sessionId, null);
-      const hash = await this.deps
-        .create(cwd, `agent:${sessionId}:${this.deps.now()}`)
-        .catch((err) => {
-          console.warn("[checkpoint] create failed", String(err));
-          return null;
-        });
-      if (hash) {
-        this.deps.saveHash(sessionId, {
-          cwd,
-          hash,
-          anchorIndex: entry.anchor,
-          ...(entry.triggerSeq !== null
-            ? { anchorMessageId: `pi-msg:${entry.triggerSeq}` }
-            : {}),
-          ...(turnId ? { turnId } : {}),
-        });
-      }
-      return hash;
+      return persist(cwd);
     })();
     this.runs.set(sessionId, entry);
     // run 一律留到 settle：begin 时 workspacePath 可能尚未绑定（任务目录会话
@@ -372,9 +472,14 @@ export class TurnCheckpointTracker {
       let cwd: string;
       let anchor: number | null;
       let anchorMessageId: string | undefined;
+      /** 锚点是否已确认对应本轮触发行（非 begin 未落盘时回落到的上一轮下标）。
+       *  只有确认属于本轮时才允许「零改动清同锚旧卡」，防误删上一轮卡片。 */
+      let anchorConfirmed = false;
       let turnId: string | null;
       /** 同渲染轮此前续段已上报的归属路径（shared 作用域累计用） */
       let cumulativePaths: string[] = [];
+      /** 同一渲染轮此前各续段的 requestId（多段 goal 续跑各自的 ownership 分桶） */
+      let priorTurnIds: string[] = [];
       /** 本段对应的渲染轮基线（结算末尾回写 ownPaths，供后续续段累计） */
       let turnBaseForSettle: TurnBase | undefined;
       /** 本轮 turn 起点（续段沿用首段）：settle 尾检的租约区间从这里算，
@@ -386,16 +491,65 @@ export class TurnCheckpointTracker {
         anchor = run.anchor;
         turnId = run.turnId;
         turnStartedAt = run.startedAt;
-        // settle 无条件补拉快照：begin 时 workspacePath 可能尚未绑定（任务目录
-        // 会话的首轮，metadata 在转录落盘后才写），run.cwd 为空会让 ownership
-        // 查询拿不到 cwd、整条结算链静默断掉（检查点卡与产物卡都没有条目）。
-        // 这里按结算刻快照补解析 cwd；锚点重算吃同一份快照，不多拉一次。
-        const fresh = await this.deps
-          .fetchSnapshot(sessionId)
-          .catch(() => undefined);
-        if (!cwd && fresh) {
-          const resolvedCwd = this.deps.resolveCwd(fresh);
-          if (resolvedCwd) cwd = resolvedCwd;
+        /** 锚点来自结算刻的可见触发行（而不是 begin 的旧下标/trigger 兜底）：
+         *  只有这种情况才重建 turnBase / 判定同轮续段。 */
+        let anchorFromFresh = false;
+        // 轻量路径：begin 时可能还没落盘触发行，settle 再读一次只拿 seq。
+        // 有 cwd 就不拉整份快照；meta 不可用（旧 sidecar/任务目录）才退回旧路径。
+        const meta = await this.deps.fetchMeta?.(sessionId).catch(() => undefined);
+        if (meta?.cwd) {
+          cwd = meta.cwd;
+          // 同渲染轮续段（goal 续跑等触发行隐藏）：settle 刻最后一条可见 user
+          // 仍是本渲染轮的锚，seq 不会 > baseline；用已有 turnBase 的锚 id 认回，
+          // 否则后续段会误开新基线、累计内容丢失。
+          const existingBase = this.turnBase.get(sessionId);
+          const matchesExistingBase =
+            meta.lastVisibleUserSeq !== null &&
+            existingBase?.anchorMessageId === `pi-msg:${meta.lastVisibleUserSeq}`;
+          const freshUserSeq =
+            meta.lastVisibleUserSeq !== null &&
+            (meta.lastVisibleUserSeq === run.triggerSeq ||
+              run.baselineLastSeq === null ||
+              meta.lastVisibleUserSeq > run.baselineLastSeq ||
+              matchesExistingBase ||
+              // begin 时用户行还没落盘（triggerSeq=null）：settle 时最后一条
+              // 可见 user 就是本轮锚（与旧 resolveTurnAnchor 的末条 user 兜底同口径）
+              run.triggerSeq === null)
+              ? meta.lastVisibleUserSeq
+              : null;
+          if (freshUserSeq !== null) {
+            anchor = null; // anchorIndex 未知；anchorMessageId 是 UI 的主匹配键
+            anchorMessageId = `pi-msg:${freshUserSeq}`;
+            anchorConfirmed = true;
+            anchorFromFresh = true;
+          } else if (run.triggerSeq !== null) {
+            anchorMessageId = `pi-msg:${run.triggerSeq}`;
+            anchorConfirmed = true;
+          }
+        } else {
+          // 兼容路径：旧 sidecar 没有 thread_checkpoint_meta，或任务目录会话
+          // 的 cwd 尚未绑定。settle 补拉快照解析 cwd + 锚点（与旧行为一致）。
+          const fresh = await this.deps
+            .fetchSnapshot(sessionId)
+            .catch(() => undefined);
+          if (!cwd && fresh) {
+            const resolvedCwd = this.deps.resolveCwd(fresh);
+            if (resolvedCwd) cwd = resolvedCwd;
+          }
+          if (cwd) {
+            const resolved = fresh ? resolveTurnAnchor(fresh.messages, run) : null;
+            if (resolved) {
+              anchor = resolved.anchorIndex;
+              anchorMessageId = resolved.anchorMessageId;
+              // 隐藏续跑行回落到最后一条可见 user 行时：triggerSeq 存在但 resolved.id
+              // 不等于它，仍属于本轮续跑——前序段存在时不走清零，新单段也确认是该轮锚。
+              anchorConfirmed = true;
+              anchorFromFresh = true;
+            } else if (run.triggerSeq !== null) {
+              anchorMessageId = `pi-msg:${run.triggerSeq}`;
+              anchorConfirmed = true;
+            }
+          }
         }
         if (!cwd) {
           // 任务目录兜底：无目录会话的 manifest cwd = sidecar taskSessionCwd，
@@ -403,44 +557,34 @@ export class TurnCheckpointTracker {
           const taskDir = await this.deps.resolveTaskSessionCwd?.(sessionId);
           if (taskDir) cwd = taskDir;
         }
-        // 锚点重算：begin 的 anchor 在 agent_start 算，可能早于本轮 user 行
-        // 落盘而锚到上一轮。settle 时转录必已含触发行，按 begin 记录的
-        // triggerSeq / baseline 重定位；定位不到（快照失败等）回落 begin 值。
-        if (cwd) {
-          const resolved = fresh ? resolveTurnAnchor(fresh.messages, run) : null;
-          if (resolved) {
-            anchor = resolved.anchorIndex;
-            anchorMessageId = resolved.anchorMessageId;
-          } else if (run.triggerSeq !== null) {
-            anchorMessageId = `pi-msg:${run.triggerSeq}`;
-          }
-          // 同渲染轮续段（goal 续跑等触发行隐藏的形态）：解析出的锚 id 与
-          // 上一段相同 → diff 复用上一段基线，卡片内容相对本轮起点累计，
-          // 不再"后段覆盖前段、内容丢失"；新渲染轮（委派 resume / 溢出恢复
-          // 以可见 user 行开轮）→ 覆写基线，各轮各卡。
-          const base = this.turnBase.get(sessionId);
-          const sameTurn =
-            resolved?.anchorMessageId !== undefined &&
-            base !== undefined &&
-            base.cwd === cwd &&
-            base.anchorMessageId === resolved.anchorMessageId;
-          if (sameTurn && base) {
-            hash = base.hash;
-            // 同轮续段：shared 作用域要累计前序段的归属路径，否则卡片只显示
-            // 最后一段编辑的文件（diff 本身是累计口径）
-            cumulativePaths = base.ownPaths ?? [];
-            turnStartedAt = base.startedAt;
-            turnBaseForSettle = base;
-          } else if (resolved && hash) {
-            const created: TurnBase = {
-              hash,
-              cwd,
-              ...(anchorMessageId ? { anchorMessageId } : {}),
-              startedAt: run.startedAt,
-            };
-            this.turnBase.set(sessionId, created);
-            turnBaseForSettle = created;
-          }
+        // 同渲染轮续段（goal 续跑等触发行隐藏的形态）：解析出的锚 id 与
+        // 上一段相同 → diff 复用上一段基线，卡片内容相对本轮起点累计，
+        // 不再"后段覆盖前段、内容丢失"；新渲染轮（委派 resume / 溢出恢复
+        // 以可见 user 行开轮）→ 覆写基线，各轮各卡。
+        const base = cwd ? this.turnBase.get(sessionId) : undefined;
+        const sameTurn =
+          anchorFromFresh &&
+          anchorMessageId !== undefined &&
+          base !== undefined &&
+          base.cwd === cwd &&
+          base.anchorMessageId === anchorMessageId;
+        if (sameTurn && base) {
+          hash = base.hash;
+          // 同轮续段：shared 作用域要累计前序段的归属路径，否则卡片只显示
+          // 最后一段编辑的文件（diff 本身是累计口径）
+          cumulativePaths = base.ownPaths ?? [];
+          priorTurnIds = base.turnIds ?? [];
+          turnStartedAt = base.startedAt;
+          turnBaseForSettle = base;
+        } else if (anchorFromFresh && anchorMessageId && hash && cwd) {
+          const created: TurnBase = {
+            hash,
+            cwd,
+            anchorMessageId,
+            startedAt: run.startedAt,
+          };
+          this.turnBase.set(sessionId, created);
+          turnBaseForSettle = created;
         }
       } else if (reuse) {
         hash = reuse.hash;
@@ -451,58 +595,126 @@ export class TurnCheckpointTracker {
       } else {
         return;
       }
-      // 条目所有权层：本轮结构化编辑（会话归属证据）+ shared（同工作区并发）。
-      // 影子仓库按工作目录共享：并发会话的整仓 diff 混着对方的改动，卡片只
-      // 保留本会话 write/edit 上报的主根文件，并禁用整轮撤销（参考实现 shared
-      // 语义："shared reviews require successful edit evidence"）。
-      const ownership = turnId
-        ? await this.deps
-            .turnStatus?.(sessionId, cwd, turnId)
-            .catch(() => null)
+      // 条目所有权层：本轮结构化编辑（逐文件回滚依据）+ shared（同工作区并发标记）。
+      // 归属口径：只认本会话 write/edit 等结构化证据（paths），不认整仓快照里多出来的
+      // 文件——共享工作区下别的会话、外部编辑器、bash 脚本改的文件一律不混进当前会话卡。
+      // 同渲染轮多段续跑（goal 续跑等）在 sidecar 里按各自的 requestId 分桶，
+      // 必须把此前各段的 turnId 一起查并合并，否则后段结算会丢掉前段的编辑证据。
+      const allTurnIds = mergeTurnIds(priorTurnIds, [turnId]);
+      const ownership = this.deps.turnStatus
+        ? await mergeOwnershipForTurns(
+            (sid, dir, id) => this.deps.turnStatus?.(sid, dir, id),
+            sessionId,
+            cwd,
+            allTurnIds,
+          )
         : null;
       let shared = ownership?.shared === true;
       const ownPrimaryPaths = ownership
         ? [
             ...new Set(
               [...ownership.edits.values()]
-                .filter((edit) => isPrimaryTurnEdit(edit, cwd))
+                .filter(
+                  (edit) =>
+                    isPrimaryTurnEdit(edit, cwd) &&
+                    !isKovaRuntimeRel(edit.rel),
+                )
                 .map((edit) => edit.rel),
             ),
           ]
         : [];
-      // shared 作用域 = 同渲染轮各续段归属路径的并集（非 shared 不筛 diff）
-      const scopedPaths = shared
-        ? [...new Set([...cumulativePaths, ...ownPrimaryPaths])]
-        : [];
-      // 落卡时使用的归属路径：shared 用作用域并集；非 shared 只在无快照兜底时
-      // 用本轮编辑清单（正常路径 diff 已是全仓，不需要筛）
-      const evidencePaths = shared ? scopedPaths : ownPrimaryPaths;
+      // 本会话主根归属路径 = 同渲染轮各续段累计证据 ∪ 本段所有权证据（剔除 .kova）
+      const scopedPaths = [
+        ...new Set([
+          ...cumulativePaths.filter((p) => !isKovaRuntimeRel(p)),
+          ...ownPrimaryPaths,
+        ]),
+      ];
+      const evidencePaths = scopedPaths;
+      /** 无影子 diff 可统计时的所有权层聚合兜底（跨全部段 turnId 累加） */
+      const fallbackSummary = async (): Promise<{
+        files: number;
+        added: number;
+        removed: number;
+      } | null> => {
+        if (allTurnIds.length === 0) {
+          return this.deps
+            .editsSummary(sessionId, cwd, turnId)
+            .catch(() => null);
+        }
+        const summaries = await Promise.all(
+          allTurnIds.map((id) =>
+            this.deps.editsSummary(sessionId, cwd, id).catch(() => null),
+          ),
+        );
+        let files = 0;
+        let added = 0;
+        let removed = 0;
+        for (const s of summaries) {
+          if (!s) continue;
+          files += s.files;
+          added += s.added;
+          removed += s.removed;
+        }
+        return files > 0 ? { files, added, removed } : null;
+      };
 
-      // 影子快照失败（非 git 主目录等）：没有 git diff 基准（无审查/整轮撤销）。
-      // 仅主根编辑不落卡——非 git 目录没有 git 改动可看，交付物由产物卡照常
-      // 展示（条目缺失时它自己有回退，见 artifact-card；“父目录聚合多个 git
-      // 仓库”的布局同样只出产物卡）。仅附加根（项目虚拟目录）的逐文件回滚只有
-      // 这里能承载：有非主根编辑时仍落空 hash 卡，只保留逐文件回滚。
+      // 附加根编辑（非主根、非 .kova）：主根没有快照归属时仍可为附加根逐文件回滚保留空 hash 卡。
       const hasExternalEdits = ownership
         ? [...ownership.edits.values()].some(
-            (edit) => !isPrimaryTurnEdit(edit, cwd),
+            (edit) =>
+              !isPrimaryTurnEdit(edit, cwd) &&
+              !isKovaRuntimeRel(edit.rel),
           )
         : false;
-      if (!hash) {
-        // 无 cwd 的会话不落卡（卡片依赖 cwd 打开/定位文件）。留痕：排查「这轮
-        // 为什么没有检查点卡」时的唯一线索（快照失败原因见 git.ts 的归一日志）
-        if (!cwd || !hasExternalEdits) {
+
+      // 同锚点重跑/重试且本轮确认零归属改动：清掉上一次尝试留在原锚点上的旧卡。
+      // 只在正常本轮结算（非 isReattach 补结算）确认无改动时调用。
+      const clearStaleAtAnchor = (): void => {
+        // 仅当：1) 非刷新重挂；2) 锚点已确认对应本轮触发行（非 begin 早于 user 落盘的旧下标）；
+        // 3) 不是多段续跑的后段（前序段可能有已结算的卡）；4) ownership 查询有返回（非全链超时失败）。
+        if (
+          isReattach ||
+          !anchorConfirmed ||
+          priorTurnIds.length > 0 ||
+          cumulativePaths.length > 0 ||
+          (allTurnIds.length > 0 && (ownership === null || ownership.allFailed)) ||
+          (anchor === null && !anchorMessageId)
+        ) {
+          return;
+        }
+        try {
+          this.deps.clearAtAnchor?.(
+            sessionId,
+            { anchorIndex: anchor, ...(anchorMessageId ? { anchorMessageId } : {}) },
+          );
+        } catch {
+          /* 旁路清理失败不阻断结算 */
+        }
+      };
+
+      // 主根没有本会话编辑证据：整仓快照里即使有改动也不是本会话的，绝不出主根卡。
+      // 有归属证据（主根 write/edit 或附加根编辑）时，无论有没有影子快照都落卡：
+      // 无快照（非 git 目录）的空 hash 卡完全靠所有权层字节快照展示与撤销。
+      if (!hash || scopedPaths.length === 0) {
+        if (!cwd || (!scopedPaths.length && !hasExternalEdits)) {
           console.debug(
-            "[checkpoint] no snapshot; skip card",
+            "[checkpoint] no session edits; skip card",
             sessionId,
             cwd || "(no cwd)",
           );
+          clearStaleAtAnchor();
           return;
         }
-        const ext = await this.deps
-          .editsSummary(sessionId, cwd, turnId)
-          .catch(() => null);
-        if (!ext) return;
+        // 无快照（非 git 工作目录等）但有归属证据：同样落 hash 为空的变更卡。
+        // 卡片数据全部来自所有权层（before/after 字节快照），逐文件撤销与整轮撤销
+        // 都不依赖 git——这类目录里的 write/edit（以及命令参数明确的 bash 写入）
+        // 必须在底部有入口，否则用户看不到也撤不回。
+        const ext = await fallbackSummary();
+        if (!ext) {
+          clearStaleAtAnchor();
+          return;
+        }
         this.deps.push(
           sessionId,
           { anchorIndex: anchor, anchorMessageId },
@@ -513,10 +725,9 @@ export class TurnCheckpointTracker {
             added: ext.added,
             removed: ext.removed,
             turnId,
-            // v2：证据清单即使为空也显式写（读侧不再用 undefined 回退全仓）。
+            ...(allTurnIds.length > 1 ? { turnIds: allTurnIds } : {}),
             paths: evidencePaths,
             diffPaths: [],
-            unattributedPaths: [],
             version: 2,
             ...(isReattach ? { degraded: true } : {}),
             ...(shared ? { shared: true } : {}),
@@ -524,39 +735,10 @@ export class TurnCheckpointTracker {
         );
         return;
       }
-      // 共享快照 + 本会话主根没有编辑证据：没有可归因的文件。宁可不显示，
-      // 也不把全仓 diff 里别人的改动当成自己的；附加根编辑仍可聚合。
-      if (shared && scopedPaths.length === 0) {
-        const ext = await this.deps
-          .editsSummary(sessionId, cwd, turnId)
-          .catch(() => null);
-        if (!ext) return;
-        this.deps.push(
-          sessionId,
-          { anchorIndex: anchor, anchorMessageId },
-          {
-            cwd,
-            hash: "",
-            files: ext.files,
-            added: ext.added,
-            removed: ext.removed,
-            turnId,
-            paths: [],
-            diffPaths: [],
-            unattributedPaths: [],
-            version: 2,
-            ...(isReattach ? { degraded: true } : {}),
-            shared: true,
-          },
-        );
-        return;
-      }
       // 刷新重挂：无法证明 after 快照里没有停机期间别的会话写入，直接降级。
       // 只信 ownership 的逐文件记录（write/edit before/after），不做 shadow diff。
       if (isReattach) {
-        const ext = await this.deps
-          .editsSummary(sessionId, cwd, turnId)
-          .catch(() => null);
+        const ext = await fallbackSummary();
         if (!ext) return;
         this.deps.push(
           sessionId,
@@ -568,9 +750,9 @@ export class TurnCheckpointTracker {
             added: ext.added,
             removed: ext.removed,
             turnId,
+            ...(allTurnIds.length > 1 ? { turnIds: allTurnIds } : {}),
             paths: evidencePaths,
             diffPaths: [],
-            unattributedPaths: [],
             version: 2,
             degraded: true,
             ...(shared ? { shared: true } : {}),
@@ -588,12 +770,14 @@ export class TurnCheckpointTracker {
           console.warn("[checkpoint] settle snapshot failed", String(err));
           return null;
         });
-      // 共享轮次把 diff 限定到本会话编辑过的路径：卡片内容只碰自己的文件；
-      // 非共享轮次保留整仓 diff（bash/脚本兜底），snapshot=true 在结算刻
-      // 存档整轮 patch——后续展开列表不再覆盖它。
-      let d = await this.deps
+      // diff 一律限定在本会话归属路径 scopedPaths 上：别人的改动、bash 脚本产生的
+      // 非证据文件从结算这一刻就不进入 paths/diffPaths/统计。
+      // snapshot=true 在结算刻把归属路径的 patch 落盘存档：整轮撤销/单文件回滚靠这份
+      // 存档做 apply --check，挡住「运行后用户又手改过」的冲突（不能退化成现算 diff）。
+      const d = await this.deps
         .diff(cwd, hash, {
-          ...(shared ? { paths: scopedPaths } : { snapshot: true }),
+          paths: scopedPaths,
+          snapshot: true,
           ...(afterHash ? { toHash: afterHash } : {}),
         })
         .catch((err) => {
@@ -601,94 +785,45 @@ export class TurnCheckpointTracker {
           console.warn("[checkpoint] settle diff failed", String(err));
           return null;
         });
-      // settle 尾检：turnStatus 查询之后、diff 完成之前，另一个会话/实例
-      // 可能已经开跑（尤其跨进程租约覆盖的窗口）。此时整仓 diff 不可归因，
-      // 重取本会话证据作用域的 diff 并按 shared 落卡；没有证据就不出卡。
+      // settle 尾检：turnStatus 查询之后、diff 完成之前，另一个会话/实例可能已经开跑。
+      // 文件范围本来就只含本会话归属路径，无需重查 diff；只把 shared 标记置上，
+      // 用于卡片「并发会话」提示与禁用整轮撤销。
       if (!shared && turnId && this.deps.recheckShared) {
         const nowShared = await this.deps
           .recheckShared(sessionId, cwd, turnId, turnStartedAt)
           .catch(() => true);
-        if (nowShared) {
-          shared = true;
-          const finalEvidence = [
-            ...new Set([...cumulativePaths, ...ownPrimaryPaths]),
-          ];
-          ownPrimaryPaths.splice(0, ownPrimaryPaths.length, ...finalEvidence);
-          const scoped = await this.deps
-            .diff(cwd, hash, {
-              paths: finalEvidence,
-              ...(afterHash ? { toHash: afterHash } : {}),
-            })
-            .catch(() => null);
-          if (!scoped || scoped.files.length === 0) {
-            const ext = await this.deps
-              .editsSummary(sessionId, cwd, turnId)
-              .catch(() => null);
-            if (!ext) return;
-            this.deps.push(
-              sessionId,
-              { anchorIndex: anchor, anchorMessageId },
-              {
-                cwd,
-                hash,
-                ...(afterHash ? { afterHash } : {}),
-                files: ext.files,
-                added: ext.added,
-                removed: ext.removed,
-                turnId,
-                paths: [],
-                diffPaths: [],
-                unattributedPaths: [],
-                version: 2,
-                degraded: true,
-                shared: true,
-              },
-            );
-            return;
-          }
-          d = scoped;
-        }
+        if (nowShared) shared = true;
       }
-      // cwd 没有任何改动时，仍可能只改了项目附加根：向条目所有权层取一次
-      // 外部编辑聚合。没有外部编辑才真正跳过（避免每轮都出空卡）。
+      // 回写本渲染轮的归属路径与段 turnIds：后续续段累计本会话归属与所有权记录桶。
+      if (turnBaseForSettle) {
+        turnBaseForSettle.ownPaths = [...scopedPaths];
+        turnBaseForSettle.turnIds = allTurnIds;
+      }
+
       let files = 0;
       let added = 0;
       let removed = 0;
       let diffPaths: string[] = [];
-      let unattributedPaths: string[] = [];
       if (d && d.files.length > 0) {
-        const changedPaths = d.files
-          .map((f) => f.path)
-          .filter((p): p is string => typeof p === "string" && p.length > 0);
-        // 结算刻定格的工作区全量清单（含改名旧路径），供卡片展开与降级判定。
-        diffPaths = settlePathList(d.files);
-        // 头部统计只算本会话证据文件；bash/脚本/其他会话的文件进未归属清单
-        // （不上卡展示，供整轮撤销守卫；产物卡不再消费）。
-        const evidence = new Set(evidencePaths);
-        const attributed = d.files.filter(
-          (f) => typeof f.path === "string" && evidence.has(f.path),
+        diffPaths = settlePathList(d.files).filter(
+          (p) => !isKovaRuntimeRel(p),
         );
-        files = attributed.length;
-        for (const f of attributed) {
+        files = d.files.length;
+        for (const f of d.files) {
           added += f.added;
           removed += f.removed;
         }
-        unattributedPaths = shared
-          ? []
-          : changedPaths.filter((p) => !evidence.has(p));
       } else {
-        const ext = await this.deps
-          .editsSummary(sessionId, cwd, turnId)
-          .catch(() => null);
-        if (!ext) return;
+        // 快照在归属路径内无差异（如改了 gitignored 文件）：回退所有权层统计；
+        // 所有权层也没有编辑记录 → 本轮确实没有可归属的改动，不落空壳卡。
+        const ext = await fallbackSummary();
+        if (!ext) {
+          clearStaleAtAnchor();
+          return;
+        }
         files = ext.files;
         added = ext.added;
         removed = ext.removed;
-      }
-      // 回写本渲染轮的归属路径：后续续段若转 shared，可累计本段已确认的
-      // 证据清单（v2 不再把整仓 diff 当归属）。
-      if (turnBaseForSettle) {
-        turnBaseForSettle.ownPaths = evidencePaths;
       }
       this.deps.push(
         sessionId,
@@ -701,12 +836,9 @@ export class TurnCheckpointTracker {
           added,
           removed,
           turnId,
-          // v2 证据清单即使为空也显式写；读侧不再用 undefined 回退全仓。
+          ...(allTurnIds.length > 1 ? { turnIds: allTurnIds } : {}),
           paths: evidencePaths,
           ...(diffPaths.length > 0 ? { diffPaths } : {}),
-          ...(unattributedPaths.length > 0
-            ? { unattributedPaths }
-            : {}),
           ...(!afterHash || d === null || d.truncated ? { degraded: true } : {}),
           ...(shared ? { shared: true } : {}),
           version: 2,

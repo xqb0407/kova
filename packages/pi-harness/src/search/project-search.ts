@@ -6,13 +6,19 @@
  * （不读正文——没有 git 的目录树可能巨大，全量读文件会卡住 mgmt 队列，
  * 文件名命中已够「找那个文件」的用途；正文检索留给接 git 后）。
  *
- * 同步 spawnSync 有 git-prompt.ts 同款先例（每轮一次的量级），由搜索命令
- * 在 mgmt 串行队列上调用——与 prompt 准备段互斥，不抢在写线程的转录。
+ * git grep 子进程必须异步跑（Bun.spawn / child_process.spawn）：搜索命令本身
+ * 在派活段不占用 mgmt 串行队列，但同步 spawnSync 会把 sidecar 的**整个事件循环**
+ * 按住最长 10s——期间所有会话的流式增量、心跳、工具回调全部停摆。这里改用
+ * 异步 spawn + 超时 kill，保持超时/输出上限与解析格式不变。
  */
-import { spawnSync } from "node:child_process";
-import { readdirSync, statSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { readdirSync } from "node:fs";
 import type { Dirent } from "node:fs";
-import { open as openFile, readdir as readdirAsync } from "node:fs/promises";
+import {
+  open as openFile,
+  readdir as readdirAsync,
+  stat as statAsync,
+} from "node:fs/promises";
 import { join, sep, extname } from "node:path";
 import type { RemoteTarget } from "../types";
 import { quotePosixShellArg } from "../tools/remote/ssh-exec";
@@ -63,28 +69,99 @@ export type ProjectSearchResult = {
 
 const EMPTY: ProjectSearchResult = { files: [], contents: [], truncated: false };
 
-function gitGrep(cwd: string, query: string): { hits: ProjectContentHit[]; truncated: boolean } | null {
+/** 异步跑 git 子进程：超时杀进程，输出超限截断并杀进程，绝不阻塞事件循环。 */
+function runGitAsync(
+  args: string[],
+  cwd: string,
+  timeoutMs: number,
+  maxBuffer: number,
+): Promise<{ status: number | null; stdout: Buffer; overflowed: boolean } | null> {
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = spawn("git", args, {
+        cwd,
+        env: process.env,
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+    } catch {
+      resolve(null);
+      return;
+    }
+    const chunks: Buffer[] = [];
+    let total = 0;
+    let overflowed = false;
+    let settled = false;
+    // 先声明 timer（占位），确保任何同步触发的 finish/error 都不会在 TDZ 内访问它
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (
+      value: { status: number | null; stdout: Buffer; overflowed: boolean } | null,
+    ) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      resolve(value);
+    };
+    timer = setTimeout(() => {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        /* ignore */
+      }
+      finish(null);
+    }, timeoutMs);
+    timer.unref?.();
+    child.stdout?.on("data", (chunk: Buffer) => {
+      if (settled || overflowed) return;
+      total += chunk.length;
+      if (total > maxBuffer) {
+        overflowed = true;
+        // 严格只保留前 maxBuffer 字节；后续管道余量不再 push，防内存膨胀
+        const remain = maxBuffer - (total - chunk.length);
+        if (remain > 0) chunks.push(chunk.subarray(0, remain));
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          /* ignore */
+        }
+        return;
+      }
+      chunks.push(chunk);
+    });
+    child.on("error", () => finish(null));
+    child.on("close", (code) => {
+      const raw = Buffer.concat(chunks);
+      finish({
+        status: code,
+        stdout: overflowed || raw.length > maxBuffer ? raw.subarray(0, maxBuffer) : raw,
+        overflowed,
+      });
+    });
+  });
+}
+
+async function gitGrep(cwd: string, query: string): Promise<{ hits: ProjectContentHit[]; truncated: boolean } | null> {
   try {
     // 只确认 cwd 在 git 工作区内；grep **在 cwd 里跑**——git grep 在子目录
     // 下默认只搜该子树、输出 cwd 相对路径。此前在 repoRoot 里跑，命中路径是
     // 仓库根相对路径（子目录 cwd 下 kb_read/文件面板都解析不到），还会把 cwd
     // 之外的仓库文件搜出来。
-    const root = spawnSync("git", ["rev-parse", "--is-inside-work-tree"], {
-      cwd, encoding: "utf8", timeout: 2000, env: process.env,
-    });
-    if (root.status !== 0 || root.stdout.trim() !== "true") return null;
+    const root = await runGitAsync(["rev-parse", "--is-inside-work-tree"], cwd, 2000, 4096);
+    if (!root || root.status !== 0 || root.stdout.toString("utf8").trim() !== "true") return null;
 
     // -z：路径 NUL 分隔（文件名带空格/引号不破）；-n：行号；-F：固定串
     //（子串语义，与内容索引一致；regex 留给后续显式模式）
-    const res = spawnSync(
-      "git",
+    const res = await runGitAsync(
       ["grep", "-z", "-n", "-F", "-e", query, "--"],
-      { cwd, encoding: "buffer", timeout: 10_000, env: process.env, maxBuffer: GREP_MAX_BYTES * 2 },
+      cwd,
+      10_000,
+      GREP_MAX_BYTES * 2,
     );
+    if (!res) return null;
     const raw = res.stdout;
     if (!raw || raw.length === 0) return { hits: [], truncated: false };
     // maxBuffer 超限 git 会被杀：按最后一个完整 NUL/换行截断再解析
-    const capped = raw.length > GREP_MAX_BYTES;
+    const capped = res.overflowed || raw.length > GREP_MAX_BYTES;
     const bytes = capped ? raw.subarray(0, GREP_MAX_BYTES) : raw;
 
     const hits: ProjectContentHit[] = [];
@@ -160,50 +237,81 @@ function scanFileNames(
   return { files, truncated };
 }
 
-/** 入口：cwd 非法/不存在返回空结果；git grep 优先，非 git 退文件名扫描 */
-export function searchProjectDir(cwd: string, query: string): ProjectSearchResult {
-  const trimmed = query.trim();
-  if (!trimmed) return EMPTY;
-  try {
-    if (!statSync(cwd).isDirectory()) return EMPTY;
-  } catch {
-    return EMPTY;
+/**
+ * 并发闸门：搜索命令在派活段执行（不占 mgmt 串行队列），用户快速输入关键词会并发触发
+ * 多次 git grep。限制同时运行的 git 子进程对数（rev-parse + grep 算一轮），防止
+ * 大仓库下十几个 git grep 同时把磁盘/CPU 打满，反而拖慢流式输出。
+ */
+const MAX_CONCURRENT_PROJECT_SEARCHES = 2;
+let activeProjectSearches = 0;
+const searchWaiters: Array<() => void> = [];
+
+async function acquireSearchSlot(): Promise<void> {
+  if (activeProjectSearches < MAX_CONCURRENT_PROJECT_SEARCHES) {
+    activeProjectSearches += 1;
+    return;
   }
-  // 归一 cwd（相对/尾斜杠）
-  const base = cwd.replaceAll(sep, "/").replace(/\/+$/, "") || "/";
-  const ignore = loadWorkspaceIgnore(base);
-  const grepRaw = gitGrep(base, trimmed);
-  const grep = grepRaw
-    ? {
-        hits: grepRaw.hits.filter((hit) => !ignore.ignores(hit.rel, false)),
-        truncated: grepRaw.truncated,
-      }
-    : null;
-  if (grep) {
-    // git 仓库：文件名命中从 grep 命中的路径聚合（够用：内容命中本身就带路径）
-    const seen = new Set<string>();
-    const files: ProjectFileHit[] = [];
-    for (const hit of grep.hits) {
-      if (seen.has(hit.rel)) continue;
-      seen.add(hit.rel);
-      files.push({ rel: hit.rel, name: hit.name });
-      if (files.length >= GREP_MAX_MATCHES) break;
+  await new Promise<void>((resolve) => searchWaiters.push(resolve));
+}
+
+function releaseSearchSlot(): void {
+  const next = searchWaiters.shift();
+  if (next) {
+    next();
+  } else {
+    activeProjectSearches = Math.max(0, activeProjectSearches - 1);
+  }
+}
+
+/** 入口：cwd 非法/不存在返回空结果；git grep 优先，非 git 退文件名扫描 */
+export async function searchProjectDir(cwd: string, query: string): Promise<ProjectSearchResult> {
+  const trimmed = query.trim();
+  if (!trimmed || !cwd.trim()) return EMPTY;
+  await acquireSearchSlot();
+  try {
+    try {
+      if (!(await statAsync(cwd)).isDirectory()) return EMPTY;
+    } catch {
+      return EMPTY;
     }
-    // 文件名命中补一轮路径扫描（query 是文件名片段而内容不命中的情况）
-    if (files.length < 40) {
-      const byName = scanFileNames(base, trimmed, ignore);
-      for (const f of byName.files) {
-        if (seen.has(f.rel)) continue;
-        seen.add(f.rel);
-        files.push(f);
+    // 归一 cwd（相对/尾斜杠）
+    const base = cwd.replaceAll(sep, "/").replace(/\/+$/, "") || "/";
+    const ignore = loadWorkspaceIgnore(base);
+    const grepRaw = await gitGrep(base, trimmed);
+    const grep = grepRaw
+      ? {
+          hits: grepRaw.hits.filter((hit) => !ignore.ignores(hit.rel, false)),
+          truncated: grepRaw.truncated,
+        }
+      : null;
+    if (grep) {
+      // git 仓库：文件名命中从 grep 命中的路径聚合（够用：内容命中本身就带路径）
+      const seen = new Set<string>();
+      const files: ProjectFileHit[] = [];
+      for (const hit of grep.hits) {
+        if (seen.has(hit.rel)) continue;
+        seen.add(hit.rel);
+        files.push({ rel: hit.rel, name: hit.name });
         if (files.length >= GREP_MAX_MATCHES) break;
       }
-      return { files, contents: grep.hits, truncated: grep.truncated || byName.truncated };
+      // 文件名命中补一轮路径扫描（query 是文件名片段而内容不命中的情况）
+      if (files.length < 40) {
+        const byName = scanFileNames(base, trimmed, ignore);
+        for (const f of byName.files) {
+          if (seen.has(f.rel)) continue;
+          seen.add(f.rel);
+          files.push(f);
+          if (files.length >= GREP_MAX_MATCHES) break;
+        }
+        return { files, contents: grep.hits, truncated: grep.truncated || byName.truncated };
+      }
+      return { files, contents: grep.hits, truncated: grep.truncated };
     }
-    return { files, contents: grep.hits, truncated: grep.truncated };
+    const byName = scanFileNames(base, trimmed, ignore);
+    return { files: byName.files, contents: [], truncated: byName.truncated };
+  } finally {
+    releaseSearchSlot();
   }
-  const byName = scanFileNames(base, trimmed, ignore);
-  return { files: byName.files, contents: [], truncated: byName.truncated };
 }
 
 /** rel → 绝对路径（渲染层打开文件用） */
@@ -424,7 +532,7 @@ export async function searchProjectDirFull(
   cwd: string,
   query: string,
 ): Promise<ProjectSearchResult> {
-  const base = searchProjectDir(cwd, query);
+  const base = await searchProjectDir(cwd, query);
   if (base.contents.length > 0) return base;
   const scan = await scanProjectContent(cwd, query);
   if (scan.hits.length === 0) {

@@ -67,6 +67,7 @@ import {
 } from "@/components/custom-ui/file-tree";
 import { filePathOf } from "@/desktop-bridge/core";
 import {
+  canDropInto,
   parseTreeDragPayload,
   serializeTreeDragPayload,
   topLevelTargets,
@@ -347,6 +348,8 @@ function renderEntries(
   draggingRels?: ReadonlySet<string>,
   visiblePaths?: ReadonlySet<string> | null,
   noteIconFor?: (rel: string) => string | undefined,
+  dragForFile?: (rel: string) => FileTreeRowDragHandlers | undefined,
+  dropFileRel?: string | null,
 ): ReactNode[] {
   const listing = getDir(cwd, rel);
   if (!listing) {
@@ -413,6 +416,8 @@ function renderEntries(
                 draggingRels,
                 visiblePaths,
                 noteIconFor,
+                dragForFile,
+                dropFileRel,
               )
             : null}
         </FileTreeFolder>
@@ -434,8 +439,14 @@ function renderEntries(
           )
         }
         onContextMenu={(event) => onRowContextMenu(event, "file", child, e.name)}
+        dragHandlers={dragForFile?.(child)}
         dragSource={dragSourceFor?.(child)}
-        className={cn(draggingRels?.has(child) && "opacity-50")}
+        className={cn(
+          // 投放目标：整圈描边，与文件夹行落点高亮同一 token（tailwind-merge
+          // 下后写的 border 色覆盖基础行的 border-transparent）
+          dropFileRel === child && "border-[var(--drop-line)]",
+          draggingRels?.has(child) && "opacity-50",
+        )}
       />
     );
   });
@@ -617,6 +628,8 @@ export const FileExplorer: FC<FileExplorerProps> = ({
   const [deleteTargets, setDeleteTargets] = useState<DeleteTarget[] | null>(null);
   /** 拖拽悬停中的投放目录（文件夹行高亮） */
   const [dropDir, setDropDir] = useState<string | null>(null);
+  /** 拖拽悬停中的投放文件行（文件行落点 = 其父目录，高亮该行） */
+  const [dropFileRel, setDropFileRel] = useState<string | null>(null);
   /** 悬停自动展开的计时器（拖动经过收起的文件夹时，停够时长就展开它） */
   const hoverExpandTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hoverExpandDirRef = useRef<string | null>(null);
@@ -942,14 +955,12 @@ export const FileExplorer: FC<FileExplorerProps> = ({
       // 改写自己的“当前文件”，选区由本组件统一重映射
       const batch = multiple && selectionRef.current.length > 1;
       let moved = 0;
-      let failed = 0;
       const mapping = new Map<string, string>();
       const movedDirs = new Set<string>();
       for (const src of targets) {
-        if (destDir === src || destDir.startsWith(`${src}/`)) {
-          failed += 1;
-          continue;
-        }
+        // 拖进自己/自己的子目录是 🚫 落点（dragover 已拦截），这里静默跳过：
+        // 不计 failed——轻微抖动松手误中不应弹“部分失败”警告
+        if (destDir === src || destDir.startsWith(`${src}/`)) continue;
         const srcIsDir = entryOfRel(src).isDir;
         const result = await onMoveRow(src, destDir, { batch });
         const normalized = typeof result === "boolean" ? { moved: result } : result;
@@ -994,11 +1005,8 @@ export const FileExplorer: FC<FileExplorerProps> = ({
         }
         refreshTree();
       }
-      if (failed > 0) {
-        toast.warning(
-          t("library.explorer.movePartial", { ok: moved, failed }),
-        );
-      }
+      // 真失败（磁盘错误）由 onMoveRow 实现方即时 toast；🚫 落点静默跳过，
+      // 所以这里不再有“部分失败”汇总提示
       return moved > 0;
     },
     [
@@ -1024,12 +1032,28 @@ export const FileExplorer: FC<FileExplorerProps> = ({
       if (!onDropPaths && !onMoveRow) return undefined;
       const isInternal = (e: React.DragEvent) =>
         Array.from(e.dataTransfer?.types ?? []).includes(TREE_DRAG_MIME);
+      const isFiles = (e: React.DragEvent) =>
+        Array.from(e.dataTransfer?.types ?? []).includes("Files");
       return {
         onDragOver: (event) => {
           event.preventDefault();
           event.stopPropagation();
-          event.dataTransfer.dropEffect = isInternal(event) ? "move" : "copy";
+          const internal = isInternal(event);
+          // 树内拖动先把非法落点亮 🚫（目录拖进自己/自己的子目录）。
+          // 源清单取 draggingSet 而不是 dataTransfer：dragover 处于 protected
+          // mode，getData() 按规范返回空串，载荷只有 drop 里可读。
+          // 外部文件不受此限（拷贝不造成环）。
+          if (internal && !canDropInto([...draggingSet], dir)) {
+            event.dataTransfer.dropEffect = "none";
+            setDropDir((d) => (d === dir ? d : null));
+            setDropFileRel(null);
+            cancelHoverExpand();
+            return;
+          }
+          event.dataTransfer.dropEffect = internal ? "move" : "copy";
           setDropDir((d) => (d === dir ? d : dir));
+          // 从文件行拖进文件夹行：文件行落点高亮让位给文件夹行
+          setDropFileRel(null);
           // 弹性文件夹：停在收起的目录上够久就自动展开，好继续往里拖
           // （已展开的目录不排计时）
           if (expandedSet.has(dir)) {
@@ -1053,11 +1077,13 @@ export const FileExplorer: FC<FileExplorerProps> = ({
           event.preventDefault();
           event.stopPropagation();
           setDropDir(null);
+          setDropFileRel(null);
           cancelHoverExpand();
           if (isInternal(event)) {
             const raw = event.dataTransfer.getData(TREE_DRAG_MIME);
             const srcs = parseTreeDragPayload(raw);
-            if (srcs.length > 0) {
+            // 非法落点（🚫 悬停态）落下不动作：moveRows 的兜底判定仍在
+            if (srcs.length > 0 && canDropInto(srcs, dir)) {
               setDraggingRels([]);
               // 落下即展开目标目录：移动后的新 rel 仍可见，选区不会因折叠被清
               setExpanded((prev) =>
@@ -1079,7 +1105,82 @@ export const FileExplorer: FC<FileExplorerProps> = ({
         },
       };
     },
-    [onDropPaths, onMoveRow, moveRows, expandedSet, cancelHoverExpand, t],
+    [onDropPaths, onMoveRow, moveRows, expandedSet, cancelHoverExpand, t, draggingSet],
+  );
+
+  /**
+   * 文件行的拖放目标（VS Code 语义：拖到文件行上 = 落到该文件所在父目录，
+   * 只有最后一行下方的空白区才落根）。此前文件行不接 dragover/drop，树内拖动
+   * 冒泡到根容器被当成“空白区落根”，轻微拖一下松手就把文件挪到了根目录。
+   * 外部文件同理落到父目录导入（与文件夹行口径一致，此前是冒泡落根）。
+   */
+  const dragForFile = useCallback(
+    (rel: string): FileTreeRowDragHandlers | undefined => {
+      if (!onMoveRow && !onDropPaths) return undefined;
+      const parentDir = rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : "";
+      const isInternal = (e: React.DragEvent) =>
+        Array.from(e.dataTransfer?.types ?? []).includes(TREE_DRAG_MIME);
+      const isFiles = (e: React.DragEvent) =>
+        Array.from(e.dataTransfer?.types ?? []).includes("Files");
+      return {
+        onDragOver: (event) => {
+          const internal = isInternal(event);
+          if (!internal && !(onDropPaths && isFiles(event))) return;
+          event.preventDefault();
+          event.stopPropagation();
+          // 树内拖动先把非法落点亮 🚫（目录拖进自己/自己的子目录）。
+          // 源清单取 draggingSet 而不是 dataTransfer：dragover 处于 protected
+          // mode，getData() 按规范返回空串，载荷只有 drop 里可读。
+          if (internal && !canDropInto([...draggingSet], parentDir)) {
+            event.dataTransfer.dropEffect = "none";
+            setDropDir(null);
+            setDropFileRel((f) => (f === rel ? null : f));
+            cancelHoverExpand();
+            return;
+          }
+          event.dataTransfer.dropEffect = internal ? "move" : "copy";
+          // 从文件夹行拖进文件行：文件夹落点高亮让位给文件行（文件夹行被
+          // 虚拟回收时不发 dragleave，不能指望它自己清）；收起文件夹上排的
+          // 自动展开计时同样作废——指针已不在该文件夹上
+          setDropDir(null);
+          setDropFileRel((f) => (f === rel ? f : rel));
+          cancelHoverExpand();
+        },
+        onDragLeave: (event) => {
+          event.stopPropagation();
+          setDropFileRel((f) => (f === rel ? null : f));
+        },
+        onDrop: (event) => {
+          const internal = isInternal(event);
+          if (!internal && !(onDropPaths && isFiles(event))) return;
+          event.preventDefault();
+          event.stopPropagation();
+          setDropDir(null);
+          setDropFileRel(null);
+          cancelHoverExpand();
+          if (internal) {
+            const srcs = parseTreeDragPayload(
+              event.dataTransfer.getData(TREE_DRAG_MIME),
+            );
+            // 非法落点（🚫 悬停态）落下不动作：moveRows 的兜底判定仍在
+            if (srcs.length > 0 && canDropInto(srcs, parentDir)) {
+              setDraggingRels([]);
+              void moveRows(srcs, parentDir);
+            }
+            return;
+          }
+          const paths = Array.from(event.dataTransfer?.files ?? [])
+            .map((f) => filePathOf(f))
+            .filter((p): p is string => Boolean(p));
+          if (paths.length === 0) {
+            toast.error(t("library.common.noDiskPath"));
+            return;
+          }
+          onDropPaths?.(paths, parentDir);
+        },
+      };
+    },
+    [onDropPaths, onMoveRow, moveRows, cancelHoverExpand, t, draggingSet],
   );
 
   /** 行作为拖拽源（树内移动）；拖动已选行时带上整个选区（顶层归一化） */
@@ -1104,6 +1205,9 @@ export const FileExplorer: FC<FileExplorerProps> = ({
         },
         onDragEnd: () => {
           setDraggingRels([]);
+          // 拖拽取消（Esc/丢在树外）时落点高亮可能还挂着：一并清掉
+          setDropDir(null);
+          setDropFileRel(null);
           cancelHoverExpand();
         },
       };
@@ -1125,6 +1229,11 @@ export const FileExplorer: FC<FileExplorerProps> = ({
       event.preventDefault();
       event.stopPropagation();
       event.dataTransfer.dropEffect = "move";
+      // 指针离开行进入空白区：行落点高亮清掉（空白区落根无行高亮），
+      // 收起文件夹上排的自动展开计时也一并作废
+      setDropDir(null);
+      setDropFileRel(null);
+      cancelHoverExpand();
       return;
     }
     if (!onDropPaths || !types.includes("Files")) return;
@@ -1140,6 +1249,7 @@ export const FileExplorer: FC<FileExplorerProps> = ({
       event.preventDefault();
       event.stopPropagation();
       setDropDir(null);
+      setDropFileRel(null);
       cancelHoverExpand();
       const raw = event.dataTransfer.getData(TREE_DRAG_MIME);
       const srcs = parseTreeDragPayload(raw);
@@ -1349,6 +1459,8 @@ export const FileExplorer: FC<FileExplorerProps> = ({
             draggingSet,
             changedPrefixes,
             noteIconFor,
+            dragForFile,
+            dropFileRel,
           )
         : null,
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1366,8 +1478,9 @@ export const FileExplorer: FC<FileExplorerProps> = ({
       dragSourceFor,
       draggingSet,
       onMoveRow,
-    ],
-  );
+      dragForFile,
+      dropFileRel,
+    ],  );
 
   // 根目录空态：listing 已缓存且零条目才显示缺省页。补水中（isDirLoading）
   // 不算空，避免首次进入闪一下缺省页再闪回

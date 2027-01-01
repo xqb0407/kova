@@ -77,22 +77,42 @@ export const usePiHostUiRequests = () => {
  *  cancel + 回填 composer（见 prompt-queue-bar），不单设 edit 面；
  *  暂停/恢复 = queuePause/queueResume。 */
 export const usePiQueue = () => {
-  const extras = piExtras.use((e) => e, EMPTY_RUNTIME_EXTRAS);
+  // 只订阅 queue / steerDeliveries 这两个稳定切片：extras 整体对象在
+  // buildExtras 里随每次线程 state 更新重建（流式 message_update 每帧都
+  // 换新），此前 selector `(e) => e` 会让 Composer/队列条/发送按钮在流式
+  // 期间每帧重渲，连带 PiModelPicker/ModePicker/ComposerToolbar 整棵子树
+  // 重走 React dev jsxDEV（4 会话 E2E profile 里占 2.4s 主线程）。reducer 对
+  // message_update 保留 queue/steerDeliveries 引用，这两个切片只在队列真变
+  // 时变化。操作函数直接绑稳定的 controller，不随 state 重建。
+  const queue = piExtras.use((e) => e.queue, EMPTY_RUNTIME_EXTRAS.queue);
+  const deliveries = piExtras.use(
+    (e) => e.steerDeliveries,
+    EMPTY_RUNTIME_EXTRAS.steerDeliveries,
+  );
+  const controller = usePiController();
+  const actions = useMemo(
+    () => ({
+      cancel: (id: string) => controller.queueCancel(id),
+      promote: (id: string) => controller.queuePromote(id),
+      steer: (id: string, entry: Parameters<typeof controller.queueSteer>[1]) =>
+        controller.queueSteer(id, entry),
+      pop: () => controller.queuePop(),
+      resend: (entry: Parameters<typeof controller.queueResend>[0]) =>
+        controller.queueResend(entry),
+      clear: () => controller.clearQueue(),
+      pause: () => controller.queuePause(),
+      resume: () => controller.queueResume(),
+      move: (id: string, toIndex: number) => controller.queueMove(id, toIndex),
+    }),
+    [controller],
+  );
   return useMemo(
     () => ({
-      queue: extras.queue,
+      queue,
       /** 并入投递等待行（独立于 queue.followUp/steering）。 */
-      deliveries: extras.steerDeliveries,
-      cancel: extras.queueCancel,
-      promote: extras.queuePromote,
-      steer: extras.queueSteer,
-      pop: extras.queuePop,
-      resend: extras.queueResend,
-      clear: extras.clearQueue,
-      pause: extras.queuePause,
-      resume: extras.queueResume,
-      move: extras.queueMove,
+      deliveries,
+      ...actions,
     }),
-    [extras],
+    [queue, deliveries, actions],
   );
 };

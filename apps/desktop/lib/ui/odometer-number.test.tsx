@@ -45,6 +45,13 @@ describe("OdometerNumber", () => {
       renderToStaticMarkup(<OdometerNumber value={-4} />),
     ).toContain('class="sr-only">0<');
   });
+
+  test("sr-only 有就近 relative 父级：避免穿透折叠面板撑大聊天视口 scrollHeight", () => {
+    const html = renderToStaticMarkup(<OdometerNumber value={42} />);
+    // 根节点必须 relative，否则内部 sr-only 的包含块会落到 position:relative 的
+    // 聊天视口上，overflow:hidden 的折叠面板裁不到它（收起时输入框被顶起）
+    expect(html.startsWith('<span class="relative tabular-nums"')).toBe(true);
+  });
 });
 
 /**

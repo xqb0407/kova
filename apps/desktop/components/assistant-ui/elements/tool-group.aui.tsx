@@ -19,6 +19,7 @@ import {
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
 import { cn } from "@/lib/utils";
+import { useTurnFoldMemory } from "@/lib/panels/fold-expansion-memory";
 
 
 const toolGroupVariants = cva("aui-tool-group-root group/tool-group w-full", {
@@ -59,6 +60,8 @@ export type ToolGroupRootProps = Omit<
      * 已结束的组是历史记录，开在开头从头读。
      */
     live?: boolean;
+    /** 可选稳定 id：在轮次折叠作用域内用于跨外层卸载记忆本组的展开状态 */
+    foldKey?: string;
   };
 
 function ToolGroupRoot({
@@ -69,6 +72,7 @@ function ToolGroupRoot({
   defaultOpen = false,
   streaming,
   live,
+  foldKey,
   children,
   ...props
 }: ToolGroupRootProps) {
@@ -76,6 +80,8 @@ function ToolGroupRoot({
   // defaultOpen 只取挂载时那一份：之后流式起落不再改变静止态
   const initialOpenRef = useRef(defaultOpen);
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
+  const foldMemory = useTurnFoldMemory();
+  const memoryKey = foldKey ? `toolgroup:${foldKey}` : "";
   const allowToggle = useFoldToggleGuard(FOLD_ANIMATION_MS);
 
   const isControlled = controlledOpen !== undefined;
@@ -87,9 +93,15 @@ function ToolGroupRoot({
   useLayoutEffect(() => {
     if (streaming === true && !autoArmed) setAutoArmed(true);
   }, [streaming, autoArmed]);
+  const remembered =
+    foldMemory && memoryKey && streaming !== true
+      ? foldMemory.read(memoryKey)
+      : undefined;
   const isOpen = isControlled
     ? controlledOpen
-    : (userOpen ?? ((streaming === true && autoArmed) || initialOpenRef.current));
+    : streaming === true
+      ? autoArmed || (remembered ?? initialOpenRef.current)
+      : (userOpen ?? remembered ?? initialOpenRef.current);
 
   const prevStreamingRef = useRef(streaming);
   useLayoutEffect(() => {
@@ -110,9 +122,10 @@ function ToolGroupRoot({
       if (!isControlled) {
         setUserOpen(open);
       }
+      if (foldMemory && memoryKey) foldMemory.write(memoryKey, open);
       controlledOnOpenChange?.(open);
     },
-    [allowToggle, isControlled, controlledOnOpenChange],
+    [allowToggle, isControlled, controlledOnOpenChange, foldMemory, memoryKey],
   );
 
   return (
@@ -281,11 +294,7 @@ function ToolGroupContent({
       className={cn(
         "aui-tool-group-content relative overflow-hidden text-sm outline-none",
         `group/collapsible-content ${FOLD_EASE} motion-reduce:animate-none`,
-        "data-closed:animate-collapsible-up",
-        "data-open:animate-collapsible-down",
-        "data-closed:fill-mode-forwards",
-        "data-closed:pointer-events-none",
-        "[--tw-duration:var(--animation-duration)]",
+                        "[--tw-duration:var(--animation-duration)]",
         className,
       )}
       {...props}

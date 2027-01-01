@@ -490,6 +490,14 @@ export type PiTurnTiming = {
   interrupted?: boolean;
 };
 
+export type PiModelQueueStatus = {
+  queued: boolean;
+  position?: number | null;
+  active?: number;
+  queuedTotal?: number;
+  limit?: number;
+};
+
 export type PiThreadMetadata = {
   projectId?: string;
   worktreeId?: string;
@@ -501,6 +509,8 @@ export type PiThreadMetadata = {
   archived?: boolean;
   status: PiThreadStatus;
   compactionActive?: boolean;
+  /** 全局模型并发闸门：本会话的模型流正在排队等槽位时携带（缺省=未排队） */
+  modelQueue?: PiModelQueueStatus;
   retryActive?: boolean;
   retryAttempt?: number;
   runningRunId?: string;
@@ -744,6 +754,17 @@ export type PiThreadSnapshot = {
   firstSeq?: number;
   lastSeq?: number;
   hasMore?: boolean;
+  /** 增量快照（桌面稳态对账）：请求带 afterSeq 且服务端确认 base 连续时为 true。
+   *  messages 只含 seq > afterSeq 的新行（compaction/model_change 合成行按各自
+   *  seq/锚点附带）；客户端应把本窗并入本地转录，而不是整体替换。 */
+  incremental?: boolean;
+  /** 增量请求的 base：客户端应校验自己最后一条已落盘消息的 seq 与之相等。 */
+  afterSeq?: number;
+  /** 服务端确认的 base 边界（通常等于 afterSeq）；不连续时服务端改用全量并置 reset。 */
+  baseSeq?: number;
+  /** 服务端无法在连续 base 上增量（截断/重写/afterSeq 丢失）：messages 已回退为
+   *  全量，客户端按全量处理即可。 */
+  reset?: boolean;
 };
 
 export interface PiClient {
@@ -771,11 +792,11 @@ export interface PiClient {
      *  （「发送前显示 A、发送后变 B」即此）。 */
     model?: { provider: string; modelId: string };
   }): Promise<PiThreadSnapshot>;
-  /** input.tail = 尾窗行数（§6 分页；缺省全量，旧端不破）。移动端冷读传尾窗，
-   *  更早的行由 getThreadPage 逐页上翻。桌面端忽略该参数（全量读）。 */
+  /** input.tail = 尾窗行数（§6 分页；缺省全量，旧端不破）。桌面/移动冷读传
+   *  尾窗，更早的行由 getThreadPage 逐页上翻；旧端忽略该参数按全量返回。 */
   getThread(
     threadId: string,
-    input?: { tail?: number },
+    input?: { tail?: number; rememberWindow?: boolean },
   ): Promise<PiThreadSnapshot>;
   /** 分页窗拉取（移动端无限上翻，§6）：beforeSeq = 当前已加载的最早行 seq，
    *  返回该游标之前的旧页（首末 seq/hasMore 随快照带）。可选——旧端不实现时

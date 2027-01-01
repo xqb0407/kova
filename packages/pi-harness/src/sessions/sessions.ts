@@ -28,7 +28,6 @@ export {
   reloadSubagents,
   reloadMemoryTools,
   reloadVisionTools,
-  reloadToolProfile,
   reloadSkills,
   reloadHostCapabilityTools,
   reloadMcpToolsIfPresenceChanged,

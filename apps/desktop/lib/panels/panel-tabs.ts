@@ -73,6 +73,10 @@ export type PanelTab = {
   checkpointToHash?: string;
   /** 检查点的归属文件清单（结算刻定格）：审查视图只显示本轮自己的改动 */
   checkpointPaths?: string[];
+  /** 非 git 工作目录的审查视图：按本轮 turnId 直接读所有权层的 before/after 原文对 */
+  turnId?: string;
+  /** 同渲染轮多段续跑的全部 turnId（所有权记录按段分桶存储） */
+  turnIds?: string[];
   /**
    * 定位上下文（工具行点击唤起时携带）：
    * activity/file = 目标 toolCallId；review = 目标文件路径。
@@ -709,6 +713,8 @@ export type PanelTabExtra = Pick<
   | "checkpoint"
   | "checkpointToHash"
   | "checkpointPaths"
+  | "turnId"
+  | "turnIds"
   | "focus"
   | "path"
   | "absPath"

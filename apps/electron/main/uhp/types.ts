@@ -157,7 +157,7 @@ export interface UhpBridge {
   deleteSession(sessionId: string): Promise<void>;
   addFrameTap(
     tap: (frame: Record<string, unknown>) => void,
-    options?: { skipLargeReplies?: boolean },
+    options?: { skipLargeReplies?: boolean; skipThreadEventUpdates?: boolean },
   ): () => void;
 }
 

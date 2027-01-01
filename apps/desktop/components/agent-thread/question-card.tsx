@@ -7,6 +7,7 @@ import {
   type AskUserQuestion,
 } from "@/components/ui/ask-user-questions";
 import { useT } from "@/lib/i18n";
+import { useSharedNow } from "@/lib/ui/shared-clock";
 import { useInteractionSessionId } from "@/lib/pi/pi-interaction-session";
 import {
   answerQuestion,
@@ -79,13 +80,13 @@ const QuestionDeadline: FC<{ expiresAt: string; onExtend: () => void }> = ({
 }) => {
   const t = useT();
   const deadline = Date.parse(expiresAt);
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [expiresAt]);
+  // 全应用共享秒针：多个提问卡/运行卡片不再各起一个 1s 定时器。
+  const now = useSharedNow();
   if (!Number.isFinite(deadline)) return null;
-  const remaining = Math.max(0, Math.ceil((deadline - now) / 1000));
+  const remaining = Math.max(
+    0,
+    Math.ceil((deadline - (now || Date.now())) / 1000),
+  );
   return (
     <div
       data-slot="aui-question-deadline"

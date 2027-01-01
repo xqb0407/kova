@@ -57,6 +57,11 @@ jobs:
           # 不复用上一步的 dev server：跨步骤留下的 Next dev 会被 runner 清理
           # 孤儿进程时打断（首屏还能出、reload 卡死 90s）。独立端口 + 自己拉起。
           KOVA_E2E_PORT: "3109"
+      # 审查定位：多项目/多分支/多 worktree 的工具行与检查点跳转落点。
+      - name: E2E review target localization
+        run: bun run --filter kova-electron-main e2e:review-targeting
+        env:
+          KOVA_E2E_PORT: "3110"
 
   nightly:
     name: nightly (manual + off)

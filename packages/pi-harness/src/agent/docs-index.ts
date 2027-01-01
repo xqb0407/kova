@@ -24,17 +24,19 @@ const CACHE_TTL_MS = 30_000;
 // AGENTS.md/CLAUDE.md 已由 instructions 段整篇注入，这里不再重复列目录
 const ROOT_DOCS = ["README.md", "DESIGN.md", "PLAN.md"] as const;
 
+/** 静态规则只写工具描述里没有的跨工具约定（何时用哪个、来源归属），
+ *  参数细则留在各工具自己的 description 里，避免同一段话在提示词里重复两遍。
+ *  资料库与项目文档分开说：前者是用户存下的东西，后者只是 scope=project
+ *  顺带能搜到的仓库内容，不能写成“全都在 kb_search 后面”。 */
 const RULES = [
   "## Knowledge sources",
-  "- kb_search searches the user's library notes/files, this project's docs and code, and durable memory; kb_read opens a hit and returns a cite line.",
-  "- If the user refers to something they saved, decided earlier, or asked you to remember, call kb_search before saying you do not know.",
-  "- Library files live outside the workspace: read them with kb_read (source=library), not the read tool.",
-  "- kb_write is ONLY for library notes the user explicitly asks to save (存进资料库/记成笔记/keep this in my notes) or an existing note they name; an ordinary document/report/spec/README is a workspace file written with write/edit. For create pass a title and let the tool pick the KB; append/overwrite only an existing note the user asked to update; skip routine replies and transient analysis.",
-  "- When an answer relies on a note or project doc, include the cite line returned by kb_read verbatim.",
+  "- When the user says they saved something before, or that a decision was already made → kb_search first instead of guessing; open a hit you need the body of → kb_read.",
+  "- kb_read also reads library files, which sit outside the workspace (read cannot); when the answer leans on it, carry the cite line back verbatim.",
+  "- kb_write only when the user says 存进资料库 / 记成笔记 / keep this in my notes; ordinary documents go back to the workspace via write/edit.",
 ].join("\n");
 
 const DOCS_RULE =
-  "- Before substantial design or refactor work, check the project docs index below before searching the whole repo. When a line starts with a [label] (a project folder), pass that label or its path as root to kb_read.";
+  "- Before substantial design or refactor work, skim the docs index below instead of searching the whole repo; a [label] is a project folder — pass that label as kb_read's root.";
 
 type CacheEntry = { at: number; key: string; lines: string[] };
 /** 按 cwd 分桶：多个会话并行跑不同项目时，单槽缓存会互相顶掉、每轮重扫 */

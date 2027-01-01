@@ -624,6 +624,7 @@ let activeMgmtType: string | null = null;
  */
 const READ_ONLY_COMMANDS = new Set([
   "thread_snapshot",
+  "thread_checkpoint_meta",
   "get_history",
   "list_sessions",
   "list_pending",

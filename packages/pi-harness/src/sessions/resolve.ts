@@ -302,8 +302,11 @@ async function persistSessionCwd(sessionId: string, cwd: string, remote?: Remote
   await sessionUpdateCwd(sessionId, cwd);
   try {
     // 原子改写（tmp + fsync + rename）：换目录时不能把中间态留在会话文件里。
-    // header 仅展示/兜底用，DB 索引行始终是事实源。
-    rewriteTranscriptHeaderCwd(sessionId, cwd, remote);
+    // header 仅展示/兜底用，DB 索引行始终是事实源。先排空该会话的在飞追加。
+    const { withTranscriptFileIdle } = await import("./transcript");
+    await withTranscriptFileIdle(sessionId, () => {
+      rewriteTranscriptHeaderCwd(sessionId, cwd, remote);
+    });
   } catch (err) {
     // 见上：损坏/只读不阻断移动，但留一行日志便于排查
     logErr(
@@ -672,11 +675,6 @@ export async function reloadMemoryTools(): Promise<void> {
  * 未引入该能力的状态；开启后下一次请求即可调用。
  */
 export async function reloadVisionTools(): Promise<void> {
-  await reloadRunTools();
-}
-
-/** 工具面档位翻转后的工具表热重建（与 reloadVisionTools 同机制） */
-export async function reloadToolProfile(): Promise<void> {
   await reloadRunTools();
 }
 
@@ -1417,6 +1415,9 @@ export async function resolveSession(
   let newSessionModel: ResolvedNewSessionModel | null = null;
   /** 恢复的转录含继承的 hidden 父历史（辅助会话 / 提升后的它）；新会话恒 false */
   let inheritedContext = false;
+  /** 续跑段（goal 循环 / 计划批准 / 恢复轮）继承的整段工时起点；转录里最后一条
+   *  工时行必须属于最后一个可见 user 轮才算数（见下方计算）。 */
+  let priorTurnTiming: Running["priorTurnTiming"];
 
   if (sessionId) {
     const row = await sessionGet(sessionId);
@@ -1462,6 +1463,31 @@ export async function resolveSession(
     invalidateTranscriptScanCache(sessionId);
     const transcript = scan.messages;
     const checkpoint = scan.compactions.at(-1);
+    // 续跑段的整段工时起点：仅当最后一条工时行属于转录里最后一个可见 user 轮时
+    // 才继承（goal 循环重启后续跑 / 恢复轮）。对不上就不给——宁可续跑段不写行，
+    // 也不能把更早无关轮次的时长算进当前轮。
+    const lastVisibleUserSeq = (() => {
+      for (let i = transcript.length - 1; i >= 0; i -= 1) {
+        const line = transcript[i]!;
+        const agent = line.agent as { role?: string };
+        if (agent.role === "user" && !isInjectedUserMessage(agent)) return line.seq;
+      }
+      return undefined;
+    })();
+    const lastTurnTiming = scan.turnTimings.at(-1);
+    if (
+      lastTurnTiming &&
+      lastVisibleUserSeq !== undefined &&
+      lastTurnTiming.anchorSeq === lastVisibleUserSeq
+    ) {
+      priorTurnTiming = {
+        anchorSeq: lastTurnTiming.anchorSeq,
+        startedAt: lastTurnTiming.startedAt,
+        ...(lastTurnTiming.firstResponseAt !== undefined
+          ? { firstResponseAt: lastTurnTiming.firstResponseAt }
+          : {}),
+      };
+    }
     let maxSeq = -1;
     for (const t of transcript) maxSeq = Math.max(maxSeq, t.seq);
     if (checkpoint) {
@@ -1874,6 +1900,7 @@ export async function resolveSession(
     projectId: resolvedProjectId ?? null,
     worktreeId: resolvedWorktree?.id ?? restoredRow?.worktreeId,
     worktree: resolvedWorktree,
+    ...(priorTurnTiming ? { priorTurnTiming } : {}),
     persistedSeq,
     jsonlSeq,
     compactionGeneration,
@@ -2083,6 +2110,8 @@ export async function resolveSession(
           // 首个内容增量到达（TTFT 口径）：与 provider-request 行对账即可量出
           // 「请求挂着但零出料」的假死窗口；重试后每次尝试各报一条
           onFirstDelta: ({ sinceRequestMs, deltaType }) => {
+            // 输出速度剔除首 token 等待：TTFT 记到当次 llm_call span
+            run.trace?.noteFirstDelta(sinceRequestMs);
             logAt(
               "event",
               "provider-stream: first-delta",

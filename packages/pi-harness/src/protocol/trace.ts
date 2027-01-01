@@ -411,6 +411,12 @@ export type TraceRunRecorder = {
   noteRequest(context: unknown): void;
   /** provider 重试开始（provider-retry 控制器 onRetry 回调） */
   noteRetry(info: { attempt: number; delayMs: number; code: string; message?: string }): void;
+  /**
+   * 首个内容增量到达（provider-retry 控制器 onFirstDelta 回调）。写入打开中
+   * llm_call 的 attrs.ttftMs（span 尚未打开时挂起，等 message_start 认领），
+   * 供输出速度把首 token 等待从生成耗时里扣除；每次调用只认第一次上报。
+   */
+  noteFirstDelta(ttftMs: number): void;
   /** 重试周期结束：新尝试开始出流或终态错误（onSettled 回调） */
   noteRetrySettled(): void;
   /** 该 toolCallId 对应 tool_call span 的 spanId（工具收口后仍可查）；无则 undefined */
@@ -440,6 +446,11 @@ export function createTraceRunRecorder(
   let pending: TraceRunRecord[] = [];
   /** 最近一次流式请求：发给模型前的上下文快照 + 本次的用户输入摘要 */
   let pendingRequest: { text: string; prompt?: string } | null = null;
+  /**
+   * 先于 message_start 到达的 TTFT：重试流的生产者不等消费者处理 start 就
+   * 可能读到首个 delta，此时 llm span 还没打开，先挂起等 message_start 补上。
+   */
+  let pendingTtftMs: number | null = null;
 
   const openRun = (): OpenRun => ({
     traceId: newTraceId(),
@@ -506,6 +517,8 @@ export function createTraceRunRecorder(
     run = null;
     // 未消费的请求快照作废（不该跟着下一个 run 的首个 llm span 走）
     pendingRequest = null;
+    // run 已结束：迟到的 TTFT 没有归属，丢弃
+    pendingTtftMs = null;
     const endMs = Date.now();
     const status = forcedStatus ?? statusOfStopReason(r.lastStopReason);
     closePendingChildren(r, status === "ok" ? "ok" : status, endMs);
@@ -618,7 +631,7 @@ export function createTraceRunRecorder(
         // 本次 run 的用户输入只挂在第一个 llm_call 上（attrs 不受 detail 预算裁剪，
         // live 轮行/主记录/旧记录读取都走同一个字段）
         const prompt = pendingRequest?.prompt;
-        r.openLlm = {
+        const llm: TraceSpan = {
           spanId: newSpanId(),
           parentSpanId: r.openTurn!.spanId,
           kind: "llm_call",
@@ -632,10 +645,16 @@ export function createTraceRunRecorder(
           },
           ...(pendingRequest?.text ? { detail: { request: pendingRequest.text } } : {}),
         };
+        r.openLlm = llm;
+        // 生产者抢跑挂起的 TTFT：start 到了就补到这次调用上
+        if (pendingTtftMs !== null) {
+          llm.attrs = { ...llm.attrs, ttftMs: pendingTtftMs };
+          pendingTtftMs = null;
+        }
         if (prompt) r.promptCaptured = true;
         pendingRequest = null;
-        children.push(r.openLlm);
-        appendLiveOpenSpan(r, r.openLlm);
+        children.push(llm);
+        appendLiveOpenSpan(r, llm);
         break;
       }
       case "message_end": {
@@ -825,6 +844,23 @@ export function createTraceRunRecorder(
     run.openRetry.endMs = Date.now();
     appendLiveOpenSpan(run, run.openRetry);
     run.openRetry = null;
+  };
+
+  /**
+   * 首 token 等待（TTFT）落到打开中的 llm_call 上。token 级回调，不落 live
+   * （message_end 的快照会带上它）；llm span 尚未打开时先挂起，由紧随其后的
+   * message_start 认领（生产者可能比事件消费者跑得快）。
+   */
+  const noteFirstDelta = (ttftMs: number): void => {
+    if (!run) return;
+    const ms = Math.max(0, Math.round(ttftMs));
+    if (!run.openLlm) {
+      pendingTtftMs = ms;
+      return;
+    }
+    // 只认第一次：同一次调用的后续增量不该覆盖
+    if (run.openLlm.attrs?.ttftMs !== undefined) return;
+    run.openLlm.attrs = { ...run.openLlm.attrs, ttftMs: ms };
   };
 
   /* --------------------------- 在飞 run 的增量落盘 --------------------------- */
@@ -1023,6 +1059,7 @@ export function createTraceRunRecorder(
     noteRequest,
     noteRetry,
     noteRetrySettled,
+    noteFirstDelta,
     spanIdForToolCall: (toolCallId) => run?.toolSpanIds.get(toolCallId),
     noteOutcome,
     settle,

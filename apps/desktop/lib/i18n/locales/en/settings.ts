@@ -1077,16 +1077,6 @@ export const enSettings: typeof zhSettings = {
     footer:
       "New chats only; scripts run in a QuickJS sandbox.",
   },
-  toolProfile: {
-    title: "Tool surface profile",
-    desc: "Controls the tools exposed to the model.",
-    full: "Full",
-    fullDesc: "All tools (default).",
-    coding: "Coding",
-    codingDesc: "Hides generate_image, see_image and open_plugin_panel; everything else stays.",
-    saveFailed: "Failed to save, please retry",
-    footer: "Applies to active chats immediately.",
-  },
   webSearch: {
     title: "Web Search",
     desc: "Search backend for WebSearch; built-in proxy by default.",

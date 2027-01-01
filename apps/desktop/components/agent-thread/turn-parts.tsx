@@ -3,9 +3,10 @@
 // 轮次摘要的共享零件：主会话的「已工作 X」大折叠（turn-summary）与子智能体
 // 面板共用同一套时间文案、分隔线与展开节奏，两处观感/动效保持一致。
 
-import { useEffect, useState, type FC } from "react";
+import type { FC } from "react";
 import { OdometerText } from "@/components/ui/odometer-number";
 import { t, useT } from "@/lib/i18n";
+import { useSharedSecondTick } from "@/lib/ui/shared-clock";
 
 /**
  * 中文时长（对齐 Codex 的「已工作 4 分 8 秒」）：秒级不带前缀，分秒才给分。
@@ -33,12 +34,7 @@ export const LiveElapsed: FC<{
   startedAt: number | undefined;
 }> = ({ running, startedAt }) => {
   const t = useT();
-  const [, setTick] = useState(0);
-  useEffect(() => {
-    if (!running || startedAt === undefined) return;
-    const timer = setInterval(() => setTick((n) => n + 1), 1000);
-    return () => clearInterval(timer);
-  }, [running, startedAt]);
+  useSharedSecondTick(running && startedAt !== undefined);
 
   const elapsedMs =
     running && startedAt !== undefined ? Date.now() - startedAt : undefined;

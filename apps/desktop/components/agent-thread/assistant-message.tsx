@@ -23,8 +23,6 @@ import {
 } from "@/components/assistant-ui/elements/tool-group.aui";
 import { TaskDelegationGroup } from "@/components/assistant-ui/elements/task-delegation-card.aui";
 import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
-import { useCurrentAppMode } from "@/lib/pi/pi-session-app-mode";
-import { useIsAskMode } from "@/lib/pi/pi-session-mode";
 import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker";
 import { OdometerNumber } from "@/components/ui/odometer-number";
 import {
@@ -56,6 +54,7 @@ import {
 import {
   collectProcessTexts,
   getFirstReasoningMessageIdInTurn,
+  getTurnParts,
   hasProcessContent,
   isTurnEndMessage,
   packTurnSlot,
@@ -69,11 +68,12 @@ import {
 } from "@/lib/subagent/subagent-runs";
 import { t, useT } from "@/lib/i18n";
 import { usePiThreadState } from "@/lib/pi/pi-runtime";
+import { useModelGateState } from "@/lib/pi/pi-model-gate-state";
 import { liveCompactionBannerData } from "@/lib/pi/pi-live-compaction";
 import { useMessageStreamSettings } from "@/lib/pi/message-stream-settings";
 import { MessageTimestamp } from "./message-timestamp";
 import { LiveCompactionBanner } from "./compaction-banner";
-import { MessageArtifacts } from "./agent-panel/artifact-card";
+import { MessagePreviewCards } from "./preview-cards";
 import { TurnShotCard } from "./turn-shot-card";
 import { MessageSources } from "./message-sources";
 import { MessageCheckpoint } from "./checkpoint-card";
@@ -156,6 +156,7 @@ function workSummaryIcon(summary: WorkSummary): ReactNode {
     return <SquareTerminalIcon className="size-4 shrink-0" />;
   if (summary.inspect > 0) return <SearchIcon className="size-4 shrink-0" />;
   if (summary.browser > 0) return <GlobeIcon className="size-4 shrink-0" />;
+  if (summary.mcp > 0) return <PlugIcon className="size-4 shrink-0" />;
   if (summary.code > 0) return <Code2Icon className="size-4 shrink-0" />;
   if (summary.skill > 0) return <SparklesIcon className="size-4 shrink-0" />;
   if (summary.opened > 0) return <FileTextIcon className="size-4 shrink-0" />;
@@ -168,21 +169,24 @@ const WorkSection: FC<{
   summary: WorkSummary;
   /** 这一组还在长（是流式消息里的最后一组）：组头扫光 + 进行时文案 */
   active: boolean;
+  /** 折叠记忆稳定 id（消息 id + 组首 part 下标），跨外层折叠卸载恢复组展开态 */
+  foldKey?: string;
   children: ReactNode;
-}> = ({ summary, active, children }) => {
+}> = ({ summary, active, foldKey, children }) => {
   const {
     inspect,
     terminal,
     code,
     modify,
     browser,
+    mcp,
     skill,
     opened,
     other,
     thoughts,
   } = summary;
   const total =
-    inspect + terminal + code + modify + browser + skill + opened + other;
+    inspect + terminal + code + modify + browser + mcp + skill + opened + other;
   // useT 放在所有提前 return 之前：平铺/折叠两条渲染路径的 hooks 数量必须一致
   const t = useT();
   // 空判据用「实际会渲染的行数」而不是组头类别和：委派（Task/TaskWait/…）
@@ -234,6 +238,7 @@ const WorkSection: FC<{
   if (code) pushCount("chat.toolGroup.workCode", code);
   if (modify) pushCount("chat.toolGroup.workModify", modify);
   if (browser) pushCount("chat.toolGroup.workBrowser", browser);
+  if (mcp) pushCount("chat.toolGroup.workMcp", mcp);
   if (skill) pushCount("chat.toolGroup.workSkill", skill);
   if (opened) pushCount("chat.toolGroup.workOpen", opened);
   if (other) pushCount("chat.toolGroup.workOther", other);
@@ -250,6 +255,7 @@ const WorkSection: FC<{
       // 组头出现后沿用这个展开态（defaultOpen 只取挂载时那一份），
       // 于是「思考 → 首个工具」这一拍新到的工具行直接可见，不再整块收起来
       defaultOpen={!hasHeader}
+      foldKey={foldKey}
       // 不传 streaming：已有组头的组在任务运行期间也默认收起，不随流式自动
       // 摊开（块头的 active 扫光仍表达「还在跑」）；要跟过程就自己点开，
       // 展开后新到的行照常实时追加。
@@ -436,6 +442,8 @@ export const AssistantWorkingIndicator: FC = () => {
   const isEmpty = useAuiState((s) => s.message.content.length === 0);
   const t = useT();
   const compaction = usePiThreadState((s) => s.compaction);
+  const threadId = usePiThreadState((s) => s.threadId);
+  const modelGate = useModelGateState(threadId);
   const compacting = liveCompactionBannerData(compaction) !== null;
   const retrying = useRetryState() !== null;
   // 计时的 active 必须与「这一行是否真的在显示」同口径：重试（RetryMarker
@@ -461,12 +469,18 @@ export const AssistantWorkingIndicator: FC = () => {
   // 内容为空走等待行（与线程级占位同款，见 WaitingRow 注释）；空超过阈值
   // 升级成「等待回复 Ns...」，把假死观感变成可读的等待进度
   if (isEmpty) {
+    const queueNote = modelGate?.queued
+      ? modelGate.position !== null && modelGate.position !== undefined
+        ? t("chat.message.waitingModelSlot", { position: modelGate.position })
+        : t("chat.message.waitingModelSlotUnknown")
+      : undefined;
     return (
       <WaitingRow
         note={
-          silentSeconds >= SILENT_WAIT_AFTER_SECONDS
+          queueNote ??
+          (silentSeconds >= SILENT_WAIT_AFTER_SECONDS
             ? t("chat.message.waitingReply", { seconds: silentSeconds })
-            : undefined
+            : undefined)
         }
       />
     );
@@ -544,6 +558,47 @@ function isEmptyCancelledMessageState(s: AssistantState): boolean {
     return false;
   });
 }
+
+/**
+ * 本轮生图大图：`generate_image` 产出的图片直接铺在正文下方（answer 面），
+ * 与过程折叠解耦——折叠了工具组也照样看得见图。每张图只在这里出现一次：
+ * 过程面与工具行展开区都不再重复渲染。
+ */
+export const TurnGeneratedImages: FC = () => {
+  const parts = useAuiState((s) => {
+    if (s.message.role !== "assistant") return null;
+    const slot = parseTurnSlot(
+      packTurnSlot(s.thread.messages, String(s.message.id)),
+    );
+    if (!slot || !slot.isTurnEnd) return null;
+    return getTurnParts(s.thread.messages, slot.turnKey);
+  });
+  const images = useMemo(() => {
+    if (!parts) return [];
+    const out: PiImagePartData[] = [];
+    for (const part of parts) {
+      if (part.type !== "data") continue;
+      if ((part as { name?: string }).name !== "image") continue;
+      const data = (part as { data?: PiImagePartData }).data;
+      if (!data || data.toolName !== "generate_image") continue;
+      out.push(data);
+    }
+    return out;
+  }, [parts]);
+  if (images.length === 0) return null;
+  const cols = imageStripCols(images.length);
+  return (
+    <div
+      data-slot="aui_turn-generated-images"
+      className="mt-2 grid gap-2"
+      style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}
+    >
+      {images.map((data, index) => (
+        <ImagePartCard key={`${data.toolCallId ?? "img"}-${index}`} data={data} compact />
+      ))}
+    </div>
+  );
+};
 
 export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
   variant = "full",
@@ -666,14 +721,8 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
     () => hasProcessContent(msgParts),
     [msgParts],
   );
-  // 工作/问答档下工具行不可展开（ToolRow 的 compact 限制），图片若只挂在
-  // 展开区就永远看不见——这两档维持「图片单独平铺」的老路径。
-  // 两个 hook 必须各自无条件调用：短路会让 hook 数随档位变化（同 ToolRow 的坑）
-  const appMode = useCurrentAppMode();
-  const askMode = useIsAskMode();
-  const inlineFoldDisabled = appMode === "work" || askMode;
-  // 本轮生图调用的 toolCallId 集合：配对到的 data-image 不再单独平铺/成廊，
-  // 而是交给「生成图片」工具行的展开区渲染（点行展开才看图）。
+  // 本轮生图调用的 toolCallId 集合：配对到的 data-image 由正文下方的
+  // TurnGeneratedImages 画（answer 面，不受过程折叠影响），过程面不再渲染。
   const generateImageCallIds = useMemo(() => {
     const ids = new Set<string>();
     for (const p of msgParts) {
@@ -707,8 +756,9 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
         const d = (part as { data?: Partial<PiImagePartData> }).data;
         if (d?.toolName === "read") return [];
         const callId = (d as { toolCallId?: string | null } | null)?.toolCallId;
-        if (callId && generateImageCallIds.has(callId) && !inlineFoldDisabled)
-          return [];
+        // 生图统一由 answer 面正文下方的 TurnGeneratedImages 画一次：
+        // 过程面收起后图就看不见了，这里绝不再摊一份
+        if (callId && generateImageCallIds.has(callId)) return [];
         return ["group-images"];
       }
       // generate_image 的调用行不单独成组：它属于过程，跟着思考/其它工具一起
@@ -757,7 +807,7 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
       if (part.type === "tool-call") return ["group-work"];
       return [];
     },
-    [onlyAnswer, onlyProcess, hiddenReasoningPart, generateImageCallIds, inlineFoldDisabled],
+    [onlyAnswer, onlyProcess, hiddenReasoningPart, generateImageCallIds],
   );
 
   const content = (
@@ -846,6 +896,7 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
                   <WorkSection
                     summary={packWorkSummary(msgParts, visibleIndices)}
                     active={groupRunning && tail}
+                    foldKey={`${messageId}:${part.indices[0] ?? 0}`}
                   >
                     {children}
                   </WorkSection>
@@ -1070,8 +1121,7 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
                   // 这里别再把图单独摊一份
                   const callId = (d as { toolCallId?: string | null } | null)
                     ?.toolCallId;
-                  if (callId && generateImageCallIds.has(callId) && !inlineFoldDisabled)
-                    return <></>;
+                  if (callId && generateImageCallIds.has(callId)) return <></>;
                 }
                 return part.dataRendererUI;
               default:
@@ -1103,15 +1153,16 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
           <>
             {/* 来源条：本轮 WebSearch/WebFetch 引用的 favicon 堆叠（贴正文，卡片区之前） */}
             <MessageSources />
-            {/* 轮尾截图卡：本轮驱动过浏览器的最终状态定格（「结果」优先于文件清单） */}
+            {/* 正文下方的生图大图：answer 面渲染，过程折叠后依然可见 */}
+            <TurnGeneratedImages />
+            {/* 交付物预览卡：正文引用/指令点名的交付文件与本机网页地址（预览卡在前） */}
+            <MessagePreviewCards />
+            {/* 文件变更摘要卡：本轮归属文件清单、审查与撤销入口 */}
+            <MessageCheckpoint />
+            {/* 轮尾截图卡：本轮驱动过浏览器的最终状态定格 */}
             <TurnShotCard />
-            {/* 消息尾部产物卡：agent 用 write 产出的交付文件（HTML 报告/文档等） */}
-            <MessageArtifacts />
             {/* 本轮 Agent 评论汇总卡（checkpoint 式）：详情仍在代码行内联 */}
             <AgentReviewSummary />
-            {/* 检查点卡：本轮 git 改动的汇总与撤销入口，隶属消息本体（操作栏之上），
-                固定排在卡片区的最后——它是「这一轮改了什么」，收尾读它最顺 */}
-            <MessageCheckpoint />
             <MessageError />
           </>
         )}

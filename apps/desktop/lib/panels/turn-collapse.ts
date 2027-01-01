@@ -145,6 +145,9 @@ type TurnTiming = {
   /** 内部标记：两端来自 sidecar 的 turn_timing 权威记录。时间戳兜底播种
    *  遇到它必须让位，否则旧快照（无 turnTimings）会把权威值改回推导值。 */
   authoritative?: boolean;
+  /** sidecar 记录本轮被 Stop/「立即发送」中止（turn_timing.interrupted）：
+   *  「已停止」标签的兜底判据（消息里的 data-stopped part 缺失时仍能判对）。 */
+  interrupted?: boolean;
   /** 补记结束那一刻，本轮「有实质内容的 assistant 消息」条数（纯 data 的
    *  压缩/模型切换分隔线不算，见 TurnTimingRecorder 的 selector）。用来区分
    *  "同一轮真的重跑"与"下一轮 agent_start 把线程拉回 running 的空窗"：
@@ -278,8 +281,12 @@ export function getTurnTiming(scopedKey: string): TurnTiming | undefined {
 const MIN_MEANINGFUL_DURATION_MS = 1000;
 
 /**
- * 本轮耗时（ms）：开始取台账（AI 首响应时刻），结束优先取框架 finalized 的
- * 流结束时刻（直播轮），其次取台账里的历史结束时刻。
+ * 本轮耗时（ms）：开始取台账（AI 首响应时刻）。
+ * 结束口径：
+ * - sidecar `turn_timing` 权威台账（authoritative）存在结束时刻时优先用它——
+ *   与「工作时间来自 harness 流」一致，刷新前后读数不漂；
+ * - 否则用框架 finalized 的流结束时刻（直播轮收尾 / 旧转录兜底），再回退
+ *   台账 end（时间戳推导或直播补记）。
  * 缺失 / 非正 / 亚秒级返回 undefined。
  */
 export function computeTurnDurationMs(
@@ -291,7 +298,10 @@ export function computeTurnDurationMs(
 ): number | undefined {
   if (running) return undefined;
   const start = timing?.start ?? startFallback ?? undefined;
-  const end = timingEnd ?? timing?.end;
+  const end =
+    timing?.authoritative === true && timing.end !== undefined
+      ? timing.end
+      : (timingEnd ?? timing?.end);
   if (start === undefined || end === undefined) return undefined;
   const duration = end - start;
   return duration >= MIN_MEANINGFUL_DURATION_MS ? duration : undefined;

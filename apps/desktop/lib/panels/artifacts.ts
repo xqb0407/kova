@@ -35,8 +35,8 @@ import type { FsStatEntry } from "@/lib/workspace/fs";
  * 检查点的 git diff（{@link checkpointFilesToCandidates}）仍不作为产物来源——
  * 那是「工作区在窗口内变过」，共享工作区里会把别的会话文件算进来。bash/脚本
  * 写盘不经 write/edit 所有权层、没有会话证据，按「没证据不展示」口径不再并入
- * 产物卡（Git 面板/文件树可看）；检查点条目的 unattributedPaths 只供整轮撤销
- * 守卫，未归属的源码/配置改动不上检查点卡、归 Git 面板。
+ * 产物卡（产物卡只列工具写过的交付物）。这类改动归**检查点卡**按工作区快照
+ * 展示（unattributedPaths 在检查点卡上只用于禁用整轮撤销，不再隐藏文件）。
  *
  * 这里只保留纯函数；异步 stat 与 React 生命周期在 use-artifacts.ts /
  * artifact-card.tsx 里。

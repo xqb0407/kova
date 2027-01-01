@@ -31,7 +31,6 @@ import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-ic
 import { cn } from "@/lib/utils";
 import { isDesktop } from "@/lib/desktop-env";
 import { closeQuickView, toggleQuickView, useQuickViewOpen } from "@/lib/quick-view";
-import { groupArtifacts } from "@/lib/quick-view-model";
 import { useIsAskMode } from "@/lib/pi/pi-session-mode";
 import { useCurrentAppMode } from "@/lib/pi/pi-session-app-mode";
 import {
@@ -66,14 +65,24 @@ import {
   reopenAuxiliarySession,
 } from "@/lib/side-chat/launch";
 import type { PiSessionSummary } from "@/lib/pi/pi-bridge";
-import { useThreadArtifacts } from "@/lib/panels/use-artifacts";
-import { usePanelCwd } from "@/lib/workspace/use-panel-cwd";
-import { formatBytes, openModeFor, toFileUrl, type MessageArtifact } from "@/lib/panels/artifacts";
-import { fsOpen, fsReveal } from "@/lib/workspace/fs";
+import { useThreadPreviewCards } from "@/components/agent-thread/preview-cards";
 import {
-  addCommitToComposer,
-  GitGraphDialog,
-} from "@/components/agent-thread/agent-panel/git-graph";
+  PREVIEW_KIND_LABEL,
+  type PreviewCandidate,
+} from "@/lib/panels/preview-cards";
+import { usePanelCwd } from "@/lib/workspace/use-panel-cwd";
+
+import { fsOpen, fsReveal } from "@/lib/workspace/fs";
+import { insertOrAppendDirective } from "@/components/agent-thread/cm-composer-input";
+import { buildCommitDirective } from "@/lib/composer/commit-reference";
+
+const GitGraphDialog = dynamic(
+  () =>
+    import("@/components/agent-thread/agent-panel/git-graph").then(
+      (m) => m.GitGraphDialog,
+    ),
+  { ssr: false },
+);
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 /**
@@ -569,7 +578,16 @@ const WorktreeSection: FC<{ threadId: string }> = ({ threadId }) => {
           <button
             type="button"
             onClick={() => {
-              focusPanelTab("review", { cwd: worktree.path });
+              focusPanelTab("review", {
+                cwd: worktree.path,
+                focus: undefined,
+                title: undefined,
+                checkpoint: undefined,
+                checkpointToHash: undefined,
+                checkpointPaths: undefined,
+                turnId: undefined,
+                turnIds: undefined,
+              });
               openAgentPanel();
             }}
             className={QV_ROW}
@@ -652,7 +670,16 @@ const RepoDiffLines: FC<{ cwd: string; enabled: boolean }> = ({
  *  多工作空间形态：列表固定最大高度、内部滚动；行悬停才浮出「⋯」，
  *  菜单往左展开（浮层贴在右缘，往左才有空间）。以前那三行常驻入口
  *  （变更 / 提交或推送 / 图谱）收进行菜单，面板里不再平铺重复动作。 */
+/** 预取图谱弹窗 chunk（不执行组件，只拉取模块），点开 Git 图谱零延迟弹出 */
+function prefetchGitGraphChunk(): void {
+  void import("@/components/agent-thread/agent-panel/git-graph").catch(() => undefined);
+}
+
 const GitSection: FC = () => {
+  useEffect(() => {
+    prefetchGitGraphChunk();
+  }, []);
+
   const appMode = useCurrentAppMode();
   const ask = useIsAskMode();
   const aui = useAui();
@@ -781,7 +808,16 @@ const GitSection: FC = () => {
                         onClick={() => {
                           setMenuRepo(null);
                           setActive(repo.root);
-                          focusPanelTab("review", { cwd: repo.cwd });
+                          focusPanelTab("review", {
+                            cwd: repo.cwd,
+                            focus: undefined,
+                            title: undefined,
+                            checkpoint: undefined,
+                            checkpointToHash: undefined,
+                            checkpointPaths: undefined,
+                            turnId: undefined,
+                            turnIds: undefined,
+                          });
                           openAgentPanel();
                         }}
                       >
@@ -824,7 +860,16 @@ const GitSection: FC = () => {
         onOpenChange={(next) => {
           if (!next) setGraphTarget(null);
         }}
-        onAddToContext={(entry) => addCommitToComposer(aui, entry)}
+        onAddToContext={(entry) =>
+              insertOrAppendDirective(
+                aui,
+                buildCommitDirective({
+                  hash: entry.hash,
+                  subject: entry.subject,
+                  author: entry.author,
+                  time: entry.time,
+                }),
+              )}
       />
     </>
   );
@@ -832,117 +877,92 @@ const GitSection: FC = () => {
 
 /* ------------------------------ 交付物 ------------------------------ */
 
-/** 最近一轮的交付文件（不跨轮累计）：按「preview（可浏览器预览）」
- *  「workspace（其余）」分组，行点击复用产物页签的打开语义 */
+/** 最近一轮的交付物（与消息底部预览卡同口径）：正文引用/指令点名的交付文件与本机网页地址 */
 const ArtifactsSection: FC = () => {
   const messages = useAuiState((s) => s.thread.messages);
   const cwd = usePanelCwd();
-  const { artifacts, settled } = useThreadArtifacts(messages, cwd);
-  const groups = useMemo(
-    () => groupArtifacts(artifacts, { canPreview: isDesktop() }),
-    [artifacts],
-  );
-  // stat 未回来前不渲染（避免列表先闪一批再被替换——产物页签同款）
+  const { cards, settled } = useThreadPreviewCards(messages, cwd);
+  // stat 未回来前不渲染（避免列表先闪一批再被替换）
   if (!settled) return null;
-  const total = groups.preview.length + groups.workspace.length;
-
   return (
-    <QuickSection
-      title="交付物"
-      trailing={total > 0 ? total : undefined}
-    >
-      {total === 0 ? (
-        <SectionHint text="最近一轮写出的交付文件会显示在这里" />
+    <QuickSection title="交付物" trailing={cards.length > 0 ? cards.length : undefined}>
+      {cards.length === 0 ? (
+        <SectionHint text="最近一轮的交付物会显示在这里" />
       ) : (
-        <div className="flex flex-col">
-          {groups.preview.length > 0 ? (
-            <ArtifactGroup label="preview" artifacts={groups.preview} cwd={cwd} />
-          ) : null}
-          {groups.workspace.length > 0 ? (
-            <ArtifactGroup label="workspace" artifacts={groups.workspace} cwd={cwd} />
-          ) : null}
-        </div>
+        <ul>
+          {cards.map((candidate) => (
+            <PreviewRowItem
+              key={candidate.absPath ?? `url:${candidate.url ?? candidate.title}`}
+              candidate={candidate}
+              cwd={cwd}
+            />
+          ))}
+        </ul>
       )}
     </QuickSection>
   );
 };
 
-const ArtifactGroup: FC<{
-  label: string;
-  artifacts: MessageArtifact[];
-  cwd: string | null;
-}> = ({ label, artifacts, cwd }) => (
-  <div className="pb-1">
-    <div className="text-muted-foreground px-2 pt-1 pb-0.5 text-2xs">{label}</div>
-    <ul>
-      {artifacts.map((artifact) => (
-        <ArtifactRowItem key={artifact.toolCallId} artifact={artifact} cwd={cwd} />
-      ))}
-    </ul>
-  </div>
-);
-
-/** 行点击的打开语义（产物页签 ArtifactRow 的精简镜像）：
- *  browser → 预览标签；file → 磁盘实时优先、write 快照兜底；system → 系统打开 */
-function openArtifact(artifact: MessageArtifact, cwd: string | null): void {
-  const mode = artifact.openMode ?? openModeFor(artifact.path);
-  const relPath = artifact.relPath ?? artifact.path;
-  if (mode === "browser" && isDesktop() && cwd) {
-    focusPanelTab("browser", { url: toFileUrl(cwd, relPath), title: artifact.base });
+/** 行点击的打开语义：网站/HTML → 预览标签；Markdown → 文件标签；其余交系统应用 */
+function openPreviewCandidate(candidate: PreviewCandidate, cwd: string | null): void {
+  const relPath = candidate.relPath ?? null;
+  const label =
+    relPath?.split("/").filter(Boolean).at(-1) ??
+    candidate.absPath?.replace(/\\/g, "/").split("/").filter(Boolean).at(-1) ??
+    candidate.title;
+  if (candidate.kind === "website") {
+    if (candidate.url) focusPanelTab("browser", { url: candidate.url, title: label });
     openAgentPanel();
     return;
   }
-  if (mode === "system" || (!cwd && artifact.relPath == null)) {
-    void (async () => {
-      const error = await fsOpen(cwd ?? "", artifact.path);
-      if (error && cwd) await fsReveal(cwd, relPath);
-    })();
+  if (!candidate.absPath) return;
+  if (candidate.kind === "html" && cwd && isDesktop()) {
+    const abs = candidate.absPath.replace(/\\/g, "/");
+    focusPanelTab("browser", { url: `file://${abs}`, title: label });
+    openAgentPanel();
     return;
   }
-  if (cwd && artifact.relPath != null) {
-    focusPanelTab("file", { cwd, path: artifact.relPath, title: artifact.base });
-  } else if (
-    artifact.source === "write" &&
-    !artifact.toolCallId.startsWith("artifact:")
-  ) {
-    focusPanelTab("file", { focus: artifact.toolCallId, title: artifact.base });
-  } else {
-    void (async () => {
-      const error = await fsOpen(cwd ?? "", artifact.path);
-      if (error && cwd) await fsReveal(cwd, relPath);
-    })();
+  if (candidate.kind === "markdown" && cwd && relPath !== null) {
+    focusPanelTab("file", { cwd, path: relPath, title: label });
+    openAgentPanel();
     return;
   }
-  openAgentPanel();
+  void fsOpen(cwd ?? "", candidate.absPath);
 }
 
-const ArtifactRowItem: FC<{ artifact: MessageArtifact; cwd: string | null }> = ({
-  artifact,
+const PreviewRowItem: FC<{ candidate: PreviewCandidate; cwd: string | null }> = ({
+  candidate,
   cwd,
-}) => (
-  <li>
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <button
-            type="button"
-            onClick={() => openArtifact(artifact, cwd)}
-            className={QV_ROW}
-          >
-            <FileTypeIcon path={artifact.path} className="size-4 shrink-0" />
-            <span className="min-w-0 flex-1 truncate">{artifact.base}</span>
-            <span className="text-muted-foreground shrink-0 text-xs tabular-nums">
-              {formatBytes(artifact.size)}
-            </span>
-          </button>
-        }
-      />
-      <TooltipContent side="left" className="max-w-sm">
-        <p className="break-all">{artifact.path}</p>
-      </TooltipContent>
-    </Tooltip>
-  </li>
-);
+}) => {
+  const label =
+    candidate.relPath?.split("/").filter(Boolean).at(-1) ??
+    candidate.absPath?.replace(/\\/g, "/").split("/").filter(Boolean).at(-1) ??
+    candidate.title;
+  return (
+    <li>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <button
+              type="button"
+              onClick={() => openPreviewCandidate(candidate, cwd)}
+              className={QV_ROW}
+            >
+              <FileTypeIcon path={label} className="size-4 shrink-0" />
+              <span className="min-w-0 flex-1 truncate">{label}</span>
+              <span className="text-muted-foreground shrink-0 text-xs">
+                {PREVIEW_KIND_LABEL[candidate.kind]}
+              </span>
+            </button>
+          }
+        />
+        <TooltipContent side="left" className="max-w-sm">
+          <p className="break-all">{candidate.absPath ?? candidate.url ?? label}</p>
+        </TooltipContent>
+      </Tooltip>
+    </li>
+  );
+};
 
 /** memo：浮层开合只影响挂载与否，卡片内容在开启期间不随 Header 的其它
  *  状态变化重渲染（threadId 不变时 props 恒定） */

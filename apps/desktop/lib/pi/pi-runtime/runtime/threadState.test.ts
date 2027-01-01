@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import {
   createPiThreadState,
+  prependOlderHistory,
   pruneSteerDeliveries,
   reducePiThreadState,
   type PiThreadState,
@@ -69,6 +70,188 @@ describe("threadState", () => {
     expect(s.messages).toHaveLength(2);
     expect(s.metadata.title).toBe("Hi");
     expect(s.loadState).toBe("loaded");
+  });
+
+  it("incremental snapshot appends rows and keeps prefix object identity", () => {
+    const u1 = { ...user("a"), __seq: 1 } as PiUserMessage;
+    const a2 = {
+      ...assistant([{ type: "text", text: "one" }]),
+      __seq: 2,
+    } as PiAssistantMessage;
+    const s0 = apply(
+      createPiThreadState("t1"),
+      ev({
+        type: "snapshot",
+        snapshot: {
+          metadata: { id: "t1", status: "idle" },
+          messages: [u1, a2],
+        },
+      }),
+    );
+    const u3 = { ...user("b"), __seq: 3 } as PiUserMessage;
+    const s1 = apply(
+      s0,
+      ev({
+        type: "snapshot",
+        snapshot: {
+          metadata: { id: "t1", status: "idle" },
+          messages: [u3],
+          incremental: true,
+          afterSeq: 2,
+          baseSeq: 2,
+        },
+      }),
+    );
+    expect(s1.messages).toHaveLength(3);
+    // 前缀必须复用原对象：投影缓存的增量命中全靠这个身份
+    expect(s1.messages[0]).toBe(s0.messages[0]);
+    expect(s1.messages[1]).toBe(s0.messages[1]);
+    expect((s1.messages[2] as { __seq?: number }).__seq).toBe(3);
+  });
+
+  it("incremental snapshot replaces a rewritten tail row", () => {
+    const u1 = { ...user("a"), __seq: 1 } as PiUserMessage;
+    const a2 = {
+      ...assistant([{ type: "text", text: "old" }]),
+      __seq: 2,
+    } as PiAssistantMessage;
+    const s0 = apply(
+      createPiThreadState("t1"),
+      ev({
+        type: "snapshot",
+        snapshot: { metadata: { id: "t1", status: "idle" }, messages: [u1, a2] },
+      }),
+    );
+    const a2New = {
+      ...assistant([{ type: "text", text: "new" }]),
+      __seq: 2,
+    } as PiAssistantMessage;
+    const s1 = apply(
+      s0,
+      ev({
+        type: "snapshot",
+        snapshot: {
+          metadata: { id: "t1", status: "idle" },
+          messages: [a2New],
+          incremental: true,
+          afterSeq: 1,
+          baseSeq: 1,
+        },
+      }),
+    );
+    expect(s1.messages).toHaveLength(2);
+    expect(s1.messages[0]).toBe(s0.messages[0]);
+    expect((s1.messages[1] as PiAssistantMessage).content).toEqual([
+      { type: "text", text: "new" },
+    ]);
+  });
+
+  it("incremental snapshot rejects a discontinuous base without corrupting state", () => {
+    const u1 = { ...user("a"), __seq: 1 } as PiUserMessage;
+    const s0 = apply(
+      createPiThreadState("t1"),
+      ev({
+        type: "snapshot",
+        snapshot: { metadata: { id: "t1", status: "idle" }, messages: [u1] },
+      }),
+    );
+    const u9 = { ...user("gap"), __seq: 9 } as PiUserMessage;
+    const s1 = apply(
+      s0,
+      ev({
+        type: "snapshot",
+        snapshot: {
+          metadata: { id: "t1", status: "running" },
+          messages: [u9],
+          incremental: true,
+          afterSeq: 5,
+          baseSeq: 5,
+        },
+      }),
+    );
+    // reducer 拒绝错误合并（控制器层会 load(true) 全量自愈）：消息与运行态
+    // 都不采用这份 delta，只推进事件水位
+    expect(s1.messages).toBe(s0.messages);
+    expect(s1.runStatus).toBe("idle");
+  });
+
+  it("incremental snapshot drops the unsequenced streaming tail only when rows arrive", () => {
+    const u1 = { ...user("a"), __seq: 1 } as PiUserMessage;
+    const partial = assistant([{ type: "text", text: "stream" }]);
+    const s0 = apply(
+      createPiThreadState("t1"),
+      ev({
+        type: "snapshot",
+        snapshot: { metadata: { id: "t1", status: "running" }, messages: [u1] },
+      }),
+      ev({ type: "message_start", message: partial }),
+    );
+    const a2 = {
+      ...assistant([{ type: "text", text: "final" }]),
+      __seq: 2,
+    } as PiAssistantMessage;
+    const withRows = apply(
+      s0,
+      ev({
+        type: "snapshot",
+        snapshot: {
+          metadata: { id: "t1", status: "running" },
+          messages: [a2],
+          incremental: true,
+          afterSeq: 1,
+          baseSeq: 1,
+        },
+      }),
+    );
+    expect(withRows.messages).toHaveLength(2);
+    expect((withRows.messages[1] as PiAssistantMessage).content).toEqual([
+      { type: "text", text: "final" },
+    ]);
+
+    const empty = apply(
+      s0,
+      ev({
+        type: "snapshot",
+        snapshot: {
+          metadata: { id: "t1", status: "running" },
+          messages: [],
+          incremental: true,
+          afterSeq: 1,
+          baseSeq: 1,
+        },
+      }),
+    );
+    // 只更新 metadata 的空 delta 不清流式尾巴，避免画面闪断
+    expect(empty.messages).toHaveLength(2);
+    expect(empty.messages[1]).toBe(s0.messages[1]);
+  });
+
+  it("reset snapshot is treated as full replacement", () => {
+    const u1 = { ...user("a"), __seq: 1 } as PiUserMessage;
+    const s0 = apply(
+      createPiThreadState("t1"),
+      ev({
+        type: "snapshot",
+        snapshot: { metadata: { id: "t1", status: "idle" }, messages: [u1] },
+      }),
+    );
+    const u9 = { ...user("reset"), __seq: 9 } as PiUserMessage;
+    const s1 = apply(
+      s0,
+      ev({
+        type: "snapshot",
+        snapshot: {
+          metadata: { id: "t1", status: "idle" },
+          messages: [u9],
+          incremental: true,
+          afterSeq: 5,
+          baseSeq: 5,
+          reset: true,
+        },
+      }),
+    );
+    expect(s1.messages).toHaveLength(1);
+    expect((s1.messages[0] as { __seq?: number }).__seq).toBe(9);
   });
 
   it("streams an assistant message: start → update → end (in-place)", () => {
@@ -1001,5 +1184,114 @@ describe("threadState", () => {
     };
     s = apply(s, ev({ type: "snapshot", snapshot: idleTail }));
     expect(s.streamingMessageIndex).toBeUndefined();
+  });
+});
+
+describe("分页尾窗：前导 model_change 不重复搬进 older", () => {
+  it("新快照开头就是 model_change 时，older 不保留同一 stableId", () => {
+    const change = {
+      role: "modelChange",
+      provider: "p",
+      modelId: "m",
+      timestamp: 5,
+      __stableId: "pi-model-change:0",
+    } as unknown as PiUserMessage;
+    const base: PiThreadState = {
+      ...createPiThreadState("t1"),
+      messages: [
+        change,
+        { ...user("tail"), __seq: 10 } as PiUserMessage,
+      ],
+      olderMessages: [],
+      historyHasMore: true,
+      loadState: "loaded",
+    };
+    // 新窗首 seq=10（同一窗口刷新）：前导 change 不应搬进 older，也不应重复
+    const next = reducePiThreadState(
+      base,
+      ev({
+        type: "snapshot",
+        snapshot: {
+          metadata: { id: "t1", status: "idle" },
+          messages: [
+            change,
+            { ...user("tail"), __seq: 10 } as PiUserMessage,
+          ],
+          firstSeq: 10,
+          lastSeq: 10,
+          hasMore: true,
+        },
+      }),
+    );
+    expect(next.olderMessages).toEqual([]);
+    expect(next.messages.filter((m) => (m as { __stableId?: string }).__stableId)).toHaveLength(1);
+  });
+});
+
+describe("分页旧页：model_change 合成行不丢失", () => {
+  it("prependOlderHistory 保留无 seq 的 __stableId 行并按 stableId 去重", () => {
+    const tailUser = { ...user("tail"), __seq: 10 } as PiUserMessage;
+    const oldUser = { ...user("old"), __seq: 1 } as PiUserMessage;
+    const oldAssistant = {
+      ...assistant([{ type: "text", text: "a" }]),
+      __seq: 2,
+    } as PiAssistantMessage;
+    const change = {
+      role: "modelChange",
+      provider: "p",
+      modelId: "m",
+      timestamp: 5,
+      __stableId: "pi-model-change:0",
+    } as unknown as PiUserMessage;
+    const base: PiThreadState = {
+      ...createPiThreadState("t1"),
+      messages: [tailUser],
+      olderMessages: [],
+      historyHasMore: true,
+      loadState: "loaded",
+    };
+    const next = prependOlderHistory(base, [oldUser, change, oldAssistant], false);
+    expect(next.olderMessages).toEqual([oldUser, change, oldAssistant]);
+    // 重复 prepend 同一页：stableId 去重，不产生重复分隔线
+    const again = prependOlderHistory(next, [oldUser, change, oldAssistant], false);
+    expect(again).toBe(next);
+
+    // 再上翻更早一页（seq 更小）：必须排到已有旧页之前，且分隔线保持锚定位置
+    const earlierUser = { ...user("earlier"), __seq: 0 } as PiUserMessage;
+    const earlierChange = {
+      role: "modelChange",
+      provider: "p",
+      modelId: "m0",
+      timestamp: 1,
+      __stableId: "pi-model-change:0-older",
+    } as unknown as PiUserMessage;
+    const twoPages = prependOlderHistory(
+      next,
+      [earlierUser, earlierChange],
+      true,
+    );
+    expect(
+      twoPages.olderMessages.map((m) =>
+        (m as { __stableId?: string }).__stableId ?? (m as { __seq?: number }).__seq,
+      ),
+    ).toEqual([0, "pi-model-change:0-older", 1, "pi-model-change:0", 2]);
+
+    // 尾窗滑动刷新时，previous 里落在新窗首之前的 model_change 也要搬进 older
+    const refreshed = reducePiThreadState(
+      next,
+      ev({
+        type: "snapshot",
+        snapshot: {
+          metadata: { id: "t1", status: "idle" },
+          messages: [{ ...user("new"), __seq: 20 } as PiUserMessage],
+          firstSeq: 20,
+          lastSeq: 20,
+          hasMore: true,
+        },
+      }),
+    );
+    expect(
+      refreshed.olderMessages.map((m) => (m as { __stableId?: string }).__stableId ?? (m as { __seq?: number }).__seq),
+    ).toEqual([1, "pi-model-change:0", 2, 10]);
   });
 });

@@ -68,6 +68,11 @@ import { AGENT_CSS_MAX_SHEETS, agentCssRejection } from "./browser-css";
 import { beginBrowserAutomation } from "./browser-automation";
 import { resolveGuestOwner } from "./browser-owner";
 import {
+  browserTabUnknownMessage,
+  resolveBrowserTabTarget,
+  withBrowserTabFallbackNote,
+} from "./browser-tab-target";
+import {
   BROWSER_PARTITION,
   clearBrowserPermissions,
   requestBrowserPermissionPrompt,
@@ -99,11 +104,13 @@ import { classifyNavigation, isSamePage, navigationFailure } from "./browser-nav
 import {
   captureCdpScreenshot,
   cdpLayoutMetrics,
+  ensureCdp,
   getPendingDialog,
   handlePendingDialog,
   releaseCdpForDevtools,
   sendCdp,
   sendCdpRacingDialog,
+  setDeviceEmulation,
 } from "./browser-cdp";
 import {
   FRAME_OFFSET_JS,
@@ -226,7 +233,12 @@ export function watchGuestConsoleEarly(wc: WebContents): void {
 
 // Each page owns its navigation, console, viewport and in-flight action state.
 function createBrowserPage(notify: (name: string, payload: Record<string, unknown>) => void) {
-const state: { viewport: ViewportMode } = { viewport: { mode: "fill" } };
+const state: { viewport: ViewportMode; displayScale: number | null } = {
+  viewport: { mode: "fill" },
+  /** 渲染端上报的显示缩放（设备框在面板里的 transform 比例 × 屏幕 DPR）；
+   *  null = 还没上报，按不缩放处理 */
+  displayScale: null,
+};
 
 let guest: WebContents | null = null;
 /** 当前 guest 的属主会话（渲染端 bind 时上报）；agent 工具必须与之匹配。 */
@@ -1071,7 +1083,15 @@ function holdGuest(wc: WebContents, owner: string | null): WebContents {
     // DevTools 开关留痕：调试 3D/WebGL 页时 DevTools 与页面共用 GPU 进程，
     // 冻结发生在「DevTools 打开期间」还是平时要靠这行对照。
     wc.on("devtools-opened", () => logInfo("[browser] devtools opened (detached)"));
-    wc.on("devtools-closed", () => logInfo("[browser] devtools closed"));
+    // 关掉 DevTools 时把设备度量覆盖补回来：打开前 releaseCdpForDevtools 已经把 CDP
+    // 让出去了，覆盖随 session 失效；不补的话设备模式要等下一次视口/比例变化才恢复清晰。
+    // 挂在这条常驻监听上（而不是 open 时 once）：不会因反复开关累加监听。
+    wc.on("devtools-closed", () => {
+      logInfo("[browser] devtools closed");
+      // 只对本 page 的 guest 补覆盖：若用户已切去别的会话、这个 guest 不属于
+      // 当前 activeToolOwner，也不该弹属主错误（applyEmulation 内部已 try）
+      void applyEmulation(wc);
+    });
     // 隔离自检：<webview> guest 必须独立于宿主渲染进程。正常是独立进程（同站点/
     // 同 partition 也不会合并），真有哪天被合并了——重页面 60fps + 大内存会直接
     // 压到主窗口 UI 上，日志里必须能第一时间看到，而不是靠猜。
@@ -1165,14 +1185,20 @@ async function waitForGuest(maxMs: number, requireOwner = false): Promise<WebCon
   }
 }
 
-/** 工具动作期间登记调用方 owner：期间 ensureGuest 只认这个会话的 guest。 */
+/** 工具动作期间登记调用方 owner：期间 ensureGuest 只认这个会话的 guest。
+ *  用栈而不是计数：并发两个会话的工具调用交错时，后结束的调用不能把栈弹成
+ *  一个仍在飞的别人的 owner（否则 ensureGuest 的属主检查会按错的 owner 判）。 */
+const toolOwnerStack: string[] = [];
 function withToolOwner<T>(owner: string, fn: () => Promise<T>): Promise<T> {
-  const previous = activeToolOwner;
-  activeToolOwner = owner ?? "";
+  const entry = owner ?? "";
+  toolOwnerStack.push(entry);
+  activeToolOwner = entry;
   return Promise.resolve()
     .then(fn)
     .finally(() => {
-      activeToolOwner = previous;
+      const idx = toolOwnerStack.lastIndexOf(entry);
+      if (idx !== -1) toolOwnerStack.splice(idx, 1);
+      activeToolOwner = toolOwnerStack.length > 0 ? toolOwnerStack[toolOwnerStack.length - 1]! : null;
     });
 }
 
@@ -1184,11 +1210,13 @@ function viewportPayload(vp: ViewportMode): any {
     : { mode: "fixed", width: vp.width, height: vp.height };
 }
 
-/** 视口由渲染端按 CSS 尺寸落位（`<webview>` 元素本身就是视口）：这里只存状态
- *  并广播，页面重排交给元素尺寸变化（fill=撑满面板 / fixed=居中固定尺寸） */
+/** 视口由渲染端按 CSS 尺寸落位（`<webview>` 元素本身就是视口）：这里存状态、广播，
+ *  并同步设备模式的光栅比例（见 applyEmulation）；页面重排交给元素尺寸变化
+ *  （fill=撑满面板 / fixed=居中固定尺寸） */
 function setViewport(vp: ViewportMode): void {
   state.viewport = vp;
   notify("browser:viewport", viewportPayload(vp));
+  void applyEmulation();
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -1208,10 +1236,96 @@ function browserViewportGet(): any {
   return viewportPayload(state.viewport);
 }
 
+/** 设备模式的显示比例（渲染端上报）：把 guest 的 deviceScaleFactor 压到「最终显示
+ *  尺寸 / 逻辑尺寸」，页面就按屏幕像素光栅化，上层 CSS 缩放只搬像素、不再重采样。
+ *  这是设备模式不糊的唯一办法——`<webview>` 是独立进程的 guest，光栅分辨率由它
+ *  自己的 dsf 决定，宿主的 transform 改不了它（普通 iframe 会被 Blink 按合成比例
+ *  重光栅化，所以同一个缩放写在 iframe 上看不出差别）。
+ *
+ *  参数**在 attach 之后**才读：两次并发调用（改尺寸 + 立刻切回自适应）都会按
+ *  「此刻的状态」落，不会是慢的那次拿旧参数把新状态盖掉。 */
+async function applyEmulation(targetWc?: WebContents | null): Promise<void> {
+  try {
+    // 显式给了 targetWc（devtools-closed / bindPage 回调）就只操作那一个 guest，
+    // 不经 ensureGuest()——否则全局 guest 指针若正指向别的会话，会给别人的
+    // 页面压光栅比例、挂 debugger。没传时才走带 activeToolOwner 校验的 ensureGuest。
+    // 本函数处处是 void 调用（即发即忘），任何异常都不外泄成 unhandled rejection。
+    const wc =
+      targetWc !== undefined
+        ? targetWc && !targetWc.isDestroyed()
+          ? targetWc
+          : null
+        : ensureGuest();
+    if (!wc) return;
+    const before = state.viewport;
+    const wantsOverride =
+      before.mode === "fixed" && state.displayScale != null && Math.abs(state.displayScale - 1) > 0.02;
+    if (wantsOverride) {
+      // 这里会真的挂上 debugger（惰性 attach）：设备模式要即时清晰，不能等第一次
+      // 动作。DevTools 占着 debugger 时 attach 会失败——那就保持原样，只是清晰度
+      // 增益，不能因此把设备模式的尺寸切换弄成报错。
+      await ensureCdp(wc);
+    }
+    // ⚠ 读状态必须在 await 之后：并发交错时让「最新状态」胜出（见函数注释）
+    const vp = state.viewport;
+    const scale = state.displayScale;
+    if (vp.mode === "fixed" && scale != null && Math.abs(scale - 1) > 0.02) {
+      await setDeviceEmulation(wc, {
+        width: vp.width,
+        height: vp.height,
+        deviceScaleFactor: clamp(scale, 0.1, 4),
+      });
+    } else {
+      // 自适应 / 比例≈1：清掉覆盖，视口继续由元素尺寸驱动
+      await setDeviceEmulation(wc, null);
+    }
+  } catch {
+    /* 见上：纯清晰度增强，失败不回滚功能 */
+  }
+}
+
+/** 渲染端上报显示缩放：面板宽度变化只改显示比例、不改视口，所以单独一条命令，
+ *  不走 setViewport 的广播（否则每次 resize 都会把各标签的 vp 重推一遍） */
+function browserViewportScale(args: { displayScale?: number | null }): null {
+  const raw = Number(args?.displayScale);
+  state.displayScale = Number.isFinite(raw) && raw > 0 ? clamp(raw, 0.1, 8) : null;
+  void applyEmulation();
+  return null;
+}
+
+/** 取图期间把光栅比例抬到 2x：设备模式把 dsf 压到显示比例（常见 0.4~0.6）后，
+ *  `Page.captureScreenshot` 的输出会跟着缩水（1280 宽 @0.54 → 691 像素宽），模型
+ *  拿到的图就看不清字了。抬到 2x 而不是 1x：屏幕原生 DPR 普遍 1.25~1.5，1x 只能
+ *  算「不糊」，小字笔画仍然脆；2x 留有重采样余量，最终边长由 `screenshotScaleForMaxDim`
+ *  按 maxDim / 16MP 预算封顶，不会无限变大。拍完按**当前**状态恢复。
+ *  抬分辨率只是清晰度增益：失败也不能把整次取图弄挂。 */
+async function withCaptureRaster<T>(fn: () => Promise<T>): Promise<T> {
+  const wc = ensureGuest();
+  const vp = state.viewport;
+  const scale = state.displayScale;
+  if (!wc || vp.mode !== "fixed" || scale == null || scale >= 0.98) return await fn();
+  const width = vp.width;
+  const height = vp.height;
+  try {
+    await setDeviceEmulation(wc, { width, height, deviceScaleFactor: 2 });
+  } catch {
+    /* 抬不起来就按当前分辨率拍：图小一点，但别让取图失败 */
+  }
+  try {
+    return await fn();
+  } finally {
+    // 直接按目标 guest 恢复（不依赖此刻 activeToolOwner 仍是本会话）：
+    // 并发调用交错结束时，这里只还原自己刚改过的那个 wc，不碰别的会话
+    await applyEmulation(wc);
+  }
+}
+
 async function browserOpenDevtools(): Promise<null> {
   const wc = ensureGuest();
   if (!wc) throw new Error("browser panel not open");
   // 同一个 webContents 只能挂一个 debugger：先让出 CDP，DevTools 才能打开。
+  // 覆盖随 session 失效，但关掉 DevTools 的恢复由绑定期就挂好的 devtools-closed
+  // 监听负责（见 wireConsole 附近），这里不用再挂。
   await releaseCdpForDevtools(wc);
   wc.openDevTools({ mode: "detach" });
   return null;
@@ -2197,7 +2311,7 @@ async function captureLive(
       await sleep(250);
       await currentUrl();
     }
-    return await captureLiveShot(wc, p);
+    return await withCaptureRaster(() => captureLiveShot(wc, p));
   });
 }
 
@@ -2726,7 +2840,7 @@ function download(item: Electron.DownloadItem) {
 }
   return { browserBindGuest, browserConsoleGet, browserConsoleClear, browserConsoleRead, browserNetwork,
     browserOpenDevtools, browserPickElement, browserPickCancel, browserDevtoolsCommand, browserViewportGet,
-    browserViewportSet, captureLive, runTool, download };
+    browserViewportSet, browserViewportScale, applyEmulation, captureLive, runTool, download };
 }
 
 type Page = { owner: string; tabId: string; wc: WebContents; selected: boolean; visible: boolean; api: ReturnType<typeof createBrowserPage> };
@@ -2753,6 +2867,9 @@ function bindPage(args: any, sender?: WebContents) {
   }
   page.selected = args.selected !== false;
   page.visible = args.visible !== false;
+  // guest 换了（切标签/保活复活/导航重建）：把设备模式的显示比例补上，否则新 guest
+  // 按原生 dsf 光栅化，缩进窄面板就糊了
+  void page.api.applyEmulation(page.wc);
   return null;
 }
 
@@ -2776,9 +2893,35 @@ function targetPage(owner: string, tabId = "") {
   return undefined;
 }
 
+/** 该会话已知的标签（渲染端索引 + 已挂载页）。索引还没上报时返回 null：
+ *  「不知道」与「确实没有」必须分开，否则首次驱动会被误判成未知 id。 */
+function knownTabRows(owner: string) {
+  const index = tabIndex.get(owner);
+  const mounted = [...pages.values()].filter(
+    (p) => p.owner === owner && !p.wc.isDestroyed(),
+  );
+  if (!index && mounted.length === 0) return null;
+  return browserTabRows(owner).map((row) => ({
+    tabId: row.tabId,
+    active: row.active,
+    mounted: row.mounted,
+  }));
+}
+
 export async function runTool(name: string, params: any, owner = "", guard?: CancelGuardLike) {
   if (!owner) throw new Error("browser tool call has no conversation owner");
-  const tabId = typeof params?.tabId === "string" ? params.tabId.trim() : "";
+  const requestedTab = typeof params?.tabId === "string" ? params.tabId.trim() : "";
+  // 先判 tabId 属于哪一类：不存在的 id 不该等满 5 秒，也不该逼模型再调一次
+  // browser_tabs（现场：模型编出 mcp:2 / t2:13684，每次白等 5s + 多一轮往返）。
+  const tabTarget = resolveBrowserTabTarget(requestedTab, knownTabRows(owner));
+  if (tabTarget.kind === "unknown") {
+    throw new Error(browserTabUnknownMessage(requestedTab, tabTarget.validIds));
+  }
+  const tabId = tabTarget.kind === "fallback" ? tabTarget.tabId : requestedTab;
+  const fallbackNote =
+    tabTarget.kind === "fallback"
+      ? `note: browser tab "${requestedTab}" is not in this conversation; used "${tabTarget.tabId}" instead.`
+      : "";
   // 页面由渲染端按会话保活挂载：任何动作都可能撞上「pane 刚被驱动、guest 还在
   // attach」的窗口（后台会话首次驱动、被 LRU 驱逐后重新唤起），统一等一段，
   // 而不是只对 browser_navigate 等（其余动作过去会直接报面板没开）
@@ -2795,16 +2938,17 @@ export async function runTool(name: string, params: any, owner = "", guard?: Can
     );
   }
   if (!page) throw new Error(PANEL_NOT_OPEN);
+  const finish = (value: any) => withBrowserTabFallbackNote(value, fallbackNote);
   // 站点级授权（P4）：默认全部放行，用户在设置页按站点可改判为「禁止 / 每次询问」
   if (name === "browser_evaluate") await ensureAgentDebugConsent(page, "evaluate");
   else if (name === "browser_console") await ensureAgentDebugConsent(page, "console");
   else if (name === "browser_network") await ensureAgentDebugConsent(page, "network");
   // 感知类工具（console / network）不是页面动作：直接读该页的缓冲
-  if (name === "browser_console") return page.api.browserConsoleRead(params ?? {});
-  if (name === "browser_network") return page.api.browserNetwork(params ?? {});
+  if (name === "browser_console") return finish(page.api.browserConsoleRead(params ?? {}));
+  if (name === "browser_network") return finish(page.api.browserNetwork(params ?? {}));
   // 登录填表（P3b）：密码只进页面，返回值只有"填了哪个账号"
-  if (name === "browser_fill_login") return fillSavedLogin(page, params ?? {});
-  return page.api.runTool(name, params, owner, guard);
+  if (name === "browser_fill_login") return finish(fillSavedLogin(page, params ?? {}));
+  return finish(await page.api.runTool(name, params, owner, guard));
 }
 
 export async function captureLive(params: any, owner: string, guard?: CancelGuardLike) {
@@ -2812,7 +2956,12 @@ export async function captureLive(params: any, owner: string, guard?: CancelGuar
     const shot = await import("./browser-shot");
     return shot.capture(params.url.trim(), params.maxDim ?? null, params.quality ?? null, guard);
   }
-  const tabId = typeof params?.tabId === "string" ? params.tabId.trim() : "";
+  const requestedTab = typeof params?.tabId === "string" ? params.tabId.trim() : "";
+  const target = resolveBrowserTabTarget(requestedTab, owner ? knownTabRows(owner) : null);
+  if (target.kind === "unknown") {
+    throw new Error(browserTabUnknownMessage(requestedTab, target.validIds));
+  }
+  const tabId = target.kind === "fallback" ? target.tabId : requestedTab;
   const page = owner ? targetPage(owner, tabId) : undefined;
   if (!page) throw new Error(PANEL_NOT_OPEN);
   return page.api.captureLive(params, owner, guard);
@@ -2894,7 +3043,9 @@ function formatTabRows(rows: ReturnType<typeof browserTabRows>, note: string): s
   if (rows.length === 0) {
     return (
       "No browser tabs in this conversation yet. Call browser_open_tab to open one " +
-      "(or browser_navigate, which opens a tab if needed)."
+      "(or browser_navigate, which opens a tab if needed). " +
+      "If you just re-opened the browser panel, its tab index can lag a moment — " +
+      "call browser_navigate first, then re-list."
     );
   }
   const lines = rows.map((t) => {
@@ -3237,6 +3388,7 @@ export function setupBrowserCommands(register: (name: string, fn: (args: any, ct
     browser_console_get: "browserConsoleGet", browser_console_clear: "browserConsoleClear",
     browser_pick_element: "browserPickElement", browser_pick_cancel: "browserPickCancel",
     browser_viewport_get: "browserViewportGet", browser_viewport_set: "browserViewportSet",
+    browser_viewport_scale: "browserViewportScale",
     browser_open_devtools: "browserOpenDevtools", browser_devtools_command: "browserDevtoolsCommand",
   } as const;
   for (const [name, method] of Object.entries(commands)) {

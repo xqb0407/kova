@@ -31,6 +31,7 @@ import {
   XIcon,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { useSharedSecondTick } from "@/lib/ui/shared-clock";
 import { FOLD_EASE } from "@/lib/motion/fold";
 import { CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { ReasoningChevron, ReasoningRoot } from "./reasoning";
@@ -72,9 +73,10 @@ export function useRunCodeElapsed(
   running: boolean,
   wallTimeMs: number | undefined,
 ): string | undefined {
-  const [, setTick] = useState(0);
   const anchorRef = useRef<number | undefined>(undefined);
   const wasRunning = useRef(false);
+  // 运行中共享每秒心跳；锚点仍只在 running 边沿设置一次。
+  useSharedSecondTick(running);
 
   useEffect(() => {
     if (running) {
@@ -82,8 +84,7 @@ export function useRunCodeElapsed(
       // run_code 之间互不串表（每张卡自己的 wallTimeMs 各自归零）。
       anchorRef.current = Date.now() - (wallTimeMs ?? 0);
       wasRunning.current = true;
-      const timer = setInterval(() => setTick((x) => x + 1), 1000);
-      return () => clearInterval(timer);
+      return;
     }
     // 结算：清锚点，让回落路径读 sidecar 的终值
     if (wasRunning.current) {
@@ -261,8 +262,6 @@ const SECTION_TRIGGER_CLASS =
 const SECTION_FOLD_CLASS = cn(
   "relative overflow-hidden outline-none",
   `${FOLD_EASE} motion-reduce:animate-none`,
-  "data-closed:animate-collapsible-up data-open:animate-collapsible-down",
-  "data-closed:fill-mode-forwards data-closed:pointer-events-none",
   "[--tw-duration:var(--animation-duration)]",
 );
 

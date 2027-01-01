@@ -411,3 +411,60 @@ describe("checkpoint store：项目附加根", () => {
     expect(upgraded.version).toBe(2);
   });
 });
+
+describe("来源标记（bash 窄版认领 → 结构化编辑升级）", () => {
+  test("bash 先写、write/edit 后写同一文件：撤销预检应视为可撤销（source 被清掉）", async () => {
+    put("mixed.ts", "v1\n");
+    // 1) bash 窄版认领（source=bash）
+    await checkpointPrepare(S, ws, "t1", ["mixed.ts"], [], { source: "bash" });
+    writeFileSync(join(ws, "mixed.ts"), "v2-bash\n");
+    await checkpointCapture(S, ws, "t1", ["mixed.ts"]);
+
+    // 2) 同轮 write/edit 再写（结构化编辑）：来源应升级，不再是忽略项
+    await checkpointPrepare(S, ws, "t1", ["mixed.ts"]);
+    writeFileSync(join(ws, "mixed.ts"), "v3-edit\n");
+    await checkpointCapture(S, ws, "t1", ["mixed.ts"]);
+
+    const files = await checkpointStatus(S, ws, "t1");
+    expect(files).toHaveLength(1);
+    expect(files[0]?.source).toBeUndefined();
+    expect(files[0]?.undoable).toBe(true);
+
+    const undone = await checkpointUndo(S, ws, "t1", "mixed.ts");
+    expect("rel" in undone).toBe(true);
+    // 回滚目标是本轮首次编辑前的原始内容（bash 动手之前）
+    expect(readFileSync(join(ws, "mixed.ts"), "utf8")).toBe("v1\n");
+  });
+
+  test("只有 bash 认领的记录带 source=bash", async () => {
+    put("gen.ts", "a\n");
+    await checkpointPrepare(S, ws, "t1", ["gen.ts"], [], { source: "bash" });
+    writeFileSync(join(ws, "gen.ts"), "b\n");
+    await checkpointCapture(S, ws, "t1", ["gen.ts"]);
+    const files = await checkpointStatus(S, ws, "t1");
+    expect(files[0]?.source).toBe("bash");
+  });
+});
+
+describe("单文件审查的右端是结算刻快照（不读活工作区）", () => {
+  test("轮后磁盘被外部改写：diff 仍显示该轮 before→after，不含外部改动", async () => {
+    put("review.ts", "v1\n");
+    await checkpointPrepare(S, ws, "t1", ["review.ts"]);
+    put("review.ts", "v2-agent\n");
+    await checkpointCapture(S, ws, "t1", ["review.ts"]);
+
+    // 轮后用户/其它会话/脚本再改：审查不能被带偏
+    put("review.ts", "v3-external\n");
+
+    const diff = await checkpointDiff(S, ws, "t1", "review.ts");
+    expect(diff?.original).toBe("v1\n");
+    expect(diff?.current).toBe("v2-agent\n");
+  });
+
+  test("没有 after 记录（只 prepare 未 capture）：不给 diff", async () => {
+    put("pending.ts", "a\n");
+    await checkpointPrepare(S, ws, "t1", ["pending.ts"]);
+    const diff = await checkpointDiff(S, ws, "t1", "pending.ts");
+    expect(diff).toBeNull();
+  });
+});

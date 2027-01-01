@@ -290,10 +290,12 @@ export class UhpTaskService {
   attach(): void {
     this.stopping = false;
     if (this.removeTap) return;
-    // UHP 只消费流式 chunk 帧；显式声明跳过超大 thread_snapshot/history，
-    // 让主进程大响应快路径在 UHP 开启时仍然生效。
+    // UHP 只消费流式 chunk 帧；显式声明跳过超大 thread_snapshot/history 与
+    // thread_event message_update（后者由原生桌面客户端消费），让主进程
+    // 大响应快路径和 token 前缀裁剪在 UHP 开启时仍然生效。
     this.removeTap = this.bridge.addFrameTap((frame) => this.handleFrame(frame), {
       skipLargeReplies: true,
+      skipThreadEventUpdates: true,
     });
   }
 

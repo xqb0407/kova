@@ -7,6 +7,71 @@ are recorded in git tags and GitHub Releases.
 
 Release process: [docs/versioning.md](docs/versioning.md).
 
+## [1.3.12] - 2027-01-01
+
+### Added
+
+- First-token wait (TTFT) tracking: LLM trace spans record time to first token,
+  the context panel shows average TTFT, and output speed is reported as pure
+  generation speed with the wait excluded; the tooltip states which basis is used
+- Review targets in the review panel: project / branch / worktree targets plus a
+  findings store, with the changes, ownership, and attachments panels aggregating
+  per target
+- Reworked change summary and deliverable preview cards: checkpoint and artifact
+  cards merged into one summary card listing only the files this turn owns, with
+  the same card and undo path for non-git directories; deliverable previews now
+  cover Markdown links, bare paths, file-citation directives, and localhost URLs
+- Activity view regrouped: priority, pinned, and scheduled sections by default,
+  recent sessions limited to the last 3 days (search stays unbounded), and both
+  priority and date groups collapsible
+- MCP tool search now tokenizes and scores queries, supports
+  `select:<server__tool>` to pick a tool outright, and distinguishes "not found"
+  from "ambiguous name" with the list of connected servers
+- Browser device mode rasterizes by display scale and screen DPR so scaled-down
+  pages stay sharp; the element picker moved from the secondary menu into the
+  address bar
+
+### Changed
+
+- Pure tool execution moved to a utilityProcess tool host
+  (`KOVA_TOOL_HOST=auto|utility|inproc`) that idles down and keeps cross-turn
+  background tasks; main-process hot paths optimized (async rate-limited git
+  search, SQLite WAL and common-query indexes, immutable static caching and V8
+  code cache)
+- Concurrency and rendering performance: incremental transcript scanning with an
+  async append queue, tail-window snapshot paging, and prefix trimming for
+  unwatched message updates; virtual scrolling for long lists, throttled
+  streaming projection, and a shared 1s clock for running timers
+- Turn folding now uses a CSS transition with a ResizeObserver, so panels no
+  longer jump or flash when folded and expanded; nested thinking blocks and tool
+  groups remember their state
+- Knowledge prompt rewritten as trigger-based guidance (kb section 960 → 468
+  chars); removed the tool profile setting (`pi.toolProfile`) so tool registration
+  depends only on session / mode / project / skill conditions
+- Panel dividers are visible by default; the file preview header now aligns with
+  the file tree header
+
+### Fixed
+
+- Tool failure detection unified around the isError tri-state (text fallback only
+  when it is missing): bash failures carry a structured isError, successful diffs
+  containing `[exit code: 1]` are no longer flagged as failures, approval
+  rejections no longer show a green check, and subagent activity reads the event's
+  own isError
+- Read-state truncation is distinguished from "never read" and persisted:
+  truncated full reads no longer evict a usable view, writes are allowed after
+  worker recycling, app restart, or ACP reconnects, and externally modified files
+  still require a fresh read
+- Browser parallel-guest isolation and tabId targeting: emulation is applied per
+  target webview, tool ownership is stack-based, and unknown tabIds fall back with
+  a note for a single tab or fail fast with the valid ids for multiple tabs
+- Fixed the composer jumping up and back when the process panel collapses during
+  streaming; the new-chat seat animation is capped so it no longer replays after
+  dev HMR
+- Fixed single-file snapshot rollbacks leaving the card expanded, and
+  multi-segment runs losing earlier deliverables when ownership was merged by
+  turnIds; partial rollbacks are now reported as partial
+
 ## [1.3.11] - 2026-12-28
 
 ### Added

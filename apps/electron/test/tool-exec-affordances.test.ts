@@ -253,7 +253,7 @@ describe("read 截断带续读路标", () => {
       cwd: dir,
       params: { file_path: "big.txt" },
     })) as { output: string };
-    expect(read.output).toContain("truncated — continue with offset=");
+    expect(read.output).toMatch(/truncated at \d+ bytes — continue with offset=/);
     const m = read.output.match(/offset=(\d+)/);
     expect(m).not.toBeNull();
     const nextOffset = Number(m![1]);
@@ -368,6 +368,21 @@ describe("bash 等待窗口到点自动转后台（兜底：转换失败回落�
       if (previous === undefined) delete process.env.PI_BASH_YIELD_MS;
       else process.env.PI_BASH_YIELD_MS = previous;
     }
+  });
+
+  test("前台 bash 取消事件唤醒：立即返回 cancelled，不等满等待窗口", async () => {
+    const dir = tempDir();
+    const started = Date.now();
+    const pending = handleTool("fc1", {
+      name: "bash",
+      cwd: dir,
+      params: { command: "sleep 5", timeout: 10_000 },
+    }) as Promise<{ output: string; cancelled: boolean }>;
+    setTimeout(() => cancelTool("fc1"), 100);
+    const out = await pending;
+    expect(out.cancelled).toBe(true);
+    expect(out.output).toContain("[cancelled]");
+    expect(Date.now() - started).toBeLessThan(2_000);
   });
 
   test("task_output waitMs：等到任务退出立即返回；超时仍返回 running", async () => {
@@ -500,7 +515,10 @@ describe("后台任务退出推送（bg_task_exit 数据源）", () => {
     expect(reownBgTasks("draft-thread", "sess-reowned")).toBeGreaterThanOrEqual(1);
     // 旧键不再可见、新键可见（不变量：task_output/task_stop 的归属校验同源）
     expect(listBgTasks("draft-thread").find((t) => t.taskId === started.taskId)).toBeUndefined();
-    expect(listBgTasks("sess-reowned").find((t) => t.taskId === started.taskId)?.running).toBe(true);
+    const reownedRow = listBgTasks("sess-reowned").find((t) => t.taskId === started.taskId);
+    expect(reownedRow?.running).toBe(true);
+    // BgTaskListInfo.owner 必须与列表过滤键一致（主进程镜像 reown 依赖这个字段，不允许类型撒谎）
+    expect(reownedRow?.owner).toBe("sess-reowned");
     // 改绑后新线程可停止（宿主归属校验通过）
     const stop = (await handleTool("be2s", {
       name: "task_stop",

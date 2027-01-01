@@ -13,6 +13,7 @@ import {
   existsSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   statSync,
 } from "node:fs";
 import path from "node:path";
@@ -27,12 +28,12 @@ import {
 } from "pi-sandbox";
 import { hostToolCall } from "../storage/hostdb";
 import { constrainedSamplingEnabled } from "./constrained-sampling-config";
-import { getToolProfile, isDroppedInCodingProfile } from "./tool-profile";
 import { applyHostDiagnostic } from "../agent/tool-diagnostics";
 import { journalToolEnd, journalToolStart } from "./recovery-journal";
 // 直取 registry（叶子）：sessions.ts 门面会牵进 resolve.ts→tools.ts，绕开循环
 import { currentTurnOf } from "../sessions/registry";
-import { checkpointCapture, checkpointPrepare } from "../checkpoint/store";
+import { checkpointCapture, checkpointPrepare, checkpointReleasePending } from "../checkpoint/store";
+import { extractBashManagedWriteTargetsAst } from "../permissions/shell-policy";
 import { buildBrowserTools } from "./browser-tools";
 import { buildComputerTools } from "./computer-tools";
 import { buildThemeTools } from "./theme-tools";
@@ -124,8 +125,28 @@ function outsideWorkspaceNotice(
   };
 }
 
-function textResult(text: string, details?: unknown) {
-  return { content: [{ type: "text" as const, text }], details };
+function textResult(text: string, details?: unknown, isError?: boolean) {
+  return {
+    content: [{ type: "text" as const, text }],
+    details,
+    ...(isError ? { isError: true as const } : {}),
+  };
+}
+
+/** 非零退出是否属于**结构化失败**（给工具结果置 isError）。
+ *  与上游 pi 同口径：失败由字段决定，不再靠扫输出文本里的 `[exit code: N]`。
+ *  覆盖 bash（前台）与 task_output（后台跑完后查结果）：
+ *  唯一豁免：`exit 1` 且没有任何输出——grep/rg/find/diff/test 的「无匹配/有差异」
+ *  不是失败（与 runBash 给模型的那句说明同口径）；cancelled 走诊断码，也不算失败；
+ *  `exitCode === null`（还在跑 / 超时被杀 / 信号自杀）也保持原样，由诊断码路径管。 */
+export function bashExitIsFailure(name: string, data: Record<string, unknown>): boolean {
+  return (
+    (name === "bash" || name === "task_output") &&
+    typeof data.exitCode === "number" &&
+    data.exitCode !== 0 &&
+    data.cancelled !== true &&
+    !(data.exitCode === 1 && data.noOutput === true)
+  );
 }
 
 /** glob 模式（支持 **、*、?）→ 正则；路径分隔符一律按 / 处理 */
@@ -201,6 +222,7 @@ function buildGlobTool(
   return {
     name: "glob",
     replay: "safe",
+    executionMode: "parallel",
     label: "Glob",
     description:
       "Find files by name pattern (e.g. \"src/**/*.ts\", \"*.json\"). " +
@@ -296,6 +318,7 @@ function buildGrepTool(
   return {
     name: "grep",
     replay: "safe",
+    executionMode: "parallel",
     label: "Grep",
     description:
       "Search file contents with a regular expression and return path:line matches. " +
@@ -462,6 +485,92 @@ export function buildHostToolPayload(
   return extra && Object.keys(extra).length ? { ...base, ...extra } : base;
 }
 
+/**
+ * 从 managed-write bash 命令里提取「明确的目标文件路径」（窄版归因）：
+ * 命令解析交给 shell-policy 的 tree-sitter AST 提取器（处理引号、转义、跳过带值选项），
+ * 本侧只做 cwd 界内路径与目录排除——绝不手写正则切 shell 字符串。
+ */
+export function extractBashManagedWriteTargets(command: string, cwd: string): string[] {
+  const parsed = extractBashManagedWriteTargetsAst(command);
+  if (!parsed) return [];
+  const { verb, targets: rawTargets } = parsed;
+  // cp 返回 [源, 目标]：先校验源也在 cwd 内，再只把目标（最后一个）作为追踪对象；
+  // mv 的源和目标都要追踪（源恢复 + 目标删除）。越界由下方统一校验拦截。
+  const rawForTrack = verb === "cp" ? [rawTargets[rawTargets.length - 1]!] : rawTargets;
+  if (verb === "cp") {
+    const srcRel = path.relative(path.resolve(cwd), path.resolve(cwd, rawTargets[0]!));
+    if (!srcRel || srcRel.startsWith("..") || path.isAbsolute(srcRel)) return [];
+  }
+  // 注意：mv 的源路径由 extractBashManagedWriteTargetsAst 一并返回 targets，
+  // 二者都经过下方 cwd 界内检查（任一越界则整条 return []，保证同根成对回滚）。
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of rawForTrack) {
+    const abs = path.resolve(cwd, raw);
+    const relToCwd = path.relative(path.resolve(cwd), abs).replace(/\\/g, "/");
+    if (!relToCwd || relToCwd.startsWith("..") || path.isAbsolute(relToCwd)) return [];
+    if (relToCwd.split("/").includes(".kova")) continue;
+    // 若参数指向的是已存在的目录，跳过整个命令（目录递归写不做窄版认领）
+    try {
+      if (existsSync(abs) && statSync(abs).isDirectory()) return [];
+    } catch {
+      /* 不存在的新目标文件正常追踪 */
+    }
+    if (seen.has(relToCwd)) continue;
+    seen.add(relToCwd);
+    out.push(relToCwd);
+  }
+  return out;
+}
+
+/** 写文件互斥锁：按目标路径（realpath 规范化）串行化「prepare → 写盘 → capture」。
+ *  PTC（run_code）里并发写同一文件时，第二个写必须等第一个写完并 capture 完再 prepare，
+ *  否则 before 拍到中途状态、after 互相覆盖。不同文件仍可并发。 */
+const writePathLocks = new Map<string, Promise<unknown>>();
+
+function writeLockKey(cwd: string, filePath: string): string {
+  const abs = resolveToolPath(cwd, filePath);
+  try {
+    return realpathSync(abs);
+  } catch {
+    return path.resolve(abs);
+  }
+}
+
+async function withWriteLocks<T>(
+  keys: readonly string[],
+  fn: () => Promise<T>,
+): Promise<T> {
+  const unique = [...new Set(keys)].sort();
+  const entries: Array<{ key: string; curr: Promise<void> }> = [];
+  const releases: Array<() => void> = [];
+  const waits: Promise<unknown>[] = [];
+  // 同步循环一次性登记全部键位（中间不 yield，协程不会交错拿锁形成死锁），
+  // 然后统一 await 所有前序持有者。
+  for (const key of unique) {
+    const prev = writePathLocks.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const curr = new Promise<void>((res) => {
+      release = res;
+    });
+    writePathLocks.set(key, curr);
+    entries.push({ key, curr });
+    releases.push(release);
+    waits.push(prev);
+  }
+  try {
+    await Promise.all(waits);
+    return await fn();
+  } finally {
+    for (const release of releases) release();
+    // 若后继有排队者，它的 curr 已覆盖表项，get(key) !== 本次 curr，不误删；
+    // 无后继排队时表里仍是本次 curr，直接删键回收。
+    for (const { key, curr } of entries) {
+      if (writePathLocks.get(key) === curr) writePathLocks.delete(key);
+    }
+  }
+}
+
 /** bash/read/write/edit：schema 留本侧，执行转发给 Rust 宿主（tool_exec.rs）；
  *  threadId 供 write/edit 落盘成功后的"面板认领文件自动开板"回路（open-panel-tool）；
  *  augment 在 execute 内追加宿主信封字段（bash 用它挂密钥注入名单与访问加速环境——
@@ -501,6 +610,9 @@ function hostTool(
       }[name] ?? name,
     description,
     parameters,
+    // read 显式声明可并行（与默认 parallel 行为一致）；write/edit/bash 不标 sequential，
+    // 保持原有整批审批与并发执行节奏——同文件写顺序由下方 withWriteLocks 互斥保证。
+    ...(name === "read" ? { executionMode: "parallel" as const } : {}),
     execute: async (_id, params, signal) => {
       // 恢复日志（recovery-journal）：执行前落 running，结行在成功/deny/抛错
       // 三处。崩溃 = 结行缺席，重启后 repair 据此增强文案。尽力而为旁路，
@@ -535,7 +647,12 @@ function hostTool(
         if (data.truncated !== undefined) details.truncated = data.truncated;
         if (data.exitCode !== undefined) details.exitCode = data.exitCode;
         if (data.totalLines !== undefined) details.totalLines = data.totalLines;
-        return textResult(output, Object.keys(details).length ? details : undefined);
+        // 与本地路径同一口径（bashExitIsFailure）：远端 bash 的非零退出同样置 isError
+        return textResult(
+          output,
+          Object.keys(details).length ? details : undefined,
+          bashExitIsFailure(name, data as Record<string, unknown>),
+        );
       }
       // 本地路径：执行前落 running 行（崩溃 = 结行缺席，重启后 repair 增强）
       journalToolStart(threadId, toolCallId, name);
@@ -564,55 +681,94 @@ function hostTool(
           }
         }
       }
-      // 编辑检查点（条目所有权层，checkpoint/store.ts）：结构化编辑成功前后各记
-      // 一道边界。轮归属取自 activeTurns（工具必然跑在活跃轮内；取不到就整体降级
-      // 为不记）。门面函数吃掉一切异常——检查点坏了绝不挡工具执行。
+      // 编辑检查点（条目所有权层，checkpoint/store.ts）：prepare / capture 包住整段写盘。
+      // - 同文件加锁串行：PTC 并发写同一文件不串 before/after；
+      // - finally 里 capture：写盘抛错/中断若已改了磁盘（如宿主写了半截或 append 部分落盘），
+      //   仍把 after 刷到真实磁盘值，用户能撤回；净零改动由 opStatus 过滤不出空壳记录。
       const cpPaths =
         name === "write" || name === "edit"
           ? [String((params as { file_path?: unknown }).file_path ?? "").trim()].filter(
               Boolean,
             )
-          : [];
+          : name === "bash"
+            ? extractBashManagedWriteTargets(
+                String((params as { command?: unknown }).command ?? ""),
+                cwd,
+              )
+            : [];
       const cpTurn = cpPaths.length ? currentTurnOf(threadId) : {};
       const cpRoots = cpPaths.length ? getExtraRoots?.() ?? [] : [];
-      if (cpPaths.length && cpTurn.sessionId && cpTurn.requestId) {
-        await checkpointPrepare(
-          cpTurn.sessionId,
-          cwd,
-          cpTurn.requestId,
-          cpPaths,
-          cpRoots,
-        );
-      }
+      const hasCp = Boolean(cpPaths.length && cpTurn.sessionId && cpTurn.requestId);
+      const lockKeys = cpPaths.map((p) => `${threadId}\u0000${writeLockKey(cwd, p)}`);
+
       // signal 透传给 hostToolCall：中断时向宿主发 host_cancel，bash 会被杀进程树。
       // owner 带线程 id：后台任务（runInBackground）跨回合存活于宿主全局表，
       // 归属校验靠它，task_output/task_stop 才不会跨线程串味
-      let data: Awaited<ReturnType<typeof hostToolCall>>;
-      try {
-        data = await hostToolCall(
-          name,
-          cwd,
-          payload,
-          signal ?? undefined,
-          threadId,
-          sandbox ?? undefined,
-        );
-      } catch (error) {
-        // 抛错结 error 行（取消/超时/宿主拒绝都走这里），再原样上抛
-        journalToolEnd(threadId, toolCallId, "error", name);
-        throw error;
-      }
-      // 失败在 hostToolCall 抛出、走不到这里——成功态才刷 after 与 journal
-      journalToolEnd(threadId, toolCallId, "done", name);
-      if (cpPaths.length && cpTurn.sessionId && cpTurn.requestId) {
-        await checkpointCapture(
-          cpTurn.sessionId,
-          cwd,
-          cpTurn.requestId,
-          cpPaths,
-          cpRoots,
-        );
-      }
+      const callHost = async (): Promise<Awaited<ReturnType<typeof hostToolCall>>> => {
+        let prepared = false;
+        let callResult: Awaited<ReturnType<typeof hostToolCall>> | undefined;
+        try {
+          if (hasCp) {
+            await checkpointPrepare(
+              cpTurn.sessionId!,
+              cwd,
+              cpTurn.requestId!,
+              cpPaths,
+              cpRoots,
+              // bash 窄版认领的写入不属于结构化编辑证据：标记来源，撤销预检按忽略项处理
+              name === "bash" ? { source: "bash" } : {},
+            );
+            prepared = true;
+          }
+          const result = await hostToolCall(
+            name,
+            cwd,
+            payload,
+            signal ?? undefined,
+            threadId,
+            sandbox ?? undefined,
+          );
+          callResult = result;
+          journalToolEnd(threadId, toolCallId, "done", name);
+          return result;
+        } catch (error) {
+          // 抛错结 error 行（取消/超时/宿主拒绝都走这里），再原样上抛
+          journalToolEnd(threadId, toolCallId, "error", name);
+          throw error;
+        } finally {
+          // 只有成功执行了 prepare 才 capture：沙箱拒绝/前置校验失败根本没动文件，
+          // 不 capture 防止 opCapture 生成 before=null 的不可回滚幽灵记录。
+          // bash 若转入后台仍在运行（runInBackground 或前台超时转后台）：此时子进程还在写，
+          // 现在 capture 会抓到中间态 → 释放本次未 capture 的临时 prepare 基线，不认领后台改动。
+          const stillRunningInBg =
+            name === "bash" &&
+            ((params as { runInBackground?: unknown }).runInBackground === true ||
+              (callResult && typeof (callResult as { taskId?: unknown }).taskId === "number" &&
+                (callResult as { timedOut?: unknown }).timedOut === true &&
+                ((callResult as { exitCode?: unknown }).exitCode === null ||
+                  (callResult as { exitCode?: unknown }).exitCode === undefined)));
+          if (prepared && hasCp) {
+            if (stillRunningInBg) {
+              await checkpointReleasePending(
+                cpTurn.sessionId!,
+                cwd,
+                cpTurn.requestId!,
+                cpPaths,
+                cpRoots,
+              );
+            } else {
+              await checkpointCapture(
+                cpTurn.sessionId!,
+                cwd,
+                cpTurn.requestId!,
+                cpPaths,
+                cpRoots,
+              );
+            }
+          }
+        }
+      };
+      const data = await withWriteLocks(lockKeys, callHost);
       // 宿主信封承诺 output:string，但个别 Rust handler 的失败分支可能返回其他
       // 形状（如 {error}）——undefined 塞进 text 块会落成畸形转录，压缩统计等
       // 遍历点（block.text.length）直接崩掉 agent 回合。这里统一兜底为可读文本。
@@ -674,8 +830,15 @@ function hostTool(
       }
       // 诊断码合流（text 分支）：cancelled/timedOut/running/sandbox.denied →
       // 尾部标签 + details.diagnostic；details 其余字段由 helper 合并保留
+      // bash 的非零退出是**真失败**：在这里给它结构化落位（isError），不再让
+      // UI/面板/子代理去扫输出里那句 [exit code: N]（对齐上游 pi 的 isError 口径，
+      // 豁免规则见 bashExitIsFailure）
       return applyHostDiagnostic(
-        textResult(output, Object.keys(details).length ? details : undefined),
+        textResult(
+          output,
+          Object.keys(details).length ? details : undefined,
+          bashExitIsFailure(name, data as Record<string, unknown>),
+        ),
         data,
       );
     },
@@ -690,6 +853,7 @@ function hostTool(
 export const BASH_TOOL_DESCRIPTION = [
   "Run a shell command in the workspace and return combined stdout/stderr.",
   "Use bash for commands (tests, lint, typecheck, git, formatters, codegen, builds, process control). For project files use read/glob/grep, not cat/head/tail/sed/awk; sed/awk are only for processing command output in a pipeline. Hand-editing project files with sed -i, redirection, heredoc or tee is blocked — use edit/write; to extend a large file use write with mode \"append\". Scratch files and logs go to absolute /tmp paths — do not cd into a temp dir and redirect to a relative name, and never redirect into the workspace.",
+  "Independent commands: issue each one as a separate bash call in the same response so they run concurrently — do not serialize them across turns, and do not pack them into one command string. Chain with `&&` only when a later command depends on an earlier one.",
   "Output is capped — when truncated, the full collected output is saved to a file and the result includes its path: read that file for the rest. Still prefer narrower commands over dumping large files.",
   "On local sessions foreground commands wait up to 15s by default; if still running at the window end the process is NOT killed — it moves to the background as a task and you get a taskId plus the output collected so far. Leave `timeout` unset for normal commands (sleeps, builds, tests, dev servers): do NOT pass a larger timeout just to keep a long command synchronous — automatic backgrounding at 15s is the expected behavior. Pass a larger timeout (up to 600000ms) only when the task explicitly requires the command to finish synchronously in this turn (for example a Goal-mode verification command cited as evidence). On remote SSH sessions the foreground timeout defaults to 120s and a timeout kills the remote command. Use runInBackground:true to detach immediately; background processes keep running across turns and are not killed when a turn is cancelled. Read output later with task_output (pass waitMs to wait up to 30s for exit), kill with task_stop.",
   "Never discard output with >/dev/null — invisible progress looks like a hang.",
@@ -1191,30 +1355,24 @@ export function buildTools(
       ? [buildSearchExternalFilesTool({ getExternalDirs })]
       : []),
   ];
-  // 编码 loadout（kv pi.toolProfile）：coding 档只收纯创作/辅助类工具
-  // （文生图/视觉辅助/面板唤起）——browser/截图/知识库在调试里是刚需，保留
-  const profiledTools =
-    getToolProfile() === "coding"
-      ? tools.filter((tool) => !isDroppedInCodingProfile(tool.name))
-      : tools;
   // constrained sampling：edit 的参数结构最容易吐坏（批量成员、长 oldText），
   // 支持 strict json_schema 的 provider 上按 schema 约束采样（pi 同款 prefer
   // 语义，不支持的 provider 由 pi-ai 自动回退）。字段经 Tool 继承链 +
   // toToolDeclaration 透传到 provider 层，无需其他接线。
   if (constrainedSamplingEnabled()) {
-    const editTool = profiledTools.find((tool) => tool.name === "edit");
+    const editTool = tools.find((tool) => tool.name === "edit");
     if (editTool) editTool.constrainedSampling = { type: "json_schema", strict: "prefer" };
   }
   // ACP / standalone：编辑器或没有桌面壳的进程里没有桌面面板/截图/浏览器
   // webview，相关工具不注册，避免模型把回合浪费在必然失败的工具上。桌面路径
   // 完全不变。
   if (isAcpRuntime()) {
-    return profiledTools.filter((tool) => !isAcpUnsupportedTool(tool.name));
+    return tools.filter((tool) => !isAcpUnsupportedTool(tool.name));
   }
   if (!hasDesktopUi()) {
-    return profiledTools.filter((tool) => !isUnsupportedWithoutDesktopUi(tool.name));
+    return tools.filter((tool) => !isUnsupportedWithoutDesktopUi(tool.name));
   }
-  return profiledTools;
+  return tools;
 }
 
 /**
@@ -1233,6 +1391,7 @@ export const SYSTEM_PROMPT_CORE_SEGMENTS = {
     "- Touch only files related to the task at hand.",
     "",
     "Tool preference: inspect files with read/glob/grep instead of shell commands; use bash for anything dynamic (tests, lint, typecheck, git, dev servers, builds, process control).",
+    "Parallel tool calls: independent tool calls run in parallel when they are in the same response - batch independent reads, searches and commands into one response instead of issuing them one at a time. Issue calls one at a time only when each depends on the previous result.",
     "Search scope: start file discovery and content search from the workspace, and keep the search root as narrow as the task allows. Never scan the home directory, filesystem roots, or unrelated projects. When a task genuinely requires files outside the workspace, pass that specific path (not a broad parent) and say why.",
     "Never create or modify project files through bash: in-place editors, redirects/heredocs/tee into the workspace, and shell patch application are blocked. Use edit for targeted changes and write for new/full files; formatters, codegen and package managers are allowed.",
     "",
@@ -1269,6 +1428,7 @@ export const SYSTEM_PROMPT_CORE_SEGMENTS = {
     "- Lead with the outcome: the first sentence of your final message answers \"what happened\" or \"what did you find\"; supporting detail comes after.",
     "- Be readable over concise: complete sentences, no arrow chains or invented shorthand; a simple question gets a direct prose answer, not headers and sections.",
     "- Make the final message self-contained: the outcome, what changed, and anything still open.",
+    "- Deliverables: when you create or update a file the user can open or review directly (HTML pages, Markdown reports, DOCX/XLSX/PPTX/PDF documents, videos/audio), reference the final file in your reply using a Markdown link `[name](relative-or-absolute-path)` or `::file-citation{path=\"...\" purpose=\"output\"}`. Do not link every source-code file you edited - the file changes summary card already lists all modified files automatically.",
   ].join("\n"),
 } as const;
 

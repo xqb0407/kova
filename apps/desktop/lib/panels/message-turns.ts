@@ -46,6 +46,13 @@ export type Turn = {
    *  两条连续并入的 user 气泡应相邻显示，本轮不渲染「本轮过程」摘要行。
    *  只在本轮无 assistant 内容时成立——中间已有回复的轮仍保留自己的摘要。 */
   continuedBySteer: boolean;
+  /** 耗时台账的作用域键：并入（steer）续段的轮键不是任务起点，这里指向被接续
+   *  的第一个轮键——「已工作 N」跨并入段累计，不再从并入那一刻重新计时。
+   *  普通轮缺省/等于 key。 */
+  timingKey?: string;
+  /** 下一轮以「已并入」user 消息开头：本轮是同一任务的中间段，摘要行只显示
+   *  过程计数（不显示完成耗时，累计值由链尾承担）。 */
+  followedBySteer?: boolean;
 };
 
 export type TurnIndex = {
@@ -210,7 +217,9 @@ export function getTurnIndex(messages: readonly ThreadMessage[]): TurnIndex {
 /**
  * 消息窗口（message-window）的初始挂载预算：切会话时先只挂最近这些轮，
  * 更早的历史等用户往上读到顶部附近再一批一批补挂（按需，见 message-window）。
- * 只影响「挂多少」，不卸载任何已挂消息。
+ * 只影响「挂多少」，不卸载任何已挂消息：滚回底部也不回收——历史 DOM 一旦挂上
+ * 就保持到切会话为止，避免用户再往上读时内容整段重挂造成跳动。内存由
+ * 窗口上限（最近 8 轮 / ≤48 条起步）与服务端分页共同约束。
  */
 export const INITIAL_VISIBLE_TURNS = 8;
 /** 首帧先只挂最近这些轮（其余由 MessageWindow 在空闲帧分批补到常规窗口）：
@@ -329,6 +338,18 @@ export function auditMessageWindow(
   return issues;
 }
 
+/** 是否为「已并入当前回复」的 user 消息（投影补的 data-steeredNote 标记） */
+export function isSteeredUserMessage(message: ThreadMessage | undefined): boolean {
+  return (
+    message?.role === "user" &&
+    message.content.some(
+      (part) =>
+        part.type === "data" &&
+        (part as { name?: string }).name === "steeredNote",
+    )
+  );
+}
+
 export function buildTurnIndex(messages: readonly ThreadMessage[]): TurnIndex {
   const turns: Turn[] = [];
   let start = -1;
@@ -389,19 +410,23 @@ export function buildTurnIndex(messages: readonly ThreadMessage[]): TurnIndex {
   // 内容——本轮只是同一个模型轮次被并入消息切开的一段，不该在两条连续
   // user 气泡之间插「本轮过程」摘要行。中间已有回复的轮（answerTail >= 0）
   // 仍保留自己的摘要/折叠。
-  const isSteeredUserMessage = (message: ThreadMessage | undefined): boolean =>
-    message?.role === "user" &&
-    message.content.some(
-      (part) =>
-        part.type === "data" &&
-        (part as { name?: string }).name === "steeredNote",
-    );
-  for (let i = 0; i + 1 < turns.length; i += 1) {
+  //
+  // 耗时作用域：并入续段的轮键不是任务起点（时间会从并入那刻重算）。整条
+  // 并入链共用链首轮键作为 timingKey，TurnWorkSummary/TurnTimingRecorder 按它
+  // 读写台账——「已工作 N」跨段累计。
+  for (let i = 0; i < turns.length; i += 1) {
+    const turn = turns[i]!;
+    const steeredContinuation =
+      i > 0 && isSteeredUserMessage(messages[turn.start]);
+    turn.timingKey = steeredContinuation
+      ? (turns[i - 1]!.timingKey ?? turns[i - 1]!.key)
+      : turn.key;
     if (
-      turns[i]!.answerTail === -1 &&
+      i + 1 < turns.length &&
       isSteeredUserMessage(messages[turns[i + 1]!.start])
     ) {
-      turns[i]!.continuedBySteer = true;
+      turn.followedBySteer = true;
+      if (turn.answerTail === -1) turn.continuedBySteer = true;
     }
   }
 
@@ -900,6 +925,10 @@ export type TurnSummary = {
   timingEnd: number | null;
   /** 轮首消息的时间戳（ms）：台账缺 start 时算耗时的兜底开始时刻 */
   timingStart: number | null;
+  /** 并入续段的耗时作用域（链首轮键）；非续段为空串 */
+  timingKey: string;
+  /** 下一轮是并入续段：本段是任务中间段，不显示完成耗时 */
+  followedBySteer: boolean;
 };
 
 /** 消息时间戳 → epoch ms；Date 与字符串两种形态都要认（见 artifacts.ts）。
@@ -936,7 +965,13 @@ export function packTurnSummary(messages: readonly ThreadMessage[], turnKey: str
   let timingEnd: number | null = null;
   // 台账缺 start（首条内容出现前就结束、或旧转录）时用轮首消息的时间戳兜底，
   // 否则中断/快速轮永远算不出时长，只能显示「本轮过程」。
-  const firstTs = toEpoch(messages[turn.start]?.createdAt);
+  // 并入续段用链首（timingKey）的时间戳：时间跨并入段累计，不从并入那刻重算。
+  const timingKey =
+    turn.timingKey && turn.timingKey !== turn.key ? turn.timingKey : "";
+  const timingAnchor =
+    (timingKey ? getTurnIndex(messages).turnByKey.get(timingKey) : undefined) ??
+    turn;
+  const firstTs = toEpoch(messages[timingAnchor.start]?.createdAt);
   const timingStart = Number.isFinite(firstTs) ? firstTs : null;
   const files = new Set<string>();
 
@@ -1040,7 +1075,33 @@ export function packTurnSummary(messages: readonly ThreadMessage[], turnKey: str
     answerText,
     // 追加在末尾：中途插入会让 parseTurnSummary 的既有下标全部错位
     timingStart ?? -1,
+    timingKey,
+    turn.followedBySteer === true ? 1 : 0,
   ].join("\u0000");
+}
+
+/**
+ * 直播耗时打点的作用域：最后一段 UI 轮的 timingKey（并入链首）+ 是否在跑 +
+ * 链上 assistant 实质内容条数。返回 `key|live|count`（字符串选择器，流式时
+ * 值不变就不重渲）。并入续段沿用链首键，计时不重置。
+ */
+export function packTurnTimingScope(
+  messages: readonly ThreadMessage[],
+  threadRunning: boolean,
+): string {
+  const index = getTurnIndex(messages);
+  const last = index.turns.at(-1);
+  if (!last) return "";
+  const key = last.timingKey ?? last.key;
+  const root = index.turnByKey.get(key) ?? last;
+  const live = last.running || threadRunning;
+  let contentCount = 0;
+  for (let i = root.start; i < last.end; i++) {
+    const message = messages[i];
+    if (message?.role !== "assistant") continue;
+    if (message.content.some((part) => part.type !== "data")) contentCount += 1;
+  }
+  return `${key}|${live ? 1 : 0}|${contentCount}`;
 }
 
 export function parseTurnSummary(packed: string): TurnSummary {
@@ -1056,6 +1117,8 @@ export function parseTurnSummary(packed: string): TurnSummary {
     userText,
     answerText,
     timingStart,
+    timingKey,
+    followedBySteer,
   ] = packed.split("\u0000");
   return {
     messageCount: Number(messageCount) || 0,
@@ -1069,5 +1132,7 @@ export function parseTurnSummary(packed: string): TurnSummary {
     userText: userText ?? "",
     answerText: answerText ?? "",
     timingStart: Number(timingStart) >= 0 ? Number(timingStart) : null,
+    timingKey: timingKey ?? "",
+    followedBySteer: followedBySteer === "1",
   };
 }

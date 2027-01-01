@@ -118,7 +118,10 @@ export const OdometerNumber = memo(function OdometerNumber({
 
   return (
     <span
-      className={cn("tabular-nums", className)}
+      // relative：给内部 sr-only（position: absolute）提供就近定位基准。
+      // 缺它时 sr-only 的包含块会落到聊天视口上，折叠面板 overflow:hidden 裁不到，
+      // 收起动画期间这些残留定位点撑大视口 scrollHeight，把输入框顶上去再掉下。
+      className={cn("relative tabular-nums", className)}
       // 组头运行中套着 .shimmer（渐变裁字 + transparent 文字填充）：数字位带
       // 自己的位移与裁切，参与不了那层渐变，显式回填文字色保证可见
       style={{ WebkitTextFillColor: "currentColor" }}

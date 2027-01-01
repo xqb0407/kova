@@ -110,7 +110,267 @@ export function classifyShellCommand(
   }
 }
 
+/**
+ * 从 managed-write bash 命令中提取「明确的目标文件参数」（窄版进检查点专用）。
+ * 用 tree-sitter AST 解析（绝不手写正则切 shell 引号/转义），以下任一不满足即返回 []：
+ * - parser 不可用；含重定向、管道、`;`/`&&`/`||` 拼接、后台 `&`、多语句；
+ * - 存在环境变量赋值前缀、命令替换 / 变量展开 / 花括号展开 / 波浪号 `~` / 反斜杠转义混淆；
+ * - 提取出的参数含通配符 `*?[`、`.`、`..`、绝对路径、目录参数、非普通文件扩展名（prettier/eslint）等。
+ * 路径解析与越界过滤由调用方按 cwd 处理（这里只返回去转义后的原始文件参数列表）。
+ */
+export function extractBashManagedWriteTargetsAst(
+  command: string,
+): { verb: string; targets: string[] } | null {
+  const text = command.trim();
+  if (!text || !parser) return null;
+  let tree;
+  try {
+    tree = parser.parse(text);
+    if (!tree) return null;
+    const root = tree.rootNode;
+    const tokens = root.children.filter((c) => c.type !== "comment");
+    // 严格单条 command（排除匿名 `&` / `;` / 重定向节点、多语句等）
+    if (root.type !== "program" || tokens.length !== 1 || tokens[0]!.type !== "command") {
+      return null;
+    }
+    const cmdNode = tokens[0]!;
+    if (cmdNode.children.some((ch) => ch.type === "variable_assignment")) return null;
+    const nameNode = cmdNode.childForFieldName("name");
+    if (!nameNode || nameNode.type !== "command_name") return null;
+    const rawNameText = nameNode.text;
+    if (/[\\$`~]/.test(rawNameText)) return null;
+    const verb = unquote(rawNameText).trim();
+    if (verb !== "prettier" && verb !== "eslint" && verb !== "touch" && verb !== "rm" && verb !== "mv" && verb !== "cp") {
+      return null;
+    }
+
+    const args: string[] = [];
+    for (const argNode of cmdNode.childrenForFieldName("argument")) {
+      const info = shellArgInfo(argNode);
+      // dynamic（$ 展开、命令替换、拼接）或花括号/波浪号/反斜杠 → 一律不提取
+      if (info.dynamic || argNode.type === "concatenation") return null;
+      const raw = argNode.text;
+      if (/[{}~]/.test(raw) || (!info.quoted && /\\/.test(raw))) return null;
+      args.push(info.value);
+    }
+
+    // 各命令「带值选项」（短/长形式）：遇到时必须连同后一个参数一起跳过，
+    // 避免 `prettier --write --config .prettierrc a.ts` 把 `.prettierrc` 当目标文件。
+    const VALUE_FLAGS: Record<string, ReadonlySet<string>> = {
+      prettier: new Set(["--config", "-c", "--config-precedence", "--editorconfig", "--ignore-path", "--plugin", "--parser", "--print-width", "--tab-width", "--use-tabs=false", "--end-of-line"]),
+      eslint: new Set(["--rule", "--rulesdir", "--config", "-c", "--resolve-plugins-relative-to", "--ignore-path", "--parser", "--parser-options", "--format", "-f", "--stdin-filename"]),
+      touch: new Set(["-d", "--date", "-r", "--reference", "-t"]),
+      rm: new Set(["--one-file-system", "--preserve-root", "--interactive"]),
+      mv: new Set(["-t", "--target-directory", "-S", "--suffix"]),
+      cp: new Set(["-t", "--target-directory", "-S", "--suffix"]),
+    };
+    const valueFlags = VALUE_FLAGS[verb]!;
+    const positionals: string[] = [];
+    for (let i = 0; i < args.length; i += 1) {
+      const a = args[i]!;
+      if (a === "--") {
+        for (let j = i + 1; j < args.length; j += 1) positionals.push(args[j]!);
+        break;
+      }
+      if (a.startsWith("-") && a !== "-") {
+        // 跳过带值 flag 的值；含 `=` 的 --flag=value 自成一体无需额外跳下一个
+        if (valueFlags.has(a)) i += 1;
+        continue;
+      }
+      positionals.push(a);
+    }
+
+    // 语义级提取
+    if (verb === "prettier") {
+      if (!args.includes("--write") && !args.includes("-w")) return null;
+    } else if (verb === "eslint") {
+      if (!args.includes("--fix")) return null;
+    }
+    let targets: string[] = [];
+    if (verb === "prettier" || verb === "eslint" || verb === "touch" || verb === "rm") {
+      targets = positionals;
+    } else {
+      // mv / cp：仅支持明确的「一源一目标」两参数形式；多源/目录拷贝超出窄版范围
+      if (positionals.length !== 2) return null;
+      targets = positionals; // mv/cp 都返回 [源, 目标]，由调用方校验同根并对 cp 取目标
+    }
+
+    if (targets.length === 0 || targets.length > 100) return null;
+    for (const t of targets) {
+      if (!t || t === "." || t === ".." || t.includes("*") || t.includes("?") || t.includes("[") || t.includes("\0")) return null;
+      if ((verb === "prettier" || verb === "eslint") && !t.split("/").pop()!.includes(".")) return null;
+    }
+    return { verb, targets };
+  } catch {
+    return null;
+  } finally {
+    tree?.delete();
+  }
+}
+
 /* ------------------------------- AST 遍历 ------------------------------- */
+
+/** 免审批专用：纯本地只读文件查看命令（不含网络请求、分页器、提权、解释器、管道工具）。 */
+const AUTO_APPROVE_SIMPLE_READONLY = new Set([
+  "ls",
+  "cat",
+  "head",
+  "wc",
+  "pwd",
+  "which",
+  "stat",
+  "file",
+  "du",
+  "df",
+]);
+
+const AUTO_APPROVE_GREP = new Set(["grep", "egrep", "fgrep"]);
+
+const AUTO_APPROVE_GIT_SUBCOMMANDS = new Set([
+  "status",
+  "diff",
+  "log",
+  "show",
+  "rev-parse",
+  "ls-files",
+  "blame",
+  "describe",
+]);
+
+/**
+ * Bash 免审批窄白名单（与 plan 模式的 inspect 分类刻意分离）：
+ * plan 的 inspect 允许 curl GET、sudo ls 等「不改本地盘但影响外部状态」的命令；
+ * 免审批跳过的是用户确认本身，标准必须严格得多——只放行**单条本地纯只读命令**。
+ *
+ * 强制约束（任一不满足即 false，交回常规审批流程）：
+ * - tree-sitter parser 必须可用（不依赖 fallback 快扫）；
+ * - AST 顶层只允许单个 `command`：天然排除 `|` 管道、`>`/`<` 重定向、`;`/`&&`/`||`
+ *   拼接、后台 `&`、子 shell、`$(...)` 命令替换与多语句；
+ * - 命令名必须是字面量（无变量展开）；不允许 `FOO=bar cmd` 赋值前缀（挡 PAGER=/GIT_PAGER= 注入）；
+ * - 所有参数不得含运行时展开（`$` / 反引号）；命令专属 flag 黑名单兜底。
+ */
+export function isAutoApprovableBashCommand(command: string): boolean {
+  const text = command.trim();
+  if (!text || !parser) return false;
+  const tree = parser.parse(text);
+  if (!tree) return false;
+  try {
+    const root = tree.rootNode;
+    // 严格只认一个 command 子节点：root 的任何匿名操作符节点（如尾部的 `&` 后台符、
+    // `;`、`>` 重定向）都不能有——用 children（含匿名节点）而非 namedChildren 判断。
+    const tokens = root.children.filter((c) => c.type !== "comment");
+    if (root.type !== "program" || tokens.length !== 1 || tokens[0]!.type !== "command") {
+      return false;
+    }
+    const cmdNode = tokens[0]!;
+    // 不允许名称为非 command_name 字段（如变量赋值 variable_assignment 混在 command 节点里）
+    if (cmdNode.children.some((child) => child.type === "variable_assignment")) {
+      return false;
+    }
+    const nameNode = cmdNode.childForFieldName("name");
+    if (!nameNode || nameNode.type !== "command_name") return false;
+    const nameRaw = nameNode.text;
+    if (/[$`\\]/.test(nameRaw)) return false;
+    const rawName = nameRaw.replace(/^["']|["']$/g, "");
+    if (!rawName || rawName.includes("/") || rawName.includes(" ")) return false;
+    // 排除 pwd/stat 之外可能被 alias/function 覆盖？非交互 bash 默认不展开 alias，环境 profile
+    // 函数理论上存在，但对 ls/cat/git 等内建查看风险极低（与 plan 放行同源假设）。
+
+    const args: string[] = [];
+    for (const argNode of cmdNode.childrenForFieldName("argument")) {
+      // number 节点（如 `head -n 20` 的 `20`）是纯字面量；word 拒绝含反斜杠转义与 `$`/反引号
+      // 的形态（避免 `f\print` 之类的转义混淆）；string/raw_string 拒绝内部含展开的形态。
+      if (argNode.type === "number") {
+        args.push(argNode.text);
+        continue;
+      }
+      if (argNode.type === "word") {
+        if (/[\\$`]/.test(argNode.text)) return false;
+        args.push(argNode.text);
+        continue;
+      }
+      if (argNode.type === "string" || argNode.type === "raw_string") {
+        const info = shellArgInfo(argNode);
+        if (info.dynamic) return false;
+        args.push(info.value);
+        continue;
+      }
+      // 其它一切节点类型（expansion / concatenation / 命令替换等）一律不放行
+      return false;
+    }
+    return autoApproveReadonlyCommandArgs(rawName, args);
+  } catch {
+    return false;
+  } finally {
+    tree.delete();
+  }
+}
+
+function autoApproveReadonlyCommandArgs(name: string, args: readonly string[]): boolean {
+  const hasArg = (pred: (a: string) => boolean) => args.some(pred);
+
+  if (AUTO_APPROVE_SIMPLE_READONLY.has(name) || AUTO_APPROVE_GREP.has(name)) {
+    // file -C 会编译 magic 并在当前目录生成 magic.mgc（写盘）；其余常用 flag 均无写盘。
+    if (name === "file" && hasArg((a) => a === "-C")) return false;
+    return true;
+  }
+  if (name === "tail") {
+    // tail -f / --follow / --pid 会阻塞挂起；其余（tail -n 20 file）纯只读
+    return !hasArg((a) =>
+      a === "-f" ||
+      a === "--follow" ||
+      a === "--retry" ||
+      a === "--pid" ||
+      /^-[^-]*f/.test(a) ||
+      a.startsWith("--follow=") ||
+      a.startsWith("--pid="),
+    );
+  }
+  if (name === "rg") {
+    // 必须显式 --no-config：否则用户级 ~/.ripgreprc 或 RIPGREP_CONFIG_PATH 里配置的
+    // `--pre` 预处理器会执行任意外部命令！
+    if (!args.includes("--no-config")) return false;
+    return !hasArg(
+      (a) =>
+        a === "--pre" ||
+        a.startsWith("--pre=") ||
+        a === "--pre-glob" ||
+        a.startsWith("--pre-glob=") ||
+        a === "-z" ||
+        a === "--search-zip" ||
+        a === "--hostname-bin",
+    );
+  }
+  if (name === "git") {
+    // 全局选项只允许显式 --no-pager；拒绝 -C / -c / --git-dir / --work-tree / --exec-path 等
+    //（防止跨目录读或改配置执行 fsmonitor 等外部程序）。
+    let index = 0;
+    while (index < args.length && args[index]!.startsWith("-")) {
+      if (args[index] !== "--no-pager") return false;
+      index += 1;
+    }
+    const sub = args[index];
+    if (!sub || !AUTO_APPROVE_GIT_SUBCOMMANDS.has(sub)) return false;
+    const rest = args.slice(index + 1);
+    // 拒绝一切会写文件或调用外部 pager/diff 工具的参数
+    return !hasArg(
+      (a) =>
+        a === "-c" ||
+        a.startsWith("--output") ||
+        a === "--ext-diff" ||
+        a.startsWith("--ext-diff=") ||
+        a === "--textconv" ||
+        a.startsWith("--textconv=") ||
+        a === "--paginate" ||
+        a === "--pager" ||
+        a.startsWith("--pager=") ||
+        a === "-O" ||
+        a.startsWith("--open-files-in-pager") ||
+        /^-[A-Za-z]*O/.test(a),
+    );
+  }
+  return false;
+}
 
 function classifyNode(node: SyntaxNode, context: ShellPolicyContext): ShellOperationClass {
   switch (node.type) {
@@ -441,7 +701,12 @@ function classifyCommand(
     case "find": {
       const execClass = classifyFindExecs(args, context);
       if (execClass) return execClass;
-      return args.includes("-delete") ? "managed-write" : "inspect";
+      // -delete 删除文件；-fprint/-fprint0/-fprintf/-fls 把结果写入指定文件（不是 stdout），
+      // 都是真实写盘，不属于只读查看。
+      const writesFile = args.some((arg) =>
+        ["-delete", "-fprint", "-fprint0", "-fprintf", "-fls"].includes(arg),
+      );
+      return writesFile ? "managed-write" : "inspect";
     }
     case "cp":
     case "mv":

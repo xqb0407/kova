@@ -7,6 +7,7 @@
 import type { Api, Context, Message, Model } from "@earendil-works/pi-ai";
 import { stripImGroupPrompt } from "pi-protocol";
 import { logErr } from "../log";
+import { acquireModelRequestSlot } from "../model/concurrency-gate";
 
 export const SESSION_TITLE_SUMMARIZE_SYSTEM_PROMPT =
 `你需要根据用户初始提问和助手首条回复，生成简短会话标题。严格遵守所有规则：
@@ -105,7 +106,11 @@ export async function summarizeSessionTitle(
 ): Promise<string | undefined> {
   const context = sessionTitleSummarizeContext(userPrompt, assistantReply);
   let text = "";
+  let release: (() => void) | undefined;
   try {
+    // 标题是后台装饰性请求：low 优先级，排在普通对话之后，绝不抢用户的轮；
+    // 槽位罩住整条标题流，失败/取消时 finally 释放。
+    release = await acquireModelRequestSlot(options?.signal, { priority: "low" });
     for await (const event of streamSimple(model, context, {
       signal: options?.signal,
       // OpenCode 等网关要求每会话带路由头；否则标题请求会被 400 MissingSessionID
@@ -124,8 +129,10 @@ export async function summarizeSessionTitle(
       }
     }
   } catch (err) {
-    logErr("session title summarize failed:", err);
+    if (!options?.signal?.aborted) logErr("session title summarize failed:", err);
     return undefined;
+  } finally {
+    release?.();
   }
   const cleaned = cleanSummarizedTitle(text);
   return cleaned || undefined;

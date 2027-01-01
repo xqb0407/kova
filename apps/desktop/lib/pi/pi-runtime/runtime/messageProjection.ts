@@ -104,6 +104,10 @@ type ProjectedAttachment = NonNullable<ThreadMessageLike["attachments"]>[number]
 
 export interface PiProjectionInput {
   messages: readonly PiAgentMessage[];
+  /** 分页：messages 头部前置的 olderMessages 行数。无 seq 的在飞尾部行按
+   *  「相对当前窗」的下标生成 id，避免上翻旧页时下标整体右移导致流式气泡
+   *  换 id 被 React 卸载重挂。缺省 0（旧调用/测试不受影响）。 */
+  olderCount?: number;
   toolExecutions: PiThreadState["toolExecutions"];
   runStatus: PiThreadState["runStatus"];
   hostUiRequests: readonly PiHostUiRequest[];
@@ -624,7 +628,7 @@ const projectAssistantInto = (
   toolResults: ReturnType<typeof buildToolResultMap>,
   hostUiByToolCall: ReadonlyMap<string, PiHostUiRequest>,
 ) => {
-  const parentId = stepId(message, index);
+  const parentId = stepId(message, index - (input.olderCount ?? 0));
   group.lastAssistant = message;
   group.steps.push({
     messageId: parentId,
@@ -815,7 +819,10 @@ const buildAssistantMessage = (
   const status = assistantStatus(group, input, isLastMessageInTranscript);
 
   return {
-    id: messageId(group.anchorMessage, group.firstIndex),
+    id: messageId(
+      group.anchorMessage,
+      group.firstIndex - (input.olderCount ?? 0),
+    ),
     role: "assistant",
     createdAt: createdAtOf(last),
     content: group.parts,
@@ -969,6 +976,7 @@ const projectFrom = (
 
   for (let index = from; index < messages.length; index++) {
     const message = messages[index];
+    const idIndex = index - (input.olderCount ?? 0);
     const isLast = index === messages.length - 1;
     switch (message.role) {
       case "assistant": {
@@ -1028,7 +1036,7 @@ const projectFrom = (
           flush(false, index);
           emit(
             {
-              id: messageId(message as PiUserMessage, index),
+              id: messageId(message as PiUserMessage, idIndex),
               role: "user",
               createdAt: createdAtOf(message as PiUserMessage),
               content: [dataPart("taskReport", {})],
@@ -1047,7 +1055,7 @@ const projectFrom = (
         )
           break;
         flush(false, index);
-        const id = messageId(message as PiUserMessage, index);
+        const id = messageId(message as PiUserMessage, idIndex);
         const { parts, attachments, quote } = projectUserContent(
           (message as PiUserMessage).content,
           id,
@@ -1075,7 +1083,7 @@ const projectFrom = (
         flush(false, index);
         const m = message as PiBashExecutionMessage;
         emit(
-          standaloneData(index, m, "pi-bash-execution", {
+          standaloneData(idIndex, m, "pi-bash-execution", {
             command: m.command,
             output: m.output,
             exitCode: m.exitCode,
@@ -1094,7 +1102,7 @@ const projectFrom = (
         if (!m.display) break; // hidden from UI, still in LLM context
         emit(
           {
-            id: messageId(m, index),
+            id: messageId(m, idIndex),
             role: "assistant",
             createdAt: createdAtOf(m),
             content: [
@@ -1114,7 +1122,7 @@ const projectFrom = (
         flush(false, index);
         const m = message as PiBranchSummaryMessage;
         emit(
-          standaloneData(index, m, "pi-branch-summary", {
+          standaloneData(idIndex, m, "pi-branch-summary", {
             summary: m.summary,
             fromId: m.fromId,
           }),
@@ -1152,7 +1160,7 @@ const projectFrom = (
           group.parts.push(dataPart("compaction", payload));
           break;
         }
-        emit(standaloneData(index, m, "compaction", payload), index);
+        emit(standaloneData(idIndex, m, "compaction", payload), index);
         break;
       }
 
@@ -1163,7 +1171,7 @@ const projectFrom = (
         flush(false, index);
         const m = message as PiModelChangeMessage;
         emit(
-          standaloneData(index, m, "model-change", {
+          standaloneData(idIndex, m, "model-change", {
             provider: m.provider,
             modelId: m.modelId,
             ...(m.name ? { name: m.name } : {}),
@@ -1176,7 +1184,7 @@ const projectFrom = (
       default:
         flush(false, index);
         emit(
-          standaloneData(index, message, "pi-unsupported-message", {
+          standaloneData(idIndex, message, "pi-unsupported-message", {
             role: message.role,
             message,
           }),

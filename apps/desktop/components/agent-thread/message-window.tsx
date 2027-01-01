@@ -52,6 +52,8 @@ import { EditComposer } from "./composer";
 import { TurnSlot } from "./turn-summary";
 import { UserMessage } from "./user-message";
 import { suspendViewportScroll } from "./viewport-scroll-manager";
+import { usePiController, usePiThreadState } from "@/lib/pi/pi-runtime";
+import { useT } from "@/lib/i18n";
 
 const VIEWPORT_SELECTOR = '[data-slot="aui_thread-viewport"]';
 /** 滚到这个离顶距离内才继续补挂（用户已经在等更早的历史） */
@@ -104,6 +106,10 @@ export const MessageWindow: FC = () => {
   const running = useAuiState((s) => s.thread.isRunning);
   const revealAll = useRevealAllRequest();
   const rootRef = useRef<HTMLDivElement>(null);
+  const t = useT();
+  const controller = usePiController();
+  const historyHasMore = usePiThreadState((s) => s.historyHasMore);
+  const historyLoading = usePiThreadState((s) => s.historyLoading);
 
   // 切会话首帧只挂最近 2 轮（避免一次挂 8 轮 Markdown/工具行卡帧），
   // 常规窗口（最近 INITIAL_VISIBLE_TURNS 轮）由下面的空闲预填逐轮补齐。
@@ -113,6 +119,8 @@ export const MessageWindow: FC = () => {
     initialHiddenTurns(messages),
   );
   const prevMessageCountRef = useRef(messages.length);
+  const hiddenRef = useRef(hidden);
+  hiddenRef.current = hidden;
   // 刷新恢复时消息可能晚于首帧到达：到齐那次渲染一并修正窗口（渲染期更新，
   // 避免先按全量挂一帧再塌回去）。切会话路径在挂载时消息已就绪，不会走这里。
   const seededRef = useRef(messages.length > 0);
@@ -167,7 +175,7 @@ export const MessageWindow: FC = () => {
         batchRef.current + 1,
       );
     }
-  }, [hidden]);
+  }, [hidden, messages.length]);
 
   // 消息条数变化时更新预填目标；重发截断/手动压缩会缩短历史，在提交后收回
   // 隐藏轮数（只多挂、不藏更多）。不在 render 期 setState/改 ref；先用
@@ -234,7 +242,7 @@ export const MessageWindow: FC = () => {
   // 回全量。滚轮/触摸/拖滚动条/翻页键都算手势；用户已经停在顶部时 wheel
   // 不产生 scroll 事件，所以手势本身也要能触发一批。
   useEffect(() => {
-    if (hidden <= 0) {
+    if (hidden <= 0 && !historyHasMore && !historyLoading) {
       if (revealAll) consumeRevealAllMessages();
       return;
     }
@@ -248,11 +256,20 @@ export const MessageWindow: FC = () => {
     const step = () => {
       armed = false;
       if (cancelled || !userIntent || !nearTop()) return;
-      recordGrow();
-      suspendViewportScroll(BACKFILL_SUSPEND_MS);
-      const batch = runningRef.current ? STREAMING_BATCH : batchRef.current;
-      stepAtRef.current = performance.now();
-      setHidden((current) => Math.max(0, current - batch));
+      if (hidden > 0) {
+        recordGrow();
+        suspendViewportScroll(BACKFILL_SUSPEND_MS);
+        const batch = runningRef.current ? STREAMING_BATCH : batchRef.current;
+        stepAtRef.current = performance.now();
+        setHidden((current) => Math.max(0, current - batch));
+        return;
+      }
+      // 本地已挂载窗口翻到底，服务端还有更早的页：按需拉一页
+      if (historyHasMore && !historyLoading) {
+        recordGrow();
+        suspendViewportScroll(BACKFILL_SUSPEND_MS);
+        void controller.loadOlderHistory().catch(() => {});
+      }
     };
     // 合帧：滚动事件每拍都来，补挂要落在帧边界，且一帧只排一次
     const arm = () => {
@@ -278,14 +295,65 @@ export const MessageWindow: FC = () => {
       vp.removeEventListener("pointerdown", onIntent);
       vp.removeEventListener("keydown", onIntent);
     };
-  }, [hidden, revealAll]);
+  }, [hidden, revealAll, historyHasMore, historyLoading, controller]);
 
-  // 查找/深链要定位窗口外的消息：一次性全挂（用户主动动作，允许长任务）
+  // 查找/深链要定位窗口外的消息：在单个异步循环里把服务端旧页全部拉完，
+  // 再一次性全挂（用户主动动作，允许长任务）。不用响应式 effect 链式触发：
+  // 分页失败时 historyLoading 回落会重新满足条件，导致失败后无限重试。
   useEffect(() => {
     if (!revealAll) return;
-    recordGrow();
-    setHidden(0);
-  }, [revealAll]);
+    let cancelled = false;
+    const deadline = Date.now() + 30_000;
+    void (async () => {
+      while (!cancelled && Date.now() < deadline) {
+        const state = controller.getState();
+        if (!state.historyHasMore) break;
+        if (state.historyLoading) {
+          // 已有页面在途（按钮/滚动触发）：等它落定后再继续判断，避免叠请求
+          await new Promise<void>((resolve) => setTimeout(resolve, 32));
+          continue;
+        }
+        const before = state.olderMessages.length;
+        const beforeFirst = (state.messages[0] as { __seq?: number } | undefined)?.__seq;
+        recordGrow();
+        suspendViewportScroll(BACKFILL_SUSPEND_MS);
+        try {
+          await controller.loadOlderHistory();
+        } catch {
+          consumeRevealAllMessages();
+          return;
+        }
+        if (cancelled) return;
+        const after = controller.getState();
+        const afterFirst = (after.messages[0] as { __seq?: number } | undefined)?.__seq;
+        if (
+          after.historyHasMore &&
+          after.olderMessages.length === before &&
+          afterFirst === beforeFirst
+        ) {
+          // 服务端异常/旧端返回空页但 hasMore 未收敛：止损，避免死循环
+          consumeRevealAllMessages();
+          return;
+        }
+      }
+      if (cancelled) return;
+      if (controller.getState().historyHasMore) {
+        // 超时/失败止损：消费请求，避免挡住后续查找/深链再次触发全量揭示
+        consumeRevealAllMessages();
+        return;
+      }
+      if (hiddenRef.current > 0) {
+        recordGrow();
+        suspendViewportScroll(BACKFILL_SUSPEND_MS);
+        setHidden(0);
+      } else {
+        consumeRevealAllMessages();
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [revealAll, controller]);
 
   const { start, visibleIds } = useMemo(
     () => windowSlice(ids, messages, hidden),
@@ -337,8 +405,29 @@ export const MessageWindow: FC = () => {
     );
   }, [visibleIds.length, ids.length, hidden]);
 
+  const loadEarlier = () => {
+    if (historyLoading || !historyHasMore) return;
+    recordGrow();
+    suspendViewportScroll(BACKFILL_SUSPEND_MS);
+    void controller.loadOlderHistory().catch(() => {});
+  };
+
   return (
     <div ref={rootRef} className="contents">
+      {hidden === 0 && (historyHasMore || historyLoading) ? (
+        <div className="flex justify-center py-2">
+          <button
+            type="button"
+            disabled={historyLoading}
+            onClick={loadEarlier}
+            className="rounded-full border border-border/60 bg-background/80 px-3 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted disabled:opacity-60"
+          >
+            {historyLoading
+              ? t("chat.thread.loadingEarlier")
+              : t("chat.thread.loadEarlier")}
+          </button>
+        </div>
+      ) : null}
       {visibleIds.map((id) => (
         <ThreadPrimitive.Unstable_MessageById
           key={id}

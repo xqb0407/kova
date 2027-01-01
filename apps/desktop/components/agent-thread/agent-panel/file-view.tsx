@@ -224,7 +224,9 @@ const ModeToggle: FC<{
   </Tabs>
 );
 
-/** 顶栏：文件图标 + 文件名 + 灰色目录（截断时 title 看全路径）；extra 挂右侧控件 */
+/** 顶栏：文件图标 + 文件名 + 灰色目录（截断时 title 看全路径）；extra 挂右侧控件。
+ *  高度固定 h-9：与右缘 FileRail 头部同高，左右两栏的 border-b 落在同一条
+ *  水平线上（此前按内容自适应，MD 文件的「预览/源码」切换器把左栏撑高了 4px）。 */
 const FileHeader: FC<{ path: string; extra?: ReactNode }> = ({
   path,
   extra,
@@ -232,7 +234,7 @@ const FileHeader: FC<{ path: string; extra?: ReactNode }> = ({
   const { dir, base } = splitPath(path);
   return (
     <div
-      className="flex shrink-0 items-center gap-2 border-b border-border/60 px-3 py-2"
+      className="flex h-9 shrink-0 items-center gap-2 border-b border-border/60 px-3"
       title={path}
     >
       <FileTypeIcon path={path} />
