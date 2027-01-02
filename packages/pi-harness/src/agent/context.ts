@@ -233,13 +233,25 @@ export function isSummaryMessage(message: AgentMessage): boolean {
   );
 }
 
-export function makeSummaryMessage(summary: string): AgentMessage {
+/** 轮中压缩后的续跑指令：摘要替换了历史消息，这里要明确告诉模型继续手头任务，
+ *  避免它复述摘要、打招呼或停下来等用户。 */
+export const SUMMARY_RESUME_DIRECTIVE =
+  "\n\nEarlier messages were replaced by this summary; the task is not finished. Continue from the current state without asking the user, repeating the summary, or announcing that you are resuming. Act on the next unfinished step now.";
+
+export function makeSummaryMessage(
+  summary: string,
+  opts?: { resume?: boolean },
+): AgentMessage {
   return {
     role: "user",
     content: [
       {
         type: "text",
-        text: COMPACTION_SUMMARY_PREFIX + summary + COMPACTION_SUMMARY_SUFFIX,
+        text:
+          COMPACTION_SUMMARY_PREFIX +
+          summary +
+          COMPACTION_SUMMARY_SUFFIX +
+          (opts?.resume ? SUMMARY_RESUME_DIRECTIVE : ""),
       },
     ],
     timestamp: Date.now(),
@@ -474,10 +486,10 @@ export function summaryTextOf(message: AgentMessage): string {
     text?: string;
   }[];
   const text = content[0]?.text ?? "";
-  return text.slice(
-    COMPACTION_SUMMARY_PREFIX.length,
-    text.length - COMPACTION_SUMMARY_SUFFIX.length,
-  );
+  // 按闭合标签定位而不是从末尾回退：轮中压缩的摘要消息尾部还可能跟着续跑指令。
+  const start = COMPACTION_SUMMARY_PREFIX.length;
+  const end = text.indexOf(COMPACTION_SUMMARY_SUFFIX, start);
+  return end === -1 ? text.slice(start) : text.slice(start, end);
 }
 
 /** 进入摘要范围的消息：跳过 leading system 消息（全量提示词进摘要既浪费
@@ -1000,7 +1012,7 @@ function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> 
 export async function runCompaction(
   run: Running,
   reason: CompactionReason,
-  opts?: { summarize?: SummarizeFn },
+  opts?: { summarize?: SummarizeFn; resume?: boolean },
 ): Promise<CompactionOutcome> {
   const model = run.agent.state.model;
   if (!model) return { ok: false, message: "No model configured" };
@@ -1274,7 +1286,7 @@ export async function runCompaction(
     (messages[0] as { role?: string } | undefined)?.role === "system" ? messages[0] : undefined;
   run.agent.state.messages = [
     ...(sysHead ? [sysHead] : []),
-    makeSummaryMessage(summary) as unknown as Message,
+    makeSummaryMessage(summary, { resume: opts?.resume === true }) as unknown as Message,
     ...tailMessages,
   ] as AgentMessage[];
   // 压缩已经重写了请求前缀：清掉提示词同步基线，下一轮按当前分段整体重建首条

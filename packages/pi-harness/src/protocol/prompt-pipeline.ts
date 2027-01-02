@@ -461,7 +461,9 @@ export function makeMidTurnCompactionHook(
     }
     notify("start");
     logAt("event", `mid-turn compaction: threshold crossed -> ${run.sessionId}`);
-    const outcome = await runCompaction(run, "threshold", opts);
+    // 轮中压缩后循环会立刻接着发下一次模型请求：摘要消息必须明确要求模型从断点继续，
+    // 否则压缩点会变成「模型总结一段然后停下等用户」的新停点。
+    const outcome = await runCompaction(run, "threshold", { ...opts, resume: true });
     if (!outcome.ok) {
       if (!run.stopRequested) logErr("mid-turn compaction failed:", outcome.message);
       notify("failed");

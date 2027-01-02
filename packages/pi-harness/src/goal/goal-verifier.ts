@@ -11,7 +11,7 @@
  *   已有证据门槛作为底线，避免裁判链路偶发故障把已交付目标卡死）；
  * - 用户 Stop/取消 → cancelled，绝不算通过。
  *
- * 成本控制：只在 goal_complete 时调用一次（不是 ZCode 那样每轮 turn 后都验证），
+ * 成本控制：只在 goal_complete 时调用一次（不是每轮 turn 后都验证），
  * 且沿用会话当前模型；one-shot 请求不进主对话上下文，不碰 system prompt（前缀缓存安全）。
  */
 import type { Api, Context, Message, Model } from "@earendil-works/pi-ai";
