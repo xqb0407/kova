@@ -19,6 +19,13 @@ import type {
   PiHostUiRequest,
   PiToolCall,
 } from "../types";
+import {
+  AUTO_CONTINUE_PREFIX,
+  CAPABILITY_REMINDER_PREFIX,
+  GOAL_CONTINUE_PREFIX,
+  SUBAGENT_ALERT_PREFIX,
+  SUBAGENT_REPORT_PREFIX,
+} from "pi-protocol";
 
 const assistant = (
   content: PiAssistantMessage["content"],
@@ -217,6 +224,58 @@ describe("messageProjection", () => {
       { type: "data", name: "steeredNote", data: { requestId: "pi-steer-9" } },
       { type: "text", text: "纯文字正文" },
     ]);
+  });
+
+  // 目标模式续跑注入（[[goal-continue]]）：跨轮自动续跑以 user 角色落转录，
+  // 与 auto-continue / capability-reminder 同口径隐藏。此前这里逐项枚举哨兵
+  // 漏了 goal，整段 <goal_objective> 直接渲染成用户自己的提问（「目标模式下
+  // 用户气泡为啥出现这个」回归钉）
+  it("hides goal-continue sentinel rows entirely (no user bubble)", () => {
+    const out = projectPiThreadMessages(
+      input([
+        { role: "user", content: "把排版改成 1:1", timestamp: 1 },
+        assistant([{ type: "text", text: "改到一半" }], { timestamp: 2 }),
+        {
+          role: "user",
+          content:
+            "[[goal-continue]] Continuing the active goal (turn 2).\n\nThe goal is not done yet.\n\n<goal_objective>\n把排版改成 1:1\n</goal_objective>",
+          timestamp: 3,
+        },
+        assistant([{ type: "text", text: "继续收尾" }], { timestamp: 4 }),
+      ]),
+    );
+    const users = out.filter((m) => m.role === "user");
+    // 只剩用户真实发的那条：续跑注入不得变成第二个用户气泡
+    expect(users).toHaveLength(1);
+    expect(users[0]!.content).toEqual([{ type: "text", text: "把排版改成 1:1" }]);
+    // 哨兵与目标原文都不泄漏到任何 parts
+    expect(JSON.stringify(out)).not.toContain("[[goal-continue]]");
+    expect(JSON.stringify(out)).not.toContain("<goal_objective>");
+    // 注入行两侧的 assistant 轮并入同组（跳过不 flush）
+    expect(JSON.stringify(out)).toContain("继续收尾");
+  });
+
+  // 门禁：契约层的每个隐藏注入哨兵都必须被投影层吃掉——新增哨兵只在
+  // pi-protocol 登记、调用点不补枚举时，这条会逐项点名漏掉的那个。
+  // 前缀从协议层取，别在测试里抄字面量
+  it("hides every hidden-injection sentinel (guard against a missed prefix)", () => {
+    for (const sentinel of [
+      AUTO_CONTINUE_PREFIX,
+      GOAL_CONTINUE_PREFIX,
+      CAPABILITY_REMINDER_PREFIX,
+      SUBAGENT_REPORT_PREFIX,
+      SUBAGENT_ALERT_PREFIX,
+    ]) {
+      const out = projectPiThreadMessages(
+        input([
+          { role: "user", content: `${sentinel}注入正文`, timestamp: 1 },
+          assistant([{ type: "text", text: "继续干活" }], { timestamp: 2 }),
+        ]),
+      );
+      expect(out.filter((m) => m.role === "user")).toHaveLength(0);
+      expect(JSON.stringify(out)).not.toContain(sentinel.trim());
+      expect(JSON.stringify(out)).toContain("继续干活");
+    }
   });
 
   // 能力收尾提醒哨兵（[[capability-reminder]]）：系统注入、非用户发言——

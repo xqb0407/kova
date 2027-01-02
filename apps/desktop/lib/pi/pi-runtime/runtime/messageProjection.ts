@@ -27,6 +27,10 @@
 //   标注（sidecar isTruncationStoppedRow：预算耗尽的截断轮）转成
 //   data-truncation-stopped part，AssistantMessage 渲染「任务已中止」分隔线
 //   （stopped-marker 同款机制）。
+// - 注入行统一门禁（2027-01-02 目标续跑气泡泄漏修复）：同一分支改为
+//   isHiddenInjectedUserMessage（契约层单源并集）。此前逐项枚举漏了 goal 续跑
+//   （[[goal-continue]]），目标模式下每条续跑注入的整段 <goal_objective> 都落进
+//   用户气泡——新增哨兵不再往调用点抄并集。
 
 /**
  * Pure projection of the canonical Pi transcript (`PiAgentMessage[]`) into
@@ -59,10 +63,7 @@ import type {
   ThreadMessageLike,
 } from "@assistant-ui/react";
 import {
-  isAutoContinueMessage,
-  isCapabilityReminderMessage,
-  isSubagentAlertMessage,
-  isSubagentReportMessage,
+  isHiddenInjectedUserMessage,
   isTaskReportMessage,
   PROMPT_DOC_TYPES,
   stripImGroupPrompt,
@@ -1045,15 +1046,12 @@ const projectFrom = (
           );
           break;
         }
-        // 同一轮内的注入（自动续跑/能力提醒/子代理报告/停滞提醒）：跳过但不
-        // flush——连续 assistant 轮本就并入同组，保持「刷新=直播」同构。
-        if (
-          isAutoContinueMessage(message) ||
-          isCapabilityReminderMessage(message) ||
-          isSubagentReportMessage(message) ||
-          isSubagentAlertMessage(message)
-        )
-          break;
+        // 同一轮内的注入（自动续跑/目标续跑/能力提醒/子代理报告/停滞提醒）：
+        // 统一走契约层门禁（pi-protocol isHiddenInjectedUserMessage）。逐项枚
+        // 举漏一项就是一次气泡泄漏：goal 续跑（[[goal-continue]]）曾因这里没
+        // 枚举，整段 <goal_objective> 被渲染成用户自己的提问。跳过但不 flush
+        // ——连续 assistant 轮本就并入同组，保持「刷新=直播」同构。
+        if (isHiddenInjectedUserMessage(message)) break;
         flush(false, index);
         const id = messageId(message as PiUserMessage, idIndex);
         const { parts, attachments, quote } = projectUserContent(

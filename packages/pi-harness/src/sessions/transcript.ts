@@ -44,12 +44,9 @@ import {
   isAutoContinueMessage,
   isAutoContinueText,
   isCapabilityReminderMessage,
-  isCapabilityReminderText,
   isGoalInternalMessage,
-  isGoalInternalText,
-  isInternalAgentReportText,
+  isHiddenInjectedUserText,
   isSubagentAlertMessage,
-  isSubagentAlertText,
   parseImGroupPrompt,
   stripImGroupPrompt,
 } from "pi-protocol";
@@ -2087,16 +2084,10 @@ export function toUiMessage(msg: Message, seq: number): UIMessage | null {
   if (msg.role === "user") {
     const up = userUiParts(msg, seq);
     if (!up) return null;
-    if (isAutoContinueText(up.text)) return null;
-    // 目标模式的内部注入（自动续跑 / 预算收尾）同款隐藏：它们是系统给模型的
-    // 指令，不是用户说过的话，渲染出来会让对话流里全是用户没发过的文本
-    if (isGoalInternalText(up.text)) return null;
-    // 能力装配的收尾提醒同口径隐藏（[[capability-reminder]] 哨兵）
-    if (isCapabilityReminderText(up.text)) return null;
-    // agent 后台报告注入同口径隐藏（[[subagent-report]]/[[task-report]] 哨兵）
-    if (isInternalAgentReportText(up.text)) return null;
-    // 子代理停滞提醒注入同口径隐藏（[[subagent-alert]] 哨兵）
-    if (isSubagentAlertText(up.text)) return null;
+    // 系统注入（续跑/目标续跑/能力提醒/agent 后台报告/停滞提醒）统一隐藏：
+    // 它们是写给模型的指令，不是用户说过的话——逐项枚举漏一项就是一次气泡
+    // 泄漏（goal 续跑曾在桌面投影层漏过），判定收敛到契约层单源
+    if (isHiddenInjectedUserText(up.text)) return null;
     return { id: `msg-${seq}`, role: "user", parts: up.parts };
   }
   if (msg.role === "assistant") {
@@ -2189,17 +2180,8 @@ export function historyToUiMessages(
     if (msg.role === "user") {
       const up = userUiParts(msg, seq);
       if (!up) continue;
-      // 长度截断自动续跑的注入消息（与 toUiMessage 同口径按前缀隐藏）：
-      // 历史重建不该把它渲染成用户提问
-      if (isAutoContinueText(up.text)) continue;
-      // 目标模式内部注入（自动续跑 / 预算收尾）同口径隐藏
-      if (isGoalInternalText(up.text)) continue;
-      // 能力装配收尾提醒同口径隐藏（[[capability-reminder]] 哨兵）
-      if (isCapabilityReminderText(up.text)) continue;
-      // agent 后台报告注入同口径隐藏（[[subagent-report]]/[[task-report]] 哨兵）
-      if (isInternalAgentReportText(up.text)) continue;
-      // 子代理停滞提醒注入同口径隐藏（[[subagent-alert]] 哨兵）
-      if (isSubagentAlertText(up.text)) continue;
+      // 系统注入（与 toUiMessage 同口径）：历史重建不该把它渲染成用户提问
+      if (isHiddenInjectedUserText(up.text)) continue;
       messages.push({ id: `msg-${seq}`, role: "user", parts: up.parts, metadata });
       srcSeqs.push(seq);
       continue;
@@ -2493,13 +2475,7 @@ export function isInjectedUserMessage(message: {
     ) as { text?: string } | undefined;
     text = block?.text ?? "";
   }
-  return (
-    isAutoContinueText(text) ||
-    isGoalInternalText(text) ||
-    isCapabilityReminderText(text) ||
-    isInternalAgentReportText(text) ||
-    isSubagentAlertText(text)
-  );
+  return isHiddenInjectedUserText(text);
 }
 
 /** 把新增消息增量 append 到 JSONL，并维护索引表（经 hostdb 数据访问层）。

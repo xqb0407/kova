@@ -122,6 +122,17 @@ export function checkpointHasSessionEdits(cp: CheckpointEntry): boolean {
   return cp.hash === "";
 }
 
+/** 真正「锚点未知」的条目：anchorIndex 为 null 且没有稳定消息 id。
+ *  v2 起 settle 走轻量 meta 路径时 anchorIndex 恒为 null、身份全靠
+ *  anchorMessageId（pi-msg:<seq>）——这种条目由 MessageCheckpoint 按 id
+ *  挂到对应轮，不能被 CheckpointTail 当成孤儿再渲染一遍（否则当前卡重复、
+ *  旧轮卡全堆到列表末尾）。 */
+export function isAnchorlessCheckpointEntry(
+  cp: Pick<CheckpointEntry, "anchorIndex" | "anchorMessageId">,
+): boolean {
+  return cp.anchorIndex === null && !cp.anchorMessageId;
+}
+
 /** 条目渲染/清理用的稳定键：同一个 base hash 可能被多轮复用
  *  （工作区净零改动时 after 快照复用父 commit），不能再拿 hash 当身份。 */
 export function checkpointEntryKey(entry: CheckpointEntry): string {

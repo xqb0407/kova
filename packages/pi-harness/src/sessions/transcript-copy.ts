@@ -11,13 +11,7 @@
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import {
-  isAutoContinueMessage,
-  isCapabilityReminderMessage,
-  isGoalInternalMessage,
-  isInternalAgentReportMessage,
-  isSubagentAlertMessage,
-} from "pi-protocol";
+import { isHiddenInjectedUserMessage } from "pi-protocol";
 import { sessionPath } from "../storage/storage";
 import {
   adoptSessionArtifacts,
@@ -99,12 +93,7 @@ export async function copyTranscriptForBranch(
           : undefined;
       const sameRunTail =
         !!payload &&
-        (payload.role !== "user" ||
-          isAutoContinueMessage(payload) ||
-          isGoalInternalMessage(payload) ||
-          isCapabilityReminderMessage(payload) ||
-          isInternalAgentReportMessage(payload) ||
-          isSubagentAlertMessage(payload));
+        (payload.role !== "user" || isHiddenInjectedUserMessage(payload));
       if (!sameRunTail) {
         afterAnchor = true;
         continue;

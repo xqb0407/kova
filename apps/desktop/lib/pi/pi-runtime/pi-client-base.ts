@@ -96,11 +96,7 @@ import {
   type TurnCheckpointObserver,
 } from "./turn-checkpoints";
 import {
-  isAutoContinueMessage,
-  isCapabilityReminderMessage,
-  isGoalInternalMessage,
-  isInternalAgentReportMessage,
-  isSubagentAlertMessage,
+  isHiddenInjectedUserMessage,
   type PendingInteraction,
   type QueueAttachment,
 } from "pi-protocol";
@@ -665,12 +661,9 @@ export class PiClientBase implements PiClient {
       __seq?: number;
       timestamp?: number;
     };
+    // 注入行判定统一走契约层门禁（新增哨兵不改这里）
     const isInjectedUserLine = (line: SeedableLine): boolean =>
-      isAutoContinueMessage(line) ||
-      isGoalInternalMessage(line) ||
-      isCapabilityReminderMessage(line) ||
-      isInternalAgentReportMessage(line) ||
-      isSubagentAlertMessage(line);
+      isHiddenInjectedUserMessage(line);
     const threadId = snapshot.metadata.id;
     // 翻旧页（getThreadPage）不含在飞尾轮：强制按历史轮处理，避免把旧页最后
     // 一条 user 行误判成运行中的轮而用 assistant 起点污染时长。

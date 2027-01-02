@@ -59,11 +59,7 @@ import {
 } from "../../sessions/transcript";
 import {
   isApprovalLevel,
-  isAutoContinueMessage,
-  isCapabilityReminderMessage,
-  isGoalInternalMessage,
-  isInternalAgentReportMessage,
-  isSubagentAlertMessage,
+  isHiddenInjectedUserMessage,
   isTaskReportMessage,
   stripImGroupPrompt,
   RUN_RESTART_LIMIT,
@@ -1807,14 +1803,9 @@ export const handlers: Record<string, CommandHandler> = {
         pushModelChangesThrough(m.seq);
         continue;
       }
-      if (isInternalAgentReportMessage(m.agent)) continue;
-      if (
-        isAutoContinueMessage(m.agent) ||
-        isGoalInternalMessage(m.agent) ||
-        isCapabilityReminderMessage(m.agent) ||
-        isSubagentAlertMessage(m.agent)
-      )
-        continue;
+      // 系统注入的 user 行（续跑/目标续跑/提醒/子代理报告）不进快照——判定
+      // 走契约层统一门禁；task-report 上面已投影成轮边界，不在此列
+      if (isHiddenInjectedUserMessage(m.agent)) continue;
       messages.push({
         ...(m.agent as unknown as SnapMessage),
         __seq: m.seq,

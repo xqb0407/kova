@@ -88,44 +88,81 @@ export const AdaptiveSendButton: FC<{
       </span>
     );
   }
-  if (isRunning && !canSend) {
-    return (
-      // onClickCapture：停止按钮只停当前回复，后台任务（detached 子代理与
-      // bash 后台命令）不受影响。点下去时若还有在跑的，提示用户去对应入口停止
-      // （bash 与子智能体都在输入框上方的「后台」胶囊）——capture 阶段触发，
-      // 不干扰 Cancel 自身的停止逻辑（asChild 的事件合并不参与）
-      <span
-        className="inline-flex"
-        onClickCapture={() => {
-          const count = subSummary.detachedRunning + runningBgTasks;
-          if (count > 0) {
-            // 短提示走顶部居中的 message：右下角 notice 会压住右侧子智能体
-            // 面板的 Composer
-            toast.message(
-              t("chat.composer.stopBackgroundInline", { count }),
-            );
+  // 运行中且正文为空：停止键常驻；挂了划词注释时在旁边再给一个「仅注释」
+  // 发送键（普通点击排队、Alt 并入）——注释不是正文，不能因为空输入就把发送
+  // 入口撤掉，也不能因为要发送就把停止键换走
+  const stopButton = (
+    // onClickCapture：停止按钮只停当前回复，后台任务（detached 子代理与
+    // bash 后台命令）不受影响。点下去时若还有在跑的，提示用户去对应入口停止
+    // （bash 与子智能体都在输入框上方的「后台」胶囊）——capture 阶段触发，
+    // 不干扰 Cancel 自身的停止逻辑（asChild 的事件合并不参与）
+    <span
+      className="inline-flex"
+      onClickCapture={() => {
+        const count = subSummary.detachedRunning + runningBgTasks;
+        if (count > 0) {
+          // 短提示走顶部居中的 message：右下角 notice 会压住右侧子智能体
+          // 面板的 Composer
+          toast.message(
+            t("chat.composer.stopBackgroundInline", { count }),
+          );
+        }
+      }}
+    >
+      <ComposerPrimitive.Cancel asChild>
+        <TooltipIconButton
+          tooltip={
+            hasVisibleQueue
+              ? t("chat.composer.stopWithQueue")
+              : t("chat.composer.stop")
           }
-        }}
-      >
-        <ComposerPrimitive.Cancel asChild>
-          <TooltipIconButton
-            tooltip={
-              hasVisibleQueue
-                ? t("chat.composer.stopWithQueue")
-                : t("chat.composer.stop")
+          side="bottom"
+          type="button"
+          variant="default"
+          size="icon"
+          className="aui-composer-cancel size-7 rounded-full bg-primary! hover:bg-primary/85"
+          aria-label={t("chat.composer.stop")}
+        >
+          {/* 停止符：圆角小方块，用 primary-foreground（深色主题下 primary 是浅色，
+              bg-white 会直接溶进按钮里）；不用 size-3 的直角块——在 28px 圆里太满 */}
+          <div className="bg-primary-foreground size-2.5 rounded-[2px]" />
+        </TooltipIconButton>
+      </ComposerPrimitive.Cancel>
+    </span>
+  );
+  if (isRunning && !canSend) {
+    if (!hasAnnotations) return stopButton;
+    return (
+      <span className="inline-flex items-center gap-1.5">
+        {stopButton}
+        <TooltipIconButton
+          tooltip={t("chat.composer.sendQueued")}
+          side="bottom"
+          type="button"
+          variant="default"
+          size="icon"
+          className="aui-composer-send size-7 rounded-full bg-primary!"
+          aria-label={t("chat.composer.send")}
+          onClick={(e) => {
+            // 资料库引用失效守卫：有失效引用就不发（与 Enter 路径同一口径）
+            if (hasMissingRefs) {
+              toast.error(t("chat.composer.staleRef"));
+              return;
             }
-            side="bottom"
-            type="button"
-            variant="default"
-            size="icon"
-            className="aui-composer-cancel size-7 rounded-full bg-primary! hover:bg-primary/85"
-            aria-label={t("chat.composer.stop")}
-          >
-            {/* 停止符：圆角小方块，用 primary-foreground（深色主题下 primary 是浅色，
-                bg-white 会直接溶进按钮里）；不用 size-3 的直角块——在 28px 圆里太满 */}
-            <div className="bg-primary-foreground size-2.5 rounded-[2px]" />
-          </TooltipIconButton>
-        </ComposerPrimitive.Cancel>
+            // 空正文仅划词注释：composer.send 会被库 canSend 拦下，走 thread.append
+            // + runConfig 显式车道；Alt 并入当前轮（steer）、普通点击排队（followUp）
+            if (e.altKey) {
+              sendAnnotationsOnly(aui, "steer");
+              return;
+            }
+            if (blockSendIfQueueFull(true, visibleQueueCount)) {
+              return;
+            }
+            sendAnnotationsOnly(aui, "followUp");
+          }}
+        >
+          <ArrowUpIcon className="size-4 text-primary-foreground!" />
+        </TooltipIconButton>
       </span>
     );
   }

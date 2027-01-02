@@ -23,8 +23,10 @@ import {
  *   永远不出预览卡——它们由文件变更摘要卡承载，避免同一文件两边重复展示。
  *
  * 图片：脚本/子代理产出的 png/jpg 等文件按本条出卡（点击走文件标签的图片查看器）；
- * `generate_image` 的结果是内联图廊（data URL、不落盘为可引用路径），不会重复出卡。
- * 只收文件查看器支持的类型（workspace/fs 的 IMAGE_MIME 白名单）。 */
+ * generate_image 的成图也会出卡——数据以内联 data-image 上屏，但文件同时落在
+ * `.kova/imagegen/` 下并带绝对路径，按工具产出补候选（见
+ * {@link collectGeneratedImageCandidates}）。只收文件查看器支持的类型
+ * （workspace/fs 的 IMAGE_MIME 白名单）。 */
 
 export type PreviewCardKind =
   | "website"
@@ -400,6 +402,77 @@ export function collectPreviewCandidates(
     if (localhostPresent && candidate.kind === "html") continue;
     out.push(candidate);
     if (out.length >= PREVIEW_CANDIDATE_LIMIT) break;
+  }
+  return out;
+}
+
+/** 一轮消息里能见到的最小 data-image 形状（只读投影字段，不依赖组件类型） */
+export type GeneratedImagePart = {
+  type?: string;
+  name?: string;
+  data?: unknown;
+};
+
+type GeneratedImageData = { toolName?: string; path?: string };
+
+/**
+ * 本轮生图工具落盘的成图 → 交付物候选。
+ *
+ * generate_image 的图虽然以 data URL 投影成 data-image part，但结果文本同时带
+ * 「→ 已保存 <abs path>」，文件真实落在 `.kova/imagegen/` 下。它不经过
+ * write/edit 所有权层，正文里通常也不会点名路径，所以这里按工具产出直接补候选：
+ * 产物页签与交付物预览卡据此把成图算进本轮交付物（此前只认正文引用，成图永远
+ * 进不了产物卡片）。
+ *
+ * 只认本工具（toolName === "generate_image"）且带落盘路径的 part：read 读到的
+ * 图、模型直出的内联图没有「本轮产出文件」语义，不在这里出卡。
+ */
+export function collectGeneratedImageCandidates(
+  parts: readonly GeneratedImagePart[],
+  cwd: string,
+): PreviewCandidate[] {
+  const out: PreviewCandidate[] = [];
+  const seen = new Set<string>();
+  parts.forEach((part, index) => {
+    if (part?.type !== "data" || part.name !== "image") return;
+    const data = part.data as GeneratedImageData | null | undefined;
+    if (!data || data.toolName !== "generate_image") return;
+    const raw = typeof data.path === "string" ? data.path.trim() : "";
+    if (!raw) return;
+    const absPath = isAbsolutePath(raw) ? normalizePath(raw) : resolvePath(cwd, raw);
+    if (!absPath || seen.has(absPath)) return;
+    if (previewKindOfPath(absPath) !== "image") return;
+    seen.add(absPath);
+    const relPath = relativeToPath(cwd, absPath) || null;
+    out.push({
+      kind: "image",
+      absPath,
+      relPath,
+      title: leafOfPath(relPath ?? absPath),
+      // 合并后按下标序展示：工具产出先于正文引用，这里只需要稳定值
+      position: index,
+    });
+  });
+  return out;
+}
+
+/** 合并多来源候选（工具产出 + 正文引用）：按文件地址/网址去重，先来后到 */
+export function mergePreviewCandidates(
+  ...groups: ReadonlyArray<readonly PreviewCandidate[]>
+): PreviewCandidate[] {
+  const out: PreviewCandidate[] = [];
+  const seen = new Set<string>();
+  for (const group of groups) {
+    for (const candidate of group) {
+      const key =
+        candidate.kind === "website"
+          ? `url:${candidate.url ?? ""}`
+          : `file:${candidate.absPath ?? ""}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(candidate);
+      if (out.length >= PREVIEW_CANDIDATE_LIMIT) return out;
+    }
   }
   return out;
 }

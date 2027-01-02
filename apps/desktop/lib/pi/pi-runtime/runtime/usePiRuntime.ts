@@ -34,6 +34,7 @@ import {
 import {
   HISTORY_PAGE_SIZE,
   PiThreadController,
+  readSteeringIntent,
   type PiThreadControllerLike,
 } from "./ThreadController";
 import { createPiThreadState, type PiThreadState } from "./threadState";
@@ -629,8 +630,16 @@ const usePiThreadStore = (
           .catch((error: unknown) => invokePiErrorCallback(onError, error));
       },
       steer: (message) => {
+        // 运行中的 append 会被外部 store 默认投进 steer 车道（message.steer
+        // 缺省即按 isRunning 选 lane，而 thread.append 的规范化会剥掉 steer
+        // 字段）；消息可在 runConfig.custom 显式声明 streamingBehavior——
+        // 与 ThreadController 同一解析点，声明 followUp 时按排队派发（空正文
+        // 仅划词注释的排队发送走这条），其余保持 steer。
+        const intent = readSteeringIntent(message);
         void controller
-          .sendMessage(message, { streamingBehavior: "steer" })
+          .sendMessage(message, {
+            streamingBehavior: intent === "followUp" ? "followUp" : "steer",
+          })
           .catch((error: unknown) => invokePiErrorCallback(onError, error));
       },
       move: (queueItemId, placement) => {

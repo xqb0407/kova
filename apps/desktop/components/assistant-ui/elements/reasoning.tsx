@@ -24,6 +24,7 @@ import { FOLD_ANIMATION_MS, FOLD_EASE } from "@/lib/motion/fold";
 import { SummaryRollText } from "./summary-roll-text";
 import { OdometerText } from "@/components/ui/odometer-number";
 import { useTurnFoldMemory } from "@/lib/panels/fold-expansion-memory";
+import { useGroupArrivalAnimation } from "./group-arrival";
 
 
 const ReasoningPreviewContext = createContext(false);
@@ -137,6 +138,8 @@ function ReasoningRoot({
   // 折叠根（面板高度在此动画）：滚动由 fold-scroll-coordinator 按折叠动画统一处理
   const collapsibleRef = useRef<HTMLDivElement>(null);
   const allowToggle = useFoldToggleGuard(FOLD_ANIMATION_MS);
+  // 组内新步骤入场动画（展开重挂载的整组行不播，见 group-arrival.ts）
+  const arrive = useGroupArrivalAnimation();
 
   const isControlled = controlledOpen !== undefined;
   const remembered =
@@ -243,6 +246,7 @@ function ReasoningRoot({
       ref={collapsibleRef}
       data-slot="reasoning-root"
       data-variant={variant}
+      data-arrive={arrive ? "true" : undefined}
       open={isOpen}
       onOpenChange={handleOpenChange}
       className={cn(
