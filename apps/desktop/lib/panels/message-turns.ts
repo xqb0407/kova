@@ -466,6 +466,7 @@ export function buildTurnIndex(messages: readonly ThreadMessage[]): TurnIndex {
 const NON_ANSWER_PART_NAMES: ReadonlySet<string> = new Set([
   "compaction",
   "model-change",
+  "goal-verification",
   "pi-bash-execution",
   "pi-branch-summary",
   "pi-custom-message",
@@ -506,6 +507,7 @@ function isProcessPart(part: ThreadMessage["content"][number]): boolean {
  *  独撑不起开关（收起/展开都看不出差别）。 */
 const NON_FOLDABLE_DATA_NAMES: ReadonlySet<string> = new Set([
   "model-change",
+  "goal-verification",
   "pi-bash-execution",
   "pi-branch-summary",
   "pi-custom-message",
@@ -550,6 +552,20 @@ export function isModelChangeOnlyMessage(message: ThreadMessage): boolean {
       (part) =>
         part.type === "data" &&
         (part as { name?: string }).name === "model-change",
+    )
+  );
+}
+
+/** 纯目标验收分隔线消息：记录 goal_complete 的独立裁判结果（通过/未通过/
+ *  验收器异常/取消），属于目标状态的关键反馈，收起态也必须看见，不能随过程
+ *  折叠一起消失。 */
+export function isGoalVerificationOnlyMessage(message: ThreadMessage): boolean {
+  return (
+    isDividerOnlyMessage(message) &&
+    message.content.some(
+      (part) =>
+        part.type === "data" &&
+        (part as { name?: string }).name === "goal-verification",
     )
   );
 }

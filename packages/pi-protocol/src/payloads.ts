@@ -276,6 +276,23 @@ export const goalStateSchema = z.looseObject({
           }),
         )
         .optional(),
+      /** 完成验收记录（独立 verifier 的最近若干次判定）；只用于展示/续跑提示 */
+      verifications: z
+        .array(
+          z.looseObject({
+            id: z.string(),
+            iteration: z.number(),
+            at: z.number(),
+            status: z.enum(["passed", "notSatisfied", "failedOpen", "cancelled"]),
+            passed: z.boolean(),
+            reason: z.string(),
+            nextAction: z.string().optional(),
+            verifierModel: z.string().optional(),
+            tokensUsed: z.number().optional(),
+            anchorSeq: z.number().optional(),
+          }),
+        )
+        .optional(),
     })
     .nullable(),
 });

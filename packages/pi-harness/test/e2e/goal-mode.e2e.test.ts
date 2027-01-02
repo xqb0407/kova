@@ -834,4 +834,615 @@ describe("goal 模式 e2e（mock provider，无模型额度）", () => {
     const state = await harness.goalState(threadId, sessionId);
     expect(state.goal?.status).toBe("paused");
   }, 90_000);
+
+  test("连续工具调用后完成目标：不重放已排队的 [[goal-continue]]（followUp 不堆积）", async () => {
+    const threadId = "e2e-goal-no-backlog";
+    const { harness, workspace, sessionId, mock } = await boot({
+      threadId,
+      router: (body) => {
+        if (lastUserTextOf(body).startsWith("[[goal-continue]]")) {
+          return { kind: "text", text: "stale continue replayed" };
+        }
+        const assistantCount = messagesOf(body).filter(
+          (m) => m.role === "assistant",
+        ).length;
+        if (assistantCount < 3) {
+          return { kind: "tool", name: "bash", args: { command: "echo step" } };
+        }
+        return {
+          kind: "tool",
+          name: "goal_complete",
+          args: { goal_id: goalIdOf(body) ?? "", summary: "全部完成" },
+        };
+      },
+    });
+
+    await harness.prompt({
+      threadId,
+      sessionId,
+      cwd: workspace,
+      text: "多轮工具调用后完成",
+      goalAcceptanceMode: "skip",
+      goalMaxAutoTurns: 20,
+    });
+    const state = await harness.goalState(threadId, sessionId);
+    expect(state.goal?.status).toBe("complete");
+
+    // 留出窗口，确认完成之后 agent 循环不会再把历史续跑当成新一轮输入消费
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    const replayed = mock.requests.filter((body) =>
+      lastUserTextOf(body).startsWith("[[goal-continue]]"),
+    );
+    expect(replayed).toHaveLength(0);
+  }, 90_000);
+
+  test("运行中切出 goal 档：待发的 [[goal-continue]] 被丢弃，不在 agent 档继续续跑", async () => {
+    const threadId = "e2e-goal-mode-exit";
+    const { harness, workspace, sessionId, mock } = await boot({
+      threadId,
+      router: (body) => {
+        if (lastUserTextOf(body).startsWith("[[goal-continue]]")) {
+          return { kind: "text", text: "stale continue replayed" };
+        }
+        const assistantCount = messagesOf(body).filter(
+          (m) => m.role === "assistant",
+        ).length;
+        if (assistantCount === 0) {
+          return {
+            kind: "tool",
+            name: "bash",
+            args: { command: "echo step-1" },
+            delayMs: 300,
+          };
+        }
+        if (assistantCount === 1) {
+          // 第二轮响应故意延迟，给切档命令留出窗口（此时第一条续跑已入队）
+          return {
+            kind: "tool",
+            name: "bash",
+            args: { command: "echo step-2" },
+            delayMs: 600,
+          };
+        }
+        return { kind: "text", text: "工具做完了" };
+      },
+    });
+
+    const promptDone = harness.prompt({
+      threadId,
+      sessionId,
+      cwd: workspace,
+      text: "长任务",
+      goalAcceptanceMode: "skip",
+      goalMaxAutoTurns: 10,
+    });
+    await mock.waitForRequest(
+      (body) =>
+        !lastUserTextOf(body).startsWith("[[goal-continue]]") &&
+        messagesOf(body).filter((m) => m.role === "assistant").length === 1,
+      15_000,
+    );
+    await harness.command({
+      type: "set_mode",
+      threadId,
+      sessionId,
+      mode: "agent",
+      approvalLevel: "auto",
+    });
+    await promptDone;
+    const state = await harness.goalState(threadId, sessionId);
+    expect(state.goal?.status).toBe("paused");
+
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const replayed = mock.requests.filter((body) =>
+      lastUserTextOf(body).startsWith("[[goal-continue]]"),
+    );
+    expect(replayed).toHaveLength(0);
+  }, 90_000);
+
+  test("运行中清除目标：立即终止当前轮，不再继续干活", async () => {
+    const threadId = "e2e-goal-clear-running";
+    const { harness, workspace, sessionId, mock } = await boot({
+      threadId,
+      router: (body) => {
+        if (lastUserTextOf(body).startsWith("[[goal-continue]]")) {
+          return { kind: "text", text: "continue", delayMs: 200 };
+        }
+        // 持续返回工具调用：不主动停的模型，靠 clear 必须能把它从当前轮里截停
+        return {
+          kind: "tool",
+          name: "bash",
+          args: { command: "echo step" },
+          delayMs: 300,
+        };
+      },
+    });
+
+    const running = harness.prompt({
+      threadId,
+      sessionId,
+      cwd: workspace,
+      text: "长任务",
+      goalAcceptanceMode: "skip",
+      goalMaxAutoTurns: 20,
+    });
+    await mock.waitForRequest(
+      (body) => toolNamesOf(body).length > 0 && lastUserTextOf(body) === "长任务",
+      15_000,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    const cleared = await harness.command({ type: "goal_clear", threadId, sessionId });
+    expect(cleared.goal).toBeNull();
+    await running;
+    const state = await harness.goalState(threadId, sessionId);
+    expect(state.goal).toBeNull();
+    const requestsAfterClear = mock.requests.length;
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    expect(mock.requests.length).toBe(requestsAfterClear);
+  }, 90_000);
+
+  test("agent 档里点继续：切回目标模式并真正驱动目标", async () => {
+    const threadId = "e2e-goal-resume-from-agent";
+    const { harness, workspace, sessionId, mock } = await boot({
+      threadId,
+      router: (body) => {
+        if (lastUserTextOf(body).startsWith("[[goal-continue]]")) {
+          return { kind: "text", text: "继续干活" };
+        }
+        return { kind: "text", text: "ok" };
+      },
+    });
+
+    await harness.prompt({
+      threadId,
+      sessionId,
+      cwd: workspace,
+      text: "一轮目标",
+      goalAcceptanceMode: "skip",
+      goalMaxAutoTurns: 1,
+    });
+    let state = await harness.goalState(threadId, sessionId);
+    expect(state.goal?.status).toBe("paused");
+
+    await harness.command({
+      type: "set_mode",
+      threadId,
+      sessionId,
+      mode: "agent",
+      approvalLevel: "auto",
+    });
+    const before = await harness.command({ type: "get_planning_state", threadId, sessionId });
+    expect(before.mode).toBe("agent");
+
+    await harness.command({ type: "goal_resume", threadId, sessionId });
+    await harness.waitForGoalTurnFinish();
+    state = await harness.goalState(threadId, sessionId);
+    expect(state.goal?.status).toBe("paused");
+    const after = await harness.command({ type: "get_planning_state", threadId, sessionId });
+    expect(after.mode).toBe("goal");
+    expect(
+      mock.requests.some((body) => lastUserTextOf(body).startsWith("[[goal-continue]]")),
+    ).toBe(true);
+  }, 90_000);
+
+  test("agent 档在飞轮次里点继续：轮中切回目标模式，轮末接续目标而不是卡在 active", async () => {
+    const threadId = "e2e-goal-resume-busy-agent";
+    const { harness, workspace, sessionId, mock } = await boot({
+      threadId,
+      router: (body) => {
+        if (lastUserTextOf(body).startsWith("[[goal-continue]]")) {
+          return { kind: "text", text: "继续干活" };
+        }
+        if (lastUserTextOf(body) === "闲聊天") {
+          return { kind: "text", text: "陪聊回复", delayMs: 800 };
+        }
+        return { kind: "text", text: "ok" };
+      },
+    });
+
+    await harness.prompt({
+      threadId,
+      sessionId,
+      cwd: workspace,
+      text: "一轮目标",
+      goalAcceptanceMode: "skip",
+      goalMaxAutoTurns: 1,
+    });
+    await harness.command({
+      type: "set_mode",
+      threadId,
+      sessionId,
+      mode: "agent",
+      approvalLevel: "auto",
+    });
+
+    const chat = harness.prompt({
+      threadId,
+      sessionId,
+      cwd: workspace,
+      text: "闲聊天",
+    });
+    await mock.waitForRequest((body) => lastUserTextOf(body) === "闲聊天", 15_000);
+    // 在 agent 轮还在飞时点继续：kickGoalLoop 必须先把档位切回 goal（热换上下文），
+    // 否则这一轮 turn_end 不走 goal 续跑判定，目标会停在 active 却没人驱动
+    await harness.command({ type: "goal_resume", threadId, sessionId });
+    await chat;
+
+    // 轮末进了 goal 判定：轮次清零后的这一轮撞上 maxAutoTurns=1 再次暂停（证明真的接续了）
+    const state = await harness.goalState(threadId, sessionId);
+    expect(state.goal?.status).toBe("paused");
+    expect(String(state.goal?.pauseReason ?? "")).toContain("turn limit");
+    const planning = await harness.command({ type: "get_planning_state", threadId, sessionId });
+    expect(planning.mode).toBe("goal");
+  }, 90_000);
+
+  test("独立 verifier 未通过时拒绝完成并带 nextAction 续跑，通过后才 complete", async () => {
+    const threadId = "e2e-goal-verifier-gate";
+    const isVerifierRequest = (body: Body) =>
+      systemTextOf(body).includes("independent completion verifier");
+    let verifierCalls = 0;
+    const { harness, workspace, sessionId, mock } = await boot({
+      threadId,
+      router: (body) => {
+        if (isVerifierRequest(body)) {
+          verifierCalls += 1;
+          return {
+            kind: "text",
+            text: JSON.stringify(
+              verifierCalls === 1
+                ? {
+                    passed: false,
+                    reason: "README 缺少 API 章节",
+                    nextAction: "补 README 的 API 章节",
+                  }
+                : { passed: true, reason: "全部完成", nextAction: "" },
+            ),
+          };
+        }
+        const lastUser = lastUserTextOf(body);
+        if (lastUser.startsWith("[[goal-continue]]")) {
+          return {
+            kind: "tool",
+            name: "goal_complete",
+            args: { goal_id: goalIdOf(body) ?? "", summary: "补好了" },
+          };
+        }
+        if (lastUser === "把 README 补全") {
+          // 第一次被 verifier 拒后模型收到 toolResult：回一句自然收尾，让 turn_end
+          // 注入带 nextAction 的续跑消息；下一轮再调 goal_complete。
+          if (messagesOf(body).some((m) => m.role === "tool")) {
+            return { kind: "text", text: "好的，我去补上。" };
+          }
+          return {
+            kind: "tool",
+            name: "goal_complete",
+            args: { goal_id: goalIdOf(body) ?? "", summary: "做完了" },
+          };
+        }
+        return { kind: "text", text: "ok" };
+      },
+    });
+
+    await harness.prompt({
+      threadId,
+      sessionId,
+      cwd: workspace,
+      text: "把 README 补全",
+      goalAcceptanceMode: "skip",
+      goalMaxAutoTurns: 10,
+    });
+    const state = (await harness.goalState(threadId, sessionId)) as unknown as {
+      goal: {
+        status?: string;
+        verifications?: Array<{
+          iteration: number;
+          status: string;
+          passed: boolean;
+          reason: string;
+          nextAction?: string;
+          anchorSeq?: number;
+        }>;
+      } | null;
+    };
+    expect(state.goal?.status).toBe("complete");
+    expect(state.goal?.verifications?.length).toBe(2);
+    expect(state.goal?.verifications?.[0]).toMatchObject({
+      iteration: 1,
+      status: "notSatisfied",
+      passed: false,
+      reason: "README 缺少 API 章节",
+      nextAction: "补 README 的 API 章节",
+    });
+    expect(state.goal?.verifications?.[1]).toMatchObject({
+      iteration: 2,
+      status: "passed",
+      passed: true,
+    });
+    expect(verifierCalls).toBe(2);
+    const verifierRequests = mock.requests.filter(isVerifierRequest);
+    expect(verifierRequests).toHaveLength(2);
+    expect(verifierRequests.every((body) => toolNamesOf(body).length === 0)).toBe(true);
+    // 续跑注入必须带 verifier 的 nextAction（不是空泛的「继续」）
+    const continueRequest = mock.requests.find((body) =>
+      lastUserTextOf(body).startsWith("[[goal-continue]]"),
+    );
+    expect(continueRequest).toBeTruthy();
+    expect(JSON.stringify(continueRequest)).toContain("补 README 的 API 章节");
+
+    // 持久化 + 时间线：两条验收记录分别落成 goal_verification 行，快照按 seq
+    // 归并成 goalVerification 消息，get_history 历史重建同构注入 data part
+    const snap = await harness.command({ type: "thread_snapshot", sessionId });
+    const snapMessages = (snap.snapshot as { messages: Array<Record<string, unknown>> })
+      .messages;
+    const snapVerifications = snapMessages.filter((m) => m.role === "goalVerification");
+    expect(
+      snapVerifications.map((m) => [m.iteration, m.status, m.passed]),
+    ).toEqual([
+      [1, "notSatisfied", false],
+      [2, "passed", true],
+    ]);
+    expect(snapVerifications[0]?.nextAction).toBe("补 README 的 API 章节");
+    // 验收锚点指向触发 goal_complete 的那条 assistant 消息 seq（真实 run 的
+    // jsonlSeq 预取正确性：两条验收分别锚到两次工具调用所在消息）
+    const completeCallSeqs = snapMessages
+      .filter(
+        (m) =>
+          m.role === "assistant" &&
+          Array.isArray(m.content) &&
+          (m.content as Array<Record<string, unknown>>).some(
+            (p) => p?.type === "toolCall" && p?.name === "goal_complete",
+          ),
+      )
+      .map((m) => m.__seq as number | undefined);
+    expect(completeCallSeqs).toHaveLength(2);
+    expect(state.goal?.verifications?.map((v) => v.anchorSeq)).toEqual(
+      completeCallSeqs,
+    );
+
+    const hist = (await harness.command({
+      type: "get_history",
+      sessionId,
+    })) as unknown as {
+      messages: Array<{ parts: Array<Record<string, unknown>> }>;
+    };
+    const historyVerifications = hist.messages
+      .flatMap((m) => m.parts)
+      .filter((p) => p.type === "data-goal-verification")
+      .map((p) => (p.data as { status?: string; iteration?: number }));
+    expect(historyVerifications).toEqual([
+      expect.objectContaining({ iteration: 1, status: "notSatisfied" }),
+      expect.objectContaining({ iteration: 2, status: "passed" }),
+    ]);
+  }, 90_000);
+
+  test("verifier 坏 JSON fail-open：保留证据门槛结果完成并记录 failedOpen", async () => {
+    const threadId = "e2e-goal-verifier-fail-open";
+    const isVerifierRequest = (body: Body) =>
+      systemTextOf(body).includes("independent completion verifier");
+    const { harness, workspace, sessionId } = await boot({
+      threadId,
+      router: (body) => {
+        if (isVerifierRequest(body)) {
+          return { kind: "text", text: "this is not json" };
+        }
+        if (lastUserTextOf(body) === "完成目标") {
+          return {
+            kind: "tool",
+            name: "goal_complete",
+            args: { goal_id: goalIdOf(body) ?? "", summary: "做完了" },
+          };
+        }
+        return { kind: "text", text: "ok" };
+      },
+    });
+    await harness.prompt({
+      threadId,
+      sessionId,
+      cwd: workspace,
+      text: "完成目标",
+      goalAcceptanceMode: "skip",
+      goalMaxAutoTurns: 5,
+    });
+    const state = (await harness.goalState(threadId, sessionId)) as unknown as {
+      goal: {
+        status?: string;
+        verifications?: Array<{ iteration: number; status: string; passed: boolean; reason: string }>;
+      } | null;
+    };
+    expect(state.goal?.status).toBe("complete");
+    expect(state.goal?.verifications).toHaveLength(1);
+    expect(state.goal?.verifications?.[0]).toMatchObject({
+      iteration: 1,
+      status: "failedOpen",
+      passed: true,
+    });
+    expect(state.goal?.verifications?.[0]?.reason).toContain("valid JSON");
+  }, 90_000);
+
+  test("verifier 运行中 Stop：目标暂停，不会被标记为完成", async () => {
+    const threadId = "e2e-goal-verifier-stop";
+    const isVerifierRequest = (body: Body) =>
+      systemTextOf(body).includes("independent completion verifier");
+    const { harness, workspace, sessionId, mock } = await boot({
+      threadId,
+      router: (body) => {
+        if (isVerifierRequest(body)) {
+          return {
+            kind: "text",
+            text: JSON.stringify({ passed: true, reason: "done", nextAction: "" }),
+            delayMs: 2_000,
+          };
+        }
+        if (lastUserTextOf(body) === "完成目标") {
+          return {
+            kind: "tool",
+            name: "goal_complete",
+            args: { goal_id: goalIdOf(body) ?? "", summary: "做完了" },
+          };
+        }
+        return { kind: "text", text: "ok" };
+      },
+    });
+    const running = harness.prompt({
+      threadId,
+      sessionId,
+      cwd: workspace,
+      text: "完成目标",
+      goalAcceptanceMode: "skip",
+      goalMaxAutoTurns: 5,
+    });
+    await mock.waitForRequest(isVerifierRequest, 15_000);
+    harness.send({ type: "abort", threadId });
+    await running;
+    const state = await harness.goalState(threadId, sessionId);
+    expect(state.goal?.status).toBe("paused");
+    expect(String(state.goal?.pauseReason ?? "")).toContain("aborted");
+  }, 90_000);
+});
+
+describe("goal 目标分叉（e2e）", () => {
+  test("运行中 fork：子会话继承目标但降级暂停，不自动发起模型请求", async () => {
+    const threadId = "e2e-goal-fork-active";
+    const { harness, workspace, sessionId, mock } = await boot({
+      threadId,
+      router: (body) => {
+        const lastUser = lastUserTextOf(body);
+        if (lastUser.startsWith("[[goal-continue]]")) {
+          return { kind: "text", text: "继续干活", delayMs: 2_000 };
+        }
+        if (lastUser === "分叉目标") return { kind: "text", text: "先做一半" };
+        return { kind: "text", text: "ok" };
+      },
+    });
+
+    // 目标模式下 prompt 的 finish 在整条目标暂停/完成时才回来：不能先 await，
+    // 否则等到续跑循环自然停住再分叉，快照里已经是 pause 而不是运行中。
+    const first = harness.prompt({
+      threadId,
+      sessionId,
+      cwd: workspace,
+      text: "分叉目标",
+      goalAcceptanceMode: "skip",
+      goalMaxAutoTurns: 10,
+    });
+    await mock.waitForRequest(
+      (body) => lastUserTextOf(body).startsWith("[[goal-continue]]"),
+      15_000,
+    );
+    const forked = await harness.command({
+      type: "fork_session",
+      sessionId,
+    });
+    const forkId = forked.sessionId as string;
+
+    // 收尾源会话，避免测试结束时仍有在飞请求
+    harness.send({ type: "abort", threadId });
+    await first;
+    const sourceState = await harness.goalState(threadId, sessionId);
+    expect(sourceState.goal?.status).toBe("paused");
+    expect(String(sourceState.goal?.pauseReason ?? "")).toContain("aborted");
+
+    const requestsBefore = mock.requests.length;
+    const child = (await harness.command({
+      type: "get_goal_state",
+      threadId: "thread-fork-goal-child",
+      sessionId: forkId,
+    })) as {
+      goal: { status?: string; pauseReason?: string } | null;
+    };
+    expect(child.goal?.status).toBe("paused");
+    expect(String(child.goal?.pauseReason ?? "")).toContain("session forked");
+
+    // 子会话没有自动 kick 目标循环
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(mock.requests.length).toBe(requestsBefore);
+
+    // 子会话历史里同样带上目标验收时间线（若本轮没产生验收则为空，不报错）
+    const childSnap = await harness.command({
+      type: "thread_snapshot",
+      sessionId: forkId,
+    });
+    expect(
+      (childSnap.snapshot as { messages: unknown[] }).messages.length,
+    ).toBeGreaterThan(0);
+  }, 90_000);
+
+  test("完成态 fork：子会话保留 complete 与验收记录，快照重建验收分隔线", async () => {
+    const threadId = "e2e-goal-fork-complete";
+    const isVerifierRequest = (body: Body) =>
+      systemTextOf(body).includes("independent completion verifier");
+    const { harness, workspace, sessionId, mock } = await boot({
+      threadId,
+      router: (body) => {
+        if (isVerifierRequest(body)) {
+          return {
+            kind: "text",
+            text: JSON.stringify({ passed: true, reason: "全部完成", nextAction: "" }),
+          };
+        }
+        if (lastUserTextOf(body) === "完成目标") {
+          return {
+            kind: "tool",
+            name: "goal_complete",
+            args: { goal_id: goalIdOf(body) ?? "", summary: "做完了" },
+          };
+        }
+        return { kind: "text", text: "ok" };
+      },
+    });
+
+    await harness.prompt({
+      threadId,
+      sessionId,
+      cwd: workspace,
+      text: "完成目标",
+      goalAcceptanceMode: "skip",
+      goalMaxAutoTurns: 5,
+    });
+    const sourceState = await harness.goalState(threadId, sessionId);
+    expect(sourceState.goal?.status).toBe("complete");
+
+    const forked = await harness.command({ type: "fork_session", sessionId });
+    const forkId = forked.sessionId as string;
+
+    const requestsBefore = mock.requests.length;
+    const child = (await harness.command({
+      type: "get_goal_state",
+      threadId: "thread-fork-goal-complete-child",
+      sessionId: forkId,
+    })) as {
+      goal: {
+        status?: string;
+        completionSummary?: string;
+        verifications?: Array<{ status?: string; reason?: string }>;
+      } | null;
+    };
+    expect(child.goal?.status).toBe("complete");
+    expect(child.goal?.completionSummary).toBe("做完了");
+    expect(child.goal?.verifications).toHaveLength(1);
+    expect(child.goal?.verifications?.[0]).toMatchObject({
+      status: "passed",
+      reason: "全部完成",
+    });
+    // 完成态不会自动起轮
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(mock.requests.length).toBe(requestsBefore);
+
+    const childSnap = await harness.command({
+      type: "thread_snapshot",
+      sessionId: forkId,
+    });
+    const snapshot = childSnap.snapshot as {
+      messages: Array<Record<string, unknown>>;
+    };
+    const dividers = snapshot.messages.filter(
+      (m) => m.role === "goalVerification",
+    );
+    expect(dividers).toHaveLength(1);
+    expect(dividers[0]).toMatchObject({
+      status: "passed",
+      passed: true,
+      reason: "全部完成",
+    });
+  }, 90_000);
 });

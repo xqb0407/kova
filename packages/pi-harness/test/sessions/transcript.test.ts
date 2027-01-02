@@ -27,6 +27,7 @@ import {
   appendCompactionRow,
   appendTodoRow,
   appendTurnTimingRow,
+  appendGoalVerificationRow,
   resolveTurnTimingRow,
   readCompaction,
   readAllCompactions,
@@ -2462,5 +2463,122 @@ describe("rewriteTranscriptHeaderCwd：换工作目录的原子 header 改写", 
         (f) => f.includes(".cwd-") && f.endsWith(".tmp"),
       ),
     ).toEqual([]);
+  });
+});
+
+describe("目标完成验收时间线行（goal_verification）", () => {
+  test("append 落盘 → scanTranscript 收回并按 seq 排序；增量续读能看到新行", async () => {
+    const id = "goal-verification-scan";
+    await sessionInsert(id, tmp);
+    const verification = {
+      seq: 3,
+      goalId: "g1",
+      iteration: 1,
+      anchorSeq: 2,
+      status: "notSatisfied" as const,
+      passed: false,
+      reason: "验收缺少测试结果",
+      nextAction: "补跑 bun test",
+      verifierModel: "anthropic/claude-sonnet",
+      tokensUsed: 123,
+      at: 1_700_000_000_000,
+    };
+    writeFileSync(
+      sessionPath(id),
+      [
+        JSON.stringify({ type: "message", seq: 0, ui: null, agent: userMsg("开始") }),
+        JSON.stringify({
+          type: "message",
+          seq: 1,
+          ui: null,
+          agent: assistantMsg([{ type: "text", text: "done" }]),
+        }),
+      ].join("\n") + "\n",
+      "utf8",
+    );
+    const before = scanTranscript(id);
+    expect(before.goalVerifications).toEqual([]);
+
+    appendGoalVerificationRow(id, verification);
+    const after = scanTranscript(id);
+    expect(after.goalVerifications).toEqual([verification]);
+    // 旧消息行增量复用（append-only 路径仍成立）
+    expect(after.messages[0]).toBe(before.messages[0]);
+  });
+
+  test("畸形行忽略；历史重建按 seq 生成 data-goal-verification part 与稳定 id", async () => {
+    const id = "goal-verification-history";
+    await sessionInsert(id, tmp);
+    writeFileSync(
+      sessionPath(id),
+      [
+        JSON.stringify({ type: "message", seq: 0, ui: null, agent: userMsg("开始") }),
+        JSON.stringify({
+          type: "message",
+          seq: 1,
+          ui: null,
+          agent: assistantMsg([{ type: "text", text: "done" }]),
+        }),
+        JSON.stringify({
+          type: "goal_verification",
+          seq: "bad",
+          goalId: "g1",
+          iteration: 1,
+          anchorSeq: 1,
+          status: "passed",
+          passed: true,
+          reason: "ok",
+          at: 1,
+        }),
+        JSON.stringify({
+          type: "goal_verification",
+          seq: 2,
+          goalId: "g1",
+          iteration: 1,
+          anchorSeq: 1,
+          status: "notSatisfied",
+          passed: false,
+          reason: "少了 README 示例",
+          nextAction: "补一段安装示例",
+          at: 1_700_000_000_000,
+        }),
+      ].join("\n") + "\n",
+      "utf8",
+    );
+    const scan = scanTranscript(id);
+    expect(scan.goalVerifications).toHaveLength(1);
+    expect(scan.goalVerifications[0]).toMatchObject({
+      seq: 2,
+      iteration: 1,
+      status: "notSatisfied",
+      anchorSeq: 1,
+    });
+    const rows = [
+      ...scan.messages.map((m) => ({ agent: m.agent, seq: m.seq })),
+      ...scan.goalVerifications.map((v) => ({
+        agent: { role: "goalVerification", ...v } as unknown as Message,
+        seq: v.seq,
+      })),
+    ].sort((a, b) => a.seq - b.seq);
+    const ui = historyToUiMessages(rows);
+    expect(ui.map((m) => m.id)).toEqual(["msg-0", "msg-1", "msg-2"]);
+    const divider = ui[2]!;
+    expect(divider.parts).toEqual([
+      {
+        type: "data-goal-verification",
+        id: "gv-2",
+        data: {
+          goalId: "g1",
+          iteration: 1,
+          status: "notSatisfied",
+          passed: false,
+          reason: "少了 README 示例",
+          nextAction: "补一段安装示例",
+        },
+      },
+    ]);
+    expect((divider.metadata as { createdAt?: number } | undefined)?.createdAt).toBe(
+      1_700_000_000_000,
+    );
   });
 });

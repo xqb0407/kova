@@ -20,6 +20,13 @@ import {
   rewriteArtifactReferences,
 } from "./artifact-store";
 import { readTranscriptHeaderRemote } from "./transcript";
+import {
+  FORK_GOAL_PAUSE_REASON,
+  normalizeLoadedGoal,
+  suspendGoalClock,
+  transitionGoal,
+  type Goal,
+} from "../goal/goal-state";
 
 export { SIDE_CHAT_BOUNDARY_TEXT } from "./side-chat-boundary";
 
@@ -29,6 +36,8 @@ export type TranscriptCopyOptions = {
   upToSeq?: number;
   /** 辅助会话：复制行标成 hidden（模型可见、UI 不显示），ui 置空 */
   hidden?: boolean;
+  /** 会话分叉：复制目标状态快照与验收时间线（active 在子会话降级 paused） */
+  preserveGoalState?: boolean;
 };
 
 export type TranscriptCopyResult = {
@@ -54,22 +63,57 @@ export async function copyTranscriptForBranch(
     throw new Error(`transcript not found: ${sourceSessionId}`);
   }
   const upToSeq = options.upToSeq;
+  const preserveGoalState = options.preserveGoalState === true;
   const dataLines: string[] = [];
   let messageCount = 0;
   let maxSeq: number | undefined;
   let afterAnchor = false;
+  // 分叉目标状态：goal_state 无 seq、文件序 last-wins。只保留分叉点内最后一条
+  // 生效快照（null = 已清除），按它在复制行中的原位置插回；active 由子会话降级
+  // 为 paused（见下方收尾），避免子会话恢复时被当成「重启时还在跑」。
+  let effectiveGoal: Record<string, unknown> | null | undefined;
+  let effectiveGoalAtLine = -1;
   // 先定新 id：artifact 收养要在写转录前完成（回执路径要改写成新目录）
   const newId = randomUUID();
   const artifactRefs = new Set<string>();
   for (const line of readFileSync(sourceFile, "utf8").split("\n")) {
     if (!line.trim()) continue;
-    let row: { type?: string; seq?: number; agent?: unknown };
+    let row: {
+      type?: string;
+      seq?: number;
+      agent?: unknown;
+      goal?: unknown;
+      anchorSeq?: unknown;
+    };
     try {
       row = JSON.parse(line);
     } catch {
       continue;
     }
     if (!row || row.type === "header") continue;
+    // 目标状态行（无 seq）：分叉点内按文件序 last-wins 记下生效快照的位置与内容。
+    if (row.type === "goal_state") {
+      if (preserveGoalState && !afterAnchor) {
+        effectiveGoal =
+          row.goal && typeof row.goal === "object"
+            ? (row.goal as Record<string, unknown>)
+            : null;
+        effectiveGoalAtLine = dataLines.length;
+      }
+      continue;
+    }
+    // 验收时间线行（占 seq）：只带走分叉复制范围内的（!afterAnchor 与消息复制
+    // 同界——同回合续跑尾里的消息若被复制，它们的验收分隔线也必须一起带走，
+    // 否则子会话历史有后续轮却没有对应的验收记录）。不参与 prompt 上下文。
+    if (row.type === "goal_verification") {
+      if (preserveGoalState && !afterAnchor) {
+        dataLines.push(line);
+        if (typeof row.seq === "number") {
+          maxSeq = maxSeq === undefined ? row.seq : Math.max(maxSeq, row.seq);
+        }
+      }
+      continue;
+    }
     // 轮工时行不占 seq：按锚点（轮首 user 行）是否落在分叉点内决定是否带走。
     // 不带走的话分支会话的历史轮只能回落时间戳推导（中止轮还会缺结束时刻）。
     if (row.type === "turn_timing") {
@@ -123,6 +167,49 @@ export async function copyTranscriptForBranch(
       continue;
     }
     dataLines.push(line);
+  }
+  // 分叉目标快照：只写生效的最后一条（清除/无目标不写）。active 在子会话必须
+  // 降级 paused 且把活跃窗口按最后活动时刻结算（不用 Date.now()，否则应用关着
+  // 的时间会被算进目标时长）。非 active 状态原样复制（complete/paused/blocked）。
+  if (preserveGoalState && effectiveGoal) {
+    const now = Date.now();
+    const normalized = normalizeLoadedGoal(effectiveGoal, now);
+    if (normalized) {
+      let copiedGoal: Goal = normalized;
+      if (normalized.status === "active") {
+        const lastActiveAt = Math.min(
+          now,
+          Math.max(
+            normalized.updatedAt,
+            normalized.activeRunStartedAtMs ?? normalized.updatedAt,
+          ),
+        );
+        const settled = suspendGoalClock(normalized, lastActiveAt);
+        // 等用户确认验收标准（active + proposed）并没有循环在跑：保持 active
+        // 但停表，子会话仍显示确认卡片；降级 paused 会藏掉卡片，且「运行中被
+        // 分叉」的停因也是假的。
+        if (normalized.acceptance?.status === "proposed") {
+          const activeCopy: Goal = { ...settled, updatedAt: lastActiveAt };
+          delete activeCopy.pauseReason;
+          copiedGoal = activeCopy;
+        } else {
+          const paused = transitionGoal(settled, "paused", {
+            expectedGoalId: normalized.id,
+            reason: FORK_GOAL_PAUSE_REASON,
+          });
+          copiedGoal = paused
+            ? { ...paused, updatedAt: lastActiveAt }
+            : { ...settled, updatedAt: lastActiveAt };
+        }
+      }
+      const goalLine = JSON.stringify({
+        type: "goal_state",
+        goal: copiedGoal,
+        timestamp: new Date(copiedGoal.updatedAt || now).toISOString(),
+      });
+      const insertAt = Math.max(0, Math.min(effectiveGoalAtLine, dataLines.length));
+      dataLines.splice(insertAt, 0, goalLine);
+    }
   }
   // artifact 收养：硬链被引用的文件到新会话目录，并把复制行里的回执路径
   // 改写过去（父会话删除/淘汰后分叉仍可读）。文件已不存在时保留原路径。

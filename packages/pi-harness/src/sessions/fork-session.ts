@@ -39,6 +39,7 @@ export async function forkSessionCopy(input: {
   }
   const copied = await copyTranscriptForBranch({
     sourceSessionId: sourceId,
+    preserveGoalState: true,
     ...(input.upToSeq !== undefined ? { upToSeq: input.upToSeq } : {}),
   });
   // parentSession = fork 溯源；会话身份用 id 而不是路径。

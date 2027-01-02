@@ -14,7 +14,11 @@ import { sessionInsert, sessionTouch } from "../../src/storage/hostdb";
 import { dispatch } from "../../src/protocol/protocol";
 import { setActiveReqId } from "../../src/protocol/stream";
 import { resolveSession, running } from "../../src/sessions/sessions";
-import { transcriptSeqFloor } from "../../src/sessions/transcript";
+import {
+  readGoalState,
+  scanTranscript,
+  transcriptSeqFloor,
+} from "../../src/sessions/transcript";
 
 const tmp = mkdtempSync(path.join(tmpdir(), "pi-agent-truncate-"));
 const prevIdentityDir = process.env.PI_IDENTITY_DIR;
@@ -256,5 +260,104 @@ describe("truncate_session：校验与守卫", () => {
     });
     expect(last()).toMatchObject({ type: "truncated", removed: 1 });
     expect(running.has("res-1")).toBe(false);
+  });
+});
+
+describe("truncate_session：目标状态与验收时间线回退", () => {
+  const goalRow = (over: Record<string, unknown> = {}) =>
+    JSON.stringify({
+      type: "goal_state",
+      goal: {
+        id: "g-tr",
+        objective: "目标",
+        status: "active",
+        acceptanceMode: "auto",
+        evidencePolicy: "refs",
+        negotiationTurns: 0,
+        startedAt: 1,
+        updatedAt: 2,
+        turnCount: 1,
+        tokensUsed: 10,
+        stallTurns: 0,
+        maxAutoTurns: 300,
+        maxDurationSeconds: 7200,
+        timeUsedSeconds: 0,
+        activeRunStartedAtMs: 1,
+        startedSeq: 0,
+        progress: [],
+        verifications: [],
+        ...over,
+      },
+      timestamp: new Date(0).toISOString(),
+    });
+  const verificationRow = (seq: number, anchorSeq: number) =>
+    JSON.stringify({
+      type: "goal_verification",
+      seq,
+      goalId: "g-tr",
+      iteration: 1,
+      anchorSeq,
+      status: "notSatisfied",
+      passed: false,
+      reason: "reason",
+      at: 2,
+    });
+
+  test("截断到目标创建前：goal_state 与验收行随文件序一起消失", async () => {
+    const id = "tr-goal-before";
+    await seed(
+      id,
+      [
+        header(id),
+        msgRow(0),
+        msgRow(1),
+        goalRow(), // 目标创建行在 seq1 之后
+        msgRow(2),
+        verificationRow(3, 2),
+        msgRow(4),
+      ],
+      4,
+    );
+    expect(readGoalState(id)?.id).toBe("g-tr");
+    await dispatch("tr-g-before", {
+      type: "truncate_session",
+      sessionId: id,
+      beforeSeq: 1,
+    });
+    expect(last()).toMatchObject({ type: "truncated", removed: 3 });
+    expect(readGoalState(id)).toBeUndefined();
+    expect(scanTranscript(id).goalVerifications).toEqual([]);
+    const kept = readFileSync(sessionPath(id), "utf8").trim().split("\n");
+    expect(kept.map((l) => JSON.parse(l).type)).toEqual(["header", "message"]);
+  });
+
+  test("截断到上一条验收之后：保留更早的验收行与目标，丢弃之后的验收行并抬 seq 下限", async () => {
+    const id = "tr-goal-mid";
+    await seed(
+      id,
+      [
+        header(id),
+        msgRow(0),
+        goalRow(),
+        msgRow(1),
+        verificationRow(2, 1),
+        msgRow(3),
+        verificationRow(4, 3),
+        msgRow(5),
+      ],
+      4,
+    );
+    await dispatch("tr-g-mid", {
+      type: "truncate_session",
+      sessionId: id,
+      beforeSeq: 4,
+    });
+    expect(last()).toMatchObject({ type: "truncated", removed: 1 });
+    expect(readGoalState(id)?.id).toBe("g-tr");
+    const scan = scanTranscript(id);
+    expect(scan.messages.map((m) => m.seq)).toEqual([0, 1, 3]);
+    expect(scan.goalVerifications.map((v) => v.seq)).toEqual([2]);
+    // 被删的最高 seq = 5：下一 run 从 6 起号，验收行不占消息计数
+    expect(transcriptSeqFloor(id)).toBe(6);
   });
 });

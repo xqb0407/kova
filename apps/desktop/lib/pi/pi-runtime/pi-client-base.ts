@@ -363,6 +363,11 @@ export class PiClientBase implements PiClient {
   /** 在飞 prompt requestId → sessionId（收尾帧触发即时快照刷新：
    *  prompt 起跑前失败等不走 agent 事件的路径的兜底，阶段 5 随 chunk 流退役） */
   private readonly inflight = new Map<string, string>();
+  /** agent_end 先于 finish 帧到达时收口掉的请求墓碑：reqId → sessionId。
+   *  finish/error 稍后到达仍凭它触发收尾快照刷新（否则 live thread_event 里
+   *  没有快照重建的行——如 goal_verification 分隔线——只能等下次刷新才出现，
+   *  且 runStatus 可能停在 running）。键控请求 id，封顶防无限增长。 */
+  private readonly endedRequests = new Map<string, string>();
   /** 最近快照里的排队请求 id：agent_end 收尾时区分「仍在队列」与「已结束/丢失」，
    *  避免重连后重发命中去重的 prompt 永远占着 inflight 台账 */
   private readonly queuedIds = new Map<string, Set<string>>();
@@ -1270,15 +1275,20 @@ export class PiClientBase implements PiClient {
       return;
     }
     // ---- 收尾帧观察：finish/error 即时拉快照（起跑前失败兜底）----
-    if (this.inflight.size === 0) return;
+    if (this.inflight.size === 0 && this.endedRequests.size === 0) return;
     const requestId = parsed.id;
-    if (!requestId || !this.inflight.has(requestId)) return;
+    if (!requestId) return;
+    const activeSession = this.inflight.get(requestId);
+    const endedSession =
+      activeSession === undefined ? this.endedRequests.get(requestId) : undefined;
+    if (activeSession === undefined && endedSession === undefined) return;
     const type = parsed.chunk?.type;
     // 起跑帧（start）：通知控制器「这条消息真的开跑了」。此前只观察 finish/error，
     // 控制器无从知道某条本地乐观队列条目其实没在服务端排队（空闲直接执行），
     // 那条幽灵永远等不到 queue_update 来清——气泡已渲染、队列条还挂着它。
     if (type === "start") {
-      const sessionId = this.inflight.get(requestId)!;
+      if (activeSession === undefined) return;
+      const sessionId = activeSession;
       // 新轮开跑即清重试态：store 里最多允许残留到上一轮收尾（idle chunk 是
       // 主动清台，这里是被动的二道闸）
       clearRetryState(sessionId);
@@ -1293,12 +1303,20 @@ export class PiClientBase implements PiClient {
       return;
     }
     if (type === "finish" || type === "error") {
-      const sessionId = this.inflight.get(requestId)!;
-      this.inflight.delete(requestId);
-      // 轮收尾清重试态：倒计时是纯直播呈现，结算后不留痕
-      clearRetryState(sessionId);
-      clearModelGateState(sessionId);
-      this.notifyPromptEnd(sessionId, requestId);
+      const sessionId = activeSession ?? endedSession!;
+      if (activeSession !== undefined) {
+        this.inflight.delete(requestId);
+        // 轮收尾清重试态：倒计时是纯直播呈现，结算后不留痕
+        clearRetryState(sessionId);
+        clearModelGateState(sessionId);
+        this.notifyPromptEnd(sessionId, requestId);
+      } else {
+        // agent_end 已收口（并通知过 promptEnd）：不再重复通知，但收尾帧仍须
+        // 触发强制快照刷新，把仅由快照重建的行（验收分隔线/压缩线等）补上屏。
+        this.endedRequests.delete(requestId);
+        clearRetryState(sessionId);
+        clearModelGateState(sessionId);
+      }
       // force：收尾帧是「本轮已结束」的权威信号，快照必须派发——指纹去重
       // 在这里会吞掉自愈（并入退化流等场景 live 的 agent_end 可能缺失，
       // 不强制刷新 runStatus 就永远停在 running，转圈/停止键永挂）
@@ -1308,9 +1326,13 @@ export class PiClientBase implements PiClient {
     // 顶层错误帧（网关转发失败等，无 chunk）：同样终结该 prompt。先拉快照
     // 清掉乐观消息，再把失败原因写进线程错误位，避免消息无声消失。
     if (!type && parsed.type === "error") {
-      const sessionId = this.inflight.get(requestId)!;
-      this.inflight.delete(requestId);
-      this.notifyPromptEnd(sessionId, requestId);
+      const sessionId = activeSession ?? endedSession!;
+      if (activeSession !== undefined) {
+        this.inflight.delete(requestId);
+        this.notifyPromptEnd(sessionId, requestId);
+      } else {
+        this.endedRequests.delete(requestId);
+      }
       const errorText =
         typeof parsed.errorText === "string" && parsed.errorText
           ? parsed.errorText
@@ -1434,6 +1456,11 @@ export class PiClientBase implements PiClient {
         for (const [requestId, sid] of this.inflight) {
           if (sid === sessionId && !queued?.has(requestId)) {
             this.inflight.delete(requestId);
+            this.endedRequests.set(requestId, sessionId);
+            if (this.endedRequests.size > 200) {
+              const oldest = this.endedRequests.keys().next().value;
+              if (oldest !== undefined) this.endedRequests.delete(oldest);
+            }
             this.notifyPromptEnd(sessionId, requestId);
           }
         }
@@ -1833,6 +1860,9 @@ export class PiClientBase implements PiClient {
     }
     for (const [reqId, sid] of this.inflight) {
       if (sid === threadId) this.inflight.delete(reqId);
+    }
+    for (const [reqId, sid] of this.endedRequests) {
+      if (sid === threadId) this.endedRequests.delete(reqId);
     }
   }
 

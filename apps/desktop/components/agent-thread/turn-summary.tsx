@@ -26,6 +26,7 @@ import {
 import { useFoldToggleGuard } from "@/hooks/use-fold-toggle-guard";
 import {
   hasProcessContent,
+  isGoalVerificationOnlyMessage,
   isModelChangeOnlyMessage,
   messageIndexById,
   packTurnSlot,
@@ -209,12 +210,16 @@ export const TurnSlot: FC<{
   const presentation = slot
     ? resolveTurnSlotPresentation(slot, { isEditing, threadRunning })
     : null;
-  // 模型切换分隔线是轮间事件，不走过程折叠：收起态也必须看得见（解释这一轮
-  // 为什么换了模型、缓存为何重建）。压缩线仍按过程记录收进折叠区。
+  // 模型切换/目标验收分隔线是轮间事件，不走过程折叠：收起态也必须看得见
+  // （解释这一轮为什么换了模型、缓存为何重建；验收结果是否通过/下一步）。
+  // 压缩线仍按过程记录收进折叠区。
   const alwaysVisible = useAuiState((s) => {
     const idx = messageIndexById(s.thread.messages, messageId);
     const message = idx >= 0 ? s.thread.messages[idx] : undefined;
-    return message ? isModelChangeOnlyMessage(message) : false;
+    return message
+      ? isModelChangeOnlyMessage(message) ||
+          isGoalVerificationOnlyMessage(message)
+      : false;
   });
   // 同轮相邻 assistant 块：前一条也是 assistant 时说明这是过程续块。它不吃
   // 消息组的 24px 间距——整条渲染（编辑态等）没有 TurnProcess 的 -mt-6 抵消，
@@ -330,6 +335,8 @@ export const TurnSlot: FC<{
       <>{children}</>
     );
   }
+  // 模型切换/目标验收分隔线：轮间事件，收起态与流式态都常显（不走过程折叠）
+  if (alwaysVisible) return <>{children}</>;
   // 正在进行的轮：过程默认展开，但跟随用户的折叠开关——收起后过程块整块卸载，
   // 只剩状态行的「工作中 N 秒」。
   // 合并成一条消息的时代，「正在跑的那一步可见」天然成立——轮末整条渲染，而一轮
@@ -345,8 +352,6 @@ export const TurnSlot: FC<{
       </>
     );
   }
-  // 模型切换分隔线：轮间事件，收起态也常显（不走过程折叠）
-  if (alwaysVisible) return <>{children}</>;
   // 轮中过程 / 压缩分隔线：包进可动画的过程区（收起时整块卸载）
   return (
     <>

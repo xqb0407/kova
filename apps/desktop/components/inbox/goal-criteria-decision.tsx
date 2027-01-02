@@ -34,7 +34,19 @@ export const GoalCriteriaDecision: FC<{
   const [done, setDone] = useState(false);
 
   const acceptance = goal.acceptance;
-  if (!enabled || done || acceptance?.status !== "proposed") return null;
+  // 只有 active + proposed 才是「等你确认后马上开跑」：目标若已 paused（例如
+  // 等确认期间切出了 goal 档，pauseGoalOnModeExit 把 active 转 paused），这里的
+  // 「确认并开始」只会确认契约、不会启动任何循环（kickGoalLoop 不驱动 paused 目标），
+  // 按钮文案就成了谎报。此时条目走「继续」动作：resume 回到 active+proposed，
+  // 决策卡再出现，那才是确认并开始。
+  if (
+    !enabled ||
+    done ||
+    goal.status !== "active" ||
+    acceptance?.status !== "proposed"
+  ) {
+    return null;
+  }
   const criteria = acceptance.items ?? [];
   const target = threadId ?? sessionId ?? "";
   if (!target) return null;

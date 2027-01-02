@@ -1311,6 +1311,67 @@ describe("messageProjection", () => {
     });
   });
 
+  // 目标完成验收分隔线：独立消息，先 flush 收口当前轮，载荷与 get_history
+  // 的 data-goal-verification part 同构；稳定 id 用验收行占用的 __seq
+  it("projects goalVerification as a standalone divider with stable seq id", () => {
+    const out = projectPiThreadMessages(
+      input([
+        { role: "user", content: "开始", timestamp: 1, __seq: 1 },
+        {
+          role: "assistant",
+          content: [{ type: "text", text: "做完了" }],
+          api: "x",
+          provider: "p",
+          model: "m",
+          stopReason: "stop",
+          timestamp: 2,
+          usage: {
+            input: 1,
+            output: 1,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 2,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+          __seq: 2,
+        },
+        {
+          role: "goalVerification",
+          goalId: "g1",
+          iteration: 2,
+          status: "notSatisfied",
+          passed: false,
+          reason: "测试没跑",
+          nextAction: "运行 bun test",
+          verifierModel: "p/m",
+          tokensUsed: 42,
+          timestamp: 3,
+          __seq: 3,
+        },
+        { role: "user", content: "继续", timestamp: 4, __seq: 4 },
+      ]),
+    );
+    expect(out).toHaveLength(4);
+    expect(out[1]!.id).toBe("pi-msg:2");
+    expect(out[2]!.id).toBe("pi-msg:3");
+    expect(out[2]!.role).toBe("assistant");
+    expect(out[2]!.content).toHaveLength(1);
+    expect(contentParts(out[2]!)[0]).toMatchObject({
+      type: "data",
+      name: "goal-verification",
+      data: {
+        goalId: "g1",
+        iteration: 2,
+        status: "notSatisfied",
+        passed: false,
+        reason: "测试没跑",
+        nextAction: "运行 bun test",
+        verifierModel: "p/m",
+        tokensUsed: 42,
+      },
+    });
+  });
+
   it("renders display:true custom messages and hides display:false", () => {
     const out = projectPiThreadMessages(
       input([

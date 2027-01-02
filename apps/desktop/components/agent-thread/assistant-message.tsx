@@ -52,6 +52,10 @@ import {
   isTruncationStoppedMessageState,
 } from "./truncation-marker";
 import {
+  GoalVerificationDivider,
+  goalVerificationDataFromMessage,
+} from "./goal-verification-divider";
+import {
   collectProcessTexts,
   getFirstReasoningMessageIdInTurn,
   hasProcessContent,
@@ -578,6 +582,11 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
   // 「连续输出截断，任务已中止」（data-truncation-stopped part，同款机制）：
   // 自动续跑预算烧到头的截断回复，任务实际停在半路而非正常完成
   const truncationStopped = useAuiState(isTruncationStoppedMessageState);
+  // 目标完成验收分隔线（data goal-verification part，未注册 data UI）：在
+  // 折叠区/操作栏之外渲染，四态都常显（未通过原因 + 下一步一眼可见）
+  const goalVerification = useAuiState((s) =>
+    goalVerificationDataFromMessage(s.message),
+  );
   // 操作栏槽位：footer 那 30px 是给悬浮操作栏（复制/重试/更多）预留的高度，
   // 但它只在「本轮收尾且已停止流式」的消息上真的画得出来（见 AssistantActionBar
   // 的 return null 分支）。此前每条消息都占着：投影按 part 数切块后一轮有好几条
@@ -1010,7 +1019,10 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
               }
               case "indicator":
                 return <AssistantWorkingIndicator />;
-              case "data":
+              case "data": {
+                const dataName = (part as { name?: string }).name;
+                // 目标验收分隔线由消息尾部常显区块渲染（折叠区之外），这里不画
+                if (dataName === "goal-verification") return <></>;
                 // 崩溃轮的错误占位必须常显：它就是那条消息唯一的内容
                 if ((part as { name?: string }).name === "errorAttribution")
                   return <TurnErrorCard data={(part as { data?: unknown }).data} />;
@@ -1026,6 +1038,7 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
                   if (callId && generateImageCallIds.has(callId)) return <></>;
                 }
                 return part.dataRendererUI;
+              }
               default:
                 return null;
             }
@@ -1114,6 +1127,11 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
       {showTruncationMarker && (
         <div className="ml-2">
           <TruncationStoppedMarker />
+        </div>
+      )}
+      {goalVerification && !onlyProcess && (
+        <div className="ml-2">
+          <GoalVerificationDivider data={goalVerification} />
         </div>
       )}
     </MessagePrimitive.Root>

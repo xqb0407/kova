@@ -13,7 +13,7 @@ import { arr, bool, map, obj, opt, str } from "@earendil-works/pi-schema";
 import type { AgentMessage, AgentTool } from "@earendil-works/pi-agent-core";
 import { join } from "node:path";
 import { sendEventChunk } from "../protocol/stream";
-import { appendGoalStateRow, readGoalState } from "../sessions/transcript";
+import { appendGoalStateRow, appendGoalVerificationRow, readGoalState } from "../sessions/transcript";
 import { sessionPrefsSet } from "../storage/hostdb";
 import { sessionsDirRoot } from "../storage/storage";
 import { logAt } from "../log";
@@ -34,6 +34,7 @@ import {
   MAX_GOAL_SUMMARY_LENGTH,
   acceptanceFeedback,
   appendGoalProgress,
+  appendGoalVerification,
   autoConfirmCriteria,
   buildGoalTurnSummary,
   confirmCriteria,
@@ -64,6 +65,10 @@ import {
   type GoalEvidenceRef,
 } from "./goal-state";
 import { resumeGoal, pauseForUserInput, decideContinuation } from "./goal-continuation";
+import {
+  buildGoalVerificationRecord,
+  verifyGoalCompletion,
+} from "./goal-verifier";
 import {
   clearGoalEvidence,
   dropGoalEvidence,
@@ -162,16 +167,24 @@ export function restoreGoal(threadId: string, sessionId: string): void {
   // 渲染它），还想确认的用户得先点一次「继续」。保持原样。
   const waitingForConfirmation =
     restored.status === "active" && restored.acceptance?.status === "proposed";
+  // 进程被杀时的最后活动时刻：updatedAt 在每次 turn_end 结算 / 状态迁移时推进。
+  // 不能用 Date.now() 结算 active 窗口——那会把应用关着的一整夜都算成目标的
+  // 活跃时长，早上重启后一点「继续」就立刻撞时长上限（实际只跑了几分钟）。
+  const lastActiveAt = Math.min(
+    Date.now(),
+    Math.max(restored.updatedAt, restored.activeRunStartedAtMs ?? restored.updatedAt),
+  );
+  // 正常路径下 proposed 已经停表；若进程恰好在「提议提交后、turn_end 之前」
+  // 被杀，窗口还开着，同样按最后活动时刻结算（不能把停机时长算进预算）。
+  const settled = suspendGoalClock(restored, lastActiveAt);
   const goal: Goal =
     restored.status === "active" && !waitingForConfirmation
-      ? (transitionGoal(restored, "paused", {
+      ? (transitionGoal(settled, "paused", {
           expectedGoalId: restored.id,
           reason: "sidecar restarted while the goal was running",
-        }) ?? restored)
+        }) ?? settled)
       : waitingForConfirmation
-        ? // 正常路径下 proposed 已经停表；若进程恰好在「提议提交后、turn_end
-          // 之前」被杀，窗口还开着，按提议时刻结算（不能把停机时长算进预算）
-          suspendGoalClock(restored, restored.updatedAt)
+        ? settled
         : restored;
   goals.set(threadId, goal);
   // 证据台账从同一份 JSONL 回放：重启后模型不必重新跑一遍已经验证过的命令。
@@ -192,10 +205,88 @@ export function restoreGoal(threadId: string, sessionId: string): void {
 
 /* ------------------------------ 变更出口 ------------------------------ */
 
+/**
+ * 丢弃 followUp 队列里尚未消费的自动续跑注入（旧目标的 goal-continue / 协商注入）。
+ *
+ * pi-agent-core 的 followUp 队列是 FIFO，且只在 agent「即将自然收尾」（本轮没有
+ * 工具调用、也没有 steering 消息）时才排空一次。目标模式每个 turn_end 都会塞一条
+ * 续跑消息，而长任务里模型常常连续几十上百轮都在调工具，内层循环一直不自然收尾，
+ * 队列于是越积越多（实测单个目标攒了两百多条）。等目标完成/暂停/清除、切出 goal
+ * 档或用户 Stop 之后，这些历史注入仍会被逐条消费，表现就是「目标模式都关了，还在
+ * 不断收到 [[goal-continue]]（turn 3、turn 4…）」的僵尸续跑。
+ *
+ * 所以任何目标状态提交都先丢掉旧队列：active 的下一轮续跑由 continueGoalTurn 在
+ * 提交之后重新放入一条最新消息（队列里至多保持一条），终态则一条都不留。
+ */
+export function clearPendingGoalContinuation(run: Running): void {
+  // 单测 fake run 可能只实现了 followUp；真实 Agent 恒有 clearFollowUpQueue
+  run.agent.clearFollowUpQueue?.();
+}
+
+/**
+ * 会进入系统提示词/工具表的目标字段签名。
+ *
+ * 进度、轮次、token 等只影响状态条/续跑文本的字段刻意不在内：它们每轮都变，
+ * 放进签名会让系统提示词每轮重建（前缀缓存全废）。只有契约/状态/原文变化才需要
+ * 重建上下文（状态块从「进行中」切换成暂停/完成，或工具表随契约阶段增删）。
+ */
+function goalPromptSignature(goal: Goal | undefined): string {
+  if (!goal) return "";
+  const acceptance = goal.acceptance;
+  return JSON.stringify([
+    goal.id,
+    goal.objective,
+    goal.status,
+    acceptance?.status ?? "",
+    acceptance?.status === "proposed" || acceptance?.status === "confirmed"
+      ? acceptance.items
+      : null,
+    acceptance?.status === "pending" || acceptance?.status === "proposed"
+      ? (acceptance.feedback ?? "")
+      : "",
+  ]);
+}
+
+/**
+ * 把一次验收结果同时写入 session 的时间线行（占 seq，前端会话内分隔线用）。
+ * goal.verifications 快照给当前目标 UI/续跑用；这条行让「目标被清除/重启/回放」
+ * 之后时间线仍能重建验证分隔线。
+ */
+function appendGoalVerificationTimeline(
+  run: Running,
+  goalId: string,
+  record: ReturnType<typeof buildGoalVerificationRecord>,
+): void {
+  if (!run.sessionId) return;
+  const seq = run.jsonlSeq++;
+  const anchorSeq = record.anchorSeq ?? (seq > 0 ? seq - 1 : 0);
+  try {
+    appendGoalVerificationRow(run.sessionId, {
+      seq,
+      goalId,
+      iteration: record.iteration,
+      anchorSeq,
+      status: record.status,
+      passed: record.passed,
+      reason: record.reason,
+      ...(record.nextAction ? { nextAction: record.nextAction } : {}),
+      ...(record.verifierModel ? { verifierModel: record.verifierModel } : {}),
+      ...(record.tokensUsed !== undefined ? { tokensUsed: record.tokensUsed } : {}),
+      at: record.at,
+    });
+  } catch {
+    // 时间线行落盘失败不阻断完成判定：Goal.verifications 内存/状态行仍在
+  }
+}
+
 /** 落盘 + 广播的唯一出口。任何一路失败都不影响内存状态。 */
 export function commitGoal(run: Running, goal: Goal | undefined): void {
   const threadId = run.threadId;
   const previous = goals.get(threadId);
+  const promptChanged = goalPromptSignature(previous) !== goalPromptSignature(goal);
+  // 目标每次提交都让队列里的旧续跑失效：不清掉就会随 turn_end 逐轮堆积、在终态
+  // 或切档后回放成僵尸续跑（见 clearPendingGoalContinuation）
+  clearPendingGoalContinuation(run);
   if (goal) {
     goals.set(threadId, goal);
   } else {
@@ -204,6 +295,10 @@ export function commitGoal(run: Running, goal: Goal | undefined): void {
     // 在这里统一回收，避免台账跟着线程一直留在内存里。
     dropGoalEvidence(threadId);
   }
+  // 目标块/工具表随契约阶段与状态变化：pause/complete/clear 之后当前轮还没结束
+  // 时，模型下一个请求必须立刻看到新盘面（否则会继续按「目标 active、自动续跑」
+  // 的纪律埋头干活）。进度类提交签名不变，不触发重建（保护前缀缓存）。
+  if (promptChanged) refreshGoalContext(run);
   if (run.sessionId) {
     try {
       appendGoalStateRow(run.sessionId, goal ?? null);
@@ -298,6 +393,7 @@ export function goalStatePayload(threadId: string): GoalState {
       acceptanceMode: goal.acceptanceMode,
       evidencePolicy: goal.evidencePolicy,
       progress: goal.progress,
+      verifications: goal.verifications ?? [],
       tokensUsed: goal.tokensUsed,
       startedAt: goal.startedAt,
       updatedAt: goal.updatedAt,
@@ -384,7 +480,6 @@ export function resume(run: Running): Goal | undefined {
   if (!goal) return undefined;
   const next = resumeGoal(goal);
   commitGoal(run, next);
-  refreshGoalContext(run);
   return next;
 }
 
@@ -410,7 +505,6 @@ export function setGoalObjective(run: Running, raw: string): Goal | undefined {
   clearGoalEvidence(run.threadId);
   const settled = resetSafetyEpoch(next);
   commitGoal(run, settled);
-  refreshGoalContext(run);
   return settled;
 }
 
@@ -426,7 +520,6 @@ export function confirmGoalCriteria(run: Running): Goal | undefined {
   const next = confirmCriteria(goal);
   if (!next) return undefined;
   commitGoal(run, next);
-  refreshGoalContext(run);
   return next;
 }
 
@@ -440,7 +533,6 @@ export function setGoalCriteria(run: Running, raw: unknown): Goal | undefined {
   const next = replaceCriteria(goal, raw);
   if (!next) return undefined;
   commitGoal(run, next);
-  refreshGoalContext(run);
   return next;
 }
 
@@ -451,7 +543,6 @@ export function rejectGoalCriteria(run: Running, feedback?: string): Goal | unde
   const next = rejectCriteria(goal, feedback);
   if (!next) return undefined;
   commitGoal(run, next);
-  refreshGoalContext(run);
   return next;
 }
 
@@ -462,7 +553,6 @@ export function skipGoalCriteria(run: Running): Goal | undefined {
   const next = skipCriteria(goal);
   if (!next) return undefined;
   commitGoal(run, next);
-  refreshGoalContext(run);
   return next;
 }
 
@@ -578,6 +668,9 @@ function resolveGoalCreationPrefs(
  * 切回来还能接着做。
  */
 export function pauseGoalOnModeExit(run: Running): void {
+  // 即使目标早已是 paused/complete、或者根本没有目标，队列里也可能留着上一轮注入
+  // 的续跑消息：切出 goal 档必须一并丢弃，否则它们在 agent 档仍会被循环消费。
+  clearPendingGoalContinuation(run);
   const goal = goals.get(run.threadId);
   if (goal && goal.status === "active") {
     const paused = transitionGoal(goal, "paused", {
@@ -712,11 +805,26 @@ export function continueGoalTurn(
   opts: { queuedUserInput?: boolean; retryableStreamBreak?: boolean } = {},
 ): AgentMessage | undefined {
   const current = goals.get(run.threadId);
-  if (!current) return;
+  if (!current) {
+    // 目标已被清除：队列里残留的旧续跑也不能再消费
+    clearPendingGoalContinuation(run);
+    return;
+  }
   // 上下文溢出：协议层马上会用同一文本压缩后重跑这一轮。这里既不能结算（会把
   // 一次失败尝试当成一轮，并按 stopReason=error 把目标暂停），也不能注入续跑。
   // usagePending 留在累加器里，等重跑那一轮的 turn_end 一起结算。
   if (run.pendingOverflowRecovery) return;
+  // 这轮是否属于目标：active 轮当然算；complete/blocked 在本轮工具调用里刚结算的
+  // 那一轮也要留下最后一条进度与 token。暂停/受阻期间用户在 goal 档聊的天不属于
+  // 目标——不记进度、不写状态行/产物，也不能把 token 增量带进之后 resume 的账。
+  const settledInThisTurn =
+    (current.status === "complete" || current.status === "blocked") &&
+    (run.turnStartedAt === undefined || current.updatedAt >= run.turnStartedAt);
+  if (current.status !== "active" && !settledInThisTurn) {
+    run.usagePending = 0;
+    clearPendingGoalContinuation(run);
+    return;
+  }
   // 进度先入账：完成/暂停的最后一轮也要留下「这轮做了什么」，否则条上永远
   // 停在上一轮。append 后再判定，decision 里 spread 的 goal 会带着这条进度。
   const goal = appendGoalProgress(
@@ -755,6 +863,27 @@ export function continueGoalTurn(
   if (opts.retryableStreamBreak) return decision.message;
   run.agent.followUp(decision.message);
   return undefined;
+}
+
+const CRITERIA_CONFIRM_TEXTS = new Set([
+  "确认", "确认标准", "确认并开始", "确认开始", "同意", "可以", "好", "好的",
+  "没问题", "开始", "开始吧", "通过", "就这样", "行",
+  "ok", "okay", "yes", "confirm", "confirmed", "approve", "approved",
+  "proceed", "start", "go", "lgtm", "looksgood",
+]);
+
+/**
+ * 用户在「待确认验收标准」时是不是只回了一句明确同意。
+ *
+ * 必须是整条消息（去空白与标点后）命中，带任何补充说明（「确认，但第 2 条改一下」）
+ * 都走 feedback 驳回路径——否则半句意见会被当成确认，用户没机会改标准。
+ */
+export function isCriteriaConfirmationText(raw: string): boolean {
+  const normalized = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[\s\p{P}\p{S}]+/gu, "");
+  return normalized.length > 0 && CRITERIA_CONFIRM_TEXTS.has(normalized);
 }
 
 /**
@@ -823,21 +952,28 @@ export function syncGoalOnUserPrompt(
         maxDurationSeconds,
       }),
     );
-    // steer 进来时这一轮已经在跑，系统提示词可能还是「没有目标」；刷新一次让
-    // 模型立刻拿到目标块与协商纪律（普通轮随后也会由 syncRunPrompt 重排）。
-    refreshGoalContext(run);
+    // steer 进来时这一轮已经在跑：commitGoal 检测到目标签名变化会重建提示词，
+    // 模型下一个请求立刻拿到目标块与协商纪律（普通轮随后也会由 syncRunPrompt 重排）。
     return;
   }
   // 目标标准还没定下来时，用户这条消息是**对标准的意见**，不是接管目标。
   // 分叉点很实际：用户看着待确认的清单回一句「第 2 条不对」，那是在改契约；
   // 按接管处理会把刚提交的标准连目标一起挂起，用户还得再点一次「继续」
   if (current.status === "active" && current.acceptance?.status === "proposed") {
+    // 用户直接回「确认 / 好的 / 开始吧」：视同点了确认卡片，而不是驳回意见。
+    // 按 feedback 处理会把刚看到的标准退回重提，用户会觉得「我说确认了它还在问」。
+    if (isCriteriaConfirmationText(rawText)) {
+      const confirmed = confirmCriteria(current, "user");
+      if (confirmed) {
+        commitGoal(run, resumeGoalClock(confirmed));
+        return;
+      }
+    }
     const revised = acceptanceFeedback(current, rawText);
     if (revised) {
       // proposed 期间时钟是停的；用户既然回了意见，协商重新开始，计时也该重开。
       //（UI 驳回路径走 kickGoalLoop → prepareGoalForContinuation，这里补上聊天路径）
       commitGoal(run, resumeGoalClock(revised));
-      refreshGoalContext(run);
     }
     return;
   }
@@ -853,10 +989,9 @@ export function syncGoalOnUserPrompt(
   if (current.status !== "active") return;
   const paused = pauseForUserInput(current);
   if (paused !== current) {
+    // steer 路径：这一轮还在飞，commitGoal 检测到 paused 会重建系统提示词，
+    // 模型下一个请求立刻看到「已暂停」，不再按自治纪律埋头干活。
     commitGoal(run, paused);
-    // steer 路径：这一轮还在飞，系统提示词如果不换，模型会继续按「目标 active、
-    // 自动续跑」的纪律埋头干活，直到轮末才停——与条上的「已暂停」自相矛盾。
-    refreshGoalContext(run);
   }
 }
 
@@ -886,11 +1021,13 @@ function staleRejection(requestedId: unknown, current?: Goal): string {
   return "";
 }
 
-/** 说"没做完"的完成摘要不该被接受为完成——正则粗筛，只做兜底不做主力 */
+/** 说"没做完"的完成摘要不该被接受为完成——正则粗筛，只做兜底不做主力。
+ *  带明确否定的肯定短语（no remaining work / not still failing）用定长
+ *  lookbehind 排除，否则「全部完成，已无剩余工作」会被当成没做完拒绝。 */
 const INCOMPLETE_CLAIM_PATTERNS: readonly RegExp[] = [
   /(?<!could\s)\bnot\s+(?:yet\s+)?(?:complete|completed|done|finished)\b/i,
-  /\bstill\s+(?:incomplete|failing|fails?)\b/i,
-  /\bremaining\s+work\b/i,
+  /(?<!\bno\s)(?<!\bnot\s)\bstill\s+(?:incomplete|failing|fails?)\b/i,
+  /(?<!\bno\s)(?<!\bnot\s)(?<!\bzero\s)\bremaining\s+work\b/i,
 ];
 
 /**
@@ -1063,7 +1200,6 @@ function buildProposeTool(run: Running): AgentTool {
         current.acceptanceMode === "auto" ? autoConfirmCriteria(proposed) : undefined;
       const next = autoConfirmed ?? proposed;
       commitGoal(run, next);
-      if (autoConfirmed) refreshGoalContext(run);
       const a = next.acceptance as { items: { id: string; text: string }[] };
       return textResult(
         [
@@ -1348,15 +1484,122 @@ function buildCompleteTool(run: Running): AgentTool {
       if (INCOMPLETE_CLAIM_PATTERNS.some((p) => p.test(summary))) {
         return textResult(
           "goal_complete rejected: the summary says the work is not complete. " +
-            "Either finish it and call again, or call goal_blocked if you are genuinely stuck.",
+            "Either finish it and call goal_complete again, or call goal_blocked if you are genuinely stuck.",
           { goal_id: requestedId },
         );
       }
-      const done = transitionGoal(current!, "complete", {
+      // 独立完成验收：确定性门槛（对账/证据/摘要）都过了之后，再让一次无工具模型调用
+      // 判断目标是否真的完成。没模型（fake run/测试）或 hook 返回 undefined 时跳过，
+      // 保持旧行为；不能把验证失败当成完成（notSatisfied/cancelled），也不能让验证期间
+      // 的目标替换/Stop 被 await 前的旧快照绕过。
+      // 锚点取 await 前的水位：assistant 的 goal_complete 消息已在工具执行前持久化，
+      // 等待期间若有别的行推进 jsonlSeq，不能被算成验收分隔线的锚点。
+      const verificationAnchorSeq = run.jsonlSeq > 0 ? run.jsonlSeq - 1 : undefined;
+      const beforeVerificationSignature = goalPromptSignature(current!);
+      const verificationDecision = await verifyGoalCompletion({
+        run,
+        goal: current!,
+      });
+      if (verificationDecision !== undefined) {
+        const latest = goals.get(run.threadId);
+        if (
+          run.stopRequested ||
+          run.mode !== "goal" ||
+          !latest ||
+          latest.id !== current!.id ||
+          latest.status !== "active" ||
+          // 验证 await 期间 objective/验收标准被改：裁判评的是旧契约，不能拿来结算新盘面
+          goalPromptSignature(latest) !== beforeVerificationSignature
+        ) {
+          return textResult(
+            "goal_complete rejected: the goal state changed while completion was being verified. " +
+              "Verify the current state and call goal_complete again if the goal is still active.",
+            { goal_id: requestedId },
+          );
+        }
+        const record = buildGoalVerificationRecord(latest, verificationDecision, {
+          ...(verificationAnchorSeq !== undefined
+            ? { anchorSeq: verificationAnchorSeq }
+            : {}),
+        });
+        const verifierTokens = Math.max(0, verificationDecision.tokensUsed ?? 0);
+        const withVerification = appendGoalVerification(
+          verifierTokens > 0
+            ? { ...latest, tokensUsed: latest.tokensUsed + verifierTokens }
+            : latest,
+          record,
+        );
+        appendGoalVerificationTimeline(run, latest.id, record);
+        if (verificationDecision.status === "cancelled" || !verificationDecision.passed) {
+          // notSatisfied 不是终态：目标保持 active，原因与下一步回给模型继续干；
+          // cancelled 同样不完成（Stop 流程会在轮末暂停目标）。
+          commitGoal(run, withVerification);
+          if (verificationDecision.status === "cancelled") {
+            return textResult(
+              "goal_complete rejected: completion verification was cancelled before a verdict. " +
+                "Call goal_complete again when the goal is ready to verify.",
+              { goal_id: requestedId, verification: record },
+            );
+          }
+          return textResult(
+            [
+              "goal_complete rejected: the completion verifier did not accept the goal as complete.",
+              `Reason: ${verificationDecision.reason}`,
+              ...(verificationDecision.nextAction
+                ? [`Next action: ${verificationDecision.nextAction}`]
+                : []),
+              "",
+              "Keep working on the gap above, then call goal_complete again once it is verified.",
+            ].join("\n"),
+            { goal_id: requestedId, verification: record },
+          );
+        }
+        const done = transitionGoal(withVerification, "complete", {
+          expectedGoalId: String(requestedId),
+          summary,
+        });
+        if (!done) {
+          return textResult(staleRejection(requestedId, latest), { goal_id: requestedId });
+        }
+        commitGoal(run, audit ? { ...done, completionAudit: audit } : done);
+        // 完成是终态：必须终止当前 turn。否则模型会在同一轮里继续请求，
+        // 此时 complete 工具已从工具表移除，它只会反复撞「工具不存在」。
+        return textResult(
+          `Goal complete: ${summary}`,
+          {
+            goal: done.objective,
+            summary,
+            ...(audit ? { audit } : {}),
+            verification: record,
+          },
+          true,
+        );
+      }
+      // 无模型/跳过 verifier 的路径同样在 await 后重读最新盘面：verifyGoalCompletion
+      // 是 async（即使同步返回也会让出 microtask），期间目标可能被停止/替换/清除。
+      const latestLegacy = goals.get(run.threadId);
+      if (run.stopRequested || run.mode !== "goal") {
+        return textResult(
+          "goal_complete rejected: the goal state changed while completion was being verified.",
+          { goal_id: requestedId },
+        );
+      }
+      if (
+        !latestLegacy ||
+        latestLegacy.id !== current!.id ||
+        latestLegacy.status !== "active"
+      ) {
+        return textResult(
+          staleRejection(requestedId, latestLegacy) ||
+            "goal_complete rejected: the goal is no longer active.",
+          { goal_id: requestedId },
+        );
+      }
+      const done = transitionGoal(latestLegacy, "complete", {
         expectedGoalId: String(requestedId),
         summary,
       });
-      if (!done) return textResult(staleRejection(requestedId, current), { goal_id: requestedId });
+      if (!done) return textResult(staleRejection(requestedId, latestLegacy), { goal_id: requestedId });
       commitGoal(run, audit ? { ...done, completionAudit: audit } : done);
       // 完成是终态：必须终止当前 turn。否则模型会在同一轮里继续请求，
       // 此时 complete 工具已从工具表移除，它只会反复撞「工具不存在」。

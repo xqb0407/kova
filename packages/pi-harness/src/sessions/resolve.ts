@@ -1490,6 +1490,10 @@ export async function resolveSession(
     }
     let maxSeq = -1;
     for (const t of transcript) maxSeq = Math.max(maxSeq, t.seq);
+    // 验收时间线行同样占用会话 seq 号段（可能排在最后一条消息之后：工具结果尚未
+    // 落盘/分叉截断等）。不计入高水位的话，下一次物化会把同一个 seq 发给新消息，
+    // 造成重复号与消息 id 撞车。
+    for (const v of scan.goalVerifications) maxSeq = Math.max(maxSeq, v.seq);
     if (checkpoint) {
       maxSeq = Math.max(maxSeq, checkpoint.seq);
       compactionGeneration = checkpointGeneration(checkpoint.details);

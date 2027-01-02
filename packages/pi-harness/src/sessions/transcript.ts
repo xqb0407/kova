@@ -132,6 +132,27 @@ export type TurnTimingRow = {
   interrupted?: boolean;
 };
 
+/**
+ * 目标完成验收时间线行（占 seq，与消息/压缩共用单调号段）。
+ *
+ * 为什么占 seq：snapshot 要把它和消息一样按 seq 归并/增量下发，前端也需要稳定
+ * 的消息 id；不占 seq 的 turn_timing 只做元数据，无法在消息流里定位一条分隔线。
+ * anchorSeq 指向触发验收的 assistant 消息 seq（兼容旧消费方按锚点定位）。
+ */
+export type GoalVerificationRow = {
+  seq: number;
+  goalId: string;
+  iteration: number;
+  anchorSeq: number;
+  status: "passed" | "notSatisfied" | "failedOpen" | "cancelled";
+  passed: boolean;
+  reason: string;
+  nextAction?: string;
+  verifierModel?: string;
+  tokensUsed?: number;
+  at: number;
+};
+
 /* --------------------- 内容块形状归一（畸形块的唯一闸口） ---------------------
  * 一条 {type:"text"}（text 缺失，JSON 里就是没有这个键）的块会毒死整条会话：
  * 它一旦进了 state.messages，每次请求前的上下文估算（pi-ai estimate.js 的
@@ -247,6 +268,8 @@ export type TranscriptScan = {
   modelChanges: ModelChangeRow[];
   /** 每轮权威工时（按 anchorSeq last-wins；分页快照按窗口过滤后下发） */
   turnTimings: TurnTimingRow[];
+  /** 目标完成验收时间线（占 seq，按 seq 升序；用于会话内验证分隔线） */
+  goalVerifications: GoalVerificationRow[];
   /** 最后一条运行账本行（last-wins；null = 旧会话或从未记录） */
   runState: RunStateRow | null;
   /** 任务清单快照（todos 行，last-wins；null = 旧会话还没有该行） */
@@ -323,6 +346,7 @@ type RawScanState = {
   pendingById: Map<string, PendingInteraction>;
   rawModelChanges: ModelChangeRow[];
   turnTimingsByAnchor: Map<number, TurnTimingRow>;
+  goalVerifications: GoalVerificationRow[];
   model: TranscriptScan["model"];
   thinkingLevel: string | null;
   name: string | null;
@@ -342,6 +366,7 @@ function emptyRawScanState(): RawScanState {
     pendingById: new Map(),
     rawModelChanges: [],
     turnTimingsByAnchor: new Map(),
+    goalVerifications: [],
     model: null,
     thinkingLevel: null,
     name: null,
@@ -399,10 +424,71 @@ function emptyTranscriptScan(): TranscriptScan {
     name: null,
     modelChanges: [],
     turnTimings: [],
+    goalVerifications: [],
     runState: null,
     todos: null,
     legacyTodos: null,
     header: {},
+  };
+}
+
+/** 规整一条 goal_verification 行；形状不符返回 undefined（旧端/坏行忽略） */
+function normalizeGoalVerificationRow(row: any): GoalVerificationRow | undefined {
+  if (!row || typeof row !== "object") return undefined;
+  if (
+    typeof row.seq !== "number" ||
+    !Number.isSafeInteger(row.seq) ||
+    row.seq < 0 ||
+    typeof row.goalId !== "string" ||
+    !row.goalId
+  ) {
+    return undefined;
+  }
+  if (
+    typeof row.iteration !== "number" ||
+    !Number.isSafeInteger(row.iteration) ||
+    row.iteration < 1
+  ) {
+    return undefined;
+  }
+  if (
+    row.status !== "passed" &&
+    row.status !== "notSatisfied" &&
+    row.status !== "failedOpen" &&
+    row.status !== "cancelled"
+  ) {
+    return undefined;
+  }
+  if (typeof row.passed !== "boolean" || typeof row.reason !== "string") return undefined;
+  if (typeof row.at !== "number" || !Number.isFinite(row.at)) return undefined;
+  const anchorSeq =
+    typeof row.anchorSeq === "number" &&
+    Number.isSafeInteger(row.anchorSeq) &&
+    row.anchorSeq >= 0
+      ? row.anchorSeq
+      : row.seq > 0
+        ? row.seq - 1
+        : 0;
+  return {
+    seq: row.seq,
+    goalId: row.goalId,
+    iteration: row.iteration,
+    anchorSeq,
+    status: row.status,
+    passed: row.passed,
+    reason: row.reason,
+    ...(typeof row.nextAction === "string" && row.nextAction
+      ? { nextAction: row.nextAction }
+      : {}),
+    ...(typeof row.verifierModel === "string" && row.verifierModel
+      ? { verifierModel: row.verifierModel }
+      : {}),
+    ...(typeof row.tokensUsed === "number" &&
+    Number.isFinite(row.tokensUsed) &&
+    row.tokensUsed >= 0
+      ? { tokensUsed: Math.floor(row.tokensUsed) }
+      : {}),
+    at: row.at,
   };
 }
 
@@ -501,6 +587,16 @@ function applyTranscriptRow(state: RawScanState, row: any, sessionId: string): v
     }
     return;
   }
+  // 目标完成验收行（占 seq）：按文件序累积，畸形行忽略。
+  if (row?.type === "goal_verification") {
+    const parsed = normalizeGoalVerificationRow(row);
+    if (parsed) {
+      state.goalVerifications.push(parsed);
+      state.lastSeq =
+        state.lastSeq === null ? parsed.seq : Math.max(state.lastSeq, parsed.seq);
+    }
+    return;
+  }
   if (typeof row?.seq !== "number") return;
   state.lastSeq = state.lastSeq === null ? row.seq : Math.max(state.lastSeq, row.seq);
   if (row.type === "message" && row.agent) {
@@ -579,6 +675,9 @@ function buildFrozenScan(state: RawScanState): TranscriptScan {
   const turnTimings = [...state.turnTimingsByAnchor.values()].sort(
     (a, b) => a.anchorSeq - b.anchorSeq,
   );
+  const goalVerifications = state.goalVerifications
+    .slice()
+    .sort((a, b) => a.seq - b.seq);
   const header = { ...state.header };
   const result: TranscriptScan = {
     messages,
@@ -589,6 +688,7 @@ function buildFrozenScan(state: RawScanState): TranscriptScan {
     name: state.name,
     modelChanges: visibleModelChanges,
     turnTimings,
+    goalVerifications,
     runState: state.runState,
     todos: state.todos,
     legacyTodos: state.legacyTodos,
@@ -600,6 +700,7 @@ function buildFrozenScan(state: RawScanState): TranscriptScan {
   Object.freeze(pending);
   Object.freeze(visibleModelChanges);
   Object.freeze(turnTimings);
+  Object.freeze(goalVerifications);
   Object.freeze(header);
   return Object.freeze(result) as TranscriptScan;
 }
@@ -1810,6 +1911,14 @@ export function appendGoalStateRow(
   });
 }
 
+/** 追加一条目标验收时间线行（占 seq，调用方负责取号并递增 run.jsonlSeq） */
+export function appendGoalVerificationRow(
+  sessionId: string,
+  row: GoalVerificationRow,
+): void {
+  appendSettingRow(sessionId, { type: "goal_verification", ...row });
+}
+
 /**
  * 从转录回放目标状态（无行 = 无目标）。
  * 畸形行不抛：normalizeLoadedGoal 整条判废，调用方按「无目标」处理——比让一条
@@ -2173,6 +2282,33 @@ export function historyToUiMessages(
     const msg = rows[i].agent;
     // 辅助会话继承的父历史只喂养模型，不上屏（与 live 流同一行级约定）
     if (rows[i].hidden === true) continue;
+    // 目标完成验收时间线行（占 seq）：由 get_history 合并进 rows，渲染为独立分隔线消息
+    if ((msg.role as string) === "goalVerification") {
+      const v = msg as unknown as GoalVerificationRow;
+      messages.push({
+        id: `msg-${seq}`,
+        role: "assistant",
+        parts: [
+          {
+            type: "data-goal-verification",
+            id: `gv-${seq}`,
+            data: {
+              goalId: v.goalId,
+              iteration: v.iteration,
+              status: v.status,
+              passed: v.passed,
+              reason: v.reason,
+              ...(v.nextAction ? { nextAction: v.nextAction } : {}),
+              ...(v.verifierModel ? { verifierModel: v.verifierModel } : {}),
+              ...(v.tokensUsed !== undefined ? { tokensUsed: v.tokensUsed } : {}),
+            },
+          } as UIMessage["parts"][number],
+        ],
+        ...(Number.isFinite(v.at) ? { metadata: { createdAt: v.at } } : {}),
+      });
+      srcSeqs.push(seq);
+      continue;
+    }
     // 消息 id 用 seq 而不是行下标：分页窗（beforeSeq 往后翻）里两窗的下标都从
     // 0 起、下标 id 必撞号，seq 会话内唯一（§6）。时间戳（ms）随 metadata 下发，
     // 前端折算每轮耗时（用户行≈轮初、assistant 行≈轮末）

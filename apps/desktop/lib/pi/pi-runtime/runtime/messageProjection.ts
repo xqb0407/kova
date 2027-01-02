@@ -88,6 +88,7 @@ import type {
   PiBranchSummaryMessage,
   PiCompactionSummaryMessage,
   PiCustomMessage,
+  PiGoalVerificationMessage,
   PiHostUiRequest,
   PiModelChangeMessage,
   PiToolResultContent,
@@ -1179,6 +1180,28 @@ const projectFrom = (
         break;
       }
 
+      case "goalVerification": {
+        // 目标完成验收分隔线：独立消息（先 flush 收口当前轮），由
+        // AssistantMessage 在折叠区之外渲染（part 本身不就地渲染），
+        // 与 get_history 的 data-goal-verification part 载荷同构。
+        flush(false, index);
+        const m = message as PiGoalVerificationMessage;
+        emit(
+          standaloneData(idIndex, m, "goal-verification", {
+            goalId: m.goalId,
+            iteration: m.iteration,
+            status: m.status,
+            passed: m.passed,
+            reason: m.reason,
+            ...(m.nextAction ? { nextAction: m.nextAction } : {}),
+            ...(m.verifierModel ? { verifierModel: m.verifierModel } : {}),
+            ...(m.tokensUsed !== undefined ? { tokensUsed: m.tokensUsed } : {}),
+          }),
+          index,
+        );
+        break;
+      }
+
       default:
         flush(false, index);
         emit(
@@ -1328,6 +1351,41 @@ export const projectPiThreadMessagesShared = (
   ) {
     for (const seg of cache.segments) {
       if (seg.live && seg.start < reuseTo) reuseTo = seg.start;
+    }
+  }
+  // 新出现的 toolResult 可能属于已被独立消息（goalVerification 等）提前收口的
+  // 前一段 assistant 组：分隔线把组 flush 后，该组不再是收尾段，tailStart 保护
+  // 不到。结果行本身没有 assistant 可开新组，若整段复用旧输出，工具卡会永远
+  // 停在「未配对」。按 toolCallId 找回缓存里那个工具调用所在段，把复用上界退
+  // 到该段之前重投影（只在有新 toolResult 时扫描，成本有界）。
+  const changedStart = Math.min(firstChanged, prevMessages.length);
+  let needsToolRewind = false;
+  for (let i = changedStart; i < messages.length; i++) {
+    const message = messages[i];
+    if (message.role !== "toolResult") continue;
+    if (i < prevMessages.length && prevMessages[i] === message) continue;
+    needsToolRewind = true;
+    break;
+  }
+  if (needsToolRewind) {
+    for (let i = changedStart; i < messages.length; i++) {
+      const message = messages[i];
+      if (message.role !== "toolResult") continue;
+      if (i < prevMessages.length && prevMessages[i] === message) continue;
+      const toolCallId = (message as PiToolResultMessage).toolCallId;
+      const segIndex = cache.out.findIndex((outMsg) => {
+        const content = outMsg.content;
+        return (
+          Array.isArray(content) &&
+          content.some(
+            (part) =>
+              part.type === "tool-call" &&
+              (part as ToolCallPart).toolCallId === toolCallId,
+          )
+        );
+      });
+      const seg = segIndex >= 0 ? cache.segments[segIndex] : undefined;
+      if (seg && seg.start < reuseTo) reuseTo = seg.start;
     }
   }
 

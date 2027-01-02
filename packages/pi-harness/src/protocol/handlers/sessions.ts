@@ -5,6 +5,7 @@
 import { existsSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { cleanupSessionResources } from "@earendil-works/pi-ai";
+import type { Message } from "@earendil-works/pi-ai";
 import {
   send,
   sendHistoryFrame,
@@ -213,6 +214,34 @@ function compactionSnapMessage(c: CompactionRow) {
     timestamp: Date.parse(c.createdAt) || 0,
     // 转录行 seq 随消息透传：前端投影用它生成稳定消息 id（下标会因新行落盘漂移）
     __seq: c.seq,
+  };
+}
+
+/** 目标完成验收行 → 快照 goalVerification 消息（消息流内分隔线，占 seq） */
+function goalVerificationSnapMessage(v: {
+  seq: number;
+  goalId: string;
+  iteration: number;
+  status: string;
+  passed: boolean;
+  reason: string;
+  nextAction?: string;
+  verifierModel?: string;
+  tokensUsed?: number;
+  at: number;
+}) {
+  return {
+    role: "goalVerification",
+    goalId: v.goalId,
+    iteration: v.iteration,
+    status: v.status,
+    passed: v.passed,
+    reason: v.reason,
+    ...(v.nextAction ? { nextAction: v.nextAction } : {}),
+    ...(v.verifierModel ? { verifierModel: v.verifierModel } : {}),
+    ...(v.tokensUsed !== undefined ? { tokensUsed: v.tokensUsed } : {}),
+    timestamp: v.at,
+    __seq: v.seq,
   };
 }
 
@@ -699,7 +728,14 @@ export const handlers: Record<string, CommandHandler> = {
       threadId,
       typeof msg.sessionId === "string" ? msg.sessionId : undefined,
     );
+    const before = getGoal(run.threadId);
     commitGoal(run, undefined);
+    // 正在跑的目标被「清除」= 用户要停掉它：只清状态不打断在飞的 run，模型手里的
+    // 工具调用还会继续跑完当前这一轮甚至更长，用户看到的是「点了清除它还在干活」。
+    // commitGoal 已清掉续跑队列并刷新提示词，这里再把当前轮 abort 掉。
+    if (before?.status === "active" && isTurnBusy(run.threadId)) {
+      abortRun(run, run.threadId, "user_stop");
+    }
     send({ id: reqId, type: "goal_state", ...goalStatePayload(run.threadId) });
   },
 
@@ -752,6 +788,12 @@ export const handlers: Record<string, CommandHandler> = {
       threadId,
       typeof msg.sessionId === "string" ? msg.sessionId : undefined,
     );
+    // 先确认契约状态再改权限档：失败（重复点击/过期卡片）不能留下「确认没成功
+    // 但审批档被悄悄改成完全访问」的半截副作用
+    const current = getGoal(run.threadId);
+    if (!current || current.acceptance?.status !== "proposed") {
+      throw new Error(`no proposed criteria to confirm: ${threadId}`);
+    }
     // 权限档与确认是同一件事的两半：默认 ask 档下每条 write/bash 都要弹审批卡，
     // 而目标要跑几十上百轮。用户在确认契约时就该一并决定这条目标跑在哪个档。
     // 合法性单源在 isApprovalLevel（前端 goal-strip 目前只递四档，多出来的档
@@ -1522,6 +1564,8 @@ export const handlers: Record<string, CommandHandler> = {
     };
     for (const m of scan.messages) bump(m.seq);
     for (const c of scan.compactions) bump(c.seq);
+    // 验收行也占 seq（增量水位必须覆盖整个号段，否则基线比实际转录水位低）
+    for (const v of scan.goalVerifications) bump(v.seq);
     let lastVisibleUserSeq: number | null = null;
     let lastVisibleRole: string | null = null;
     // 与 UI 投影同口径：自动续跑/目标续跑/能力提醒/子任务报告/后台任务报告
@@ -1670,6 +1714,7 @@ export const handlers: Record<string, CommandHandler> = {
         ? { ...pendingRecovery, recovery: "manual" as const }
         : pendingRecovery;
     const visibleCompactions = scan.compactions.filter((c) => c.hidden !== true);
+    const visibleGoalVerifications = scan.goalVerifications;
     // 增量快照（桌面稳态对账）：请求带 afterSeq 时只回 seq > afterSeq 的行。
     // base 必须能在当前转录里找到（消息或压缩行）；找不到/被截断则回退全量并
     // 置 reset，客户端按全量处理。tail/beforeSeq 是分页语义，与 delta 互斥，
@@ -1683,12 +1728,14 @@ export const handlers: Record<string, CommandHandler> = {
     const maxTranscriptSeq = Math.max(
       visibleMessages[visibleMessages.length - 1]?.seq ?? 0,
       visibleCompactions[visibleCompactions.length - 1]?.seq ?? 0,
+      visibleGoalVerifications[visibleGoalVerifications.length - 1]?.seq ?? 0,
     );
     const afterSeqFound =
       requestedAfterSeq === 0 ||
       (requestedAfterSeq !== undefined &&
         (visibleMessages.some((m) => m.seq === requestedAfterSeq) ||
-          visibleCompactions.some((c) => c.seq === requestedAfterSeq)));
+          visibleCompactions.some((c) => c.seq === requestedAfterSeq) ||
+          visibleGoalVerifications.some((v) => v.seq === requestedAfterSeq)));
     const resetIncremental =
       requestedAfterSeq !== undefined &&
       (!afterSeqFound || requestedAfterSeq > maxTranscriptSeq);
@@ -1757,11 +1804,30 @@ export const handlers: Record<string, CommandHandler> = {
                 c.seq >= windowFirstMsgSeq &&
                 (beforeSeq === undefined || c.seq < beforeSeq),
             );
-    // 消息、压缩检查点、模型切换按 seq 归并（消息与检查点共用号段，单遍双指针）。
+    const verificationSource = isDelta
+      ? visibleGoalVerifications.filter((v) => v.seq > requestedAfterSeq!)
+      : !paginatedWindow
+        ? visibleGoalVerifications
+        : msgWindow.length === 0 || windowFirstMsgSeq === undefined
+          ? []
+          : visibleGoalVerifications.filter(
+              (v) =>
+                v.seq >= windowFirstMsgSeq &&
+                (beforeSeq === undefined || v.seq < beforeSeq),
+            );
+    // 消息、压缩检查点、验收分隔线、模型切换按 seq 归并（共用号段，单遍归并）。
     // 切换行不占 seq：锚点 seq 相同的事件排在锚点消息/检查点之后；锚点行被
     // 哨兵过滤掉时，在下一条可见消息之前补出（仍在语义正确的位置）。
     type SnapMessage = Record<string, unknown> & { role?: string };
     const messages: SnapMessage[] = [];
+    type TimelineEvent = { seq: number; message: SnapMessage };
+    const timelineEvents: TimelineEvent[] = [
+      ...compactionSource.map((c) => ({ seq: c.seq, message: compactionSnapMessage(c) as SnapMessage })),
+      ...verificationSource.map((v) => ({
+        seq: v.seq,
+        message: goalVerificationSnapMessage(v) as SnapMessage,
+      })),
+    ].sort((a, b) => a.seq - b.seq);
     let ci = 0;
     let mci = 0;
     const pushModelChangesThrough = (seq: number) => {
@@ -1774,10 +1840,10 @@ export const handlers: Record<string, CommandHandler> = {
       const m = loopMessages[mi];
       // 锚点落在被隐藏行上的事件：在下一条可见消息前补出
       pushModelChangesThrough(m.seq - 1);
-      while (ci < compactionSource.length && compactionSource[ci].seq < m.seq) {
-        const c = compactionSource[ci++];
-        messages.push(compactionSnapMessage(c));
-        pushModelChangesThrough(c.seq);
+      while (ci < timelineEvents.length && timelineEvents[ci]!.seq < m.seq) {
+        const ev = timelineEvents[ci++]!;
+        messages.push(ev.message);
+        pushModelChangesThrough(ev.seq);
       }
       // seq = per-session 转录行水位（落盘后单调不变）；透传给前端做稳定消息 id。
       // 在飞 partial（peekPartial）没有 seq——未落盘，行号还不确定，前端按下标回退。
@@ -1813,13 +1879,13 @@ export const handlers: Record<string, CommandHandler> = {
       });
       pushModelChangesThrough(m.seq);
     }
-    while (ci < compactionSource.length) {
+    while (ci < timelineEvents.length) {
       // 翻旧页（beforeSeq）时游标之后的行不属于这一页：分隔线随页走，避免旧页
-      // 被前置后把「未来」的压缩分隔线插到页尾
-      if (beforeSeq !== undefined && compactionSource[ci].seq >= beforeSeq) break;
-      const c = compactionSource[ci++];
-      messages.push(compactionSnapMessage(c));
-      pushModelChangesThrough(c.seq);
+      // 被前置后把「未来」的压缩/验收分隔线插到页尾
+      if (beforeSeq !== undefined && timelineEvents[ci]!.seq >= beforeSeq) break;
+      const ev = timelineEvents[ci++]!;
+      messages.push(ev.message);
+      pushModelChangesThrough(ev.seq);
     }
     // 切换后尚无新消息：事件锚在窗口末条之后，统一补到尾部
     pushModelChangesThrough(Number.POSITIVE_INFINITY);
@@ -2199,9 +2265,11 @@ export const handlers: Record<string, CommandHandler> = {
     const visibleCompactions = scan.compactions.filter((c) => c.hidden !== true);
     // §6 分页窗：tail/beforeSeq 缺省 = 全量（旧端不破）；游标 = 消息行 seq，
     // compaction 行不分页（分隔线锚定靠 throughSeq，且量小）
+    const beforeSeq =
+      typeof msg.beforeSeq === "number" ? msg.beforeSeq : undefined;
     const { window, meta } = windowTranscriptMessages(visibleMessages, {
       tail: typeof msg.tail === "number" ? msg.tail : undefined,
-      beforeSeq: typeof msg.beforeSeq === "number" ? msg.beforeSeq : undefined,
+      beforeSeq,
       // 全局搜索定位：命中 seq 居中窗（与 tail 同用；beforeSeq 优先级更高，
       // 两者同传时 around 被忽略——现无调用方这么传）
       aroundSeq: typeof msg.aroundSeq === "number" ? msg.aroundSeq : undefined,
@@ -2211,7 +2279,39 @@ export const handlers: Record<string, CommandHandler> = {
     const lastMsgSeq = visibleMessages.length
       ? visibleMessages[visibleMessages.length - 1].seq
       : undefined;
-    const messages = historyToUiMessages(window, visibleCompactions, {
+    // 目标完成验收分隔线（占 seq）：与分页窗同界并入 rows，historyToUiMessages
+    // 用 __seq 生成稳定消息 id；全量/尾窗/居中窗都不丢当前目标历史。
+    const paginatedHistory =
+      typeof msg.tail === "number" ||
+      typeof msg.beforeSeq === "number" ||
+      typeof msg.aroundSeq === "number";
+    const windowFirstSeq = window[0]?.seq;
+    const windowEndExclusive = (() => {
+      if (window.length === 0) return undefined;
+      if (beforeSeq !== undefined) return beforeSeq;
+      const lastWindow = window[window.length - 1];
+      const nextRow = visibleMessages.find((m) => m.seq > lastWindow.seq);
+      return nextRow?.seq ?? Number.POSITIVE_INFINITY;
+    })();
+    const visibleVerifications =
+      !paginatedHistory
+        ? scan.goalVerifications
+        : windowFirstSeq === undefined || windowEndExclusive === undefined
+          ? []
+          : scan.goalVerifications.filter(
+              (v) =>
+                v.seq >= windowFirstSeq &&
+                v.seq < windowEndExclusive &&
+                (beforeSeq === undefined || v.seq < beforeSeq),
+            );
+    const historyRows = [
+      ...window,
+      ...visibleVerifications.map((v) => ({
+        agent: { role: "goalVerification", ...v } as unknown as Message,
+        seq: v.seq,
+      })),
+    ].sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
+    const messages = historyToUiMessages(historyRows, visibleCompactions, {
       reachesSessionEnd:
         lastMsgSeq === undefined ||
         meta.lastSeq == null ||
@@ -2771,9 +2871,16 @@ function sameFolder(a: string, b: string): boolean {
  * 线程正忙时什么都不做：状态已是 active，那一轮的 turn_end 自然会续。
  */
 export function kickGoalLoop(run: Running): void {
-  if (isTurnBusy(run.threadId)) return;
   const current = getGoal(run.threadId);
   if (!current || current.status !== "active") return;
+  // 目标只在 goal 档跑：任何「继续 / 确认 / 编辑」入口都可能从别档发起（例如
+  // agent 档里点目标胶囊的「继续」，或 Inbox 恢复），也可能刚好撞上别档的在飞轮次。
+  // 必须先把档位扶正（applyMode 轮中热换提示词与工具）：否则 run.mode !== "goal"
+  // 的 turn_end 不会走 continueGoalTurn，目标会停在 active 却没有任何东西驱动它——
+  // 正是这条特性最难查的「呼吸绿点但实际没跑」。
+  // 不对端补一条会话变更帧的话，前端胶囊会停在旧档位，看起来像"档位自己变了"
+  if (ensureGoalMode(run) && run.sessionId) sendSessionsChanged("updated", run.sessionId);
+  if (isTurnBusy(run.threadId)) return;
   // 等用户确认契约时没有活可干：起一轮只会让模型读着「等用户决定」的系统提示词
   // 收到一条「继续推进目标」的注入，两边打架（而且这个阶段它手里一个目标工具
   // 都没有，收到 execution 指令只会去调不存在的 goal_complete）
@@ -2796,10 +2903,6 @@ export function kickGoalLoop(run: Running): void {
   // 则在这里暂停，不再起新一轮。
   const goal = prepareGoalForContinuation(run);
   if (!goal || goal.status !== "active") return;
-  // 目标只在 goal 档跑：这里的入口都是「继续这条目标」的明确动作，档位不对就先
-  // 扶正（理由见 ensureGoalMode）。不对端补一条会话变更帧的话，前端胶囊会停在
-  // 旧档位，看起来像"档位自己变了"
-  if (ensureGoalMode(run) && run.sessionId) sendSessionsChanged("updated", run.sessionId);
   const reqId = `goal-${run.sessionId}-${Date.now()}`;
   const kickGoalId = goal.id;
   void dispatchPrompt(reqId, {
