@@ -7,6 +7,53 @@ are recorded in git tags and GitHub Releases.
 
 Release process: [docs/versioning.md](docs/versioning.md).
 
+## [1.3.13] - 2027-01-02
+
+### Added
+
+- Independent goal completion verification: `goal_complete` now runs a separate
+  tool-less verifier, unsatisfied results come back with a nextAction and
+  continue the run, and failures or malformed JSON are fail-open with an
+  explicit record; new `goal_verification` transcript rows, an acceptance
+  divider in the desktop timeline, and a verification history popover; forks
+  inherit the goal snapshot and verification timeline (running goals degrade to
+  paused, awaiting-confirmation goals keep their clock stopped)
+- Remote gateway listen port can be random or fixed: random by default so dev
+  and release builds can run side by side, fixed (8787 by default) to keep a
+  memorable address for firewalls and tunnels. Changing the port while the
+  gateway runs restarts it and reconnects tunnels automatically
+- Text annotations with an empty body can queue or steer into a running turn;
+  consecutive tool calls such as parallel image generation are grouped back
+  into one work block, and generated images move into the "generate image" tool
+  row's expanded area
+- Remote access docs now cover listen ports, QR-code precedence, and tunnel
+  origin relay
+
+### Changed
+
+- Stronger completion discipline: the system prompt adds wrap-up rules (do not
+  hand back an unfinished task, do not keep asking) plus a long-session summary
+  fallback; mid-turn compaction summaries now carry continue instructions
+- Hidden system injections (goal continuation and friends) share one gate:
+  projection / transcripts / search / ACP / forks / snapshots use the same
+  check, so they no longer leak into user bubbles
+- Artifact cards and tool-row action bars follow the checkpoint card design
+  (collapsed by default, more-actions menu); folding no longer replays entrance
+  animations
+
+### Fixed
+
+- macOS in-app update failing silently: after the handoff the app no longer
+  force-quits after a fixed 1s, and instead waits for Squirrel to fetch,
+  unarchive, and verify the package (native `update-downloaded`) before
+  quitting, reporting a timeout instead of quitting blind. This broke all
+  macOS in-app updates from 1.3.9 through 1.3.12
+- Fixed injected bubbles leaking into user messages, duplicated checkpoint
+  cards, and duplicated optimistic bubbles under tail-window paging
+- Fixed goal-mode edge cases: zombie followUp continuations, `goal_clear`
+  aborting an in-flight turn, repeated-loop / stall / evidence decisions, and a
+  race where `agent_end` closed the run before the finish snapshot refreshed
+
 ## [1.3.12] - 2027-01-01
 
 ### Added
