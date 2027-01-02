@@ -372,6 +372,69 @@ describe("v2：时间预算与进度", () => {
     expect(text).toContain("Last turn:");
     expect(text).toContain("读完了鉴权模块");
   });
+
+  test("最近一次 verifier 未通过：续跑消息带 reason/nextAction；通过后不再带", () => {
+    const progress = [
+      {
+        turn: 1,
+        at: 1,
+        toolCalls: 0,
+        tools: [],
+        files: [],
+        commands: 0,
+        errors: 0,
+        summary: "自认为做完了",
+      },
+    ];
+    const failed = goal({
+      progress,
+      verifications: [
+        {
+          id: "v1",
+          iteration: 1,
+          at: 1,
+          status: "notSatisfied",
+          passed: false,
+          reason: "缺少 API 章节",
+          nextAction: "补 README 的 API 章节",
+        },
+      ],
+    });
+    const text = goalContinueText(failed, { maxAutoTurns: 5 });
+    expect(text).toContain("Completion verifier result:");
+    expect(text).toContain("缺少 API 章节");
+    expect(text).toContain("补 README 的 API 章节");
+
+    const passed = goal({
+      progress,
+      verifications: [
+        {
+          id: "v1",
+          iteration: 1,
+          at: 1,
+          status: "passed",
+          passed: true,
+          reason: "全部完成",
+        },
+      ],
+    });
+    expect(goalContinueText(passed, { maxAutoTurns: 5 })).not.toContain(
+      "Completion verifier result:",
+    );
+
+    // 验收之后用户改了验收契约：旧 notSatisfied 原因不再注入续跑消息
+    const contractEdited = goal({
+      progress,
+      verifications: failed.verifications,
+      contractChangedSinceVerification: true,
+    });
+    expect(goalContinueText(contractEdited, { maxAutoTurns: 5 })).not.toContain(
+      "Completion verifier result:",
+    );
+    expect(goalContinueText(contractEdited, { maxAutoTurns: 5 })).not.toContain(
+      "缺少 API 章节",
+    );
+  });
 });
 
 describe("本轮终态、provider 错误与注入前缀", () => {

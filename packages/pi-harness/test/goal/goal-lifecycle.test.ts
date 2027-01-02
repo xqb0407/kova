@@ -18,6 +18,7 @@ import {
   confirmGoalCriteria,
   getGoal,
   goalTokensUsed,
+  isCriteriaConfirmationText,
   pauseGoalOnModeExit,
   pauseGoalOnTurnError,
   rejectGoalCriteria,
@@ -42,6 +43,9 @@ import {
 } from "../../src/goal/goal-state";
 import { parseGoalMaxTurnsPref } from "../../src/goal/goal";
 import { appendGoalStateRow } from "../../src/sessions/transcript";
+import { onAgentEvent } from "../../src/protocol/stream";
+import { buildGoalInboxItem } from "../../src/inbox/items";
+import type { AgentEvent } from "@earendil-works/pi-agent-core";
 import { GOAL_CONTINUE_PREFIX } from "pi-protocol";
 import type { Running } from "../../src/types";
 
@@ -522,6 +526,31 @@ describe("重启恢复", () => {
     expect(goalTokensUsed(run)).toBe(123_456);
     expect(goalTokensUsed(saveRunWithPending(run, 1_000))).toBe(124_456);
   });
+
+  test("重启恢复按最后活动时刻结算：关机过夜不会烧掉活跃时长预算", () => {
+    const run = makeRun({ sessionId: "s-restore-downtime" });
+    const tenHoursAgo = Date.now() - 10 * 60 * 60 * 1000;
+    const goal = {
+      ...skipCriteria(createGoal("五分钟的目标", 100))!,
+      status: "active" as const,
+      activeRunStartedAtMs: tenHoursAgo,
+      timeUsedSeconds: 0,
+      // 最后一条进度停在 5 分钟：之后进程就被关了
+      updatedAt: tenHoursAgo + 5 * 60 * 1000,
+      maxDurationSeconds: 60 * 60,
+    };
+    appendGoalStateRow(run.sessionId, goal);
+
+    restoreGoal(run.threadId, run.sessionId);
+    const restored = getGoal(run.threadId)!;
+    expect(restored.status).toBe("paused");
+    expect(restored.pauseReason).toContain("sidecar restarted");
+    // 只结算到关机前最后活动时刻（≈300s），不能把停机的 9 小时 55 分算进来
+    expect(restored.timeUsedSeconds).toBeGreaterThanOrEqual(299);
+    expect(restored.timeUsedSeconds).toBeLessThanOrEqual(303);
+    // 预算 1 小时，恢复后应仍在预算内，点继续能跑
+    expect(restored.timeUsedSeconds).toBeLessThan(restored.maxDurationSeconds!);
+  });
 });
 
 describe("v2：turn_end 接线（进度 + 时间预算）", () => {
@@ -574,6 +603,148 @@ describe("v2：turn_end 接线（进度 + 时间预算）", () => {
     expect(goal.status).toBe("paused");
     expect(goal.pauseReason).toBe("time budget reached");
     expect(injected).toHaveLength(0);
+  });
+});
+
+describe("followUp 队列不堆积、终态不留僵尸续跑", () => {
+  /** 带 FIFO 队列的 fake agent：对齐真实 Agent 的 followUp / clearFollowUpQueue 语义 */
+  const makeQueueRun = () => {
+    const queue: unknown[] = [];
+    const run = makeRun({
+      agent: {
+        state: { messages: [] },
+        followUp: (m: unknown) => {
+          queue.push(m);
+        },
+        clearFollowUpQueue: () => {
+          queue.length = 0;
+        },
+      } as unknown as Running["agent"],
+    });
+    return { run, queue };
+  };
+  const messageText = (m: unknown) =>
+    ((m as { content?: Array<{ text?: string }> }).content ?? [])
+      .map((part) => part.text ?? "")
+      .join("\n");
+  const toolTurn = {
+    role: "assistant",
+    content: [
+      { type: "toolCall", id: "c1", name: "read", arguments: { file_path: "README.md" } },
+    ],
+  };
+
+  test("连续 turn_end 只保留最新一条续跑（旧注入被替换，不按轮堆积）", () => {
+    const { run, queue } = makeQueueRun();
+    commitGoal(run, skipCriteria(startGoal(run, "把 README 补全"))!);
+
+    for (let i = 0; i < 5; i += 1) {
+      continueGoalTurn(run, toolTurn, [{ isError: false }]);
+    }
+
+    expect(queue).toHaveLength(1);
+    expect(messageText(queue[0])).toContain("Continuing the active goal (turn 6 of 300).");
+    expect(getGoal(run.threadId)!.turnCount).toBe(5);
+  });
+
+  test("目标完成：commitGoal 清空待发续跑，后续 turn_end 也不再入队", () => {
+    const { run, queue } = makeQueueRun();
+    const base = skipCriteria(startGoal(run, "x"))!;
+    commitGoal(run, base);
+    continueGoalTurn(run, toolTurn, [{ isError: false }]);
+    expect(queue).toHaveLength(1);
+
+    const done = transitionGoal(getGoal(run.threadId)!, "complete", {
+      expectedGoalId: base.id,
+      summary: "做完了",
+    })!;
+    commitGoal(run, done);
+    expect(queue).toHaveLength(0);
+
+    continueGoalTurn(run, toolTurn, [{ isError: false }]);
+    expect(queue).toHaveLength(0);
+  });
+
+  test("清除目标：commitGoal(undefined) 清空队列，迟到的 turn_end 也不会复活续跑", () => {
+    const { run, queue } = makeQueueRun();
+    commitGoal(run, skipCriteria(startGoal(run, "x"))!);
+    continueGoalTurn(run, toolTurn, [{ isError: false }]);
+    expect(queue).toHaveLength(1);
+
+    commitGoal(run, undefined);
+    expect(queue).toHaveLength(0);
+    continueGoalTurn(run, toolTurn, [{ isError: false }]);
+    expect(queue).toHaveLength(0);
+  });
+
+  test("切出 goal 档：即使目标早已 paused，也丢弃队列里的残留续跑", () => {
+    const { run, queue } = makeQueueRun();
+    const base = skipCriteria(startGoal(run, "x"))!;
+    commitGoal(run, {
+      ...base,
+      status: "paused",
+      pauseReason: "先停的",
+    });
+    // 模拟终态前遗留在队列里的历史注入
+    run.agent.followUp({
+      role: "user",
+      content: [{ type: "text", text: "[[goal-continue]] old" }],
+    } as never);
+    expect(queue).toHaveLength(1);
+
+    pauseGoalOnModeExit(run);
+    expect(queue).toHaveLength(0);
+  });
+
+  test("新目标提交：旧目标待发续跑一并丢弃，不把旧目标续跑带进新目标", () => {
+    const { run, queue } = makeQueueRun();
+    commitGoal(run, skipCriteria(startGoal(run, "旧目标"))!);
+    continueGoalTurn(run, toolTurn, [{ isError: false }]);
+    expect(queue).toHaveLength(1);
+
+    commitGoal(run, skipCriteria(startGoal(run, "新目标"))!);
+    expect(queue).toHaveLength(0);
+    expect(getGoal(run.threadId)!.objective).toBe("新目标");
+  });
+
+  test("暂停目标期间普通聊天轮：不记进度、不折 token、不写状态行", () => {
+    const { run, queue } = makeQueueRun();
+    const base = skipCriteria(startGoal(run, "x"))!;
+    commitGoal(run, { ...base, status: "paused", pauseReason: "先停的", tokensUsed: 100 });
+    run.usagePending = 9_999;
+    continueGoalTurn(run, {
+      role: "assistant",
+      content: [{ type: "text", text: "回答用户的题外话" }],
+      stopReason: "stop",
+    });
+    const after = getGoal(run.threadId)!;
+    expect(after.progress).toHaveLength(0);
+    expect(after.tokensUsed).toBe(100);
+    expect(after.turnCount).toBe(0);
+    expect(run.usagePending).toBe(0);
+    expect(queue).toHaveLength(0);
+  });
+
+  test("重复循环让位且没有重发可接替：active 目标收口成 paused（不留假进行中）", async () => {
+    const { run, queue } = makeQueueRun();
+    commitGoal(run, skipCriteria(startGoal(run, "x"))!);
+    continueGoalTurn(run, toolTurn, [{ isError: false }]);
+    expect(queue).toHaveLength(1);
+
+    run.repetitionLoopYield = true;
+    run.streamRetryPending = undefined;
+    await onAgentEvent(
+      {
+        type: "turn_end",
+        message: { role: "assistant", content: [], stopReason: "aborted" },
+        toolResults: [],
+      } as unknown as AgentEvent,
+      run,
+    );
+    const after = getGoal(run.threadId)!;
+    expect(after.status).toBe("paused");
+    expect(after.pauseReason).toContain("repetition loop");
+    expect(queue).toHaveLength(0);
   });
 });
 
@@ -679,6 +850,70 @@ describe("重启恢复与模式收尾的边界", () => {
     expect(next.objective).toBe("第二个目标");
     expect(next.status).toBe("active");
     expect(next.acceptance?.status).toBe("pending");
+  });
+
+  test("proposed 阶段用户直接回「确认 / 好的！」：视同确认卡片，而不是驳回重谈", () => {
+    for (const reply of ["确认", "好的！", "ok", "LOOKS GOOD", "开始吧"]) {
+      const run = makeRun();
+      const goal = startGoal(run, "把 README 补全", undefined, "manual");
+      commitGoal(run, proposeCriteria(goal, ["测试全绿"])!);
+      syncGoalOnUserPrompt(run, reply);
+      const after = getGoal(run.threadId)!;
+      expect(after.acceptance?.status).toBe("confirmed");
+      expect(after.acceptance?.status === "confirmed" && after.acceptance.confirmedBy).toBe(
+        "user",
+      );
+      // proposed 期间停表；确认后时钟必须重开，否则时长预算不计这段
+      expect(after.activeRunStartedAtMs).toBeDefined();
+    }
+  });
+
+  test("proposed 阶段带补充说明的回复仍按驳回意见处理", () => {
+    const run = makeRun();
+    const goal = startGoal(run, "把 README 补全", undefined, "manual");
+    commitGoal(run, proposeCriteria(goal, ["测试全绿"])!);
+    syncGoalOnUserPrompt(run, "确认，但第 2 条改成 pnpm test 全绿");
+    const after = getGoal(run.threadId)!;
+    expect(after.acceptance?.status).toBe("pending");
+    expect(
+      after.acceptance?.status === "pending" ? after.acceptance.feedback : "",
+    ).toContain("第 2 条");
+  });
+
+  test("isCriteriaConfirmationText 只认整条明确同意，不吞带意见的句子", () => {
+    for (const yes of ["确认", " 确认。 ", "好的", "OK!", "confirm", "proceed"]) {
+      expect(isCriteriaConfirmationText(yes)).toBe(true);
+    }
+    for (const no of ["确认，但第2条改一下", "先别开始", "可以补充一条", ""]) {
+      expect(isCriteriaConfirmationText(no)).toBe(false);
+    }
+  });
+
+  test("时长预算卡死的暂停态：Inbox 不给 resume 动作（点了只会再次暂停）", () => {
+    const base = skipCriteria(createGoal("x", 100))!;
+    const blocked = buildGoalInboxItem({
+      goal: {
+        ...base,
+        status: "paused",
+        timeUsedSeconds: 600,
+        maxDurationSeconds: 600,
+        pauseReason: "time budget reached",
+      },
+      threadId: "t-time-blocked",
+      sessionId: "s-time-blocked",
+    });
+    expect(blocked?.actions).toEqual(["open", "mark_read"]);
+    // 其他停因仍给 resume：继续会清零安全 epoch，能真的重启
+    const other = buildGoalInboxItem({
+      goal: {
+        ...base,
+        status: "paused",
+        pauseReason: "no progress across 3 consecutive turns",
+      },
+      threadId: "t-no-progress",
+      sessionId: "s-no-progress",
+    });
+    expect(other?.actions).toContain("resume");
   });
 
   test("溢出压缩后仍失败/起轮崩溃：active 目标收口成 paused", () => {

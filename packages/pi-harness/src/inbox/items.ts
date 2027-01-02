@@ -8,7 +8,7 @@ import type {
   PendingInteraction,
   SubagentRunStatus,
 } from "pi-protocol";
-import type { Goal } from "../goal/goal-state";
+import { goalElapsedSeconds, type Goal } from "../goal/goal-state";
 import { safePreview } from "./summary";
 
 const nowIso = () => new Date().toISOString();
@@ -231,6 +231,12 @@ export function buildGoalInboxItem(args: {
       reason.includes("user left goal mode") ||
       reason.includes("user sent a message") ||
       reason.includes("sidecar restarted");
+    // 时长预算卡死的暂停态：点「继续」会立刻再次撞上限（已用时长不会清零），
+    // 入口只留「打开会话改时长上限」，不给一个必然无效的 resume 按钮
+    const timeBudgetBlocked =
+      reason.startsWith("time budget reached") &&
+      goal.maxDurationSeconds !== null &&
+      goalElapsedSeconds(goal) >= goal.maxDurationSeconds;
     return baseItem({
       ...base,
       title: "目标已暂停",
@@ -239,7 +245,9 @@ export function buildGoalInboxItem(args: {
       // 任何 paused 都是「还没结束、需要人决定继续还是放着」；userSelfPaused
       // 只是优先级低，不应从待处理 Tab 消失（open + requiresAction=false 会两边都不收）。
       requiresAction: true,
-      actions: ["open", "resume", "mark_read"],
+      actions: timeBudgetBlocked
+        ? ["open", "mark_read"]
+        : ["open", "resume", "mark_read"],
       deepLink: { ...(sessionId ? { sessionId } : {}), threadId },
       meta: { goalId: goal.id, status: goal.status, pauseReason: reason },
     });

@@ -15,12 +15,8 @@
  */
 import { createHash } from "node:crypto";
 import {
-  isAutoContinueText,
-  isCapabilityReminderText,
-  isGoalInternalText,
-  isInternalAgentReportText,
+  isHiddenInjectedUserText,
   isPromptUpdateText,
-  isSubagentAlertText,
 } from "pi-protocol";
 
 export const MODEL_ANOMALY_MARKER = "[model_anomaly:";
@@ -130,14 +126,8 @@ function messageText(message: unknown): string | undefined {
 }
 
 function isInjectableUserText(text: string): boolean {
-  return (
-    isAutoContinueText(text) ||
-    isGoalInternalText(text) ||
-    isCapabilityReminderText(text) ||
-    isInternalAgentReportText(text) ||
-    isSubagentAlertText(text) ||
-    isPromptUpdateText(text)
-  );
+  // 统一门禁 + 提示词更新注入（后者只影响轮边界判定，不出气泡）
+  return isHiddenInjectedUserText(text) || isPromptUpdateText(text);
 }
 
 /** 当前用户轮起点：最后一条真实用户消息的下标；没有则 -1（从 0 开始扫） */

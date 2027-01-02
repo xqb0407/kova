@@ -9,6 +9,7 @@ import {
   DEFAULT_GOAL_ACCEPTANCE_MODE,
   DEFAULT_GOAL_DURATION_DRAFT,
   DEFAULT_GOAL_TURN_DRAFT,
+  forgetGoalLimitOverrides,
   getGoalAcceptanceMode,
   getGoalDurationDraft,
   getGoalTurnDraft,
@@ -25,11 +26,12 @@ import {
   setGoalDurationDraft,
   setGoalTurnDraft,
 } from "@/lib/pi/pi-goal-limit-draft";
-import { piSessionRegistry } from "@/lib/pi/pi-thread-adapter";
+import { piSessionPrefsMap, piSessionRegistry } from "@/lib/pi/pi-thread-adapter";
 
 afterEach(() => {
   resetGoalTurnDraftForTest();
   piSessionRegistry.clear();
+  piSessionPrefsMap.clear();
 });
 
 const T = "t-draft";
@@ -49,6 +51,29 @@ describe("草稿键 → 会话键的迁移", () => {
     expect(getGoalTurnDraft("session-a")).toBe(14);
     expect(getGoalAcceptanceMode("session-a")).toBe("manual");
     expect(getGoalDurationDraft("session-a")).toBe(30);
+  });
+});
+
+describe("会话内改过上限后清掉显式覆盖", () => {
+  test("草稿期设过 14 → 会话内改成 50 后下一目标按会话偏好 50 发送，不再用旧的 14", () => {
+    setGoalTurnDraft(14, "draft-x");
+    setGoalDurationDraft(30, "draft-x");
+    piSessionRegistry.set("draft-x", "session-x");
+    // sidecar 回写的新会话偏好（refreshSessionPrefs 后落进镜像）
+    piSessionPrefsMap.set("session-x", {
+      sessionId: "session-x",
+      goalMaxTurns: "50",
+      goalMaxDuration: "200",
+    } as never);
+
+    expect(getGoalTurnDraft("session-x")).toBe(14);
+    expect(getGoalDurationDraft("session-x")).toBe(30);
+
+    forgetGoalLimitOverrides("session-x");
+    expect(getGoalTurnDraft("session-x")).toBe(50);
+    expect(getGoalDurationDraft("session-x")).toBe(200);
+    expect(goalTurnDraftForSend("session-x")).toBeUndefined();
+    expect(goalDurationDraftForSend("session-x")).toBeUndefined();
   });
 });
 

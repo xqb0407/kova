@@ -27,6 +27,10 @@
 //   标注（sidecar isTruncationStoppedRow：预算耗尽的截断轮）转成
 //   data-truncation-stopped part，AssistantMessage 渲染「任务已中止」分隔线
 //   （stopped-marker 同款机制）。
+// - 注入行统一门禁（2027-01-02 目标续跑气泡泄漏修复）：同一分支改为
+//   isHiddenInjectedUserMessage（契约层单源并集）。此前逐项枚举漏了 goal 续跑
+//   （[[goal-continue]]），目标模式下每条续跑注入的整段 <goal_objective> 都落进
+//   用户气泡——新增哨兵不再往调用点抄并集。
 
 /**
  * Pure projection of the canonical Pi transcript (`PiAgentMessage[]`) into
@@ -59,10 +63,7 @@ import type {
   ThreadMessageLike,
 } from "@assistant-ui/react";
 import {
-  isAutoContinueMessage,
-  isCapabilityReminderMessage,
-  isSubagentAlertMessage,
-  isSubagentReportMessage,
+  isHiddenInjectedUserMessage,
   isTaskReportMessage,
   PROMPT_DOC_TYPES,
   stripImGroupPrompt,
@@ -87,6 +88,7 @@ import type {
   PiBranchSummaryMessage,
   PiCompactionSummaryMessage,
   PiCustomMessage,
+  PiGoalVerificationMessage,
   PiHostUiRequest,
   PiModelChangeMessage,
   PiToolResultContent,
@@ -1045,15 +1047,12 @@ const projectFrom = (
           );
           break;
         }
-        // 同一轮内的注入（自动续跑/能力提醒/子代理报告/停滞提醒）：跳过但不
-        // flush——连续 assistant 轮本就并入同组，保持「刷新=直播」同构。
-        if (
-          isAutoContinueMessage(message) ||
-          isCapabilityReminderMessage(message) ||
-          isSubagentReportMessage(message) ||
-          isSubagentAlertMessage(message)
-        )
-          break;
+        // 同一轮内的注入（自动续跑/目标续跑/能力提醒/子代理报告/停滞提醒）：
+        // 统一走契约层门禁（pi-protocol isHiddenInjectedUserMessage）。逐项枚
+        // 举漏一项就是一次气泡泄漏：goal 续跑（[[goal-continue]]）曾因这里没
+        // 枚举，整段 <goal_objective> 被渲染成用户自己的提问。跳过但不 flush
+        // ——连续 assistant 轮本就并入同组，保持「刷新=直播」同构。
+        if (isHiddenInjectedUserMessage(message)) break;
         flush(false, index);
         const id = messageId(message as PiUserMessage, idIndex);
         const { parts, attachments, quote } = projectUserContent(
@@ -1175,6 +1174,28 @@ const projectFrom = (
             provider: m.provider,
             modelId: m.modelId,
             ...(m.name ? { name: m.name } : {}),
+          }),
+          index,
+        );
+        break;
+      }
+
+      case "goalVerification": {
+        // 目标完成验收分隔线：独立消息（先 flush 收口当前轮），由
+        // AssistantMessage 在折叠区之外渲染（part 本身不就地渲染），
+        // 与 get_history 的 data-goal-verification part 载荷同构。
+        flush(false, index);
+        const m = message as PiGoalVerificationMessage;
+        emit(
+          standaloneData(idIndex, m, "goal-verification", {
+            goalId: m.goalId,
+            iteration: m.iteration,
+            status: m.status,
+            passed: m.passed,
+            reason: m.reason,
+            ...(m.nextAction ? { nextAction: m.nextAction } : {}),
+            ...(m.verifierModel ? { verifierModel: m.verifierModel } : {}),
+            ...(m.tokensUsed !== undefined ? { tokensUsed: m.tokensUsed } : {}),
           }),
           index,
         );
@@ -1330,6 +1351,41 @@ export const projectPiThreadMessagesShared = (
   ) {
     for (const seg of cache.segments) {
       if (seg.live && seg.start < reuseTo) reuseTo = seg.start;
+    }
+  }
+  // 新出现的 toolResult 可能属于已被独立消息（goalVerification 等）提前收口的
+  // 前一段 assistant 组：分隔线把组 flush 后，该组不再是收尾段，tailStart 保护
+  // 不到。结果行本身没有 assistant 可开新组，若整段复用旧输出，工具卡会永远
+  // 停在「未配对」。按 toolCallId 找回缓存里那个工具调用所在段，把复用上界退
+  // 到该段之前重投影（只在有新 toolResult 时扫描，成本有界）。
+  const changedStart = Math.min(firstChanged, prevMessages.length);
+  let needsToolRewind = false;
+  for (let i = changedStart; i < messages.length; i++) {
+    const message = messages[i];
+    if (message.role !== "toolResult") continue;
+    if (i < prevMessages.length && prevMessages[i] === message) continue;
+    needsToolRewind = true;
+    break;
+  }
+  if (needsToolRewind) {
+    for (let i = changedStart; i < messages.length; i++) {
+      const message = messages[i];
+      if (message.role !== "toolResult") continue;
+      if (i < prevMessages.length && prevMessages[i] === message) continue;
+      const toolCallId = (message as PiToolResultMessage).toolCallId;
+      const segIndex = cache.out.findIndex((outMsg) => {
+        const content = outMsg.content;
+        return (
+          Array.isArray(content) &&
+          content.some(
+            (part) =>
+              part.type === "tool-call" &&
+              (part as ToolCallPart).toolCallId === toolCallId,
+          )
+        );
+      });
+      const seg = segIndex >= 0 ? cache.segments[segIndex] : undefined;
+      if (seg && seg.start < reuseTo) reuseTo = seg.start;
     }
   }
 

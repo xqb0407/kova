@@ -80,6 +80,29 @@ function renderGoal(goal: Goal): string {
           ),
         ]
       : []),
+    ...(goal.verifications?.length
+      ? [
+          "",
+          "## 验收记录",
+          "",
+          ...goal.verifications.map((v) => {
+            const label =
+              v.status === "passed"
+                ? "通过"
+                : v.status === "notSatisfied"
+                  ? "未通过"
+                  : v.status === "failedOpen"
+                    ? "验收器异常（按已有证据通过）"
+                    : "已取消";
+            return (
+              `- 第 ${v.iteration} 次验收（${label}）：${v.reason}` +
+              (v.nextAction && v.status !== "passed" && v.status !== "cancelled"
+                ? `；下一步：${v.nextAction}`
+                : "")
+            );
+          }),
+        ]
+      : []),
     ...(goal.completionSummary
       ? ["", "## 完成说明", "", goal.completionSummary]
       : []),

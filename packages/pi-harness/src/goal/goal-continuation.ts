@@ -2,9 +2,14 @@
  * goal 模式的轮边界续跑决策（纯函数层，零副作用）。
  *
  * 时序契约（改 pi-agent-core 升级时必须复查）：
- *   turn_end 监听器 settle 之后、vendor 循环退出之前，循环恰好轮询一次 followUp
- *   队列——长度截断续跑（stream.ts makeAutoContinueMessage）就是靠这条契约生效的，
- *   本模块复用同一入口（run.agent.followUp）而不是另造一套唤醒机制。
+ *   turn_end 监听器 settle 之后，vendor 内层循环只在「本轮没有工具调用且没有
+ *   steering」时才会退出并恰好轮询一次 followUp 队列——长度截断续跑
+ *   （stream.ts makeAutoContinueMessage）就是靠这条契约生效的，本模块复用同一
+ *   入口（run.agent.followUp）而不是另造一套唤醒机制。
+ *   也正因为队列只在自然收尾时排空，turn_end 在工具调用连续的轮次里会反复触发：
+ *   continue 决策依赖 commitGoal 先清掉旧队列再放最新一条（见 goal.ts 的
+ *   clearPendingGoalContinuation），否则每轮都会堆积一条 [[goal-continue]]，在目标
+ *   完成/暂停/切档后被逐条回放成关不掉的僵尸续跑。
  *
  * 判定顺序敏感，逐条短路：
  *   1. provider 报错 / 被中止 → 暂停（不是「做完了」，只是不能再盲目重试）
@@ -288,6 +293,20 @@ export function goalContinueText(
       ? `turn ${goal.turnCount + 1}`
       : `turn ${goal.turnCount + 1} of ${limits.maxAutoTurns}`;
   const last = goal.progress.at(-1);
+  const lastVerification = goal.verifications?.at(-1);
+  const verifierLines =
+    lastVerification &&
+    lastVerification.status === "notSatisfied" &&
+    !goal.contractChangedSinceVerification
+      ? [
+          "",
+          "Completion verifier result:",
+          `- Reason: ${lastVerification.reason}`,
+          ...(lastVerification.nextAction
+            ? [`- Next action: ${lastVerification.nextAction}`]
+            : []),
+        ]
+      : [];
   return GOAL_CONTINUE_PREFIX + [
     `Continuing the active goal (${turnLabel}).`,
     "",
@@ -305,6 +324,7 @@ export function goalContinueText(
           ...(last.files.length ? [`- files: ${last.files.join(", ")}`] : []),
         ]
       : []),
+    ...verifierLines,
     "",
     "If the goal is fully done and verified, call goal_complete. If you are truly stuck,",
     "call goal_blocked with the evidence. Otherwise keep going — do not summarize and stop.",

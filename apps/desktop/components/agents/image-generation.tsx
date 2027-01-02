@@ -301,7 +301,9 @@ export function ImageGeneration({
         )}
       >
         {title !== undefined ? (
-          <div className="mb-2 flex items-center gap-2 text-sm font-medium text-foreground">
+          // 标题与普通工具行同款（muted、常规字重）：运行中的「生成图片」不该
+          // 比其它步骤更重更黑，否则步骤扫下来只有它在加粗
+          <div className="text-muted-foreground mb-2 flex items-center gap-2 text-sm">
             {titleIcon}
             <span className="min-w-0 truncate">{title}</span>
           </div>

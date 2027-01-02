@@ -187,7 +187,7 @@ describe("工具描述（引导模型用专用文件工具）", () => {
   });
 
   test("批量调用：独立命令/检索要求同一条回复并行发出，仅依赖时才串行", () => {
-    // 对齐 ZCode 做法：不给单独的 batch 工具，靠提示让模型把独立调用放进同一条回复，
+    // 批量调用约定：不给单独的 batch 工具，靠提示让模型把独立调用放进同一条回复，
     // 由 agent-loop 的并行执行器并发跑。缺这句时实测 76.6% 的模型步只发 1 个工具调用。
     expect(BASH_TOOL_DESCRIPTION).toContain("issue each one as a separate bash call in the same response");
     expect(BASH_TOOL_DESCRIPTION).toContain("Chain with `&&` only when a later command depends on an earlier one");
@@ -299,6 +299,46 @@ describe("工具描述（引导模型用专用文件工具）", () => {
       "Do not re-derive facts already established in the conversation",
     );
     expect(SYSTEM_PROMPT_CORE).toContain("Be readable over concise");
+  });
+
+  test("系统提示词带收尾纪律：任务未完成别停、别询问，并给长会话兜底", () => {
+    // 模型容易做完一个切片就汇报征求「继续」；显式说明结束回合等于停止工作、
+    // 清单未清项要接着做，才能跨工具轮继续。
+    expect(SYSTEM_PROMPT_CORE).toContain("Completing the work:");
+    expect(SYSTEM_PROMPT_CORE).toContain(
+      "nothing resumes on its own until the user writes again",
+    );
+    expect(SYSTEM_PROMPT_CORE).toContain(
+      "Only yield with a good reason; if the requested work is not done, keep going instead of handing control back",
+    );
+    expect(SYSTEM_PROMPT_CORE).toContain(
+      "never end the turn only to recap, outline upcoming steps, or ask if you should continue",
+    );
+    expect(SYSTEM_PROMPT_CORE).toContain(
+      "if you find yourself asking the user where to go next or pausing to wait, take the next step yourself instead",
+    );
+    expect(SYSTEM_PROMPT_CORE).toContain(
+      "While your task list still has pending or in_progress items",
+    );
+    expect(SYSTEM_PROMPT_CORE).toContain(
+      "Errors, timeouts, locked files, empty results, and failed tool calls are usually not true blockers",
+    );
+    expect(SYSTEM_PROMPT_CORE).toContain(
+      "respect it, state plainly what you found, and look for another way to complete the task",
+    );
+    expect(SYSTEM_PROMPT_CORE).toContain(
+      "Giving up before the task is finished is rarely warranted",
+    );
+    expect(SYSTEM_PROMPT_CORE).toContain(
+      "This never removes the need to confirm risky or destructive actions",
+    );
+    expect(SYSTEM_PROMPT_CORE).toContain("make the final message self-contained");
+    expect(SYSTEM_PROMPT_CORE).toContain("any real blocker that remains");
+    expect(SYSTEM_PROMPT_CORE).toContain(
+      "keep moving from the summarized state instead of rushing the job to a close",
+    );
+    // 收尾话术不能再留「把未完成项摆出来就收工」的口子
+    expect(SYSTEM_PROMPT_CORE).not.toContain("and anything still open");
   });
 });
 

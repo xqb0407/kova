@@ -44,9 +44,16 @@ import { setActiveReqId } from "../../src/protocol/stream";
 import {
   scanTranscript,
   appendTodoRow,
+  readGoalState,
   AUTO_CONTINUE_PREFIX,
 } from "../../src/sessions/transcript";
 import { clearTodoState, writeTodoState } from "../../src/todo/todo-store";
+import {
+  dropGoalEvidence,
+  getGoalEvidence,
+  restoreGoalEvidence,
+  verifyEvidenceRefs,
+} from "../../src/goal/goal-evidence";
 import { buildTodoWriteTool } from "../../src/todo/todo";
 import { discoveryFingerprint } from "../../src/model/dynamic-discovery";
 import {
@@ -3184,5 +3191,543 @@ describe("fork_session：继承源会话的模型/思考档位", () => {
     } finally {
       dropRun(run.threadId);
     }
+  });
+});
+
+describe("thread_snapshot / get_history：目标验收分隔线", () => {
+  const seed = async (id: string) => {
+    await sessionInsert(id, tmp);
+    const msg = (seq: number, agent: Record<string, unknown>) =>
+      JSON.stringify({ type: "message", seq, ui: null, agent });
+    writeFileSync(
+      sessionPath(id),
+      [
+        msg(0, { role: "user", content: "开始", timestamp: 1 }),
+        msg(1, {
+          role: "assistant",
+          content: [{ type: "text", text: "完成" }],
+          timestamp: 2,
+        }),
+        JSON.stringify({
+          type: "goal_verification",
+          seq: 2,
+          goalId: "g1",
+          iteration: 1,
+          anchorSeq: 1,
+          status: "notSatisfied",
+          passed: false,
+          reason: "缺少测试",
+          nextAction: "补跑 bun test",
+          verifierModel: "p/m",
+          tokensUsed: 99,
+          at: 1_700_000_000_000,
+        }),
+        msg(3, { role: "assistant", content: [{ type: "text", text: "继续" }], timestamp: 4 }),
+      ].join("\n") + "\n",
+      "utf8",
+    );
+  };
+
+  test("全量快照按 seq 归并 goalVerification 消息并透传载荷", async () => {
+    const id = "snap-goal-verification";
+    await seed(id);
+    await dispatch("snap-gv-full", { type: "thread_snapshot", sessionId: id });
+    const snapshot = last().snapshot as { messages: Record<string, unknown>[] };
+    expect(snapshot.messages.map((m) => m.role)).toEqual([
+      "user",
+      "assistant",
+      "goalVerification",
+      "assistant",
+    ]);
+    expect(snapshot.messages[2]).toMatchObject({
+      role: "goalVerification",
+      goalId: "g1",
+      iteration: 1,
+      status: "notSatisfied",
+      passed: false,
+      reason: "缺少测试",
+      nextAction: "补跑 bun test",
+      verifierModel: "p/m",
+      tokensUsed: 99,
+      timestamp: 1_700_000_000_000,
+      __seq: 2,
+    });
+  });
+
+  test("delta：验收行可作 afterSeq 基座，也可作为唯一新增行返回", async () => {
+    const id = "snap-goal-verification-delta";
+    await seed(id);
+    await dispatch("snap-gv-d1", {
+      type: "thread_snapshot",
+      sessionId: id,
+      afterSeq: 1,
+    });
+    const d1 = last().snapshot as {
+      messages: Record<string, unknown>[];
+      incremental?: boolean;
+      baseSeq?: number;
+    };
+    expect(d1.incremental).toBe(true);
+    expect(d1.baseSeq).toBe(1);
+    expect(d1.messages.map((m) => m.__seq)).toEqual([2, 3]);
+    expect(d1.messages[0]!.role).toBe("goalVerification");
+
+    await dispatch("snap-gv-d2", {
+      type: "thread_snapshot",
+      sessionId: id,
+      afterSeq: 2,
+    });
+    const d2 = last().snapshot as {
+      messages: Record<string, unknown>[];
+      incremental?: boolean;
+      reset?: boolean;
+    };
+    expect(d2.incremental).toBe(true);
+    expect(d2.reset).toBeUndefined();
+    expect(d2.messages.map((m) => m.__seq)).toEqual([3]);
+  });
+
+  test("分页窗：验收行随所属页走（tail 不含窗外旧行，beforeSeq 旧页带上）", async () => {
+    const id = "snap-goal-verification-paged";
+    await seed(id);
+    await dispatch("snap-gv-tail", {
+      type: "thread_snapshot",
+      sessionId: id,
+      tail: 1,
+    });
+    const tail = last().snapshot as { messages: Record<string, unknown>[] };
+    expect(tail.messages.map((m) => m.__seq)).toEqual([3]);
+
+    await dispatch("snap-gv-old", {
+      type: "thread_snapshot",
+      sessionId: id,
+      beforeSeq: 3,
+      tail: 2,
+    });
+    const older = last().snapshot as { messages: Record<string, unknown>[] };
+    expect(older.messages.map((m) => m.__seq)).toEqual([0, 1, 2]);
+    expect(older.messages[2]!.role).toBe("goalVerification");
+  });
+
+  test("get_history 注入 data-goal-verification part；分页窗边界一致", async () => {
+    const id = "hist-goal-verification";
+    await seed(id);
+    await dispatch("hist-gv-full", { type: "get_history", sessionId: id });
+    const full = last() as { messages: { id: string; parts: Record<string, unknown>[] }[] };
+    expect(full.messages.map((m) => m.id)).toEqual(["msg-0", "msg-1", "msg-2", "msg-3"]);
+    expect(full.messages[2]!.parts).toEqual([
+      {
+        type: "data-goal-verification",
+        id: "gv-2",
+        data: {
+          goalId: "g1",
+          iteration: 1,
+          status: "notSatisfied",
+          passed: false,
+          reason: "缺少测试",
+          nextAction: "补跑 bun test",
+          verifierModel: "p/m",
+          tokensUsed: 99,
+        },
+      },
+    ]);
+
+    await dispatch("hist-gv-tail", {
+      type: "get_history",
+      sessionId: id,
+      tail: 1,
+    });
+    const tail = last() as { messages: { id: string }[] };
+    expect(tail.messages.map((m) => m.id)).toEqual(["msg-3"]);
+
+    await dispatch("hist-gv-old", {
+      type: "get_history",
+      sessionId: id,
+      beforeSeq: 3,
+      tail: 2,
+    });
+    const older = last() as { messages: { id: string }[] };
+    expect(older.messages.map((m) => m.id)).toEqual(["msg-0", "msg-1", "msg-2"]);
+  });
+
+  test("验收行也是 seq 高水位：checkpoint_meta 与 resolveSession 起号不复用它", async () => {
+    const id = "goal-verification-seq-floor";
+    await sessionInsert(id, tmp);
+    writeFileSync(
+      sessionPath(id),
+      [
+        JSON.stringify({ type: "header", schema: 1, id, cwd: tmp, created_at: new Date().toISOString() }),
+        JSON.stringify({
+          type: "message",
+          seq: 0,
+          ui: null,
+          agent: { role: "user", content: "开始", timestamp: 1 },
+        }),
+        // 工具结果尚未落盘/崩溃窗口：验收行是文件里最高 seq 的行
+        JSON.stringify({
+          type: "goal_verification",
+          seq: 1,
+          goalId: "g1",
+          iteration: 1,
+          anchorSeq: 0,
+          status: "passed",
+          passed: true,
+          reason: "ok",
+          at: 2,
+        }),
+      ].join("\n") + "\n",
+      "utf8",
+    );
+    await sessionTouch(id, "", "开始", 1);
+    await dispatch("gv-seq-meta", {
+      type: "thread_checkpoint_meta",
+      sessionId: id,
+    });
+    expect((last() as { maxSeq?: number }).maxSeq).toBe(1);
+
+    const run = await resolveSession("thread-gv-seq-floor", id);
+    try {
+      // 下一个待分配 seq 必须越过验收行（1），否则新消息与验收行撞号
+      expect(run.jsonlSeq).toBe(2);
+    } finally {
+      dropRun(run.threadId);
+    }
+  });
+});
+
+describe("fork_session：目标状态与验收时间线继承", () => {
+  const goalState = (goal: Record<string, unknown> | null) =>
+    JSON.stringify({ type: "goal_state", goal, timestamp: new Date().toISOString() });
+  const baseGoal = (over: Record<string, unknown> = {}) => ({
+    id: "g-fork",
+    objective: "把 README 补全",
+    status: "active",
+    acceptanceMode: "auto",
+    evidencePolicy: "refs",
+    negotiationTurns: 0,
+    startedAt: 1_000_000,
+    updatedAt: 1_005_000,
+    turnCount: 2,
+    tokensUsed: 50,
+    stallTurns: 0,
+    maxAutoTurns: 300,
+    maxDurationSeconds: 7200,
+    timeUsedSeconds: 0,
+    activeRunStartedAtMs: 1_000_000,
+    startedSeq: 0,
+    progress: [],
+    verifications: [],
+    ...over,
+  });
+  const verification = (seq: number, anchorSeq: number, iteration = 1) =>
+    JSON.stringify({
+      type: "goal_verification",
+      seq,
+      goalId: "g-fork",
+      iteration,
+      anchorSeq,
+      status: "notSatisfied",
+      passed: false,
+      reason: "缺少示例",
+      nextAction: "补示例",
+      at: 1_005_000,
+    });
+
+  test("active 目标分叉：子会话降级 paused 并按最后活动时刻结算，验收时间线保留", async () => {
+    const id = "fork-goal-active";
+    const now = new Date().toISOString();
+    await sessionInsert(id, tmp);
+    writeFileSync(
+      sessionPath(id),
+      [
+        JSON.stringify({ type: "header", schema: 1, id, cwd: tmp, created_at: now }),
+        JSON.stringify({ type: "message", seq: 0, ui: {}, agent: { role: "user", content: "开始" } }),
+        JSON.stringify({
+          type: "message",
+          seq: 1,
+          ui: {},
+          agent: {
+            role: "assistant",
+            content: [
+              {
+                type: "toolCall",
+                id: "call-1",
+                name: "bash",
+                arguments: { command: "pnpm test" },
+              },
+            ],
+            timestamp: 1_000_000,
+          },
+        }),
+        JSON.stringify({
+          type: "message",
+          seq: 2,
+          ui: {},
+          agent: {
+            role: "toolResult",
+            toolCallId: "call-1",
+            toolName: "bash",
+            content: [{ type: "text", text: "ok" }],
+            isError: false,
+            details: { exitCode: 0 },
+            timestamp: 1_001_000,
+          },
+        }),
+        verification(3, 1),
+        JSON.stringify({ type: "message", seq: 4, ui: {}, agent: { role: "assistant", content: "继续" } }),
+        goalState(
+          baseGoal({
+            verifications: [
+              {
+                id: "v1",
+                iteration: 1,
+                at: 1_005_000,
+                status: "notSatisfied",
+                passed: false,
+                reason: "缺少示例",
+                nextAction: "补示例",
+                anchorSeq: 1,
+              },
+            ],
+          }),
+        ),
+      ].join("\n") + "\n",
+      "utf8",
+    );
+    await sessionTouch(id, "目标分叉源", "开始", 4);
+    await dispatch("fkg-active", { type: "fork_session", sessionId: id });
+    const forkId = last().sessionId as string;
+
+    const childGoal = readGoalState(forkId)!;
+    expect(childGoal.status).toBe("paused");
+    expect(childGoal.pauseReason).toBe("session forked while the goal was running");
+    expect(childGoal.activeRunStartedAtMs).toBeUndefined();
+    // 活跃窗口按 updatedAt 结算为 5 秒，不是 fork 时刻的 Date.now()
+    expect(childGoal.timeUsedSeconds).toBe(5);
+    expect(childGoal.updatedAt).toBe(1_005_000);
+    expect(childGoal.verifications).toHaveLength(1);
+    expect(childGoal.startedSeq).toBe(0);
+
+    const childScan = scanTranscript(forkId);
+    expect(childScan.goalVerifications.map((v) => v.seq)).toEqual([3]);
+
+    // 证据台账按 startedSeq 回放：分叉复制保留原 seq，子会话仍能验证已跑过的命令
+    const evidenceThread = "thread-fork-goal-evidence";
+    restoreGoalEvidence(evidenceThread, forkId, childGoal);
+    expect(getGoalEvidence(evidenceThread)).toHaveLength(1);
+    expect(
+      verifyEvidenceRefs(evidenceThread, tmp, [
+        { kind: "command", command: "pnpm test" },
+      ]).ok,
+    ).toBe(true);
+    dropGoalEvidence(evidenceThread);
+
+    // 子会话拿到的是 paused 快照，不会自己跑起来
+    await dispatch("fkg-active-state", {
+      type: "get_goal_state",
+      threadId: "thread-fork-goal-child",
+      sessionId: forkId,
+    });
+    const snapshot = last() as { goal: { status?: string; pauseReason?: string } | null };
+    expect(snapshot.goal?.status).toBe("paused");
+    expect(snapshot.goal?.pauseReason).toBe("session forked while the goal was running");
+  });
+
+  test("complete 目标分叉：完成态、摘要与验收记录原样保留", async () => {
+    const id = "fork-goal-complete";
+    const now = new Date().toISOString();
+    await sessionInsert(id, tmp);
+    writeFileSync(
+      sessionPath(id),
+      [
+        JSON.stringify({ type: "header", schema: 1, id, cwd: tmp, created_at: now }),
+        JSON.stringify({ type: "message", seq: 0, ui: {}, agent: { role: "user", content: "开始" } }),
+        JSON.stringify({ type: "message", seq: 1, ui: {}, agent: { role: "assistant", content: "完成" } }),
+        goalState(
+          baseGoal({
+            status: "complete",
+            activeRunStartedAtMs: undefined,
+            completionSummary: "全部完成",
+            verifications: [
+              {
+                id: "v1",
+                iteration: 1,
+                at: 1_005_000,
+                status: "passed",
+                passed: true,
+                reason: "满足全部标准",
+              },
+            ],
+          }),
+        ),
+      ].join("\n") + "\n",
+      "utf8",
+    );
+    await sessionTouch(id, "完成目标源", "开始", 2);
+    await dispatch("fkg-complete", { type: "fork_session", sessionId: id });
+    const forkId = last().sessionId as string;
+    const childGoal = readGoalState(forkId)!;
+    expect(childGoal.status).toBe("complete");
+    expect(childGoal.completionSummary).toBe("全部完成");
+    expect(childGoal.verifications).toHaveLength(1);
+    expect(childGoal.verifications[0]).toMatchObject({
+      status: "passed",
+      reason: "满足全部标准",
+    });
+    expect(childGoal.pauseReason).toBeUndefined();
+  });
+
+  test("位置分叉：只带走锚点内的验收行与生效目标快照", async () => {
+    const id = "fork-goal-position";
+    const now = new Date().toISOString();
+    await sessionInsert(id, tmp);
+    writeFileSync(
+      sessionPath(id),
+      [
+        JSON.stringify({ type: "header", schema: 1, id, cwd: tmp, created_at: now }),
+        JSON.stringify({ type: "message", seq: 0, ui: {}, agent: { role: "user", content: "第一问" } }),
+        JSON.stringify({ type: "message", seq: 1, ui: {}, agent: { role: "assistant", content: "答一" } }),
+        goalState(
+          baseGoal({
+            verifications: [
+              {
+                id: "v1",
+                iteration: 1,
+                at: 1_005_000,
+                status: "notSatisfied",
+                passed: false,
+                reason: "缺少示例",
+                nextAction: "补示例",
+                anchorSeq: 1,
+              },
+            ],
+          }),
+        ),
+        verification(2, 1),
+        JSON.stringify({ type: "message", seq: 3, ui: {}, agent: { role: "user", content: "第二问" } }),
+        JSON.stringify({ type: "message", seq: 4, ui: {}, agent: { role: "assistant", content: "答二" } }),
+        verification(5, 4, 2),
+        goalState(baseGoal({ status: "complete", completionSummary: "后来才完成" })),
+        JSON.stringify({ type: "message", seq: 6, ui: {}, agent: { role: "user", content: "第三问" } }),
+      ].join("\n") + "\n",
+      "utf8",
+    );
+    await sessionTouch(id, "位置分叉目标源", "第一问", 5);
+    await dispatch("fkg-pos", { type: "fork_session", sessionId: id, upToSeq: 1 });
+    const forkId = last().sessionId as string;
+
+    const childScan = scanTranscript(forkId);
+    expect(childScan.messages.map((m) => m.seq)).toEqual([0, 1]);
+    // 锚点 assistant seq=1 之后的验收行 seq=2 属于锚点回合；第二回合的 seq=5 不带
+    expect(childScan.goalVerifications.map((v) => v.seq)).toEqual([2]);
+    const childGoal = readGoalState(forkId)!;
+    expect(childGoal.status).toBe("paused");
+    expect(childGoal.pauseReason).toBe("session forked while the goal was running");
+    expect(childGoal.completionSummary).toBeUndefined();
+    expect(childGoal.verifications).toHaveLength(1);
+    // 行序保持原相对位置（goal_state 插在锚点回合内、验收行之前/附近）
+    const rows = readFileSync(sessionPath(forkId), "utf8")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as { type: string; seq?: number });
+    expect(rows.map((r) => r.type)).toEqual([
+      "header",
+      "message",
+      "message",
+      "goal_state",
+      "goal_verification",
+    ]);
+  });
+
+  test("位置分叉：同回合续跑尾里的验收行随被复制的消息一起带走", async () => {
+    const id = "fork-goal-position-tail";
+    const now = new Date().toISOString();
+    await sessionInsert(id, tmp);
+    writeFileSync(
+      sessionPath(id),
+      [
+        JSON.stringify({ type: "header", schema: 1, id, cwd: tmp, created_at: now }),
+        JSON.stringify({ type: "message", seq: 0, ui: {}, agent: { role: "user", content: "目标" } }),
+        JSON.stringify({ type: "message", seq: 1, ui: {}, agent: { role: "assistant", content: "第一步" } }),
+        JSON.stringify({ type: "message", seq: 2, ui: {}, agent: { role: "toolResult", toolCallId: "c1", toolName: "bash", content: [] } }),
+        JSON.stringify({ type: "message", seq: 3, ui: null, agent: { role: "user", content: "[[goal-continue]] 继续" } }),
+        JSON.stringify({ type: "message", seq: 4, ui: {}, agent: { role: "assistant", content: "第二步" } }),
+        verification(5, 4),
+        goalState(
+          baseGoal({
+            verifications: [
+              {
+                id: "v1",
+                iteration: 1,
+                at: 1_005_000,
+                status: "notSatisfied",
+                passed: false,
+                reason: "缺少示例",
+                nextAction: "补示例",
+                anchorSeq: 4,
+              },
+            ],
+          }),
+        ),
+        JSON.stringify({ type: "message", seq: 6, ui: {}, agent: { role: "user", content: "新问题" } }),
+        JSON.stringify({ type: "message", seq: 7, ui: {}, agent: { role: "assistant", content: "后续" } }),
+        verification(8, 7, 2),
+      ].join("\n") + "\n",
+      "utf8",
+    );
+    await sessionTouch(id, "续跑尾分叉源", "目标", 5);
+    await dispatch("fkg-pos-tail", { type: "fork_session", sessionId: id, upToSeq: 1 });
+    const forkId = last().sessionId as string;
+    const childScan = scanTranscript(forkId);
+    expect(childScan.messages.map((m) => m.seq)).toEqual([0, 1, 2, 3, 4]);
+    // seq4 的验收行（anchor=4）随同回合续跑尾复制；下一用户轮后的 seq8 不带
+    expect(childScan.goalVerifications.map((v) => v.seq)).toEqual([5]);
+    expect(readGoalState(forkId)?.verifications).toHaveLength(1);
+  });
+
+  test("active+proposed 等确认目标分叉：保持 active 等确认并停表，不伪称运行中分叉", async () => {
+    const id = "fork-goal-proposed";
+    const now = new Date().toISOString();
+    await sessionInsert(id, tmp);
+    writeFileSync(
+      sessionPath(id),
+      [
+        JSON.stringify({ type: "header", schema: 1, id, cwd: tmp, created_at: now }),
+        JSON.stringify({ type: "message", seq: 0, ui: {}, agent: { role: "user", content: "开始" } }),
+        JSON.stringify({ type: "message", seq: 1, ui: {}, agent: { role: "assistant", content: "先确认标准" } }),
+        goalState(
+          baseGoal({
+            activeRunStartedAtMs: 1_000_000,
+            acceptance: {
+              status: "proposed",
+              items: [{ id: "c1", text: "测试通过" }],
+            },
+          }),
+        ),
+      ].join("\n") + "\n",
+      "utf8",
+    );
+    await sessionTouch(id, "等确认目标源", "开始", 2);
+    await dispatch("fkg-proposed", { type: "fork_session", sessionId: id });
+    const forkId = last().sessionId as string;
+    const childGoal = readGoalState(forkId)!;
+    expect(childGoal.status).toBe("active");
+    expect(childGoal.acceptance?.status).toBe("proposed");
+    expect(childGoal.pauseReason).toBeUndefined();
+    // 等确认阶段没有循环在跑：时钟停表，活跃窗口按最后活动时刻结算
+    expect(childGoal.activeRunStartedAtMs).toBeUndefined();
+    expect(childGoal.timeUsedSeconds).toBe(5);
+
+    // 子会话打开走 restoreGoal：active+proposed 保持原样，确认卡片仍可见
+    await dispatch("fkg-proposed-state", {
+      type: "get_goal_state",
+      threadId: "thread-fork-goal-proposed",
+      sessionId: forkId,
+    });
+    const snapshot = last() as {
+      goal: { status?: string; acceptance?: { status?: string } } | null;
+    };
+    expect(snapshot.goal?.status).toBe("active");
+    expect(snapshot.goal?.acceptance?.status).toBe("proposed");
   });
 });

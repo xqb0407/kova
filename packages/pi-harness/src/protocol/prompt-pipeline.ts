@@ -66,7 +66,7 @@ import { invalidateGitSnapshots } from "../agent/git-prompt";
 import { lookupSessionReload, evictIdleOverCap } from "../sessions/registry";
 import { applyModelAnomalyWarnings } from "../agent/model-anomaly";
 import { REPETITION_LOOP_MAX_RESENDS } from "../agent/repetition-loop";
-import { getGoal, pauseGoalOnTurnError, syncGoalOnUserPrompt } from "../goal/goal";
+import { emitGoalState, getGoal, pauseGoalOnTurnError, syncGoalOnUserPrompt } from "../goal/goal";
 import { emitPlanningState } from "../agent/modes";
 import {
   lastAssistantTextOf,
@@ -461,7 +461,9 @@ export function makeMidTurnCompactionHook(
     }
     notify("start");
     logAt("event", `mid-turn compaction: threshold crossed -> ${run.sessionId}`);
-    const outcome = await runCompaction(run, "threshold", opts);
+    // 轮中压缩后循环会立刻接着发下一次模型请求：摘要消息必须明确要求模型从断点继续，
+    // 否则压缩点会变成「模型总结一段然后停下等用户」的新停点。
+    const outcome = await runCompaction(run, "threshold", { ...opts, resume: true });
     if (!outcome.ok) {
       if (!run.stopRequested) logErr("mid-turn compaction failed:", outcome.message);
       notify("failed");
@@ -553,7 +555,13 @@ export async function steerIntoActiveRun(
     // 并入当前轮与普通发送在「这条消息和目标什么关系」上必须是同一套判据：
     // 用户插话就是在接管，目标该让位。少了这一句，steer 是唯一能绕过
     // 「用户输入即接管」的入口，循环会在用户已经开口之后继续自己往下跑
-    syncGoalOnUserPrompt(run, String(msg.text ?? ""));
+    syncGoalOnUserPrompt(
+      run,
+      String(msg.text ?? ""),
+      msg.goalMaxAutoTurns,
+      msg.goalAcceptanceMode,
+      msg.goalMaxDurationMinutes,
+    );
     recordUserLibraryRefs(run.sessionId, String(msg.text ?? ""));
     const text = STEER_PREFIX + noticeAppendedText(String(msg.text ?? ""), attachments.noticeLines);
     const content: string | (ImageContent | { type: "text"; text: string })[] =
@@ -1355,11 +1363,6 @@ async function runTurnBody(
   } catch (error) {
     logErr("capabilities: turn assembly failed:", error);
   }
-  // 每轮把模式盘面推一次：run 可能被驱逐后按「会话偏好行 ?? 全局 kv」重新物化，
-  // 而这两处一旦与前端上次看到的不一致（写入失败/滞后），前端就会一直显示另一档
-  // 而没有任何东西来纠正它——「档位自己变了」这类症状就是这么来的。推一次的成本
-  // 是一个小 chunk，换来的是任何漂移活不过一轮。无活跃请求时 sendEventChunk 自行丢弃
-  emitPlanningState(run);
   // 每轮请求前同步系统提示词：skills / externalDirs / memory / instructions
   // 变化走尾部更新，其余段变化整体重写首条 system。日期不再进 system——首轮与跨天作为隐藏
   // 提醒投递，长会话跨午夜不会因此重写前缀。
@@ -1388,6 +1391,17 @@ async function runTurnBody(
     renderPromptUpdate(update.key, update.text),
   );
   setActiveReqId(threadId, reqId);
+  // 每轮把模式盘面推一次：run 可能被驱逐后按「会话偏好行 ?? 全局 kv」重新物化，
+  // 而这两处一旦与前端上次看到的不一致（写入失败/滞后），前端就会一直显示另一档
+  // 而没有任何东西来纠正它——「档位自己变了」这类症状就是这么来的。推一次的成本
+  // 是一个小 chunk，换来的是任何漂移活不过一轮。
+  // 必须排在 setActiveReqId 之后：sendEventChunk 找不到活跃 reqId 会静默丢弃，
+  // 之前排在上面时直发 prompt 的这一帧永远发不出去（只有排队接棒路径恰好有值）。
+  emitPlanningState(run);
+  // 目标快照同理：本轮开跑前 syncGoalOnUserPrompt 可能刚建/改/暂停了目标，
+  // 那一次 commitGoal 的 chunk 也因为当时还没有活跃 reqId 被丢弃；这里补发
+  // 权威快照，避免 UI 在模型回第一个响应前停留在旧目标上。
+  if (run.mode === "goal" || getGoal(run.threadId)) emitGoalState(run);
   // promote 的「保留队列」标记只在它触发的那次 abort 里有效；轮首复位，
   // 防 abort 没有落到收尾（agent 不在跑）时标记泄漏到下一次 Stop。
   run.preserveQueueOnStop = false;
@@ -2228,6 +2242,10 @@ export function abortRun(
   }
   // 正在跑的压缩摘要请求也要中止（runCompaction 会因此放弃装填 checkpoint）
   run.compactionAbort?.abort();
+  // Stop 也要清空排队中的自动续跑（goal-continue / 长度续跑）：followUp 队列不随
+  // abort 消失，残留的消息会在下一次自然收尾时被当作用户注入逐条消费，形成「点了
+  // 停止仍然继续跑」的僵尸续跑
+  run.agent.clearFollowUpQueue?.();
   run.agent.abort();
 }
 

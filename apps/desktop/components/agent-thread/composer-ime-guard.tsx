@@ -42,7 +42,7 @@ export const ImeEnterGuard: FC<{
   queueCount: number;
   /** 队列里是否有任意条目（含不可见的内部报告）：决定发送是否会进排队车道 */
   queueHasAny: boolean;
-  /** 草稿里有划词注释：空正文也可发送（仅空闲态，见 sendAnnotationsOnly） */
+  /** 草稿里有划词注释：空正文也可发送（空闲直接发、运行中按排队车道） */
   hasAnnotations: boolean;
 }> = ({
   children,
@@ -99,13 +99,21 @@ export const ImeEnterGuard: FC<{
         return;
       }
       // 自定义发送组合（如 ⌘Enter 之外的绑定）：组合态不劫持，交由 IME 逻辑处理。
-      // 「仅注释、无正文」时库原生发送会被 canSend 挡住，任何绑定都由此接管
+      // 「仅注释、无正文」时库原生发送会被 canSend 挡住，任何绑定都由此接管；
+      // 运行中 Shift+⌘/Ctrl+Enter 同正文口径 = 并入当前轮（空正文同样生效）
       const composerCanSend = aui.composer.getState().canSend;
       const annotationOnly = !composerCanSend && hasAnnotations;
+      const threadRunning = aui.thread.getState().isRunning;
+      const annotationSteer =
+        annotationOnly &&
+        threadRunning &&
+        event.key === "Enter" &&
+        event.shiftKey &&
+        (event.ctrlKey || event.metaKey);
       if (
         !composing &&
-        matchesShortcut(event, send) &&
-        (interceptSend || annotationOnly)
+        (annotationSteer ||
+          (matchesShortcut(event, send) && (interceptSend || annotationOnly)))
       ) {
         event.preventDefault();
         event.stopPropagation();
@@ -123,21 +131,25 @@ export const ImeEnterGuard: FC<{
         }
         // 队列容量守卫（见 pi-queue-limit）：显式 followUp 车道会进排队，
         // 排队已满则拦下提示——sidecar 静默拒绝 + 草稿已清 = 丢一条消息。
-        // 自定义绑定无 steer 分支，不涉及不占队列的并入车道
+        // steer 分支（并入）不占队列容量，不走这道守卫
         if (
           composerCanSend &&
           blockSendIfQueueFull(
-            aui.thread.getState().isRunning || queueHasAny,
+            threadRunning || queueHasAny,
             queueCount,
           )
         ) {
           return;
         }
         if (annotationOnly) {
-          // 运行中不抢并入车道：空正文注释发送只支持空闲态，排队请先打字
-          if (aui.thread.getState().isRunning) return;
-          if (blockSendIfQueueFull(queueHasAny, queueCount)) return;
-          sendAnnotationsOnly(aui);
+          // 空正文仅划词注释：运行中可并入（Shift+⌘/Ctrl+Enter）或显式 followUp
+          // 进排队车道；空闲时无需声明车道
+          if (annotationSteer) {
+            sendAnnotationsOnly(aui, "steer");
+            return;
+          }
+          if (blockSendIfQueueFull(threadRunning || queueHasAny, queueCount)) return;
+          sendAnnotationsOnly(aui, threadRunning ? "followUp" : undefined);
           return;
         }
         // 显式排队车道：store 暴露 queue adapter 后，运行中不带 steer 选项的

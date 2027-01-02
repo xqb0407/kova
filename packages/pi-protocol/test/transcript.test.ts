@@ -4,9 +4,14 @@
  */
 import { describe, expect, test } from "bun:test";
 import {
+  AUTO_CONTINUE_PREFIX,
+  CAPABILITY_REMINDER_PREFIX,
+  GOAL_CONTINUE_PREFIX,
   SUBAGENT_ALERT_PREFIX,
   SUBAGENT_REPORT_PREFIX,
   TASK_REPORT_PREFIX,
+  isHiddenInjectedUserMessage,
+  isHiddenInjectedUserText,
   isInternalAgentReportMessage,
   isInternalAgentReportText,
   isSubagentAlertMessage,
@@ -16,6 +21,44 @@ import {
   isTaskReportMessage,
   isTaskReportText,
 } from "../src/index";
+
+describe("隐藏注入 user 消息统一门禁", () => {
+  test("覆盖全部内部注入前缀", () => {
+    for (const text of [
+      `${AUTO_CONTINUE_PREFIX}继续`,
+      `${GOAL_CONTINUE_PREFIX}Continuing the active goal (turn 2).`,
+      `${CAPABILITY_REMINDER_PREFIX}<system-reminder />`,
+      `${SUBAGENT_REPORT_PREFIX}reports`,
+      `${TASK_REPORT_PREFIX}done`,
+      `${SUBAGENT_ALERT_PREFIX}stalled`,
+    ]) {
+      expect(isHiddenInjectedUserText(text)).toBe(true);
+    }
+    expect(isHiddenInjectedUserText("普通提问")).toBe(false);
+  });
+
+  test("user 消息判定：字符串与 text block 两种 content，非 user 角色不认", () => {
+    expect(
+      isHiddenInjectedUserMessage({
+        role: "user",
+        content: `${GOAL_CONTINUE_PREFIX}goal body`,
+      }),
+    ).toBe(true);
+    expect(
+      isHiddenInjectedUserMessage({
+        role: "user",
+        content: [{ type: "text", text: `${AUTO_CONTINUE_PREFIX}continue` }],
+      }),
+    ).toBe(true);
+    expect(
+      isHiddenInjectedUserMessage({
+        role: "assistant",
+        content: `${GOAL_CONTINUE_PREFIX}x`,
+      }),
+    ).toBe(false);
+    expect(isHiddenInjectedUserMessage({ role: "user", content: "普通提问" })).toBe(false);
+  });
+});
 
 describe("子代理停滞提醒哨兵", () => {
   test("文本判定只认前缀", () => {

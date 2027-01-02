@@ -9,6 +9,7 @@ import {
   MergeIcon,
   PlayIcon,
   ShieldAlertIcon,
+  ShieldCheckIcon,
   TargetIcon,
   XIcon,
 } from "lucide-react";
@@ -56,6 +57,8 @@ import {
   InputGroupInput,
 } from "@/components/ui/input-group";
 import {
+  canAutoResumeAfterDurationChange,
+  canAutoResumeAfterTurnLimitChange,
   clearGoalNow,
   confirmGoalCriteriaNow,
   editGoalCriteriaNow,
@@ -64,15 +67,19 @@ import {
   formatGoalPauseReason,
   goalElapsedSeconds,
   isGoalAwaitingConfirmation,
+  isGoalBlockedByTimeBudget,
   isGoalNegotiating,
   rejectGoalCriteriaNow,
   resumeGoalNow,
   setGoalLimitNow,
   setGoalObjectiveNow,
+  shownGoalTurn,
   skipGoalCriteriaNow,
+  MAX_GOAL_OBJECTIVE_LENGTH,
   useGoalState,
   type GoalSnapshot,
   type GoalTurnSummary,
+  type GoalVerification,
 } from "@/lib/pi/pi-goal";
 
 /** 输入框上方这一簇的提示统一走 Tooltip，不再用原生 DOM title */
@@ -246,9 +253,8 @@ const TurnReadout: FC<{
 }> = ({ goal, onCommit, disabled, raiseAndResume }) => {
   const [open, setOpen] = useState(false);
   const unlimited = goal.maxAutoTurns === null;
-  // active/paused 显示「即将开始的那一轮」；已完成的目标没有下一轮，显示实际
-  // 跑过的轮数（否则会在收工记录上多报一轮）。
-  const shownTurn = goal.status === "complete" ? goal.turnCount : goal.turnCount + 1;
+  // 已完成 / 已跑满上限时显示实际轮数，其余显示即将开始的那一轮（避免 6/5）
+  const shownTurn = shownGoalTurn(goal);
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -357,8 +363,7 @@ const TimeReadout: FC<{
   }, [goal.status, goal.activeRunStartedAtMs]);
   const elapsed = goalElapsedSeconds(goal, now);
   const max = goal.maxDurationSeconds;
-  const stoppedByTime =
-    goal.status === "paused" && (goal.pauseReason ?? "").startsWith("time budget reached");
+  const stoppedByTime = isGoalBlockedByTimeBudget(goal, now);
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -382,10 +387,21 @@ const TimeReadout: FC<{
             }
             onCommit={(minutes) => {
               setOpen(false);
-              void setGoalLimitNow(threadId, { maxDurationMinutes: minutes }).then(() => {
-                if (stoppedByTime) return resumeGoalNow(threadId);
-                return undefined;
-              });
+              void (async () => {
+                try {
+                  await setGoalLimitNow(threadId, { maxDurationMinutes: minutes });
+                  // 只有新上限真的高于已用时长（或改成不限）才自动继续；调小/仍不够
+                  // 时自动恢复会立刻再次撞上限，白闪一下状态
+                  if (canAutoResumeAfterDurationChange(goal, minutes)) {
+                    await resumeGoalNow(threadId);
+                  }
+                } catch (err) {
+                  console.error("goal time limit failed:", err);
+                  toast.error(
+                    `修改时长上限失败：${err instanceof Error ? err.message : String(err)}`,
+                  );
+                }
+              })();
             }}
             onCancel={() => setOpen(false)}
           />
@@ -440,6 +456,108 @@ const ProgressPopover: FC<{ progress: GoalTurnSummary[] }> = ({ progress }) => {
   );
 };
 
+function verificationStatusLabel(status: GoalVerification["status"]): string {
+  switch (status) {
+    case "passed":
+      return "通过";
+    case "notSatisfied":
+      return "未通过";
+    case "failedOpen":
+      return "验收器异常（按证据通过）";
+    case "cancelled":
+      return "已取消";
+  }
+}
+
+function verificationStatusClass(status: GoalVerification["status"]): string {
+  switch (status) {
+    case "passed":
+      return "text-emerald-600 dark:text-emerald-400";
+    case "notSatisfied":
+    case "failedOpen":
+      return "text-amber-600 dark:text-amber-400";
+    case "cancelled":
+      return "text-muted-foreground";
+  }
+}
+
+/** 目标完成验收记录（独立裁判每次 goal_complete 的结果，最多 12 条） */
+const VerificationPopover: FC<{ verifications: GoalVerification[] }> = ({
+  verifications,
+}) => {
+  const [open, setOpen] = useState(false);
+  const last = verifications.at(-1);
+  if (!last) return null;
+  const lastLabel = verificationStatusLabel(last.status);
+  const tip = last.reason
+    ? `第 ${last.iteration} 轮验收${lastLabel}：${last.reason}`
+    : `第 ${last.iteration} 轮验收${lastLabel}`;
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverHintTrigger
+        tip={tip}
+        className="hover:text-foreground focus-visible:ring-ring flex shrink-0 items-center gap-1 rounded transition-colors focus-visible:ring-1 focus-visible:outline-none"
+      >
+        <ShieldCheckIcon
+          className={cn("size-3", verificationStatusClass(last.status))}
+        />
+        <span className="hidden sm:inline tabular-nums">
+          验收 {verifications.length} 次
+        </span>
+      </PopoverHintTrigger>
+      <PopoverContent align="end" className="w-88 p-3">
+        <div className="mb-2 text-xs font-medium">
+          完成验收记录（{verifications.length}）
+        </div>
+        <div className="flex max-h-72 flex-col gap-2 overflow-y-auto">
+          {[...verifications].reverse().map((v) => (
+            <div
+              key={v.id}
+              data-slot="aui-goal-verification-entry"
+              className="rounded-lg border border-border/60 px-2.5 py-2 text-xs leading-relaxed"
+            >
+              <div className="flex items-center gap-1.5">
+                <span className="font-medium">第 {v.iteration} 轮</span>
+                <span className={verificationStatusClass(v.status)}>
+                  {verificationStatusLabel(v.status)}
+                </span>
+                <span className="text-muted-foreground ml-auto tabular-nums">
+                  {new Date(v.at).toLocaleTimeString([], {
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  })}
+                </span>
+              </div>
+              {v.reason ? (
+                <div className="text-muted-foreground mt-1 break-words whitespace-pre-wrap">
+                  {v.reason}
+                </div>
+              ) : null}
+              {v.nextAction && v.status !== "passed" && v.status !== "cancelled" ? (
+                <div className="mt-1 break-words text-foreground/80 whitespace-pre-wrap">
+                  下一步：{v.nextAction}
+                </div>
+              ) : null}
+              {v.verifierModel || typeof v.tokensUsed === "number" ? (
+                <div className="text-muted-foreground/80 mt-1 tabular-nums">
+                  {[
+                    v.verifierModel ? `验收模型 ${v.verifierModel}` : null,
+                    typeof v.tokensUsed === "number"
+                      ? `${v.tokensUsed} token`
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </div>
+              ) : null}
+            </div>
+          ))}
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+};
+
 /** 已确认标准的查看/编辑（自动确认后最重要的「可调整」入口） */
 const CriteriaPopover: FC<{ threadId: string; goal: GoalSnapshot }> = ({
   threadId,
@@ -447,6 +565,7 @@ const CriteriaPopover: FC<{ threadId: string; goal: GoalSnapshot }> = ({
 }) => {
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [text, setText] = useState("");
   const items = goal.acceptance?.status === "confirmed" ? goal.acceptance.items : [];
   if (items.length === 0) return null;
@@ -455,6 +574,27 @@ const CriteriaPopover: FC<{ threadId: string; goal: GoalSnapshot }> = ({
   // 只落 console 的错误。暂停/受阻时允许改，但保存不会自动续跑，文案要说清楚。
   const editable = goal.status !== "complete";
   const resumable = goal.status === "active";
+  const save = () => {
+    const criteria = text
+      .split(/\r?\n/u)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    if (criteria.length === 0 || saving) return;
+    setSaving(true);
+    // 成功才关弹层：失败时保住用户刚编辑的文本（原实现先关再发，失败后整段丢）
+    editGoalCriteriaNow(threadId, criteria)
+      .then(() => {
+        setOpen(false);
+        setEditing(false);
+      })
+      .catch((err) => {
+        console.error("goal criteria edit failed:", err);
+        toast.error(
+          `保存验收标准失败：${err instanceof Error ? err.message : String(err)}`,
+        );
+      })
+      .finally(() => setSaving(false));
+  };
 
   return (
     <Popover
@@ -503,13 +643,16 @@ const CriteriaPopover: FC<{ threadId: string; goal: GoalSnapshot }> = ({
             <p className="text-muted-foreground text-xs leading-relaxed">
               {resumable
                 ? "保存后以你的版本为准；完成时必须逐条给出可核验证据。"
-                : "保存后以你的版本为准；目标当前已暂停，改完点「继续」才会重新开跑。"}
+                : goal.status === "blocked"
+                  ? "保存后以你的版本为准；目标当前受阻，改完点「继续」才会重新开跑。"
+                  : "保存后以你的版本为准；目标当前已暂停，改完点「继续」才会重新开跑。"}
             </p>
             <div className="flex items-center justify-end gap-1.5">
               <Button
                 variant="ghost"
                 size="sm"
                 className="h-7 px-2.5"
+                disabled={saving}
                 onClick={() => setEditing(false)}
               >
                 取消
@@ -517,16 +660,8 @@ const CriteriaPopover: FC<{ threadId: string; goal: GoalSnapshot }> = ({
               <Button
                 size="sm"
                 className="h-7 px-3"
-                onClick={() => {
-                  const criteria = text
-                    .split(/\r?\n/u)
-                    .map((line) => line.trim())
-                    .filter(Boolean);
-                  if (criteria.length === 0) return;
-                  setOpen(false);
-                  setEditing(false);
-                  void editGoalCriteriaNow(threadId, criteria);
-                }}
+                disabled={saving || text.trim().length === 0}
+                onClick={save}
               >
                 保存{resumable ? "并继续" : ""}
               </Button>
@@ -572,8 +707,16 @@ const AutonomyPopover: FC<{ threadId: string; goal: GoalSnapshot }> = ({
           toast.error("解除工作区沙箱失败，仍按沙箱限制执行");
         }
       }
-      await setSessionMode(threadId, "goal", "auto");
-      if (goal.status !== "active") await resumeGoalNow(threadId);
+      try {
+        // 改权限只是改权限：不顺手恢复 paused/blocked 的目标（用户可能只是想先调好
+        // 档位再自己点继续；隐式 resume 会把已停的目标当场重新跑起来）
+        await setSessionMode(threadId, "goal", "auto");
+      } catch (err) {
+        console.error("goal permission switch failed:", err);
+        toast.error(
+          `切换权限档失败：${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
     })();
   };
   // 换目标/线程时收起未确认的完全访问（动作绑定的是上一个目标）
@@ -729,7 +872,9 @@ function displayState(goal: GoalSnapshot): {
     label: STATUS_LABEL[goal.status],
     className: STATUS_CLASS[goal.status],
     live: goal.status === "active",
-    resumable: goal.status !== "complete",
+    // 被时长预算卡死的暂停态点「继续」只会当场再暂停一次（时长为累计值，不会
+    // 因为 resume 清零），不要给一个必然失败的按钮；改时长上限才是出口
+    resumable: goal.status !== "complete" && !isGoalBlockedByTimeBudget(goal),
   };
 }
 
@@ -767,6 +912,7 @@ const ObjectiveEditor: FC<{
       <textarea
         autoFocus
         rows={4}
+        maxLength={MAX_GOAL_OBJECTIVE_LENGTH}
         value={text}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => {
@@ -1129,8 +1275,11 @@ export const GoalStrip: FC = () => {
             onCommit={(value) =>
               act(async (id) => {
                 await setGoalLimitNow(id, value);
-                // 「提高上限并继续」是一件事：改完上限直接恢复，不用再点一次继续
-                if (stoppedByTurnLimit(goal)) await resumeGoalNow(id);
+                // 只有真的提高了上限（或不限）才顺手恢复；调小/不变还恢复会把
+                // 轮次清零重新跑起来，与用户意图相反
+                if (canAutoResumeAfterTurnLimitChange(goal, value)) {
+                  await resumeGoalNow(id);
+                }
               })
             }
           />
@@ -1164,6 +1313,9 @@ export const GoalStrip: FC = () => {
         </>
       )}
       {goal.progress.length > 0 && <ProgressPopover progress={goal.progress} />}
+      {goal.verifications.length > 0 && (
+        <VerificationPopover verifications={goal.verifications} />
+      )}
       <CriteriaPopover threadId={threadId} goal={goal} />
       {goal.status === "complete" && <CompletionAuditPopover goal={goal} />}
       {mode === "goal" && approvalLevel === "ask" && goal.status !== "complete" && (
@@ -1561,7 +1713,7 @@ export const GoalCapsule: FC = () => {
         ? `${STATUS_LABEL.paused} · 无进展`
         : view.label;
   const unlimited = goal.maxAutoTurns === null;
-  const shownTurn = goal.status === "complete" ? goal.turnCount : goal.turnCount + 1;
+  const shownTurn = shownGoalTurn(goal);
   const turnText = unlimited
     ? `第 ${shownTurn} 轮`
     : `第 ${shownTurn}/${goal.maxAutoTurns} 轮`;
@@ -1623,16 +1775,22 @@ export const GoalCapsule: FC = () => {
           <div className="flex flex-wrap items-center gap-1.5 text-xs">
             <TurnReadout
               goal={goal}
-              disabled={busy}
+              disabled={busy || goal.status === "complete"}
               raiseAndResume={stoppedByTurnLimit(goal)}
               onCommit={(value) =>
                 act(async (id) => {
                   await setGoalLimitNow(id, value);
-                  if (stoppedByTurnLimit(goal)) await resumeGoalNow(id);
+                  if (canAutoResumeAfterTurnLimitChange(goal, value)) {
+                    await resumeGoalNow(id);
+                  }
                 })
               }
             />
-            <TimeReadout threadId={threadId} goal={goal} disabled={busy} />
+            <TimeReadout
+              threadId={threadId}
+              goal={goal}
+              disabled={busy || goal.status === "complete"}
+            />
             <HintSpan
               tip="本目标消耗的 token，含子代理与工具往返（仅供参考，不参与停机判定）"
               className="text-muted-foreground tabular-nums"
@@ -1641,6 +1799,9 @@ export const GoalCapsule: FC = () => {
             </HintSpan>
             {goal.progress.length > 0 && (
               <ProgressPopover progress={goal.progress} />
+            )}
+            {goal.verifications.length > 0 && (
+              <VerificationPopover verifications={goal.verifications} />
             )}
             <CriteriaPopover threadId={threadId} goal={goal} />
             {goal.status === "complete" && <CompletionAuditPopover goal={goal} />}
@@ -1703,7 +1864,12 @@ export const GoalCapsule: FC = () => {
               variant="ghost"
               size="sm"
               disabled={busy}
-              onClick={() => act(clearGoalNow)}
+              onClick={() => {
+                // 先收起 popover：goal 清成 null 后本组件会切到无目标态（GoalSetupDialog
+                // 复用同一个 open state），不先关会闪一帧「目标配置」弹窗
+                setOpen(false);
+                act(clearGoalNow);
+              }}
               tip="清除目标（不影响已写到工作区的改动）"
               className="ml-auto h-6 shrink-0 px-2"
             >

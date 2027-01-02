@@ -156,6 +156,21 @@ export const isCompleteTranscriptMessage = (
         isOptionalString(value.name) &&
         typeof value.timestamp === "number"
       );
+    case "goalVerification":
+      return (
+        typeof value.goalId === "string" &&
+        typeof value.iteration === "number" &&
+        typeof value.status === "string" &&
+        ["passed", "notSatisfied", "failedOpen", "cancelled"].includes(
+          value.status,
+        ) &&
+        typeof value.passed === "boolean" &&
+        typeof value.reason === "string" &&
+        isOptionalString(value.nextAction) &&
+        isOptionalString(value.verifierModel) &&
+        isOptionalNumber(value.tokensUsed) &&
+        typeof value.timestamp === "number"
+      );
     default:
       return true;
   }
@@ -338,6 +353,17 @@ const isRenderableTranscriptMessage = (
     case "modelChange":
       return (
         typeof value.provider === "string" && typeof value.modelId === "string"
+      );
+    case "goalVerification":
+      return (
+        typeof value.goalId === "string" &&
+        typeof value.iteration === "number" &&
+        typeof value.status === "string" &&
+        ["passed", "notSatisfied", "failedOpen", "cancelled"].includes(
+          value.status,
+        ) &&
+        typeof value.passed === "boolean" &&
+        typeof value.reason === "string"
       );
     default:
       return true;

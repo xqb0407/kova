@@ -5,7 +5,9 @@ import {
   DEFAULT_MAX_STALL_TURNS,
   GOAL_TOOL_NAMES,
   MAX_GOAL_PROGRESS_ENTRIES,
+  MAX_GOAL_VERIFICATIONS,
   appendGoalProgress,
+  appendGoalVerification,
   autoConfirmCriteria,
   buildGoalTurnSummary,
   createGoal,
@@ -13,6 +15,7 @@ import {
   formatDurationSeconds,
   formatGoalStatus,
   goalElapsedSeconds,
+  nextGoalVerificationIteration,
   proposeCriteria,
   replaceCriteria,
   resumeGoalClock,
@@ -241,6 +244,23 @@ describe("无进展检测推进", () => {
     expect(nextStallState(goal, assistant([])).stallTurns).toBe(0);
     expect(NAMES.length).toBe(2);
   });
+
+  test("带开关时，无文字的目标工具调用也累计停滞（被拒 goal_complete 的常见形态）", () => {
+    // 模型常常只发 goal_complete toolCall、不带任何 text：不能借「无文字」把
+    // 停滞计数洗成 0，否则反复被拒会一路空转到轮次上限
+    const onlyGoalToolNoText = {
+      role: "assistant",
+      content: [{ type: "toolCall", name: GOAL_TOOL_NAMES.complete, id: "t", args: {} }],
+    };
+    let goal = createGoal("x");
+    for (let i = 0; i < DEFAULT_MAX_STALL_TURNS; i += 1) {
+      const stall = nextStallState(goal, onlyGoalToolNoText, {
+        substantiveToolCallsOnly: true,
+      });
+      goal = { ...goal, ...stall };
+    }
+    expect(goal.stallTurns).toBe(DEFAULT_MAX_STALL_TURNS);
+  });
 });
 
 describe("状态摘要展示", () => {
@@ -266,6 +286,108 @@ describe("状态摘要展示", () => {
       acceptance: { status: "proposed", items: [{ id: "c1", text: "测试全绿" }] },
     };
     expect(formatGoalStatus(proposed)).toBe("待你确认验收标准 · 0");
+  });
+
+  test("已跑满轮次上限时状态行写已跑轮数，不出现 6/5 这种超分母读数", () => {
+    const atLimit: Goal = {
+      ...running(),
+      status: "paused",
+      turnCount: 5,
+      maxAutoTurns: 5,
+      pauseReason: "automatic turn limit reached (5 turns)",
+    };
+    expect(formatGoalStatus(atLimit)).toContain("第 5/5 轮");
+    expect(formatGoalStatus(atLimit)).not.toContain("6/5");
+  });
+
+  test("paused + proposed 不再报「待你确认验收标准」（切出 goal 档后不是待确认）", () => {
+    const pausedProposed: Goal = {
+      ...createGoal("x"),
+      status: "paused",
+      acceptance: { status: "proposed", items: [{ id: "c1", text: "测试全绿" }] },
+      pauseReason: "user left goal mode while the goal was running",
+    };
+    expect(formatGoalStatus(pausedProposed)).toContain("已暂停");
+    expect(formatGoalStatus(pausedProposed)).not.toContain("待你确认");
+  });
+
+  test("验收记录：追加/迭代号推进/上限截断，回放丢弃畸形项", () => {
+    let g = createGoal("x");
+    expect(nextGoalVerificationIteration(g)).toBe(1);
+    const record = (iteration: number) => ({
+      id: `v${iteration}`,
+      iteration,
+      at: iteration,
+      status: "notSatisfied" as const,
+      passed: false,
+      reason: `第 ${iteration} 次`,
+      nextAction: "继续",
+    });
+    for (let i = 1; i <= MAX_GOAL_VERIFICATIONS + 2; i += 1) {
+      g = appendGoalVerification(g, record(i));
+    }
+    expect(g.verifications).toHaveLength(MAX_GOAL_VERIFICATIONS);
+    expect(g.verifications[0]?.iteration).toBe(3);
+    expect(nextGoalVerificationIteration(g)).toBe(MAX_GOAL_VERIFICATIONS + 3);
+
+    const restored = normalizeLoadedGoal(
+      {
+        ...createGoal("x"),
+        verifications: [
+          record(1),
+          { id: "bad" },
+          { ...record(2), status: "weird" },
+          {
+            id: "v3",
+            iteration: 3,
+            at: 3,
+            status: "passed",
+            passed: true,
+            reason: "ok",
+          },
+        ],
+      },
+      0,
+    );
+    expect(restored?.verifications.map((v) => v.id)).toEqual(["v1", "v3"]);
+    // 旧行没有 verifications 字段 → 空数组，不影响回放
+    const legacy = { ...createGoal("x") } as Record<string, unknown>;
+    delete legacy.verifications;
+    expect(normalizeLoadedGoal(legacy, 0)?.verifications).toEqual([]);
+  });
+
+  test("契约改动标记验收记录过期：保留历史记录但下一次验收会清除标记", () => {
+    const proposed = proposeCriteria(createGoal("x"), ["旧标准"])!;
+    const confirmed = autoConfirmCriteria(proposed)!;
+    const failed = appendGoalVerification(confirmed, {
+      id: "v1",
+      iteration: 1,
+      at: 1,
+      status: "notSatisfied",
+      passed: false,
+      reason: "旧标准没满足",
+      nextAction: "补旧标准",
+    });
+    expect(failed.contractChangedSinceVerification).toBeUndefined();
+
+    const edited = replaceCriteria(failed, ["新标准"])!;
+    expect(edited.contractChangedSinceVerification).toBe(true);
+    // 旧验收记录保留给历史展示（迭代号继续递增），只是不再当当前缺口输入
+    expect(edited.verifications).toHaveLength(1);
+    expect(
+      normalizeLoadedGoal({ ...edited }, 0)?.contractChangedSinceVerification,
+    ).toBe(true);
+
+    const next = appendGoalVerification(edited, {
+      id: "v2",
+      iteration: 2,
+      at: 2,
+      status: "passed",
+      passed: true,
+      reason: "新标准满足",
+    });
+    expect(next.contractChangedSinceVerification).toBeUndefined();
+    expect(next.verifications.map((v) => v.id)).toEqual(["v1", "v2"]);
   });
 
   test("tokensUsed 再大也不产生停机判定：10m token 的目标仍在进行中", () => {

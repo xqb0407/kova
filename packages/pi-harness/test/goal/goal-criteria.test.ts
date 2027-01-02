@@ -10,7 +10,7 @@
  * 2. 有 unmet 就不算完成——目标继续跑，不能靠标几个 false 蒙混收工；
  * 3. 整条目标没调过任何非目标工具时拒——完成声明背后必须有动作。
  */
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -28,6 +28,7 @@ import {
 import { sanitizeFileName } from "../../src/agent/artifact-naming";
 import { flushGoalArtifactsForTest } from "../../src/goal/goal-artifact";
 import { recordGoalToolResult } from "../../src/goal/goal-evidence";
+import { goalVerifierHook } from "../../src/goal/goal-verifier";
 import { GOAL_TOOL_NAMES, MAX_CRITERIA, proposeCriteria, transitionGoal, type Goal } from "../../src/goal/goal-state";
 import type { Running } from "../../src/types";
 import type { AfterToolCallContext, AgentTool } from "@earendil-works/pi-agent-core";
@@ -46,6 +47,10 @@ afterAll(async () => {
   // logErr，看起来像真错误
   await flushGoalArtifactsForTest();
   if (scratchDir) await rm(scratchDir, { recursive: true, force: true });
+});
+
+afterEach(() => {
+  goalVerifierHook.fn = undefined;
 });
 
 function makeRun(over: Partial<Running> = {}): Running {
@@ -360,6 +365,270 @@ describe("协议投影：UI 看不到就等于这个特性不存在", () => {
     const acceptance = goalStatePayload(run.threadId).goal?.acceptance;
     expect(acceptance?.status).toBe("pending");
     expect(acceptance?.feedback).toBe("太宽泛");
+  });
+});
+
+describe("完成对账：摘要里的否定短语不误伤", () => {
+  const metResults = [
+    { id: "c1", met: true, evidence: "34 passed" },
+    { id: "c2", met: true, evidence: "README 第 4 节" },
+  ];
+
+  test("「no remaining work / zero remaining work」是肯定完成，不能当成说没做完", async () => {
+    for (const summary of [
+      "All done; no remaining work.",
+      "Verified every item; zero remaining work and all checks pass.",
+    ]) {
+      const { run, goal, complete: tool } = confirmedRun();
+      markGoalWorkSeen(run);
+      const text = await complete(tool, goal.id, { summary, results: metResults });
+      expect(text).toContain("Goal complete");
+    }
+  });
+
+  test("正面说还有剩余工作 / 还没完成仍然被拒", async () => {
+    for (const summary of [
+      "There is remaining work left on c2.",
+      "c2 is still failing after the change.",
+      "The task is not complete yet.",
+    ]) {
+      const { run, goal, complete: tool } = confirmedRun();
+      markGoalWorkSeen(run);
+      const text = await complete(tool, goal.id, { summary, results: metResults });
+      expect(text).toContain("summary says the work is not complete");
+    }
+  });
+});
+
+describe("完成对账：独立 verifier 闸门", () => {
+  const metResults = [
+    { id: "c1", met: true, evidence: "34 passed" },
+    { id: "c2", met: true, evidence: "README 第 4 节" },
+  ];
+
+  test("verifier passed 才转 complete，并记录验收结果（含 iteration/模型/用量）", async () => {
+    const { run, goal, complete: tool } = confirmedRun();
+    markGoalWorkSeen(run);
+    goalVerifierHook.fn = async () => ({
+      status: "passed",
+      passed: true,
+      reason: "全部标准已核验",
+      verifierModel: "mock/m1",
+      tokensUsed: 42,
+    });
+    const text = await complete(tool, goal.id, { results: metResults });
+    expect(text).toContain("Goal complete");
+    const after = getGoal(run.threadId)!;
+    expect(after.status).toBe("complete");
+    expect(after.verifications).toHaveLength(1);
+    expect(after.verifications[0]).toMatchObject({
+      iteration: 1,
+      status: "passed",
+      passed: true,
+      reason: "全部标准已核验",
+      verifierModel: "mock/m1",
+      tokensUsed: 42,
+    });
+    // verifier 用量也折进目标 token 账（展示用），不凭空丢弃
+    expect(after.tokensUsed).toBe(42);
+  });
+
+  test("verifier notSatisfied：目标保持 active 继续跑，把 reason/nextAction 回给模型；下次验收 iteration+1", async () => {
+    const { run, goal, complete: tool } = confirmedRun();
+    markGoalWorkSeen(run);
+    let calls = 0;
+    goalVerifierHook.fn = async (input) => {
+      calls += 1;
+      return input.goal.verifications.length === 0
+        ? {
+            status: "notSatisfied",
+            passed: false,
+            reason: "README 缺少 API 章节",
+            nextAction: "补 README 的 API 章节",
+          }
+        : { status: "passed", passed: true, reason: "已完成" };
+    };
+    const first = await complete(tool, goal.id, { results: metResults });
+    expect(first).toContain("did not accept");
+    expect(first).toContain("README 缺少 API 章节");
+    expect(first).toContain("Next action: 补 README 的 API 章节");
+    let after = getGoal(run.threadId)!;
+    expect(after.status).toBe("active");
+    expect(after.verifications).toHaveLength(1);
+    expect(after.verifications[0]).toMatchObject({
+      iteration: 1,
+      status: "notSatisfied",
+      passed: false,
+      nextAction: "补 README 的 API 章节",
+    });
+
+    const second = await complete(tool, goal.id, { results: metResults });
+    expect(second).toContain("Goal complete");
+    after = getGoal(run.threadId)!;
+    expect(after.status).toBe("complete");
+    expect(calls).toBe(2);
+    expect(after.verifications.map((v) => v.iteration)).toEqual([1, 2]);
+    expect(after.verifications[1]?.status).toBe("passed");
+  });
+
+  test("verifier 故障 fail-open：保留证据门槛结果并记录 failedOpen", async () => {
+    const { run, goal, complete: tool } = confirmedRun();
+    markGoalWorkSeen(run);
+    goalVerifierHook.fn = async () => ({
+      status: "failedOpen",
+      passed: true,
+      reason: "verifier returned invalid JSON",
+    });
+    const text = await complete(tool, goal.id, { results: metResults });
+    expect(text).toContain("Goal complete");
+    const after = getGoal(run.threadId)!;
+    expect(after.status).toBe("complete");
+    expect(after.verifications[0]).toMatchObject({
+      status: "failedOpen",
+      passed: true,
+      reason: "verifier returned invalid JSON",
+    });
+  });
+
+  test("verifier 取消：不完成、不终止目标，记录 cancelled", async () => {
+    const { run, goal, complete: tool } = confirmedRun();
+    markGoalWorkSeen(run);
+    goalVerifierHook.fn = async () => ({
+      status: "cancelled",
+      passed: false,
+      reason: "Completion verification was cancelled.",
+    });
+    const text = await complete(tool, goal.id, { results: metResults });
+    expect(text).toContain("cancelled");
+    const after = getGoal(run.threadId)!;
+    expect(after.status).toBe("active");
+    expect(after.verifications[0]).toMatchObject({ status: "cancelled", passed: false });
+  });
+
+  test("确定性门槛先于 verifier：证据对账失败时不触发 verifier 调用", async () => {
+    const { run, goal, complete: tool } = confirmedRun();
+    let calls = 0;
+    goalVerifierHook.fn = async () => {
+      calls += 1;
+      return { status: "passed", passed: true, reason: "ok" };
+    };
+    const text = await complete(tool, goal.id, {});
+    expect(text).toContain("results is required");
+    expect(calls).toBe(0);
+    expect(getGoal(run.threadId)!.status).toBe("active");
+  });
+
+  test("验证 await 期间目标被改/被停：不能按旧盘面转 complete", async () => {
+    const { run, goal, complete: tool } = confirmedRun();
+    markGoalWorkSeen(run);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let started!: () => void;
+    const startedPromise = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    goalVerifierHook.fn = async () => {
+      started();
+      await gate;
+      return { status: "passed", passed: true, reason: "ok" };
+    };
+    const pending = complete(tool, goal.id, { results: metResults });
+    await startedPromise;
+    commitGoal(run, { ...getGoal(run.threadId)!, objective: "验证期间目标被改了" });
+    release();
+    const text = await pending;
+    expect(text).toContain("goal state changed while completion was being verified");
+    const after = getGoal(run.threadId)!;
+    expect(after.status).toBe("active");
+    expect(after.verifications).toHaveLength(0);
+  });
+
+  test("验证 await 期间 Stop：不转 complete", async () => {
+    const { run, goal, complete: tool } = confirmedRun();
+    markGoalWorkSeen(run);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let started!: () => void;
+    const startedPromise = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    goalVerifierHook.fn = async () => {
+      started();
+      await gate;
+      return { status: "passed", passed: true, reason: "ok" };
+    };
+    const pending = complete(tool, goal.id, { results: metResults });
+    await startedPromise;
+    run.stopRequested = true;
+    release();
+    const text = await pending;
+    expect(text).toContain("goal state changed while completion was being verified");
+    expect(getGoal(run.threadId)!.status).toBe("active");
+  });
+
+  test("验证 await 期间切出 goal 模式 / 目标被清除：不转 complete、不写验收记录", async () => {
+    const {
+      run: runMode,
+      goal: goalMode,
+      complete: completeToolMode,
+    } = confirmedRun();
+    markGoalWorkSeen(runMode);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let started!: () => void;
+    const startedPromise = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    goalVerifierHook.fn = async () => {
+      started();
+      await gate;
+      return { status: "passed", passed: true, reason: "ok" };
+    };
+    const pendingMode = complete(completeToolMode, goalMode.id, {
+      results: metResults,
+    });
+    await startedPromise;
+    runMode.mode = "agent";
+    release();
+    const modeText = await pendingMode;
+    expect(modeText).toContain("goal state changed while completion was being verified");
+    expect(getGoal(runMode.threadId)!.status).toBe("active");
+    expect(getGoal(runMode.threadId)!.verifications).toHaveLength(0);
+
+    const {
+      run: runClear,
+      goal: goalClear,
+      complete: completeToolClear,
+    } = confirmedRun();
+    markGoalWorkSeen(runClear);
+    let release2!: () => void;
+    const gate2 = new Promise<void>((resolve) => {
+      release2 = resolve;
+    });
+    let started2!: () => void;
+    const startedPromise2 = new Promise<void>((resolve) => {
+      started2 = resolve;
+    });
+    goalVerifierHook.fn = async () => {
+      started2();
+      await gate2;
+      return { status: "passed", passed: true, reason: "ok" };
+    };
+    const pendingClear = complete(completeToolClear, goalClear.id, {
+      results: metResults,
+    });
+    await startedPromise2;
+    commitGoal(runClear, undefined);
+    release2();
+    const clearText = await pendingClear;
+    expect(clearText).toContain("goal state changed while completion was being verified");
+    expect(getGoal(runClear.threadId)).toBeUndefined();
   });
 });
 

@@ -1562,7 +1562,7 @@ describe("系统提示词结构（缓存友好）", () => {
     // 各档共有的不变式是"静态核心在最前、模式段居中、cwd 行在最尾"
     const coreFor = (mode: SessionMode): string =>
       mode === "ask" || mode === "team"
-        ? systemPromptCore(["identity", "discipline", "communication"])
+        ? systemPromptCore(["identity", "discipline", "finishing", "communication"])
         : SYSTEM_PROMPT_CORE;
     for (const mode of ["agent", "plan", "ask", "goal", "team"] as const) {
       const prompt = composeModeSystemPrompt(mode, CWD, "code");

@@ -52,9 +52,12 @@ import {
   isTruncationStoppedMessageState,
 } from "./truncation-marker";
 import {
+  GoalVerificationDivider,
+  goalVerificationDataFromMessage,
+} from "./goal-verification-divider";
+import {
   collectProcessTexts,
   getFirstReasoningMessageIdInTurn,
-  getTurnParts,
   hasProcessContent,
   isTurnEndMessage,
   packTurnSlot,
@@ -121,6 +124,7 @@ import {
   workSectionHasVisibleContent,
   type WorkSummary,
 } from "@/lib/panels/work-summary";
+import { workPartGroupPath } from "@/lib/panels/work-grouping";
 
 /**
  * GroupedParts 的 groupBy 签名。单独成类型是为了把分组函数提成 useMemo：
@@ -559,47 +563,6 @@ function isEmptyCancelledMessageState(s: AssistantState): boolean {
   });
 }
 
-/**
- * 本轮生图大图：`generate_image` 产出的图片直接铺在正文下方（answer 面），
- * 与过程折叠解耦——折叠了工具组也照样看得见图。每张图只在这里出现一次：
- * 过程面与工具行展开区都不再重复渲染。
- */
-export const TurnGeneratedImages: FC = () => {
-  const parts = useAuiState((s) => {
-    if (s.message.role !== "assistant") return null;
-    const slot = parseTurnSlot(
-      packTurnSlot(s.thread.messages, String(s.message.id)),
-    );
-    if (!slot || !slot.isTurnEnd) return null;
-    return getTurnParts(s.thread.messages, slot.turnKey);
-  });
-  const images = useMemo(() => {
-    if (!parts) return [];
-    const out: PiImagePartData[] = [];
-    for (const part of parts) {
-      if (part.type !== "data") continue;
-      if ((part as { name?: string }).name !== "image") continue;
-      const data = (part as { data?: PiImagePartData }).data;
-      if (!data || data.toolName !== "generate_image") continue;
-      out.push(data);
-    }
-    return out;
-  }, [parts]);
-  if (images.length === 0) return null;
-  const cols = imageStripCols(images.length);
-  return (
-    <div
-      data-slot="aui_turn-generated-images"
-      className="mt-2 grid gap-2"
-      style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}
-    >
-      {images.map((data, index) => (
-        <ImagePartCard key={`${data.toolCallId ?? "img"}-${index}`} data={data} compact />
-      ))}
-    </div>
-  );
-};
-
 export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
   variant = "full",
 }) => {
@@ -619,6 +582,11 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
   // 「连续输出截断，任务已中止」（data-truncation-stopped part，同款机制）：
   // 自动续跑预算烧到头的截断回复，任务实际停在半路而非正常完成
   const truncationStopped = useAuiState(isTruncationStoppedMessageState);
+  // 目标完成验收分隔线（data goal-verification part，未注册 data UI）：在
+  // 折叠区/操作栏之外渲染，四态都常显（未通过原因 + 下一步一眼可见）
+  const goalVerification = useAuiState((s) =>
+    goalVerificationDataFromMessage(s.message),
+  );
   // 操作栏槽位：footer 那 30px 是给悬浮操作栏（复制/重试/更多）预留的高度，
   // 但它只在「本轮收尾且已停止流式」的消息上真的画得出来（见 AssistantActionBar
   // 的 return null 分支）。此前每条消息都占着：投影按 part 数切块后一轮有好几条
@@ -721,8 +689,8 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
     () => hasProcessContent(msgParts),
     [msgParts],
   );
-  // 本轮生图调用的 toolCallId 集合：配对到的 data-image 由正文下方的
-  // TurnGeneratedImages 画（answer 面，不受过程折叠影响），过程面不再渲染。
+  // 本轮生图调用的 toolCallId 集合：配对到的 data-image 由「生成图片」工具行的
+  // 展开区渲染（见 tool-row.aui 的 GenerateImageToolUI），过程面/答案面都不再摊一份。
   const generateImageCallIds = useMemo(() => {
     const ids = new Set<string>();
     for (const p of msgParts) {
@@ -738,75 +706,18 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
   // 分组函数提成稳定身份：库侧把它的身份作为组树 useMemo 的依赖，内联箭头
   // 每帧换新 ⇒ 每次重渲都要重建整棵分组树（见 PartGroupBy 注释）。
   // 思考与工具走同一个 `group-work`：相邻的一段过程只出一个折叠块，正文的
-  // 路径是空数组，一到正文就断段（见 WorkSection 注释）。
+  // 路径是空数组，一到正文就断段（见 WorkSection 注释）。规则本体在
+  // lib/panels/work-grouping.ts（纯函数，单测钉住「工具行配对的图不拆组」）。
   const groupBy = useMemo<PartGroupBy>(
-    () => (part) => {
-      // 并发成图画廊：未配对到 generate_image 调用的 data-image part 仍走
-      // group-images，成图 ≥2 张时平铺成排。
-      // 成图与工具行同属过程面：收起即随过程整块卸载；answer 面不分组
-      // （非正文 part 在那一面直接不渲染，分组容器会留下空标题）。
-      // read 读到的图例外：「已读取 xxx」工具行就是入口（详情走产物面板的
-      // 点击预览），过程面再摊一张大图纯属重复——给它空路径，由 case "data"
-      // 画空。generate_image 产出的图同样不在这层画：交给工具行展开区。
-      if (
-        !onlyAnswer &&
-        part.type === "data" &&
-        (part as { name?: string }).name === "image"
-      ) {
-        const d = (part as { data?: Partial<PiImagePartData> }).data;
-        if (d?.toolName === "read") return [];
-        const callId = (d as { toolCallId?: string | null } | null)?.toolCallId;
-        // 生图统一由 answer 面正文下方的 TurnGeneratedImages 画一次：
-        // 过程面收起后图就看不见了，这里绝不再摊一份
-        if (callId && generateImageCallIds.has(callId)) return [];
-        return ["group-images"];
-      }
-      // generate_image 的调用行不单独成组：它属于过程，跟着思考/其它工具一起
-      // 收进 group-work（否则会在消息里独立挂一行，与下方过程折叠并排出现）。
-      // answer 面不分组：非正文 part 直接不渲染，分组容器会留下空标题
-      if (onlyAnswer) return [];
-      // 夹在连续 Task 之间的思考/空白正文：并进委派组，别让「思考完成」
-      // 把每个 Task 拆成单子节点；空白正文本身不渲染，只是不能断组。
-      if (delegationBridgeRef.current.has(part)) {
-        if (part.type === "reasoning") {
-          return hiddenReasoningPart(part)
-            ? ["group-work", "group-delegations"]
-            : ["group-work", "group-delegations", "group-reasoning"];
-        }
-        return ["group-work", "group-delegations"];
-      }
-      // 工具间隙的空白正文（provider 常在 toolCall 前塞 "\n\n"）不算断段：
-      // 它渲染不出任何东西，却会把一段过程劈成两个工作块。给它同一个路径，
-      // 与两侧的思考/工具并进同一组；渲染侧对空白正文直接跳过（见 case text
-      // 前的早退），组内不会多出空行。
-      if (part.type === "text" && !(part.text ?? "").trim()) return ["group-work"];
-      // 过程面里被跳过不画的答案面正文（见 collectProcessTexts）：它在答案面
-      // 才渲染，过程面里不可见，同样不能把前后两段工作拆成两个折叠组——
-      // 否则画面上会出现两个紧挨着的组头，中间却什么都没有。
-      if (
-        onlyProcess &&
-        part.type === "text" &&
-        processTextsRef.current &&
-        !processTextsRef.current.has(part)
-      ) {
-        return ["group-work"];
-      }
-      // 思考：仍然是内层可折叠组（ReasoningRoot 的展开/收起/流式预览都不变），
-      // 只是父路径并进 group-work——外层工作块收起时它整块不挂载。
-      // 关闭「显示思考过程」后的隐藏思考仍留在 group-work 里、但不建
-      // group-reasoning 子组：既不拆前后工具分组，也不会渲染出空组头。
-      if (part.type === "reasoning")
-        return hiddenReasoningPart(part)
-          ? ["group-work"]
-          : ["group-work", "group-reasoning"];
-      // Task 委派单独再分一层：同一条消息里连续派出的多个子智能体收进一个
-      // 可折叠组，避免三张 Task 行把过程区撑满；组头保留数量与运行态。
-      if (part.type === "tool-call" && part.toolName === "Task")
-        return ["group-work", "group-delegations"];
-      // 剩下的工具（含 generate_image）都归工作块
-      if (part.type === "tool-call") return ["group-work"];
-      return [];
-    },
+    () => (part) =>
+      workPartGroupPath(part, {
+        onlyAnswer,
+        onlyProcess,
+        hiddenReasoning: hiddenReasoningPart,
+        processTexts: processTextsRef.current,
+        delegationBridge: delegationBridgeRef.current,
+        generateImageCallIds,
+      }),
     [onlyAnswer, onlyProcess, hiddenReasoningPart, generateImageCallIds],
   );
 
@@ -1108,7 +1019,10 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
               }
               case "indicator":
                 return <AssistantWorkingIndicator />;
-              case "data":
+              case "data": {
+                const dataName = (part as { name?: string }).name;
+                // 目标验收分隔线由消息尾部常显区块渲染（折叠区之外），这里不画
+                if (dataName === "goal-verification") return <></>;
                 // 崩溃轮的错误占位必须常显：它就是那条消息唯一的内容
                 if ((part as { name?: string }).name === "errorAttribution")
                   return <TurnErrorCard data={(part as { data?: unknown }).data} />;
@@ -1124,6 +1038,7 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
                   if (callId && generateImageCallIds.has(callId)) return <></>;
                 }
                 return part.dataRendererUI;
+              }
               default:
                 return null;
             }
@@ -1153,9 +1068,8 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
           <>
             {/* 来源条：本轮 WebSearch/WebFetch 引用的 favicon 堆叠（贴正文，卡片区之前） */}
             <MessageSources />
-            {/* 正文下方的生图大图：answer 面渲染，过程折叠后依然可见 */}
-            <TurnGeneratedImages />
-            {/* 交付物预览卡：正文引用/指令点名的交付文件与本机网页地址（预览卡在前） */}
+            {/* 交付物预览卡：正文引用/指令点名的交付文件、本机网页地址，以及
+                本轮生图工具落盘的成图（图本体在「生成图片」工具行展开区） */}
             <MessagePreviewCards />
             {/* 文件变更摘要卡：本轮归属文件清单、审查与撤销入口 */}
             <MessageCheckpoint />
@@ -1213,6 +1127,11 @@ export const AssistantMessage: FC<{ variant?: AssistantMessageVariant }> = ({
       {showTruncationMarker && (
         <div className="ml-2">
           <TruncationStoppedMarker />
+        </div>
+      )}
+      {goalVerification && !onlyProcess && (
+        <div className="ml-2">
+          <GoalVerificationDivider data={goalVerification} />
         </div>
       )}
     </MessagePrimitive.Root>

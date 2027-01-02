@@ -11,6 +11,20 @@ export const enRemote: typeof zhRemote = {
     gatewayStatus: "Gateway status",
     gatewayRunning: "Running · port {port} · {connections} connections · {scope}",
     gatewayIdle: "Off. Turn it on to scan or open the address on your phone.",
+    portLabel: "Listen port",
+    portDesc:
+      "A fixed port keeps the address stable; a random port is picked by the system on each start.",
+    portModeFixed: "Fixed port",
+    portModeRandom: "Random port",
+    portApply: "Apply",
+    portRandomHint:
+      "A free port is assigned by the system each time the gateway starts. Restarting may change the port, URLs and QR code; see the gateway status above for the current port.",
+    portRestartHint:
+      "Changing the port while the gateway is running restarts it and generates a new pairing code.",
+    portTunnelHint:
+      "Public access reconnects automatically on the new port: the Quick Tunnel URL changes, while a custom domain stays the same.",
+    portInvalid:
+      "Port must be an integer between 1 and 65535 (no negatives, decimals or letters)",
     scopeLan: "LAN",
     scopeLocal: "This device only",
     statusRunning: "Running",

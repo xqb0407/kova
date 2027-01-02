@@ -12,11 +12,7 @@
  * dispatchPrompt / abortRun，观察只读 prompt-queue 与 pending-interactions。
  */
 import {
-  isAutoContinueMessage,
-  isCapabilityReminderMessage,
-  isGoalInternalMessage,
-  isSubagentAlertMessage,
-  isSubagentReportMessage,
+  isHiddenInjectedUserMessage,
   SUBAGENT_REPORT_PREFIX,
 } from "pi-protocol";
 import type { SessionRow } from "../storage/hostdb";
@@ -1133,15 +1129,9 @@ function visibleTranscriptRows(sessionId: string): { seq: number; agent: unknown
     if (row.hidden === true) return false;
     const agent = row.agent as { role?: string };
     if (agent.role !== "user" && agent.role !== "assistant") return false;
-    if (
-      isAutoContinueMessage(row.agent as never) ||
-      isGoalInternalMessage(row.agent as never) ||
-      isCapabilityReminderMessage(row.agent as never) ||
-      isSubagentReportMessage(row.agent as never) ||
-      isSubagentAlertMessage(row.agent as never)
-    ) {
-      return false;
-    }
+    // 系统注入的 user 行不是用户发言：对外读历史（ACP）同样隐藏。
+    // 判定走契约层统一门禁，新增哨兵不在这里补枚举
+    if (isHiddenInjectedUserMessage(row.agent)) return false;
     return true;
   });
 }

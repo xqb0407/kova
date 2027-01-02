@@ -75,6 +75,8 @@ describe("silent-turn-reminder 能力", () => {
     expect(queued).toHaveLength(0);
     await end(info(""), plan.snapshot);
     expect(queued).toHaveLength(1);
+    // 提醒不能把模型诱导成「发一段进度就结束回合」
+    expect(queued[0]).toContain("rather than ending the turn only to report status");
 
     // 第 4、5 轮仍静默：不重复提醒
     await end(info(""), plan.snapshot);

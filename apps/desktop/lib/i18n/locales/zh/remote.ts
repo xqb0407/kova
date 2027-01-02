@@ -9,6 +9,17 @@ export const zhRemote = {
     gatewayStatus: "网关状态",
     gatewayRunning: "运行中 · 端口 {port} · {connections} 个连接 · {scope}",
     gatewayIdle: "未开启，开启后手机扫码或访问地址即可使用",
+    portLabel: "监听端口",
+    portDesc: "固定端口便于记住地址；随机端口每次开启由系统分配。",
+    portModeFixed: "固定端口",
+    portModeRandom: "随机端口",
+    portApply: "应用",
+    portRandomHint:
+      "每次开启网关时由系统随机分配空闲端口，重启后端口、地址和二维码会变化；当前实际端口见上方网关状态。",
+    portRestartHint: "网关运行中修改端口会重启网关并生成新配对码。",
+    portTunnelHint:
+      "已开启的公网访问会自动按新端口重连：快速隧道地址会变化，自定义域名不受影响。",
+    portInvalid: "端口需为 1–65535 的整数（不能为负数、小数或字母）",
     scopeLan: "局域网",
     scopeLocal: "仅本机",
     statusRunning: "运行中",
